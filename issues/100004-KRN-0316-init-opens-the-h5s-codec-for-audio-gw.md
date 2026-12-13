@@ -22,6 +22,11 @@ DRV-0123 gave `audio_gw` a back end for the H5's codec and listed what `KRN` mus
 - [x] QEMU: `audio_gw NOT STARTED: NO DEVICE` on aarch64; x86's sound suites unchanged. Round 200's gate passed every group on 2ffcee581.
 - [ ] On the Zero Plus2 with the codec's node enabled: the PLL locks, the analog registers read back as written, and a tone is heard on the line-out (MOB's or DRV's run). Not claimed until heard.
 
+
+### Board run on the H5, 2026-12-13 (MC-12.1)
+
+On release **202612130843**, exact `main` 7ffb81e37, installed through Effector (operation `20261213084400.337561922_001223`, slot B confirmed 40 s after ready) on the maintainer's Orange Pi Zero Plus 2 H5 with its expansion board and its card (U-Boot 2026.10 of Oct 05 2026, TF-A BL31 v2.15.0, SDHC MID 0x28 OEM "BE", 30535 MiB), Wi-Fi CoolNet2 on channel 8; console FTDI on LEG9 COM16 at 115200; system log `log:boot0110.log` and the console's capture in the bench's archive (`logs-2026-12-13/h5/`): the kernel's `NODE_UPDATE` lines of node 31 (`allwinner,sun8i-h3-codec-analog`), each write read back as written, then `[AUDIO] SUNXI CODEC READY: allwinner,sun8i-h3-codec, 48000 HZ STEREO S16; DMA CHANNELS 0 AND 1`, no secure-channel or stall line; `check` played a 150 ms tone at 880 Hz and captured 55296 microphone samples. Heard: not on this run (the maintainer was not at the board); asked.
+
 ## Related
 
 - [100004-KRN-0315](../issues-done/100004-KRN-0315-boot-images-sunxi-display-and-sunxi-ir.done): `audio_gw` on the aarch64 image.

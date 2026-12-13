@@ -1,6 +1,6 @@
 # 100004-MOB-0019 — The Zero Plus 2's expansion board: its two USB ports, HCI2 and HCI3
 
-**Type:** firmware build (`scripts/board_uboot.sh`, `scripts/boards.toml`), driver (`usb_host`, `libmind/src/usb.rs`, for DRV's 100004-DRV-0067) · **Owner:** `MOB` · **Priority:** P1 · **Status:** open (2026-12-11: firmware and four-EHCI support in `main`; three controllers and receiver observed; complete port/boot evidence remains) · **Blocked by:** complete named HCI2/HCI3 boot/port record, not the KRN four-node change · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-12.1, MC-12.3
+**Type:** firmware build (`scripts/board_uboot.sh`, `scripts/boards.toml`), driver (`usb_host`, `libmind/src/usb.rs`, for DRV's 100004-DRV-0067) · **Owner:** `MOB` · **Priority:** P1 · **Status:** open (2026-12-13: U-Boot's `usb start` on HCI2 and HCI3, the kernel's halts and usb_host's three EHCIs seen on exact main; a device in each socket asked of the maintainer) · **Blocked by:** complete named HCI2/HCI3 boot/port record, not the KRN four-node change · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-12.1, MC-12.3
 
 ## Status reconciliation — 2026-12-11
 
@@ -141,6 +141,11 @@ speed) is in one of its USB ports, and nothing sees it (2026-11-30):
     one run is not claimed green.
 - **The board:** not run; the card is the maintainer's to write. Today's state is the logs named in the Problem.
 
+
+### Board run on the H5, 2026-12-13 (MC-12.1)
+
+In the console's capture on COM16 of the same morning's restarts (U-Boot SPL and U-Boot 2026.10 of Oct 05 2026, `NOTICE: BL31: v2.15.0(release):v2.15.0`, `Built : 16:29:49, May 28 2026`, `Detected Allwinner H5 SoC (1718)`, `model: OrangePi Zero Plus2`): U-Boot's `usb start` names `Bus usb@1c1c000`, `usb@1c1c400`, `usb@1c1d000` and `usb@1c1d400` (and HCI0's `usb@1c1a000`/`1c1a400`), `1 USB Device(s) found` each (the root hub). On release **202612130843**, exact `main` 7ffb81e37, installed through Effector (operation `20261213084400.337561922_001223`, slot B confirmed 40 s after ready) on the maintainer's Orange Pi Zero Plus 2 H5 with its expansion board and its card (U-Boot 2026.10 of Oct 05 2026, TF-A BL31 v2.15.0, SDHC MID 0x28 OEM "BE", 30535 MiB), Wi-Fi CoolNet2 on channel 8; console FTDI on LEG9 COM16 at 115200; system log `log:boot0110.log` and the console's capture in the bench's archive (`logs-2026-12-13/h5/`): the kernel halts HCI2's and HCI3's EHCIs and resets their OHCIs (`THE FIRMWARE LEFT THE EHCI AT 0x1c1c000 RUNNING: HALTED`, the same for 0x1c1d000), `PLATFORM NODES: 42; … EHCI 12 14 16`, and `usb_host`'s EHCI 1 and EHCI 2 start with their companions (`1 COMPANION CONTROLLERS OF 1 PORTS EACH`). No device was in either socket on this run, so the last part (a device set up on the OHCI of its port) waits for the maintainer's keyboard and stick (asked).
+
 ## Related
 
 - [100004-DRV-0067](100004-DRV-0067-usb-host-on-allwinner-ehci-and-ohci.md): `usb_host` on the Allwinner EHCI and OHCI.
@@ -148,6 +153,6 @@ speed) is in one of its USB ports, and nothing sees it (2026-11-30):
   [100004-KRN-0303](100004-KRN-0303-a-usb-blocks-shared-page-lent-whole.md) (the page lent whole),
   [100004-KRN-0307](100004-KRN-0307-the-firmwares-usb-stopped-before-its-memory-joins-the-pool.md) (the firmware's USB
   stopped).
-- [100004-MOB-0017](100004-MOB-0017-h5-wl-reg-on-at-preboot.md): the entry's `preboot-high`, which this key follows.
+- [100004-MOB-0017](../issues-done/100004-MOB-0017-h5-wl-reg-on-at-preboot.done): the entry's `preboot-high`, which this key follows.
 - [100004-MOB-0018](../issues-done/100004-MOB-0018-a-picture-on-the-h5s-hdmi.done): the H5's HDMI shows MIND Core, so a
   keyboard here gives the board a local console.
