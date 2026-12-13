@@ -67,6 +67,12 @@ The six suites' groups landed in round 239 (`main` 9ad1f8c6662c).
 - The gate ran both on the candidate, beside the other lanes: x86 passed in 321 s on x32-2, and aarch64 in 322 s on x32.
 - The issue stays open for `agent`, which joins both groups after AGT's fix (above).
 
+## `agent` back (2026-12-13)
+
+- AGT's 260-AGT-0008 (`agy/260-AGT-0008-ckpt-reconcile-and-tui-quit-race` at 7bfceb6c2, landing request of 08:34 UTC) makes `agent_check` wait for `Done (end_turn,` and `session … saved` before each `Esc`. `agent` also stops reading keys for a cancel once the reply's `message_stop` came.
+- This branch puts `agent` back in both groups of `scripts/ci_local.sh` and `ci.yml`. It lands in the same round as AGT's fix and after it in the queue, so the gate runs the fixed check.
+- If the gate fails on `agent`, both requests return.
+
 ## Related
 
 - [requests-KRN.md](requests-KRN.md), where COM's request waited (taken from it with this issue).
