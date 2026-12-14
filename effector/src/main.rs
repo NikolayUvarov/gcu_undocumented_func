@@ -15,7 +15,7 @@ extern crate alloc;
 use alloc::{boxed::Box, rc::Rc, string::String, vec::Vec};
 use core::cell::Cell;
 mod workers;
-use effector::session::{self, Accepted, Artifact, Outcome, Session, Time};
+use effector::session::{self, Accepted, Artifact, Outcome, RebootStep, Session, Time};
 use effector::{bench, config, incoming, journal, telemetry, trial_journal, update, wire};
 use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, SLOT_FILE, SLOT_LIFECYCLE, SLOT_NETWORK, SLOT_PARSE, SLOT_TLS, SLOT_VFS};
 use mind::effector::{LIVE_SESSION_DIR, OWNER_DIR, SESSION_DIR, SLOT_GATEWAY};
@@ -582,6 +582,20 @@ impl Agent {
         // The server's word on this boot (801-EFF-0031): `accepted` confirms a trial, any other the reason it is refused.
         if ok { self.tell_init(init::AgentStep::Accepted, ""); } else { self.tell_init(init::AgentStep::Refused, &alloc::format!("HTTP {}", status)); }
         session::outcome(status, ok)
+    }
+
+    fn ack_step(&mut self, session: &mut Session) {
+        match session.next_ack(time()) {
+            Ok(Some(ack)) => {
+                let outcome = self.ack(&ack, session.answered(ack.record.id));
+                let _ = session.ack_done(ack, outcome, now() as u64, jitter());
+                if outcome != Outcome::Retry { self.finished(&ack.record); }
+                // The agent is free again: ask for the next command at once.
+                if outcome == Outcome::Accepted && !session.busy() { session.wake(now() as u64); }
+            }
+            Ok(None) => {}
+            Err(e) => mind::println!("EFFECTOR: ACK SCHEDULE: {:?}", e),
+        }
     }
 
     // `answered`: the command was answered before for good, and this is a redelivery of it (750-EFF-0033).
@@ -1620,8 +1634,16 @@ fn main(info: &'static BootInfo) {
                     agent.journal_problem, pid);
             }
         }
-        // A restart the gateway admitted: once no answer waits, the last heartbeat, then quiet until it comes (750-EFF-0006).
-        if agent.restart_at.is_some() && session.waiting().is_none() { agent.restart_at = None; agent.last_heartbeat(); }
+        // Only the saved answer may use the reboot delay. Stop notices above still take priority.
+        match session.reboot_step(agent.restart_at, now()) {
+            RebootStep::AckOnly => {
+                agent.ack_step(&mut session);
+                mind::time::sleep(20);
+                continue;
+            }
+            RebootStep::Shutdown => { agent.restart_at = None; agent.last_heartbeat(); }
+            RebootStep::Normal => agent.restart_at = None,
+        }
         let quiet = now() < agent.quiet_until;
         // No answer from the server for `restart-after`: the agent ends itself, and init starts it again with new clients
         // of tls and parse and a new connection, so a restarted service never loses the server. The flow grant stays
@@ -1645,19 +1667,9 @@ fn main(info: &'static BootInfo) {
             Err(e) => fail(format_args!("HEARTBEAT SCHEDULE: {:?}", e)),
         }
         agent.trial_journal_step(&mut session);
-        match session.next_ack(time()) {
-            Ok(Some(ack)) => {
-                let outcome = agent.ack(&ack, session.answered(ack.record.id));
-                let _ = session.ack_done(ack, outcome, now() as u64, jitter());
-                if outcome != Outcome::Retry { agent.finished(&ack.record); }
-                // The agent is free again: ask for the next command at once.
-                if outcome == Outcome::Accepted && !session.busy() { session.wake(now() as u64); }
-            }
-            Ok(None) => {}
-            Err(e) => mind::println!("EFFECTOR: ACK SCHEDULE: {:?}", e),
-        }
+        agent.ack_step(&mut session);
         // The load every 10 s, for the heartbeat and the poll; the cores from the last telemetry sample.
-        if now() >= agent.load_at && mind::dev::cap_info(SLOT_GATEWAY).0 == CAP_KIND_ENDPOINT {
+        if !quiet && now() >= agent.load_at && mind::dev::cap_info(SLOT_GATEWAY).0 == CAP_KIND_ENDPOINT {
             let cores = agent.last.as_ref().map_or(0, |c| c.cpus);
             agent.load = gateway::load(GATEWAY).ok().and_then(|l| wire::Load::new(l, cores));
             agent.load_at = now() + LOAD_MS;

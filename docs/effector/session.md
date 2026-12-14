@@ -66,6 +66,15 @@ further heartbeats. The executor must set the outgoing heartbeat state from
 `stopping()` when starting that attempt; transport failure does not become a
 successful shutdown report.
 
+For an admitted remote reboot (750-EFF-0010), the gateway waits ten
+seconds before asking init to restart the system. During that delay its
+synchronous connection and load calls can block. While the reboot answer
+is pending, the agent gives its ACK and existing retry schedule priority
+over routine work. A stop notice still wins. Once the answer is settled
+the agent sends the shutdown heartbeat. If the delay expires first,
+normal scheduling resumes and the saved answer stays available.
+The server's command result and the next boot need separate checks.
+
 These are scheduling properties, not a measured heartbeat latency guarantee.
 `mind::http::Connection::request/read` are synchronous, so two connections in
 one blocking loop are insufficient. A cooperative transport executor or a

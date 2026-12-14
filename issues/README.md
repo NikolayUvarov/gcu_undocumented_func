@@ -493,7 +493,7 @@ Tracks work in parallel; open tracks can be taken now. Their codes, ranges, owne
 | [750-EFF-0007](750-EFF-0007-gateway-service.md) | `effector_gw`: the policy-bound gateway (services, logs, files, audit) | `EFF` (open) | P1 | 0003; `KRN` requests | stage V |
 | [750-EFF-0008](750-EFF-0008-application-packages.md) | Signed application packages: install, update and remove an application | `EFF` (open) | P1 | 0005, 0007; `UPD`, `KRN` requests; the server's package hash | track C |
 | [750-EFF-0009](750-EFF-0009-system-update.md) | System update from the server, only through `updater` | `EFF` (open) | P2 | 0007; 351-UPD-0007; `UPD` request | track C |
-| [750-EFF-0010](750-EFF-0010-reboot.md) | Reboot on the server's request, through the gateway | `EFF` (open) | P2 | 0007; `KRN` request; the server's reboot action | stage V |
+| [750-EFF-0010](750-EFF-0010-reboot.md) | Reboot on the server's request, through the gateway | `EFF` (in progress) | P2 | Server result, return online and repeated delivery | stage V |
 | [750-EFF-0011](750-EFF-0011-guide-and-profile.md) | The owner's guide (EN, RU), the profile, the bootstrap and threat-model tables | `EFF` (open) | P2 | 0006–0008 | — |
 | [750-EFF-0012](750-EFF-0012-run-against-the-effector-server.md) | A run against the real Effector server, in QEMU and then on hardware, recorded per configuration | `EFF` (open) | P2 | 0006–0008; external 81-01/81-02; issues-human 7; 550 | Assurance |
 | [750-EFF-0013](750-EFF-0013-development-and-maintenance-modes.md) | The agent only in the development and maintenance modes: on by a word and by a command, kept across reboots; the operator or the Mind turns a mode on | `EFF` (open) | P1 | 0006, 0007; `KRN`, `APP` requests | stage V |

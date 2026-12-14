@@ -38,6 +38,49 @@ fn heartbeat_remains_schedulable_during_delayed_poll_and_unfinished_journal() {
     assert!(s.next_ack(time(3000)).unwrap().is_some());
 }
 
+fn admitted_reboot() -> Session {
+    let mut s = online(&[]);
+    let poll = s.poll(1400).unwrap().unwrap();
+    let reboot = Command { payload: r#"{"command":"reboot"}"#, ..command("restart") };
+    assert!(s.runnable(&reboot, time(1490)));
+    let Accepted::Store(write) = s.receive_with(reboot, time(1490), Final::Completed).unwrap() else { panic!() };
+    assert_eq!(s.next_ack(time(1495)), Ok(None));
+    s.stored(write, true).unwrap();
+    s.poll_done(poll, Outcome::Accepted, 1510, 0).unwrap();
+    s.wake(1510);
+    s
+}
+
+#[test]
+fn admitted_reboot_ack_precedes_a_due_heartbeat_and_its_blocking_gateway_call() {
+    let mut ordinary = admitted_reboot();
+    assert_eq!(ordinary.reboot_step(None, 1530), RebootStep::Normal);
+    assert!(ordinary.heartbeat(1530).unwrap().is_some(), "poll crossed the heartbeat deadline");
+    assert!(ordinary.poll(1530).unwrap().is_some(), "poll is awake too");
+
+    let mut s = admitted_reboot();
+    let restart = Some(1490 + 10_000);
+    assert_eq!(s.reboot_step(restart, 1530), RebootStep::AckOnly);
+    let first = s.next_ack(time(1530)).unwrap().unwrap();
+    assert_eq!(first.record.result, Final::Completed);
+    s.ack_done(first, Outcome::Retry, 1540, 0).unwrap();
+    assert_eq!(s.reboot_step(restart, 6539), RebootStep::AckOnly);
+    assert_eq!(s.next_ack(time(6539)), Ok(None), "honour the existing retry interval");
+    assert_eq!(s.reboot_step(restart, 6540), RebootStep::AckOnly);
+    assert_eq!(acknowledge(&mut s, time(6540)).record, first.record);
+    assert_eq!(s.reboot_step(restart, 6560), RebootStep::Shutdown);
+}
+
+#[test]
+fn missed_reboot_deadline_resumes_reporting_without_discarding_the_answer() {
+    let mut s = admitted_reboot();
+    let ack = s.next_ack(time(1530)).unwrap().unwrap();
+    s.ack_done(ack, Outcome::Retry, 1540, 0).unwrap();
+    assert_eq!(s.reboot_step(Some(11490), 11490), RebootStep::Normal);
+    assert!(s.heartbeat(11490).unwrap().is_some());
+    assert_eq!(acknowledge(&mut s, time(11500)).record, ack.record);
+}
+
 #[test]
 fn every_action_is_a_durable_explicit_denial_without_dispatch() {
     let mut s = online(&[]);
