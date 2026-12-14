@@ -19,6 +19,8 @@ impl Replies {
         count: 0,
     };
 
+    pub fn full(&self) -> bool { self.count == CAPACITY }
+
     pub fn push(&mut self, port: u32, node: u32, peer: u32, data: &[u8]) -> Result<(), Error> {
         if self.count == CAPACITY { return Err(Error::TableFull); }
         let tail = (self.head + self.count) % CAPACITY;

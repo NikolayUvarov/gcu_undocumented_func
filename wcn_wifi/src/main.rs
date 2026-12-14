@@ -16,6 +16,7 @@ mod ce;
 mod htc;
 mod jr510;
 mod replies;
+mod services;
 mod startup;
 mod wlfw;
 mod wmi_htt;
@@ -29,7 +30,7 @@ use jr510::{
 use qcom_ipc::glink::{Error as GlinkError, Event as GlinkEvent, Glink, JR510_IPCRTR_INTENTS};
 use qcom_ipc::glink_rpm;
 use qcom_ipc::glink_smem::{self, DEFAULT_FIFO_SIZE};
-use qcom_ipc::qrtr::{Router, RxEvent, LOCAL_NODE_AP};
+use qcom_ipc::qrtr::RxEvent;
 use qcom_ipc::rpm::{self, Request as RpmRequest};
 use qcom_ipc::servloc::{self, ServLoc};
 use qcom_ipc::shm::{Doorbell, Shared};
@@ -271,17 +272,14 @@ fn main(_info: &'static BootInfo) {
     let mut mpss_link = glink_smem::open_link(smem.shm, fifos, MmioBell { apcs: &apcs_mmio, bit: APCS_BIT_MPSS_GLINK });
     let _ = mpss_glink.start(&mut mpss_link);
 
-    let mut router = Router::new(LOCAL_NODE_AP);
-    let _ = router.register_server(servloc::SERVICE_ID, servloc::INSTANCE_WORD, servloc::DEFAULT_PORT);
-    for instance in [0, tftp::INSTANCE_WORD, 3] {
-        if router.register_server(tftp::SERVICE_ID, instance, tftp::DEFAULT_PORT).is_err() { return; }
-    }
+    // No RMTFS advertisement until KRN grants the private snapshot and guarded modem window.
+    let Ok(mut services) = services::Services::new(None) else { return; };
     let servloc = ServLoc::jr510();
     let mut tftp_srv = TftpServer::jr510(FIRMWARE_VFS_PREFIX);
     let mut store = VfsStore;
 
-    let wlfw_port = router.alloc_port();
-    let dms_port = router.alloc_port();
+    let wlfw_port = services.router.alloc_port();
+    let dms_port = services.router.alloc_port();
     let mut dms_peer = None;
     let mut mac_start = None;
     // Keep the granted memory mapped through failures until the modem can be reset.
@@ -327,7 +325,7 @@ fn main(_info: &'static BootInfo) {
         if let Some(ch) = ipcrtr_ch.filter(|&c| mpss_glink.is_channel_open(c) && !mpss_glink.tx_busy()) {
             // A missing GLINK intent leaves the exact packet queued until the modem grants space.
             if control_len == 0 {
-                if let Some(Ok(n)) = router.next_ctrl(&mut control) { control_len = n; }
+                if let Some(Ok(n)) = services.router.next_ctrl(&mut control) { control_len = n; }
             }
             if control_len != 0 {
                 match mpss_glink.send(&mut mpss_link, ch, &control[..control_len]) {
@@ -341,7 +339,7 @@ fn main(_info: &'static BootInfo) {
                     Err(GlinkError::NoRemoteIntent | GlinkError::TxBusy) => {}
                     Err(e) => { mind::println!("{} W5: QRTR REPLY FAILED {:?}", TAG, e); return; }
                 }
-            } else if let Some(svc) = router.lookup(wlfw::SERVICE_ID, Some(1), Some(0)) {
+            } else if let Some(svc) = services.router.lookup(wlfw::SERVICE_ID, Some(1), Some(0)) {
                 if wlfw_peer.is_some_and(|old| old != svc) {
                     mind::println!("{} W6: WLFW SERVER CHANGED, STOPPING", TAG);
                     return;
@@ -349,7 +347,7 @@ fn main(_info: &'static BootInfo) {
                 if svc.node != 0 || svc.port == 0 || svc.port >= qcom_ipc::qrtr::PORT_CTRL { return; }
                 wlfw_peer = Some(svc);
                 if wlfw_client.needs_dms() || wlfw_client.stage == WlfwStage::WaitDms {
-                    let server = router.lookup(wlfw::DMS_SERVICE_ID, Some(1), Some(0))
+                    let server = services.router.lookup(wlfw::DMS_SERVICE_ID, Some(1), Some(0))
                         .filter(|s| s.node == 0 && s.port != 0 && s.port < qcom_ipc::qrtr::PORT_CTRL && s.port != svc.port);
                     if dms_peer.is_some() && dms_peer != server {
                         mind::println!("{} W6: DMS SERVER CHANGED", TAG);
@@ -357,7 +355,7 @@ fn main(_info: &'static BootInfo) {
                     }
                     if let Some(peer) = server.filter(|_| wlfw_client.needs_dms() && wlfw_len == 0) {
                         let Ok(n) = wlfw_client.build_dms_request(&mut scratch.qmi_buf) else { return; };
-                        let Ok(len) = router.encode_data(dms_port, peer.node, peer.port, false,
+                        let Ok(len) = services.router.encode_data(dms_port, peer.node, peer.port, false,
                             &scratch.qmi_buf[..n], &mut scratch.wlfw_tx) else { return; };
                         dms_peer = Some(peer);
                         wlfw_len = len;
@@ -373,7 +371,7 @@ fn main(_info: &'static BootInfo) {
                     }
                     match wlfw_client.next_request(&scratch.bdf_buf[..bdf_len], &mut scratch.qmi_buf) {
                         Ok(Some(n)) => {
-                            let Ok(len) = router.encode_data(wlfw_port, svc.node, svc.port, false,
+                            let Ok(len) = services.router.encode_data(wlfw_port, svc.node, svc.port, false,
                                 &scratch.qmi_buf[..n], &mut scratch.wlfw_tx) else {
                                 mind::println!("{} W6: WLFW REQUEST TOO LARGE", TAG);
                                 return;
@@ -405,14 +403,18 @@ fn main(_info: &'static BootInfo) {
             }
             Ok(Some(GlinkEvent::ChannelOpened { lcid })) if Some(lcid) == ipcrtr_ch => {
                 let _ = mpss_glink.offer_intents(&mut mpss_link, lcid, JR510_IPCRTR_INTENTS);
-                router.queue_hello();
+                services.router.queue_hello();
                 mind::println!("{} W5: GLINK IPCRTR OPEN; QRTR HELLO QUEUED", TAG);
             }
             Ok(Some(GlinkEvent::Data { lcid, len })) if Some(lcid) == ipcrtr_ch => {
                 if len > scratch.rx_copy.len() { continue; }
                 scratch.rx_copy[..len].copy_from_slice(&mpss_glink.last_rx()[..len]);
-                if let Ok(RxEvent::Data { src_node, src_port, dst_node, dst_port, payload }) = router.on_rx(&scratch.rx_copy[..len]) {
-                    if dst_node != LOCAL_NODE_AP || src_node != 0 { continue; }
+                let incoming = services.receive(&scratch.rx_copy[..len], &mut scratch.replies);
+                if incoming.is_err() {
+                    mind::println!("{} W5: QRTR STORAGE REPLY FAILED", TAG);
+                    return;
+                }
+                if let Ok(Some(RxEvent::Data { src_node, src_port, dst_port, payload, .. })) = incoming {
                     let mut overflow = false;
                     let mut reply = |sp, dn, dp, data: &[u8]| {
                         if scratch.replies.push(sp, dn, dp, data).is_err() { overflow = true; }
@@ -423,13 +425,13 @@ fn main(_info: &'static BootInfo) {
                         }
                     } else if dst_port == tftp::DEFAULT_PORT && has_vfs {
                         tftp_srv.handle_listen(&mut store, dst_port, src_node, src_port, payload,
-                            &mut scratch.tftp_buf, || router.alloc_port(), reply);
+                            &mut scratch.tftp_buf, || services.router.alloc_port(), reply);
                     } else if tftp_srv.has_session(dst_port) && has_vfs {
                         tftp_srv.handle_session(&mut store, dst_port, src_node, src_port, payload,
                             &mut scratch.tftp_buf, reply);
                     } else if dst_port == dms_port && wlfw_len == 0
                         && dms_peer.is_some_and(|peer| (peer.node, peer.port) == (src_node, src_port))
-                        && router.lookup(wlfw::DMS_SERVICE_ID, Some(1), Some(0)) == dms_peer {
+                        && services.router.lookup(wlfw::DMS_SERVICE_ID, Some(1), Some(0)) == dms_peer {
                         if let Err(e) = wlfw_client.on_dms_rx(payload) {
                             mind::println!("{} W6: DMS WLAN ADDRESS REFUSED {:?}", TAG, e);
                             return;
