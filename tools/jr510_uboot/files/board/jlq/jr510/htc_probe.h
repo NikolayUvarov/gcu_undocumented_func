@@ -48,6 +48,8 @@ static int htc_wmi_event(const u8 *p, u32 n, u8 ep)
 	}
 	if (id == 2 && get16(p + 14) == 35 && get16(p + 12) >= 36)
 		return 2;
+	if (id == 0x4022 && get16(p + 14) == 820 && get16(p + 12) == 56)
+		return 4;
 	if (id == 0x4009 && get16(p + 14) == 428 && get16(p + 12) >= 4)
 		return 4;
 	if (id == 3 && get16(p + 14) == 559 && get16(p + 12) >= 4)

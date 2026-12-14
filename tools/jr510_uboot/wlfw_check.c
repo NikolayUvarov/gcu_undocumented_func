@@ -32,6 +32,11 @@ static void check_htc(void)
 
 	u8 extended[448] = {1, 0, 184, 1, 0, 0, 0, 0, 9, 64, 0, 0, 76, 0, 172, 1};
 
+	u8 device[72] = {1, 0, 64, 0, 0, 0, 0, 0, 34, 64, 0, 0, 56, 0, 52, 3};
+
+	assert(htc_wmi_event(device, 72, 1) == 4);
+	device[14] = 51;
+	assert(htc_wmi_event(device, 72, 1) < 0);
 	extended[92] = 96;
 	extended[93] = 1;
 	extended[94] = 18;

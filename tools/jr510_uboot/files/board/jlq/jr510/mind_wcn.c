@@ -2022,8 +2022,11 @@ static int wcn_wmi_start(ulong pool, u32 next, const u8 *svc, u8 ep)
 		       n, p[0], p[1], get32(p + 8) & 0xffffff, get16(p + 14), get16(p + 12));
 		if (event == 3 || event == 4)
 			continue;
-		if (event != 2)
+		if (event != 2) {
+			printf("WCN: WMI unexpected, peer wi=%u host ri=%u\n",
+			       rd(WCN_CE2 + 0x3c), rd(WCN_CE2 + 0x48));
 			return -1;
+		}
 		printf("WCN: WMI READY ABI=%x.%u status=%u\n",
 		       get32(p + 16), get32(p + 20), get32(p + 48));
 		if (memcmp(p + 16, svc + 20, 24) || get32(p + 48) ||
