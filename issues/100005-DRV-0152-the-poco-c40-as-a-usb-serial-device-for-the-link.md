@@ -1,6 +1,6 @@
 # 100005-DRV-0152 — The POCO C40 as a USB serial device on the PC's cable, MIND Link's line
 
-**Type:** driver · **Owner:** `DRV` (Claude session; with its `MOB` and `LNK` parts, the same session) · **Priority:** P1 · **Status:** in progress (2026-12-13: the phone run passed; host tests, builds and the landing request follow) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.2, MC-12.3, MC-12.4
+**Type:** driver · **Owner:** `DRV` (Claude session; with its `MOB` and `LNK` parts, the same session) · **Priority:** P1 · **Status:** in progress (2026-12-14, phone greeting, log and reboot verified, host tests and builds passed) · **Blocked by:** a clean run of the affected QEMU groups before the landing request · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.2, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -33,7 +33,7 @@ The phone's one USB controller, the JR510's DWC2, is on the same cable to the PC
 
 - [x] Host tests against a model of the core in device mode (`tests/usb_dwc2_gadget_host.rs`): the set-up and its order, refusals with nothing written, Linux's enumeration at high and full speed, the descriptors, stalls, bytes both ways in order, a full queue, a host that does not read, bus resets, halts.
 - [x] init's host tests (`tests/jr510_nodes_host.rs`): the device mark and its serial number.
-- [ ] `usb_serial` and `init` build for x86_64 and aarch64; U-Boot builds (aarch64 and U-Boot done).
+- [x] `usb_serial` and `init` build for x86_64 and aarch64. U-Boot builds.
 - [x] On the phone, with U-Boot's and MIND's build IDs: `mindlink hello` and `log` over the phone's cable from WSL, then `reboot`, and the phone back in fastboot by itself.
 
 ## Related
@@ -54,3 +54,38 @@ The phone's one USB controller, the JR510's DWC2, is on the same cable to the PC
 - `mindlink --baud 460800 /dev/ttyACM0 hello`: `"MIND Core link", protocol 1, payload up to 1024 bytes`, and its note (files in memory). `log`: 189 lines of MIND's log. `reboot`: `restarting`, and the phone was back in the stock fastboot by itself (194 s after the run's start).
 - `sh ver` and `sh ps`: `the shell did not answer`, which `link` itself says, so the line carried the request and the answer. The autorun of the test cycle holds the shell in its `sleep`s for the run's minutes, the likely cause; not yet shown.
 - The evidence: `~/.local/share/mind-bench/poco/link-runs/20261213T150041Z-drv152-link1/` and `…/poco/runs/20261213T150041Z-drv152-link1/` on LEG9; the helper `~/.local/share/mind-bench/poco/link-test.sh`.
+
+## Progress (2026-12-14)
+
+### Phone run drv152-link3 on LEG9
+
+On 2026-12-13, run `20261213T180045Z-drv152-link3` booted MIND `48eee9d6ec34` from `vendor_boot_a`. The retained files match the SHA-256 prefixes below. The volume digest covers the bytes after the 512-byte header, as in `tools/jr510_uboot/ramvol.py`.
+
+| File | SHA-256 prefix |
+|---|---|
+| `u-boot.bin` | `a415c5fa7768d9ee` |
+| `uboot-jr510.img` | `119493513e263708` |
+| `vendor_boot-mind.img` | `db0a87beb4a03f12` |
+| Volume payload | `81726602d896c2cd` |
+
+The host configured the CDC-ACM function twice at high speed with 512-byte bulk packets. WSL saw `/dev/ttyACM0`. The `mindlink` client received a protocol 1 greeting and 189 log lines. Both `sh ver` and `sh ps` timed out after 60 seconds each with no output (exit 124). The cause remains unknown. The phone then answered `reboot` with `restarting` and returned to stock fastboot 177 seconds after the run started. The saved records are in `link-runs/` and `runs/` under `~/.local/share/mind-bench/poco/`, each in the directory named for the run.
+
+### Builds and regression checks
+
+- On `48eee9d6e`, `scripts/host_tests.sh` passed, including 18 gadget tests, 10 JR510 node tests and both checks of 608 host commands in `tests/gate_test.py`. Logs below are under `~/mind-wt/gadget-out/` on LEG9, starting with `host_tests3.log`.
+- `ci/run4-full.log` records successful x86_64 and test program builds. `ci-a64/run3-a64.log` records the aarch64 build and the passing programs, shell and four CPUs group. Both build logs include `init` and `usb_serial`.
+- The x86 services, storage and audio group timed out waiting for the prompt after `beep`. The keys, shell and tools group timed out waiting for `[KEYS] READY`. The logs are `ci/logs4/03-*` and `ci/logs4/04-*`. The run stopped during the updater group. The cause of the timeouts is unconfirmed.
+- On 2026-12-14, after merging documentation changes from `main` at `e328c72fa`, the focused host tests on `55216f42a` passed again (18 gadget, 10 JR510 node and 8 serial tests). `scripts/mind_idl.py --check` found all 37 interfaces up to date.
+
+The code reached `fast-test` in `d1e77d1ea`. Before requesting landing, rerun the affected groups sequentially on an idle machine with no controlling terminal. Use a dedicated DRV `TMPDIR` with room for the build and test files. Include both builds and the x86 test programs so that all fixtures are present.
+
+```bash
+run_dir=$(mktemp -d "${TMPDIR:?}/drv152.XXXXXX") || exit 1
+TMPDIR="$run_dir" MIND_TEST_OUT="$run_dir" CI_LOCAL_LOGS="$run_dir/logs" \
+  setsid --wait scripts/ci_local.sh --only x86,aarch64 \
+  --group 'build (' \
+  --group '=x86: services, storage, audio' --group '=x86: keys, shell, tools' \
+  --group 'update through the link' --group 'the cable with no words' \
+  --group '=aarch64: programs, shell and four CPUs' --group '=aarch64: the link' \
+  --group '=aarch64: the board from a device tree, under U-Boot' < /dev/null
+```
