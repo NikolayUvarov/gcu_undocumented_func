@@ -294,3 +294,15 @@ fn missing_msa_map_and_changed_bdf_length_stop_before_the_next_segment() {
     client.on_rx(&buf[..n]).unwrap();
     assert_eq!(client.build_bdf_segment(&[0; 12], &mut buf), Err(Error::InvalidState));
 }
+
+#[test]
+fn malformed_or_duplicate_success_cannot_advance_wlfw() {
+    for body in [&[2,4,0,0,0,0,0,2,4,0,1,0,1,0][..], &[2,5,0,0,0,0,0,0], &[2,4,0,0,0,0,0,0]] {
+        let mut c = WlfwClient::new(0x8870_0000, 0x20_0000);
+        c.build_ind_register(&mut [0; 64]).unwrap();
+        let mut pkt = vec![2,1,0,0x20,0,if body.len() == 8 && body[1] == 4 { 7 } else { body.len() as u8 },0];
+        pkt.extend_from_slice(body);
+        assert!(matches!(c.on_rx(&pkt), Err(Error::Qmi(qmi::Error::MalformedTlv))));
+        assert!(matches!(c.stage, Stage::Failed(_)));
+    }
+}

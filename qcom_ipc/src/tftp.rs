@@ -1,6 +1,6 @@
 //! Qualcomm TFTP over QRTR (`tqftpserv`, service 4096, version 1, instance 0) (100005-MOB-0045).
 //! Serves read-only firmware files (e.g. `wlanmdsp.mbn`) over QRTR using RFC 1350/2347 plus Qualcomm's
-//! `rsize`, `seek`, `wsize`, `timeoutms` options and error code 9 (end of transfer). WRQ is always refused.
+//! `rsize`, `seek`, `wsize`, `timeoutms` options and error code 9 (end of transfer). WRQ probes under /readwrite/ discard their payload.
 //! Layout follows BSD-3-Clause `linux-msm/tqftpserv` (layouts/options only).
 #![allow(dead_code)]
 
@@ -123,6 +123,7 @@ pub enum Outcome {
 pub struct TftpServer {
     local_prefix: &'static str,
     max_blksize: usize,
+    max_window: usize,
     sessions: [Session; MAX_SESSIONS],
 }
 
@@ -131,8 +132,14 @@ impl TftpServer {
         Self {
             local_prefix,
             max_blksize: if max_blksize < DEFAULT_BLKSIZE { DEFAULT_BLKSIZE } else if max_blksize > MAX_BLKSIZE { MAX_BLKSIZE } else { max_blksize },
+            max_window: MAX_WSIZE,
             sessions: [Session::EMPTY; MAX_SESSIONS],
         }
+    }
+
+    /// The POCO C40 accepted one block per ACK with the 7680-byte firmware transfer.
+    pub const fn jr510(local_prefix: &'static str) -> Self {
+        Self { max_window: 1, ..Self::new(local_prefix, 8192) }
     }
 
     pub fn has_session(&self, local_port: u32) -> bool {
@@ -159,6 +166,7 @@ impl TftpServer {
         A: FnMut() -> u32,
         F: FnMut(u32, u32, u32, &[u8]),
     {
+        if tx_buf.len() < 12 { return Outcome::Refused(ERR_BAD_OPTIONS); }
         if pkt.len() < 2 {
             let n = encode_error(ERR_ILLEGAL_OP, "short packet", tx_buf);
             tx(listen_port, peer_node, peer_port, &tx_buf[..n]);
@@ -231,7 +239,7 @@ impl TftpServer {
                 want_blksize = true;
             } else if k.eq_ignore_ascii_case("wsize") {
                 let Some(val) = parse_usize(v) else { return refuse(listen_port, peer_node, peer_port, ERR_BAD_OPTIONS, "bad wsize", tx_buf, &mut tx); };
-                wsize = val.clamp(1, MAX_WSIZE);
+                wsize = val.clamp(1, self.max_window);
                 want_wsize = true;
             } else if k.eq_ignore_ascii_case("seek") {
                 let Some(val) = parse_usize(v) else { return refuse(listen_port, peer_node, peer_port, ERR_BAD_OPTIONS, "bad seek", tx_buf, &mut tx); };
@@ -255,7 +263,7 @@ impl TftpServer {
                 return refuse(listen_port, peer_node, peer_port, ERR_BAD_OPTIONS, "seek past eof", tx_buf, &mut tx);
             }
             let avail = file_size - seek;
-            match rsize { Some(r) => r.min(avail), None => avail }
+            match rsize { Some(r) if r != 0 => r.min(avail), _ => avail }
         };
         let max_fit = tx_buf.len().saturating_sub(4);
         if !is_wrq && blksize > max_fit { blksize = max_fit.max(8); }
@@ -298,7 +306,9 @@ impl TftpServer {
             ack0[2..4].copy_from_slice(&0u16.to_be_bytes());
             tx(xfer_port, peer_node, peer_port, &ack0);
         } else {
-            self.send_window(slot, store, tx_buf, &mut tx);
+            if let Err(code) = self.send_window(slot, store, tx_buf, &mut tx) {
+                return Outcome::Refused(code);
+            }
         }
         Outcome::Started { local_port: xfer_port }
     }
@@ -342,6 +352,7 @@ impl TftpServer {
                 }
             }
             OP_ACK if !self.sessions[slot].is_write_sink => {
+                if pkt.len() != 4 { return Outcome::Ignored; }
                 // ACK(0) confirms OACK before any DATA was sent; ACK(last_sent) advances to next window or finishes.
                 if self.sessions[slot].sent_eof && code == (self.sessions[slot].last_sent_block as u16) {
                     self.sessions[slot] = Session::EMPTY;
@@ -352,13 +363,16 @@ impl TftpServer {
                 } else if code != (self.sessions[slot].last_sent_block as u16) {
                     // Retransmit starting after the acknowledged block (within the current 16-bit window).
                     let delta = (self.sessions[slot].last_sent_block as u16).wrapping_sub(code) as usize;
-                    if delta < self.sessions[slot].wsize {
-                        self.sessions[slot].next_block = self.sessions[slot].last_sent_block - delta + 1;
-                        self.sessions[slot].sent_eof = false;
+                    if delta > self.sessions[slot].wsize || delta > self.sessions[slot].last_sent_block {
+                        return Outcome::Ignored;
                     }
+                    self.sessions[slot].next_block = self.sessions[slot].last_sent_block - delta + 1;
+                    self.sessions[slot].sent_eof = false;
                 }
-                self.send_window(slot, store, tx_buf, &mut tx);
-                Outcome::Continued
+                match self.send_window(slot, store, tx_buf, &mut tx) {
+                    Ok(()) => Outcome::Continued,
+                    Err(code) => Outcome::Refused(code),
+                }
             }
             OP_ERROR => {
                 self.sessions[slot] = Session::EMPTY;
@@ -368,7 +382,7 @@ impl TftpServer {
         }
     }
 
-    fn send_window<S, F>(&mut self, slot: usize, store: &mut S, tx_buf: &mut [u8], tx: &mut F)
+    fn send_window<S, F>(&mut self, slot: usize, store: &mut S, tx_buf: &mut [u8], tx: &mut F) -> Result<(), u16>
     where
         S: FileStore,
         F: FnMut(u32, u32, u32, &[u8]),
@@ -383,14 +397,19 @@ impl TftpServer {
             }
             let remain = sess.read_limit - rel_off;
             let want = remain.min(sess.blksize);
+            if tx_buf.len() < 4 + want {
+                sess.active = false;
+                return Err(ERR_BAD_OPTIONS);
+            }
             tx_buf[0..2].copy_from_slice(&OP_DATA.to_be_bytes());
             tx_buf[2..4].copy_from_slice(&(blk as u16).to_be_bytes());
             let got = if want > 0 {
-                let mut path_copy = [0u8; MAX_PATH];
-                let plen = sess.path_len;
-                path_copy[..plen].copy_from_slice(&sess.path[..plen]);
-                let pstr = core::str::from_utf8(&path_copy[..plen]).unwrap_or("");
-                store.read_at(pstr, sess.base_offset + rel_off, &mut tx_buf[4..4 + want]).unwrap_or(0)
+                if store.read_at(sess.path_str(), sess.base_offset + rel_off, &mut tx_buf[4..4 + want]) != Some(want) {
+                    sess.active = false;
+                    refuse(sess.local_port, sess.peer_node, sess.peer_port, ERR_NOT_FOUND, "read failed", tx_buf, tx);
+                    return Err(ERR_NOT_FOUND);
+                }
+                want
             } else {
                 0
             };
@@ -402,6 +421,7 @@ impl TftpServer {
                 break;
             }
         }
+        Ok(())
     }
 }
 
@@ -420,6 +440,7 @@ fn refuse<F: FnMut(u32, u32, u32, &[u8])>(
 }
 
 pub fn encode_error(code: u16, msg: &str, out: &mut [u8]) -> usize {
+    if out.len() < 5 { return 0; }
     let m = msg.as_bytes();
     let take = m.len().min(out.len().saturating_sub(5));
     out[0..2].copy_from_slice(&OP_ERROR.to_be_bytes());

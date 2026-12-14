@@ -276,3 +276,77 @@ fn tftp_serves_wlanmdsp_slice_with_options_and_refuses_writes_and_traversal() {
     let missing = build_rrq("/readonly/firmware/image/nonexistent.mbn", "octet", &[]);
     assert_eq!(srv.handle_listen(&mut fs, 4096, 0, 99, &missing, &mut tx_buf, || 0x4200, |_, _, _, _| {}), Outcome::Refused(ERR_NOT_FOUND));
 }
+
+mod qcom_ipc { pub(crate) use crate::qrtr; }
+#[path = "../wcn_wifi/src/replies.rs"]
+mod replies;
+
+#[test]
+fn jr510_firmware_uses_one_confirmed_block_and_keeps_a_stalled_reply() {
+    let mut srv = TftpServer::jr510("fw/");
+    let mut fs = MemFs { files: HashMap::new() };
+    let blob: Vec<u8> = (0..4_041_588).map(|i| (i % 251) as u8).collect();
+    fs.files.insert("fw/wlanmdsp.mbn".into(), blob.clone());
+    let mut buf = [0u8; 8200];
+    let mut q = replies::Replies::EMPTY;
+    let rrq = build_rrq("/readonly/vendor/firmware_mnt/image/wlanmdsp.mbn", "octet",
+        &[("blksize", "7680"), ("wsize", "10"), ("rsize", "4041588")]);
+    assert_eq!(srv.handle_listen(&mut fs, 4096, 0, 69, &rrq, &mut buf, || 4100,
+        |p, n, d, b| q.push(p, n, d, b).unwrap()), Outcome::Started { local_port: 4100 });
+    let (_, oack) = qrtr::decode_packet(q.front().unwrap()).unwrap();
+    assert!(String::from_utf8_lossy(oack).contains("wsize\0\x31\0"));
+    q.sent();
+    for ack in 0..527u16 {
+        let mut send = |p, n, d, b: &[u8]| q.push(p, n, d, b).unwrap();
+        if ack == 0 {
+            for wrong in [1, u16::MAX] {
+                assert_eq!(srv.handle_session(&mut fs, 4100, 0, 69, &build_ack(wrong), &mut buf, &mut send), Outcome::Ignored);
+            }
+        }
+        assert_eq!(srv.handle_session(&mut fs, 4100, 0, 69, &build_ack(ack), &mut buf, send), Outcome::Continued);
+        let (hdr, data) = qrtr::decode_packet(q.front().unwrap()).unwrap();
+        assert_eq!((hdr.src_port, hdr.dst_node, hdr.dst_port), (4100, 0, 69));
+        assert_eq!(u16::from_be_bytes([data[2], data[3]]), ack + 1);
+        let start = ack as usize * 7680;
+        assert_eq!(&data[4..], &blob[start..(start + 7680).min(blob.len())]);
+        if ack == 41 || ack == 526 {
+            let stalled = q.front().unwrap().to_vec();
+            assert_eq!(srv.handle_session(&mut fs, 4100, 0, 69, &build_ack(ack), &mut buf,
+                |p,n,d,b| q.push(p,n,d,b).unwrap()), Outcome::Continued);
+            assert_eq!(q.front().unwrap(), stalled);
+            q.sent();
+            assert_eq!(q.front().unwrap(), stalled);
+        }
+        q.sent();
+        assert!(q.front().is_none());
+    }
+    assert_eq!(srv.handle_session(&mut fs, 4100, 0, 69, &build_ack(527), &mut buf, |_,_,_,_| panic!()), Outcome::Completed);
+}
+
+#[test]
+fn jr510_short_read_and_backpressure_do_not_report_eof_or_overwrite_data() {
+    let mut q = replies::Replies::EMPTY;
+    for port in 1..=8 { q.push(port, 0, 69, &[1]).unwrap(); }
+    assert_eq!(q.push(9, 0, 69, &[2]), Err(qrtr::Error::TableFull));
+    for port in 1..=8 {
+        assert_eq!(qrtr::decode_packet(q.front().unwrap()).unwrap().0.src_port, port);
+        q.sent();
+    }
+    assert_eq!(q.push(9, 0, 69, &[0; 8256]), Err(qrtr::Error::BufferTooSmall));
+    assert!(q.front().is_none());
+    let mut srv = TftpServer::jr510("fw/");
+    let mut fs = MemFs { files: HashMap::new() };
+    fs.files.insert("fw/wlanmdsp.mbn".into(), vec![1; 50]);
+    let mut buf = [0u8; 1024];
+    let rrq = build_rrq("/readonly/firmware/image/wlanmdsp.mbn", "octet", &[("rsize", "0")]);
+    srv.handle_listen(&mut fs, 4096, 0, 69, &rrq, &mut buf, || 4100, |_,_,_,b| {
+        assert!(String::from_utf8_lossy(b).contains("rsize\0\x35\x30\0"));
+    });
+    fs.files.clear();
+    let mut error = false;
+    let outcome = srv.handle_session(&mut fs, 4100, 0, 69, &build_ack(0), &mut buf, |_,_,_,b| {
+        error = b[..2] == OP_ERROR.to_be_bytes();
+    });
+    assert_eq!(outcome, Outcome::Refused(ERR_NOT_FOUND));
+    assert!(error && !srv.has_session(4100));
+}

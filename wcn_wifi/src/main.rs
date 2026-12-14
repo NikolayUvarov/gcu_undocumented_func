@@ -15,6 +15,7 @@ pub use qcom_ipc;
 mod ce;
 mod htc;
 mod jr510;
+mod replies;
 mod wlfw;
 mod wmi_htt;
 
@@ -42,7 +43,7 @@ const MAX_BDF_SIZE: usize = 32 * 1024; // stock JR510 bdwlan.bin is 26328 bytes
 /// Static scratch buffers in `.bss` so the ring-3 service stack stays small.
 struct Scratch {
     mpss_glink: MaybeUninit<Glink<0x4400>>,
-    qrtr_tx: [u8; 8256],
+    replies: replies::Replies,
     wlfw_tx: [u8; 6464],
     rx_copy: [u8; 8256],
     qmi_buf: [u8; 6400],
@@ -52,7 +53,7 @@ struct Scratch {
 
 static mut SCRATCH: Scratch = Scratch {
     mpss_glink: MaybeUninit::uninit(),
-    qrtr_tx: [0; 8256],
+    replies: replies::Replies::EMPTY,
     wlfw_tx: [0; 6464],
     rx_copy: [0; 8256],
     qmi_buf: [0; 6400],
@@ -175,15 +176,18 @@ fn main(_info: &'static BootInfo) {
             resource_type: vote.resource_type,
             resource_id: vote.resource_id,
             kvps: vote.kvps,
-        }, &mut rpm_wire) else { continue };
-        let _ = rpm_glink.send(&mut rpm_link, rpm_ch, &rpm_wire[..len]);
+        }, &mut rpm_wire) else { mind::println!("{} W4: RPM ENCODE FAILED", TAG); return; };
+        if let Err(e) = rpm_glink.send(&mut rpm_link, rpm_ch, &rpm_wire[..len]) {
+            mind::println!("{} W4: RPM SEND FAILED {:?}", TAG, e);
+            return;
+        }
         let mut acked = false;
         for _ in 0..500 {
             if let Ok(Some(GlinkEvent::Data { .. })) = rpm_glink.poll_one(&mut rpm_link) {
                 if let Ok(resp) = rpm::decode_response(rpm_glink.last_rx()) {
                     if resp.msg_id == msg_id {
                         if resp.is_ok() { acked = true; }
-                        else { mind::println!("{} W4: VOTE '{}' REFUSED BY RPM", TAG, vote.label); }
+                        else { mind::println!("{} W4: VOTE '{}' REFUSED BY RPM", TAG, vote.label); return; }
                         break;
                     }
                 }
@@ -230,9 +234,11 @@ fn main(_info: &'static BootInfo) {
 
     let mut router = Router::new(LOCAL_NODE_AP);
     let _ = router.register_server(servloc::SERVICE_ID, servloc::INSTANCE_WORD, servloc::DEFAULT_PORT);
-    let _ = router.register_server(tftp::SERVICE_ID, tftp::INSTANCE_WORD, tftp::DEFAULT_PORT);
+    for instance in [0, tftp::INSTANCE_WORD, 3] {
+        if router.register_server(tftp::SERVICE_ID, instance, tftp::DEFAULT_PORT).is_err() { return; }
+    }
     let servloc = ServLoc::jr510();
-    let mut tftp_srv = TftpServer::new(FIRMWARE_VFS_PREFIX, 8192);
+    let mut tftp_srv = TftpServer::jr510(FIRMWARE_VFS_PREFIX);
     let mut store = VfsStore;
 
     let wlfw_port = router.alloc_port();
@@ -262,7 +268,17 @@ fn main(_info: &'static BootInfo) {
                 if let Some(Ok(n)) = router.next_ctrl(&mut control) { control_len = n; }
             }
             if control_len != 0 {
-                if mpss_glink.send(&mut mpss_link, ch, &control[..control_len]).is_ok() { control_len = 0; }
+                match mpss_glink.send(&mut mpss_link, ch, &control[..control_len]) {
+                    Ok(()) => control_len = 0,
+                    Err(GlinkError::NoRemoteIntent | GlinkError::TxBusy) => {}
+                    Err(e) => { mind::println!("{} W5: QRTR CONTROL FAILED {:?}", TAG, e); return; }
+                }
+            } else if let Some(packet) = scratch.replies.front() {
+                match mpss_glink.send(&mut mpss_link, ch, packet) {
+                    Ok(()) => scratch.replies.sent(),
+                    Err(GlinkError::NoRemoteIntent | GlinkError::TxBusy) => {}
+                    Err(e) => { mind::println!("{} W5: QRTR REPLY FAILED {:?}", TAG, e); return; }
+                }
             } else if let Some(svc) = router.lookup(wlfw::SERVICE_ID, Some(1), Some(0)) {
                 if wlfw_peer.is_some_and(|old| old != svc) {
                     mind::println!("{} W6: WLFW SERVER CHANGED, STOPPING", TAG);
@@ -315,56 +331,25 @@ fn main(_info: &'static BootInfo) {
                 mind::println!("{} W5: GLINK IPCRTR OPEN; QRTR HELLO QUEUED", TAG);
             }
             Ok(Some(GlinkEvent::Data { lcid, len })) if Some(lcid) == ipcrtr_ch => {
-                let copy_len = len.min(scratch.rx_copy.len());
-                scratch.rx_copy[..copy_len].copy_from_slice(&mpss_glink.last_rx()[..copy_len]);
-                if let Ok(RxEvent::Data { src_node, src_port, dst_node, dst_port, payload }) = router.on_rx(&scratch.rx_copy[..copy_len]) {
+                if len > scratch.rx_copy.len() { continue; }
+                scratch.rx_copy[..len].copy_from_slice(&mpss_glink.last_rx()[..len]);
+                if let Ok(RxEvent::Data { src_node, src_port, dst_node, dst_port, payload }) = router.on_rx(&scratch.rx_copy[..len]) {
+                    if dst_node != LOCAL_NODE_AP || src_node != 0 { continue; }
+                    let mut overflow = false;
+                    let mut reply = |sp, dn, dp, data: &[u8]| {
+                        if scratch.replies.push(sp, dn, dp, data).is_err() { overflow = true; }
+                    };
                     if dst_port == servloc::DEFAULT_PORT {
                         if let Ok(rlen) = servloc.handle(payload, &mut scratch.qmi_buf) {
-                            if let Ok(plen) = router.encode_data(dst_port, src_node, src_port, false, &scratch.qmi_buf[..rlen], &mut scratch.qrtr_tx) {
-                                let _ = mpss_glink.send(&mut mpss_link, lcid, &scratch.qrtr_tx[..plen]);
-                            }
+                            reply(dst_port, src_node, src_port, &scratch.qmi_buf[..rlen]);
                         }
                     } else if dst_port == tftp::DEFAULT_PORT && has_vfs {
-                        let local_node = router.local_node();
-                        let _ = tftp_srv.handle_listen(
-                            &mut store,
-                            tftp::DEFAULT_PORT,
-                            src_node,
-                            src_port,
-                            payload,
-                            &mut scratch.tftp_buf,
-                            || router.alloc_port(),
-                            |sp, dn, dp, d| {
-                                let hdr = qcom_ipc::qrtr::Header {
-                                    version: qcom_ipc::qrtr::VERSION_1,
-                                    pkt_type: qcom_ipc::qrtr::PKT_DATA,
-                                    src_node: local_node,
-                                    src_port: sp,
-                                    confirm_rx: 0,
-                                    size: d.len() as u32,
-                                    dst_node: dn,
-                                    dst_port: dp,
-                                };
-                                if let Ok(plen) = qcom_ipc::qrtr::encode_packet(&hdr, d, &mut scratch.qrtr_tx) {
-                                    let _ = mpss_glink.send(&mut mpss_link, lcid, &scratch.qrtr_tx[..plen]);
-                                }
-                            },
-                        );
+                        tftp_srv.handle_listen(&mut store, dst_port, src_node, src_port, payload,
+                            &mut scratch.tftp_buf, || router.alloc_port(), reply);
                     } else if tftp_srv.has_session(dst_port) && has_vfs {
-                        let _ = tftp_srv.handle_session(
-                            &mut store,
-                            dst_port,
-                            src_node,
-                            src_port,
-                            payload,
-                            &mut scratch.tftp_buf,
-                            |sp, dn, dp, d| {
-                                if let Ok(plen) = router.encode_data(sp, dn, dp, false, d, &mut scratch.qrtr_tx) {
-                                    let _ = mpss_glink.send(&mut mpss_link, lcid, &scratch.qrtr_tx[..plen]);
-                                }
-                            },
-                        );
-                    } else if dst_port == wlfw_port && dst_node == router.local_node()
+                        tftp_srv.handle_session(&mut store, dst_port, src_node, src_port, payload,
+                            &mut scratch.tftp_buf, reply);
+                    } else if dst_port == wlfw_port && wlfw_len == 0
                         && wlfw_peer.is_some_and(|peer| (peer.node, peer.port) == (src_node, src_port)) {
                         let prev = wlfw_client.stage;
                         match wlfw_client.on_rx(payload) {
@@ -378,6 +363,10 @@ fn main(_info: &'static BootInfo) {
                             Ok(_) => {}
                             Err(e) => { mind::println!("{} W6: WLFW ERROR {:?}", TAG, e); return; }
                         }
+                    }
+                    if overflow {
+                        mind::println!("{} W5: QRTR RESPONSE QUEUE FULL OR OVERSIZED", TAG);
+                        return;
                     }
                 }
             }

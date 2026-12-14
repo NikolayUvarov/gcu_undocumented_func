@@ -112,6 +112,12 @@ The separate U-Boot run `mob41-w6b-calreport` reached firmware ready on the phon
 
 The WCN3990 model supplies the target CE settings, service routes and shadow write indices to WLAN_CFG. HTC distinguishes READY from suspend, parses eight-byte connect responses and validates a credit trailer before applying it. The Linux protocol reference is in [THIRD_PARTY](../THIRD_PARTY.md). Test with the seven `tests/qcom_*_host.rs` and `tests/wcn_*_host.rs` suites. The phone still needs a verified handoff, grants, mapped DMA rings and IRQs, HTC startup, WMI/HTT station traffic, WPA2 and DHCP. A successful QMI mode reply alone cannot establish connectivity.
 
+## JR510 firmware transfer (2026-12-14, host)
+
+The phone requested a ten-block window. The working U-Boot trace negotiated one block per ACK. MIND now uses that limit on JR510, retains service replies until GLINK accepts them and advertises TFTP at the three instance words seen in that run. The general TFTP server still supports multiple blocks. A repeated ACK can repeat a block, a future ACK cannot skip one, and a failed read no longer sends an empty final block. WLFW accepts exactly one four-byte result and checks the QMI frame length.
+
+The size and block boundaries in the host regression come from the phone's transfer. The test bytes are synthetic. The original ten captured replies and three indications were also replayed locally through the Rust client and the U-Boot parser through FW_READY. The next request was WLAN_CFG, transaction 11. No device-specific data is part of the fixtures. The RAM storage and memory services and the live firmware handoff remain separate integration work.
+
 ## Acceptance criteria
 
 - [x] Each protocol layer has host tests against a model of its remote side (`tests/qcom_*_host.rs`, `tests/wcn_*_host.rs`), auto-run by `scripts/host_tests.sh`.
