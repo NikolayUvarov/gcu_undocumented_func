@@ -358,9 +358,15 @@ impl<'s,'q,'memory,'p,'a,'command,'receive,B:DeviceIo> Service<'s,'q,'memory,'p,
         }Ok(())
     }
     fn progress(&mut self,now:u64)->Result<(),Fatal>{
-        let grace_ms=|p:&Pending,data:&DataSession<'q,'memory,'p,'a,'command,'receive,B>|data.grace_us().saturating_sub(p.grace_us)/1000;
-        if self.pending.as_ref().is_some_and(|p|now>=p.deadline.saturating_add(grace_ms(p,self.owner.as_deref().unwrap()))){
-            if !self.late||self.pending.as_ref().is_some_and(|p|p.call.is_none()){return Err(Fatal::TransmitTimeout(self.data().transmit_seen()))}
+        let expired=|p:&Pending,data:&DataSession<'q,'memory,'p,'a,'command,'receive,B>|
+            now>=p.deadline.saturating_add(data.grace_us().saturating_sub(p.grace_us)/1000);
+        if self.pending.as_ref().is_some_and(|p|(!self.late||p.call.is_none())&&expired(p,self.owner.as_deref().unwrap())){
+            return Err(Fatal::TransmitTimeout(self.data().transmit_seen()))}
+        if self.parked.as_ref().is_some_and(|p|expired(p,self.owner.as_deref().unwrap())){
+            return Err(Fatal::TransmitTimeout(self.data().transmit_seen()))}
+        // 213-DRV-0104: take a ready release on the deadline poll before answering a still-held frame as unacknowledged.
+        if self.pending.is_some(){self.finish_send()?}
+        if self.pending.as_ref().is_some_and(|p|expired(p,self.owner.as_deref().unwrap())){
             let seen=self.data().transmit_seen();let pending=self.pending.as_mut().unwrap();
             pending.deadline=pending.deadline.saturating_add(LATE_MS);let call=pending.call.take().unwrap();
             let attempts=u8::try_from(seen.tries).unwrap_or(15).clamp(1,15);
@@ -380,10 +386,6 @@ impl<'s,'q,'memory,'p,'a,'command,'receive,B:DeviceIo> Service<'s,'q,'memory,'p,
                 self.tx_watch.held=Some(Event::Held{n:self.lates,held:true,ms:now.saturating_sub(began),submitted,at,registers});
             }
         }
-        // 213-DRV-0104: a parked frame not released in LATE_MS stops the service, as a late one does.
-        if self.parked.as_ref().is_some_and(|p|now>=p.deadline.saturating_add(grace_ms(p,self.owner.as_deref().unwrap()))){
-            return Err(Fatal::TransmitTimeout(self.data().transmit_seen()))}
-        if self.pending.is_some(){self.finish_send()?}
         if self.parked.is_some(){self.finish_parked()?}
         // 213-DRV-0091: the frame buffer's full spells.
         let full=self.frames.count==FRAMES;let w=&mut self.tx_watch;
