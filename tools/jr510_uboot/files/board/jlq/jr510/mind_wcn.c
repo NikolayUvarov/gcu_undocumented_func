@@ -1953,7 +1953,7 @@ static int wcn_ce_xfer(ulong pool, u32 index, const u8 *tx, u32 len)
 	ulong start;
 	u32 bytes;
 
-	if (index >= 4 || len > WCN_CE_BUF || rd(wr) != index || rd(ri) != index)
+	if (index >= (tx ? 3 : 8) || len > WCN_CE_BUF || rd(wr) != index || rd(ri) != index)
 		return -1;
 	if (tx) {
 		memcpy((void *)buf, tx, len);
@@ -2014,18 +2014,24 @@ static int wcn_htc_probe(void)
 	writel(16, (void *)(WCN_CE0 + 0x08));
 	clrsetbits_le32(WCN_CE0 + 0x18, BIT(17) | 0xffff, WCN_CE_BUF);
 	writel(16, (void *)(WCN_CE0 + 0x4c));
-	for (i = 0; i < 4; i++) {
+	for (i = 0; i < 8; i++) {
 		const u8 *p = (const u8 *)(pool + SZ_8K + i * WCN_CE_BUF);
 		int n = wcn_ce_xfer(pool, i, NULL, 0);
 
 		if (n < 0)
 			return -1;
 		printf("WCN: CE2 rx=%d ep=%u flags=%x len=%u\n", n, p[0], p[1], get16(p + 2));
-		if (i == 3) {
-			if (n < 16 || p[0] != wmi || get16(p + 2) != n - 8 ||
-			    (get32(p + 8) & 0xffffff) != 0x1001)
+		if (i >= 3) {
+			int event = htc_wmi_event(p, n, wmi);
+
+			printf("WCN: WMI id=%x tag=%u size=%u\n",
+			       get32(p + 8) & 0xffffff, get16(p + 14), get16(p + 12));
+			if (event == 3)
+				continue;
+			if (event != 1)
 				return -1;
-			printf("WCN: WMI SERVICE_READY header tag=%u\n", get16(p + 14));
+			printf("WCN: WMI SERVICE_READY abi=%x.%u chains=%u mem=%u\n",
+			       get32(p + 20), get32(p + 24), get32(p + 52), get32(p + 88));
 			return 0;
 		}
 		if (!htc_control(p, n, service[i], limit, wmi)) {
