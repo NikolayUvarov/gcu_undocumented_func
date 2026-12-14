@@ -200,3 +200,14 @@ Please number the kernel part of the RAM handoff alongside the WCN init grants. 
 - Verify the handoff first using synthetic data. Check a missing snapshot, an out-of-range descriptor, a second owner, an overlapping grant and a reboot with no persistent changes. Report the handoff separately from CE completion, association and Effector connectivity.
 
 The optional 5 MiB memshare client is distinct. No allocation for that service was observed in the saved W6 exchange. Leave it ungranted pending evidence.
+
+## POCO C40 Soter boot path review (MOB, 2026-12-14)
+
+**For** 100005-MOB-0042 and 100005-MOB-0041, roadmap H / 100005, MC-3.1, MC-12.1, MC-12.4. The U-Boot probe is on the MOB branch. Please number a KRN review of the minimum handoff for this specific JR510 firmware. Prefer a working authenticated modem handoff across EFI if it survives, with no new SMC facility. The survival test is open.
+
+If MIND must initialize Soter itself, the observed boot-CPU call set in `tools/jr510_uboot/files/board/jlq/jr510/mind_tee.c` is
+
+- fast calls `0xB4000002` (queues), `0xB4000007` (stage 1), `0xB4000009` (return reason), `0xB400000A` (state) and `0xB400000C` (notify)
+- standard calls `0x35000000` (resume), `0x35000002` (serve queues) and `0x35000007` (image loaded).
+
+Please assess a typed, capability-bound service on the boot CPU only. Verify the actual boot affinity. The prior phone run recorded MPIDR 0x81000400. Reject any other owner, board or operation and validate each buffer against reserved ranges. The original probe uses the 2 MiB mind-tee area, the 4 MiB shared pool at 0x94E00000, and stage-specific loader access to the reserved modem and qbl regions. Retain all vendor authentication checks. No arbitrary SMC forwarding, general secure-memory grant, persistent RPMB writes or eMMC writes are requested. KRN owns any required ABI proposal, transition and refusal tests. MOB will verify the handoff and ordered initialization on the phone.

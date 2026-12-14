@@ -89,3 +89,9 @@ TMPDIR="$run_dir" MIND_TEST_OUT="$run_dir" CI_LOCAL_LOGS="$run_dir/logs" \
   --group '=aarch64: programs, shell and four CPUs' --group '=aarch64: the link' \
   --group '=aarch64: the board from a device tree, under U-Boot' < /dev/null
 ```
+
+## Isolated x86 rerun (2026-12-14, 09b8a17c3)
+
+Both timed-out suites passed in separate four-CPU QEMU processes on LEG9 after a successful x86 build and test-program build. The test runner had its own output directory, no controlling terminal and unchanged timeouts. The audio suite completed the three-note foreground beep, single-channel playback and the level checks. The keys suite reached READY, exercised UART, PS/2, layout changes and console switching. The local output and serial logs are in `~/mind-wt/gadget-out/isolated-20261214/`.
+
+This rerun did not reproduce the previous timeouts. It does not establish the cause, cover the other suites in those groups or replace the sequential multi-architecture run above. Hardware evidence is still the earlier POCO run.

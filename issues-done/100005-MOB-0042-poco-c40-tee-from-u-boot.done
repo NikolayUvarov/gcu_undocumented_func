@@ -1,10 +1,10 @@
-# 100005-MOB-0042 — The POCO C40's TEE from U-Boot: boot it, load the vendor's TAs, start the modem through the verifier
+# 100005-MOB-0042 — The POCO C40's TEE from U-Boot: boot it, load the vendor's TAs, start the modem through the verifier — done
 
-**Type:** porting, research · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-13: Soter booted, read-only RPMB works, vendor TAs loaded, modem authenticated and started in `mob42-pil4` with `RMB_MBA_STATUS 0x3F` and SMEM partitions populated; KRN SMC request next) · **Blocked by:** — · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
+**Type:** porting, research · **Owner:** `MOB` · **Priority:** P1 · **Status:** done (2026-12-14) · **Blocked by:** — · **Roadmap:** H / [100005](../issues/100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
-Stage W3 of [100005-MOB-0041](100005-MOB-0041-poco-c40-own-wifi.md). The phone's Wi-Fi firmware runs on its modem, and the modem is started only through a Trusted Application of the phone's Microtrust TEE (iSEE 3.5, "Soter", in `tos_a`). The maintainer (2026-12-13): «Начни с TEE. Устройство твое, делай с ним все, что необходимо» (start with the TEE; the device is yours, do what is needed). He allowed MIND to talk to the TEE as Android does, including loading the vendor's TA. The order he set: Wi-Fi first, then the Effector agent over it; the cellular functions later. So the modem is started only as far as the WLAN firmware needs.
+Stage W3 of [100005-MOB-0041](../issues/100005-MOB-0041-poco-c40-own-wifi.md). The phone's Wi-Fi firmware runs on its modem, and the modem is started only through a Trusted Application of the phone's Microtrust TEE (iSEE 3.5, "Soter", in `tos_a`). The maintainer (2026-12-13): «Начни с TEE. Устройство твое, делай с ним все, что необходимо» (start with the TEE; the device is yours, do what is needed). He allowed MIND to talk to the TEE as Android does, including loading the vendor's TA. The order he set: Wi-Fi first, then the Effector agent over it; the cellular functions later. So the modem is started only as far as the WLAN firmware needs.
 
 Before MIND gets a kernel path for these calls (a KRN ABI), the protocol is worked out in our U-Boot, which already runs on the phone and returns its console over USB.
 
@@ -58,7 +58,7 @@ RPMB writes remain disabled (`mind_rpmb.c` is read-only); no write was requested
 
 Evidence for this phone and its stock firmware only (MC-12.1); a successful run on one boot image is not a proof for other images or configurations (MC-12.2).
 
-## What MIND will need (asked of KRN when the U-Boot path works end to end)
+## What MIND may need if the modem handoff does not survive EFI
 
 - A kernel path for a ring-3 driver to make exactly these SMCs: fast 0xB4000002, 0xB4000007, 0xB4000009, 0xB400000A, 0xB400000C; standard 0x35000000, 0x35000002, 0x35000007; on the boot CPU (Soter is bound to MPIDR 0x81000400).
 - Grants: the 2 MiB `mind-tee` region and the 4 MiB pool at 0x94E00000 as DMA memory; the modem region (0x80000000, 128 MiB) and the qbl region for the loader.
@@ -69,9 +69,15 @@ Evidence for this phone and its stock firmware only (MC-12.1); a successful run 
 - [x] The client API, the REE services and a TA loaded from the REE's files.
 - [x] The verifier TA reads a modem register.
 - [x] The modem authenticated and started (RMB_MBA_STATUS bit 5).
-- [ ] The KRN request with the exact call set.
+- [x] The KRN request with the exact call set.
 
 ## Related
 
-- [100005-MOB-0041](100005-MOB-0041-poco-c40-own-wifi.md): the Wi-Fi plan, W3.
-- [100005-MOB-0031](100005-MOB-0031-poco-c40-log-over-usb.md): the log a warm reset keeps.
+- [100005-MOB-0041](../issues/100005-MOB-0041-poco-c40-own-wifi.md): the Wi-Fi plan, W3.
+- [100005-MOB-0031](../issues/100005-MOB-0031-poco-c40-log-over-usb.md): the log a warm reset keeps.
+
+## Resolution
+
+The 2026-12-13 U-Boot runs on this POCO C40 established Soter startup, read-only RPMB access, loading the two locally supplied vendor TAs and verified modem startup. The verifier returned success and the recorded MBA status reached 0x3F. See `tools/jr510_uboot/files/board/jlq/jr510/mind_tee.c` and `mind_rpmb.c`.
+
+The [KRN request](../issues/requests-KRN.md#poco-c40-soter-boot-path-review-mob-2026-12-14) at a331cdd54 covers all eight calls and their constraints. Notification 48a27c9db went to KRN. This completes the U-Boot investigation. EFI handoff, potential KRN implementation, MIND-side transport and wireless operation stay open under 100005-MOB-0041 and 100005-MOB-0045.
