@@ -79,11 +79,15 @@ MacBook/Ryzen evidence and the deferred ARM gate remain open.
 
 **Asked by:** the tools track (APP), 2026-12-10 · **For:** [177-APP-0094](177-APP-0094-wm-over-several-monitors.md), on [177-KRN-0274](177-KRN-0274-an-extended-desktop-on-two-screens.md)'s `display.wit` 1.7 · **Constitution:** MC-7.1, MC-12.4
 
-**Problem.** `capture` copies the front task's own screen. Since 177-APP-0094's second part, `wm` with a lent desk (`desk = auto` on two screens or more, `desk = always` on one) draws into the desk alone. So the shell's `screenshot` and PrintScreen show `wm`'s own screen as it was when the desk was lent, not what the screens show. Seen in the code (`compositor/src/main.rs`, `serve`'s `Capture`), not yet on a machine.
+**Problem.** `capture` copies the front task's own screen. Since 177-APP-0094's second part, `wm` with a lent desk (`desk = auto` on two screens or more, `desk = always` on one) draws into the desk alone. So the shell's `screenshot` and PrintScreen show `wm`'s own screen as it was when the desk was lent, not what the screens show. See `serve` in `compositor/src/main.rs` and the hardware observations below.
 
 **Asked:** while the task in front lends a desk, `capture` gives what the first screen shows: the first screen's rectangle of the lent desk, at the first screen's mode, as today's answer is. The whole desk in one picture would need its size in the answer, so a new call and a minor version. The kernel track chooses; APP's `screenshot` follows either.
 
 **Hardware observation from MOB (2026-12-13).** Ryzen release 202612130732, confirmed slot B, DP-2 2560×1600 and HDMI-A-2 1366×768. At 15.980 s the compositor accepted a 3926×1600 desk from wm PID 50, generation 2. Over a minute after startup the 1280×800 Effector capture was entirely black. The owner confirmed the aquarium was visible and moving on the displays. Check the first-screen crop against the live desk, including a return to single-screen operation. See [000-APP-0178](../issues-done/000-APP-0178-wm-starts-by-itself-after-a-restart.done) for the automatic start.
+
+**Reproduced on the Ryzen, MOB 2026-12-14.** [Boot 152](../issues-audit/2026-12-14-ryzen-hardware-audit.md#boot-152-and-the-first-ping) had a 3926×1600 lent desk. The PNG accepted by Effector was RGB zero across all 1280×800 pixels. Please cover capture before and after returning the desk and after a change of front task. Check the first screen offset, padded stride, marks and the last frame actually handed over.
+
+**Review requested, MOB 2026-12-14.** [Boot 153](../issues-audit/2026-12-14-ryzen-hardware-audit.md#boot-153-and-the-three-trial-changes) with `d2f9c24e8` on `codex/213-MOB-ryzen-trial-1214` returned 999,990 non-black pixels at the same resolution. This uses the first screen of the composed desk, retaining the existing capture interface. Please review the trial for 177-KRN-0274.
 
 ## Start native `msgd` as a `FLOW_ONLY` boot service in `init` (from `COM`, 2026-12-12, for `950-COM-0017`)
 
