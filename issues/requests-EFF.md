@@ -165,3 +165,9 @@ Please include this case in the trace and distinguish the stop heartbeat
 from command delivery. No second request was sent.
 
 **Reboot follow-up, MOB 2026-12-14.** [Boot 153](../issues-audit/2026-12-14-ryzen-hardware-audit.md#boot-153-and-the-three-trial-changes) included `924139282` for [750-EFF-0010](750-EFF-0010-reboot.md). The network ACK was accepted before the shutdown heartbeat and 9.67 s before init asked for a restart. The machine returned to Ubuntu. A733 Live and repeated delivery across two MIND boots remain separate cases.
+
+## POCO C40 check-only update discovery (MOB, 2026-12-15)
+
+For [750-EFF-0009](750-EFF-0009-system-update.md), [750-UPD-0020](750-UPD-0020-the-gateways-client-of-the-updater.md) and MOB-0048 on the POCO C40, MC-7.5 and MC-12.3. At 91ebb8029 the gateway's `Request::UpdateCheck` calls `not_yet` even with `update check`. The session's signed `update_agent` bundle path is separate. The POCO Live bench starts both services, and the token-free QEMU peer received a heartbeat and ring log. These do not show update discovery.
+
+Please cover a check-only request through the gateway and agree the trigger and report with UPD and APP. Use the installed owner's channel and keys. No version, channel or signing root supplied by the peer may replace them. Distinguish an absent channel, an unreachable channel, no newer version and a verified offer. Show the list locally. Neither a check, a timeout nor a server request authorizes download or installation. Both need the user's explicit local confirmation for that release. Test no payload transfer on check, denial and restart, and no activation in Live. Please point MOB to the owner and regression suite.
