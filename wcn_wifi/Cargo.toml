@@ -1,0 +1,16 @@
+[package]
+name = "wcn_wifi"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/NikolayUvarov/gcu_undocumented_func"
+
+# Ring-3 Wi-Fi service for the POCO C40 (JLQ JR510 / Qualcomm integrated WCN3990, 100005-MOB-0045).
+# Refuses to run unless lent the exact JR510 regions and compatible string.
+[dependencies]
+libmind = { path = "../libmind" }
+qcom_ipc = { path = "../qcom_ipc" }
+
+[profile.release]
+panic = "abort"
+opt-level = 3
