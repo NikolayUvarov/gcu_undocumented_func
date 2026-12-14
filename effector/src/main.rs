@@ -756,14 +756,16 @@ impl Agent {
                         // An action the gateway serves runs once, for a new command in time whose answer the journal
                         // has room for; any other is denied.
                         let gateway_ok = mind::dev::cap_info(SLOT_GATEWAY).0 == CAP_KIND_ENDPOINT;
+                        let admitted = time();
                         // The benchmark runs a slice at a time between heartbeats; its answer is kept when it ends.
-                        if action == "performance_measure" && self.running.is_none() && session.runnable(&command, time()) {
-                            self.start_bench(id, agent_id, action, program, payload, *expires_unix);
+                        if action == "performance_measure" && self.running.is_none() && session.runnable(&command, admitted) {
+                            self.start_bench(command, admitted);
                             continue;
                         }
                         if self.running.as_ref().is_some_and(|r| &r.id == id) || self.update.as_ref().is_some_and(|u| &u.pending.id == id) { continue; }
-                        let done = if gateway_ok && session.runnable(&command, time()) { self.act(id, action, program, payload, *expires_unix, initiator, reason) } else { None };
-                        let received = match done { Some(done) => session.receive_with(command, time(), done), None => session.receive(command, time()) };
+                        let received = if gateway_ok {
+                            session.dispatch(command, admitted, |at| self.act(command, at, initiator, reason))
+                        } else { session.receive(command, admitted) };
                         self.keep_answer(session, received, id, action);
                     }
                     Outcome::Accepted
@@ -845,13 +847,14 @@ impl Agent {
     }
 
     /// `performance_measure` begun (750-EFF-0016): the server's `duration_seconds`, else 60.
-    fn start_bench(&mut self, id: &str, agent_id: &str, action: &str, program: &str, payload: &str, expires_unix: Option<u64>) {
+    fn start_bench(&mut self, command: session::Command<'_>, received: Time) {
+        let session::Command { id, agent_id, action, program, payload, expires_unix } = command;
         let duration = self.parsed(payload.as_bytes(), wire::duration_seconds).ok().flatten().unwrap_or(60);
         self.pool.cpus = self.last.as_ref().map_or(1, |c| c.cpus);
         let file = File::open_mode(&self.path("bench"), MODE_WRITE | MODE_CREATE | fs::MODE_TRUNCATE).ok();
         self.running = Some(Box::new(Running {
             id: String::from(id), agent_id: String::from(agent_id), action: String::from(action), program: String::from(program),
-            payload: String::from(payload), expires_unix, received: time(), bench: Box::new(bench::Bench::new(duration)), file,
+            payload: String::from(payload), expires_unix, received, bench: Box::new(bench::Bench::new(duration)), file,
             conditions: bench::Conditions::default(), baseline_until: now() + 1000, sample_at: 0,
         }));
         // A baseline second first: what the machine did before the run (the server's cpu_before_percent).
@@ -893,8 +896,9 @@ impl Agent {
 
     /// The action of a command the gateway serves, or `None` for one it does not (answered `denied`).
     #[inline(never)]
-    fn act(&mut self, id: &str, action: &str, program: &str, payload: &str, expires_unix: Option<u64>, initiator: &str, reason: &str) -> Option<session::Final> {
+    fn act(&mut self, command: session::Command<'_>, admitted: Time, initiator: &str, reason: &str) -> Option<session::Final> {
         use session::{Failure, Final};
+        let session::Command { id, action, program, payload, .. } = command;
         // The command's own budget, else the server's default for its kind (services 180 s, screenshots 30 s).
         // `deploy` in its MIND form: a fixed 600 s (contract 1.5, `mind-package-1`).
         let default = match action { "start_service" | "stop_service" | "restart_service" => 180, "screenshot" => 30, "update_agent" => UPDATE_S, "deploy" => PACKAGE_S, _ => ACTION_S };
@@ -909,7 +913,7 @@ impl Agent {
             "collect_file" => self.collect_file(id, payload, &o),
             "deliver_file" => self.deliver_file(id, payload, &o),
             "deploy" => self.deploy(id, payload, &o),
-            "update_agent" => self.update_agent(id, program, payload, expires_unix, &o),
+            "update_agent" => self.update_agent(command, admitted, &o),
             "collect_logs" => self.collect_logs(id, payload, &o),
             "screenshot" => {
                 let opened = gateway::open_screen(GATEWAY, &o);
@@ -1119,8 +1123,9 @@ impl Agent {
     /// before a byte is downloaded. Once staged, the command is kept in the private `update` file and the release applied:
     /// the machine restarts, and `update_step` answers after it. Only what ends before the restart is answered here.
     #[inline(never)]
-    fn update_agent(&mut self, id: &str, program: &str, payload: &str, expires_unix: Option<u64>, o: &gateway::Origin) -> session::Final {
+    fn update_agent(&mut self, command: session::Command<'_>, admitted: Time, o: &gateway::Origin) -> session::Final {
         use session::{Failure, Final};
+        let session::Command { id, payload, .. } = command;
         // A live boot keeps nothing across the restart an update asks for: its answer would be lost (205-EFF-0042).
         if self.volatile {
             mind::println!("EFFECTOR: {}: NO UPDATE ON A LIVE BOOT: THE STATE IS VOLATILE, AND THE ANSWER WOULD NOT OUTLIVE THE RESTART", id);
@@ -1146,10 +1151,7 @@ impl Agent {
         }
         let running = gateway::update_state(GATEWAY).map_or(0, |s| s.running);
         let boot_unix = mind::rtc::unix_time().map(|t| t.saturating_sub(now() as u64 / 1000));
-        let pending = update::Pending {
-            id: String::from(id), agent_id: self.agent_id.clone(), action: String::from("update_agent"), program: String::from(program), payload: String::from(payload),
-            expires_unix, received_unix: server_unix(), at_ms: now() as u64, boot_unix, running, staged,
-        };
+        let pending = update::Pending::new(command, admitted, now() as u64, boot_unix, running, staged);
         // Kept and flushed before the apply: the restart leaves no time after it.
         let kept = update::write(&pending).is_some_and(|text| {
             File::open_mode(&self.path("update"), MODE_WRITE | MODE_CREATE | fs::MODE_TRUNCATE).and_then(|mut f| { f.write_at(0, text.as_bytes())?; f.flush() }).is_ok()

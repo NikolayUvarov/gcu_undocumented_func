@@ -306,6 +306,12 @@ impl Session {
         oldest.map(|(slot, _)| (slot, true))
     }
 
+    // Queue expiry is checked at admission, even when the action finishes much later (751-EFF-0023).
+    pub fn dispatch(&mut self, command: Command<'_>, admitted: Time, act: impl FnOnce(Time) -> Option<Final>) -> Result<Accepted, Error> {
+        let done = if self.runnable(&command, admitted) { act(admitted) } else { None };
+        self.receive_with(command, admitted, done.unwrap_or(Final::Denied))
+    }
+
     pub fn receive(&mut self, command: Command<'_>, now: Time) -> Result<Accepted, Error> { self.receive_with(command, now, Final::Denied) }
 
     /// As `receive`, with `done` as a new command's answer (what its action did); an expired one stays `expired`.
