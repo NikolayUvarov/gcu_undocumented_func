@@ -35,7 +35,7 @@ An audit's results are evidence of what was reviewed at that commit, not a proof
 
 | File | What |
 |---|---|
-| [2026-12-14-ryzen-hardware-audit.md](2026-12-14-ryzen-hardware-audit.md) | Ryzen 9 5900HX boots 149–151, USB-C replug, Wi-Fi recovery and latency, Effector485, wake delays, display, disk mapping, TPM, audio and Linux Radeon reference |
+| [2026-12-14-ryzen-hardware-audit.md](2026-12-14-ryzen-hardware-audit.md) | Ryzen 9 5900HX boots 149–153, USB-C replug, capture and reboot fixes, slot A update, first ping, persistent Wi-Fi delays, Effector485, wake delays, display, disk mapping, TPM, audio and Linux Radeon compute results |
 | [2026-12-11-board-task-status-audit.md](2026-12-11-board-task-status-audit.md) | H5/Zero 3 landed-code and board-evidence reconciliation; stale blockers removed, remaining hardware criteria preserved |
 | [2026-12-09-orangepi4pro-nvme-boot-prep.md](2026-12-09-orangepi4pro-nvme-boot-prep.md) | A733 NVMe GPT, verified Ubuntu clone and reserved MIND half; SD-loader/NVMe-root boot and next-restart SD return verified on 2026-12-10 |
 | [2026-12-09-orangepi4pro-a733-audit.md](2026-12-09-orangepi4pro-a733-audit.md) | A733 live hardware inventory, UEFI/layout and DT blockers, Ubuntu NPU execution baseline, native support limits and owner requests |
