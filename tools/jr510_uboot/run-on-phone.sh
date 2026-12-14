@@ -12,6 +12,7 @@
 #   --mode iso|mbr      iso (default): a live boot from memory; mbr: a disk, so MIND looks for its volume on its disks
 #   --sd                U-Boot powers and reads the microSD before MIND (the SD host then starts as U-Boot left it)
 #   --usbhost           U-Boot starts USB host mode before MIND (an OTG adapter in the phone: hands)
+#   --usbtest           U-Boot tries the USB host's variants before MIND, its parts A and B (100005-MOB-0044, hands)
 #   --swap              write, but do not restart: the phone has one USB-C port, so the maintainer takes the PC's cable
 #                       out, puts the OTG adapter in and restarts the phone himself (Power held about 10 s); the script
 #                       holds the lock and waits up to --swap-minutes (default 90) for the phone to leave and come back
@@ -59,6 +60,7 @@ while (($#)); do
         --mode) MODE="${2:?}"; shift 2 ;;
         --sd) SD=1; shift ;;
         --usbhost) USBHOST=1; shift ;;
+        --usbtest) USBHOST=2; shift ;;
         --swap) SWAP=1; shift ;;
         --swap-minutes) SWAP_MINUTES="${2:?}"; shift 2 ;;
         --gadget) GADGET="${2:?}"; shift 2 ;;
@@ -93,7 +95,8 @@ say "building the volume from $SOURCE"
 args=("$SOURCE" --out "$RUN/vendor_boot-mind.img" --minutes "$MINUTES" --mode "$MODE" --gadget "$GADGET")
 [[ -n $AUTORUN ]] && args+=(--autorun "$AUTORUN")
 ((SD)) && args+=(--sd)
-((USBHOST)) && args+=(--usbhost)
+((USBHOST == 1)) && args+=(--usbhost)
+((USBHOST == 2)) && args+=(--usbtest)
 python3 "$HERE/ramvol.py" "${args[@]}" | tee -a "$OUT_LOG"
 if ((BUILD_ONLY)); then say "built: $RUN/vendor_boot-mind.img and $RUN/vendor_boot-mind.vol"; exit 0; fi
 fi
