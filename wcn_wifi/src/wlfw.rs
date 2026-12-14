@@ -348,7 +348,13 @@ impl WlfwClient {
 
     fn receive(&mut self, msg: &[u8]) -> Result<Stage, Error> {
         let (hdr, r) = TlvReader::parse(msg)?;
+        if qmi::HEADER_SIZE + hdr.len as usize != msg.len() {
+            return Err(qmi::Error::MalformedTlv.into());
+        }
         if hdr.msg_type == MsgType::Indication {
+            if hdr.msg_id == MSG_FW_READY_IND && hdr.len != 0 {
+                return Err(qmi::Error::MalformedTlv.into());
+            }
             match hdr.msg_id {
                 MSG_FW_READY_IND if matches!(self.stage, Stage::WaitCalReport | Stage::WaitFwReady) => self.fw_ready_seen = true,
                 MSG_MSA_READY_IND => { self.msa_ready_ind_seen = true; }
@@ -364,10 +370,12 @@ impl WlfwClient {
         if self.pending_txn == 0 || hdr.txn_id != self.pending_txn {
             return self.fail(Error::TxnMismatch { expected: self.pending_txn, got: hdr.txn_id });
         }
-        let res = match r.find_result() {
-            Some(v) => v,
-            None => return self.fail(Error::MissingResult),
-        };
+        let mut results = r.iter().filter(|(tag, _)| *tag == qmi::TLV_RESULT);
+        let (_, raw) = results.next().ok_or(Error::MissingResult)?;
+        if raw.len() != 4 || results.next().is_some() {
+            return Err(qmi::Error::MalformedTlv.into());
+        }
+        let res = QmiResult::decode(raw)?;
         if !res.is_ok() {
             return self.fail(Error::QmiFailure(hdr.msg_id, res.error));
         }
