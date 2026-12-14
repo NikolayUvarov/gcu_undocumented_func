@@ -134,6 +134,8 @@ and the agent logged the confirmed version at 25.032 s. The separate
 [store quota report](351-UPD-0061-the-running-release-kept-after-a-quota-refusal.md)
 did not occur on Ryzen.
 
+**Follow-up, MOB 2026-12-14.** [Boot 153](../issues-audit/2026-12-14-ryzen-hardware-audit.md#boot-153-and-the-three-trial-changes) reproduced the false expiry. EFF candidate `446f439f0` passed the short-queue QEMU check. Verify a new installation started by the corrected agent. No old record was rewritten.
+
 ## Live reboot result after a ring transfer (MOB, 2026-12-13)
 
 For [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md),
@@ -161,3 +163,5 @@ The stop heartbeat was accepted. No corresponding command ACK line
 was observed. The server timed out after 45 s and Ubuntu returned.
 Please include this case in the trace and distinguish the stop heartbeat
 from command delivery. No second request was sent.
+
+**Reboot follow-up, MOB 2026-12-14.** [Boot 153](../issues-audit/2026-12-14-ryzen-hardware-audit.md#boot-153-and-the-three-trial-changes) included `924139282` for [750-EFF-0010](750-EFF-0010-reboot.md). The network ACK was accepted before the shutdown heartbeat and 9.67 s before init asked for a restart. The machine returned to Ubuntu. A733 Live and repeated delivery across two MIND boots remain separate cases.

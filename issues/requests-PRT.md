@@ -11,3 +11,5 @@ MOB's AArch64 ELF instruction visibility at the firmware handoff (2026-12-10) be
 ## Ryzen disk identification (MOB, 2026-12-14)
 
 For [213](213-amd-ryzen-pc.md), MC-12.1 and MC-12.3. The [current mapping](../issues-audit/2026-12-14-ryzen-hardware-audit.md#disks-and-tpm) reverses the operating systems in the October instructions. Ubuntu root is on the Netac at 04:00.0. The Patriot at 01:00.0 carries the Windows layout. Please update the current handoff and references to the historical run rules so that both internal disks stay out of write tests. Identify the boot target by controller and partition identity instead of disk number. Reconcile the remaining-work list with [213-DRV-0060](../issues-done/213-DRV-0060-the-ryzens-second-nvme-and-its-analog-sound.done) and the hardware evidence for the open issues.
+
+**Verified twice on 2026-12-14.** The same Netac at 04:00.0 held the Ubuntu root. Linux named it nvme1n1 before boot 152, nvme0n1 afterwards and nvme1n1 after boot 153. A saved device ordinal would have selected the other disk. Keep controller and model checks even for a repeated setup.
