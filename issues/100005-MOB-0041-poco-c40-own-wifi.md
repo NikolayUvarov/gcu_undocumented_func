@@ -1,6 +1,6 @@
 # 100005-MOB-0041 — The POCO C40's own Wi-Fi: the integrated WCN behind the modem, what MIND needs, and the first probe
 
-**Type:** research, porting · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-14: W1 through FW_READY observed on the real POCO C40 from our U-Boot with zero Linux — RPM-SMD 9 votes incl. IPA clock, TEE+PIL modem auth, SMEM/SMP2P/GLINK/QRTR, RMTFS RAM-only, SERVLOC, TFTP 4,041,588 B `wlanmdsp.mbn`, and WLFW `IND_REGISTER` -> `MSA_INFO` -> `MSA_READY_IND(0x2b)` -> `MSA_READY` -> `CAP` -> `BDF_DOWNLOAD` (`bdwlan.bin`) -> `CAL_REPORT(0x26)` -> `PIN_CONNECT_RESULT_IND(0x2c)` -> **`FW_READY_IND(0x21)`** in run `20261213T193047Z-mob41-w6b-calreport`; WLAN_CFG and WLAN_MODE hardware check pending) · **Blocked by:** [KRN handoff and RAM ownership](requests-KRN.md#poco-c40-modem-ram-and-wi-fi-handoff-mob-2026-12-14) for MIND · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
+**Type:** research, porting · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-15: real POCO C40 U-Boot through both WLAN_CFG and WLAN_MODE acknowledgements, CE2 has a pending descriptor, W7 in progress) · **Blocked by:** [KRN handoff and RAM ownership](requests-KRN.md#poco-c40-modem-ram-and-wi-fi-handoff-mob-2026-12-14) for MIND · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -213,10 +213,16 @@ Implemented W4–W6 bring-up in `tools/jr510_uboot/files/board/jlq/jr510/mind_wc
 
 The USB gadget and host changes are integrated on the test branch. The opt-in `mind_wcn cfg` sends the WCN3990 copy-engine, service and shadow tables and then mission mode using the same request bytes as 100005-MOB-0045. A pending GLINK request stays queued until a suitable remote buffer and FIFO space are available. The probe checks the WLFW endpoint, transaction, message, TLV bounds and QMI result. A negative response or timeout leaves the probe incomplete.
 
-The last hardware result is still FW_READY from the 2026-12-13 run. The firmware's acceptance of both new requests, DMA completions, interrupts, network association, DHCP and Effector on this handset all need their own observations.
+Before the first configuration run, the last hardware result was FW_READY on 2026-12-13. See the subsequent runs below for the configuration responses.
 
 ### Configuration checks on 2026-12-14
 
 U-Boot built with verification enabled at e80743a21. The binary SHA-256 was `d8cd0b3181c3ca3e68af8e60cbf987c27d2e3c04a4f452290f3896284baf8f48`. The Android wrapper was `7d0f2de226ca37e22070462bfff7ed28ca9bb12b45508ac51957a855f4b9b512`. The generated request sizes are 574 and 18 bytes. The C host check passed with address and undefined-behaviour sanitizers. Both host parsers accepted 10 responses and 3 indications replayed from the December 13 W6 trace. Rust then issued WLAN_CFG transaction 11 in the host model. The WCN and IPC suites passed 25 tests on b0e95a935. The earlier build at 5056ef32d with the same U-Boot hash reached EL2 and read the synthetic SMEM v12 fixture with two partitions and socinfo ID 494 in QEMU. The fixture has no working PMIC, SD host or modem.
 
 [W3](../issues-done/100005-MOB-0042-poco-c40-tee-from-u-boot.done) is complete for U-Boot. Verify the EFI handoff before requesting a native implementation of the fallback. Verify [RAM ownership](requests-KRN.md#poco-c40-modem-ram-and-wi-fi-handoff-mob-2026-12-14) independently. No new hardware response is claimed here.
+
+### Firmware accepts the host configuration (2026-12-15 Moscow)
+
+- At 97a5f2a40 (fast-test merge 469110b42), run `20261214T212311Z-mob41-w6c-cfg` on the unlocked POCO C40, the checked 7d0f2de2… image in boot_a accepted both QMI responses. After CAL_REPORT, FW_READY and the 574-byte WLAN_CFG (0x23, transaction 11), the 18-byte WLAN_MODE (0x22, transaction 12) also returned success. The modem used the stock signed images and RAM-only EFS. The phone returned to stock fastboot.
+- Run `20261214T213024Z-mob41-w7b-sd-ce` repeated both acknowledgements. CE0's firmware destination ring has 32 entries and CE2's firmware source ring has 64. Both firmware write indices were 1 and both read indices 0. The host halves were empty. These registers alone do not identify the queued message. The opt-in HTC diagnostic checks the peer rings and performs bounded transfers in a reserved pool.
+- The 14.6 GiB microSD (4-bit, three MBR partitions) has BOOTAA64.EFI, kernel.elf and init.elf on partition 1. Neither MIND/BOOT0 nor MIND/BOOT1 exists. The installed RAM volume cannot hold a durable slot update. Verify the native MIND card driver and prepare a separate signed slot layout before testing update and rollback. The above checks did not write the card.

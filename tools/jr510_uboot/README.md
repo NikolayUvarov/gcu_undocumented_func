@@ -36,9 +36,11 @@ It fetches U-Boot v2026.10 into `~/.cache/mind/jr510-uboot` (never into this rep
 
 ## Optional WLFW configuration probe (100005-MOB-0041)
 
-The default SMEM diagnostic reads the handoff. Only the manual probe starts the modem services. After the existing W6 steps with the matching local firmware and RAM-only EFS, `mind_wcn serve` stops at firmware readiness. The separate `mind_wcn cfg b3000000 3dab74 b3500000 b3400000 66d8` uses that same layout and continues through WLAN_CFG and WLAN_MODE. It waits for CAL_REPORT success and FW_READY in either order. A matching WLAN_MODE ACK only confirms the configuration exchange. No copy engine is started and no access point is joined.
+The default SMEM diagnostic reads the handoff. Only the manual probe starts the modem services. After the existing W6 steps with the matching local firmware and RAM-only EFS, `mind_wcn serve` stops at firmware readiness. The separate `mind_wcn cfg b3000000 3dab74 b3500000 b3400000 66d8` uses that same layout and continues through WLAN_CFG and WLAN_MODE. It waits for CAL_REPORT success and FW_READY in either order. A matching WLAN_MODE ACK only confirms the configuration exchange. The cfg command leaves both host rings untouched.
 
-The build uses `wlfw_requests.rs` and MIND's Rust encoder for the two requests. The diagnostic supplies the live transaction numbers. Neither firmware nor EFS is part of the build. Check the generated layouts and response parser on a host after building with `--work "$work"` by running
+For the phone bench only, replace `cfg` with `htc` in that same command. After WLAN_MODE succeeds it checks the two firmware rings in the WLAN MSA and refuses an unexpected head, length or live host ring. It reserves 64 KiB at 0xb7000000, immediately beyond the fastboot buffer, in LMB and EFI. It posts one receive buffer to CE2, waits for HTC READY, then uses CE0 to connect WMI and HTT and finish HTC setup. Each transfer polls the read index for at most one second. The last check looks for the WMI SERVICE_READY event header. No network is joined. Return to stock fastboot via `mind_fastboot` after this command, even on failure. The DMA pool stays reserved until reset. Do not chain into an OS from this diagnostic.
+
+The build uses `wlfw_requests.rs` and MIND's Rust encoder for QMI and HTC control requests. The diagnostic supplies the live transaction numbers. Neither firmware nor EFS is part of the build. Check the generated layouts and response parser on a host after building with `--work "$work"` by running
 
 ```sh
 cc -std=c11 -Wall -Wextra -Werror -I"$work/src/board/jlq/jr510" tools/jr510_uboot/wlfw_check.c -o "$work/wlfw_check"

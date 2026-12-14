@@ -1,4 +1,4 @@
-//! Generate the JR510 diagnostic's two fixed QMI requests using MIND's encoder.
+//! Generate the JR510 diagnostic's QMI and HTC requests using MIND's encoder.
 #![allow(dead_code)]
 #[path = "../../qcom_ipc/src/shm.rs"]
 pub mod shm;
@@ -13,6 +13,9 @@ mod qcom_ipc {
 mod wlfw;
 #[path = "../../wcn_wifi/src/ce.rs"]
 mod ce;
+
+#[path = "../../wcn_wifi/src/htc.rs"]
+mod htc;
 
 fn main() {
     let mut client = wlfw::WlfwClient::new(0x88700000, 0x200000);
@@ -39,4 +42,23 @@ fn main() {
         println!("}};");
     }
     assert_eq!(client.stage, wlfw::Stage::MissionReady);
+    // Endpoint numbers come from the phone. Only the outgoing control bytes are fixed.
+    let mut h = htc::Htc::new();
+    h.on_rx(&[0, 0, 8, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 4, 9, 0]).unwrap();
+    for (seq, (name, svc, ep)) in [("wmi", htc::SVC_WMI_CONTROL, 1), ("htt", htc::SVC_HTT_DATA, 2), ("setup", 0, 0)].into_iter().enumerate() {
+        let n = if svc == 0 {
+            h.build_setup_complete(&mut req).unwrap()
+        } else {
+            let n = h.build_connect_service(svc, &mut req).unwrap();
+            let [lo, hi] = svc.to_le_bytes();
+            h.on_rx(&[0, 0, 8, 0, 0, 0, 0, 0, 3, 0, lo, hi, 0, ep, 0, 4]).unwrap();
+            n
+        };
+        req[5] = seq as u8;
+        println!("static const u8 htc_{name}[] = {{");
+        for byte in &req[..n] {
+            print!("0x{byte:02x},");
+        }
+        println!("\n}};");
+    }
 }
