@@ -123,3 +123,20 @@ SD and Ethernet working. MOB supplies the binding and controller model.
 For the already numbered [178-KRN-0341](178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md),
 please review [the proposed accelerator boundary](178-DRV-0139-the-a733s-viplite-npu-behind-178s-interface.md#proposed-split-for-review-2026-12-13),
 especially isolation assumptions and quarantine after an unconfirmed DMA stop.
+
+## `mcopy` hangs forever on `/dev/tty` when copying to an existing Unix file in `qemu_smoke.py` (MOB, 2026-12-14)
+
+**For:** CI / `tests/qemu_smoke.py` · **Roadmap:** A, II · **Constitution:** MC-12.1
+
+**Problem.** During `scripts/ci_local.sh --only host,aarch64` (group `aarch64: network, TLS and Effector`, run on LEG9 2026-12-13/14), `mcopy` hung for 6 h 53 m waiting on `/dev/tty` (fd 4 -> `/dev/tty`, state `S+`, `wchan=wait_woken`) at `tests/qemu_smoke.py:20910`:
+
+```python
+out = Path(temp) / "RANDOM.out"
+subprocess.run(["mcopy", "-o", "-i", part, "::MIND/RANDOM", str(out)], env=MTOOLS_ENV, check=True, capture_output=True)
+```
+
+In GNU `mtools`, `-o` overwrites MS-DOS targets, whereas copying **out** of a FAT image to an already-existing Unix host file still prompts via `open("/dev/tty", O_RDWR)` (ignoring redirected `stdin`) unless the destination is removed first or `-D o` / `-D O` is passed. Because `held()` is called more than once with the same `RANDOM.out` (and polling loops at lines 5658 and 5764 also reuse `copied`), any CI run with a controlling terminal (`/dev/tty` open, e.g., local PTY or agent shell) hangs indefinitely instead of overwriting or failing fast.
+
+**Asked:**
+1. Unlink host destination files before `mcopy` (or pass `-D o` / use `mtype` for reading a single file out of FAT) in `tests/qemu_smoke.py` (`held()` at line 20910, and the loops at lines 5658 and 5764).
+2. Run `mtools` helpers (`mcopy`, `mmd`, `mdel`, `mtype`) in `tests/` and `scripts/` with `stdin=subprocess.DEVNULL`, `start_new_session=True` (so `/dev/tty` cannot be opened), and a bounded `timeout=` so an unexpected prompt always fails fast instead of stalling a gate.
