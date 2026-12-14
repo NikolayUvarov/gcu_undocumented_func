@@ -130,7 +130,7 @@ especially isolation assumptions and quarantine after an unconfirmed DMA stop.
 
 ## POCO C40 (JR510) `wcn_wifi` boot image, MMIO/DMA regions and IRQs in init (MOB, 2026-12-13)
 
-**For:** [100005-MOB-0045](100005-MOB-0045-jr510-wlan-stack.md) and `100005-MOB-0041` (W4–W8) · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1, MC-12.2
+**For:** [100005-MOB-0045](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/5deae1a24/issues/100005-MOB-0045-jr510-wlan-stack.md) and `100005-MOB-0041` (W4–W8) · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1, MC-12.2
 
 Please number (and optionally delegate to MOB, following [100005-KRN-0361](../issues-done/100005-KRN-0361-poco-c40-init-grants.done)) init's grants and boot-image wiring for `wcn_wifi` (`wcn_wifi/Cargo.toml`, `qcom_ipc/`) on the POCO C40 (`jlq,jr510` / `xiaomi,frost`) only, bound to the exact tuple of its stock DTB nodes:
 
