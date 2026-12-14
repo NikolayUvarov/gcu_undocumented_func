@@ -30,6 +30,14 @@ static void check_htc(void)
 	u8 radio[52] = {1, 0, 44, 0, 0, 0, 0, 0, 2, 0, 0, 0, 36, 0, 35, 0};
 	u8 credit[16] = {1, 2, 8, 0, 8, 0, 0, 0, 1, 4, 0, 0, 1, 1, 0, 0};
 
+	u8 extended[448] = {1, 0, 184, 1, 0, 0, 0, 0, 9, 64, 0, 0, 76, 0, 172, 1};
+
+	extended[92] = 96;
+	extended[93] = 1;
+	extended[94] = 18;
+	assert(htc_wmi_event(extended, 448, 1) == 4);
+	extended[8] = 8;
+	assert(htc_wmi_event(extended, 448, 1) < 0);
 	assert(sizeof(wmi_init) == 228 && get16(wmi_init + 2) == 220);
 	assert(wmi_init[0] == 1 && wmi_init[8] == 1 && get16(wmi_init + 14) == 74);
 	assert(htc_credit_only(credit, 16, 1));
