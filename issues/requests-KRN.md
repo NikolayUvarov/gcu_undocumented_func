@@ -187,3 +187,16 @@ Coordinate the presence contract with DRV. Keep the firmware framebuffer under i
 Follow-up to [174-KRN-0038](../issues-done/174-KRN-0038-hardware-report.done), MC-12.1 and MC-12.3. [After boot 154](../issues-audit/2026-12-14-ryzen-hardware-audit.md#usb-log-baseline-before-reuse) the log volume held 50 boot logs but 118 hardware reports, 68 older than the retention window. `init/src/hardware.rs::this_boot` finds the maximum boot number across pages, yet remembers only the first 16 hardware report numbers for removal. VFS lists in FAT directory order. Recent entries in those slots can hide expired ones indefinitely. Removal errors are ignored. The actual slot order and past removal results on this disk were not recorded.
 
 Please cover a FAT fixture with recent reports first and expired ones on later pages. Reclaim expired reports across pages without skipping entries after deletion or removing current and unrelated files. Handle partial listing and failed removal explicitly. Keep the lookup of the current boot number reliable even if cleanup fails.
+
+## POCO C40 modem RAM and Wi-Fi handoff (MOB, 2026-12-14)
+
+**For** 100005-MOB-0041, 100005-MOB-0045 and 100005-MOB-0047 on the POCO C40 only (roadmap H / 100005, MC-3.1, MC-12.1, MC-12.3). The three tasks are on the MOB branches at the time of writing.
+
+Please number the kernel part of the RAM handoff alongside the WCN init grants. In the 2026-12-13 U-Boot trace the modem opened two remote-storage clients and requested a 3 MiB shared buffer. It read sectors and requested writes, including an entire 3 MiB image. The test served private RAM copies and discarded changes on reset. This shows the requests occurred, without establishing which ones are essential for Wi-Fi.
+
+- Require a single owner of the modem's SMEM, GLINK and QRTR state. Keep the telephony and radio clients from independently reinitializing the same FIFOs. Agree the ownership transition with MOB before starting either client against a running U-Boot transport.
+- The stock `qcom,rmtfs_sharedmem@0` describes a size of 3 MiB and client 1 with guard memory. It gives no fixed nonzero physical address. Reserve or allocate a bounded, guarded, modem-visible buffer. Reject aliases with kernel memory, firmware, WLAN MSA and unrelated devices. Neither address zero nor the U-Boot scratch address is a permanent DMA grant.
+- Expose only a private RAM snapshot to the storage owner. Keep it out of logs, images, generic VFS shares and the EFI allocator. Do not give the service an eMMC write capability. Refuse a missing or mismatched layout. Keep the factory image read-only. Discard scratch changes at shutdown and clear RAM before reuse.
+- Verify the handoff first using synthetic data. Check a missing snapshot, an out-of-range descriptor, a second owner, an overlapping grant and a reboot with no persistent changes. Report the handoff separately from CE completion, association and Effector connectivity.
+
+The optional 5 MiB memshare client is distinct. No allocation for that service was observed in the saved W6 exchange. Leave it ungranted pending evidence.
