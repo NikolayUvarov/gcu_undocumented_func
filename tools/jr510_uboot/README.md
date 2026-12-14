@@ -42,6 +42,8 @@ For the phone bench only, replace `cfg` with `htc` in that same command. After W
 
 The separate `wmi` variant also checks the one-chain JR510 firmware ABI, zero requested memory chunks and CE3 state before sending one WMI_INIT. It polls a bounded number of CE2 frames for WMI READY, checks status and a unicast address, and never prints the address. No vdev, scan, association or data traffic is requested. Use the same reset procedure.
 
+The opt-in `station` variant first asks modem DMS for the WLAN address after FW_READY. Only a single valid unicast value can be sent to the volatile WLFW service before WLAN_CFG. Require its acknowledgement and an exact address match at WMI READY. The address is never printed. This is a bring-up check only. It ends before scan and uses the same mandatory reset.
+
 The build uses `wlfw_requests.rs` and MIND's Rust encoder for QMI and HTC control requests. The diagnostic supplies the live transaction numbers. Neither firmware nor EFS is part of the build. Check the generated layouts and response parser on a host after building with `--work "$work"` by running
 
 ```sh

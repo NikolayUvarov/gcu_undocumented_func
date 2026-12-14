@@ -19,6 +19,34 @@ static u16 get16(const u8 *p)
 #include "wlfw_requests.h"
 #include "files/board/jlq/jr510/htc_probe.h"
 
+static void check_dms(void)
+{
+	u8 reply[34] = { 2, 1, 0, 0x5c, 0, 17, 0, 2, 4, 0, 0, 0, 0, 0,
+			 0x10, 7, 0, 6, 2, 1, 2, 3, 4, 5 };
+	u8 mac[6], req[16];
+	u32 i;
+
+	assert(sizeof(dms_get_wlan) == 14 && dms_get_wlan[3] == 0x5c);
+	assert(dms_wlan_addr(reply, 24, mac) && !memcmp(mac, reply + 18, 6));
+	wlfw_mac_request(req, 0x321, mac);
+	assert(get16(req + 1) == 0x321 && get16(req + 3) == 0x33 && get16(req + 5) == 9);
+	assert(req[7] == 0x10 && get16(req + 8) == 6 && !memcmp(req + 10, mac, 6));
+	for (i = 0; i < 24; i++)
+		assert(!dms_wlan_addr(reply, i, mac));
+	memcpy(reply + 24, reply + 14, 10);
+	reply[5] = 27;
+	assert(!dms_wlan_addr(reply, 34, mac));
+	reply[5] = 17;
+	for (i = 0; i < 19; i++) {
+		reply[i] ^= 1;
+		assert(!dms_wlan_addr(reply, 24, mac));
+		reply[i] ^= 1;
+	}
+	memset(reply + 18, 0, 6);
+	assert(!dms_wlan_addr(reply, 24, mac));
+	assert(mac[0] == 2 && mac[5] == 5);
+}
+
 static void check_htc(void)
 {
 	u8 ready[20] = {0, 0, 12, 0, 0, 0, 0, 0, 1, 0, 3, 0, 0, 4, 9, 0};
@@ -140,6 +168,7 @@ int main(void)
 	extra[15] = 5;
 	assert(!wlfw_ack(extra, sizeof(extra), 11, 0x23));
 	assert(!wlfw_expected(7) && !wlfw_expected(9) && !wlfw_expected(11));
+	check_dms();
 	check_htc();
 	puts("JR510 HTC and WLFW request layouts, READY ordering and response checks passed");
 	return 0;
