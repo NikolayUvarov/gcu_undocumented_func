@@ -1927,6 +1927,7 @@ done611:
 
 #define WCN_CE0		0x2ca40000UL
 #define WCN_CE2		0x2ca42000UL
+#define WCN_CE3		0x2ca43000UL
 #define WCN_CE_BUF	2048U
 
 /* Only fresh firmware with a queued READY and empty host rings may take this path. */
@@ -1945,15 +1946,16 @@ static bool wcn_ce_fresh(void)
 /* Use disjoint cache lines for TX, RX and their payloads. Publish one descriptor at a time. */
 static int wcn_ce_xfer(ulong pool, u32 index, const u8 *tx, u32 len)
 {
-	ulong ce = tx ? WCN_CE0 : WCN_CE2;
-	ulong ring = pool + (tx ? SZ_4K : 0);
+	bool init = tx == wmi_init;
+	ulong ce = init ? WCN_CE3 : tx ? WCN_CE0 : WCN_CE2;
+	ulong ring = pool + (tx ? SZ_4K : 0) + (init ? SZ_1K : 0);
 	ulong desc = ring + 16 * index, line = ALIGN_DOWN(desc, 64);
-	ulong buf = pool + (tx ? SZ_32K : SZ_8K) + index * WCN_CE_BUF;
+	ulong buf = pool + (init ? SZ_32K + SZ_8K : tx ? SZ_32K : SZ_8K) + index * WCN_CE_BUF;
 	ulong wr = ce + (tx ? 0x3c : 0x40), ri = ce + (tx ? 0x44 : 0x48);
 	ulong start;
 	u32 bytes;
 
-	if (index >= (tx ? 3 : 8) || len > WCN_CE_BUF || rd(wr) != index || rd(ri) != index)
+	if (index >= (init ? 1 : tx ? 3 : 12) || len > WCN_CE_BUF || rd(wr) != index || rd(ri) != index)
 		return -1;
 	if (tx) {
 		memcpy((void *)buf, tx, len);
@@ -1970,7 +1972,7 @@ static int wcn_ce_xfer(ulong pool, u32 index, const u8 *tx, u32 len)
 	while (rd(ri) != index + 1) {
 		if (get_timer(start) >= 1000) {
 			printf("WCN: CE%u timeout %u wi=%u ri=%u misc=%x\n",
-			       tx ? 0 : 2, index, rd(wr), rd(ri), rd(ce + 0x38));
+			       init ? 3 : tx ? 0 : 2, index, rd(wr), rd(ri), rd(ce + 0x38));
 			return -1;
 		}
 		udelay(20);
@@ -1985,8 +1987,55 @@ static int wcn_ce_xfer(ulong pool, u32 index, const u8 *tx, u32 len)
 	return bytes;
 }
 
+/* Issue only the one-chain, zero-chunk profile, after checking the firmware's ABI and CE3. */
+static int wcn_wmi_start(ulong pool, u32 next, const u8 *svc, u8 ep)
+{
+	u32 i;
+
+	if (ep != 1 || get32(svc + 20) != 0x01000000 || get32(svc + 24) != 1186 ||
+	    get32(svc + 28) != 0x5f414351 || get32(svc + 32) != 0x4c4d ||
+	    get32(svc + 36) || get32(svc + 40) || get32(svc + 52) != 1 || get32(svc + 88) ||
+	    !htc_peer_ring(rd(WCN_CE3 + 12), rd(WCN_CE3 + 16), rd(WCN_CE3 + 20), 32) ||
+	    rd(WCN_CE3) || rd(WCN_CE3 + 4) || rd(WCN_CE3 + 8) || rd(WCN_CE3 + 0x3c) ||
+	    !rd(WCN_CE3 + 0x40) || rd(WCN_CE3 + 0x44) || rd(WCN_CE3 + 0x48)) {
+		printf("WCN: WMI INIT refused ABI, memory or CE3 context\n");
+		return -1;
+	}
+	writel(pool + SZ_4K + SZ_1K, (void *)WCN_CE3);
+	writel(32, (void *)(WCN_CE3 + 0x08));
+	clrsetbits_le32(WCN_CE3 + 0x18, BIT(17) | 0xffff, WCN_CE_BUF);
+	writel(32, (void *)(WCN_CE3 + 0x4c));
+	if (wcn_ce_xfer(pool, 0, wmi_init, sizeof(wmi_init)))
+		return -1;
+	printf("WCN: WMI INIT sent on CE3\n");
+	for (i = next; i < 12; i++) {
+		const u8 *p = (const u8 *)(pool + SZ_8K + i * WCN_CE_BUF);
+		int n = wcn_ce_xfer(pool, i, NULL, 0);
+		int event;
+
+		if (n < 0)
+			return -1;
+		if (htc_credit_only(p, n, ep))
+			continue;
+		event = htc_wmi_event(p, n, ep);
+		printf("WCN: WMI rx=%d ep=%u flags=%x id=%x tag=%u size=%u\n",
+		       n, p[0], p[1], get32(p + 8) & 0xffffff, get16(p + 14), get16(p + 12));
+		if (event == 3 || event == 4)
+			continue;
+		if (event != 2)
+			return -1;
+		printf("WCN: WMI READY ABI=%x.%u status=%u\n",
+		       get32(p + 16), get32(p + 20), get32(p + 48));
+		if (memcmp(p + 16, svc + 20, 24) || get32(p + 48) ||
+		    p[40] & 1 || !(get32(p + 40) | get16(p + 44)))
+			return -1;
+		return 0;
+	}
+	return -1;
+}
+
 /* This diagnostic owns its memory until reset, including on timeout. */
-static int wcn_htc_probe(void)
+static int wcn_htc_probe(bool init)
 {
 	phys_addr_t pool = 0xb7000000UL;
 	const u8 *req[] = { htc_wmi, htc_htt, htc_setup };
@@ -2032,7 +2081,7 @@ static int wcn_htc_probe(void)
 				return -1;
 			printf("WCN: WMI SERVICE_READY abi=%x.%u chains=%u mem=%u\n",
 			       get32(p + 20), get32(p + 24), get32(p + 52), get32(p + 88));
-			return 0;
+			return init ? wcn_wmi_start(pool, i + 1, p, wmi) : 0;
 		}
 		if (!htc_control(p, n, service[i], limit, wmi)) {
 			printf("WCN: HTC refused stage=%u msg=%x service=%x status=%u\n",
@@ -2073,8 +2122,9 @@ static int do_mind_wcn(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 		return rpm_vote_all() ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
 	if (!strcmp(op, "glink"))
 		return wcn_glink_serve(base, s, false, false) ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
-	if (!strcmp(op, "serve") || !strcmp(op, "cfg") || !strcmp(op, "htc")) {
-		bool htc = !strcmp(op, "htc");
+	if (!strcmp(op, "serve") || !strcmp(op, "cfg") || !strcmp(op, "htc") || !strcmp(op, "wmi")) {
+		bool init = !strcmp(op, "wmi");
+		bool htc = init || !strcmp(op, "htc");
 		bool cfg = htc || !strcmp(op, "cfg");
 
 		if (cfg && (argc != 7 || strcmp(argv[2], "b3000000") ||
@@ -2098,7 +2148,7 @@ static int do_mind_wcn(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 		}
 		if (wcn_glink_serve(base, s, true, cfg))
 			return CMD_RET_FAILURE;
-		return htc && wcn_htc_probe() ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
+		return htc && wcn_htc_probe(init) ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
 	}
 	socinfo = 0;
 	ver = rd(base + SMEM_VERSION_OFF);
@@ -2117,4 +2167,4 @@ static int do_mind_wcn(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 }
 
 U_BOOT_CMD(mind_wcn, 7, 0, do_mind_wcn, "WCN SMEM/RPM/GLINK/QRTR probe (100005-MOB-0041 W1/W4/W5/W6/W7)",
-	   "[smem | dump | rpm-open | rpm-vote | glink | {cfg|htc} b3000000 3dab74 b3500000 b3400000 66d8 | serve [WLAN_ADDR WLAN_SIZE [EFS_BASE [BDF_ADDR BDF_SIZE]]]]");
+	   "[smem | dump | rpm-open | rpm-vote | glink | {cfg|htc|wmi} b3000000 3dab74 b3500000 b3400000 66d8 | serve [WLAN_ADDR WLAN_SIZE [EFS_BASE [BDF_ADDR BDF_SIZE]]]]");

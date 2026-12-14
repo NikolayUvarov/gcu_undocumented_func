@@ -27,6 +27,16 @@ static void check_htc(void)
 	u8 avail[56] = {1, 0, 48, 0, 0, 3, 0, 0, 3, 0, 0, 0, 20, 0, 0x2f, 2};
 	u8 service[120] = {1, 0, 112, 0, 0, 0, 0, 0, 1, 0, 0, 0, 104, 0, 32, 0};
 
+	u8 radio[52] = {1, 0, 44, 0, 0, 0, 0, 0, 2, 0, 0, 0, 36, 0, 35, 0};
+	u8 credit[16] = {1, 2, 8, 0, 8, 0, 0, 0, 1, 4, 0, 0, 1, 1, 0, 0};
+
+	assert(sizeof(wmi_init) == 228 && get16(wmi_init + 2) == 220);
+	assert(wmi_init[0] == 1 && wmi_init[8] == 1 && get16(wmi_init + 14) == 74);
+	assert(htc_credit_only(credit, 16, 1));
+	assert(!htc_credit_only(credit, 15, 1));
+	assert(htc_wmi_event(radio, 52, 1) == 2);
+	radio[12] = 32;
+	assert(htc_wmi_event(radio, 52, 1) < 0);
 	avail[36] = 16;
 	avail[38] = 16;
 	assert(htc_wmi_event(avail, 56, 1) == 3);

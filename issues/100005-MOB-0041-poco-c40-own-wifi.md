@@ -1,6 +1,6 @@
 # 100005-MOB-0041 — The POCO C40's own Wi-Fi: the integrated WCN behind the modem, what MIND needs, and the first probe
 
-**Type:** research, porting · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-15: real POCO C40 U-Boot through both WLAN_CFG and WLAN_MODE acknowledgements, CE2 RX, CE0 TX and WMI + HTT service connections, W7 in progress) · **Blocked by:** [KRN handoff and RAM ownership](requests-KRN.md#poco-c40-modem-ram-and-wi-fi-handoff-mob-2026-12-14) for MIND · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
+**Type:** research, porting · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-15: real POCO C40 U-Boot through both WLAN_CFG and WLAN_MODE acknowledgements, CE2 RX, CE0 TX, HTC connects and WMI SERVICE_READY, W7 in progress) · **Blocked by:** [KRN handoff and RAM ownership](requests-KRN.md#poco-c40-modem-ram-and-wi-fi-handoff-mob-2026-12-14) for MIND · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -232,3 +232,9 @@ U-Boot built with verification enabled at e80743a21. The binary SHA-256 was `d8c
 Runs `20261214T213908Z-mob41-w7c-htc` and `20261214T214144Z-mob41-w7d-htc` at 9e5c9bbeb (fast-test 714b53283, boot_a ac5561ca…) reached HTC READY over CE2. The target announced 2 credits of 2184 bytes and 22 endpoints. CE0 requests received successful replies for WMI (0x100, endpoint 1, max 2040) and HTT (0x300, endpoint 2, max 2000). After SETUP_COMPLETE_EX both commands failed the final check. The first WMI frame has 56 bytes, event ID 3, first tag 559 with 20 bytes. This is SERVICE_AVAILABLE. The old 0x1001 expectation was wrong. Accept bounded availability reports before looking for SERVICE_READY (ID 1, tag 32). Neither event means the station has joined. Both runs returned to stock fastboot.
 
 The C layout and parser checks with ASan and UBSan, 25 Rust WCN/IPC tests and a synthetic QEMU EL2 boot with SMEM v12 passed on 9e5c9bbeb. Only the two phone runs exercised CE hardware.
+
+### WMI capabilities on the phone (2026-12-15 Moscow)
+
+- The checked U-Boot image a8297045… at e039fca79 (fast-test 08be534a9) passed the C host checks with ASan/UBSan and the EL2 QEMU boot. Runs `20261214T214608Z-mob41-w7e-htc` and `20261214T214725Z-mob41-w7f-htc` then returned success on the POCO. The 56-byte availability frame was followed by a 332-byte SERVICE_READY with a 128-byte fixed structure. ABI 0x01000000 revision 1186, one RF chain, zero host memory requests, scan list limit 68. The camera facing the phone also showed the U-Boot console during the bench run.
+- All five CE2 frames from the second run replayed through the actual Rust HTC and WMI parsers at 4084cc4c3, after fast-test merge 423a11677. 27 host tests passed, and both release targets built. The WMI service report leaves the radio unready and unjoined. The profile does not authorize any channel. No captured data enters the repository.
+- Run `20261214T215412Z-mob41-w7g-htc` repeated this result and showed an empty CE3 host ring with one firmware destination posted. The separate wmi command adds a single zero-chunk initialization request generated with the Rust encoder. Do not assume Wi-Fi connectivity from the result.
