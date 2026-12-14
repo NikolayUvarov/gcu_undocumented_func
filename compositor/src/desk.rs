@@ -129,3 +129,9 @@ pub fn show(desk: &[u32], desk_width: usize, screen: &Laid, (x, y, width, height
         for c in c0..c1 { put(c, r, desk[row + c]); }
     }
 }
+
+/// While a desk shows, the shadow holds its first screen at the boot stride, before the compositor's marks.
+pub fn capture<'a>(showing: bool, shadow: Option<&'a [u8]>, task: impl FnOnce() -> Option<&'a [u8]>, bytes: usize) -> Option<&'a [u8]> {
+    let source = if showing { shadow } else { task() };
+    source?.get(..bytes)
+}

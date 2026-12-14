@@ -144,3 +144,33 @@ fn a_drawn_rectangle_reaches_only_the_screens_it_covers_within_their_bounds_and_
     show(&pixels[..w * 3], w, &out[1], (0, 0, w, h), |_, _, _| puts += 1);
     assert_eq!(puts, 0);
 }
+
+#[test]
+fn capture_follows_the_first_screen_of_the_desk_then_the_task_again() {
+    let mut layout = Desk::default();
+    layout.place(name("second"), Side::LeftOf, name("boot"), Align::End);
+    let offered = [Offered { id: 0, name: name("boot"), width: 2, height: 2 }, Offered { id: 1, name: name("second"), width: 2, height: 3 }];
+    let mut out = [Laid::default(); SCREENS];
+    let (_, w, h) = layout.lay(&offered, &mut out);
+    assert_eq!((out[0].x, out[0].y, w, h), (2, 1, 4, 3));
+    let mut pixels: Vec<u32> = (1..=12).collect();
+    let (stride, bytes) = (3, 24);
+    let mut shadow = [0u8; 24];
+    let task = [0u8; 32];
+    let draw = |shadow: &mut [u8], pixels: &[u32], rect| show(pixels, w, &out[0], rect, |x, y, p| {
+        let start = (y * stride + x) * 4;
+        shadow[start..start + 4].copy_from_slice(&p.to_ne_bytes());
+    });
+    draw(&mut shadow, &pixels, (0, 0, w, h));
+    pixels[6] = 77; // still drawing, no damage sent for this pixel
+    pixels[11] = 99;
+    draw(&mut shadow, &pixels, (3, 2, 1, 1));
+    let capture = desk::capture(true, Some(&shadow), || Some(&task), bytes).unwrap();
+    let shown: Vec<u32> = capture.chunks_exact(4).map(|p| u32::from_ne_bytes(p.try_into().unwrap())).collect();
+    assert_eq!(shown, [7, 8, 0, 11, 99, 0]);
+    assert_eq!(desk::capture(false, Some(&shadow), || Some(&task), bytes), Some(&task[..bytes]));
+    assert_eq!(desk::capture(true, None, || Some(&task), bytes), None);
+    assert_eq!(desk::capture(true, Some(&shadow[..20]), || Some(&task), bytes), None);
+    assert_eq!(desk::capture(false, Some(&shadow), || None, bytes), None);
+    assert_eq!(desk::capture(false, Some(&shadow), || Some(&task[..20]), bytes), None);
+}

@@ -270,9 +270,9 @@ fn mirror(info: &BootInfo, request: Request, call: wire::Call, badge: u16, sende
 // What a request lit: the capture dot, the camera mark or a remote mark.
 enum Lit { Capture, Camera, Remote(Remote, RemoteState) }
 
-// One display.wit request: the mode, a sealed read-only copy of what `source` shows, the camera mark, or the caller's
+// One display.wit request: the mode, a sealed copy of the first screen, the camera mark, or the caller's
 // remote mark, which its badge from init names (MC-3.11).
-fn serve(info: &BootInfo, source: Option<&Mapping>, request: Request, call: wire::Call, badge: u16, sender: u64, lines: &mut Budget) -> Option<Lit> {
+fn serve<'a>(info: &BootInfo, capture: impl FnOnce(usize) -> Option<&'a [u8]>, request: Request, call: wire::Call, badge: u16, sender: u64, lines: &mut Budget) -> Option<Lit> {
     let lit = match request {
         Request::Capture => Some(Lit::Capture), Request::Camera => Some(Lit::Camera), Request::Mode => None,
         Request::Remote { state } => remote_of(badge).map(|mark| Lit::Remote(mark, state)),
@@ -290,9 +290,9 @@ fn serve(info: &BootInfo, source: Option<&Mapping>, request: Request, call: wire
         Request::Mode => display::reply_mode(call, &Mode { width: info.width as u32, height: info.height as u32, stride: info.stride as u32 }),
         Request::Capture => {
             let bytes = info.stride * info.height * 4;
-            let copy = match source {
-                Some(screen) if screen.len() >= bytes => mind::mem::sealed_copy(&screen.as_slice()[..bytes]).map_err(|_| Error::NoMemory),
-                _ => Err(Error::NoScreen),
+            let copy = match capture(bytes) {
+                Some(screen) => mind::mem::sealed_copy(screen).map_err(|_| Error::NoMemory),
+                None => Err(Error::NoScreen),
             };
             display::reply_capture(call, copy)
         }
@@ -587,9 +587,9 @@ fn main(info: &'static BootInfo) {
     let pixels = info.stride * info.height;
     // Mapping errors no longer turn into writes to address usize::MAX.
     let Ok(gop) = Mapping::new(SLOT_MEM) else { mind::println!("[COMPOSITOR] NO FRAMEBUFFER MAPPING"); return };
-    let Some(mut shadow) = Pages::new(pixels * 4) else { mind::println!("[COMPOSITOR] NO MEMORY FOR SHADOW"); return };
+    let Some(shadow_pages) = Pages::new(pixels * 4) else { mind::println!("[COMPOSITOR] NO MEMORY FOR SHADOW"); return };
     let Some(mut spans) = Pages::new(info.height * 8) else { mind::println!("[COMPOSITOR] NO MEMORY FOR SHADOW"); return };
-    let (gop, shadow) = (gop.as_ptr::<u32>(), shadow.as_mut_slice().as_mut_ptr() as *mut u32);
+    let (gop, shadow) = (gop.as_ptr::<u32>(), shadow_pages.address() as *mut u32);
     let spans = spans.as_mut_slice().as_mut_ptr() as *mut [u32; 2]; // each row's changed columns, first and last
     let mut source: Option<Mapping> = None;
     let mut valid = false;
@@ -728,6 +728,8 @@ fn main(info: &'static BootInfo) {
         }
         let region_at = region.as_ref().map_or(core::ptr::null_mut(), |r| r.as_ptr::<u32>());
         if let Some(f) = flip.as_mut() { present(info, f, gop, region_at, shadow, valid, lits); }
+        let capture = |bytes| desk::capture(lent.as_ref().is_some_and(|l| l.shows(front)), valid.then(|| shadow_pages.as_slice()),
+                                            || source.as_ref().map(Mapping::as_slice), bytes);
         // Wait for the next frame, answering requests meanwhile (without a service endpoint: just wait).
         match Endpoint::SERVICE.recv_timeout(RECEIVED_CAP, if frame == Frame::Busy { 1 } else { FRAME_MS }) {
             Ok(request) => match display::decode(&request, RECEIVED_CAP) {
@@ -755,7 +757,7 @@ fn main(info: &'static BootInfo) {
                     },
                 Ok((decoded @ (Request::MirrorFit { .. } | Request::Mirror), call)) =>
                     mirror(info, decoded, call, request.badge, request.sender, &mut screens, &mut fit, shadow, valid, &mut second_lines),
-                Ok((decoded, call)) => match serve(info, source.as_ref(), decoded, call, request.badge, request.sender, &mut remote_lines) {
+                Ok((decoded, call)) => match serve(info, capture, decoded, call, request.badge, request.sender, &mut remote_lines) {
                     Some(Lit::Capture) => captured = Some(mind::time::uptime_ms()),
                     Some(Lit::Camera) => filmed = Some(mind::time::uptime_ms()),
                     Some(Lit::Remote(mark, state)) => {

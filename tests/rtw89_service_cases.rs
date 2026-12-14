@@ -695,6 +695,36 @@ fn service_writes_the_detection_floor_once_the_aps_beacons_are_measured(){run(0,
     let _=Event::FloorRefused{channel:36};drop(service);clean();
 });}
 
+// 213-DRV-0104: the RPQ release arrived between polls straddling the service's soft deadline.
+#[test]
+fn service_answers_with_a_release_ready_on_the_deadline_poll(){run(7,true,true,|data,c|{
+    ipc::reset();let mut service=Service::new(data).unwrap();service.rpq_alone();assert!(service.step());
+    c.borrow_mut().hold_rpq=true;
+    let a=ipc::buffer(4,&body(&frame(),12,1));assert!(service.step());assert!(ipc::response(a).is_none());
+    ipc::advance(84);assert!(service.step());assert!(ipc::response(a).is_none());
+    c.borrow_mut().hold_rpq=false;ipc::advance(6);assert!(service.step());
+    let(w,b)=ipc::response(a).unwrap();assert_eq!(w,[2<<16,0]);
+    assert_eq!(wlanhw::Sent::decode(&mut Reader::new(&b[..2])).unwrap(),wlanhw::Sent{acked:true,attempts:1});
+    assert!(service.take_event().is_none());assert_eq!(c.borrow().published,1);
+    let stopped=service.stop();assert!(stopped.failure.is_none());clean();
+});}
+
+// 213-DRV-0104: a ready RPQ release cannot override either hard stop.
+#[test]
+fn service_stops_before_polling_a_release_at_a_hard_deadline(){for late in[false,true]{run(7,true,true,|data,c|{
+    ipc::reset();let mut service=Service::new(data).unwrap().keep_late(late);service.rpq_alone();assert!(service.step());
+    c.borrow_mut().hold_rpq=true;
+    let a=ipc::buffer(4,&body(&frame(),12,1));assert!(service.step());assert!(ipc::response(a).is_none());
+    ipc::advance(91);
+    if late{
+        assert!(service.step());let(w,b)=ipc::response(a).unwrap();assert_eq!(w,[2<<16,0]);
+        assert!(!wlanhw::Sent::decode(&mut Reader::new(&b[..2])).unwrap().acked);ipc::advance(5000);
+    }
+    c.borrow_mut().hold_rpq=false;assert!(!service.step());if !late{error(a,wlanhw::Error::Failed)}
+    assert_eq!(c.borrow().published,1);
+    let stopped=service.stop();assert!(matches!(stopped.failure,Some(Fatal::TransmitTimeout(_))));clean();
+});}}
+
 // 213-DRV-0104, SEND_BEHIND_LATE: with the switch, a send while one is late (answered at its deadline, its release
 // awaited) goes on the ring behind it with its call open, and is answered at its own release with its true outcome; the
 // late one, parked, is counted released late and is not sent again. A third while one is parked and the next is late
