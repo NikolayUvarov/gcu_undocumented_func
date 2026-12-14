@@ -1991,6 +1991,7 @@ static int wcn_ce_xfer(ulong pool, u32 index, const u8 *tx, u32 len)
 static int wcn_wmi_start(ulong pool, u32 next, const u8 *svc, u8 ep)
 {
 	u32 i;
+	bool unexpected = false;
 
 	if (ep != 1 || get32(svc + 20) != 0x01000000 || get32(svc + 24) != 1186 ||
 	    get32(svc + 28) != 0x5f414351 || get32(svc + 32) != 0x4c4d ||
@@ -2020,16 +2021,19 @@ static int wcn_wmi_start(ulong pool, u32 next, const u8 *svc, u8 ep)
 		event = htc_wmi_event(p, n, ep);
 		printf("WCN: WMI rx=%d ep=%u flags=%x id=%x tag=%u size=%u\n",
 		       n, p[0], p[1], get32(p + 8) & 0xffffff, get16(p + 14), get16(p + 12));
-		if (event == 3 || event == 4)
+		if (event == 0 || event == 3 || event == 4)
 			continue;
 		if (event != 2) {
 			printf("WCN: WMI unexpected, peer wi=%u host ri=%u\n",
 			       rd(WCN_CE2 + 0x3c), rd(WCN_CE2 + 0x48));
-			return -1;
+			unexpected = true;
+			if (rd(WCN_CE2 + 0x3c) == i + 1)
+				return -1;
+			continue;
 		}
 		printf("WCN: WMI READY ABI=%x.%u status=%u\n",
 		       get32(p + 16), get32(p + 20), get32(p + 48));
-		if (memcmp(p + 16, svc + 20, 24) || get32(p + 48) ||
+		if (unexpected || memcmp(p + 16, svc + 20, 24) || get32(p + 48) ||
 		    p[40] & 1 || !(get32(p + 40) | get16(p + 44)))
 			return -1;
 		return 0;

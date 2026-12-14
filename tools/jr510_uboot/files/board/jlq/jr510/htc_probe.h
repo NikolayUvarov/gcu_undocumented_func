@@ -48,6 +48,9 @@ static int htc_wmi_event(const u8 *p, u32 n, u8 ep)
 	}
 	if (id == 2 && get16(p + 14) == 35 && get16(p + 12) >= 36)
 		return 2;
+	/* This asynchronous notification is intermediate, never a READY result. */
+	if (id == 0x3a001 && get16(p + 14) == 609 && get16(p + 12) == 56)
+		return 0;
 	if (id == 0x4022 && get16(p + 14) == 820 && get16(p + 12) == 56)
 		return 4;
 	if (id == 0x4009 && get16(p + 14) == 428 && get16(p + 12) >= 4)
