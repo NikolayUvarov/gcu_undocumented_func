@@ -133,3 +133,35 @@ command_expired. MIND/BOOT1 had confirmed A at 13.364 s after start,
 and the agent logged the confirmed version at 25.032 s. The separate
 [store quota report](351-UPD-0061-the-running-release-kept-after-a-quota-refusal.md)
 did not occur on Ryzen.
+
+**Follow-up, MOB 2026-12-14.** [Boot 153](../issues-audit/2026-12-14-ryzen-hardware-audit.md#boot-153-and-the-three-trial-changes) reproduced the false expiry. EFF candidate `446f439f0` passed the short-queue QEMU check. Verify a new installation started by the corrected agent. No old record was rewritten.
+
+## Live reboot result after a ring transfer (MOB, 2026-12-13)
+
+For [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md),
+[750-EFF-0010](750-EFF-0010-reboot.md) and 205-EFF-0042, MC-6.7,
+MC-12.1 and MC-12.3. The existing allowed exec command `reboot`
+on A733 Live returned to SD Ubuntu, but its server operation expired
+without acknowledgement. See [trial 15](../docs/boards/orangepi4pro-a733-bringup.md#trial-15-with-the-long-running-effector-allowance)
+for timings. Health and a complete ring transfer immediately preceded
+the request. No other operation was active. Trials 13 and 14 used the
+same binaries and returned completed. The network allowance differed.
+
+Please reproduce under a controlled delayed or lost final answer.
+Trace gateway admission, journal state, transmission, server receipt,
+acknowledgement and the ten-second gateway restart timer separately.
+Keep authorization and replay protection. Check that an ambiguous
+timeout does not trigger a second reboot. A Live restart into another
+OS cannot recover a volatile journal or prove server receipt. Report
+the missing observation explicitly. Please map this to an EFF task.
+
+**Separate reproduction on Ryzen, 2026-12-14.** [Boot 150](../issues-audit/2026-12-14-ryzen-hardware-audit.md#return-to-ubuntu-and-the-missing-acknowledgement)
+ran confirmed slot B, x86_64 with a persistent journal. The last operation
+before reboot was health. At 1317.852 s the agent logged completion with
+no journal error. The gateway restarted the machine at 1327.813 s.
+The stop heartbeat was accepted. No corresponding command ACK line
+was observed. The server timed out after 45 s and Ubuntu returned.
+Please include this case in the trace and distinguish the stop heartbeat
+from command delivery. No second request was sent.
+
+**Reboot follow-up, MOB 2026-12-14.** [Boot 153](../issues-audit/2026-12-14-ryzen-hardware-audit.md#boot-153-and-the-three-trial-changes) included `924139282` for [750-EFF-0010](750-EFF-0010-reboot.md). The network ACK was accepted before the shutdown heartbeat and 9.67 s before init asked for a restart. The machine returned to Ubuntu. A733 Live and repeated delivery across two MIND boots remain separate cases.
