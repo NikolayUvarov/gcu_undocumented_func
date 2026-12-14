@@ -7,7 +7,19 @@
 pub mod shm;
 #[path = "../qcom_ipc/src/rpm.rs"]
 pub mod rpm;
-mod qcom_ipc { pub use crate::{rpm, shm}; }
+#[path = "../qcom_ipc/src/qrtr.rs"]
+pub mod qrtr;
+#[path = "../qcom_ipc/src/qmi.rs"]
+pub mod qmi;
+mod qcom_ipc { pub use crate::{rpm, shm, qmi, qrtr}; }
+#[path = "../wcn_wifi/src/wlfw.rs"]
+mod wlfw;
+#[path = "../wcn_wifi/src/ce.rs"]
+mod ce;
+#[path = "../wcn_wifi/src/htc.rs"]
+mod htc;
+#[path = "../wcn_wifi/src/startup.rs"]
+mod startup;
 #[path = "../wcn_wifi/src/jr510.rs"]
 mod jr510;
 #[path = "../wcn_wifi/src/wmi_htt.rs"]
@@ -312,4 +324,169 @@ fn wmi_ready_must_match_the_dms_address_before_link_setup() {
     assert!(!radio.ready && radio.mac == 0 && radio.joined_bssid == 0);
     radio.on_wmi_event(&ready()).unwrap();
     assert!(radio.ready && radio.joined_bssid == 0);
+}
+
+use startup::{Pool, Startup, State, Error as CeError};
+use ce::{ce_base, CeBus, REG_SR_BA_LO, REG_SR_SIZE, REG_DR_BA_LO, REG_DR_SIZE,
+    REG_SR_WR_INDEX, REG_DR_WR_INDEX, REG_CURRENT_SRRI, REG_CURRENT_DRRI};
+
+#[derive(Clone)]
+struct Bank(std::collections::BTreeMap<usize, u32>);
+
+impl CeBus for Bank {
+    fn read32(&self, reg: usize) -> u32 { self.0.get(&reg).copied().unwrap_or(0) }
+    fn write32(&mut self, reg: usize, val: u32) { self.0.insert(reg, val); }
+}
+
+struct Memory(u64, Vec<u32>);
+impl Pool for Memory {
+    fn base(&self) -> u64 { self.0 }
+    fn len(&self) -> usize { self.1.len() * 4 }
+    fn load(&self, at: usize) -> u32 { assert_eq!(at % 4, 0); self.1[at / 4] }
+    fn store(&mut self, at: usize, val: u32) { assert_eq!(at % 4, 0); self.1[at / 4] = val; }
+    fn barrier(&self) {}
+}
+
+const STATION: [u8; 6] = [2, 17, 34, 51, 68, 85];
+
+fn fresh() -> (Startup, Bank, Memory) {
+    let mut io = Bank(Default::default());
+    for p in [0, 3] {
+        io.write32(ce_base(p) + REG_DR_BA_LO, 0x88701000 + p as u32 * 4096);
+        io.write32(ce_base(p) + REG_DR_SIZE, 32);
+        io.write32(ce_base(p) + REG_DR_WR_INDEX, 1);
+    }
+    io.write32(ce_base(2) + REG_SR_BA_LO, 0x88708000);
+    io.write32(ce_base(2) + REG_SR_SIZE, 64);
+    io.write32(ce_base(2) + REG_SR_WR_INDEX, 1);
+    (Startup::new(), io, Memory(0xb7000000, vec![0xa5a5a5a5; startup::POOL_SIZE / 4]))
+}
+
+fn receive(s: &mut Startup, io: &mut Bank, m: &mut Memory, pkt: &[u8]) -> State {
+    let n = io.read32(ce_base(2) + REG_DR_WR_INDEX);
+    assert_eq!(n, 1 + io.read32(ce_base(2) + REG_CURRENT_DRRI));
+    let desc = 16 * (n as usize - 1);
+    let data = m.load(desc) as usize - m.base() as usize;
+    assert_eq!(data, 8192 + 2048 * (n as usize - 1));
+    for (i, word) in pkt.chunks_exact(4).enumerate() {
+        m.store(data + i * 4, u32::from_le_bytes(word.try_into().unwrap()));
+    }
+    m.store(desc + 8, pkt.len() as u32);
+    io.write32(ce_base(2) + REG_CURRENT_DRRI, n);
+    s.poll(io, m, 10)
+}
+
+fn transmitted(s: &mut Startup, io: &mut Bank, m: &mut Memory, pipe: usize) -> Vec<u8> {
+    let n = io.read32(ce_base(pipe) + REG_SR_WR_INDEX);
+    assert_eq!(n, 1 + io.read32(ce_base(pipe) + REG_CURRENT_SRRI));
+    let ring = io.read32(ce_base(pipe) + REG_SR_BA_LO) as usize - m.base() as usize;
+    let desc = ring + 16 * (n as usize - 1);
+    let data = m.load(desc) as usize - m.base() as usize;
+    assert_eq!(data, if pipe == 3 { 40960 } else { 32768 + 2048 * (n as usize - 1) });
+    let len = m.load(desc + 8) as usize;
+    let frame = (0..len / 4).flat_map(|i| m.load(data + i * 4).to_le_bytes()).collect();
+    io.write32(ce_base(pipe) + REG_CURRENT_SRRI, n);
+    assert_eq!(s.poll(io, m, 10), State::Running);
+    frame
+}
+
+fn htc_packet(ep: u8, payload: &[u8]) -> Vec<u8> {
+    let mut pkt = vec![ep, 0, 0, 0, 0, 0, 0, 0];
+    pkt[2..4].copy_from_slice(&(payload.len() as u16).to_le_bytes());
+    pkt.extend_from_slice(payload);
+    pkt
+}
+
+fn initial_frames() -> Vec<Vec<u8>> {
+    vec![
+        htc_packet(0, &[1, 0, 2, 0, 136, 8, 22, 0, 0, 0, 0, 0]),
+        htc_packet(0, &[3, 0, 0, 1, 0, 1, 248, 7, 0, 0, 0, 0]),
+        htc_packet(0, &[3, 0, 0, 3, 0, 2, 208, 7, 0, 0, 0, 0]),
+        htc_packet(1, &service()),
+    ]
+}
+
+#[test]
+fn startup_requires_fresh_rings_and_a_private_32_bit_pool() {
+    for (addr, len) in [(0, 65536), (0x80000001, 65536), (0xb7000000, 65532),
+                         (0xffff1000, 65536), (0x886ff000, 65536), (0x888ff000, 65536)] {
+        let (mut s, mut io, mut m) = fresh();
+        let before = io.clone();
+        m.0 = addr;
+        m.1.truncate(len / 4);
+        assert_eq!(s.start(&mut io, &mut m, STATION, 0), Err(CeError::Pool));
+        assert_eq!(io.0, before.0);
+        assert_eq!(m.load(0), 0xa5a5a5a5);
+    }
+    for (p, reg, val) in [(0, REG_DR_SIZE, 31), (0, REG_DR_BA_LO, 0x888fff00),
+                          (2, REG_DR_SIZE, 64), (2, REG_SR_WR_INDEX, 0), (2, REG_CURRENT_DRRI, 1)] {
+        let (mut s, mut io, mut m) = fresh();
+        io.write32(ce_base(p) + reg, val);
+        let before = io.clone();
+        assert!(s.start(&mut io, &mut m, STATION, 0).is_err());
+        assert_eq!(io.0, before.0);
+        assert_eq!(m.load(0), 0xa5a5a5a5);
+    }
+}
+
+#[test]
+fn startup_stops_on_bad_descriptor_index_or_deadline_and_never_reuses_dma() {
+    for (off, val, done, expected) in [(0, 1, 1, CeError::Descriptor), (4, 1, 1, CeError::Descriptor),
+        (8, 2049, 1, CeError::Descriptor), (8, 8, 2, CeError::Index), (8, 0, 0, CeError::Timeout)] {
+        let (mut s, mut io, mut m) = fresh();
+        s.start(&mut io, &mut m, STATION, 0).unwrap();
+        m.store(8, 16);
+        m.store(off, val);
+        io.write32(ce_base(2) + REG_CURRENT_DRRI, done);
+        let before = io.clone();
+        let now = if done == 0 { 1000 } else { 10 };
+        assert_eq!(s.poll(&mut io, &mut m, now), State::Failed(expected));
+        assert_eq!(s.poll(&mut io, &mut m, now + 1), State::Failed(expected));
+        assert_eq!(s.start(&mut io, &mut m, STATION, now), Err(CeError::Busy));
+        assert_eq!(io.0, before.0);
+    }
+}
+
+#[test]
+fn startup_connects_control_then_posts_wmi_init_and_requires_the_station_address() {
+    for case in 0..4 {
+        let (mut s, mut io, mut m) = fresh();
+        s.start(&mut io, &mut m, STATION, 0).unwrap();
+        assert_eq!(io.read32(ce_base(2) + REG_DR_BA_LO), 0xb7000000);
+        for (i, packet) in initial_frames().iter().enumerate() {
+            if i == 3 && case == 2 { io.write32(ce_base(3) + REG_SR_SIZE, 32); }
+            let result = receive(&mut s, &mut io, &mut m, packet);
+            if i == 3 && case == 2 {
+                assert_eq!(result, State::Failed(CeError::Busy));
+                assert_eq!(io.read32(ce_base(3) + REG_SR_WR_INDEX), 0);
+                break;
+            }
+            assert_eq!(result, State::Running);
+            let tx = transmitted(&mut s, &mut io, &mut m, if i == 3 { 3 } else { 0 });
+            if i < 3 {
+                assert_eq!(tx[5] as usize, i);
+                assert_eq!(tx[8], [2, 2, 5][i]);
+            } else {
+                assert_eq!(tx.len(), 228);
+                assert_eq!((tx[0], tx[8], tx[14]), (1, 1, 74));
+            }
+        }
+        if case == 2 { continue; }
+        let mut intermediate = vec![0; 80 + 4];
+        put_word(&mut intermediate, 0, 0x4009);
+        put_word(&mut intermediate, 4, (428 << 16) | 76);
+        if case == 3 {
+            intermediate[6] ^= 1;
+            assert_eq!(receive(&mut s, &mut io, &mut m, &htc_packet(1, &intermediate)), State::Failed(CeError::Protocol));
+            continue;
+        }
+        assert_eq!(receive(&mut s, &mut io, &mut m, &htc_packet(1, &intermediate)), State::Running);
+        assert!(!s.radio.ready);
+        let mut report = ready();
+        if case == 1 { report[37] ^= 1; }
+        let expected = if case == 1 { State::Failed(CeError::Protocol) } else { State::Ready };
+        assert_eq!(receive(&mut s, &mut io, &mut m, &htc_packet(1, &report)), expected);
+        assert_eq!(s.radio.ready, case == 0);
+        assert_eq!(s.radio.joined_bssid, 0);
+    }
 }

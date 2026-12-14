@@ -4,10 +4,10 @@
 // Strictly refuses to run unless started with compatible "qcom,icnss" AND lent the phone's exact JR510 physical
 // regions (RPM message RAM, SMEM, TCSR mutex, APCS IPC, wlan_msa), so a stray start on any other machine touches
 // nothing. Drives W4 (RPM votes over glink-rpm), W5 (SMEM v12, GLINK-SMEM, SMP2P, QRTR, Service Locator, TFTP
-// for wlanmdsp.mbn from SLOT_VFS), and W6 (WLFW QMI client). Nothing here has run on the phone yet (MC-12.1).
+// for wlanmdsp.mbn from SLOT_VFS), W6 (DMS and WLFW), and W7 through WMI READY. Nothing here has run on the phone yet (MC-12.1).
 use core::mem::MaybeUninit;
-use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, SLOT_DEV0, SLOT_VFS};
-use mind::dev::{cap_info, Mmio};
+use mind::abi::{BootInfo, CAP_KIND_DMA, CAP_KIND_ENDPOINT, SLOT_DEV0, SLOT_MEM, SLOT_VFS};
+use mind::dev::{cap_info, Dma, Mmio};
 use mind::fs::File;
 
 pub use qcom_ipc;
@@ -16,6 +16,7 @@ mod ce;
 mod htc;
 mod jr510;
 mod replies;
+mod startup;
 mod wlfw;
 mod wmi_htt;
 
@@ -42,6 +43,7 @@ const MAX_BDF_SIZE: usize = 32 * 1024; // stock JR510 bdwlan.bin is 26328 bytes
 
 /// Static scratch buffers in `.bss` so the ring-3 service stack stays small.
 struct Scratch {
+    startup: startup::Startup,
     mpss_glink: MaybeUninit<Glink<0x4400>>,
     replies: replies::Replies,
     wlfw_tx: [u8; 6464],
@@ -52,6 +54,7 @@ struct Scratch {
 }
 
 static mut SCRATCH: Scratch = Scratch {
+    startup: startup::Startup::new(),
     mpss_glink: MaybeUninit::uninit(),
     replies: replies::Replies::EMPTY,
     wlfw_tx: [0; 6464],
@@ -76,6 +79,42 @@ struct MmioBell<'a> {
 }
 impl Doorbell for MmioBell<'_> {
     fn ring(&mut self) { self.apcs.write32(APCS_IPC_REG_OFFSET, 1u32 << self.bit); }
+}
+
+impl ce::CeBus for MmioShared {
+    fn read32(&self, at: usize) -> u32 { self.0.read32(at) }
+    fn write32(&mut self, at: usize, value: u32) { self.0.write32(at, value) }
+}
+
+struct CeMemory(Dma);
+
+impl startup::Pool for CeMemory {
+    fn base(&self) -> u64 { self.0.physical(0) }
+    fn len(&self) -> usize { self.0.len() }
+    fn load(&self, offset: usize) -> u32 { self.0.read32(offset) }
+    fn store(&mut self, offset: usize, value: u32) { self.0.write32(offset, value) }
+    fn barrier(&self) {
+        #[cfg(target_arch = "aarch64")]
+        unsafe { core::arch::asm!("dmb osh", options(nostack, preserves_flags)) }
+        #[cfg(not(target_arch = "aarch64"))]
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+struct CeDevice {
+    io: MmioShared,
+    memory: CeMemory,
+}
+
+impl CeDevice {
+    fn open() -> Option<Self> {
+        if verify_region(query_slot(SLOT_DEV0), &OPTIONAL_CE_REGION).is_err() ||
+            cap_info(SLOT_MEM).0 != CAP_KIND_DMA { return None; }
+        let io = Mmio::map(SLOT_DEV0).ok()?;
+        if io.len() != jr510::ICNSS_CE_SIZE { return None; }
+        let dma = Dma::map(SLOT_MEM).ok()?;
+        Some(Self { io: MmioShared(io), memory: CeMemory(dma) })
+    }
 }
 
 /// Read-only firmware file provider backed by MIND's `SLOT_VFS`.
@@ -116,7 +155,7 @@ fn load_bdf(store: &mut VfsStore, cap: &wlfw::Capabilities, dst: &mut [u8]) -> O
 
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
-    mind::about!("wcn_wifi — POCO C40 (JR510) integrated WCN3990 Wi-Fi service (W4-W7: RPM, SMEM/GLINK/SMP2P, QRTR, ServLoc, TFTP, WLFW).\nRefuses to run unless lent the exact JR510 regions.");
+    mind::about!("wcn_wifi — POCO C40 (JR510) integrated WCN3990 Wi-Fi service (W4-W7: RPM, SMEM/GLINK/SMP2P, QRTR, ServLoc, TFTP, DMS, WLFW, HTC and WMI READY).\nRefuses to run unless lent the exact JR510 regions.");
     let compatible = mind::process::args_str().split_whitespace().find(|w| w.contains(',')).unwrap_or("");
     if let Err(err) = verify_jr510(compatible, query_slot) {
         match err {
@@ -245,6 +284,8 @@ fn main(_info: &'static BootInfo) {
     let dms_port = router.alloc_port();
     let mut dms_peer = None;
     let mut mac_start = None;
+    // Keep the granted memory mapped through failures until the modem can be reset.
+    let mut ce_device: Option<core::mem::ManuallyDrop<CeDevice>> = None;
     let mut wlfw_client = WlfwClient::new(WLAN_MSA_BASE as u64, WLAN_MSA_SIZE as u32);
     let mut bdf_len = 0usize;
     let mut wlfw_len = 0;
@@ -256,6 +297,15 @@ fn main(_info: &'static BootInfo) {
 
     mind::println!("{} W5/W6: POLLING MPSS GLINK, QRTR, SERVLOC, TFTP AND WLFW", TAG);
     loop {
+        if scratch.startup.state == startup::State::Running {
+            if let Some(dev) = ce_device.as_deref_mut() {
+                match scratch.startup.poll(&mut dev.io, &mut dev.memory, mind::time::uptime_ms()) {
+                    startup::State::Ready => mind::println!("{} W7: WMI READY, DMS MATCH, NO ASSOCIATION", TAG),
+                    startup::State::Failed(e) => mind::println!("{} W7: CE STOPPED {:?}, RESET REQUIRED", TAG, e),
+                    _ => {}
+                }
+            }
+        }
         if wlfw_client.needs_dms() || matches!(wlfw_client.stage,
             WlfwStage::WaitDms | WlfwStage::NeedMac | WlfwStage::WaitMac) {
             let now = mind::time::uptime_ms();
@@ -393,6 +443,14 @@ fn main(_info: &'static BootInfo) {
                                 if next == WlfwStage::MissionReady {
                                     mind::println!("{} W6: WCN3990 MISSION MODE READY (chip={:#x} board={:#x} fw={:#x})",
                                         TAG, wlfw_client.cap.chip_id, wlfw_client.cap.board_id, wlfw_client.cap.fw_version);
+                                    ce_device = CeDevice::open().map(core::mem::ManuallyDrop::new);
+                                    if let (Some(dev), Some(mac)) = (ce_device.as_deref_mut(), wlfw_client.mission_address()) {
+                                        if let Err(e) = scratch.startup.start(&mut dev.io, &mut dev.memory, mac, mind::time::uptime_ms()) {
+                                            mind::println!("{} W7: CE START REFUSED {:?}", TAG, e);
+                                        }
+                                    } else {
+                                        mind::println!("{} W7: NO CE OR PRIVATE DMA GRANT", TAG);
+                                    }
                                 }
                             }
                             Ok(_) => {}
