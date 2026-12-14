@@ -44,6 +44,26 @@ The bottom row of the screen shows how far U-Boot got before its console: 0 firs
 
 The script waits 5 s, probes the microSD host and looks for `/EFI/BOOT/BOOTAA64.EFI` on `mmc 0:1`. If it finds none, it shows its facts (`mind_info`), counts down 60 s and resets into fastboot. It writes the reboot reason 3 ("bootloader", as the stock kernel's `jlq-poweroff.c` does) to PM6125 0x6140, which the stock bootloader reads at start. Volume Down at any time does the same at once. If the reason still reads 3 when U-Boot starts, the bootloader did not act on it, and the automatic return stays off so that the phone does not loop.
 
+## Live Effector diagnostics (100005-MOB-0048)
+
+After an AArch64 build, from the same tree, with the phone already prepared for USB staging:
+
+```sh
+bash tools/jr510_uboot/run-on-phone.sh "$PWD" --stage --minutes 2 --log \
+    --effector-config "$HOME/.config/mind/effector/data/effector.conf"
+```
+
+This option takes the [agent configuration](../../docs/effector/README.md) alone. It requires pinned HTTPS,
+a unicast IPv4 endpoint and explicit `token none`. The host needs rustc to check the profile with the agent
+and gateway parsers. Keep the resulting local images and logs private. Disk images, unpacked volumes, custom
+autoruns and MBR boots are refused with this option.
+
+The POCO test uses maintenance mode, `agent on` and one TCP grant to that endpoint for up to 365 days or
+10 GB per boot. The timer still ends the run. The gateway allows only the ring log and update checks.
+No package download, activation or remote reboot is allowed. The services keep private state in RAM and
+the agent can get a new identity at every boot. An actual heartbeat still requires a working network.
+Without the option, the volume builder adds no agent settings.
+
 ## A run with no hands (100005-MOB-0029)
 
 The phone's bootloader loads `vendor_boot`'s ramdisk into RAM below 0xC6400000 and names it in `/chosen` (`linux,initrd-start/end`) of the tree it passes. `ramvol.py` makes a `vendor_boot` image whose ramdisk is MIND's boot volume, with the stock header and the stock DTB (from the stock `vendor_boot.img` on the maintainer's machine, SHA-256 checked, never committed). So U-Boot needs no eMMC driver: the bootloader has read the partition already.

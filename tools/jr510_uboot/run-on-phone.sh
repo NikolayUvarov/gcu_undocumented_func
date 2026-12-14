@@ -7,6 +7,7 @@
 #        tools/jr510_uboot/run-on-phone.sh --fetch-log [--label TEXT]   (the last run's log only, nothing written)
 #   SOURCE              a tree with a built aarch64_root/ (./04_make_usb_image_aarch64.sh or 02_build.sh made it), a
 #                       directory of the volume's files, or a MIND aarch64 disk image (.img)
+#   --effector-config FILE  opt into the pinned, token-free POCO Live agent (100005-MOB-0048)
 #   --minutes N         MIND restarts after N minutes, into fastboot (default 10; 0: it stays, and coming back needs hands)
 #   --autorun FILE      this autorun.msh instead of the restart (end it with `reboot -f` to come back by itself)
 #   --mode iso|mbr      iso (default): a live boot from memory; mbr: a disk, so MIND looks for its volume on its disks
@@ -45,11 +46,13 @@ UBOOT_BUF=B0000000    # CONFIG_FASTBOOT_BUF_ADDR
 die() { echo "run-on-phone: $*" >&2; exit 1; }
 [[ $# -ge 1 ]] || die "SOURCE missing (the usage is at the top of the script)"
 SOURCE="$1"; shift
+EFFECTOR_CONFIG=""
 MINUTES=10; AUTORUN=""; MODE=iso; UBOOT=""; WAIT=1; EXTRA=240; LABEL=run; BUILD_ONLY=0
 SD=0; USBHOST=0; GADGET=""; STAGE=0; LOG=0; FETCH_ONLY=0
 [[ $SOURCE == --fetch-log ]] && { FETCH_ONLY=1; LABEL=log; }
 while (($#)); do
     case "$1" in
+        --effector-config) EFFECTOR_CONFIG="$(realpath "${2:?}")"; shift 2 ;;
         --minutes) MINUTES="${2:?}"; shift 2 ;;
         --autorun) AUTORUN="$(realpath "${2:?}")"; shift 2 ;;
         --mode) MODE="${2:?}"; shift 2 ;;
@@ -83,6 +86,7 @@ if ((FETCH_ONLY)); then
 else
 say "building the volume from $SOURCE"
 args=("$SOURCE" --out "$RUN/vendor_boot-mind.img" --minutes "$MINUTES" --mode "$MODE" --gadget "$GADGET")
+[[ -n $EFFECTOR_CONFIG ]] && args+=(--effector-config "$EFFECTOR_CONFIG")
 [[ -n $AUTORUN ]] && args+=(--autorun "$AUTORUN")
 ((SD)) && args+=(--sd)
 ((USBHOST)) && args+=(--usbhost)
