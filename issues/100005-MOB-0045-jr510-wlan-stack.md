@@ -1,6 +1,6 @@
 # 100005-MOB-0045 — The POCO C40's own Wi-Fi on MIND's side: RPM votes, SMEM/GLINK/SMP2P, QRTR, the modem's AP services, WLFW and the host driver's path (100005-MOB-0041 W4–W8), written ahead on the host
 
-**Type:** porting, driver · **Owner:** `MOB` (JR510 Wi-Fi, Antigravity and Codex) · **Priority:** P1 · **Status:** in progress (2026-12-13: design; the protocol layers written and tested on the host against models of the RPM and the modem; **nothing of it has run on the phone**) · **Blocked by:** 100005-MOB-0042 (the modem started through the TEE); KRN (init's grants, below), NET (WPA2 boundary in [requests-NET](requests-NET.md#poco-c40-wcn3990-station-boundary-mob-2026-12-14)) · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
+**Type:** porting, driver · **Owner:** `MOB` (JR510 Wi-Fi, Antigravity and Codex) · **Priority:** P1 · **Status:** in progress (2026-12-15: host WMI corrected against a U-Boot phone capture, MIND service not yet run on the phone) · **Blocked by:** KRN (modem handoff and init grants, below), NET (WPA2 boundary in [requests-NET](requests-NET.md#poco-c40-wcn3990-station-boundary-mob-2026-12-14)) · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -118,12 +118,18 @@ The phone requested a ten-block window. The working U-Boot trace negotiated one 
 
 The size and block boundaries in the host regression come from the phone's transfer. The test bytes are synthetic. The original ten captured replies and three indications were also replayed locally through the Rust client and the U-Boot parser through FW_READY. The next request was WLAN_CFG, transaction 11. No device-specific data is part of the fixtures. The RAM storage and memory services and the live firmware handoff remain separate integration work.
 
+## WMI event boundaries (2026-12-15, host)
+
+The phone run `20261214T214725Z-mob41-w7f-htc` used the separate U-Boot diagnostic at e039fca79. WMI first sent SERVICE_AVAILABLE (ID 3, 48 bytes after HTC), then SERVICE_READY (ID 1, 324 bytes). The old model used group 1 for the base events, skipped the ABI in READY, misread the management header and used the wrong scan completion flag. The host fixtures now exercise the observed lengths and field offsets with synthetic data. No captured payload or firmware enters the tree.
+
+Treat the reported memory request count as a requirement, with no allocation in the parser. Test the WMI_READY status and address separately. The passive scan encoder models one vdev and a channel list supplied by the station. It is not wired to hardware. Native DMA ownership, WMI_INIT, HTT transport, authenticated join, DHCP and the Effector update trial are outstanding.
+
 ## Acceptance criteria
 
 - [x] Each protocol layer has host tests against a model of its remote side (`tests/qcom_*_host.rs`, `tests/wcn_*_host.rs`), auto-run by `scripts/host_tests.sh`.
 - [x] `wcn_wifi` builds for aarch64, refuses to run unless lent the phone's exact regions, and touches nothing otherwise (verified on host; not yet run on the phone).
 - [ ] The KRN request is sent and numbered (sent 2026-12-13; waiting for KRN's task number).
-- [ ] On the phone (not yet): the RPM acknowledges the votes; the modem's GLINK edge opens; WLFW appears on QRTR; the firmware reports ready.
+- [ ] In the MIND service on the phone (not yet): the RPM acknowledges the votes; the modem's GLINK edge opens; WLFW appears on QRTR; the firmware reports ready.
 
 ## Related
 

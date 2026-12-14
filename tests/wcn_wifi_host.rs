@@ -80,10 +80,12 @@ fn wmi_ready_scan_beacon_and_htt_ethernet_roundtrip() {
     let mut radio = WcnRadio::new();
     let mut buf = [0u8; 512];
 
+    radio.on_wmi_event(&service()).unwrap();
     // 1. WMI_READY_EVENTID delivers radio MAC 02:11:22:33:44:55.
     let mut w = WmiWriter::new(&mut buf, WMI_READY_EVENTID).unwrap();
-    let mut ready_body = [0u8; 16];
-    ready_body[4..10].copy_from_slice(&[0x02, 0x11, 0x22, 0x33, 0x44, 0x55]);
+    let mut ready_body = [0u8; 36];
+    abi(&mut ready_body);
+    ready_body[24..30].copy_from_slice(&[0x02, 0x11, 0x22, 0x33, 0x44, 0x55]);
     w.tlv(TAG_STRUCT_READY_EVENT, &ready_body).unwrap();
     let len = w.finish();
     radio.on_wmi_event(&buf[..len]).unwrap();
@@ -105,9 +107,10 @@ fn wmi_ready_scan_beacon_and_htt_ethernet_roundtrip() {
     beacon.extend_from_slice(&[48, 4, 1, 0, 0x00, 0x0F]); // RSN IE
 
     let mut w = WmiWriter::new(&mut buf, WMI_MGMT_RX_EVENTID).unwrap();
-    let mut rx_hdr = [0u8; 16];
+    let mut rx_hdr = [0u8; 40];
     rx_hdr[0..4].copy_from_slice(&2437u32.to_le_bytes());
-    rx_hdr[8..12].copy_from_slice(&40u32.to_le_bytes());
+    rx_hdr[4..8].copy_from_slice(&40u32.to_le_bytes());
+    put_word(&mut rx_hdr, 16, beacon.len() as u32);
     w.tlv(TAG_STRUCT_MGMT_RX_HDR, &rx_hdr).unwrap();
     w.tlv(TAG_ARRAY_BYTE, &beacon).unwrap();
     let len = w.finish();
@@ -115,7 +118,11 @@ fn wmi_ready_scan_beacon_and_htt_ethernet_roundtrip() {
 
     // 4. Deliver WMI_SCAN_EVENTID (completed).
     let mut w = WmiWriter::new(&mut buf, WMI_SCAN_EVENTID).unwrap();
-    w.tlv(TAG_STRUCT_SCAN_EVENT, &SCAN_EVENT_COMPLETED.to_le_bytes()).unwrap();
+    let mut done = [0u8; 24];
+    put_word(&mut done, 0, SCAN_EVENT_COMPLETED);
+    put_word(&mut done, 12, 0xa001);
+    put_word(&mut done, 16, 0xa001);
+    w.tlv(TAG_STRUCT_SCAN_EVENT, &done).unwrap();
     let len = w.finish();
     radio.on_wmi_event(&buf[..len]).unwrap();
 
@@ -147,4 +154,118 @@ fn wmi_ready_scan_beacon_and_htt_ethernet_roundtrip() {
     let mut out_eth = [0u8; 64];
     let n = radio.pop_rx_frame(&mut out_eth).unwrap();
     assert_eq!(&out_eth[..n], &eth);
+}
+
+// Same frame sizes and tags as the JR510 CE2 trace, with synthetic contents.
+fn put_word(buf: &mut [u8], offset: usize, value: u32) {
+    buf[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+fn abi(buf: &mut [u8]) {
+    for (offset, value) in [(0, 0x01000000), (4, 1186), (8, 0x5f414351), (12, 0x4c4d)] {
+        put_word(buf, offset, value);
+    }
+}
+
+fn service() -> [u8; 324] {
+    let mut event = [0u8; 324];
+    put_word(&mut event, 0, 1);
+    put_word(&mut event, 4, (32 << 16) | 128);
+    abi(&mut event[12..]);
+    put_word(&mut event, 8 + 36, 1);
+    put_word(&mut event, 8 + 76, 68);
+    put_word(&mut event, 136, (33 << 16) | 40);
+    put_word(&mut event, 180, (16 << 16) | 128);
+    put_word(&mut event, 312, 18 << 16);
+    put_word(&mut event, 316, (16 << 16) | 4);
+    event
+}
+
+fn ready() -> [u8; 44] {
+    let mut event = [0u8; 44];
+    put_word(&mut event, 0, 2);
+    put_word(&mut event, 4, (35 << 16) | 36);
+    abi(&mut event[8..]);
+    event[32..38].copy_from_slice(&[2, 17, 34, 51, 68, 85]);
+    event
+}
+
+#[test]
+fn wmi_firmware_events_are_distinct_from_station_readiness() {
+    let mut radio = WcnRadio::new();
+    let mut avail = [0u8; 48];
+    put_word(&mut avail, 0, 3);
+    put_word(&mut avail, 4, (559 << 16) | 20);
+    put_word(&mut avail, 28, (16 << 16) | 16);
+    radio.on_wmi_event(&avail).unwrap();
+    assert_eq!(radio.available_reports, 1);
+    assert!(radio.service.is_none() && !radio.ready);
+    assert!(radio.on_wmi_event(&ready()).is_err());
+    avail[28] = 20;
+    assert!(radio.on_wmi_event(&avail).is_err());
+    assert_eq!(radio.available_reports, 1);
+    let s = service();
+    for n in 4..316 {
+        assert!(radio.on_wmi_event(&s[..n]).is_err());
+        assert!(radio.service.is_none());
+    }
+    for offset in [12, 20, 80, 136, 312, 316] {
+        let mut bad = s;
+        bad[offset] ^= 1;
+        assert!(radio.on_wmi_event(&bad).is_err());
+        assert!(radio.service.is_none());
+    }
+    radio.on_wmi_event(&s).unwrap();
+    assert!(radio.on_wmi_event(&s).is_err());
+    let info = radio.service.unwrap();
+    assert_eq!((info.abi_revision, info.rf_chains, info.memory_requests, info.max_scan_channels), (1186, 1, 0, 68));
+    assert!(!radio.ready);
+    for offset in [8, 12, 32, 40] {
+        let mut bad = ready();
+        bad[offset] ^= 1;
+        assert!(radio.on_wmi_event(&bad).is_err());
+        assert!(!radio.ready && radio.mac == 0);
+    }
+    let mut trailing = ready().to_vec();
+    trailing.extend_from_slice(&[1, 0, 32, 0]);
+    assert!(radio.on_wmi_event(&trailing).is_err());
+    assert!(!radio.ready && radio.mac == 0);
+    radio.on_wmi_event(&ready()).unwrap();
+    assert!(radio.ready);
+    assert_eq!(radio.joined_bssid, 0);
+}
+
+#[test]
+fn wmi_passive_scan_uses_real_fields_and_only_matching_completions() {
+    let mut radio = WcnRadio::new();
+    let mut buf = [0u8; 512];
+    assert!(radio.build_start_scan(&[1], &mut buf).is_err());
+    radio.on_wmi_event(&service()).unwrap();
+    radio.on_wmi_event(&ready()).unwrap();
+    assert!(radio.build_start_scan(&[1], &mut buf[..24]).is_err());
+    assert!(radio.build_start_scan(&[1; 65], &mut buf).is_err());
+    assert!(radio.build_start_scan(&[0], &mut buf).is_err());
+    assert!(!radio.scanning);
+    let n = radio.build_start_scan(&[6, 44], &mut buf).unwrap();
+    assert_eq!(n, 132);
+    assert_eq!(&buf[..8], &[1, 48, 0, 0, 100, 0, 77, 0]);
+    assert_eq!(buf[64] & 1, 1);
+    assert_eq!(&buf[72..76], &2u32.to_le_bytes());
+    assert_eq!(&buf[108..112], &[8, 0, 16, 0]);
+    assert_eq!(&buf[112..116], &2437u32.to_le_bytes());
+    assert_eq!(&buf[116..120], &5220u32.to_le_bytes());
+    assert_eq!(&buf[120..132], &[0, 0, 19, 0, 0, 0, 19, 0, 0, 0, 17, 0]);
+    let mut ev = [0u8; 32];
+    put_word(&mut ev, 0, 0x3001);
+    put_word(&mut ev, 4, (36 << 16) | 24);
+    put_word(&mut ev, 8, 2);
+    put_word(&mut ev, 20, 0xa001);
+    put_word(&mut ev, 24, 0xa000);
+    radio.on_wmi_event(&ev).unwrap();
+    assert!(radio.scanning && radio.pop_event().is_none());
+    put_word(&mut ev, 24, 0xa001);
+    radio.on_wmi_event(&ev).unwrap();
+    radio.on_wmi_event(&ev).unwrap();
+    assert_eq!(radio.pop_event(), Some(RadioEvent::ScanDone));
+    assert!(radio.pop_event().is_none());
 }
