@@ -146,12 +146,13 @@ Please number (and optionally delegate to MOB, following [100005-KRN-0361](../is
    - slot 21 (`SLOT_IRQ_RPM`): GIC SPI 153 (edge, `rpm-glink`);
    - slot 22 (`SLOT_IRQ_GLINK`): GIC SPI 117 (edge, `mpss` GLINK);
    - slot 23 (`SLOT_IRQ_SMP2P`): GIC SPI 119 (edge, `mpss` SMP2P).
-4. **W7/W8 follow-up grants (once W6 passes on the phone):**
+4. **W7/W8 grants (WMI READY with matching DMS address twice in U-Boot on 2026-12-15):**
+   - `SLOT_MEM` (5): one private contiguous 64 KiB DMA grant, page aligned below 4 GiB. Require uncached mapping on this non-coherent path and a grant lifetime through modem reset. Keep it separate from WLAN MSA, the other modem carve-outs, firmware and all remote storage. Do not reuse a bootloader diagnostic pool or relend any submitted buffers after failure before reset.
    - `SLOT_DEV0` (2): MMIO `0x2C80_0000` + `0x80_0000` (`qcom,icnss` Copy Engines);
    - slots 24..35 (`SLOT_IRQ_CE_FIRST`): GIC SPI 160..171 (level, 12 CE lines);
    - `SLOT_SERVICE` (1): `idl/wlanfm.wit` endpoint badged to `wlan` alone (MC-2.3).
 
-No ABI change. Note: if telephony (`100005-MOB-0047`) shares SMEM/GLINK/QRTR with `wcn_wifi` later, a single `qcom_ipc` owner or proxy service will own slots 16..23; for initial W4–W6 bringup, lending them to `wcn_wifi` alone lets us test on the phone cleanly. Nothing has run on the phone yet (MC-12.1).
+No ABI change. Note: if telephony (`100005-MOB-0047`) shares SMEM/GLINK/QRTR with `wcn_wifi` later, a single `qcom_ipc` owner or proxy service will own slots 16..23; for initial W4–W6 bringup, lending them to `wcn_wifi` alone lets us test on the phone cleanly. The MIND driver has yet to run on this phone (MC-12.1).
 
 ## `mcopy` hangs forever on `/dev/tty` when copying to an existing Unix file in `qemu_smoke.py` (MOB, 2026-12-14)
 
