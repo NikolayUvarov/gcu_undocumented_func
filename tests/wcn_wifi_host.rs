@@ -78,6 +78,7 @@ fn jr510_guard_accepts_only_exact_poco_c40_regions() {
 #[test]
 fn wmi_ready_scan_beacon_and_htt_ethernet_roundtrip() {
     let mut radio = WcnRadio::new();
+    radio.expect_station_address([2, 17, 34, 51, 68, 85]).unwrap();
     let mut buf = [0u8; 512];
 
     radio.on_wmi_event(&service()).unwrap();
@@ -193,6 +194,7 @@ fn ready() -> [u8; 44] {
 #[test]
 fn wmi_firmware_events_are_distinct_from_station_readiness() {
     let mut radio = WcnRadio::new();
+    radio.expect_station_address([2, 17, 34, 51, 68, 85]).unwrap();
     let mut avail = [0u8; 48];
     put_word(&mut avail, 0, 3);
     put_word(&mut avail, 4, (559 << 16) | 20);
@@ -238,6 +240,7 @@ fn wmi_firmware_events_are_distinct_from_station_readiness() {
 #[test]
 fn wmi_passive_scan_uses_real_fields_and_only_matching_completions() {
     let mut radio = WcnRadio::new();
+    radio.expect_station_address([2, 17, 34, 51, 68, 85]).unwrap();
     let mut buf = [0u8; 512];
     assert!(radio.build_start_scan(&[1], &mut buf).is_err());
     radio.on_wmi_event(&service()).unwrap();
@@ -274,6 +277,7 @@ fn wmi_passive_scan_uses_real_fields_and_only_matching_completions() {
 fn wmi_init_requires_the_tested_profile_and_no_memory_grants() {
     use wmi_htt::{build_jr510_init, ServiceReady};
     let mut radio = WcnRadio::new();
+    radio.expect_station_address([2, 17, 34, 51, 68, 85]).unwrap();
     radio.on_wmi_event(&service()).unwrap();
     let info = radio.service.unwrap();
     let mut buf = [0x55u8; 220];
@@ -291,4 +295,21 @@ fn wmi_init_requires_the_tested_profile_and_no_memory_grants() {
     assert_eq!(&buf[32..40], &[0, 0, 0, 0, 176, 0, 75, 0]);
     assert_eq!(&buf[216..], &[0, 0, 18, 0]);
     assert!(!radio.ready);
+}
+
+#[test]
+fn wmi_ready_must_match_the_dms_address_before_link_setup() {
+    let mut radio = WcnRadio::new();
+    radio.on_wmi_event(&service()).unwrap();
+    assert!(radio.on_wmi_event(&ready()).is_err());
+    assert!(radio.expect_station_address([0; 6]).is_err());
+    assert!(radio.expect_station_address([1; 6]).is_err());
+    radio.expect_station_address([2, 17, 34, 51, 68, 85]).unwrap();
+    assert!(radio.expect_station_address([2; 6]).is_err());
+    let mut mismatch = ready();
+    mismatch[37] ^= 1;
+    assert!(radio.on_wmi_event(&mismatch).is_err());
+    assert!(!radio.ready && radio.mac == 0 && radio.joined_bssid == 0);
+    radio.on_wmi_event(&ready()).unwrap();
+    assert!(radio.ready && radio.joined_bssid == 0);
 }

@@ -1,6 +1,6 @@
 # 100005-MOB-0045 — The POCO C40's own Wi-Fi on MIND's side: RPM votes, SMEM/GLINK/SMP2P, QRTR, the modem's AP services, WLFW and the host driver's path (100005-MOB-0041 W4–W8), written ahead on the host
 
-**Type:** porting, driver · **Owner:** `MOB` (JR510 Wi-Fi, Antigravity and Codex) · **Priority:** P1 · **Status:** in progress (2026-12-15: host WMI corrected against a U-Boot phone capture, MIND service not yet run on the phone) · **Blocked by:** KRN (modem handoff and init grants, below), NET (WPA2 boundary in [requests-NET](requests-NET.md#poco-c40-wcn3990-station-boundary-mob-2026-12-14)) · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
+**Type:** porting, driver · **Owner:** `MOB` (JR510 Wi-Fi, Antigravity and Codex) · **Priority:** P1 · **Status:** in progress (2026-12-15: DMS WLAN address and WMI identity checks in the host driver, MIND service not yet run on the phone) · **Blocked by:** KRN (modem handoff and init grants, below), NET (WPA2 boundary in [requests-NET](requests-NET.md#poco-c40-wcn3990-station-boundary-mob-2026-12-14)) · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -123,6 +123,12 @@ The size and block boundaries in the host regression come from the phone's trans
 The phone run `20261214T214725Z-mob41-w7f-htc` used the separate U-Boot diagnostic at e039fca79. WMI first sent SERVICE_AVAILABLE (ID 3, 48 bytes after HTC), then SERVICE_READY (ID 1, 324 bytes). The old model used group 1 for the base events, skipped the ABI in READY, misread the management header and used the wrong scan completion flag. The host fixtures now exercise the observed lengths and field offsets with synthetic data. No captured payload or firmware enters the tree.
 
 Treat the reported memory request count as a requirement, with no allocation in the parser. Test the WMI_READY status and address separately. The passive scan encoder models one vdev and a channel list supplied by the station. It is not wired to hardware. Native DMA ownership, WMI_INIT, HTT transport, authenticated join, DHCP and the Effector update trial are outstanding.
+
+## WLAN identity after FW_READY (2026-12-15, host)
+
+On this C40 the separate U-Boot probe received WMI READY with successful status but an all-zero station address. Runs `20261214T222010Z-mob41-w7n-wmi` and `20261214T222152Z-mob41-w7o-wmi` at 796249fb7 resolved that by issuing DMS Get MAC Address for WLAN only, then waiting for WLFW MAC_ADDR acknowledgement before WLAN_CFG. Each READY matched the DMS address. No device identifiers or packet captures are part of these tests.
+
+The MIND service now uses a separate QRTR client port for modem DMS, pins its endpoint, and limits the address exchange to ten seconds. The WLFW client exposes the address only in mission mode. The WMI parser requires an exact match with the expected station address. The pending CE transport must bind that address before it consumes READY. Neither reaching mission mode nor receiving READY demonstrates station authentication, link or Effector access.
 
 ## Acceptance criteria
 
