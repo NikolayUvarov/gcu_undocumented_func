@@ -107,6 +107,11 @@ impl Classifier {
         }
     }
 
+    /// A gap breaks the run of consecutive readings without changing the lock or current orientation.
+    pub fn missed_sample(&mut self) {
+        self.pending = None;
+    }
+
     /// Feeds one gravity sample (milli-g). Returns `Some(new_orientation)` only when unlocked and settled.
     pub fn feed(&mut self, s: Sample) -> Option<Orientation> {
         if self.locked {

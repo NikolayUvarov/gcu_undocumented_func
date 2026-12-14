@@ -89,14 +89,18 @@ if [[ $MODE == samples ]]; then
         "itest.l \$scid == 11 && run sc4"
         "itest.l \$scid == 11 && run sc1"
         "md.l 34100080 1"
+        "sleep 1"
     )
     for n in 1 2 3 4; do
         # One repeated START, six FIFO bytes, then STOP. Check RXFLR and TX_ABRT_SOURCE before decoding.
         CMDS+=("echo SC7A20-sample=$n"
-               "mw.l 34100010 a8;mw.l 34100010 500"
-               "mw.l 34100010 100;mw.l 34100010 100"
-               "mw.l 34100010 100;mw.l 34100010 100"
-               "mw.l 34100010 300"
+               "itest.l \$scid == 11 && mw.l 34100010 a8"
+               "itest.l \$scid == 11 && mw.l 34100010 500"
+               "itest.l \$scid == 11 && mw.l 34100010 100"
+               "itest.l \$scid == 11 && mw.l 34100010 100"
+               "itest.l \$scid == 11 && mw.l 34100010 100"
+               "itest.l \$scid == 11 && mw.l 34100010 100"
+               "itest.l \$scid == 11 && mw.l 34100010 300"
                "md.l 34100078 1"
                "md.l 34100080 1")
         for _ in 1 2 3 4 5 6; do CMDS+=("md.l 34100010 1"); done

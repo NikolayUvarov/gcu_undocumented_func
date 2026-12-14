@@ -111,6 +111,7 @@ fn main(_info: &'static BootInfo) {
         let sample = match accel.read_sample() {
             Ok(s) => s,
             Err(e) => {
+                classifier.missed_sample();
                 errors = errors.saturating_add(1);
                 if errors.is_power_of_two() {
                     mind::println!("{} SAMPLE READ FAILED: {:?} ({} SO FAR)", TAG, e, errors);

@@ -179,6 +179,7 @@ struct DwModel {
     slaves: HashMap<u8, Box<dyn I2cSlave>>,
     // Fault injection knobs.
     stuck_enable: bool,
+    stuck_disable: bool,
     inject_arb_lost: bool,
     stall_rx: bool,
     saw_restart: bool,
@@ -207,6 +208,7 @@ impl DwModel {
             tx_buf: Vec::new(),
             slaves: HashMap::new(),
             stuck_enable: false,
+            stuck_disable: false,
             inject_arb_lost: false,
             stall_rx: false,
             saw_restart: false,
@@ -287,7 +289,7 @@ impl RegBus for DwModel {
             IC_SDA_HOLD => self.sda_hold = value,
             IC_ENABLE => {
                 self.enable = value & 1;
-                if !self.stuck_enable {
+                if !self.stuck_enable && !(self.stuck_disable && self.enable == 0) {
                     self.enable_status = self.enable;
                 }
                 if self.enable == 0 {
@@ -593,4 +595,54 @@ fn args_parser_handles_defaults_overrides_and_clamps() {
     assert_eq!(a.mount, MountMatrix { m: [[0, 1, 0], [-1, 0, 0], [0, 0, 1]] });
     assert!(a.locked);
     assert!(a.allow_180);
+}
+
+#[test]
+fn sc7a20_poco_face_up_bursts_hold_the_previous_rotation() {
+    // 20261214T231603Z-accel-samples: startup followed by three settled +Z readings.
+    let bursts = [
+        ([0x00, 0x00, 0x70, 0x00, 0xc0, 0x0b], [0, 13, 367]),
+        ([0xe0, 0xff, 0x70, 0x01, 0xf0, 0x1f], [-3, 44, 998]),
+        ([0xb0, 0xff, 0x60, 0x01, 0x70, 0x1f], [-9, 42, 982]),
+        ([0xe0, 0xff, 0x50, 0x01, 0x40, 0x1f], [-3, 41, 976]),
+    ];
+    for initial in [Orientation::Portrait0, Orientation::Landscape90, Orientation::Landscape270] {
+        let mut c = Classifier::new(initial, false, Config::DEFAULT);
+        for (bytes, mg) in bursts {
+            let s = chip::decode_sc7a20_4g(&bytes);
+            assert_eq!([s.x_mg, s.y_mg, s.z_mg], mg);
+            assert_eq!(c.feed(s), None);
+            assert_eq!(c.current(), initial);
+        }
+    }
+}
+
+#[test]
+fn i2c_errors_break_the_settling_sequence() {
+    let mut c = Classifier::new(Orientation::Portrait0, false, Config::DEFAULT);
+    let landscape = Sample { x_mg: 990, y_mg: 0, z_mg: 0 };
+    for _ in 0..2 {
+        assert_eq!(c.feed(landscape), None);
+    }
+    c.missed_sample();
+    for _ in 0..2 {
+        assert_eq!(c.feed(landscape), None);
+        assert_eq!(c.current(), Orientation::Portrait0);
+    }
+    assert_eq!(c.feed(landscape), Some(Orientation::Landscape90));
+    c.set_locked(true);
+    c.missed_sample();
+    assert!(c.is_locked());
+    assert_eq!(c.current(), Orientation::Landscape90);
+}
+
+#[test]
+fn disable_timeout_rejects_even_a_completed_read() {
+    let mut m = DwModel::new();
+    m.attach(SC7A20_ADDR, Box::new(Sc7a20Model::new()));
+    let mut i2c = DwI2c::start(m, 66_666_667, 400_000).unwrap();
+    i2c.bus.stuck_disable = true;
+    assert_eq!(i2c.read_reg(SC7A20_ADDR, SC7A20_REG_WHO_AM_I), Err(Fault::EnableTimeout(false)));
+    i2c.bus.stuck_disable = false;
+    assert_eq!(i2c.read_reg(SC7A20_ADDR, SC7A20_REG_WHO_AM_I), Ok(SC7A20_WHO_AM_I));
 }
