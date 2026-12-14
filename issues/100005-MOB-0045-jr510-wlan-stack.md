@@ -1,6 +1,6 @@
 # 100005-MOB-0045 — The POCO C40's own Wi-Fi on MIND's side: RPM votes, SMEM/GLINK/SMP2P, QRTR, the modem's AP services, WLFW and the host driver's path (100005-MOB-0041 W4–W8), written ahead on the host
 
-**Type:** porting, driver · **Owner:** `MOB` (an Antigravity session, the JR510 Wi-Fi stack) · **Priority:** P1 · **Status:** in progress (2026-12-13: design; the protocol layers written and tested on the host against models of the RPM and the modem; **nothing of it has run on the phone**) · **Blocked by:** 100005-MOB-0042 (the modem started through the TEE); KRN (init's grants, below) · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
+**Type:** porting, driver · **Owner:** `MOB` (JR510 Wi-Fi, Antigravity and Codex) · **Priority:** P1 · **Status:** in progress (2026-12-13: design; the protocol layers written and tested on the host against models of the RPM and the modem; **nothing of it has run on the phone**) · **Blocked by:** 100005-MOB-0042 (the modem started through the TEE); KRN (init's grants, below), NET (WPA2 boundary in [requests-NET](requests-NET.md#poco-c40-wcn3990-station-boundary-mob-2026-12-14)) · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -74,7 +74,7 @@ MIND is MIT OR Apache-2.0 (CONTRIBUTING.md). No GPL code is copied into the tree
 
 ### W6: WLFW (service 0x45, version 1, instance 0)
 
-The order of icnss2 for ADRASTEA: IND_REGISTER (0x20: fw-ready, MSA-ready, pin-connect, client id) → MSA_INFO (0x2D: `wlan_msa` 0x88700000, 2 MiB; the answer's regions are checked to lie inside it) → MSA_READY (0x2E) → CAP (0x24: chip, board id, SoC, firmware version and build) → BDF_DOWNLOAD (0x25, segments of at most 6144 bytes: `bdwlan.bNN` for the board id, else `bdwlan.bin`) → wait for FW_READY (indication 0x21) → WLAN_CFG (0x23: host version, the copy-engine pipes, the service map, shadow registers) → WLAN_MODE (0x22: mission 0). Every answer's result TLV (0x02) is checked; a failure stops the sequence with its QMI error.
+The order of icnss2 for ADRASTEA: IND_REGISTER (0x20: fw-ready, MSA-ready, pin-connect, client id) → MSA_INFO (0x2D: `wlan_msa` 0x88700000, 2 MiB; the answer's regions are checked to lie inside it) → MSA_READY (0x2E) → CAP (0x24: chip, board id, SoC, firmware version and build) → BDF_DOWNLOAD (0x25, segments of at most 6144 bytes: `bdwlan.bNN` for the board id, else `bdwlan.bin`) → CAL_REPORT (0x26, empty calibration ID list) → wait for FW_READY (indication 0x21) → WLAN_CFG (0x23: host version, the copy-engine pipes, the service map, shadow registers) → WLAN_MODE (0x22: mission 0). Every answer's result TLV (0x02) is checked; a failure stops the sequence with its QMI error.
 
 ### W7: the host driver (later steps of this issue)
 
@@ -105,6 +105,12 @@ The copy engines (WCN3990's register layout, ath10k `ce.c`), HTC (endpoint conne
   - `tests/qcom_glink_host.rs` (4 passed), `tests/qcom_smem_host.rs` (3 passed), `tests/qcom_qrtr_host.rs` (2 passed), `tests/qcom_services_host.rs` (2 passed), `tests/wcn_wlfw_host.rs` (2 passed), `tests/wcn_ce_htc_host.rs` (2 passed), `tests/wcn_wifi_host.rs` (2 passed) — 17 host tests total, zero warnings, all auto-discovered by `scripts/host_tests.sh`.
   - `cargo build --release --target aarch64-unknown-none-softfloat` and `cargo build --release --target x86_64-unknown-none` succeed for `wcn_wifi` (215 KiB / 205 KiB static PIE ELFs) and `qcom_ipc`.
   - KRN request for `wcn_wifi`'s boot image and JR510 region/IRQ grants recorded in `issues/requests-KRN.md` and sent to `KRN/`.
+
+## Follow-up on 2026-12-14
+
+The separate U-Boot run `mob41-w6b-calreport` reached firmware ready on the phone. The Rust client had skipped CAL_REPORT and treated asynchronous indications as permission to send another request. The client now sends the empty report after the fifth BDF acknowledgement, handles MSA ready (0x2b) and pin result (0x2c), and waits for both success and FW_READY. Each next request needs the previous transaction to finish. The service retains the pending packet when GLINK needs a remote buffer. Only the selected WLFW endpoint can answer it.
+
+The WCN3990 model supplies the target CE settings, service routes and shadow write indices to WLAN_CFG. HTC distinguishes READY from suspend, parses eight-byte connect responses and validates a credit trailer before applying it. The Linux protocol reference is in [THIRD_PARTY](../THIRD_PARTY.md). Test with the seven `tests/qcom_*_host.rs` and `tests/wcn_*_host.rs` suites. The phone still needs a verified handoff, grants, mapped DMA rings and IRQs, HTC startup, WMI/HTT station traffic, WPA2 and DHCP. A successful QMI mode reply alone cannot establish connectivity.
 
 ## Acceptance criteria
 

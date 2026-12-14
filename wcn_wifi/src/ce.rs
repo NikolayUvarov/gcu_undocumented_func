@@ -7,7 +7,7 @@ use crate::wlfw::{CePipeCfg, SvcPipeMap};
 
 pub const CE_COUNT: usize = 12;
 pub const CE0_BASE: usize = 0x0024_0000;
-pub const CE_STRIDE: usize = 0x2000;
+pub const CE_STRIDE: usize = 0x1000;
 
 /// Per-CE register offsets (WCN3990 64-bit descriptor layout).
 pub const REG_SR_BA_LO: usize = 0x0000;
@@ -25,37 +25,65 @@ pub const REG_DR_WR_INDEX: usize = 0x0040;
 pub const REG_CURRENT_SRRI: usize = 0x0044;
 pub const REG_CURRENT_DRRI: usize = 0x0048;
 
+// WLFW shadow entries are ordered by the shadow slot assigned to each write index.
+pub const WCN3990_SHADOW: &[(u16, u16)] = &[
+    (0, REG_SR_WR_INDEX as u16), (3, REG_SR_WR_INDEX as u16), (4, REG_SR_WR_INDEX as u16),
+    (5, REG_SR_WR_INDEX as u16), (7, REG_SR_WR_INDEX as u16), (1, REG_DR_WR_INDEX as u16),
+    (2, REG_DR_WR_INDEX as u16), (7, REG_DR_WR_INDEX as u16), (8, REG_DR_WR_INDEX as u16),
+    (9, REG_DR_WR_INDEX as u16), (10, REG_DR_WR_INDEX as u16), (11, REG_DR_WR_INDEX as u16),
+];
+
 pub const HOST_IS_COPY_COMPLETE: u32 = 1 << 0;
 pub const CE_ATTR_DIS_INTR: u32 = 1 << 3;
 
-pub const PIPE_DIR_H2T: u32 = 0; // Host -> Target (source ring)
+pub const PIPE_DIR_H2T: u32 = 2; // Host -> Target (source ring)
 pub const PIPE_DIR_T2H: u32 = 1; // Target -> Host (destination ring)
+
+const PIPE_DIR_BOTH: u32 = 3;
+const PIPE_DIR_HOST_ONLY: u32 = 4;
 
 /// HTC service IDs mapped to Copy Engines.
 pub const SVC_HTC_CTRL: u32 = 0x0001;
 pub const SVC_WMI_CTRL: u32 = 0x0100;
 pub const SVC_HTT_DATA: u32 = 0x0300;
 
-/// WCN3990 default Copy Engine pipe configuration (for WLFW `WLAN_CFG`).
+/// WLFW takes the target ring sizes, independent of the host's DMA allocations.
 pub const WCN3990_PIPES: &[CePipeCfg] = &[
-    CePipeCfg { pipe_num: 0, pipe_dir: PIPE_DIR_H2T, nentries: 16, nbytes_max: 2048, flags: 0 },
-    CePipeCfg { pipe_num: 1, pipe_dir: PIPE_DIR_T2H, nentries: 512, nbytes_max: 2048, flags: 0 },
+    CePipeCfg { pipe_num: 0, pipe_dir: PIPE_DIR_H2T, nentries: 32, nbytes_max: 2048, flags: 0 },
+    CePipeCfg { pipe_num: 1, pipe_dir: PIPE_DIR_T2H, nentries: 32, nbytes_max: 2048, flags: 0 },
     CePipeCfg { pipe_num: 2, pipe_dir: PIPE_DIR_T2H, nentries: 64, nbytes_max: 2048, flags: 0 },
     CePipeCfg { pipe_num: 3, pipe_dir: PIPE_DIR_H2T, nentries: 32, nbytes_max: 2048, flags: 0 },
     CePipeCfg { pipe_num: 4, pipe_dir: PIPE_DIR_H2T, nentries: 256, nbytes_max: 256, flags: CE_ATTR_DIS_INTR },
-    CePipeCfg { pipe_num: 5, pipe_dir: PIPE_DIR_T2H, nentries: 512, nbytes_max: 512, flags: 0 },
-    CePipeCfg { pipe_num: 7, pipe_dir: PIPE_DIR_H2T, nentries: 2, nbytes_max: 2048, flags: 0 },
-    CePipeCfg { pipe_num: 8, pipe_dir: PIPE_DIR_T2H, nentries: 2, nbytes_max: 2048, flags: 0 },
+    CePipeCfg { pipe_num: 5, pipe_dir: PIPE_DIR_H2T, nentries: 1024, nbytes_max: 64, flags: CE_ATTR_DIS_INTR },
+    CePipeCfg { pipe_num: 6, pipe_dir: PIPE_DIR_BOTH, nentries: 32, nbytes_max: 16384, flags: 0 },
+    CePipeCfg { pipe_num: 7, pipe_dir: PIPE_DIR_HOST_ONLY, nentries: 0, nbytes_max: 0, flags: CE_ATTR_DIS_INTR },
+    CePipeCfg { pipe_num: 8, pipe_dir: PIPE_DIR_T2H, nentries: 32, nbytes_max: 2048, flags: 0 },
+    CePipeCfg { pipe_num: 9, pipe_dir: PIPE_DIR_T2H, nentries: 32, nbytes_max: 2048, flags: 0 },
+    CePipeCfg { pipe_num: 10, pipe_dir: PIPE_DIR_T2H, nentries: 32, nbytes_max: 2048, flags: 0 },
+    CePipeCfg { pipe_num: 11, pipe_dir: PIPE_DIR_T2H, nentries: 32, nbytes_max: 2048, flags: 0 },
 ];
 
-/// WCN3990 service-to-pipe mapping (for WLFW `WLAN_CFG`).
+const fn route(service_id: u32, pipe_dir: u32, pipe_num: u32) -> SvcPipeMap {
+    SvcPipeMap { service_id, pipe_dir, pipe_num }
+}
+
+const SVC_TEST_RAW: u32 = 0xfe00;
+
+/// The WLFW service count includes the terminating zero tuple.
 pub const WCN3990_SVC_MAP: &[SvcPipeMap] = &[
-    SvcPipeMap { service_id: SVC_HTC_CTRL, pipe_dir: PIPE_DIR_H2T, pipe_num: 0 },
-    SvcPipeMap { service_id: SVC_HTC_CTRL, pipe_dir: PIPE_DIR_T2H, pipe_num: 1 },
-    SvcPipeMap { service_id: SVC_WMI_CTRL, pipe_dir: PIPE_DIR_H2T, pipe_num: 3 },
-    SvcPipeMap { service_id: SVC_WMI_CTRL, pipe_dir: PIPE_DIR_T2H, pipe_num: 2 },
-    SvcPipeMap { service_id: SVC_HTT_DATA, pipe_dir: PIPE_DIR_H2T, pipe_num: 4 },
-    SvcPipeMap { service_id: SVC_HTT_DATA, pipe_dir: PIPE_DIR_T2H, pipe_num: 1 },
+    route(0x0104, PIPE_DIR_H2T, 3), route(0x0104, PIPE_DIR_T2H, 2), // WMI voice
+    route(0x0102, PIPE_DIR_H2T, 3), route(0x0102, PIPE_DIR_T2H, 2), // WMI background
+    route(0x0101, PIPE_DIR_H2T, 3), route(0x0101, PIPE_DIR_T2H, 2), // WMI best effort
+    route(0x0103, PIPE_DIR_H2T, 3), route(0x0103, PIPE_DIR_T2H, 2), // WMI video
+    route(SVC_WMI_CTRL, PIPE_DIR_H2T, 3), route(SVC_WMI_CTRL, PIPE_DIR_T2H, 2),
+    route(SVC_HTC_CTRL, PIPE_DIR_H2T, 0), route(SVC_HTC_CTRL, PIPE_DIR_T2H, 2),
+    route(SVC_TEST_RAW, PIPE_DIR_H2T, 0), route(SVC_TEST_RAW, PIPE_DIR_T2H, 2),
+    route(SVC_HTT_DATA, PIPE_DIR_H2T, 4), route(SVC_HTT_DATA, PIPE_DIR_T2H, 1),
+    route(SVC_TEST_RAW, PIPE_DIR_H2T, 5),
+    route(0x0301, PIPE_DIR_T2H, 9), // HTT data 2
+    route(0x0302, PIPE_DIR_T2H, 10), // HTT data 3
+    route(0x0600, PIPE_DIR_T2H, 11), // HTT log
+    route(0, 0, 0),
 ];
 
 /// WCN3990 64-bit Copy Engine descriptor (16 bytes, little-endian in DMA memory).

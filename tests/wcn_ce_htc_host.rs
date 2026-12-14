@@ -1,5 +1,5 @@
 //! Host tests for wcn_wifi's WCN3990 Copy Engines (CE) and HTC layer (W7 of 100005-MOB-0045).
-//! Models the WCN3990 CE register bank (`CE0_BASE = 0x240000`, stride `0x2000`) and HTC target control endpoint.
+//! Models the WCN3990 CE register bank (`CE0_BASE = 0x240000`, stride `0x1000`) and HTC target control endpoint.
 //! Host models only; nothing here has run on the phone (MC-12.1, MC-12.2).
 #![allow(dead_code)]
 
@@ -24,7 +24,7 @@ use ce::{
 };
 use htc::{
     Event, FrameHeader, Htc, ReadyInfo, CONN_STATUS_SUCCESS, EP_CTRL, FLAG_HAS_TRAILER,
-    MSG_CONNECT_SERVICE_RESP_ID, MSG_READY_EX_ID, SVC_HTT_DATA, SVC_WMI_CONTROL,
+    MSG_CONNECT_SERVICE_RESP_ID, MSG_READY_ID, SVC_HTT_DATA, SVC_WMI_CONTROL,
     TRAILER_CREDIT_REPORT,
 };
 use std::collections::HashMap;
@@ -61,11 +61,52 @@ impl CeBus for ModelCeRegs {
 }
 
 #[test]
+fn wcn3990_target_pipes_and_service_routes() {
+    let pipes = ce::WCN3990_PIPES;
+    assert_eq!(pipes.len(), 12);
+    for (index, p) in pipes.iter().enumerate() {
+        assert_eq!(p.pipe_num as usize, index);
+        let expected = match index {
+            0 | 3 => (2, 32, 2048, 0),
+            1 | 8..=11 => (1, 32, 2048, 0),
+            2 => (1, 64, 2048, 0),
+            4 => (2, 256, 256, 8),
+            5 => (2, 1024, 64, 8),
+            6 => (3, 32, 16384, 0),
+            7 => (4, 0, 0, 8),
+            _ => unreachable!(),
+        };
+        assert_eq!((p.pipe_dir, p.nentries, p.nbytes_max, p.flags), expected);
+    }
+
+    let routes = ce::WCN3990_SVC_MAP;
+    assert_eq!(routes.len(), 21);
+    let (end, services) = routes.split_last().unwrap();
+    assert_eq!((end.service_id, end.pipe_dir, end.pipe_num), (0, 0, 0));
+    for route in services {
+        assert_eq!(route.pipe_dir, pipes[route.pipe_num as usize].pipe_dir);
+    }
+    let paths = |id: u32| services.iter().filter(|s| s.service_id == id)
+        .map(|s| (s.pipe_dir, s.pipe_num)).collect::<Vec<_>>();
+    assert_eq!(paths(htc::SVC_HTC_CTRL as u32), [(2, 0), (1, 2)]);
+    for id in SVC_WMI_CONTROL..=SVC_WMI_CONTROL + 4 {
+        assert_eq!(paths(id as u32), [(2, 3), (1, 2)]);
+    }
+    assert_eq!(paths(SVC_HTT_DATA as u32), [(2, 4), (1, 1)]);
+    assert_eq!(paths(0xfe00), [(2, 0), (1, 2), (2, 5)]);
+    assert_eq!(paths(0x0301), [(1, 9)]);
+    assert_eq!(paths(0x0302), [(1, 10)]);
+    assert_eq!(paths(0x0600), [(1, 11)]);
+}
+
+#[test]
 fn ce_ring_configure_submit_wrap_reap_and_irq_ack() {
     let mut hw = ModelCeRegs::new();
     let mut tx_ce3: CeRing<4> = CeRing::new(3, false, 0x0000_0001_8871_0000).unwrap();
     tx_ce3.configure(&mut hw, true);
     let b3 = ce_base(3);
+    assert_eq!(b3, 0x243000);
+    assert_eq!(ce_base(11), 0x24b000);
     assert_eq!(hw.read32(b3 + REG_SR_BA_LO), 0x8871_0000);
     assert_eq!(hw.read32(b3 + REG_SR_BA_HI), 0x0000_0001);
     assert_eq!(hw.read32(b3 + REG_SR_SIZE), 4);
@@ -112,10 +153,18 @@ fn htc_connect_services_and_credit_accounting() {
     let mut htc = Htc::new();
     let mut buf = [0u8; 128];
 
-    // 1. Target sends MSG_READY_EX_ID (2 credits, 2048 bytes, 6 endpoints).
+    // ID 6 acknowledges suspend. Extended READY also uses ID 1.
+    let mut ext = [0u8; 20];
+    ext[2] = 12;
+    ext[8] = 6;
+    assert_eq!(htc.on_rx(&ext), Ok(Event::ControlIgnored(6)));
+    assert_eq!(htc.ready, None);
+    assert_eq!(htc.build_connect_service(SVC_WMI_CONTROL, &mut buf), Err(htc::Error::BadControl));
+
+    // 1. Target sends READY (2 credits, 2048 bytes, 6 endpoints).
     let mut ready_pkt = [0u8; 16];
     FrameHeader { endpoint_id: EP_CTRL, flags: 0, payload_len: 8, control: [0; 4] }.encode(&mut ready_pkt[..8]);
-    ready_pkt[8..10].copy_from_slice(&MSG_READY_EX_ID.to_le_bytes());
+    ready_pkt[8..10].copy_from_slice(&MSG_READY_ID.to_le_bytes());
     ready_pkt[10..12].copy_from_slice(&2u16.to_le_bytes());
     ready_pkt[12..14].copy_from_slice(&2048u16.to_le_bytes());
     ready_pkt[14] = 6;
@@ -124,11 +173,16 @@ fn htc_connect_services_and_credit_accounting() {
         Event::Ready(ReadyInfo { credit_count: 2, credit_size: 2048, max_endpoints: 6 })
     );
 
+    ext[8..16].copy_from_slice(&ready_pkt[8..]);
+    ext[16] = 1;
+    assert_eq!(Htc::new().on_rx(&ext), Ok(Event::Ready(htc.ready.unwrap())));
+
     // 2. Host connects WMI_CONTROL and HTT_DATA; target assigns ep 1 and ep 2.
-    let n = htc.build_connect_service(SVC_WMI_CONTROL, 0, &mut buf).unwrap();
+    let n = htc.build_connect_service(SVC_WMI_CONTROL, &mut buf).unwrap();
     assert_eq!(n, 16);
-    let mut resp = [0u8; 18];
-    FrameHeader { endpoint_id: EP_CTRL, flags: 0, payload_len: 10, control: [0; 4] }.encode(&mut resp[..8]);
+    assert_eq!(&buf[8..n], &[2, 0, 0, 1, 0, 1, 0, 0]);
+    let mut resp = [0u8; 16];
+    FrameHeader { endpoint_id: EP_CTRL, flags: 0, payload_len: 8, control: [0; 4] }.encode(&mut resp[..8]);
     resp[8..10].copy_from_slice(&MSG_CONNECT_SERVICE_RESP_ID.to_le_bytes());
     resp[10..12].copy_from_slice(&SVC_WMI_CONTROL.to_le_bytes());
     resp[12] = CONN_STATUS_SUCCESS;
@@ -139,9 +193,15 @@ fn htc_connect_services_and_credit_accounting() {
         Event::ServiceConnected { service_id: SVC_WMI_CONTROL, endpoint_id: 1, max_msg_size: 2048 }
     );
     assert_eq!(htc.endpoint_for(SVC_WMI_CONTROL), Some(1));
-    assert_eq!(htc.credits(1), 2);
+    assert_eq!(htc.credits(1), 1);
 
+    let n = htc.build_connect_service(SVC_HTT_DATA, &mut buf).unwrap();
+    assert_eq!(&buf[8..n], &[2, 0, 0, 3, 8, 0, 0, 0]);
+    assert_eq!(htc.on_rx(&resp), Err(htc::Error::BadControl));
     resp[10..12].copy_from_slice(&SVC_HTT_DATA.to_le_bytes());
+    assert_eq!(htc.on_rx(&resp), Err(htc::Error::BadControl));
+    resp[13] = 0xff;
+    assert_eq!(htc.on_rx(&resp), Err(htc::Error::UnknownEndpoint));
     resp[13] = 2;
     assert_eq!(
         htc.on_rx(&resp).unwrap(),
@@ -152,18 +212,34 @@ fn htc_connect_services_and_credit_accounting() {
     assert_eq!(sc_len, 20);
     assert!(htc.setup_complete);
 
-    // 3. Sending 2 WMI messages exhausts ep 1 credits; 3rd fails with NoCredits.
-    assert!(htc.wrap_tx(1, b"cmd1", true, &mut buf).is_ok());
-    assert!(htc.wrap_tx(1, b"cmd2", true, &mut buf).is_ok());
-    assert_eq!(htc.wrap_tx(1, b"cmd3", true, &mut buf), Err(htc::Error::NoCredits));
+    // 3. A WMI command uses a credit even if the payload itself fits exactly.
+    assert_eq!(htc.credits(2), 0);
+    assert_eq!(htc.wrap_tx(2, b"data", &mut buf), Ok(12));
+    assert_eq!(buf[1], 0);
+    let mut big = [0u8; 2060];
+    assert_eq!(htc.wrap_tx(1, &[0; 2049], &mut big), Err(htc::Error::TooLarge));
+    assert_eq!(htc.wrap_tx(1, &[0; 2048], &mut big), Err(htc::Error::NoCredits));
+    assert_eq!(htc.wrap_tx(1, b"cmd1", &mut buf), Ok(12));
+    assert_eq!(buf[1], 1);
+    assert_eq!(htc.wrap_tx(1, b"cmd2", &mut buf), Err(htc::Error::NoCredits));
 
-    // 4. Target returns a data frame with a credit report trailer restoring 2 credits to ep 1.
-    let mut rx = [0u8; 16];
-    // payload = "ev1!" (4 bytes) + trailer [TRAILER_CREDIT_REPORT, 2, ep=1, credits=2] (4 bytes) = 8 bytes
-    FrameHeader { endpoint_id: 1, flags: FLAG_HAS_TRAILER, payload_len: 8, control: [4, 0, 0, 0] }.encode(&mut rx[..8]);
+    // 4. A trailer record and each credit report have a four-byte stride.
+    let mut rx = [0u8; 20];
+    FrameHeader { endpoint_id: 1, flags: FLAG_HAS_TRAILER, payload_len: 12, control: [8, 0, 0, 0] }.encode(&mut rx[..8]);
     rx[8..12].copy_from_slice(b"ev1!");
-    rx[12..16].copy_from_slice(&[TRAILER_CREDIT_REPORT, 2, 1, 2]);
+    rx[12..20].copy_from_slice(&[TRAILER_CREDIT_REPORT, 4, 0, 0, 1, 1, 0, 0]);
     assert_eq!(htc.on_rx(&rx).unwrap(), Event::Data { endpoint_id: 1, payload: b"ev1!" });
-    assert_eq!(htc.credits(1), 2);
-    assert!(htc.wrap_tx(1, b"cmd3", true, &mut buf).is_ok());
+    assert_eq!(htc.credits(1), 1);
+    assert_eq!(htc.wrap_tx(1, b"cmd2", &mut buf), Ok(12));
+    assert_eq!(htc.credits(1), 0);
+
+    // A truncated second record invalidates the first credit too.
+    let mut reports = [1, 2, 12, 0, 12, 0, 0, 0, 1, 4, 0, 0, 1, 1, 0, 0, 1, 4, 0, 0];
+    assert_eq!(htc.on_rx(&reports), Err(htc::Error::BadTrailer));
+    assert_eq!(htc.credits(1), 0);
+    reports[2] = 8;
+    reports[4] = 8;
+    assert_eq!(htc.on_rx(&reports[..16]), Ok(Event::TrailerOnly));
+    assert_eq!(htc.credits(1), 1);
+    assert_eq!(htc.wrap_tx(1, b"cmd3", &mut buf), Ok(12));
 }
