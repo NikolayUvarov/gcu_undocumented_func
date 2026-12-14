@@ -1,6 +1,6 @@
 # Requests for the drivers track (DRV), not numbered yet
 
-**Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** (2026-12-14) review pending for 213-DRV-0104. Waiting for numbering: Ryzen firmware-screen presence and digital audio, A733 CH340 bulk transfers over EHCI, thermal sensing, cameras, audio, graphics and header buses. Round 228 landed the EHCI checks (205-DRV-0138, board checks partial) and the primary NVMe read-only argument (205-DRV-0137). numbered and delegated to MOB / Codex, kept until they land: 178-DRV-0139, 205-DRV-0140 to 0143; done and removed: `virtio_input`'s name (000-DRV-0135, round 209), the A733's DWC3 (205-DRV-0136, round 220)
+**Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** (2026-12-14) review pending for 213-DRV-0104. Waiting for numbering: Ryzen PHY restart, firmware-screen presence and digital audio, A733 CH340 bulk transfers over EHCI, thermal sensing, cameras, audio, graphics and header buses. Round 228 landed the EHCI checks (205-DRV-0138, board checks partial) and the primary NVMe read-only argument (205-DRV-0137). numbered and delegated to MOB / Codex, kept until they land: 178-DRV-0139, 205-DRV-0140 to 0143; done and removed: `virtio_input`'s name (000-DRV-0135, round 209), the A733's DWC3 (205-DRV-0136, round 220)
 
 The drivers track numbers its own tasks (`NNN-DRV-MMMM`), so requests from other tracks wait here. It turns each into a task and removes it from this file. The file is kept while empty because other issues link to it; a new request goes below the list.
 
@@ -311,3 +311,9 @@ Roadmap H / 205, MC-12.1 and MC-12.3. For [the board work](205-MOB-0023-a733-boo
 Roadmap H / 205 and [178](178-models-on-every-accelerator.md), MC-12.3. Extend existing A733 GPU and NPU work, including 178-DRV-0139. Record **separate** readiness and telemetry for PowerVR compute, VIPLite inference, Cedar VE decode and VE2 encode. Verify device ownership, memory sharing, reset after errors and a software fallback per operation. Coordinate kernel dependencies with KRN. Do not import Linux kernel binaries or proprietary firmware into the repository.
 
 First demonstrate a bounded image conversion or resize, one known inference, JPEG decoding and one H.264 segment. Then exercise H.265, JPEG chroma variants, crop, timestamps, loss and colour. Publish comparable CPU use, time, accuracy, temperature and actual execution counters per unit. Distinguish unavailable counters from zero activity and stale samples. No acceleration is required for the first CPU preview.
+
+## Ryzen PHY restart on a channel change (MOB, 2026-12-14)
+
+For [213-DRV-0133](213-DRV-0133-wifi-rejoins-a-network-back-on-another-channel.md), MC-12.1 and MC-12.3. [Boot 154](../issues-audit/2026-12-14-ryzen-hardware-audit.md#boot-154-on-5-ghz) recovered automatically after the AP moved from 40 to 44 on the USB trial. Two restarts occurred. The first replacement failed before serving the station at `InitialPhy / Baseband`. Register `R_AX_SYS_FUNC_EN` read `0xDE` where `phy::guard` requires both low bits set. The next start succeeded. A later control on 44 took a single restart.
+
+Please reproduce on main, trace the enable and the guard read across the restart, and test a transient versus persistent mismatch. Retain the precondition before PHY writes and the clean stop on failure. Check full inboxes under sustained receive load separately from setup.
