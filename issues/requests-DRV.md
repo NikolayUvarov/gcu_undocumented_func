@@ -1,6 +1,6 @@
 # Requests for the drivers track (DRV), not numbered yet
 
-**Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** (2026-12-13) waiting for numbering: A733 CH340 bulk transfers over EHCI, thermal sensing, cameras, audio, graphics and header buses. Round 228 landed the EHCI checks (205-DRV-0138, board checks partial) and the primary NVMe read-only argument (205-DRV-0137). numbered and delegated to MOB / Codex, kept until they land: 178-DRV-0139, 205-DRV-0140 to 0143; done and removed: `virtio_input`'s name (000-DRV-0135, round 209), the A733's DWC3 (205-DRV-0136, round 220)
+**Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** (2026-12-14) waiting for numbering: Ryzen firmware-screen presence and digital audio, A733 CH340 bulk transfers over EHCI, thermal sensing, cameras, audio, graphics and header buses. Round 228 landed the EHCI checks (205-DRV-0138, board checks partial) and the primary NVMe read-only argument (205-DRV-0137). numbered and delegated to MOB / Codex, kept until they land: 178-DRV-0139, 205-DRV-0140 to 0143; done and removed: `virtio_input`'s name (000-DRV-0135, round 209), the A733's DWC3 (205-DRV-0136, round 220)
 
 The drivers track numbers its own tasks (`NNN-DRV-MMMM`), so requests from other tracks wait here. It turns each into a task and removes it from this file. The file is kept while empty because other issues link to it; a new request goes below the list.
 
@@ -280,3 +280,15 @@ board-specific changes. Shared driver changes need an owner and review.
 
 The [inventory](../issues-audit/2026-12-09-orangepi4pro-a733-audit.md)
 is a Linux reference. Each MIND result needs its firmware and build ID.
+
+## Ryzen digital audio (MOB, 2026-12-14)
+
+For [213](213-amd-ryzen-pc.md), MC-12.1 and MC-12.3. [Boot 149](../issues-audit/2026-12-14-ryzen-hardware-audit.md#what-worked-and-what-is-open) reports no route for the Radeon HDA codec 1002:aa01 on 05:00.1. The second HDA controller works for the analog path. Linux sees a valid HDMI-A-2 ELD with stereo PCM. [213-KRN-0127](213-KRN-0127-audio-gw-gets-a-second-hd-audio-function.md) enabled probing both controllers.
+
+Please cover a selectable HDMI output on a PCM-capable sink. Check ELD and hotplug, stereo playback at 48 kHz, fallback after disconnection and continued analog availability. Test DP only with a sink advertising audio. Report paths and refusals individually.
+
+## Ryzen firmware screen presence (MOB, 2026-12-14)
+
+Follow-up for [213-DRV-0127](213-DRV-0127-the-ryzens-usb-c-displayport.md) and [213](213-amd-ryzen-pc.md), MC-12.1 and MC-12.3. [Boot 151](../issues-audit/2026-12-14-ryzen-hardware-audit.md#firmware-display-replug) reproduced the maintainer's report. USB-C returned and HDMI stayed lit, but the desktop kept its old dimensions throughout an 11.7 s disconnection. The maintainer requested a later fix.
+
+Report firmware-owned DP presence transitions to KRN without giving up the firmware pipe. Debounce removal, report restoration only after successful link training and leave HDMI running. Check failed retrain and repeat events. Physical HBR ×4 recovery already passed on this machine.

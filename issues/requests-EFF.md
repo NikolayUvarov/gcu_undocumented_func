@@ -152,3 +152,12 @@ Keep authorization and replay protection. Check that an ambiguous
 timeout does not trigger a second reboot. A Live restart into another
 OS cannot recover a volatile journal or prove server receipt. Report
 the missing observation explicitly. Please map this to an EFF task.
+
+**Separate reproduction on Ryzen, 2026-12-14.** [Boot 150](../issues-audit/2026-12-14-ryzen-hardware-audit.md#return-to-ubuntu-and-the-missing-acknowledgement)
+ran confirmed slot B, x86_64 with a persistent journal. The last operation
+before reboot was health. At 1317.852 s the agent logged completion with
+no journal error. The gateway restarted the machine at 1327.813 s.
+The stop heartbeat was accepted. No corresponding command ACK line
+was observed. The server timed out after 45 s and Ubuntu returned.
+Please include this case in the trace and distinguish the stop heartbeat
+from command delivery. No second request was sent.
