@@ -269,3 +269,26 @@ fn wmi_passive_scan_uses_real_fields_and_only_matching_completions() {
     assert_eq!(radio.pop_event(), Some(RadioEvent::ScanDone));
     assert!(radio.pop_event().is_none());
 }
+
+#[test]
+fn wmi_init_requires_the_tested_profile_and_no_memory_grants() {
+    use wmi_htt::{build_jr510_init, ServiceReady};
+    let mut radio = WcnRadio::new();
+    radio.on_wmi_event(&service()).unwrap();
+    let info = radio.service.unwrap();
+    let mut buf = [0x55u8; 220];
+    for unsupported in [ServiceReady { memory_requests: 1, ..info }, ServiceReady { rf_chains: 2, ..info },
+        ServiceReady { abi_revision: 0, ..info }] {
+        assert!(build_jr510_init(unsupported, &mut buf).is_err());
+        assert_eq!(buf, [0x55; 220]);
+    }
+    for n in 0..220 {
+        assert!(build_jr510_init(info, &mut buf[..n]).is_err());
+    }
+    assert_eq!(build_jr510_init(info, &mut buf), Ok(220));
+    assert_eq!(&buf[..8], &[1, 0, 0, 0, 28, 0, 74, 0]);
+    assert_eq!(&buf[12..16], &53u32.to_le_bytes());
+    assert_eq!(&buf[32..40], &[0, 0, 0, 0, 176, 0, 75, 0]);
+    assert_eq!(&buf[216..], &[0, 0, 18, 0]);
+    assert!(!radio.ready);
+}
