@@ -1,6 +1,6 @@
 # 205-KRN-0350 — The A733's NVMe started read-only by init until a write is chosen
 
-**Type:** `init` · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number · **Priority:** P1 · **Status:** open (2026-12-13: MOB / Codex makes it on `codex/205-PRT-0023-a733-pcie-access`, from `main` e1dca7872; KRN reviews it when ready. DRV-0137 in main since 22a6170c8) · **Blocked by:** [205-PRT-0023](205-PRT-0023-a733s-pcie-host-after-the-firmware.md) (the NVMe reached at all) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-12.1, MC-12.3
+**Type:** `init` · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number · **Priority:** P1 · **Status:** in progress (2026-12-13, init policy on the KRN review branch, trial 15 stopped before driver startup. DRV-0137 in main since 22a6170c8) · **Blocked by:** [205-PRT-0023](205-PRT-0023-a733s-pcie-host-after-the-firmware.md) and [205-KRN-0375](205-KRN-0375-the-a733s-pcie-configuration-reads.md) (ownership of the enabled controller) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -28,6 +28,24 @@ DRV added an explicit read-only mode for the first instance in [205-DRV-0137](20
 2. A host case or a QEMU check shows both choices: without the link word the word is passed, with it the word is not.
 3. The x86 and aarch64 NVMe groups stay green in the gate.
 4. MOB's first native run on the board identifies and reads the disk with no refused command. A refused write in the log, if one was tried, counts as the policy working. Its evidence is the board's own (MC-12.1); QEMU's runs are not.
+
+## Host checks and hardware status, 2026-12-13
+
+The driver argument landed at `22a6170c8`. MOB implemented the init
+policy at `9da2cbf20` on `codex/205-PRT-0023-a733-pcie-access`.
+It is included in `codex/205-KRN-0375-a733-retained-pcie` at
+`9f99c0498` for KRN review. The host FDT suite checks both choices
+with the driver's parser and checks that the A733 disk stays private.
+This covers criterion 2 on that branch. The full gate remains open.
+
+[Trial 13](../docs/boards/orangepi4pro-a733-bringup.md#trial-13-on-the-board-and-network-return-to-ubuntu)
+and [trial 15](../docs/boards/orangepi4pro-a733-bringup.md#trial-15-with-the-long-running-effector-allowance)
+used the integrated `8d633f634` binaries. PCIe configuration reads
+reached the controller. The kernel saw CC.EN and CSTS.RDY set and
+withheld the grant before init could start the NVMe driver. There is
+no native Identify result, driver mode log or disk read. Criteria 1
+and 4 still require the board. Compare [the full first MiB](../docs/boards/orangepi4pro-a733-bringup.md#next-native-read)
+after a reviewed handoff.
 
 ## Related
 

@@ -1,6 +1,6 @@
 # 178-MOB-0024 — A733 NPU: native execution path and reproducible baseline
 
-**Type:** accelerator feasibility and board integration · **Owner:** MOB / Codex, with DRV, KRN and NRL · **Priority:** P1 · **Status:** in progress (2026-12-10: own graphs compiled and CPU/NPU comparison measured on Ubuntu; native path unimplemented) · **Blocked by:** [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md), [DRV boundary](requests-DRV.md#a733-npu-driver-boundary-mobs-2026-12-09), [178-KRN-0341](178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md), [NRL graphs](requests-NRL.md#a733-compiled-graphs-2026-12-09) · **Roadmap:** A, G, H / [178](178-models-on-every-accelerator.md), steps 0 and 6 · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
+**Type:** accelerator feasibility and board integration · **Owner:** MOB / Codex, with DRV, KRN and NRL · **Priority:** P1 · **Status:** in progress (2026-12-10: own graphs compiled and CPU/NPU comparison measured on Ubuntu; native path unimplemented) · **Blocked by:** [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md), [178-DRV-0139 boundary](178-DRV-0139-the-a733s-viplite-npu-behind-178s-interface.md#proposed-split-for-review-2026-12-13), [178-KRN-0341](178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md), [NRL graphs](requests-NRL.md#a733-compiled-graphs-2026-12-09) · **Roadmap:** A, G, H / [178](178-models-on-every-accelerator.md), steps 0 and 6 · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -17,7 +17,7 @@ The board's VIPLite NPU executes the vendor graph under Ubuntu, but no MIND driv
 ## Acceptance criteria
 
 - [x] Ubuntu NPU hardware execution captured: exit zero, three IRQ completions, per-run times and explicit absence of a golden check.
-- [ ] Compiler/graph/runtime versions and licensing/source dependencies resolved or a concrete blocking dependency documented; no restricted binaries committed or put in published images.
+- [x] Compiler/graph/runtime versions and licensing/source dependencies resolved or a concrete blocking dependency documented; no restricted binaries committed or put in published images.
 - [ ] Driver, kernel grants and runtime integration have agreed owners and numbered implementation tasks.
 - [ ] A MIND service executes a known graph and matches CPU reference outputs within stated tolerances; timings are for the same graph/input on CPU and NPU.
 - [ ] Device memory isolation, bounds, cache/address-width handling and cancellation/reset tested; failure logs identify CPU fallback and resource reclamation.
