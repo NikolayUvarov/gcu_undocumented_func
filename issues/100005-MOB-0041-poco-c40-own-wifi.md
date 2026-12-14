@@ -1,0 +1,216 @@
+# 100005-MOB-0041 — The POCO C40's own Wi-Fi: the integrated WCN behind the modem, what MIND needs, and the first probe
+
+**Type:** research, porting · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-14: W1 through FW_READY observed on the real POCO C40 from our U-Boot with zero Linux — RPM-SMD 9 votes incl. IPA clock, TEE+PIL modem auth, SMEM/SMP2P/GLINK/QRTR, RMTFS RAM-only, SERVLOC, TFTP 4,041,588 B `wlanmdsp.mbn`, and WLFW `IND_REGISTER` -> `MSA_INFO` -> `MSA_READY_IND(0x2b)` -> `MSA_READY` -> `CAP` -> `BDF_DOWNLOAD` (`bdwlan.bin`) -> `CAL_REPORT(0x26)` -> `PIN_CONNECT_RESULT_IND(0x2c)` -> **`FW_READY_IND(0x21)`** in run `20261213T193047Z-mob41-w6b-calreport`; WLAN_CFG and WLAN_MODE hardware check pending) · **Blocked by:** — · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
+
+## Problem
+
+**The maintainer** (2026-12-13): «На телефоне нам нужен в первую очередь рабочий wifi и модуль создания запросов фич от пользователя… чтобы уже сейчас можно было с телефона отправлять на сервер (наш сервер запросов) запросы и получать обновления» (on the phone we first need working Wi-Fi and the module for users' feature requests, so that requests can go to our request server from the phone and updates come back). Then: «нам нужно именно использовать чип телефона, без внешних устройств» (we must use the phone's own chip, with no external devices).
+
+The request client `improve` (MIND Hub, `docs/hub/`) and the updater exist in MIND. The phone lacks a network. USB dongles and a USB gadget network are not the answer (the maintainer's decision); they stay at most a debugging aid.
+
+This issue records what the phone's Wi-Fi is, what booting it takes, what MIND would need, and the staged plan. Nothing below is a guarantee of MIND (MC-12.3): it is what the sources say, and what is still unknown is named.
+
+## The sources
+
+- **The stock tree:** the base DTB in `vendor_boot` of MIUI V13.0.17.0.RGFRUXM (the fastboot ROM `frost-V13.0.17.0.RGFRUXM.tgz`, MD5 `f27c240d…07fa63a1`, on the maintainer's machine), read with a small FDT dumper.
+- **The stock kernel modules:** the 185 files of the same `vendor_boot`'s ramdisk (LZ4 legacy, cpio), their names, `modules.load` and strings.
+- **The stock firmware:** the ROM's `NON-HLOS.bin` (the `modem_a/b` partitions, FAT16, SHA-256 `dfe3a882…1707e743`), `jtee.bin` (`tos_a/b`, `dd3722a3…58f446d1`) and `rawprogram0.xml`; `super.img` was only scanned for names. These stay on the maintainer's machine (`~/.local/share/mind-bench/poco/rom-fw/`), never in the repository (AGENTS.md section 3).
+- **Xiaomi's GPL kernel for frost** (`MiCode/Xiaomi_Kernel_OpenSource`, branch `frost-r-oss`): `drivers/soc/qcom/subsys-pil-tz.c`, `peripheral-loader.c`, `drivers/soc/qcom/icnss2/{main,qmi,power}.c`, `drivers/teei/300/tz_verifier/tz_verifier.c`, `drivers/soc/jlq/tz/jlq_tz_verifier.c`. Read for layouts and order only; no code is taken.
+
+No new read of the phone was needed: the phone runs our U-Boot from `boot_a`, so Android (and adb) is not reachable without restoring the stock `boot_a`.
+
+## What the Wi-Fi is
+
+**The JR510's Wi-Fi is Qualcomm's integrated WCN of the WCN3990 family, whose firmware runs on the modem.** The JR510 carries Qualcomm's modem and connectivity IP (JLQ's "Qtang2" modem), and the stock kernel drives it with Qualcomm's own stack:
+
+- **The node:** `qcom,icnss@2C800000` (`compatible = "qcom,icnss"`, which `icnss2` matches as **ADRASTEA**, the WCN3990 family):
+  - the copy engines' window 0x2C800000, 8 MiB;
+  - 12 copy-engine interrupts, GIC SPI 160–171;
+  - `qcom,wlan-msa-fixed-region` → `wlan_msa@88700000` (2 MiB, no-map);
+  - supplies `vdd-cx-mx` (PM6125 L8), `vdd-1.8-xo` (L16), `vdd-1.3-rfa` (L17), `vdd-3.3-ch0` (L23). **All four are RPM-SMD regulators** (`qcom,rpm-smd/rpm-regulator-ldoaN`);
+  - SMP2P `wlan` entry from the modem (force-fatal-error, early-crash).
+- **The RF and Bluetooth companion:** a **WCN3950** (`bt_wcn3990`, `compatible = "qcom,wcn3990"`; `btfmslim_codec = /soc@0/slim@340e4000/wcn3950`).
+- **The modem** (`qcom,mss@24D00000`, `qcom,pil-tz-generic`, firmware `modem`):
+  - RMB registers at 0x24D00000;
+  - regions modem 0x80000000 (128 MiB), qbl 0x88000000, msadp 0x88200000, all no-map;
+  - supplies `vdd_cx`/`vdd_mx` (RPM `smpa4`/`smpa5` levels), clocks `qt_snoc`/`qt_cnoc` through the RPM's clock controller;
+  - **`qcom,tz_verify`**, the property that decides how it boots (below).
+- **The transport to the modem:** SMEM at 0x88300000 (2 MiB, hwlock in the TCSR mutex at 0x24D10000); GLINK over SMEM, edge `mpss` (APCS mailbox 0x3450E2FC bit 0, SPI 117), channel `IPCRTR` for QRTR; SMP2P with the modem (SMEM items 435/428, SPI 119); the RPM over `qcom,glink-rpm` (message RAM 0x245F0000, 0x7000, SPI 153).
+- **The stock modules** (vendor_boot): `icnss2.ko`, `wlan_firmware_service_v01.ko`, `qmi_helpers.ko`, `qrtr.ko`, `qrtr-smd.ko`, `qcom_glink_smem.ko`, `qcom_glink_native.ko`, `qcom_glink_rpm.ko`, `rpm-smd.ko`, `rpm-smd-regulator.ko`, `clk-smd-rpm.ko`, `smem.ko`, `smp2p.ko`, `peripheral-loader.ko`, `subsys-pil-tz.ko`, `subsystem_restart.ko`, `service-locator.ko`, `service-notifier.ko`, `isee.ko` (Microtrust's TEE driver, which holds `tz_verifier`), `gcc-bengal.ko`.
+- **The host driver** is Qualcomm's `qca_cld3_wlan.ko`, in the vendor partition (`/vendor/lib/modules/5.4-gki/`), with `/vendor/etc/wifi/WCNSS_qcom_cfg.ini` and `wlan_mac.bin`.
+- **The userspace services** Android runs for it (names in `super.img`): `qrtr-ns`, `pd-mapper` (the service locator), `rmt_storage` (the modem's EFS on `modemst1/modemst2/fsg`), `tftp_server` (files for the modem over QRTR), `cnss-daemon`.
+- **Mainline Linux's counterpart** is `ath10k_snoc` (WCN3990) with `qcom_q6v5_mss`/`qcom_q6v5_pas`, `qrtr`, and the userspace `pd-mapper`, `rmtfs`, `tqftpserv`. It runs WCN3990 phones (SDM845, SM6115) with their stock `wlanmdsp.mbn`. That is evidence that a non-Qualcomm host can drive this firmware family, not that it works here.
+
+## How the stock kernel boots it
+
+The order, from `subsys-pil-tz.c` and `icnss2`:
+
+1. **The RPM** is already running (`rpm_a`). The kernel votes the modem's `cx`/`mx` levels and bus clocks, and the WCN's four LDOs, over glink-rpm (RPM-SMD key/value requests).
+2. **The modem's images** are loaded by the AP from the `modem` partition (`/vendor/firmware_mnt/image/`):
+   - `msadp.mbn` into the msadp region, `qbl.mbn` into the qbl region (both with JLQ's `IM*H` header: `MSAD`/`QBL*`, load 0x88200000/0x88000000, "R510");
+   - `modem.mdt` and `modem.b00`–`b29` into the 128 MiB modem region (a Qualcomm MBN: 31 program headers, the hash segment at 0x86900000, entry 0x80000000, QDSP6).
+3. **The authentication and start go through the TEE.** With `qcom,tz_verify` (set in this tree), every RMB write and the image checks go through a Trusted Application of Microtrust's TEE (iSEE 3.5, "Soter", in `tos_a`):
+   - `tz_verifier_init()` opens a session to the TA `4c4a23f2-3300-11ec-8a5a-17348e137fdd` (GlobalPlatform TEEC API, in `isee.ko`);
+   - for msadp, qbl and the modem, the kernel hands the TA each image's signature header and its physical ranges; the TA checks them and writes the RMB registers (`RMB_DP_*`, `RMB_MBA_IMAGE`, `QTANG_BOOT_REQUEST`, `RMB_PMI_*`, `RMB_MBA_COMMAND`), and reads back `RMB_MBA_STATUS`/`QTANG_BOOT_STATUS`/`RMB_PBL_STATUS` until the modem says it authenticated (bit 5 of the status);
+   - **the TA is not inside the TEE image:** `super.img` holds a file `4c4a23f2330011ec8a5a17348e137fdd.ta` (the vendor partition), so the TEE loads it through Microtrust's normal-world agent.
+
+   The driver has two other paths: `self_auth` (the AP writes the RMB registers itself, the modem's own boot code checks the images) and an OP-TEE SMC (`optee_handle_register`). This tree selects neither. Whether the RMB registers are writable from the normal world is not known.
+4. **The modem asks the AP for services** over QRTR: the service locator (the modem's protection domains, among them WLAN's), remote storage for its EFS (`modemst1`, `modemst2`, `fsg`), and TFTP for files.
+5. **The WLAN firmware** `wlanmdsp.mbn` (WLAN.HL.3.4.2.c4-00100-QCAHLSWMTPLZ-1) is started by the modem in its WLAN protection domain. Its QMI service, WLFW (`wlan_firmware_service_v01`, instance 0), then appears on QRTR.
+6. **`icnss2` talks to WLFW:** capabilities, the board data file `bdwlan.*` and `regdb.bin` downloaded by QMI, MSA memory info and ready (the `wlan_msa` region), the copy-engine configuration, mode ON.
+7. **The host driver** runs the copy engines at 0x2C800000 (HTC, HTT for data, WMI-TLV for control): scanning, the vdev and peer, keys, frames.
+
+## The firmware, and where it lives
+
+In the `modem_a`/`modem_b` partition (`NON-HLOS.bin`), directory `image/`; Android mounts it read-only at `/vendor/firmware_mnt`:
+
+| File | Size | SHA-256 | What |
+|---|---|---|---|
+| `msadp.mbn` | 17604 | `bd598ca9…1a427053` | the modem's first stage, `IM*H` "MSAD" |
+| `qbl.mbn` | 291480 | `4bd63901…feaca3f6` | the modem's boot loader, `IM*H` "QBL*" |
+| `modem.mdt`, `modem.b00`–`b29` | 12152 + ~50 MB | `.mdt` `4e012343…0f94ce57` | the modem (MPSS), QDSP6 ELF in MBN form, split |
+| `wlanmdsp.mbn` | 4041588 | `6f2dd651…32cfa6f0` | the WLAN firmware the modem runs |
+| `bdwlan.bin` and 11 regional variants | 26328 each | `bdwlan.bin` `f163dec7…6ab6f9c1` | the WCN's board data |
+| `modem_pr/mcfg/…` | | | the modem's configurations ("kamorta", Qualcomm's Bengal-family modem) |
+
+Elsewhere:
+
+- the verifier TA `4c4a23f2330011ec8a5a17348e137fdd.ta`, in the vendor partition (inside `super`);
+- `WCNSS_qcom_cfg.ini`, `wlan_mac.bin`, in the vendor partition (only Qualcomm's host reads them; MIND would not);
+- the modem's EFS in `modemst1`, `modemst2`, `fsg` (the IMEI and RF calibration; the phone's own data; written by the modem through `rmt_storage`);
+- `persist` (calibration and Wi-Fi/BT MAC addresses on many Qualcomm phones).
+
+All of it is proprietary. AGENTS.md section 3 applies: a script fetches the files on the maintainer's machine from a named source (Xiaomi's ROM or OTA, as 100005-MOB-0027 fetched the bootloaders), checks each by SHA-256 into `proprietary/`, and copies them onto the phone's MIND volume under `data/firmware/`; nothing enters the repository or an image that leaves his machine. The EFS and `persist` are the phone's own data: they are never read from the eMMC by MIND (init never lends the eMMC host) and never copied into a script's source.
+
+## The verdict
+
+**Feasible in principle, very large, and gated by two unknowns that could each stop it.**
+
+- **Nothing in the Wi-Fi path is a hardware block MIND can drive alone.** The radio is behind the modem's DSP, which is started by the TEE, which needs the vendor's TA from the vendor partition. MIND must speak, in order, RPM-SMD, the TEE's client protocol (and its TA loading), the PIL handshake, SMEM/SMP2P/GLINK/QRTR/QMI, three AP-side services for the modem, WLFW, and the WMI-TLV/HTT host protocol.
+- **Gate G1, the TEE.** MIND would be the TEE's normal-world client: Microtrust iSEE 3.5 ("Soter"; its kernel side, `drivers/teei/300`, is GPL and in Xiaomi's tree: an OP-TEE-style message protocol plus Microtrust's scheduling, notify queues and the "backward" agent through which the TEE loads TAs and keeps its files). Opening the verifier TA likely needs that agent to serve the `.ta` file, and possibly the TEE's own storage (RPMB, `Soter:DEV_SET_RPMB_KEY=yes`). If the TEE refuses a client that did not boot it the way Android does, the modem cannot start this way. The `self_auth` path is the fallback, unknown until tried.
+- **Gate G2, the modem without Android.** It expects its EFS through remote storage, the service locator and TFTP. MIND can serve the EFS from RAM (empty, or a copy the maintainer makes), never writing the eMMC. Whether the modem starts the WLAN domain without SIM, IMS and with an empty EFS is unknown; on mainline phones it does with `rmtfs`, `pd-mapper` and `tqftpserv` alone.
+- **The size,** a rough estimate in new code (MIND's Rust, ring 3), excluding tests: RPM-SMD client 1.5k lines; TEE client with TA loading 2–4k; modem loader 1k; SMEM/SMP2P/GLINK/QRTR/QMI 4–5k; service locator, remote storage and TFTP 1.5k; WLFW 1.5k; the host driver (copy engines, HTC, HTT, WMI-TLV, scan, join, keys) 8–12k. **About 20–25k lines**, several months of agent work at the pace of the rtw89 and bcm_fmac drivers, with runs on the phone in every stage.
+- **The risks besides the gates:** the TEE and the modem are closed and may misbehave after an unusual start (mitigated: every run starts from a cold or warm reset of the phone, and nothing is written outside RAM); RPM votes that collide with what the boot chain set (the RPM aggregates; a wrong vote may brown out a rail, so every vote is the stock kernel's own value); KRN's grants for SMC calls, which do not exist in MIND today.
+
+Mainline's experience makes stages W4–W8 likely to work once the modem runs. W3 (the TEE) is the stage that decides the path.
+
+## What MIND needs, and from whom
+
+| Piece | What | Track |
+|---|---|---|
+| Grants | SMEM (2 MiB, no-map, shared), the RPM message RAM, the APCS IPC mailbox word, the TCSR mutex, the modem's regions and `wlan_msa` as DMA memory, the copy-engine window, interrupts 117, 119, 153, 160–171 and the modem's watchdog and ready lines | KRN (init's grants, 100005-KRN-0361's pattern) |
+| SMC to the TEE | A kernel path for a ring-3 driver to make the TEE's SMCs (an allowlist of function IDs, the shared memory lent by the kernel), a new ABI | KRN (ABI only in KRN tasks) |
+| RPM-SMD client | glink-rpm over the message RAM; the regulator and clock votes | DRV (a `rpm_smd` service) |
+| TEE client | Microtrust's client protocol, the TA-loading agent, the verifier TA's commands | DRV (with MOB for the phone runs) |
+| Modem loader | msadp, qbl, modem `.mdt`/`.bNN` into their regions; the RMB handshake through the TA | DRV |
+| IPC | SMEM, SMP2P, GLINK over SMEM, QRTR, a QMI encoder | NET (QRTR as a transport) with DRV |
+| AP services | the service locator, remote storage from RAM, TFTP from the firmware files | DRV, MOB |
+| WLFW client | capabilities, BDF and regdb download, MSA, CE configuration, mode | DRV |
+| Host driver | copy engines, HTC, HTT, WMI-TLV | DRV (a new `wcn_wifi` driver) |
+| The station | today's `wlanhw.wit` carries raw 802.11 frames for `wlan`; WMI-TLV firmware scans, keeps peers and keys itself. A profile for an offloaded MAC is needed, as `fullmac.rs` is for `bcm_fmac` | NET |
+| Firmware fetch | `scripts/fetch_jr510_firmware.sh` into `proprietary/`, SHA-256 checked, copied onto the volume | MOB |
+
+## The staged plan
+
+Each stage ends with a run on the phone whose lines come back over USB (100005-MOB-0031) and a decision.
+
+- **W1. What the boot chain leaves (started, MOB).** `mind_wcn` in our U-Boot reads SMEM (its version, partitions, items, socinfo) and the glink-rpm table at the end of the RPM's message RAM; it writes nothing. It answers: is SMEM set up before MIND, in which layout; is the RPM's glink table there; which items exist before the modem ever ran. Work:
+  - [x] `tools/jr510_uboot/files/board/jlq/jr510/mind_wcn.c`; the SMEM range mapped as device memory; `mind_boot` runs it at every start;
+  - [x] `smem_fixture.py` and `qemu_check.py --load`: shown in QEMU (below);
+  - [x] one run on the phone, its lines in the log (below, run mob41-wcn1).
+- **W1b. The modem's registers from the normal world (MOB).** A separate, explicit `mind_wcn rmb` reading `RMB_MBA_STATUS`/`RMB_PBL_STATUS` at 0x24D00000: if they read, the `self_auth` path is worth a try; a secured register may abort, so it runs once, by hand, after W1.
+- **W2. The firmware fetch (MOB).** The script, the SHA-256 list (this issue's table), `proprietary/`, the copy onto the volume; THIRD_PARTY.md names the script and the source.
+- **W3. Gate G1, the TEE (DRV with KRN).** KRN's SMC path; a minimal Microtrust client that opens a session to the verifier TA and reads one RMB register through `TZCMD_OP_REG`. If it cannot be opened, try `self_auth` (W1b's answer). If neither, the native path stops here, and this issue says so.
+- **W4. RPM-SMD (DRV, KRN grants).** The votes the stock kernel makes for the modem and the WCN, each value from the stock tree.
+- **W5. The modem runs (DRV, MOB).** The loader and the handshake; SMEM/SMP2P/GLINK/QRTR; the service locator, remote storage from RAM, TFTP. Done when the modem's services appear on QRTR and WLFW is announced.
+- **W6. WLFW (DRV).** BDF and regdb, MSA, CE configuration, mode ON. Done when the firmware reports ready.
+- **W7. The host driver (DRV, NET).** Copy engines, HTC, HTT, WMI-TLV; scan; join a WPA2 network through the station; DHCP.
+- **W8. The goal (MOB, APP).** `improve` sends a request to the MIND Hub server from the phone, and the updater takes a release over Wi-Fi.
+
+Requests to KRN, NET and DRV are sent when their stage is next, not before: W3's SMC path is the first, and only if W1 and W1b give no reason to stop.
+
+## Asks for the maintainer
+
+1. **The verifier TA and the TEE.** May MIND talk to the phone's TEE (Microtrust) as Android does, including loading the vendor's TA? It touches only RAM, but it is the phone's security firmware.
+2. **The modem's EFS.** For W5, an empty EFS served from RAM is the default. A copy of the phone's own `modemst1`/`modemst2`/`fsg` (the IMEI and calibration) would need root in Android or EDL, and is private data that never leaves his machine: is that acceptable, or do we stay with an empty EFS?
+3. **PMIC writes.** The WCN's LDOs and the modem's rails are the RPM's; MIND votes through the RPM and writes no PMIC register itself. If RPM voting fails, writing those LDOs over SPMI directly would go beyond the current rule («PMIC: no writes beyond what the existing code does»): it is asked then, not now.
+4. **Android in between.** A run of stock Android (restoring `boot_a`) would let us list `/vendor/firmware_mnt`, `/vendor/thh` (the TA directory) and the services' logs with adb, read-only. Is a restore of the stock `boot_a` for an hour allowed when W3 needs it?
+
+## Acceptance criteria
+
+- [x] The Wi-Fi block, its remote processor and its boot, the transport, the host driver, the firmware files and their place, and the grants MIND needs, recorded with their sources (this issue).
+- [x] W1 built: `u-boot.bin` 593368 bytes, SHA-256 `fa4058f1…5e892950` (Ubuntu 24.04's gcc-aarch64-linux-gnu 13.3.0, recorded in build.sh); in QEMU with the made-up SMEM, the screen shows version 12, the `$TOC` with both partitions and their items, socinfo id 494, and the RPM's table absent (the window reads all ones there). Evidence for QEMU only (MC-12.1).
+- [x] W1 on the phone: the `WCN:` lines in U-Boot's console fetched over USB (run mob41-wcn1, below).
+- [x] W3's gate (G1, the TEE) passed on the phone (`mob42-pil4`, 100005-MOB-0042): Soter boots from U-Boot with read-only RPMB, the verifier TA authenticates and starts the modem (`RMB_MBA_STATUS 0x3F`), and the modem populates SMEM GLINK/SMP2P items; the native path continues into W4–W8 (W1b normal-world RMB self-auth is no longer needed as a fallback).
+- [x] W4–W6 passed live on the phone (`20261213T193047Z-mob41-w6b-calreport`, below): Gate G2 cleared — RPM-SMD votes, GLINK/SMP2P/QRTR, RAM-only RMTFS, Service Locator, TFTP `wlanmdsp.mbn`, and WLFW (`0x45`) reach **`FW_READY_IND (0x21)`** with zero modem crashes and clean return to stock fastboot. Evidence for this phone and stock firmware only (MC-12.1).
+
+## Related
+
+- [100005-MOB-0027](100005-MOB-0027-poco-c40-first-light.md): the phone, the stock tree's reserved ranges, U-Boot in `boot_a`.
+- [100005-MOB-0031](100005-MOB-0031-poco-c40-log-over-usb.md): the run's log back over USB, which carries W1's lines.
+- 100005-MOB-0040 (on its branch): the U-Boot this is built on.
+- [100005-MOB-0030](100005-MOB-0030-poco-c40-pmic-service.md): `spmi_pmic`, the PMIC's one owner.
+- 100005-DRV-0151 (on its branch): the DWC2 host driver, for USB devices on the OTG port.
+- `bcm_fmac`, `wlan/src/fullmac.rs`: the station's path for a radio that keeps its own MAC.
+
+## Progress (2026-12-13)
+
+- The feasibility above.
+- W1 made and shown in QEMU on `claude/100005-MOB-0041-poco-c40-wcn-probe` (on `claude/100005-MOB-0040-dwc2-host-mark`, which lands after 100005-MOB-0031).
+- **W1 on the phone** (run `20261213T123258Z-mob41-wcn1`, 12:33 UTC; U-Boot `5c3221f5…d203b481`, boot image `2a108be7…`; MIND from the volume of run wm4 without its `wm.conf`, restarted after 1 min; back in the stock fastboot in 110 s, the log fetched in 49 s). The lines, from `uboot-console.txt`:
+  - `SMEM at 0x88300000+0x200000: version 12 (word 000c0000), initialized 1, free 0x1000, available 0x0`;
+  - `$TOC version 1, 6 partitions`: the global one (`fffe-fffe` at 0x1000+0x132000) holds items 137 (0x28), 136 (0x28) and 602 (0x150); the apps–modem (`0000-0001`, 0x7c000), apps–host 2 (`0000-0002`, 0x30000) and modem–host 2 (`0001-0002`, 0x20000) partitions are set up and **empty** (0x20 used, the header alone); two `ffff-ffff` entries cover the header page and the `$TOC` page;
+  - item 137 reads `format 0x3, id 1, version 0x30205ff`: not Qualcomm's socinfo layout as Linux reads it (the phone's `soc0` says id 494 through JLQ's `socinfo.ko`), so it is recorded, not interpreted;
+  - `RPM glink-rpm table, 6 entries: ap2r@0x200+0x6f8 r2ap@0x900+0x6f8 mp2r@0x1200+0x6f8 r2mp@0x1900+0x6f8 pm2r@0x2200+0x6f8 r2pm@0x2900+0x6f8`.
+
+  **What it says:** the boot chain sets up SMEM (Qualcomm's version 12) and the RPM's glink FIFOs before U-Boot; no GLINK, SMP2P or modem item exists yet, so the modem has not run in this boot and the AP side (MIND, as Linux) would create the edge's items itself. The RPM speaks glink-rpm in Qualcomm's layout, so W4's RPM-SMD client follows Linux's `qcom_glink_rpm.c` and `rpm-smd.c`. Evidence for this phone and this boot chain only (MC-12.1).
+- The first build printed the header's global table even for version 12, where it is unused (`248(0x88a5a5) 253(0x0)` on the phone, meaningless). `fa4058f1…5e892950` prints it only for older versions; nothing else changed, and it was checked in QEMU, not on the phone.
+- The phone's `boot_a` now holds `2a108be7…` (this branch's first build, which holds 100005-MOB-0040's mark too).
+
+
+## Progress (2026-12-13, later): W3 shown, and what W4–W8 take, from the phone
+
+**The maintainer's order:** Wi-Fi first, then the Effector agent on the phone over that Wi-Fi; calls and SMS after. So the modem is started only as far as the WLAN firmware needs: no QMI voice, SMS or SIM work, unless the Wi-Fi start needs it.
+
+**W3 (the TEE), 100005-MOB-0042 — DONE (2026-12-13, run `20261213T180126Z-mob42-pil4`):** from U-Boot (`b9c93d8692554f7d…`), Soter boots, read-only RPMB serves the anti-rollback check (counter 4138, block 12702), both vendor TAs load through our file service, all 29 loadable modem segments copy and zero-fill into `0x80000000+0x6900000`, `TZCMD_AUTH_BOOT` succeeds (`ret 0`, `Succeed to verify image signature`, `succeed to do anti-rollback check`), and `RMB_MBA_STATUS` reaches `0x3F` (bit 5 set) in 216 ms. Immediately after, `mind_wcn smem` shows the modem running and populating SMEM: `0000-0001` (apps–modem) holds `605(0x20)`, `478(0x20)` (GLINK descriptor), `480(0x4000)` (GLINK FIFO), `435(0x158)` (SMP2P), `611(0x1000)`; `0001-0002` holds `478(0x20)`, `479(0x4000)`, `437(0x158)`; `fffe-fffe` gained `404(0x2000)`, `79(0x9c40)`, `78(0x8)`, `417(0x8)`, `421(0x100)`. Gate G1 is cleared on this phone and stock firmware (MC-12.1). The native path continues to W4–W8.
+
+**W4, the RPM's votes** (glink-rpm, as `qcom_glink_rpm.c` and `rpm-smd.c`; the phone's table: `ap2r@0x200+0x6f8`, `r2ap@0x900+0x6f8` in the message RAM at 0x245F0000; the APCS IPC word at 0x3450E2FC, bit 14; GIC SPI 153):
+- the modem's proxy votes: `rwcx` and `rwmx` levels (PM6125 S4/S5 as levels) and the `qt_snoc` (200 MHz) and `qt_cnoc` (75 MHz) bus clocks;
+- the WCN's LDOs, as the stock tree sets them: `ldoa` 8 (vdd-cx-mx, 728 mV, 640 mA load), 16 (vdd-1.8-xo, 1.8 V), 17 (vdd-1.3-rfa, 1.304 V), 23 (vdd-3.3-ch0, 3.304 V);
+- the fallback the maintainer allowed: the same LDOs written over SPMI if the RPM refuses.
+
+**W5, the transport and the modem's services:**
+- SMEM v12 as the boot chain leaves it (W1); the AP creates the GLINK FIFO items in the apps–modem partition and SMP2P items 435 (out) / 428 (in);
+- GLINK over SMEM to edge `mpss` (APCS bit 0, SPI 117), channel `IPCRTR` (intents 0x800×5, 0x2000×3, 0x4400×2); SMP2P (APCS bit 2, SPI 119), entries `master-kernel` and `wlan`;
+- QRTR name service on the AP, then three services the modem looks for: the service locator (domains from the modem partition's `modemr.jsn` and `modemuw.jsn`: `msm/modem/root_pd` and `msm/modem/wlan_pd`, QMI instance 180); TFTP over QRTR (the WLAN domain's `elf_loader` reads `wlanmdsp.mbn`; the stock `tftp_server` serves `/vendor/firmware_mnt/image` read-only); remote storage for `modemst1`, `modemst2` and `fsg` from RAM (a copy the maintainer allowed to take with root, kept on LEG9; writes stay in RAM).
+
+**W6, WLFW** (QMI service 0x45, instance 0, `wlan_firmware_service_v01`): indications, capabilities (board id), `bdwlan.bNN` (else `bdwlan.bin`) and `regdb.bin` if present, MSA info/ready on `wlan_msa` (0x88700000, 2 MiB), the copy-engine and shadow configuration, mode ON.
+
+**W7, the host driver:** copy engines at 0x2C800000 with SPI 160–171, HTC, HTT, WMI-TLV (WCN3990 firmware WLAN.HL.3.4.2); a station profile for a firmware that scans and keeps peers and keys (NET).
+
+**W8, then Effector:** `improve` reaches the MIND Hub server; then a phone volume with `data/effector` configuration and a `netpolicy` line for the Wi-Fi card, and the agent joining hesere as the boards' cards joined (800-LNK-0055, 0057).
+
+## Progress (2026-12-13, evening): W4, W5 and part of W6 observed on the POCO C40 (`FW_READY_IND`)
+
+Implemented W4–W6 bring-up in `tools/jr510_uboot/files/board/jlq/jr510/mind_wcn.c` (`mind_wcn rpm-vote` and `mind_wcn serve`) and verified end-to-end on the real POCO C40 (`frost`, stock MIUI V13.0.17.0.RGFRUXM firmware, U-Boot `a4bacd0b58f72fec…`, run `20261213T193047Z-mob41-w6b-calreport`; preceding milestones `20261213T191233Z-mob41-w5j-wlfw`, `20261213T192439Z-mob41-w5l-wlfw`, `20261213T192813Z-mob41-w6-fwready`; clean return to stock fastboot on every run):
+
+- **W4 (RPM-SMD, `mind_wcn rpm-vote`):** `glink-rpm` on `0x245F0000` (`ap2r`/`r2ap` only; `mp2r`/`r2mp`/`pm2r`/`r2pm` are XPU-protected to modem and fault on AP read) opens `rpm_requests` (`lcid=1, rcid=1, feat=0x0`). All 9 votes return 20-byte OK: `rwcx` 0 (`swen=1, vlvl=256`), `rwmx` 0 (`swen=1, vlvl=256`), `clk1` 1 SNOC (`200000 KHz`), `clk1` 0 CNOC (`75000 KHz`), **`ipa\0` 0 IPA core clock (`150000 KHz`)**, `ldoa` 8 (`640000 uV`), `ldoa` 16 (`1800000 uV`), `ldoa` 17 (`1304000 uV`), `ldoa` 23 (`3000000 uV`).
+- **W5 (SMEM/SMP2P/GLINK/QRTR/RMTFS/SERVLOC/TFTP):**
+  - **Mandatory IPA boot dependency discovered live:** without RPM `"ipa\0"` `150000 KHz` + SMP2P AP->MPSS (item `428`) entry `"ipa" = 0x1`, the modem's `ipa_dl` task starves and hits `dog_hb` `ERR_FATAL` (read from SMEM item `611`) before RCINIT finishes. With them, `SMP2P 435` reports `slave-kernel = 0x6` (`ERR_READY | PROXY_UNVOTE`, no `ERR_FATAL`), `ipa = 0x2`, `wlan = 0x0`, and SMEM item `611` is empty.
+  - **RAM-only `rmtfs` (`svc=14`, `inst=0x1`):** serves staged EFS copies from DRAM (`0xB3500000`, DMA buffer `0xB4000000`, absolute `data_phy_addr` in `RW_IOVEC`), never writing eMMC. All 35+ modem QMI services come up live (`SERVREG_NOTIF 0x42`, `SSCTL 0x2b`, `WDS 1`, `DMS 2`, `NAS 3`, `QOS 4`, `WMS 5`, `AUTH 7`, `AT 8`, `VOICE 9`, `CAT 10`, `UIM 11`, `PBM 12`, `LOC 16`, `PDC 49`, etc.).
+  - **Service Locator (`0x40`) + TFTP (`4096`):** modem queries `"tms/pdr_enabled"` and `"kernel/elf_loader"` (`msm/modem/wlan_pd`), probes TFTP with `WRQ "/readwrite/server_check.txt"` (5 B), then pulls **`RRQ "/readonly/vendor/firmware_mnt/image/wlanmdsp.mbn"`** (`blksize=7680`, 527 blocks, 4,041,588 B) in < 1 s once `QRTR RESUME_TX` carries `{dst_node, dst_port}`. `SERVREG_NOTIF "msm/modem/wlan_pd"` transitions to `0x1FFFFFFF` (`UP`) and `QRTR NEW_SERVER svc=69(0x45) inst=0x1` (`WLFW`) appears.
+- **W6 (WLFW QMI `0x45` live to `FW_READY_IND`):**
+  - `IND_REGISTER (0x20)` with WCN3990 TLVs `0x10`/`0x13`/`0x14`/`0x15` (`client_id=0x4B4E454C`)/`0x18` -> `QMI_RESULT_SUCCESS`.
+  - `MSA_INFO (0x2d)` (`0x88700000 + 0x200000`) -> `SUCCESS`, TLV `0x03` returns 2 regions: `0x88700000+0x10000` (`secure_flag=1`) and `0x88710000+0x1f0000` (`secure_flag=0`).
+  - `MSA_READY_IND (0x2b)` received; `MSA_READY (0x2e)` -> `SUCCESS`.
+  - `CAP (0x24)` -> `SUCCESS`: `chip_id=0x0120`, `chip_family=0x4007`, `soc_id=0x40670000`, `fw_version=0x342f0064`, build `"2022-07-30 22:01"`, `"QC_IMAGE_VERSION_STRING=WLAN.HL.3.4.2.c4-00100-QCAHLSWMTPLZ-1"`, TLV `0x11` (`board_info`) absent -> `bdwlan.bin`.
+  - `BDF_DOWNLOAD (0x25)` (26,328 B `bdwlan.bin` in 5 segments of <= 6144 B, TLV `0x15` `bdf_type` = `u8(0)`) -> `SUCCESS` on all 5 segments.
+  - `CAL_REPORT (0x26)` (`meta_data_len=0`) -> `SUCCESS`, followed by `PIN_CONNECT_RESULT_IND (0x2c)` (`pwr=0, phy_io=0x822b`) and **`FW_READY_IND (0x21)`**!
+- **Backup completed before EFS staging:** read-only `mind_emmc_ro` dumped and SHA-256 verified `gpt`, `bkgpt`, `modemst1`, `modemst2`, `fsg`, `fsc`, `persist`, `persistbak`, and partition table to `~/.local/share/mind-bench/poco/efs-backup/20261213T181808Z/` and `/mnt/d/mind-wt/poco-efs-backup/20261213T181808Z/` (never committed).
+- **Evidence scope (MC-12.1/12.2):** observed in U-Boot on this POCO C40 with stock MIUI V13.0.17.0.RGFRUXM firmware; MIND ring-3 `wcn_wifi` (`100005-MOB-0045`) and `WLAN_CFG`/`WLAN_MODE`/CE/HTC/WMI/HTT bring-up (W7–W8) remain next.
+
+## Progress (2026-12-14) — W6 configuration probe
+
+The USB gadget and host changes are integrated on the test branch. The opt-in `mind_wcn cfg` sends the WCN3990 copy-engine, service and shadow tables and then mission mode using the same request bytes as 100005-MOB-0045. A pending GLINK request stays queued until a suitable remote buffer and FIFO space are available. The probe checks the WLFW endpoint, transaction, message, TLV bounds and QMI result. A negative response or timeout leaves the probe incomplete.
+
+The last hardware result is still FW_READY from the 2026-12-13 run. The firmware's acceptance of both new requests, DMA completions, interrupts, network association, DHCP and Effector on this handset all need their own observations.

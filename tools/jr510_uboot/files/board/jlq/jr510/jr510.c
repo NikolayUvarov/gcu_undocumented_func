@@ -83,6 +83,10 @@ DECLARE_GLOBAL_DATA_PTR;
 #define MLOG_UBOOT_SIZE		SZ_256K
 #define MLOG_COMPATIBLE		"mind,log"
 
+/* The TEE's shared pool (JLQ_SHARE_MEM_ADD in the stock isee driver), inside jtee's range (100005-MOB-0042). */
+#define TEE_POOL_BASE		0x94E00000ULL
+#define TEE_POOL_SIZE		0x400000ULL
+
 #define MAX_MEM			4
 #define MAX_RSV			40
 #define MAX_MAP			(MAX_MEM + MAX_RSV + 2)
@@ -299,9 +303,52 @@ static void build_mem_map(void)
 				break;
 		}
 	}
+	/* SMEM, no-map, as device memory for `mind_wcn`'s reads (100005-MOB-0041). */
+	for (i = 0; i < n && m < MAX_MAP - 1; i++)
+		if (!strncmp(cut[i].name, "smem", 4) && !(cut[i].base & (SZ_4K - 1)) && !(cut[i].size & (SZ_4K - 1))) {
+			jr510_mem_map[m].virt = jr510_mem_map[m].phys = cut[i].base;
+			jr510_mem_map[m].size = cut[i].size;
+			jr510_mem_map[m].attrs = PTE_BLOCK_MEMTYPE(MT_DEVICE_NGNRNE) | PTE_BLOCK_NON_SHARE |
+						 PTE_BLOCK_PXN | PTE_BLOCK_UXN;
+			m++;
+		}
+	/* The modem's regions, no-map, as device memory for `mind_tee pil`'s copies: nothing speculates into them. */
+	for (i = 0; i < n && m < MAX_MAP - 1; i++)
+		if ((!strncmp(cut[i].name, "modem", 5) || !strncmp(cut[i].name, "qbl", 3)) &&
+		    !(cut[i].base & (SZ_4K - 1)) && !(cut[i].size & (SZ_4K - 1))) {
+			jr510_mem_map[m].virt = jr510_mem_map[m].phys = cut[i].base;
+			jr510_mem_map[m].size = cut[i].size;
+			jr510_mem_map[m].attrs = PTE_BLOCK_MEMTYPE(MT_DEVICE_NGNRNE) | PTE_BLOCK_NON_SHARE |
+						 PTE_BLOCK_PXN | PTE_BLOCK_UXN;
+			m++;
+		}
+	/* The TEE's shared pool inside jtee's no-map range, cacheable as its kernel driver maps it (100005-MOB-0042). */
+	for (i = 0; i < n && m < MAX_MAP - 1; i++)
+		if (cut[i].base <= TEE_POOL_BASE && cut[i].base + cut[i].size >= TEE_POOL_BASE + TEE_POOL_SIZE) {
+			jr510_mem_map[m].virt = jr510_mem_map[m].phys = TEE_POOL_BASE;
+			jr510_mem_map[m].size = TEE_POOL_SIZE;
+			jr510_mem_map[m].attrs = PTE_BLOCK_MEMTYPE(MT_NORMAL) | PTE_BLOCK_INNER_SHARE;
+			m++;
+			break;
+		}
 	jr510_mem_map[m].virt = jr510_mem_map[m].phys = 0;
 	jr510_mem_map[m].size = 0;
 	jr510_mem_map[m].attrs = 0;
+}
+
+/* The SMEM range `build_mem_map` mapped as device memory: the first no-map range whose name starts with "smem". */
+bool mind_smem_range(u64 *base, u64 *size)
+{
+	int i;
+
+	for (i = 0; i < rsv_count; i++)
+		if (rsv[i].nomap && !strncmp(rsv[i].name, "smem", 4) && !(rsv[i].base & (SZ_4K - 1)) &&
+		    !(rsv[i].size & (SZ_4K - 1)) && rsv[i].size >= SZ_64K) {
+			*base = rsv[i].base;
+			*size = rsv[i].size;
+			return true;
+		}
+	return false;
 }
 
 /* Many small ranges need more tables than the default estimate. */
@@ -442,6 +489,7 @@ static void short_name(char *out, const char *name)
 }
 
 bool mind_usb_host_ready(void);
+bool mind_tee_region(u64 *base, u64 *size);
 bool mind_usb_gadget_ready(void);
 
 /*
@@ -451,6 +499,7 @@ bool mind_usb_gadget_ready(void);
 int ft_board_setup(void *blob, struct bd_info *bd)
 {
 	int i, node, ret;
+	u64 tee_b, tee_s;
 
 	char nm[11];
 
@@ -475,6 +524,13 @@ int ft_board_setup(void *blob, struct bd_info *bd)
 		}
 		if (ret)
 			printf("MIND: the OS tree lacks reserved %s: %d\n", rsv[i].name, ret);
+	}
+	/* The TEE's buffers, when `mind_tee boot` started it (100005-MOB-0042): the TEE writes them after U-Boot too. */
+	if (mind_tee_region(&tee_b, &tee_s)) {
+		struct fdt_memory t = { .start = tee_b, .end = tee_b + tee_s - 1 };
+
+		if (fdtdec_add_reserved_memory(blob, "mind-tee", &t, NULL, 0, NULL, FDTDEC_RESERVED_MEMORY_NO_MAP))
+			printf("MIND: the OS tree lacks reserved mind-tee\n");
 	}
 	node = fdt_path_offset(blob, "/mmc@34456000");
 	if (node >= 0)
