@@ -60,3 +60,23 @@ Please track the cold neighbor case separately. In an isolated smoltcp 0.14.0 Et
 Please add regression coverage for first delivery after neighbor resolution, unchanged DHCP renewal and a real address or link change. Preserve route isolation and bounded memory. Measure both directions on wired and wireless before closing the hardware item.
 
 **Additional observations.** [Boot 153](../issues-audit/2026-12-14-ryzen-hardware-audit.md#wireless-performance-remains-open) missed four inbound probes of 102. The first of 12 was lost with a Windows ARP entry present, and three later probes also timed out. Keep these cases distinct. A separate in-memory experiment deferred one small answer per interface until matching ARP resolution for less than 250 ms. The prototype used 120 extra bytes per interface on x86_64. It needs NET review, link and policy invalidation and an upstream decision before any integration.
+
+## A733 recorder LAN and IP cameras (2026-12-14)
+
+Roadmap D/H, MC-12.1 and MC-12.3. Coordinate with [205-DRV-0140](205-DRV-0140-the-a733s-gmac-for-native-effector.md), [205-DRV-0141](205-DRV-0141-the-a733s-aic8800-wi-fi.md) and 205-MOB-0028. Start on an isolated test network. The hardware demo is reserved.
+
+1. Provide an example with minimal network grants for a LAN HTTP listener, simultaneous control requests, a long-lived MJPEG stream and WebSocket upgrade for telemetry and PCM. Verify bind/listen/accept, LAN reconnect after address renewal, backpressure from a slow reader and bounded cleanup. A DHCP lease alone does not demonstrate inbound service. Document the policy and any missing SDK facilities.
+2. Check a manually configured test RTSP endpoint over TCP first. Then verify UDP multicast send/receive and interface choice for ONVIF WS-Discovery on a controlled LAN. Exercise an authenticated test stream, wrong credentials, reconnect and cancellation without disclosing secrets. The recorder implements ONVIF, Hikvision channel mapping, RTSP, authentication handling and stream admission. Return an explicit unsupported result for unavailable multicast.
+3. Document Ethernet DHCP/static IP, gateway, prefix, DNS, safe apply/revert and Wi-Fi scan/join. Qualify a protected access point with DHCP and optional uplink sharing separately from station mode. Identify which AP features require wireless driver work. Check offline operation and recovery after an invalid edit. Keep the existing access policy and obtain the appropriate grants for any network change.
+
+## Ryzen DHCP after the access point moves (MOB, 2026-12-14)
+
+For [801-NET-0089](801-NET-0089-a-card-back-within-seconds-keeps-its-lease-and-connections.md), MC-9.3 and MC-12.1. [Boot 154](../issues-audit/2026-12-14-ryzen-hardware-audit.md#boot-154-on-5-ghz) measured both outcomes. When the AP moved from 40 to 44, the 30 s hold had 19.738 s left at link up. DHCP reconfirmed the same address after 30.067 s and one connection had already been aborted. A separate same-channel control kept the connection after 9.099 s.
+
+Please trace DHCP sends, responses and retry deadlines after `Link::restart`. Test whether bounded retries during reconfirmation can fit inside the existing hold when early replies are lost. Cover same lease, changed gateway or address and no reply. Preserve the deadline, route isolation and refusal to keep connections on another network.
+
+## POCO C40 WCN3990 station boundary (MOB, 2026-12-14)
+
+For [100005-MOB-0045](100005-MOB-0045-jr510-wlan-stack.md), MC-2.3 and MC-12.1. The separate JR510 bootloader experiment reached WLFW firmware ready. The MIND service and the data path still need hardware verification.
+
+Please confirm the station interface for a radio with WMI scan and key installation but host-managed authentication and EAPOL. Can the driver run the existing WPA2 state machine with the station's PMK behind `wlanfm`, or does NET require a different versioned interface? Keep country, network choice and credentials in the station. Report link up only after successful pairwise and group key installation. Cover failed handshakes, disconnect, key cleanup and rejoin.

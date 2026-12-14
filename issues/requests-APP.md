@@ -360,3 +360,23 @@ from the Ubuntu reference. MOB can supply reference runs.
 Follow-up for [177-APP-0094](177-APP-0094-wm-over-several-monitors.md) and [213](213-amd-ryzen-pc.md), MC-12.1 and MC-12.3. [Boot 151](../issues-audit/2026-12-14-ryzen-hardware-audit.md#firmware-display-replug) reproduced the maintainer's report. USB-C returned and HDMI stayed lit, but the desktop kept its old dimensions throughout an 11.7 s disconnection. The maintainer requested a later fix.
 
 Once DRV and KRN publish the change, verify wm recomputes its desktop from 3926×1600 to the visible 1366×768 HDMI area, keeps windows and the pointer reachable and restores the dual layout after DP returns. Respect existing scale and placement settings. Test both removal and return using screen generations. The upstream event is missing today.
+
+## A733 pointer responsiveness and recorder windows (2026-12-14)
+
+Roadmap G/H, MC-12.1 and MC-12.3. For [the operator report](requests-MOB.md#a733-pointer-latency-and-rtc-retention-2026-12-14) extend the existing [Showcase investigation](#a733-showcase-frame-time-mob-2026-12-13) with input latency as a separate outcome. Start off-board. The demonstration board is reserved.
+
+- In revision `8d633f634`, `wm/src/main.rs` reads input, expands the background and paints the pointer on the same loop. Compare the existing pointer-only path with full damage. Use `[WM] BACKGROUND FRAME` and `[WM] FRAMES AFTER INPUT` (500 paints per report). Add a bounded input-to-present trace that includes time waiting for the next loop, without logging keys or camera contents.
+- Separate a delayed HID report from an old input queue, busy compositor and long background frame. Compare a static desktop, the 20 FPS Showcase and a moving preview at 3440×1440. Check that dragging, clicks, wheel and key releases survive bursts. Keep animation settings and do not require a resolution change.
+- Supply a small libmind example for the recorder with a resizable pixel window, keyboard navigation, mouse input, bounded refresh and a clean return to console. Closing the view must release display buffers without stopping the source. Test static/no-camera idle and reopening. The external recorder owns the control UI.
+
+Return per-stage p50/p95 and worst visible delay, losses and CPU before/after. Route upstream USB delays to DRV and display ownership to 205-DRV-0142 with the trace.
+
+## A733 native recorder integration checks (2026-12-14)
+
+Roadmap G/H, MC-12.1 and MC-12.3. Support [MOB's acceptance run](requests-MOB.md#a733-native-recorder-acceptance-on-the-cardless-board-2026-12-14) with examples for the external application team. No board access during the demo.
+
+- Verify a minimal `libmind` program with an entry point, time, log, cancellation and a denied grant. The port's register-only trap and synthetic memory ledger differ from `libmind/src/sys.rs` and real lent pages. Demonstrate mint, lend, read, reclaim, and cleanup on owner death. Verify that the GUI can subscribe to a bounded shared frame without reopening the device. Verify scope of network, window, system information and camera grants per worker.
+- Exercise a console and window client of the same recorder state. Provide the supported way to select desktop, text menu, camera window or no view on launch, and to return to help on exit. Report the actual grant and startup persistence limits to UPD. Map system counters and storage selection to the supported UI APIs.
+- Confirm the first usable media path for masked frames, captions, a segment index, PCM timing, seeking and export. Identify available native JPEG, H.264, H.265, AAC and MP4 facilities or explicit gaps per format. A Linux FFmpeg process is not available to a native test by assumption. Hand off hardware codecs to DRV and the durable target to STO. Check real decoding, time order, frame count, dimensions, colour and A/V drift on independent equipment.
+
+**Companion work in the external port.** Share test vectors for the five missing controls (readiness, components, HDMI, discovery and removal), the per-component report, redaction of credentials, startup exposure grace, masked images, titles, event triggers and muted PIN intervals. The external team owns implementation of recorder logic, APIs and UI. A host pass must stay labelled as such.
