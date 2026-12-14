@@ -1,6 +1,6 @@
 # 100005-MOB-0041 — The POCO C40's own Wi-Fi: the integrated WCN behind the modem, what MIND needs, and the first probe
 
-**Type:** research, porting · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-15: real POCO C40 U-Boot through both WLAN_CFG and WLAN_MODE acknowledgements, CE2 has a pending descriptor, W7 in progress) · **Blocked by:** [KRN handoff and RAM ownership](requests-KRN.md#poco-c40-modem-ram-and-wi-fi-handoff-mob-2026-12-14) for MIND · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
+**Type:** research, porting · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-15: real POCO C40 U-Boot through both WLAN_CFG and WLAN_MODE acknowledgements, CE2 RX, CE0 TX and WMI + HTT service connections, W7 in progress) · **Blocked by:** [KRN handoff and RAM ownership](requests-KRN.md#poco-c40-modem-ram-and-wi-fi-handoff-mob-2026-12-14) for MIND · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -226,3 +226,9 @@ U-Boot built with verification enabled at e80743a21. The binary SHA-256 was `d8c
 - At 97a5f2a40 (fast-test merge 469110b42), run `20261214T212311Z-mob41-w6c-cfg` on the unlocked POCO C40, the checked 7d0f2de2… image in boot_a accepted both QMI responses. After CAL_REPORT, FW_READY and the 574-byte WLAN_CFG (0x23, transaction 11), the 18-byte WLAN_MODE (0x22, transaction 12) also returned success. The modem used the stock signed images and RAM-only EFS. The phone returned to stock fastboot.
 - Run `20261214T213024Z-mob41-w7b-sd-ce` repeated both acknowledgements. CE0's firmware destination ring has 32 entries and CE2's firmware source ring has 64. Both firmware write indices were 1 and both read indices 0. The host halves were empty. These registers alone do not identify the queued message. The opt-in HTC diagnostic checks the peer rings and performs bounded transfers in a reserved pool.
 - The 14.6 GiB microSD (4-bit, three MBR partitions) has BOOTAA64.EFI, kernel.elf and init.elf on partition 1. Neither MIND/BOOT0 nor MIND/BOOT1 exists. The installed RAM volume cannot hold a durable slot update. Verify the native MIND card driver and prepare a separate signed slot layout before testing update and rollback. The above checks did not write the card.
+
+### First HTC exchanges on the phone (2026-12-15 Moscow)
+
+Runs `20261214T213908Z-mob41-w7c-htc` and `20261214T214144Z-mob41-w7d-htc` at 9e5c9bbeb (fast-test 714b53283, boot_a ac5561ca…) reached HTC READY over CE2. The target announced 2 credits of 2184 bytes and 22 endpoints. CE0 requests received successful replies for WMI (0x100, endpoint 1, max 2040) and HTT (0x300, endpoint 2, max 2000). After SETUP_COMPLETE_EX both commands failed the final check. The first WMI frame has 56 bytes, event ID 3, first tag 559 with 20 bytes. This is SERVICE_AVAILABLE. The old 0x1001 expectation was wrong. Accept bounded availability reports before looking for SERVICE_READY (ID 1, tag 32). Neither event means the station has joined. Both runs returned to stock fastboot.
+
+The C layout and parser checks with ASan and UBSan, 25 Rust WCN/IPC tests and a synthetic QEMU EL2 boot with SMEM v12 passed on 9e5c9bbeb. Only the two phone runs exercised CE hardware.

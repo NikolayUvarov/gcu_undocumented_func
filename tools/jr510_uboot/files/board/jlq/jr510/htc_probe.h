@@ -23,4 +23,34 @@ static bool htc_control(const u8 *frame, u32 n, u16 service, u8 limit, u8 used)
 	       p[5] < limit && p[5] < 9 && p[5] != used && get16(p + 6);
 }
 
+/* Firmware can advertise extra service bitmaps before the base capabilities. */
+static int htc_wmi_event(const u8 *p, u32 n, u8 ep)
+{
+	u32 id, pos = 12, end = n;
+
+	if (n < 16 || n > 2048 || p[0] != ep || !ep || get16(p + 2) != n - 8)
+		return -1;
+	if (p[1] & 2) {
+		if (p[4] < 4 || p[4] > n - 16)
+			return -1;
+		end -= p[4];
+	}
+	id = get16(p + 8) | ((u32)p[10] << 16);
+	while (pos < end) {
+		u32 size;
+
+		if (end - pos < 4)
+			return -1;
+		size = get16(p + pos);
+		if ((size & 3) || size > end - pos - 4)
+			return -1;
+		pos += 4 + size;
+	}
+	if (id == 3 && get16(p + 14) == 559 && get16(p + 12) >= 4)
+		return 3;
+	if (id == 1 && get16(p + 14) == 32 && get16(p + 12) >= 104)
+		return 1;
+	return -1;
+}
+
 #endif

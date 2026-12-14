@@ -24,6 +24,25 @@ static void check_htc(void)
 	u8 ready[20] = {0, 0, 12, 0, 0, 0, 0, 0, 1, 0, 3, 0, 0, 4, 9, 0};
 	u8 conn[16] = {0, 0, 8, 0, 0, 0, 0, 0, 3, 0, 0, 1, 0, 1, 0, 4};
 
+	u8 avail[56] = {1, 0, 48, 0, 0, 3, 0, 0, 3, 0, 0, 0, 20, 0, 0x2f, 2};
+	u8 service[120] = {1, 0, 112, 0, 0, 0, 0, 0, 1, 0, 0, 0, 104, 0, 32, 0};
+
+	avail[36] = 16;
+	avail[38] = 16;
+	assert(htc_wmi_event(avail, 56, 1) == 3);
+	assert(htc_wmi_event(avail, 56, 2) < 0);
+	avail[36] = 20;
+	assert(htc_wmi_event(avail, 56, 1) < 0);
+	assert(htc_wmi_event(service, 120, 1) == 1);
+	for (u32 n = 0; n < 120; n++)
+		assert(htc_wmi_event(service, n, 1) < 0);
+	service[9] = 0x10;
+	assert(htc_wmi_event(service, 120, 1) < 0);
+	service[9] = 0;
+	service[1] = 2;
+	service[4] = 120;
+	assert(htc_wmi_event(service, 120, 1) < 0);
+
 	assert(htc_peer_ring(0x88745580, 0x10, 64, 64));
 	assert(htc_peer_ring(0x88748500, 0x30, 32, 32));
 	assert(!htc_peer_ring(0x88745580, 0x11, 64, 64));
