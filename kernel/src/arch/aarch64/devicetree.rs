@@ -19,6 +19,22 @@ unsafe fn blob(address: u64) -> Option<&'static [u8]> {
     Some(core::slice::from_raw_parts(address as *const u8, size))
 }
 
+/// Open the warm-reset log only on a reserved device mapping, before a task can run.
+pub unsafe fn start_log(info: &crate::BootInfo) {
+    let Some(tree) = blob(info.device_tree).and_then(fdt::Tree::open) else { return };
+    extern "C" { static __kernel_end: u8; }
+    let image = (crate::_start as *const () as u64, core::ptr::addr_of!(__kernel_end) as u64);
+    let map = core::slice::from_raw_parts(info.memory_map, info.memory_map_len);
+    match fdt::log_range(&tree, WINDOW, image, |s, e| {
+        if crate::platform::kernel_owns(s, e) { return Err("KERNEL REGISTERS"); }
+        fdt::log_memory(s, e, map.iter().map(|r| (r.kind, r.start, r.pages)), crate::nodes::holds_ram)
+    }) {
+        Ok(Some((s, n))) => crate::klog::lasting::start(s as usize, n as usize),
+        Ok(None) => (),
+        Err(reason) => { let _ = writeln!(crate::PanicSerial, "MIND CORE KERNEL: LASTING LOG REFUSED: {}", reason); }
+    }
+}
+
 /// Fills board.rs from the device tree at `address`; false when there is none the kernel can read.
 pub unsafe fn init(address: u64) -> bool {
     let Some(tree) = blob(address).and_then(fdt::Tree::open) else { return false };
