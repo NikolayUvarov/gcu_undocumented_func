@@ -46,11 +46,21 @@ static int htc_wmi_event(const u8 *p, u32 n, u8 ep)
 			return -1;
 		pos += 4 + size;
 	}
+	if (id == 2 && get16(p + 14) == 35 && get16(p + 12) >= 36)
+		return 2;
+	if (id == 4 && get16(p + 14) == 428 && get16(p + 12) >= 4)
+		return 4;
 	if (id == 3 && get16(p + 14) == 559 && get16(p + 12) >= 4)
 		return 3;
 	if (id == 1 && get16(p + 14) == 32 && get16(p + 12) >= 104)
 		return 1;
 	return -1;
+}
+
+static bool htc_credit_only(const u8 *p, u32 n, u8 ep)
+{
+	return n == 16 && p[0] == ep && (p[1] & 2) && p[4] == 8 && get16(p + 2) == 8 &&
+	       p[8] == 1 && p[9] == 4 && p[12] == ep;
 }
 
 #endif

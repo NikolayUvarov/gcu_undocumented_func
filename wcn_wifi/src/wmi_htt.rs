@@ -328,6 +328,32 @@ fn service_ready(mut it: WmiIter<'_>) -> Result<ServiceReady, Error> {
     Ok(info)
 }
 
+/// One-chain JR510 profile, without host memory chunks. Never supply unowned DMA addresses.
+pub fn build_jr510_init(service: ServiceReady, out: &mut [u8]) -> Result<usize, Error> {
+    if service.rf_chains != 1 || service.memory_requests != 0 || service.abi_revision != 1186 {
+        return Err(Error::InvalidFrame);
+    }
+    let mut w = WmiWriter::new(out, WMI_INIT_CMDID)?;
+    let mut init = [0u8; 28];
+    // The host advertises the ABI it implements, independent of the target revision.
+    for (i, value) in [0x01000000u32, 53, 0x5f414351, 0x4c4d].iter().enumerate() {
+        init[i * 4..i * 4 + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    let mut resources = [0u8; 44 * 4];
+    let words: [u32; 44] = [
+        4, 33, 4, 4, 2, 66, 16, 1, 1, // vdevs, peers, offload, keys, TIDs, AST and chain masks
+        100, 100, 100, 40, 2, 4, 4, 4, 8, // timeouts, Ethernet decap, scan and roam
+        0, 0, 0, 1024, 2, 0, 0, 0, 0, // multicast, debug, WDS and DMA options
+        2, 1056, 2, 1, 32, 2, 5, 22, 6, 0, // GTK, MSDUs, fragment and filter limits
+        1, 1, 0, 0, 0, 0, 0, // TDLS, OCB and optional host features
+    ];
+    for (i, value) in words.iter().enumerate() {
+        resources[i * 4..i * 4 + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    w.tlv(74, &init)?.tlv(75, &resources)?.tlv(TAG_ARRAY_STRUCT, &[])?;
+    Ok(w.finish())
+}
+
 /// Host radio state bridging WMI-TLV/HTT events to MIND's `wlanfm` service interface.
 pub struct WcnRadio {
     pub mac: u64,

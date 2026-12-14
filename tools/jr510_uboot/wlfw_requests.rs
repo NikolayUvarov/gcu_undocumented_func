@@ -7,7 +7,7 @@ pub mod qrtr;
 #[path = "../../qcom_ipc/src/qmi.rs"]
 pub mod qmi;
 mod qcom_ipc {
-    pub use crate::{qmi, qrtr};
+    pub use crate::{qmi, qrtr, shm};
 }
 #[path = "../../wcn_wifi/src/wlfw.rs"]
 mod wlfw;
@@ -16,6 +16,8 @@ mod ce;
 
 #[path = "../../wcn_wifi/src/htc.rs"]
 mod htc;
+#[path = "../../wcn_wifi/src/wmi_htt.rs"]
+mod wmi_htt;
 
 fn main() {
     let mut client = wlfw::WlfwClient::new(0x88700000, 0x200000);
@@ -61,4 +63,18 @@ fn main() {
         }
         println!("\n}};");
     }
+    let target = wmi_htt::ServiceReady {
+        abi_revision: 1186, rf_chains: 1, memory_requests: 0, max_scan_channels: 68,
+    };
+    let n = wmi_htt::build_jr510_init(target, &mut req).unwrap();
+    let mut frame = [0u8; 256];
+    let len = h.wrap_tx(1, &req[..n], &mut frame).unwrap();
+    println!("static const u8 wmi_init[] = {{");
+    for chunk in frame[..len].chunks(12) {
+        for byte in chunk {
+            print!("0x{byte:02x},");
+        }
+        println!();
+    }
+    println!("}};");
 }

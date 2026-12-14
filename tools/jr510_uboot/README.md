@@ -40,6 +40,8 @@ The default SMEM diagnostic reads the handoff. Only the manual probe starts the 
 
 For the phone bench only, replace `cfg` with `htc` in that same command. After WLAN_MODE succeeds it checks the two firmware rings in the WLAN MSA and refuses an unexpected head, length or live host ring. It reserves 64 KiB at 0xb7000000, immediately beyond the fastboot buffer, in LMB and EFI. It posts one receive buffer to CE2, waits for HTC READY, then uses CE0 to connect WMI and HTT and finish HTC setup. Each transfer polls the read index for at most one second. After setup, accept up to four SERVICE_AVAILABLE bitmaps before checking the SERVICE_READY header and fixed fields. This step does not grant memory or send WMI_INIT. No network is joined. Return to stock fastboot via `mind_fastboot` after this command, even on failure. The DMA pool stays reserved until reset. Do not chain into an OS from this diagnostic.
 
+The separate `wmi` variant also checks the one-chain JR510 firmware ABI, zero requested memory chunks and CE3 state before sending one WMI_INIT. It polls a bounded number of CE2 frames for WMI READY, checks status and a unicast address, and never prints the address. No vdev, scan, association or data traffic is requested. Use the same reset procedure.
+
 The build uses `wlfw_requests.rs` and MIND's Rust encoder for QMI and HTC control requests. The diagnostic supplies the live transaction numbers. Neither firmware nor EFS is part of the build. Check the generated layouts and response parser on a host after building with `--work "$work"` by running
 
 ```sh
