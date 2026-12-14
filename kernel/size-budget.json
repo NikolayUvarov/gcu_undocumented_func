@@ -1,5 +1,5 @@
 {
-  "budget": 8925,
+  "budget": 9002,
   "unit": "lines of Rust in kernel/src, without blank lines and comments, every architecture (scripts/kernel_budget.py)",
   "measured": {
     "date": "2026-10-21",
@@ -120,6 +120,11 @@
       "date": "2026-12-13",
       "to": 8925,
       "why": "205-KRN-0375 (3 lines): report the A733 NVMe registers as observed after firmware bus mastering stops and before a grant. Only EL1 can see the contained reads at that point (MC-1.2). No user process exists yet and an enabled controller receives no grant. No unused lines."
+    },
+    {
+      "date": "2026-12-15",
+      "to": 9002,
+      "why": "100005-KRN-0374 (77 lines, 60 common including the AArch64-only writer in klog and 17 in arch/aarch64): only the kernel sees its pre-task log, all SYSCALL_LOG bytes, the identity map and the last call to PSCI (MC-1.2). A task could not capture early failures or close the log at reset. The range checks and MIND-LOG 1 format live in common/ with host tests. 9002 lines after the change, no spare room added."
     }
   ]
 }

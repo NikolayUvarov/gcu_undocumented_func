@@ -734,3 +734,68 @@ fn a733_pcie_owns_only_command_and_refuses_active_firmware_queues() {
         assert_eq!(broken.state & 4, 0);
     }
 }
+
+// 100005-KRN-0374: the part of ramoops U-Boot sets aside for MIND, next to its own log.
+fn log_tree(reg: &[u32], extra: impl FnOnce(&mut Writer), others: impl FnOnce(&mut Writer)) -> Vec<u8> {
+    let mut w = Writer::default();
+    w.begin("").cells("#address-cells", &[2]).cells("#size-cells", &[2]);
+    w.begin("memory@80000000").text("device_type", "memory").cells("reg", &[0, 0x80000000, 0, 0xc0000000]).end();
+    w.begin("reserved-memory").cells("#address-cells", &[2]).cells("#size-cells", &[2]).prop("ranges", &[]);
+    w.begin("mind-log@e0000000").text("compatible", "mind,log").cells("reg", reg);
+    extra(&mut w);
+    w.end().begin("uboot-log@e03c0000").cells("reg", &[0, 0xe03c0000, 0, 0x40000]).end().end();
+    others(&mut w);
+    w.end().finish()
+}
+
+fn no_map(w: &mut Writer) { w.prop("no-map", &[]); }
+const LOG_REG: &[u32] = &[0, 0xe0000000, 0, 0x3c0000];
+
+#[test]
+fn lasting_log_requires_one_checked_reservation() {
+    let check = |blob: &[u8]| fdt::log_range(&Tree::open(blob).unwrap(), 1 << 40, (0x100000, 0x180000), |_, _| Ok(()));
+    for blob in [VIRT_V2, VIRT_V3, ZERO3, ZERO_PLUS2, PINEPHONE] { assert_eq!(check(blob), Ok(None)); }
+    assert_eq!(check(&log_tree(LOG_REG, no_map, |_| {})), Ok(Some((0xe0000000, 0x3c0000))));
+    assert_eq!(check(&log_tree(LOG_REG, |w| { w.text("status", "disabled"); }, |_| {})), Ok(None));
+    assert_eq!(check(&log_tree(LOG_REG, |_| {}, |_| {})), Err("NEEDS NO-MAP"));
+    assert_eq!(check(&log_tree(LOG_REG, |w| { w.prop("no-map", &[1]); }, |_| {})), Err("NEEDS NO-MAP"));
+    assert_eq!(check(&log_tree(LOG_REG, |w| { no_map(w); w.prop("reusable", &[]); }, |_| {})), Err("NEEDS NO-MAP"));
+    assert_eq!(check(&log_tree(LOG_REG, no_map, |w| {
+        w.begin("reserved-memory").begin("other").text("compatible", "mind,log").end().end();
+    })), Err("MULTIPLE LOG RANGES"));
+    let single = |reg: &[u32]| check(&log_tree(reg, no_map, |_| {}));
+    assert_eq!(single(&[0, 0x200000, 0, 65536]), Ok(Some((0x200000, 65536))));
+    assert_eq!(single(&[0, 0x200000, 0, 16 << 20]), Ok(Some((0x200000, 16 << 20))));
+    assert_eq!(single(&[0, 0x201000, 0]), Err("BAD LOG RANGE"));
+    assert_eq!(single(&[LOG_REG, LOG_REG].concat()), Err("BAD LOG RANGE"));
+    assert_eq!(single(&[0, 1, 0, 65536]), Err("UNALIGNED RANGE"));
+    assert_eq!(single(&[0, 4096, 0, 65537]), Err("UNALIGNED RANGE"));
+    assert_eq!(single(&[0, 4096, 0, 61440]), Err("BAD LOG SIZE"));
+    assert_eq!(single(&[0, 4096, 0, (16 << 20) + 4096]), Err("BAD LOG SIZE"));
+    assert_eq!(single(&[0, 0, 0, 65536]), Err("OUTSIDE MAP"));
+    assert_eq!(single(&[255, 0xfffff000, 0, 65536]), Err("OUTSIDE MAP"));
+    assert_eq!(single(&[u32::MAX, 0xfffff000, 0, 65536]), Err("OUTSIDE MAP"));
+    assert_eq!(single(&[0, 0xff000, 0, 65536]), Err("KERNEL IMAGE"));
+    assert_eq!(single(&[0, 0xe0000000, 0, 0x400000]), Err("REGISTER OR RESERVATION"));
+    let gpio = log_tree(LOG_REG, no_map, |w| {
+        w.begin("bus").cells("#address-cells", &[1]).cells("#size-cells", &[1])
+            .cells("ranges", &[0, 0, 0xdffff000, 0x4000]).begin("gpio")
+            .cells("reg", &[0, 0x10, 0xff8, 0x10]).end().end();
+    });
+    assert_eq!(check(&gpio), Err("REGISTER OR RESERVATION"));
+}
+
+#[test]
+fn only_reserved_device_blocks_can_keep_the_log() {
+    let test = |regs: &[(u32, u64, u64)]| fdt::log_range(
+        &Tree::open(&log_tree(LOG_REG, no_map, |_| {})).unwrap(), 1 << 40, (1, 2),
+        |s, e| fdt::log_memory(s, e, regs.iter().copied(), |k| (1..=10).contains(&k)));
+    let reserved = (0, 0xe0000000, 1024);
+    assert_eq!(test(&[reserved, (7, 0xe0400000, 1)]), Ok(Some((0xe0000000, 0x3c0000))));
+    assert_eq!(test(&[]), Err("NOT RESERVED"));
+    assert_eq!(test(&[(0, 0xe0000000, 959)]), Err("NOT RESERVED"));
+    assert_eq!(test(&[reserved, (7, 0xe03bf000, 1)]), Err("NOT RESERVED"));
+    assert_eq!(test(&[reserved, (11, 0xe0000000, 1)]), Err("NOT RESERVED"));
+    assert_eq!(test(&[reserved, (7, 0xe03c0000, 1)]), Err("CACHEABLE BLOCK"));
+    assert_eq!(test(&[reserved, (7, 0, u64::MAX)]), Err("BAD MEMORY MAP"));
+}
