@@ -74,3 +74,9 @@ Roadmap D/H, MC-12.1 and MC-12.3. Coordinate with [205-DRV-0140](205-DRV-0140-th
 For [801-NET-0089](801-NET-0089-a-card-back-within-seconds-keeps-its-lease-and-connections.md), MC-9.3 and MC-12.1. [Boot 154](../issues-audit/2026-12-14-ryzen-hardware-audit.md#boot-154-on-5-ghz) measured both outcomes. When the AP moved from 40 to 44, the 30 s hold had 19.738 s left at link up. DHCP reconfirmed the same address after 30.067 s and one connection had already been aborted. A separate same-channel control kept the connection after 9.099 s.
 
 Please trace DHCP sends, responses and retry deadlines after `Link::restart`. Test whether bounded retries during reconfirmation can fit inside the existing hold when early replies are lost. Cover same lease, changed gateway or address and no reply. Preserve the deadline, route isolation and refusal to keep connections on another network.
+
+## POCO C40 WCN3990 station boundary (MOB, 2026-12-14)
+
+For [100005-MOB-0045](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/5deae1a24/issues/100005-MOB-0045-jr510-wlan-stack.md), MC-2.3 and MC-12.1. On 2026-12-15 the separate JR510 bootloader experiment reached WMI READY twice with the station address supplied by DMS. The Rust bring-up path has host coverage through that event. The MIND service and the data path still need hardware verification.
+
+Please confirm the station interface for a radio with WMI scan and key installation but host-managed authentication and EAPOL. Can the driver run the existing WPA2 state machine with the station's PMK behind `wlanfm`, or does NET require a different versioned interface? Keep country, network choice and credentials in the station. Report link up only after successful pairwise and group key installation. Cover failed handshakes, disconnect, key cleanup and rejoin.
