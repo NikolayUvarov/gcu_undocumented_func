@@ -21,7 +21,8 @@ mod wmi_htt;
 
 fn main() {
     let mut client = wlfw::WlfwClient::new(0x88700000, 0x200000);
-    client.stage = wlfw::Stage::WaitFwReady;
+    // The optional DMS exchange runs on-device before these static templates.
+    client.stage = wlfw::Stage::NeedCfg;
     client.fw_ready_seen = true;
     let mut req = [0u8; 768];
     let mut resp = [0u8; 32];

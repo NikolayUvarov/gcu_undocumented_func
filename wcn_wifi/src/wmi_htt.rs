@@ -356,6 +356,7 @@ pub fn build_jr510_init(service: ServiceReady, out: &mut [u8]) -> Result<usize, 
 
 /// Host radio state bridging WMI-TLV/HTT events to MIND's `wlanfm` service interface.
 pub struct WcnRadio {
+    expected_mac: Option<[u8; 6]>,
     pub mac: u64,
     pub ready: bool,
     pub service: Option<ServiceReady>,
@@ -381,6 +382,7 @@ pub struct WcnRadio {
 impl WcnRadio {
     pub const fn new() -> Self {
         Self {
+            expected_mac: None,
             mac: 0,
             ready: false,
             service: None,
@@ -402,6 +404,14 @@ impl WcnRadio {
             rx_tail: 0,
             next_msdu_id: 1,
         }
+    }
+
+    pub fn expect_station_address(&mut self, mac: [u8; 6]) -> Result<(), Error> {
+        if self.ready || self.expected_mac.is_some() || mac[0] & 1 != 0 || mac == [0; 6] {
+            return Err(Error::InvalidFrame);
+        }
+        self.expected_mac = Some(mac);
+        Ok(())
     }
 
     pub fn heard(&self) -> &[HeardBss] { &self.heard[..self.heard_count] }
@@ -493,7 +503,7 @@ impl WcnRadio {
                 let (tag, b) = iter.next_tlv()?.ok_or(Error::BadTlv)?;
                 if tag != TAG_STRUCT_READY_EVENT || b.len() < 36 { return Err(Error::BadTlv); }
                 if abi(b)? != service.abi_revision || word(b, 32)? != 0 ||
-                    b[24] & 1 != 0 || b[24..30] == [0; 6] { return Err(Error::InvalidFrame); }
+                    Some(&b[24..30]) != self.expected_mac.as_ref().map(|mac| mac.as_slice()) { return Err(Error::InvalidFrame); }
                 while let Some((tag, _)) = iter.next_tlv()? {
                     if tag == TAG_STRUCT_READY_EVENT { return Err(Error::BadTlv); }
                 }

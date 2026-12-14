@@ -242,6 +242,9 @@ fn main(_info: &'static BootInfo) {
     let mut store = VfsStore;
 
     let wlfw_port = router.alloc_port();
+    let dms_port = router.alloc_port();
+    let mut dms_peer = None;
+    let mut mac_start = None;
     let mut wlfw_client = WlfwClient::new(WLAN_MSA_BASE as u64, WLAN_MSA_SIZE as u32);
     let mut bdf_len = 0usize;
     let mut wlfw_len = 0;
@@ -253,6 +256,14 @@ fn main(_info: &'static BootInfo) {
 
     mind::println!("{} W5/W6: POLLING MPSS GLINK, QRTR, SERVLOC, TFTP AND WLFW", TAG);
     loop {
+        if wlfw_client.needs_dms() || matches!(wlfw_client.stage,
+            WlfwStage::WaitDms | WlfwStage::NeedMac | WlfwStage::WaitMac) {
+            let now = mind::time::uptime_ms();
+            if now.wrapping_sub(*mac_start.get_or_insert(now)) > 10_000 {
+                mind::println!("{} W6: WLAN ADDRESS TIMEOUT {:?}", TAG, wlfw_client.stage);
+                return;
+            }
+        }
         if let Some(ref mut s) = smp {
             let n = s.poll(&mut mpss_link.shm, &mut smp_changes);
             for ch in &smp_changes[..n] {
@@ -284,7 +295,23 @@ fn main(_info: &'static BootInfo) {
                     mind::println!("{} W6: WLFW SERVER CHANGED, STOPPING", TAG);
                     return;
                 }
+                if svc.node != 0 || svc.port == 0 || svc.port >= qcom_ipc::qrtr::PORT_CTRL { return; }
                 wlfw_peer = Some(svc);
+                if wlfw_client.needs_dms() || wlfw_client.stage == WlfwStage::WaitDms {
+                    let server = router.lookup(wlfw::DMS_SERVICE_ID, Some(1), Some(0))
+                        .filter(|s| s.node == 0 && s.port != 0 && s.port < qcom_ipc::qrtr::PORT_CTRL && s.port != svc.port);
+                    if dms_peer.is_some() && dms_peer != server {
+                        mind::println!("{} W6: DMS SERVER CHANGED", TAG);
+                        return;
+                    }
+                    if let Some(peer) = server.filter(|_| wlfw_client.needs_dms() && wlfw_len == 0) {
+                        let Ok(n) = wlfw_client.build_dms_request(&mut scratch.qmi_buf) else { return; };
+                        let Ok(len) = router.encode_data(dms_port, peer.node, peer.port, false,
+                            &scratch.qmi_buf[..n], &mut scratch.wlfw_tx) else { return; };
+                        dms_peer = Some(peer);
+                        wlfw_len = len;
+                    }
+                }
                 if wlfw_len == 0 {
                     if wlfw_client.stage == WlfwStage::NeedBdf {
                         let Some(sz) = has_vfs.then(|| load_bdf(&mut store, &wlfw_client.cap, &mut scratch.bdf_buf)).flatten() else {
@@ -310,10 +337,10 @@ fn main(_info: &'static BootInfo) {
                     match mpss_glink.send(&mut mpss_link, ch, &scratch.wlfw_tx[..wlfw_len]) {
                         Ok(()) => {
                             wlfw_len = 0;
-                            mind::println!("{} W6: WLFW SENT, STAGE {:?}", TAG, wlfw_client.stage);
+                            mind::println!("{} W6: QMI SENT, STAGE {:?}", TAG, wlfw_client.stage);
                         }
                         Err(GlinkError::NoRemoteIntent | GlinkError::TxBusy) => {}
-                        Err(e) => { mind::println!("{} W6: WLFW SEND FAILED {:?}", TAG, e); return; }
+                        Err(e) => { mind::println!("{} W6: QMI SEND FAILED {:?}", TAG, e); return; }
                     }
                 }
             }
@@ -349,6 +376,14 @@ fn main(_info: &'static BootInfo) {
                     } else if tftp_srv.has_session(dst_port) && has_vfs {
                         tftp_srv.handle_session(&mut store, dst_port, src_node, src_port, payload,
                             &mut scratch.tftp_buf, reply);
+                    } else if dst_port == dms_port && wlfw_len == 0
+                        && dms_peer.is_some_and(|peer| (peer.node, peer.port) == (src_node, src_port))
+                        && router.lookup(wlfw::DMS_SERVICE_ID, Some(1), Some(0)) == dms_peer {
+                        if let Err(e) = wlfw_client.on_dms_rx(payload) {
+                            mind::println!("{} W6: DMS WLAN ADDRESS REFUSED {:?}", TAG, e);
+                            return;
+                        }
+                        mind::println!("{} W6: DMS WLAN ADDRESS VALID", TAG);
                     } else if dst_port == wlfw_port && wlfw_len == 0
                         && wlfw_peer.is_some_and(|peer| (peer.node, peer.port) == (src_node, src_port)) {
                         let prev = wlfw_client.stage;
