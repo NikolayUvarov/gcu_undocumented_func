@@ -11,6 +11,8 @@
 
 #include <command.h>
 #include <cpu_func.h>
+#include <efi_loader.h>
+#include <lmb.h>
 #include <time.h>
 #include <vsprintf.h>
 #include <asm/barriers.h>
@@ -1921,6 +1923,131 @@ done611:
 	return 0;
 }
 
+#include "htc_probe.h"
+
+#define WCN_CE0		0x2ca40000UL
+#define WCN_CE2		0x2ca42000UL
+#define WCN_CE_BUF	2048U
+
+/* Only fresh firmware with a queued READY and empty host rings may take this path. */
+static bool wcn_ce_fresh(void)
+{
+	return htc_peer_ring(rd(WCN_CE2), rd(WCN_CE2 + 4), rd(WCN_CE2 + 8), 64) &&
+	       htc_peer_ring(rd(WCN_CE0 + 12), rd(WCN_CE0 + 16), rd(WCN_CE0 + 20), 32) &&
+	       !rd(WCN_CE2 + 12) && !rd(WCN_CE2 + 16) && !rd(WCN_CE2 + 20) &&
+	       !rd(WCN_CE0) && !rd(WCN_CE0 + 4) && !rd(WCN_CE0 + 8) &&
+	       rd(WCN_CE2 + 0x3c) == 1 && !rd(WCN_CE2 + 0x40) &&
+	       !rd(WCN_CE2 + 0x44) && !rd(WCN_CE2 + 0x48) &&
+	       !rd(WCN_CE0 + 0x3c) && rd(WCN_CE0 + 0x40) == 1 &&
+	       !rd(WCN_CE0 + 0x44) && !rd(WCN_CE0 + 0x48);
+}
+
+/* Use disjoint cache lines for TX, RX and their payloads. Publish one descriptor at a time. */
+static int wcn_ce_xfer(ulong pool, u32 index, const u8 *tx, u32 len)
+{
+	ulong ce = tx ? WCN_CE0 : WCN_CE2;
+	ulong ring = pool + (tx ? SZ_4K : 0);
+	ulong desc = ring + 16 * index, line = ALIGN_DOWN(desc, 64);
+	ulong buf = pool + (tx ? SZ_32K : SZ_8K) + index * WCN_CE_BUF;
+	ulong wr = ce + (tx ? 0x3c : 0x40), ri = ce + (tx ? 0x44 : 0x48);
+	ulong start;
+	u32 bytes;
+
+	if (index >= 4 || len > WCN_CE_BUF || rd(wr) != index || rd(ri) != index)
+		return -1;
+	if (tx) {
+		memcpy((void *)buf, tx, len);
+		flush_dcache_range(buf, buf + WCN_CE_BUF);
+	}
+	invalidate_dcache_range(line, line + 64);
+	put32((u8 *)desc, buf);
+	put32((u8 *)desc + 4, 0);
+	put32((u8 *)desc + 8, tx ? len : 0);
+	put32((u8 *)desc + 12, 0);
+	flush_dcache_range(line, line + 64);
+	writel(index + 1, (void *)wr);
+	start = get_timer(0);
+	while (rd(ri) != index + 1) {
+		if (get_timer(start) >= 1000) {
+			printf("WCN: CE%u timeout %u wi=%u ri=%u misc=%x\n",
+			       tx ? 0 : 2, index, rd(wr), rd(ri), rd(ce + 0x38));
+			return -1;
+		}
+		udelay(20);
+	}
+	if (tx)
+		return 0;
+	invalidate_dcache_range(line, line + 64);
+	bytes = get16((u8 *)desc + 8);
+	if (!bytes || bytes > WCN_CE_BUF || get32((u8 *)desc) != buf)
+		return -1;
+	invalidate_dcache_range(buf, buf + WCN_CE_BUF);
+	return bytes;
+}
+
+/* This diagnostic owns its memory until reset, including on timeout. */
+static int wcn_htc_probe(void)
+{
+	phys_addr_t pool = 0xb7000000UL;
+	const u8 *req[] = { htc_wmi, htc_htt, htc_setup };
+	const u32 size[] = { sizeof(htc_wmi), sizeof(htc_htt), sizeof(htc_setup) };
+	const u16 service[] = { 0, 0x100, 0x300 };
+	u8 limit = 0, wmi = 0;
+	u32 i;
+
+	if (!wcn_ce_fresh()) {
+		printf("WCN: CE0/CE2 not at READY, refusing DMA\n");
+		return -1;
+	}
+	if (lmb_alloc_mem(LMB_MEM_ALLOC_ADDR, 0, &pool, SZ_64K, LMB_NOMAP) ||
+	    efi_add_memory_map(pool, SZ_64K, EFI_RESERVED_MEMORY_TYPE) != EFI_SUCCESS) {
+		printf("WCN: cannot reserve CE pool\n");
+		return -1;
+	}
+	memset((void *)pool, 0, SZ_64K);
+	flush_dcache_range(pool, pool + SZ_64K);
+	writel(pool, (void *)(WCN_CE2 + 0x0c));
+	writel(64, (void *)(WCN_CE2 + 0x14));
+	clrbits_le32(WCN_CE2 + 0x18, BIT(18));
+	writel(64, (void *)(WCN_CE2 + 0x50));
+	writel(pool + SZ_4K, (void *)WCN_CE0);
+	writel(16, (void *)(WCN_CE0 + 0x08));
+	clrsetbits_le32(WCN_CE0 + 0x18, BIT(17) | 0xffff, WCN_CE_BUF);
+	writel(16, (void *)(WCN_CE0 + 0x4c));
+	for (i = 0; i < 4; i++) {
+		const u8 *p = (const u8 *)(pool + SZ_8K + i * WCN_CE_BUF);
+		int n = wcn_ce_xfer(pool, i, NULL, 0);
+
+		if (n < 0)
+			return -1;
+		printf("WCN: CE2 rx=%d ep=%u flags=%x len=%u\n", n, p[0], p[1], get16(p + 2));
+		if (i == 3) {
+			if (n < 16 || p[0] != wmi || get16(p + 2) != n - 8 ||
+			    (get32(p + 8) & 0xffffff) != 0x1001)
+				return -1;
+			printf("WCN: WMI SERVICE_READY header tag=%u\n", get16(p + 14));
+			return 0;
+		}
+		if (!htc_control(p, n, service[i], limit, wmi)) {
+			printf("WCN: HTC refused stage=%u msg=%x service=%x status=%u\n",
+			       i, get16(p + 8), get16(p + 10), p[12]);
+			return -1;
+		}
+		if (!i) {
+			limit = p[14];
+			printf("WCN: HTC READY credits=%u size=%u endpoints=%u\n",
+			       get16(p + 10), get16(p + 12), limit);
+		} else {
+			printf("WCN: HTC service=%x ep=%u max=%u\n", service[i], p[13], get16(p + 14));
+			if (i == 1)
+				wmi = p[13];
+		}
+		if (wcn_ce_xfer(pool, i, req[i], size[i]))
+			return -1;
+	}
+	return -1;
+}
+
 static int do_mind_wcn(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
 {
 	u64 b = SMEM_BASE_DEFAULT, s = SMEM_SIZE_DEFAULT;
@@ -1940,8 +2067,9 @@ static int do_mind_wcn(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 		return rpm_vote_all() ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
 	if (!strcmp(op, "glink"))
 		return wcn_glink_serve(base, s, false, false) ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
-	if (!strcmp(op, "serve") || !strcmp(op, "cfg")) {
-		bool cfg = !strcmp(op, "cfg");
+	if (!strcmp(op, "serve") || !strcmp(op, "cfg") || !strcmp(op, "htc")) {
+		bool htc = !strcmp(op, "htc");
+		bool cfg = htc || !strcmp(op, "cfg");
 
 		if (cfg && (argc != 7 || strcmp(argv[2], "b3000000") ||
 			    strcmp(argv[3], "3dab74") || strcmp(argv[4], "b3500000") ||
@@ -1962,7 +2090,9 @@ static int do_mind_wcn(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 			wcn_bdf_size = hextoul(argv[6], NULL);
 			printf("WCN: staged bdwlan.bin at %#lx +%#lx\n", wcn_bdf_addr, wcn_bdf_size);
 		}
-		return wcn_glink_serve(base, s, true, cfg) ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
+		if (wcn_glink_serve(base, s, true, cfg))
+			return CMD_RET_FAILURE;
+		return htc && wcn_htc_probe() ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
 	}
 	socinfo = 0;
 	ver = rd(base + SMEM_VERSION_OFF);
@@ -1980,5 +2110,5 @@ static int do_mind_wcn(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 	return CMD_RET_SUCCESS;
 }
 
-U_BOOT_CMD(mind_wcn, 7, 0, do_mind_wcn, "WCN SMEM/RPM/GLINK/QRTR probe (100005-MOB-0041 W1/W4/W5/W6)",
-	   "[smem | dump | rpm-open | rpm-vote | glink | cfg b3000000 3dab74 b3500000 b3400000 66d8 | serve [WLAN_ADDR WLAN_SIZE [EFS_BASE [BDF_ADDR BDF_SIZE]]]]");
+U_BOOT_CMD(mind_wcn, 7, 0, do_mind_wcn, "WCN SMEM/RPM/GLINK/QRTR probe (100005-MOB-0041 W1/W4/W5/W6/W7)",
+	   "[smem | dump | rpm-open | rpm-vote | glink | {cfg|htc} b3000000 3dab74 b3500000 b3400000 66d8 | serve [WLAN_ADDR WLAN_SIZE [EFS_BASE [BDF_ADDR BDF_SIZE]]]]");

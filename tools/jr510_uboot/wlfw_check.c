@@ -17,6 +17,40 @@ static u16 get16(const u8 *p)
 
 #include "files/board/jlq/jr510/wlfw_probe.h"
 #include "wlfw_requests.h"
+#include "files/board/jlq/jr510/htc_probe.h"
+
+static void check_htc(void)
+{
+	u8 ready[20] = {0, 0, 12, 0, 0, 0, 0, 0, 1, 0, 3, 0, 0, 4, 9, 0};
+	u8 conn[16] = {0, 0, 8, 0, 0, 0, 0, 0, 3, 0, 0, 1, 0, 1, 0, 4};
+
+	assert(htc_peer_ring(0x88745580, 0x10, 64, 64));
+	assert(htc_peer_ring(0x88748500, 0x30, 32, 32));
+	assert(!htc_peer_ring(0x88745580, 0x11, 64, 64));
+	assert(!htc_peer_ring(0x88745581, 0, 64, 64));
+	assert(!htc_peer_ring(0x888fffe0, 0, 64, 64));
+	assert(!htc_peer_ring(0x88745580, 0, 32, 64));
+	assert(sizeof(htc_wmi) == 16 && sizeof(htc_htt) == 16 && sizeof(htc_setup) == 20);
+	assert(get16(htc_wmi + 10) == 0x100 && get16(htc_wmi + 12) == 0x100);
+	assert(get16(htc_htt + 10) == 0x300 && get16(htc_htt + 12) == 8);
+	assert(htc_wmi[5] == 0 && htc_htt[5] == 1 && htc_setup[5] == 2 && htc_setup[8] == 5);
+	assert(htc_control(ready, 20, 0, 0, 0));
+	for (u32 n = 0; n < 20; n++)
+		assert(!htc_control(ready, n, 0, 0, 0));
+	ready[2] = 8;
+	assert(htc_control(ready, 16, 0, 0, 0));
+	ready[13] = 0;
+	assert(!htc_control(ready, 16, 0, 0, 0));
+	assert(htc_control(conn, 16, 0x100, 9, 0));
+	assert(!htc_control(conn, 16, 0x300, 9, 0));
+	assert(!htc_control(conn, 16, 0x100, 1, 0));
+	assert(!htc_control(conn, 16, 0x100, 9, 1));
+	conn[12] = 1;
+	assert(!htc_control(conn, 16, 0x100, 9, 0));
+	conn[12] = 0;
+	conn[1] = 2;
+	assert(!htc_control(conn, 16, 0x100, 9, 0));
+}
 
 int main(void)
 {
@@ -57,6 +91,7 @@ int main(void)
 	extra[15] = 5;
 	assert(!wlfw_ack(extra, sizeof(extra), 11, 0x23));
 	assert(!wlfw_expected(7) && !wlfw_expected(9) && !wlfw_expected(11));
-	puts("JR510 WLFW request layouts, READY ordering and response checks passed");
+	check_htc();
+	puts("JR510 HTC and WLFW request layouts, READY ordering and response checks passed");
 	return 0;
 }
