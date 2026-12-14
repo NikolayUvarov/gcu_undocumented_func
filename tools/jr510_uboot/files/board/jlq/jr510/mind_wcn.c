@@ -678,6 +678,7 @@ static int smem_find_or_alloc(ulong base, ulong smem_size, u16 h0, u16 h1, u16 i
 #define PORT_MEMSHARE		34U
 #define PORT_SERVLOC		0x40U
 #define PORT_SERVREG_CLI	0x42U
+#define PORT_DMS_CLI		0x46U
 #define PORT_WLFW_CLI		0x45U
 #define PORT_TFTP		4096U
 #define PORT_TFTP_EPH_BASE	4100U
@@ -778,11 +779,11 @@ static bool qrtr_send_auto(const struct wcn_pipe *p, u16 lcid, u32 type,
 	static u8 msg[8400];
 	u32 wire = 32 + ALIGN(blen, 4), riid;
 
-	if (sport == PORT_WLFW_CLI && (blen > sizeof(msg) - 48 ||
+	if ((sport == PORT_WLFW_CLI || sport == PORT_DMS_CLI) && (blen > sizeof(msg) - 48 ||
 				       pipe_tx_space(p) <= ALIGN(wire + 16, 8) + 8))
 		return false;
 	if (wire > sizeof(msg) || wcn_rintent_pick(wire, &riid)) {
-		if (sport != PORT_WLFW_CLI)
+		if (sport != PORT_WLFW_CLI && sport != PORT_DMS_CLI)
 			printf("WCN: QRTR TX dropped (no intent for %u B, type=%u)\n", wire, type);
 		return false;
 	}
@@ -1487,7 +1488,7 @@ static void wlfw_configure(struct wlfw_pending *pending, u16 txn, bool mode)
 	put16(pending->data + 1, txn);
 }
 
-static int wcn_glink_serve(ulong base, ulong size, bool serve, bool cfg)
+static int wcn_glink_serve(ulong base, ulong size, bool serve, bool cfg, u8 *mac)
 {
 	struct wcn_pipe mp;
 	static struct wlfw_pending pending;
@@ -1496,6 +1497,8 @@ static int wcn_glink_serve(ulong base, ulong size, bool serve, bool cfg)
 	u32 wlfw_node = 0, wlfw_port = 0, wlfw_step = 0, rxdone_big = 0;
 	u32 bdf_off = 0, bdf_seg = 0;
 	u16 wlfw_txn = 5;
+	u32 dms_port = 0;
+	enum { MAC_QUERY, MAC_WAIT, MAC_APPLY, MAC_DONE } mac_state = mac ? MAC_QUERY : MAC_DONE;
 	bool wlfw_fw_ready = false;
 	u16 ipcrtr_lcid = 1, ipcrtr_rcid = 0;
 	bool ipcrtr_open = false, ipcrtr_acked = false, hello_sent = false, announced = false;
@@ -1554,7 +1557,15 @@ static int wcn_glink_serve(ulong base, ulong size, bool serve, bool cfg)
 			last_kick = get_timer(0);
 		}
 
-		if (cfg && wlfw_fw_ready && (wlfw_step == 7 || wlfw_step == 9)) {
+		if (wlfw_fw_ready && wlfw_step == 7 && mac_state != MAC_DONE) {
+			if (mac_state == MAC_QUERY && dms_port &&
+			    qrtr_send_auto(&mp, ipcrtr_lcid, QRTR_TYPE_DATA, 1, PORT_DMS_CLI,
+					   0, dms_port, dms_get_wlan, sizeof(dms_get_wlan))) {
+				mac_state = MAC_WAIT;
+				wlfw_at = get_timer(0);
+				printf("WCN: DMS WLAN address requested\n");
+			}
+		} else if (cfg && wlfw_fw_ready && (wlfw_step == 7 || wlfw_step == 9)) {
 			wlfw_configure(&pending, wlfw_txn++, wlfw_step == 9);
 			wlfw_step++;
 			wlfw_at = get_timer(0);
@@ -1757,6 +1768,8 @@ static int wcn_glink_serve(ulong base, ulong size, bool serve, bool cfg)
 
 					printf("WCN: QRTR NEW_SERVER svc=%u(%#x) inst=%#x node=%u port=%u\n",
 					       svc, svc, inst, sn, sp);
+					if (mac && svc == 2 && inst == 1 && !sn && sp && !dms_port)
+						dms_port = sp;
 					if (svc == 0x42 && !servreg_port) {
 						servreg_node = sn;
 						servreg_port = sp;
@@ -1777,13 +1790,23 @@ static int wcn_glink_serve(ulong base, ulong size, bool serve, bool cfg)
 						handle_tftp_rrq(&mp, ipcrtr_lcid, snode, sport, qbody, qlen);
 					else if (dport >= PORT_TFTP_EPH_BASE && dport < PORT_TFTP_EPH_BASE + MAX_TFTP_SESS)
 						handle_tftp_sess(&mp, ipcrtr_lcid, dport, qbody, qlen);
-					else if (dport == PORT_WLFW_CLI && dnode == 1 && wlfw_port &&
+					else if (dport == PORT_DMS_CLI && mac && dnode == 1 && !snode &&
+						 dms_port && sport == dms_port) {
+						if (mac_state != MAC_WAIT || pending.len || !dms_wlan_addr(qbody, qlen, mac)) {
+							printf("WCN: DMS WLAN address refused len=%u\n", qlen);
+							return -1;
+						}
+						wlfw_mac_request(pending.data, wlfw_txn++, mac);
+						pending.len = 16;
+						mac_state = MAC_APPLY;
+						printf("WCN: DMS valid WLAN unicast address\n");
+					} else if (dport == PORT_WLFW_CLI && dnode == 1 && wlfw_port &&
 						 snode == wlfw_node && sport == wlfw_port) {
 						u32 j;
 						u16 mid = qlen >= 7 ? get16(qbody + 3) : 0;
 
 						printf("WCN: WLFW RX type=%u mid=%#x len=%u:", qlen ? qbody[0] : 0, mid, qlen);
-						for (j = 0; j < qlen && j < 256; j++)
+						for (j = 0; mid != 0x33 && j < qlen && j < 256; j++)
 							printf(" %02x", qbody[j]);
 						printf("\n");
 						if (!pending.len && wlfw_ready(qbody, qlen, wlfw_step)) {
@@ -1792,13 +1815,17 @@ static int wcn_glink_serve(ulong base, ulong size, bool serve, bool cfg)
 							wlfw_at = get_timer(0);
 						} else if (qlen >= 7 && qbody[0] == 2) {
 							u16 expected = wlfw_step <= 4 ? wlfw_step : wlfw_txn - 1;
+							u16 id = mac_state == MAC_APPLY ? 0x33 : wlfw_expected(wlfw_step);
 
-							if (pending.len || !wlfw_ack(qbody, qlen, expected, wlfw_expected(wlfw_step))) {
+							if (pending.len || !wlfw_ack(qbody, qlen, expected, id)) {
 								printf("WCN: WLFW refused response step=%u mid=%#x expected txn=%u\n",
 								       wlfw_step, mid, expected);
 								return -1;
 							}
-							if (mid == 0x0020 && wlfw_step == 1) {
+							if (mid == 0x33 && mac_state == MAC_APPLY) {
+								mac_state = MAC_DONE;
+								printf("WCN: DMS address accepted by WLFW\n");
+							} else if (mid == 0x0020 && wlfw_step == 1) {
 								wlfw_send_msa_info(&pending, 2);
 								wlfw_step = 2;
 							} else if (mid == 0x002d && wlfw_step == 2) {
@@ -1988,7 +2015,7 @@ static int wcn_ce_xfer(ulong pool, u32 index, const u8 *tx, u32 len)
 }
 
 /* Issue only the one-chain, zero-chunk profile, after checking the firmware's ABI and CE3. */
-static int wcn_wmi_start(ulong pool, u32 next, const u8 *svc, u8 ep)
+static int wcn_wmi_start(ulong pool, u32 next, const u8 *svc, u8 ep, const u8 *mac)
 {
 	u32 i;
 	bool unexpected = false;
@@ -2034,15 +2061,17 @@ static int wcn_wmi_start(ulong pool, u32 next, const u8 *svc, u8 ep)
 		printf("WCN: WMI READY ABI=%x.%u status=%u\n",
 		       get32(p + 16), get32(p + 20), get32(p + 48));
 		if (unexpected || memcmp(p + 16, svc + 20, 24) || get32(p + 48) ||
-		    p[40] & 1 || !(get32(p + 40) | get16(p + 44)))
+		    !wcn_unicast(p + 40) || (mac && memcmp(mac, p + 40, 6)))
 			return -1;
+		if (mac)
+			printf("WCN: WMI READY matches DMS WLAN address\n");
 		return 0;
 	}
 	return -1;
 }
 
 /* This diagnostic owns its memory until reset, including on timeout. */
-static int wcn_htc_probe(bool init)
+static int wcn_htc_probe(bool init, const u8 *mac)
 {
 	phys_addr_t pool = 0xb7000000UL;
 	const u8 *req[] = { htc_wmi, htc_htt, htc_setup };
@@ -2088,7 +2117,7 @@ static int wcn_htc_probe(bool init)
 				return -1;
 			printf("WCN: WMI SERVICE_READY abi=%x.%u chains=%u mem=%u\n",
 			       get32(p + 20), get32(p + 24), get32(p + 52), get32(p + 88));
-			return init ? wcn_wmi_start(pool, i + 1, p, wmi) : 0;
+			return init ? wcn_wmi_start(pool, i + 1, p, wmi, mac) : 0;
 		}
 		if (!htc_control(p, n, service[i], limit, wmi)) {
 			printf("WCN: HTC refused stage=%u msg=%x service=%x status=%u\n",
@@ -2128,9 +2157,12 @@ static int do_mind_wcn(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 	if (!strcmp(op, "rpm-vote"))
 		return rpm_vote_all() ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
 	if (!strcmp(op, "glink"))
-		return wcn_glink_serve(base, s, false, false) ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
-	if (!strcmp(op, "serve") || !strcmp(op, "cfg") || !strcmp(op, "htc") || !strcmp(op, "wmi")) {
-		bool init = !strcmp(op, "wmi");
+		return wcn_glink_serve(base, s, false, false, NULL) ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
+	if (!strcmp(op, "serve") || !strcmp(op, "cfg") || !strcmp(op, "htc") ||
+	    !strcmp(op, "wmi") || !strcmp(op, "station")) {
+		u8 addr[6];
+		u8 *mac = !strcmp(op, "station") ? addr : NULL;
+		bool init = mac || !strcmp(op, "wmi");
 		bool htc = init || !strcmp(op, "htc");
 		bool cfg = htc || !strcmp(op, "cfg");
 
@@ -2153,9 +2185,9 @@ static int do_mind_wcn(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 			wcn_bdf_size = hextoul(argv[6], NULL);
 			printf("WCN: staged bdwlan.bin at %#lx +%#lx\n", wcn_bdf_addr, wcn_bdf_size);
 		}
-		if (wcn_glink_serve(base, s, true, cfg))
+		if (wcn_glink_serve(base, s, true, cfg, mac))
 			return CMD_RET_FAILURE;
-		return htc && wcn_htc_probe(init) ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
+		return htc && wcn_htc_probe(init, mac) ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
 	}
 	socinfo = 0;
 	ver = rd(base + SMEM_VERSION_OFF);
@@ -2174,4 +2206,4 @@ static int do_mind_wcn(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 }
 
 U_BOOT_CMD(mind_wcn, 7, 0, do_mind_wcn, "WCN SMEM/RPM/GLINK/QRTR probe (100005-MOB-0041 W1/W4/W5/W6/W7)",
-	   "[smem | dump | rpm-open | rpm-vote | glink | {cfg|htc|wmi} b3000000 3dab74 b3500000 b3400000 66d8 | serve [WLAN_ADDR WLAN_SIZE [EFS_BASE [BDF_ADDR BDF_SIZE]]]]");
+	   "[smem | dump | rpm-open | rpm-vote | glink | {cfg|htc|wmi|station} b3000000 3dab74 b3500000 b3400000 66d8 | serve [WLAN_ADDR WLAN_SIZE [EFS_BASE [BDF_ADDR BDF_SIZE]]]]");
