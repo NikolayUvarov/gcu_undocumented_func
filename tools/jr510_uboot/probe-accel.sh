@@ -3,9 +3,10 @@
 # Uses uboot-session.sh (no boot_a reflash; holds ~/.local/share/mind-bench/poco/phone.lock).
 # Every U-Boot command stays under 50 bytes to fit fastboot's 64-byte command packet.
 #
-# Usage: tools/jr510_uboot/probe-accel.sh [--readonly | --probe] [--session SCRIPT]
+# Usage: tools/jr510_uboot/probe-accel.sh [--readonly | --probe | --samples] [--session SCRIPT]
 #   --readonly  inspect mailbox GEN_REG0..7, 0x3303c000, I2C5 clocks and pins only (default)
 #   --probe     also open I2C5 clocks/pins, check DW IC_COMP_TYPE, and probe 0x18 (SC7A20) & 0x27 (DA215S)
+#   --samples  on the confirmed bench SC7A20, record four raw XYZ samples at ±4g, then power it down
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -14,9 +15,10 @@ SESSION=""
 while (($#)); do
     case "$1" in
         --readonly) MODE="readonly"; shift ;;
+        --samples) MODE="samples"; shift ;;
         --probe) MODE="probe"; shift ;;
         --session) SESSION="${2:?}"; shift 2 ;;
-        *) echo "usage: $0 [--readonly | --probe] [--session PATH]" >&2; exit 2 ;;
+        *) echo "usage: $0 [--readonly | --probe | --samples] [--session PATH]" >&2; exit 2 ;;
     esac
 done
 
@@ -40,7 +42,7 @@ CMDS=(
     "md.l 0x34501058 2"
 )
 
-if [[ $MODE == probe ]]; then
+if [[ $MODE != readonly ]]; then
     # Open I2C5 clocks (pll_comm_12d 66.67 MHz + CM4 pclk/ic_clk bits 5..6) and set I2C5SCL/SDA pins 22/23 (mux 0, pull-up).
     CMDS+=(
         "setexpr.l v *0x3410300c '|' 0x60"
@@ -72,6 +74,36 @@ if [[ $MODE == probe ]]; then
         "mw.l 0x34100010 0x300"
         "md.l 0x34100070 3"
         "md.l 0x34100080 1"
+    )
+fi
+
+if [[ $MODE == samples ]]; then
+    # Only configure the fitted SC7A20 after a single byte and its exact ID.
+    CMDS+=(
+        "setenv scid 0"
+        "itest.l *34100078 == 1 && setexpr.l scid *34100010"
+        "echo SC7A20-id=\$scid"
+        "setenv sc4 'mw.l 34100010 23;mw.l 34100010 298'"
+        "setenv sc1 'mw.l 34100010 20;mw.l 34100010 237'"
+        "setenv sco 'mw.l 34100010 20;mw.l 34100010 200'"
+        "itest.l \$scid == 11 && run sc4"
+        "itest.l \$scid == 11 && run sc1"
+        "md.l 34100080 1"
+    )
+    for n in 1 2 3 4; do
+        # One repeated START, six FIFO bytes, then STOP. Check RXFLR and TX_ABRT_SOURCE before decoding.
+        CMDS+=("echo SC7A20-sample=$n"
+               "mw.l 34100010 a8;mw.l 34100010 500"
+               "mw.l 34100010 100;mw.l 34100010 100"
+               "mw.l 34100010 100;mw.l 34100010 100"
+               "mw.l 34100010 300"
+               "md.l 34100078 1"
+               "md.l 34100080 1")
+        for _ in 1 2 3 4 5 6; do CMDS+=("md.l 34100010 1"); done
+    done
+    CMDS+=("itest.l \$scid == 11 && run sco" "mw.l 3410006c 0")
+elif [[ $MODE == probe ]]; then
+    CMDS+=(
         "md.l 0x34100010 1"
         # Probe 0x27 (DA215S) CHIP_ID reg 0x01 (expect 0x13).
         "mw.l 0x3410006c 0"
