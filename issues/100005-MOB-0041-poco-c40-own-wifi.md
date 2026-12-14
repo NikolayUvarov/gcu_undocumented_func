@@ -1,6 +1,6 @@
 # 100005-MOB-0041 — The POCO C40's own Wi-Fi: the integrated WCN behind the modem, what MIND needs, and the first probe
 
-**Type:** research, porting · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-13: W1–W6 proven live on the real POCO C40 from our U-Boot with zero Linux — RPM-SMD 9 votes incl. IPA clock, TEE+PIL modem auth, SMEM/SMP2P/GLINK/QRTR, RMTFS RAM-only, SERVLOC, TFTP 4,041,588 B `wlanmdsp.mbn`, and WLFW `IND_REGISTER` -> `MSA_INFO` -> `MSA_READY_IND(0x2b)` -> `MSA_READY` -> `CAP` -> `BDF_DOWNLOAD` (`bdwlan.bin`) -> `CAL_REPORT(0x26)` -> `PIN_CONNECT_RESULT_IND(0x2c)` -> **`FW_READY_IND(0x21)`** in run `20261213T193047Z-mob41-w6b-calreport`; W7–W8 in MIND next) · **Blocked by:** — · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
+**Type:** research, porting · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-14: W1 through FW_READY observed on the real POCO C40 from our U-Boot with zero Linux — RPM-SMD 9 votes incl. IPA clock, TEE+PIL modem auth, SMEM/SMP2P/GLINK/QRTR, RMTFS RAM-only, SERVLOC, TFTP 4,041,588 B `wlanmdsp.mbn`, and WLFW `IND_REGISTER` -> `MSA_INFO` -> `MSA_READY_IND(0x2b)` -> `MSA_READY` -> `CAP` -> `BDF_DOWNLOAD` (`bdwlan.bin`) -> `CAL_REPORT(0x26)` -> `PIN_CONNECT_RESULT_IND(0x2c)` -> **`FW_READY_IND(0x21)`** in run `20261213T193047Z-mob41-w6b-calreport`; WLAN_CFG and WLAN_MODE hardware check pending) · **Blocked by:** — · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -190,7 +190,7 @@ Requests to KRN, NET and DRV are sent when their stage is next, not before: W3's
 
 **W8, then Effector:** `improve` reaches the MIND Hub server; then a phone volume with `data/effector` configuration and a `netpolicy` line for the Wi-Fi card, and the agent joining hesere as the boards' cards joined (800-LNK-0055, 0057).
 
-## Progress (2026-12-13, evening): W4, W5 and W6 proven live on the POCO C40 (`FW_READY_IND`)
+## Progress (2026-12-13, evening): W4, W5 and part of W6 observed on the POCO C40 (`FW_READY_IND`)
 
 Implemented W4–W6 bring-up in `tools/jr510_uboot/files/board/jlq/jr510/mind_wcn.c` (`mind_wcn rpm-vote` and `mind_wcn serve`) and verified end-to-end on the real POCO C40 (`frost`, stock MIUI V13.0.17.0.RGFRUXM firmware, U-Boot `a4bacd0b58f72fec…`, run `20261213T193047Z-mob41-w6b-calreport`; preceding milestones `20261213T191233Z-mob41-w5j-wlfw`, `20261213T192439Z-mob41-w5l-wlfw`, `20261213T192813Z-mob41-w6-fwready`; clean return to stock fastboot on every run):
 
@@ -208,3 +208,9 @@ Implemented W4–W6 bring-up in `tools/jr510_uboot/files/board/jlq/jr510/mind_wc
   - `CAL_REPORT (0x26)` (`meta_data_len=0`) -> `SUCCESS`, followed by `PIN_CONNECT_RESULT_IND (0x2c)` (`pwr=0, phy_io=0x822b`) and **`FW_READY_IND (0x21)`**!
 - **Backup completed before EFS staging:** read-only `mind_emmc_ro` dumped and SHA-256 verified `gpt`, `bkgpt`, `modemst1`, `modemst2`, `fsg`, `fsc`, `persist`, `persistbak`, and partition table to `~/.local/share/mind-bench/poco/efs-backup/20261213T181808Z/` and `/mnt/d/mind-wt/poco-efs-backup/20261213T181808Z/` (never committed).
 - **Evidence scope (MC-12.1/12.2):** observed in U-Boot on this POCO C40 with stock MIUI V13.0.17.0.RGFRUXM firmware; MIND ring-3 `wcn_wifi` (`100005-MOB-0045`) and `WLAN_CFG`/`WLAN_MODE`/CE/HTC/WMI/HTT bring-up (W7–W8) remain next.
+
+## Progress (2026-12-14) — W6 configuration probe
+
+The USB gadget and host changes are integrated on the test branch. The opt-in `mind_wcn cfg` sends the WCN3990 copy-engine, service and shadow tables and then mission mode using the same request bytes as 100005-MOB-0045. A pending GLINK request stays queued until a suitable remote buffer and FIFO space are available. The probe checks the WLFW endpoint, transaction, message, TLV bounds and QMI result. A negative response or timeout leaves the probe incomplete.
+
+The last hardware result is still FW_READY from the 2026-12-13 run. The firmware's acceptance of both new requests, DMA completions, interrupts, network association, DHCP and Effector on this handset all need their own observations.

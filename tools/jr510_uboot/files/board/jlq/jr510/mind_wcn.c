@@ -2,11 +2,11 @@
 /*
  * MIND Core: what the POCO C40's boot chain leaves for its Wi-Fi, read before MIND starts (100005-MOB-0041).
  * The JR510's WLAN is Qualcomm's integrated WCN (icnss, "adrastea"), whose firmware runs on the modem; Linux reaches
- * both through SMEM, SMP2P and GLINK, and its regulators through the RPM over glink-rpm. `mind_wcn` only reads:
+ * both through SMEM, SMP2P and GLINK, and its regulators through the RPM over glink-rpm. The default probe reads:
  *  - SMEM (the tree's no-map smem range, 0x88300000): the header, its version, and the items of each partition;
  *  - the RPM's message RAM (0x245F0000, 0x7000): the glink-rpm table of contents at its end, and its FIFOs.
  * Layouts follow Linux's drivers/soc/qcom/smem.c and drivers/rpmsg/qcom_glink_rpm.c (layouts only, no code).
- * Nothing is written. The SMEM range is mapped as device memory for this (jr510.c), so nothing speculates into it.
+ * Only explicit diagnostic subcommands start services and transmit requests.
  */
 
 #include <command.h>
@@ -770,15 +770,19 @@ static int wcn_rintent_pick(u32 need, u32 *iid_out)
 	return 0;
 }
 
-static void qrtr_send_auto(const struct wcn_pipe *p, u16 lcid, u32 type,
+static bool qrtr_send_auto(const struct wcn_pipe *p, u16 lcid, u32 type,
 			   u32 snode, u32 sport, u32 dnode, u32 dport, const u8 *body, u32 blen)
 {
 	static u8 msg[8400];
 	u32 wire = 32 + ALIGN(blen, 4), riid;
 
+	if (sport == PORT_WLFW_CLI && (blen > sizeof(msg) - 48 ||
+				       pipe_tx_space(p) <= ALIGN(wire + 16, 8) + 8))
+		return false;
 	if (wire > sizeof(msg) || wcn_rintent_pick(wire, &riid)) {
-		printf("WCN: QRTR TX dropped (no intent for %u B, type=%u)\n", wire, type);
-		return;
+		if (sport != PORT_WLFW_CLI)
+			printf("WCN: QRTR TX dropped (no intent for %u B, type=%u)\n", wire, type);
+		return false;
 	}
 	if (blen > 512 && sport >= PORT_TFTP_EPH_BASE && sport < PORT_TFTP_EPH_BASE + MAX_TFTP_SESS) {
 		static u32 log_n;
@@ -801,6 +805,7 @@ static void qrtr_send_auto(const struct wcn_pipe *p, u16 lcid, u32 type,
 	if (blen)
 		memcpy(msg + 32, body, blen);
 	glink_send_data(p, lcid, riid, msg, wire);
+	return true;
 }
 
 static void qrtr_announce_server(const struct wcn_pipe *p, u16 lcid, u32 svc, u32 inst, u32 port)
@@ -1391,9 +1396,14 @@ static int smem_find_only(ulong base, ulong smem_size, u16 h0, u16 h1, u16 item,
 	return -1;
 }
 
-static void wlfw_send_ind_reg(const struct wcn_pipe *p, u16 lcid, u32 rnode, u32 rport, u16 txn)
+struct wlfw_pending {
+	u8 data[6400];
+	u32 len;
+};
+
+static void wlfw_send_ind_reg(struct wlfw_pending *pending, u16 txn)
 {
-	u8 req[64];
+	u8 *req = pending->data;
 	u32 pos = 7;
 
 	req[0] = 0; put16(req + 1, txn); put16(req + 3, 0x0020);
@@ -1403,26 +1413,26 @@ static void wlfw_send_ind_reg(const struct wcn_pipe *p, u16 lcid, u32 rnode, u32
 	req[pos++] = 0x15; put16(req + pos, 4); pos += 2; put32(req + pos, 0x4b4e454cU); pos += 4;
 	req[pos++] = 0x18; put16(req + pos, 1); pos += 2; req[pos++] = 1;	/* fw_init_done_enable */
 	put16(req + 5, pos - 7);
-	qrtr_send_auto(p, lcid, QRTR_TYPE_DATA, 1, PORT_WLFW_CLI, rnode, rport, req, pos);
-	printf("WCN: WLFW TX IND_REGISTER(0x20) txn=%u -> %u:%u\n", txn, rnode, rport);
+	pending->len = pos;
+	printf("WCN: WLFW queue IND_REGISTER(0x20) txn=%u\n", txn);
 }
 
-static void wlfw_send_cal_report(const struct wcn_pipe *p, u16 lcid, u32 rnode, u32 rport, u16 txn)
+static void wlfw_send_cal_report(struct wlfw_pending *pending, u16 txn)
 {
-	u8 req[16];
+	u8 *req = pending->data;
 	u32 pos = 7;
 
 	req[0] = 0; put16(req + 1, txn); put16(req + 3, 0x0026);
 	req[pos++] = 0x01; put16(req + pos, 1); pos += 2; req[pos++] = 0;	/* meta_data_len = 0 */
 	put16(req + 5, pos - 7);
-	qrtr_send_auto(p, lcid, QRTR_TYPE_DATA, 1, PORT_WLFW_CLI, rnode, rport, req, pos);
-	printf("WCN: WLFW TX CAL_REPORT(0x26) meta_data_len=0 txn=%u\n", txn);
+	pending->len = pos;
+	printf("WCN: WLFW queue CAL_REPORT(0x26) meta_data_len=0 txn=%u\n", txn);
 }
 
-static void wlfw_send_bdf_seg(const struct wcn_pipe *p, u16 lcid, u32 rnode, u32 rport, u16 txn,
+static void wlfw_send_bdf_seg(struct wlfw_pending *pending, u16 txn,
 			      u32 seg_id, u32 off, u32 total)
 {
-	static u8 req[6400];
+	u8 *req = pending->data;
 	u32 rem = total - off, take = rem > 6144 ? 6144 : rem, pos = 7;
 	u8 is_end = (off + take >= total) ? 1 : 0;
 
@@ -1436,36 +1446,49 @@ static void wlfw_send_bdf_seg(const struct wcn_pipe *p, u16 lcid, u32 rnode, u32
 	req[pos++] = 0x14; put16(req + pos, 1); pos += 2; req[pos++] = is_end;		/* end */
 	req[pos++] = 0x15; put16(req + pos, 1); pos += 2; req[pos++] = 0;		/* bdf_type = 0 (bin) */
 	put16(req + 5, pos - 7);
-	qrtr_send_auto(p, lcid, QRTR_TYPE_DATA, 1, PORT_WLFW_CLI, rnode, rport, req, pos);
-	printf("WCN: WLFW TX BDF_DOWNLOAD(0x25) seg=%u off=%u+%u/%u end=%u txn=%u\n",
+	pending->len = pos;
+	printf("WCN: WLFW queue BDF_DOWNLOAD(0x25) seg=%u off=%u+%u/%u end=%u txn=%u\n",
 	       seg_id, off, take, total, is_end, txn);
 }
 
-static void wlfw_send_msa_info(const struct wcn_pipe *p, u16 lcid, u32 rnode, u32 rport, u16 txn)
+static void wlfw_send_msa_info(struct wlfw_pending *pending, u16 txn)
 {
-	u8 req[48];
+	u8 *req = pending->data;
 	u32 pos = 7;
 
 	req[0] = 0; put16(req + 1, txn); put16(req + 3, 0x002d);
 	req[pos++] = 0x01; put16(req + pos, 8); pos += 2; put64(req + pos, WLAN_MSA_BASE); pos += 8;
 	req[pos++] = 0x02; put16(req + pos, 4); pos += 2; put32(req + pos, WLAN_MSA_SIZE); pos += 4;
 	put16(req + 5, pos - 7);
-	qrtr_send_auto(p, lcid, QRTR_TYPE_DATA, 1, PORT_WLFW_CLI, rnode, rport, req, pos);
-	printf("WCN: WLFW TX MSA_INFO(0x2d) %#lx +%#x txn=%u\n", WLAN_MSA_BASE, WLAN_MSA_SIZE, txn);
+	pending->len = pos;
+	printf("WCN: WLFW queue MSA_INFO(0x2d) %#lx +%#x txn=%u\n", WLAN_MSA_BASE, WLAN_MSA_SIZE, txn);
 }
 
-static void wlfw_send_simple(const struct wcn_pipe *p, u16 lcid, u32 rnode, u32 rport, u16 txn, u16 mid, const char *name)
+static void wlfw_send_simple(struct wlfw_pending *pending, u16 txn, u16 mid, const char *name)
 {
-	u8 req[16];
+	u8 *req = pending->data;
 
 	req[0] = 0; put16(req + 1, txn); put16(req + 3, mid); put16(req + 5, 0);
-	qrtr_send_auto(p, lcid, QRTR_TYPE_DATA, 1, PORT_WLFW_CLI, rnode, rport, req, 7);
-	printf("WCN: WLFW TX %s(%#x) txn=%u\n", name, mid, txn);
+	pending->len = 7;
+	printf("WCN: WLFW queue %s(%#x) txn=%u\n", name, mid, txn);
 }
 
-static int wcn_glink_serve(ulong base, ulong size, bool serve)
+#include "wlfw_probe.h"
+#include "wlfw_requests.h"
+
+static void wlfw_configure(struct wlfw_pending *pending, u16 txn, bool mode)
+{
+	_Static_assert(sizeof(wlfw_cfg) <= sizeof(pending->data), "WLFW config size");
+	_Static_assert(sizeof(wlfw_mode) <= sizeof(pending->data), "WLFW mode size");
+	pending->len = mode ? sizeof(wlfw_mode) : sizeof(wlfw_cfg);
+	memcpy(pending->data, mode ? wlfw_mode : wlfw_cfg, pending->len);
+	put16(pending->data + 1, txn);
+}
+
+static int wcn_glink_serve(ulong base, ulong size, bool serve, bool cfg)
 {
 	struct wcn_pipe mp;
+	static struct wlfw_pending pending;
 	ulong desc, f0, f1, start, wlfw_at = 0, last_kick = 0;
 	u32 dsz, f0sz, f1sz, next_liid = 1, servreg_node = 0, servreg_port = 0;
 	u32 wlfw_node = 0, wlfw_port = 0, wlfw_step = 0, rxdone_big = 0;
@@ -1478,6 +1501,7 @@ static int wcn_glink_serve(ulong base, ulong size, bool serve)
 	static u8 pkt[4096], rx_asm[8192];
 	u32 rx_asm_len = 0;
 
+	pending.len = 0;
 	wcn_rintent_cnt = 0;
 	memset(rintents, 0, sizeof(rintents));
 	memset(tftp_sess, 0, sizeof(tftp_sess));
@@ -1528,13 +1552,25 @@ static int wcn_glink_serve(ulong base, ulong size, bool serve)
 			last_kick = get_timer(0);
 		}
 
-		if (wlfw_fw_ready && get_timer(wlfw_at) > 2000)
+		if (cfg && wlfw_fw_ready && (wlfw_step == 7 || wlfw_step == 9)) {
+			wlfw_configure(&pending, wlfw_txn++, wlfw_step == 9);
+			wlfw_step++;
+			wlfw_at = get_timer(0);
+		}
+		if (wlfw_fw_ready && (!cfg || wlfw_step == 11) && get_timer(wlfw_at) > 2000)
 			break;
 		if (wlfw_at && get_timer(wlfw_at) > 10000)
 			break;
-		if (wlfw_port && wlfw_step == 0) {
-			wlfw_send_ind_reg(&mp, ipcrtr_lcid, wlfw_node, wlfw_port, 1);
+		if (serve && wlfw_port && wlfw_step == 0) {
+			wlfw_send_ind_reg(&pending, 1);
 			wlfw_step = 1;
+		}
+		if (pending.len && qrtr_send_auto(&mp, ipcrtr_lcid, QRTR_TYPE_DATA, 1, PORT_WLFW_CLI,
+						  wlfw_node, wlfw_port, pending.data, pending.len)) {
+			printf("WCN: WLFW TX mid=%#x txn=%u len=%u\n", get16(pending.data + 3),
+			       get16(pending.data + 1), pending.len);
+			pending.len = 0;
+			wlfw_at = get_timer(0);
 		}
 		if (serve && servreg_port && !servreg_sent && get_timer(start) > 2500) {
 			send_servreg_reg(&mp, ipcrtr_lcid, servreg_node, servreg_port, 1, "msm/modem/root_pd");
@@ -1664,8 +1700,10 @@ static int wcn_glink_serve(ulong base, ulong size, bool serve)
 			pipe_rx_read(&mp, pkt, 16);
 			chunk = get32(pkt + 8);
 			left = get32(pkt + 12);
+			if (chunk > sizeof(pkt) - 16)
+				return -1;
 			need = 16 + ALIGN(chunk, 8);
-			if (avail < need || need > sizeof(pkt)) {
+			if (avail < need) {
 				udelay(100);
 				continue;
 			}
@@ -1673,10 +1711,10 @@ static int wcn_glink_serve(ulong base, ulong size, bool serve)
 			pipe_rx_advance(&mp, need);
 			if (cmd == GLINK_CMD_TX_DATA)
 				rx_asm_len = 0;
-			if (rx_asm_len + chunk <= sizeof(rx_asm)) {
-				memcpy(rx_asm + rx_asm_len, pkt + 16, chunk);
-				rx_asm_len += chunk;
-			}
+			if (chunk > sizeof(rx_asm) - rx_asm_len)
+				return -1;
+			memcpy(rx_asm + rx_asm_len, pkt + 16, chunk);
+			rx_asm_len += chunk;
 			if (left > 0)
 				continue;
 			if (p1 == ipcrtr_rcid)
@@ -1687,6 +1725,8 @@ static int wcn_glink_serve(ulong base, ulong size, bool serve)
 				u32 dnode = get32(rx_asm + 24), dport = get32(rx_asm + 28);
 				const u8 *qbody = rx_asm + 32;
 
+				if (get32(rx_asm) != 1 || qlen > rx_asm_len - 32)
+					continue;
 				if (cfm) {
 					static u32 cfm_log;
 
@@ -1709,7 +1749,7 @@ static int wcn_glink_serve(ulong base, ulong size, bool serve)
 						qrtr_announce_server(&mp, ipcrtr_lcid, 34, 0x0001, PORT_MEMSHARE);
 						announced = true;
 					}
-				} else if (qtype == QRTR_TYPE_NEW_SERVER && rx_asm_len >= 52) {
+				} else if (qtype == QRTR_TYPE_NEW_SERVER && qlen >= 20) {
 					u32 svc = get32(qbody + 4), inst = get32(qbody + 8);
 					u32 sn = get32(qbody + 12), sp = get32(qbody + 16);
 
@@ -1719,7 +1759,7 @@ static int wcn_glink_serve(ulong base, ulong size, bool serve)
 						servreg_node = sn;
 						servreg_port = sp;
 					}
-					if (svc == 0x45) {
+					if (svc == 0x45 && inst == 1 && sn == 0 && sp && !wlfw_port) {
 						wlfw_node = sn;
 						wlfw_port = sp;
 						wlfw_at = get_timer(0);
@@ -1735,7 +1775,8 @@ static int wcn_glink_serve(ulong base, ulong size, bool serve)
 						handle_tftp_rrq(&mp, ipcrtr_lcid, snode, sport, qbody, qlen);
 					else if (dport >= PORT_TFTP_EPH_BASE && dport < PORT_TFTP_EPH_BASE + MAX_TFTP_SESS)
 						handle_tftp_sess(&mp, ipcrtr_lcid, dport, qbody, qlen);
-					else if (dport == PORT_WLFW_CLI) {
+					else if (dport == PORT_WLFW_CLI && dnode == 1 && wlfw_port &&
+						 snode == wlfw_node && sport == wlfw_port) {
 						u32 j;
 						u16 mid = qlen >= 7 ? get16(qbody + 3) : 0;
 
@@ -1743,23 +1784,30 @@ static int wcn_glink_serve(ulong base, ulong size, bool serve)
 						for (j = 0; j < qlen && j < 256; j++)
 							printf(" %02x", qbody[j]);
 						printf("\n");
-						if (qlen >= 7 && qbody[0] == 4 && mid == 0x0021) {
+						if (!pending.len && wlfw_ready(qbody, qlen, wlfw_step)) {
 							printf("WCN: *** WLFW FW_READY_IND (0x21) RECEIVED! ***\n");
 							wlfw_fw_ready = true;
 							wlfw_at = get_timer(0);
 						} else if (qlen >= 7 && qbody[0] == 2) {
+							u16 expected = wlfw_step <= 4 ? wlfw_step : wlfw_txn - 1;
+
+							if (pending.len || !wlfw_ack(qbody, qlen, expected, wlfw_expected(wlfw_step))) {
+								printf("WCN: WLFW refused response step=%u mid=%#x expected txn=%u\n",
+								       wlfw_step, mid, expected);
+								return -1;
+							}
 							if (mid == 0x0020 && wlfw_step == 1) {
-								wlfw_send_msa_info(&mp, ipcrtr_lcid, wlfw_node, wlfw_port, 2);
+								wlfw_send_msa_info(&pending, 2);
 								wlfw_step = 2;
 							} else if (mid == 0x002d && wlfw_step == 2) {
-								wlfw_send_simple(&mp, ipcrtr_lcid, wlfw_node, wlfw_port, 3, 0x002e, "MSA_READY");
+								wlfw_send_simple(&pending, 3, 0x002e, "MSA_READY");
 								wlfw_step = 3;
 							} else if (mid == 0x002e && wlfw_step == 3) {
-								wlfw_send_simple(&mp, ipcrtr_lcid, wlfw_node, wlfw_port, 4, 0x0024, "CAP");
+								wlfw_send_simple(&pending, 4, 0x0024, "CAP");
 								wlfw_step = 4;
 							} else if (mid == 0x0024 && wlfw_step == 4 && wcn_bdf_size) {
 								bdf_off = 0; bdf_seg = 0;
-								wlfw_send_bdf_seg(&mp, ipcrtr_lcid, wlfw_node, wlfw_port, wlfw_txn++, bdf_seg, bdf_off, wcn_bdf_size);
+								wlfw_send_bdf_seg(&pending, wlfw_txn++, bdf_seg, bdf_off, wcn_bdf_size);
 								wlfw_step = 5;
 							} else if (mid == 0x0025 && wlfw_step == 5) {
 								u32 take = (wcn_bdf_size - bdf_off) > 6144 ? 6144 : (wcn_bdf_size - bdf_off);
@@ -1767,16 +1815,23 @@ static int wcn_glink_serve(ulong base, ulong size, bool serve)
 								bdf_off += take;
 								bdf_seg++;
 								if (bdf_off < wcn_bdf_size)
-									wlfw_send_bdf_seg(&mp, ipcrtr_lcid, wlfw_node, wlfw_port, wlfw_txn++, bdf_seg, bdf_off, wcn_bdf_size);
+									wlfw_send_bdf_seg(&pending, wlfw_txn++, bdf_seg, bdf_off, wcn_bdf_size);
 								else {
 									printf("WCN: WLFW BDF_DOWNLOAD complete (%u B in %u segs), sending CAL_REPORT\n",
 									       (u32)wcn_bdf_size, bdf_seg);
-									wlfw_send_cal_report(&mp, ipcrtr_lcid, wlfw_node, wlfw_port, wlfw_txn++);
+									wlfw_send_cal_report(&pending, wlfw_txn++);
 									wlfw_step = 6;
 								}
 							} else if (mid == 0x0026 && wlfw_step == 6) {
 								printf("WCN: WLFW CAL_REPORT ACKed, waiting FW_READY_IND (0x21)...\n");
 								wlfw_step = 7;
+							} else if (cfg && mid == 0x23 && wlfw_step == 8) {
+								printf("WCN: WLFW WLAN_CFG ACK\n");
+								wlfw_step = 9;
+							} else if (cfg && mid == 0x22 && wlfw_step == 10) {
+								printf("WCN: WLFW WLAN_MODE ACK\n");
+								wlfw_at = get_timer(0);
+								wlfw_step = 11;
 							}
 						}
 					} else if (dport == PORT_SERVREG_CLI) {
@@ -1859,6 +1914,10 @@ done611:
 				dump_words("g79", s79, 64);
 		}
 	}
+	if (cfg && wlfw_step != 11) {
+		printf("WCN: WLFW configuration incomplete at step %u\n", wlfw_step);
+		return -1;
+	}
 	return 0;
 }
 
@@ -1880,8 +1939,15 @@ static int do_mind_wcn(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 	if (!strcmp(op, "rpm-vote"))
 		return rpm_vote_all() ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
 	if (!strcmp(op, "glink"))
-		return wcn_glink_serve(base, s, false) ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
-	if (!strcmp(op, "serve")) {
+		return wcn_glink_serve(base, s, false, false) ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
+	if (!strcmp(op, "serve") || !strcmp(op, "cfg")) {
+		bool cfg = !strcmp(op, "cfg");
+
+		if (cfg && (argc != 7 || strcmp(argv[2], "b3000000") ||
+			    strcmp(argv[3], "3dab74") || strcmp(argv[4], "b3500000") ||
+			    strcmp(argv[5], "b3400000") || strcmp(argv[6], "66d8")))
+			return CMD_RET_USAGE;
+		wcn_wlan_addr = wcn_wlan_size = wcn_efs_base = wcn_bdf_addr = wcn_bdf_size = 0;
 		if (argc >= 4) {
 			wcn_wlan_addr = hextoul(argv[2], NULL);
 			wcn_wlan_size = hextoul(argv[3], NULL);
@@ -1896,7 +1962,7 @@ static int do_mind_wcn(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 			wcn_bdf_size = hextoul(argv[6], NULL);
 			printf("WCN: staged bdwlan.bin at %#lx +%#lx\n", wcn_bdf_addr, wcn_bdf_size);
 		}
-		return wcn_glink_serve(base, s, true) ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
+		return wcn_glink_serve(base, s, true, cfg) ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
 	}
 	socinfo = 0;
 	ver = rd(base + SMEM_VERSION_OFF);
@@ -1915,4 +1981,4 @@ static int do_mind_wcn(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 }
 
 U_BOOT_CMD(mind_wcn, 7, 0, do_mind_wcn, "WCN SMEM/RPM/GLINK/QRTR probe (100005-MOB-0041 W1/W4/W5/W6)",
-	   "[smem | dump | rpm-open | rpm-vote | glink | serve [WLAN_ADDR WLAN_SIZE [EFS_BASE [BDF_ADDR BDF_SIZE]]]]");
+	   "[smem | dump | rpm-open | rpm-vote | glink | cfg b3000000 3dab74 b3500000 b3400000 66d8 | serve [WLAN_ADDR WLAN_SIZE [EFS_BASE [BDF_ADDR BDF_SIZE]]]]");

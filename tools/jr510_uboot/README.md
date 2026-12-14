@@ -12,7 +12,7 @@ The phone's bootloader (JLQ's EDK2 UEFI) starts only Android boot images, and it
 ## Build
 
 ```sh
-tools/jr510_uboot/build.sh --out /tmp/jr510        # needs git, aarch64-linux-gnu-gcc, U-Boot's host tools' dependencies
+tools/jr510_uboot/build.sh --out /tmp/jr510        # needs git, rustc (edition 2021), aarch64-linux-gnu-gcc, U-Boot's host tools' dependencies
 ```
 
 It fetches U-Boot v2026.10 into `~/.cache/mind/jr510-uboot` (never into this repository) and applies `mind.patch`. It copies `files/` over the tree, builds `jr510_frost_defconfig` and checks `u-boot.bin` against the recorded SHA-256. Then `tools/jr510_probe/build.py --uboot` wraps it as `uboot-jr510.img`.
@@ -33,6 +33,17 @@ It fetches U-Boot v2026.10 into `~/.cache/mind/jr510-uboot` (never into this rep
 | `ramvol.py` | MIND's boot volume as `vendor_boot_a`: the stock header and DTB, the volume as its ramdisk (100005-MOB-0029) |
 | `run-on-phone.sh` | One run on the phone with no hands: the volume built, written, the phone restarted, fastboot awaited; `--log` brings MIND's log back (100005-MOB-0031) |
 | `qemu_check.py` | Runs `u-boot.bin` in QEMU `virt` at EL2 and saves its screen as a PNG; `--ramdisk FILE@ADDR` as the bootloader passes vendor_boot's; `--load FILE@ADDR` puts a file in RAM |
+
+## Optional WLFW configuration probe (100005-MOB-0041)
+
+The default SMEM diagnostic reads the handoff. Only the manual probe starts the modem services. After the existing W6 steps with the matching local firmware and RAM-only EFS, `mind_wcn serve` stops at firmware readiness. The separate `mind_wcn cfg b3000000 3dab74 b3500000 b3400000 66d8` uses that same layout and continues through WLAN_CFG and WLAN_MODE. It waits for CAL_REPORT success and FW_READY in either order. A matching WLAN_MODE ACK only confirms the configuration exchange. No copy engine is started and no access point is joined.
+
+The build uses `wlfw_requests.rs` and MIND's Rust encoder for the two requests. The diagnostic supplies the live transaction numbers. Neither firmware nor EFS is part of the build. Check the generated layouts and response parser on a host after building with `--work "$work"` by running
+
+```sh
+cc -std=c11 -Wall -Wextra -Werror -I"$work/src/board/jlq/jr510" tools/jr510_uboot/wlfw_check.c -o "$work/wlfw_check"
+"$work/wlfw_check"
+```
 
 ## Run
 

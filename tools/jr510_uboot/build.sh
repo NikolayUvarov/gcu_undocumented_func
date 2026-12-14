@@ -17,7 +17,7 @@ UBOOT_TAG="v2026.10"
 UBOOT_COMMIT="5508406582f6f7120dce0c4b3059819a41788db2"
 DEFCONFIG="jr510_frost_defconfig"
 # u-boot.bin from the pinned release, mind.patch and files/ (100005-MOB-0041), built with Ubuntu 24.04's gcc-aarch64-linux-gnu 13.3.0.
-UBOOT_SHA256="fa4058f1c52f289b620d8c7d06920ddeeadf333b9059d1afdd4bebd55e892950"
+UBOOT_SHA256="d8cd0b3181c3ca3e68af8e60cbf987c27d2e3c04a4f452290f3896284baf8f48"
 CROSS="${CROSS_COMPILE:-aarch64-linux-gnu-}"
 
 OUT="$REPO/dist/jr510"
@@ -53,6 +53,9 @@ git -C "$SRC" clean -q -fdx
 echo ">>> Applying mind.patch and files/"
 git -C "$SRC" apply --whitespace=nowarn "$HERE/mind.patch"
 cp -r "$HERE/files/." "$SRC/"
+# Use the same CE, service and shadow tables as MIND without embedding firmware.
+rustc --edition=2021 "$HERE/wlfw_requests.rs" -o "$WORK/wlfw_requests"
+"$WORK/wlfw_requests" > "$SRC/board/jlq/jr510/wlfw_requests.h"
 
 echo ">>> Building $DEFCONFIG"
 export SOURCE_DATE_EPOCH
