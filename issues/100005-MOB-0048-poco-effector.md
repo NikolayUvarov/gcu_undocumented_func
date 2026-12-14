@@ -1,6 +1,6 @@
 # 100005-MOB-0048 — Effector on the POCO C40, from a Live heartbeat to an acknowledged signed trial
 
-**Type:** tooling, device integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-15) · **Blocked by:** 100005-MOB-0041 and 100005-MOB-0045, [KRN handoff](requests-KRN.md#poco-c40-modem-ram-and-wi-fi-handoff-mob-2026-12-14), [NET station](requests-NET.md#poco-c40-wcn3990-station-boundary-mob-2026-12-14), [UPD trial](requests-UPD.md#poco-c40-trial-accounting-on-microsd-mob-2026-12-15) · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-6.5, MC-12.1, MC-12.3
+**Type:** tooling, device integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-15) · **Blocked by:** 100005-MOB-0041 and 100005-MOB-0045, [KRN handoff](requests-KRN.md#poco-c40-modem-ram-and-wi-fi-handoff-mob-2026-12-14), [NET station](requests-NET.md#poco-c40-wcn3990-station-boundary-mob-2026-12-14), [UPD trial](requests-UPD.md#poco-c40-trial-accounting-on-microsd-mob-2026-12-15), [EFF discovery](requests-EFF.md#poco-c40-check-only-update-discovery-mob-2026-12-15) · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-6.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -14,10 +14,18 @@ A JR510 RAM volume starts without a dedicated Effector profile. A phone visible 
 
 ## Acceptance criteria
 
-- [ ] Build the Live volume without importing a donor identity, journal, token or firmware. Verify both the emitted policy and the effective network grant.
-- [ ] Show the startup of the two MIND services and their state location under QEMU.
+- [x] Build the Live volume without importing a donor identity, journal, token or firmware. Verify both the emitted policy and the effective network grant.
+- [x] Show the startup of the two MIND services and their state location under QEMU.
 - [ ] On this POCO, verify association, addressing, pinned HTTPS registration, accepted heartbeat, log collection, and update check.
 - [ ] On persistent storage only, verify a confirmed signed trial and a failed trial returning to the previous version. A Live boot must not claim activation.
+
+## Progress (2026-12-15)
+
+- Built the AArch64 tree at 91ebb8029 and added the opt-in POCO Live profile at da2742091. All four host packaging tests passed. Read the FAT files back from the actual staged volume. One pinned connection, TCP 443, 31,536,000 seconds and 10,000,000,000 bytes per boot. No donor identity, token file, firmware or remote activation.
+- Phone run `20261214T230349Z-mob48-live01`, U-Boot image SHA-256 prefix `511ebb1c`, staged volume digest prefix `41e91945`. The warm-reset U-Boot record matched the volume. The camera at 23:04:45 UTC showed maintenance, private volatile state for both services, gateway PID 30, agent PID 31, one flow grant and INIT READY. The USB retrieval was interrupted and resumed in the same U-Boot window. Only the U-Boot record was available, without kernel lines (100005-KRN-0374). No partition was flashed. No phone heartbeat or update was observed.
+- `python3 -B tools/jr510_uboot/qemu_live_effector.py` at fee0d2de2, AArch64 virt, 4 CPUs, temporary TLS peer, no phone firmware. The peer accepted a heartbeat without credentials, verified the inline ring log and SHA-256, and received a failed ACK for an attempted Live update without a download.
+- Separate persistent AArch64 QEMU fixtures on this branch, four CPUs. `effector-update` refused when disarmed, then resumed a cut 38,355,374-byte signed bundle and confirmed B after restart. `rollback` rejected the modified release and returned to A with the same agent after 612 seconds without a server on trial. These are fixture results only.
+- The policy permits a check. The gateway at 91ebb8029 calls `not_yet` and returns `unsupported` for an admitted check. [EFF request](requests-EFF.md#poco-c40-check-only-update-discovery-mob-2026-12-15) on main at b16d93af9. Discovery, local confirmations, station association and persistent trials on the phone remain open.
 
 ## Related
 
