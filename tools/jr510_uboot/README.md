@@ -174,3 +174,7 @@ For an independent U-Boot passive probe, the EFS argument of `mind_wcn passive24
 With handoff 53 and matching U-Boot, add `--wcn-input DIR` to the timed `--modem-handoff` invocation above. Keep the PC cable and the trusted bench. In a temporary private directory in RAM supply the paired phone's exact `modem_fs1` then `modem_fs2` snapshots concatenated as `modem-pair.bin` (two 3 MiB volumes, file mode 0600), plus the two verified WLAN files named above. Never put this directory in a checkout or on a boot volume. Remove the temporary directory after the run. The bench is responsible for pairing the volumes to this handset.
 
 A second USB transfer stages 10 MiB without touching the Live image. The first 6 MiB are modem state. The final 4 MiB are the DSP, the board file and zero padding. The driver checks both digests before writing registers. Without private input there is no radio startup. After a failure reset to stock fastboot. A successful scan does not establish a connection.
+
+### Bounded rescan bench (100005-MOB-0050)
+
+On the integration bench branch only, build with `MIND_POCO_SCAN_BENCH=1 ARCH=aarch64 bash 02_build.sh` for three passive surveys per verified Live start. The ordinary build requests one. The extra requests reuse the same virtual station and DMA grant. Capture the live service log over MIND Link after 20 seconds. Do not use this bench as a landing candidate.

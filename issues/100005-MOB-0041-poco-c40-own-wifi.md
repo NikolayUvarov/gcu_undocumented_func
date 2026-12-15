@@ -1,6 +1,6 @@
 # 100005-MOB-0041 — The POCO C40's own Wi-Fi: the integrated WCN behind the modem, what MIND needs, and the first probe
 
-**Type:** research, porting · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-15: W7 in progress, passive beacons on the POCO C40 in U-Boot, no association) · **Blocked by:** [KRN handoff and RAM ownership](requests-KRN.md#poco-c40-modem-ram-and-wi-fi-handoff-mob-2026-12-14) and [NET station boundary](requests-NET.md#poco-c40-wcn3990-station-boundary-mob-2026-12-14) for MIND, [UPD trial accounting](requests-UPD.md#poco-c40-trial-accounting-on-microsd-mob-2026-12-15) for remote activation · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
+**Type:** research, porting · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-15: W7 passive reception in Live MIND, no association) · **Blocked by:** [KRN handoff and RAM ownership](requests-KRN.md#poco-c40-modem-ram-and-wi-fi-handoff-mob-2026-12-14) and [NET station boundary](requests-NET.md#poco-c40-wcn3990-station-boundary-mob-2026-12-14) for MIND, [UPD trial accounting](requests-UPD.md#poco-c40-trial-accounting-on-microsd-mob-2026-12-15) for remote activation · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -306,3 +306,8 @@ In a separate Live run (030634Z-mob41-efi-mind02) the same U-Boot authenticated 
 The 20261215T042540Z-mob41-w7-count01 run used 665788a5a on frost V13.0.17.0.RGFRUXM. U-Boot counted 19 beacons, 19 parsed frames and 9 distinct BSSIDs without overflowing the 32-entry table. The four-channel survey took 1330 ms. The earlier beacon counts are frame counts, not counts of distinct networks. The probe emitted neither addresses nor SSIDs.
 
 In a separate run, 20261215T040658Z-mob41-efi-mind03, U-Boot e421fcd90 authenticated the modem and staged the 1ffac3d6f Live bench with a fresh seed. The host opened CDC-ACM at high speed, ran `mindlink hello` and fetched 219 lines via `mindlink log` while the Effector service was retrying. Automatic restart yielded 486 lines in the two retained blocks. The log reports no wlan device and six failed connection attempts (NoNetwork). Neither the radio service nor a server heartbeat is established by this run.
+
+
+## First MIND user-service runs on the POCO C40 (2026-12-15)
+
+The production driver plus the separate 100005-KRN-0383 branch reached WMI READY in Live MIND. Three timed boots reported 14, 12 and 11 distinct BSS on the passive survey. See [100005-MOB-0045](100005-MOB-0045-jr510-wlan-stack.md) for revisions and times. MIND Link remained usable over USB. The Effector agent ran and reported NoNetwork. Association, actual data transfer, DHCP and Effector registration are still pending. This test used no station credentials.
