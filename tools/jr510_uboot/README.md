@@ -106,7 +106,7 @@ tools/jr510_uboot/run-on-phone.sh <tree with aarch64_root/ | volume directory | 
 ```
 
 **What U-Boot does before MIND**, as words of the volume's header ask (`run-on-phone.sh` options):
-- `--sd` powers and reads the microSD first. With `--stage` only the volume travels over USB. The wrapper explicitly probes the removable host and selects MMC 0 in JR510 U-Boot before sending the volume. A failed command aborts staging and requests stock fastboot. The staged test uses the driver's default read-only mode.
+- `--sd` powers and reads the microSD first. With `--stage` only the volume travels over USB. The wrapper explicitly probes the removable host and selects MMC 0 in JR510 U-Boot before sending the volume. A failed command aborts staging and requests stock fastboot. The [staged phone test](../../issues-done/100005-MOB-0059-poco-staged-sd.done) used the driver's default read-only mode and verified a sector-zero read. This option does not grant write access.
 - `--usbhost`: USB host mode for an OTG adapter (`mind_usb phy host`, the charger's 5 V boost, `usb start`, `usb tree`), shown for 20 s. The phone has one USB-C port: with the adapter in it, the PC's fastboot link is gone until the cable is back, so this needs hands. `run-on-phone.sh --usbhost --swap` writes the partitions without restarting the phone: the maintainer swaps the cable for the adapter and restarts it, and the script waits for the phone to come back to the stock fastboot. When U-Boot has set the DWC2 up for the host role, it marks the node `mind,usb-host` in MIND's tree, and only then does MIND's init lend it to `usb_host` (100005-MOB-0040);
 - `--usbtest` (`usbhost=2`): `mind_usbtest` tries the core's host settings one after another in one adapter swap (100005-MOB-0044). Part A has the keyboard alone in the adapter; then the boost is off for 30 s while the hub takes its place; part B has the hub with its devices. Each variant sets the UTMI+ width, TOutCal, full speed only and HFIR (`mind_dwc2_*`, through a hook `mind.patch` adds to U-Boot's DWC2 host driver), then shows `usb tree`, the devices' count, the charger's state and the core's registers. Part B's best variant runs again before MIND, which inherits its width. The core is single-point (GHWCFG2 bit 5): it has no split transactions, so a high-speed hub's full- and low-speed devices are reached only with the port at full speed;
 - `--gadget N`: its own fastboot over the DWC2 gadget (product `jr510`, with the stock fastboot's IDs since 100005-MOB-0031) for N s, ended early by `fastboot continue`. Its console is read with `fastboot oem console`, and `fastboot oem run:<command>` runs a U-Boot command. It writes no disk (`CONFIG_FASTBOOT_FLASH` off). With a `vendor_boot_a` written once with `--gadget N`, `run-on-phone.sh SOURCE --stage` writes nothing at all: it sends the volume to U-Boot's fastboot buffer at 0xB0000000 (`fastboot stage`), names it in `mind_next`, and U-Boot checks and boots it from RAM.
@@ -168,9 +168,14 @@ a firmware station start and stop on channel N. N must be 1, 6, 8 or 11 and a re
 With `passive24-rx`, after the first scan, inspect at most 16 CE1 messages if the firmware advertises full RX reorder.
 This diagnostic accepts only the 64-bit, non-offloaded in-order indication format. It neither recycles buffers nor
 delivers frames. An empty queue or missing capability leaves data reception unverified.
-Use a separate diagnostic boot with the matching init and loader. The normal launch does not select either extended mode.
-The driver requests disabled hardware ACK and sends no probe, peer, key, association or data command. A successful start and stop
-says nothing about joining a network. After any transport failure restart from stock fastboot.
+With `passive24-peer`, select one heard WPA2-CCMP candidate after a single scan. The driver asks firmware to create and delete
+a local peer on idle vdev zero. It checks one or two distinct HTT IDs for the same address and requires each ID to be removed
+exactly once. The [phone check](../../issues-done/100005-MOB-0058-poco-peer.done) observed two. No channel start or station
+join is requested in this mode. Other survey modes do not send peer commands.
+
+Use a separate diagnostic boot with the matching init and loader. The normal launch does not select extended modes.
+Channel tests request disabled hardware ACK. No survey mode sends probe, key, association or data commands.
+After any transport failure restart from stock fastboot.
 
 ## One verified modem start before a Live ISO (100005-MOB-0041)
 
