@@ -172,7 +172,23 @@ python3 "$HERE/ramvol.py" "${args[@]}" | tee -a "$OUT_LOG"
 if ((BUILD_ONLY)); then say "built: $RUN/vendor_boot-mind.img and $RUN/vendor_boot-mind.vol"; exit 0; fi
 fi
 
-fb() { sudo -n "$FASTBOOT" "$@"; }
+panel_serial=""
+panel_device() {
+    local devices
+    devices="$(sudo -n "$FASTBOOT" devices 2>/dev/null)" || return 1
+    [[ ${devices%$'\r'} =~ ^([a-zA-Z0-9]{1,31})[[:blank:]]+fastboot[[:blank:]]*$ ]] || return 1
+    printf '%s' "${BASH_REMATCH[1]}"
+}
+fb() {
+    if [[ $CARD_MODE == touch && $1 != devices ]]; then
+        local device
+        device="$(panel_device)" || return 1
+        [[ -z $panel_serial || $panel_serial == "$device" ]] || return 1
+        sudo -n "$FASTBOOT" -s "$device" "$@"
+    else
+        sudo -n "$FASTBOOT" "$@"
+    fi
+}
 present() { [[ -n "$(fb devices 2>/dev/null)" ]]; }
 var() { fb getvar "$1" 2>&1 | tr -d '\r' | sed -n "s/^$1: //p" | head -1; }
 # The phone's line in usbipd's list: attached to WSL when it is the phone's stock or U-Boot fastboot, never otherwise.
@@ -203,7 +219,7 @@ wait_fastboot() {
     local until=$((SECONDS + $1))
     while ((SECONDS < until)); do
         if present; then
-            local product; product="$(var product)"
+            local product; product="$(var product)" || product=""
             [[ $product == "$2" ]] && return 0
             [[ $product != "${SEEN_PRODUCT:-}" ]] && echo "[$(date -u +%H:%M:%S)] fastboot answers, product '$product', not $2" >> "$OUT_LOG"
             SEEN_PRODUCT="$product"
@@ -242,6 +258,10 @@ say "waiting for the phone's lock"
 flock -w 3600 9 || die "the phone's lock was not free within an hour"
 say "lock taken; looking for the phone's fastboot (busid ${BUSID:-by its IDs})"
 wait_fastboot 60 frost || die "the phone is not in its fastboot. It needs hands: hold Power + Volume Down about 10 s, then run again"
+if [[ $CARD_MODE == touch ]]; then
+    panel_serial="$(panel_device)" || die "expected exactly one stock handset"
+    [[ $(var product) == frost ]] || die "unexpected stock handset"
+fi
 unlocked="$(var unlocked)"; slot="$(var current-slot)"
 say "fastboot: product frost, unlocked $unlocked, current slot $slot"
 [[ $unlocked == yes && $slot == a ]] || die "not the unlocked POCO C40 on slot a: nothing written"
@@ -322,8 +342,8 @@ if ((SWAP)); then
     exit 2
 fi
 if [[ $CARD_MODE == touch ]]; then
-    serial="$(var serialno)"
-    [[ $serial =~ ^[A-Za-z0-9]{1,31}$ ]] || die "missing stock handset identity"
+    serial="$(var serialno || true)"
+    [[ -z $serial || $panel_serial == "$serial" ]] || die "inconsistent stock handset identity"
 fi
 say "restarting"
 fb reboot 2>&1 | tr -d '\r' | tee -a "$OUT_LOG"
@@ -331,9 +351,9 @@ started=$SECONDS
 record "minutes=$MINUTES" "uboot=${UBOOT:-}" "stage=$STAGE"
 if [[ $CARD_MODE == touch ]]; then
     wait_fastboot 120 jr510 || die "no panel window, check current firmware and SD boot"
-    [[ $(var serialno) == "$serial" && $(var max-download-size) == 0x0003a000 ]] ||
-        die "not the matching JR510 panel session"
-    python3 -IB "$HERE/touch_files.py" "$TOUCH_FILES" --send "$FASTBOOT" || die "panel transfer refused"
+    [[ $(panel_device) == "$panel_serial" ]] || die "not the matching JR510 panel session"
+    printf '%s' "$panel_serial" | python3 -IB "$HERE/touch_files.py" "$TOUCH_FILES" --send "$FASTBOOT" ||
+        die "panel transfer refused"
     say "verified both panel files on the card and requested continuation into MIND"
     exit 0
 fi
