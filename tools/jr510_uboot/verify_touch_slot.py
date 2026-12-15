@@ -51,7 +51,7 @@ def check(volume, revision, require_usb=False):
     missing = required.difference(names)
     if missing:
         raise ValueError("missing signed files: " + ", ".join(sorted(missing)))
-    if set(names).intersection(OMITTED | {"sunxi_ths.elf", "unred.elf"}):
+    if set(names).intersection(OMITTED | {"sunxi_ths.elf"}):
         raise ValueError("unexpected service in the panel and station trial")
     for name, size, digest in entries:
         data = (volume / name).read_bytes()

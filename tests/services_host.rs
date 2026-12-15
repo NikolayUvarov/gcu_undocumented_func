@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 #[path = "../common/abi.rs"] mod abi;
 #[path = "../init/src/services.rs"] mod services;
+#[path = "../init/src/radio_input.rs"] mod radio_input;
 #[path = "../libmind/src/memconf.rs"] mod memconf;
 
 use abi::{BOOT_IMAGES, BOOT_SERVICES, SERVICE_INSTANCES};
@@ -348,4 +349,44 @@ fn a733_gmac_is_configurable_and_started_before_the_network_stack(){
     assert!(configurable("a733_gmac"));
     let (plan,refused)=parsed("disable a733_gmac\n");assert!(refused.is_empty());
     assert!(plan.off[at(&u,"a733_gmac")]);assert!(!plan.off[at(&u,"netstack")]);
+}
+
+#[test]
+fn poco_private_input_is_single_use_and_erased_on_early_return() {
+    use radio_input::{BYTES, Input, Words};
+    use std::cell::Cell;
+    struct Probe(usize, Cell<usize>, Cell<usize>);
+    impl Words for &Probe {
+        fn bytes(&self) -> usize { self.0 }
+        fn read(&self, at: usize) -> u32 {
+            assert_eq!(at, self.1.get());
+            self.1.set(at + 4);
+            (at as u32) ^ 0xfeedbeef
+        }
+        fn clear(&self, at: usize) {
+            assert_eq!(at, self.2.get());
+            self.2.set(at + 4);
+        }
+    }
+    for bytes in [0, BYTES - 4, BYTES + 4] {
+        let bad = Probe(bytes, Cell::new(0), Cell::new(0));
+        assert!(Input::checked(&bad).is_none());
+        assert_eq!((bad.1.get(), bad.2.get()), (0, 0));
+    }
+    for chunks in [0, 1, 2] {
+        let source = Probe(BYTES, Cell::new(0), Cell::new(0));
+        let mut input = Input::checked(&source).unwrap();
+        assert!(!input.consume(&mut [0u8; 3]));
+        let mut copied = 0;
+        for len in [6 << 20, 4 << 20].into_iter().take(chunks) {
+            let mut dst = vec![0; len];
+            assert!(input.consume(&mut dst));
+            assert_eq!(&dst[..4], &((copied as u32) ^ 0xfeedbeef).to_le_bytes());
+            copied += len;
+            assert_eq!(source.2.get(), copied);
+        }
+        if chunks == 2 { assert!(!input.consume(&mut [0; 4])); }
+        drop(input);
+        assert_eq!((source.1.get(), source.2.get()), (copied, BYTES));
+    }
 }
