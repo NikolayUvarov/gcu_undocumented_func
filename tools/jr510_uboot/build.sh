@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds U-Boot for the POCO C40 (JLQ JR510) and the boot image its bootloader starts from boot_a (100005-MOB-0027).
-# Usage: tools/jr510_uboot/build.sh [--out <dir>] [--work <dir>] [--no-check] [--sd-trial | --sd-autoboot ROOT.EFI | --sd-touch ROOT.EFI | --sd-radio-install ROOT.EFI | --sd-wcn ROOT.EFI --radio-pin FILE | --sd-wcn-touch ROOT.EFI --radio-pin FILE]
+# Usage: tools/jr510_uboot/build.sh [--out <dir>] [--work <dir>] [--no-check] [--sd-trial | --sd-autoboot ROOT.EFI | --sd-touch ROOT.EFI | --sd-radio-install ROOT.EFI | --sd-wcn ROOT.EFI --radio-pin FILE | --sd-wcn-touch ROOT.EFI --radio-pin FILE | --sd-wcn-touch-dsi ROOT.EFI --radio-pin FILE]
 #   --out <dir>   where u-boot.bin and uboot-jr510.img go (default: dist/jr510)
 #   --work <dir>  where the U-Boot sources are fetched and built (default: ~/.cache/mind/jr510-uboot)
 #   --no-check    do not compare u-boot.bin's SHA-256 with the one recorded below (a new toolchain, a changed patch)
@@ -29,6 +29,7 @@ TOUCH=0
 INSTALL=0
 RADIO=0
 PAIRED_TOUCH=0
+DSI=0
 PIN=""
 while (($#)); do
     case "$1" in
@@ -36,12 +37,13 @@ while (($#)); do
         --work) WORK="$(realpath -m "${2:?--work <dir>}")"; shift 2 ;;
         --no-check) CHECK=0; shift ;;
         --sd-trial) SD_TRIAL=1; shift ;;
-        --sd-autoboot|--sd-touch|--sd-radio-install|--sd-wcn|--sd-wcn-touch)
+        --sd-autoboot|--sd-touch|--sd-radio-install|--sd-wcn|--sd-wcn-touch|--sd-wcn-touch-dsi)
             [[ -z $AUTO_ROOT ]] || { echo "Choose one SD profile" >&2; exit 1; }
             [[ $1 != --sd-touch ]] || TOUCH=1
             if [[ $1 == --sd-radio-install ]]; then TOUCH=1; INSTALL=1; fi
             [[ $1 != --sd-wcn ]] || RADIO=1
-            if [[ $1 == --sd-wcn-touch ]]; then RADIO=1; PAIRED_TOUCH=1; fi
+            if [[ $1 == --sd-wcn-touch* ]]; then RADIO=1; PAIRED_TOUCH=1; fi
+            [[ $1 != --sd-wcn-touch-dsi ]] || DSI=1
             AUTO_ROOT="$(realpath "${2:?missing ROOT.EFI}")"
             shift 2 ;;
         --radio-pin) PIN="${2:?missing private radio pin}"; shift 2 ;;
@@ -76,8 +78,11 @@ if ((RADIO)); then
     if ((PAIRED_TOUCH)); then
         UBOOT_SHA256="0d670f57a6775389edaad0c6da3f88daee8ab93de06287dcc085cf4b05b9ef95"
     fi
+    if ((DSI)); then
+        UBOOT_SHA256="e053f4a9e6df38257bc5928cc01f45a859920aaa552b648cd2702352abdab806"
+    fi
 elif [[ -n $PIN ]]; then
-    echo "Only --sd-wcn and --sd-wcn-touch can use --radio-pin" >&2
+    echo "Only the --sd-wcn profiles can use --radio-pin" >&2
     exit 1
 fi
 SRC="$WORK/src"
@@ -103,6 +108,9 @@ git -C "$SRC" apply --whitespace=nowarn "$HERE/mind.patch"
 cp -r "$HERE/files/." "$SRC/"
 if ((TOUCH || PAIRED_TOUCH)); then
     cat "$HERE/files/board/jlq/jr510/touch.dtsi" >> "$SRC/arch/arm/dts/jr510-frost.dts"
+fi
+if ((DSI)); then
+    cat "$HERE/files/board/jlq/jr510/backlight.dtsi" >> "$SRC/arch/arm/dts/jr510-frost.dts"
 fi
 if ((TOUCH)); then
     git -C "$SRC" apply --unidiff-zero "$HERE/touch-usb.patch"
@@ -134,6 +142,9 @@ if ((SD_TRIAL)); then
     fi
     if ((PAIRED_TOUCH)); then
         "$SRC/scripts/config" --file "$BUILD/.config" -e MIND_SD_WCN_TOUCH
+    fi
+    if ((DSI)); then
+        "$SRC/scripts/config" --file "$BUILD/.config" -e MIND_SD_WCN_DSI
     fi
     make -s -C "$SRC" O="$BUILD" CROSS_COMPILE="$CROSS" olddefconfig
 fi
@@ -198,6 +209,13 @@ if ((PAIRED_TOUCH)); then
     fi
 elif grep -q '^CONFIG_MIND_SD_WCN_TOUCH=y' "$BUILD/.config"; then
     echo "Unexpected private touch profile" >&2
+    exit 1
+fi
+if ((DSI)); then
+    grep -qx 'CONFIG_MIND_SD_WCN_DSI=y' "$BUILD/.config"
+    grep -aq 'jlq,dw-mipi-dsi' "$BUILD/u-boot.bin"
+elif grep -qx 'CONFIG_MIND_SD_WCN_DSI=y' "$BUILD/.config"; then
+    echo "Unexpected DSI profile" >&2
     exit 1
 fi
 if ((RADIO)); then

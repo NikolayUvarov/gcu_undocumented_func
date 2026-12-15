@@ -87,8 +87,27 @@ int mind_touch_setup(void)
 }
 
 #include "touch_tree.h"
+#ifdef CONFIG_MIND_SD_WCN_DSI
+static u32 panel_read(unsigned int reg)
+{
+	return readl(0x30620000UL + reg);
+}
+
+static void panel_write(unsigned int reg, u32 value)
+{
+	writel(value, 0x30620000UL + reg);
+}
+
+#include "panel_light.h"
+#endif
 
 int mind_touch_fixup(void *blob)
 {
-	return touch_tree(blob, touch_hz);
+	int ret = touch_tree(blob, touch_hz);
+
+#ifdef CONFIG_MIND_SD_WCN_DSI
+	if (!ret)
+		ret = panel_tree(blob, touch_hz);
+#endif
+	return ret;
 }

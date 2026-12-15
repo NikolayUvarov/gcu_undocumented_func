@@ -34,3 +34,7 @@ config MIND_SD_WCN
 config MIND_SD_WCN_TOUCH
 	bool "POCO C40 touch on an enrolled private WCN card"
 	depends on MIND_SD_WCN && !MIND_SD_TOUCH && !MIND_SD_RADIO_FILES
+
+config MIND_SD_WCN_DSI
+	bool "POCO C40 restore the BOE backlight on the enrolled card"
+	depends on MIND_SD_WCN_TOUCH
