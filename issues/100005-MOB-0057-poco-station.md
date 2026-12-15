@@ -21,6 +21,8 @@ Keep the selection, country and passphrase at wlan. Use the NET dot11 and wpa im
 
 At 950558ca5 both driver targets built. The host simulated AP authenticated, associated, checked the response, rekeyed and disconnected. Failed device acknowledgements and invalid message integrity never produced a link. Four station tests, 49 WPA and dot11 cases and 113 related radio and IDL tests passed. These are host results only. The POCO service reports a count of candidates and does not transmit.
 
+The separate b7f09f18d bench ran from RAM on 2026-12-15. Three surveys found 13, 11 and 9 BSS including 11, 9 and 8 compatible candidates. The volume-matched log showed the agent starting and reporting NoNetwork. Stock fastboot returned on the timer and after log collection. [Firmware peer diagnostics](100005-MOB-0058-poco-peer.md) are the next transport check.
+
 ## Related
 
 [NET request](requests-NET.md), [receive diagnostics](100005-MOB-0052-poco-htt-receive.md), [radio](../idl/wlanfm.wit).
