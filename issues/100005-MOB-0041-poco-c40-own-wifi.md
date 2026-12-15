@@ -311,3 +311,7 @@ In a separate run, 20261215T040658Z-mob41-efi-mind03, U-Boot e421fcd90 authentic
 ## First MIND user-service runs on the POCO C40 (2026-12-15)
 
 The production driver plus the separate 100005-KRN-0383 branch reached WMI READY in Live MIND. Three timed boots reported 14, 12 and 11 distinct BSS on the passive survey. See [100005-MOB-0045](100005-MOB-0045-jr510-wlan-stack.md) for revisions and times. MIND Link remained usable over USB. The Effector agent ran and reported NoNetwork. Association, actual data transfer, DHCP and Effector registration are still pending. This test used no station credentials.
+
+## Station checks on 2026-12-15
+
+On the separate a46b1313a Live bench, [three passive surveys](../issues-done/100005-MOB-0050-poco-repeated-survey.done) completed without a new modem start and [the channel 8 station started and stopped](../issues-done/100005-MOB-0051-poco-station-channel.done) on a second boot. [HTT receive](100005-MOB-0052-poco-htt-receive.md) reported an empty queue on a third boot. The timer returned the phone to fastboot each time. Both MIND Link and the retained log of each matching volume showed `NoNetwork`. No association, DHCP lease, HTTPS registration, heartbeat or update on the handset.

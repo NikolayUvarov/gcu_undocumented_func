@@ -1,0 +1,177 @@
+//! 100005-MOB-0054: WMI beacons through the generated results format into the existing station on the host.
+#![allow(dead_code)]
+extern crate alloc;
+extern crate self as dot11;
+#[path = "../common/abi.rs"] mod abi;
+#[path = "../libmind/src/arch/mod.rs"] mod arch;
+#[path = "../libmind/src/sys.rs"] mod sys;
+#[path = "rtw89_service_ipc.rs"] mod service_ipc;
+use service_ipc::{dev, ipc, mem};
+#[path = "../libmind/src/idl/codec.rs"] pub mod codec;
+#[path = "../libmind/src/idl/wire.rs"] pub mod wire;
+#[path = "../libmind/src/idl/wlanfm.rs"] pub mod wlanfm;
+#[path = "../libmind/src/idl/wlanhw.rs"] pub mod wlanhw;
+#[path = "../qcom_ipc/src/shm.rs"] pub mod shm;
+mod qcom_ipc { pub use crate::shm; }
+#[path = "../wcn_wifi/src/wmi_htt.rs"] mod wmi_htt;
+#[path = "../dot11/src/frame.rs"] pub mod frame;
+#[path = "../dot11/src/scan.rs"] pub mod scan;
+#[path = "../wlan/src/fullmac.rs"] mod fullmac;
+
+// The same station types as in wlan_fullmac_host.rs, without the WPA library or a keystore.
+pub mod station {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum State { Off, Scanning, Joining, Joined, Failed }
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Reason { None, WrongPassphrase, NoAnswer, Refused, NotFound, Unsupported, Lost }
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Allowed { Send, Listen, Nothing }
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Secret { Pmk([u8; 32]), Kept }
+    pub const REJOIN_MS: u64 = 3000;
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error { Malformed, Unexpected, Space, Busy, NoDevice, NotFound, Unsupported, Invalid, Integrity, Replay, Downgrade, NoKey }
+
+use codec::{List, Reader, Wire, Writer};
+use fullmac::{Cause, Event, Fault, Happened, Heard, Join, Note, Radio, Station};
+use wmi_htt::{RadioEvent, WcnRadio, WmiWriter, MAX_HEARD};
+
+struct Model {
+    radio: WcnRadio,
+    pages: Vec<u16>,
+    requested: Option<(u64, u8, Join)>,
+}
+
+impl Model {
+    fn new() -> Self {
+        let mut radio = WcnRadio::new();
+        radio.service = Some(wmi_htt::ServiceReady {
+            abi_revision: 1186, rf_chains: 1, memory_requests: 0, max_scan_channels: 68,
+        });
+        radio.ready = true;
+        Self { radio, pages: Vec::new(), requested: None }
+    }
+
+    fn beacon(&mut self, tail: u8, snr: u8, rsn: &[u8]) {
+        let mut b = vec![0u8; 36];
+        b[0] = 0x80;
+        b[16] = 2;
+        b[21] = tail;
+        b[34] = if rsn.is_empty() { 1 } else { 17 };
+        b.extend_from_slice(&[0, 3, b'l', b'a', b'b', 3, 1, 8]);
+        b.extend_from_slice(rsn);
+        let mut header = [0; 40];
+        header[0] = 8;
+        header[4] = snr;
+        header[16..20].copy_from_slice(&(b.len() as u32).to_le_bytes());
+        let mut out = [0; 768];
+        let mut w = WmiWriter::new(&mut out, wmi_htt::WMI_MGMT_RX_EVENTID).unwrap();
+        w.tlv(wmi_htt::TAG_STRUCT_MGMT_RX_HDR, &header).unwrap().tlv(wmi_htt::TAG_ARRAY_BYTE, &b).unwrap();
+        let len = w.finish();
+        self.radio.on_wmi_event(&out[..len]).unwrap();
+    }
+
+    fn complete(&mut self, station: &mut Station) -> Note {
+        let mut body = [0; 24];
+        body[0] = 2;
+        body[12..16].copy_from_slice(&wmi_htt::SCAN_REQUEST.to_le_bytes());
+        body[16..20].copy_from_slice(&self.radio.scan_id().to_le_bytes());
+        let mut out = [0; 32];
+        let mut w = WmiWriter::new(&mut out, wmi_htt::WMI_SCAN_EVENTID).unwrap();
+        w.tlv(wmi_htt::TAG_STRUCT_SCAN_EVENT, &body).unwrap();
+        let len = w.finish();
+        self.radio.on_wmi_event(&out[..len]).unwrap();
+        assert_eq!(self.radio.pop_event(), Some(RadioEvent::ScanDone));
+        let done = Event { happened: Happened::ScanDone, bssid: 0, channel: 0, cause: Cause::None, reason: 0 };
+        station.event(&done, 1, self)
+    }
+}
+
+impl Radio for Model {
+    fn scan(&mut self, channels: &[u8]) -> Result<(), Fault> {
+        self.radio.build_start_scan(channels, 0, &mut [0; 512]).map(|_| ()).map_err(|_| Fault::Busy)
+    }
+
+    fn results(&mut self, from: u16, each: &mut dyn FnMut(&Heard)) -> Result<usize, Fault> {
+        self.pages.push(from);
+        let mut page = List::<wlanfm::Heard, 16>::default();
+        for b in self.radio.heard().iter().skip(from as usize).take(16) {
+            assert!(page.push(wlanfm::Heard {
+                bssid: b.bssid, ssid: List::from_slice(&b.ssid[..b.ssid_len]).unwrap(),
+                channel: b.channel, signal: b.signal, privacy: b.privacy,
+                rsn: List::from_slice(&b.rsn[..b.rsn_len]).unwrap(),
+                wpa: List::from_slice(&b.wpa[..b.wpa_len]).unwrap(),
+            }));
+        }
+        let mut bytes = [0; <List<wlanfm::Heard, 16> as Wire>::MAX];
+        let mut writer = Writer::new(&mut bytes);
+        codec::encode_slice::<_, 16>(page.as_slice(), &mut writer).unwrap();
+        let n = writer.len();
+        let mut reader = Reader::new(&bytes[..n]);
+        let decoded = List::<wlanfm::Heard, 16>::decode(&mut reader).unwrap();
+        assert!(reader.done());
+        for b in decoded.as_slice() {
+            each(&Heard { bssid: b.bssid, ssid: b.ssid.as_slice(), channel: b.channel, signal: b.signal,
+                privacy: b.privacy, rsn: b.rsn.as_slice(), wpa: b.wpa.as_slice() });
+        }
+        Ok(decoded.len())
+    }
+
+    fn join(&mut self, _: &[u8], bssid: u64, ch: u8, how: Join, _: &[u8; 32]) -> Result<(), Fault> {
+        self.requested = Some((bssid, ch, how));
+        Err(Fault::Unsupported)
+    }
+    fn leave(&mut self) -> Result<(), Fault> { panic!("no joined station") }
+    fn send(&mut self, _: &[u8]) -> Result<(), Fault> { panic!("no link") }
+}
+
+struct NoStore;
+impl fullmac::Pmks for NoStore {
+    fn pmk(&mut self, _: &[u8]) -> Option<[u8; 32]> { panic!("no credential lookup") }
+}
+
+#[test]
+fn late_strong_wpa2_candidate_survives_two_pages_and_no_link_is_claimed() {
+    let mut m = Model::new();
+    let mut station = Station::new([2, 0, 0, 0, 0, 99], &[8]);
+    station.scan(0, &mut m).unwrap();
+    for i in 1..=32 { m.beacon(i, i, &[]); }
+    m.beacon(33, 60, &scan::own_rsne());
+    assert_eq!(m.complete(&mut station), Note::Scanned(MAX_HEARD));
+    assert_eq!(m.pages, [0, 16, 32]);
+    assert!(!station.networks().iter().any(|b| b.bssid[5] == 1));
+    let selected = station.networks().best_of(b"lab", scan::Security::Wpa2).unwrap();
+    assert_eq!((selected.bssid[5], selected.weakness), (33, 35));
+    let secret = station::Secret::Pmk([0; 32]);
+    assert_eq!(station.join_avoiding(b"lab", Some(secret), &[], 2, &mut m, &mut NoStore), Err(Error::Unsupported));
+    assert_eq!(m.requested, Some((0x0200_0000_0021, 8, Join::Wpa2Psk)));
+    assert!(!station.deliver(&[0; 64]));
+    assert_eq!(m.radio.joined_bssid, 0);
+}
+
+#[test]
+fn unknown_strength_ties_duplicates_and_fresh_scan() {
+    let mut m = Model::new();
+    let mut station = Station::new([2, 0, 0, 0, 0, 99], &[8]);
+    station.scan(0, &mut m).unwrap();
+    for i in 1..=31 { m.beacon(i, 42, &[]); }
+    m.beacon(32, 95, &[]);
+    m.beacon(33, 10, &[]);
+    m.beacon(34, 10, &[]);
+    m.beacon(35, 95, &[]);
+    m.beacon(36, 9, &[]);
+    assert_eq!(m.radio.heard().last().unwrap().bssid as u8, 33);
+    m.beacon(33, 58, &scan::own_rsne());
+    m.beacon(33, 30, &[]);
+    m.beacon(33, 95, &[]);
+    assert_eq!(m.complete(&mut station), Note::Scanned(MAX_HEARD));
+    assert!(station.networks().iter().all(|b| b.bssid[5] <= 31 || b.bssid[5] == 33));
+    let selected = station.networks().best_of(b"lab", scan::Security::Wpa2).unwrap();
+    assert_eq!((selected.bssid[5], selected.weakness), (33, 37));
+    m.pages.clear();
+    station.scan(2, &mut m).unwrap();
+    assert_eq!(m.complete(&mut station), Note::Scanned(0));
+    assert_eq!(m.pages, [0]);
+    assert!(station.networks().best(b"lab").is_none());
+}
