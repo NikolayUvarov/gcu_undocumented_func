@@ -296,7 +296,6 @@ fn main(_info: &'static BootInfo) {
 
     mind::println!("{} W5/W6: POLLING MPSS GLINK, QRTR, SERVLOC, TFTP AND WLFW", TAG);
     loop {
-        if scratch.startup.radio.scanning { scratch.startup.radio.expire_scan(mind::time::uptime_ms()); }
         if scratch.startup.state == startup::State::Running {
             if let Some(dev) = ce_device.as_deref_mut() {
                 match scratch.startup.poll(&mut dev.io, &mut dev.memory, mind::time::uptime_ms()) {
