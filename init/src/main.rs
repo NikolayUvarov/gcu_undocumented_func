@@ -43,6 +43,14 @@ mod sunxi_spi_nodes;
 #[path = "../../common/sunxi_spi_clients.rs"]
 mod sunxi_spi_clients;
 mod hardware;
+mod radio_input;
+type RadioInput = radio_input::Input<mind::dev::Mmio>;
+
+impl radio_input::Words for mind::dev::Mmio {
+    fn bytes(&self) -> usize { self.len() }
+    fn read(&self, at: usize) -> u32 { self.read32(at) }
+    fn clear(&self, at: usize) { self.write32(at, 0); }
+}
 mod legacy;
 mod nvme_policy;
 mod safe;
@@ -215,12 +223,9 @@ impl Minted {
         Ok(slot)
     }
     // Copy device words once, erase the source and leave only a read-only memory object.
-    fn radio_input(&mut self, source: &mind::dev::Mmio, at: usize, size: usize) -> Result<usize> {
+    fn radio_input(&mut self, source: &mut RadioInput, size: usize) -> Result<usize> {
         let mut pages = mind::mem::Pages::new(size).ok_or(Error::NoMemory)?;
-        for (i, word) in pages.as_mut_slice().chunks_exact_mut(4).enumerate() {
-            word.copy_from_slice(&source.read32(at + i * 4).to_le_bytes());
-            source.write32(at + i * 4, 0);
-        }
+        if !source.consume(pages.as_mut_slice()) { return Err(Error::Invalid); }
         let owner = pages.detach()?;
         let child = ipc::mint(owner, CAP_READ, 0, size);
         let _ = ipc::drop_cap(owner);
@@ -291,7 +296,7 @@ struct Init { plans: [Option<Plan>; UNITS], pids: [u64; UNITS], dma: [Option<usi
               vfs_parts: [Option<VfsPart>; VFS_PARTS], vfs_whole: [bool; UNITS], boot_volume: BootVolume,
               link: Option<[u8; LINK_WORDS_MAX]>,
               // The platform's nodes init gives drivers, read once at boot (100000-KRN-0171).
-              nodes: hardware::Nodes,
+              nodes: hardware::Nodes, radio_input: Option<RadioInput>,
               boot: idl_init::Boot, modes: idl_init::ModeState, link_console: bool,
               // What a service runs in place of its boot image until the next boot, in developer mode (800-KRN-0144): a
               // memory object init holds unmapped, and the image's length.
@@ -1652,9 +1657,7 @@ impl Init {
             "wcn_wifi" => {
                 let nodes = self.nodes.jr510.wcn.filter(|_| cfg!(target_arch = "aarch64") && services::wcn_allowed(
                     self.live(), self.nodes.jr510.autonomous_slot(self.boot.slot), services::WCN_STATION)).ok_or(Error::NotFound)?;
-                let input = minted.mint(PLATFORM_MMIO, nodes[6], 0)?;
-                let source = mind::dev::Mmio::map(input)?;
-                if source.len() != 10 << 20 { return Err(Error::Invalid); }
+                let mut source = self.radio_input.take().ok_or(Error::NotFound)?;
                 for (i, slot) in [16, 17, 18, 19, 20, SLOT_DEV0].into_iter().enumerate() {
                     grants.add(slot, minted.mint(PLATFORM_MMIO, nodes[i], 0)?, 0);
                 }
@@ -1663,8 +1666,8 @@ impl Init {
                 let transfer = minted.mint(PLATFORM_DMA, (3 << 20) + 8192, 0)?;
                 grants.add(SLOT_MEM, pool, 0);
                 grants.add(38, minted.window(transfer, (4096, 3 << 20))?, 0);
-                grants.add(37, minted.radio_input(&source, 0, 6 << 20)?, CAP_READ);
-                grants.add(39, minted.radio_input(&source, 6 << 20, 4 << 20)?, CAP_READ);
+                grants.add(37, minted.radio_input(&mut source, 6 << 20)?, CAP_READ);
+                grants.add(39, minted.radio_input(&mut source, 4 << 20)?, CAP_READ);
                 if services::WCN_STATION { grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL); }
                 let mode = match option_env!("MIND_POCO_SCAN_BENCH") {
                     None if services::WCN_STATION => "station24",
@@ -3576,6 +3579,25 @@ fn boot_services(init: &mut Init, info: &BootInfo, left_out: u8, asked: bool) ->
         init.placed[index].place = place;
         init.placed[index].after = plan.as_ref().and_then(|plan| plan.after[p]).map(|a| units[a]);
         let off = plan.as_ref().and_then(|plan| match (plan.off[p], plan.needs[p]) { (true, _) => Some(Off::Disabled), (_, Some(need)) => Some(Off::Needs(units[need])), _ => None });
+        if names[p] == "wcn_wifi" {
+            if let Some(nodes) = init.nodes.jr510.wcn {
+                // Keep the capability until after the mapping is erased, including absent images and disabled services.
+                let mut input = Minted::new();
+                let source = input.mint(PLATFORM_MMIO, nodes[6], 0).and_then(mind::dev::Mmio::map)
+                    .and_then(|region| RadioInput::checked(region).ok_or(Error::Invalid));
+                match source {
+                    Ok(region) => init.radio_input = Some(region),
+                    Err(error) => {
+                        mind::println!("[INIT] WCN INPUT UNAVAILABLE ({:?}), CANNOT CLEAR OR CONFIRM", error);
+                        healthy = false;
+                    }
+                }
+                healthy &= init.boot_one(info, index, left_out, off);
+                drop(init.radio_input.take());
+                tried[p] = true;
+                continue;
+            }
+        }
         healthy &= init.boot_one(info, index, left_out, off);
         tried[p] = true;
     }
@@ -3609,7 +3631,7 @@ fn boot(info: &'static BootInfo) {
                          boot: idl_init::Boot { slot: info.boot_slot.slot as u8, trial: info.boot_slot.trial != 0, ..Default::default() },
                          modes: idl_init::ModeState::default(), link_console: false, replaced: [None; UNITS], placed: [Placed::default(); UNITS],
                          configuration: idl_init::Configuration::Absent, shell_nn: None, shell_clipboard: None, test_key: info.launch.test_key != 0, safe: false, flow_looked: 0, proxy_only: false, waits_for: None, owner_kept: None, notices: [const { None }; UNITS],
-                         power: hardware::power_policy(), nodes: hardware::Nodes::default(), trial: Trial::default(),
+                         power: hardware::power_policy(), nodes: hardware::Nodes::default(), radio_input: None, trial: Trial::default(),
                          run_mark: None, mark: safe::Mark::default(), settling: [None; SAFE_LEFT_OUT.len()], left_out: 0, returning: 0, ready: None, settled_said: false, fault: None, unfinished: None, second_console: None };
     // Where this build came from, so that logs of different builds are told apart (211-KRN-0044; 02_build.sh sets it).
     mind::println!("[INIT] BUILD: BRANCH {}, COMMIT {}", option_env!("MIND_BUILD_BRANCH").unwrap_or("UNKNOWN"), option_env!("MIND_BUILD_COMMIT").unwrap_or("UNKNOWN"));

@@ -52,6 +52,11 @@ class TouchRelease(unittest.TestCase):
         self.sign()
         self.assertEqual(self.check(require_usb=True), 61)
 
+    def test_application_is_not_a_boot_service(self):
+        (self.volume / "unred.elf").write_bytes((self.volume / "nvt_ts.elf").read_bytes())
+        self.sign()
+        self.assertEqual(self.check(), 61)
+
     def test_another_signed_loader_with_the_same_number(self):
         self.loader.write_bytes(self.loader.read_bytes().replace(b"nvt_ts.elf", b"sunxi_ths.elf"))
         self.sign()
