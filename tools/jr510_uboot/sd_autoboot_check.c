@@ -29,7 +29,7 @@ static int trial_utc, modem_phase, from_dtb = 1, kept_bad;
 static bool wrong, slot = true, enrolled, read_error, write_error, short_write, stale, recovery;
 static u8 stored[80], root[32];
 static int writes, failure, enable = 128;
-static u32 counter = 250, delta = 1;
+static u32 counter = 0x02b9e9b5, delta = 1;
 
 static void sha256_csum_wd(const u8 *p, unsigned int n, u8 *out, int block)
 {
@@ -139,9 +139,11 @@ static bool start(void)
 int main(void)
 {
 	u8 packet[76] = "MIND-A01", saved[80], first[32];
-	const u32 now = 1797344000;
+	const u32 now = 1797357787;
 	int i;
 
+	/* PM6125 snapshots at 18:03:07 and 18:03:10 UTC on 2026-12-15. */
+	assert(sd_utc(now, 0x02b9e9b5, 0x02b9e9b8) == 1797357790);
 	memcpy(root, sd_root_hash, sizeof(root));
 	memcpy(packet + 8, root, 32);
 	sd_put(packet + 72, now);
