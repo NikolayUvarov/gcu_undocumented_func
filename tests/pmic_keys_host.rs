@@ -83,7 +83,7 @@ fn volume_down_is_pons_resin() {
 }
 
 #[test]
-fn power_briefly_is_attention_and_long_is_only_said() {
+fn power_briefly_is_attention_and_long_fires_once() {
     let power = Sample::from(Some(keys::PON_POWER), Some(1));
     let mut keys = Keys::new();
     let outs = run(&mut keys, &[(power, 0), (power, 20), (power, 300), (idle(), 320), (idle(), 340)]);
@@ -94,6 +94,15 @@ fn power_briefly_is_attention_and_long_is_only_said() {
     polls.extend([(idle(), 3020), (idle(), 3040)]);
     let outs = run(&mut keys, &polls);
     assert_eq!(outs, vec![(20, Out::PowerDown), (2020, Out::PowerHeld)]);
+}
+
+#[test]
+fn releasing_at_the_two_second_boundary_never_loses_the_press() {
+    let power = Sample::from(Some(keys::PON_POWER), Some(1));
+    for (elapsed, expected) in [(1999, Out::Attention), (2000, Out::PowerHeld), (2001, Out::PowerHeld)] {
+        let polls = [(power, 0), (power, 20), (power, 1980), (idle(), elapsed), (idle(), elapsed + 50)];
+        assert_eq!(run(&mut Keys::new(), &polls), vec![(20, Out::PowerDown), (elapsed + 50, expected)]);
+    }
 }
 
 #[test]
