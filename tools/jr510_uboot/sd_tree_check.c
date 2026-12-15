@@ -24,6 +24,64 @@ static void restore(void)
 }
 
 #ifdef CHECK_PAIRED
+#ifdef CHECK_DSI
+static unsigned int reads, writes, stuck_at, stuck_status, command_mode;
+
+static unsigned int panel_read(unsigned int reg)
+{
+	reads++;
+	if (reg == 0x68)
+		return command_mode;
+	assert(reg == 0x74);
+	return writes == stuck_at ? stuck_status : 0x00050015;
+}
+
+static void panel_write(unsigned int reg, unsigned int value)
+{
+	const unsigned int data[] = { 0x10ff, 0x229, 0x01fb, 0x229, 0x0451, 0x339 };
+
+	assert(writes < 6 && reg == (writes % 2 ? 0x6c : 0x70));
+	assert(value == data[writes++]);
+}
+#include "files/board/jlq/jr510/panel_light.h"
+
+static void check_panel(void)
+{
+	int n = fdt_path_offset(tree, "/dsi@30620000");
+	unsigned int i;
+
+	assert(n >= 0);
+	assert(!panel_tree(tree, 0) && !panel_tree(tree, 79999999) && !reads);
+	assert(!panel_tree(tree, 80000000) && reads == 1 && !writes);
+	command_mode = 0x010f7f00;
+	assert(!panel_tree(tree, 80000000) && !writes);
+	stuck_status = ~0U;
+	assert(!panel_tree(tree, 80000000) && !writes);
+	for (i = 0; i <= 6; i++) {
+		writes = reads = 0;
+		stuck_at = i;
+		stuck_status = i % 2 ? 8 : 2;
+		assert(!panel_tree(tree, 80000000) && writes == i);
+		assert(reads == 100001 + i);
+		assert(!strcmp(fdt_getprop(tree, n, "status", NULL), "disabled"));
+	}
+	stuck_at = 7;
+	reads = writes = 0;
+	assert(!fdt_setprop_u32(tree, n, "reg", 0x30620000));
+	assert(panel_tree(tree, 80000000) < 0);
+	restore();
+	assert(!fdt_setprop_string(tree, n, "status", "okay"));
+	assert(panel_tree(tree, 80000000) < 0);
+	restore();
+	assert(!fdt_setprop_string(tree, n, "compatible", "unknown"));
+	assert(panel_tree(tree, 80000000) < 0);
+	restore();
+	assert(!fdt_del_node(tree, n));
+	assert(panel_tree(tree, 80000000) < 0 && !reads && !writes);
+	restore();
+}
+#endif
+
 static void paired_radio(bool enabled)
 {
 	struct mind_range kept[] = {
@@ -107,6 +165,9 @@ int main(int argc, char **argv)
 	assert(sd_tree(tree, 0, true, "id0") < 0);
 	restore();
 #ifdef CHECK_PAIRED
+#ifdef CHECK_DSI
+	check_panel();
+#endif
 	paired_radio(!strcmp(argv[2], "wcn"));
 #endif
 	if (!strcmp(argv[1], "usb"))
@@ -115,6 +176,13 @@ int main(int argc, char **argv)
 		assert(sd_tree(tree, 0, false, "id0") == 0);
 #ifdef CHECK_PAIRED
 	paired_touch(!strcmp(argv[3], "touch"));
+#ifdef CHECK_DSI
+	bool enabled = !strcmp(argv[3], "touch");
+	assert(!panel_tree(tree, enabled ? 80000000 : 0));
+	assert(writes == (enabled ? 6u : 0u));
+	n = fdt_path_offset(tree, "/dsi@30620000");
+	assert(n >= 0 && !strcmp(fdt_getprop(tree, n, "status", NULL), enabled ? "okay" : "disabled"));
+#endif
 	assert(!fdt_pack(tree));
 #endif
 	assert(fwrite(tree, 1, fdt_totalsize(tree), stdout) == fdt_totalsize(tree));

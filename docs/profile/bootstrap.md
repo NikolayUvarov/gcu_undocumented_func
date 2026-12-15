@@ -118,3 +118,7 @@ and every x86 and aarch64 QEMU group, passed on this code at the gate of
 10d3ec3 (in `main` since 289e84b). QEMU has no Realtek device: those groups
 show that the rest of the boot is unchanged, not that the Realtek drivers work.
 Physical Ryzen and MacBook validation remain pending.
+
+### Optional JR510 paired BOE boot (100005-MOB-0070)
+
+Only the owner-bound `--sd-wcn-touch-dsi` profile adds this disabled DSI node. U-Boot trusts the enrolled panel inputs, the configured SSI1 bus and the inherited display state. It sends the BOE level 1024 over the generic FIFO after checking the command configuration and FIFO status. On success, the release 14 SD system (038bfac02) can grant the full host page at 0x30620000 to `pmic_keys`. This includes timing control outside the FIFO and therefore adds the driver to the display TCB (MC-3.1). The readiness checks cannot establish the actual panel model or visible light. This path requires the paired test handset. The original paired profile grants no DSI page.
