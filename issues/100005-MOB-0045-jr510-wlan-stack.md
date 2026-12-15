@@ -189,6 +189,12 @@ The former host-side list included five sleep requests and applied the IPA clock
 
 The earlier isolated bench af88057c9 ran MIND's unmodified Rust CE, HTC, HTT and WMI startup via a U-Boot adapter after C handled W4–W6. USB runs 044213Z and 044337Z reached HTT 3.109, returned 12 and 11 distinct BSSIDs, and reported no driver error. The second run reused boot_a. The adapter, private staging and bootloader cache management are specific to the bench. No init grants, radio service, WPA2, IP or server operation were exercised.
 
+### Whole GLINK messages on a polling edge (2026-12-15)
+
+The POCO C40 reproduced an MPSS fatal twice with the 74060d8a2 pre-EFI Rust adapter. With per-request output, 8ab0400e8 reached WMI READY twice and saw 12 and 11 distinct BSSIDs. With failure-only counters, 10d4acb43 saw 13 once and failed on another run. The latter reported slave-kernel 7 after 884 ms, 84 requests and 82 replies, during the DSP transfer. No phone identity or radio addresses are required for that observation.
+
+The old GLINK sender published the FIFO head separately for the header, payload and final partial word. A polling peer could read an incomplete command. Publish one head per padded fragment and order shared memory before the head and doorbell. A host peer snapshots the ring on every head write, including wrap, zero, padding and fragmentation. The hardware failure's cause and repeatability still require separate checks.
+
 ## Acceptance criteria
 
 - [x] Each protocol layer has host tests against a model of its remote side (`tests/qcom_*_host.rs`, `tests/wcn_*_host.rs`), auto-run by `scripts/host_tests.sh`.

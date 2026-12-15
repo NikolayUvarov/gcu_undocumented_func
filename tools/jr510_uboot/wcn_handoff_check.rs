@@ -3,8 +3,6 @@
 #[path = "../../common/abi.rs"] mod abi;
 #[path = "../../common/nodes.rs"] mod nodes;
 #[path = "../../common/fdt.rs"] mod fdt;
-#[path = "../../qcom_ipc/src/rpm.rs"] pub mod rpm;
-mod qcom_ipc { pub use crate::rpm; }
 #[path = "../../wcn_wifi/src/jr510.rs"] mod jr510;
 
 fn main() {
