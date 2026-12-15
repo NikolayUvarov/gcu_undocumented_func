@@ -23,6 +23,12 @@ At 950558ca5 both driver targets built. The host simulated AP authenticated, ass
 
 The separate b7f09f18d bench ran from RAM on 2026-12-15. Three surveys found 13, 11 and 9 BSS including 11, 9 and 8 compatible candidates. The volume-matched log showed the agent starting and reporting NoNetwork. Stock fastboot returned on the timer and after log collection. [Firmware peer diagnostics](../issues-done/100005-MOB-0058-poco-peer.done) confirmed two local mappings and both removals on b76ce60d4. Active management frames, data DMA and peer key completion are outstanding.
 
+### WMI management exchange (2026-12-15)
+
+The shared station now builds WMI management sends from the selected peer and waits for both a matching firmware descriptor and the corresponding AP response. The final 2 KiB of the CE grant is reserved for the full management frame. Neither a CE completion nor an HTC credit returns this space. An outstanding descriptor at disconnect invalidates the session until reset. IDs are never reused during the same firmware session. Wire reference: the [ath10k management layouts](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/ath/ath10k/wmi-tlv.h#L2675-L2682) and [send command](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/ath/ath10k/wmi-tlv.c#L3083-L3159) already covered in THIRD_PARTY.
+
+The passive service reports the WMI and HTT management flags and peer confirmation at W7. Check this line on the POCO before choosing the transport. WMI submission requires service 76. No fallback to unconfirmed sends. The device still needs the authorised station endpoint, active tuning and CE submission, peer association confirmation, key installation with acknowledgements and real HTT data. No device association, DHCP or wireless Effector claim.
+
 ## Related
 
 [NET request](requests-NET.md), [receive diagnostics](100005-MOB-0052-poco-htt-receive.md), [radio](../idl/wlanfm.wit).

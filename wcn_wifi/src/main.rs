@@ -321,6 +321,9 @@ fn main(_info: &'static BootInfo) {
                 match scratch.startup.poll(&mut dev.io, &mut dev.memory, mind::time::uptime_ms()) {
                     startup::State::Ready => {
                         mind::println!("{} W7: WMI READY, DMS MATCH, NO ASSOCIATION", TAG);
+                        let station = scratch.startup.radio.station_services;
+                        mind::println!("{} W7: MGMT TX WMI {} HTT {} PEER CONF {}", TAG,
+                            station.management_wmi, station.management_htt, station.peer_confirmation);
                         if survey {
                             if let Err(e) = scratch.startup.survey(&mut dev.io, &mut dev.memory, mind::time::uptime_ms()) {
                                 mind::println!("{} W7: SURVEY REFUSED {:?}, RESET REQUIRED", TAG, e);
