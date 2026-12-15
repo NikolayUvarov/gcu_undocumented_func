@@ -250,6 +250,32 @@ fn wmi_firmware_events_are_distinct_from_station_readiness() {
 }
 
 #[test]
+fn passive_survey_uses_only_one_channel_and_a_valid_station() {
+    use wmi_htt::{passive_channel, station_vdev};
+    let mut buf = [0xff; 44];
+    for ch in [0, 14, 44, 255] {
+        assert!(passive_channel(ch, &mut buf).is_err());
+    }
+    assert!(passive_channel(8, &mut buf[..43]).is_err());
+    assert_eq!(passive_channel(8, &mut buf).unwrap(), 44);
+    assert_eq!(&buf[..16], &[3, 48, 0, 0, 4, 0, 79, 0, 1, 0, 0, 0, 28, 0, 18, 0]);
+    assert_eq!(&buf[16..20], &[24, 0, 80, 0]);
+    assert_eq!(&buf[20..24], &2447u32.to_le_bytes());
+    assert_eq!(&buf[20..24], &buf[24..28]);
+    assert_eq!(&buf[32..36], &0x281u32.to_le_bytes());
+    assert_eq!(buf[36..], [0; 8]);
+    for mac in [[0; 6], [1; 6]] {
+        assert!(station_vdev(mac, &mut buf).is_err());
+    }
+    assert!(station_vdev([2; 6], &mut buf[..27]).is_err());
+    assert_eq!(station_vdev([2; 6], &mut buf).unwrap(), 28);
+    assert_eq!(&buf[..8], &[1, 80, 0, 0, 20, 0, 86, 0]);
+    assert_eq!(&buf[8..20], &[0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(buf[20..26], [2; 6]);
+    assert_eq!(buf[26..28], [0; 2]);
+}
+
+#[test]
 fn wmi_passive_scan_uses_real_fields_and_only_matching_completions() {
     let mut radio = WcnRadio::new();
     radio.expect_station_address([2, 17, 34, 51, 68, 85]).unwrap();

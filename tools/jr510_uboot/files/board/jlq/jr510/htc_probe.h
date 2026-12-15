@@ -68,4 +68,44 @@ static bool htc_credit_only(const u8 *p, u32 n, u8 ep)
 	       p[8] == 1 && p[9] == 4 && p[12] == ep;
 }
 
+/* Only a matching, successful completion may finish the single passive request. */
+static int survey_event(const u8 *p, u32 n, u32 *beacons)
+{
+	u32 id, size, end = n;
+
+	if (n < 16 || n > 2048 || p[0] != 1 || get16(p + 2) != n - 8)
+		return -1;
+	if (p[1] & 2) {
+		if (p[4] < 4 || p[4] > n - 16)
+			return -1;
+		end -= p[4];
+	}
+	id = get32(p + 8) & 0xffffff;
+	size = get16(p + 12);
+	if ((size & 3) || size > end - 16)
+		return -1;
+	if (id == 0x3001) {
+		if (get16(p + 14) != 36 || size < 24 || get32(p + 28) != 0xa001 ||
+		    get32(p + 32) != 0xa001 || get32(p + 36))
+			return -1;
+		return get32(p + 16) == 2 && !get32(p + 20) ? 1 : -1;
+	}
+	if (id == 0x7001) {
+		u32 off = 16 + size, len;
+
+		if (get16(p + 14) != 44 || size < 40 || end - off < 4 ||
+		    get16(p + off + 2) != 17 || get16(p + off) > end - off - 4)
+			return -1;
+		len = get32(p + 32);
+		if (len > get16(p + off))
+			return -1;
+		if (len >= 36 && !get32(p + 36) && (get32(p + 16) == 8 || get32(p + 16) == 2447) &&
+		    p[off + 4] == 0x80)
+			(*beacons)++;
+		return 0;
+	}
+	/* PDEV channel information carries no scan completion. */
+	return id == 0x4002 && get16(p + 14) == 38 ? 0 : -1;
+}
+
 #endif

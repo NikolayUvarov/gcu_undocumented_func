@@ -1973,16 +1973,16 @@ static bool wcn_ce_fresh(void)
 /* Use disjoint cache lines for TX, RX and their payloads. Publish one descriptor at a time. */
 static int wcn_ce_xfer(ulong pool, u32 index, const u8 *tx, u32 len)
 {
-	bool init = tx == wmi_init;
+	bool init = tx && tx != htc_wmi && tx != htc_htt && tx != htc_setup;
 	ulong ce = init ? WCN_CE3 : tx ? WCN_CE0 : WCN_CE2;
 	ulong ring = pool + (tx ? SZ_4K : 0) + (init ? SZ_1K : 0);
 	ulong desc = ring + 16 * index, line = ALIGN_DOWN(desc, 64);
-	ulong buf = pool + (init ? SZ_32K + SZ_8K : tx ? SZ_32K : SZ_8K) + index * WCN_CE_BUF;
+	ulong buf = pool + (init ? SZ_32K + SZ_8K : tx ? SZ_32K : SZ_8K) + (tx ? index : index % 12) * WCN_CE_BUF;
 	ulong wr = ce + (tx ? 0x3c : 0x40), ri = ce + (tx ? 0x44 : 0x48);
 	ulong start;
 	u32 bytes;
 
-	if (index >= (init ? 1 : tx ? 3 : 12) || len > WCN_CE_BUF || rd(wr) != index || rd(ri) != index)
+	if (index >= (init ? 4 : tx ? 3 : 63) || len > WCN_CE_BUF || rd(wr) != index || rd(ri) != index)
 		return -1;
 	if (tx) {
 		memcpy((void *)buf, tx, len);
@@ -2014,11 +2014,59 @@ static int wcn_ce_xfer(ulong pool, u32 index, const u8 *tx, u32 len)
 	return bytes;
 }
 
+/* One open credit, one channel, no association, no identifiers in the report. */
+static int wcn_passive(ulong pool, u32 rx, const u8 *mac, bool credit)
+{
+	u8 station[sizeof(wmi_station)];
+	const u8 *tx[] = { wmi_channel, station, wmi_passive };
+	const u32 sizes[] = { sizeof(wmi_channel), sizeof(station), sizeof(wmi_passive) };
+	u32 sent = 0, beacons = 0;
+	ulong start = get_timer(0);
+
+	if (!mac || !wcn_unicast(mac))
+		return -1;
+	memcpy(station, wmi_station, sizeof(station));
+	memcpy(station + 28, mac, 6);
+	while (rx < 63 && get_timer(start) < 3000) {
+		const u8 *p = (const u8 *)(pool + SZ_8K + (rx % 12) * WCN_CE_BUF);
+		int n, ret;
+
+		if (credit && sent < 3) {
+			if (wcn_ce_xfer(pool, sent + 1, tx[sent], sizes[sent]))
+				return -1;
+			credit = false;
+			printf("WCN: passive CE3 step %u sent\n", ++sent);
+		}
+		n = wcn_ce_xfer(pool, rx++, NULL, 0);
+		if (n < 0)
+			return -1;
+		if (htc_credit_only(p, n, 1)) {
+			if (credit || p[13] != 1)
+				return -1;
+			credit = true;
+			continue;
+		}
+		ret = survey_event(p, n, &beacons);
+		if (ret < 0 || sent != 3) {
+			printf("WCN: passive refused at %u len=%d id=%x tag=%u size=%u\n",
+			       sent, n, n >= 12 ? get32(p + 8) & 0xffffff : 0,
+			       n >= 16 ? get16(p + 14) : 0, n >= 16 ? get16(p + 12) : 0);
+			return -1;
+		}
+		if (ret == 1) {
+			printf("WCN: passive complete channel=8 beacons=%u no association\n", beacons);
+			return 0;
+		}
+	}
+	printf("WCN: passive stopped after %u commands at CE2 index %u\n", sent, rx);
+	return -1;
+}
+
 /* Issue only the one-chain, zero-chunk profile, after checking the firmware's ABI and CE3. */
-static int wcn_wmi_start(ulong pool, u32 next, const u8 *svc, u8 ep, const u8 *mac)
+static int wcn_wmi_start(ulong pool, u32 next, const u8 *svc, u8 ep, const u8 *mac, bool survey)
 {
 	u32 i;
-	bool unexpected = false;
+	bool unexpected = false, credit = false;
 
 	if (ep != 1 || get32(svc + 20) != 0x01000000 || get32(svc + 24) != 1186 ||
 	    get32(svc + 28) != 0x5f414351 || get32(svc + 32) != 0x4c4d ||
@@ -2043,8 +2091,12 @@ static int wcn_wmi_start(ulong pool, u32 next, const u8 *svc, u8 ep, const u8 *m
 
 		if (n < 0)
 			return -1;
-		if (htc_credit_only(p, n, ep))
+		if (htc_credit_only(p, n, ep)) {
+			if (credit || p[13] != 1)
+				return -1;
+			credit = true;
 			continue;
+		}
 		event = htc_wmi_event(p, n, ep);
 		printf("WCN: WMI rx=%d ep=%u flags=%x id=%x tag=%u size=%u\n",
 		       n, p[0], p[1], get32(p + 8) & 0xffffff, get16(p + 14), get16(p + 12));
@@ -2065,13 +2117,13 @@ static int wcn_wmi_start(ulong pool, u32 next, const u8 *svc, u8 ep, const u8 *m
 			return -1;
 		if (mac)
 			printf("WCN: WMI READY matches DMS WLAN address\n");
-		return 0;
+		return survey ? wcn_passive(pool, i + 1, mac, credit) : 0;
 	}
 	return -1;
 }
 
 /* This diagnostic owns its memory until reset, including on timeout. */
-static int wcn_htc_probe(bool init, const u8 *mac)
+static int wcn_htc_probe(bool init, const u8 *mac, bool survey)
 {
 	phys_addr_t pool = 0xb7000000UL;
 	const u8 *req[] = { htc_wmi, htc_htt, htc_setup };
@@ -2117,7 +2169,7 @@ static int wcn_htc_probe(bool init, const u8 *mac)
 				return -1;
 			printf("WCN: WMI SERVICE_READY abi=%x.%u chains=%u mem=%u\n",
 			       get32(p + 20), get32(p + 24), get32(p + 52), get32(p + 88));
-			return init ? wcn_wmi_start(pool, i + 1, p, wmi, mac) : 0;
+			return init ? wcn_wmi_start(pool, i + 1, p, wmi, mac, survey) : 0;
 		}
 		if (!htc_control(p, n, service[i], limit, wmi)) {
 			printf("WCN: HTC refused stage=%u msg=%x service=%x status=%u\n",
@@ -2125,13 +2177,18 @@ static int wcn_htc_probe(bool init, const u8 *mac)
 			return -1;
 		}
 		if (!i) {
+			if (survey && (!get16(p + 10) || get16(p + 12) < sizeof(wmi_init)))
+				return -1;
 			limit = p[14];
 			printf("WCN: HTC READY credits=%u size=%u endpoints=%u\n",
 			       get16(p + 10), get16(p + 12), limit);
 		} else {
 			printf("WCN: HTC service=%x ep=%u max=%u\n", service[i], p[13], get16(p + 14));
-			if (i == 1)
+			if (i == 1) {
+				if (survey && get16(p + 14) < sizeof(wmi_init) - 8)
+					return -1;
 				wmi = p[13];
+			}
 		}
 		if (wcn_ce_xfer(pool, i, req[i], size[i]))
 			return -1;
@@ -2144,6 +2201,7 @@ static int do_mind_wcn(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 	u64 b = SMEM_BASE_DEFAULT, s = SMEM_SIZE_DEFAULT;
 	const char *op = argc >= 2 ? argv[1] : "";
 	bool dump = !strcmp(op, "dump");
+	bool survey = !strcmp(op, "passive8");
 	ulong base;
 	u32 ver;
 
@@ -2159,9 +2217,9 @@ static int do_mind_wcn(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 	if (!strcmp(op, "glink"))
 		return wcn_glink_serve(base, s, false, false, NULL) ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
 	if (!strcmp(op, "serve") || !strcmp(op, "cfg") || !strcmp(op, "htc") ||
-	    !strcmp(op, "wmi") || !strcmp(op, "station")) {
+	    !strcmp(op, "wmi") || !strcmp(op, "station") || survey) {
 		u8 addr[6];
-		u8 *mac = !strcmp(op, "station") ? addr : NULL;
+		u8 *mac = (survey || !strcmp(op, "station")) ? addr : NULL;
 		bool init = mac || !strcmp(op, "wmi");
 		bool htc = init || !strcmp(op, "htc");
 		bool cfg = htc || !strcmp(op, "cfg");
@@ -2187,7 +2245,7 @@ static int do_mind_wcn(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 		}
 		if (wcn_glink_serve(base, s, true, cfg, mac))
 			return CMD_RET_FAILURE;
-		return htc && wcn_htc_probe(init, mac) ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
+		return htc && wcn_htc_probe(init, mac, survey) ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
 	}
 	socinfo = 0;
 	ver = rd(base + SMEM_VERSION_OFF);
@@ -2206,4 +2264,4 @@ static int do_mind_wcn(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 }
 
 U_BOOT_CMD(mind_wcn, 7, 0, do_mind_wcn, "WCN SMEM/RPM/GLINK/QRTR probe (100005-MOB-0041 W1/W4/W5/W6/W7)",
-	   "[smem | dump | rpm-open | rpm-vote | glink | {cfg|htc|wmi|station} b3000000 3dab74 b3500000 b3400000 66d8 | serve [WLAN_ADDR WLAN_SIZE [EFS_BASE [BDF_ADDR BDF_SIZE]]]]");
+	   "[smem | dump | rpm-open | rpm-vote | glink | {cfg|htc|wmi|station|passive8} b3000000 3dab74 b3500000 b3400000 66d8 | serve [WLAN_ADDR WLAN_SIZE [EFS_BASE [BDF_ADDR BDF_SIZE]]]]");
