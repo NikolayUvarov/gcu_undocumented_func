@@ -16,6 +16,7 @@ const OFFSET: usize = 62 * 1024;
 #[derive(Default)]
 struct Memory {
     bytes: Vec<u8>,
+    rx: Vec<u32>,
     extra: u64,
     visible: Cell<bool>,
 }
@@ -23,8 +24,20 @@ struct Memory {
 impl Pool for Memory {
     fn base(&self) -> u64 { BASE + self.extra }
     fn len(&self) -> usize { wmi::SURVEY_POOL_SIZE }
-    fn load(&self, _: usize) -> u32 { panic!("TX has no reads") }
+    fn load(&self, at: usize) -> u32 {
+        assert!(at >= wmi::POOL_SIZE && at % 4 == 0);
+        self.rx[(at - wmi::POOL_SIZE) / 4]
+    }
     fn store(&mut self, at: usize, value: u32) {
+        if at >= wmi::POOL_SIZE {
+            assert!(at % 4 == 0 && at < self.len());
+            if self.rx.is_empty() {
+                self.rx.resize((self.len() - wmi::POOL_SIZE) / 4, 0);
+                self.rx[0] = 127;
+            }
+            self.rx[(at - wmi::POOL_SIZE) / 4] = value;
+            return;
+        }
         assert!((OFFSET..OFFSET + 160).contains(&at) && at % 4 == 0);
         self.bytes.resize(160, 0xff);
         self.bytes[at - OFFSET..][..4].copy_from_slice(&value.to_le_bytes());
@@ -110,7 +123,15 @@ impl PeerIo for Io {
         self.tx.borrow_mut().push(bytes.to_vec());
         self.fail != "management"
     }
-    fn ethernet(&mut self, eth: &[u8]) -> bool {
+    fn peer_id(&self, id: u16) -> bool { id == 7 }
+    fn next(&mut self, _: &mut [u8]) -> Result<Incoming, Error> { Ok(Incoming::Idle) }
+    fn ethernet(&mut self, eth: &[u8], no_encrypt: bool) -> bool {
+        if eth[12..14] == [8, 6] {
+            assert!(!no_encrypt);
+            assert_eq!(self.group, 2);
+            return true;
+        }
+        assert_eq!(no_encrypt, self.group < 2);
         assert_eq!((&eth[..6], &eth[6..12], &eth[12..14]), (&AP[..], &OWN[..], &[0x88, 0x8e][..]));
         self.tx.borrow_mut().push(eth[14..].to_vec());
         self.fail != "reply" || self.pair == 0
@@ -124,6 +145,8 @@ fn radio(rsn: &[u8]) -> WcnRadio {
     r.bind_station_pool(&Memory::default()).unwrap();
     r.station_services.management_wmi = true;
     r.station_services.peer_confirmation = true;
+    r.htt_version = (3, 109);
+    r.full_reorder = true;
     r.ready = true;
     r.mac = BSSID - 1;
     let mut buf = [0; 768];
@@ -247,6 +270,48 @@ fn ethernet(bytes: &[u8]) -> Vec<u8> {
     eth
 }
 
+fn indication(s: &mut Station<'_>, eth: &[u8], pn: u64) -> Vec<u8> {
+    use wmi::rx_ring::{RX_BASE, PAYLOAD};
+    let at = RX_BASE + 3 * wmi::BUF;
+    let dma = s.io.pool();
+    let group = eth[0] & 1 != 0;
+    let flags = if group { 4 } else { 0 };
+    dma.store(at + 4, 1 << 31 | flags);
+    let cipher = if pn > 0 { (6 << 28) | (1 << 13) } else { 7 << 28 };
+    dma.store(at + 16, 7 | 1 << 11 | cipher);
+    dma.store(at + 20, pn as u32);
+    dma.store(at + 24, (pn >> 32) as u32);
+    dma.store(at + 28, eth.len() as u32);
+    dma.store(at + 36, 2 << 8);
+    dma.store(at + 52, if group { 1 << 6 } else { 0 });
+    dma.store(at + 64, 3 << 14);
+    dma.store(at + 80, 2 << 10);
+    let mut raw = [0; 24];
+    raw[0] = 8;
+    raw[1] = 2 | if pn != 0 { 64 } else { 0 };
+    raw[4..10].copy_from_slice(&eth[..6]);
+    raw[10..16].copy_from_slice(&AP);
+    raw[16..22].copy_from_slice(&eth[6..12]);
+    let mut padded = vec![0, 0];
+    padded.extend_from_slice(eth);
+    for (start, data) in [(74 * 4, &raw[..]), (PAYLOAD, &padded[..])] {
+        for (i, chunk) in data.chunks(4).enumerate() {
+            let mut word = [0; 4];
+            word[..chunk.len()].copy_from_slice(chunk);
+            dma.store(at + start + 4 * i, u32::from_le_bytes(word));
+        }
+    }
+    let mut result = vec![0x12, 0, 7, 0, 0, 0, 1, 0];
+    result.extend_from_slice(&(BASE + at as u64).to_le_bytes());
+    result.extend_from_slice(&(eth.len() as u32).to_le_bytes());
+    result
+}
+
+fn inject(s: &mut Station<'_>, eth: &[u8], pn: u64, now: u64) -> Result<(), Error> {
+    let pkt = indication(s, eth, pn);
+    s.htt_event(&pkt, &[5; 32], now)
+}
+
 fn handshake(fail: &'static str, bad_mic: bool) {
     let mut r = radio(&scan::own_rsne());
     let mut io = Io { fail, ..Io::default() };
@@ -258,8 +323,10 @@ fn handshake(fail: &'static str, bad_mic: bool) {
     associate(&mut s);
     let mut alien = ethernet(&buf[..n]);
     alien[11] ^= 1;
-    s.eapol(8, &alien, &[5; 32], 4).unwrap();
-    s.eapol(8, &ethernet(&buf[..n]), &[5; 32], 5).unwrap();
+    assert_eq!(s.send(&alien), Err(Error::Left));
+    inject(&mut s, &alien, 0, 4).unwrap();
+    inject(&mut s, &ethernet(&buf[..n]), 0, 5).unwrap();
+    assert_eq!(s.receive(&mut [0; 256]), 0);
     assert_eq!(s.event(), None);
     assert!(!s.linked());
     {
@@ -273,7 +340,7 @@ fn handshake(fail: &'static str, bad_mic: bool) {
     n = ap.message_3(&gtk, [9; 8], &mut buf).unwrap();
     if bad_mic { buf[81] ^= 1; }
     let third = ethernet(&buf[..n]);
-    let mut result = s.eapol(8, &third, &[6; 32], 6);
+    let mut result = inject(&mut s, &third, 0, 6);
     if result.is_ok() {
         assert!(s.install.is_some() && !s.linked());
         s.eapol(8, &third, &[6; 32], 6).unwrap();
@@ -318,11 +385,34 @@ fn handshake(fail: &'static str, bad_mic: bool) {
     assert_eq!(sent.borrow().len(), 4);
     gtk.key[0] ^= 1;
     n = ap.group(&gtk, [9; 8], &mut buf).unwrap();
-    s.eapol(8, &ethernet(&buf[..n]), &[6; 32], 8).unwrap();
+    inject(&mut s, &ethernet(&buf[..n]), 1, 8).unwrap();
     assert!(s.install.is_some() && sent.borrow().len() == 4);
     s.wmi_event(&installed(true, 0), 8).unwrap();
     assert!(s.install.is_none() && sent.borrow().len() == 5);
     assert!(s.linked() && s.event().is_none());
+    let mut out = [0; 512];
+    let mut eth = ethernet(&[0; 46]);
+    eth[12..14].copy_from_slice(&[8, 6]);
+    inject(&mut s, &eth, 0, 8).unwrap();
+    inject(&mut s, &eth, 1, 8).unwrap();
+    assert_eq!(s.receive(&mut out), 0);
+    inject(&mut s, &eth, 2, 8).unwrap();
+    inject(&mut s, &eth, 2, 8).unwrap();
+    assert_eq!(s.receive(&mut out[..2]), 0);
+    assert_eq!(s.receive(&mut out), eth.len());
+    assert_eq!(out[..eth.len()], eth);
+    assert_eq!(s.receive(&mut out), 0);
+    eth[..6].fill(255);
+    let floor = 0x0909_0909_0909;
+    inject(&mut s, &eth, floor, 8).unwrap();
+    assert_eq!(s.receive(&mut out), 0);
+    inject(&mut s, &eth, floor + 1, 8).unwrap();
+    assert_eq!(s.receive(&mut out), eth.len());
+    assert_eq!(s.send(&eth), Err(Error::Refused));
+    eth[6..12].copy_from_slice(&OWN);
+    s.send(&eth).unwrap();
+    eth[12..14].copy_from_slice(&[0x88, 0x8e]);
+    assert_eq!(s.send(&eth), Err(Error::Refused));
     let end = management(frame::DEAUTHENTICATION, &[4, 0]);
     assert_eq!(s.wmi_event(&rx(8, &end), 9), Err(Error::Left));
     assert!(matches!(s.event(), Some(RadioEvent::LinkDown { reason: 4, .. })));
@@ -550,4 +640,49 @@ fn invalid_peer_reports_and_rates_cannot_advance_the_station() {
     let mut io = Io::default();
     assert_eq!(Station::join(&mut r, &mut io, &[8], b"lab", BSSID, 8, &PMK, 0).err(), Some(Error::Unsupported));
     assert!(io.ids.is_empty());
+}
+
+#[test]
+fn only_completed_unique_rx_slots_reach_the_supplicant() {
+    use wmi::rx_ring::RX_BASE;
+    for fault in ["wrong-peer", "trailer", "alias", "reused", "index", "attention", "missing-done", "sender"] {
+        let mut r = radio(&scan::own_rsne());
+        let mut io = Io::default();
+        let sent = io.tx.clone();
+        let mut s = join(&mut r, &mut io);
+        associate(&mut s);
+        let mut ap = Authenticator::new(PMK, AP, OWN, &scan::own_rsne(), [9; 32]).unwrap();
+        let mut buf = [0; FRAME_MAX];
+        let n = ap.message_1(&mut buf).unwrap();
+        let mut pkt = indication(&mut s, &ethernet(&buf[..n]), 0);
+        let at = RX_BASE + 3 * wmi::BUF;
+        match fault {
+            "wrong-peer" => pkt[2] = 8,
+            "trailer" => pkt.push(0),
+            "alias" => {
+                pkt[6] = 2;
+                pkt.extend_from_within(8..);
+            }
+            "reused" => {
+                s.htt_event(&pkt, &[5; 32], 4).unwrap();
+                assert_eq!(sent.borrow().len(), 3);
+                assert_eq!(s.io.pool().load(at + 4), 0);
+                assert_eq!(s.io.pool().load(wmi::POOL_SIZE), 0);
+            }
+            "index" => s.io.pool().store(wmi::POOL_SIZE, 2),
+            "attention" => s.io.pool().store(at + 4, (1 << 31) | (1 << 29)),
+            "missing-done" => s.io.pool().store(at + 4, 0),
+            "sender" => s.io.pool().store(at + 74 * 4 + 12, 0),
+            _ => unreachable!(),
+        }
+        let outcome = s.htt_event(&pkt, &[5; 32], 5);
+        if matches!(fault, "wrong-peer" | "attention" | "sender") {
+            assert!(outcome.is_ok() && s.phase == Phase::Keys);
+            assert_eq!(s.io.pool().load(wmi::POOL_SIZE), 0);
+        } else {
+            assert_eq!(outcome, Err(Error::Transport));
+            assert!(!s.radio.ready);
+        }
+        assert_eq!(sent.borrow().len(), if fault == "reused" { 3 } else { 2 });
+    }
 }

@@ -5,6 +5,9 @@
 
 use crate::qcom_ipc::shm::align4;
 
+#[path = "rx_ring.rs"]
+pub mod rx_ring;
+
 pub const POOL_SIZE: usize = 64 * 1024;
 pub const SURVEY_POOL_SIZE: usize = POOL_SIZE + 4096 + 128 * BUF;
 pub const BUF: usize = 2048;
@@ -524,6 +527,7 @@ pub struct WcnRadio {
     pub station_services: StationServices,
     station_pool: Option<u64>,
     pub(crate) next_management: u32,
+    pub(crate) posted_rx: usize,
     scan_id: u32,
     scan_start_ms: usize,
     scan_channels: [u64; 3],
@@ -556,6 +560,7 @@ impl WcnRadio {
             station_services: StationServices { management_htt: false, management_wmi: false, peer_confirmation: false },
             station_pool: None,
             next_management: 0,
+            posted_rx: rx_ring::SLOTS,
             scan_id: 0,
             scan_start_ms: 0,
             scan_channels: [0; 3],
@@ -715,7 +720,7 @@ impl WcnRadio {
 
     /// Wraps an Ethernet frame from `wlanfm::send` into an HTT TX packet (refuses when not joined).
     pub fn build_tx_eth(&mut self, eth: &[u8], out: &mut [u8]) -> Result<usize, Error> {
-        if self.joined_bssid == 0 { return Err(Error::NoLink); }
+        if self.station_pool.is_some() || self.joined_bssid == 0 { return Err(Error::NoLink); }
         let id = self.next_msdu_id;
         self.next_msdu_id = self.next_msdu_id.wrapping_add(1).max(1);
         encode_htt_tx_frame(0, id, eth, out)
@@ -776,21 +781,22 @@ impl WcnRadio {
         Ok(())
     }
 
-    /// Processes an incoming HTT T2H packet (queues received Ethernet frames for `wlanfm::receive`).
+    pub(crate) fn queue_rx(&mut self, eth: &[u8]) {
+        let next = (self.rx_tail + 1) % MAX_RX_FRAMES;
+        if next != self.rx_head && (MIN_ETH_FRAME..=MAX_ETH_FRAME).contains(&eth.len()) {
+            self.rx_frames[self.rx_tail][..eth.len()].copy_from_slice(eth);
+            self.rx_lens[self.rx_tail] = eth.len();
+            self.rx_tail = next;
+        }
+    }
+
+    /// Inline framing is unavailable on the DMA station. It receives through the checked ring only.
     pub fn on_htt_rx<'a>(&mut self, pkt: &'a [u8]) -> Result<HttEvent<'a>, Error> {
+        if self.station_pool.is_some() { return Err(Error::InvalidFrame); }
         let ev = decode_htt_rx(pkt)?;
         match ev {
             HttEvent::VersionConf { major, minor } => { self.htt_version = (major, minor); }
-            HttEvent::RxFrame { eth, .. } => {
-                if eth.len() >= MIN_ETH_FRAME && eth.len() <= MAX_ETH_FRAME {
-                    let next = (self.rx_tail + 1) % MAX_RX_FRAMES;
-                    if next != self.rx_head {
-                        self.rx_frames[self.rx_tail][..eth.len()].copy_from_slice(eth);
-                        self.rx_lens[self.rx_tail] = eth.len();
-                        self.rx_tail = next;
-                    }
-                }
-            }
+            HttEvent::RxFrame { eth, .. } => self.queue_rx(eth),
             _ => {}
         }
         Ok(ev)

@@ -37,6 +37,10 @@ On the separate Live volume mob57-w7-live01 (abe575cf1 including the management 
 
 The W8 station now negotiates supported rates, submits PEER_ASSOC and requires the matching vdev and AP on PEER_ASSOC_CONF before VDEV_UP. Pairwise and group CCMP installation each require a matching success event. It holds the signed final EAPOL reply until both have succeeded, also waiting for completion on a group rekey. A lost confirmation forces reset. Peer, key and data completion still need handset evidence. Station grants, active channel and peer setup, CE and HTT handling and the wlan connection remain required before a network test.
 
+The combined WMI peer and key changes at 2bb5e4c4c built for both targets on LEG9. All 188 affected host cases passed after fast-test 8dcb26816. The rekey test now checks that the reply stays queued until the firmware confirms the new group key.
+
+The driver side of W8 expects in-order HTT 3.109 indications and reuses only completed, validated and cleared RX slots. It checks the mapped peer, original 802.11 header, Ethernet decapsulation, CCMP result and packet number before admitting ordinary data. Initial EAPOL goes only to the supplicant. The passive diagnostics share the descriptor checks but never repost or deliver a packet. A device dispatcher and an opt-in station client are still required.
+
 ## Related
 
 [NET request](requests-NET.md), [receive diagnostics](100005-MOB-0052-poco-htt-receive.md), [radio](../idl/wlanfm.wit).
