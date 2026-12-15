@@ -1,6 +1,6 @@
 # 100005-MOB-0045 — The POCO C40's own Wi-Fi on MIND's side: RPM votes, SMEM/GLINK/SMP2P, QRTR, the modem's AP services, WLFW and the host driver's path (100005-MOB-0041 W4–W8), written ahead on the host
 
-**Type:** porting, driver · **Owner:** `MOB` (JR510 Wi-Fi, Antigravity and Codex) · **Priority:** P1 · **Status:** in progress (2026-12-15: bounded CE startup, scan handling and optional QRTR storage on the host, MIND service not yet run on the phone) · **Blocked by:** KRN (modem handoff and init grants, below), NET (WPA2 boundary in [requests-NET](requests-NET.md#poco-c40-wcn3990-station-boundary-mob-2026-12-14)) · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
+**Type:** porting, driver · **Owner:** `MOB` (JR510 Wi-Fi, Antigravity and Codex) · **Priority:** P1 · **Status:** in progress (2026-12-15: HTT 3.109 ring, passive WMI survey and optional QRTR storage on the host, MIND service not yet run on the phone) · **Blocked by:** KRN (modem handoff and init grants, below), NET (WPA2 boundary in [requests-NET](requests-NET.md#poco-c40-wcn3990-station-boundary-mob-2026-12-14)) · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -132,13 +132,21 @@ The MIND service now uses a separate QRTR client port for modem DMS, pins its en
 
 ## Copy Engine startup (2026-12-15, hardware acceptance pending)
 
-After mission mode the service can use an exact ICNSS grant and a dedicated 64 KiB DMA grant in slot 5. The nonblocking exchange publishes one descriptor at a time on CE0, CE2 and CE3, checks the firmware rings and indices, and limits each completion to one second. DMA addresses come from the grant. The device must be reset before reusing the pool after a timeout. See the KRN request for that ownership contract. This path ends at WMI READY. It requires the outstanding boot and RAM handoff and storage service, then a separate station data path and NET integration. The earlier software ring model alone could not make descriptors visible to the device.
+After mission mode the service can use an exact ICNSS grant and a dedicated 64 KiB DMA grant in slot 5. The nonblocking exchange publishes one descriptor at a time on CE0, CE2 and CE3, checks the firmware rings and indices, and limits each completion to one second. DMA addresses come from the grant. The device must be reset before reusing the pool after a timeout. See the KRN request for that ownership contract. With only the control pool this path ends at WMI READY. It requires the outstanding boot and RAM handoff and storage service, then a separate station data path and NET integration. The earlier software ring model alone could not make descriptors visible to the device.
 
 ## Scan lifetime and modem routing (2026-12-15, host)
 
 At e146f5eef the WCN host model caps the firmware scan and the local wait at 10 seconds, finishes once on a missing completion even across timer wrap, and ignores a late completion for a previous scan. It checks the receive channel against the requested set, refuses ambiguous elements, preserves a measured signal over an unknown one and keeps the complete receive frame if the caller has too little space. The firmware scan is still not issued by the phone service. A matching station endpoint, transport after READY, key installation and association remain pending.
 
 At 5e240ba02 the service routes QRTR through one router with optional RMTFS. A validated private RAM store enables the modem endpoint (service 14, instance word 1, port 14). A request is served only after HELLO from node 0 and with a free reply slot. Host tests with synthetic volumes covered absence, a wrong peer, trailing bytes, FIFO pressure, read after write and an unchanged source snapshot. The production entry still passes no storage pending KRN's grant and ownership handoff. The phone's flash was not touched. All 41 tests from the seven WCN and QCOM host suites passed. The driver built for both bare-metal targets.
+
+## Opt-in passive transport (2026-12-15, host)
+
+The explicit `passive24` argument after the board compatible value asks for a single four-channel diagnostic, after WMI READY and the DMS address match. This is a test path. It requires the 324 KiB private grant in the [KRN request](requests-KRN.md#poco-c40-jr510-wcn_wifi-boot-image-mmiodma-regions-and-irqs-in-init-mob-2026-12-13). A separate modem handoff and ownership agreement remain necessary. Normal operation leaves the channel set to the station.
+
+At d04fadfcb the release targets built on x86-64 and AArch64. All 48 tests across the seven qcom and wcn host suites passed. The model checks CE1 and CE4, version 3.109, the 127 distinct HTT buffers, grants on EP0, matching dwell and completion, 168 synthetic beacon frames across multiple CE2 wraps, and a stop after 256 total receives. A short grant, wrong version, wrong credits, early completion, missing dwell and timeouts fail. Hardware wrap itself was not established. The JR510 U-Boot probe also passed the host C checks with sanitizers and EL2 QEMU. See [100005-MOB-0041](100005-MOB-0041-poco-c40-own-wifi.md) for the separate bootloader results.
+
+Do not attach the model Ethernet framing to the station. Hardware data needs HTT indications and actual buffer ownership, association and key installation. The MIND service has not run with the radio on this phone yet.
 
 ## Acceptance criteria
 
