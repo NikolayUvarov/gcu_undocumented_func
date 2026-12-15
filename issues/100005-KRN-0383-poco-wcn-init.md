@@ -12,10 +12,10 @@ Add one polled boot service before the shell in handoff 53. Match the exact boar
 
 ## Acceptance criteria
 
-- [ ] Give nothing to a missing, wrong or ambiguous device. No fallback to a generic MMIO grant.
-- [ ] Build both architectures, refuse mismatched handoffs, and exercise service order, board binding and the absence path.
-- [ ] On the POCO C40 reach WMI READY and a passive survey in the MIND user service, retain MIND Link and return to fastboot.
-- [ ] Send the branch, results and outstanding limitations to KRN for review.
+- [x] Give nothing to a missing, wrong or ambiguous device. No fallback to a generic MMIO grant.
+- [x] Build both architectures, refuse mismatched handoffs, and exercise service order, board binding and the absence path.
+- [x] On the POCO C40 reach WMI READY and a passive survey in the MIND user service, retain MIND Link and return to fastboot.
+- [x] Send the branch, results and outstanding limitations to KRN for review.
 
 ## Related
 
@@ -29,3 +29,9 @@ Add one polled boot service before the shell in handoff 53. Match the exact boar
 Two USB Live boots of 0f875c64d on the POCO C40 ran the MIND user service. In both, nine RPM votes succeeded, GLINK opened, WLFW reached mission mode, and WMI READY matched the DMS identity. At 9.338 s and 9.332 s the driver reported 14 and 12 BSS respectively. MIND Link returned live logs at 480 Mbit/s before and after the survey. Each timed return reached stock fastboot. The retained log on this branch contained only U-Boot. Effector was enabled and reported NoNetwork. No association, IP, update or persistence claim.
 
 The first two runs used a temporary handoff number 49. This also identifies a different 62-image layout in the unred branch. Do not mix them. Reserve 53 for this branch, distinct from 49–51 in the other tracks and 52 in the fast-test combination. Replace the loader and kernel together. The kernel checks the number before accepting the image list.
+
+## Review evidence on 2026-12-15
+
+The matching 53 loader and kernel at 4c2c55f466f0db39d6d82232b1bd893cc78fbc02 reached WMI READY at 8.028 s and completed one passive survey at 9.333 s with 11 BSS. MIND Link returned logs before and after the scan. Stock fastboot returned on the timer. The agent was on and reported NoNetwork. No network update on this handset.
+
+The same code revision built for both targets. The host suites for the boot ABI, service order, device binding, Qualcomm IPC and WCN passed (127 tests), as did the AArch64 U-Boot check. On this branch all 52 requested x86 and AArch64 groups passed through Effector on x32, acc1, acc2, rz and i9. The 63 successful executions include repeated builds on different machines. They cover single-CPU tests, networking, updates and rollback in the respective emulated configurations. The branch results do not cover the combined test image or a landing candidate. Sent to KRN for review in c2bb84aaf. The issue stays open pending KRN review.
