@@ -1476,7 +1476,11 @@ fn main(info: &'static BootInfo) {
         // It is taken at the first boot after it, so that a later restart of this slot's own run is not taken for the trial's.
         match plan::newest(updater.records()) {
             Some((_, r)) if !updater.trial && r.slot == plan::other(slot) && !r.confirmed && r.fallback == slot => {
-                if fell_back_taken() == Some(r.sequence) {
+                if plan::incomplete_trial(r, slot, updater.trial) {
+                    updater.failure = format!("slot {} trial accounting incomplete ({} tries left), booted fallback {}: check EFI record writes",
+                                              slot_name(r.slot), r.tries, slot_name(slot));
+                    mind::println!("[UPDATER] {}", updater.failure);
+                } else if fell_back_taken() == Some(r.sequence) {
                     mind::println!("[UPDATER] SLOT {}'S TRIAL FELL BACK TO THIS SLOT AT AN EARLIER BOOT (RECORD {}): WHAT ENDED IT WAS ASKED THEN", slot_name(r.slot), r.sequence);
                 } else {
                     let asked = updater.fell_back(other, info.boot_flags & BOOT_WATCHDOG_RESTARTED != 0);

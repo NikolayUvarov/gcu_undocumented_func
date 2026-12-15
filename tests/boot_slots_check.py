@@ -81,6 +81,26 @@ def quiet_volume(volume, out, updater=None):
     return out
 
 
+def removable_trial(boot, temp, volume):
+    """The same signed A and B on a protected USB disk, then a writable one."""
+    source = quiet_volume(volume, temp / "volume")
+    layout = boot_slots.layout(source, temp / "slots", both=True)
+    image = boot_slots.Image.create(temp / "tries.img", layout)
+    boot_slots.write_next(image, slot="B", fallback="A", tries=1)
+    staged = boot_slots.records(image.path)
+    out = boot(image.path, True)
+    assert "BOOT: CANNOT RECORD THE TRY" in out and "BOOT: SLOT A LOADED\n" in out, out[-3000:]
+    assert "BOOT: SLOT B LOADED" not in out and boot_slots.records(image.path) == staged
+    out = boot(image.path, False)
+    assert "BOOT: SLOT B LOADED ON TRIAL" in out, out[-3000:]
+    _, current = boot_slots.newest(boot_slots.records(image.path))
+    assert current["slot"] == "B" and current["tries"] == 0 and not current["confirmed"], current
+    out = boot(image.path, False)
+    assert "BOOT: SLOT B NOT CONFIRMED, NO TRIES LEFT" in out and "BOOT: SLOT A LOADED\n" in out, out[-3000:]
+    fsck(image)
+    print("PASS: USB write protection keeps both records intact and boots A, writable B counts once then falls back to A", flush=True)
+
+
 def run(boot, temp, volume, label, updater=None):
     temp = Path(temp)
     source = quiet_volume(volume, temp / "volume")
