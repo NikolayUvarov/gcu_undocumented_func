@@ -9,6 +9,7 @@
 #                       directory of the volume's files, or a MIND aarch64 disk image (.img)
 #   --modem-handoff FILE  start the pinned modem in RAM before a --stage --host-seed Live ISO (100005-MOB-0041)
 #   --card-inspect      read the dedicated MIND card prefix through U-Boot and return to stock fastboot
+#   --card-snapshot IMG  copy the original FAT partition to a new private sparse image
 #   --card-compare IMG  read and compare the entire boot partition with a reference image
 #   --card-boot EFI     one session from a provisioned test card, with fresh time and entropy
 #   --host-seed        one fresh seed from this trusted PC for a staged ISO (100005-MOB-0049)
@@ -69,6 +70,7 @@ SD=0; USBHOST=0; GADGET=""; STAGE=0; LOG=0; FETCH_ONLY=0; SWAP=0; SWAP_MINUTES=9
 while (($#)); do
     case "$1" in
         --card-inspect) [[ -z $CARD_MODE ]] || die "choose one card operation"; CARD_MODE=inspect; shift ;;
+        --card-snapshot) [[ -z $CARD_MODE ]] || die "choose one card operation"; CARD_MODE=snapshot; SNAPSHOT="$(realpath "${2:?}")"; shift 2 ;;
         --card-compare) [[ -z $CARD_MODE ]] || die "choose one card operation"; CARD_MODE=compare; REFERENCE="$(realpath "${2:?}")"; shift 2 ;;
         --card-boot) [[ -z $CARD_MODE ]] || die "choose one card operation"; CARD_MODE=boot; ROOT_EFI="$(realpath "${2:?}")"; shift 2 ;;
         --check-catalog) CHECK_CATALOG="$(realpath "${2:?}")"; shift 2 ;;
@@ -307,6 +309,7 @@ if ((STAGE || GADGET)); then
         if [[ -n $CARD_MODE ]]; then
             card_args=("$FASTBOOT")
             [[ $CARD_MODE == boot ]] && card_args+=(--boot "$ROOT_EFI")
+            [[ $CARD_MODE == snapshot ]] && card_args+=(--snapshot "$SNAPSHOT")
             [[ $CARD_MODE == compare ]] && card_args+=(--compare "$REFERENCE")
             card_result=0
             python3 -B "$HERE/sd_session.py" "${card_args[@]}" 2>&1 | tee -a "$OUT_LOG" || card_result=1

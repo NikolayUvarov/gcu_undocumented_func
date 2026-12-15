@@ -67,6 +67,27 @@ class Card:
             raise ValueError("short SD read")
         return data
 
+    def snapshot(self, path):
+        """Save only the FAT partition in a sparse image with the original prefix."""
+        digest = hashlib.sha256()
+        with path.open("xb") as out:
+            os.fchmod(out.fileno(), 0o600)
+            prefix = self.read(0, 64)
+            verify_prefix(prefix)
+            out.write(prefix[:START * SECTOR])
+            for lba in range(START, START + LENGTH, STEP):
+                count = min(STEP, START + LENGTH - lba)
+                if (lba - START) % (8 * STEP) == 0:
+                    self.run("mind_usb keep 600")
+                    print("reading from sector", lba, flush=True)
+                data = self.read(lba, count)
+                out.write(data)
+                digest.update(data)
+            out.truncate(END * SECTOR)
+            out.flush()
+            os.fsync(out.fileno())
+        print("saved FAT16 SHA-256", digest.hexdigest(), flush=True)
+
     def compare(self, image):
         """Compare all bytes in partition one. Never read the log or the store."""
         total = hashlib.sha256()
@@ -105,9 +126,12 @@ if __name__ == "__main__":
     group = ap.add_mutually_exclusive_group()
     group.add_argument("--boot", type=Path, help="expected root EFI loader on a prepared trial card")
     group.add_argument("--compare", type=Path, help="reference image with the original MIND partition")
+    group.add_argument("--snapshot", type=Path, help="copy just the boot partition and prefix to a new local file")
     args = ap.parse_args()
     card = Card(args.fastboot)
     card.inspect()
+    if args.snapshot:
+        card.snapshot(args.snapshot)
     if args.compare:
         card.compare(args.compare)
     if args.boot:
