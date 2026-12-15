@@ -450,3 +450,57 @@ Do not remove power or the card mid-transfer. A partial existing file
 requires separate local correction. A successful transfer establishes
 neither radio operation nor power-loss durability. Manual recovery is
 unchanged from the touch profile.
+
+## Owner-bound WCN input on enrolled microSD (100005-MOB-0064)
+
+Use this experimental build only with a reviewed MIND slot which can
+consume and clear KRN-0383's private 10 MiB window. The profile prepares
+inputs. It does not configure a station, connect to a network or enroll
+a card. The ordinary SD boot and the release file installer are separate
+builds. Never put EFS, an internal storage dump, a serial number or Wi-Fi
+credentials on the card or into an OS image.
+
+The owner supplies a trusted local SHA256SUMS for the paired phone's GPT
+and modem volumes. Only the lines for the 8704-byte primary GPT snapshot
+and the two 3145728-byte modem partitions are used. The helper does not
+open any modem data. Feed the matching serial from a verified private
+source on stdin. Use mode 0600 for inputs and 0700 for directories,
+outside every checkout. Use fresh output and build directories. For
+example, with the owner-only variables already set, run
+
+```sh
+umask 077
+python3 -IB tools/jr510_uboot/radio_pin.py pin "$SUMS" "$BINDING" < "$SERIAL_FILE"
+tools/jr510_uboot/build.sh --sd-wcn "$ROOT_EFI" --radio-pin "$BINDING" --work "$WORK" --out "$PRIVATE_OUTPUT"
+```
+
+Only the unbound template digest is printed. The personalized output
+contains derived commitments, which can help identify the phone. Keep
+both output files and the pin private. A commitment cannot authenticate
+a modified bootloader, a substituted backup or its owner.
+
+The three release artifacts under `/data/firmware/qcom/jr510/` on the
+written test card come from Xiaomi frost V13.0.17.0.RGFRUXM. Use the
+same two-TA and modem pack as `--modem-handoff`, named `modem.pil`, plus
+the two files from `scripts/firmware/jr510.py`. Install these separately,
+never in the image. A missing or changed input leaves radio unavailable.
+The sequence checks the enrolled loader, rotates and verifies the seed,
+then checks all three release digests before considering the eMMC pair.
+The handset serial and primary GPT must match before either private
+partition is read. PIO uses the already configured eMMC host, leaves
+the SD controller and pinmux alone, and restores the argument, block,
+transfer and interrupt-enable registers. It acknowledges interrupts.
+A transfer error can reset the host command and data lines. Bootloader
+diagnostic USB commands and the general internal reader are absent.
+
+The separate Soter authentication stage still uses its read-only RPMB
+service, including temporary partition access changes, a read request
+frame and restoration. It does not authorize a storage or key write.
+A failed modem start requires reset. The USB link remains optional.
+Volume Down within three seconds or Power at the end selects stock
+fastboot. No physical readiness, persistence or network claim follows
+from the synthetic tests.
+
+Run `python3 -B tools/jr510_uboot/test_sd_radio.py` with a C compiler,
+OpenSSL, zlib and sanitizers. Use `check-sd-autoboot.sh WORK` and
+`check-wcn-handoff.sh WORK` for the compiled DTB tests.

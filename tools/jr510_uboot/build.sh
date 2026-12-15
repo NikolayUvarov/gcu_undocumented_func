@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds U-Boot for the POCO C40 (JLQ JR510) and the boot image its bootloader starts from boot_a (100005-MOB-0027).
-# Usage: tools/jr510_uboot/build.sh [--out <dir>] [--work <dir>] [--no-check] [--sd-trial | --sd-autoboot ROOT.EFI | --sd-touch ROOT.EFI | --sd-radio-install ROOT.EFI]
+# Usage: tools/jr510_uboot/build.sh [--out <dir>] [--work <dir>] [--no-check] [--sd-trial | --sd-autoboot ROOT.EFI | --sd-touch ROOT.EFI | --sd-radio-install ROOT.EFI | --sd-wcn ROOT.EFI --radio-pin FILE]
 #   --out <dir>   where u-boot.bin and uboot-jr510.img go (default: dist/jr510)
 #   --work <dir>  where the U-Boot sources are fetched and built (default: ~/.cache/mind/jr510-uboot)
 #   --no-check    do not compare u-boot.bin's SHA-256 with the one recorded below (a new toolchain, a changed patch)
@@ -27,18 +27,22 @@ SD_TRIAL=0
 AUTO_ROOT=""
 TOUCH=0
 INSTALL=0
+RADIO=0
+PIN=""
 while (($#)); do
     case "$1" in
         --out) OUT="$(realpath -m "${2:?--out <dir>}")"; shift 2 ;;
         --work) WORK="$(realpath -m "${2:?--work <dir>}")"; shift 2 ;;
         --no-check) CHECK=0; shift ;;
         --sd-trial) SD_TRIAL=1; shift ;;
-        --sd-autoboot|--sd-touch|--sd-radio-install)
+        --sd-autoboot|--sd-touch|--sd-radio-install|--sd-wcn)
             [[ -z $AUTO_ROOT ]] || { echo "Choose one SD profile" >&2; exit 1; }
             [[ $1 != --sd-touch ]] || TOUCH=1
             if [[ $1 == --sd-radio-install ]]; then TOUCH=1; INSTALL=1; fi
+            [[ $1 != --sd-wcn ]] || RADIO=1
             AUTO_ROOT="$(realpath "${2:?missing ROOT.EFI}")"
             shift 2 ;;
+        --radio-pin) PIN="${2:?missing private radio pin}"; shift 2 ;;
         *) echo "build.sh: unknown option $1 (the usage is at the top of the script)" >&2; exit 1 ;;
     esac
 done
@@ -61,6 +65,15 @@ if ((TOUCH)); then
 fi
 if ((INSTALL)); then
     UBOOT_SHA256="63eb58d0507f5f8cae833627d7e1165f33c13b7b80cef2e38bb055119a451f24"
+fi
+if ((RADIO)); then
+    umask 077
+    [[ -n $PIN && $CHECK == 1 && $OUT != "$WORK/"* && $WORK != "$OUT/"* && $OUT != "$WORK" ]] ||
+        { echo "Use a separate private --out and --radio-pin FILE with checks enabled" >&2; exit 1; }
+    UBOOT_SHA256="02a9129ae678413d62d5ef55d4e1f4968411788b260d03a54f85276f0fdaf63c"
+elif [[ -n $PIN ]]; then
+    echo "Only --sd-wcn can use --radio-pin" >&2
+    exit 1
 fi
 SRC="$WORK/src"
 BUILD="$WORK/build"
@@ -107,6 +120,10 @@ if ((SD_TRIAL)); then
     fi
     if ((INSTALL)); then
         "$SRC/scripts/config" --file "$BUILD/.config" -e MIND_SD_RADIO_FILES --set-val FASTBOOT_BUF_SIZE 0x302E000
+    fi
+    if ((RADIO)); then
+        "$SRC/scripts/config" --file "$BUILD/.config" -e MIND_SD_WCN -d CMD_FASTBOOT -d FASTBOOT_OEM_RUN \
+            -d FASTBOOT_OEM_BOARD -d FASTBOOT_CMD_OEM_CONSOLE -d USB_FUNCTION_FASTBOOT -d USB_GADGET_DOWNLOAD
     fi
     make -s -C "$SRC" O="$BUILD" CROSS_COMPILE="$CROSS" olddefconfig
 fi
@@ -160,6 +177,25 @@ if ((TOUCH)); then
     grep -aq 'novatek,NVT-ts-spi' "$BUILD/u-boot.bin"
 elif grep -q '^CONFIG_MIND_SD_TOUCH=y' "$BUILD/.config"; then
     echo "Unexpected touch provisioning mode" >&2
+    exit 1
+fi
+if ((RADIO)); then
+    grep -qx 'CONFIG_MIND_SD_WCN=y' "$BUILD/.config"
+    if grep -Eq '^CONFIG_(FASTBOOT|CMD_FASTBOOT|USB_FUNCTION_FASTBOOT|USB_GADGET_DOWNLOAD|FASTBOOT_OEM_BOARD|FASTBOOT_OEM_RUN|FASTBOOT_CMD_OEM_CONSOLE)=y' "$BUILD/.config" ||
+       grep -aEq 'mind_emmc_ro|six WCN windows for the staged ISO|private input refused|live-modem|wcn-input$' "$BUILD/u-boot.bin"; then
+        echo "Unexpected diagnostic access in the private profile" >&2
+        exit 1
+    fi
+    SUM="$(sha256sum "$BUILD/u-boot.bin" | cut -d' ' -f1)"
+    echo ">>> unbound U-Boot template SHA-256 $SUM"
+    [[ $SUM == "$UBOOT_SHA256" ]] || { echo "Refused unrecognized WCN template" >&2; exit 1; }
+    [[ ! -e $OUT/uboot-jr510.img && ! -L $OUT/uboot-jr510.img ]] || { echo "Use a fresh private --out" >&2; exit 1; }
+    python3 -IB "$HERE/radio_pin.py" bind "$BUILD/u-boot.bin" "$OUT/u-boot.bin" --pin "$PIN"
+    python3 -IB "$REPO/tools/jr510_probe/build.py" --out "$OUT" --uboot "$OUT/u-boot.bin" >/dev/null
+    echo ">>> Owner-only radio profile ready. Use only on the paired, enrolled POCO."
+    exit 0
+elif grep -q '^CONFIG_MIND_SD_WCN=y' "$BUILD/.config"; then
+    echo "Unexpected SD radio handoff" >&2
     exit 1
 fi
 cp "$BUILD/u-boot.bin" "$OUT/u-boot.bin"

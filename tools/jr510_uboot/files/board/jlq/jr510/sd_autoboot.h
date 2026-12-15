@@ -113,6 +113,7 @@ static bool sd_store(u8 *data)
 }
 
 /* A private directory without a valid file is a failed enrollment. Never recreate it silently. */
+#ifndef CONFIG_MIND_SD_WCN
 static bool sd_enroll(const u8 *packet, u32 size)
 {
 	u8 record[SD_RECORD_BYTES] __aligned(64);
@@ -135,6 +136,8 @@ static bool sd_enroll(const u8 *packet, u32 size)
 	return ok;
 }
 
+#endif
+
 static int do_mind_auto_sd(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
 {
 	u8 record[SD_RECORD_BYTES] __aligned(64), next[32];
@@ -147,8 +150,12 @@ static int do_mind_auto_sd(struct cmd_tbl *cmdtp, int flag, int argc, char *cons
 		return ret;
 	}
 	if (sd_size(SD_PRIVATE, &len) == -ENOENT) {
+#ifdef CONFIG_MIND_SD_WCN
+		printf("MIND SD: enroll with the independent profile first\n");
+#else
 		printf("MIND SD: missing enrollment, opening diagnostics\n");
 		env_set("mind_recover", "1");
+#endif
 		return ret;
 	}
 	if (!sd_read(record)) {
@@ -172,6 +179,13 @@ static int do_mind_auto_sd(struct cmd_tbl *cmdtp, int flag, int argc, char *cons
 	boot_seed.state = 1;
 	if (seed_bind(&boot_seed, sd_root_hash, 1))
 		goto out;
+#ifdef CONFIG_MIND_SD_WCN
+	if (radio_start(env_get("serial#")) < 0) {
+		printf("MIND SD: modem start failed, restart required\n");
+		goto out;
+	}
+	printf("MIND SD: radio %s\n", radio_owned ? "verified" : "unavailable, ordinary boot");
+#endif
 	sd_handoff = true;
 	sd_stamp = utc;
 	printf("MIND SD: loader pinned, seed renewed, PMIC UTC %s\n", utc ? "ready" : "unavailable");

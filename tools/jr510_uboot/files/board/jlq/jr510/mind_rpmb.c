@@ -330,6 +330,40 @@ static int emmc_ro_read(u32 lba, u32 count, u8 *out)
 	return 0;
 }
 
+#ifdef CONFIG_MIND_SD_WCN
+#include <u-boot/crc.h>
+#include "sd_pair.h"
+
+/* No command or caller-supplied address, partition, length or LBA in this build. */
+bool mind_radio_pair(const char *serial, const u8 pin[64])
+{
+	u8 *pair = (u8 *)0xb8000000UL;
+	u32 sectors, en, arg;
+	u16 size, count, xfer;
+	bool ok;
+
+	if (!(readw(EMMC + SD_CLOCK) & BIT(2)) ||
+	    (readl(EMMC + SD_PRESENT) & (PRESENT_CMD_INHIBIT | PRESENT_DAT_INHIBIT)))
+		return false;
+	en = readl(EMMC + SD_INT_EN);
+	size = readw(EMMC + SD_BLKSIZE);
+	count = readw(EMMC + SD_BLKCNT);
+	arg = readl(EMMC + SD_ARG);
+	xfer = readw(EMMC + SD_XFER);
+	writel(0xFFFF00FF, EMMC + SD_INT_EN);
+	ok = !emmc_ro_init(&sectors) && pair_copy(pair, sectors, serial, pin);
+	writel(0xFFFFFFFF, EMMC + SD_INT);
+	writew(size, EMMC + SD_BLKSIZE);
+	writew(count, EMMC + SD_BLKCNT);
+	writel(arg, EMMC + SD_ARG);
+	writew(xfer, EMMC + SD_XFER);
+	writel(en, EMMC + SD_INT_EN);
+	pair_clear(ext_csd, sizeof(ext_csd));
+	if (!ok)
+		pair_clear(pair, 2 * PAIR_BYTES);
+	return ok;
+}
+#else
 static void emmc_ro_stage_buf(ulong bytes, const char *tag, u64 lba, u64 count)
 {
 	u8 sum[SHA256_SUM_LEN];
@@ -484,3 +518,4 @@ out:
 
 U_BOOT_CMD(mind_emmc_ro, 4, 0, do_mind_emmc_ro, "read-only eMMC GPT and partition backup into fastboot buffer",
 	   "info | gpt | bkgpt | part NAME | stage LBA COUNT");
+#endif

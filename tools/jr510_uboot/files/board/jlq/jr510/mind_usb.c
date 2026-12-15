@@ -440,6 +440,7 @@ static int usb_devices(void)
 	return 0;
 }
 
+#ifndef CONFIG_MIND_SD_WCN
 /* The gadget's fastboot ends by itself at a deadline, which `mind_usb keep N` moves; Volume Down ends it too. */
 static ulong fb_deadline __section(".data");
 static struct cyclic_info fb_cyclic;
@@ -453,6 +454,7 @@ static void fb_watch(struct cyclic_info *c)
 	}
 }
 
+#endif
 static int do_mind_usb(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
 {
 	const char *what = argc > 1 ? argv[1] : "info";
@@ -471,6 +473,7 @@ static int do_mind_usb(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 		ret = usb_devices();
 	else if (!strcmp(what, "bind"))
 		ret = usb_bind(!strcmp(arg, "host"));
+#ifndef CONFIG_MIND_SD_WCN
 	else if (!strcmp(what, "keep")) {
 		ulong secs = dectoul(arg, NULL);
 
@@ -478,7 +481,9 @@ static int do_mind_usb(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 		if (secs && !fb_cyclic.name)
 			cyclic_register(&fb_cyclic, fb_watch, 500 * 1000, "mind_usb_keep");
 		printf("USB: the gadget stays %lu s\n", secs);
-	} else
+	}
+#endif
+	else
 		return CMD_RET_USAGE;
 	return ret ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
 }
