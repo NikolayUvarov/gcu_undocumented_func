@@ -371,8 +371,8 @@ fn main(_info: &'static BootInfo) {
                     startup::State::RxDone(r) =>
                         mind::println!("{} W7: HTT INDICATIONS {} COMPLETED {} DIX CANDIDATES {}, NO DELIVERY",
                             TAG, r.indications, r.completed, r.ethernet),
-                    startup::State::PeerReleased =>
-                        mind::println!("{} W7: LOCAL HTT PEER MAP AND UNMAP CONFIRMED, NO ASSOCIATION", TAG),
+                    startup::State::PeerReleased(count) =>
+                        mind::println!("{} W7: LOCAL HTT PEER MAP AND UNMAP CONFIRMED FOR {} IDS, NO ASSOCIATION", TAG, count),
                     startup::State::ChannelStopped =>
                         mind::println!("{} W7: STATION CHANNEL START AND STOP CONFIRMED, NO ASSOCIATION", TAG),
                     startup::State::Failed(e) => {
