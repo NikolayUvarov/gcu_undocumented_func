@@ -3,7 +3,7 @@
 // Ring-3 Wi-Fi service for the POCO C40's integrated Qualcomm WCN3990 behind the JR510 modem (100005-MOB-0045).
 // Init binds each MMIO slot to its node. Check the read-only node table and the capability shapes before W4.
 // Drives W4 (RPM votes over glink-rpm), W5 (SMEM v12, GLINK-SMEM, SMP2P, QRTR, Service Locator, TFTP
-// for wlanmdsp.mbn from SLOT_VFS), W6 (DMS and WLFW), and W7 through WMI READY. Nothing here has run on the phone yet (MC-12.1).
+// for wlanmdsp.mbn from SLOT_VFS), W6 (DMS and WLFW), and W7. On-phone W4–W7 runs used a U-Boot adapter. Ring 3 is pending.
 use core::mem::MaybeUninit;
 use mind::abi::{BootInfo, CAP_KIND_DMA, CAP_KIND_ENDPOINT, SLOT_DEV0, SLOT_MEM, SLOT_VFS};
 use mind::dev::{cap_info, Dma, Mmio};

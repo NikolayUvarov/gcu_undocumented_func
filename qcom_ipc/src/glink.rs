@@ -341,23 +341,7 @@ impl<const BUF: usize> Glink<BUF> {
             write_hdr(&mut hdr[..8], cmd, p.lcid, p.riid);
             hdr[8..12].copy_from_slice(&(chunk as u32).to_le_bytes());
             hdr[12..16].copy_from_slice(&(left as u32).to_le_bytes());
-            pipe.tx_write(&hdr);
-            if chunk > 0 {
-                let padded = align8(chunk);
-                let tail_pad = padded - chunk;
-                if tail_pad == 0 {
-                    pipe.tx_write(&self.tx_buf[p.sent..p.sent + chunk]);
-                } else {
-                    let full_words = chunk & !7;
-                    if full_words > 0 {
-                        pipe.tx_write(&self.tx_buf[p.sent..p.sent + full_words]);
-                    }
-                    let mut last = [0u8; 8];
-                    let rem = chunk - full_words;
-                    last[..rem].copy_from_slice(&self.tx_buf[p.sent + full_words..p.sent + chunk]);
-                    pipe.tx_write(&last);
-                }
-            }
+            pipe.tx_data(&hdr, &self.tx_buf[p.sent..p.sent + chunk]);
             p.sent += chunk;
             wrote_any = true;
             if p.total == 0 { break; }
