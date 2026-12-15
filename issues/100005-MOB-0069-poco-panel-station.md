@@ -29,6 +29,12 @@ Share a single loader, kernel and init profile. Check the signed slot before tra
 - On `038bfac02` after fast-test 5ecca73c6, 280 checks passed in 18 host suites. Both normal four-CPU QEMU runs passed (AArch64 and x86-64). In AAVMF with the pinned SD root, the trial of 14 over 12 booted. An unconfirmed trial and a modified WCN image each fell back to 12. The disposable FAT volume passed fsck. The AAVMF slot order is separate from the physical card.
 - Gaps in the server heartbeat during synchronous staging remain with EFF (requests-EFF.md and message 6050c315a). Confirm the boot record and the operation result before repeating a write.
 
+### Channel 8 timing on the paired phone (2026-12-15 UTC)
+
+With the paired MOB-0068 loader and release 14 A the POCO logged USB service, touch, the Power menu event and passive WMI operation on the same boot. The panel stayed dark (MOB-0070). The UZ survey reported nine BSS and eight WPA2 CCMP candidates. After the explicit 2.4 GHz stream record in 1cffbb203, the radio still returned zero configured TX/RX streams and the same empty TPC tail (112/100, tag 0, no rates, no chains). The VDEV mask is 1 and its maximum is 5 dBm. The separate 240-byte PDEV statistic reports 10 half-dBm. This agreement does not supply the missing table. STOP succeeded. Effector stayed on USB.
+
+The next passive probe changes one timing variable. It requests 120 ms of sleep between VDEV_START confirmation and the single TPC request and records elapsed milliseconds. Compare the logged wait and reply with the immediate query. Keep the same UZ policy, firmware, ACK state, statistics fallback and stop checks. The join path does not wait or use PDEV statistics.
+
 ## Related
 
 [Touch](100005-MOB-0043-poco-c40-wm-at-start-and-touch.md), [station service](100005-MOB-0065-poco-station-service.md), [WCN init](100005-KRN-0383-poco-wcn-init.md), [independent boot](../issues-done/100005-MOB-0063-poco-independent-boot.done).
