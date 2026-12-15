@@ -20,3 +20,18 @@ The personalized microSD needs three fixed release artifacts before independent 
 ## Related
 
 [Touch boot](100005-MOB-0066-poco-enrolled-touch.md) · 100005-MOB-0064 · 100005-MOB-0057
+
+## Progress
+
+- The [installer](../tools/jr510_uboot/README.md#release-file-installer-on-the-touch-sd-100005-mob-0067)
+  at 3cfb779d4 produced a 307200-byte Android boot image with SHA-256
+  `21d17ab72117e2c2c114564274147224399d9d5aca21be09512a0bb33e18ebb3`.
+  Both the MOB-0063 and MOB-0066 builds reproduced the previous pins.
+  Symbol inspection found no modem, TEE or eMMC diagnostics in the installer.
+- All 38 tests under tools/jr510_uboot passed. The simulated transfer covered
+  the stock and JR510 USB labels, exact packet size and dedicated command.
+  The sanitized FAT16 model covered space, wrong geometry, mismatched copies,
+  existing files, changed enrollment, corrupted inputs, readback and short writes.
+  The compiled DTB passed the enrolled SD test and a touch parse using 58eded294.
+- The actual card's free space and the handset transfer remain separate tests.
+  The two slot sizes alone are insufficient to establish free space.

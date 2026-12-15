@@ -1,6 +1,6 @@
 # 100005-MOB-0066 — POCO C40 touch on an enrolled microSD
 
-**Type:** boot · **Owner:** MOB · **Priority:** P1 · **Status:** in progress · **Blocked by:** matching init and physical tests · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1, MC-12.3
+**Type:** boot · **Owner:** MOB · **Priority:** P1 · **Status:** in progress · **Blocked by:** physical panel and restart checks · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -33,4 +33,13 @@ The autonomous SD image lacks SSI1 and GPIO setup for the BOE Novatek panel. Rei
 - The compiled frost DTB passed check-sd-autoboot.sh. A separate host check
   applied touch_tree at 80 MHz to that DTB and used the JR510 node parser of
   58eded294. It saw SSI1, GPIO and the panel clock on USB and local starts.
-  Physical panel operation and recovery still need a handset run.
+
+- On 2026-12-15 at 19:09 UTC the bench operator reported a successful
+  transfer and `continue` with this profile after accepting the JR510
+  device label `Android Fastboot` in a private host helper. Stock used
+  `fastboot` and an empty serialno variable. The operator also reported
+  physical Volume Down recovery to frost, slot A. The input correction
+  is now in 9b573e311 with both device labels covered by synthetic tests.
+  The same single USB serial is still required before and after reset.
+  This test did not validate the corrected wrapper end to end or confirm
+  physical touch input and independent restart.
