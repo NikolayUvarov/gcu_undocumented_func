@@ -2290,6 +2290,10 @@ static int wcn_wmi_start(ulong pool, u32 next, const u8 *svc, u8 ep, const u8 *m
 	return -1;
 }
 
+#ifdef MIND_W7_BENCH
+#include "bench_w7.h"
+#endif
+
 /* This diagnostic owns its memory until reset, including on timeout. */
 static int wcn_htc_probe(bool init, const u8 *mac, bool survey)
 {
@@ -2312,6 +2316,17 @@ static int wcn_htc_probe(bool init, const u8 *mac, bool survey)
 	}
 	memset((void *)pool, 0, reserved);
 	flush_dcache_range(pool, pool + reserved);
+#ifdef MIND_W7_BENCH
+	if (survey) {
+		static bool tried;
+
+		if (tried || !mac || !wcn_unicast(mac))
+			return -1;
+		tried = true;
+		printf("WCN Rust: one passive survey from MIND's W7 driver\n");
+		return jr510_w7(pool, reserved, mac);
+	}
+#endif
 	writel(pool, (void *)(WCN_CE2 + 0x0c));
 	writel(64, (void *)(WCN_CE2 + 0x14));
 	clrbits_le32(WCN_CE2 + 0x18, BIT(18));
