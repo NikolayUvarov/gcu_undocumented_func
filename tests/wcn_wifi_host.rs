@@ -7,8 +7,6 @@
 #[path = "../common/nodes.rs"] mod nodes;
 #[path = "../qcom_ipc/src/shm.rs"]
 pub mod shm;
-#[path = "../qcom_ipc/src/rpm.rs"]
-pub mod rpm;
 #[path = "../qcom_ipc/src/qrtr.rs"]
 pub mod qrtr;
 #[path = "../qcom_ipc/src/qmi.rs"]
@@ -17,7 +15,7 @@ pub mod qmi;
 pub mod rmtfs;
 #[path = "../qcom_ipc/src/tftp.rs"]
 pub mod tftp;
-mod qcom_ipc { pub use crate::{rpm, shm, qmi, qrtr, rmtfs, tftp}; }
+mod qcom_ipc { pub use crate::{shm, qmi, qrtr, rmtfs, tftp}; }
 #[path = "../libmind/src/sha256.rs"]
 mod sha256;
 #[path = "../wcn_wifi/src/firmware.rs"]

@@ -592,3 +592,51 @@ fn jr510_active_sequence_requires_an_exact_positive_response_to_every_request() 
         assert_eq!(count, match fault { 0 => 9, 5 => 0, _ => 5 });
     }
 }
+
+#[test]
+fn polling_peer_never_sees_a_partial_glink_command() {
+    struct Observed {
+        mem: Mem,
+        tx: Fifo,
+        seen: Vec<Vec<u8>>,
+    }
+    impl Shared for Observed {
+        fn len(&self) -> usize { self.mem.len() }
+        fn read32(&self, at: usize) -> u32 { self.mem.read32(at) }
+        fn write32(&mut self, at: usize, value: u32) {
+            self.mem.write32(at, value);
+            if at == self.tx.head {
+                let mut frame = vec![0; self.tx.rx_avail(&self.mem).unwrap()];
+                self.tx.peek(&self.mem, 0, &mut frame);
+                self.seen.push(frame);
+            }
+        }
+    }
+    for (head, n) in [(0, 0), (1000, 11), (1016, 24), (32, 999)] {
+        let (mut ap, mut link, mut peer) = mpss_edge();
+        modem_message(&mut peer, glink::CMD_OPEN, 2, 7, b"IPCRTR\0");
+        ap.poll_one(&mut link).unwrap();
+        modem_message(&mut peer, glink::CMD_OPEN_ACK, 1, 0, &[]);
+        ap.poll_one(&mut link).unwrap();
+        modem_message(&mut peer, glink::CMD_INTENT, 2, 1, &[0, 8, 0, 0, 42, 0, 0, 0]);
+        ap.poll_one(&mut link).unwrap();
+        let tx = link.tx;
+        link.shm.write32(tx.tail, head);
+        link.shm.write32(tx.head, head);
+        link.shm.0.borrow_mut()[tx.data..tx.data + tx.length].fill(0xaa);
+        let mut link = Link {
+            shm: Observed { mem: link.shm, tx, seen: Vec::new() }, tx, rx: link.rx,
+            reserve: link.reserve, door: link.door,
+        };
+        ap.send(&mut link, 1, &vec![0x55; n]).unwrap();
+        let count = n.min(992);
+        assert_eq!(link.shm.seen.len(), 1);
+        let frame = &link.shm.seen[0];
+        assert_eq!(frame.len(), 16 + shm::align8(count));
+        assert_eq!(&frame[..8], &[9, 0, 1, 0, 42, 0, 0, 0]);
+        assert_eq!(&frame[8..12], &(count as u32).to_le_bytes());
+        assert_eq!(&frame[12..16], &((n - count) as u32).to_le_bytes());
+        assert_eq!(&frame[16..16 + count], vec![0x55; count]);
+        assert!(frame[16 + count..].iter().all(|&x| x == 0));
+    }
+}
