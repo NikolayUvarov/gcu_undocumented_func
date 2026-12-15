@@ -574,6 +574,15 @@ impl WcnRadio {
         }
     }
 
+    // A failed transport cannot publish a partial survey or accept another scan before reset.
+    pub(crate) fn transport_failed(&mut self) {
+        self.ready = false;
+        self.scanning = false;
+        self.scan_channels = [0; 3];
+        self.heard[..self.heard_count].fill(HeardBss::EMPTY);
+        self.heard_count = 0;
+    }
+
     fn finish_scan(&mut self) {
         self.scanning = false;
         self.scan_channels = [0; 3];

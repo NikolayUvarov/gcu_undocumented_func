@@ -711,6 +711,31 @@ fn survey_reuses_only_completed_ce2_slots_and_keeps_unique_networks_across_wrap(
 }
 
 #[test]
+fn failed_survey_discards_partial_results_and_never_reports_a_late_completion() {
+    for error in [CeError::Protocol, CeError::Timeout] {
+        let (mut s, mut io, mut m) = begin_survey();
+        for pkt in [survey_scan_event(1, 0), survey_scan_event(8, 2412), test_beacon(1, 1)] {
+            assert_eq!(receive(&mut s, &mut io, &mut m, &pkt), State::Running);
+        }
+        assert_eq!(s.radio.heard().len(), 1);
+        let completion = survey_scan_event(2, 0);
+        let state = if error == CeError::Timeout {
+            s.poll(&mut io, &mut m, 10011)
+        } else {
+            receive(&mut s, &mut io, &mut m, &completion)
+        };
+        assert_eq!(state, State::Failed(error));
+        assert!(!s.radio.scanning && !s.radio.ready);
+        assert!(s.radio.heard().is_empty());
+        s.radio.expire_scan(10012);
+        s.radio.on_wmi_event(&completion[8..]).unwrap();
+        assert_eq!(s.poll(&mut io, &mut m, 10013), state);
+        assert!(s.radio.pop_event().is_none());
+        assert_eq!(s.radio.build_start_scan(&[1], 10014, &mut [0; 512]), Err(wmi_htt::Error::NoLink));
+    }
+}
+
+#[test]
 fn survey_stops_at_the_logical_limit_across_multiple_wraps() {
     let (mut s, mut io, mut m) = begin_survey();
     assert_eq!(receive(&mut s, &mut io, &mut m, &survey_scan_event(1, 0)), State::Running);
@@ -721,6 +746,8 @@ fn survey_stops_at_the_logical_limit_across_multiple_wraps() {
         assert_eq!(state, if i == 255 { State::Failed(CeError::Limit) } else { State::Running });
     }
     assert_eq!(io.read32(ce_base(2) + REG_DR_WR_INDEX), 0);
+    assert!(!s.radio.ready && !s.radio.scanning && s.radio.heard().is_empty());
+    s.radio.expire_scan(10011);
     assert!(s.radio.pop_event().is_none());
 }
 

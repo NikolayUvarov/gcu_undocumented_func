@@ -146,6 +146,8 @@ The explicit `passive24` argument after the board compatible value asks for a si
 
 At d04fadfcb the release targets built on x86-64 and AArch64. All 48 tests across the seven qcom and wcn host suites passed. The model checks CE1 and CE4, version 3.109, the 127 distinct HTT buffers, grants on EP0, matching dwell and completion, 168 synthetic beacon frames across multiple CE2 wraps, and a stop after 256 total receives. A short grant, wrong version, wrong credits, early completion, missing dwell and timeouts fail. Hardware wrap itself was not established. The JR510 U-Boot probe also passed the host C checks with sanitizers and EL2 QEMU. See [100005-MOB-0041](100005-MOB-0041-poco-c40-own-wifi.md) for the separate bootloader results.
 
+The diagnostic has its own CE progress and total deadlines. On a transport error it drops partial BSS results and invalidates READY until reset. It no longer runs the independent ten-second station scan timer, which could otherwise announce a completed scan after a CE fault. Ordinary station scans keep their specified ten-second completion. The failure regression injects an early completion, a long scheduling gap and ring exhaustion.
+
 Do not attach the model Ethernet framing to the station. Hardware data needs HTT indications and actual buffer ownership, association and key installation. The MIND service has not run with the radio on this phone yet.
 
 ## Acceptance criteria

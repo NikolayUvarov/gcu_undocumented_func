@@ -215,7 +215,7 @@ impl Startup {
         self.state = State::Running;
         let result = self.post(io, dma, Pipe::Receive, 0, 0, now);
         if let Err(e) = result {
-            self.state = State::Failed(e);
+            self.fail(e);
         }
         result
     }
@@ -290,9 +290,14 @@ impl Startup {
         });
         let result = self.start_htt(io, dma, now);
         if let Err(e) = result {
-            self.state = State::Failed(e);
+            self.fail(e);
         }
         result
+    }
+
+    fn fail(&mut self, error: Error) {
+        self.radio.transport_failed();
+        self.state = State::Failed(error);
     }
 
     fn start_htt(
@@ -474,7 +479,7 @@ impl Startup {
     pub fn poll(&mut self, io: &mut impl CeBus, dma: &mut impl Pool, now: usize) -> State {
         if self.state == State::Running {
             if let Err(e) = self.advance(io, dma, now) {
-                self.state = State::Failed(e);
+                self.fail(e);
             }
         }
         self.state
