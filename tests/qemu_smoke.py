@@ -19377,6 +19377,12 @@ def effector_update_suite(args):
         (layout / name).parent.mkdir(parents=True, exist_ok=True)
         (layout / name).write_bytes(data)
     # Room for both slots and the bundle the updater holds while it stages.
+    # The check has access to signed metadata only. Processing even a malformed recovery order would fail it.
+    (layout / "update.txt").write_text("source data/catalog\nchannel stable\nautomatic none\n")
+    for name in ("keys/current", "timestamps/stable", "channels/stable", "recovery/stable"):
+        entry = layout / "data/catalog" / name
+        entry.parent.mkdir(parents=True, exist_ok=True)
+        entry.write_bytes(b"must not execute" if name.startswith("recovery/") else (server_tree / name).read_bytes())
     image = boot_slots.Image.create(temp / "effector-update.img", layout, megabytes=256)
     first = boot_slots.records(image.path)
     cpu = ["-cpu", "max" if arch == "aarch64" else "qemu64,+rdrand"]
@@ -19403,6 +19409,12 @@ def effector_update_suite(args):
     vm = VM(args, str(image.path), raw=True, snapshot=False, rtc="utc", ahci=arch == "x86_64", extra=[*cpu, *network])
     try:
         require(vm.command("dmesg -s init", raw=True), "[INIT] MODE: DEVELOPMENT (data/mode.conf)")
+        check = server.queue(agent, "exec_v1", {"command": "update check", "channel": "other", "version": 9, "timeout_seconds": 120})
+        logged(vm, "effector", f"EFFECTOR: ACK {check} completed WITH ITS RESULT ACCEPTED", 180)
+        result = server.operation(check)
+        assert result["status"] == "completed" and result["result"]["stdout"] == "running 5: verified offer 6, not staged", result
+        assert not downloads(check), "check downloaded a payload"
+        print("PASS: effector-update check uses the signed owner channel, without a release or recovery action", flush=True)
         off = server.queue(agent, "update_agent", payload, program="MIND Core")
         server.publish(bundle, command_id=off, bundle=True)
         log = logged(vm, "effector", f"EFFECTOR: ACK {off} failed ACCEPTED", 180)

@@ -44,7 +44,8 @@ Everything 1.1 did stays.
 - **`start_service`, `stop_service`, `restart_service`**: the command's `program_name` is a boot service's name.
 - **`exec_v1` with the exact command `update check`** (100005-MOB-0055) needs the owner's `update check`
   or higher permission and a 2.2 updater. Only the origin crosses the gateway with `apply=false`.
-  Discovery reads the owner's signed channel metadata and can advance trust counters. It returns the running
+  Discovery reads the owner's signed channel metadata and can advance trust counters. It does not process
+  recovery orders or change the slot version floor. It returns the running
   version and either no newer release or a verified offer. A missing source, unavailable channel and rejected
   metadata fail separately. The local log names the verified channel. The result confers no permission to
   transfer release files, install, or reboot. No retry as `update_agent` on older builds. A peer cannot set a

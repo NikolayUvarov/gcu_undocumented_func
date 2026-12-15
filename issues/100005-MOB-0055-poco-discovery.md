@@ -16,6 +16,10 @@ Append discovery to the update interface. Route an exact read-only command to it
 - Denial, expiry, restart and a check on Live neither transfer a release payload nor stage, apply or reboot.
 - Test the gateway, generated calls and session against a signed channel. Show the result locally. End-to-end handset evidence and local consent for a specific release remain required before remote rollout.
 
+## Progress
+
+The 2.2 updater and gateway use the same trust checks as a local check. Discovery skips recovery orders and changes to the slot floor. The normal update client keeps its recovery path. The signed-channel test uses a metadata-only source, an invalid recovery file and conflicting peer fields. The offer is visible through the local updater log and metadata call.
+
 ## Related
 
 [100005-MOB-0048](100005-MOB-0048-poco-effector.md), [750-EFF-0009](750-EFF-0009-system-update.md), [750-UPD-0020](750-UPD-0020-the-gateways-client-of-the-updater.md), [EFF request](requests-EFF.md), [protocol](../docs/effector/protocol.md).
