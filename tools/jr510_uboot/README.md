@@ -207,6 +207,10 @@ before the frame and little-endian IEEE CRC-32 over both after it. Escape 7e and
 The host admits the bench MAC 02:4d:43:50:4f:01, DHCP, gateway ARP and TCP from
 10.0.2.15 to 37.140.216.52 port 443. DNS and host loopback forwarding are disabled.
 The handset checks TLS and the agent policy. This test measures wired transport only.
+The POCO has no usable RTC at this stage. With all three options `--stage --host-seed
+--effector-config FILE` the generated startup script initializes the volatile clock
+from the trusted host UTC at build time. It lags by staging time. Use immediately,
+never reuse this volume as a persistent clock source or as evidence of release freshness.
 
 Run the Rust framing tests with `rustc --edition=2021 --test tests/poco_usb_net_host.rs -o /tmp/poco-frame && /tmp/poco-frame`.
 Build the host filter test with the same compiler flags as the helper using

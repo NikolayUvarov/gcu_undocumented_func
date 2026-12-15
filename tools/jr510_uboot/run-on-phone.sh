@@ -111,6 +111,7 @@ else
 say "building the volume from $SOURCE"
 args=("$SOURCE" --out "$RUN/vendor_boot-mind.img" --minutes "$MINUTES" --mode "$MODE" --gadget "$GADGET")
 [[ -n $EFFECTOR_CONFIG ]] && args+=(--effector-config "$EFFECTOR_CONFIG")
+if ((STAGE && HOST_SEED)) && [[ -n $EFFECTOR_CONFIG ]]; then args+=(--bench-utc); fi
 [[ -n $AUTORUN ]] && args+=(--autorun "$AUTORUN")
 ((SD)) && args+=(--sd)
 ((USBHOST == 1)) && args+=(--usbhost)
