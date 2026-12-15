@@ -20,3 +20,17 @@ The autonomous SD image lacks SSI1 and GPIO setup for the BOE Novatek panel. Rei
 ## Related
 
 [Enrolled SD](100005-MOB-0063-poco-independent-boot.md) · 100005-MOB-0043 · 100005-DRV-0145
+
+## Progress
+
+- The [opt-in profile](../tools/jr510_uboot/README.md#enrolled-sd-with-boe-touch-100005-mob-0066)
+  built in 69c0649f9 with the previous EFI pin. A separate rebuild of the
+  original MOB-0063 profile retained its U-Boot and Android image digests.
+- At 7ad11b029 all 36 host tests under tools/jr510_uboot passed. This includes
+  simulated USB handover from stock with an empty serialno, multiple-device
+  refusal, wrong size, failed reads and writes, stale card state and two
+  firmware pins. The mock FAT installer passed ASan and UBSan.
+- The compiled frost DTB passed check-sd-autoboot.sh. A separate host check
+  applied touch_tree at 80 MHz to that DTB and used the JR510 node parser of
+  58eded294. It saw SSI1, GPIO and the panel clock on USB and local starts.
+  Physical panel operation and recovery still need a handset run.
