@@ -24,6 +24,42 @@ static u32 get32(const u8 *p)
 
 #include "files/board/jlq/jr510/htc_probe.h"
 
+#define RMTFS_DMA_BASE 0xb4000000UL
+#define RMTFS_DMA_SIZE 0x300000UL
+#include "files/board/jlq/jr510/rmtfs_probe.h"
+
+static void check_storage(void)
+{
+	struct storage_peer peer = { 0 };
+	u8 open[] = { 0, 1, 0, 1, 0, 18, 0, 1, 15, 0, '/', 'b', 'o', 'o', 't', '/',
+		      'm', 'o', 'd', 'e', 'm', '_', 'f', 's', '1' };
+	u8 alloc[] = { 0, 2, 0, 4, 0, 14, 0, 1, 4, 0, 1, 0, 0, 0, 2, 4, 0, 0, 0, 0x30, 0 };
+	u8 io[] = { 0, 3, 0, 3, 0, 31, 0, 1, 4, 0, 2, 0, 0, 0, 2, 1, 0, 0,
+		    3, 13, 0, 1, 2, 0, 0, 0, 0, 4, 0, 0xb4, 0xfe, 0x17, 0, 0, 4, 1, 0, 1 };
+
+	assert(!storage_request(&peer, 14, alloc, sizeof(alloc)));
+	assert(storage_request(&peer, 14, open, sizeof(open)));
+	open[24] = '2';
+	assert(!storage_request(&peer, 15, open, sizeof(open)));
+	assert(storage_request(&peer, 14, open, sizeof(open)));
+	assert(!storage_request(&peer, 14, io, sizeof(io)));
+	assert(storage_request(&peer, 14, alloc, sizeof(alloc)));
+	assert(storage_request(&peer, 14, io, sizeof(io)));
+	for (u32 i = 0; i < sizeof(io); i++)
+		assert(!storage_request(&peer, 14, io, i));
+	io[37] = 2;
+	assert(!storage_request(&peer, 14, io, sizeof(io)));
+	io[37] = 0;
+	io[30]++;
+	assert(!storage_request(&peer, 14, io, sizeof(io)));
+	io[30]--;
+	io[29] = 0;
+	assert(!storage_request(&peer, 14, io, sizeof(io)));
+	io[29] = 0xb4;
+	io[34] = 1;
+	assert(!storage_request(&peer, 14, io, sizeof(io)));
+}
+
 static void check_survey(void)
 {
 	u8 done[40] = {1, 0, 32, 0, 0, 0, 0, 0, 1, 48, 0, 0, 24, 0, 36, 0, 2};
@@ -270,6 +306,7 @@ int main(void)
 	check_dms();
 	check_htc();
 	check_survey();
+	check_storage();
 	puts("JR510 HTC and WLFW request layouts, READY ordering and response checks passed");
 	return 0;
 }
