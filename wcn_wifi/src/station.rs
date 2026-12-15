@@ -144,6 +144,8 @@ impl<'a> Station<'a> {
         self.deliver(&mut step, &reply[..n], now)
     }
 
+    pub fn waiting(&self) -> usize { if self.linked() { self.radio.pending_rx_frames() } else { 0 } }
+
     pub fn event(&mut self) -> Option<RadioEvent> { self.radio.pop_event() }
 
     pub fn leave(&mut self) -> Result<(), Error> { self.disconnect(0) }
