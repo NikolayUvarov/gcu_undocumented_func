@@ -47,7 +47,7 @@ def send(directory, fastboot, serial, radio=False):
     def run(*args, check=True):
         base = ["sudo", "-n", fastboot]
         devices = subprocess.run([*base, "devices"], timeout=10, capture_output=True, text=True, check=True)
-        if not re.fullmatch(serial + r"[ \t]+fastboot[ \t]*\n?", devices.stdout):
+        if not re.fullmatch(serial + r"[ \t]+(?:fastboot|Android Fastboot)[ \t]*\n?", devices.stdout):
             raise ValueError("expected only the stock handset")
         return subprocess.run([*base, "-s", serial, *args], timeout=120 if radio else 60, capture_output=True, text=True, check=check)
 

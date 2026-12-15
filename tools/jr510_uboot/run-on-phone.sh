@@ -183,7 +183,7 @@ panel_serial=""
 panel_device() {
     local devices
     devices="$(sudo -n "$FASTBOOT" devices 2>/dev/null)" || return 1
-    [[ ${devices%$'\r'} =~ ^([a-zA-Z0-9]{1,31})[[:blank:]]+fastboot[[:blank:]]*$ ]] || return 1
+    [[ ${devices%$'\r'} =~ ^([a-zA-Z0-9]{1,31})[[:blank:]]+(fastboot|Android[[:blank:]]Fastboot)[[:blank:]]*$ ]] || return 1
     printf '%s' "${BASH_REMATCH[1]}"
 }
 fb() {
