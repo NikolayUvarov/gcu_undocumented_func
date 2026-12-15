@@ -397,3 +397,122 @@ fn glink_handles_iid_zero_35_remote_intents_and_rpm_feat_zero() {
         assert_eq!(md3.poll_one(&mut md3_l).unwrap(), None);
     }
 }
+
+fn mpss_edge() -> (Glink<2048>, Link<Mem, Bell>, Link<Mem, Bell>) {
+    let mem = Mem::new(4096);
+    let tx = Fifo { tail: 0, head: 4, data: 64, length: 1024 };
+    let rx = Fifo { tail: 8, head: 12, data: 1088, length: 1024 };
+    let mut link = Link { shm: mem.clone_handle(), tx, rx, reserve: 16, door: Bell::new() };
+    let (mut peer, _) = peer_link(mem, tx, rx, 16);
+    let mut ap = Glink::jr510_mpss();
+    ap.start(&mut link).unwrap();
+    for (cmd, feat) in [(glink::CMD_VERSION, 7), (glink::CMD_VERSION_ACK, 1)] {
+        modem_message(&mut peer, cmd, 1, feat, &[]);
+        ap.poll_one(&mut link).unwrap();
+    }
+    assert!(ap.intent_reuse());
+    assert_eq!(ap.open_channel(&mut link, b"IPCRTR"), Ok(1));
+    (ap, link, peer)
+}
+
+fn modem_message(peer: &mut Link<Mem, Bell>, cmd: u16, id: u16, arg: u32, data: &[u8]) {
+    let mut buf = vec![0; 8 + shm::align8(data.len())];
+    buf[..2].copy_from_slice(&cmd.to_le_bytes());
+    buf[2..4].copy_from_slice(&id.to_le_bytes());
+    buf[4..8].copy_from_slice(&arg.to_le_bytes());
+    buf[8..8 + data.len()].copy_from_slice(data);
+    peer.tx.write(&mut peer.shm, &buf);
+}
+
+#[test]
+fn jr510_boot_admits_only_the_two_channels_from_the_phone_trace() {
+    let (mut ap, mut link, mut peer) = mpss_edge();
+    let channels = ["glink_ssr", "IPCRTR", "SSM_RTR_MODEM_APPS", "apr_voice_svc", "LOOPBACK_CTL_MPSS",
+                    "DS", "DATA1", "DATA2", "DATA3", "DATA4", "DATA11"];
+    for (i, name) in channels.iter().enumerate() {
+        let mut data = name.as_bytes().to_vec();
+        data.push(0);
+        let before = peer.rx.rx_avail(&peer.shm);
+        modem_message(&mut peer, glink::CMD_OPEN, i as u16 + 1, data.len() as u32, &data);
+        assert_eq!(ap.poll_one(&mut link), Ok(None));
+        if i >= 2 {
+            assert_eq!(ap.channel_by_name(name.as_bytes()), None);
+            assert_eq!(peer.rx.rx_avail(&peer.shm), before);
+        }
+        if i == 2 {
+            for id in [1, 2] {
+                modem_message(&mut peer, glink::CMD_OPEN_ACK, id, 0, &[]);
+                assert_eq!(ap.poll_one(&mut link), Ok(Some(Event::ChannelOpened { lcid: id })));
+                assert!(ap.is_channel_open(id));
+            }
+        }
+    }
+    assert_eq!(ap.channel_by_name(b"glink_ssr"), Some(2));
+    assert_eq!(ap.open_channel(&mut link, b"DATA1"), Err(glink::Error::BadName));
+    modem_message(&mut peer, glink::CMD_OPEN_ACK, 1, 0, &[]);
+    assert_eq!(ap.poll_one(&mut link), Ok(None));
+    modem_message(&mut peer, glink::CMD_OPEN, 3, 7, b"IPCRTR\0");
+    assert_eq!(ap.poll_one(&mut link), Err(glink::Error::Protocol(glink::CMD_OPEN)));
+}
+
+fn fragment(peer: &mut Link<Mem, Bell>, cmd: u16, id: u16, iid: u32, left: u32) {
+    let mut buf = [1; 16];
+    buf[..4].copy_from_slice(&8u32.to_le_bytes());
+    buf[4..8].copy_from_slice(&left.to_le_bytes());
+    modem_message(peer, cmd, id, iid, &buf);
+}
+
+#[test]
+fn jr510_ipcrtr_matches_offered_buffers_and_continuations_before_delivery() {
+    use glink::{CMD_TX_DATA as FIRST, CMD_TX_DATA_CONT as MORE};
+    for (first, cmd, id, iid, left) in [
+        (true, MORE, 2, 1, 0), (false, MORE, 2, 1, 0), (true, MORE, 2, 2, 0),
+        (true, MORE, 2, 1, 1), (true, FIRST, 2, 1, 0), (true, MORE, 1, 1, 0),
+        (false, FIRST, 2, 2, 0), (false, FIRST, 2, 1, 9),
+    ] {
+        let (mut ap, mut link, mut peer) = mpss_edge();
+        for (rcid, name) in [(1, &b"glink_ssr\0"[..]), (2, &b"IPCRTR\0"[..])] {
+            modem_message(&mut peer, glink::CMD_OPEN, rcid, name.len() as u32, name);
+            ap.poll_one(&mut link).unwrap();
+            modem_message(&mut peer, glink::CMD_OPEN_ACK, 3 - rcid, 0, &[]);
+            ap.poll_one(&mut link).unwrap();
+        }
+        assert_eq!(ap.offer_intent(&mut link, 1, 16), Ok(1));
+        if first {
+            fragment(&mut peer, FIRST, 2, 1, 8);
+            assert_eq!(ap.poll_one(&mut link), Ok(None));
+        }
+        fragment(&mut peer, cmd, id, iid, left);
+        if (first, cmd, id, iid, left) == (true, MORE, 2, 1, 0) {
+            assert_eq!(ap.poll_one(&mut link), Ok(Some(Event::Data { lcid: 1, len: 16 })));
+            assert_eq!(ap.last_rx(), &[1; 16]);
+        } else {
+            assert_eq!(ap.poll_one(&mut link), Err(glink::Error::Protocol(cmd)));
+            assert!(ap.last_rx().is_empty());
+        }
+    }
+}
+
+#[test]
+fn jr510_backpressure_keeps_open_and_data_until_their_reply_fits() {
+    let (mut ap, mut link, mut peer) = mpss_edge();
+    let reserve = link.reserve;
+    link.reserve = link.tx.length;
+    modem_message(&mut peer, glink::CMD_OPEN, 2, 7, b"IPCRTR\0");
+    assert_eq!(ap.poll_one(&mut link), Ok(None));
+    assert_eq!(link.rx.rx_avail(&link.shm), Some(16));
+    link.reserve = reserve;
+    assert_eq!(ap.poll_one(&mut link), Ok(None));
+    modem_message(&mut peer, glink::CMD_OPEN_ACK, 1, 0, &[]);
+    assert_eq!(ap.poll_one(&mut link), Ok(Some(Event::ChannelOpened { lcid: 1 })));
+    ap.offer_intent(&mut link, 1, 8).unwrap();
+    fragment(&mut peer, glink::CMD_TX_DATA, 2, 1, 0);
+    link.reserve = link.tx.length;
+    assert_eq!(ap.poll_one(&mut link), Ok(None));
+    assert_eq!(link.rx.rx_avail(&link.shm), Some(24));
+    assert!(ap.last_rx().is_empty());
+    link.reserve = reserve;
+    assert_eq!(ap.poll_one(&mut link), Ok(Some(Event::Data { lcid: 1, len: 8 })));
+    assert_eq!(link.rx.rx_avail(&link.shm), Some(0));
+    assert_eq!(ap.poll_one(&mut link), Ok(None));
+}

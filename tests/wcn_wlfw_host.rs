@@ -407,3 +407,27 @@ fn malformed_capabilities_cannot_select_the_default_board() {
         assert!(matches!(client.stage, Stage::Failed(_)));
     }
 }
+
+
+#[test]
+fn modem_boot_deadlines_cover_discovery_silence_and_the_whole_address_exchange() {
+    let start = usize::MAX - 9;
+    let mut boot = wlfw::BootTimer::new(start);
+    assert!(!boot.expired(Stage::Init, false, start.wrapping_add(34_999)));
+    assert!(boot.expired(Stage::Init, false, start.wrapping_add(35_000)));
+    let mut boot = wlfw::BootTimer::new(0);
+    assert!(!boot.expired(Stage::WaitCap, false, 32_000));
+    assert!(boot.expired(Stage::WaitCap, false, 42_000));
+    let mut boot = wlfw::BootTimer::new(0);
+    assert!(!boot.expired(Stage::WaitFwReady, true, 2_000));
+    assert!(!boot.expired(Stage::WaitDms, false, 6_000));
+    assert!(!boot.expired(Stage::NeedMac, false, 9_000));
+    assert!(boot.expired(Stage::WaitMac, false, 12_000));
+    let mut boot = wlfw::BootTimer::new(0);
+    for (i, stage) in [Stage::WaitIndRegister, Stage::WaitMsaInfo, Stage::WaitMsaReady, Stage::WaitCap].into_iter().enumerate() {
+        assert!(!boot.expired(stage, false, 33_000 + 7_000 * i));
+    }
+    assert!(boot.expired(Stage::NeedBdf, false, 60_000));
+    let mut ready = wlfw::BootTimer::new(0);
+    assert!(!ready.expired(Stage::MissionReady, false, 600_000));
+}
