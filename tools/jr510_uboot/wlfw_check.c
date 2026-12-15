@@ -33,6 +33,12 @@ static void check_survey(void)
 	u8 notice[28] = {1, 2, 20, 0, 8, 0, 0, 0, 31, 64, 0, 0, 4, 0, 24, 3};
 	bool credit = false;
 
+	u8 grant[16] = {0, 2, 8, 0, 8, 0, 0, 0, 1, 4, 0, 0, 1, 1, 0, 0};
+
+	assert(survey_credit(grant, 16, &credit) && credit);
+	credit = false;
+	grant[12] = 2;
+	assert(!survey_credit(grant, 16, &credit) && !credit);
 	notice[20] = notice[24] = notice[25] = 1;
 	notice[21] = 4;
 	assert(survey_event(notice, 28, &b) == 0 && b == 0);
@@ -142,6 +148,11 @@ static void check_htc(void)
 	assert(wmi_init[0] == 1 && wmi_init[8] == 1 && get16(wmi_init + 14) == 74);
 	assert(htc_credit_only(credit, 16, 1));
 	assert(!htc_credit_only(credit, 15, 1));
+	credit[0] = 0;
+	assert(htc_credit_only(credit, 16, 1));
+	credit[12] = 2;
+	assert(!htc_credit_only(credit, 16, 1));
+	credit[0] = credit[12] = 1;
 	assert(htc_wmi_event(radio, 52, 1) == 2);
 	radio[12] = 32;
 	assert(htc_wmi_event(radio, 52, 1) < 0);
