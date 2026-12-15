@@ -38,6 +38,30 @@ pub fn desktop<E>(mut live: impl FnMut() -> Result<Option<u64>, ()>, focus: impl
     }
 }
 
+// Attention and the Menu key travel in separate queues. Only an immediately interrupted desktop can return.
+#[derive(Default)]
+pub struct ReturnTo {
+    pending: Option<(u64, usize, u64)>,
+    desktop: Option<(u64, usize)>,
+}
+
+impl ReturnTo {
+    pub fn background(&mut self, pid: u64, console: usize, now: u64) {
+        self.pending = Some((pid, console, now));
+    }
+
+    pub fn opened(&mut self, console: usize, now: u64) {
+        self.desktop = self.pending.take().and_then(|(pid, owner, at)| {
+            (owner == console && now.saturating_sub(at) <= 500).then_some((pid, owner))
+        });
+    }
+
+    pub fn dismiss(&mut self, console: usize) -> Option<u64> {
+        self.pending = None;
+        self.desktop.take().and_then(|(pid, owner)| (owner == console).then_some(pid))
+    }
+}
+
 impl Menu {
     pub fn expired(self, now: u64) -> bool { now >= self.until }
 

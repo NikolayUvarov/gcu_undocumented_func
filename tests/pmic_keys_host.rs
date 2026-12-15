@@ -83,11 +83,11 @@ fn volume_down_is_pons_resin() {
 }
 
 #[test]
-fn power_briefly_is_attention_and_long_fires_once() {
+fn power_briefly_is_a_tap_and_long_fires_once() {
     let power = Sample::from(Some(keys::PON_POWER), Some(1));
     let mut keys = Keys::new();
     let outs = run(&mut keys, &[(power, 0), (power, 20), (power, 300), (idle(), 320), (idle(), 340)]);
-    assert_eq!(outs, vec![(20, Out::PowerDown), (340, Out::Attention)]);
+    assert_eq!(outs, vec![(20, Out::PowerDown), (340, Out::PowerTap)]);
     let mut keys = Keys::new();
     let mut polls = vec![(power, 0)];
     for t in (20..=3000).step_by(20) { polls.push((power, t)); }
@@ -99,7 +99,7 @@ fn power_briefly_is_attention_and_long_fires_once() {
 #[test]
 fn releasing_at_the_two_second_boundary_never_loses_the_press() {
     let power = Sample::from(Some(keys::PON_POWER), Some(1));
-    for (elapsed, expected) in [(1999, Out::Attention), (2000, Out::PowerHeld), (2001, Out::PowerHeld)] {
+    for (elapsed, expected) in [(1999, Out::PowerTap), (2000, Out::PowerHeld), (2001, Out::PowerHeld)] {
         let polls = [(power, 0), (power, 20), (power, 1980), (idle(), elapsed), (idle(), elapsed + 50)];
         assert_eq!(run(&mut Keys::new(), &polls), vec![(20, Out::PowerDown), (elapsed + 50, expected)]);
     }
@@ -208,7 +208,7 @@ fn a_single_five_second_hold_opens_the_menu_without_starting_wm() {
     for t in (5120..=5300).step_by(20) {
         keys.poll(if t < 5240 { power } else { idle() }, t, &mut |event| match event {
             Out::PowerDown => {}
-            Out::Attention => assert_eq!(Menu::press(&mut menu, Tap, t), Some(Item::Wm)),
+            Out::PowerTap => assert_eq!(Menu::press(&mut menu, Tap, t), Some(Item::Wm)),
             _ => panic!("unexpected event: {event:?}"),
         });
     }
@@ -274,6 +274,19 @@ fn owner_shortcut_has_no_character_or_enter_and_only_one_press() {
     assert!(decoded[0].shift());
     assert_eq!(decoded[0].char(), None);
     assert_eq!(abi::event_byte(decoded[0].0), 0);
+}
+
+#[test]
+fn menu_returns_only_the_immediately_interrupted_desktop_on_its_own_console_once() {
+    let mut back = keymenu::ReturnTo::default();
+    back.opened(0, 10);
+    assert_eq!(back.dismiss(0), None);
+    for (opened, closed, delay, want) in [(1, 1, 7, Some(37)), (1, 2, 7, None), (2, 1, 7, None), (1, 1, 501, None)] {
+        back.background(37, 1, 200);
+        back.opened(opened, 200 + delay);
+        assert_eq!(back.dismiss(closed), want);
+        assert_eq!(back.dismiss(1), None);
+    }
 }
 
 #[test]
