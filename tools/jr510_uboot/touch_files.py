@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
@@ -30,12 +31,33 @@ def packet(directory):
     return data
 
 
-def send(directory, fastboot):
+def send(directory, fastboot, serial):
+    if not re.fullmatch("[A-Za-z0-9]{1,31}", serial):
+        raise ValueError("one stock USB serial is required on stdin")
+
+    def run(*args, check=True):
+        base = ["sudo", "-n", fastboot]
+        devices = subprocess.run([*base, "devices"], timeout=10, capture_output=True, text=True, check=True)
+        if not re.fullmatch(serial + r"[ \t]+fastboot[ \t]*\n?", devices.stdout):
+            raise ValueError("expected only the stock handset")
+        return subprocess.run([*base, "-s", serial, *args], timeout=60, capture_output=True, text=True, check=check)
+
+    def var(name, required=True):
+        result = run("getvar", name, check=required)
+        lines = (result.stdout + "\n" + result.stderr).splitlines()
+        values = [s[len(name)+1:].strip() for s in lines if s.startswith(name + ":")]
+        if not required and not values:
+            return ""
+        if len(values) != 1:
+            raise ValueError("unexpected fastboot response")
+        return values[0]
+
+    if (var("product") != "jr510" or var("serialno", False) not in ("", serial)
+            or not re.fullmatch(r"0[xX]0{0,3}3[aA]000", var("max-download-size"))):
+        raise ValueError("unexpected panel window")
+
     data = packet(directory)
     fd = os.memfd_create("poco-touch", os.MFD_CLOEXEC)
-
-    def run(*args):
-        subprocess.run(["sudo", "-n", fastboot, *args], timeout=60, check=True)
 
     try:
         if os.write(fd, data) != 2 * SIZE:
@@ -57,7 +79,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         if args.send:
-            send(args.directory, args.send)
+            send(args.directory, args.send, sys.stdin.read(33).strip())
         else:
             packet(args.directory)
     except (OSError, ValueError, subprocess.SubprocessError):
