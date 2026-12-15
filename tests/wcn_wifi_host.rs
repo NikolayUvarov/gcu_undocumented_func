@@ -1285,3 +1285,152 @@ fn station_exchange_is_bounded_by_time_pool_and_receive_count() {
     for _ in 0..63 { assert_eq!(receive(&mut s, &mut io, &mut m, &test_beacon(1, 9)), State::Running); }
     assert_eq!(receive(&mut s, &mut io, &mut m, &test_beacon(1, 9)), State::Failed(CeError::Limit));
 }
+
+#[test]
+fn reorder_capability_comes_only_from_the_first_service_array() {
+    for (offset, value, expected) in [(248, 2, true), (248, 1, false), (192, 2, false), (320, 2, false)] {
+        let mut s = service();
+        s[offset] = value;
+        let mut r = WcnRadio::new();
+        assert!(r.on_wmi_event(&s[..315]).is_err());
+        assert!(!r.full_reorder);
+        r.on_wmi_event(&s).unwrap();
+        assert_eq!(r.full_reorder, expected);
+    }
+    assert_eq!(startup::mode("qcom,icnss passive24-rx"), Some(startup::Mode::Receive));
+    assert_eq!(startup::mode("passive24-repeat passive24-rx"), None);
+}
+
+fn rx_ready(queued: u32) -> (Startup, Bank, Memory) {
+    let (mut s, mut io, m) = after_survey(true);
+    s.radio.full_reorder = true;
+    io.write32(ce_base(1) + REG_CURRENT_SRRI, 1);
+    io.write32(ce_base(1) + REG_SR_WR_INDEX, 1 + queued);
+    (s, io, m)
+}
+
+fn indication(m: &mut Memory, slots: &[usize]) -> Vec<u8> {
+    let mut msg = vec![0x12, 0, 1, 0, 0, 0, slots.len() as u8, 0];
+    for &slot in slots {
+        let offset = startup::POOL_SIZE + 4096 + slot * 2048;
+        msg.extend_from_slice(&(m.base() + offset as u64).to_le_bytes());
+        msg.extend_from_slice(&[64, 0, 0, 0]);
+        m.store(offset + 4, 1 << 31);
+        m.store(offset + 28, 64);
+        m.store(offset + 36, 2 << 8);
+        m.store(offset + 64, 3 << 14);
+    }
+    htc_packet(2, &msg)
+}
+
+fn deliver_htt(s: &mut Startup, io: &mut Bank, m: &mut Memory, packet: &[u8]) -> State {
+    let ce = ce_base(1);
+    let index = io.read32(ce + REG_CURRENT_DRRI);
+    let desc = 1024 + index as usize * 16;
+    assert_eq!(io.read32(ce + REG_DR_WR_INDEX), index + 1);
+    assert_eq!(m.load(desc) as u64, m.base() + 49152);
+    for (i, word) in packet.chunks_exact(4).enumerate() {
+        m.store(49152 + 4*i, u32::from_le_bytes(word.try_into().unwrap()));
+    }
+    m.store(desc + 8, packet.len() as u32);
+    io.write32(ce + REG_CURRENT_DRRI, index + 1);
+    io.write32(ce + REG_CURRENT_SRRI, index + 1);
+    s.poll(io, m, 10)
+}
+
+#[test]
+fn rx_requires_reorder_idle_ce1_and_a_whole_private_grant() {
+    let (mut s, mut io, mut m) = after_survey(true);
+    assert_eq!(s.check_receive(&mut io, &mut m, 10), Err(CeError::Peer));
+    s.radio.full_reorder = true;
+    m.0 += 4096;
+    assert_eq!(s.check_receive(&mut io, &mut m, 10), Err(CeError::Pool));
+    assert_eq!(io.read32(ce_base(1) + REG_DR_WR_INDEX), 1);
+    for (reg, value) in [(REG_DR_WR_INDEX, 2), (REG_CURRENT_DRRI, 2), (REG_CURRENT_SRRI, 2), (REG_SR_WR_INDEX, 32)] {
+        let (mut s, mut io, mut m) = rx_ready(1);
+        io.write32(ce_base(1) + reg, value);
+        assert_eq!(s.check_receive(&mut io, &mut m, 10), Err(CeError::Index));
+        assert!(!s.radio.ready);
+    }
+    let (mut s, mut io, mut m) = rx_ready(0);
+    s.check_receive(&mut io, &mut m, 10).unwrap();
+    assert_eq!(s.state, State::RxDone(Default::default()));
+    assert_eq!(io.read32(ce_base(1) + REG_DR_WR_INDEX), 1);
+    assert_eq!(s.check_receive(&mut io, &mut m, 10), Err(CeError::Busy));
+}
+
+#[test]
+fn htt_reuses_only_the_inbox_and_keeps_the_network_closed() {
+    let (mut s, mut io, mut m) = rx_ready(2);
+    let first = indication(&mut m, &[126, 0, 17]);
+    let last = indication(&mut m, &[16, 25]);
+    m.store(65536 + 4096 + 17*2048 + 4, (1 << 31) | (1 << 30));
+    m.store(65536 + 4096 + 16*2048 + 36, 1 << 8);
+    m.store(65536 + 4096 + 25*2048 + 64, 1 << 14);
+    let saved = m.1[51200/4..].to_vec();
+    s.check_receive(&mut io, &mut m, 10).unwrap();
+    assert_eq!(deliver_htt(&mut s, &mut io, &mut m, &first), State::Running);
+    let State::RxDone(r) = deliver_htt(&mut s, &mut io, &mut m, &last) else { panic!() };
+    assert_eq!((r.indications, r.completed, r.ethernet), (2, 5, 2));
+    assert_eq!(s.radio.pending_rx_frames(), 0);
+    assert_eq!(s.radio.joined_bssid, 0);
+    assert_eq!(&m.1[51200/4..], &saved);
+    assert_eq!(io.read32(ce_base(4) + REG_SR_WR_INDEX), 2);
+}
+
+#[test]
+fn htt_rejects_invalid_headers_foreign_addresses_and_incomplete_slots() {
+    for (at, value) in [(0,1), (1,2), (2,8), (8,1), (9,32), (9,64), (12,1), (13,1),
+                        (14,0), (14,2), (16,1), (20,1), (24,0), (25,7), (27,1)] {
+        let (mut s, mut io, mut m) = rx_ready(1);
+        s.check_receive(&mut io, &mut m, 10).unwrap();
+        let mut p = indication(&mut m, &[0]);
+        p[at] = value;
+        assert!(matches!(deliver_htt(&mut s, &mut io, &mut m, &p), State::Failed(_)), "byte {at}");
+        assert_eq!(s.radio.pending_rx_frames(), 0);
+        assert!(!s.radio.ready);
+    }
+    for addr in [0u64, 0xb7010800, 0xb7011001, 0xb7050800, 0x1b7011000, u64::MAX] {
+        let (mut s, mut io, mut m) = rx_ready(1);
+        s.check_receive(&mut io, &mut m, 10).unwrap();
+        let mut p = indication(&mut m, &[0]);
+        p[16..24].copy_from_slice(&addr.to_le_bytes());
+        assert_eq!(deliver_htt(&mut s, &mut io, &mut m, &p), State::Failed(CeError::Descriptor));
+    }
+    let (mut s, mut io, mut m) = rx_ready(1);
+    s.check_receive(&mut io, &mut m, 10).unwrap();
+    let pkt = indication(&mut m, &[1, 0]);
+    m.store(65536 + 4096 + 4, 0);
+    assert_eq!(deliver_htt(&mut s, &mut io, &mut m, &pkt), State::Failed(CeError::Descriptor));
+}
+
+#[test]
+fn same_slot_cannot_complete_twice_and_ce1_has_a_deadline_and_a_quota() {
+    for multiple in [false, true] {
+        let (mut s, mut io, mut m) = rx_ready(2);
+        s.check_receive(&mut io, &mut m, 10).unwrap();
+        if multiple {
+            let pkt = indication(&mut m, &[42]);
+            assert_eq!(deliver_htt(&mut s, &mut io, &mut m, &pkt), State::Running);
+        }
+        let pkt = indication(&mut m, if multiple { &[42][..] } else { &[42, 42][..] });
+        assert_eq!(deliver_htt(&mut s, &mut io, &mut m, &pkt), State::Failed(CeError::Descriptor));
+        assert!(!s.radio.ready);
+    }
+    let (mut s, mut io, mut m) = rx_ready(1);
+    s.check_receive(&mut io, &mut m, 10).unwrap();
+    assert_eq!(s.poll(&mut io, &mut m, 1010), State::Failed(CeError::Timeout));
+    let (mut s, mut io, mut m) = rx_ready(17);
+    s.check_receive(&mut io, &mut m, 10).unwrap();
+    for slot in 0..16 {
+        let pkt = indication(&mut m, &[slot]);
+        let state = deliver_htt(&mut s, &mut io, &mut m, &pkt);
+        if slot < 15 {
+            assert_eq!(state, State::Running);
+        } else {
+            let State::RxDone(report) = state else { panic!() };
+            assert_eq!(report.completed, 16);
+        }
+    }
+    assert_eq!(io.read32(ce_base(1) + REG_DR_WR_INDEX), 17);
+}

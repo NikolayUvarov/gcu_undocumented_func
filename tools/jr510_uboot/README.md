@@ -164,6 +164,9 @@ The helper neither starts MIND nor grants the driver hardware access. It never r
 The `wcn_wifi` service accepts one optional survey argument from init. These are service arguments, independent of U-Boot probe commands.
 `passive24` runs one survey. `passive24-repeat` requests three on one station. `passive24-tune=N` requests a single passive survey followed by
 a firmware station start and stop on channel N. N must be 1, 6, 8 or 11 and a result must have been heard there in this run.
+With `passive24-rx`, after the first scan, inspect at most 16 CE1 messages if the firmware advertises full RX reorder.
+This diagnostic accepts only the 64-bit, non-offloaded in-order indication format. It neither recycles buffers nor
+delivers frames. An empty queue or missing capability leaves data reception unverified.
 Use a separate diagnostic boot with the matching init and loader. The normal launch does not select either extended mode.
 The driver requests disabled hardware ACK and sends no probe, peer, key, association or data command. A successful start and stop
 says nothing about joining a network. After any transport failure restart from stock fastboot.

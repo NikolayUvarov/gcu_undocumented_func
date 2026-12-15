@@ -4,6 +4,10 @@ use crate::htc::{self, Event, Htc};
 use crate::jr510::{WLAN_MSA_BASE, WLAN_MSA_SIZE};
 use crate::wmi_htt::{self as wmi, WcnRadio, WmiIter};
 
+#[path = "htt_receive.rs"]
+mod htt_receive;
+const HTT_BATCH_LIMIT: usize = 16;
+
 pub const POOL_SIZE: usize = 64 * 1024;
 pub const SURVEY_POOL_SIZE: usize = POOL_SIZE + 4096 + 128 * BUF;
 const BUF: usize = 2048;
@@ -19,6 +23,7 @@ pub enum Mode {
     Survey,
     Repeat,
     Channel(u8),
+    Receive,
 }
 
 pub fn mode(args: &str) -> Option<Mode> {
@@ -28,6 +33,7 @@ pub fn mode(args: &str) -> Option<Mode> {
         selected = match arg {
             "passive24" => Mode::Survey,
             "passive24-repeat" => Mode::Repeat,
+            "passive24-rx" => Mode::Receive,
             _ => {
                 let ch = arg.strip_prefix("passive24-tune=")?.parse::<u8>().ok()?;
                 if !wmi::JR510_SURVEY.contains(&ch) { return None; }
@@ -65,6 +71,7 @@ pub enum State {
     Ready,
     SurveyDone,
     ChannelStopped,
+    RxDone(htt_receive::Report),
     Failed(Error),
 }
 
@@ -84,9 +91,18 @@ impl Pipe {
             Self::Control => (0, 4096, 32768, 16, 3),
             Self::Receive => (2, 0, 8192, 64, RX_LIMIT),
             Self::Init => (3, 5120, 40960, 32, 3 + SURVEYS),
-            Self::HttRx => (1, 1024, 49152, 32, 1),
+            Self::HttRx => (1, 1024, 49152, 32, 1 + HTT_BATCH_LIMIT),
             Self::HttTx => (4, 2048, 51200, 32, 2),
         }
+    }
+
+    fn offset(self, data: usize, index: usize) -> usize {
+        let buffers = match self {
+            Self::HttRx => 1,
+            Self::Init => 4,
+            _ => RX_LIMIT,
+        };
+        data + (index % buffers) * BUF
     }
 
     fn registers(self) -> (usize, usize) {
@@ -197,6 +213,7 @@ pub struct Startup {
     pub state: State,
     pub radio: WcnRadio,
     htc: Htc,
+    receiver: htt_receive::Receiver,
     pending: Option<Pending>,
     survey: Option<Survey>,
     rx: usize,
@@ -212,6 +229,7 @@ impl Startup {
             state: State::Idle,
             radio: WcnRadio::new(),
             htc: Htc::new(),
+            receiver: htt_receive::Receiver::new(),
             pending: None,
             survey: None,
             rx: 0,
@@ -285,9 +303,7 @@ impl Startup {
             return Err(Error::Index);
         }
         // One in flight. A buffer is reusable only after its previous descriptor completed.
-        // Only four CE3 payloads fit below the HTT inbox, independent of its 32 descriptor slots.
-        let buffers = if matches!(pipe, Pipe::Init) { 4 } else { RX_LIMIT };
-        let buf = data + (i % buffers) * BUF;
+        let buf = pipe.offset(data, i);
         for (j, bytes) in self.frame[..n].chunks(4).enumerate() {
             let mut word = [0; 4];
             word[..bytes.len()].copy_from_slice(bytes);
@@ -300,7 +316,7 @@ impl Startup {
         dma.store(desc + 12, 0);
         dma.barrier();
         io.write32(ce + wr, ((slot + 1) % slots) as u32);
-        if matches!(pipe, Pipe::HttRx) {
+        if matches!(pipe, Pipe::HttRx) && i == 0 {
             return Ok(());
         }
         self.pending = Some(Pending {
@@ -391,6 +407,50 @@ impl Startup {
         let result = self.survey_next(io, dma, now);
         if let Err(e) = result { self.fail(e); }
         result
+    }
+
+    /// Drain a bounded snapshot of CE1, leaving the HTT ring untouched until reset.
+    pub fn check_receive(
+        &mut self,
+        io: &mut impl CeBus,
+        dma: &mut impl Pool,
+        now: usize,
+    ) -> Result<(), Error> {
+        if self.state != State::SurveyDone || self.pending.is_some() || !self.radio.can_rescan() {
+            return Err(Error::Busy);
+        }
+        let run = self.survey.as_mut().ok_or(Error::Busy)?;
+        if run.round != 0 || run.tune != Tune::Off { return Err(Error::Busy); }
+        if !self.radio.full_reorder || self.radio.htt_version != (3, 109) { return Err(Error::Peer); }
+        if dma.len() != SURVEY_POOL_SIZE || dma.base() != self.pool_base { return Err(Error::Pool); }
+        run.start = now;
+        self.state = State::Running;
+        let result = self.receive_next(io, dma, now);
+        if let Err(e) = result { self.fail(e); }
+        result
+    }
+
+    fn receive_next(
+        &mut self,
+        io: &mut impl CeBus,
+        dma: &mut impl Pool,
+        now: usize,
+    ) -> Result<(), Error> {
+        let ce = ce_base(1);
+        let index = 1 + self.receiver.report.indications;
+        let producer = io.read32(ce + REG_SR_WR_INDEX);
+        if producer >= 32 || io.read32(ce + REG_CURRENT_SRRI) != index as u32
+            || io.read32(ce + REG_DR_WR_INDEX) != index as u32
+            || io.read32(ce + REG_CURRENT_DRRI) != index as u32
+        {
+            return Err(Error::Index);
+        }
+        if producer == index as u32 || index > HTT_BATCH_LIMIT {
+            self.pending = None;
+            self.state = State::RxDone(self.receiver.report);
+            return Ok(());
+        }
+        self.post(io, dma, Pipe::HttRx, index, 0, now)
     }
 
     fn fail(&mut self, error: Error) {
@@ -658,7 +718,7 @@ impl Startup {
             return self.survey_next(io, dma, now);
         }
         if matches!(p.pipe, Pipe::Receive | Pipe::HttRx) {
-            let buf = data + (p.index % RX_LIMIT) * BUF;
+            let buf = p.pipe.offset(data, p.index);
             let desc = ring + slot * 16;
             let n = (dma.load(desc + 8) & 0xffff) as usize;
             if !(8..=BUF).contains(&n)
@@ -671,7 +731,14 @@ impl Startup {
                 bytes.copy_from_slice(&dma.load(buf + 4 * j).to_le_bytes()[..bytes.len()]);
             }
             if matches!(p.pipe, Pipe::HttRx) {
-                return self.htt_reply(io, dma, n, now);
+                if p.index == 0 { return self.htt_reply(io, dma, n, now); }
+                let pkt = &self.frame[..n];
+                let header = htc::FrameHeader::decode(pkt).map_err(|_| Error::Protocol)?;
+                if header.endpoint_id != 2 || header.flags != 0 || header.payload_len as usize + htc::HEADER_SIZE != n {
+                    return Err(Error::Protocol);
+                }
+                self.receiver.accept(dma, &pkt[htc::HEADER_SIZE..])?;
+                return self.receive_next(io, dma, now);
             }
             self.rx = p.index + 1;
             if self.survey.is_some() {
