@@ -1488,7 +1488,7 @@ static void wlfw_configure(struct wlfw_pending *pending, u16 txn, bool mode)
 	put16(pending->data + 1, txn);
 }
 
-static int wcn_glink_serve(ulong base, ulong size, bool serve, bool cfg, u8 *mac)
+static int wcn_glink_serve(ulong base, ulong size, bool serve, bool cfg, u8 *mac, bool storage)
 {
 	struct wcn_pipe mp;
 	static struct wlfw_pending pending;
@@ -1525,8 +1525,12 @@ static int wcn_glink_serve(ulong base, ulong size, bool serve, bool cfg, u8 *mac
 		}
 		mdelay(150);
 		smp2p_init_out(base, size);
-		memset((void *)RMTFS_DMA_BASE, 0, RMTFS_DMA_SIZE);
-		flush_dcache_range(RMTFS_DMA_BASE, RMTFS_DMA_BASE + RMTFS_DMA_SIZE);
+		if (storage) {
+			memset((void *)RMTFS_DMA_BASE, 0, RMTFS_DMA_SIZE);
+			flush_dcache_range(RMTFS_DMA_BASE, RMTFS_DMA_BASE + RMTFS_DMA_SIZE);
+		} else {
+			printf("WCN: no RMTFS or MEMSHARE, no EFS window\n");
+		}
 	}
 	if (smem_find_or_alloc(base, size, 0, 1, SMEM_ITEM_GLINK_DESC, 32, &desc, &dsz) ||
 	    smem_find_or_alloc(base, size, 0, 1, SMEM_ITEM_GLINK_FIFO0, 0x4000, &f0, &f0sz) ||
@@ -1757,9 +1761,11 @@ static int wcn_glink_serve(ulong base, ulong size, bool serve, bool cfg, u8 *mac
 						qrtr_announce_server(&mp, ipcrtr_lcid, 4096, 0x0000, PORT_TFTP);
 						qrtr_announce_server(&mp, ipcrtr_lcid, 4096, 0x0001, PORT_TFTP);
 						qrtr_announce_server(&mp, ipcrtr_lcid, 4096, 0x0003, PORT_TFTP);
-						qrtr_announce_server(&mp, ipcrtr_lcid, 14, 0x0001, PORT_RMTFS);
-						qrtr_announce_server(&mp, ipcrtr_lcid, 34, 0x0000, PORT_MEMSHARE);
-						qrtr_announce_server(&mp, ipcrtr_lcid, 34, 0x0001, PORT_MEMSHARE);
+						if (storage) {
+							qrtr_announce_server(&mp, ipcrtr_lcid, 14, 0x0001, PORT_RMTFS);
+							qrtr_announce_server(&mp, ipcrtr_lcid, 34, 0x0000, PORT_MEMSHARE);
+							qrtr_announce_server(&mp, ipcrtr_lcid, 34, 0x0001, PORT_MEMSHARE);
+						}
 						announced = true;
 					}
 				} else if (qtype == QRTR_TYPE_NEW_SERVER && qlen >= 20) {
@@ -1782,9 +1788,9 @@ static int wcn_glink_serve(ulong base, ulong size, bool serve, bool cfg, u8 *mac
 				} else if (qtype == QRTR_TYPE_DATA && serve) {
 					if (dport == PORT_SERVLOC)
 						handle_servloc(&mp, ipcrtr_lcid, snode, sport, qbody, qlen);
-					else if (dport == PORT_RMTFS)
+					else if (storage && dport == PORT_RMTFS)
 						handle_rmtfs(&mp, ipcrtr_lcid, snode, sport, qbody, qlen);
-					else if (dport == PORT_MEMSHARE)
+					else if (storage && dport == PORT_MEMSHARE)
 						handle_memshare(&mp, ipcrtr_lcid, snode, sport, qbody, qlen);
 					else if (dport == PORT_TFTP)
 						handle_tftp_rrq(&mp, ipcrtr_lcid, snode, sport, qbody, qlen);
@@ -1806,7 +1812,7 @@ static int wcn_glink_serve(ulong base, ulong size, bool serve, bool cfg, u8 *mac
 						u16 mid = qlen >= 7 ? get16(qbody + 3) : 0;
 
 						printf("WCN: WLFW RX type=%u mid=%#x len=%u:", qlen ? qbody[0] : 0, mid, qlen);
-						for (j = 0; mid != 0x33 && j < qlen && j < 256; j++)
+						for (j = 0; !cfg && mid != 0x33 && j < qlen && j < 256; j++)
 							printf(" %02x", qbody[j]);
 						printf("\n");
 						if (!pending.len && wlfw_ready(qbody, qlen, wlfw_step)) {
@@ -1867,7 +1873,7 @@ static int wcn_glink_serve(ulong base, ulong size, bool serve, bool cfg, u8 *mac
 						u32 j;
 
 						printf("WCN: SERVREG_NOTIF RX %u:%u len=%u:", snode, sport, qlen);
-						for (j = 0; j < qlen && j < 48; j++)
+						for (j = 0; !cfg && j < qlen && j < 48; j++)
 							printf(" %02x", qbody[j]);
 						printf("\n");
 					} else {
@@ -1903,9 +1909,14 @@ static int wcn_glink_serve(ulong base, ulong size, bool serve, bool cfg, u8 *mac
 				put32((u8 *)nm + 8, w2); put32((u8 *)nm + 12, w3);
 				nm[16] = 0;
 				printf("WCN:  smp2p[%u] \"%s\" = %#x\n", k, nm, val);
+				if (cfg && ((!strcmp(nm, "slave-kernel") && (val & 1)) ||
+					    (!strcmp(nm, "wlan") && (val & 3)))) {
+					printf("WCN: MPSS or WLAN fatal, reset required\n");
+					return -1;
+				}
 			}
 		}
-		if (!smem_find_only(base, size, 0, 1, 611, &s611, &sz611)) {
+		if (!cfg && !smem_find_only(base, size, 0, 1, 611, &s611, &sz611)) {
 			char line[128];
 			u32 n = 0;
 
@@ -1933,7 +1944,7 @@ done611:
 				printf("WCN: 611| %s\n", line);
 			}
 		}
-		if (!smem_find_only(base, size, 0xfffe, 0xfffe, 79, &s79, &sz79)) {
+		if (!cfg && !smem_find_only(base, size, 0xfffe, 0xfffe, 79, &s79, &sz79)) {
 			u32 nz = 0;
 
 			for (k = 0; k < 256; k += 4)
@@ -2355,7 +2366,7 @@ static int do_mind_wcn(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 	if (!strcmp(op, "rpm-vote"))
 		return rpm_vote_all() ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
 	if (!strcmp(op, "glink"))
-		return wcn_glink_serve(base, s, false, false, NULL) ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
+		return wcn_glink_serve(base, s, false, false, NULL, false) ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
 	if (!strcmp(op, "serve") || !strcmp(op, "cfg") || !strcmp(op, "htc") ||
 	    !strcmp(op, "wmi") || !strcmp(op, "station") || survey) {
 		u8 addr[6];
@@ -2363,9 +2374,10 @@ static int do_mind_wcn(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 		bool init = mac || !strcmp(op, "wmi");
 		bool htc = init || !strcmp(op, "htc");
 		bool cfg = htc || !strcmp(op, "cfg");
+		bool storage = !(survey && argc == 7 && !strcmp(argv[4], "none"));
 
 		if (cfg && (argc != 7 || strcmp(argv[2], "b3000000") ||
-			    strcmp(argv[3], "3dab74") || strcmp(argv[4], "b3500000") ||
+			    strcmp(argv[3], "3dab74") || (storage && strcmp(argv[4], "b3500000")) ||
 			    strcmp(argv[5], "b3400000") || strcmp(argv[6], "66d8")))
 			return CMD_RET_USAGE;
 		wcn_wlan_addr = wcn_wlan_size = wcn_efs_base = wcn_bdf_addr = wcn_bdf_size = 0;
@@ -2374,7 +2386,7 @@ static int do_mind_wcn(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 			wcn_wlan_size = hextoul(argv[3], NULL);
 			printf("WCN: staged wlanmdsp.mbn at %#lx +%#lx\n", wcn_wlan_addr, wcn_wlan_size);
 		}
-		if (argc >= 5) {
+		if (storage && argc >= 5) {
 			wcn_efs_base = hextoul(argv[4], NULL);
 			printf("WCN: staged RAM-only EFS at %#lx\n", wcn_efs_base);
 		}
@@ -2383,7 +2395,7 @@ static int do_mind_wcn(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 			wcn_bdf_size = hextoul(argv[6], NULL);
 			printf("WCN: staged bdwlan.bin at %#lx +%#lx\n", wcn_bdf_addr, wcn_bdf_size);
 		}
-		if (wcn_glink_serve(base, s, true, cfg, mac))
+		if (wcn_glink_serve(base, s, true, cfg, mac, storage))
 			return CMD_RET_FAILURE;
 		return htc && wcn_htc_probe(init, mac, survey) ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
 	}
@@ -2404,4 +2416,4 @@ static int do_mind_wcn(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 }
 
 U_BOOT_CMD(mind_wcn, 7, 0, do_mind_wcn, "WCN SMEM/RPM/GLINK/QRTR probe (100005-MOB-0041 W1/W4/W5/W6/W7)",
-	   "[smem | dump | rpm-open | rpm-vote | glink | {cfg|htc|wmi|station|passive24} b3000000 3dab74 b3500000 b3400000 66d8 | serve [WLAN_ADDR WLAN_SIZE [EFS_BASE [BDF_ADDR BDF_SIZE]]]]");
+	   "[smem | dump | rpm-open | rpm-vote | glink | {cfg|htc|wmi|station|passive24} b3000000 3dab74 b3500000 b3400000 66d8 (passive24 accepts none in place of b3500000) | serve [WLAN_ADDR WLAN_SIZE [EFS_BASE [BDF_ADDR BDF_SIZE]]]]");
