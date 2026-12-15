@@ -604,6 +604,18 @@ impl Startup {
                         return Err(Error::Protocol);
                     }
                 }
+                #[cfg(not(test))]
+                if id == 0x1d004 && tag == 70 && run.tune == Tune::Stopping {
+                    mind::println!("[WCN_WIFI] VDEV STATS LEN={}", head.len());
+                    let mut count = 0;
+                    while let Some((kind, body)) = iter.next_tlv().map_err(|_| Error::Protocol)? {
+                        if count >= 5 { return Err(Error::Protocol); }
+                        mind::println!("[WCN_WIFI] VDEV STATS TAG={} LEN={}", kind, body.len());
+                        count += 1;
+                    }
+                    if count != 0 { return Ok(()); }
+                    return Err(Error::Protocol);
+                }
                 if id == wmi::WMI_WLAN_FREQ_AVOID_EVENTID {
                     // An empty exclusion list changes neither the channel set nor scan progress.
                     if tag == wmi::TAG_STRUCT_AVOID_FREQ_RANGES && head == [0; 4]
