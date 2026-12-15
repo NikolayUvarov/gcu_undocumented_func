@@ -5,6 +5,7 @@ use wpa::handshake::{Supplicant, REPLY_MAX};
 use zeroize::{Zeroize, Zeroizing};
 
 mod management;
+mod peer;
 use management::Reply;
 
 const JOIN_MS: u64 = 10_000;
@@ -13,17 +14,14 @@ const JOIN_MS: u64 = 10_000;
 pub enum Error { Busy, Unsupported, Refused, Timeout, Transport, Handshake, Left }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Phase { Authentication, Association, Keys, Up, Down }
+enum Phase { Authentication, Association, Peer(u16), Keys, Up, Down }
 
-/// Peer and key operations require device confirmation. Only management submission is asynchronous.
+/// WMI submission copies a command into the private queue. Ethernet success requires a completed HTT send.
 pub trait PeerIo {
     fn prepare(&mut self, ap: Mac, channel: u8) -> bool;
     fn pool(&mut self) -> &mut dyn Pool;
-    fn submit_management(&mut self, command: &[u8]) -> bool;
-    fn associate(&mut self, aid: u16) -> bool;
-    fn eapol(&mut self, ethernet: &[u8]) -> bool;
-    fn pairwise(&mut self, key: &[u8; 16]) -> bool;
-    fn group(&mut self, id: u8, key: &[u8; 16], rsc: [u8; 8]) -> bool;
+    fn submit_wmi(&mut self, command: &[u8]) -> bool;
+    fn ethernet(&mut self, frame: &[u8]) -> bool;
     fn clear(&mut self) -> bool;
 }
 
@@ -52,6 +50,7 @@ pub struct Station<'a> {
     phase: Phase,
     pending: Option<u32>,
     early: Option<Reply>,
+    install: Option<peer::Install>,
     started: u64,
 }
 
@@ -59,7 +58,8 @@ impl<'a> Station<'a> {
     pub fn join(radio: &'a mut WcnRadio, io: &'a mut dyn PeerIo, allowed: &[u8], ssid: &[u8],
                 bssid: u64, channel: u8, pmk: &[u8; 32], now: u64) -> Result<Self, Error> {
         if !radio.can_rescan() { return Err(Error::Busy); }
-        if !radio.station_services.management_wmi || !radio.station_pool(io.pool())
+        if !radio.station_services.management_wmi || !radio.station_services.peer_confirmation
+            || !radio.station_pool(io.pool())
             || radio.next_management > management::DESCRIPTORS - 2
         {
             return Err(Error::Unsupported);
@@ -77,7 +77,7 @@ impl<'a> Station<'a> {
             return Err(Error::Transport);
         }
         let mut station = Self { radio, io, index, own, ap, pmk: Zeroizing::new(*pmk), handshake: Some(hs),
-            phase: Phase::Authentication, pending: None, early: None, started: now };
+            phase: Phase::Authentication, pending: None, early: None, install: None, started: now };
         station.submit()?;
         Ok(station)
     }
@@ -86,7 +86,10 @@ impl<'a> Station<'a> {
 
     pub fn tick(&mut self, now: u64) -> Result<(), Error> {
         if self.phase == Phase::Down { return Err(Error::Left); }
-        if !self.linked() && now.wrapping_sub(self.started) >= JOIN_MS { return self.end(Error::Timeout, 0); }
+        if !self.linked() && now.wrapping_sub(self.started) >= JOIN_MS
+            || self.install.as_ref().is_some_and(|pending| pending.expired(now)) {
+            return self.end(Error::Timeout, 0);
+        }
         Ok(())
     }
 
@@ -108,9 +111,8 @@ impl<'a> Station<'a> {
                 return self.reply(Reply::Authenticated);
             }
             (Phase::Association, frame::ASSOCIATION_RESPONSE) => {
-                let aid = u16::from_le_bytes([body[4], body[5]]) & 0x3fff;
-                if body[2..4] != [0, 0] || !(1..=2007).contains(&aid) { return self.end(Error::Refused, 0); }
-                return self.reply(Reply::Associated(aid));
+                let Some(peer) = peer::Association::parse(body, channel) else { return self.end(Error::Refused, 0); };
+                return self.reply(Reply::Associated(peer));
             }
             _ => {}
         }
@@ -121,42 +123,18 @@ impl<'a> Station<'a> {
     pub fn eapol(&mut self, channel: u8, eth: &[u8], random: &[u8; 32], now: u64) -> Result<(), Error> {
         self.tick(now)?;
         let b = &self.radio.heard()[self.index];
-        if !matches!(self.phase, Phase::Keys | Phase::Up) || b.channel != channel || eth.len() < 14
+        if self.install.is_some() || !matches!(self.phase, Phase::Keys | Phase::Up) || b.channel != channel || eth.len() < 14
             || eth[..6] != self.own || eth[6..12] != self.ap || eth[12..14] != frame::ETHERTYPE_EAPOL.to_be_bytes() { return Ok(()); }
         if random == &[0; 32] { return self.end(Error::Handshake, 0); }
-        let mut reply = [0; REPLY_MAX];
+        let mut reply = Zeroizing::new([0; REPLY_MAX]);
         let hs = self.handshake.as_mut().ok_or(Error::Left)?;
         let mut step = match hs.receive(&eth[14..], random, &mut *self.pmk, &mut reply) {
             Ok(step) => step,
             Err(wpa::Error::Unexpected | wpa::Error::Replay | wpa::Error::Malformed) => return Ok(()),
             Err(_) => return self.end(Error::Handshake, 0),
         };
-        let initial = self.phase == Phase::Keys && step.pairwise.is_some() && step.group.is_some();
-        let pair = step.pairwise.as_mut().is_none_or(|tk| {
-            let ok = self.io.pairwise(tk);
-            tk.zeroize();
-            ok
-        });
-        let group = step.group.as_mut().is_none_or(|(gtk, rsc)| {
-            let ok = pair && self.io.group(gtk.id, &gtk.key, *rsc);
-            gtk.key.zeroize();
-            ok
-        });
-        if !pair || !group { return self.end(Error::Transport, 0); }
-        let mut out = [0; 14 + REPLY_MAX];
-        out[..6].copy_from_slice(&self.ap);
-        out[6..12].copy_from_slice(&self.own);
-        out[12..14].copy_from_slice(&frame::ETHERTYPE_EAPOL.to_be_bytes());
-        out[14..14 + step.reply].copy_from_slice(&reply[..step.reply]);
-        if !self.io.eapol(&out[..14 + step.reply]) { return self.end(Error::Transport, 0); }
-        if initial {
-            let bssid = b.bssid;
-            self.phase = Phase::Up;
-            self.radio.joined_bssid = bssid;
-            self.radio.joined_channel = channel;
-            self.radio.push_event(RadioEvent::LinkUp { bssid, channel });
-        }
-        Ok(())
+        let n = step.reply;
+        self.deliver(&mut step, &reply[..n], now)
     }
 
     pub fn event(&mut self) -> Option<RadioEvent> { self.radio.pop_event() }
@@ -165,7 +143,9 @@ impl<'a> Station<'a> {
 
     fn disconnect(&mut self, reason: u16) -> Result<(), Error> {
         if self.phase == Phase::Down { return Ok(()); }
+        let awaiting = self.pending.is_some() || matches!(self.phase, Phase::Peer(_)) || self.install.is_some();
         self.phase = Phase::Down;
+        self.install = None;
         self.pmk.zeroize();
         self.handshake = None;
         let b = &self.radio.heard()[self.index];
@@ -174,7 +154,7 @@ impl<'a> Station<'a> {
         self.radio.push_event(RadioEvent::LinkDown { bssid, channel, reason });
         // Losing a completion leaves firmware with a DMA reference, even if peer cleanup succeeds.
         let clear = self.io.clear();
-        if !clear || self.pending.is_some() { self.radio.transport_failed(); }
+        if !clear || awaiting { self.radio.transport_failed(); }
         if !clear {
             return Err(Error::Transport);
         }

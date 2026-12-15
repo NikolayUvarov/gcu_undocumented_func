@@ -1,5 +1,5 @@
 //! One WMI management frame in flight on the prepared station vdev.
-use super::{Error, Phase, Station};
+use super::{peer, Error, Phase, Station};
 use crate::wmi_htt::{self as wmi, WmiIter, WmiWriter, BUF, POOL_SIZE};
 use dot11::{frame, scan};
 
@@ -17,7 +17,7 @@ pub(super) const OFFSET: usize = POOL_SIZE - BUF;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Reply {
     Authenticated,
-    Associated(u16),
+    Associated(peer::Association),
 }
 
 fn field(bytes: &[u8]) -> Result<u32, Error> {
@@ -83,7 +83,7 @@ impl Station<'_> {
         dma.barrier();
         self.radio.next_management += 1;
         self.pending = Some(id);
-        if !self.io.submit_management(&command[..size]) { return self.end(Error::Transport, 0); }
+        if !self.io.submit_wmi(&command[..size]) { return self.end(Error::Transport, 0); }
         Ok(())
     }
 
@@ -92,6 +92,7 @@ impl Station<'_> {
         self.tick(now)?;
         let Ok((id, iter)) = WmiIter::parse(payload) else { return self.end(Error::Transport, 0); };
         match id {
+            peer::ASSOCIATED | peer::INSTALLED => self.confirm(id, iter),
             wmi::WMI_MGMT_RX_EVENTID => match wmi::management_rx(iter) {
                 Ok(Some((ch, _, bytes))) => self.management(ch, bytes),
                 Ok(None) => Ok(()),
@@ -122,11 +123,7 @@ impl Station<'_> {
                 self.phase = Phase::Association;
                 self.submit()
             }
-            Reply::Associated(aid) => {
-                if !self.io.associate(aid) { return self.end(Error::Transport, 0); }
-                self.phase = Phase::Keys;
-                Ok(())
-            }
+            Reply::Associated(peer) => self.associate(peer),
         }
     }
 }
