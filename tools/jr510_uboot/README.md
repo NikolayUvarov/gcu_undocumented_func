@@ -12,7 +12,7 @@ The phone's bootloader (JLQ's EDK2 UEFI) starts only Android boot images, and it
 ## Build
 
 ```sh
-tools/jr510_uboot/build.sh --out /tmp/jr510        # needs git, aarch64-linux-gnu-gcc, U-Boot's host tools' dependencies
+tools/jr510_uboot/build.sh --out /tmp/jr510        # needs git, rustc (edition 2021), aarch64-linux-gnu-gcc, U-Boot's host tools' dependencies
 ```
 
 It fetches U-Boot v2026.10 into `~/.cache/mind/jr510-uboot` (never into this repository) and applies `mind.patch`. It copies `files/` over the tree, builds `jr510_frost_defconfig` and checks `u-boot.bin` against the recorded SHA-256. Then `tools/jr510_probe/build.py --uboot` wraps it as `uboot-jr510.img`.
@@ -27,10 +27,29 @@ It fetches U-Boot v2026.10 into `~/.cache/mind/jr510-uboot` (never into this rep
 | `files/arch/arm/dts/jr510-frost.dts` | U-Boot's tree: the framebuffer, PSCI, the CPUs, the timer, the GIC, the SPMI arbiter and PM6125, the microSD host; the UART (disabled) |
 | `files/configs/jr510_frost_defconfig` | EFI loader, FAT, MMC read-only, video console, SPMI, PMIC keys; no environment on a disk, no network, no watchdog |
 | `mind.patch` (also) | fastboot's `upload` (`fb_command.c`, `f_fastboot.c`), for `fastboot get_staged`; `disk/part_iso.c`: an El Torito entry's count of 1 reaches the end of the medium, as EDK2 reads it |
-| `files/board/jlq/jr510/mind_usb.c` | The DWC2's PHY, the charger's 5 V boost, the node bound to the host or the gadget driver; the gadget's deadline |
+| `files/board/jlq/jr510/mind_usb.c` | The DWC2's PHY, the charger's 5 V boost and its state, the node bound to the host or the gadget driver, the devices counted, a variant run's core settings (`mind_dwc2_knobs`); the gadget's deadline |
+| `files/board/jlq/jr510/mind_wcn.c` | `mind_wcn`, run at every start: reads SMEM (its version, partitions and items, socinfo) and the RPM's glink-rpm table, what the boot chain leaves for the Wi-Fi; writes nothing (100005-MOB-0041) |
+| `smem_fixture.py` | A made-up SMEM (version 12) and a tree that reserves it, for `mind_wcn` in QEMU: `qemu_check.py u-boot.bin --dtb DIR/smem.dtb --load DIR/smem.bin@0x88300000` |
 | `ramvol.py` | MIND's boot volume as `vendor_boot_a`: the stock header and DTB, the volume as its ramdisk (100005-MOB-0029) |
 | `run-on-phone.sh` | One run on the phone with no hands: the volume built, written, the phone restarted, fastboot awaited; `--log` brings MIND's log back (100005-MOB-0031) |
-| `qemu_check.py` | Runs `u-boot.bin` in QEMU `virt` at EL2 and saves its screen as a PNG; `--ramdisk FILE@ADDR` as the bootloader passes vendor_boot's |
+| `qemu_check.py` | Runs `u-boot.bin` in QEMU `virt` at EL2 and saves its screen as a PNG; `--ramdisk FILE@ADDR` as the bootloader passes vendor_boot's; `--load FILE@ADDR` puts a file in RAM |
+
+## Optional WLFW configuration probe (100005-MOB-0041)
+
+The default SMEM diagnostic reads the handoff. Only the manual probe starts the modem services. After the existing W6 steps with the matching local firmware and RAM-only EFS, `mind_wcn serve` stops at firmware readiness. The separate `mind_wcn cfg b3000000 3dab74 b3500000 b3400000 66d8` uses that same layout and continues through WLAN_CFG and WLAN_MODE. It waits for CAL_REPORT success and FW_READY in either order. A matching WLAN_MODE ACK only confirms the configuration exchange. The cfg command leaves both host rings untouched.
+
+For the phone bench only, replace `cfg` with `htc` in that same command. After WLAN_MODE succeeds it checks the two firmware rings in the WLAN MSA and refuses an unexpected head, length or live host ring. It reserves 64 KiB at 0xb7000000, immediately beyond the fastboot buffer, in LMB and EFI. It posts one receive buffer to CE2, waits for HTC READY, then uses CE0 to connect WMI and HTT and finish HTC setup. Each transfer polls the read index for at most one second. After setup, accept up to four SERVICE_AVAILABLE bitmaps before checking the SERVICE_READY header and fixed fields. This step does not grant memory or send WMI_INIT. No network is joined. Return to stock fastboot via `mind_fastboot` after this command, even on failure. The DMA pool stays reserved until reset. Do not chain into an OS from this diagnostic.
+
+The separate `wmi` variant also checks the one-chain JR510 firmware ABI, zero requested memory chunks and CE3 state before sending one WMI_INIT. It polls a bounded number of CE2 frames for WMI READY, checks status and a unicast address, and never prints the address. No vdev, scan, association or data traffic is requested. Use the same reset procedure.
+
+The opt-in `station` variant first asks modem DMS for the WLAN address after FW_READY. Only a single valid unicast value can be sent to the volatile WLFW service before WLAN_CFG. Require its acknowledgement and an exact address match at WMI READY. The address is never printed. This is a bring-up check only. It ends before scan and uses the same mandatory reset.
+
+The build uses `wlfw_requests.rs` and MIND's Rust encoder for QMI and HTC control requests. The diagnostic supplies the live transaction numbers. Neither firmware nor EFS is part of the build. Check the generated layouts and response parser on a host after building with `--work "$work"` by running
+
+```sh
+cc -std=c11 -Wall -Wextra -Werror -I"$work/src/board/jlq/jr510" tools/jr510_uboot/wlfw_check.c -o "$work/wlfw_check"
+"$work/wlfw_check"
+```
 
 ## Run
 
@@ -85,8 +104,10 @@ tools/jr510_uboot/run-on-phone.sh <tree with aarch64_root/ | volume directory | 
 
 **What U-Boot does before MIND**, as words of the volume's header ask (`run-on-phone.sh` options):
 - `--sd`: it powers and reads the microSD first, so MIND's SD driver finds the host as U-Boot left it;
-- `--usbhost`: USB host mode for an OTG adapter (`mind_usb phy host`, the charger's 5 V boost, `usb start`, `usb tree`), shown for 20 s. The phone has one USB-C port: with the adapter in it, the PC's fastboot link is gone until the cable is back, so this needs hands;
+- `--usbhost`: USB host mode for an OTG adapter (`mind_usb phy host`, the charger's 5 V boost, `usb start`, `usb tree`), shown for 20 s. The phone has one USB-C port: with the adapter in it, the PC's fastboot link is gone until the cable is back, so this needs hands. `run-on-phone.sh --usbhost --swap` writes the partitions without restarting the phone: the maintainer swaps the cable for the adapter and restarts it, and the script waits for the phone to come back to the stock fastboot. When U-Boot has set the DWC2 up for the host role, it marks the node `mind,usb-host` in MIND's tree, and only then does MIND's init lend it to `usb_host` (100005-MOB-0040);
+- `--usbtest` (`usbhost=2`): `mind_usbtest` tries the core's host settings one after another in one adapter swap (100005-MOB-0044). Part A has the keyboard alone in the adapter; then the boost is off for 30 s while the hub takes its place; part B has the hub with its devices. Each variant sets the UTMI+ width, TOutCal, full speed only and HFIR (`mind_dwc2_*`, through a hook `mind.patch` adds to U-Boot's DWC2 host driver), then shows `usb tree`, the devices' count, the charger's state and the core's registers. Part B's best variant runs again before MIND, which inherits its width. The core is single-point (GHWCFG2 bit 5): it has no split transactions, so a high-speed hub's full- and low-speed devices are reached only with the port at full speed;
 - `--gadget N`: its own fastboot over the DWC2 gadget (product `jr510`, with the stock fastboot's IDs since 100005-MOB-0031) for N s, ended early by `fastboot continue`. Its console is read with `fastboot oem console`, and `fastboot oem run:<command>` runs a U-Boot command. It writes no disk (`CONFIG_FASTBOOT_FLASH` off). With a `vendor_boot_a` written once with `--gadget N`, `run-on-phone.sh SOURCE --stage` writes nothing at all: it sends the volume to U-Boot's fastboot buffer at 0xB0000000 (`fastboot stage`), names it in `mind_next`, and U-Boot checks and boots it from RAM.
+- without `--usbhost` (every other boot): right before MIND, `mind_link_usb` sets the PHY up for the device role (`mind_usb phy gadget`, which leaves the core off the bus) and U-Boot marks the DWC2's node `mind,usb-gadget = <serial#>`. MIND's init then lends the controller to `usb_serial`, and the phone is a CDC-ACM serial device on the PC's cable, with the stock fastboot's IDs and its serial number: MIND Link's line (100005-DRV-0152). On WSL it is attached as the fastboot is, and shows as `/dev/ttyACM0`.
 
 `mind_usb` (`files/board/jlq/jr510/mind_usb.c`) follows the stock kernel's `phy-jlq-dwc2.c`: PM6125 L15 at 3.3 V, the PHY's control and parameter words at 0x3450E2E0, the USB resets at top_crg 0x200 and the AHB clock gate, then the role's VBUS-valid override. The controller's node is disabled, and `mind_usb bind host|gadget` binds it to U-Boot's DWC2 host or gadget driver, which both match `snps,dwc2`. The boost is the charger's (SD7601 at I2C4 0x6b, or SGM4154x at 0x3b): R01 bit 5 on, 5.15 V and 1.2 A, read-modify-write only, through I2C4 driven by its registers. None of it is tried on the phone yet.
 
@@ -108,3 +129,11 @@ The phone has no serial line. Its stock tree reserves `ramoops` (0xE0000000, 4 M
 **The way back to Android:** write the stock `boot.img` and `vendor_boot.img` of MIUI V13.0.17.0.RGFRUXM (MD5-checked from Xiaomi's CDN) to `boot_a` and `vendor_boot_a`. Nothing else is changed.
 
 U-Boot is GPL-2.0: see THIRD_PARTY.md. Evidence holds per configuration (MC-12.1): a QEMU run says nothing about the phone's SPMI arbiter, SD host or bootloader.
+
+## A single boot seed for a trusted USB Live session (100005-MOB-0049)
+
+Use `run-on-phone.sh "$PWD" --stage --host-seed --log --minutes 1` with the matching JR510 U-Boot. The Linux bench generates 32 fresh bytes with Python's OS random source and transfers them via an anonymous memory file. The 72-byte packet is the eight bytes `MIND-R01`, the SHA-256 digest of the volume after the first sector, and those 32 bytes. Send it only over a trusted direct cable to the unlocked test phone. The bench, its privileged processes, the cable and U-Boot are trusted for this input. A party controlling the host or USB channel can know or replace the input. The digest binds the payload, without authenticating the sender.
+
+U-Boot consumes the packet in `oem board:live-seed`, clears the transfer buffer and checks the digest against the next staged ISO. At the EFI device-tree fixup it supplies the bytes once as `/chosen/rng-seed` and wipes its pending copy. The existing MIND loader mixes this source and erases the property. No seed file is provisioned. A reboot needs a fresh transfer. The command does not supply entropy to an autonomous boot, provision credentials, make identity persistent or enable updates.
+
+Host checks from this directory are `python3 -B test_live_seed.py` and `cc -Wall -Wextra -Werror live_seed_check.c -o /tmp/jr510-seed-check && /tmp/jr510-seed-check`. The firmware version query `oem board:trng-version` prints only the Arm TRNG service version result.

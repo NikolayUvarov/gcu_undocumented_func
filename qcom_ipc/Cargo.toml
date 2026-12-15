@@ -1,0 +1,15 @@
+[package]
+name = "qcom_ipc"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/NikolayUvarov/gcu_undocumented_func"
+
+# Qualcomm IPC stack for MIND Core (100005-MOB-0045, shared with telephony 100005-MOB-0047):
+# SMEM v12, GLINK native/RPM/SMEM, RPM-SMD v0, SMP2P, QRTR + Name Service, QMI TLV codec,
+# Service Locator and TFTP over QRTR. Pure no_std, zero-allocation, zero dependencies.
+[dependencies]
+
+[profile.release]
+panic = "abort"
+opt-level = 3

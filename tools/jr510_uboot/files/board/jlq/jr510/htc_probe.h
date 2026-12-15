@@ -1,0 +1,71 @@
+/* SPDX-License-Identifier: GPL-2.0+ */
+#ifndef MIND_HTC_PROBE_H
+#define MIND_HTC_PROBE_H
+
+/* The firmware owns the other half of each CE. Check it before publishing any DMA address. */
+static bool htc_peer_ring(u32 base, u32 high, u32 count, u32 expected)
+{
+	return !(high & 0xf) && !(base & 7) && count == expected &&
+	       base >= 0x88700000 && base <= 0x88900000 - expected * 16;
+}
+
+/* Accept only control frames without trailers during the initial exchange. */
+static bool htc_control(const u8 *frame, u32 n, u16 service, u8 limit, u8 used)
+{
+	const u8 *p;
+
+	if (n < 16 || n > 2048 || frame[0] || (frame[1] & 2) || get16(frame + 2) != n - 8)
+		return false;
+	p = frame + 8;
+	if (!service)
+		return (n == 16 || n == 20) && get16(p) == 1 && get16(p + 4) && p[6] >= 3;
+	return get16(p) == 3 && get16(p + 2) == service && !p[4] && p[5] &&
+	       p[5] < limit && p[5] < 9 && p[5] != used && get16(p + 6);
+}
+
+/* Firmware can advertise extra service bitmaps before the base capabilities. */
+static int htc_wmi_event(const u8 *p, u32 n, u8 ep)
+{
+	u32 id, pos = 12, end = n;
+
+	if (n < 16 || n > 2048 || p[0] != ep || !ep || get16(p + 2) != n - 8)
+		return -1;
+	if (p[1] & 2) {
+		if (p[4] < 4 || p[4] > n - 16)
+			return -1;
+		end -= p[4];
+	}
+	id = get16(p + 8) | ((u32)p[10] << 16);
+	while (pos < end) {
+		u32 size;
+
+		if (end - pos < 4)
+			return -1;
+		size = get16(p + pos);
+		if ((size & 3) || size > end - pos - 4)
+			return -1;
+		pos += 4 + size;
+	}
+	if (id == 2 && get16(p + 14) == 35 && get16(p + 12) >= 36)
+		return 2;
+	/* This asynchronous notification is intermediate, never a READY result. */
+	if (id == 0x3a001 && get16(p + 14) == 609 && get16(p + 12) == 56)
+		return 0;
+	if (id == 0x4022 && get16(p + 14) == 820 && get16(p + 12) == 56)
+		return 4;
+	if (id == 0x4009 && get16(p + 14) == 428 && get16(p + 12) >= 4)
+		return 4;
+	if (id == 3 && get16(p + 14) == 559 && get16(p + 12) >= 4)
+		return 3;
+	if (id == 1 && get16(p + 14) == 32 && get16(p + 12) >= 104)
+		return 1;
+	return -1;
+}
+
+static bool htc_credit_only(const u8 *p, u32 n, u8 ep)
+{
+	return n == 16 && p[0] == ep && (p[1] & 2) && p[4] == 8 && get16(p + 2) == 8 &&
+	       p[8] == 1 && p[9] == 4 && p[12] == ep;
+}
+
+#endif

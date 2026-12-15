@@ -20,6 +20,9 @@
 #include <efi_loader.h>
 #include <env.h>
 #include <event.h>
+#include <fastboot.h>
+#include <linux/arm-smccc.h>
+#include "live_seed.h"
 #include <fdt_support.h>
 #include <fdtdec.h>
 #include <init.h>
@@ -82,6 +85,10 @@ DECLARE_GLOBAL_DATA_PTR;
 #define MLOG_CLOSED		1
 #define MLOG_UBOOT_SIZE		SZ_256K
 #define MLOG_COMPATIBLE		"mind,log"
+
+/* The TEE's shared pool (JLQ_SHARE_MEM_ADD in the stock isee driver), inside jtee's range (100005-MOB-0042). */
+#define TEE_POOL_BASE		0x94E00000ULL
+#define TEE_POOL_SIZE		0x400000ULL
 
 #define MAX_MEM			4
 #define MAX_RSV			40
@@ -299,9 +306,52 @@ static void build_mem_map(void)
 				break;
 		}
 	}
+	/* SMEM, no-map, as device memory for `mind_wcn`'s reads (100005-MOB-0041). */
+	for (i = 0; i < n && m < MAX_MAP - 1; i++)
+		if (!strncmp(cut[i].name, "smem", 4) && !(cut[i].base & (SZ_4K - 1)) && !(cut[i].size & (SZ_4K - 1))) {
+			jr510_mem_map[m].virt = jr510_mem_map[m].phys = cut[i].base;
+			jr510_mem_map[m].size = cut[i].size;
+			jr510_mem_map[m].attrs = PTE_BLOCK_MEMTYPE(MT_DEVICE_NGNRNE) | PTE_BLOCK_NON_SHARE |
+						 PTE_BLOCK_PXN | PTE_BLOCK_UXN;
+			m++;
+		}
+	/* The modem's regions, no-map, as device memory for `mind_tee pil`'s copies: nothing speculates into them. */
+	for (i = 0; i < n && m < MAX_MAP - 1; i++)
+		if ((!strncmp(cut[i].name, "modem", 5) || !strncmp(cut[i].name, "qbl", 3)) &&
+		    !(cut[i].base & (SZ_4K - 1)) && !(cut[i].size & (SZ_4K - 1))) {
+			jr510_mem_map[m].virt = jr510_mem_map[m].phys = cut[i].base;
+			jr510_mem_map[m].size = cut[i].size;
+			jr510_mem_map[m].attrs = PTE_BLOCK_MEMTYPE(MT_DEVICE_NGNRNE) | PTE_BLOCK_NON_SHARE |
+						 PTE_BLOCK_PXN | PTE_BLOCK_UXN;
+			m++;
+		}
+	/* The TEE's shared pool inside jtee's no-map range, cacheable as its kernel driver maps it (100005-MOB-0042). */
+	for (i = 0; i < n && m < MAX_MAP - 1; i++)
+		if (cut[i].base <= TEE_POOL_BASE && cut[i].base + cut[i].size >= TEE_POOL_BASE + TEE_POOL_SIZE) {
+			jr510_mem_map[m].virt = jr510_mem_map[m].phys = TEE_POOL_BASE;
+			jr510_mem_map[m].size = TEE_POOL_SIZE;
+			jr510_mem_map[m].attrs = PTE_BLOCK_MEMTYPE(MT_NORMAL) | PTE_BLOCK_INNER_SHARE;
+			m++;
+			break;
+		}
 	jr510_mem_map[m].virt = jr510_mem_map[m].phys = 0;
 	jr510_mem_map[m].size = 0;
 	jr510_mem_map[m].attrs = 0;
+}
+
+/* The SMEM range `build_mem_map` mapped as device memory: the first no-map range whose name starts with "smem". */
+bool mind_smem_range(u64 *base, u64 *size)
+{
+	int i;
+
+	for (i = 0; i < rsv_count; i++)
+		if (rsv[i].nomap && !strncmp(rsv[i].name, "smem", 4) && !(rsv[i].base & (SZ_4K - 1)) &&
+		    !(rsv[i].size & (SZ_4K - 1)) && rsv[i].size >= SZ_64K) {
+			*base = rsv[i].base;
+			*size = rsv[i].size;
+			return true;
+		}
+	return false;
 }
 
 /* Many small ranges need more tables than the default estimate. */
@@ -441,10 +491,55 @@ static void short_name(char *out, const char *name)
 	out[n] = 0;
 }
 
-/* The OS's tree: every reserved range, as no-map so EFI keeps it reserved; the microSD host and the DWC2 enabled. */
+bool mind_usb_host_ready(void);
+bool mind_tee_region(u64 *base, u64 *size);
+bool mind_usb_gadget_ready(void);
+
+/* The trusted bench sends the seed before replacing the fastboot buffer with the ISO. */
+static struct live_seed boot_seed __aligned(64);
+
+void fastboot_oem_board(char *cmd_parameter, void *data, u32 size, char *response)
+{
+	int ret;
+	struct arm_smccc_res result;
+
+	if (cmd_parameter && !strcmp(cmd_parameter, "trng-version")) {
+		arm_smccc_smc(0x84000050, 0, 0, 0, 0, 0, 0, 0, &result);
+		printf("MIND: Arm TRNG version status %08x\n", (u32)result.a0);
+		fastboot_okay(NULL, response);
+		return;
+	}
+	if (!cmd_parameter || strcmp(cmd_parameter, "live-seed") ||
+	    (ulong)data != CONFIG_FASTBOOT_BUF_ADDR) {
+		fastboot_fail("expected live-seed", response);
+		return;
+	}
+	ret = seed_take(&boot_seed, data, size);
+	seed_wipe(data, 72);
+	flush_dcache_range((ulong)data, (ulong)data + 128);
+	if (ret)
+		fastboot_fail("bad Live seed packet", response);
+	else
+		fastboot_okay(NULL, response);
+}
+
+static int set_live_seed(void *blob, const void *bytes, int len)
+{
+	int chosen = fdt_path_offset(blob, "/chosen");
+
+	if (chosen < 0 || fdt_getprop(blob, chosen, "rng-seed", NULL))
+		return -1;
+	return fdt_setprop(blob, chosen, "rng-seed", bytes, len);
+}
+
+/*
+ * The OS's tree: every reserved range, as no-map so EFI keeps it reserved; the microSD host and the DWC2 enabled, the
+ * DWC2 marked `mind,usb-host` when it is set up for the host role (100005-MOB-0040).
+ */
 int ft_board_setup(void *blob, struct bd_info *bd)
 {
 	int i, node, ret;
+	u64 tee_b, tee_s;
 
 	char nm[11];
 
@@ -470,14 +565,35 @@ int ft_board_setup(void *blob, struct bd_info *bd)
 		if (ret)
 			printf("MIND: the OS tree lacks reserved %s: %d\n", rsv[i].name, ret);
 	}
+	/* The TEE's buffers, when `mind_tee boot` started it (100005-MOB-0042): the TEE writes them after U-Boot too. */
+	if (mind_tee_region(&tee_b, &tee_s)) {
+		struct fdt_memory t = { .start = tee_b, .end = tee_b + tee_s - 1 };
+
+		if (fdtdec_add_reserved_memory(blob, "mind-tee", &t, NULL, 0, NULL, FDTDEC_RESERVED_MEMORY_NO_MAP))
+			printf("MIND: the OS tree lacks reserved mind-tee\n");
+	}
 	node = fdt_path_offset(blob, "/mmc@34456000");
 	if (node >= 0)
 		fdt_setprop_string(blob, node, "status", "okay");
 	/* The DWC2 too, disabled for U-Boot only because its host and gadget drivers both match it (mind_usb.c). */
 	node = fdt_path_offset(blob, "/usb@30740000");
-	if (node >= 0)
+	if (node >= 0) {
 		fdt_setprop_string(blob, node, "status", "okay");
-	return 0;
+		if (mind_usb_host_ready()) {
+			fdt_setprop_empty(blob, node, "mind,usb-host");
+			printf("MIND: the DWC2 is set up for the host role: marked mind,usb-host for MIND\n");
+		} else if (mind_usb_gadget_ready()) {
+			/* The device role: the link's line on the PC's cable, with the phone's serial number (100005-DRV-0152). */
+			const char *serial = env_get("serial#");
+
+			fdt_setprop_string(blob, node, "mind,usb-gadget", serial ? serial : "");
+			printf("MIND: the DWC2 is set up for the device role: marked mind,usb-gadget (%s) for MIND\n",
+			       serial ? serial : "no serial");
+		}
+	}
+	ret = seed_publish(&boot_seed, blob, set_live_seed);
+	flush_dcache_range((ulong)&boot_seed, (ulong)&boot_seed + 128);
+	return ret;
 }
 
 static const char *el_name(void)
@@ -739,6 +855,11 @@ static int do_mind_ramvol(struct cmd_tbl *cmdtp, int flag, int argc, char *const
 		sprintf(hex + 2 * i, "%02x", sum[i]);
 	if (strncmp(v, hex, 2 * SHA256_SUM_LEN)) {
 		printf("MIND: the volume's SHA-256 is %s, not %.64s: a cut write?\n", hex, v);
+		return CMD_RET_FAILURE;
+	}
+	if (seed_bind(&boot_seed, sum, argc == 3 && at == CONFIG_FASTBOOT_BUF_ADDR &&
+		      at + size == to && !strcmp(mode, "iso"))) {
+		printf("MIND: Live seed does not match the staged ISO\n");
 		return CMD_RET_FAILURE;
 	}
 	/* Kept from U-Boot's and EFI's allocations until the loader has read it; the kernel may reuse it. */
