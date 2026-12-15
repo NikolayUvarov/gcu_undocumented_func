@@ -1672,6 +1672,7 @@ impl Init {
                     Some("tune8") => "passive24-tune=8",
                     Some("rx") => "passive24-rx",
                     Some("peer") => "passive24-peer",
+                    Some("power8") => "passive24-uz-power8",
                     _ => "passive24",
                 };
                 let _ = core::fmt::Write::write_fmt(&mut args, format_args!("qcom,icnss {}", mode));
