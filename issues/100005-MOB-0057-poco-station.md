@@ -55,6 +55,8 @@ On LEG9, 18fa3f88e passed 199 affected host cases after fast-test c42cef1af. The
 
 For an opt-in receive-only run after a UZ reply, check_power requests the current frequency and power settings with hardware acknowledgements disabled, then stops the vdev. It creates neither an HTT bank nor a peer. A diagnostic result never substitutes for the fresh power check during a join. Do not conflate the regulatory service bit, acceptance of a country, a target-reported power value, and a measurement of radiated power.
 
+At 966166983, both release targets built on LEG9. The branch passed 201 host cases after fast-test 83e375615. The additional probe case checks success, a missing reply and an excessive reported limit, always with hardware ACK disabled, followed by stop and no peer creation. On this transport-only branch the passive service does not call station_parts and the compiler reports that method and its queue as unused. The [station service](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/4c6757380/wcn_wifi/src/station_service.rs) is separate work under 100005-MOB-0065. These are host results only.
+
 ## Related
 
 [NET request](requests-NET.md), [receive diagnostics](100005-MOB-0052-poco-htt-receive.md), [radio](../idl/wlanfm.wit).
