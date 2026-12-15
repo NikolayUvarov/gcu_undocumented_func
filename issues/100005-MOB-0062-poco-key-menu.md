@@ -29,6 +29,8 @@ The maintainer then requested a short tap to select. Hold Power for two seconds 
 
 The maintainer confirmed the revised action on the physical handset after release 9 A (`6e5d7d2b6`, including `8aa2f493b`). A two-second hold and release opened the local menu. One short press on the selected wm item launched the desktop. The earlier double hold is superseded. Sleep and wake through DSI, all other choices and confirmation of destructive actions remain separate checks.
 
+On release 10 B the physical log independently recorded a two-second hold at 455.188 s, KEY MENU OPEN and KEY MENU: wm at 456.578 s. The maintainer could then open the top menu by touch and drag a window. This profile grants SSI1 and GPIO without DSI.
+
 ## Related
 
 - [Mobile test stand](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md)
