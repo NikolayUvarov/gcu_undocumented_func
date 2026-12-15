@@ -15,8 +15,29 @@ pub mod glink;
 pub mod glink_rpm;
 #[path = "../../wcn_wifi/src/power.rs"]
 mod power;
+#[path = "../../qcom_ipc/src/rmtfs.rs"]
+pub mod rmtfs;
+#[path = "../../qcom_ipc/src/tftp.rs"]
+pub mod tftp;
+#[path = "../../qcom_ipc/src/servloc.rs"]
+pub mod servloc;
+#[path = "../../qcom_ipc/src/smem.rs"]
+pub mod smem;
+#[path = "../../qcom_ipc/src/glink_smem.rs"]
+pub mod glink_smem;
+#[path = "../../qcom_ipc/src/smp2p.rs"]
+pub mod smp2p;
+#[path = "../../wcn_wifi/src/replies.rs"]
+mod replies;
+#[path = "../../wcn_wifi/src/services.rs"]
+mod services;
+#[path = "../../wcn_wifi/src/firmware.rs"]
+mod firmware;
+#[path = "../../libmind/src/sha256.rs"]
+mod sha256;
+mod wcn_modem;
 mod qcom_ipc {
-    pub use crate::{qmi, qrtr, shm, rpm, glink, glink_rpm};
+    pub use crate::{qmi, qrtr, shm, rpm, glink, glink_rpm, rmtfs, tftp, servloc};
 }
 mod jr510 {
     pub const WLAN_MSA_BASE: usize = 0x88700000;

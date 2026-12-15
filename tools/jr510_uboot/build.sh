@@ -58,7 +58,7 @@ rustc --edition=2021 "$HERE/wlfw_requests.rs" -o "$WORK/wlfw_requests"
 "$WORK/wlfw_requests" > "$SRC/board/jlq/jr510/wlfw_requests.h"
 
 if [[ ${MIND_W7_BENCH:-0} == 1 ]]; then
-    UBOOT_SHA256="80981a26235705aaeb755b73842462ba0b1f9600167bec15b6186aa1da4cc1b4"
+    UBOOT_SHA256="673ef1cd26af12435e2cdf6f92c2361a7f01acaec0ee425121e29559dc96ebb9"
     (source "$HERE/build-wcn-bench.sh")
 fi
 

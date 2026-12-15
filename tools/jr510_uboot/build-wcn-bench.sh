@@ -21,6 +21,8 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 TOML
+export JR510_SERVICE_LOOP="$rt/driver.rs"
+python3 -B "$HERE/bench-loop.py" "$JR510_SERVICE_LOOP"
 RUSTFLAGS="-Zfixed-x18=yes -Crelocation-model=pic" cargo build --offline --target-dir "$rt/target" --manifest-path "$rt/Cargo.toml" --release --target aarch64-unknown-none-softfloat -Zbuild-std=core
 ar="$rt/target/aarch64-unknown-none-softfloat/release/libjrbench.a"
 member=$(aarch64-linux-gnu-ar t "$ar"|grep '^jrbench-.*\.rcgu\.o$')

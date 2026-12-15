@@ -2408,6 +2408,8 @@ static int do_mind_wcn(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 	if (!strcmp(op, "rpm-open"))
 		return rpm_open() ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
 #ifdef MIND_W7_BENCH
+	if (!strcmp(op, "modem-rust") && argc == 2)
+		return rust_modem(base, s) ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
 	if (!strcmp(op, "rpm-rust"))
 		return rust_rpm_start() ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
 #endif
