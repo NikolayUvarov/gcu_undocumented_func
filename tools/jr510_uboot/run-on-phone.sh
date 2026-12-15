@@ -14,6 +14,7 @@
 #   --card-compare IMG  read and compare the entire boot partition with a reference image
 #   --card-stay         remove the exact test timer before booting the card
 #   --card-relay FILE   supervise the matching phone's USB Ethernet relay during --card-boot
+#   --card-enroll EFI   personalize the dedicated, timer-free test card once in SD autoboot diagnostics
 #   --card-boot EFI     one session from a provisioned test card, with fresh time and entropy
 #   --host-seed        one fresh seed from this trusted PC for a staged ISO (100005-MOB-0049)
 #   --effector-config FILE  opt into the pinned, token-free POCO Live agent (100005-MOB-0048)
@@ -85,6 +86,7 @@ while (($#)); do
             shift 4 ;;
         --card-snapshot) [[ -z $CARD_MODE ]] || die "choose one card operation"; CARD_MODE=snapshot; SNAPSHOT="$(realpath "${2:?}")"; shift 2 ;;
         --card-compare) [[ -z $CARD_MODE ]] || die "choose one card operation"; CARD_MODE=compare; REFERENCE="$(realpath "${2:?}")"; shift 2 ;;
+        --card-enroll) [[ -z $CARD_MODE ]] || die "choose one card operation"; CARD_MODE=enroll; ROOT_EFI="$(realpath "${2:?}")"; shift 2 ;;
         --card-boot) [[ -z $CARD_MODE ]] || die "choose one card operation"; CARD_MODE=boot; ROOT_EFI="$(realpath "${2:?}")"; shift 2 ;;
         --check-catalog) CHECK_CATALOG="$(realpath "${2:?}")"; shift 2 ;;
         --effector-config) EFFECTOR_CONFIG="$(realpath "${2:?}")"; shift 2 ;;
@@ -118,7 +120,9 @@ if [[ -n $CARD_MODE ]]; then
     (( !STAGE && !FETCH_ONLY && !LOG && !HOST_SEED && !SWAP && !BUILD_ONLY && !USBHOST && !SD )) &&
         [[ -z $MODEM_HANDOFF$AUTORUN$EFFECTOR_CONFIG$CHECK_CATALOG$GADGET$UBOOT && $MODE = iso ]] ||
         die "card mode is exclusive and never flashes internal storage"
-    [[ $CARD_MODE != boot || -f $ROOT_EFI ]] || die "missing card loader"
+    if [[ $CARD_MODE == boot || $CARD_MODE == enroll ]]; then
+        [[ -f $ROOT_EFI ]] || die "missing card loader"
+    fi
     GADGET=60
     MINUTES=20
 fi
@@ -331,6 +335,7 @@ if ((STAGE || GADGET)); then
             fi
             card_args=("$FASTBOOT")
             [[ $CARD_MODE == boot ]] && card_args+=(--boot "$ROOT_EFI")
+            [[ $CARD_MODE == enroll ]] && card_args+=(--enroll "$ROOT_EFI")
             ((CARD_STAY)) && card_args+=(--stay)
             [[ $CARD_MODE == provision ]] && card_args+=(--provision "$BEFORE" "$AFTER" "$SHA")
             [[ $CARD_MODE == snapshot ]] && card_args+=(--snapshot "$SNAPSHOT")

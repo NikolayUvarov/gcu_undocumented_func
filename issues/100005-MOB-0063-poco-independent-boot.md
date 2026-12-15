@@ -18,6 +18,10 @@ The wired SD bench returns to stock fastboot on every restart. The host supplies
 - On this POCO check initial enrollment, two starts without a new host handoff, Volume Down recovery, a local restart and a failed signed trial with fallback. Verify the clock against independent UTC and record its limitations.
 - Keep network and wireless evidence separate. A local start alone cannot establish an autonomous update.
 
+## Progress
+
+On 2026-12-15 the operator read PM6125 SID 0 on the POCO under the previous SD trial U-Boot. Register 0x6046 was 0x80. At 18:03:07 UTC the raw seconds were 0x02b9e9b5 and at 18:03:10 UTC they were 0x02b9e9b8, with the low byte rechecked. These are counter values. The host model uses both readings to check calibration. Persistence across a reset remains to be measured.
+
 ## Related
 
 [SD trials](100005-MOB-0061-poco-sd-trial.md) · [Trial accounting](100005-MOB-0056-poco-trial.md) · [Live entropy](../issues-done/100005-MOB-0049-poco-boot-seed.done)

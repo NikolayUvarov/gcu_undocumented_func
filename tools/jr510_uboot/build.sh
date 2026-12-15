@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds U-Boot for the POCO C40 (JLQ JR510) and the boot image its bootloader starts from boot_a (100005-MOB-0027).
-# Usage: tools/jr510_uboot/build.sh [--out <dir>] [--work <dir>] [--no-check] [--sd-trial]
+# Usage: tools/jr510_uboot/build.sh [--out <dir>] [--work <dir>] [--no-check] [--sd-trial | --sd-autoboot ROOT.EFI]
 #   --out <dir>   where u-boot.bin and uboot-jr510.img go (default: dist/jr510)
 #   --work <dir>  where the U-Boot sources are fetched and built (default: ~/.cache/mind/jr510-uboot)
 #   --no-check    do not compare u-boot.bin's SHA-256 with the one recorded below (a new toolchain, a changed patch)
@@ -24,12 +24,14 @@ OUT="$REPO/dist/jr510"
 WORK="${HOME}/.cache/mind/jr510-uboot"
 CHECK=1
 SD_TRIAL=0
+AUTO_ROOT=""
 while (($#)); do
     case "$1" in
         --out) OUT="$(realpath -m "${2:?--out <dir>}")"; shift 2 ;;
         --work) WORK="$(realpath -m "${2:?--work <dir>}")"; shift 2 ;;
         --no-check) CHECK=0; shift ;;
         --sd-trial) SD_TRIAL=1; shift ;;
+        --sd-autoboot) AUTO_ROOT="$(realpath "${2:?--sd-autoboot ROOT.EFI}")"; shift 2 ;;
         *) echo "build.sh: unknown option $1 (the usage is at the top of the script)" >&2; exit 1 ;;
     esac
 done
@@ -37,6 +39,15 @@ done
 if ((SD_TRIAL)); then
     [[ $OUT != "$REPO/dist/jr510" ]] || { echo "Use a separate --out for the SD trial" >&2; exit 1; }
     UBOOT_SHA256="72dec31d9d5df696fef9c54e98406e4b9f3cd6f71650e3a37cea95e713441ed6"
+fi
+if [[ -n $AUTO_ROOT ]]; then
+    (( !SD_TRIAL )) && [[ $OUT != "$REPO/dist/jr510" && -f $AUTO_ROOT ]] ||
+        { echo "Use --sd-autoboot ROOT.EFI alone and a separate --out" >&2; exit 1; }
+    [[ $(stat -c %s "$AUTO_ROOT") == 161280 &&
+       $(sha256sum "$AUTO_ROOT" | cut -d' ' -f1) == 1b6b801ad3287f7e6c30a715c63994aca954dafa8b0cbb3a984495e5be74cad6 ]] ||
+        { echo "This loader is not the pinned POCO SD root EFI" >&2; exit 1; }
+    SD_TRIAL=1
+    UBOOT_SHA256="25377cf145f9743e2a971bd45dc9a301e70056d762c518238386c1bbde002cc8"
 fi
 SRC="$WORK/src"
 BUILD="$WORK/build"
@@ -70,10 +81,19 @@ rm -rf "$BUILD"
 make -s -C "$SRC" O="$BUILD" CROSS_COMPILE="$CROSS" "$DEFCONFIG"
 if ((SD_TRIAL)); then
     "$SRC/scripts/config" --file "$BUILD/.config" -e MMC_WRITE -e FAT_WRITE -d CMD_MMC_SWRITE
+    if [[ -n $AUTO_ROOT ]]; then
+        "$SRC/scripts/config" --file "$BUILD/.config" -e MIND_SD_AUTOBOOT
+    fi
     make -s -C "$SRC" O="$BUILD" CROSS_COMPILE="$CROSS" olddefconfig
 fi
 make -s -C "$SRC" O="$BUILD" CROSS_COMPILE="$CROSS" -j"$(nproc)" u-boot.bin
 
+if [[ -n $AUTO_ROOT ]]; then
+    grep -q '^CONFIG_MIND_SD_AUTOBOOT=y' "$BUILD/.config"
+elif grep -q '^CONFIG_MIND_SD_AUTOBOOT=y' "$BUILD/.config"; then
+    echo "Unexpected automatic SD start" >&2
+    exit 1
+fi
 # Check the boot address and isolate the removable-card writer from the ordinary build.
 grep -q '^CONFIG_TARGET_JR510=y' "$BUILD/.config"
 grep -q '^CONFIG_TEXT_BASE=0xC0080000' "$BUILD/.config"

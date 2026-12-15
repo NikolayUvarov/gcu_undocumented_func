@@ -1,5 +1,9 @@
 if TARGET_JR510
 
+config MIND_SD_AUTOBOOT
+	bool "POCO C40 enrolled removable test card"
+	depends on MMC_WRITE && FAT_WRITE
+
 config SYS_BOARD
 	default "jr510"
 
