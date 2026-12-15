@@ -504,6 +504,9 @@ int mind_modem_start(ulong buf);
 bool mind_wcn_unused(void);
 static enum wcn_phase modem_phase;
 
+#ifdef CONFIG_MIND_SD_WCN
+static const u32 trial_utc;
+#else
 static int start_live_modem(void *data, u32 size)
 {
 	static const u8 expected[] = {
@@ -572,13 +575,20 @@ static int do_mind_trial(struct cmd_tbl *cmdtp, int flag, int argc, char *const 
 U_BOOT_CMD(mind_trial, 1, 0, do_mind_trial, "verify the bench card's root loader before EFI", "");
 #endif
 
+#endif
+
 #ifdef CONFIG_MIND_SD_AUTOBOOT
 #include <fs.h>
 #include <part.h>
-#include "sd_autoboot.h"
 #include "sd_tree.h"
+#ifdef CONFIG_MIND_SD_WCN
+#include "sd_radio.h"
+#include "sd_radio_tree.h"
+#endif
+#include "sd_autoboot.h"
 #endif
 
+#ifndef CONFIG_MIND_SD_WCN
 void fastboot_oem_board(char *cmd_parameter, void *data, u32 size, char *response)
 {
 	int ret;
@@ -634,6 +644,8 @@ void fastboot_oem_board(char *cmd_parameter, void *data, u32 size, char *respons
 	else
 		fastboot_okay(NULL, response);
 }
+
+#endif
 
 static int set_live_seed(void *blob, const void *bytes, int len)
 {
@@ -694,7 +706,23 @@ int ft_board_setup(void *blob, struct bd_info *bd)
 		bool ready = env_get_yesno("mind_sd_usb") == 1 && mind_usb_gadget_ready();
 
 		sd_handoff = false;
+#ifdef CONFIG_MIND_SD_WCN
+		if (radio_owned) {
+			struct fdt_memory r = { .start = RADIO_INPUT, .end = RADIO_INPUT + RADIO_SIZE - 1 };
+			bool verified = from_dtb && !kept_bad && !reservation_error && boot_seed.state == 2 &&
+					mind_wcn_unused() && mind_tee_region(&tee_b, &tee_s) && wcn_reserved(rsv, rsv_count);
+
+			if (!verified || fdtdec_add_reserved_memory(blob, "wcn-private", &r, NULL, 0, NULL,
+								   FDTDEC_RESERVED_MEMORY_NO_MAP) ||
+			    radio_tree(blob, &modem_phase, verified))
+				reservation_error = true;
+		} else if (modem_phase != WCN_OFF) {
+			reservation_error = true;
+		}
+		ret = reservation_error || boot_seed.state != 2 ? -1 :
+#else
 		ret = reservation_error || boot_seed.state != 2 || modem_phase != WCN_OFF ? -1 :
+#endif
 		      sd_tree(blob, sd_stamp, ready, env_get("serial#"));
 		if (ret < 0) {
 			printf("MIND SD: device tree handoff refused\n");
@@ -703,6 +731,10 @@ int ft_board_setup(void *blob, struct bd_info *bd)
 			printf("MIND SD: USB gadget %s\n", ret ? "ready" : "unavailable, local boot");
 			ret = seed_publish(&boot_seed, blob, set_live_seed);
 		}
+#ifdef CONFIG_MIND_SD_WCN
+		if (ret)
+			radio_drop();
+#endif
 		flush_dcache_range((ulong)&boot_seed, (ulong)&boot_seed + 128);
 		return ret;
 	}
@@ -727,8 +759,10 @@ int ft_board_setup(void *blob, struct bd_info *bd)
 				fdt_setprop_u32(blob, node, "mind,bench-utc", trial_utc))
 				return -1;
 #endif
+#ifndef CONFIG_MIND_SD_WCN
 			printf("MIND: the DWC2 is set up for the device role: marked mind,usb-gadget (%s) for MIND\n",
 			       serial ? serial : "no serial");
+#endif
 		}
 	}
 	if (modem_phase != WCN_OFF) {
@@ -783,7 +817,7 @@ static void mind_info(void)
 		const char *args = node >= 0 ? fdt_getprop(fdt, node, "bootargs", NULL) : NULL;
 
 		printf("tree %08lx %s, %u bytes\n", mind_prev_fdt, compat ? compat : "?", fdt_totalsize(fdt));
-		if (args)
+		if (!IS_ENABLED(CONFIG_MIND_SD_WCN) && args)
 			printf("bootargs %.240s\n", args);
 	} else {
 		printf("tree at %08lx NOT FOUND: defaults\n", mind_prev_fdt);
@@ -835,7 +869,9 @@ static void mind_serial(void)
 	memcpy(serial, p, n);
 	serial[n] = 0;
 	env_set("serial#", serial);
+#ifndef CONFIG_MIND_SD_WCN
 	printf("MIND: serial %s, from the bootargs\n", serial);
+#endif
 }
 
 int board_late_init(void)
@@ -873,6 +909,9 @@ static int do_mind_fastboot(struct cmd_tbl *cmdtp, int flag, int argc, char *con
 	struct udevice *pmic = mind_pmic();
 	int ret;
 
+#ifdef CONFIG_MIND_SD_WCN
+	radio_drop();
+#endif
 	if (!pmic) {
 		printf("MIND: no PMIC: the reboot reason cannot be set\n");
 		return CMD_RET_FAILURE;
@@ -941,6 +980,7 @@ static int do_mind_sd(struct cmd_tbl *cmdtp, int flag, int argc, char *const arg
 
 U_BOOT_CMD(mind_sd, 1, 0, do_mind_sd, "bind and probe the microSD host", "");
 
+#ifndef CONFIG_MIND_SD_WCN
 /* The value after "name=" on a line of the header, or NULL. */
 static const char *ramvol_field(const char *text, const char *name)
 {
@@ -1060,6 +1100,8 @@ static int do_mind_arm(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 
 U_BOOT_CMD(mind_arm, 1, 0, do_mind_arm, "write the reboot reason \"bootloader\" for the next reset, without a reset", "");
 
+#endif
+
 /* MIND-LOG 1's header, little-endian; the text follows: byte i of all ever written is at ring[i % size]. */
 struct mind_log_header {
 	char magic[8];
@@ -1108,6 +1150,7 @@ static struct mind_log_header *mind_log_block(ulong at, u64 room, const char **w
 	return NULL;
 }
 
+#ifndef CONFIG_MIND_SD_WCN
 /* Appends the block's text, oldest byte first, at `out`; returns the bytes written. */
 static ulong mind_log_text(const struct mind_log_header *h, char *out, ulong room)
 {
@@ -1124,6 +1167,8 @@ static ulong mind_log_text(const struct mind_log_header *h, char *out, ulong roo
 		out[n++] = '\n';
 	return n;
 }
+
+#endif
 
 /* U-Boot's block: a few facts and the console record, as it stands, without draining it. */
 static void mind_log_keep(ulong at)
@@ -1158,8 +1203,11 @@ static int do_mind_log(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 {
 	const char *op = argc > 1 ? argv[1] : "show", *why = "";
 	u64 base, size;
-	ulong blocks[2], rooms[2], n = 0, i;
+	ulong blocks[2], rooms[2], i;
+#ifndef CONFIG_MIND_SD_WCN
+	ulong n = 0;
 	char *out = (char *)CONFIG_FASTBOOT_BUF_ADDR;
+#endif
 	int found = 0;
 
 	if (!mind_log_range(&base, &size)) {
@@ -1183,7 +1231,7 @@ static int do_mind_log(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 		printf("MIND: log %s at %09llx +%llx\n", op, base, size);
 		return CMD_RET_SUCCESS;
 	}
-	if (strcmp(op, "show") && strcmp(op, "stage"))
+	if (strcmp(op, "show") && (IS_ENABLED(CONFIG_MIND_SD_WCN) || strcmp(op, "stage")))
 		return CMD_RET_USAGE;
 	/* U-Boot's block first, of the boot that started MIND, then MIND's lines. */
 	for (i = 2; i-- > 0; ) {
@@ -1196,13 +1244,17 @@ static int do_mind_log(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 		found++;
 		printf("MIND: log %.16s at %09lx: %llu bytes written, ring %llu, %s\n", h->source, blocks[i],
 		       h->written, h->size, h->flags & MLOG_CLOSED ? "closed" : "not closed");
+#ifndef CONFIG_MIND_SD_WCN
 		if (!strcmp(op, "stage"))
 			n += mind_log_text(h, out + n, CONFIG_FASTBOOT_BUF_SIZE - n);
+#endif
 	}
+#ifndef CONFIG_MIND_SD_WCN
 	if (!strcmp(op, "stage")) {
 		env_set_hex("fastboot_upload_size", n);
 		printf("MIND: %lu bytes staged at %p for `fastboot get_staged`\n", n, out);
 	}
+#endif
 	return found ? CMD_RET_SUCCESS : CMD_RET_FAILURE;
 }
 

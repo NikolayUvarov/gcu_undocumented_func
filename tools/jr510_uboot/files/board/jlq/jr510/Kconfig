@@ -18,3 +18,7 @@ config LNX_KRNL_IMG_TEXT_OFFSET_BASE
 	default 0xC0000000
 
 endif
+
+config MIND_SD_WCN
+	bool "POCO C40 optional private WCN handoff"
+	depends on TARGET_JR510 && MIND_SD_AUTOBOOT && !FASTBOOT && !USB_GADGET_DOWNLOAD
