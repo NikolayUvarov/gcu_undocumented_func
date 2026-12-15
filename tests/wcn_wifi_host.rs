@@ -1660,3 +1660,19 @@ fn two_peer_ids_need_both_unmaps_in_either_order() {
         assert_eq!(s.radio.pop_event(), None);
     }
 }
+
+#[test]
+fn station_capabilities_come_from_the_first_valid_service_bitmap() {
+    for (offset, mask, expected) in [(256, 8, (true, false, false)), (260, 1, (false, true, false)),
+                                    (260, 8, (false, false, true)), (320, 9, (false, false, false)),
+                                    (261, 1, (false, false, false))] {
+        let mut packet = service();
+        packet[offset] = mask;
+        let mut r = WcnRadio::new();
+        assert!(r.on_wmi_event(&packet[..315]).is_err());
+        assert_eq!(r.station_services, wmi_htt::StationServices::default());
+        r.on_wmi_event(&packet).unwrap();
+        let s = r.station_services;
+        assert_eq!((s.management_htt, s.management_wmi, s.peer_confirmation), expected);
+    }
+}

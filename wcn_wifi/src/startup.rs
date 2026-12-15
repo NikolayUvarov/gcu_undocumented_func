@@ -8,9 +8,8 @@ use crate::wmi_htt::{self as wmi, WcnRadio, WmiIter};
 mod htt_receive;
 const HTT_BATCH_LIMIT: usize = 16;
 
-pub const POOL_SIZE: usize = 64 * 1024;
-pub const SURVEY_POOL_SIZE: usize = POOL_SIZE + 4096 + 128 * BUF;
-const BUF: usize = 2048;
+pub use wmi::{Pool, POOL_SIZE, SURVEY_POOL_SIZE};
+use wmi::BUF;
 const RX_LIMIT: usize = 12;
 pub const SURVEYS: usize = 3;
 const CTRL: usize = 0x18;
@@ -44,14 +43,6 @@ pub fn mode(args: &str) -> Option<Mode> {
         };
     }
     Some(selected)
-}
-
-pub trait Pool {
-    fn base(&self) -> u64;
-    fn len(&self) -> usize;
-    fn load(&self, offset: usize) -> u32;
-    fn store(&mut self, offset: usize, value: u32);
-    fn barrier(&self);
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -289,6 +280,9 @@ impl Startup {
         }
         dma.barrier();
         self.pool_base = pa;
+        if dma.len() == SURVEY_POOL_SIZE {
+            self.radio.bind_station_pool(dma).map_err(|_| Error::Pool)?;
+        }
         Pipe::Receive.configure(io, dma);
         Pipe::Control.configure(io, dma);
         self.state = State::Running;
