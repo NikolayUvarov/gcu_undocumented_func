@@ -130,6 +130,7 @@ struct TxPending {
 /// GLINK native protocol state machine with static RX/TX buffers of `BUF` bytes.
 pub struct Glink<const BUF: usize = DEFAULT_BUF> {
     intentless: bool,
+    jr510_mpss: bool,
     supported_features: u32,
     negotiated_features: u32,
     local_version_acked: bool,
@@ -151,6 +152,7 @@ impl<const BUF: usize> Glink<BUF> {
         let supported_features = if intentless { FEATURE_INTENTLESS } else { FEATURE_INTENT_REUSE };
         Self {
             intentless,
+            jr510_mpss: false,
             supported_features,
             negotiated_features: 0,
             local_version_acked: false,
@@ -165,6 +167,17 @@ impl<const BUF: usize> Glink<BUF> {
             tx_buf: [0; BUF],
             tx_pending: None,
         }
+    }
+
+    /// The phone advertises more channels than we own. Only accept the pair used during WLAN boot.
+    pub fn jr510_mpss() -> Self {
+        let mut link = Self::new(false);
+        link.jr510_mpss = true;
+        link
+    }
+
+    fn permits_channel(&self, name: &[u8]) -> bool {
+        !self.jr510_mpss || matches!(name, b"IPCRTR" | b"glink_ssr")
     }
 
     pub fn is_ready(&self) -> bool { self.local_version_acked && self.remote_version_seen }
@@ -183,7 +196,7 @@ impl<const BUF: usize> Glink<BUF> {
     /// If the remote side already opened this channel name, reuses that slot and sends our `CMD_OPEN`.
     pub fn open_channel(&mut self, pipe: &mut impl Pipe, name: &[u8]) -> Result<u16, Error> {
         if !self.is_ready() { return Err(Error::NotReady); }
-        if name.is_empty() || name.len() >= MAX_NAME { return Err(Error::BadName); }
+        if name.is_empty() || name.len() >= MAX_NAME || !self.permits_channel(name) { return Err(Error::BadName); }
         let idx = if let Some(i) = self.find_by_name(name) {
             i
         } else {
@@ -373,6 +386,10 @@ impl<const BUF: usize> Glink<BUF> {
         let param1 = u16::from_le_bytes([hdr[2], hdr[3]]);
         let param2 = u32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]);
 
+        // Do not consume a control request if its acknowledgement cannot be queued.
+        if matches!(cmd, CMD_VERSION | CMD_CLOSE | CMD_RX_INTENT_REQ) && pipe.tx_avail() < 8 {
+            return Ok(None);
+        }
         match cmd {
             CMD_VERSION => {
                 pipe.rx_advance(8);
@@ -380,7 +397,7 @@ impl<const BUF: usize> Glink<BUF> {
                 let agreed_feat = param2 & self.supported_features;
                 self.negotiated_features = agreed_feat;
                 self.remote_version_seen = true;
-                let _ = self.send_cmd8(pipe, CMD_VERSION_ACK, agreed_ver, agreed_feat);
+                self.send_cmd8(pipe, CMD_VERSION_ACK, agreed_ver, agreed_feat)?;
                 pipe.kick();
                 if self.is_ready() && !self.version_announced {
                     self.version_announced = true;
@@ -405,20 +422,39 @@ impl<const BUF: usize> Glink<BUF> {
                 let mut raw = [0u8; MAX_NAME];
                 let copy_len = name_len.min(MAX_NAME);
                 pipe.rx_peek(8, &mut raw[..copy_len]);
-                pipe.rx_advance(wire_len);
 
                 let str_len = raw[..copy_len].iter().position(|&b| b == 0).unwrap_or(copy_len);
                 let name = &raw[..str_len];
+                if self.jr510_mpss {
+                    if !self.permits_channel(name) {
+                        pipe.rx_advance(wire_len);
+                        return Ok(None);
+                    }
+                    if str_len + 1 != name_len || param1 == 0 || !self.is_ready() {
+                        return Err(Error::Protocol(cmd));
+                    }
+                    if self.find_by_rcid(param1).is_some_and(|i| self.channels[i].name_bytes() != name) ||
+                        self.find_by_name(name).is_some_and(|i| self.channels[i].rcid.is_some_and(|id| id != param1)) {
+                        return Err(Error::Protocol(cmd));
+                    }
+                }
+                let required = if self.jr510_mpss && name == b"glink_ssr" { 32 } else { 8 };
+                if pipe.tx_avail() < required { return Ok(None); }
+                pipe.rx_advance(wire_len);
                 let idx = if let Some(i) = self.find_by_name(name) {
                     i
                 } else {
                     self.alloc_channel(name)?
                 };
+                let opened = self.channels[idx].is_open();
+                self.send_cmd8(pipe, CMD_OPEN_ACK, param1, 0)?;
+                pipe.kick();
                 self.channels[idx].rcid = Some(param1);
                 self.channels[idx].remote_open = true;
-                let _ = self.send_cmd8(pipe, CMD_OPEN_ACK, param1, 0);
-                pipe.kick();
-                if self.channels[idx].is_open() {
+                if self.jr510_mpss && name == b"glink_ssr" {
+                    self.open_channel(pipe, name)?;
+                }
+                if !opened && self.channels[idx].is_open() {
                     return Ok(Some(Event::ChannelOpened { lcid: self.channels[idx].lcid }));
                 }
                 Ok(None)
@@ -426,6 +462,9 @@ impl<const BUF: usize> Glink<BUF> {
             CMD_OPEN_ACK => {
                 pipe.rx_advance(8);
                 if let Some(idx) = self.find_by_lcid(param1) {
+                    if !self.channels[idx].local_open_sent || self.channels[idx].local_open_acked {
+                        return Ok(None);
+                    }
                     self.channels[idx].local_open_acked = true;
                     if self.channels[idx].is_open() {
                         return Ok(Some(Event::ChannelOpened { lcid: param1 }));
@@ -435,7 +474,8 @@ impl<const BUF: usize> Glink<BUF> {
             }
             CMD_CLOSE => {
                 pipe.rx_advance(8);
-                let _ = self.send_cmd8(pipe, CMD_CLOSE_ACK, param1, 0);
+                if self.jr510_mpss && self.find_by_rcid(param1).is_none() { return Ok(None); }
+                self.send_cmd8(pipe, CMD_CLOSE_ACK, param1, 0)?;
                 pipe.kick();
                 if let Some(idx) = self.find_by_rcid(param1) {
                     self.channels[idx].remote_open = false;
@@ -495,9 +535,9 @@ impl<const BUF: usize> Glink<BUF> {
                         && (param2 as usize) <= BUF
                         && self.channels[idx].local_intents.iter().any(|it| !it.used)
                         && pipe.tx_avail() >= 24;
-                    let _ = self.send_cmd8(pipe, CMD_RX_INTENT_REQ_ACK, lcid, if can_grant { 1 } else { 0 });
+                    self.send_cmd8(pipe, CMD_RX_INTENT_REQ_ACK, lcid, if can_grant { 1 } else { 0 })?;
                     if can_grant {
-                        let _ = self.offer_intent(pipe, lcid, param2);
+                        self.offer_intent(pipe, lcid, param2)?;
                     } else {
                         pipe.kick();
                     }
@@ -520,31 +560,35 @@ impl<const BUF: usize> Glink<BUF> {
                 pipe.rx_peek(8, &mut sizes);
                 let chunk_size = u32::from_le_bytes([sizes[0], sizes[1], sizes[2], sizes[3]]) as usize;
                 let left_size = u32::from_le_bytes([sizes[4], sizes[5], sizes[6], sizes[7]]) as usize;
+                let size = chunk_size.checked_add(left_size).ok_or(Error::PayloadTooLarge)?;
+                if size > BUF { return Err(Error::PayloadTooLarge); }
                 let wire_len = 16usize.checked_add(align8(chunk_size)).ok_or(Error::Protocol(cmd))?;
                 if avail < wire_len { return Ok(None); }
 
-                let chan_idx = self.find_by_rcid(param1);
-                let lcid = chan_idx.map(|i| self.channels[i].lcid).unwrap_or(0);
-                let start = if cmd == CMD_TX_DATA {
-                    0
-                } else {
-                    self.rx_assembly.map_or(0, |a| a.received)
+                let Some(idx) = self.find_by_rcid(param1) else {
+                    pipe.rx_advance(wire_len);
+                    return if self.jr510_mpss { Ok(None) } else { Err(Error::UnknownChannel) };
                 };
-                let end = start.saturating_add(chunk_size);
-                if end <= BUF && chan_idx.is_some() {
-                    pipe.rx_peek(16, &mut self.rx_buf[start..end]);
+                let lcid = self.channels[idx].lcid;
+                let start = match (cmd, self.rx_assembly) {
+                    (CMD_TX_DATA, None) => 0,
+                    (CMD_TX_DATA_CONT, Some(a)) if a.lcid == lcid && a.liid == param2 &&
+                        a.remaining == size && chunk_size > 0 => a.received,
+                    _ => return Err(Error::Protocol(cmd)),
+                };
+                if chunk_size == 0 && left_size != 0 { return Err(Error::Protocol(cmd)); }
+                if self.jr510_mpss && (!self.channels[idx].is_open() ||
+                    !self.channels[idx].local_intents.iter().any(|it| it.used && it.iid == param2 && it.size as usize >= start + size)) {
+                    return Err(Error::Protocol(cmd));
                 }
+                // Keep the complete chunk in the FIFO until its acknowledgement fits.
+                if (left_size > 0 || !self.intentless) && pipe.tx_avail() < 8 { return Ok(None); }
+                let end = start + chunk_size;
+                pipe.rx_peek(16, &mut self.rx_buf[start..end]);
                 pipe.rx_advance(wire_len);
-
-                // Notify peer that RX FIFO room was freed when handling chunked/large transfers.
-                if left_size > 0 && pipe.tx_avail() >= 8 {
-                    let _ = self.send_cmd8(pipe, CMD_READ_NOTIF, 0, 0);
+                if left_size > 0 {
+                    self.send_cmd8(pipe, CMD_READ_NOTIF, 0, 0)?;
                     pipe.kick();
-                }
-
-                if chan_idx.is_none() || end > BUF {
-                    self.rx_assembly = None;
-                    return Err(Error::PayloadTooLarge);
                 }
 
                 if left_size > 0 {
@@ -556,12 +600,10 @@ impl<const BUF: usize> Glink<BUF> {
                 self.rx_last_len = end;
                 if !self.intentless {
                     let done_cmd = if self.intent_reuse() { CMD_RX_DONE_W_REUSE } else { CMD_RX_DONE };
-                    let _ = self.send_cmd8(pipe, done_cmd, lcid, param2);
+                    self.send_cmd8(pipe, done_cmd, lcid, param2)?;
                     if !self.intent_reuse() {
-                        if let Some(idx) = chan_idx {
-                            for it in &mut self.channels[idx].local_intents {
-                                if it.used && it.iid == param2 { *it = Intent::EMPTY; break; }
-                            }
+                        for it in &mut self.channels[idx].local_intents {
+                            if it.used && it.iid == param2 { *it = Intent::EMPTY; break; }
                         }
                     }
                     pipe.kick();

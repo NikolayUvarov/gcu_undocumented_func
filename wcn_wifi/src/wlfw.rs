@@ -126,6 +126,35 @@ pub enum Stage {
     Failed(Error),
 }
 
+/// Only phase changes advance the deadline. Unrelated modem traffic cannot keep a failed boot alive.
+pub struct BootTimer {
+    start: usize,
+    phase_start: usize,
+    phase: Stage,
+    address_start: Option<usize>,
+}
+
+impl BootTimer {
+    pub fn new(now: usize) -> Self {
+        Self { start: now, phase_start: now, phase: Stage::Init, address_start: None }
+    }
+
+    pub fn expired(&mut self, stage: Stage, needs_dms: bool, now: usize) -> bool {
+        if stage == Stage::MissionReady { return false; }
+        if now.wrapping_sub(self.start) >= 60_000 { return true; }
+        let waiting = if self.phase == Stage::Init { 35_000 } else { 10_000 };
+        if now.wrapping_sub(self.phase_start) >= waiting { return true; }
+        if stage != self.phase {
+            self.phase = stage;
+            self.phase_start = now;
+        }
+        if needs_dms || matches!(stage, Stage::WaitDms | Stage::NeedMac | Stage::WaitMac) {
+            return now.wrapping_sub(*self.address_start.get_or_insert(now)) >= 10_000;
+        }
+        false
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     Qmi(qmi::Error),

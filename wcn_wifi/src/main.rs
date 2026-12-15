@@ -50,7 +50,7 @@ struct Scratch {
     mpss_glink: MaybeUninit<Glink<0x4400>>,
     replies: replies::Replies,
     wlfw_tx: [u8; 6464],
-    rx_copy: [u8; 8256],
+    rx_copy: [u8; 0x4400],
     qmi_buf: [u8; 6400],
     tftp_buf: [u8; 8200],
 }
@@ -60,7 +60,7 @@ static mut SCRATCH: Scratch = Scratch {
     mpss_glink: MaybeUninit::uninit(),
     replies: replies::Replies::EMPTY,
     wlfw_tx: [0; 6464],
-    rx_copy: [0; 8256],
+    rx_copy: [0; 0x4400],
     qmi_buf: [0; 6400],
     tftp_buf: [0; 8200],
 };
@@ -314,7 +314,7 @@ fn main(_info: &'static BootInfo) {
 
     // Single-threaded service owns SCRATCH exclusively for the rest of its lifetime.
     let scratch = unsafe { &mut *core::ptr::addr_of_mut!(SCRATCH) };
-    let mpss_glink = scratch.mpss_glink.write(Glink::new(false));
+    let mpss_glink = scratch.mpss_glink.write(Glink::jr510_mpss());
     let mut mpss_link = glink_smem::open_link(smem.shm, fifos, MmioBell { apcs: &apcs_mmio, bit: APCS_BIT_MPSS_GLINK });
     if let Err(e) = mpss_glink.start(&mut mpss_link) {
         mind::println!("{} W5: MPSS GLINK FAILED {:?}, RESET REQUIRED", TAG, e);
@@ -327,7 +327,6 @@ fn main(_info: &'static BootInfo) {
     let wlfw_port = services.router.alloc_port();
     let dms_port = services.router.alloc_port();
     let mut dms_peer = None;
-    let mut mac_start = None;
     // Keep the granted memory mapped through failures until the modem can be reset.
     let mut ce_device: Option<core::mem::ManuallyDrop<CeDevice>> = None;
     let mut wlfw_client = WlfwClient::new(WLAN_MSA_BASE as u64, WLAN_MSA_SIZE as u32);
@@ -336,12 +335,19 @@ fn main(_info: &'static BootInfo) {
     let mut control = [0u8; 64];
     let mut control_len = 0;
     let mut ipcrtr_ch: Option<u16> = None;
+    let mut boot = wlfw::BootTimer::new(mind::time::uptime_ms());
 
     mind::println!("{} W5/W6: POLLING MPSS GLINK, QRTR, SERVLOC, TFTP AND WLFW", TAG);
     loop {
         smp.poll(&mut mpss_link.shm, &mut []);
         if smp.jr510_fatal() {
             mind::println!("{} W5: MPSS OR WLAN FATAL, RESET REQUIRED", TAG);
+            return;
+        }
+        if boot.expired(wlfw_client.stage, wlfw_client.needs_dms(), mind::time::uptime_ms()) {
+            mind::println!("{} W5/W6: MODEM START TIMEOUT (GLINK={} QRTR={} WLFW={:?}), RESET REQUIRED",
+                TAG, ipcrtr_ch.is_some_and(|ch| mpss_glink.is_channel_open(ch)),
+                services.router.remote_node() == Some(0), wlfw_client.stage);
             return;
         }
         if scratch.startup.state == startup::State::Running {
@@ -360,14 +366,6 @@ fn main(_info: &'static BootInfo) {
                     startup::State::Failed(e) => mind::println!("{} W7: CE STOPPED {:?}, RESET REQUIRED", TAG, e),
                     _ => {}
                 }
-            }
-        }
-        if wlfw_client.needs_dms() || matches!(wlfw_client.stage,
-            WlfwStage::WaitDms | WlfwStage::NeedMac | WlfwStage::WaitMac) {
-            let now = mind::time::uptime_ms();
-            if now.wrapping_sub(*mac_start.get_or_insert(now)) > 10_000 {
-                mind::println!("{} W6: WLAN ADDRESS TIMEOUT {:?}", TAG, wlfw_client.stage);
-                return;
             }
         }
         if let Some(ch) = ipcrtr_ch.filter(|&c| mpss_glink.is_channel_open(c) && !mpss_glink.tx_busy()) {
@@ -443,17 +441,26 @@ fn main(_info: &'static BootInfo) {
 
         match mpss_glink.poll_one(&mut mpss_link) {
             Ok(Some(GlinkEvent::VersionReady { .. })) => {
-                if let Ok(ch) = mpss_glink.open_channel(&mut mpss_link, b"IPCRTR") {
-                    ipcrtr_ch = Some(ch);
+                match mpss_glink.open_channel(&mut mpss_link, b"IPCRTR") {
+                    Ok(ch) => ipcrtr_ch = Some(ch),
+                    Err(e) => { mind::println!("{} W5: IPCRTR OPEN FAILED {:?}", TAG, e); return; }
                 }
             }
             Ok(Some(GlinkEvent::ChannelOpened { lcid })) if Some(lcid) == ipcrtr_ch => {
-                let _ = mpss_glink.offer_intents(&mut mpss_link, lcid, JR510_IPCRTR_INTENTS);
+                if let Err(e) = mpss_glink.offer_intents(&mut mpss_link, lcid, JR510_IPCRTR_INTENTS) {
+                    mind::println!("{} W5: IPCRTR RX BUFFERS FAILED {:?}", TAG, e);
+                    return;
+                }
                 services.router.queue_hello();
                 mind::println!("{} W5: GLINK IPCRTR OPEN; QRTR HELLO QUEUED", TAG);
             }
+            Err(e) => { mind::println!("{} W5: MPSS GLINK ERROR {:?}, RESET REQUIRED", TAG, e); return; }
+            Ok(Some(GlinkEvent::ChannelClosed { .. })) => {
+                mind::println!("{} W5: MODEM CHANNEL CLOSED, RESET REQUIRED", TAG);
+                return;
+            }
             Ok(Some(GlinkEvent::Data { lcid, len })) if Some(lcid) == ipcrtr_ch => {
-                if len > scratch.rx_copy.len() { continue; }
+                if len > scratch.rx_copy.len() { mind::println!("{} W5: IPCRTR PACKET TOO LARGE", TAG); return; }
                 scratch.rx_copy[..len].copy_from_slice(&mpss_glink.last_rx()[..len]);
                 let incoming = services.receive(&scratch.rx_copy[..len], &mut scratch.replies);
                 if let Err(e) = incoming {

@@ -176,6 +176,12 @@ The host regression reproduces the handset's port, operation and sector sequence
 
 The driver loads the [pinned pair](../tools/jr510_uboot/README.md#poco-c40-wlan-firmware-100005-mob-0045) once from the scoped VFS before W4. The private cache adds 4,067,916 bytes (994 pages) to the working set when a firmware endpoint is present. TFTP serves only the DSP file out of that immutable view. The board file goes through WLFW only for the observed chip, family, board selector, SoC and firmware version. Failures name the file and stage without printing payloads. The host tests cover short reads, corrupt inputs, file routing and ambiguous CAP fields. No firmware or private modem storage travels in the Live ISO. KRN still has to arrange the phone's read-only firmware endpoint.
 
+### JR510 GLINK bootstrap and liveness (2026-12-15)
+
+The phone's 030142Z-mob41-w7-snapshot05 U-Boot trace has eleven MPSS OPENs. The unfiltered Rust service had eight slots, acknowledged unrelated channels and did not open the AP side of `glink_ssr`. Match the probe's two-channel ownership. The local side opens `IPCRTR`, reciprocates `glink_ssr` and consumes other proposals without binding them. No voice or cellular data service is started. The generic GLINK client remains available to other callers.
+
+The host model exercises that OPEN order with different local and remote IDs, duplicate ACKs, tied receive buffers, backpressure and fragment continuity. MIND's service reports a closed channel or a failed grant of receive buffers. After MPSS startup it waits up to 35 s for discovery, 10 s per subsequent WLFW phase, 10 s for the combined address exchange and 60 s total. Unrelated packets cannot restart these timers. Mission mode ends the boot deadline. Any error still requires reset and a new handoff. This is host coverage pending the KRN grant.
+
 ## Acceptance criteria
 
 - [x] Each protocol layer has host tests against a model of its remote side (`tests/qcom_*_host.rs`, `tests/wcn_*_host.rs`), auto-run by `scripts/host_tests.sh`.
