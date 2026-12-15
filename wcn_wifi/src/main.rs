@@ -1,9 +1,8 @@
 #![no_std]
 #![no_main]
 // Ring-3 Wi-Fi service for the POCO C40's integrated Qualcomm WCN3990 behind the JR510 modem (100005-MOB-0045).
-// Strictly refuses to run unless started with compatible "qcom,icnss" AND lent the phone's exact JR510 physical
-// regions (RPM message RAM, SMEM, TCSR mutex, APCS IPC, wlan_msa), so a stray start on any other machine touches
-// nothing. Drives W4 (RPM votes over glink-rpm), W5 (SMEM v12, GLINK-SMEM, SMP2P, QRTR, Service Locator, TFTP
+// Init binds each MMIO slot to its node. Check the read-only node table and the capability shapes before W4.
+// Drives W4 (RPM votes over glink-rpm), W5 (SMEM v12, GLINK-SMEM, SMP2P, QRTR, Service Locator, TFTP
 // for wlanmdsp.mbn from SLOT_VFS), W6 (DMS and WLFW), and W7 through WMI READY. Nothing here has run on the phone yet (MC-12.1).
 use core::mem::MaybeUninit;
 use mind::abi::{BootInfo, CAP_KIND_DMA, CAP_KIND_ENDPOINT, SLOT_DEV0, SLOT_MEM, SLOT_VFS};
@@ -11,6 +10,7 @@ use mind::dev::{cap_info, Dma, Mmio};
 use mind::fs::File;
 
 pub use qcom_ipc;
+use mind::{abi, nodes};
 
 mod ce;
 mod htc;
@@ -22,8 +22,8 @@ mod wlfw;
 mod wmi_htt;
 
 use jr510::{
-    verify_jr510, verify_region, GuardError, SlotGrant, APCS_BIT_MPSS_GLINK, APCS_BIT_MPSS_SMP2P,
-    APCS_BIT_RPM_GLINK, APCS_IPC_REG_OFFSET, FIRMWARE_VFS_PREFIX, JR510_VOTES, OPTIONAL_CE_REGION,
+    APCS_BIT_MPSS_GLINK, APCS_BIT_MPSS_SMP2P,
+    APCS_BIT_RPM_GLINK, APCS_IPC_REG_OFFSET, FIRMWARE_VFS_PREFIX, JR510_VOTES,
     SLOT_APCS, SLOT_RPM_RAM, SLOT_SMEM, SLOT_TCSR, TCSR_AP_PROC_ID, TCSR_SMEM_LOCK_OFFSET,
     WLAN_MSA_BASE, WLAN_MSA_SIZE,
 };
@@ -109,7 +109,7 @@ struct CeDevice {
 
 impl CeDevice {
     fn open() -> Option<Self> {
-        if verify_region(query_slot(SLOT_DEV0), &OPTIONAL_CE_REGION).is_err() ||
+        if cap_info(SLOT_DEV0) != (abi::CAP_KIND_MMIO, 0, jr510::ICNSS_CE_SIZE) ||
             cap_info(SLOT_MEM).0 != CAP_KIND_DMA { return None; }
         let io = Mmio::map(SLOT_DEV0).ok()?;
         if io.len() != jr510::ICNSS_CE_SIZE { return None; }
@@ -125,11 +125,6 @@ impl FileStore for VfsStore {
     fn read_at(&mut self, path: &str, offset: usize, out: &mut [u8]) -> Option<usize> {
         File::open(path).ok()?.read_at(offset, out).ok()
     }
-}
-
-fn query_slot(slot: usize) -> SlotGrant {
-    let (kind, base, size) = cap_info(slot);
-    SlotGrant { kind, base, size }
 }
 
 fn load_bdf(store: &mut VfsStore, cap: &wlfw::Capabilities, dst: &mut [u8]) -> Option<usize> {
@@ -159,13 +154,25 @@ fn main(_info: &'static BootInfo) {
     mind::about!("wcn_wifi — POCO C40 (JR510) integrated WCN3990 Wi-Fi service (W4-W7: RPM, SMEM/GLINK/SMP2P, QRTR, ServLoc, TFTP, DMS, WLFW, HTC and WMI READY).\nRefuses to run unless lent the exact JR510 regions.");
     let survey = mind::process::args_str().split_whitespace().any(|arg| arg == "passive24");
     let compatible = mind::process::args_str().split_whitespace().find(|w| w.contains(',')).unwrap_or("");
-    if let Err(err) = verify_jr510(compatible, query_slot) {
-        match err {
-            GuardError::BadCompatible => mind::println!("{} COMPATIBLE '{}' IS NOT '{}': NOT DRIVEN", TAG, compatible, jr510::COMPATIBLE),
-            GuardError::WrongKind(r) => mind::println!("{} REGION {} HAS WRONG CAPABILITY KIND: NOT DRIVEN", TAG, r),
-            GuardError::WrongBase(r, b) => mind::println!("{} REGION {} BASE {:#x} DOES NOT MATCH JR510: NOT DRIVEN", TAG, r, b),
-            GuardError::WrongSize(r, s) => mind::println!("{} REGION {} SIZE {:#x} DOES NOT MATCH JR510: NOT DRIVEN", TAG, r, s),
+    let table_slot = jr510::SLOT_NODE_TABLE;
+    if !jr510::table_slot(cap_info(table_slot)) {
+        mind::println!("{} NO READ-ONLY NODE TABLE: NOT DRIVEN", TAG);
+        return;
+    }
+    let Ok(table) = mind::mem::Mapping::new(table_slot) else {
+        mind::println!("{} NODE TABLE NOT MAPPED: NOT DRIVEN", TAG);
+        return;
+    };
+    let has_ce = match jr510::verify_handoff(compatible, table.as_slice(), cap_info, |s| mind::mem::dma_physical(s).ok()) {
+        Ok(value) => value,
+        Err(e) => {
+            mind::println!("{} JR510 HANDOFF REFUSED {:?}: NOT DRIVEN", TAG, e);
+            return;
         }
+    };
+    drop(table);
+    if survey && (!has_ce || cap_info(SLOT_MEM) != (CAP_KIND_DMA, 0, startup::SURVEY_POOL_SIZE)) {
+        mind::println!("{} PASSIVE SURVEY REQUIRES CE AND PRIVATE DMA: NOT DRIVEN", TAG);
         return;
     }
 
@@ -179,7 +186,6 @@ fn main(_info: &'static BootInfo) {
         return;
     };
     let has_vfs = cap_info(SLOT_VFS).0 == CAP_KIND_ENDPOINT;
-    let has_ce = verify_region(query_slot(SLOT_DEV0), &OPTIONAL_CE_REGION).is_ok();
     mind::println!("{} JR510 GRANTS VERIFIED (vfs={}, ce={}); STARTING W4 RPM VOTES", TAG, has_vfs, has_ce);
 
     // W4: glink-rpm + RPM-SMD v0 votes.
