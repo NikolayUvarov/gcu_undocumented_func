@@ -64,7 +64,7 @@ if ((RADIO)); then
     umask 077
     [[ -n $PIN && $CHECK == 1 && $OUT != "$WORK/"* && $WORK != "$OUT/"* && $OUT != "$WORK" ]] ||
         { echo "Use a separate private --out and --radio-pin FILE with checks enabled" >&2; exit 1; }
-    UBOOT_SHA256="a4b76daa319ab9aaddd95d22c090a96467e058fceaf0aa7d4ce004ada19c9d7d"
+    UBOOT_SHA256="02a9129ae678413d62d5ef55d4e1f4968411788b260d03a54f85276f0fdaf63c"
 elif [[ -n $PIN ]]; then
     echo "Only --sd-wcn can use --radio-pin" >&2
     exit 1
@@ -166,7 +166,7 @@ fi
 if ((RADIO)); then
     grep -qx 'CONFIG_MIND_SD_WCN=y' "$BUILD/.config"
     if grep -Eq '^CONFIG_(FASTBOOT|CMD_FASTBOOT|USB_FUNCTION_FASTBOOT|USB_GADGET_DOWNLOAD|FASTBOOT_OEM_BOARD|FASTBOOT_OEM_RUN|FASTBOOT_CMD_OEM_CONSOLE)=y' "$BUILD/.config" ||
-       grep -aq 'mind_emmc_ro' "$BUILD/u-boot.bin"; then
+       grep -aEq 'mind_emmc_ro|six WCN windows for the staged ISO|private input refused|live-modem|wcn-input$' "$BUILD/u-boot.bin"; then
         echo "Unexpected diagnostic access in the private profile" >&2
         exit 1
     fi

@@ -731,7 +731,10 @@ static int set_live_seed(void *blob, const void *bytes, int len)
  */
 int ft_board_setup(void *blob, struct bd_info *bd)
 {
-	int i, node, ret;
+	int i, ret;
+#ifndef CONFIG_MIND_SD_WCN
+	int node;
+#endif
 	u64 tee_b, tee_s;
 	bool reservation_error = false;
 
@@ -812,6 +815,13 @@ int ft_board_setup(void *blob, struct bd_info *bd)
 		return ret;
 	}
 #endif
+#ifdef CONFIG_MIND_SD_WCN
+	/* Only the verified SD branch above may publish a private input. Never enter the Live fallback. */
+	radio_drop();
+	seed_wipe(&boot_seed, sizeof(boot_seed));
+	flush_dcache_range((ulong)&boot_seed, (ulong)&boot_seed + 128);
+	return -1;
+#else
 	node = fdt_path_offset(blob, "/mmc@34456000");
 	if (node >= 0)
 		fdt_setprop_string(blob, node, "status", "okay");
@@ -857,6 +867,7 @@ int ft_board_setup(void *blob, struct bd_info *bd)
 	ret = seed_publish(&boot_seed, blob, set_live_seed);
 	flush_dcache_range((ulong)&boot_seed, (ulong)&boot_seed + 128);
 	return ret;
+#endif
 }
 
 static const char *el_name(void)
