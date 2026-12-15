@@ -593,28 +593,24 @@ impl Startup {
                     .next_tlv()
                     .map_err(|_| Error::Protocol)?
                     .ok_or(Error::Protocol)?;
-                #[cfg(not(test))]
-                if id == wmi::WMI_VDEV_START_RESP_EVENTID && tag == 40 && head.len() >= 16 {
-                    let u = |i: usize| head.get(i..i+4)
-                        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).unwrap_or(u32::MAX);
-                    mind::println!("[WCN_WIFI] VDEV LEN={} VDEV={} REQUEST={} TYPE={} STATUS={}",
-                        head.len(), u(0), u(4), u(8), u(12));
-                    if let Some((kind, body)) = iter.next_tlv().map_err(|_| Error::Protocol)? {
-                        mind::println!("[WCN_WIFI] VDEV EXTRA TAG={} LEN={}", kind, body.len());
+                if id == wmi::WMI_UPDATE_STATS_EVENTID {
+                    // JR510 sends two opaque statistics reports before VDEV_STOPPED.
+                    if run.tune != Tune::Stopping || tag != 70 || head.len() != 56 {
                         return Err(Error::Protocol);
                     }
-                }
-                #[cfg(not(test))]
-                if id == 0x1d004 && tag == 70 && run.tune == Tune::Stopping {
-                    mind::println!("[WCN_WIFI] VDEV STATS LEN={}", head.len());
-                    let mut count = 0;
-                    while let Some((kind, body)) = iter.next_tlv().map_err(|_| Error::Protocol)? {
-                        if count >= 5 { return Err(Error::Protocol); }
-                        mind::println!("[WCN_WIFI] VDEV STATS TAG={} LEN={}", kind, body.len());
-                        count += 1;
+                    for (kind, len) in [(wmi::TAG_ARRAY_BYTE, 164), (544, 4),
+                        (wmi::TAG_ARRAY_STRUCT, 0), (wmi::TAG_ARRAY_STRUCT, 0), (wmi::TAG_ARRAY_STRUCT, 0)]
+                    {
+                        let (field, data) = iter.next_tlv().map_err(|_| Error::Protocol)?
+                            .ok_or(Error::Protocol)?;
+                        if field != kind || (data.len() != len && !(kind == wmi::TAG_ARRAY_BYTE && data.is_empty())) {
+                            return Err(Error::Protocol);
+                        }
                     }
-                    if count != 0 { return Ok(()); }
-                    return Err(Error::Protocol);
+                    if iter.next_tlv().map_err(|_| Error::Protocol)?.is_some() {
+                        return Err(Error::Protocol);
+                    }
+                    return Ok(());
                 }
                 if id == wmi::WMI_WLAN_FREQ_AVOID_EVENTID {
                     // An empty exclusion list changes neither the channel set nor scan progress.
@@ -787,23 +783,7 @@ impl Startup {
             }
             self.rx = p.index + 1;
             if self.survey.is_some() {
-                if let Err(e) = self.survey_rx(n) {
-                    #[cfg(not(test))]
-                    if let Some(run) = self.survey.as_ref() {
-                        let u = |i: usize| self.frame[..n].get(i..i+4)
-                            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).unwrap_or(0);
-                        let id = u(8) & 0xffffff;
-                        let tag = u(12) >> 16;
-                        mind::println!("[WCN_WIFI] SURVEY FAILURE CE2={} N={} EP={} ID={:x} TAG={} ROUND={} SENT={} TUNED={} CREDIT={}",
-                            self.rx, n, self.frame[0], id, tag, run.round+1, run.sent, run.tuned, self.htc.credits(1));
-                        if id == wmi::WMI_MGMT_RX_EVENTID && tag == wmi::TAG_STRUCT_MGMT_RX_HDR as u32 && n >= 56 {
-                            mind::println!("[WCN_WIFI] MGMT CH={} LEN={} STATUS={:x}", u(16), u(32), u(36));
-                        } else if id == wmi::WMI_SCAN_EVENTID && tag == wmi::TAG_STRUCT_SCAN_EVENT as u32 && n >= 40 {
-                            mind::println!("[WCN_WIFI] SCAN TYPE={} REASON={} FREQ={} REQ={:x} ID={:x}", u(16), u(20), u(24), u(28), u(32));
-                        }
-                    }
-                    return Err(e);
-                }
+                self.survey_rx(n)?;
                 if matches!(self.state, State::SurveyDone | State::ChannelStopped) {
                     return Ok(());
                 }
