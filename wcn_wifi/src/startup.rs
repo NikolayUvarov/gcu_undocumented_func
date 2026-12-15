@@ -13,6 +13,31 @@ const CTRL: usize = 0x18;
 const SR_WATERMARK: usize = 0x4c;
 const DR_WATERMARK: usize = 0x50;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Ready,
+    Survey,
+    Repeat,
+    Channel(u8),
+}
+
+pub fn mode(args: &str) -> Option<Mode> {
+    let mut selected = Mode::Ready;
+    for arg in args.split_whitespace().filter(|a| a.starts_with("passive24")) {
+        if selected != Mode::Ready { return None; }
+        selected = match arg {
+            "passive24" => Mode::Survey,
+            "passive24-repeat" => Mode::Repeat,
+            _ => {
+                let ch = arg.strip_prefix("passive24-tune=")?.parse::<u8>().ok()?;
+                if !wmi::JR510_SURVEY.contains(&ch) { return None; }
+                Mode::Channel(ch)
+            }
+        };
+    }
+    Some(selected)
+}
+
 pub trait Pool {
     fn base(&self) -> u64;
     fn len(&self) -> usize;
@@ -39,6 +64,7 @@ pub enum State {
     Running,
     Ready,
     SurveyDone,
+    ChannelStopped,
     Failed(Error),
 }
 
@@ -142,7 +168,17 @@ impl Pipe {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tune {
+    Off,
+    Start(u8),
+    Starting,
+    Stop,
+    Stopping,
+}
+
 struct Survey {
+    tune: Tune,
     start: usize,
     round: usize,
     rx_limit: usize,
@@ -165,6 +201,7 @@ pub struct Startup {
     survey: Option<Survey>,
     rx: usize,
     init_sent: bool,
+    pool_base: u64,
     frame: [u8; BUF],
     cmd: [u8; 256],
 }
@@ -179,6 +216,7 @@ impl Startup {
             survey: None,
             rx: 0,
             init_sent: false,
+            pool_base: 0,
             frame: [0; BUF],
             cmd: [0; 256],
         }
@@ -213,6 +251,7 @@ impl Startup {
             dma.store(at, 0);
         }
         dma.barrier();
+        self.pool_base = pa;
         Pipe::Receive.configure(io, dma);
         Pipe::Control.configure(io, dma);
         self.state = State::Running;
@@ -288,6 +327,7 @@ impl Startup {
         }
         self.state = State::Running;
         self.survey = Some(Survey {
+            tune: Tune::Off,
             start: now,
             round: 0,
             rx_limit: 256,
@@ -314,13 +354,39 @@ impl Startup {
         }
         let run = self.survey.as_mut().ok_or(Error::Busy)?;
         if run.round + 1 >= SURVEYS { return Err(Error::Limit); }
-        if dma.len() != SURVEY_POOL_SIZE { return Err(Error::Pool); }
+        if dma.len() != SURVEY_POOL_SIZE || dma.base() != self.pool_base { return Err(Error::Pool); }
         run.start = now;
         run.round += 1;
         run.rx_limit = self.rx + 256;
         run.sent = 2;
         run.tuned = 0;
         run.started = false;
+        self.state = State::Running;
+        let result = self.survey_next(io, dma, now);
+        if let Err(e) = result { self.fail(e); }
+        result
+    }
+
+    /// One channel check after the first passive survey, before any association or rescan.
+    pub fn check_channel(
+        &mut self,
+        io: &mut impl CeBus,
+        dma: &mut impl Pool,
+        channel: u8,
+        now: usize,
+    ) -> Result<(), Error> {
+        if self.state != State::SurveyDone || self.pending.is_some() || !self.radio.can_rescan() {
+            return Err(Error::Busy);
+        }
+        let run = self.survey.as_mut().ok_or(Error::Busy)?;
+        if run.round != 0 || run.tune != Tune::Off { return Err(Error::Busy); }
+        if dma.len() != SURVEY_POOL_SIZE || dma.base() != self.pool_base { return Err(Error::Pool); }
+        if !wmi::JR510_SURVEY.contains(&channel) || !self.radio.heard().iter().any(|b| b.channel == channel) {
+            return Err(Error::Peer);
+        }
+        run.start = now;
+        run.rx_limit = self.rx + 64;
+        run.tune = Tune::Start(channel);
         self.state = State::Running;
         let result = self.survey_next(io, dma, now);
         if let Err(e) = result { self.fail(e); }
@@ -410,17 +476,26 @@ impl Startup {
         now: usize,
     ) -> Result<(), Error> {
         let run = self.survey.as_mut().ok_or(Error::Protocol)?;
-        if run.sent < 3 && self.htc.credits(1) == 1 {
-            let len = match run.sent {
-                0 => wmi::passive_channels(wmi::JR510_SURVEY, &mut self.cmd),
-                1 => {
+        if self.htc.credits(1) == 1 {
+            let len = match (run.tune, run.sent) {
+                (Tune::Off, 0) => wmi::passive_channels(wmi::JR510_SURVEY, &mut self.cmd),
+                (Tune::Off, 1) => {
                     let mac = self.radio.mac.to_be_bytes();
                     wmi::station_vdev(
                         [mac[2], mac[3], mac[4], mac[5], mac[6], mac[7]],
                         &mut self.cmd,
                     )
                 }
-                _ => self.radio.build_survey(now, &mut self.cmd),
+                (Tune::Off, 2) => self.radio.build_survey(now, &mut self.cmd),
+                (Tune::Start(ch), 3) => {
+                    run.tune = Tune::Starting;
+                    wmi::passive_start(ch, &mut self.cmd)
+                }
+                (Tune::Stop, 4) => {
+                    run.tune = Tune::Stopping;
+                    wmi::station_stop(&mut self.cmd)
+                }
+                _ => return self.post(io, dma, Pipe::Receive, self.rx, 0, now),
             }
             .map_err(|_| Error::Protocol)?;
             let n = self
@@ -458,17 +533,30 @@ impl Startup {
                     .next_tlv()
                     .map_err(|_| Error::Protocol)?
                     .ok_or(Error::Protocol)?;
-                while iter.next_tlv().map_err(|_| Error::Protocol)?.is_some() {}
+                let mut extra = false;
+                while iter.next_tlv().map_err(|_| Error::Protocol)?.is_some() { extra = true; }
                 match (id, tag) {
+                    // vdev zero, request zero, start (not restart), firmware status OK.
+                    (wmi::WMI_VDEV_START_RESP_EVENTID, 40)
+                        if run.tune == Tune::Starting && head == [0; 16] && !extra =>
+                    {
+                        run.tune = Tune::Stop;
+                    }
+                    (wmi::WMI_VDEV_STOPPED_EVENTID, 41)
+                        if run.tune == Tune::Stopping && head == [0; 4] && !extra =>
+                    {
+                        self.state = State::ChannelStopped;
+                        self.pending = None;
+                    }
                     (0x401f, 792) if head.len() == 8 => {}
-                    (0x4002, 38) if run.sent == 3 && head.len() >= 24 => {}
+                    (0x4002, 38) if run.sent >= 3 && head.len() >= 24 => {}
                     (wmi::WMI_MGMT_RX_EVENTID, wmi::TAG_STRUCT_MGMT_RX_HDR) if run.tuned != 0 => {
                         self.radio
                             .on_wmi_event(payload)
                             .map_err(|_| Error::Protocol)?;
                     }
                     (wmi::WMI_SCAN_EVENTID, wmi::TAG_STRUCT_SCAN_EVENT)
-                        if run.sent == 3 && head.len() >= 24 =>
+                        if run.tune == Tune::Off && run.sent == 3 && head.len() >= 24 =>
                     {
                         let word = |i| {
                             u32::from_le_bytes([head[i], head[i + 1], head[i + 2], head[i + 3]])
@@ -530,6 +618,9 @@ impl Startup {
         dma: &mut impl Pool,
         now: usize,
     ) -> Result<(), Error> {
+        if dma.base() != self.pool_base || self.survey.is_some() && dma.len() != SURVEY_POOL_SIZE {
+            return Err(Error::Pool);
+        }
         let p = self.pending.as_ref().ok_or(Error::Index)?;
         if now.wrapping_sub(p.start) >= 1000
             || self
@@ -601,7 +692,7 @@ impl Startup {
                     }
                     return Err(e);
                 }
-                if self.state == State::SurveyDone {
+                if matches!(self.state, State::SurveyDone | State::ChannelStopped) {
                     return Ok(());
                 }
                 return self.survey_next(io, dma, now);

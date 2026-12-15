@@ -1146,3 +1146,142 @@ fn frame_error_cannot_hide_a_malformed_wmi_envelope_or_unknown_status() {
         assert!(s.radio.heard().is_empty());
     }
 }
+
+fn station_event(id: u32, tag: u16, body: &[u8]) -> Vec<u8> {
+    let mut buf = [0u8; 64];
+    let mut msg = WmiWriter::new(&mut buf, id).unwrap();
+    msg.tlv(tag, body).unwrap();
+    let len = msg.finish();
+    htc_packet(1, &buf[..len])
+}
+
+fn after_survey(credit: bool) -> (Startup, Bank, Memory) {
+    let (mut s, mut io, mut m) = begin_survey();
+    finish_round(&mut s, &mut io, &mut m, 0, credit);
+    assert_eq!(s.check_channel(&mut io, &mut m, 1, 10), Err(CeError::Busy));
+    assert_eq!(s.radio.pop_event(), Some(RadioEvent::ScanDone));
+    (s, io, m)
+}
+
+#[test]
+fn channel_check_requires_one_mode_one_heard_channel_and_the_same_pool() {
+    use startup::{mode, Mode};
+    assert_eq!(mode("qcom,icnss"), Some(Mode::Ready));
+    assert_eq!(mode("qcom,icnss passive24"), Some(Mode::Survey));
+    assert_eq!(mode("passive24-repeat"), Some(Mode::Repeat));
+    for ch in [1, 6, 8, 11] {
+        assert_eq!(mode(&format!("qcom,icnss passive24-tune={ch}")), Some(Mode::Channel(ch)));
+    }
+    for args in ["passive24-tune", "passive24-tune=", "passive24-tune=2", "passive24-tune=256",
+                 "passive24-repeat passive24-tune=8", "passive24-tune=8 passive24-tune=6"] {
+        assert_eq!(mode(args), None);
+    }
+    let (mut s, mut io, mut m) = after_survey(true);
+    for ch in [0, 2, 6, 8, 11, 36, 255] {
+        assert_eq!(s.check_channel(&mut io, &mut m, ch, 10), Err(CeError::Peer));
+    }
+    m.0 += 4096;
+    assert_eq!(s.check_channel(&mut io, &mut m, 1, 10), Err(CeError::Pool));
+    assert_eq!(s.rescan(&mut io, &mut m, 10), Err(CeError::Pool));
+    assert_eq!(io.read32(ce_base(3) + REG_SR_WR_INDEX), 4);
+    assert_eq!(s.state, State::SurveyDone);
+    m.0 -= 4096;
+    s.rescan(&mut io, &mut m, 10).unwrap();
+    transmitted(&mut s, &mut io, &mut m, 3);
+    finish_round(&mut s, &mut io, &mut m, 1, true);
+    assert_eq!(s.radio.pop_event(), Some(RadioEvent::ScanDone));
+    assert_eq!(s.check_channel(&mut io, &mut m, 1, 10), Err(CeError::Busy));
+}
+
+#[test]
+fn channel_start_and_stop_require_firmware_responses_in_both_credit_orders() {
+    for credit_first in [false, true] {
+        let (mut s, mut io, mut m) = after_survey(credit_first);
+        let htt = m.1[49152 / 4..].to_vec();
+        s.check_channel(&mut io, &mut m, 1, 10).unwrap();
+        assert_eq!(s.rescan(&mut io, &mut m, 10), Err(CeError::Busy));
+        if !credit_first {
+            assert_eq!(io.read32(ce_base(3) + REG_SR_WR_INDEX), 4);
+            assert_eq!(receive(&mut s, &mut io, &mut m, &EP0_CREDIT), State::Running);
+        }
+        let start = transmitted(&mut s, &mut io, &mut m, 3);
+        assert_eq!(start[5], 4);
+        let mut expected = [0u8; 112];
+        for (at, val) in [(0, 0x5003), (4, (88 << 16) | 72), (16, 100), (20, 1), (76, 1),
+                          (80, (80 << 16) | 24), (84, 2412), (88, 2412), (96, 0x281), (108, 18 << 16)] {
+            put_word(&mut expected, at, val);
+        }
+        assert_eq!(start[8..], expected);
+        let ack = station_event(0x5001, 40, &[0; 16]);
+        let (first, second) = if credit_first { (&EP0_CREDIT[..], &ack[..]) } else { (&ack[..], &EP0_CREDIT[..]) };
+        assert_eq!(receive(&mut s, &mut io, &mut m, first), State::Running);
+        assert_eq!(io.read32(ce_base(3) + REG_SR_WR_INDEX), 5);
+        assert_eq!(receive(&mut s, &mut io, &mut m, &test_beacon(1, 9)), State::Running);
+        assert_eq!(receive(&mut s, &mut io, &mut m, second), State::Running);
+        let stop = transmitted(&mut s, &mut io, &mut m, 3);
+        assert_eq!(stop[5], 5);
+        assert_eq!(stop[8..], [6, 80, 0, 0, 4, 0, 93, 0, 0, 0, 0, 0]);
+        if credit_first { assert_eq!(receive(&mut s, &mut io, &mut m, &EP0_CREDIT), State::Running); }
+        assert_eq!(receive(&mut s, &mut io, &mut m, &station_event(0x5002, 41, &[0; 4])), State::ChannelStopped);
+        assert_eq!(s.radio.heard().len(), 1);
+        assert_eq!(s.radio.joined_bssid, 0);
+        assert_eq!(s.radio.pop_event(), None);
+        assert_eq!(io.read32(ce_base(4) + REG_SR_WR_INDEX), 2);
+        assert_eq!(&m.1[49152 / 4..], &htt);
+        assert_eq!(s.check_channel(&mut io, &mut m, 1, 10), Err(CeError::Busy));
+        assert_eq!(s.rescan(&mut io, &mut m, 10), Err(CeError::Busy));
+    }
+}
+
+#[test]
+fn station_rejects_foreign_stale_rejected_and_malformed_responses() {
+    let ack = station_event(0x5001, 40, &[0; 16]);
+    let mut duplicate = ack.clone();
+    duplicate.extend_from_slice(&ack[12..]);
+    duplicate[2] += 20;
+    let mut invalid = vec![duplicate, station_event(0x5002, 41, &[0; 4]),
+        station_event(0x5001, 40, &[0; 12]), station_event(0x5001, 41, &[0; 16]),
+        station_event(0x5001, 40, &[0; 20]), survey_scan_event(2, 0)];
+    for i in 0..4 {
+        let mut body = [0; 16];
+        body[4 * i] = 1;
+        invalid.push(station_event(0x5001, 40, &body));
+    }
+    for bad in invalid {
+        let (mut s, mut io, mut m) = after_survey(true);
+        s.check_channel(&mut io, &mut m, 1, 10).unwrap();
+        transmitted(&mut s, &mut io, &mut m, 3);
+        assert_eq!(receive(&mut s, &mut io, &mut m, &bad), State::Failed(CeError::Protocol));
+        assert_eq!(io.read32(ce_base(3) + REG_SR_WR_INDEX), 5);
+        assert!(!s.radio.ready);
+    }
+    for bad in [ack.clone(), station_event(0x5002, 41, &[1, 0, 0, 0]), station_event(0x5002, 41, &[])] {
+        let (mut s, mut io, mut m) = after_survey(true);
+        s.check_channel(&mut io, &mut m, 1, 10).unwrap();
+        transmitted(&mut s, &mut io, &mut m, 3);
+        assert_eq!(receive(&mut s, &mut io, &mut m, &ack), State::Running);
+        assert_eq!(receive(&mut s, &mut io, &mut m, &EP0_CREDIT), State::Running);
+        transmitted(&mut s, &mut io, &mut m, 3);
+        assert_eq!(receive(&mut s, &mut io, &mut m, &bad), State::Failed(CeError::Protocol));
+    }
+}
+
+#[test]
+fn station_exchange_is_bounded_by_time_pool_and_receive_count() {
+    for credit in [true, false] {
+        let (mut s, mut io, mut m) = after_survey(credit);
+        s.check_channel(&mut io, &mut m, 1, 10).unwrap();
+        if credit { transmitted(&mut s, &mut io, &mut m, 3); }
+        assert_eq!(s.poll(&mut io, &mut m, 1010), State::Failed(CeError::Timeout));
+        assert_eq!(s.check_channel(&mut io, &mut m, 1, 1011), Err(CeError::Busy));
+    }
+    let (mut s, mut io, mut m) = after_survey(true);
+    s.check_channel(&mut io, &mut m, 1, 10).unwrap();
+    m.0 += 4096;
+    assert_eq!(s.poll(&mut io, &mut m, 10), State::Failed(CeError::Pool));
+    let (mut s, mut io, mut m) = after_survey(true);
+    s.check_channel(&mut io, &mut m, 1, 10).unwrap();
+    transmitted(&mut s, &mut io, &mut m, 3);
+    for _ in 0..63 { assert_eq!(receive(&mut s, &mut io, &mut m, &test_beacon(1, 9)), State::Running); }
+    assert_eq!(receive(&mut s, &mut io, &mut m, &test_beacon(1, 9)), State::Failed(CeError::Limit));
+}
