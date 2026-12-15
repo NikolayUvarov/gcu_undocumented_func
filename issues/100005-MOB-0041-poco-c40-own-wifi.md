@@ -252,3 +252,19 @@ The C layout and parser checks with ASan and UBSan, 25 Rust WCN/IPC tests and a 
 - Run `20261215T005001Z-mob41-w7t` on 6f9c72765 reported four dwell events and channel statistics on 2412, 2437, 2447 and 2462 MHz. Run w7u at 8682f4ac7 also confirmed HTT 3.109 on CE4 and CE1. No management frames were returned in either run.
 - At cbf4f98c7, boot_a image 41aa6cdc8bcb8024, the probe supplied the 64-bit RX ring before the WMI channel list, station vdev and passive survey. `20261215T010708Z-mob41-w7v` and `20261215T010832Z-mob41-w7w` returned 36 and 28 beacon frames respectively. The second run used the same bootloader without reflashing. At d04fadfcb (fast-test 26c8a9b15), boot_a image ca33e22dcd2ca0a4, `20261215T011826Z-mob41-w7x` returned 25 beacon frames in 1324 ms. All three runs reached each requested frequency and successful completion with matching IDs. These are counts of frames, with possible repeats. No network name or address is reported. WMI delivered the frames. The HTT buffer completion count stayed zero, so this does not establish data reception through HTT.
 - Each run used the private local firmware bundle, volatile storage snapshot and read-only RPMB. The handset returned to stock fastboot. The probe has no association, WPA2, IP or release path. The [MIND driver](100005-MOB-0045-jr510-wlan-stack.md) still needs hardware verification. See [the updated KRN request](requests-KRN.md#poco-c40-jr510-wcn_wifi-boot-image-mmiodma-regions-and-irqs-in-init-mob-2026-12-13) at f8102de14.
+
+### Returning EFI application on the POCO C40 (2026-12-15 UTC)
+
+The same unlocked frost A handset and ca33e22d… boot image ran the pinned build's 16,561-byte helloworld.efi (09fd8b24…). The application reported a device tree and returned success. The bench staged it over USB in RAM, first alone (013227Z), then after the local firmware bundle. RPMB was read-only and modem storage writes went to RAM copies. No partition was flashed in this series. Each run returned to stock fastboot.
+
+| Run suffix | RPM votes relative to modem authentication | Pause after EFI return | WMI beacons |
+|---|---|---:|---:|
+| 013339Z-mob41-efi-after-auth | before authentication | 0 s | 26 |
+| 013520Z-mob41-efi-after-2s | before authentication | 2 s | 26 |
+| 013650Z-mob41-efi-deferred-rpm | after EFI | 0 s | 28 |
+| 013824Z-mob41-efi-deferred-5s | after EFI | 5 s | 28 |
+| 014408Z-mob41-efi-headers | after EFI | 2 s | 28 |
+
+All five runs authenticated the modem before EFI. On return, U-Boot received WMI READY with the DMS address and completed a passive survey on 1, 6, 8 and 11. All nine deferred RPM votes received responses. The last run also read only the AP/MPSS partition and SMP2P header words for the handoff check. The partition at SMEM+0x153000 reported size 0x7c000 and uncached cursor 0x5208. Item 435 at +0x1570a0 had 0x158 bytes with 4 bytes of padding, SMP2P v1 with SSR_ACK, remote-to-AP IDs and 16 slots. The AP subsequently allocated 428 and 479. The [Rust model](100005-MOB-0045-jr510-wlan-stack.md) at 45d446c32 uses these shapes. The target builds, 52 host tests, sanitized C checks and EL2 QEMU boot check passed after fast-test merge 730fb9bdf.
+
+This exercise returned through EFI boot services. It did not call ExitBootServices, execute MIND, or test firmware state after the kernel takes over. For the first MIND handoff, leave RPM, GLINK, SMP2P, WLFW and CE untouched by U-Boot after modem authentication. A previous AP session needs a reset. The five-second observation is specific to this phone and firmware and sets no general time guarantee.
