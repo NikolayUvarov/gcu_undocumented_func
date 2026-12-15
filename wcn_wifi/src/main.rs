@@ -3,7 +3,7 @@
 // Ring-3 Wi-Fi service for the POCO C40's integrated Qualcomm WCN3990 behind the JR510 modem (100005-MOB-0045).
 // Init binds each MMIO slot to its node. Check the read-only node table and the capability shapes before W4.
 // Drives W4 (RPM votes over glink-rpm), W5 (SMEM v12, GLINK-SMEM, SMP2P, QRTR, Service Locator, TFTP
-// for wlanmdsp.mbn from SLOT_VFS), W6 (DMS and WLFW), and W7. On-phone W4–W7 runs used a U-Boot adapter. Ring 3 is pending.
+// for the verified DSP), W6 (DMS and WLFW), and W7. USB Live runs reached passive reception in ring 3.
 use core::mem::MaybeUninit;
 use mind::abi::{BootInfo, CAP_KIND_DMA, CAP_KIND_ENDPOINT, SLOT_DEV0, SLOT_MEM, SLOT_VFS};
 use mind::dev::{cap_info, Dma, Mmio};
@@ -23,7 +23,7 @@ mod replies;
 mod services;
 mod startup;
 mod wlfw;
-mod wmi_htt;
+use wcn_wifi::wmi_htt;
 
 use jr510::{
     APCS_BIT_MPSS_GLINK, APCS_BIT_MPSS_SMP2P,
@@ -134,7 +134,12 @@ fn read_firmware(path: &str, out: &mut [u8]) -> Result<(), firmware::Error> {
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
     mind::about!("wcn_wifi — POCO C40 (JR510) integrated WCN3990 Wi-Fi service (W4-W7: RPM, SMEM/GLINK/SMP2P, QRTR, ServLoc, TFTP, DMS, WLFW, HTC and WMI READY).\nRefuses to run unless lent the exact JR510 regions.");
-    let survey = mind::process::args_str().split_whitespace().any(|arg| arg == "passive24");
+    let Some(mode) = startup::mode(mind::process::args_str()) else {
+        mind::println!("{} INVALID SURVEY MODE", TAG);
+        return;
+    };
+    let survey = mode != startup::Mode::Ready;
+    let mut completed = 0;
     let compatible = mind::process::args_str().split_whitespace().find(|w| w.contains(',')).unwrap_or("");
     let table_slot = jr510::SLOT_NODE_TABLE;
     if !jr510::table_slot(cap_info(table_slot)) {
@@ -322,9 +327,67 @@ fn main(_info: &'static BootInfo) {
                             }
                         }
                     }
-                    startup::State::SurveyDone => mind::println!("{} W7: PASSIVE SURVEY COMPLETE, {} BSS, NO ASSOCIATION",
-                        TAG, scratch.startup.radio.heard().len()),
-                    startup::State::Failed(e) => mind::println!("{} W7: CE STOPPED {:?}, RESET REQUIRED", TAG, e),
+                    startup::State::SurveyDone => {
+                        completed += 1;
+                        mind::println!("{} W7: PASSIVE SURVEY COMPLETE, {} BSS, NO ASSOCIATION (ROUND {})",
+                            TAG, scratch.startup.radio.heard().len(), completed);
+                        let candidates = scratch.startup.radio.heard().iter().filter(|b| wcn_wifi::station::supported(b)).count();
+                        mind::println!("{} W7: {} WPA2 CCMP CANDIDATES, PASSIVE ONLY", TAG, candidates);
+                        if mode == startup::Mode::Peer {
+                            let ap = scratch.startup.radio.heard().iter().filter(|b| wcn_wifi::station::supported(b))
+                                .min_by_key(|b| b.signal).map(|b| b.bssid);
+                            if scratch.startup.radio.pop_event() != Some(wmi_htt::RadioEvent::ScanDone) {
+                                mind::println!("{} W7: MISSING SCAN EVENT, RESET REQUIRED", TAG);
+                            } else if let Some(ap) = ap {
+                                if let Err(e) = scratch.startup.check_peer(&mut dev.io, &mut dev.memory, ap, mind::time::uptime_ms()) {
+                                    mind::println!("{} W7: LOCAL PEER CHECK REFUSED {:?}", TAG, e);
+                                }
+                            } else {
+                                mind::println!("{} W7: NO PEER CANDIDATE", TAG);
+                            }
+                        } else if mode == startup::Mode::Receive {
+                            mind::println!("{} W7: HTT FULL REORDER {}", TAG, scratch.startup.radio.full_reorder);
+                            if scratch.startup.radio.pop_event() != Some(wmi_htt::RadioEvent::ScanDone) {
+                                mind::println!("{} W7: MISSING SCAN EVENT, RESET REQUIRED", TAG);
+                            } else if let Err(e) = scratch.startup.check_receive(&mut dev.io, &mut dev.memory, mind::time::uptime_ms()) {
+                                mind::println!("{} W7: HTT CHECK REFUSED {:?}", TAG, e);
+                            } else if let startup::State::RxDone(_) = scratch.startup.state {
+                                mind::println!("{} W7: HTT QUEUE EMPTY, NO PACKETS VERIFIED", TAG);
+                            }
+                        } else if let startup::Mode::Channel(channel) = mode {
+                            if scratch.startup.radio.pop_event() != Some(wmi_htt::RadioEvent::ScanDone) {
+                                mind::println!("{} W7: MISSING SCAN EVENT, RESET REQUIRED", TAG);
+                            } else if let Err(e) = scratch.startup.check_channel(&mut dev.io, &mut dev.memory, channel, mind::time::uptime_ms()) {
+                                mind::println!("{} W7: CHANNEL CHECK REFUSED {:?}", TAG, e);
+                            }
+                        } else if mode == startup::Mode::Repeat && completed < startup::SURVEYS {
+                            if scratch.startup.radio.pop_event() != Some(wmi_htt::RadioEvent::ScanDone) {
+                                mind::println!("{} W7: MISSING SCAN EVENT, RESET REQUIRED", TAG);
+                            } else if let Err(e) = scratch.startup.rescan(&mut dev.io, &mut dev.memory, mind::time::uptime_ms()) {
+                                mind::println!("{} W7: RESCAN REFUSED {:?}, RESET REQUIRED", TAG, e);
+                            }
+                        }
+                    }
+                    startup::State::RxDone(r) =>
+                        mind::println!("{} W7: HTT INDICATIONS {} COMPLETED {} DIX CANDIDATES {}, NO DELIVERY",
+                            TAG, r.indications, r.completed, r.ethernet),
+                    startup::State::PeerReleased(count) =>
+                        mind::println!("{} W7: LOCAL HTT PEER MAP AND UNMAP CONFIRMED FOR {} IDS, NO ASSOCIATION", TAG, count),
+                    startup::State::ChannelStopped =>
+                        mind::println!("{} W7: STATION CHANNEL START AND STOP CONFIRMED, NO ASSOCIATION", TAG),
+                    startup::State::Failed(e) => {
+                        if mode == startup::Mode::Peer {
+                            use ce::CeBus;
+                            for pipe in [1, 2, 3] {
+                                let base = ce::ce_base(pipe);
+                                mind::println!("{} W7: CE{} SR {}/{} DR {}/{}", TAG, pipe,
+                                    CeBus::read32(&dev.io, base + ce::REG_CURRENT_SRRI), CeBus::read32(&dev.io, base + ce::REG_SR_WR_INDEX),
+                                    CeBus::read32(&dev.io, base + ce::REG_CURRENT_DRRI), CeBus::read32(&dev.io, base + ce::REG_DR_WR_INDEX));
+                            }
+                            mind::println!("{} W7: PEER {}", TAG, scratch.startup.peer_progress());
+                        }
+                        mind::println!("{} W7: CE STOPPED {:?}, RESET REQUIRED", TAG, e);
+                    }
                     _ => {}
                 }
             }

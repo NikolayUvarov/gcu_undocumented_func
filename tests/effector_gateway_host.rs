@@ -30,6 +30,8 @@ struct Fake {
     screens: usize,
     reboots: usize,
     published_differs: bool,
+    checks: usize,
+    discovery: Option<Result<(u64, u64), Fail>>,
     remote_update: bool,
     updater_denies: bool,
     begun: Vec<(u64, String, String)>,
@@ -126,6 +128,11 @@ impl Machine for Fake {
         }
     }
     fn package_discard(&mut self) { self.archive.clear(); self.package_discards += 1; }
+    fn discover(&mut self) -> Result<(u64, u64), Fail> {
+        self.checks += 1;
+        self.now += 10;
+        self.discovery.unwrap_or(Err(Fail::NotFound))
+    }
     fn update_state(&mut self) -> Option<UpdateState> {
         Some(UpdateState { slot: b'A', trial: false, running: 5, recorded: b'A', confirmed: true, staged: if self.commits > 0 { 6 } else { 0 }, failure: String::new() })
     }
@@ -379,7 +386,8 @@ fn the_sample_is_for_the_session_and_the_owner() {
 #[test]
 fn not_yet_cancel_and_status() {
     let (mut g, mut m) = ready();
-    assert_eq!(g.not_yet(&mut m, Badge::Session, &origin("c2"), "update-check", policy::Ask::Update(policy::Update::Check)), Fail::Denied);
+    assert_eq!(g.update_check(&mut m, Badge::Session, &origin("c2"), false), Err(Fail::Denied));
+    assert_eq!(m.checks, 0);
     m.files.insert("data/reports/r.bin".into(), vec![1; 10]);
     let t = g.open_file(&mut m, Badge::Session, &origin("c3"), "data/reports/r.bin").unwrap();
     assert!(g.status(&mut m).busy);
@@ -409,6 +417,49 @@ fn updating() -> (Gateway, Fake) {
     let mut g = Gateway::new();
     g.reload_policy(&mut m, Badge::Owner).unwrap();
     (g, m)
+}
+
+#[test]
+fn owner_channel_discovery_is_metadata_only_even_on_live() {
+    let (mut g, mut m) = ready();
+    m.policy = Some(format!("{}update check\n", POLICY).into_bytes());
+    g.reload_policy(&mut m, Badge::Owner).unwrap();
+    let o = origin("discover");
+    assert_eq!(g.update_check(&mut m, Badge::Owner, &o, false), Err(Fail::Denied));
+    assert_eq!(g.update_check(&mut m, Badge::Other, &o, false), Err(Fail::Denied));
+    assert_eq!(g.update_check(&mut m, Badge::Session, &o, true), Err(Fail::Denied));
+    m.audit_fails = true;
+    assert_eq!(g.update_check(&mut m, Badge::Session, &o, false), Err(Fail::Audit));
+    m.audit_fails = false;
+    assert_eq!(m.checks, 0);
+    for failure in [Fail::NotFound, Fail::Io, Fail::Older, Fail::Signature, Fail::Expired, Fail::Unsupported] {
+        m.discovery = Some(Err(failure));
+        assert_eq!(g.update_check(&mut m, Badge::Session, &o, false), Err(failure));
+    }
+    for (version, offered) in [(4, 0), (5, 0), (6, 6)] {
+        m.discovery = Some(Ok((version, 5)));
+        assert_eq!(g.update_check(&mut m, Badge::Session, &o, false), Ok((offered, 5)));
+    }
+    assert!(m.audit.last().unwrap().contains("update-check done offered"));
+    m.now = o.deadline_ms - 1;
+    assert_eq!(g.update_check(&mut m, Badge::Session, &o, false), Err(Fail::Expired));
+    assert_eq!(g.update_check(&mut m, Badge::Session, &o, false), Err(Fail::Expired));
+    assert_eq!(m.checks, 10);
+    m.now = 0;
+    let mut restarted = Gateway::new();
+    assert_eq!(restarted.update_check(&mut m, Badge::Session, &o, false), Err(Fail::NoPolicy));
+    restarted.reload_policy(&mut m, Badge::Owner).unwrap();
+    assert_eq!(restarted.update_apply(&mut m, Badge::Session, &o, 1), Err(Fail::Denied));
+    assert_eq!(restarted.update_begin(&mut m, Badge::Session, &o, 1, &hex(&sha256::digest(b"x"))), Err(Fail::Denied));
+    assert!(m.begun.is_empty() && m.installed.is_empty() && m.applied.is_empty());
+    assert_eq!((m.commits, m.reboots, m.checks), (0, 0, 10));
+}
+
+#[test]
+fn discovery_never_accepts_the_apply_flag_even_with_update_apply() {
+    let (mut g, mut m) = updating();
+    assert_eq!(g.update_check(&mut m, Badge::Session, &origin("u"), true), Err(Fail::Unsupported));
+    assert_eq!((m.checks, m.commits, m.reboots), (0, 0, 0));
 }
 
 #[test]

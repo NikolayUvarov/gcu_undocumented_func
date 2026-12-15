@@ -1,0 +1,27 @@
+# 100005-MOB-0055 — POCO C40 discovery of an owner-signed update through Effector
+
+**Type:** integration · **Owner:** MOB, delegated EFF and UPD blockers only · **Priority:** P1 · **Status:** in progress · **Blocked by:** device network for the handset run · **Roadmap:** H / 100005 · **Constitution:** MC-7.5, MC-9.4, MC-10.6, MC-12.1, MC-12.3, MC-12.4
+
+## Problem
+
+The gateway refused even a permitted check. The updater's existing `older` result covers both a verified current release and stale trust metadata. A stale timestamp must never produce a successful check.
+
+## Plan
+
+Append discovery to the update interface. Route an exact read-only command to it under the owner's policy and existing gateway badge. Leave release bundles, slots and activation out of this path. The maintainer delegated only the POCO blockers through 2026-12-16, with owner review.
+
+## Acceptance criteria
+
+- A missing source, inaccessible source, rejected metadata, verified current version and verified newer version give distinct answers.
+- Denial, expiry, restart and a check on Live neither transfer a release payload nor stage, apply or reboot.
+- Test the gateway, generated calls and session against a signed channel. Show the result locally. End-to-end handset evidence and local consent for a specific release remain required before remote rollout.
+
+## Progress
+
+The 2.2 updater and gateway use the same trust checks as a local check. Discovery skips recovery orders and changes to the slot floor. The normal update client keeps its recovery path. The signed-channel test uses a metadata-only source, an invalid recovery file and conflicting peer fields. The offer is visible through the local updater log and metadata call.
+
+On b5ff4b6f7 and a3d53bbb7, four-CPU x86-64 QEMU returned verified offer 6 to release 5 with no payload or recovery action. The separate developer bundle operation was refused before download while remote-update was off. In its authorized fixture a resumed bundle led to a confirmed slot B. No POCO rollout follows from these tests.
+
+## Related
+
+[100005-MOB-0048](100005-MOB-0048-poco-effector.md), [750-EFF-0009](750-EFF-0009-system-update.md), [750-UPD-0020](750-UPD-0020-the-gateways-client-of-the-updater.md), [EFF request](requests-EFF.md), [protocol](../docs/effector/protocol.md).

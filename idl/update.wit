@@ -12,7 +12,7 @@
 /// trial's reason reaches the server whole (2.0, 801-UPD-0042); 1.x's of 64 is refused as another major version. A client
 /// badged `BADGE_UPDATE_READ` (2.1, 100003-UPD-0052) may call `status`, `metadata` and `kept` alone; every other call is
 /// `denied`. init gives the shell one, which lends copies to programs that ask only to read (`REQUEST_UPDATE_READ`).
-package mind:update@2.1.0;
+package mind:update@2.2.0;
 
 interface update {
     /// Why a request failed. `no-source`: update.txt names no source; `no-slot`: the system did not boot from a slot;
@@ -82,4 +82,8 @@ interface update {
     /// Checks the bundle's size and SHA-256 (`remote-update` asked again), stages the release it holds in the other slot
     /// as `fetch` stages a source's, with the same checks, and removes it. Returns the version staged; `apply` follows.
     install-commit: func(handle: u32) -> result<u64, error>;
+
+    /// 2.2: same authority and trust checks as check, returning even a current or earlier verified channel.
+    /// No release payload or staging. Stale trust metadata is still an error. No input from a remote peer.
+    discover: func() -> result<offer, error>;
 }

@@ -38,6 +38,7 @@
 # agents do. Each run leaves its image, run.json and log in ~/.local/share/mind-bench/poco/runs/<UTC>-<label>/.
 # Writes only boot_a (with --uboot) and vendor_boot_a; never set_active, never another partition.
 set -euo pipefail
+umask 077
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FASTBOOT="${FASTBOOT:-/home/un/Android/platform-tools/fastboot}"
@@ -108,7 +109,8 @@ GADGET="${GADGET:-0}"
 ((SWAP && (LOG || STAGE || GADGET > 0))) && die "--swap: not with --gadget, --log or --stage (the PC's cable is out)"
 
 RUN="$BENCH/runs/$(date -u +%Y%m%dT%H%M%SZ)-$LABEL"
-mkdir -p "$RUN"
+mkdir -p "$BENCH/runs"
+mkdir "$RUN" || die "run directory already exists"
 OUT_LOG="$RUN/log"
 say() { echo "[$(date -u +%H:%M:%S)] $*" | tee -a "$OUT_LOG"; }
 
@@ -203,7 +205,7 @@ say "fastboot: product frost, unlocked $unlocked, current slot $slot"
 # MIND's log of the last run (100005-MOB-0031): from the stock fastboot a plain restart starts U-Boot, whose own
 # fastboot stages the MIND-LOG blocks the warm resets kept; then `mind_fastboot` returns the phone to the stock one.
 fetch_log() {
-    local text="$RUN/mind-log.txt" sha
+    local text="$RUN/unverified-log.txt" status
     say "the log: restarting into U-Boot to fetch it"
     fb reboot 2>&1 | tr -d '\r' >> "$OUT_LOG"
     wait_gone 90 || say "the phone did not leave fastboot within 90 s"
@@ -211,28 +213,39 @@ fetch_log() {
         say "U-Boot's own fastboot did not come within 120 s: no log (is vendor_boot_a's gadget word set?)"
         return 1
     fi
-    fb oem run:mind_usb keep 120 2>&1 | tr -d '\r' >> "$OUT_LOG"
-    fb oem run:mind_log stage 2>&1 | tr -d '\r' | tee -a "$OUT_LOG"
-    if ! fb get_staged "$text" 2>&1 | tr -d '\r' | tee -a "$OUT_LOG" || [[ ! -s $text ]]; then
-        say "nothing came from U-Boot's upload"
-        rm -f "$text"
+    if ! fb oem run:mind_usb keep 120 >> "$OUT_LOG" 2>&1 ||
+       ! fb oem run:mind_log stage >> "$OUT_LOG" 2>&1 ||
+       ! fb get_staged "$text" >> "$OUT_LOG" 2>&1 || [[ ! -s $text ]]; then
+        say "no complete log from U-Boot"
+        status=missing
+    elif ((FETCH_ONLY)); then
+        status=unbound
+    else
+        status="$(python3 -B "$HERE/log_identity.py" "$RUN")" || status=malformed
     fi
     uboot_console
     say "back to the stock fastboot"
     fb oem run:mind_fastboot 2>&1 | tr -d '\r' >> "$OUT_LOG" || true
-    [[ -s $text ]] || return 1
-    sha="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("volume_sha256", ""))' "$RUN/run.json" 2>/dev/null || true)"
-    if [[ -n $sha ]] && ! grep -q "volume sha256 $sha" "$text"; then
-        say "the log's U-Boot block does not name this run's volume ($sha): an older run's log"
-    fi
-    say "the log: $text ($(wc -l < "$text") lines; $(grep -c '^=== MIND-LOG' "$text") blocks: $(grep '^=== MIND-LOG' "$text" | cut -d: -f1 | sed 's/=== MIND-LOG //' | paste -sd, -))"
-    record "mind_log=$text"
+    case "$status" in
+        volume-match)
+            mv "$text" "$RUN/mind-log.txt" || return 1
+            record "mind_log=$RUN/mind-log.txt" "log_status=$status" || return 1
+            say "retained log matches the volume in $RUN/mind-log.txt" ;;
+        unbound)
+            record "unbound_log=$text" "log_status=$status" || return 1
+            say "standalone fetch saved in $text without a volume check" ;;
+        *)
+            record "log_status=$status" || return 1
+            say "no verified log for this volume ($status)"
+            return 1 ;;
+    esac
 }
 
 if ((FETCH_ONLY)); then
     started=$SECONDS
-    fetch_log || say "no log fetched"
-    wait_fastboot $((MINUTES * 60 + EXTRA)) frost && say "back in the stock fastboot" && exit 0
+    result=0
+    fetch_log || result=3
+    wait_fastboot $((MINUTES * 60 + EXTRA)) frost && say "back in the stock fastboot" && exit "$result"
     say "the stock fastboot did not come back: hands needed (Power + Volume Down about 10 s)"
     exit 2
 fi
@@ -288,6 +301,16 @@ if ((STAGE || GADGET)); then
             vol="$RUN/vendor_boot-mind.vol"
             size=$(printf '%X' "$(stat -c %s "$vol")")
             fb oem run:mind_usb keep 600 2>&1 | tr -d '\r' >> "$OUT_LOG"
+            # Staging skips the vendor header and its mind_pre step.
+            if ((SD)); then
+                say "initializing the microSD before the staged volume"
+                if ! fb oem run:mind_sd >> "$OUT_LOG" 2>&1 ||
+                   ! fb oem run:mmc dev 0 >> "$OUT_LOG" 2>&1; then
+                    fb oem run:mind_fastboot >> "$OUT_LOG" 2>&1 || true
+                    die "microSD initialization failed, no volume sent"
+                fi
+                record "staged_sd=1"
+            fi
             if [[ -n $MODEM_HANDOFF ]]; then
                 say "authenticating the modem before the staged Live ISO"
                 if ! fb stage "$MODEM_HANDOFF" >> "$OUT_LOG" 2>&1 ||
@@ -328,12 +351,14 @@ if wait_fastboot "$budget" frost; then
     say "back in fastboot after $((SECONDS - started)) s"
     record "back_in_fastboot_s=$((SECONDS - started))"
     if ((LOG)); then
-        fetch_log || say "no log fetched"
+        result=0
+        fetch_log || result=3
         if ! wait_fastboot "$budget" frost; then
             say "the stock fastboot did not come back after the log: hands needed (Power + Volume Down about 10 s)"
             exit 2
         fi
         say "back in the stock fastboot after the log"
+        exit "$result"
     fi
     exit 0
 fi

@@ -183,7 +183,8 @@ fn checker(request: &ipc::Received) {
     let (mut scratch, offer) = ([0u8; update::REQUEST_MAX], offer());
     let _ = match update::decode(request, ipc::SERVER_SLOT, &mut scratch) {
         Ok((update::Request::Check, call)) => update::reply_check(call, if CHECK_FAILS.with(|f| f.get()) { Err(update::Error::NoSource) } else { Ok(&offer) }),
-        Ok(_) => unreachable!("only check is asked"),
+        Ok((update::Request::Discover, call)) => update::reply_discover(call, if CHECK_FAILS.with(|f| f.get()) { Err(update::Error::Older) } else { Ok(&offer) }),
+        Ok(_) => unreachable!("only check or discover is asked"),
         Err(reason) => wire::reject(reason),
     };
 }
@@ -418,8 +419,12 @@ fn a_call_with_no_input_maps_the_clients_buffer_only_for_a_reply_that_writes_int
     CHECK_FAILS.with(|f| f.set(true));
     let before = maps();
     assert_eq!(idl::update::check(endpoint).unwrap().err(), Some(idl::update::Error::NoSource));
+    assert_eq!(idl::update::discover(endpoint).unwrap().err(), Some(idl::update::Error::Older));
     assert_eq!(maps(), before, "an error answered unmapped");
     CHECK_FAILS.with(|f| f.set(false));
+    assert_eq!(idl::update::discover(endpoint).unwrap().unwrap().version, 7);
+    assert_eq!(maps(), before + 1);
+    let before = maps();
     let offer = idl::update::check(endpoint).unwrap().unwrap();
     assert_eq!((offer.channel.as_str(), offer.version, offer.minimum, offer.expires.as_str(), offer.running), ("stable", 7, 3, "2027-01-01", 6));
     assert_eq!(maps(), before + 1, "an offer written into the mapped buffer");

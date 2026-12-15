@@ -4,13 +4,47 @@ use crate::htc::{self, Event, Htc};
 use crate::jr510::{WLAN_MSA_BASE, WLAN_MSA_SIZE};
 use crate::wmi_htt::{self as wmi, WcnRadio, WmiIter};
 
+#[path = "htt_receive.rs"]
+mod htt_receive;
+const HTT_BATCH_LIMIT: usize = 16;
+
 pub const POOL_SIZE: usize = 64 * 1024;
 pub const SURVEY_POOL_SIZE: usize = POOL_SIZE + 4096 + 128 * BUF;
 const BUF: usize = 2048;
 const RX_LIMIT: usize = 12;
+pub const SURVEYS: usize = 3;
 const CTRL: usize = 0x18;
 const SR_WATERMARK: usize = 0x4c;
 const DR_WATERMARK: usize = 0x50;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Ready,
+    Survey,
+    Repeat,
+    Peer,
+    Channel(u8),
+    Receive,
+}
+
+pub fn mode(args: &str) -> Option<Mode> {
+    let mut selected = Mode::Ready;
+    for arg in args.split_whitespace().filter(|a| a.starts_with("passive24")) {
+        if selected != Mode::Ready { return None; }
+        selected = match arg {
+            "passive24" => Mode::Survey,
+            "passive24-repeat" => Mode::Repeat,
+            "passive24-peer" => Mode::Peer,
+            "passive24-rx" => Mode::Receive,
+            _ => {
+                let ch = arg.strip_prefix("passive24-tune=")?.parse::<u8>().ok()?;
+                if !wmi::JR510_SURVEY.contains(&ch) { return None; }
+                Mode::Channel(ch)
+            }
+        };
+    }
+    Some(selected)
+}
 
 pub trait Pool {
     fn base(&self) -> u64;
@@ -38,6 +72,9 @@ pub enum State {
     Running,
     Ready,
     SurveyDone,
+    PeerReleased(usize),
+    ChannelStopped,
+    RxDone(htt_receive::Report),
     Failed(Error),
 }
 
@@ -56,10 +93,19 @@ impl Pipe {
         match self {
             Self::Control => (0, 4096, 32768, 16, 3),
             Self::Receive => (2, 0, 8192, 64, RX_LIMIT),
-            Self::Init => (3, 5120, 40960, 32, 4),
-            Self::HttRx => (1, 1024, 49152, 32, 1),
+            Self::Init => (3, 5120, 40960, 32, 3 + SURVEYS),
+            Self::HttRx => (1, 1024, 49152, 32, 1 + HTT_BATCH_LIMIT),
             Self::HttTx => (4, 2048, 51200, 32, 2),
         }
+    }
+
+    fn offset(self, data: usize, index: usize) -> usize {
+        let buffers = match self {
+            Self::HttRx => 1,
+            Self::Init => 4,
+            _ => RX_LIMIT,
+        };
+        data + (index % buffers) * BUF
     }
 
     fn registers(self) -> (usize, usize) {
@@ -141,8 +187,36 @@ impl Pipe {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tune {
+    Off,
+    Start(u8),
+    Starting,
+    Stop,
+    Stopping,
+    Create([u8; 6]),
+    Mapping([u8; 6], Option<u16>),
+    Delete([u8; 6], PeerIds),
+    Unmapping(PeerIds),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PeerIds {
+    ids: [Option<u16>; 2],
+    count: usize,
+}
+
+impl PeerIds {
+    fn next(self) -> usize {
+        1 + 2 * self.count - self.ids.iter().flatten().count()
+    }
+}
+
 struct Survey {
+    tune: Tune,
     start: usize,
+    round: usize,
+    rx_limit: usize,
     sent: usize,
     started: bool,
     tuned: u8,
@@ -158,10 +232,12 @@ pub struct Startup {
     pub state: State,
     pub radio: WcnRadio,
     htc: Htc,
+    receiver: htt_receive::Receiver,
     pending: Option<Pending>,
     survey: Option<Survey>,
     rx: usize,
     init_sent: bool,
+    pool_base: u64,
     frame: [u8; BUF],
     cmd: [u8; 256],
 }
@@ -172,10 +248,12 @@ impl Startup {
             state: State::Idle,
             radio: WcnRadio::new(),
             htc: Htc::new(),
+            receiver: htt_receive::Receiver::new(),
             pending: None,
             survey: None,
             rx: 0,
             init_sent: false,
+            pool_base: 0,
             frame: [0; BUF],
             cmd: [0; 256],
         }
@@ -210,6 +288,7 @@ impl Startup {
             dma.store(at, 0);
         }
         dma.barrier();
+        self.pool_base = pa;
         Pipe::Receive.configure(io, dma);
         Pipe::Control.configure(io, dma);
         self.state = State::Running;
@@ -230,8 +309,8 @@ impl Startup {
         now: usize,
     ) -> Result<(), Error> {
         let (number, ring, data, slots, mut limit) = pipe.layout();
-        if matches!(pipe, Pipe::Receive) && self.survey.is_some() {
-            limit = 256;
+        if let (Pipe::Receive, Some(run)) = (pipe, self.survey.as_ref()) {
+            limit = run.rx_limit;
         }
         let (wr, rd) = pipe.registers();
         let ce = ce_base(number);
@@ -243,7 +322,7 @@ impl Startup {
             return Err(Error::Index);
         }
         // One in flight. A buffer is reusable only after its previous descriptor completed.
-        let buf = data + (i % RX_LIMIT) * BUF;
+        let buf = pipe.offset(data, i);
         for (j, bytes) in self.frame[..n].chunks(4).enumerate() {
             let mut word = [0; 4];
             word[..bytes.len()].copy_from_slice(bytes);
@@ -256,7 +335,7 @@ impl Startup {
         dma.store(desc + 12, 0);
         dma.barrier();
         io.write32(ce + wr, ((slot + 1) % slots) as u32);
-        if matches!(pipe, Pipe::HttRx) {
+        if matches!(pipe, Pipe::HttRx) && i == 0 {
             return Ok(());
         }
         self.pending = Some(Pending {
@@ -283,7 +362,10 @@ impl Startup {
         }
         self.state = State::Running;
         self.survey = Some(Survey {
+            tune: Tune::Off,
             start: now,
+            round: 0,
+            rx_limit: 256,
             sent: 0,
             started: false,
             tuned: 0,
@@ -293,6 +375,144 @@ impl Startup {
             self.fail(e);
         }
         result
+    }
+
+    /// Reuse a completed session only after the consumer takes its scan-done event.
+    pub fn rescan(
+        &mut self,
+        io: &mut impl CeBus,
+        dma: &mut impl Pool,
+        now: usize,
+    ) -> Result<(), Error> {
+        if self.state != State::SurveyDone || self.pending.is_some() || !self.radio.can_rescan() {
+            return Err(Error::Busy);
+        }
+        let run = self.survey.as_mut().ok_or(Error::Busy)?;
+        if run.round + 1 >= SURVEYS { return Err(Error::Limit); }
+        if dma.len() != SURVEY_POOL_SIZE || dma.base() != self.pool_base { return Err(Error::Pool); }
+        run.start = now;
+        run.round += 1;
+        run.rx_limit = self.rx + 256;
+        run.sent = 2;
+        run.tuned = 0;
+        run.started = false;
+        self.state = State::Running;
+        let result = self.survey_next(io, dma, now);
+        if let Err(e) = result { self.fail(e); }
+        result
+    }
+
+    /// One channel check after the first passive survey, before any association or rescan.
+    pub fn check_channel(
+        &mut self,
+        io: &mut impl CeBus,
+        dma: &mut impl Pool,
+        channel: u8,
+        now: usize,
+    ) -> Result<(), Error> {
+        if self.state != State::SurveyDone || self.pending.is_some() || !self.radio.can_rescan() {
+            return Err(Error::Busy);
+        }
+        let run = self.survey.as_mut().ok_or(Error::Busy)?;
+        if run.round != 0 || run.tune != Tune::Off { return Err(Error::Busy); }
+        if dma.len() != SURVEY_POOL_SIZE || dma.base() != self.pool_base { return Err(Error::Pool); }
+        if !wmi::JR510_SURVEY.contains(&channel) || !self.radio.heard().iter().any(|b| b.channel == channel) {
+            return Err(Error::Peer);
+        }
+        run.start = now;
+        run.rx_limit = self.rx + 64;
+        run.tune = Tune::Start(channel);
+        self.state = State::Running;
+        let result = self.survey_next(io, dma, now);
+        if let Err(e) = result { self.fail(e); }
+        result
+    }
+
+    /// One firmware-local peer on the idle station, with no channel start or over-the-air exchange.
+    pub fn check_peer(&mut self, io: &mut impl CeBus, dma: &mut impl Pool, bssid: u64, now: usize) -> Result<(), Error> {
+        if self.state != State::SurveyDone || self.pending.is_some() || !self.radio.can_rescan() {
+            return Err(Error::Busy);
+        }
+        let run = self.survey.as_mut().ok_or(Error::Busy)?;
+        if run.round != 0 || run.tune != Tune::Off || run.sent != 3 { return Err(Error::Busy); }
+        if dma.len() != SURVEY_POOL_SIZE || dma.base() != self.pool_base { return Err(Error::Pool); }
+        if self.radio.htt_version != (3, 109) || bssid == 0 || bssid == self.radio.mac || bssid >> 48 != 0
+            || bssid & (1 << 40) != 0 || !self.radio.heard().iter().any(|b| b.bssid == bssid)
+        {
+            return Err(Error::Peer);
+        }
+        Self::empty_inbox(io, 1)?;
+        let mut ap = [0; 6];
+        ap.copy_from_slice(&bssid.to_be_bytes()[2..]);
+        run.start = now;
+        run.rx_limit = self.rx + 16;
+        run.tune = Tune::Create(ap);
+        self.state = State::Running;
+        let result = self.survey_next(io, dma, now);
+        if let Err(e) = result { self.fail(e); }
+        result
+    }
+
+    fn empty_inbox(io: &mut impl CeBus, next: u32) -> Result<(), Error> {
+        for reg in [REG_CURRENT_SRRI, REG_SR_WR_INDEX, REG_DR_WR_INDEX, REG_CURRENT_DRRI] {
+            if io.read32(ce_base(1) + reg) != next { return Err(Error::Index); }
+        }
+        Ok(())
+    }
+
+    /// Drain a bounded snapshot of CE1, leaving the HTT ring untouched until reset.
+    pub fn check_receive(
+        &mut self,
+        io: &mut impl CeBus,
+        dma: &mut impl Pool,
+        now: usize,
+    ) -> Result<(), Error> {
+        if self.state != State::SurveyDone || self.pending.is_some() || !self.radio.can_rescan() {
+            return Err(Error::Busy);
+        }
+        let run = self.survey.as_mut().ok_or(Error::Busy)?;
+        if run.round != 0 || run.tune != Tune::Off { return Err(Error::Busy); }
+        if !self.radio.full_reorder || self.radio.htt_version != (3, 109) { return Err(Error::Peer); }
+        if dma.len() != SURVEY_POOL_SIZE || dma.base() != self.pool_base { return Err(Error::Pool); }
+        run.start = now;
+        self.state = State::Running;
+        let result = self.receive_next(io, dma, now);
+        if let Err(e) = result { self.fail(e); }
+        result
+    }
+
+    fn receive_next(
+        &mut self,
+        io: &mut impl CeBus,
+        dma: &mut impl Pool,
+        now: usize,
+    ) -> Result<(), Error> {
+        let ce = ce_base(1);
+        let index = 1 + self.receiver.report.indications;
+        let producer = io.read32(ce + REG_SR_WR_INDEX);
+        if producer >= 32 || io.read32(ce + REG_CURRENT_SRRI) != index as u32
+            || io.read32(ce + REG_DR_WR_INDEX) != index as u32
+            || io.read32(ce + REG_CURRENT_DRRI) != index as u32
+        {
+            return Err(Error::Index);
+        }
+        if producer == index as u32 || index > HTT_BATCH_LIMIT {
+            self.pending = None;
+            self.state = State::RxDone(self.receiver.report);
+            return Ok(());
+        }
+        self.post(io, dma, Pipe::HttRx, index, 0, now)
+    }
+
+    pub fn peer_progress(&self) -> &'static str {
+        match self.survey.as_ref().map(|s| s.tune) {
+            Some(Tune::Create(_)) => "BEFORE CREATE",
+            Some(Tune::Mapping(_, None)) => "AWAIT MAP",
+            Some(Tune::Mapping(_, Some(_))) => "AWAIT SECOND MAP",
+            Some(Tune::Delete(_, _)) => "BEFORE DELETE",
+            Some(Tune::Unmapping(_)) => "AWAIT UNMAP",
+            _ => "SURVEY",
+        }
     }
 
     fn fail(&mut self, error: Error) {
@@ -378,17 +598,36 @@ impl Startup {
         now: usize,
     ) -> Result<(), Error> {
         let run = self.survey.as_mut().ok_or(Error::Protocol)?;
-        if run.sent < 3 && self.htc.credits(1) == 1 {
-            let len = match run.sent {
-                0 => wmi::passive_channels(wmi::JR510_SURVEY, &mut self.cmd),
-                1 => {
+        if self.htc.credits(1) == 1 {
+            let len = match (run.tune, run.sent) {
+                (Tune::Off, 0) => wmi::passive_channels(wmi::JR510_SURVEY, &mut self.cmd),
+                (Tune::Off, 1) => {
                     let mac = self.radio.mac.to_be_bytes();
                     wmi::station_vdev(
                         [mac[2], mac[3], mac[4], mac[5], mac[6], mac[7]],
                         &mut self.cmd,
                     )
                 }
-                _ => self.radio.build_survey(now, &mut self.cmd),
+                (Tune::Off, 2) => self.radio.build_survey(now, &mut self.cmd),
+                (Tune::Create(ap), 3) => {
+                    Self::empty_inbox(io, 1)?;
+                    run.tune = Tune::Mapping(ap, None);
+                    wmi::station_peer(ap, true, &mut self.cmd)
+                }
+                (Tune::Delete(ap, ids), 4) => {
+                    Self::empty_inbox(io, ids.next() as u32)?;
+                    run.tune = Tune::Unmapping(ids);
+                    wmi::station_peer(ap, false, &mut self.cmd)
+                }
+                (Tune::Start(ch), 3) => {
+                    run.tune = Tune::Starting;
+                    wmi::passive_start(ch, &mut self.cmd)
+                }
+                (Tune::Stop, 4) => {
+                    run.tune = Tune::Stopping;
+                    wmi::station_stop(&mut self.cmd)
+                }
+                _ => return self.post(io, dma, Pipe::Receive, self.rx, 0, now),
             }
             .map_err(|_| Error::Protocol)?;
             let n = self
@@ -396,7 +635,7 @@ impl Startup {
                 .wrap_tx(1, &self.cmd[..len], &mut self.frame)
                 .map_err(|_| Error::Protocol)?;
             run.sent += 1;
-            let index = run.sent;
+            let index = run.sent + run.round;
             self.frame[5] = index as u8;
             return self.post(io, dma, Pipe::Init, index, n, now);
         }
@@ -426,22 +665,83 @@ impl Startup {
                     .next_tlv()
                     .map_err(|_| Error::Protocol)?
                     .ok_or(Error::Protocol)?;
-                while iter.next_tlv().map_err(|_| Error::Protocol)?.is_some() {}
+                if id == wmi::WMI_UPDATE_STATS_EVENTID {
+                    // JR510 sends two opaque statistics reports before VDEV_STOPPED.
+                    if run.tune != Tune::Stopping || tag != 70 || head.len() != 56 {
+                        return Err(Error::Protocol);
+                    }
+                    for (kind, len) in [(wmi::TAG_ARRAY_BYTE, 164), (544, 4),
+                        (wmi::TAG_ARRAY_STRUCT, 0), (wmi::TAG_ARRAY_STRUCT, 0), (wmi::TAG_ARRAY_STRUCT, 0)]
+                    {
+                        let (field, data) = iter.next_tlv().map_err(|_| Error::Protocol)?
+                            .ok_or(Error::Protocol)?;
+                        if field != kind || (data.len() != len && !(kind == wmi::TAG_ARRAY_BYTE && data.is_empty())) {
+                            return Err(Error::Protocol);
+                        }
+                    }
+                    if iter.next_tlv().map_err(|_| Error::Protocol)?.is_some() {
+                        return Err(Error::Protocol);
+                    }
+                    return Ok(());
+                }
+                if id == wmi::WMI_WLAN_FREQ_AVOID_EVENTID {
+                    // An empty exclusion list changes neither the channel set nor scan progress.
+                    if tag == wmi::TAG_STRUCT_AVOID_FREQ_RANGES && head == [0; 4]
+                        && iter.next_tlv().map_err(|_| Error::Protocol)? == Some((wmi::TAG_ARRAY_STRUCT, &[][..]))
+                        && iter.next_tlv().map_err(|_| Error::Protocol)?.is_none()
+                    {
+                        return Ok(());
+                    }
+                    return Err(Error::Protocol);
+                }
+                if id == wmi::WMI_ROAM_SCAN_CHANNEL_LIST_EVENTID {
+                    // An unsolicited empty roam list on disconnect is not the stop acknowledgement.
+                    if run.tune == Tune::Stopping && tag == 871 && head.len() == 44
+                        && head[..8] == [0; 8] && head[40..] == [0; 4]
+                        && iter.next_tlv().map_err(|_| Error::Protocol)? == Some((wmi::TAG_ARRAY_UINT32, &[][..]))
+                        && iter.next_tlv().map_err(|_| Error::Protocol)?.is_none()
+                    {
+                        return Ok(());
+                    }
+                    return Err(Error::Protocol);
+                }
+                let mut extra = false;
+                while iter.next_tlv().map_err(|_| Error::Protocol)?.is_some() { extra = true; }
                 match (id, tag) {
+                    // vdev zero, request zero, start (not restart), firmware status OK.
+                    (wmi::WMI_VDEV_START_RESP_EVENTID, 40)
+                        if run.tune == Tune::Starting && !extra
+                            && matches!(head.len(), 16 | 44) && head[..16] == [0; 16] =>
+                    {
+                        run.tune = Tune::Stop;
+                    }
+                    (wmi::WMI_VDEV_STOPPED_EVENTID, 41)
+                        if run.tune == Tune::Stopping && head == [0; 4] && !extra =>
+                    {
+                        self.state = State::ChannelStopped;
+                        self.pending = None;
+                    }
                     (0x401f, 792) if head.len() == 8 => {}
-                    (0x4002, 38) if run.sent == 3 && head.len() >= 24 => {}
+                    (0x4002, 38) if run.sent >= 3 && head.len() >= 24 => {}
                     (wmi::WMI_MGMT_RX_EVENTID, wmi::TAG_STRUCT_MGMT_RX_HDR) if run.tuned != 0 => {
                         self.radio
                             .on_wmi_event(payload)
                             .map_err(|_| Error::Protocol)?;
                     }
                     (wmi::WMI_SCAN_EVENTID, wmi::TAG_STRUCT_SCAN_EVENT)
-                        if run.sent == 3 && head.len() >= 24 =>
+                        if run.tune == Tune::Off && run.sent == 3 && head.len() >= 24 =>
                     {
                         let word = |i| {
                             u32::from_le_bytes([head[i], head[i + 1], head[i + 2], head[i + 3]])
                         };
-                        if word(12) != 0xa001 || word(16) != 0xa001 || word(20) != 0 {
+                        if word(12) != wmi::SCAN_REQUEST || word(20) != 0 {
+                            return Err(Error::Protocol);
+                        }
+                        let scan = self.radio.scan_id();
+                        if word(16) != scan {
+                            if (scan - run.round as u32..scan).contains(&word(16)) {
+                                return Ok(());
+                            }
                             return Err(Error::Protocol);
                         }
                         match word(0) {
@@ -491,6 +791,9 @@ impl Startup {
         dma: &mut impl Pool,
         now: usize,
     ) -> Result<(), Error> {
+        if dma.base() != self.pool_base || self.survey.is_some() && dma.len() != SURVEY_POOL_SIZE {
+            return Err(Error::Pool);
+        }
         let p = self.pending.as_ref().ok_or(Error::Index)?;
         if now.wrapping_sub(p.start) >= 1000
             || self
@@ -516,6 +819,14 @@ impl Startup {
             return Err(Error::Index);
         }
         dma.barrier();
+        // Upon CE3 completion, expect the peer confirmation on CE1 before reading further WMI credits.
+        if matches!(p.pipe, Pipe::Init) {
+            match self.survey.as_ref().map(|run| run.tune) {
+                Some(Tune::Mapping(_, None)) => return self.post(io, dma, Pipe::HttRx, 1, 0, now),
+                Some(Tune::Unmapping(ids)) => return self.post(io, dma, Pipe::HttRx, ids.next(), 0, now),
+                _ => {}
+            }
+        }
         if matches!(p.pipe, Pipe::HttTx) {
             if p.index == 0 {
                 self.pending = Some(Pending {
@@ -528,7 +839,7 @@ impl Startup {
             return self.survey_next(io, dma, now);
         }
         if matches!(p.pipe, Pipe::Receive | Pipe::HttRx) {
-            let buf = data + (p.index % RX_LIMIT) * BUF;
+            let buf = p.pipe.offset(data, p.index);
             let desc = ring + slot * 16;
             let n = (dma.load(desc + 8) & 0xffff) as usize;
             if !(8..=BUF).contains(&n)
@@ -541,12 +852,59 @@ impl Startup {
                 bytes.copy_from_slice(&dma.load(buf + 4 * j).to_le_bytes()[..bytes.len()]);
             }
             if matches!(p.pipe, Pipe::HttRx) {
-                return self.htt_reply(io, dma, n, now);
+                if p.index == 0 { return self.htt_reply(io, dma, n, now); }
+                let pkt = &self.frame[..n];
+                let header = htc::FrameHeader::decode(pkt).map_err(|_| Error::Protocol)?;
+                if header.endpoint_id != 2 || header.flags != 0 || header.payload_len as usize + htc::HEADER_SIZE != n {
+                    return Err(Error::Protocol);
+                }
+                let payload = &pkt[htc::HEADER_SIZE..];
+                let run = self.survey.as_mut().ok_or(Error::Protocol)?;
+                match run.tune {
+                    Tune::Mapping(ap, first) => {
+                        if p.index != 1 + usize::from(first.is_some()) || payload.len() != 12 || payload[..2] != [3, 0]
+                            || payload[4..10] != ap || payload[10..] != [0, 0]
+                        {
+                            return Err(Error::Protocol);
+                        }
+                        let id = u16::from_le_bytes([payload[2], payload[3]]);
+                        if id >= 1 << 11 { return Err(Error::Peer); }
+                        if first == Some(id) { return Err(Error::Peer); }
+                        // JR510 can queue two distinct HTT IDs for the same address on vdev zero.
+                        if first.is_none() && io.read32(ce_base(1) + REG_SR_WR_INDEX) == 3 {
+                            run.tune = Tune::Mapping(ap, Some(id));
+                            return self.post(io, dma, Pipe::HttRx, 2, 0, now);
+                        }
+                        Self::empty_inbox(io, p.index as u32 + 1)?;
+                        run.tune = Tune::Delete(ap, PeerIds { ids: [Some(id), first], count: p.index });
+                        return self.survey_next(io, dma, now);
+                    }
+                    Tune::Unmapping(mut ids) => {
+                        if p.index != ids.next() || payload.len() != 4 || payload[..2] != [4, 0] {
+                            return Err(Error::Protocol);
+                        }
+                        let id = u16::from_le_bytes([payload[2], payload[3]]);
+                        let slot = ids.ids.iter_mut().find(|slot| **slot == Some(id)).ok_or(Error::Protocol)?;
+                        *slot = None;
+                        if ids.ids.iter().any(Option::is_some) {
+                            run.tune = Tune::Unmapping(ids);
+                            return self.post(io, dma, Pipe::HttRx, ids.next(), 0, now);
+                        }
+                        Self::empty_inbox(io, ids.next() as u32)?;
+                        self.state = State::PeerReleased(ids.count);
+                        self.pending = None;
+                        return Ok(());
+                    }
+                    Tune::Off => {}
+                    _ => return Err(Error::Protocol),
+                }
+                self.receiver.accept(dma, payload)?;
+                return self.receive_next(io, dma, now);
             }
             self.rx = p.index + 1;
             if self.survey.is_some() {
                 self.survey_rx(n)?;
-                if self.state == State::SurveyDone {
+                if matches!(self.state, State::SurveyDone | State::ChannelStopped) {
                     return Ok(());
                 }
                 return self.survey_next(io, dma, now);

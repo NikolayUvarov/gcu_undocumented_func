@@ -1,0 +1,28 @@
+# 100005-MOB-0057 — POCO C40 host-managed station behind wlanfm
+
+**Type:** driver · **Owner:** MOB, delegated NET station boundary only · **Priority:** P1 · **Status:** in progress · **Blocked by:** 100005-MOB-0052 and device transport for handset evidence · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3, MC-12.4
+
+## Problem
+
+The WCN3990 survey hears access points. The old interface assigned the handshake to firmware. The radio needs a host supplicant and explicit peer and key completion before a station can use its data path.
+
+## Plan
+
+Keep the selection, country and passphrase at wlan. Use the NET dot11 and wpa implementations inside the radio for an explicitly selected WPA2-PSK CCMP peer. Test the association and key completion path against the local test access point before enabling device transport.
+
+## Acceptance criteria
+
+- Require a matching scanned BSS on an allowed channel. No association for unsupported security.
+- Complete open-system authentication, association and the WPA2 exchange for that peer. No link before the pairwise and group installations and successful reply.
+- Handle denial, timeout, rekey, leave, failed cleanup and fresh rejoin. Retire keys when the session ends.
+- Connect the checked path to real WMI and HTT with station-only grants. Confirm data, DHCP and a pinned Effector session on POCO. Keep passive Live builds passive until then.
+
+## Progress
+
+At 950558ca5 both driver targets built. The host simulated AP authenticated, associated, checked the response, rekeyed and disconnected. Failed device acknowledgements and invalid message integrity never produced a link. Four station tests, 49 WPA and dot11 cases and 113 related radio and IDL tests passed. These are host results only. The POCO service reports a count of candidates and does not transmit.
+
+The separate b7f09f18d bench ran from RAM on 2026-12-15. Three surveys found 13, 11 and 9 BSS including 11, 9 and 8 compatible candidates. The volume-matched log showed the agent starting and reporting NoNetwork. Stock fastboot returned on the timer and after log collection. [Firmware peer diagnostics](../issues-done/100005-MOB-0058-poco-peer.done) confirmed two local mappings and both removals on b76ce60d4. Active management frames, data DMA and peer key completion are outstanding.
+
+## Related
+
+[NET request](requests-NET.md), [receive diagnostics](100005-MOB-0052-poco-htt-receive.md), [radio](../idl/wlanfm.wit).

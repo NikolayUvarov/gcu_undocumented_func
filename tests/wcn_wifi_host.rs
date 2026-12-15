@@ -582,7 +582,7 @@ fn transmitted(s: &mut Startup, io: &mut Bank, m: &mut Memory, pipe: usize) -> V
     let ring = io.read32(ce_base(pipe) + REG_SR_BA_LO) as usize - m.base() as usize;
     let desc = ring + 16 * (n as usize - 1);
     let data = m.load(desc) as usize - m.base() as usize;
-    assert_eq!(data, if pipe == 3 { 40960 + 2048 * (n as usize - 1) } else { 32768 + 2048 * (n as usize - 1) });
+    assert_eq!(data, if pipe == 3 { 40960 + 2048 * ((n as usize - 1) % 4) } else { 32768 + 2048 * (n as usize - 1) });
     let len = m.load(desc + 8) as usize;
     let frame = (0..len / 4).flat_map(|i| m.load(data + i * 4).to_le_bytes()).collect();
     io.write32(ce_base(pipe) + REG_CURRENT_SRRI, n);
@@ -1033,4 +1033,648 @@ fn live_input_is_exactly_two_pinned_files_and_zero_padding() {
     assert_eq!(staged(&input, BOARD, &mut board), Err(Error::Size));
     input[BYTES] = 0;
     assert_eq!(Store::load(&mut out, |p, b| staged(&input, p, b)).err(), Some((DSP, Error::Digest)));
+}
+
+fn scan_round(kind: u32, mhz: u32, round: u32) -> Vec<u8> {
+    let mut packet = survey_scan_event(kind, mhz);
+    put_word(&mut packet, 32, 0xa001 + round);
+    packet
+}
+
+fn finish_round(s: &mut Startup, io: &mut Bank, m: &mut Memory, round: u32, credit: bool) {
+    assert_eq!(receive(s, io, m, &scan_round(1, 0, round)), State::Running);
+    if credit { assert_eq!(receive(s, io, m, &EP0_CREDIT), State::Running); }
+    for freq in [2412, 2437, 2447, 2462] {
+        assert_eq!(receive(s, io, m, &scan_round(8, freq, round)), State::Running);
+        if freq == 2412 {
+            for _ in 0..90 {
+                assert_eq!(receive(s, io, m, &test_beacon(1, 1 + round as u8)), State::Running);
+            }
+        }
+    }
+    if round != 0 {
+        assert_eq!(receive(s, io, m, &scan_round(2, 0, round - 1)), State::Running);
+        assert_eq!(s.radio.pop_event(), None);
+    }
+    assert_eq!(receive(s, io, m, &scan_round(2, 0, round)), State::SurveyDone);
+    assert_eq!(s.radio.heard().len(), 1);
+    assert_eq!(s.radio.heard()[0].bssid & 255, u64::from(round + 1));
+}
+
+#[test]
+fn repeated_scans_reuse_the_station_and_preserve_the_htt_inbox() {
+    let (mut s, mut io, mut m) = begin_survey();
+    let htt = m.1[49152 / 4..].to_vec();
+    for round in 0..3 {
+        if round != 0 {
+            s.rescan(&mut io, &mut m, 10).unwrap();
+            if round == 2 {
+                assert_eq!(io.read32(ce_base(3) + REG_SR_WR_INDEX), 5);
+                assert_eq!(receive(&mut s, &mut io, &mut m, &EP0_CREDIT), State::Running);
+            }
+            assert_eq!(s.rescan(&mut io, &mut m, 10), Err(CeError::Busy));
+            let f = transmitted(&mut s, &mut io, &mut m, 3);
+            assert_eq!(f[5], 3 + round as u8);
+            assert_eq!(f[8..12], 0x3001u32.to_le_bytes());
+            assert_eq!(f[16..20], (0xa001u32 + round).to_le_bytes());
+            assert_eq!(f[20..24], 0xa001u32.to_le_bytes());
+            assert!(s.radio.heard().is_empty());
+        }
+        finish_round(&mut s, &mut io, &mut m, round, round != 1);
+        assert_eq!(s.rescan(&mut io, &mut m, 10), Err(CeError::Busy));
+        assert_eq!(s.radio.pop_event(), Some(RadioEvent::ScanDone));
+        assert_eq!(s.radio.joined_bssid, 0);
+        assert_eq!(io.read32(ce_base(4) + REG_SR_WR_INDEX), 2);
+        assert_eq!(&m.1[49152 / 4..], &htt);
+    }
+    assert_eq!(s.rescan(&mut io, &mut m, 10), Err(CeError::Limit));
+    assert_eq!(s.state, State::SurveyDone);
+}
+
+#[test]
+fn rescan_needs_fresh_credit_and_rejects_an_unissued_scan_id() {
+    for credit in [false, true] {
+        let (mut s, mut io, mut m) = begin_survey();
+        finish_round(&mut s, &mut io, &mut m, 0, credit);
+        assert_eq!(s.radio.pop_event(), Some(RadioEvent::ScanDone));
+        s.rescan(&mut io, &mut m, 10).unwrap();
+        if credit {
+            transmitted(&mut s, &mut io, &mut m, 3);
+            assert_eq!(receive(&mut s, &mut io, &mut m, &scan_round(1, 0, 2)), State::Failed(CeError::Protocol));
+        } else {
+            assert_eq!(io.read32(ce_base(3) + REG_SR_WR_INDEX), 4);
+            assert_eq!(s.poll(&mut io, &mut m, 1010), State::Failed(CeError::Timeout));
+        }
+        assert!(s.radio.heard().is_empty());
+        assert_eq!(s.radio.pop_event(), None);
+        assert_eq!(s.rescan(&mut io, &mut m, 10), Err(CeError::Busy));
+    }
+}
+
+#[test]
+fn damaged_management_frames_do_not_abort_a_survey_or_enter_results() {
+    let (mut s, mut io, mut m) = begin_survey();
+    for pkt in [survey_scan_event(1, 0), survey_scan_event(8, 2412)] {
+        assert_eq!(receive(&mut s, &mut io, &mut m, &pkt), State::Running);
+    }
+    for status in [1, 8, 16, 32, 9] {
+        let mut bad = test_beacon(1, 2);
+        put_word(&mut bad, 36, status);
+        assert_eq!(receive(&mut s, &mut io, &mut m, &bad), State::Running);
+        assert!(s.radio.heard().is_empty());
+    }
+    assert_eq!(receive(&mut s, &mut io, &mut m, &test_beacon(1, 3)), State::Running);
+    for freq in [2437, 2447, 2462] {
+        assert_eq!(receive(&mut s, &mut io, &mut m, &survey_scan_event(8, freq)), State::Running);
+    }
+    assert_eq!(receive(&mut s, &mut io, &mut m, &survey_scan_event(2, 0)), State::SurveyDone);
+    assert_eq!(s.radio.heard().len(), 1);
+    assert_eq!(s.radio.heard()[0].bssid & 255, 3);
+}
+
+#[test]
+fn frame_error_cannot_hide_a_malformed_wmi_envelope_or_unknown_status() {
+    for (status, len) in [(1, 45), (32, u32::MAX), (0x8000_0001, 44)] {
+        let (mut s, mut io, mut m) = begin_survey();
+        for pkt in [survey_scan_event(1, 0), survey_scan_event(8, 2412)] {
+            assert_eq!(receive(&mut s, &mut io, &mut m, &pkt), State::Running);
+        }
+        let mut bad = test_beacon(1, 4);
+        put_word(&mut bad, 32, len);
+        put_word(&mut bad, 36, status);
+        assert_eq!(receive(&mut s, &mut io, &mut m, &bad), State::Failed(CeError::Protocol));
+        assert!(s.radio.heard().is_empty());
+    }
+}
+
+fn station_event(id: u32, tag: u16, body: &[u8]) -> Vec<u8> {
+    let mut buf = [0u8; 64];
+    let mut msg = WmiWriter::new(&mut buf, id).unwrap();
+    msg.tlv(tag, body).unwrap();
+    let len = msg.finish();
+    htc_packet(1, &buf[..len])
+}
+
+fn stop_stats(n: usize) -> Vec<u8> {
+    let mut buf = [0; 300];
+    let mut msg = WmiWriter::new(&mut buf, 0x1d004).unwrap();
+    msg.tlv(70, &[0; 56]).unwrap();
+    msg.tlv(17, &vec![0xaa; n]).unwrap();
+    msg.tlv(544, &[0; 4]).unwrap();
+    for _ in 0..3 { msg.tlv(18, &[]).unwrap(); }
+    let len = msg.finish();
+    htc_packet(1, &buf[..len])
+}
+
+fn roam_notice() -> Vec<u8> {
+    let mut event = station_event(0xb00a, 871, &[0; 44]);
+    event.extend_from_slice(&[0, 0, 16, 0]);
+    event[2] += 4;
+    event
+}
+
+fn after_survey(credit: bool) -> (Startup, Bank, Memory) {
+    let (mut s, mut io, mut m) = begin_survey();
+    finish_round(&mut s, &mut io, &mut m, 0, credit);
+    assert_eq!(s.check_channel(&mut io, &mut m, 1, 10), Err(CeError::Busy));
+    assert_eq!(s.radio.pop_event(), Some(RadioEvent::ScanDone));
+    (s, io, m)
+}
+
+#[test]
+fn channel_check_requires_one_mode_one_heard_channel_and_the_same_pool() {
+    use startup::{mode, Mode};
+    assert_eq!(mode("qcom,icnss"), Some(Mode::Ready));
+    assert_eq!(mode("qcom,icnss passive24"), Some(Mode::Survey));
+    assert_eq!(mode("passive24-repeat"), Some(Mode::Repeat));
+    for ch in [1, 6, 8, 11] {
+        assert_eq!(mode(&format!("qcom,icnss passive24-tune={ch}")), Some(Mode::Channel(ch)));
+    }
+    for args in ["passive24-tune", "passive24-tune=", "passive24-tune=2", "passive24-tune=256",
+                 "passive24-repeat passive24-tune=8", "passive24-tune=8 passive24-tune=6"] {
+        assert_eq!(mode(args), None);
+    }
+    let (mut s, mut io, mut m) = after_survey(true);
+    for ch in [0, 2, 6, 8, 11, 36, 255] {
+        assert_eq!(s.check_channel(&mut io, &mut m, ch, 10), Err(CeError::Peer));
+    }
+    m.0 += 4096;
+    assert_eq!(s.check_channel(&mut io, &mut m, 1, 10), Err(CeError::Pool));
+    assert_eq!(s.rescan(&mut io, &mut m, 10), Err(CeError::Pool));
+    assert_eq!(io.read32(ce_base(3) + REG_SR_WR_INDEX), 4);
+    assert_eq!(s.state, State::SurveyDone);
+    m.0 -= 4096;
+    s.rescan(&mut io, &mut m, 10).unwrap();
+    transmitted(&mut s, &mut io, &mut m, 3);
+    finish_round(&mut s, &mut io, &mut m, 1, true);
+    assert_eq!(s.radio.pop_event(), Some(RadioEvent::ScanDone));
+    assert_eq!(s.check_channel(&mut io, &mut m, 1, 10), Err(CeError::Busy));
+}
+
+#[test]
+fn channel_start_and_stop_require_firmware_responses_in_both_credit_orders() {
+    for credit_first in [false, true] {
+        let (mut s, mut io, mut m) = after_survey(credit_first);
+        let htt = m.1[49152 / 4..].to_vec();
+        s.check_channel(&mut io, &mut m, 1, 10).unwrap();
+        assert_eq!(s.rescan(&mut io, &mut m, 10), Err(CeError::Busy));
+        if !credit_first {
+            assert_eq!(io.read32(ce_base(3) + REG_SR_WR_INDEX), 4);
+            assert_eq!(receive(&mut s, &mut io, &mut m, &EP0_CREDIT), State::Running);
+        }
+        let start = transmitted(&mut s, &mut io, &mut m, 3);
+        assert_eq!(start[5], 4);
+        let mut expected = [0u8; 112];
+        for (at, val) in [(0, 0x5003), (4, (88 << 16) | 72), (16, 100), (20, 1), (76, 1),
+                          (80, (80 << 16) | 24), (84, 2412), (88, 2412), (96, 0x281), (108, 18 << 16)] {
+            put_word(&mut expected, at, val);
+        }
+        assert_eq!(start[8..], expected);
+        let ack = station_event(0x5001, 40, &[0; 16]);
+        let (first, second) = if credit_first { (&EP0_CREDIT[..], &ack[..]) } else { (&ack[..], &EP0_CREDIT[..]) };
+        assert_eq!(receive(&mut s, &mut io, &mut m, first), State::Running);
+        assert_eq!(io.read32(ce_base(3) + REG_SR_WR_INDEX), 5);
+        assert_eq!(receive(&mut s, &mut io, &mut m, &test_beacon(1, 9)), State::Running);
+        assert_eq!(receive(&mut s, &mut io, &mut m, second), State::Running);
+        let stop = transmitted(&mut s, &mut io, &mut m, 3);
+        assert_eq!(stop[5], 5);
+        assert_eq!(stop[8..], [6, 80, 0, 0, 4, 0, 93, 0, 0, 0, 0, 0]);
+        if credit_first { assert_eq!(receive(&mut s, &mut io, &mut m, &EP0_CREDIT), State::Running); }
+        assert_eq!(receive(&mut s, &mut io, &mut m, &roam_notice()), State::Running);
+        for len in [164, 0] {
+            let mut stats = stop_stats(len);
+            if len == 164 {
+                // Opaque counter bytes do not change how the report is framed.
+                stats[238] ^= 1;
+                stats[246] ^= 1;
+            }
+            assert_eq!(receive(&mut s, &mut io, &mut m, &stats), State::Running);
+        }
+        assert_eq!(s.radio.pop_event(), None);
+        assert_eq!(receive(&mut s, &mut io, &mut m, &station_event(0x5002, 41, &[0; 4])), State::ChannelStopped);
+        assert_eq!(s.radio.heard().len(), 1);
+        assert_eq!(s.radio.joined_bssid, 0);
+        assert_eq!(s.radio.pop_event(), None);
+        assert_eq!(io.read32(ce_base(4) + REG_SR_WR_INDEX), 2);
+        assert_eq!(&m.1[49152 / 4..], &htt);
+        assert_eq!(s.check_channel(&mut io, &mut m, 1, 10), Err(CeError::Busy));
+        assert_eq!(s.rescan(&mut io, &mut m, 10), Err(CeError::Busy));
+    }
+}
+
+#[test]
+fn station_rejects_foreign_stale_rejected_and_malformed_responses() {
+    let ack = station_event(0x5001, 40, &[0; 16]);
+    let mut duplicate = ack.clone();
+    duplicate.extend_from_slice(&ack[12..]);
+    duplicate[2] += 20;
+    let mut invalid = vec![duplicate, station_event(0x5002, 41, &[0; 4]),
+        station_event(0x5001, 40, &[0; 12]), station_event(0x5001, 41, &[0; 16]),
+        station_event(0x5001, 40, &[0; 20]), survey_scan_event(2, 0)];
+    for i in 0..4 {
+        let mut body = [0; 16];
+        body[4 * i] = 1;
+        invalid.push(station_event(0x5001, 40, &body));
+    }
+    invalid.push(roam_notice());
+    invalid.push(stop_stats(164));
+    for bad in invalid {
+        let (mut s, mut io, mut m) = after_survey(true);
+        s.check_channel(&mut io, &mut m, 1, 10).unwrap();
+        transmitted(&mut s, &mut io, &mut m, 3);
+        assert_eq!(receive(&mut s, &mut io, &mut m, &bad), State::Failed(CeError::Protocol));
+        assert_eq!(io.read32(ce_base(3) + REG_SR_WR_INDEX), 5);
+        assert!(!s.radio.ready);
+    }
+    let mut rejected = vec![ack.clone(), station_event(0x5002, 41, &[1, 0, 0, 0]), station_event(0x5002, 41, &[])];
+    rejected.push(stop_stats(160));
+    for offset in [14, 72, 74, 240, 242, 248, 250, 254, 258] {
+        let mut event = stop_stats(164);
+        event[offset] ^= 1;
+        rejected.push(event);
+    }
+    let mut trailing = stop_stats(0);
+    trailing.extend_from_slice(&[0, 0, 18, 0]);
+    trailing[2] += 4;
+    rejected.push(trailing);
+    for offset in [14, 16, 20, 56, 60, 62] {
+        let mut event = roam_notice();
+        event[offset] ^= 1;
+        rejected.push(event);
+    }
+    for bad in rejected {
+        let (mut s, mut io, mut m) = after_survey(true);
+        s.check_channel(&mut io, &mut m, 1, 10).unwrap();
+        transmitted(&mut s, &mut io, &mut m, 3);
+        assert_eq!(receive(&mut s, &mut io, &mut m, &ack), State::Running);
+        assert_eq!(receive(&mut s, &mut io, &mut m, &EP0_CREDIT), State::Running);
+        transmitted(&mut s, &mut io, &mut m, 3);
+        assert_eq!(receive(&mut s, &mut io, &mut m, &bad), State::Failed(CeError::Protocol));
+    }
+}
+
+#[test]
+fn station_exchange_is_bounded_by_time_pool_and_receive_count() {
+    for credit in [true, false] {
+        let (mut s, mut io, mut m) = after_survey(credit);
+        s.check_channel(&mut io, &mut m, 1, 10).unwrap();
+        if credit { transmitted(&mut s, &mut io, &mut m, 3); }
+        assert_eq!(s.poll(&mut io, &mut m, 1010), State::Failed(CeError::Timeout));
+        assert_eq!(s.check_channel(&mut io, &mut m, 1, 1011), Err(CeError::Busy));
+    }
+    let (mut s, mut io, mut m) = after_survey(true);
+    s.check_channel(&mut io, &mut m, 1, 10).unwrap();
+    m.0 += 4096;
+    assert_eq!(s.poll(&mut io, &mut m, 10), State::Failed(CeError::Pool));
+    let (mut s, mut io, mut m) = after_survey(true);
+    s.check_channel(&mut io, &mut m, 1, 10).unwrap();
+    transmitted(&mut s, &mut io, &mut m, 3);
+    for _ in 0..63 { assert_eq!(receive(&mut s, &mut io, &mut m, &test_beacon(1, 9)), State::Running); }
+    assert_eq!(receive(&mut s, &mut io, &mut m, &test_beacon(1, 9)), State::Failed(CeError::Limit));
+}
+
+#[test]
+fn reorder_capability_comes_only_from_the_first_service_array() {
+    for (offset, value, expected) in [(248, 2, true), (248, 1, false), (192, 2, false), (320, 2, false)] {
+        let mut s = service();
+        s[offset] = value;
+        let mut r = WcnRadio::new();
+        assert!(r.on_wmi_event(&s[..315]).is_err());
+        assert!(!r.full_reorder);
+        r.on_wmi_event(&s).unwrap();
+        assert_eq!(r.full_reorder, expected);
+    }
+    assert_eq!(startup::mode("qcom,icnss passive24-rx"), Some(startup::Mode::Receive));
+    assert_eq!(startup::mode("passive24-repeat passive24-rx"), None);
+}
+
+fn rx_ready(queued: u32) -> (Startup, Bank, Memory) {
+    let (mut s, mut io, m) = after_survey(true);
+    s.radio.full_reorder = true;
+    io.write32(ce_base(1) + REG_CURRENT_SRRI, 1);
+    io.write32(ce_base(1) + REG_SR_WR_INDEX, 1 + queued);
+    (s, io, m)
+}
+
+fn indication(m: &mut Memory, slots: &[usize]) -> Vec<u8> {
+    let mut msg = vec![0x12, 0, 1, 0, 0, 0, slots.len() as u8, 0];
+    for &slot in slots {
+        let offset = startup::POOL_SIZE + 4096 + slot * 2048;
+        msg.extend_from_slice(&(m.base() + offset as u64).to_le_bytes());
+        msg.extend_from_slice(&[64, 0, 0, 0]);
+        m.store(offset + 4, 1 << 31);
+        m.store(offset + 28, 64);
+        m.store(offset + 36, 2 << 8);
+        m.store(offset + 64, 3 << 14);
+    }
+    htc_packet(2, &msg)
+}
+
+fn deliver_htt(s: &mut Startup, io: &mut Bank, m: &mut Memory, packet: &[u8]) -> State {
+    let ce = ce_base(1);
+    let index = io.read32(ce + REG_CURRENT_DRRI);
+    let desc = 1024 + index as usize * 16;
+    assert_eq!(io.read32(ce + REG_DR_WR_INDEX), index + 1);
+    assert_eq!(m.load(desc) as u64, m.base() + 49152);
+    for (i, word) in packet.chunks_exact(4).enumerate() {
+        m.store(49152 + 4*i, u32::from_le_bytes(word.try_into().unwrap()));
+    }
+    m.store(desc + 8, packet.len() as u32);
+    io.write32(ce + REG_CURRENT_DRRI, index + 1);
+    io.write32(ce + REG_CURRENT_SRRI, index + 1);
+    s.poll(io, m, 10)
+}
+
+#[test]
+fn rx_requires_reorder_idle_ce1_and_a_whole_private_grant() {
+    let (mut s, mut io, mut m) = after_survey(true);
+    assert_eq!(s.check_receive(&mut io, &mut m, 10), Err(CeError::Peer));
+    s.radio.full_reorder = true;
+    m.0 += 4096;
+    assert_eq!(s.check_receive(&mut io, &mut m, 10), Err(CeError::Pool));
+    assert_eq!(io.read32(ce_base(1) + REG_DR_WR_INDEX), 1);
+    for (reg, value) in [(REG_DR_WR_INDEX, 2), (REG_CURRENT_DRRI, 2), (REG_CURRENT_SRRI, 2), (REG_SR_WR_INDEX, 32)] {
+        let (mut s, mut io, mut m) = rx_ready(1);
+        io.write32(ce_base(1) + reg, value);
+        assert_eq!(s.check_receive(&mut io, &mut m, 10), Err(CeError::Index));
+        assert!(!s.radio.ready);
+    }
+    let (mut s, mut io, mut m) = rx_ready(0);
+    s.check_receive(&mut io, &mut m, 10).unwrap();
+    assert_eq!(s.state, State::RxDone(Default::default()));
+    assert_eq!(io.read32(ce_base(1) + REG_DR_WR_INDEX), 1);
+    assert_eq!(s.check_receive(&mut io, &mut m, 10), Err(CeError::Busy));
+}
+
+#[test]
+fn htt_reuses_only_the_inbox_and_keeps_the_network_closed() {
+    let (mut s, mut io, mut m) = rx_ready(2);
+    let first = indication(&mut m, &[126, 0, 17]);
+    let last = indication(&mut m, &[16, 25]);
+    m.store(65536 + 4096 + 17*2048 + 4, (1 << 31) | (1 << 30));
+    m.store(65536 + 4096 + 16*2048 + 36, 1 << 8);
+    m.store(65536 + 4096 + 25*2048 + 64, 1 << 14);
+    let saved = m.1[51200/4..].to_vec();
+    s.check_receive(&mut io, &mut m, 10).unwrap();
+    assert_eq!(deliver_htt(&mut s, &mut io, &mut m, &first), State::Running);
+    let State::RxDone(r) = deliver_htt(&mut s, &mut io, &mut m, &last) else { panic!() };
+    assert_eq!((r.indications, r.completed, r.ethernet), (2, 5, 2));
+    assert_eq!(s.radio.pending_rx_frames(), 0);
+    assert_eq!(s.radio.joined_bssid, 0);
+    assert_eq!(&m.1[51200/4..], &saved);
+    assert_eq!(io.read32(ce_base(4) + REG_SR_WR_INDEX), 2);
+}
+
+#[test]
+fn htt_rejects_invalid_headers_foreign_addresses_and_incomplete_slots() {
+    for (at, value) in [(0,1), (1,2), (2,8), (8,1), (9,32), (9,64), (12,1), (13,1),
+                        (14,0), (14,2), (16,1), (20,1), (24,0), (25,7), (27,1)] {
+        let (mut s, mut io, mut m) = rx_ready(1);
+        s.check_receive(&mut io, &mut m, 10).unwrap();
+        let mut p = indication(&mut m, &[0]);
+        p[at] = value;
+        assert!(matches!(deliver_htt(&mut s, &mut io, &mut m, &p), State::Failed(_)), "byte {at}");
+        assert_eq!(s.radio.pending_rx_frames(), 0);
+        assert!(!s.radio.ready);
+    }
+    for addr in [0u64, 0xb7010800, 0xb7011001, 0xb7050800, 0x1b7011000, u64::MAX] {
+        let (mut s, mut io, mut m) = rx_ready(1);
+        s.check_receive(&mut io, &mut m, 10).unwrap();
+        let mut p = indication(&mut m, &[0]);
+        p[16..24].copy_from_slice(&addr.to_le_bytes());
+        assert_eq!(deliver_htt(&mut s, &mut io, &mut m, &p), State::Failed(CeError::Descriptor));
+    }
+    let (mut s, mut io, mut m) = rx_ready(1);
+    s.check_receive(&mut io, &mut m, 10).unwrap();
+    let pkt = indication(&mut m, &[1, 0]);
+    m.store(65536 + 4096 + 4, 0);
+    assert_eq!(deliver_htt(&mut s, &mut io, &mut m, &pkt), State::Failed(CeError::Descriptor));
+}
+
+#[test]
+fn same_slot_cannot_complete_twice_and_ce1_has_a_deadline_and_a_quota() {
+    for multiple in [false, true] {
+        let (mut s, mut io, mut m) = rx_ready(2);
+        s.check_receive(&mut io, &mut m, 10).unwrap();
+        if multiple {
+            let pkt = indication(&mut m, &[42]);
+            assert_eq!(deliver_htt(&mut s, &mut io, &mut m, &pkt), State::Running);
+        }
+        let pkt = indication(&mut m, if multiple { &[42][..] } else { &[42, 42][..] });
+        assert_eq!(deliver_htt(&mut s, &mut io, &mut m, &pkt), State::Failed(CeError::Descriptor));
+        assert!(!s.radio.ready);
+    }
+    let (mut s, mut io, mut m) = rx_ready(1);
+    s.check_receive(&mut io, &mut m, 10).unwrap();
+    assert_eq!(s.poll(&mut io, &mut m, 1010), State::Failed(CeError::Timeout));
+    let (mut s, mut io, mut m) = rx_ready(17);
+    s.check_receive(&mut io, &mut m, 10).unwrap();
+    for slot in 0..16 {
+        let pkt = indication(&mut m, &[slot]);
+        let state = deliver_htt(&mut s, &mut io, &mut m, &pkt);
+        if slot < 15 {
+            assert_eq!(state, State::Running);
+        } else {
+            let State::RxDone(report) = state else { panic!() };
+            assert_eq!(report.completed, 16);
+        }
+    }
+    assert_eq!(io.read32(ce_base(1) + REG_DR_WR_INDEX), 17);
+}
+
+#[test]
+fn only_a_structurally_empty_frequency_exclusion_preserves_a_running_survey() {
+    let empty = htc_packet(1, &[10, 208, 1, 0, 4, 0, 71, 0, 0, 0, 0, 0, 0, 0, 18, 0]);
+    let (mut s, mut io, mut m) = begin_survey();
+    finish_round(&mut s, &mut io, &mut m, 0, true);
+    assert_eq!(s.radio.pop_event(), Some(RadioEvent::ScanDone));
+    s.rescan(&mut io, &mut m, 10).unwrap();
+    transmitted(&mut s, &mut io, &mut m, 3);
+    assert_eq!(receive(&mut s, &mut io, &mut m, &scan_round(1, 0, 1)), State::Running);
+    assert_eq!(receive(&mut s, &mut io, &mut m, &EP0_CREDIT), State::Running);
+    for freq in [2412, 2437, 2447, 2462] {
+        assert_eq!(receive(&mut s, &mut io, &mut m, &scan_round(8, freq, 1)), State::Running);
+        if freq == 2447 {
+            assert_eq!(receive(&mut s, &mut io, &mut m, &empty), State::Running);
+            assert_eq!(s.radio.pop_event(), None);
+            assert!(s.radio.scanning);
+        }
+    }
+    assert_eq!(receive(&mut s, &mut io, &mut m, &scan_round(2, 0, 1)), State::SurveyDone);
+    assert_eq!(s.radio.pop_event(), Some(RadioEvent::ScanDone));
+
+    let mut variants = vec![];
+    for offset in [8, 12, 14, 16, 20, 22] {
+        let mut bad = empty.clone();
+        bad[offset] ^= 1;
+        variants.push(bad);
+    }
+    variants.push(htc_packet(1, &empty[8..20]));
+    let mut extra = empty[8..].to_vec();
+    extra.extend_from_slice(&[0, 0, 18, 0]);
+    variants.push(htc_packet(1, &extra));
+    variants.push(htc_packet(1, &[10, 208, 1, 0, 4, 0, 71, 0, 1, 0, 0, 0, 12, 0, 18, 0,
+        8, 0, 72, 0, 108, 9, 0, 0, 158, 9, 0, 0]));
+    for bad in variants {
+        let (mut s, mut io, mut m) = begin_survey();
+        assert_eq!(receive(&mut s, &mut io, &mut m, &bad), State::Failed(CeError::Protocol));
+        assert!(!s.radio.ready);
+    }
+}
+
+#[test]
+fn jr510_extended_station_start_matches_the_required_prefix_and_exact_length() {
+    for (len, bad) in [(44, None), (44, Some(0)), (44, Some(4)), (44, Some(8)), (44, Some(12)),
+                       (40, None), (48, None)] {
+        let (mut s, mut io, mut m) = after_survey(true);
+        s.check_channel(&mut io, &mut m, 1, 10).unwrap();
+        transmitted(&mut s, &mut io, &mut m, 3);
+        let mut body = vec![0; len];
+        body[16..].fill(0xab);
+        if let Some(i) = bad { body[i] = 1; }
+        let state = receive(&mut s, &mut io, &mut m, &station_event(0x5001, 40, &body));
+        if bad.is_some() || len != 44 {
+            assert_eq!(state, State::Failed(CeError::Protocol));
+            assert_eq!(io.read32(ce_base(3) + REG_SR_WR_INDEX), 5);
+        } else {
+            assert_eq!(state, State::Running);
+            assert_eq!(receive(&mut s, &mut io, &mut m, &EP0_CREDIT), State::Running);
+            let stop = transmitted(&mut s, &mut io, &mut m, 3);
+            assert_eq!(stop[8..12], 0x5006u32.to_le_bytes());
+            assert_eq!(receive(&mut s, &mut io, &mut m, &station_event(0x5002, 41, &[0; 4])), State::ChannelStopped);
+            assert_eq!(s.radio.joined_bssid, 0);
+        }
+    }
+}
+
+const MAP: [u8; 12] = [3, 0, 4, 0, 2, 0, 0, 0, 0, 1, 0, 0];
+
+fn local_peer(credit: bool) -> (Startup, Bank, Memory) {
+    let (mut s, mut io, mut m) = after_survey(credit);
+    let ap = s.radio.heard()[0].bssid;
+    io.write32(ce_base(1) + REG_CURRENT_SRRI, 1);
+    io.write32(ce_base(1) + REG_SR_WR_INDEX, 1);
+    s.check_peer(&mut io, &mut m, ap, 10).unwrap();
+    if !credit {
+        assert_eq!(io.read32(ce_base(3) + REG_SR_WR_INDEX), 4);
+        assert_eq!(receive(&mut s, &mut io, &mut m, &EP0_CREDIT), State::Running);
+    }
+    let add = transmitted(&mut s, &mut io, &mut m, 3);
+    assert_eq!(add[8..], [1, 96, 0, 0, 16, 0, 97, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
+    (s, io, m)
+}
+
+fn mapped_peer(credit: bool) -> (Startup, Bank, Memory) {
+    let (mut s, mut io, mut m) = local_peer(credit);
+    io.write32(ce_base(1) + REG_SR_WR_INDEX, 2);
+    assert_eq!(deliver_htt(&mut s, &mut io, &mut m, &htc_packet(2, &MAP)), State::Running);
+    assert_eq!(io.read32(ce_base(3) + REG_SR_WR_INDEX), 5);
+    assert_eq!(receive(&mut s, &mut io, &mut m, &EP0_CREDIT), State::Running);
+    let delete = transmitted(&mut s, &mut io, &mut m, 3);
+    assert_eq!(delete[8..], [2, 96, 0, 0, 12, 0, 98, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1, 0, 0]);
+    (s, io, m)
+}
+
+#[test]
+fn local_peer_map_and_unmap_are_not_a_link_or_an_rx_frame() {
+    for credit in [false, true] {
+        let (mut s, mut io, mut m) = mapped_peer(credit);
+        io.write32(ce_base(1) + REG_SR_WR_INDEX, 3);
+        assert_eq!(deliver_htt(&mut s, &mut io, &mut m, &htc_packet(2, &[4, 0, 4, 0])), State::PeerReleased(1));
+        assert_eq!(io.read32(ce_base(4) + REG_SR_WR_INDEX), 2);
+        assert_eq!(s.radio.joined_bssid, 0);
+        assert_eq!(s.radio.pending_rx_frames(), 0);
+        assert_eq!(s.radio.pop_event(), None);
+        assert_eq!(s.rescan(&mut io, &mut m, 11), Err(CeError::Busy));
+    }
+}
+
+#[test]
+fn local_peer_requires_one_heard_unicast_and_an_empty_inbox() {
+    assert_eq!(startup::mode("passive24-peer"), Some(startup::Mode::Peer));
+    assert_eq!(startup::mode("passive24-peer passive24-rx"), None);
+    let (mut s, mut io, mut m) = rx_ready(1);
+    let ap = s.radio.heard()[0].bssid;
+    for invalid in [0, s.radio.mac, ap + 1, ap | 1 << 40, ap | 1 << 48] {
+        assert_eq!(s.check_peer(&mut io, &mut m, invalid, 10), Err(CeError::Peer));
+    }
+    assert_eq!(s.check_peer(&mut io, &mut m, ap, 10), Err(CeError::Index));
+    m.0 += 4096;
+    assert_eq!(s.check_peer(&mut io, &mut m, ap, 10), Err(CeError::Pool));
+    assert_eq!(io.read32(ce_base(3) + REG_SR_WR_INDEX), 4);
+    assert_eq!(io.read32(ce_base(1) + REG_DR_WR_INDEX), 1);
+}
+
+#[test]
+fn local_peer_refuses_mismatches_duplicates_and_timeouts() {
+    for i in [0, 1, 4, 9, 10, 11, 12, 13] {
+        let (mut s, mut io, mut m) = local_peer(true);
+        let mut map = MAP;
+        if i == 12 { map[2..4].fill(255); }
+        else if i < 12 { map[i] ^= 1; }
+        io.write32(ce_base(1) + REG_SR_WR_INDEX, if i == 13 { 4 } else { 2 });
+        assert!(matches!(deliver_htt(&mut s, &mut io, &mut m, &htc_packet(2, &map)), State::Failed(_)));
+        assert_eq!(io.read32(ce_base(3) + REG_SR_WR_INDEX), 5);
+        assert!(!s.radio.ready);
+    }
+    for payload in [&[4, 0, 5, 0][..], &[4, 1, 4, 0], &MAP] {
+        let (mut s, mut io, mut m) = mapped_peer(false);
+        io.write32(ce_base(1) + REG_SR_WR_INDEX, 3);
+        assert_eq!(deliver_htt(&mut s, &mut io, &mut m, &htc_packet(2, payload)), State::Failed(CeError::Protocol));
+    }
+    let (mut s, mut io, mut m) = local_peer(true);
+    assert_eq!(s.poll(&mut io, &mut m, 1010), State::Failed(CeError::Timeout));
+    assert!(!s.radio.ready);
+}
+
+#[test]
+fn peer_id_must_fit_the_htt_rx_descriptor() {
+    let (mut s, mut io, mut m) = local_peer(true);
+    let mut map = MAP;
+    map[2..4].copy_from_slice(&2048u16.to_le_bytes());
+    io.write32(ce_base(1) + REG_SR_WR_INDEX, 2);
+    assert_eq!(deliver_htt(&mut s, &mut io, &mut m, &htc_packet(2, &map)), State::Failed(CeError::Peer));
+    assert!(!s.radio.ready);
+}
+
+fn two_peer_ids(second: &[u8]) -> (Startup, Bank, Memory, State) {
+    let (mut s, mut io, mut m) = local_peer(true);
+    io.write32(ce_base(1) + REG_SR_WR_INDEX, 3);
+    assert_eq!(deliver_htt(&mut s, &mut io, &mut m, &htc_packet(2, &MAP)), State::Running);
+    let result = deliver_htt(&mut s, &mut io, &mut m, &htc_packet(2, second));
+    (s, io, m, result)
+}
+
+#[test]
+fn two_peer_ids_must_be_distinct_and_for_the_selected_station() {
+    for offset in [0, 1, 4, 10, 12] {
+        let mut second = MAP;
+        if offset < 12 {
+            second[2] = 10;
+            second[offset] ^= 1;
+        }
+        let (s, io, _, result) = two_peer_ids(&second);
+        assert!(matches!(result, State::Failed(_)));
+        assert_eq!(io.read32(ce_base(3) + REG_SR_WR_INDEX), 5);
+        assert!(!s.radio.ready);
+    }
+}
+
+#[test]
+fn two_peer_ids_need_both_unmaps_in_either_order() {
+    for (one, two, result) in [(4, 10, State::PeerReleased(2)), (10, 4, State::PeerReleased(2)),
+                               (4, 4, State::Failed(CeError::Protocol)), (10, 5, State::Failed(CeError::Protocol))] {
+        let mut second = MAP;
+        second[2] = 10;
+        let (mut s, mut io, mut m, state) = two_peer_ids(&second);
+        assert_eq!(state, State::Running);
+        assert_eq!(receive(&mut s, &mut io, &mut m, &EP0_CREDIT), State::Running);
+        let delete = transmitted(&mut s, &mut io, &mut m, 3);
+        assert_eq!(delete[8..12], [2, 96, 0, 0]);
+        io.write32(ce_base(1) + REG_SR_WR_INDEX, 5);
+        assert_eq!(deliver_htt(&mut s, &mut io, &mut m, &htc_packet(2, &[4, 0, one, 0])), State::Running);
+        assert_eq!(deliver_htt(&mut s, &mut io, &mut m, &htc_packet(2, &[4, 0, two, 0])), result);
+        assert_eq!(s.radio.joined_bssid, 0);
+        assert_eq!(s.radio.pop_event(), None);
+    }
 }

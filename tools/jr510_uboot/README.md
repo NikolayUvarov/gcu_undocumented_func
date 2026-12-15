@@ -80,8 +80,9 @@ and gateway parsers. Keep the resulting local images and logs private. Disk imag
 autoruns and MBR boots are refused with this option.
 
 The POCO test uses maintenance mode, `agent on` and one TCP grant to that endpoint for up to 365 days or
-10 GB per boot. The timer still ends the run. The policy allows only the ring log and update checks. The gateway still returns
-`unsupported` for a permitted check (750-EFF-0009).
+10 GB per boot. The timer still ends the run. The policy allows only the ring log and update checks. The exact `exec_v1` command
+`update check` calls updater 2.2 discovery. This Live profile supplies no update.txt and reports `no-source`.
+It does not borrow a channel from the operator's request (100005-MOB-0055).
 No package download, activation or remote reboot is allowed. The services keep private state in RAM and
 the agent can get a new identity at every boot. An actual heartbeat still requires a working network.
 Without the option, the volume builder adds no agent settings.
@@ -89,7 +90,7 @@ Without the option, the volume builder adds no agent settings.
 Run `python3 -B tools/jr510_uboot/test_live_effector.py` for packaging tests. With an AArch64 build,
 AAVMF, QEMU and OpenSSL installed, run `python3 -B tools/jr510_uboot/qemu_live_effector.py` from
 the repository root. It creates an ephemeral loopback peer, checks a heartbeat and a ring-log ACK,
-and verifies refusal of a Live update. It uses no operator configuration or vendor boot image.
+and checks both the missing owner source and refusal of a Live update. It uses no operator configuration or vendor boot image.
 
 ## A run with no hands (100005-MOB-0029)
 
@@ -105,7 +106,7 @@ tools/jr510_uboot/run-on-phone.sh <tree with aarch64_root/ | volume directory | 
 ```
 
 **What U-Boot does before MIND**, as words of the volume's header ask (`run-on-phone.sh` options):
-- `--sd`: it powers and reads the microSD first, so MIND's SD driver finds the host as U-Boot left it;
+- `--sd` powers and reads the microSD first. With `--stage` only the volume travels over USB. The wrapper explicitly probes the removable host and selects MMC 0 in JR510 U-Boot before sending the volume. A failed command aborts staging and requests stock fastboot. The staged test uses the driver's default read-only mode.
 - `--usbhost`: USB host mode for an OTG adapter (`mind_usb phy host`, the charger's 5 V boost, `usb start`, `usb tree`), shown for 20 s. The phone has one USB-C port: with the adapter in it, the PC's fastboot link is gone until the cable is back, so this needs hands. `run-on-phone.sh --usbhost --swap` writes the partitions without restarting the phone: the maintainer swaps the cable for the adapter and restarts it, and the script waits for the phone to come back to the stock fastboot. When U-Boot has set the DWC2 up for the host role, it marks the node `mind,usb-host` in MIND's tree, and only then does MIND's init lend it to `usb_host` (100005-MOB-0040);
 - `--usbtest` (`usbhost=2`): `mind_usbtest` tries the core's host settings one after another in one adapter swap (100005-MOB-0044). Part A has the keyboard alone in the adapter; then the boost is off for 30 s while the hub takes its place; part B has the hub with its devices. Each variant sets the UTMI+ width, TOutCal, full speed only and HFIR (`mind_dwc2_*`, through a hook `mind.patch` adds to U-Boot's DWC2 host driver), then shows `usb tree`, the devices' count, the charger's state and the core's registers. Part B's best variant runs again before MIND, which inherits its width. The core is single-point (GHWCFG2 bit 5): it has no split transactions, so a high-speed hub's full- and low-speed devices are reached only with the port at full speed;
 - `--gadget N`: its own fastboot over the DWC2 gadget (product `jr510`, with the stock fastboot's IDs since 100005-MOB-0031) for N s, ended early by `fastboot continue`. Its console is read with `fastboot oem console`, and `fastboot oem run:<command>` runs a U-Boot command. It writes no disk (`CONFIG_FASTBOOT_FLASH` off). With a `vendor_boot_a` written once with `--gadget N`, `run-on-phone.sh SOURCE --stage` writes nothing at all: it sends the volume to U-Boot's fastboot buffer at 0xB0000000 (`fastboot stage`), names it in `mind_next`, and U-Boot checks and boots it from RAM.
@@ -124,7 +125,8 @@ The phone has no serial line. Its stock tree reserves `ramoops` (0xE0000000, 4 M
 - **`upload`** is added to U-Boot's fastboot (`mind.patch`): `fastboot get_staged FILE` reads `${fastboot_upload_size}` bytes from the buffer's start.
 - **U-Boot's fastboot has the stock fastboot's USB IDs** (`31ef:4ee0`) and the phone's serial number (`androidboot.serialno` from the bootargs), so Windows sees the device it already shares with WSL; with its own IDs (`18d1:4ee0`) it was "Not shared" and needed an administrator's `usbipd bind`. `getvar product` (`jr510`, `frost`) tells the two apart.
 - **The bulk OUT endpoint is 8** (`mind.patch`, `dwc2_udc_otg.c`): the JR510's DWC2 has 7 IN endpoints of 14 (GHWCFG4), and its stock fastboot reads on endpoint 8; on endpoint 2, U-Boot's default, every command failed at once.
-- **`run-on-phone.sh SOURCE --log`** (it implies `--gadget 60`: attaching to WSL takes 10-20 s): in U-Boot's first window it saves what the RAM kept from before (`previous-log.txt`); after the run is back in the stock fastboot, a plain `fastboot reboot` starts U-Boot, whose own fastboot stages and sends the log; `mind_fastboot` then returns the phone to the stock fastboot. The text lands in the run's directory as `mind-log.txt`, and the script says whether U-Boot's block names this run's volume. `run-on-phone.sh --fetch-log` fetches the last run's log alone, writing nothing.
+- **`run-on-phone.sh SOURCE --log`** saves the earlier bytes in `previous-log.txt`. After the timed return it retrieves the retained log through U-Boot's fastboot. Only a structurally complete upload with a matching loader stamp that differs from the previous capture becomes `mind-log.txt`. The stamp covers the ISO payload, excluding its transfer header. Reusing the same volume gives the same digest. A match alone cannot identify a particular boot or show that the kernel ran. Check the kernel lines for the run's expected behavior.
+- Other captures stay in `unverified-log.txt`. Read `log_status` in `run.json` for the result. Exit 3 means the requested log is missing or could not be attributed. Exit 2 means the return to fastboot failed. `--fetch-log` alone has no new volume to match. On a successful transfer it returns 0 and records `unbound_log`, without a `mind_log` result.
 - MIND's own lines need its kernel to write the `mind,log` range (KRN's part, asked of it). Without it, the file holds U-Boot's block alone.
 - `ramvol.py` refuses a custom autorun whose `reboot` lacks `requires: lifecycle`: the shell refuses the restart then, and the phone never comes back by itself (two runs of 2026-12-12/13 hung so).
 
@@ -159,6 +161,18 @@ The driver requires a scoped firmware endpoint for a survey. It checks the two f
 serves the 527 DSP blocks from one private copy. WLFW receives the board data only on the observed CAP tuple.
 The helper neither starts MIND nor grants the driver hardware access. It never reads modem storage from a phone.
 
+### MIND service diagnostics after WMI READY
+
+The `wcn_wifi` service accepts one optional survey argument from init. These are service arguments, independent of U-Boot probe commands.
+`passive24` runs one survey. `passive24-repeat` requests three on one station. `passive24-tune=N` requests a single passive survey followed by
+a firmware station start and stop on channel N. N must be 1, 6, 8 or 11 and a result must have been heard there in this run.
+With `passive24-rx`, after the first scan, inspect at most 16 CE1 messages if the firmware advertises full RX reorder.
+This diagnostic accepts only the 64-bit, non-offloaded in-order indication format. It neither recycles buffers nor
+delivers frames. An empty queue or missing capability leaves data reception unverified.
+Use a separate diagnostic boot with the matching init and loader. The normal launch does not select either extended mode.
+The driver requests disabled hardware ACK and sends no probe, peer, key, association or data command. A successful start and stop
+says nothing about joining a network. After any transport failure restart from stock fastboot.
+
 ## One verified modem start before a Live ISO (100005-MOB-0041)
 
 Add `--modem-handoff FILE` to `run-on-phone.sh "$PWD" --stage --host-seed --log --minutes 1`. Use the matching boot image. The file is the bench's 46,440,448-byte two-TA and modem pack from V13.0.17.0.RGFRUXM. It stays on the owner's machine. The host and the board check its SHA-256. Transfer it separately, outside the ISO. This mode does not deliver WLAN firmware, EFS, calibration data or credentials to MIND.
@@ -174,3 +188,7 @@ For an independent U-Boot passive probe, the EFS argument of `mind_wcn passive24
 With handoff 53 and matching U-Boot, add `--wcn-input DIR` to the timed `--modem-handoff` invocation above. Keep the PC cable and the trusted bench. In a temporary private directory in RAM supply the paired phone's exact `modem_fs1` then `modem_fs2` snapshots concatenated as `modem-pair.bin` (two 3 MiB volumes, file mode 0600), plus the two verified WLAN files named above. Never put this directory in a checkout or on a boot volume. Remove the temporary directory after the run. The bench is responsible for pairing the volumes to this handset.
 
 A second USB transfer stages 10 MiB without touching the Live image. The first 6 MiB are modem state. The final 4 MiB are the DSP, the board file and zero padding. The driver checks both digests before writing registers. Without private input there is no radio startup. After a failure reset to stock fastboot. A successful scan does not establish a connection.
+
+### Bounded rescan bench (100005-MOB-0050)
+
+On the integration bench branch only, build with `MIND_POCO_SCAN_BENCH=1 ARCH=aarch64 bash 02_build.sh` for three passive surveys per verified Live start. The ordinary build requests one. The extra requests reuse the same virtual station and DMA grant. Capture the live service log over MIND Link after 20 seconds. Do not use this bench as a landing candidate.
