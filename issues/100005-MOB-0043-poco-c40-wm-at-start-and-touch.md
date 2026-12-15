@@ -1,6 +1,6 @@
 # 100005-MOB-0043 — The POCO C40 starts wm with the aquarium, and its touch panel is the pointer
 
-**Type:** porting, tooling · **Owner:** `MOB` (Claude session, the phone's platform lead) · **Priority:** P1 · **Status:** in progress (2026-12-15: physical slot B and panel startup confirmed, tap and drag pending) · **Blocked by:** — · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-5.1, MC-12.1, MC-12.3
+**Type:** porting, tooling · **Owner:** `MOB` (Claude session, the phone's platform lead) · **Priority:** P1 · **Status:** in progress (2026-12-15: manual launch, touch and drag confirmed on slot B, automatic aquarium start pending) · **Blocked by:** — · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-5.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -20,7 +20,7 @@ The maintainer's goal of 2026-12-13: when the POCO C40 (Xiaomi frost, JLQ JR510,
 ## Acceptance criteria
 
 - [x] On the phone, `mind_touch` opens ssi1 and `mind_touch id` reads a Novatek trim ID (U-Boot's build ID, the session's console).
-- [ ] On the phone, init starts `nvt_ts`: the chip identified, its firmware started (done, run mob43-touch5), the first touch logged (MIND's build ID, the log or the screen).
+- [x] On the phone, init starts `nvt_ts`, identifies the chip and starts the firmware. Release 10 B logged the first contact (see below).
 - [ ] On the phone, `wm` comes up with the aquarium at start with no hands after the boot, and a tap opens its menu or clicks (camera shots).
 - [x] Host tests: the nodes' tuples and the panel's clock (`jr510_nodes_host`), the boot order (`boot_abi_host`, `services_host`).
 - [x] The QEMU suites unchanged on both architectures (no ssi1 there: `nvt_ts NOT STARTED: NO DEVICE`).
@@ -118,4 +118,4 @@ fast-test profile. It reads no card and makes no change to runtime policy.
 
 The MOB-0066 loader was installed on boot_a after checking the stock handset and the existing root EFI pin. The matching Novatek files were provisioned separately. The second attempt to stage the identical development bundle from release 9 A succeeded. The handset restarted without an EFI handoff. Effector received the result for 10 B at 19:23:10. The ring from `58eded294` records BOOT1 sequence 26 confirmed on disk with A as fallback. USB provides the network.
 
-The panel run shows SSI1 and GPIO present, no DSI grant, no refused nodes, PMIC clock imported, the Novatek trim ID read over 10 MHz SPI and the BOE LV image 0x16 running after 280 ms. The input service polls 720 by 1650 points every 10 ms. A single 0x77 handshake was logged at 3.226 s. That message alone cannot establish a fault or a successful tap. Physical input and the unassisted desktop need separate observations.
+The panel run shows SSI1 and GPIO present, no DSI grant, no refused nodes, PMIC clock imported, the Novatek trim ID read over 10 MHz SPI and the BOE LV image 0x16 running after 280 ms. The input service polls 720 by 1650 points every 10 ms. A single 0x77 handshake was logged at 3.226 s. That message alone cannot establish a fault or a successful tap. At 455.188 s PMIC_KEYS logged a two-second hold, the shell opened the menu and at 456.578 s selected wm on a short press. The manager attached at 457.001 s. The 36,344-byte ring retrieved through Effector recorded the first touch at 458.175 s at (166, 19) of 720 by 1650, mapped to (945, 47) on the 4096-point scale. The maintainer confirmed that the top menu opened and that dragging a window worked. These are distinct observations. The driver intentionally logs only the first coordinate. No hands-free aquarium startup was tested on this slot.
