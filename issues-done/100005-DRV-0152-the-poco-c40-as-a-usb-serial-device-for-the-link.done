@@ -1,10 +1,10 @@
-# 100005-DRV-0152 — The POCO C40 as a USB serial device on the PC's cable, MIND Link's line
+# 100005-DRV-0152 — The POCO C40 as a USB serial device on the PC's cable, MIND Link's line — done
 
-**Type:** driver · **Owner:** `DRV` (Claude session; with its `MOB` and `LNK` parts, the same session) · **Priority:** P1 · **Status:** in progress (2026-12-14, phone greeting, log and reboot verified, host tests and builds passed) · **Blocked by:** a clean run of the affected QEMU groups before the landing request · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.2, MC-12.3, MC-12.4
+**Type:** driver · **Owner:** `DRV` (Claude session; with its `MOB` and `LNK` parts, the same session) · **Priority:** P1 · **Status:** done (2026-12-15) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.2, MC-12.3, MC-12.4
 
 ## Problem
 
-While MIND runs on the POCO C40, LEG9 has no channel to it. The phone has no UART, no network yet, and fastboot is the bootloader's. Its log is read after the run, through U-Boot ([100005-MOB-0031](100005-MOB-0031-poco-c40-log-over-usb.md)). On the boards, `mindlink hello/log/sh/reboot/put` and effector485 reach a running MIND over a UART; on the phone nothing does.
+While MIND runs on the POCO C40, LEG9 has no channel to it. The phone has no UART, no network yet, and fastboot is the bootloader's. Its log is read after the run, through U-Boot ([100005-MOB-0031](../issues/100005-MOB-0031-poco-c40-log-over-usb.md)). On the boards, `mindlink hello/log/sh/reboot/put` and effector485 reach a running MIND over a UART; on the phone nothing does.
 
 The phone's one USB controller, the JR510's DWC2, is on the same cable to the PC. In device mode it can be a USB serial port that carries MIND Link.
 
@@ -14,10 +14,10 @@ The phone's one USB controller, the JR510's DWC2, is on the same cable to the PC
    - It checks the window, GSNPSID, internal DMA, a mode that is not host-only and dedicated transmit FIFOs before any write, and refuses a DMA region above 4 GiB.
    - It goes off the bus, forces device mode, soft-resets the core, sizes the FIFOs as the phone's tree does, arms endpoint 0 for setup packets, and only then comes on the bus.
    - Endpoint 0 answers the standard requests and CDC's line coding and control line state. The configuration has a communications interface (ACM, no protocol) with a notification endpoint, and a data interface with a bulk pair.
-   - The endpoints come from the core's own configuration (GHWCFG1, 2, 4): on the JR510, bulk IN 1, interrupt IN 2 and bulk OUT 8, as [100005-MOB-0031](100005-MOB-0031-poco-c40-log-over-usb.md) found the OUT endpoints start at 8.
+   - The endpoints come from the core's own configuration (GHWCFG1, 2, 4): on the JR510, bulk IN 1, interrupt IN 2 and bulk OUT 8, as [100005-MOB-0031](../issues/100005-MOB-0031-poco-c40-log-over-usb.md) found the OUT endpoints start at 8.
    - Bulk OUT takes one packet a transfer, so a whole packet ends one (Linux's cdc_acm sends no empty packet after it), and is armed only while the queue has room: the host is NAKed, nothing is lost.
    - Bulk IN sends up to 4096 bytes a transfer, an empty packet after a last one of whole packets. A transfer the host does not read within a second (its port closed) is stopped and the write fails.
-   - The IDs are the stock fastboot's, 31ef:4ee0, with the phone's serial number, so Windows sees the instance it already shares with WSL ([100005-MOB-0031](100005-MOB-0031-poco-c40-log-over-usb.md)); Linux's cdc_acm binds by interface class.
+   - The IDs are the stock fastboot's, 31ef:4ee0, with the phone's serial number, so Windows sees the instance it already shares with WSL ([100005-MOB-0031](../issues/100005-MOB-0031-poco-c40-log-over-usb.md)); Linux's cdc_acm binds by interface class.
 2. **In `usb_serial`, not a new service.** The design first named a new boot service, `usb_gadget`. A new boot image changes the loader's handoff (`common/abi.rs`, `BOOT_SERVICES`), which is KRN's alone. `usb_serial` is already the link's USB line, started before `link`, which takes it with no change. So when init names the DWC2 in its arguments, `usb_serial` drives the phone's own device instead of a converter, and `link` needs no change.
 3. **serial.wit 1.2:** chip 6, a USB device function; its vendor and product are the function's own; the rate is kept and made, as it means nothing on USB. No new type.
 4. **init** (100005-KRN-0361's USB point, under its delegation to MOB, as 100005-DRV-0151's):
@@ -38,10 +38,10 @@ The phone's one USB controller, the JR510's DWC2, is on the same cable to the PC
 
 ## Related
 
-- [100005-DRV-0151](100005-DRV-0151-a-dwc2-host-driver-in-usb-host.md): the same controller in host mode, with the OTG adapter.
-- [100005-MOB-0040](100005-MOB-0040-u-boot-marks-the-dwc2-set-up-for-the-host.md): U-Boot's host mark.
-- [100005-MOB-0031](100005-MOB-0031-poco-c40-log-over-usb.md): U-Boot's own fastboot over usbipd, endpoint 8, the IDs and serial number.
-- [100005-KRN-0361](100005-KRN-0361-the-jr510s-devices-in-init.md): init's nodes and grants for the phone.
+- [100005-DRV-0151](../issues/100005-DRV-0151-a-dwc2-host-driver-in-usb-host.md): the same controller in host mode, with the OTG adapter.
+- [100005-MOB-0040](../issues/100005-MOB-0040-u-boot-marks-the-dwc2-set-up-for-the-host.md): U-Boot's host mark.
+- [100005-MOB-0031](../issues/100005-MOB-0031-poco-c40-log-over-usb.md): U-Boot's own fastboot over usbipd, endpoint 8, the IDs and serial number.
+- [100005-KRN-0361](../issues/100005-KRN-0361-the-jr510s-devices-in-init.md): init's nodes and grants for the phone.
 - `docs/link/`: MIND Link, mindlink and effector485.
 
 ## Progress (2026-12-13)
@@ -77,7 +77,7 @@ The host configured the CDC-ACM function twice at high speed with 512-byte bulk 
 - The x86 services, storage and audio group timed out waiting for the prompt after `beep`. The keys, shell and tools group timed out waiting for `[KEYS] READY`. The logs are `ci/logs4/03-*` and `ci/logs4/04-*`. The run stopped during the updater group. The cause of the timeouts is unconfirmed.
 - On 2026-12-14, after merging documentation changes from `main` at `e328c72fa`, the focused host tests on `55216f42a` passed again (18 gadget, 10 JR510 node and 8 serial tests). `scripts/mind_idl.py --check` found all 37 interfaces up to date.
 
-The code reached `fast-test` in `d1e77d1ea`. Before requesting landing, rerun the affected groups sequentially on an idle machine with no controlling terminal. Use a dedicated DRV `TMPDIR` with room for the build and test files. Include both builds and the x86 test programs so that all fixtures are present.
+The code reached `fast-test` in `d1e77d1ea`. The next step was to rerun the affected groups sequentially on an idle machine with no controlling terminal. Use a dedicated DRV `TMPDIR` with room for the build and test files. Include both builds and the x86 test programs so that all fixtures are present.
 
 ```bash
 run_dir=$(mktemp -d "${TMPDIR:?}/drv152.XXXXXX") || exit 1
@@ -95,3 +95,24 @@ TMPDIR="$run_dir" MIND_TEST_OUT="$run_dir" CI_LOCAL_LOGS="$run_dir/logs" \
 Both timed-out suites passed in separate four-CPU QEMU processes on LEG9 after a successful x86 build and test-program build. The test runner had its own output directory, no controlling terminal and unchanged timeouts. The audio suite completed the three-note foreground beep, single-channel playback and the level checks. The keys suite reached READY, exercised UART, PS/2, layout changes and console switching. The local output and serial logs are in `~/mind-wt/gadget-out/isolated-20261214/`.
 
 This rerun did not reproduce the previous timeouts. It does not establish the cause, cover the other suites in those groups or replace the sequential multi-architecture run above. Hardware evidence is still the earlier POCO run.
+
+## Resolution
+
+The JR510 DWC2 can serve MIND Link as a CDC-ACM device. The earlier drv152-link3 run above covers the greeting, 189 lines and a requested reboot. A separate 20261215T040658Z-mob41-efi-mind03 run used e421fcd90 U-Boot and the 1ffac3d6f Live volume after modem authentication. Linux enumerated high-speed CDC-ACM, hello and log returned success with 219 lines in the active log, and the timer returned the phone to fastboot. This does not test the OTG host role or imply network access.
+
+After fast-test 8f8d58c4c the DRV branch at b00ec45c3 passed the focused host checks (18 gadget, 10 JR510 nodes, 8 serial, 37 IDL). All twelve affected groups below completed sequentially on x32 through Effector, with no controlling terminal and an isolated DRV directory. These results cover that revision, independently of the two phone runs.
+
+| Group | Result | Seconds |
+|---|---|---:|
+| build (x86) | PASS | 180 |
+| build (x86 test programs) | PASS | 178 |
+| x86: services, storage, audio | PASS | 1279 |
+| x86: keys, shell, tools | PASS | 811 |
+| x86: the updater and an update through the link | PASS | 1675 |
+| x86: the cable with no words | PASS | 963 |
+| build (aarch64) | PASS | 244 |
+| aarch64: programs, shell and four CPUs | PASS | 526 |
+| aarch64: an update through the link | PASS | 645 |
+| aarch64: the cable with no words | PASS | 643 |
+| aarch64: the link | PASS | 254 |
+| aarch64: the board from a device tree, under U-Boot | PASS | 110 |
