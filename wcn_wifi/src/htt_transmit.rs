@@ -68,7 +68,8 @@ impl Transmitter {
     // HTC endpoint 2 is creditless. Coalesce the descriptor and its prefetch into a single CE4 payload.
     fn post(&mut self, io: &mut impl CeBus, dma: &mut impl Pool, payload: usize) {
         dma.store(COMMAND, 2 | ((payload as u32) << 16));
-        dma.store(COMMAND + 4, 0);
+        // Bank setup follows EP2 version and ring setup. Data uses the direct, unsequenced HTT fast path.
+        dma.store(COMMAND + 4, if self.stage == Stage::Bank { START << 8 } else { 0 });
         let desc = RING + 16 * self.slot as usize;
         dma.store(desc, (self.base + COMMAND as u64) as u32);
         dma.store(desc + 4, 0);
@@ -232,6 +233,7 @@ mod tests {
         assert_eq!(dma.load(2048 + 32), 0xb700_ea00);
         assert_eq!(dma.load(2048 + 40), 72);
         assert_eq!(dma.load(COMMAND), 0x0040_0002);
+        assert_eq!(dma.load(COMMAND + 4), 0x0000_0200);
         assert_eq!(dma.load(COMMAND + 8), 0x4801_0006);
         assert_eq!(dma.load(COMMAND + 12), 0xb700_d800);
         assert_eq!(dma.load(COMMAND + 44), 63 << 16);
@@ -249,6 +251,7 @@ mod tests {
         tx.submit(&mut ce, &mut dma, &eth, true).unwrap();
         assert_eq!(dma.load(2048 + 48 + 8), 44);
         assert_eq!(dma.load(COMMAND), 0x0024_0002);
+        assert_eq!(dma.load(COMMAND + 4), 0);
         assert_eq!(dma.load(COMMAND + 8), 0x0800_4401);
         assert_eq!(dma.load(COMMAND + 12), 15);
         assert_eq!(dma.load(COMMAND + 16), 0xb700_d800);
@@ -299,6 +302,23 @@ mod tests {
             assert!(tx.submit(&mut ce, &mut dma, &[0; 14], false).is_err());
             assert_eq!(dma.load(DATA), 0xaaaaaaaa);
         }
+    }
+
+    #[test]
+    fn duplicate_firmware_completion_and_replaced_pool_cannot_release_a_frame() {
+        let (mut tx, mut ce, mut dma) = ready();
+        tx.submit(&mut ce, &mut dma, &[0x55; 64], false).unwrap();
+        tx.complete(&[7, 0, 1, 0, 0, 0]).unwrap();
+        assert_eq!(tx.complete(&[7, 0, 1, 0, 0, 0]), Err(Error::Completion));
+        assert_eq!(tx.finish(&mut dma), Err(Error::Failed));
+        let (mut tx, mut ce, mut dma) = ready();
+        tx.submit(&mut ce, &mut dma, &[0x55; 64], false).unwrap();
+        ce.read = ce.write;
+        tx.reap(&ce, &dma).unwrap();
+        tx.complete(&[7, 0, 1, 0, 0, 0]).unwrap();
+        dma.base += 4096;
+        assert_eq!(tx.finish(&mut dma), Err(Error::Pool));
+        assert_eq!(dma.load(DATA), 0x55555555);
     }
 
     #[test]
