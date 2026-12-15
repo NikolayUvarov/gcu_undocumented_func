@@ -142,11 +142,12 @@ The U-Boot hardware probe on the POCO C40 (run `20261213T181952Z-accel-probe`) c
 
 **For:** [100005-MOB-0045](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/5deae1a24/issues/100005-MOB-0045-jr510-wlan-stack.md) and `100005-MOB-0041` (W4–W8) · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1, MC-12.2
 
-Please number (and optionally delegate to MOB, following [100005-KRN-0361](../issues-done/100005-KRN-0361-poco-c40-init-grants.done)) init's grants and boot-image wiring for `wcn_wifi` (`wcn_wifi/Cargo.toml`, `qcom_ipc/`) on the POCO C40 (`jlq,jr510` / `xiaomi,frost`) only, bound to the exact tuple of its stock DTB nodes:
+Please number (and optionally delegate to MOB, following [100005-KRN-0361](100005-KRN-0361-the-jr510s-devices-in-init.md)) init's grants and boot-image wiring for `wcn_wifi` (`wcn_wifi/Cargo.toml`, `qcom_ipc/`) on the POCO C40 (`jlq,jr510` / `xiaomi,frost`) only, bound to the exact tuple of its stock DTB nodes:
 
-1. **Boot image:** add `wcn_wifi:wcn_wifi:wcn_wifi.elf` to the build (`02_build.sh`) and init's configurable boot images, started only on the JR510 tuple with argument `qcom,icnss`. `wcn_wifi` verifies `qcom,icnss` and every mandatory region's exact base and size via `cap_info` before touching any register.
+1. **Boot image:** add `wcn_wifi:wcn_wifi:wcn_wifi.elf` to the build (`02_build.sh`) and init's configurable boot images, started only on the JR510 tuple with argument `qcom,icnss`. The kernel deliberately returns a zero base for MMIO and DMA in CAP_INFO. Please bind exact ranges in init and pass the kernel's read-only PLATFORM_NODES object in slot 36 (CAP_READ only). The driver will check the table, slot types and lengths before touching registers. It can check the MSA physical address separately for DMA. No change to CAP_INFO or physical-address disclosure is requested.
+   - Use the minimized MIND tree. Each required node below has one range, its exact page window. Use `syscon` for the TCSR page, `mind,jr510-wlan-msa` for the reserved WLAN window and `qcom,smem` for the SMEM window. APCS covers only the page at 0x3450e000 containing IPC at +0x2fc. The vendor mailbox reg starts at 0x3450e2fc and crosses into a second page. Never lend that whole span. Refuse a second owner or any page alias. Confirm modem authentication at handoff before starting W4. The returning EFI test on 2026-12-15 deferred all nine RPM votes by five seconds after the application and received 28 beacons, with no preceding AP transport. ExitBootServices and MIND are still unverified.
 2. **Mandatory regions for W4–W6 bringup:**
-   - `SLOT_VFS` (3): read-only VFS scope for `data/firmware/qcom/jr510/` (`wlanmdsp.mbn`, `bdwlan.bin` / `bdwlan.bNN`);
+   - `SLOT_VFS` (3): read-only VFS scope for `data/firmware/qcom/jr510/` (only `wlanmdsp.mbn` and `bdwlan.bin` on frost V13.0.17.0.RGFRUXM);
    - slot 16 (`SLOT_RPM_RAM`): MMIO `0x245F_0000` + `0x7000` (`qcom,rpm-msg-ram`);
    - slot 17 (`SLOT_SMEM`): MMIO `0x8830_0000` + `0x20_0000` (`qcom,smem`, no-map);
    - slot 18 (`SLOT_TCSR`): MMIO `0x24D1_0000` + `0x1000` (`tcsr-mutex`, lock 3 at `+0x0C`);
@@ -157,7 +158,8 @@ Please number (and optionally delegate to MOB, following [100005-KRN-0361](../is
    - slot 22 (`SLOT_IRQ_GLINK`): GIC SPI 117 (edge, `mpss` GLINK);
    - slot 23 (`SLOT_IRQ_SMP2P`): GIC SPI 119 (edge, `mpss` SMP2P).
 4. **W7/W8 grants (WMI READY with matching DMS address twice in U-Boot on 2026-12-15):**
-   - `SLOT_MEM` (5): one private contiguous 64 KiB DMA grant, page aligned below 4 GiB. Require uncached mapping on this non-coherent path and a grant lifetime through modem reset. Keep it separate from WLAN MSA, the other modem carve-outs, firmware and all remote storage. Do not reuse a bootloader diagnostic pool or relend any submitted buffers after failure before reset.
+   - `SLOT_MEM` (5): one private contiguous 324 KiB (81 pages) DMA grant, page aligned below 4 GiB for the opt-in `passive24` JR510 test. The first 64 KiB alone is sufficient only through WMI READY. The next page holds the HTT allocation index and 128 64-bit addresses. The final 256 KiB hold 128 separate 2048-byte buffers, 127 submitted. Require uncached mapping on this non-coherent path and a grant lifetime through modem reset. Keep it separate from WLAN MSA, the other modem carve-outs, firmware and all remote storage. Do not reuse a bootloader diagnostic pool or relend any submitted buffers after failure before reset.
+   - 2026-12-15, U-Boot probe cbf4f98c7, same POCO firmware. CE4/CE1 negotiated HTT 3.109. With no RX ring, four-channel passive dwell completed with zero management frames. With the ring, two runs counted 36 and 28 beacon frames over WMI. These are frame counts, not distinct networks. No association or MIND grant has been observed. The production station must retain channel selection. Please confirm the test grant and the single-owner handoff before the first MIND run.
    - `SLOT_DEV0` (2): MMIO `0x2C80_0000` + `0x80_0000` (`qcom,icnss` Copy Engines);
    - slots 24..35 (`SLOT_IRQ_CE_FIRST`): GIC SPI 160..171 (level, 12 CE lines);
    - `SLOT_SERVICE` (1): `idl/wlanfm.wit` endpoint badged to `wlan` alone (MC-2.3).
@@ -212,6 +214,15 @@ Please number the kernel part of the RAM handoff alongside the WCN init grants. 
 
 The optional 5 MiB memshare client is distinct. No allocation for that service was observed in the saved W6 exchange. Leave it ungranted pending evidence.
 
+### JR510 grant details from the POCO C40 USB runs (2026-12-15)
+
+On the V13.0.17.0.RGFRUXM handset the same Live ISO after verified modem start reached MIND with 10 device nodes (formerly 4), no shared pages and uncached DMA. U-Boot now passes the six windows and `mind,modem-authenticated-v1` on `qcom,icnss` only for the opt-in staged boot. Verify the board, tuple and marker before launch. It records verifier success, not modem liveness. Keep the RPM and GLINK links unused in U-Boot. The [MOB results](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/4473f236a/issues/100005-MOB-0041-poco-c40-own-wifi.md#verified-modem-before-one-live-boot-and-isolated-storage-tests-2026-12-15) distinguish the MIND boot from radio tests in U-Boot.
+
+- For the passive diagnostic pass `qcom,icnss passive24` only with the six nodes and the private CE pool above, the scoped firmware endpoint and the two grants below. These slots are private to the child. No general shell or command endpoint is needed.
+- In addition to the private modem copy, allow 994 private 4 KiB pages for the [verified WLAN cache](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/91e9dc7ce/wcn_wifi/src/firmware.rs) (4,067,916 bytes before rounding). Slot 3 must resolve both names under `data/firmware/qcom/jr510/` read-only. They are provisioned separately on the written volume. For USB Live an equivalent scoped endpoint is needed. Keep the cache private and distinct from the input snapshot, CE pool and transfer window. Test missing files, either digest mismatch and insufficient page quota before W4.
+- Slot 37 supplies exactly 6 MiB of read-only memory, two consecutive 3 MiB copies of this device's modem_fs1 and modem_fs2. Slot 38 supplies a separate contiguous 3 MiB noncoherent DMA region with one guard page at each end. Keep the transfer, guards and CE pool within ordinary RAM at or above 0xa2e00000 and below 4 GiB, clear of the retained log at 0xe0000000..0xe0400000. Validate disjointness from all reservations and the snapshot in the kernel. Keep live DMA quarantined until reset and clear volatile contents before reuse.
+- The [driver](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/b782f4bee/wcn_wifi/src/modem_ram.rs) allocates its own private 6 MiB writable copy. Reserve sufficient page quota. No writable input snapshot or eMMC grants. The probe with just those two copies and no service 34 received 28 beacons. Without service 14 no WLFW arrived in 35 s. With blank storage the modem failed to supply a valid WLAN address.
+
 ## POCO C40 Soter boot path review (MOB, 2026-12-14)
 
 **For** 100005-MOB-0042 and 100005-MOB-0041, roadmap H / 100005, MC-3.1, MC-12.1, MC-12.4. The U-Boot probe is on the MOB branch. Please number a KRN review of the minimum handoff for this specific JR510 firmware. Prefer a working authenticated modem handoff across EFI if it survives, with no new SMC facility. The survival test is open.
@@ -222,3 +233,11 @@ If MIND must initialize Soter itself, the observed boot-CPU call set in `tools/j
 - standard calls `0x35000000` (resume), `0x35000002` (serve queues) and `0x35000007` (image loaded).
 
 Please assess a typed, capability-bound service on the boot CPU only. Verify the actual boot affinity. The prior phone run recorded MPIDR 0x81000400. Reject any other owner, board or operation and validate each buffer against reserved ranges. The original probe uses the 2 MiB mind-tee area, the 4 MiB shared pool at 0x94E00000, and stage-specific loader access to the reserved modem and qbl regions. Retain all vendor authentication checks. No arbitrary SMC forwarding, general secure-memory grant, persistent RPMB writes or eMMC writes are requested. KRN owns any required ABI proposal, transition and refusal tests. MOB will verify the handoff and ordered initialization on the phone.
+
+## POCO C40 autonomous boot entropy (MOB, 2026-12-15)
+
+For 100005-MOB-0048 and 100005-MOB-0049, roadmap H / 100005, MC-11.9 and MC-12.1. Please include JR510 source qualification under [100000-KRN-0279](100000-KRN-0279-random-bytes-on-a-cpu-without-rndr.md) or number a separate item. The target is an unattended boot without a USB bench.
+
+- On V13.0.17.0.RGFRUXM with the JR510 Live ISO, build 16725f308ee2 and boot image 170534d5…, the kernel refused SYSCALL_RANDOM. Effector failed twice before generating its identity. The original bootloader tree lacked a chosen rng-seed in a separate size-only query. The Arm TRNG VERSION call via SMC on boot image 410ba05f… returned 0xffffffff. This rules out that interface on this path, not an SoC-specific source.
+- Please review a suitable board source or the loader's existing renewable MIND/RANDOM on a future writable boot medium with UPD. The current U-Boot cannot write that medium. A static seed, a clock, a MAC address or a saved agent ID alone cannot provide boot entropy for TLS.
+- Acceptance should include two autonomous boots with the source identified, refusal on unavailable or non-renewable input, no exported seed, and an agent that can start on each boot. A host-supplied seed during a trusted staged USB run is separate bench evidence.
