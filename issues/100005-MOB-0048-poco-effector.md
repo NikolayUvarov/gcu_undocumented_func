@@ -1,6 +1,6 @@
 # 100005-MOB-0048 — Effector on the POCO C40, from a Live heartbeat to an acknowledged signed trial
 
-**Type:** tooling, device integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-15) · **Blocked by:** [station](100005-MOB-0057-poco-station.md) and [durable trials](100005-MOB-0056-poco-trial.md) · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-6.5, MC-12.1, MC-12.3
+**Type:** tooling, device integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-15) · **Blocked by:** [station](100005-MOB-0057-poco-station.md) and [independent boot](100005-MOB-0063-poco-independent-boot.md) · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-6.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -52,4 +52,4 @@ The earlier unsupported check was at 91ebb8029. [Discovery](100005-MOB-0055-poco
 
 The [USB run](../issues-done/100005-MOB-0060-poco-usb-net.done) reached the live Effector server. The physical POCO received the exact update check and replied no-source as required on the Live profile. The agent also returned the ring log with a matching digest. In mob61-01 the phone checked the local signed stable catalog over the same wire, reporting offer 2 to Live version 0 with no download. The first session pin verified at 4.271 s and registration was accepted at 4.342 s. The relay counted 473 frames from the handset and 479 back with no invalid, refused or overflow frames. The separate [removable trial](100005-MOB-0061-poco-sd-trial.md) tracks actual installation. Wireless association remains open.
 
-The [physical SD results](100005-MOB-0061-poco-sd-trial.md) supersede the Live limitations for the wired bench. The same endpoint confirmed 3 A and 4 B with completed acknowledgements, including a 30-second queue and a 279-second execution. This depends on the EFF admission-time candidate for the short queue. The USB host remains necessary. The heartbeat gap during synchronous work is tracked separately in requests-EFF.md.
+The [physical SD results](100005-MOB-0061-poco-sd-trial.md) supersede the Live limitations for the wired bench. The same endpoint confirmed 3 A and 4 B with completed acknowledgements, including a 30-second queue and a 279-second execution. This depends on the EFF admission-time candidate for the short queue. Release 5 A missed the heartbeat deadline by design. Release 4 B reported the failure to the server and returned a verified ring. The USB host remains necessary. The heartbeat gap during synchronous work is tracked separately in requests-EFF.md.
