@@ -7,6 +7,7 @@
 #        tools/jr510_uboot/run-on-phone.sh --fetch-log [--label TEXT]   (the last run's log only, nothing written)
 #   SOURCE              a tree with a built aarch64_root/ (./04_make_usb_image_aarch64.sh or 02_build.sh made it), a
 #                       directory of the volume's files, or a MIND aarch64 disk image (.img)
+#   --host-seed        one fresh seed from this trusted PC for a staged ISO (100005-MOB-0049)
 #   --effector-config FILE  opt into the pinned, token-free POCO Live agent (100005-MOB-0048)
 #   --minutes N         MIND restarts after N minutes, into fastboot (default 10; 0: it stays, and coming back needs hands)
 #   --autorun FILE      this autorun.msh instead of the restart (end it with `reboot -f` to come back by itself)
@@ -52,6 +53,7 @@ die() { echo "run-on-phone: $*" >&2; exit 1; }
 [[ $# -ge 1 ]] || die "SOURCE missing (the usage is at the top of the script)"
 SOURCE="$1"; shift
 EFFECTOR_CONFIG=""
+HOST_SEED=0
 MINUTES=10; AUTORUN=""; MODE=iso; UBOOT=""; WAIT=1; EXTRA=240; LABEL=run; BUILD_ONLY=0
 SD=0; USBHOST=0; GADGET=""; STAGE=0; LOG=0; FETCH_ONLY=0; SWAP=0; SWAP_MINUTES=90
 [[ $SOURCE == --fetch-log ]] && { FETCH_ONLY=1; LABEL=log; }
@@ -68,6 +70,7 @@ while (($#)); do
         --swap-minutes) SWAP_MINUTES="${2:?}"; shift 2 ;;
         --gadget) GADGET="${2:?}"; shift 2 ;;
         --log) LOG=1; shift ;;
+        --host-seed) HOST_SEED=1; shift ;;
         --stage) STAGE=1; shift ;;
         --uboot) UBOOT="$(realpath "${2:?}")"; shift 2 ;;
         --no-wait) WAIT=0; shift ;;
@@ -77,6 +80,9 @@ while (($#)); do
         *) die "unknown option $1" ;;
     esac
 done
+if ((HOST_SEED)) && { ((!STAGE || FETCH_ONLY || BUILD_ONLY)) || [[ $MODE != iso ]]; }; then
+    die "--host-seed requires --stage and a Live ISO"
+fi
 [[ $LABEL =~ ^[A-Za-z0-9._-]+$ ]] || die "--label: letters, digits, . _ - only"
 ((LOG)) && [[ -z $GADGET ]] && GADGET=60
 GADGET="${GADGET:-0}"
@@ -267,6 +273,13 @@ if ((STAGE || GADGET)); then
             vol="$RUN/vendor_boot-mind.vol"
             size=$(printf '%X' "$(stat -c %s "$vol")")
             fb oem run:mind_usb keep 600 2>&1 | tr -d '\r' >> "$OUT_LOG"
+            if ((HOST_SEED)); then
+                say "one fresh seed from the trusted USB bench for this Live ISO"
+                if ! python3 -B "$HERE/live_seed.py" "$vol" "$FASTBOOT" >> "$OUT_LOG" 2>&1; then
+                    fb oem run:mind_fastboot >> "$OUT_LOG" 2>&1 || true
+                    die "seed handoff failed, no ISO sent"
+                fi
+            fi
             fb stage "$vol" 2>&1 | tr -d '\r' | tee -a "$OUT_LOG"
             fb oem run:setenv mind_next "$UBOOT_BUF $size" 2>&1 | tr -d '\r' | tee -a "$OUT_LOG"
         fi

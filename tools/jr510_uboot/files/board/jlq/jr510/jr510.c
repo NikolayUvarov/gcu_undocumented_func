@@ -20,6 +20,9 @@
 #include <efi_loader.h>
 #include <env.h>
 #include <event.h>
+#include <fastboot.h>
+#include <linux/arm-smccc.h>
+#include "live_seed.h"
 #include <fdt_support.h>
 #include <fdtdec.h>
 #include <init.h>
@@ -492,6 +495,43 @@ bool mind_usb_host_ready(void);
 bool mind_tee_region(u64 *base, u64 *size);
 bool mind_usb_gadget_ready(void);
 
+/* The trusted bench sends the seed before replacing the fastboot buffer with the ISO. */
+static struct live_seed boot_seed __aligned(64);
+
+void fastboot_oem_board(char *cmd_parameter, void *data, u32 size, char *response)
+{
+	int ret;
+	struct arm_smccc_res result;
+
+	if (cmd_parameter && !strcmp(cmd_parameter, "trng-version")) {
+		arm_smccc_smc(0x84000050, 0, 0, 0, 0, 0, 0, 0, &result);
+		printf("MIND: Arm TRNG version status %08x\n", (u32)result.a0);
+		fastboot_okay(NULL, response);
+		return;
+	}
+	if (!cmd_parameter || strcmp(cmd_parameter, "live-seed") ||
+	    (ulong)data != CONFIG_FASTBOOT_BUF_ADDR) {
+		fastboot_fail("expected live-seed", response);
+		return;
+	}
+	ret = seed_take(&boot_seed, data, size);
+	seed_wipe(data, 72);
+	flush_dcache_range((ulong)data, (ulong)data + 128);
+	if (ret)
+		fastboot_fail("bad Live seed packet", response);
+	else
+		fastboot_okay(NULL, response);
+}
+
+static int set_live_seed(void *blob, const void *bytes, int len)
+{
+	int chosen = fdt_path_offset(blob, "/chosen");
+
+	if (chosen < 0 || fdt_getprop(blob, chosen, "rng-seed", NULL))
+		return -1;
+	return fdt_setprop(blob, chosen, "rng-seed", bytes, len);
+}
+
 /*
  * The OS's tree: every reserved range, as no-map so EFI keeps it reserved; the microSD host and the DWC2 enabled, the
  * DWC2 marked `mind,usb-host` when it is set up for the host role (100005-MOB-0040).
@@ -551,7 +591,9 @@ int ft_board_setup(void *blob, struct bd_info *bd)
 			       serial ? serial : "no serial");
 		}
 	}
-	return 0;
+	ret = seed_publish(&boot_seed, blob, set_live_seed);
+	flush_dcache_range((ulong)&boot_seed, (ulong)&boot_seed + 128);
+	return ret;
 }
 
 static const char *el_name(void)
@@ -813,6 +855,11 @@ static int do_mind_ramvol(struct cmd_tbl *cmdtp, int flag, int argc, char *const
 		sprintf(hex + 2 * i, "%02x", sum[i]);
 	if (strncmp(v, hex, 2 * SHA256_SUM_LEN)) {
 		printf("MIND: the volume's SHA-256 is %s, not %.64s: a cut write?\n", hex, v);
+		return CMD_RET_FAILURE;
+	}
+	if (seed_bind(&boot_seed, sum, argc == 3 && at == CONFIG_FASTBOOT_BUF_ADDR &&
+		      at + size == to && !strcmp(mode, "iso"))) {
+		printf("MIND: Live seed does not match the staged ISO\n");
 		return CMD_RET_FAILURE;
 	}
 	/* Kept from U-Boot's and EFI's allocations until the loader has read it; the kernel may reuse it. */
