@@ -381,8 +381,8 @@ fn main(_info: &'static BootInfo) {
                             for pipe in [1, 2, 3] {
                                 let base = ce::ce_base(pipe);
                                 mind::println!("{} W7: CE{} SR {}/{} DR {}/{}", TAG, pipe,
-                                    dev.io.read32(base + ce::REG_CURRENT_SRRI), dev.io.read32(base + ce::REG_SR_WR_INDEX),
-                                    dev.io.read32(base + ce::REG_CURRENT_DRRI), dev.io.read32(base + ce::REG_DR_WR_INDEX));
+                                    CeBus::read32(&dev.io, base + ce::REG_CURRENT_SRRI), CeBus::read32(&dev.io, base + ce::REG_SR_WR_INDEX),
+                                    CeBus::read32(&dev.io, base + ce::REG_CURRENT_DRRI), CeBus::read32(&dev.io, base + ce::REG_DR_WR_INDEX));
                             }
                             mind::println!("{} W7: PEER {}", TAG, scratch.startup.peer_progress());
                         }
