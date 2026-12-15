@@ -614,6 +614,17 @@ impl Startup {
                     }
                     return Err(Error::Protocol);
                 }
+                if id == wmi::WMI_ROAM_SCAN_CHANNEL_LIST_EVENTID {
+                    // An unsolicited empty roam list on disconnect is not the stop acknowledgement.
+                    if run.tune == Tune::Stopping && tag == 871 && head.len() == 44
+                        && head[..8] == [0; 8] && head[40..] == [0; 4]
+                        && iter.next_tlv().map_err(|_| Error::Protocol)? == Some((wmi::TAG_ARRAY_UINT32, &[][..]))
+                        && iter.next_tlv().map_err(|_| Error::Protocol)?.is_none()
+                    {
+                        return Ok(());
+                    }
+                    return Err(Error::Protocol);
+                }
                 let mut extra = false;
                 while iter.next_tlv().map_err(|_| Error::Protocol)?.is_some() { extra = true; }
                 match (id, tag) {

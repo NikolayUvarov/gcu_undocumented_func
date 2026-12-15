@@ -25,3 +25,5 @@ Exercise a single start and stop on the existing station after one passive surve
 ## Progress on 2026-12-15
 
 Both release targets built at 0998c8fd0 and all 76 WCN and QCOM tests passed. On device, bench 0c3454154 observed event 0x5001, tag 40, in a 60-byte HTC frame. The second run on 1a10f322c showed a 44-byte body, vdev zero, request zero, response type zero and status zero. The initial model required the 16-byte base layout. Keep its four checks for both the base layout and the observed 44-byte JR510 body. No other lengths or trailing TLVs are accepted. The two runs stopped before the stop command and returned to stock fastboot.
+
+At 8d6bb68c9 the phone accepted the channel 8 start with status zero. Immediately after the stop request CE2 delivered 0xb00a, tag 871, 64 bytes including HTC. The [Qualcomm WMI layout](https://android.googlesource.com/kernel/msm-modules/wlan-fw-api/+/refs/heads/android-msm-bonito-4.9-r-beta-1/fw/wmi_unified.h#26964) permits a channel list notification during disconnect. Only consume an unsolicited empty list for vdev zero with no SSID while awaiting the actual stop event. It cannot signal completion.
