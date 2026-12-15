@@ -26,4 +26,4 @@ Changing country during a session now releases the peer first. The driver handle
 
 ## Related
 
-[WCN boot](100005-KRN-0383-poco-wcn-init.md), [station](100005-MOB-0057-poco-station.md), [independent boot](100005-MOB-0063-poco-independent-boot.md), [Effector](100005-MOB-0048-poco-effector.md).
+[WCN boot](100005-KRN-0383-poco-wcn-init.md), [station](100005-MOB-0057-poco-station.md), [independent boot](../issues-done/100005-MOB-0063-poco-independent-boot.done), [Effector](100005-MOB-0048-poco-effector.md).

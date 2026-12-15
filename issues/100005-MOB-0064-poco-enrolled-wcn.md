@@ -19,7 +19,7 @@ The wired bench sends the radio inputs again before every Live session. The enro
 
 ## Related
 
-[Enrolled SD](100005-MOB-0063-poco-independent-boot.md) · [Radio](100005-MOB-0041-poco-c40-own-wifi.md) · [WLAN](100005-MOB-0045-jr510-wlan-stack.md) · 100005-KRN-0383
+[Enrolled SD](../issues-done/100005-MOB-0063-poco-independent-boot.done) · [Radio](100005-MOB-0041-poco-c40-own-wifi.md) · [WLAN](100005-MOB-0045-jr510-wlan-stack.md) · 100005-KRN-0383
 
 ## Progress
 

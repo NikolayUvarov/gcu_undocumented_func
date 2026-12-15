@@ -40,7 +40,7 @@ The short queue lifetime was the same as in the failed report from 1 to 2. The l
 
 The agent on 4 B received development release 5 and restarted after staging. In mob61-boot05 the host delivered the pinned EFI digest, fresh entropy and time, but the USB relay stayed down. The screen showed the trial on A. The phone returned to stock fastboot 662 seconds after the host started the run. The host started the card again in mob61-back04 and restored the USB relay. It did not select the slot, edit a record or write an image.
 
-At 17:53:25 UTC the original update ended with exit 1 and `fell-back`. The subsequent 22,970-byte ring matched the server artifact digest. It showed B running version 4, A unconfirmed, the retained refusal of version 5 after 600 seconds without an accepted heartbeat, and no kernel fault or watchdog restart. A subsequent log request worked. This exercises the handset's selection and reporting of the fallback on a writable SD card. Booting without the host remains [separate](../issues/100005-MOB-0063-poco-independent-boot.md).
+At 17:53:25 UTC the original update ended with exit 1 and `fell-back`. The subsequent 22,970-byte ring matched the server artifact digest. It showed B running version 4, A unconfirmed, the retained refusal of version 5 after 600 seconds without an accepted heartbeat, and no kernel fault or watchdog restart. A subsequent log request worked. This exercises the handset's selection and reporting of the fallback on a writable SD card. Booting without the host remains [separate](100005-MOB-0063-poco-independent-boot.done).
 
 ## Resolution
 

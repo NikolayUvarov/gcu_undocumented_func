@@ -19,7 +19,7 @@ The autonomous SD image lacks SSI1 and GPIO setup for the BOE Novatek panel. Rei
 
 ## Related
 
-[Enrolled SD](100005-MOB-0063-poco-independent-boot.md) · 100005-MOB-0043 · 100005-DRV-0145
+[Enrolled SD](../issues-done/100005-MOB-0063-poco-independent-boot.done) · 100005-MOB-0043 · 100005-DRV-0145
 
 ## Progress
 

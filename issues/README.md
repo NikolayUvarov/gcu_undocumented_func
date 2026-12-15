@@ -204,7 +204,6 @@ Tracks work in parallel; open tracks can be taken now. Their codes, ranges, owne
 | [100005-MOB-0066](100005-MOB-0066-poco-enrolled-touch.md) | POCO C40 touch on an enrolled card | `MOB` | P1 | Physical panel and restart checks | H / 100005 |
 | [100005-MOB-0065](100005-MOB-0065-poco-station-service.md) | POCO C40 WCN station endpoint and boot order | `MOB` | P1 | MOB-0057 and MOB-0064 | H / 100005 |
 | [100005-MOB-0064](100005-MOB-0064-poco-enrolled-wcn.md) | POCO C40 optional WCN handoff on an enrolled card | `MOB` | P1 | Reviewed init grants and physical tests | H / 100005 |
-| [100005-MOB-0063](100005-MOB-0063-poco-independent-boot.md) | POCO C40 autonomous boot from the enrolled microSD | `MOB` | P1 | Physical Volume Down recovery check | H / 100005 |
 | [100005-MOB-0057](100005-MOB-0057-poco-station.md) | POCO C40 host-managed station behind wlanfm | `MOB` | P1 | 100005-MOB-0052, WMI and HTT transport | H / 100005 |
 | [100005-MOB-0055](100005-MOB-0055-poco-discovery.md) | POCO C40 check-only discovery through Effector | `MOB` | P1 | Remaining refusal and restart cases | H / 100005 |
 | [100005-MOB-0052](100005-MOB-0052-poco-htt-receive.md) | POCO C40 HTT receive indication and DMA ownership | `MOB` | P1 | 100005-MOB-0041, NET station | H / 100005 |
@@ -615,6 +614,7 @@ Requests that wait for a track to number them: [requests-BLT.md](requests-BLT.md
 | [100005-MOB-0051](../issues-done/100005-MOB-0051-poco-station-channel.done) | POCO C40 passive station channel start and stop after a survey | Channel 8 accepted and stopped on the handset, no network association (2026-12-15) |
 | [100005-MOB-0060](../issues-done/100005-MOB-0060-poco-usb-net.done) | POCO C40 wired Effector bench over USB | Pinned HTTPS, accepted heartbeat, verified log and no-source response on physical POCO (2026-12-15) |
 | [100005-MOB-0056](../issues-done/100005-MOB-0056-poco-trial.done) | POCO C40 count trial boots on removable media | Protected and writable media in QEMU, confirmed 7 B and unaided fallback from 8 A on the phone (2026-12-15) |
+| [100005-MOB-0063](../issues-done/100005-MOB-0063-poco-independent-boot.done) | POCO C40 autonomous boot from the enrolled microSD | Signed trial, automatic fallback, PMIC clock comparison and physical Volume Down recovery on the handset (2026-12-15) |
 | [100005-MOB-0061](../issues-done/100005-MOB-0061-poco-sd-trial.done) | POCO C40 signed trial on removable microSD | Wired slot confirmation, loader refusal and physical fallback from version 5 A to 4 B, then 6 A (2026-12-15) |
 | [100005-MOB-0059](../issues-done/100005-MOB-0059-poco-staged-sd.done) | Power the POCO microSD for a staged Live run | Native MIND SDHC and LBA 0 read, 15000 MiB, read-only (2026-12-15) |
 | [100005-MOB-0058](../issues-done/100005-MOB-0058-poco-peer.done) | POCO C40 local firmware peer mapping and teardown | Two HTT IDs for one BSS, both removed on the phone without association (2026-12-15) |

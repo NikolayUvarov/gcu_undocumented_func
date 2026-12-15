@@ -28,7 +28,7 @@ The [physical SD trial](../issues-done/100005-MOB-0061-poco-sd-trial.done) reach
 
 ## Resolution
 
-The loader's flush, reopen and read-back checks in a3d53bbb7 are covered above for protected and writable media. The signed development slots on a dedicated POCO microSD confirmed release 7 B on disk at sequence 18. With the USB network unavailable, trial 8 A exhausted its attempt and restarted into 7 B unaided. The [autonomous run](../issues/100005-MOB-0063-poco-independent-boot.md) records the physical observation and the matching negative server result. All trial writes went to removable storage. The separate boot profile had already been installed in boot_a. There was no change of Android slots for these trials.
+The loader's flush, reopen and read-back checks in a3d53bbb7 are covered above for protected and writable media. The signed development slots on a dedicated POCO microSD confirmed release 7 B on disk at sequence 18. With the USB network unavailable, trial 8 A exhausted its attempt and restarted into 7 B unaided. The [autonomous run](100005-MOB-0063-poco-independent-boot.done) records the physical observation and the matching negative server result. All trial writes went to removable storage. The separate boot profile had already been installed in boot_a. There was no change of Android slots for these trials.
 
 ## Related
 
