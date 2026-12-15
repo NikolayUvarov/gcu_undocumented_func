@@ -71,6 +71,10 @@ pub struct Nodes {
     pub dwc2_gadget_ready: bool,
     /// One trusted USB bench session's host UTC in seconds since 1970 (100005-MOB-0061).
     pub bench_utc: Option<u32>,
+    /// The pinned microSD loader selected autonomous boot on this handset (100005-MOB-0063).
+    sd_autoboot: bool,
+    /// A calibrated sample from U-Boot at handoff, separate from the USB session clock.
+    pub pmic_utc: Option<u32>,
     pub dwc2_serial: [u8; SERIAL_MAX],
     pub dwc2_serial_len: usize,
     /// The nodes init never lends nor writes, by index (bit n: node n).
@@ -81,6 +85,11 @@ pub struct Nodes {
 }
 
 impl Nodes {
+    /// Only an actual A/B boot honours the handoff. Live diagnostics still return to stock fastboot.
+    pub fn autonomous_slot(&self, slot: u8) -> bool {
+        self.sd_autoboot && matches!(u32::from(slot), crate::abi::BOOT_SLOT_A | crate::abi::BOOT_SLOT_B)
+    }
+
     /// The serial number U-Boot's device mark gave; empty when none.
     pub fn serial(&self) -> &str { core::str::from_utf8(&self.dwc2_serial[..self.dwc2_serial_len.min(SERIAL_MAX)]).unwrap_or("") }
     pub fn never_lent(&self, node: usize) -> bool { node < PLATFORM_NODES_MAX && self.never & (1u128 << node) != 0 }
@@ -164,6 +173,15 @@ pub fn find(tree: &fdt::Tree, table: &[u8]) -> Nodes {
             let serial = gadget.filter(|_| found.dwc2_gadget_ready).and_then(|v| v.strip_suffix(&[0]))
                 .filter(|v| !v.is_empty() && v.len() <= SERIAL_MAX && v.iter().all(u8::is_ascii_alphanumeric));
             if let Some(serial) = serial { found.dwc2_serial[..serial.len()].copy_from_slice(serial); found.dwc2_serial_len = serial.len(); }
+        }
+    }
+    if board && found.sd_host.is_some() && found.spmi.is_some() && found.bench_utc.is_none() {
+        if let Some(chosen) = tree.at_path(b"/chosen") {
+            found.sd_autoboot = chosen.prop("mind,sd-autoboot").is_some_and(|v| v.is_empty());
+            if found.sd_autoboot {
+                found.pmic_utc = chosen.prop("mind,pmic-utc").and_then(|v| v.try_into().ok()).map(u32::from_be_bytes)
+                    .filter(|s| (1_767_225_600..4_102_444_800).contains(s));
+            }
         }
     }
     found

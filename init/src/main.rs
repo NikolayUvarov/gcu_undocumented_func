@@ -1133,7 +1133,11 @@ impl Init {
                         Err(e) => mind::println!("[INIT] rtc: {} NOT GRANTED ({:?}): A CLOCK IN MEMORY", compatible, e),
                     },
                     None if cfg!(target_arch = "aarch64") => {
-                        if self.jr510_usb_net() {
+                        if self.nodes.jr510.autonomous_slot(self.boot.slot) {
+                            if let Some(utc) = self.nodes.jr510.pmic_utc {
+                                let _ = core::fmt::Write::write_fmt(&mut args, format_args!("pmic-utc={}", utc));
+                            }
+                        } else if self.jr510_usb_net() {
                             if let Some(utc) = self.nodes.jr510.bench_utc {
                                 let _ = core::fmt::Write::write_fmt(&mut args, format_args!("bench-utc={}", utc));
                             }
@@ -3012,6 +3016,10 @@ impl Init {
     // way back without hands (100005-KRN-0361, 100005-MOB-0029): through spmi_pmic's client badged for that register and
     // that value alone, which init holds only here.
     fn reboot_reason(&mut self) {
+        if self.nodes.jr510.autonomous_slot(self.boot.slot) {
+            mind::println!("[INIT] JR510 AUTONOMOUS SD RESTART: KEEP THE NORMAL BOOT PATH");
+            return;
+        }
         if !self.running(service_index("spmi_pmic")) { return; }
         let Ok(client) = self.keeper("spmi_pmic").and_then(|keeper| ipc::mint_badged(keeper, CLIENT, jr510_pmic::BADGE_REBOOT_REASON).map_err(Into::into)) else { return };
         let written = mind::idl::pmic::write(Endpoint(client), 0, jr510_pmic::REBOOT_REASON, jr510_pmic::REBOOT_BOOTLOADER);

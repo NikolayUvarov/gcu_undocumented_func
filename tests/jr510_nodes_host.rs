@@ -51,9 +51,17 @@ fn dwc2() -> N { n("usb@30740000", "jlq,dwc2-usb\0snps,dwc2", &[(0x30740000, 0x4
 fn spmi() -> N { n("spmi@21c40000", "qcom,spmi-pmic-arb", &[(0x21c40000, 0x1100), (0x21e00000, 0x2000000), (0x23e00000, 0x100000), (0x23f00000, 0xa0000), (0x21c0a000, 0x26000)]) }
 fn uart() -> N { n("serial@3450f000", "snps,dw-apb-uart\0ns16550a", &[(0x3450f000, 0x1000)]) }
 
-fn tree(root: &str, nodes: &[N]) -> Vec<u8> {
+fn tree(root: &str, nodes: &[N]) -> Vec<u8> { with_chosen(root, nodes, None, None) }
+
+fn with_chosen(root: &str, nodes: &[N], mark: Option<&[u8]>, utc: Option<&[u8]>) -> Vec<u8> {
     let mut w = Writer::default();
     w.begin("").text("compatible", root).cells("#address-cells", &[2]).cells("#size-cells", &[2]);
+    if mark.is_some() || utc.is_some() {
+        w.begin("chosen");
+        if let Some(m) = mark { w.prop("mind,sd-autoboot", m); }
+        if let Some(t) = utc { w.prop("mind,pmic-utc", t); }
+        w.end();
+    }
     for node in nodes {
         w.begin(node.name).text("compatible", node.compatible);
         let cells: Vec<u32> = node.ranges.iter().flat_map(|&(a, s)| [(a >> 32) as u32, a as u32, (s >> 32) as u32, s as u32]).collect();
@@ -72,6 +80,40 @@ fn tree(root: &str, nodes: &[N]) -> Vec<u8> {
         w.end();
     }
     w.end(); w.finish()
+}
+
+#[test]
+fn only_the_marked_frost_sd_slots_skip_fastboot() {
+    let utc = 1_797_344_000u32.to_be_bytes();
+    let valid = [sd(), spmi()];
+    let n = discover(&with_chosen(ROOT, &valid, Some(&[]), Some(&utc)));
+    for slot in 0..=u8::MAX {
+        assert_eq!(n.autonomous_slot(slot), matches!(slot, 1 | 2));
+    }
+    assert_eq!(n.pmic_utc, Some(1_797_344_000));
+    let mut usb = dwc2();
+    usb.gadget = Some("test");
+    for blob in [
+        with_chosen(ROOT, &valid, None, Some(&utc)),
+        with_chosen(ROOT, &valid, Some(&[0]), Some(&utc)),
+        with_chosen("other,board", &valid, Some(&[]), Some(&utc)),
+        with_chosen(ROOT, &[spmi()], Some(&[]), Some(&utc)),
+        with_chosen(ROOT, &[sd()], Some(&[]), Some(&utc)),
+        with_chosen(ROOT, &[sd(), spmi(), usb], Some(&[]), Some(&utc)),
+    ] {
+        let n = discover(&blob);
+        assert!(!n.autonomous_slot(1));
+        assert_eq!(n.pmic_utc, None);
+    }
+}
+
+#[test]
+fn absent_or_out_of_range_pmic_time_does_not_invent_utc() {
+    for utc in [None, Some(&[1, 2, 3][..]), Some(&1_767_225_599u32.to_be_bytes()), Some(&4_102_444_800u32.to_be_bytes())] {
+        let n = discover(&with_chosen(ROOT, &[sd(), spmi()], Some(&[]), utc));
+        assert!(n.autonomous_slot(2));
+        assert_eq!(n.pmic_utc, None);
+    }
 }
 
 fn discover(blob: &[u8]) -> jr510::Nodes {
