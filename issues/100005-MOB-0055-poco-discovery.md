@@ -1,6 +1,6 @@
 # 100005-MOB-0055 — POCO C40 discovery of an owner-signed update through Effector
 
-**Type:** integration · **Owner:** MOB, delegated EFF and UPD blockers only · **Priority:** P1 · **Status:** in progress · **Blocked by:** device network for the handset run · **Roadmap:** H / 100005 · **Constitution:** MC-7.5, MC-9.4, MC-10.6, MC-12.1, MC-12.3, MC-12.4
+**Type:** integration · **Owner:** MOB, delegated EFF and UPD blockers only · **Priority:** P1 · **Status:** in progress · **Blocked by:** signed owner channel on the handset · **Roadmap:** H / 100005 · **Constitution:** MC-7.5, MC-9.4, MC-10.6, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -25,3 +25,7 @@ On b5ff4b6f7 and a3d53bbb7, four-CPU x86-64 QEMU returned verified offer 6 to re
 ## Related
 
 [100005-MOB-0048](100005-MOB-0048-poco-effector.md), [750-EFF-0009](750-EFF-0009-system-update.md), [750-UPD-0020](750-UPD-0020-the-gateways-client-of-the-updater.md), [EFF request](requests-EFF.md), [protocol](../docs/effector/protocol.md).
+
+## Wired handset evidence (2026-12-15)
+
+The [USB run](../issues-done/100005-MOB-0060-poco-usb-net.done) reached the live Effector server. The physical POCO received the exact update check and replied no-source as required on the Live profile. The agent also returned the ring log with a matching digest. The signed offer, persistent update and wireless tests remain separate.
