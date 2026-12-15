@@ -369,15 +369,21 @@ fn passive_survey_uses_only_one_channel_and_a_valid_station() {
     assert_eq!(&buf[20..24], &buf[24..28]);
     assert_eq!(&buf[32..36], &0x281u32.to_le_bytes());
     assert_eq!(buf[36..], [0; 8]);
+    let mut buf = [0xff; 56];
     for mac in [[0; 6], [1; 6]] {
-        assert!(station_vdev(mac, &mut buf).is_err());
+        assert_eq!(station_vdev(mac, &mut buf), Err(wmi_htt::Error::InvalidFrame));
     }
-    assert!(station_vdev([2; 6], &mut buf[..27]).is_err());
-    assert_eq!(station_vdev([2; 6], &mut buf).unwrap(), 28);
-    assert_eq!(&buf[..8], &[1, 80, 0, 0, 20, 0, 86, 0]);
+    for n in 0..56 {
+        assert_eq!(station_vdev([2; 6], &mut buf[..n]), Err(wmi_htt::Error::BufferTooSmall));
+    }
+    assert_eq!(station_vdev([2; 6], &mut buf).unwrap(), 56);
+    assert_eq!(&buf[..8], &[1, 80, 0, 0, 28, 0, 86, 0]);
     assert_eq!(&buf[8..20], &[0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0]);
     assert_eq!(buf[20..26], [2; 6]);
     assert_eq!(buf[26..28], [0; 2]);
+    assert_eq!(buf[28..36], [1, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(buf[36..44], [16, 0, 18, 0, 12, 0, 0x9b, 1]);
+    assert_eq!(buf[44..], [0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]);
 }
 
 #[test]
@@ -792,13 +798,18 @@ fn begin_survey() -> (Startup, Bank, Memory) {
     put_word(&mut notice, 4, (792 << 16) | 8);
     assert_eq!(receive(&mut s, &mut io, &mut m, &htc_packet(1, &notice)), State::Running);
     assert_eq!(io.read32(ce_base(3) + REG_SR_WR_INDEX), 1);
-    for (i, (id, len)) in [(0x3003u32, 136), (0x5001, 36), (0x3001, 156)].into_iter().enumerate() {
+    for (i, (id, len)) in [(0x3003u32, 136), (0x5001, 64), (0x3001, 156)].into_iter().enumerate() {
         assert_eq!(receive(&mut s, &mut io, &mut m, &EP0_CREDIT), State::Running);
         let frame = transmitted(&mut s, &mut io, &mut m, 3);
         assert_eq!(frame.len(), len);
         assert_eq!(frame[5] as usize, i+1);
         assert_eq!(frame[8..12], id.to_le_bytes());
-        if i == 1 { assert_eq!(frame[28..34], STATION); }
+        if i == 1 {
+            assert_eq!(frame[28..34], STATION);
+            assert_eq!(frame[36..44], [1, 0, 0, 0, 0, 0, 0, 0]);
+            assert_eq!(frame[44..52], [16, 0, 18, 0, 12, 0, 0x9b, 1]);
+            assert_eq!(frame[52..], [0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]);
+        }
         if i == 2 {
             assert_eq!(frame[72], 0x31);
             assert_eq!(frame[80], 4);
