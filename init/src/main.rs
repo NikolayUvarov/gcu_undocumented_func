@@ -1609,8 +1609,11 @@ impl Init {
                 grants.add(38, minted.window(transfer, (4096, 3 << 20))?, 0);
                 grants.add(37, minted.radio_input(&source, 0, 6 << 20)?, CAP_READ);
                 grants.add(39, minted.radio_input(&source, 6 << 20, 4 << 20)?, CAP_READ);
-                let repeat = option_env!("MIND_POCO_SCAN_BENCH") == Some("1");
-                let mode = if repeat { "passive24-repeat" } else { "passive24" };
+                let mode = match option_env!("MIND_POCO_SCAN_BENCH") {
+                    Some("1") => "passive24-repeat",
+                    Some("tune8") => "passive24-tune=8",
+                    _ => "passive24",
+                };
                 let _ = core::fmt::Write::write_fmt(&mut args, format_args!("qcom,icnss {}", mode));
                 mind::println!("[INIT] JR510 WCN: PRIVATE INPUT CONSUMED, {}", mode);
             }
