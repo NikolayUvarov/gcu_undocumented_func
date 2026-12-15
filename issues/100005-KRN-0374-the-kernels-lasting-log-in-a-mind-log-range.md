@@ -50,16 +50,22 @@ MOB's proposal, `claude/100005-MOB-0031-krn-log-ring-proposal` at dcc23d7f1, 120
 
 ## Acceptance criteria
 
-- [ ] Host tests:
+- [x] Host tests:
   - the range's checks, each refusal with its line (`common/fdt.rs`);
   - the ring's format across its end, with the closed flag.
-- [ ] The QEMU suites unchanged on both architectures, and the kernel within its budget.
+- [x] The QEMU suites unchanged on both architectures, and the kernel within its budget.
 - [ ] On the POCO C40, recorded with the firmware and build IDs:
   - a run's kernel and task lines come back over USB;
   - closed after a restart from the shell;
   - not closed after a hang or a cut.
 
   MOB's run mob31-krn1 of 2026-12-13 is evidence for that bench build on that phone only (MC-12.1).
+
+## Progress (2026-12-15, MOB, pending KRN review)
+
+- On `72d23731d1a9ae3f3c06c62b8572cdcad302199e`, the 16 FDT and 3 log host tests passed. All 52 CI groups passed through Effector on x32, acc1, acc2, i9 and rz, including both builds, the kernel budget check and the x86 and AArch64 QEMU suites. This covers this branch only.
+- POCO C40, V13.0.17.0.RGFRUXM, boot image SHA-256 prefix `170534d5`, combined bench `16725f308ee2` (kernel `72d23731d`, Live profile `ffb563e4d`), staged payload SHA-256 prefix `c691a536`, run `20261214T235139Z-mob48-log374`. After the shell requested a restart, USB returned 231 lines with both blocks closed, including 12,354 bytes from the kernel and tasks.
+- A reset during a hang or power loss remains untested. The issue stays open.
 
 ## Related
 
