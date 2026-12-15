@@ -1,6 +1,7 @@
 """JR510 U-Boot card inspection and one authenticated-loader handoff on a locked bench."""
 import argparse
 import hashlib
+import os
 from pathlib import Path
 import secrets
 import struct
@@ -13,6 +14,8 @@ from live_seed import deliver
 SECTOR = 512
 PARTS = [(0xef, 63, 1032129), (0x0e, 1032192, 131072), (0x7f, 1163264, 262144)]
 END = sum(PARTS[-1][1:])
+START, LENGTH = PARTS[0][1:]
+STEP = 16384
 BUF = "b0000000"
 
 
@@ -64,6 +67,26 @@ class Card:
             raise ValueError("short SD read")
         return data
 
+    def compare(self, image):
+        """Compare all bytes in partition one. Never read the log or the store."""
+        total = hashlib.sha256()
+        with image.open("rb") as f:
+            if os.fstat(f.fileno()).st_size != END * SECTOR:
+                raise ValueError("wrong image size")
+            verify_prefix(f.read(64 * SECTOR))
+            f.seek(START * SECTOR)
+            for lba in range(START, START + LENGTH, STEP):
+                count = min(STEP, START + LENGTH - lba)
+                expected = f.read(count * SECTOR)
+                data = self.read(lba, count)
+                if data != expected:
+                    raise ValueError(f"boot partition differs in block starting at sector {lba}")
+                total.update(data)
+                if (lba - START) % (8 * STEP) == 0:
+                    print("compared sectors", lba + count - START, flush=True)
+                    self.run("mind_usb keep 600")
+        print("verified FAT16 SHA-256", total.hexdigest(), flush=True)
+
     def inspect(self):
         if b"product: jr510" not in self.fb("getvar", "product").splitlines():
             raise ValueError("not in JR510 U-Boot")
@@ -79,10 +102,14 @@ class Card:
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("fastboot")
-    ap.add_argument("--boot", type=Path, help="expected root EFI loader on a prepared trial card")
+    group = ap.add_mutually_exclusive_group()
+    group.add_argument("--boot", type=Path, help="expected root EFI loader on a prepared trial card")
+    group.add_argument("--compare", type=Path, help="reference image with the original MIND partition")
     args = ap.parse_args()
     card = Card(args.fastboot)
     card.inspect()
+    if args.compare:
+        card.compare(args.compare)
     if args.boot:
         deliver(card_packet(args.boot), args.fastboot, "sd-trial")
         print("handed the loader digest, fresh entropy and UTC to JR510")
