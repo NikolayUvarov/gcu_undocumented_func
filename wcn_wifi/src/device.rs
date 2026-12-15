@@ -9,7 +9,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 mod policy;
 use policy::Policy;
-pub use policy::{Check, Tpc};
+pub use policy::{Check, PowerStats, Tpc};
 
 const WAIT: usize = 500;
 const BUFFERED: usize = 8;
@@ -262,7 +262,12 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
             if iter.next_tlv() != Ok(None) { return Err(Error::Transport); }
             return match (starting, id, tag) {
                 (true, wmi::WMI_VDEV_START_RESP_EVENTID, 40)
-                    if matches!(rest.len(), 16 | 44) && rest[..16] == [0; 16] => Ok(()),
+                    if matches!(rest.len(), 16 | 44) && rest[..16] == [0; 16] => {
+                        if self.stage == "TUNE" && rest.len() == 44 {
+                            self.check.start_report(rest);
+                        }
+                        Ok(())
+                    }
                 (false, wmi::WMI_VDEV_STOPPED_EVENTID, 41) if rest == [0; 4] => Ok(()),
                 _ => Err(Error::Transport),
             };

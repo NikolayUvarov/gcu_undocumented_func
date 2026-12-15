@@ -534,6 +534,7 @@ pub struct WcnRadio {
     pub ready: bool,
     pub service: Option<ServiceReady>,
     pub available_reports: u8,
+    pub(crate) tpc_services: Option<u8>,
     pub full_reorder: bool,
     pub station_services: StationServices,
     station_pool: Option<u64>,
@@ -567,6 +568,7 @@ impl WcnRadio {
             ready: false,
             service: None,
             available_reports: 0,
+            tpc_services: None,
             full_reorder: false,
             station_services: StationServices { management_htt: false, management_wmi: false, peer_confirmation: false, regulatory_db: false },
             station_pool: None,
@@ -755,6 +757,12 @@ impl WcnRadio {
                 }
                 while iter.next_tlv()?.is_some() {}
                 self.available_reports = self.available_reports.checked_add(1).ok_or(Error::InvalidFrame)?;
+                // Extended services 192 and 251 advertise enhanced TPC and TPC statistics respectively.
+                if word(b, 0)? == 128 && b.len() == 20 {
+                    let enhanced = word(b, 12)? & 1;
+                    let stats = (word(b, 16)? >> 27) & 1;
+                    self.tpc_services = Some((enhanced | stats << 1) as u8);
+                }
             }
             WMI_SERVICE_READY_EVENTID => {
                 if self.service.is_some() { return Err(Error::InvalidFrame); }
