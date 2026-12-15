@@ -33,7 +33,13 @@ On release 10 B the physical log independently recorded a two-second hold at 455
 
 ### Selecting the desktop after exit (2026-12-15)
 
-A report about ending a session is still being clarified. On a separate x86 QEMU fixture the menu reopened wm after Alt+Q and Alt+X. The original failure was not reproduced there. The kernel can retain an exited task for listing after it ceases to be a valid focus target. The phone menu now counts only live wm tasks. A lost focus target permits a launch only after a fresh check finds no live wm. Other focus errors and multiple live managers remain visible. The menu's own exit action only dismisses the menu.
+The initial report mentioned ending a session. On a separate x86 QEMU fixture the menu reopened wm after Alt+Q and Alt+X. The original failure was not reproduced there. The kernel can retain an exited task for listing after it ceases to be a valid focus target. The phone menu now counts only live wm tasks. A lost focus target permits a launch only after a fresh check finds no live wm. Other focus errors and multiple live managers remain visible. The earlier menu exit action left the shell in front.
+
+### Preserve the desktop on Power (2026-12-15)
+
+The maintainer clarified that a single Power press hides the desktop. On physical release 12 B, without DSI, the compositor returned from wm to shell PID 30 at 83.650 s, and the next wm selection brought the same PID 37 back at 88.554 s. A later menu exit also left the shell in front. The last wm selection at 112.745 s returned to PID 37. This is a focus transfer. The process did not have to be relaunched.
+
+A short press with no DSI now emits only the owner shortcut. Only a hold takes focus. With DSI, the existing backlight path remains. Exit or 30 seconds idle restores only the interrupted live manager on its own console when the shell has no higher priority question. Opening at the prompt, choosing tests, changing consoles and actual wm exit must not revive a background process. This supersedes the short attention fallback above. The separate explicit wm choice still starts a fresh desktop if necessary.
 
 ## Related
 

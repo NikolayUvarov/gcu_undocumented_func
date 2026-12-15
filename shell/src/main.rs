@@ -1916,10 +1916,14 @@ fn new_shell(term: Console, own: u64, room: (usize, usize)) -> alloc::boxed::Box
                             msh: Interpreter::default(), cwd: String::new(), script: None, log_next: None, beat: (0, u64::MAX), redirecting: false, piped: None, feed: None, safe: safe::Safe::default(), shot: None, nn: nnclients::Badges::new(), nn_due: 0, improve: improvenote::Seen::new(), asking: None, flow_due: 0, secret: None, pass: passctl::State::new(mind::time::uptime_ms() as u64), gone_front: None, screened: None, clip: clipctl::Clip::new() })
 }
 
-fn notices(shell: &mut Shell) {
+fn notices(shell: &mut Shell, back: &mut keymenu::ReturnTo) {
     // What happened to the program with the keyboard: it is the foreground program of the console shown.
     while let Some(notice) = control::notice() {
         let pid = match notice { Notice::Exited(pid) | Notice::Background(pid) => pid, Notice::Front(pid) => { shell.add_front(pid); continue; } };
+        *back = keymenu::ReturnTo::default();
+        if matches!(notice, Notice::Background(_)) && shell.focused == Some(pid) && shell.managers.contains(&pid) {
+            back.background(pid, shell.shown, mind::time::uptime_ms() as u64);
+        }
         if shell.gone_front.is_some_and(|(gone, _)| gone == pid) { shell.gone_front = None; }
         shell.activate(shell.console_of(pid));
         shell.drop_fronts(shell.active);
@@ -1975,6 +1979,7 @@ fn main(info: &'static BootInfo) {
     let mut vt = Vt::new();
     let mut events = Events::new();
     let mut menu: Option<keymenu::Menu> = None;
+    let mut back = keymenu::ReturnTo::default();
     // The start script: tried once a second after the first frame, for a minute at most (000-APP-0079); once a boot.
     let (mut autorun, mut autorun_until) = (Some(0u64).filter(|_| starts <= 1), mind::time::uptime_ms() as u64 + 60_000);
     if starts > 1 { mind::println!("[SHELL] START {} OF THIS BOOT: AUTORUN.MSH RAN AT THE FIRST, NOT AGAIN", starts); }
@@ -1990,7 +1995,7 @@ fn main(info: &'static BootInfo) {
     loop {
         for index in 0..SESSIONS { if shell.activate(index) { shell.tend(); } }
         shell.tend_window();
-        notices(&mut shell);
+        notices(&mut shell, &mut back);
         step(&mut start, "THE CONSOLES' PROGRAMS AND NOTICES (THE KERNEL)");
         // UART: terminal input decoded into key events (VT100/xterm sequences, UTF-8, a lone Esc after a timeout), for
         // the first console.
@@ -2013,12 +2018,19 @@ fn main(info: &'static BootInfo) {
         // While a program has the focus only the keys the shell listens for come here (F12: push-to-talk, issue 154;
         // Ctrl+Alt+F1…F4: the consoles, issue 155).
         shell.activate(shell.shown);
-        if menu.is_some_and(|m| m.expired(now) || !keymenuctl::allowed(&shell)) { menu = None; }
+        if menu.is_some() && !keymenuctl::allowed(&shell) {
+            menu = None;
+            back = keymenu::ReturnTo::default();
+        } else if menu.is_some_and(|m| m.expired(now)) {
+            menu = None;
+            keymenuctl::dismiss(&mut shell, &mut back);
+        }
         while let Some(key) = mind::input::read_key() {
             shell.log_next = None;
             // The phone's attention and menu events may have arrived since the notices above.
-            if key.code() == Code::Menu && shell.focused.is_some() { notices(&mut shell); shell.activate(shell.shown); }
-            if (menu.is_some() || key.code() == Code::Menu) && keymenuctl::key(&mut shell, &mut menu, key, mind::time::uptime_ms() as u64) { continue; }
+            if key.code() == Code::Menu && shell.focused.is_some() { notices(&mut shell, &mut back); shell.activate(shell.shown); }
+            if (menu.is_some() || key.code() == Code::Menu) && keymenuctl::key(&mut shell, &mut menu, &mut back, key, mind::time::uptime_ms() as u64) { continue; }
+            back = keymenu::ReturnTo::default();
             shell.term.menu(None);
             match key.code() {
                 Code::F(n @ 1..=4) if key.ctrl() && key.alt() => shell.show(n as usize - 1),
