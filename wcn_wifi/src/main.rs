@@ -157,6 +157,7 @@ fn load_bdf(store: &mut VfsStore, cap: &wlfw::Capabilities, dst: &mut [u8]) -> O
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
     mind::about!("wcn_wifi — POCO C40 (JR510) integrated WCN3990 Wi-Fi service (W4-W7: RPM, SMEM/GLINK/SMP2P, QRTR, ServLoc, TFTP, DMS, WLFW, HTC and WMI READY).\nRefuses to run unless lent the exact JR510 regions.");
+    let survey = mind::process::args_str().split_whitespace().any(|arg| arg == "passive24");
     let compatible = mind::process::args_str().split_whitespace().find(|w| w.contains(',')).unwrap_or("");
     if let Err(err) = verify_jr510(compatible, query_slot) {
         match err {
@@ -299,7 +300,16 @@ fn main(_info: &'static BootInfo) {
         if scratch.startup.state == startup::State::Running {
             if let Some(dev) = ce_device.as_deref_mut() {
                 match scratch.startup.poll(&mut dev.io, &mut dev.memory, mind::time::uptime_ms()) {
-                    startup::State::Ready => mind::println!("{} W7: WMI READY, DMS MATCH, NO ASSOCIATION", TAG),
+                    startup::State::Ready => {
+                        mind::println!("{} W7: WMI READY, DMS MATCH, NO ASSOCIATION", TAG);
+                        if survey {
+                            if let Err(e) = scratch.startup.survey(&mut dev.io, &mut dev.memory, mind::time::uptime_ms()) {
+                                mind::println!("{} W7: SURVEY REFUSED {:?}, RESET REQUIRED", TAG, e);
+                            }
+                        }
+                    }
+                    startup::State::SurveyDone => mind::println!("{} W7: PASSIVE SURVEY COMPLETE, {} BSS, NO ASSOCIATION",
+                        TAG, scratch.startup.radio.heard().len()),
                     startup::State::Failed(e) => mind::println!("{} W7: CE STOPPED {:?}, RESET REQUIRED", TAG, e),
                     _ => {}
                 }

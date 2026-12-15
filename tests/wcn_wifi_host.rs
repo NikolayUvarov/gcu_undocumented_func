@@ -395,7 +395,7 @@ fn receive(s: &mut Startup, io: &mut Bank, m: &mut Memory, pkt: &[u8]) -> State 
     assert_eq!(n, 1 + io.read32(ce_base(2) + REG_CURRENT_DRRI));
     let desc = 16 * (n as usize - 1);
     let data = m.load(desc) as usize - m.base() as usize;
-    assert_eq!(data, 8192 + 2048 * (n as usize - 1));
+    assert_eq!(data, 8192 + 2048 * ((n as usize - 1) % 12));
     for (i, word) in pkt.chunks_exact(4).enumerate() {
         m.store(data + i * 4, u32::from_le_bytes(word.try_into().unwrap()));
     }
@@ -410,7 +410,7 @@ fn transmitted(s: &mut Startup, io: &mut Bank, m: &mut Memory, pipe: usize) -> V
     let ring = io.read32(ce_base(pipe) + REG_SR_BA_LO) as usize - m.base() as usize;
     let desc = ring + 16 * (n as usize - 1);
     let data = m.load(desc) as usize - m.base() as usize;
-    assert_eq!(data, if pipe == 3 { 40960 } else { 32768 + 2048 * (n as usize - 1) });
+    assert_eq!(data, if pipe == 3 { 40960 + 2048 * (n as usize - 1) } else { 32768 + 2048 * (n as usize - 1) });
     let len = m.load(desc + 8) as usize;
     let frame = (0..len / 4).flat_map(|i| m.load(data + i * 4).to_le_bytes()).collect();
     io.write32(ce_base(pipe) + REG_CURRENT_SRRI, n);
@@ -517,6 +517,97 @@ fn startup_connects_control_then_posts_wmi_init_and_requires_the_station_address
         assert_eq!(s.radio.ready, case == 0);
         assert_eq!(s.radio.joined_bssid, 0);
     }
+}
+
+fn survey_control() -> (Startup, Bank, Memory) {
+    let (mut s, mut io, mut m) = fresh();
+    assert_eq!(s.survey(&mut io, &mut m, 0), Err(CeError::Busy));
+    s.start(&mut io, &mut m, STATION, 0).unwrap();
+    for (i, pkt) in initial_frames().iter().enumerate() {
+        assert_eq!(receive(&mut s, &mut io, &mut m, pkt), State::Running);
+        transmitted(&mut s, &mut io, &mut m, if i == 3 { 3 } else { 0 });
+    }
+    assert_eq!(receive(&mut s, &mut io, &mut m, &htc_packet(1, &ready())), State::Ready);
+    let index = io.read32(ce_base(2) + REG_DR_WR_INDEX);
+    assert_eq!(s.poll(&mut io, &mut m, 10001), State::Ready);
+    assert_eq!(io.read32(ce_base(2) + REG_DR_WR_INDEX), index);
+    s.survey(&mut io, &mut m, 10).unwrap();
+    assert_eq!(s.survey(&mut io, &mut m, 10), Err(CeError::Busy));
+    (s, io, m)
+}
+
+const EP0_CREDIT: [u8; 16] = [0, 2, 8, 0, 8, 0, 0, 0, 1, 4, 0, 0, 1, 1, 0, 0];
+
+fn survey_scan_event(kind: u32, freq: u32) -> Vec<u8> {
+    let mut raw = [0u8; 32];
+    for (i, word) in [0x3001, (36 << 16) | 24, kind, 0, freq, 0xa001, 0xa001, 0].iter().enumerate() {
+        put_word(&mut raw, i*4, *word);
+    }
+    htc_packet(1, &raw)
+}
+
+fn begin_survey() -> (Startup, Bank, Memory) {
+    let (mut s, mut io, mut m) = survey_control();
+    let mut notice = [0u8; 16];
+    put_word(&mut notice, 0, 0x401f);
+    put_word(&mut notice, 4, (792 << 16) | 8);
+    assert_eq!(receive(&mut s, &mut io, &mut m, &htc_packet(1, &notice)), State::Running);
+    assert_eq!(io.read32(ce_base(3) + REG_SR_WR_INDEX), 1);
+    for (i, (id, len)) in [(0x3003u32, 136), (0x5001, 36), (0x3001, 156)].into_iter().enumerate() {
+        assert_eq!(receive(&mut s, &mut io, &mut m, &EP0_CREDIT), State::Running);
+        let frame = transmitted(&mut s, &mut io, &mut m, 3);
+        assert_eq!(frame.len(), len);
+        assert_eq!(frame[5] as usize, i+1);
+        assert_eq!(frame[8..12], id.to_le_bytes());
+        if i == 1 { assert_eq!(frame[28..34], STATION); }
+        if i == 2 {
+            assert_eq!(frame[72], 0x31);
+            assert_eq!(frame[80], 4);
+            assert_eq!(frame[84], 1);
+            assert_eq!(frame[132..140], [255,255,255,255,255,255,0,0]);
+        }
+    }
+    assert!(s.radio.scanning);
+    (s, io, m)
+}
+
+#[test]
+fn survey_tracks_ep0_credits_dwell_and_controlled_payload_reuse() {
+    let (mut s, mut io, mut m) = begin_survey();
+    assert_eq!(receive(&mut s, &mut io, &mut m, &survey_scan_event(1, 0)), State::Running);
+    assert_eq!(receive(&mut s, &mut io, &mut m, &EP0_CREDIT), State::Running);
+    for freq in [2412, 2437, 2447, 2462] {
+        assert_eq!(receive(&mut s, &mut io, &mut m, &survey_scan_event(8, freq)), State::Running);
+        let mut info = [0; 32];
+        put_word(&mut info, 0, 0x4002);
+        put_word(&mut info, 4, (38 << 16) | 24);
+        assert_eq!(receive(&mut s, &mut io, &mut m, &htc_packet(1, &info)), State::Running);
+    }
+    assert_eq!(receive(&mut s, &mut io, &mut m, &survey_scan_event(2, 0)), State::SurveyDone);
+    assert_eq!(s.radio.pop_event(), Some(RadioEvent::ScanDone));
+    assert_eq!(s.radio.joined_bssid, 0);
+    assert!(s.radio.heard().is_empty());
+    assert_eq!(s.survey(&mut io, &mut m, 11), Err(CeError::Busy));
+}
+
+#[test]
+fn survey_refuses_wrong_credit_early_completion_wrong_dwell_and_timeout() {
+    for i in [12, 13] {
+        let (mut s, mut io, mut m) = survey_control();
+        let mut invalid = EP0_CREDIT;
+        invalid[i] = 2;
+        assert_eq!(receive(&mut s, &mut io, &mut m, &invalid), State::Failed(CeError::Protocol));
+        assert_eq!(io.read32(ce_base(3) + REG_SR_WR_INDEX), 1);
+    }
+    for bad in [survey_scan_event(2, 0), survey_scan_event(8, 5180), survey_scan_event(1, 0)] {
+        let (mut s, mut io, mut m) = begin_survey();
+        assert_eq!(receive(&mut s, &mut io, &mut m, &survey_scan_event(1, 0)), State::Running);
+        assert_eq!(receive(&mut s, &mut io, &mut m, &bad), State::Failed(CeError::Protocol));
+        assert!(s.radio.pop_event().is_none());
+    }
+    let (mut s, mut io, mut m) = begin_survey();
+    assert_eq!(s.poll(&mut io, &mut m, 1010), State::Failed(CeError::Timeout));
+    assert_eq!(s.poll(&mut io, &mut m, 1011), State::Failed(CeError::Timeout));
 }
 
 fn test_radio() -> WcnRadio {
