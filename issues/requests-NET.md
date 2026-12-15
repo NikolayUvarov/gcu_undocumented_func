@@ -77,6 +77,6 @@ Please trace DHCP sends, responses and retry deadlines after `Link::restart`. Te
 
 ## POCO C40 WCN3990 station boundary (MOB, 2026-12-14)
 
-For [100005-MOB-0045](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/5deae1a24/issues/100005-MOB-0045-jr510-wlan-stack.md), MC-2.3 and MC-12.1. On 2026-12-15 the separate JR510 bootloader experiment reached WMI READY twice with the station address supplied by DMS. The Rust bring-up path has host coverage through that event. The MIND service and the data path still need hardware verification.
+For [100005-MOB-0045](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/5deae1a24/issues/100005-MOB-0045-jr510-wlan-stack.md), MC-2.3 and MC-12.1. On 2026-12-15 the separate JR510 bootloader experiment reached WMI READY twice with the station address supplied by DMS. The MIND service now also reaches WMI READY and hears beacons on this phone with the separate KRN-0383 review branch at 4c2c55f46. The data path remains unverified.
 
 Please confirm the station interface for a radio with WMI scan and key installation but host-managed authentication and EAPOL. Can the driver run the existing WPA2 state machine with the station's PMK behind `wlanfm`, or does NET require a different versioned interface? Keep country, network choice and credentials in the station. Report link up only after successful pairwise and group key installation. Cover failed handshakes, disconnect, key cleanup and rejoin.

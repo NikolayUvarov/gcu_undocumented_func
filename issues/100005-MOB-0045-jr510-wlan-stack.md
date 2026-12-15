@@ -1,6 +1,6 @@
 # 100005-MOB-0045 — The POCO C40's own Wi-Fi on MIND's side: RPM votes, SMEM/GLINK/SMP2P, QRTR, the modem's AP services, WLFW and the host driver's path (100005-MOB-0041 W4–W8), written ahead on the host
 
-**Type:** porting, driver · **Owner:** `MOB` (JR510 Wi-Fi, Antigravity and Codex) · **Priority:** P1 · **Status:** in progress (2026-12-15: five passive surveys in the U-Boot adapter, MIND integration pending) · **Blocked by:** 100005-KRN-0383 (delegated init integration under review), NET (WPA2 boundary in [requests-NET](requests-NET.md#poco-c40-wcn3990-station-boundary-mob-2026-12-14)) · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
+**Type:** porting, driver · **Owner:** `MOB` (JR510 Wi-Fi, Antigravity and Codex) · **Priority:** P1 · **Status:** in progress (2026-12-15: Live W4–W7 on the POCO, KRN integration under review) · **Blocked by:** 100005-KRN-0383 (delegated init integration under review), NET (WPA2 boundary in [requests-NET](requests-NET.md#poco-c40-wcn3990-station-boundary-mob-2026-12-14)) · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -95,7 +95,7 @@ The copy engines (WCN3990's register layout, ath10k `ce.c`), HTC (endpoint conne
 5. [x] `wcn_wifi/src/wlfw.rs`: the WLFW QMI client (`0x45`: IND_REGISTER → MSA_INFO bounds-checked against `wlan_msa` → MSA_READY → CAP → 6144 B segmented BDF_DOWNLOAD → FW_READY → WLAN_CFG → WLAN_MODE); host tests against a model WLFW server (`tests/wcn_wlfw_host.rs`).
 6. [x] `wcn_wifi/src/{jr510,main}.rs`: the ring-3 service, its strict JR510 region/compatible guards, its W4–W6 bringup loop and log lines; builds cleanly for both `aarch64-unknown-none-softfloat` and `x86_64-unknown-none`; KRN grant request recorded in `issues/requests-KRN.md` and sent to `KRN/`.
 7. [x] W7 host layers (`wcn_wifi/src/{ce,htc,wmi_htt}.rs`): WCN3990 Copy Engine 64-bit rings, HTC endpoint connection and credit accounting, WMI-TLV/HTT codecs and `WcnRadio` (`wlanfm` semantics); host tests (`tests/wcn_ce_htc_host.rs`, `tests/wcn_wifi_host.rs`). NET's question on 4-way handshake wiring follows once W6 runs on the phone.
-8. [ ] On the phone, once 100005-MOB-0042 + KRN's grants land: run W4–W7 on the POCO C40 and collect each stage's lines over USB (100005-MOB-0031). **Nothing of `qcom_ipc` or `wcn_wifi` has run on the phone yet (MC-12.1, MC-12.2).**
+8. [x] W4–W7 on the POCO C40 via 100005-KRN-0383 on its review branch. Logs over MIND Link. Landing is separate.
 
 ## Progress (2026-12-13, host only)
 
@@ -201,12 +201,18 @@ On 2925b4534 the host peer observed one publication per fragment. The old sender
 
 Only the driver belongs in the production branch. The adapter, its firmware inputs and the measurements above do not establish service startup in MIND, association, IP connectivity or an Effector session. These remain separate checks.
 
+### First runs in the MIND service on the phone (2026-12-15)
+
+The delegated KRN-0383 branch used the same handheld unit and a separately staged, read-only input. The first two runs used 0f875c64d with the temporary handoff 49, now withdrawn. Run krn383-03 used 4c2c55f46, handoff 53. At 2.655 s the service checked its grants without a VFS client. Nine RPM votes were acknowledged at 2.669 s and IPCRTR opened at 2.675 s. WLFW reached mission mode at 8.005 s. WMI READY matched the station address from DMS at 8.028 s. At 9.333 s the passive survey completed with 11 distinct BSS. MIND Link on USB returned 242 lines before the survey ended and 262 afterwards. Stock fastboot returned on the timer. The first two boots reported 14 and 12 BSS.
+
+Independent of the adapter measurements above. No association, station client, IP lease or remote operation. Keep this issue open for integration review. The remaining network work belongs to the parent issue and the NET request.
+
 ## Acceptance criteria
 
 - [x] Each protocol layer has host tests against a model of its remote side (`tests/qcom_*_host.rs`, `tests/wcn_*_host.rs`), auto-run by `scripts/host_tests.sh`.
-- [x] `wcn_wifi` builds for aarch64, refuses to run unless lent the phone's exact regions, and touches nothing otherwise (verified on host; not yet run on the phone).
+- [x] `wcn_wifi` builds for aarch64, refuses to run unless lent the phone's exact regions, and touches nothing otherwise (refusal cases on the host, positive boot on the phone).
 - [x] The KRN request is sent and numbered (100005-KRN-0383, delegated for review on a separate branch).
-- [ ] In the MIND service on the phone (not yet): the RPM acknowledges the votes; the modem's GLINK edge opens; WLFW appears on QRTR; the firmware reports ready.
+- [x] In the MIND service on the phone (4c2c55f46): the RPM acknowledges the votes; the modem's GLINK edge opens; WLFW appears on QRTR; the firmware reports ready.
 
 ## Related
 
