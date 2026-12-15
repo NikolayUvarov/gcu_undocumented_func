@@ -576,6 +576,7 @@ U_BOOT_CMD(mind_trial, 1, 0, do_mind_trial, "verify the bench card's root loader
 #include <fs.h>
 #include <part.h>
 #include "sd_autoboot.h"
+#include "sd_tree.h"
 #endif
 
 void fastboot_oem_board(char *cmd_parameter, void *data, u32 size, char *response)
@@ -688,6 +689,24 @@ int ft_board_setup(void *blob, struct bd_info *bd)
 			printf("MIND: the OS tree lacks reserved mind-tee\n");
 		}
 	}
+#ifdef CONFIG_MIND_SD_AUTOBOOT
+	if (sd_handoff) {
+		bool ready = env_get_yesno("mind_sd_usb") == 1 && mind_usb_gadget_ready();
+
+		sd_handoff = false;
+		ret = reservation_error || boot_seed.state != 2 || modem_phase != WCN_OFF ? -1 :
+		      sd_tree(blob, sd_stamp, ready, env_get("serial#"));
+		if (ret < 0) {
+			printf("MIND SD: device tree handoff refused\n");
+			seed_wipe(&boot_seed, sizeof(boot_seed));
+		} else {
+			printf("MIND SD: USB gadget %s\n", ret ? "ready" : "unavailable, local boot");
+			ret = seed_publish(&boot_seed, blob, set_live_seed);
+		}
+		flush_dcache_range((ulong)&boot_seed, (ulong)&boot_seed + 128);
+		return ret;
+	}
+#endif
 	node = fdt_path_offset(blob, "/mmc@34456000");
 	if (node >= 0)
 		fdt_setprop_string(blob, node, "status", "okay");
@@ -726,20 +745,6 @@ int ft_board_setup(void *blob, struct bd_info *bd)
 		}
 		printf("MIND: modem authenticated, six WCN windows for the staged ISO\n");
 	}
-#ifdef CONFIG_MIND_SD_AUTOBOOT
-	if (sd_handoff) {
-		node = fdt_path_offset(blob, "/chosen");
-		sd_handoff = false;
-		if (node < 0 || reservation_error || boot_seed.state != 2 ||
-		    fdt_getprop(blob, node, "mind,sd-autoboot", NULL) ||
-		    fdt_getprop(blob, node, "mind,pmic-utc", NULL) ||
-		    fdt_setprop_empty(blob, node, "mind,sd-autoboot") ||
-		    (sd_stamp && fdt_setprop_u32(blob, node, "mind,pmic-utc", sd_stamp))) {
-			seed_wipe(&boot_seed, sizeof(boot_seed));
-			return -1;
-		}
-	}
-#endif
 	ret = seed_publish(&boot_seed, blob, set_live_seed);
 	flush_dcache_range((ulong)&boot_seed, (ulong)&boot_seed + 128);
 	return ret;

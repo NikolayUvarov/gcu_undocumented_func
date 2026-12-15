@@ -349,3 +349,13 @@ Host checks require Python, a C compiler with OpenSSL development headers
 and Rust. Run `python3 -B -m unittest discover -s tools/jr510_uboot` from
 the repository root. Hardware enrollment, two restarts, recovery and trial
 fallback remain separate acceptance checks.
+
+Use `bash tools/jr510_uboot/check-sd-autoboot.sh WORK` on the enrolled
+build's work directory to exercise the generated board DTB and MIND's
+device parser. A local start needs the removable SD host and at least
+one 512-byte slot record. The EFI loader validates the records and slots.
+USB PHY readiness and a valid serial number enable the gadget independently
+of cable presence. A failed PHY setup leaves USB disabled for this boot.
+The U-Boot error path requests stock fastboot if the PMIC allows that
+return. A fatal stop inside EFI after both slots fail, or a hard hang,
+can still require Power and Volume Down.
