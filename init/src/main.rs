@@ -80,7 +80,7 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "the H5's CIR page, shared with R_PIO's; input; polled; init opened its clocks, reset and pin",
     "the POCO C40's SPMI arbiter: its core, read-write channels and EE 0's observer channels; badged clients; polled",
     "a client of spmi_pmic badged for the PON block and GPIO 5, read only; input; polled",
-    "POCO WCN: verified Live boot only, polled; private radio buffers, passive survey once",
+    "POCO WCN: private radio input, passive Live survey or opt-in station endpoint on verified Live and enrolled slots",
     "screen; process control; input; the serial line"];
 const CLIENT: u8 = CAP_WRITE | CAP_GRANT;
 // DMA buffer sizes of the drivers; the regions are minted once and survive driver restarts.
@@ -108,9 +108,10 @@ const WIFI_CARD: usize = 4;
 // The radios wlan may drive: over idl/wlanhw.wit the MacBook Pro's bcm_wifi (550-DRV-0027), the DEXP's rtw88_wifi
 // (550-KRN-0172), the Ryzen's rtw89_wifi (213-KRN-0123), else QEMU's stand-in; over idl/wlanfm.wit the H5's bcm_fmac
 // (100004-KRN-0318); the first that runs.
-const RADIOS: [&str; 5] = ["bcm_wifi", "bcm_fmac", "rtw88_wifi", "rtw89_wifi", "wlansim"];
-// The FullMAC radios, whose firmware joins: wlan is told with its argument `fullmac` (100004-NET-0103).
-const FULLMAC_RADIOS: [&str; 1] = ["bcm_fmac"];
+const RADIOS: &[&str] = if services::WCN_STATION { &["bcm_wifi", "bcm_fmac", "rtw88_wifi", "rtw89_wifi", "wcn_wifi", "wlansim"] }
+    else { &["bcm_wifi", "bcm_fmac", "rtw88_wifi", "rtw89_wifi", "wlansim"] };
+// The radios that run their own supplicant and take the station's PMK over wlanfm.
+const FULLMAC_RADIOS: [&str; 2] = ["bcm_fmac", "wcn_wifi"];
 const INPUT_DMA_BYTES: usize = 24 * 1024; // per device 12 KiB: the event queue (two pages), then up to 64 events of 8 bytes
 const SLOT_INPUT_IRQ1: usize = 7; // virtio_input: the second device's interrupt
 const SLOT_AUDIO_IRQ1: usize = 7; // audio_gw: the second HD Audio function's interrupt
@@ -1520,9 +1521,10 @@ impl Init {
                 if self.nodes.a733_mmc.is_some() { let _ = core::fmt::Write::write_fmt(&mut args, format_args!(" {}", a733_mmc::PROFILE)); }
                 if !self.link_word("mmc-write") { let _ = core::fmt::Write::write_str(&mut args, " ro"); }
             }
-            // Poll only. No endpoint, line, disk, file scope or replacement image (100005-KRN-0383).
+            // Poll only. Only the explicit station gets an endpoint, no disk, file scope or replacement image.
             "wcn_wifi" => {
-                let nodes = self.nodes.jr510.wcn.filter(|_| self.live() && cfg!(target_arch = "aarch64")).ok_or(Error::NotFound)?;
+                let nodes = self.nodes.jr510.wcn.filter(|_| cfg!(target_arch = "aarch64") && services::wcn_allowed(
+                    self.live(), self.nodes.jr510.autonomous_slot(self.boot.slot), services::WCN_STATION)).ok_or(Error::NotFound)?;
                 let input = minted.mint(PLATFORM_MMIO, nodes[6], 0)?;
                 let source = mind::dev::Mmio::map(input)?;
                 if source.len() != 10 << 20 { return Err(Error::Invalid); }
@@ -1536,7 +1538,9 @@ impl Init {
                 grants.add(38, minted.window(transfer, (4096, 3 << 20))?, 0);
                 grants.add(37, minted.radio_input(&source, 0, 6 << 20)?, CAP_READ);
                 grants.add(39, minted.radio_input(&source, 6 << 20, 4 << 20)?, CAP_READ);
+                if services::WCN_STATION { grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL); }
                 let mode = match option_env!("MIND_POCO_SCAN_BENCH") {
+                    None if services::WCN_STATION => "station24",
                     Some("1") => "passive24-repeat",
                     Some("tune8") => "passive24-tune=8",
                     Some("rx") => "passive24-rx",
@@ -1867,8 +1871,8 @@ impl Init {
             // keystore's client for remembered networks in slot 3 (550-NET-0024). No radio, no station.
             "wlan" => {
                 // A radio a safe start prepared serves the station once `svc start` starts it (000-KRN-0131).
-                let radio = RADIOS.into_iter().find(|&r| self.running(service_index(r)))
-                    .or_else(|| RADIOS.into_iter().find(|&r| self.prepared(service_index(r)))).ok_or(Error::NotFound)?;
+                let radio = RADIOS.iter().copied().find(|&r| self.running(service_index(r)))
+                    .or_else(|| RADIOS.iter().copied().find(|&r| self.prepared(service_index(r)))).ok_or(Error::NotFound)?;
                 // With the badge right: it mints the reading client, BADGE_WIFI, of its own endpoint (550-KRN-0213).
                 grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL | CAP_BADGE);
                 self.lend(&mut grants, WIFI_RADIO, radio)?;

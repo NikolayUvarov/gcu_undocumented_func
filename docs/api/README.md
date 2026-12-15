@@ -238,6 +238,8 @@ Handoff 48 adds `spmi_pmic` and `pmic_keys`, the POCO C40's PMIC arbiter's servi
 
 Handoff 53 (100005-KRN-0383) adds `wcn_wifi` before the shell. There are 62 images and `BootInfo` is 1544 bytes. The syscall ABI stays at 46. Replace loader and kernel together. The existing version check refuses an older handoff. The passive POCO C40 diagnostic requires an explicitly staged private input on a Live boot.
 
+For 100005-MOB-0065 the AArch64 build with `MIND_POCO_WCN_STATION=1` and no `MIND_POCO_SCAN_BENCH` starts `wcn_wifi` after `bcm_fmac` and before `wlan`. The only radio client goes to `wlan` over `wlanfm` 1.1. The slot path additionally requires a verified independent JR510 A/B handoff. A private modem input is mandatory on either path. The grants alone do not establish association or a working network.
+
 `boot_flags` (173-KRN-0036) holds `BOOT_SAFE` when Esc or S was pressed at the loader, before or within the second it waits
 after `ESC OR S WITHIN 1 S`. init then ignores `data/services.txt`. The kernel sets three more in each task's copy, each a freeze's evidence for init's safe start: `BOOT_WATCHDOG_RESTARTED` (the platform's watchdog restarted the last run, 000-KRN-0217), `BOOT_LAST_RUN_FAULTED` (the kernel recorded a fault of its own as the last run of this slot stopped, 801-KRN-0261) and `BOOT_LAST_END_HARDWARE` (ABI 45: the AMD FCH's S5 reset status names a thermal trip, a CPU shutdown, a sync flood, a parity error, the failed-boot timer or the watchdog, 213-KRN-0329). On an AMD FCH the kernel says the record's every bit at boot (`MIND CORE KERNEL: THE LAST END: AMD FCH S5 RESET STATUS 0x…: …`) and writes it back to clear it, as Linux does; another system run in between may have cleared it first.
 

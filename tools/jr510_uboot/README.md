@@ -164,6 +164,8 @@ The helper neither starts MIND nor grants the driver hardware access. It never r
 ### MIND service diagnostics after WMI READY
 
 The `wcn_wifi` service accepts one optional survey argument from init. These are service arguments, independent of U-Boot probe commands.
+`MIND_POCO_WCN_STATION=1` is reserved for the AArch64 station build (100005-MOB-0065). Set it only with the matched driver and private input. A scan diagnostic takes priority and has no station endpoint. The station integration is under test. Ordinary builds keep the passive path.
+
 `passive24` runs one survey. `passive24-repeat` requests three on one station. `passive24-tune=N` requests a single passive survey followed by
 a firmware station start and stop on channel N. N must be 1, 6, 8 or 11 and a result must have been heard there in this run.
 With `passive24-rx`, after the first scan, inspect at most 16 CE1 messages if the firmware advertises full RX reorder.

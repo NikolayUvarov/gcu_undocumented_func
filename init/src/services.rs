@@ -25,11 +25,23 @@ pub const BEFORE: [(&str, &str); 24] = [("wlan", "bcm_wifi"), ("wlan", "bcm_fmac
 // so it starts after bcm_wifi, past vfs_server for its firmware and before wlan (100004-KRN-0318).
 pub const MOVED: [(&str, &str); 7] = [("blockstore", "keystore"), ("timed", "tls"), ("sunxi_mmc", "nvme"), ("usb_hid", "vfs_server"), ("sun8i_emac", "rtl8168"), ("a733_gmac", "rtl8168"), ("bcm_fmac", "bcm_wifi")];
 
+// Keep the passive bench at its old position and move only the opt-in station ahead of wlan.
+pub const WCN_STATION: bool = cfg!(target_arch = "aarch64") && matches!(option_env!("MIND_POCO_WCN_STATION"), Some(s) if matches!(s.as_bytes(), b"1")) && option_env!("MIND_POCO_SCAN_BENCH").is_none();
+
+pub fn wcn_allowed(live: bool, enrolled_slot: bool, station: bool) -> bool {
+    live || (station && enrolled_slot)
+}
+
 // The images in init's start order: BOOT_SERVICES' order from 1, each of MOVED put just after the one it follows.
 pub fn start_images(images: &'static [&'static str]) -> impl Iterator<Item = usize> {
-    let moved = |i: usize| MOVED.iter().any(|(name, _)| *name == images[i]);
+    ordered_images(images, WCN_STATION)
+}
+
+pub fn ordered_images(images: &'static [&'static str], station: bool) -> impl Iterator<Item = usize> {
+    let rules = move || MOVED.iter().copied().chain(station.then_some(("wcn_wifi", "bcm_wifi")));
+    let moved = move |i: usize| rules().any(|(name, _)| name == images[i]);
     (1..images.len()).filter(move |&i| !moved(i)).flat_map(move |i| {
-        let moved = MOVED.iter().filter(move |(_, after)| *after == images[i]).filter_map(move |(name, _)| images.iter().position(|n| n == name));
+        let moved = rules().filter(move |(_, after)| *after == images[i]).filter_map(move |(name, _)| images.iter().position(|n| *n == name));
         core::iter::once(i).chain(moved)
     })
 }
@@ -45,7 +57,8 @@ fn matching<'a, const N: usize>(units: &'a [&'a str; N], name: &'a str) -> impl 
 
 // The positions unit `u` starts after by init's own rules.
 fn deps<'a, const N: usize>(units: &'a [&'a str; N], u: usize) -> impl Iterator<Item = usize> + 'a {
-    NEEDS.iter().chain(BEFORE.iter()).filter(move |(who, _)| *who == base(units[u])).flat_map(move |&(_, need)| matching(units, need))
+    let wcn = matching(units, "wcn_wifi").filter(move |&i| i < u && base(units[u]) == "wlan");
+    NEEDS.iter().chain(BEFORE.iter()).filter(move |(who, _)| *who == base(units[u])).flat_map(move |&(_, need)| matching(units, need)).chain(wcn)
 }
 
 // The plan over the units in boot order (`units[p]` the name at position p): off by the file, off as it needs one that
