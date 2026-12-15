@@ -2018,7 +2018,7 @@ fn main(info: &'static BootInfo) {
             shell.log_next = None;
             // The phone's attention and menu events may have arrived since the notices above.
             if key.code() == Code::Menu && shell.focused.is_some() { notices(&mut shell); shell.activate(shell.shown); }
-            if (menu.is_some() || key.code() == Code::Menu) && keymenuctl::key(&mut shell, &mut menu, key.code(), mind::time::uptime_ms() as u64) { continue; }
+            if (menu.is_some() || key.code() == Code::Menu) && keymenuctl::key(&mut shell, &mut menu, key, mind::time::uptime_ms() as u64) { continue; }
             shell.term.menu(None);
             match key.code() {
                 Code::F(n @ 1..=4) if key.ctrl() && key.alt() => shell.show(n as usize - 1),

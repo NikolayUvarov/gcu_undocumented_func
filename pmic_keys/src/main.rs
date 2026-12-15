@@ -10,7 +10,7 @@
 // backlight off and on again (DCS 0x51, backlight.rs) in place of the attention key, as on any phone.
 // Arguments: the arbiter's compatible string, then `slave=` (the PMIC's, 0), `pon=` (the PON block, 0x800) and
 // `vol-up=` (the PMIC GPIO of volume up, 5); each has the POCO C40's value when absent.
-use mind::abi::{input_event, BootInfo, CAP_KIND_ENDPOINT, CAP_KIND_INPUT, CAP_KIND_MMIO, KEY_MENU, KEY_VOLUME_DOWN, KEY_VOLUME_UP, SLOT_DEV0, SLOT_DEV1, SLOT_PRIV};
+use mind::abi::{input_event, BootInfo, CAP_KIND_ENDPOINT, CAP_KIND_INPUT, CAP_KIND_MMIO, KEY_MENU, KEY_VOLUME_DOWN, KEY_VOLUME_UP, MOD_SHIFT, SLOT_DEV0, SLOT_DEV1, SLOT_PRIV};
 use mind::dev::{cap_info, input_key, Mmio};
 use mind::idl::pmic;
 use mind::ipc::Endpoint;
@@ -18,6 +18,19 @@ use mind::ipc::Endpoint;
 mod args;
 mod backlight;
 mod keys;
+// With DSI, mirror only the phone's key sequence to defer backlight toggles while the menu is active.
+#[allow(dead_code)]
+#[path = "../../shell/src/keymenu.rs"]
+mod keymenu;
+use keymenu::{Menu, Press};
+
+// Only the focus owner sees the shortcut. A changed foreground never gets Enter or even a Menu key.
+fn menu_key(mods: u8) {
+    for pressed in [true, false] {
+        let word = input_event(0, KEY_MENU, mods, pressed, 0);
+        let _ = input_key(0, word, false);
+    }
+}
 
 struct Dsi(Mmio);
 impl backlight::Bus for Dsi {
@@ -48,7 +61,7 @@ fn state(level: Option<bool>) -> &'static str { match level { Some(true) => "PRE
 
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
-    mind::about!("pmic_keys — driver of a phone's keys on its PMIC (the POCO C40's PM6125, through spmi_pmic): volume up and down to the focused program, short Power to return focus or toggle a lent backlight, Power held for 2 s to open the shell menu.\nUsage: started by init with the arbiter's compatible string and slave=, pon=, vol-up=.");
+    mind::about!("pmic_keys — driver of a phone's keys on its PMIC (the POCO C40's PM6125, through spmi_pmic): volume up and down to the focused program, short Power to return focus or toggle a lent backlight, hold Power for 2 s to open the menu, tap to select.\nUsage: started by init with the arbiter's compatible string and slave=, pon=, vol-up=.");
     let args = args(mind::process::args_str());
     if args.compatible != args::COMPATIBLE {
         mind::println!("{} {} IS NO SPMI ARBITER THIS DRIVER SERVES: NOT DRIVEN", TAG, if args.compatible.is_empty() { "NO COMPATIBLE STRING" } else { args.compatible });
@@ -99,20 +112,29 @@ fn main(_info: &'static BootInfo) {
         _ => None,
     };
     let mut keys = Keys::new();
+    let mut menu: Option<Menu> = None;
     let mut said = [false; 3];
     loop {
         mind::time::sleep(POLL_MS);
         let now = mind::time::uptime_ms() as u64;
+        if menu.is_some_and(|m| m.expired(now)) { menu = None; }
         let now_read = sample(&mut errors);
         keys.poll(now_read, now, &mut |out| {
             let first = |key: Key, said: &mut [bool; 3]| !core::mem::replace(&mut said[key as usize], true);
             match out {
                 Out::Volume(key, pressed) => {
+                    if pressed && menu.is_some() {
+                        Menu::press(&mut menu, if key == Key::VolumeUp { Press::Up } else { Press::Down }, now);
+                    }
                     let code = if key == Key::VolumeUp { KEY_VOLUME_UP } else { KEY_VOLUME_DOWN };
                     if pressed && first(key, &mut said) { mind::println!("{} {} PRESSED: KEY CODE {}{} (THE FIRST; THE NEXT NOT LOGGED)", TAG, name(key), code, if input { "" } else { " NOT SENT" }); }
                     if input { let word = input_event(0, code, 0, pressed, 0); let _ = input_key(word, word, false); }
                 }
                 Out::PowerDown => if first(Key::Power, &mut said) { mind::println!("{} POWER PRESSED (THE FIRST; THE NEXT NOT LOGGED)", TAG); },
+                Out::Attention if menu.is_some() => {
+                    Menu::press(&mut menu, Press::Tap, now);
+                    menu_key(MOD_SHIFT);
+                }
                 Out::Attention => match screen.as_mut() {
                     Some((dsi, level, lit)) => {
                         let want = if *lit { 0 } else { *level };
@@ -121,7 +143,8 @@ fn main(_info: &'static BootInfo) {
                             Err(e) => mind::println!("{} THE BACKLIGHT NOT SET: {:?}", TAG, e),
                         }
                     }
-                    None => if input { let _ = input_key(0, 0, true); },
+                    // Without a DSI grant, attention is always safe and the shell alone owns selection state.
+                    None => if input && input_key(0, 0, true).is_ok() { menu_key(MOD_SHIFT); },
                 },
                 // Power held: the device's menu key, one press and one release (100005-KRN-0382), well before the PMIC's
                 // stage reset and the bootloader's Power + Volume Down at about 10 s.
@@ -135,10 +158,8 @@ fn main(_info: &'static BootInfo) {
                     }
                     // Take the keyboard back from a foreground program before sending the ordinary menu key.
                     if input && input_key(0, 0, true).is_ok() {
-                        for pressed in [true, false] {
-                            let word = input_event(0, KEY_MENU, 0, pressed, 0);
-                            let _ = input_key(word, word, false);
-                        }
+                        if screen.is_some() { Menu::press(&mut menu, Press::Hold, now); }
+                        menu_key(0);
                     }
                 }
             }
