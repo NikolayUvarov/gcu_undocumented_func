@@ -145,12 +145,11 @@ fn main(_info: &'static BootInfo) {
                 // stage reset and the bootloader's Power + Volume Down at about 10 s.
                 Out::PowerHeld => {
                     mind::println!("{} POWER HELD {} S: KEY CODE {} (MENU){}", TAG, keys::LONG_MS / 1000, KEY_MENU, if input { "" } else { " NOT SENT" });
-                    if let Some((dsi, level, lit)) = screen.as_mut().filter(|s| !s.2) {
-                        match backlight::set(dsi, *level) {
-                            Ok(()) => { *lit = true; mind::println!("{} THE SCREEN ON FOR THE MENU", TAG); }
-                            Err(e) => { mind::println!("{} CANNOT LIGHT THE SCREEN: {:?}, MENU KEY WITHHELD", TAG, e); return; }
-                        }
+                    if let Err(e) = backlight::for_menu(&mut screen) {
+                        mind::println!("{} CANNOT LIGHT THE SCREEN: {:?}, MENU KEY WITHHELD", TAG, e);
+                        return;
                     }
+                    if screen.is_some() { mind::println!("{} MENU BRIGHTNESS SENT", TAG); }
                     if input && shortcut::send(out, input_key) && screen.is_some() {
                         Menu::press(&mut menu, Press::Hold, now);
                     }
