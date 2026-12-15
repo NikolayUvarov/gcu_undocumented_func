@@ -71,6 +71,8 @@ The [TPC request](https://android.googlesource.com/kernel/msm-modules/wlan-fw-ap
 
 The next passive run reports the extended TPC service bitmap (ext bit 0 is service 192, bit 1 is 251), configured TX streams and the [maximum power from VDEV_START](https://android.googlesource.com/kernel/msm-modules/wlan-fw-api/+/67eace76bc836e8c19e5cc87fc6d88ea1eb54cc5/fw/wmi_unified.h#11730) in dBm. Zero in this field means unspecified. If the JR510 TPC report for the selected channel has zero chains, limit and rates with a missing or empty rate table, the passive probe also requests PDEV statistics only. It checks the [channel power field](https://android.googlesource.com/kernel/msm.git/+/7297e6bb4ffac9a2b91e42dc98511878e3eeeeb3/drivers/staging/qcacld-3.0/core/wma/src/wma_utils.c#2468) in [half-dBm units](https://android.googlesource.com/kernel/msm.git/+/7297e6bb4ffac9a2b91e42dc98511878e3eeeeb3/drivers/staging/qcacld-3.0/core/wma/src/wma_utils.c#2721). The original TPC rejection stands regardless of this reading. No statistics request is sent on association. Both paths keep hardware ACK disabled until the full power check has passed.
 
+On LEG9, e283b9608 built for aarch64-unknown-none-softfloat and x86_64-unknown-none. The branch passed 206 host cases after fast-test 42ef5319f. The new tests cover service offsets, a missing TPC table with nine different statistics outcomes, and the absence of a statistics fallback during association. No handset reading from this revision is claimed.
+
 ## Related
 
 [NET request](requests-NET.md), [receive diagnostics](100005-MOB-0052-poco-htt-receive.md), [radio](../idl/wlanfm.wit).
