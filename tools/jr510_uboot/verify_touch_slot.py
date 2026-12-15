@@ -1,0 +1,88 @@
+"""Check the signed POCO touch trial release before installing the slot (100005-MOB-0043)."""
+import argparse
+import hashlib
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+import release
+import sign_manifest
+
+# The POCO 51 table in 7b9e32d98. A separate thermal trial also used 51 and 66 for other services.
+ORDER = "b7437522f42d9db21845fd18446bf6f032922711d1e6164d8f35320c6879b99b"
+OMITTED = {"ata.elf", "ps2_kbd.elf", "rtl8168.elf", "rtw89_wifi.elf", "bcm_wifi.elf", "wlansim.elf"}
+LOADER = "EFI/BOOT/BOOTAA64.EFI"
+
+
+def profile(revision):
+    if not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise ValueError("expected a full commit hash")
+    abi = subprocess.check_output(["git", "-C", ROOT, "show", revision + ":common/abi.rs"], text=True)
+    for name, value in (("BOOT_IMAGES", 66), ("BOOT_HANDOFF_VERSION", 51), ("ABI_VERSION", 47)):
+        if not re.search(rf"^pub const {name}: (?:usize|u32) = {value};$", abi, re.M):
+            raise ValueError(f"expected {name} {value}")
+    names = re.search(r"BOOT_FILES[^=]*=\s*\[(.*?)\];", abi, re.S)
+    files = re.findall(r'"([\w-]+\.elf)"', names[1]) if names else []
+    if hashlib.sha256("\n".join(files).encode()).hexdigest() != ORDER:
+        raise ValueError("POCO handoff 51 requires the ordered I2C, SPI, PMIC and touch image table")
+    return files
+
+
+def check(volume, revision, require_usb=False):
+    files = profile(revision)
+    keys, why = release.check_keys((volume / "KEYS").read_bytes())
+    if not keys:
+        raise ValueError(f"KEYS: {why}")
+    public, threshold = keys["roles"]["boot"]
+    text = (volume / "MANIFEST").read_bytes()
+    sig = (volume / "MANIFEST.SIG").read_bytes()
+    if threshold != 1 or not any(sign_manifest.verify(key, text, sig) for key in public):
+        raise ValueError("bad boot signature")
+    if release.manifest_commit(text) != revision:
+        raise ValueError("wrong signed source revision")
+    entries = release.manifest_files(text)
+    names = [path for path, _, _ in entries]
+    if names != sign_manifest.shipped(volume):
+        raise ValueError("signed entries differ from distributable files")
+    required = (set(files) - OMITTED) | {LOADER, "kernel.elf"}
+    missing = required.difference(names)
+    if missing:
+        raise ValueError("missing signed files: " + ", ".join(sorted(missing)))
+    if set(names).intersection(OMITTED | {"sunxi_ths.elf", "wcn_wifi.elf"}):
+        raise ValueError("unexpected service in the touch-only trial")
+    for name, size, digest in entries:
+        data = (volume / name).read_bytes()
+        if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError(f"{name}: not as signed")
+        if name == LOADER:
+            offset = int.from_bytes(data[60:64], "little")
+            if not data.startswith(b"MZ") or data[offset:offset + 6] != b"PE\0\0d\xaa":
+                raise ValueError("expected aarch64 EFI")
+            # This trial's pinned toolchain stores the ordered names together in its loader.
+            if "".join(files).encode() not in data:
+                raise ValueError("no matching image table in the slot loader")
+        elif name in required and (data[:6] != b"\x7fELF\x02\x01" or data[18:20] != b"\xb7\0"):
+            raise ValueError(f"{name}: expected aarch64 ELF")
+        if name == "init.elf":
+            build = revision[:12].encode()
+            if build not in data or build + b"+CHANGES" in data or b"data/firmware/novatek" not in data:
+                raise ValueError("expected clean init for the selected touch build")
+            if require_usb and b"usb-net" not in data:
+                raise ValueError("build with MIND_POCO_USB_NET=1")
+    return len(required) - 2
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("volume", type=Path, help="built or staged release with EFI/BOOT and MANIFEST")
+    parser.add_argument("revision", help="full commit hash for the intended trial")
+    parser.add_argument("--require-usb", action="store_true", help="also require the opt-in USB network")
+    args = parser.parse_args()
+    try:
+        present = check(args.volume, args.revision, args.require_usb)
+    except (OSError, ValueError, subprocess.CalledProcessError, release.ReleaseError) as e:
+        parser.error(str(e))
+    print(f"POCO release checked: 51/66 ABI 47, loader, kernel and {present} required aarch64 services")

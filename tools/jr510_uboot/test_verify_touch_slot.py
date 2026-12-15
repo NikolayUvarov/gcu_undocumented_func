@@ -1,0 +1,83 @@
+"""Exercise the offline POCO 51 release check without a board or firmware."""
+import hashlib
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import verify_touch_slot as trial
+import sign_manifest as sm
+
+
+class TouchRelease(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.volume = Path(tmp.name)
+        self.commit = "ba" * 20
+        env = patch.dict(os.environ, {"MIND_KEYS": "", "MIND_ROOT_KEYS": ""})
+        env.start()
+        self.addCleanup(env.stop)
+        self.files = ["init.elf", *sorted(trial.OMITTED), "nvt_ts.elf"] + [f"fixture_{i}.elf" for i in range(58)]
+        expected = hashlib.sha256("\n".join(self.files).encode()).hexdigest()
+        pin = patch.object(trial, "ORDER", expected)
+        pin.start()
+        self.addCleanup(pin.stop)
+        order = "".join(self.files).encode()
+        self.loader = self.volume / trial.LOADER
+        self.loader.parent.mkdir(parents=True)
+        self.loader.write_bytes(b"MZ".ljust(60, b"\0") + (64).to_bytes(4, "little") + b"PE\0\0d\xaa" + order)
+        arm = b"\x7fELF\x02\x01".ljust(18, b"\0") + b"\xb7\0"
+        for name in (set(self.files) - trial.OMITTED) | {"kernel.elf"}:
+            extra = self.commit[:12].encode() + b" data/firmware/novatek" if name == "init.elf" else b""
+            (self.volume / name).write_bytes(arm + extra)
+        self.sign()
+        abi = f"pub const BOOT_IMAGES: usize = 66;\npub const BOOT_HANDOFF_VERSION: u32 = 51;\npub const ABI_VERSION: u32 = 47;\npub const BOOT_FILES: [&str; 66] = {self.files};"
+        self.abi = abi.replace("'", '"')
+
+    def sign(self):
+        sm.sign_volume(self.volume, seed=sm.TEST_SEED, inputs=(self.commit, "test", "1" * 64))
+
+    def check(self, **kwargs):
+        with patch.object(trial.subprocess, "check_output", return_value=self.abi):
+            return trial.check(self.volume, self.commit, **kwargs)
+
+    def test_slot_and_usb(self):
+        self.assertEqual(self.check(), 60)
+        with self.assertRaisesRegex(ValueError, "MIND_POCO_USB_NET"):
+            self.check(require_usb=True)
+        with (self.volume / "init.elf").open("ab") as f:
+            f.write(b" usb-net")
+        self.sign()
+        self.assertEqual(self.check(require_usb=True), 60)
+
+    def test_another_signed_loader_with_the_same_number(self):
+        self.loader.write_bytes(self.loader.read_bytes().replace(b"nvt_ts.elf", b"sunxi_ths.elf"))
+        self.sign()
+        with self.assertRaisesRegex(ValueError, "image table"):
+            self.check()
+        self.abi = self.abi.replace("nvt_ts.elf", "sunxi_ths.elf")
+        with self.assertRaisesRegex(ValueError, "ordered"):
+            self.check()
+
+    def test_missing_or_changed(self):
+        (self.volume / "nvt_ts.elf").write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "not as signed"):
+            self.check()
+        (self.volume / "nvt_ts.elf").unlink()
+        self.sign()
+        with self.assertRaisesRegex(ValueError, "missing signed files"):
+            self.check()
+
+    def test_different_revision_or_bad_signature(self):
+        self.commit = "cd" * 20
+        with self.assertRaisesRegex(ValueError, "wrong signed source"):
+            self.check()
+        (self.volume / "MANIFEST.SIG").write_bytes(bytes(64))
+        with self.assertRaisesRegex(ValueError, "bad boot signature"):
+            self.check()
+
+
+if __name__ == "__main__":
+    unittest.main()

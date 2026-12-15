@@ -74,3 +74,15 @@ node is required. The driver needs its matching, locally provisioned file
 under `data/firmware/novatek/` outside the release. Verify PMIC time, the
 Power menu, a tap and a drag in wm, as well as fallback with this exact
 pair of boot loaders. The December 13 runs above used different images.
+
+Before staging the SD touch trial, run
+`python3 tools/jr510_uboot/verify_touch_slot.py VOLUME FULL_COMMIT`
+on its clean aarch64 release tree. Add `--require-usb` for the USB network
+build. It checks the signed source revision, KEYS directly against the
+configured roots, the signed file list and digests, the 60 required arm64
+services, the ordered image table in the EFI built by this toolchain and
+the init build marker. This is a local check for this particular trial.
+A thermal trial also used 51 and 66 with a different image order. The
+kernel checks the handoff number alone at entry. The check refuses that
+other layout, a missing slot loader, and any build for the combined
+fast-test profile. It reads no card and makes no change to runtime policy.
