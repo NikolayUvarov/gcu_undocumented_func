@@ -1546,3 +1546,83 @@ fn jr510_extended_station_start_matches_the_required_prefix_and_exact_length() {
         }
     }
 }
+
+const MAP: [u8; 12] = [3, 0, 4, 0, 2, 0, 0, 0, 0, 1, 0, 0];
+
+fn local_peer(credit: bool) -> (Startup, Bank, Memory) {
+    let (mut s, mut io, mut m) = after_survey(credit);
+    let ap = s.radio.heard()[0].bssid;
+    io.write32(ce_base(1) + REG_CURRENT_SRRI, 1);
+    io.write32(ce_base(1) + REG_SR_WR_INDEX, 1);
+    s.check_peer(&mut io, &mut m, ap, 10).unwrap();
+    if !credit {
+        assert_eq!(io.read32(ce_base(3) + REG_SR_WR_INDEX), 4);
+        assert_eq!(receive(&mut s, &mut io, &mut m, &EP0_CREDIT), State::Running);
+    }
+    let add = transmitted(&mut s, &mut io, &mut m, 3);
+    assert_eq!(add[8..], [1, 96, 0, 0, 16, 0, 97, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
+    (s, io, m)
+}
+
+fn mapped_peer(credit: bool) -> (Startup, Bank, Memory) {
+    let (mut s, mut io, mut m) = local_peer(credit);
+    io.write32(ce_base(1) + REG_SR_WR_INDEX, 2);
+    assert_eq!(deliver_htt(&mut s, &mut io, &mut m, &htc_packet(2, &MAP)), State::Running);
+    assert_eq!(io.read32(ce_base(3) + REG_SR_WR_INDEX), 5);
+    assert_eq!(receive(&mut s, &mut io, &mut m, &EP0_CREDIT), State::Running);
+    let delete = transmitted(&mut s, &mut io, &mut m, 3);
+    assert_eq!(delete[8..], [2, 96, 0, 0, 12, 0, 98, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1, 0, 0]);
+    (s, io, m)
+}
+
+#[test]
+fn local_peer_map_and_unmap_are_not_a_link_or_an_rx_frame() {
+    for credit in [false, true] {
+        let (mut s, mut io, mut m) = mapped_peer(credit);
+        io.write32(ce_base(1) + REG_SR_WR_INDEX, 3);
+        assert_eq!(deliver_htt(&mut s, &mut io, &mut m, &htc_packet(2, &[4, 0, 4, 0])), State::PeerReleased);
+        assert_eq!(io.read32(ce_base(4) + REG_SR_WR_INDEX), 2);
+        assert_eq!(s.radio.joined_bssid, 0);
+        assert_eq!(s.radio.pending_rx_frames(), 0);
+        assert_eq!(s.radio.pop_event(), None);
+        assert_eq!(s.rescan(&mut io, &mut m, 11), Err(CeError::Busy));
+    }
+}
+
+#[test]
+fn local_peer_requires_one_heard_unicast_and_an_empty_inbox() {
+    assert_eq!(startup::mode("passive24-peer"), Some(startup::Mode::Peer));
+    assert_eq!(startup::mode("passive24-peer passive24-rx"), None);
+    let (mut s, mut io, mut m) = rx_ready(1);
+    let ap = s.radio.heard()[0].bssid;
+    for invalid in [0, s.radio.mac, ap + 1, ap | 1 << 40, ap | 1 << 48] {
+        assert_eq!(s.check_peer(&mut io, &mut m, invalid, 10), Err(CeError::Peer));
+    }
+    assert_eq!(s.check_peer(&mut io, &mut m, ap, 10), Err(CeError::Index));
+    m.0 += 4096;
+    assert_eq!(s.check_peer(&mut io, &mut m, ap, 10), Err(CeError::Pool));
+    assert_eq!(io.read32(ce_base(3) + REG_SR_WR_INDEX), 4);
+    assert_eq!(io.read32(ce_base(1) + REG_DR_WR_INDEX), 1);
+}
+
+#[test]
+fn local_peer_refuses_mismatches_duplicates_and_timeouts() {
+    for i in [0, 1, 4, 9, 10, 11, 12, 13] {
+        let (mut s, mut io, mut m) = local_peer(true);
+        let mut map = MAP;
+        if i == 12 { map[2..4].fill(255); }
+        else if i < 12 { map[i] ^= 1; }
+        io.write32(ce_base(1) + REG_SR_WR_INDEX, if i == 13 { 3 } else { 2 });
+        assert!(matches!(deliver_htt(&mut s, &mut io, &mut m, &htc_packet(2, &map)), State::Failed(_)));
+        assert_eq!(io.read32(ce_base(3) + REG_SR_WR_INDEX), 5);
+        assert!(!s.radio.ready);
+    }
+    for payload in [&[4, 0, 5, 0][..], &[4, 1, 4, 0], &MAP] {
+        let (mut s, mut io, mut m) = mapped_peer(false);
+        io.write32(ce_base(1) + REG_SR_WR_INDEX, 3);
+        assert_eq!(deliver_htt(&mut s, &mut io, &mut m, &htc_packet(2, payload)), State::Failed(CeError::Protocol));
+    }
+    let (mut s, mut io, mut m) = local_peer(true);
+    assert_eq!(s.poll(&mut io, &mut m, 1010), State::Failed(CeError::Timeout));
+    assert!(!s.radio.ready);
+}
