@@ -55,6 +55,12 @@ fn the_answer_follows_the_updaters_view() {
     let (code, stdout, error) = answer(verdict(&p, true, Some(&view(b'A', p.running, b'B', false, "apply: Trial")), None, 3000));
     assert_eq!((code, error), (1, "fell-back"));
     assert_eq!(stdout, "fell back: slot A runs version 202610290937, not 202610301200; the updater: apply: Trial");
+    let mut fallback = view(b'A', p.running, b'B', false, "slot B trial accounting incomplete (1 tries left), booted fallback A: check EFI record writes");
+    fallback.trial = false;
+    fallback.staged = p.staged;
+    let (code, text, why) = answer(verdict(&p, true, Some(&fallback), Some(Trial::NoTrial), 0));
+    assert_eq!((code, why), (1, "fell-back"));
+    assert!(text.contains("trial accounting incomplete") && !text.contains("updated "));
     // No restart since the apply: the agent alone restarted.
     assert_eq!(answer(verdict(&p, false, Some(&view(b'A', p.running, b'B', false, "")), None, 0)).2, "restart");
     // No view yet: it waits, then says so.

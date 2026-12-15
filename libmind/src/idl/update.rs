@@ -22,7 +22,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:update";
-pub const VERSION: (u8, u8, u8) = (2, 1, 0);
+pub const VERSION: (u8, u8, u8) = (2, 2, 0);
 const MAJOR: usize = 2;
 
 /// Why a request failed. `no-source`: update.txt names no source; `no-slot`: the system did not boot from a slot;
@@ -230,6 +230,21 @@ pub fn install_commit(endpoint: Endpoint, handle: u32) -> Result<core::result::R
     Ok(Ok(wire::field(&reply, 1, 0, 64) as u64))
 }
 
+/// 2.2: same authority and trust checks as check, returning even a current or earlier verified channel.
+/// No release payload or staging. Stale trust metadata is still an error. No input from a remote peer.
+pub fn discover(endpoint: Endpoint) -> Result<core::result::Result<Offer, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 11 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 80, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <Offer as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+}
+
 /// Size of the scratch buffer `decode` copies a request into (the largest request).
 pub const REQUEST_MAX: usize = 32782;
 
@@ -246,6 +261,7 @@ pub enum Request<'a> {
     InstallBegin { size: u64, sha256: Text<64>, command: Text<64> },
     InstallWrite { handle: u32, offset: u64, bytes: &'a [u8] },
     InstallCommit { handle: u32 },
+    Discover,
 }
 
 /// Checks a received message against the schema (MC-2.4): method, major version, unused bits, capability kind, and
@@ -320,6 +336,13 @@ pub fn decode<'a>(request: &Received, cap: usize, scratch: &'a mut [u8; REQUEST_
             wire::body(request, cap, [0xffffffff0000, 0x0], CAP_KIND_NONE, false)?;
             Ok((Request::InstallCommit { handle: wire::field(&words, 0, 16, 32) as u32 }, Call::words(request, cap)))
         }
+        11 => {
+            let (call, length) = wire::take_buffer(request, cap, 80, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::Discover, call))
+        }
         _ => { wire::discard(request, cap); Err(Reject::Invalid) }
     }
 }
@@ -360,4 +383,8 @@ pub fn reply_install_write(call: Call, value: core::result::Result<(), Error>) -
 pub fn reply_install_commit(call: Call, value: core::result::Result<u64, Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
     wire::finish(call, [0, ((value) as usize) << 0])
+}
+pub fn reply_discover(call: Call, value: core::result::Result<&Offer, Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| value.encode(w))
 }

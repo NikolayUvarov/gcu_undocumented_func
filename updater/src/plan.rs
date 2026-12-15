@@ -59,6 +59,12 @@ pub fn newest(records: [Option<Record>; 2]) -> Option<(usize, Record)> {
     }
 }
 
+/// Tries remain although the fallback booted. Only the loader knows which EFI operation failed.
+pub fn incomplete_trial(record: Record, running: u8, trial: bool) -> bool {
+    !trial && matches!(running, b'A' | b'B') && !record.confirmed && record.tries > 0
+        && record.slot == other(running) && record.fallback == running
+}
+
 /// The version floor the records hold (351-UPD-0024): the newer valid one's, as the bootloader reads it; 0 with none.
 pub fn floor(records: [Option<Record>; 2]) -> u64 { newest(records).map_or(0, |(_, r)| r.floor) }
 

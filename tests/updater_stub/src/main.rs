@@ -232,6 +232,7 @@ impl Stub {
 
     fn serve(&mut self, request: &Received, scratch: &mut [u8; api::REQUEST_MAX]) {
         let _ = match api::decode(request, RECEIVED, scratch) {
+            Ok((api::Request::Discover, call)) => api::reply_discover(call, Err(Error::NoSource)),
             Ok((api::Request::Check, call)) => api::reply_check(call, Err(Error::NoSource)),
             Ok((api::Request::Fetch, call)) => api::reply_fetch(call, Err(Error::NoSource)),
             Ok((api::Request::Apply { tries }, call)) => { let applied = self.apply(request, tries); api::reply_apply(call, applied) }

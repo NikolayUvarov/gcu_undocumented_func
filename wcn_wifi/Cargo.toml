@@ -7,9 +7,14 @@ repository = "https://github.com/NikolayUvarov/gcu_undocumented_func"
 
 # Ring-3 Wi-Fi service for the POCO C40 (JLQ JR510 / Qualcomm integrated WCN3990, 100005-MOB-0045).
 # Refuses to run unless lent the exact JR510 regions and compatible string.
-[dependencies]
+[target.'cfg(target_os = "none")'.dependencies]
 libmind = { path = "../libmind" }
+
+[dependencies]
 qcom_ipc = { path = "../qcom_ipc" }
+dot11 = { path = "../dot11" }
+wpa = { path = "../wpa" }
+zeroize = { version = "1", default-features = false }
 
 [profile.release]
 panic = "abort"
