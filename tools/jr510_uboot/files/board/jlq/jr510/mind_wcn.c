@@ -1976,13 +1976,14 @@ static int wcn_ce_xfer(ulong pool, u32 index, const u8 *tx, u32 len)
 	bool init = tx && tx != htc_wmi && tx != htc_htt && tx != htc_setup;
 	ulong ce = init ? WCN_CE3 : tx ? WCN_CE0 : WCN_CE2;
 	ulong ring = pool + (tx ? SZ_4K : 0) + (init ? SZ_1K : 0);
-	ulong desc = ring + 16 * index, line = ALIGN_DOWN(desc, 64);
+	u32 slot = tx ? index : wcn_rx_slot(index), next = tx ? index + 1 : wcn_rx_slot(index + 1);
+	ulong desc = ring + 16 * slot, line = ALIGN_DOWN(desc, 64);
 	ulong buf = pool + (init ? SZ_32K + SZ_8K : tx ? SZ_32K : SZ_8K) + (tx ? index : index % 12) * WCN_CE_BUF;
 	ulong wr = ce + (tx ? 0x3c : 0x40), ri = ce + (tx ? 0x44 : 0x48);
 	ulong start;
 	u32 bytes;
 
-	if (index >= (init ? 4 : tx ? 3 : 63) || len > WCN_CE_BUF || rd(wr) != index || rd(ri) != index)
+	if (index >= (init ? 4 : tx ? 3 : 256) || len > WCN_CE_BUF || rd(wr) != slot || rd(ri) != slot)
 		return -1;
 	if (tx) {
 		memcpy((void *)buf, tx, len);
@@ -1994,9 +1995,9 @@ static int wcn_ce_xfer(ulong pool, u32 index, const u8 *tx, u32 len)
 	put32((u8 *)desc + 8, tx ? len : 0);
 	put32((u8 *)desc + 12, 0);
 	flush_dcache_range(line, line + 64);
-	writel(index + 1, (void *)wr);
+	writel(next, (void *)wr);
 	start = get_timer(0);
-	while (rd(ri) != index + 1) {
+	while (rd(ri) != next) {
 		if (get_timer(start) >= 1000) {
 			printf("WCN: CE%u timeout %u wi=%u ri=%u misc=%x\n",
 			       init ? 3 : tx ? 0 : 2, index, rd(wr), rd(ri), rd(ce + 0x38));
@@ -2008,13 +2009,13 @@ static int wcn_ce_xfer(ulong pool, u32 index, const u8 *tx, u32 len)
 		return 0;
 	invalidate_dcache_range(line, line + 64);
 	bytes = get16((u8 *)desc + 8);
-	if (!bytes || bytes > WCN_CE_BUF || get32((u8 *)desc) != buf)
+	if (bytes < 8 || bytes > WCN_CE_BUF || get32((u8 *)desc) != buf || (get32((u8 *)desc + 4) & 15))
 		return -1;
 	invalidate_dcache_range(buf, buf + WCN_CE_BUF);
 	return bytes;
 }
 
-/* Only the HTT version transaction owns CE1 and CE4. Keep both rings reserved until reset. */
+/* Keep both HTT rings reserved through reset, including on failure. */
 static int wcn_htt_version(ulong pool)
 {
 	const ulong rx = WCN_CE0 + 0x1000, tx = WCN_CE0 + 0x4000;
@@ -2119,7 +2120,7 @@ static void wcn_htt_counts(ulong pool)
 				management++;
 		}
 	}
-	printf("WCN: HTT completed=%u management=%u CE1 pending=%u\n",
+	printf("WCN: HTT completed=%u management=%u CE1 writer=%u\n",
 	       completed, management, rd(WCN_CE0 + 0x103c));
 }
 
@@ -2138,7 +2139,7 @@ static int wcn_passive(ulong pool, u32 rx, const u8 *mac, bool credit)
 		return -1;
 	memcpy(station, wmi_station, sizeof(station));
 	memcpy(station + 28, mac, 6);
-	while (rx < 63 && get_timer(start) < 3000) {
+	while (rx < 256 && get_timer(start) < 3000) {
 		const u8 *p = (const u8 *)(pool + SZ_8K + (rx % 12) * WCN_CE_BUF);
 		int n, ret;
 
