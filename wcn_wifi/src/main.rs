@@ -13,7 +13,7 @@ pub use qcom_ipc;
 use mind::sha256;
 use mind::{abi, nodes};
 
-mod ce;
+use wcn_wifi::{ce, wlfw};
 mod firmware;
 mod htc;
 mod jr510;
@@ -22,7 +22,6 @@ mod power;
 mod replies;
 mod services;
 mod startup;
-mod wlfw;
 use wcn_wifi::wmi_htt;
 
 use jr510::{
