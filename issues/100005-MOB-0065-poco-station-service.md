@@ -20,6 +20,10 @@ Give a station endpoint only to a designated AArch64 build on the verified Live 
 
 The station service uses bounded scan pages and rejects results older than 15 seconds or outside the driver's current policy. Before a join, the separate `MIND_POCO_SCAN_BENCH=power8` Live profile asks the firmware about the UZ rules and power on channel 8. It has no radio endpoint, peer or credentials. Its diagnostic output contains only the stage, result and power fields. No result from this profile establishes association or IP connectivity.
 
+On 2026-12-15 the physical Live run of `1d78afc63` saw firmware ready, DMS match, nine BSS and eight WPA2 candidates. It confirmed UZ with one 2.4 GHz rule. The power response for 2447 MHz had a 100-byte header and reported zero power limit, chains and rates. The decoder returned Transport. No peer or data transmission was enabled. The handset returned to stock fastboot and the retained log matched the volume. The real station still needs a verified power response.
+
+Changing country during a session now releases the peer first. The driver handles the same request before accepting any more traffic and clears its previous scan. Failure to release the peer requires a transport reset.
+
 ## Related
 
 [WCN boot](100005-KRN-0383-poco-wcn-init.md), [station](100005-MOB-0057-poco-station.md), [independent boot](100005-MOB-0063-poco-independent-boot.md), [Effector](100005-MOB-0048-poco-effector.md).
