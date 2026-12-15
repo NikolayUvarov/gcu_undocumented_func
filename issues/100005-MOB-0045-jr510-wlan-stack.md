@@ -82,7 +82,7 @@ The copy engines (WCN3990's register layout, ath10k `ce.c`), HTC (endpoint conne
 
 ### W8: wiring
 
-- A new ring-3 service `wcn_wifi`, started by init on the POCO C40 only, bound to the exact tuple of its nodes (100005-KRN-0361's pattern). It refuses to run unless each region it is lent is exactly the phone's (base and size, by `cap_info`), so a stray start on another machine touches nothing.
+- A new ring-3 service `wcn_wifi`, started by init on the POCO C40 only, bound to the exact tuple of its nodes (100005-KRN-0361's pattern). Init must bind each grant to the exact node. Before driving hardware, the service checks the platform table for the exact ranges, the capability kinds and lengths through `cap_info`, and the physical address of a DMA-backed MSA.
 - **KRN request** (message to `KRN/`): the regions above lent to `wcn_wifi`, the interrupts SPI 117, 119, 153 bound, SLOT_VFS for `data/firmware/qcom/jr510/`; later the copy-engine window and SPI 160–171. The issue is Blocked by that request until it is numbered.
 
 ## Plan
@@ -155,6 +155,10 @@ Do not attach the model Ethernet framing to the station. Hardware data needs HTT
 On the JR510 the driver now waits up to two seconds for the modem-owned descriptor, inbound FIFO and SMP2P item in the AP/modem partition. It checks the item lengths and published header under TCSR lock 3. It refuses a previous AP owner, active indices or insufficient space before allocating outbound items 428 and 479. Both AP signals including IPA ready are present at the first notification. A fatal signal on the modem or WLAN stops polling before the next copy-engine step. This relies on KRN enforcing a single owner and retaining any DMA grant through reset. It cannot take over a running bootloader session.
 
 The host model uses the offsets and header values from the separate EFI return experiment in [MOB-0041](100005-MOB-0041-poco-c40-own-wifi.md). The Rust service still needs verification on hardware.
+
+### Capability metadata correction (2026-12-15)
+
+The kernel deliberately returns a zero base for MMIO and DMA through CAP_INFO. The original host fixture gave the driver the actual base, masking a refusal on every real launch. Keep the exact-address tests and add a separate fixture with the kernel ABI shapes. Require a read-only PLATFORM_NODES object in slot 36 and compare the expected nodes against its records before mapping MMIO. Refuse a missing or truncated table, overlapping pages, invalid rights and oversized grants. The station cannot determine the provenance of two equal-size MMIO capabilities from the table alone. Binding them to the right slots is init's responsibility. No ABI change is needed. The firmware, init binding and driver launch on the phone are still outstanding.
 
 ## Acceptance criteria
 

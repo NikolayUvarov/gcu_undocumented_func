@@ -52,9 +52,7 @@ pub const SLOT_IRQ_GLINK: usize = 22;
 pub const SLOT_IRQ_SMP2P: usize = 23;
 pub const SLOT_IRQ_CE_FIRST: usize = 24;
 
-/// Capability kind constants mirrored from `common/abi.rs` so host tests need no `libmind`.
-pub const KIND_MMIO: usize = 8;
-pub const KIND_DMA: usize = 3;
+pub use crate::abi::{CAP_KIND_DMA as KIND_DMA, CAP_KIND_MMIO as KIND_MMIO};
 
 /// Expected region specification for strict machine verification.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,16 +62,15 @@ pub struct ExpectedRegion {
     pub base: usize,
     pub size: usize,
     pub allow_dma: bool,
-    pub exact_size: bool,
 }
 
 /// All five mandatory JR510 regions that must match before `wcn_wifi` touches any register.
 pub const MANDATORY_REGIONS: &[ExpectedRegion] = &[
-    ExpectedRegion { name: "rpm-msg-ram", slot: SLOT_RPM_RAM, base: RPM_MSG_RAM_BASE, size: RPM_MSG_RAM_SIZE, allow_dma: false, exact_size: true },
-    ExpectedRegion { name: "smem", slot: SLOT_SMEM, base: SMEM_BASE, size: SMEM_SIZE, allow_dma: false, exact_size: true },
-    ExpectedRegion { name: "tcsr-mutex", slot: SLOT_TCSR, base: TCSR_MUTEX_BASE, size: TCSR_MUTEX_MIN_SIZE, allow_dma: false, exact_size: false },
-    ExpectedRegion { name: "apcs-ipc", slot: SLOT_APCS, base: APCS_IPC_PAGE_BASE, size: APCS_IPC_MIN_SIZE, allow_dma: false, exact_size: false },
-    ExpectedRegion { name: "wlan-msa", slot: SLOT_MSA, base: WLAN_MSA_BASE, size: WLAN_MSA_SIZE, allow_dma: true, exact_size: true },
+    ExpectedRegion { name: "rpm-msg-ram", slot: SLOT_RPM_RAM, base: RPM_MSG_RAM_BASE, size: RPM_MSG_RAM_SIZE, allow_dma: false },
+    ExpectedRegion { name: "smem", slot: SLOT_SMEM, base: SMEM_BASE, size: SMEM_SIZE, allow_dma: false },
+    ExpectedRegion { name: "tcsr-mutex", slot: SLOT_TCSR, base: TCSR_MUTEX_BASE, size: TCSR_MUTEX_MIN_SIZE, allow_dma: false },
+    ExpectedRegion { name: "apcs-ipc", slot: SLOT_APCS, base: APCS_IPC_PAGE_BASE, size: APCS_IPC_MIN_SIZE, allow_dma: false },
+    ExpectedRegion { name: "wlan-msa", slot: SLOT_MSA, base: WLAN_MSA_BASE, size: WLAN_MSA_SIZE, allow_dma: true },
 ];
 
 pub const OPTIONAL_CE_REGION: ExpectedRegion = ExpectedRegion {
@@ -82,10 +79,9 @@ pub const OPTIONAL_CE_REGION: ExpectedRegion = ExpectedRegion {
     base: ICNSS_CE_BASE,
     size: ICNSS_CE_SIZE,
     allow_dma: false,
-    exact_size: true,
 };
 
-/// Observed capability slot metadata from `cap_info(slot)`.
+/// Slot kind and length with a base from the checked platform table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SlotGrant {
     pub kind: usize,
@@ -98,6 +94,8 @@ pub enum GuardError {
     BadCompatible,
     WrongKind(&'static str),
     WrongBase(&'static str, usize),
+    BadTable(&'static str),
+    BadDma(&'static str),
     WrongSize(&'static str, usize),
 }
 
@@ -106,9 +104,76 @@ pub fn verify_region(grant: SlotGrant, expected: &ExpectedRegion) -> Result<(), 
     let kind_ok = grant.kind == KIND_MMIO || (expected.allow_dma && grant.kind == KIND_DMA);
     if !kind_ok { return Err(GuardError::WrongKind(expected.name)); }
     if grant.base != expected.base { return Err(GuardError::WrongBase(expected.name, grant.base)); }
-    let size_ok = if expected.exact_size { grant.size == expected.size } else { grant.size >= expected.size };
-    if !size_ok { return Err(GuardError::WrongSize(expected.name, grant.size)); }
+    if grant.size != expected.size { return Err(GuardError::WrongSize(expected.name, grant.size)); }
     Ok(())
+}
+
+// The kernel withholds MMIO addresses in cap_info. Only init can bind each slot to its node.
+pub const SLOT_NODE_TABLE: usize = 36;
+
+pub fn table_slot((kind, rights, size): (usize, usize, usize)) -> bool {
+    let max = core::mem::size_of::<crate::abi::PlatformNodes>() +
+        crate::abi::PLATFORM_NODES_MAX * core::mem::size_of::<crate::abi::PlatformNode>();
+    kind == crate::abi::CAP_KIND_MEMORY && rights == crate::abi::CAP_READ as usize &&
+        size != 0 && size % 4096 == 0 && size <= max.next_multiple_of(4096)
+}
+
+fn node_compatible(region: &ExpectedRegion) -> &'static [u8] {
+    match region.slot {
+        SLOT_RPM_RAM => b"qcom,rpm-msg-ram",
+        SLOT_SMEM => b"qcom,smem",
+        SLOT_TCSR => b"syscon",
+        SLOT_APCS => b"jlq,jr510-apcs-global",
+        SLOT_MSA => b"mind,jr510-wlan-msa",
+        _ => COMPATIBLE.as_bytes(),
+    }
+}
+
+// Verify a complete table and a single matching range per grant, including page aliases.
+fn table_base(table: &[u8], expected: &ExpectedRegion) -> Result<usize, GuardError> {
+    let bad = GuardError::BadTable(expected.name);
+    let (header, records) = crate::nodes::read(table).ok_or(bad)?;
+    if header.left_out != 0 || header.count as usize > crate::abi::PLATFORM_NODES_MAX {
+        return Err(bad);
+    }
+    let start = expected.base as u64;
+    let end = start + expected.size as u64;
+    let mut found = None;
+    for node in records {
+        let regs = node.regs.get(..usize::from(node.reg_count)).ok_or(bad)?;
+        for &[addr, len] in regs {
+            let limit = addr.checked_add(len).ok_or(bad)?;
+            if addr >= end || limit <= start { continue; }
+            if found.is_some() || node.compatible() != node_compatible(expected) ||
+                node.flags != 0 || regs.len() != 1 || len != expected.size as u64 {
+                return Err(bad);
+            }
+            found = Some(addr as usize);
+        }
+    }
+    found.ok_or(bad)
+}
+
+/// Cross-check the table and the actual slot shape. The table cannot attest a slot's provenance.
+pub fn verify_handoff(
+    compatible: &str, table: &[u8], query: impl Fn(usize) -> (usize, usize, usize),
+    dma_base: impl Fn(usize) -> Option<usize>,
+) -> Result<bool, GuardError> {
+    if compatible != COMPATIBLE { return Err(GuardError::BadCompatible); }
+    let check = |region: &ExpectedRegion| {
+        let (kind, hidden, size) = query(region.slot);
+        if hidden != 0 { return Err(GuardError::WrongBase(region.name, hidden)); }
+        let base = table_base(table, region)?;
+        verify_region(SlotGrant { kind, base, size }, region)?;
+        if kind == KIND_DMA && dma_base(region.slot) != Some(region.base) {
+            return Err(GuardError::BadDma(region.name));
+        }
+        Ok(())
+    };
+    for region in MANDATORY_REGIONS { check(region)?; }
+    if query(OPTIONAL_CE_REGION.slot) == (crate::abi::CAP_KIND_NONE, 0, 0) { return Ok(false); }
+    check(&OPTIONAL_CE_REGION)?;
+    Ok(true)
 }
 
 /// Verifies the compatible string and every mandatory JR510 region grant.

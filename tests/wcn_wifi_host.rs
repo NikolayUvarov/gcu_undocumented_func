@@ -3,6 +3,8 @@
 //! Host models only; nothing here has run on the phone (MC-12.1, MC-12.2).
 #![allow(dead_code)]
 
+#[path = "../common/abi.rs"] mod abi;
+#[path = "../common/nodes.rs"] mod nodes;
 #[path = "../qcom_ipc/src/shm.rs"]
 pub mod shm;
 #[path = "../qcom_ipc/src/rpm.rs"]
@@ -85,6 +87,74 @@ fn jr510_guard_accepts_only_exact_poco_c40_regions() {
         }),
         Err(GuardError::WrongKind("apcs-ipc"))
     );
+}
+
+fn node_table(smem: usize, ce: bool) -> nodes::Nodes {
+    let mut t = nodes::Nodes::new();
+    for (name, base, len) in [
+        ("qcom,rpm-msg-ram", RPM_MSG_RAM_BASE, RPM_MSG_RAM_SIZE),
+        ("qcom,smem", smem, SMEM_SIZE),
+        ("syscon", TCSR_MUTEX_BASE, TCSR_MUTEX_MIN_SIZE),
+        ("jlq,jr510-apcs-global", APCS_IPC_PAGE_BASE, APCS_IPC_MIN_SIZE),
+        ("mind,jr510-wlan-msa", WLAN_MSA_BASE, WLAN_MSA_SIZE),
+    ] {
+        assert!(t.add(name.as_bytes(), 0, &[(base as u64, len as u64)], &[]));
+    }
+    if ce { assert!(t.add(b"qcom,icnss", 0, &[(0x2c80_0000, 0x800000)], &[])); }
+    t
+}
+
+fn hidden_slot(s: usize) -> (usize, usize, usize) {
+    if s == abi::SLOT_DEV0 { return (abi::CAP_KIND_MMIO, 0, 0x800000); }
+    let g = jr510_slot(s);
+    (g.kind, 0, g.size)
+}
+
+#[test]
+fn jr510_handoff_uses_real_cap_info_shapes_and_checks_the_independent_table() {
+    use jr510::{table_slot, verify_handoff};
+    assert!(table_slot((abi::CAP_KIND_MEMORY, abi::CAP_READ as usize, 4096)));
+    for invalid in [(2, 3, 4096), (2, 1, 0), (2, 1, usize::MAX), (8, 1, 4096), (2, 1, 0x100000)] {
+        assert!(!table_slot(invalid));
+    }
+    let t = node_table(SMEM_BASE, true);
+    let bytes = t.as_bytes();
+    let dma = |s| (s == SLOT_MSA).then_some(WLAN_MSA_BASE);
+    assert_eq!(verify_handoff(COMPATIBLE, bytes, hidden_slot, dma), Ok(true));
+    assert!(verify_handoff("wrong", bytes, hidden_slot, dma).is_err());
+    assert!(verify_handoff(COMPATIBLE, bytes, hidden_slot, |_| None).is_err());
+    assert!(verify_handoff(COMPATIBLE, bytes, hidden_slot, |_| Some(0xb7000000)).is_err());
+    for slot in [SLOT_APCS, SLOT_MSA, SLOT_RPM_RAM, SLOT_SMEM, SLOT_TCSR, abi::SLOT_DEV0] {
+        for field in 0..3 {
+            let bad = |s| {
+                let (k, base, size) = hidden_slot(s);
+                if slot != s { return (k, base, size); }
+                match field { 0 => (abi::CAP_KIND_MEMORY, base, size), 1 => (k, 1, size), _ => (k, base, size + 4096) }
+            };
+            assert!(verify_handoff(COMPATIBLE, bytes, bad, dma).is_err());
+        }
+    }
+    let bare = node_table(SMEM_BASE, false);
+    assert!(verify_handoff(COMPATIBLE, bare.as_bytes(), hidden_slot, dma).is_err());
+    let no_ce = |s| if s == abi::SLOT_DEV0 { (0, 0, 0) } else { hidden_slot(s) };
+    assert_eq!(verify_handoff(COMPATIBLE, bare.as_bytes(), no_ce, dma), Ok(false));
+}
+
+#[test]
+fn jr510_handoff_refuses_malformed_tables_and_aliases_before_mmio() {
+    let check = |bytes: &[u8]| jr510::verify_handoff(COMPATIBLE, bytes, hidden_slot, |_| Some(WLAN_MSA_BASE));
+    let mut t = node_table(SMEM_BASE, true);
+    let mut b = t.as_bytes().to_vec();
+    assert!(check(&b[..b.len()-1]).is_err());
+    put_word(&mut b, 4, 1);
+    assert!(check(&b).is_err());
+    assert!(check(node_table(SMEM_BASE + 4096, true).as_bytes()).is_err());
+    assert!(check(node_table(0x40000000, true).as_bytes()).is_err());
+    t.add(b"jlq,busmon", 0, &[(jr510::APCS_IPC_REG_ADDR as u64, 4)], &[]);
+    assert!(check(t.as_bytes()).is_err());
+    let mut t = node_table(SMEM_BASE, true);
+    t.add(b"qcom,smem", 0, &[(SMEM_BASE as u64, SMEM_SIZE as u64)], &[]);
+    assert!(check(t.as_bytes()).is_err());
 }
 
 #[test]
