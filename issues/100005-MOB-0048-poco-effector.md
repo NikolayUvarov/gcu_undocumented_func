@@ -1,6 +1,6 @@
 # 100005-MOB-0048 — Effector on the POCO C40, from a Live heartbeat to an acknowledged signed trial
 
-**Type:** tooling, device integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-15) · **Blocked by:** 100005-KRN-0383 review, [station](100005-MOB-0057-poco-station.md) and [durable trials](100005-MOB-0056-poco-trial.md) · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-6.5, MC-12.1, MC-12.3
+**Type:** tooling, device integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-15) · **Blocked by:** [station](100005-MOB-0057-poco-station.md) and [durable trials](100005-MOB-0056-poco-trial.md) · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-6.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -19,7 +19,8 @@ A JR510 RAM volume starts without a dedicated Effector profile. A phone visible 
 - [x] On this POCO over USB, verify addressing, pinned HTTPS registration, accepted heartbeat, log collection and a response to update check.
 - [x] Verify a signed release offer on the handset over the wired bench.
 - [ ] Repeat on Wi-Fi after association.
-- [ ] On persistent storage only, verify a confirmed signed trial and a failed trial returning to the previous version. A Live boot must not claim activation.
+- [x] On persistent storage verify a confirmed signed trial and final server acknowledgement.
+- [ ] Verify a failed trial returning to the previous version on the handset. A Live boot must not claim activation.
 
 ## Progress (2026-12-15)
 
@@ -50,3 +51,5 @@ The earlier unsupported check was at 91ebb8029. [Discovery](100005-MOB-0055-poco
 ## Wired handset evidence (2026-12-15)
 
 The [USB run](../issues-done/100005-MOB-0060-poco-usb-net.done) reached the live Effector server. The physical POCO received the exact update check and replied no-source as required on the Live profile. The agent also returned the ring log with a matching digest. In mob61-01 the phone checked the local signed stable catalog over the same wire, reporting offer 2 to Live version 0 with no download. The first session pin verified at 4.271 s and registration was accepted at 4.342 s. The relay counted 473 frames from the handset and 479 back with no invalid, refused or overflow frames. The separate [removable trial](100005-MOB-0061-poco-sd-trial.md) tracks actual installation. Wireless association remains open.
+
+The [physical SD results](100005-MOB-0061-poco-sd-trial.md) supersede the Live limitations for the wired bench. The same endpoint confirmed 3 A and 4 B with completed acknowledgements, including a 30-second queue and a 279-second execution. This depends on the EFF admission-time candidate for the short queue. The USB host remains necessary. The heartbeat gap during synchronous work is tracked separately in requests-EFF.md.

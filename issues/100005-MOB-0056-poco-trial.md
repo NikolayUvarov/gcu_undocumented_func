@@ -1,6 +1,6 @@
 # 100005-MOB-0056 — POCO C40 pre-boot trial accounting on removable media
 
-**Type:** boot reliability · **Owner:** MOB, delegated UPD blocker only · **Priority:** P1 · **Status:** in progress · **Blocked by:** JR510 EFI writes for device evidence · **Roadmap:** H / 100005 · **Constitution:** MC-9.1, MC-9.3, MC-12.1, MC-12.3
+**Type:** boot reliability · **Owner:** MOB, delegated UPD blocker only · **Priority:** P1 · **Status:** in progress · **Blocked by:** physical failed trial and fallback · **Roadmap:** H / 100005 · **Constitution:** MC-9.1, MC-9.3, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -23,6 +23,8 @@ The loader now closes the flushed record and checks the exact bytes on reopening
 The [staged SD run](../issues-done/100005-MOB-0059-poco-staged-sd.done) verified a native sector-zero read after U-Boot initialized the removable host. Live had no update zone. This leaves the EFI writer, signed slot layout and reboot evidence open.
 
 The four-CPU AArch64 QEMU effector-update group on the USB-enabled build at 2ba7e8d68 used a different device and backend. It covered refusal with remote-update off, a 38,523,334-byte interrupted and resumed download, staging and application in 75 s, then confirmation of release 6 in B and the final reply.
+
+The [physical SD trial](100005-MOB-0061-poco-sd-trial.md) reached the newer confirmed records with sequences 4, 7 and 10 for releases 2, 3 and 4 respectively. On each run the boot was initially unconfirmed. Only after an accepted server heartbeat did init confirm and the updater report the on-disk record. Forced failure and physical fallback are still outstanding.
 
 ## Related
 
