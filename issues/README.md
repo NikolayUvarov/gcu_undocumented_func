@@ -201,7 +201,6 @@ Tracks work in parallel; open tracks can be taken now. Their codes, ranges, owne
 | [100005-MOB-0029](100005-MOB-0029-poco-c40-test-cycle.md) | The POCO C40 with no hands: MIND's volume in `vendor_boot_a` as the stock bootloader's ramdisk, started live by U-Boot, back to fastboot by itself; `run-on-phone.sh` for the phone's agents; then USB (DWC2 OTG) and init's grants | `MOB` | P1 | — | H / 100005 |
 | [100005-MOB-0030](100005-MOB-0030-poco-c40-pmic-service.md) | `spmi_pmic`: the one owner of the POCO C40's SPMI arbiter, `pmic.wit` 1.0, each client refused by its badge (the keys read PON and GPIO 5, init writes the reboot reason); host tests done, the phone's run open | `MOB` | P1 | — | H / 100005 |
 | [100005-MOB-0068](100005-MOB-0068-poco-touch-wcn.md) | POCO C40 enrolled SD with touch and optional WCN | `MOB` | P1 | MOB-0069 and physical checks | H / 100005 |
-| [100005-MOB-0067](100005-MOB-0067-poco-radio-files.md) | POCO C40 release firmware on the enrolled touch SD | `MOB` | P1 | Physical transfer and restart | H / 100005 |
 | [100005-MOB-0066](100005-MOB-0066-poco-enrolled-touch.md) | POCO C40 touch on an enrolled card | `MOB` | P1 | Physical panel and restart checks | H / 100005 |
 | [100005-MOB-0069](100005-MOB-0069-poco-panel-station.md) | POCO C40 touch and station in one signed slot | `MOB` | P1 | MOB-0068, MOB-0057 and KRN review | H / 100005 |
 | [100005-MOB-0065](100005-MOB-0065-poco-station-service.md) | POCO C40 WCN station endpoint and boot order | `MOB` | P1 | MOB-0057 and MOB-0064 | H / 100005 |
@@ -612,6 +611,7 @@ Requests that wait for a track to number them: [requests-BLT.md](requests-BLT.md
 
 | № | Task | Result |
 |---|---|---|
+| [100005-MOB-0067](../issues-done/100005-MOB-0067-poco-radio-files.done) | POCO C40 release files on the enrolled card | Verified installation, independent restart, touch polling and a confirmed wired update to 11 A |
 | [100005-MOB-0050](../issues-done/100005-MOB-0050-poco-repeated-survey.done) | POCO C40 bounded passive rescans on one WCN3990 session | Two three-round runs with one WMI start each, USB logs and timed return (2026-12-15) |
 | [100005-MOB-0051](../issues-done/100005-MOB-0051-poco-station-channel.done) | POCO C40 passive station channel start and stop after a survey | Channel 8 accepted and stopped on the handset, no network association (2026-12-15) |
 | [100005-MOB-0060](../issues-done/100005-MOB-0060-poco-usb-net.done) | POCO C40 wired Effector bench over USB | Pinned HTTPS, accepted heartbeat, verified log and no-source response on physical POCO (2026-12-15) |

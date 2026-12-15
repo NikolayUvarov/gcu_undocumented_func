@@ -1,6 +1,6 @@
-# 100005-MOB-0067 — POCO C40 release firmware on the enrolled touch SD
+# 100005-MOB-0067 — POCO C40 release firmware on the enrolled touch SD — done
 
-**Type:** boot · **Owner:** MOB · **Priority:** P1 · **Status:** in progress · **Blocked by:** physical transfer and restart · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1, MC-12.3
+**Type:** boot · **Owner:** MOB · **Priority:** P1 · **Status:** done (2026-12-15) · **Blocked by:** none · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -19,7 +19,7 @@ The personalized microSD needs three fixed release artifacts before independent 
 
 ## Related
 
-[Touch boot](100005-MOB-0066-poco-enrolled-touch.md) · 100005-MOB-0064 · 100005-MOB-0057
+[Touch boot](../issues/100005-MOB-0066-poco-enrolled-touch.md) · 100005-MOB-0064 · 100005-MOB-0057
 
 ## Progress
 
@@ -33,5 +33,9 @@ The personalized microSD needs three fixed release artifacts before independent 
   The sanitized FAT16 model covered space, wrong geometry, mismatched copies,
   existing files, changed enrollment, corrupted inputs, readback and short writes.
   The compiled DTB passed the enrolled SD test and a touch parse using 58eded294.
-- The actual card's free space and the handset transfer remain separate tests.
-  The two slot sizes alone are insufficient to establish free space.
+
+## Resolution
+
+The dedicated installer in `tools/jr510_uboot/` ran on the enrolled test handset at 19:54 UTC. The three-file install passed its FAT, enrollment, free-space and readback checks. The owner-only files went directly to the written card. They are outside the MIND release and repository.
+
+The handset continued into 10 B, with Novatek LV 0x16 and USB DHCP and pinned HTTPS. A signed Effector operation then restarted it into 11 A without host boot commands or another transfer window. The server acknowledged success at 20:11:39 UTC. The ring reported 720 by 1650 input at 10 ms, buttons at 20 ms and confirmed record 29, fallback B. This release-file installer omits the modem. Radio handoff remains in MOB-0068.
