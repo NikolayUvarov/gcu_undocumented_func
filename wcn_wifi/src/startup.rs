@@ -584,7 +584,23 @@ impl Startup {
             }
             self.rx = p.index + 1;
             if self.survey.is_some() {
-                self.survey_rx(n)?;
+                if let Err(e) = self.survey_rx(n) {
+                    #[cfg(not(test))]
+                    if let Some(run) = self.survey.as_ref() {
+                        let u = |i: usize| self.frame[..n].get(i..i+4)
+                            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).unwrap_or(0);
+                        let id = u(8) & 0xffffff;
+                        let tag = u(12) >> 16;
+                        mind::println!("[WCN_WIFI] SURVEY FAILURE CE2={} N={} EP={} ID={:x} TAG={} ROUND={} SENT={} TUNED={} CREDIT={}",
+                            self.rx, n, self.frame[0], id, tag, run.round+1, run.sent, run.tuned, self.htc.credits(1));
+                        if id == wmi::WMI_MGMT_RX_EVENTID && tag == wmi::TAG_STRUCT_MGMT_RX_HDR as u32 && n >= 56 {
+                            mind::println!("[WCN_WIFI] MGMT CH={} LEN={} STATUS={:x}", u(16), u(32), u(36));
+                        } else if id == wmi::WMI_SCAN_EVENTID && tag == wmi::TAG_STRUCT_SCAN_EVENT as u32 && n >= 40 {
+                            mind::println!("[WCN_WIFI] SCAN TYPE={} REASON={} FREQ={} REQ={:x} ID={:x}", u(16), u(20), u(24), u(28), u(32));
+                        }
+                    }
+                    return Err(e);
+                }
                 if self.state == State::SurveyDone {
                     return Ok(());
                 }
