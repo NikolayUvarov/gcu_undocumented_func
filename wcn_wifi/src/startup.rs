@@ -229,16 +229,17 @@ impl Startup {
         n: usize,
         now: usize,
     ) -> Result<(), Error> {
-        let (number, ring, data, _, mut limit) = pipe.layout();
+        let (number, ring, data, slots, mut limit) = pipe.layout();
         if matches!(pipe, Pipe::Receive) && self.survey.is_some() {
-            limit = 63;
+            limit = 256;
         }
         let (wr, rd) = pipe.registers();
         let ce = ce_base(number);
         if i >= limit || n > BUF || (n == 0) != matches!(pipe, Pipe::Receive | Pipe::HttRx) {
             return Err(Error::Limit);
         }
-        if io.read32(ce + wr) != i as u32 || io.read32(ce + rd) != i as u32 {
+        let slot = i % slots;
+        if io.read32(ce + wr) != slot as u32 || io.read32(ce + rd) != slot as u32 {
             return Err(Error::Index);
         }
         // One in flight. A buffer is reusable only after its previous descriptor completed.
@@ -248,13 +249,13 @@ impl Startup {
             word[..bytes.len()].copy_from_slice(bytes);
             dma.store(buf + 4 * j, u32::from_le_bytes(word));
         }
-        let desc = ring + 16 * i;
+        let desc = ring + 16 * slot;
         dma.store(desc, (dma.base() + buf as u64) as u32);
         dma.store(desc + 4, 0);
         dma.store(desc + 8, n as u32);
         dma.store(desc + 12, 0);
         dma.barrier();
-        io.write32(ce + wr, i as u32 + 1);
+        io.write32(ce + wr, ((slot + 1) % slots) as u32);
         if matches!(pipe, Pipe::HttRx) {
             return Ok(());
         }
@@ -494,15 +495,16 @@ impl Startup {
         {
             return Err(Error::Timeout);
         }
-        let (number, ring, data, _, _) = p.pipe.layout();
+        let (number, ring, data, slots, _) = p.pipe.layout();
         let (wr, rd) = p.pipe.registers();
         let ce = ce_base(number);
-        let next = p.index + 1;
+        let slot = p.index % slots;
+        let next = (slot + 1) % slots;
         if io.read32(ce + wr) != next as u32 {
             return Err(Error::Index);
         }
         let done = io.read32(ce + rd) as usize;
-        if done == p.index {
+        if done == slot {
             return Ok(());
         }
         if done != next {
@@ -522,7 +524,7 @@ impl Startup {
         }
         if matches!(p.pipe, Pipe::Receive | Pipe::HttRx) {
             let buf = data + (p.index % RX_LIMIT) * BUF;
-            let desc = ring + p.index * 16;
+            let desc = ring + slot * 16;
             let n = (dma.load(desc + 8) & 0xffff) as usize;
             if !(8..=BUF).contains(&n)
                 || dma.load(desc) as u64 != dma.base() + buf as u64
@@ -536,7 +538,7 @@ impl Startup {
             if matches!(p.pipe, Pipe::HttRx) {
                 return self.htt_reply(io, dma, n, now);
             }
-            self.rx = next;
+            self.rx = p.index + 1;
             if self.survey.is_some() {
                 self.survey_rx(n)?;
                 if self.state == State::SurveyDone {

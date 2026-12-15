@@ -37,6 +37,8 @@ static void check_survey(void)
 
 	u8 version[12] = {2, 0, 4, 0, 0, 0, 0, 0, 0, 11, 3, 0};
 
+	assert(wcn_rx_slot(0) == 0 && wcn_rx_slot(63) == 63);
+	assert(wcn_rx_slot(64) == 0 && wcn_rx_slot(255) == 63);
 	assert(sizeof(htt_version) == 12 && htt_version[0] == 2 && get16(htt_version + 2) == 4);
 	assert(!get32(htt_version + 8));
 	assert(sizeof(htt_ring) == 56 && htt_ring[0] == 2 && htt_ring[5] == 1);

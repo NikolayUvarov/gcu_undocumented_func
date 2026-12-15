@@ -408,10 +408,14 @@ fn fresh() -> (Startup, Bank, Memory) {
 
 fn receive(s: &mut Startup, io: &mut Bank, m: &mut Memory, pkt: &[u8]) -> State {
     let n = io.read32(ce_base(2) + REG_DR_WR_INDEX);
-    assert_eq!(n, 1 + io.read32(ce_base(2) + REG_CURRENT_DRRI));
-    let desc = 16 * (n as usize - 1);
+    let slot = io.read32(ce_base(2) + REG_CURRENT_DRRI);
+    assert_eq!(n, (slot + 1) % 64);
+    let desc = 16 * slot as usize;
     let data = m.load(desc) as usize - m.base() as usize;
-    assert_eq!(data, 8192 + 2048 * ((n as usize - 1) % 12));
+    let logical = *io.0.entry(usize::MAX).or_insert(0);
+    assert_eq!(logical % 64, slot);
+    assert_eq!(data, 8192 + 2048 * (logical as usize % 12));
+    io.0.insert(usize::MAX, logical + 1);
     for (i, word) in pkt.chunks_exact(4).enumerate() {
         m.store(data + i * 4, u32::from_le_bytes(word.try_into().unwrap()));
     }
@@ -664,6 +668,60 @@ fn survey_tracks_ep0_credits_dwell_and_controlled_payload_reuse() {
     assert_eq!(s.radio.joined_bssid, 0);
     assert!(s.radio.heard().is_empty());
     assert_eq!(s.survey(&mut io, &mut m, 11), Err(CeError::Busy));
+}
+
+fn test_beacon(channel: u32, counter: u8) -> Vec<u8> {
+    let mut frame = [0u8; 44];
+    frame[0] = 0x80;
+    frame[16] = 2;
+    frame[21] = counter;
+    frame[36..].copy_from_slice(&[0, 3, b'l', b'a', b'b', 3, 1, channel as u8]);
+    let mut header = [0u8; 40];
+    put_word(&mut header, 0, channel);
+    put_word(&mut header, 4, 42);
+    put_word(&mut header, 16, frame.len() as u32);
+    let mut msg = [0; 128];
+    let mut w = WmiWriter::new(&mut msg, WMI_MGMT_RX_EVENTID).unwrap();
+    w.tlv(TAG_STRUCT_MGMT_RX_HDR, &header).unwrap().tlv(TAG_ARRAY_BYTE, &frame).unwrap();
+    let len = w.finish();
+    htc_packet(1, &msg[..len])
+}
+
+#[test]
+fn survey_reuses_only_completed_ce2_slots_and_keeps_unique_networks_across_wrap() {
+    let (mut s, mut io, mut m) = begin_survey();
+    assert_eq!(receive(&mut s, &mut io, &mut m, &survey_scan_event(1, 0)), State::Running);
+    let mut logical = io.read32(ce_base(2) + REG_CURRENT_DRRI) as usize;
+    for channel in [1, 6, 8, 11] {
+        let freq = 2407 + 5 * channel;
+        assert_eq!(receive(&mut s, &mut io, &mut m, &survey_scan_event(8, freq)), State::Running);
+        logical += 1;
+        for _ in 0..42 {
+            let slot = logical % 64;
+            assert_eq!(m.load(slot * 16), m.base() as u32 + 8192 + (logical % 12) as u32 * 2048);
+            assert_eq!(receive(&mut s, &mut io, &mut m, &test_beacon(channel, channel as u8)), State::Running);
+            logical += 1;
+        }
+    }
+    assert!(logical > 128);
+    assert_eq!(receive(&mut s, &mut io, &mut m, &survey_scan_event(2, 0)), State::SurveyDone);
+    assert_eq!(s.radio.heard().len(), 4);
+    assert_eq!(s.radio.pop_event(), Some(RadioEvent::ScanDone));
+    assert_eq!(s.radio.joined_bssid, 0);
+}
+
+#[test]
+fn survey_stops_at_the_logical_limit_across_multiple_wraps() {
+    let (mut s, mut io, mut m) = begin_survey();
+    assert_eq!(receive(&mut s, &mut io, &mut m, &survey_scan_event(1, 0)), State::Running);
+    assert_eq!(receive(&mut s, &mut io, &mut m, &survey_scan_event(8, 2412)), State::Running);
+    let first = io.read32(ce_base(2) + REG_CURRENT_DRRI);
+    for i in first..256 {
+        let state = receive(&mut s, &mut io, &mut m, &test_beacon(1, 1));
+        assert_eq!(state, if i == 255 { State::Failed(CeError::Limit) } else { State::Running });
+    }
+    assert_eq!(io.read32(ce_base(2) + REG_DR_WR_INDEX), 0);
+    assert!(s.radio.pop_event().is_none());
 }
 
 #[test]

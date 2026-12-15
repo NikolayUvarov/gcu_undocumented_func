@@ -2,6 +2,12 @@
 #ifndef MIND_HTC_PROBE_H
 #define MIND_HTC_PROBE_H
 
+/* One outstanding RX buffer and a bounded logical count across descriptor wrap. */
+static u32 wcn_rx_slot(u32 index)
+{
+	return index & 63;
+}
+
 /* The firmware owns the other half of each CE. Check it before publishing any DMA address. */
 static bool htc_peer_ring(u32 base, u32 high, u32 count, u32 expected)
 {
