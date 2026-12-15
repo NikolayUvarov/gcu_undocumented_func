@@ -13,13 +13,19 @@ Use [KRN-0382](100005-KRN-0382-a-menu-key-code.md) and [DRV-0144](100005-DRV-014
 ## Acceptance criteria
 
 - Hold Power for 2–5 seconds at the prompt and in wm. One menu opens, with no command on release. A lent dark backlight must wake before the key is sent.
-- Volume up and down wrap the highlight. Hold Power again to choose. Exit and 30 seconds idle close the menu. Shutdown and reboot require an additional hold, with either volume key cancelling confirmation.
+- Volume up and down wrap the highlight. Tap Power to choose (maintainer correction, 2026-12-15). Another hold alone does not select a normal item. Exit and 30 seconds idle close the menu. Shutdown and reboot require an additional hold, with either volume key cancelling confirmation.
 - Start wm or return to the one already running. Show read-only checks of the phone's keys, microSD, display and touch services. Log each executed choice. Do not answer a pending passphrase, secret or flow question.
 - Exercise the state machine on the host and check the local keys and screen on the phone.
 
 ## Progress
 
 The integration builds for AArch64 and x86-64. The checks read service state and the most recent log entries directly, avoiding a writable script or a dependency on a mounted card. The DSI path is conditional on init granting the host and a backlight level. No new boot handoff or syscall interface here. Phone evidence and APP review remain open.
+
+### Handset and revised selection (2026-12-15)
+
+The maintainer saw the menu and then the desktop on the POCO C40 in trial 8. The bench camera also showed the transition at about 18:35 UTC. That run used a second hold for selection. It is evidence for opening and launching wm only, not for the revised tap.
+
+The maintainer then requested a short tap to select. Hold Power for two seconds to open, tap to select and keep the extra hold only for confirming a shutdown or reboot. Outside the menu the short press keeps its attention or backlight function. The driver uses the existing Shift+Menu chord for the focus owner only. The shell ignores the chord outside an active menu or during a credential or consent question. There is no Enter event or ABI change. The optional DSI backlight path follows the side keys and timeout locally and cannot observe a cancellation from another input source. No DSI grant was present on trial 8.
 
 ## Related
 

@@ -3,7 +3,7 @@ use crate::keymenu::{Item, Menu, Press, ITEMS};
 use crate::{flowctl, passctl, secretctl, Shell};
 use core::fmt::Write;
 use mind::gfx::Screen;
-use mind::input::Code;
+use mind::input::{Code, Key};
 
 pub fn draw(screen: Screen, menu: Menu) {
     let (w, h) = (screen.width, screen.height);
@@ -24,7 +24,7 @@ pub fn draw(screen: Screen, menu: Menu) {
         line(2 + i * 2, item.name(), fg, bg);
     }
     line(12, if menu.confirm { "Volume cancels" } else { "Volume +/- moves" }, light, dark);
-    line(14, if menu.confirm { "Hold Power 2s to confirm" } else { "Hold Power 2s to select" }, accent, dark);
+    line(14, if menu.confirm { "Hold Power 2s to confirm" } else { "Tap Power to select" }, accent, dark);
 }
 
 // A local prompt for credentials or a user's consent always takes priority.
@@ -33,14 +33,18 @@ pub fn allowed(shell: &Shell) -> bool {
         && !passctl::waits_on(shell, shell.shown) && !flowctl::waits_on(shell, shell.shown) && !secretctl::waits_on(shell, shell.shown)
 }
 
-pub fn key(shell: &mut Shell, menu: &mut Option<Menu>, code: Code, now: u64) -> bool {
-    let press = match code {
-        Code::Menu => Press::Power,
+pub fn key(shell: &mut Shell, menu: &mut Option<Menu>, key: Key, now: u64) -> bool {
+    let press = match key.code() {
+        Code::Menu => match mind::abi::event_mods(key.0) {
+            0 => Press::Hold,
+            mind::abi::MOD_SHIFT if menu.is_some() => Press::Tap,
+            _ => return true,
+        },
         Code::VolumeUp if menu.is_some() => Press::Up,
         Code::VolumeDown if menu.is_some() => Press::Down,
         _ => { *menu = None; return false; }
     };
-    if !allowed(shell) { *menu = None; return false; }
+    if !allowed(shell) { *menu = None; return key.code() == Code::Menu; }
     if menu.is_none() { mind::println!("[SHELL] KEY MENU OPEN"); }
     let Some(item) = Menu::press(menu, press, now) else { return true };
     mind::println!("[SHELL] KEY MENU: {}", item.name());
