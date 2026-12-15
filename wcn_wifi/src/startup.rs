@@ -593,6 +593,17 @@ impl Startup {
                     .next_tlv()
                     .map_err(|_| Error::Protocol)?
                     .ok_or(Error::Protocol)?;
+                #[cfg(not(test))]
+                if id == wmi::WMI_VDEV_START_RESP_EVENTID && tag == 40 && head.len() >= 16 {
+                    let u = |i: usize| head.get(i..i+4)
+                        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).unwrap_or(u32::MAX);
+                    mind::println!("[WCN_WIFI] VDEV LEN={} VDEV={} REQUEST={} TYPE={} STATUS={}",
+                        head.len(), u(0), u(4), u(8), u(12));
+                    if let Some((kind, body)) = iter.next_tlv().map_err(|_| Error::Protocol)? {
+                        mind::println!("[WCN_WIFI] VDEV EXTRA TAG={} LEN={}", kind, body.len());
+                        return Err(Error::Protocol);
+                    }
+                }
                 if id == wmi::WMI_WLAN_FREQ_AVOID_EVENTID {
                     // An empty exclusion list changes neither the channel set nor scan progress.
                     if tag == wmi::TAG_STRUCT_AVOID_FREQ_RANGES && head == [0; 4]
