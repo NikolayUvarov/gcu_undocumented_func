@@ -614,6 +614,12 @@ static int do_mind_trial(struct cmd_tbl *cmdtp, int flag, int argc, char *const 
 U_BOOT_CMD(mind_trial, 1, 0, do_mind_trial, "verify the bench card's root loader before EFI", "");
 #endif
 
+#ifdef CONFIG_MIND_SD_AUTOBOOT
+#include <fs.h>
+#include <part.h>
+#include "sd_autoboot.h"
+#endif
+
 void fastboot_oem_board(char *cmd_parameter, void *data, u32 size, char *response)
 {
 	int ret;
@@ -626,6 +632,21 @@ void fastboot_oem_board(char *cmd_parameter, void *data, u32 size, char *respons
 			fastboot_okay(NULL, response);
 		return;
 	}
+#ifdef CONFIG_MIND_SD_AUTOBOOT
+	if (cmd_parameter && !strcmp(cmd_parameter, "sd-enroll")) {
+		bool ok = (ulong)data == CONFIG_FASTBOOT_BUF_ADDR && sd_enroll(data, size);
+
+		if ((ulong)data == CONFIG_FASTBOOT_BUF_ADDR) {
+			seed_wipe(data, 128);
+			flush_dcache_range((ulong)data, (ulong)data + 128);
+		}
+		if (ok)
+			fastboot_okay("enrolled", response);
+		else
+			fastboot_fail("card enrollment refused", response);
+		return;
+	}
+#endif
 #ifdef CONFIG_MMC_WRITE
 	if (cmd_parameter && !strcmp(cmd_parameter, "sd-trial")) {
 		if (trial_packet(data, size))
@@ -756,6 +777,20 @@ int ft_board_setup(void *blob, struct bd_info *bd)
 		}
 		printf("MIND: modem authenticated, six WCN windows for the staged ISO\n");
 	}
+#ifdef CONFIG_MIND_SD_AUTOBOOT
+	if (sd_handoff) {
+		node = fdt_path_offset(blob, "/chosen");
+		sd_handoff = false;
+		if (node < 0 || reservation_error || boot_seed.state != 2 ||
+		    fdt_getprop(blob, node, "mind,sd-autoboot", NULL) ||
+		    fdt_getprop(blob, node, "mind,pmic-utc", NULL) ||
+		    fdt_setprop_empty(blob, node, "mind,sd-autoboot") ||
+		    (sd_stamp && fdt_setprop_u32(blob, node, "mind,pmic-utc", sd_stamp))) {
+			seed_wipe(&boot_seed, sizeof(boot_seed));
+			return -1;
+		}
+	}
+#endif
 	ret = seed_publish(&boot_seed, blob, set_live_seed);
 	flush_dcache_range((ulong)&boot_seed, (ulong)&boot_seed + 128);
 	return ret;
