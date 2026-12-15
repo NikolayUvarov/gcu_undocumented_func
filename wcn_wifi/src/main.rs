@@ -18,6 +18,7 @@ mod firmware;
 mod htc;
 mod jr510;
 mod modem_ram;
+mod power;
 mod replies;
 mod services;
 mod startup;
@@ -26,15 +27,13 @@ mod wmi_htt;
 
 use jr510::{
     APCS_BIT_MPSS_GLINK, APCS_BIT_MPSS_SMP2P,
-    APCS_BIT_RPM_GLINK, APCS_IPC_REG_OFFSET, FIRMWARE_VFS_PREFIX, JR510_VOTES,
+    APCS_BIT_RPM_GLINK, APCS_IPC_REG_OFFSET, FIRMWARE_VFS_PREFIX,
     SLOT_APCS, SLOT_RPM_RAM, SLOT_SMEM, SLOT_TCSR, TCSR_AP_PROC_ID, TCSR_SMEM_LOCK_OFFSET,
     WLAN_MSA_BASE, WLAN_MSA_SIZE,
 };
 use qcom_ipc::glink::{Error as GlinkError, Event as GlinkEvent, Glink, JR510_IPCRTR_INTENTS};
-use qcom_ipc::glink_rpm;
 use qcom_ipc::glink_smem;
 use qcom_ipc::qrtr::RxEvent;
-use qcom_ipc::rpm::{self, Request as RpmRequest};
 use qcom_ipc::servloc::{self, ServLoc};
 use qcom_ipc::shm::{Doorbell, Shared};
 use qcom_ipc::smem::{Smem, TcsrMutex};
@@ -221,66 +220,14 @@ fn main(_info: &'static BootInfo) {
     let Ok(mut services) = services::Services::new(backing) else { return; };
     mind::println!("{} JR510 GRANTS VERIFIED (vfs={}, ce={}, storage={}); STARTING W4 RPM VOTES", TAG, has_vfs, has_ce, ram.is_some());
 
-    // W4: glink-rpm + RPM-SMD v0 votes.
-    let Ok(mut rpm_link) = glink_rpm::open_link(MmioShared(rpm_ram), MmioBell { apcs: &apcs_mmio, bit: APCS_BIT_RPM_GLINK }) else {
-        mind::println!("{} W4: NO VALID GLINK-RPM TOC IN MESSAGE RAM", TAG);
-        return;
-    };
-    let mut rpm_glink: Glink<1024> = Glink::new(true);
-    if rpm_glink.start(&mut rpm_link).is_err() {
-        mind::println!("{} W4: FAILED TO SEND GLINK-RPM VERSION", TAG);
-        return;
-    }
-    let mut rpm_ch = None;
-    for _ in 0..2000 {
-        if let Ok(Some(GlinkEvent::VersionReady { .. })) = rpm_glink.poll_one(&mut rpm_link) {
-            if let Ok(ch) = rpm_glink.open_channel(&mut rpm_link, rpm::CHANNEL_NAME.as_bytes()) {
-                rpm_ch = Some(ch);
-            }
-        }
-        if let Some(ch) = rpm_ch {
-            if rpm_glink.is_channel_open(ch) { break; }
-        }
-        mind::time::sleep(1);
-    }
-    let Some(rpm_ch) = rpm_ch.filter(|&c| rpm_glink.is_channel_open(c)) else {
-        mind::println!("{} W4: RPM CHANNEL rpm_requests DID NOT OPEN", TAG);
-        return;
-    };
-    let mut rpm_wire = [0u8; 128];
-    for (idx, vote) in JR510_VOTES.iter().enumerate() {
-        let msg_id = (idx + 1) as u32;
-        let Ok(len) = rpm::encode_request(&RpmRequest {
-            msg_id,
-            set: vote.set,
-            resource_type: vote.resource_type,
-            resource_id: vote.resource_id,
-            kvps: vote.kvps,
-        }, &mut rpm_wire) else { mind::println!("{} W4: RPM ENCODE FAILED", TAG); return; };
-        if let Err(e) = rpm_glink.send(&mut rpm_link, rpm_ch, &rpm_wire[..len]) {
-            mind::println!("{} W4: RPM SEND FAILED {:?}", TAG, e);
-            return;
-        }
-        let mut acked = false;
-        for _ in 0..500 {
-            if let Ok(Some(GlinkEvent::Data { lcid, .. })) = rpm_glink.poll_one(&mut rpm_link) {
-                if lcid != rpm_ch { continue; }
-                if let Ok(resp) = rpm::decode_response(rpm_glink.last_rx()) {
-                    if resp.msg_id == msg_id {
-                        if resp.is_ok() { acked = true; }
-                        else { mind::println!("{} W4: VOTE '{}' REFUSED BY RPM", TAG, vote.label); return; }
-                        break;
-                    }
-                }
-            }
-            mind::time::sleep(1);
-        }
-        if !acked {
-            mind::println!("{} W4: VOTE '{}' TIMED OUT", TAG, vote.label);
+    let bell = MmioBell { apcs: &apcs_mmio, bit: APCS_BIT_RPM_GLINK };
+    match power::start(MmioShared(rpm_ram), bell, || { mind::time::sleep(1); }) {
+        Ok(n) => mind::println!("{} W4: ALL {} JR510 RPM VOTES ACKNOWLEDGED", TAG, n),
+        Err(e) => {
+            mind::println!("{} W4: RPM STOPPED {:?}, RESET REQUIRED", TAG, e);
             return;
         }
     }
-    mind::println!("{} W4: ALL {} JR510 RPM VOTES ACKNOWLEDGED", TAG, JR510_VOTES.len());
 
     // W5: SMEM v12, SMP2P (in=435, out=428), GLINK-SMEM (478/479/480), QRTR + ServLoc + TFTP.
     let Ok(mut smem) = Smem::open(MmioShared(smem_mmio)) else {
