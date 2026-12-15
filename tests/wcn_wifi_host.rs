@@ -250,6 +250,22 @@ fn wmi_firmware_events_are_distinct_from_station_readiness() {
 }
 
 #[test]
+fn survey_htt_ring_refuses_unaligned_short_or_truncated_dma() {
+    use wmi_htt::encode_htt_rx_ring;
+    let mut out = [0xaa; 48];
+    for base in [0, 1, 0xb7010004, 0xffff0000, u64::MAX] {
+        assert!(encode_htt_rx_ring(base, &mut out).is_err());
+    }
+    assert!(encode_htt_rx_ring(0xb7010000, &mut out[..47]).is_err());
+    assert_eq!(encode_htt_rx_ring(0xb7010000, &mut out).unwrap(), 48);
+    assert_eq!(out[..4], [2,1,0,0]);
+    assert_eq!(out[4..12], 0xb7010000u64.to_le_bytes());
+    assert_eq!(out[12..20], 0xb7010400u64.to_le_bytes());
+    assert_eq!(out[20..28], [128,0,0,8,255,255,127,0]);
+    assert_eq!(out[28..48], [74,0,90,0,27,0,37,0,4,0,26,0,7,0,12,0,1,0,2,0]);
+}
+
+#[test]
 fn passive_survey_uses_only_one_channel_and_a_valid_station() {
     use wmi_htt::{passive_channels, station_vdev};
     let mut buf = [0xff; 44];

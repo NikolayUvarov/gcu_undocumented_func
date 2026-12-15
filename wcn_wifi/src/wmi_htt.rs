@@ -117,6 +117,25 @@ impl<'a> WmiIter<'a> {
     }
 }
 
+/// WCN3990 64-bit HTT ring with 127 dedicated buffers and one unused slot.
+pub fn encode_htt_rx_ring(base: u64, out: &mut [u8]) -> Result<usize, Error> {
+    const AREA: u64 = 4096 + 128 * 2048;
+    if base == 0 || base & 4095 != 0 || base > (1u64 << 32) - AREA {
+        return Err(Error::InvalidFrame);
+    }
+    let data = out.get_mut(..48).ok_or(Error::BufferTooSmall)?;
+    data[..4].copy_from_slice(&[2, 1, 0, 0]);
+    data[4..12].copy_from_slice(&base.to_le_bytes());
+    data[12..20].copy_from_slice(&(base + 1024).to_le_bytes());
+    // WCN3990 v2 offsets are in words, in the order of the HTT setup message.
+    for (slot, value) in data[20..].chunks_exact_mut(2).zip([
+        128u16, 2048, 0xffff, 127, 74, 90, 27, 37, 4, 26, 7, 12, 1, 2,
+    ]) {
+        slot.copy_from_slice(&value.to_le_bytes());
+    }
+    Ok(data.len())
+}
+
 /// Encodes an HTT H2T version request (4 bytes).
 pub fn encode_htt_ver_req(out: &mut [u8]) -> Result<usize, Error> {
     if out.len() < 4 { return Err(Error::BufferTooSmall); }

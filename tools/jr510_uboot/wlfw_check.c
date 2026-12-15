@@ -39,6 +39,11 @@ static void check_survey(void)
 
 	assert(sizeof(htt_version) == 12 && htt_version[0] == 2 && get16(htt_version + 2) == 4);
 	assert(!get32(htt_version + 8));
+	assert(sizeof(htt_ring) == 56 && htt_ring[0] == 2 && htt_ring[5] == 1);
+	assert(get32(htt_ring + 8) == 258 && get32(htt_ring + 12) == 0xb7010000);
+	assert(get32(htt_ring + 20) == 0xb7010400 && get16(htt_ring + 28) == 128);
+	assert(get16(htt_ring + 30) == 2048 && get16(htt_ring + 34) == 127);
+	assert(get16(htt_ring + 36) == 74 && get16(htt_ring + 38) == 90);
 	assert(htt_reply(version, 12) && !htt_reply(version, 11));
 	version[10] = 4;
 	assert(!htt_reply(version, 12));
