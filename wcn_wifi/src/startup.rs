@@ -5,6 +5,7 @@ use crate::jr510::{WLAN_MSA_BASE, WLAN_MSA_SIZE};
 use crate::wmi_htt::{self as wmi, WcnRadio, WmiIter};
 
 pub const POOL_SIZE: usize = 64 * 1024;
+pub const SURVEY_POOL_SIZE: usize = POOL_SIZE + 4096 + 128 * BUF;
 const BUF: usize = 2048;
 const RX_LIMIT: usize = 12;
 const CTRL: usize = 0x18;
@@ -44,6 +45,8 @@ pub enum State {
 enum Pipe {
     Control,
     Receive,
+    HttRx,
+    HttTx,
     Init,
 }
 
@@ -54,11 +57,13 @@ impl Pipe {
             Self::Control => (0, 4096, 32768, 16, 3),
             Self::Receive => (2, 0, 8192, 64, RX_LIMIT),
             Self::Init => (3, 5120, 40960, 32, 4),
+            Self::HttRx => (1, 1024, 49152, 32, 1),
+            Self::HttTx => (4, 2048, 51200, 32, 2),
         }
     }
 
     fn registers(self) -> (usize, usize) {
-        if matches!(self, Self::Receive) {
+        if matches!(self, Self::Receive | Self::HttRx) {
             (REG_DR_WR_INDEX, REG_CURRENT_DRRI)
         } else {
             (REG_SR_WR_INDEX, REG_CURRENT_SRRI)
@@ -68,11 +73,19 @@ impl Pipe {
     fn check(self, io: &impl CeBus) -> Result<(), Error> {
         let base = ce_base(self.layout().0);
         let reg = |r| io.read32(base + r);
-        let rx = matches!(self, Self::Receive);
+        let rx = matches!(self, Self::Receive | Self::HttRx);
         let (peer, host, count) = if rx {
-            (REG_SR_BA_LO, REG_DR_BA_LO, 64)
+            (
+                REG_SR_BA_LO,
+                REG_DR_BA_LO,
+                if matches!(self, Self::HttRx) { 32 } else { 64 },
+            )
         } else {
-            (REG_DR_BA_LO, REG_SR_BA_LO, 32)
+            (
+                REG_DR_BA_LO,
+                REG_SR_BA_LO,
+                if matches!(self, Self::HttTx) { 256 } else { 32 },
+            )
         };
         let addr = reg(peer) as usize;
         let queued = reg(if rx { REG_SR_WR_INDEX } else { REG_DR_WR_INDEX });
@@ -81,9 +94,12 @@ impl Pipe {
             || reg(peer + 8) != count
             || !(WLAN_MSA_BASE..=WLAN_MSA_BASE + WLAN_MSA_SIZE - count as usize * 16)
                 .contains(&addr)
-            || queued == 0
             || queued >= count
-            || (!matches!(self, Self::Init) && queued != 1)
+            || match self {
+                Self::HttRx => queued != 0,
+                Self::HttTx | Self::Init => queued == 0,
+                _ => queued != 1,
+            }
         {
             return Err(Error::Peer);
         }
@@ -105,7 +121,7 @@ impl Pipe {
         let ce = ce_base(pipe);
         let addr = (dma.base() + ring as u64) as u32;
         let ctrl = io.read32(ce + CTRL);
-        if matches!(self, Self::Receive) {
+        if matches!(self, Self::Receive | Self::HttRx) {
             io.write32(ce + REG_DR_BA_LO, addr);
             io.write32(ce + REG_DR_SIZE, slots as u32);
             io.write32(ce + CTRL, ctrl & !(1 << 18));
@@ -113,7 +129,12 @@ impl Pipe {
         } else {
             io.write32(ce + REG_SR_BA_LO, addr);
             io.write32(ce + REG_SR_SIZE, slots as u32);
-            io.write32(ce + CTRL, (ctrl & !((1 << 17) | 0xffff)) | BUF as u32);
+            let limit = if matches!(self, Self::HttTx) {
+                256
+            } else {
+                BUF as u32
+            };
+            io.write32(ce + CTRL, (ctrl & !((1 << 17) | 0xffff)) | limit);
             io.write32(ce + SR_WATERMARK, slots as u32);
         }
         dma.barrier();
@@ -171,12 +192,12 @@ impl Startup {
             return Err(Error::Busy);
         }
         let pa = dma.base();
-        if dma.len() != POOL_SIZE
+        if !matches!(dma.len(), POOL_SIZE | SURVEY_POOL_SIZE)
             || pa == 0
             || pa & 4095 != 0
-            || pa > (1u64 << 32) - POOL_SIZE as u64
+            || pa > (1u64 << 32) - dma.len() as u64
             || (pa < (WLAN_MSA_BASE + WLAN_MSA_SIZE) as u64
-                && pa + POOL_SIZE as u64 > WLAN_MSA_BASE as u64)
+                && pa + dma.len() as u64 > WLAN_MSA_BASE as u64)
         {
             return Err(Error::Pool);
         }
@@ -185,7 +206,7 @@ impl Startup {
         self.radio
             .expect_station_address(mac)
             .map_err(|_| Error::Protocol)?;
-        for at in (0..POOL_SIZE).step_by(4) {
+        for at in (0..dma.len()).step_by(4) {
             dma.store(at, 0);
         }
         dma.barrier();
@@ -214,7 +235,7 @@ impl Startup {
         }
         let (wr, rd) = pipe.registers();
         let ce = ce_base(number);
-        if i >= limit || n > BUF || (n == 0) != matches!(pipe, Pipe::Receive) {
+        if i >= limit || n > BUF || (n == 0) != matches!(pipe, Pipe::Receive | Pipe::HttRx) {
             return Err(Error::Limit);
         }
         if io.read32(ce + wr) != i as u32 || io.read32(ce + rd) != i as u32 {
@@ -234,6 +255,9 @@ impl Startup {
         dma.store(desc + 12, 0);
         dma.barrier();
         io.write32(ce + wr, i as u32 + 1);
+        if matches!(pipe, Pipe::HttRx) {
+            return Ok(());
+        }
         self.pending = Some(Pending {
             pipe,
             index: i,
@@ -263,11 +287,82 @@ impl Startup {
             started: false,
             tuned: 0,
         });
-        let result = self.survey_next(io, dma, now);
+        let result = self.start_htt(io, dma, now);
         if let Err(e) = result {
             self.state = State::Failed(e);
         }
         result
+    }
+
+    fn start_htt(
+        &mut self,
+        io: &mut impl CeBus,
+        dma: &mut impl Pool,
+        now: usize,
+    ) -> Result<(), Error> {
+        if dma.len() != SURVEY_POOL_SIZE {
+            return Err(Error::Pool);
+        }
+        Pipe::HttRx.check(io)?;
+        Pipe::HttTx.check(io)?;
+        let n = wmi::encode_htt_ver_req(&mut self.cmd).map_err(|_| Error::Protocol)?;
+        let n = self
+            .htc
+            .wrap_tx(2, &self.cmd[..n], &mut self.frame)
+            .map_err(|_| Error::Protocol)?;
+        Pipe::HttRx.configure(io, dma);
+        Pipe::HttTx.configure(io, dma);
+        self.post(io, dma, Pipe::HttRx, 0, 0, now)?;
+        self.post(io, dma, Pipe::HttTx, 0, n, now)
+    }
+
+    fn htt_reply(
+        &mut self,
+        io: &mut impl CeBus,
+        dma: &mut impl Pool,
+        n: usize,
+        now: usize,
+    ) -> Result<(), Error> {
+        if n != 12 || self.frame[0] != 2 || self.frame[1] & 2 != 0 || self.frame[2..4] != [4, 0] {
+            return Err(Error::Protocol);
+        }
+        let Event::Data {
+            endpoint_id: 2,
+            payload,
+        } = self
+            .htc
+            .on_rx(&self.frame[..n])
+            .map_err(|_| Error::Protocol)?
+        else {
+            return Err(Error::Protocol);
+        };
+        if !matches!(
+            wmi::decode_htt_rx(payload),
+            Ok(wmi::HttEvent::VersionConf {
+                major: 3,
+                minor: 109
+            })
+        ) {
+            return Err(Error::Protocol);
+        }
+        self.radio.htt_version = (3, 109);
+        let base = dma.base() + POOL_SIZE as u64;
+        let n = wmi::encode_htt_rx_ring(base, &mut self.cmd).map_err(|_| Error::Pool)?;
+        let n = self
+            .htc
+            .wrap_tx(2, &self.cmd[..n], &mut self.frame)
+            .map_err(|_| Error::Protocol)?;
+        self.frame[5] = 1;
+        for i in 0..127 {
+            dma.store(
+                POOL_SIZE + 1024 + 8 * i,
+                (base + 4096 + (i * BUF) as u64) as u32,
+            );
+        }
+        dma.barrier();
+        dma.store(POOL_SIZE, 127);
+        dma.barrier();
+        self.post(io, dma, Pipe::HttTx, 1, n, now)
     }
 
     fn survey_next(
@@ -414,7 +509,18 @@ impl Startup {
             return Err(Error::Index);
         }
         dma.barrier();
-        if matches!(p.pipe, Pipe::Receive) {
+        if matches!(p.pipe, Pipe::HttTx) {
+            if p.index == 0 {
+                self.pending = Some(Pending {
+                    pipe: Pipe::HttRx,
+                    index: 0,
+                    start: now,
+                });
+                return Ok(());
+            }
+            return self.survey_next(io, dma, now);
+        }
+        if matches!(p.pipe, Pipe::Receive | Pipe::HttRx) {
             let buf = data + (p.index % RX_LIMIT) * BUF;
             let desc = ring + p.index * 16;
             let n = (dma.load(desc + 8) & 0xffff) as usize;
@@ -426,6 +532,9 @@ impl Startup {
             }
             for (j, bytes) in self.frame[..n].chunks_mut(4).enumerate() {
                 bytes.copy_from_slice(&dma.load(buf + 4 * j).to_le_bytes()[..bytes.len()]);
+            }
+            if matches!(p.pipe, Pipe::HttRx) {
+                return self.htt_reply(io, dma, n, now);
             }
             self.rx = next;
             if self.survey.is_some() {

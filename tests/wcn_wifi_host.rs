@@ -535,8 +535,14 @@ fn startup_connects_control_then_posts_wmi_init_and_requires_the_station_address
     }
 }
 
-fn survey_control() -> (Startup, Bank, Memory) {
+fn survey_ready() -> (Startup, Bank, Memory) {
     let (mut s, mut io, mut m) = fresh();
+    m.1.resize(startup::SURVEY_POOL_SIZE / 4, 0xa5a5a5a5);
+    io.write32(ce_base(1) + REG_SR_BA_LO, 0x88710000);
+    io.write32(ce_base(1) + REG_SR_SIZE, 32);
+    io.write32(ce_base(4) + REG_DR_BA_LO, 0x88711000);
+    io.write32(ce_base(4) + REG_DR_SIZE, 256);
+    io.write32(ce_base(4) + REG_DR_WR_INDEX, 1);
     assert_eq!(s.survey(&mut io, &mut m, 0), Err(CeError::Busy));
     s.start(&mut io, &mut m, STATION, 0).unwrap();
     for (i, pkt) in initial_frames().iter().enumerate() {
@@ -547,7 +553,59 @@ fn survey_control() -> (Startup, Bank, Memory) {
     let index = io.read32(ce_base(2) + REG_DR_WR_INDEX);
     assert_eq!(s.poll(&mut io, &mut m, 10001), State::Ready);
     assert_eq!(io.read32(ce_base(2) + REG_DR_WR_INDEX), index);
+    (s, io, m)
+}
+
+fn htt_response(s: &mut Startup, io: &mut Bank, m: &mut Memory, version: u32) -> State {
+    assert_eq!(io.read32(ce_base(1) + REG_DR_WR_INDEX), 1);
+    assert_eq!(io.read32(ce_base(4) + REG_SR_WR_INDEX), 1);
+    assert_eq!(m.load(2048 + 8), 12);
+    assert_eq!(m.load(51200), 0x00040002);
+    assert_eq!(m.load(51208), 0);
+    io.write32(ce_base(4) + REG_CURRENT_SRRI, 1);
+    assert_eq!(s.poll(io, m, 10), State::Running);
+    m.store(1024 + 8, 12);
+    m.store(49152, 0x00040002);
+    m.store(49160, version);
+    io.write32(ce_base(1) + REG_CURRENT_DRRI, 1);
+    s.poll(io, m, 10)
+}
+
+#[test]
+fn htt_rejects_a_short_grant_busy_device_and_unknown_version_before_the_ring() {
+    let (mut s, mut io, mut m) = survey_ready();
+    m.1.truncate(startup::POOL_SIZE / 4);
+    assert_eq!(s.survey(&mut io, &mut m, 10), Err(CeError::Pool));
+    assert_eq!(io.read32(ce_base(1) + REG_DR_WR_INDEX), 0);
+    let (mut s, mut io, mut m) = survey_ready();
+    io.write32(ce_base(4) + REG_SR_SIZE, 2);
+    assert_eq!(s.survey(&mut io, &mut m, 10), Err(CeError::Busy));
+    assert_eq!(io.read32(ce_base(1) + REG_DR_WR_INDEX), 0);
+    let (mut s, mut io, mut m) = survey_ready();
     s.survey(&mut io, &mut m, 10).unwrap();
+    assert_eq!(htt_response(&mut s, &mut io, &mut m, 0x036c00), State::Failed(CeError::Protocol));
+    assert_eq!(m.load(65536), 0);
+    assert_eq!(io.read32(ce_base(4) + REG_SR_WR_INDEX), 1);
+}
+
+fn survey_control() -> (Startup, Bank, Memory) {
+    let (mut s, mut io, mut m) = survey_ready();
+    s.survey(&mut io, &mut m, 10).unwrap();
+    assert_eq!(htt_response(&mut s, &mut io, &mut m, 0x036d00), State::Running);
+    assert_eq!(s.radio.htt_version, (3,109));
+    assert_eq!(io.read32(ce_base(4) + REG_SR_WR_INDEX), 2);
+    assert_eq!(m.load(65536), 127);
+    for i in 0..127 {
+        assert_eq!(m.load(66560 + i*8), 0xb7011000 + i as u32*2048);
+        assert_eq!(m.load(66564 + i*8), 0);
+    }
+    assert_eq!(m.load(66560 + 127*8), 0);
+    let msg = (m.load(2064) as u64 - m.base()) as usize;
+    assert_eq!(m.load(2064 + 8), 56);
+    assert_eq!(m.load(msg + 8), 258);
+    assert_eq!(m.load(msg + 12), 0xb7010000);
+    io.write32(ce_base(4) + REG_CURRENT_SRRI, 2);
+    assert_eq!(s.poll(&mut io, &mut m, 10), State::Running);
     assert_eq!(s.survey(&mut io, &mut m, 10), Err(CeError::Busy));
     (s, io, m)
 }
