@@ -1,6 +1,6 @@
-# 100005-MOB-0061 — POCO C40 signed trial on removable microSD and return to Effector
+# 100005-MOB-0061 — POCO C40 signed trial on removable microSD and return to Effector — done
 
-**Type:** boot, tooling · **Owner:** MOB, delegated init and RTC blockers only · **Priority:** P1 · **Status:** in progress · **Blocked by:** mismatched-loader test and autonomous startup (100005-MOB-0063) · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-9.1, MC-9.3, MC-12.1, MC-12.3
+**Type:** boot, tooling · **Owner:** MOB, delegated init and RTC blockers only · **Priority:** P1 · **Status:** done (2026-12-15) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-9.1, MC-9.3, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -40,10 +40,14 @@ The short queue lifetime was the same as in the failed report from 1 to 2. The l
 
 The agent on 4 B received development release 5 and restarted after staging. In mob61-boot05 the host delivered the pinned EFI digest, fresh entropy and time, but the USB relay stayed down. The screen showed the trial on A. The phone returned to stock fastboot 662 seconds after the host started the run. The host started the card again in mob61-back04 and restored the USB relay. It did not select the slot, edit a record or write an image.
 
-At 17:53:25 UTC the original update ended with exit 1 and `fell-back`. The subsequent 22,970-byte ring matched the server artifact digest. It showed B running version 4, A unconfirmed, the retained refusal of version 5 after 600 seconds without an accepted heartbeat, and no kernel fault or watchdog restart. A subsequent log request worked. This exercises the handset's selection and reporting of the fallback on a writable SD card. Booting without the host remains [separate](100005-MOB-0063-poco-independent-boot.md).
+At 17:53:25 UTC the original update ended with exit 1 and `fell-back`. The subsequent 22,970-byte ring matched the server artifact digest. It showed B running version 4, A unconfirmed, the retained refusal of version 5 after 600 seconds without an accepted heartbeat, and no kernel fault or watchdog restart. A subsequent log request worked. This exercises the handset's selection and reporting of the fallback on a writable SD card. Booting without the host remains [separate](100005-MOB-0063-poco-independent-boot.done).
 
-Open: mismatched-loader refusal on hardware, wireless operation and the [heartbeat request](requests-EFF.md#poco-c40-update-heartbeat-while-receiving-and-staging-mob-2026-12-15). The card's fixed metadata fixture remains at version 2 and is correctly refused as older after later uploads. It is not a live release feed.
+## Resolution
+
+The dedicated SD profile and tools under `tools/jr510_uboot` support the signed trial, and the phone has confirmed a new release after returning to a previous one. In mob61-wrongroot the supplied digest belonged to the new slot loader (fd9dd5ee…), while the card still had the original root loader (1b6b801a…). The handset returned to stock fastboot in 51 s. With the correct digest, mob62-boot06 chained to A's own loader and ran version 6 (ef7696287). The updater confirmed MIND/BOOT0 sequence 15 at 8.543 s, retained versions 6 and 4 after reclamation and acknowledged the result at 52.026 s. The server marked the original operation completed at 18:05:54 UTC. The ring was 24,579 bytes and its digest matched.
+
+The session used the USB relay and the EFF integration bench, with explicit trial consent and development signatures. Autonomous boot and Wi-Fi remain separate under 100005-MOB-0063 and 100005-MOB-0057. See the [heartbeat request](../issues/requests-EFF.md#poco-c40-update-heartbeat-while-receiving-and-staging-mob-2026-12-15). The card's fixed metadata fixture remains at version 2 and is correctly refused as older after later uploads. It is not a live release feed.
 
 ## Related
 
-[Effector](100005-MOB-0048-poco-effector.md) · [Discovery](100005-MOB-0055-poco-discovery.md) · [Trial accounting](100005-MOB-0056-poco-trial.md)
+[Effector](../issues/100005-MOB-0048-poco-effector.md) · [Discovery](../issues/100005-MOB-0055-poco-discovery.md) · [Trial accounting](100005-MOB-0056-poco-trial.done)

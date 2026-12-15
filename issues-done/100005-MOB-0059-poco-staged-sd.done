@@ -4,7 +4,7 @@
 
 ## Problem
 
-`--stage` sends only the volume. The new header containing the `--sd` request never reaches the installed U-Boot's pre-boot step. On mob58-04 the controller had zero capabilities and the MIND driver timed out changing the clock. This prevents a read-only check of the storage used for [trial updates](../issues/100005-MOB-0056-poco-trial.md).
+`--stage` sends only the volume. The new header containing the `--sd` request never reaches the installed U-Boot's pre-boot step. On mob58-04 the controller had zero capabilities and the MIND driver timed out changing the clock. This prevents a read-only check of the storage used for [trial updates](100005-MOB-0056-poco-trial.done).
 
 ## Plan
 
