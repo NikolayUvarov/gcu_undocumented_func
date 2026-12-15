@@ -350,6 +350,7 @@ pub struct StationServices {
     pub management_htt: bool,
     pub management_wmi: bool,
     pub peer_confirmation: bool,
+    pub regulatory_db: bool,
 }
 
 fn service_ready(mut it: WmiIter<'_>) -> Result<(ServiceReady, bool, StationServices), Error> {
@@ -380,7 +381,7 @@ fn service_ready(mut it: WmiIter<'_>) -> Result<(ServiceReady, bool, StationServ
                 let has = |id: usize| id < body.len() && body[id / 4 * 4] & (1 << (id % 4)) != 0;
                 full_reorder = has(65);
                 services = StationServices {
-                    management_htt: has(75), management_wmi: has(76), peer_confirmation: has(79),
+                    management_htt: has(75), management_wmi: has(76), peer_confirmation: has(79), regulatory_db: has(117),
                 };
                 bitmap = true;
             }
@@ -479,17 +480,21 @@ pub fn station_peer(ap: [u8; 6], create: bool, out: &mut [u8]) -> Result<usize, 
 
 /// Start vdev zero without an SSID, peer, beacon generation or hardware acknowledgements.
 pub fn passive_start(channel: u8, out: &mut [u8]) -> Result<usize, Error> {
-    station_start(channel, false, out)
+    station_start(channel, false, 0, out)
 }
 
-pub(crate) fn station_start(channel: u8, active: bool, out: &mut [u8]) -> Result<usize, Error> {
+pub(crate) fn station_start(channel: u8, active: bool, cap: u8, out: &mut [u8]) -> Result<usize, Error> {
     if !JR510_SURVEY.contains(&channel) { return Err(Error::InvalidFrame); }
     let mut fixed = [0; 72];
     fixed[8] = 100; // Beacon interval in TU.
     fixed[12] = 1; // DTIM period.
     fixed[68] = u8::from(!active);
     let mut fields = passive_channel(channel);
+    if cap > 5 || (active && cap == 0) { return Err(Error::InvalidFrame); }
     if active { fields[12] &= !0x80; }
+    fields[17] = 2 * cap;
+    fields[18] = 2 * cap;
+    fields[21] = cap;
     let mut cmd = WmiWriter::new(out, WMI_VDEV_START_REQUEST_CMDID)?;
     cmd.tlv(88, &fixed)?.tlv(80, &fields)?.tlv(TAG_ARRAY_STRUCT, &[])?;
     Ok(cmd.finish())
@@ -563,7 +568,7 @@ impl WcnRadio {
             service: None,
             available_reports: 0,
             full_reorder: false,
-            station_services: StationServices { management_htt: false, management_wmi: false, peer_confirmation: false },
+            station_services: StationServices { management_htt: false, management_wmi: false, peer_confirmation: false, regulatory_db: false },
             station_pool: None,
             next_management: 0,
             posted_rx: rx_ring::SLOTS,
@@ -643,6 +648,13 @@ impl WcnRadio {
     /// Passive survey with wildcard BSSID, channel statistics and dwell events.
     pub fn build_survey(&mut self, now: usize, out: &mut [u8]) -> Result<usize, Error> {
         self.encode_scan(JR510_SURVEY, now, out, true)
+    }
+
+    pub(crate) fn repeat_survey(&mut self, channels: &[u8], now: usize, out: &mut [u8]) -> Result<usize, Error> {
+        let len = self.encode_scan(channels, now, out, true)?;
+        out[8 + 24..8 + 28].copy_from_slice(&160u32.to_le_bytes());
+        out[8 + 48..8 + 52].copy_from_slice(&950u32.to_le_bytes());
+        Ok(len)
     }
 
     /// Encodes a `WMI_START_SCAN_CMDID` for the requested channel list (clears prior scan results).

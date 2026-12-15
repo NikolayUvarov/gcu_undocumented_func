@@ -70,14 +70,95 @@ impl Fabric {
         self.incoming[pipe - 1].push_back(packet);
     }
 
+    fn report(&mut self, id: u32, kind: u16, header: &[u8], trailing: Option<(u16, &[u8])>) {
+        let mut buf = [0; 512];
+        let mut w = WmiWriter::new(&mut buf, id).unwrap();
+        w.tlv(kind, header).unwrap();
+        if let Some((tag, body)) = trailing { w.tlv(tag, body).unwrap(); }
+        let len = w.finish();
+        self.queue(2, htc_packet(1, &buf[..len]));
+    }
+
     fn command(&mut self, addr: usize) {
         let command = self.ram.load(addr + 8);
         self.sent.push(command);
         self.queue(2, CREDIT.to_vec());
         match command {
+            0x3a001 => {
+                assert_eq!(self.ram.load(addr + 12), (607 << 16) | 8);
+                assert_eq!(self.ram.load(addr + 20), u32::from_le_bytes(*b"UZ\0\0"));
+                let mut head = [0; 56];
+                head[8..10].copy_from_slice(b"UZ");
+                head[12] = 1;
+                head[32] = 20;
+                head[36] = 40;
+                head[48] = 1;
+                let mut rule = [0; 16];
+                rule[..4].copy_from_slice(&(608u32 << 16 | 12).to_le_bytes());
+                rule[4..8].copy_from_slice(&(2402u32 | 2482 << 16).to_le_bytes());
+                rule[8] = 40;
+                rule[10] = 20;
+                match self.fault {
+                    "alpha" => head[8] = b'X',
+                    "passive" => rule[12] = 1,
+                    "radar" => rule[12] = 2,
+                    "denied" => head[0] = 3,
+                    "wrong-count" => head[48] = 3,
+                    "narrow" => rule[8] = 10,
+                    "low" => rule[10] = 2,
+                    _ => (),
+                }
+                self.report(0x3a001, 609, &head, Some((18, &rule)));
+            }
+            0x4003 => {
+                assert_eq!(self.ram.load(addr + 12), (82 << 16) | 12);
+                assert_eq!(self.ram.load(addr + 20), 3);
+                assert_eq!(self.ram.load(addr + 24), if self.fault == "low" { 4 } else { 10 });
+            }
+            0x400c => {
+                assert_eq!(self.ram.load(addr + 12), (171 << 16) | 8);
+                assert_eq!(self.ram.load(addr + 20), 1);
+                let mut head = [0; 100];
+                head[4..8].copy_from_slice(&2447u32.to_le_bytes());
+                head[8] = 1;
+                head[16] = 10;
+                head[24] = 10;
+                head[28] = 12;
+                head[32] = 1;
+                match self.fault {
+                    "gain" => head[20] = 3,
+                    "over-limit" => head[24] = 11,
+                    "other-channel" => head[4] ^= 1,
+                    "missing" => return,
+                    _ => (),
+                }
+                self.report(0x4001, 37, &head, Some((17, &[10; 12])));
+            }
+            0x3001 => {
+                let scan_id = self.ram.load(addr + 16);
+                let count = self.ram.load(addr + 16 + 64) as usize;
+                assert_eq!(self.ram.load(addr + 16 + 24), 160);
+                assert_eq!(self.ram.load(addr + 16 + 56), 0x31);
+                for i in 0..count + 2 {
+                    let mut head = [0; 24];
+                    head[0] = if i == 0 { 1 } else if i > count { 2 } else { 8 };
+                    if head[0] == 8 {
+                        if self.fault == "partial" && i == 1 { continue; }
+                        let freq = self.ram.load(addr + 120 + (i-1) * 4);
+                        head[8..12].copy_from_slice(&freq.to_le_bytes());
+                    }
+                    head[12..16].copy_from_slice(&wmi::SCAN_REQUEST.to_le_bytes());
+                    head[16..20].copy_from_slice(&scan_id.to_le_bytes());
+                    self.report(0x3001, 36, &head, None);
+                }
+            }
             0x5003 => {
-                assert_eq!(self.ram.load(addr + 8 + 76), 0);
-                assert_eq!(self.ram.load(addr + 8 + 96), 0x201);
+                let checking = self.sent[self.sent.len() - 2] == 0x4003;
+                assert_eq!(self.ram.load(addr + 8 + 76), u32::from(checking));
+                assert_eq!(self.ram.load(addr + 8 + 96), if checking { 0x281 } else { 0x201 });
+                let half = if self.fault == "low" { 4 } else { 10 };
+                assert_eq!(self.ram.load(addr + 108), half << 8 | half << 16);
+                assert_eq!(self.ram.load(addr + 112), (half / 2) << 8);
                 let mut reply = vec![1, 0x50, 0, 0, 16, 0, 40, 0];
                 reply.extend_from_slice(&[0; 16]);
                 if self.fault == "denial" { reply[20] = 1; }
@@ -138,12 +219,24 @@ impl CeBus for Fabric {
     }
 }
 
+fn enabled(dma: &Memory) -> wmi::WcnRadio {
+    let mut radio = wmi::WcnRadio::new();
+    radio.bind_station_pool(dma).unwrap();
+    radio.service = Some(wmi::ServiceReady { abi_revision: 1186, rf_chains: 1, memory_requests: 0, max_scan_channels: 68 });
+    radio.station_services.regulatory_db = true;
+    radio.ready = true;
+    radio
+}
+
 #[test]
 fn bank_peer_tune_completion_and_removal_preserve_queued_rx_across_ce_wrap() {
     let (mut io, mut dma) = Fabric::new();
     let mut htc = endpoint();
     let mut queue = Queue::new();
     let mut device = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
+    let mut radio = enabled(device.dma);
+    device.set_country(&mut radio, *b"UZ", &[(8, 10, false)]).unwrap();
+    device.io.sent.clear();
     for _ in 0..12 {
         assert!(device.prepare(AP, 8));
         assert!(device.peer_id(7) && device.peer_id(9));
@@ -154,7 +247,7 @@ fn bank_peer_tune_completion_and_removal_preserve_queued_rx_across_ce_wrap() {
         assert_eq!(out[..8], [0x12, 0, 7, 0, 0, 0, 1, 0]);
         assert!(device.clear());
         assert_eq!(device.peers, [None; 2]);
-        assert_eq!(device.io.sent, [0x5003, 0x6001, 0x5005, 0x5007, 0x6002, 0x5006]);
+        assert_eq!(device.io.sent, [0x4003, 0x5003, 0x400c, 0x5006, 0x5003, 0x6001, 0x5005, 0x5007, 0x6002, 0x5006]);
         device.io.sent.clear();
     }
     assert!(Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).is_err());
@@ -164,7 +257,6 @@ fn bank_peer_tune_completion_and_removal_preserve_queued_rx_across_ce_wrap() {
 fn transport_refuses_partial_setup_and_unsolicited_completions() {
     for fault in ["timeout", "denial", "map", "address", "status", "duplicate", "cipher", "unmap", "grant"] {
         let (mut io, mut dma) = Fabric::new();
-        io.fault = fault;
         let mut htc = endpoint();
         let mut queue = Queue::new();
         if fault == "grant" {
@@ -174,6 +266,8 @@ fn transport_refuses_partial_setup_and_unsolicited_completions() {
             continue;
         }
         let mut device = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
+        device.set_country(&mut enabled(device.dma), *b"UZ", &[(8, 10, false)]).unwrap();
+        device.io.fault = fault;
         if matches!(fault, "timeout" | "denial" | "map" | "address") {
             assert!(!device.prepare(AP, 8));
         } else {
@@ -191,4 +285,54 @@ fn transport_refuses_partial_setup_and_unsolicited_completions() {
         assert!(!device.prepare(AP, 8));
         assert!(device.failed);
     }
+}
+
+#[test]
+fn country_restrictions_never_authorize_an_unconfirmed_channel() {
+    for fault in ["absent", "world", "other", "service", "alpha", "passive", "radar", "denied",
+        "wrong-count", "narrow", "listen", "gain", "over-limit", "other-channel", "missing", "low"] {
+        let (mut io, mut dma) = Fabric::new();
+        let mut htc = endpoint();
+        let mut queue = Queue::new();
+        io.fault = fault;
+        let mut radio = enabled(&dma);
+        radio.station_services.regulatory_db = fault != "service";
+        let mut device = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
+        let code = match fault { "world" => *b"00", "other" => *b"DE", _ => *b"UZ" };
+        if fault != "absent" {
+            let result = device.set_country(&mut radio, code, &[(8, 10, fault == "listen")]);
+            if matches!(fault, "world" | "passive" | "radar" | "listen") { result.unwrap(); }
+        }
+        if !matches!(fault, "gain" | "over-limit" | "other-channel" | "missing" | "low") {
+            assert!(device.allowed().is_empty());
+        }
+        assert!(!device.prepare(AP, 8));
+        assert!(!device.io.sent.contains(&0x6001));
+        assert!(device.io.sent.iter().filter(|&&id| id == 0x5003).count() <= 1);
+    }
+}
+
+#[test]
+fn idle_survey_respects_listen_only_channels_and_consumption_of_scan_done() {
+    let (mut io, mut dma) = Fabric::new();
+    let mut htc = endpoint();
+    let mut queue = Queue::new();
+    let mut radio = enabled(&dma);
+    let mut device = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
+    device.set_country(&mut radio, *b"00", &[(8, 17, false), (1, 15, true)]).unwrap();
+    assert!(device.allowed().is_empty());
+    assert_eq!(device.listening(), &[8, 1]);
+    assert!(device.io.sent.is_empty());
+    assert_eq!(device.rescan(&mut radio, &[6]), Err(Error::Unsupported));
+    device.rescan(&mut radio, &[]).unwrap();
+    assert_eq!(device.rescan(&mut radio, &[1]), Err(Error::Busy));
+    assert_eq!(radio.pop_event(), Some(wmi::RadioEvent::ScanDone));
+    assert_eq!(radio.pop_event(), None);
+    device.set_country(&mut radio, *b"UZ", &[(8, 20, false), (1, 20, true)]).unwrap();
+    assert_eq!(device.allowed(), &[8]);
+    device.rescan(&mut radio, &[1]).unwrap();
+    assert_eq!(radio.pop_event(), Some(wmi::RadioEvent::ScanDone));
+    device.io.fault = "partial";
+    assert_eq!(device.rescan(&mut radio, &[]), Err(Error::Transport));
+    assert!(!radio.ready && radio.pop_event().is_none() && device.allowed().is_empty());
 }

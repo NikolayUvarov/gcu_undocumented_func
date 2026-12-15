@@ -45,6 +45,12 @@ The driver side of W8 expects in-order HTT 3.109 indications and reuses only com
 
 The driver can hand one completed passive session to a station. It checks CE indices, starts the allowed channel, waits for the vdev reply and tracks the HTT peer IDs. WMI messages use CE3 with credit return on CE2. CE1 carries maps, removals, security reports, TX completions and pending RX. The CE4 transmitter from 248988b56 uses its own 54–62 KiB region. The post-survey transition configures that bank after the existing RX ring. This order, the firmware event layouts, key retirement by peer deletion and vdev stop, and real data still need verification on the POCO. An unsuccessful transition needs a new firmware session. No active command is issued by the passive service. Station client integration and device testing remain open.
 
+### Country, power and repeat scan on the station branch (2026-12-15)
+
+The CE transport at 62f007c4e built for both targets and passed 197 host cases after fast-test febecc5ff. Those checks include synthetic MMIO, credit and descriptor rollover, two peer IDs, CE1 delivery while waiting for TX status, and poisoning on failure. The passive binary has no station client yet.
+
+The station permits passive scans on a subset of the four surveyed channels. A successful repeat publishes one scan-done event. The world profile (00) cannot transmit. The UZ trial requires firmware regulatory service 117 and a successful UZ channel-list reply, a compatible 20 MHz rule and a positive transmit limit from the station. A first trial is capped at 5 dBm or less. The operating-channel TPC report must match the expected single-chain profile before enabling hardware acknowledgements. The [WMI wire fields](https://android.googlesource.com/kernel/msm.git/+/7297e6bb4ffac9a2b91e42dc98511878e3eeeeb3/drivers/staging/fw-api/fw/wmi_unified.h) and [ath10k power units](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/ath/ath10k/mac.c) informed these checks. No regulatory response, applied EIRP or on-air traffic has been measured on the POCO. Check the service flag, country reply and power report on the handset before considering activation.
+
 ## Related
 
 [NET request](requests-NET.md), [receive diagnostics](100005-MOB-0052-poco-htt-receive.md), [radio](../idl/wlanfm.wit).
