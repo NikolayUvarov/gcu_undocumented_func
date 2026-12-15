@@ -27,6 +27,10 @@ A JR510 RAM volume starts without a dedicated Effector profile. A phone visible 
 - Separate persistent AArch64 QEMU fixtures on this branch, four CPUs. `effector-update` refused when disarmed, then resumed a cut 38,355,374-byte signed bundle and confirmed B after restart. `rollback` rejected the modified release and returned to A with the same agent after 612 seconds without a server on trial. These are fixture results only.
 - The policy permits a check. The gateway at 91ebb8029 calls `not_yet` and returns `unsupported` for an admitted check. [EFF request](requests-EFF.md#poco-c40-check-only-update-discovery-mob-2026-12-15) on main at b16d93af9. Discovery, local confirmations, station association and persistent trials on the phone remain open.
 
+## Physical agent diagnosis (2026-12-15)
+
+The separate log bench at 16725f308ee2 captured an early exit on the POCO for lack of a random source. With [100005-MOB-0049](../issues-done/100005-MOB-0049-poco-boot-seed.done) and the pending 100005-KRN-0374 on 1ffac3d6f02a, the agent created a new volatile ID on this handset, then got six `NoNetwork` results. Init logged `wlan NOT STARTED: NO DEVICE`. Neither the TLS handshake nor a server exchange took place. The same Live payload without another host transfer refused ID creation. Autonomous operation also needs [renewable entropy](requests-KRN.md#poco-c40-autonomous-boot-entropy-mob-2026-12-15) and persistent state.
+
 ## Related
 
 - [Phone cycle](100005-MOB-0029-poco-c40-test-cycle.md), [USB logs](100005-MOB-0031-poco-c40-log-over-usb.md), [agent policy](../docs/effector/policy.md), [volatile service state](../issues-done/205-KRN-0353-effector-state-on-a-live-boot.done).

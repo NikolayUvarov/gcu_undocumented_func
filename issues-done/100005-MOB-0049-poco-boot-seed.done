@@ -1,0 +1,35 @@
+# 100005-MOB-0049 — One fresh boot seed for the POCO C40 Live bench — done
+
+**Type:** porting · **Owner:** MOB · **Priority:** P1 · **Status:** done (2026-12-15) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-1.2, MC-11.9, MC-12.1, MC-12.3
+
+## Problem
+
+In Live run `20261214T235139Z-mob48-log374` on 16725f308ee2 the kernel refused random requests. Effector exited twice before it could make its ID. The earlier screen showed only that init had started it. The stock tree lacked a chosen rng-seed in the separate `mob48-source01` size query. There is no renewable file on this read-only ISO.
+
+## Plan
+
+- Give a staged Live boot one fresh host OS seed over the existing physical bench link. Bind it to the volume digest. No change to the signed volume, ABI or the loader's seed policy.
+- Keep the host and cable inside the trusted bench boundary. Keep seed bytes out of files, command arguments, logs and the environment. Check for the Arm firmware TRNG interface separately.
+- Re-run with the kernel log. Distinguish a new identity and working random service from network registration.
+
+## Acceptance criteria
+
+- [x] The host refuses an invalid volume or non-staged use, generates fresh bytes per attempt and creates no persistent seed file.
+- [x] Only a matching staged ISO gets the property once. Test incomplete, mismatched and repeated requests, and no handoff.
+- [x] On this POCO, record the seed source and the agent reaching its connection loop. Check that a later unseeded run cannot reuse the transfer.
+- [x] Record whether autonomous boots have a usable firmware source. If absent, track it separately.
+
+## Related
+
+- [100005-MOB-0048](../issues/100005-MOB-0048-poco-effector.md), [100005-KRN-0374](../issues/100005-KRN-0374-the-kernels-lasting-log-in-a-mind-log-range.md), 100000-KRN-0279.
+
+## Resolution
+
+At e0705e4fa the trusted Linux bench supplies one fresh OS seed to the JR510 U-Boot for one staged Live ISO. See [the packet, trust boundary and tests](../tools/jr510_uboot/README.md#A-single-boot-seed-for-a-trusted-USB-Live-session-100005-MOB-0049). The C handoff checks passed with ASan and UBSan, three Python seed tests and four Live profile tests passed, three invalid CLI uses were refused, and the EFI console appeared on QEMU EL2. The client and direct cable remain trusted.
+
+POCO C40 boot_a image 410ba05f485eb953, MIND bench 1ffac3d6f02a (includes 100005-KRN-0374 separately for evidence). For both runs, the SHA-256 of the bytes following the first sector, run.json and the U-Boot journal agreed (c86eb10e4185a66e…). The phone returned to stock fastboot after each scheduled PSCI reset and USB log read.
+
+- 20261215T001534Z-mob49-seed01, closed kernel block of 14,053 bytes. The kernel reported the tree seed. Effector made a volatile ID and reached six NoNetwork results.
+- 20261215T001937Z-mob49-control01, same volume without a new transfer, closed kernel block of 13,897 bytes. The kernel refused random requests and the agent twice lacked a source for its ID. No reuse was observed.
+
+The firmware version query returned 0xffffffff and the stock chosen node had no rng-seed in the size query. No autonomous source was established. That work is tracked by the [KRN request](../issues/requests-KRN.md#poco-c40-autonomous-boot-entropy-mob-2026-12-15). Network registration and updates remain open in 100005-MOB-0048.
