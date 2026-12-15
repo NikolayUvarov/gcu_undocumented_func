@@ -407,3 +407,46 @@ support. It has no WCN handoff. The build and image contain no panel firmware.
 Run `python3 -B tools/jr510_uboot/test_sd_touch.py` to check the installer
 and simulated USB sessions. The model does not exercise physical I/O or
 confirm which panel is attached.
+
+## Release file installer on the touch SD (100005-MOB-0067)
+
+This separate build is for the owner of the already personalized test
+card after BOE touch installation. It omits the WCN, TEE and eMMC modules.
+The only new operation accepts three fixed Xiaomi frost V13.0.17.0
+release files. It sends no user data or internal partition.
+
+Prepare the owner's `proprietary/firmware/qcom/jr510/` directory before
+the session. Keep the existing `--modem-handoff` file there under the
+name `modem.pil` (46440448 bytes). Place `wlanmdsp.mbn` (4041588 bytes)
+and `bdwlan.bin` (26328 bytes) there using `scripts/firmware/jr510.py`.
+The helper and phone check all three release hashes. Keep the files
+outside version control and outside every image.
+
+Build with `tools/jr510_uboot/build.sh --sd-radio-install ROOT.EFI --work WORK --out OUT`.
+With that image already installed on the selected test phone's boot_a,
+leave the phone in stock fastboot and run the following from the owner's host
+
+```sh
+tools/jr510_uboot/run-on-phone.sh . --card-radio-files "$PWD/proprietary/firmware/qcom/jr510"
+```
+
+The wrapper takes the shared lock, verifies the only USB serial, checks
+the product and restarts the phone. U-Boot offers a 180-second window
+only if verified touch files and the enrolled SD are present and a
+release file is missing. The dedicated 50520064-byte packet uses zero
+padding to 8192-byte cluster boundaries. `oem board:radio-files` accepts
+it once. Before creating any directory or file, U-Boot compares the
+FAT16 copies, checks geometry, space and the enrolled record, and checks
+existing files by digest. It requires 6167 free clusters for a complete
+set plus 16 for directory growth and headroom. It writes only missing
+files under `/data/firmware/qcom/jr510/` and verifies the result from the
+card before acknowledging the operation. `fastboot continue` starts the
+ordinary enrolled touch profile. When all three files already exist
+the transfer is skipped. This skip does not validate their digests.
+
+A short transfer, insufficient space, conflicting existing files or a
+changed enrollment refuses installation. FAT writes are not transactional.
+Do not remove power or the card mid-transfer. A partial existing file
+requires separate local correction. A successful transfer establishes
+neither radio operation nor power-loss durability. Manual recovery is
+unchanged from the touch profile.
