@@ -86,28 +86,53 @@ impl<D: Doorbell> Smp2p<D> {
         in_offset: Option<usize>,
         local_pid: u16,
         remote_pid: u16,
-        mut door: D,
+        door: D,
     ) -> Result<Self, Error> {
-        if out_offset + ITEM_SIZE > shm.len() { return Err(Error::TooSmall); }
-        if let Some(in_off) = in_offset {
-            if in_off + ITEM_SIZE > shm.len() { return Err(Error::TooSmall); }
+        Self::init_entries(shm, out_offset, in_offset, local_pid, remote_pid, door, &[])
+    }
+
+    /// Publish both AP entries before notifying MPSS, including the IPA ready bit used during modem boot.
+    pub fn jr510(shm: &mut impl Shared, out: usize, input: usize, door: D) -> Result<Self, Error> {
+        Self::init_entries(shm, out, Some(input), crate::smem::HOST_APPS, crate::smem::HOST_MODEM,
+            door, &[(b"master-kernel", 0), (b"ipa", 1)])
+    }
+
+    fn init_entries(
+        shm: &mut impl Shared, out_offset: usize, in_offset: Option<usize>, local_pid: u16, remote_pid: u16,
+        mut door: D, initial: &[(&[u8], u32)],
+    ) -> Result<Self, Error> {
+        let fits = |at: usize| at % 4 == 0 && at.checked_add(ITEM_SIZE).is_some_and(|end| end <= shm.len());
+        if !fits(out_offset) || in_offset.is_some_and(|p| !fits(p) || p.abs_diff(out_offset) < ITEM_SIZE) {
+            return Err(Error::TooSmall);
         }
+        let mut entries = [ShadowEntry::EMPTY; MAX_ENTRIES];
         shm.zero(out_offset, ITEM_SIZE);
         shm.write32(out_offset + OFF_MAGIC, MAGIC);
         shm.write32(out_offset + OFF_PIDS, (local_pid as u32) | ((remote_pid as u32) << 16));
-        shm.write32(out_offset + OFF_COUNTS, MAX_ENTRIES as u32); // total=16, valid=0
+        for (i, &(name, value)) in initial.iter().enumerate() {
+            let at = out_offset + OFF_ENTRIES + i * ENTRY_SIZE;
+            let entry = &mut entries[i];
+            entry.name[..name.len()].copy_from_slice(name);
+            entry.name_len = name.len();
+            entry.value = value;
+            entry.valid = true;
+            shm.write_bytes(at, &entry.name);
+            shm.write32(at + NAME_LEN, value);
+        }
+        shm.write32(out_offset + OFF_COUNTS, MAX_ENTRIES as u32 | (initial.len() as u32) << 16);
         shm.write32(out_offset + OFF_FLAGS, 0);
         // Write version + features last so the peer never sees a half-built header.
         core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
         shm.write32(out_offset + OFF_VER_FEAT, (VERSION as u32) | (FEATURE_SSR_ACK << 8));
+        core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
         door.ring();
         Ok(Self {
             out_offset,
             in_offset,
             local_pid,
             remote_pid,
-            out_entries: [ShadowEntry::EMPTY; MAX_ENTRIES],
-            out_count: 0,
+            out_entries: entries,
+            out_count: initial.len(),
             in_entries: [ShadowEntry::EMPTY; MAX_ENTRIES],
             in_count: 0,
             local_flags: 0,
@@ -118,7 +143,10 @@ impl<D: Doorbell> Smp2p<D> {
 
     /// Attaches the inbound SMEM item once the remote processor has created it.
     pub fn set_inbound(&mut self, in_offset: usize, shm_len: usize) -> Result<(), Error> {
-        if in_offset + ITEM_SIZE > shm_len { return Err(Error::TooSmall); }
+        if in_offset % 4 != 0 || in_offset.abs_diff(self.out_offset) < ITEM_SIZE ||
+            in_offset.checked_add(ITEM_SIZE).is_none_or(|end| end > shm_len) {
+            return Err(Error::TooSmall);
+        }
         self.in_offset = Some(in_offset);
         Ok(())
     }
@@ -197,7 +225,7 @@ impl<D: Doorbell> Smp2p<D> {
             let name_len = raw_name.iter().position(|&b| b == 0).unwrap_or(NAME_LEN);
             let val = shm.read32(entry_off + NAME_LEN);
             let prev = self.in_entries[i];
-            let changed = !prev.valid || prev.value != val;
+            let changed = !prev.valid || prev.name != raw_name || prev.value != val;
             if changed {
                 let old = if prev.valid { prev.value } else { 0 };
                 self.in_entries[i] = ShadowEntry { name: raw_name, name_len, value: val, valid: true };
@@ -209,6 +237,12 @@ impl<D: Doorbell> Smp2p<D> {
         }
         self.in_count = valid;
         emitted
+    }
+
+    // MPSS readiness and proxy unvote (0x6) are normal. Bit zero signals ERR_FATAL.
+    pub fn jr510_fatal(&self) -> bool {
+        self.inbound_value(b"slave-kernel").unwrap_or(0) & 1 != 0 ||
+            self.inbound_value(b"wlan").unwrap_or(0) & 3 != 0
     }
 
     /// Reads the last observed value of a named inbound entry (e.g. `b"wlan"` or `b"slave-kernel"`).
