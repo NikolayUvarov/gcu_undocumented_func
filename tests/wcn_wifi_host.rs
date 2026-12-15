@@ -1474,3 +1474,28 @@ fn only_a_structurally_empty_frequency_exclusion_preserves_a_running_survey() {
         assert!(!s.radio.ready);
     }
 }
+
+#[test]
+fn jr510_extended_station_start_matches_the_required_prefix_and_exact_length() {
+    for (len, bad) in [(44, None), (44, Some(0)), (44, Some(4)), (44, Some(8)), (44, Some(12)),
+                       (40, None), (48, None)] {
+        let (mut s, mut io, mut m) = after_survey(true);
+        s.check_channel(&mut io, &mut m, 1, 10).unwrap();
+        transmitted(&mut s, &mut io, &mut m, 3);
+        let mut body = vec![0; len];
+        body[16..].fill(0xab);
+        if let Some(i) = bad { body[i] = 1; }
+        let state = receive(&mut s, &mut io, &mut m, &station_event(0x5001, 40, &body));
+        if bad.is_some() || len != 44 {
+            assert_eq!(state, State::Failed(CeError::Protocol));
+            assert_eq!(io.read32(ce_base(3) + REG_SR_WR_INDEX), 5);
+        } else {
+            assert_eq!(state, State::Running);
+            assert_eq!(receive(&mut s, &mut io, &mut m, &EP0_CREDIT), State::Running);
+            let stop = transmitted(&mut s, &mut io, &mut m, 3);
+            assert_eq!(stop[8..12], 0x5006u32.to_le_bytes());
+            assert_eq!(receive(&mut s, &mut io, &mut m, &station_event(0x5002, 41, &[0; 4])), State::ChannelStopped);
+            assert_eq!(s.radio.joined_bssid, 0);
+        }
+    }
+}
