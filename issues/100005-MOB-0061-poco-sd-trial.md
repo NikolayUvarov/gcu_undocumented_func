@@ -1,6 +1,6 @@
 # 100005-MOB-0061 — POCO C40 signed trial on removable microSD and return to Effector
 
-**Type:** boot, tooling · **Owner:** MOB, delegated init and RTC blockers only · **Priority:** P1 · **Status:** in progress · **Blocked by:** physical rollback (100005-MOB-0056) and mismatched-loader test · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-9.1, MC-9.3, MC-12.1, MC-12.3
+**Type:** boot, tooling · **Owner:** MOB, delegated init and RTC blockers only · **Priority:** P1 · **Status:** in progress · **Blocked by:** mismatched-loader test and autonomous startup (100005-MOB-0063) · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-9.1, MC-9.3, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -36,7 +36,13 @@ POCO C40, JR510, stock boot A with the separate SD-capable bench U-Boot, dedicat
 
 The short queue lifetime was the same as in the failed report from 1 to 2. The last two builds are on the separate EFF integration bench branch. The MOB-only branch does not include the other track's admission-time change. At cc2313fa4, 7 agent update and 26 session host cases passed along with four-CPU AArch64 QEMU effector-update. The 26 JR510 tool tests passed on 872e2db58. A deliberate relay child exit on the final boot was followed by a new process on the same device. TLS reconnected at 77.078 s after a close at 75.841 s. A further attached session returned a verified 30,348-byte ring.
 
-Open: controlled failed trial and confirmed fallback on the physical device, mismatched-loader refusal on hardware, wireless operation and the [heartbeat request](requests-EFF.md#poco-c40-update-heartbeat-while-receiving-and-staging-mob-2026-12-15). The card's fixed metadata fixture remains at version 2 and is correctly refused as older after later uploads. It is not a live release feed.
+### Refused boot and return to B (2026-12-15 UTC)
+
+The agent on 4 B received development release 5 and restarted after staging. In mob61-boot05 the host delivered the pinned EFI digest, fresh entropy and time, but the USB relay stayed down. The screen showed the trial on A. The phone returned to stock fastboot 662 seconds after the host started the run. The host started the card again in mob61-back04 and restored the USB relay. It did not select the slot, edit a record or write an image.
+
+At 17:53:25 UTC the original update ended with exit 1 and `fell-back`. The subsequent 22,970-byte ring matched the server artifact digest. It showed B running version 4, A unconfirmed, the retained refusal of version 5 after 600 seconds without an accepted heartbeat, and no kernel fault or watchdog restart. A subsequent log request worked. This exercises the handset's selection and reporting of the fallback on a writable SD card. Booting without the host remains [separate](100005-MOB-0063-poco-independent-boot.md).
+
+Open: mismatched-loader refusal on hardware, wireless operation and the [heartbeat request](requests-EFF.md#poco-c40-update-heartbeat-while-receiving-and-staging-mob-2026-12-15). The card's fixed metadata fixture remains at version 2 and is correctly refused as older after later uploads. It is not a live release feed.
 
 ## Related
 
