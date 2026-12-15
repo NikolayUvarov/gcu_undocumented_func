@@ -22,6 +22,8 @@ The loader now closes the flushed record and checks the exact bytes on reopening
 
 The [staged SD run](../issues-done/100005-MOB-0059-poco-staged-sd.done) verified a native sector-zero read after U-Boot initialized the removable host. Live had no update zone. This leaves the EFI writer, signed slot layout and reboot evidence open.
 
+The four-CPU AArch64 QEMU effector-update group on the USB-enabled build at 2ba7e8d68 used a different device and backend. It covered refusal with remote-update off, a 38,523,334-byte interrupted and resumed download, staging and application in 75 s, then confirmation of release 6 in B and the final reply.
+
 ## Related
 
 [UPD request](requests-UPD.md), [slots](../docs/update/slots.md), [discovery](100005-MOB-0055-poco-discovery.md).

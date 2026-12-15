@@ -251,3 +251,16 @@ This does not establish the absence of user files. For a prepared trial loader
 and already provisioned card, `run-on-phone.sh . --card-boot OUT/root.efi` sends
 the one-time session. Neither option flashes or provisions a disk. On the card
 boot MIND and its loader can write to the removable disk.
+
+For a known dedicated MIND test volume, `--card-snapshot BEFORE` saves the MBR
+prefix and the first partition only. The rest of this private file is sparse
+padding, never a whole-disk backup. Compare with the expected factory FAT, check
+the filesystem, preserve local files and verify the candidate independently.
+`--card-compare IMG` reads the full first partition without changing it.
+On the separate write-enabled loader only, `--card-provision BEFORE AFTER SHA256`
+checks the full candidate digest, layout and existing FAT against the snapshot.
+It writes differing FAT blocks in reverse order, reads back every write, rescans
+and compares the partition. It never writes the MBR, log or store. This bench
+operation is not atomic. Keep the snapshot until after final confirmation and
+do not disconnect power. The update being tested uses the signed server bundle
+and the inactive slot, not a second provisioning operation.

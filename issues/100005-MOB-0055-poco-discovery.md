@@ -1,6 +1,6 @@
 # 100005-MOB-0055 — POCO C40 discovery of an owner-signed update through Effector
 
-**Type:** integration · **Owner:** MOB, delegated EFF and UPD blockers only · **Priority:** P1 · **Status:** in progress · **Blocked by:** signed owner channel on the handset · **Roadmap:** H / 100005 · **Constitution:** MC-7.5, MC-9.4, MC-10.6, MC-12.1, MC-12.3, MC-12.4
+**Type:** integration · **Owner:** MOB, delegated EFF and UPD blockers only · **Priority:** P1 · **Status:** in progress · **Blocked by:** remaining refusal and restart cases · **Roadmap:** H / 100005 · **Constitution:** MC-7.5, MC-9.4, MC-10.6, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -21,6 +21,8 @@ Append discovery to the update interface. Route an exact read-only command to it
 The 2.2 updater and gateway use the same trust checks as a local check. Discovery skips recovery orders and changes to the slot floor. The normal update client keeps its recovery path. The signed-channel test uses a metadata-only source, an invalid recovery file and conflicting peer fields. The offer is visible through the local updater log and metadata call.
 
 On b5ff4b6f7 and a3d53bbb7, four-CPU x86-64 QEMU returned verified offer 6 to release 5 with no payload or recovery action. The separate developer bundle operation was refused before download while remote-update was off. In its authorized fixture a resumed bundle led to a confirmed slot B. No POCO rollout follows from these tests.
+
+In the physical mob61-01 run with 2ba7e8d68, the authenticated wired POCO returned `running 0: verified offer 2, not staged` through the server. The verified 19,409-byte ring shows key version 1, stable timestamp 2, minimum 1 and the read-only result. The source contained only signed metadata. This tests the development trust root, not an owner's production key. The separate four-CPU AArch64 QEMU suite passed signed discovery, pre-transfer refusal with the mode off and an authorized update resuming at the gateway offset.
 
 ## Related
 
