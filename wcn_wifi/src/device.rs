@@ -9,6 +9,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 mod policy;
 use policy::Policy;
+pub use policy::Check;
 
 const WAIT: usize = 500;
 const BUFFERED: usize = 8;
@@ -76,6 +77,7 @@ pub struct Device<'a, I, D> {
     stage: &'static str,
     policy: Policy,
     channel: u8,
+    check: Check,
 }
 
 impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
@@ -87,7 +89,7 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
             || dma.base() > (1u64 << 32) - SURVEY_POOL_SIZE as u64 { return Err(Error::Transport); }
         let device = Self { base: dma.base(), io, dma, htc, queue, now, rx, sent, htt: 1,
             tx: Transmitter::new(), bank: false, started: false, up: false, ap: None, peers: [None; 2],
-            removing: false, failed: false, prefer_htt: false, stage: "IDLE", policy: Policy::world(), channel: 0 };
+            removing: false, failed: false, prefer_htt: false, stage: "IDLE", policy: Policy::world(), channel: 0, check: Check::default() };
         device.ready(1, 1024, 32, 1)?;
         device.ready(2, 0, 64, rx % 64)?;
         device.ready(3, 5120, 32, sent)?;
