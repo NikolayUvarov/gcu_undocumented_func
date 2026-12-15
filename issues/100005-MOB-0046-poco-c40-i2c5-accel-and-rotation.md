@@ -1,6 +1,6 @@
 # 100005-MOB-0046 — POCO C40 accelerometer over DesignWare I2C5 and auto-rotation
 
-**Type:** driver, platform · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-15, live SC7A20 XYZ samples, awaiting rotation integration) · **Blocked by:** KRN grants (`init` tuple/node for I2C5 at `0x34100000`, compositor software rotation + orientation event sink in `display.wit`), APP Power-menu rotation lock & safe-area UI · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-2.4, MC-3.1, MC-12.1, MC-12.2, MC-12.3, MC-12.4
+**Type:** driver, platform · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-15, SC7A20 mount calibrated, awaiting rotation integration) · **Blocked by:** KRN grants (`init` tuple/node for I2C5 at `0x34100000`, compositor software rotation + orientation event sink in `display.wit`), APP Power-menu rotation lock & safe-area UI · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-2.4, MC-3.1, MC-12.1, MC-12.2, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -72,8 +72,14 @@ Run `20261213T181952Z-accel-probe` (2026-12-13 18:19 UTC, `tools/jr510_uboot/pro
 
 - On the bench phone, `probe-accel.sh --samples` with the checked U-Boot session helper used I2C5 without flashing. In both runs WHO_AM_I was 0x11, all four bursts returned six bytes, and TX_ABRT_SOURCE stayed zero. The phone returned to stock fastboot after each run.
 - `20261214T231603Z-accel-samples` at 143da7590. The initial face-up Z sample was 367 mg. The next three were 998, 982 and 976 mg. These four bursts are fixtures in `tests/jr510_accel_host.rs`.
-- `20261214T232828Z-accel-samples` at 4307cac04 with a one-second settling pause. Raw XYZ in mg: (-3,39,980), (3,37,986), (-5,31,986), (0,62,982). The positive Z axis is consistent with a face-up screen. X and Y signs still need upright and side measurements.
+- `20261214T232828Z-accel-samples` at 4307cac04 with a one-second settling pause. Raw XYZ in mg: (-3,39,980), (3,37,986), (-5,31,986), (0,62,982). The positive Z axis is consistent with a face-up screen. At that point X and Y signs still needed upright and side measurements.
 - The driver now rejects an incomplete controller disable and drops a pending orientation on a missed sample. Both bare-metal targets built. All 12 host tests passed, including the captured bursts, timeout recovery and lock retention. These observations do not establish rotation in the compositor. The I2C5 grant, software rotation, menu integration and a phone test remain open.
+
+## Mount calibration on the phone (2026-12-15)
+
+With the screen facing the observer and USB below it (054308Z-accel-upright), Y was -707 to -746 mg with positive Z due to the stand tilt. With USB on the observer’s right (054554Z-accel-usb-right), X was -1005 to -1011 mg. All eight reads had six available bytes and no controller abort. Both used the SC7A20 at 0x18 from the U-Boot bench 1beb538d5. Together with the face-up samples this gives diag(-1, -1, +1) in the classifier’s coordinates. An explicit matrix remains authoritative. DA215S has no measured correction.
+
+The host fixture replays the eight six-byte bursts and checks portrait then counterclockwise landscape on the third consecutive sample of each series. This covers sensor mounting and classification only. Compositor rotation and lock remain open.
 
 ## Related
 

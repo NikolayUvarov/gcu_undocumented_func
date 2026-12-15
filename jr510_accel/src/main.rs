@@ -89,6 +89,7 @@ fn main(_info: &'static BootInfo) {
             return;
         }
     };
+    accel.mount = a.mount_for(accel.kind);
     mind::println!(
         "{} DETECTED {} AT {:#04x} (ID {:#04x}); POLLED EVERY {} MS (LOCK {})",
         TAG,

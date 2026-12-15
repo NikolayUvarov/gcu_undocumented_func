@@ -646,3 +646,34 @@ fn disable_timeout_rejects_even_a_completed_read() {
     i2c.bus.stuck_disable = false;
     assert_eq!(i2c.read_reg(SC7A20_ADDR, SC7A20_REG_WHO_AM_I), Ok(SC7A20_WHO_AM_I));
 }
+
+#[test]
+fn frost_sc7a20_measured_mount_respects_orientation_and_explicit_override() {
+    let a = args::parse("snps,designware-i2c");
+    let mount = a.mount_for(chip::ChipKind::Sc7a20);
+    assert!(mount.is_valid());
+    assert_eq!(a.mount_for(chip::ChipKind::Da215s), MountMatrix::IDENTITY);
+    let explicit = args::parse("snps,designware-i2c mount=1,0,0,0,1,0,0,0,1");
+    assert_eq!(explicit.mount_for(chip::ChipKind::Sc7a20), MountMatrix::IDENTITY);
+    let mut c = Classifier::new(Orientation::Landscape270, false, Config::DEFAULT);
+    for (target, bursts) in [
+        (Orientation::Portrait0, [
+            [0x00, 0xfd, 0x60, 0xe9, 0xd0, 0x15],
+            [0xd0, 0xfc, 0x50, 0xe9, 0x20, 0x16],
+            [0x90, 0xfb, 0x20, 0xe9, 0x50, 0x15],
+            [0xa0, 0xfd, 0x20, 0xe8, 0x00, 0x14],
+        ]),
+        (Orientation::Landscape90, [
+            [0xc0, 0xdf, 0xb0, 0x00, 0xe0, 0x00],
+            [0xc0, 0xdf, 0xc0, 0x00, 0x40, 0x00],
+            [0xa0, 0xdf, 0x40, 0x01, 0x70, 0x00],
+            [0xd0, 0xdf, 0xf0, 0x00, 0x50, 0x00],
+        ]),
+    ] {
+        for (i, bytes) in bursts.iter().enumerate() {
+            let sample = mount.apply(chip::decode_sc7a20_4g(bytes));
+            assert_eq!(c.feed(sample), (i == 2).then_some(target));
+        }
+        assert_eq!(c.current(), target);
+    }
+}
