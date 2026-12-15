@@ -40,6 +40,7 @@ struct Service<'a> {
     store: &'a mut Storage,
     waiters: [Option<Call>; WAITERS],
     pending: Option<fm::Event>,
+    country: Option<(Request<'static>, Call)>,
     cause: Cause,
 }
 
@@ -88,7 +89,17 @@ impl Service<'_> {
             }
             Request::Scan { .. } => fm::reply_scan(call, Err(Error::Busy)),
             Request::Join { .. } => fm::reply_join(call, Err(Error::Busy)),
-            Request::SetCountry { .. } => fm::reply_set_country(call, Err(Error::Busy)),
+            Request::SetCountry { code, limits } => {
+                // Reuse this call before receiving another request, after the peer has released the radio.
+                keep = false;
+                self.cause = Cause::Left;
+                self.pending = None;
+                self.store.cache.clear();
+                if active.is_some_and(|session| session.leave().is_ok()) {
+                    self.country = Some((Request::SetCountry { code, limits }, call));
+                    Ok(())
+                } else { fm::reply_set_country(call, Err(Error::Failed)) }
+            }
         };
         keep
     }
@@ -140,17 +151,21 @@ pub fn run(startup: &mut Startup, ce: &mut CeDevice, store: &mut Storage, mut mo
     if radio.pop_event() != Some(RadioEvent::ScanDone) || !radio.can_rescan() { return; }
     let info = fm::Info { mac: radio.mac, bands: 1, supported: List::from_slice(JR510_SURVEY).unwrap(),
         channels: List::from_slice(dev.listening()).unwrap_or_default(), channel: 0 };
-    let mut service = Service { info, store, waiters: [const { None }; WAITERS], pending: None, cause: Cause::Lost };
+    let mut service = Service { info, store, waiters: [const { None }; WAITERS], pending: None, country: None, cause: Cause::Lost };
     mind::println!("[WCN_WIFI] W8: WLANFM 1.1 READY, WAITING FOR STATION POLICY");
     loop {
-        if !modem() { return; }
-        if service.pending.is_none() { service.pending = radio.pop_event().map(|e| event(e, service.cause)); }
-        service.wake(0);
-        let Ok(msg) = Endpoint::SERVICE.recv_timeout(RECEIVED, 1) else { continue };
         let mut buf = Zeroizing::new([0u8; fm::REQUEST_MAX]);
-        let (req, call) = match fm::decode(&msg, RECEIVED, &mut *buf) {
-            Ok(decoded) => decoded,
-            Err(reason) => { if msg.is_call { let _ = wire::reject(reason); } continue; }
+        let (req, call) = if let Some(change) = service.country.take() {
+            change
+        } else {
+            if !modem() { return; }
+            if service.pending.is_none() { service.pending = radio.pop_event().map(|e| event(e, service.cause)); }
+            service.wake(0);
+            let Ok(msg) = Endpoint::SERVICE.recv_timeout(RECEIVED, 1) else { continue };
+            match fm::decode(&msg, RECEIVED, &mut *buf) {
+                Ok(decoded) => decoded,
+                Err(reason) => { if msg.is_call { let _ = wire::reject(reason); } continue; }
+            }
         };
         match req {
             Request::SetCountry { code, limits } => {
@@ -165,6 +180,7 @@ pub fn run(startup: &mut Startup, ce: &mut CeDevice, store: &mut Storage, mut mo
                 service.info.channels = List::from_slice(dev.listening()).unwrap_or_default();
                 mind::println!("[WCN_WIFI] W8: {} RX {} TX {} ACCEPTED {}", dev.stage(), dev.listening().len(), dev.allowed().len(), result.is_ok());
                 let _ = fm::reply_set_country(call, result.map(|_| &service.info).map_err(|_| Error::Failed));
+                if !radio.ready { return; }
             }
             Request::Scan { channels } if service.pending.is_none() => {
                 service.store.cache.clear();
@@ -195,6 +211,7 @@ pub fn run(startup: &mut Startup, ce: &mut CeDevice, store: &mut Storage, mut mo
                 service.info.channel = 0;
                 if !returning { return; }
                 if !radio.ready {
+                    if let Some((_, call)) = service.country.take() { let _ = fm::reply_set_country(call, Err(Error::Failed)); }
                     mind::println!("[WCN_WIFI] W8: {} FAILED, RESET REQUIRED", dev.stage());
                     return;
                 }
