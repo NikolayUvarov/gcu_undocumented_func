@@ -72,6 +72,7 @@ struct Group {
 pub(super) struct Install {
     started: u64,
     waiting: Key,
+    rsc: [u8; 8],
     next: Option<Group>,
     reply: Zeroizing<[u8; 14 + REPLY_MAX]>,
     len: usize,
@@ -126,11 +127,19 @@ impl Station<'_> {
         let (index, flags) = install.waiting.fields();
         if body[12..16] != index.to_le_bytes() || body[16..20] != flags.to_le_bytes() { return Ok(()); }
         if body[20..] != [0; 4] { return self.end(Error::Transport, 0); }
+        match install.waiting {
+            Key::Pairwise => self.replay.pair.fill(0),
+            Key::Group(id) => {
+                self.replay.gtk = Some(id);
+                self.replay.group.fill(u64::from_le_bytes(install.rsc) & 0xffff_ffff_ffff);
+            }
+        }
         if let Some(group) = install.next.take() {
+            install.rsc = group.rsc;
             install.waiting = Key::Group(group.id);
             return self.send_key(Key::Group(group.id), &group.key, group.rsc);
         }
-        let sent = self.io.ethernet(&install.reply[..install.len]);
+        let sent = self.io.ethernet(&install.reply[..install.len], install.initial);
         let initial = install.initial;
         self.install = None;
         if !sent { return self.end(Error::Transport, 0); }
@@ -168,10 +177,10 @@ impl Station<'_> {
         } else if let Some(group) = group.take() {
             (Key::Group(group.id), group.key, group.rsc)
         } else {
-            if !self.io.ethernet(&out[..len]) { return self.end(Error::Transport, 0); }
+            if !self.io.ethernet(&out[..len], self.phase == Phase::Keys) { return self.end(Error::Transport, 0); }
             return Ok(());
         };
-        self.install = Some(Install { started: now, waiting, next: group, reply: out, len, initial });
+        self.install = Some(Install { started: now, waiting, rsc, next: group, reply: out, len, initial });
         self.send_key(waiting, &key, rsc)
     }
 

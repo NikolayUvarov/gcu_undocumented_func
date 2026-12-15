@@ -6,6 +6,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 mod management;
 mod peer;
+mod receive;
 use management::Reply;
 
 const JOIN_MS: u64 = 10_000;
@@ -16,12 +17,17 @@ pub enum Error { Busy, Unsupported, Refused, Timeout, Transport, Handshake, Left
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase { Authentication, Association, Peer(u16), Keys, Up, Down }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Incoming { Idle, Wmi(usize), Htt(usize) }
+
 /// WMI submission copies a command into the private queue. Ethernet success requires a completed HTT send.
 pub trait PeerIo {
     fn prepare(&mut self, ap: Mac, channel: u8) -> bool;
     fn pool(&mut self) -> &mut dyn Pool;
     fn submit_wmi(&mut self, command: &[u8]) -> bool;
-    fn ethernet(&mut self, frame: &[u8]) -> bool;
+    fn ethernet(&mut self, frame: &[u8], no_encrypt: bool) -> bool;
+    fn peer_id(&self, id: u16) -> bool;
+    fn next(&mut self, out: &mut [u8]) -> Result<Incoming, Error>;
     fn clear(&mut self) -> bool;
 }
 
@@ -51,6 +57,7 @@ pub struct Station<'a> {
     pending: Option<u32>,
     early: Option<Reply>,
     install: Option<peer::Install>,
+    replay: receive::Replay,
     started: u64,
 }
 
@@ -59,7 +66,7 @@ impl<'a> Station<'a> {
                 bssid: u64, channel: u8, pmk: &[u8; 32], now: u64) -> Result<Self, Error> {
         if !radio.can_rescan() { return Err(Error::Busy); }
         if !radio.station_services.management_wmi || !radio.station_services.peer_confirmation
-            || !radio.station_pool(io.pool())
+            || !radio.full_reorder || radio.htt_version != (3, 109) || !radio.station_pool(io.pool())
             || radio.next_management > management::DESCRIPTORS - 2
         {
             return Err(Error::Unsupported);
@@ -77,7 +84,7 @@ impl<'a> Station<'a> {
             return Err(Error::Transport);
         }
         let mut station = Self { radio, io, index, own, ap, pmk: Zeroizing::new(*pmk), handshake: Some(hs),
-            phase: Phase::Authentication, pending: None, early: None, install: None, started: now };
+            phase: Phase::Authentication, pending: None, early: None, install: None, replay: receive::Replay::default(), started: now };
         station.submit()?;
         Ok(station)
     }
@@ -120,7 +127,7 @@ impl<'a> Station<'a> {
     }
 
     /// Only a completed receive for this peer may reach the supplicant. The nonce comes from the local RNG.
-    pub fn eapol(&mut self, channel: u8, eth: &[u8], random: &[u8; 32], now: u64) -> Result<(), Error> {
+    fn eapol(&mut self, channel: u8, eth: &[u8], random: &[u8; 32], now: u64) -> Result<(), Error> {
         self.tick(now)?;
         let b = &self.radio.heard()[self.index];
         if self.install.is_some() || !matches!(self.phase, Phase::Keys | Phase::Up) || b.channel != channel || eth.len() < 14
