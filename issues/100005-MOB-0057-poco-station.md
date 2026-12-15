@@ -23,6 +23,54 @@ At 950558ca5 both driver targets built. The host simulated AP authenticated, ass
 
 The separate b7f09f18d bench ran from RAM on 2026-12-15. Three surveys found 13, 11 and 9 BSS including 11, 9 and 8 compatible candidates. The volume-matched log showed the agent starting and reporting NoNetwork. Stock fastboot returned on the timer and after log collection. [Firmware peer diagnostics](../issues-done/100005-MOB-0058-poco-peer.done) confirmed two local mappings and both removals on b76ce60d4. Active management frames, data DMA and peer key completion are outstanding.
 
+### WMI management exchange (2026-12-15)
+
+The shared station now builds WMI management sends from the selected peer and waits for both a matching firmware descriptor and the corresponding AP response. The final 2 KiB of the CE grant is reserved for the full management frame. Neither a CE completion nor an HTC credit returns this space. An outstanding descriptor at disconnect invalidates the session until reset. IDs are never reused during the same firmware session. Wire reference: the [ath10k management layouts](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/ath/ath10k/wmi-tlv.h#L2675-L2682) and [send command](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/ath/ath10k/wmi-tlv.c#L3083-L3159) already covered in THIRD_PARTY.
+
+The passive service reports the WMI and HTT management flags and peer confirmation at W7. Check this line on the POCO before choosing the transport. WMI submission requires service 76. No fallback to unconfirmed sends. The device still needs the authorised station endpoint, active tuning and CE submission, peer association confirmation, key installation with acknowledgements and real HTT data. No device association, DHCP or wireless Effector claim.
+
+On LEG9, 9521c2457 built both release targets. Its own branch ran 187 host cases after the fast-test merge 8d375153c. Nine station cases cover both response orders, short and long frames, single and bundled completions, stale IDs, bad status, refusal, timeouts, key failures and rejoin. The remaining 178 cover dot11 and WPA (49), WCN and QCOM (92), FullMAC (13), JR510 nodes (10) and IDL (14). These are host results. No radio was used.
+
+### W7 on the POCO and W8 peer and key confirmation (2026-12-15)
+
+On the separate Live volume mob57-w7-live01 (abe575cf1 including the management change from 9521c2457), the POCO logged WMI READY with DMS MATCH at 7.978 s. Management TX over WMI and peer confirmation were advertised. Management TX over HTT was unavailable. Passive survey completed at 9.284 s with nine BSS, eight compatible WPA2 CCMP candidates. This is a passive observation. It did not exercise any send.
+
+The W8 station now negotiates supported rates, submits PEER_ASSOC and requires the matching vdev and AP on PEER_ASSOC_CONF before VDEV_UP. Pairwise and group CCMP installation each require a matching success event. It holds the signed final EAPOL reply until both have succeeded, also waiting for completion on a group rekey. A lost confirmation forces reset. Peer, key and data completion still need handset evidence. Station grants, active channel and peer setup, CE and HTT handling and the wlan connection remain required before a network test.
+
+The combined WMI peer and key changes at 2bb5e4c4c built for both targets on LEG9. All 188 affected host cases passed after fast-test 8dcb26816. The rekey test now checks that the reply stays queued until the firmware confirms the new group key.
+
+The driver side of W8 expects in-order HTT 3.109 indications and reuses only completed, validated and cleared RX slots. It checks the mapped peer, original 802.11 header, Ethernet decapsulation, CCMP result and packet number before admitting ordinary data. Initial EAPOL goes only to the supplicant. The passive diagnostics share the descriptor checks but never repost or deliver a packet. At 659b356d4 both release targets built and 194 host cases passed after fast-test 01c289f06.
+
+### CE transport for the opt-in station (2026-12-15)
+
+The driver can hand one completed passive session to a station. It checks CE indices, starts the allowed channel, waits for the vdev reply and tracks the HTT peer IDs. WMI messages use CE3 with credit return on CE2. CE1 carries maps, removals, security reports, TX completions and pending RX. The CE4 transmitter from 248988b56 uses its own 54–62 KiB region. The post-survey transition configures that bank after the existing RX ring. This order, the firmware event layouts, key retirement by peer deletion and vdev stop, and real data still need verification on the POCO. An unsuccessful transition needs a new firmware session. No active command is issued by the passive service. Station client integration and device testing remain open.
+
+### Country, power and repeat scan on the station branch (2026-12-15)
+
+The CE transport at 62f007c4e built for both targets and passed 197 host cases after fast-test febecc5ff. Those checks include synthetic MMIO, credit and descriptor rollover, two peer IDs, CE1 delivery while waiting for TX status, and poisoning on failure. The passive binary has no station client yet.
+
+The station permits passive scans on a subset of the four surveyed channels. A successful repeat publishes one scan-done event. The world profile (00) cannot transmit. The UZ trial requires firmware regulatory service 117 and a successful UZ channel-list reply, a compatible 20 MHz rule and a positive transmit limit from the station. A first trial is capped at 5 dBm or less. The operating-channel TPC report must match the expected single-chain profile before enabling hardware acknowledgements. The [WMI wire fields](https://android.googlesource.com/kernel/msm.git/+/7297e6bb4ffac9a2b91e42dc98511878e3eeeeb3/drivers/staging/fw-api/fw/wmi_unified.h) and [ath10k power units](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/ath/ath10k/mac.c) informed these checks. No regulatory response, applied EIRP or on-air traffic has been measured on the POCO. Check the service flag, country reply and power report on the handset before considering activation.
+
+On LEG9, 18fa3f88e passed 199 affected host cases after fast-test c42cef1af. The stricter 691e19799 passed 200 after 8cc7cea98, including refusal after a missing country reply and both aligned and unpadded frames. Both release targets built. These results concern the transport. The separate service integration and Live profiles need their own checks.
+
+For an opt-in receive-only run after a UZ reply, check_power requests the current frequency and power settings with hardware acknowledgements disabled, then stops the vdev. It creates neither an HTT bank nor a peer. A diagnostic result never substitutes for the fresh power check during a join. Do not conflate the regulatory service bit, acceptance of a country, a target-reported power value, and a measurement of radiated power.
+
+At 966166983, both release targets built on LEG9. The branch passed 201 host cases after fast-test 83e375615. The additional probe case checks success, a missing reply and an excessive reported limit, always with hardware ACK disabled, followed by stop and no peer creation. On this transport-only branch the passive service does not call station_parts and the compiler reports that method and its queue as unused. The [station service](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/4c6757380/wcn_wifi/src/station_service.rs) is separate work under 100005-MOB-0065. These are host results only.
+
+### W8 passive power diagnostic (2026-12-15)
+
+The separate power8 Live build 1d78afc63 reached WMI READY with WMI management, peer confirmation and REGDB advertised. The POCO saw nine BSS and eight WPA2 CCMP candidates. Firmware acknowledged UZ with one 2.4 GHz rule and the probe requested a 5 dBm cap on channel 8. The 100-byte TPC header reported 2447 MHz, mode 1 and zero chains, rates, regulatory power and limit. The driver returned Transport. This trace does not identify the trailing array and is insufficient for transmit permission.
+
+The transport now reports the fixed and total lengths, pdev, flags, rate table tag and length, refusal reason and stop acknowledgement. No rate or packet contents are logged. A missing, malformed or unrecognised table remains an error, as does an empty report. The next passive run must distinguish these cases before attributing the refusal to a particular firmware behaviour.
+
+At f17e2b5b4 both targets built on LEG9 and 203 cases passed on the branch after fast-test f73092b75. These tests cover the 100-byte JR510 header, truncated messages, pdev mismatch, missing and empty tables, wrong tags and stop confirmation.
+
+### Independent power indicators on a passive probe (2026-12-15)
+
+The [TPC request](https://android.googlesource.com/kernel/msm-modules/wlan-fw-api/+/67eace76bc836e8c19e5cc87fc6d88ea1eb54cc5/fw/wmi_unified.h#7054) takes a pdev and a parameter. No peer is named. Whether firmware produces a usable table before association is unverified. The separate VDEV_GET_TX_POWER command has a wire layout but no matching advertised support bit in the [service list](https://android.googlesource.com/kernel/msm-modules/wlan-fw-api/+/67eace76bc836e8c19e5cc87fc6d88ea1eb54cc5/fw/wmi_services.h). Do not infer such support from sys_cap_info or issue the command blindly.
+
+The next passive run reports the extended TPC service bitmap (ext bit 0 is service 192, bit 1 is 251), configured TX streams and the [maximum power from VDEV_START](https://android.googlesource.com/kernel/msm-modules/wlan-fw-api/+/67eace76bc836e8c19e5cc87fc6d88ea1eb54cc5/fw/wmi_unified.h#11730) in dBm. Zero in this field means unspecified. If the JR510 TPC report for the selected channel has zero chains, limit and rates with a missing or empty rate table, the passive probe also requests PDEV statistics only. It checks the [channel power field](https://android.googlesource.com/kernel/msm.git/+/7297e6bb4ffac9a2b91e42dc98511878e3eeeeb3/drivers/staging/qcacld-3.0/core/wma/src/wma_utils.c#2468) in [half-dBm units](https://android.googlesource.com/kernel/msm.git/+/7297e6bb4ffac9a2b91e42dc98511878e3eeeeb3/drivers/staging/qcacld-3.0/core/wma/src/wma_utils.c#2721). The original TPC rejection stands regardless of this reading. No statistics request is sent on association. Both paths keep hardware ACK disabled until the full power check has passed.
+
 ## Related
 
 [NET request](requests-NET.md), [receive diagnostics](100005-MOB-0052-poco-htt-receive.md), [radio](../idl/wlanfm.wit).

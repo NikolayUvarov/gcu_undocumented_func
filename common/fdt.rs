@@ -498,6 +498,66 @@ pub fn reserved(tree: &Tree, mut each: impl FnMut(u64, u64)) {
     tree.walk(|n| { if n.is_child_of(&parent) && n.enabled() { if let Some(reg) = n.reg() { for (a, s) in reg { each(a, s); } } } true });
 }
 
+/// The single reserved MIND-LOG 1 range, before any write (100005-KRN-0374). All intervals are half-open.
+/// The caller checks the firmware map, including the memory type of each identity-map block.
+pub fn log_range(tree: &Tree, window: u64, image: (u64, u64), memory: impl FnOnce(u64, u64) -> Result<(), &'static str>)
+    -> Result<Option<(u64, u64)>, &'static str> {
+    let mut found = None;
+    let mut duplicate = false;
+    let complete = tree.walk(|n| {
+        if n.depth == 2 && n.compatible(&["mind,log"]) && n.enabled()
+            && n.parent().is_some_and(|p| p.name() == b"reserved-memory" && p.enabled()) {
+            duplicate |= found.replace(*n).is_some();
+        }
+        true
+    });
+    let Some(log) = found else { return Ok(None) };
+    if !complete { return Err("INCOMPLETE TREE"); }
+    if duplicate { return Err("MULTIPLE LOG RANGES"); }
+    if log.prop("no-map") != Some(&[]) || log.has("reusable") { return Err("NEEDS NO-MAP"); }
+    if log.parent().and_then(|p| p.prop("ranges")) != Some(&[]) || log.props().filter(|p| p.0 == b"reg").count() != 1 {
+        return Err("BAD LOG RANGE");
+    }
+    let mut reg = log.reg().ok_or("BAD LOG RANGE")?;
+    if reg.size == 0 || reg.value.len() != 4 * (reg.address + reg.size) as usize { return Err("BAD LOG RANGE"); }
+    let (start, size) = reg.next().ok_or("BAD LOG RANGE")?;
+    if (start | size) & 4095 != 0 { return Err("UNALIGNED RANGE"); }
+    if !(65536..=16 << 20).contains(&size) { return Err("BAD LOG SIZE"); }
+    let end = start.checked_add(size).filter(|&e| start != 0 && e <= window).ok_or("OUTSIDE MAP")?;
+    if image.0 < end && start < image.1 { return Err("KERNEL IMAGE"); }
+    memory(start, end)?;
+    let mut conflict = false;
+    tree.walk(|n| {
+        if n.at == log.at || n.string("device_type") == Some(b"memory") || !n.has("reg") { return true; }
+        // Only CPU-visible registers have an address translation through every bus on the path.
+        if (1..n.depth).any(|d| n.ancestor(d).is_some_and(|a| !a.has("ranges"))) { return true; }
+        let Some(mut regs) = n.reg() else { conflict = true; return false };
+        if regs.size == 0 { return true; }
+        let step = 4 * (regs.address + regs.size) as usize;
+        conflict = regs.value.len() % step != 0 || (0..regs.value.len() / step).any(|_| {
+            regs.next().is_none_or(|(a, s)| s != 0 && a.checked_add(s).is_none_or(|e| a < end && e > start))
+        });
+        !conflict
+    });
+    if conflict { return Err("REGISTER OR RESERVATION"); }
+    Ok(Some((start, size)))
+}
+
+/// AArch64 maps an entire 2 MiB block as cacheable if any of it is RAM (arch/aarch64/mmu.rs).
+pub fn log_memory(start: u64, end: u64, map: impl Iterator<Item = (u32, u64, u64)>,
+    ram: impl Fn(u32) -> bool) -> Result<(), &'static str> {
+    let mask = (1 << 21) - 1;
+    let mut reserved = false;
+    for (kind, at, pages) in map {
+        let last = pages.checked_mul(4096).and_then(|s| at.checked_add(s)).ok_or("BAD MEMORY MAP")?;
+        if pages == 0 { continue; }
+        if kind == 0 && at <= start && last >= end { reserved = true; }
+        if kind != 0 && at < end && last > start { return Err("NOT RESERVED"); }
+        if ram(kind) && (at & !mask) < end && last > (start & !mask) { return Err("CACHEABLE BLOCK"); }
+    }
+    if reserved { Ok(()) } else { Err("NOT RESERVED") }
+}
+
 /// A device node the kernel may lend (100000-KRN-0171): enabled with its ancestors, with a compatible string and every
 /// `reg` range on the CPU's bus; not memory, `/reserved-memory`'s, the GIC and what it holds, nor a generic ECAM host,
 /// which the kernel drives. Its first DEVICE_MAX ranges and SPIs; `more` when it has others.

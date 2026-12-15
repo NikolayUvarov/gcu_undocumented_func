@@ -5,6 +5,8 @@ pub const DSP: &str = "data/firmware/qcom/jr510/wlanmdsp.mbn";
 pub const BOARD: &str = "data/firmware/qcom/jr510/bdwlan.bin";
 const DSP_LEN: usize = 4_041_588;
 const BOARD_LEN: usize = 26_328;
+pub const INPUT: usize = 39;
+pub const STAGED: usize = 4 << 20;
 pub const BYTES: usize = DSP_LEN + BOARD_LEN;
 const DSP_HASH: [u8; 32] = [
     0x6f, 0x2d, 0xd6, 0x51, 0xbc, 0xc5, 0x4d, 0x91, 0xa5, 0x2b, 0xf3, 0xbd, 0x3e, 0xfe, 0xe6, 0x60,
@@ -156,4 +158,17 @@ mod tests {
             }
         }
     }
+}
+
+// Live USB input is a packed pair. The normal firmware verifier checks both digests before W4.
+pub fn staged(data: &[u8], path: &str, out: &mut [u8]) -> Result<(), Error> {
+    if data.len() != STAGED || data[BYTES..].iter().any(|&b| b != 0) { return Err(Error::Size); }
+    let file = match path {
+        DSP => &data[..DSP_LEN],
+        BOARD => &data[DSP_LEN..BYTES],
+        _ => return Err(Error::Open),
+    };
+    if file.len() != out.len() { return Err(Error::Size); }
+    out.copy_from_slice(file);
+    Ok(())
 }

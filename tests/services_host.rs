@@ -11,10 +11,12 @@ const N: usize = BOOT_IMAGES + SERVICE_INSTANCES.len();
 
 // The units in init's boot order: init, then each image in start order (services::MOVED put in place) followed by its further
 // instances.
-fn units() -> [&'static str; N] {
+fn units() -> [&'static str; N] { ordered(false) }
+
+fn ordered(station: bool) -> [&'static str; N] {
     let mut units = ["init"; N];
     let mut p = 1;
-    for image in start_images(&BOOT_SERVICES).map(|i| BOOT_SERVICES[i]) {
+    for image in ordered_images(&BOOT_SERVICES, station).map(|i| BOOT_SERVICES[i]) {
         units[p] = image; p += 1;
         for instance in SERVICE_INSTANCES.iter().filter(|i| base(i) == image) { units[p] = instance; p += 1; }
     }
@@ -124,6 +126,29 @@ fn bcm_fmac_starts_after_vfs_server_and_can_be_turned_off() {
 }
 
 #[test]
+fn poco_station_is_opt_in_and_wlan_waits_for_its_grant() {
+    assert_eq!(start_images(&BOOT_SERVICES).collect::<Vec<_>>(), ordered_images(&BOOT_SERVICES, WCN_STATION).collect::<Vec<_>>());
+    let u = ordered(true);
+    assert_eq!(at(&u, "wcn_wifi"), at(&u, "bcm_fmac") + 1);
+    assert!(at(&u, "wcn_wifi") < at(&u, "wlan"));
+    assert_eq!(u.iter().filter(|&&s| s == "wcn_wifi").count(), 1);
+    let mut rejected = 0;
+    let plan = parse(b"after wcn_wifi wlan\n", &u, |_, _, _| rejected += 1);
+    assert_eq!(rejected, 1);
+    let mut tried = [true; N];
+    tried[at(&u, "wcn_wifi")] = false;
+    assert!(!plan.ready(&u, at(&u, "wlan"), &tried));
+    let p = parse(b"disable wcn_wifi\n", &u, |_, _, _| panic!());
+    assert!(p.off[at(&u, "wcn_wifi")]);
+    assert_eq!(p.needs[at(&u, "wlan")], None);
+    for station in [false, true] {
+        assert!(wcn_allowed(true, false, station));
+        assert!(!wcn_allowed(false, false, station));
+        assert_eq!(wcn_allowed(false, true, station), station);
+    }
+}
+
+#[test]
 fn bcm_fmac_starts_after_bcm_wifi_and_before_wlan_which_drives_it() {
     // 100004-KRN-0318: a radio wlan takes over idl/wlanfm.wit, so it is moved to just after bcm_wifi, before wlan.
     let units = units();
@@ -169,16 +194,19 @@ fn the_phones_pmic_service_and_keys_start_last_before_the_shell_and_can_be_turne
     assert_eq!(at(&units, "spmi_pmic"), at(&units, "spi_nor") + 1);
     assert_eq!(at(&units, "pmic_keys"), at(&units, "spmi_pmic") + 1);
     assert!(at(&units, "shell") > at(&units, "pmic_keys"));
+    assert_eq!(at(&units, "wcn_wifi"), at(&units, "nvt_ts") + 1);
+    assert_eq!(at(&units, "shell"), at(&units, "wcn_wifi") + 1);
+    assert!(configurable("wcn_wifi"));
     assert!(configurable("spmi_pmic") && configurable("pmic_keys"));
     assert!(NEEDS.contains(&("pmic_keys", "spmi_pmic")));
 }
 
 #[test]
-fn the_phones_touch_panel_starts_last_before_the_shell_and_can_be_turned_off() {
-    // 100005-KRN-0361: nvt_ts after pmic_keys, long after vfs_server (its firmware) and the compositor; then the shell.
+fn the_phones_touch_panel_precedes_the_radio_in_the_image_table() {
+    // 100005-KRN-0361: nvt_ts after pmic_keys, long after vfs_server (its firmware) and the compositor; then the radio and shell.
     let units = units();
     assert_eq!(at(&units, "nvt_ts"), at(&units, "pmic_keys") + 1);
-    assert_eq!(at(&units, "shell"), at(&units, "nvt_ts") + 1);
+    assert_eq!(at(&units, "wcn_wifi"), at(&units, "nvt_ts") + 1);
     assert!(at(&units, "nvt_ts") > at(&units, "vfs_server") && at(&units, "nvt_ts") > at(&units, "compositor"));
     assert!(configurable("nvt_ts"));
 }

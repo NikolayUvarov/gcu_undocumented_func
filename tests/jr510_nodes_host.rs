@@ -72,7 +72,9 @@ fn with_chosen(root: &str, nodes: &[N], mark: Option<&[u8]>, utc: Option<&[u8]>)
         let cells: Vec<u32> = node.ranges.iter().flat_map(|&(a, s)| [(a >> 32) as u32, a as u32, (s >> 32) as u32, s as u32]).collect();
         w.cells("reg", &cells);
         if let Some(status) = node.status { w.text("status", status); }
-        if node.host_ready { w.prop(jr510::DWC2_HOST_READY, &[]); }
+        if node.host_ready {
+            w.prop(if node.compatible == "qcom,icnss" { jr510::MODEM_OK } else { jr510::DWC2_HOST_READY }, &[]);
+        }
         if let Some(serial) = node.gadget {
             w.text(jr510::DWC2_GADGET_READY, serial);
             w.cells("mind,bench-utc", &[1_797_344_000]);
@@ -359,4 +361,52 @@ fn sd_touch_preserves_both_slots_and_pmic_time_without_a_dsi_grant() {
         assert_eq!((n.ssi1, n.gpio, n.dsi), (Some(2), Some(3), None));
         assert_eq!(n.touch_hz, panel.then_some(80_000_000));
     }
+}
+
+#[test]
+fn wcn_requires_the_complete_unambiguous_authenticated_live_handoff() {
+    let mut good = jr510::WCN.map(|(c, base, len)| n(c, c, &[(base, len)]));
+    assert_eq!(discover(&tree(ROOT, &good)).wcn, None);
+    good[5].host_ready = true;
+    assert_eq!(discover(&tree(ROOT, &good)).wcn, Some([0, 1, 2, 3, 4, 5, 6]));
+    assert_eq!(discover(&tree("other,board", &good)).wcn, None);
+    let mut reversed = good.clone();
+    reversed.reverse();
+    assert_eq!(discover(&tree(ROOT, &reversed)).wcn, Some([6, 5, 4, 3, 2, 1, 0]));
+    for i in 0..good.len() {
+        let mut bad = good.clone();
+        bad[i].ranges[0].1 += 4096;
+        assert_eq!(discover(&tree(ROOT, &bad)).wcn, None);
+        let mut bad = good.clone();
+        bad[i].status = Some("disabled");
+        assert_eq!(discover(&tree(ROOT, &bad)).wcn, None);
+        let mut bad = good.to_vec();
+        bad.push(good[i].clone());
+        assert_eq!(discover(&tree(ROOT, &bad)).wcn, None);
+        bad.pop();
+        bad.push(n("other", "vendor,other", &[(good[i].ranges[0].0, 4096)]));
+        assert_eq!(discover(&tree(ROOT, &bad)).wcn, None);
+        bad.pop();
+        bad.remove(i);
+        assert_eq!(discover(&tree(ROOT, &bad)).wcn, None);
+    }
+}
+
+#[test]
+fn panel_and_station_require_independent_handoffs() {
+    let mut radio = jr510::WCN.map(|(c, base, len)| n(c, c, &[(base, len)]));
+    radio[5].host_ready = true;
+    let mut all = vec![ssi1(), gpio(), sd(), spmi()];
+    all.extend(radio);
+    let found = discover(&tree(ROOT, &all));
+    let wcn = Some([4, 5, 6, 7, 8, 9, 10]);
+    assert_eq!((found.ssi1, found.gpio, found.touch_hz), (Some(0), Some(1), Some(80_000_000)));
+    assert_eq!((found.wcn, found.refused_count), (wcn, 0));
+    all[9].host_ready = false;
+    let panel = discover(&tree(ROOT, &all));
+    assert_eq!((panel.touch_hz, panel.wcn), (Some(80_000_000), None));
+    all[9].host_ready = true;
+    all[0].panel = None;
+    let station = discover(&tree(ROOT, &all));
+    assert_eq!((station.touch_hz, station.wcn), (None, wcn));
 }

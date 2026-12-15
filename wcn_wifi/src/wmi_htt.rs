@@ -5,6 +5,21 @@
 
 use crate::qcom_ipc::shm::align4;
 
+#[path = "rx_ring.rs"]
+pub mod rx_ring;
+
+pub const POOL_SIZE: usize = 64 * 1024;
+pub const SURVEY_POOL_SIZE: usize = POOL_SIZE + 4096 + 128 * BUF;
+pub const BUF: usize = 2048;
+
+pub trait Pool {
+    fn base(&self) -> u64;
+    fn len(&self) -> usize;
+    fn load(&self, offset: usize) -> u32;
+    fn store(&mut self, offset: usize, value: u32);
+    fn barrier(&self);
+}
+
 /// WMI-TLV command and event IDs (group << 12 | index, ath10k WMI-TLV).
 pub const WMI_INIT_CMDID: u32 = 0x0000_0001;
 pub const WMI_START_SCAN_CMDID: u32 = 0x0000_3001;
@@ -330,7 +345,15 @@ fn abi(buf: &[u8]) -> Result<u32, Error> {
     word(buf, 4)
 }
 
-fn service_ready(mut it: WmiIter<'_>) -> Result<(ServiceReady, bool), Error> {
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct StationServices {
+    pub management_htt: bool,
+    pub management_wmi: bool,
+    pub peer_confirmation: bool,
+    pub regulatory_db: bool,
+}
+
+fn service_ready(mut it: WmiIter<'_>) -> Result<(ServiceReady, bool, StationServices), Error> {
     let (tag, b) = it.next_tlv()?.ok_or(Error::BadTlv)?;
     if tag != TAG_STRUCT_SERVICE_READY || b.len() < 104 { return Err(Error::BadTlv); }
     let info = ServiceReady {
@@ -343,6 +366,7 @@ fn service_ready(mut it: WmiIter<'_>) -> Result<(ServiceReady, bool), Error> {
     let mut reg = false;
     let mut bitmap = false;
     let mut full_reorder = false;
+    let mut services = StationServices::default();
     let mut requests = None;
     while let Some((tag, body)) = it.next_tlv()? {
         match tag {
@@ -353,8 +377,12 @@ fn service_ready(mut it: WmiIter<'_>) -> Result<(ServiceReady, bool), Error> {
             }
             TAG_ARRAY_UINT32 if !bitmap => {
                 if body.is_empty() || body.len() % 4 != 0 { return Err(Error::BadTlv); }
-                // The base service map packs four bits per little-endian word. RX_FULL_REORDER is service 65.
-                full_reorder = body.len() >= 68 && word(body, 64)? & 2 != 0;
+                // The base WMI map stores only four services per little-endian word.
+                let has = |id: usize| id < body.len() && body[id / 4 * 4] & (1 << (id % 4)) != 0;
+                full_reorder = has(65);
+                services = StationServices {
+                    management_htt: has(75), management_wmi: has(76), peer_confirmation: has(79), regulatory_db: has(117),
+                };
                 bitmap = true;
             }
             TAG_ARRAY_STRUCT if requests.is_none() => {
@@ -370,7 +398,7 @@ fn service_ready(mut it: WmiIter<'_>) -> Result<(ServiceReady, bool), Error> {
         }
     }
     if !reg || !bitmap || requests != Some(info.memory_requests) { return Err(Error::BadTlv); }
-    Ok((info, full_reorder))
+    Ok((info, full_reorder, services))
 }
 
 /// One-chain JR510 profile, without host memory chunks. Never supply unowned DMA addresses.
@@ -452,13 +480,23 @@ pub fn station_peer(ap: [u8; 6], create: bool, out: &mut [u8]) -> Result<usize, 
 
 /// Start vdev zero without an SSID, peer, beacon generation or hardware acknowledgements.
 pub fn passive_start(channel: u8, out: &mut [u8]) -> Result<usize, Error> {
+    station_start(channel, false, 0, out)
+}
+
+pub(crate) fn station_start(channel: u8, active: bool, cap: u8, out: &mut [u8]) -> Result<usize, Error> {
     if !JR510_SURVEY.contains(&channel) { return Err(Error::InvalidFrame); }
     let mut fixed = [0; 72];
     fixed[8] = 100; // Beacon interval in TU.
     fixed[12] = 1; // DTIM period.
-    fixed[68] = 1; // Disable hardware ACK.
+    fixed[68] = u8::from(!active);
+    let mut fields = passive_channel(channel);
+    if cap > 5 || (active && cap == 0) { return Err(Error::InvalidFrame); }
+    if active { fields[12] &= !0x80; }
+    fields[17] = 2 * cap;
+    fields[18] = 2 * cap;
+    fields[21] = cap;
     let mut cmd = WmiWriter::new(out, WMI_VDEV_START_REQUEST_CMDID)?;
-    cmd.tlv(88, &fixed)?.tlv(80, &passive_channel(channel))?.tlv(TAG_ARRAY_STRUCT, &[])?;
+    cmd.tlv(88, &fixed)?.tlv(80, &fields)?.tlv(TAG_ARRAY_STRUCT, &[])?;
     Ok(cmd.finish())
 }
 
@@ -468,6 +506,27 @@ pub fn station_stop(out: &mut [u8]) -> Result<usize, Error> {
     Ok(cmd.finish())
 }
 
+/// A corrupt receive is dropped without exposing its payload to the survey or station.
+pub(crate) fn management_rx(mut iter: WmiIter<'_>) -> Result<Option<(u8, u8, &[u8])>, Error> {
+    let (tag, b) = iter.next_tlv()?.ok_or(Error::BadTlv)?;
+    if tag != TAG_STRUCT_MGMT_RX_HDR || b.len() < 40 { return Err(Error::BadTlv); }
+    let channel = word(b, 0)?;
+    let ch = match channel {
+        1..=14 | 32..=179 => channel as u8,
+        _ => mhz_to_channel(channel),
+    };
+    let signal = 95 - word(b, 4)?.min(95) as u8;
+    let len = word(b, 16)? as usize;
+    let status = word(b, 20)?;
+    if ch == 0 || status & !RX_ERROR != 0 { return Err(Error::InvalidFrame); }
+    let (kind, frame) = iter.next_tlv()?.ok_or(Error::BadTlv)?;
+    if kind != TAG_ARRAY_BYTE || len > frame.len() { return Err(Error::BadTlv); }
+    while let Some((tag, _)) = iter.next_tlv()? {
+        if matches!(tag, TAG_STRUCT_MGMT_RX_HDR | TAG_ARRAY_BYTE) { return Err(Error::BadTlv); }
+    }
+    Ok((status == 0).then_some((ch, signal, &frame[..len])))
+}
+
 /// Host radio state bridging WMI-TLV/HTT events to MIND's `wlanfm` service interface.
 pub struct WcnRadio {
     expected_mac: Option<[u8; 6]>,
@@ -475,7 +534,12 @@ pub struct WcnRadio {
     pub ready: bool,
     pub service: Option<ServiceReady>,
     pub available_reports: u8,
+    pub(crate) tpc_services: Option<u8>,
     pub full_reorder: bool,
+    pub station_services: StationServices,
+    station_pool: Option<u64>,
+    pub(crate) next_management: u32,
+    pub(crate) posted_rx: usize,
     scan_id: u32,
     scan_start_ms: usize,
     scan_channels: [u64; 3],
@@ -504,7 +568,12 @@ impl WcnRadio {
             ready: false,
             service: None,
             available_reports: 0,
+            tpc_services: None,
             full_reorder: false,
+            station_services: StationServices { management_htt: false, management_wmi: false, peer_confirmation: false, regulatory_db: false },
+            station_pool: None,
+            next_management: 0,
+            posted_rx: rx_ring::SLOTS,
             scan_id: 0,
             scan_start_ms: 0,
             scan_channels: [0; 3],
@@ -532,6 +601,22 @@ impl WcnRadio {
         }
         self.expected_mac = Some(mac);
         Ok(())
+    }
+
+    /// Called once with the private, validated CE grant before the first READY.
+    pub fn bind_station_pool(&mut self, dma: &impl Pool) -> Result<(), Error> {
+        let base = dma.base();
+        if self.ready || self.station_pool.is_some() || dma.len() != SURVEY_POOL_SIZE
+            || base == 0 || base & 4095 != 0 || base > (1u64 << 32) - SURVEY_POOL_SIZE as u64
+        {
+            return Err(Error::InvalidFrame);
+        }
+        self.station_pool = Some(base);
+        Ok(())
+    }
+
+    pub(crate) fn station_pool(&self, dma: &dyn Pool) -> bool {
+        self.station_pool == Some(dma.base()) && dma.len() == SURVEY_POOL_SIZE
     }
 
     pub fn scan_id(&self) -> u32 { self.scan_id }
@@ -565,6 +650,13 @@ impl WcnRadio {
     /// Passive survey with wildcard BSSID, channel statistics and dwell events.
     pub fn build_survey(&mut self, now: usize, out: &mut [u8]) -> Result<usize, Error> {
         self.encode_scan(JR510_SURVEY, now, out, true)
+    }
+
+    pub(crate) fn repeat_survey(&mut self, channels: &[u8], now: usize, out: &mut [u8]) -> Result<usize, Error> {
+        let len = self.encode_scan(channels, now, out, true)?;
+        out[8 + 24..8 + 28].copy_from_slice(&160u32.to_le_bytes());
+        out[8 + 48..8 + 52].copy_from_slice(&950u32.to_le_bytes());
+        Ok(len)
     }
 
     /// Encodes a `WMI_START_SCAN_CMDID` for the requested channel list (clears prior scan results).
@@ -648,7 +740,7 @@ impl WcnRadio {
 
     /// Wraps an Ethernet frame from `wlanfm::send` into an HTT TX packet (refuses when not joined).
     pub fn build_tx_eth(&mut self, eth: &[u8], out: &mut [u8]) -> Result<usize, Error> {
-        if self.joined_bssid == 0 { return Err(Error::NoLink); }
+        if self.station_pool.is_some() || self.joined_bssid == 0 { return Err(Error::NoLink); }
         let id = self.next_msdu_id;
         self.next_msdu_id = self.next_msdu_id.wrapping_add(1).max(1);
         encode_htt_tx_frame(0, id, eth, out)
@@ -665,10 +757,17 @@ impl WcnRadio {
                 }
                 while iter.next_tlv()?.is_some() {}
                 self.available_reports = self.available_reports.checked_add(1).ok_or(Error::InvalidFrame)?;
+                // Extended services 192 and 251 advertise enhanced TPC and TPC statistics respectively.
+                if word(b, 0)? == 128 && b.len() == 20 {
+                    let enhanced = word(b, 12)? & 1;
+                    let stats = (word(b, 16)? >> 27) & 1;
+                    self.tpc_services = Some((enhanced | stats << 1) as u8);
+                }
             }
             WMI_SERVICE_READY_EVENTID => {
                 if self.service.is_some() { return Err(Error::InvalidFrame); }
-                let (info, reorder) = service_ready(iter)?;
+                let (info, reorder, station) = service_ready(iter)?;
+                self.station_services = station;
                 self.service = Some(info);
                 self.full_reorder = reorder;
             }
@@ -696,23 +795,9 @@ impl WcnRadio {
                 }
             }
             WMI_MGMT_RX_EVENTID => {
-                let (tag, b) = iter.next_tlv()?.ok_or(Error::BadTlv)?;
-                if tag != TAG_STRUCT_MGMT_RX_HDR || b.len() < 40 { return Err(Error::BadTlv); }
-                let channel = word(b, 0)?;
-                let ch = match channel {
-                    1..=14 | 32..=179 => channel as u8,
-                    _ => mhz_to_channel(channel),
-                };
-                let signal = 95 - word(b, 4)?.min(95) as u8;
-                let len = word(b, 16)? as usize;
-                let status = word(b, 20)?;
-                if ch == 0 || status & !RX_ERROR != 0 { return Err(Error::InvalidFrame); }
-                let (kind, frame) = iter.next_tlv()?.ok_or(Error::BadTlv)?;
-                if kind != TAG_ARRAY_BYTE || len > frame.len() { return Err(Error::BadTlv); }
-                while iter.next_tlv()?.is_some() {}
-                if status != 0 { return Ok(()); }
+                let Some((ch, signal, frame)) = management_rx(iter)? else { return Ok(()); };
                 if self.scanning && self.scan_channels[usize::from(ch / 64)] & (1u64 << (ch % 64)) != 0 {
-                    if let Some(bss) = parse_beacon_or_probe_resp(&frame[..len], ch, signal) {
+                    if let Some(bss) = parse_beacon_or_probe_resp(frame, ch, signal) {
                         self.record_heard(bss);
                     }
                 }
@@ -722,21 +807,22 @@ impl WcnRadio {
         Ok(())
     }
 
-    /// Processes an incoming HTT T2H packet (queues received Ethernet frames for `wlanfm::receive`).
+    pub(crate) fn queue_rx(&mut self, eth: &[u8]) {
+        let next = (self.rx_tail + 1) % MAX_RX_FRAMES;
+        if next != self.rx_head && (MIN_ETH_FRAME..=MAX_ETH_FRAME).contains(&eth.len()) {
+            self.rx_frames[self.rx_tail][..eth.len()].copy_from_slice(eth);
+            self.rx_lens[self.rx_tail] = eth.len();
+            self.rx_tail = next;
+        }
+    }
+
+    /// Inline framing is unavailable on the DMA station. It receives through the checked ring only.
     pub fn on_htt_rx<'a>(&mut self, pkt: &'a [u8]) -> Result<HttEvent<'a>, Error> {
+        if self.station_pool.is_some() { return Err(Error::InvalidFrame); }
         let ev = decode_htt_rx(pkt)?;
         match ev {
             HttEvent::VersionConf { major, minor } => { self.htt_version = (major, minor); }
-            HttEvent::RxFrame { eth, .. } => {
-                if eth.len() >= MIN_ETH_FRAME && eth.len() <= MAX_ETH_FRAME {
-                    let next = (self.rx_tail + 1) % MAX_RX_FRAMES;
-                    if next != self.rx_head {
-                        self.rx_frames[self.rx_tail][..eth.len()].copy_from_slice(eth);
-                        self.rx_lens[self.rx_tail] = eth.len();
-                        self.rx_tail = next;
-                    }
-                }
-            }
+            HttEvent::RxFrame { eth, .. } => self.queue_rx(eth),
             _ => {}
         }
         Ok(ev)

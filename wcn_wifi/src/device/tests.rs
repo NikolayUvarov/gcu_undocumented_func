@@ -1,0 +1,530 @@
+//! Synthetic CE hardware. Only host-written descriptors select the address for a simulated copy.
+extern crate std;
+use super::*;
+use crate::ce::{REG_DR_SIZE, REG_SR_SIZE};
+use std::{cell::RefCell, collections::{BTreeMap, VecDeque}, rc::Rc, vec, vec::Vec};
+
+const BASE: u32 = 0xb700_0000;
+const AP: [u8; 6] = [2, 0, 0, 0, 0, 2];
+const CREDIT: [u8; 16] = [0, 2, 8, 0, 8, 0, 0, 0, 1, 4, 0, 0, 1, 1, 0, 0];
+fn now() -> usize {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    COUNTER.fetch_add(1, Ordering::Relaxed)
+}
+
+fn htc_packet(ep: u8, bytes: &[u8]) -> Vec<u8> {
+    let mut out = vec![ep, 0, bytes.len() as u8, (bytes.len() >> 8) as u8, 0, 0, 0, 0];
+    out.extend_from_slice(bytes);
+    out
+}
+
+fn endpoint() -> Htc {
+    let mut htc = Htc::new();
+    let mut buf = [0; 64];
+    htc.on_rx(&htc_packet(0, &[1, 0, 2, 0, 136, 8, 22, 0, 0, 0, 0, 0])).unwrap();
+    for (id, req, ep, n) in [(htc::SVC_WMI_CONTROL, 1, 1, 248), (htc::SVC_HTT_DATA, 3, 2, 208)] {
+        htc.build_connect_service(id, &mut buf).unwrap();
+        htc.on_rx(&htc_packet(0, &[3, 0, 0, req, 0, ep, n, 7, 0, 0, 0, 0])).unwrap();
+    }
+    htc.build_setup_complete(&mut buf).unwrap();
+    htc
+}
+
+struct Memory(Rc<RefCell<Vec<u32>>>);
+impl Pool for Memory {
+    fn base(&self) -> u64 { BASE as u64 }
+    fn len(&self) -> usize { SURVEY_POOL_SIZE }
+    fn load(&self, at: usize) -> u32 { self.0.borrow()[at / 4] }
+    fn store(&mut self, at: usize, value: u32) { self.0.borrow_mut()[at / 4] = value; }
+    fn barrier(&self) {}
+}
+
+struct Fabric {
+    ram: Memory,
+    registers: BTreeMap<usize, u32>,
+    incoming: [VecDeque<Vec<u8>>; 2],
+    sent: Vec<u32>,
+    fault: &'static str,
+}
+
+impl Fabric {
+    fn new() -> (Self, Memory) {
+        let ram = Memory(Rc::new(RefCell::new(vec![0; SURVEY_POOL_SIZE / 4])));
+        let mut registers = BTreeMap::new();
+        for (pipe, ring, size, slot) in [(1, 1024, 32, 1), (2, 0, 64, 63), (3, 5120, 32, 4), (4, 2048, 32, 2)] {
+            let ce = ce_base(pipe);
+            for (key, value) in [(REG_SR_WR_INDEX, slot), (REG_CURRENT_SRRI, slot), (REG_DR_WR_INDEX, slot),
+                (REG_CURRENT_DRRI, slot), (if pipe < 3 { REG_DR_SIZE } else { REG_SR_SIZE }, size),
+                (if pipe < 3 { REG_DR_BA_LO } else { REG_SR_BA_LO }, BASE + ring)] {
+                registers.insert(ce + key, value);
+            }
+        }
+        (Self { ram: Memory(ram.0.clone()), registers, incoming: Default::default(), sent: vec![], fault: "" }, ram)
+    }
+
+    fn queue(&mut self, pipe: usize, packet: Vec<u8>) {
+        let producer = ce_base(pipe) + REG_SR_WR_INDEX;
+        let size = if pipe == 1 { 32 } else { 64 };
+        self.registers.insert(producer, (self.read32(producer) + 1) % size);
+        self.incoming[pipe - 1].push_back(packet);
+    }
+
+    fn report(&mut self, id: u32, kind: u16, header: &[u8], trailing: Option<(u16, &[u8])>) {
+        let mut buf = [0; 512];
+        let mut w = WmiWriter::new(&mut buf, id).unwrap();
+        w.tlv(kind, header).unwrap();
+        if let Some((tag, body)) = trailing { w.tlv(tag, body).unwrap(); }
+        let len = w.finish();
+        self.queue(2, htc_packet(1, &buf[..len]));
+    }
+
+    fn command(&mut self, addr: usize) {
+        let command = self.ram.load(addr + 8);
+        self.sent.push(command);
+        self.queue(2, CREDIT.to_vec());
+        match command {
+            0x3a001 => {
+                if self.fault == "country-timeout" { return; }
+                assert_eq!(self.ram.load(addr + 12), (607 << 16) | 8);
+                assert_eq!(self.ram.load(addr + 20), u32::from_le_bytes(*b"UZ\0\0"));
+                let mut head = [0; 56];
+                head[8..10].copy_from_slice(b"UZ");
+                head[12] = 1;
+                head[32] = 20;
+                head[36] = 40;
+                head[48] = 1;
+                let mut rule = [0; 16];
+                rule[..4].copy_from_slice(&(608u32 << 16 | 12).to_le_bytes());
+                rule[4..8].copy_from_slice(&(2402u32 | 2482 << 16).to_le_bytes());
+                rule[8] = 40;
+                rule[10] = 20;
+                match self.fault {
+                    "alpha" => head[8] = b'X',
+                    "passive" => rule[12] = 1,
+                    "radar" => rule[12] = 2,
+                    "denied" => head[0] = 3,
+                    "wrong-count" => head[48] = 3,
+                    "narrow" => rule[8] = 10,
+                    "low" => rule[10] = 2,
+                    _ => (),
+                }
+                self.report(0x3a001, 609, &head, Some((18, &rule)));
+            }
+            0x4003 => {
+                assert_eq!(self.ram.load(addr + 12), (82 << 16) | 12);
+                assert_eq!(self.ram.load(addr + 20), 3);
+                assert_eq!(self.ram.load(addr + 24), if self.fault == "low" { 4 } else { 10 });
+            }
+            0x400c => {
+                assert_eq!(self.ram.load(addr + 12), (171 << 16) | 8);
+                assert_eq!(self.ram.load(addr + 20), 1);
+                let mut head = [0; 100];
+                head[4..8].copy_from_slice(&2447u32.to_le_bytes());
+                head[8] = 1;
+                head[16] = 10;
+                head[24] = 10;
+                head[28] = 12;
+                head[32] = 1;
+                match self.fault {
+                    "gain" => head[20] = 3,
+                    "over-limit" => head[24] = 11,
+                    "other-channel" => head[4] ^= 1,
+                    "missing" => return,
+                    _ => (),
+                }
+                if self.fault.starts_with("stats-") || matches!(self.fault, "no-table" | "empty-table" | "wrong-tag") { head[12..].fill(0); }
+                let table: Option<(u16, &[u8])> = match self.fault {
+                    "no-table" => None,
+                    fault if fault.starts_with("stats-") => None,
+                    "empty-table" => Some((17, &[])),
+                    "wrong-tag" => Some((16, &[1, 2, 3, 4])),
+                    _ => Some((17, &[10; 12])),
+                };
+                self.report(0x4001, 37, &head, table);
+            }
+            0x16001 => {
+                assert_eq!(self.ram.load(addr + 12), (143 << 16) | 20);
+                assert_eq!(self.ram.load(addr + 16), 4);
+                for i in (20..36).step_by(4) { assert_eq!(self.ram.load(addr + i), 0); }
+                if self.fault == "stats-timeout" { return; }
+                let mut head = [0; 56];
+                head[0] = 4;
+                head[4] = 1;
+                let mut data = [0x5a; 256];
+                data[24..28].copy_from_slice(&10u32.to_le_bytes());
+                let mut size = data.len();
+                match self.fault {
+                    "stats-other" => head[0] = 8,
+                    "stats-pdev" => head[28] = 1,
+                    "stats-short" => size = 24,
+                    "stats-empty" => { head[4] = 0; size = 0; }
+                    "stats-incomplete" => head[47] = 128,
+                    "stats-over" => data[24] = 42,
+                    _ => (),
+                }
+                let mut packet = [0; 400];
+                let mut w = WmiWriter::new(&mut packet, 0x1d004).unwrap();
+                w.tlv(70, &head).unwrap().tlv(17, &data[..size]).unwrap().tlv(544, &[0; 4]).unwrap();
+                for _ in 0..3 { w.tlv(18, &[]).unwrap(); }
+                if self.fault == "stats-tail" { w.tlv(18, &[]).unwrap(); }
+                let n = w.finish();
+                self.queue(2, htc_packet(1, &packet[..n]));
+            }
+            0x3001 => {
+                let scan_id = self.ram.load(addr + 16);
+                let count = self.ram.load(addr + 16 + 64) as usize;
+                assert_eq!(self.ram.load(addr + 16 + 24), 160);
+                assert_eq!(self.ram.load(addr + 16 + 56), 0x31);
+                for i in 0..count + 2 {
+                    let mut head = [0; 24];
+                    head[0] = if i == 0 { 1 } else if i > count { 2 } else { 8 };
+                    if head[0] == 8 {
+                        if self.fault == "partial" && i == 1 { continue; }
+                        let freq = self.ram.load(addr + 120 + (i-1) * 4);
+                        head[8..12].copy_from_slice(&freq.to_le_bytes());
+                    }
+                    head[12..16].copy_from_slice(&wmi::SCAN_REQUEST.to_le_bytes());
+                    head[16..20].copy_from_slice(&scan_id.to_le_bytes());
+                    self.report(0x3001, 36, &head, None);
+                }
+            }
+            0x5003 => {
+                let checking = self.sent[self.sent.len() - 2] == 0x4003;
+                assert_eq!(self.ram.load(addr + 8 + 76), u32::from(checking));
+                assert_eq!(self.ram.load(addr + 8 + 96), if checking { 0x281 } else { 0x201 });
+                let half = if self.fault == "low" { 4 } else { 10 };
+                assert_eq!(self.ram.load(addr + 108), half << 8 | half << 16);
+                assert_eq!(self.ram.load(addr + 112), (half / 2) << 8);
+                if self.fault.starts_with("stats-") {
+                    let mut started = [0; 44];
+                    started[28] = 1;
+                    if self.fault != "stats-empty" { started[36] = 5; }
+                    self.report(0x5001, 40, &started, None);
+                    return;
+                }
+                let mut reply = vec![1, 0x50, 0, 0, 16, 0, 40, 0];
+                reply.extend_from_slice(&[0; 16]);
+                if self.fault == "denial" { reply[20] = 1; }
+                self.queue(2, htc_packet(1, &reply));
+            }
+            0x6001 => {
+                for id in [9, 7] {
+                    let mut map = vec![3, 0, id, 0];
+                    map.extend_from_slice(&AP);
+                    map.extend_from_slice(&[0; 2]);
+                    if self.fault == "map" { map[8] ^= 1; }
+                    self.queue(1, htc_packet(2, &map));
+                }
+            }
+            0x6002 => {
+                for id in [7, 9] { self.queue(1, htc_packet(2, &[4, 0, id, 0])); }
+            }
+            0x5006 => self.queue(2, htc_packet(1, &[2, 0x50, 0, 0, 4, 0, 41, 0, 0, 0, 0, 0])),
+            0x5005 | 0x5007 => {}
+            _ => panic!("unexpected command"),
+        }
+    }
+}
+
+impl CeBus for Fabric {
+    fn read32(&self, reg: usize) -> u32 { *self.registers.get(&reg).unwrap_or(&0) }
+    fn write32(&mut self, reg: usize, next: u32) {
+        let pipe = (1..=4).find(|&p| reg == ce_base(p) + if p < 3 { REG_DR_WR_INDEX } else { REG_SR_WR_INDEX }).unwrap();
+        let base = ce_base(pipe);
+        let slot = self.registers.insert(reg, next).unwrap();
+        let ring = self.read32(base + if pipe < 3 { REG_DR_BA_LO } else { REG_SR_BA_LO });
+        let desc = (ring - BASE + 16 * slot) as usize;
+        let addr = (self.ram.load(desc) - BASE) as usize;
+        if self.fault == "timeout" { return; }
+        match pipe {
+            1 | 2 => {
+                let msg = self.incoming[pipe - 1].pop_front().unwrap();
+                for (i, word) in msg.chunks_exact(4).enumerate() {
+                    self.ram.store(addr + i * 4, u32::from_le_bytes(word.try_into().unwrap()));
+                }
+                if self.fault == "address" { self.ram.store(desc, BASE); }
+                self.ram.store(desc + 8, msg.len() as u32);
+                self.registers.insert(base + REG_CURRENT_DRRI, next);
+            }
+            3 => self.command(addr),
+            4 => match self.ram.load(addr + 8) as u8 {
+                6 => {}
+                1 => {
+                    let id = (self.ram.load(addr + 12) >> 16) as u8;
+                    self.queue(1, htc_packet(2, &[0x12, 0, 7, 0, 0, 0, 1, 0]));
+                    self.queue(1, htc_packet(2, &[7, 0, 1, 0, id, 0, 0, 0]));
+                }
+                _ => panic!("unexpected CE4 command"),
+            }
+            _ => unreachable!(),
+        }
+        self.registers.insert(base + REG_CURRENT_SRRI, next);
+    }
+}
+
+fn enabled(dma: &Memory) -> wmi::WcnRadio {
+    let mut radio = wmi::WcnRadio::new();
+    radio.bind_station_pool(dma).unwrap();
+    radio.service = Some(wmi::ServiceReady { abi_revision: 1186, rf_chains: 1, memory_requests: 0, max_scan_channels: 68 });
+    radio.station_services.regulatory_db = true;
+    radio.ready = true;
+    radio
+}
+
+#[test]
+fn bank_peer_tune_completion_and_removal_preserve_queued_rx_across_ce_wrap() {
+    let (mut io, mut dma) = Fabric::new();
+    let mut htc = endpoint();
+    let mut queue = Queue::new();
+    let mut device = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
+    let mut radio = enabled(device.dma);
+    device.set_country(&mut radio, *b"UZ", &[(8, 10, false)]).unwrap();
+    device.io.sent.clear();
+    for _ in 0..12 {
+        assert!(device.prepare(AP, 8));
+        assert!(device.peer_id(7) && device.peer_id(9));
+        assert!(device.submit_wmi(&[5, 0x50, 0, 0, 16, 0, 92, 0, 0, 0, 0, 0, 8, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0]));
+        assert!(device.ethernet(&[2, 0, 0, 0, 0, 2, 2, 0, 0, 0, 0, 1, 0x88, 0x8e], true));
+        let mut out = [0; BUF];
+        assert_eq!(device.next(&mut out), Ok(Incoming::Htt(8)));
+        assert_eq!(out[..8], [0x12, 0, 7, 0, 0, 0, 1, 0]);
+        assert!(device.clear());
+        assert_eq!(device.peers, [None; 2]);
+        assert_eq!(device.io.sent, [0x4003, 0x5003, 0x400c, 0x5006, 0x5003, 0x6001, 0x5005, 0x5007, 0x6002, 0x5006]);
+        device.io.sent.clear();
+    }
+    assert!(Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).is_err());
+}
+
+#[test]
+fn transport_refuses_partial_setup_and_unsolicited_completions() {
+    for fault in ["timeout", "denial", "map", "address", "status", "duplicate", "cipher", "unmap", "grant"] {
+        let (mut io, mut dma) = Fabric::new();
+        let mut htc = endpoint();
+        let mut queue = Queue::new();
+        if fault == "grant" {
+            io.registers.insert(ce_base(3) + REG_SR_BA_LO, BASE);
+            assert!(Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).is_err());
+            assert!(io.sent.is_empty());
+            continue;
+        }
+        let mut device = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
+        device.set_country(&mut enabled(device.dma), *b"UZ", &[(8, 10, false)]).unwrap();
+        device.io.fault = fault;
+        if matches!(fault, "timeout" | "denial" | "map" | "address") {
+            assert!(!device.prepare(AP, 8));
+        } else {
+            assert!(device.prepare(AP, 8));
+            let packet = match fault {
+                "status" => vec![7, 0, 1, 0, 0, 0, 0, 0],
+                "duplicate" => vec![3, 0, 7, 0, 2, 0, 0, 0, 0, 2, 0, 0],
+                "cipher" => vec![0x0b, 0, 7, 0],
+                _ => vec![4, 0, 7, 0],
+            };
+            device.io.queue(1, htc_packet(2, &packet));
+            assert_eq!(device.next(&mut [0; BUF]), Err(Error::Transport));
+        }
+        assert!(!device.clear());
+        assert!(!device.prepare(AP, 8));
+        assert!(device.failed);
+    }
+}
+
+#[test]
+fn country_restrictions_never_authorize_an_unconfirmed_channel() {
+    for fault in ["absent", "world", "other", "service", "alpha", "passive", "radar", "denied",
+        "wrong-count", "narrow", "listen", "gain", "over-limit", "other-channel", "missing", "low"] {
+        let (mut io, mut dma) = Fabric::new();
+        let mut htc = endpoint();
+        let mut queue = Queue::new();
+        io.fault = fault;
+        let mut radio = enabled(&dma);
+        radio.station_services.regulatory_db = fault != "service";
+        let mut device = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
+        let code = match fault { "world" => *b"00", "other" => *b"DE", _ => *b"UZ" };
+        if fault != "absent" {
+            let result = device.set_country(&mut radio, code, &[(8, 10, fault == "listen")]);
+            if matches!(fault, "world" | "passive" | "radar" | "listen") { result.unwrap(); }
+        }
+        if !matches!(fault, "gain" | "over-limit" | "other-channel" | "missing" | "low") {
+            assert!(device.allowed().is_empty());
+        }
+        assert!(!device.prepare(AP, 8));
+        assert!(!device.io.sent.contains(&0x6001));
+        assert!(device.io.sent.iter().filter(|&&id| id == 0x5003).count() <= 1);
+    }
+}
+
+#[test]
+fn idle_survey_respects_listen_only_channels_and_consumption_of_scan_done() {
+    let (mut io, mut dma) = Fabric::new();
+    let mut htc = endpoint();
+    let mut queue = Queue::new();
+    let mut radio = enabled(&dma);
+    let mut device = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
+    device.set_country(&mut radio, *b"00", &[(8, 17, false), (1, 15, true)]).unwrap();
+    assert!(device.allowed().is_empty());
+    assert_eq!(device.listening(), &[8, 1]);
+    assert!(device.io.sent.is_empty());
+    assert_eq!(device.rescan(&mut radio, &[6]), Err(Error::Unsupported));
+    device.rescan(&mut radio, &[]).unwrap();
+    assert_eq!(device.rescan(&mut radio, &[1]), Err(Error::Busy));
+    assert_eq!(radio.pop_event(), Some(wmi::RadioEvent::ScanDone));
+    assert_eq!(radio.pop_event(), None);
+    device.set_country(&mut radio, *b"UZ", &[(8, 20, false), (1, 20, true)]).unwrap();
+    assert_eq!(device.allowed(), &[8]);
+    device.rescan(&mut radio, &[1]).unwrap();
+    assert_eq!(radio.pop_event(), Some(wmi::RadioEvent::ScanDone));
+    device.io.fault = "partial";
+    assert_eq!(device.rescan(&mut radio, &[]), Err(Error::Transport));
+    assert!(!radio.ready && radio.pop_event().is_none() && device.allowed().is_empty());
+}
+
+#[test]
+fn late_country_reply_cannot_enable_a_later_transmit_request() {
+    let (mut io, mut dma) = Fabric::new();
+    let mut htc = endpoint();
+    let mut queue = Queue::new();
+    let mut radio = enabled(&dma);
+    let mut device = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
+    let limits = [(8, 16, false)];
+    device.set_country(&mut radio, *b"UZ", &limits).unwrap();
+    assert_eq!(device.allowed(), &[8]);
+    device.io.fault = "country-timeout";
+    assert_eq!(device.set_country(&mut radio, *b"UZ", &limits), Err(Error::Timeout));
+    assert!(!radio.ready && device.allowed().is_empty());
+    device.io.fault = "";
+    assert_eq!(device.set_country(&mut radio, *b"UZ", &limits), Err(Error::Transport));
+    assert_eq!(device.io.sent, [0x3a001, 0x3a001]);
+    assert!(!device.prepare(AP, 8));
+}
+
+#[test]
+fn power_probe_stops_with_ack_disabled_and_never_posts_an_htt_bank_or_peer() {
+    for fault in ["", "over-limit", "missing"] {
+        let (mut io, mut dma) = Fabric::new();
+        let mut htc = endpoint();
+        let mut queue = Queue::new();
+        let mut radio = enabled(&dma);
+        let mut device = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
+        device.io.fault = fault;
+        assert_eq!(device.check_power(&radio, 8), Err(Error::Refused));
+        device.set_country(&mut radio, *b"UZ", &[(8, 17, false), (1, 18, true)]).unwrap();
+        assert_eq!(device.check_power(&radio, 1), Err(Error::Refused));
+        let result = device.check_power(&radio, 8);
+        let info = device.check();
+        assert_eq!(info.status, Some(0));
+        assert!(info.country_matches && info.rules_2g == 1 && info.cap_dbm == 5);
+        assert_eq!(device.io.sent, [0x3a001, 0x4003, 0x5003, 0x400c, 0x5006]);
+        assert!(!device.bank && !device.started && !device.up && device.ap.is_none());
+        if fault.is_empty() {
+            result.unwrap();
+            assert_eq!((info.frequency, info.limit, info.chains), (2447, 10, 1));
+            assert_eq!(device.stage(), "TPC STOPPED");
+        } else {
+            assert!(result.is_err() && device.allowed().is_empty());
+        }
+    }
+}
+
+#[test]
+fn tpc_100_distinguishes_missing_table_from_empty_power_without_a_transmit_grant() {
+    for (fault, reason, tag, bytes) in [
+        ("no-table", Tpc::MissingRates, None, 108),
+        ("empty-table", Tpc::NoPowerData, Some(17), 112),
+        ("wrong-tag", Tpc::WrongTag, Some(16), 116),
+    ] {
+        let (mut io, mut dma) = Fabric::new();
+        let mut htc = endpoint();
+        let mut queue = Queue::new();
+        let mut radio = enabled(&dma);
+        let mut device = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
+        device.io.fault = fault;
+        device.set_country(&mut radio, *b"UZ", &[(8, 10, false)]).unwrap();
+        let result = device.check_power(&radio, 8);
+        let info = device.check();
+        assert_eq!(info.tpc, reason);
+        assert!(info.stopped && device.allowed().is_empty());
+        assert_eq!((info.limit, info.rates, info.chains), (0, 0, 0));
+        assert_eq!((info.frequency, info.mode, info.tpc_length), (2447, 1, 100));
+        assert_eq!((info.packet_bytes, info.rate_tag, info.pdev), (bytes, tag, Some(0)));
+        assert_eq!(result, Err(if tag == Some(17) { Error::Refused } else { Error::Transport }));
+        if reason == Tpc::WrongTag {
+            assert_eq!(device.io.sent, [0x3a001, 0x4003, 0x5003, 0x400c, 0x5006]);
+            assert_eq!(info.stats, PowerStats::Skipped);
+        } else {
+            assert_eq!(device.io.sent, [0x3a001, 0x4003, 0x5003, 0x400c, 0x16001, 0x5006]);
+            assert_eq!(info.stats, PowerStats::HalfDbm(10));
+        }
+        let line = std::format!("[WCN_WIFI] W8: {} {:?} {:?}\n", device.stage(), result, info);
+        assert!(line.len() <= 256);
+        assert!(!device.prepare(AP, 8));
+    }
+}
+
+#[test]
+fn pdev_statistic_after_empty_tpc_can_never_complete_a_join() {
+    for (fault, expected) in [
+        ("stats-timeout", PowerStats::Timeout), ("stats-empty", PowerStats::Empty),
+        ("stats-other", PowerStats::BadReply), ("stats-pdev", PowerStats::BadReply),
+        ("stats-short", PowerStats::BadReply), ("stats-incomplete", PowerStats::BadReply),
+        ("stats-tail", PowerStats::BadReply), ("stats-over", PowerStats::HalfDbm(42)),
+        ("stats-ok", PowerStats::HalfDbm(10)),
+    ] {
+        let (mut io, mut dma) = Fabric::new();
+        let mut htc = endpoint();
+        let mut queue = Queue::new();
+        let mut radio = enabled(&dma);
+        radio.tpc_services = Some(3);
+        let mut device = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
+        device.io.fault = fault;
+        device.set_country(&mut radio, *b"UZ", &[(8, 10, false)]).unwrap();
+        let result = device.check_power(&radio, 8);
+        assert_eq!(result, Err(Error::Transport));
+        let info = device.check();
+        assert!(info.stopped && !device.bank && device.ap.is_none());
+        assert_eq!((info.tpc, info.stats), (Tpc::MissingRates, expected));
+        assert_eq!((info.start_tx_streams, info.tpc_services), (Some(1), Some(3)));
+        assert_eq!(info.start_max_dbm, (fault != "stats-empty").then_some(5));
+        let line = std::format!("[WCN_WIFI] W8: {} {:?} {:?}\n", device.stage(), result, info);
+        assert!(line.len() <= 256, "{line}");
+        assert!(!device.prepare(AP, 8));
+        assert_eq!(device.io.sent, [0x3a001, 0x4003, 0x5003, 0x400c, 0x16001, 0x5006]);
+    }
+}
+
+#[test]
+fn no_statistics_fallback_on_the_association_path() {
+    let (mut io, mut dma) = Fabric::new();
+    let mut htc = endpoint();
+    let mut queue = Queue::new();
+    let mut radio = enabled(&dma);
+    let mut device = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
+    device.io.fault = "no-table";
+    device.set_country(&mut radio, *b"UZ", &[(8, 10, false)]).unwrap();
+    assert!(!device.prepare(AP, 8));
+    assert_eq!(device.check().stats, PowerStats::Skipped);
+    assert_eq!(device.io.sent, [0x3a001, 0x4003, 0x5003, 0x400c, 0x5006]);
+}
+
+#[test]
+fn tpc_services_require_a_complete_and_correctly_based_segment() {
+    for (base, first, second, expected) in [
+        (128u32, 1u32, 0u32, Some(1)), (128, 0, 1 << 27, Some(2)),
+        (128, 1, 1 << 27, Some(3)), (128, 2, 1 << 26, Some(0)), (256, 1, 1 << 27, None),
+    ] {
+        let mut radio = wmi::WcnRadio::new();
+        let mut event = [0; 28];
+        let mut body = [0; 20];
+        body[..4].copy_from_slice(&base.to_le_bytes());
+        body[12..16].copy_from_slice(&first.to_le_bytes());
+        body[16..20].copy_from_slice(&second.to_le_bytes());
+        WmiWriter::new(&mut event, 3).unwrap().tlv(559, &body).unwrap();
+        assert!(radio.on_wmi_event(&event[..27]).is_err());
+        assert_eq!(radio.tpc_services, None);
+        radio.on_wmi_event(&event).unwrap();
+        assert_eq!(radio.tpc_services, expected);
+        assert!(!radio.ready && !radio.station_services.regulatory_db);
+    }
+}

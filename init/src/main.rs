@@ -93,6 +93,7 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "the POCO C40's SPMI arbiter: its core, read-write channels and EE 0's observer channels; badged clients; polled",
     "a client of spmi_pmic badged for the PON block and GPIO 5, read only; input; the DSI host's page for the backlight; polled",
     "the POCO C40's ssi1 page and GPIO block page (U-Boot opened ssi1's clocks and pins); data/firmware/novatek/ read-only; input; polled",
+    "POCO WCN: private radio input, passive Live survey or opt-in station endpoint on verified Live and enrolled slots",
     "screen; process control; input; the serial line"];
 const CLIENT: u8 = CAP_WRITE | CAP_GRANT;
 // DMA buffer sizes of the drivers; the regions are minted once and survive driver restarts.
@@ -120,9 +121,10 @@ const WIFI_CARD: usize = 4;
 // The radios wlan may drive: over idl/wlanhw.wit the MacBook Pro's bcm_wifi (550-DRV-0027), the DEXP's rtw88_wifi
 // (550-KRN-0172), the Ryzen's rtw89_wifi (213-KRN-0123), else QEMU's stand-in; over idl/wlanfm.wit the H5's bcm_fmac
 // (100004-KRN-0318); the first that runs.
-const RADIOS: [&str; 5] = ["bcm_wifi", "bcm_fmac", "rtw88_wifi", "rtw89_wifi", "wlansim"];
-// The FullMAC radios, whose firmware joins: wlan is told with its argument `fullmac` (100004-NET-0103).
-const FULLMAC_RADIOS: [&str; 1] = ["bcm_fmac"];
+const RADIOS: &[&str] = if services::WCN_STATION { &["bcm_wifi", "bcm_fmac", "rtw88_wifi", "rtw89_wifi", "wcn_wifi", "wlansim"] }
+    else { &["bcm_wifi", "bcm_fmac", "rtw88_wifi", "rtw89_wifi", "wlansim"] };
+// The radios that run their own supplicant and take the station's PMK over wlanfm.
+const FULLMAC_RADIOS: [&str; 2] = ["bcm_fmac", "wcn_wifi"];
 const INPUT_DMA_BYTES: usize = 24 * 1024; // per device 12 KiB: the event queue (two pages), then up to 64 events of 8 bytes
 const SLOT_INPUT_IRQ1: usize = 7; // virtio_input: the second device's interrupt
 const SLOT_AUDIO_IRQ1: usize = 7; // audio_gw: the second HD Audio function's interrupt
@@ -202,6 +204,20 @@ impl Minted {
         let slot = ipc::mint_badged(keeper, rights, badge)?;
         self.slots[self.count] = slot; self.count += 1;
         Ok(slot)
+    }
+    // Copy device words once, erase the source and leave only a read-only memory object.
+    fn radio_input(&mut self, source: &mind::dev::Mmio, at: usize, size: usize) -> Result<usize> {
+        let mut pages = mind::mem::Pages::new(size).ok_or(Error::NoMemory)?;
+        for (i, word) in pages.as_mut_slice().chunks_exact_mut(4).enumerate() {
+            word.copy_from_slice(&source.read32(at + i * 4).to_le_bytes());
+            source.write32(at + i * 4, 0);
+        }
+        let owner = pages.detach()?;
+        let child = ipc::mint(owner, CAP_READ, 0, size);
+        let _ = ipc::drop_cap(owner);
+        let child = child?;
+        self.keep(child);
+        Ok(child)
     }
     fn ports(&mut self, base: usize, count: usize) -> Result<usize> { self.mint(PLATFORM_PORTS, base, count) }
     // A page-aligned window (offset, length) of a register range init holds (213-KRN-0271).
@@ -926,6 +942,7 @@ impl Init {
     fn start(&mut self, index: usize) -> Result<u64> {
         let name = unit_name(index);
         if index == 0 || self.running(index) { return Err(Error::Other(ERR_BUSY)); }
+        if name == "wcn_wifi" && self.starts[index] != 0 { return Err(Error::Rights); }
         if let Some(mut plan) = self.plans[index] {
             // A restart, or a start a safe start prepared: the device was stopped; the same capabilities are granted, and
             // a flow the policy names since (801-KRN-0250).
@@ -958,6 +975,7 @@ impl Init {
     // A service a safe start leaves out (000-KRN-0131): its capabilities are minted while init holds the platform
     // privilege and kept, its devices stopped, so that `svc start` can start it once the privilege is dropped.
     fn prepare(&mut self, index: usize) -> Result<()> {
+        if unit_name(index) == "wcn_wifi" { return Err(Error::NotFound); }
         let (plan, mut minted) = self.plan(index)?;
         minted.count = 0;
         self.plans[index] = Some(plan);
@@ -1566,6 +1584,36 @@ impl Init {
                 grants.add(SLOT_DEV0, self.badged(&mut minted, "sunxi_spi", sunxi_spi_clients::BADGE_NOR)?, CLIENT);
                 let _ = core::fmt::Write::write_str(&mut args, "jedec,spi-nor");
             }
+            // Poll only. Only the explicit station gets an endpoint, no disk, file scope or replacement image.
+            "wcn_wifi" => {
+                let nodes = self.nodes.jr510.wcn.filter(|_| cfg!(target_arch = "aarch64") && services::wcn_allowed(
+                    self.live(), self.nodes.jr510.autonomous_slot(self.boot.slot), services::WCN_STATION)).ok_or(Error::NotFound)?;
+                let input = minted.mint(PLATFORM_MMIO, nodes[6], 0)?;
+                let source = mind::dev::Mmio::map(input)?;
+                if source.len() != 10 << 20 { return Err(Error::Invalid); }
+                for (i, slot) in [16, 17, 18, 19, 20, SLOT_DEV0].into_iter().enumerate() {
+                    grants.add(slot, minted.mint(PLATFORM_MMIO, nodes[i], 0)?, 0);
+                }
+                grants.add(36, minted.mint(PLATFORM_NODES, 0, 0)?, CAP_READ);
+                let pool = minted.mint(PLATFORM_DMA, 324 * 1024, 0)?;
+                let transfer = minted.mint(PLATFORM_DMA, (3 << 20) + 8192, 0)?;
+                grants.add(SLOT_MEM, pool, 0);
+                grants.add(38, minted.window(transfer, (4096, 3 << 20))?, 0);
+                grants.add(37, minted.radio_input(&source, 0, 6 << 20)?, CAP_READ);
+                grants.add(39, minted.radio_input(&source, 6 << 20, 4 << 20)?, CAP_READ);
+                if services::WCN_STATION { grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL); }
+                let mode = match option_env!("MIND_POCO_SCAN_BENCH") {
+                    None if services::WCN_STATION => "station24",
+                    Some("1") => "passive24-repeat",
+                    Some("tune8") => "passive24-tune=8",
+                    Some("rx") => "passive24-rx",
+                    Some("peer") => "passive24-peer",
+                    Some("power8") => "passive24-uz-power8",
+                    _ => "passive24",
+                };
+                let _ = core::fmt::Write::write_fmt(&mut args, format_args!("qcom,icnss {}", mode));
+                mind::println!("[INIT] JR510 WCN: PRIVATE INPUT CONSUMED, {}", mode);
+            }
             // The POCO C40's PMIC arbiter (100005-KRN-0361, for MOB's 100005-MOB-0030): spmi_pmic alone holds it, bound on
             // the exact tuple: its core, its read-write channels and execution environment 0's observer channels. The
             // interrupt and configuration ranges are lent to no one (it polls; the table keeps four ranges). Its clients
@@ -1908,8 +1956,8 @@ impl Init {
             // keystore's client for remembered networks in slot 3 (550-NET-0024). No radio, no station.
             "wlan" => {
                 // A radio a safe start prepared serves the station once `svc start` starts it (000-KRN-0131).
-                let radio = RADIOS.into_iter().find(|&r| self.running(service_index(r)))
-                    .or_else(|| RADIOS.into_iter().find(|&r| self.prepared(service_index(r)))).ok_or(Error::NotFound)?;
+                let radio = RADIOS.iter().copied().find(|&r| self.running(service_index(r)))
+                    .or_else(|| RADIOS.iter().copied().find(|&r| self.prepared(service_index(r)))).ok_or(Error::NotFound)?;
                 // With the badge right: it mints the reading client, BADGE_WIFI, of its own endpoint (550-KRN-0213).
                 grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL | CAP_BADGE);
                 self.lend(&mut grants, WIFI_RADIO, radio)?;
@@ -2200,6 +2248,7 @@ impl Init {
         // Quotas are init's policy: loader gets all of init's root quota but what the services need (issue 171: no
         // fixed count of applications; memory limits them); the shell serves voice control on one endpoint (issue 079).
         let quota = match name {
+            "wcn_wifi" => Quota { memory_mib: 48, ..Quota::default() },
             // The applications' memory is charged to loader too: it may use all of init's (issue 150).
             "loader" => Quota { tasks: QUOTA_MAX as u16 - SERVICE_QUOTA, endpoints: QUOTA_MAX as u16 - SERVICE_QUOTA, memory_mib: SPAWN_MEMORY_ALL as u16 },
             "shell" => Quota { tasks: 0, endpoints: 1, memory_mib: 0 },
@@ -2339,6 +2388,11 @@ impl Init {
         let Some(index) = (1..UNITS).find(|&i| self.pids[i] == exit.pid) else { return };
         let name = unit_name(index);
         if self.quiesce(index).is_err() { return; }
+        if name == "wcn_wifi" {
+            self.stopped[index] = true;
+            mind::println!("[INIT] WCN STOPPED (REASON {}), RESET THE MODEM BEFORE REUSE", exit.reason);
+            return;
+        }
         // Stopped on request (idl/init.wit `stop`): it stays stopped until it is started again.
         if self.stopped[index] { mind::println!("[INIT] {} PID={} STOPPED", name, exit.pid); return; }
         match exit.reason & 0xFF {
@@ -2458,6 +2512,7 @@ impl Init {
         use idl_init::Error as E;
         if badge != mind::process::BADGE_DEVELOPER { return Err(refused(sender, badge, "REPLACE", format_args!("REPLACE {}", name), "MC-3.8")); }
         let index = Self::index(name).filter(|&i| i != 0).ok_or(E::NotFound)?;
+        if unit_name(index) == "wcn_wifi" { return Err(E::Denied); }
         if Self::kept(index) || matches!(unit_name(index), "vfs_server" | "logd" | "usb_serial" | "uart_serial" | "link") {
             mind::println!("[INIT] REPLACE REFUSED: {} CARRIES THE OPERATOR, THE LOG OR THE LINK", unit_name(index));
             return Err(E::Denied);

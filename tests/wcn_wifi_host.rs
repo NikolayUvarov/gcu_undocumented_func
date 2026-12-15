@@ -3,6 +3,15 @@
 //! Host models only; nothing here has run on the phone (MC-12.1, MC-12.2).
 #![allow(dead_code)]
 
+#[test]
+fn station_mode_is_explicit_and_exclusive() {
+    use startup::{mode, Mode};
+    assert_eq!(mode("qcom,icnss station24"), Some(Mode::Station));
+    for bad in ["station", "station24-pair", "passive24 station24", "station24 passive24-rx", "station24 station24"] {
+        assert_eq!(mode(bad), None);
+    }
+}
+
 #[path = "../common/abi.rs"] mod abi;
 #[path = "../common/nodes.rs"] mod nodes;
 #[path = "../qcom_ipc/src/shm.rs"]
@@ -1017,6 +1026,24 @@ fn short_receiver_does_not_consume_or_truncate_ethernet() {
     assert_eq!(r.pending_rx_frames(), 0);
 }
 
+#[test]
+fn live_input_is_exactly_two_pinned_files_and_zero_padding() {
+    use firmware::{staged, Error, Store, BOARD, BYTES, DSP, STAGED};
+    let mut input = vec![0; STAGED];
+    let mut out = vec![0; BYTES];
+    assert_eq!(staged(&input[1..], DSP, &mut out), Err(Error::Size));
+    assert_eq!(staged(&input, "private", &mut out), Err(Error::Open));
+    assert_eq!(staged(&input, BOARD, &mut out), Err(Error::Size));
+    input[BYTES - 1] = 77;
+    let mut board = vec![0; 26328];
+    staged(&input, BOARD, &mut board).unwrap();
+    assert_eq!(board.last(), Some(&77));
+    input[BYTES] = 1;
+    assert_eq!(staged(&input, BOARD, &mut board), Err(Error::Size));
+    input[BYTES] = 0;
+    assert_eq!(Store::load(&mut out, |p, b| staged(&input, p, b)).err(), Some((DSP, Error::Digest)));
+}
+
 fn scan_round(kind: u32, mhz: u32, round: u32) -> Vec<u8> {
     let mut packet = survey_scan_event(kind, mhz);
     put_word(&mut packet, 32, 0xa001 + round);
@@ -1573,6 +1600,10 @@ fn local_peer_map_and_unmap_are_not_a_link_or_an_rx_frame() {
 
 #[test]
 fn local_peer_requires_one_heard_unicast_and_an_empty_inbox() {
+    assert_eq!(startup::mode("passive24-uz-power8"), Some(startup::Mode::PowerCheck));
+    for invalid in ["passive24-uz-power8 station24", "passive24-peer passive24-uz-power8", "passive24-uz-power9"] {
+        assert_eq!(startup::mode(invalid), None);
+    }
     assert_eq!(startup::mode("passive24-peer"), Some(startup::Mode::Peer));
     assert_eq!(startup::mode("passive24-peer passive24-rx"), None);
     let (mut s, mut io, mut m) = rx_ready(1);
@@ -1658,5 +1689,21 @@ fn two_peer_ids_need_both_unmaps_in_either_order() {
         assert_eq!(deliver_htt(&mut s, &mut io, &mut m, &htc_packet(2, &[4, 0, two, 0])), result);
         assert_eq!(s.radio.joined_bssid, 0);
         assert_eq!(s.radio.pop_event(), None);
+    }
+}
+
+#[test]
+fn station_capabilities_come_from_the_first_valid_service_bitmap() {
+    for (offset, mask, expected) in [(256, 8, (true, false, false)), (260, 1, (false, true, false)),
+                                    (260, 8, (false, false, true)), (320, 9, (false, false, false)),
+                                    (261, 1, (false, false, false))] {
+        let mut packet = service();
+        packet[offset] = mask;
+        let mut r = WcnRadio::new();
+        assert!(r.on_wmi_event(&packet[..315]).is_err());
+        assert_eq!(r.station_services, wmi_htt::StationServices::default());
+        r.on_wmi_event(&packet).unwrap();
+        let s = r.station_services;
+        assert_eq!((s.management_htt, s.management_wmi, s.peer_confirmation), expected);
     }
 }

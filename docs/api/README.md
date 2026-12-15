@@ -235,7 +235,13 @@ Handoff 46 adds the first screen's modes after the seed (100004-KRN-0324, APP's 
 
 Handoff 47 adds `a733_gmac` after `sun8i_emac` (205-KRN-0352): 59 boot images, `BootInfo` 1496 bytes. The syscall ABI remains 46. The loader and kernel must be installed together; a different handoff version is refused. Init starts the polled GMAC service before netstack only on the qualified A733 tuple, with MAC MMIO, 266240 bytes DMA and its badged network endpoint. CCU, pins and syscfg stay private to init.
 
-Handoff 48 adds `spmi_pmic` and `pmic_keys`, the POCO C40's PMIC arbiter's service and its keys, after `sunxi_ir` and last before the shell (100005-KRN-0361): 61 images, `BootInfo` 1512 bytes. `spmi_pmic` serves `pmic.wit` 1.0 (100005-MOB-0030).
+Handoff 48 adds `spmi_pmic` and `pmic_keys`, the POCO C40's PMIC arbiter's service and its keys, after `sunxi_ir` and last before the shell (100005-KRN-0361): 61 images, `BootInfo` 1528 bytes. `spmi_pmic` serves `pmic.wit` 1.0 (100005-MOB-0030).
+
+The POCO panel and station trial (100005-MOB-0069) uses handoff 55 with 67 images, `BootInfo` of 1624 bytes and syscall ABI 47. The table ends with `pmic_keys`, `nvt_ts`, `wcn_wifi` and `shell`. Install loader, kernel and services together. The version check rejects mismatched handoffs. The signed release check also pins the table order. Build this trial with `MIND_POCO_WCN_STATION=1` and `MIND_POCO_USB_NET=1` and leave `MIND_POCO_SCAN_BENCH` unset. The radio requires its own private input and authorization. Missing radio input must leave touch usable.
+
+Handoff 53 (100005-KRN-0383) adds `wcn_wifi` before the shell. There are 62 images and `BootInfo` is 1544 bytes. The syscall ABI stays at 46. Replace loader and kernel together. The existing version check refuses an older handoff. The passive POCO C40 diagnostic requires an explicitly staged private input on a Live boot.
+
+For 100005-MOB-0065 the AArch64 build with `MIND_POCO_WCN_STATION=1` and no `MIND_POCO_SCAN_BENCH` starts `wcn_wifi` after `bcm_fmac` and before `wlan`. The only radio client goes to `wlan` over `wlanfm` 1.1. The slot path additionally requires a verified independent JR510 A/B handoff. A private modem input is mandatory on either path. The grants alone do not establish association or a working network.
 
 Handoff 49 adds `sunxi_i2c` and `axp_pmic`, the Allwinner boards' I2C bus service and the Zero 3's PMIC on it, after `sunxi_ir` and before `spmi_pmic` (100004-KRN-0366): 63 images, `BootInfo` 1560 bytes. `sunxi_i2c` serves `i2c.wit` 1.0 (100004-MOB-0006); `axp_pmic` serves `pmic.wit` 1.1 (100004-MOB-0007).
 

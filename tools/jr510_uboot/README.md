@@ -164,6 +164,8 @@ The helper neither starts MIND nor grants the driver hardware access. It never r
 ### MIND service diagnostics after WMI READY
 
 The `wcn_wifi` service accepts one optional survey argument from init. These are service arguments, independent of U-Boot probe commands.
+`MIND_POCO_WCN_STATION=1` is reserved for the AArch64 station build (100005-MOB-0065). Set it only with the matched driver and private input. A scan diagnostic takes priority and has no station endpoint. The station integration is under test. Ordinary builds keep the passive path.
+
 `passive24` runs one survey. `passive24-repeat` requests three on one station. `passive24-tune=N` requests a single passive survey followed by
 a firmware station start and stop on channel N. N must be 1, 6, 8 or 11 and a result must have been heard there in this run.
 With `passive24-rx`, after the first scan, inspect at most 16 CE1 messages if the firmware advertises full RX reorder.
@@ -188,6 +190,15 @@ After building, run `bash tools/jr510_uboot/check-wcn-handoff.sh "$work"` on the
 
 For an independent U-Boot passive probe, the EFS argument of `mind_wcn passive24` accepts `none` (neither service), `mem` (MEMSHARE only), `blank` (zeroed RMTFS only), or `snapshot` (private RAM copy at the usual offset, RMTFS only). Use the verified WLAN pack and a fresh reset per experiment. The snapshot variant requires a locally checked private pack of exactly 0x3b00000 bytes for this handset. Append only the two 3 MiB images in fs1, fs2 order at offset 0x3500000. The diagnostic checks the storage request layout, peer, open clients and every sector range before handling a request. Keep the pack out of the repository and system images. Never start MIND after a probe in the same boot.
 
+### One passive radio survey in Live MIND (100005-KRN-0383)
+
+With handoff 53 and matching U-Boot, add `--wcn-input DIR` to the timed `--modem-handoff` invocation above. Keep the PC cable and the trusted bench. In a temporary private directory in RAM supply the paired phone's exact `modem_fs1` then `modem_fs2` snapshots concatenated as `modem-pair.bin` (two 3 MiB volumes, file mode 0600), plus the two verified WLAN files named above. Never put this directory in a checkout or on a boot volume. Remove the temporary directory after the run. The bench is responsible for pairing the volumes to this handset.
+
+A second USB transfer stages 10 MiB without touching the Live image. The first 6 MiB are modem state. The final 4 MiB are the DSP, the board file and zero padding. The driver checks both digests before writing registers. Without private input there is no radio startup. After a failure reset to stock fastboot. A successful scan does not establish a connection.
+
+### Bounded rescan bench (100005-MOB-0050)
+
+On the integration bench branch only, build with `MIND_POCO_SCAN_BENCH=1 ARCH=aarch64 bash 02_build.sh` for three passive surveys per verified Live start. The ordinary build requests one. The extra requests reuse the same virtual station and DMA grant. Capture the live service log over MIND Link after 20 seconds. Do not use this bench as a landing candidate.
 ## POCO USB Ethernet bench (100005-MOB-0060)
 
 Build the agent branch with `MIND_POCO_USB_NET=1 ARCH=aarch64 ./02_build.sh`.

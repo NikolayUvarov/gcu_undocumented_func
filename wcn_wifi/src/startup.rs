@@ -4,13 +4,15 @@ use crate::htc::{self, Event, Htc};
 use crate::jr510::{WLAN_MSA_BASE, WLAN_MSA_SIZE};
 use crate::wmi_htt::{self as wmi, WcnRadio, WmiIter};
 
+#[cfg(not(test))]
+#[path = "startup/device.rs"]
+pub mod device;
 #[path = "htt_receive.rs"]
 mod htt_receive;
 const HTT_BATCH_LIMIT: usize = 16;
 
-pub const POOL_SIZE: usize = 64 * 1024;
-pub const SURVEY_POOL_SIZE: usize = POOL_SIZE + 4096 + 128 * BUF;
-const BUF: usize = 2048;
+pub use wmi::{Pool, POOL_SIZE, SURVEY_POOL_SIZE};
+use wmi::BUF;
 const RX_LIMIT: usize = 12;
 pub const SURVEYS: usize = 3;
 const CTRL: usize = 0x18;
@@ -20,6 +22,8 @@ const DR_WATERMARK: usize = 0x50;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Ready,
+    Station,
+    PowerCheck,
     Survey,
     Repeat,
     Peer,
@@ -29,12 +33,14 @@ pub enum Mode {
 
 pub fn mode(args: &str) -> Option<Mode> {
     let mut selected = Mode::Ready;
-    for arg in args.split_whitespace().filter(|a| a.starts_with("passive24")) {
+    for arg in args.split_whitespace().filter(|a| a.starts_with("passive24") || a.starts_with("station")) {
         if selected != Mode::Ready { return None; }
         selected = match arg {
+            "station24" => Mode::Station,
             "passive24" => Mode::Survey,
             "passive24-repeat" => Mode::Repeat,
             "passive24-peer" => Mode::Peer,
+            "passive24-uz-power8" => Mode::PowerCheck,
             "passive24-rx" => Mode::Receive,
             _ => {
                 let ch = arg.strip_prefix("passive24-tune=")?.parse::<u8>().ok()?;
@@ -44,14 +50,6 @@ pub fn mode(args: &str) -> Option<Mode> {
         };
     }
     Some(selected)
-}
-
-pub trait Pool {
-    fn base(&self) -> u64;
-    fn len(&self) -> usize;
-    fn load(&self, offset: usize) -> u32;
-    fn store(&mut self, offset: usize, value: u32);
-    fn barrier(&self);
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -232,6 +230,8 @@ pub struct Startup {
     pub state: State,
     pub radio: WcnRadio,
     htc: Htc,
+    #[cfg(not(test))]
+    queue: device::Queue,
     receiver: htt_receive::Receiver,
     pending: Option<Pending>,
     survey: Option<Survey>,
@@ -248,6 +248,8 @@ impl Startup {
             state: State::Idle,
             radio: WcnRadio::new(),
             htc: Htc::new(),
+            #[cfg(not(test))]
+            queue: device::Queue::new(),
             receiver: htt_receive::Receiver::new(),
             pending: None,
             survey: None,
@@ -289,6 +291,9 @@ impl Startup {
         }
         dma.barrier();
         self.pool_base = pa;
+        if dma.len() == SURVEY_POOL_SIZE {
+            self.radio.bind_station_pool(dma).map_err(|_| Error::Pool)?;
+        }
         Pipe::Receive.configure(io, dma);
         Pipe::Control.configure(io, dma);
         self.state = State::Running;
@@ -502,6 +507,17 @@ impl Startup {
             return Ok(());
         }
         self.post(io, dma, Pipe::HttRx, index, 0, now)
+    }
+
+    pub fn peer_progress(&self) -> &'static str {
+        match self.survey.as_ref().map(|s| s.tune) {
+            Some(Tune::Create(_)) => "BEFORE CREATE",
+            Some(Tune::Mapping(_, None)) => "AWAIT MAP",
+            Some(Tune::Mapping(_, Some(_))) => "AWAIT SECOND MAP",
+            Some(Tune::Delete(_, _)) => "BEFORE DELETE",
+            Some(Tune::Unmapping(_)) => "AWAIT UNMAP",
+            _ => "SURVEY",
+        }
     }
 
     fn fail(&mut self, error: Error) {
