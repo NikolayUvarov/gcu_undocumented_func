@@ -31,6 +31,8 @@ A JR510 RAM volume starts without a dedicated Effector profile. A phone visible 
 
 The separate log bench at 16725f308ee2 captured an early exit on the POCO for lack of a random source. With [100005-MOB-0049](../issues-done/100005-MOB-0049-poco-boot-seed.done) and the pending 100005-KRN-0374 on 1ffac3d6f02a, the agent created a new volatile ID on this handset, then got six `NoNetwork` results. Init logged `wlan NOT STARTED: NO DEVICE`. Neither the TLS handshake nor a server exchange took place. The same Live payload without another host transfer refused ID creation. Autonomous operation also needs [renewable entropy](requests-KRN.md#poco-c40-autonomous-boot-entropy-mob-2026-12-15) and persistent state.
 
+The `20261215T022247Z-mob41-efi-mind01` run used exactly the same staged ISO and authenticated the modem first. The kernel learned six additional device ranges. The agent started and again reported six `NoNetwork` failures. See [the WCN comparison](100005-MOB-0041-poco-c40-own-wifi.md#verified-modem-before-one-live-boot-and-isolated-storage-tests-2026-12-15) for the hardware limits.
+
 ## Related
 
 - [Phone cycle](100005-MOB-0029-poco-c40-test-cycle.md), [USB logs](100005-MOB-0031-poco-c40-log-over-usb.md), [agent policy](../docs/effector/policy.md), [volatile service state](../issues-done/205-KRN-0353-effector-state-on-a-live-boot.done).
