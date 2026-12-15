@@ -3,7 +3,7 @@
 // Ring-3 Wi-Fi service for the POCO C40's integrated Qualcomm WCN3990 behind the JR510 modem (100005-MOB-0045).
 // Init binds each MMIO slot to its node. Check the read-only node table and the capability shapes before W4.
 // Drives W4 (RPM votes over glink-rpm), W5 (SMEM v12, GLINK-SMEM, SMP2P, QRTR, Service Locator, TFTP
-// for wlanmdsp.mbn from SLOT_VFS), W6 (DMS and WLFW), and W7. On-phone W4–W7 runs used a U-Boot adapter. Ring 3 is pending.
+// for the verified DSP), W6 (DMS and WLFW), and W7. USB Live runs reached passive reception in ring 3.
 use core::mem::MaybeUninit;
 use mind::abi::{BootInfo, CAP_KIND_DMA, CAP_KIND_ENDPOINT, SLOT_DEV0, SLOT_MEM, SLOT_VFS};
 use mind::dev::{cap_info, Dma, Mmio};
@@ -134,7 +134,9 @@ fn read_firmware(path: &str, out: &mut [u8]) -> Result<(), firmware::Error> {
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
     mind::about!("wcn_wifi — POCO C40 (JR510) integrated WCN3990 Wi-Fi service (W4-W7: RPM, SMEM/GLINK/SMP2P, QRTR, ServLoc, TFTP, DMS, WLFW, HTC and WMI READY).\nRefuses to run unless lent the exact JR510 regions.");
-    let survey = mind::process::args_str().split_whitespace().any(|arg| arg == "passive24");
+    let repeat = mind::process::args_str().split_whitespace().any(|arg| arg == "passive24-repeat");
+    let survey = repeat || mind::process::args_str().split_whitespace().any(|arg| arg == "passive24");
+    let mut completed = 0;
     let compatible = mind::process::args_str().split_whitespace().find(|w| w.contains(',')).unwrap_or("");
     let table_slot = jr510::SLOT_NODE_TABLE;
     if !jr510::table_slot(cap_info(table_slot)) {
@@ -308,8 +310,18 @@ fn main(_info: &'static BootInfo) {
                             }
                         }
                     }
-                    startup::State::SurveyDone => mind::println!("{} W7: PASSIVE SURVEY COMPLETE, {} BSS, NO ASSOCIATION",
-                        TAG, scratch.startup.radio.heard().len()),
+                    startup::State::SurveyDone => {
+                        completed += 1;
+                        mind::println!("{} W7: PASSIVE SURVEY COMPLETE, {} BSS, NO ASSOCIATION (ROUND {})",
+                            TAG, scratch.startup.radio.heard().len(), completed);
+                        if repeat && completed < startup::SURVEYS {
+                            if scratch.startup.radio.pop_event() != Some(wmi_htt::RadioEvent::ScanDone) {
+                                mind::println!("{} W7: MISSING SCAN EVENT, RESET REQUIRED", TAG);
+                            } else if let Err(e) = scratch.startup.rescan(&mut dev.io, &mut dev.memory, mind::time::uptime_ms()) {
+                                mind::println!("{} W7: RESCAN REFUSED {:?}, RESET REQUIRED", TAG, e);
+                            }
+                        }
+                    }
                     startup::State::Failed(e) => mind::println!("{} W7: CE STOPPED {:?}, RESET REQUIRED", TAG, e),
                     _ => {}
                 }
