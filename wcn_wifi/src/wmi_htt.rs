@@ -1,6 +1,6 @@
 //! Qualcomm WMI-TLV command/event codec, HTT data framing, and `wlanfm`-compatible radio state (100005-MOB-0045, W7).
 //! Wire constants follow ISC-licensed `ath10k/wmi-tlv.{c,h}` and `ath10k/htt.h` (layouts only).
-//! The survey and model share result fields with wlanfm. The live station interface is pending NET review.
+//! The survey feeds wlanfm 1.1. The device path remains passive until peer and key completion is wired.
 #![allow(dead_code)]
 
 use crate::qcom_ipc::shm::align4;
@@ -46,7 +46,7 @@ pub const TAG_STRUCT_START_SCAN: u16 = 77;
 pub const TAG_STRUCT_SERVICE_AVAILABLE: u16 = 559;
 
 pub const SCAN_EVENT_COMPLETED: u32 = 1 << 1;
-pub(crate) const SCAN_REQUEST: u32 = 0xa001;
+pub const SCAN_REQUEST: u32 = 0xa001;
 const SCAN_MS: usize = 10_000;
 
 /// HTT message types.
@@ -439,7 +439,7 @@ pub fn station_vdev(mac: [u8; 6], out: &mut [u8]) -> Result<usize, Error> {
 }
 
 /// Start vdev zero without an SSID, peer, beacon generation or hardware acknowledgements.
-pub(crate) fn passive_start(channel: u8, out: &mut [u8]) -> Result<usize, Error> {
+pub fn passive_start(channel: u8, out: &mut [u8]) -> Result<usize, Error> {
     if !JR510_SURVEY.contains(&channel) { return Err(Error::InvalidFrame); }
     let mut fixed = [0; 72];
     fixed[8] = 100; // Beacon interval in TU.
@@ -450,7 +450,7 @@ pub(crate) fn passive_start(channel: u8, out: &mut [u8]) -> Result<usize, Error>
     Ok(cmd.finish())
 }
 
-pub(crate) fn station_stop(out: &mut [u8]) -> Result<usize, Error> {
+pub fn station_stop(out: &mut [u8]) -> Result<usize, Error> {
     let mut cmd = WmiWriter::new(out, WMI_VDEV_STOP_CMDID)?;
     cmd.tlv(93, &0u32.to_le_bytes())?;
     Ok(cmd.finish())
@@ -463,7 +463,7 @@ pub struct WcnRadio {
     pub ready: bool,
     pub service: Option<ServiceReady>,
     pub available_reports: u8,
-    pub(crate) full_reorder: bool,
+    pub full_reorder: bool,
     scan_id: u32,
     scan_start_ms: usize,
     scan_channels: [u64; 3],
@@ -522,9 +522,9 @@ impl WcnRadio {
         Ok(())
     }
 
-    pub(crate) fn scan_id(&self) -> u32 { self.scan_id }
+    pub fn scan_id(&self) -> u32 { self.scan_id }
 
-    pub(crate) fn can_rescan(&self) -> bool {
+    pub fn can_rescan(&self) -> bool {
         self.ready && !self.scanning && self.ev_head == self.ev_tail && self.joined_bssid == 0
     }
 
@@ -619,9 +619,10 @@ impl WcnRadio {
     }
 
     // A failed transport cannot publish a partial survey or accept another scan before reset.
-    pub(crate) fn transport_failed(&mut self) {
+    pub fn transport_failed(&mut self) {
         self.ready = false;
         self.scanning = false;
+        self.clear_link();
         self.scan_channels = [0; 3];
         self.heard[..self.heard_count].fill(HeardBss::EMPTY);
         self.heard_count = 0;
@@ -743,7 +744,14 @@ impl WcnRadio {
         }
     }
 
-    fn push_event(&mut self, ev: RadioEvent) {
+    pub(crate) fn clear_link(&mut self) {
+        self.joined_bssid = 0;
+        self.joined_channel = 0;
+        self.rx_head = 0;
+        self.rx_tail = 0;
+    }
+
+    pub(crate) fn push_event(&mut self, ev: RadioEvent) {
         let next = (self.ev_tail + 1) % MAX_EVENTS;
         if next != self.ev_head {
             self.events[self.ev_tail] = Some(ev);

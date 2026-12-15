@@ -4,6 +4,7 @@
 use crate::eapol::{self, Gtk, Key, ACK, ENCRYPTED, INSTALL, KEY_DATA_MAX, MIC, PAIRWISE, SECURE, VERSION_SHA1_AES};
 use crate::keys::{self, Ptk};
 use crate::Error;
+use zeroize::Zeroize;
 
 /// The longest RSN element kept (an element is at most 257 bytes; a PSK network's is about 20).
 pub const RSNE_MAX: usize = 64;
@@ -39,6 +40,18 @@ pub struct Supplicant {
     tptk: Option<Ptk>,
     ptk: Option<Ptk>,
     installed_gtk: Option<Gtk>,
+}
+
+impl Drop for Supplicant {
+    fn drop(&mut self) {
+        self.snonce.zeroize();
+        for ptk in [&mut self.tptk, &mut self.ptk].into_iter().flatten() {
+            ptk.kck.zeroize();
+            ptk.kek.zeroize();
+            ptk.tk.zeroize();
+        }
+        if let Some(gtk) = &mut self.installed_gtk { gtk.key.zeroize(); }
+    }
 }
 
 fn kept(element: &[u8]) -> Result<([u8; RSNE_MAX], usize), Error> {

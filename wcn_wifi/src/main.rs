@@ -23,7 +23,7 @@ mod replies;
 mod services;
 mod startup;
 mod wlfw;
-mod wmi_htt;
+use wcn_wifi::wmi_htt;
 
 use jr510::{
     APCS_BIT_MPSS_GLINK, APCS_BIT_MPSS_SMP2P,
@@ -317,6 +317,8 @@ fn main(_info: &'static BootInfo) {
                         completed += 1;
                         mind::println!("{} W7: PASSIVE SURVEY COMPLETE, {} BSS, NO ASSOCIATION (ROUND {})",
                             TAG, scratch.startup.radio.heard().len(), completed);
+                        let candidates = scratch.startup.radio.heard().iter().filter(|b| wcn_wifi::station::supported(b)).count();
+                        mind::println!("{} W7: {} WPA2 CCMP CANDIDATES, PASSIVE ONLY", TAG, candidates);
                         if mode == startup::Mode::Receive {
                             mind::println!("{} W7: HTT FULL REORDER {}", TAG, scratch.startup.radio.full_reorder);
                             if scratch.startup.radio.pop_event() != Some(wmi_htt::RadioEvent::ScanDone) {
