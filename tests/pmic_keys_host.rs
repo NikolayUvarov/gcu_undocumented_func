@@ -199,12 +199,19 @@ fn a_single_five_second_hold_opens_the_menu_without_starting_wm() {
     for t in (0..=5100).step_by(20) {
         keys.poll(if t < 5000 { power } else { idle() }, t, &mut |event| match event {
             Out::PowerDown => {}
-            Out::PowerHeld => assert_eq!(Menu::press(&mut menu, Power, t), None),
+            Out::PowerHeld => assert_eq!(Menu::press(&mut menu, Hold, t), None),
             _ => panic!("unexpected event: {event:?}"),
         });
     }
     assert_eq!(menu.unwrap().mark, 0);
-    assert_eq!(Menu::press(&mut menu, Power, 7200), Some(Item::Wm));
+    // The release above must not immediately select the default item.
+    for t in (5120..=5300).step_by(20) {
+        keys.poll(if t < 5240 { power } else { idle() }, t, &mut |event| match event {
+            Out::PowerDown => {}
+            Out::Attention => assert_eq!(Menu::press(&mut menu, Tap, t), Some(Item::Wm)),
+            _ => panic!("unexpected event: {event:?}"),
+        });
+    }
     assert!(menu.is_none());
 }
 
@@ -214,14 +221,16 @@ fn both_power_commands_need_a_second_hold_and_volume_cancels_confirmation() {
         let mut menu = None;
         assert_eq!(Menu::press(&mut menu, Up, 0), None);
         assert!(menu.is_none());
-        Menu::press(&mut menu, Power, 20);
+        Menu::press(&mut menu, Hold, 20);
         for _ in 0..moves { Menu::press(&mut menu, Up, 50); }
-        assert_eq!(Menu::press(&mut menu, Power, 2300), None);
+        assert_eq!(Menu::press(&mut menu, Tap, 2300), None);
         assert!(menu.unwrap().confirm);
         assert_eq!(Menu::press(&mut menu, Down, 2400), None);
         assert!(!menu.unwrap().confirm);
-        assert_eq!(Menu::press(&mut menu, Power, 4500), None);
-        assert_eq!(Menu::press(&mut menu, Power, 6600), Some(action));
+        assert_eq!(Menu::press(&mut menu, Tap, 4500), None);
+        assert_eq!(Menu::press(&mut menu, Tap, 4600), None);
+        assert!(menu.unwrap().confirm);
+        assert_eq!(Menu::press(&mut menu, Hold, 6700), Some(action));
         assert!(menu.is_none());
     }
 }
@@ -229,16 +238,40 @@ fn both_power_commands_need_a_second_hold_and_volume_cancels_confirmation() {
 #[test]
 fn an_expired_confirmation_cannot_run_and_both_directions_wrap() {
     let mut menu = None;
-    for (key, now) in [(Power, 0), (Up, 1000), (Power, 3300)] { assert_eq!(Menu::press(&mut menu, key, now), None); }
+    for (key, now) in [(Hold, 0), (Up, 1000), (Tap, 3300)] { assert_eq!(Menu::press(&mut menu, key, now), None); }
     assert!(menu.unwrap().confirm);
     assert!(!menu.unwrap().expired(33299));
     assert!(menu.unwrap().expired(33300));
-    assert_eq!(Menu::press(&mut menu, Power, 33300), None);
+    assert_eq!(Menu::press(&mut menu, Hold, 33300), None);
     assert!(!menu.unwrap().confirm);
     assert_eq!(menu.unwrap().mark, 0);
     for (key, now) in [(Up, 34000), (Down, 35000), (Down, 36000)] { Menu::press(&mut menu, key, now); }
-    assert_eq!(Menu::press(&mut menu, Power, 39000), Some(Item::Tests));
-    for (key, now) in [(Power, 42000), (Down, 43000), (Down, 44000)] { Menu::press(&mut menu, key, now); }
-    assert_eq!(Menu::press(&mut menu, Power, 47000), Some(Item::Exit));
+    assert_eq!(Menu::press(&mut menu, Tap, 39000), Some(Item::Tests));
+    for (key, now) in [(Hold, 42000), (Down, 43000), (Down, 44000)] { Menu::press(&mut menu, key, now); }
+    assert_eq!(Menu::press(&mut menu, Tap, 47000), Some(Item::Exit));
     assert!(menu.is_none());
+}
+
+
+#[test]
+fn a_tap_cannot_open_a_menu_or_select_after_timeout_and_a_second_hold_cannot_start_wm() {
+    let mut menu = None;
+    assert_eq!(Menu::press(&mut menu, Tap, 1000), None);
+    assert!(menu.is_none());
+    Menu::press(&mut menu, Hold, 3100);
+    assert_eq!(Menu::press(&mut menu, Hold, 5200), None);
+    assert!(menu.is_some());
+    assert_eq!(Menu::press(&mut menu, Tap, 35200), None);
+    assert!(menu.is_none());
+}
+
+#[test]
+fn owner_shortcut_has_no_character_or_enter_and_only_one_press() {
+    let sent = [true, false].map(|down| abi::input_event(0, abi::KEY_MENU, abi::MOD_SHIFT, down, 0));
+    let decoded = sent.into_iter().filter_map(mind_keys::Key::from_event).collect::<Vec<_>>();
+    assert_eq!(decoded.len(), 1);
+    assert_eq!(decoded[0].code(), mind_keys::Code::Menu);
+    assert!(decoded[0].shift());
+    assert_eq!(decoded[0].char(), None);
+    assert_eq!(abi::event_byte(decoded[0].0), 0);
 }

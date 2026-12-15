@@ -11,7 +11,7 @@ impl Item {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Menu { pub mark: usize, pub confirm: bool, until: u64 }
-pub enum Press { Power, Up, Down }
+pub enum Press { Hold, Tap, Up, Down }
 
 impl Menu {
     pub fn expired(self, now: u64) -> bool { now >= self.until }
@@ -20,14 +20,20 @@ impl Menu {
     pub fn press(menu: &mut Option<Self>, key: Press, now: u64) -> Option<Item> {
         let until = now.saturating_add(30_000);
         let Some(state) = menu.as_mut().filter(|s| !s.expired(now)) else {
-            *menu = matches!(key, Press::Power).then_some(Self { mark: 0, confirm: false, until });
+            *menu = matches!(key, Press::Hold).then_some(Self { mark: 0, confirm: false, until });
             return None;
         };
         state.until = until;
         match key {
-            Press::Power => {
+            Press::Hold if state.confirm => {
                 let item = ITEMS[state.mark];
-                if !state.confirm && matches!(item, Item::Shutdown | Item::Reboot) { state.confirm = true; }
+                *menu = None;
+                return Some(item);
+            }
+            Press::Hold => {}
+            Press::Tap => {
+                let item = ITEMS[state.mark];
+                if matches!(item, Item::Shutdown | Item::Reboot) { state.confirm = true; }
                 else { *menu = None; return Some(item); }
             }
             _ if state.confirm => state.confirm = false,
