@@ -593,6 +593,25 @@ impl Startup {
                     .next_tlv()
                     .map_err(|_| Error::Protocol)?
                     .ok_or(Error::Protocol)?;
+                if id == wmi::WMI_UPDATE_STATS_EVENTID {
+                    // JR510 sends two opaque statistics reports before VDEV_STOPPED.
+                    if run.tune != Tune::Stopping || tag != 70 || head.len() != 56 {
+                        return Err(Error::Protocol);
+                    }
+                    for (kind, len) in [(wmi::TAG_ARRAY_BYTE, 164), (544, 4),
+                        (wmi::TAG_ARRAY_STRUCT, 0), (wmi::TAG_ARRAY_STRUCT, 0), (wmi::TAG_ARRAY_STRUCT, 0)]
+                    {
+                        let (field, data) = iter.next_tlv().map_err(|_| Error::Protocol)?
+                            .ok_or(Error::Protocol)?;
+                        if field != kind || (data.len() != len && !(kind == wmi::TAG_ARRAY_BYTE && data.is_empty())) {
+                            return Err(Error::Protocol);
+                        }
+                    }
+                    if iter.next_tlv().map_err(|_| Error::Protocol)?.is_some() {
+                        return Err(Error::Protocol);
+                    }
+                    return Ok(());
+                }
                 if id == wmi::WMI_WLAN_FREQ_AVOID_EVENTID {
                     // An empty exclusion list changes neither the channel set nor scan progress.
                     if tag == wmi::TAG_STRUCT_AVOID_FREQ_RANGES && head == [0; 4]
@@ -619,7 +638,8 @@ impl Startup {
                 match (id, tag) {
                     // vdev zero, request zero, start (not restart), firmware status OK.
                     (wmi::WMI_VDEV_START_RESP_EVENTID, 40)
-                        if run.tune == Tune::Starting && head == [0; 16] && !extra =>
+                        if run.tune == Tune::Starting && !extra
+                            && matches!(head.len(), 16 | 44) && head[..16] == [0; 16] =>
                     {
                         run.tune = Tune::Stop;
                     }

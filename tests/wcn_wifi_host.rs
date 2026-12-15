@@ -1137,6 +1137,17 @@ fn station_event(id: u32, tag: u16, body: &[u8]) -> Vec<u8> {
     htc_packet(1, &buf[..len])
 }
 
+fn stop_stats(n: usize) -> Vec<u8> {
+    let mut buf = [0; 300];
+    let mut msg = WmiWriter::new(&mut buf, 0x1d004).unwrap();
+    msg.tlv(70, &[0; 56]).unwrap();
+    msg.tlv(17, &vec![0xaa; n]).unwrap();
+    msg.tlv(544, &[0; 4]).unwrap();
+    for _ in 0..3 { msg.tlv(18, &[]).unwrap(); }
+    let len = msg.finish();
+    htc_packet(1, &buf[..len])
+}
+
 fn roam_notice() -> Vec<u8> {
     let mut event = station_event(0xb00a, 871, &[0; 44]);
     event.extend_from_slice(&[0, 0, 16, 0]);
@@ -1212,6 +1223,9 @@ fn channel_start_and_stop_require_firmware_responses_in_both_credit_orders() {
         assert_eq!(stop[8..], [6, 80, 0, 0, 4, 0, 93, 0, 0, 0, 0, 0]);
         if credit_first { assert_eq!(receive(&mut s, &mut io, &mut m, &EP0_CREDIT), State::Running); }
         assert_eq!(receive(&mut s, &mut io, &mut m, &roam_notice()), State::Running);
+        for len in [164, 0] {
+            assert_eq!(receive(&mut s, &mut io, &mut m, &stop_stats(len)), State::Running);
+        }
         assert_eq!(s.radio.pop_event(), None);
         assert_eq!(receive(&mut s, &mut io, &mut m, &station_event(0x5002, 41, &[0; 4])), State::ChannelStopped);
         assert_eq!(s.radio.heard().len(), 1);
@@ -1239,6 +1253,7 @@ fn station_rejects_foreign_stale_rejected_and_malformed_responses() {
         invalid.push(station_event(0x5001, 40, &body));
     }
     invalid.push(roam_notice());
+    invalid.push(stop_stats(164));
     for bad in invalid {
         let (mut s, mut io, mut m) = after_survey(true);
         s.check_channel(&mut io, &mut m, 1, 10).unwrap();
@@ -1248,6 +1263,16 @@ fn station_rejects_foreign_stale_rejected_and_malformed_responses() {
         assert!(!s.radio.ready);
     }
     let mut rejected = vec![ack.clone(), station_event(0x5002, 41, &[1, 0, 0, 0]), station_event(0x5002, 41, &[])];
+    rejected.push(stop_stats(160));
+    for offset in [14, 72, 74, 238, 246, 250, 254] {
+        let mut event = stop_stats(164);
+        event[offset] ^= 1;
+        rejected.push(event);
+    }
+    let mut trailing = stop_stats(0);
+    trailing.extend_from_slice(&[0, 0, 18, 0]);
+    trailing[2] += 4;
+    rejected.push(trailing);
     for offset in [14, 16, 20, 56, 60, 62] {
         let mut event = roam_notice();
         event[offset] ^= 1;
