@@ -291,3 +291,10 @@ ACM product, USB IDs and that serial on every attempt. It waits at most
 most five relay starts per session. Inspect each run's private relay.log.
 A restart drops the TCP session. The agent decides whether it can resume
 the operation. This option never queues updates or repeats commands.
+
+On the dedicated card, `--card-stay` with `--card-boot` removes only the exact
+generated 20-minute timer and rechecks the root after a rescan. An absent or
+different autorun is refused. Use this once after verifying a successful timed
+run. Future boots omit the option. Use a long-running host relay if the session
+should outlast the wrapper's supervision budget. Reset still requires a fresh
+trusted host handoff.

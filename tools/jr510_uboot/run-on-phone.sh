@@ -13,6 +13,7 @@
 #   --card-provision BEFORE AFTER SHA256  replace only the checked MIND FAT on the test microSD
 #   --card-snapshot IMG  copy the original FAT partition to a new private sparse image
 #   --card-compare IMG  read and compare the entire boot partition with a reference image
+#   --card-stay         remove the exact test timer before booting the card
 #   --card-relay FILE   supervise the matching phone's USB Ethernet relay during --card-boot
 #   --card-boot EFI     one session from a provisioned test card, with fresh time and entropy
 #   --host-seed        one fresh seed from this trusted PC for a staged ISO (100005-MOB-0049)
@@ -65,6 +66,7 @@ EFFECTOR_CONFIG=""
 CHECK_CATALOG=""
 CARD_MODE=""
 CARD_RELAY=""
+CARD_STAY=0
 ROOT_EFI=""
 HOST_SEED=0
 MODEM_HANDOFF=
@@ -74,6 +76,7 @@ SD=0; USBHOST=0; GADGET=""; STAGE=0; LOG=0; FETCH_ONLY=0; SWAP=0; SWAP_MINUTES=9
 [[ $SOURCE == --fetch-log ]] && { FETCH_ONLY=1; LABEL=log; }
 while (($#)); do
     case "$1" in
+        --card-stay) CARD_STAY=1; shift ;;
         --card-relay) CARD_RELAY="$(realpath "${2:?}")"; shift 2 ;;
         --card-inspect) [[ -z $CARD_MODE ]] || die "choose one card operation"; CARD_MODE=inspect; shift ;;
         --card-provision)
@@ -113,6 +116,7 @@ if [[ -n $WCN_INPUT ]]; then
     [[ -n $MODEM_HANDOFF && -d $WCN_INPUT && -z $AUTORUN ]] && ((MINUTES > 0)) ||
         die "--wcn-input requires --modem-handoff and timed return"
 fi
+if ((CARD_STAY)) && [[ $CARD_MODE != boot ]]; then die "--card-stay requires --card-boot"; fi
 if [[ -n $CARD_RELAY ]]; then
     [[ $CARD_MODE == boot && $WAIT == 1 && -f $CARD_RELAY && -x $CARD_RELAY && $EUID != 0 ]] ||
         die "--card-relay requires an executable, unprivileged user and a monitored --card-boot"
@@ -334,6 +338,7 @@ if ((STAGE || GADGET)); then
             fi
             card_args=("$FASTBOOT")
             [[ $CARD_MODE == boot ]] && card_args+=(--boot "$ROOT_EFI")
+            ((CARD_STAY)) && card_args+=(--stay)
             [[ $CARD_MODE == provision ]] && card_args+=(--provision "$BEFORE" "$AFTER" "$SHA")
             [[ $CARD_MODE == snapshot ]] && card_args+=(--snapshot "$SNAPSHOT")
             [[ $CARD_MODE == compare ]] && card_args+=(--compare "$REFERENCE")
