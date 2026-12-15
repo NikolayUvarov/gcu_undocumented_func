@@ -20,3 +20,21 @@ The wired bench sends the radio inputs again before every Live session. The enro
 ## Related
 
 [Enrolled SD](100005-MOB-0063-poco-independent-boot.md) · [Radio](100005-MOB-0041-poco-c40-own-wifi.md) · [WLAN](100005-MOB-0045-jr510-wlan-stack.md) · 100005-KRN-0383
+
+## Progress
+
+- The [owner-bound profile](../tools/jr510_uboot/README.md#owner-bound-wcn-input-on-enrolled-microsd-100005-mob-0064)
+  built with synthetic pins only. Its unbound template is pinned in build.sh.
+  The earlier default, trial and independent U-Boot builds retained their pins.
+- At 986f2e7c9 the 35 host tests passed. Synthetic SDHCI and firmware cases
+  covered wrong identity, GPT header and array CRC, duplicate, missing,
+  overlapping and out-of-range partitions, stopped clocks, inhibited lines,
+  preselected RPMB, a partial second read, pair mismatch and register restoration.
+  No modeled pair read used data writes, a clock change or another controller.
+- The compiled boot command selected recovery on Volume Down, Power, bad
+  loader and returned EFI in a host command simulation. The DTB passed
+  check-sd-autoboot.sh and check-wcn-handoff.sh. The seven-window handoff
+  also passed an isolated parse with common/jr510_nodes.rs at 5798103f4
+  for local and USB cases. This does not establish the runtime grants.
+- The physical handset, its private binding, modem authentication and network
+  were outside these host checks. The separate installation task is MOB-0067.
