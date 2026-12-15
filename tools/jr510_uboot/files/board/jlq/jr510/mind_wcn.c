@@ -2069,7 +2069,58 @@ static int wcn_htt_version(ulong pool)
 		return -1;
 	}
 	printf("WCN: HTT version %u.%u CE4 to CE1\n", p[10], p[9]);
+	return p[10] == 3 && p[9] == 109 ? 0 : -1;
+}
+
+/* Publish 127 distinct buffers, then stop at exhaustion. Only the completion bits are counted. */
+static int wcn_htt_receive(ulong pool)
+{
+	ulong base = pool + SZ_64K, desc = pool + 2048 + 16;
+	ulong cmd = pool + 51200 + 64, tx = WCN_CE0 + 0x4000, start;
+	u32 i;
+
+	if (get32(htt_ring + 12) != base || get32(htt_ring + 20) != base + 1024 ||
+	    rd(tx + 0x3c) != 1 || rd(tx + 0x44) != 1)
+		return -1;
+	for (i = 0; i < 127; i++)
+		put32((u8 *)(base + 1024 + i * 8), base + SZ_4K + i * WCN_CE_BUF);
+	put32((u8 *)base, 127);
+	flush_dcache_range(base, base + SZ_4K);
+	memcpy((void *)cmd, htt_ring, sizeof(htt_ring));
+	flush_dcache_range(cmd, cmd + 64);
+	invalidate_dcache_range(desc - 16, desc + 48);
+	put32((u8 *)desc, cmd);
+	put32((u8 *)desc + 8, sizeof(htt_ring));
+	flush_dcache_range(desc - 16, desc + 48);
+	writel(2, (void *)(tx + 0x3c));
+	start = get_timer(0);
+	while (rd(tx + 0x44) != 2) {
+		if (get_timer(start) >= 1000)
+			return -1;
+		udelay(20);
+	}
+	printf("WCN: HTT ring command consumed on CE4\n");
 	return 0;
+}
+
+static void wcn_htt_counts(ulong pool)
+{
+	ulong buf = pool + SZ_64K + SZ_4K;
+	u32 i, completed = 0, management = 0;
+
+	for (i = 0; i < 127; i++, buf += WCN_CE_BUF) {
+		u32 bits;
+
+		invalidate_dcache_range(buf, buf + 64);
+		bits = get32((const u8 *)buf + 4);
+		if (bits & BIT(31)) {
+			completed++;
+			if ((bits & BIT(8)) && !(bits & BIT(30)))
+				management++;
+		}
+	}
+	printf("WCN: HTT completed=%u management=%u CE1 pending=%u\n",
+	       completed, management, rd(WCN_CE0 + 0x103c));
 }
 
 /* One open credit, one channel, no association, no identifiers in the report. */
@@ -2083,7 +2134,7 @@ static int wcn_passive(ulong pool, u32 rx, const u8 *mac, bool credit)
 	u32 tuned = 0;
 	ulong start = get_timer(0);
 
-	if (!mac || !wcn_unicast(mac) || wcn_htt_version(pool))
+	if (!mac || !wcn_unicast(mac) || wcn_htt_version(pool) || wcn_htt_receive(pool))
 		return -1;
 	memcpy(station, wmi_station, sizeof(station));
 	memcpy(station + 28, mac, 6);
@@ -2129,6 +2180,7 @@ static int wcn_passive(ulong pool, u32 rx, const u8 *mac, bool credit)
 		if (ret == 1) {
 			printf("WCN: survey started=%d tuned=%d mgmt=%u elapsed=%lu ms\n",
 			       started, tuned, frames, get_timer(start));
+			wcn_htt_counts(pool);
 			if (tuned != 15)
 				return -1;
 			printf("WCN: passive complete channels=1,6,8,11 beacons=%u no association\n", beacons);
@@ -2201,6 +2253,7 @@ static int wcn_wmi_start(ulong pool, u32 next, const u8 *svc, u8 ep, const u8 *m
 static int wcn_htc_probe(bool init, const u8 *mac, bool survey)
 {
 	phys_addr_t pool = 0xb7000000UL;
+	ulong reserved = survey ? (SZ_64K + SZ_4K + SZ_256K) : SZ_64K;
 	const u8 *req[] = { htc_wmi, htc_htt, htc_setup };
 	const u32 size[] = { sizeof(htc_wmi), sizeof(htc_htt), sizeof(htc_setup) };
 	const u16 service[] = { 0, 0x100, 0x300 };
@@ -2211,13 +2264,13 @@ static int wcn_htc_probe(bool init, const u8 *mac, bool survey)
 		printf("WCN: CE0/CE2 not at READY, refusing DMA\n");
 		return -1;
 	}
-	if (lmb_alloc_mem(LMB_MEM_ALLOC_ADDR, 0, &pool, SZ_64K, LMB_NOMAP) ||
-	    efi_add_memory_map(pool, SZ_64K, EFI_RESERVED_MEMORY_TYPE) != EFI_SUCCESS) {
+	if (lmb_alloc_mem(LMB_MEM_ALLOC_ADDR, 0, &pool, reserved, LMB_NOMAP) || pool != 0xb7000000UL ||
+	    efi_add_memory_map(pool, reserved, EFI_RESERVED_MEMORY_TYPE) != EFI_SUCCESS) {
 		printf("WCN: cannot reserve CE pool\n");
 		return -1;
 	}
-	memset((void *)pool, 0, SZ_64K);
-	flush_dcache_range(pool, pool + SZ_64K);
+	memset((void *)pool, 0, reserved);
+	flush_dcache_range(pool, pool + reserved);
 	writel(pool, (void *)(WCN_CE2 + 0x0c));
 	writel(64, (void *)(WCN_CE2 + 0x14));
 	clrbits_le32(WCN_CE2 + 0x18, BIT(18));
