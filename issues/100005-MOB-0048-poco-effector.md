@@ -1,6 +1,6 @@
 # 100005-MOB-0048 — Effector on the POCO C40, from a Live heartbeat to an acknowledged signed trial
 
-**Type:** tooling, device integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-15) · **Blocked by:** 100005-MOB-0041 and 100005-MOB-0045, [KRN handoff](requests-KRN.md#poco-c40-modem-ram-and-wi-fi-handoff-mob-2026-12-14), [NET station](requests-NET.md#poco-c40-wcn3990-station-boundary-mob-2026-12-14), [UPD trial](requests-UPD.md#poco-c40-trial-accounting-on-microsd-mob-2026-12-15), [EFF discovery](requests-EFF.md#poco-c40-check-only-update-discovery-mob-2026-12-15) · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-6.5, MC-12.1, MC-12.3
+**Type:** tooling, device integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-15) · **Blocked by:** 100005-KRN-0383 review, [station](100005-MOB-0057-poco-station.md) and [durable trials](100005-MOB-0056-poco-trial.md) · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-6.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -40,3 +40,7 @@ The `20261215T022247Z-mob41-efi-mind01` run used exactly the same staged ISO and
 ## Station checks on 2026-12-15
 
 On the separate a46b1313a Live bench, [three passive surveys](../issues-done/100005-MOB-0050-poco-repeated-survey.done) completed without a new modem start and [the channel 8 station started and stopped](../issues-done/100005-MOB-0051-poco-station-channel.done) on a second boot. [HTT receive](100005-MOB-0052-poco-htt-receive.md) reported an empty queue on a third boot. The timer returned the phone to fastboot each time. Both MIND Link and the retained log of each matching volume showed `NoNetwork`. No association, DHCP lease, HTTPS registration, heartbeat or update on the handset.
+
+## Follow-up on 2026-12-15
+
+The earlier unsupported check was at 91ebb8029. [Discovery](100005-MOB-0055-poco-discovery.md) now reports no-source on AArch64 QEMU Live and a verified signed offer on the x86-64 fixture. The [RAM-only handset run](../issues-done/100005-MOB-0059-poco-staged-sd.done) confirmed the native microSD first-sector read and [two local HTT peer IDs](../issues-done/100005-MOB-0058-poco-peer.done). The agent started and reported NoNetwork. Association, data transfer, DHCP, a pinned handset session and persistent trial confirmation remain open.
