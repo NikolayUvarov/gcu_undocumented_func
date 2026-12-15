@@ -19,6 +19,7 @@ pub struct Args<'a> {
     pub poll_ms: u32,
     pub settle: u8,
     pub mount: MountMatrix,
+    mount_supplied: bool,
     pub locked: bool,
     pub allow_180: bool,
 }
@@ -47,6 +48,7 @@ pub fn parse(raw: &str) -> Args<'_> {
         poll_ms: DEFAULT_POLL_MS,
         settle: DEFAULT_SETTLE,
         mount: MountMatrix::IDENTITY,
+        mount_supplied: false,
         locked: false,
         allow_180: false,
     };
@@ -90,6 +92,7 @@ fn apply_kv(out: &mut Args<'_>, tok: &str) {
         "mount" => {
             if let Some(mat) = MountMatrix::parse(v) {
                 out.mount = mat;
+                out.mount_supplied = true;
             }
         }
         "lock" => {
@@ -103,5 +106,16 @@ fn apply_kv(out: &mut Args<'_>, tok: &str) {
             }
         }
         _ => {}
+    }
+}
+
+impl Args<'_> {
+    // Only the SC7A20 mounting was measured on frost. Preserve explicit board overrides.
+    pub fn mount_for(&self, kind: crate::chip::ChipKind) -> MountMatrix {
+        if !self.mount_supplied && kind == crate::chip::ChipKind::Sc7a20 {
+            MountMatrix { m: [[-1, 0, 0], [0, -1, 0], [0, 0, 1]] }
+        } else {
+            self.mount
+        }
     }
 }
