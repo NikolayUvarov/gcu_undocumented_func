@@ -62,11 +62,56 @@ static void check_storage(void)
 	assert(!storage_request(&peer, 0, 15, io, sizeof(io)));
 }
 
+static void check_survey_bss(void)
+{
+	struct survey_stats s = { 0 };
+	u8 p[120] = {1, 0, 112, 0, 0, 0, 0, 0, 1, 112, 0, 0, 40, 0, 44, 0, 8};
+	u8 *f = p + 60;
+	u8 ies[24] = {0, 1, 'x', 3, 1, 8, 48, 1, 1, 221, 4, 0, 80, 242, 1, 9, 7};
+	u32 i;
+
+	f[0] = 0x80;
+	f[16] = 2;
+	p[32] = p[56] = 60;
+	p[58] = 17;
+	memcpy(f + 36, ies, sizeof(ies));
+	assert(!survey_event(p, sizeof(p), &s));
+	p[16] = 143;
+	p[17] = 9;
+	assert(!survey_event(p, sizeof(p), &s));
+	assert(s.beacons == 2 && s.valid == 2 && s.count == 1);
+	for (i = 1; i <= 32; i++) {
+		f[21] = i;
+		assert(!survey_event(p, sizeof(p), &s));
+	}
+	assert(s.valid == 34 && s.count == 32 && s.overflow == 1);
+	f[21] = 0;
+	assert(!survey_event(p, sizeof(p), &s) && s.overflow == 1);
+	p[36] = 1;
+	assert(!survey_event(p, sizeof(p), &s) && s.valid == 35);
+	for (i = 0; i < 38; i++)
+		assert(!survey_elements(f, i, 8));
+	assert(!survey_elements(f, 59, 8) && !survey_elements(f, 60, 6));
+	f[51] = 0;
+	assert(!survey_elements(f, 60, 8));
+	f[51] = 48;
+	assert(!survey_elements(f, 60, 8));
+	f[51] = 3;
+	f[52] = 1;
+	f[53] = 8;
+	assert(!survey_elements(f, 54, 8));
+	memcpy(f + 51, f + 45, 6);
+	assert(!survey_elements(f, 57, 8));
+	f[16] = 1;
+	assert(!survey_elements(f, 51, 8));
+}
+
 static void check_survey(void)
 {
 	u8 done[40] = {1, 0, 32, 0, 0, 0, 0, 0, 1, 48, 0, 0, 24, 0, 36, 0, 2};
 	u8 beacon[96] = {1, 0, 88, 0, 0, 0, 0, 0, 1, 112, 0, 0, 40, 0, 44, 0, 8};
-	u32 b = 0, i;
+	struct survey_stats stats = { 0 };
+	u32 i;
 
 	u8 notice[28] = {1, 2, 20, 0, 8, 0, 0, 0, 31, 64, 0, 0, 4, 0, 24, 3};
 	bool credit = false;
@@ -96,7 +141,7 @@ static void check_survey(void)
 	assert(!survey_credit(grant, 16, &credit) && !credit);
 	notice[20] = notice[24] = notice[25] = 1;
 	notice[21] = 4;
-	assert(survey_event(notice, 28, &b) == 0 && b == 0);
+	assert(survey_event(notice, 28, &stats) == 0 && stats.beacons == 0);
 	assert(survey_credit(notice, 28, &credit) && credit);
 	assert(!survey_credit(notice, 28, &credit));
 	credit = false;
@@ -105,7 +150,7 @@ static void check_survey(void)
 	notice[21] = 8;
 	assert(!survey_credit(notice, 28, &credit) && !credit);
 	notice[12] = 12;
-	assert(survey_event(notice, 28, &b) < 0);
+	assert(survey_event(notice, 28, &stats) < 0);
 	assert(sizeof(wmi_station) == 36 && get32(wmi_station + 8) == 0x5001);
 	assert(get32(wmi_station + 20) == 2 && get16(wmi_station + 14) == 86);
 	assert(sizeof(wmi_channel) == 136 && get32(wmi_channel + 8) == 0x3003);
@@ -118,22 +163,22 @@ static void check_survey(void)
 	assert(get32(wmi_passive + 128) == 2447 && !get32(wmi_passive + 96));
 	done[28] = done[32] = 1;
 	done[29] = done[33] = 0xa0;
-	assert(survey_event(done, sizeof(done), &b) == 1);
+	assert(survey_event(done, sizeof(done), &stats) == 1);
 	done[16] = 1;
-	assert(survey_event(done, sizeof(done), &b) == 2);
+	assert(survey_event(done, sizeof(done), &stats) == 2);
 	done[16] = 8;
-	assert(survey_event(done, sizeof(done), &b) < 0);
+	assert(survey_event(done, sizeof(done), &stats) < 0);
 	done[24] = 143;
 	done[25] = 9;
-	assert(survey_event(done, sizeof(done), &b) == 3);
+	assert(survey_event(done, sizeof(done), &stats) == 3);
 	done[16] = 2;
 	for (i = 0; i < sizeof(done); i++)
-		assert(survey_event(done, i, &b) < 0);
+		assert(survey_event(done, i, &stats) < 0);
 	for (i = 16; i < 40; i += 4) {
 		if (i == 24)
 			continue;
 		done[i]++;
-		assert(survey_event(done, sizeof(done), &b) < 0);
+		assert(survey_event(done, sizeof(done), &stats) < 0);
 		done[i]--;
 	}
 	beacon[32] = beacon[56] = 36;
@@ -141,14 +186,14 @@ static void check_survey(void)
 	beacon[60] = 0x80;
 	for (i = 8; i < sizeof(beacon); i++) {
 		beacon[2] = i - 8;
-		assert(survey_event(beacon, i, &b) < 0);
+		assert(survey_event(beacon, i, &stats) < 0);
 	}
 	beacon[2] = 88;
-	assert(survey_event(beacon, 96, &b) == 0 && b == 1);
+	assert(survey_event(beacon, 96, &stats) == 0 && stats.beacons == 1);
 	beacon[16] = 7;
-	assert(survey_event(beacon, 96, &b) == 0 && b == 1);
+	assert(survey_event(beacon, 96, &stats) == 0 && stats.beacons == 1);
 	beacon[32] = 37;
-	assert(survey_event(beacon, 96, &b) < 0 && b == 1);
+	assert(survey_event(beacon, 96, &stats) < 0 && stats.beacons == 1);
 }
 
 static void check_dms(void)
@@ -308,6 +353,7 @@ int main(void)
 	check_dms();
 	check_htc();
 	check_survey();
+	check_survey_bss();
 	check_storage();
 	puts("JR510 HTC and WLFW request layouts, READY ordering and response checks passed");
 	return 0;

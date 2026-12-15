@@ -2161,13 +2161,14 @@ static void wcn_htt_counts(ulong pool)
 	       completed, management, rd(WCN_CE0 + 0x103c));
 }
 
-/* One open credit, one channel, no association, no identifiers in the report. */
+/* One open credit, four passive channels, no association, no identifiers in the report. */
 static int wcn_passive(ulong pool, u32 rx, const u8 *mac, bool credit)
 {
 	u8 station[sizeof(wmi_station)];
 	const u8 *tx[] = { wmi_channel, station, wmi_passive };
 	const u32 sizes[] = { sizeof(wmi_channel), sizeof(station), sizeof(wmi_passive) };
-	u32 sent = 0, beacons = 0, frames = 0;
+	struct survey_stats stats = { 0 };
+	u32 sent = 0, frames = 0;
 	bool started = false;
 	u32 tuned = 0;
 	ulong start = get_timer(0);
@@ -2198,7 +2199,7 @@ static int wcn_passive(ulong pool, u32 rx, const u8 *mac, bool credit)
 		if (n >= 16 && (get32(p + 8) & 0xffffff) != 0x7001)
 			printf("WCN: survey event id=%x tag=%u flags=%x credit=%d\n",
 			       get32(p + 8) & 0xffffff, get16(p + 14), p[1], credit);
-		ret = survey_event(p, n, &beacons);
+		ret = survey_event(p, n, &stats);
 		if (n >= 16 && (get32(p + 8) & 0xffffff) == 0x7001)
 			frames++;
 		if (ret < 0 || (ret > 0 && sent != 3)) {
@@ -2221,7 +2222,9 @@ static int wcn_passive(ulong pool, u32 rx, const u8 *mac, bool credit)
 			wcn_htt_counts(pool);
 			if (tuned != 15)
 				return -1;
-			printf("WCN: passive complete channels=1,6,8,11 beacons=%u no association\n", beacons);
+			printf("WCN: passive complete channels=1,6,8,11 beacons=%u no association\n", stats.beacons);
+			printf("WCN: parsed=%u distinct_bss=%u excess_frames=%u\n",
+			       stats.valid, stats.count, stats.overflow);
 			return 0;
 		}
 	}

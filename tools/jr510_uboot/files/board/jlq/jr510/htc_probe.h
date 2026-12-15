@@ -122,8 +122,76 @@ static u32 survey_bit(u32 ch)
 	}
 }
 
+/* Keep identifiers local to this scan. Only aggregate counts go to the console. */
+struct survey_stats {
+	u32 beacons, valid, count, overflow;
+	u8 bss[32][6];
+};
+
+/* Use the same element boundaries and channel checks as the JR510 Rust beacon reader. */
+static bool survey_elements(const u8 *p, u32 n, u32 ch)
+{
+	bool ssid = false, ds = false, rsn = false, wpa = false;
+	u32 i, len;
+
+	if (n < 36 || p[0] != 0x80 || !wcn_unicast(p + 16))
+		return false;
+	for (i = 36; i < n; i += len + 2) {
+		if (n - i < 2)
+			return false;
+		len = p[i + 1];
+		if (len > n - i - 2)
+			return false;
+		switch (p[i]) {
+		case 0:
+			if (ssid || len > 32)
+				return false;
+			ssid = true;
+			break;
+		case 3:
+			if (ds || len != 1 || p[i + 2] != ch)
+				return false;
+			ds = true;
+			break;
+		case 48:
+			if (rsn)
+				return false;
+			rsn = true;
+			break;
+		case 221:
+			if (len >= 4 && get32(p + i + 2) == 0x01f25000) {
+				if (wpa)
+					return false;
+				wpa = true;
+			}
+			break;
+		}
+	}
+	return ssid;
+}
+
+static void survey_beacon(struct survey_stats *s, const u8 *p, u32 n, u32 ch)
+{
+	u32 i;
+
+	if (n < 36 || p[0] != 0x80 || !survey_bit(ch))
+		return;
+	s->beacons++;
+	if (!survey_elements(p, n, ch > 2400 ? (ch - 2407) / 5 : ch))
+		return;
+	s->valid++;
+	for (i = 0; i < s->count; i++)
+		if (!memcmp(s->bss[i], p + 16, 6))
+			return;
+	if (s->count == sizeof(s->bss) / sizeof(s->bss[0])) {
+		s->overflow++;
+		return;
+	}
+	memcpy(s->bss[s->count++], p + 16, 6);
+}
+
 /* Only a matching, successful completion may finish the single passive request. */
-static int survey_event(const u8 *p, u32 n, u32 *beacons)
+static int survey_event(const u8 *p, u32 n, struct survey_stats *stats)
 {
 	u32 id, size, end = n;
 
@@ -157,9 +225,8 @@ static int survey_event(const u8 *p, u32 n, u32 *beacons)
 		len = get32(p + 32);
 		if (len > get16(p + off))
 			return -1;
-		if (len >= 36 && !get32(p + 36) && survey_bit(get32(p + 16)) &&
-		    p[off + 4] == 0x80)
-			(*beacons)++;
+		if (!get32(p + 36))
+			survey_beacon(stats, p + off + 4, len, get32(p + 16));
 		return 0;
 	}
 	/* Other well-framed notifications cannot complete a survey or supply a beacon. */
