@@ -321,7 +321,10 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
     }
 
     fn transmit(&mut self, eth: &[u8], no_encrypt: bool) -> Result<bool, Error> {
-        if self.failed || !self.up || self.peers[0].is_none() { return Err(Error::Transport); }
+        if self.failed || !self.up || self.peers[0].is_none() || self.policy.cap(self.channel).is_none() {
+            return Err(Error::Transport);
+        }
+        self.stage = "HTT TX";
         self.tx.submit(self.io, self.dma, eth, no_encrypt).map_err(|_| Error::Transport)?;
         let start = (self.now)();
         loop {
@@ -363,8 +366,14 @@ impl<I: CeBus, D: Pool> PeerIo for Device<'_, I, D> {
     fn submit_wmi(&mut self, command: &[u8]) -> bool {
         let Ok((id, _)) = WmiIter::parse(command) else { return false; };
         if self.failed || self.peers[0].is_none() || command.len() % 4 != 0
-            || !matches!(id, wmi::WMI_MGMT_TX_SEND_CMDID | wmi::WMI_PEER_ASSOC_CMDID |
-                wmi::WMI_VDEV_UP_CMDID | wmi::WMI_VDEV_INSTALL_KEY_CMDID) { return false; }
+            || self.policy.cap(self.channel).is_none() { return false; }
+        self.stage = match id {
+            wmi::WMI_MGMT_TX_SEND_CMDID => "MGMT",
+            wmi::WMI_PEER_ASSOC_CMDID => "ASSOC",
+            wmi::WMI_VDEV_UP_CMDID => "UP",
+            wmi::WMI_VDEV_INSTALL_KEY_CMDID => "KEY",
+            _ => return false,
+        };
         if self.command(command).is_err() { self.poison(); return false; }
         if id == wmi::WMI_VDEV_UP_CMDID { self.up = true; }
         true

@@ -72,14 +72,21 @@ impl Station<'_> {
         if !self.radio.station_pool(pool) || pool.load(POOL_SIZE) as usize != posted {
             return Err(Error::Transport);
         }
-        let mut batch = 0;
-        for item in items.clone() {
-            rx_ring::completed(pool, item, &mut batch).ok_or(Error::Transport)?;
-        }
         let mut taken = 0;
-        for item in items {
-            let record = rx_ring::completed(self.io.pool(), item, &mut taken).ok_or(Error::Transport)?;
+        let mut deliver = 0u128;
+        let mut flags = [0; rx_ring::SLOTS];
+        for (i, item) in items.clone().enumerate() {
+            let record = rx_ring::completed(pool, item, &mut taken).ok_or(Error::Transport)?;
             if peer && record.ethernet && item[10] & 1 == 0 {
+                deliver |= 1u128 << i;
+                flags[i] = record.attention;
+            }
+        }
+        let mut processed = 0;
+        for (i, item) in items.enumerate() {
+            let record = rx_ring::completed(self.io.pool(), item, &mut processed).ok_or(Error::Transport)?;
+            if deliver & (1u128 << i) != 0 {
+                if !record.ethernet || record.attention != flags[i] { return Err(Error::Transport); }
                 self.msdu(record, random, now)?;
             }
         }
@@ -125,8 +132,14 @@ impl Station<'_> {
         let pad = (dma.load(at + 20 * 4) as usize >> 10) & 7;
         let mut packet = Zeroizing::new([0; MAX_ETH_FRAME + 7]);
         bytes(dma, at + PAYLOAD, &mut packet[..len + pad]);
-        let eth = &packet[pad..len + pad];
-        if eth[..6] != h.a1 || eth[6..12] != h.a3 { return Ok(()); }
+        // Some WCN3990 profiles deliver an unpadded frame. Accept only an unambiguous address match.
+        let matches = |n| packet[n..n + 6] == h.a1 && packet[n + 6..n + 12] == h.a3;
+        let offset = match (matches(0), pad != 0 && matches(pad)) {
+            (true, false) => 0,
+            (false, true) => pad,
+            _ => return Ok(()),
+        };
+        let eth = &packet[offset..len + offset];
         let eapol = eth[12..14] == frame::ETHERTYPE_EAPOL.to_be_bytes();
         if protected {
             if self.phase != Phase::Up { return Ok(()); }

@@ -85,6 +85,7 @@ impl Fabric {
         self.queue(2, CREDIT.to_vec());
         match command {
             0x3a001 => {
+                if self.fault == "country-timeout" { return; }
                 assert_eq!(self.ram.load(addr + 12), (607 << 16) | 8);
                 assert_eq!(self.ram.load(addr + 20), u32::from_le_bytes(*b"UZ\0\0"));
                 let mut head = [0; 56];
@@ -335,4 +336,23 @@ fn idle_survey_respects_listen_only_channels_and_consumption_of_scan_done() {
     device.io.fault = "partial";
     assert_eq!(device.rescan(&mut radio, &[]), Err(Error::Transport));
     assert!(!radio.ready && radio.pop_event().is_none() && device.allowed().is_empty());
+}
+
+#[test]
+fn late_country_reply_cannot_enable_a_later_transmit_request() {
+    let (mut io, mut dma) = Fabric::new();
+    let mut htc = endpoint();
+    let mut queue = Queue::new();
+    let mut radio = enabled(&dma);
+    let mut device = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
+    let limits = [(8, 16, false)];
+    device.set_country(&mut radio, *b"UZ", &limits).unwrap();
+    assert_eq!(device.allowed(), &[8]);
+    device.io.fault = "country-timeout";
+    assert_eq!(device.set_country(&mut radio, *b"UZ", &limits), Err(Error::Timeout));
+    assert!(!radio.ready && device.allowed().is_empty());
+    device.io.fault = "";
+    assert_eq!(device.set_country(&mut radio, *b"UZ", &limits), Err(Error::Transport));
+    assert_eq!(device.io.sent, [0x3a001, 0x3a001]);
+    assert!(!device.prepare(AP, 8));
 }
