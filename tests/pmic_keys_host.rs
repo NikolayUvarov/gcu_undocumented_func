@@ -181,6 +181,28 @@ fn a_stuck_dsi_fifo_is_a_fault_not_a_hang() {
 }
 
 #[test]
+fn each_hold_restores_the_requested_level_even_when_the_last_command_was_on() {
+    let mut screen = Some((Dsi::default(), 0x400, false));
+    let restore = [(0x229, vec![0x10ff]), (0x229, vec![0x01fb]), (0x339, vec![0x0451])];
+    for _ in 0..2 {
+        backlight::for_menu(&mut screen).unwrap();
+        let (bus, _, lit) = screen.as_mut().unwrap();
+        assert!(*lit);
+        assert_eq!(std::mem::take(&mut bus.packets), restore);
+    }
+}
+
+#[test]
+fn the_menu_needs_no_dsi_but_must_observe_a_lent_hosts_failure() {
+    assert!(backlight::for_menu::<Dsi>(&mut None).is_ok());
+    for was_lit in [false, true] {
+        let mut screen = Some((Dsi { stuck: true, ..Dsi::default() }, 0x400, was_lit));
+        assert!(matches!(backlight::for_menu(&mut screen), Err(backlight::Fault::Fifo(_))));
+        assert_eq!(screen.unwrap().2, was_lit);
+    }
+}
+
+#[test]
 fn the_backlight_level_is_an_argument_in_the_panels_range() {
     assert_eq!(args::args("qcom,spmi-pmic-arb backlight=1024").backlight, Some(1024));
     assert_eq!(args::args("qcom,spmi-pmic-arb backlight=0x7ff").backlight, Some(0x7FF));

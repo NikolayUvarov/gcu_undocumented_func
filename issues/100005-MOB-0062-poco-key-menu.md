@@ -43,6 +43,12 @@ A short press with no DSI now emits only the owner shortcut. Only a hold takes f
 
 A separate host fixture exercised 13 sequences against the release 14 poll loop, including 1999, 2000 and 2001 ms, wake, and absence of input privilege. The follow-up routes both events through the same tested sender. A refused focus transfer withholds the hold shortcut. The no-map diagnostic now describes selection only. These follow-up changes have not been installed on the phone.
 
+### Recover the menu after uncommanded blanking (2026-12-15 UTC)
+
+With the paired MOB-0068 loader on release 14, the Power hold reached the shell in 5 ms but the camera saw a dark display. Release 16 showed the console and later went dark without a recorded Power event. Neither boot had DSI. The cause of the loss of light is unresolved.
+
+With a DSI grant, the driver previously assumed the boot screen was lit and trusted the last brightness command. Resend the configured nonzero level once per hold before attention, including when the previous command was on. A failed transaction still withholds the key. Preserve the no-DSI path and tap selection. Verify on the handset with the MOB-0070 loader before claiming physical recovery.
+
 ## Related
 
 - [Mobile test stand](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md)

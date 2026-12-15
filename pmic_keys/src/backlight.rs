@@ -65,6 +65,15 @@ pub fn long<B: Bus>(bus: &mut B, kind: u8, payload: &[u8]) -> Result<(), Fault> 
 /// The DCS 0x51 bytes of `level` as the stock driver maps a Novatek's (novatek_map_bl): its high four bits, its low byte.
 pub fn brightness_bytes(level: u16) -> [u8; 3] { let level = level.min(MAX); [0x51, (level >> 8) as u8 & 0xF, level as u8] }
 
+// The last requested level cannot tell us whether the panel is still lit.
+pub fn for_menu<B: Bus>(screen: &mut Option<(B, u16, bool)>) -> Result<(), Fault> {
+    if let Some((bus, level, lit)) = screen {
+        set(bus, *level)?;
+        *lit = true;
+    }
+    Ok(())
+}
+
 /// The panel's brightness set to `level` (0: the backlight off), in the stock driver's order.
 pub fn set<B: Bus>(bus: &mut B, level: u16) -> Result<(), Fault> {
     long(bus, GENERIC_LONG, &[0xFF, 0x10])?;
