@@ -88,6 +88,47 @@ class Card:
             os.fsync(out.fileno())
         print("saved FAT16 SHA-256", digest.hexdigest(), flush=True)
 
+    def write(self, lba, data):
+        count, rem = divmod(len(data), SECTOR)
+        if rem or not 0 < count <= STEP or lba < START or lba + count > START + LENGTH:
+            raise ValueError("write outside the removable boot partition")
+        with tempfile.NamedTemporaryFile() as f:
+            f.write(data)
+            f.flush()
+            self.fb("stage", f.name)
+        self.run(f"mmc write {BUF} {lba:x} {count:x}")
+        if self.read(lba, count) != data:
+            raise ValueError(f"readback differs at sector {lba}")
+
+    def provision(self, before, after, sha):
+        """Compare with a saved FAT, then replace only differing blocks, directory last."""
+        with after.open("rb") as candidate, before.open("rb") as original:
+            if os.fstat(candidate.fileno()).st_size != END * SECTOR:
+                raise ValueError("wrong candidate size")
+            if hashlib.file_digest(candidate, "sha256").hexdigest() != sha:
+                raise ValueError("candidate digest mismatch")
+            candidate.seek(0)
+            prefix = candidate.read(64 * SECTOR)
+            verify_prefix(prefix)
+            if original.read(len(prefix)) != prefix or self.read(0, 64) != prefix:
+                raise ValueError("card identity or geometry changed")
+            self.compare(before)
+            for lba in reversed(range(START, START + LENGTH, STEP)):
+                count = min(STEP, START + LENGTH - lba)
+                candidate.seek(lba * SECTOR)
+                original.seek(lba * SECTOR)
+                new = candidate.read(count * SECTOR)
+                old = original.read(count * SECTOR)
+                if new == old:
+                    continue
+                if len(new) != count * SECTOR or self.read(lba, count) != old:
+                    raise ValueError("target changed during provisioning")
+                self.run("mind_usb keep 600")
+                self.write(lba, new)
+                print("verified block at", lba, flush=True)
+        self.run("mmc rescan")
+        self.compare(after)
+
     def compare(self, image):
         """Compare all bytes in partition one. Never read the log or the store."""
         total = hashlib.sha256()
@@ -127,9 +168,14 @@ if __name__ == "__main__":
     group.add_argument("--boot", type=Path, help="expected root EFI loader on a prepared trial card")
     group.add_argument("--compare", type=Path, help="reference image with the original MIND partition")
     group.add_argument("--snapshot", type=Path, help="copy just the boot partition and prefix to a new local file")
+    group.add_argument("--provision", nargs=3, metavar=("BEFORE", "AFTER", "SHA256"),
+                       help="verify a saved boot partition, write only changed FAT blocks, rescan and compare")
     args = ap.parse_args()
     card = Card(args.fastboot)
     card.inspect()
+    if args.provision:
+        before, after, sha = args.provision
+        card.provision(Path(before), Path(after), sha)
     if args.snapshot:
         card.snapshot(args.snapshot)
     if args.compare:

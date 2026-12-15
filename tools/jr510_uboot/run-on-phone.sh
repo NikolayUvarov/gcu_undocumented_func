@@ -9,6 +9,7 @@
 #                       directory of the volume's files, or a MIND aarch64 disk image (.img)
 #   --modem-handoff FILE  start the pinned modem in RAM before a --stage --host-seed Live ISO (100005-MOB-0041)
 #   --card-inspect      read the dedicated MIND card prefix through U-Boot and return to stock fastboot
+#   --card-provision BEFORE AFTER SHA256  replace only the checked MIND FAT on the test microSD
 #   --card-snapshot IMG  copy the original FAT partition to a new private sparse image
 #   --card-compare IMG  read and compare the entire boot partition with a reference image
 #   --card-boot EFI     one session from a provisioned test card, with fresh time and entropy
@@ -70,6 +71,12 @@ SD=0; USBHOST=0; GADGET=""; STAGE=0; LOG=0; FETCH_ONLY=0; SWAP=0; SWAP_MINUTES=9
 while (($#)); do
     case "$1" in
         --card-inspect) [[ -z $CARD_MODE ]] || die "choose one card operation"; CARD_MODE=inspect; shift ;;
+        --card-provision)
+            [[ -z $CARD_MODE ]] || die "choose one card operation"
+            CARD_MODE=provision
+            BEFORE="$(realpath "${2:?}")"; AFTER="$(realpath "${3:?}")"; SHA="${4:?}"
+            [[ -f $BEFORE && -f $AFTER && $SHA =~ ^[a-f0-9]{64}$ ]] || die "need original card snapshot, candidate and its SHA-256"
+            shift 4 ;;
         --card-snapshot) [[ -z $CARD_MODE ]] || die "choose one card operation"; CARD_MODE=snapshot; SNAPSHOT="$(realpath "${2:?}")"; shift 2 ;;
         --card-compare) [[ -z $CARD_MODE ]] || die "choose one card operation"; CARD_MODE=compare; REFERENCE="$(realpath "${2:?}")"; shift 2 ;;
         --card-boot) [[ -z $CARD_MODE ]] || die "choose one card operation"; CARD_MODE=boot; ROOT_EFI="$(realpath "${2:?}")"; shift 2 ;;
@@ -99,7 +106,7 @@ done
 if [[ -n $CARD_MODE ]]; then
     (( !STAGE && !FETCH_ONLY && !LOG && !HOST_SEED && !SWAP && !BUILD_ONLY && !USBHOST && !SD )) &&
         [[ -z $MODEM_HANDOFF$AUTORUN$EFFECTOR_CONFIG$CHECK_CATALOG$GADGET$UBOOT && $MODE = iso ]] ||
-        die "card mode is exclusive and never flashes a partition"
+        die "card mode is exclusive and never flashes internal storage"
     [[ $CARD_MODE != boot || -f $ROOT_EFI ]] || die "missing card loader"
     GADGET=60
     MINUTES=20
@@ -272,7 +279,7 @@ if [[ -n $UBOOT ]]; then
     fb flash boot_a "$UBOOT" 2>&1 | tr -d '\r' | tee -a "$OUT_LOG"
 fi
 if [[ -n $CARD_MODE ]]; then
-    say "card $CARD_MODE: leaving all flash partitions untouched"
+    say "card $CARD_MODE: leaving internal flash untouched"
 elif ((STAGE)); then
     say "nothing written to vendor_boot_a: the volume goes to U-Boot's own fastboot"
 else
@@ -309,6 +316,7 @@ if ((STAGE || GADGET)); then
         if [[ -n $CARD_MODE ]]; then
             card_args=("$FASTBOOT")
             [[ $CARD_MODE == boot ]] && card_args+=(--boot "$ROOT_EFI")
+            [[ $CARD_MODE == provision ]] && card_args+=(--provision "$BEFORE" "$AFTER" "$SHA")
             [[ $CARD_MODE == snapshot ]] && card_args+=(--snapshot "$SNAPSHOT")
             [[ $CARD_MODE == compare ]] && card_args+=(--compare "$REFERENCE")
             card_result=0
