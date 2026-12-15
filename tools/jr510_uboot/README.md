@@ -280,3 +280,15 @@ different autorun is refused. Use this once after verifying a successful timed
 run. Future boots omit the option. Use a long-running host relay if the session
 should outlast the wrapper's supervision budget. Reset still requires a fresh
 trusted host handoff.
+
+For an already attached session outside the timed wrapper, the unprivileged
+operator with access to the port can run `python3 -IB sd_relay.py /path/to/poco-net 0`
+with the verified handset serial on standard input. Zero keeps only the present
+session alive. A missing port still ends supervision after the reconnect grace
+period. A second supervisor must not compete for the same port.
+
+The local catalog built by sd_releases.py is a fixed discovery fixture for
+release 2. It does not track server uploads. Once a later bundle is installed,
+the older timestamp must be rejected. Check the completed update operation,
+the current slot and the new agent log. Supply fresh signed metadata when
+testing discovery again. Never lower the timestamp floor.

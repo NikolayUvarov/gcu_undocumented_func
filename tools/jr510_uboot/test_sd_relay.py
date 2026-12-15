@@ -26,6 +26,20 @@ class Relay(unittest.TestCase):
             (usb / "product").write_text("fastboot")
             self.assertEqual(sd_relay.match(root, "bench0"), "ttyACM0")
 
+    def test_attached_session_ends_on_detach(self):
+        clock = [0]
+        calls = []
+
+        def run(cmd, timeout):
+            calls.append(timeout)
+            clock[0] += 4000
+            return SimpleNamespace(returncode=0)
+
+        result = sd_relay.supervise("bench", "relay", None, probe=lambda *_: "ttyACM3" if not calls else None,
+                                    run=run, sleep=lambda t: clock.__setitem__(0, clock[0] + t), clock=lambda: clock[0])
+        self.assertEqual(result, 0)
+        self.assertEqual(calls, [None])
+
     def test_reopen_with_new_port_and_stop(self):
         ports = iter([None, "ttyACM1", None, "ttyACM3"])
         calls = []
