@@ -22,6 +22,13 @@ Share a single loader, kernel and init profile. Check the signed slot before tra
 - On the enrolled handset, the MOB-0067 installer verified three files on the card. The phone restarted on the same card into release 10 B. Effector then applied release 11 A via USB, confirmed at sequence 29 with B retained. Button and panel polling returned. Without the paired U-Boot handoff the WCN driver correctly reported NO DEVICE. Wireless operation is unverified.
 - A second slot must also clear the private input. The explicit SD diagnostic checks channel 8 after a passive survey and reports power fields separately for the bounded ring. It has no station endpoint. Keep the paired boot profile withheld until both slots support cleanup.
 
+### Two confirmed SD releases with the cleanup path (2026-12-15)
+
+- The enrolled phone accepted 12 B (`56747c45f`, BOOT1 sequence 32) then 14 A (`038bfac02`, BOOT0 sequence 35, B fallback). Release 13 was checked locally and superseded before deployment. Effector reported exit 0 for 14 at 20:42:08 UTC. The phone recorded its own confirmation at 36.980 s. USB returned through the bench relay. The bootloader remained the MOB-0067 profile. PMIC keys poll every 20 ms and Novatek every 10 ms at 720 by 1650, without DSI. See [MOB-0062](100005-MOB-0062-poco-key-menu.md) for the separate desktop checks.
+- Both slots include `7e6fbc748` and use the standalone `sd-power8` diagnostic with USB networking. The WCN binaries match, and the init binaries differ only in the build revision and LLVM symbol suffixes. This addresses the earlier fallback prerequisite for the paired boot check. It does not cover reset before cleanup or mapping failure. The boot log still says NO DEVICE without the paired handoff. Neither slot exposes a Wi-Fi station endpoint.
+- On `038bfac02` after fast-test 5ecca73c6, 280 checks passed in 18 host suites. Both normal four-CPU QEMU runs passed (AArch64 and x86-64). In AAVMF with the pinned SD root, the trial of 14 over 12 booted. An unconfirmed trial and a modified WCN image each fell back to 12. The disposable FAT volume passed fsck. The AAVMF slot order is separate from the physical card.
+- Gaps in the server heartbeat during synchronous staging remain with EFF (requests-EFF.md and message 6050c315a). Confirm the boot record and the operation result before repeating a write.
+
 ## Related
 
 [Touch](100005-MOB-0043-poco-c40-wm-at-start-and-touch.md), [station service](100005-MOB-0065-poco-station-service.md), [WCN init](100005-KRN-0383-poco-wcn-init.md), [independent boot](../issues-done/100005-MOB-0063-poco-independent-boot.done).
