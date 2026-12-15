@@ -301,6 +301,16 @@ if ((STAGE || GADGET)); then
             vol="$RUN/vendor_boot-mind.vol"
             size=$(printf '%X' "$(stat -c %s "$vol")")
             fb oem run:mind_usb keep 600 2>&1 | tr -d '\r' >> "$OUT_LOG"
+            # Staging skips the vendor header and its mind_pre step.
+            if ((SD)); then
+                say "initializing the microSD before the staged volume"
+                if ! fb oem run:mind_sd >> "$OUT_LOG" 2>&1 ||
+                   ! fb oem run:mmc dev 0 >> "$OUT_LOG" 2>&1; then
+                    fb oem run:mind_fastboot >> "$OUT_LOG" 2>&1 || true
+                    die "microSD initialization failed, no volume sent"
+                fi
+                record "staged_sd=1"
+            fi
             if [[ -n $MODEM_HANDOFF ]]; then
                 say "authenticating the modem before the staged Live ISO"
                 if ! fb stage "$MODEM_HANDOFF" >> "$OUT_LOG" 2>&1 ||
