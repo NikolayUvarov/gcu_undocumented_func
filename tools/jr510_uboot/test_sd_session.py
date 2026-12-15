@@ -89,6 +89,17 @@ class Handset(unittest.TestCase):
             self.assertEqual(writes, [65, 63])
             self.assertEqual(candidate, data)
 
+    def test_only_the_generated_timer(self):
+        from ramvol import autorun
+        card = sd.Card("fastboot")
+        with patch.object(card, "timer", side_effect=[None, b"owner", autorun(20), None]), patch.object(card, "run") as run:
+            for _ in range(2):
+                with self.assertRaisesRegex(ValueError, "exact"):
+                    card.remove_timer()
+            run.assert_not_called()
+            card.remove_timer()
+            self.assertEqual([c.args[0] for c in run.call_args_list], ["fatrm mmc 0:1 /autorun.msh", "mmc rescan"])
+
     def test_no_mixed_modes(self):
         script = Path(__file__).with_name("run-on-phone.sh")
         for flag in ["--stage", "--log", "--swap", "--usbhost", "--host-seed", "--sd", "--card-inspect"]:
