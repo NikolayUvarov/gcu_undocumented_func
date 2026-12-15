@@ -1,6 +1,6 @@
 # 100005-MOB-0048 — Effector on the POCO C40, from a Live heartbeat to an acknowledged signed trial
 
-**Type:** tooling, device integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-15) · **Blocked by:** [station](100005-MOB-0057-poco-station.md) and [independent boot](100005-MOB-0063-poco-independent-boot.md) · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-6.5, MC-12.1, MC-12.3
+**Type:** tooling, device integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-15) · **Blocked by:** [station](100005-MOB-0057-poco-station.md) · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-6.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -20,7 +20,7 @@ A JR510 RAM volume starts without a dedicated Effector profile. A phone visible 
 - [x] Verify a signed release offer on the handset over the wired bench.
 - [ ] Repeat on Wi-Fi after association.
 - [x] On persistent storage verify a confirmed signed trial and final server acknowledgement.
-- [ ] Verify a failed trial returning to the previous version on the handset. A Live boot must not claim activation.
+- [x] Verify a failed trial returning to the previous version on the handset. A Live boot must not claim activation.
 
 ## Progress (2026-12-15)
 
@@ -52,4 +52,4 @@ The earlier unsupported check was at 91ebb8029. [Discovery](100005-MOB-0055-poco
 
 The [USB run](../issues-done/100005-MOB-0060-poco-usb-net.done) reached the live Effector server. The physical POCO received the exact update check and replied no-source as required on the Live profile. The agent also returned the ring log with a matching digest. In mob61-01 the phone checked the local signed stable catalog over the same wire, reporting offer 2 to Live version 0 with no download. The first session pin verified at 4.271 s and registration was accepted at 4.342 s. The relay counted 473 frames from the handset and 479 back with no invalid, refused or overflow frames. The separate [removable trial](../issues-done/100005-MOB-0061-poco-sd-trial.done) tracks actual installation. Wireless association remains open.
 
-The [physical SD results](../issues-done/100005-MOB-0061-poco-sd-trial.done) supersede the Live limitations for the wired bench. The same endpoint confirmed 3 A and 4 B with completed acknowledgements, including a 30-second queue and a 279-second execution. This depends on the EFF admission-time candidate for the short queue. Release 5 A missed the heartbeat deadline by design. Release 4 B reported the failure to the server and returned a verified ring. The USB host remains necessary. The heartbeat gap during synchronous work is tracked separately in requests-EFF.md.
+The [physical SD results](../issues-done/100005-MOB-0061-poco-sd-trial.done) supersede the Live limitations for the wired bench. The same endpoint confirmed 3 A and 4 B with completed acknowledgements, including a 30-second queue and a 279-second execution. This depends on the EFF admission-time candidate for the short queue. Release 5 A missed the heartbeat deadline by design. Release 4 B reported the failure to the server and returned a verified ring. On [the enrolled card](100005-MOB-0063-poco-independent-boot.md) the handset also restarted into trial 8 A and returned to confirmed 7 B after 600 seconds offline without a PC boot handoff. The server accepted the fallback report at 18:38:41 UTC. The PC still supplies the network over USB. The heartbeat gap during synchronous work is tracked separately in requests-EFF.md.
