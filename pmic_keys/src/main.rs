@@ -5,16 +5,25 @@
 // down go to the focused task as their key codes (ABI 44), pressed, repeated while held and released; power, pressed
 // briefly, is the attention key, which gives the focus back to its owner. SLOT_DEV0: spmi_pmic's client, badged for the
 // PON block and GPIO 5, read only (100005-KRN-0361): the service refuses anything else, so no PMIC register can change.
-// SLOT_PRIV: the input privilege; without it the keys are only logged.
+// SLOT_PRIV: the input privilege; without it the keys are only logged. SLOT_DEV1, when init lends it with `backlight=`:
+// the DSI host's page, of which only the generic packet FIFO is written: a short Power press then turns the screen's
+// backlight off and on again (DCS 0x51, backlight.rs) in place of the attention key, as on any phone.
 // Arguments: the arbiter's compatible string, then `slave=` (the PMIC's, 0), `pon=` (the PON block, 0x800) and
 // `vol-up=` (the PMIC GPIO of volume up, 5); each has the POCO C40's value when absent.
-use mind::abi::{input_event, BootInfo, CAP_KIND_ENDPOINT, CAP_KIND_INPUT, KEY_VOLUME_DOWN, KEY_VOLUME_UP, SLOT_DEV0, SLOT_PRIV};
-use mind::dev::{cap_info, input_key};
+use mind::abi::{input_event, BootInfo, CAP_KIND_ENDPOINT, CAP_KIND_INPUT, CAP_KIND_MMIO, KEY_MENU, KEY_VOLUME_DOWN, KEY_VOLUME_UP, SLOT_DEV0, SLOT_DEV1, SLOT_PRIV};
+use mind::dev::{cap_info, input_key, Mmio};
 use mind::idl::pmic;
 use mind::ipc::Endpoint;
 
 mod args;
+mod backlight;
 mod keys;
+
+struct Dsi(Mmio);
+impl backlight::Bus for Dsi {
+    fn read(&mut self, offset: usize) -> u32 { self.0.read32(offset) }
+    fn write(&mut self, offset: usize, value: u32) { self.0.write32(offset, value) }
+}
 
 use args::args;
 use keys::{Key, Keys, Out, Sample};
@@ -39,7 +48,7 @@ fn state(level: Option<bool>) -> &'static str { match level { Some(true) => "PRE
 
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
-    mind::about!("pmic_keys — driver of a phone's keys on its PMIC (the POCO C40's PM6125, through spmi_pmic): volume up and down to the focused program, power as the attention key.\nUsage: started by init with the arbiter's compatible string and slave=, pon=, vol-up=.");
+    mind::about!("pmic_keys — driver of a phone's keys on its PMIC (the POCO C40's PM6125, through spmi_pmic): volume up and down to the focused program, short Power to return focus or toggle a lent backlight, Power held for 2 s to open the shell menu.\nUsage: started by init with the arbiter's compatible string and slave=, pon=, vol-up=.");
     let args = args(mind::process::args_str());
     if args.compatible != args::COMPATIBLE {
         mind::println!("{} {} IS NO SPMI ARBITER THIS DRIVER SERVES: NOT DRIVEN", TAG, if args.compatible.is_empty() { "NO COMPATIBLE STRING" } else { args.compatible });
@@ -76,6 +85,19 @@ fn main(_info: &'static BootInfo) {
     let first = sample(&mut errors);
     mind::println!("{} POLLED EVERY {} MS; NOW POWER {}, VOLUME DOWN {}, VOLUME UP {}{}", TAG, POLL_MS, state(first.power), state(first.down), state(first.up),
         if input { "" } else { "; NO INPUT PRIVILEGE: KEYS ARE LOGGED, NONE GOES ON" });
+    // The screen's backlight, when init lent the DSI host and named the level to light it at.
+    let mut screen = match args.backlight {
+        Some(level) if cap_info(SLOT_DEV1).0 == CAP_KIND_MMIO => match Mmio::map(SLOT_DEV1) {
+            Ok(map) if map.len() >= backlight::SPAN => {
+                let dsi = Dsi(map);
+                mind::println!("{} A SHORT POWER PRESS TURNS THE SCREEN OFF AND ON (DSI DCS 0x51, LEVEL {} OF {}); THE DSI HOST'S COMMAND CONFIG {:#010x}, STATUS {:#010x}",
+                    TAG, level, backlight::MAX, dsi.0.read32(backlight::CMD_MODE_CFG), dsi.0.read32(backlight::CMD_PKT_STATUS));
+                Some((dsi, level, true))
+            }
+            _ => { mind::println!("{} THE DSI HOST'S PAGE NOT MAPPED: POWER STAYS THE ATTENTION KEY", TAG); None }
+        },
+        _ => None,
+    };
     let mut keys = Keys::new();
     let mut said = [false; 3];
     loop {
@@ -91,8 +113,34 @@ fn main(_info: &'static BootInfo) {
                     if input { let word = input_event(0, code, 0, pressed, 0); let _ = input_key(word, word, false); }
                 }
                 Out::PowerDown => if first(Key::Power, &mut said) { mind::println!("{} POWER PRESSED (THE FIRST; THE NEXT NOT LOGGED)", TAG); },
-                Out::Attention => if input { let _ = input_key(0, 0, true); },
-                Out::PowerHeld => mind::println!("{} POWER HELD {} S: NOTHING IS SENT FOR IT", TAG, keys::LONG_MS / 1000),
+                Out::Attention => match screen.as_mut() {
+                    Some((dsi, level, lit)) => {
+                        let want = if *lit { 0 } else { *level };
+                        match backlight::set(dsi, want) {
+                            Ok(()) => { *lit = !*lit; mind::println!("{} THE SCREEN {}", TAG, if *lit { "ON" } else { "OFF" }); }
+                            Err(e) => mind::println!("{} THE BACKLIGHT NOT SET: {:?}", TAG, e),
+                        }
+                    }
+                    None => if input { let _ = input_key(0, 0, true); },
+                },
+                // Power held: the device's menu key, one press and one release (100005-KRN-0382), well before the PMIC's
+                // stage reset and the bootloader's Power + Volume Down at about 10 s.
+                Out::PowerHeld => {
+                    mind::println!("{} POWER HELD {} S: KEY CODE {} (MENU){}", TAG, keys::LONG_MS / 1000, KEY_MENU, if input { "" } else { " NOT SENT" });
+                    if let Some((dsi, level, lit)) = screen.as_mut().filter(|s| !s.2) {
+                        match backlight::set(dsi, *level) {
+                            Ok(()) => { *lit = true; mind::println!("{} THE SCREEN ON FOR THE MENU", TAG); }
+                            Err(e) => { mind::println!("{} CANNOT LIGHT THE SCREEN: {:?}, MENU KEY WITHHELD", TAG, e); return; }
+                        }
+                    }
+                    // Take the keyboard back from a foreground program before sending the ordinary menu key.
+                    if input && input_key(0, 0, true).is_ok() {
+                        for pressed in [true, false] {
+                            let word = input_event(0, KEY_MENU, 0, pressed, 0);
+                            let _ = input_key(word, word, false);
+                        }
+                    }
+                }
             }
         });
     }

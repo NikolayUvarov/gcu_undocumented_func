@@ -283,7 +283,9 @@ struct Init { plans: [Option<Plan>; UNITS], pids: [u64; UNITS], dma: [Option<usi
               ready: Option<usize>, settled_said: bool,
               // The kernel's record of the last run it stopped on a fault, taken as the boot started (801-KRN-0265), and
               // the last run that did not end as asked, from its mark (801-UPD-0045).
-              fault: Option<idl_init::Fault>, unfinished: Option<idl_init::Unfinished> }
+              fault: Option<idl_init::Fault>, unfinished: Option<idl_init::Unfinished>,
+              // The second console channel, the H5's UART1, kept for bt_hci's `uart` (100004-KRN-0378, 100004-BLT-0016).
+              second_console: Option<usize> }
 
 // The EMAC node's properties init passes on (100004-KRN-0305).
 struct EmacTree { phy: Option<u32>, mode: mind::util::FixedBuf<16>, tx_ps: u32, rx_ps: u32, mac: Option<[u8; 6]> }
@@ -3367,7 +3369,7 @@ fn boot(info: &'static BootInfo) {
                          modes: idl_init::ModeState::default(), link_console: false, replaced: [None; UNITS], placed: [Placed::default(); UNITS],
                          configuration: idl_init::Configuration::Absent, shell_nn: None, shell_clipboard: None, test_key: info.launch.test_key != 0, safe: false, flow_looked: 0, owner_kept: None, notices: [const { None }; UNITS],
                          power: hardware::power_policy(), nodes: hardware::Nodes::default(), trial: Trial::default(),
-                         run_mark: None, mark: safe::Mark::default(), settling: [None; SAFE_LEFT_OUT.len()], left_out: 0, returning: 0, ready: None, settled_said: false, fault: None, unfinished: None };
+                         run_mark: None, mark: safe::Mark::default(), settling: [None; SAFE_LEFT_OUT.len()], left_out: 0, returning: 0, ready: None, settled_said: false, fault: None, unfinished: None, second_console: None };
     // Where this build came from, so that logs of different builds are told apart (211-KRN-0044; 02_build.sh sets it).
     mind::println!("[INIT] BUILD: BRANCH {}, COMMIT {}", option_env!("MIND_BUILD_BRANCH").unwrap_or("UNKNOWN"), option_env!("MIND_BUILD_COMMIT").unwrap_or("UNKNOWN"));
     // The tables' transmit power policy for a WLAN radio, kept for its starts (213-KRN-0122). Unknown is a finding, held
@@ -3378,6 +3380,13 @@ fn boot(info: &'static BootInfo) {
     }
     // The devices outside PCI init may lend, by their compatible strings (100000-KRN-0171).
     init.nodes = hardware::platform_nodes();
+    // The second console channel (100004-KRN-0378): the kernel opens the H5's UART1 for it; no other board has one.
+    if cfg!(target_arch = "aarch64") {
+        match platform::cap(PLATFORM_CONSOLE, 1, 0) {
+            Ok(channel) => { init.second_console = Some(channel); mind::println!("[INIT] SECOND CONSOLE CHANNEL: OPENED, KEPT FOR BT_HCI"); }
+            Err(error) => mind::println!("[INIT] SECOND CONSOLE CHANNEL: NONE ({:?})", error),
+        }
+    }
     // The launch record, as the bootloader printed it on the serial line, into the system log (350-UPD-0004, MC-9.5).
     {
         let (launch, slot) = (&info.launch, &info.boot_slot);
