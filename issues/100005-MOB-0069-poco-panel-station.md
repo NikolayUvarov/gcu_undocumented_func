@@ -1,6 +1,6 @@
 # 100005-MOB-0069 — Keep POCO C40 touch input during the station trial
 
-**Type:** integration · **Owner:** MOB (delegated KRN blocker for review) · **Priority:** P1 · **Status:** in progress · **Blocked by:** 100005-MOB-0068 for radio handoff, 100005-MOB-0057 for transmission and KRN review · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.4
+**Type:** integration · **Owner:** MOB (delegated KRN blocker for review) · **Priority:** P1 · **Status:** in progress · **Blocked by:** 100005-MOB-0070 for visible output, 100005-MOB-0057 for transmission and KRN review · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.4
 
 ## Problem
 
@@ -40,6 +40,14 @@ The next passive probe changes one timing variable. It requests 120 ms of sleep 
 Release 15 (1f4555847, fast-test 60589b968) passed 284 cases in 14 host suites and 38 bootloader cases, signature and slot checks, and normal four-CPU QEMU on AArch64 and x86-64. AAVMF booted the test slot, rejected an unconfirmed trial and a separately altered radio payload, selected 14 after each failure and passed fsck. At 21:44:19 UTC the server completed the update over USB. The physical card recorded BOOT1 sequence 38, B confirmed, A fallback. On release 15 the modem returned a valid DMS address but reached the ten-second WaitMac deadline. The later settling check never ran. Do not count this as a second channel sample.
 
 The camera recorded text during U-Boot and early MIND init, then darkness. The key driver had no DSI page. The compositor reported nonblack pixels at 4.742 s. Shell output and the first RPM votes were very close together. The next diagnostic defers W4 for six seconds only on the enrolled private power check and logs MAC timeout counters. It makes no change to the modem protocol, deadlines or station policy. Check the recording against the new log before assigning a cause.
+
+### Channel 8 and screen timing on release 16 (2026-12-15 UTC)
+
+At 0ff3345c9 (fast-test d1138fbca), 285 host checks in 14 suites and 38 bootloader checks passed. The AArch64 four-CPU normal QEMU run and slot verification passed. In AAVMF the trial booted, both an unconfirmed trial and a modified WCN payload fell back to 15 and fsck passed on the disposable volume.
+
+Effector completed the USB network update at 21:55:29 UTC. The phone confirmed BOOT0 sequence 41, A 16 with B 15 as fallback. The six-second wait before W4 separated the first shell frame (3.916 s) from the radio power sequence (8.923 s). The WMI probe reported eight BSS and seven WPA2 CCMP candidates. On 2447 MHz the extra 120 ms did not change the result. VDEV reported mask 1 and max 5, statistics HalfDbm(10)/240, configured streams 0/0 and TPC ZeroTail (112/100, zero tag). No association or Wi-Fi update. The driver stopped at 15.731 s.
+
+The external camera showed console text from 21:54:56 through 21:55:20 UTC, including the trial confirmation, and a dark screen at 21:55:22. The compositor still reported copies at 60, 120 and 180 seconds. No Power event was logged on this interval. The loader supplied no DSI grant. The timing does not identify the cause of blanking. MOB-0070 and the hold restore in a10ddf43e need a physical test together. The 96 key, shell and touch host checks and 14 poll-loop sequences for that change do not establish visible output.
 
 ## Related
 
