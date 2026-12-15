@@ -1,6 +1,6 @@
-# 100005-MOB-0056 — POCO C40 pre-boot trial accounting on removable media
+# 100005-MOB-0056 — POCO C40 pre-boot trial accounting on removable media — done
 
-**Type:** boot reliability · **Owner:** MOB, delegated UPD blocker only · **Priority:** P1 · **Status:** in progress · **Blocked by:** independent card restart (100005-MOB-0063) · **Roadmap:** H / 100005 · **Constitution:** MC-9.1, MC-9.3, MC-12.1, MC-12.3
+**Type:** boot reliability · **Owner:** MOB, delegated UPD blocker only · **Priority:** P1 · **Status:** done (2026-12-15) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-9.1, MC-9.3, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -26,6 +26,10 @@ The four-CPU AArch64 QEMU effector-update group on the USB-enabled build at 2ba7
 
 The [physical SD trial](../issues-done/100005-MOB-0061-poco-sd-trial.done) reached the newer confirmed records with sequences 4, 7 and 10 for releases 2, 3 and 4 respectively. On each run the boot was initially unconfirmed. Only after an accepted server heartbeat did init confirm and the updater report the on-disk record. The deliberate network failure on 5 A triggered a physical fallback to 4 B on this same handset. The updater retained the refusal and the server received the failed operation with reason `fell-back`. The USB host supplied the next boot handoff. A host-free repeat remains in 100005-MOB-0063.
 
+## Resolution
+
+The loader's flush, reopen and read-back checks in a3d53bbb7 are covered above for protected and writable media. The signed development slots on a dedicated POCO microSD confirmed release 7 B on disk at sequence 18. With the USB network unavailable, trial 8 A exhausted its attempt and restarted into 7 B unaided. The [autonomous run](../issues/100005-MOB-0063-poco-independent-boot.md) records the physical observation and the matching negative server result. All trial writes went to removable storage. The separate boot profile had already been installed in boot_a. There was no change of Android slots for these trials.
+
 ## Related
 
-[UPD request](requests-UPD.md), [slots](../docs/update/slots.md), [discovery](100005-MOB-0055-poco-discovery.md).
+[UPD request](../issues/requests-UPD.md), [slots](../docs/update/slots.md), [discovery](../issues/100005-MOB-0055-poco-discovery.md).

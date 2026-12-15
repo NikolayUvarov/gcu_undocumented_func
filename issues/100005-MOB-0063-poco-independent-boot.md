@@ -34,4 +34,4 @@ The first B ring read 18:22:38 UTC at 26.737 s. The server timestamp for its ini
 
 ## Related
 
-[SD trials](../issues-done/100005-MOB-0061-poco-sd-trial.done) · [Trial accounting](100005-MOB-0056-poco-trial.md) · [Live entropy](../issues-done/100005-MOB-0049-poco-boot-seed.done)
+[SD trials](../issues-done/100005-MOB-0061-poco-sd-trial.done) · [Trial accounting](../issues-done/100005-MOB-0056-poco-trial.done) · [Live entropy](../issues-done/100005-MOB-0049-poco-boot-seed.done)
