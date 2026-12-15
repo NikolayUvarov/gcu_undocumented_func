@@ -177,3 +177,59 @@ fn the_backlight_level_is_an_argument_in_the_panels_range() {
         assert_eq!(args::args(&format!("qcom,spmi-pmic-arb {bad}")).backlight, None, "{bad}");
     }
 }
+
+#[path = "../shell/src/keymenu.rs"]
+mod keymenu;
+use keymenu::{Item, Menu, Press::*};
+
+#[test]
+fn a_single_five_second_hold_opens_the_menu_without_starting_wm() {
+    let power = Sample::from(Some(keys::PON_POWER), Some(1));
+    let mut keys = Keys::new();
+    let mut menu = None;
+    for t in (0..=5100).step_by(20) {
+        keys.poll(if t < 5000 { power } else { idle() }, t, &mut |event| match event {
+            Out::PowerDown => {}
+            Out::PowerHeld => assert_eq!(Menu::press(&mut menu, Power, t), None),
+            _ => panic!("unexpected event: {event:?}"),
+        });
+    }
+    assert_eq!(menu.unwrap().mark, 0);
+    assert_eq!(Menu::press(&mut menu, Power, 7200), Some(Item::Wm));
+    assert!(menu.is_none());
+}
+
+#[test]
+fn both_power_commands_need_a_second_hold_and_volume_cancels_confirmation() {
+    for (moves, action) in [(1, Item::Reboot), (2, Item::Shutdown)] {
+        let mut menu = None;
+        assert_eq!(Menu::press(&mut menu, Up, 0), None);
+        assert!(menu.is_none());
+        Menu::press(&mut menu, Power, 20);
+        for _ in 0..moves { Menu::press(&mut menu, Up, 50); }
+        assert_eq!(Menu::press(&mut menu, Power, 2300), None);
+        assert!(menu.unwrap().confirm);
+        assert_eq!(Menu::press(&mut menu, Down, 2400), None);
+        assert!(!menu.unwrap().confirm);
+        assert_eq!(Menu::press(&mut menu, Power, 4500), None);
+        assert_eq!(Menu::press(&mut menu, Power, 6600), Some(action));
+        assert!(menu.is_none());
+    }
+}
+
+#[test]
+fn an_expired_confirmation_cannot_run_and_both_directions_wrap() {
+    let mut menu = None;
+    for (key, now) in [(Power, 0), (Up, 1000), (Power, 3300)] { assert_eq!(Menu::press(&mut menu, key, now), None); }
+    assert!(menu.unwrap().confirm);
+    assert!(!menu.unwrap().expired(33299));
+    assert!(menu.unwrap().expired(33300));
+    assert_eq!(Menu::press(&mut menu, Power, 33300), None);
+    assert!(!menu.unwrap().confirm);
+    assert_eq!(menu.unwrap().mark, 0);
+    for (key, now) in [(Up, 34000), (Down, 35000), (Down, 36000)] { Menu::press(&mut menu, key, now); }
+    assert_eq!(Menu::press(&mut menu, Power, 39000), Some(Item::Tests));
+    for (key, now) in [(Power, 42000), (Down, 43000), (Down, 44000)] { Menu::press(&mut menu, key, now); }
+    assert_eq!(Menu::press(&mut menu, Power, 47000), Some(Item::Exit));
+    assert!(menu.is_none());
+}

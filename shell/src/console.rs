@@ -36,6 +36,7 @@ pub struct Console {
     term: Option<Terminal>,
     text: Ring<Text>,
     dirty: bool,
+    menu: Option<crate::keymenu::Menu>,
     utf8: u32, need: u8, // UTF-8 being decoded for the screen
     pub serial: Option<Uart>,
     /// Shown at the top right while more than one console is open: which one this is.
@@ -51,7 +52,7 @@ pub struct Console {
 impl Console {
     fn with(term: Option<Terminal>, text: Ring<Text>, serial: Option<Uart>, follows: bool) -> Self {
         let seen = (text.cols, text.rows);
-        Self { term, text, dirty: true, utf8: 0, need: 0, serial, label: "", capture: None, tee: false, follows, seen }
+        Self { term, text, dirty: true, menu: None, utf8: 0, need: 0, serial, label: "", capture: None, tee: false, follows, seen }
     }
 
     pub fn new(screen: Option<Screen>, serial: Option<Uart>) -> Self {
@@ -127,6 +128,10 @@ impl Console {
     /// Whether this console holds a screen to draw on.
     pub fn has_screen(&self) -> bool { self.term.is_some() }
 
+    pub fn menu(&mut self, menu: Option<crate::keymenu::Menu>) {
+        if self.menu != menu { self.menu = menu; self.dirty = true; }
+    }
+
     /// Draws the visible lines; `cursor` is where the input cursor is. True when a frame went to the screen.
     pub fn render(&mut self, cursor: Option<Position>) -> bool {
         if self.follows {
@@ -135,6 +140,13 @@ impl Console {
         }
         if !self.dirty { return false; }
         self.dirty = false;
+        if let (Some(menu), Some(term)) = (self.menu, self.term.as_mut()) {
+            if let Some((screen, _, _)) = term.screen() {
+                crate::keymenuctl::draw(screen, menu);
+                term.invalidate();
+                return true;
+            }
+        }
         let (cols, back) = (self.text.cols, self.text.back());
         let (top, bottom) = self.text.view();
         let style = Style::new(FOREGROUND, BACKGROUND);

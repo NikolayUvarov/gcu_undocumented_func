@@ -48,7 +48,7 @@ fn state(level: Option<bool>) -> &'static str { match level { Some(true) => "PRE
 
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
-    mind::about!("pmic_keys — driver of a phone's keys on its PMIC (the POCO C40's PM6125, through spmi_pmic): volume up and down to the focused program, power as the attention key.\nUsage: started by init with the arbiter's compatible string and slave=, pon=, vol-up=.");
+    mind::about!("pmic_keys — driver of a phone's keys on its PMIC (the POCO C40's PM6125, through spmi_pmic): volume up and down to the focused program, short Power to return focus or toggle a lent backlight, Power held for 2 s to open the shell menu.\nUsage: started by init with the arbiter's compatible string and slave=, pon=, vol-up=.");
     let args = args(mind::process::args_str());
     if args.compatible != args::COMPATIBLE {
         mind::println!("{} {} IS NO SPMI ARBITER THIS DRIVER SERVES: NOT DRIVEN", TAG, if args.compatible.is_empty() { "NO COMPATIBLE STRING" } else { args.compatible });
@@ -127,7 +127,19 @@ fn main(_info: &'static BootInfo) {
                 // stage reset and the bootloader's Power + Volume Down at about 10 s.
                 Out::PowerHeld => {
                     mind::println!("{} POWER HELD {} S: KEY CODE {} (MENU){}", TAG, keys::LONG_MS / 1000, KEY_MENU, if input { "" } else { " NOT SENT" });
-                    if input { for pressed in [true, false] { let word = input_event(0, KEY_MENU, 0, pressed, 0); let _ = input_key(word, word, false); } }
+                    if let Some((dsi, level, lit)) = screen.as_mut().filter(|s| !s.2) {
+                        match backlight::set(dsi, *level) {
+                            Ok(()) => { *lit = true; mind::println!("{} THE SCREEN ON FOR THE MENU", TAG); }
+                            Err(e) => { mind::println!("{} CANNOT LIGHT THE SCREEN: {:?}, MENU KEY WITHHELD", TAG, e); return; }
+                        }
+                    }
+                    // Take the keyboard back from a foreground program before sending the ordinary menu key.
+                    if input && input_key(0, 0, true).is_ok() {
+                        for pressed in [true, false] {
+                            let word = input_event(0, KEY_MENU, 0, pressed, 0);
+                            let _ = input_key(word, word, false);
+                        }
+                    }
                 }
             }
         });
