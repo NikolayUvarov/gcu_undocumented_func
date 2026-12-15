@@ -515,12 +515,16 @@ fn main(_info: &'static BootInfo) {
                                 mind::println!("{} W8: NO SURVEY EVENT", TAG);
                                 return;
                             }
-                            // Live-only radio query without an endpoint, peer, key material or data path.
+                            // Passive radio query without an endpoint, peer, key material or data path.
                             match scratch.startup.station_parts(&mut dev.io, &mut dev.memory, mind::time::uptime_ms) {
                                 Ok((radio, mut device)) if radio.can_rescan() => {
                                     let result = device.set_country(radio, *b"UZ", &[(8, 10, false)])
                                         .and_then(|_| device.check_power(radio, 8));
-                                    mind::println!("{} W8: {} {:?} {:?}", TAG, device.stage(), result, device.check());
+                                    let state = device.check();
+                                    mind::println!("{} W8: {} {:?} {:?}", TAG, device.stage(), result, state);
+                                    mind::println!("{} W8: POWER {:?} TX {:?} RX {:?} MASK {:?} MAX {:?} STATS {:?}/{} STOP {}", TAG,
+                                        state.tpc, state.start_tx_streams, state.start_rx_streams, state.start_mask,
+                                        state.start_max_dbm, state.stats, state.stats_len, state.stopped);
                                 }
                                 Ok(_) => mind::println!("{} W8: RADIO NOT IDLE", TAG),
                                 Err(e) => mind::println!("{} W8: TRANSPORT REFUSED {:?}", TAG, e),

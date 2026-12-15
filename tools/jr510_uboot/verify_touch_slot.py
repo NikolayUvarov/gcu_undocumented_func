@@ -31,7 +31,7 @@ def profile(revision):
     return files
 
 
-def check(volume, revision, require_usb=False):
+def check(volume, revision, require_usb=False, sd_power=False):
     files = profile(revision)
     keys, why = release.check_keys((volume / "KEYS").read_bytes())
     if not keys:
@@ -70,7 +70,11 @@ def check(volume, revision, require_usb=False):
             build = revision[:12].encode()
             if build not in data or build + b"+CHANGES" in data or b"data/firmware/novatek" not in data:
                 raise ValueError("expected clean init for the selected touch build")
-            if b"station24" not in data:
+            if sd_power:
+                if (b"passive24-uz-power8" not in data or b"WCN SD POWER PROBE" not in data
+                        or b"station24" in data or b"usb-net" not in data):
+                    raise ValueError("build the standalone sd-power8 query with USB and no station")
+            elif b"station24" not in data or b"passive24-uz-power8" in data:
                 raise ValueError("build with MIND_POCO_WCN_STATION=1 and no scan bench")
             if require_usb and b"usb-net" not in data:
                 raise ValueError("build with MIND_POCO_USB_NET=1")
@@ -82,9 +86,10 @@ if __name__ == "__main__":
     parser.add_argument("volume", type=Path, help="built or staged release with EFI/BOOT and MANIFEST")
     parser.add_argument("revision", help="full commit hash for the intended trial")
     parser.add_argument("--require-usb", action="store_true", help="also require the opt-in USB network")
+    parser.add_argument("--sd-power", action="store_true", help="require the separate SD power query and USB")
     args = parser.parse_args()
     try:
-        present = check(args.volume, args.revision, args.require_usb)
+        present = check(args.volume, args.revision, args.require_usb, args.sd_power)
     except (OSError, ValueError, subprocess.CalledProcessError, release.ReleaseError) as e:
         parser.error(str(e))
     print(f"POCO release checked: 55/67 ABI 47, loader, kernel and {present} required aarch64 services")

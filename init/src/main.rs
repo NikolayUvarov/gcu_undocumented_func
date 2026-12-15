@@ -1592,7 +1592,7 @@ impl Init {
             // Poll only. Only the explicit station gets an endpoint, no disk, file scope or replacement image.
             "wcn_wifi" => {
                 let nodes = self.nodes.jr510.wcn.filter(|_| cfg!(target_arch = "aarch64") && services::wcn_allowed(
-                    self.live(), self.nodes.jr510.autonomous_slot(self.boot.slot), services::WCN_STATION)).ok_or(Error::NotFound)?;
+                    self.live(), self.nodes.jr510.autonomous_slot(self.boot.slot), services::WCN_STATION, services::WCN_SD_POWER)).ok_or(Error::NotFound)?;
                 let mut source = self.radio_input.take().ok_or(Error::NotFound)?;
                 for (i, slot) in [16, 17, 18, 19, 20, SLOT_DEV0].into_iter().enumerate() {
                     grants.add(slot, minted.mint(PLATFORM_MMIO, nodes[i], 0)?, 0);
@@ -1612,6 +1612,11 @@ impl Init {
                     Some("rx") => "passive24-rx",
                     Some("peer") => "passive24-peer",
                     Some("power8") => "passive24-uz-power8",
+                    Some("sd-power8") if services::WCN_SD_POWER => {
+                        mind::println!("[INIT] WCN SD POWER PROBE, NO STATION");
+                        "passive24-uz-power8"
+                    }
+                    Some("sd-power8") => return Err(Error::Invalid),
                     _ => "passive24",
                 };
                 let _ = core::fmt::Write::write_fmt(&mut args, format_args!("qcom,icnss {}", mode));

@@ -77,6 +77,22 @@ class TouchRelease(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing signed files.*wcn_wifi"):
             self.check()
 
+    def test_separate_usb_power_query(self):
+        init = self.volume / "init.elf"
+        data = init.read_bytes()
+        for variant in [data + b" usb-net", data + b" usb-net passive24-uz-power8",
+                        data.replace(b"station24", b"passive24-uz-power8 usb-net"),
+                        data.replace(b"station24", b"passive24-uz-power8 WCN SD POWER PROBE")]:
+            init.write_bytes(variant)
+            self.sign()
+            with self.assertRaisesRegex(ValueError, "standalone sd-power8"):
+                self.check(sd_power=True)
+        init.write_bytes(data.replace(b"station24", b"passive24-uz-power8 usb-net WCN SD POWER PROBE"))
+        self.sign()
+        self.assertEqual(self.check(sd_power=True), 61)
+        with self.assertRaisesRegex(ValueError, "MIND_POCO_WCN_STATION"):
+            self.check()
+
     def test_missing_or_changed(self):
         (self.volume / "nvt_ts.elf").write_bytes(b"changed")
         with self.assertRaisesRegex(ValueError, "not as signed"):
