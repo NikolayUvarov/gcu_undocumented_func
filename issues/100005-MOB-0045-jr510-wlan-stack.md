@@ -160,6 +160,12 @@ The host model uses the offsets and header values from the separate EFI return e
 
 The kernel deliberately returns a zero base for MMIO and DMA through CAP_INFO. The original host fixture gave the driver the actual base, masking a refusal on every real launch. Keep the exact-address tests and add a separate fixture with the kernel ABI shapes. Require a read-only PLATFORM_NODES object in slot 36 and compare the expected nodes against its records before mapping MMIO. Refuse a missing or truncated table, overlapping pages, invalid rights and oversized grants. The station cannot determine the provenance of two equal-size MMIO capabilities from the table alone. Binding them to the right slots is init's responsibility. No ABI change is needed. The firmware, init binding and driver launch on the phone are still outstanding.
 
+### Private modem storage (2026-12-15)
+
+Only a complete pair of driver-local grants enables the JR510 storage responder. The driver requires slot 37 to be read-only memory containing exactly two 3 MiB images in fs1, fs2 order. Slot 38 is a separate, page-aligned 3 MiB DMA window below 4 GiB. The driver checks the two shapes, checks the reported DMA address against the JR510 carveouts, device table and CE pool, and leaves one page on each side. Kernel checks of provenance, actual guards, isolation from OS memory and reset lifetime are still required. The archived U-Boot address is not a permanent grant.
+
+The survey refuses missing storage before any device I/O. For a grant-only diagnostic both slots may be absent, in which case no storage endpoint is advertised. A partial pair is always refused. On a valid pair the service makes a disposable private copy, drops its source mapping, and handles RMTFS in the same QRTR loop as WLAN. The transfer uses volatile aligned words and the device barriers on each side of a sector span. Service memory is cleared on normal drop. On a fault the kernel still has to quarantine the DMA allocation through modem reset and clear it before reuse. There is no eMMC write path. The actual grants remain pending [KRN](requests-KRN.md#poco-c40-modem-ram-and-wi-fi-handoff-mob-2026-12-14).
+
 ## Acceptance criteria
 
 - [x] Each protocol layer has host tests against a model of its remote side (`tests/qcom_*_host.rs`, `tests/wcn_*_host.rs`), auto-run by `scripts/host_tests.sh`.

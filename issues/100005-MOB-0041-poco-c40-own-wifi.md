@@ -268,3 +268,21 @@ The same unlocked frost A handset and ca33e22d… boot image ran the pinned buil
 All five runs authenticated the modem before EFI. On return, U-Boot received WMI READY with the DMS address and completed a passive survey on 1, 6, 8 and 11. All nine deferred RPM votes received responses. The last run also read only the AP/MPSS partition and SMP2P header words for the handoff check. The partition at SMEM+0x153000 reported size 0x7c000 and uncached cursor 0x5208. Item 435 at +0x1570a0 had 0x158 bytes with 4 bytes of padding, SMP2P v1 with SSR_ACK, remote-to-AP IDs and 16 slots. The AP subsequently allocated 428 and 479. The [Rust model](100005-MOB-0045-jr510-wlan-stack.md) at 45d446c32 uses these shapes. The target builds, 52 host tests, sanitized C checks and EL2 QEMU boot check passed after fast-test merge 730fb9bdf.
 
 This exercise returned through EFI boot services. It did not call ExitBootServices, execute MIND, or test firmware state after the kernel takes over. For the first MIND handoff, leave RPM, GLINK, SMP2P, WLFW and CE untouched by U-Boot after modem authentication. A previous AP session needs a reset. The five-second observation is specific to this phone and firmware and sets no general time guarantee.
+
+## Verified modem before one Live boot and isolated storage tests (2026-12-15)
+
+`ce351fe28`, unlocked frost A with the V13.0.17.0.RGFRUXM fixture, boot image SHA-256 prefix `c70a2706`, run `20261215T022247Z-mob41-efi-mind01`. The USB command authenticated the modem (MBA 0x3f, PBL 1 after 316 ms) before booting the same RAM volume as `mob49-seed01` (bench `1ffac3d6f02a`, payload SHA-256 prefix `c86eb10e`). The kernel saw ten lendable device nodes instead of four, zero shared pages, an uncached DMA policy and a fresh seed. USB returned two closed blocks including 14,054 kernel and task bytes after the shell restart. The host check also read the six exact added ranges with MIND's FDT reader and JR510 guard.
+
+The kernel ran after ExitBootServices. No MIND service used the radio in this run. Whether the modem answers MIND after that boundary is still open. Init logged `wlan NOT STARTED: NO DEVICE` and the agent reported six TLS connect attempts with `NoNetwork`.
+
+Separate U-Boot diagnostics on the same handset with the same wireless firmware and board file, read-only RPMB, no association and no writes to the modem partitions. Each started from stock fastboot and returned there. `RMTFS` is the modem storage service, `MEMSHARE` the optional dynamic memory service.
+
+| Run UTC (2026-12-15) | Boot image SHA-256 prefix | RMTFS | MEMSHARE | Observation |
+|---|---|---|---|---|
+| 022904Z-mob41-w7-noefs01 | fcb5887c | off | off | QRTR HELLO, no WLFW within 35 s |
+| 023226Z-mob41-w7-blank01 | d54e561c | zeroed RAM | off | FW_READY, 14-byte DMS reply refused, no address |
+| 023345Z-mob41-w7-snapshot01 | d54e561c | handset RAM copy | off | DMS match, WMI READY, HTT 3.109, 34 beacons |
+| 023510Z-mob41-w7-mem01 | d54e561c | off | on | QRTR HELLO, no WLFW within 35 s |
+| 023717Z-mob41-w7-snapshot02 | d54e561c | fs1 and fs2 only | off | DMS match, WMI READY, HTT 3.109, 28 beacons |
+
+The last run supplied only the two 3 MiB modem volumes from this phone. Unused storage regions were zeroed in a temporary copy. Use this smaller input for the first MIND experiment. Blank storage cannot supply the required address on this fixture. Do not manufacture an address or persist modem writes. The observations cover four passive 2.4 GHz channels only (1, 6, 8 and 11).

@@ -139,3 +139,13 @@ Use `run-on-phone.sh "$PWD" --stage --host-seed --log --minutes 1` with the matc
 U-Boot consumes the packet in `oem board:live-seed`, clears the transfer buffer and checks the digest against the next staged ISO. At the EFI device-tree fixup it supplies the bytes once as `/chosen/rng-seed` and wipes its pending copy. The existing MIND loader mixes this source and erases the property. No seed file is provisioned. A reboot needs a fresh transfer. The command does not supply entropy to an autonomous boot, provision credentials, make identity persistent or enable updates.
 
 Host checks from this directory are `python3 -B test_live_seed.py` and `cc -Wall -Wextra -Werror live_seed_check.c -o /tmp/jr510-seed-check && /tmp/jr510-seed-check`. The firmware version query `oem board:trng-version` prints only the Arm TRNG service version result.
+
+## One verified modem start before a Live ISO (100005-MOB-0041)
+
+Add `--modem-handoff FILE` to `run-on-phone.sh "$PWD" --stage --host-seed --log --minutes 1`. Use the matching boot image. The file is the bench's 46,440,448-byte two-TA and modem pack from V13.0.17.0.RGFRUXM. It stays on the owner's machine. The host and the board check its SHA-256. Transfer it separately, outside the ISO. This mode does not deliver WLAN firmware, EFS, calibration data or credentials to MIND.
+
+The board operation `oem board:live-modem` runs once, with the previous bootloader's memory reservations, before the Live seed. It uses read-only RPMB, verifies the modem through Soter, requires MBA status 0x3f and erases the transfer buffer. No active WCN probe may have taken the first transport session. The EFI fixup requires the matching staged ISO and adds the six JR510 windows for this boot. `mind,modem-authenticated-v1` records verifier success only. It is not a liveness check. The default boot adds no WCN windows. After a failure restart from stock fastboot.
+
+After building, run `bash tools/jr510_uboot/check-wcn-handoff.sh "$work"` on the host. It reads the actual compiled board tree, exercises refusal paths and passes the resulting tree to MIND's Rust parser and driver checks.
+
+For an independent U-Boot passive probe, the EFS argument of `mind_wcn passive24` accepts `none` (neither service), `mem` (MEMSHARE only), `blank` (zeroed RMTFS only), or `snapshot` (private RAM copy at the usual offset, RMTFS only). Use the verified WLAN pack and a fresh reset per experiment. The snapshot variant requires a locally checked, padded private copy for this handset. Keep the two 3 MiB volumes in fs1, fs2 order, zero the other 0x320000 bytes, and keep the pack out of the repository and system images. Never start MIND after a probe in the same boot.

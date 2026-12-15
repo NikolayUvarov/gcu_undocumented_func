@@ -13,7 +13,11 @@ pub mod rpm;
 pub mod qrtr;
 #[path = "../qcom_ipc/src/qmi.rs"]
 pub mod qmi;
-mod qcom_ipc { pub use crate::{rpm, shm, qmi, qrtr}; }
+#[path = "../qcom_ipc/src/rmtfs.rs"]
+pub mod rmtfs;
+mod qcom_ipc { pub use crate::{rpm, shm, qmi, qrtr, rmtfs}; }
+#[path = "../wcn_wifi/src/modem_ram.rs"]
+mod modem_ram;
 #[path = "../wcn_wifi/src/wlfw.rs"]
 mod wlfw;
 #[path = "../wcn_wifi/src/ce.rs"]
@@ -450,6 +454,80 @@ struct Bank(std::collections::BTreeMap<usize, u32>);
 impl CeBus for Bank {
     fn read32(&self, reg: usize) -> u32 { self.0.get(&reg).copied().unwrap_or(0) }
     fn write32(&mut self, reg: usize, val: u32) { self.0.insert(reg, val); }
+}
+
+fn storage_cap(s: usize) -> (usize, usize, usize) {
+    match s {
+        modem_ram::SNAPSHOT => (abi::CAP_KIND_MEMORY, abi::CAP_READ as usize, 2 * rmtfs::BYTES),
+        modem_ram::TRANSFER => (KIND_DMA, 0, rmtfs::BYTES),
+        abi::SLOT_MEM => (KIND_DMA, 0, startup::SURVEY_POOL_SIZE),
+        _ => (0, 0, 0),
+    }
+}
+
+#[test]
+fn jr510_storage_guards_require_the_two_distinct_grants() {
+    use modem_ram::{check, Error, SNAPSHOT, TRANSFER};
+    let t = node_table(SMEM_BASE, true);
+    let dma = |s| Some(if s == TRANSFER { 0xb4000000 } else { 0xb6000000 });
+    let none = |_| (0, 0, 0);
+    assert_eq!(check(t.as_bytes(), false, none, dma), Ok(None));
+    assert_eq!(check(t.as_bytes(), true, none, dma), Err(Error::Missing));
+    assert_eq!(check(t.as_bytes(), true, storage_cap, dma), Ok(Some(0xb4000000)));
+    for slot in [SNAPSHOT, TRANSFER, abi::SLOT_MEM] {
+        for field in 0..4 {
+            let bad = |s| {
+                let (kind, rights, size) = storage_cap(s);
+                if s != slot { return (kind, rights, size); }
+                match field {
+                    0 => (0, 0, 0),
+                    1 => (KIND_MMIO, rights, size),
+                    2 => (kind, rights | abi::CAP_WRITE as usize, size),
+                    _ => (kind, rights, size - 4096),
+                }
+            };
+            assert!(check(t.as_bytes(), true, bad, dma).is_err());
+        }
+    }
+}
+
+#[test]
+fn jr510_storage_dma_excludes_reservations_guard_pages_and_ce() {
+    use modem_ram::{check, Error, TRANSFER};
+    let mut t = node_table(SMEM_BASE, true);
+    for slot in [TRANSFER, abi::SLOT_MEM] {
+        for bad in [None, Some(0), Some(0xb4000008), Some(WLAN_MSA_BASE), Some(SMEM_BASE),
+                    Some(0xe0000000), Some(0xfffff000), Some(usize::MAX)] {
+            let dma = |s| if s == slot { bad } else { Some(0xb6000000) };
+            assert!(check(t.as_bytes(), true, storage_cap, dma).is_err());
+        }
+    }
+    let base = 0xb4000000;
+    for ce in [base - startup::SURVEY_POOL_SIZE, base, base + rmtfs::BYTES] {
+        let dma = |s| Some(if s == TRANSFER { base } else { ce });
+        assert_eq!(check(t.as_bytes(), true, storage_cap, dma), Err(Error::Overlap));
+    }
+    let dma = |s| Some(if s == TRANSFER { base } else { base + rmtfs::BYTES + 4096 });
+    assert!(check(t.as_bytes(), true, storage_cap, dma).is_ok());
+    assert_eq!(check(&[], true, storage_cap, dma), Err(Error::Table));
+    assert!(t.add(b"overlap", 0, &[(base as u64 - 4096, 4096)], &[]));
+    assert_eq!(check(t.as_bytes(), true, storage_cap, dma), Err(Error::Overlap));
+}
+
+#[test]
+fn jr510_modem_window_preserves_both_ends_of_the_device_transfer() {
+    use rmtfs::Window;
+    let mut transfer = modem_ram::Transfer(Memory(0xb4000000, vec![0; rmtfs::BYTES / 4]));
+    let mut bytes = [0; 512];
+    for (i, byte) in bytes.iter_mut().enumerate() { *byte = i as u8; }
+    for offset in [0, rmtfs::BYTES - bytes.len()] {
+        transfer.write(offset, &bytes);
+        assert_eq!(transfer.0.load(offset), 0x03020100);
+        let mut result = [0; 512];
+        transfer.read(offset, &mut result);
+        assert_eq!(result, bytes);
+    }
+    assert_eq!(transfer.0.load(512), 0);
 }
 
 struct Memory(u64, Vec<u32>);
