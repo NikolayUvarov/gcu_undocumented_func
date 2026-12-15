@@ -15,6 +15,7 @@ typedef unsigned long ulong, phys_addr_t;
 #define CMD_RET_SUCCESS 0
 #define CMD_RET_FAILURE 1
 #define SZ_1M 1048576
+#define CONFIG_MIND_SD_TOUCH 1
 #define CONFIG_FASTBOOT_BUF_SIZE 237568
 #define CONFIG_FASTBOOT_BUF_ADDR ((ulong)packet)
 #define SD_RECORD_BYTES 80
