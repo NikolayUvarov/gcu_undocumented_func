@@ -572,11 +572,33 @@ static int do_mind_trial(struct cmd_tbl *cmdtp, int flag, int argc, char *const 
 U_BOOT_CMD(mind_trial, 1, 0, do_mind_trial, "verify the bench card's root loader before EFI", "");
 #endif
 
+#ifdef CONFIG_MIND_SD_AUTOBOOT
+#include <fs.h>
+#include <part.h>
+#include "sd_autoboot.h"
+#include "sd_tree.h"
+#endif
+
 void fastboot_oem_board(char *cmd_parameter, void *data, u32 size, char *response)
 {
 	int ret;
 	struct arm_smccc_res result;
 
+#ifdef CONFIG_MIND_SD_AUTOBOOT
+	if (cmd_parameter && !strcmp(cmd_parameter, "sd-enroll")) {
+		bool ok = (ulong)data == CONFIG_FASTBOOT_BUF_ADDR && sd_enroll(data, size);
+
+		if ((ulong)data == CONFIG_FASTBOOT_BUF_ADDR) {
+			seed_wipe(data, 128);
+			flush_dcache_range((ulong)data, (ulong)data + 128);
+		}
+		if (ok)
+			fastboot_okay("enrolled", response);
+		else
+			fastboot_fail("card enrollment refused", response);
+		return;
+	}
+#endif
 #ifdef CONFIG_MMC_WRITE
 	if (cmd_parameter && !strcmp(cmd_parameter, "sd-trial")) {
 		if (trial_packet(data, size))
@@ -667,6 +689,24 @@ int ft_board_setup(void *blob, struct bd_info *bd)
 			printf("MIND: the OS tree lacks reserved mind-tee\n");
 		}
 	}
+#ifdef CONFIG_MIND_SD_AUTOBOOT
+	if (sd_handoff) {
+		bool ready = env_get_yesno("mind_sd_usb") == 1 && mind_usb_gadget_ready();
+
+		sd_handoff = false;
+		ret = reservation_error || boot_seed.state != 2 || modem_phase != WCN_OFF ? -1 :
+		      sd_tree(blob, sd_stamp, ready, env_get("serial#"));
+		if (ret < 0) {
+			printf("MIND SD: device tree handoff refused\n");
+			seed_wipe(&boot_seed, sizeof(boot_seed));
+		} else {
+			printf("MIND SD: USB gadget %s\n", ret ? "ready" : "unavailable, local boot");
+			ret = seed_publish(&boot_seed, blob, set_live_seed);
+		}
+		flush_dcache_range((ulong)&boot_seed, (ulong)&boot_seed + 128);
+		return ret;
+	}
+#endif
 	node = fdt_path_offset(blob, "/mmc@34456000");
 	if (node >= 0)
 		fdt_setprop_string(blob, node, "status", "okay");

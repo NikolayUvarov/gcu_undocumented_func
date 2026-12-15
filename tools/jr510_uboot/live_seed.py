@@ -26,7 +26,7 @@ def send(path, fastboot):
 
 
 def deliver(data, fastboot, operation):
-    if operation not in ("live-seed", "sd-trial"):
+    if operation not in ("live-seed", "sd-trial", "sd-enroll"):
         raise ValueError("unknown packet destination")
     fd = os.memfd_create("poco-live", os.MFD_CLOEXEC)
     try:

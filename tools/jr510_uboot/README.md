@@ -292,3 +292,86 @@ release 2. It does not track server uploads. Once a later bundle is installed,
 the older timestamp must be rejected. Check the completed update operation,
 the current slot and the new agent log. Supply fresh signed metadata when
 testing discovery again. Never lower the timestamp floor.
+
+## Enrolled microSD boot on the POCO C40 (100005-MOB-0063)
+
+This explicit profile is for the dedicated 100005-MOB-0061 test card and the
+matching MIND init. The stock loader still starts Android slot A. The MIND
+slots on the removable card have their own trial records and signed EFI
+loaders. The optional profile keeps the existing U-Boot and SD trial builds
+separate. It requires the 161280-byte root loader with SHA-256
+`1b6b801ad3287f7e6c30a715c63994aca954dafa8b0cbb3a984495e5be74cad6`.
+Changing this root requires a reviewed profile change.
+
+1. Check both MIND slots, the recovery path and an existing `system/` on the
+   dedicated card. Both slots need the matching init for unattended restarts.
+   An older fallback can boot but requests fastboot on its next software
+   restart. If the generated timer remains, remove it once with the earlier
+   wired `--card-boot` and `--card-stay` procedure before changing U-Boot.
+   Keep the bench `vendor_boot_a` with its diagnostic gadget
+   window and the previous checked `boot_a` image for recovery.
+2. Build with `build.sh --sd-autoboot ROOT.EFI --work WORK --out OUT` in
+   this directory. Verify the pinned binary before using the separate image
+   in `boot_a` on the authorized test handset. The enrollment wrapper
+   changes only the card. It starts in stock fastboot with this U-Boot
+   already installed. Do not reboot first. The wrapper starts the phone
+   and waits for the product to change from `frost` to `jr510`.
+3. On a trusted isolated USB connection use
+   `run-on-phone.sh . --card-enroll ROOT.EFI`. On the first start a matching
+   card without the private directory opens the diagnostic window. The host
+   sends `MIND-A01`, the 32-byte root hash, 32 fresh OS random bytes and
+   Unix UTC as BE32 in a single 76-byte packet via an anonymous file.
+   U-Boot checks the root, creates `/system/bootrng`, writes a private
+   80-byte record named `seed` and checks its readback. The command returns
+   to stock fastboot. Repeated enrollment, a malformed record or incomplete
+   setup require operator recovery. Keep an enrolled card private. Never
+   clone it or restore a snapshot of the seed.
+4. Only after the wrapper succeeds and returns to `frost`, use a plain
+   `fastboot reboot` with no further host handoff. Release Power promptly.
+   Volume Down in the first three seconds requests
+   stock fastboot. Holding Power at the end of the countdown selects
+   diagnostics. Without a button, U-Boot checks the board, partition and
+   loader, rotates the seed with separately labelled SHA-256 outputs and
+   reads back the next record before using this boot's output. A failure
+   refuses the start. A successful independent start leaves the fastboot
+   reason untouched. The checked EFI tree carries an empty
+   `/chosen/mind,sd-autoboot`, the single-use `rng-seed`, and optionally
+   `mind,pmic-utc` (BE32). Only a matching init can restart independently.
+   A USB network build still needs the relay for network access.
+
+Check for `MIND SD: loader pinned, seed renewed, PMIC UTC ready` and
+`[RTC] VOLATILE CLOCK FROM JR510 PMIC AT SD BOOT`. If U-Boot reports UTC
+unavailable, a local boot can still work. Check the clock independently
+before testing updates. Request a normal MIND restart and check that the
+next boot reaches its expected A/B slot without a host command. Test USB
+networking separately using the standalone relay above. If the restart
+outlasts the relay's 15-second reconnect window and the supervisor exits,
+restart just that supervisor with the verified serial. Never repeat
+enrollment to recover a network connection.
+
+The PM6125 clock is sampled read-only. The counter path follows the
+[PM6125 device tree](https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/qcom/pm6125.dtsi#L128-L133)
+and [PM8941 RTC register map](https://github.com/torvalds/linux/blob/master/drivers/rtc/rtc-pm8xxx.c#L503-L511).
+The record carries a PMIC reading and its corresponding host UTC.
+Subsequent starts advance UTC by the elapsed seconds. A read error leaves
+the previous calibration intact and passes no UTC. A disabled, stopped,
+regressing or overflowing counter invalidates calibration. Check the result
+against an independent clock on hardware. This estimate includes transfer
+and boot delays. The record checksum detects damage. It cannot authenticate
+a modified card or prevent physical rollback. A successful readback does
+not establish durability through power loss.
+
+Host checks require Python, a C compiler with OpenSSL development headers
+and Rust. Run `python3 -B -m unittest discover -s tools/jr510_uboot` from
+the repository root. Hardware enrollment, two restarts, recovery and trial
+fallback remain separate acceptance checks.
+
+Use `bash tools/jr510_uboot/check-sd-autoboot.sh WORK` on the enrolled
+build's work directory to exercise the generated board DTB and MIND's
+device parser. A local start needs the removable SD host and at least
+one 512-byte slot record. The EFI loader validates the records and slots.
+USB PHY readiness and a valid serial number enable the gadget independently
+of cable presence. A failed PHY setup leaves USB disabled for this boot.
+The U-Boot error path requests stock fastboot if the PMIC allows that
+return. A fatal stop inside EFI after both slots fail, or a hard hang,
+can still require Power and Volume Down.
