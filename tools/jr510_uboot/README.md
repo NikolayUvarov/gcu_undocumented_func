@@ -375,3 +375,35 @@ of cable presence. A failed PHY setup leaves USB disabled for this boot.
 The U-Boot error path requests stock fastboot if the PMIC allows that
 return. A fatal stop inside EFI after both slots fail, or a hard hang,
 can still require Power and Volume Down.
+
+## Enrolled SD with BOE touch (100005-MOB-0066)
+
+This profile keeps the enrolled loader, rotating seed, USB link and A/B boot of
+MOB-0063. It needs a matching slot with the JR510 SSI1, GPIO and Novatek init
+support. It has no WCN handoff. The build and image contain no panel firmware.
+
+1. Use `build.sh --sd-touch ROOT.EFI --work WORK --out OUT` with separate
+   directories and the same pinned EFI. The checked U-Boot SHA-256 is
+   `2b9f1dd84f51537f708afb2b3bb697c02d242e6121b659f6f127b5e1fc16cdc7`.
+2. Prepare both files using `scripts/firmware/nt36525b.py` on the owner's
+   host. Keep them in the private store. The BOE panel uses the LV file.
+   Both must be 118784 bytes each and match the two release digests.
+3. With stock fastboot on the designated enrolled phone and the matching
+   image already in boot_a, leave the phone in stock fastboot. Run
+   `tools/jr510_uboot/run-on-phone.sh . --card-touch "$PWD/proprietary/firmware/novatek"`.
+   This command checks the source and USB identity before restarting. The
+   missing files open a 90-second window on JR510. The host stages the pair
+   in RAM and requests `oem board:touch-files` followed by `fastboot continue`.
+   This operation creates missing files under `/data/firmware/novatek/` on
+   the existing card and checks both by reading them back. It has no shell,
+   upload or general write command. It never reads the card into the host.
+4. With both verified files present, subsequent starts skip the USB window.
+   Keep using the usual relay for the wired MIND link if needed. Missing or
+   damaged firmware leaves touch disabled and still permits ordinary SD boot.
+   The writer refuses a conflicting existing file. Correct it separately on
+   the owner's private card. Do not re-enroll. Volume Down during the first
+   three seconds or Power at the end selects stock fastboot in this profile.
+
+Run `python3 -B tools/jr510_uboot/test_sd_touch.py` to check the installer
+and simulated USB sessions. The model does not exercise physical I/O or
+confirm which panel is attached.
