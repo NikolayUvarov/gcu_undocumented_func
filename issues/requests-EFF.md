@@ -171,3 +171,22 @@ from command delivery. No second request was sent.
 For [750-EFF-0009](750-EFF-0009-system-update.md), [750-UPD-0020](750-UPD-0020-the-gateways-client-of-the-updater.md) and MOB-0048 on the POCO C40, MC-7.5 and MC-12.3. At 91ebb8029 the gateway's `Request::UpdateCheck` calls `not_yet` even with `update check`. The session's signed `update_agent` bundle path is separate. The POCO Live bench starts both services, and the token-free QEMU peer received a heartbeat and ring log. These do not show update discovery.
 
 Please cover a check-only request through the gateway and agree the trigger and report with UPD and APP. Use the installed owner's channel and keys. No version, channel or signing root supplied by the peer may replace them. Distinguish an absent channel, an unreachable channel, no newer version and a verified offer. Show the list locally. Neither a check, a timeout nor a server request authorizes download or installation. Both need the user's explicit local confirmation for that release. Test no payload transfer on check, denial and restart, and no activation in Live. Please point MOB to the owner and regression suite.
+
+## POCO C40 update heartbeat while receiving and staging (MOB, 2026-12-15)
+
+For 100005-MOB-0048 and the removable trial 100005-MOB-0061, see also
+[750-EFF-0009](750-EFF-0009-system-update.md). A physical AArch64 handset
+on the restricted USB network accepted a release operation on slot A.
+The server showed the endpoint offline while the operation remained running.
+During the missing heartbeats, frames to the phone continued from 1,173
+to 27,375 with no malformed, denied or overflow frames at the bench relay.
+The same session had returned a signed offer and a verified ring beforehand.
+
+Please keep reporting real progress and liveness during synchronous
+download, commit and staging, including a slow card. The session loop
+in effector/src/main.rs currently waits in update_agent. Preserve the
+single operation, redelivery and journal semantics, the authenticated
+channel, the resource limits, and the final stopping heartbeat. Verify
+with a slow transfer, a stall, a commit failure and a successful restart.
+Do not mark a disconnected device online by extending the server timeout.
+This is separate from the queue admission timestamp fix in 446f439f0.

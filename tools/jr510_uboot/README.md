@@ -282,3 +282,12 @@ and compares the partition. It never writes the MBR, log or store. This bench
 operation is not atomic. Keep the snapshot until after final confirmation and
 do not disconnect power. The update being tested uses the signed server bundle
 and the inactive slot, not a second provisioning operation.
+
+For the USB network build add `--card-relay /absolute/path/to/poco-net`
+to the monitored `--card-boot` command. The wrapper reads the JR510 serial
+in U-Boot, uses an unprivileged relay with dialout access and matches the
+ACM product, USB IDs and that serial on every attempt. It waits at most
+120 seconds for the first port and 15 seconds for a replacement, with at
+most five relay starts per session. Inspect each run's private relay.log.
+A restart drops the TCP session. The agent decides whether it can resume
+the operation. This option never queues updates or repeats commands.
