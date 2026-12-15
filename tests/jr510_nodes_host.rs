@@ -59,7 +59,9 @@ fn tree(root: &str, nodes: &[N]) -> Vec<u8> {
         let cells: Vec<u32> = node.ranges.iter().flat_map(|&(a, s)| [(a >> 32) as u32, a as u32, (s >> 32) as u32, s as u32]).collect();
         w.cells("reg", &cells);
         if let Some(status) = node.status { w.text("status", status); }
-        if node.host_ready { w.prop(jr510::DWC2_HOST_READY, &[]); }
+        if node.host_ready {
+            w.prop(if node.compatible == "qcom,icnss" { jr510::MODEM_OK } else { jr510::DWC2_HOST_READY }, &[]);
+        }
         if let Some(serial) = node.gadget { w.text(jr510::DWC2_GADGET_READY, serial); }
         // The arbiter's SPMI children: addresses on its bus, never the CPU's (no `ranges`), so not in the table.
         if node.compatible == "qcom,spmi-pmic-arb" {
@@ -221,4 +223,33 @@ fn the_dwc2_is_halted_by_its_soft_reset_and_a_gated_one_never_written() {
     assert_eq!(halted(0x4F54_430A, Some(1)), (true, vec![(0x10, 1), (0x10, 1 << 29)]), "4.20a: CSFTRST_DONE written back, CSFTRST cleared");
     assert_eq!(halted(0x4F54_330A, None), (false, vec![(0x10, 1)]), "a reset that never ends");
     for gated in [0, u32::MAX, 0x5533_330A] { assert_eq!(halted(gated, Some(0)), (false, vec![]), "{:08X}", gated); }
+}
+
+#[test]
+fn wcn_requires_the_complete_unambiguous_authenticated_live_handoff() {
+    let mut good = jr510::WCN.map(|(c, base, len)| n(c, c, &[(base, len)]));
+    assert_eq!(discover(&tree(ROOT, &good)).wcn, None);
+    good[5].host_ready = true;
+    assert_eq!(discover(&tree(ROOT, &good)).wcn, Some([0, 1, 2, 3, 4, 5, 6]));
+    assert_eq!(discover(&tree("other,board", &good)).wcn, None);
+    let mut reversed = good.clone();
+    reversed.reverse();
+    assert_eq!(discover(&tree(ROOT, &reversed)).wcn, Some([6, 5, 4, 3, 2, 1, 0]));
+    for i in 0..good.len() {
+        let mut bad = good.clone();
+        bad[i].ranges[0].1 += 4096;
+        assert_eq!(discover(&tree(ROOT, &bad)).wcn, None);
+        let mut bad = good.clone();
+        bad[i].status = Some("disabled");
+        assert_eq!(discover(&tree(ROOT, &bad)).wcn, None);
+        let mut bad = good.to_vec();
+        bad.push(good[i].clone());
+        assert_eq!(discover(&tree(ROOT, &bad)).wcn, None);
+        bad.pop();
+        bad.push(n("other", "vendor,other", &[(good[i].ranges[0].0, 4096)]));
+        assert_eq!(discover(&tree(ROOT, &bad)).wcn, None);
+        bad.pop();
+        bad.remove(i);
+        assert_eq!(discover(&tree(ROOT, &bad)).wcn, None);
+    }
 }

@@ -175,14 +175,28 @@ fn main(_info: &'static BootInfo) {
         return;
     };
     let has_vfs = cap_info(SLOT_VFS).0 == CAP_KIND_ENDPOINT;
+    let staged = cap_info(firmware::INPUT);
+    let private = staged == (abi::CAP_KIND_MEMORY, abi::CAP_READ as usize, firmware::STAGED);
+    if staged.0 != abi::CAP_KIND_NONE && (!private || has_vfs || !survey || ram.is_none()) {
+        mind::println!("{} AMBIGUOUS OR INVALID RADIO INPUT: NOT DRIVEN", TAG);
+        return;
+    }
+    let has_firmware = has_vfs || private;
     let mut cache;
-    let mut store = if has_vfs {
+    let mut store = if has_firmware {
         let Some(buf) = mind::mem::Pages::new(firmware::BYTES) else {
             mind::println!("{} NO PRIVATE FIRMWARE PAGES: NOT DRIVEN", TAG);
             return;
         };
         cache = buf;
-        match firmware::Store::load(cache.as_mut_slice(), read_firmware) {
+        let checked = if private {
+            let Ok(data) = mind::mem::Mapping::new(firmware::INPUT) else {
+                mind::println!("{} CANNOT MAP RADIO INPUT: NOT DRIVEN", TAG);
+                return;
+            };
+            firmware::Store::load(cache.as_mut_slice(), |path, out| firmware::staged(data.as_slice(), path, out))
+        } else { firmware::Store::load(cache.as_mut_slice(), read_firmware) };
+        match checked {
             Ok(store) => store,
             Err((path, e)) => {
                 mind::println!("{} FIRMWARE {} {:?}: NOT DRIVEN", TAG, path, e);
@@ -192,7 +206,7 @@ fn main(_info: &'static BootInfo) {
     } else { firmware::Store::default() };
     let mut pages;
     let mut storage = if let Some(base) = ram {
-        if !has_vfs {
+        if !has_firmware {
             mind::println!("{} NO FIRMWARE SERVICE: NOT DRIVEN", TAG);
             return;
         }
@@ -423,10 +437,10 @@ fn main(_info: &'static BootInfo) {
                         if let Ok(rlen) = servloc.handle(payload, &mut scratch.qmi_buf) {
                             reply(dst_port, src_node, src_port, &scratch.qmi_buf[..rlen]);
                         }
-                    } else if dst_port == tftp::DEFAULT_PORT && has_vfs {
+                    } else if dst_port == tftp::DEFAULT_PORT && has_firmware {
                         tftp_srv.handle_listen(&mut store, dst_port, src_node, src_port, payload,
                             &mut scratch.tftp_buf, || services.router.alloc_port(), reply);
-                    } else if tftp_srv.has_session(dst_port) && has_vfs {
+                    } else if tftp_srv.has_session(dst_port) && has_firmware {
                         tftp_srv.handle_session(&mut store, dst_port, src_node, src_port, payload,
                             &mut scratch.tftp_buf, reply);
                     } else if dst_port == dms_port && wlfw_len == 0

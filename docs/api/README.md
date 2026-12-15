@@ -246,7 +246,9 @@ Handoff 46 adds the first screen's modes after the seed (100004-KRN-0324, APP's 
 
 Handoff 47 adds `a733_gmac` after `sun8i_emac` (205-KRN-0352): 59 boot images, `BootInfo` 1496 bytes. The syscall ABI remains 46. The loader and kernel must be installed together; a different handoff version is refused. Init starts the polled GMAC service before netstack only on the qualified A733 tuple, with MAC MMIO, 266240 bytes DMA and its badged network endpoint. CCU, pins and syscfg stay private to init.
 
-Handoff 48 adds `spmi_pmic` and `pmic_keys`, the POCO C40's PMIC arbiter's service and its keys, after `sunxi_ir` and last before the shell (100005-KRN-0361): 61 images, `BootInfo` 1512 bytes. `spmi_pmic` serves `pmic.wit` 1.0 (100005-MOB-0030).
+Handoff 48 adds `spmi_pmic` and `pmic_keys`, the POCO C40's PMIC arbiter's service and its keys, after `sunxi_ir` and last before the shell (100005-KRN-0361): 61 images, `BootInfo` 1528 bytes. `spmi_pmic` serves `pmic.wit` 1.0 (100005-MOB-0030).
+
+Handoff 52 (fast-test combination for 100005-KRN-0383) adds `wcn_wifi` before the shell. There are 65 images and `BootInfo` is 1592 bytes. The syscall ABI stays at 47. Replace loader and kernel together. The existing version check refuses an older handoff. The passive POCO C40 diagnostic requires an explicitly staged private input on a Live boot.
 
 Handoff 49 adds `unred`, the proxy of the proxy-only mode, after `pmic_keys` and last before the shell (104000-KRN-0359): 62 images, `BootInfo` 1544 bytes (`tests/boot_abi_host.rs`). The syscall ABI remains 46. The kernel refuses a loader of another handoff and names it (351-KRN-0166).
 

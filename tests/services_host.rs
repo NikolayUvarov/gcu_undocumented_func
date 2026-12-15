@@ -159,17 +159,20 @@ fn the_phones_pmic_service_and_keys_start_last_before_the_shell_and_can_be_turne
     assert_eq!(at(&units, "spmi_pmic"), at(&units, "axp_pmic") + 1);
     assert_eq!(at(&units, "pmic_keys"), at(&units, "spmi_pmic") + 1);
     assert!(at(&units, "shell") > at(&units, "pmic_keys"));
+    assert_eq!(at(&units, "wcn_wifi"), at(&units, "unred") + 1);
+    assert_eq!(at(&units, "shell"), at(&units, "wcn_wifi") + 1);
+    assert!(configurable("wcn_wifi"));
     assert!(configurable("spmi_pmic") && configurable("pmic_keys"));
     assert!(NEEDS.contains(&("pmic_keys", "spmi_pmic")));
 }
 
 #[test]
 fn the_proxy_starts_last_before_the_shell_after_its_broker_and_can_be_turned_off() {
-    // 104000-KRN-0359: unred after pmic_keys, the shell right after it; after netpolicy, whose flow it needs, and tls,
+    // 104000-KRN-0359: unred after pmic_keys, before wcn_wifi and the shell; after netpolicy, whose flow it needs, and tls,
     // whose client it holds when tls runs. Turning the broker off turns the proxy off.
     let units = units();
     assert_eq!(at(&units, "unred"), at(&units, "pmic_keys") + 1);
-    assert_eq!(at(&units, "shell"), at(&units, "unred") + 1);
+    assert!(at(&units, "shell") > at(&units, "unred"));
     assert!(at(&units, "unred") > at(&units, "netpolicy") && at(&units, "unred") > at(&units, "tls"));
     assert!(configurable("unred"));
     assert!(NEEDS.contains(&("unred", "netpolicy")));
