@@ -222,3 +222,11 @@ If MIND must initialize Soter itself, the observed boot-CPU call set in `tools/j
 - standard calls `0x35000000` (resume), `0x35000002` (serve queues) and `0x35000007` (image loaded).
 
 Please assess a typed, capability-bound service on the boot CPU only. Verify the actual boot affinity. The prior phone run recorded MPIDR 0x81000400. Reject any other owner, board or operation and validate each buffer against reserved ranges. The original probe uses the 2 MiB mind-tee area, the 4 MiB shared pool at 0x94E00000, and stage-specific loader access to the reserved modem and qbl regions. Retain all vendor authentication checks. No arbitrary SMC forwarding, general secure-memory grant, persistent RPMB writes or eMMC writes are requested. KRN owns any required ABI proposal, transition and refusal tests. MOB will verify the handoff and ordered initialization on the phone.
+
+## POCO C40 autonomous boot entropy (MOB, 2026-12-15)
+
+For 100005-MOB-0048 and 100005-MOB-0049, roadmap H / 100005, MC-11.9 and MC-12.1. Please include JR510 source qualification under [100000-KRN-0279](100000-KRN-0279-random-bytes-on-a-cpu-without-rndr.md) or number a separate item. The target is an unattended boot without a USB bench.
+
+- On V13.0.17.0.RGFRUXM with the JR510 Live ISO, build 16725f308ee2 and boot image 170534d5…, the kernel refused SYSCALL_RANDOM. Effector failed twice before generating its identity. The original bootloader tree lacked a chosen rng-seed in a separate size-only query. The Arm TRNG VERSION call via SMC on boot image 410ba05f… returned 0xffffffff. This rules out that interface on this path, not an SoC-specific source.
+- Please review a suitable board source or the loader's existing renewable MIND/RANDOM on a future writable boot medium with UPD. The current U-Boot cannot write that medium. A static seed, a clock, a MAC address or a saved agent ID alone cannot provide boot entropy for TLS.
+- Acceptance should include two autonomous boots with the source identified, refusal on unavailable or non-renewable input, no exported seed, and an agent that can start on each boot. A host-supplied seed during a trusted staged USB run is separate bench evidence.
