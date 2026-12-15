@@ -134,8 +134,11 @@ fn read_firmware(path: &str, out: &mut [u8]) -> Result<(), firmware::Error> {
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
     mind::about!("wcn_wifi — POCO C40 (JR510) integrated WCN3990 Wi-Fi service (W4-W7: RPM, SMEM/GLINK/SMP2P, QRTR, ServLoc, TFTP, DMS, WLFW, HTC and WMI READY).\nRefuses to run unless lent the exact JR510 regions.");
-    let repeat = mind::process::args_str().split_whitespace().any(|arg| arg == "passive24-repeat");
-    let survey = repeat || mind::process::args_str().split_whitespace().any(|arg| arg == "passive24");
+    let Some(mode) = startup::mode(mind::process::args_str()) else {
+        mind::println!("{} INVALID SURVEY MODE", TAG);
+        return;
+    };
+    let survey = mode != startup::Mode::Ready;
     let mut completed = 0;
     let compatible = mind::process::args_str().split_whitespace().find(|w| w.contains(',')).unwrap_or("");
     let table_slot = jr510::SLOT_NODE_TABLE;
@@ -314,7 +317,13 @@ fn main(_info: &'static BootInfo) {
                         completed += 1;
                         mind::println!("{} W7: PASSIVE SURVEY COMPLETE, {} BSS, NO ASSOCIATION (ROUND {})",
                             TAG, scratch.startup.radio.heard().len(), completed);
-                        if repeat && completed < startup::SURVEYS {
+                        if let startup::Mode::Channel(channel) = mode {
+                            if scratch.startup.radio.pop_event() != Some(wmi_htt::RadioEvent::ScanDone) {
+                                mind::println!("{} W7: MISSING SCAN EVENT, RESET REQUIRED", TAG);
+                            } else if let Err(e) = scratch.startup.check_channel(&mut dev.io, &mut dev.memory, channel, mind::time::uptime_ms()) {
+                                mind::println!("{} W7: CHANNEL CHECK REFUSED {:?}", TAG, e);
+                            }
+                        } else if mode == startup::Mode::Repeat && completed < startup::SURVEYS {
                             if scratch.startup.radio.pop_event() != Some(wmi_htt::RadioEvent::ScanDone) {
                                 mind::println!("{} W7: MISSING SCAN EVENT, RESET REQUIRED", TAG);
                             } else if let Err(e) = scratch.startup.rescan(&mut dev.io, &mut dev.memory, mind::time::uptime_ms()) {
@@ -322,6 +331,8 @@ fn main(_info: &'static BootInfo) {
                             }
                         }
                     }
+                    startup::State::ChannelStopped =>
+                        mind::println!("{} W7: STATION CHANNEL START AND STOP CONFIRMED, NO ASSOCIATION", TAG),
                     startup::State::Failed(e) => mind::println!("{} W7: CE STOPPED {:?}, RESET REQUIRED", TAG, e),
                     _ => {}
                 }
