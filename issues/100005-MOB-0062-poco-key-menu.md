@@ -1,6 +1,6 @@
 # 100005-MOB-0062 — POCO C40 local Power menu and desktop
 
-**Type:** integration · **Owner:** MOB (Codex, one-off shell integration for APP review) · **Priority:** P1 · **Status:** in progress (2026-12-15) · **Blocked by:** APP review and the phone run · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1, MC-12.3
+**Type:** integration · **Owner:** MOB (Codex, one-off shell integration for APP review) · **Priority:** P1 · **Status:** in progress (2026-12-15) · **Blocked by:** APP review and remaining handset cases · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -19,13 +19,15 @@ Use [KRN-0382](100005-KRN-0382-a-menu-key-code.md) and [DRV-0144](100005-DRV-014
 
 ## Progress
 
-The integration builds for AArch64 and x86-64. The checks read service state and the most recent log entries directly, avoiding a writable script or a dependency on a mounted card. The DSI path is conditional on init granting the host and a backlight level. No new boot handoff or syscall interface here. Phone evidence and APP review remain open.
+The integration builds for AArch64 and x86-64. The checks read service state and the most recent log entries directly, avoiding a writable script or a dependency on a mounted card. The DSI path is conditional on init granting the host and a backlight level. No new boot handoff or syscall interface here. Physical checks are recorded below. APP review remains open.
 
 ### Handset and revised selection (2026-12-15)
 
 The maintainer saw the menu and then the desktop on the POCO C40 in trial 8. The bench camera also showed the transition at about 18:35 UTC. That run used a second hold for selection. It is evidence for opening and launching wm only, not for the revised tap.
 
 The maintainer then requested a short tap to select. Hold Power for two seconds to open, tap to select and keep the extra hold only for confirming a shutdown or reboot. Outside the menu the short press keeps its attention or backlight function. The driver uses the existing Shift+Menu chord for the focus owner only. The shell ignores the chord outside an active menu or during a credential or consent question. There is no Enter event or ABI change. The optional DSI backlight path follows the side keys and timeout locally and cannot observe a cancellation from another input source. No DSI grant was present on trial 8.
+
+The maintainer confirmed the revised action on the physical handset after release 9 A (`6e5d7d2b6`, including `8aa2f493b`). A two-second hold and release opened the local menu. One short press on the selected wm item launched the desktop. The earlier double hold is superseded. Sleep and wake through DSI, all other choices and confirmation of destructive actions remain separate checks.
 
 ## Related
 

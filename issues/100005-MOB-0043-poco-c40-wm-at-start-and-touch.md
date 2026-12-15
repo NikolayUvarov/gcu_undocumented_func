@@ -1,6 +1,6 @@
 # 100005-MOB-0043 — The POCO C40 starts wm with the aquarium, and its touch panel is the pointer
 
-**Type:** porting, tooling · **Owner:** `MOB` (Claude session, the phone's platform lead) · **Priority:** P1 · **Status:** in progress (2026-12-15: SD slot integration on a bench branch, physical tap and drag pending) · **Blocked by:** — · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-5.1, MC-12.1, MC-12.3
+**Type:** porting, tooling · **Owner:** `MOB` (Claude session, the phone's platform lead) · **Priority:** P1 · **Status:** in progress (2026-12-15: physical slot B and panel startup confirmed, tap and drag pending) · **Blocked by:** — · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-5.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -52,7 +52,7 @@ The maintainer's goal of 2026-12-13: when the POCO C40 (Xiaomi frost, JLQ JR510,
   ```
 - **The backlight** (sessions mob43-dsi1, dsi2, 14:44-14:47): DCS 0x51 through the DSI host's generic FIFO turned the screen dark and lit it again, by the camera (mean 83 → 13.6 → 112). `pmic_keys` does it on a short Power press (DRV's branch); init lends it the DSI page (this branch).
 
-**Not yet seen:** a finger on the panel, wm taking it, wm with the aquarium coming up at start on this build, the short Power press in MIND. These need the maintainer's hands: `~/.local/share/mind-bench/asks/poco-touch-2026-12-13T1525Z.md`.
+**Not yet seen on December 13:** a finger on the panel, wm taking it, wm with the aquarium coming up at start on this build, the short Power press in MIND. These need the maintainer's hands: `~/.local/share/mind-bench/asks/poco-touch-2026-12-13T1525Z.md`.
 
 **Tests of this branch** (LEG9, `scripts/ci_local.sh` by group at `061946d11`, 2026-12-13): `build (x86)`, `build (x86 test programs)`, `x86: boot, display, shell, memory, clock`, `x86: services, storage, audio`, `x86: the window manager`, `build (aarch64)`, `aarch64: boot and fault containment`, `aarch64: programs, shell and four CPUs`, `aarch64: the board from a device tree, under U-Boot`: all PASS. Every `tests/*_host.rs` file passes (`jr510_nodes_host` 11, `boot_abi_host`, `services_host`, `nvt_ts_host`); `tests/runtime.rs` needs an x86 `usb_root/` and was run by the x86 groups' build. QEMU results say nothing of the phone (MC-12.1).
 
@@ -113,3 +113,9 @@ fast-test profile. It reads no card and makes no change to runtime policy.
   driver parser and tracker, packs the tablet ABI and models the syscall
   as one word. It uses libmind's input decoder and wm's own scaling and
   pointer handling to check a tap on the top row and a title drag.
+
+### Handset, 2026-12-15 UTC
+
+The MOB-0066 loader was installed on boot_a after checking the stock handset and the existing root EFI pin. The matching Novatek files were provisioned separately. The second attempt to stage the identical development bundle from release 9 A succeeded. The handset restarted without an EFI handoff. Effector received the result for 10 B at 19:23:10. The ring from `58eded294` records BOOT1 sequence 26 confirmed on disk with A as fallback. USB provides the network.
+
+The panel run shows SSI1 and GPIO present, no DSI grant, no refused nodes, PMIC clock imported, the Novatek trim ID read over 10 MHz SPI and the BOE LV image 0x16 running after 280 ms. The input service polls 720 by 1650 points every 10 ms. A single 0x77 handshake was logged at 3.226 s. That message alone cannot establish a fault or a successful tap. Physical input and the unassisted desktop need separate observations.
