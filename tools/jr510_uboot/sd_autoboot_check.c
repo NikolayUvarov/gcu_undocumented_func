@@ -26,10 +26,10 @@ struct disk_partition { ulong start, size, blksz; };
 static struct board { void *fdt_blob; } board, *gd = &board;
 static struct live_seed boot_seed;
 static int trial_utc, modem_phase, from_dtb = 1, kept_bad;
-static bool wrong, enrolled, read_error, write_error, short_write, stale, recovery;
+static bool wrong, slot = true, enrolled, read_error, write_error, short_write, stale, recovery;
 static u8 stored[80], root[32];
 static int writes, failure, enable = 128;
-static u32 counter = 250, delta = 1;
+static u32 counter = 0x02b9e9b5, delta = 1;
 
 static void sha256_csum_wd(const u8 *p, unsigned int n, u8 *out, int block)
 {
@@ -61,6 +61,8 @@ static int fs_size(const char *path, loff_t *len)
 {
 	if (!strcmp(path, "/EFI/BOOT/BOOTAA64.EFI"))
 		*len = 161280;
+	else if (!strcmp(path, "/MIND/BOOT0") || !strcmp(path, "/MIND/BOOT1"))
+		*len = slot ? 512 : 0;
 	else if (!strcmp(path, "/system"))
 		*len = 0;
 	else if (!enrolled)
@@ -137,9 +139,11 @@ static bool start(void)
 int main(void)
 {
 	u8 packet[76] = "MIND-A01", saved[80], first[32];
-	const u32 now = 1797344000;
+	const u32 now = 1797357787;
 	int i;
 
+	/* PM6125 snapshots at 18:03:07 and 18:03:10 UTC on 2026-12-15. */
+	assert(sd_utc(now, 0x02b9e9b5, 0x02b9e9b8) == 1797357790);
 	memcpy(root, sd_root_hash, sizeof(root));
 	memcpy(packet + 8, root, 32);
 	sd_put(packet + 72, now);
@@ -169,6 +173,9 @@ int main(void)
 	wrong = true;
 	assert(!start() && writes == 1);
 	wrong = false;
+	slot = false;
+	assert(!start() && !recovery && writes == 1);
+	slot = true;
 	read_error = true;
 	assert(!start() && writes == 1);
 	read_error = false;

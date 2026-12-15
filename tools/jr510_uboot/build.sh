@@ -47,7 +47,7 @@ if [[ -n $AUTO_ROOT ]]; then
        $(sha256sum "$AUTO_ROOT" | cut -d' ' -f1) == 1b6b801ad3287f7e6c30a715c63994aca954dafa8b0cbb3a984495e5be74cad6 ]] ||
         { echo "This loader is not the pinned POCO SD root EFI" >&2; exit 1; }
     SD_TRIAL=1
-    UBOOT_SHA256="6b464773d689d744edcbd51adc9843833ef287efa2ef00a5d6601ed881a5b5b6"
+    UBOOT_SHA256="25377cf145f9743e2a971bd45dc9a301e70056d762c518238386c1bbde002cc8"
 fi
 SRC="$WORK/src"
 BUILD="$WORK/build"

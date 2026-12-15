@@ -22,6 +22,14 @@ static int sd_size(const char *name, loff_t *len)
 	return sd_select() ? -EIO : fs_size(name, len);
 }
 
+static bool sd_slots(void)
+{
+	loff_t size;
+
+	return (!sd_size("/MIND/BOOT0", &size) && size == 512) ||
+	       (!sd_size("/MIND/BOOT1", &size) && size == 512);
+}
+
 /* Use load's memory reservation check and EFI device binding. Limit even a replaced file. */
 static bool sd_root(void)
 {
@@ -33,7 +41,8 @@ static bool sd_root(void)
 	if (boot_seed.state || trial_utc || modem_phase != WCN_OFF || !from_dtb || kept_bad ||
 	    !wcn_board(gd->fdt_blob) || env_get_yesno("mind_auto") != 1 ||
 	    blk_get_device_part_str("mmc", "0:1", &dev, &part, 0) != 1 || part.start != 63 ||
-	    part.size != 1032129 || part.blksz != 512 || sd_size(SD_ROOT, &len) || len != SD_ROOT_BYTES ||
+	    part.size != 1032129 || part.blksz != 512 || !sd_slots() ||
+	    sd_size(SD_ROOT, &len) || len != SD_ROOT_BYTES ||
 	    run_command("load mmc 0:1 0xc8000000 " SD_ROOT " 27600", 0) ||
 	    env_get_hex("filesize", 0) != SD_ROOT_BYTES)
 		return false;
