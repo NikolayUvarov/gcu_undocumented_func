@@ -24,7 +24,7 @@ The [staged SD run](../issues-done/100005-MOB-0059-poco-staged-sd.done) verified
 
 The four-CPU AArch64 QEMU effector-update group on the USB-enabled build at 2ba7e8d68 used a different device and backend. It covered refusal with remote-update off, a 38,523,334-byte interrupted and resumed download, staging and application in 75 s, then confirmation of release 6 in B and the final reply.
 
-The [physical SD trial](100005-MOB-0061-poco-sd-trial.md) reached the newer confirmed records with sequences 4, 7 and 10 for releases 2, 3 and 4 respectively. On each run the boot was initially unconfirmed. Only after an accepted server heartbeat did init confirm and the updater report the on-disk record. The deliberate network failure on 5 A triggered a physical fallback to 4 B on this same handset. The updater retained the refusal and the server received the failed operation with reason `fell-back`. The USB host supplied the next boot handoff. A host-free repeat remains in 100005-MOB-0063.
+The [physical SD trial](../issues-done/100005-MOB-0061-poco-sd-trial.done) reached the newer confirmed records with sequences 4, 7 and 10 for releases 2, 3 and 4 respectively. On each run the boot was initially unconfirmed. Only after an accepted server heartbeat did init confirm and the updater report the on-disk record. The deliberate network failure on 5 A triggered a physical fallback to 4 B on this same handset. The updater retained the refusal and the server received the failed operation with reason `fell-back`. The USB host supplied the next boot handoff. A host-free repeat remains in 100005-MOB-0063.
 
 ## Related
 
