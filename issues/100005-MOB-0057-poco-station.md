@@ -29,6 +29,8 @@ The shared station now builds WMI management sends from the selected peer and wa
 
 The passive service reports the WMI and HTT management flags and peer confirmation at W7. Check this line on the POCO before choosing the transport. WMI submission requires service 76. No fallback to unconfirmed sends. The device still needs the authorised station endpoint, active tuning and CE submission, peer association confirmation, key installation with acknowledgements and real HTT data. No device association, DHCP or wireless Effector claim.
 
+On LEG9, 9521c2457 built both release targets. Its own branch ran 187 host cases after the fast-test merge 8d375153c. Nine station cases cover both response orders, short and long frames, single and bundled completions, stale IDs, bad status, refusal, timeouts, key failures and rejoin. The remaining 178 cover dot11 and WPA (49), WCN and QCOM (92), FullMAC (13), JR510 nodes (10) and IDL (14). These are host results. No radio was used.
+
 ## Related
 
 [NET request](requests-NET.md), [receive diagnostics](100005-MOB-0052-poco-htt-receive.md), [radio](../idl/wlanfm.wit).
