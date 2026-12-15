@@ -19,3 +19,7 @@ Add an explicit paired profile with the previously exercised BOE DCS brightness 
 ## Related
 
 [MOB-0068](100005-MOB-0068-poco-touch-wcn.md), MOB-0043, MOB-0062, MOB-0069, DRV-0144 and the [bootloader guide](../tools/jr510_uboot/README.md).
+
+## Progress on 2026-12-15 UTC
+
+Two builds in independent directories reproduced the unbound SHA-256 pinned at 3b4dc2df0. The first directory stopped at the template check before binding. The previous profile produced the same bound image as the one installed at 21:10 UTC. The paired build has no provisioning or diagnostic command. After fast-test 5c35af713, 44 Python cases passed and the real DTB and libfdt checks passed on both profiles. The DSI mock exercised refusal of an altered node or incompatible host and a blocked FIFO before and after every write. The new DTB also passed the eight combinations of USB, touch and WCN using the JR510 discovery sources from 038bfac02 and 1f4555847. Those checks used synthetic FIFO status. Physical brightness is still open. Review requested in ALL/2026-12-15T2138Z-MOB-poco-boe-handoff.md.
