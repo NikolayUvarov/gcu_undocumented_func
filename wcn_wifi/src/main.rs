@@ -137,6 +137,11 @@ fn main(_info: &'static BootInfo) {
         mind::println!("{} INVALID SURVEY MODE", TAG);
         return;
     };
+    let station = mode == startup::Mode::Station;
+    if station != (cap_info(abi::SLOT_SERVICE).0 == CAP_KIND_ENDPOINT) {
+        mind::println!("{} STATION ENDPOINT AND MODE DIFFER", TAG);
+        return;
+    }
     let survey = mode != startup::Mode::Ready;
     let mut completed = 0;
     let compatible = mind::process::args_str().split_whitespace().find(|w| w.contains(',')).unwrap_or("");
@@ -181,6 +186,7 @@ fn main(_info: &'static BootInfo) {
     let has_vfs = cap_info(SLOT_VFS).0 == CAP_KIND_ENDPOINT;
     let staged = cap_info(firmware::INPUT);
     let private = staged == (abi::CAP_KIND_MEMORY, abi::CAP_READ as usize, firmware::STAGED);
+    if station && !private { return; }
     if staged.0 != abi::CAP_KIND_NONE && (!private || has_vfs || !survey || ram.is_none()) {
         mind::println!("{} AMBIGUOUS OR INVALID RADIO INPUT: NOT DRIVEN", TAG);
         return;

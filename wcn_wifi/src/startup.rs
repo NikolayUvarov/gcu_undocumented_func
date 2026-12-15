@@ -19,6 +19,7 @@ const DR_WATERMARK: usize = 0x50;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Ready,
+    Station,
     Survey,
     Repeat,
     Peer,
@@ -28,9 +29,10 @@ pub enum Mode {
 
 pub fn mode(args: &str) -> Option<Mode> {
     let mut selected = Mode::Ready;
-    for arg in args.split_whitespace().filter(|a| a.starts_with("passive24")) {
+    for arg in args.split_whitespace().filter(|a| a.starts_with("passive24") || a.starts_with("station")) {
         if selected != Mode::Ready { return None; }
         selected = match arg {
+            "station24" => Mode::Station,
             "passive24" => Mode::Survey,
             "passive24-repeat" => Mode::Repeat,
             "passive24-peer" => Mode::Peer,

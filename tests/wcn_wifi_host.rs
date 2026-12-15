@@ -3,6 +3,15 @@
 //! Host models only; nothing here has run on the phone (MC-12.1, MC-12.2).
 #![allow(dead_code)]
 
+#[test]
+fn station_mode_is_explicit_and_exclusive() {
+    use startup::{mode, Mode};
+    assert_eq!(mode("qcom,icnss station24"), Some(Mode::Station));
+    for bad in ["station", "station24-pair", "passive24 station24", "station24 passive24-rx", "station24 station24"] {
+        assert_eq!(mode(bad), None);
+    }
+}
+
 #[path = "../common/abi.rs"] mod abi;
 #[path = "../common/nodes.rs"] mod nodes;
 #[path = "../qcom_ipc/src/shm.rs"]
