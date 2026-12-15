@@ -13,6 +13,31 @@ impl Item {
 pub struct Menu { pub mark: usize, pub confirm: bool, until: u64 }
 pub enum Press { Hold, Tap, Up, Down }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum Desktop<E> { Launch, Focused, Several, Failed(u64, E) }
+
+// TASK_LIST can still name an exited process.
+pub fn live_desktop(pids: impl Iterator<Item = u64>, alive: impl Fn(u64) -> bool) -> Result<Option<u64>, ()> {
+    let mut running = pids.filter(|&pid| alive(pid));
+    let first = running.next();
+    if running.next().is_some() { Err(()) } else { Ok(first) }
+}
+
+// Only a vanished focus target permits a fresh lookup.
+pub fn desktop<E>(mut live: impl FnMut() -> Result<Option<u64>, ()>, focus: impl FnOnce(u64) -> Result<(), E>,
+                  vanished: impl FnOnce(&E) -> bool) -> Desktop<E> {
+    let pid = match live() {
+        Ok(None) => return Desktop::Launch,
+        Ok(Some(pid)) => pid,
+        Err(()) => return Desktop::Several,
+    };
+    match focus(pid) {
+        Ok(()) => Desktop::Focused,
+        Err(error) if vanished(&error) && live() == Ok(None) => Desktop::Launch,
+        Err(error) => Desktop::Failed(pid, error),
+    }
+}
+
 impl Menu {
     pub fn expired(self, now: u64) -> bool { now >= self.until }
 

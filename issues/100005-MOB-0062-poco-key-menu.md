@@ -31,6 +31,10 @@ The maintainer confirmed the revised action on the physical handset after releas
 
 On release 10 B the physical log independently recorded a two-second hold at 455.188 s, KEY MENU OPEN and KEY MENU: wm at 456.578 s. The maintainer could then open the top menu by touch and drag a window. This profile grants SSI1 and GPIO without DSI.
 
+### Selecting the desktop after exit (2026-12-15)
+
+A report about ending a session is still being clarified. On a separate x86 QEMU fixture the menu reopened wm after Alt+Q and Alt+X. The original failure was not reproduced there. The kernel can retain an exited task for listing after it ceases to be a valid focus target. The phone menu now counts only live wm tasks. A lost focus target permits a launch only after a fresh check finds no live wm. Other focus errors and multiple live managers remain visible. The menu's own exit action only dismisses the menu.
+
 ## Related
 
 - [Mobile test stand](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md)

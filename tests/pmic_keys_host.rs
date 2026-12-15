@@ -275,3 +275,28 @@ fn owner_shortcut_has_no_character_or_enter_and_only_one_press() {
     assert_eq!(decoded[0].char(), None);
     assert_eq!(abi::event_byte(decoded[0].0), 0);
 }
+
+#[test]
+fn desktop_ignores_listed_tasks_that_already_exited() {
+    let live = |pids: &[u64]| keymenu::live_desktop(pids.iter().copied(), |pid| pid > 4);
+    assert_eq!(live(&[2, 4]), Ok(None));
+    assert_eq!(live(&[2, 7, 4]), Ok(Some(7)));
+    assert_eq!(live(&[6, 2, 7]), Err(()));
+}
+
+#[test]
+fn desktop_rechecks_a_vanished_target_without_hiding_other_errors() {
+    use keymenu::{desktop, Desktop::*};
+    let vanished = |e: &u8| *e == 1;
+    assert_eq!(desktop(|| Ok(None), |_| panic!(), vanished), Launch);
+    assert_eq!(desktop(|| Err(()), |_| panic!(), vanished), Several);
+    assert_eq!(desktop(|| Ok(Some(5)), |pid| { assert_eq!(pid, 5); Ok(()) }, vanished), Focused);
+    let mut count = 0;
+    assert_eq!(desktop(|| { count += 1; Ok(Some(5)) }, |_| Err(2), vanished), Failed(5, 2));
+    assert_eq!(count, 1);
+    for (next, expected) in [(Ok(None), Launch), (Ok(Some(8)), Failed(5, 1)), (Err(()), Failed(5, 1))] {
+        let mut scans = [Ok(Some(5)), next].into_iter();
+        assert_eq!(desktop(|| scans.next().unwrap(), |_| Err(1), vanished), expected);
+        assert!(scans.next().is_none());
+    }
+}
