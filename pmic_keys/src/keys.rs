@@ -59,7 +59,7 @@ pub enum Out {
     /// A volume key's press (true, and each repeat) or release (false).
     Volume(Key, bool),
     /// Power pressed and released before LONG_MS.
-    Attention,
+    PowerTap,
     /// Power held LONG_MS (said once a press).
     PowerHeld,
     /// Power pressed (said, nothing sent).
@@ -103,7 +103,7 @@ impl Keys {
                     (Key::Power, true) => out(Out::PowerDown),
                     // Release can coincide with the threshold. Compare first samples so late debounce cannot lengthen a tap.
                     (Key::Power, false) => if !state.long_said {
-                        out(if edge.saturating_sub(state.first_down) >= LONG_MS { Out::PowerHeld } else { Out::Attention });
+                        out(if edge.saturating_sub(state.first_down) >= LONG_MS { Out::PowerHeld } else { Out::PowerTap });
                     },
                     (_, pressed) => out(Out::Volume(key, pressed)),
                 }

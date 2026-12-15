@@ -1,6 +1,6 @@
 //! What init passes pmic_keys: the arbiter's compatible string, then `slave=`, `pon=` and `vol-up=` (a GPIO's number, or
 //! `none`), each the POCO C40's when absent or out of range, and `backlight=` (1 to 2047: the level a short Power press
-//! lights the screen at, when init lent the DSI host; absent: Power is the attention key). No `mind` here: tests/pmic_keys_host.rs.
+//! lights the screen at, when init lent the DSI host; absent: a tap only selects in the menu). No `mind` here: tests/pmic_keys_host.rs.
 
 pub const COMPATIBLE: &str = "qcom,spmi-pmic-arb";
 

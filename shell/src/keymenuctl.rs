@@ -1,5 +1,5 @@
 //! The local phone menu keeps the prompt, its editing state and the console's scrollback intact.
-use crate::keymenu::{Item, Menu, Press, ITEMS};
+use crate::keymenu::{Item, Menu, Press, ReturnTo, ITEMS};
 use crate::{flowctl, passctl, secretctl, Shell};
 use core::fmt::Write;
 use mind::gfx::Screen;
@@ -33,7 +33,16 @@ pub fn allowed(shell: &Shell) -> bool {
         && !passctl::waits_on(shell, shell.shown) && !flowctl::waits_on(shell, shell.shown) && !secretctl::waits_on(shell, shell.shown)
 }
 
-pub fn key(shell: &mut Shell, menu: &mut Option<Menu>, key: Key, now: u64) -> bool {
+pub fn dismiss(shell: &mut Shell, back: &mut ReturnTo) {
+    let Some(pid) = back.dismiss(shell.shown) else { return };
+    if !allowed(shell) || !mind::process::alive(pid) { return; }
+    match shell.focus(pid, true) {
+        Ok(()) => mind::println!("[SHELL] KEY MENU RESUMED WM PID {}", pid),
+        Err(e) => { let _ = writeln!(shell.term, "ERROR: WM PID {}: {:?}", pid, e); }
+    }
+}
+
+pub fn key(shell: &mut Shell, menu: &mut Option<Menu>, back: &mut ReturnTo, key: Key, now: u64) -> bool {
     let press = match key.code() {
         Code::Menu => match mind::abi::event_mods(key.0) {
             0 => Press::Hold,
@@ -44,11 +53,15 @@ pub fn key(shell: &mut Shell, menu: &mut Option<Menu>, key: Key, now: u64) -> bo
         Code::VolumeDown if menu.is_some() => Press::Down,
         _ => { *menu = None; return false; }
     };
-    if !allowed(shell) { *menu = None; return key.code() == Code::Menu; }
-    if menu.is_none() { mind::println!("[SHELL] KEY MENU OPEN"); }
+    if !allowed(shell) { *menu = None; *back = ReturnTo::default(); return key.code() == Code::Menu; }
+    if menu.is_none() {
+        back.opened(shell.shown, now);
+        mind::println!("[SHELL] KEY MENU OPEN");
+    }
     let Some(item) = Menu::press(menu, press, now) else { return true };
     mind::println!("[SHELL] KEY MENU: {}", item.name());
-    if item == Item::Exit { return true; }
+    if item == Item::Exit { dismiss(shell, back); return true; }
+    *back = ReturnTo::default();
     shell.term.unscroll();
     let _ = writeln!(shell.term, "\n{}", item.name());
     match item {

@@ -2,12 +2,12 @@
 #![no_main]
 // Ring 3 driver of a phone's keys on its PMIC (100005-DRV-0144): the POCO C40's PM6125, read through spmi_pmic, the
 // service that owns its SPMI arbiter (100005-MOB-0030), and polled every POLL_MS, no interrupt bound. Volume up and
-// down go to the focused task as their key codes (ABI 44), pressed, repeated while held and released; power, pressed
-// briefly, is the attention key, which gives the focus back to its owner. SLOT_DEV0: spmi_pmic's client, badged for the
+// down go to the focused task as their key codes (ABI 44), pressed, repeated while held and released. Only a hold takes focus back.
+// A tap selects in the menu. SLOT_DEV0: spmi_pmic's client, badged for the
 // PON block and GPIO 5, read only (100005-KRN-0361): the service refuses anything else, so no PMIC register can change.
 // SLOT_PRIV: the input privilege; without it the keys are only logged. SLOT_DEV1, when init lends it with `backlight=`:
 // the DSI host's page, of which only the generic packet FIFO is written: a short Power press then turns the screen's
-// backlight off and on again (DCS 0x51, backlight.rs) in place of the attention key, as on any phone.
+// backlight off and on again (DCS 0x51, backlight.rs) outside the menu.
 // Arguments: the arbiter's compatible string, then `slave=` (the PMIC's, 0), `pon=` (the PON block, 0x800) and
 // `vol-up=` (the PMIC GPIO of volume up, 5); each has the POCO C40's value when absent.
 use mind::abi::{input_event, BootInfo, CAP_KIND_ENDPOINT, CAP_KIND_INPUT, CAP_KIND_MMIO, KEY_MENU, KEY_VOLUME_DOWN, KEY_VOLUME_UP, MOD_SHIFT, SLOT_DEV0, SLOT_DEV1, SLOT_PRIV};
@@ -61,7 +61,7 @@ fn state(level: Option<bool>) -> &'static str { match level { Some(true) => "PRE
 
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
-    mind::about!("pmic_keys — driver of a phone's keys on its PMIC (the POCO C40's PM6125, through spmi_pmic): volume up and down to the focused program, short Power to return focus or toggle a lent backlight, hold Power for 2 s to open the menu, tap to select.\nUsage: started by init with the arbiter's compatible string and slave=, pon=, vol-up=.");
+    mind::about!("pmic_keys — driver of a phone's keys on its PMIC (the POCO C40's PM6125, through spmi_pmic): volume up and down to the focused program, short Power outside the menu only toggles a lent backlight, hold Power for 2 s to open the menu, tap to select.\nUsage: started by init with the arbiter's compatible string and slave=, pon=, vol-up=.");
     let args = args(mind::process::args_str());
     if args.compatible != args::COMPATIBLE {
         mind::println!("{} {} IS NO SPMI ARBITER THIS DRIVER SERVES: NOT DRIVEN", TAG, if args.compatible.is_empty() { "NO COMPATIBLE STRING" } else { args.compatible });
@@ -131,11 +131,11 @@ fn main(_info: &'static BootInfo) {
                     if input { let word = input_event(0, code, 0, pressed, 0); let _ = input_key(word, word, false); }
                 }
                 Out::PowerDown => if first(Key::Power, &mut said) { mind::println!("{} POWER PRESSED (THE FIRST; THE NEXT NOT LOGGED)", TAG); },
-                Out::Attention if menu.is_some() => {
+                Out::PowerTap if menu.is_some() => {
                     Menu::press(&mut menu, Press::Tap, now);
                     menu_key(MOD_SHIFT);
                 }
-                Out::Attention => match screen.as_mut() {
+                Out::PowerTap => match screen.as_mut() {
                     Some((dsi, level, lit)) => {
                         let want = if *lit { 0 } else { *level };
                         match backlight::set(dsi, want) {
@@ -143,8 +143,8 @@ fn main(_info: &'static BootInfo) {
                             Err(e) => mind::println!("{} THE BACKLIGHT NOT SET: {:?}", TAG, e),
                         }
                     }
-                    // Without a DSI grant, attention is always safe and the shell alone owns selection state.
-                    None => if input && input_key(0, 0, true).is_ok() { menu_key(MOD_SHIFT); },
+                    // A tap belongs only to an open menu. Never take the screen from a foreground application.
+                    None => if input { menu_key(MOD_SHIFT); },
                 },
                 // Power held: the device's menu key, one press and one release (100005-KRN-0382), well before the PMIC's
                 // stage reset and the bootloader's Power + Volume Down at about 10 s.
