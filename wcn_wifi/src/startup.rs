@@ -495,7 +495,8 @@ impl Startup {
     pub fn peer_progress(&self) -> &'static str {
         match self.survey.as_ref().map(|s| s.tune) {
             Some(Tune::Create(_)) => "BEFORE CREATE",
-            Some(Tune::Mapping(_)) => "AWAIT MAP",
+            Some(Tune::Mapping(_, None)) => "AWAIT MAP",
+            Some(Tune::Mapping(_, Some(_))) => "AWAIT SECOND MAP",
             Some(Tune::Delete(_, _)) => "BEFORE DELETE",
             Some(Tune::Unmapping(_)) => "AWAIT UNMAP",
             _ => "SURVEY",
@@ -849,18 +850,6 @@ impl Startup {
                 let run = self.survey.as_mut().ok_or(Error::Protocol)?;
                 match run.tune {
                     Tune::Mapping(ap) => {
-                        if p.index == 2 {
-                            let (kind, same) = match payload {
-                                [3, 0, _, _, peer @ .., 0, 0] if peer.len() == 6 => ("MAP", peer == ap),
-                                [11, ..] => ("SECURITY", false),
-                                [4, ..] => ("UNMAP", false),
-                                _ => ("OTHER", false),
-                            };
-                            #[cfg(target_os = "none")]
-                            mind::println!("[WCN_WIFI] W7: SECOND {} SAME {} LEN {}", kind, same, payload.len());
-                            let _ = (kind, same);
-                            return Err(Error::Protocol);
-                        }
                         if p.index != 1 || payload.len() != 12 || payload[..2] != [3, 0]
                             || payload[4..10] != ap || payload[10..] != [0, 0]
                         {
@@ -868,10 +857,6 @@ impl Startup {
                         }
                         let id = u16::from_le_bytes([payload[2], payload[3]]);
                         if id == u16::MAX { return Err(Error::Peer); }
-                        #[cfg(target_os = "none")]
-                        if io.read32(ce_base(1) + REG_SR_WR_INDEX) == 3 {
-                            return self.post(io, dma, Pipe::HttRx, 2, 0, now);
-                        }
                         Self::empty_inbox(io, 2)?;
                         run.tune = Tune::Delete(ap, id);
                         return self.survey_next(io, dma, now);
