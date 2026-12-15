@@ -129,3 +129,11 @@ The phone has no serial line. Its stock tree reserves `ramoops` (0xE0000000, 4 M
 **The way back to Android:** write the stock `boot.img` and `vendor_boot.img` of MIUI V13.0.17.0.RGFRUXM (MD5-checked from Xiaomi's CDN) to `boot_a` and `vendor_boot_a`. Nothing else is changed.
 
 U-Boot is GPL-2.0: see THIRD_PARTY.md. Evidence holds per configuration (MC-12.1): a QEMU run says nothing about the phone's SPMI arbiter, SD host or bootloader.
+
+## A single boot seed for a trusted USB Live session (100005-MOB-0049)
+
+Use `run-on-phone.sh "$PWD" --stage --host-seed --log --minutes 1` with the matching JR510 U-Boot. The Linux bench generates 32 fresh bytes with Python's OS random source and transfers them via an anonymous memory file. The 72-byte packet is the eight bytes `MIND-R01`, the SHA-256 digest of the volume after the first sector, and those 32 bytes. Send it only over a trusted direct cable to the unlocked test phone. The bench, its privileged processes, the cable and U-Boot are trusted for this input. A party controlling the host or USB channel can know or replace the input. The digest binds the payload, without authenticating the sender.
+
+U-Boot consumes the packet in `oem board:live-seed`, clears the transfer buffer and checks the digest against the next staged ISO. At the EFI device-tree fixup it supplies the bytes once as `/chosen/rng-seed` and wipes its pending copy. The existing MIND loader mixes this source and erases the property. No seed file is provisioned. A reboot needs a fresh transfer. The command does not supply entropy to an autonomous boot, provision credentials, make identity persistent or enable updates.
+
+Host checks from this directory are `python3 -B test_live_seed.py` and `cc -Wall -Wextra -Werror live_seed_check.c -o /tmp/jr510-seed-check && /tmp/jr510-seed-check`. The firmware version query `oem board:trng-version` prints only the Arm TRNG service version result.
