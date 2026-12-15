@@ -1,6 +1,6 @@
-# 100005-MOB-0050 — Repeat a passive WCN3990 scan without rebooting the POCO C40
+# 100005-MOB-0050 — Repeat a passive WCN3990 scan without rebooting the POCO C40 — done
 
-**Type:** driver · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-15) · **Blocked by:** none for the diagnostic · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.3
+**Type:** driver · **Owner:** MOB · **Priority:** P1 · **Status:** done (2026-12-15) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -13,13 +13,13 @@ Keep the existing passive24 path single-shot. Use passive24-repeat only on an ex
 ## Acceptance criteria
 
 - [x] Host models cover stale events, descriptor and payload ownership, timeout, credit and result isolation.
-- [ ] Three passive surveys complete on the handset in one session with no intervening HTT or modem startup. MIND Link reaches the service log and the timer returns to fastboot.
-- [ ] No association, transmission of probe requests, credential handling or network endpoint is introduced.
+- [x] Three passive surveys complete on the handset in one session with no intervening HTT or modem startup. MIND Link reaches the service log and the timer returns to fastboot.
+- [x] No association, transmission of probe requests, credential handling or network endpoint is introduced.
 
 ## Related
 
-- [100005-MOB-0041](100005-MOB-0041-poco-c40-own-wifi.md)
-- [100005-MOB-0045](100005-MOB-0045-jr510-wlan-stack.md)
+- [100005-MOB-0041](../issues/100005-MOB-0041-poco-c40-own-wifi.md)
+- [100005-MOB-0045](../issues/100005-MOB-0045-jr510-wlan-stack.md)
 - 100005-KRN-0383, separate init review
 
 
@@ -30,3 +30,9 @@ b18ab16a0 passed the 70 QCOM and WCN host tests, including late completion durin
 A separate model case exposed a whole-survey abort on a single management frame marked with a CRC, decrypt, MIC or key-cache error. Discard that frame after validating the entire envelope. Invalid metadata, unknown status bits, truncated buffers and a missing completion still fail the survey. No conclusion about the hardware incident follows from this test.
 
 On 0156e35d0 the 72 QCOM and WCN tests passed. The combined bench 424a1f9aa reproduced the second-round stop with 12 BSS in the first round. At 10.269 s the failing CE2 frame had length 24, endpoint 1, WMI ID 0x1d00a, tag 71, dwell mask 7 and one returned credit. This is WLAN_FREQ_AVOID, independent of the earlier management status fix. USB Link returned both service logs and the timed return worked. Only a zero count followed by an empty descriptor array may leave the survey running. A nonempty list or any other shape requires stopping.
+
+## Resolution
+
+84fa5e265 handles an empty exclusion event without advancing a scan. On the combined diagnostic 0c3454154, mob50-05 completed three surveys with 7, 8 and 10 BSS. After integration, a46b1313a with passive24-repeat produced a single WMI READY at 8.046 s and 12, 8 and 13 BSS at 9.352, 10.648 and 11.944 s. No radio restart, join request or network client. MIND Link and the 533-line retained log agreed. The timer returned the handset to stock fastboot, as did the separate log fetch.
+
+The earlier mob50-02 and mob50-04 runs lost USB and needed the operator. Their retained files belonged to older volumes. Later runs delayed attaching the USB client. There is no causal finding for those two losses. See 100005-MOB-0053 for log attribution.

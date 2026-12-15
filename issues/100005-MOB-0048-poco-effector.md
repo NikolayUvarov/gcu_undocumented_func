@@ -36,3 +36,7 @@ The `20261215T022247Z-mob41-efi-mind01` run used exactly the same staged ISO and
 ## Related
 
 - [Phone cycle](100005-MOB-0029-poco-c40-test-cycle.md), [USB logs](100005-MOB-0031-poco-c40-log-over-usb.md), [agent policy](../docs/effector/policy.md), [volatile service state](../issues-done/205-KRN-0353-effector-state-on-a-live-boot.done).
+
+## Station checks on 2026-12-15
+
+On the separate a46b1313a Live bench, [three passive surveys](../issues-done/100005-MOB-0050-poco-repeated-survey.done) completed without a new modem start and [the channel 8 station started and stopped](../issues-done/100005-MOB-0051-poco-station-channel.done) on a second boot. [HTT receive](100005-MOB-0052-poco-htt-receive.md) reported an empty queue on a third boot. The timer returned the phone to fastboot each time. Both MIND Link and the retained log of each matching volume showed `NoNetwork`. No association, DHCP lease, HTTPS registration, heartbeat or update on the handset.
