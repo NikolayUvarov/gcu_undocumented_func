@@ -458,6 +458,16 @@ impl Startup {
                     .next_tlv()
                     .map_err(|_| Error::Protocol)?
                     .ok_or(Error::Protocol)?;
+                if id == wmi::WMI_WLAN_FREQ_AVOID_EVENTID {
+                    // An empty exclusion list changes neither the channel set nor scan progress.
+                    if tag == wmi::TAG_STRUCT_AVOID_FREQ_RANGES && head == [0; 4]
+                        && iter.next_tlv().map_err(|_| Error::Protocol)? == Some((wmi::TAG_ARRAY_STRUCT, &[][..]))
+                        && iter.next_tlv().map_err(|_| Error::Protocol)?.is_none()
+                    {
+                        return Ok(());
+                    }
+                    return Err(Error::Protocol);
+                }
                 while iter.next_tlv().map_err(|_| Error::Protocol)?.is_some() {}
                 match (id, tag) {
                     (0x401f, 792) if head.len() == 8 => {}

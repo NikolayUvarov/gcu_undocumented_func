@@ -23,6 +23,7 @@ pub const WMI_SERVICE_READY_EVENTID: u32 = 1;
 pub const WMI_READY_EVENTID: u32 = 2;
 pub const WMI_SERVICE_AVAILABLE_EVENTID: u32 = 3;
 pub const WMI_SCAN_EVENTID: u32 = 0x3001;
+pub const WMI_WLAN_FREQ_AVOID_EVENTID: u32 = 0x1d00a;
 pub const WMI_MGMT_RX_EVENTID: u32 = 0x7001;
 
 pub const TAG_ARRAY_UINT32: u16 = 16;
@@ -35,6 +36,7 @@ pub const TAG_STRUCT_SCAN_EVENT: u16 = 36;
 pub const TAG_STRUCT_MGMT_RX_HDR: u16 = 44;
 // CRC, decrypt, MIC or key-cache errors describe a single received frame.
 const RX_ERROR: u32 = 0x01 | 0x08 | 0x10 | 0x20;
+pub const TAG_STRUCT_AVOID_FREQ_RANGES: u16 = 71;
 pub const TAG_STRUCT_START_SCAN: u16 = 77;
 pub const TAG_STRUCT_SERVICE_AVAILABLE: u16 = 559;
 

@@ -1146,3 +1146,43 @@ fn frame_error_cannot_hide_a_malformed_wmi_envelope_or_unknown_status() {
         assert!(s.radio.heard().is_empty());
     }
 }
+
+#[test]
+fn only_a_structurally_empty_frequency_exclusion_preserves_a_running_survey() {
+    let empty = htc_packet(1, &[10, 208, 1, 0, 4, 0, 71, 0, 0, 0, 0, 0, 0, 0, 18, 0]);
+    let (mut s, mut io, mut m) = begin_survey();
+    finish_round(&mut s, &mut io, &mut m, 0, true);
+    assert_eq!(s.radio.pop_event(), Some(RadioEvent::ScanDone));
+    s.rescan(&mut io, &mut m, 10).unwrap();
+    transmitted(&mut s, &mut io, &mut m, 3);
+    assert_eq!(receive(&mut s, &mut io, &mut m, &scan_round(1, 0, 1)), State::Running);
+    assert_eq!(receive(&mut s, &mut io, &mut m, &EP0_CREDIT), State::Running);
+    for freq in [2412, 2437, 2447, 2462] {
+        assert_eq!(receive(&mut s, &mut io, &mut m, &scan_round(8, freq, 1)), State::Running);
+        if freq == 2447 {
+            assert_eq!(receive(&mut s, &mut io, &mut m, &empty), State::Running);
+            assert_eq!(s.radio.pop_event(), None);
+            assert!(s.radio.scanning);
+        }
+    }
+    assert_eq!(receive(&mut s, &mut io, &mut m, &scan_round(2, 0, 1)), State::SurveyDone);
+    assert_eq!(s.radio.pop_event(), Some(RadioEvent::ScanDone));
+
+    let mut variants = vec![];
+    for offset in [8, 12, 14, 16, 20, 22] {
+        let mut bad = empty.clone();
+        bad[offset] ^= 1;
+        variants.push(bad);
+    }
+    variants.push(htc_packet(1, &empty[8..20]));
+    let mut extra = empty[8..].to_vec();
+    extra.extend_from_slice(&[0, 0, 18, 0]);
+    variants.push(htc_packet(1, &extra));
+    variants.push(htc_packet(1, &[10, 208, 1, 0, 4, 0, 71, 0, 1, 0, 0, 0, 12, 0, 18, 0,
+        8, 0, 72, 0, 108, 9, 0, 0, 158, 9, 0, 0]));
+    for bad in variants {
+        let (mut s, mut io, mut m) = begin_survey();
+        assert_eq!(receive(&mut s, &mut io, &mut m, &bad), State::Failed(CeError::Protocol));
+        assert!(!s.radio.ready);
+    }
+}
