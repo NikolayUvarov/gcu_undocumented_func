@@ -99,6 +99,17 @@ static bool survey_credit(const u8 *p, u32 n, bool *credit)
 	return true;
 }
 
+static u32 survey_bit(u32 ch)
+{
+	switch (ch) {
+	case 1: case 2412: return 1;
+	case 6: case 2437: return 2;
+	case 8: case 2447: return 4;
+	case 11: case 2462: return 8;
+	default: return 0;
+	}
+}
+
 /* Only a matching, successful completion may finish the single passive request. */
 static int survey_event(const u8 *p, u32 n, u32 *beacons)
 {
@@ -121,7 +132,7 @@ static int survey_event(const u8 *p, u32 n, u32 *beacons)
 			return -1;
 		if (get32(p + 16) == 1)
 			return 2;
-		if (get32(p + 16) == 8 && get32(p + 24) == 2447)
+		if (get32(p + 16) == 8 && get32(p + 24) > 2400 && survey_bit(get32(p + 24)))
 			return 3;
 		return get32(p + 16) == 2 && !get32(p + 20) ? 1 : -1;
 	}
@@ -134,7 +145,7 @@ static int survey_event(const u8 *p, u32 n, u32 *beacons)
 		len = get32(p + 32);
 		if (len > get16(p + off))
 			return -1;
-		if (len >= 36 && !get32(p + 36) && (get32(p + 16) == 8 || get32(p + 16) == 2447) &&
+		if (len >= 36 && !get32(p + 36) && survey_bit(get32(p + 16)) &&
 		    p[off + 4] == 0x80)
 			(*beacons)++;
 		return 0;

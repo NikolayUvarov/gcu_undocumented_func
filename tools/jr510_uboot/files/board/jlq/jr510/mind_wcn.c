@@ -2021,7 +2021,8 @@ static int wcn_passive(ulong pool, u32 rx, const u8 *mac, bool credit)
 	const u8 *tx[] = { wmi_channel, station, wmi_passive };
 	const u32 sizes[] = { sizeof(wmi_channel), sizeof(station), sizeof(wmi_passive) };
 	u32 sent = 0, beacons = 0, frames = 0;
-	bool started = false, tuned = false;
+	bool started = false;
+	u32 tuned = 0;
 	ulong start = get_timer(0);
 
 	if (!mac || !wcn_unicast(mac))
@@ -2062,13 +2063,17 @@ static int wcn_passive(ulong pool, u32 rx, const u8 *mac, bool credit)
 		if (ret == 2)
 			started = true;
 		if (ret == 3 && started)
-			tuned = true;
+			tuned |= survey_bit(get32(p + 24));
+		if (!ret && n >= 40 && (get32(p + 8) & 0xffffff) == 0x4002 &&
+		    get16(p + 14) == 38 && get16(p + 12) >= 24 && !get32(p + 16))
+			printf("WCN: dwell MHz=%u noise=%d busy=%u cycles=%u\n",
+			       get32(p + 20), (int)get32(p + 28), get32(p + 32), get32(p + 36));
 		if (ret == 1) {
 			printf("WCN: survey started=%d tuned=%d mgmt=%u elapsed=%lu ms\n",
 			       started, tuned, frames, get_timer(start));
-			if (!tuned)
+			if (tuned != 15)
 				return -1;
-			printf("WCN: passive complete channel=8 beacons=%u no association\n", beacons);
+			printf("WCN: passive complete channels=1,6,8,11 beacons=%u no association\n", beacons);
 			return 0;
 		}
 	}
@@ -2213,7 +2218,7 @@ static int do_mind_wcn(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 	u64 b = SMEM_BASE_DEFAULT, s = SMEM_SIZE_DEFAULT;
 	const char *op = argc >= 2 ? argv[1] : "";
 	bool dump = !strcmp(op, "dump");
-	bool survey = !strcmp(op, "passive8");
+	bool survey = !strcmp(op, "passive24");
 	ulong base;
 	u32 ver;
 
@@ -2276,4 +2281,4 @@ static int do_mind_wcn(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 }
 
 U_BOOT_CMD(mind_wcn, 7, 0, do_mind_wcn, "WCN SMEM/RPM/GLINK/QRTR probe (100005-MOB-0041 W1/W4/W5/W6/W7)",
-	   "[smem | dump | rpm-open | rpm-vote | glink | {cfg|htc|wmi|station|passive8} b3000000 3dab74 b3500000 b3400000 66d8 | serve [WLAN_ADDR WLAN_SIZE [EFS_BASE [BDF_ADDR BDF_SIZE]]]]");
+	   "[smem | dump | rpm-open | rpm-vote | glink | {cfg|htc|wmi|station|passive24} b3000000 3dab74 b3500000 b3400000 66d8 | serve [WLAN_ADDR WLAN_SIZE [EFS_BASE [BDF_ADDR BDF_SIZE]]]]");
