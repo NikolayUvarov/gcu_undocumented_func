@@ -479,6 +479,21 @@ impl WcnRadio {
         (self.rx_tail + MAX_RX_FRAMES - self.rx_head) % MAX_RX_FRAMES
     }
 
+    /// One passive channel with a wildcard BSSID and explicit dwell notifications for the JR510 bench.
+    pub fn build_survey(&mut self, channel: u8, now: usize, out: &mut [u8]) -> Result<usize, Error> {
+        if !(1..=13).contains(&channel) { return Err(Error::InvalidFrame); }
+        if out.len() < 136 { return Err(Error::BufferTooSmall); }
+        let len = self.build_start_scan(&[channel], now, out)?;
+        out[24..28].copy_from_slice(&11u32.to_le_bytes());
+        out[32..36].copy_from_slice(&320u32.to_le_bytes());
+        out[76..80].copy_from_slice(&1u32.to_le_bytes());
+        out.copy_within(len - 4..len, len + 4);
+        out[len - 8..len - 6].copy_from_slice(&8u16.to_le_bytes());
+        out[len - 4..len + 2].fill(255);
+        out[len + 2..len + 4].fill(0);
+        Ok(len + 8)
+    }
+
     /// Encodes a `WMI_START_SCAN_CMDID` for the requested channel list (clears prior scan results).
     pub fn build_start_scan(&mut self, channels: &[u8], now_ms: usize, out: &mut [u8]) -> Result<usize, Error> {
         if !self.ready { return Err(Error::NoLink); }

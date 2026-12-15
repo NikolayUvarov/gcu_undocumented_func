@@ -86,7 +86,7 @@ fn main() {
         let n = match k {
             0 => wmi_htt::passive_channel(8, &mut req),
             1 => wmi_htt::station_vdev([2, 0, 0, 0, 0, 0], &mut req),
-            _ => radio.build_start_scan(&[8], 0, &mut req),
+            _ => radio.build_survey(8, 0, &mut req),
         }.unwrap();
         h.on_rx(&[1, 2, 8, 0, 8, 0, 0, 0, 1, 4, 0, 0, 1, 1, 0, 0]).unwrap();
         let len = h.wrap_tx(1, &req[..n], &mut frame).unwrap();

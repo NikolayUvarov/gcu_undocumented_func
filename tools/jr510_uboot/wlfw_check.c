@@ -55,12 +55,23 @@ static void check_survey(void)
 	assert(get32(wmi_station + 20) == 2 && get16(wmi_station + 14) == 86);
 	assert(sizeof(wmi_channel) == 52 && get32(wmi_channel + 8) == 0x3003);
 	assert(get32(wmi_channel + 28) == 2447 && get32(wmi_channel + 40) == 0x281);
-	assert(sizeof(wmi_passive) == 136 && get32(wmi_passive + 8) == 0x3001);
+	assert(get32(wmi_passive + 32) == 11 && get32(wmi_passive + 40) == 320);
+	assert(get32(wmi_passive + 84) == 1 && get16(wmi_passive + 128) == 8);
+	assert(get32(wmi_passive + 132) == 0xffffffff && get32(wmi_passive + 136) == 0xffff);
+	assert(sizeof(wmi_passive) == 144 && get32(wmi_passive + 8) == 0x3001);
 	assert(get32(wmi_passive + 72) == 0x21 && get32(wmi_passive + 80) == 1);
 	assert(get32(wmi_passive + 120) == 2447 && !get32(wmi_passive + 96));
 	done[28] = done[32] = 1;
 	done[29] = done[33] = 0xa0;
 	assert(survey_event(done, sizeof(done), &b) == 1);
+	done[16] = 1;
+	assert(survey_event(done, sizeof(done), &b) == 2);
+	done[16] = 8;
+	assert(survey_event(done, sizeof(done), &b) < 0);
+	done[24] = 143;
+	done[25] = 9;
+	assert(survey_event(done, sizeof(done), &b) == 3);
+	done[16] = 2;
 	for (i = 0; i < sizeof(done); i++)
 		assert(survey_event(done, i, &b) < 0);
 	for (i = 16; i < 40; i += 4) {
