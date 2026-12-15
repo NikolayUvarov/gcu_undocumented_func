@@ -292,7 +292,7 @@ fn indication(s: &mut Station<'_>, eth: &[u8], pn: u64) -> Vec<u8> {
     raw[4..10].copy_from_slice(&eth[..6]);
     raw[10..16].copy_from_slice(&AP);
     raw[16..22].copy_from_slice(&eth[6..12]);
-    let mut padded = vec![0, 0];
+    let mut padded = if pn == 2 { vec![] } else { vec![0, 0] };
     padded.extend_from_slice(eth);
     for (start, data) in [(74 * 4, &raw[..]), (PAYLOAD, &padded[..])] {
         for (i, chunk) in data.chunks(4).enumerate() {

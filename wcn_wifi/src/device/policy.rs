@@ -136,9 +136,17 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
         if code != *b"UZ" || !radio.station_services.regulatory_db { return Err(Error::Unsupported); }
         let mut cmd = [0; 16];
         WmiWriter::new(&mut cmd, COUNTRY).unwrap().tlv(607, b"\0\0\0\0UZ\0\0").unwrap();
-        self.command(&cmd)?;
         let mut packet = [0; BUF];
-        let n = self.response(COUNTRY, &mut packet)?;
+        let response = self.command(&cmd).and_then(|_| self.response(COUNTRY, &mut packet));
+        let n = match response {
+            Ok(n) => n,
+            Err(e) => {
+                // Do not let a late country reply confirm a subsequent request.
+                self.poison();
+                radio.transport_failed();
+                return Err(e);
+            }
+        };
         self.policy.confirm(&packet[..n], limits)?;
         radio.country = code;
         self.stage = "UZ";
@@ -163,8 +171,7 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
         WmiWriter::new(&mut cmd, 0x400c).unwrap().tlv(171, &[0, 0, 0, 0, 1, 0, 0, 0]).unwrap();
         self.command(&cmd[..16])?;
         let mut packet = [0; BUF];
-        let len = self.response(TPC, &mut packet)?;
-        let result = power_reply(&packet[..len], ch, cap);
+        let result = self.response(TPC, &mut packet).and_then(|len| power_reply(&packet[..len], ch, cap));
         let n = wmi::station_stop(&mut cmd).map_err(|_| Error::Transport)?;
         self.command(&cmd[..n])?;
         self.vdev_ack(false)?;
