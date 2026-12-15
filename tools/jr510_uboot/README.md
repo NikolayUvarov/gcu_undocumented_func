@@ -80,8 +80,9 @@ and gateway parsers. Keep the resulting local images and logs private. Disk imag
 autoruns and MBR boots are refused with this option.
 
 The POCO test uses maintenance mode, `agent on` and one TCP grant to that endpoint for up to 365 days or
-10 GB per boot. The timer still ends the run. The policy allows only the ring log and update checks. The gateway still returns
-`unsupported` for a permitted check (750-EFF-0009).
+10 GB per boot. The timer still ends the run. The policy allows only the ring log and update checks. The exact `exec_v1` command
+`update check` calls updater 2.2 discovery. This Live profile supplies no update.txt and reports `no-source`.
+It does not borrow a channel from the operator's request (100005-MOB-0055).
 No package download, activation or remote reboot is allowed. The services keep private state in RAM and
 the agent can get a new identity at every boot. An actual heartbeat still requires a working network.
 Without the option, the volume builder adds no agent settings.
@@ -89,7 +90,7 @@ Without the option, the volume builder adds no agent settings.
 Run `python3 -B tools/jr510_uboot/test_live_effector.py` for packaging tests. With an AArch64 build,
 AAVMF, QEMU and OpenSSL installed, run `python3 -B tools/jr510_uboot/qemu_live_effector.py` from
 the repository root. It creates an ephemeral loopback peer, checks a heartbeat and a ring-log ACK,
-and verifies refusal of a Live update. It uses no operator configuration or vendor boot image.
+and checks both the missing owner source and refusal of a Live update. It uses no operator configuration or vendor boot image.
 
 ## A run with no hands (100005-MOB-0029)
 

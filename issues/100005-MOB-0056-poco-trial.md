@@ -16,6 +16,10 @@ Verify the record after flush and reopen. Keep a confirmed fallback available. S
 - The same staged record on writable media counts a try before launch. Cover confirmation after health and rollback after failure.
 - Verify the pre-boot write contract on a separate JR510 card before enabling a durable POCO update. No internal eMMC or Android slot changes.
 
+## Progress
+
+The loader now closes the flushed record and checks the exact bytes on reopening. A fallback with remaining tries reports incomplete accounting. Its cause needs the loader log. At a3d53bbb7 on LEG9 both architectures built for the changed components. The 202 host tests and three image layout tests passed. Four-CPU x86-64 QEMU booted A from a protected USB disk without changing the records, counted B on the same writable image and rolled back to A after the unconfirmed trial. The independent signed Effector suite confirmed B on a writable AHCI image. Neither case establishes an EFI writer on JR510.
+
 ## Related
 
 [UPD request](requests-UPD.md), [slots](../docs/update/slots.md), [discovery](100005-MOB-0055-poco-discovery.md).

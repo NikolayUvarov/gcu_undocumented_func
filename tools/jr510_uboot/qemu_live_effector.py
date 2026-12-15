@@ -101,6 +101,7 @@ def exercise(work, server):
             agent = server.beats[0]["agent_id"]
         print("PASS: pinned HTTPS heartbeat without an Authorization header")
         log = server.queue(agent, "collect_logs", {"path": "ring", "timeout_seconds": 60}, program="mind")
+        check = server.queue(agent, "exec_v1", {"command": "update check", "timeout_seconds": 60}, program="mind")
         update = server.queue(agent, "update_agent", {"version": 6, "size": 1, "sha256": hashlib.sha256(b"x").hexdigest(),
                                                      "tries": 3, "timeout_seconds": 1800}, program="MIND Core")
         with server.changed:
@@ -112,9 +113,12 @@ def exercise(work, server):
             ring = base64.b64decode(artifact["data"], validate=True)
             assert hashlib.sha256(ring).hexdigest() == artifact["sha256"]
             assert b"[INIT] MODE: MAINTENANCE" in ring
+            missing = server.results[check]
+            assert missing["status"] == "failed" and missing.get("error") == "no-source", missing
+            assert missing["stdout"] == "no owner source configured", missing
             assert server.results[update]["status"] == "failed"
         assert "NO UPDATE ON A LIVE BOOT" in vm.command("dmesg -s effector", raw=True)
-        print("PASS: ring log and checksum, refused Live update with no download")
+        print("PASS: ring log and checksum, no owner channel reported, refused Live update with no download")
     finally:
         vm.close()
 
