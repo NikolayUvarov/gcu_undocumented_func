@@ -356,3 +356,31 @@ fn late_country_reply_cannot_enable_a_later_transmit_request() {
     assert_eq!(device.io.sent, [0x3a001, 0x3a001]);
     assert!(!device.prepare(AP, 8));
 }
+
+#[test]
+fn power_probe_stops_with_ack_disabled_and_never_posts_an_htt_bank_or_peer() {
+    for fault in ["", "over-limit", "missing"] {
+        let (mut io, mut dma) = Fabric::new();
+        let mut htc = endpoint();
+        let mut queue = Queue::new();
+        let mut radio = enabled(&dma);
+        let mut device = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
+        device.io.fault = fault;
+        assert_eq!(device.check_power(&radio, 8), Err(Error::Refused));
+        device.set_country(&mut radio, *b"UZ", &[(8, 17, false), (1, 18, true)]).unwrap();
+        assert_eq!(device.check_power(&radio, 1), Err(Error::Refused));
+        let result = device.check_power(&radio, 8);
+        let info = device.check();
+        assert_eq!(info.status, Some(0));
+        assert!(info.country_matches && info.rules_2g == 1 && info.cap_dbm == 5);
+        assert_eq!(device.io.sent, [0x3a001, 0x4003, 0x5003, 0x400c, 0x5006]);
+        assert!(!device.bank && !device.started && !device.up && device.ap.is_none());
+        if fault.is_empty() {
+            result.unwrap();
+            assert_eq!((info.frequency, info.limit, info.chains), (2447, 10, 1));
+            assert_eq!(device.stage(), "TPC STOPPED");
+        } else {
+            assert!(result.is_err() && device.allowed().is_empty());
+        }
+    }
+}

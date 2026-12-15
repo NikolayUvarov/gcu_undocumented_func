@@ -51,6 +51,10 @@ The CE transport at 62f007c4e built for both targets and passed 197 host cases a
 
 The station permits passive scans on a subset of the four surveyed channels. A successful repeat publishes one scan-done event. The world profile (00) cannot transmit. The UZ trial requires firmware regulatory service 117 and a successful UZ channel-list reply, a compatible 20 MHz rule and a positive transmit limit from the station. A first trial is capped at 5 dBm or less. The operating-channel TPC report must match the expected single-chain profile before enabling hardware acknowledgements. The [WMI wire fields](https://android.googlesource.com/kernel/msm.git/+/7297e6bb4ffac9a2b91e42dc98511878e3eeeeb3/drivers/staging/fw-api/fw/wmi_unified.h) and [ath10k power units](https://github.com/torvalds/linux/blob/v6.12/drivers/net/wireless/ath/ath10k/mac.c) informed these checks. No regulatory response, applied EIRP or on-air traffic has been measured on the POCO. Check the service flag, country reply and power report on the handset before considering activation.
 
+On LEG9, 18fa3f88e passed 199 affected host cases after fast-test c42cef1af. The stricter 691e19799 passed 200 after 8cc7cea98, including refusal after a missing country reply and both aligned and unpadded frames. Both release targets built. These results concern the transport. The separate service integration and Live profiles need their own checks.
+
+For an opt-in receive-only run after a UZ reply, check_power requests the current frequency and power settings with hardware acknowledgements disabled, then stops the vdev. It creates neither an HTT bank nor a peer. A diagnostic result never substitutes for the fresh power check during a join. Do not conflate the regulatory service bit, acceptance of a country, a target-reported power value, and a measurement of radiated power.
+
 ## Related
 
 [NET request](requests-NET.md), [receive diagnostics](100005-MOB-0052-poco-htt-receive.md), [radio](../idl/wlanfm.wit).
