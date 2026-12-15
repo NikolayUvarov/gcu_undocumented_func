@@ -9,6 +9,8 @@
 #                       directory of the volume's files, or a MIND aarch64 disk image (.img)
 #   --modem-handoff FILE  start the pinned modem in RAM before a --stage --host-seed Live ISO (100005-MOB-0041)
 #   --wcn-input DIR    one private modem pair and two verified WLAN files for a passive Live survey
+#   --card-inspect      read the dedicated MIND card prefix through U-Boot and return to stock fastboot
+#   --card-boot EFI     one session from a provisioned test card, with fresh time and entropy
 #   --host-seed        one fresh seed from this trusted PC for a staged ISO (100005-MOB-0049)
 #   --effector-config FILE  opt into the pinned, token-free POCO Live agent (100005-MOB-0048)
 #   --minutes N         MIND restarts after N minutes, into fastboot (default 10; 0: it stays, and coming back needs hands)
@@ -57,6 +59,8 @@ die() { echo "run-on-phone: $*" >&2; exit 1; }
 SOURCE="$1"; shift
 EFFECTOR_CONFIG=""
 CHECK_CATALOG=""
+CARD_MODE=""
+ROOT_EFI=""
 HOST_SEED=0
 MODEM_HANDOFF=
 WCN_INPUT=
@@ -65,6 +69,8 @@ SD=0; USBHOST=0; GADGET=""; STAGE=0; LOG=0; FETCH_ONLY=0; SWAP=0; SWAP_MINUTES=9
 [[ $SOURCE == --fetch-log ]] && { FETCH_ONLY=1; LABEL=log; }
 while (($#)); do
     case "$1" in
+        --card-inspect) [[ -z $CARD_MODE ]] || die "choose one card operation"; CARD_MODE=inspect; shift ;;
+        --card-boot) [[ -z $CARD_MODE ]] || die "choose one card operation"; CARD_MODE=boot; ROOT_EFI="$(realpath "${2:?}")"; shift 2 ;;
         --check-catalog) CHECK_CATALOG="$(realpath "${2:?}")"; shift 2 ;;
         --effector-config) EFFECTOR_CONFIG="$(realpath "${2:?}")"; shift 2 ;;
         --minutes) MINUTES="${2:?}"; shift 2 ;;
@@ -93,6 +99,14 @@ if [[ -n $WCN_INPUT ]]; then
     [[ -n $MODEM_HANDOFF && -d $WCN_INPUT && -z $AUTORUN ]] && ((MINUTES > 0)) ||
         die "--wcn-input requires --modem-handoff and timed return"
 fi
+if [[ -n $CARD_MODE ]]; then
+    (( !STAGE && !FETCH_ONLY && !LOG && !HOST_SEED && !SWAP && !BUILD_ONLY && !USBHOST && !SD )) &&
+        [[ -z $MODEM_HANDOFF$AUTORUN$EFFECTOR_CONFIG$CHECK_CATALOG$GADGET$UBOOT && $MODE = iso ]] ||
+        die "card mode is exclusive and never flashes a partition"
+    [[ $CARD_MODE != boot || -f $ROOT_EFI ]] || die "missing card loader"
+    GADGET=60
+    MINUTES=20
+fi
 if [[ -n $MODEM_HANDOFF ]]; then
     ((HOST_SEED && STAGE && LOG && !USBHOST && !SWAP)) || die "--modem-handoff requires --stage --host-seed --log on the PC cable"
     [[ -f $MODEM_HANDOFF && $(sha256sum "$MODEM_HANDOFF" | cut -d' ' -f1) == f8c793bd685c25b318010365d75e4ccfb998d205d8e384db7a27b4d94a14a8f1 ]] ||
@@ -116,7 +130,9 @@ mkdir "$RUN" || die "run directory already exists"
 OUT_LOG="$RUN/log"
 say() { echo "[$(date -u +%H:%M:%S)] $*" | tee -a "$OUT_LOG"; }
 
-if ((FETCH_ONLY)); then
+if [[ -n $CARD_MODE ]]; then
+    printf '{"card_mode":"%s"}\n' "$CARD_MODE" > "$RUN/vendor_boot-mind.json"
+elif ((FETCH_ONLY)); then
     echo '{"fetch_only": 1}' > "$RUN/vendor_boot-mind.json"
 else
 say "building the volume from $SOURCE"
@@ -258,7 +274,9 @@ if [[ -n $UBOOT ]]; then
     say "writing boot_a: $UBOOT ($(sha256sum "$UBOOT" | cut -c1-16)…)"
     fb flash boot_a "$UBOOT" 2>&1 | tr -d '\r' | tee -a "$OUT_LOG"
 fi
-if ((STAGE)); then
+if [[ -n $CARD_MODE ]]; then
+    say "card $CARD_MODE: leaving all flash partitions untouched"
+elif ((STAGE)); then
     say "nothing written to vendor_boot_a: the volume goes to U-Boot's own fastboot"
 else
     say "writing vendor_boot_a: $(sha256sum "$RUN/vendor_boot-mind.img" | cut -c1-16)…"
@@ -291,6 +309,18 @@ if ((STAGE || GADGET)); then
         say "U-Boot's fastboot after $((SECONDS - started)) s; its console in uboot-console.txt"
         record "uboot_fastboot_s=$((SECONDS - started))"
         uboot_console
+        if [[ -n $CARD_MODE ]]; then
+            card_args=("$FASTBOOT")
+            [[ $CARD_MODE == boot ]] && card_args+=(--boot "$ROOT_EFI")
+            card_result=0
+            python3 -B "$HERE/sd_session.py" "${card_args[@]}" 2>&1 | tee -a "$OUT_LOG" || card_result=1
+            if [[ $CARD_MODE == inspect || $card_result != 0 ]]; then
+                fb oem run:mind_fastboot >> "$OUT_LOG" 2>&1 || true
+                wait_fastboot 120 frost || exit 2
+                say "back in stock fastboot after card inspection"
+                exit "$card_result"
+            fi
+        fi
         if ((LOG)); then
             # What the warm resets kept from before this run: the last run's log, if any (100005-MOB-0031).
             fb oem run:mind_log stage 2>&1 | tr -d '\r' >> "$OUT_LOG" || true
@@ -340,6 +370,7 @@ if ((STAGE || GADGET)); then
         fi
         fb continue 2>&1 | tr -d '\r' | tee -a "$OUT_LOG"
     else
+        [[ -z $CARD_MODE ]] || die "U-Boot did not appear for the card session"
         ((STAGE)) && die "U-Boot's own fastboot did not come: the volume was not sent (is vendor_boot_a's gadget word set?)"
         say "U-Boot's own fastboot did not come within 120 s; MIND starts from vendor_boot_a"
     fi
