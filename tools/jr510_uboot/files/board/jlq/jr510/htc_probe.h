@@ -64,7 +64,7 @@ static int htc_wmi_event(const u8 *p, u32 n, u8 ep)
 
 static bool htc_credit_only(const u8 *p, u32 n, u8 ep)
 {
-	return n == 16 && p[0] == ep && (p[1] & 2) && p[4] == 8 && get16(p + 2) == 8 &&
+	return n == 16 && (!p[0] || p[0] == ep) && (p[1] & 2) && p[4] == 8 && get16(p + 2) == 8 &&
 	       p[8] == 1 && p[9] == 4 && p[12] == ep;
 }
 
@@ -74,7 +74,7 @@ static bool survey_credit(const u8 *p, u32 n, bool *credit)
 	u32 off;
 	bool next = *credit;
 
-	if (n < 8 || n > 2048 || p[0] != 1 || get16(p + 2) != n - 8)
+	if (!htc_credit_only(p, n, 1) && (n < 8 || n > 2048 || p[0] != 1 || get16(p + 2) != n - 8))
 		return false;
 	if (!(p[1] & 2))
 		return true;
