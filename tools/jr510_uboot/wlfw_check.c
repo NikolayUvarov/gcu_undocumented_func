@@ -35,6 +35,16 @@ static void check_survey(void)
 
 	u8 grant[16] = {0, 2, 8, 0, 8, 0, 0, 0, 1, 4, 0, 0, 1, 1, 0, 0};
 
+	u8 version[12] = {2, 0, 4, 0, 0, 0, 0, 0, 0, 11, 3, 0};
+
+	assert(sizeof(htt_version) == 12 && htt_version[0] == 2 && get16(htt_version + 2) == 4);
+	assert(!get32(htt_version + 8));
+	assert(htt_reply(version, 12) && !htt_reply(version, 11));
+	version[10] = 4;
+	assert(!htt_reply(version, 12));
+	version[10] = 2;
+	version[0] = 1;
+	assert(!htt_reply(version, 12));
 	assert(survey_credit(grant, 16, &credit) && credit);
 	credit = false;
 	grant[12] = 2;
