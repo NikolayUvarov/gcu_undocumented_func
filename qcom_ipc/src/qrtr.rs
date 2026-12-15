@@ -101,6 +101,7 @@ pub enum Error {
     Truncated,
     BadVersion(u32),
     BadCtrlType(u32),
+    PeerClosed,
     TableFull,
 }
 

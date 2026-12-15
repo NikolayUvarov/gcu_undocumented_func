@@ -214,7 +214,7 @@ fn main(_info: &'static BootInfo) {
         }
         pages = private;
         let window = modem_ram::Transfer(CeMemory(dma));
-        let Some(copy) = qcom_ipc::rmtfs::Storage::new(snapshot.as_slice(), pages.as_mut_slice(), window) else {
+        let Some(copy) = qcom_ipc::rmtfs::Storage::jr510_mpss(snapshot.as_slice(), pages.as_mut_slice(), window) else {
             mind::println!("{} MODEM RAM SHAPE REFUSED: NOT DRIVEN", TAG);
             return;
         };
@@ -463,8 +463,8 @@ fn main(_info: &'static BootInfo) {
                 if len > scratch.rx_copy.len() { continue; }
                 scratch.rx_copy[..len].copy_from_slice(&mpss_glink.last_rx()[..len]);
                 let incoming = services.receive(&scratch.rx_copy[..len], &mut scratch.replies);
-                if incoming.is_err() {
-                    mind::println!("{} W5: QRTR STORAGE REPLY FAILED", TAG);
+                if let Err(e) = incoming {
+                    mind::println!("{} W5: QRTR STORAGE STOPPED {:?}", TAG, e);
                     return;
                 }
                 if let Ok(Some(RxEvent::Data { src_node, src_port, dst_port, payload, .. })) = incoming {

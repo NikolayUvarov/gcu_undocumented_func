@@ -35,14 +35,21 @@ impl<'a> Services<'a> {
 
     /// Consume storage requests here and leave the other application endpoints to their own state machines.
     pub fn receive<'b>(&mut self, wire: &'b [u8], replies: &mut Replies) -> Result<Option<RxEvent<'b>>, qrtr::Error> {
+        // Validate the dedicated MPSS edge before HELLO or BYE can change the session.
+        let Ok((hdr, body)) = qrtr::decode_packet(wire) else { return Ok(None); };
+        let broadcast = hdr.pkt_type != qrtr::PKT_DATA && hdr.dst_node == qrtr::NODE_BCAST;
+        if hdr.src_node != 0 || (hdr.dst_node != LOCAL_NODE_AP && !broadcast) { return Ok(None); }
+        let end = qrtr::HEADER_SIZE + body.len();
+        if wire.len() != end && wire.len() != ((end + 3) & !3) { return Ok(None); }
         let Ok(event) = self.router.on_rx(wire) else { return Ok(None); };
-        let RxEvent::Data { src_node, src_port, dst_node, dst_port, payload } = event else { return Ok(None); };
-        if dst_node != LOCAL_NODE_AP || src_node != 0 { return Ok(None); }
+        if self.storage.is_some() && matches!(event, RxEvent::Control(qrtr::CtrlMsg::Bye | qrtr::CtrlMsg::Exit)) {
+            self.storage = None;
+            return Err(qrtr::Error::PeerClosed);
+        }
+        let RxEvent::Data { src_node, src_port, dst_port, payload, .. } = event else { return Ok(None); };
         if dst_port != STORAGE_PORT { return Ok(Some(event)); }
         let Some(storage) = self.storage.as_deref_mut() else { return Ok(None); };
         if self.router.remote_node() != Some(src_node) { return Ok(None); }
-        let end = qrtr::HEADER_SIZE + payload.len();
-        if wire.len() != end && wire.len() != ((end + 3) & !3) { return Ok(None); }
         // A full reply queue must never turn into an unacknowledged change to a modem volume.
         if replies.full() { return Err(qrtr::Error::TableFull); }
         let mut out = [0; RESPONSE];

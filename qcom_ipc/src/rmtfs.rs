@@ -20,11 +20,17 @@ pub trait Window {
     fn write(&mut self, offset: usize, input: &[u8]);
 }
 
+#[derive(Clone, Copy)]
+enum Owner {
+    Port(Option<u32>),
+    Jr510Mpss,
+}
+
 pub struct Storage<'a, W> {
     ram: &'a mut [u8],
     window: W,
     base: u32,
-    peer: Option<u32>,
+    owner: Owner,
     open: [bool; 2],
     allocated: bool,
 }
@@ -53,10 +59,17 @@ impl<'a, W: Window> Storage<'a, W> {
             ram: scratch,
             window,
             base: base as u32,
-            peer: None,
+            owner: Owner::Port(None),
             open: [false; 2],
             allocated: false,
         })
+    }
+
+    /// Only for a dedicated JR510 MPSS link where node zero changes its reply port on each RPC.
+    pub fn jr510_mpss(snapshot: &[u8], scratch: &'a mut [u8], window: W) -> Option<Self> {
+        let mut storage = Self::new(snapshot, scratch, window)?;
+        storage.owner = Owner::Jr510Mpss;
+        Some(storage)
     }
 
     /// Refuse a changed owner, trailing data and insufficient reply space before touching any storage.
@@ -67,7 +80,7 @@ impl<'a, W: Window> Storage<'a, W> {
             || node != 0
             || port == 0
             || port >= crate::qrtr::PORT_CTRL
-            || self.peer.is_some_and(|p| p != port)
+            || matches!(self.owner, Owner::Port(Some(p)) if p != port)
         {
             return Err(qmi::Error::MalformedTlv);
         }
@@ -115,7 +128,11 @@ impl<'a, W: Window> Storage<'a, W> {
                 b"/boot/modem_fs2" => 1,
                 _ => return Err(INTERNAL),
             };
-            self.peer = Some(port);
+            match &mut self.owner {
+                Owner::Port(peer) => *peer = Some(port),
+                Owner::Jr510Mpss if self.open[slot] => return Err(INTERNAL),
+                Owner::Jr510Mpss => {}
+            }
             self.open[slot] = true;
             return Ok(Reply::Caller(slot as u32 + 1));
         }

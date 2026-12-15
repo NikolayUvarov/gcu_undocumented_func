@@ -286,3 +286,17 @@ Separate U-Boot diagnostics on the same handset with the same wireless firmware 
 | 023717Z-mob41-w7-snapshot02 | d54e561c | fs1 and fs2 only | off | DMS match, WMI READY, HTT 3.109, 28 beacons |
 
 The last run supplied only the two 3 MiB modem volumes from this phone. Unused storage regions were zeroed in a temporary copy. Use this smaller input for the first MIND experiment. Blank storage cannot supply the required address on this fixture. Do not manufacture an address or persist modem writes. The observations cover four passive 2.4 GHz channels only (1, 6, 8 and 11).
+
+## Per-request modem ports (2026-12-15)
+
+Three U-Boot experiments on the same phone with the fs1/fs2 RAM input and no MEMSHARE narrowed the storage boundary.
+
+| Local run (UTC) | Source | Result |
+| --- | --- | --- |
+| 025559Z-mob41-w7-snapshot03 | 54ea99402 | Single port refused the second OPEN |
+| 025850Z-mob41-w7-snapshot04 | e5214b6b4 | Per-volume port refused ALLOC |
+| 030142Z-mob41-w7-snapshot05 | e421fcd90 | Node zero, reply to each source port, DMS match, WMI READY, HTT 3.109, 28 beacons |
+
+The last image (SHA-256 `da5e969d34a72dab382f195ffe75ce3d577f89786181521a5610fb23f701a9c1`) used the dedicated modem link. OPEN used ports 9 and 10, ALLOC used 12, reads used 13, 14 and 15, RAM writes used 18, 22 and 83. These are observations, never a list of allowed ports. The C probe received passive frames only. No credentials, modem data or network identifiers are in the fixture.
+
+In a separate Live run (030634Z-mob41-efi-mind02) the same U-Boot authenticated the modem before MIND. This path carried no private storage. The 1ffac3d6f bench volume again reported ten device nodes, no shared pages, fresh boot entropy and a closed 14,054-byte kernel block after normal restart. The log still showed `wlan NOT STARTED: NO DEVICE` and `NoNetwork` from the enabled agent. This run does not establish a working MIND station, modem continuity after exit from firmware or any network update. The phone returned to stock fastboot.
