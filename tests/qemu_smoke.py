@@ -25835,6 +25835,15 @@ def boot_suite(args, disk):
             return output + log
         finally:
             vm.close()
+    # Protect the whole device, including directory entries, then use the same bytes with writes enabled.
+    def removable(image, protected):
+        vm = VM(args, str(image), usb=True, raw=True, snapshot=False, prompt=False, drive=",readonly=on" if protected else "")
+        try:
+            return vm.expect(boot_slots_check.STARTED, timeout=90).replace("\r", "")
+        finally:
+            vm.close()
+    with tempfile.TemporaryDirectory(prefix="mind-tries-") as temp:
+        boot_slots_check.removable_trial(removable, Path(temp), disk)
     with tempfile.TemporaryDirectory(prefix="mind-slots-") as temp:
         boot_slots_check.run(boot_image, temp, disk, "x86", args.updater_elf)
     # 351-UPD-0010: a slot's own loader, started by the loader at EFI/BOOT/.

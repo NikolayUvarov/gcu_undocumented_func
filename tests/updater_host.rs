@@ -61,6 +61,23 @@ fn the_newer_record_is_the_bootloaders() {
 }
 
 #[test]
+fn protected_trial_is_distinct_from_a_spent_or_running_trial() {
+    for slot in [b'A', b'B'] {
+        let initial = [Some(rec(1, slot, 0, 0, true)), None];
+        let staged = after(initial, trial_of_other(initial, slot, 1).unwrap());
+        let (_, record) = newest(staged).unwrap();
+        assert!(plan::incomplete_trial(record, slot, false));
+        assert!(!plan::incomplete_trial(record, 0, false));
+        assert!(!plan::incomplete_trial(record, other(slot), true));
+        assert!(!plan::incomplete_trial(Record { confirmed: true, ..record }, slot, false));
+        assert!(!plan::incomplete_trial(Record { fallback: 0, ..record }, slot, false));
+        let counted = after(staged, slots::plan(staged).write.unwrap());
+        assert!(!plan::incomplete_trial(newest(counted).unwrap().1, slot, false));
+        assert_eq!(slots::plan(counted).order, [slot, 0]);
+    }
+}
+
+#[test]
 fn an_update_boots_the_other_slot_on_trial_then_the_bootloader_counts_it() {
     // Slot A confirmed in BOOT0, as boot_slots.py layout leaves it; BOOT1 empty.
     let records = [Some(rec(1, b'A', 0, 0, true)), None];
