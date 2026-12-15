@@ -538,7 +538,8 @@ impl Startup {
                 match (id, tag) {
                     // vdev zero, request zero, start (not restart), firmware status OK.
                     (wmi::WMI_VDEV_START_RESP_EVENTID, 40)
-                        if run.tune == Tune::Starting && head == [0; 16] && !extra =>
+                        if run.tune == Tune::Starting && !extra
+                            && matches!(head.len(), 16 | 44) && head[..16] == [0; 16] =>
                     {
                         run.tune = Tune::Stop;
                     }
