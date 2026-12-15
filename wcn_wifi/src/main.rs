@@ -29,13 +29,13 @@ use jr510::{
 };
 use qcom_ipc::glink::{Error as GlinkError, Event as GlinkEvent, Glink, JR510_IPCRTR_INTENTS};
 use qcom_ipc::glink_rpm;
-use qcom_ipc::glink_smem::{self, DEFAULT_FIFO_SIZE};
+use qcom_ipc::glink_smem;
 use qcom_ipc::qrtr::RxEvent;
 use qcom_ipc::rpm::{self, Request as RpmRequest};
 use qcom_ipc::servloc::{self, ServLoc};
 use qcom_ipc::shm::{Doorbell, Shared};
-use qcom_ipc::smem::{Smem, TcsrMutex, HOST_APPS, HOST_MODEM, ITEM_SMP2P_APPS_TO_MODEM, ITEM_SMP2P_MODEM_TO_APPS};
-use qcom_ipc::smp2p::{InboundChange, Smp2p, ITEM_SIZE as SMP2P_SIZE};
+use qcom_ipc::smem::{Smem, TcsrMutex};
+use qcom_ipc::smp2p::Smp2p;
 use qcom_ipc::tftp::{self, FileStore, TftpServer};
 use wlfw::{Stage as WlfwStage, WlfwClient};
 
@@ -224,7 +224,8 @@ fn main(_info: &'static BootInfo) {
         }
         let mut acked = false;
         for _ in 0..500 {
-            if let Ok(Some(GlinkEvent::Data { .. })) = rpm_glink.poll_one(&mut rpm_link) {
+            if let Ok(Some(GlinkEvent::Data { lcid, .. })) = rpm_glink.poll_one(&mut rpm_link) {
+                if lcid != rpm_ch { continue; }
                 if let Ok(resp) = rpm::decode_response(rpm_glink.last_rx()) {
                     if resp.msg_id == msg_id {
                         if resp.is_ok() { acked = true; }
@@ -251,27 +252,35 @@ fn main(_info: &'static BootInfo) {
         mind::println!("{} W5: SMEM v{} READY (socinfo fmt={:#x} id={} ver={:#x})", TAG, smem.version, soc.format, soc.id, soc.version);
     }
     let mut tcsr = TcsrMutex::new(MmioShared(tcsr_mmio), TCSR_SMEM_LOCK_OFFSET, TCSR_AP_PROC_ID);
-    let Ok(fifos) = glink_smem::setup_fifos(&mut smem, &mut tcsr, HOST_MODEM, DEFAULT_FIFO_SIZE, 1000) else {
-        mind::println!("{} W5: FAILED TO ALLOCATE/ADOPT GLINK-SMEM FIFOS", TAG);
+    let started = mind::time::uptime_ms();
+    let (fifos, out, input) = loop {
+        match glink_smem::claim_jr510(&mut smem, &mut tcsr) {
+            Ok(Some(items)) => break items,
+            Ok(None) if mind::time::uptime_ms().wrapping_sub(started) < 2000 => { mind::time::sleep(10); }
+            Ok(None) => {
+                mind::println!("{} W5: MPSS SMEM NOT READY AFTER 2 S", TAG);
+                return;
+            }
+            Err(e) => {
+                mind::println!("{} W5: MPSS HANDOFF REFUSED {:?}, RESET REQUIRED", TAG, e);
+                return;
+            }
+        }
+    };
+    let bell = MmioBell { apcs: &apcs_mmio, bit: APCS_BIT_MPSS_SMP2P };
+    let Ok(mut smp) = Smp2p::jr510(&mut smem.shm, out, input, bell) else {
+        mind::println!("{} W5: MPSS SMP2P SETUP FAILED, RESET REQUIRED", TAG);
         return;
     };
-
-    let smp_in = smem.get(HOST_APPS, HOST_MODEM, ITEM_SMP2P_MODEM_TO_APPS).ok().flatten().map(|i| i.offset);
-    let mut smp = smem.alloc(&mut tcsr, HOST_APPS, HOST_MODEM, ITEM_SMP2P_APPS_TO_MODEM, SMP2P_SIZE, 1000).ok().and_then(|out| {
-        let mut s = Smp2p::init(&mut smem.shm, out.offset, smp_in, HOST_APPS, HOST_MODEM, MmioBell { apcs: &apcs_mmio, bit: APCS_BIT_MPSS_SMP2P }).ok()?;
-        let _ = s.add_outbound(&mut smem.shm, b"master-kernel");
-        // Live JR510 boot (`mob41-w5j-wlfw`) requires SMP2P "ipa"=0x1 so modem ipa_dl does not watchdog-reset.
-        if let Ok(ipa) = s.add_outbound(&mut smem.shm, b"ipa") {
-            let _ = s.update_outbound(&mut smem.shm, ipa, 0x1, 0);
-        }
-        Some(s)
-    });
 
     // Single-threaded service owns SCRATCH exclusively for the rest of its lifetime.
     let scratch = unsafe { &mut *core::ptr::addr_of_mut!(SCRATCH) };
     let mpss_glink = scratch.mpss_glink.write(Glink::new(false));
     let mut mpss_link = glink_smem::open_link(smem.shm, fifos, MmioBell { apcs: &apcs_mmio, bit: APCS_BIT_MPSS_GLINK });
-    let _ = mpss_glink.start(&mut mpss_link);
+    if let Err(e) = mpss_glink.start(&mut mpss_link) {
+        mind::println!("{} W5: MPSS GLINK FAILED {:?}, RESET REQUIRED", TAG, e);
+        return;
+    }
 
     // No RMTFS advertisement until KRN grants the private snapshot and guarded modem window.
     let Ok(mut services) = services::Services::new(None) else { return; };
@@ -292,10 +301,14 @@ fn main(_info: &'static BootInfo) {
     let mut control = [0u8; 64];
     let mut control_len = 0;
     let mut ipcrtr_ch: Option<u16> = None;
-    let mut smp_changes = [InboundChange { name: [0; 16], name_len: 0, old: 0, new: 0 }; 4];
 
     mind::println!("{} W5/W6: POLLING MPSS GLINK, QRTR, SERVLOC, TFTP AND WLFW", TAG);
     loop {
+        smp.poll(&mut mpss_link.shm, &mut []);
+        if smp.jr510_fatal() {
+            mind::println!("{} W5: MPSS OR WLAN FATAL, RESET REQUIRED", TAG);
+            return;
+        }
         if scratch.startup.state == startup::State::Running {
             if let Some(dev) = ce_device.as_deref_mut() {
                 match scratch.startup.poll(&mut dev.io, &mut dev.memory, mind::time::uptime_ms()) {
@@ -322,15 +335,6 @@ fn main(_info: &'static BootInfo) {
                 return;
             }
         }
-        if let Some(ref mut s) = smp {
-            let n = s.poll(&mut mpss_link.shm, &mut smp_changes);
-            for ch in &smp_changes[..n] {
-                if ch.name_bytes() == b"wlan" && (ch.raised() & 0b11) != 0 {
-                    mind::println!("{} SMP2P WLAN CRASH/FATAL BIT RAISED: {:#x}", TAG, ch.new);
-                }
-            }
-        }
-
         if let Some(ch) = ipcrtr_ch.filter(|&c| mpss_glink.is_channel_open(c) && !mpss_glink.tx_busy()) {
             // A missing GLINK intent leaves the exact packet queued until the modem grants space.
             if control_len == 0 {

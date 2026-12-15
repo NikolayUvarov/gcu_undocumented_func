@@ -175,11 +175,17 @@ impl<S: Shared> Smem<S> {
 
     /// Scans the uncached area of `part` for `item_id`.
     pub fn get_in_partition(&self, part: Partition, item_id: u16) -> Result<Option<ItemSlice>, Error> {
-        if part.size < PART_HEADER_SIZE { return Err(Error::NoPartition); }
+        if part.size < PART_HEADER_SIZE || part.offset % 8 != 0 ||
+            part.offset.checked_add(part.size).is_none_or(|end| end > self.shm.len()) {
+            return Err(Error::NoPartition);
+        }
         let magic = self.shm.read32(part.offset);
         if magic != PART_MAGIC { return Err(Error::BadPartitionMagic(magic)); }
         let free_uncached = self.shm.read32(part.offset + 12) as usize;
-        let limit = free_uncached.min(part.size);
+        if free_uncached < PART_HEADER_SIZE || free_uncached > part.size || free_uncached % 8 != 0 {
+            return Err(Error::CorruptItem(free_uncached));
+        }
+        let limit = free_uncached;
         let mut cursor = PART_HEADER_SIZE;
         while cursor + ITEM_HEADER_SIZE <= limit {
             let base = part.offset + cursor;
@@ -193,7 +199,9 @@ impl<S: Shared> Smem<S> {
             let padding_hdr = (pad >> 16) as usize;
             let payload_off = cursor.checked_add(ITEM_HEADER_SIZE).and_then(|v| v.checked_add(padding_hdr)).ok_or(Error::CorruptItem(cursor))?;
             let next = payload_off.checked_add(padded_size).ok_or(Error::CorruptItem(cursor))?;
-            if next > limit { return Err(Error::CorruptItem(cursor)); }
+            if next > limit || payload_off % 8 != 0 || padded_size % 8 != 0 || padding_data > padded_size {
+                return Err(Error::CorruptItem(cursor));
+            }
             if item == item_id {
                 let logical = padded_size.saturating_sub(padding_data);
                 return Ok(Some(ItemSlice {
@@ -205,6 +213,7 @@ impl<S: Shared> Smem<S> {
             }
             cursor = next;
         }
+        if cursor != limit { return Err(Error::CorruptItem(cursor)); }
         Ok(None)
     }
 
@@ -247,7 +256,7 @@ impl<S: Shared> Smem<S> {
         result
     }
 
-    fn alloc_locked(&mut self, part: Partition, item_id: u16, size: usize) -> Result<ItemSlice, Error> {
+    pub(crate) fn alloc_locked(&mut self, part: Partition, item_id: u16, size: usize) -> Result<ItemSlice, Error> {
         if let Some(existing) = self.get_in_partition(part, item_id)? {
             return Ok(existing);
         }

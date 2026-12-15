@@ -150,6 +150,12 @@ The diagnostic has its own CE progress and total deadlines. On a transport error
 
 Do not attach the model Ethernet framing to the station. Hardware data needs HTT indications and actual buffer ownership, association and key installation. The MIND service has not run with the radio on this phone yet.
 
+### Fresh modem transport after the verifier (2026-12-15)
+
+On the JR510 the driver now waits up to two seconds for the modem-owned descriptor, inbound FIFO and SMP2P item in the AP/modem partition. It checks the item lengths and published header under TCSR lock 3. It refuses a previous AP owner, active indices or insufficient space before allocating outbound items 428 and 479. Both AP signals including IPA ready are present at the first notification. A fatal signal on the modem or WLAN stops polling before the next copy-engine step. This relies on KRN enforcing a single owner and retaining any DMA grant through reset. It cannot take over a running bootloader session.
+
+The host model uses the offsets and header values from the separate EFI return experiment in [MOB-0041](100005-MOB-0041-poco-c40-own-wifi.md). The Rust service still needs verification on hardware.
+
 ## Acceptance criteria
 
 - [x] Each protocol layer has host tests against a model of its remote side (`tests/qcom_*_host.rs`, `tests/wcn_*_host.rs`), auto-run by `scripts/host_tests.sh`.

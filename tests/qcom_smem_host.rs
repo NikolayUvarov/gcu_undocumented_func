@@ -262,3 +262,89 @@ fn smp2p_ssr_ack_and_wlan_crash_bits() {
     assert_eq!(changes[0].name_bytes(), b"master-kernel");
     assert_eq!(changes[0].raised(), 1);
 }
+
+fn modem_header(smem: &mut Smem<Mem>) -> usize {
+    let input = smem.get(HOST_APPS, HOST_MODEM, ITEM_SMP2P_MODEM_TO_APPS).unwrap().unwrap().offset;
+    for (i, w) in [0x504d_5324, 0x101, 1, 16, 0].iter().enumerate() {
+        smem.shm.write32(input + 4 * i, *w);
+    }
+    input
+}
+
+#[test]
+fn jr510_claim_waits_for_the_modem_and_publishes_ipa_in_the_first_notification() {
+    let (mem, tcsr) = build_pil4_smem();
+    let mut smem = Smem::open(mem.clone_handle()).unwrap();
+    let mut lock = TcsrMutex::new(tcsr.clone_handle(), 12, 1);
+    let before = mem.0.borrow().clone();
+    assert_eq!(glink_smem::claim_jr510(&mut smem, &mut lock), Ok(None));
+    assert_eq!(*mem.0.borrow(), before);
+    let expected = modem_header(&mut smem);
+    tcsr.force_owner(3, 2);
+    assert_eq!(glink_smem::claim_jr510(&mut smem, &mut lock), Ok(None));
+    assert_eq!(tcsr.read32(12), 2);
+    tcsr.force_owner(3, 0);
+    let (fifos, out, input) = glink_smem::claim_jr510(&mut smem, &mut lock).unwrap().unwrap();
+    assert_eq!((fifos.desc_offset, fifos.tx.data, out, input), (0x153060, 0x158380, 0x158218, expected));
+    assert_eq!(input, 0x1570a0);
+    assert_eq!(tcsr.read32(12), 0);
+    let bell = Bell::new();
+    let mut ap = Smp2p::jr510(&mut smem.shm, out, input, bell.clone()).unwrap();
+    assert_eq!(bell.count(), 1);
+    assert_eq!(mem.read32(out + 12), 0x20010);
+    assert_eq!(&mem.0.borrow()[out+20..out+33], b"master-kernel");
+    assert_eq!(&mem.0.borrow()[out+40..out+44], b"ipa\0");
+    assert_eq!(mem.read32(out + 56), 1);
+    let owned = mem.0.borrow().clone();
+    assert_eq!(glink_smem::claim_jr510(&mut smem, &mut lock), Err(glink_smem::Error::AlreadyOwned));
+    assert_eq!(*mem.0.borrow(), owned);
+    let mut md = Smp2p::init(&mut smem.shm, input, Some(out), HOST_MODEM, HOST_APPS, Bell::new()).unwrap();
+    let slave = md.add_outbound(&mut smem.shm, b"slave-kernel").unwrap();
+    md.update_outbound(&mut smem.shm, slave, 6, 0).unwrap();
+    for i in 1..5 {
+        let e = md.add_outbound(&mut smem.shm, &[b'a' + i]).unwrap();
+        md.update_outbound(&mut smem.shm, e, 1, 0).unwrap();
+    }
+    let wlan = md.add_outbound(&mut smem.shm, b"wlan").unwrap();
+    ap.poll(&mut smem.shm, &mut []);
+    assert!(!ap.jr510_fatal());
+    md.update_outbound(&mut smem.shm, wlan, 2, 0).unwrap();
+    ap.poll(&mut smem.shm, &mut []);
+    assert!(ap.jr510_fatal());
+    md.update_outbound(&mut smem.shm, wlan, 0, 2).unwrap();
+    md.update_outbound(&mut smem.shm, slave, 1, 0).unwrap();
+    ap.poll(&mut smem.shm, &mut []);
+    assert!(ap.jr510_fatal());
+}
+
+#[test]
+fn jr510_claim_does_not_create_remote_items_or_adopt_live_fifos() {
+    for (offset, value, wait) in [
+        (0x15300c, 0x20, true), (0x15300c, 0x4090, true), (0x15300c, 0x5207, false),
+        (0x153010, 0x6000, false), (0x153060, 8, false), (0x15306c, 0x4000, false),
+        (0x157098, 8, false), (0x157098, 1 << 16, false), (0x1570a8, 0x10000, false),
+        (0x1570ac, 0x110010, false), (0x153004, 0x20000, false),
+    ] {
+        let (mem, tcsr) = build_pil4_smem();
+        let mut smem = Smem::open(mem.clone_handle()).unwrap();
+        let mut lock = TcsrMutex::new(tcsr.clone_handle(), 12, 1);
+        modem_header(&mut smem);
+        smem.shm.write32(offset, value);
+        let before = mem.0.borrow().clone();
+        let result = glink_smem::claim_jr510(&mut smem, &mut lock);
+        if wait { assert_eq!(result, Ok(None)); } else { assert!(result.is_err(), "offset={offset:x}"); }
+        assert_eq!(*mem.0.borrow(), before);
+        assert_eq!(tcsr.read32(12), 0);
+    }
+}
+
+#[test]
+fn smp2p_rejects_overlapping_unaligned_and_wrapping_ranges_before_writing() {
+    let mut mem = Mem::new(1024);
+    let bell = Bell::new();
+    for (out, input) in [(0, 336), (2, 512), (0, 513), (usize::MAX - 3, 0), (0, usize::MAX - 3)] {
+        assert!(Smp2p::jr510(&mut mem, out, input, bell.clone()).is_err());
+    }
+    assert_eq!(bell.count(), 0);
+    assert!(mem.0.borrow().iter().all(|v| *v == 0));
+}
