@@ -59,13 +59,18 @@ class Touch(unittest.TestCase):
             with self.assertRaises(OSError):
                 panel.packet(self.tmp)
 
-    def mock_run(self, **settings):
+    def mock_run(self, radio=False, **settings):
         folder = self.tmp / str(len(list(self.tmp.iterdir())))
         folder.mkdir()
         shutil.copy(HERE / "run-on-phone.sh", folder)
         source = (HERE / "touch_files.py").read_text()
         for (_, old), (_, new) in zip(panel.FILES, self.pins):
             source = source.replace(old, new)
+        if radio:
+            for i, (name, size, old) in enumerate(panel.RADIO):
+                blob = bytes([i + 8]) * size
+                (self.tmp / name).write_bytes(blob)
+                source = source.replace(old, hashlib.sha256(blob).hexdigest())
         (folder / "touch_files.py").write_text(source)
         (folder / "powershell.exe").symlink_to("/bin/false")
         sudo = folder / "sudo"
@@ -93,15 +98,18 @@ case "$1" in
         esac
         printf '%s: %s\r\n' "$2" "$answer" >&2 ;;
     reboot) [[ $device == frost ]]; touch "$HOME/restarted" ;;
-    stage) [[ $device == jr510 && $(wc -c < "$2") == 237568 ]]; touch "$HOME/staged" ;;
-    oem) [[ $2 == board:touch-files && -f "$HOME/staged" ]]; touch "$HOME/installed" ;;
+    stage) [[ $device == jr510 && $(wc -c < "$2") == "${PACKET:-237568}" ]]; touch "$HOME/staged" ;;
+    oem) [[ $2 == "${ACTION:-board:touch-files}" && -f "$HOME/staged" ]]; touch "$HOME/installed" ;;
     continue) [[ -f "$HOME/installed" ]]; touch "$HOME/done" ;;
     *) exit 3 ;;
 esac
 ''')
         sudo.chmod(0o700)
         env = dict(HOME=str(folder), PATH=f"{folder}:/usr/bin:/bin", FASTBOOT="mockfb", **settings)
-        result = subprocess.run(["bash", folder / "run-on-phone.sh", ".", "--card-touch", self.tmp],
+        if radio:
+            env.update(PACKET="50520064", ACTION="board:radio-files")
+        option = "--card-radio-files" if radio else "--card-touch"
+        result = subprocess.run(["bash", folder / "run-on-phone.sh", ".", option, self.tmp],
                                 env=env, capture_output=True, timeout=10)
         self.assertNotIn(b"test012345", result.stdout + result.stderr)
         return folder, result
@@ -114,6 +122,31 @@ esac
             folder, result = self.mock_run(**settings)
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse((folder / "staged").exists())
+
+    def test_release(self):
+        header = (BOARD / "sd_release.h").read_text()
+        self.assertEqual(bytes.fromhex("".join(x[2] for x in panel.RADIO)),
+                         bytes(int(h, 16) for h in re.findall(r"0x([a-f0-9]{2}),", header)))
+        for name, size, digest in panel.RADIO:
+            self.assertIn(name, header)
+            self.assertIn(str(size), header)
+            producer = HERE / "run-on-phone.sh" if name == "modem.pil" else ROOT / "scripts/firmware/jr510.py"
+            self.assertIn(digest, producer.read_text())
+        folder, result = self.mock_run(radio=True, LIMIT="0x0302e000")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((folder / "done").exists())
+        folder, result = self.mock_run(radio=True, LIMIT="0x0003a000")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((folder / "staged").exists())
+        with self.assertRaises(ValueError):
+            panel.packet(self.tmp, True)
+
+    def test_release_fat(self):
+        model = self.tmp / "model"
+        subprocess.run(["cc", "-O1", "-Wall", "-Werror", "-fsanitize=address,undefined",
+                        "-fno-sanitize-recover=all", "-Wno-unused-function", HERE / "sd_release_check.c",
+                        "-o", model], check=True)
+        subprocess.run([model], capture_output=True, check=True)
 
     def test_disallow_multiple_devices(self):
         check = subprocess.CompletedProcess([], 0, "test012345\tfastboot\nsecond\tfastboot\n", "")
