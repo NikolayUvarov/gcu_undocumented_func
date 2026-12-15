@@ -75,3 +75,58 @@ static int rust_rpm_start(void)
 	printf("WCN Rust: W4 result=%u all_nine=%u\n", result, result ? 0 : 1);
 	return result ? -1 : 0;
 }
+
+int jr510_modem(void);
+void probe_bytes(const u8 *p, ulong n);
+u32 probe_share_read(bool lock, ulong at);
+void probe_share_write(bool lock, ulong at, u32 val);
+void probe_ring(u32 bit);
+
+void probe_bytes(const u8 *p, ulong n)
+{
+	printf("%.*s", (int)n, (const char *)p);
+}
+
+u32 probe_share_read(bool lock, ulong at)
+{
+	return rd(lock ? TCSR_MUTEX_3 : SMEM_BASE_DEFAULT + at);
+}
+
+void probe_share_write(bool lock, ulong at, u32 val)
+{
+	writel(val, (void *)(lock ? TCSR_MUTEX_3 : SMEM_BASE_DEFAULT + at));
+	dsb();
+}
+
+void probe_ring(u32 bit)
+{
+	dsb();
+	writel(BIT(bit), (void *)APCS_IPC);
+}
+
+static int rust_modem(ulong base, ulong size)
+{
+	static bool attempted;
+	phys_addr_t pool = 0xb7000000UL;
+	ulong len = SZ_64K + SZ_4K + SZ_256K;
+	int result;
+
+	if (attempted || base != SMEM_BASE_DEFAULT || size != SMEM_SIZE_DEFAULT ||
+	    CONFIG_FASTBOOT_BUF_ADDR != 0xb0000000UL || CONFIG_FASTBOOT_BUF_SIZE != 0x7000000 ||
+	    env_get_hex("filesize", 0) != 0x3b00000)
+		return -1;
+	attempted = true;
+	if (lmb_alloc_mem(LMB_MEM_ALLOC_ADDR, 0, &pool, len, LMB_NOMAP) || pool != 0xb7000000UL ||
+	    efi_add_memory_map(pool, len, EFI_RESERVED_MEMORY_TYPE) != EFI_SUCCESS)
+		return -1;
+	memset((void *)RMTFS_DMA_BASE, 0, RMTFS_DMA_SIZE);
+	flush_dcache_range(RMTFS_DMA_BASE, RMTFS_DMA_BASE + RMTFS_DMA_SIZE);
+	printf("WCN Rust: MPSS on the authenticated bench, storage in RAM only\n");
+	result = jr510_modem();
+	memset((void *)0xb5000000UL, 0, 10 * SZ_1M);
+	flush_dcache_range(0xb5000000UL, 0xb5a00000UL);
+	memset((void *)0xb3500000UL, 0, 6 * SZ_1M);
+	flush_dcache_range(0xb3500000UL, 0xb3b00000UL);
+	printf("WCN Rust: modem result=%d reset required\n", result);
+	return result;
+}
