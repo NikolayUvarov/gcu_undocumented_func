@@ -62,7 +62,10 @@ fn tree(root: &str, nodes: &[N]) -> Vec<u8> {
         if node.host_ready {
             w.prop(if node.compatible == "qcom,icnss" { jr510::MODEM_OK } else { jr510::DWC2_HOST_READY }, &[]);
         }
-        if let Some(serial) = node.gadget { w.text(jr510::DWC2_GADGET_READY, serial); }
+        if let Some(serial) = node.gadget {
+            w.text(jr510::DWC2_GADGET_READY, serial);
+            w.cells("mind,bench-utc", &[1_797_344_000]);
+        }
         // The arbiter's SPMI children: addresses on its bus, never the CPU's (no `ranges`), so not in the table.
         if node.compatible == "qcom,spmi-pmic-arb" {
             w.cells("#address-cells", &[2]).cells("#size-cells", &[0]);
@@ -186,10 +189,16 @@ fn the_dwc2_is_lent_for_the_device_role_with_u_boots_other_mark_and_its_serial_n
     let mut gadget = dwc2(); gadget.gadget = Some("431396a4");
     let found = discover(&tree(ROOT, &[spmi(), gadget.clone(), sd()]));
     assert_eq!((found.dwc2, found.dwc2_gadget_ready, found.dwc2_host_ready, found.serial()), (Some(1), true, false, "431396a4"));
+    assert_eq!(found.bench_utc, Some(1_797_344_000));
+    let mut bad = tree(ROOT, &[gadget.clone()]);
+    let pos = bad.windows(4).position(|w| w == 1_797_344_000u32.to_be_bytes()).unwrap();
+    bad[pos..pos + 4].fill(0);
+    assert_eq!(discover(&bad).bench_utc, None);
     // Both marks: the host's wins and no device is lent.
     let mut both = gadget.clone(); both.host_ready = true;
     let found = discover(&tree(ROOT, &[both]));
     assert_eq!((found.dwc2_host_ready, found.dwc2_gadget_ready, found.serial()), (true, false, ""));
+    assert_eq!(found.bench_utc, None);
     // A serial number that is not letters and digits, or too long, is not kept; the mark still readies the device.
     for bad in ["", "43/1396a4", "a b", "123456789012345678901234567890123"] {
         let mut odd = dwc2(); odd.gadget = Some(bad);

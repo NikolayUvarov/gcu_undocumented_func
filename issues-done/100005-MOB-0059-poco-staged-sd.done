@@ -1,0 +1,26 @@
+# 100005-MOB-0059 — Power the POCO microSD for a staged Live run — done
+
+**Type:** tooling · **Owner:** MOB · **Priority:** P1 · **Status:** done (2026-12-15) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-12.1, MC-12.3
+
+## Problem
+
+`--stage` sends only the volume. The new header containing the `--sd` request never reaches the installed U-Boot's pre-boot step. On mob58-04 the controller had zero capabilities and the MIND driver timed out changing the clock. This prevents a read-only check of the storage used for [trial updates](../issues/100005-MOB-0056-poco-trial.md).
+
+## Plan
+
+For the explicit pair of options, bind the phone's removable controller and select card zero through JR510 fastboot before staging. Leave plain staging alone. Refuse to continue if initialization fails.
+
+## Acceptance criteria
+
+- Simulate both products, check command order, the plain path and a refusal at each SD step. No flash, partition change or storage write during a staged SD test.
+- Verify the card's handoff to MIND from a timed RAM run, identify the driver result and verify the return. Report driver failures separately.
+
+## Related
+
+[SDHCI driver](../issues/100005-DRV-0146-the-poco-c40s-microsd-host.md), [bench](../tools/jr510_uboot/README.md).
+
+## Resolution
+
+At 93a63ce8c the wrapper runs mind_sd and mmc dev 0 in JR510 U-Boot only for staged SD runs. The three staging cases and seven Live cases passed. The separate 53bb72052 bench passed the three staging cases and ran in RAM on frost, slot A. Run 155215Z-mob59-01 returned to stock fastboot after the timer and again after the volume-matched log was fetched.
+
+MIND saw host version 0x0005, capabilities 0x3d69d093 and 0x08008077, MSHC 0x3138302a and a four-bit high-speed SDHC card of 30,720,000 sectors. The card was read-only by argument. The VFS installer listed one read-only 15000 MiB MMC disk. Its [look function](../vfs_server/src/installer.rs) only adds a target after reading LBA 0. No write, slot boot, log mount or rollback is inferred. The clock divider was the host's own, without a top_crg grant. The same Live boot also confirmed both local radio peer removals.

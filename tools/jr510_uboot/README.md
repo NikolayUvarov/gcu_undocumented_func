@@ -106,7 +106,7 @@ tools/jr510_uboot/run-on-phone.sh <tree with aarch64_root/ | volume directory | 
 ```
 
 **What U-Boot does before MIND**, as words of the volume's header ask (`run-on-phone.sh` options):
-- `--sd` powers and reads the microSD first. With `--stage` only the volume travels over USB. The wrapper explicitly probes the removable host and selects MMC 0 in JR510 U-Boot before sending the volume. A failed command aborts staging and requests stock fastboot. The staged test uses the driver's default read-only mode.
+- `--sd` powers and reads the microSD first. With `--stage` only the volume travels over USB. The wrapper explicitly probes the removable host and selects MMC 0 in JR510 U-Boot before sending the volume. A failed command aborts staging and requests stock fastboot. The [staged phone test](../../issues-done/100005-MOB-0059-poco-staged-sd.done) used the driver's default read-only mode and verified a sector-zero read. This option does not grant write access.
 - `--usbhost`: USB host mode for an OTG adapter (`mind_usb phy host`, the charger's 5 V boost, `usb start`, `usb tree`), shown for 20 s. The phone has one USB-C port: with the adapter in it, the PC's fastboot link is gone until the cable is back, so this needs hands. `run-on-phone.sh --usbhost --swap` writes the partitions without restarting the phone: the maintainer swaps the cable for the adapter and restarts it, and the script waits for the phone to come back to the stock fastboot. When U-Boot has set the DWC2 up for the host role, it marks the node `mind,usb-host` in MIND's tree, and only then does MIND's init lend it to `usb_host` (100005-MOB-0040);
 - `--usbtest` (`usbhost=2`): `mind_usbtest` tries the core's host settings one after another in one adapter swap (100005-MOB-0044). Part A has the keyboard alone in the adapter; then the boost is off for 30 s while the hub takes its place; part B has the hub with its devices. Each variant sets the UTMI+ width, TOutCal, full speed only and HFIR (`mind_dwc2_*`, through a hook `mind.patch` adds to U-Boot's DWC2 host driver), then shows `usb tree`, the devices' count, the charger's state and the core's registers. Part B's best variant runs again before MIND, which inherits its width. The core is single-point (GHWCFG2 bit 5): it has no split transactions, so a high-speed hub's full- and low-speed devices are reached only with the port at full speed;
 - `--gadget N`: its own fastboot over the DWC2 gadget (product `jr510`, with the stock fastboot's IDs since 100005-MOB-0031) for N s, ended early by `fastboot continue`. Its console is read with `fastboot oem console`, and `fastboot oem run:<command>` runs a U-Boot command. It writes no disk (`CONFIG_FASTBOOT_FLASH` off). With a `vendor_boot_a` written once with `--gadget N`, `run-on-phone.sh SOURCE --stage` writes nothing at all: it sends the volume to U-Boot's fastboot buffer at 0xB0000000 (`fastboot stage`), names it in `mind_next`, and U-Boot checks and boots it from RAM.
@@ -169,9 +169,14 @@ a firmware station start and stop on channel N. N must be 1, 6, 8 or 11 and a re
 With `passive24-rx`, after the first scan, inspect at most 16 CE1 messages if the firmware advertises full RX reorder.
 This diagnostic accepts only the 64-bit, non-offloaded in-order indication format. It neither recycles buffers nor
 delivers frames. An empty queue or missing capability leaves data reception unverified.
-Use a separate diagnostic boot with the matching init and loader. The normal launch does not select either extended mode.
-The driver requests disabled hardware ACK and sends no probe, peer, key, association or data command. A successful start and stop
-says nothing about joining a network. After any transport failure restart from stock fastboot.
+With `passive24-peer`, select one heard WPA2-CCMP candidate after a single scan. The driver asks firmware to create and delete
+a local peer on idle vdev zero. It checks one or two distinct HTT IDs for the same address and requires each ID to be removed
+exactly once. The [phone check](../../issues-done/100005-MOB-0058-poco-peer.done) observed two. No channel start or station
+join is requested in this mode. Other survey modes do not send peer commands.
+
+Use a separate diagnostic boot with the matching init and loader. The normal launch does not select extended modes.
+Channel tests request disabled hardware ACK. No survey mode sends probe, key, association or data commands.
+After any transport failure restart from stock fastboot.
 
 ## One verified modem start before a Live ISO (100005-MOB-0041)
 
@@ -192,3 +197,107 @@ A second USB transfer stages 10 MiB without touching the Live image. The first 6
 ### Bounded rescan bench (100005-MOB-0050)
 
 On the integration bench branch only, build with `MIND_POCO_SCAN_BENCH=1 ARCH=aarch64 bash 02_build.sh` for three passive surveys per verified Live start. The ordinary build requests one. The extra requests reuse the same virtual station and DMA grant. Capture the live service log over MIND Link after 20 seconds. Do not use this bench as a landing candidate.
+## POCO USB Ethernet bench (100005-MOB-0060)
+
+Build the agent branch with `MIND_POCO_USB_NET=1 ARCH=aarch64 ./02_build.sh`.
+On the JR510 device handoff this dedicates the ACM to net.wit instead of the Link
+service for the entire boot. Omit the variable to restore Link. Use a staged Live
+boot with a pinned token-none endpoint. No phone flash or host forwarding rules
+are needed. Use a single phone per process.
+
+On the Linux bench, install the development headers for libslirp 4.7 and zlib.
+Build `cc -std=c11 -O2 tools/jr510_uboot/usb-net.c $(pkg-config --cflags --libs slirp zlib) -o /tmp/poco-net`.
+After checking the port, USB identity 31ef:4ee0 and product MIND Core link,
+run `/tmp/poco-net /dev/ttyACM0` as the unprivileged user with access to that port.
+The process ends on detach. Never run it on the normal serial Link image.
+
+Version 1 wraps one Ethernet frame (14–1514 bytes) between 7e flags with byte 01
+before the frame and little-endian IEEE CRC-32 over both after it. Escape 7e and
+7d with 7d followed by the byte XOR 20. Discard malformed records until a new flag.
+The host admits the bench MAC 02:4d:43:50:4f:01, DHCP, gateway ARP and TCP from
+10.0.2.15 to 37.140.216.52 port 443. DNS and host loopback forwarding are disabled.
+The handset checks TLS and the agent policy. This test measures wired transport only.
+The POCO has no usable RTC at this stage. With all three options `--stage --host-seed
+--effector-config FILE` the generated startup script initializes the volatile clock
+from the trusted host UTC at build time. It lags by staging time. Use immediately,
+never reuse this volume as a persistent clock source or as evidence of release freshness.
+
+Run the Rust framing tests with `rustc --edition=2021 --test tests/poco_usb_net_host.rs -o /tmp/poco-frame && /tmp/poco-frame`.
+Build the host filter test with the same compiler flags as the helper using
+`tests/poco_usb_filter_host.c` as the source, then run the resulting executable.
+
+## Removable trial bench (100005-MOB-0061)
+
+The default loader remains read-only. `build.sh --sd-trial --out /path/to/private/trial`
+selects the separate pinned FAT and MMC writer. Its build checks the compiled tree for
+the single removable controller, without eMMC, fastboot flash or UMS. Use only with
+a dedicated removable MIND test card on a trusted bench. Keep the stock Android B
+slot and data partitions out of the test.
+
+Use `sd_releases.py OUT ENDPOINT BASE CANDIDATE` with two clean ARM64 USB network
+build directories. It creates an image, loader, signed test releases 1 and 2 and
+a catalog containing only the key file, channel and timestamp. No media is written.
+The test keys are public development fixtures. The owner selects installation with
+`--allow-install` when creating a disposable card for the specific trial.
+The card normally permits only update checks. The generated script restarts in 20
+minutes, so do not start an installation near that deadline.
+Use `--check-catalog OUT/catalog` with the staged Live USB command for a discovery
+test. The owner provides the catalog locally. Only the command and report travel
+via Effector in this test.
+
+The trial handoff uses a 76-byte SD session record (magic MIND-S01, root loader
+SHA-256, 32 fresh random bytes and a big-endian UTC second). The host supplies
+time and entropy anew before each boot, including after a trial reset. These
+inputs never go in the image. U-Boot checks the root loader, arms the return
+to fastboot and publishes UTC only for this boot's USB device. The MIND loader
+still verifies the boot manifest. This is a tethered bench, without autonomous
+wireless startup or a battery-backed clock.
+
+With the phone attached in stock fastboot A, run `run-on-phone.sh . --card-inspect`
+to check the first 64 sectors. The wrapper uses the bench lock and checks both
+fastboot products. It reads the MBR and FAT16 label and returns to stock fastboot.
+This does not establish the absence of user files. For a prepared trial loader
+and already provisioned card, `run-on-phone.sh . --card-boot OUT/root.efi` sends
+the one-time session. Neither option flashes or provisions a disk. On the card
+boot MIND and its loader can write to the removable disk.
+
+For a known dedicated MIND test volume, `--card-snapshot BEFORE` saves the MBR
+prefix and the first partition only. The rest of this private file is sparse
+padding, never a whole-disk backup. Compare with the expected factory FAT, check
+the filesystem, preserve local files and verify the candidate independently.
+`--card-compare IMG` reads the full first partition without changing it.
+On the separate write-enabled loader only, `--card-provision BEFORE AFTER SHA256`
+checks the full candidate digest, layout and existing FAT against the snapshot.
+It writes differing FAT blocks in reverse order, reads back every write, rescans
+and compares the partition. It never writes the MBR, log or store. This bench
+operation is not atomic. Keep the snapshot until after final confirmation and
+do not disconnect power. The update being tested uses the signed server bundle
+and the inactive slot, not a second provisioning operation.
+
+For the USB network build add `--card-relay /absolute/path/to/poco-net`
+to the monitored `--card-boot` command. The wrapper reads the JR510 serial
+in U-Boot, uses an unprivileged relay with dialout access and matches the
+ACM product, USB IDs and that serial on every attempt. It waits at most
+120 seconds for the first port and 15 seconds for a replacement, with at
+most five relay starts per session. Inspect each run's private relay.log.
+A restart drops the TCP session. The agent decides whether it can resume
+the operation. This option never queues updates or repeats commands.
+
+On the dedicated card, `--card-stay` with `--card-boot` removes only the exact
+generated 20-minute timer and rechecks the root after a rescan. An absent or
+different autorun is refused. Use this once after verifying a successful timed
+run. Future boots omit the option. Use a long-running host relay if the session
+should outlast the wrapper's supervision budget. Reset still requires a fresh
+trusted host handoff.
+
+For an already attached session outside the timed wrapper, the unprivileged
+operator with access to the port can run `python3 -IB sd_relay.py /path/to/poco-net 0`
+with the verified handset serial on standard input. Zero keeps only the present
+session alive. A missing port still ends supervision after the reconnect grace
+period. A second supervisor must not compete for the same port.
+
+The local catalog built by sd_releases.py is a fixed discovery fixture for
+release 2. It does not track server uploads. Once a later bundle is installed,
+the older timestamp must be rejected. Check the completed update operation,
+the current slot and the new agent log. Supply fresh signed metadata when
+testing discovery again. Never lower the timestamp floor.

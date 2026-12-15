@@ -9,6 +9,14 @@
 #                       directory of the volume's files, or a MIND aarch64 disk image (.img)
 #   --modem-handoff FILE  start the pinned modem in RAM before a --stage --host-seed Live ISO (100005-MOB-0041)
 #   --wcn-input DIR    one private modem pair and two verified WLAN files for a passive Live survey
+
+#   --card-inspect      read the dedicated MIND card prefix through U-Boot and return to stock fastboot
+#   --card-provision BEFORE AFTER SHA256  replace only the checked MIND FAT on the test microSD
+#   --card-snapshot IMG  copy the original FAT partition to a new private sparse image
+#   --card-compare IMG  read and compare the entire boot partition with a reference image
+#   --card-stay         remove the exact test timer before booting the card
+#   --card-relay FILE   supervise the matching phone's USB Ethernet relay during --card-boot
+#   --card-boot EFI     one session from a provisioned test card, with fresh time and entropy
 #   --host-seed        one fresh seed from this trusted PC for a staged ISO (100005-MOB-0049)
 #   --effector-config FILE  opt into the pinned, token-free POCO Live agent (100005-MOB-0048)
 #   --minutes N         MIND restarts after N minutes, into fastboot (default 10; 0: it stays, and coming back needs hands)
@@ -56,6 +64,11 @@ die() { echo "run-on-phone: $*" >&2; exit 1; }
 [[ $# -ge 1 ]] || die "SOURCE missing (the usage is at the top of the script)"
 SOURCE="$1"; shift
 EFFECTOR_CONFIG=""
+CHECK_CATALOG=""
+CARD_MODE=""
+CARD_RELAY=""
+CARD_STAY=0
+ROOT_EFI=""
 HOST_SEED=0
 MODEM_HANDOFF=
 WCN_INPUT=
@@ -64,6 +77,19 @@ SD=0; USBHOST=0; GADGET=""; STAGE=0; LOG=0; FETCH_ONLY=0; SWAP=0; SWAP_MINUTES=9
 [[ $SOURCE == --fetch-log ]] && { FETCH_ONLY=1; LABEL=log; }
 while (($#)); do
     case "$1" in
+        --card-stay) CARD_STAY=1; shift ;;
+        --card-relay) CARD_RELAY="$(realpath "${2:?}")"; shift 2 ;;
+        --card-inspect) [[ -z $CARD_MODE ]] || die "choose one card operation"; CARD_MODE=inspect; shift ;;
+        --card-provision)
+            [[ -z $CARD_MODE ]] || die "choose one card operation"
+            CARD_MODE=provision
+            BEFORE="$(realpath "${2:?}")"; AFTER="$(realpath "${3:?}")"; SHA="${4:?}"
+            [[ -f $BEFORE && -f $AFTER && $SHA =~ ^[a-f0-9]{64}$ ]] || die "need original card snapshot, candidate and its SHA-256"
+            shift 4 ;;
+        --card-snapshot) [[ -z $CARD_MODE ]] || die "choose one card operation"; CARD_MODE=snapshot; SNAPSHOT="$(realpath "${2:?}")"; shift 2 ;;
+        --card-compare) [[ -z $CARD_MODE ]] || die "choose one card operation"; CARD_MODE=compare; REFERENCE="$(realpath "${2:?}")"; shift 2 ;;
+        --card-boot) [[ -z $CARD_MODE ]] || die "choose one card operation"; CARD_MODE=boot; ROOT_EFI="$(realpath "${2:?}")"; shift 2 ;;
+        --check-catalog) CHECK_CATALOG="$(realpath "${2:?}")"; shift 2 ;;
         --effector-config) EFFECTOR_CONFIG="$(realpath "${2:?}")"; shift 2 ;;
         --minutes) MINUTES="${2:?}"; shift 2 ;;
         --autorun) AUTORUN="$(realpath "${2:?}")"; shift 2 ;;
@@ -91,6 +117,20 @@ if [[ -n $WCN_INPUT ]]; then
     [[ -n $MODEM_HANDOFF && -d $WCN_INPUT && -z $AUTORUN ]] && ((MINUTES > 0)) ||
         die "--wcn-input requires --modem-handoff and timed return"
 fi
+
+if ((CARD_STAY)) && [[ $CARD_MODE != boot ]]; then die "--card-stay requires --card-boot"; fi
+if [[ -n $CARD_RELAY ]]; then
+    [[ $CARD_MODE == boot && $WAIT == 1 && -f $CARD_RELAY && -x $CARD_RELAY && $EUID != 0 ]] ||
+        die "--card-relay requires an executable, unprivileged user and a monitored --card-boot"
+fi
+if [[ -n $CARD_MODE ]]; then
+    (( !STAGE && !FETCH_ONLY && !LOG && !HOST_SEED && !SWAP && !BUILD_ONLY && !USBHOST && !SD )) &&
+        [[ -z $MODEM_HANDOFF$AUTORUN$EFFECTOR_CONFIG$CHECK_CATALOG$GADGET$UBOOT && $MODE = iso ]] ||
+        die "card mode is exclusive and never flashes internal storage"
+    [[ $CARD_MODE != boot || -f $ROOT_EFI ]] || die "missing card loader"
+    GADGET=60
+    MINUTES=20
+fi
 if [[ -n $MODEM_HANDOFF ]]; then
     ((HOST_SEED && STAGE && LOG && !USBHOST && !SWAP)) || die "--modem-handoff requires --stage --host-seed --log on the PC cable"
     [[ -f $MODEM_HANDOFF && $(sha256sum "$MODEM_HANDOFF" | cut -d' ' -f1) == f8c793bd685c25b318010365d75e4ccfb998d205d8e384db7a27b4d94a14a8f1 ]] ||
@@ -114,12 +154,16 @@ mkdir "$RUN" || die "run directory already exists"
 OUT_LOG="$RUN/log"
 say() { echo "[$(date -u +%H:%M:%S)] $*" | tee -a "$OUT_LOG"; }
 
-if ((FETCH_ONLY)); then
+if [[ -n $CARD_MODE ]]; then
+    printf '{"card_mode":"%s"}\n' "$CARD_MODE" > "$RUN/vendor_boot-mind.json"
+elif ((FETCH_ONLY)); then
     echo '{"fetch_only": 1}' > "$RUN/vendor_boot-mind.json"
 else
 say "building the volume from $SOURCE"
 args=("$SOURCE" --out "$RUN/vendor_boot-mind.img" --minutes "$MINUTES" --mode "$MODE" --gadget "$GADGET")
+[[ -n $CHECK_CATALOG ]] && args+=(--check-catalog "$CHECK_CATALOG")
 [[ -n $EFFECTOR_CONFIG ]] && args+=(--effector-config "$EFFECTOR_CONFIG")
+if ((STAGE && HOST_SEED)) && [[ -n $EFFECTOR_CONFIG ]]; then args+=(--bench-utc); fi
 [[ -n $AUTORUN ]] && args+=(--autorun "$AUTORUN")
 ((SD)) && args+=(--sd)
 ((USBHOST == 1)) && args+=(--usbhost)
@@ -254,7 +298,9 @@ if [[ -n $UBOOT ]]; then
     say "writing boot_a: $UBOOT ($(sha256sum "$UBOOT" | cut -c1-16)…)"
     fb flash boot_a "$UBOOT" 2>&1 | tr -d '\r' | tee -a "$OUT_LOG"
 fi
-if ((STAGE)); then
+if [[ -n $CARD_MODE ]]; then
+    say "card $CARD_MODE: leaving internal flash untouched"
+elif ((STAGE)); then
     say "nothing written to vendor_boot_a: the volume goes to U-Boot's own fastboot"
 else
     say "writing vendor_boot_a: $(sha256sum "$RUN/vendor_boot-mind.img" | cut -c1-16)…"
@@ -287,6 +333,26 @@ if ((STAGE || GADGET)); then
         say "U-Boot's fastboot after $((SECONDS - started)) s; its console in uboot-console.txt"
         record "uboot_fastboot_s=$((SECONDS - started))"
         uboot_console
+        if [[ -n $CARD_MODE ]]; then
+            if [[ -n $CARD_RELAY ]]; then
+                handset="$(var serialno)"
+                [[ $handset =~ ^[a-zA-Z0-9]{1,64}$ ]] || die "no usable JR510 serial for card relay"
+            fi
+            card_args=("$FASTBOOT")
+            [[ $CARD_MODE == boot ]] && card_args+=(--boot "$ROOT_EFI")
+            ((CARD_STAY)) && card_args+=(--stay)
+            [[ $CARD_MODE == provision ]] && card_args+=(--provision "$BEFORE" "$AFTER" "$SHA")
+            [[ $CARD_MODE == snapshot ]] && card_args+=(--snapshot "$SNAPSHOT")
+            [[ $CARD_MODE == compare ]] && card_args+=(--compare "$REFERENCE")
+            card_result=0
+            python3 -B "$HERE/sd_session.py" "${card_args[@]}" 2>&1 | tee -a "$OUT_LOG" || card_result=1
+            if [[ $CARD_MODE != boot || $card_result != 0 ]]; then
+                fb oem run:mind_fastboot >> "$OUT_LOG" 2>&1 || true
+                wait_fastboot 120 frost || exit 2
+                say "back in stock fastboot after card inspection"
+                exit "$card_result"
+            fi
+        fi
         if ((LOG)); then
             # What the warm resets kept from before this run: the last run's log, if any (100005-MOB-0031).
             fb oem run:mind_log stage 2>&1 | tr -d '\r' >> "$OUT_LOG" || true
@@ -336,6 +402,7 @@ if ((STAGE || GADGET)); then
         fi
         fb continue 2>&1 | tr -d '\r' | tee -a "$OUT_LOG"
     else
+        [[ -z $CARD_MODE ]] || die "U-Boot did not appear for the card session"
         ((STAGE)) && die "U-Boot's own fastboot did not come: the volume was not sent (is vendor_boot_a's gadget word set?)"
         say "U-Boot's own fastboot did not come within 120 s; MIND starts from vendor_boot_a"
     fi
@@ -346,6 +413,15 @@ if ((WAIT == 0)) || { ((MINUTES == 0)) && [[ -z $AUTORUN ]]; }; then
     exit 0
 fi
 budget=$((MINUTES * 60 + EXTRA))
+if [[ -n $CARD_RELAY ]]; then
+    runner=()
+    if ! id -nG | tr ' ' '\n' | grep -qx dialout; then
+        runner=(sudo -n setpriv --reuid="$EUID" --regid="$(id -g)" --groups="$(getent group dialout | cut -d: -f3)" --no-new-privs)
+    fi
+    "${runner[@]}" python3 -IB "$HERE/sd_relay.py" "$CARD_RELAY" "$budget" <<<"$handset" 9>&- >>"$RUN/relay.log" 2>&1 &
+    relay_pid=$!
+    trap 'kill "$relay_pid" 2>/dev/null || true; wait "$relay_pid" 2>/dev/null || true' EXIT
+fi
 say "waiting up to $budget s for the stock fastboot to come back"
 if wait_fastboot "$budget" frost; then
     say "back in fastboot after $((SECONDS - started)) s"

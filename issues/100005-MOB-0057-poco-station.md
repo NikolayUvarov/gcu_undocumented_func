@@ -29,6 +29,14 @@ The shared station now builds WMI management sends from the selected peer and wa
 
 The passive service reports the WMI and HTT management flags and peer confirmation at W7. Check this line on the POCO before choosing the transport. WMI submission requires service 76. No fallback to unconfirmed sends. The device still needs the authorised station endpoint, active tuning and CE submission, peer association confirmation, key installation with acknowledgements and real HTT data. No device association, DHCP or wireless Effector claim.
 
+On LEG9, 9521c2457 built both release targets. Its own branch ran 187 host cases after the fast-test merge 8d375153c. Nine station cases cover both response orders, short and long frames, single and bundled completions, stale IDs, bad status, refusal, timeouts, key failures and rejoin. The remaining 178 cover dot11 and WPA (49), WCN and QCOM (92), FullMAC (13), JR510 nodes (10) and IDL (14). These are host results. No radio was used.
+
+### W7 on the POCO and W8 peer and key confirmation (2026-12-15)
+
+On the separate Live volume mob57-w7-live01 (abe575cf1 including the management change from 9521c2457), the POCO logged WMI READY with DMS MATCH at 7.978 s. Management TX over WMI and peer confirmation were advertised. Management TX over HTT was unavailable. Passive survey completed at 9.284 s with nine BSS, eight compatible WPA2 CCMP candidates. This is a passive observation. It did not exercise any send.
+
+The W8 station now negotiates supported rates, submits PEER_ASSOC and requires the matching vdev and AP on PEER_ASSOC_CONF before VDEV_UP. Pairwise and group CCMP installation each require a matching success event. It holds the signed final EAPOL reply until both have succeeded, also waiting for completion on a group rekey. A lost confirmation forces reset. Peer, key and data completion still need handset evidence. Station grants, active channel and peer setup, CE and HTT handling and the wlan connection remain required before a network test.
+
 ## Related
 
 [NET request](requests-NET.md), [receive diagnostics](100005-MOB-0052-poco-htt-receive.md), [radio](../idl/wlanfm.wit).

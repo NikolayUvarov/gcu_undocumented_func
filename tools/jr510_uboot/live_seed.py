@@ -22,7 +22,12 @@ def packet(path):
 
 
 def send(path, fastboot):
-    data = packet(path)
+    deliver(packet(path), fastboot, "live-seed")
+
+
+def deliver(data, fastboot, operation):
+    if operation not in ("live-seed", "sd-trial"):
+        raise ValueError("unknown packet destination")
     fd = os.memfd_create("poco-live", os.MFD_CLOEXEC)
     try:
         if os.write(fd, data) != len(data):
@@ -32,7 +37,7 @@ def send(path, fastboot):
     finally:
         os.ftruncate(fd, 0)
         os.close(fd)
-    subprocess.run(["sudo", "-n", fastboot, "oem", "board:live-seed"], check=True)
+    subprocess.run(["sudo", "-n", fastboot, "oem", "board:" + operation], check=True)
 
 
 if __name__ == "__main__":

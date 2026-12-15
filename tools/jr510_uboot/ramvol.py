@@ -26,6 +26,7 @@ SOURCE is a repository tree with a built aarch64_root/, a directory holding the 
 among them), or a MIND aarch64 disk image (.img), whose first partition is read.
 """
 import argparse
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -65,6 +66,24 @@ def files_under(top):
 
 LIVE_SERVICES = {"init.elf", "effector.elf", "effector_gw.elf", "netpolicy.elf", "netstack.elf",
                  "tls.elf", "parse.elf", "updater.elf"}
+
+
+CHECK_SOURCE = b"source data/catalog\nchannel stable\nautomatic none\n"
+
+
+def add_catalog(payloads, source):
+    """Copy only discovery metadata. MIND verifies signatures and expiry before reporting an offer."""
+    if "update.txt" in payloads or "data/effector/effector.conf" not in payloads:
+        raise ValueError("catalog requires the Live endpoint and no prior source")
+    items = {}
+    for name in ("keys/current", "channels/stable", "timestamps/stable"):
+        with (source / name).open("rb") as f:
+            data = f.read(65537)
+        if not 0 < len(data) <= 65536:
+            raise ValueError("bad catalog entry size")
+        items["data/catalog/" + name] = data
+    payloads.update(items)
+    payloads["update.txt"] = CHECK_SOURCE
 
 
 def live_effector(payloads, path, work):
@@ -127,9 +146,17 @@ def check_autorun(text):
         print("ramvol: the autorun has no reboot, poweroff or shutdown: MIND stays, and coming back needs hands", file=sys.stderr)
 
 
-def autorun(minutes):
+def autorun(minutes, *, bench_utc=False):
     """The start script: MIND restarts after `minutes`, into fastboot as U-Boot armed it."""
-    return (f"#!msh\nrequires: lifecycle log\n"
+    clock = ""
+    if bench_utc:
+        stamp = datetime.now(timezone.utc)
+        if not 2000 <= stamp.year <= 2099:
+            raise ValueError("host UTC outside the MIND calendar")
+        clock = f"date set {stamp:%Y-%m-%d %H:%M:%S}\n"
+    if not minutes:
+        return f"#!msh\n{clock}".encode()
+    return (f"#!msh\nrequires: lifecycle log\n{clock}"
             f"# 100005-MOB-0029: the POCO C40's test cycle. U-Boot wrote the reboot reason \"bootloader\" before it started\n"
             f"# MIND, so this restart (or any other) lands in fastboot, where the next volume is written.\n"
             f"log(\"autorun: the POCO C40 test cycle restarts MIND in {minutes} min, into fastboot\")\n"
@@ -193,6 +220,8 @@ def main():
     ap.add_argument("--out", type=Path, required=True, help="the vendor_boot image to write to vendor_boot_a")
     ap.add_argument("--minutes", type=int, default=10, help="restart MIND into fastboot after N minutes (0: never, 60 at most)")
     ap.add_argument("--autorun", type=Path, help="this autorun.msh instead (it then decides whether MIND restarts)")
+    ap.add_argument("--check-catalog", type=Path, help="check-only metadata for a staged Live owner channel")
+    ap.add_argument("--bench-utc", action="store_true", help="initialize the staged POCO volatile clock from trusted host UTC")
     ap.add_argument("--effector-config", type=Path, help="pinned token-none endpoint for a Live POCO test")
     ap.add_argument("--mode", choices=("iso", "mbr"), default="iso")
     ap.add_argument("--stock", type=Path, default=STOCK, help="the stock vendor_boot.img")
@@ -202,6 +231,10 @@ def main():
     ap.add_argument("--gadget", type=int, default=0, help="U-Boot runs its own fastboot (product jr510) for N s before MIND")
     args = ap.parse_args()
     try:
+        if args.check_catalog and not args.bench_utc:
+            raise ValueError("--check-catalog requires --bench-utc")
+        if args.bench_utc and not args.effector_config:
+            raise ValueError("--bench-utc requires --effector-config")
         if not 0 <= args.minutes <= 60:
             raise ValueError("--minutes is 0 to 60")
         if args.effector_config and (args.mode != "iso" or args.source.resolve() != ROOT
@@ -213,12 +246,14 @@ def main():
             payloads, tree = payloads_from(args.source, Path(work))
             if args.effector_config:
                 live_effector(payloads, args.effector_config, Path(work))
+                if args.check_catalog:
+                    add_catalog(payloads, args.check_catalog)
             payloads.pop("autorun.msh", None)
             if args.autorun:
                 payloads["autorun.msh"] = args.autorun.read_bytes()
                 check_autorun(payloads["autorun.msh"])
-            elif args.minutes:
-                payloads["autorun.msh"] = autorun(args.minutes)
+            elif args.minutes or args.bench_utc:
+                payloads["autorun.msh"] = autorun(args.minutes, bench_utc=args.bench_utc)
             when = int(os.environ.get("SOURCE_DATE_EPOCH", "0")) or 1765497600  # 2025-12-12: a fixed date, the same bytes
             iso = Path(work) / "ramvol.iso"
             usbhost = 2 if args.usbtest else int(args.usbhost)

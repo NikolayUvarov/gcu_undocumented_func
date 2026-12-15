@@ -70,6 +70,8 @@ pub struct Nodes {
     /// Whether it bears DWC2_GADGET_READY and not DWC2_HOST_READY (100005-DRV-0152), and the serial number the mark
     /// gives, when it is letters and digits of SERIAL_MAX at most (else none).
     pub dwc2_gadget_ready: bool,
+    /// One trusted USB bench session's host UTC in seconds since 1970 (100005-MOB-0061).
+    pub bench_utc: Option<u32>,
     pub dwc2_serial: [u8; SERIAL_MAX],
     pub dwc2_serial_len: usize,
     /// The nodes init never lends nor writes, by index (bit n: node n).
@@ -155,6 +157,11 @@ pub fn find(tree: &fdt::Tree, table: &[u8]) -> Nodes {
             found.dwc2_host_ready = node.as_ref().is_some_and(|n| n.prop(DWC2_HOST_READY).is_some());
             let gadget = node.as_ref().and_then(|n| n.prop(DWC2_GADGET_READY));
             found.dwc2_gadget_ready = gadget.is_some() && !found.dwc2_host_ready;
+            if found.dwc2_gadget_ready {
+                found.bench_utc = node.as_ref().and_then(|n| n.prop("mind,bench-utc"))
+                    .and_then(|v| v.try_into().ok()).map(u32::from_be_bytes)
+                    .filter(|s| (1_767_225_600..4_102_444_800).contains(s));
+            }
             // The serial number: a NUL-ended string of letters and digits, SERIAL_MAX at most.
             let serial = gadget.filter(|_| found.dwc2_gadget_ready).and_then(|v| v.strip_suffix(&[0]))
                 .filter(|v| !v.is_empty() && v.len() <= SERIAL_MAX && v.iter().all(u8::is_ascii_alphanumeric));
