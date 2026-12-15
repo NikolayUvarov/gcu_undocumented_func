@@ -6,6 +6,23 @@ const TPC: u32 = 0x4001;
 const CHANNELS: usize = wmi::JR510_SURVEY.len();
 const HOST_DBM: u8 = 5;
 
+/// Non-identifying fields of the most recent country and power check, for the passive bench.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Check {
+    pub status: Option<u32>,
+    pub country_matches: bool,
+    pub rules_2g: u32,
+    pub cap_dbm: u8,
+    pub frequency: u32,
+    pub mode: u32,
+    pub gain_half_db: i32,
+    pub regulatory_half_dbm: u32,
+    pub limit: u32,
+    pub chains: u32,
+    pub rates: u32,
+    pub tpc_length: usize,
+}
+
 #[derive(Default)]
 pub(super) struct Policy {
     rx: [u8; CHANNELS],
@@ -43,9 +60,14 @@ impl Policy {
         Ok(policy)
     }
 
-    fn confirm(&mut self, packet: &[u8], limits: &[(u8, u8, bool)]) -> Result<(), Error> {
+    fn confirm(&mut self, packet: &[u8], limits: &[(u8, u8, bool)], check: &mut Check) -> Result<(), Error> {
         let Ok((COUNTRY, mut iter)) = WmiIter::parse(packet) else { return Err(Error::Transport); };
         let Ok(Some((609, head))) = iter.next_tlv() else { return Err(Error::Transport); };
+        if head.len() == 56 {
+            check.status = Some(word(head, 0));
+            check.country_matches = head[8..12] == *b"UZ\0\0";
+            check.rules_2g = word(head, 48);
+        }
         let Ok(Some((wmi::TAG_ARRAY_STRUCT, rules))) = iter.next_tlv() else { return Err(Error::Transport); };
         if iter.next_tlv() != Ok(None) || head.len() != 56 || head[..8] != [0; 8] || head[8..12] != *b"UZ\0\0"
             || word(head, 12) != 1 || word(head, 28) & 6 != 0 || word(head, 32) > 20 || word(head, 36) < 20 {
@@ -91,9 +113,19 @@ impl Policy {
     }
 }
 
-fn power_reply(packet: &[u8], channel: u8, dbm: u8) -> Result<(), Error> {
+fn power_reply(packet: &[u8], channel: u8, dbm: u8, check: &mut Check) -> Result<(), Error> {
     let Ok((TPC, mut iter)) = WmiIter::parse(packet) else { return Err(Error::Transport); };
     let Ok(Some((37, head))) = iter.next_tlv() else { return Err(Error::Transport); };
+    check.tpc_length = head.len();
+    if head.len() >= 36 {
+        check.frequency = word(head, 4);
+        check.mode = word(head, 8);
+        check.gain_half_db = word(head, 20) as i32;
+        check.regulatory_half_dbm = word(head, 16);
+        check.limit = word(head, 24);
+        check.rates = word(head, 28);
+        check.chains = word(head, 32);
+    }
     let Ok(Some((wmi::TAG_ARRAY_BYTE, rates))) = iter.next_tlv() else { return Err(Error::Transport); };
     let limit = u32::from(dbm) * 2;
     if !matches!(head.len(), 96 | 100) || iter.next_tlv() != Ok(None)
@@ -108,6 +140,8 @@ fn power_reply(packet: &[u8], channel: u8, dbm: u8) -> Result<(), Error> {
 }
 
 impl<I: CeBus, D: Pool> Device<'_, I, D> {
+    pub fn check(&self) -> Check { self.check }
+
     pub fn stage(&self) -> &'static str { self.stage }
 
     pub fn allowed(&self) -> &[u8] { &self.policy.tx[..self.policy.tx_len] }
@@ -128,6 +162,7 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
     pub fn set_country(&mut self, radio: &mut wmi::WcnRadio, code: [u8; 2], limits: &[(u8, u8, bool)]) -> Result<(), Error> {
         if self.started || radio.joined_bssid != 0 || radio.scanning { return Err(Error::Busy); }
         self.stage = "COUNTRY";
+        self.check = Check::default();
         self.policy = Policy::default();
         radio.country = *b"00";
         if self.failed || !radio.ready || !radio.station_pool(self.dma) { return Err(Error::Transport); }
@@ -147,14 +182,28 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
                 return Err(e);
             }
         };
-        self.policy.confirm(&packet[..n], limits)?;
+        self.policy.confirm(&packet[..n], limits, &mut self.check)?;
         radio.country = code;
         self.stage = "UZ";
         Ok(())
     }
 
+    /// Query only. The station repeats the check on join, even on the same channel.
+    pub fn check_power(&mut self, radio: &wmi::WcnRadio, channel: u8) -> Result<(), Error> {
+        if self.failed || !radio.station_pool(self.dma) || !radio.ready { return Err(Error::Transport); }
+        if self.started || self.ap.is_some() || self.queue.count != 0 || radio.scanning
+            || radio.joined_bssid != 0 { return Err(Error::Busy); }
+        if radio.country != *b"UZ" { return Err(Error::Refused); }
+        let cap = self.policy.cap(channel).ok_or(Error::Refused)?;
+        let result = self.query_power(channel, cap);
+        if result.is_err() { self.poison(); } else { self.stage = "TPC STOPPED"; }
+        result
+    }
+
     // Configure half-dBm units and query the operational channel with hardware ACK still disabled.
-    pub(super) fn tune(&mut self, ch: u8, cap: u8) -> Result<(), Error> {
+    fn query_power(&mut self, ch: u8, cap: u8) -> Result<(), Error> {
+        self.check = Check { cap_dbm: cap, status: self.check.status, country_matches: self.check.country_matches,
+            rules_2g: self.check.rules_2g, ..Check::default() };
         self.stage = "POWER";
         let mut cmd = [0; 128];
         let mut fields = [0; 12];
@@ -171,11 +220,18 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
         WmiWriter::new(&mut cmd, 0x400c).unwrap().tlv(171, &[0, 0, 0, 0, 1, 0, 0, 0]).unwrap();
         self.command(&cmd[..16])?;
         let mut packet = [0; BUF];
-        let result = self.response(TPC, &mut packet).and_then(|len| power_reply(&packet[..len], ch, cap));
+        let result = self.response(TPC, &mut packet).and_then(|len| power_reply(&packet[..len], ch, cap, &mut self.check));
         let n = wmi::station_stop(&mut cmd).map_err(|_| Error::Transport)?;
         self.command(&cmd[..n])?;
         self.vdev_ack(false)?;
-        result?;
+        self.channel = 0;
+        result
+    }
+
+    pub(super) fn tune(&mut self, ch: u8, cap: u8) -> Result<(), Error> {
+        self.query_power(ch, cap)?;
+        let mut cmd = [0; 128];
+        self.channel = ch;
         self.stage = "START";
         let n = wmi::station_start(ch, true, cap, &mut cmd).map_err(|_| Error::Unsupported)?;
         self.command(&cmd[..n])?;
