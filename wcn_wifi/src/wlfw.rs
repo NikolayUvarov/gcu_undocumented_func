@@ -82,6 +82,12 @@ impl Capabilities {
         fw_build_id: [0; 64],
     };
 
+    /// Only this CAP tuple was observed with the pinned POCO C40 board file.
+    pub fn frost_board(&self) -> bool {
+        (self.chip_id, self.chip_family, self.board_id, self.soc_id, self.fw_version)
+            == (0x0120, 0x4007, 0xff, 0x4067_0000, 0x342f_0064)
+    }
+
     /// Formats the BDF filename (`bdwlan.bNN` when `board_id != 0xFF`, else `bdwlan.bin`).
     pub fn bdf_filename<'a>(&self, out: &'a mut [u8; 16]) -> &'a str {
         if self.board_id == 0xFF {
@@ -466,7 +472,7 @@ impl WlfwClient {
                 self.stage = Stage::WaitCap;
             }
             (Stage::WaitCap, MSG_CAP) => {
-                self.parse_cap(&r);
+                self.parse_cap(&r)?;
                 self.stage = Stage::NeedBdf;
             }
             (Stage::WaitBdfSegment { next_offset, total_size, .. }, MSG_BDF_DOWNLOAD) => {
@@ -512,7 +518,19 @@ impl WlfwClient {
         Ok(())
     }
 
-    fn parse_cap(&mut self, r: &TlvReader<'_>) {
+    fn parse_cap(&mut self, r: &TlvReader<'_>) -> Result<(), Error> {
+        let mut seen = 0u8;
+        for (tag, raw) in r.iter() {
+            let valid = match tag {
+                0x10 => raw.len() == 8,
+                0x11 | 0x12 => raw.len() == 4,
+                0x13 => raw.len() >= 4,
+                _ => continue,
+            };
+            let bit = 1 << (tag - 0x10);
+            if !valid || seen & bit != 0 { return Err(qmi::Error::MalformedTlv.into()); }
+            seen |= bit;
+        }
         if let Some(raw) = r.find(0x10) {
             let mut s = SubReader::new(raw);
             if let (Ok(id), Ok(fam)) = (s.u32(), s.u32()) {
@@ -541,6 +559,7 @@ impl WlfwClient {
             let n = raw.len().min(self.cap.fw_build_id.len());
             self.cap.fw_build_id[..n].copy_from_slice(&raw[..n]);
         }
+        Ok(())
     }
 
     fn fail<T>(&mut self, e: Error) -> Result<T, Error> {

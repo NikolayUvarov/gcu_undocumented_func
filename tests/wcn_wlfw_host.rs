@@ -161,7 +161,9 @@ fn wlfw_full_bringup_sequence_with_26k_bdf() {
     let mut fname = [0u8; 16];
     assert_eq!(client.cap.bdf_filename(&mut fname), "bdwlan.bin");
     let mut cap_named = wlfw::Capabilities::ZERO;
+    assert!(client.cap.frost_board());
     cap_named.board_id = 0x1A;
+    assert!(!cap_named.frost_board());
     assert_eq!(cap_named.bdf_filename(&mut fname), "bdwlan.b1a");
 
     // 5. BDF_DOWNLOAD of a 26328-byte blob (stock JR510 bdwlan.bin size) -> 5 segments (4*6144 + 1752).
@@ -384,5 +386,24 @@ fn dms_address_needs_an_acknowledged_wlfw_mac_command() {
         assert!(client.on_rx(&req[..n]).is_err());
         assert_eq!(client.mission_address(), None);
         assert_eq!(client.next_request(&[], &mut req), Ok(None));
+    }
+}
+
+#[test]
+fn malformed_capabilities_cannot_select_the_default_board() {
+    for (tag, len, duplicate) in [(0x10, 7, false), (0x11, 3, false), (0x11, 4, true),
+                                  (0x12, 5, false), (0x13, 3, false), (0x13, 4, true)] {
+        let mut client = WlfwClient::new(0x88700000, 0x200000);
+        client.stage = Stage::WaitCap;
+        let mut buf = [0; 128];
+        let n = client.build_cap(&mut buf).unwrap();
+        let tx = TlvReader::parse(&buf[..n]).unwrap().0.txn_id;
+        let mut w = TlvWriter::new(&mut buf, MsgType::Response, tx, MSG_CAP).unwrap();
+        w.result(QmiResult::SUCCESS).unwrap();
+        w.bytes(tag, &[0; 8][..len]).unwrap();
+        if duplicate { w.bytes(tag, &[0; 8][..len]).unwrap(); }
+        let n = w.finish().unwrap();
+        assert!(client.on_rx(&buf[..n]).is_err());
+        assert!(matches!(client.stage, Stage::Failed(_)));
     }
 }
