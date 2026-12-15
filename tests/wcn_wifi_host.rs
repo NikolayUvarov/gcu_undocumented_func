@@ -1110,3 +1110,39 @@ fn rescan_needs_fresh_credit_and_rejects_an_unissued_scan_id() {
         assert_eq!(s.rescan(&mut io, &mut m, 10), Err(CeError::Busy));
     }
 }
+
+#[test]
+fn damaged_management_frames_do_not_abort_a_survey_or_enter_results() {
+    let (mut s, mut io, mut m) = begin_survey();
+    for pkt in [survey_scan_event(1, 0), survey_scan_event(8, 2412)] {
+        assert_eq!(receive(&mut s, &mut io, &mut m, &pkt), State::Running);
+    }
+    for status in [1, 8, 16, 32, 9] {
+        let mut bad = test_beacon(1, 2);
+        put_word(&mut bad, 36, status);
+        assert_eq!(receive(&mut s, &mut io, &mut m, &bad), State::Running);
+        assert!(s.radio.heard().is_empty());
+    }
+    assert_eq!(receive(&mut s, &mut io, &mut m, &test_beacon(1, 3)), State::Running);
+    for freq in [2437, 2447, 2462] {
+        assert_eq!(receive(&mut s, &mut io, &mut m, &survey_scan_event(8, freq)), State::Running);
+    }
+    assert_eq!(receive(&mut s, &mut io, &mut m, &survey_scan_event(2, 0)), State::SurveyDone);
+    assert_eq!(s.radio.heard().len(), 1);
+    assert_eq!(s.radio.heard()[0].bssid & 255, 3);
+}
+
+#[test]
+fn frame_error_cannot_hide_a_malformed_wmi_envelope_or_unknown_status() {
+    for (status, len) in [(1, 45), (32, u32::MAX), (0x8000_0001, 44)] {
+        let (mut s, mut io, mut m) = begin_survey();
+        for pkt in [survey_scan_event(1, 0), survey_scan_event(8, 2412)] {
+            assert_eq!(receive(&mut s, &mut io, &mut m, &pkt), State::Running);
+        }
+        let mut bad = test_beacon(1, 4);
+        put_word(&mut bad, 32, len);
+        put_word(&mut bad, 36, status);
+        assert_eq!(receive(&mut s, &mut io, &mut m, &bad), State::Failed(CeError::Protocol));
+        assert!(s.radio.heard().is_empty());
+    }
+}

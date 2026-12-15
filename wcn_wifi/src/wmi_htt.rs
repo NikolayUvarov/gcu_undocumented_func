@@ -33,6 +33,8 @@ pub const TAG_STRUCT_SERVICE_READY: u16 = 32;
 pub const TAG_STRUCT_READY_EVENT: u16 = 35;
 pub const TAG_STRUCT_SCAN_EVENT: u16 = 36;
 pub const TAG_STRUCT_MGMT_RX_HDR: u16 = 44;
+// CRC, decrypt, MIC or key-cache errors describe a single received frame.
+const RX_ERROR: u32 = 0x01 | 0x08 | 0x10 | 0x20;
 pub const TAG_STRUCT_START_SCAN: u16 = 77;
 pub const TAG_STRUCT_SERVICE_AVAILABLE: u16 = 559;
 
@@ -652,10 +654,12 @@ impl WcnRadio {
                 };
                 let signal = 95 - word(b, 4)?.min(95) as u8;
                 let len = word(b, 16)? as usize;
-                if ch == 0 || word(b, 20)? != 0 { return Err(Error::InvalidFrame); }
+                let status = word(b, 20)?;
+                if ch == 0 || status & !RX_ERROR != 0 { return Err(Error::InvalidFrame); }
                 let (kind, frame) = iter.next_tlv()?.ok_or(Error::BadTlv)?;
                 if kind != TAG_ARRAY_BYTE || len > frame.len() { return Err(Error::BadTlv); }
                 while iter.next_tlv()?.is_some() {}
+                if status != 0 { return Ok(()); }
                 if self.scanning && self.scan_channels[usize::from(ch / 64)] & (1u64 << (ch % 64)) != 0 {
                     if let Some(bss) = parse_beacon_or_probe_resp(&frame[..len], ch, signal) {
                         self.record_heard(bss);
