@@ -542,6 +542,7 @@ fn main(_info: &'static BootInfo) {
                                     mind::println!("{} W8: POWER {:?} TX {:?} RX {:?} MASK {:?} MAX {:?} STATS {:?}/{} STOP {} WAIT_MS {:?}", TAG,
                                         state.tpc, state.start_tx_streams, state.start_rx_streams, state.start_mask,
                                         state.start_max_dbm, state.stats, state.stats_len, state.stopped, state.settling_ms);
+                                    mind::println!("{} W8: START MAC/PDEV {:?} TPC PDEV {:?}", TAG, state.start_pdev, state.pdev);
                                 }
                                 Ok(_) => mind::println!("{} W8: RADIO NOT IDLE", TAG),
                                 Err(e) => mind::println!("{} W8: TRANSPORT REFUSED {:?}", TAG, e),

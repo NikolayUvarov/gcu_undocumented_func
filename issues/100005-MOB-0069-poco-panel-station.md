@@ -49,6 +49,12 @@ Effector completed the USB network update at 21:55:29 UTC. The phone confirmed B
 
 The external camera showed console text from 21:54:56 through 21:55:20 UTC, including the trial confirmation, and a dark screen at 21:55:22. The compositor still reported copies at 60, 120 and 180 seconds. No Power event was logged on this interval. The loader supplied no DSI grant. The timing does not identify the cause of blanking. MOB-0070 and the hold restore in a10ddf43e need a physical test together. The 96 key, shell and touch host checks and 14 poll-loop sequences for that change do not establish visible output.
 
+### Observe the channel and power report addresses (2026-12-15 UTC)
+
+The signed release 17 at 281babe91 (fast-test 88f2e114e) contains the hold restore. It passed 287 host checks, 38 bootloader checks, slot verification, AArch64 normal QEMU on four CPUs and AAVMF trial, unconfirmed and altered pmic_keys fallback to 16, and fsck. The paired DSI tree passed all eight discovery combinations with each of the 16 and 17 sources. The server verified the bundle digest. The handset still runs 16 without DSI.
+
+The next passive diagnostic reports the [START MAC/PDEV word](https://android.googlesource.com/kernel/msm-modules/wlan-fw-api/+/67eace76bc836e8c19e5cc87fc6d88ea1eb54cc5/fw/wmi_unified.h#11724) beside the TPC PDEV word. The firmware header also names this field MAC ID. Record absence on short START responses separately from zero. Do not retarget any command on the basis of this diagnostic. No rate limit, authorization or join result changes.
+
 ## Related
 
 [Touch](100005-MOB-0043-poco-c40-wm-at-start-and-touch.md), [station service](100005-MOB-0065-poco-station-service.md), [WCN init](100005-KRN-0383-poco-wcn-init.md), [independent boot](../issues-done/100005-MOB-0063-poco-independent-boot.done).

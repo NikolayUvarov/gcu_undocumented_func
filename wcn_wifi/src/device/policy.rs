@@ -72,6 +72,7 @@ pub struct Check {
     pub start_tx_streams: Option<u32>,
     pub start_rx_streams: Option<u32>,
     pub start_mask: Option<u32>,
+    pub start_pdev: Option<u32>,
     pub tpc_services: Option<u8>,
     pub stats: PowerStats,
     pub stats_len: usize,
@@ -81,6 +82,8 @@ pub struct Check {
 impl Check {
     pub(super) fn start_report(&mut self, body: &[u8]) {
         self.start_mask = Some(word(body, 16));
+        // This word is the MAC or PDEV identifier, separate from the TPC reply.
+        self.start_pdev = Some(word(body, 24));
         self.start_tx_streams = Some(word(body, 28));
         self.start_rx_streams = Some(word(body, 32));
         // Qualcomm reserves zero for an unspecified per-connection maximum.
