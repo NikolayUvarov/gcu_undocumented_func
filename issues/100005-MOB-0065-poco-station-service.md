@@ -1,0 +1,21 @@
+# 100005-MOB-0065 — Connect the POCO C40 WCN station to wlan
+
+**Type:** integration · **Owner:** MOB (delegated KRN and NET blockers for review) · **Priority:** P1 · **Status:** in progress · **Blocked by:** 100005-MOB-0057 for device transport and 100005-MOB-0064 for independent radio input · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.3
+
+## Problem
+
+The verified JR510 Live survey reports beacons after wlan starts. A passive driver cannot accept a station client. A handset booting from its own slots also needs private modem input without a PC.
+
+## Plan
+
+Give a station endpoint only to a designated AArch64 build on the verified Live or enrolled A/B path. Start that radio before wlan. Keep passive modes isolated. Retain the single-use DMA grants and private input controls of KRN-0383. Use wlanfm 1.1, with network choice and the passphrase in wlan. Refuse unsupported security, stale or disallowed BSS and unverified device state.
+
+## Acceptance criteria
+
+- Preserve the existing startup and absence path in ordinary builds. Verify the station order, dependency and no fallback to an unverified slot or passive endpoint.
+- Check readiness, country filtering, scan pagination, join, events, data and cleanup in host tests. No private inputs or radio identifiers in logs.
+- Exercise the exact station build on a verified phone, including loss of the network, DHCP, pinned Effector reconnect and a signed trial without USB. Report separately what was tested on Live and SD.
+
+## Related
+
+[WCN boot](100005-KRN-0383-poco-wcn-init.md), [station](100005-MOB-0057-poco-station.md), [independent boot](100005-MOB-0063-poco-independent-boot.md), [Effector](100005-MOB-0048-poco-effector.md).

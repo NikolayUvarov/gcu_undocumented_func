@@ -11,10 +11,12 @@ const N: usize = BOOT_IMAGES + SERVICE_INSTANCES.len();
 
 // The units in init's boot order: init, then each image in start order (services::MOVED put in place) followed by its further
 // instances.
-fn units() -> [&'static str; N] {
+fn units() -> [&'static str; N] { ordered(false) }
+
+fn ordered(station: bool) -> [&'static str; N] {
     let mut units = ["init"; N];
     let mut p = 1;
-    for image in start_images(&BOOT_SERVICES).map(|i| BOOT_SERVICES[i]) {
+    for image in ordered_images(&BOOT_SERVICES, station).map(|i| BOOT_SERVICES[i]) {
         units[p] = image; p += 1;
         for instance in SERVICE_INSTANCES.iter().filter(|i| base(i) == image) { units[p] = instance; p += 1; }
     }
@@ -121,6 +123,29 @@ fn bcm_fmac_starts_after_vfs_server_and_can_be_turned_off() {
     assert!(at(&units, "bcm_fmac") > at(&units, "vfs_server"));
     assert!(at(&units, "shell") > at(&units, "bcm_fmac"));
     assert!(configurable("bcm_fmac"));
+}
+
+#[test]
+fn poco_station_is_opt_in_and_wlan_waits_for_its_grant() {
+    assert_eq!(start_images(&BOOT_SERVICES).collect::<Vec<_>>(), ordered_images(&BOOT_SERVICES, WCN_STATION).collect::<Vec<_>>());
+    let u = ordered(true);
+    assert_eq!(at(&u, "wcn_wifi"), at(&u, "bcm_fmac") + 1);
+    assert!(at(&u, "wcn_wifi") < at(&u, "wlan"));
+    assert_eq!(u.iter().filter(|&&s| s == "wcn_wifi").count(), 1);
+    let mut rejected = 0;
+    let plan = parse(b"after wcn_wifi wlan\n", &u, |_, _, _| rejected += 1);
+    assert_eq!(rejected, 1);
+    let mut tried = [true; N];
+    tried[at(&u, "wcn_wifi")] = false;
+    assert!(!plan.ready(&u, at(&u, "wlan"), &tried));
+    let p = parse(b"off wcn_wifi\n", &u, |_, _, _| panic!());
+    assert!(p.off[at(&u, "wcn_wifi")]);
+    assert_eq!(p.needs[at(&u, "wlan")], None);
+    for station in [false, true] {
+        assert!(wcn_allowed(true, false, station));
+        assert!(!wcn_allowed(false, false, station));
+        assert_eq!(wcn_allowed(false, true, station), station);
+    }
 }
 
 #[test]
