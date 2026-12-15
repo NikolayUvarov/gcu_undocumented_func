@@ -1,0 +1,21 @@
+# 100005-MOB-0055 — POCO C40 discovery of an owner-signed update through Effector
+
+**Type:** integration · **Owner:** MOB, delegated EFF and UPD blockers only · **Priority:** P1 · **Status:** in progress · **Blocked by:** device network for the handset run · **Roadmap:** H / 100005 · **Constitution:** MC-7.5, MC-9.4, MC-10.6, MC-12.1, MC-12.3, MC-12.4
+
+## Problem
+
+The gateway refused even a permitted check. The updater's existing `older` result covers both a verified current release and stale trust metadata. A stale timestamp must never produce a successful check.
+
+## Plan
+
+Append discovery to the update interface. Route an exact read-only command to it under the owner's policy and existing gateway badge. Leave release bundles, slots and activation out of this path. The maintainer delegated only the POCO blockers through 2026-12-16, with owner review.
+
+## Acceptance criteria
+
+- A missing source, inaccessible source, rejected metadata, verified current version and verified newer version give distinct answers.
+- Denial, expiry, restart and a check on Live neither transfer a release payload nor stage, apply or reboot.
+- Test the gateway, generated calls and session against a signed channel. Show the result locally. End-to-end handset evidence and local consent for a specific release remain required before remote rollout.
+
+## Related
+
+[100005-MOB-0048](100005-MOB-0048-poco-effector.md), [750-EFF-0009](750-EFF-0009-system-update.md), [750-UPD-0020](750-UPD-0020-the-gateways-client-of-the-updater.md), [EFF request](requests-EFF.md), [protocol](../docs/effector/protocol.md).

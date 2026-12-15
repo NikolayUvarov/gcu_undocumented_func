@@ -102,6 +102,8 @@ pub trait Machine {
     fn install_commit(&mut self, handle: u32) -> Result<u64, Fail>;
     /// The updater's `apply`: the trial's boot record written and `init` asked to restart, which it does at once.
     fn apply(&mut self, tries: u8) -> Result<(), Fail>;
+    /// The owner's verified channel version and running version, without release bytes.
+    fn discover(&mut self) -> Result<(u64, u64), Fail>;
     /// The updater's `status`; `None` without the gateway's client of it.
     fn update_state(&mut self) -> Option<UpdateState>;
     /// Writes at `offset` of the package archive being received, in the scope of `data/apps/` (created at offset 0).
@@ -487,6 +489,22 @@ impl Gateway {
         let applied = m.apply(tries);
         if let Err(f) = applied { let _ = self.audited(m, Some(o), &request, "done", fail_name(f)); }
         applied
+    }
+
+    /// Only the installed source and keys may answer. A check never conveys installation authority.
+    pub fn update_check(&mut self, m: &mut dyn Machine, badge: Badge, o: &Origin<'_>, apply: bool) -> Result<(u64, u64), Fail> {
+        if apply { return Err(self.not_yet(m, badge, o, "update-check-apply", Ask::Update(policy::Update::Apply))); }
+        let request = "update-check";
+        self.admit(m, badge, o, request, Some(Ask::Update(policy::Update::Check)))?;
+        let result = if self.inc.is_some() { Err(Fail::Busy) } else {
+            m.discover().and_then(|(version, running)| {
+                if o.deadline_ms <= m.uptime_ms() { return Err(Fail::Expired); }
+                Ok((if version > running { version } else { 0 }, running))
+            })
+        };
+        let outcome = match result { Ok((0, _)) => "current", Ok(_) => "offered", Err(f) => fail_name(f) };
+        if !self.audited(m, Some(o), request, "done", outcome) { return Err(Fail::Audit); }
+        result
     }
 
     /// The updater's view, for the session and the owner.
