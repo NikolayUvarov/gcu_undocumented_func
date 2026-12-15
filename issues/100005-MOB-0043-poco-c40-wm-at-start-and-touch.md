@@ -86,3 +86,30 @@ A thermal trial also used 51 and 66 with a different image order. The
 kernel checks the handoff number alone at entry. The check refuses that
 other layout, a missing slot loader, and any build for the combined
 fast-test profile. It reads no card and makes no change to runtime policy.
+
+## Touch bench evidence (2026-12-15)
+
+- User observation on the handset, release 9, handoff 48: a 2 s Power
+  hold opens the menu and a short press starts wm (100005-MOB-0062).
+  Touch on the SD trial still needs a finger on the phone.
+- Native builds and four-CPU `qemu_smoke.py --suites normal` on the local
+  host passed on aarch64 (58eded294) and x86_64 (a5f5b2ace). Neither
+  emulator supplies a phone panel. Both reported no device for `nvt_ts`.
+  146 focused Rust host checks, the boot slot size checks, eight manifest
+  tests and four offline profile checks passed.
+- Local AAVMF trial, one CPU, 512 MiB, signed test images. Keep the
+  enrolled root EFI (`1b6b801ad3287f7e…`), put a minimal signed handoff
+  48 loader (`fd9dd5eea37e0e96…`), kernel and init from 6e5d7d2b6 in A,
+  and a full handoff 51 build from 58eded294 with its loader
+  (`d4b81f06f29555bd…`) in B. Using `scripts/boot_slots.py`, write a B
+  trial with A as fallback and one try. Stop at `INIT STARTED` before
+  confirmation. The next boot chose A and reached init. Change the last
+  byte of B's `nvt_ts.elf` in that test copy and give B three tries.
+  B's loader refused the file, returned to the root, and A reached init
+  with zero B tries left. FAT passed fsck. A fresh intact B trial reached
+  the shell prompt and confirmed. This exercised the loader transition
+  only. No physical SD update, USB network or touch input was tested there.
+- `tests/poco_touch_wm_host.rs` feeds synthetic 65-byte reports to the
+  driver parser and tracker, packs the tablet ABI and models the syscall
+  as one word. It uses libmind's input decoder and wm's own scaling and
+  pointer handling to check a tap on the top row and a title drag.
