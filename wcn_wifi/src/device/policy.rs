@@ -6,8 +6,28 @@ const TPC: u32 = 0x4001;
 const CHANNELS: usize = wmi::JR510_SURVEY.len();
 const HOST_DBM: u8 = 5;
 
-/// Non-identifying fields of the most recent country and power check, for the passive bench.
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub enum Tpc {
+    #[default]
+    NoReply,
+    BadHeader,
+    MissingRates,
+    BadArray,
+    WrongTag,
+    ExtraFields,
+    WrongPdev,
+    WrongChannel,
+    WrongMode,
+    NoPowerData,
+    BadChains,
+    BadLimit,
+    BadGain,
+    BadRates,
+    Confirmed,
+}
+
+/// Only the named scalar fields, table lengths and structural diagnostics may reach the log.
+#[derive(Clone, Copy, Default)]
 pub struct Check {
     pub status: Option<u32>,
     pub country_matches: bool,
@@ -21,6 +41,23 @@ pub struct Check {
     pub chains: u32,
     pub rates: u32,
     pub tpc_length: usize,
+    pub tpc: Tpc,
+    pub packet_bytes: usize,
+    pub pdev: Option<u32>,
+    pub rate_tag: Option<u16>,
+    pub rate_bytes: usize,
+    pub flags: u32,
+    pub stopped: bool,
+}
+
+// Keep ordinary replies in a single 256-byte system log write, even on the Live bench.
+impl core::fmt::Debug for Check {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "TPC={:?} stop={} bytes={}/{} tag={:?} array={} pdev={:?} UZ={:?}/{}/{} cap={} MHz={} mode={} gain={} reg={} lim={} chains={} rates={} flags={:x}",
+            self.tpc, self.stopped, self.packet_bytes, self.tpc_length, self.rate_tag, self.rate_bytes,
+            self.pdev, self.status, self.country_matches, self.rules_2g, self.cap_dbm, self.frequency,
+            self.mode, self.gain_half_db, self.regulatory_half_dbm, self.limit, self.chains, self.rates, self.flags)
+    }
 }
 
 #[derive(Default)]
@@ -114,28 +151,44 @@ impl Policy {
 }
 
 fn power_reply(packet: &[u8], channel: u8, dbm: u8, check: &mut Check) -> Result<(), Error> {
+    check.tpc = Tpc::BadHeader;
+    check.packet_bytes = packet.len();
     let Ok((TPC, mut iter)) = WmiIter::parse(packet) else { return Err(Error::Transport); };
     let Ok(Some((37, head))) = iter.next_tlv() else { return Err(Error::Transport); };
     check.tpc_length = head.len();
-    if head.len() >= 36 {
-        check.frequency = word(head, 4);
-        check.mode = word(head, 8);
-        check.gain_half_db = word(head, 20) as i32;
-        check.regulatory_half_dbm = word(head, 16);
-        check.limit = word(head, 24);
-        check.rates = word(head, 28);
-        check.chains = word(head, 32);
-    }
-    let Ok(Some((wmi::TAG_ARRAY_BYTE, rates))) = iter.next_tlv() else { return Err(Error::Transport); };
+    if !matches!(head.len(), 96 | 100) { return Err(Error::Refused); }
+    // Eleven words, four single-chain entries and three 4x4 tables, then the JR510 pdev word.
+    check.frequency = word(head, 4);
+    check.mode = word(head, 8);
+    check.gain_half_db = word(head, 20) as i32;
+    check.regulatory_half_dbm = word(head, 16);
+    check.limit = word(head, 24);
+    check.rates = word(head, 28);
+    check.chains = word(head, 32);
+    check.flags = word(head, 40);
+    check.pdev = (head.len() == 100).then(|| word(head, 96));
+    let rates = match iter.next_tlv() {
+        Ok(Some((tag, values))) => {
+            check.rate_tag = Some(tag);
+            check.rate_bytes = values.len();
+            if tag != wmi::TAG_ARRAY_BYTE { check.tpc = Tpc::WrongTag; return Err(Error::Transport); }
+            values
+        }
+        Ok(None) => { check.tpc = Tpc::MissingRates; return Err(Error::Transport); }
+        Err(_) => { check.tpc = Tpc::BadArray; return Err(Error::Transport); }
+    };
     let limit = u32::from(dbm) * 2;
-    if !matches!(head.len(), 96 | 100) || iter.next_tlv() != Ok(None)
-        || head[96..].iter().any(|&x| x != 0) || word(head, 4) != 2407 + 5 * u32::from(channel)
-        || word(head, 8) != 1 || word(head, 32) != 1
-        || !(1..=limit).contains(&word(head, 24)) || word(head, 16) > limit
-        || (word(head, 20) as i32) > 0 || !(1..=160).contains(&word(head, 28))
-        || rates.len() < word(head, 28) as usize || rates.len() > 160 {
-        return Err(Error::Refused);
-    }
+    check.tpc = if iter.next_tlv() != Ok(None) { Tpc::ExtraFields }
+        else if check.pdev.is_some_and(|id| id != 0) { Tpc::WrongPdev }
+        else if check.frequency != 2407 + 5 * u32::from(channel) { Tpc::WrongChannel }
+        else if check.mode != 1 { Tpc::WrongMode }
+        else if check.chains == 0 && check.limit == 0 && check.rates == 0 { Tpc::NoPowerData }
+        else if check.chains != 1 { Tpc::BadChains }
+        else if !(1..=limit).contains(&check.limit) || check.regulatory_half_dbm > limit { Tpc::BadLimit }
+        else if check.gain_half_db > 0 { Tpc::BadGain }
+        else if !(1..=160).contains(&check.rates) || rates.len() < check.rates as usize || rates.len() > 160 { Tpc::BadRates }
+        else { Tpc::Confirmed };
+    if check.tpc != Tpc::Confirmed { return Err(Error::Refused); }
     Ok(())
 }
 
@@ -223,7 +276,10 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
         let result = self.response(TPC, &mut packet).and_then(|len| power_reply(&packet[..len], ch, cap, &mut self.check));
         let n = wmi::station_stop(&mut cmd).map_err(|_| Error::Transport)?;
         self.command(&cmd[..n])?;
+        self.stage = "TPC STOP";
         self.vdev_ack(false)?;
+        self.check.stopped = true;
+        self.stage = "TPC";
         self.channel = 0;
         result
     }
@@ -299,5 +355,44 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
                 _ => return Err(Error::Transport),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tpc_100_places_pdev_after_the_tables_and_never_accepts_damaged_tails() {
+        let mut packet = [0; 160];
+        let mut head = [0; 100];
+        head[4..8].copy_from_slice(&2447u32.to_le_bytes());
+        head[8] = 1;
+        head[16] = 10;
+        head[24] = 10;
+        head[28] = 12;
+        head[32] = 1;
+        head[40] = 7;
+        head[44..96].fill(0x5b);
+        let mut w = WmiWriter::new(&mut packet, TPC).unwrap();
+        w.tlv(37, &head).unwrap().tlv(17, &[0x5a; 12]).unwrap().tlv(17, &[]).unwrap();
+        let n = w.finish();
+        let mut check = Check::default();
+        power_reply(&packet[..n-4], 8, 5, &mut check).unwrap();
+        assert_eq!((check.flags, check.pdev, check.tpc), (7, Some(0), Tpc::Confirmed));
+        for len in 0..n-4 {
+            let mut report = Check::default();
+            assert!(power_reply(&packet[..len], 8, 5, &mut report).is_err());
+            assert_ne!(report.tpc, Tpc::Confirmed);
+        }
+        assert_eq!(power_reply(&packet, 8, 5, &mut check), Err(Error::Refused));
+        assert_eq!(check.tpc, Tpc::ExtraFields);
+        packet[104] = 1;
+        assert_eq!(power_reply(&packet[..n-4], 8, 5, &mut check), Err(Error::Refused));
+        assert_eq!(check.tpc, Tpc::WrongPdev);
+        packet[104] = 0;
+        packet[108] = 16;
+        assert_eq!(power_reply(&packet[..n-4], 8, 5, &mut check), Err(Error::Transport));
+        assert_eq!(check.tpc, Tpc::BadArray);
     }
 }

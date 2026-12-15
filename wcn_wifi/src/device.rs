@@ -9,7 +9,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 mod policy;
 use policy::Policy;
-pub use policy::Check;
+pub use policy::{Check, Tpc};
 
 const WAIT: usize = 500;
 const BUFFERED: usize = 8;

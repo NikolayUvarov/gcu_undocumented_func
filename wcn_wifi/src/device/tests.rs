@@ -133,7 +133,14 @@ impl Fabric {
                     "missing" => return,
                     _ => (),
                 }
-                self.report(0x4001, 37, &head, Some((17, &[10; 12])));
+                if matches!(self.fault, "no-table" | "empty-table" | "wrong-tag") { head[12..].fill(0); }
+                let table: Option<(u16, &[u8])> = match self.fault {
+                    "no-table" => None,
+                    "empty-table" => Some((17, &[])),
+                    "wrong-tag" => Some((16, &[1, 2, 3, 4])),
+                    _ => Some((17, &[10; 12])),
+                };
+                self.report(0x4001, 37, &head, table);
             }
             0x3001 => {
                 let scan_id = self.ram.load(addr + 16);
@@ -382,5 +389,34 @@ fn power_probe_stops_with_ack_disabled_and_never_posts_an_htt_bank_or_peer() {
         } else {
             assert!(result.is_err() && device.allowed().is_empty());
         }
+    }
+}
+
+#[test]
+fn tpc_100_distinguishes_missing_table_from_empty_power_without_a_transmit_grant() {
+    for (fault, reason, tag, bytes) in [
+        ("no-table", Tpc::MissingRates, None, 108),
+        ("empty-table", Tpc::NoPowerData, Some(17), 112),
+        ("wrong-tag", Tpc::WrongTag, Some(16), 116),
+    ] {
+        let (mut io, mut dma) = Fabric::new();
+        let mut htc = endpoint();
+        let mut queue = Queue::new();
+        let mut radio = enabled(&dma);
+        let mut device = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
+        device.io.fault = fault;
+        device.set_country(&mut radio, *b"UZ", &[(8, 10, false)]).unwrap();
+        let result = device.check_power(&radio, 8);
+        let info = device.check();
+        assert_eq!(info.tpc, reason);
+        assert!(info.stopped && device.allowed().is_empty());
+        assert_eq!((info.limit, info.rates, info.chains), (0, 0, 0));
+        assert_eq!((info.frequency, info.mode, info.tpc_length), (2447, 1, 100));
+        assert_eq!((info.packet_bytes, info.rate_tag, info.pdev), (bytes, tag, Some(0)));
+        assert_eq!(result, Err(if tag == Some(17) { Error::Refused } else { Error::Transport }));
+        assert_eq!(device.io.sent, [0x3a001, 0x4003, 0x5003, 0x400c, 0x5006]);
+        let line = std::format!("[WCN_WIFI] W8: {} {:?} {:?}\n", device.stage(), result, info);
+        assert!(line.len() <= 256);
+        assert!(!device.prepare(AP, 8));
     }
 }
