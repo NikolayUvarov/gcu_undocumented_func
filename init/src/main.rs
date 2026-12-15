@@ -1515,6 +1515,7 @@ impl Init {
                 let mode = match option_env!("MIND_POCO_SCAN_BENCH") {
                     Some("1") => "passive24-repeat",
                     Some("tune8") => "passive24-tune=8",
+                    Some("rx") => "passive24-rx",
                     _ => "passive24",
                 };
                 let _ = core::fmt::Write::write_fmt(&mut args, format_args!("qcom,icnss {}", mode));
