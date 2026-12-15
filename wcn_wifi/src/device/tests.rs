@@ -133,14 +133,43 @@ impl Fabric {
                     "missing" => return,
                     _ => (),
                 }
-                if matches!(self.fault, "no-table" | "empty-table" | "wrong-tag") { head[12..].fill(0); }
+                if self.fault.starts_with("stats-") || matches!(self.fault, "no-table" | "empty-table" | "wrong-tag") { head[12..].fill(0); }
                 let table: Option<(u16, &[u8])> = match self.fault {
                     "no-table" => None,
+                    fault if fault.starts_with("stats-") => None,
                     "empty-table" => Some((17, &[])),
                     "wrong-tag" => Some((16, &[1, 2, 3, 4])),
                     _ => Some((17, &[10; 12])),
                 };
                 self.report(0x4001, 37, &head, table);
+            }
+            0x16001 => {
+                assert_eq!(self.ram.load(addr + 12), (143 << 16) | 20);
+                assert_eq!(self.ram.load(addr + 16), 4);
+                for i in (20..36).step_by(4) { assert_eq!(self.ram.load(addr + i), 0); }
+                if self.fault == "stats-timeout" { return; }
+                let mut head = [0; 56];
+                head[0] = 4;
+                head[4] = 1;
+                let mut data = [0x5a; 256];
+                data[24..28].copy_from_slice(&10u32.to_le_bytes());
+                let mut size = data.len();
+                match self.fault {
+                    "stats-other" => head[0] = 8,
+                    "stats-pdev" => head[28] = 1,
+                    "stats-short" => size = 24,
+                    "stats-empty" => { head[4] = 0; size = 0; }
+                    "stats-incomplete" => head[47] = 128,
+                    "stats-over" => data[24] = 42,
+                    _ => (),
+                }
+                let mut packet = [0; 400];
+                let mut w = WmiWriter::new(&mut packet, 0x1d004).unwrap();
+                w.tlv(70, &head).unwrap().tlv(17, &data[..size]).unwrap().tlv(544, &[0; 4]).unwrap();
+                for _ in 0..3 { w.tlv(18, &[]).unwrap(); }
+                if self.fault == "stats-tail" { w.tlv(18, &[]).unwrap(); }
+                let n = w.finish();
+                self.queue(2, htc_packet(1, &packet[..n]));
             }
             0x3001 => {
                 let scan_id = self.ram.load(addr + 16);
@@ -167,6 +196,13 @@ impl Fabric {
                 let half = if self.fault == "low" { 4 } else { 10 };
                 assert_eq!(self.ram.load(addr + 108), half << 8 | half << 16);
                 assert_eq!(self.ram.load(addr + 112), (half / 2) << 8);
+                if self.fault.starts_with("stats-") {
+                    let mut started = [0; 44];
+                    started[28] = 1;
+                    if self.fault != "stats-empty" { started[36] = 5; }
+                    self.report(0x5001, 40, &started, None);
+                    return;
+                }
                 let mut reply = vec![1, 0x50, 0, 0, 16, 0, 40, 0];
                 reply.extend_from_slice(&[0; 16]);
                 if self.fault == "denial" { reply[20] = 1; }
@@ -414,9 +450,81 @@ fn tpc_100_distinguishes_missing_table_from_empty_power_without_a_transmit_grant
         assert_eq!((info.frequency, info.mode, info.tpc_length), (2447, 1, 100));
         assert_eq!((info.packet_bytes, info.rate_tag, info.pdev), (bytes, tag, Some(0)));
         assert_eq!(result, Err(if tag == Some(17) { Error::Refused } else { Error::Transport }));
-        assert_eq!(device.io.sent, [0x3a001, 0x4003, 0x5003, 0x400c, 0x5006]);
+        if reason == Tpc::WrongTag {
+            assert_eq!(device.io.sent, [0x3a001, 0x4003, 0x5003, 0x400c, 0x5006]);
+            assert_eq!(info.stats, PowerStats::Skipped);
+        } else {
+            assert_eq!(device.io.sent, [0x3a001, 0x4003, 0x5003, 0x400c, 0x16001, 0x5006]);
+            assert_eq!(info.stats, PowerStats::HalfDbm(10));
+        }
         let line = std::format!("[WCN_WIFI] W8: {} {:?} {:?}\n", device.stage(), result, info);
         assert!(line.len() <= 256);
         assert!(!device.prepare(AP, 8));
+    }
+}
+
+#[test]
+fn pdev_statistic_after_empty_tpc_can_never_complete_a_join() {
+    for (fault, expected) in [
+        ("stats-timeout", PowerStats::Timeout), ("stats-empty", PowerStats::Empty),
+        ("stats-other", PowerStats::BadReply), ("stats-pdev", PowerStats::BadReply),
+        ("stats-short", PowerStats::BadReply), ("stats-incomplete", PowerStats::BadReply),
+        ("stats-tail", PowerStats::BadReply), ("stats-over", PowerStats::HalfDbm(42)),
+        ("stats-ok", PowerStats::HalfDbm(10)),
+    ] {
+        let (mut io, mut dma) = Fabric::new();
+        let mut htc = endpoint();
+        let mut queue = Queue::new();
+        let mut radio = enabled(&dma);
+        radio.tpc_services = Some(3);
+        let mut device = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
+        device.io.fault = fault;
+        device.set_country(&mut radio, *b"UZ", &[(8, 10, false)]).unwrap();
+        let result = device.check_power(&radio, 8);
+        assert_eq!(result, Err(Error::Transport));
+        let info = device.check();
+        assert!(info.stopped && !device.bank && device.ap.is_none());
+        assert_eq!((info.tpc, info.stats), (Tpc::MissingRates, expected));
+        assert_eq!((info.start_tx_streams, info.tpc_services), (Some(1), Some(3)));
+        assert_eq!(info.start_max_dbm, (fault != "stats-empty").then_some(5));
+        let line = std::format!("[WCN_WIFI] W8: {} {:?} {:?}\n", device.stage(), result, info);
+        assert!(line.len() <= 256, "{line}");
+        assert!(!device.prepare(AP, 8));
+        assert_eq!(device.io.sent, [0x3a001, 0x4003, 0x5003, 0x400c, 0x16001, 0x5006]);
+    }
+}
+
+#[test]
+fn no_statistics_fallback_on_the_association_path() {
+    let (mut io, mut dma) = Fabric::new();
+    let mut htc = endpoint();
+    let mut queue = Queue::new();
+    let mut radio = enabled(&dma);
+    let mut device = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
+    device.io.fault = "no-table";
+    device.set_country(&mut radio, *b"UZ", &[(8, 10, false)]).unwrap();
+    assert!(!device.prepare(AP, 8));
+    assert_eq!(device.check().stats, PowerStats::Skipped);
+    assert_eq!(device.io.sent, [0x3a001, 0x4003, 0x5003, 0x400c, 0x5006]);
+}
+
+#[test]
+fn tpc_services_require_a_complete_and_correctly_based_segment() {
+    for (base, first, second, expected) in [
+        (128u32, 1u32, 0u32, Some(1)), (128, 0, 1 << 27, Some(2)),
+        (128, 1, 1 << 27, Some(3)), (128, 2, 1 << 26, Some(0)), (256, 1, 1 << 27, None),
+    ] {
+        let mut radio = wmi::WcnRadio::new();
+        let mut event = [0; 28];
+        let mut body = [0; 20];
+        body[..4].copy_from_slice(&base.to_le_bytes());
+        body[12..16].copy_from_slice(&first.to_le_bytes());
+        body[16..20].copy_from_slice(&second.to_le_bytes());
+        WmiWriter::new(&mut event, 3).unwrap().tlv(559, &body).unwrap();
+        assert!(radio.on_wmi_event(&event[..27]).is_err());
+        assert_eq!(radio.tpc_services, None);
+        radio.on_wmi_event(&event).unwrap();
+        assert_eq!(radio.tpc_services, expected);
+        assert!(!radio.ready && !radio.station_services.regulatory_db);
     }
 }

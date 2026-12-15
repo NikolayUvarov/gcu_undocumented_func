@@ -3,6 +3,8 @@ use super::*;
 
 const COUNTRY: u32 = 0x3a001;
 const TPC: u32 = 0x4001;
+const REQUEST_STATS: u32 = 0x16001;
+const PDEV_ONLY: u32 = 4;
 const CHANNELS: usize = wmi::JR510_SURVEY.len();
 const HOST_DBM: u8 = 5;
 
@@ -24,6 +26,18 @@ pub enum Tpc {
     BadGain,
     BadRates,
     Confirmed,
+}
+
+/// A channel statistic is neither a per-rate limit nor permission to transmit.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub enum PowerStats {
+    #[default]
+    Skipped,
+    Timeout,
+    Transport,
+    BadReply,
+    Empty,
+    HalfDbm(u32),
 }
 
 /// Only the named scalar fields, table lengths and structural diagnostics may reach the log.
@@ -48,15 +62,36 @@ pub struct Check {
     pub rate_bytes: usize,
     pub flags: u32,
     pub stopped: bool,
+    pub start_max_dbm: Option<i32>,
+    pub start_tx_streams: Option<u32>,
+    pub tpc_services: Option<u8>,
+    pub stats: PowerStats,
+    pub stats_len: usize,
+}
+
+impl Check {
+    pub(super) fn start_report(&mut self, body: &[u8]) {
+        self.start_tx_streams = Some(word(body, 28));
+        // Qualcomm reserves zero for an unspecified per-connection maximum.
+        let dbm = word(body, 36) as i32;
+        self.start_max_dbm = (dbm != 0).then_some(dbm);
+    }
+
+    fn empty_tpc(&self, ch: u8) -> bool {
+        matches!(self.tpc, Tpc::MissingRates | Tpc::NoPowerData)
+            && self.pdev == Some(0) && self.frequency == 2407 + 5 * u32::from(ch) && self.mode == 1
+            && self.chains == 0 && self.limit == 0 && self.rates == 0
+    }
 }
 
 // Keep ordinary replies in a single 256-byte system log write, even on the Live bench.
 impl core::fmt::Debug for Check {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "TPC={:?} stop={} bytes={}/{} tag={:?} array={} pdev={:?} UZ={:?}/{}/{} cap={} MHz={} mode={} gain={} reg={} lim={} chains={} rates={} flags={:x}",
+        write!(f, "TPC={:?} stop={} len={}/{} tag={:?}/{} pdev={:?} UZ={:?}/{}/{} cap={} MHz={} mode={} gain={} reg={} lim={} chains={} rates={} flags={:x} ext={:?} tx={:?} max={:?} stat={:?}/{}",
             self.tpc, self.stopped, self.packet_bytes, self.tpc_length, self.rate_tag, self.rate_bytes,
             self.pdev, self.status, self.country_matches, self.rules_2g, self.cap_dbm, self.frequency,
-            self.mode, self.gain_half_db, self.regulatory_half_dbm, self.limit, self.chains, self.rates, self.flags)
+            self.mode, self.gain_half_db, self.regulatory_half_dbm, self.limit, self.chains, self.rates, self.flags,
+            self.tpc_services, self.start_tx_streams, self.start_max_dbm, self.stats, self.stats_len)
     }
 }
 
@@ -192,6 +227,26 @@ fn power_reply(packet: &[u8], channel: u8, dbm: u8, check: &mut Check) -> Result
     Ok(())
 }
 
+// Only the common PDEV prefix is used. Trailing firmware counters stay opaque.
+fn stats_reply(packet: &[u8], len: &mut usize) -> PowerStats {
+    let Ok((wmi::WMI_UPDATE_STATS_EVENTID, mut iter)) = WmiIter::parse(packet) else { return PowerStats::BadReply; };
+    let Ok(Some((70, head))) = iter.next_tlv() else { return PowerStats::BadReply; };
+    let Ok(Some((wmi::TAG_ARRAY_BYTE, data))) = iter.next_tlv() else { return PowerStats::BadReply; };
+    *len = data.len();
+    if head.len() != 56 || word(head, 0) != PDEV_ONLY || head[8..44].iter().any(|&x| x != 0)
+        || !matches!(word(head, 44), 0 | 0x80000001) || word(head, 48) != 0 { return PowerStats::BadReply; }
+    if iter.next_tlv() != Ok(Some((544, &[0; 4][..]))) { return PowerStats::BadReply; }
+    for _ in 0..3 {
+        if iter.next_tlv() != Ok(Some((wmi::TAG_ARRAY_STRUCT, &[][..]))) { return PowerStats::BadReply; }
+    }
+    if iter.next_tlv() != Ok(None) { return PowerStats::BadReply; }
+    match word(head, 4) {
+        0 if data.is_empty() => PowerStats::Empty,
+        1 if data.len() >= 28 => PowerStats::HalfDbm(word(data, 24)),
+        _ => PowerStats::BadReply,
+    }
+}
+
 impl<I: CeBus, D: Pool> Device<'_, I, D> {
     pub fn check(&self) -> Check { self.check }
 
@@ -248,15 +303,28 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
             || radio.joined_bssid != 0 { return Err(Error::Busy); }
         if radio.country != *b"UZ" { return Err(Error::Refused); }
         let cap = self.policy.cap(channel).ok_or(Error::Refused)?;
-        let result = self.query_power(channel, cap);
+        self.check.tpc_services = radio.tpc_services;
+        let result = self.query_power(channel, cap, true);
         if result.is_err() { self.poison(); } else { self.stage = "TPC STOPPED"; }
         result
     }
 
+    fn sample_channel(&mut self, packet: &mut [u8; BUF]) -> PowerStats {
+        let mut cmd = [0; 28];
+        let mut fields = [0; 20];
+        fields[..4].copy_from_slice(&PDEV_ONLY.to_le_bytes());
+        WmiWriter::new(&mut cmd, REQUEST_STATS).unwrap().tlv(143, &fields).unwrap();
+        match self.command(&cmd).and_then(|_| self.response(wmi::WMI_UPDATE_STATS_EVENTID, packet)) {
+            Ok(n) => stats_reply(&packet[..n], &mut self.check.stats_len),
+            Err(Error::Timeout) => PowerStats::Timeout,
+            Err(_) => PowerStats::Transport,
+        }
+    }
+
     // Configure half-dBm units and query the operational channel with hardware ACK still disabled.
-    fn query_power(&mut self, ch: u8, cap: u8) -> Result<(), Error> {
+    fn query_power(&mut self, ch: u8, cap: u8, diagnostic: bool) -> Result<(), Error> {
         self.check = Check { cap_dbm: cap, status: self.check.status, country_matches: self.check.country_matches,
-            rules_2g: self.check.rules_2g, ..Check::default() };
+            rules_2g: self.check.rules_2g, tpc_services: self.check.tpc_services, ..Check::default() };
         self.stage = "POWER";
         let mut cmd = [0; 128];
         let mut fields = [0; 12];
@@ -274,6 +342,11 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
         self.command(&cmd[..16])?;
         let mut packet = [0; BUF];
         let result = self.response(TPC, &mut packet).and_then(|len| power_reply(&packet[..len], ch, cap, &mut self.check));
+        // A passive probe may sample a second source after refusal, never in the join path.
+        if diagnostic && result.is_err() && self.check.empty_tpc(ch) {
+            self.stage = "PDEV STATS";
+            self.check.stats = self.sample_channel(&mut packet);
+        }
         let n = wmi::station_stop(&mut cmd).map_err(|_| Error::Transport)?;
         self.command(&cmd[..n])?;
         self.stage = "TPC STOP";
@@ -285,7 +358,7 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
     }
 
     pub(super) fn tune(&mut self, ch: u8, cap: u8) -> Result<(), Error> {
-        self.query_power(ch, cap)?;
+        self.query_power(ch, cap, false)?;
         let mut cmd = [0; 128];
         self.channel = ch;
         self.stage = "START";
