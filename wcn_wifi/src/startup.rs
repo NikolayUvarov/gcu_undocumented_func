@@ -4,6 +4,9 @@ use crate::htc::{self, Event, Htc};
 use crate::jr510::{WLAN_MSA_BASE, WLAN_MSA_SIZE};
 use crate::wmi_htt::{self as wmi, WcnRadio, WmiIter};
 
+#[cfg(not(test))]
+#[path = "startup/device.rs"]
+pub mod device;
 #[path = "htt_receive.rs"]
 mod htt_receive;
 const HTT_BATCH_LIMIT: usize = 16;
@@ -223,6 +226,8 @@ pub struct Startup {
     pub state: State,
     pub radio: WcnRadio,
     htc: Htc,
+    #[cfg(not(test))]
+    queue: device::Queue,
     receiver: htt_receive::Receiver,
     pending: Option<Pending>,
     survey: Option<Survey>,
@@ -239,6 +244,8 @@ impl Startup {
             state: State::Idle,
             radio: WcnRadio::new(),
             htc: Htc::new(),
+            #[cfg(not(test))]
+            queue: device::Queue::new(),
             receiver: htt_receive::Receiver::new(),
             pending: None,
             survey: None,

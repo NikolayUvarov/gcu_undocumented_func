@@ -479,13 +479,19 @@ pub fn station_peer(ap: [u8; 6], create: bool, out: &mut [u8]) -> Result<usize, 
 
 /// Start vdev zero without an SSID, peer, beacon generation or hardware acknowledgements.
 pub fn passive_start(channel: u8, out: &mut [u8]) -> Result<usize, Error> {
+    station_start(channel, false, out)
+}
+
+pub(crate) fn station_start(channel: u8, active: bool, out: &mut [u8]) -> Result<usize, Error> {
     if !JR510_SURVEY.contains(&channel) { return Err(Error::InvalidFrame); }
     let mut fixed = [0; 72];
     fixed[8] = 100; // Beacon interval in TU.
     fixed[12] = 1; // DTIM period.
-    fixed[68] = 1; // Disable hardware ACK.
+    fixed[68] = u8::from(!active);
+    let mut fields = passive_channel(channel);
+    if active { fields[12] &= !0x80; }
     let mut cmd = WmiWriter::new(out, WMI_VDEV_START_REQUEST_CMDID)?;
-    cmd.tlv(88, &fixed)?.tlv(80, &passive_channel(channel))?.tlv(TAG_ARRAY_STRUCT, &[])?;
+    cmd.tlv(88, &fixed)?.tlv(80, &fields)?.tlv(TAG_ARRAY_STRUCT, &[])?;
     Ok(cmd.finish())
 }
 

@@ -15,7 +15,7 @@ use mind::{abi, nodes};
 
 use wcn_wifi::{ce, wlfw};
 mod firmware;
-mod htc;
+use wcn_wifi::htc;
 mod jr510;
 mod modem_ram;
 mod power;

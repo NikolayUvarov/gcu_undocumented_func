@@ -1,0 +1,375 @@
+//! Single-owner transport from a completed JR510 survey to the WCN station (100005-MOB-0057).
+use crate::ce::{ce_base, CeBus, REG_CURRENT_DRRI, REG_CURRENT_SRRI, REG_DR_BA_LO, REG_DR_WR_INDEX,
+    REG_SR_BA_LO, REG_SR_WR_INDEX};
+use crate::htc::{self, Event, Htc};
+use crate::htt_transmit::Transmitter;
+use crate::station::{Error, Incoming, PeerIo};
+use crate::wmi_htt::{self as wmi, Pool, WmiIter, WmiWriter, BUF, SURVEY_POOL_SIZE};
+use zeroize::{Zeroize, Zeroizing};
+
+const WAIT: usize = 500;
+const BUFFERED: usize = 8;
+
+struct Packet { kind: Incoming, bytes: [u8; BUF] }
+impl Packet {
+    const EMPTY: Self = Self { kind: Incoming::Idle, bytes: [0; BUF] };
+}
+
+/// Incoming packets received while waiting for an HTC credit or an HTT completion stay in private RAM.
+pub struct Queue {
+    frames: [Packet; BUFFERED],
+    first: usize,
+    count: usize,
+    claimed: bool,
+}
+
+impl Queue {
+    pub const fn new() -> Self {
+        Self { frames: [const { Packet::EMPTY }; BUFFERED], first: 0, count: 0, claimed: false }
+    }
+
+    fn put(&mut self, kind: Incoming, bytes: &[u8]) -> Result<(), Error> {
+        if self.count == BUFFERED || bytes.len() > BUF { return Err(Error::Transport); }
+        let msg = &mut self.frames[(self.first + self.count) % BUFFERED];
+        msg.bytes[..bytes.len()].copy_from_slice(bytes);
+        msg.kind = kind;
+        self.count += 1;
+        Ok(())
+    }
+
+    fn pop(&mut self, out: &mut [u8]) -> Result<Incoming, Error> {
+        if self.count == 0 { return Ok(Incoming::Idle); }
+        let msg = &mut self.frames[self.first];
+        let kind = msg.kind;
+        let (Incoming::Htt(n) | Incoming::Wmi(n)) = kind else { return Err(Error::Transport); };
+        out.get_mut(..n).ok_or(Error::Transport)?.copy_from_slice(&msg.bytes[..n]);
+        msg.bytes[..n].zeroize();
+        msg.kind = Incoming::Idle;
+        self.first = (self.first + 1) % BUFFERED;
+        self.count -= 1;
+        Ok(kind)
+    }
+}
+
+pub struct Device<'a, I, D> {
+    io: &'a mut I,
+    dma: &'a mut D,
+    htc: &'a mut Htc,
+    queue: &'a mut Queue,
+    now: fn() -> usize,
+    base: u64,
+    rx: usize,
+    htt: usize,
+    sent: usize,
+    tx: Transmitter,
+    bank: bool,
+    started: bool,
+    up: bool,
+    ap: Option<[u8; 6]>,
+    peers: [Option<u16>; 2],
+    removing: bool,
+    failed: bool,
+    prefer_htt: bool,
+}
+
+impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
+    pub fn take(io: &'a mut I, dma: &'a mut D, htc: &'a mut Htc, queue: &'a mut Queue, now: fn() -> usize,
+                rx: usize, sent: usize) -> Result<Self, Error> {
+        if queue.claimed || !htc.setup_complete || htc.endpoint_for(htc::SVC_WMI_CONTROL) != Some(1)
+            || htc.endpoint_for(htc::SVC_HTT_DATA) != Some(2) || !(4..=6).contains(&sent) || !(1..1024).contains(&rx)
+            || dma.len() != SURVEY_POOL_SIZE || dma.base() == 0 || dma.base() & 4095 != 0
+            || dma.base() > (1u64 << 32) - SURVEY_POOL_SIZE as u64 { return Err(Error::Transport); }
+        let device = Self { base: dma.base(), io, dma, htc, queue, now, rx, sent, htt: 1,
+            tx: Transmitter::new(), bank: false, started: false, up: false, ap: None, peers: [None; 2],
+            removing: false, failed: false, prefer_htt: false };
+        device.ready(1, 1024, 32, 1)?;
+        device.ready(2, 0, 64, rx % 64)?;
+        device.ready(3, 5120, 32, sent)?;
+        device.queue.claimed = true;
+        Ok(device)
+    }
+
+    fn ready(&self, pipe: usize, ring: usize, size: usize, slot: usize) -> Result<(), Error> {
+        let ce = ce_base(pipe);
+        let (reg, wr, done) = if pipe == 3 { (REG_SR_BA_LO, REG_SR_WR_INDEX, REG_CURRENT_SRRI) }
+            else { (REG_DR_BA_LO, REG_DR_WR_INDEX, REG_CURRENT_DRRI) };
+        let read = |r| self.io.read32(ce + r) as usize;
+        if self.failed || self.dma.base() != self.base || self.dma.len() != SURVEY_POOL_SIZE
+            || read(reg) != self.base as usize + ring || read(reg + 4) != 0 || read(reg + 8) != size
+            || read(wr) != slot || read(done) != slot { return Err(Error::Transport); }
+        Ok(())
+    }
+
+    fn wait(&self, start: usize) -> Result<(), Error> {
+        if (self.now)().wrapping_sub(start) >= WAIT { return Err(Error::Timeout); }
+        core::hint::spin_loop();
+        Ok(())
+    }
+
+    fn post(&mut self, pipe: usize, ring: usize, size: usize, slot: usize, buf: usize, n: usize) -> Result<usize, Error> {
+        self.ready(pipe, ring, size, slot)?;
+        let ce = ce_base(pipe);
+        let (wr, rd) = if pipe == 3 { (REG_SR_WR_INDEX, REG_CURRENT_SRRI) } else { (REG_DR_WR_INDEX, REG_CURRENT_DRRI) };
+        let desc = ring + slot * 16;
+        let address = (self.base + buf as u64) as u32;
+        self.dma.store(desc, address);
+        self.dma.store(desc + 4, 0);
+        self.dma.store(desc + 8, n as u32);
+        self.dma.store(desc + 12, 0);
+        self.dma.barrier();
+        let next = (slot + 1) % size;
+        self.io.write32(ce + wr, next as u32);
+        let start = (self.now)();
+        loop {
+            let done = self.io.read32(ce + rd) as usize;
+            if self.io.read32(ce + wr) as usize != next { return Err(Error::Transport); }
+            if done == next { break; }
+            if done != slot { return Err(Error::Transport); }
+            self.wait(start)?;
+        }
+        self.dma.barrier();
+        let len = (self.dma.load(desc + 8) & 0xffff) as usize;
+        if self.dma.load(desc) != address || self.dma.load(desc + 4) & 15 != 0
+            || !(htc::HEADER_SIZE..=BUF).contains(&len) || pipe == 3 && len != n { return Err(Error::Transport); }
+        Ok(len)
+    }
+
+    fn read(&mut self, htt: bool, out: &mut [u8; BUF]) -> Result<Incoming, Error> {
+        let (pipe, ring, size, slot, buf) = if htt { (1, 1024, 32, self.htt % 32, 49152) }
+            else { (2, 0, 64, self.rx % 64, 8192 + (self.rx % 12) * BUF) };
+        let ce = ce_base(pipe);
+        self.ready(pipe, ring, size, slot)?;
+        let producer = self.io.read32(ce + REG_SR_WR_INDEX) as usize;
+        if producer >= size || self.io.read32(ce + REG_CURRENT_SRRI) as usize != slot { return Err(Error::Transport); }
+        if producer == slot { return Ok(Incoming::Idle); }
+        let n = self.post(pipe, ring, size, slot, buf, 0)?;
+        if htt { self.htt = self.htt.wrapping_add(1); } else { self.rx = self.rx.wrapping_add(1); }
+        for (i, block) in out[..n].chunks_mut(4).enumerate() {
+            block.copy_from_slice(&self.dma.load(buf + 4 * i).to_le_bytes()[..block.len()]);
+            self.dma.store(buf + 4 * i, 0);
+        }
+        let header = htc::FrameHeader::decode(&out[..n]).map_err(|_| Error::Transport)?;
+        if htc::HEADER_SIZE + header.payload_len as usize != n || if htt {
+            header.endpoint_id != 2 || header.flags != 0
+        } else { header.endpoint_id > 1 || header.flags & !htc::FLAG_HAS_TRAILER != 0 } { return Err(Error::Transport); }
+        let before = self.htc.credits(1);
+        let event = self.htc.on_rx(&out[..n]).map_err(|_| Error::Transport)?;
+        if self.htc.credits(1) > 1 { return Err(Error::Transport); }
+        let incoming = match event {
+            Event::TrailerOnly if before == 0 && self.htc.credits(1) == 1 => return Ok(Incoming::Idle),
+            Event::Data { endpoint_id: 1, payload } if !htt => {
+                let (id, mut tags) = WmiIter::parse(payload).map_err(|_| Error::Transport)?;
+                if id == wmi::WMI_WLAN_FREQ_AVOID_EVENTID {
+                    if tags.next_tlv() != Ok(Some((wmi::TAG_STRUCT_AVOID_FREQ_RANGES, &[0; 4][..])))
+                        || tags.next_tlv() != Ok(Some((wmi::TAG_ARRAY_STRUCT, &[][..])))
+                        || tags.next_tlv() != Ok(None) { return Err(Error::Transport); }
+                    return Ok(Incoming::Idle);
+                }
+                Incoming::Wmi(payload.len())
+            }
+            Event::Data { endpoint_id: 2, payload } if htt => {
+                if !self.htt_control(payload)? { return Ok(Incoming::Idle); }
+                Incoming::Htt(payload.len())
+            }
+            _ => return Err(Error::Transport),
+        };
+        out.copy_within(htc::HEADER_SIZE..n, 0);
+        Ok(incoming)
+    }
+
+    fn htt_control(&mut self, p: &[u8]) -> Result<bool, Error> {
+        let h = p.get(..4).ok_or(Error::Transport)?;
+        let id = u16::from_le_bytes([h[2], h[3]]);
+        match h[0] {
+            3 if h[1] == 0 && p.len() == 12 && id < 2048 && !self.removing
+                && self.ap.as_ref().is_some_and(|ap| ap == &p[4..10]) && p[10..] == [0; 2]
+                && !self.peer_id(id) => {
+                *self.peers.iter_mut().find(|entry| entry.is_none()).ok_or(Error::Transport)? = Some(id);
+            }
+            4 if h[1] == 0 && p.len() == 4 && self.removing => {
+                *self.peers.iter_mut().find(|entry| **entry == Some(id)).ok_or(Error::Transport)? = None;
+            }
+            7 => self.tx.complete(p).map_err(|_| Error::Transport)?,
+            0x0b if p.len() == 28 && h[1] & 0x7f == 6 && self.peer_id(id) => {}
+            0x12 => return Ok(true),
+            _ => return Err(Error::Transport),
+        }
+        Ok(false)
+    }
+
+    fn defer(&mut self, htt: bool) -> Result<(), Error> {
+        let mut scratch = Zeroizing::new([0; BUF]);
+        let kind = self.read(htt, &mut scratch)?;
+        match kind {
+            Incoming::Idle => Ok(()),
+            Incoming::Wmi(n) | Incoming::Htt(n) => self.queue.put(kind, &scratch[..n]),
+        }
+    }
+
+    fn command(&mut self, command: &[u8]) -> Result<(), Error> {
+        let start = (self.now)();
+        while self.htc.credits(1) == 0 {
+            self.defer(false)?;
+            self.wait(start)?;
+        }
+        let mut packet = Zeroizing::new([0; BUF]);
+        let n = self.htc.wrap_tx(1, command, &mut *packet).map_err(|_| Error::Transport)?;
+        packet[5] = self.sent as u8;
+        let slot = self.sent % 32;
+        self.ready(3, 5120, 32, slot)?;
+        let buf = 40960 + (slot % 4) * BUF;
+        for (i, word) in packet[..n].chunks_exact(4).enumerate() {
+            self.dma.store(buf + i * 4, u32::from_le_bytes(word.try_into().unwrap()));
+        }
+        self.post(3, 5120, 32, slot, buf, n)?;
+        // Retire the WMI copy only once CE3 releases the descriptor, independently of the firmware reply.
+        for i in (0..n).step_by(4) { self.dma.store(buf + i, 0); }
+        self.dma.barrier();
+        self.sent = self.sent.wrapping_add(1);
+        Ok(())
+    }
+
+    fn vdev_ack(&mut self, starting: bool) -> Result<(), Error> {
+        let start = (self.now)();
+        let mut packet = [0; BUF];
+        loop {
+            self.wait(start)?;
+            let Incoming::Wmi(n) = self.read(false, &mut packet)? else { continue; };
+            let (id, mut iter) = WmiIter::parse(&packet[..n]).map_err(|_| Error::Transport)?;
+            let Ok(Some((tag, rest))) = iter.next_tlv() else { return Err(Error::Transport); };
+            if id == wmi::WMI_MGMT_RX_EVENTID || matches!(id, 0x401f | 0x4002) || !starting &&
+                matches!(id, wmi::WMI_UPDATE_STATS_EVENTID | wmi::WMI_ROAM_SCAN_CHANNEL_LIST_EVENTID) {
+                continue;
+            }
+            if iter.next_tlv() != Ok(None) { return Err(Error::Transport); }
+            return match (starting, id, tag) {
+                (true, wmi::WMI_VDEV_START_RESP_EVENTID, 40)
+                    if matches!(rest.len(), 16 | 44) && rest[..16] == [0; 16] => Ok(()),
+                (false, wmi::WMI_VDEV_STOPPED_EVENTID, 41) if rest == [0; 4] => Ok(()),
+                _ => Err(Error::Transport),
+            };
+        }
+    }
+
+    fn setup(&mut self, ap: [u8; 6], channel: u8) -> Result<(), Error> {
+        if self.failed || self.started || self.ap.is_some() || self.queue.count != 0
+            || !wmi::JR510_SURVEY.contains(&channel) || ap == [0; 6] || ap[0] & 1 != 0 { return Err(Error::Transport); }
+        if !self.bank {
+            self.tx.configure(self.io, self.dma).map_err(|_| Error::Transport)?;
+            let start = (self.now)();
+            while !self.tx.reap(self.io, self.dma).map_err(|_| Error::Transport)? { self.wait(start)?; }
+            self.bank = true;
+        }
+        let mut buf = [0; 128];
+        let n = wmi::station_start(channel, true, &mut buf).map_err(|_| Error::Unsupported)?;
+        self.command(&buf[..n])?;
+        self.vdev_ack(true)?;
+        self.started = true;
+        self.ap = Some(ap);
+        let n = wmi::station_peer(ap, true, &mut buf).map_err(|_| Error::Transport)?;
+        self.command(&buf[..n])?;
+        let start = (self.now)();
+        while self.peers[0].is_none() { self.defer(true)?; self.wait(start)?; }
+        // A second map can arrive for the same AP. The same check in read handles a later one.
+        self.defer(true)
+    }
+
+    fn teardown(&mut self) -> Result<(), Error> {
+        if self.failed { return Err(Error::Transport); }
+        let ap = self.ap.ok_or(Error::Transport)?;
+        let mut buf = [0; 128];
+        if self.up {
+            WmiWriter::new(&mut buf, wmi::WMI_VDEV_DOWN_CMDID).unwrap().tlv(94, &[0; 4]).unwrap();
+            self.command(&buf[..12])?;
+            self.up = false;
+        }
+        let n = wmi::station_peer(ap, false, &mut buf).map_err(|_| Error::Transport)?;
+        self.removing = true;
+        self.command(&buf[..n])?;
+        let start = (self.now)();
+        while self.peers.iter().any(Option::is_some) { self.defer(true)?; self.wait(start)?; }
+        self.ap = None;
+        self.removing = false;
+        let n = wmi::station_stop(&mut buf).map_err(|_| Error::Transport)?;
+        self.command(&buf[..n])?;
+        self.vdev_ack(false)?;
+        self.started = false;
+        // A deferred receive still owns ring slots. Refuse another join rather than reusing its DMA.
+        let mut out = Zeroizing::new([0; BUF]);
+        while self.queue.count != 0 {
+            if matches!(self.queue.pop(&mut *out)?, Incoming::Htt(_)) { return Err(Error::Transport); }
+        }
+        Ok(())
+    }
+
+    fn transmit(&mut self, eth: &[u8], no_encrypt: bool) -> Result<bool, Error> {
+        if self.failed || !self.up || self.peers[0].is_none() { return Err(Error::Transport); }
+        self.tx.submit(self.io, self.dma, eth, no_encrypt).map_err(|_| Error::Transport)?;
+        let start = (self.now)();
+        loop {
+            self.tx.reap(self.io, self.dma).map_err(|_| Error::Transport)?;
+            self.defer(true)?;
+            if let Some(status) = self.tx.finish(self.dma).map_err(|_| Error::Transport)? { return Ok(status); }
+            self.wait(start)?;
+        }
+    }
+
+    fn get(&mut self, out: &mut [u8]) -> Result<Incoming, Error> {
+        if self.failed { return Err(Error::Transport); }
+        if self.queue.count > 0 { return self.queue.pop(out); }
+        let packet: &mut [u8; BUF] = out.try_into().map_err(|_| Error::Transport)?;
+        self.prefer_htt = !self.prefer_htt;
+        let event = self.read(self.prefer_htt, packet)?;
+        if event != Incoming::Idle { return Ok(event); }
+        self.read(!self.prefer_htt, packet)
+    }
+
+    fn poison(&mut self) {
+        self.failed = true;
+        self.tx.fail();
+    }
+}
+
+impl<I: CeBus, D: Pool> PeerIo for Device<'_, I, D> {
+    fn pool(&mut self) -> &mut dyn Pool { self.dma }
+
+    fn peer_id(&self, id: u16) -> bool { self.peers.contains(&Some(id)) }
+
+    fn prepare(&mut self, ap: [u8; 6], channel: u8) -> bool {
+        if self.setup(ap, channel).is_ok() { return true; }
+        self.poison();
+        false
+    }
+
+    fn submit_wmi(&mut self, command: &[u8]) -> bool {
+        let Ok((id, _)) = WmiIter::parse(command) else { return false; };
+        if self.failed || self.peers[0].is_none() || command.len() % 4 != 0
+            || !matches!(id, wmi::WMI_MGMT_TX_SEND_CMDID | wmi::WMI_PEER_ASSOC_CMDID |
+                wmi::WMI_VDEV_UP_CMDID | wmi::WMI_VDEV_INSTALL_KEY_CMDID) { return false; }
+        if self.command(command).is_err() { self.poison(); return false; }
+        if id == wmi::WMI_VDEV_UP_CMDID { self.up = true; }
+        true
+    }
+
+    fn ethernet(&mut self, frame: &[u8], no_encrypt: bool) -> bool {
+        match self.transmit(frame, no_encrypt) {
+            Ok(status) => status,
+            Err(_) => { self.poison(); false }
+        }
+    }
+
+    fn next(&mut self, out: &mut [u8]) -> Result<Incoming, Error> {
+        let result = self.get(out);
+        if result.is_err() { self.poison(); }
+        result
+    }
+
+    fn clear(&mut self) -> bool {
+        if self.teardown().is_ok() { return true; }
+        self.poison();
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -39,7 +39,11 @@ The W8 station now negotiates supported rates, submits PEER_ASSOC and requires t
 
 The combined WMI peer and key changes at 2bb5e4c4c built for both targets on LEG9. All 188 affected host cases passed after fast-test 8dcb26816. The rekey test now checks that the reply stays queued until the firmware confirms the new group key.
 
-The driver side of W8 expects in-order HTT 3.109 indications and reuses only completed, validated and cleared RX slots. It checks the mapped peer, original 802.11 header, Ethernet decapsulation, CCMP result and packet number before admitting ordinary data. Initial EAPOL goes only to the supplicant. The passive diagnostics share the descriptor checks but never repost or deliver a packet. A device dispatcher and an opt-in station client are still required.
+The driver side of W8 expects in-order HTT 3.109 indications and reuses only completed, validated and cleared RX slots. It checks the mapped peer, original 802.11 header, Ethernet decapsulation, CCMP result and packet number before admitting ordinary data. Initial EAPOL goes only to the supplicant. The passive diagnostics share the descriptor checks but never repost or deliver a packet. At 659b356d4 both release targets built and 194 host cases passed after fast-test 01c289f06.
+
+### CE transport for the opt-in station (2026-12-15)
+
+The driver can hand one completed passive session to a station. It checks CE indices, starts the allowed channel, waits for the vdev reply and tracks the HTT peer IDs. WMI messages use CE3 with credit return on CE2. CE1 carries maps, removals, security reports, TX completions and pending RX. The CE4 transmitter from 248988b56 uses its own 54–62 KiB region. The post-survey transition configures that bank after the existing RX ring. This order, the firmware event layouts, key retirement by peer deletion and vdev stop, and real data still need verification on the POCO. An unsuccessful transition needs a new firmware session. No active command is issued by the passive service. Station client integration and device testing remain open.
 
 ## Related
 
