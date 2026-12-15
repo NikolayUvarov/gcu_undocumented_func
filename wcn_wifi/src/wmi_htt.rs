@@ -325,7 +325,7 @@ fn abi(buf: &[u8]) -> Result<u32, Error> {
     word(buf, 4)
 }
 
-fn service_ready(mut it: WmiIter<'_>) -> Result<ServiceReady, Error> {
+fn service_ready(mut it: WmiIter<'_>) -> Result<(ServiceReady, bool), Error> {
     let (tag, b) = it.next_tlv()?.ok_or(Error::BadTlv)?;
     if tag != TAG_STRUCT_SERVICE_READY || b.len() < 104 { return Err(Error::BadTlv); }
     let info = ServiceReady {
@@ -337,6 +337,7 @@ fn service_ready(mut it: WmiIter<'_>) -> Result<ServiceReady, Error> {
     if info.rf_chains == 0 || info.memory_requests > 16 { return Err(Error::InvalidFrame); }
     let mut reg = false;
     let mut bitmap = false;
+    let mut full_reorder = false;
     let mut requests = None;
     while let Some((tag, body)) = it.next_tlv()? {
         match tag {
@@ -347,6 +348,8 @@ fn service_ready(mut it: WmiIter<'_>) -> Result<ServiceReady, Error> {
             }
             TAG_ARRAY_UINT32 if !bitmap => {
                 if body.is_empty() || body.len() % 4 != 0 { return Err(Error::BadTlv); }
+                // The base service map packs four bits per little-endian word. RX_FULL_REORDER is service 65.
+                full_reorder = body.len() >= 68 && word(body, 64)? & 2 != 0;
                 bitmap = true;
             }
             TAG_ARRAY_STRUCT if requests.is_none() => {
@@ -362,7 +365,7 @@ fn service_ready(mut it: WmiIter<'_>) -> Result<ServiceReady, Error> {
         }
     }
     if !reg || !bitmap || requests != Some(info.memory_requests) { return Err(Error::BadTlv); }
-    Ok(info)
+    Ok((info, full_reorder))
 }
 
 /// One-chain JR510 profile, without host memory chunks. Never supply unowned DMA addresses.
@@ -456,6 +459,7 @@ pub struct WcnRadio {
     pub ready: bool,
     pub service: Option<ServiceReady>,
     pub available_reports: u8,
+    pub(crate) full_reorder: bool,
     scan_id: u32,
     scan_start_ms: usize,
     scan_channels: [u64; 3],
@@ -484,6 +488,7 @@ impl WcnRadio {
             ready: false,
             service: None,
             available_reports: 0,
+            full_reorder: false,
             scan_id: 0,
             scan_start_ms: 0,
             scan_channels: [0; 3],
@@ -646,7 +651,9 @@ impl WcnRadio {
             }
             WMI_SERVICE_READY_EVENTID => {
                 if self.service.is_some() { return Err(Error::InvalidFrame); }
-                self.service = Some(service_ready(iter)?);
+                let (info, reorder) = service_ready(iter)?;
+                self.service = Some(info);
+                self.full_reorder = reorder;
             }
             WMI_READY_EVENTID => {
                 let service = self.service.ok_or(Error::InvalidFrame)?;

@@ -331,7 +331,16 @@ fn main(_info: &'static BootInfo) {
                         completed += 1;
                         mind::println!("{} W7: PASSIVE SURVEY COMPLETE, {} BSS, NO ASSOCIATION (ROUND {})",
                             TAG, scratch.startup.radio.heard().len(), completed);
-                        if let startup::Mode::Channel(channel) = mode {
+                        if mode == startup::Mode::Receive {
+                            mind::println!("{} W7: HTT FULL REORDER {}", TAG, scratch.startup.radio.full_reorder);
+                            if scratch.startup.radio.pop_event() != Some(wmi_htt::RadioEvent::ScanDone) {
+                                mind::println!("{} W7: MISSING SCAN EVENT, RESET REQUIRED", TAG);
+                            } else if let Err(e) = scratch.startup.check_receive(&mut dev.io, &mut dev.memory, mind::time::uptime_ms()) {
+                                mind::println!("{} W7: HTT CHECK REFUSED {:?}", TAG, e);
+                            } else if let startup::State::RxDone(_) = scratch.startup.state {
+                                mind::println!("{} W7: HTT QUEUE EMPTY, NO PACKETS VERIFIED", TAG);
+                            }
+                        } else if let startup::Mode::Channel(channel) = mode {
                             if scratch.startup.radio.pop_event() != Some(wmi_htt::RadioEvent::ScanDone) {
                                 mind::println!("{} W7: MISSING SCAN EVENT, RESET REQUIRED", TAG);
                             } else if let Err(e) = scratch.startup.check_channel(&mut dev.io, &mut dev.memory, channel, mind::time::uptime_ms()) {
@@ -345,6 +354,9 @@ fn main(_info: &'static BootInfo) {
                             }
                         }
                     }
+                    startup::State::RxDone(r) =>
+                        mind::println!("{} W7: HTT INDICATIONS {} COMPLETED {} DIX CANDIDATES {}, NO DELIVERY",
+                            TAG, r.indications, r.completed, r.ethernet),
                     startup::State::ChannelStopped =>
                         mind::println!("{} W7: STATION CHANNEL START AND STOP CONFIRMED, NO ASSOCIATION", TAG),
                     startup::State::Failed(e) => mind::println!("{} W7: CE STOPPED {:?}, RESET REQUIRED", TAG, e),
