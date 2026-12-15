@@ -38,6 +38,10 @@ mod proxy_mode;
 mod sunxi_twi_nodes;
 #[path = "../../common/sunxi_i2c_clients.rs"]
 mod sunxi_i2c_clients;
+#[path = "../../common/sunxi_spi_nodes.rs"]
+mod sunxi_spi_nodes;
+#[path = "../../common/sunxi_spi_clients.rs"]
+mod sunxi_spi_clients;
 mod hardware;
 mod legacy;
 mod nvme_policy;
@@ -91,8 +95,11 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "the H5's CIR page, shared with R_PIO's; input; polled; init opened its clocks, reset and pin",
     "an Allwinner TWI's page (the Zero 3's R_I2C, the H5's TWI0 or the A733's R_TWI2), init having opened its clock, reset and pins; badged clients; polled",
     "a client of sunxi_i2c badged for the AXP313A at 0x36, read only; its endpoint for pmic.wit",
+    "the Zero 3's SPI0 page, init having opened its clocks, reset and pins; badged clients; polled",
+    "a client of sunxi_spi badged for the NOR flash on chip select 0, its reads only",
     "the POCO C40's SPMI arbiter: its core, read-write channels and EE 0's observer channels; badged clients; polled",
-    "a client of spmi_pmic badged for the PON block and GPIO 5, read only; input; polled",
+    "a client of spmi_pmic badged for the PON block and GPIO 5, read only; input; the DSI host's page for the backlight; polled",
+    "the POCO C40's ssi1 page and GPIO block page (U-Boot opened ssi1's clocks and pins); data/firmware/novatek/ read-only; input; polled",
     "the flow of program unred (its lines and a proxy-only line's loopback listening grant); a TLS client with the right to the device certificate when tls runs; a read-only scope of data/unred/",
     "POCO WCN: private radio input, passive Live survey or opt-in station endpoint on verified Live and enrolled slots",
     "screen; process control; input; the serial line"];
@@ -1618,6 +1625,29 @@ impl Init {
                 grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
                 let _ = core::fmt::Write::write_str(&mut args, "x-powers,axp313a");
             }
+            // The Zero 3's SPI bus (100004-KRN-0368, for MOB's 100004-MOB-0035): SPI0, bound on its exact tuple (sunxi_spi_nodes);
+            // its clocks, reset and pins read, and written by the kernel's masked writes only where U-Boot left them
+            // otherwise; then its page alone. Polled: no line. Clients by badge (common/sunxi_spi_clients.rs).
+            "sunxi_spi" => {
+                let b = self.nodes.spi.ok_or(Error::NotFound)?;
+                // A refused or failed opening is no device, never a failed boot service. On the Zero 3 PC_CFG0 lies in the
+                // bank of the kernel's status LED (PC13), whose writes NODE_UPDATE allows since 100004-KRN-0367 when they leave PC13 alone.
+                match sunxi_spi_nodes::open(&b, node_update) {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(offset)) => { mind::println!("[INIT] sunxi_spi: THE MASKED WRITE AT +{:#X} DID NOT TAKE: NOT STARTED", offset); return Err(Error::NotFound); }
+                    Err(e) => { mind::println!("[INIT] sunxi_spi: ITS CLOCKS, RESET OR PINS NOT READ OR WRITTEN ({:?}): NOT STARTED", e); return Err(Error::NotFound); }
+                }
+                grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, b.bus, 0)?, 0);
+                grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
+                let _ = b.args(&mut args);
+            }
+            // The Zero 3's NOR flash (100004-KRN-0368, for MOB's 100004-MOB-0035), only while sunxi_spi runs: its client badged
+            // for chip select 0 with a flash-read access, so no program, erase or write-enable command reaches the chip.
+            "spi_nor" => {
+                if self.nodes.spi.is_none() || !self.running(service_index("sunxi_spi")) { return Err(Error::NotFound); }
+                grants.add(SLOT_DEV0, self.badged(&mut minted, "sunxi_spi", sunxi_spi_clients::BADGE_NOR)?, CLIENT);
+                let _ = core::fmt::Write::write_str(&mut args, "jedec,spi-nor");
+            }
             // Poll only. Only the explicit station gets an endpoint, no disk, file scope or replacement image.
             "wcn_wifi" => {
                 let nodes = self.nodes.jr510.wcn.filter(|_| cfg!(target_arch = "aarch64") && services::wcn_allowed(
@@ -1667,6 +1697,27 @@ impl Init {
                 grants.add(SLOT_DEV0, self.badged(&mut minted, "spmi_pmic", jr510_pmic::BADGE_KEYS)?, CLIENT);
                 grants.add(SLOT_PRIV, minted.privilege(CAP_KIND_INPUT)?, 0);
                 let _ = core::fmt::Write::write_str(&mut args, "qcom,spmi-pmic-arb slave=0 pon=0x800 vol-up=5");
+                // The DSI host's page, bound on its exact tuple and lent alone, for the panel's backlight on a short Power
+                // press (100005-MOB-0043, for DRV's 100005-DRV-0144): the driver writes only its packet FIFO, but the page
+                // is the whole host, MC-3.1's cost (the profile's).
+                if let Some(dsi) = self.nodes.jr510.dsi {
+                    grants.add(SLOT_DEV1, minted.mint(PLATFORM_MMIO, dsi, 0)?, 0);
+                    let _ = core::fmt::Write::write_fmt(&mut args, format_args!(" backlight={}", jr510_nodes::BACKLIGHT_ON));
+                }
+            }
+            // The POCO C40's touch panel (100005-KRN-0361, made by MOB, for DRV's 100005-DRV-0145): ssi1's page
+            // and the GPIO block's page, each bound on its exact tuple and lent alone; U-Boot opened ssi1's clocks and set
+            // its pins (`mind_touch`) and only then named the panel and ssi1's input clock, so init writes nothing. The GPIO
+            // page is lent whole (the select and the interrupt line are two of its 128 pins): MC-3.1's cost, the profile's.
+            // data/firmware/novatek/ read-only in SLOT_FILE (`scopes_of`; SLOT_VFS is SLOT_DEV1, the GPIO page's), the input
+            // privilege, as a tablet's; polled, no line.
+            "nvt_ts" => {
+                let j = self.nodes.jr510;
+                let (Some(spi), Some(gpio), Some(hz)) = (j.ssi1, j.gpio, j.touch_hz) else { return Err(Error::NotFound) };
+                grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, spi, 0)?, 0);
+                grants.add(SLOT_DEV1, minted.mint(PLATFORM_MMIO, gpio, 0)?, 0);
+                grants.add(SLOT_PRIV, minted.privilege(CAP_KIND_INPUT)?, 0);
+                let _ = core::fmt::Write::write_fmt(&mut args, format_args!("{} clock={}", jr510_nodes::PANEL, hz));
             }
             // The Zero 3's EMAC (100004-KRN-0305, for DRV's 100004-DRV-0120): its clocks, reset and pins and the syscon's
             // clock register opened by the kernel's masked writes, from the tree and DRV's list; then its page, a DMA region
@@ -3345,6 +3396,8 @@ fn scopes_of(name: &str) -> &'static [(usize, u16, &'static str, bool, bool)] {
         "bt_hci" => &[(SLOT_FILE, mind::fs::BADGE_USER, "data/bluetooth", true, true), (SLOT_INPUT_SETTINGS, mind::fs::BADGE_USER, INPUT_DIR, false, true)],
         // The input devices' settings (700-KRN-0300, for 700-BLT-0014): read-only, made at start; the user's tools write them.
         "usb_hid" | "sunxi_ir" => &[(SLOT_INPUT_SETTINGS, mind::fs::BADGE_USER, INPUT_DIR, false, true)],
+        // The touch panel's firmware alone, read-only, never made (100005-KRN-0361): SLOT_VFS is SLOT_DEV1, its GPIO page.
+        "nvt_ts" => &[(SLOT_FILE, mind::fs::BADGE_USER, "data/firmware/novatek", false, false)],
         _ => &[],
     }
 }

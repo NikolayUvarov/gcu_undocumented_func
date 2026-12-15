@@ -41,14 +41,19 @@ impl Writer {
 
 
 /// A node of a synthetic tree: its name, compatible strings (NUL-separated), ranges and status (None: no property).
+/// `clock`: its clock-frequency; `panel`: a child SPI device of that compatible and status (the touch panel).
 #[derive(Clone)]
-struct N { name: &'static str, compatible: &'static str, ranges: Vec<(u64, u64)>, status: Option<&'static str>, host_ready: bool, gadget: Option<&'static str> }
-fn n(name: &'static str, compatible: &'static str, ranges: &[(u64, u64)]) -> N { N { name, compatible, ranges: ranges.to_vec(), status: Some("okay"), host_ready: false, gadget: None } }
+struct N { name: &'static str, compatible: &'static str, ranges: Vec<(u64, u64)>, status: Option<&'static str>, host_ready: bool, gadget: Option<&'static str>, clock: Option<u32>, panel: Option<(&'static str, &'static str)> }
+fn n(name: &'static str, compatible: &'static str, ranges: &[(u64, u64)]) -> N { N { name, compatible, ranges: ranges.to_vec(), status: Some("okay"), host_ready: false, gadget: None, clock: None, panel: None } }
 
 const ROOT: &str = "xiaomi,frost\0jlq,jr510";
 fn sd() -> N { n("mmc@34456000", "jlq,sdhci-jlq", &[(0x34456000, 0x1000)]) }
 fn dwc2() -> N { n("usb@30740000", "jlq,dwc2-usb\0snps,dwc2", &[(0x30740000, 0x40000)]) }
 fn spmi() -> N { n("spmi@21c40000", "qcom,spmi-pmic-arb", &[(0x21c40000, 0x1100), (0x21e00000, 0x2000000), (0x23e00000, 0x100000), (0x23f00000, 0xa0000), (0x21c0a000, 0x26000)]) }
+// ssi1 as U-Boot's ft_board_setup leaves it after `mind_touch` held: okay, its input clock, the panel a child.
+fn ssi1() -> N { N { clock: Some(80_000_000), panel: Some(("novatek,NVT-ts-spi", "okay")), ..n("spi@34102000", "jlq,jlq-spi", &[(0x34102000, 0x1000)]) } }
+fn gpio() -> N { n("gpio@3450d000", "jlq,jr510-gpio", &[(0x3450d000, 0x1000)]) }
+fn dsi() -> N { n("dsi@30620000", "jlq,dw-mipi-dsi", &[(0x30620000, 0x1000)]) }
 fn uart() -> N { n("serial@3450f000", "snps,dw-apb-uart\0ns16550a", &[(0x3450f000, 0x1000)]) }
 
 fn tree(root: &str, nodes: &[N]) -> Vec<u8> { with_chosen(root, nodes, None, None) }
@@ -73,6 +78,12 @@ fn with_chosen(root: &str, nodes: &[N], mark: Option<&[u8]>, utc: Option<&[u8]>)
         if let Some(serial) = node.gadget {
             w.text(jr510::DWC2_GADGET_READY, serial);
             w.cells("mind,bench-utc", &[1_797_344_000]);
+        }
+        if let Some(hz) = node.clock { w.cells("clock-frequency", &[hz]); }
+        // An SPI child: chip select 0 on ssi1's bus, not the CPU's, so not in the table either.
+        if let Some((compatible, status)) = node.panel {
+            w.cells("#address-cells", &[1]).cells("#size-cells", &[0]);
+            w.begin("touchscreen@0").text("compatible", compatible).cells("reg", &[0]).text("status", status).end();
         }
         // The arbiter's SPMI children: addresses on its bus, never the CPU's (no `ranges`), so not in the table.
         if node.compatible == "qcom,spmi-pmic-arb" {
@@ -302,5 +313,81 @@ fn wcn_requires_the_complete_unambiguous_authenticated_live_handoff() {
         bad.pop();
         bad.remove(i);
         assert_eq!(discover(&tree(ROOT, &bad)).wcn, None);
+    }
+}
+
+#[test]
+fn the_touch_panels_bus_binds_with_its_clock_and_panel() {
+    // ssi1 and the GPIO block, each on its exact tuple; the panel child is not in the table.
+    let blob = tree(ROOT, &[uart(), spmi(), ssi1(), gpio(), sd()]);
+    let n = discover(&blob);
+    assert_eq!((n.ssi1, n.gpio, n.sd_host, n.spmi), (Some(2), Some(3), Some(4), Some(1)));
+    assert_eq!((n.touch_hz, n.refused_count), (Some(80_000_000), 0));
+    let tree = fdt::Tree::open(&blob).unwrap();
+    let mut listed = Vec::new();
+    fdt::devices(&tree, |d| listed.push(d.compatible.to_vec()));
+    assert!(!listed.iter().any(|c| c == b"novatek,NVT-ts-spi"));
+}
+
+#[test]
+fn the_touch_panel_needs_u_boots_clock_and_an_enabled_panel() {
+    // Without U-Boot's clock-frequency, with one out of range, without the panel, with it disabled or another device:
+    // ssi1 is bound, but nvt_ts gets no clock and is not started.
+    let mut unclocked = ssi1(); unclocked.clock = None;
+    let mut slow = ssi1(); slow.clock = Some(999_999);
+    let mut fast = ssi1(); fast.clock = Some(800_000_001);
+    let mut bare = ssi1(); bare.panel = None;
+    let mut off = ssi1(); off.panel = Some(("novatek,NVT-ts-spi", "disabled"));
+    let mut other = ssi1(); other.panel = Some(("focaltech,fts", "okay"));
+    for node in [unclocked, slow, fast, bare, off, other] {
+        let found = discover(&tree(ROOT, &[node, gpio()]));
+        assert_eq!((found.ssi1, found.gpio, found.touch_hz), (Some(0), Some(1), None));
+    }
+    // A disabled ssi1 (U-Boot's own tree, before `mind_touch`) is not in the table: nothing bound.
+    let mut disabled = ssi1(); disabled.status = Some("disabled");
+    let found = discover(&tree(ROOT, &[disabled, gpio()]));
+    assert_eq!((found.ssi1, found.touch_hz, found.refused_count), (None, None, 0));
+}
+
+#[test]
+fn the_touch_buses_pages_are_lent_alone_and_exact() {
+    let found = discover(&tree(ROOT, &[ssi1(), n("x@34102800", "vendor,neighbour", &[(0x34102800, 0x100)])]));
+    assert_eq!((found.ssi1, found.touch_hz, refusals(&found)), (None, None, vec![(0, Neighbour)]));
+    let found = discover(&tree(ROOT, &[gpio(), n("x@3450d400", "vendor,neighbour", &[(0x3450d400, 0x100)])]));
+    assert_eq!((found.gpio, refusals(&found)), (None, vec![(0, Neighbour)]));
+    let mut wide = gpio(); wide.ranges = vec![(0x3450d000, 0x2000)];
+    let mut foreign = ssi1(); foreign.compatible = "jlq,jlq-spi\0snps,dw-apb-ssi";
+    for (node, why) in [(wide, Ranges), (foreign, Compatible)] {
+        let found = discover(&tree(ROOT, &[node]));
+        assert_eq!((found.ssi1, found.gpio, refusals(&found)), (None, None, vec![(0, why)]));
+    }
+    let found = discover(&tree("other,board", &[ssi1(), gpio()]));
+    assert_eq!(refusals(&found), vec![(0, Board), (1, Board)]);
+}
+
+#[test]
+fn the_dsi_host_is_bound_alone_for_the_backlight() {
+    // 100005-MOB-0043: pmic_keys's backlight; the page lent alone, on its exact tuple.
+    let found = discover(&tree(ROOT, &[spmi(), dsi()]));
+    assert_eq!((found.spmi, found.dsi, found.refused_count), (Some(0), Some(1), 0));
+    let found = discover(&tree(ROOT, &[dsi(), n("x@30620800", "vendor,neighbour", &[(0x30620800, 0x100)])]));
+    assert_eq!((found.dsi, refusals(&found)), (None, vec![(0, Neighbour)]));
+    let mut wide = dsi(); wide.ranges = vec![(0x30620000, 0x2000)];
+    let found = discover(&tree(ROOT, &[wide]));
+    assert_eq!((found.dsi, refusals(&found)), (None, vec![(0, Ranges)]));
+    assert_eq!(jr510::BACKLIGHT_ON, 0x400);
+}
+
+#[test]
+fn sd_touch_preserves_both_slots_and_pmic_time_without_a_dsi_grant() {
+    let utc = 1_797_344_000u32.to_be_bytes();
+    for panel in [true, false] {
+        let mut spi = ssi1();
+        if !panel { spi.panel = None; }
+        let n = discover(&with_chosen(ROOT, &[sd(), spmi(), spi, gpio()], Some(&[]), Some(&utc)));
+        assert!(n.autonomous_slot(1) && n.autonomous_slot(2));
+        assert_eq!((n.pmic_utc, n.bench_utc), (Some(1_797_344_000), None));
+        assert_eq!((n.ssi1, n.gpio, n.dsi), (Some(2), Some(3), None));
+        assert_eq!(n.touch_hz, panel.then_some(80_000_000));
     }
 }

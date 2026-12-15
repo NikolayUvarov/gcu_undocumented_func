@@ -248,6 +248,8 @@ Handoff 47 adds `a733_gmac` after `sun8i_emac` (205-KRN-0352): 59 boot images, `
 
 Handoff 48 adds `spmi_pmic` and `pmic_keys`, the POCO C40's PMIC arbiter's service and its keys, after `sunxi_ir` and last before the shell (100005-KRN-0361): 61 images, `BootInfo` 1528 bytes. `spmi_pmic` serves `pmic.wit` 1.0 (100005-MOB-0030).
 
+Handoff 54 (combined fast-test layout only) adds `sunxi_spi` and `spi_nor` after `axp_pmic` and `nvt_ts` after `pmic_keys` before `unred` and `wcn_wifi`. There are 68 images and `BootInfo` is 1640 bytes. The syscall ABI stays at 47. Replace loader and kernel together from the same signed slot.
+
 Handoff 52 (fast-test combination for 100005-KRN-0383) adds `wcn_wifi` before the shell. There are 65 images and `BootInfo` is 1592 bytes. The syscall ABI stays at 47. Replace loader and kernel together. The existing version check refuses an older handoff. The passive POCO C40 diagnostic requires an explicitly staged private input on a Live boot.
 
 Handoff 49 adds `unred`, the proxy of the proxy-only mode, after `pmic_keys` and last before the shell (104000-KRN-0359): 62 images, `BootInfo` 1544 bytes (`tests/boot_abi_host.rs`). The syscall ABI remains 46. The kernel refuses a loader of another handoff and names it (351-KRN-0166).
@@ -255,6 +257,10 @@ Handoff 49 adds `unred`, the proxy of the proxy-only mode, after `pmic_keys` and
 Handoff 50 adds `sunxi_i2c` and `axp_pmic`, the Allwinner boards' I2C bus service and the Zero 3's PMIC on it, after `sunxi_ir` and before `spmi_pmic` (100004-KRN-0366): 64 images, `BootInfo` 1576 bytes. `sunxi_i2c` serves `i2c.wit` 1.0 (100004-MOB-0006); `axp_pmic` serves `pmic.wit` 1.1 (100004-MOB-0007).
 
 For 100005-MOB-0065 the AArch64 build with `MIND_POCO_WCN_STATION=1` and no `MIND_POCO_SCAN_BENCH` starts `wcn_wifi` after `bcm_fmac` and before `wlan`. The only radio client goes to `wlan` over `wlanfm` 1.1. The slot path additionally requires a verified independent JR510 A/B handoff. A private modem input is mandatory on either path. The grants alone do not establish association or a working network.
+
+Handoff 50 adds `sunxi_spi` and `spi_nor`, the Allwinner boards' SPI bus service and the Zero 3's NOR flash read on it, after `axp_pmic` (100004-KRN-0368): 65 images, `BootInfo` 1592 bytes. `sunxi_spi` serves `spi.wit` 1.0 (100004-MOB-0035).
+
+Handoff 51 adds `nvt_ts`, the POCO C40's touch panel, after `pmic_keys` and last before the shell (100005-KRN-0361, for 100005-MOB-0043; first written as handoff 49, renumbered above 0366's and 0368's by KRN's order of landing): 66 images, `BootInfo` 1608 bytes. The syscall ABI remains 46. Its events are `pointer_absolute`, as a tablet's.
 
 `boot_flags` (173-KRN-0036) holds `BOOT_SAFE` when Esc or S was pressed at the loader, before or within the second it waits
 after `ESC OR S WITHIN 1 S`. init then ignores `data/services.txt`. The kernel sets three more in each task's copy, each a freeze's evidence for init's safe start: `BOOT_WATCHDOG_RESTARTED` (the platform's watchdog restarted the last run, 000-KRN-0217), `BOOT_LAST_RUN_FAULTED` (the kernel recorded a fault of its own as the last run of this slot stopped, 801-KRN-0261) and `BOOT_LAST_END_HARDWARE` (ABI 45: the AMD FCH's S5 reset status names a thermal trip, a CPU shutdown, a sync flood, a parity error, the failed-boot timer or the watchdog, 213-KRN-0329). On an AMD FCH the kernel says the record's every bit at boot (`MIND CORE KERNEL: THE LAST END: AMD FCH S5 RESET STATUS 0x…: …`) and writes it back to clear it, as Linux does; another system run in between may have cleared it first.
