@@ -42,6 +42,13 @@ Everything 1.1 did stays.
 - **`deliver_file`** takes `path`, `size`, `sha256` (64 lower-case hex digits), `overwrite` and `max_bytes`; the bytes
   come from `GET /api/commands/file`; the answer is `completed` once the gateway has checked them and named the file.
 - **`start_service`, `stop_service`, `restart_service`**: the command's `program_name` is a boot service's name.
+- **`exec_v1` with the exact command `update check`** (100005-MOB-0055) needs the owner's `update check`
+  or higher permission and a 2.2 updater. Only the origin crosses the gateway with `apply=false`.
+  Discovery reads the owner's signed channel metadata and can advance trust counters. It returns the running
+  version and either no newer release or a verified offer. A missing source, unavailable channel and rejected
+  metadata fail separately. The local log names the verified channel. The result confers no permission to
+  transfer release files, install, or reboot. No retry as `update_agent` on older builds. A peer cannot set a
+  channel, trust root or requested version. Keep POCO on `update check` until local release consent is available.
 - **`exec_v1` with the command `reboot`** (the server's `exec`) restarts the machine under the owner's `reboot on`: the
   gateway answers, then asks `init` 10 s later, which checks the policy again (750-KRN-0154); the answer is
   `completed` once the restart is admitted. Every other command is still `denied`: MIND runs none. Once that answer

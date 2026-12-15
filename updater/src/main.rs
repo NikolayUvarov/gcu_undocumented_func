@@ -697,15 +697,20 @@ impl Updater {
         Ok((channel, bytes, keys_file))
     }
 
-    fn check(&mut self) -> Result<Offer, Error> {
+    fn discover(&mut self) -> Result<Offer, Error> {
         let mut parser = parser();
-        let (channel, _, _) = match self.with_source(|u, source| u.read_channel(source, Held::Source, &mut parser)) { Ok(read) => read, Err(error) => return self.fail("check", error) };
+        let (channel, _, _) = self.with_source(|u, source| u.read_channel(source, Held::Source, &mut parser))?;
         let expires = core::str::from_utf8(&channel.expires).unwrap_or("");
         mind::println!("[UPDATER] CHECK {}: VERSION {}, MINIMUM {}, EXPIRES {}; RUNNING {}{}", channel.name.as_str(), channel.version, channel.minimum, expires,
             self.running, if self.running != 0 && self.running < channel.minimum { " (BELOW THE MINIMUM)" } else { "" });
         let offer = Offer { channel: Text::new(channel.name.as_str()).unwrap_or_default(), version: channel.version, minimum: channel.minimum,
                             expires: Text::new(expires).unwrap_or_default(), running: self.running };
-        if channel.version <= self.running { return self.fail("check", Error::Older); }
+        Ok(offer)
+    }
+
+    fn check(&mut self) -> Result<Offer, Error> {
+        let offer = match self.discover() { Ok(offer) => offer, Err(error) => return self.fail("check", error) };
+        if offer.version <= self.running { return self.fail("check", Error::Older); }
         self.failure.clear();
         Ok(offer)
     }
@@ -1547,6 +1552,7 @@ fn main(info: &'static BootInfo) {
             }
         };
         let _ = match api::decode(&request, RECEIVED, &mut scratch) {
+            Ok((api::Request::Discover, call)) => { let offer = may(Check, "DISCOVER").and_then(|()| updater.discover()); api::reply_discover(call, offer.as_ref().map_err(|e| *e)) }
             Ok((api::Request::Check, call)) => { let offer = may(Check, "CHECK").and_then(|()| updater.check()); api::reply_check(call, offer.as_ref().map_err(|e| *e)) }
             Ok((api::Request::Fetch, call)) => api::reply_fetch(call, may(Change, "FETCH").and_then(|()| updater.fetch())),
             Ok((api::Request::Apply { tries }, call)) => api::reply_apply(call, may(Change, "APPLY").and_then(|()| updater.apply(tries))),
