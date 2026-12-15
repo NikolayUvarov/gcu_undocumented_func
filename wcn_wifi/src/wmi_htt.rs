@@ -1,6 +1,6 @@
 //! Qualcomm WMI-TLV command/event codec, HTT data framing, and `wlanfm`-compatible radio state (100005-MOB-0045, W7).
 //! Wire constants follow ISC-licensed `ath10k/wmi-tlv.{c,h}` and `ath10k/htt.h` (layouts only).
-//! Bridges WCN3990 WMI-TLV/HTT frames to MIND's `wlanfm.wit` semantics (`info`, `scan`, `results`, `join`, `leave`, `send`/`receive`).
+//! The survey and model share result fields with wlanfm. The live station interface is pending NET review.
 #![allow(dead_code)]
 
 use crate::qcom_ipc::shm::align4;
@@ -730,15 +730,16 @@ impl WcnRadio {
     }
 
     fn record_heard(&mut self, bss: HeardBss) {
-        if let Some(existing) = self.heard[..self.heard_count].iter_mut().find(|h| h.bssid == bss.bssid) {
-            if existing.signal == 0 || (bss.signal != 0 && bss.signal < existing.signal) {
-                *existing = bss;
-            }
-            return;
-        }
-        if self.heard_count < MAX_HEARD {
+        // Match dot11::scan::List: larger minus-dBm is weaker, zero is unknown.
+        let weakness = |h: &HeardBss| if h.signal == 0 { u8::MAX } else { h.signal };
+        let heard = &mut self.heard[..self.heard_count];
+        if let Some(existing) = heard.iter_mut().find(|h| h.bssid == bss.bssid) {
+            if weakness(&bss) < weakness(existing) { *existing = bss; }
+        } else if self.heard_count < MAX_HEARD {
             self.heard[self.heard_count] = bss;
             self.heard_count += 1;
+        } else if let Some(weakest) = heard.iter_mut().max_by_key(|h| weakness(h)) {
+            if weakness(&bss) < weakness(weakest) { *weakest = bss; }
         }
     }
 
