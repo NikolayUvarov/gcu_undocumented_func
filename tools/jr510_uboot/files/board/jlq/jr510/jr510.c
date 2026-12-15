@@ -529,11 +529,60 @@ static int start_live_modem(void *data, u32 size)
 	return ret;
 }
 
+/* Separate, transient USB input for the paired handset. No copy in the ISO or the device tree. */
+#define WCN_INPUT 0xb8000000UL
+#define WCN_BYTES (10 * SZ_1M)
+static bool wcn_input;
+
+static int stage_wcn_input(void *data, u32 size)
+{
+	phys_addr_t base = WCN_INPUT;
+	int ret = -1;
+
+	if ((ulong)data != CONFIG_FASTBOOT_BUF_ADDR || size > CONFIG_FASTBOOT_BUF_SIZE)
+		return -1;
+	if (modem_phase == WCN_AUTHENTICATED && !wcn_input && !boot_seed.state &&
+	    size == WCN_BYTES && !lmb_alloc_mem(LMB_MEM_ALLOC_ADDR, 0, &base, WCN_BYTES, LMB_NOMAP) &&
+	    base == WCN_INPUT && efi_add_memory_map(base, WCN_BYTES, EFI_RESERVED_MEMORY_TYPE) == EFI_SUCCESS) {
+		memcpy((void *)base, data, WCN_BYTES);
+		flush_dcache_range(base, base + WCN_BYTES);
+		wcn_input = true;
+		ret = 0;
+	} else {
+		modem_phase = WCN_BLOCKED;
+	}
+	memset(data, 0, size);
+	flush_dcache_range((ulong)data, ALIGN((ulong)data + size, 64));
+	return ret;
+}
+
+static int publish_wcn_input(void *blob)
+{
+	struct fdt_memory r = { .start = WCN_INPUT, .end = WCN_INPUT + WCN_BYTES - 1 };
+	fdt32_t reg[] = { 0, cpu_to_fdt32(WCN_INPUT), 0, cpu_to_fdt32(WCN_BYTES) };
+	int n;
+
+	if (fdtdec_add_reserved_memory(blob, "wcn-private", &r, NULL, 0, NULL, FDTDEC_RESERVED_MEMORY_NO_MAP))
+		return -FDT_ERR_BADSTATE;
+	n = fdt_add_subnode(blob, 0, "wcn-input@b8000000");
+	if (n < 0 || fdt_setprop_string(blob, n, "compatible", "mind,jr510-wcn-input-v1") ||
+	    fdt_setprop(blob, n, "reg", reg, sizeof(reg)) || fdt_setprop_string(blob, n, "status", "okay"))
+		return -FDT_ERR_BADSTATE;
+	return 0;
+}
+
 void fastboot_oem_board(char *cmd_parameter, void *data, u32 size, char *response)
 {
 	int ret;
 	struct arm_smccc_res result;
 
+	if (cmd_parameter && !strcmp(cmd_parameter, "wcn-input")) {
+		if (stage_wcn_input(data, size))
+			fastboot_fail("private input refused", response);
+		else
+			fastboot_okay(NULL, response);
+		return;
+	}
 	if (cmd_parameter && !strcmp(cmd_parameter, "live-modem")) {
 		if (start_live_modem(data, size))
 			fastboot_fail("modem handoff refused", response);
@@ -640,6 +689,8 @@ int ft_board_setup(void *blob, struct bd_info *bd)
 			     boot_seed.state == 2;
 
 		ret = wcn_publish(blob, &modem_phase, ready);
+		if (!ret && wcn_input)
+			ret = publish_wcn_input(blob);
 		if (ret) {
 			printf("MIND: modem handoff refused (%d)\n", ret);
 			seed_wipe(&boot_seed, sizeof(boot_seed));

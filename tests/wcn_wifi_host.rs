@@ -1016,3 +1016,21 @@ fn short_receiver_does_not_consume_or_truncate_ethernet() {
     assert_eq!(whole, [0x5a; 14]);
     assert_eq!(r.pending_rx_frames(), 0);
 }
+
+#[test]
+fn live_input_is_exactly_two_pinned_files_and_zero_padding() {
+    use firmware::{staged, Error, Store, BOARD, BYTES, DSP, STAGED};
+    let mut input = vec![0; STAGED];
+    let mut out = vec![0; BYTES];
+    assert_eq!(staged(&input[1..], DSP, &mut out), Err(Error::Size));
+    assert_eq!(staged(&input, "private", &mut out), Err(Error::Open));
+    assert_eq!(staged(&input, BOARD, &mut out), Err(Error::Size));
+    input[BYTES - 1] = 77;
+    let mut board = vec![0; 26328];
+    staged(&input, BOARD, &mut board).unwrap();
+    assert_eq!(board.last(), Some(&77));
+    input[BYTES] = 1;
+    assert_eq!(staged(&input, BOARD, &mut board), Err(Error::Size));
+    input[BYTES] = 0;
+    assert_eq!(Store::load(&mut out, |p, b| staged(&input, p, b)).err(), Some((DSP, Error::Digest)));
+}

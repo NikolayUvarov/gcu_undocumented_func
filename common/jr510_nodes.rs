@@ -61,6 +61,7 @@ pub const REFUSALS_MAX: usize = 8;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Nodes {
+    pub wcn: Option<[usize; 7]>,
     pub sd_host: Option<usize>,
     pub dwc2: Option<usize>,
     pub spmi: Option<usize>,
@@ -131,6 +132,7 @@ pub fn find(tree: &fdt::Tree, table: &[u8]) -> Nodes {
     let mut found = Nodes::default();
     let Some((_, records)) = nodes::read(table) else { return found };
     let board = tree.at_path(b"/").is_some_and(|r| strings_are(r.prop("compatible"), &BOARD));
+    if board { found.wcn = passive_wcn(tree, table); }
     let all = || nodes::read(table).map(|(_, r)| r).into_iter().flatten().enumerate();
     for (index, record) in records.enumerate() {
         if touches_emmc(&record) {
@@ -176,4 +178,43 @@ pub fn halt_dwc2(mut read: impl FnMut(usize) -> Option<u32>, mut write: impl FnM
         wait();
     }
     false
+}
+
+// Only the staged Live survey. The last range is private input consumed by init (100005-KRN-0383).
+pub const WCN: [(&str, u64, u64); 7] = [
+    ("qcom,rpm-msg-ram", 0x245f0000, 0x7000),
+    ("qcom,smem", 0x88300000, 0x200000),
+    ("syscon", 0x24d10000, 0x1000),
+    ("jlq,jr510-apcs-global", 0x3450e000, 0x1000),
+    ("mind,jr510-wlan-msa", 0x88700000, 0x200000),
+    ("qcom,icnss", 0x2c800000, 0x800000),
+    ("mind,jr510-wcn-input-v1", 0xb8000000, 0xa00000),
+];
+pub const MODEM_OK: &str = "mind,modem-authenticated-v1";
+
+fn passive_wcn(tree: &fdt::Tree, table: &[u8]) -> Option<[usize; 7]> {
+    let (header, records) = nodes::read(table)?;
+    if header.left_out != 0 || tree.at_path(b"/")?.cells() != (2, 2) { return None; }
+    let mut matched = [usize::MAX; 7];
+    for (index, record) in records.enumerate() {
+        for (i, &(compatible, base, len)) in WCN.iter().enumerate() {
+            let named = record.compatible() == compatible.as_bytes();
+            let overlaps = ranges(&record).iter().any(|&[at, size]| at < base + len && at.saturating_add(size) > base);
+            if !named && !overlaps { continue; }
+            if matched[i] != usize::MAX || !named || record.flags != 0 || record.reg_count != 1 ||
+                record.regs[0] != [base, len] || record.line_count != 0 { return None; }
+            let node = tree_node(tree, &record)?;
+            if node.depth() != 1 || node.prop("status") != Some(b"okay\0") ||
+                !strings_are(node.prop("compatible"), &[compatible]) ||
+                node.prop("reg")?.len() != 16 || node.first_reg() != Some((base, len)) ||
+                node.has("interrupts") || node.has("interrupts-extended") { return None; }
+            for key in ["compatible", "reg", "status", MODEM_OK] {
+                let count = node.props().filter(|(name, _)| *name == key.as_bytes()).count();
+                if count != usize::from(key != MODEM_OK || i == 5) { return None; }
+            }
+            if i == 5 && node.prop(MODEM_OK) != Some(&[][..]) { return None; }
+            matched[i] = index;
+        }
+    }
+    (!matched.contains(&usize::MAX)).then_some(matched)
 }

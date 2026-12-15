@@ -80,6 +80,7 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "the H5's CIR page, shared with R_PIO's; input; polled; init opened its clocks, reset and pin",
     "the POCO C40's SPMI arbiter: its core, read-write channels and EE 0's observer channels; badged clients; polled",
     "a client of spmi_pmic badged for the PON block and GPIO 5, read only; input; polled",
+    "POCO WCN: verified Live boot only, polled; private radio buffers, passive survey once",
     "screen; process control; input; the serial line"];
 const CLIENT: u8 = CAP_WRITE | CAP_GRANT;
 // DMA buffer sizes of the drivers; the regions are minted once and survive driver restarts.
@@ -189,6 +190,20 @@ impl Minted {
         let slot = ipc::mint_badged(keeper, rights, badge)?;
         self.slots[self.count] = slot; self.count += 1;
         Ok(slot)
+    }
+    // Copy device words once, erase the source and leave only a read-only memory object.
+    fn radio_input(&mut self, source: &mind::dev::Mmio, at: usize, size: usize) -> Result<usize> {
+        let mut pages = mind::mem::Pages::new(size).ok_or(Error::NoMemory)?;
+        for (i, word) in pages.as_mut_slice().chunks_exact_mut(4).enumerate() {
+            word.copy_from_slice(&source.read32(at + i * 4).to_le_bytes());
+            source.write32(at + i * 4, 0);
+        }
+        let owner = pages.detach()?;
+        let child = ipc::mint(owner, CAP_READ, 0, size);
+        let _ = ipc::drop_cap(owner);
+        let child = child?;
+        self.keep(child);
+        Ok(child)
     }
     fn ports(&mut self, base: usize, count: usize) -> Result<usize> { self.mint(PLATFORM_PORTS, base, count) }
     // A page-aligned window (offset, length) of a register range init holds (213-KRN-0271).
@@ -904,6 +919,7 @@ impl Init {
     fn start(&mut self, index: usize) -> Result<u64> {
         let name = unit_name(index);
         if index == 0 || self.running(index) { return Err(Error::Other(ERR_BUSY)); }
+        if name == "wcn_wifi" && self.starts[index] != 0 { return Err(Error::Rights); }
         if let Some(mut plan) = self.plans[index] {
             // A restart, or a start a safe start prepared: the device was stopped; the same capabilities are granted, and
             // a flow the policy names since (801-KRN-0250).
@@ -936,6 +952,7 @@ impl Init {
     // A service a safe start leaves out (000-KRN-0131): its capabilities are minted while init holds the platform
     // privilege and kept, its devices stopped, so that `svc start` can start it once the privilege is dropped.
     fn prepare(&mut self, index: usize) -> Result<()> {
+        if unit_name(index) == "wcn_wifi" { return Err(Error::NotFound); }
         let (plan, mut minted) = self.plan(index)?;
         minted.count = 0;
         self.plans[index] = Some(plan);
@@ -1478,6 +1495,25 @@ impl Init {
                 let _ = core::fmt::Write::write_str(&mut args, compatible);
                 if self.nodes.a733_mmc.is_some() { let _ = core::fmt::Write::write_fmt(&mut args, format_args!(" {}", a733_mmc::PROFILE)); }
                 if !self.link_word("mmc-write") { let _ = core::fmt::Write::write_str(&mut args, " ro"); }
+            }
+            // Poll only. No endpoint, line, disk, file scope or replacement image (100005-KRN-0383).
+            "wcn_wifi" => {
+                let nodes = self.nodes.jr510.wcn.filter(|_| self.live() && cfg!(target_arch = "aarch64")).ok_or(Error::NotFound)?;
+                let input = minted.mint(PLATFORM_MMIO, nodes[6], 0)?;
+                let source = mind::dev::Mmio::map(input)?;
+                if source.len() != 10 << 20 { return Err(Error::Invalid); }
+                for (i, slot) in [16, 17, 18, 19, 20, SLOT_DEV0].into_iter().enumerate() {
+                    grants.add(slot, minted.mint(PLATFORM_MMIO, nodes[i], 0)?, 0);
+                }
+                grants.add(36, minted.mint(PLATFORM_NODES, 0, 0)?, CAP_READ);
+                let pool = minted.mint(PLATFORM_DMA, 324 * 1024, 0)?;
+                let transfer = minted.mint(PLATFORM_DMA, (3 << 20) + 8192, 0)?;
+                grants.add(SLOT_MEM, pool, 0);
+                grants.add(38, minted.window(transfer, (4096, 3 << 20))?, 0);
+                grants.add(37, minted.radio_input(&source, 0, 6 << 20)?, CAP_READ);
+                grants.add(39, minted.radio_input(&source, 6 << 20, 4 << 20)?, CAP_READ);
+                let _ = core::fmt::Write::write_str(&mut args, "qcom,icnss passive24");
+                mind::println!("[INIT] JR510 WCN: PRIVATE INPUT CONSUMED, PASSIVE SURVEY ONCE");
             }
             // The POCO C40's PMIC arbiter (100005-KRN-0361, for MOB's 100005-MOB-0030): spmi_pmic alone holds it, bound on
             // the exact tuple: its core, its read-write channels and execution environment 0's observer channels. The
@@ -2092,6 +2128,7 @@ impl Init {
         // Quotas are init's policy: loader gets all of init's root quota but what the services need (issue 171: no
         // fixed count of applications; memory limits them); the shell serves voice control on one endpoint (issue 079).
         let quota = match name {
+            "wcn_wifi" => Quota { memory_mib: 48, ..Quota::default() },
             // The applications' memory is charged to loader too: it may use all of init's (issue 150).
             "loader" => Quota { tasks: QUOTA_MAX as u16 - SERVICE_QUOTA, endpoints: QUOTA_MAX as u16 - SERVICE_QUOTA, memory_mib: SPAWN_MEMORY_ALL as u16 },
             "shell" => Quota { tasks: 0, endpoints: 1, memory_mib: 0 },
@@ -2231,6 +2268,11 @@ impl Init {
         let Some(index) = (1..UNITS).find(|&i| self.pids[i] == exit.pid) else { return };
         let name = unit_name(index);
         if self.quiesce(index).is_err() { return; }
+        if name == "wcn_wifi" {
+            self.stopped[index] = true;
+            mind::println!("[INIT] WCN STOPPED (REASON {}), RESET THE MODEM BEFORE REUSE", exit.reason);
+            return;
+        }
         // Stopped on request (idl/init.wit `stop`): it stays stopped until it is started again.
         if self.stopped[index] { mind::println!("[INIT] {} PID={} STOPPED", name, exit.pid); return; }
         match exit.reason & 0xFF {
@@ -2350,6 +2392,7 @@ impl Init {
         use idl_init::Error as E;
         if badge != mind::process::BADGE_DEVELOPER { return Err(refused(sender, badge, "REPLACE", format_args!("REPLACE {}", name), "MC-3.8")); }
         let index = Self::index(name).filter(|&i| i != 0).ok_or(E::NotFound)?;
+        if unit_name(index) == "wcn_wifi" { return Err(E::Denied); }
         if Self::kept(index) || matches!(unit_name(index), "vfs_server" | "logd" | "usb_serial" | "uart_serial" | "link") {
             mind::println!("[INIT] REPLACE REFUSED: {} CARRIES THE OPERATOR, THE LOG OR THE LINK", unit_name(index));
             return Err(E::Denied);

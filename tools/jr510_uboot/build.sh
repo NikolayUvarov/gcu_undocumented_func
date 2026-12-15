@@ -17,7 +17,7 @@ UBOOT_TAG="v2026.10"
 UBOOT_COMMIT="5508406582f6f7120dce0c4b3059819a41788db2"
 DEFCONFIG="jr510_frost_defconfig"
 # u-boot.bin from the pinned release, mind.patch and files/ (100005-MOB-0041), built with Ubuntu 24.04's gcc-aarch64-linux-gnu 13.3.0.
-UBOOT_SHA256="434ddb937949a5494e0f354bd2bf8bd5274c2d9d5ecd4d04a74b7b55cdb17356"
+UBOOT_SHA256="9782ed1f045206b7bab93f788eb427f93a4dd1276f808d0cc75dc85a59eceb19"
 CROSS="${CROSS_COMPILE:-aarch64-linux-gnu-}"
 
 OUT="$REPO/dist/jr510"

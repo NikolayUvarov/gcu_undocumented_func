@@ -59,7 +59,7 @@ fn version_read_needs_only_the_old_record() {
 // (110-NET-0070).
 #[test]
 fn the_handoff_takes_only_its_own_loader() {
-    assert_eq!(BOOT_HANDOFF_VERSION, 48);
+    assert_eq!(BOOT_HANDOFF_VERSION, 49);
     // A handoff is numbered above every ABI when it changes; an ABI change alone leaves it (ABI 26, 750-KRN-0192; ABI 29,
     // 100000-KRN-0222). It stays above every ABI a loader wrote in its place before the handoff existed (ABI 18 and older,
     // 351-KRN-0166). Handoffs 33, 34 and 35 came at ABI 32 (110-NET-0070, 112-NET-0072, 000-KRN-0235), as handoff 30 at ABI 29 (100000-KRN-0221), and ABIs 33 (801-KRN-0246), 34 (000-KRN-0217) and 35 (801-KRN-0261) left it. Handoff 36 came at ABI 35, with ABI 36
@@ -70,8 +70,8 @@ fn the_handoff_takes_only_its_own_loader() {
     // Handoff 47 adds a733_gmac while the syscall ABI remains 46 (205-KRN-0352); handoff 48 spmi_pmic and pmic_keys (100005-KRN-0361).
     const ABI_AT_THE_HANDOFF: u32 = 46;
     assert!(BOOT_HANDOFF_VERSION > ABI_AT_THE_HANDOFF && ABI_VERSION >= ABI_AT_THE_HANDOFF, "a handoff that changed was numbered above every ABI then");
-    assert_eq!(BOOT_IMAGES, 61, "a change of the boot images is a change of the handoff");
-    assert_eq!(size_of::<BootInfo>(), 1528, "a change of BootInfo is a change of the handoff");
+    assert_eq!(BOOT_IMAGES, 62, "a change of the boot images is a change of the handoff");
+    assert_eq!(size_of::<BootInfo>(), 1544, "a change of BootInfo is a change of the handoff");
     // httpd serves through tls and parse, so it starts after both (110-NET-0070); it comes after effector, as the
     // gateway's lists of services hold the first 48 units alone (requests-EFF.md).
     let at = BOOT_SERVICES.iter().position(|&name| name == "httpd").unwrap();
@@ -104,10 +104,9 @@ fn the_handoff_takes_only_its_own_loader() {
     let display = BOOT_SERVICES.iter().position(|&name| name == "sunxi_display").unwrap();
     assert_eq!(BOOT_SERVICES[display + 1], "sunxi_ir");
     assert_eq!((BOOT_FILES[display], BOOT_FILES[display + 1]), ("sunxi_display.elf", "sunxi_ir.elf"));
-    // spmi_pmic and pmic_keys, the POCO C40's PMIC arbiter's service and its keys, after sunxi_ir and last before the
-    // shell: the keys start after the service whose client they hold, and after the compositor (100005-KRN-0361).
-    assert_eq!((BOOT_SERVICES[display + 2], BOOT_SERVICES[display + 3], BOOT_SERVICES[display + 4]), ("spmi_pmic", "pmic_keys", "shell"));
-    assert_eq!((BOOT_FILES[display + 2], BOOT_FILES[display + 3]), ("spmi_pmic.elf", "pmic_keys.elf"));
+    // Handoff 49 inserts wcn_wifi between the POCO C40 keys and the shell (100005-KRN-0383).
+    assert_eq!((BOOT_SERVICES[display + 2], BOOT_SERVICES[display + 3], BOOT_SERVICES[display + 4], BOOT_SERVICES[display + 5]), ("spmi_pmic", "pmic_keys", "wcn_wifi", "shell"));
+    assert_eq!((BOOT_FILES[display + 2], BOOT_FILES[display + 3], BOOT_FILES[display + 4]), ("spmi_pmic.elf", "pmic_keys.elf", "wcn_wifi.elf"));
     assert!(radio > BOOT_SERVICES.iter().position(|&name| name == "vfs_server").unwrap());
     assert!(BOOT_SERVICES.iter().position(|&name| name == "effector").unwrap() < 48, "the gateway's lists hold the effector session");
     assert!(at > BOOT_SERVICES.iter().position(|&name| name == "parse").unwrap() && at > BOOT_SERVICES.iter().position(|&name| name == "netpolicy").unwrap());

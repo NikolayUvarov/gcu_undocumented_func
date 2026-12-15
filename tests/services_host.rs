@@ -148,7 +148,9 @@ fn the_phones_pmic_service_and_keys_start_last_before_the_shell_and_can_be_turne
     let units = units();
     assert_eq!(at(&units, "spmi_pmic"), at(&units, "sunxi_ir") + 1);
     assert_eq!(at(&units, "pmic_keys"), at(&units, "spmi_pmic") + 1);
-    assert_eq!(at(&units, "shell"), at(&units, "pmic_keys") + 1);
+    assert_eq!(at(&units, "wcn_wifi"), at(&units, "pmic_keys") + 1);
+    assert_eq!(at(&units, "shell"), at(&units, "wcn_wifi") + 1);
+    assert!(configurable("wcn_wifi"));
     assert!(configurable("spmi_pmic") && configurable("pmic_keys"));
     assert!(NEEDS.contains(&("pmic_keys", "spmi_pmic")));
 }
