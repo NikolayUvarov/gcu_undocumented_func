@@ -57,6 +57,11 @@ cp -r "$HERE/files/." "$SRC/"
 rustc --edition=2021 "$HERE/wlfw_requests.rs" -o "$WORK/wlfw_requests"
 "$WORK/wlfw_requests" > "$SRC/board/jlq/jr510/wlfw_requests.h"
 
+if [[ ${MIND_W7_BENCH:-0} == 1 ]]; then
+    UBOOT_SHA256="302774fc6d7870378e8d05bd5fb894ce891ec47464d925df9617317bfe0b403a"
+    (source "$HERE/build-wcn-bench.sh")
+fi
+
 echo ">>> Building $DEFCONFIG"
 export SOURCE_DATE_EPOCH
 SOURCE_DATE_EPOCH="$(git -C "$SRC" log -1 --format=%ct)"

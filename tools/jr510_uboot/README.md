@@ -168,3 +168,9 @@ The board operation `oem board:live-modem` runs once, with the previous bootload
 After building, run `bash tools/jr510_uboot/check-wcn-handoff.sh "$work"` on the host. It reads the actual compiled board tree, exercises refusal paths and passes the resulting tree to MIND's Rust parser and driver checks.
 
 For an independent U-Boot passive probe, the EFS argument of `mind_wcn passive24` accepts `none` (neither service), `mem` (MEMSHARE only), `blank` (zeroed RMTFS only), or `snapshot` (private RAM copy at the usual offset, RMTFS only). Use the verified WLAN pack and a fresh reset per experiment. The snapshot variant requires a locally checked private pack of exactly 0x3b00000 bytes for this handset. Append only the two 3 MiB images in fs1, fs2 order at offset 0x3500000. The diagnostic checks the storage request layout, peer, open clients and every sector range before handling a request. Keep the pack out of the repository and system images. Never start MIND after a probe in the same boot.
+
+### JR510 driver bench only (100005-MOB-0045)
+
+On this branch only, set `MIND_W7_BENCH=1` for build.sh to link the driver’s Rust W7 code into the physical phone probe. The pinned nightly needs rust-src and the AArch64 bare-metal target. The separate object reserves U-Boot’s x18, including in core. The build inspects the object and checks the resulting image hash. Leave this variable unset for the ordinary build.
+
+Use the same one-shot `passive24` USB diagnostic with the private snapshot, read-only RPMB and no association. The C setup owns the modem through W6. Rust uses the reserved 324 KiB pool for the HTC, WMI and HTT exchanges and reports only aggregate counts and error codes. The board adapter handles U-Boot cache operations. Reset immediately after the probe. This exercises neither init’s grants nor the MIND process and cannot establish network readiness.
