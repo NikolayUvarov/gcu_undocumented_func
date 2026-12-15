@@ -201,8 +201,9 @@ static int take_region(void)
 		printf("TEE: no 2 MiB below 4 GiB for the TEE's buffers\n");
 		return -1;
 	}
-	if (IS_ENABLED(CONFIG_EFI_LOADER))
-		efi_add_memory_map(addr, TEE_REGION, EFI_RESERVED_MEMORY_TYPE);
+	if (IS_ENABLED(CONFIG_EFI_LOADER) &&
+	    efi_add_memory_map(addr, TEE_REGION, EFI_RESERVED_MEMORY_TYPE) != EFI_SUCCESS)
+		return -1;
 	tee_base = addr;
 	memset((void *)tee_base, 0, TEE_REGION);
 	tflush(tee_base, TEE_REGION);
@@ -637,6 +638,8 @@ static void keep(void)
 }
 
 static int pil_only = -1;
+static bool pil_used;
+static u32 pil_status;
 
 static int pil_modem(ulong pack, int phase)
 {
@@ -739,7 +742,41 @@ static int pil_modem(ulong pack, int phase)
 	reg_read_v(SS_MODEM, RMB_PBL_STATUS, &v, true);
 	printf("TEE: modem %s: RMB_MBA_STATUS %08x, RMB_PBL_STATUS %08x after %lu ms\n",
 	       status & 0x20 ? "authenticated and started" : "not started", status, v, get_timer(start));
+	pil_status = status;
 	return status & 0x20 ? 0 : -1;
+}
+
+/* The exact V13.0.17.0.RGFRUXM two-TA and modem pack has no handset storage or WLAN files. */
+int mind_modem_start(ulong buf)
+{
+	u8 uuid[16];
+	u32 session;
+	int ret = -1;
+
+	if (tee_base || nfiles || session_id || pil_used || buf != 0xb0000000)
+		return -1;
+	pil_used = true;
+	if (pil_modem(buf + 0x10000, 1) || boot())
+		return -1;
+	mind_rpmb_enable(true);
+	if (init())
+		goto out;
+	strcpy(files[0].name, "4c4a23f2330011ec8a5a17348e137fdd");
+	files[0].addr = buf;
+	files[0].size = 0x4af1;
+	strcpy(files[1].name, "c0177b3e356e11ecab9c7346c2fb4ef8");
+	files[1].addr = buf + 0x5000;
+	files[1].size = 0x68d9;
+	nfiles = 2;
+	if (parse_uuid(files[1].name, uuid) || open_session(uuid, &session, "load a TA") ||
+	    open_verifier() || !session_id || pil_modem(buf + 0x10000, 2) || pil_status != 0x3f)
+		goto out;
+	ret = 0;
+out:
+	mind_rpmb_enable(false);
+	nfiles = 0;
+	memset(files, 0, sizeof(files));
+	return ret;
 }
 
 static int do_mind_tee(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
@@ -776,6 +813,7 @@ static int do_mind_tee(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 	} else if (!strcmp(argv[1], "pil") && (argc == 3 || argc == 4)) {
 		int phase = argc == 3 ? 3 : !strcmp(argv[3], "load") ? 1 : !strcmp(argv[3], "auth") ? 2 : 0;
 
+		pil_used = true;
 		pil_only = -1;
 		if (argc == 4 && !strncmp(argv[3], "seg", 3)) {
 			pil_only = simple_strtoul(argv[3] + 3, NULL, 10);

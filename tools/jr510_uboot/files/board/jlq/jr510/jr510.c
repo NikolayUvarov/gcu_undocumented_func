@@ -101,6 +101,8 @@ struct mind_range {
 	char name[28];
 };
 
+#include "wcn_handoff.h"
+
 /* In .data: written before relocation, copied with the image. mind_prev_fdt is set by mind_entry.S. */
 ulong mind_prev_fdt __section(".data");
 static struct mind_range mem[MAX_MEM] __section(".data");
@@ -498,11 +500,47 @@ bool mind_usb_gadget_ready(void);
 /* The trusted bench sends the seed before replacing the fastboot buffer with the ISO. */
 static struct live_seed boot_seed __aligned(64);
 
+int mind_modem_start(ulong buf);
+bool mind_wcn_unused(void);
+static enum wcn_phase modem_phase;
+
+static int start_live_modem(void *data, u32 size)
+{
+	static const u8 expected[] = {
+		0xf8, 0xc7, 0x93, 0xbd, 0x68, 0x5c, 0x25, 0xb3, 0x18, 0x01, 0x03, 0x65, 0xd7, 0x5e, 0x4c, 0xcf,
+		0xb9, 0x98, 0xd2, 0x05, 0xd8, 0xe3, 0x84, 0xdb, 0x7a, 0x27, 0xb4, 0xd9, 0x4a, 0x14, 0xa8, 0xf1,
+	};
+	u8 sum[SHA256_SUM_LEN];
+	bool fresh = modem_phase == WCN_OFF;
+	int ret = -1;
+
+	modem_phase = WCN_BLOCKED;
+	if ((ulong)data != CONFIG_FASTBOOT_BUF_ADDR || size != 0x2c4a000 || size > CONFIG_FASTBOOT_BUF_SIZE)
+		return -1;
+	sha256_csum_wd(data, size, sum, SZ_1M);
+	if (fresh && !memcmp(sum, expected, sizeof(sum)) && !boot_seed.state &&
+	    from_dtb && !kept_bad && wcn_board(gd->fdt_blob) && wcn_reserved(rsv, rsv_count) &&
+	    mind_wcn_unused())
+		ret = mind_modem_start((ulong)data);
+	memset(data, 0, size);
+	flush_dcache_range((ulong)data, (ulong)data + size);
+	if (!ret)
+		modem_phase = WCN_AUTHENTICATED;
+	return ret;
+}
+
 void fastboot_oem_board(char *cmd_parameter, void *data, u32 size, char *response)
 {
 	int ret;
 	struct arm_smccc_res result;
 
+	if (cmd_parameter && !strcmp(cmd_parameter, "live-modem")) {
+		if (start_live_modem(data, size))
+			fastboot_fail("modem handoff refused", response);
+		else
+			fastboot_okay("modem authenticated", response);
+		return;
+	}
 	if (cmd_parameter && !strcmp(cmd_parameter, "trng-version")) {
 		arm_smccc_smc(0x84000050, 0, 0, 0, 0, 0, 0, 0, &result);
 		printf("MIND: Arm TRNG version status %08x\n", (u32)result.a0);
@@ -540,6 +578,7 @@ int ft_board_setup(void *blob, struct bd_info *bd)
 {
 	int i, node, ret;
 	u64 tee_b, tee_s;
+	bool reservation_error = false;
 
 	char nm[11];
 
@@ -562,15 +601,19 @@ int ft_board_setup(void *blob, struct bd_info *bd)
 			ret = fdtdec_add_reserved_memory(blob, nm, &r, NULL, 0, NULL,
 							 FDTDEC_RESERVED_MEMORY_NO_MAP);
 		}
-		if (ret)
+		if (ret) {
+			reservation_error = true;
 			printf("MIND: the OS tree lacks reserved %s: %d\n", rsv[i].name, ret);
+		}
 	}
 	/* The TEE's buffers, when `mind_tee boot` started it (100005-MOB-0042): the TEE writes them after U-Boot too. */
 	if (mind_tee_region(&tee_b, &tee_s)) {
 		struct fdt_memory t = { .start = tee_b, .end = tee_b + tee_s - 1 };
 
-		if (fdtdec_add_reserved_memory(blob, "mind-tee", &t, NULL, 0, NULL, FDTDEC_RESERVED_MEMORY_NO_MAP))
+		if (fdtdec_add_reserved_memory(blob, "mind-tee", &t, NULL, 0, NULL, FDTDEC_RESERVED_MEMORY_NO_MAP)) {
+			reservation_error = true;
 			printf("MIND: the OS tree lacks reserved mind-tee\n");
+		}
 	}
 	node = fdt_path_offset(blob, "/mmc@34456000");
 	if (node >= 0)
@@ -590,6 +633,20 @@ int ft_board_setup(void *blob, struct bd_info *bd)
 			printf("MIND: the DWC2 is set up for the device role: marked mind,usb-gadget (%s) for MIND\n",
 			       serial ? serial : "no serial");
 		}
+	}
+	if (modem_phase != WCN_OFF) {
+		bool ready = from_dtb && !kept_bad && !reservation_error && mind_wcn_unused() &&
+			     mind_tee_region(&tee_b, &tee_s) && wcn_reserved(rsv, rsv_count) &&
+			     boot_seed.state == 2;
+
+		ret = wcn_publish(blob, &modem_phase, ready);
+		if (ret) {
+			printf("MIND: modem handoff refused (%d)\n", ret);
+			seed_wipe(&boot_seed, sizeof(boot_seed));
+			flush_dcache_range((ulong)&boot_seed, (ulong)&boot_seed + 128);
+			return ret;
+		}
+		printf("MIND: modem authenticated, six WCN windows for the staged ISO\n");
 	}
 	ret = seed_publish(&boot_seed, blob, set_live_seed);
 	flush_dcache_range((ulong)&boot_seed, (ulong)&boot_seed + 128);
