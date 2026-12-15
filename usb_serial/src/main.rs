@@ -9,6 +9,8 @@
 mod ch340;
 mod ftdi;
 mod gadget;
+mod usb_ether;
+mod usb_net;
 mod pieces;
 
 use mind::abi::{BootInfo, SLOT_DEV0, SLOT_MEM};
@@ -183,6 +185,7 @@ fn main(_info: &'static BootInfo) {
     mind::about!("usb_serial — a USB-serial converter's line (the FTDI FT232R or the WCH CH340), or the POCO C40 itself as a USB serial device, for MIND Link's service alone; init starts it for link (800-LNK-0002, 800-KRN-0128, 100005-DRV-0152).");
     let mut state = if gadget::named(mind::process::args_str()) {
         let Some(g) = gadget_line() else { return };
+        if mind::process::args_str().split_ascii_whitespace().any(|w| w == "usb-net") { return usb_net::serve(g); }
         State::Gadget(g, FIRST_BAUD)
     } else {
         let Ok(host) = Host::new(Endpoint(SLOT_DEV0)) else { mind::println!("[SERIAL] NO USB HOST"); return };
