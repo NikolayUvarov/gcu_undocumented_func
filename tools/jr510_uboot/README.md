@@ -304,14 +304,18 @@ separate. It requires the 161280-byte root loader with SHA-256
 Changing this root requires a reviewed profile change.
 
 1. Check both MIND slots, the recovery path and an existing `system/` on the
-   dedicated card. Remove the generated timer once with the earlier wired
-   procedure. Keep the bench `vendor_boot_a` with its diagnostic gadget
+   dedicated card. Both slots need the matching init for unattended restarts.
+   An older fallback can boot but requests fastboot on its next software
+   restart. If the generated timer remains, remove it once with the earlier
+   wired `--card-boot` and `--card-stay` procedure before changing U-Boot.
+   Keep the bench `vendor_boot_a` with its diagnostic gadget
    window and the previous checked `boot_a` image for recovery.
 2. Build with `build.sh --sd-autoboot ROOT.EFI --work WORK --out OUT` in
    this directory. Verify the pinned binary before using the separate image
    in `boot_a` on the authorized test handset. The enrollment wrapper
    changes only the card. It starts in stock fastboot with this U-Boot
-   already installed.
+   already installed. Do not reboot first. The wrapper starts the phone
+   and waits for the product to change from `frost` to `jr510`.
 3. On a trusted isolated USB connection use
    `run-on-phone.sh . --card-enroll ROOT.EFI`. On the first start a matching
    card without the private directory opens the diagnostic window. The host
@@ -322,7 +326,9 @@ Changing this root requires a reviewed profile change.
    to stock fastboot. Repeated enrollment, a malformed record or incomplete
    setup require operator recovery. Keep an enrolled card private. Never
    clone it or restore a snapshot of the seed.
-4. After a regular restart, Volume Down in the first three seconds requests
+4. Only after the wrapper succeeds and returns to `frost`, use a plain
+   `fastboot reboot` with no further host handoff. Release Power promptly.
+   Volume Down in the first three seconds requests
    stock fastboot. Holding Power at the end of the countdown selects
    diagnostics. Without a button, U-Boot checks the board, partition and
    loader, rotates the seed with separately labelled SHA-256 outputs and
@@ -332,6 +338,16 @@ Changing this root requires a reviewed profile change.
    `/chosen/mind,sd-autoboot`, the single-use `rng-seed`, and optionally
    `mind,pmic-utc` (BE32). Only a matching init can restart independently.
    A USB network build still needs the relay for network access.
+
+Check for `MIND SD: loader pinned, seed renewed, PMIC UTC ready` and
+`[RTC] VOLATILE CLOCK FROM JR510 PMIC AT SD BOOT`. If U-Boot reports UTC
+unavailable, a local boot can still work. Check the clock independently
+before testing updates. Request a normal MIND restart and check that the
+next boot reaches its expected A/B slot without a host command. Test USB
+networking separately using the standalone relay above. If the restart
+outlasts the relay's 15-second reconnect window and the supervisor exits,
+restart just that supervisor with the verified serial. Never repeat
+enrollment to recover a network connection.
 
 The PM6125 clock is sampled read-only. The counter path follows the
 [PM6125 device tree](https://github.com/torvalds/linux/blob/master/arch/arm64/boot/dts/qcom/pm6125.dtsi#L128-L133)
