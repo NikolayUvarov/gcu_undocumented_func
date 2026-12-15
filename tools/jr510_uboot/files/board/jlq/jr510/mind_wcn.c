@@ -2020,7 +2020,8 @@ static int wcn_passive(ulong pool, u32 rx, const u8 *mac, bool credit)
 	u8 station[sizeof(wmi_station)];
 	const u8 *tx[] = { wmi_channel, station, wmi_passive };
 	const u32 sizes[] = { sizeof(wmi_channel), sizeof(station), sizeof(wmi_passive) };
-	u32 sent = 0, beacons = 0;
+	u32 sent = 0, beacons = 0, frames = 0;
+	bool started = false, tuned = false;
 	ulong start = get_timer(0);
 
 	if (!mac || !wcn_unicast(mac))
@@ -2050,13 +2051,23 @@ static int wcn_passive(ulong pool, u32 rx, const u8 *mac, bool credit)
 			printf("WCN: survey event id=%x tag=%u flags=%x credit=%d\n",
 			       get32(p + 8) & 0xffffff, get16(p + 14), p[1], credit);
 		ret = survey_event(p, n, &beacons);
-		if (ret < 0 || (ret == 1 && sent != 3)) {
+		if (n >= 16 && (get32(p + 8) & 0xffffff) == 0x7001)
+			frames++;
+		if (ret < 0 || (ret > 0 && sent != 3)) {
 			printf("WCN: passive refused at %u len=%d id=%x tag=%u size=%u\n",
 			       sent, n, n >= 12 ? get32(p + 8) & 0xffffff : 0,
 			       n >= 16 ? get16(p + 14) : 0, n >= 16 ? get16(p + 12) : 0);
 			return -1;
 		}
+		if (ret == 2)
+			started = true;
+		if (ret == 3 && started)
+			tuned = true;
 		if (ret == 1) {
+			printf("WCN: survey started=%d tuned=%d mgmt=%u elapsed=%lu ms\n",
+			       started, tuned, frames, get_timer(start));
+			if (!tuned)
+				return -1;
 			printf("WCN: passive complete channel=8 beacons=%u no association\n", beacons);
 			return 0;
 		}

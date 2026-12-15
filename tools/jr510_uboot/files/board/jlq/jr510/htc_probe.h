@@ -119,6 +119,10 @@ static int survey_event(const u8 *p, u32 n, u32 *beacons)
 		if (get16(p + 14) != 36 || size < 24 || get32(p + 28) != 0xa001 ||
 		    get32(p + 32) != 0xa001 || get32(p + 36))
 			return -1;
+		if (get32(p + 16) == 1)
+			return 2;
+		if (get32(p + 16) == 8 && get32(p + 24) == 2447)
+			return 3;
 		return get32(p + 16) == 2 && !get32(p + 20) ? 1 : -1;
 	}
 	if (id == 0x7001) {
