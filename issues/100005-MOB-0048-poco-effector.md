@@ -17,7 +17,8 @@ A JR510 RAM volume starts without a dedicated Effector profile. A phone visible 
 - [x] Build the Live volume without importing a donor identity, journal, token or firmware. Verify both the emitted policy and the effective network grant.
 - [x] Show the startup of the two MIND services and their state location under QEMU.
 - [x] On this POCO over USB, verify addressing, pinned HTTPS registration, accepted heartbeat, log collection and a response to update check.
-- [ ] Repeat on Wi-Fi after association. Verify a signed release offer on the handset.
+- [x] Verify a signed release offer on the handset over the wired bench.
+- [ ] Repeat on Wi-Fi after association.
 - [ ] On persistent storage only, verify a confirmed signed trial and a failed trial returning to the previous version. A Live boot must not claim activation.
 
 ## Progress (2026-12-15)
@@ -48,4 +49,4 @@ The earlier unsupported check was at 91ebb8029. [Discovery](100005-MOB-0055-poco
 
 ## Wired handset evidence (2026-12-15)
 
-The [USB run](../issues-done/100005-MOB-0060-poco-usb-net.done) reached the live Effector server. The physical POCO received the exact update check and replied no-source as required on the Live profile. The agent also returned the ring log with a matching digest. The signed offer, persistent update and wireless tests remain separate.
+The [USB run](../issues-done/100005-MOB-0060-poco-usb-net.done) reached the live Effector server. The physical POCO received the exact update check and replied no-source as required on the Live profile. The agent also returned the ring log with a matching digest. In mob61-01 the phone checked the local signed stable catalog over the same wire, reporting offer 2 to Live version 0 with no download. The first session pin verified at 4.271 s and registration was accepted at 4.342 s. The relay counted 473 frames from the handset and 479 back with no invalid, refused or overflow frames. The separate [removable trial](100005-MOB-0061-poco-sd-trial.md) tracks actual installation. Wireless association remains open.
