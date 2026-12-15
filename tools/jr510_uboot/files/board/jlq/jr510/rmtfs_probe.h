@@ -4,7 +4,7 @@
 #define MIND_RMTFS_PROBE_H
 
 struct storage_peer {
-	u32 port;
+	u32 port[2];
 	bool open[2];
 	bool allocated;
 };
@@ -16,7 +16,7 @@ static bool storage_request(struct storage_peer *peer, u32 port, const u8 *q, u3
 	u32 i, mid, count, cid, budget = 6144;
 
 	if (size < 7 || q[0] || get16(q + 5) != size - 7 ||
-	    !port || port >= 0xfffffffeU || (peer->port && port != peer->port))
+	    !port || port >= 0xfffffffeU)
 		return false;
 	mid = get16(q + 3);
 	if (mid < 1 || mid > 4)
@@ -38,14 +38,17 @@ static bool storage_request(struct storage_peer *peer, u32 port, const u8 *q, u3
 		if (len[0] != 15 || memcmp(field[0], "/boot/modem_fs", 14) ||
 		    (field[0][14] != '1' && field[0][14] != '2'))
 			return false;
-		peer->port = port;
-		peer->open[field[0][14] - '1'] = true;
+		i = field[0][14] - '1';
+		if (peer->port[i] && port != peer->port[i])
+			return false;
+		peer->port[i] = port;
+		peer->open[i] = true;
 		return true;
 	}
 	if (len[0] != 4)
 		return false;
 	cid = get32(field[0]);
-	if (cid < 1 || cid > 2 || !peer->open[cid - 1])
+	if (cid < 1 || cid > 2 || !peer->open[cid - 1] || port != peer->port[cid - 1])
 		return false;
 	if (mid == 2) {
 		peer->open[cid - 1] = false;

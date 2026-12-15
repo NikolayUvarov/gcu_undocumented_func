@@ -39,25 +39,27 @@ static void check_storage(void)
 
 	assert(!storage_request(&peer, 14, alloc, sizeof(alloc)));
 	assert(storage_request(&peer, 14, open, sizeof(open)));
-	open[24] = '2';
 	assert(!storage_request(&peer, 15, open, sizeof(open)));
-	assert(storage_request(&peer, 14, open, sizeof(open)));
-	assert(!storage_request(&peer, 14, io, sizeof(io)));
+	open[24] = '2';
+	assert(storage_request(&peer, 15, open, sizeof(open)));
+	assert(!storage_request(&peer, 14, open, sizeof(open)));
+	assert(!storage_request(&peer, 15, io, sizeof(io)));
 	assert(storage_request(&peer, 14, alloc, sizeof(alloc)));
-	assert(storage_request(&peer, 14, io, sizeof(io)));
-	for (u32 i = 0; i < sizeof(io); i++)
-		assert(!storage_request(&peer, 14, io, i));
-	io[37] = 2;
 	assert(!storage_request(&peer, 14, io, sizeof(io)));
+	assert(storage_request(&peer, 15, io, sizeof(io)));
+	for (u32 i = 0; i < sizeof(io); i++)
+		assert(!storage_request(&peer, 15, io, i));
+	io[37] = 2;
+	assert(!storage_request(&peer, 15, io, sizeof(io)));
 	io[37] = 0;
 	io[30]++;
-	assert(!storage_request(&peer, 14, io, sizeof(io)));
+	assert(!storage_request(&peer, 15, io, sizeof(io)));
 	io[30]--;
 	io[29] = 0;
-	assert(!storage_request(&peer, 14, io, sizeof(io)));
+	assert(!storage_request(&peer, 15, io, sizeof(io)));
 	io[29] = 0xb4;
 	io[34] = 1;
-	assert(!storage_request(&peer, 14, io, sizeof(io)));
+	assert(!storage_request(&peer, 15, io, sizeof(io)));
 }
 
 static void check_survey(void)
