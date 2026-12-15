@@ -41,6 +41,12 @@ The maintainer clarified that a single Power press hides the desktop. On physica
 
 A short press with no DSI now emits only the owner shortcut. Only a hold takes focus. With DSI, the existing backlight path remains. Exit or 30 seconds idle restores only the interrupted live manager on its own console when the shell has no higher priority question. Opening at the prompt, choosing tests, changing consoles and actual wm exit must not revive a background process. This supersedes the short attention fallback above. The separate explicit wm choice still starts a fresh desktop if necessary.
 
+### Session checks at 75a23db09 and 038bfac02 (2026-12-15)
+
+After fast-test b5b282201, 93 host checks passed on the menu branch. On four-CPU x86 QEMU, a temporary PS/2 fixture generated the side keys as hold (attention then Menu), tap (owner-only Shift+Menu) and Volume. With a terminal window open on the combined build, a tap left wm PID 29 in front. Menu exit restored PID 29. Alt+Q detached one window and the next wm (PID 30) reattached the same window 1, PID 28. After another hold and 30 seconds idle, Alt+X reached PID 30 and closed all windows. A new wm (PID 31) started with zero windows. The fixture tests the shell and kernel, not the physical key or DSI.
+
+The handset confirmed release 14 A including these changes. Driver startup is confirmed, button behaviour after this update awaits a physical check. APP review requested at 8364428dc on internal-dev-messages.
+
 ## Related
 
 - [Mobile test stand](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md)
