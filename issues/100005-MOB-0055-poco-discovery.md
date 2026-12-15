@@ -24,6 +24,8 @@ On b5ff4b6f7 and a3d53bbb7, four-CPU x86-64 QEMU returned verified offer 6 to re
 
 In the physical mob61-01 run with 2ba7e8d68, the authenticated wired POCO returned `running 0: verified offer 2, not staged` through the server. The verified 19,409-byte ring shows key version 1, stable timestamp 2, minimum 1 and the read-only result. The source contained only signed metadata. This tests the development trust root, not an owner's production key. The separate four-CPU AArch64 QEMU suite passed signed discovery, pre-transfer refusal with the mode off and an authorized update resuming at the gateway offset.
 
+On the [writable handset](100005-MOB-0061-poco-sd-trial.md) the same metadata-only catalog yielded a verified offer at version 1, no newer release at version 2, then a refusal after release 4. The ring named timestamp 2 below accepted version 4. No recovery order, downgrade or second installation was attempted. A new catalog must be signed and current.
+
 ## Related
 
 [100005-MOB-0048](100005-MOB-0048-poco-effector.md), [750-EFF-0009](750-EFF-0009-system-update.md), [750-UPD-0020](750-UPD-0020-the-gateways-client-of-the-updater.md), [EFF request](requests-EFF.md), [protocol](../docs/effector/protocol.md).
