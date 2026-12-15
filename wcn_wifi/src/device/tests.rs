@@ -120,6 +120,7 @@ impl Fabric {
             }
             0x400c => {
                 assert_eq!(self.ram.load(addr + 12), (171 << 16) | 8);
+                assert_eq!(self.ram.load(addr + 16), 0);
                 assert_eq!(self.ram.load(addr + 20), 1);
                 let mut head = [0; 100];
                 head[4..8].copy_from_slice(&2447u32.to_le_bytes());
@@ -202,6 +203,7 @@ impl Fabric {
                 assert_eq!(self.ram.load(addr + 112), (half / 2) << 8);
                 if self.fault.starts_with("stats-") || self.fault.starts_with("w8b") {
                     let mut started = [0; 44];
+                    if self.fault == "w8b-pdev" { started[24..28].copy_from_slice(&1u32.to_le_bytes()); }
                     started[28] = u8::from(self.fault.starts_with("stats-"));
                     if self.fault != "stats-empty" { started[36] = 5; }
                     self.report(0x5001, 40, &started, None);
@@ -565,6 +567,24 @@ fn w8b_zero_tail_triggers_only_passive_statistics_and_always_stops() {
         assert_eq!((info.start_tx_streams, info.start_max_dbm), (Some(0), Some(5)));
         assert_eq!((info.chains, info.rates, info.limit), (0, 0, 0));
         assert!(!device.started && device.ap.is_none() && !device.prepare(AP, 8));
+    }
+}
+
+#[test]
+fn start_and_tpc_report_their_own_device_ids_without_changing_the_commands() {
+    for (fault, id) in [("w8b-pdev", Some(1)), ("w8b", Some(0)), ("no-table", None)] {
+        let (mut io, mut dma) = Fabric::new();
+        let mut htc = endpoint();
+        let mut queue = Queue::new();
+        let mut radio = enabled(&dma);
+        let mut dev = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
+        dev.io.fault = fault;
+        dev.set_country(&mut radio, *b"UZ", &[(8, 10, false)]).unwrap();
+        assert_eq!(dev.check_power(&radio, 8, settle), Err(Error::Transport));
+        let info = dev.check();
+        assert_eq!((info.start_pdev, info.pdev), (id, Some(0)));
+        assert!(info.stopped && !dev.started && dev.allowed().is_empty());
+        assert_eq!(dev.io.sent, [0x3a001, 0x4003, 0x5003, 0x400c, 0x16001, 0x5006]);
     }
 }
 
