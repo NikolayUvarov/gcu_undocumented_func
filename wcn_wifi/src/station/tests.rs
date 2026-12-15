@@ -47,7 +47,43 @@ struct Io {
 impl PeerIo for Io {
     fn prepare(&mut self, ap: Mac, channel: u8) -> bool { assert_eq!((ap, channel), (AP, 8)); self.fail != "prepare" }
     fn pool(&mut self) -> &mut dyn Pool { &mut self.dma }
-    fn submit_management(&mut self, cmd: &[u8]) -> bool {
+    fn submit_wmi(&mut self, cmd: &[u8]) -> bool {
+        let word = |i: usize| u32::from_le_bytes(cmd[i..i + 4].try_into().unwrap());
+        match word(0) {
+            0x6005 => {
+                assert_eq!((word(4), &cmd[8..14], word(16)), (101 << 16 | 76, &AP[..], 0));
+                assert_eq!((word(20), word(24), word(28), word(32), word(36)), (1, 8, 5, 17, 10));
+                assert_eq!((word(56), word(64), word(76), word(80)), (1, 1, 6, 0));
+                assert_eq!(word(84), 17 << 16 | 8);
+                assert_eq!(&cmd[88..96], &[130, 132, 139, 150, 12, 18, 0, 0]);
+                assert_eq!((word(96), word(100), cmd.len()), (17 << 16, 102 << 16 | 16, 120));
+                return self.fail != "associate";
+            }
+            0x5005 => {
+                assert_eq!((word(4), word(8), word(12), &cmd[16..22]), (92 << 16 | 16, 0, 8, &AP[..]));
+                return self.fail != "up";
+            }
+            0x5009 => {
+                assert_eq!((word(4), word(8), &cmd[12..18]), (96 << 16 | 92, 0, &AP[..]));
+                assert_eq!((word(28), word(88), word(100), cmd.len()), (4, 16, 17 << 16 | 16, 120));
+                assert!(cmd[104..].iter().any(|&b| b != 0));
+                match (word(20), word(24)) {
+                    (0, 0) => {
+                        self.pair += 1;
+                        assert_eq!(cmd[32..40], [0; 8]);
+                        return self.fail != "pair";
+                    }
+                    (1, 1) => {
+                        self.group += 1;
+                        assert_eq!(cmd[32..40], [9; 8]);
+                        return self.fail != "group";
+                    }
+                    _ => panic!("unexpected key location"),
+                }
+            }
+            0x7008 => {}
+            _ => panic!("unexpected WMI command"),
+        }
         assert!(self.dma.visible.get());
         let word = |i: usize| u32::from_le_bytes(cmd[i..i + 4].try_into().unwrap());
         assert_eq!((word(0), word(4), word(8), word(16)), (0x7008, 422 << 16 | 28, 0, 0));
@@ -74,18 +110,10 @@ impl PeerIo for Io {
         self.tx.borrow_mut().push(bytes.to_vec());
         self.fail != "management"
     }
-    fn associate(&mut self, aid: u16) -> bool { assert_eq!(aid, 8); self.fail != "associate" }
-    fn eapol(&mut self, eth: &[u8]) -> bool {
+    fn ethernet(&mut self, eth: &[u8]) -> bool {
         assert_eq!((&eth[..6], &eth[6..12], &eth[12..14]), (&AP[..], &OWN[..], &[0x88, 0x8e][..]));
         self.tx.borrow_mut().push(eth[14..].to_vec());
         self.fail != "reply" || self.pair == 0
-    }
-    fn pairwise(&mut self, _: &[u8; 16]) -> bool { self.pair += 1; self.fail != "pair" }
-    fn group(&mut self, id: u8, _: &[u8; 16], rsc: [u8; 8]) -> bool {
-        self.group += 1;
-        assert_eq!(id, 1);
-        assert_eq!(rsc[0], 9);
-        self.fail != "group"
     }
     fn clear(&mut self) -> bool { self.cleared += 1; self.fail != "clear" }
 }
@@ -95,6 +123,7 @@ fn radio(rsn: &[u8]) -> WcnRadio {
     r.service = Some(wmi::ServiceReady { abi_revision: 1186, rf_chains: 1, memory_requests: 0, max_scan_channels: 68 });
     r.bind_station_pool(&Memory::default()).unwrap();
     r.station_services.management_wmi = true;
+    r.station_services.peer_confirmation = true;
     r.ready = true;
     r.mac = BSSID - 1;
     let mut buf = [0; 768];
@@ -168,7 +197,27 @@ fn completion(id: u32, status: u32, bundle: bool) -> Vec<u8> {
 
 fn auth() -> Vec<u8> { rx(2447, &management(frame::AUTHENTICATION, &[0, 0, 2, 0, 0, 0])) }
 fn associated(aid: u8) -> Vec<u8> {
-    rx(8, &management(frame::ASSOCIATION_RESPONSE, &[17, 0, 0, 0, aid, 192]))
+    rx(8, &management(frame::ASSOCIATION_RESPONSE,
+        &[17, 0, 0, 0, aid, 192, 1, 4, 2, 4, 11, 22, 50, 2, 12, 18]))
+}
+
+fn peer_confirmation() -> Vec<u8> {
+    let mut bytes = [0; 20];
+    let mut head = [0; 12];
+    head[4..10].copy_from_slice(&AP);
+    wmi::WmiWriter::new(&mut bytes, 0x6006).unwrap().tlv(434, &head).unwrap();
+    bytes.to_vec()
+}
+
+fn installed(group: bool, status: u8) -> Vec<u8> {
+    let mut bytes = [0; 32];
+    let mut head = [0; 24];
+    head[4..10].copy_from_slice(&AP);
+    head[12] = u8::from(group);
+    head[16] = u8::from(group);
+    head[20] = status;
+    wmi::WmiWriter::new(&mut bytes, 0x5003).unwrap().tlv(42, &head).unwrap();
+    bytes.to_vec()
 }
 
 fn associate(s: &mut Station<'_>) {
@@ -183,6 +232,8 @@ fn associate(s: &mut Station<'_>) {
     s.wmi_event(&associated(8), 3).unwrap();
     assert_eq!(s.phase, Phase::Association);
     s.wmi_event(&completion(1, 0, true), 3).unwrap();
+    assert_eq!(s.phase, Phase::Peer(8));
+    s.wmi_event(&peer_confirmation(), 3).unwrap();
     assert_eq!(s.phase, Phase::Keys);
     assert!(!s.linked());
     assert_eq!(s.event(), None);
@@ -222,7 +273,32 @@ fn handshake(fail: &'static str, bad_mic: bool) {
     n = ap.message_3(&gtk, [9; 8], &mut buf).unwrap();
     if bad_mic { buf[81] ^= 1; }
     let third = ethernet(&buf[..n]);
-    let result = s.eapol(8, &third, &[6; 32], 6);
+    let mut result = s.eapol(8, &third, &[6; 32], 6);
+    if result.is_ok() {
+        assert!(s.install.is_some() && !s.linked());
+        s.eapol(8, &third, &[6; 32], 6).unwrap();
+        s.wmi_event(&installed(true, 0), 6).unwrap();
+        for offset in [8, 12, 20, 24] {
+            let mut wrong = installed(false, 0);
+            wrong[offset] ^= 1;
+            s.wmi_event(&wrong, 6).unwrap();
+        }
+        assert_eq!(sent.borrow().len(), 3);
+        if fail == "timeout" {
+            assert_eq!(s.tick(2006), Err(Error::Timeout));
+            assert!(s.install.is_none() && s.handshake.is_none());
+            drop(s);
+            assert!(!r.ready && io.group == 0);
+            return;
+        }
+        result = s.wmi_event(&installed(false, u8::from(fail == "pair_status")), 6);
+        if result.is_ok() {
+            s.wmi_event(&installed(false, 0), 6).unwrap();
+            assert_eq!(sent.borrow().len(), 3);
+            assert!(s.install.is_some() && !s.linked());
+            result = s.wmi_event(&installed(true, u8::from(fail == "group_status")), 6);
+        }
+    }
     if bad_mic || !fail.is_empty() {
         assert_eq!(result, Err(if bad_mic { Error::Handshake } else { Error::Transport }));
         assert!(!s.linked());
@@ -231,7 +307,7 @@ fn handshake(fail: &'static str, bad_mic: bool) {
         drop(s);
         assert_eq!(io.cleared, 1);
         assert_eq!(r.joined_bssid, 0);
-        assert_eq!(io.group, usize::from(matches!(fail, "group" | "reply")));
+        assert_eq!(io.group, usize::from(matches!(fail, "group" | "group_status" | "reply")));
         return;
     }
     result.unwrap();
@@ -243,6 +319,8 @@ fn handshake(fail: &'static str, bad_mic: bool) {
     gtk.key[0] ^= 1;
     n = ap.group(&gtk, [9; 8], &mut buf).unwrap();
     s.eapol(8, &ethernet(&buf[..n]), &[6; 32], 8).unwrap();
+    assert!(s.install.is_some() && sent.borrow().len() == 5);
+    s.wmi_event(&installed(true, 0), 8).unwrap();
     assert!(s.linked() && s.event().is_none());
     let end = management(frame::DEAUTHENTICATION, &[4, 0]);
     assert_eq!(s.wmi_event(&rx(8, &end), 9), Err(Error::Left));
@@ -260,7 +338,7 @@ fn join_rekey_duplicate_and_leave() { handshake("", false); }
 #[test]
 fn no_link_on_bad_mic_or_partial_install() {
     handshake("", true);
-    for fault in ["pair", "group", "reply"] { handshake(fault, false); }
+    for fault in ["pair", "group", "pair_status", "group_status", "timeout", "reply"] { handshake(fault, false); }
 }
 
 #[test]
@@ -328,6 +406,13 @@ fn management_waits_for_the_matching_descriptor_and_the_selected_ap() {
     s.wmi_event(&single, 8).unwrap();
     assert_eq!(s.phase, Phase::Association);
     s.wmi_event(&associated(8), 9).unwrap();
+    for offset in [8, 12] {
+        let mut wrong = peer_confirmation();
+        wrong[offset] ^= 1;
+        s.wmi_event(&wrong, 9).unwrap();
+        assert_eq!(s.phase, Phase::Peer(8));
+    }
+    s.wmi_event(&peer_confirmation(), 9).unwrap();
     assert_eq!(s.phase, Phase::Keys);
     assert!(!s.linked());
     drop(s);
@@ -425,4 +510,43 @@ fn refusal_and_conflicting_early_association_responses_do_not_open_the_data_path
         assert_eq!(io.cleared, 1);
         assert_eq!(r.ready, phase != 2);
     }
+}
+
+#[test]
+fn invalid_peer_reports_and_rates_cannot_advance_the_station() {
+    for failure in ["associate", "up", "short", "missing", "unsupported", "timeout"] {
+        let mut r = radio(&scan::own_rsne());
+        let mut io = Io { fail: failure, ..Io::default() };
+        let mut s = join(&mut r, &mut io);
+        s.wmi_event(&completion(0, 0, false), 1).unwrap();
+        s.wmi_event(&auth(), 1).unwrap();
+        s.wmi_event(&completion(1, 0, true), 2).unwrap();
+        if failure == "missing" {
+            let no_rates = management(frame::ASSOCIATION_RESPONSE, &[17, 0, 0, 0, 8, 192]);
+            assert_eq!(s.wmi_event(&rx(8, &no_rates), 3), Err(Error::Refused));
+        } else if failure == "unsupported" {
+            let mut basic = associated(8);
+            basic[84] = 255;
+            assert_eq!(s.wmi_event(&basic, 3), Err(Error::Refused));
+        } else {
+            let mut result = s.wmi_event(&associated(8), 3);
+            if failure != "associate" {
+                assert_eq!(s.phase, Phase::Peer(8));
+                result = match failure {
+                    "timeout" => s.tick(JOIN_MS),
+                    "short" => s.wmi_event(&peer_confirmation()[..19], 4),
+                    _ => s.wmi_event(&peer_confirmation(), 4),
+                };
+            }
+            assert_eq!(result, Err(if failure == "timeout" { Error::Timeout } else { Error::Transport }));
+        }
+        assert!(!s.linked());
+        drop(s);
+        assert_eq!(io.cleared, 1);
+    }
+    let mut r = radio(&scan::own_rsne());
+    r.station_services.peer_confirmation = false;
+    let mut io = Io::default();
+    assert_eq!(Station::join(&mut r, &mut io, &[8], b"lab", BSSID, 8, &PMK, 0).err(), Some(Error::Unsupported));
+    assert!(io.ids.is_empty());
 }
