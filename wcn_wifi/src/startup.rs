@@ -23,6 +23,7 @@ const DR_WATERMARK: usize = 0x50;
 pub enum Mode {
     Ready,
     Station,
+    PowerCheck,
     Survey,
     Repeat,
     Peer,
@@ -39,6 +40,7 @@ pub fn mode(args: &str) -> Option<Mode> {
             "passive24" => Mode::Survey,
             "passive24-repeat" => Mode::Repeat,
             "passive24-peer" => Mode::Peer,
+            "passive24-uz-power8" => Mode::PowerCheck,
             "passive24-rx" => Mode::Receive,
             _ => {
                 let ch = arg.strip_prefix("passive24-tune=")?.parse::<u8>().ok()?;

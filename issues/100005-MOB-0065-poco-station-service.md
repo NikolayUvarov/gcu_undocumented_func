@@ -16,6 +16,10 @@ Give a station endpoint only to a designated AArch64 build on the verified Live 
 - Check readiness, country filtering, scan pagination, join, events, data and cleanup in host tests. No private inputs or radio identifiers in logs.
 - Exercise the exact station build on a verified phone, including loss of the network, DHCP, pinned Effector reconnect and a signed trial without USB. Report separately what was tested on Live and SD.
 
+## Progress
+
+The station service uses bounded scan pages and rejects results older than 15 seconds or outside the driver's current policy. Before a join, the separate `MIND_POCO_SCAN_BENCH=power8` Live profile asks the firmware about the UZ rules and power on channel 8. It has no radio endpoint, peer or credentials. Its diagnostic output contains only the stage, result and power fields. No result from this profile establishes association or IP connectivity.
+
 ## Related
 
 [WCN boot](100005-KRN-0383-poco-wcn-init.md), [station](100005-MOB-0057-poco-station.md), [independent boot](100005-MOB-0063-poco-independent-boot.md), [Effector](100005-MOB-0048-poco-effector.md).

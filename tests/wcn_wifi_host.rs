@@ -1600,6 +1600,10 @@ fn local_peer_map_and_unmap_are_not_a_link_or_an_rx_frame() {
 
 #[test]
 fn local_peer_requires_one_heard_unicast_and_an_empty_inbox() {
+    assert_eq!(startup::mode("passive24-uz-power8"), Some(startup::Mode::PowerCheck));
+    for invalid in ["passive24-uz-power8 station24", "passive24-peer passive24-uz-power8", "passive24-uz-power9"] {
+        assert_eq!(startup::mode(invalid), None);
+    }
     assert_eq!(startup::mode("passive24-peer"), Some(startup::Mode::Peer));
     assert_eq!(startup::mode("passive24-peer passive24-rx"), None);
     let (mut s, mut io, mut m) = rx_ready(1);

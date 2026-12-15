@@ -496,8 +496,8 @@ fn main(_info: &'static BootInfo) {
                     startup::State::Ready => {
                         mind::println!("{} W7: WMI READY, DMS MATCH, NO ASSOCIATION", TAG);
                         let station = scratch.startup.radio.station_services;
-                        mind::println!("{} W7: MGMT TX WMI {} HTT {} PEER CONF {}", TAG,
-                            station.management_wmi, station.management_htt, station.peer_confirmation);
+                        mind::println!("{} W7: MGMT TX WMI {} HTT {} PEER CONF {} REGDB {}", TAG,
+                            station.management_wmi, station.management_htt, station.peer_confirmation, station.regulatory_db);
                         if survey {
                             if let Err(e) = scratch.startup.survey(&mut dev.io, &mut dev.memory, mind::time::uptime_ms()) {
                                 mind::println!("{} W7: SURVEY REFUSED {:?}, RESET REQUIRED", TAG, e);
@@ -510,6 +510,23 @@ fn main(_info: &'static BootInfo) {
                             TAG, scratch.startup.radio.heard().len(), completed);
                         let candidates = scratch.startup.radio.heard().iter().filter(|b| wcn_wifi::station::supported(b)).count();
                         mind::println!("{} W7: {} WPA2 CCMP CANDIDATES, PASSIVE ONLY", TAG, candidates);
+                        if mode == startup::Mode::PowerCheck {
+                            if scratch.startup.radio.pop_event() != Some(wmi_htt::RadioEvent::ScanDone) {
+                                mind::println!("{} W8: NO SURVEY EVENT", TAG);
+                                return;
+                            }
+                            // Live-only radio query without an endpoint, peer, key material or data path.
+                            match scratch.startup.station_parts(&mut dev.io, &mut dev.memory, mind::time::uptime_ms) {
+                                Ok((radio, mut device)) if radio.can_rescan() => {
+                                    let result = device.set_country(radio, *b"UZ", &[(8, 10, false)])
+                                        .and_then(|_| device.check_power(radio, 8));
+                                    mind::println!("{} W8: {} {:?} {:?}", TAG, device.stage(), result, device.check());
+                                }
+                                Ok(_) => mind::println!("{} W8: RADIO NOT IDLE", TAG),
+                                Err(e) => mind::println!("{} W8: TRANSPORT REFUSED {:?}", TAG, e),
+                            }
+                            return;
+                        }
                         if mode == startup::Mode::Station {
                             station_service::run(&mut scratch.startup, dev, &mut scratch.station, || modem(true, &mut None));
                             return;
