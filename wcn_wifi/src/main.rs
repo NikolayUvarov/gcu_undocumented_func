@@ -10,9 +10,11 @@ use mind::dev::{cap_info, Dma, Mmio};
 use mind::fs::File;
 
 pub use qcom_ipc;
+use mind::sha256;
 use mind::{abi, nodes};
 
 mod ce;
+mod firmware;
 mod htc;
 mod jr510;
 mod modem_ram;
@@ -37,11 +39,10 @@ use qcom_ipc::servloc::{self, ServLoc};
 use qcom_ipc::shm::{Doorbell, Shared};
 use qcom_ipc::smem::{Smem, TcsrMutex};
 use qcom_ipc::smp2p::Smp2p;
-use qcom_ipc::tftp::{self, FileStore, TftpServer};
+use qcom_ipc::tftp::{self, TftpServer};
 use wlfw::{Stage as WlfwStage, WlfwClient};
 
 const TAG: &str = "[WCN_WIFI]";
-const MAX_BDF_SIZE: usize = 32 * 1024; // stock JR510 bdwlan.bin is 26328 bytes
 
 /// Static scratch buffers in `.bss` so the ring-3 service stack stays small.
 struct Scratch {
@@ -52,7 +53,6 @@ struct Scratch {
     rx_copy: [u8; 8256],
     qmi_buf: [u8; 6400],
     tftp_buf: [u8; 8200],
-    bdf_buf: [u8; MAX_BDF_SIZE],
 }
 
 static mut SCRATCH: Scratch = Scratch {
@@ -63,7 +63,6 @@ static mut SCRATCH: Scratch = Scratch {
     rx_copy: [0; 8256],
     qmi_buf: [0; 6400],
     tftp_buf: [0; 8200],
-    bdf_buf: [0; MAX_BDF_SIZE],
 };
 
 /// Adapts MIND's `Mmio` capability mapping to `qcom_ipc::shm::Shared` (aligned 32-bit device accesses).
@@ -119,35 +118,18 @@ impl CeDevice {
     }
 }
 
-/// Read-only firmware file provider backed by MIND's `SLOT_VFS`.
-struct VfsStore;
-impl FileStore for VfsStore {
-    fn size(&mut self, path: &str) -> Option<usize> { File::open(path).ok().map(|f| f.size()) }
-    fn read_at(&mut self, path: &str, offset: usize, out: &mut [u8]) -> Option<usize> {
-        File::open(path).ok()?.read_at(offset, out).ok()
-    }
-}
-
-fn load_bdf(store: &mut VfsStore, cap: &wlfw::Capabilities, dst: &mut [u8]) -> Option<usize> {
-    let mut name_buf = [0u8; 16];
-    let preferred = cap.bdf_filename(&mut name_buf);
-    for candidate in [preferred, "bdwlan.bin"] {
-        let mut path = [0u8; 64];
-        let pfx = FIRMWARE_VFS_PREFIX.as_bytes();
-        let name = candidate.as_bytes();
-        if pfx.len() + name.len() > path.len() { continue; }
-        path[..pfx.len()].copy_from_slice(pfx);
-        path[pfx.len()..pfx.len() + name.len()].copy_from_slice(name);
-        let Ok(pstr) = core::str::from_utf8(&path[..pfx.len() + name.len()]) else { continue };
-        if let Some(sz) = store.size(pstr) {
-            if sz > 0 && sz <= dst.len() {
-                if let Some(got) = store.read_at(pstr, 0, &mut dst[..sz]) {
-                    if got == sz { return Some(sz); }
-                }
-            }
+fn read_firmware(path: &str, out: &mut [u8]) -> Result<(), firmware::Error> {
+    use firmware::Error;
+    mind::idl::wire::with_timeout(2_000, || {
+        let mut file = File::open(path).map_err(|_| Error::Open)?;
+        if file.size() != out.len() { return Err(Error::Size); }
+        let start = mind::time::uptime_ms();
+        for chunk in out.chunks_mut(mind::fs::CHUNK) {
+            if mind::time::uptime_ms().wrapping_sub(start) >= 10_000 ||
+                file.read(chunk).map_err(|_| Error::Read)? != chunk.len() { return Err(Error::Read); }
         }
-    }
-    None
+        Ok(())
+    })
 }
 
 mind::entry!(main);
@@ -194,6 +176,21 @@ fn main(_info: &'static BootInfo) {
         return;
     };
     let has_vfs = cap_info(SLOT_VFS).0 == CAP_KIND_ENDPOINT;
+    let mut cache;
+    let mut store = if has_vfs {
+        let Some(buf) = mind::mem::Pages::new(firmware::BYTES) else {
+            mind::println!("{} NO PRIVATE FIRMWARE PAGES: NOT DRIVEN", TAG);
+            return;
+        };
+        cache = buf;
+        match firmware::Store::load(cache.as_mut_slice(), read_firmware) {
+            Ok(store) => store,
+            Err((path, e)) => {
+                mind::println!("{} FIRMWARE {} {:?}: NOT DRIVEN", TAG, path, e);
+                return;
+            }
+        }
+    } else { firmware::Store::default() };
     let mut pages;
     let mut storage = if let Some(base) = ram {
         if !has_vfs {
@@ -326,7 +323,6 @@ fn main(_info: &'static BootInfo) {
 
     let servloc = ServLoc::jr510();
     let mut tftp_srv = TftpServer::jr510(FIRMWARE_VFS_PREFIX);
-    let mut store = VfsStore;
 
     let wlfw_port = services.router.alloc_port();
     let dms_port = services.router.alloc_port();
@@ -335,7 +331,6 @@ fn main(_info: &'static BootInfo) {
     // Keep the granted memory mapped through failures until the modem can be reset.
     let mut ce_device: Option<core::mem::ManuallyDrop<CeDevice>> = None;
     let mut wlfw_client = WlfwClient::new(WLAN_MSA_BASE as u64, WLAN_MSA_SIZE as u32);
-    let mut bdf_len = 0usize;
     let mut wlfw_len = 0;
     let mut wlfw_peer = None;
     let mut control = [0u8; 64];
@@ -415,14 +410,12 @@ fn main(_info: &'static BootInfo) {
                     }
                 }
                 if wlfw_len == 0 {
-                    if wlfw_client.stage == WlfwStage::NeedBdf {
-                        let Some(sz) = has_vfs.then(|| load_bdf(&mut store, &wlfw_client.cap, &mut scratch.bdf_buf)).flatten() else {
-                            mind::println!("{} W6: NO READABLE BDF IN {}", TAG, FIRMWARE_VFS_PREFIX);
-                            return;
-                        };
-                        bdf_len = sz;
+                    if wlfw_client.stage == WlfwStage::NeedBdf &&
+                        (store.board().is_empty() || !wlfw_client.cap.frost_board()) {
+                        mind::println!("{} W6: NO VERIFIED BDF FOR THIS TARGET", TAG);
+                        return;
                     }
-                    match wlfw_client.next_request(&scratch.bdf_buf[..bdf_len], &mut scratch.qmi_buf) {
+                    match wlfw_client.next_request(store.board(), &mut scratch.qmi_buf) {
                         Ok(Some(n)) => {
                             let Ok(len) = services.router.encode_data(wlfw_port, svc.node, svc.port, false,
                                 &scratch.qmi_buf[..n], &mut scratch.wlfw_tx) else {

@@ -140,6 +140,25 @@ U-Boot consumes the packet in `oem board:live-seed`, clears the transfer buffer 
 
 Host checks from this directory are `python3 -B test_live_seed.py` and `cc -Wall -Wextra -Werror live_seed_check.c -o /tmp/jr510-seed-check && /tmp/jr510-seed-check`. The firmware version query `oem board:trng-version` prints only the Arm TRNG service version result.
 
+## POCO C40 WLAN firmware (100005-MOB-0045)
+
+Use a local copy of Xiaomi's frost MIUI V13.0.17.0.RGFRUXM fastboot distribution and `mtype` from mtools.
+Run from the repository root.
+
+```sh
+python3 scripts/firmware/jr510.py fetch /path/to/images/NON-HLOS.bin
+python3 scripts/firmware/jr510.py check
+```
+
+The helper verifies the partition and both extracted files by size and SHA-256. Only the personal store
+`proprietary/firmware/qcom/jr510/` gets the DSP and board data. Keep that store out of Git and all images.
+On a written, mounted MIND boot volume, `scripts/proprietary.sh copy MOUNTPOINT` installs the personal store
+under `data/firmware/`. This step copies the whole store. It is separate from USB Live staging.
+
+The driver requires a scoped firmware endpoint for a survey. It checks the two files before starting W4 and
+serves the 527 DSP blocks from one private copy. WLFW receives the board data only on the observed CAP tuple.
+The helper neither starts MIND nor grants the driver hardware access. It never reads modem storage from a phone.
+
 ## One verified modem start before a Live ISO (100005-MOB-0041)
 
 Add `--modem-handoff FILE` to `run-on-phone.sh "$PWD" --stage --host-seed --log --minutes 1`. Use the matching boot image. The file is the bench's 46,440,448-byte two-TA and modem pack from V13.0.17.0.RGFRUXM. It stays on the owner's machine. The host and the board check its SHA-256. Transfer it separately, outside the ISO. This mode does not deliver WLAN firmware, EFS, calibration data or credentials to MIND.

@@ -108,7 +108,7 @@ Mainline's experience makes stages W4–W8 likely to work once the modem runs. W
 | WLFW client | capabilities, BDF and regdb download, MSA, CE configuration, mode | DRV |
 | Host driver | copy engines, HTC, HTT, WMI-TLV | DRV (a new `wcn_wifi` driver) |
 | The station | today's `wlanhw.wit` carries raw 802.11 frames for `wlan`; WMI-TLV firmware scans, keeps peers and keys itself. A profile for an offloaded MAC is needed, as `fullmac.rs` is for `bcm_fmac` | NET |
-| Firmware fetch | `scripts/fetch_jr510_firmware.sh` into `proprietary/`, SHA-256 checked, copied onto the volume | MOB |
+| Firmware fetch | WLAN pair from `scripts/firmware/jr510.py` into `proprietary/`, verified before a separate post-write copy | MOB |
 
 ## The staged plan
 

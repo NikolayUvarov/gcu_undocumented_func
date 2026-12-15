@@ -15,7 +15,13 @@ pub mod qrtr;
 pub mod qmi;
 #[path = "../qcom_ipc/src/rmtfs.rs"]
 pub mod rmtfs;
-mod qcom_ipc { pub use crate::{rpm, shm, qmi, qrtr, rmtfs}; }
+#[path = "../qcom_ipc/src/tftp.rs"]
+pub mod tftp;
+mod qcom_ipc { pub use crate::{rpm, shm, qmi, qrtr, rmtfs, tftp}; }
+#[path = "../libmind/src/sha256.rs"]
+mod sha256;
+#[path = "../wcn_wifi/src/firmware.rs"]
+mod firmware;
 #[path = "../wcn_wifi/src/modem_ram.rs"]
 mod modem_ram;
 #[path = "../wcn_wifi/src/wlfw.rs"]
