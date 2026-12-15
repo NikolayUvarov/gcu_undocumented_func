@@ -1,0 +1,132 @@
+//! One WMI management frame in flight on the prepared station vdev.
+use super::{Error, Phase, Station};
+use crate::wmi_htt::{self as wmi, WmiIter, WmiWriter, BUF, POOL_SIZE};
+use dot11::{frame, scan};
+
+const TX_COMMAND: u16 = 422;
+const TX_COMPLETE: u32 = 0x7006;
+const TX_REPORT: u16 = 423;
+const TX_BUNDLE_COMPLETE: u32 = 0x7007;
+const TX_BUNDLE: u16 = 552;
+const PREFIX: usize = 64;
+pub(super) const DESCRIPTORS: u32 = 50;
+
+// Reserve the final CE buffer, above CE4 and below the HTT receive ring.
+pub(super) const OFFSET: usize = POOL_SIZE - BUF;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Reply {
+    Authenticated,
+    Associated(u16),
+}
+
+fn field(bytes: &[u8]) -> Result<u32, Error> {
+    Ok(u32::from_le_bytes(bytes.try_into().map_err(|_| Error::Transport)?))
+}
+
+fn report(id: u32, mut iter: WmiIter<'_>) -> Result<(u32, u32), Error> {
+    let mut next = || iter.next_tlv().map_err(|_| Error::Transport);
+    let (tag, body) = next()?.ok_or(Error::Transport)?;
+    match (id, tag) {
+        (TX_COMPLETE, TX_REPORT) if matches!(body.len(), 16 | 20) && next()?.is_none() => {
+            Ok((field(&body[..4])?, field(&body[4..8])?))
+        }
+        (TX_BUNDLE_COMPLETE, TX_BUNDLE) if field(body)? == 1 => {
+            // Descriptor and status arrays, optionally PPDU and ACK RSSI. Only one descriptor can be live.
+            let mut values = [0; 4];
+            let mut count = 0;
+            while let Some((tag, bytes)) = next()? {
+                if tag != wmi::TAG_ARRAY_UINT32 || count == values.len() { return Err(Error::Transport); }
+                values[count] = field(bytes)?;
+                count += 1;
+            }
+            if count < 2 { return Err(Error::Transport); }
+            Ok((values[0], values[1]))
+        }
+        _ => Err(Error::Transport),
+    }
+}
+
+impl Station<'_> {
+    pub(super) fn submit(&mut self) -> Result<(), Error> {
+        let id = self.radio.next_management;
+        if self.pending.is_some() || id >= DESCRIPTORS { return self.end(Error::Transport, 0); }
+        let b = &self.radio.heard()[self.index];
+        let mut frame = [0; 160];
+        let length = match self.phase {
+            Phase::Authentication => frame::authentication(&mut frame, &self.own, &self.ap, 1, 0),
+            Phase::Association => frame::association_request(&mut frame, &self.own, &self.ap,
+                frame::CAPABILITY_ESS | frame::CAPABILITY_PRIVACY, &b.ssid[..b.ssid_len], b.channel,
+                true, Some(&scan::own_rsne()), 2, 0),
+            _ => return self.end(Error::Transport, 0),
+        };
+        let Ok(n) = length else { return self.end(Error::Unsupported, 0); };
+        let dma = self.io.pool();
+        if !self.radio.station_pool(dma) { return self.end(Error::Transport, 0); }
+        let addr = dma.base() + OFFSET as u64;
+        let prefix = n.next_multiple_of(4).min(PREFIX);
+        let mut fixed = [0; 28];
+        // Vdev zero, already tuned. The command carries a padded prefix and firmware reads the full DMA frame.
+        fixed[4..8].copy_from_slice(&id.to_le_bytes());
+        fixed[12..20].copy_from_slice(&addr.to_le_bytes());
+        fixed[20..24].copy_from_slice(&(n as u32).to_le_bytes());
+        fixed[24..28].copy_from_slice(&(prefix as u32).to_le_bytes());
+        let mut command = [0; 40 + PREFIX];
+        let encoded = WmiWriter::new(&mut command, wmi::WMI_MGMT_TX_SEND_CMDID).and_then(|mut w| {
+            w.tlv(TX_COMMAND, &fixed)?.tlv(wmi::TAG_ARRAY_BYTE, &frame[..prefix])?;
+            Ok(w.finish())
+        });
+        let Ok(size) = encoded else { return self.end(Error::Transport, 0); };
+        for (i, bytes) in frame.chunks_exact(4).enumerate() {
+            dma.store(OFFSET + i * 4, u32::from_le_bytes(bytes.try_into().unwrap()));
+        }
+        dma.barrier();
+        self.radio.next_management += 1;
+        self.pending = Some(id);
+        if !self.io.submit_management(&command[..size]) { return self.end(Error::Transport, 0); }
+        Ok(())
+    }
+
+    /// Consume one WMI event after HTC has validated the endpoint, payload length and credits.
+    pub fn wmi_event(&mut self, payload: &[u8], now: u64) -> Result<(), Error> {
+        self.tick(now)?;
+        let Ok((id, iter)) = WmiIter::parse(payload) else { return self.end(Error::Transport, 0); };
+        match id {
+            wmi::WMI_MGMT_RX_EVENTID => match wmi::management_rx(iter) {
+                Ok(Some((ch, _, bytes))) => self.management(ch, bytes),
+                Ok(None) => Ok(()),
+                Err(_) => self.end(Error::Transport, 0),
+            },
+            TX_COMPLETE | TX_BUNDLE_COMPLETE => {
+                let Ok((descriptor, status)) = report(id, iter) else { return self.end(Error::Transport, 0); };
+                if self.pending != Some(descriptor) { return Ok(()); }
+                self.pending = None;
+                if status != 0 { return self.end(Error::Transport, 0); }
+                match self.early.take() {
+                    Some(reply) => self.reply(reply),
+                    None => Ok(()),
+                }
+            }
+            _ => Ok(()),
+        }
+    }
+
+    pub(super) fn reply(&mut self, reply: Reply) -> Result<(), Error> {
+        if self.pending.is_some() {
+            if self.early.is_some_and(|old| old != reply) { return self.end(Error::Refused, 0); }
+            self.early = Some(reply);
+            return Ok(());
+        }
+        match reply {
+            Reply::Authenticated => {
+                self.phase = Phase::Association;
+                self.submit()
+            }
+            Reply::Associated(aid) => {
+                if !self.io.associate(aid) { return self.end(Error::Transport, 0); }
+                self.phase = Phase::Keys;
+                Ok(())
+            }
+        }
+    }
+}
