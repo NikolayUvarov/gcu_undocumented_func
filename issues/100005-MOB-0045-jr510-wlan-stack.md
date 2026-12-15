@@ -1,6 +1,6 @@
 # 100005-MOB-0045 — The POCO C40's own Wi-Fi on MIND's side: RPM votes, SMEM/GLINK/SMP2P, QRTR, the modem's AP services, WLFW and the host driver's path (100005-MOB-0041 W4–W8), written ahead on the host
 
-**Type:** porting, driver · **Owner:** `MOB` (JR510 Wi-Fi, Antigravity and Codex) · **Priority:** P1 · **Status:** in progress (2026-12-15: HTT 3.109 ring, passive WMI survey and optional QRTR storage on the host, MIND service not yet run on the phone) · **Blocked by:** KRN (modem handoff and init grants, below), NET (WPA2 boundary in [requests-NET](requests-NET.md#poco-c40-wcn3990-station-boundary-mob-2026-12-14)) · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
+**Type:** porting, driver · **Owner:** `MOB` (JR510 Wi-Fi, Antigravity and Codex) · **Priority:** P1 · **Status:** in progress (2026-12-15: five passive surveys in the U-Boot adapter, MIND integration pending) · **Blocked by:** 100005-KRN-0383 (delegated init integration under review), NET (WPA2 boundary in [requests-NET](requests-NET.md#poco-c40-wcn3990-station-boundary-mob-2026-12-14)) · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -195,11 +195,17 @@ The POCO C40 reproduced an MPSS fatal twice with the 74060d8a2 pre-EFI Rust adap
 
 The old GLINK sender published the FIFO head separately for the header, payload and final partial word. A polling peer could read an incomplete command. Publish one head per padded fragment and order shared memory before the head and doorbell. A host peer snapshots the ring on every head write, including wrap, zero, padding and fragmentation. The hardware failure's cause and repeatability still require separate checks.
 
+### POCO measurements after whole-fragment publication (2026-12-15)
+
+On 2925b4534 the host peer observed one publication per fragment. The old sender failed the regression. The separate pre-EFI adapter 1beb538d5 ran the Rust W4–W7 protocol paths on the handset with its own MMIO, cache, timing and private input handling. Five completed runs reached HTT 3.109 and returned 14, 13 and 10 distinct BSSIDs, then 11 with a five-second delay before W5 and 15 with a five-second delay before W4. This sample does not establish the cause of the earlier fatal or long-term stability.
+
+Only the driver belongs in the production branch. The adapter, its firmware inputs and the measurements above do not establish service startup in MIND, association, IP connectivity or an Effector session. These remain separate checks.
+
 ## Acceptance criteria
 
 - [x] Each protocol layer has host tests against a model of its remote side (`tests/qcom_*_host.rs`, `tests/wcn_*_host.rs`), auto-run by `scripts/host_tests.sh`.
 - [x] `wcn_wifi` builds for aarch64, refuses to run unless lent the phone's exact regions, and touches nothing otherwise (verified on host; not yet run on the phone).
-- [ ] The KRN request is sent and numbered (sent 2026-12-13; waiting for KRN's task number).
+- [x] The KRN request is sent and numbered (100005-KRN-0383, delegated for review on a separate branch).
 - [ ] In the MIND service on the phone (not yet): the RPM acknowledges the votes; the modem's GLINK edge opens; WLFW appears on QRTR; the firmware reports ready.
 
 ## Related
