@@ -17,6 +17,7 @@ END = sum(PARTS[-1][1:])
 START, LENGTH = PARTS[0][1:]
 STEP = 16384
 BUF = "b0000000"
+AUTO_ROOT = bytes.fromhex("1b6b801ad3287f7e6c30a715c63994aca954dafa8b0cbb3a984495e5be74cad6")
 
 
 def verify_prefix(data):
@@ -95,8 +96,25 @@ class Card:
             raise ValueError("timer remains on disk")
         print("removed the exact 20 minute bench timer", flush=True)
 
+    def unseeded(self):
+        """Never export or replace a personalized FAT with these host tools."""
+        self.run("test -e mmc 0:1 /EFI/BOOT/BOOTAA64.EFI")
+        self.run("test ! -e mmc 0:1 /system/bootrng")
+        self.run("test ! -e mmc 0:1 /MIND/RANDOM")
+
+    def enroll(self, efi):
+        self.unseeded()
+        if self.timer() is not None:
+            raise ValueError("remove the test autorun before enrollment")
+        packet = card_packet(efi)
+        if packet[8:40] != AUTO_ROOT:
+            raise ValueError("expected the pinned root loader")
+        deliver(b"MIND-A01" + packet[8:], self.fastboot, "sd-enroll")
+        print("enrollment stored and checked by JR510, reboot to try the independent path", flush=True)
+
     def snapshot(self, path):
         """Save only the FAT partition in a sparse image with the original prefix."""
+        self.unseeded()
         digest = hashlib.sha256()
         with path.open("xb") as out:
             os.fchmod(out.fileno(), 0o600)
@@ -159,6 +177,7 @@ class Card:
 
     def compare(self, image):
         """Compare all bytes in partition one. Never read the log or the store."""
+        self.unseeded()
         total = hashlib.sha256()
         with image.open("rb") as f:
             if os.fstat(f.fileno()).st_size != END * SECTOR:
@@ -193,6 +212,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("fastboot")
     group = ap.add_mutually_exclusive_group()
+    group.add_argument("--enroll", type=Path, help="personalize the pinned loader's card once")
     group.add_argument("--boot", type=Path, help="expected root EFI loader on a prepared trial card")
     group.add_argument("--compare", type=Path, help="reference image with the original MIND partition")
     group.add_argument("--snapshot", type=Path, help="copy just the boot partition and prefix to a new local file")
@@ -211,6 +231,8 @@ if __name__ == "__main__":
         card.snapshot(args.snapshot)
     if args.compare:
         card.compare(args.compare)
+    if args.enroll:
+        card.enroll(args.enroll)
     if args.boot:
         packet = card_packet(args.boot)
         if args.stay:
