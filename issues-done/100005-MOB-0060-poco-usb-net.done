@@ -1,0 +1,27 @@
+# 100005-MOB-0060 — POCO C40 wired Effector bench over USB — done
+
+**Type:** integration · **Owner:** MOB, delegated init and driver blockers · **Priority:** P1 · **Status:** done (2026-12-15) · **Blocked by:** none · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-12.1, MC-12.3, MC-12.4
+
+## Problem
+
+The handset can survey Wi-Fi. The station data path is still under development. A wired bring-up path lets the actual agent on the handset reach its server while preserving the separate wireless acceptance criteria.
+
+## Plan
+
+Select the JR510 gadget exclusively as a net.wit card in an explicit bench build. Keep TCP, TLS, the pinned server identity, the agent and the update policy on MIND. The PC provides DHCP and restricted outbound transport. Never install a bench credential in the source tree.
+
+## Acceptance criteria
+
+- With the option unset, the serial link is unchanged. With it set, the device role belongs exclusively to the card. Read-only clients cannot send or receive.
+- Exercise frame split, corruption, size, version and reset cases. Refuse other remote destinations at the host.
+- Observe the physical device acquiring a lease and the Effector server accepting a session. Record update discovery and actual installation separately. A Live check alone cannot close the update task.
+
+## Related
+
+[Station](../issues/100005-MOB-0057-poco-station.md) · [Bench](../tools/jr510_uboot/README.md)
+
+## Resolution
+
+At 8420963e3 the ACM driver and restricted user-space gateway exchanged DHCP and TCP frames. Without UTC there was no registration. The captured log contained U-Boot alone. At 04c7ad743 the staged profile supplied trusted host UTC to the RAM clock. The handset log from Effector in run mob60-02 shows the RTC set at 0.699 s, DHCP at 3.035 s, the pinned connection at 4.203 s and acceptance at 4.286 s. The server reported the ARM64 device online and ready after activation. It acknowledged the exact check with no-source. The ring collection completed and the SHA-256 matched all 19,946 bytes. Host counters at detach were 618 frames in and 623 out, zero invalid, refused or overflow. The device returned to stock fastboot A. The post-run capture again held only U-Boot. No kernel evidence is attributed to that capture.
+
+AArch64 build, two framing tests, the C filter test, five Live profile tests, 18 DWC2 gadget and eight serial tests passed on LEG9. The wired bench is opt-in. No Wi-Fi association, persistent identity, signed offer or installation is inferred.
