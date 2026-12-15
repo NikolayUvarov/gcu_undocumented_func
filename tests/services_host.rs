@@ -138,7 +138,7 @@ fn poco_station_is_opt_in_and_wlan_waits_for_its_grant() {
     let mut tried = [true; N];
     tried[at(&u, "wcn_wifi")] = false;
     assert!(!plan.ready(&u, at(&u, "wlan"), &tried));
-    let p = parse(b"off wcn_wifi\n", &u, |_, _, _| panic!());
+    let p = parse(b"disable wcn_wifi\n", &u, |_, _, _| panic!());
     assert!(p.off[at(&u, "wcn_wifi")]);
     assert_eq!(p.needs[at(&u, "wlan")], None);
     for station in [false, true] {
