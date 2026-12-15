@@ -67,6 +67,34 @@ class Card:
             raise ValueError("short SD read")
         return data
 
+    def timer(self):
+        """Locate only the short root entry in the exact JR510 test image."""
+        boot = self.read(START, 1)
+        if (boot[13], struct.unpack_from("<HBH", boot, 14), struct.unpack_from("<H", boot, 22)[0]) != (16, (1, 2, 512), 252):
+            raise ValueError("unexpected FAT geometry")
+        directory = self.read(START + 505, 32)
+        for at in range(0, len(directory), 32):
+            entry = directory[at:at + 32]
+            if entry[0] == 0:
+                break
+            if entry[:11] != b"AUTORUN MSH":
+                continue
+            cluster, size = struct.unpack_from("<HI", entry, 26)
+            if entry[11] & 0x1f or not 2 <= cluster < 64476 or not 0 < size <= 8192:
+                raise ValueError("unexpected autorun entry")
+            return self.read(START + 537 + (cluster - 2) * 16, 16)[:size]
+        return None
+
+    def remove_timer(self):
+        from ramvol import autorun
+        if self.timer() != autorun(20):
+            raise ValueError("expected the exact test timer only")
+        self.run("fatrm mmc 0:1 /autorun.msh")
+        self.run("mmc rescan")
+        if self.timer() is not None:
+            raise ValueError("timer remains on disk")
+        print("removed the exact 20 minute bench timer", flush=True)
+
     def snapshot(self, path):
         """Save only the FAT partition in a sparse image with the original prefix."""
         digest = hashlib.sha256()
@@ -170,7 +198,10 @@ if __name__ == "__main__":
     group.add_argument("--snapshot", type=Path, help="copy just the boot partition and prefix to a new local file")
     group.add_argument("--provision", nargs=3, metavar=("BEFORE", "AFTER", "SHA256"),
                        help="verify a saved boot partition, write only changed FAT blocks, rescan and compare")
+    ap.add_argument("--stay", action="store_true", help="remove the exact 20 minute bench timer before boot")
     args = ap.parse_args()
+    if args.stay and not args.boot:
+        ap.error("--stay requires --boot")
     card = Card(args.fastboot)
     card.inspect()
     if args.provision:
@@ -181,5 +212,8 @@ if __name__ == "__main__":
     if args.compare:
         card.compare(args.compare)
     if args.boot:
-        deliver(card_packet(args.boot), args.fastboot, "sd-trial")
+        packet = card_packet(args.boot)
+        if args.stay:
+            card.remove_timer()
+        deliver(packet, args.fastboot, "sd-trial")
         print("handed the loader digest, fresh entropy and UTC to JR510")
