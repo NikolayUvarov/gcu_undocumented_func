@@ -175,3 +175,52 @@ fn unknown_strength_ties_duplicates_and_fresh_scan() {
     assert_eq!(m.pages, [0]);
     assert!(station.networks().best(b"lab").is_none());
 }
+
+#[path = "../wcn_wifi/src/survey.rs"]
+mod survey;
+
+#[test]
+fn station_only_uses_a_recent_completed_scan_and_allowed_peer() {
+    let mut cache = survey::Survey::new();
+    let mut cells = [wmi_htt::HeardBss::EMPTY; 19];
+    for (i, b) in cells.iter_mut().enumerate() {
+        b.channel = 8;
+        b.bssid = 2 + 2 * i as u64;
+        b.ssid[..3].copy_from_slice(b"lab");
+        b.ssid_len = 3;
+        b.signal = 80 - i as u8;
+    }
+    cells[0].signal = 0;
+    cells[1].channel = 11;
+    cache.record(&cells, &[8], 100).unwrap();
+    assert_eq!(cache.page(0).as_slice().len(), 16);
+    assert_eq!(cache.page(16).as_slice().len(), 2);
+    assert!(cache.page(u16::MAX).as_slice().is_empty());
+    assert_eq!(cache.select(b"lab", 0, 8, &[8], 105, |_| true), Ok(38));
+    assert_eq!(cache.select(b"lab", 0, 8, &[8], 105, |b| b.bssid != 38), Ok(36));
+    for (b, channel, now) in [(4, 8, 105), (2, 11, 105), (38, 8, 15_101), (38, 8, 99)] {
+        assert!(cache.select(b"lab", b, channel, &[8, 11], now, |_| true).is_err());
+    }
+    assert!(cache.select(b"lab", 38, 8, &[], 105, |_| true).is_err());
+    cells[12].rsn_len = 258;
+    assert!(cache.record(&cells, &[8], 200).is_err());
+    assert!(cache.page(0).as_slice().is_empty());
+    assert!(cache.select(b"lab", 38, 8, &[8], 205, |_| true).is_err());
+}
+
+#[test]
+fn station_country_rejects_duplicates_and_never_converts_listen_to_send() {
+    let mut limits = [wlanfm::Limit { channel: 8, eirp: 10, listen: false }; 3];
+    let mut out = [(0, 0, false); 64];
+    assert!(survey::limits(b"UZ", &limits, &mut out).is_err());
+    limits[1].channel = 1;
+    limits[1].listen = true;
+    limits[2].channel = 6;
+    limits[2].eirp = 0;
+    assert_eq!(survey::limits(b"UZ", &limits, &mut out), Ok(*b"UZ"));
+    assert_eq!(out[..3], [(8,10,false), (1,10,true), (6,0,true)]);
+    assert!(survey::limits(b"uz", &limits, &mut out).is_err());
+    assert!(survey::limits(b"U", &limits, &mut out).is_err());
+    assert!(survey::limits(b"00", &limits, &mut out).is_ok());
+    assert!(out[..3].iter().all(|l| l.2));
+}
