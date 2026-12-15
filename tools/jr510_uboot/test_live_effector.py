@@ -54,6 +54,17 @@ class LiveEffector(unittest.TestCase):
         with self.assertRaises(ValueError):
             ramvol.live_effector(self.files, self.endpoint, self.work)
 
+    def test_trusted_host_utc_is_explicit_and_preserves_the_restart(self):
+        self.assertNotIn(b"date set", ramvol.autorun(1))
+        timed = ramvol.autorun(2, bench_utc=True)
+        self.assertRegex(timed, rb"\ndate set 20\d\d-\d\d-\d\d \d\d:\d\d:\d\d\n")
+        self.assertEqual(timed.count(b"sleep(60000)"), 2)
+        self.assertTrue(timed.endswith(b"reboot -f\n"))
+        ramvol.check_autorun(timed)
+        stay = ramvol.autorun(0, bench_utc=True)
+        self.assertIn(b"date set ", stay)
+        self.assertNotIn(b"reboot", stay)
+
     def test_source(self):
         for args in ([self.work], [ramvol.ROOT, "--mode", "mbr"], [ramvol.ROOT, "--autorun", "custom"]):
             result = subprocess.run([sys.executable, ramvol.__file__, *args, "--out", self.work / "unused.img",
