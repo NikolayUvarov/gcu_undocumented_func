@@ -21,7 +21,10 @@ static const u8 touch_hash[2][32] = {
 
 int mind_touch_setup(void);
 int mind_touch_fixup(void *blob);
-static bool touch_window, touch_buffer;
+static bool touch_buffer;
+#ifndef CONFIG_MIND_SD_RADIO_FILES
+static bool touch_window;
+#endif
 
 static bool touch_digest(const u8 *bytes, int file)
 {
@@ -76,6 +79,7 @@ static bool touch_dir(const char *dir)
 	return !ret && !len;
 }
 
+#ifndef CONFIG_MIND_SD_RADIO_FILES
 static bool touch_install(u8 *bytes, u32 len)
 {
 	loff_t written;
@@ -116,9 +120,19 @@ static int do_touch_files(struct cmd_tbl *cmdtp, int flag, int argc, char *const
 	return touch_window ? CMD_RET_SUCCESS : CMD_RET_FAILURE;
 }
 
+#endif
+
+#ifdef CONFIG_MIND_SD_RADIO_FILES
+static void release_forget(void);
+#endif
+
 static int do_touch_bus(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
 {
+#ifdef CONFIG_MIND_SD_RADIO_FILES
+	release_forget();
+#else
 	touch_window = false;
+#endif
 	if (touch_buffer) {
 		seed_wipe((void *)CONFIG_FASTBOOT_BUF_ADDR, CONFIG_FASTBOOT_BUF_SIZE);
 		flush_dcache_range(CONFIG_FASTBOOT_BUF_ADDR, CONFIG_FASTBOOT_BUF_ADDR + CONFIG_FASTBOOT_BUF_SIZE);
@@ -132,6 +146,8 @@ static int do_touch_bus(struct cmd_tbl *cmdtp, int flag, int argc, char *const a
 	return mind_touch_setup() ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
 }
 
+#ifndef CONFIG_MIND_SD_RADIO_FILES
 U_BOOT_CMD(mind_touch_files, 1, 0, do_touch_files, "open the one-time Novatek transfer if needed", "");
+#endif
 U_BOOT_CMD(mind_touch, 1, 0, do_touch_bus, "verify the panel files and prepare SSI1", "");
 #endif

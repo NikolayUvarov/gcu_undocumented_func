@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0
 # MIND Core's U-Boot for the POCO C40 (100005-MOB-0027).
 
-obj-y += jr510.o mind_entry.o mind_usb.o mind_wcn.o mind_tee.o mind_rpmb.o
+obj-y += jr510.o mind_entry.o mind_usb.o
+ifndef CONFIG_MIND_SD_RADIO_FILES
+obj-y += mind_wcn.o mind_tee.o mind_rpmb.o
+endif
 obj-$(CONFIG_MIND_SD_TOUCH) += mind_touch.o

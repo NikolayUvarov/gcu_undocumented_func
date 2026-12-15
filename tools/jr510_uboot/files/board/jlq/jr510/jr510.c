@@ -579,12 +579,22 @@ U_BOOT_CMD(mind_trial, 1, 0, do_mind_trial, "verify the bench card's root loader
 #include "sd_tree.h"
 #ifdef CONFIG_MIND_SD_TOUCH
 #include "sd_touch.h"
+#ifdef CONFIG_MIND_SD_RADIO_FILES
+#include <asm/unaligned.h>
+#include "sd_release.h"
+#endif
 #endif
 #endif
 
 void fastboot_oem_board(char *cmd_parameter, void *data, u32 size, char *response)
 {
-#ifdef CONFIG_MIND_SD_TOUCH
+#ifdef CONFIG_MIND_SD_RADIO_FILES
+	if (cmd_parameter && !strcmp(cmd_parameter, "radio-files") && release_install(data, size))
+		fastboot_okay("release files verified", response);
+	else
+		fastboot_fail("release files refused", response);
+	return;
+#elif defined(CONFIG_MIND_SD_TOUCH)
 	if (cmd_parameter && !strcmp(cmd_parameter, "touch-files") && touch_install(data, size))
 		fastboot_okay("Novatek files verified", response);
 	else
@@ -691,7 +701,7 @@ int ft_board_setup(void *blob, struct bd_info *bd)
 		}
 	}
 	/* The TEE's buffers, when `mind_tee boot` started it (100005-MOB-0042): the TEE writes them after U-Boot too. */
-	if (mind_tee_region(&tee_b, &tee_s)) {
+	if (!IS_ENABLED(CONFIG_MIND_SD_RADIO_FILES) && mind_tee_region(&tee_b, &tee_s)) {
 		struct fdt_memory t = { .start = tee_b, .end = tee_b + tee_s - 1 };
 
 		if (fdtdec_add_reserved_memory(blob, "mind-tee", &t, NULL, 0, NULL, FDTDEC_RESERVED_MEMORY_NO_MAP)) {
@@ -745,7 +755,7 @@ int ft_board_setup(void *blob, struct bd_info *bd)
 			       serial ? serial : "no serial");
 		}
 	}
-	if (modem_phase != WCN_OFF) {
+	if (!IS_ENABLED(CONFIG_MIND_SD_RADIO_FILES) && modem_phase != WCN_OFF) {
 		bool ready = from_dtb && !kept_bad && !reservation_error && mind_wcn_unused() &&
 			     mind_tee_region(&tee_b, &tee_s) && wcn_reserved(rsv, rsv_count) &&
 			     boot_seed.state == 2;
