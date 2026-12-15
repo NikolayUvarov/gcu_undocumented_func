@@ -21,10 +21,12 @@ static const u8 touch_hash[2][32] = {
 
 int mind_touch_setup(void);
 int mind_touch_fixup(void *blob);
+#ifdef CONFIG_MIND_SD_TOUCH
 #ifndef CONFIG_MIND_SD_RADIO_FILES
 static bool touch_window;
 #endif
 static bool touch_buffer;
+#endif
 
 static bool touch_digest(const u8 *bytes, int file)
 {
@@ -60,6 +62,7 @@ static int touch_missing(void)
 	return missing;
 }
 
+#ifdef CONFIG_MIND_SD_TOUCH
 static bool touch_card(void)
 {
 	u8 state[SD_RECORD_BYTES] __aligned(64);
@@ -150,4 +153,5 @@ static int do_touch_bus(struct cmd_tbl *cmdtp, int flag, int argc, char *const a
 U_BOOT_CMD(mind_touch_files, 1, 0, do_touch_files, "open the one-time Novatek transfer if needed", "");
 #endif
 U_BOOT_CMD(mind_touch, 1, 0, do_touch_bus, "verify the panel files and prepare SSI1", "");
+#endif
 #endif

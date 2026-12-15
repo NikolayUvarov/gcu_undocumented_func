@@ -6,3 +6,4 @@ ifndef CONFIG_MIND_SD_RADIO_FILES
 obj-y += mind_wcn.o mind_tee.o mind_rpmb.o
 endif
 obj-$(CONFIG_MIND_SD_TOUCH) += mind_touch.o
+obj-$(CONFIG_MIND_SD_WCN_TOUCH) += mind_touch.o

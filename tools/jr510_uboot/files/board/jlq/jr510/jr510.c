@@ -585,8 +585,12 @@ U_BOOT_CMD(mind_trial, 1, 0, do_mind_trial, "verify the bench card's root loader
 #include "sd_radio.h"
 #include "sd_radio_tree.h"
 #endif
+#ifdef CONFIG_MIND_SD_WCN_TOUCH
+static int touch_missing(void);
+int mind_touch_setup(void);
+#endif
 #include "sd_autoboot.h"
-#ifdef CONFIG_MIND_SD_TOUCH
+#if defined(CONFIG_MIND_SD_TOUCH) || defined(CONFIG_MIND_SD_WCN_TOUCH)
 #include "sd_touch.h"
 #ifdef CONFIG_MIND_SD_RADIO_FILES
 #include <asm/unaligned.h>
@@ -747,7 +751,7 @@ int ft_board_setup(void *blob, struct bd_info *bd)
 		ret = reservation_error || boot_seed.state != 2 || modem_phase != WCN_OFF ? -1 :
 #endif
 		      sd_tree(blob, sd_stamp, ready, env_get("serial#"));
-#ifdef CONFIG_MIND_SD_TOUCH
+#if defined(CONFIG_MIND_SD_TOUCH) || defined(CONFIG_MIND_SD_WCN_TOUCH)
 		if (ret >= 0 && mind_touch_fixup(blob))
 			ret = -1;
 #endif

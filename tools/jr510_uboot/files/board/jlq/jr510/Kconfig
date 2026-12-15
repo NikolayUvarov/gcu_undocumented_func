@@ -30,3 +30,7 @@ config MIND_SD_RADIO_FILES
 config MIND_SD_WCN
 	bool "POCO C40 optional private WCN handoff"
 	depends on TARGET_JR510 && MIND_SD_AUTOBOOT && !FASTBOOT && !USB_GADGET_DOWNLOAD
+
+config MIND_SD_WCN_TOUCH
+	bool "POCO C40 touch on an enrolled private WCN card"
+	depends on MIND_SD_WCN && !MIND_SD_TOUCH && !MIND_SD_RADIO_FILES
