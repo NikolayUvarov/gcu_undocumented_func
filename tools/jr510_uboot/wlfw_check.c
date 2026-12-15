@@ -30,6 +30,21 @@ static void check_survey(void)
 	u8 beacon[96] = {1, 0, 88, 0, 0, 0, 0, 0, 1, 112, 0, 0, 40, 0, 44, 0, 8};
 	u32 b = 0, i;
 
+	u8 notice[28] = {1, 2, 20, 0, 8, 0, 0, 0, 31, 64, 0, 0, 4, 0, 24, 3};
+	bool credit = false;
+
+	notice[20] = notice[24] = notice[25] = 1;
+	notice[21] = 4;
+	assert(survey_event(notice, 28, &b) == 0 && b == 0);
+	assert(survey_credit(notice, 28, &credit) && credit);
+	assert(!survey_credit(notice, 28, &credit));
+	credit = false;
+	notice[25] = 2;
+	assert(!survey_credit(notice, 28, &credit) && !credit);
+	notice[21] = 8;
+	assert(!survey_credit(notice, 28, &credit) && !credit);
+	notice[12] = 12;
+	assert(survey_event(notice, 28, &b) < 0);
 	assert(sizeof(wmi_station) == 36 && get32(wmi_station + 8) == 0x5001);
 	assert(get32(wmi_station + 20) == 2 && get16(wmi_station + 14) == 86);
 	assert(sizeof(wmi_channel) == 52 && get32(wmi_channel + 8) == 0x3003);

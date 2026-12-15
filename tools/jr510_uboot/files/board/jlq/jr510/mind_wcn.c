@@ -2040,14 +2040,17 @@ static int wcn_passive(ulong pool, u32 rx, const u8 *mac, bool credit)
 		n = wcn_ce_xfer(pool, rx++, NULL, 0);
 		if (n < 0)
 			return -1;
-		if (htc_credit_only(p, n, 1)) {
-			if (credit || p[13] != 1)
-				return -1;
-			credit = true;
-			continue;
+		if (!survey_credit(p, n, &credit)) {
+			printf("WCN: passive credit refused len=%d ep=%u flags=%x tail=%u\n", n, p[0], p[1], p[4]);
+			return -1;
 		}
+		if (htc_credit_only(p, n, 1))
+			continue;
+		if (n >= 16 && (get32(p + 8) & 0xffffff) != 0x7001)
+			printf("WCN: survey event id=%x tag=%u flags=%x credit=%d\n",
+			       get32(p + 8) & 0xffffff, get16(p + 14), p[1], credit);
 		ret = survey_event(p, n, &beacons);
-		if (ret < 0 || sent != 3) {
+		if (ret < 0 || (ret == 1 && sent != 3)) {
 			printf("WCN: passive refused at %u len=%d id=%x tag=%u size=%u\n",
 			       sent, n, n >= 12 ? get32(p + 8) & 0xffffff : 0,
 			       n >= 16 ? get16(p + 14) : 0, n >= 16 ? get16(p + 12) : 0);
@@ -2091,12 +2094,10 @@ static int wcn_wmi_start(ulong pool, u32 next, const u8 *svc, u8 ep, const u8 *m
 
 		if (n < 0)
 			return -1;
-		if (htc_credit_only(p, n, ep)) {
-			if (credit || p[13] != 1)
-				return -1;
-			credit = true;
+		if (survey && !survey_credit(p, n, &credit))
+			return -1;
+		if (htc_credit_only(p, n, ep))
 			continue;
-		}
 		event = htc_wmi_event(p, n, ep);
 		printf("WCN: WMI rx=%d ep=%u flags=%x id=%x tag=%u size=%u\n",
 		       n, p[0], p[1], get32(p + 8) & 0xffffff, get16(p + 14), get16(p + 12));
