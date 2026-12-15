@@ -8,6 +8,7 @@
 #   SOURCE              a tree with a built aarch64_root/ (./04_make_usb_image_aarch64.sh or 02_build.sh made it), a
 #                       directory of the volume's files, or a MIND aarch64 disk image (.img)
 #   --modem-handoff FILE  start the pinned modem in RAM before a --stage --host-seed Live ISO (100005-MOB-0041)
+#   --card-touch DIR    already enrolled card and MOB-0066 boot_a, send only the verified Novatek files and continue
 #   --card-inspect      read the dedicated MIND card prefix through U-Boot and return to stock fastboot
 #   --card-provision BEFORE AFTER SHA256  replace only the checked MIND FAT on the test microSD
 #   --card-snapshot IMG  copy the original FAT partition to a new private sparse image
@@ -77,6 +78,7 @@ while (($#)); do
     case "$1" in
         --card-stay) CARD_STAY=1; shift ;;
         --card-relay) CARD_RELAY="$(realpath "${2:?}")"; shift 2 ;;
+        --card-touch) [[ -z $CARD_MODE ]] || die "choose one card operation"; CARD_MODE=touch; TOUCH_FILES="$(realpath "${2:?}")"; shift 2 ;;
         --card-inspect) [[ -z $CARD_MODE ]] || die "choose one card operation"; CARD_MODE=inspect; shift ;;
         --card-provision)
             [[ -z $CARD_MODE ]] || die "choose one card operation"
@@ -122,6 +124,9 @@ if [[ -n $CARD_MODE ]]; then
         die "card mode is exclusive and never flashes internal storage"
     if [[ $CARD_MODE == boot || $CARD_MODE == enroll ]]; then
         [[ -f $ROOT_EFI ]] || die "missing card loader"
+    fi
+    if [[ $CARD_MODE == touch ]]; then
+        python3 -IB "$HERE/touch_files.py" "$TOUCH_FILES" || die "missing verified Novatek pair"
     fi
     GADGET=60
     MINUTES=20
@@ -316,10 +321,22 @@ if ((SWAP)); then
     say "the stock fastboot did not come back within $SWAP_MINUTES min: hands needed (Power + Volume Down about 10 s, the cable in)"
     exit 2
 fi
+if [[ $CARD_MODE == touch ]]; then
+    serial="$(var serialno)"
+    [[ $serial =~ ^[A-Za-z0-9]{1,31}$ ]] || die "missing stock handset identity"
+fi
 say "restarting"
 fb reboot 2>&1 | tr -d '\r' | tee -a "$OUT_LOG"
 started=$SECONDS
 record "minutes=$MINUTES" "uboot=${UBOOT:-}" "stage=$STAGE"
+if [[ $CARD_MODE == touch ]]; then
+    wait_fastboot 120 jr510 || die "no panel window, check current firmware and SD boot"
+    [[ $(var serialno) == "$serial" && $(var max-download-size) == 0x0003a000 ]] ||
+        die "not the matching JR510 panel session"
+    python3 -IB "$HERE/touch_files.py" "$TOUCH_FILES" --send "$FASTBOOT" || die "panel transfer refused"
+    say "verified both panel files on the card and requested continuation into MIND"
+    exit 0
+fi
 wait_gone 90 || say "the phone did not leave fastboot within 90 s"
 
 if ((STAGE || GADGET)); then

@@ -18,3 +18,7 @@ config LNX_KRNL_IMG_TEXT_OFFSET_BASE
 	default 0xC0000000
 
 endif
+
+config MIND_SD_TOUCH
+	bool "POCO C40 personalized SD with touch"
+	depends on TARGET_JR510 && MIND_SD_AUTOBOOT && FASTBOOT_OEM_BOARD && !FASTBOOT_OEM_RUN && !FASTBOOT_CMD_OEM_CONSOLE
