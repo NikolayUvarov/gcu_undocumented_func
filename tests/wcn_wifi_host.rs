@@ -1137,6 +1137,13 @@ fn station_event(id: u32, tag: u16, body: &[u8]) -> Vec<u8> {
     htc_packet(1, &buf[..len])
 }
 
+fn roam_notice() -> Vec<u8> {
+    let mut event = station_event(0xb00a, 871, &[0; 44]);
+    event.extend_from_slice(&[0, 0, 16, 0]);
+    event[2] += 4;
+    event
+}
+
 fn after_survey(credit: bool) -> (Startup, Bank, Memory) {
     let (mut s, mut io, mut m) = begin_survey();
     finish_round(&mut s, &mut io, &mut m, 0, credit);
@@ -1204,6 +1211,8 @@ fn channel_start_and_stop_require_firmware_responses_in_both_credit_orders() {
         assert_eq!(stop[5], 5);
         assert_eq!(stop[8..], [6, 80, 0, 0, 4, 0, 93, 0, 0, 0, 0, 0]);
         if credit_first { assert_eq!(receive(&mut s, &mut io, &mut m, &EP0_CREDIT), State::Running); }
+        assert_eq!(receive(&mut s, &mut io, &mut m, &roam_notice()), State::Running);
+        assert_eq!(s.radio.pop_event(), None);
         assert_eq!(receive(&mut s, &mut io, &mut m, &station_event(0x5002, 41, &[0; 4])), State::ChannelStopped);
         assert_eq!(s.radio.heard().len(), 1);
         assert_eq!(s.radio.joined_bssid, 0);
@@ -1229,6 +1238,7 @@ fn station_rejects_foreign_stale_rejected_and_malformed_responses() {
         body[4 * i] = 1;
         invalid.push(station_event(0x5001, 40, &body));
     }
+    invalid.push(roam_notice());
     for bad in invalid {
         let (mut s, mut io, mut m) = after_survey(true);
         s.check_channel(&mut io, &mut m, 1, 10).unwrap();
@@ -1237,7 +1247,13 @@ fn station_rejects_foreign_stale_rejected_and_malformed_responses() {
         assert_eq!(io.read32(ce_base(3) + REG_SR_WR_INDEX), 5);
         assert!(!s.radio.ready);
     }
-    for bad in [ack.clone(), station_event(0x5002, 41, &[1, 0, 0, 0]), station_event(0x5002, 41, &[])] {
+    let mut rejected = vec![ack.clone(), station_event(0x5002, 41, &[1, 0, 0, 0]), station_event(0x5002, 41, &[])];
+    for offset in [14, 16, 20, 56, 60, 62] {
+        let mut event = roam_notice();
+        event[offset] ^= 1;
+        rejected.push(event);
+    }
+    for bad in rejected {
         let (mut s, mut io, mut m) = after_survey(true);
         s.check_channel(&mut io, &mut m, 1, 10).unwrap();
         transmitted(&mut s, &mut io, &mut m, 3);
@@ -1454,5 +1470,30 @@ fn only_a_structurally_empty_frequency_exclusion_preserves_a_running_survey() {
         let (mut s, mut io, mut m) = begin_survey();
         assert_eq!(receive(&mut s, &mut io, &mut m, &bad), State::Failed(CeError::Protocol));
         assert!(!s.radio.ready);
+    }
+}
+
+#[test]
+fn jr510_extended_station_start_matches_the_required_prefix_and_exact_length() {
+    for (len, bad) in [(44, None), (44, Some(0)), (44, Some(4)), (44, Some(8)), (44, Some(12)),
+                       (40, None), (48, None)] {
+        let (mut s, mut io, mut m) = after_survey(true);
+        s.check_channel(&mut io, &mut m, 1, 10).unwrap();
+        transmitted(&mut s, &mut io, &mut m, 3);
+        let mut body = vec![0; len];
+        body[16..].fill(0xab);
+        if let Some(i) = bad { body[i] = 1; }
+        let state = receive(&mut s, &mut io, &mut m, &station_event(0x5001, 40, &body));
+        if bad.is_some() || len != 44 {
+            assert_eq!(state, State::Failed(CeError::Protocol));
+            assert_eq!(io.read32(ce_base(3) + REG_SR_WR_INDEX), 5);
+        } else {
+            assert_eq!(state, State::Running);
+            assert_eq!(receive(&mut s, &mut io, &mut m, &EP0_CREDIT), State::Running);
+            let stop = transmitted(&mut s, &mut io, &mut m, 3);
+            assert_eq!(stop[8..12], 0x5006u32.to_le_bytes());
+            assert_eq!(receive(&mut s, &mut io, &mut m, &station_event(0x5002, 41, &[0; 4])), State::ChannelStopped);
+            assert_eq!(s.radio.joined_bssid, 0);
+        }
     }
 }
