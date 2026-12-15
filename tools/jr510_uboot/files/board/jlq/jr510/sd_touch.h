@@ -21,10 +21,10 @@ static const u8 touch_hash[2][32] = {
 
 int mind_touch_setup(void);
 int mind_touch_fixup(void *blob);
-static bool touch_buffer;
 #ifndef CONFIG_MIND_SD_RADIO_FILES
 static bool touch_window;
 #endif
+static bool touch_buffer;
 
 static bool touch_digest(const u8 *bytes, int file)
 {
