@@ -75,6 +75,7 @@ pub struct Check {
     pub tpc_services: Option<u8>,
     pub stats: PowerStats,
     pub stats_len: usize,
+    pub settling_ms: Option<usize>,
 }
 
 impl Check {
@@ -318,14 +319,14 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
     }
 
     /// Query only. The station repeats the check on join, even on the same channel.
-    pub fn check_power(&mut self, radio: &wmi::WcnRadio, channel: u8) -> Result<(), Error> {
+    pub fn check_power(&mut self, radio: &wmi::WcnRadio, channel: u8, sleep: fn(usize)) -> Result<(), Error> {
         if self.failed || !radio.station_pool(self.dma) || !radio.ready { return Err(Error::Transport); }
         if self.started || self.ap.is_some() || self.queue.count != 0 || radio.scanning
             || radio.joined_bssid != 0 { return Err(Error::Busy); }
         if radio.country != *b"UZ" { return Err(Error::Refused); }
         let cap = self.policy.cap(channel).ok_or(Error::Refused)?;
         self.check.tpc_services = radio.tpc_services;
-        let result = self.query_power(channel, cap, true);
+        let result = self.query_power(channel, cap, Some(sleep));
         if result.is_err() { self.poison(); } else { self.stage = "TPC STOPPED"; }
         result
     }
@@ -343,7 +344,7 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
     }
 
     // Configure half-dBm units and query the operational channel with hardware ACK still disabled.
-    fn query_power(&mut self, ch: u8, cap: u8, diagnostic: bool) -> Result<(), Error> {
+    fn query_power(&mut self, ch: u8, cap: u8, diagnostic: Option<fn(usize)>) -> Result<(), Error> {
         self.check = Check { cap_dbm: cap, status: self.check.status, country_matches: self.check.country_matches,
             rules_2g: self.check.rules_2g, tpc_services: self.check.tpc_services, ..Check::default() };
         self.stage = "POWER";
@@ -358,13 +359,19 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
         let n = wmi::station_start(ch, false, cap, &mut cmd).map_err(|_| Error::Unsupported)?;
         self.command(&cmd[..n])?;
         self.vdev_ack(true)?;
+        // Allow one beacon interval after START only on the passive SD probe (100005-MOB-0069).
+        if let Some(sleep) = diagnostic {
+            let start = (self.now)();
+            sleep(120);
+            self.check.settling_ms = Some((self.now)().wrapping_sub(start));
+        }
         self.stage = "TPC";
         WmiWriter::new(&mut cmd, 0x400c).unwrap().tlv(171, &[0, 0, 0, 0, 1, 0, 0, 0]).unwrap();
         self.command(&cmd[..16])?;
         let mut packet = [0; BUF];
         let result = self.response(TPC, &mut packet).and_then(|len| power_reply(&packet[..len], ch, cap, &mut self.check));
         // A passive probe may sample a second source after refusal, never in the join path.
-        if diagnostic && result.is_err() && self.check.empty_tpc(ch) {
+        if diagnostic.is_some() && result.is_err() && self.check.empty_tpc(ch) {
             self.stage = "PDEV STATS";
             self.check.stats = self.sample_channel(&mut packet);
         }
@@ -379,7 +386,7 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
     }
 
     pub(super) fn tune(&mut self, ch: u8, cap: u8) -> Result<(), Error> {
-        self.query_power(ch, cap, false)?;
+        self.query_power(ch, cap, None)?;
         let mut cmd = [0; 128];
         self.channel = ch;
         self.stage = "START";

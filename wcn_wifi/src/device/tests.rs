@@ -13,6 +13,8 @@ fn now() -> usize {
     COUNTER.fetch_add(1, Ordering::Relaxed)
 }
 
+fn settle(ms: usize) { assert_eq!(ms, 120); }
+
 fn htc_packet(ep: u8, bytes: &[u8]) -> Vec<u8> {
     let mut out = vec![ep, 0, bytes.len() as u8, (bytes.len() >> 8) as u8, 0, 0, 0, 0];
     out.extend_from_slice(bytes);
@@ -411,11 +413,12 @@ fn power_probe_stops_with_ack_disabled_and_never_posts_an_htt_bank_or_peer() {
         let mut radio = enabled(&dma);
         let mut device = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
         device.io.fault = fault;
-        assert_eq!(device.check_power(&radio, 8), Err(Error::Refused));
+        assert_eq!(device.check_power(&radio, 8, |_| panic!()), Err(Error::Refused));
         device.set_country(&mut radio, *b"UZ", &[(8, 17, false), (1, 18, true)]).unwrap();
-        assert_eq!(device.check_power(&radio, 1), Err(Error::Refused));
-        let result = device.check_power(&radio, 8);
+        assert_eq!(device.check_power(&radio, 1, |_| panic!()), Err(Error::Refused));
+        let result = device.check_power(&radio, 8, settle);
         let info = device.check();
+        assert!(info.settling_ms.is_some());
         assert_eq!(info.status, Some(0));
         assert!(info.country_matches && info.rules_2g == 1 && info.cap_dbm == 5);
         assert_eq!(device.io.sent, [0x3a001, 0x4003, 0x5003, 0x400c, 0x5006]);
@@ -444,7 +447,7 @@ fn tpc_100_distinguishes_missing_table_from_empty_power_without_a_transmit_grant
         let mut device = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
         device.io.fault = fault;
         device.set_country(&mut radio, *b"UZ", &[(8, 10, false)]).unwrap();
-        let result = device.check_power(&radio, 8);
+        let result = device.check_power(&radio, 8, settle);
         let info = device.check();
         assert_eq!(info.tpc, reason);
         assert!(info.stopped && device.allowed().is_empty());
@@ -482,7 +485,7 @@ fn pdev_statistic_after_empty_tpc_can_never_complete_a_join() {
         let mut device = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
         device.io.fault = fault;
         device.set_country(&mut radio, *b"UZ", &[(8, 10, false)]).unwrap();
-        let result = device.check_power(&radio, 8);
+        let result = device.check_power(&radio, 8, settle);
         assert_eq!(result, Err(Error::Transport));
         let info = device.check();
         assert!(info.stopped && !device.bank && device.ap.is_none());
@@ -550,7 +553,7 @@ fn w8b_zero_tail_triggers_only_passive_statistics_and_always_stops() {
             assert!(!device.prepare(AP, 8));
             assert_eq!(device.io.sent, [0x3a001, 0x4003, 0x5003, 0x400c, 0x5006]);
         } else {
-            assert_eq!(device.check_power(&radio, 8), Err(Error::Transport));
+            assert_eq!(device.check_power(&radio, 8, settle), Err(Error::Transport));
             assert_eq!(device.io.sent, [0x3a001, 0x4003, 0x5003, 0x400c, 0x16001, 0x5006]);
             assert!(!device.bank);
         }
@@ -558,8 +561,46 @@ fn w8b_zero_tail_triggers_only_passive_statistics_and_always_stops() {
         assert!(info.stopped && device.allowed().is_empty());
         assert_eq!((info.packet_bytes, info.tpc_length, info.rate_tag, info.rate_bytes), (112, 100, Some(0), 0));
         assert_eq!((info.tpc, info.stats), (Tpc::ZeroTail, expected));
+        assert_eq!(info.settling_ms.is_some(), !active);
         assert_eq!((info.start_tx_streams, info.start_max_dbm), (Some(0), Some(5)));
         assert_eq!((info.chains, info.rates, info.limit), (0, 0, 0));
         assert!(!device.started && device.ap.is_none() && !device.prepare(AP, 8));
     }
+}
+
+#[test]
+fn passive_wait_records_elapsed_time_once_after_start_even_on_zero_tail() {
+    use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    static MS: AtomicUsize = AtomicUsize::new(0);
+    fn clock() -> usize { MS.fetch_add(1, Relaxed) }
+    fn delay(ms: usize) {
+        assert_eq!(ms, 120);
+        MS.fetch_add(ms + 2, Relaxed);
+    }
+    let (mut io, mut dma) = Fabric::new();
+    let mut htc = endpoint();
+    let mut queue = Queue::new();
+    let mut radio = enabled(&dma);
+    let mut dev = Device::take(&mut io, &mut dma, &mut htc, &mut queue, clock, 63, 4).unwrap();
+    dev.io.fault = "w8b";
+    dev.set_country(&mut radio, *b"UZ", &[(8, 10, false)]).unwrap();
+    assert_eq!(dev.check_power(&radio, 8, delay), Err(Error::Transport));
+    assert_eq!(dev.check().settling_ms, Some(123));
+    assert_eq!(dev.check().tpc, Tpc::ZeroTail);
+    assert!(dev.check().stopped && dev.allowed().is_empty());
+    assert_eq!(dev.io.sent, [0x3a001, 0x4003, 0x5003, 0x400c, 0x16001, 0x5006]);
+}
+
+#[test]
+fn refused_start_never_waits_or_requests_power() {
+    let (mut io, mut dma) = Fabric::new();
+    let mut htc = endpoint();
+    let mut queue = Queue::new();
+    let mut radio = enabled(&dma);
+    let mut dev = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
+    dev.io.fault = "denial";
+    dev.set_country(&mut radio, *b"UZ", &[(8, 10, false)]).unwrap();
+    assert!(dev.check_power(&radio, 8, |_| panic!()).is_err());
+    assert_eq!(dev.check().settling_ms, None);
+    assert_eq!(dev.io.sent, [0x3a001, 0x4003, 0x5003]);
 }
