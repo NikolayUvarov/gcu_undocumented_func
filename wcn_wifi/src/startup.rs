@@ -492,6 +492,16 @@ impl Startup {
         self.post(io, dma, Pipe::HttRx, index, 0, now)
     }
 
+    pub fn peer_progress(&self) -> &'static str {
+        match self.survey.as_ref().map(|s| s.tune) {
+            Some(Tune::Create(_)) => "BEFORE CREATE",
+            Some(Tune::Mapping(_)) => "AWAIT MAP",
+            Some(Tune::Delete(_, _)) => "BEFORE DELETE",
+            Some(Tune::Unmapping(_)) => "AWAIT UNMAP",
+            _ => "SURVEY",
+        }
+    }
+
     fn fail(&mut self, error: Error) {
         self.radio.transport_failed();
         self.state = State::Failed(error);

@@ -375,7 +375,19 @@ fn main(_info: &'static BootInfo) {
                         mind::println!("{} W7: LOCAL HTT PEER MAP AND UNMAP CONFIRMED, NO ASSOCIATION", TAG),
                     startup::State::ChannelStopped =>
                         mind::println!("{} W7: STATION CHANNEL START AND STOP CONFIRMED, NO ASSOCIATION", TAG),
-                    startup::State::Failed(e) => mind::println!("{} W7: CE STOPPED {:?}, RESET REQUIRED", TAG, e),
+                    startup::State::Failed(e) => {
+                        if mode == startup::Mode::Peer {
+                            use ce::CeBus;
+                            for pipe in [1, 2, 3] {
+                                let base = ce::ce_base(pipe);
+                                mind::println!("{} W7: CE{} SR {}/{} DR {}/{}", TAG, pipe,
+                                    dev.io.read32(base + ce::REG_CURRENT_SRRI), dev.io.read32(base + ce::REG_SR_WR_INDEX),
+                                    dev.io.read32(base + ce::REG_CURRENT_DRRI), dev.io.read32(base + ce::REG_DR_WR_INDEX));
+                            }
+                            mind::println!("{} W7: PEER {}", TAG, scratch.startup.peer_progress());
+                        }
+                        mind::println!("{} W7: CE STOPPED {:?}, RESET REQUIRED", TAG, e);
+                    }
                     _ => {}
                 }
             }
