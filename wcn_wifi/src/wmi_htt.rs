@@ -459,11 +459,17 @@ pub const JR510_SURVEY: &[u8] = &[1, 6, 8, 11];
 /// Create the station on vdev zero, using only the address confirmed by DMS and WMI.
 pub fn station_vdev(mac: [u8; 6], out: &mut [u8]) -> Result<usize, Error> {
     if mac[0] & 1 != 0 || mac == [0; 6] { return Err(Error::InvalidFrame); }
-    let mut fixed = [0u8; 20];
+    let mut fixed = [0u8; 28];
     fixed[4] = 2;
     fixed[12..18].copy_from_slice(&mac);
+    fixed[20] = 1; // One band record on the single pdev.
+    // VDEV_TXRX_STREAMS uses band index zero for 2.4 GHz. Match the single-chain WMI_INIT masks.
+    let mut streams = [0u8; 16];
+    streams[..4].copy_from_slice(&((411u32 << 16) | 12).to_le_bytes());
+    streams[8] = 1;
+    streams[12] = 1;
     let mut cmd = WmiWriter::new(out, WMI_VDEV_CREATE_CMDID)?;
-    cmd.tlv(86, &fixed)?;
+    cmd.tlv(86, &fixed)?.tlv(TAG_ARRAY_STRUCT, &streams)?;
     Ok(cmd.finish())
 }
 
