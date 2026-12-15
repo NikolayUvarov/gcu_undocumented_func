@@ -85,6 +85,8 @@ At a199b036e both release targets built on LEG9. The branch ran 208 cases after 
 
 The earlier VDEV_CREATE ended after the station address. It omitted the stream count and array. The driver now names one [2.4 GHz TX and RX record](https://android.googlesource.com/kernel/msm.git/+/7297e6bb4ffac9a2b91e42dc98511878e3eeeeb3/drivers/staging/qca-wifi-host-cmn/wmi/src/wmi_unified_tlv.c#84) with one stream in each direction, matching its WMI_INIT masks and the single supported band. The array uses the [variable-length WMI form](https://android.googlesource.com/kernel/msm.git/+/7297e6bb4ffac9a2b91e42dc98511878e3eeeeb3/drivers/staging/fw-api/fw/wmi_tlv_defs.h#2567). The [preferred stream fields in START](https://android.googlesource.com/kernel/msm-modules/wlan-fw-api/+/67eace76bc836e8c19e5cc87fc6d88ea1eb54cc5/fw/wmi_unified.h#10388) apply only in dual-band simultaneous mode and remain unset. No added scan channels or transmit permission. Compare the next passive run with W8B for configured streams, TPC rates, the independent channel statistic and acknowledged stop.
 
+At 1cffbb203 both release targets built on LEG9. The branch passed 208 host cases after fast-test cfb065665. The updated startup test checks the actual CE3 submission of the 64-byte HTC frame, including the 2.4 GHz stream record. All short buffers and invalid station addresses were rejected. No hardware result for this change is claimed.
+
 ## Related
 
 [NET request](requests-NET.md), [receive diagnostics](100005-MOB-0052-poco-htt-receive.md), [radio](../idl/wlanfm.wit).
