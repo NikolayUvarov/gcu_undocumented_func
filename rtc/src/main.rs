@@ -163,8 +163,18 @@ fn main(_info: &'static BootInfo) {
             Clock::Hym(a733::Seed::new())
         }
         _ => {
-            mind::println!("[RTC] NO CLOCK DEVICE: A CLOCK IN MEMORY, NONE UNTIL TIMED OR DATE SET SETS IT, LOST AT A RESTART");
-            Clock::Memory(memory::Memory::new())
+            let mut clock = memory::Memory::new();
+            let stamp = mind::process::args_str().strip_prefix("bench-utc=").and_then(|v| v.parse::<u32>().ok())
+                .filter(|s| (1_767_225_600..4_102_444_800).contains(s));
+            if let Some(utc) = stamp {
+                // The RTC's day zero is 2000-01-01 UTC.
+                if clock.set(utc / 86_400 - 10_957, utc % 86_400, mind::time::monotonic_ns()) {
+                    mind::println!("[RTC] VOLATILE CLOCK FROM TRUSTED JR510 USB SESSION");
+                }
+            } else {
+                mind::println!("[RTC] NO CLOCK DEVICE: A CLOCK IN MEMORY, NONE UNTIL TIMED OR DATE SET SETS IT, LOST AT A RESTART");
+            }
+            Clock::Memory(clock)
         }
     };
     loop {

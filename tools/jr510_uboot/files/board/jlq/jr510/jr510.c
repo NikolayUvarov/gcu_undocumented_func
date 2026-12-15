@@ -571,6 +571,49 @@ static int publish_wcn_input(void *blob)
 	return 0;
 }
 
+#ifdef CONFIG_MMC_WRITE
+/* A card session is bound to the checked EFI loader and carries fresh time and entropy. */
+static u32 trial_utc;
+
+static int trial_packet(void *data, u32 size)
+{
+	u8 *p = data;
+	u32 stamp;
+	int ret = -1;
+
+	if ((ulong)data != CONFIG_FASTBOOT_BUF_ADDR || size != 76)
+		return -1;
+	stamp = (u32)p[72] << 24 | p[73] << 16 | p[74] << 8 | p[75];
+	if (!boot_seed.state && !trial_utc && modem_phase == WCN_OFF && from_dtb && !kept_bad &&
+		!memcmp(p, "MIND-S01", 8) && stamp >= 1767225600 && stamp < 4102444800U) {
+		memcpy(p, "MIND-R01", 8);
+		if (!seed_take(&boot_seed, p, 72) && !env_set("mind_sd_trial", "1")) {
+			trial_utc = stamp;
+			ret = 0;
+		}
+	}
+	seed_wipe(data, 76);
+	flush_dcache_range((ulong)data, (ulong)data + 128);
+	return ret;
+}
+
+static int do_mind_trial(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
+{
+	u8 digest[SHA256_SUM_LEN];
+	ulong len = env_get_hex("filesize", 0);
+
+	if (!trial_utc || boot_seed.state != 1 || !len || len > SZ_1M ||
+		env_get_hex("kernel_addr_r", 0) != 0xc8000000 || env_get_yesno("mind_auto") != 1)
+		return CMD_RET_FAILURE;
+	sha256_csum_wd((const u8 *)0xc8000000, len, digest, SZ_1M);
+	if (seed_bind(&boot_seed, digest, 1))
+		return CMD_RET_FAILURE;
+	return CMD_RET_SUCCESS;
+}
+
+U_BOOT_CMD(mind_trial, 1, 0, do_mind_trial, "verify the bench card's root loader before EFI", "");
+#endif
+
 void fastboot_oem_board(char *cmd_parameter, void *data, u32 size, char *response)
 {
 	int ret;
@@ -583,6 +626,15 @@ void fastboot_oem_board(char *cmd_parameter, void *data, u32 size, char *respons
 			fastboot_okay(NULL, response);
 		return;
 	}
+#ifdef CONFIG_MMC_WRITE
+	if (cmd_parameter && !strcmp(cmd_parameter, "sd-trial")) {
+		if (trial_packet(data, size))
+			fastboot_fail("bad card session", response);
+		else
+			fastboot_okay(NULL, response);
+		return;
+	}
+#endif
 	if (cmd_parameter && !strcmp(cmd_parameter, "live-modem")) {
 		if (start_live_modem(data, size))
 			fastboot_fail("modem handoff refused", response);
@@ -679,6 +731,11 @@ int ft_board_setup(void *blob, struct bd_info *bd)
 			const char *serial = env_get("serial#");
 
 			fdt_setprop_string(blob, node, "mind,usb-gadget", serial ? serial : "");
+#ifdef CONFIG_MMC_WRITE
+			if (trial_utc && boot_seed.state == 2 &&
+				fdt_setprop_u32(blob, node, "mind,bench-utc", trial_utc))
+				return -1;
+#endif
 			printf("MIND: the DWC2 is set up for the device role: marked mind,usb-gadget (%s) for MIND\n",
 			       serial ? serial : "no serial");
 		}

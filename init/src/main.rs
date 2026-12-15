@@ -1200,7 +1200,13 @@ impl Init {
                         }
                         Err(e) => mind::println!("[INIT] NO HYM8563 CLIENT ({:?}), USING MEMORY", e),
                     },
-                    None if cfg!(target_arch = "aarch64") => {}
+                    None if cfg!(target_arch = "aarch64") => {
+                        if self.jr510_usb_net() {
+                            if let Some(utc) = self.nodes.jr510.bench_utc {
+                                let _ = core::fmt::Write::write_fmt(&mut args, format_args!("bench-utc={}", utc));
+                            }
+                        }
+                    }
                     None => grants.add(SLOT_DEV0, minted.ports(0x70, 2)?, 0),
                 }
             }

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds U-Boot for the POCO C40 (JLQ JR510) and the boot image its bootloader starts from boot_a (100005-MOB-0027).
-# Usage: tools/jr510_uboot/build.sh [--out <dir>] [--work <dir>] [--no-check]
+# Usage: tools/jr510_uboot/build.sh [--out <dir>] [--work <dir>] [--no-check] [--sd-trial]
 #   --out <dir>   where u-boot.bin and uboot-jr510.img go (default: dist/jr510)
 #   --work <dir>  where the U-Boot sources are fetched and built (default: ~/.cache/mind/jr510-uboot)
 #   --no-check    do not compare u-boot.bin's SHA-256 with the one recorded below (a new toolchain, a changed patch)
@@ -23,15 +23,21 @@ CROSS="${CROSS_COMPILE:-aarch64-linux-gnu-}"
 OUT="$REPO/dist/jr510"
 WORK="${HOME}/.cache/mind/jr510-uboot"
 CHECK=1
+SD_TRIAL=0
 while (($#)); do
     case "$1" in
         --out) OUT="$(realpath -m "${2:?--out <dir>}")"; shift 2 ;;
         --work) WORK="$(realpath -m "${2:?--work <dir>}")"; shift 2 ;;
         --no-check) CHECK=0; shift ;;
+        --sd-trial) SD_TRIAL=1; shift ;;
         *) echo "build.sh: unknown option $1 (the usage is at the top of the script)" >&2; exit 1 ;;
     esac
 done
 
+if ((SD_TRIAL)); then
+    [[ $OUT != "$REPO/dist/jr510" ]] || { echo "Use a separate --out for the SD trial" >&2; exit 1; }
+    UBOOT_SHA256="72dec31d9d5df696fef9c54e98406e4b9f3cd6f71650e3a37cea95e713441ed6"
+fi
 SRC="$WORK/src"
 BUILD="$WORK/build"
 mkdir -p "$WORK" "$OUT"
@@ -67,9 +73,13 @@ export SOURCE_DATE_EPOCH
 SOURCE_DATE_EPOCH="$(git -C "$SRC" log -1 --format=%ct)"
 rm -rf "$BUILD"
 make -s -C "$SRC" O="$BUILD" CROSS_COMPILE="$CROSS" "$DEFCONFIG"
+if ((SD_TRIAL)); then
+    "$SRC/scripts/config" --file "$BUILD/.config" -e MMC_WRITE -e FAT_WRITE -d CMD_MMC_SWRITE
+    make -s -C "$SRC" O="$BUILD" CROSS_COMPILE="$CROSS" olddefconfig
+fi
 make -s -C "$SRC" O="$BUILD" CROSS_COMPILE="$CROSS" -j"$(nproc)" u-boot.bin
 
-# The checks: the kernel-style build at the bootloader's address, no environment on a disk, no MMC writes.
+# Check the boot address and isolate the removable-card writer from the ordinary build.
 grep -q '^CONFIG_TARGET_JR510=y' "$BUILD/.config"
 grep -q '^CONFIG_TEXT_BASE=0xC0080000' "$BUILD/.config"
 grep -q '^CONFIG_POSITION_INDEPENDENT=y' "$BUILD/.config"
@@ -79,7 +89,18 @@ grep -q '^CONFIG_ENV_IS_NOWHERE=y' "$BUILD/.config"
 grep -q '^CONFIG_BLKMAP=y' "$BUILD/.config"
 grep -q '^CONFIG_ISO_PARTITION=y' "$BUILD/.config"
 grep -q '^CONFIG_SHA256=y' "$BUILD/.config"
-if grep '^CONFIG_ENV_IS_IN_MMC=y\|^CONFIG_CMD_SAVEENV=y\|^CONFIG_FAT_WRITE=y\|^CONFIG_MMC_WRITE=y\|^CONFIG_WDT=y\|^CONFIG_CMD_MMC_SWRITE=y\|^CONFIG_FASTBOOT_FLASH=y\|^CONFIG_USB_STORAGE=y\|^CONFIG_CMD_UMS=y' "$BUILD/.config"; then
+if ((SD_TRIAL)); then
+    grep -q '^CONFIG_MMC_WRITE=y' "$BUILD/.config"
+    grep -q '^CONFIG_FAT_WRITE=y' "$BUILD/.config"
+    grep -q '^CONFIG_EFI_VARIABLE_NO_STORE=y' "$BUILD/.config"
+    if grep -Eq '^CONFIG_(SUPPORT_EMMC_BOOT|SUPPORT_EMMC_RPMB|MMC_HW_PARTITIONING)=y' "$BUILD/.config"; then exit 1; fi
+    mapfile -t hosts < <("$BUILD/scripts/dtc/dtc" -q -I dtb -O dts "$BUILD/dts/dt.dtb" | awk '/^[[:space:]]*(mmc|sdhci)@/ {print $1}')
+    [[ ${#hosts[@]} == 1 && ${hosts[0]} == mmc@34456000 ]] || { echo "Unexpected MMC hosts" >&2; exit 1; }
+elif grep -Eq '^CONFIG_(FAT_WRITE|MMC_WRITE)=y' "$BUILD/.config"; then
+    echo "The ordinary build may write to MMC: refused" >&2
+    exit 1
+fi
+if grep '^CONFIG_ENV_IS_IN_MMC=y\|^CONFIG_CMD_SAVEENV=y\|^CONFIG_WDT=y\|^CONFIG_CMD_MMC_SWRITE=y\|^CONFIG_FASTBOOT_FLASH=y\|^CONFIG_USB_STORAGE=y\|^CONFIG_CMD_UMS=y' "$BUILD/.config"; then
     echo "The configuration may write a disk or arm the watchdog: refused" >&2
     exit 1
 fi
