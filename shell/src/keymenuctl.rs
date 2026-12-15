@@ -62,14 +62,17 @@ pub fn key(shell: &mut Shell, menu: &mut Option<Menu>, key: Key, now: u64) -> bo
 }
 
 fn desktop(shell: &mut Shell) {
-    let (list, count) = crate::tasks();
-    let mut running = list[..count].iter().filter(|t| t.service == 0 && crate::label(&t.name) == "wm");
-    match (running.next(), running.next()) {
-        (None, _) => shell.command(b"wm"),
-        (Some(t), None) => if let Err(error) = shell.focus(t.pid, false) {
-            let _ = writeln!(shell.term, "ERROR: WM PID {}: {:?}", t.pid, error);
-        },
-        _ => shell.report("SEVERAL WM PROGRAMS RUN; USE FG <PID>"),
+    use crate::keymenu::Desktop;
+    let live = || {
+        let (list, count) = crate::tasks();
+        let pids = list[..count].iter().filter(|t| t.service == 0 && crate::label(&t.name) == "wm").map(|t| t.pid);
+        crate::keymenu::live_desktop(pids, mind::process::alive)
+    };
+    match crate::keymenu::desktop(live, |pid| shell.focus(pid, false), |e| matches!(e, mind::sys::Error::NotFound)) {
+        Desktop::Launch => shell.command(b"wm"),
+        Desktop::Focused => {}
+        Desktop::Several => shell.report("SEVERAL WM PROGRAMS RUN; USE FG <PID>"),
+        Desktop::Failed(pid, error) => { let _ = writeln!(shell.term, "ERROR: WM PID {}: {:?}", pid, error); }
     }
 }
 
