@@ -47,6 +47,8 @@ After fast-test b5b282201, 93 host checks passed on the menu branch. On four-CPU
 
 The handset confirmed release 14 A including these changes. Driver startup is confirmed, button behaviour after this update awaits a physical check. APP review requested at 8364428dc on internal-dev-messages.
 
+A separate host fixture exercised 13 sequences against the release 14 poll loop, including 1999, 2000 and 2001 ms, wake, and absence of input privilege. The follow-up routes both events through the same tested sender. A refused focus transfer withholds the hold shortcut. The no-map diagnostic now describes selection only. These follow-up changes have not been installed on the phone.
+
 ## Related
 
 - [Mobile test stand](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md)

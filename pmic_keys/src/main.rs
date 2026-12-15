@@ -10,7 +10,7 @@
 // backlight off and on again (DCS 0x51, backlight.rs) outside the menu.
 // Arguments: the arbiter's compatible string, then `slave=` (the PMIC's, 0), `pon=` (the PON block, 0x800) and
 // `vol-up=` (the PMIC GPIO of volume up, 5); each has the POCO C40's value when absent.
-use mind::abi::{input_event, BootInfo, CAP_KIND_ENDPOINT, CAP_KIND_INPUT, CAP_KIND_MMIO, KEY_MENU, KEY_VOLUME_DOWN, KEY_VOLUME_UP, MOD_SHIFT, SLOT_DEV0, SLOT_DEV1, SLOT_PRIV};
+use mind::abi::{input_event, BootInfo, CAP_KIND_ENDPOINT, CAP_KIND_INPUT, CAP_KIND_MMIO, KEY_MENU, KEY_VOLUME_DOWN, KEY_VOLUME_UP, SLOT_DEV0, SLOT_DEV1, SLOT_PRIV};
 use mind::dev::{cap_info, input_key, Mmio};
 use mind::idl::pmic;
 use mind::ipc::Endpoint;
@@ -24,13 +24,8 @@ mod keys;
 mod keymenu;
 use keymenu::{Menu, Press};
 
-// Only the focus owner sees the shortcut. A changed foreground never gets Enter or even a Menu key.
-fn menu_key(mods: u8) {
-    for pressed in [true, false] {
-        let word = input_event(0, KEY_MENU, mods, pressed, 0);
-        let _ = input_key(0, word, false);
-    }
-}
+use mind::abi;
+mod shortcut;
 
 struct Dsi(Mmio);
 impl backlight::Bus for Dsi {
@@ -107,7 +102,7 @@ fn main(_info: &'static BootInfo) {
                     TAG, level, backlight::MAX, dsi.0.read32(backlight::CMD_MODE_CFG), dsi.0.read32(backlight::CMD_PKT_STATUS));
                 Some((dsi, level, true))
             }
-            _ => { mind::println!("{} THE DSI HOST'S PAGE NOT MAPPED: POWER STAYS THE ATTENTION KEY", TAG); None }
+            _ => { mind::println!("{} THE DSI HOST'S PAGE NOT MAPPED: POWER TAP ONLY SELECTS IN THE MENU", TAG); None }
         },
         _ => None,
     };
@@ -133,7 +128,7 @@ fn main(_info: &'static BootInfo) {
                 Out::PowerDown => if first(Key::Power, &mut said) { mind::println!("{} POWER PRESSED (THE FIRST; THE NEXT NOT LOGGED)", TAG); },
                 Out::PowerTap if menu.is_some() => {
                     Menu::press(&mut menu, Press::Tap, now);
-                    menu_key(MOD_SHIFT);
+                    if input { shortcut::send(out, input_key); }
                 }
                 Out::PowerTap => match screen.as_mut() {
                     Some((dsi, level, lit)) => {
@@ -144,7 +139,7 @@ fn main(_info: &'static BootInfo) {
                         }
                     }
                     // A tap belongs only to an open menu. Never take the screen from a foreground application.
-                    None => if input { menu_key(MOD_SHIFT); },
+                    None => if input { shortcut::send(out, input_key); }
                 },
                 // Power held: the device's menu key, one press and one release (100005-KRN-0382), well before the PMIC's
                 // stage reset and the bootloader's Power + Volume Down at about 10 s.
@@ -156,10 +151,8 @@ fn main(_info: &'static BootInfo) {
                             Err(e) => { mind::println!("{} CANNOT LIGHT THE SCREEN: {:?}, MENU KEY WITHHELD", TAG, e); return; }
                         }
                     }
-                    // Take the keyboard back from a foreground program before sending the ordinary menu key.
-                    if input && input_key(0, 0, true).is_ok() {
-                        if screen.is_some() { Menu::press(&mut menu, Press::Hold, now); }
-                        menu_key(0);
+                    if input && shortcut::send(out, input_key) && screen.is_some() {
+                        Menu::press(&mut menu, Press::Hold, now);
                     }
                 }
             }

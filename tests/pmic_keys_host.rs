@@ -9,6 +9,8 @@ mod abi;
 mod args;
 #[path = "../pmic_keys/src/keys.rs"]
 mod keys;
+#[path = "../pmic_keys/src/shortcut.rs"]
+mod shortcut;
 #[path = "../pmic_keys/src/backlight.rs"]
 mod backlight;
 #[path = "../libmind/src/keys.rs"]
@@ -267,13 +269,41 @@ fn a_tap_cannot_open_a_menu_or_select_after_timeout_and_a_second_hold_cannot_sta
 
 #[test]
 fn owner_shortcut_has_no_character_or_enter_and_only_one_press() {
-    let sent = [true, false].map(|down| abi::input_event(0, abi::KEY_MENU, abi::MOD_SHIFT, down, 0));
+    let mut sent = Vec::new();
+    assert!(shortcut::send(Out::PowerTap, |app, owner, attention| {
+        assert_eq!(app, 0);
+        assert!(!attention);
+        sent.push(owner);
+        Ok::<_, ()>(())
+    }));
+    assert_eq!(sent.len(), 2);
+    assert!(abi::event_pressed(sent[0]));
+    assert!(!abi::event_pressed(sent[1]));
     let decoded = sent.into_iter().filter_map(mind_keys::Key::from_event).collect::<Vec<_>>();
     assert_eq!(decoded.len(), 1);
     assert_eq!(decoded[0].code(), mind_keys::Code::Menu);
     assert!(decoded[0].shift());
     assert_eq!(decoded[0].char(), None);
     assert_eq!(abi::event_byte(decoded[0].0), 0);
+}
+
+#[test]
+fn only_a_hold_takes_focus_and_a_refused_attention_withholds_the_menu() {
+    let mut events = Vec::new();
+    let mut send = |app, owner, attention| { events.push((app, owner, attention)); Ok::<_, ()>(()) };
+    assert!(!shortcut::send(Out::PowerDown, &mut send));
+    assert!(!shortcut::send(Out::Volume(Key::VolumeDown, true), &mut send));
+    assert!(shortcut::send(Out::PowerHeld, &mut send));
+    assert_eq!(events, vec![(0, 0, true),
+        (0, abi::input_event(0, abi::KEY_MENU, 0, true, 0), false),
+        (0, abi::input_event(0, abi::KEY_MENU, 0, false, 0), false)]);
+    let mut calls = 0;
+    assert!(!shortcut::send(Out::PowerHeld, |app, owner, attention| {
+        calls += 1;
+        assert_eq!((app, owner, attention), (0, 0, true));
+        Err(())
+    }));
+    assert_eq!(calls, 1);
 }
 
 #[test]
