@@ -37,7 +37,7 @@ pub const TAG_STRUCT_START_SCAN: u16 = 77;
 pub const TAG_STRUCT_SERVICE_AVAILABLE: u16 = 559;
 
 pub const SCAN_EVENT_COMPLETED: u32 = 1 << 1;
-const SCAN_REQUEST: u32 = 0xa001;
+pub(crate) const SCAN_REQUEST: u32 = 0xa001;
 const SCAN_MS: usize = 10_000;
 
 /// HTT message types.
@@ -482,6 +482,12 @@ impl WcnRadio {
         }
         self.expected_mac = Some(mac);
         Ok(())
+    }
+
+    pub(crate) fn scan_id(&self) -> u32 { self.scan_id }
+
+    pub(crate) fn can_rescan(&self) -> bool {
+        self.ready && !self.scanning && self.ev_head == self.ev_tail && self.joined_bssid == 0
     }
 
     pub fn heard(&self) -> &[HeardBss] { &self.heard[..self.heard_count] }

@@ -8,6 +8,7 @@ pub const POOL_SIZE: usize = 64 * 1024;
 pub const SURVEY_POOL_SIZE: usize = POOL_SIZE + 4096 + 128 * BUF;
 const BUF: usize = 2048;
 const RX_LIMIT: usize = 12;
+pub const SURVEYS: usize = 3;
 const CTRL: usize = 0x18;
 const SR_WATERMARK: usize = 0x4c;
 const DR_WATERMARK: usize = 0x50;
@@ -56,7 +57,7 @@ impl Pipe {
         match self {
             Self::Control => (0, 4096, 32768, 16, 3),
             Self::Receive => (2, 0, 8192, 64, RX_LIMIT),
-            Self::Init => (3, 5120, 40960, 32, 4),
+            Self::Init => (3, 5120, 40960, 32, 3 + SURVEYS),
             Self::HttRx => (1, 1024, 49152, 32, 1),
             Self::HttTx => (4, 2048, 51200, 32, 2),
         }
@@ -143,6 +144,8 @@ impl Pipe {
 
 struct Survey {
     start: usize,
+    round: usize,
+    rx_limit: usize,
     sent: usize,
     started: bool,
     tuned: u8,
@@ -230,8 +233,8 @@ impl Startup {
         now: usize,
     ) -> Result<(), Error> {
         let (number, ring, data, slots, mut limit) = pipe.layout();
-        if matches!(pipe, Pipe::Receive) && self.survey.is_some() {
-            limit = 256;
+        if let (Pipe::Receive, Some(run)) = (pipe, self.survey.as_ref()) {
+            limit = run.rx_limit;
         }
         let (wr, rd) = pipe.registers();
         let ce = ce_base(number);
@@ -243,7 +246,9 @@ impl Startup {
             return Err(Error::Index);
         }
         // One in flight. A buffer is reusable only after its previous descriptor completed.
-        let buf = data + (i % RX_LIMIT) * BUF;
+        // Only four CE3 payloads fit below the HTT inbox, independent of its 32 descriptor slots.
+        let buffers = if matches!(pipe, Pipe::Init) { 4 } else { RX_LIMIT };
+        let buf = data + (i % buffers) * BUF;
         for (j, bytes) in self.frame[..n].chunks(4).enumerate() {
             let mut word = [0; 4];
             word[..bytes.len()].copy_from_slice(bytes);
@@ -284,6 +289,8 @@ impl Startup {
         self.state = State::Running;
         self.survey = Some(Survey {
             start: now,
+            round: 0,
+            rx_limit: 256,
             sent: 0,
             started: false,
             tuned: 0,
@@ -292,6 +299,31 @@ impl Startup {
         if let Err(e) = result {
             self.fail(e);
         }
+        result
+    }
+
+    /// Reuse a completed session only after the consumer takes its scan-done event.
+    pub fn rescan(
+        &mut self,
+        io: &mut impl CeBus,
+        dma: &mut impl Pool,
+        now: usize,
+    ) -> Result<(), Error> {
+        if self.state != State::SurveyDone || self.pending.is_some() || !self.radio.can_rescan() {
+            return Err(Error::Busy);
+        }
+        let run = self.survey.as_mut().ok_or(Error::Busy)?;
+        if run.round + 1 >= SURVEYS { return Err(Error::Limit); }
+        if dma.len() != SURVEY_POOL_SIZE { return Err(Error::Pool); }
+        run.start = now;
+        run.round += 1;
+        run.rx_limit = self.rx + 256;
+        run.sent = 2;
+        run.tuned = 0;
+        run.started = false;
+        self.state = State::Running;
+        let result = self.survey_next(io, dma, now);
+        if let Err(e) = result { self.fail(e); }
         result
     }
 
@@ -396,7 +428,7 @@ impl Startup {
                 .wrap_tx(1, &self.cmd[..len], &mut self.frame)
                 .map_err(|_| Error::Protocol)?;
             run.sent += 1;
-            let index = run.sent;
+            let index = run.sent + run.round;
             self.frame[5] = index as u8;
             return self.post(io, dma, Pipe::Init, index, n, now);
         }
@@ -441,7 +473,14 @@ impl Startup {
                         let word = |i| {
                             u32::from_le_bytes([head[i], head[i + 1], head[i + 2], head[i + 3]])
                         };
-                        if word(12) != 0xa001 || word(16) != 0xa001 || word(20) != 0 {
+                        if word(12) != wmi::SCAN_REQUEST || word(20) != 0 {
+                            return Err(Error::Protocol);
+                        }
+                        let scan = self.radio.scan_id();
+                        if word(16) != scan {
+                            if (scan - run.round as u32..scan).contains(&word(16)) {
+                                return Ok(());
+                            }
                             return Err(Error::Protocol);
                         }
                         match word(0) {
