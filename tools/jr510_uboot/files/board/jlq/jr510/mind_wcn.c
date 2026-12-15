@@ -1810,7 +1810,7 @@ static int wcn_glink_serve(ulong base, ulong size, bool serve, bool cfg, u8 *mac
 						}
 						if (snapshot && (!announced || snode || dnode != 1 ||
 						    (rx_asm_len != 32 + qlen && rx_asm_len != 32 + ALIGN(qlen, 4)) ||
-						    !storage_request(&peer, sport, qbody, qlen))) {
+						    !storage_request(&peer, snode, sport, qbody, qlen))) {
 							printf("WCN: storage refused id=%u bytes=%u wire=%u\n",
 							       qlen >= 7 ? get16(qbody + 3) : 0, qlen, rx_asm_len);
 							return -1;
