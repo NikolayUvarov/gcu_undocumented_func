@@ -627,8 +627,12 @@ U_BOOT_CMD(mind_trial, 1, 0, do_mind_trial, "verify the bench card's root loader
 #include "sd_radio.h"
 #include "sd_radio_tree.h"
 #endif
+#ifdef CONFIG_MIND_SD_WCN_TOUCH
+static int touch_missing(void);
+int mind_touch_setup(void);
+#endif
 #include "sd_autoboot.h"
-#ifdef CONFIG_MIND_SD_TOUCH
+#if defined(CONFIG_MIND_SD_TOUCH) || defined(CONFIG_MIND_SD_WCN_TOUCH)
 #include "sd_touch.h"
 #ifdef CONFIG_MIND_SD_RADIO_FILES
 #include <asm/unaligned.h>
@@ -796,7 +800,7 @@ int ft_board_setup(void *blob, struct bd_info *bd)
 		ret = reservation_error || boot_seed.state != 2 || modem_phase != WCN_OFF ? -1 :
 #endif
 		      sd_tree(blob, sd_stamp, ready, env_get("serial#"));
-#ifdef CONFIG_MIND_SD_TOUCH
+#if defined(CONFIG_MIND_SD_TOUCH) || defined(CONFIG_MIND_SD_WCN_TOUCH)
 		if (ret >= 0 && mind_touch_fixup(blob))
 			ret = -1;
 #endif
@@ -903,7 +907,7 @@ static void mind_info(void)
 		const char *args = node >= 0 ? fdt_getprop(fdt, node, "bootargs", NULL) : NULL;
 
 		printf("tree %08lx %s, %u bytes\n", mind_prev_fdt, compat ? compat : "?", fdt_totalsize(fdt));
-		if (!IS_ENABLED(CONFIG_MIND_SD_WCN) && !IS_ENABLED(CONFIG_MIND_SD_TOUCH) && args)
+		if (!IS_ENABLED(CONFIG_MIND_SD_TOUCH) && !IS_ENABLED(CONFIG_MIND_SD_WCN) && args)
 			printf("bootargs %.240s\n", args);
 	} else {
 		printf("tree at %08lx NOT FOUND: defaults\n", mind_prev_fdt);

@@ -13,3 +13,4 @@ $(obj)/rust_w7.o: $(srctree)/$(src)/rust_w7.prebuilt
 endif
 endif
 obj-$(CONFIG_MIND_SD_TOUCH) += mind_touch.o
+obj-$(CONFIG_MIND_SD_WCN_TOUCH) += mind_touch.o

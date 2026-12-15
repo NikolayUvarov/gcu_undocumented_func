@@ -179,6 +179,10 @@ static int do_mind_auto_sd(struct cmd_tbl *cmdtp, int flag, int argc, char *cons
 	boot_seed.state = 1;
 	if (seed_bind(&boot_seed, sd_root_hash, 1))
 		goto out;
+#ifdef CONFIG_MIND_SD_WCN_TOUCH
+	if (touch_missing() || mind_touch_setup())
+		printf("MIND SD: panel unavailable, touch disabled\n");
+#endif
 #ifdef CONFIG_MIND_SD_WCN
 	if (radio_start(env_get("serial#")) < 0) {
 		printf("MIND SD: modem start failed, restart required\n");
