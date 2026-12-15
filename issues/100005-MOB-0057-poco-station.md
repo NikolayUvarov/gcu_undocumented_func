@@ -55,6 +55,14 @@ On LEG9, 18fa3f88e passed 199 affected host cases after fast-test c42cef1af. The
 
 For an opt-in receive-only run after a UZ reply, check_power requests the current frequency and power settings with hardware acknowledgements disabled, then stops the vdev. It creates neither an HTT bank nor a peer. A diagnostic result never substitutes for the fresh power check during a join. Do not conflate the regulatory service bit, acceptance of a country, a target-reported power value, and a measurement of radiated power.
 
+At 966166983, both release targets built on LEG9. The branch passed 201 host cases after fast-test 83e375615. The additional probe case checks success, a missing reply and an excessive reported limit, always with hardware ACK disabled, followed by stop and no peer creation. On this transport-only branch the passive service does not call station_parts and the compiler reports that method and its queue as unused. The [station service](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/4c6757380/wcn_wifi/src/station_service.rs) is separate work under 100005-MOB-0065. These are host results only.
+
+### W8 passive power diagnostic (2026-12-15)
+
+The separate power8 Live build 1d78afc63 reached WMI READY with WMI management, peer confirmation and REGDB advertised. The POCO saw nine BSS and eight WPA2 CCMP candidates. Firmware acknowledged UZ with one 2.4 GHz rule and the probe requested a 5 dBm cap on channel 8. The 100-byte TPC header reported 2447 MHz, mode 1 and zero chains, rates, regulatory power and limit. The driver returned Transport. This trace does not identify the trailing array and is insufficient for transmit permission.
+
+The transport now reports the fixed and total lengths, pdev, flags, rate table tag and length, refusal reason and stop acknowledgement. No rate or packet contents are logged. A missing, malformed or unrecognised table remains an error, as does an empty report. The next passive run must distinguish these cases before attributing the refusal to a particular firmware behaviour.
+
 ## Related
 
 [NET request](requests-NET.md), [receive diagnostics](100005-MOB-0052-poco-htt-receive.md), [radio](../idl/wlanfm.wit).
