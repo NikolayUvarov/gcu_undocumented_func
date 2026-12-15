@@ -2014,6 +2014,64 @@ static int wcn_ce_xfer(ulong pool, u32 index, const u8 *tx, u32 len)
 	return bytes;
 }
 
+/* Only the HTT version transaction owns CE1 and CE4. Keep both rings reserved until reset. */
+static int wcn_htt_version(ulong pool)
+{
+	const ulong rx = WCN_CE0 + 0x1000, tx = WCN_CE0 + 0x4000;
+	ulong rxring = pool + 1024, txring = pool + 2048;
+	ulong reply = pool + 49152, request = pool + 51200, start;
+	const u8 *p = (const u8 *)reply;
+	u32 n;
+
+	if (!htc_peer_ring(rd(rx), rd(rx + 4), rd(rx + 8), 32) ||
+	    !htc_peer_ring(rd(tx + 12), rd(tx + 16), rd(tx + 20), 256) ||
+	    rd(rx + 12) || rd(rx + 16) || rd(rx + 20) || rd(tx) || rd(tx + 4) || rd(tx + 8) ||
+	    rd(rx + 0x3c) || rd(rx + 0x40) || rd(rx + 0x44) || rd(rx + 0x48) ||
+	    rd(tx + 0x3c) || !rd(tx + 0x40) || rd(tx + 0x44) || rd(tx + 0x48)) {
+		printf("WCN: HTT refused CE1 count=%u wi=%u ri=%u CE4 count=%u wi=%u ri=%u\n",
+		       rd(rx + 8), rd(rx + 0x3c), rd(rx + 0x44),
+		       rd(tx + 20), rd(tx + 0x40), rd(tx + 0x48));
+		return -1;
+	}
+	writel(rxring, (void *)(rx + 0x0c));
+	writel(32, (void *)(rx + 0x14));
+	clrbits_le32(rx + 0x18, BIT(18));
+	writel(32, (void *)(rx + 0x50));
+	writel(txring, (void *)tx);
+	writel(32, (void *)(tx + 8));
+	clrsetbits_le32(tx + 0x18, BIT(17) | 0xffff, 256);
+	writel(32, (void *)(tx + 0x4c));
+	put32((u8 *)rxring, reply);
+	flush_dcache_range(rxring, rxring + 64);
+	writel(1, (void *)(rx + 0x40));
+	memcpy((void *)request, htt_version, sizeof(htt_version));
+	flush_dcache_range(request, request + 64);
+	put32((u8 *)txring, request);
+	put32((u8 *)txring + 8, sizeof(htt_version));
+	flush_dcache_range(txring, txring + 64);
+	writel(1, (void *)(tx + 0x3c));
+	start = get_timer(0);
+	while (rd(tx + 0x44) != 1 || rd(rx + 0x48) != 1) {
+		if (get_timer(start) >= 1000) {
+			printf("WCN: HTT timeout CE4=%u CE1=%u queued=%u\n",
+			       rd(tx + 0x44), rd(rx + 0x48), rd(rx + 0x3c));
+			return -1;
+		}
+		udelay(20);
+	}
+	invalidate_dcache_range(rxring, rxring + 64);
+	if (get32((u8 *)rxring) != reply || (get32((u8 *)rxring + 4) & 15))
+		return -1;
+	n = get16((u8 *)rxring + 8);
+	invalidate_dcache_range(reply, reply + WCN_CE_BUF);
+	if (!htt_reply(p, n)) {
+		printf("WCN: HTT unexpected len=%u ep=%u flags=%x type=%x\n", n, p[0], p[1], p[8]);
+		return -1;
+	}
+	printf("WCN: HTT version %u.%u CE4 to CE1\n", p[10], p[9]);
+	return 0;
+}
+
 /* One open credit, one channel, no association, no identifiers in the report. */
 static int wcn_passive(ulong pool, u32 rx, const u8 *mac, bool credit)
 {
@@ -2025,7 +2083,7 @@ static int wcn_passive(ulong pool, u32 rx, const u8 *mac, bool credit)
 	u32 tuned = 0;
 	ulong start = get_timer(0);
 
-	if (!mac || !wcn_unicast(mac))
+	if (!mac || !wcn_unicast(mac) || wcn_htt_version(pool))
 		return -1;
 	memcpy(station, wmi_station, sizeof(station));
 	memcpy(station + 28, mac, 6);
@@ -2201,6 +2259,8 @@ static int wcn_htc_probe(bool init, const u8 *mac, bool survey)
 			       get16(p + 10), get16(p + 12), limit);
 		} else {
 			printf("WCN: HTC service=%x ep=%u max=%u\n", service[i], p[13], get16(p + 14));
+			if (survey && i == 2 && (p[13] != 2 || get16(p + 14) < 4))
+				return -1;
 			if (i == 1) {
 				if (survey && get16(p + 14) < sizeof(wmi_init) - 8)
 					return -1;

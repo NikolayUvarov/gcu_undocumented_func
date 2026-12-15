@@ -68,6 +68,12 @@ static bool htc_credit_only(const u8 *p, u32 n, u8 ep)
 	       p[8] == 1 && p[9] == 4 && p[12] == ep;
 }
 
+static bool htt_reply(const u8 *p, u32 n)
+{
+	return n == 12 && p[0] == 2 && !(p[1] & 2) && get16(p + 2) == 4 &&
+	       !p[8] && (p[10] == 2 || p[10] == 3);
+}
+
 /* A credit may share a frame with an asynchronous event. Limit the endpoint to its one credit. */
 static bool survey_credit(const u8 *p, u32 n, bool *credit)
 {

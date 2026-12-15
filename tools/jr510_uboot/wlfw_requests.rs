@@ -78,6 +78,11 @@ fn main() {
         println!();
     }
     println!("}};");
+    let n = wmi_htt::encode_htt_ver_req(&mut req).unwrap();
+    let len = h.wrap_tx(2, &req[..n], &mut frame).unwrap();
+    println!("static const u8 htt_version[] = {{");
+    for byte in &frame[..len] { print!("0x{byte:02x},"); }
+    println!("\n}};");
     // Generate the three commands with the same one-credit endpoint as the phone.
     let mut radio = wmi_htt::WcnRadio::new();
     radio.service = Some(target);
