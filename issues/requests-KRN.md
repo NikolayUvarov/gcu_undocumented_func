@@ -204,6 +204,14 @@ Please number the kernel part of the RAM handoff alongside the WCN init grants. 
 
 The optional 5 MiB memshare client is distinct. No allocation for that service was observed in the saved W6 exchange. Leave it ungranted pending evidence.
 
+### JR510 grant details from the POCO C40 USB runs (2026-12-15)
+
+On the V13.0.17.0.RGFRUXM handset the same Live ISO after verified modem start reached MIND with 10 device nodes (formerly 4), no shared pages and uncached DMA. U-Boot now passes the six windows and `mind,modem-authenticated-v1` on `qcom,icnss` only for the opt-in staged boot. Verify the board, tuple and marker before launch. It records verifier success, not modem liveness. Keep the RPM and GLINK links unused in U-Boot. The [MOB results](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/4473f236a/issues/100005-MOB-0041-poco-c40-own-wifi.md#verified-modem-before-one-live-boot-and-isolated-storage-tests-2026-12-15) distinguish the MIND boot from radio tests in U-Boot.
+
+- For the passive diagnostic pass `qcom,icnss passive24` only with the six nodes and the private CE pool above, the scoped firmware endpoint and the two grants below. These slots are private to the child. No general shell or command endpoint is needed.
+- Slot 37 supplies exactly 6 MiB of read-only memory, two consecutive 3 MiB copies of this device's modem_fs1 and modem_fs2. Slot 38 supplies a separate contiguous 3 MiB noncoherent DMA region with one guard page at each end. Keep the transfer, guards and CE pool within ordinary RAM at or above 0xa2e00000 and below 4 GiB, clear of the retained log at 0xe0000000..0xe0400000. Validate disjointness from all reservations and the snapshot in the kernel. Keep live DMA quarantined until reset and clear volatile contents before reuse.
+- The [driver](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/b782f4bee/wcn_wifi/src/modem_ram.rs) allocates its own private 6 MiB writable copy. Reserve sufficient page quota. No writable input snapshot or eMMC grants. The probe with just those two copies and no service 34 received 28 beacons. Without service 14 no WLFW arrived in 35 s. With blank storage the modem failed to supply a valid WLAN address.
+
 ## POCO C40 Soter boot path review (MOB, 2026-12-14)
 
 **For** 100005-MOB-0042 and 100005-MOB-0041, roadmap H / 100005, MC-3.1, MC-12.1, MC-12.4. The U-Boot probe is on the MOB branch. Please number a KRN review of the minimum handoff for this specific JR510 firmware. Prefer a working authenticated modem handoff across EFI if it survives, with no new SMC facility. The survival test is open.
