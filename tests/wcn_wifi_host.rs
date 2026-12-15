@@ -1242,7 +1242,13 @@ fn channel_start_and_stop_require_firmware_responses_in_both_credit_orders() {
         if credit_first { assert_eq!(receive(&mut s, &mut io, &mut m, &EP0_CREDIT), State::Running); }
         assert_eq!(receive(&mut s, &mut io, &mut m, &roam_notice()), State::Running);
         for len in [164, 0] {
-            assert_eq!(receive(&mut s, &mut io, &mut m, &stop_stats(len)), State::Running);
+            let mut stats = stop_stats(len);
+            if len == 164 {
+                // Opaque counter bytes do not change how the report is framed.
+                stats[238] ^= 1;
+                stats[246] ^= 1;
+            }
+            assert_eq!(receive(&mut s, &mut io, &mut m, &stats), State::Running);
         }
         assert_eq!(s.radio.pop_event(), None);
         assert_eq!(receive(&mut s, &mut io, &mut m, &station_event(0x5002, 41, &[0; 4])), State::ChannelStopped);
@@ -1282,7 +1288,7 @@ fn station_rejects_foreign_stale_rejected_and_malformed_responses() {
     }
     let mut rejected = vec![ack.clone(), station_event(0x5002, 41, &[1, 0, 0, 0]), station_event(0x5002, 41, &[])];
     rejected.push(stop_stats(160));
-    for offset in [14, 72, 74, 238, 246, 250, 254] {
+    for offset in [14, 72, 74, 240, 242, 248, 250, 254, 258] {
         let mut event = stop_stats(164);
         event[offset] ^= 1;
         rejected.push(event);
