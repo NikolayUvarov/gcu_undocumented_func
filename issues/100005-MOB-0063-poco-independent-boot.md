@@ -22,6 +22,8 @@ The wired SD bench returns to stock fastboot on every restart. The host supplies
 
 On 2026-12-15 the operator read PM6125 SID 0 on the POCO under the previous SD trial U-Boot. Register 0x6046 was 0x80. At 18:03:07 UTC the raw seconds were 0x02b9e9b5 and at 18:03:10 UTC they were 0x02b9e9b8, with the low byte rechecked. These are counter values. The host model uses both readings to check calibration. Persistence across a reset remains to be measured.
 
+At `e34cf3453` all three U-Boot profiles built with their pins. The 31 host tests and the SD autoboot and WCN handoff checks passed. The generated frost DTB exercised both the USB-ready and the local-only paths. A separate host check with the init parser from `f509d3d43` accepted the handoff for A and B and rejected ROOT. A simulated fastboot session exercised the enrollment wrapper through the return to stock fastboot. Physical enrollment, restart and fallback still need separate results. The [first-start procedure](../tools/jr510_uboot/README.md#enrolled-microsd-boot-on-the-poco-c40-100005-mob-0063) includes recovery and relay checks.
+
 ## Related
 
 [SD trials](100005-MOB-0061-poco-sd-trial.md) · [Trial accounting](100005-MOB-0056-poco-trial.md) · [Live entropy](../issues-done/100005-MOB-0049-poco-boot-seed.done)
