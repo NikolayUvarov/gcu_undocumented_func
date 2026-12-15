@@ -14,6 +14,7 @@ pub enum Tpc {
     NoReply,
     BadHeader,
     MissingRates,
+    ZeroTail,
     BadArray,
     WrongTag,
     ExtraFields,
@@ -36,6 +37,11 @@ pub enum PowerStats {
     Timeout,
     Transport,
     BadReply,
+    Header,
+    Mask,
+    Other,
+    Partial,
+    Trailer,
     Empty,
     HalfDbm(u32),
 }
@@ -64,6 +70,8 @@ pub struct Check {
     pub stopped: bool,
     pub start_max_dbm: Option<i32>,
     pub start_tx_streams: Option<u32>,
+    pub start_rx_streams: Option<u32>,
+    pub start_mask: Option<u32>,
     pub tpc_services: Option<u8>,
     pub stats: PowerStats,
     pub stats_len: usize,
@@ -71,14 +79,16 @@ pub struct Check {
 
 impl Check {
     pub(super) fn start_report(&mut self, body: &[u8]) {
+        self.start_mask = Some(word(body, 16));
         self.start_tx_streams = Some(word(body, 28));
+        self.start_rx_streams = Some(word(body, 32));
         // Qualcomm reserves zero for an unspecified per-connection maximum.
         let dbm = word(body, 36) as i32;
         self.start_max_dbm = (dbm != 0).then_some(dbm);
     }
 
     fn empty_tpc(&self, ch: u8) -> bool {
-        matches!(self.tpc, Tpc::MissingRates | Tpc::NoPowerData)
+        matches!(self.tpc, Tpc::MissingRates | Tpc::NoPowerData | Tpc::ZeroTail)
             && self.pdev == Some(0) && self.frequency == 2407 + 5 * u32::from(ch) && self.mode == 1
             && self.chains == 0 && self.limit == 0 && self.rates == 0
     }
@@ -87,11 +97,12 @@ impl Check {
 // Keep ordinary replies in a single 256-byte system log write, even on the Live bench.
 impl core::fmt::Debug for Check {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "TPC={:?} stop={} len={}/{} tag={:?}/{} pdev={:?} UZ={:?}/{}/{} cap={} MHz={} mode={} gain={} reg={} lim={} chains={} rates={} flags={:x} ext={:?} tx={:?} max={:?} stat={:?}/{}",
+        write!(f, "TPC={:?} stop={} len={}/{} tag={:?}/{} p={:?} UZ={:?}/{}/{} cap={} MHz={} m={} g={} reg={} lim={} c={} n={} f={:x} ext={:?} tx={:?} rx={:?} mask={:?} max={:?} stat={:?}/{}",
             self.tpc, self.stopped, self.packet_bytes, self.tpc_length, self.rate_tag, self.rate_bytes,
             self.pdev, self.status, self.country_matches, self.rules_2g, self.cap_dbm, self.frequency,
             self.mode, self.gain_half_db, self.regulatory_half_dbm, self.limit, self.chains, self.rates, self.flags,
-            self.tpc_services, self.start_tx_streams, self.start_max_dbm, self.stats, self.stats_len)
+            self.tpc_services, self.start_tx_streams, self.start_rx_streams, self.start_mask, self.start_max_dbm,
+            self.stats, self.stats_len)
     }
 }
 
@@ -206,7 +217,15 @@ fn power_reply(packet: &[u8], channel: u8, dbm: u8, check: &mut Check) -> Result
         Ok(Some((tag, values))) => {
             check.rate_tag = Some(tag);
             check.rate_bytes = values.len();
-            if tag != wmi::TAG_ARRAY_BYTE { check.tpc = Tpc::WrongTag; return Err(Error::Transport); }
+            // W8B returned a trailing zero word in place of the required rate array.
+            if tag != wmi::TAG_ARRAY_BYTE {
+                check.tpc = if tag == 0 && values.is_empty() && packet.len() == 112 && head.len() == 100
+                    && check.regulatory_half_dbm == 0 && check.gain_half_db == 0 && check.flags == 0
+                    && check.limit == 0 && check.rates == 0 && check.chains == 0 {
+                    Tpc::ZeroTail
+                } else { Tpc::WrongTag };
+                return Err(Error::Transport);
+            }
             values
         }
         Ok(None) => { check.tpc = Tpc::MissingRates; return Err(Error::Transport); }
@@ -233,13 +252,15 @@ fn stats_reply(packet: &[u8], len: &mut usize) -> PowerStats {
     let Ok(Some((70, head))) = iter.next_tlv() else { return PowerStats::BadReply; };
     let Ok(Some((wmi::TAG_ARRAY_BYTE, data))) = iter.next_tlv() else { return PowerStats::BadReply; };
     *len = data.len();
-    if head.len() != 56 || word(head, 0) != PDEV_ONLY || head[8..44].iter().any(|&x| x != 0)
-        || !matches!(word(head, 44), 0 | 0x80000001) || word(head, 48) != 0 { return PowerStats::BadReply; }
-    if iter.next_tlv() != Ok(Some((544, &[0; 4][..]))) { return PowerStats::BadReply; }
+    if head.len() != 56 { return PowerStats::Header; }
+    if word(head, 0) != PDEV_ONLY { return PowerStats::Mask; }
+    if head[8..44].iter().any(|&x| x != 0) || word(head, 48) != 0 { return PowerStats::Other; }
+    if !matches!(word(head, 44), 0 | 0x80000001) { return PowerStats::Partial; }
+    if iter.next_tlv() != Ok(Some((544, &[0; 4][..]))) { return PowerStats::Trailer; }
     for _ in 0..3 {
-        if iter.next_tlv() != Ok(Some((wmi::TAG_ARRAY_STRUCT, &[][..]))) { return PowerStats::BadReply; }
+        if iter.next_tlv() != Ok(Some((wmi::TAG_ARRAY_STRUCT, &[][..]))) { return PowerStats::Trailer; }
     }
-    if iter.next_tlv() != Ok(None) { return PowerStats::BadReply; }
+    if iter.next_tlv() != Ok(None) { return PowerStats::Trailer; }
     match word(head, 4) {
         0 if data.is_empty() => PowerStats::Empty,
         1 if data.len() >= 28 => PowerStats::HalfDbm(word(data, 24)),
@@ -467,5 +488,25 @@ mod tests {
         packet[108] = 16;
         assert_eq!(power_reply(&packet[..n-4], 8, 5, &mut check), Err(Error::Transport));
         assert_eq!(check.tpc, Tpc::BadArray);
+    }
+
+    #[test]
+    fn zero_tag_never_confirms_power_or_masks_an_unexpected_shape() {
+        let mut packet = [0; 120];
+        let mut head = [0; 100];
+        head[4..8].copy_from_slice(&2447u32.to_le_bytes());
+        head[8] = 1;
+        let mut w = WmiWriter::new(&mut packet, TPC).unwrap();
+        w.tlv(37, &head).unwrap().tlv(0, &[]).unwrap().tlv(17, &[]).unwrap();
+        for (len, pos, value) in [(116, 0, 1), (112, 104, 1), (112, 12, 1), (112, 16, 2),
+            (112, 24, 1), (112, 28, 1), (112, 32, 1), (112, 36, 1), (112, 40, 1), (112, 48, 1),
+            (112, 110, 1), (116, 108, 4)] {
+            let mut altered = packet;
+            altered[pos] = value;
+            let mut check = Check::default();
+            assert!(power_reply(&altered[..len], 8, 5, &mut check).is_err());
+            assert!(!check.empty_tpc(8));
+            assert_ne!(check.tpc, Tpc::Confirmed);
+        }
     }
 }
