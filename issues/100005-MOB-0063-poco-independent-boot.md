@@ -26,4 +26,4 @@ At `e34cf3453` all three U-Boot profiles built with their pins. The 31 host test
 
 ## Related
 
-[SD trials](100005-MOB-0061-poco-sd-trial.md) · [Trial accounting](100005-MOB-0056-poco-trial.md) · [Live entropy](../issues-done/100005-MOB-0049-poco-boot-seed.done)
+[SD trials](../issues-done/100005-MOB-0061-poco-sd-trial.done) · [Trial accounting](100005-MOB-0056-poco-trial.md) · [Live entropy](../issues-done/100005-MOB-0049-poco-boot-seed.done)
