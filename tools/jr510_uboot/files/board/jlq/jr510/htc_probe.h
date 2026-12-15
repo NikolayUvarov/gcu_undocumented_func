@@ -68,6 +68,37 @@ static bool htc_credit_only(const u8 *p, u32 n, u8 ep)
 	       p[8] == 1 && p[9] == 4 && p[12] == ep;
 }
 
+/* A credit may share a frame with an asynchronous event. Limit the endpoint to its one credit. */
+static bool survey_credit(const u8 *p, u32 n, bool *credit)
+{
+	u32 off;
+	bool next = *credit;
+
+	if (n < 8 || n > 2048 || p[0] != 1 || get16(p + 2) != n - 8)
+		return false;
+	if (!(p[1] & 2))
+		return true;
+	if (p[4] < 4 || p[4] > n - 8)
+		return false;
+	for (off = n - p[4]; off < n; ) {
+		u32 len;
+
+		if (n - off < 4)
+			return false;
+		len = p[off + 1];
+		if (len > n - off - 4)
+			return false;
+		if (p[off] == 1) {
+			if (next || len != 4 || p[off + 4] != 1 || p[off + 5] != 1)
+				return false;
+			next = true;
+		}
+		off += 4 + len;
+	}
+	*credit = next;
+	return true;
+}
+
 /* Only a matching, successful completion may finish the single passive request. */
 static int survey_event(const u8 *p, u32 n, u32 *beacons)
 {
@@ -104,8 +135,13 @@ static int survey_event(const u8 *p, u32 n, u32 *beacons)
 			(*beacons)++;
 		return 0;
 	}
-	/* PDEV channel information carries no scan completion. */
-	return id == 0x4002 && get16(p + 14) == 38 ? 0 : -1;
+	/* Other well-framed notifications cannot complete a survey or supply a beacon. */
+	for (u32 off = 12; off < end; ) {
+		if (end - off < 4 || (get16(p + off) & 3) || get16(p + off) > end - off - 4)
+			return -1;
+		off += 4 + get16(p + off);
+	}
+	return 0;
 }
 
 #endif
