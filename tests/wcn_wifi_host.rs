@@ -564,7 +564,9 @@ fn begin_survey() -> (Startup, Bank, Memory) {
             assert_eq!(frame[72], 0x31);
             assert_eq!(frame[80], 4);
             assert_eq!(frame[84], 1);
-            assert_eq!(frame[132..140], [255,255,255,255,255,255,0,0]);
+            assert_eq!(frame[120..136], [108,9,0,0,133,9,0,0,143,9,0,0,158,9,0,0]);
+            assert_eq!(frame[136..144], [0,0,19,0,8,0,19,0]);
+            assert_eq!(frame[144..152], [255,255,255,255,255,255,0,0]);
         }
     }
     assert!(s.radio.scanning);
