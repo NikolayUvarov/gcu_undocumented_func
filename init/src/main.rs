@@ -873,7 +873,14 @@ impl Init {
         })
     }
 
+    // MOB-0060: the bench cable has one owner and one protocol for the entire boot.
+    fn jr510_usb_net(&self) -> bool {
+        option_env!("MIND_POCO_USB_NET") == Some("1") && self.nodes.jr510.dwc2_gadget_ready
+            && self.nodes.jr510.dwc2.is_some() && !self.link_word("uart")
+    }
+
     fn wired_cards(&self) -> [Option<&'static str>; 2] {
+        if self.jr510_usb_net() { return [self.present("usb_serial").then_some("usb_serial"), None]; }
         let mut result = [None; 2]; let mut count = 0;
         for name in ["virtio_net", "virtio_net#1", "rtl8168", "rtl8168#1", "sun8i_emac", "a733_gmac"] {
             if self.plans[Self::index(name).unwrap()].is_some() && count < result.len() { result[count] = Some(name); count += 1; }
@@ -1285,6 +1292,7 @@ impl Init {
                 // line is the phone itself on the PC's cable: the DWC2's one range in SLOT_DEV0, halted first; a DMA region
                 // below 4 GiB in SLOT_MEM; no interrupt (polled); the serial number the mark gives, for the PC.
                 let gadget = self.nodes.jr510.dwc2.filter(|_| self.nodes.jr510.dwc2_gadget_ready && !self.running(service_index("usb_host")));
+                if self.jr510_usb_net() && gadget.is_none() { return Err(Error::NotFound); }
                 if let Some(node) = gadget {
                     let bar = minted.mint(PLATFORM_MMIO, node, 0)?;
                     if !hardware::halt_dwc2(bar) {
@@ -1298,7 +1306,12 @@ impl Init {
                     let serial = self.nodes.jr510.serial();
                     let _ = core::fmt::Write::write_str(&mut args, jr510_nodes::DWC2.compatible[0]);
                     if !serial.is_empty() { let _ = core::fmt::Write::write_fmt(&mut args, format_args!(" serial={}", serial)); }
-                    mind::println!("[INIT] JR510 DWC2 NODE {} AT 30740000 FOR THE DEVICE ROLE, THE LINK'S LINE: HALTED; U-BOOT'S PHY AND CLOCK; POLLED", node);
+                    if self.jr510_usb_net() {
+                        let _ = core::fmt::Write::write_str(&mut args, " usb-net");
+                        mind::println!("[INIT] JR510 DWC2 NODE {} FOR USB ETHERNET, LINK OFF", node);
+                    } else {
+                        mind::println!("[INIT] JR510 DWC2 NODE {} AT 30740000 FOR THE DEVICE ROLE, THE LINK'S LINE: HALTED; U-BOOT'S PHY AND CLOCK; POLLED", node);
+                    }
                 } else {
                     if !self.running(service_index("usb_host")) { return Err(Error::NotFound); }
                     grants.add(SLOT_DEV0, self.badged(&mut minted, "usb_host", mind::usb::BADGE_SERIAL)?, CLIENT);
@@ -1315,6 +1328,7 @@ impl Init {
                 grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
             }
             "link" => {
+                if self.jr510_usb_net() { return Err(Error::NotFound); }
                 let line = if self.link_word("uart") { "uart_serial" } else { "usb_serial" };
                 if !self.running(service_index(line)) { return Err(Error::NotFound); }
                 self.lend(&mut grants, SLOT_DEV0, line)?;

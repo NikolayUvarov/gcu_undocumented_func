@@ -186,3 +186,28 @@ The board operation `oem board:live-modem` runs once, with the previous bootload
 After building, run `bash tools/jr510_uboot/check-wcn-handoff.sh "$work"` on the host. It reads the actual compiled board tree, exercises refusal paths and passes the resulting tree to MIND's Rust parser and driver checks.
 
 For an independent U-Boot passive probe, the EFS argument of `mind_wcn passive24` accepts `none` (neither service), `mem` (MEMSHARE only), `blank` (zeroed RMTFS only), or `snapshot` (private RAM copy at the usual offset, RMTFS only). Use the verified WLAN pack and a fresh reset per experiment. The snapshot variant requires a locally checked private pack of exactly 0x3b00000 bytes for this handset. Append only the two 3 MiB images in fs1, fs2 order at offset 0x3500000. The diagnostic checks the storage request layout, peer, open clients and every sector range before handling a request. Keep the pack out of the repository and system images. Never start MIND after a probe in the same boot.
+
+## POCO USB Ethernet bench (100005-MOB-0060)
+
+Build the agent branch with `MIND_POCO_USB_NET=1 ARCH=aarch64 ./02_build.sh`.
+On the JR510 device handoff this dedicates the ACM to net.wit instead of the Link
+service for the entire boot. Omit the variable to restore Link. Use a staged Live
+boot with a pinned token-none endpoint. No phone flash or host forwarding rules
+are needed. Use a single phone per process.
+
+On the Linux bench, install the development headers for libslirp 4.7 and zlib.
+Build `cc -std=c11 -O2 tools/jr510_uboot/usb-net.c $(pkg-config --cflags --libs slirp zlib) -o /tmp/poco-net`.
+After checking the port, USB identity 31ef:4ee0 and product MIND Core link,
+run `/tmp/poco-net /dev/ttyACM0` as the unprivileged user with access to that port.
+The process ends on detach. Never run it on the normal serial Link image.
+
+Version 1 wraps one Ethernet frame (14–1514 bytes) between 7e flags with byte 01
+before the frame and little-endian IEEE CRC-32 over both after it. Escape 7e and
+7d with 7d followed by the byte XOR 20. Discard malformed records until a new flag.
+The host admits the bench MAC 02:4d:43:50:4f:01, DHCP, gateway ARP and TCP from
+10.0.2.15 to 37.140.216.52 port 443. DNS and host loopback forwarding are disabled.
+The handset checks TLS and the agent policy. This test measures wired transport only.
+
+Run the Rust framing tests with `rustc --edition=2021 --test tests/poco_usb_net_host.rs -o /tmp/poco-frame && /tmp/poco-frame`.
+Build the host filter test with the same compiler flags as the helper using
+`tests/poco_usb_filter_host.c` as the source, then run the resulting executable.
