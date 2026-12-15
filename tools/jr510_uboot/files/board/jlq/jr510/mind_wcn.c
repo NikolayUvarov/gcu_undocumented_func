@@ -2327,6 +2327,13 @@ static int wcn_htc_probe(bool init, const u8 *mac, bool survey)
 	return -1;
 }
 
+static bool wcn_active;
+
+bool mind_wcn_unused(void)
+{
+	return !wcn_active;
+}
+
 static int do_mind_wcn(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
 {
 	u64 b = SMEM_BASE_DEFAULT, s = SMEM_SIZE_DEFAULT;
@@ -2341,6 +2348,8 @@ static int do_mind_wcn(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 		return CMD_RET_FAILURE;
 	}
 	base = b;
+	if (*op && !dump && strcmp(op, "smem"))
+		wcn_active = true;
 	if (!strcmp(op, "rpm-open"))
 		return rpm_open() ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
 	if (!strcmp(op, "rpm-vote"))
