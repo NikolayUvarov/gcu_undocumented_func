@@ -12,6 +12,7 @@
 #include <command.h>
 #include <cpu_func.h>
 #include <efi_loader.h>
+#include <env.h>
 #include <lmb.h>
 #include <time.h>
 #include <vsprintf.h>
@@ -935,6 +936,8 @@ static void put64(u8 *p, u64 v)
 	put32(p + 4, (u32)(v >> 32));
 }
 
+#include "rmtfs_probe.h"
+
 /* RAM-only QMI RMTFS (service 14) responder: serves staged EFS copies from DRAM, never touches eMMC. */
 static void handle_rmtfs(const struct wcn_pipe *p, u16 lcid, u32 rnode, u32 rport, const u8 *qmi, u32 qlen)
 {
@@ -1488,8 +1491,9 @@ static void wlfw_configure(struct wlfw_pending *pending, u16 txn, bool mode)
 	put16(pending->data + 1, txn);
 }
 
-static int wcn_glink_serve(ulong base, ulong size, bool serve, bool cfg, u8 *mac, bool storage, bool memshare)
+static int wcn_glink_serve(ulong base, ulong size, bool serve, bool cfg, u8 *mac, bool storage, bool memshare, bool snapshot)
 {
+	struct storage_peer peer = { 0 };
 	struct wcn_pipe mp;
 	static struct wlfw_pending pending;
 	ulong desc, f0, f1, start, wlfw_at = 0, last_kick = 0;
@@ -1789,9 +1793,16 @@ static int wcn_glink_serve(ulong base, ulong size, bool serve, bool cfg, u8 *mac
 				} else if (qtype == QRTR_TYPE_DATA && serve) {
 					if (dport == PORT_SERVLOC)
 						handle_servloc(&mp, ipcrtr_lcid, snode, sport, qbody, qlen);
-					else if (storage && dport == PORT_RMTFS)
+					else if (storage && dport == PORT_RMTFS) {
+						if (snapshot && (!announced || snode || dnode != 1 ||
+						    (rx_asm_len != 32 + qlen && rx_asm_len != 32 + ALIGN(qlen, 4)) ||
+						    !storage_request(&peer, sport, qbody, qlen))) {
+							printf("WCN: storage refused id=%u bytes=%u wire=%u\n",
+							       qlen >= 7 ? get16(qbody + 3) : 0, qlen, rx_asm_len);
+							return -1;
+						}
 						handle_rmtfs(&mp, ipcrtr_lcid, snode, sport, qbody, qlen);
-					else if (memshare && dport == PORT_MEMSHARE)
+					} else if (memshare && dport == PORT_MEMSHARE)
 						handle_memshare(&mp, ipcrtr_lcid, snode, sport, qbody, qlen);
 					else if (dport == PORT_TFTP)
 						handle_tftp_rrq(&mp, ipcrtr_lcid, snode, sport, qbody, qlen);
@@ -2367,7 +2378,7 @@ static int do_mind_wcn(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 	if (!strcmp(op, "rpm-vote"))
 		return rpm_vote_all() ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
 	if (!strcmp(op, "glink"))
-		return wcn_glink_serve(base, s, false, false, NULL, false, false) ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
+		return wcn_glink_serve(base, s, false, false, NULL, false, false, false) ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
 	if (!strcmp(op, "serve") || !strcmp(op, "cfg") || !strcmp(op, "htc") ||
 	    !strcmp(op, "wmi") || !strcmp(op, "station") || survey) {
 		u8 addr[6];
@@ -2382,6 +2393,8 @@ static int do_mind_wcn(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 		bool storage = !shared && strcmp(variant, "none");
 		bool memshare = shared || (storage && !blank && !snapshot);
 
+		if (snapshot && env_get_hex("filesize", 0) != 0x3b00000)
+			return CMD_RET_USAGE;
 		if (cfg && (argc != 7 || strcmp(argv[2], "b3000000") ||
 			    strcmp(argv[3], "3dab74") || (storage && memshare && strcmp(argv[4], "b3500000")) ||
 			    strcmp(argv[5], "b3400000") || strcmp(argv[6], "66d8")))
@@ -2405,7 +2418,7 @@ static int do_mind_wcn(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 			wcn_bdf_size = hextoul(argv[6], NULL);
 			printf("WCN: staged bdwlan.bin at %#lx +%#lx\n", wcn_bdf_addr, wcn_bdf_size);
 		}
-		if (wcn_glink_serve(base, s, true, cfg, mac, storage, memshare))
+		if (wcn_glink_serve(base, s, true, cfg, mac, storage, memshare, snapshot))
 			return CMD_RET_FAILURE;
 		return htc && wcn_htc_probe(init, mac, survey) ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
 	}
