@@ -1,4 +1,4 @@
-"""Check the signed POCO touch trial release before installing the slot (100005-MOB-0043)."""
+"""Check the signed POCO panel and station trial before installing the slot (100005-MOB-0069)."""
 import argparse
 import hashlib
 from pathlib import Path
@@ -11,8 +11,8 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import release
 import sign_manifest
 
-# The POCO 51 table in 7b9e32d98. A separate thermal trial also used 51 and 66 for other services.
-ORDER = "b7437522f42d9db21845fd18446bf6f032922711d1e6164d8f35320c6879b99b"
+# Pin the order too, as unrelated branches can allocate the same handoff number.
+ORDER = "2022851ad54863b94d3375fe05322341919c96a9cf6460ab0d6d6d16fe7ef815"
 OMITTED = {"ata.elf", "ps2_kbd.elf", "rtl8168.elf", "rtw89_wifi.elf", "bcm_wifi.elf", "wlansim.elf"}
 LOADER = "EFI/BOOT/BOOTAA64.EFI"
 
@@ -21,13 +21,13 @@ def profile(revision):
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("expected a full commit hash")
     abi = subprocess.check_output(["git", "-C", ROOT, "show", revision + ":common/abi.rs"], text=True)
-    for name, value in (("BOOT_IMAGES", 66), ("BOOT_HANDOFF_VERSION", 51), ("ABI_VERSION", 47)):
+    for name, value in (("BOOT_IMAGES", 67), ("BOOT_HANDOFF_VERSION", 55), ("ABI_VERSION", 47)):
         if not re.search(rf"^pub const {name}: (?:usize|u32) = {value};$", abi, re.M):
             raise ValueError(f"expected {name} {value}")
     names = re.search(r"BOOT_FILES[^=]*=\s*\[(.*?)\];", abi, re.S)
     files = re.findall(r'"([\w-]+\.elf)"', names[1]) if names else []
     if hashlib.sha256("\n".join(files).encode()).hexdigest() != ORDER:
-        raise ValueError("POCO handoff 51 requires the ordered I2C, SPI, PMIC and touch image table")
+        raise ValueError("POCO handoff 55 requires the ordered panel and station image table")
     return files
 
 
@@ -51,8 +51,8 @@ def check(volume, revision, require_usb=False):
     missing = required.difference(names)
     if missing:
         raise ValueError("missing signed files: " + ", ".join(sorted(missing)))
-    if set(names).intersection(OMITTED | {"sunxi_ths.elf", "wcn_wifi.elf"}):
-        raise ValueError("unexpected service in the touch-only trial")
+    if set(names).intersection(OMITTED | {"sunxi_ths.elf", "unred.elf"}):
+        raise ValueError("unexpected service in the panel and station trial")
     for name, size, digest in entries:
         data = (volume / name).read_bytes()
         if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
@@ -70,6 +70,8 @@ def check(volume, revision, require_usb=False):
             build = revision[:12].encode()
             if build not in data or build + b"+CHANGES" in data or b"data/firmware/novatek" not in data:
                 raise ValueError("expected clean init for the selected touch build")
+            if b"station24" not in data:
+                raise ValueError("build with MIND_POCO_WCN_STATION=1 and no scan bench")
             if require_usb and b"usb-net" not in data:
                 raise ValueError("build with MIND_POCO_USB_NET=1")
     return len(required) - 2
@@ -85,4 +87,4 @@ if __name__ == "__main__":
         present = check(args.volume, args.revision, args.require_usb)
     except (OSError, ValueError, subprocess.CalledProcessError, release.ReleaseError) as e:
         parser.error(str(e))
-    print(f"POCO release checked: 51/66 ABI 47, loader, kernel and {present} required aarch64 services")
+    print(f"POCO release checked: 55/67 ABI 47, loader, kernel and {present} required aarch64 services")

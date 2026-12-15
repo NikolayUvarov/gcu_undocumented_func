@@ -391,3 +391,22 @@ fn sd_touch_preserves_both_slots_and_pmic_time_without_a_dsi_grant() {
         assert_eq!(n.touch_hz, panel.then_some(80_000_000));
     }
 }
+
+#[test]
+fn panel_and_station_require_independent_handoffs() {
+    let mut radio = jr510::WCN.map(|(c, base, len)| n(c, c, &[(base, len)]));
+    radio[5].host_ready = true;
+    let mut all = vec![ssi1(), gpio(), sd(), spmi()];
+    all.extend(radio);
+    let found = discover(&tree(ROOT, &all));
+    let wcn = Some([4, 5, 6, 7, 8, 9, 10]);
+    assert_eq!((found.ssi1, found.gpio, found.touch_hz), (Some(0), Some(1), Some(80_000_000)));
+    assert_eq!((found.wcn, found.refused_count), (wcn, 0));
+    all[9].host_ready = false;
+    let panel = discover(&tree(ROOT, &all));
+    assert_eq!((panel.touch_hz, panel.wcn), (Some(80_000_000), None));
+    all[9].host_ready = true;
+    all[0].panel = None;
+    let station = discover(&tree(ROOT, &all));
+    assert_eq!((station.touch_hz, station.wcn), (None, wcn));
+}

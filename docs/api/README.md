@@ -248,6 +248,8 @@ Handoff 47 adds `a733_gmac` after `sun8i_emac` (205-KRN-0352): 59 boot images, `
 
 Handoff 48 adds `spmi_pmic` and `pmic_keys`, the POCO C40's PMIC arbiter's service and its keys, after `sunxi_ir` and last before the shell (100005-KRN-0361): 61 images, `BootInfo` 1528 bytes. `spmi_pmic` serves `pmic.wit` 1.0 (100005-MOB-0030).
 
+The POCO panel and station trial (100005-MOB-0069) uses handoff 55 with 67 images, `BootInfo` of 1624 bytes and syscall ABI 47. The table ends with `pmic_keys`, `nvt_ts`, `wcn_wifi` and `shell`. Install loader, kernel and services together. The version check rejects mismatched handoffs. The signed release check also pins the table order. Build this trial with `MIND_POCO_WCN_STATION=1` and `MIND_POCO_USB_NET=1` and leave `MIND_POCO_SCAN_BENCH` unset. The radio requires its own private input and authorization. Missing radio input must leave touch usable.
+
 Handoff 54 (combined fast-test layout only) adds `sunxi_spi` and `spi_nor` after `axp_pmic` and `nvt_ts` after `pmic_keys` before `unred` and `wcn_wifi`. There are 68 images and `BootInfo` is 1640 bytes. The syscall ABI stays at 47. Replace loader and kernel together from the same signed slot.
 
 Handoff 52 (fast-test combination for 100005-KRN-0383) adds `wcn_wifi` before the shell. There are 65 images and `BootInfo` is 1592 bytes. The syscall ABI stays at 47. Replace loader and kernel together. The existing version check refuses an older handoff. The passive POCO C40 diagnostic requires an explicitly staged private input on a Live boot.

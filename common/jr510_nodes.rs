@@ -226,7 +226,7 @@ pub fn halt_dwc2(mut read: impl FnMut(usize) -> Option<u32>, mut write: impl FnM
     false
 }
 
-// Only the staged Live survey. The last range is private input consumed by init (100005-KRN-0383).
+// Private input, with Live or slot policy enforced by init. The last range is private input consumed by init (100005-KRN-0383).
 pub const WCN: [(&str, u64, u64); 7] = [
     ("qcom,rpm-msg-ram", 0x245f0000, 0x7000),
     ("qcom,smem", 0x88300000, 0x200000),

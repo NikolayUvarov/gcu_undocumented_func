@@ -1,4 +1,4 @@
-"""Exercise the offline POCO 51 release check without a board or firmware."""
+"""Exercise the offline POCO 55 release check without a board or firmware."""
 import hashlib
 import os
 import tempfile
@@ -19,7 +19,7 @@ class TouchRelease(unittest.TestCase):
         env = patch.dict(os.environ, {"MIND_KEYS": "", "MIND_ROOT_KEYS": ""})
         env.start()
         self.addCleanup(env.stop)
-        self.files = ["init.elf", *sorted(trial.OMITTED), "nvt_ts.elf"] + [f"fixture_{i}.elf" for i in range(58)]
+        self.files = ["init.elf", *sorted(trial.OMITTED), "nvt_ts.elf", "wcn_wifi.elf"] + [f"fixture_{i}.elf" for i in range(58)]
         expected = hashlib.sha256("\n".join(self.files).encode()).hexdigest()
         pin = patch.object(trial, "ORDER", expected)
         pin.start()
@@ -30,10 +30,10 @@ class TouchRelease(unittest.TestCase):
         self.loader.write_bytes(b"MZ".ljust(60, b"\0") + (64).to_bytes(4, "little") + b"PE\0\0d\xaa" + order)
         arm = b"\x7fELF\x02\x01".ljust(18, b"\0") + b"\xb7\0"
         for name in (set(self.files) - trial.OMITTED) | {"kernel.elf"}:
-            extra = self.commit[:12].encode() + b" data/firmware/novatek" if name == "init.elf" else b""
+            extra = self.commit[:12].encode() + b" data/firmware/novatek station24" if name == "init.elf" else b""
             (self.volume / name).write_bytes(arm + extra)
         self.sign()
-        abi = f"pub const BOOT_IMAGES: usize = 66;\npub const BOOT_HANDOFF_VERSION: u32 = 51;\npub const ABI_VERSION: u32 = 47;\npub const BOOT_FILES: [&str; 66] = {self.files};"
+        abi = f"pub const BOOT_IMAGES: usize = 67;\npub const BOOT_HANDOFF_VERSION: u32 = 55;\npub const ABI_VERSION: u32 = 47;\npub const BOOT_FILES: [&str; 67] = {self.files};"
         self.abi = abi.replace("'", '"')
 
     def sign(self):
@@ -44,13 +44,13 @@ class TouchRelease(unittest.TestCase):
             return trial.check(self.volume, self.commit, **kwargs)
 
     def test_slot_and_usb(self):
-        self.assertEqual(self.check(), 60)
+        self.assertEqual(self.check(), 61)
         with self.assertRaisesRegex(ValueError, "MIND_POCO_USB_NET"):
             self.check(require_usb=True)
         with (self.volume / "init.elf").open("ab") as f:
             f.write(b" usb-net")
         self.sign()
-        self.assertEqual(self.check(require_usb=True), 60)
+        self.assertEqual(self.check(require_usb=True), 61)
 
     def test_another_signed_loader_with_the_same_number(self):
         self.loader.write_bytes(self.loader.read_bytes().replace(b"nvt_ts.elf", b"sunxi_ths.elf"))
@@ -59,6 +59,17 @@ class TouchRelease(unittest.TestCase):
             self.check()
         self.abi = self.abi.replace("nvt_ts.elf", "sunxi_ths.elf")
         with self.assertRaisesRegex(ValueError, "ordered"):
+            self.check()
+
+    def test_missing_radio_and_passive_init(self):
+        init = self.volume / "init.elf"
+        init.write_bytes(init.read_bytes().replace(b"station24", b"passive24"))
+        self.sign()
+        with self.assertRaisesRegex(ValueError, "MIND_POCO_WCN_STATION"):
+            self.check()
+        (self.volume / "wcn_wifi.elf").unlink()
+        self.sign()
+        with self.assertRaisesRegex(ValueError, "missing signed files.*wcn_wifi"):
             self.check()
 
     def test_missing_or_changed(self):
