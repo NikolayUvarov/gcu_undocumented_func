@@ -18,7 +18,7 @@ Match the station's signal ordering in the bounded radio table. For a known BSSI
 
 ## Related
 
-- [100005-MOB-0045](../issues/100005-MOB-0045-jr510-wlan-stack.md), [station interface decision](requests-NET.md#poco-c40-wcn3990-station-boundary-mob-2026-12-14)
+- [100005-MOB-0045](../issues/100005-MOB-0045-jr510-wlan-stack.md), [station interface decision](../issues/requests-NET.md#poco-c40-wcn3990-station-boundary-mob-2026-12-14)
 
 ## Resolution
 
