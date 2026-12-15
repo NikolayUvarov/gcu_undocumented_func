@@ -300,3 +300,9 @@ Three U-Boot experiments on the same phone with the fs1/fs2 RAM input and no MEM
 The last image (SHA-256 `da5e969d34a72dab382f195ffe75ce3d577f89786181521a5610fb23f701a9c1`) used the dedicated modem link. OPEN used ports 9 and 10, ALLOC used 12, reads used 13, 14 and 15, RAM writes used 18, 22 and 83. These are observations, never a list of allowed ports. The C probe received passive frames only. No credentials, modem data or network identifiers are in the fixture.
 
 In a separate Live run (030634Z-mob41-efi-mind02) the same U-Boot authenticated the modem before MIND. This path carried no private storage. The 1ffac3d6f bench volume again reported ten device nodes, no shared pages, fresh boot entropy and a closed 14,054-byte kernel block after normal restart. The log still showed `wlan NOT STARTED: NO DEVICE` and `NoNetwork` from the enabled agent. This run does not establish a working MIND station, modem continuity after exit from firmware or any network update. The phone returned to stock fastboot.
+
+## Passive reception and concurrent MIND Link (2026-12-15)
+
+The 20261215T042540Z-mob41-w7-count01 run used 665788a5a on frost V13.0.17.0.RGFRUXM. U-Boot counted 19 beacons, 19 parsed frames and 9 distinct BSSIDs without overflowing the 32-entry table. The four-channel survey took 1330 ms. The earlier beacon counts are frame counts, not counts of distinct networks. The probe emitted neither addresses nor SSIDs.
+
+In a separate run, 20261215T040658Z-mob41-efi-mind03, U-Boot e421fcd90 authenticated the modem and staged the 1ffac3d6f Live bench with a fresh seed. The host opened CDC-ACM at high speed, ran `mindlink hello` and fetched 219 lines via `mindlink log` while the Effector service was retrying. Automatic restart yielded 486 lines in the two retained blocks. The log reports no wlan device and six failed connection attempts (NoNetwork). Neither the radio service nor a server heartbeat is established by this run.

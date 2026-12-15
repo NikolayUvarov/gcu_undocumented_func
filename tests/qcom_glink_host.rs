@@ -13,6 +13,10 @@ mod glink_rpm;
 #[path = "../qcom_ipc/src/rpm.rs"]
 mod rpm;
 
+#[path = "../wcn_wifi/src/power.rs"]
+mod power;
+mod qcom_ipc { pub(crate) use crate::{glink, glink_rpm, rpm, shm}; }
+
 use glink::{Event, Glink, JR510_IPCRTR_INTENTS};
 use rpm::{Kvp, Request, KEY_KHZ, KEY_SWEN, KEY_UV, KEY_VLVL, RES_CLK1, RES_LDOA, RES_RWCX, RES_RWMX, SET_ACTIVE, SET_SLEEP};
 use shm::{Doorbell, Fifo, Link, Shared};
@@ -515,4 +519,76 @@ fn jr510_backpressure_keeps_open_and_data_until_their_reply_fits() {
     assert_eq!(ap.poll_one(&mut link), Ok(Some(Event::Data { lcid: 1, len: 8 })));
     assert_eq!(link.rx.rx_avail(&link.shm), Some(0));
     assert_eq!(ap.poll_one(&mut link), Ok(None));
+}
+
+#[test]
+fn jr510_power_refuses_redirected_duplicate_and_stale_rpm_fifos_before_writing() {
+    for (off, value) in [(12, 0x1000), (24, 0x200), (16, 0x6f0), (4, 21), (0x204, 8), (0x904, 16)] {
+        let mut mem = build_jr510_rpm_ram();
+        mem.write32(if off < 32 { 0x6f00 + off } else { off }, value);
+        let before = mem.0.borrow().clone();
+        assert!(power::start(mem.clone_handle(), Bell::new(), || panic!("no polling")).is_err());
+        assert_eq!(*mem.0.borrow(), before);
+    }
+    for id in [glink_rpm::ID_AP2R, glink_rpm::ID_R2AP] {
+        let mut mem = build_jr510_rpm_ram();
+        mem.write32(0x6f04, 3);
+        mem.write32(0x6f20, id);
+        mem.write32(0x6f24, if id == glink_rpm::ID_AP2R { 0x200 } else { 0x900 });
+        mem.write32(0x6f28, 0x6f8);
+        assert_eq!(power::start(mem, Bell::new(), || panic!("no polling")), Err(power::Error::Layout));
+    }
+}
+
+#[test]
+fn jr510_active_sequence_requires_an_exact_positive_response_to_every_request() {
+    use power::Error;
+    let expected = [
+        (RES_RWCX, 0, KEY_VLVL, 256), (RES_RWMX, 0, KEY_VLVL, 256),
+        (RES_CLK1, 1, KEY_KHZ, 200000), (RES_CLK1, 0, KEY_KHZ, 75000),
+        (rpm::RES_IPA, 0, KEY_KHZ, 150000), (RES_LDOA, 8, KEY_UV, 640000),
+        (RES_LDOA, 16, KEY_UV, 1800000), (RES_LDOA, 17, KEY_UV, 1304000), (RES_LDOA, 23, KEY_UV, 3000000),
+    ];
+    for (fault, result) in [
+        (0, Ok(9)), (1, Err(Error::Refused(5))), (2, Err(Error::UnexpectedReply(5))),
+        (3, Err(Error::Timeout(5))), (4, Err(Error::UnexpectedReply(5))), (5, Err(Error::OpenTimeout)),
+    ] {
+        let mem = build_jr510_rpm_ram();
+        let f = glink_rpm::parse_toc(&mem).unwrap();
+        let (mut peer, _) = peer_link(mem.clone_handle(), f.tx, f.rx, glink_rpm::RPM_TX_RESERVE);
+        let mut model = Glink::<1024>::new(true);
+        model.start(&mut peer).unwrap();
+        let mut count = 0;
+        let mut ticks = 0;
+        let got = power::start(mem, Bell::new(), || {
+            ticks += 1;
+            assert!(ticks <= 6500);
+            if fault == 5 { return; }
+            match model.poll_one(&mut peer).unwrap() {
+                Some(Event::VersionReady { .. }) => {
+                    model.open_channel(&mut peer, rpm::CHANNEL_NAME.as_bytes()).unwrap();
+                }
+                Some(Event::Data { lcid, len }) => {
+                    let pkt = model.last_rx();
+                    let word = |i: usize| u32::from_le_bytes(pkt[i..i + 4].try_into().unwrap());
+                    let (kind, index, key, value) = expected[count];
+                    count += 1;
+                    let id = count as u32;
+                    assert_eq!((word(8), word(12), word(16), word(20)), (id, SET_ACTIVE, kind, index));
+                    assert_eq!(len, if key == KEY_KHZ { 40 } else { 52 });
+                    if len == 52 { assert_eq!((word(28), word(32), word(36)), (KEY_SWEN, 4, 1)); }
+                    assert_eq!((word(len - 12), word(len - 8), word(len - 4)), (key, 4, value));
+                    let bad = if id == 5 { fault } else { 0 };
+                    if bad == 3 { return; }
+                    let mut buf = [0; 64];
+                    let n = rpm::encode_response(if bad == 2 { 4 } else { id },
+                        if bad == 1 { Some(b"rejected") } else { None }, &mut buf).unwrap();
+                    model.send(&mut peer, lcid, &buf[..n + usize::from(bad == 4)]).unwrap();
+                }
+                _ => {}
+            }
+        });
+        assert_eq!(got, result);
+        assert_eq!(count, match fault { 0 => 9, 5 => 0, _ => 5 });
+    }
 }

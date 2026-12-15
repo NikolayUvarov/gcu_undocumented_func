@@ -42,13 +42,14 @@ MIND is MIT OR Apache-2.0 (CONTRIBUTING.md). No GPL code is copied into the tree
 - **Transport:** glink-rpm. The table at the RAM's end: magic `0x67727430` ("0trg"), a count, `{id, offset, size}` entries; `ap2r` (0x61703272) is the AP's TX FIFO and `r2ap` (0x72326170) its RX FIFO. Each FIFO is a tail word, a head word and `size` bytes of data after them; all accesses are 32-bit words, a message is padded to 8 bytes.
 - **GLINK on it** is intentless (no intents asked or given). The RPM's channel is `rpm_requests`.
 - **The message format is version 0**: the stock tree's `qcom,rpm-smd` node has no `reg`, so `rpm-smd.c` reads no "rev1" word and stays on v0. A request is `"req\0"`, its length, then `msg_id`, `set` (0 active, 1 sleep), resource type, resource id, data length, then key/length/value triples. The answer is `"req\0"`, a length, then `"msg#"`/4/`msg_id`, and an `"err\0"` record when refused.
-- **The votes**, each the stock kernel's own value:
+- **The stock settings** are listed below. The first JR510 driver boot uses the nine observed active requests only. No sleep request is part of this bring-up.
 
 | Resource | Keys and values | Why (stock source) |
 |---|---|---|
 | `rwcx` 0, `rwmx` 0, both sets | `swen` 1, `vlvl` 256 (NOM) | `subsys-pil-tz.c`, `pil_make_vote_for_qtang_cxmx` (`vdd_cx`/`vdd_mx` on S4/S5 level regulators) |
 | `clk1` 1 (SNOC), both sets | `KHz` 200000 | `qcom,qt_snoc-freq`; JLQ's `clk-smd-rpm.c`: bengal SNOC is bus clock 1 |
 | `clk1` 0 (CNOC), both sets | `KHz` 75000 | `qcom,qt_cnoc-freq`; bengal CNOC is bus clock 0 |
+| `ipa` 0 | `KHz` 150000 | Active before enabling the four LDOs, as on the handset |
 | `ldoa` 8 (vdd-cx-mx), both sets | `swen` 1, `uv` 640000 | `qcom,vdd-cx-mx-config = <640000 640000>` |
 | `ldoa` 16 (vdd-1.8-xo) | `swen` 1, `uv` 1800000 | icnss2's ADRASTEA default (no config in the tree) |
 | `ldoa` 17 (vdd-1.3-rfa) | `swen` 1, `uv` 1304000 | the same |
@@ -181,6 +182,12 @@ The driver loads the [pinned pair](../tools/jr510_uboot/README.md#poco-c40-wlan-
 The phone's 030142Z-mob41-w7-snapshot05 U-Boot trace has eleven MPSS OPENs. The unfiltered Rust service had eight slots, acknowledged unrelated channels and did not open the AP side of `glink_ssr`. Match the probe's two-channel ownership. The local side opens `IPCRTR`, reciprocates `glink_ssr` and consumes other proposals without binding them. No voice or cellular data service is started. The generic GLINK client remains available to other callers.
 
 The host model exercises that OPEN order with different local and remote IDs, duplicate ACKs, tied receive buffers, backpressure and fragment continuity. MIND's service reports a closed channel or a failed grant of receive buffers. After MPSS startup it waits up to 35 s for discovery, 10 s per subsequent WLFW phase, 10 s for the combined address exchange and 60 s total. Unrelated packets cannot restart these timers. Mission mode ends the boot deadline. Any error still requires reset and a new handoff. This is host coverage pending the KRN grant.
+
+### Active power requests and a separate W7 bench (2026-12-15)
+
+The former host-side list included five sleep requests and applied the IPA clock last. The driver now follows the nine active requests and their order observed in the working U-Boot diagnostic. It verifies the exact two freshly reset application FIFO ranges before access. A refused, malformed or missing acknowledgement stops the sequence. This changes no voltage from the on-device diagnostic and does not implement sleep.
+
+The earlier isolated bench af88057c9 ran MIND's unmodified Rust CE, HTC, HTT and WMI startup via a U-Boot adapter after C handled W4–W6. USB runs 044213Z and 044337Z reached HTT 3.109, returned 12 and 11 distinct BSSIDs, and reported no driver error. The second run reused boot_a. The adapter, private staging and bootloader cache management are specific to the bench. No init grants, radio service, WPA2, IP or server operation were exercised.
 
 ## Acceptance criteria
 
