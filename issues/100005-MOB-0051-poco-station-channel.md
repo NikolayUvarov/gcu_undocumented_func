@@ -21,3 +21,7 @@ Exercise a single start and stop on the existing station after one passive surve
 - [100005-MOB-0045](100005-MOB-0045-jr510-wlan-stack.md) for WMI-TLV wire references and the station boundary
 - [100005-MOB-0050](100005-MOB-0050-poco-repeated-survey.md) for CE3 reuse
 - 100005-KRN-0383, separate init review
+
+## Progress on 2026-12-15
+
+Both release targets built at 0998c8fd0 and all 76 WCN and QCOM tests passed. On device, bench 0c3454154 observed event 0x5001, tag 40, in a 60-byte HTC frame. The second run on 1a10f322c showed a 44-byte body, vdev zero, request zero, response type zero and status zero. The initial model required the 16-byte base layout. Keep its four checks for both the base layout and the observed 44-byte JR510 body. No other lengths or trailing TLVs are accepted. The two runs stopped before the stop command and returned to stock fastboot.
