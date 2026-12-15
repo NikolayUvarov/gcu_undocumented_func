@@ -15,6 +15,7 @@ use mind::{abi, nodes};
 mod ce;
 mod htc;
 mod jr510;
+mod modem_ram;
 mod replies;
 mod services;
 mod startup;
@@ -170,6 +171,13 @@ fn main(_info: &'static BootInfo) {
             return;
         }
     };
+    let ram = match modem_ram::check(table.as_slice(), survey, cap_info, |s| mind::mem::dma_physical(s).ok()) {
+        Ok(value) => value,
+        Err(e) => {
+            mind::println!("{} MODEM STORAGE REFUSED {:?}: NOT DRIVEN", TAG, e);
+            return;
+        }
+    };
     drop(table);
     if survey && (!has_ce || cap_info(SLOT_MEM) != (CAP_KIND_DMA, 0, startup::SURVEY_POOL_SIZE)) {
         mind::println!("{} PASSIVE SURVEY REQUIRES CE AND PRIVATE DMA: NOT DRIVEN", TAG);
@@ -186,7 +194,35 @@ fn main(_info: &'static BootInfo) {
         return;
     };
     let has_vfs = cap_info(SLOT_VFS).0 == CAP_KIND_ENDPOINT;
-    mind::println!("{} JR510 GRANTS VERIFIED (vfs={}, ce={}); STARTING W4 RPM VOTES", TAG, has_vfs, has_ce);
+    let mut pages;
+    let mut storage = if let Some(base) = ram {
+        if !has_vfs {
+            mind::println!("{} NO FIRMWARE SERVICE: NOT DRIVEN", TAG);
+            return;
+        }
+        let (Ok(snapshot), Ok(dma), Some(private)) = (
+            mind::mem::Mapping::new(modem_ram::SNAPSHOT),
+            Dma::map(modem_ram::TRANSFER),
+            mind::mem::Pages::new(modem_ram::PRIVATE_BYTES),
+        ) else {
+            mind::println!("{} MODEM RAM UNAVAILABLE: NOT DRIVEN", TAG);
+            return;
+        };
+        if dma.physical(0) != base as u64 {
+            mind::println!("{} MODEM DMA MOVED: NOT DRIVEN", TAG);
+            return;
+        }
+        pages = private;
+        let window = modem_ram::Transfer(CeMemory(dma));
+        let Some(copy) = qcom_ipc::rmtfs::Storage::new(snapshot.as_slice(), pages.as_mut_slice(), window) else {
+            mind::println!("{} MODEM RAM SHAPE REFUSED: NOT DRIVEN", TAG);
+            return;
+        };
+        Some(copy)
+    } else { None };
+    let backing = storage.as_mut().map(|s| s as &mut dyn services::ModemStorage);
+    let Ok(mut services) = services::Services::new(backing) else { return; };
+    mind::println!("{} JR510 GRANTS VERIFIED (vfs={}, ce={}, storage={}); STARTING W4 RPM VOTES", TAG, has_vfs, has_ce, ram.is_some());
 
     // W4: glink-rpm + RPM-SMD v0 votes.
     let Ok(mut rpm_link) = glink_rpm::open_link(MmioShared(rpm_ram), MmioBell { apcs: &apcs_mmio, bit: APCS_BIT_RPM_GLINK }) else {
@@ -288,8 +324,6 @@ fn main(_info: &'static BootInfo) {
         return;
     }
 
-    // No RMTFS advertisement until KRN grants the private snapshot and guarded modem window.
-    let Ok(mut services) = services::Services::new(None) else { return; };
     let servloc = ServLoc::jr510();
     let mut tftp_srv = TftpServer::jr510(FIRMWARE_VFS_PREFIX);
     let mut store = VfsStore;
