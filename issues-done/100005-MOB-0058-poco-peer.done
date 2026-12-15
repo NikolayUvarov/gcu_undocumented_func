@@ -1,0 +1,27 @@
+# 100005-MOB-0058 — POCO C40 local firmware peer mapping and teardown — done
+
+**Type:** driver · **Owner:** MOB · **Priority:** P1 · **Status:** done (2026-12-15) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-12.1, MC-12.3
+
+## Problem
+
+The station needs a peer recognized by the firmware. Posting a WMI command or getting a credit does not establish that HTT mapped the intended address.
+
+## Plan
+
+After one survey, explicitly opt into `passive24-peer`. Ask firmware to add and remove one local peer on idle vdev zero. Require the first HTT mapping for the selected candidate, then an unmap for exactly its ID. Stop after this exchange or require reset on failure. Do not issue a channel start, authentication, association, data transmission or key command.
+
+## Acceptance criteria
+
+- Check command framing, credit order, identity, stale traffic, timeout, DMA ownership and no link on the host.
+- Build both targets. Leave ordinary scans and other single-shot modes unchanged.
+- Obtain a matching log and timed return from a separate RAM-only POCO run. No addresses, identifiers, credentials or payloads in the log. Distinguish a local mapping from data delivery and association.
+
+## Related
+
+[Station](../issues/100005-MOB-0057-poco-station.md), [receive diagnostics](../issues/100005-MOB-0052-poco-htt-receive.md), [ath10k WMI-TLV and HTT wire layouts](../THIRD_PARTY.md).
+
+## Resolution
+
+At 85b2757d3 the driver built for both targets and 91 WCN and QCOM host tests plus four simulated station tests passed. The first host run on 902299e2e failed because it waited for a WMI message instead of posting the CE1 inbox. The first phone runs on 2655309d9 and f712e33f0 then detected an unexpected queued message. On b363b025f the second message was another mapping of the same address. The revised exchange accepts at most two distinct 11-bit IDs and requires each removal exactly once, in either order. Unexpected traffic or a timeout requires a reset.
+
+The separate KRN-0383 bench b76ce60d4 passed 49 WCN host tests. On the POCO, run 154542Z-mob58-04 heard eight BSS and selected a compatible candidate for the local check. The volume-matched MIND log confirmed both HTT mappings and both removals. The handset returned to stock fastboot after the timer and after log collection. The service never requested association, key installation or data transmission. The agent reported NoNetwork. No station connectivity or persistent update is claimed.
