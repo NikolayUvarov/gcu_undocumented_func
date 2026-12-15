@@ -31,6 +31,11 @@ pub enum Mode {
     Receive,
 }
 
+// Separate the first shell frame from the first RPM vote on the enrolled diagnostic only.
+pub fn panel_observation_ms(mode: Mode, private: bool) -> Option<usize> {
+    (private && mode == Mode::PowerCheck).then_some(6_000)
+}
+
 pub fn mode(args: &str) -> Option<Mode> {
     let mut selected = Mode::Ready;
     for arg in args.split_whitespace().filter(|a| a.starts_with("passive24") || a.starts_with("station")) {
