@@ -123,8 +123,8 @@ pub const ABI_VERSION: u32 = 46;
 // Handoff 47 adds a733_gmac after sun8i_emac; older image lists are refused (205-KRN-0352).
 // Handoff 48: `spmi_pmic` and `pmic_keys`, the POCO C40's PMIC arbiter's service and its keys, after `sunxi_ir` and last
 // before the shell (100005-KRN-0361), add two images.
-// Handoff 49 adds the POCO C40's wcn_wifi before the shell. Rebuild loader and kernel together (100005-KRN-0383).
-pub const BOOT_HANDOFF_VERSION: u32 = 49;
+// Handoff 53 adds the POCO C40's wcn_wifi before the shell. Rebuild loader and kernel together (100005-KRN-0383).
+pub const BOOT_HANDOFF_VERSION: u32 = 53;
 // BootInfo.boot_flags: BOOT_SAFE, a safe start asked at the bootloader (a key held), in which init ignores
 // data/services.txt (173-KRN-0036).
 pub const BOOT_SAFE: u32 = 1;
