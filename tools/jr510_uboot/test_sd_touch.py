@@ -75,7 +75,8 @@ set -eu
 shift 2
 if [[ -e "$HOME/restarted" ]]; then device=jr510; else device=frost; fi
 if [[ $1 == devices ]]; then
-    printf 'test012345\tfastboot\r\n'
+    if [[ $device == frost ]]; then label=fastboot; else label=${LABEL_USB:-Android Fastboot}; fi
+    printf 'test012345\t %s\r\n' "$label"
     [[ -z ${TWO:-} ]] || printf 'another\tfastboot\n'
     exit 0
 fi
@@ -107,9 +108,10 @@ esac
         return folder, result
 
     def test_wrapper(self):
-        folder, result = self.mock_run()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue((folder / "done").exists())
+        for label in ("fastboot", "Android Fastboot"):
+            folder, result = self.mock_run(LABEL_USB=label)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue((folder / "done").exists())
         for settings in ({"USB": "different"}, {"LIMIT": "0x20000000"}):
             folder, result = self.mock_run(**settings)
             self.assertNotEqual(result.returncode, 0)
