@@ -319,8 +319,9 @@ fn handshake(fail: &'static str, bad_mic: bool) {
     gtk.key[0] ^= 1;
     n = ap.group(&gtk, [9; 8], &mut buf).unwrap();
     s.eapol(8, &ethernet(&buf[..n]), &[6; 32], 8).unwrap();
-    assert!(s.install.is_some() && sent.borrow().len() == 5);
+    assert!(s.install.is_some() && sent.borrow().len() == 4);
     s.wmi_event(&installed(true, 0), 8).unwrap();
+    assert!(s.install.is_none() && sent.borrow().len() == 5);
     assert!(s.linked() && s.event().is_none());
     let end = management(frame::DEAUTHENTICATION, &[4, 0]);
     assert_eq!(s.wmi_event(&rx(8, &end), 9), Err(Error::Left));
