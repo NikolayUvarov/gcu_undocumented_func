@@ -38,3 +38,7 @@ The wired bench sends the radio inputs again before every Live session. The enro
   for local and USB cases. This does not establish the runtime grants.
 - The physical handset, its private binding, modem authentication and network
   were outside these host checks. The separate installation task is MOB-0067.
+- When the private SD profile and the separate Live input work meet,
+  a non-SD EFI invocation must not use the Live fallback. The private
+  profile now clears the input and seed and rejects that invocation.
+  The unbound template pin was regenerated after excluding the Live path.
