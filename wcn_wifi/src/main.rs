@@ -333,7 +333,19 @@ fn main(_info: &'static BootInfo) {
                             TAG, scratch.startup.radio.heard().len(), completed);
                         let candidates = scratch.startup.radio.heard().iter().filter(|b| wcn_wifi::station::supported(b)).count();
                         mind::println!("{} W7: {} WPA2 CCMP CANDIDATES, PASSIVE ONLY", TAG, candidates);
-                        if mode == startup::Mode::Receive {
+                        if mode == startup::Mode::Peer {
+                            let ap = scratch.startup.radio.heard().iter().filter(|b| wcn_wifi::station::supported(b))
+                                .min_by_key(|b| b.signal).map(|b| b.bssid);
+                            if scratch.startup.radio.pop_event() != Some(wmi_htt::RadioEvent::ScanDone) {
+                                mind::println!("{} W7: MISSING SCAN EVENT, RESET REQUIRED", TAG);
+                            } else if let Some(ap) = ap {
+                                if let Err(e) = scratch.startup.check_peer(&mut dev.io, &mut dev.memory, ap, mind::time::uptime_ms()) {
+                                    mind::println!("{} W7: LOCAL PEER CHECK REFUSED {:?}", TAG, e);
+                                }
+                            } else {
+                                mind::println!("{} W7: NO PEER CANDIDATE", TAG);
+                            }
+                        } else if mode == startup::Mode::Receive {
                             mind::println!("{} W7: HTT FULL REORDER {}", TAG, scratch.startup.radio.full_reorder);
                             if scratch.startup.radio.pop_event() != Some(wmi_htt::RadioEvent::ScanDone) {
                                 mind::println!("{} W7: MISSING SCAN EVENT, RESET REQUIRED", TAG);
@@ -359,6 +371,8 @@ fn main(_info: &'static BootInfo) {
                     startup::State::RxDone(r) =>
                         mind::println!("{} W7: HTT INDICATIONS {} COMPLETED {} DIX CANDIDATES {}, NO DELIVERY",
                             TAG, r.indications, r.completed, r.ethernet),
+                    startup::State::PeerReleased =>
+                        mind::println!("{} W7: LOCAL HTT PEER MAP AND UNMAP CONFIRMED, NO ASSOCIATION", TAG),
                     startup::State::ChannelStopped =>
                         mind::println!("{} W7: STATION CHANNEL START AND STOP CONFIRMED, NO ASSOCIATION", TAG),
                     startup::State::Failed(e) => mind::println!("{} W7: CE STOPPED {:?}, RESET REQUIRED", TAG, e),

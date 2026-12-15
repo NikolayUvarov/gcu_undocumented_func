@@ -17,6 +17,7 @@ pub const WMI_VDEV_STOP_CMDID: u32 = 0x0000_5006;
 pub const WMI_VDEV_DOWN_CMDID: u32 = 0x0000_5007;
 pub const WMI_VDEV_INSTALL_KEY_CMDID: u32 = 0x0000_5009;
 pub const WMI_PEER_CREATE_CMDID: u32 = 0x0000_6001;
+pub const WMI_PEER_DELETE_CMDID: u32 = 0x0000_6002;
 pub const WMI_PEER_ASSOC_CMDID: u32 = 0x0000_6005;
 pub const WMI_MGMT_TX_SEND_CMDID: u32 = 0x0000_7008;
 
@@ -435,6 +436,17 @@ pub fn station_vdev(mac: [u8; 6], out: &mut [u8]) -> Result<usize, Error> {
     fixed[12..18].copy_from_slice(&mac);
     let mut cmd = WmiWriter::new(out, WMI_VDEV_CREATE_CMDID)?;
     cmd.tlv(86, &fixed)?;
+    Ok(cmd.finish())
+}
+
+/// Add or remove one default peer on vdev zero. Neither command associates or sends a frame.
+pub fn station_peer(ap: [u8; 6], create: bool, out: &mut [u8]) -> Result<usize, Error> {
+    if ap[0] & 1 != 0 || ap == [0; 6] { return Err(Error::InvalidFrame); }
+    let mut fixed = [0u8; 16];
+    fixed[4..10].copy_from_slice(&ap);
+    let (id, tag, size) = if create { (WMI_PEER_CREATE_CMDID, 97, 16) } else { (WMI_PEER_DELETE_CMDID, 98, 12) };
+    let mut cmd = WmiWriter::new(out, id)?;
+    cmd.tlv(tag, &fixed[..size])?;
     Ok(cmd.finish())
 }
 

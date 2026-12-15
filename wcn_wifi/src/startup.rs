@@ -22,6 +22,7 @@ pub enum Mode {
     Ready,
     Survey,
     Repeat,
+    Peer,
     Channel(u8),
     Receive,
 }
@@ -33,6 +34,7 @@ pub fn mode(args: &str) -> Option<Mode> {
         selected = match arg {
             "passive24" => Mode::Survey,
             "passive24-repeat" => Mode::Repeat,
+            "passive24-peer" => Mode::Peer,
             "passive24-rx" => Mode::Receive,
             _ => {
                 let ch = arg.strip_prefix("passive24-tune=")?.parse::<u8>().ok()?;
@@ -70,6 +72,7 @@ pub enum State {
     Running,
     Ready,
     SurveyDone,
+    PeerReleased,
     ChannelStopped,
     RxDone(htt_receive::Report),
     Failed(Error),
@@ -191,6 +194,10 @@ enum Tune {
     Starting,
     Stop,
     Stopping,
+    Create([u8; 6]),
+    Mapping([u8; 6]),
+    Delete([u8; 6], u16),
+    Unmapping(u16),
 }
 
 struct Survey {
@@ -409,6 +416,38 @@ impl Startup {
         result
     }
 
+    /// One firmware-local peer on the idle station, with no channel start or over-the-air exchange.
+    pub fn check_peer(&mut self, io: &mut impl CeBus, dma: &mut impl Pool, bssid: u64, now: usize) -> Result<(), Error> {
+        if self.state != State::SurveyDone || self.pending.is_some() || !self.radio.can_rescan() {
+            return Err(Error::Busy);
+        }
+        let run = self.survey.as_mut().ok_or(Error::Busy)?;
+        if run.round != 0 || run.tune != Tune::Off || run.sent != 3 { return Err(Error::Busy); }
+        if dma.len() != SURVEY_POOL_SIZE || dma.base() != self.pool_base { return Err(Error::Pool); }
+        if self.radio.htt_version != (3, 109) || bssid == 0 || bssid == self.radio.mac || bssid >> 48 != 0
+            || bssid & (1 << 40) != 0 || !self.radio.heard().iter().any(|b| b.bssid == bssid)
+        {
+            return Err(Error::Peer);
+        }
+        Self::empty_inbox(io, 1)?;
+        let mut ap = [0; 6];
+        ap.copy_from_slice(&bssid.to_be_bytes()[2..]);
+        run.start = now;
+        run.rx_limit = self.rx + 16;
+        run.tune = Tune::Create(ap);
+        self.state = State::Running;
+        let result = self.survey_next(io, dma, now);
+        if let Err(e) = result { self.fail(e); }
+        result
+    }
+
+    fn empty_inbox(io: &mut impl CeBus, next: u32) -> Result<(), Error> {
+        for reg in [REG_CURRENT_SRRI, REG_SR_WR_INDEX, REG_DR_WR_INDEX, REG_CURRENT_DRRI] {
+            if io.read32(ce_base(1) + reg) != next { return Err(Error::Index); }
+        }
+        Ok(())
+    }
+
     /// Drain a bounded snapshot of CE1, leaving the HTT ring untouched until reset.
     pub fn check_receive(
         &mut self,
@@ -536,6 +575,13 @@ impl Startup {
         now: usize,
     ) -> Result<(), Error> {
         let run = self.survey.as_mut().ok_or(Error::Protocol)?;
+        // A WMI credit only releases a command slot. The HTT message must confirm the peer.
+        let inbox = match run.tune {
+            Tune::Mapping(_) => Some(1),
+            Tune::Unmapping(_) => Some(2),
+            _ => None,
+        };
+        if let Some(index) = inbox { return self.post(io, dma, Pipe::HttRx, index, 0, now); }
         if self.htc.credits(1) == 1 {
             let len = match (run.tune, run.sent) {
                 (Tune::Off, 0) => wmi::passive_channels(wmi::JR510_SURVEY, &mut self.cmd),
@@ -547,6 +593,16 @@ impl Startup {
                     )
                 }
                 (Tune::Off, 2) => self.radio.build_survey(now, &mut self.cmd),
+                (Tune::Create(ap), 3) => {
+                    Self::empty_inbox(io, 1)?;
+                    run.tune = Tune::Mapping(ap);
+                    wmi::station_peer(ap, true, &mut self.cmd)
+                }
+                (Tune::Delete(ap, id), 4) => {
+                    Self::empty_inbox(io, 2)?;
+                    run.tune = Tune::Unmapping(id);
+                    wmi::station_peer(ap, false, &mut self.cmd)
+                }
                 (Tune::Start(ch), 3) => {
                     run.tune = Tune::Starting;
                     wmi::passive_start(ch, &mut self.cmd)
@@ -778,7 +834,34 @@ impl Startup {
                 if header.endpoint_id != 2 || header.flags != 0 || header.payload_len as usize + htc::HEADER_SIZE != n {
                     return Err(Error::Protocol);
                 }
-                self.receiver.accept(dma, &pkt[htc::HEADER_SIZE..])?;
+                let payload = &pkt[htc::HEADER_SIZE..];
+                let run = self.survey.as_mut().ok_or(Error::Protocol)?;
+                match run.tune {
+                    Tune::Mapping(ap) => {
+                        if p.index != 1 || payload.len() != 12 || payload[..2] != [3, 0]
+                            || payload[4..10] != ap || payload[10..] != [0, 0]
+                        {
+                            return Err(Error::Protocol);
+                        }
+                        let id = u16::from_le_bytes([payload[2], payload[3]]);
+                        if id == u16::MAX { return Err(Error::Peer); }
+                        Self::empty_inbox(io, 2)?;
+                        run.tune = Tune::Delete(ap, id);
+                        return self.survey_next(io, dma, now);
+                    }
+                    Tune::Unmapping(id) => {
+                        if p.index != 2 || payload.len() != 4 || payload[..2] != [4, 0] || payload[2..] != id.to_le_bytes() {
+                            return Err(Error::Protocol);
+                        }
+                        Self::empty_inbox(io, 3)?;
+                        self.state = State::PeerReleased;
+                        self.pending = None;
+                        return Ok(());
+                    }
+                    Tune::Off => {}
+                    _ => return Err(Error::Protocol),
+                }
+                self.receiver.accept(dma, payload)?;
                 return self.receive_next(io, dma, now);
             }
             self.rx = p.index + 1;
