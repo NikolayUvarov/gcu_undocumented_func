@@ -26,3 +26,7 @@ config MIND_SD_WCN
 config MIND_SD_TOUCH
 	bool "POCO C40 personalized SD with touch"
 	depends on TARGET_JR510 && MIND_SD_AUTOBOOT && FASTBOOT_OEM_BOARD && !FASTBOOT_OEM_RUN && !FASTBOOT_CMD_OEM_CONSOLE
+
+config MIND_SD_RADIO_FILES
+	bool "Install only the three JR510 release files on a personalized touch card"
+	depends on MIND_SD_TOUCH

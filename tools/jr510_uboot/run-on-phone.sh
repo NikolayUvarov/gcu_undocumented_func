@@ -9,6 +9,7 @@
 #                       directory of the volume's files, or a MIND aarch64 disk image (.img)
 #   --modem-handoff FILE  start the pinned modem in RAM before a --stage --host-seed Live ISO (100005-MOB-0041)
 #   --wcn-input DIR    one private modem pair and two verified WLAN files for a passive Live survey
+#   --card-radio-files DIR    enrolled touch card and MOB-0067 boot_a, send three release artifacts and continue
 #   --card-touch DIR    already enrolled card and MOB-0066 boot_a, send only the verified Novatek files and continue
 #   --card-inspect      read the dedicated MIND card prefix through U-Boot and return to stock fastboot
 #   --card-provision BEFORE AFTER SHA256  replace only the checked MIND FAT on the test microSD
@@ -67,6 +68,7 @@ SOURCE="$1"; shift
 EFFECTOR_CONFIG=""
 CHECK_CATALOG=""
 CARD_MODE=""
+FIRMWARE=()
 CARD_RELAY=""
 CARD_STAY=0
 ROOT_EFI=""
@@ -80,7 +82,12 @@ while (($#)); do
     case "$1" in
         --card-stay) CARD_STAY=1; shift ;;
         --card-relay) CARD_RELAY="$(realpath "${2:?}")"; shift 2 ;;
-        --card-touch) [[ -z $CARD_MODE ]] || die "choose one card operation"; CARD_MODE=touch; TOUCH_FILES="$(realpath "${2:?}")"; shift 2 ;;
+        --card-touch|--card-radio-files)
+            [[ -z $CARD_MODE ]] || die "choose one card operation"
+            FIRMWARE=("$(realpath "${2:?}")")
+            CARD_MODE=touch
+            if [[ $1 == --card-radio-files ]]; then CARD_MODE=release; FIRMWARE+=(--radio); fi
+            shift 2 ;;
         --card-inspect) [[ -z $CARD_MODE ]] || die "choose one card operation"; CARD_MODE=inspect; shift ;;
         --card-provision)
             [[ -z $CARD_MODE ]] || die "choose one card operation"
@@ -132,8 +139,8 @@ if [[ -n $CARD_MODE ]]; then
     if [[ $CARD_MODE == boot || $CARD_MODE == enroll ]]; then
         [[ -f $ROOT_EFI ]] || die "missing card loader"
     fi
-    if [[ $CARD_MODE == touch ]]; then
-        python3 -IB "$HERE/touch_files.py" "$TOUCH_FILES" || die "missing verified Novatek pair"
+    if ((${#FIRMWARE[@]})); then
+        python3 -IB "$HERE/touch_files.py" "${FIRMWARE[@]}" || die "missing verified firmware"
     fi
     GADGET=60
     MINUTES=20
@@ -187,7 +194,7 @@ panel_device() {
     printf '%s' "${BASH_REMATCH[1]}"
 }
 fb() {
-    if [[ $CARD_MODE == touch && $1 != devices ]]; then
+    if [[ ${#FIRMWARE[@]} != 0 && $1 != devices ]]; then
         local device
         device="$(panel_device)" || return 1
         [[ -z $panel_serial || $panel_serial == "$device" ]] || return 1
@@ -265,7 +272,7 @@ say "waiting for the phone's lock"
 flock -w 3600 9 || die "the phone's lock was not free within an hour"
 say "lock taken; looking for the phone's fastboot (busid ${BUSID:-by its IDs})"
 wait_fastboot 60 frost || die "the phone is not in its fastboot. It needs hands: hold Power + Volume Down about 10 s, then run again"
-if [[ $CARD_MODE == touch ]]; then
+if ((${#FIRMWARE[@]})); then
     panel_serial="$(panel_device)" || die "expected exactly one stock handset"
     [[ $(var product) == frost ]] || die "unexpected stock handset"
 fi
@@ -348,7 +355,7 @@ if ((SWAP)); then
     say "the stock fastboot did not come back within $SWAP_MINUTES min: hands needed (Power + Volume Down about 10 s, the cable in)"
     exit 2
 fi
-if [[ $CARD_MODE == touch ]]; then
+if ((${#FIRMWARE[@]})); then
     serial="$(var serialno || true)"
     [[ -z $serial || $panel_serial == "$serial" ]] || die "inconsistent stock handset identity"
 fi
@@ -356,12 +363,12 @@ say "restarting"
 fb reboot 2>&1 | tr -d '\r' | tee -a "$OUT_LOG"
 started=$SECONDS
 record "minutes=$MINUTES" "uboot=${UBOOT:-}" "stage=$STAGE"
-if [[ $CARD_MODE == touch ]]; then
-    wait_fastboot 120 jr510 || die "no panel window, check current firmware and SD boot"
-    [[ $(panel_device) == "$panel_serial" ]] || die "not the matching JR510 panel session"
-    printf '%s' "$panel_serial" | python3 -IB "$HERE/touch_files.py" "$TOUCH_FILES" --send "$FASTBOOT" ||
-        die "panel transfer refused"
-    say "verified both panel files on the card and requested continuation into MIND"
+if ((${#FIRMWARE[@]})); then
+    wait_fastboot 120 jr510 || die "no firmware window, check current firmware and SD boot"
+    [[ $(panel_device) == "$panel_serial" ]] || die "not the matching JR510 firmware session"
+    printf '%s' "$panel_serial" | python3 -IB "$HERE/touch_files.py" "${FIRMWARE[@]}" --send "$FASTBOOT" ||
+        die "firmware transfer refused"
+    say "verified the firmware files on the card and requested continuation into MIND"
     exit 0
 fi
 wait_gone 90 || say "the phone did not leave fastboot within 90 s"

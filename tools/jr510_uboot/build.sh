@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds U-Boot for the POCO C40 (JLQ JR510) and the boot image its bootloader starts from boot_a (100005-MOB-0027).
-# Usage: tools/jr510_uboot/build.sh [--out <dir>] [--work <dir>] [--no-check] [--sd-trial | --sd-autoboot ROOT.EFI | --sd-touch ROOT.EFI | --sd-wcn ROOT.EFI --radio-pin FILE]
+# Usage: tools/jr510_uboot/build.sh [--out <dir>] [--work <dir>] [--no-check] [--sd-trial | --sd-autoboot ROOT.EFI | --sd-touch ROOT.EFI | --sd-radio-install ROOT.EFI | --sd-wcn ROOT.EFI --radio-pin FILE]
 #   --out <dir>   where u-boot.bin and uboot-jr510.img go (default: dist/jr510)
 #   --work <dir>  where the U-Boot sources are fetched and built (default: ~/.cache/mind/jr510-uboot)
 #   --no-check    do not compare u-boot.bin's SHA-256 with the one recorded below (a new toolchain, a changed patch)
@@ -28,16 +28,18 @@ AUTO_ROOT=""
 RADIO=0
 PIN=""
 TOUCH=0
+INSTALL=0
 while (($#)); do
     case "$1" in
         --out) OUT="$(realpath -m "${2:?--out <dir>}")"; shift 2 ;;
         --work) WORK="$(realpath -m "${2:?--work <dir>}")"; shift 2 ;;
         --no-check) CHECK=0; shift ;;
         --sd-trial) SD_TRIAL=1; shift ;;
-        --sd-autoboot|--sd-touch|--sd-wcn)
+        --sd-autoboot|--sd-touch|--sd-radio-install|--sd-wcn)
             [[ -z $AUTO_ROOT ]] || { echo "Choose only one SD profile" >&2; exit 1; }
             [[ $1 != --sd-wcn ]] || RADIO=1
             [[ $1 != --sd-touch ]] || TOUCH=1
+            if [[ $1 == --sd-radio-install ]]; then TOUCH=1; INSTALL=1; fi
             AUTO_ROOT="$(realpath "${2:?missing ROOT.EFI}")"
             shift 2 ;;
         --radio-pin) PIN="${2:?missing private radio pin}"; shift 2 ;;
@@ -68,6 +70,9 @@ elif [[ -n $PIN ]]; then
     exit 1
 elif ((TOUCH)); then
     UBOOT_SHA256="2b9f1dd84f51537f708afb2b3bb697c02d242e6121b659f6f127b5e1fc16cdc7"
+fi
+if ((INSTALL)); then
+    UBOOT_SHA256="63eb58d0507f5f8cae833627d7e1165f33c13b7b80cef2e38bb055119a451f24"
 fi
 SRC="$WORK/src"
 BUILD="$WORK/build"
@@ -119,6 +124,9 @@ if ((SD_TRIAL)); then
     elif ((TOUCH)); then
         "$SRC/scripts/config" --file "$BUILD/.config" -e MIND_SD_TOUCH -d FASTBOOT_OEM_RUN \
             -d FASTBOOT_CMD_OEM_CONSOLE --set-val FASTBOOT_BUF_SIZE 0x3A000
+    fi
+    if ((INSTALL)); then
+        "$SRC/scripts/config" --file "$BUILD/.config" -e MIND_SD_RADIO_FILES --set-val FASTBOOT_BUF_SIZE 0x302E000
     fi
     make -s -C "$SRC" O="$BUILD" CROSS_COMPILE="$CROSS" olddefconfig
 fi
@@ -176,7 +184,18 @@ elif grep -q '^CONFIG_MIND_SD_WCN=y' "$BUILD/.config"; then
 fi
 if ((TOUCH)); then
     grep -qx 'CONFIG_MIND_SD_TOUCH=y' "$BUILD/.config"
-    grep -iqx 'CONFIG_FASTBOOT_BUF_SIZE=0x3a000' "$BUILD/.config"
+    if ((INSTALL)); then
+        grep -qx 'CONFIG_MIND_SD_RADIO_FILES=y' "$BUILD/.config"
+        grep -iqx 'CONFIG_FASTBOOT_BUF_SIZE=0x302e000' "$BUILD/.config"
+        grep -aq 'radio-files' "$BUILD/u-boot.bin"
+        if grep -aEq 'mind_(emmc_ro|wcn|tee|rpmb)|touch-files|live-modem|sd-enroll' "$BUILD/u-boot.bin"; then
+            echo "Unexpected diagnostic command in the file installer" >&2
+            exit 1
+        fi
+        if grep -Eq '^CONFIG_(MIND_SD_WCN|FASTBOOT_OEM_RUN|FASTBOOT_CMD_OEM_CONSOLE)=y' "$BUILD/.config"; then exit 1; fi
+    else
+        grep -iqx 'CONFIG_FASTBOOT_BUF_SIZE=0x3a000' "$BUILD/.config"
+    fi
     grep -aq 'novatek,NVT-ts-spi' "$BUILD/u-boot.bin"
 elif grep -q '^CONFIG_MIND_SD_TOUCH=y' "$BUILD/.config"; then
     echo "Unexpected touch provisioning mode" >&2
