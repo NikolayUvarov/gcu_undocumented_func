@@ -277,7 +277,7 @@ fn tftp_serves_wlanmdsp_slice_with_options_and_refuses_writes_and_traversal() {
     assert_eq!(srv.handle_listen(&mut fs, 4096, 0, 99, &missing, &mut tx_buf, || 0x4200, |_, _, _, _| {}), Outcome::Refused(ERR_NOT_FOUND));
 }
 
-mod qcom_ipc { pub(crate) use crate::qrtr; }
+mod qcom_ipc { pub(crate) use crate::{qrtr, rmtfs, servloc, tftp}; }
 #[path = "../wcn_wifi/src/replies.rs"]
 mod replies;
 
@@ -349,4 +349,194 @@ fn jr510_short_read_and_backpressure_do_not_report_eof_or_overwrite_data() {
     });
     assert_eq!(outcome, Outcome::Refused(ERR_NOT_FOUND));
     assert!(error && !srv.has_session(4100));
+}
+
+#[path = "../qcom_ipc/src/rmtfs.rs"]
+mod rmtfs;
+
+const BASE: u32 = 0x90000000;
+struct SharedWindow(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
+impl rmtfs::Window for SharedWindow {
+    fn base(&self) -> u64 { BASE as u64 }
+    fn len(&self) -> usize { self.0.borrow().len() }
+    fn read(&self, off: usize, dst: &mut [u8]) { dst.copy_from_slice(&self.0.borrow()[off..off + dst.len()]); }
+    fn write(&mut self, off: usize, data: &[u8]) { self.0.borrow_mut()[off..off + data.len()].copy_from_slice(data); }
+}
+
+fn request(mid: u16, fields: &[(u8, &[u8])]) -> Vec<u8> {
+    let mut buf = vec![0; 512];
+    let mut w = TlvWriter::new(&mut buf, MsgType::Request, 42, mid).unwrap();
+    for (tag, data) in fields { w.bytes(*tag, data).unwrap(); }
+    let n = w.finish().unwrap();
+    buf.truncate(n);
+    buf
+}
+
+fn io(cid: u32, dir: u8, vectors: &[[u32; 3]]) -> Vec<u8> {
+    let mut list = vec![vectors.len() as u8];
+    for v in vectors { for x in v { list.extend_from_slice(&x.to_le_bytes()); } }
+    request(3, &[(1, &cid.to_le_bytes()), (2, &[dir]), (3, &list), (4, &[1])])
+}
+
+fn handle(store: &mut rmtfs::Storage<'_, SharedWindow>, input: &[u8]) -> (bool, Option<u64>) {
+    let mut buf = [0; 32];
+    let n = store.handle(0, 55, input, &mut buf).unwrap();
+    let (h, r) = TlvReader::parse(&buf[..n]).unwrap();
+    assert_eq!((h.msg_type, h.txn_id, h.msg_id), (MsgType::Response, 42, input[3] as u16));
+    (r.find_result().unwrap().is_ok(), r.find_u64(16).or_else(|| r.find_u32(16).map(u64::from)))
+}
+
+fn prepared<'a>(snapshot: &[u8], scratch: &'a mut [u8], window: SharedWindow) -> rmtfs::Storage<'a, SharedWindow> {
+    let mut fs = rmtfs::Storage::new(snapshot, scratch, window).unwrap();
+    assert_eq!(handle(&mut fs, &request(1, &[(1, b"/boot/modem_fs1")])), (true, Some(1)));
+    assert_eq!(handle(&mut fs, &request(1, &[(1, b"/boot/modem_fs2")])), (true, Some(2)));
+    assert!(!handle(&mut fs, &io(1, 0, &[[1, BASE, 1]])).0);
+    assert_eq!(handle(&mut fs, &request(4, &[(1, &1u32.to_le_bytes()), (2, &0x300000u32.to_le_bytes())])), (true, Some(BASE as u64)));
+    fs
+}
+
+#[test]
+fn ram_modem_storage_replays_the_two_jr510_clients_and_discards_changes() {
+    use rmtfs::BYTES;
+    let mut snapshot = vec![0x33; 2 * BYTES];
+    snapshot[BYTES..].fill(0x44);
+    let window = std::rc::Rc::new(std::cell::RefCell::new(vec![0; BYTES]));
+    let mut scratch = vec![0; 2 * BYTES];
+    {
+        let mut fs = prepared(&snapshot, &mut scratch, SharedWindow(window.clone()));
+        for cid in [1, 2] {
+            assert_eq!(handle(&mut fs, &io(cid, 0, &[[1, BASE + 512, 1]])), (true, None));
+            assert_eq!(window.borrow()[512], if cid == 1 { 0x33 } else { 0x44 });
+        }
+        assert!(handle(&mut fs, &io(2, 0, &[[2, BASE + 1024, 6142]])).0);
+        assert_eq!(window.borrow()[BYTES - 1], 0x44);
+        for cid in [1, 2, 1] {
+            window.borrow_mut().fill(0x5a);
+            assert!(handle(&mut fs, &io(cid, 1, &[[0, BASE, 6144]])).0);
+        }
+        window.borrow_mut().fill(0);
+        assert!(handle(&mut fs, &io(1, 0, &[[0, BASE, 6144]])).0);
+        assert!(window.borrow().iter().all(|x| *x == 0x5a));
+    }
+    assert!(scratch.iter().all(|x| *x == 0));
+    assert_eq!((snapshot[0], snapshot[BYTES]), (0x33, 0x44));
+    let mut fs = prepared(&snapshot, &mut scratch, SharedWindow(window.clone()));
+    assert!(handle(&mut fs, &io(1, 0, &[[0, BASE, 1]])).0);
+    assert_eq!(window.borrow()[0], 0x33);
+}
+
+#[test]
+fn ram_modem_storage_rejects_bad_owners_and_validates_the_whole_batch_first() {
+    use rmtfs::BYTES;
+    let snapshot = vec![0x33; 2 * BYTES];
+    let mut scratch = vec![0; 2 * BYTES];
+    let w = std::rc::Rc::new(std::cell::RefCell::new(vec![0; BYTES]));
+    assert!(rmtfs::Storage::new(&[], &mut scratch, SharedWindow(w.clone())).is_none());
+    let mut fs = prepared(&snapshot, &mut scratch, SharedWindow(w.clone()));
+    let cmd = io(1, 0, &[[0, BASE, 1]]);
+    for (node, port) in [(0, 56), (1, 55)] { assert!(fs.handle(node, port, &cmd, &mut [0; 32]).is_err()); }
+    assert!(fs.handle(0, 55, &cmd, &mut [0; 24]).is_err());
+    for n in 0..cmd.len() { assert!(fs.handle(0, 55, &cmd[..n], &mut [0; 32]).is_err()); }
+    assert!(!handle(&mut fs, &request(1, &[(1, b"/boot/modem_fs1.extra")])).0);
+    assert!(!handle(&mut fs, &request(1, &[(1, b"/boot/modem_fs1"), (1, b"/boot/modem_fs2")])).0);
+    for bad in [[0, 0, 1], [0, BASE - 1, 1], [0, BASE + 1, 1], [0, BASE + BYTES as u32, 1],
+                [6144, BASE, 1], [0, BASE, 0], [0, BASE, 6144], [0, BASE, u32::MAX], [u32::MAX, BASE, 2]] {
+        for direction in [0, 1] {
+            assert!(!handle(&mut fs, &io(1, direction, &[[0, BASE, 1], bad])).0);
+        }
+    }
+    assert_eq!(w.borrow()[0], 0);
+    assert!(handle(&mut fs, &cmd).0);
+    assert_eq!(w.borrow()[0], 0x33);
+    assert!(handle(&mut fs, &request(2, &[(1, &1u32.to_le_bytes())])).0);
+    assert!(!handle(&mut fs, &cmd).0);
+}
+
+#[path = "../wcn_wifi/src/services.rs"]
+mod services;
+
+fn storage_hello(svc: &mut services::Services<'_>, q: &mut replies::Replies) -> bool {
+    use qrtr::{CtrlMsg, LOCAL_NODE_AP};
+    let mut packet = [0; 64];
+    let n = qrtr::encode_ctrl(&CtrlMsg::Hello, 0, LOCAL_NODE_AP, &mut packet).unwrap();
+    assert_eq!(svc.receive(&packet[..n], q), Ok(None));
+    let mut announced = false;
+    while let Some(len) = svc.router.next_ctrl(&mut packet) {
+        let (hdr, body) = qrtr::decode_packet(&packet[..len.unwrap()]).unwrap();
+        if let CtrlMsg::NewServer(e) = qrtr::decode_ctrl(hdr.pkt_type, body).unwrap() {
+            if e.service == 14 {
+                assert_eq!((e.node, e.port, e.instance), (LOCAL_NODE_AP, 14, 1));
+                assert!(!announced);
+                announced = true;
+            }
+        }
+    }
+    announced
+}
+
+fn modem_packet(port: u32, data: &[u8]) -> Vec<u8> {
+    let mut frame = vec![0; 512];
+    let n = qrtr::Router::new(0).encode_data(port, qrtr::LOCAL_NODE_AP, 14, false, data, &mut frame).unwrap();
+    frame.truncate(n);
+    frame
+}
+
+#[test]
+fn storage_is_not_published_or_answered_without_the_private_snapshot() {
+    let mut q = replies::Replies::EMPTY;
+    let mut svc = services::Services::new(None).unwrap();
+    assert!(!storage_hello(&mut svc, &mut q));
+    let mut msg = modem_packet(55, &request(1, &[(1, b"/boot/modem_fs1")]));
+    assert_eq!(svc.receive(&msg, &mut q), Ok(None));
+    assert!(q.front().is_none());
+    msg[28..32].copy_from_slice(&tftp::DEFAULT_PORT.to_le_bytes());
+    assert!(matches!(svc.receive(&msg, &mut q), Ok(Some(qrtr::RxEvent::Data { dst_port: tftp::DEFAULT_PORT, .. }))));
+}
+
+#[test]
+fn qrtr_storage_has_one_peer_and_no_mutation_without_space_for_its_reply() {
+    use rmtfs::BYTES;
+    let snapshot = vec![0x33; 2 * BYTES];
+    let mut scratch = vec![0; 2 * BYTES];
+    let window = std::rc::Rc::new(std::cell::RefCell::new(vec![0x54; BYTES]));
+    let mut fs = rmtfs::Storage::new(&snapshot, &mut scratch, SharedWindow(window.clone())).unwrap();
+    let mut svc = services::Services::new(Some(&mut fs)).unwrap();
+    let mut q = replies::Replies::EMPTY;
+    let open = request(1, &[(1, b"/boot/modem_fs1")]);
+    let other = modem_packet(72, &open);
+    assert_eq!(svc.receive(&other, &mut q), Ok(None));
+    assert!(q.front().is_none());
+    assert!(storage_hello(&mut svc, &mut q));
+    let mut trailing = other.clone();
+    trailing.extend_from_slice(&[0; 4]);
+    assert_eq!(svc.receive(&trailing, &mut q), Ok(None));
+    assert!(q.front().is_none());
+    for op in [open, request(4, &[(1, &1u32.to_le_bytes()), (2, &0x300000u32.to_le_bytes())])] {
+        assert_eq!(svc.receive(&modem_packet(55, &op), &mut q), Ok(None));
+        let (hdr, data) = qrtr::decode_packet(q.front().unwrap()).unwrap();
+        assert_eq!((hdr.src_node, hdr.src_port, hdr.dst_node, hdr.dst_port), (qrtr::LOCAL_NODE_AP, 14, 0, 55));
+        let (h, reader) = TlvReader::parse(data).unwrap();
+        assert_eq!((h.msg_type, h.txn_id), (MsgType::Response, 42));
+        assert!(reader.find_result().unwrap().is_ok());
+        q.sent();
+    }
+    assert_eq!(svc.receive(&other, &mut q), Ok(None));
+    assert!(q.front().is_none());
+    while !q.full() { q.push(4096, 0, 69, b"pending").unwrap(); }
+    let first = q.front().unwrap().to_vec();
+    let write = modem_packet(55, &io(1, 1, &[[0, BASE, 1]]));
+    assert_eq!(svc.receive(&write, &mut q), Err(qrtr::Error::TableFull));
+    assert_eq!(q.front().unwrap(), first);
+    while q.front().is_some() { q.sent(); }
+    let read = modem_packet(55, &io(1, 0, &[[0, BASE, 1]]));
+    assert_eq!(svc.receive(&read, &mut q), Ok(None));
+    assert_eq!(window.borrow()[0], 0x33);
+    q.sent();
+    window.borrow_mut()[0] = 0x77;
+    assert_eq!(svc.receive(&write, &mut q), Ok(None));
+    q.sent();
+    window.borrow_mut()[0] = 0;
+    assert_eq!(svc.receive(&read, &mut q), Ok(None));
+    assert_eq!(window.borrow()[0], 0x77);
+    assert_eq!(snapshot[0], 0x33);
 }

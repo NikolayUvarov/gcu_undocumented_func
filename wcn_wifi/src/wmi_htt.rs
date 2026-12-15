@@ -38,6 +38,7 @@ pub const TAG_STRUCT_SERVICE_AVAILABLE: u16 = 559;
 
 pub const SCAN_EVENT_COMPLETED: u32 = 1 << 1;
 const SCAN_REQUEST: u32 = 0xa001;
+const SCAN_MS: usize = 10_000;
 
 /// HTT message types.
 pub const HTT_H2T_VER_REQ: u8 = 0x00;
@@ -209,7 +210,9 @@ pub enum RadioEvent {
 
 /// Extracts a `HeardBss` from an 802.11 Beacon or Probe Response management frame (body starts at offset 24).
 pub fn parse_beacon_or_probe_resp(mgmt: &[u8], channel: u8, signal_minus_dbm: u8) -> Option<HeardBss> {
-    if mgmt.len() < 36 { return None; } // 24-byte 802.11 hdr + 12-byte fixed fields
+    if mgmt.len() < 36 || mgmt[0] & 3 != 0 || mgmt[16] & 1 != 0 || mgmt[16..22] == [0; 6] {
+        return None;
+    }
     let fc0 = mgmt[0];
     let ftype = (fc0 >> 2) & 0x3;
     let subtype = (fc0 >> 4) & 0xF;
@@ -227,26 +230,36 @@ pub fn parse_beacon_or_probe_resp(mgmt: &[u8], channel: u8, signal_minus_dbm: u8
     bss.signal = signal_minus_dbm;
     bss.privacy = (cap & (1 << 4)) != 0;
 
+    let mut ssid_seen = false;
+    let mut ds_seen = false;
     let mut at = 36;
     while at + 2 <= mgmt.len() {
         let eid = mgmt[at];
         let elen = mgmt[at + 1] as usize;
-        if at + 2 + elen > mgmt.len() { break; }
+        if at + 2 + elen > mgmt.len() { return None; }
         let body = &mgmt[at + 2..at + 2 + elen];
         let whole = &mgmt[at..at + 2 + elen];
         match eid {
             0 => {
-                let n = elen.min(32);
+                if ssid_seen || elen > bss.ssid.len() { return None; }
+                ssid_seen = true;
+                let n = elen;
                 bss.ssid[..n].copy_from_slice(&body[..n]);
                 bss.ssid_len = n;
             }
-            3 if elen >= 1 => { bss.channel = body[0]; }
+            3 => {
+                // A neighbouring channel's beacon cannot move the result to a channel the receiver did not visit.
+                if ds_seen || body != [channel] { return None; }
+                ds_seen = true;
+            }
             48 => {
+                if bss.rsn_len != 0 { return None; }
                 let n = whole.len().min(bss.rsn.len());
                 bss.rsn[..n].copy_from_slice(&whole[..n]);
                 bss.rsn_len = n;
             }
             221 if elen >= 4 && &body[0..4] == &[0x00, 0x50, 0xF2, 0x01] => {
+                if bss.wpa_len != 0 { return None; }
                 let n = whole.len().min(bss.wpa.len());
                 bss.wpa[..n].copy_from_slice(&whole[..n]);
                 bss.wpa_len = n;
@@ -255,14 +268,14 @@ pub fn parse_beacon_or_probe_resp(mgmt: &[u8], channel: u8, signal_minus_dbm: u8
         }
         at += 2 + elen;
     }
-    Some(bss)
+    (at == mgmt.len() && ssid_seen).then_some(bss)
 }
 
 /// Converts a 2.4 / 5 GHz center frequency in MHz to an 802.11 channel number.
 pub const fn mhz_to_channel(mhz: u32) -> u8 {
     if mhz == 2484 { 14 }
-    else if mhz >= 2412 && mhz <= 2472 { ((mhz - 2407) / 5) as u8 }
-    else if mhz >= 5005 && mhz <= 5895 { ((mhz - 5000) / 5) as u8 }
+    else if mhz >= 2412 && mhz <= 2472 && (mhz - 2407) % 5 == 0 { ((mhz - 2407) / 5) as u8 }
+    else if mhz >= 5160 && mhz <= 5895 && mhz % 5 == 0 { ((mhz - 5000) / 5) as u8 }
     else { 0 }
 }
 
@@ -362,6 +375,8 @@ pub struct WcnRadio {
     pub service: Option<ServiceReady>,
     pub available_reports: u8,
     scan_id: u32,
+    scan_start_ms: usize,
+    scan_channels: [u64; 3],
     pub scanning: bool,
     pub joined_bssid: u64,
     pub joined_channel: u8,
@@ -388,6 +403,8 @@ impl WcnRadio {
             service: None,
             available_reports: 0,
             scan_id: 0,
+            scan_start_ms: 0,
+            scan_channels: [0; 3],
             scanning: false,
             joined_bssid: 0,
             joined_channel: 0,
@@ -426,10 +443,10 @@ impl WcnRadio {
     pub fn pop_rx_frame(&mut self, out: &mut [u8]) -> Option<usize> {
         if self.rx_head == self.rx_tail { return None; }
         let len = self.rx_lens[self.rx_head];
-        let copy = len.min(out.len());
-        out[..copy].copy_from_slice(&self.rx_frames[self.rx_head][..copy]);
+        if out.len() < len { return None; }
+        out[..len].copy_from_slice(&self.rx_frames[self.rx_head][..len]);
         self.rx_head = (self.rx_head + 1) % MAX_RX_FRAMES;
-        Some(copy)
+        Some(len)
     }
 
     pub fn pending_rx_frames(&self) -> usize {
@@ -437,21 +454,24 @@ impl WcnRadio {
     }
 
     /// Encodes a `WMI_START_SCAN_CMDID` for the requested channel list (clears prior scan results).
-    pub fn build_start_scan(&mut self, channels: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    pub fn build_start_scan(&mut self, channels: &[u8], now_ms: usize, out: &mut [u8]) -> Result<usize, Error> {
         if !self.ready { return Err(Error::NoLink); }
         if self.scanning || channels.is_empty() || channels.len() > 64 ||
             channels.len() > self.service.ok_or(Error::NoLink)?.max_scan_channels as usize {
             return Err(Error::InvalidFrame);
         }
+        // Keep room for the completion and the previous results until their event is consumed.
+        if self.ev_head != self.ev_tail { return Err(Error::QueueFull); }
         let scan_id = 0xa000 | ((self.scan_id + 1) & 0xfff);
         let mut fixed = [0u8; 100];
         // Passive scan on vdev 0, with explicit dwell and rest intervals in milliseconds.
         for (offset, value) in [(0, scan_id), (4, SCAN_REQUEST), (12, 1), (16, SCAN_EVENT_COMPLETED),
-            (20, 40), (24, 110), (28, 50), (32, 500), (44, 25), (48, 60000),
+            (20, 40), (24, 110), (28, 50), (32, 500), (44, 25), (48, SCAN_MS as u32),
             (56, 0x21), (64, channels.len() as u32)] {
             fixed[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
         }
         let mut freqs = [0u8; 64 * 4];
+        let mut selected = [0u64; 3];
         for (i, &ch) in channels.iter().enumerate() {
             let mhz: u32 = match ch {
                 1..=13 => 2407 + u32::from(ch) * 5,
@@ -459,6 +479,10 @@ impl WcnRadio {
                 32..=179 => 5000 + u32::from(ch) * 5,
                 _ => return Err(Error::InvalidFrame),
             };
+            let mask = &mut selected[usize::from(ch / 64)];
+            let bit = 1u64 << (ch % 64);
+            if *mask & bit != 0 { return Err(Error::InvalidFrame); }
+            *mask |= bit;
             freqs[i * 4..i * 4 + 4].copy_from_slice(&mhz.to_le_bytes());
         }
         let mut w = WmiWriter::new(out, WMI_START_SCAN_CMDID)?;
@@ -468,9 +492,24 @@ impl WcnRadio {
         w.tlv(TAG_ARRAY_FIXED_STRUCT, &[])?;
         w.tlv(TAG_ARRAY_BYTE, &[])?;
         self.scan_id = scan_id;
+        self.scan_start_ms = now_ms;
+        self.scan_channels = selected;
         self.heard_count = 0;
         self.scanning = true;
         Ok(w.finish())
+    }
+
+    /// End the local scan even when the target loses its completion. The WMI request has the same time limit.
+    pub fn expire_scan(&mut self, now_ms: usize) {
+        if self.scanning && now_ms.wrapping_sub(self.scan_start_ms) >= SCAN_MS {
+            self.finish_scan();
+        }
+    }
+
+    fn finish_scan(&mut self) {
+        self.scanning = false;
+        self.scan_channels = [0; 3];
+        self.push_event(RadioEvent::ScanDone);
     }
 
     /// Wraps an Ethernet frame from `wlanfm::send` into an HTT TX packet (refuses when not joined).
@@ -517,8 +556,7 @@ impl WcnRadio {
                     word(b, 12)? == SCAN_REQUEST && word(b, 16)? == self.scan_id && word(b, 20)? == 0;
                 while iter.next_tlv()?.is_some() {}
                 if self.scanning && completed {
-                    self.scanning = false;
-                    self.push_event(RadioEvent::ScanDone);
+                    self.finish_scan();
                 }
             }
             WMI_MGMT_RX_EVENTID => {
@@ -526,7 +564,7 @@ impl WcnRadio {
                 if tag != TAG_STRUCT_MGMT_RX_HDR || b.len() < 40 { return Err(Error::BadTlv); }
                 let channel = word(b, 0)?;
                 let ch = match channel {
-                    1..=179 => channel as u8,
+                    1..=14 | 32..=179 => channel as u8,
                     _ => mhz_to_channel(channel),
                 };
                 let signal = 95 - word(b, 4)?.min(95) as u8;
@@ -535,7 +573,7 @@ impl WcnRadio {
                 let (kind, frame) = iter.next_tlv()?.ok_or(Error::BadTlv)?;
                 if kind != TAG_ARRAY_BYTE || len > frame.len() { return Err(Error::BadTlv); }
                 while iter.next_tlv()?.is_some() {}
-                if self.scanning {
+                if self.scanning && self.scan_channels[usize::from(ch / 64)] & (1u64 << (ch % 64)) != 0 {
                     if let Some(bss) = parse_beacon_or_probe_resp(&frame[..len], ch, signal) {
                         self.record_heard(bss);
                     }
@@ -568,7 +606,7 @@ impl WcnRadio {
 
     fn record_heard(&mut self, bss: HeardBss) {
         if let Some(existing) = self.heard[..self.heard_count].iter_mut().find(|h| h.bssid == bss.bssid) {
-            if bss.signal < existing.signal || existing.signal == 0 {
+            if existing.signal == 0 || (bss.signal != 0 && bss.signal < existing.signal) {
                 *existing = bss;
             }
             return;

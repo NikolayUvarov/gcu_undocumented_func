@@ -106,7 +106,7 @@ fn wmi_ready_scan_beacon_and_htt_ethernet_roundtrip() {
     assert_eq!(radio.mac, 0x0000_0211_2233_4455);
 
     // 2. Start scan on channels [1, 6, 11].
-    let scan_cmd_len = radio.build_start_scan(&[1, 6, 11], &mut buf).unwrap();
+    let scan_cmd_len = radio.build_start_scan(&[1, 6, 11], 0, &mut buf).unwrap();
     assert!(scan_cmd_len > 24 && radio.scanning);
 
     // 3. Deliver a Beacon in WMI_MGMT_RX_EVENTID (channel 6 = 2437 MHz, SNR 40 -> -55 dBm, Privacy=1, RSN IE).
@@ -254,14 +254,14 @@ fn wmi_passive_scan_uses_real_fields_and_only_matching_completions() {
     let mut radio = WcnRadio::new();
     radio.expect_station_address([2, 17, 34, 51, 68, 85]).unwrap();
     let mut buf = [0u8; 512];
-    assert!(radio.build_start_scan(&[1], &mut buf).is_err());
+    assert!(radio.build_start_scan(&[1], 0, &mut buf).is_err());
     radio.on_wmi_event(&service()).unwrap();
     radio.on_wmi_event(&ready()).unwrap();
-    assert!(radio.build_start_scan(&[1], &mut buf[..24]).is_err());
-    assert!(radio.build_start_scan(&[1; 65], &mut buf).is_err());
-    assert!(radio.build_start_scan(&[0], &mut buf).is_err());
+    assert!(radio.build_start_scan(&[1], 0, &mut buf[..24]).is_err());
+    assert!(radio.build_start_scan(&[1; 65], 0, &mut buf).is_err());
+    assert!(radio.build_start_scan(&[0], 0, &mut buf).is_err());
     assert!(!radio.scanning);
-    let n = radio.build_start_scan(&[6, 44], &mut buf).unwrap();
+    let n = radio.build_start_scan(&[6, 44], 0, &mut buf).unwrap();
     assert_eq!(n, 132);
     assert_eq!(&buf[..8], &[1, 48, 0, 0, 100, 0, 77, 0]);
     assert_eq!(buf[64] & 1, 1);
@@ -489,4 +489,98 @@ fn startup_connects_control_then_posts_wmi_init_and_requires_the_station_address
         assert_eq!(s.radio.ready, case == 0);
         assert_eq!(s.radio.joined_bssid, 0);
     }
+}
+
+fn test_radio() -> WcnRadio {
+    let mut r = WcnRadio::new();
+    r.expect_station_address([2, 17, 34, 51, 68, 85]).unwrap();
+    r.on_wmi_event(&service()).unwrap();
+    r.on_wmi_event(&ready()).unwrap();
+    r
+}
+
+#[test]
+fn scan_deadline_wraps_and_late_events_cannot_end_a_new_scan() {
+    let mut r = test_radio();
+    let mut buf = [0u8; 512];
+    assert!(r.build_start_scan(&[6, 6], 0, &mut buf).is_err());
+    let start = usize::MAX - 500;
+    r.build_start_scan(&[6], start, &mut buf).unwrap();
+    assert_eq!(&buf[56..60], &10000u32.to_le_bytes());
+    r.expire_scan(start.wrapping_add(9999));
+    assert!(r.scanning && r.pop_event().is_none());
+    r.expire_scan(start.wrapping_add(10000));
+    r.expire_scan(start.wrapping_add(10001));
+    assert!(!r.scanning);
+    assert_eq!(r.build_start_scan(&[44], 20000, &mut buf), Err(wmi_htt::Error::QueueFull));
+    assert_eq!(r.pop_event(), Some(RadioEvent::ScanDone));
+    assert!(r.pop_event().is_none());
+    r.build_start_scan(&[44], 20000, &mut buf).unwrap();
+    let mut ev = [0u8; 32];
+    put_word(&mut ev, 0, WMI_SCAN_EVENTID);
+    put_word(&mut ev, 4, (u32::from(TAG_STRUCT_SCAN_EVENT) << 16) | 24);
+    put_word(&mut ev, 8, SCAN_EVENT_COMPLETED);
+    put_word(&mut ev, 20, 0xa001);
+    put_word(&mut ev, 24, 0xa001);
+    r.on_wmi_event(&ev).unwrap();
+    assert!(r.scanning && r.pop_event().is_none());
+    put_word(&mut ev, 24, 0xa002);
+    r.on_wmi_event(&ev).unwrap();
+    assert_eq!(r.pop_event(), Some(RadioEvent::ScanDone));
+}
+
+#[test]
+fn scan_results_require_matching_requested_channels_and_complete_elements() {
+    let mut r = test_radio();
+    let mut buf = [0u8; 512];
+    r.build_start_scan(&[6, 44, 149], 0, &mut buf).unwrap();
+    let beacon = |ch: u32, snr: u32, extra: &[u8]| {
+        let mut buf = [0u8; 256];
+        let mut hdr = [0u8; 40];
+        let mut frame = vec![0u8; 36];
+        frame[0] = 0x80;
+        frame[16] = 2;
+        frame.extend_from_slice(&[0, 1, b'x']);
+        frame.extend_from_slice(extra);
+        put_word(&mut hdr, 0, ch);
+        put_word(&mut hdr, 4, snr);
+        put_word(&mut hdr, 16, frame.len() as u32);
+        let mut w = WmiWriter::new(&mut buf, WMI_MGMT_RX_EVENTID).unwrap();
+        w.tlv(TAG_STRUCT_MGMT_RX_HDR, &hdr).unwrap().tlv(TAG_ARRAY_BYTE, &frame).unwrap();
+        let n = w.finish();
+        buf[..n].to_vec()
+    };
+    for freq in [2438, 5221, 5030, 5896] {
+        assert!(r.on_wmi_event(&beacon(freq, 40, &[])).is_err());
+    }
+    r.on_wmi_event(&beacon(1, 40, &[])).unwrap();
+    for ie in [&[3, 1, 1][..], &[48, 8, 1], &[0, 1, b'y'], &[48], &[3, 0], &[48, 1, 0, 48, 1, 0]] {
+        r.on_wmi_event(&beacon(2437, 40, ie)).unwrap();
+    }
+    assert!(r.heard().is_empty());
+    r.on_wmi_event(&beacon(2437, 40, &[3, 1, 6])).unwrap();
+    r.on_wmi_event(&beacon(44, 95, &[])).unwrap();
+    assert_eq!(r.heard().len(), 1);
+    assert_eq!((r.heard()[0].channel, r.heard()[0].signal), (6, 55));
+    r.on_wmi_event(&beacon(5745, 60, &[])).unwrap();
+    assert_eq!((r.heard()[0].channel, r.heard()[0].signal), (149, 35));
+    r.expire_scan(10000);
+    r.on_wmi_event(&beacon(6, 80, &[])).unwrap();
+    assert_eq!(r.heard()[0].channel, 149);
+}
+
+#[test]
+fn short_receiver_does_not_consume_or_truncate_ethernet() {
+    let mut r = test_radio();
+    let mut packet = [0x5au8; 22];
+    packet[..8].copy_from_slice(&[HTT_T2H_RX_IND, 0, 0, 0, 14, 0, 0, 0]);
+    r.on_htt_rx(&packet).unwrap();
+    let mut small = [0; 13];
+    assert_eq!(r.pop_rx_frame(&mut small), None);
+    assert_eq!(small, [0; 13]);
+    assert_eq!(r.pending_rx_frames(), 1);
+    let mut whole = [0; 14];
+    assert_eq!(r.pop_rx_frame(&mut whole), Some(14));
+    assert_eq!(whole, [0x5a; 14]);
+    assert_eq!(r.pending_rx_frames(), 0);
 }
