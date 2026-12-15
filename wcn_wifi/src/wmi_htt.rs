@@ -367,20 +367,28 @@ pub fn build_jr510_init(service: ServiceReady, out: &mut [u8]) -> Result<usize, 
     Ok(w.finish())
 }
 
-/// Passive 2.4 GHz survey only. The station chooses a permitted channel before calling.
-pub fn passive_channel(channel: u8, out: &mut [u8]) -> Result<usize, Error> {
-    if !(1..=13).contains(&channel) { return Err(Error::InvalidFrame); }
-    let freq = (2407 + 5 * u32::from(channel)).to_le_bytes();
-    let mut entry = [0u8; 28];
-    entry[..4].copy_from_slice(&[24, 0, 80, 0]);
-    entry[4..8].copy_from_slice(&freq);
-    entry[8..12].copy_from_slice(&freq);
-    // Legacy G mode, passive only, no AP, power fields left zero.
-    entry[16..20].copy_from_slice(&0x281u32.to_le_bytes());
+/// Passive 2.4 GHz survey only. The station chooses a permitted set before calling.
+pub fn passive_channels(channels: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    if channels.is_empty() || channels.len() > 13 { return Err(Error::InvalidFrame); }
+    let mut entries = [0u8; 28 * 13];
+    for (i, &channel) in channels.iter().enumerate() {
+        if !(1..=13).contains(&channel) || channels[..i].contains(&channel) {
+            return Err(Error::InvalidFrame);
+        }
+        let freq = (2407 + 5 * u32::from(channel)).to_le_bytes();
+        let entry = &mut entries[i * 28..][..28];
+        entry[..4].copy_from_slice(&[24, 0, 80, 0]);
+        entry[4..8].copy_from_slice(&freq);
+        entry[8..12].copy_from_slice(&freq);
+        // Legacy G mode, passive only, no AP, power fields left zero.
+        entry[16..20].copy_from_slice(&0x281u32.to_le_bytes());
+    }
     let mut cmd = WmiWriter::new(out, 0x3003)?;
-    cmd.tlv(79, &1u32.to_le_bytes())?.tlv(TAG_ARRAY_STRUCT, &entry)?;
+    cmd.tlv(79, &(channels.len() as u32).to_le_bytes())?.tlv(TAG_ARRAY_STRUCT, &entries[..28 * channels.len()])?;
     Ok(cmd.finish())
 }
+
+pub const JR510_SURVEY: &[u8] = &[1, 6, 8, 11];
 
 /// Create the station on vdev zero, using only the address confirmed by DMS and WMI.
 pub fn station_vdev(mac: [u8; 6], out: &mut [u8]) -> Result<usize, Error> {
@@ -479,23 +487,17 @@ impl WcnRadio {
         (self.rx_tail + MAX_RX_FRAMES - self.rx_head) % MAX_RX_FRAMES
     }
 
-    /// One passive channel with a wildcard BSSID and explicit dwell notifications for the JR510 bench.
-    pub fn build_survey(&mut self, channel: u8, now: usize, out: &mut [u8]) -> Result<usize, Error> {
-        if !(1..=13).contains(&channel) { return Err(Error::InvalidFrame); }
-        if out.len() < 136 { return Err(Error::BufferTooSmall); }
-        let len = self.build_start_scan(&[channel], now, out)?;
-        out[24..28].copy_from_slice(&11u32.to_le_bytes());
-        out[32..36].copy_from_slice(&320u32.to_le_bytes());
-        out[76..80].copy_from_slice(&1u32.to_le_bytes());
-        out.copy_within(len - 4..len, len + 4);
-        out[len - 8..len - 6].copy_from_slice(&8u16.to_le_bytes());
-        out[len - 4..len + 2].fill(255);
-        out[len + 2..len + 4].fill(0);
-        Ok(len + 8)
+    /// Passive survey with wildcard BSSID, channel statistics and dwell events.
+    pub fn build_survey(&mut self, now: usize, out: &mut [u8]) -> Result<usize, Error> {
+        self.encode_scan(JR510_SURVEY, now, out, true)
     }
 
     /// Encodes a `WMI_START_SCAN_CMDID` for the requested channel list (clears prior scan results).
     pub fn build_start_scan(&mut self, channels: &[u8], now_ms: usize, out: &mut [u8]) -> Result<usize, Error> {
+        self.encode_scan(channels, now_ms, out, false)
+    }
+
+    fn encode_scan(&mut self, channels: &[u8], now_ms: usize, out: &mut [u8], survey: bool) -> Result<usize, Error> {
         if !self.ready { return Err(Error::NoLink); }
         if self.scanning || channels.is_empty() || channels.len() > 64 ||
             channels.len() > self.service.ok_or(Error::NoLink)?.max_scan_channels as usize {
@@ -511,6 +513,12 @@ impl WcnRadio {
             (56, 0x21), (64, channels.len() as u32)] {
             fixed[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
         }
+        let bssids: &[u8] = if survey {
+            for (offset, value) in [(16, 11u32), (24, 320), (56, 0x31), (68, 1)] {
+                fixed[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+            }
+            &[255, 255, 255, 255, 255, 255, 0, 0]
+        } else { &[] };
         let mut freqs = [0u8; 64 * 4];
         let mut selected = [0u64; 3];
         for (i, &ch) in channels.iter().enumerate() {
@@ -530,7 +538,7 @@ impl WcnRadio {
         w.tlv(TAG_STRUCT_START_SCAN, &fixed)?;
         w.tlv(TAG_ARRAY_UINT32, &freqs[..channels.len() * 4])?;
         w.tlv(TAG_ARRAY_FIXED_STRUCT, &[])?;
-        w.tlv(TAG_ARRAY_FIXED_STRUCT, &[])?;
+        w.tlv(TAG_ARRAY_FIXED_STRUCT, bssids)?;
         w.tlv(TAG_ARRAY_BYTE, &[])?;
         self.scan_id = scan_id;
         self.scan_start_ms = now_ms;

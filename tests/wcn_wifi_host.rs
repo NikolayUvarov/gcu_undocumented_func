@@ -251,13 +251,15 @@ fn wmi_firmware_events_are_distinct_from_station_readiness() {
 
 #[test]
 fn passive_survey_uses_only_one_channel_and_a_valid_station() {
-    use wmi_htt::{passive_channel, station_vdev};
+    use wmi_htt::{passive_channels, station_vdev};
     let mut buf = [0xff; 44];
     for ch in [0, 14, 44, 255] {
-        assert!(passive_channel(ch, &mut buf).is_err());
+        assert!(passive_channels(&[ch], &mut buf).is_err());
     }
-    assert!(passive_channel(8, &mut buf[..43]).is_err());
-    assert_eq!(passive_channel(8, &mut buf).unwrap(), 44);
+    assert!(passive_channels(&[8], &mut buf[..43]).is_err());
+    assert!(passive_channels(&[], &mut buf).is_err());
+    assert!(passive_channels(&[8, 8], &mut [0; 100]).is_err());
+    assert_eq!(passive_channels(&[8], &mut buf).unwrap(), 44);
     assert_eq!(&buf[..16], &[3, 48, 0, 0, 4, 0, 79, 0, 1, 0, 0, 0, 28, 0, 18, 0]);
     assert_eq!(&buf[16..20], &[24, 0, 80, 0]);
     assert_eq!(&buf[20..24], &2447u32.to_le_bytes());
