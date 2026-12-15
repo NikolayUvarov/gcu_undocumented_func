@@ -7,6 +7,9 @@ use crate::station::{Error, Incoming, PeerIo};
 use crate::wmi_htt::{self as wmi, Pool, WmiIter, WmiWriter, BUF, SURVEY_POOL_SIZE};
 use zeroize::{Zeroize, Zeroizing};
 
+mod policy;
+use policy::Policy;
+
 const WAIT: usize = 500;
 const BUFFERED: usize = 8;
 
@@ -70,6 +73,9 @@ pub struct Device<'a, I, D> {
     removing: bool,
     failed: bool,
     prefer_htt: bool,
+    stage: &'static str,
+    policy: Policy,
+    channel: u8,
 }
 
 impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
@@ -81,7 +87,7 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
             || dma.base() > (1u64 << 32) - SURVEY_POOL_SIZE as u64 { return Err(Error::Transport); }
         let device = Self { base: dma.base(), io, dma, htc, queue, now, rx, sent, htt: 1,
             tx: Transmitter::new(), bank: false, started: false, up: false, ap: None, peers: [None; 2],
-            removing: false, failed: false, prefer_htt: false };
+            removing: false, failed: false, prefer_htt: false, stage: "IDLE", policy: Policy::world(), channel: 0 };
         device.ready(1, 1024, 32, 1)?;
         device.ready(2, 0, 64, rx % 64)?;
         device.ready(3, 5120, 32, sent)?;
@@ -159,6 +165,10 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
             Event::TrailerOnly if before == 0 && self.htc.credits(1) == 1 => return Ok(Incoming::Idle),
             Event::Data { endpoint_id: 1, payload } if !htt => {
                 let (id, mut tags) = WmiIter::parse(payload).map_err(|_| Error::Transport)?;
+                if matches!(id, 0x3a001 | 0x3a002) && (self.channel != 0 || self.stage != "COUNTRY") {
+                    self.policy = Policy::default();
+                    return Err(Error::Transport);
+                }
                 if id == wmi::WMI_WLAN_FREQ_AVOID_EVENTID {
                     if tags.next_tlv() != Ok(Some((wmi::TAG_STRUCT_AVOID_FREQ_RANGES, &[0; 4][..])))
                         || tags.next_tlv() != Ok(Some((wmi::TAG_ARRAY_STRUCT, &[][..])))
@@ -188,6 +198,12 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
             }
             4 if h[1] == 0 && p.len() == 4 && self.removing => {
                 *self.peers.iter_mut().find(|entry| **entry == Some(id)).ok_or(Error::Transport)? = None;
+            }
+            5 if p.len() == 4 && (1..=64).contains(&h[1]) && self.peer_id(id >> 4) => {}
+            6 if p.len() == 4 && h[1] == 0 && self.peer_id(id >> 4) => {}
+            0x15 if p.len() == 20 && h[1..4] == [0; 3] && p[4..8] == p[8..12] && p[12..16] == [0; 4] => {
+                let freq = u32::from_le_bytes(p[4..8].try_into().unwrap());
+                if self.channel != 0 && freq != 2407 + 5 * u32::from(self.channel) { return Err(Error::Transport); }
             }
             7 => self.tx.complete(p).map_err(|_| Error::Transport)?,
             0x0b if p.len() == 28 && h[1] & 0x7f == 6 && self.peer_id(id) => {}
@@ -254,6 +270,8 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
     fn setup(&mut self, ap: [u8; 6], channel: u8) -> Result<(), Error> {
         if self.failed || self.started || self.ap.is_some() || self.queue.count != 0
             || !wmi::JR510_SURVEY.contains(&channel) || ap == [0; 6] || ap[0] & 1 != 0 { return Err(Error::Transport); }
+        let cap = self.policy.cap(channel).ok_or(Error::Refused)?;
+        self.stage = "BANK";
         if !self.bank {
             self.tx.configure(self.io, self.dma).map_err(|_| Error::Transport)?;
             let start = (self.now)();
@@ -261,9 +279,8 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
             self.bank = true;
         }
         let mut buf = [0; 128];
-        let n = wmi::station_start(channel, true, &mut buf).map_err(|_| Error::Unsupported)?;
-        self.command(&buf[..n])?;
-        self.vdev_ack(true)?;
+        self.tune(channel, cap)?;
+        self.stage = "MAP";
         self.started = true;
         self.ap = Some(ap);
         let n = wmi::station_peer(ap, true, &mut buf).map_err(|_| Error::Transport)?;
@@ -294,6 +311,7 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
         self.command(&buf[..n])?;
         self.vdev_ack(false)?;
         self.started = false;
+        self.channel = 0;
         // A deferred receive still owns ring slots. Refuse another join rather than reusing its DMA.
         let mut out = Zeroizing::new([0; BUF]);
         while self.queue.count != 0 {
@@ -325,6 +343,7 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
     }
 
     fn poison(&mut self) {
+        self.policy = Policy::default();
         self.failed = true;
         self.tx.fail();
     }
