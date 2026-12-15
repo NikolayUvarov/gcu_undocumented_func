@@ -1,0 +1,23 @@
+# 100005-MOB-0051 — Exercise the POCO C40 station channel after a passive survey
+
+**Type:** driver · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-15) · **Blocked by:** none for the diagnostic · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.3
+
+## Problem
+
+Hearing beacons while scanning does not establish that the WCN3990 can start and stop a station on a single channel. The Live driver needs to distinguish command transport completion, a returned credit and the actual firmware response before attempting association.
+
+## Plan
+
+Exercise a single start and stop on the existing station after one passive survey. Require an explicitly selected JR510 survey channel heard in that survey. Keep the passive channel flags, disable hardware acknowledgements and omit peers, keys, VDEV_UP and data transmission. Bound both directions and use the existing CE rings. The normal Live launch still selects a single passive scan.
+
+## Acceptance criteria
+
+- [ ] The model checks wire fields, ordering, both credit orders, malformed responses, timeout, channel and DMA ownership.
+- [ ] No start on absent or out-of-set channels, no credential or BSS identity in the log, no association or data path.
+- [ ] A timed Live run reaches the matching firmware start and stop responses, preserves USB Link and returns to fastboot.
+
+## Related
+
+- [100005-MOB-0045](100005-MOB-0045-jr510-wlan-stack.md) for WMI-TLV wire references and the station boundary
+- [100005-MOB-0050](100005-MOB-0050-poco-repeated-survey.md) for CE3 reuse
+- 100005-KRN-0383, separate init review

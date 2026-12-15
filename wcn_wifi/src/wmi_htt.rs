@@ -13,6 +13,7 @@ pub const WMI_PDEV_SET_REGDOMAIN_CMDID: u32 = 0x0000_4001;
 pub const WMI_VDEV_CREATE_CMDID: u32 = 0x0000_5001;
 pub const WMI_VDEV_START_REQUEST_CMDID: u32 = 0x0000_5003;
 pub const WMI_VDEV_UP_CMDID: u32 = 0x0000_5005;
+pub const WMI_VDEV_STOP_CMDID: u32 = 0x0000_5006;
 pub const WMI_VDEV_DOWN_CMDID: u32 = 0x0000_5007;
 pub const WMI_VDEV_INSTALL_KEY_CMDID: u32 = 0x0000_5009;
 pub const WMI_PEER_CREATE_CMDID: u32 = 0x0000_6001;
@@ -23,6 +24,8 @@ pub const WMI_SERVICE_READY_EVENTID: u32 = 1;
 pub const WMI_READY_EVENTID: u32 = 2;
 pub const WMI_SERVICE_AVAILABLE_EVENTID: u32 = 3;
 pub const WMI_SCAN_EVENTID: u32 = 0x3001;
+pub const WMI_VDEV_START_RESP_EVENTID: u32 = 0x5001;
+pub const WMI_VDEV_STOPPED_EVENTID: u32 = 0x5002;
 pub const WMI_MGMT_RX_EVENTID: u32 = 0x7001;
 
 pub const TAG_ARRAY_UINT32: u16 = 16;
@@ -388,6 +391,16 @@ pub fn build_jr510_init(service: ServiceReady, out: &mut [u8]) -> Result<usize, 
     Ok(w.finish())
 }
 
+fn passive_channel(channel: u8) -> [u8; 24] {
+    let mut body = [0; 24];
+    let freq = (2407 + 5 * u32::from(channel)).to_le_bytes();
+    body[..4].copy_from_slice(&freq);
+    body[4..8].copy_from_slice(&freq);
+    // Legacy G mode, passive only, no AP, power fields left zero.
+    body[12..16].copy_from_slice(&0x281u32.to_le_bytes());
+    body
+}
+
 /// Passive 2.4 GHz survey only. The station chooses a permitted set before calling.
 pub fn passive_channels(channels: &[u8], out: &mut [u8]) -> Result<usize, Error> {
     if channels.is_empty() || channels.len() > 13 { return Err(Error::InvalidFrame); }
@@ -396,13 +409,9 @@ pub fn passive_channels(channels: &[u8], out: &mut [u8]) -> Result<usize, Error>
         if !(1..=13).contains(&channel) || channels[..i].contains(&channel) {
             return Err(Error::InvalidFrame);
         }
-        let freq = (2407 + 5 * u32::from(channel)).to_le_bytes();
         let entry = &mut entries[i * 28..][..28];
         entry[..4].copy_from_slice(&[24, 0, 80, 0]);
-        entry[4..8].copy_from_slice(&freq);
-        entry[8..12].copy_from_slice(&freq);
-        // Legacy G mode, passive only, no AP, power fields left zero.
-        entry[16..20].copy_from_slice(&0x281u32.to_le_bytes());
+        entry[4..].copy_from_slice(&passive_channel(channel));
     }
     let mut cmd = WmiWriter::new(out, 0x3003)?;
     cmd.tlv(79, &(channels.len() as u32).to_le_bytes())?.tlv(TAG_ARRAY_STRUCT, &entries[..28 * channels.len()])?;
@@ -419,6 +428,24 @@ pub fn station_vdev(mac: [u8; 6], out: &mut [u8]) -> Result<usize, Error> {
     fixed[12..18].copy_from_slice(&mac);
     let mut cmd = WmiWriter::new(out, WMI_VDEV_CREATE_CMDID)?;
     cmd.tlv(86, &fixed)?;
+    Ok(cmd.finish())
+}
+
+/// Start vdev zero without an SSID, peer, beacon generation or hardware acknowledgements.
+pub(crate) fn passive_start(channel: u8, out: &mut [u8]) -> Result<usize, Error> {
+    if !JR510_SURVEY.contains(&channel) { return Err(Error::InvalidFrame); }
+    let mut fixed = [0; 72];
+    fixed[8] = 100; // Beacon interval in TU.
+    fixed[12] = 1; // DTIM period.
+    fixed[68] = 1; // Disable hardware ACK.
+    let mut cmd = WmiWriter::new(out, WMI_VDEV_START_REQUEST_CMDID)?;
+    cmd.tlv(88, &fixed)?.tlv(80, &passive_channel(channel))?.tlv(TAG_ARRAY_STRUCT, &[])?;
+    Ok(cmd.finish())
+}
+
+pub(crate) fn station_stop(out: &mut [u8]) -> Result<usize, Error> {
+    let mut cmd = WmiWriter::new(out, WMI_VDEV_STOP_CMDID)?;
+    cmd.tlv(93, &0u32.to_le_bytes())?;
     Ok(cmd.finish())
 }
 

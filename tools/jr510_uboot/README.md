@@ -159,6 +159,15 @@ The driver requires a scoped firmware endpoint for a survey. It checks the two f
 serves the 527 DSP blocks from one private copy. WLFW receives the board data only on the observed CAP tuple.
 The helper neither starts MIND nor grants the driver hardware access. It never reads modem storage from a phone.
 
+### MIND service diagnostics after WMI READY
+
+The `wcn_wifi` service accepts one optional survey argument from init. These are service arguments, independent of U-Boot probe commands.
+`passive24` runs one survey. `passive24-repeat` requests three on one station. `passive24-tune=N` requests a single passive survey followed by
+a firmware station start and stop on channel N. N must be 1, 6, 8 or 11 and a result must have been heard there in this run.
+Use a separate diagnostic boot with the matching init and loader. The normal launch does not select either extended mode.
+The driver requests disabled hardware ACK and sends no probe, peer, key, association or data command. A successful start and stop
+says nothing about joining a network. After any transport failure restart from stock fastboot.
+
 ## One verified modem start before a Live ISO (100005-MOB-0041)
 
 Add `--modem-handoff FILE` to `run-on-phone.sh "$PWD" --stage --host-seed --log --minutes 1`. Use the matching boot image. The file is the bench's 46,440,448-byte two-TA and modem pack from V13.0.17.0.RGFRUXM. It stays on the owner's machine. The host and the board check its SHA-256. Transfer it separately, outside the ISO. This mode does not deliver WLAN firmware, EFS, calibration data or credentials to MIND.
