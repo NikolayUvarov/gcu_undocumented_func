@@ -47,3 +47,31 @@ void probe_halt(void)
 	hang();
 }
 
+u32 jr510_w4(void);
+u32 probe_rpm_read(ulong at);
+void probe_rpm_write(ulong at, u32 val);
+void probe_wait(void);
+void probe_rpm_kick(void);
+
+u32 probe_rpm_read(ulong at) { return rd(RPM_MSG_RAM + at); }
+void probe_rpm_write(ulong at, u32 val) { writel(val, (void *)(RPM_MSG_RAM + at)); }
+void probe_wait(void) { udelay(1000); }
+
+void probe_rpm_kick(void)
+{
+	dsb();
+	writel(BIT(APCS_BIT_RPM_GLINK), (void *)APCS_IPC);
+}
+
+static int rust_rpm_start(void)
+{
+	static bool attempted;
+	u32 result;
+
+	if (attempted)
+		return -1;
+	attempted = true;
+	result = jr510_w4();
+	printf("WCN Rust: W4 result=%u all_nine=%u\n", result, result ? 0 : 1);
+	return result ? -1 : 0;
+}

@@ -7,8 +7,16 @@ pub mod shm;
 pub mod qrtr;
 #[path = "../../qcom_ipc/src/qmi.rs"]
 pub mod qmi;
+#[path = "../../qcom_ipc/src/rpm.rs"]
+pub mod rpm;
+#[path = "../../qcom_ipc/src/glink.rs"]
+pub mod glink;
+#[path = "../../qcom_ipc/src/glink_rpm.rs"]
+pub mod glink_rpm;
+#[path = "../../wcn_wifi/src/power.rs"]
+mod power;
 mod qcom_ipc {
-    pub use crate::{qmi, qrtr, shm};
+    pub use crate::{qmi, qrtr, shm, rpm, glink, glink_rpm};
 }
 mod jr510 {
     pub const WLAN_MSA_BASE: usize = 0x88700000;
@@ -33,6 +41,10 @@ const LINE: usize = 64;
 extern "C" {
     fn probe_timer() -> usize;
     fn probe_delay();
+    fn probe_rpm_read(at: usize) -> u32;
+    fn probe_rpm_write(at: usize, val: u32);
+    fn probe_rpm_kick();
+    fn probe_wait();
     fn probe_reg_read(offset: usize) -> u32;
     fn probe_reg_write(offset: usize, value: u32);
     fn probe_sync(start: usize, end: usize, write: u32);
@@ -131,3 +143,39 @@ pub unsafe extern "C" fn jr510_w7(pool: usize, bytes: usize, mac: *const [u8; 6]
     if result.is_ok() { 0 } else { -1 }
 }
 
+
+struct RpmRam;
+struct Bell;
+
+impl shm::Shared for RpmRam {
+    fn len(&self) -> usize { 0x7000 }
+    fn read32(&self, at: usize) -> u32 {
+        assert!(at % 4 == 0 && ((0x200..0x1000).contains(&at) || (0x6f00..0x7000).contains(&at)));
+        unsafe { probe_rpm_read(at) }
+    }
+    fn write32(&mut self, at: usize, val: u32) {
+        assert!(at % 4 == 0 && ((0x204..0x900).contains(&at) || at == 0x900));
+        unsafe { probe_rpm_write(at, val) }
+    }
+}
+
+impl shm::Doorbell for Bell {
+    fn ring(&mut self) { unsafe { probe_rpm_kick() } }
+}
+
+#[no_mangle]
+pub extern "C" fn jr510_w4() -> u32 {
+    use power::Error;
+    match power::start(RpmRam, Bell, || unsafe { probe_wait() }) {
+        Ok(9) => 0,
+        Ok(_) => 1,
+        Err(Error::Layout) => 2,
+        Err(Error::NotFresh) => 3,
+        Err(Error::Protocol) => 4,
+        Err(Error::OpenTimeout) => 5,
+        Err(Error::Transport(id)) => 10 + id,
+        Err(Error::Refused(id)) => 20 + id,
+        Err(Error::UnexpectedReply(id)) => 30 + id,
+        Err(Error::Timeout(id)) => 40 + id,
+    }
+}

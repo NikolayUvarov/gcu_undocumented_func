@@ -2407,6 +2407,10 @@ static int do_mind_wcn(struct cmd_tbl *cmdtp, int flag, int argc, char *const ar
 		wcn_active = true;
 	if (!strcmp(op, "rpm-open"))
 		return rpm_open() ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
+#ifdef MIND_W7_BENCH
+	if (!strcmp(op, "rpm-rust"))
+		return rust_rpm_start() ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
+#endif
 	if (!strcmp(op, "rpm-vote"))
 		return rpm_vote_all() ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
 	if (!strcmp(op, "glink"))
