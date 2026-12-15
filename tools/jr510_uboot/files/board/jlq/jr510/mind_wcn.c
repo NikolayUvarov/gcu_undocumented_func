@@ -1794,6 +1794,20 @@ static int wcn_glink_serve(ulong base, ulong size, bool serve, bool cfg, u8 *mac
 					if (dport == PORT_SERVLOC)
 						handle_servloc(&mp, ipcrtr_lcid, snode, sport, qbody, qlen);
 					else if (storage && dport == PORT_RMTFS) {
+						if (snapshot && qlen >= 7) {
+							u32 at = 7;
+
+							printf("WCN: storage id=%u peer=%u TLV", get16(qbody + 3), sport);
+							while (qlen - at >= 3 && at < 64) {
+								u32 len = get16(qbody + at + 1);
+
+								printf(" %u/%u", qbody[at], len);
+								if (len > qlen - at - 3)
+									break;
+								at += len + 3;
+							}
+							printf("\n");
+						}
 						if (snapshot && (!announced || snode || dnode != 1 ||
 						    (rx_asm_len != 32 + qlen && rx_asm_len != 32 + ALIGN(qlen, 4)) ||
 						    !storage_request(&peer, sport, qbody, qlen))) {
