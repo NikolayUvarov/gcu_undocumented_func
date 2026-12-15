@@ -44,6 +44,51 @@ class Handset(unittest.TestCase):
             with self.assertRaises(ValueError):
                 sd.card_packet(loader)
 
+    def test_write_fence(self):
+        card = sd.Card("fastboot")
+        with patch.object(card, "fb") as fb, patch.object(card, "read", return_value=bytes(512)):
+            for sector, size in [(0, 512), (62, 512), (63, 0), (63, 511), (1032191, 1024), (1032192, 512)]:
+                with self.assertRaises(ValueError):
+                    card.write(sector, bytes(size))
+            fb.assert_not_called()
+            card.write(1032191, bytes(512))
+            self.assertEqual(fb.call_args.args, ("oem", f"run:mmc write {sd.BUF} {1032191:x} 1"))
+            with self.assertRaisesRegex(ValueError, "readback"):
+                card.write(63, b"x" * 512)
+
+    def test_compare_before_write(self):
+        data = bytearray(67 * 512)
+        data[510:512] = data[64 * 512 - 2:64 * 512] = b"\x55\xaa"
+        for i, part in enumerate(sd.PARTS):
+            struct.pack_into("<B3xII", data, 450 + 16 * i, *part)
+        data[63 * 512 + 43:63 * 512 + 62] = b"MIND CORE  FAT16   "
+        card = sd.Card("fastboot")
+        writes = []
+
+        def change(lba, buf):
+            data[lba * 512:lba * 512 + len(buf)] = buf
+            writes.append(lba)
+
+        with tempfile.TemporaryDirectory() as d, patch.multiple(sd, END=67, STEP=2, LENGTH=4), \
+                patch.object(card, "run"), patch.object(card, "write", change), \
+                patch.object(card, "read", lambda start, n: bytes(data[start * 512:(start + n) * 512])):
+            before, after = Path(d) / "before", Path(d) / "after"
+            before.write_bytes(data)
+            candidate = data.copy()
+            candidate[64 * 512] = candidate[-1] = 1
+            after.write_bytes(candidate)
+            sha = hashlib.sha256(candidate).hexdigest()
+            with self.assertRaisesRegex(ValueError, "digest"):
+                card.provision(before, after, "bad")
+            data[-1] = 2
+            with self.assertRaisesRegex(ValueError, "differs"):
+                card.provision(before, after, sha)
+            self.assertEqual(writes, [])
+            data[-1] = 0
+            card.provision(before, after, sha)
+            self.assertEqual(writes, [65, 63])
+            self.assertEqual(candidate, data)
+
     def test_no_mixed_modes(self):
         script = Path(__file__).with_name("run-on-phone.sh")
         for flag in ["--stage", "--log", "--swap", "--usbhost", "--host-seed", "--sd", "--card-inspect"]:
