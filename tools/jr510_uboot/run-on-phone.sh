@@ -12,6 +12,7 @@
 #   --card-provision BEFORE AFTER SHA256  replace only the checked MIND FAT on the test microSD
 #   --card-snapshot IMG  copy the original FAT partition to a new private sparse image
 #   --card-compare IMG  read and compare the entire boot partition with a reference image
+#   --card-relay FILE   supervise the matching phone's USB Ethernet relay during --card-boot
 #   --card-boot EFI     one session from a provisioned test card, with fresh time and entropy
 #   --host-seed        one fresh seed from this trusted PC for a staged ISO (100005-MOB-0049)
 #   --effector-config FILE  opt into the pinned, token-free POCO Live agent (100005-MOB-0048)
@@ -62,6 +63,7 @@ SOURCE="$1"; shift
 EFFECTOR_CONFIG=""
 CHECK_CATALOG=""
 CARD_MODE=""
+CARD_RELAY=""
 ROOT_EFI=""
 HOST_SEED=0
 MODEM_HANDOFF=
@@ -70,6 +72,7 @@ SD=0; USBHOST=0; GADGET=""; STAGE=0; LOG=0; FETCH_ONLY=0; SWAP=0; SWAP_MINUTES=9
 [[ $SOURCE == --fetch-log ]] && { FETCH_ONLY=1; LABEL=log; }
 while (($#)); do
     case "$1" in
+        --card-relay) CARD_RELAY="$(realpath "${2:?}")"; shift 2 ;;
         --card-inspect) [[ -z $CARD_MODE ]] || die "choose one card operation"; CARD_MODE=inspect; shift ;;
         --card-provision)
             [[ -z $CARD_MODE ]] || die "choose one card operation"
@@ -103,6 +106,10 @@ while (($#)); do
         *) die "unknown option $1" ;;
     esac
 done
+if [[ -n $CARD_RELAY ]]; then
+    [[ $CARD_MODE == boot && $WAIT == 1 && -f $CARD_RELAY && -x $CARD_RELAY && $EUID != 0 ]] ||
+        die "--card-relay requires an executable, unprivileged user and a monitored --card-boot"
+fi
 if [[ -n $CARD_MODE ]]; then
     (( !STAGE && !FETCH_ONLY && !LOG && !HOST_SEED && !SWAP && !BUILD_ONLY && !USBHOST && !SD )) &&
         [[ -z $MODEM_HANDOFF$AUTORUN$EFFECTOR_CONFIG$CHECK_CATALOG$GADGET$UBOOT && $MODE = iso ]] ||
@@ -314,6 +321,10 @@ if ((STAGE || GADGET)); then
         record "uboot_fastboot_s=$((SECONDS - started))"
         uboot_console
         if [[ -n $CARD_MODE ]]; then
+            if [[ -n $CARD_RELAY ]]; then
+                handset="$(var serialno)"
+                [[ $handset =~ ^[a-zA-Z0-9]{1,64}$ ]] || die "no usable JR510 serial for card relay"
+            fi
             card_args=("$FASTBOOT")
             [[ $CARD_MODE == boot ]] && card_args+=(--boot "$ROOT_EFI")
             [[ $CARD_MODE == provision ]] && card_args+=(--provision "$BEFORE" "$AFTER" "$SHA")
@@ -384,6 +395,15 @@ if ((WAIT == 0)) || { ((MINUTES == 0)) && [[ -z $AUTORUN ]]; }; then
     exit 0
 fi
 budget=$((MINUTES * 60 + EXTRA))
+if [[ -n $CARD_RELAY ]]; then
+    runner=()
+    if ! id -nG | tr ' ' '\n' | grep -qx dialout; then
+        runner=(sudo -n setpriv --reuid="$EUID" --regid="$(id -g)" --groups="$(getent group dialout | cut -d: -f3)" --no-new-privs)
+    fi
+    "${runner[@]}" python3 -IB "$HERE/sd_relay.py" "$CARD_RELAY" "$budget" <<<"$handset" 9>&- >>"$RUN/relay.log" 2>&1 &
+    relay_pid=$!
+    trap 'kill "$relay_pid" 2>/dev/null || true; wait "$relay_pid" 2>/dev/null || true' EXIT
+fi
 say "waiting up to $budget s for the stock fastboot to come back"
 if wait_fastboot "$budget" frost; then
     say "back in fastboot after $((SECONDS - started)) s"
