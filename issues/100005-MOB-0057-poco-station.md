@@ -71,6 +71,20 @@ The [TPC request](https://android.googlesource.com/kernel/msm-modules/wlan-fw-ap
 
 The next passive run reports the extended TPC service bitmap (ext bit 0 is service 192, bit 1 is 251), configured TX streams and the [maximum power from VDEV_START](https://android.googlesource.com/kernel/msm-modules/wlan-fw-api/+/67eace76bc836e8c19e5cc87fc6d88ea1eb54cc5/fw/wmi_unified.h#11730) in dBm. Zero in this field means unspecified. If the JR510 TPC report for the selected channel has zero chains, limit and rates with a missing or empty rate table, the passive probe also requests PDEV statistics only. It checks the [channel power field](https://android.googlesource.com/kernel/msm.git/+/7297e6bb4ffac9a2b91e42dc98511878e3eeeeb3/drivers/staging/qcacld-3.0/core/wma/src/wma_utils.c#2468) in [half-dBm units](https://android.googlesource.com/kernel/msm.git/+/7297e6bb4ffac9a2b91e42dc98511878e3eeeeb3/drivers/staging/qcacld-3.0/core/wma/src/wma_utils.c#2721). The original TPC rejection stands regardless of this reading. No statistics request is sent on association. Both paths keep hardware ACK disabled until the full power check has passed.
 
+On LEG9, e283b9608 built for aarch64-unknown-none-softfloat and x86_64-unknown-none. The branch passed 206 host cases after fast-test 42ef5319f. The new tests cover service offsets, a missing TPC table with nine different statistics outcomes, and the absence of a statistics fallback during association. No handset reading from this revision is claimed.
+
+### W8B on the POCO (2026-12-15)
+
+The passive24-uz-power8 run reached WMI READY with DMS MATCH. It reported WMI management, peer confirmation and REGDB, no HTT management, 10 BSS and eight WPA2 candidates. Firmware confirmed UZ and reported a 5 dBm maximum at VDEV_START but zero configured TX streams. Neither enhanced TPC nor TPC statistics was advertised. Channel 8 gave a 112-byte report with a 100-byte header, pdev 0, mode 1 at 2447 MHz and zero gain, regulatory power, limit, chains, rates and flags. The final four bytes represent tag 0 and length 0. WrongTag caused the extra statistics request to be skipped. The stop was acknowledged.
+
+The driver now distinguishes this exact terminal zero word from the required array tag 17. It retains Transport, requests PDEV statistics during the passive diagnostic only, and still waits for stop. A normal join remains ineligible. The start report includes the chain mask and RX streams to compare with TX. The W8B observation alone cannot establish whether firmware requires different stream configuration or withholds TPC tables on a receive-only channel.
+
+At a199b036e both release targets built on LEG9. The branch ran 208 cases after fast-test 9e20d1e6c. A synthetic CE exchange reconstructed the logged W8B fields, exercised a valid PDEV answer and a timeout, and refused association without asking for statistics. Altered lengths, unexpected tags, other channels and nonzero TPC fields do not take the diagnostic shortcut.
+
+### Explicit JR510 streams (2026-12-15)
+
+The earlier VDEV_CREATE ended after the station address. It omitted the stream count and array. The driver now names one [2.4 GHz TX and RX record](https://android.googlesource.com/kernel/msm.git/+/7297e6bb4ffac9a2b91e42dc98511878e3eeeeb3/drivers/staging/qca-wifi-host-cmn/wmi/src/wmi_unified_tlv.c#84) with one stream in each direction, matching its WMI_INIT masks and the single supported band. The array uses the [variable-length WMI form](https://android.googlesource.com/kernel/msm.git/+/7297e6bb4ffac9a2b91e42dc98511878e3eeeeb3/drivers/staging/fw-api/fw/wmi_tlv_defs.h#2567). The [preferred stream fields in START](https://android.googlesource.com/kernel/msm-modules/wlan-fw-api/+/67eace76bc836e8c19e5cc87fc6d88ea1eb54cc5/fw/wmi_unified.h#10388) apply only in dual-band simultaneous mode and remain unset. No added scan channels or transmit permission. Compare the next passive run with W8B for configured streams, TPC rates, the independent channel statistic and acknowledged stop.
+
 ## Related
 
 [NET request](requests-NET.md), [receive diagnostics](100005-MOB-0052-poco-htt-receive.md), [radio](../idl/wlanfm.wit).

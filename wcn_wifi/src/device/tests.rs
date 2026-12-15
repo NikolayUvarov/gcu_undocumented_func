@@ -133,9 +133,11 @@ impl Fabric {
                     "missing" => return,
                     _ => (),
                 }
-                if self.fault.starts_with("stats-") || matches!(self.fault, "no-table" | "empty-table" | "wrong-tag") { head[12..].fill(0); }
+                if self.fault.starts_with("stats-") || self.fault.starts_with("w8b")
+                    || matches!(self.fault, "no-table" | "empty-table" | "wrong-tag") { head[12..].fill(0); }
                 let table: Option<(u16, &[u8])> = match self.fault {
                     "no-table" => None,
+                    fault if fault.starts_with("w8b") => Some((0, &[])),
                     fault if fault.starts_with("stats-") => None,
                     "empty-table" => Some((17, &[])),
                     "wrong-tag" => Some((16, &[1, 2, 3, 4])),
@@ -147,7 +149,7 @@ impl Fabric {
                 assert_eq!(self.ram.load(addr + 12), (143 << 16) | 20);
                 assert_eq!(self.ram.load(addr + 16), 4);
                 for i in (20..36).step_by(4) { assert_eq!(self.ram.load(addr + i), 0); }
-                if self.fault == "stats-timeout" { return; }
+                if matches!(self.fault, "stats-timeout" | "w8b-timeout") { return; }
                 let mut head = [0; 56];
                 head[0] = 4;
                 head[4] = 1;
@@ -196,9 +198,9 @@ impl Fabric {
                 let half = if self.fault == "low" { 4 } else { 10 };
                 assert_eq!(self.ram.load(addr + 108), half << 8 | half << 16);
                 assert_eq!(self.ram.load(addr + 112), (half / 2) << 8);
-                if self.fault.starts_with("stats-") {
+                if self.fault.starts_with("stats-") || self.fault.starts_with("w8b") {
                     let mut started = [0; 44];
-                    started[28] = 1;
+                    started[28] = u8::from(self.fault.starts_with("stats-"));
                     if self.fault != "stats-empty" { started[36] = 5; }
                     self.report(0x5001, 40, &started, None);
                     return;
@@ -467,9 +469,9 @@ fn tpc_100_distinguishes_missing_table_from_empty_power_without_a_transmit_grant
 fn pdev_statistic_after_empty_tpc_can_never_complete_a_join() {
     for (fault, expected) in [
         ("stats-timeout", PowerStats::Timeout), ("stats-empty", PowerStats::Empty),
-        ("stats-other", PowerStats::BadReply), ("stats-pdev", PowerStats::BadReply),
-        ("stats-short", PowerStats::BadReply), ("stats-incomplete", PowerStats::BadReply),
-        ("stats-tail", PowerStats::BadReply), ("stats-over", PowerStats::HalfDbm(42)),
+        ("stats-other", PowerStats::Mask), ("stats-pdev", PowerStats::Other),
+        ("stats-short", PowerStats::BadReply), ("stats-incomplete", PowerStats::Partial),
+        ("stats-tail", PowerStats::Trailer), ("stats-over", PowerStats::HalfDbm(42)),
         ("stats-ok", PowerStats::HalfDbm(10)),
     ] {
         let (mut io, mut dma) = Fabric::new();
@@ -526,5 +528,38 @@ fn tpc_services_require_a_complete_and_correctly_based_segment() {
         radio.on_wmi_event(&event).unwrap();
         assert_eq!(radio.tpc_services, expected);
         assert!(!radio.ready && !radio.station_services.regulatory_db);
+    }
+}
+
+#[test]
+fn w8b_zero_tail_triggers_only_passive_statistics_and_always_stops() {
+    for (fault, active, expected) in [
+        ("w8b", false, PowerStats::HalfDbm(10)),
+        ("w8b-timeout", false, PowerStats::Timeout),
+        ("w8b", true, PowerStats::Skipped),
+    ] {
+        let (mut io, mut dma) = Fabric::new();
+        let mut htc = endpoint();
+        let mut queue = Queue::new();
+        let mut radio = enabled(&dma);
+        radio.tpc_services = Some(0);
+        let mut device = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
+        device.io.fault = fault;
+        device.set_country(&mut radio, *b"UZ", &[(8, 10, false)]).unwrap();
+        if active {
+            assert!(!device.prepare(AP, 8));
+            assert_eq!(device.io.sent, [0x3a001, 0x4003, 0x5003, 0x400c, 0x5006]);
+        } else {
+            assert_eq!(device.check_power(&radio, 8), Err(Error::Transport));
+            assert_eq!(device.io.sent, [0x3a001, 0x4003, 0x5003, 0x400c, 0x16001, 0x5006]);
+            assert!(!device.bank);
+        }
+        let info = device.check();
+        assert!(info.stopped && device.allowed().is_empty());
+        assert_eq!((info.packet_bytes, info.tpc_length, info.rate_tag, info.rate_bytes), (112, 100, Some(0), 0));
+        assert_eq!((info.tpc, info.stats), (Tpc::ZeroTail, expected));
+        assert_eq!((info.start_tx_streams, info.start_max_dbm), (Some(0), Some(5)));
+        assert_eq!((info.chains, info.rates, info.limit), (0, 0, 0));
+        assert!(!device.started && device.ap.is_none() && !device.prepare(AP, 8));
     }
 }
