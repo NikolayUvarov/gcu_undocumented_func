@@ -243,3 +243,11 @@ inputs never go in the image. U-Boot checks the root loader, arms the return
 to fastboot and publishes UTC only for this boot's USB device. The MIND loader
 still verifies the boot manifest. This is a tethered bench, without autonomous
 wireless startup or a battery-backed clock.
+
+With the phone attached in stock fastboot A, run `run-on-phone.sh . --card-inspect`
+to check the first 64 sectors. The wrapper uses the bench lock and checks both
+fastboot products. It reads the MBR and FAT16 label and returns to stock fastboot.
+This does not establish the absence of user files. For a prepared trial loader
+and already provisioned card, `run-on-phone.sh . --card-boot OUT/root.efi` sends
+the one-time session. Neither option flashes or provisions a disk. On the card
+boot MIND and its loader can write to the removable disk.
