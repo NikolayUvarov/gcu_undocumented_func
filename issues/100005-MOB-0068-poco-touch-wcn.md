@@ -19,4 +19,10 @@ The panel profile can start the touch controller. The separate paired profile ca
 
 ## Related
 
-[Paired WCN](100005-MOB-0064-poco-enrolled-wcn.md) · [Touch](100005-MOB-0066-poco-enrolled-touch.md) · [Release files](100005-MOB-0067-poco-radio-files.md) · MOB-0069
+[Paired WCN](100005-MOB-0064-poco-enrolled-wcn.md) · [Touch](100005-MOB-0066-poco-enrolled-touch.md) · [Release files](../issues-done/100005-MOB-0067-poco-radio-files.done) · MOB-0069
+
+## Progress on 2026-12-15
+
+The six earlier profiles reproduced their pins. At `c31d9fa30` all 44 host tests and both DT checks passed. The combined DTB exercised eight combinations of local or USB, panel present or absent, WCN input present or absent, with the MOB-0069 parser. An owner-only build reproduced the expected unbound template. Both GPT snapshots passed their header and partition table CRC checks, with 60 entries of 128 bytes.
+
+The paired profile prepares the modem before EFI chooses a slot. A failed trial may start the fallback during this same boot. Withhold hardware activation until both slots include the mapped-input cleanup in MOB-0069. The earlier slot 10 lacks that path. A reset before cleanup or an unmappable region remains a limitation.
