@@ -17,7 +17,52 @@ static u16 get16(const u8 *p)
 
 #include "files/board/jlq/jr510/wlfw_probe.h"
 #include "wlfw_requests.h"
+static u32 get32(const u8 *p)
+{
+	return (u32)get16(p) | ((u32)get16(p + 2) << 16);
+}
+
 #include "files/board/jlq/jr510/htc_probe.h"
+
+static void check_survey(void)
+{
+	u8 done[40] = {1, 0, 32, 0, 0, 0, 0, 0, 1, 48, 0, 0, 24, 0, 36, 0, 2};
+	u8 beacon[96] = {1, 0, 88, 0, 0, 0, 0, 0, 1, 112, 0, 0, 40, 0, 44, 0, 8};
+	u32 b = 0, i;
+
+	assert(sizeof(wmi_station) == 36 && get32(wmi_station + 8) == 0x5001);
+	assert(get32(wmi_station + 20) == 2 && get16(wmi_station + 14) == 86);
+	assert(sizeof(wmi_channel) == 52 && get32(wmi_channel + 8) == 0x3003);
+	assert(get32(wmi_channel + 28) == 2447 && get32(wmi_channel + 40) == 0x281);
+	assert(sizeof(wmi_passive) == 136 && get32(wmi_passive + 8) == 0x3001);
+	assert(get32(wmi_passive + 72) == 0x21 && get32(wmi_passive + 80) == 1);
+	assert(get32(wmi_passive + 120) == 2447 && !get32(wmi_passive + 96));
+	done[28] = done[32] = 1;
+	done[29] = done[33] = 0xa0;
+	assert(survey_event(done, sizeof(done), &b) == 1);
+	for (i = 0; i < sizeof(done); i++)
+		assert(survey_event(done, i, &b) < 0);
+	for (i = 16; i < 40; i += 4) {
+		if (i == 24)
+			continue;
+		done[i]++;
+		assert(survey_event(done, sizeof(done), &b) < 0);
+		done[i]--;
+	}
+	beacon[32] = beacon[56] = 36;
+	beacon[58] = 17;
+	beacon[60] = 0x80;
+	for (i = 8; i < sizeof(beacon); i++) {
+		beacon[2] = i - 8;
+		assert(survey_event(beacon, i, &b) < 0);
+	}
+	beacon[2] = 88;
+	assert(survey_event(beacon, 96, &b) == 0 && b == 1);
+	beacon[16] = 7;
+	assert(survey_event(beacon, 96, &b) == 0 && b == 1);
+	beacon[32] = 37;
+	assert(survey_event(beacon, 96, &b) < 0 && b == 1);
+}
 
 static void check_dms(void)
 {
@@ -170,6 +215,7 @@ int main(void)
 	assert(!wlfw_expected(7) && !wlfw_expected(9) && !wlfw_expected(11));
 	check_dms();
 	check_htc();
+	check_survey();
 	puts("JR510 HTC and WLFW request layouts, READY ordering and response checks passed");
 	return 0;
 }

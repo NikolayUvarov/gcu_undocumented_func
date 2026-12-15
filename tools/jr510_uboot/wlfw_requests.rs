@@ -78,4 +78,24 @@ fn main() {
         println!();
     }
     println!("}};");
+    // Generate the three commands with the same one-credit endpoint as the phone.
+    let mut radio = wmi_htt::WcnRadio::new();
+    radio.service = Some(target);
+    radio.ready = true;
+    for (k, name) in ["channel", "station", "passive"].iter().enumerate() {
+        let n = match k {
+            0 => wmi_htt::passive_channel(8, &mut req),
+            1 => wmi_htt::station_vdev([2, 0, 0, 0, 0, 0], &mut req),
+            _ => radio.build_start_scan(&[8], 0, &mut req),
+        }.unwrap();
+        h.on_rx(&[1, 2, 8, 0, 8, 0, 0, 0, 1, 4, 0, 0, 1, 1, 0, 0]).unwrap();
+        let len = h.wrap_tx(1, &req[..n], &mut frame).unwrap();
+        frame[5] = k as u8 + 1;
+        println!("static const u8 wmi_{name}[] = {{");
+        for chunk in frame[..len].chunks(12) {
+            for byte in chunk { print!("0x{byte:02x},"); }
+            println!();
+        }
+        println!("}};");
+    }
 }

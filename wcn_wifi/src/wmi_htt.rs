@@ -367,6 +367,32 @@ pub fn build_jr510_init(service: ServiceReady, out: &mut [u8]) -> Result<usize, 
     Ok(w.finish())
 }
 
+/// Passive 2.4 GHz survey only. The station chooses a permitted channel before calling.
+pub fn passive_channel(channel: u8, out: &mut [u8]) -> Result<usize, Error> {
+    if !(1..=13).contains(&channel) { return Err(Error::InvalidFrame); }
+    let freq = (2407 + 5 * u32::from(channel)).to_le_bytes();
+    let mut entry = [0u8; 28];
+    entry[..4].copy_from_slice(&[24, 0, 80, 0]);
+    entry[4..8].copy_from_slice(&freq);
+    entry[8..12].copy_from_slice(&freq);
+    // Legacy G mode, passive only, no AP, power fields left zero.
+    entry[16..20].copy_from_slice(&0x281u32.to_le_bytes());
+    let mut cmd = WmiWriter::new(out, 0x3003)?;
+    cmd.tlv(79, &1u32.to_le_bytes())?.tlv(TAG_ARRAY_STRUCT, &entry)?;
+    Ok(cmd.finish())
+}
+
+/// Create the station on vdev zero, using only the address confirmed by DMS and WMI.
+pub fn station_vdev(mac: [u8; 6], out: &mut [u8]) -> Result<usize, Error> {
+    if mac[0] & 1 != 0 || mac == [0; 6] { return Err(Error::InvalidFrame); }
+    let mut fixed = [0u8; 20];
+    fixed[4] = 2;
+    fixed[12..18].copy_from_slice(&mac);
+    let mut cmd = WmiWriter::new(out, WMI_VDEV_CREATE_CMDID)?;
+    cmd.tlv(86, &fixed)?;
+    Ok(cmd.finish())
+}
+
 /// Host radio state bridging WMI-TLV/HTT events to MIND's `wlanfm` service interface.
 pub struct WcnRadio {
     expected_mac: Option<[u8; 6]>,
