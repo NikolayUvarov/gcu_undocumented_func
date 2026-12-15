@@ -9,3 +9,4 @@ CFLAGS_mind_wcn.o += -DMIND_W7_BENCH
 $(obj)/rust_w7.o: $(srctree)/$(src)/rust_w7.prebuilt
 	cp $< $@
 endif
+obj-$(CONFIG_MIND_SD_TOUCH) += mind_touch.o

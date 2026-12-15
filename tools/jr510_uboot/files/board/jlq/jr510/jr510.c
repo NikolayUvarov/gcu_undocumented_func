@@ -628,11 +628,21 @@ U_BOOT_CMD(mind_trial, 1, 0, do_mind_trial, "verify the bench card's root loader
 #include "sd_radio_tree.h"
 #endif
 #include "sd_autoboot.h"
+#ifdef CONFIG_MIND_SD_TOUCH
+#include "sd_touch.h"
+#endif
 #endif
 
 #ifndef CONFIG_MIND_SD_WCN
 void fastboot_oem_board(char *cmd_parameter, void *data, u32 size, char *response)
 {
+#ifdef CONFIG_MIND_SD_TOUCH
+	if (cmd_parameter && !strcmp(cmd_parameter, "touch-files") && touch_install(data, size))
+		fastboot_okay("Novatek files verified", response);
+	else
+		fastboot_fail("Novatek files refused", response);
+	return;
+#endif
 	int ret;
 	struct arm_smccc_res result;
 
@@ -773,6 +783,10 @@ int ft_board_setup(void *blob, struct bd_info *bd)
 		ret = reservation_error || boot_seed.state != 2 || modem_phase != WCN_OFF ? -1 :
 #endif
 		      sd_tree(blob, sd_stamp, ready, env_get("serial#"));
+#ifdef CONFIG_MIND_SD_TOUCH
+		if (ret >= 0 && mind_touch_fixup(blob))
+			ret = -1;
+#endif
 		if (ret < 0) {
 			printf("MIND SD: device tree handoff refused\n");
 			seed_wipe(&boot_seed, sizeof(boot_seed));
@@ -868,7 +882,7 @@ static void mind_info(void)
 		const char *args = node >= 0 ? fdt_getprop(fdt, node, "bootargs", NULL) : NULL;
 
 		printf("tree %08lx %s, %u bytes\n", mind_prev_fdt, compat ? compat : "?", fdt_totalsize(fdt));
-		if (!IS_ENABLED(CONFIG_MIND_SD_WCN) && args)
+		if (!IS_ENABLED(CONFIG_MIND_SD_WCN) && !IS_ENABLED(CONFIG_MIND_SD_TOUCH) && args)
 			printf("bootargs %.240s\n", args);
 	} else {
 		printf("tree at %08lx NOT FOUND: defaults\n", mind_prev_fdt);
@@ -920,7 +934,7 @@ static void mind_serial(void)
 	memcpy(serial, p, n);
 	serial[n] = 0;
 	env_set("serial#", serial);
-#ifndef CONFIG_MIND_SD_WCN
+#if !defined(CONFIG_MIND_SD_WCN) && !defined(CONFIG_MIND_SD_TOUCH)
 	printf("MIND: serial %s, from the bootargs\n", serial);
 #endif
 }
