@@ -8,7 +8,7 @@
 // SLOT_PRIV: the input privilege; without it the keys are only logged.
 // Arguments: the arbiter's compatible string, then `slave=` (the PMIC's, 0), `pon=` (the PON block, 0x800) and
 // `vol-up=` (the PMIC GPIO of volume up, 5); each has the POCO C40's value when absent.
-use mind::abi::{input_event, BootInfo, CAP_KIND_ENDPOINT, CAP_KIND_INPUT, KEY_VOLUME_DOWN, KEY_VOLUME_UP, SLOT_DEV0, SLOT_PRIV};
+use mind::abi::{input_event, BootInfo, CAP_KIND_ENDPOINT, CAP_KIND_INPUT, KEY_MENU, KEY_VOLUME_DOWN, KEY_VOLUME_UP, SLOT_DEV0, SLOT_PRIV};
 use mind::dev::{cap_info, input_key};
 use mind::idl::pmic;
 use mind::ipc::Endpoint;
@@ -92,7 +92,12 @@ fn main(_info: &'static BootInfo) {
                 }
                 Out::PowerDown => if first(Key::Power, &mut said) { mind::println!("{} POWER PRESSED (THE FIRST; THE NEXT NOT LOGGED)", TAG); },
                 Out::Attention => if input { let _ = input_key(0, 0, true); },
-                Out::PowerHeld => mind::println!("{} POWER HELD {} S: NOTHING IS SENT FOR IT", TAG, keys::LONG_MS / 1000),
+                // Power held: the device's menu key, one press and one release (100005-KRN-0382), well before the PMIC's
+                // stage reset and the bootloader's Power + Volume Down at about 10 s.
+                Out::PowerHeld => {
+                    mind::println!("{} POWER HELD {} S: KEY CODE {} (MENU){}", TAG, keys::LONG_MS / 1000, KEY_MENU, if input { "" } else { " NOT SENT" });
+                    if input { for pressed in [true, false] { let word = input_event(0, KEY_MENU, 0, pressed, 0); let _ = input_key(word, word, false); } }
+                }
             }
         });
     }
