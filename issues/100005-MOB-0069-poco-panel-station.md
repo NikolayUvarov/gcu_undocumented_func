@@ -35,6 +35,12 @@ With the paired MOB-0068 loader and release 14 A the POCO logged USB service, to
 
 The next passive probe changes one timing variable. It requests 120 ms of sleep between VDEV_START confirmation and the single TPC request and records elapsed milliseconds. Compare the logged wait and reply with the immediate query. Keep the same UZ policy, firmware, ACK state, statistics fallback and stop checks. The join path does not wait or use PDEV statistics.
 
+### First signed timing trial, 2026-12-15 UTC
+
+Release 15 (1f4555847, fast-test 60589b968) passed 284 cases in 14 host suites and 38 bootloader cases, signature and slot checks, and normal four-CPU QEMU on AArch64 and x86-64. AAVMF booted the test slot, rejected an unconfirmed trial and a separately altered radio payload, selected 14 after each failure and passed fsck. At 21:44:19 UTC the server completed the update over USB. The physical card recorded BOOT1 sequence 38, B confirmed, A fallback. On release 15 the modem returned a valid DMS address but reached the ten-second WaitMac deadline. The later settling check never ran. Do not count this as a second channel sample.
+
+The camera recorded text during U-Boot and early MIND init, then darkness. The key driver had no DSI page. The compositor reported nonblack pixels at 4.742 s. Shell output and the first RPM votes were very close together. The next diagnostic defers W4 for six seconds only on the enrolled private power check and logs MAC timeout counters. It makes no change to the modem protocol, deadlines or station policy. Check the recording against the new log before assigning a cause.
+
 ## Related
 
 [Touch](100005-MOB-0043-poco-c40-wm-at-start-and-touch.md), [station service](100005-MOB-0065-poco-station-service.md), [WCN init](100005-KRN-0383-poco-wcn-init.md), [independent boot](../issues-done/100005-MOB-0063-poco-independent-boot.done).

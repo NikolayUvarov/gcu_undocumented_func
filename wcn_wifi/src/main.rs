@@ -246,6 +246,12 @@ fn main(_info: &'static BootInfo) {
     } else { None };
     let backing = storage.as_mut().map(|s| s as &mut dyn services::ModemStorage);
     let Ok(mut services) = services::Services::new(backing) else { return; };
+    if let Some(ms) = startup::panel_observation_ms(mode, private) {
+        let start = mind::time::uptime_ms();
+        mind::println!("{} W4: PANEL CHECK BEFORE RPM, WAIT {} MS", TAG, ms);
+        mind::time::sleep(ms);
+        mind::println!("{} W4: PANEL CHECK ELAPSED {} MS", TAG, mind::time::uptime_ms().wrapping_sub(start));
+    }
     mind::println!("{} JR510 GRANTS VERIFIED (vfs={}, ce={}, storage={}); STARTING W4 RPM VOTES", TAG, has_vfs, has_ce, ram.is_some());
 
     let bell = MmioBell { apcs: &apcs_mmio, bit: APCS_BIT_RPM_GLINK };
@@ -310,6 +316,8 @@ fn main(_info: &'static BootInfo) {
     let mut control = [0u8; 64];
     let mut control_len = 0;
     let mut ipcrtr_ch: Option<u16> = None;
+    let mut mac_rx = 0u32;
+    let mut mac_wlfw = 0u32;
     let mut boot = wlfw::BootTimer::new(mind::time::uptime_ms());
 
     mind::println!("{} W5/W6: POLLING MPSS GLINK, QRTR, SERVLOC, TFTP AND WLFW", TAG);
@@ -320,6 +328,11 @@ fn main(_info: &'static BootInfo) {
             return false;
         }
         if boot.expired(wlfw_client.stage, wlfw_client.needs_dms(), mind::time::uptime_ms()) {
+            if wlfw_client.stage == WlfwStage::WaitMac {
+                mind::println!("{} W6: MAC QUEUED={} TX_BUSY={} IPCRTR_RX={} WLFW_RX={} PEER_MATCH={}", TAG,
+                    wlfw_len != 0, mpss_glink.tx_busy(), mac_rx, mac_wlfw,
+                    wlfw_peer.is_some() && services.router.lookup(wlfw::SERVICE_ID, Some(1), Some(0)) == wlfw_peer);
+            }
             mind::println!("{} W5/W6: MODEM START TIMEOUT (GLINK={} QRTR={} WLFW={:?}), RESET REQUIRED",
                 TAG, ipcrtr_ch.is_some_and(|ch| mpss_glink.is_channel_open(ch)),
                 services.router.remote_node() == Some(0), wlfw_client.stage);
@@ -417,6 +430,7 @@ fn main(_info: &'static BootInfo) {
                 return false;
             }
             Ok(Some(GlinkEvent::Data { lcid, len })) if Some(lcid) == ipcrtr_ch => {
+                if wlfw_client.stage == WlfwStage::WaitMac { mac_rx = mac_rx.saturating_add(1); }
                 if len > scratch.rx_copy.len() { mind::println!("{} W5: IPCRTR PACKET TOO LARGE", TAG); return false; }
                 scratch.rx_copy[..len].copy_from_slice(&mpss_glink.last_rx()[..len]);
                 let incoming = services.receive(&scratch.rx_copy[..len], &mut scratch.replies);
@@ -425,6 +439,9 @@ fn main(_info: &'static BootInfo) {
                     return false;
                 }
                 if let Ok(Some(RxEvent::Data { src_node, src_port, dst_port, payload, .. })) = incoming {
+                    if wlfw_client.stage == WlfwStage::WaitMac && dst_port == wlfw_port {
+                        mac_wlfw = mac_wlfw.saturating_add(1);
+                    }
                     let mut overflow = false;
                     let mut reply = |sp, dn, dp, data: &[u8]| {
                         if scratch.replies.push(sp, dn, dp, data).is_err() { overflow = true; }
