@@ -68,6 +68,24 @@ LIVE_SERVICES = {"init.elf", "effector.elf", "effector_gw.elf", "netpolicy.elf",
                  "tls.elf", "parse.elf", "updater.elf"}
 
 
+CHECK_SOURCE = b"source data/catalog\nchannel stable\nautomatic none\n"
+
+
+def add_catalog(payloads, source):
+    """Copy only discovery metadata. MIND verifies signatures and expiry before reporting an offer."""
+    if "update.txt" in payloads or "data/effector/effector.conf" not in payloads:
+        raise ValueError("catalog requires the Live endpoint and no prior source")
+    items = {}
+    for name in ("keys/current", "channels/stable", "timestamps/stable"):
+        with (source / name).open("rb") as f:
+            data = f.read(65537)
+        if not 0 < len(data) <= 65536:
+            raise ValueError("bad catalog entry size")
+        items["data/catalog/" + name] = data
+    payloads.update(items)
+    payloads["update.txt"] = CHECK_SOURCE
+
+
 def live_effector(payloads, path, work):
     """Add only the endpoint, its single flow, the mode and the checked POCO policy."""
     missing = LIVE_SERVICES.difference(payloads)
@@ -202,6 +220,7 @@ def main():
     ap.add_argument("--out", type=Path, required=True, help="the vendor_boot image to write to vendor_boot_a")
     ap.add_argument("--minutes", type=int, default=10, help="restart MIND into fastboot after N minutes (0: never, 60 at most)")
     ap.add_argument("--autorun", type=Path, help="this autorun.msh instead (it then decides whether MIND restarts)")
+    ap.add_argument("--check-catalog", type=Path, help="check-only metadata for a staged Live owner channel")
     ap.add_argument("--bench-utc", action="store_true", help="initialize the staged POCO volatile clock from trusted host UTC")
     ap.add_argument("--effector-config", type=Path, help="pinned token-none endpoint for a Live POCO test")
     ap.add_argument("--mode", choices=("iso", "mbr"), default="iso")
@@ -212,6 +231,8 @@ def main():
     ap.add_argument("--gadget", type=int, default=0, help="U-Boot runs its own fastboot (product jr510) for N s before MIND")
     args = ap.parse_args()
     try:
+        if args.check_catalog and not args.bench_utc:
+            raise ValueError("--check-catalog requires --bench-utc")
         if args.bench_utc and not args.effector_config:
             raise ValueError("--bench-utc requires --effector-config")
         if not 0 <= args.minutes <= 60:
@@ -225,6 +246,8 @@ def main():
             payloads, tree = payloads_from(args.source, Path(work))
             if args.effector_config:
                 live_effector(payloads, args.effector_config, Path(work))
+                if args.check_catalog:
+                    add_catalog(payloads, args.check_catalog)
             payloads.pop("autorun.msh", None)
             if args.autorun:
                 payloads["autorun.msh"] = args.autorun.read_bytes()

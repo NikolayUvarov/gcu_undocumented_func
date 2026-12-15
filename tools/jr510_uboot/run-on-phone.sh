@@ -55,6 +55,7 @@ die() { echo "run-on-phone: $*" >&2; exit 1; }
 [[ $# -ge 1 ]] || die "SOURCE missing (the usage is at the top of the script)"
 SOURCE="$1"; shift
 EFFECTOR_CONFIG=""
+CHECK_CATALOG=""
 HOST_SEED=0
 MODEM_HANDOFF=
 MINUTES=10; AUTORUN=""; MODE=iso; UBOOT=""; WAIT=1; EXTRA=240; LABEL=run; BUILD_ONLY=0
@@ -62,6 +63,7 @@ SD=0; USBHOST=0; GADGET=""; STAGE=0; LOG=0; FETCH_ONLY=0; SWAP=0; SWAP_MINUTES=9
 [[ $SOURCE == --fetch-log ]] && { FETCH_ONLY=1; LABEL=log; }
 while (($#)); do
     case "$1" in
+        --check-catalog) CHECK_CATALOG="$(realpath "${2:?}")"; shift 2 ;;
         --effector-config) EFFECTOR_CONFIG="$(realpath "${2:?}")"; shift 2 ;;
         --minutes) MINUTES="${2:?}"; shift 2 ;;
         --autorun) AUTORUN="$(realpath "${2:?}")"; shift 2 ;;
@@ -112,6 +114,7 @@ if ((FETCH_ONLY)); then
 else
 say "building the volume from $SOURCE"
 args=("$SOURCE" --out "$RUN/vendor_boot-mind.img" --minutes "$MINUTES" --mode "$MODE" --gadget "$GADGET")
+[[ -n $CHECK_CATALOG ]] && args+=(--check-catalog "$CHECK_CATALOG")
 [[ -n $EFFECTOR_CONFIG ]] && args+=(--effector-config "$EFFECTOR_CONFIG")
 if ((STAGE && HOST_SEED)) && [[ -n $EFFECTOR_CONFIG ]]; then args+=(--bench-utc); fi
 [[ -n $AUTORUN ]] && args+=(--autorun "$AUTORUN")

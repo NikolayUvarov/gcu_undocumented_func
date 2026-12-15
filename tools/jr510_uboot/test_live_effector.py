@@ -65,6 +65,23 @@ class LiveEffector(unittest.TestCase):
         self.assertIn(b"date set ", stay)
         self.assertNotIn(b"reboot", stay)
 
+    def test_catalog_is_bounded_and_cannot_add_a_recovery_order(self):
+        catalog = self.work / "catalog"
+        for name in ("keys/current", "channels/stable", "timestamps/stable", "recovery/stable", "other"):
+            path = catalog / name
+            path.parent.mkdir(exist_ok=True, parents=True)
+            path.write_bytes(b"metadata")
+        files = {"data/effector/effector.conf": b"test"}
+        ramvol.add_catalog(files, catalog)
+        self.assertEqual(len(files), 5)
+        self.assertNotIn("data/catalog/recovery/stable", files)
+        self.assertIn(b"automatic none", files["update.txt"])
+        with self.assertRaises(ValueError):
+            ramvol.add_catalog(files, catalog)
+        (catalog / "keys/current").write_bytes(bytes(65537))
+        with self.assertRaises(ValueError):
+            ramvol.add_catalog({"data/effector/effector.conf": b"test"}, catalog)
+
     def test_source(self):
         for args in ([self.work], [ramvol.ROOT, "--mode", "mbr"], [ramvol.ROOT, "--autorun", "custom"]):
             result = subprocess.run([sys.executable, ramvol.__file__, *args, "--out", self.work / "unused.img",

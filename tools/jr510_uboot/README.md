@@ -216,3 +216,30 @@ never reuse this volume as a persistent clock source or as evidence of release f
 Run the Rust framing tests with `rustc --edition=2021 --test tests/poco_usb_net_host.rs -o /tmp/poco-frame && /tmp/poco-frame`.
 Build the host filter test with the same compiler flags as the helper using
 `tests/poco_usb_filter_host.c` as the source, then run the resulting executable.
+
+## Removable trial bench (100005-MOB-0061)
+
+The default loader remains read-only. `build.sh --sd-trial --out /path/to/private/trial`
+selects the separate pinned FAT and MMC writer. Its build checks the compiled tree for
+the single removable controller, without eMMC, fastboot flash or UMS. Use only with
+a dedicated removable MIND test card on a trusted bench. Keep the stock Android B
+slot and data partitions out of the test.
+
+Use `sd_releases.py OUT ENDPOINT BASE CANDIDATE` with two clean ARM64 USB network
+build directories. It creates an image, loader, signed test releases 1 and 2 and
+a catalog containing only the key file, channel and timestamp. No media is written.
+The test keys are public development fixtures. The owner selects installation with
+`--allow-install` when creating a disposable card for the specific trial.
+The card normally permits only update checks. The generated script restarts in 20
+minutes, so do not start an installation near that deadline.
+Use `--check-catalog OUT/catalog` with the staged Live USB command for a discovery
+test. The owner provides the catalog locally. Only the command and report travel
+via Effector in this test.
+
+The trial handoff uses a 76-byte SD session record (magic MIND-S01, root loader
+SHA-256, 32 fresh random bytes and a big-endian UTC second). The host supplies
+time and entropy anew before each boot, including after a trial reset. These
+inputs never go in the image. U-Boot checks the root loader, arms the return
+to fastboot and publishes UTC only for this boot's USB device. The MIND loader
+still verifies the boot manifest. This is a tethered bench, without autonomous
+wireless startup or a battery-backed clock.
