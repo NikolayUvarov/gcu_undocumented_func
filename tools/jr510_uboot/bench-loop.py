@@ -22,22 +22,6 @@ anchor = "        smp.poll("
 assert body.count(anchor) == 1
 body = body.replace(anchor, """        if now().wrapping_sub(started) >= 67000 { report!("{} bench timeout", TAG); return; }
 """ + anchor)
-# Trace only QRTR framing and phase counters. Never log message contents.
-body = body.replace("    let mut boot =", """    let mut dst = 0u32;
-    let (mut ctrl, mut recv, mut req, mut sent) = (0u32, 0u32, 0u32, 0u32);
-    let mut boot =""")
-body = body.replace("Ok(()) => control_len = 0,", "Ok(()) => { ctrl += 1; control_len = 0; }")
-body = body.replace("Ok(()) => scratch.replies.sent(),", "Ok(()) => { sent += 1; scratch.replies.sent(); }")
-body = body.replace("let incoming = services.receive", """recv += 1;
-                if len >= 32 && scratch.rx_copy[4] == 1 {
-                    req += 1;
-                    dst = u32::from_le_bytes(scratch.rx_copy[28..32].try_into().unwrap());
-                }
-                let incoming = services.receive""")
-body = body.replace("if smp.jr510_fatal() {", """if smp.jr510_fatal() {
-            report!("{} dst={} busy={}", TAG, dst, mpss_glink.tx_busy());
-            report!("{} ms={} m={:?} w={:?}", TAG, now().wrapping_sub(started), smp.inbound_value(b"slave-kernel"), smp.inbound_value(b"wlan"));
-            report!("{} ctrl={} recv={} req={} tx={}", TAG, ctrl, recv, req, sent);""")
 Path(sys.argv[1]).write_text(scratch + """
 fn run(mut store: firmware::Store<'_>, mut services: services::Services<'_>, complete: &mut bool) {
     let (smem_mmio, tcsr_mmio, apcs_mmio) = (false, true, ());
