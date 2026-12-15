@@ -17,6 +17,10 @@ Keep the selection, country and passphrase at wlan. Use the NET dot11 and wpa im
 - Handle denial, timeout, rekey, leave, failed cleanup and fresh rejoin. Retire keys when the session ends.
 - Connect the checked path to real WMI and HTT with station-only grants. Confirm data, DHCP and a pinned Effector session on POCO. Keep passive Live builds passive until then.
 
+## Progress
+
+At 950558ca5 both driver targets built. The host simulated AP authenticated, associated, checked the response, rekeyed and disconnected. Failed device acknowledgements and invalid message integrity never produced a link. Four station tests, 49 WPA and dot11 cases and 113 related radio and IDL tests passed. These are host results only. The POCO service reports a count of candidates and does not transmit.
+
 ## Related
 
 [NET request](requests-NET.md), [receive diagnostics](100005-MOB-0052-poco-htt-receive.md), [radio](../idl/wlanfm.wit).
