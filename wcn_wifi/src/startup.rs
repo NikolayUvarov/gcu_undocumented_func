@@ -575,13 +575,6 @@ impl Startup {
         now: usize,
     ) -> Result<(), Error> {
         let run = self.survey.as_mut().ok_or(Error::Protocol)?;
-        // A WMI credit only releases a command slot. The HTT message must confirm the peer.
-        let inbox = match run.tune {
-            Tune::Mapping(_) => Some(1),
-            Tune::Unmapping(_) => Some(2),
-            _ => None,
-        };
-        if let Some(index) = inbox { return self.post(io, dma, Pipe::HttRx, index, 0, now); }
         if self.htc.credits(1) == 1 {
             let len = match (run.tune, run.sent) {
                 (Tune::Off, 0) => wmi::passive_channels(wmi::JR510_SURVEY, &mut self.cmd),
@@ -803,6 +796,14 @@ impl Startup {
             return Err(Error::Index);
         }
         dma.barrier();
+        // Upon CE3 completion, expect the peer confirmation on CE1 before reading further WMI credits.
+        if matches!(p.pipe, Pipe::Init) {
+            match self.survey.as_ref().map(|run| run.tune) {
+                Some(Tune::Mapping(_)) => return self.post(io, dma, Pipe::HttRx, 1, 0, now),
+                Some(Tune::Unmapping(_)) => return self.post(io, dma, Pipe::HttRx, 2, 0, now),
+                _ => {}
+            }
+        }
         if matches!(p.pipe, Pipe::HttTx) {
             if p.index == 0 {
                 self.pending = Some(Pending {
