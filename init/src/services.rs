@@ -29,7 +29,12 @@ pub const MOVED: [(&str, &str); 7] = [("blockstore", "keystore"), ("timed", "tls
 // Keep the passive bench at its old position and move only the opt-in station ahead of wlan.
 pub const WCN_STATION: bool = cfg!(target_arch = "aarch64") && matches!(option_env!("MIND_POCO_WCN_STATION"), Some(s) if matches!(s.as_bytes(), b"1")) && option_env!("MIND_POCO_SCAN_BENCH").is_none();
 
-pub fn wcn_allowed(live: bool, enrolled_slot: bool, station: bool) -> bool {
+// The only passive SD query has its own opt-in and never exposes the station endpoint.
+pub const WCN_SD_POWER: bool = cfg!(target_arch = "aarch64") && option_env!("MIND_POCO_WCN_STATION").is_none()
+    && matches!(option_env!("MIND_POCO_SCAN_BENCH"), Some(s) if matches!(s.as_bytes(), b"sd-power8"));
+
+pub fn wcn_allowed(live: bool, enrolled_slot: bool, station: bool, sd_power: bool) -> bool {
+    if sd_power { return !live && enrolled_slot && !station; }
     live || (station && enrolled_slot)
 }
 

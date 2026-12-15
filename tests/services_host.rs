@@ -143,9 +143,13 @@ fn poco_station_is_opt_in_and_wlan_waits_for_its_grant() {
     assert!(p.off[at(&u, "wcn_wifi")]);
     assert_eq!(p.needs[at(&u, "wlan")], None);
     for station in [false, true] {
-        assert!(wcn_allowed(true, false, station));
-        assert!(!wcn_allowed(false, false, station));
-        assert_eq!(wcn_allowed(false, true, station), station);
+        assert!(wcn_allowed(true, false, station, false));
+        assert!(!wcn_allowed(false, false, station, false));
+        assert_eq!(wcn_allowed(false, true, station, false), station);
+        assert!(!wcn_allowed(true, false, station, true));
+        assert!(!wcn_allowed(true, true, station, true));
+        assert!(!wcn_allowed(false, false, station, true));
+        assert_eq!(wcn_allowed(false, true, station, true), !station);
     }
 }
 
