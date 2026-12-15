@@ -63,6 +63,14 @@ The separate power8 Live build 1d78afc63 reached WMI READY with WMI management, 
 
 The transport now reports the fixed and total lengths, pdev, flags, rate table tag and length, refusal reason and stop acknowledgement. No rate or packet contents are logged. A missing, malformed or unrecognised table remains an error, as does an empty report. The next passive run must distinguish these cases before attributing the refusal to a particular firmware behaviour.
 
+At f17e2b5b4 both targets built on LEG9 and 203 cases passed on the branch after fast-test f73092b75. These tests cover the 100-byte JR510 header, truncated messages, pdev mismatch, missing and empty tables, wrong tags and stop confirmation.
+
+### Independent power indicators on a passive probe (2026-12-15)
+
+The [TPC request](https://android.googlesource.com/kernel/msm-modules/wlan-fw-api/+/67eace76bc836e8c19e5cc87fc6d88ea1eb54cc5/fw/wmi_unified.h#7054) takes a pdev and a parameter. No peer is named. Whether firmware produces a usable table before association is unverified. The separate VDEV_GET_TX_POWER command has a wire layout but no matching advertised support bit in the [service list](https://android.googlesource.com/kernel/msm-modules/wlan-fw-api/+/67eace76bc836e8c19e5cc87fc6d88ea1eb54cc5/fw/wmi_services.h). Do not infer such support from sys_cap_info or issue the command blindly.
+
+The next passive run reports the extended TPC service bitmap (ext bit 0 is service 192, bit 1 is 251), configured TX streams and the [maximum power from VDEV_START](https://android.googlesource.com/kernel/msm-modules/wlan-fw-api/+/67eace76bc836e8c19e5cc87fc6d88ea1eb54cc5/fw/wmi_unified.h#11730) in dBm. Zero in this field means unspecified. If the JR510 TPC report for the selected channel has zero chains, limit and rates with a missing or empty rate table, the passive probe also requests PDEV statistics only. It checks the [channel power field](https://android.googlesource.com/kernel/msm.git/+/7297e6bb4ffac9a2b91e42dc98511878e3eeeeb3/drivers/staging/qcacld-3.0/core/wma/src/wma_utils.c#2468) in [half-dBm units](https://android.googlesource.com/kernel/msm.git/+/7297e6bb4ffac9a2b91e42dc98511878e3eeeeb3/drivers/staging/qcacld-3.0/core/wma/src/wma_utils.c#2721). The original TPC rejection stands regardless of this reading. No statistics request is sent on association. Both paths keep hardware ACK disabled until the full power check has passed.
+
 ## Related
 
 [NET request](requests-NET.md), [receive diagnostics](100005-MOB-0052-poco-htt-receive.md), [radio](../idl/wlanfm.wit).
