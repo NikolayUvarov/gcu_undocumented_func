@@ -41,6 +41,8 @@ The maintainer clarified that a single Power press hides the desktop. On physica
 
 A short press with no DSI now emits only the owner shortcut. Only a hold takes focus. With DSI, the existing backlight path remains. Exit or 30 seconds idle restores only the interrupted live manager on its own console when the shell has no higher priority question. Opening at the prompt, choosing tests, changing consoles and actual wm exit must not revive a background process. This supersedes the short attention fallback above. The separate explicit wm choice still starts a fresh desktop if necessary.
 
+A separate host fixture exercised 13 sequences against the release 14 poll loop, including 1999, 2000 and 2001 ms, wake, and absence of input privilege. The follow-up routes both events through the same tested sender. A refused focus transfer withholds the hold shortcut. The no-map diagnostic now describes selection only. These follow-up changes have not been installed on the phone.
+
 ## Related
 
 - [Mobile test stand](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md)
