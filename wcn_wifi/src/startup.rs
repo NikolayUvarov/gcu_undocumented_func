@@ -72,7 +72,7 @@ pub enum State {
     Running,
     Ready,
     SurveyDone,
-    PeerReleased,
+    PeerReleased(usize),
     ChannelStopped,
     RxDone(htt_receive::Report),
     Failed(Error),
@@ -195,9 +195,21 @@ enum Tune {
     Stop,
     Stopping,
     Create([u8; 6]),
-    Mapping([u8; 6]),
-    Delete([u8; 6], u16),
-    Unmapping(u16),
+    Mapping([u8; 6], Option<u16>),
+    Delete([u8; 6], PeerIds),
+    Unmapping(PeerIds),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PeerIds {
+    ids: [Option<u16>; 2],
+    count: usize,
+}
+
+impl PeerIds {
+    fn next(self) -> usize {
+        1 + 2 * self.count - self.ids.iter().flatten().count()
+    }
 }
 
 struct Survey {
@@ -588,12 +600,12 @@ impl Startup {
                 (Tune::Off, 2) => self.radio.build_survey(now, &mut self.cmd),
                 (Tune::Create(ap), 3) => {
                     Self::empty_inbox(io, 1)?;
-                    run.tune = Tune::Mapping(ap);
+                    run.tune = Tune::Mapping(ap, None);
                     wmi::station_peer(ap, true, &mut self.cmd)
                 }
-                (Tune::Delete(ap, id), 4) => {
-                    Self::empty_inbox(io, 2)?;
-                    run.tune = Tune::Unmapping(id);
+                (Tune::Delete(ap, ids), 4) => {
+                    Self::empty_inbox(io, ids.next() as u32)?;
+                    run.tune = Tune::Unmapping(ids);
                     wmi::station_peer(ap, false, &mut self.cmd)
                 }
                 (Tune::Start(ch), 3) => {
@@ -799,8 +811,8 @@ impl Startup {
         // Upon CE3 completion, expect the peer confirmation on CE1 before reading further WMI credits.
         if matches!(p.pipe, Pipe::Init) {
             match self.survey.as_ref().map(|run| run.tune) {
-                Some(Tune::Mapping(_)) => return self.post(io, dma, Pipe::HttRx, 1, 0, now),
-                Some(Tune::Unmapping(_)) => return self.post(io, dma, Pipe::HttRx, 2, 0, now),
+                Some(Tune::Mapping(_, None)) => return self.post(io, dma, Pipe::HttRx, 1, 0, now),
+                Some(Tune::Unmapping(ids)) => return self.post(io, dma, Pipe::HttRx, ids.next(), 0, now),
                 _ => {}
             }
         }
@@ -838,24 +850,37 @@ impl Startup {
                 let payload = &pkt[htc::HEADER_SIZE..];
                 let run = self.survey.as_mut().ok_or(Error::Protocol)?;
                 match run.tune {
-                    Tune::Mapping(ap) => {
-                        if p.index != 1 || payload.len() != 12 || payload[..2] != [3, 0]
+                    Tune::Mapping(ap, first) => {
+                        if p.index != 1 + usize::from(first.is_some()) || payload.len() != 12 || payload[..2] != [3, 0]
                             || payload[4..10] != ap || payload[10..] != [0, 0]
                         {
                             return Err(Error::Protocol);
                         }
                         let id = u16::from_le_bytes([payload[2], payload[3]]);
-                        if id == u16::MAX { return Err(Error::Peer); }
-                        Self::empty_inbox(io, 2)?;
-                        run.tune = Tune::Delete(ap, id);
+                        if id >= 1 << 11 { return Err(Error::Peer); }
+                        if first == Some(id) { return Err(Error::Peer); }
+                        // JR510 can queue two distinct HTT IDs for the same address on vdev zero.
+                        if first.is_none() && io.read32(ce_base(1) + REG_SR_WR_INDEX) == 3 {
+                            run.tune = Tune::Mapping(ap, Some(id));
+                            return self.post(io, dma, Pipe::HttRx, 2, 0, now);
+                        }
+                        Self::empty_inbox(io, p.index as u32 + 1)?;
+                        run.tune = Tune::Delete(ap, PeerIds { ids: [Some(id), first], count: p.index });
                         return self.survey_next(io, dma, now);
                     }
-                    Tune::Unmapping(id) => {
-                        if p.index != 2 || payload.len() != 4 || payload[..2] != [4, 0] || payload[2..] != id.to_le_bytes() {
+                    Tune::Unmapping(mut ids) => {
+                        if p.index != ids.next() || payload.len() != 4 || payload[..2] != [4, 0] {
                             return Err(Error::Protocol);
                         }
-                        Self::empty_inbox(io, 3)?;
-                        self.state = State::PeerReleased;
+                        let id = u16::from_le_bytes([payload[2], payload[3]]);
+                        let slot = ids.ids.iter_mut().find(|slot| **slot == Some(id)).ok_or(Error::Protocol)?;
+                        *slot = None;
+                        if ids.ids.iter().any(Option::is_some) {
+                            run.tune = Tune::Unmapping(ids);
+                            return self.post(io, dma, Pipe::HttRx, ids.next(), 0, now);
+                        }
+                        Self::empty_inbox(io, ids.next() as u32)?;
+                        self.state = State::PeerReleased(ids.count);
                         self.pending = None;
                         return Ok(());
                     }

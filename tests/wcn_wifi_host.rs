@@ -1562,7 +1562,7 @@ fn local_peer_map_and_unmap_are_not_a_link_or_an_rx_frame() {
     for credit in [false, true] {
         let (mut s, mut io, mut m) = mapped_peer(credit);
         io.write32(ce_base(1) + REG_SR_WR_INDEX, 3);
-        assert_eq!(deliver_htt(&mut s, &mut io, &mut m, &htc_packet(2, &[4, 0, 4, 0])), State::PeerReleased);
+        assert_eq!(deliver_htt(&mut s, &mut io, &mut m, &htc_packet(2, &[4, 0, 4, 0])), State::PeerReleased(1));
         assert_eq!(io.read32(ce_base(4) + REG_SR_WR_INDEX), 2);
         assert_eq!(s.radio.joined_bssid, 0);
         assert_eq!(s.radio.pending_rx_frames(), 0);
@@ -1594,7 +1594,7 @@ fn local_peer_refuses_mismatches_duplicates_and_timeouts() {
         let mut map = MAP;
         if i == 12 { map[2..4].fill(255); }
         else if i < 12 { map[i] ^= 1; }
-        io.write32(ce_base(1) + REG_SR_WR_INDEX, if i == 13 { 3 } else { 2 });
+        io.write32(ce_base(1) + REG_SR_WR_INDEX, if i == 13 { 4 } else { 2 });
         assert!(matches!(deliver_htt(&mut s, &mut io, &mut m, &htc_packet(2, &map)), State::Failed(_)));
         assert_eq!(io.read32(ce_base(3) + REG_SR_WR_INDEX), 5);
         assert!(!s.radio.ready);
@@ -1607,4 +1607,56 @@ fn local_peer_refuses_mismatches_duplicates_and_timeouts() {
     let (mut s, mut io, mut m) = local_peer(true);
     assert_eq!(s.poll(&mut io, &mut m, 1010), State::Failed(CeError::Timeout));
     assert!(!s.radio.ready);
+}
+
+#[test]
+fn peer_id_must_fit_the_htt_rx_descriptor() {
+    let (mut s, mut io, mut m) = local_peer(true);
+    let mut map = MAP;
+    map[2..4].copy_from_slice(&2048u16.to_le_bytes());
+    io.write32(ce_base(1) + REG_SR_WR_INDEX, 2);
+    assert_eq!(deliver_htt(&mut s, &mut io, &mut m, &htc_packet(2, &map)), State::Failed(CeError::Peer));
+    assert!(!s.radio.ready);
+}
+
+fn two_peer_ids(second: &[u8]) -> (Startup, Bank, Memory, State) {
+    let (mut s, mut io, mut m) = local_peer(true);
+    io.write32(ce_base(1) + REG_SR_WR_INDEX, 3);
+    assert_eq!(deliver_htt(&mut s, &mut io, &mut m, &htc_packet(2, &MAP)), State::Running);
+    let result = deliver_htt(&mut s, &mut io, &mut m, &htc_packet(2, second));
+    (s, io, m, result)
+}
+
+#[test]
+fn two_peer_ids_must_be_distinct_and_for_the_selected_station() {
+    for offset in [0, 1, 4, 10, 12] {
+        let mut second = MAP;
+        if offset < 12 {
+            second[2] = 10;
+            second[offset] ^= 1;
+        }
+        let (s, io, _, result) = two_peer_ids(&second);
+        assert!(matches!(result, State::Failed(_)));
+        assert_eq!(io.read32(ce_base(3) + REG_SR_WR_INDEX), 5);
+        assert!(!s.radio.ready);
+    }
+}
+
+#[test]
+fn two_peer_ids_need_both_unmaps_in_either_order() {
+    for (one, two, result) in [(4, 10, State::PeerReleased(2)), (10, 4, State::PeerReleased(2)),
+                               (4, 4, State::Failed(CeError::Protocol)), (10, 5, State::Failed(CeError::Protocol))] {
+        let mut second = MAP;
+        second[2] = 10;
+        let (mut s, mut io, mut m, state) = two_peer_ids(&second);
+        assert_eq!(state, State::Running);
+        assert_eq!(receive(&mut s, &mut io, &mut m, &EP0_CREDIT), State::Running);
+        let delete = transmitted(&mut s, &mut io, &mut m, 3);
+        assert_eq!(delete[8..12], [2, 96, 0, 0]);
+        io.write32(ce_base(1) + REG_SR_WR_INDEX, 5);
+        assert_eq!(deliver_htt(&mut s, &mut io, &mut m, &htc_packet(2, &[4, 0, one, 0])), State::Running);
+        assert_eq!(deliver_htt(&mut s, &mut io, &mut m, &htc_packet(2, &[4, 0, two, 0])), result);
+        assert_eq!(s.radio.joined_bssid, 0);
+        assert_eq!(s.radio.pop_event(), None);
+    }
 }
