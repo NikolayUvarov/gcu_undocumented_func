@@ -388,3 +388,23 @@ fn desktop_rechecks_a_vanished_target_without_hiding_other_errors() {
         assert!(scans.next().is_none());
     }
 }
+
+#[path = "../pmic_keys/src/report.rs"] mod report;
+
+#[test]
+fn a_panel_report_survives_lost_calls_and_new_commands_replace_pending_ones() {
+    let mut p = report::Panel::default();
+    p.update(0, |_| panic!("no successful brightness command"));
+    p.changed(false);
+    let mut log = Vec::new();
+    for t in [20, 40, 100, 120, 2120] {
+        p.update(t, |lit| { log.push((t, lit)); t != 20 });
+    }
+    assert_eq!(log, [(20,false), (120,false), (2120,false)]);
+    p.changed(false);
+    p.update(2200, |_| false);
+    p.changed(true);
+    p.update(2220, |lit| { log.push((2220, lit)); true });
+    assert_eq!(log.last(), Some(&(2220,true)));
+    p.update(2300, |_| panic!("no pending off after wake"));
+}

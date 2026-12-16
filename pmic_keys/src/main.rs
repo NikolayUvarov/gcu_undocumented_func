@@ -17,6 +17,7 @@ use mind::ipc::Endpoint;
 
 mod args;
 mod backlight;
+mod report;
 mod keys;
 // With DSI, mirror only the phone's key sequence to defer backlight toggles while the menu is active.
 #[allow(dead_code)]
@@ -111,6 +112,8 @@ fn main(_info: &'static BootInfo) {
     let mut said = [false; 3];
     let probe = option_env!("MIND_POCO_SCAN_BENCH") == Some("sd-power8");
     let mut next_observation = 0;
+    let reportable = screen.is_some() && cap_info(abi::SLOT_DISPLAY).0 == CAP_KIND_ENDPOINT;
+    let mut panel = report::Panel::default();
     loop {
         mind::time::sleep(POLL_MS);
         let now = mind::time::uptime_ms() as u64;
@@ -141,7 +144,7 @@ fn main(_info: &'static BootInfo) {
                     Some((dsi, level, lit)) => {
                         let want = if *lit { 0 } else { *level };
                         match backlight::set(dsi, want) {
-                            Ok(()) => { *lit = !*lit; mind::println!("{} THE SCREEN {}", TAG, if *lit { "ON" } else { "OFF" }); }
+                            Ok(()) => { *lit = !*lit; panel.changed(*lit); mind::println!("{} THE SCREEN {}", TAG, if *lit { "ON" } else { "OFF" }); }
                             Err(e) => mind::println!("{} THE BACKLIGHT NOT SET: {:?}", TAG, e),
                         }
                     }
@@ -156,12 +159,16 @@ fn main(_info: &'static BootInfo) {
                         mind::println!("{} CANNOT LIGHT THE SCREEN: {:?}, MENU KEY WITHHELD", TAG, e);
                         return;
                     }
-                    if screen.is_some() { mind::println!("{} MENU BRIGHTNESS SENT", TAG); }
+                    if screen.is_some() { panel.changed(true); mind::println!("{} MENU BRIGHTNESS SENT", TAG); }
                     if input && shortcut::send(out, input_key) && screen.is_some() {
                         Menu::press(&mut menu, Press::Hold, now);
                     }
                 }
             }
         });
+        if reportable {
+            panel.update(now, |lit| matches!(mind::idl::wire::with_timeout(20, ||
+                mind::idl::display::backlight(Endpoint(abi::SLOT_DISPLAY), lit)), Ok(Ok(()))));
+        }
     }
 }

@@ -6,8 +6,9 @@
 /// a driver that scans the first screen from buffers it flips at vertical blank takes its frames (1.6, 100004-KRN-0323);
 /// the screens stand side by side on one desk, which the task in front may draw across all of them (1.7, 177-KRN-0274).
 /// 1.8 replaces 1.7 with the desk orientation, the safe area and the accelerometer client (100005-KRN-0385).
-// first-method: 17
-package mind:display@1.8.0;
+/// 1.9 replaces 1.8 with a panel state read and a backlight-only reporter (100005-MOB-0071).
+// first-method: 37
+package mind:display@1.9.0;
 
 interface display {
     /// Why a capture failed: no task has a screen in front yet, or there is no memory for the copy; `denied`: a
@@ -138,4 +139,8 @@ interface display {
     set-orientation: func(turn: orientation, locked: bool) -> result<_, error>;
     /// Only init's orientation sensor may submit a gravity reading.
     sensed: func(turn: orientation) -> result<_, error>;
+    /// The last reported panel state, lit by default. This is a command acknowledgement, not an optical measurement.
+    panel-lit: func() -> bool;
+    /// Only the board's backlight driver reports successful brightness changes.
+    backlight: func(lit: bool) -> result<_, error>;
 }

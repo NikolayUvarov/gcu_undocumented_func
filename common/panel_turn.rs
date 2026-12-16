@@ -30,3 +30,22 @@ pub fn touch(turn: u8, w: usize, h: usize, x: usize, y: usize) -> (usize, usize)
     let (cols, rows) = size(turn, w, h);
     scan((4 - turn) & 3, cols, rows, x, y)
 }
+
+/// Native panel margins in pixels, in clockwise edge order. Only the explicitly configured board has a cutout.
+#[derive(Clone, Copy, Default)]
+pub struct Insets { edges: [u16; 4], radius: u16 }
+
+impl Insets {
+    pub fn board(profile: &str, size: (usize, usize)) -> Self {
+        // Conservative POCO presentation margins pending physical edge calibration (100005-MOB-0071).
+        if profile == "panel=poco-c40" && size == (720, 1650) {
+            Self { edges: [80, 0, 0, 0], radius: 40 }
+        } else { Self::default() }
+    }
+
+    pub fn turned(self, turn: u8) -> [u16; 5] {
+        let mut edges = self.edges;
+        edges.rotate_left(usize::from(turn & 3));
+        [edges[0], edges[1], edges[2], edges[3], self.radius]
+    }
+}

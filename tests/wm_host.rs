@@ -7,6 +7,8 @@ extern crate alloc;
 mod shell_desktop;
 #[path = "../common/poco_presentation.rs"]
 mod poco_presentation;
+#[path = "../wm/src/panel_sleep.rs"]
+mod panel_sleep;
 #[path = "../common/abi.rs"]
 mod abi;
 #[path = "../libmind/src/keys.rs"]
@@ -966,6 +968,9 @@ fn the_poco_presentation_is_opt_in_and_keeps_the_same_reef_across_turns() {
     assert!(!selected(Some("1"), false, portrait));
     assert!(!selected(Some("1"), true, landscape));
     assert!(!selected(Some("1"), true, (720, 1600)));
+    // A fresh wm still gets the native BootInfo after the first task has turned the lent desk.
+    let launch = |native, desk| (selected(Some("1"), true, native), scale::cells(100, desk));
+    assert_eq!(launch(portrait, landscape), (true, (206, 45)));
     let config = Config::presentation();
     assert!(config.desktop && config.desk == Lend::Always && config.desk.lends(1));
     assert_eq!(config.picture, Picture::Aquarium);
@@ -3588,4 +3593,46 @@ fn a_cell_drawn_a_row_at_a_time_is_the_cell_drawn_a_pixel_at_a_time() {
     assert!(pixels.iter().all(|&p| p == 7));
     // a row: the high bit leftmost
     assert_eq!(cellpaint::row(0b1000_0001, 9, 4), [9, 4, 4, 4, 4, 4, 4, 9]);
+}
+
+#[test]
+fn a_minute_of_screen_sleep_holds_the_reef_and_wakes_without_time_debt() {
+    use panel_sleep::{Change, Sleep};
+    let mut sleep = Sleep::default();
+    let mut settings = Config::presentation().aquarium;
+    settings.intelligence = true;
+    let mut scene = aquarium::Aquarium::new(settings, 7, 90, 103).unwrap();
+    scene.advance(250);
+    scene.render();
+    let snapshot = |s: &aquarium::Aquarium| (s.digest(), s.world().time(), s.frames, s.dropped_ms, s.brain.made, s.seed);
+    let before = snapshot(&scene);
+    assert!(before.4 > 0);
+    let mut last = 250usize;
+    let mut next = 250usize;
+    let mut renders = 0;
+    for t in (250..=60250).step_by(20) {
+        let change = sleep.update(t, true, || if t == 350 { None } else { Some(t == 60250) });
+        if t == 250 { assert_eq!(change, Change::Hold); }
+        if t == 60250 {
+            assert_eq!(change, Change::Resume);
+            assert_eq!(renders, 0);
+            assert_eq!(snapshot(&scene), before);
+            last = t;
+            next = t + 83;
+        }
+        if !sleep.held() {
+            if t >= next { scene.advance((t-last) as u64); }
+            scene.render();
+            renders += 1;
+        }
+    }
+    assert_eq!(renders, 1);
+    assert_eq!(scene.world().time(), before.1);
+    assert_eq!(scene.dropped_ms, before.3);
+    assert_eq!(scene.advance(100), 2);
+    scene.settings.paused = true;
+    assert_eq!(sleep.update(60270, true, || panic!("too soon")), Change::Same);
+    assert_eq!(sleep.update(60350, true, || Some(false)), Change::Hold);
+    assert_eq!(sleep.update(60355, false, || panic!("a second monitor is visible")), Change::Resume);
+    assert_eq!(scene.advance(100), 0);
 }

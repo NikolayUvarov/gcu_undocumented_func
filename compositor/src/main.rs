@@ -275,7 +275,7 @@ enum Lit { Capture, Camera, Remote(Remote, RemoteState) }
 // remote mark, which its badge from init names (MC-3.11).
 fn serve(info: &BootInfo, source: Option<&Mapping>, request: Request, call: wire::Call, badge: u16, sender: u64, lines: &mut Budget) -> Option<Lit> {
     let lit = match request {
-        Request::Orientation | Request::SafeArea | Request::SetOrientation { .. } | Request::Sensed { .. } => None,
+        Request::PanelLit | Request::Backlight { .. } | Request::Orientation | Request::SafeArea | Request::SetOrientation { .. } | Request::Sensed { .. } => None,
         Request::Capture => Some(Lit::Capture), Request::Camera => Some(Lit::Camera), Request::Mode => None,
         Request::Remote { state } => remote_of(badge).map(|mark| Lit::Remote(mark, state)),
         Request::OfferScreen { .. } | Request::ScreenGone | Request::MirrorFit { .. } | Request::Mirror => None, // second_screen's and mirror's
@@ -283,7 +283,7 @@ fn serve(info: &BootInfo, source: Option<&Mapping>, request: Request, call: wire
         Request::Screens | Request::Place { .. } | Request::NameScreen { .. } | Request::DeskSurface { .. } | Request::DeskDrawn { .. } | Request::DeskGone => None, // desk_request's
     };
     let _ = match request {
-        Request::Orientation | Request::SafeArea | Request::SetOrientation { .. } | Request::Sensed { .. } => Ok(()),
+        Request::PanelLit | Request::Backlight { .. } | Request::Orientation | Request::SafeArea | Request::SetOrientation { .. } | Request::Sensed { .. } => Ok(()),
         Request::Camera => display::reply_camera(call),
         Request::Remote { .. } if lit.is_none() => {
             tell(lines, format_args!("[COMPOSITOR] REMOTE MARK REFUSED: PID {} (BADGE {}) HAS NO MARK (MC-3.11)", sender, badge));
@@ -548,7 +548,7 @@ fn show_desk(info: &BootInfo, l: &Lent, rect: (usize, usize, usize, usize), scre
     for laid in &l.laid[..l.count] {
         if laid.id == 0 {
             for y in 0..info.height { unsafe { core::ptr::write(spans.add(y), [info.width as u32, 0]); } }
-            let mut put = |c: usize, r: usize, p| {
+            let put = |c: usize, r: usize, p| {
                 let at = r * info.stride + c;
                 if !valid || unsafe { core::ptr::read(shadow.add(at)) } != p {
                     unsafe { core::ptr::write(shadow.add(at), p); let s = &mut *spans.add(r); *s = [s[0].min(c as u32), s[1].max(c as u32)]; }
@@ -605,6 +605,10 @@ fn main(info: &'static BootInfo) {
     let spans = spans.as_mut_slice().as_mut_ptr() as *mut [u32; 2]; // each row's changed columns, first and last
     let mut source: Option<Mapping> = None;
     let mut orientation = panel_turn::State::default();
+    let mut panel_lit = true;
+    #[cfg(feature = "panel-test")]
+    let mut test_dark = None;
+    let insets = panel_turn::Insets::board(mind::process::args_str(), (info.width, info.height));
     let mut turn_lines = Budget::new();
     let mut samples = [0u8; 4];
     let mut valid = false;
@@ -752,13 +756,15 @@ fn main(info: &'static BootInfo) {
         if let Some(f) = flip.as_mut() { present(info, f, gop, region_at, shadow, valid, lits); }
         // Wait for the next frame, answering requests meanwhile (without a service endpoint: just wait).
         match Endpoint::SERVICE.recv_timeout(RECEIVED_CAP, if frame == Frame::Busy { 1 } else { FRAME_MS }) {
-            Ok(request) if matches!(request.data[0] & 255, 1..=16) => {
+            Ok(request) if matches!(request.data[0] & 255, 1..=36) => {
                 wire::discard(&request, RECEIVED_CAP);
-                tell(&mut turn_lines, format_args!("[COMPOSITOR] DISPLAY 1.7 REFUSED, REBUILD WITH 1.8"));
+                let old = if request.data[0] & 255 <= 16 { "1.7" } else { "1.8" };
+                tell(&mut turn_lines, format_args!("[COMPOSITOR] DISPLAY {} REFUSED, REBUILD WITH 1.9", old));
                 if request.is_call { let _ = wire::reject(wire::Reject::Version); }
             }
             Ok(request) => match display::decode(&request, RECEIVED_CAP) {
                 Ok((decoded, _)) if (request.badge == mind::display::BADGE_ORIENTATION && !matches!(decoded, Request::Sensed { .. }))
+                    || (request.badge == mind::display::BADGE_BACKLIGHT && !matches!(decoded, Request::Backlight { .. }))
                     || (request.badge == mind::display::BADGE_TOUCH && decoded != Request::Orientation) => {
                     wire::discard(&request, RECEIVED_CAP);
                     let _ = wire::reject(wire::Reject::Invalid);
@@ -767,7 +773,26 @@ fn main(info: &'static BootInfo) {
                     let _ = display::reply_orientation(call, display::Orientation::from_code(orientation.turn as usize).unwrap_or_default());
                 }
                 Ok((Request::SafeArea, call)) => {
-                    let _ = display::reply_safe_area(call, &display::SafeArea::default());
+                    let [top, right, bottom, left, radius] = insets.turned(orientation.turn);
+                    let _ = display::reply_safe_area(call, &display::SafeArea { top, right, bottom, left, radius });
+                }
+                Ok((Request::PanelLit, call)) => {
+                    // Only the QEMU fixture pulses the panel, with no extra IPC or control in production.
+                    #[cfg(feature = "panel-test")]
+                    let panel_lit = {
+                        let now = mind::time::uptime_ms();
+                        let start = *test_dark.get_or_insert(now + 3500);
+                        panel_lit && !(start..start + 61000).contains(&now)
+                    };
+                    let _ = display::reply_panel_lit(call, panel_lit);
+                }
+                Ok((Request::Backlight { lit }, call)) => {
+                    let answer = if request.badge == mind::display::BADGE_BACKLIGHT {
+                        if panel_lit != lit { mind::println!("[COMPOSITOR] BACKLIGHT {}", if lit { "ON" } else { "OFF" }); }
+                        panel_lit = lit;
+                        Ok(())
+                    } else { Err(Error::Denied) };
+                    let _ = display::reply_backlight(call, answer);
                 }
                 Ok((decoded @ (Request::Sensed { .. } | Request::SetOrientation { .. }), call)) => {
                     let (turn, lock, allowed) = match decoded {
