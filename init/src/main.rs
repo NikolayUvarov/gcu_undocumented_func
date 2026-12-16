@@ -113,7 +113,7 @@ const SERVICE_QUOTA: u16 = 256; // tasks and endpoints init keeps for the servic
 const AHCI_DMA_BYTES: usize = 128 * 1024; // commands, FIS and a 64 KiB data buffer
 // Whether power_on found the R_PPU gate off, for the stop that puts it back (KRN's review of 178-KRN-0341).
 static NPU_R_PPU_OFF: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-const A733_NPU_POOL_BYTES: usize = 0x5000; // the first job: commands, descriptor, coefficients, input, output (178-DRV-0155)
+const A733_NPU_POOL_BYTES: usize = 0x10000; // the board check: commands, descriptor, coefficients, input and output regions, a guard (178-DRV-0154)
 const NVME_DMA_BYTES: usize = 128 * 1024; // queues, identify page, PRP list and a 64 KiB data buffer
 const VIRTIO_BLK_DMA_BYTES: usize = 128 * 1024; // the virtqueue, request headers and a 64 KiB data buffer
 const XHCI_DMA_BYTES: usize = 512 * 1024; // rings, contexts, scratchpad, a 64 KiB data buffer and a pool of pages (usb_host)
