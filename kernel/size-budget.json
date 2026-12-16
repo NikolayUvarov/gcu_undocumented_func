@@ -1,5 +1,5 @@
 {
-  "budget": 9152,
+  "budget": 9176,
   "unit": "lines of Rust in kernel/src, without blank lines and comments, every architecture (scripts/kernel_budget.py)",
   "measured": {
     "date": "2026-10-21",
@@ -135,6 +135,11 @@
       "date": "2026-12-16",
       "to": 9152,
       "why": "205-KRN-0398 (32 lines: aarch64 29, in interrupts.rs, platform.rs and context.rs; common, wasm and x86_64 one each, the scheduler's line count and the platforms' node_line): a platform node's SPI above 15 bound to a line of the kernel's own, so that PLATFORM_NODE_IRQ lends the A733's NPU its SPI 65. Which interrupt a task may hold is the kernel's grant (MC-3.1, MC-3.3), and the GIC's distributor is driven by the kernel alone: the table from an SPI to a line, its bounds against the distributor's lines and GICv2m's frame, and the mask and acknowledgement of such a line cannot live in user space (MC-1.2). 8978 lines after it, no spare room added."
+    },
+    {
+      "date": "2026-12-16",
+      "to": 9176,
+      "why": "205-KRN-0396 (24 lines, common: the reaper's revoke_lent in kernel/src/scheduler.rs and Heap::revoke_range in kernel/src/user_heap.rs): a task that ends has its own memory revoked as CAP_REVOKE would. Which task holds a capability to memory and which maps it is the kernel's own state, and the payer of memory after its owner ends is the kernel's book (MC-3.5, MC-3.13): removing those capabilities and mappings, and keeping the frames until no CPU can reach them, cannot live in user space (MC-1.2). 8970 lines after it, no spare room added; 205-KRN-0398's 32 lines come on top of it in whichever lands second."
     }
   ]
 }

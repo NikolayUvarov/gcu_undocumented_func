@@ -4228,6 +4228,28 @@ def isolation_suite(vm):
     # owner's page (CAP_REVOKE waits for its CPU; 000-KRN-0152).
     pid, faults = family("x", 1, "LEASE REVOKED: THE CHILD READS ZEROS OF ITS OWN")
     assert f"FAULT PID={pid + 1} " not in faults, faults
+    # 205-KRN-0396: an owner that ends with its lease lent takes it back as CAP_REVOKE would: the child reading it reads
+    # zeros of its own, its slot is empty, and the memory goes back to the pool while the child still runs.
+    vm.send("run app2\n")
+    pid = int(re.search(r"STARTED PID=(\d+) NAME=app2", vm.expect("RING3 IOPL0 READY"))[1])
+    vm.send("L\n")
+    require(vm.expect(f"PID={pid} EXITED. SHELL RESUMED.", timeout=20), "THE OWNER ENDS WITH ITS LEASE LENT")
+    child = ""  # the child runs in the background: its line is in its log
+    for _ in range(80):
+        child += vm.command(f"logs {pid + 1}")
+        if "OWNER ENDED: ITS LEASE " in child:
+            break
+        time.sleep(.25)
+    require(child, "OWNER ENDED: ITS LEASE READS ZEROS OF ITS OWN, ITS SLOT EMPTY")
+    for _ in range(10):
+        if re.search(r"OBJECTS=0/", vm.command("free")):
+            break
+        time.sleep(.2)
+    else:
+        raise AssertionError("the ended owner's lent page is still held: " + vm.command("free"))
+    assert pid + 1 in task_rows(vm), "the child should still run while its memory is checked"
+    time.sleep(10.5); vm.collect(); vm.output = ""
+    assert pid + 1 not in task_rows(vm) and f"FAULT PID={pid + 1} " not in vm.command("faults")
     assert int(task_rows(vm)[1][-1]) > int(before[-1])
     # 000-KRN-0086: the compositor copies whole frames only. app2 numbers its frames in their colour and draws the bottom
     # half 3 ms before the top: a frame copied mid-drawing shows a bottom half newer than the top. The compositor's own
