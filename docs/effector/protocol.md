@@ -1,6 +1,6 @@
 # MIND Core's Effector agent contract 1.4
 
-**Status:** implementation contract, 2026-10-15; 1.1 and 1.2 on 2026-10-22, 1.3 on 2026-10-29, 1.4 on 2026-10-30 (below). No real-machine compatibility is claimed.
+**Status:** implementation contract, 2026-10-15; 1.1 and 1.2 on 2026-10-22, 1.3 on 2026-10-29, 1.4 on 2026-10-30; the server's native contract 1.6, its reboot, on 2026-12-16 (below). No real-machine compatibility is claimed.
 **Task:** [750-EFF-0001](../../issues/750-EFF-0001-protocol-contract.md).
 Publishing this subset was approved by the maintainer on 2026-10-09
 ([owner decision](../../issues-human/README.md#7-an-effector-server-for-mind-core)).
@@ -315,6 +315,27 @@ them are not kept for ever:
   its first result; the reviewed fixture refuses the different repeat with 409.
 - **The action never runs again.** A result lost before its first ACK ended is
   still answered `failed` with `io`, as the loss it is.
+
+### The native reboot (the server's contract 1.6, 750-EFF-0044)
+
+The Effector server's task 114 (`server/agent_protocol.md`, "Перезагрузка и нативный контракт MIND 1.6", sst-test-deploy 173fc8a) adds a typed `reboot` operation. The server sends it only to an agent that says the fields below.
+
+- **Every heartbeat** carries:
+  - `native_contract: "1.6"`;
+  - `boot_id`, when this boot has one: 1 to 128 letters, digits, `.`, `-` or `_`, the same across the agent's restarts and new at each boot;
+  - `reboot_allowed`: the owner's `reboot on`, from the gateway's `reboot-allowed` (`effector.wit` 2.2). It is never true without a `boot_id`;
+  - `update_trial_pending`: an update waits for its answer, or this boot's trial is not confirmed yet.
+- **The boot ID.**
+  - On a Live boot it is `mind-live-` followed by 16 random hex digits, kept in the agent's private directory in `ram:`, so it is gone at the next boot.
+  - Elsewhere it is `mind-boot-N`, after `init`'s number of this boot's log (`log:bootN.log`).
+  - With neither, none is sent, and the server refuses the operation as unsupported.
+- **A poll's `reboot`** (`program_name` and `new_hostport` empty):
+  - **Refused:** when the program field is set, the boot has no ID, or the policy does not allow it now, the answer is `{"status":"denied","error":"reboot not allowed by the owner"}`.
+  - **Admitted:** the agent journals and sends `{"status":"accepted","boot_id":OLD}`.
+    - Only once that ACK is taken (HTTP 200) is the gateway asked. The gateway admits the restart again under the policy, audits it, and asks `init` 2 s later.
+    - A refused restart is sent as `{"status":"failed","error":"orderly restart refused: …"}`.
+    - No `completed` follows. The server completes the operation when a running heartbeat of the same agent, or of its `expect_agent_id`, names a new boot ID.
+- **The older trigger stays:** `exec_v1` with the command `reboot`, under the same `reboot on`.
 
 ## Bounds and errors
 

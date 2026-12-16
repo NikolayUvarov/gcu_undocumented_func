@@ -319,6 +319,12 @@ impl Gateway {
         }
     }
 
+    /// Whether `reboot` would be admitted now by the policy (`reboot on`), for the session's heartbeat (750-EFF-0044):
+    /// audits nothing, changes nothing. `init`'s lifecycle client is the caller's to check.
+    pub fn reboot_allowed(&self, badge: Badge) -> bool {
+        badge == Badge::Session && self.policy.as_ref().is_some_and(|p| p.decide(Ask::Reboot).is_ok())
+    }
+
     /// The restart `reboot` admitted: `init` checks the owner's policy again and restarts the machine, or refuses.
     pub fn restart(&mut self, m: &mut dyn Machine, command: &str) -> Result<(), Fail> {
         let result = m.reboot();

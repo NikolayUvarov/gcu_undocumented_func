@@ -36,6 +36,7 @@ const ACTION_S: u64 = 120; // a gateway request's budget when the command names 
 const LOAD_MS: usize = 10_000; // the load is read this often for the heartbeat and the poll
 const BENCH_SLICE_MS: u64 = 200; // performance_measure runs this long between heartbeats
 const REBOOT_DELAY_MS: u32 = 10_000; // the gateway asks init to restart this long after it answers: time to keep and send the result
+const NATIVE_REBOOT_DELAY_MS: u32 = 2000; // a native reboot's, whose answer was taken before the gateway is asked (750-EFF-0044)
 const QUIET_MS: usize = 40_000; // after the last heartbeat, how long the agent waits for the restart before it goes on
 const UPDATE_S: u64 = 1800; // an update's budget when the command names none: the download, the staging and the apply
 const PACKAGE_S: u64 = 600; // a package's fixed budget: the download, the checks and the install (contract 1.5)
@@ -376,7 +377,12 @@ struct Agent {
     vfs_checked_at: usize, // when vfs_server's PID is asked again, while the journal cannot be written
     problem: String, // why it did not since, for the log
     quiet_until: usize, // after that heartbeat no other goes, nor a poll, until the restart or this time
+    boot_id: String, // this boot's ID for the native contract 1.6, empty when there is none (750-EFF-0044)
+    reboot_after: Option<RebootAfter>, // a native reboot answered `accepted`: the gateway is asked once its ACK is taken
 }
+
+/// A native `reboot` waiting for its answer's ACK, and what the gateway's origin names (750-EFF-0044).
+struct RebootAfter { id: String, initiator: String, reason: String }
 
 impl Agent {
     #[inline(never)]
@@ -573,7 +579,9 @@ impl Agent {
         };
         let busy = waiting.as_ref().zip(self.busy_since.as_deref()).map(|(w, since)| wire::Busy { since, command: w.as_str(), action });
         let h = wire::Heartbeat { agent_id: &self.agent_id, hostname: &self.hostname, arch: wire::arch(), agent_version: env!("CARGO_PKG_VERSION"), stopping, agent_time, busy, load: self.load,
-            update: wire::fallback(&self.fallback), volatile: self.volatile };
+            update: wire::fallback(&self.fallback), volatile: self.volatile,
+            native: wire::Native { boot_id: &self.boot_id, reboot_allowed: matches!(gateway::reboot_allowed(GATEWAY), Ok(true)),
+                                   trial_pending: self.update.is_some() || self.journal_gate.held() } };
         let Ok(body) = wire::heartbeat(&mut buf, &h) else { return Outcome::Permanent };
         let body: Vec<u8> = body.to_vec();
         let Some(status) = self.request(Method::Post, "/api/heartbeat", "", Some(&body)) else { return Outcome::Retry };
@@ -589,6 +597,10 @@ impl Agent {
             Ok(Some(ack)) => {
                 let outcome = self.ack(&ack, session.answered(ack.record.id));
                 let _ = session.ack_done(ack, outcome, now() as u64, jitter());
+                // A native reboot's `accepted` is taken: only now is the gateway asked (contract 1.6, 750-EFF-0044).
+                if let Some(r) = self.reboot_after.take_if(|r| r.id == ack.record.id.as_str()) {
+                    match outcome { Outcome::Accepted => self.native_restart(r), Outcome::Retry => self.reboot_after = Some(r), _ => mind::println!("EFFECTOR: {}: reboot's ACK REFUSED: NO RESTART", r.id) }
+                }
                 if outcome != Outcome::Retry { self.finished(&ack.record); }
                 // The agent is free again: ask for the next command at once.
                 if outcome == Outcome::Accepted && !session.busy() { session.wake(now() as u64); }
@@ -914,6 +926,7 @@ impl Agent {
             "deliver_file" => self.deliver_file(id, payload, &o),
             "deploy" => self.deploy(id, payload, &o),
             "update_agent" => self.update_agent(command, admitted, &o),
+            "reboot" => self.native_reboot(id, program, initiator, reason),
             "collect_logs" => self.collect_logs(id, payload, &o),
             "screenshot" => {
                 let opened = gateway::open_screen(GATEWAY, &o);
@@ -957,6 +970,51 @@ impl Agent {
             Ok(Err(e)) => self.update_answer(id, 1, "update check refused", reason(e)),
             _ => self.update_answer(id, 1, "no valid update report", "unsupported"),
         }
+    }
+
+    /// The server's native `reboot` (contract 1.6, 750-EFF-0044). Refused unless the program field is empty, this boot
+    /// has an ID and the owner's policy allows a restart now; else answered `accepted` with this boot's ID, and the
+    /// gateway is asked only once that answer's ACK is taken (`ack_step`). No `completed` follows: the server completes
+    /// the operation when this agent's heartbeat names a new boot ID.
+    #[inline(never)]
+    fn native_reboot(&mut self, id: &str, program: &str, initiator: &str, reason: &str) -> session::Final {
+        use session::{Failure, Final};
+        let allowed = program.is_empty() && wire::boot_id_valid(&self.boot_id) && matches!(gateway::reboot_allowed(GATEWAY), Ok(true));
+        let mut buf = [0u8; 256];
+        let json = if allowed { wire::reboot_result(&mut buf, "accepted", &self.boot_id, "") } else { wire::reboot_result(&mut buf, "denied", "", "reboot not allowed by the owner") };
+        let Ok(json) = json else { return Final::Failed(Failure::Io) };
+        if !self.keep_result(id, json) { return Final::Failed(Failure::Io); }
+        if allowed {
+            mind::println!("EFFECTOR: {}: reboot ACCEPTED IN BOOT {}: THE RESTART WAITS FOR THIS ANSWER'S ACK", id, self.boot_id);
+            self.reboot_after = Some(RebootAfter { id: String::from(id), initiator: String::from(initiator), reason: String::from(reason) });
+        } else {
+            mind::println!("EFFECTOR: {}: reboot DENIED: {}", id, if self.boot_id.is_empty() { "NO BOOT ID" } else { "NOT ALLOWED BY THE OWNER'S POLICY" });
+        }
+        Final::Reported
+    }
+
+    /// The restart of a native `reboot` whose `accepted` the server took: the gateway admits it again under the policy
+    /// and asks init; a refusal is sent as the command's `failed` answer, outside the journal, which already holds it done.
+    #[inline(never)]
+    fn native_restart(&mut self, r: RebootAfter) {
+        let o = origin(&r.id, &r.initiator, &r.reason, ACTION_S);
+        let why = match gateway::reboot(GATEWAY, &o, NATIVE_REBOOT_DELAY_MS) {
+            Ok(Ok(())) => {
+                mind::println!("EFFECTOR: {}: THE MACHINE RESTARTS IN {} S (BOOT {})", r.id, NATIVE_REBOOT_DELAY_MS / 1000, self.boot_id);
+                self.restart_at = Some(now() + NATIVE_REBOOT_DELAY_MS as usize);
+                return;
+            }
+            Ok(Err(e)) => alloc::format!("orderly restart refused: {:?}", e),
+            Err(_) => String::from("orderly restart refused: no gateway"),
+        };
+        let mut result = [0u8; 256];
+        let mut body = [0u8; 512];
+        let Ok(result) = wire::reboot_result(&mut result, "failed", "", &why) else { return };
+        let Ok(result) = core::str::from_utf8(result) else { return };
+        let Ok(body) = wire::ack(&mut body, &r.id, result) else { return };
+        let body = body.to_vec();
+        let taken = self.request(Method::Post, "/api/commands/ack", "", Some(&body)) == Some(200) && self.answer(wire::ok_answer).is_ok();
+        mind::println!("EFFECTOR: {}: reboot FAILED ({}), {}", r.id, why, if taken { "ANSWERED" } else { "NOT ANSWERED" });
     }
 
     /// The health check (750-EFF-0022), from the gateway's status: healthy when the owner's policy is loaded and no boot
@@ -1430,6 +1488,25 @@ impl trial_journal::Files for JournalFiles<'_> {
     }
 }
 
+/// This boot's ID for the native contract 1.6 (750-EFF-0044), the same across the agent's restarts and new at each
+/// boot. On a Live boot, a random one kept in the private directory on the RAM disk, gone at the next boot; elsewhere
+/// `mind-boot-N`, after init's number of this boot's log (`log:bootN.log`). None without either.
+#[inline(never)]
+fn boot_id(agent: &Agent) -> String {
+    if agent.volatile {
+        let path = agent.path("boot_id");
+        if let Some(kept) = read_file(&path, 130).and_then(|b| String::from_utf8(b).ok()) {
+            if wire::boot_id_valid(kept.trim()) { return String::from(kept.trim()); }
+        }
+        let Some(random) = mind::random::u64() else { return String::new() };
+        let id = alloc::format!("mind-live-{:016x}", random);
+        let written = File::open_mode(&path, MODE_WRITE | MODE_CREATE | fs::MODE_TRUNCATE).and_then(|mut f| { f.write_at(0, id.as_bytes())?; f.flush() });
+        return if written.is_ok() { id } else { String::new() };
+    }
+    if mind::dev::cap_info(SLOT_LIFECYCLE).0 != CAP_KIND_ENDPOINT { return String::new(); }
+    match init::boot(Endpoint(SLOT_LIFECYCLE)) { Ok(Ok(b)) if b.log != 0 => alloc::format!("mind-boot-{}", b.log), _ => String::new() }
+}
+
 /// The machine record beside the kept identity (750-EFF-0017): an identity recorded on another machine was copied here
 /// with the disk's settings, so its agent ID, journal and count are set aside and the record is this machine's. The
 /// configuration's hostname, written for that machine, gives way to one of this machine's own until the owner names it.
@@ -1549,11 +1626,15 @@ fn start(trial: bool) -> (Box<Agent>, Box<Session>, Option<usize>) {
     if volatile {
         mind::println!("EFFECTOR: THE STATE IS VOLATILE IN {}, GONE AT THE NEXT BOOT: NO ANSWER REPLAYED, NO UPDATE KEPT AND NO IDENTITY ACROSS BOOTS", place);
     }
+    // On trial, the kept identity is not written where the fallback slot reads it (801-EFF-0038). A volatile state is
+    // in ram:, which no slot reads, so a Live boot on trial may keep the owner's or a new identity there (205-EFF-0043).
+    let guarded = trial && !volatile;
+    if trial && volatile { mind::println!("EFFECTOR: TRIAL ON A LIVE BOOT: THE IDENTITY GOES TO {}, WHICH NO FALLBACK SLOT READS", place); }
     let hostname = String::from(config.hostname());
     let mut agent = Box::new(Agent { config, token: String::new(), agent_id: String::new(), own_hostname: hostname.clone(), hostname, dir, volatile, connection: None, reconnect_at: 0, reconnect_ms: 1000, body: Vec::new(), activation_noted: false, activated: false,
         telemetry_at: 0, last: None, telemetry_said: None, executed: 0, executed_total: 0, cpu_model: cpu_model(),
         load: None, load_at: 0, busy_since: None, held: None, running: None, update: None, restart_at: None, quiet_until: 0,
-        answered_at: now(), problem: String::from("NOT CONNECTED YET"), step: None, pool: Box::new(workers::Pool::new()), fallback: String::new(), journal_problem: String::new(), journal_gate: trial_journal::Gate::new(trial), vfs_pid: vfs_pid(), degraded: false, vfs_checked_at: 0 });
+        answered_at: now(), problem: String::from("NOT CONNECTED YET"), step: None, pool: Box::new(workers::Pool::new()), fallback: String::new(), journal_problem: String::new(), journal_gate: trial_journal::Gate::new(trial), vfs_pid: vfs_pid(), degraded: false, vfs_checked_at: 0, boot_id: String::new(), reboot_after: None });
     let kept = if service && !agent.config.no_token() { read_file(&agent.path("token"), config::TOKEN_MAX + 2) } else { None };
     match kept.as_deref().and_then(config::token).or_else(|| owner_token.as_deref().and_then(config::token)) {
         _ if agent.config.no_token() => mind::println!("EFFECTOR: NO AGENT TOKEN (token none): THE SERVER ASKS NONE"),
@@ -1561,7 +1642,7 @@ fn start(trial: bool) -> (Box<Agent>, Box<Session>, Option<usize>) {
         None => fail(format_args!("NO VALID TOKEN FILE BESIDE THE CONFIGURATION")),
     }
     if service && !agent.config.no_token() && kept.as_deref().and_then(config::token).is_none() {
-        if trial { fail(format_args!("TRIAL IDENTITY REFUSED: NO KEPT PRIVATE TOKEN; FALLBACK FILES NOT CHANGED")); }
+        if guarded { fail(format_args!("TRIAL IDENTITY REFUSED: NO KEPT PRIVATE TOKEN; FALLBACK FILES NOT CHANGED")); }
         let written = File::open_mode(&agent.path("token"), MODE_WRITE | MODE_CREATE | fs::MODE_TRUNCATE).and_then(|mut f| { f.write_at(0, agent.token.as_bytes())?; f.write_at(agent.token.len(), b"\n")?; f.flush() });
         if written.is_err() { fail(format_args!("CANNOT KEEP THE TOKEN IN {}", place)); }
         mind::println!("EFFECTOR: THE TOKEN IS KEPT IN {}; THE OWNER MAY REMOVE {}/token", place, OWNER_DIR);
@@ -1573,7 +1654,7 @@ fn start(trial: bool) -> (Box<Agent>, Box<Session>, Option<usize>) {
     match read_file(&id_path, 80) {
         Some(bytes) => match config::agent_id(&bytes) { Some(id) => agent.agent_id = String::from(id), None => fail(format_args!("agent_id IS MALFORMED")) },
         None if service && owner_id.is_some() => {
-            if trial { fail(format_args!("TRIAL IDENTITY REFUSED: NO KEPT AGENT ID; FALLBACK FILES NOT CHANGED")); }
+            if guarded { fail(format_args!("TRIAL IDENTITY REFUSED: NO KEPT AGENT ID; FALLBACK FILES NOT CHANGED")); }
             let Some(id) = owner_id.as_deref().and_then(config::agent_id) else { fail(format_args!("{}/agent_id IS MALFORMED", OWNER_DIR)) };
             let written = File::open_mode(&id_path, MODE_WRITE | MODE_CREATE).and_then(|mut f| { f.write_at(0, id.as_bytes())?; f.write_at(id.len(), b"\n")?; f.flush() });
             if written.is_err() { fail(format_args!("CANNOT WRITE {}", id_path)); }
@@ -1581,7 +1662,7 @@ fn start(trial: bool) -> (Box<Agent>, Box<Session>, Option<usize>) {
             mind::println!("EFFECTOR: AGENT ID {} FROM {}/agent_id, KEPT IN {}", id, OWNER_DIR, place);
         }
         None => {
-            if trial { fail(format_args!("TRIAL IDENTITY REFUSED: NO KEPT AGENT ID; FALLBACK FILES NOT CHANGED")); }
+            if guarded { fail(format_args!("TRIAL IDENTITY REFUSED: NO KEPT AGENT ID; FALLBACK FILES NOT CHANGED")); }
             let Some(random) = mind::random::u64() else { fail(format_args!("NO RANDOM SOURCE FOR THE AGENT ID")) };
             let mut out = [0u8; 21];
             let id = config::new_agent_id(random, &mut out);
@@ -1590,6 +1671,11 @@ fn start(trial: bool) -> (Box<Agent>, Box<Session>, Option<usize>) {
             agent.agent_id = String::from(id);
             mind::println!("EFFECTOR: NEW AGENT ID {}", id);
         }
+    }
+    if service {
+        agent.boot_id = boot_id(&agent);
+        if agent.boot_id.is_empty() { mind::println!("EFFECTOR: NO BOOT ID (NO BOOT LOG, NOT A LIVE BOOT): THE SERVER SENDS NO NATIVE reboot"); }
+        else { mind::println!("EFFECTOR: BOOT ID {} (NATIVE CONTRACT {})", agent.boot_id, wire::NATIVE_CONTRACT); }
     }
     let session = recover(&mut agent);
     let count = session.record_count();

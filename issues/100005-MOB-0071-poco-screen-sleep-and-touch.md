@@ -1,6 +1,6 @@
 # 100005-MOB-0071 — POCO C40 display sleep and a touch desktop
 
-**Type:** phone integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-16) · **Blocked by:** [APP keyboard](requests-APP.md#a-keyboard-one-can-both-open-and-dismiss-by-touch-mob-2026-12-16), [KRN](requests-KRN.md) and [APP](100005-APP-0205-the-aquarium-sleeps-while-the-screen-is-off.md) integration review, phone run after presentation · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1, MC-12.3, MC-12.4
+**Type:** phone integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-16) · **Blocked by:** [APP menu arrows](requests-APP.md#menu-arrows-on-the-screen-keyboard-mob-2026-12-16), [APP keyboard](requests-APP.md#a-keyboard-one-can-both-open-and-dismiss-by-touch-mob-2026-12-16), [KRN](requests-KRN.md) and [APP](100005-APP-0205-the-aquarium-sleeps-while-the-screen-is-off.md) integration review, phone run after presentation · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -14,6 +14,8 @@ On signed POCO release 21, a short Power press outside the menu sends DCS bright
 4. Check the installed improve client and the path to a new request without sending an actual ticket.
 
 ## Acceptance criteria
+
+- [ ] Navigate the top menu and launcher with four on-screen direction keys and Enter, without a physical keyboard. Check that the selected item stays visible, only one action fires and Hide retains the selection in both orientations. [APP menu arrows](requests-APP.md#menu-arrows-on-the-screen-keyboard-mob-2026-12-16).
 
 - [ ] Touch only, no hardware keyboard. Open the keyboard explicitly, type into the focused field, hide it and reopen it without submitting, losing focus or changing the draft. Repeat in both orientations and in the improvement form. [APP request](requests-APP.md#a-keyboard-one-can-both-open-and-dismiss-by-touch-mob-2026-12-16), [100005-APP-0197](100005-APP-0197-wms-touch-mode.md) item 5.
 

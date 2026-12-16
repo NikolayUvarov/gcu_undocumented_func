@@ -355,6 +355,17 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     return
                 fixture.agents[agent] = data
                 fixture.beats.append(data)
+                # The native reboot (contract 1.6, the server's task 114): an accepted reboot is completed by a running
+                # heartbeat of the same agent naming another boot ID.
+                boot = data.get("boot_id")
+                for command in fixture.commands.values():
+                    held = fixture.results.get(command["id"])
+                    if (command["action"] == "reboot" and command["agent_id"] == agent and command["status"] == "accepted" and held
+                            and isinstance(boot, str) and boot and boot != held["result"].get("boot_id") and data.get("system_state") == "running"):
+                        old = held["result"].get("boot_id")
+                        result = {"status": "completed", "message": f"rebooted, boot {old} -> {boot}", "old_boot_id": old, "new_boot_id": boot}
+                        fixture.results[command["id"]] = {"status": "completed", "result": result, "raw": held["raw"]}
+                        command["status"] = "completed"
                 fixture.changed.notify_all()
                 self._reply(200, {"status": "ok"})
             elif self.route == "/api/commands/ack":
@@ -365,6 +376,20 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 if not command:
                     self._error(404, "unknown command")
                     return
+                result = decoded(raw.encode())
+                # A native reboot's `accepted` (contract 1.6) must name the boot it leaves; a later `failed` may follow it.
+                if command["action"] == "reboot" and result.get("status") == "accepted":
+                    if command["status"] != "sent" or not isinstance(result.get("boot_id"), str) or not result["boot_id"]:
+                        self._error(409, "reboot acceptance refused")
+                        return
+                    fixture.results[command_id] = {"status": "accepted", "result": result, "raw": raw}
+                    command["status"] = "accepted"
+                    fixture.changed.notify_all()
+                    self._reply(200, {"status": "ok"})
+                    return
+                if command["action"] == "reboot" and command["status"] == "accepted":
+                    fixture.results.pop(command_id, None)
+                    command["status"] = "sent"
                 if command_id in fixture.results:
                     if fixture.results[command_id]["raw"] != raw:
                         self._error(409, "conflicting repeated ACK")
@@ -372,7 +397,6 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 elif command["status"] != "sent":
                     self._error(409, "command not sent")
                     return
-                result = decoded(raw.encode())
                 status = result.get("status", "failed")
                 if status not in FINAL_STATES or (status == "completed" and result.get("exit_code", 0) != 0):
                     status = "failed"

@@ -44,6 +44,10 @@
 //! 2.1 (205-EFF-0042, for 205-KRN-0353): `state` says where the gateway keeps its private state and whether it is
 //! volatile: on a live boot `init` puts it on the RAM disk (`ram:system/effector_gw`), gone at the next boot. Any
 //! client may ask; a 2.0 client never calls it.
+//!
+//! 2.2 (750-EFF-0044, the Effector server's native contract 1.6): `reboot-allowed` says whether the owner's policy allows
+//! a restart and `init` lent the gateway its lifecycle client, for the heartbeat's `reboot_allowed`. The session only;
+//! a 2.1 client never calls it.
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -53,7 +57,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:effector";
-pub const VERSION: (u8, u8, u8) = (2, 1, 0);
+pub const VERSION: (u8, u8, u8) = (2, 2, 0);
 const MAJOR: usize = 2;
 
 /// Why a request was not done. `denied`: the policy does not name it, or the client's badge may not ask it;
@@ -646,6 +650,15 @@ pub fn state(endpoint: Endpoint) -> Result<StatePlace> {
     Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <StatePlace as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? })
 }
 
+/// Whether a `reboot` would be admitted now: the owner's policy says `reboot on` and `init` lent the gateway its
+/// lifecycle client (2.2). The session alone gets a true answer; it audits nothing and changes nothing.
+pub fn reboot_allowed(endpoint: Endpoint) -> Result<bool> {
+    let words = [27 | MAJOR << 8, 0];
+    let reply = wire::call(endpoint, words, None)?;
+    let _ = wire::check_reply(&reply, [0x10000, 0x0], false)?;
+    Ok(wire::field(&reply, 0, 16, 1) != 0)
+}
+
 /// Size of the scratch buffer `decode` copies a request into (the largest request).
 pub const REQUEST_MAX: usize = 32782;
 
@@ -678,6 +691,7 @@ pub enum Request<'a> {
     UpdateApply { origin: Origin, tries: u8 },
     UpdateState,
     State,
+    RebootAllowed,
 }
 
 /// Checks a received message against the schema (MC-2.4): method, major version, unused bits, capability kind, and
@@ -896,6 +910,10 @@ pub fn decode<'a>(request: &Received, cap: usize, scratch: &'a mut [u8; REQUEST_
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::State, call))
         }
+        27 => {
+            wire::body(request, cap, [0x0, 0x0], CAP_KIND_NONE, false)?;
+            Ok((Request::RebootAllowed, Call::words(request, cap)))
+        }
         _ => { wire::discard(request, cap); Err(Reject::Invalid) }
     }
 }
@@ -997,4 +1015,7 @@ pub fn reply_update_state(call: Call, value: &UpdateState) -> Result<()> {
 }
 pub fn reply_state(call: Call, value: &StatePlace) -> Result<()> {
     wire::reply_buffer(call, |w| value.encode(w))
+}
+pub fn reply_reboot_allowed(call: Call, value: bool) -> Result<()> {
+    wire::finish(call, [((value) as usize) << 16, 0])
 }
