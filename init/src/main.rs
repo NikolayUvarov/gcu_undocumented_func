@@ -1738,9 +1738,16 @@ impl Init {
             "a733_npu" => {
                 let b = self.nodes.a733_npu.filter(|_| self.link_word("npu-job")).ok_or(Error::NotFound)?;
                 if self.npu_power(true).is_err() { return Err(Error::NotFound); }
-                grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, b.npu, 0)?, 0);
-                grants.add(SLOT_IRQ, minted.mint(PLATFORM_NODE_IRQ, b.npu, 0)?, 0);
-                grants.copy(SLOT_MEM, self.dma(index, A733_NPU_POOL_BYTES)?, 0);
+                // A grant that fails stops the NPU again (the first board run of 2026-12-16 left it powered).
+                let page = match minted.mint(PLATFORM_MMIO, b.npu, 0) { Ok(p) => p, Err(e) => { let _ = self.npu_power(false); return Err(e); } };
+                grants.add(SLOT_DEV0, page, 0);
+                // This kernel lends node lines SPI 0..15 only (MSI_FIRST): SPI 65 is refused, and the service polls.
+                match minted.mint(PLATFORM_NODE_IRQ, b.npu, 0) {
+                    Ok(line) => grants.add(SLOT_IRQ, line, 0),
+                    Err(e) => mind::println!("[INIT] a733_npu: SPI 65 NOT LENT ({:?}): THE KERNEL LENDS NODE LINES SPI 0..15 ONLY; THE SERVICE POLLS", e),
+                }
+                let pool = match self.dma(index, A733_NPU_POOL_BYTES) { Ok(p) => p, Err(e) => { let _ = self.npu_power(false); return Err(e); } };
+                grants.copy(SLOT_MEM, pool, 0);
                 let _ = core::fmt::Write::write_str(&mut args, "vip9000nanodi pid=0x1000003b test");
             }
             // The H5's CIR receiver on the expansion board (100004-KRN-0317, for DRV's 100004-DRV-0124): its clocks and pin
