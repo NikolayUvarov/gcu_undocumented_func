@@ -57,4 +57,7 @@ How MIND builds NN jobs for the A733's NPU without the vendor's driver or compil
   - Boot 8: the error `Peer`.
   - Boot 9: the service received and decoded the call (badge, call, capability) and logged no failed reply, yet the caller's call ended with `Peer`.
   - Boot 10 (corrected 2026-12-16): no request was logged after its reply, so the service stops while decoding or answering its first request. From the kernel's code, `Peer` follows for a caller blocked on a task that ended. A stack overflow is the guess, not yet tested: the request, its copy and the service's state hold over 40 KiB of a 64 KiB stack.
+  - Boot 11 (corrected 2026-12-16): **the cause was the stack.**
+    - `-zstack-size` gives a program no PT_GNU_STACK; the linker script's `.stack` section does (262-KRN-0164).
+    - With 256 KiB the service answered every call, and the client's affine job came back exact through `mind:npu 1.0`.
 - **Mesa's own pooling value (first pixel, 3) hung** with a 1×1 job on this core (boot 8).
