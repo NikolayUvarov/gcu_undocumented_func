@@ -37,8 +37,9 @@ pub fn kernel_owns(start: u64, end: u64) -> bool {
     gic || at(board::get(&board::GICD), 0x1_0000) || at(board::get(&board::WATCHDOG), 0x20) || at(board::get(&board::STATUS_LED), 0x24) || super::pcicfg::ecam().is_some_and(|(from, to)| from < end && to > start)
 }
 /// Whether NODE_UPDATE's write of `mask` at `at` reaches what the kernel drives: in the status LED's bank only the LED's own
-/// bits and the data register (100004-KRN-0367), elsewhere `kernel_owns`'s registers whole.
+/// bits and the data register (100004-KRN-0367), the second UART's once opened, elsewhere `kernel_owns`'s registers whole.
 pub fn kernel_owns_bits(at: u64, mask: u32) -> bool {
+    if mask & super::serial::second_bits(at) != 0 { return true; } // the second UART's gate, reset, pins and clock (100004-KRN-0378)
     let (led, pin) = (board::get(&board::STATUS_LED) as u64, board::get(&board::STATUS_PIN));
     if led == 0 || at < led || at >= led + 0x24 { kernel_owns(at, at + 4) } else { mask & crate::nodes::sunxi_pin_bits((at - led) as usize, pin) != 0 }
 }
@@ -86,6 +87,8 @@ pub fn dma_coherent() -> bool { board::DMA_COHERENT.load(core::sync::atomic::Ord
 pub fn console() -> usize { board::get(&board::UART) }
 // The console's line, for its channel (100000-KRN-0222).
 pub fn console_line() -> Option<usize> { (board::get(&board::UART) != 0).then(|| board::get(&board::UART_LINE)) }
+// The second console channel's line, the H5's UART1 (100004-KRN-0378).
+pub fn second_line() -> Option<usize> { (board::get(&board::SECOND_UART) != 0).then(|| board::get(&board::SECOND_LINE)) }
 /// No line by number: a node's lines are lent through its node (PLATFORM_NODE_IRQ).
 pub fn irq(_line: usize) -> bool { false }
 /// A board without ACPI: its record from the device tree at `address` (100000-PRT-0009); false when there is none to read.

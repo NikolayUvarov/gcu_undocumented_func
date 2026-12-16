@@ -55,7 +55,7 @@ STUCK_AGAIN = 1  # s between the record's two readings of the tasks and the driv
 # System services (PID 1..N, started by init); ahci/usb_storage/virtio_blk/virtio_net/virtio_input exist only when their device is present.
 # Where a task's windows above its image start: IMAGE_MAX past the image's (kernel/src/paging.rs, 262-KRN-0292).
 ABOVE_IMAGE = 512 << 20
-SERVICES = ("init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "virtio_blk#1", "nvme#1", "virtio_blk#2", "nvme", "sunxi_mmc", "ramdisk", "ramdisk#1", "ramdisk#2", "vfs_server", "usb_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "virtio_net#1", "bt_hci", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "spmi_pmic", "pmic_keys", "shell")
+SERVICES = ("init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "virtio_blk#1", "nvme#1", "virtio_blk#2", "nvme", "sunxi_mmc", "ramdisk", "ramdisk#1", "ramdisk#2", "vfs_server", "usb_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "virtio_net#1", "bt_hci", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "spmi_pmic", "pmic_keys", "nvt_ts", "shell")
 # How long an idle x86 CPU is sampled for HLT=1: the compositor's copy of the last 1280x800 frame outlasted 200 ms on
 # acc-2 in round 65 and 2 s in round 70 (000-KRN-0201); an idle loop that spins never halts, however long.
 IDLE_HALT_SECONDS = 10
@@ -518,7 +518,9 @@ def canon(text):
 
 def screen_text(vm, cell=(8, 16)):
     """Reads the screen as text: every 8x16 cell with at most two colours is matched against the font's glyphs. A larger
-    `cell` (wm's scale, 000-APP-0061) is read at the first screen pixel each font pixel was stretched to."""
+    `cell` (wm's scale, 000-APP-0061) is read at the first screen pixel each font pixel was stretched to; at 12 × 24 that
+    pixel lies wholly inside its font pixel, so glyph_cell's mix by coverage leaves it one of the two colours
+    (100005-KRN-0391, tests/glyph_scale_host.rs)."""
     lookup = glyph_lookup()
     _, size, _, pixels = vm.screenshot().split(b"\n", 3)
     width, height = map(int, size.split())
@@ -1376,8 +1378,9 @@ def normal_suite(vm):
     require(log, "[INIT] sunxi_mmc NOT STARTED: NO DEVICE")
     # 100004-KRN-0306: nor the H5's mmc1, so bcm_fmac is not started either; 100004-KRN-0305: nor the H616's EMAC;
     # 100004-KRN-0315: nor a board's display engine or the H5's CIR; 100005-KRN-0361: nor the POCO C40's PMIC arbiter;
-    # 100004-KRN-0366: nor a board's I2C bus and its PMIC.
-    for name in ("bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "spmi_pmic", "pmic_keys"):
+    # 100004-KRN-0366: nor a board's I2C bus and its PMIC; 100004-KRN-0368: nor its SPI bus and NOR flash; 100005-KRN-0361:
+    # nor the POCO C40's touch panel's ssi1.
+    for name in ("bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "spmi_pmic", "pmic_keys", "nvt_ts"):
         assert name not in services, services
         require(log, f"[INIT] {name} NOT STARTED: NO DEVICE")
     # 750-KRN-0192: the kernel names whose screen is in front, as the compositor logs it: first the shell's, app2's (held
@@ -5656,7 +5659,7 @@ def tally_two_machines_check(args):
             # The copy as the first machine's image holds it, once its bytes are those tally wrote.
             copied = temp / "tally-m.car"
             for _ in range(30):
-                subprocess.run(["mcopy", "-o", "-i", a_part, "::data/tally-m.car", str(copied)], env=MTOOLS_ENV, capture_output=True)
+                subprocess.run(["mcopy", "-n", "-o", "-i", a_part, "::data/tally-m.car", str(copied)], env=MTOOLS_ENV, capture_output=True)
                 if copied.exists() and hashlib.sha256(copied.read_bytes()).hexdigest() == moved[2]:
                     break
                 time.sleep(1)
@@ -5762,7 +5765,7 @@ def agent_two_machines_check(args):
             # The copy as the first machine's image holds it, once its bytes are those the agent wrote.
             copied = temp / f"{sid}.car"
             for _ in range(30):
-                subprocess.run(["mcopy", "-o", "-i", a_part, f"::data/{sid}.car", str(copied)], env=MTOOLS_ENV, capture_output=True)
+                subprocess.run(["mcopy", "-n", "-o", "-i", a_part, f"::data/{sid}.car", str(copied)], env=MTOOLS_ENV, capture_output=True)
                 if copied.exists() and hashlib.sha256(copied.read_bytes()).hexdigest() == moved[4]:
                     break
                 time.sleep(1)
@@ -13682,6 +13685,225 @@ def mast_check(args, disk):
           flush=True)
 
 
+def mindvm_check(args, disk):
+    """105000-MVM-0001..0004: MindVM portable capability-sandboxed `.mapp` v1 runtime across host (`tools/mindvm`) and
+    MIND Core (`mindvm.elf` on x86_64 and aarch64): builds a signed `#![no_std]` Rust guest `.mapp` offline, runs Turn 1
+    on the host and exports its `MIND-CKP` format-4 state as CAR v1, copies that exact `.mapp` and `.car` onto the MIND
+    Core volume, verifies `MV-N01..N12` negative vectors, `MC-12.4` version refusal, Ed25519 signature verification,
+    default-deny launch refusal (`MC-3.1`), `mindvm bench`, CAR import into live `SLOT_BLOCKSTORE`, seamless Turn 2
+    continuation (`EPOCH=2`, 160x96 PPM + TUI canvas, `:rw` output, `:ro` and `..` refusals), and Turn 2 CAR export
+    checked by `blocks import --check`."""
+    work = Path(tempfile.mkdtemp(prefix="mind-mvm-qemu-"))
+    try:
+        target_dir = Path(
+            os.environ.get("CARGO_TARGET_DIR")
+            or (Path(os.environ["MIND_TEST_OUT"]) / "mindvm-target" if "MIND_TEST_OUT" in os.environ else work / "target")
+        )
+        subprocess.run(
+            [
+                "cargo", "build", "--quiet", "--offline", "--release",
+                "--manifest-path", str(ROOT / "tools/mindvm/Cargo.toml"),
+                "--target-dir", str(target_dir),
+            ],
+            check=True,
+        )
+        host_bin = target_dir / "release" / ("mindvm.exe" if os.name == "nt" else "mindvm")
+        assert host_bin.exists(), host_bin
+
+        asset_file = work / "banner.txt"
+        asset_file.write_bytes(b"MINDVM-CROSS-OS-ASSET")
+        host_docs = work / "docs"
+        host_out = work / "out"
+        host_docs.mkdir()
+        host_out.mkdir()
+        (host_docs / "guide.txt").write_bytes(b"PORTABLE-BYTECODE-V1\n")
+        (work / "secret.txt").write_bytes(b"OUTSIDE-SANDBOX\n")
+
+        guest_rs = work / "guest_cross.rs"
+        guest_rs.write_text(
+            "#![no_std]\n"
+            "extern crate mind_app_sdk;\n"
+            "use mind_app_sdk::{mind_app_entry, AppCaps, ERR_DENIED, ERR_PATH_TRAVERSAL, ERR_READ_ONLY};\n"
+            "\n"
+            "fn app_main(caps: AppCaps) -> Result<i32, i32> {\n"
+            "    let mut buf = [0u8; 64];\n"
+            "    if caps.read_asset(\"assets/banner.txt\", &mut buf)? != b\"MINDVM-CROSS-OS-ASSET\" {\n"
+            "        return Err(81);\n"
+            "    }\n"
+            "    if caps.fs_read(\"ungranted\").err() != Some(ERR_DENIED) {\n"
+            "        return Err(80);\n"
+            "    }\n"
+            "    let docs = caps.fs_read(\"docs\")?;\n"
+            "    if docs.read(\"guide.txt\", &mut buf)? != b\"PORTABLE-BYTECODE-V1\\n\" {\n"
+            "        return Err(82);\n"
+            "    }\n"
+            "    if docs.try_raw_write(\"tamper.txt\", b\"no\") != ERR_READ_ONLY {\n"
+            "        return Err(83);\n"
+            "    }\n"
+            "    if docs.read(\"../secret.txt\", &mut buf) != Err(ERR_PATH_TRAVERSAL) {\n"
+            "        return Err(84);\n"
+            "    }\n"
+            "    if (0.0f64 / 0.0f64).to_bits() != 0x7ff8_0000_0000_0000u64 {\n"
+            "        return Err(85);\n"
+            "    }\n"
+            "    let bar_w = (3.25f64 * 16.0f64) as i32;\n"
+            "    let store = caps.open_store()?;\n"
+            "    let mut sbuf = [0u8; 16];\n"
+            "    let prev: u32 = match store.load(&mut sbuf)? {\n"
+            "        Some(b) if b.len() >= 4 => u32::from_le_bytes([b[0], b[1], b[2], b[3]]),\n"
+            "        _ => 0,\n"
+            "    };\n"
+            "    let turn = prev + 1;\n"
+            "    store.save(&turn.to_le_bytes())?;\n"
+            "    let win = caps.open_window(\"Cross-OS App\", 160, 96)?;\n"
+            "    win.clear(0x0f172a);\n"
+            "    win.fill_rect(8, 10, bar_w * (turn as i32), 20, 0x38bdf8);\n"
+            "    win.draw_text(8, 42, \"MINDVM TURN OK\", 0xf8fafc);\n"
+            "    win.present();\n"
+            "    let out = caps.fs_write(\"out\")?;\n"
+            "    let digit = b'0' + ((turn % 10) as u8);\n"
+            "    let line = [b'S', b'D', b'K', b'_', b'T', b'U', b'R', b'N', b'=', digit, b'\\n'];\n"
+            "    out.write(\"sdk_turn.txt\", &line)?;\n"
+            "    let msg = [b'C', b'R', b'O', b'S', b'S', b'_', b'O', b'S', b'_', b'T', b'U', b'R', b'N', b'=', digit];\n"
+            "    if let Ok(s) = core::str::from_utf8(&msg) { let _ = caps.log_str(s); }\n"
+            "    Ok(turn as i32)\n"
+            "}\n"
+            "\n"
+            "mind_app_entry!(app_main);\n"
+        )
+
+        seed_hex = "42" * 32
+        wrong_pk = "99" * 32
+        mapp_path = work / "portable.mapp"
+        subprocess.run(
+            [
+                str(host_bin), "build-rust", str(guest_rs), "-o", str(mapp_path),
+                "--sdk", str(ROOT / "mindvm/sdk/mind_app_sdk.rs"),
+                "--app-id", "mind.cross.portable",
+                "--title", "Cross-OS Portable App",
+                "--state-schema", "1:mapp1:cross_os_v1",
+                "--asset", f"assets/banner.txt={asset_file}",
+                "--need", "docs:mind:fs@1:docs:refuse",
+                "--need", "out:mind:fs@1:out:refuse",
+                "--need", "store:mind:store@1:state:refuse",
+                "--sign-seed", seed_hex,
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        info_txt = subprocess.run(
+            [str(host_bin), "info", str(mapp_path)],
+            check=True, capture_output=True, text=True,
+        ).stdout
+        m_pk = re.search(r"SIGNATURE=ED25519:([0-9a-f]{64})", info_txt)
+        assert m_pk, info_txt
+        pubkey_hex = m_pk.group(1)
+
+        # Turn 1 on the host (`tools/mindvm run`) -> export `MIND-CKP` v4 state to `turn1.car`!
+        host_ckp = work / "host1.ckp"
+        host_ppm = work / "host1.ppm"
+        turn1_car = work / "turn1.car"
+        r1 = subprocess.run(
+            [
+                str(host_bin), "run", str(mapp_path),
+                "--pubkey", pubkey_hex,
+                "--dir", f"docs={host_docs}:ro",
+                "--dir", f"out={host_out}:rw",
+                "--store", str(host_ckp),
+                "--ui", f"ppm={host_ppm}",
+            ],
+            check=True, capture_output=True, text=True,
+        ).stdout
+        assert "CROSS_OS_TURN=1" in r1 and "MINDVM EXIT=1 " in r1 and "EPOCH=1" in r1, r1
+        assert (host_out / "sdk_turn.txt").read_bytes() == b"SDK_TURN=1\n"
+        ppm1 = host_ppm.read_bytes()
+        assert ppm1.startswith(b"P6\n160 96\n255\n") and len(ppm1) == 46094, len(ppm1)
+        subprocess.run(
+            [str(host_bin), "export-car", str(host_ckp), str(turn1_car)],
+            check=True, capture_output=True, text=True,
+        )
+
+        # Stage the exact same `.mapp` binary, `turn1.car`, `docs/guide.txt`, and an invalid `2.0` `.mapp` (`MC-12.4`) onto `disk`.
+        mapp_bytes = mapp_path.read_bytes()
+        bad_v2 = bytearray(mapp_bytes)
+        bad_v2[9:11] = (2).to_bytes(2, "little")
+        bad_v2[11:13] = (0).to_bytes(2, "little")
+
+        guest_mvm_dir = disk / "data/mvm"
+        (guest_mvm_dir / "docs").mkdir(parents=True, exist_ok=True)
+        (guest_mvm_dir / "portable.mapp").write_bytes(mapp_bytes)
+        (guest_mvm_dir / "bad_v2.mapp").write_bytes(bytes(bad_v2))
+        (guest_mvm_dir / "turn1.car").write_bytes(turn1_car.read_bytes())
+        (guest_mvm_dir / "docs/guide.txt").write_bytes(b"PORTABLE-BYTECODE-V1\n")
+        (guest_mvm_dir / "secret.txt").write_bytes(b"OUTSIDE-SANDBOX\n")
+        sign_manifest.sign_volume(disk)
+
+        cpu = ["-cpu", "qemu64,+rdrand"] if args.arch == "x86_64" else []
+        vm = VM(args, disk.relative_to(ROOT).as_posix(), ahci=args.arch == "x86_64", rtc="utc", extra=cpu)
+        try:
+            require_all(vm.command("mindvm", timeout=30), "mindvm 1.0", "Usage: mindvm info | verify | run")
+            require_all(vm.command("help mindvm", timeout=30), "mindvm", ".mapp v1", "RFC 002")
+
+            chk_out = vm.command("mindvm check", timeout=90)
+            for idx in range(1, 13):
+                require(chk_out, f"[PASS] MV-N{idx:02d}:")
+            require(chk_out, "MINDVM CHECK: ALL 12 NEGATIVE VECTORS + APP-FP V1.1 + MARAIN V1.0 PASSED")
+
+            bench_out = vm.command("mindvm bench", timeout=90)
+            require(bench_out, "MINDVM BENCH: SIZE=538B")
+            m_bench = re.search(r"(MINDVM BENCH: [^\r\n]+)", bench_out)
+            assert m_bench, bench_out
+            bench_line = m_bench.group(1)
+
+            v2_out = vm.command('msh -c "mindvm verify data/mvm/bad_v2.mapp or { print(error) }"', timeout=30)
+            require_all(v2_out, "2.0 is unsupported; expected 1.0 (MC-12.4)", "mindvm exited with 1")
+
+            pk_out = vm.command(f'msh -c "mindvm verify data/mvm/portable.mapp --pubkey {wrong_pk} or {{ print(error) }}"', timeout=30)
+            require(pk_out, "mindvm exited with 1")
+
+            deny_out = vm.command('msh -c "mindvm run data/mvm/portable.mapp or { print(error) }"', timeout=30)
+            require_all(deny_out, "MC-3.1", "mindvm exited with 1")
+
+            ver_out = vm.command(f"mindvm verify data/mvm/portable.mapp --pubkey {pubkey_hex}", timeout=30)
+            require_all(ver_out, "VERIFIED data/mvm/portable.mapp", "COMPONENTS=1 ASSETS=1")
+
+            imp_out = vm.command("mindvm import-car data/mvm/turn1.car guest_state", timeout=60)
+            require_all(imp_out, "IMPORTED CAR FROM=data/mvm/turn1.car STORE=guest_state VERSION=1 BLOCKS=2")
+
+            run2_out = vm.command(
+                f"mindvm run data/mvm/portable.mapp --pubkey {pubkey_hex} "
+                "--dir docs=data/mvm/docs:ro --dir out=ram:mvm_out:rw "
+                "--store guest_state --ppm ram:turn2.ppm --tui",
+                timeout=90,
+            )
+            require_all(
+                run2_out,
+                "CROSS_OS_TURN=2",
+                "Cross-OS App",
+                "MINDVM PPM=ram:turn2.ppm 160x96 (46094 BYTES)",
+                "MINDVM EXIT=2 ",
+                "EPOCH=2",
+            )
+            require(vm.command("cat ram:mvm_out/sdk_turn.txt", timeout=30), "SDK_TURN=2")
+
+            exp_out = vm.command("mindvm export-car guest_state ram:turn2.car", timeout=60)
+            require(exp_out, "EXPORTED CAR STORE=guest_state TO=ram:turn2.car")
+            require(
+                vm.command("blocks import --check ram:turn2.car", timeout=60),
+                "CHECKED ram:turn2.car: 2 NAMES, 2 BLOCKS",
+            )
+            assert "PANIC" not in vm.log, vm.log[-2000:]
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / f"mind-core-mindvm-{args.arch}.log").write_text(vm.log)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    print(f"PASS: mindvm ({args.arch}): identical {len(mapp_bytes)}-byte signed .mapp v1 ran Turn 1 on host -> CAR v1 -> "
+          f"Turn 2 on MIND Core (MV-N01..N12, MC-12.4, app-fp v1.1 + Marain v1.0, EPOCH=2, 160x96 PPM + TUI, "
+          f"{bench_line}) (105000-MVM-0001..0004)", flush=True)
+
+
 def tone_power(samples, rate, start, hz, seconds=0.04):
     """How much of `hz` the `seconds` (40 ms) of `samples` from `start` hold."""
     window = samples[start:start + int(rate * seconds)]
@@ -21351,7 +21573,7 @@ def seed_check(args):
 
         def held():
             out = Path(temp) / "RANDOM.out"
-            subprocess.run(["mcopy", "-o", "-i", part, "::MIND/RANDOM", str(out)], env=MTOOLS_ENV, check=True, capture_output=True)
+            subprocess.run(["mcopy", "-n", "-o", "-i", part, "::MIND/RANDOM", str(out)], env=MTOOLS_ENV, check=True, capture_output=True)
             return out.read_bytes()
 
         def boot(renewed, first=False):
@@ -25710,6 +25932,9 @@ def console_channel_check(args, disk, machine):
             # The kernel's log no longer goes to the console once the channel stands: init's line is read from the log.
             require(vm.service_logs("init", "SERIAL LINE"), "SERIAL LINE: THE CONSOLE AS THE KERNEL'S BYTE CHANNEL, ITS PAGE LENT TO NONE")
             assert len(re.findall(r"ONLINE=true", online)) == vm.cpus, online
+            # No second 16550 in the console's page here, as on every board but the H5: index 1 is refused (100004-KRN-0378).
+            # From the system log: init says it early in its boot, and the read of its own log above drained it (round 243).
+            require(vm.command("dmesg -s init", raw=True), "[INIT] SECOND CONSOLE CHANNEL: NONE (NotFound)")
             # More than a ring's worth back through the channel: 25 times a line of 201 bytes the shell prints to its serial line.
             require(vm.command("write ram:long.txt " + "0123456789" * 20, timeout=30), "WROTE 201 BYTES")
             for _ in range(25):
@@ -26684,6 +26909,9 @@ def main():
                 continue
             if suite == "mast":  # mast on MIND Core against tests/mastodon_stub.py on the host (254-COM-0013)
                 mast_check(args, disk)
+                continue
+            if suite == "mindvm":  # MindVM + .mapp v1 cross-OS bytecode & CAR checkpoint migration (105000-MVM-0001..0004)
+                mindvm_check(args, disk)
                 continue
             if suite == "sshd":
                 # The SSH server's check alone (112-NET-0072), which the tls suite runs at its end.

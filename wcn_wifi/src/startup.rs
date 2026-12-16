@@ -1,0 +1,359 @@
+//! Bounded JR510 HTC/WMI bring-up on one private, uncached DMA grant (100005-MOB-0045).
+use crate::ce::*;
+use crate::htc::{self, Event, Htc};
+use crate::jr510::{WLAN_MSA_BASE, WLAN_MSA_SIZE};
+use crate::wmi_htt::{self as wmi, WcnRadio, WmiIter};
+
+pub const POOL_SIZE: usize = 64 * 1024;
+const BUF: usize = 2048;
+const RX_LIMIT: usize = 12;
+const CTRL: usize = 0x18;
+const SR_WATERMARK: usize = 0x4c;
+const DR_WATERMARK: usize = 0x50;
+
+pub trait Pool {
+    fn base(&self) -> u64;
+    fn len(&self) -> usize;
+    fn load(&self, offset: usize) -> u32;
+    fn store(&mut self, offset: usize, value: u32);
+    fn barrier(&self);
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Error {
+    Pool,
+    Busy,
+    Peer,
+    Index,
+    Descriptor,
+    Timeout,
+    Protocol,
+    Limit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Idle,
+    Running,
+    Ready,
+    Failed(Error),
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Pipe {
+    Control,
+    Receive,
+    Init,
+}
+
+impl Pipe {
+    fn layout(self) -> (usize, usize, usize, usize, usize) {
+        // Pipe number, descriptor offset, payload offset, ring size, exchange limit.
+        match self {
+            Self::Control => (0, 4096, 32768, 16, 3),
+            Self::Receive => (2, 0, 8192, 64, RX_LIMIT),
+            Self::Init => (3, 5120, 40960, 32, 1),
+        }
+    }
+
+    fn registers(self) -> (usize, usize) {
+        if matches!(self, Self::Receive) {
+            (REG_DR_WR_INDEX, REG_CURRENT_DRRI)
+        } else {
+            (REG_SR_WR_INDEX, REG_CURRENT_SRRI)
+        }
+    }
+
+    fn check(self, io: &impl CeBus) -> Result<(), Error> {
+        let base = ce_base(self.layout().0);
+        let reg = |r| io.read32(base + r);
+        let rx = matches!(self, Self::Receive);
+        let (peer, host, count) = if rx {
+            (REG_SR_BA_LO, REG_DR_BA_LO, 64)
+        } else {
+            (REG_DR_BA_LO, REG_SR_BA_LO, 32)
+        };
+        let addr = reg(peer) as usize;
+        let queued = reg(if rx { REG_SR_WR_INDEX } else { REG_DR_WR_INDEX });
+        if addr & 7 != 0
+            || reg(peer + 4) & 15 != 0
+            || reg(peer + 8) != count
+            || !(WLAN_MSA_BASE..=WLAN_MSA_BASE + WLAN_MSA_SIZE - count as usize * 16).contains(&addr)
+            || queued == 0
+            || queued >= count
+            || (!matches!(self, Self::Init) && queued != 1)
+        {
+            return Err(Error::Peer);
+        }
+        if reg(host)
+            | reg(host + 4)
+            | reg(host + 8)
+            | reg(self.registers().0)
+            | reg(REG_CURRENT_SRRI)
+            | reg(REG_CURRENT_DRRI)
+            != 0
+        {
+            return Err(Error::Busy);
+        }
+        Ok(())
+    }
+
+    fn configure(self, io: &mut impl CeBus, dma: &impl Pool) {
+        let (pipe, ring, _, slots, _) = self.layout();
+        let ce = ce_base(pipe);
+        let addr = (dma.base() + ring as u64) as u32;
+        let ctrl = io.read32(ce + CTRL);
+        if matches!(self, Self::Receive) {
+            io.write32(ce + REG_DR_BA_LO, addr);
+            io.write32(ce + REG_DR_SIZE, slots as u32);
+            io.write32(ce + CTRL, ctrl & !(1 << 18));
+            io.write32(ce + DR_WATERMARK, slots as u32);
+        } else {
+            io.write32(ce + REG_SR_BA_LO, addr);
+            io.write32(ce + REG_SR_SIZE, slots as u32);
+            io.write32(ce + CTRL, (ctrl & !((1 << 17) | 0xffff)) | BUF as u32);
+            io.write32(ce + SR_WATERMARK, slots as u32);
+        }
+        dma.barrier();
+    }
+}
+
+struct Pending {
+    pipe: Pipe,
+    index: usize,
+    start: usize,
+}
+
+pub struct Startup {
+    pub state: State,
+    pub radio: WcnRadio,
+    htc: Htc,
+    pending: Option<Pending>,
+    rx: usize,
+    init_sent: bool,
+    frame: [u8; BUF],
+    cmd: [u8; 256],
+}
+
+impl Startup {
+    pub const fn new() -> Self {
+        Self {
+            state: State::Idle,
+            radio: WcnRadio::new(),
+            htc: Htc::new(),
+            pending: None,
+            rx: 0,
+            init_sent: false,
+            frame: [0; BUF],
+            cmd: [0; 256],
+        }
+    }
+
+    pub fn start(
+        &mut self,
+        io: &mut impl CeBus,
+        dma: &mut impl Pool,
+        mac: [u8; 6],
+        now: usize,
+    ) -> Result<(), Error> {
+        if self.state != State::Idle {
+            return Err(Error::Busy);
+        }
+        let pa = dma.base();
+        if dma.len() != POOL_SIZE
+            || pa == 0
+            || pa & 4095 != 0
+            || pa > (1u64 << 32) - POOL_SIZE as u64
+            || (pa < (WLAN_MSA_BASE + WLAN_MSA_SIZE) as u64 && pa + POOL_SIZE as u64 > WLAN_MSA_BASE as u64)
+        {
+            return Err(Error::Pool);
+        }
+        Pipe::Receive.check(io)?;
+        Pipe::Control.check(io)?;
+        self.radio.expect_station_address(mac).map_err(|_| Error::Protocol)?;
+        for at in (0..POOL_SIZE).step_by(4) {
+            dma.store(at, 0);
+        }
+        dma.barrier();
+        Pipe::Receive.configure(io, dma);
+        Pipe::Control.configure(io, dma);
+        self.state = State::Running;
+        let result = self.post(io, dma, Pipe::Receive, 0, 0, now);
+        if let Err(e) = result {
+            self.state = State::Failed(e);
+        }
+        result
+    }
+
+    fn post(
+        &mut self,
+        io: &mut impl CeBus,
+        dma: &mut impl Pool,
+        pipe: Pipe,
+        i: usize,
+        n: usize,
+        now: usize,
+    ) -> Result<(), Error> {
+        let (number, ring, data, _, limit) = pipe.layout();
+        let (wr, rd) = pipe.registers();
+        let ce = ce_base(number);
+        if i >= limit || n > BUF || (n == 0) != matches!(pipe, Pipe::Receive) {
+            return Err(Error::Limit);
+        }
+        if io.read32(ce + wr) != i as u32 || io.read32(ce + rd) != i as u32 {
+            return Err(Error::Index);
+        }
+        let buf = data + i * BUF;
+        for (j, bytes) in self.frame[..n].chunks(4).enumerate() {
+            let mut word = [0; 4];
+            word[..bytes.len()].copy_from_slice(bytes);
+            dma.store(buf + 4 * j, u32::from_le_bytes(word));
+        }
+        let desc = ring + 16 * i;
+        dma.store(desc, (dma.base() + buf as u64) as u32);
+        dma.store(desc + 4, 0);
+        dma.store(desc + 8, n as u32);
+        dma.store(desc + 12, 0);
+        dma.barrier();
+        io.write32(ce + wr, i as u32 + 1);
+        self.pending = Some(Pending {
+            pipe,
+            index: i,
+            start: now,
+        });
+        Ok(())
+    }
+
+    pub fn poll(&mut self, io: &mut impl CeBus, dma: &mut impl Pool, now: usize) -> State {
+        if self.state == State::Running {
+            if let Err(e) = self.advance(io, dma, now) {
+                self.state = State::Failed(e);
+            }
+        }
+        self.state
+    }
+
+    fn advance(&mut self, io: &mut impl CeBus, dma: &mut impl Pool, now: usize) -> Result<(), Error> {
+        let p = self.pending.as_ref().ok_or(Error::Index)?;
+        if now.wrapping_sub(p.start) >= 1000 {
+            return Err(Error::Timeout);
+        }
+        let (number, ring, data, _, _) = p.pipe.layout();
+        let (wr, rd) = p.pipe.registers();
+        let ce = ce_base(number);
+        let next = p.index + 1;
+        if io.read32(ce + wr) != next as u32 {
+            return Err(Error::Index);
+        }
+        let done = io.read32(ce + rd) as usize;
+        if done == p.index {
+            return Ok(());
+        }
+        if done != next {
+            return Err(Error::Index);
+        }
+        dma.barrier();
+        if matches!(p.pipe, Pipe::Receive) {
+            let buf = data + p.index * BUF;
+            let desc = ring + p.index * 16;
+            let n = (dma.load(desc + 8) & 0xffff) as usize;
+            if !(8..=BUF).contains(&n)
+                || dma.load(desc) as u64 != dma.base() + buf as u64
+                || dma.load(desc + 4) & 15 != 0
+            {
+                return Err(Error::Descriptor);
+            }
+            for (j, bytes) in self.frame[..n].chunks_mut(4).enumerate() {
+                bytes.copy_from_slice(&dma.load(buf + 4 * j).to_le_bytes()[..bytes.len()]);
+            }
+            self.rx = next;
+            if let Some((pipe, i, len)) = self.accept(n)? {
+                if matches!(pipe, Pipe::Init) {
+                    pipe.check(io)?;
+                    pipe.configure(io, dma);
+                    self.init_sent = true;
+                }
+                return self.post(io, dma, pipe, i, len, now);
+            }
+            if self.radio.ready {
+                self.state = State::Ready;
+                self.pending = None;
+                return Ok(());
+            }
+        }
+        self.post(io, dma, Pipe::Receive, self.rx, 0, now)
+    }
+
+    fn accept(&mut self, n: usize) -> Result<Option<(Pipe, usize, usize)>, Error> {
+        let header = htc::FrameHeader::decode(&self.frame[..n]).map_err(|_| Error::Protocol)?;
+        if header.payload_len as usize + htc::HEADER_SIZE != n {
+            return Err(Error::Protocol);
+        }
+        let event = self.htc.on_rx(&self.frame[..n]).map_err(|_| Error::Protocol)?;
+        let tx = match (self.rx, event) {
+            (1, Event::Ready(info))
+                if info.credit_count == 2 && info.credit_size == 2184 && info.max_endpoints == 22 =>
+            {
+                self.htc.build_connect_service(htc::SVC_WMI_CONTROL, &mut self.frame)
+            }
+            (
+                2,
+                Event::ServiceConnected {
+                    service_id: htc::SVC_WMI_CONTROL,
+                    endpoint_id: 1,
+                    max_msg_size: 2040,
+                },
+            ) => self.htc.build_connect_service(htc::SVC_HTT_DATA, &mut self.frame),
+            (
+                3,
+                Event::ServiceConnected {
+                    service_id: htc::SVC_HTT_DATA,
+                    endpoint_id: 2,
+                    max_msg_size: 2000,
+                },
+            ) => self.htc.build_setup_complete(&mut self.frame),
+            (_, Event::TrailerOnly) if self.init_sent && header.endpoint_id == 1 => return Ok(None),
+            (
+                _,
+                Event::Data {
+                    endpoint_id: 1,
+                    payload,
+                },
+            ) if self.htc.setup_complete => {
+                let (id, mut tlv) = WmiIter::parse(payload).map_err(|_| Error::Protocol)?;
+                match id {
+                    wmi::WMI_SERVICE_AVAILABLE_EVENTID if !self.init_sent && self.radio.available_reports < 4 => {}
+                    wmi::WMI_SERVICE_READY_EVENTID if !self.init_sent => {}
+                    wmi::WMI_READY_EVENTID if self.init_sent => {}
+                    0x4009 | 0x4022 | 0x3a001 if self.init_sent => {
+                        let (tag, first) = tlv.next_tlv().map_err(|_| Error::Protocol)?.ok_or(Error::Protocol)?;
+                        if !matches!(
+                            (id, tag, first.len()),
+                            (0x4009, 428, 76) | (0x4022, 820, 56) | (0x3a001, 609, 56)
+                        ) {
+                            return Err(Error::Protocol);
+                        }
+                        while tlv.next_tlv().map_err(|_| Error::Protocol)?.is_some() {}
+                        return Ok(None);
+                    }
+                    _ => return Err(Error::Protocol),
+                }
+                self.radio.on_wmi_event(payload).map_err(|_| Error::Protocol)?;
+                if id != wmi::WMI_SERVICE_READY_EVENTID {
+                    return Ok(None);
+                }
+                let info = self.radio.service.ok_or(Error::Protocol)?;
+                let len = wmi::build_jr510_init(info, &mut self.cmd).map_err(|_| Error::Protocol)?;
+                let size = self
+                    .htc
+                    .wrap_tx(1, &self.cmd[..len], &mut self.frame)
+                    .map_err(|_| Error::Protocol)?;
+                return Ok(Some((Pipe::Init, 0, size)));
+            }
+            _ => return Err(Error::Protocol),
+        };
+        let len = tx.map_err(|_| Error::Protocol)?;
+        self.frame[5] = (self.rx - 1) as u8;
+        Ok(Some((Pipe::Control, self.rx - 1, len)))
+    }
+}

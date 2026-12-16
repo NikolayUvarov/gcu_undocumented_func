@@ -247,3 +247,17 @@ The second is a one-shot trial using the same unchanged firmware and DTB.
 [Exact image identities](205-DRV-0140-the-a733s-gmac-for-native-effector.md#loaded-transfers-and-receive-pressure).
 The bootloader reads the Live volume into RAM. The UART trace, native
 NVMe driver, durable update and slot rollback are still separate work.
+
+### Ubuntu by default, 2026-12-13
+
+[Trial 12](../docs/boards/orangepi4pro-a733-bringup.md#trial-12-on-the-board-and-return-to-ubuntu)
+returned to SD Ubuntu with the one-shot flag consumed. The installed
+wrapper checked firmware and DT inputs first. If an input failed, a
+request could survive the fallback and select MIND on a later boot.
+
+The generator now checks cancellation of the request before loading
+those inputs. Host cases cover the default, a second boot, missing or
+short state reads, write failure, stale readback, bad inputs and firmware
+return. They simulate the commands and cannot establish ext4 durability.
+A failed state write still needs inspection in Ubuntu. The installed
+wrapper and both Ubuntu installations remain in place.

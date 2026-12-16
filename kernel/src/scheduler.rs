@@ -62,7 +62,7 @@ impl Accounting {
 struct Orphan { region: Region, owner: Option<(usize, u64)> }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Capability { Endpoint(usize, u8, u16), Memory(usize, usize, u8), Dma(usize, usize), Mmio(usize, usize), IoPorts(u16, u16), Interrupt(u8), Input, Display, Spawn, Reply(usize, u64, u64), Platform, Control, Restart, Observe, Escrow(u8), Firmware, Text(usize, u64), Console }
+pub enum Capability { Endpoint(usize, u8, u16), Memory(usize, usize, u8), Dma(usize, usize), Mmio(usize, usize), IoPorts(u16, u16), Interrupt(u8), Input, Display, Spawn, Reply(usize, u64, u64), Platform, Control, Restart, Observe, Escrow(u8), Firmware, Text(usize, u64), Console(u8) }
 
 // Task name (for ps and spawn requests); application images are not indexed by a kernel table.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -72,7 +72,8 @@ impl Name {
 }
 
 // The console as a byte channel (100000-KRN-0222): what came in and what waits to go out, and the task waiting to read.
-struct Console { rx: alloc::boxed::Box<Text, Frames>, tx: alloc::boxed::Box<Text, Frames>, reader: Option<(usize, u64)> }
+// Index 1 is the H5's UART1 (100004-KRN-0378), whose overruns and bytes lost past its ring the holder reads (CONSOLE_RATE).
+struct Console { rx: alloc::boxed::Box<Text, Frames>, tx: alloc::boxed::Box<Text, Frames>, reader: Option<(usize, u64)>, overruns: u64, lost: u64 }
 
 // Where the ELF comes from: a boot image from the UEFI bootloader or a buffer passed by the spawner.
 #[derive(Clone, Copy)]
@@ -204,6 +205,7 @@ struct Scheduler {
     zeroing: [Option<Zeroing>; cpu::MAX], // each CPU's large block to zero once it lets go of the lock (262-KRN-0160)
     storms: [Storm; MSI_VECTORS],
     console: Option<Console>, // the console as a byte channel (100000-KRN-0222)
+    second: Option<Console>, // the second console channel, the H5's UART1 (100004-KRN-0378)
     states_second: u64, // the second STATES was last written in
 }
 
@@ -278,7 +280,7 @@ pub fn init(info: &BootInfo) -> Result<(), &'static str> {
     let devices = unsafe { pci::enumerate() };
     let mut endpoints = alloc::vec![false; ENDPOINTS]; endpoints[..FIRST_ENDPOINT].fill(true);
     let mut boot = *info; (boot.random_source, boot.random_seed) = (0, [0; 32]); // the generator holds it (100000-KRN-0279)
-    unsafe { *core::ptr::addr_of_mut!(SCHEDULER) = Some(Scheduler { boot, tasks: Table::new(), current: [0; cpu::MAX], idle_sp: [0; cpu::MAX], faults: [None; 16], fault_cursor: 0, next_pid: 1, foreground: 0, focus_owner: 0, listeners: [None; INPUT_LISTENERS], notices: [0; 8], notice_count: 0, exited_console: None, ended: [(0, 0, 0); EXIT_STATUSES], ended_next: 0, dirty: true, endpoints, endpoint_owner: alloc::vec![None; ENDPOINTS], irq_bind: [[None; IRQ_SHARERS]; LINES], irq_pending: [false; LINES], msi: [None; MSI_VECTORS], send_seq: 0, flush: [false; cpu::MAX], woken: [false; cpu::MAX], woken_at: [0; cpu::MAX], late: Lateness::NONE, lines: [StatLine { seq: 0, len: 0, reserved: 0, text: [0; STAT_LINE_BYTES] }; STAT_LINES], lines_next: 0, readied: Cpus::NONE, on_cpu: [const { Vec::new() }; cpu::MAX], accounting: Accounting::new(), cursor: [[0; 2]; cpu::MAX], orphans: Vec::new(), exits: Vec::new(), exits_lost: 0, tree: tree::Tree::new(), revoking: Vec::new(), revocation: [const { None }; cpu::MAX], devices, dma: Vec::new(), lent_whole: Vec::new(), made_screen: false, lent: Vec::new(), reserve: 0, composited: 0, next_node: 1, next_wake: u64::MAX, next_expiry: u64::MAX, held: None, wanted: None, zeroing: [const { None }; cpu::MAX], storms: [Storm::NONE; MSI_VECTORS], console: None, states_second: 0 }); }
+    unsafe { *core::ptr::addr_of_mut!(SCHEDULER) = Some(Scheduler { boot, tasks: Table::new(), current: [0; cpu::MAX], idle_sp: [0; cpu::MAX], faults: [None; 16], fault_cursor: 0, next_pid: 1, foreground: 0, focus_owner: 0, listeners: [None; INPUT_LISTENERS], notices: [0; 8], notice_count: 0, exited_console: None, ended: [(0, 0, 0); EXIT_STATUSES], ended_next: 0, dirty: true, endpoints, endpoint_owner: alloc::vec![None; ENDPOINTS], irq_bind: [[None; IRQ_SHARERS]; LINES], irq_pending: [false; LINES], msi: [None; MSI_VECTORS], send_seq: 0, flush: [false; cpu::MAX], woken: [false; cpu::MAX], woken_at: [0; cpu::MAX], late: Lateness::NONE, lines: [StatLine { seq: 0, len: 0, reserved: 0, text: [0; STAT_LINE_BYTES] }; STAT_LINES], lines_next: 0, readied: Cpus::NONE, on_cpu: [const { Vec::new() }; cpu::MAX], accounting: Accounting::new(), cursor: [[0; 2]; cpu::MAX], orphans: Vec::new(), exits: Vec::new(), exits_lost: 0, tree: tree::Tree::new(), revoking: Vec::new(), revocation: [const { None }; cpu::MAX], devices, dma: Vec::new(), lent_whole: Vec::new(), made_screen: false, lent: Vec::new(), reserve: 0, composited: 0, next_node: 1, next_wake: u64::MAX, next_expiry: u64::MAX, held: None, wanted: None, zeroing: [const { None }; cpu::MAX], storms: [Storm::NONE; MSI_VECTORS], console: None, second: None, states_second: 0 }); }
     crate::serial_only(&alloc::format!("MIND CORE KERNEL: TASK STATES AT {:#X}, {} BYTES, EACH SECOND\n", core::ptr::addr_of!(STATES) as usize, STATES_BYTES));
     #[cfg(feature = "bar-move-test")]
     unsafe { (*core::ptr::addr_of_mut!(SCHEDULER)).as_mut().unwrap().bar_move_test(); }
@@ -621,8 +623,14 @@ impl Scheduler {
         let task = self.tasks[slot].as_mut().unwrap(); let pid = task.pid; task.state = State::Exited; let send = task.pending_cap.take(); task.exit_reason = reason;
         reap_soon();
         // The console's channel ends with the last live task that holds it: the kernel's line and log are its own again.
-        if self.console.is_some() && !self.tasks.iter().flatten().any(|t| t.state != State::Exited && (t.cspace.contains(&Some(Capability::Console)) || t.pending_cap.as_ref().is_some_and(|p| p.cap == Capability::Console))) {
+        let holds = |t: &Task, index: u8| t.state != State::Exited && (t.cspace.contains(&Some(Capability::Console(index))) || t.pending_cap.as_ref().is_some_and(|p| p.cap == Capability::Console(index)));
+        if self.console.is_some() && !self.tasks.iter().flatten().any(|t| holds(t, 0)) {
             self.console = None; MIRROR_LOGS.store(true, Ordering::Relaxed); unsafe { crate::arch::serial::console_interrupts(false, false); }
+        }
+        // The second channel's: the kernel stops taking UART1's bytes and leaves its registers (100004-KRN-0378).
+        if self.second.is_some() && !self.tasks.iter().flatten().any(|t| holds(t, 1)) {
+            self.second = None;
+            unsafe { crate::arch::serial::second_interrupts(false, false); if let Some(line) = platform::second_line() { interrupts::set_irq_masked(line as u8, true); } }
         }
         self.forget_send(send); let task = self.tasks[slot].as_ref().unwrap();
         self.ended[self.ended_next] = (pid, reason, task.parent.map_or(0, |p| p.1)); self.ended_next = (self.ended_next + 1) % EXIT_STATUSES;
@@ -995,17 +1003,31 @@ impl Scheduler {
             PLATFORM_NODE_IRQ => {
                 let line = platform::node_line(crate::platform_nodes::table().line(a, b).ok_or(ERR_NOT_FOUND)?).ok_or(ERR_NOT_FOUND)?;
                 if self.console.is_some() && platform::console_line() == Some(line as usize) { return Err(ERR_BUSY); }
+                if self.second.is_some() && platform::second_line() == Some(line as usize) { return Err(ERR_BUSY); }
                 Ok(Capability::Interrupt(line as u8))
             }
-            PLATFORM_CONSOLE => {
+            PLATFORM_CONSOLE if a == 0 => {
                 let line = platform::console_line().ok_or(ERR_NOT_FOUND)?;
                 if self.console.is_some() || !MIRROR_LOGS.load(Ordering::Relaxed) { return Err(ERR_BUSY); } // a channel, or the console lent
                 let ring = || alloc::boxed::Box::try_new_in(Text::new(), Frames).map_err(|_| ERR_NO_MEMORY);
-                self.console = Some(Console { rx: ring()?, tx: ring()?, reader: None });
+                self.console = Some(Console { rx: ring()?, tx: ring()?, reader: None, overruns: 0, lost: 0 });
                 MIRROR_LOGS.store(false, Ordering::Relaxed);
                 unsafe { crate::arch::serial::console_interrupts(true, false); interrupts::set_irq_masked(line as u8, false); }
-                Ok(Capability::Console)
+                Ok(Capability::Console(0))
             }
+            // The second channel (ABI 47, 100004-KRN-0378): the H5's UART1, opened by the kernel the first time; ERR_IO
+            // when APB2 is not the 24 MHz oscillator undivided or the UART stays busy.
+            PLATFORM_CONSOLE if a == 1 => {
+                let line = platform::second_line().ok_or(ERR_NOT_FOUND)?;
+                if self.second.is_some() { return Err(ERR_BUSY); }
+                let ring = || alloc::boxed::Box::try_new_in(Text::new(), Frames).map_err(|_| ERR_NO_MEMORY);
+                let channel = Console { rx: ring()?, tx: ring()?, reader: None, overruns: 0, lost: 0 };
+                if !unsafe { crate::arch::serial::second_open() } { return Err(ERR_IO); }
+                self.second = Some(channel);
+                unsafe { crate::arch::serial::second_interrupts(true, false); interrupts::set_irq_masked(line as u8, false); }
+                Ok(Capability::Console(1))
+            }
+            PLATFORM_CONSOLE => Err(ERR_NOT_FOUND),
             PLATFORM_DEVICE_BAR | PLATFORM_DEVICE_BAR_IDLE => {
                 let device = *self.devices.get(a).ok_or(ERR_NOT_FOUND)?; let mut bar = *device.bars.get(b).ok_or(ERR_INVALID)?;
                 if bar.size == 0 { return Err(ERR_NOT_FOUND); }
@@ -1274,15 +1296,22 @@ impl Scheduler {
     // Line interrupt: already masked; wakes the driver or records the event.
     unsafe fn raise_irq(&mut self, irq: usize) {
         self.accounting.irqs[irq] += 1;
-        if let Some(console) = self.console.as_mut().filter(|_| platform::console_line() == Some(irq)) {
-            // The console's channel: what came in (beyond TEXT_QUEUE it is lost), its reader woken, more sent.
+        let index = if self.console.is_some() && platform::console_line() == Some(irq) { 0 } else if self.second.is_some() && platform::second_line() == Some(irq) { 1 } else { 2 };
+        let channel = match index { 0 => self.console.as_mut(), 1 => self.second.as_mut(), _ => None };
+        if let Some(console) = channel {
+            // A console channel: what came in (beyond TEXT_QUEUE it is lost, and counted), its reader woken, more sent.
             let mut bytes = [0u8; 64];
-            loop { let n = crate::arch::serial::console_take(&mut bytes); if n == 0 { break; } console.rx.push(&bytes[..n]); }
+            loop {
+                let (n, overruns) = if index == 0 { (crate::arch::serial::console_take(&mut bytes), 0) } else { crate::arch::serial::second_take(&mut bytes) };
+                console.overruns += overruns;
+                if n == 0 { break; }
+                console.lost += (n - console.rx.push(&bytes[..n])) as u64;
+            }
             if let Some((slot, pid)) = console.reader.filter(|_| console.rx.len > 0) {
                 console.reader = None;
                 if let Some(task) = self.tasks[slot].as_mut().filter(|t| t.pid == pid && matches!(t.state, State::Sleeping(_))) { task.state = State::Ready; self.readied.mark(task.cpu); }
             }
-            self.console_send(); interrupts::set_irq_masked(irq as u8, false);
+            self.console_send(index); interrupts::set_irq_masked(irq as u8, false);
             return;
         }
         // Every driver on a shared line hears it; the line stays masked until each has acknowledged.
@@ -1302,12 +1331,20 @@ impl Scheduler {
         if !woken { if self.irq_pending[irq] { self.storm(irq); } self.irq_pending[irq] = true; }
     }
 
-    // Sends what the console's UART takes of the channel's bytes; its transmit interrupt stays on while some wait.
-    fn console_send(&mut self) {
-        let Some(tx) = self.console.as_mut().map(|c| &mut c.tx) else { return };
+    // Console channel `index`: 0 the console, 1 the second (100004-KRN-0378), else none.
+    fn channel(&mut self, index: u8) -> Option<&mut Console> { match index { 0 => self.console.as_mut(), 1 => self.second.as_mut(), _ => None } }
+
+    // Sends what the channel's UART takes of its bytes; its transmit interrupt stays on while some wait.
+    fn console_send(&mut self, index: u8) {
+        let Some(tx) = self.channel(index).map(|c| &mut c.tx) else { return };
         let mut byte = [0u8; 1];
-        while tx.len > 0 && unsafe { crate::arch::serial::console_room() } { tx.pop(&mut byte); unsafe { serial_write_byte(byte[0]); } }
-        unsafe { crate::arch::serial::console_interrupts(true, tx.len > 0); }
+        if index == 0 {
+            while tx.len > 0 && unsafe { crate::arch::serial::console_room() } { tx.pop(&mut byte); unsafe { serial_write_byte(byte[0]); } }
+            unsafe { crate::arch::serial::console_interrupts(true, tx.len > 0); }
+        } else {
+            while tx.len > 0 && unsafe { crate::arch::serial::second_room() } { tx.pop(&mut byte); unsafe { crate::arch::serial::second_send(byte[0]); } }
+            unsafe { crate::arch::serial::second_interrupts(true, tx.len > 0); }
+        }
     }
 
     // An MSI that came while the last one was not taken. STORM_LOST of them within STORM_MS mask the vector at the
@@ -1667,6 +1704,20 @@ impl Scheduler {
         let result: Result<usize, usize> = match request.syscall_num {
             SYSCALL_RDTSC | SYSCALL_UPTIME | SYSCALL_CLOCK => Ok(clock_syscall(request.syscall_num, ptr).unwrap()),
             SYSCALL_RANDOM => Ok(random_syscall(ptr)),
+            SYSCALL_CONSOLE_RATE => match self.cap(slot, request.arg1) {
+                // A console channel's rate (the second's alone) and its counts (100004-KRN-0378).
+                Some(Capability::Console(index)) if self.channel(index).is_some() => {
+                    let rate = request.arg2;
+                    let set = if rate == 0 { Ok(()) } else if index != 1 || rate > u32::MAX as usize || crate::nodes::uart_divisor(24_000_000, rate as u32).is_none() { Err(ERR_INVALID) }
+                              else if crate::arch::serial::second_rate(rate as u32) { Ok(()) } else { Err(ERR_IO) };
+                    let channel = self.channel(index).unwrap();
+                    core::ptr::write_volatile(core::ptr::addr_of_mut!((*ptr).arg2), channel.overruns as usize);
+                    core::ptr::write_volatile(core::ptr::addr_of_mut!((*ptr).msg[2]), channel.lost as usize);
+                    set.map(|()| 0)
+                }
+                Some(Capability::Console(_)) => Err(ERR_PEER),
+                _ => Err(ERR_RIGHTS),
+            },
             // The legacy byte of the next event that has one (events without a byte are skipped).
             // A pointer event's byte is its horizontal steps, never a key's (211-KRN-0150).
             SYSCALL_READ_KEY => Ok(loop { match task.input.pop() { None => break 0, Some(event) if event_byte(event) != 0 && event_key(event) != KEY_POINTER => break event_byte(event) as usize, Some(_) => {} } }),
@@ -1715,22 +1766,22 @@ impl Scheduler {
                     }
                 }
                 Some(Capability::Text(..)) => Err(ERR_PEER),
-                Some(Capability::Console) if self.console.is_some() => {
+                Some(Capability::Console(index)) if self.channel(index).is_some() => {
                     let length = request.msg[1].min(TEXT_QUEUE);
                     if !task.space.validate_read(request.msg[0], length) { Err(ERR_INVALID) } else {
                         let mut buffer = [0u8; TEXT_QUEUE];
                         for (i, byte) in buffer[..length].iter_mut().enumerate() { *byte = core::ptr::read_volatile(task.space.readable(request.msg[0] + i).unwrap() as *const u8); }
-                        let taken = self.console.as_mut().unwrap().tx.push(&buffer[..length]);
-                        self.console_send(); Ok(taken)
+                        let taken = self.channel(index).unwrap().tx.push(&buffer[..length]);
+                        self.console_send(index); Ok(taken)
                     }
                 }
-                Some(Capability::Console) => Err(ERR_PEER),
+                Some(Capability::Console(_)) => Err(ERR_PEER),
                 _ => Err(ERR_RIGHTS),
             },
             SYSCALL_TEXT_READ if request.msg[0] != 0 => match self.cap(slot, request.msg[0]) {
-                Some(Capability::Console) if self.console.is_some() => {
+                Some(Capability::Console(index)) if self.channel(index).is_some() => {
                     let (pid, capacity) = (task.pid, request.arg2.min(TEXT_QUEUE));
-                    let console = self.console.as_mut().unwrap();
+                    let console = self.channel(index).unwrap();
                     if capacity == 0 { Err(ERR_INVALID) }
                     else if console.rx.len > 0 { let mut buffer = [0u8; TEXT_QUEUE]; let n = console.rx.pop(&mut buffer[..capacity]); if copy_out(&task.space, request.arg1, &buffer[..n]) { Ok(n) } else { Err(ERR_INVALID) } }
                     else if request.msg[1] & TEXT_NOWAIT != 0 { Err(ERR_BUSY) }
@@ -1743,7 +1794,7 @@ impl Scheduler {
                         task.state = State::Sleeping(deadline); self.next_wake = self.next_wake.min(deadline); return self.select(sp, cpu);
                     }
                 }
-                Some(Capability::Console) => Err(ERR_PEER),
+                Some(Capability::Console(_)) => Err(ERR_PEER),
                 _ => Err(ERR_RIGHTS),
             },
             SYSCALL_TEXT_READ => {
@@ -2080,7 +2131,7 @@ impl Scheduler {
                     Some(Capability::Restart) => (CAP_KIND_RESTART, 0, 0),
                     Some(Capability::Observe) => (CAP_KIND_OBSERVE, 0, 0),
                     Some(Capability::Firmware) => (CAP_KIND_FIRMWARE, 0, 0),
-                    Some(Capability::Console) => (CAP_KIND_CONSOLE, 0, 0),
+                    Some(Capability::Console(index)) => (CAP_KIND_CONSOLE, index as usize, 0),
                     Some(Capability::Text(_, pid)) => (CAP_KIND_TEXT, pid as usize, 0),
                     Some(Capability::Escrow(kind)) => (CAP_KIND_ESCROW, kind as usize, 0),
                 };
