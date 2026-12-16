@@ -56,5 +56,8 @@ Taken again by the standing owner's session for MOB's POCO reports, which asked 
   - A wait over 2 s is logged on both sides: `EFFECTOR: THE UPDATER'S STATE TOOK N MS; THE HEARTBEAT WORKER SENT M MEANWHILE` and `[EFFECTOR_GW] THE UPDATER'S STATUS TOOK N MS`.
 - **Left:**
   - the POCO's own numbers for that wait (MOB);
-  - the one-CPU run and a stop during a transfer, in QEMU;
+  - a stop during a transfer, in QEMU. The `effector` suite's stop with a hung poll passes with the worker running;
+- **Passed (LEG9, QEMU, 2026-12-16):**
+  - `--suites effector,effector-update` on x86_64 and aarch64;
+  - `effector` on one x86 CPU, where the slow delivery saw 8 worker heartbeats, at most 1.6 s apart;
   - the POCO itself (MOB).
