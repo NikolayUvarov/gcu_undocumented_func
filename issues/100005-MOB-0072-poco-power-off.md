@@ -14,7 +14,7 @@ Check the PMIC configuration before shutdown. Keep the arbiter in spmi_pmic. Rou
 
 - [ ] On the enrolled phone, menu, shell shutdown, poweroff and reboot --off including force prepare shutdown. On failure refuse without requesting reset.
 - [ ] Test long Power separately, including release and the Power plus Volume Down recovery path. Keep the two-second menu and short screen toggle.
-- [ ] Observe the handset with and without external power. Check for a new boot, verify deliberate power-on and reboot, and separate stock charger behaviour from MIND.
+- [x] Observe the handset with and without external power. Check for a new boot, verify deliberate power-on and reboot, and separate stock charger behaviour from MIND.
 - [ ] Verify denied clients, failures, original register bits, unaffected boards and independent slot recovery.
 
 ## Related
@@ -62,3 +62,10 @@ Release 26 reads the Gen2 PMIC reason latches, then suppresses CBLPWR and USB in
 - The operator was asked to hold for five seconds on the final confirmation, release and leave USB connected. The USB relay stopped at 14:36:03 UTC. The camera recorded the startup logo, boot text and desktop. USB enumerated at 14:36:49. The same confirmed B 27 reported PON 40, WARM 00, POFF 02, SEQ 80 and triggers e4 before the driver. This run reached PS_HOLD and woke on external power. The duration and count of presses were not measured.
 - APP reviewed the menu at 96cfee004 on internal-dev-messages. KRN reviewed the route at 1bf4cfa0d and delegated [100005-KRN-0401](100005-KRN-0401-init-turns-the-poco-off-through-its-pmics-prepare-step.md). The production name is `power-off`. The shell work remains in 100005-APP-0210.
 - The owner clarified the target. A powered-down handset on battery stays off. If the hardware starts from external power, show battery charge without launching the desktop. On the paired BOE profile, handle this before touching the card. A tap shows the reading again. A deliberate fresh hold starts MIND. On stable removal, ask for shutdown. Preserve recovery, restart and trial boot. Verify charge display, idle, unplug and manual startup separately on the handset. A charger screen is not evidence of electrical power-off.
+
+### Paired cable screen on the BOE handset
+
+- Bench code ecf7f8c7d was merged to fast-test at 2daa89656. The original paired loader was reproduced byte for byte before changing it. Two clean builds produced the same new unbound template. All 45 JR510 host tests passed, including the cable and gauge model. The paired device-tree checks passed. See [the board evidence](../docs/boards/poco-c40-external-power.md).
+- The new loader was written locally to boot_a. The card remains on B 27. A normal restart returned to wm and Effector. A menu shutdown with USB attached produced a 69 percent battery reading followed by a dark display. The boot firmware still starts on external power. This is a screen in the loader before a card session. It makes no change to charging limits. The test says nothing about SoC suspend or electrical power draw.
+- A tap lit the gauge again. On unplug and reconnect the logo was followed by 69 percent and blanking. The desktop and wired agent stayed down. See the dated frames in the board note. The production init call in 100005-KRN-0401 is a separate build.
+- A fresh two to three second press and release started B 27 from the blank gauge. The wired agent returned a new log. Holding Power until blanking on USB showed a logo and 70 percent, then blanked with no desktop. On battery, both a long hold and the menu left the screen dark for over 110 seconds each. The operator confirmed a deliberate battery start and menu shutdown on the first attempt. These results cover the installed paired loader with B 27 only. Recovery, forced shell commands, PMIC review and production integration remain open.
