@@ -7,9 +7,11 @@ extern crate alloc;
 // class its badge names and moves data through the buffer it lends. Ports are scanned every SCAN_MS, so devices may
 // come and go. Events are polled (no interrupt line); while an isochronous stream runs, every STREAM_MS. EHCI
 // controllers beside (ehci.rs), and the OHCI each Allwinner SoC's EHCI has as its companion (ohci.rs, 100004-DRV-0067).
-// The first xHCI may be a board's DWC3, put in host mode first (dwc3.rs, 205-DRV-0136).
+// The first xHCI may be a board's DWC3, put in host mode first (dwc3.rs, 205-DRV-0136). A board's DWC2 (the POCO C40's)
+// comes in SLOT_DEV0 instead when init names it (dwc2.rs, 100005-DRV-0151).
 mod classes;
 mod close;
+mod dwc2;
 mod dwc3;
 mod ehci;
 mod hub;
@@ -64,7 +66,7 @@ struct Controller {
 const MAX_RESTARTS: u8 = 8;
 const RESTARTS_APART_MS: u64 = 600_000;
 
-struct Host { roots: &'static mut [Option<Controller>; XHCI_MAX], buffers: [Option<Mapping>; mind::usb::BADGES], scanned: u64, ehci: &'static mut [Option<ehci::Bus>; EHCI_MAX], ohci: &'static mut [Option<ohci::Bus>; OHCI_MAX], pending: [Option<Pending>; MAX_PENDING], deferred: u64, said_deferred: bool, tally: Tally }
+struct Host { roots: &'static mut [Option<Controller>; XHCI_MAX], buffers: [Option<Mapping>; mind::usb::BADGES], scanned: u64, ehci: &'static mut [Option<ehci::Bus>; EHCI_MAX], ohci: &'static mut [Option<ohci::Bus>; OHCI_MAX], dwc2: &'static mut Option<dwc2::Bus>, pending: [Option<Pending>; MAX_PENDING], deferred: u64, said_deferred: bool, tally: Tally }
 
 // The bulk transfers answered from the loop in the minute so far, said once a minute when there were any (000-DRV-0101):
 // deferred, answered, answered not-found (device or controller gone), timed out, stopped for a client's new instance,
@@ -96,17 +98,20 @@ const OHCI_MAX: usize = EHCI_MAX + mind::usb::OHCI.len();
 static mut XHCI_ROOTS: [Option<Controller>; XHCI_MAX] = [const { None }; XHCI_MAX];
 static mut EHCI_BUSES: [Option<ehci::Bus>; EHCI_MAX] = [const { None }; EHCI_MAX];
 static mut OHCI_BUSES: [Option<ohci::Bus>; OHCI_MAX] = [const { None }; OHCI_MAX];
+static mut DWC2_BUS: Option<dwc2::Bus> = None;
 // An Allwinner SoC's OHCI: this far into its EHCI's page (100004-DRV-0067).
 const OHCI_AT: usize = 0x400;
 
 // A handle's device byte: 0x20 times the xHCI controller plus a device's index there (213-DRV-0048), EHCI_BYTE and
 // BUS_BYTES times the EHCI bus plus its index there (211-DRV-0004), or OHCI_BYTE and BUS_BYTES times the OHCI bus plus
-// its index (100004-DRV-0067): four EHCI buses and five OHCI ones fit (100004-MOB-0019).
-const EHCI_BYTE: usize = 0x40; const OHCI_BYTE: usize = 0x80; const BUS_BYTES: usize = 0x10;
-const _: () = assert!(XHCI_MAX * 0x20 <= EHCI_BYTE && EHCI_BYTE + EHCI_MAX * BUS_BYTES <= OHCI_BYTE && OHCI_BYTE + OHCI_MAX * BUS_BYTES <= 0x100);
-const _: () = assert!(MAX_DEVICES <= 0x20 && ehci::MAX_DEVICES <= BUS_BYTES && ohci::MAX_DEVICES <= BUS_BYTES);
+// its index (100004-DRV-0067): four EHCI buses and five OHCI ones fit (100004-MOB-0019); DWC2_BYTE plus a device's index
+// on the DWC2 bus (100005-DRV-0151).
+const EHCI_BYTE: usize = 0x40; const OHCI_BYTE: usize = 0x80; const BUS_BYTES: usize = 0x10; const DWC2_BYTE: usize = 0xF0;
+const _: () = assert!(XHCI_MAX * 0x20 <= EHCI_BYTE && EHCI_BYTE + EHCI_MAX * BUS_BYTES <= OHCI_BYTE && OHCI_BYTE + OHCI_MAX * BUS_BYTES <= DWC2_BYTE);
+const _: () = assert!(MAX_DEVICES <= 0x20 && ehci::MAX_DEVICES <= BUS_BYTES && ohci::MAX_DEVICES <= BUS_BYTES && DWC2_BYTE + dwc2::MAX_DEVICES <= 0x100);
 fn ehci_device(handle: u32) -> Option<(usize, usize)> { let byte = ((handle >> 8) & 0xFF) as usize; (EHCI_BYTE..OHCI_BYTE).contains(&byte).then(|| ((byte - EHCI_BYTE) / BUS_BYTES, byte % BUS_BYTES)) }
-fn ohci_device(handle: u32) -> Option<(usize, usize)> { let byte = ((handle >> 8) & 0xFF) as usize; (byte >= OHCI_BYTE).then(|| ((byte - OHCI_BYTE) / BUS_BYTES, byte % BUS_BYTES)) }
+fn ohci_device(handle: u32) -> Option<(usize, usize)> { let byte = ((handle >> 8) & 0xFF) as usize; (OHCI_BYTE..DWC2_BYTE).contains(&byte).then(|| ((byte - OHCI_BYTE) / BUS_BYTES, byte % BUS_BYTES)) }
+fn dwc2_device(handle: u32) -> Option<usize> { let byte = ((handle >> 8) & 0xFF) as usize; (byte >= DWC2_BYTE).then(|| byte - DWC2_BYTE) }
 fn xhci_device(handle: u32) -> (usize, usize) { let byte = ((handle >> 8) & 0xFF) as usize; (byte >> 5, byte & 0x1F) }
 fn handle(generation: u16, device_byte: usize, iface: usize) -> u32 { (generation as u32) << 16 | (device_byte as u32) << 8 | iface as u32 }
 
@@ -591,6 +596,11 @@ impl Host {
             if device.generation != generation || iface >= device.count || device.interfaces[iface].owner != badge { return Err(Error::NotFound); }
             return Ok((index, iface));
         }
+        if let Some(index) = dwc2_device(handle) {
+            let device = self.dwc2.as_ref().and_then(|b| b.devices.get(index).copied().flatten()).ok_or(Error::NotFound)?;
+            if device.generation != generation || iface >= device.count || device.interfaces[iface].owner != badge { return Err(Error::NotFound); }
+            return Ok((index, iface));
+        }
         let (c, index) = xhci_device(handle);
         let device = self.roots.get(c).and_then(Option::as_ref).and_then(|r| r.devices.get(index).copied().flatten()).ok_or(Error::NotFound)?;
         if device.generation != generation || iface >= device.count || device.interfaces[iface].owner != badge { return Err(Error::NotFound); }
@@ -639,6 +649,16 @@ impl Host {
                 return Ok(handle(generation, OHCI_BYTE + BUS_BYTES * o + index, iface));
             }
         }
+        if let Some(bus) = self.dwc2.as_mut() {
+            for index in 0..bus.devices.len() {
+                let Some(device) = bus.devices[index].as_mut() else { continue };
+                let Some(iface) = (0..device.count).find(|&i| claims(badge, &device.interfaces[i].info) && device.interfaces[i].owner == 0) else { continue };
+                device.interfaces[iface].owner = badge;
+                let (info, generation) = (device.interfaces[iface].info, device.generation);
+                info.encode(self.buffer(badge)?);
+                return Ok(handle(generation, DWC2_BYTE + index, iface));
+            }
+        }
         Err(Error::NotFound)
     }
 
@@ -661,6 +681,14 @@ impl Host {
             for endpoint in info.endpoints() { if let Some(ed) = bus.pipe_of(index, endpoint.address) { bus.hc.forget(ed); } }
             return Ok(());
         }
+        if dwc2_device(handle).is_some() {
+            let bus = self.dwc2.as_mut().ok_or(Error::NotFound)?;
+            let device = bus.devices[index].as_mut().ok_or(Error::NotFound)?;
+            device.interfaces[iface].owner = 0;
+            let info = device.interfaces[iface].info;
+            for endpoint in info.endpoints() { if let Some(p) = bus.pipe_of(index, endpoint.address) { bus.hc.forget(p); } }
+            return Ok(());
+        }
         let root = self.root(xhci_device(handle).0)?;
         let device = root.devices[index].as_mut().ok_or(Error::NotFound)?;
         device.interfaces[iface].owner = 0;
@@ -673,6 +701,15 @@ impl Host {
     }
 
     fn release_all(&mut self, badge: u16) {
+        if let Some(bus) = self.dwc2.as_mut() {
+            for index in 0..bus.devices.len() {
+                let Some(device) = bus.devices[index] else { continue };
+                for iface in (0..device.count).filter(|&i| device.interfaces[i].owner == badge) {
+                    for endpoint in device.interfaces[iface].info.endpoints() { if let Some(p) = bus.pipe_of(index, endpoint.address) { bus.hc.forget(p); } }
+                    if let Some(d) = bus.devices[index].as_mut() { d.interfaces[iface].owner = 0; }
+                }
+            }
+        }
         for bus in self.ohci.iter_mut().flatten() {
             for index in 0..bus.devices.len() {
                 let Some(device) = bus.devices[index] else { continue };
@@ -728,6 +765,7 @@ impl Host {
         let (device, iface) = self.interface(handle, badge)?;
         if let Some((b, _)) = ehci_device(handle) { return self.ehci_control(b, badge, device, iface, request_type, request, value, index, length); }
         if let Some((o, _)) = ohci_device(handle) { return self.ohci_control(o, badge, device, iface, request_type, request, value, index, length); }
+        if dwc2_device(handle).is_some() { return self.dwc2_control(badge, device, iface, request_type, request, value, index, length); }
         let c = xhci_device(handle).0;
         let root = self.root(c)?;
         let found = root.devices[device].ok_or(Error::NotFound)?;
@@ -755,6 +793,11 @@ impl Host {
         }
         if let Some((o, _)) = ohci_device(handle) {
             let r = self.interface(handle, badge).and_then(|(index, iface)| self.ohci_bulk(o, badge, index, iface, address, offset, length));
+            let _ = usb::reply_bulk(call, r);
+            return;
+        }
+        if dwc2_device(handle).is_some() {
+            let r = self.interface(handle, badge).and_then(|(index, iface)| self.dwc2_bulk(badge, index, iface, address, offset, length));
             let _ = usb::reply_bulk(call, r);
             return;
         }
@@ -919,6 +962,7 @@ impl Host {
         if longest.is_some_and(|l| l == 0 || l as usize > 512) { return Err(Error::Invalid); }
         if let Some((b, _)) = ehci_device(handle) { return self.ehci_reports(b, badge, index, iface, address, longest); }
         if let Some((o, _)) = ohci_device(handle) { return self.ohci_reports(o, badge, index, iface, address, longest); }
+        if dwc2_device(handle).is_some() { return self.dwc2_reports(badge, index, iface, address, longest); }
         let c = xhci_device(handle).0;
         let device = self.root(c)?.devices[index].ok_or(Error::NotFound)?;
         // An interrupt IN endpoint, or a full-speed bulk IN one, polled a packet at a time (usb.wit 1.3, 800-LNK-0002).
@@ -1009,6 +1053,7 @@ impl Host {
         let (index, iface) = self.interface(handle, badge)?;
         if let Some((b, _)) = ehci_device(handle) { return self.ehci_select(b, badge, index, iface, alternate); }
         if let Some((o, _)) = ohci_device(handle) { return self.ohci_select(o, badge, index, iface, alternate); }
+        if dwc2_device(handle).is_some() { return self.dwc2_select(badge, index, iface, alternate); }
         let root = self.root(xhci_device(handle).0)?;
         let device = root.devices[index].ok_or(Error::NotFound)?;
         let mut info = device.interfaces[iface].info;
@@ -1159,11 +1204,89 @@ impl Host {
         Ok(())
     }
 
+    // The same requests for a device on the DWC2 bus (100005-DRV-0151), as on OHCI; no isochronous setting.
+    #[allow(clippy::too_many_arguments)]
+    fn dwc2_control(&mut self, badge: u16, device: usize, iface: usize, request_type: u8, request: u8, value: u16, index: u16, length: u16) -> Result<u16> {
+        let Host { dwc2, buffers, .. } = self;
+        let bus = dwc2.as_mut().ok_or(Error::NotFound)?;
+        let info = bus.devices[device].ok_or(Error::NotFound)?.interfaces[iface].info;
+        if !Self::allowed(&info, request_type, request, index) { return Err(Error::Rights); }
+        if length as usize > CONTROL_MAX { return Err(Error::Invalid); }
+        let buffer = buffers.get_mut(badge as usize).and_then(Option::as_mut).ok_or(Error::NotFound)?.as_mut_slice();
+        let input = request_type & 0x80 != 0;
+        if !input { bus.hc.small(length as usize).copy_from_slice(&buffer[..length as usize]); }
+        let got = bus.control(device, request_type, request, value, index, length).map_err(|code| if code == 0 { Error::Other(ERR_TIMEOUT) } else { Error::Invalid })?;
+        if input { buffer[..got].copy_from_slice(bus.hc.small(got)); }
+        Ok(got as u16)
+    }
+
+    fn dwc2_bulk(&mut self, badge: u16, index: usize, iface: usize, address: u8, offset: u32, length: u32) -> Result<u32> {
+        let Host { dwc2, buffers, .. } = self;
+        let bus = dwc2.as_mut().ok_or(Error::NotFound)?;
+        let endpoint = bus.devices[index].ok_or(Error::NotFound)?.interfaces[iface].info.endpoints().iter().copied().find(|e| e.address == address && e.is_bulk()).ok_or(Error::Invalid)?;
+        let buffer = buffers.get_mut(badge as usize).and_then(Option::as_mut).ok_or(Error::NotFound)?.as_mut_slice();
+        let (offset, length) = (offset as usize, length as usize);
+        if length == 0 || length > BULK_MAX || offset.checked_add(length).is_none_or(|end| end > buffer.len()) { return Err(Error::Invalid); }
+        let p = bus.pipe_of(index, address).ok_or(Error::Invalid)?;
+        if bus.hc.armed(p).is_some() { return Err(Error::Invalid); } // `reports` polls it
+        if !endpoint.is_in() { bus.hc.data(length).copy_from_slice(&buffer[offset..offset + length]); }
+        match bus.hc.bulk(p, endpoint.is_in(), length) {
+            Ok(got) => { if endpoint.is_in() { buffer[offset..offset + got].copy_from_slice(bus.hc.data(got)); } Ok(got as u32) }
+            Err(dwc2::STALL) => { let _ = bus.control(index, 0x02, 1, 0, address as u16, 0); Err(Error::Invalid) } // CLEAR_FEATURE ENDPOINT_HALT
+            Err(0) => Err(Error::Other(ERR_TIMEOUT)),
+            Err(_) => Err(Error::Invalid),
+        }
+    }
+
+    fn dwc2_reports(&mut self, badge: u16, index: usize, iface: usize, address: u8, longest: Option<u16>) -> Result<u16> {
+        let Host { dwc2, buffers, .. } = self;
+        let bus = dwc2.as_mut().ok_or(Error::NotFound)?;
+        // An interrupt IN endpoint, or a full-speed bulk IN one polled a packet at a time (usb.wit 1.3).
+        let endpoint = bus.devices[index].ok_or(Error::NotFound)?.interfaces[iface].info.endpoints().iter().copied()
+            .find(|e| e.address == address && e.is_in() && (e.is_interrupt() || e.is_bulk() && e.packet <= 64)).ok_or(Error::Invalid)?;
+        let p = bus.pipe_of(index, address).ok_or(Error::Invalid)?;
+        let wanted = longest.filter(|&l| l > endpoint.packet);
+        let armed = match bus.hc.armed(p) {
+            Some(armed) if wanted.is_some_and(|l| l as u32 != bus.hc.armed_length(armed)) => return Err(Error::Invalid),
+            Some(armed) => armed,
+            None => {
+                if !bus.hc.arm(p, endpoint.packet, endpoint.interval, wanted) { return Err(Error::NoMemory); }
+                mind::println!("[USB] DWC2 DEVICE {} ENDPOINT {:02X}: POLLED (PACKET {}, INTERVAL {}, REPORTS UP TO {} BYTES)", bus.address_of(index), address, endpoint.packet, endpoint.interval,
+                    wanted.unwrap_or(endpoint.packet));
+                bus.hc.armed(p).ok_or(Error::NoMemory)?
+            }
+        };
+        // A newly armed endpoint is polled at once, so that its first answer holds what the device has.
+        bus.hc.pump();
+        let wide = longest.is_some();
+        let buffer = buffers.get_mut(badge as usize).and_then(Option::as_mut).ok_or(Error::NotFound)?.as_mut_slice();
+        let mut at = 0;
+        let count = bus.hc.take_reports(armed, |report| { at += put(&mut buffer[at..], report, wide); }).map_err(|_| Error::NotFound)?;
+        Ok(count as u16)
+    }
+
+    // Alternate setting `alternate` of a claimed interface on the DWC2 bus: one without isochronous endpoints only.
+    fn dwc2_select(&mut self, badge: u16, index: usize, iface: usize, alternate: u8) -> Result<()> {
+        let Host { dwc2, buffers, .. } = self;
+        let bus = dwc2.as_mut().ok_or(Error::NotFound)?;
+        let mut info = bus.devices[index].ok_or(Error::NotFound)?.interfaces[iface].info;
+        let (config, total) = bus.config(index).ok_or(Error::Other(ERR_TIMEOUT))?;
+        let (endpoints, count) = setting(&config[..total], info.number, alternate).ok_or(Error::Invalid)?;
+        if endpoints[..count as usize].iter().any(EndpointInfo::is_isochronous) {
+            mind::println!("[USB] DWC2 DEVICE {} INTERFACE {} SETTING {}: NO STREAM: THE DWC2 DRIVER KEEPS NO ISOCHRONOUS STREAM", bus.address_of(index), info.number, alternate);
+            return Err(Error::Invalid);
+        }
+        bus.control(index, 0x01, 11, alternate as u16, info.number as u16, 0).map_err(|code| if code == 0 { Error::Other(ERR_TIMEOUT) } else { Error::Invalid })?;
+        (info.endpoints, info.count) = (endpoints, count);
+        info.encode(buffers.get_mut(badge as usize).and_then(Option::as_mut).ok_or(Error::NotFound)?.as_mut_slice());
+        Ok(())
+    }
+
     // The packets of the stream of isochronous IN endpoint `address` (usb.wit 1.2, 158).
     #[allow(clippy::too_many_arguments)]
     fn isochronous(&mut self, badge: u16, handle: u32, address: u8, offset: u32, length: u32) -> Result<u32> {
         let (index, iface) = self.interface(handle, badge)?;
-        if ohci_device(handle).is_some() { return Err(Error::Invalid); } // OHCI keeps no stream
+        if ohci_device(handle).is_some() || dwc2_device(handle).is_some() { return Err(Error::Invalid); } // OHCI and DWC2 keep no stream
         let Some((b, _)) = ehci_device(handle) else { return self.xhci_stream(badge, handle, index, address, offset, length, true) };
         let Host { ehci, buffers, .. } = self;
         let bus = ehci[b].as_mut().ok_or(Error::NotFound)?;
@@ -1207,7 +1330,7 @@ impl Host {
     // A bulk IN endpoint kept polled, its transfers then taken by `isochronous`, or no longer (usb.wit 1.6, 158-DRV-0082).
     fn bulk_stream(&mut self, badge: u16, handle: u32, address: u8, on: bool) -> Result<()> {
         let (index, iface) = self.interface(handle, badge)?;
-        if ehci_device(handle).is_some() || ohci_device(handle).is_some() { return Err(Error::Invalid); }
+        if ehci_device(handle).is_some() || ohci_device(handle).is_some() || dwc2_device(handle).is_some() { return Err(Error::Invalid); }
         let root = self.root(xhci_device(handle).0)?;
         let device = root.devices[index].ok_or(Error::NotFound)?;
         let info = device.interfaces[iface].info;
@@ -1230,7 +1353,7 @@ impl Host {
     // The OUT packets of the selected setting's isochronous endpoint `address` (usb.wit 1.5, 000-DRV-0073).
     fn isochronous_out(&mut self, badge: u16, handle: u32, address: u8, offset: u32, length: u32) -> Result<u32> {
         let (index, _) = self.interface(handle, badge)?;
-        if ehci_device(handle).is_some() || ohci_device(handle).is_some() { return Err(Error::Invalid); } // EHCI streams IN only, OHCI none
+        if ehci_device(handle).is_some() || ohci_device(handle).is_some() || dwc2_device(handle).is_some() { return Err(Error::Invalid); } // EHCI streams IN only, OHCI and DWC2 none
         self.xhci_stream(badge, handle, index, address, offset, length, false)
     }
 
@@ -1366,6 +1489,26 @@ fn start_ehci(nth: usize, bar_slot: usize, dma_slot: usize, slot: &mut Option<eh
     companion
 }
 
+// The DWC2 init granted in SLOT_DEV0 and SLOT_MEM (100005-DRV-0151): its registers as the firmware left them, then the
+// core in host mode.
+#[inline(never)]
+fn start_dwc2(bar_slot: usize, dma_slot: usize, slot: &mut Option<dwc2::Bus>) {
+    let (mmio, dma) = match (Mmio::map(bar_slot), Dma::map(dma_slot)) {
+        (Ok(mmio), Ok(dma)) => (mmio, dma),
+        (mmio, dma) => { mind::println!("[USB] DWC2: NOT MAPPED (REGISTERS {:?}, DMA {:?})", mmio.err(), dma.err()); return }
+    };
+    if mmio.len() >= dwc2::WINDOW_LEAST {
+        let r = dwc2::Dwc2::registers(&mmio);
+        mind::println!("[USB] DWC2: AS THE FIRMWARE LEFT IT: GSNPSID {:08X}, GHWCFG2 {:08X}, GHWCFG3 {:08X}, GHWCFG4 {:08X}, GUSBCFG {:08X}, GAHBCFG {:08X}, GINTSTS {:08X}, HCFG {:08X}, HPRT0 {:08X}",
+            r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8]);
+    }
+    mind::println!("[USB] DWC2: A WINDOW OF {} BYTES, DMA AT {:#X} ({} BYTES)", mmio.len(), dma.physical(0), dma.len());
+    match dwc2::Dwc2::init(mmio, dma) {
+        Ok(hc) => *slot = Some(dwc2::Bus::new(hc)),
+        Err(why) => mind::println!("[USB] DWC2: {}", why),
+    }
+}
+
 // An OHCI on its own in mind::usb::OHCI's slots (a PCI OHCI), as bus `nth`.
 #[inline(never)]
 fn start_ohci(nth: usize, bar_slot: usize, dma_slot: usize, slot: &mut Option<ohci::Bus>) {
@@ -1405,7 +1548,14 @@ mind::entry!(main);
 fn main(_info: &'static BootInfo) {
     let roots: &'static mut [Option<Controller>; XHCI_MAX] = unsafe { &mut *core::ptr::addr_of_mut!(XHCI_ROOTS) };
     // The first xHCI controller, then the further ones init granted (213-DRV-0048): their own registers and DMA regions.
-    for (nth, (bar_slot, dma_slot)) in core::iter::once((SLOT_DEV0, SLOT_MEM)).chain(mind::usb::XHCI.iter().copied()).enumerate() { start_xhci(nth, bar_slot, dma_slot, &mut roots[nth]); }
+    // A board's DWC2 named by init takes SLOT_DEV0 and SLOT_MEM in the first xHCI's place (100005-DRV-0151).
+    let dwc2_named = dwc2::named(mind::process::args_str());
+    for (nth, (bar_slot, dma_slot)) in core::iter::once((SLOT_DEV0, SLOT_MEM)).chain(mind::usb::XHCI.iter().copied()).enumerate() {
+        if nth == 0 && dwc2_named { continue; }
+        start_xhci(nth, bar_slot, dma_slot, &mut roots[nth]);
+    }
+    let dwc2_bus: &'static mut Option<dwc2::Bus> = unsafe { &mut *core::ptr::addr_of_mut!(DWC2_BUS) };
+    if dwc2_named { start_dwc2(SLOT_DEV0, SLOT_MEM, dwc2_bus); }
     let buses: &'static mut [Option<ehci::Bus>; EHCI_MAX] = unsafe { &mut *core::ptr::addr_of_mut!(EHCI_BUSES) };
     let ohci_buses: &'static mut [Option<ohci::Bus>; OHCI_MAX] = unsafe { &mut *core::ptr::addr_of_mut!(OHCI_BUSES) };
     for (nth, &(bar_slot, dma_slot)) in mind::usb::EHCI.iter().enumerate() {
@@ -1418,13 +1568,14 @@ fn main(_info: &'static BootInfo) {
         start_ohci(free, bar_slot, dma_slot, &mut ohci_buses[free]);
     }
     // EHCI or OHCI alone serves too: the Allwinner SoCs have no xHCI (100004-DRV-0067).
-    if roots.iter().all(Option::is_none) && buses.iter().all(Option::is_none) && ohci_buses.iter().all(Option::is_none) { return; }
-    let mut host = Host { roots, buffers: core::array::from_fn(|_| None), scanned: 0, ehci: buses, ohci: ohci_buses, pending: [const { None }; MAX_PENDING], deferred: 0, said_deferred: false, tally: Tally::default() };
+    if roots.iter().all(Option::is_none) && buses.iter().all(Option::is_none) && ohci_buses.iter().all(Option::is_none) && dwc2_bus.is_none() { return; }
+    let mut host = Host { roots, buffers: core::array::from_fn(|_| None), scanned: 0, ehci: buses, ohci: ohci_buses, dwc2: dwc2_bus, pending: [const { None }; MAX_PENDING], deferred: 0, said_deferred: false, tally: Tally::default() };
     // Ports that come up a little later are found by the next scans.
     mind::time::sleep(50);
     for root in host.roots.iter_mut().flatten() { root.scan(); }
     for bus in host.ehci.iter_mut().flatten() { bus.scan(); }
     for bus in host.ohci.iter_mut().flatten() { bus.scan(); }
+    if let Some(bus) = host.dwc2.as_mut() { bus.scan(); }
     host.scanned = mind::time::uptime_ms() as u64;
     loop {
         let streaming = host.ehci.iter().flatten().any(|bus| bus.streaming.is_some()) || host.roots.iter().flatten().any(|r| r.xhci.streaming());
@@ -1445,11 +1596,13 @@ fn main(_info: &'static BootInfo) {
         }
         for bus in host.ehci.iter_mut().flatten() { bus.hc.pump(); }
         for bus in host.ohci.iter_mut().flatten() { bus.hc.pump(); }
+        if let Some(bus) = host.dwc2.as_mut() { bus.hc.pump(); }
         let now = mind::time::uptime_ms() as u64;
         if now >= host.scanned + SCAN_MS {
             for root in host.roots.iter_mut().flatten() { root.scan(); }
             for bus in host.ehci.iter_mut().flatten() { bus.scan(); }
             for bus in host.ohci.iter_mut().flatten() { bus.scan(); }
+            if let Some(bus) = host.dwc2.as_mut() { bus.scan(); }
             host.scanned = now;
         }
         let Ok(request) = received else { continue };

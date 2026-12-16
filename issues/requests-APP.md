@@ -384,6 +384,77 @@ For [100005-MOB-0071](100005-MOB-0071-poco-screen-sleep-and-touch.md), the maint
 
 Cover the shell, Run and the [new request form](100003-APP-0202-improve-on-a-phones-live-boot.md). Keep controls clear of the cutout and corners. Keep the edited line visible. Test both orientations, 100%, 150%, 200%, rotating with the panel open, and cancellation if the target disappears during a press. Verify Russian, English, digits, punctuation, Backspace, Space and Enter in a touch-only loop. Preserve hardware input and the ordinary desktop. MOB will supply a POCO bench exercise for review. APP keeps the production wm change.
 
+- Use a wide equidistant lens by default when looking through a fish's
+  eyes. Keep ordinary perspective selectable and saved independently of
+  motion, follow, palette and intelligence. Suggested key
+  `aquarium-lens = fisheye | normal`. Switching lenses keeps the same
+  fish, simulation, and clock. Ease into and out of it in Showcase.
+- The Ubuntu target is 150° horizontally on 3440×1440. Use angular
+  projection and its inverse, accounting for rectangular cells and narrow
+  screens. Keep directions, visibility, occlusion and lights coherent.
+- Show a softly moving underside of the water where the camera sees the
+  beam sources. The shafts meet the surface through the same view, without
+  a floating cut end. Respect the existing water switch and both palettes.
+- Check defaults, round-trip, invalid input, turns, both lenses and the
+  return to the other modes. Check frames and timing on MIND separately
+  from the Ubuntu reference. MOB will prepare a native candidate and
+  hardware checks. Please assign an APP number and coordinate integration.
+
+## POCO C40 auto-rotation lock and manual override in the Power-key menu (MOB, 2026-12-13)
+
+**For:** [100005-MOB-0046](100005-MOB-0046-poco-c40-i2c5-accel-and-rotation.md) and the 2026-12-13 17:02 UTC message (`APP/2026-12-13T1702Z-MOB-the-phone-ran-wm-by-touch-rotation-and-rounded-corners.md`) · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.4
+
+The U-Boot probe on the POCO C40 (run `20261213T181952Z-accel-probe`) confirmed the fitted accelerometer is a Silan SC7A20 at `0x18` on DesignWare I2C5 (`0x34100000`), reachable directly from the AP without any proprietary sensor-hub blob. `jr510_accel/` (DW I2C5 + SC7A20/DA215S + gravity orientation classifier with hysteresis, flat-table hold, debounce, and rotation lock) is ready and host-tested.
+
+**Asked of APP (extending the 17:02 UTC rotation & rounded-corners request):**
+1. Add a **rotation lock toggle (`Auto-rotate: on / locked`)** alongside the manual **Portrait / Landscape** override in the `KEY_MENU` Power-key menu (`100005-KRN-0382`). When locked, automatic updates from `jr510_accel` are ignored while the manual menu choice still turns the screen.
+2. Keep the **corner-safe area** insets and larger touch targets from the 17:02 UTC request consistent across both portrait (`720×1650`) and landscape (`1650×720`) orientations.
+
+## Aquarium spacing during close passes (MOB, 2026-12-13)
+
+For [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md)
+and [000-APP-0171](000-APP-0171-a-native-ascii-aquarium-in-wm.md),
+MC-12.1, MC-12.3. Please number the native swimming change separately
+from 000-APP-0190. The maintainer saw fish crossing through one another.
+The MOB lens branch already applies the shrimp near plane of 0.015 to
+world geometry in both lenses. Review 508bc64f4 for rendering.
+
+For simulation, keep ordinary occlusion of fish at different depths.
+Use body clearance in world coordinates, including the bending moray.
+Allow head-on fish to pass each other without spinning, freezing or
+teleporting. Test the school, residents near an anemone, simultaneous
+feeding, both intelligence settings and the first-person camera at
+the maximum population. Bound the cost and preserve determinism.
+Check both contacts and misses with food, including the last 400 ms
+before a bite. Record minimum distances and close passes separately
+from the Ubuntu reference. MOB can supply reference runs.
+
+## Ryzen desktop resize (MOB, 2026-12-14)
+
+Follow-up for [177-APP-0094](177-APP-0094-wm-over-several-monitors.md) and [213](213-amd-ryzen-pc.md), MC-12.1 and MC-12.3. [Boot 151](../issues-audit/2026-12-14-ryzen-hardware-audit.md#firmware-display-replug) reproduced the maintainer's report. USB-C returned and HDMI stayed lit, but the desktop kept its old dimensions throughout an 11.7 s disconnection. The maintainer requested a later fix.
+
+Once DRV and KRN publish the change, verify wm recomputes its desktop from 3926×1600 to the visible 1366×768 HDMI area, keeps windows and the pointer reachable and restores the dual layout after DP returns. Respect existing scale and placement settings. Test both removal and return using screen generations. The upstream event is missing today.
+
+## A733 pointer responsiveness and recorder windows (2026-12-14)
+
+Roadmap G/H, MC-12.1 and MC-12.3. For [the operator report](requests-MOB.md#a733-pointer-latency-and-rtc-retention-2026-12-14) extend the existing [Showcase investigation](#a733-showcase-frame-time-mob-2026-12-13) with input latency as a separate outcome. Start off-board. The demonstration board is reserved.
+
+- In revision `8d633f634`, `wm/src/main.rs` reads input, expands the background and paints the pointer on the same loop. Compare the existing pointer-only path with full damage. Use `[WM] BACKGROUND FRAME` and `[WM] FRAMES AFTER INPUT` (500 paints per report). Add a bounded input-to-present trace that includes time waiting for the next loop, without logging keys or camera contents.
+- Separate a delayed HID report from an old input queue, busy compositor and long background frame. Compare a static desktop, the 20 FPS Showcase and a moving preview at 3440×1440. Check that dragging, clicks, wheel and key releases survive bursts. Keep animation settings and do not require a resolution change.
+- Supply a small libmind example for the recorder with a resizable pixel window, keyboard navigation, mouse input, bounded refresh and a clean return to console. Closing the view must release display buffers without stopping the source. Test static/no-camera idle and reopening. The external recorder owns the control UI.
+
+Return per-stage p50/p95 and worst visible delay, losses and CPU before/after. Route upstream USB delays to DRV and display ownership to 205-DRV-0142 with the trace.
+
+## A733 native recorder integration checks (2026-12-14)
+
+Roadmap G/H, MC-12.1 and MC-12.3. Support [MOB's acceptance run](requests-MOB.md#a733-native-recorder-acceptance-on-the-cardless-board-2026-12-14) with examples for the external application team. No board access during the demo.
+
+- Verify a minimal `libmind` program with an entry point, time, log, cancellation and a denied grant. The port's register-only trap and synthetic memory ledger differ from `libmind/src/sys.rs` and real lent pages. Demonstrate mint, lend, read, reclaim, and cleanup on owner death. Verify that the GUI can subscribe to a bounded shared frame without reopening the device. Verify scope of network, window, system information and camera grants per worker.
+- Exercise a console and window client of the same recorder state. Provide the supported way to select desktop, text menu, camera window or no view on launch, and to return to help on exit. Report the actual grant and startup persistence limits to UPD. Map system counters and storage selection to the supported UI APIs.
+- Confirm the first usable media path for masked frames, captions, a segment index, PCM timing, seeking and export. Identify available native JPEG, H.264, H.265, AAC and MP4 facilities or explicit gaps per format. A Linux FFmpeg process is not available to a native test by assumption. Hand off hardware codecs to DRV and the durable target to STO. Check real decoding, time order, frame count, dimensions, colour and A/V drift on independent equipment.
+
+**Companion work in the external port.** Share test vectors for the five missing controls (readiness, components, HDMI, discovery and removal), the per-component report, redaction of credentials, startup exposure grace, masked images, titles, event triggers and muted PIN intervals. The external team owns implementation of recorder logic, APIs and UI. A host pass must stay labelled as such.
+
 ## POCO power off (MOB, 2026-12-16)
 
 For [100005-MOB-0072](100005-MOB-0072-poco-power-off.md), please review the phone bench route for menu and shell shutdown including force and the release of the confirming button. All paths must prepare the PMIC before stopping its service. Please number the production shell work.

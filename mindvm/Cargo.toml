@@ -1,0 +1,26 @@
+[package]
+name = "mindvm"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/NikolayUvarov/gcu_undocumented_func"
+
+[features]
+default = ["mind-os"]
+mind-os = ["dep:libmind"]
+
+[lib]
+name = "mindvm"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mindvm"
+path = "src/main.rs"
+required-features = ["mind-os"]
+
+[dependencies]
+libmind = { path = "../libmind", features = ["alloc"], optional = true }
+
+[profile.release]
+panic = "abort"
+opt-level = 3
