@@ -1,6 +1,6 @@
 # 307-STO-0063 — The recorder's archive on a disposable medium of the A733
 
-**Type:** storage, on a board · **Owner:** `STO`, with MOB for the board · **Priority:** P1 · **Status:** open (2026-12-16) · **Blocked by:** a medium the A733 writes natively (below), an operator's window through MOB, [307-STO-0062](307-STO-0062-a-recorders-archive-in-the-store.md) · **Main task:** [307](307-the-stores-own-partition.md) · **Roadmap:** B, H · **Constitution:** MC-4.4, MC-4.8, MC-12.1
+**Type:** storage, on a board · **Owner:** `STO`, with MOB for the board · **Priority:** P1 · **Status:** open (2026-12-16) · **Blocked by:** a medium the A733 writes natively (below), an operator's window through MOB ([307-STO-0062](../issues-done/307-STO-0062-a-recorders-archive-in-the-store.done), the example, done 2026-12-16) · **Main task:** [307](307-the-stores-own-partition.md) · **Roadmap:** B, H · **Constitution:** MC-4.4, MC-4.8, MC-12.1
 
 ## Problem
 
@@ -20,7 +20,7 @@ The Linux demonstration's SSD and the recovery card are never written.
 
 1. **The medium,** the first that one of the tracks above makes writable natively, agreed with the operator through MOB. A USB stick is the likeliest: it leaves the SSD and the card alone.
 2. **The store's partition** named by `store.txt` on that medium (307-KRN-0177), blank until the store formats it. No other partition of the medium is written.
-3. **307-STO-0062's example** run there:
+3. **307-STO-0062's example** (`blocks archive`, [docs/storage/recorder.md](../docs/storage/recorder.md)) run there:
    - three writers;
    - the recording read back after a restart and after a power cut, compared by SHA-256;
    - the throughput measured on this board, with the medium named (MC-12.1).
@@ -37,4 +37,4 @@ The Linux demonstration's SSD and the recovery card are never written.
 
 ## Related
 
-[307-STO-0062](307-STO-0062-a-recorders-archive-in-the-store.md), [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md), MOB's request "A733 native recorder acceptance on the cardless board" (`requests-MOB.md`).
+[307-STO-0062](../issues-done/307-STO-0062-a-recorders-archive-in-the-store.done), [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md), MOB's request "A733 native recorder acceptance on the cardless board" (`requests-MOB.md`).

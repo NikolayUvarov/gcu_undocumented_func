@@ -5275,6 +5275,22 @@ def store_suite(vm):
     store_agent_check(vm)
     storefs_writers_check(vm)
     store_recovery_check(vm)
+    store_archive_ram_check(vm)
+
+
+def store_archive_ram_check(vm):
+    """307-STO-0062: a recorder's archive written unpaced on the RAM disk the store uses without a disk, each commit
+    volatile: no medium's flush, so beside archive_disk_check's figure on a VirtIO disk it shows what the disk's path
+    costs under TCG. 16 segments of 128 KiB, 4 a generation, 2 kept: the two oldest generations removed, the rest read
+    back whole."""
+    out = vm.command("blocks archive bench rec ram 128 16 4 2", raw=True, timeout=600)
+    found = re.search(r"RECORDED ram: 16 SEGMENTS, 2097152 BYTES IN (\d+) MS: (\d+) KBIT/S SUSTAINED, \d+ TICKS BEHIND, SLOWEST BEGIN (\d+) MS, SLOWEST COMMIT (\d+) MS, (\d+) GENERATIONS REMOVED", out)
+    assert found and int(found[5]) >= 2 and out.count("(VOLATILE)") == 16, out
+    checked = re.search(r"CHECKED ram: ([12]) GENERATIONS, (\d+) SEGMENTS COMMITTED, 0 BEGUN AND NOT COMMITTED, (\d+) BYTES: WHOLE", vm.command("blocks archive check rec ram", raw=True, timeout=240))
+    assert checked and int(checked[3]) == int(checked[2]) * 131072 and int(checked[2]) >= 4, vm.output
+    print(f"PASS: a recorder's archive on the RAM disk, unpaced, segments of 128 KiB, each commit volatile: {found[2]} kbit/s, "
+          f"slowest begin {found[3]} ms, slowest commit {found[4]} ms, {found[5]} generations removed and the {checked[2]} segments kept read back whole "
+          f"(307-STO-0062). QEMU under TCG, not a board's", flush=True)
 
 
 def run_tally(vm, args):
@@ -5802,6 +5818,165 @@ def agent_two_machines_check(args):
           f"while that instance waited in its turn, and the instance fenced at its save; "
           f"carried by the host to the second, imported and resumed there with the first machine's turn in its request, "
           f"saved at version {versions[0]}; the first, still running, refused it before and after (313-STO-0060)", flush=True)
+
+
+def peer_two_machines_check(args):
+    """315-STO-0061: a peer's names pulled from a copy, between two machines named alpha and beta, each with its own boot
+    image and its store on a disk of its own, one running at a time; the host carries each offer from one image to the
+    other. Alpha appends three notes to `diary`, publishes `notes`, offers both, appends a fourth and offers `diary`
+    again. Beta pulls the first offer: both kept under peer/alpha/, nothing of its own moved; with --adopt, `diary`
+    follows entry by entry to alpha's head and checks whole, its entries alpha's, and `notes` is published at alpha's
+    root. Beta appends its own fourth note and offers `diary`; alpha's second offer is a conflict there, both kept, and
+    the first again is refused as older. An offer is not imported, a plain copy is not pulled, a domain offers nothing,
+    and `peer forget` removes what alpha's names kept. Alpha, started again from its disk, pulls beta's offer with
+    --adopt: a conflict, its own diary as it was."""
+    if not raw_tools():
+        print("SKIP: the peers' two machines' check needs mkfs.fat and mtools", flush=True)
+        return
+    import copy
+    small = copy.copy(args)
+    small.cpus = 1  # as tally's check, beside another lane of the gate (313-STO-0054)
+    began = time.monotonic()
+    # RDRAND on x86 for the store's volume key and a domain's.
+    cpu = () if args.arch == "aarch64" else ("-cpu", "qemu64,+rdrand")
+
+    def run(vm, line, timeout=240):
+        vm.send(f"blocks {line}\n")
+        return vm.expect("MIND> ", timeout=timeout, after=f"blocks {line}\n")
+
+    def offered(vm, line, label, count):
+        out = run(vm, line)
+        done = re.search(rf"^OFFERED {count} NAMES AS {label}: (\d+) BLOCKS, (\d+) BYTES TO (\S+); SHA-256 ([0-9a-f]{{64}})\r?$", out, re.M)
+        assert done, out
+        return out, done[3], done[4]
+
+    def append(vm, note, seq):
+        out = run(vm, f"journal append diary note {note}")
+        entry = re.search(rf"^APPENDED diary SEQUENCE {seq} BOOT \d+ ENTRY (\S+) CONTENT {cid_raw(note.encode())} \(FLUSHED\)\r?$", out, re.M)
+        assert entry, out
+        return entry[1]
+
+    def entries(vm, count):
+        out = run(vm, "journal list diary")
+        require(out, f"{count} ENTRIES OF diary AT VERSION {count}, NEWEST FIRST")
+        return re.findall(r"^ENTRY \d+ (\S+) BOOT", out, re.M)
+
+    with tempfile.TemporaryDirectory(prefix="smoke-peer-", dir=ROOT / IMAGE) as temp:
+        temp = Path(temp)
+        machines = {}
+        for label in ("alpha", "beta"):
+            (temp / label).mkdir()
+            image, start, _ = raw_fat_image(temp / label, extra={"data/machine/name": f"{label}\n".encode()})
+            store = temp / label / "store.img"
+            with store.open("wb") as f:
+                f.truncate(8 << 20)  # blank: the store formats it at its first start
+            machines[label] = (image, f"{image}@@{start * 512}", store)
+
+        def boot(label, what):
+            image, _, store = machines[label]
+            extra = ("-drive", f"format=raw,file={store},if=none,id=store,snapshot=off", "-device", "virtio-blk-pci,drive=store", *cpu)
+            vm = VM(small, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, extra=extra)
+            require(vm.command("dmesg -s init", raw=True), f"THE BLOCK STORE'S DISK: virtio_blk")
+            require(vm.command("dmesg -s init", raw=True), f"({what})")
+            require(vm.service_logs("blockstore", "[BLOCKSTORE] READY"), "[BLOCKSTORE] READY")
+            return vm
+
+        def carry(source, path, digest, target):
+            # The file as the source's image holds it, once its bytes are those the offer wrote; then onto the target's.
+            copied = temp / Path(path).name
+            for _ in range(30):
+                subprocess.run(["mcopy", "-o", "-i", machines[source][1], f"::{path}", str(copied)], env=MTOOLS_ENV, capture_output=True)
+                if copied.exists() and hashlib.sha256(copied.read_bytes()).hexdigest() == digest:
+                    break
+                time.sleep(1)
+            assert copied.exists() and hashlib.sha256(copied.read_bytes()).hexdigest() == digest, f"{path} did not reach {source}'s image"
+            return lambda: subprocess.run(["mcopy", "-o", "-i", machines[target][1], str(copied), f"::{path}"], env=MTOOLS_ENV, check=True, capture_output=True)
+
+        vm = None
+        try:
+            # Alpha: three notes and an object, offered under the machine's name; a fourth note, and diary offered again.
+            vm = boot("alpha", "BLANK")
+            a = [append(vm, f"alpha note {k}", k) for k in (1, 2, 3)]
+            require(vm.command("write ram:notes.txt notes of alpha", raw=True), "WROTE 15 BYTES")
+            notes = cid_raw(b"notes of alpha\n")
+            require(run(vm, "put ram:notes.txt"), f"PUT {notes} SIZE 15")
+            require(run(vm, f"publish notes {notes}"), "PUBLISHED notes VERSION 1")
+            out, first, first_sha = offered(vm, "offer data/a1.car diary notes", "alpha", 2)
+            require_all(out, f"OFFER diary VERSION 3 ROOT {a[2]}", f"OFFER notes VERSION 1 ROOT {notes}")
+            a.append(append(vm, "alpha note 4", 4))
+            out, second, second_sha = offered(vm, "offer data/a2.car diary", "alpha", 1)
+            require(out, f"OFFER diary VERSION 4 ROOT {a[3]}")
+            put = [carry("alpha", first, first_sha, "beta"), carry("alpha", second, second_sha, "beta")]
+            vm.close()
+            vm = None
+            for p in put:
+                p()
+
+            # Beta: kept apart, then followed.
+            vm = boot("beta", "BLANK")
+            out = run(vm, "pull data/a1.car")
+            require_all(out, f"AHEAD diary: THERE VERSION 3 ROOT {a[2]}, HERE NO NAME; KEPT AS peer/alpha/diary VERSION 1",
+                        f"AHEAD notes: THERE VERSION 1 ROOT {notes}, HERE NO NAME; KEPT AS peer/alpha/notes VERSION 1")
+            assert re.search(rf"^PULLED data/a1\.car FROM alpha: 2 NAMES, \d+ BLOCKS \(\d+ STORED, 0 REPAIRED, \d+ HELD\), \d+ BYTES; SHA-256 {first_sha}; 0 CONFLICTS\r?$", out, re.M), out
+            require(run(vm, "resolve diary"), "blocks: resolve diary: NotFound")
+            out = run(vm, "pull --adopt data/a1.car")
+            require_all(out, f"FOLLOWED diary: THERE VERSION 3 ROOT {a[2]}, HERE NO NAME, NOW VERSION 3; KEPT AS peer/alpha/diary VERSION 2",
+                        f"FOLLOWED notes: THERE VERSION 1 ROOT {notes}, HERE NO NAME, NOW VERSION 1; KEPT AS peer/alpha/notes VERSION 2")
+            require(run(vm, "journal check diary"), "CHECKED diary: 3 ENTRIES, SEQUENCE 1 TO 3, AT VERSION 3: WHOLE")
+            assert entries(vm, 3) == a[2::-1], vm.output
+            require(run(vm, "resolve notes"), f"notes VERSION 1 ROOT {notes}")
+            # Pulled again: the same, nothing published.
+            require_all(run(vm, "pull --adopt data/a1.car"), f"SAME diary: THERE VERSION 3 ROOT {a[2]}, HERE VERSION 3 ROOT {a[2]}; KEPT AS peer/alpha/diary ALREADY",
+                        "; 0 CONFLICTS")
+            # Beta's own fourth note: alpha's fourth is a conflict, both kept, beta's diary as it is.
+            b4 = append(vm, "beta note 4", 4)
+            out = run(vm, "pull --adopt data/a2.car")
+            require_all(out, f"CONFLICT diary: THERE VERSION 4 ROOT {a[3]}, HERE VERSION 4 ROOT {b4}; BOTH KEPT; KEPT AS peer/alpha/diary VERSION 3",
+                        f"SHA-256 {second_sha}; 1 CONFLICTS")
+            require(run(vm, "resolve diary"), f"diary VERSION 4 ROOT {b4}")
+            require(run(vm, "journal check diary"), "CHECKED diary: 4 ENTRIES, SEQUENCE 1 TO 4, AT VERSION 4: WHOLE")
+            require(run(vm, "pull data/a1.car"), "REFUSED diary VERSION 3 FROM alpha: OLDER THAN VERSION 4 HELD IN peer/alpha/diary")
+            out = run(vm, "peer list alpha")
+            require_all(out, f"KEPT peer/alpha/diary VERSION 3: CONFLICT; STATED VERSION 4 ROOT {a[3]} AT ",
+                        f"THE SAME LAST AT THERE 3 HERE 3; COPY {second_sha}",
+                        f"KEPT peer/alpha/notes VERSION 2: FOLLOWED; STATED VERSION 1 ROOT {notes} AT ", "2 NAMES KEPT FROM alpha")
+            # An offer is not imported, a plain copy is not pulled, and a memory domain offers nothing.
+            require(run(vm, "import data/a2.car"), "an offer, whose roots are statements, is pulled: blocks pull")
+            require(run(vm, "export data/plain.car notes"), "EXPORTED 1 NAMES")
+            require(run(vm, "pull data/plain.car"), "blocks: pull: data/plain.car is not an offer: its roots are not one peer's statements of its names")
+            domain = re.search(r"DOMAIN (\d+) MADE", run(vm, "domain new"))
+            assert domain, vm.output
+            require(run(vm, f"-d {domain[1]} offer data/d.car diary"), "blocks: offer: a memory domain is not copied")
+            out, third, third_sha = offered(vm, "offer data/b1.car diary", "beta", 1)
+            require(out, f"OFFER diary VERSION 4 ROOT {b4}")
+            # Alpha forgotten: its names removed, beta's diary whole.
+            # Each removal one version past the record it removes.
+            require_all(run(vm, "peer forget alpha"), "REMOVED peer/alpha/diary AT VERSION 4", "REMOVED peer/alpha/notes AT VERSION 3",
+                        "FORGOT alpha: 2 NAMES REMOVED", "COLLECTED ")
+            require(run(vm, "peer list alpha"), "0 NAMES KEPT FROM alpha")
+            require(run(vm, "journal check diary"), "CHECKED diary: 4 ENTRIES, SEQUENCE 1 TO 4, AT VERSION 4: WHOLE")
+            put = carry("beta", third, third_sha, "alpha")
+            vm.close()
+            vm = None
+            put()
+
+            # Alpha again, its store from its disk: beta's diary a conflict, alpha's own as it was.
+            vm = boot("alpha", "THE STORE'S")
+            out = run(vm, "pull --adopt data/b1.car")
+            require_all(out, f"CONFLICT diary: THERE VERSION 4 ROOT {b4}, HERE VERSION 4 ROOT {a[3]}; BOTH KEPT; KEPT AS peer/beta/diary VERSION 1",
+                        f"PULLED data/b1.car FROM beta: 1 NAMES,", f"SHA-256 {third_sha}; 1 CONFLICTS")
+            require(run(vm, "resolve diary"), f"diary VERSION 4 ROOT {a[3]}")
+            require(run(vm, "journal check diary"), "CHECKED diary: 4 ENTRIES, SEQUENCE 1 TO 4, AT VERSION 4: WHOLE")
+            assert entries(vm, 4) == a[::-1], vm.output
+        finally:
+            if vm:
+                vm.close()
+    print(f"TIME: the peers' two machines' check took {time.monotonic() - began:.0f} s", flush=True)
+    print("PASS: a peer's names pulled from a copy between two machines: alpha's offer kept apart on beta, nothing moved; "
+          "with --adopt its journal followed entry by entry to alpha's head and checked whole, its object published; "
+          "after each appended its own, each pull a conflict with both kept and neither moved, an older statement refused, "
+          "an offer not imported, a plain copy not pulled, a domain offering nothing, and the forgotten peer's names removed "
+          "(315-STO-0061)", flush=True)
 
 
 def store_journal_check(vm):
@@ -25677,6 +25852,165 @@ def read_only_word_nvme_check(args):
           f"{len(io)} reads, Set Features {sorted(set(features))}, no write or flush; the image file's SHA-256 unchanged", flush=True)
 
 
+def archive_stream(at, size):
+    # `blocks archive record`'s stream from byte `at` of a run: byte i is (i * 31 + 7) mod 251, as `blocks pattern` writes.
+    return bytes((i * 31 + 7) % 251 for i in range(at, at + size))
+
+
+def archive_disk_check(args, disk):
+    """307-STO-0062: a recorder's archive (mind::archive) on a blank VirtIO disk the store owns, written by `blocks archive`
+    started by `run -d` in a memory domain with a limit, as a recorder is granted. Three writers record three cameras at
+    once at a stated rate, in segments of 2 s kept in generations, while a reader checks them; each segment a writer says
+    it committed is, after a reboot, listed with the SHA-256 of the bytes the test computes for it and read back whole. A
+    fourth writer cut by the reboot in its first segment leaves it reported begun and not committed, and a writer opened
+    again goes on after it. The rates are QEMU's under TCG on the machine that ran it, not a board's (MC-12.1)."""
+    arch = getattr(args, "arch", None) or "x86_64"
+    with tempfile.TemporaryDirectory(prefix="mind-archive-") as temp:
+        blank = Path(temp) / "store.img"
+        with blank.open("wb") as f:
+            f.truncate(64 << 20)
+        # RDRAND for the memory domain's key on x86 (308-STO-0023).
+        cpu = () if arch == "aarch64" else ("-cpu", "qemu64,+rdrand")
+        extra = ("-drive", f"format=raw,file={blank},if=none,id=store", "-device", "virtio-blk-pci,drive=store", *cpu)
+        vm = VM(args, disk.relative_to(ROOT).as_posix(), reboot=True, extra=extra)
+
+        def archive(command, timeout=240):
+            return vm.command(f"blocks -d {domain} archive {command}", raw=True, timeout=timeout)
+
+        def follow(writers, meanwhile=lambda logs: None):
+            # Each writer's log, read until it says RECORDED: drained as it comes, as a log holds 4 KiB.
+            logs, deadline = {name: "" for name in writers}, time.time() + 300
+            while any("RECORDED" not in log for log in logs.values()):
+                for name, pid in writers.items():
+                    if "RECORDED" in logs[name]:
+                        continue
+                    out = vm.command(f"logs {pid}").replace("\r", "")
+                    body = re.search(r"LOGS PID=\d+ \([^)]*\):\n(.*)\nEND LOGS", out, re.S)
+                    logs[name] += body[1] if body else ""
+                    assert "blocks: archive" not in logs[name] and "DROPPED" not in logs[name], logs[name]
+                meanwhile(logs)
+                assert time.time() < deadline, logs
+                time.sleep(.5)
+            return logs
+
+        def recorded(text):
+            # A writer's commits, by segment: bytes and the first 16 hex digits of the SHA-256; and its summary.
+            commits = {int(m[1]): (int(m[3]), m[4]) for m in re.finditer(r"^COMMITTED \S+ SEGMENT (\d+) GENERATION (\d+) BYTES (\d+) SHA256 ([0-9a-f]{16})\.\.\. COMMIT \d+ MS \(FLUSHED\)", text, re.M)}
+            summary = re.search(r"RECORDED \S+: (\d+) SEGMENTS, (\d+) BYTES IN (\d+) MS: (\d+) KBIT/S SUSTAINED, (\d+) TICKS BEHIND, SLOWEST BEGIN (\d+) MS, SLOWEST COMMIT (\d+) MS, (\d+) GENERATIONS REMOVED", text)
+            assert summary and sorted(commits) == list(range(1, int(summary[1]) + 1)) and sum(b for b, _ in commits.values()) == int(summary[2]), text
+            return commits, summary
+
+        def expected(commits):
+            # The full SHA-256 of each committed segment's bytes, from the stream: a run's segments follow one another.
+            at, digests = 0, {}
+            for n in sorted(commits):
+                size = commits[n][0]
+                digests[n] = hashlib.sha256(archive_stream(at, size)).hexdigest()
+                assert digests[n][:16] == commits[n][1], (n, digests[n], commits[n])
+                at += size
+            return digests
+        try:
+            require(vm.command("dmesg -s init", raw=True), "[INIT] THE BLOCK STORE'S DISK: virtio_blk (BLANK)")
+            domain = int(re.search(r"DOMAIN (\d+) MADE, RETAINING AT MOST 16384 KIB", vm.command("blocks domain new 16384", raw=True))[1])
+            # Three writers at once: 512 kbit/s each, segments of 2 s, 4 a generation, 3 generations kept. They end 4 s
+            # apart: of programs that ended, only the last keeps its unread log.
+            rate, length, per, kept = 512, 2, 4, 3
+            writers = {}
+            for k, cam in enumerate(("cam1", "cam2", "cam3")):
+                out = vm.command(f"run -d {domain} blocks archive record rec {cam} {rate} {length} {20 + 4 * k} {per} {kept} &")
+                writers[cam] = int(re.search(r"PID=(\d+) NAME=blocks BACKGROUND", out)[1])
+            reads = []
+
+            def read_while_written(logs):
+                # A reader while they write: each camera checked whole, its generations followed as their writer moves them.
+                if len(reads) < 3 and all("COMMITTED" in log for log in logs.values()):
+                    reads.append(archive(f"check rec cam{len(reads) + 1}"))
+                    assert re.search(r"CHECKED cam\d: [1-9]\d* GENERATIONS, [1-9]\d* SEGMENTS COMMITTED, [01] BEGUN AND NOT COMMITTED, \d+ BYTES: WHOLE", reads[-1]), reads[-1]
+            logs = follow(writers, read_while_written)
+            assert len(reads) == 3, reads
+            done = {cam: recorded(log) for cam, log in logs.items()}
+            digests = {cam: expected(commits) for cam, (commits, _) in done.items()}
+            # A fourth, cut by the reboot in its first segment (60 s long).
+            out = vm.command(f"run -d {domain} blocks archive record rec cut {rate} 60 600 {per} {kept} &")
+            cut = int(re.search(r"PID=(\d+) NAME=blocks BACKGROUND", out)[1])
+            require(vm.program_logs(cut, "OPENED cut"), "OPENED cut AT SEGMENT 1: 0 GENERATIONS")
+            time.sleep(3)
+            require(archive("list rec cut"), "  SEGMENT 1 BEGUN AND NOT COMMITTED")
+            vm.send("reboot\n")
+            vm.expect("MIND CORE KERNEL: INIT STARTED", timeout=90)
+            vm.expect("MIND>", timeout=60)
+            time.sleep(1); vm.collect(); vm.output = ""
+            require(vm.command("dmesg -s init", raw=True), "[INIT] THE BLOCK STORE'S DISK: virtio_blk (THE STORE'S)")
+            for cam, (commits, summary) in done.items():
+                listed = archive(f"list rec {cam}")
+                found = {int(m[1]): (int(m[2]), m[3]) for m in re.finditer(r"^  SEGMENT (\d+) BYTES (\d+) MS \d+ CALENDAR \d+ \w+ SHA256 ([0-9a-f]{64}) DATA ", listed, re.M)}
+                generations = len(re.findall(r"^GENERATION \d+ SLOT \d+ ", listed, re.M))
+                # The newest generations, whole: rotation removes the oldest generation, never part of one.
+                last = max(commits)
+                assert found and max(found) == last and sorted(found) == list(range(min(found), last + 1)), listed
+                assert (min(found) - 1) % per == 0 and generations <= kept and len(found) >= min(last, (kept - 1) * per), listed
+                require(listed, f"{generations} GENERATIONS OF {cam}: {len(found)} SEGMENTS COMMITTED, 0 BEGUN AND NOT COMMITTED")
+                for n, (size, sha) in found.items():
+                    assert size == commits[n][0] and sha == digests[cam][n], (cam, n, size, sha, commits[n], digests[cam][n])
+                bytes_kept = sum(size for size, _ in found.values())
+                require(archive(f"check rec {cam}"), f"CHECKED {cam}: {generations} GENERATIONS, {len(found)} SEGMENTS COMMITTED, 0 BEGUN AND NOT COMMITTED, {bytes_kept} BYTES: WHOLE; 0 REMOVED BY ITS WRITER WHILE READ")
+            # The cut segment: begun and not committed, and a writer opened again goes on after it.
+            require(archive("find rec cut 1"), "SEGMENT 1 OF cut WAS BEGUN AND NOT COMMITTED")
+            vm.send(f"run -d {domain} blocks archive record rec cut {rate} {length} 4 {per} {kept}\n")
+            again = vm.expect("MIND> ", timeout=120, after=f"run -d {domain} blocks archive record rec cut {rate} {length} 4 {per} {kept}\n")
+            require(again, "OPENED cut AT SEGMENT 2: 1 GENERATIONS; SEGMENT 1 WAS BEGUN AND NOT COMMITTED")
+            more = int(re.search(r"RECORDED cut: (\d+) SEGMENTS", again)[1])
+            require(archive("check rec cut"), f"CHECKED cut: 1 GENERATIONS, {more} SEGMENTS COMMITTED, 1 BEGUN AND NOT COMMITTED")
+            # One writer unpaced, as store_archive_ram_check writes on the RAM disk: 16 segments of 128 KiB as fast as the
+            # store takes them, 4 a generation, 2 kept.
+            bench = re.search(r"RECORDED bench: 16 SEGMENTS, 2097152 BYTES IN (\d+) MS: (\d+) KBIT/S SUSTAINED, \d+ TICKS BEHIND, SLOWEST BEGIN (\d+) MS, SLOWEST COMMIT (\d+) MS, 2 GENERATIONS REMOVED", archive("bench rec bench 128 16 4 2", timeout=600))
+            assert bench, vm.output
+            require(archive("check rec bench"), "CHECKED bench: 2 GENERATIONS, 8 SEGMENTS COMMITTED, 0 BEGUN AND NOT COMMITTED, 1048576 BYTES: WHOLE")
+            # Three unpaced at once, segments of 128 KiB: 16, 20 and 24 of them, 4 a generation, 2 kept. Each is checked
+            # from the store once all have ended, as a log may end with its task (r243d: race1's never came back on a
+            # loaded machine); their figures are those their logs gave.
+            racers, counts = {}, {"race1": 16, "race2": 20, "race3": 24}
+            for cam, count in counts.items():
+                out = vm.command(f"run -d {domain} blocks archive bench rec {cam} 128 {count} 4 2 &")
+                racers[cam] = int(re.search(r"PID=(\d+) NAME=blocks BACKGROUND", out)[1])
+            logs, deadline = {cam: "" for cam in racers}, time.time() + 600
+            while True:
+                for cam, pid in racers.items():
+                    out = vm.command(f"logs {pid}").replace("\r", "")
+                    body = re.search(r"LOGS PID=\d+ \([^)]*\):\n(.*)\nEND LOGS", out, re.S)
+                    logs[cam] += body[1] if body else ""
+                    assert "blocks: archive" not in logs[cam] and "DROPPED" not in logs[cam], logs[cam]
+                # ps's rows are real PIDs: ended when its row says EXITED or is gone.
+                states = {int(p): state for p, _, state in re.findall(r"^(\d+) ([\w#-]+) (\S+)", vm.command("ps", raw=True), re.M)}
+                if all(states.get(pid + BASE, "EXITED") == "EXITED" for pid in racers.values()):
+                    break
+                assert time.time() < deadline, ({cam: states.get(pid + BASE) for cam, pid in racers.items()}, logs)
+                time.sleep(1)
+            raced = {}
+            for cam, count in counts.items():
+                listed = archive(f"list rec {cam}")
+                found = {int(m[1]): (int(m[2]), m[3]) for m in re.finditer(r"^  SEGMENT (\d+) BYTES (\d+) MS \d+ CALENDAR \d+ \w+ SHA256 ([0-9a-f]{64}) DATA ", listed, re.M)}
+                # Its two newest generations: segments count - 7 to count, each 128 KiB of the stream at its place.
+                assert sorted(found) == list(range(count - 7, count + 1)), listed
+                for n, (size, sha) in found.items():
+                    assert size == 131072 and sha == hashlib.sha256(archive_stream((n - 1) * 131072, 131072)).hexdigest(), (cam, n, size, sha)
+                require(archive(f"check rec {cam}"), f"CHECKED {cam}: 2 GENERATIONS, 8 SEGMENTS COMMITTED, 0 BEGUN AND NOT COMMITTED, 1048576 BYTES: WHOLE")
+                if "RECORDED" in logs[cam]:
+                    raced[cam] = recorded(logs[cam])[1]
+                    assert int(raced[cam][1]) == count and int(raced[cam][2]) == count * 131072, raced[cam][0]
+        finally:
+            vm.close()
+    paced = "; ".join(f"{cam} {s[4]} kbit/s, {s[5]} ticks behind, slowest begin {s[6]} ms, slowest commit {s[7]} ms, {s[8]} generations removed" for cam, (_, s) in done.items())
+    unpaced = "; ".join(f"{cam} {raced[cam][4]} kbit/s, slowest begin {raced[cam][6]} ms, slowest commit {raced[cam][7]} ms" if cam in raced else f"{cam}: its log was not read" for cam in counts)
+    print(f"PASS: a recorder's archive on a disk the store owns, written from a memory domain with a limit of 16 MiB (307-STO-0062): "
+          f"three writers at {rate} kbit/s each at once ({paced}) and a reader checking each while they wrote; after a reboot "
+          f"every segment kept reads back whole, listed with the SHA-256 the test computed for its bytes; a segment cut by the "
+          f"reboot is reported begun and not committed, and a writer opened again goes on after it; one writer unpaced, "
+          f"16 segments of 128 KiB: {bench[2]} kbit/s, slowest begin {bench[3]} ms, slowest commit {bench[4]} ms; three unpaced at "
+          f"once, segments of 128 KiB, 2 generations kept, each read back whole from the store ({unpaced}). "
+          f"QEMU {arch} under TCG, not a board's", flush=True)
+
+
 def store_disk_check(args, disk):
     """300-KRN-0025: a blank VirtIO disk is the block store's own: the store formats it, vfs_server never gets it,
     and an object put there is found after a reboot (the snapshot overlay outlives the guest's reboot)."""
@@ -26962,7 +27296,9 @@ def main():
                 store_partition_disk_check(args, disk)  # two more, the store on an NVMe and an AHCI partition (307-STO-0044)
                 tally_two_machines_check(args)  # two machines at once, a component moved from one to the other (313)
                 agent_two_machines_check(args)  # the same with the agent's session, through the stand-in provider (313-STO-0060)
+                peer_two_machines_check(args)  # a peer's names pulled from a copy, both ways, each store on its disk (315-STO-0061)
                 store_refused_flush_check(args, disk)  # a drive that refuses every flush (307-STO-0055)
+                archive_disk_check(args, disk)  # a recorder's archive: three writers, a reboot, digests (307-STO-0062)
                 sha_instructions_check(args)  # x86's SHA extensions hashing the store's blocks (310-STO-0058)
             wav = Path(tempfile.gettempdir()) / f"mind-core-{suite}.wav" if suite in ("audio", "tts", "tablet") else "none" if suite == "listen" else None
             # The tts suite's model disk (252-KRN-0230): its manifest alone, read-only, as models: holds it.

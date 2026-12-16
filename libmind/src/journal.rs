@@ -6,6 +6,9 @@
 //! published again later, a rewrite, is refused. The walk follows the links one after another, never nested, so a
 //! journal is longer than `tree::DEPTH`; the block store retains one through it. No heap and no system calls:
 //! tests/journal_host.rs.
+//!
+//! The walk of every root the store retains is here, so it also goes through a peer's statement and its record
+//! (315-STO-0061, `peer`): a record to the statement it keeps, a statement to the root it states.
 use crate::cid::{Cid, Codec};
 use crate::dag::{self, fetch, Blocks, In, Out, Same, Sink, CHUNK, LINK};
 use crate::tree;
@@ -36,8 +39,8 @@ impl core::fmt::Display for Label { fn fmt(&self, f: &mut core::fmt::Formatter) 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Clock { None, Chip, Network }
 impl Clock {
-    const fn code(self) -> u64 { match self { Clock::None => 0, Clock::Chip => 1, Clock::Network => 2 } }
-    const fn from_code(code: u64) -> Option<Self> { match code { 0 => Some(Clock::None), 1 => Some(Clock::Chip), 2 => Some(Clock::Network), _ => None } }
+    pub(crate) const fn code(self) -> u64 { match self { Clock::None => 0, Clock::Chip => 1, Clock::Network => 2 } }
+    pub(crate) const fn from_code(code: u64) -> Option<Self> { match code { 0 => Some(Clock::None), 1 => Some(Clock::Chip), 2 => Some(Clock::Network), _ => None } }
 }
 
 /// When an entry was written: the boot, as the journal counts them from 1; the monotonic time in it, in nanoseconds;
@@ -154,11 +157,35 @@ fn read<B: Blocks>(blocks: &mut B, cid: &Cid, buffer: &mut [u8; CHUNK]) -> Resul
     Ok(decode(&buffer[..len]).ok())
 }
 
+// What a walk may meet next: anything at a root, a statement below a record, a content below a statement.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Below { Root, Record, Statement }
+
 fn tour<B: Blocks>(blocks: &mut B, root: &Cid, buffer: &mut [u8; CHUNK], whole: bool, steps: u64, mut visit: impl FnMut(&mut B, &Cid) -> Result<(), dag::Error>) -> Result<u64, dag::Error> {
-    let Some(mut entry) = read(blocks, root, buffer)? else {
-        return if whole { tree::walk(blocks, root, buffer, steps, visit) } else { tree::size(blocks, root, buffer, steps) };
+    // A record, then the statement it keeps, then the root that one states: each visited, a step each.
+    let (mut cid, mut left, mut below) = (*root, steps, Below::Root);
+    let entry = loop {
+        if cid.codec() != Codec::DagCbor {
+            if below == Below::Record { return Err(dag::Error::Shape); }
+            break None;
+        }
+        let len = fetch(blocks, &cid, buffer)?;
+        let (next, then) = match (wrapped(&buffer[..len]), below) {
+            (Some(Wrapped::Record(statement)), Below::Root) => (Some(statement), Below::Record),
+            (Some(Wrapped::Statement(stated)), Below::Root | Below::Record) => (stated, Below::Statement),
+            (Some(_), _) | (None, Below::Record) => return Err(dag::Error::Shape),
+            (None, _) => break decode(&buffer[..len]).ok(),
+        };
+        left = left.checked_sub(1).ok_or(dag::Error::TooLarge)?;
+        visit(blocks, &cid)?;
+        // A removal states no root: nothing below it.
+        let Some(next) = next else { return Ok(0) };
+        (cid, below) = (next, then);
     };
-    let (mut cid, mut left, mut total) = (*root, steps, 0u64);
+    let Some(mut entry) = entry else {
+        return if whole { tree::walk(blocks, &cid, buffer, left, visit) } else { tree::size(blocks, &cid, buffer, left) };
+    };
+    let mut total = 0u64;
     loop {
         left = left.checked_sub(1).ok_or(dag::Error::TooLarge)?;
         visit(blocks, &cid)?;
@@ -314,4 +341,247 @@ fn down<S: Store>(store: &mut S, name: &str, most: u64, buffer: &mut [u8; CHUNK]
         (cid, after) = (prev, Some(e.time));
     }
     Ok(done)
+}
+
+/// The schema version of a statement and of a record (`"v"`); another is refused (MC-4.13).
+pub const PEER_SCHEMA: u64 = 1;
+/// Bytes of a peer's label at most: `peer/<peer>/` then leaves a name 34 of the store's 64 bytes.
+pub const PEER_MAX: usize = 24;
+/// Bytes of a name at most, as the store takes it.
+pub const NAME_MAX: usize = 64;
+/// Where a peer's names are kept: `peer/<peer>/<name>`.
+pub const PEERS: &str = "peer/";
+/// Bytes of a statement at most: the map, and each key with its largest value.
+pub const STATEMENT_MAX: usize = 1 + (2 + 1) + (5 + 2 + NAME_MAX) + (5 + 1 + PEER_MAX) + (5 + LINK) + (6 + 1) + (7 + 9) + (8 + 9);
+/// Bytes of a record at most.
+pub const RECORD_MAX: usize = 1 + (2 + 1) + (5 + 2 + DIGEST) + (5 + 9) + (6 + 1) + (6 + 1) + (6 + 9) + (7 + 9) + (10 + LINK);
+// The SHA-256 of a copy, as a record keeps it.
+const DIGEST: usize = 32;
+// CBOR's null: a statement of a removal states no root.
+const NULL: u8 = 0xf6;
+
+/// A short text: 1 to N bytes of UTF-8.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Text<const N: usize> { len: u8, bytes: [u8; N] }
+impl<const N: usize> Text<N> {
+    pub fn new(text: &str) -> Option<Self> {
+        let b = text.as_bytes();
+        if b.is_empty() || b.len() > N || N > u8::MAX as usize { return None; }
+        let mut t = Text { len: b.len() as u8, bytes: [0; N] };
+        t.bytes[..b.len()].copy_from_slice(b);
+        Some(t)
+    }
+    pub fn as_str(&self) -> &str { core::str::from_utf8(&self.bytes[..self.len as usize]).unwrap_or("") }
+}
+impl<const N: usize> core::fmt::Display for Text<N> { fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result { f.write_str(self.as_str()) } }
+
+/// A peer's label, as `peer/<peer>/` names it here.
+pub type Peer = Text<PEER_MAX>;
+/// A name of the store's.
+pub type Name = Text<NAME_MAX>;
+
+/// A peer's label: 1 to PEER_MAX bytes of `a-z 0-9 -`, a hyphen neither first nor last.
+pub fn peer(text: &str) -> Option<Peer> {
+    let b = text.as_bytes();
+    if !b.iter().all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-') || b.first() == Some(&b'-') || b.last() == Some(&b'-') { return None; }
+    Text::new(text)
+}
+
+/// A name the store takes that is not a peer's: 1 to NAME_MAX bytes of `A-Z a-z 0-9 . _ / -`, not under `peer/`.
+pub fn own_name(text: &str) -> Option<Name> {
+    if text.starts_with(PEERS) || !text.bytes().all(|c| c.is_ascii_alphanumeric() || b"._/-".contains(&c)) { return None; }
+    Text::new(text)
+}
+
+/// Where a peer's name is kept here, `peer/<peer>/<name>`; none when that is longer than a name the store takes.
+pub fn kept_as(peer: &Peer, name: &Name) -> Option<Name> {
+    let (p, n) = (peer.as_str().as_bytes(), name.as_str().as_bytes());
+    let len = PEERS.len() + p.len() + 1 + n.len();
+    if len > NAME_MAX { return None; }
+    let mut t = Text { len: len as u8, bytes: [0; NAME_MAX] };
+    let mut at = 0;
+    for part in [PEERS.as_bytes(), p, b"/", n] {
+        t.bytes[at..at + part.len()].copy_from_slice(part);
+        at += part.len();
+    }
+    Some(t)
+}
+
+/// What a peer said of one of its names (315-STO-0061): the name's version there and its root (none: removed at that
+/// version), and when it said so, the calendar time with its clock. It is `dag-cbor` `{"v": 1, "name": n, "peer": p,
+/// "root": link or null, "clock": c, "stated": t, "version": v}`, its keys in DAG-CBOR's order. A walk goes through it
+/// to its root. Unsigned: whoever wrote the copy said it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Statement { pub peer: Peer, pub name: Name, pub version: u64, pub root: Option<Cid>, pub stated: u64, pub clock: Clock }
+
+impl Statement {
+    // A peer's label and one of its own names, at a version it published; a calendar time only with a clock.
+    fn valid(&self) -> bool {
+        peer(self.peer.as_str()).is_some() && own_name(self.name.as_str()).is_some() && self.version >= 1 && (self.clock != Clock::None || self.stated == 0)
+    }
+
+    /// Encodes the statement into `out`; returns its length. One that makes no valid statement is Format.
+    pub fn encode(&self, out: &mut [u8; STATEMENT_MAX]) -> Result<usize, dag::Error> {
+        if !self.valid() { return Err(dag::Error::Format); }
+        let mut o = Out { bytes: out, at: 0 };
+        statement_with(self, &mut o);
+        Ok(o.at)
+    }
+}
+
+fn statement_with(s: &Statement, o: &mut impl Sink) {
+    o.head(5, 7);
+    o.text("v");
+    o.head(0, PEER_SCHEMA);
+    o.text("name");
+    o.text(s.name.as_str());
+    o.text("peer");
+    o.text(s.peer.as_str());
+    o.text("root");
+    match &s.root { Some(root) => o.link(root), None => o.push(&[NULL]) }
+    o.text("clock");
+    o.head(0, s.clock.code());
+    o.text("stated");
+    o.head(0, s.stated);
+    o.text("version");
+    o.head(0, s.version);
+}
+
+fn text<const N: usize>(i: &mut In) -> Result<Text<N>, dag::Error> {
+    let len = i.expect(3)? as usize;
+    core::str::from_utf8(i.take(len)?).ok().and_then(Text::new).ok_or(dag::Error::Format)
+}
+
+fn nullable(i: &mut In) -> Result<Option<Cid>, dag::Error> {
+    if i.bytes.get(i.at) == Some(&NULL) {
+        i.at += 1;
+        return Ok(None);
+    }
+    i.link().map(Some)
+}
+
+/// Decodes a statement, only if it is exactly the canonical encoding of this schema.
+pub fn decode_statement(bytes: &[u8]) -> Result<Statement, dag::Error> {
+    let mut i = In { bytes, at: 0 };
+    let keys = i.expect(5)?;
+    i.key("v")?;
+    if i.expect(0)? != PEER_SCHEMA { return Err(dag::Error::Version); }
+    if keys != 7 { return Err(dag::Error::Format); }
+    i.key("name")?;
+    let name = text(&mut i)?;
+    i.key("peer")?;
+    let peer = text(&mut i)?;
+    i.key("root")?;
+    let root = nullable(&mut i)?;
+    i.key("clock")?;
+    let clock = Clock::from_code(i.expect(0)?).ok_or(dag::Error::Format)?;
+    i.key("stated")?;
+    let stated = i.expect(0)?;
+    i.key("version")?;
+    let version = i.expect(0)?;
+    let s = Statement { peer, name, version, root, stated, clock };
+    if i.at != bytes.len() || !s.valid() { return Err(dag::Error::Format); }
+    let mut same = Same { bytes, at: 0, equal: true };
+    statement_with(&s, &mut same);
+    if !same.equal || same.at != bytes.len() { return Err(dag::Error::Format); }
+    Ok(s)
+}
+
+/// What a pull found of a statement, beside the local name of that name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Found {
+    /// The same root, or removed on both.
+    Same,
+    /// The local name comes before the statement: not here, or proven older.
+    Ahead,
+    /// Ahead, and the local name was moved to it.
+    Followed,
+    /// The statement comes before the local name.
+    Behind,
+    /// Neither is proven before the other: both are kept.
+    Conflict,
+}
+impl Found {
+    const fn code(self) -> u64 { match self { Found::Same => 0, Found::Ahead => 1, Found::Followed => 2, Found::Behind => 3, Found::Conflict => 4 } }
+    const fn from_code(code: u64) -> Option<Self> {
+        match code { 0 => Some(Found::Same), 1 => Some(Found::Ahead), 2 => Some(Found::Followed), 3 => Some(Found::Behind), 4 => Some(Found::Conflict), _ => None }
+    }
+}
+
+/// A statement kept by the store that pulled it, at `peer/<peer>/<name>` (315-STO-0061): the statement, the SHA-256 of
+/// the copy it came in, when it was pulled, what that pull found, and the versions of the peer's (`there`) and of the
+/// local name (`here`) when they were last the same (0 and 0: never). It is `dag-cbor` `{"v": 1, "copy": bytes, "here":
+/// h, "clock": c, "found": f, "there": t, "pulled": p, "statement": link}`. A walk goes through it to its statement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Record { pub statement: Cid, pub copy: [u8; DIGEST], pub found: Found, pub here: u64, pub there: u64, pub pulled: u64, pub clock: Clock }
+
+impl Record {
+    fn valid(&self) -> bool { self.statement.codec() == Codec::DagCbor && (self.there > 0 || self.here == 0) && (self.clock != Clock::None || self.pulled == 0) }
+
+    /// Encodes the record into `out`; returns its length. One that makes no valid record is Format.
+    pub fn encode(&self, out: &mut [u8; RECORD_MAX]) -> Result<usize, dag::Error> {
+        if !self.valid() { return Err(dag::Error::Format); }
+        let mut o = Out { bytes: out, at: 0 };
+        record_with(self, &mut o);
+        Ok(o.at)
+    }
+}
+
+fn record_with(r: &Record, o: &mut impl Sink) {
+    o.head(5, 8);
+    o.text("v");
+    o.head(0, PEER_SCHEMA);
+    o.text("copy");
+    o.head(2, DIGEST as u64);
+    o.push(&r.copy);
+    o.text("here");
+    o.head(0, r.here);
+    o.text("clock");
+    o.head(0, r.clock.code());
+    o.text("found");
+    o.head(0, r.found.code());
+    o.text("there");
+    o.head(0, r.there);
+    o.text("pulled");
+    o.head(0, r.pulled);
+    o.text("statement");
+    o.link(&r.statement);
+}
+
+/// Decodes a record, only if it is exactly the canonical encoding of this schema.
+pub fn decode_record(bytes: &[u8]) -> Result<Record, dag::Error> {
+    let mut i = In { bytes, at: 0 };
+    let keys = i.expect(5)?;
+    i.key("v")?;
+    if i.expect(0)? != PEER_SCHEMA { return Err(dag::Error::Version); }
+    if keys != 8 { return Err(dag::Error::Format); }
+    i.key("copy")?;
+    if i.expect(2)? != DIGEST as u64 { return Err(dag::Error::Format); }
+    let copy: [u8; DIGEST] = i.take(DIGEST)?.try_into().map_err(|_| dag::Error::Format)?;
+    i.key("here")?;
+    let here = i.expect(0)?;
+    i.key("clock")?;
+    let clock = Clock::from_code(i.expect(0)?).ok_or(dag::Error::Format)?;
+    i.key("found")?;
+    let found = Found::from_code(i.expect(0)?).ok_or(dag::Error::Format)?;
+    i.key("there")?;
+    let there = i.expect(0)?;
+    i.key("pulled")?;
+    let pulled = i.expect(0)?;
+    i.key("statement")?;
+    let statement = i.link()?;
+    let r = Record { statement, copy, found, here, there, pulled, clock };
+    if i.at != bytes.len() || !r.valid() { return Err(dag::Error::Format); }
+    let mut same = Same { bytes, at: 0, equal: true };
+    record_with(&r, &mut same);
+    if !same.equal || same.at != bytes.len() { return Err(dag::Error::Format); }
+    Ok(r)
+}
+
+// A block a walk goes through to what it links: a record to its statement, a statement to its root.
+enum Wrapped { Record(Cid), Statement(Option<Cid>) }
+
+fn wrapped(bytes: &[u8]) -> Option<Wrapped> {
+    if let Ok(r) = decode_record(bytes) { return Some(Wrapped::Record(r.statement)); }
+    decode_statement(bytes).ok().map(|s| Wrapped::Statement(s.root))
 }
