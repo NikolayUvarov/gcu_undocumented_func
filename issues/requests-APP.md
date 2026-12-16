@@ -508,3 +508,13 @@ as discussed in the APP message of 2026-12-16 18:58 UTC. Please review
 the integration and own the general wm behaviour.
 
 Taken into [100005-APP-0198](100005-APP-0198-the-screens-safe-areas.md) on 2026-12-16: the integration was reviewed there (`MOB/2026-12-16T1947Z-APP-review-of-0076-board-margins-and-status.md` on `internal-dev-messages`). The status regions stay MOB's board code; `Wm.safe` and the layout in it stay APP's. The request is kept as MOB wrote it.
+
+## Standalone panelgrid and display handoff
+
+For [100005-MOB-0078](100005-MOB-0078-panelgrid-tool.md), requested by the maintainer on 2026-12-16.
+Please number the APP work for launching a separate test application from
+the console and launcher. Agree on a single output's full native surface,
+preserving trusted marks, interaction on other screens and release on
+exit, crash, sleep or generation change. Check the first tap after exit.
+MOB supplies the renderer, markers and physical measurement checks.
+Coordinate any missing display service guarantees with KRN.
