@@ -30,6 +30,15 @@ The maintainer reported on 2026-12-16:
 - **QEMU:** the wm suite passes.
 - **The look on the phone,** with a finger, is the maintainer's.
 
+## Progress
+
+**2026-12-16, commits c83c2e3e3 and c5984ecd0 on `claude/wizardly-franklin-kec1a9`:** every step of the plan.
+
+- **The code:** `wm/src/desk.rs`: `run_rects`, the buttons and the × drawn and hit from them, `run_line` shared by Enter and Run.
+- **Host tests:** the criteria's cases in `tests/wm_host.rs`; all 80 pass. `the_mouse_goes_to_the_programs` now expects a press outside the line to close the window.
+- **QEMU, x86, this container (TCG, 4 CPUs), at c5984ecd0:** the whole wm suite passed, 22 checks. Its new check opens Run with Alt+R, clicks Cancel and finds the desk back in its normal mode.
+- **Left:** the look on the phone with a finger, which is the maintainer's.
+
 ## Related
 
 [100005-APP-0197](100005-APP-0197-wms-touch-mode.md) (touch mode), [100005-APP-0208](100005-APP-0208-settings-values-by-their-arrows-and-a-swipe.md) (Settings by a finger), [000-APP-0154](../issues-done/000-APP-0154-the-run-windows-history.done) (the earlier lines).

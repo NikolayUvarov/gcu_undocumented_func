@@ -38,6 +38,17 @@ The maintainer asked on 2026-12-16:
 - **QEMU:** the wm suite passes.
 - **The look on the phone,** with a finger, is the maintainer's.
 
+## Progress
+
+**2026-12-16, commits c83c2e3e3 and c5984ecd0 on `claude/wizardly-franklin-kec1a9`:** every step of the plan.
+
+- **The code:** `wm/src/settings.rs` (`press`, `release`, `arrow`, one `hit` for a click and a swipe, `clock_step`, `clock_value`) and `wm/src/desk.rs` (the press and the release given to Settings).
+- **Host tests:** the criteria's cases in `tests/wm_host.rs`; all 80 pass.
+- **QEMU, x86, this container (TCG, 4 CPUs), at c5984ecd0:** the whole wm suite passed, 22 checks. Its new check opens Settings and, on the Contrast row:
+  - clicks `<` and `>`: 20 → 15 → 20 %;
+  - drags along the row 4 cells right and 4 left: 20 → 25 → 20 %.
+- **Left:** the look on the phone with a finger, which is the maintainer's.
+
 ## Related
 
 [000-APP-0048](../issues-done/000-APP-0048-wm-settings.done) (Settings), [100005-APP-0197](100005-APP-0197-wms-touch-mode.md) (touch mode), [100005-APP-0204](100005-APP-0204-wms-scale-on-a-phone.md) (Settings at 200 %), [100005-APP-0209](100005-APP-0209-the-run-dialog-closed-by-a-finger.md).

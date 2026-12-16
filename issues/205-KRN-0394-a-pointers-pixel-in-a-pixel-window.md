@@ -38,6 +38,16 @@ APP makes the change in `libmind/src/window.rs` under this number. KRN reviews t
   - Host tests: `a_surface_of_another_layout_is_refused` and a pixel window's last pixel in `tests/window_host.rs` (8 pass), `a_pixel_windows_pointer_is_a_pixel_of_its_content` in `tests/wm_host.rs` (77 pass), the marker in `tests/pixwin_host.rs` (5 pass).
   - `wm_suite`'s pixwin check taps at 100 % and at 150 % (12 × 24 cells). The content's pixel must lie in the cell under the pointer's, and with the pointer moved off, a screenshot must show the marker's white at the grid's pixel of the tap.
   - Not yet: that check's run in QEMU, the aarch64 builds, and KRN's review. The wm suite runs on x86 only, so the aarch64 part of the criterion is its builds and host tests unless KRN asks for an aarch64 run.
+- **2026-12-16, later, APP: the check passed in QEMU on x86.**
+  - The first two runs failed in the suite, not in `wm`:
+    - the 150 % tap aimed from a stale pointer, fixed by aiming from the grid's corner;
+    - the window list's click after it did the same. A scale's change forgets the pointer's cell, so the state lines name none until the next move, and the suite's `point()` read a `POINTER=` from an earlier line. `point()` now reads the last state line only, and without one it goes to the grid's corner first.
+  - **The run.** The whole wm suite, 21 checks, passed in this session's container: QEMU under TCG, 4 CPUs, branch at ca0d99027.
+    - At 100 %, the click on the grid's pixel 52,88 named the content's pixel 44,56.
+    - At 150 %, the click on the grid's pixel 78,132 named the content's pixel 44,56.
+    - In each case the marker's white showed at that pixel on the screen.
+  - At c5984ecd0 the whole suite passed again, 22 checks.
+  - **Left:** the aarch64 builds, and KRN's review.
 
 ## Related
 

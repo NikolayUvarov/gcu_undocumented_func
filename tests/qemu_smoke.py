@@ -23758,6 +23758,49 @@ def wm_suite(vm):
         print("PASS: wm settings: the keyboard page read the layout from the shell, set Russian and US again at once through "
               "it, with no question and no window of the shell's", flush=True)
 
+    def values_and_run_by_the_mouse():
+        # 100005-APP-0208: a click on a Settings value's < steps it down and on its > up; a drag along its row, as a
+        # finger's swipe, steps it when the button comes up. 100005-APP-0209: the Run window's Cancel closes it, as a
+        # finger on a phone without Esc does.
+        def logged_after(mark, text):
+            while text not in "".join(seen)[mark:]:
+                wait(text, lines=0)
+
+        keys("alt-s", text="MODE=SETTINGS")
+        keys("ret")
+        time.sleep(.3)
+        screen = screen_text(vm)
+        vm.serial(enter=False)
+        row = canon("Contrast    < 20% >")
+        y = next(i for i, line in enumerate(screen) if row in line)
+        x = screen[y].index(row) + 12  # the value's <
+        steps = []
+        for at, want in ((x, 15), (x + 6, 20)):
+            mark = len("".join(seen))
+            point(at, y)
+            mouse("mouse_button 1", "mouse_button 0", lines=2)
+            logged_after(mark, f"; contrast = {want}; ")
+            steps.append(want)
+        for cells, want in ((4, 25), (-4, 20)):
+            mark = len("".join(seen))
+            point(x + 10, y)
+            mouse("mouse_button 1", *mouse_moves(cells * 8, 0), "mouse_button 0", lines=2)
+            logged_after(mark, f"; contrast = {want}; ")
+            steps.append(want)
+        assert last_state().startswith("MODE=SETTINGS"), last_state()
+        keys("esc", text="MODE=NORMAL")
+        keys("alt-r", text="MODE=RUN")
+        time.sleep(.3)
+        screen = screen_text(vm)
+        vm.serial(enter=False)
+        y = next(i for i, line in enumerate(screen) if canon("[ Run ]  [ Cancel ]") in line)
+        x = screen[y].index(canon("[ Cancel ]"))
+        point(x + 4, y)
+        mode, _, _ = mouse("mouse_button 1", "mouse_button 0", lines=2)
+        assert mode == "NORMAL", last_state()
+        print(f"PASS: wm settings by the mouse (100005-APP-0208): Contrast's < and > clicked, then dragged 4 cells right and "
+              f"left along its row: {' → '.join(map(str, [20] + steps))} %; the Run window closed by its Cancel (100005-APP-0209)", flush=True)
+
     def clock_from_settings():
         # The date and time page (000-APP-0055): the year one on, set by the shell at once for wm (000-APP-0060: no
         # question and no window of the shell's), shown on the page, which stays open; then back.
@@ -24467,6 +24510,7 @@ def wm_suite(vm):
           "the desktop follows at once, and data/wm.conf keeps it", flush=True)
     clock_from_settings()
     keyboard_from_settings()
+    values_and_run_by_the_mouse()
     every_entry_reacts()
     settings_react()
     full_screen_and_list(fm, clock, top)
