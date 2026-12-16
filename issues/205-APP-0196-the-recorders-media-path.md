@@ -28,6 +28,16 @@ A native recorder cannot assume a Linux FFmpeg process. It needs to know, format
 - The first path recorded in QEMU and checked on a Linux host as above, the numbers in this issue, labelled as QEMU's.
 - Requests to DRV (hardware codecs) and STO (the durable target) where the table names them.
 
+## Progress
+
+**2026-12-16, step 2, the container.** `libmind/src/avi.rs` writes a 16-bit PCM stream beside the Motion JPEG frames and reads a cut file again:
+
+- `avi::Sound { rate, channels }` and `Index::with_sound`: a second `strl` list (`auds`, PCMWAVEFORMAT), the header 324 bytes in place of 224. `Index::add_sound` writes a `01wb` chunk as `add` writes a `00dc` one; `idx1` lists both in the file's order. A file without sound is byte for byte what it was, so `record` and `camera` are unchanged.
+- `avi::shape` reads this writer's header back (the frames' size and rate, the sound stream); `avi::scan` rebuilds the index of a file cut before its index and final header were written: every whole chunk from the first, up to one cut short, zeros or anything else.
+- Host tests in `tests/jpeg_host.rs`: the header's fields with sound, the index's order, and a cut at every byte of a file with and without sound, rebuilt to the chunks that were whole (6 of 6 pass, this session's container). Nothing has run on a machine: no program records sound or repairs a file yet.
+
+Still to do in step 2: a recording with sound from the microphone in `camera`, a frame's and a sound block's time on one clock, segments with a list for seeking and export, and the repair run by a program.
+
 ## Related
 
 - [205-APP-0194](205-APP-0194-a-pixel-window-for-the-recorder.md) and [205-APP-0195](205-APP-0195-the-native-recorders-integration-checks.md).
