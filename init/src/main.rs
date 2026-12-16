@@ -4,6 +4,8 @@
 mod a733_mmc;
 #[path = "../../common/a733_gmac.rs"]
 mod a733_gmac;
+#[path = "../../common/a733_npu.rs"]
+mod a733_npu;
 // init: holds the bootstrap authority (platform privilege) and is the only place with service policy:
 // which boot services start, in which order, and exactly which capabilities each one receives. After boot it keeps
 // each service's capabilities for restarts and gives up the platform privilege (MC-3.12). As the lifecycle owner it
@@ -191,6 +193,11 @@ impl Minted {
         // A node init never lends (100005-KRN-0361: the JR510's eMMC host), whatever asks for it.
         if matches!(kind, PLATFORM_MMIO | PLATFORM_MMIO_WITH_SHARERS | PLATFORM_NODE_IRQ) && hardware::never_lent(a) {
             mind::println!("[INIT] NODE {} IS NEVER LENT: REFUSED", a);
+            return Err(Error::Rights);
+        }
+        // The A733 NPU's PCK-600 and R_CCU, which init writes and no service holds (178-KRN-0341).
+        if matches!(kind, PLATFORM_MMIO | PLATFORM_MMIO_WITH_SHARERS | PLATFORM_NODE_IRQ) && hardware::kept_by_init(a) {
+            mind::println!("[INIT] NODE {} IS KEPT BY INIT: NOT LENT", a);
             return Err(Error::Rights);
         }
         let slot = platform::cap(kind, a, b)?;
@@ -894,6 +901,45 @@ impl Init {
             ipc::drop_cap(slot)?;
             configured
         })
+    }
+
+    // The A733's NPU with link.conf's `npu-identity` (178-KRN-0341): powered, its resets released and clocked by the kernel's
+    // masked writes from a733_npu's list, its identity read through its page held for that moment, then stopped again, as
+    // no service has it yet. Each step's readback is checked; any failure stops what started.
+    fn npu_identity(&self) {
+        let Some(b) = self.nodes.a733_npu.filter(|_| self.link_word("npu-identity")) else { return };
+        let at = |block| match block { a733_npu::Block::RCcu => b.r_ccu, a733_npu::Block::Pck => b.pck, a733_npu::Block::Ccu => b.ccu };
+        let io = |w: a733_npu::Write| node_update(at(w.block), w.offset, w.mask, w.value);
+        let before: [u32; 4] = [(a733_npu::Block::Pck, a733_npu::PWSR), (a733_npu::Block::Ccu, 0xb00), (a733_npu::Block::Ccu, 0xb04), (a733_npu::Block::RCcu, 0x1ac)]
+            .map(|(block, offset)| io(a733_npu::read(block, offset)).unwrap_or(!0));
+        mind::println!("[INIT] A733 NPU BEFORE: PCK STATUS {:#x}, CLOCK {:#010x}, BUS {:#010x}, R_PPU {:#x}", before[0], before[1], before[2], before[3]);
+        let restore = match a733_npu::power_on(io, || { mind::time::sleep(1); }) {
+            Ok(restore) => restore,
+            Err(why) => { mind::println!("[INIT] A733 NPU NOT POWERED: {:?}", why); return; }
+        };
+        if hardware::never_lent(b.npu) { mind::println!("[INIT] A733 NPU NODE NEVER LENT"); }
+        else {
+            // The mapping ends before the temporary capability is dropped.
+            let read = platform::cap(PLATFORM_MMIO, b.npu, 0).and_then(|slot| {
+                let words = mind::dev::Mmio::map(slot).map(|regs| (a733_npu::identity(|o| regs.read32(o)), a733_npu::LOGGED.map(|(o, _)| regs.read32(o))));
+                let _ = ipc::drop_cap(slot);
+                words
+            });
+            match read {
+                Ok(((words, ours), logged)) => {
+                    for ((offset, want, name), got) in a733_npu::IDENTITY.into_iter().zip(words) {
+                        mind::println!("[INIT] A733 NPU {} +{:#x}: {:#010x}{}", name, offset, got, if got == want { "" } else { " (NOT THIS BOARD'S)" });
+                    }
+                    for ((offset, name), got) in a733_npu::LOGGED.into_iter().zip(logged) { mind::println!("[INIT] A733 NPU {} +{:#x}: {:#010x}", name, offset, got); }
+                    mind::println!("[INIT] A733 NPU IDENTITY {}", if ours { "MATCHES VIP9000NANODI PID 0x1000003B" } else { "DIFFERS: NOT THIS BOARD'S NPU" });
+                }
+                Err(e) => mind::println!("[INIT] A733 NPU PAGE NOT MAPPED: {:?}", e),
+            }
+        }
+        match a733_npu::power_off(io, || { mind::time::sleep(1); }, restore) {
+            Ok(()) => mind::println!("[INIT] A733 NPU STOPPED: CLOCKS OFF, RESETS HELD, DOMAIN OFF{}", if restore.r_ppu_off { ", R_PPU GATE OFF AGAIN" } else { "" }),
+            Err(why) => mind::println!("[INIT] A733 NPU NOT STOPPED: {:?}", why),
+        }
     }
 
     fn wired_cards(&self) -> [Option<&'static str>; 2] {
@@ -3519,6 +3565,7 @@ fn boot(info: &'static BootInfo) {
         init.boot.why = wire_text(why); // the reason the updater keeps (801-UPD-0037)
         mind::println!("[INIT] TRIAL BOOT NOT CONFIRMED: {}", why);
     }
+    init.npu_identity();
     // The power button (000-KRN-0216): its ports and the SCI taken while the platform privilege allows it.
     let button = power_button();
     match platform::cap(PLATFORM_PRIVILEGE, CAP_KIND_RESTART, 0) {
