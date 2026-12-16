@@ -587,8 +587,8 @@ class Effector:
             time.sleep(5)
             try:
                 op = self.call("GET", f"/api/v1/operations?id={oid}")
-            except Exception:  # the connection drops now and then; the operation runs on
-                continue
+            except (Exception, SystemExit) as error:  # the operation runs on; a poll that fails is said, never silent (000-KRN-0402)
+                print(f"{time.strftime('%H:%M:%S')} effector: a poll of operation {oid} ({reason[-60:]}) failed: {error}", flush=True)
         result = op.get("result") or {}
         return op.get("status"), result.get("exit_code"), (result.get("stdout") or "") + (result.get("stderr") or "")
 
