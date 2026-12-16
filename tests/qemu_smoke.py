@@ -19990,10 +19990,12 @@ def effector_suite(args, disk):
     watcher.start()
     # The broker grants a program the smallest term and volume of its lines, and init keeps that grant across restarts:
     # both lines alike, so the rogue's does not shrink the session's budget.
-    (disk / "netpolicy.txt").write_text(f"effector 10.0.2.2 tcp {server.port} 86400 1000000000\neffector 10.0.2.2 tcp {rogue.port} 86400 1000000000\n")
+    # 750-EFF-0046: the executor's listening line for single-use LAN operations, from QEMU's host alone.
+    (disk / "netpolicy.txt").write_text(f"effector 10.0.2.2 tcp {server.port} 86400 1000000000\neffector 10.0.2.2 tcp {rogue.port} 86400 1000000000\n"
+                                        "listen effector tcp 46171 from 10.0.2.2/32\n")
     (disk / "data" / "effector").mkdir(parents=True, exist_ok=True)
     (disk / "data" / "mode.conf").write_text("development\n")
-    conf = lambda port: f"effector-config 1\nserver https://10.0.2.2:{port}/effector\npin leaf:{server.leaf_pin}\nhostname mind-qemu\nrestart-after 40\n"
+    conf = lambda port: f"effector-config 1\nserver https://10.0.2.2:{port}/effector\npin leaf:{server.leaf_pin}\nhostname mind-qemu\nrestart-after 40\ndirect 10.0.2.15:46171\n"
     (disk / "data" / "effector" / "effector.conf").write_text(conf(server.port))
     (disk / "data" / "effector" / "token").write_text(token + "\n")
     # The owner's policy (750-EFF-0003, 0007): files under data/reports/ and the system log may leave the machine, and
@@ -20003,7 +20005,7 @@ def effector_suite(args, disk):
     package_key = sign_manifest.public_key(app_package.TEST_SEED).hex()
     (disk / "data" / "effector" / "policy").write_text("effector-policy 1\nagent on\ncollect data/reports/\nlog ring\nscreen on\n"
                                                        "deliver data/inbox/\nservice sysmon restart\nmax-bytes 1048576\n"
-                                                       f"packages on\npackage-key memtest {package_key}\n")
+                                                       f"packages on\npackage-key memtest {package_key}\ndirect on\n")
     (disk / "data" / "inbox").mkdir(parents=True, exist_ok=True)
     (disk / "data" / "machine").mkdir(parents=True, exist_ok=True)  # where the shell's `hostname` keeps the name
     report = bytes((i * 7 + 3) % 256 for i in range(50000))  # two of the gateway's 32 KiB pieces
@@ -20107,6 +20109,7 @@ def effector_suite(args, disk):
         print(f"PASS: the native contract 1.6 (750-EFF-0044): every heartbeat says it, {('boot ' + booted[1]) if booted else 'no boot ID'}, "
               "reboot not allowed; a native reboot without the owner's reboot on answered denied", flush=True)
         effector_actions_check(vm, server, agent, until, beats)
+        effector_direct_check(vm, server, agent, until)
         effector_packages_check(vm, server, agent, until, args)
         # 801-EFF-0027: a command with a 10-minute term by the server's clock is run, not `command_expired`, though the
         # device's clock is 3 h past it; the log names the offset.
@@ -20136,14 +20139,15 @@ def effector_suite(args, disk):
         # Restarted: the journal read back, every answer already acknowledged; a redelivered command gets its saved
         # answer again, not a new one.
         require(vm.command("svc restart effector"), "effector")
-        # 24 answers: the native reboot's denial (750-EFF-0044) and the slow delivery (801-EFF-0039) count too.
-        until("(24 SAVED RESULTS, 0 TO ACKNOWLEDGE)", 60)
+        # 26 answers: the native reboot's denial (750-EFF-0044), the slow delivery (801-EFF-0039) and the two direct_v1
+        # operations (750-EFF-0046) count too.
+        until("(26 SAVED RESULTS, 0 TO ACKNOWLEDGE)", 60)
         server.redeliver(restart_id)
         out = until(f"EFFECTOR: REPEATED {restart_id}: THE SAVED ANSWER AGAIN", 60)
         # Not run again after the restart; the first run's line may have left the log's ring by now.
-        assert f"EFFECTOR: FAILED {restart_id}" not in out.rpartition("(24 SAVED RESULTS, 0 TO ACKNOWLEDGE)")[2], out[-3000:]
+        assert f"EFFECTOR: FAILED {restart_id}" not in out.rpartition("(26 SAVED RESULTS, 0 TO ACKNOWLEDGE)")[2], out[-3000:]
         until(f"EFFECTOR: ACK {restart_id} failed ACCEPTED", 30)
-        print("PASS: restarted by svc, the agent reads its journal back (24 saved results, none to acknowledge again) and "
+        print("PASS: restarted by svc, the agent reads its journal back (26 saved results, none to acknowledge again) and "
               "answers a redelivered command with the saved answer, journaled once", flush=True)
         # 750-EFF-0033 (the Effector project's 81-01): redelivered commands answered before. The last measured result is
         # kept and sent again the same, which the server takes; an older one's is not kept, so it is answered completed
@@ -20329,6 +20333,14 @@ def effector_suite(args, disk):
             time.sleep(1)
         answer = server.operation(refused)
         assert answer and answer["status"] == "failed" and answer["result"].get("error") == "journal", (answer, server.operation(first))
+        # 801-EFF-0048: the health check is still answered, unhealthy and naming the journal's failing step.
+        sick = server.queue(agent, "exec_v1", {"command": "health", "run_as": "service", "session": "service", "timeout_seconds": 60})
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline and not (server.operation(sick) or {}).get("status"):
+            time.sleep(1)
+        answer = server.operation(sick)
+        said = (answer or {}).get("result", {}).get("stdout", "")
+        assert answer and said.startswith("unhealthy: ") and "the agent's journal cannot be written (" in said, answer
         beats_then = len(server.beats)
         time.sleep(6)
         assert len(server.beats) > beats_then, "the heartbeats go on with the disk gone"
@@ -20345,7 +20357,7 @@ def effector_suite(args, disk):
             vm.collect()
         restarted = vm.process.poll() is not None or vm.log.count("MIND CORE BOOT: STARTED") > boot_line
         print(f"PASS: the boot disk gone under the agent ({driver} stopped, vfs_server the same): heartbeats went on, a "
-              f"collect_logs was refused `journal` and not run, a reboot was answered completed; init "
+              f"collect_logs was refused `journal` and not run, health answered unhealthy naming the journal (801-EFF-0048), a reboot was answered completed; init "
               f"{'restarted the machine' if restarted else 'did not restart it (it reads the owner policy from the disk: asked of KRN)'}", flush=True)
     finally:
         stop_watch.set()
@@ -20887,6 +20899,184 @@ def refused_release(vm, server, agent, bundle, payload, logged):
           "through the agent, refused by the updater as its timestamp names another channel; the command answered failed "
           "(digest), the running slot, its boot "
           "record and nothing staged as before, and the agent's next heartbeat accepted", flush=True)
+
+
+def direct_request(port, pin, op_id, key, body=b"", timeout=120):
+    """One request of build/direct_lan.py's shape to the agent's LAN listener: TLS 1.3, the leaf's DER SHA-256 checked
+    against `pin` before anything is sent, `POST /direct/{id}` with the one-time key. Returns (status, headers, body)."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname, context.verify_mode, context.minimum_version = False, ssl.CERT_NONE, ssl.TLSVersion.TLSv1_3
+    with socket.create_connection(("127.0.0.1", port), timeout=timeout) as raw, context.wrap_socket(raw) as s:
+        der = s.getpeercert(binary_form=True)
+        assert hashlib.sha256(der).hexdigest() == pin, "the leaf is not the pinned one"
+        s.sendall(f"POST /direct/{op_id} HTTP/1.1\r\nHost: 10.0.2.15:46171\r\nX-Effector-Local-Key: {key.hex()}\r\n"
+                  f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode())
+        for at in range(0, len(body), 1 << 20):
+            s.sendall(body[at:at + (1 << 20)])
+        got = bytearray()
+        while True:
+            try:
+                chunk = s.recv(1 << 20)
+            except (ssl.SSLError, ConnectionError) as e:
+                print(f"NOTE: the direct client's read ended after {len(got)} bytes: {e!r}", flush=True)
+                break
+            if not chunk:
+                break
+            got += chunk
+    head, _, rest = bytes(got).partition(b"\r\n\r\n")
+    lines = head.decode("latin-1").split("\r\n")
+    status = int(lines[0].split(" ")[1]) if lines and lines[0].startswith("HTTP/") else 0
+    headers = {k.strip().lower(): v.strip() for k, _, v in (l.partition(":") for l in lines[1:])}
+    return status, headers, rest
+
+
+def effector_direct_suite(args, disk):
+    """750-EFF-0046: single-use LAN operations (direct_v1, the Effector server's task 115) end to end in QEMU, with the
+    client of build/direct_lan.py's shape on QEMU's host (10.0.2.2 to the guest). The owner's `direct 10.0.2.15:46171`,
+    `direct on`, deliver and collect roots, max-bytes 128 MiB and the listening line from 10.0.2.2/32. The agent's tls
+    client may listen (750-NET-0124). Checked: the offer with the device certificate's pin; exec of `health`; a 100 MiB
+    file put and got back with equal SHA-256; a wrong key refused 403 and the operation then expired unreached; the
+    listener gone after its one request (no replay); a revoked operation cancelled; none of the files' bytes on the
+    server, every outcome in the usual ACK."""
+    sys.path.insert(0, str(ROOT / "tests"))
+    import effector_server  # noqa: E402
+    agent, token = "mind-direct", "mind-effector-test-token"
+    server = effector_server.EffectorFixture(token=token).start()
+    (disk / "netpolicy.txt").write_text(f"effector 10.0.2.2 tcp {server.port} 86400 1000000000\nlisten effector tcp 46171 from 10.0.2.2/32\n")
+    for d in ("data/effector", "data/inbox"):
+        (disk / d).mkdir(parents=True, exist_ok=True)
+    (disk / "data" / "mode.conf").write_text("development\n")
+    (disk / "data" / "effector" / "effector.conf").write_text(
+        f"effector-config 1\nserver https://10.0.2.2:{server.port}/effector\npin leaf:{server.leaf_pin}\nhostname mind-qemu\ndirect 10.0.2.15:46171\n")
+    (disk / "data" / "effector" / "token").write_text(token + "\n")
+    (disk / "data" / "effector" / "agent_id").write_text(agent + "\n")
+    (disk / "data" / "effector" / "policy").write_text("effector-policy 1\nagent on\ncollect data/inbox/\ndeliver data/inbox/\nmax-bytes 134217728\ndirect on\n")
+    port = free_port()
+    network = ["-nic", "none", "-netdev", f"user,id=n0,hostfwd=tcp:127.0.0.1:{port}-:46171", "-device", "virtio-net-pci,netdev=n0"]
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=[*network, "-cpu", "max" if args.arch == "aarch64" else "qemu64,+rdrand"])
+
+    def log():
+        return vm.command("dmesg -s effector", raw=True)
+
+    def wait(line, seconds=120):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            out = log()
+            if line in out:
+                return out
+            time.sleep(1)
+        raise AssertionError((line, log()[-2500:], vm.command("dmesg -s tls", raw=True)[-1000:]))
+
+    def answered(command_id, seconds=600):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            r = server.operation(command_id)
+            if r:
+                return r
+            time.sleep(1)
+        raise AssertionError((command_id, log()[-2500:]))
+    try:
+        deadline = time.monotonic() + 120
+        while "direct" not in server.agents.get(agent, {}) and time.monotonic() < deadline:
+            time.sleep(1)
+        offer = server.agents.get(agent, {}).get("direct")
+        pem = re.search(r"-----BEGIN CERTIFICATE-----\r?\n.*?-----END CERTIFICATE-----", vm.command("tls cert"), re.S)[0].replace("\r", "")
+        pin = hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
+        assert offer == {"address": "10.0.2.15", "port": 46171, "certificate_sha256": pin}, (offer, log()[-1500:])
+
+        def operation(op, payload):
+            key = os.urandom(32)
+            direct = {"peer": "10.0.2.2", "key_sha256": hashlib.sha256(key).hexdigest(), "certificate_sha256": pin}
+            command_id = server.queue_direct(agent, op, payload, direct)
+            wait(f"EFFECTOR: {command_id}: LISTENING ON 10.0.2.15:46171 FOR 10.0.2.2 ALONE")
+            return command_id, key
+        # exec of what the agent runs: health.
+        exec_id, key = operation("exec", {"command": "health", "run_as": "service", "session": "service", "timeout_seconds": 60})
+        status, _, body = direct_request(port, pin, exec_id, key)
+        result = json.loads(body)
+        assert status == 200 and result["status"] == "completed" and result["stdout"].startswith("healthy: up "), (status, body[:300])
+        assert answered(exec_id)["result"]["stdout"] == result["stdout"]
+        # The listener is gone after its one request: a replay finds no one.
+        try:
+            direct_request(port, pin, exec_id, key, timeout=5)
+            replayed = True
+        except (OSError, ssl.SSLError, AssertionError, IndexError, ValueError):
+            replayed = False
+        assert not replayed, "a second request was served"
+        # 100 MiB put, then got back: equal SHA-256, and none of it through the server.
+        big = bytes((i * 31 + 7) & 0xFF for i in range(1 << 16)) * (16 * int(os.environ.get("MIND_DIRECT_MIB", "100")))  # 100 MiB
+        digest = hashlib.sha256(big).hexdigest()
+        put_id, key = operation("deliver_file", {"path": "data/inbox/big.bin", "size": len(big), "sha256": digest, "max_bytes": len(big), "overwrite": True, "timeout_seconds": 900})
+        begun = time.monotonic()
+        status, _, body = direct_request(port, pin, put_id, key, big, timeout=900)
+        put_s = time.monotonic() - begun
+        receipt = json.loads(body)
+        assert status == 200 and receipt["sha256"] == digest and receipt["size"] == len(big) and receipt["direct"] is True, (status, body[:300])
+        assert answered(put_id)["status"] == "completed"
+        get_id, key = operation("collect_file", {"path": "data/inbox/big.bin", "max_bytes": len(big), "timeout_seconds": 900})
+        begun = time.monotonic()
+        status, headers, body = direct_request(port, pin, get_id, key, timeout=900)
+        get_s = time.monotonic() - begun
+        assert status == 200 and headers.get("x-content-sha256") == digest and hashlib.sha256(body).hexdigest() == digest, (status, headers, len(body), log()[-2000:])
+        assert answered(get_id)["status"] == "completed"
+        assert put_id not in server.uploads and get_id not in server.uploads and not any(k.endswith(put_id) for k in server.files), "file bytes on the server"
+        # A wrong key: 403, the listener stays for the right one, and with none within 20 s the operation is unreached.
+        wrong_id, _ = operation("exec", {"command": "health", "run_as": "service", "session": "service", "timeout_seconds": 60})
+        status, _, _ = direct_request(port, pin, wrong_id, os.urandom(32))
+        assert status == 403, status
+        assert answered(wrong_id, 60)["result"]["error"] == "direct_unreachable_or_firewall", server.operation(wrong_id)
+        # Revoked by the server before the request: the agent's check every 3 s ends it.
+        gone_id, _ = operation("exec", {"command": "health", "run_as": "service", "session": "service", "timeout_seconds": 60})
+        server.revoke_direct(gone_id)
+        assert answered(gone_id, 30)["result"]["error"] == "direct_cancelled_or_expired", server.operation(gone_id)
+    finally:
+        (Path(tempfile.gettempdir()) / f"mind-core-effector-direct-{args.arch}.log").write_text(vm.log)
+        vm.close()
+        server.close()
+    mib = len(big) / (1 << 20)
+    print(f"PASS: single-use LAN operations end to end (750-EFF-0046): offered on 10.0.2.15:46171 with the device certificate's "
+          f"pin {pin[:16]}…; exec health served once and not again; {mib:.0f} MiB put in {put_s:.0f} s and got back in {get_s:.0f} s "
+          "with equal SHA-256, none of it through the server; a wrong key refused 403 and the operation expired unreached; a "
+          "revoked one cancelled; every outcome in the usual ACK", flush=True)
+
+
+def effector_direct_check(vm, server, agent, until):
+    """750-EFF-0046: single-use LAN operations. With the owner's `direct 10.0.2.15:46171`, `direct on` and the listening
+    line for QEMU's host, every heartbeat offers them with the device certificate's SHA-256, the pin `tls cert` gives.
+    A direct_v1 naming another pin is refused `direct_not_authorized` before any listener; one naming the device's asks
+    the server's authority (`direct_check`), then listens through tls's server role with the agent's client badged
+    BADGE_TLS_LISTEN (750-NET-0124); with no request within 20 s it is answered `direct_unreachable_or_firewall`. The
+    whole operation is the `effector-direct` suite's."""
+    deadline = time.monotonic() + 60
+    while "direct" not in server.agents[agent] and time.monotonic() < deadline:
+        time.sleep(1)
+    offer = server.agents[agent].get("direct")
+    assert offer and offer["address"] == "10.0.2.15" and offer["port"] == 46171, (server.agents[agent], vm.command("dmesg -s effector", raw=True)[-1500:])
+    pem = re.search(r"-----BEGIN CERTIFICATE-----\r?\n.*?-----END CERTIFICATE-----", vm.command("tls cert"), re.S)[0].replace("\r", "")
+    device = hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
+    assert offer["certificate_sha256"] == device, (offer, device)
+    key_sha = hashlib.sha256(os.urandom(32)).hexdigest()
+    payload = {"command": "health", "run_as": "service", "session": "service", "timeout_seconds": 30}
+
+    def outcome(command_id):
+        until(f"EFFECTOR: {command_id}: direct_v1 ", 90)
+        limit = time.monotonic() + 30
+        while not server.operation(command_id) and time.monotonic() < limit:
+            time.sleep(1)
+        return server.operation(command_id)
+    wrong = server.queue_direct(agent, "exec", payload, {"peer": "10.0.2.2", "key_sha256": key_sha, "certificate_sha256": "00" * 32})
+    result = outcome(wrong)
+    assert result and result["status"] == "failed" and result["result"]["error"] == "direct_not_authorized", result
+    assert wrong not in server.direct_checks, "refused before asking the server"
+    right = server.queue_direct(agent, "exec", payload, {"peer": "10.0.2.2", "key_sha256": key_sha, "certificate_sha256": device})
+    result = outcome(right)
+    assert right in server.direct_checks, server.direct_checks
+    out = vm.command("dmesg -s effector", raw=True)
+    assert result and result["status"] == "failed" and result["result"]["error"] == "direct_unreachable_or_firewall", (result, out[-1500:])
+    require(out, f"EFFECTOR: {right}: LISTENING ON 10.0.2.15:46171 FOR 10.0.2.2 ALONE, 20 S AT MOST")
+    print(f"PASS: single-use LAN operations offered (750-EFF-0046): 10.0.2.15:46171 with the device certificate's SHA-256 "
+          f"{device[:16]}…; another pin refused direct_not_authorized before any listener; the device's pin asked the "
+          "server's authority and listened for 10.0.2.2 alone, unreached after 20 s", flush=True)
 
 
 def effector_actions_check(vm, server, agent, until, beats):
@@ -27452,6 +27642,9 @@ def main():
                 continue
             if suite == "effector":
                 effector_suite(args, disk)
+                continue
+            if suite == "effector-direct":
+                effector_direct_suite(args, disk)
                 continue
             if suite == "effector-live":
                 effector_live_suite(args, disk)

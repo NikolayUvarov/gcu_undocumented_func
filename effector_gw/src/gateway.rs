@@ -323,6 +323,11 @@ impl Gateway {
         badge == Badge::Session && self.policy.as_ref().is_some_and(|p| p.decide(Ask::Reboot).is_ok())
     }
 
+    /// Whether the policy says `direct on` (750-EFF-0046), for the session's offer: audits nothing, changes nothing.
+    pub fn direct_allowed(&self, badge: Badge) -> bool {
+        badge == Badge::Session && self.policy.as_ref().is_some_and(|p| p.decide(Ask::Direct).is_ok())
+    }
+
     /// The restart `reboot` admitted: `init` checks the owner's policy again and restarts the machine, or refuses.
     pub fn restart(&mut self, m: &mut dyn Machine, command: &str) -> Result<(), Fail> {
         let result = m.reboot();
