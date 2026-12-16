@@ -20805,7 +20805,7 @@ def effector_direct_suite(args, disk):
         begun = time.monotonic()
         status, headers, body = direct_request(port, pin, get_id, key, timeout=900)
         get_s = time.monotonic() - begun
-        assert status == 200 and headers.get("x-content-sha256") == digest and hashlib.sha256(body).hexdigest() == digest, (status, headers, len(body))
+        assert status == 200 and headers.get("x-content-sha256") == digest and hashlib.sha256(body).hexdigest() == digest, (status, headers, len(body), log()[-2000:])
         assert answered(get_id)["status"] == "completed"
         assert put_id not in server.uploads and get_id not in server.uploads and not any(k.endswith(put_id) for k in server.files), "file bytes on the server"
         # A wrong key: 403, the listener stays for the right one, and with none within 20 s the operation is unreached.
@@ -20818,6 +20818,7 @@ def effector_direct_suite(args, disk):
         server.revoke_direct(gone_id)
         assert answered(gone_id, 30)["result"]["error"] == "direct_cancelled_or_expired", server.operation(gone_id)
     finally:
+        (Path(tempfile.gettempdir()) / f"mind-core-effector-direct-{args.arch}.log").write_text(vm.log)
         vm.close()
         server.close()
     mib = len(big) / (1 << 20)
