@@ -540,3 +540,29 @@ The `--sd-wcn-touch-dsi-accel` boot image reads the PM6125 Gen2 events before st
 The battery symbol shows the gauge's percent. A question mark means no reading. The bolt reports external power. No setting on the charger or battery pack is changed. The panel blanks after eight seconds. Tap Power for another reading, or hold it for two seconds and release to boot. An already held key must be released first. Volume Down requests stock fastboot. When unplugged for 600 ms, the loader checks for released keys, verifies the PS_HOLD action and requests SYSTEM_OFF. On failure the phone stays in the indicator loop with manual startup available. The timer's event stream wakes WFE while waiting. The loader does not enter system suspend.
 
 Use the paired build and recovery procedure above. Test with `python3 -m unittest discover -s tools/jr510_uboot` and `bash tools/jr510_uboot/check-sd-autoboot.sh WORK`. The model checks the observed starts, key timing, PS_HOLD errors, cable bounce, the gauge reads and pixel bounds. Check the actual display, input, power loss, recovery and gauge on the handset separately.
+
+## One OTG host boot on the enrolled POCO C40 (100005-MOB-0074)
+
+Only the paired BOE and SC7A20 profile has this experimental choice. The
+role stays fixed for the session. The usual PC cable boot selects the
+Ethernet gadget. Battery-only charging and Volume Down recovery come first.
+
+With the phone off, connect a passive OTG adapter and a keyboard or mouse.
+Start the phone. During the three-second MIND countdown hold Volume Up
+until the OTG request appears, then release. The loader checks the adapter
+ID, PMIC cable state, SD7601AD2 identity, power status and faults. It only
+marks the host after verifying the PHY and boost. A refused request leaves
+USB unavailable for that boot. Look for the role in the MIND SD line.
+
+Keep the adapter in the phone during the test. Change devices on its
+downstream side. Test the direct keyboard and mouse separately, then both
+on an unpowered hub. Check typing, simultaneous motion and clicks, unplug,
+and a fresh attach. Record the hub and device speeds. Avoid a hub that
+feeds the phone. Shut down on battery and remove the adapter before
+returning to the PC cable. Runtime source shutdown on role change and
+resuming the gadget without a reboot are still open. Do not perform a
+pending agent update in host mode.
+
+Run `python3 -B test_sd_paired.py` for the power model and
+`check-sd-autoboot.sh WORK` for the compiled tree and MIND parser.
+A passing host model cannot establish electrical behaviour on the phone.

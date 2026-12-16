@@ -325,6 +325,17 @@ static int usb_vbus(bool on)
 	return ret;
 }
 
+#ifdef CONFIG_MIND_SD_WCN_ACCEL
+static int otg_pmic(int reg)
+{
+	struct udevice *pmic = pmic_slave("pmic@0");
+
+	return pmic ? pmic_reg_read(pmic, reg) : -ENODEV;
+}
+
+#include "sd_otg.h"
+#endif
+
 /* Binds the controller's node to the host or the gadget driver; both match "snps,dwc2", so it stays disabled. */
 static int usb_bind(bool host)
 {

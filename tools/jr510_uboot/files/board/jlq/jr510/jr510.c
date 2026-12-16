@@ -627,6 +627,12 @@ U_BOOT_CMD(mind_trial, 1, 0, do_mind_trial, "verify the bench card's root loader
 #include <fs.h>
 #include <part.h>
 #include "sd_tree.h"
+#ifdef CONFIG_MIND_SD_WCN_ACCEL
+#include "sd_host_tree.h"
+void mind_otg_sample(void);
+int mind_otg_boot(void);
+bool mind_otg_stop(void);
+#endif
 #ifdef CONFIG_MIND_SD_WCN
 #include "sd_radio.h"
 #include "sd_radio_tree.h"
@@ -785,7 +791,12 @@ int ft_board_setup(void *blob, struct bd_info *bd)
 	}
 #ifdef CONFIG_MIND_SD_AUTOBOOT
 	if (sd_handoff) {
+#ifdef CONFIG_MIND_SD_WCN_ACCEL
+		int role = -1;
+		bool ready = false;
+#else
 		bool ready = env_get_yesno("mind_sd_usb") == 1 && mind_usb_gadget_ready();
+#endif
 
 		sd_handoff = false;
 #ifdef CONFIG_MIND_SD_WCN
@@ -801,6 +812,12 @@ int ft_board_setup(void *blob, struct bd_info *bd)
 		} else if (modem_phase != WCN_OFF) {
 			reservation_error = true;
 		}
+#ifdef CONFIG_MIND_SD_WCN_ACCEL
+		if (!reservation_error && boot_seed.state == 2) {
+			role = mind_otg_boot();
+			ready = role == 0 && mind_usb_gadget_ready();
+		}
+#endif
 		ret = reservation_error || boot_seed.state != 2 ? -1 :
 #else
 		ret = reservation_error || boot_seed.state != 2 || modem_phase != WCN_OFF ? -1 :
@@ -810,13 +827,25 @@ int ft_board_setup(void *blob, struct bd_info *bd)
 		if (ret >= 0 && mind_touch_fixup(blob))
 			ret = -1;
 #endif
+#ifdef CONFIG_MIND_SD_WCN_ACCEL
+		if (ret == 0 && role == 1)
+			ret = sd_host_tree(blob) ? -1 : 2;
+#endif
 		if (ret < 0) {
 			printf("MIND SD: device tree handoff refused\n");
 			seed_wipe(&boot_seed, sizeof(boot_seed));
 		} else {
+#ifdef CONFIG_MIND_SD_WCN_ACCEL
+			printf("MIND SD: USB %s\n", ret == 2 ? "OTG host" : ret ? "PC gadget" : "off, local boot");
+#else
 			printf("MIND SD: USB gadget %s\n", ret ? "ready" : "unavailable, local boot");
+#endif
 			ret = seed_publish(&boot_seed, blob, set_live_seed);
 		}
+#ifdef CONFIG_MIND_SD_WCN_ACCEL
+		if (ret && !mind_otg_stop())
+			printf("MIND SD: OTG shutdown failed\n");
+#endif
 #ifdef CONFIG_MIND_SD_WCN
 		if (ret)
 			radio_drop();
@@ -1107,6 +1136,10 @@ static int do_mind_fastboot(struct cmd_tbl *cmdtp, int flag, int argc, char *con
 	struct udevice *pmic = mind_pmic();
 	int ret;
 
+#ifdef CONFIG_MIND_SD_WCN_ACCEL
+	if (!mind_otg_stop())
+		printf("MIND SD: OTG shutdown failed\n");
+#endif
 #ifdef CONFIG_MIND_SD_WCN
 	radio_drop();
 #endif
@@ -1135,6 +1168,9 @@ static int do_mind_countdown(struct cmd_tbl *cmdtp, int flag, int argc, char *co
 	ulong secs = argc > 1 ? dectoul(argv[1], NULL) : 30, start = get_timer(0), left, shown = ~0UL;
 	struct udevice *key = NULL;
 
+#ifdef CONFIG_MIND_SD_WCN_ACCEL
+	printf("MIND SD: hold Volume Up now for OTG, adapter attached\n");
+#endif
 	button_get_by_label("Volume Down", &key);
 	for (;;) {
 		left = secs - min(secs, get_timer(start) / 1000);
@@ -1148,6 +1184,9 @@ static int do_mind_countdown(struct cmd_tbl *cmdtp, int flag, int argc, char *co
 			printf("MIND: Volume Down\n");
 			return 0;
 		}
+#ifdef CONFIG_MIND_SD_WCN_ACCEL
+		mind_otg_sample();
+#endif
 		mdelay(100);
 	}
 }
