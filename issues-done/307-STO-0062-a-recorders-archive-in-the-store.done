@@ -117,6 +117,9 @@ Done on 2026-12-16, on `claude/relaxed-meitner-5bmhpz`.
 - `archive_host`: 11 of 11 passed.
 - The whole `store` suite on the tree of 75f0798e1: 40 checks passed on x86_64 and 45 on aarch64, none failed.
 - `archive_disk_check` alone: on 75f0798e1 and on eb282ecc8, on both architectures, passed each time.
+- **Returned from round r243d.** On a loaded machine, the check waited for an unpaced writer's log after that writer had ended, and the log never came back. Since a3cb1248d these three writers are checked from the store once all have ended. On a3cb1248d the check passed:
+  - alone, with the `wm` suite running beside it, on x86_64 and on aarch64;
+  - on x86_64, with one writer's log dropped on purpose.
 
 The figures of all of them are in recorder.md.
 
