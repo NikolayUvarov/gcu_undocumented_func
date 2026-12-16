@@ -1,8 +1,8 @@
 //! Where an input's time goes in `wm` (205-APP-0193). For each pass of wm's loop that read input: the longest the input
 //! can have waited before wm read it, the time from the read to its frame, the frame up to its pixels handed on, and the
 //! three together; each minute the median, the 95th percentile and the worst of each, the events read and the most in one
-//! pass, and the passes that had a background frame in them or just before. No keys and no contents are kept. No system
-//! calls: tests/wm_host.rs.
+//! pass, and the passes that had a background frame in them or just before; and the sleeps that ended late, as an input
+//! that came during one waited too. No keys and no contents are kept. No system calls: tests/wm_host.rs.
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -15,6 +15,10 @@ pub const KEPT: usize = 1024;
 
 /// A span's length before its line is due (ns).
 pub const SPAN_NS: u64 = 60_000_000_000;
+
+/// How far past the time asked a sleep ends before it counts as late (ns): the waiting stage leaves a sleep out, as an
+/// input ends it at once, so a wake that came late is counted apart.
+pub const LATE_NS: u64 = 10_000_000;
 
 /// One stage's times (ns): at most `KEPT` of them, every `stride`th of those seen, and the worst of all.
 #[derive(Clone, Debug, Default)]
@@ -83,10 +87,10 @@ impl Stamps {
     pub fn sleep(&mut self, ns: u64) { self.slept += ns; }
 }
 
-/// A span from `since` (ns): its passes with input, their events and the most in one, each stage's times, and the total
-/// of those with a background frame.
+/// A span from `since` (ns): its passes with input, their events and the most in one, each stage's times, the total of
+/// those with a background frame, and the sleeps that ended late with the most past the time asked (ns).
 #[derive(Clone, Debug, Default)]
-pub struct Latency { pub since: u64, pub passes: u64, pub events: u64, pub most: u32, stages: [Samples; 4], background: Samples }
+pub struct Latency { pub since: u64, pub passes: u64, pub events: u64, pub most: u32, stages: [Samples; 4], background: Samples, pub late: u64, pub late_worst: u64 }
 
 impl Latency {
     /// A span starting at `now` (ns).
@@ -100,6 +104,12 @@ impl Latency {
         (self.passes, self.events, self.most) = (self.passes + 1, self.events + pass.events as u64, self.most.max(pass.events));
     }
 
+    /// A sleep of `asked` that took `slept` (ns): late when it ended more than `LATE_NS` past the time asked.
+    pub fn slept(&mut self, asked: u64, slept: u64) {
+        let past = slept.saturating_sub(asked);
+        if past > LATE_NS { (self.late, self.late_worst) = (self.late + 1, self.late_worst.max(past)); }
+    }
+
     /// A stage's times: 0 to 3 as in `STAGES`.
     pub fn stage(&self, i: usize) -> &Samples { &self.stages[i] }
 
@@ -108,7 +118,8 @@ impl Latency {
 
     /// The span up to `now` (ns); None without a pass.
     /// `812 PASSES WITH 1430 EVENTS, AT MOST 9 IN ONE, IN 60.0 S; MS AS P50/P95/WORST: WAITING AT MOST 0.4/12.1/31.0, TO ITS FRAME
-    /// 0.1/0.3/2.0, ITS FRAME 0.8/3.2/9.9, IN ALL 1.6/15.0/38.2; 120 WITH A BACKGROUND FRAME IN OR JUST BEFORE THEM, IN ALL 9.0/16.1/38.2`
+    /// 0.1/0.3/2.0, ITS FRAME 0.8/3.2/9.9, IN ALL 1.6/15.0/38.2; 120 WITH A BACKGROUND FRAME IN OR JUST BEFORE THEM, IN ALL 9.0/16.1/38.2;
+    /// 3 SLEEPS ENDED OVER 10 MS LATE, AT MOST 412.0 MS`
     pub fn line(&self, now: u64) -> Option<String> {
         if self.passes == 0 { return None; }
         let wall = now.saturating_sub(self.since) / 100_000_000;
@@ -117,6 +128,11 @@ impl Latency {
         match self.background.seen() {
             0 => line.push_str(" NONE WITH A BACKGROUND FRAME IN OR JUST BEFORE THEM"),
             n => line.push_str(&format!(" {} WITH A BACKGROUND FRAME IN OR JUST BEFORE THEM, IN ALL {}", n, self.background.text())),
+        }
+        let (ms, t) = (LATE_NS / 1_000_000, self.late_worst / 100_000);
+        match self.late {
+            0 => line.push_str(&format!("; NO SLEEP ENDED OVER {} MS LATE", ms)),
+            n => line.push_str(&format!("; {} SLEEP{} ENDED OVER {} MS LATE, AT MOST {}.{} MS", n, if n == 1 { "" } else { "S" }, ms, t / 10, t % 10)),
         }
         Some(line)
     }

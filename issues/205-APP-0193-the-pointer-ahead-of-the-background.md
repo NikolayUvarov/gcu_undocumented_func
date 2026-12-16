@@ -54,7 +54,7 @@ So a delayed report from the receiver, an old input queue, a busy compositor and
   - Host test: `an_inputs_time_to_its_frame_a_minute_at_a_time` in `tests/wm_host.rs` (percentiles, the bound on samples, the wait's bound, the line).
   - `wm` builds for x86-64 and aarch64 without warnings.
   - Not yet: the QEMU numbers (step 3), the fix (step 4).
-- **2026-12-16, step 3's suite.** `tests/qemu_smoke.py --suites latency`: the loader asked for `--latency-mode` (3440x1440 by default) through QEMU's VGA, two cases (a static desktop, Showcase at 20 frames a second with `wm reef`), a mouse move of 8 pixels every 20 ms for `--latency-seconds` (62), wm's line and its CPU time from `stat`. The moving preview is not in it yet. No numbers yet: the run waits for a free machine.
+- **2026-12-16, step 3's suite.** `tests/qemu_smoke.py --suites latency`: the loader asked for `--latency-mode` (3440x1440 by default) through QEMU's VGA, two cases (a static desktop, Showcase at 20 frames a second with `wm reef`), a mouse move of 8 pixels every 20 ms for `--latency-seconds` (62), wm's line and its CPU time from `stat`. The moving preview is not in it yet.
 - **2026-12-16, step 4: the fix, in code.** [`wm/src/bands.rs`](../wm/src/bands.rs) and `wm/src/main.rs`:
   - a move read with nothing else is drawn at once, before the rest of the pass and the background's frame;
   - between the scene and its pixels, and between bands of rows of the pixels (16 bands at most, two rows at least), wm reads the input that came and draws a move at once. The pointer is taken off only while a band under it is drawn, so the aquarium's kept cells stay right;
@@ -63,6 +63,21 @@ So a delayed report from the receiver, an old input queue, a busy compositor and
   - Host test: `the_background_in_bands_and_the_pointer_between_them` (bands, a move during a 60 ms frame drawn within one 4 ms band, a burst of keys, buttons, a release and the wheel kept in order, the bound on what is kept).
   - `wm` builds for x86-64 and aarch64 without warnings; the wm host tests pass (72).
   - Not yet: QEMU before and after, the wm and reef suites on both architectures.
+- **2026-12-16, step 3's numbers, before and after step 4.** QEMU (TCG, x86-64, 4 vCPUs, in this session's container), `--suites latency` at 3440 × 1440 through QEMU's VGA, a move of 8 pixels every 20 ms for 62 s in each case, 3100 moves. "Before" is the same tree (0770ef2d9's code) with step 4's commit 55054b974 reverted in a scratch worktree; "after" is the branch as it is. Times in ms as p50/p95/worst, from `[WM] INPUT TO PRESENT`:
+
+  | Case | | Waiting at most | To its frame | Its frame | In all | wm's CPU |
+  |---|---|---|---|---|---|---|
+  | Static desktop | before | 0.1/1.1/44.9 | 0.2/1.0/45.0 | 0.2/0.6/2.8 | 0.7/2.1/59.0 | 3 % |
+  | | after | 0.1/1.1/71.9 | 0.1/0.5/3.0 | 0.2/0.5/5.8 | 0.7/1.6/72.5 | 3 % |
+  | Showcase at 20 frames a second | before | 105.6/224.2/558.5 | 44.7/110.2/351.9 | 48.2/136.1/522.5 | 217.9/422.0/937.7 | 48 % |
+  | | after | 4.1/87.4/957.8 | 0.0/0.0/77.4 | 0.0/0.3/25.8 | 4.2/88.0/957.9 | 56 % |
+
+  - Under Showcase a move now waits for a band, not a frame: the median from 218 to 4 ms, the 95th percentile from 422 to 88 ms. wm passes the loop three times as often (1494 passes against 468) and takes 8 points more of a CPU.
+  - The worst stays near a second in both, all of it before wm reads the move. Under TCG that is likely a band or a whole pass the emulator stalls in, not something a board shows; the trace on the board will tell (MC-12.1).
+  - The static desktop is the same within the noise of one run each.
+  - QEMU's numbers, not the A733's: TCG emulates the CPU, so the costs of drawing are far from the board's.
+  - Not yet: the moving preview (the camera's window) as a third case; the board through MOB; the wm and reef suites on aarch64.
+  - The wm suite passes on x86-64 with step 4 (QEMU TCG, this container, 2026-12-16, at 0770ef2d9: 21 checks).
 
 ## Related
 

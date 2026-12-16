@@ -25098,21 +25098,27 @@ def reef_check(args, disk):
 # 205-APP-0193: the stages of `[WM] INPUT TO PRESENT`, each as p50/p95/worst in ms.
 INPUT_TO_PRESENT = (r"\[WM\] INPUT TO PRESENT: (\d+) PASSES WITH (\d+) EVENTS, AT MOST (\d+) IN ONE, IN (\d+\.\d) S; MS AS P50/P95/WORST: "
                     r"WAITING AT MOST ([\d./]+), TO ITS FRAME ([\d./]+), ITS FRAME ([\d./]+), IN ALL ([\d./]+); "
-                    r"(?:NONE WITH A BACKGROUND FRAME IN OR JUST BEFORE THEM|(\d+) WITH A BACKGROUND FRAME IN OR JUST BEFORE THEM, IN ALL ([\d./]+))")
+                    r"(?:NONE WITH A BACKGROUND FRAME IN OR JUST BEFORE THEM|(\d+) WITH A BACKGROUND FRAME IN OR JUST BEFORE THEM, IN ALL ([\d./]+)); "
+                    r"(?:NO SLEEP ENDED OVER (\d+) MS LATE|(\d+) SLEEPS? ENDED OVER (\d+) MS LATE, AT MOST ([\d.]+) MS)")
 
 
 def latency_check(args, disk):
     """205-APP-0193: where a pointer move's time goes in wm, at the screen size --latency-mode (3440x1440, 430 x 90 cells,
-    as the A733's monitor) on x86. Two cases, each wm on its own: a static desktop (no background) and Showcase at 20
-    frames a second (`wm reef`). In each, after wm is ready, QEMU's mouse moves 8 pixels every 20 ms round a square for
+    as the A733's monitor) on x86. Three cases, each wm on its own: a static desktop (no background), Showcase at 20
+    frames a second (`wm reef`), and a moving preview (camera's window on the synthetic source, started from wm's run
+    line, at 10 frames a second). In each, after wm is ready, QEMU's mouse moves 8 pixels every 20 ms round a square for
     --latency-seconds; wm's minute line gives each stage's p50, p95 and worst, and the shell's `stat` wm's CPU time over
-    the moves. The numbers are this host's and this QEMU's, printed as such (MC-12.1); the checks hold that every move
-    was read, none waited without bound, and the line came."""
+    the moves; then `ps`'s CPUs of wm, the compositor and the camera's tasks, and the kernel's late timed waits
+    (000-KRN-0276), which tell a wake that came late from wm's own time. The numbers are this host's and this QEMU's,
+    printed as such (MC-12.1); the checks hold that every move was read, a move was drawn before its frame (the 95th
+    percentile), none waited without bound, and the line came."""
     width, height = (int(v) for v in args.latency_mode.split("x"))
     extra = ["-vga", "none", "-device", f"VGA,xres={width},yres={height},vgamem_mb=64"]
-    cases = (("static desktop", "wm\n"), ("Showcase at 20 frames a second", f"wm reef {int(args.latency_seconds) + 30} aquarium-motion=showcase aquarium-fps=20\n"))
+    cases = (("static desktop", "wm\n", None), ("Showcase at 20 frames a second", f"wm reef {int(args.latency_seconds) + 30} aquarium-motion=showcase aquarium-fps=20\n", None),
+             ("a moving preview", "wm\n", "camera"))
     results = []
-    for name, command in cases:
+    for name, command, start in cases:
+        slug = re.sub(r"\W+", "-", name.lower())
         vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=extra)
         try:
             screen = re.search(r"\[COMPOSITOR\] SCREEN (\d+X\d+), STRIDE", vm.command("dmesg -s compositor", raw=True))
@@ -25121,18 +25127,32 @@ def latency_check(args, disk):
             vm.send(command)
             out = vm.expect("[WM] READY", timeout=180)
             pid = int(re.search(r"STARTED PID=(\d+) NAME=wm FOREGROUND", out)[1])
+            if start:  # typed in wm's run line, as a user starts it
+                begun = len(vm.log)
+                for key in ("alt-r", *start, "ret"):
+                    vm.hmp(f"sendkey {key}")
+                vm.serial(enter=False)
+                vm.logged('PIXELS 320X240 "camera 1/1: test pattern, 320x240 at 10/s', begun, timeout=120)  # its lines go to its window
             time.sleep(3)
-            def cpu():
+            def cpu(after=False):
                 vm.background(pid)
                 said = vm.command(f"stat {pid}")
                 times = re.search(r"RUN_MS=(\d+) AGE_MS=(\d+)", said)
                 assert times, said
                 run, age = int(times[1]), int(times[2])
+                # After the moves: the CPU each busy task is on, and the kernel's late timed waits (000-KRN-0276) of the
+                # minutes reported so far, to tell wm's own time from a wake it waited for; as the guest wrote them.
+                seen = None
+                if after:
+                    at = len(vm.log)
+                    vm.command("ps")
+                    vm.command("dmesg -s kernel", raw=True)
+                    seen = ANSI.sub("", vm.log[at:]).replace("\r", "")
                 vm.send(f"fg {pid}\n")
                 vm.expect(f"FOREGROUND PID={pid}")
                 time.sleep(1)
-                return run, age
-            run0, age0 = cpu()
+                return run, age, seen
+            run0, age0, _ = cpu()
             since = len(vm.log)
             square, sent, begun = [(8, 0)] * 25 + [(0, 8)] * 25 + [(-8, 0)] * 25 + [(0, -8)] * 25, 0, time.monotonic()
             while time.monotonic() - begun < args.latency_seconds:
@@ -25140,25 +25160,39 @@ def latency_check(args, disk):
                 vm.qmp("input-send-event", events=[{"type": "rel", "data": {"axis": "x", "value": dx}}, {"type": "rel", "data": {"axis": "y", "value": dy}}])
                 sent += 1
                 time.sleep(max(0, begun + sent * .02 - time.monotonic()))
-            run1, age1 = cpu()
+            run1, age1, seen = cpu(after=True)
+            places = ", ".join(f"{t[1]} (PID {t[0]}) on CPU {t[2]}" for t in re.findall(r"^(\d+) (\S+) \S+ (?:FG|BG) (\d+) ", seen, re.M)
+                               if t[1] in ("wm", "compositor", "camera", "video_gw"))
+            # A kernel line the console wrapped is joined again: each piece after the first starts with its stamp.
+            kernel = re.sub(r"\n\[ *\d+\.\d+\] kernel\(\d+\) (?!MIND CORE KERNEL)", "", seen)
+            late = re.findall(r"MIND CORE KERNEL: (TIMED WAITS IN MINUTE \d+: .*?WITHOUT A SELECT)", kernel)
             vm.logged("[WM] INPUT TO PRESENT: ", since, timeout=90)
             log = to_ordinal(ANSI.sub("", vm.log[mark:]).replace("\r", ""))
             lines = re.findall(INPUT_TO_PRESENT, log)
             assert lines, log[-3000:]
-            cells = re.search(r"\[WM\] SCALE \d+%(?: \(AUTO\))?: CELLS OF \d+X\d+ PIXELS, (\d+X\d+) OF THEM", log)
-            vm.keep(f"latency-{name.split()[0].lower()}", vm.screenshot())
+            cells = re.search(r"\[WM\] READY (\d+X\d+) WINDOWS", log)
+            vm.keep(f"latency-{slug}", vm.screenshot())
         finally:
             vm.close()
+            (Path(tempfile.gettempdir()) / f"mind-core-latency-{slug}.log").write_text(vm.log)  # wm's phases beside its trace
         line = max(lines, key=lambda l: int(l[0]))  # the minute with the moves
-        results.append((name, screen[1], cells[1] if cells else "?", sent, line, (run1 - run0) / max(age1 - age0, 1)))
-        assert int(line[1]) > 0 and float(line[4].split("/")[2]) < 1000, line
+        results.append((name, screen[1], cells[1] if cells else "?", sent, line, (run1 - run0) / max(age1 - age0, 1), places, late))
     print(f"LATENCY: QEMU for {args.arch}, {args.cpus} CPUs, on {platform.node()}, {platform.processor() or platform.machine()}; "
           "a move every 20 ms; ms as p50/p95/worst", flush=True)
-    print("LATENCY: case                            screen     cells   moves  passes  events  most  waiting at most  to its frame  its frame        in all           with a background frame  wm CPU", flush=True)
-    for name, size, cells, sent, l, share in results:
+    print("LATENCY: case                            screen     cells   moves  passes  events  most  waiting at most  to its frame  its frame        in all           with a background frame  wm CPU  sleeps ended late", flush=True)
+    for name, size, cells, sent, l, share, _, _ in results:
         background = f"{l[8]}: {l[9]}" if l[8] else "none"
-        print(f"LATENCY: {name:30}  {size:9}  {cells:6}  {sent:5}  {l[0]:6}  {l[1]:6}  {l[2]:4}  {l[4]:15}  {l[5]:12}  {l[6]:15}  {l[7]:15}  {background:23}  {share:5.0%}", flush=True)
-    print(f"PASS: wm's input to present (205-APP-0193) at {results[0][1]}: " + "; ".join(f"{n}, {l[7]} ms in all (p50/p95/worst), wm {share:.0%} of a CPU" for n, _, _, _, l, share in results), flush=True)
+        late = f"{l[11]}, at most {l[13]} ms" if l[11] else "none"
+        print(f"LATENCY: {name:30}  {size:9}  {cells:6}  {sent:5}  {l[0]:6}  {l[1]:6}  {l[2]:4}  {l[4]:15}  {l[5]:12}  {l[6]:15}  {l[7]:15}  {background:23}  {share:5.0%}  {late}", flush=True)
+    for name, *_, places, late in results:
+        print(f"LATENCY: {name}: {places}; the kernel's late timed waits by minute since boot: {' | '.join(late) if late else 'none reported yet'}", flush=True)
+    # Every move read; a move drawn at once or between the background's bands, not after its frame (step 4: Showcase's 95th
+    # percentile to its frame was 110 ms before it, 0 after); and none kept without bound. Under TCG the kernel woke wm up
+    # to 0.7 s late in a minute (its line above) and a pass took up to 1.7 s, so the bound is a hang's. After the table.
+    for name, _, _, _, line, *_ in results:
+        waiting, to_frame = ([float(v) for v in line[k].split("/")] for k in (4, 5))
+        assert int(line[1]) > 0 and to_frame[1] < 20 and waiting[2] < 5000, (name, line)
+    print(f"PASS: wm's input to present (205-APP-0193) at {results[0][1]}: " + "; ".join(f"{n}, {l[7]} ms in all (p50/p95/worst), wm {share:.0%} of a CPU" for n, _, _, _, l, share, _, _ in results), flush=True)
 
 def display_suite(args, disk):
     # Colours are right on every QEMU display adapter: the compositor converts to the framebuffer's pixel format.
@@ -27535,6 +27569,8 @@ def main():
                 (disk / "video/synthetic").write_bytes(b"the video gateway's test pattern stands in for a camera\n")
             if suite == "latency":  # the screen asked of the loader, no background but the reef runs' (205-APP-0193)
                 (disk / "data").mkdir(exist_ok=True)
+                (disk / "video").mkdir(exist_ok=True)  # the moving preview's source: the video gateway's test pattern
+                (disk / "video/synthetic").write_text("the video gateway's test pattern stands in for a camera\n")
                 (disk / "data/displays.txt").write_text(f"mode first {args.latency_mode}\n")
                 (disk / "data/wm.conf").write_text("background = none; scale = 100; aquarium-seed = 2026" + REEF_SHOWCASE)
             if suite == "reef":  # the screen and the reef it measures (000-APP-0171), the fish's intelligence as asked (000-APP-0174)

@@ -1953,6 +1953,8 @@ fn main(info: &'static BootInfo) {
         let slept = waited.elapsed();
         spans.add(Phase::Waiting, slept);
         stamps.sleep(slept);
+        // A wake that came late: the waiting stage leaves the sleep out (205-APP-0193).
+        if wait > 0 { latency.slept(wait as u64 * 1_000_000, slept); }
         spans.asked(wait);
     }
 }
