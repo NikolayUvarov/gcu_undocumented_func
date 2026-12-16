@@ -69,6 +69,14 @@ The operator confirmed two visible desktop starts separated by logout. The shell
 
 Restore the six-second observation window. Test whether servicing GLINK and modem storage after an acknowledged diagnostic STOP affects the blackout seen on 16. Do not relaunch the radio or use a rejected power report to transmit. Compare the camera against panel samples and any modem service exit.
 
+### Passive survey and modem lifetime on 19 (2026-12-16 UTC)
+
+The phone confirmed A 19, BOOT0 sequence 47, B 18 fallback. Effector reported completion via USB at 03:54:53 UTC. W4 at 8.908 s, eight BSS at 15.597 s, START MAC/PDEV and TPC PDEV both zero. The refused ZeroTail reply, statistics HalfDbm(10), STOP true and modem-only service were logged at 15.725 s. The camera still went from text at 03:54:41 to dark at 03:54:43. No intervening Power event or WCN process exit. The DSI power, mode, video, FIFO and PHY samples at 24 and 32 seconds matched. Keeping the modem service did not prevent the loss.
+
+Release d3d73ffd3 (fast-test 661f73350) passed 290 host and 38 boot checks, eight compiled device tree combinations, the signed slot check, four-CPU AArch64 normal QEMU, AAVMF 18 to 19 with separate unconfirmed and changed WCN payload fallback cases and fsck. The kernel count exceeded the recorded budget by 118 on this revision. Incorporating KRN's published 33045c63e in e12dde41e (fast-test 0882fc084) changed only the budget file and the size check passed at 9023/9023.
+
+Add a signed panel control check for the same enrolled loader with USB and no WCN start in the enrolled slot. The default Live survey remains separate. This tests whether a usable fallback can be maintained without a modem startup timeout. It cannot identify the cause of the blackout by itself.
+
 ## Related
 
 [Touch](100005-MOB-0043-poco-c40-wm-at-start-and-touch.md), [station service](100005-MOB-0065-poco-station-service.md), [WCN init](100005-KRN-0383-poco-wcn-init.md), [independent boot](../issues-done/100005-MOB-0063-poco-independent-boot.done).
