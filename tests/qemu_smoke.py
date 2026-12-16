@@ -546,6 +546,46 @@ def screen_text(vm, cell=(8, 16)):
     return lines
 
 
+def stroke_weights(vm, cell=(12, 24), lines=None):
+    """Every one-pixel stroke of the text on the screen at `cell` (in the text rows `lines`, or all), as (its font column, its weight across its width in
+    screen pixels): a lit font pixel with no lit neighbour in its row, weighed in a screen row wholly inside its font row
+    by each pixel's share between the cell's two colours (100005-KRN-0391's coverage; nearest-pixel stretching to
+    12 × 24 gave 2 at even columns and 1 at odd ones)."""
+    lookup = glyph_lookup()
+    _, size, _, pixels = vm.screenshot().split(b"\n", 3)
+    width, height = map(int, size.split())
+    cw, ch = cell
+    x0, y0 = width % cw // 2, height % ch // 2
+    xs, ys = [(c * cw + 7) // 8 for c in range(8)], [(r * ch + 15) // 16 for r in range(16)]
+    at = lambda x, y: pixels[(y * width + x) * 3:(y * width + x) * 3 + 3]
+    found = []
+    for cy in range(height // ch) if lines is None else lines:
+        for cx in range(width // cw):
+            left, top = x0 + cx * cw, y0 + cy * ch
+            rows = [[at(left + xs[c], top + ys[r]) for c in range(8)] for r in range(16)]
+            colours = {p for row in rows for p in row}
+            if len(colours) != 2:
+                continue
+            for fg in colours:
+                bits = tuple(sum(0x80 >> c for c in range(8) if row[c] == fg) for row in rows)
+                if lookup.get(bits) is not None:
+                    break
+            else:
+                continue
+            bg = (colours - {fg}).pop()
+            k = max(range(3), key=lambda i: abs(fg[i] - bg[i]))
+            if abs(fg[k] - bg[k]) < 64:
+                continue
+            for r, row in enumerate(bits):
+                for c in range(8):
+                    lit = lambda n: 0 <= n < 8 and row & (0x80 >> n)
+                    if not lit(c) or lit(c - 1) or lit(c + 1):
+                        continue
+                    span = range(c * cw // 8, -(-(c + 1) * cw // 8))
+                    found.append((c, sum((at(left + x, top + ys[r])[k] - bg[k]) / (fg[k] - bg[k]) for x in span)))
+    return found
+
+
 def check_text16(vm, x, y, text, color, background):
     """The screen shows `text` in the 8x16 font at (x, y), pixel for pixel."""
     glyphs = font16()
@@ -2129,11 +2169,34 @@ def faces_check(vm):
     assert out.find("[FACES] THE WINDOW FACE SHOWS STATE 1") > first, out
     assert out.find("[FACES] THE TEXT FACE SHOWS STATE 2") > second.start(), out
     ended = re.search(r"\[FACES\] ENDED AFTER 8 S: STATE 2: STOPPED, FRAME (\d+)", out)
-    assert ended and ended[1] == second[1], out
-    # The faces end when they find the owner gone: `ps` lists none of them a moment later.
+    if not ended:  # the prompt came back before the owner's end (seen once on the i9): what the owner said after it
+        started = re.search(r"STARTED PID=(\d+) NAME=faces FOREGROUND", out)
+        time.sleep(5)
+        raise AssertionError(("the prompt before the owner's end", out, vm.command(f"logs {started[1]}") if started else "", vm.command("ps")))
+    assert ended[1] == second[1], out
+    # The faces end when they find the owner gone: `ps` lists none of them a moment later. `ps`' rows give real PIDs,
+    # which the harness does not count from its base as it does "PID n".
     time.sleep(2.5)
     rows = vm.command("ps")
-    assert not any(re.search(rf"^\s*{pid}\s", rows, re.M) for pid in pids.values()), rows
+    real = lambda ordinals: {str(int(pid) + BASE) for pid in ordinals}
+    left = set(re.findall(r"^[ \t]*(\d+)[ \t]", rows, re.M)) & real(pids.values())
+    assert not left, (pids, BASE, sorted(left), rows)
+    # The owner hears each face end, through the loader's watch (loader 1.11): a killed face is named, and with none
+    # left the owner ends.
+    started = re.search(r"PID=(\d+) NAME=faces BACKGROUND", vm.command("run faces --view both 60 &"))
+    assert started, "faces did not start in the background"
+    owner = started[1]
+    text = logs_until(vm, owner, "[FACES] WINDOW FACE STARTED")
+    faces = dict(re.findall(r"\[FACES\] (TEXT|WINDOW) FACE STARTED, PID (\d+), IN A WINDOW", text))
+    assert set(faces) == {"TEXT", "WINDOW"}, text
+    require(vm.command(f"kill {faces['TEXT']}"), f"KILLED PID={faces['TEXT']}")
+    logs_until(vm, owner, "[FACES] THE TEXT FACE ENDED")
+    require(vm.command(f"kill {faces['WINDOW']}"), f"KILLED PID={faces['WINDOW']}")
+    logs_until(vm, owner, "[FACES] NO FACE LEFT, STATE 0: STOPPED, FRAME 0; ENDING")
+    time.sleep(1)
+    rows = vm.command("ps")
+    left = set(re.findall(r"^[ \t]*(\d+)[ \t]", rows, re.M)) & real({owner, *faces.values()})
+    assert not left, (owner, faces, BASE, sorted(left), rows)
     # No --view: data/faces.conf names it; none starts no face and says the state each second.
     vm.command("write data/faces.conf view = none")
     out = vm.command("faces 3", timeout=30)
@@ -2143,8 +2206,9 @@ def faces_check(vm):
     vm.command("rm data/faces.conf")
     print(f"PASS: faces (205-APP-0195): one state, two faces: the text face (PID {pids['TEXT']}) and the window face (PID "
           f"{pids['WINDOW']}) started by the owner, each a client of its endpoint; each changed the state once and showed "
-          f"the other's change; {second[1]} frames counted while it recorded; the faces ended with the owner; the view "
-          "taken from data/faces.conf when not given", flush=True)
+          f"the other's change; {second[1]} frames counted while it recorded; the faces ended with the owner; each face "
+          "killed was named by the owner, which ended with none left; the view taken from data/faces.conf when not given",
+          flush=True)
 
 
 def msh_check(vm):
@@ -9632,7 +9696,7 @@ def camera_segments_files(mtype, segmented, tone=False):
     print(f"PASS: camera's segments: {segmented['said'][0]}; {segmented['said'][1]}; {segmented['said'][2]}; after a kill {segmented['said'][3]}; on the host the list's "
           f"3 segments of 10 frames and {rate} samples each, the picture at 1.5 s the segment's JPEG"
           f"{f' as ffmpeg decodes it (mean difference {apart:.2f} of 255)' if apart is not None else ''}, the export the segments' own bytes"
-          f"{f', the tone heard for {heard:.2f} s across the segments, {quiet * 1000 / rate:.1f} ms silent' if tone else ''}", flush=True)
+          f"{f', the tone heard for {heard:.2f} s across the segments, {quiet * 1000 / rate:.1f} ms silent' if tone and shutil.which('ffmpeg') and shutil.which('ffprobe') else ', the tone not measured (no ffmpeg on this host)' if tone else ''}", flush=True)
 
 
 def camera_sound_files(mtype, sound, tone=False):
@@ -9737,10 +9801,10 @@ def cameras_suite(args):
             vm.close()
         if sound:
             part = f"{image}@@{start * 512}"
-            read = lambda name: subprocess.run(["mtype", "-i", part, f"::/{name}"], env=MTOOLS_ENV, capture_output=True).stdout
-            camera_sound_files(read, sound, bool(tone))
+            from_disk = lambda name: subprocess.run(["mtype", "-i", part, f"::/{name}"], env=MTOOLS_ENV, capture_output=True).stdout
+            camera_sound_files(from_disk, sound, bool(tone))
             if segmented:
-                camera_segments_files(read, segmented, bool(tone))
+                camera_segments_files(from_disk, segmented, bool(tone))
     print(f"PASS: cameras: two test patterns listed; one read for 15 s ({got[1]} frames) while the other was read for 3 s ({read[1]} frames), "
           f"each its own pattern; the camera a program holds is busy for another, a third camera not found{programs} (158-DRV-0082); "
           f"a pattern's 3 modes listed and each opened in turn ({stepped}), `opened` naming the mode (158-DRV-0083)"
@@ -24136,12 +24200,19 @@ def wm_suite(vm):
         else:
             raise AssertionError(rows)
         assert len(rows) == 33 and len(rows[0]) == 106, (len(rows), len(rows[0]))
+        # 100005-KRN-0391 seen in wm: in the top bar and Settings' Scale row, a one-pixel stroke weighs 1.5 screen
+        # pixels across, at an even font column and an odd one alike (nearest-pixel stretching gave 2 and 1).
+        weights = stroke_weights(vm, (12, 24), [0] + [i for i, row in enumerate(rows) if canon("Scale       < 150% >") in row])
+        even, odd = [w for c, w in weights if c % 2 == 0], [w for c, w in weights if c % 2]
+        uneven = [(c, round(w, 2)) for c, w in weights if abs(w - 1.5) > .12]
+        assert len(even) >= 20 and len(odd) >= 20 and not uneven, (len(even), len(odd), uneven[:20])
         keys("left", text="[WM] SCALE 100%: CELLS OF 8X16 PIXELS, 160X50 OF THEM")
         keys("left", text=f"; scale = auto; pointer = auto; pointer-colour = white; {LAST_KEYS}; SAVED")
         screen_has("Scale       < auto (100%) >")
         print("PASS: wm scale: auto gives 100% on 1280 × 800; Settings' screen page set 150% (12 × 24 cells, 106 × 33 of "
               "them, the frames in the same share of the screen, the text read at that cell, kept in data/wm.conf), then "
-              "100% and auto again", flush=True)
+              f"100% and auto again; at 150% {len(even)} one-pixel strokes at even font columns and {len(odd)} at odd ones "
+              f"each weigh 1.5 pixels across ({min(even + odd):.2f} to {max(even + odd):.2f}, 100005-KRN-0391)", flush=True)
         # The pointer's rows: 200% and yellow, drawn so where the mouse moved it; then auto and white again.
         require("".join(seen), "[WM] POINTER SIZE 100% (AUTO): 8X12 PIXELS, WHITE")
         keys("down", text="SETTINGS=Screen:Pointer")

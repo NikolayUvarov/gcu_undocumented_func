@@ -563,32 +563,35 @@ impl<'a> Recording<'a> {
         match self.parts.last_mut() { Some(part) => part.put(false, data), None => Err(format!("{}: no file open", self.path)) }
     }
 
-    // Where part `i`'s sound ends, in samples of the whole recording: where the next part's first frame begins.
+    // Where part `i`'s sound ends, in samples of the whole recording: where the next part's first frame begins, the
+    // last segment's included, which the sound can reach before its frames do.
     fn sound_end(&self, i: usize) -> u64 {
-        match (self.parts.get(i + 1), &self.capture) {
-            (Some(next), Some(capture)) => segments::sample_of(next.first_frame, capture.rate, self.shape.rate as u32),
-            _ => u64::MAX,
-        }
+        let next = match (self.parts.get(i + 1), self.parts.get(i), self.segment) {
+            (Some(next), _, _) => next.first_frame,
+            (None, Some(last), Some(n)) => last.first_frame + n as u64,
+            _ => return u64::MAX,
+        };
+        self.capture.as_ref().map_or(u64::MAX, |capture| segments::sample_of(next, capture.rate, self.shape.rate as u32))
     }
 
     // What the microphone gave since the last read: each open file gets the samples of its own frames' time, one chunk
-    // a read.
+    // a read; samples past the last open segment wait for the next one.
     fn sound(&mut self, first_us: u64, fps: u8) -> Result<(), String> {
         let total = self.total;
         let Some(capture) = self.capture.as_mut() else { return Ok(()) };
         capture.gather(first_us, total, fps)?;
         if capture.pcm.is_empty() { return Ok(()); }
         let pcm = core::mem::take(&mut capture.pcm);
-        // The samples gathered are the last ones written: where the first of them is in the whole recording.
-        let mut at = capture.blocks.written - (pcm.len() / 4) as u64;
-        let (mut rest, mut chunks) = (&pcm[..], 0);
-        for i in 0..self.parts.len() {
-            let take = (self.sound_end(i).saturating_sub(at).min(rest.len() as u64 / 4) * 4) as usize;
+        // The samples held are the last ones written: where the first of them is in the whole recording.
+        let at = capture.blocks.written - (pcm.len() / 4) as u64;
+        let ends: Vec<u64> = (0..self.parts.len()).map(|i| self.sound_end(i)).collect();
+        let (mut used, mut chunks) = (0, 0);
+        for (i, take) in segments::shares(at, (pcm.len() / 4) as u64, &ends).into_iter().enumerate() {
             if take == 0 { continue; }
-            self.parts[i].put(true, &rest[..take])?;
-            (rest, at, chunks) = (&rest[take..], at + take as u64 / 4, chunks + 1);
+            self.parts[i].put(true, &pcm[used..used + take as usize * 4])?;
+            (used, chunks) = (used + take as usize * 4, chunks + 1);
         }
-        if let Some(capture) = self.capture.as_mut() { capture.chunks += chunks; capture.pcm = pcm; capture.pcm.clear(); }
+        if let Some(capture) = self.capture.as_mut() { capture.chunks += chunks; capture.pcm = pcm; capture.pcm.drain(..used); }
         self.settle()
     }
 

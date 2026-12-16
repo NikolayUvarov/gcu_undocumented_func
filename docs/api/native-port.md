@@ -53,7 +53,7 @@ In the console, Esc or Ctrl+C stops it. Started with `run skeleton &`, it is sto
   - the firmware's variables and the store's recovery client are lent only after a question to the user, asked every time.
 - **Started from an `msh` script**, a program gets only the grants the script's `requires:` line names. A script with no `requires:` line runs with the session's authority. `data/skeleton.msh` in the shell suite names only `log`, so `skeleton` gets neither the system information nor the network.
 
-The grants each kind of program gets (step 4 of the issue) are not tabulated here yet.
+What a program can pass on of its grants, to a second program or to a worker, is in [Grants passed on](#grants-passed-on-a-second-program-and-a-worker-step-4) below.
 
 ### How it is stopped
 
@@ -62,6 +62,55 @@ The grants each kind of program gets (step 4 of the issue) are not tabulated her
 **Not there today: a stop with notice.** A program cannot ask for time to finish a file or close a stream before it ends. A port that writes files must keep each write safe to cut off: a journal, or a file renamed into place once it is complete.
 
 The console's keys and `kill` are the shell's, so a stop with notice is APP's to propose. It would need a new interface between the shell and the program. It is recorded in [205-APP-0195](../../issues/205-APP-0195-the-native-recorders-integration-checks.md) and not designed yet.
+
+## Grants passed on: a second program and a worker (step 4)
+
+A recorder may split its work in two ways.
+
+- **A second program,** started through the loader as the shell starts one: `loader::begin`, then `loader::grant` for each slot passed, then `loader::commit`. `skeleton --pass` does this.
+  - Any program may start one.
+  - It passes only copies of capabilities it holds, into the 24 launch slots. Nothing else reaches the second program, whatever its request note asks.
+- **A worker** (`mind::process::start_worker`, the system call `WORKER_START`): a copy of the same program on another CPU, in an address space of its own. It holds exactly the capabilities passed to it.
+  - Only a program the owner names in `data/memory.conf` may start workers: the loader then starts it with `SPAWN_WORKERS`.
+  - At most one live worker per online CPU, and two on a machine with one CPU.
+  - A worker ends when its creator ends.
+
+What each grant does when it is passed on, read from the services' code at this revision:
+
+| Grant | The shell lends it | A copy passed on | It ends | Checked in QEMU |
+|---|---|---|---|---|
+| System information (`SLOT_SYSINFO`) | to a program that asks for it (`REQUEST_SYSINFO`) | answers the second program or the worker as it answers the first | with the holder | the shell suite's `skeleton --pass`: lent to the second program, which reads it |
+| Network (`SLOT_NETWORK`) | through the policy broker, as a grant bound to the program's PID; refused (`NoPolicy`) where the policy names no such program. `wm` cannot lend it, so such a program starts in the shell's window | works while the program it was bound to lives | when that program ends, the broker revokes every copy and closes their sockets (`netpolicy`, `end`) | only the refusal: the suite's policy has no line for `skeleton`, so neither program has the network |
+| Window (`SLOT_WINDOW`) | a copy of the shell's window client, to a program that asks for one (`REQUEST_WINDOW`) and to any program that is not a console one started from the shell's window under `wm` | opens windows of its own. Each window belongs to the PID that opened it, at most 8 a PID | a window ends with the PID that opened it (`windows`, `expire`). The copy itself is not tied to the first program | the shell suite's `faces`: the window face, a second program, opens its own window |
+| Camera (`SLOT_CAMERA`) | the shell's camera client, to a program that asks for it (`REQUEST_CAMERA`) where the camera service runs | either program may open a camera. A camera has one owner at a time, so a second open of it is refused as busy | a stream closes when its owner's PID ends (`video_gw`) | the shell suite's `skeleton --pass`: the second program's camera answers (no camera on that disk) |
+
+A worker holds the copies it was given under the same rules. The windows it opens and the streams it reads are its own PID's.
+
+**Not checked:** a worker holding any of these, and the network passed on where the policy grants it.
+
+## One state, two faces: the `faces` example (step 5)
+
+A port often shows one state twice: in a text menu and in a window. `faces` (205-APP-0195, step 5) shows how that is done here: the state lives in one program, and each face is a program of its own that asks for it.
+
+```text
+faces [--view text|window|both|none] [--auto] [SECONDS]
+```
+
+- **The owner.** `faces` holds a recorder-like state: recording or stopped, the frames counted while it records (10 a second), and a revision that grows with each change. It creates an endpoint and starts each face through the loader. A face gets:
+  - a copy of that endpoint, badged 1 for the text face and 2 for the window face, in `SLOT_INIT`;
+  - for the window face, and for the text face with `--view both`, a copy of the owner's window client.
+
+  Before each commit the owner asks the loader to send that face's exit notice to the same endpoint (`loader::watch`, loader 1.11). `process::watch` does not do here: it covers only a task its caller spawned, and the loader spawns the faces. Its first version used it, and in x86 QEMU both faces started with their ends not watched.
+- **The faces.** Every 100 ms a face calls the owner: `get`, or `toggle` when R was pressed, or `close` for Q or Esc. The answer is the state in two words: the revision and the recording bit, then the frames. A face draws again only when the state it gets differs from the one it shows. The text face draws with `mind::tui` on its own screen (`fg PID` shows it) or in a text window. The window face draws in a pixel window.
+- **The owner decides.** It knows a face by the badge of its call. It changes the state, logs the change and which face asked for it, and logs the first time each face shows a new revision. A face holds no state of its own.
+- **Ends.** A face that closes or ends is reported by its exit notice, and the owner ends when no face is left. When the owner ends, or after `SECONDS`, each face's next call fails and the face ends.
+- **The view** comes from `--view`, else from `data/faces.conf` (a line `view = text|window|both|none`), else it is `text`. `none` starts no face and logs the state each second.
+- **The window face needs the window broker's client.** Started from the shell's window under `wm`, `faces` is lent it. Without it, `faces` says so and starts no window face.
+
+What a port can take from it:
+- the state in one place, and its faces as clients that only ask;
+- a face that fails or is closed does not take the state with it;
+- a face needs only the endpoint and its screen.
 
 ## Memory lent between two programs: the `lend` example
 
@@ -99,8 +148,8 @@ What a native recorder finds for pictures, sound and files, format by format. Ea
 | PNG | read only: greyscale, RGB, palette, 1 to 16 bits, not interlaced | `libmind/src/png.rs`; `tests/image_host.rs` | present (read); writing it: not needed by the recorder |
 | A BMP still | written by `camera` | `camera/src/main.rs` | present, in `camera` only |
 | Motion JPEG video | AVI with one Motion JPEG stream: the header first and again at the end, the `idx1` index after the frames | `libmind/src/avi.rs`; `tests/jpeg_host.rs`; used by `record` and `camera` | present |
-| Sound in the same file | a 16-bit PCM stream (`01wb` chunks) beside the frames, any rate and channel count, in the file's order in `idx1` | `libmind/src/avi.rs` `Sound`, `Index::add_sound`; `tests/jpeg_host.rs` | present in the writer; no program records sound into it yet (0196 step 2) |
-| A cut file repaired | a file cut before its index is read again chunk by chunk (`avi::scan`), up to the last whole chunk, and given its index and header | `libmind/src/avi.rs` `shape`, `scan`; `tests/jpeg_host.rs` (every cut point) | present in the writer; no program repairs a file yet (0196 step 2) |
+| Sound in the same file | a 16-bit PCM stream (`01wb` chunks) beside the frames, any rate and channel count, in the file's order in `idx1` | `libmind/src/avi.rs` `Sound`, `Index::add_sound`; `tests/jpeg_host.rs`; `camera -a` records the microphone into it (`tests/camera_host.rs`, the `cameras` suite in x86 QEMU) | present |
+| A cut file repaired | a file cut before its index is read again chunk by chunk (`avi::scan`), up to the last whole chunk, and given its index and header | `libmind/src/avi.rs` `shape`, `scan`; `tests/jpeg_host.rs` (every cut point); `camera -f` repairs a recording (the `cameras` suite: one killed after about 4 s) | present |
 | Segments, seeking and export | none: one file a recording | — | gap, APP's (0196 step 2) |
 | PCM from a microphone | interleaved stereo 16-bit at the device's rate, one owner at a time, lost buffers counted | `idl/audio.wit` `record-read`, `libmind/src/audio.rs` | present |
 | A time for each block of sound | none: a block has no time of its own; a program can only stamp it when it reads it | `idl/audio.wit` | gap, DRV's |
@@ -177,11 +226,19 @@ The results on each configuration are in the issue's Progress section.
 
 The same suite's `lend_check` runs `lend` (below): both rounds, the lease taken back, and the owner killed while it lends.
 
+The same suite's `skeleton_check` also runs `skeleton --pass`: the first program passes the system information and the camera to a second, which reads both. The first is killed, the second goes on, and once it is killed too `ps` lists neither.
+
+`tests/faces_host.rs` checks `faces`' arguments, the view chosen and the state's two words. The shell suite's `faces_check` runs:
+- `faces --view both --auto 8`: both faces start, each in a window. Each changes the state once by itself, the other face shows the change, the owner ends after 8 s with the frames counted between the changes, and then `ps` lists neither face;
+- `run faces --view both 60 &`, then each face killed: the owner names each end, and ends when none is left;
+- `data/faces.conf` with `view = none`, then `faces 3`: no face, and the state logged each second.
+
 **Not checked:** the board, and frames read by `skeleton`. Only the `wm` suite's disk has the synthetic camera, and neither `skeleton` nor `pixwin`'s camera path is checked there yet.
 
 ## Not there yet
 
-These are the issue's other steps:
+Every step of the issue has a section above. Still to come:
 
-- the table of grants per worker;
-- one state with a console face and a window face.
+- the checks on aarch64;
+- `faces`' window face shown by `wm`, and a worker holding a grant;
+- step 3's check of two readers of one camera, once DRV gives it a form, and the frames relayed through lent pages until then.

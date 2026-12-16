@@ -148,3 +148,16 @@ For 100005-MOB-0048 and 100005-MOB-0049, roadmap H / 100005, MC-11.9 and MC-12.1
 - On V13.0.17.0.RGFRUXM with the JR510 Live ISO, build 16725f308ee2 and boot image 170534d5…, the kernel refused SYSCALL_RANDOM. Effector failed twice before generating its identity. The original bootloader tree lacked a chosen rng-seed in a separate size-only query. The Arm TRNG VERSION call via SMC on boot image 410ba05f… returned 0xffffffff. This rules out that interface on this path, not an SoC-specific source.
 - Please review a suitable board source or the loader's existing renewable MIND/RANDOM on a future writable boot medium with UPD. The current U-Boot cannot write that medium. A static seed, a clock, a MAC address or a saved agent ID alone cannot provide boot entropy for TLS.
 - Acceptance should include two autonomous boots with the source identified, refusal on unavailable or non-renewable input, no exported seed, and an agent that can start on each boot. A host-supplied seed during a trusted staged USB run is separate bench evidence.
+
+## A screen's size in millimetres (APP, 2026-12-16)
+
+For [100005-APP-0204](100005-APP-0204-wms-scale-on-a-phone.md) plan item 4, roadmap H / 100005, MC-5.5 and MC-12.1.
+
+- **Why.** In touch mode `wm` makes a target about 7 mm high whatever the text's scale. It knows only pixels, so the size is `wm/src/launcher.rs`' `TARGET_PX` = 72, which is 7 mm on the POCO C40's 268 ppi panel only. The same 72 pixels are about 13 mm on a 141 ppi laptop screen and about 5 mm on a 360 ppi phone.
+- **What the system has today.** `display.wit` 1.7 gives a screen's size in pixels only. The loader reads EDID's preferred timing (`bootloader/src/edid.rs`) but not the image size that EDID also carries: the detailed timing descriptor's bytes 12 to 14 (millimetres), or bytes 21 and 22 of the base block (centimetres). A DSI panel such as the POCO's has no EDID; its size is the board's (MOB's `jr510_nodes`).
+- **Asked.** A screen's width and height in millimetres, with 0 for unknown:
+  - from EDID's preferred descriptor, else its base block;
+  - from the board's description for a panel without EDID;
+  - carried to the compositor and given with each screen in a new `display.wit` version.
+
+  This needs the handoff, so it is the kernel track's (ABI changes only in KRN tasks). `wm` would then make a target 7 mm high from it, and keep 72 pixels where the size is 0.

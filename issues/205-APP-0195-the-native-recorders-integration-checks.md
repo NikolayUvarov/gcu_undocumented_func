@@ -72,6 +72,20 @@ The external team's recorder port targets Linux today. It has a register-only tr
 - **The gap is DRV's.** It is recorded in [requests-DRV.md](requests-DRV.md#a-second-reader-of-one-camera-apps-2026-12-16-for-205-app-0195), next to item 3 ("Video contract") of the A733 recorder request. KRN is not asked for anything yet. The pieces an owner would need to relay its frames already exist: `mem::Pages::share`, a read-only `ipc::mint` and `ipc::revoke`. Step 2's check is where they are tried end to end; until then nothing here says the relay works (MC-12.3).
 - **Still to do for step 3:** the check of two readers once DRV gives a form, first in QEMU with the synthetic source, then MOB's check on the board.
 
+**2026-12-16, steps 4 and 5 (grants passed on, and one state with two faces): written, and checked on x86 QEMU in part.**
+
+- **Step 4, the table.** The guide's "Grants passed on" section ([docs/api/native-port.md](../docs/api/native-port.md)) says, for system information, network, window and camera, what the shell lends, what a copy passed to a second program or a worker does, and when it ends. It was read from the services' code at this revision (`netpolicy`, `windows`, `video_gw`, the shell's lending):
+  - a network grant is bound to a PID, and the broker revokes every copy when that PID ends;
+  - each window belongs to the PID that opened it;
+  - a camera has one owner PID at a time.
+- **Step 4, the check.** `skeleton --pass` starts a second program through the loader (`begin`, `grant`, `commit`) and passes it copies of the system information and the camera. Each answers there, and the second keeps running after the first is killed. The shell suite checks it.
+- **Step 5, `faces`** (`faces/`, `tests/faces_host.rs`). One program owns the state, and each face is a program of its own: a text face (`mind::tui`) and a window face (a pixel window). Every 100 ms a face calls the owner. The view comes from `--view`, else from `data/faces.conf`, else it is `text`. The shell suite's `faces_check` runs it with `--auto`, then in the background with each face killed.
+- **Found: `process::watch` does not cover a program the loader started.** It covers only a task its caller spawned. In the shell suite on x86 QEMU, at 1ae0a7b52, both faces logged "ITS END NOT WATCHED". `faces` now asks the loader for each face's exit notice before the commit (`loader::watch`, loader 1.11; 11f6e968e). The guide says so.
+- **QEMU (TCG), x86-64, 4 CPUs, the maintainer's i9 through Effector, at 1ae0a7b52:**
+  - `skeleton` with `--pass` and `lend` passed: the borrower saw the owner end (`Peer`) after 811 ms, and slot 21 still held the lease;
+  - `faces_check` failed: the ends were not watched (above), and the check's `ps` assertion failed although the listing it printed held neither face. The check now names the PIDs it finds (11f6e968e).
+- **Not run yet:** `faces` at 11f6e968e, aarch64, a worker holding a grant, and the network passed on where the policy grants it.
+
 **2026-12-16, step 6 (the counters and where a recording is written): mapped from the interfaces, in the guide. Read from `idl/` and the shell's grants at this revision; nothing measured.**
 
 - **The guide's two new sections** in [docs/api/native-port.md](../docs/api/native-port.md): "The system's counters" and "Where a recording is written". Each line names the interface, the grant to ask for, and present or gap.

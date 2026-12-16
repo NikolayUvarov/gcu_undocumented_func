@@ -83,6 +83,7 @@ The drawing's part, the near plane of 0.015 for all projected geometry, is MOB's
 
 ## Related
 
+- [knowledge/15](../knowledge/15-aquarium-fish-keep-clear.md): what this task learned, in the knowledge base.
 - [000-APP-0171](000-APP-0171-a-native-ascii-aquarium-in-wm.md), [000-APP-0174](000-APP-0174-aquarium-intelligence-as-its-own-setting.md) and [000-APP-0177](000-APP-0177-the-moray-turns-along-its-body.md).
 - [000-APP-0190](000-APP-0190-first-person-optics-and-the-water-surface.md): the near plane.
 - [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md).
