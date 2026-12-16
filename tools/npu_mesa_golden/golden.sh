@@ -22,7 +22,7 @@ SUMS
     sed -n '22,814p' "$WORK/etnaviv_ml_nn_v8.c"
     sed -n '16,294p' "$WORK/etnaviv_ml_nn.c"
     sed -n '356,495p' "$WORK/etnaviv_ml_nn.c"
-    sed -n '525,543p;653,874p' "$WORK/etnaviv_ml_nn.c"
+    sed -n '525,543p;653,874p;888,951p' "$WORK/etnaviv_ml_nn.c"
     echo 'static unsigned etna_ml_calculate_tiling(struct etna_screen *s, const struct etna_operation *o, unsigned *x, unsigned *y) { return etna_ml_calculate_tiling_v8(s, o, x, y); }'
     sed -n '995,1292p' "$WORK/etnaviv_ml_nn.c"
     cat "$HERE/main.c"

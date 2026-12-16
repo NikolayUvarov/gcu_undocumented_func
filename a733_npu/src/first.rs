@@ -191,7 +191,7 @@ fn shape_layer<'a>(s: &Shape, l: usize, w: &'a mut [u8], bias: &'a mut [i32], ra
     for i in 0..n { raw[i] = shape_weight(i, i / (n / o)); }
     let original: [i32; 16] = core::array::from_fn(shape_bias);
     let conv = |weight: job::Quant, weights: &'a [u8], bias: &'a [i32]| job::Conv { width: s.side, height: s.side, in_ch: s.in_ch, out_ch: s.out_ch, kernel: s.kernel,
-        pad: s.pad, relu: s.relu, tiling_stride: 1, depthwise: s.depthwise, input: q[0], weight, output: q[2], weights, bias };
+        pad: s.pad, relu: s.relu, tiling_stride: 1, depthwise: s.depthwise, fc: false, input: q[0], weight, output: q[2], weights, bias };
     let weight = if s.per_channel {
         let scales: [f32; 16] = core::array::from_fn(shape_scale);
         let zeros: [u8; 16] = core::array::from_fn(shape_zero);
@@ -309,56 +309,107 @@ fn probe_submit(dev: &mut impl Device, e: &mut fe::Engine, base: u64, bytes: u32
     (outcome, ns)
 }
 
-/// The int16 probes (the coordinator's word of 2026-12-16; within the 3-bit type fields Mesa names: word 1 bits 0-5,
-/// word 15 bits 19-21). The seventh run found type 4 int16 in and out for channel 0 with byte strides; these ask where
-/// channel 1 is read from: its data at +512 bytes (5000, 5007, ...) and other data at +1024 (9000, 9007, ...).
-pub const INT16_PROBES: [(&str, [u32; 3], u32, u32); 6] = [("TYPE 4", [0, 4, 4], 512, 512), ("TYPE 4 IN Y 256", [0, 4, 4], 256, 512),
-    ("TYPE 4 OUT Y 256", [0, 4, 4], 512, 256), ("TYPE 4 KERNEL 4", [4, 4, 4], 512, 512), ("TYPE 3", [0, 3, 3], 512, 512), ("TYPE 6", [0, 6, 6], 512, 512)];
+/// The int16 probes, second round (the coordinator's word of 2026-12-16): type 4 in and out, strides in bytes, as the
+/// eighth run found exact for channel 0 and channel 1 its input minus 128. The zero-point guess tested directly: the
+/// bias words (the stream's last two; as built 256 each, the 8-bit correction 128 x 2) changed one at a time.
+pub const INT16_BIASES: [(&str, [i32; 2]); 4] = [("AS BUILT", [256, 256]), ("CH1 +256", [256, 512]), ("BOTH 0", [0, 0]), ("CH0 0", [0, 256])];
 fn int16_probe(dev: &mut impl Device, e: &mut fe::Engine, pool: *mut u8, base: u64, say: &mut Say) {
-    let v0 = |i: usize| (300 + 13 * i) as u16;
-    let v1 = |i: usize| (5000 + 7 * i) as u16;
-    let v2 = |i: usize| (9000 + 7 * i) as u16;
-    for (name, [k, i_t, o_t], in_y, out_y) in INT16_PROBES {
-        let p: [Patch; 10] = [(1, 0, 2, k & 3), (15, 19, 1, k >> 2), (1, 2, 2, i_t & 3), (15, 20, 1, i_t >> 2), (1, 4, 2, o_t & 3), (15, 21, 1, o_t >> 2),
-            (16, 0, 16, 32), (16, 16, 16, in_y), (17, 0, 16, 32), (8, 16, 16, out_y)];
+    let v = |c: usize, i: usize| if c == 0 { (300 + 13 * i) as i32 } else { (5000 + 7 * i) as i32 };
+    let w = [2u8, 0, 0, 2];
+    let q = [job::Quant { scale: 1.0, zero: 0 }, job::Quant { scale: 0.5, zero: 0 }, job::Quant { scale: 1.0, zero: 0 }];
+    let c = job::Conv::pointwise(16, 16, 2, 2, q, &w, &[0, 0]);
+    let mut scratch = [0u8; 512];
+    let Ok(cache) = job::coefficients(&job::A733, &c, &mut scratch[..job::coefficient_room(&job::A733, &c)]) else { say(format_args!("INT16 PROBE: NO STREAM")); return };
+    for (name, biases) in INT16_BIASES {
+        let p: [Patch; 10] = [(1, 0, 2, 0), (15, 19, 1, 0), (1, 2, 2, 0), (15, 20, 1, 1), (1, 4, 2, 0), (15, 21, 1, 1), (16, 0, 16, 32), (16, 16, 16, 512), (17, 0, 16, 32), (8, 16, 16, 512)];
         let Some(bytes) = probe_job(pool, base, &p) else { say(format_args!("INT16 PROBE: NOT BUILT")); return };
-        for i in 0..256 { for (j, v) in [(0, v0(i)), (512, v1(i)), (1024, v2(i))] { for (k, byte) in v.to_le_bytes().into_iter().enumerate() { wr(pool, SHAPE_INPUT + j + 2 * i + k, byte); } } }
+        for (k, b) in biases.iter().enumerate() { for (j, byte) in b.to_le_bytes().into_iter().enumerate() { wr(pool, SHAPE_COEFFICIENTS[0] + cache - 8 + 4 * k + j, byte); } }
+        for ch in 0..2 { for i in 0..256 { for (k, byte) in (v(ch, i) as u16).to_le_bytes().into_iter().enumerate() { wr(pool, SHAPE_INPUT + 512 * ch + 2 * i + k, byte); } } }
         let (outcome, ns) = probe_submit(dev, e, base, bytes);
-        let written = (SHAPE_OUTPUTS[0]..POOL_NEEDED).filter(|&a| rd(pool, a) != SENTINEL).count();
-        let word = |at: usize| u16::from_le_bytes([rd(pool, SHAPE_OUTPUTS[0] + at), rd(pool, SHAPE_OUTPUTS[0] + at + 1)]);
-        let ch0 = (0..256).filter(|&i| word(2 * i) == v0(i)).count();
-        let (from512, from1024) = ((0..256).filter(|&i| word(512 + 2 * i) == v1(i)).count(), (0..256).filter(|&i| word(512 + 2 * i) == v2(i)).count());
-        let (from512_at256, w0) = ((0..256).filter(|&i| word(256 + 2 * i) == v1(i)).count(), [word(512), word(514), word(1024)]);
-        say(format_args!("INT16 PROBE {}: {:?} {} US; WROTE {}; CH0 {}/256; CH1 AT +512 FROM +512 {}, FROM +1024 {}; AT +256 FROM +512 {}; {:?}",
-            name, outcome, ns / 1000, written, ch0, from512, from1024, from512_at256, w0));
+        let word = |at: usize| u16::from_le_bytes([rd(pool, SHAPE_OUTPUTS[0] + at), rd(pool, SHAPE_OUTPUTS[0] + at + 1)]) as i32;
+        let count = |ch: usize, d: i32| (0..256).filter(|&i| word(512 * ch + 2 * i) == v(ch, i) + d).count();
+        say(format_args!("INT16 BIAS {}: {:?} {} US; CH0 SAME {} -128 {} +128 {}; CH1 SAME {} -128 {} +128 {}; FIRST {} {}",
+            name, outcome, ns / 1000, count(0, 0), count(0, -128), count(0, 128), count(1, 0), count(1, -128), count(1, 128), word(0), word(512)));
     }
 }
 
-/// The pooling probes: the identity on two uint8 16x16 channels with the descriptor's pooling field (word 0, bits
-/// 27-28) and size bit (29): Mesa's first pixel (3, size bit 0, the output sizes those before pooling) as the control,
-/// then 1 the same way, then 1 with the output sizes and strides of the pooled 8x8. Each against first-pixel, 2x2
-/// maximum and average, packed (8x8) or at the input's pitch.
-fn pooling_probe(dev: &mut impl Device, e: &mut fe::Engine, pool: *mut u8, base: u64, say: &mut Say) {
-    let px = |ch: usize, y: usize, x: usize| shape_input((ch * 16 + y) * 16 + x) as u32;
-    let probes: [(&str, [Patch; 6]); 3] = [
-        ("FIRST PIXEL (3)", [(0, 27, 2, 3), (0, 29, 1, 0), (3, 6, 13, 16), (3, 19, 13, 16), (17, 0, 16, 16), (8, 16, 16, 256)]),
-        ("FIELD 1", [(0, 27, 2, 1), (0, 29, 1, 0), (3, 6, 13, 16), (3, 19, 13, 16), (17, 0, 16, 16), (8, 16, 16, 256)]),
-        ("FIELD 1, POOLED SIZES", [(0, 27, 2, 1), (0, 29, 1, 0), (3, 6, 13, 8), (3, 19, 13, 8), (17, 0, 16, 8), (8, 16, 16, 64)]),
-    ];
-    for (name, p) in probes {
-        let Some(bytes) = probe_job(pool, base, &p) else { say(format_args!("POOLING PROBE: NOT BUILT")); return };
-        for i in 0..512 { wr(pool, SHAPE_INPUT + i, shape_input(i)); }
-        let (outcome, ns) = probe_submit(dev, e, base, bytes);
-        let written = (SHAPE_OUTPUTS[0]..POOL_NEEDED).filter(|&a| rd(pool, a) != SENTINEL).count();
-        let mut n = [0u32; 6]; // first pixel, max, average; packed, pitched
-        for ch in 0..2 { for y in 0..8 { for x in 0..8 {
-            let cell = [px(ch, 2 * y, 2 * x), px(ch, 2 * y, 2 * x + 1), px(ch, 2 * y + 1, 2 * x), px(ch, 2 * y + 1, 2 * x + 1)];
-            let want = [cell[0] as u8, *cell.iter().max().unwrap_or(&0) as u8, ((cell.iter().sum::<u32>() + 2) / 4) as u8];
-            let got = [rd(pool, SHAPE_OUTPUTS[0] + (ch * 8 + y) * 8 + x), rd(pool, SHAPE_OUTPUTS[0] + (ch * 16 + y) * 16 + x)];
-            for (k, w) in want.into_iter().enumerate() { for (l, g) in got.into_iter().enumerate() { n[2 * k + l] += (g == w) as u32; } }
-        } } }
-        say(format_args!("POOLING PROBE {}: {:?} {} US; WROTE {}; FIRST PIXEL {}/{} MAX {}/{} AVERAGE {}/{} OF 128 (PACKED/PITCHED)", name, outcome, ns / 1000, written, n[0], n[1], n[2], n[3], n[4], n[5]));
+/// A fully connected layer (178-DRV-0155): 256 inputs to 16 outputs, Mesa's lowering, against the simulation.
+fn fc_run(dev: &mut impl Device, e: &mut fe::Engine, pool: *mut u8, base: u64, r: &mut Report, say: &mut Say) {
+    let mut w = [0u8; 4096];
+    for (i, slot) in w.iter_mut().enumerate() { *slot = shape_weight(i, i / 256); }
+    let b: [i32; 16] = core::array::from_fn(shape_bias);
+    let c = job::Conv { width: 256, height: 1, in_ch: 1, out_ch: 16, kernel: 1, pad: false, relu: false, tiling_stride: 1, depthwise: false, fc: true,
+        input: SHAPE_QUANT[0], weight: SHAPE_QUANT[1], output: SHAPE_QUANT[2], weights: &w, bias: &b };
+    fill(pool, 0, SHAPE_HEAD, 0);
+    fill(pool, SHAPE_OUTPUTS[0], POOL_NEEDED, SENTINEL);
+    for i in 0..256 { wr(pool, SHAPE_INPUT + i, shape_input(i)); }
+    let op = job::Op { conv: c, layout: job::Layout { descriptor: SHAPE_DESCRIPTORS[0], coefficients: SHAPE_COEFFICIENTS[0], input: SHAPE_INPUT, output: SHAPE_OUTPUTS[0] } };
+    let Ok(bytes) = job::build_ops(&job::A733, &[op], base, POOL_NEEDED, unsafe { core::slice::from_raw_parts_mut(pool, SHAPE_HEAD) }) else { say(format_args!("FULLY CONNECTED: NOT BUILT")); return };
+    r.shapes += 1;
+    let (outcome, ns) = probe_submit(dev, e, base, bytes);
+    if !matches!(outcome, fe::Outcome::Done(_)) { say(format_args!("FULLY CONNECTED 256>16: {:?} AFTER {} US", outcome, ns / 1000)); return; }
+    let (zi, zw) = (SHAPE_QUANT[0].zero as i64, SHAPE_QUANT[1].zero as i64);
+    let (mut exact, mut worst) = (0, 0u32);
+    let mut got8 = [0u8; 8];
+    for o in 0..16 {
+        let acc = b[o] as i64 + (0..256).map(|i| (w[o * 256 + i] as i64 - zw) * (shape_input(i) as i64 - zi)).sum::<i64>();
+        let want = (job::round_half_even(acc as f64 * c.conv_scale() as f64) + SHAPE_QUANT[2].zero as f64).clamp(0.0, 255.0) as u8;
+        let got = rd(pool, SHAPE_OUTPUTS[0] + o);
+        if o < 8 { got8[o] = got; }
+        let d = (got as i32 - want as i32).unsigned_abs();
+        exact += (d == 0) as u32; worst = worst.max(d);
     }
+    let stray = (SHAPE_OUTPUTS[0] + 16..POOL_NEEDED).filter(|&a| rd(pool, a) != SENTINEL).count();
+    let pass = worst <= 1 && stray == 0;
+    r.shapes_passed += pass as u32; r.shapes_exact += (exact == 16 && stray == 0) as u32; r.outside_writes += (stray > 0) as u32;
+    say(format_args!("FULLY CONNECTED 256>16: DONE IN {} US; EXACT {}/16, MAX ERROR {} STEPS, STRAY {}, FIRST {:?}: {}", ns / 1000, exact, worst, stray, got8, if pass { "PASS" } else { "FAIL" }));
+}
+
+/// Tiling in bands (178-DRV-0155): a 3x3 "same" 16>16 convolution of a 48x48 image (36 KiB in, past the pool's 8 KiB
+/// regions) as six jobs of 8 output rows. Each band's input is its rows and a row of halo above and below, padded by the
+/// CPU with the input zero point at the image's edges (a valid 3x3 job on 50 x 10); every output against the whole
+/// image's simulation.
+pub const BAND_SIDE: usize = 48;
+pub const BAND_ROWS: usize = 8;
+fn band_run(dev: &mut impl Device, e: &mut fe::Engine, pool: *mut u8, base: u64, r: &mut Report, say: &mut Say) {
+    let mut w = [0u8; MAX_WEIGHTS];
+    for (i, slot) in w.iter_mut().enumerate() { *slot = shape_weight(i, i / 144); }
+    let b: [i32; 16] = core::array::from_fn(shape_bias);
+    let q = SHAPE_QUANT;
+    let whole = job::Conv { width: BAND_SIDE as u32, height: BAND_SIDE as u32, in_ch: 16, out_ch: 16, kernel: 3, pad: true, relu: false, tiling_stride: 1, depthwise: false, fc: false,
+        input: q[0], weight: q[1], output: q[2], weights: &w, bias: &b };
+    let band = job::Conv { width: BAND_SIDE as u32 + 2, height: BAND_ROWS as u32 + 2, pad: false, ..whole };
+    let image = |z: usize, y: usize, x: usize| shape_input((z * BAND_SIDE + y) * BAND_SIDE + x);
+    let (mut exact, mut worst, mut slowest, mut stray) = (0usize, 0u32, 0u64, 0usize);
+    r.shapes += 1;
+    for n in 0..BAND_SIDE / BAND_ROWS {
+        let y0 = n * BAND_ROWS;
+        fill(pool, 0, SHAPE_HEAD, 0);
+        fill(pool, SHAPE_OUTPUTS[0], POOL_NEEDED, SENTINEL);
+        let (bw, bh) = (BAND_SIDE + 2, BAND_ROWS + 2);
+        for z in 0..16 { for y in 0..bh { for x in 0..bw {
+            let (iy, ix) = ((y0 + y) as isize - 1, x as isize - 1);
+            let v = if iy >= 0 && ix >= 0 && (iy as usize) < BAND_SIDE && (ix as usize) < BAND_SIDE { image(z, iy as usize, ix as usize) } else { q[0].zero };
+            wr(pool, SHAPE_INPUT + (z * bh + y) * bw + x, v);
+        } } }
+        let op = job::Op { conv: band, layout: job::Layout { descriptor: SHAPE_DESCRIPTORS[0], coefficients: SHAPE_COEFFICIENTS[0], input: SHAPE_INPUT, output: SHAPE_OUTPUTS[0] } };
+        let Ok(bytes) = job::build_ops(&job::A733, &[op], base, POOL_NEEDED, unsafe { core::slice::from_raw_parts_mut(pool, SHAPE_HEAD) }) else { say(format_args!("BANDS: NOT BUILT")); return };
+        let (outcome, ns) = probe_submit(dev, e, base, bytes);
+        if !matches!(outcome, fe::Outcome::Done(_)) { say(format_args!("BANDS: BAND {} {:?} AFTER {} US", n, outcome, ns / 1000)); return; }
+        slowest = slowest.max(ns);
+        for o in 0..16 { for y in 0..BAND_ROWS { for x in 0..BAND_SIDE {
+            let got = rd(pool, SHAPE_OUTPUTS[0] + (o * BAND_ROWS + y) * BAND_SIDE + x);
+            let want = conv_sim(&whole, 1, &image, o, y0 + y, x, false, Rounding::HalfEven);
+            let d = (got as i32 - want as i32).unsigned_abs();
+            exact += (d == 0) as usize; worst = worst.max(d);
+        } } }
+        stray += (SHAPE_OUTPUTS[0] + 16 * BAND_ROWS * BAND_SIDE..POOL_NEEDED).filter(|&a| rd(pool, a) != SENTINEL).count();
+    }
+    let total = 16 * BAND_SIDE * BAND_SIDE;
+    let pass = worst <= 1 && stray == 0;
+    r.shapes_passed += pass as u32; r.shapes_exact += (exact == total && stray == 0) as u32; r.outside_writes += (stray > 0) as u32;
+    say(format_args!("BANDS 48X48X16 3X3 SAME IN {} JOBS OF {} ROWS: EXACT {}/{}, MAX ERROR {} STEPS, SLOWEST {} US, STRAY {}: {}",
+        BAND_SIDE / BAND_ROWS, BAND_ROWS, exact, total, worst, slowest / 1000, stray, if pass { "PASS" } else { "FAIL" }));
 }
 
 /// The addition (178-DRV-0155): Mesa's plain form, a 1x1 job over a's four channels then b's, against its simulation
@@ -570,8 +621,9 @@ pub fn run(dev: &mut impl Device, pool: *mut u8, len: usize, base: u64, mut say_
         shape_run(dev, &mut e, pool, base, &[SHAPES[0]], &[(4, 14, 2, mode)], core::str::from_utf8(&tag[..n]).unwrap_or(""), false, &mut r, say);
     }
     add_run(dev, &mut e, pool, base, &mut r, say);
+    fc_run(dev, &mut e, pool, base, &mut r, say);
+    band_run(dev, &mut e, pool, base, &mut r, say);
     int16_probe(dev, &mut e, pool, base, say);
-    pooling_probe(dev, &mut e, pool, base, say);
 
     // A stream that never ends: the deadline resets the core, and nothing late is taken as a result.
     let h = fe::hang((base + (job::COMMANDS_AT + HANG_AT) as u64) as u32);

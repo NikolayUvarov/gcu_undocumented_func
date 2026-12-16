@@ -89,6 +89,26 @@ static void addition(const char *name, unsigned w, unsigned c) {
    dump("weights", op.weight_tensor, op.weight_tensor_size);
    encode(&op);
 }
+/* A fully connected layer as etna_ml_lower_fully_connected lowers it: n inputs to m outputs, the shapes' weights and
+ * quantization. */
+static void fully_connected(const char *name, unsigned n, unsigned m) {
+   uint8_t *w = malloc(n * m);
+   for (unsigned i = 0; i < n * m; i++) w[i] = shape_weight(i, i / n);
+   int32_t *b = malloc(4 * m);
+   for (unsigned o = 0; o < m; o++) b[o] = (int32_t)o * 100 - 700;
+   struct pipe_tensor in = { .dims = { 1, 1, 1, n }, .scale = 0x1p-6f, .zero_point = 128 }, out = { .dims = { 1, 1, 1, m }, .scale = 0x1p-4f, .zero_point = 100 };
+   struct pipe_tensor wt = { .dims = { m, 1, 1, n }, .scale = 0x1p-7f, .zero_point = 120, .data = w }, bt = { .dims = { m, 1, 1, 1 }, .data = b };
+   struct pipe_tensor *ins[1] = { &in }, *outs[1] = { &out };
+   struct pipe_ml_operation pop = { .type = PIPE_ML_OPERATION_TYPE_FULLY_CONNECTED, .input_tensors = ins, .output_tensors = outs, .conv = { &wt, &bt, false } };
+   struct etna_ml_subgraph g = { .screen = &screen };
+   struct etna_operation op = {0};
+   printf("shape %s\n", name);
+   etna_ml_lower_fully_connected(&g, &pop, &op);
+   op.input_tensors[0] = 0; op.output_tensors[0] = 1;
+   printf("lowered %u %u %u %u %u\n", op.input_width, op.input_channels, op.weight_width, op.output_width, op.output_channels);
+   dump("weights", op.weight_tensor, op.weight_tensor_size);
+   encode(&op);
+}
 int main(void) {
    uint8_t weights[9] = { 190, 39, 84, 53, 255, 70, 0, 17, 134 };
    int32_t bias[3] = { 5741, -10046, 143520 };
@@ -115,5 +135,6 @@ int main(void) {
    shape("dw3-valid-12", 16, 12, 12, 3, 1, false, false, true, false);
    shape("k3s1-same-3-8-per-channel", 16, 3, 8, 3, 1, true, false, false, true);
    addition("add-15x15x4", 15, 4);
+   fully_connected("fc-256-16", 256, 16);
    return 0;
 }

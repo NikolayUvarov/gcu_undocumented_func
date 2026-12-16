@@ -59,7 +59,7 @@ impl Service {
         let s = self.layers[l].ok_or(Error::NotFound)?;
         let w_at: usize = self.layers.iter().flatten().take(l).map(|x| x.weights()).sum();
         let bias = &self.biases[l][..s.out_ch as usize];
-        let user = job::Conv { width: s.width, height: s.height, in_ch: s.in_ch, out_ch: s.out_ch, kernel: s.kernel, pad: s.pad, relu: s.relu, tiling_stride: 1, depthwise: false,
+        let user = job::Conv { width: s.width, height: s.height, in_ch: s.in_ch, out_ch: s.out_ch, kernel: s.kernel, pad: s.pad, relu: s.relu, tiling_stride: 1, depthwise: false, fc: false,
             input: s.quant[0], weight: s.quant[1], output: s.quant[2], weights: &self.parameters[w_at..w_at + s.weights()], bias };
         if s.stride == 2 { job::lower_stride2(&user, lowered).map_err(|_| Error::Malformed) } else { Ok(user) }
     }

@@ -21,6 +21,9 @@ pub struct Quant { pub scale: f32, pub zero: u8 }
 #[derive(Clone, Copy, Debug)]
 pub struct Conv<'a> {
     pub width: u32, pub height: u32, pub in_ch: u32, pub out_ch: u32, pub kernel: u32, pub pad: bool, pub relu: bool, pub tiling_stride: u32, pub depthwise: bool,
+    /// Fully connected (Mesa's etna_ml_lower_fully_connected): `width` inputs (height 1, one channel) to `out_ch`
+    /// outputs, `weights[oc * width + i]`; the descriptor views the inputs as at most 15 x 15 x c, as Mesa does.
+    pub fc: bool,
     pub input: Quant, pub weight: Quant, pub output: Quant, pub weights: &'a [u8], pub bias: &'a [i32],
 }
 
@@ -30,11 +33,12 @@ pub enum Refused { Shape, Weights, Bias, Scale, Room, Address }
 impl Conv<'_> {
     /// What this builder takes: the shapes it was checked on, scales Mesa's float post-multiplier can carry.
     pub fn check(&self) -> Result<(), Refused> {
-        if !(1..=64).contains(&self.in_ch) || !(1..=64).contains(&self.out_ch) || !(1..=64).contains(&self.width) || !(1..=64).contains(&self.height) { return Err(Refused::Shape); }
+        if !(1..=64).contains(&self.in_ch) || !(1..=64).contains(&self.out_ch) || (!self.fc && !(1..=64).contains(&self.width)) || !(1..=64).contains(&self.height) { return Err(Refused::Shape); }
         // Kernels up to 7 (the descriptor's 4-bit sizes); "same" padding for 3 and 5, as Mesa offsets them; Mesa turns a 1x1 kernel on
         // one input channel into 2x2, which this builder does not.
-        if !(1..=7).contains(&self.kernel) || self.kernel > self.width || self.kernel > self.height || (self.pad && self.kernel != 3 && self.kernel != 5)
-            || (self.kernel == 1 && self.in_ch == 1) || !(1..=2).contains(&self.tiling_stride) { return Err(Refused::Shape); }
+        if self.fc && (self.height != 1 || self.in_ch != 1 || self.depthwise || self.pad || self.width < 2 || self.width > 8191) { return Err(Refused::Shape); }
+        if !self.fc && (!(1..=7).contains(&self.kernel) || self.kernel > self.width || self.kernel > self.height || (self.pad && self.kernel != 3 && self.kernel != 5)
+            || (self.kernel == 1 && self.in_ch == 1) || !(1..=2).contains(&self.tiling_stride) ) { return Err(Refused::Shape); }
         if self.depthwise && self.in_ch != self.out_ch { return Err(Refused::Shape); }
         if self.weights.len() != (self.out_ch * self.kernel_size()) as usize { return Err(Refused::Weights); }
         if self.bias.len() != self.out_ch as usize { return Err(Refused::Bias); }
@@ -46,13 +50,15 @@ impl Conv<'_> {
     pub fn conv_scale(&self) -> f32 { (self.input.scale * self.weight.scale) / self.output.scale }
     pub fn tensor_bytes(&self, channels: u32) -> usize { (self.width * self.height * channels) as usize }
     /// Weights per output channel: a depthwise kernel reads one input channel.
-    pub fn kernel_size(&self) -> u32 { (if self.depthwise { 1 } else { self.in_ch }) * self.kernel * self.kernel }
-    pub fn out_width(&self) -> u32 { if self.pad { self.width } else { self.width + 1 - self.kernel } }
-    pub fn out_height(&self) -> u32 { if self.pad { self.height } else { self.height + 1 - self.kernel } }
+    pub fn kernel_size(&self) -> u32 { if self.fc { self.width } else { (if self.depthwise { 1 } else { self.in_ch }) * self.kernel * self.kernel } }
+    /// The kernel's width and height as Mesa's operation has them (a fully connected one is `width` x 1).
+    fn kernel_wh(&self) -> (u32, u32) { if self.fc { (self.width, 1) } else { (self.kernel, self.kernel) } }
+    pub fn out_width(&self) -> u32 { if self.fc { 1 } else if self.pad { self.width } else { self.width + 1 - self.kernel } }
+    pub fn out_height(&self) -> u32 { if self.fc { 1 } else if self.pad { self.height } else { self.height + 1 - self.kernel } }
     pub fn out_bytes(&self) -> usize { (self.out_width() * self.out_height() * self.out_ch) as usize }
     /// A 1x1 convolution of a `width` x `height` image.
     pub fn pointwise<'a>(width: u32, height: u32, in_ch: u32, out_ch: u32, q: [Quant; 3], weights: &'a [u8], bias: &'a [i32]) -> Conv<'a> {
-        Conv { width, height, in_ch, out_ch, kernel: 1, pad: false, relu: false, tiling_stride: 1, depthwise: false, input: q[0], weight: q[1], output: q[2], weights, bias }
+        Conv { width, height, in_ch, out_ch, kernel: 1, pad: false, relu: false, tiling_stride: 1, depthwise: false, fc: false, input: q[0], weight: q[1], output: q[2], weights, bias }
     }
 }
 
@@ -64,7 +70,7 @@ fn log2(v: u32) -> u32 { if v == 0 { 0 } else { 31 - v.leading_zeros() } }
 pub fn tiling(core: &Core, c: &Conv) -> (u32, u32, u32) {
     const MAX_TILE_WIDTH: u32 = 64;
     let (output_width, output_height) = (c.out_height(), c.out_width()); // Mesa's operation width is TFLite's H
-    let k = c.kernel;
+    let (kw, k) = c.kernel_wh(); // Mesa's weight_width and weight_height
     let tile_width = div_up(output_width, div_up(output_width, 64));
     let interleave = {
         let wh = k;
@@ -78,7 +84,7 @@ pub fn tiling(core: &Core, c: &Conv) -> (u32, u32, u32) {
     if c.tiling_stride > 1 && tile_height % 2 > 0 { tile_height -= 1; }
     let tile_height = tile_height.max(1);
     let kernels = div_up(c.out_ch, core.nn_cores);
-    let per_tile = if k == 1 { core.accum_depth / div_up(tile_height, interleave) } else {
+    let per_tile = if kw == 1 { core.accum_depth / div_up(tile_height, interleave) } else {
         let tile_size = div_up(div_up(tile_height * tile_width, c.tiling_stride), 64);
         core.accum_depth / (tile_size * c.tiling_stride)
     };
@@ -263,11 +269,19 @@ pub fn descriptor(core: &Core, c: &Conv, at: &Addresses, coef_cache: u32) -> Res
     if at.coefficients % 64 != 0 { return Err(Refused::Address); }
     let mut d = [0u32; DESCRIPTOR_WORDS];
     let mut set = |word: usize, shift: u32, width: u32, value: u32| { let mask = if width == 32 { !0 } else { (1 << width) - 1 }; d[word] |= (value & mask) << shift; };
-    let (in_x, in_y, out_x, out_y) = (c.width, c.height, c.out_width(), c.out_height());
-    let k = c.kernel;
+    // Mesa's fully connected view (create_nn_config): the inputs as iw x ih x z, iw and ih the largest factors up to 15,
+    // the kernel iw x ih over z channels.
+    let (in_x, in_y, kz, k, ky) = if c.fc {
+        let n = c.width;
+        let mut iw = 15; while n % iw != 0 { iw -= 1; }
+        let h = n / iw;
+        let mut ih = 15; while h % ih != 0 { ih -= 1; }
+        (iw, ih, h / ih, iw, ih)
+    } else { (c.width, c.height, c.in_ch, c.kernel, c.kernel) };
+    let (out_x, out_y) = (c.out_width(), c.out_height());
     let (tile_x, tile_y, superblocks) = tiling(core, c);
     // word 0: conv, no z offset (v8), k x k kernel, z, kernels per core, no pooling (xy size 1), layer flush
-    set(0, 1, 1, 1); set(0, 2, 4, k); set(0, 6, 14, c.in_ch); set(0, 20, 7, div_up(div_up(c.out_ch, core.nn_cores), superblocks));
+    set(0, 1, 1, 1); set(0, 2, 4, k); set(0, 6, 14, kz); set(0, 20, 7, div_up(div_up(c.out_ch, core.nn_cores), superblocks));
     set(0, 27, 2, 0); set(0, 29, 1, 1); set(0, 31, 1, 1);
     // word 1: int8 kinds (Mesa's 0), input size
     set(1, 6, 13, in_x); set(1, 19, 13, in_y);
@@ -284,14 +298,14 @@ pub fn descriptor(core: &Core, c: &Conv, at: &Addresses, coef_cache: u32) -> Res
     set(5, 0, 26, at.coefficients >> 6);
     set(6, 0, 32, at.input); set(7, 0, 32, at.output);
     // caches: image tiles first, the kernels in the rest of the 512 KiB SRAM (both full here)
-    let image_cache = align(align((tile_x + k - 1) * (tile_y + k - 1), 16) * c.in_ch, 128);
+    let image_cache = align(align((tile_x + k - 1) * (tile_y + k - 1), 16) * kz, 128);
     let kernel_start = 0x800u32;
     if kernel_start + coef_cache + image_cache >= core.sram { return Err(Refused::Room); }
     let kernel_end = align(kernel_start + coef_cache, 128).min(core.sram).max(0xa00);
     let (image_start, image_end) = if image_cache >= kernel_start { (kernel_end, (kernel_end + image_cache).min(core.sram)) } else { (0, 0x800) };
     // The y strides: Mesa's rows per plane, or on this core a whole plane of uint8 in bytes (at most 64 x 64 here).
     let (in_y_stride, out_y_stride) = if core.y_strides_in_bytes { (in_x * in_y, out_x * out_y) } else { (in_y, out_y) };
-    set(8, 0, 2, 1); set(8, 2, 2, 1); set(8, 12, 4, k); set(8, 16, 16, out_y_stride);
+    set(8, 0, 2, 1); set(8, 2, 2, 1); set(8, 12, 4, ky); set(8, 16, 16, out_y_stride);
     set(11, 0, 32, kernel_start); set(12, 0, 32, kernel_end); set(13, 0, 32, image_start); set(14, 0, 32, image_end);
     // word 15: border constant (input zero point), the multiplier's bits 1..6, the shift's bits 5..6
     set(15, 2, 16, c.input.zero as u32); set(15, 22, 6, (bits >> 1) & 0x3f); set(15, 28, 2, (shift >> 5) & 3);
@@ -468,7 +482,7 @@ pub fn lower_add<'a>(width: u32, height: u32, ch: u32, a: Quant, b: Quant, out: 
     let b_scale = b.scale as f64 / factor;
     let value = ((a.zero as i32 - b.zero as i32) as f64 * libm_round(b_scale)) as i32;
     for slot in bias[..ch as usize].iter_mut() { *slot = value; }
-    let c = Conv { width, height, in_ch: 2 * ch, out_ch: ch, kernel: 1, pad: false, relu: false, tiling_stride: 1, depthwise: false,
+    let c = Conv { width, height, in_ch: 2 * ch, out_ch: ch, kernel: 1, pad: false, relu: false, tiling_stride: 1, depthwise: false, fc: false,
         input: a, weight: Quant { scale, zero }, output: out, weights: &weights[..n], bias: &bias[..ch as usize] };
     c.check()?;
     Ok(c)
