@@ -124,7 +124,8 @@ interface init {
     /// updater of the slot a trial fell back to reports the watchdog's restart of that trial's run as its refusal. Any
     /// client may ask.
     last-run: func() -> result<unfinished, error>;
-    /// POCO power-off (1.17, 100005-MOB-0072). Only the operator shell with its mode badge.
-    /// Service teardown starts only after the PMIC confirmed shutdown. Force skips the service stop.
-    phone-off: func(force: bool) -> result<_, error>;
+    /// Turns the machine off (1.17, 100005-KRN-0401). Only the operator shell with its mode badge may ask.
+    /// If a power controller requires preparation, init first asks it and returns failed without stopping services
+    /// unless it confirms. Init then replies, flushes the volumes, stops services unless forced and powers off.
+    power-off: func(force: bool) -> result<_, error>;
 }

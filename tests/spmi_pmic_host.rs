@@ -6,6 +6,8 @@
 #![allow(dead_code)]
 #[path = "../common/jr510_pmic.rs"]
 mod jr510_pmic;
+#[path = "../init/src/power.rs"]
+mod power;
 #[path = "../spmi_pmic/src/off.rs"]
 mod off;
 #[path = "../spmi_pmic/src/serve.rs"]
@@ -423,5 +425,23 @@ fn cable_wake_is_independent_of_charging_and_key_wake() {
         assert_eq!(off::prepare(&mut p, jr510_pmic::BADGE_OFF, 1), Err(error));
         assert_eq!(p.trigger, 0xe4);
         assert_eq!(p.writes, [0xa4, 0xe4]);
+    }
+}
+
+#[test]
+fn init_refuses_before_any_stop_and_never_retries_prepare() {
+    use power::{authorize, Refusal};
+    for (badge, pid, shell) in [(1, 17, 17), (42, 18, 17), (42, 0, 0)] {
+        assert_eq!(authorize(badge, pid, shell, 42, true, || panic!()), Err(Refusal::Caller));
+    }
+    assert_eq!(authorize(42, 17, 17, 42, false, || panic!()), Ok(()));
+    for reply in [None, Some(false), Some(true)] {
+        let mut calls = 0;
+        let result = authorize(42, 17, 17, 42, true, || {
+            calls += 1;
+            reply == Some(true)
+        });
+        assert_eq!(calls, 1);
+        assert_eq!(result, if reply == Some(true) { Ok(()) } else { Err(Refusal::Prepare) });
     }
 }

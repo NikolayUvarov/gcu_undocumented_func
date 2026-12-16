@@ -36,9 +36,8 @@ pub fn phone() -> bool {
 }
 
 pub fn phone_off(out: &mut Console, force: bool) -> crate::keymenu::PowerOff {
-    files::flush_all();
     let _ = writeln!(out, "POWERING OFF...");
-    let result = mind::idl::wire::with_timeout(8000, || idl_init::phone_off(Endpoint(mind::abi::SLOT_MODE), force));
+    let result = mind::idl::wire::with_timeout(8000, || idl_init::power_off(Endpoint(mind::abi::SLOT_MODE), force));
     if !matches!(result, Ok(Ok(()))) {
         let _ = writeln!(out, "ERROR: PHONE POWER OFF NOT CONFIRMED: {:?}", result);
     }

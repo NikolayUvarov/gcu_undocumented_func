@@ -28,6 +28,7 @@ mod a733_usb;
 mod jr510_nodes;
 #[path = "../../common/jr510_pmic.rs"]
 mod jr510_pmic;
+mod power;
 #[path = "../../common/sunxi_twi_nodes.rs"]
 mod sunxi_twi_nodes;
 #[path = "../../common/sunxi_i2c_clients.rs"]
@@ -2690,17 +2691,18 @@ impl Init {
                 idl_init::reply_reboot(call, Err(refused(sender, badge, "REBOOT", format_args!("RESTART THE MACHINE"), "MC-3.8")))
             }
             Request::Reboot => { idl_init::reply_reboot(call, Ok(()))?; self.reboot() }
-            Request::PhoneOff { force } => {
+            Request::PowerOff { force } => {
                 let shell = self.pids[service_index("shell")];
-                if !jr510_pmic::off_allowed(badge, sender, shell, mind::process::BADGE_MODE) {
-                    return idl_init::reply_phone_off(call, Err(refused(sender, badge, "PHONE OFF", format_args!("TURN OFF THE PHONE"), "MC-3.8")));
+                let phone = self.nodes.jr510.spmi.is_some() || self.nodes.jr510.dsi.is_some();
+                match power::authorize(badge, sender, shell, mind::process::BADGE_MODE, phone, || self.prepare_phone_off()) {
+                    Err(power::Refusal::Caller) => return idl_init::reply_power_off(call, Err(refused(sender, badge, "POWER OFF", format_args!("TURN OFF THE MACHINE"), "MC-3.8"))),
+                    Err(power::Refusal::Prepare) => return idl_init::reply_power_off(call, Err(E::Failed)),
+                    Ok(()) => {}
                 }
-                if self.nodes.jr510.spmi.is_none() { return idl_init::reply_phone_off(call, Err(E::NoDevice)); }
-                if !self.prepare_phone_off() { return idl_init::reply_phone_off(call, Err(E::Failed)); }
-                // Once the PMIC has committed, losing the caller must not strand the requested power-off.
-                let _ = idl_init::reply_phone_off(call, Ok(()));
-                if force { self.phone_off(); }
-                self.down(true)
+                // A lost caller must not strand an approved shutdown.
+                let _ = idl_init::reply_power_off(call, Ok(()));
+                if force { self.flush_volumes(); self.system_off(); }
+                self.down(true, true)
             }
             // Answered at once: a trial that waits for the Effector server says so (801-KRN-0242).
             Request::Boot => idl_init::reply_boot(call, Ok(&self.boot)),
@@ -3210,24 +3212,37 @@ impl Init {
     // A restart of the machine the updater asked for, or a power-off by the power button (000-KRN-0216): what the
     // volumes cache is written, the services stop in reverse start order (their devices quiesced), then the reset or S5
     // through the restart privilege; the kernel clears the run's mark there, so the next boot is no safe start.
-    fn reboot(&mut self) -> ! { self.down(false) }
+    fn reboot(&mut self) -> ! { self.down(false, false) }
 
     fn prepare_phone_off(&mut self) -> bool {
-        if !self.running(service_index("spmi_pmic")) { return false; }
+        if self.nodes.jr510.spmi.is_none() || !self.running(service_index("spmi_pmic")) { return false; }
         let Ok(client) = self.keeper("spmi_pmic").and_then(|keeper| ipc::mint_badged(keeper, CLIENT, jr510_pmic::BADGE_OFF).map_err(Into::into)) else { return false };
         let prepared = wire::with_timeout(6000, || mind::idl::pmic::prepare_off(Endpoint(client)));
         let _ = ipc::drop_cap(client);
         mind::println!("[INIT] JR510 PREPARE OFF: {:?}", prepared);
+        if prepared.is_err() {
+            mind::println!("[INIT] NO PMIC REPLY: THE ACTION MAY HAVE CHANGED, NO RETRY OR RESTART");
+        }
         matches!(prepared, Ok(Ok(())))
     }
 
-    fn phone_off(&self) -> ! {
+    fn system_off(&self) -> ! {
         let refused = mind::control::power_off();
-        mind::println!("[INIT] JR510 SYSTEM_OFF RETURNED {:?}, HALTING", refused);
+        mind::println!("[INIT] SYSTEM_OFF RETURNED {:?}, HALTING", refused);
         mind::control::halt()
     }
 
-    fn down(&mut self, off: bool) -> ! {
+    fn flush_volumes(&mut self) {
+        if let Ok(client) = self.keeper("vfs_server").and_then(|keeper| ipc::mint_badged(keeper, CLIENT, 0).map_err(Into::into)) {
+            // A flush to a slow stick may take long: the mount's limit, not a call's.
+            wire::with_timeout(MOUNT_LIMIT_MS, || for volume in ["", "ram", "log"] {
+                if let Ok(Ok(handle)) = vfs::root(Endpoint(client), volume) { let _ = vfs::flush(Endpoint(client), handle); let _ = vfs::close(Endpoint(client), handle); }
+            });
+            let _ = ipc::drop_cap(client);
+        }
+    }
+
+    fn down(&mut self, off: bool, halt_on_return: bool) -> ! {
         mind::println!("[INIT] {} THE MACHINE: THE VOLUMES WRITTEN, THE SERVICES STOPPED", if off { "TURNING OFF" } else { "RESTARTING" });
         if !off { self.reboot_reason(); }
         // The services that asked are told together and waited for once, before anything stops (750-KRN-0194).
@@ -3237,13 +3252,7 @@ impl Init {
             if self.running(index) && self.warn(index, reason) { self.stopped[index] = true; told[told_count] = index; told_count += 1; }
         }
         if told_count > 0 { let _ = self.ended_within(&told[..told_count]); }
-        if let Ok(client) = self.keeper("vfs_server").and_then(|keeper| ipc::mint_badged(keeper, CLIENT, 0).map_err(Into::into)) {
-            // A flush to a slow stick may take long: the mount's limit, not a call's.
-            wire::with_timeout(MOUNT_LIMIT_MS, || for volume in ["", "ram", "log"] {
-                if let Ok(Ok(handle)) = vfs::root(Endpoint(client), volume) { let _ = vfs::flush(Endpoint(client), handle); let _ = vfs::close(Endpoint(client), handle); }
-            });
-            let _ = ipc::drop_cap(client);
-        }
+        self.flush_volumes();
         let (mut order, mut count) = ([0usize; UNITS], 0);
         for index in boot_order() { order[count] = index; count += 1; }
         for &index in order[..count].iter().rev() {
@@ -3256,7 +3265,7 @@ impl Init {
             if self.quiesce(index).is_ok() { mind::println!("[INIT] STOPPED {} PID={}", unit_name(index), pid); }
         }
         if off {
-            if self.nodes.jr510.spmi.is_some() { self.phone_off(); }
+            if halt_on_return { self.system_off(); }
             let refused = mind::control::power_off();
             mind::println!("[INIT] THE MACHINE DID NOT TURN OFF ({:?}): RESTARTING IT", refused);
         }
@@ -3723,7 +3732,7 @@ fn boot(info: &'static BootInfo) {
                 let phone = init.nodes.jr510.spmi.is_some() || init.nodes.jr510.dsi.is_some();
                 if phone && !init.prepare_phone_off() { mind::println!("[INIT] JR510 POWER OFF REFUSED"); continue; }
                 mind::println!("[INIT] THE POWER BUTTON WAS PRESSED: SHUTTING DOWN");
-                init.down(true);
+                init.down(true, phone);
             }
             continue;
         }
