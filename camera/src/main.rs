@@ -474,6 +474,9 @@ impl Capture {
             if got == 0 { break; }
             self.blocks.take(&self.read[..got], &mut self.pcm);
             self.last_ns = mind::time::monotonic_ns();
+            // A read short of the buffer emptied what the gateway held: a microphone that never pauses cannot keep
+            // the frames waiting.
+            if got < self.read.len() { break; }
         }
         // The gateway dropped samples: as many as the clock says are missing, past what the device may hold unread
         // (20 ms), come back as silence where they were lost, so the sound after them keeps its time.

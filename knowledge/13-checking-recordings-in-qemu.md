@@ -29,9 +29,13 @@ QEMU is started with `-audiodev alsa,id=snd0,in.dev=tone,out.dev=quiet,in.freque
 - **Not paced.** The read took under 0.1 ms: the device gives the file as fast as it is asked. QEMU paces it by what the guest takes.
 - **Past the file's end: zeros.** With a file of 1000 frames, a read of 1500 returned 1500 frames, the last 500 of them zeros. The suite's file is therefore far longer than the capture it needs: the gateway runs HD Audio's capture only while a program records (`audio_gw/src/hda.rs`, `record_start` and `record_stop`), which the suite's steps add up to about 15 s (an estimate, not measured).
 
-**Not verified yet:**
-- the tone as the guest hears it through QEMU's HD Audio. The `cameras` suite with it had not run when this was written; its result goes here.
-- **guess:** QEMU's ALSA back end polls the device's descriptors by default, and a `null` device's descriptor is believed always ready, which would keep QEMU's loop busy. The suite turns polling off for that reason. This was not observed either way.
+**The tone as the guest hears it** through QEMU's HD Audio, the `cameras` suite at b6fca1e5c (2026-12-16, this container):
+- `camera -c 0 -r 10 -t 3 -a` wrote 144 000 samples. FFmpeg measured 499.3 Hz on the left and 999.7 Hz on the right over the 1.50 s heard. The rest, 1495.9 ms, was silence: the audio gateway reported 5 overflows, 2609.5 ms lost under TCG's slow encoder, and `camera` puts silence in their place.
+- A recording killed and repaired: 500.0 Hz and 1000.0 Hz over 1.31 s.
+- Three 1 s segments: the tone heard for 1.69 s in all.
+- **The tone never pauses, and that showed a bug.** With it, a recording killed after 4 s held 1 frame and 2.6 s of sound. `camera` read the gateway until a read came back empty, and under TCG every read found a few new samples, so the frames waited. Silence from `-audiodev none` had not shown this. `camera` now stops at a read short of its buffer (205-APP-0196).
+
+**Not verified:** **guess:** QEMU's ALSA back end polls the device's descriptors by default, and a `null` device's descriptor is believed always ready, which would keep QEMU's loop busy. The suite turns polling off for that reason. This was not observed either way.
 
 **Where it cannot run.** Where QEMU lists no `alsa`, or the probe does not return the file's first cycle, the suite uses `none` and says that the microphone gives silence.
 
