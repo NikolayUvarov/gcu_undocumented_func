@@ -19,7 +19,7 @@
 2. **The boot ID:**
    - on a Live boot, `mind-live-` and 16 random hex digits, kept in `ram:`;
    - elsewhere, `mind-boot-N`, from `init`'s boot log number;
-   - none without either.
+   - none without either. QEMU's disks have no log volume, so the `effector` suite's machine has none and is refused, as it says; a Live boot and an installed disk with `log:` have one.
 3. **The heartbeat** carries the four fields of contract 1.6.
 4. **A poll's `reboot`:**
    - **Denied** unless the policy allows it now and the boot has an ID.
