@@ -3621,6 +3621,24 @@ fn an_inputs_time_to_its_frame_a_minute_at_a_time() {
 }
 
 #[test]
+fn a_pixel_windows_pointer_is_a_pixel_of_its_content() {
+    // 205-KRN-0394: the content has 8 × 16 pixels a cell, shown over wm's cell as `blit` draws it.
+    let inner = Rect::new(10, 3, 40, 15);
+    assert_eq!(desk::content_pixel((10 * 8, 3 * 16), (8, 16), inner), (0, 0), "100 %: the content's first pixel");
+    assert_eq!(desk::content_pixel((10 * 8 + 44, 3 * 16 + 56), (8, 16), inner), (44, 56));
+    // 150 %: cells of 12 × 24; a pixel of the grid shows content pixel (x × 8 / 12, y × 16 / 24).
+    assert_eq!(desk::content_pixel((10 * 12 + 67, 3 * 24 + 85), (12, 24), inner), (44, 56));
+    assert_eq!(desk::content_pixel((10 * 12 + 66, 3 * 24 + 84), (12, 24), inner), (44, 56));
+    assert_eq!(desk::content_pixel((10 * 12 + 65, 3 * 24 + 83), (12, 24), inner), (43, 55));
+    // 200 %: two pixels of the grid a pixel of the content.
+    assert_eq!(desk::content_pixel((10 * 16 + 89, 3 * 32 + 113), (16, 32), inner), (44, 56));
+    // Outside its content (on its frame, or the grid beyond), the nearest pixel of it.
+    assert_eq!(desk::content_pixel((0, 0), (12, 24), inner), (0, 0));
+    assert_eq!(desk::content_pixel((5000, 5000), (12, 24), inner), (40 * 8 - 1, 15 * 16 - 1));
+    assert_eq!(desk::content_pixel((10 * 8 + 3, 0), (8, 16), Rect::new(10, 3, 0, 0)), (0, 0), "no content: its corner");
+}
+
+#[test]
 fn the_background_in_bands_and_the_pointer_between_them() {
     use bands::{bands, in_bands, meets, rows_per_band, Held, Step, BANDS, HELD};
     // 205-APP-0193: the rows in at most BANDS bands of two rows or more, each row once, in order.

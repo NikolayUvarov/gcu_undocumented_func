@@ -9,9 +9,6 @@ pub const MAX_SIZE: (usize, usize) = (1920, 1200);
 pub const MIN_SIZE: usize = 16;
 /// An arrow moves the marker this many pixels.
 pub const STEP: usize = 8;
-/// wm gives a pointer's position in a window as the cell of its grid under it (`mind::window::pointer_at`), whatever the
-/// window's kind: 8 × 16 pixels at a scale of 100 %. The marker goes to that cell's middle.
-pub const CELL: (usize, usize) = (8, 16);
 /// The synthetic source's bars, left to right, and the view's colour around the picture.
 pub const BARS: [u32; 4] = [0xE0_40_40, 0x40_C0_40, 0x40_60_E0, 0xE0_C0_40];
 pub const BACKGROUND: u32 = 0x10_14_18;
@@ -142,11 +139,11 @@ impl Marker {
         (self.x, self.y) = (to(self.x, dx, view.0), to(self.y, dy, view.1));
         *self != before
     }
-    /// Put at the middle of the cell wm names, inside the view; whether it moved.
-    pub fn at_cell(&mut self, cell: (usize, usize), view: (usize, usize)) -> bool {
+    /// Put on the pixel of the content wm names (window.wit 2.0, 205-KRN-0394), inside the view; whether it moved.
+    pub fn at_pixel(&mut self, pixel: (usize, usize), view: (usize, usize)) -> bool {
         let before = *self;
-        self.x = (cell.0 * CELL.0 + CELL.0 / 2).min(view.0.max(1) - 1);
-        self.y = (cell.1 * CELL.1 + CELL.1 / 2).min(view.1.max(1) - 1);
+        self.x = pixel.0.min(view.0.max(1) - 1);
+        self.y = pixel.1.min(view.1.max(1) - 1);
         *self != before
     }
     /// The view took another size: the marker keeps its share of it.

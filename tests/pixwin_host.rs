@@ -75,10 +75,10 @@ fn the_marker_moves_by_arrows_and_clicks_and_stays_inside() {
     for _ in 0..40 { m.step(-1, -1, view); }
     assert_eq!((m.x, m.y), (0, 0));
     assert!(!m.step(-1, 0, view), "at the edge it does not move");
-    // A click names wm's cell: the marker goes to the cell's middle.
-    assert!(m.at_cell((5, 3), view) && (m.x, m.y) == (44, 56));
-    assert!(m.at_cell((100, 100), view) && (m.x, m.y) == (319, 239));
-    assert!(!m.at_cell((100, 100), view));
+    // A click names a pixel of the content (205-KRN-0394): the marker goes there, inside the view.
+    assert!(m.at_pixel((44, 56), view) && (m.x, m.y) == (44, 56));
+    assert!(m.at_pixel((800, 600), view) && (m.x, m.y) == (319, 239));
+    assert!(!m.at_pixel((800, 600), view));
     m.resized(view, (640, 480));
     assert_eq!((m.x, m.y), (638, 478));
 }

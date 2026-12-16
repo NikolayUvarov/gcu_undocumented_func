@@ -28,6 +28,17 @@ APP makes the change in `libmind/src/window.rs` under this number. KRN reviews t
 - The new version in `window.wit` and `docs/api`, with the transition.
 - `wm_suite`'s check at a scale other than 100 % passes on x86 and aarch64.
 
+## Progress
+
+- **2026-12-16, APP: in code, on `claude/wizardly-franklin-kec1a9`; KRN's review asked.**
+  - `idl/window.wit` is 2.0.0, regenerated with `scripts/mind_idl.py`. A 1.x message gets the wire's version status.
+  - `libmind/src/window.rs`: a layout word at offset 28, `LAYOUT = 2`, written by the broker's `init`. `layout()` reads a header without it as 1. `check()` refuses any other layout, so `pixel`, `cell`, `damage` and `draw` refuse it too.
+  - `wm` logs a window whose surface has another layout as refused and does not show it. For a pixel window it turns the pointer's pixel of the grid into the content's pixel (`wm/src/desk.rs`, `content_pixel`, as `blit` draws). Input kept between the background's bands (205-APP-0193) keeps the pixel it was read at. Its `[WM] POINTER` line names the content's pixel and the grid's.
+  - `pixwin` puts its marker on the pixel (`CLICK AT PIXEL x,y`); [docs/api/pixel-window.md](../docs/api/pixel-window.md) says so.
+  - Host tests: `a_surface_of_another_layout_is_refused` and a pixel window's last pixel in `tests/window_host.rs` (8 pass), `a_pixel_windows_pointer_is_a_pixel_of_its_content` in `tests/wm_host.rs` (77 pass), the marker in `tests/pixwin_host.rs` (5 pass).
+  - `wm_suite`'s pixwin check taps at 100 % and at 150 % (12 × 24 cells). The content's pixel must lie in the cell under the pointer's, and with the pointer moved off, a screenshot must show the marker's white at the grid's pixel of the tap.
+  - Not yet: that check's run in QEMU, the aarch64 builds, and KRN's review. The wm suite runs on x86 only, so the aarch64 part of the criterion is its builds and host tests unless KRN asks for an aarch64 run.
+
 ## Related
 
 [205-APP-0194](205-APP-0194-a-pixel-window-for-the-recorder.md), 000-APP-0061 (`wm`'s scale).

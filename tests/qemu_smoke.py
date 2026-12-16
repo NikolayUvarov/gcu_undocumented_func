@@ -24005,18 +24005,64 @@ def wm_suite(vm):
         keys("alt-0")
         while f"[WM] PIXELS {view} 320X240" not in "".join(seen)[at:]:
             wait(f"[WM] PIXELS {view} 320X240", lines=0)
-        # Arrows move the marker from the middle; a click on the content's cell 5,3 puts it at that cell's middle.
+        def tap(cell):
+            # 205-KRN-0394, window.wit 2.0: a click on the grid's cell over the content's cell 5,3, at wm's cell of `cell`
+            # screen pixels. wm names the content's pixel under the pointer and the pointer's pixel of the grid; the
+            # content's pixel is in cell 5,3 and pixwin's marker goes there. With the pointer moved off, the screen shows
+            # the marker's white at the grid's pixel of the click, which shows that pixel of the content at this scale.
+            cw, ch = cell
+            x, y, _, _ = state()[2][view]
+            at = re.findall(r"POINTER=(\d+),(\d+)", "".join(seen))[-1]
+            for move in mouse_moves((x + 1 + 5 - int(at[0])) * cw, (y + 1 + 3 - int(at[1])) * ch):
+                vm.hmp(move)
+                time.sleep(.05)
+            mark = len("".join(seen))
+            mouse("mouse_button 1", "mouse_button 0", lines=2)
+            pressed = re.compile(rf"\[WM\] POINTER {view} AT (\d+),(\d+) PIXEL, THE POINTER AT (\d+),(\d+) OF THE GRID BUTTONS=1 ")
+            while not pressed.search("".join(seen)[mark:]):
+                wait(f"[WM] POINTER {view} AT ", lines=0)
+            px, py, gx, gy = map(int, pressed.search("".join(seen)[mark:]).groups())
+            assert (gx // cw, gy // ch) == (x + 1 + 5, y + 1 + 3) and (px // 8, py // 16) == (5, 3), (px, py, gx, gy, x, y)
+            for move in mouse_moves(12 * cw, 4 * ch):
+                vm.hmp(move)
+                time.sleep(.05)
+            for _ in range(20):
+                time.sleep(.3)
+                _, size, _, pixels = vm.screenshot().split(b"\n", 3)
+                vm.serial(enter=False)
+                width, height = map(int, size.split())
+                sx, sy = width % cw // 2 + gx, height % ch // 2 + gy  # mind::tui centres the grid
+                if pixels[(sy * width + sx) * 3:(sy * width + sx) * 3 + 3] == b"\xff\xff\xff":
+                    return px, py, gx, gy
+            raise AssertionError(f"no marker at the click's pixel {gx},{gy} of the grid (content {px},{py})")
+
+        # Arrows move the marker from the middle; a click puts it on the content's pixel under the pointer.
         keys("right", "right", "down")
-        x, y, _, _ = state()[2][view]
-        point(x + 1 + 5, y + 1 + 3)
-        mouse("mouse_button 1", "mouse_button 0", lines=2)
-        until(f"[WM] POINTER {view} AT 5,3 BUTTONS=1")
-        for _ in range(20):
-            time.sleep(.3)
-            if content(view)[56][44 * 3:45 * 3] == b"\xff\xff\xff":
-                break
-        else:
-            raise AssertionError("no marker where the click was")
+        tapped = [tap((8, 16))]
+        # At 150 % (12 × 24 cells) the click's pixel is the content's pixel under it too; then auto (100 %) again, and
+        # Alt+0 gives the window back its 320 × 240.
+        keys("alt-s", text="MODE=SETTINGS")
+        keys(*["down"] * 5, text="SETTINGS=Screen")
+        keys("ret", text="SETTINGS=Screen:Scale")
+        keys("right", text="; scale = 100; ")
+        keys("right", text="[WM] SCALE 150%: CELLS OF 12X24 PIXELS, 106X33 OF THEM")
+        keys("esc", text="MODE=NORMAL")
+        while state()[1] != view:
+            wait()
+        tapped.append(tap((12, 24)))
+        keys("alt-s", text="MODE=SETTINGS")
+        keys(*["down"] * 5, text="SETTINGS=Screen")
+        keys("ret", text="SETTINGS=Screen:Scale")
+        keys("left", text="[WM] SCALE 100%: CELLS OF 8X16 PIXELS, 160X50 OF THEM")
+        keys("left", text="; scale = auto; ")
+        keys("esc", text="MODE=NORMAL")
+        while state()[1] != view:
+            wait()
+        if state()[2][view][2:] != (42, 17):
+            at = len("".join(seen))
+            keys("alt-0")
+            while f"[WM] PIXELS {view} 320X240" not in "".join(seen)[at:]:
+                wait(f"[WM] PIXELS {view} 320X240", lines=0)
         # The bars move; paused (Enter) the picture stays as it was for 3 s; Enter again resumes it.
         moving = content(view)
         time.sleep(.6)
@@ -24049,8 +24095,10 @@ def wm_suite(vm):
         assert [n for n, _ in opened] == ["1", "2"], log
         for line in ("[PIXWIN] SOURCE synthetic 320X240 AT 25/S; AT MOST 5 REFRESHES A SECOND; A CLOSED VIEW OPENS AGAIN AFTER 12 S",
                      "[PIXWIN] VIEW 1 SIZE 624X736", "[PIXWIN] VIEW 1 SIZE 320X240", "[PIXWIN] KEY RIGHT: MARKER 168,120",
-                     "[PIXWIN] KEY RIGHT: MARKER 176,120", "[PIXWIN] KEY DOWN: MARKER 176,128", "[PIXWIN] CLICK AT CELL 5,3: MARKER 44,56"):
+                     "[PIXWIN] KEY RIGHT: MARKER 176,120", "[PIXWIN] KEY DOWN: MARKER 176,128"):
             require(log, line)
+        for px, py, _, _ in tapped:
+            require(log, f"[PIXWIN] CLICK AT PIXEL {px},{py}: MARKER {px},{py}")
         paused = re.search(r"\[PIXWIN\] RESUMED AFTER (\d+) MS: (\d+) REFRESHES WHILE PAUSED, THE SOURCE FROM FRAME (\d+) TO (\d+)", log)
         assert paused and int(paused[2]) == 0 and int(paused[1]) >= 3000, log
         assert int(paused[4]) - int(paused[3]) >= 25 * (int(paused[1]) - 500) // 1000, paused[0]
@@ -24062,7 +24110,9 @@ def wm_suite(vm):
         while again in state()[2]:
             wait()
         print(f"PASS: wm: pixwin (205-APP-0194), a pixel window on its synthetic source: resized to 624 × 736 ({sum(larger.values())} of "
-              f"its bars' points) and back to 320 × 240, arrows and a click moved its marker (white at the click's cell), "
+              f"its bars' points) and back to 320 × 240, arrows and a click moved its marker (205-KRN-0394: a click at 100 % on the "
+              f"grid's pixel {tapped[0][2]},{tapped[0][3]} named the content's pixel {tapped[0][0]},{tapped[0][1]}, at 150 % "
+              f"{tapped[1][2]},{tapped[1][3]} named {tapped[1][0]},{tapped[1][1]}, each white there on the screen), "
               f"{closed[2]} refreshes in {closed[1]} ms at most 5 a second, paused {paused[1]} ms with the picture unchanged and "
               f"0 refreshes while the source went from frame {paused[3]} to {paused[4]}, closed with {(mapped_open - mapped_closed) // 1024} "
               f"KiB of its surface unmapped while the source went on, opened again 12 s later at frame {opened[1][1]}, and Esc "

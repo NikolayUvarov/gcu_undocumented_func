@@ -466,6 +466,17 @@ impl Desk {
     }
 }
 
+/// The pixel of a pixel window's content under pixel `at` of the grid (205-KRN-0394): the content has 8 × 16 pixels a
+/// cell of `inner`, each cell shown over `cell` pixels of the grid (wm's scale) as `blit` draws it; outside `inner`, its
+/// nearest pixel.
+pub fn content_pixel(at: (usize, usize), cell: (usize, usize), inner: Rect) -> (usize, usize) {
+    let (cw, ch) = (cell.0.max(1), cell.1.max(1));
+    let (left, top) = (inner.x * cw, inner.y * ch);
+    let x = at.0.clamp(left, left + (inner.w * cw).max(1) - 1) - left;
+    let y = at.1.clamp(top, top + (inner.h * ch).max(1) - 1) - top;
+    (x * 8 / cw, y * 16 / ch)
+}
+
 /// Half of area `a`: 0 left, 1 right, 2 top, 3 bottom.
 pub fn half_of(a: Rect, side: usize) -> Rect {
     match side { 0 => Rect::new(a.x, a.y, a.w / 2, a.h), 1 => Rect::new(a.x + a.w / 2, a.y, a.w - a.w / 2, a.h), 2 => Rect::new(a.x, a.y, a.w, a.h / 2), _ => Rect::new(a.x, a.y + a.h / 2, a.w, a.h - a.h / 2) }
