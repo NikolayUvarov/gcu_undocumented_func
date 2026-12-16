@@ -244,7 +244,7 @@ fn run(options: &Options, feed: &mut Feed, screen: (usize, usize), waker: Option
     pace.change();
     loop {
         let was_paused = paused;
-        if feed.poll()?.is_some() && !paused && view.is_some() { pace.change(); }
+        if feed.poll()?.is_some() && !paused && view.is_some() { pace.fresh(); }
         if let Some(v) = view.as_mut() {
             v.look();
             if v.window.closed() {
@@ -280,8 +280,9 @@ fn run(options: &Options, feed: &mut Feed, screen: (usize, usize), waker: Option
                 pace.drawn(now());
             }
         }
-        // Counted from after this pass's draw: a frame that came just before Enter may still be drawn.
+        // Counted from after this pass's draw; a frame that came before Enter and waits for its turn is not drawn.
         if paused && !was_paused {
+            pace.pause();
             paused_at = (now(), pace.refreshes, feed.number());
             mind::println!("[PIXWIN] PAUSED AT SOURCE FRAME {}", feed.number());
         }
