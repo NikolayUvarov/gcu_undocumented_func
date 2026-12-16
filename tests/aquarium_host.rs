@@ -1614,6 +1614,37 @@ fn an_anemones_arm_up_close_is_one_tube_with_its_rim_on_its_outline() {
     assert!(seen >= 40, "{} arms seen whole up close", seen);
 }
 
+#[test]
+fn an_anemones_arm_bends_smoothly_through_its_points() {
+    // 000-APP-0207: up close a straight stretch between each two of an arm's points showed a corner at each point. The
+    // spine is now a smooth curve through them, as in MOB's prototype: it passes through every point, and its largest
+    // turn from one sample to the next is at most two thirds of the largest turn the straight stretches make at a
+    // point (a corner kept whole at one sample would be all of it).
+    let turn = |a: V3, b: V3, c: V3| {
+        let f = |v: V3| [v.x as f64, v.y as f64, v.z as f64];
+        let (u, w) = (f(b.sub(a)), f(c.sub(b)));
+        let dot = u[0] * w[0] + u[1] * w[1] + u[2] * w[2];
+        let n = (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt() * (w[0] * w[0] + w[1] * w[1] + w[2] * w[2]).sqrt();
+        (dot / n).clamp(-1.0, 1.0).acos().to_degrees()
+    };
+    let mut a = aquarium::reef::Anemone::new(V3::new(0, FLOOR + q!(0.12), q!(4.0)), 0, 7);
+    let mut bent = 0;
+    for step in 0..400 {
+        a.step(step * (ONE / 20), &[]);
+        if step % 100 != 99 { continue; }
+        for arm in 0..aquarium::reef::ARMS {
+            let (points, spine) = (a.arm(arm), a.spine(arm));
+            for (n, p) in points.iter().enumerate() { assert_eq!(spine[n * (spine.len() - 1) / (points.len() - 1)], *p, "arm {} point {}", arm, n); }
+            let corner = (1..points.len() - 1).map(|n| turn(points[n - 1], points[n], points[n + 1])).fold(0f64, f64::max);
+            let curve = (1..spine.len() - 1).map(|k| turn(spine[k - 1], spine[k], spine[k + 1])).fold(0f64, f64::max);
+            if corner < 5.0 { continue; }
+            bent += 1;
+            assert!(curve <= corner * 2.0 / 3.0, "arm {} at step {}: the spine turns {:.1}°, the points' corner {:.1}°", arm, step, curve, corner);
+        }
+    }
+    assert!(bent >= 100, "{} bent arms seen", bent);
+}
+
 // 100005-APP-0206: the phone's tilt steering the fish followed and the travel camera, and the shrimp they eat counted.
 use aquarium::tilt::{self, Pilot, Reading, Steering, Stick, Turn, DEAD, FULL};
 use aquarium::world::{path_x, CAMERA_CORRIDOR, CAMERA_TURN, FISH_CORRIDOR, PILOT_HIGH, PILOT_LOW};
