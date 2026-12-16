@@ -10,11 +10,14 @@ use mind::ipc::Endpoint;
 mod fe;
 mod first;
 mod job;
+mod serve;
+use mind::idl::npu as idl;
 
 const RECEIVED_CAP: usize = 9;
 const LOG_PACE_MS: usize = 25;
 
-struct Npu { regs: Mmio, irq: Option<Irq>, fired: bool }
+// While it serves clients the service polls: a wait on its endpoint could take a client's request in place of the line.
+struct Npu { regs: Mmio, irq: Option<Irq>, fired: bool, serving: bool }
 impl fe::Registers for Npu {
     fn read(&mut self, offset: usize) -> u32 { self.regs.read32(offset) }
     fn write(&mut self, offset: usize, value: u32) { self.regs.write32(offset, value) }
@@ -27,8 +30,8 @@ impl first::Device for Npu {
     fn now_ns(&mut self) -> u64 { mind::time::monotonic_ns() }
     fn wait_event(&mut self, ms: u32) {
         match self.irq {
-            Some(_) => { if let Ok(r) = Endpoint::SERVICE.recv_timeout(RECEIVED_CAP, ms) { self.fired |= r.irq.is_some(); } }
-            None => { let _ = mind::time::sleep(ms as usize); }
+            Some(_) if !self.serving => { if let Ok(r) = Endpoint::SERVICE.recv_timeout(RECEIVED_CAP, ms) { self.fired |= r.irq.is_some(); } }
+            _ => { let _ = mind::time::sleep(ms as usize); }
         }
     }
     fn acknowledge(&mut self) { if core::mem::take(&mut self.fired) { if let Some(irq) = &self.irq { let _ = irq.ack(); } } }
@@ -43,7 +46,7 @@ fn main(_info: &'static BootInfo) {
     let irq = (cap_info(SLOT_IRQ).0 == CAP_KIND_IRQ).then_some(Irq(SLOT_IRQ)).filter(|i| i.bind(Endpoint::SERVICE).is_ok());
     let base = pool.physical(0);
     mind::println!("[A733_NPU] {} PAGE {:#x} BYTES, POOL {:#x} ({} BYTES), {}", args, regs.len(), base, pool.len(), if irq.is_some() { "LINE BOUND" } else { "POLLED: NO LINE" });
-    let mut npu = Npu { regs, irq, fired: false };
+    let mut npu = Npu { regs, irq, fired: false, serving: false };
     if args.split_ascii_whitespace().any(|w| w == "test") {
         let len = pool.len();
         // logd keeps 64 records a second from a sender and says how many it refused only at the next: one each 25 ms.
@@ -52,10 +55,58 @@ fn main(_info: &'static BootInfo) {
         mind::println!("[A733_NPU] TEST {}: FIRST JOB {}, SHAPES {}/{}, TIMEOUT RESET {}, AFTER THE RESET {}", if complete { "COMPLETE" } else { "INCOMPLETE" },
             if report.passed { "PASS" } else if report.done { "FAIL" } else { "NOT DONE" }, report.shapes_passed, report.shapes, report.hang_reset, report.rerun_identical);
     }
-    idle(npu.irq);
+    let len = pool.len();
+    serve(&mut npu, pool.bytes(0, len).as_mut_ptr(), len, base)
 }
 
-// Nothing to serve yet: the line acknowledged if it fires, the core left reset and idle.
+fn error(e: serve::Error) -> idl::Error {
+    match e {
+        serve::Error::Malformed => idl::Error::Malformed, serve::Error::TooLarge => idl::Error::TooLarge, serve::Error::NotFound => idl::Error::NotFound,
+        serve::Error::Busy => idl::Error::Busy, serve::Error::Pending => idl::Error::Pending, serve::Error::Reset => idl::Error::Reset,
+        serve::Error::Fault => idl::Error::Fault, serve::Error::Quarantined => idl::Error::Quarantined, serve::Error::Unavailable => idl::Error::Unavailable,
+    }
+}
+fn layer(l: &idl::Layer) -> serve::Layer {
+    let q = |q: &idl::Quant| job::Quant { scale: f32::from_bits(q.scale), zero: q.zero };
+    serve::Layer { width: l.width, height: l.height, in_ch: l.in_channels, out_ch: l.out_channels, kernel: l.kernel, stride: l.stride, pad: l.pad, relu: l.relu,
+        quant: [q(&l.input), q(&l.weight), q(&l.output)] }
+}
+
+// Serves idl/npu.wit 1.0, a draft under review (178-DRV-0154): requests are checked against it before they are served
+// (MC-2.4); the line is acknowledged when it fires. Without a pool of the board check's size it serves nothing.
+fn serve(npu: &mut Npu, pool: *mut u8, len: usize, base: u64) -> ! {
+    if len < first::POOL_NEEDED { idle(npu.irq.take()); }
+    npu.serving = true;
+    let mut service = serve::Service::new(npu);
+    let mut out = [0u8; serve::MAX_TENSOR];
+    loop {
+        let Ok(request) = Endpoint::SERVICE.recv(RECEIVED_CAP) else { continue };
+        if request.irq.is_some() { if let Some(i) = &npu.irq { let _ = i.ack(); } continue; }
+        let _ = match idl::decode(&request, RECEIVED_CAP) {
+            Ok((idl::Request::Load { job }, call)) => {
+                let layers: [serve::Layer; serve::MAX_LAYERS] = core::array::from_fn(|i| layer(&job.layers.as_slice().get(i).copied().unwrap_or_default()));
+                let n = job.layers.len().min(serve::MAX_LAYERS);
+                idl::reply_load(call, service.load(pool, base, &layers[..n], job.parameters.as_slice()).map_err(error))
+            }
+            Ok((idl::Request::Submit { input }, call)) => idl::reply_submit(call, service.submit(npu, pool, base, input.as_slice()).map_err(error)),
+            Ok((idl::Request::Wait { run, timeout_ms }, call)) => {
+                let r = service.wait(npu, run, timeout_ms).map(|r| idl::Run { micros: r.micros, bytes: r.bytes }).map_err(error);
+                idl::reply_wait(call, r.as_ref().map_err(|e| *e))
+            }
+            Ok((idl::Request::Read { run, offset }, call)) => {
+                let n = service.read(pool, run, offset as usize, &mut out).map_err(error);
+                idl::reply_read(call, n.map(|n| &out[..n]))
+            }
+            Ok((idl::Request::Status, call)) => {
+                let (id, loaded) = service.status();
+                idl::reply_status(call, &idl::Status { model: id[0], revision: id[1], customer: id[2], loaded, runs: service.runs, resets: service.resets, faults: service.faults })
+            }
+            Err(_) => Ok(()),
+        };
+    }
+}
+
+// Nothing to serve: the line acknowledged if it fires, the core left reset and idle.
 fn idle(irq: Option<Irq>) -> ! {
     loop {
         if let Ok(r) = Endpoint::SERVICE.recv(RECEIVED_CAP) { if r.irq.is_some() { if let Some(i) = &irq { let _ = i.ack(); } } }

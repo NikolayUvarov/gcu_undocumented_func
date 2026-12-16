@@ -313,6 +313,7 @@ const PS_UNK10A4: u32 = 0x10a4;
 pub const COMMAND_WORDS: usize = command_words(1);
 
 /// Mesa's init_npu, emit_operation_nn (one NN job, small batch) and close_batch, then the service's tail.
+#[allow(dead_code)] // one job's words: the host tests compare them with Mesa's
 pub fn commands(descriptor: u32) -> [u32; COMMAND_WORDS] {
     let mut out = [0u32; COMMAND_WORDS];
     let _ = commands_for(&[descriptor], &mut out);
