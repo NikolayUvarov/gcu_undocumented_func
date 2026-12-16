@@ -177,3 +177,34 @@ APP then changes `wm` to fill the field or to give pixels, and `pixwin` to use t
 ## POCO panel sleep state (MOB, 2026-12-16)
 
 For [100005-MOB-0071](100005-MOB-0071-poco-screen-sleep-and-touch.md), please review a POCO bench extension to 100005-KRN-0385. The board profile supplies conservative native insets. Only the DSI-equipped pmic_keys may report the last successful brightness command through a dedicated compositor badge. The desktop needs read access to the state to freeze the reef across sleep. No new system calls. Version the display interface and test bad badges, restart and wake paths.
+
+## Even letters at a scale that is not whole (APP's, 2026-12-16, for 100005-APP-0204)
+
+For [100005-APP-0204](100005-APP-0204-wms-scale-on-a-phone.md), the maintainer's report on POCO release 21 ([100005-MOB-0071](100005-MOB-0071-poco-screen-sleep-and-touch.md)), MC-5.5. At 150 % `wm`'s letters are uneven: `Screen::glyph_cell` (`libmind/src/gfx.rs`) stretches the 8 × 16 font to a 12 × 24 cell by the nearest pixel, so every other column and row is doubled and a one-pixel stroke comes out one or two pixels wide. `tui`'s `Terminal` (`libmind/src/tui/term.rs`) calls it for every cell, so `wm` cannot draw its letters otherwise.
+
+Please make `glyph_cell` blend by coverage when the cell is not a whole multiple of 8 × 16:
+- each pixel of the cell covers at most two of the font's columns and two of its rows (the cell is never smaller than the font);
+- its colour is the letter's colour and the background mixed by the lit share of that area, channel by channel;
+- the weights for a cell size can be worked out once, as one table of columns and one of rows.
+
+A whole multiple (8 × 16, 16 × 32, …) stays an exact copy, and `background: None` keeps drawing only lit pixels (those more than half covered). APP checks it in `wm` at 150 % in QEMU and on the phone through MOB.
+
+## Leases of a killed owner (APP's, 2026-12-16, for 205-APP-0195)
+
+For [205-APP-0195](205-APP-0195-the-native-recorders-integration-checks.md), step 2 (memory lent between two programs, for the A733 recorder's port), MC-3.3 and MC-12.3.
+
+APP's example `lend` (on `claude/wizardly-franklin-kec1a9`, not landed yet) does the following:
+- the owner shares 64 KiB (`mem::Pages::share`);
+- it lends a read-only child (`ipc::mint(shared, CAP_READ, …)`) to a program it started;
+- it takes the child back with `ipc::revoke`, after which the borrower's slot is empty and its range reads zeros (ABI 17);
+- it lends the pages again and is killed by the shell's `kill`.
+
+The borrower then sees `Peer` on its next call. Its slot still holds the lease, and its mapping still reads the owner's last bytes. This was observed in QEMU (TCG) on x86-64 with 4 CPUs.
+
+So a kill takes back nothing that an owner lent, and an owner cannot take its pages back itself, since a kill gives it no notice.
+
+Please say which rule the kernel means, in `docs/api` (Memory or Capabilities):
+- **lent pages outlive their owner** until every holder drops them (as today); or
+- **a dead task's derived memory capabilities are revoked**, so its borrowers get zeroed pages, as `CAP_REVOKE` gives them.
+
+If it is the second, it is a kernel change with its ABI note. Until then, APP's QEMU check (`lend_check` in the shell suite) asserts what happens today, so that a change shows. [docs/api/native-port.md](../docs/api/native-port.md) on the branch states it as observed, not as a guarantee.
