@@ -42,8 +42,8 @@ impl Writer {
 
 /// A node of a synthetic tree: its name, compatible strings (NUL-separated), ranges and status (None: no property).
 #[derive(Clone)]
-struct N { name: &'static str, compatible: &'static str, ranges: Vec<(u64, u64)>, status: Option<&'static str> }
-fn n(name: &'static str, compatible: &'static str, ranges: &[(u64, u64)]) -> N { N { name, compatible, ranges: ranges.to_vec(), status: Some("okay") } }
+struct N { name: &'static str, compatible: &'static str, ranges: Vec<(u64, u64)>, status: Option<&'static str>, host_ready: bool }
+fn n(name: &'static str, compatible: &'static str, ranges: &[(u64, u64)]) -> N { N { name, compatible, ranges: ranges.to_vec(), status: Some("okay"), host_ready: false } }
 
 const ROOT: &str = "xiaomi,frost\0jlq,jr510";
 fn sd() -> N { n("mmc@34456000", "jlq,sdhci-jlq", &[(0x34456000, 0x1000)]) }
@@ -59,6 +59,7 @@ fn tree(root: &str, nodes: &[N]) -> Vec<u8> {
         let cells: Vec<u32> = node.ranges.iter().flat_map(|&(a, s)| [(a >> 32) as u32, a as u32, (s >> 32) as u32, s as u32]).collect();
         w.cells("reg", &cells);
         if let Some(status) = node.status { w.text("status", status); }
+        if node.host_ready { w.prop(jr510::DWC2_HOST_READY, &[]); }
         // The arbiter's SPMI children: addresses on its bus, never the CPU's (no `ranges`), so not in the table.
         if node.compatible == "qcom,spmi-pmic-arb" {
             w.cells("#address-cells", &[2]).cells("#size-cells", &[0]);
@@ -158,4 +159,43 @@ fn the_arbiters_ranges_are_its_four_kept() {
     assert_eq!(jr510::SPMI_OBSERVER_EE0, (0, 512 * 0x80));
     let found = discover(&tree(ROOT, &[spmi()]));
     assert_eq!(found.spmi, Some(0));
+}
+
+#[test]
+fn the_dwc2_is_lent_only_with_u_boots_mark_of_the_host_role() {
+    // U-Boot marks every DWC2 okay; only one it set up for the host role bears `mind,usb-host` (100005-DRV-0151).
+    let found = discover(&tree(ROOT, &[spmi(), dwc2(), sd()]));
+    assert_eq!((found.dwc2, found.dwc2_host_ready), (Some(1), false));
+    let mut ready = dwc2(); ready.host_ready = true;
+    let found = discover(&tree(ROOT, &[spmi(), ready.clone(), sd()]));
+    assert_eq!((found.dwc2, found.dwc2_host_ready, found.refused_count), (Some(1), true, 0));
+    // The mark on another node, or on a DWC2 refused, readies nothing.
+    let mut marked = sd(); marked.host_ready = true;
+    assert!(!discover(&tree(ROOT, &[dwc2(), marked])).dwc2_host_ready);
+    let mut moved = ready.clone(); moved.ranges = vec![(0x30750000, 0x40000)];
+    assert_eq!(discover(&tree(ROOT, &[moved])).dwc2_host_ready, false);
+    assert_eq!(discover(&tree("other,board", &[ready])).dwc2_host_ready, false);
+}
+
+// A DWC2's GSNPSID and GRSTCTL: the reset's end after `after` reads, CSFTRST cleared (before 4.20a) or CSFTRST_DONE set.
+fn halted(id: u32, after: Option<usize>) -> (bool, Vec<(usize, u32)>) {
+    use std::cell::RefCell;
+    let (writes, reads, grstctl) = (RefCell::new(Vec::new()), RefCell::new(0usize), RefCell::new(0u32));
+    let done = jr510::halt_dwc2(
+        |at| Some(match at {
+            0x40 => id,
+            0x10 => { *reads.borrow_mut() += 1; if after.is_some_and(|a| *reads.borrow() > a) { let g = *grstctl.borrow(); if id & 0xFFFF >= 0x420A { g | 1 << 29 } else { g & !1 } } else { *grstctl.borrow() } }
+            _ => 0,
+        }),
+        |at, v| { writes.borrow_mut().push((at, v)); if at == 0x10 { *grstctl.borrow_mut() = v & 1; } true },
+        || {});
+    (done, writes.into_inner())
+}
+
+#[test]
+fn the_dwc2_is_halted_by_its_soft_reset_and_a_gated_one_never_written() {
+    assert_eq!(halted(0x4F54_330A, Some(2)), (true, vec![(0x10, 1)]));
+    assert_eq!(halted(0x4F54_430A, Some(1)), (true, vec![(0x10, 1), (0x10, 1 << 29)]), "4.20a: CSFTRST_DONE written back, CSFTRST cleared");
+    assert_eq!(halted(0x4F54_330A, None), (false, vec![(0x10, 1)]), "a reset that never ends");
+    for gated in [0, u32::MAX, 0x5533_330A] { assert_eq!(halted(gated, Some(0)), (false, vec![]), "{:08X}", gated); }
 }
