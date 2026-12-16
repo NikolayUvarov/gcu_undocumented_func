@@ -10,6 +10,10 @@ mod meter;
 #[path = "../../common/poco_presentation.rs"]
 mod poco_presentation;
 mod panel_sleep;
+use mind::{abi, input, tui};
+use wm::desk;
+#[path = "../../tools/jr510_uboot/phone_keys.rs"]
+mod phone_keys;
 
 use alloc::format;
 use alloc::string::String;
@@ -1085,6 +1089,8 @@ fn main(info: &'static BootInfo) {
     let mut next_battery = 0;
     let mut next_hub = 0;
     let mut buttons = 0u8;
+    let mut keyboard = phone_keys::Keyboard::default();
+    let mut keyboard_size = None;
     let mut last_sync = 0usize;
     let mut shell_window: Option<u32> = None; // the shell's window, to be brought to the front once it shows
     let mut first = true;
@@ -1099,6 +1105,7 @@ fn main(info: &'static BootInfo) {
         // The screens laid out anew, or wm's scale changed (177-APP-0094): a desk of the new generation (or none, or the
         // same at another scale), the grid, the windows and the background over it, everything drawn again.
         if core::mem::take(&mut rebuild) {
+            keyboard_size = None;
             let now_desk = desk_now();
             let lends = now_desk.as_ref().is_some_and(|d| backdrop.config.desk.lends(d.screens.len()) && refused != Some(d.generation));
             let same = lends && lent.as_ref().is_some_and(|l| now_desk.as_ref().is_some_and(|d| d.generation == l.generation));
@@ -1146,12 +1153,50 @@ fn main(info: &'static BootInfo) {
                 relayout = true;
             }
         }
+        let use_keyboard = (presentation || cfg!(feature = "touch-test"))
+            && seen.as_ref().is_none_or(|d| d.screens.len() == 1);
+        if use_keyboard && keyboard_size != Some((pixels,cell)) {
+            let margins = mind::idl::wire::with_timeout(DESK_MS, || display::safe_area(DISPLAY));
+            let edges = match margins {
+                Ok(m) if m.radius != 0 => [m.top,m.right,m.bottom,m.left,m.radius],
+                _ if pixels.0 < pixels.1 => [80,0,80,0,40],
+                _ => [0,80,0,80,40],
+            };
+            keyboard.resize(phone_keys::Layout::new(term.cols(), term.rows(), cell, edges));
+            keyboard_size = Some((pixels,cell));
+        }
         if let Some(clip) = clip {
             let front = if matches!(manager.wm.mode, Mode::Normal) { manager.wm.desk.focused().map_or(0, |w| w.owner) } else { 0 };
             if clip_front != Some(front) && mind::clipboard::front(clip, front).is_ok() { clip_front = Some(front); }
         }
         while let Some(input) = mind::input::read_input() {
             busy = true;
+            let mut virtual_key = false;
+            let input = if let (true, Input::Pointer(p)) = (use_keyboard, input) {
+                let target = phone_keys::Target::of(&manager.wm);
+                let tap = keyboard.touch(p, target);
+                if tap != phone_keys::Tap::Pass { relayout = true; }
+                match tap {
+                    phone_keys::Tap::Pass => input,
+                    phone_keys::Tap::Eat => continue,
+                    phone_keys::Tap::Show => {
+                        // With no application yet, start the empty Run line but never submit it.
+                        if target == phone_keys::Target::Empty {
+                            manager.wm.key(Key(mind::keys::event(KEY_CHAR, 'r' as u32, MOD_ALT)));
+                        }
+                        mind::println!("[WM] TOUCH KEYBOARD OPEN");
+                        continue;
+                    }
+                    phone_keys::Tap::Hide => {
+                        mind::println!("[WM] TOUCH KEYBOARD HIDDEN");
+                        continue;
+                    }
+                    phone_keys::Tap::Type(key) => {
+                        virtual_key = true;
+                        Input::Key(key)
+                    }
+                }
+            } else { input };
             // A move alone may be drawn alone (215-PRT-0018); anything else lays the desk out again.
             let moving = matches!(input, Input::Pointer(p) if p.buttons == buttons && p.wheel == 0 && p.across == 0);
             if !moving { relayout = true; }
@@ -1180,7 +1225,7 @@ fn main(info: &'static BootInfo) {
             };
             // Keys, clicks and the wheel are logged; moves of the mouse are not (a drag is logged when it ends).
             let log = match input {
-                Input::Key(_) => true,
+                Input::Key(_) => !virtual_key,
                 Input::Pointer(p) => p.buttons != buttons || p.wheel != 0 || p.across != 0 || !matches!(action, Action::Redraw | Action::Pointer { .. }),
             };
             buttons = if let Input::Pointer(p) = input { p.buttons } else { buttons };
@@ -1193,7 +1238,10 @@ fn main(info: &'static BootInfo) {
                 mind::println!("[WM] RUN HISTORY: {} LINES{}", manager.wm.runs.len(), if kept { " KEPT IN data/wm-run.txt" } else { ", NOT KEPT: data/wm-run.txt CANNOT BE WRITTEN" });
             }
             match action {
-                Action::Forward => { if let Input::Key(event) = input { manager.forward(event.to_word()); } }
+                Action::Forward => if let Input::Key(event) = input {
+                    manager.forward(event.to_word());
+                    if virtual_key { manager.forward(mind::input::KeyEvent { pressed: false, ..event }.to_word()); }
+                }
                 Action::Redraw => {}
                 Action::Close(id) => manager.close(id),
                 Action::Run(command) if command == menu::SHELL && holds(SLOT_SHELL) => {
@@ -1409,6 +1457,9 @@ fn main(info: &'static BootInfo) {
                     manager.pointer(id, mind::window::pointer_at(buttons, x, y, wheel, across));
                     if log { mind::println!("[WM] POINTER {} AT {},{} BUTTONS={} WHEEL={} ACROSS={}", id, x, y, buttons, wheel, across); }
                 }
+            }
+            if use_keyboard && keyboard.open && matches!(phone_keys::Target::of(&manager.wm), phone_keys::Target::Empty) {
+                keyboard.dismiss();
             }
             if log { mind::println!("[WM] {}", manager.wm.status()); }
         }
@@ -1646,7 +1697,10 @@ fn main(info: &'static BootInfo) {
                 let mut grid = term.grid();
                 let lives = &manager.lives;
                 let mut cell = |id: u32, x: usize, y: usize| lives.iter().find(|l| l.id == id).and_then(|l| l.surface.cell(x, y));
-                let (owner, cursor) = manager.wm.draw(&mut grid, &DARK, &mut cell, focused_cursor);
+                let (mut owner, cursor) = manager.wm.draw(&mut grid, &DARK, &mut cell, focused_cursor);
+                if use_keyboard {
+                    keyboard.draw(&mut grid, &mut owner, cursor, phone_keys::Target::of(&manager.wm));
+                }
                 // The cells still showing the background after everything was drawn (000-APP-0047).
                 let cells: Vec<bool> = if backdrop.shown() { (0..grid.cols * grid.rows).map(|i| grid.get(i % grid.cols, i / grid.cols) == BACKGROUND).collect() } else { Vec::new() };
                 // On a lent desk, the cells that changed since it was last drawn, and the cursor's (177-APP-0094).

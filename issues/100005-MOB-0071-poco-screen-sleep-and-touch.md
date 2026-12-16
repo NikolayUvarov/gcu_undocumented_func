@@ -45,3 +45,7 @@ APP's reflow f447f5812 is included in the phone bench at cadaefc7c. It reached f
 
 - 403 host cases (73 for wm), 33 radio library and 39 JR510 Python tests passed. AArch64 normal passed on four QEMU CPUs. The separate panel fixture held 71 steps, 38 renders and 225 decisions unchanged for 61006 ms.
 - The standard AAVMF ramfb exposed 800 × 600 here. In two separate boots, a disposable loader provided a linear memory framebuffer of the size asked for in data/displays.txt. The ordinary compositor reported 720 × 1650 and 1650 × 720. In Settings, Screen, Scale, keyboard input selected 100%, 150%, 200%, 150% and 200%. The log reported 45 × 51 and 103 × 22 cells at 200%, respectively. The test loader is outside the archive. This is functional evidence for the grids, with physical touch, cutout fit and fractional glyph quality still open. APP notified in 3f2f17263.
+
+## Touch keyboard integration bench
+
+The owner requested manual show and hide after the presentation phone was disconnected. This private presentation profile overlays a KBD control on the desk, opening a keyboard for the active window or Run on an empty desk. Hide dismisses it, retaining the draft. It never submits text on a toggle. The keyboard can move to the opposite edge of the screen. It follows the visible text cursor and reserves the camera edge. Russian, English, digits and punctuation use ordinary window key events. Pinning the production implementation and automatic field activation remain with APP under 100005-APP-0197. No new input capability or global key injection.
