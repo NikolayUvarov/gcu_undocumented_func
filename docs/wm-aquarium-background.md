@@ -55,6 +55,18 @@ transport are not runtime prerequisites for this background.
   schooling fish and a flatter reef fish. They differ in silhouette and fin
   movement as well as color and size. Their appearance is stylized, not a
   biological simulation claim. Avoid obvious synchronized swimming cycles.
+- Fish keep clear of one another (requested 2026-12-13, 000-APP-0191). Each
+  body is a few points along its spine, the moray's five along its bend, with
+  a radius that holds its body and fins.
+  - **Steering.** Neighbours steer apart by the nearest points of their
+    bodies; two meeting head on each turn to their own side.
+  - **Pushing.** A contact left after the step is pushed apart in at most two
+    passes, never past the sand or the water's top.
+  - **Placing.** A fish joining the reef where another is goes aside to a
+    clear place.
+  - **Kept as before.** The clearance is in three dimensions, so fish at other
+    depths still pass in front of one another on the screen. A fish still
+    reaches its food. The scene stays the same for the same seed.
 - Controls: motion mode, camera speed, population density, brightness/contrast,
   frame-rate cap, animation pause and a seed for repeatable diagnostics.
   Normal starts may choose a new seed and report it in diagnostic output.
@@ -87,6 +99,31 @@ transport are not runtime prerequisites for this background.
   `aquarium-detail` (**Detail**) is `low`, `normal` or `high`: fewer or more
   points sampled on each fish, ordinary and long ones; their paths stay the
   same.
+- The phone's tilt steers (requested 2026-12-16, 100005-APP-0206).
+  `aquarium-steer` (**Steering**) is `off`, `tilt-forward` or `tilt-back`.
+  - **The base.** `tilt-forward` is the phone held 45° forward (sitting) and
+    `tilt-back` 45° back (lying, the screen over you). The tilt is measured
+    from that base.
+  - **The tilt.** The top edge tilted away dives and tilted towards you
+    climbs. Turned clockwise like a wheel, or its right edge down, it turns
+    right. The dead zone is 4°, the stick is full at 30°, and it is eased over
+    150 ms.
+  - **`fish-eye`.** The fish followed swims where the tilt steers it, at its
+    cruise. Its climb stays within its own (about 24°), above the sand, below
+    the water's top and within 15 units of the reef's path.
+  - **`travel`.** The camera keeps its schedule along the reef. The tilt turns
+    it up to 60° either way, which moves it across the reef within 6 units of
+    the path, and raises or lowers it.
+  - **Eating and the count.** A shrimp the fish's mouth or the camera's eye
+    reaches is eaten. From the first one, the count shows at the first
+    screen's top right, under the top bar, while the setting is on. It counts
+    from none again each time the setting is switched on.
+  - **The sensor.** The POCO C40 has an accelerometer and no gyroscope, so
+    the tilt comes from gravity. Its reading reaches `wm` through
+    `display.wit`, asked of MOB; until then `wm` logs that there is no tilt
+    sensor and steers nothing.
+  - **The log.** `wm` logs the setting's state when it changes and each
+    shrimp eaten.
 - `wm reef [seconds] [key=value ...]` is a repeatable run: the aquarium for
   that long (60 s, at most 3600) with data/wm.conf's settings and the keys
   given over them, unsaved, and no programs read for the menu. wm logs the

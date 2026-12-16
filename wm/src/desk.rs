@@ -3,7 +3,9 @@
 //! halves, quarters and the whole screen; what each cell of the screen shows. No system calls: tests/wm_host.rs.
 use crate::keys::{Code, Key};
 use crate::background::{hours, Config, Power};
+use crate::launcher::{self, Launcher};
 use crate::menu::{self, Menu};
+use crate::shortcuts;
 use crate::screens::{self, Layout, Side};
 use crate::settings::{Outcome, Settings};
 use crate::tui::widgets::{message, Edit, History, InputLine};
@@ -464,6 +466,17 @@ impl Desk {
     }
 }
 
+/// The pixel of a pixel window's content under pixel `at` of the grid (205-KRN-0394): the content has 8 × 16 pixels a
+/// cell of `inner`, each cell shown over `cell` pixels of the grid (wm's scale) as `blit` draws it; outside `inner`, its
+/// nearest pixel.
+pub fn content_pixel(at: (usize, usize), cell: (usize, usize), inner: Rect) -> (usize, usize) {
+    let (cw, ch) = (cell.0.max(1), cell.1.max(1));
+    let (left, top) = (inner.x * cw, inner.y * ch);
+    let x = at.0.clamp(left, left + (inner.w * cw).max(1) - 1) - left;
+    let y = at.1.clamp(top, top + (inner.h * ch).max(1) - 1) - top;
+    (x * 8 / cw, y * 16 / ch)
+}
+
 /// Half of area `a`: 0 left, 1 right, 2 top, 3 bottom.
 pub fn half_of(a: Rect, side: usize) -> Rect {
     match side { 0 => Rect::new(a.x, a.y, a.w / 2, a.h), 1 => Rect::new(a.x + a.w / 2, a.y, a.w - a.w / 2, a.h), 2 => Rect::new(a.x, a.y, a.w, a.h / 2), _ => Rect::new(a.x, a.y + a.h / 2, a.w, a.h - a.h / 2) }
@@ -498,6 +511,8 @@ pub enum Action {
     Pointer { id: u32, x: usize, y: usize, buttons: u8, wheel: i32, across: i32 },
     /// Settings changed the desktop background (000-APP-0048): use it and keep it.
     Settings(crate::background::Config),
+    /// The desk's shortcuts changed (100005-APP-0203): keep the configuration; the line for the status line.
+    Pinned(crate::background::Config, String),
     /// Settings asks for the clock to be set (000-APP-0055): through the shell, which asks the user in its window.
     SetClock { date: u32, seconds: u32 },
     /// The time zone through the shell (shell.wit 1.9, 000-APP-0099).
@@ -525,7 +540,15 @@ enum Drag {
 /// `Settings`: one window for what can be configured (000-APP-0048).
 pub enum Mode { Normal, Move { id: u32, before: Rect, restore: Option<Rect>, full: bool }, Run(InputLine), Help, Menu(Menu), List { id: Option<u32>, at: usize }, Settings(Settings),
     /// `more ▼`'s menu under the top bar (000-APP-0061): the items moved there, the chosen one, and its column.
-    More { items: Vec<Bar>, row: usize, at: usize } }
+    More { items: Vec<Bar>, row: usize, at: usize },
+    /// The touch launcher over the first screen (100005-APP-0197).
+    Launcher(Launcher),
+    /// The offer to remove shortcut `index` from the desk (100005-APP-0203), `selected` the button the keys chose.
+    Unpin { index: usize, selected: usize } }
+
+/// A press on a shortcut of the desk (100005-APP-0203): which, where and when; whether it moved away or was held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Tap { index: usize, x: usize, y: usize, at: usize, moved: bool, held: bool }
 
 pub const HELP: [&str; 20] = [
     "Alt+Tab, Alt+Shift+Tab — the next window, the previous one",
@@ -640,8 +663,9 @@ pub struct Wm {
     pub lister: crate::settings::Lister,
     /// The battery as last read (211-APP-0070), None without one; its item shows the minutes in place of the charge.
     pub battery: Option<Power>,
-    /// The aquarium's fish followed and every live fish's number (000-APP-0172), for the Settings page.
-    pub fish: (Option<u32>, Vec<u32>),
+    /// The aquarium's fish followed and every live fish's number (000-APP-0172), and whether a tilt sensor spoke
+    /// (100005-APP-0206), for the Settings page.
+    pub fish: (Option<u32>, Vec<u32>), pub tilt: bool,
     pub battery_minutes: bool,
     /// MIND Hub's requests that wait for the user, as `improve` last saw them (100003-APP-0153): a mark left of the battery.
     pub hub: Vec<u64>,
@@ -662,11 +686,29 @@ pub struct Wm {
     title_press: Option<(u32, usize, usize, usize)>,
     // The screen the desktop menu was opened on (177-APP-0094).
     menu_screen: usize,
+    /// Touch mode (100005-APP-0197), as `launcher::touch_on` decided it, and the screen's own panel it decided from.
+    pub touch: bool,
+    pub native: (usize, usize),
+    // A press on a shortcut of the desk.
+    tap: Option<Tap>,
 }
 
 /// Cell (x, y) of the desk within `r`; just past its far corner, where no dialog inside it is, when outside it
 /// (177-APP-0094).
 fn local(r: Rect, x: usize, y: usize) -> (usize, usize) { if r.contains(x, y) { (x - r.x, y - r.y) } else { (r.w, r.h) } }
+
+/// The Run dialog's size in cells: its prompt, the line typed, a blank row and its buttons, in a frame.
+const RUN_SIZE: (usize, usize) = (60, 6);
+
+/// Where the Run dialog is on a screen of `w` × `h` cells (100005-APP-0209): its frame, its Run and Cancel buttons on
+/// its last row, and its × on the frame's top right, three cells wide.
+pub fn run_rects(w: usize, h: usize) -> (Rect, Rect, Rect, Rect) {
+    let frame = Rect::new(0, 0, w, h).centered(RUN_SIZE.0, RUN_SIZE.1);
+    let inner = frame.inner();
+    let (y, both) = (inner.bottom().saturating_sub(1), "[ Run ]".len() + 2 + "[ Cancel ]".len());
+    let x = inner.x + inner.w.saturating_sub(both) / 2;
+    (frame, Rect::new(x, y, 7, 1), Rect::new(x + 9, y, 10, 1), Rect::new(frame.right().saturating_sub(5), frame.y, 3, 1))
+}
 
 /// `draw` in a grid of `r`'s cells, copied from `grid` and back: what is drawn there keeps within that screen.
 fn within<T>(grid: &mut Grid, r: Rect, draw: impl FnOnce(&mut Grid) -> T) -> T {
@@ -699,7 +741,7 @@ pub fn runs_read(text: &str, runs: &mut History<RUNS>) {
 }
 
 impl Wm {
-    pub fn new(cols: usize, rows: usize) -> Self { Self { desk: Desk::new(cols, rows), mode: Mode::Normal, notice: None, offer: None, drag: None, pointer: None, buttons: 0, grab: None, programs: Vec::new(), background: Config::default(), shell: false, lister: crate::settings::no_files, battery: None, fish: (None, Vec::new()), battery_minutes: false, hub: Vec::new(), runs: alloc::boxed::Box::new(History::new()), runs_changed: false, now: 0, pixels: (cols * 8, rows * 16), scale: 100, screens: Vec::new(), modes: crate::settings::ScreenModes::default(), title_press: None, menu_screen: 0 } }
+    pub fn new(cols: usize, rows: usize) -> Self { Self { desk: Desk::new(cols, rows), mode: Mode::Normal, notice: None, offer: None, drag: None, pointer: None, buttons: 0, grab: None, programs: Vec::new(), background: Config::default(), shell: false, lister: crate::settings::no_files, battery: None, fish: (None, Vec::new()), tilt: false, battery_minutes: false, hub: Vec::new(), runs: alloc::boxed::Box::new(History::new()), runs_changed: false, now: 0, pixels: (cols * 8, rows * 16), scale: 100, screens: Vec::new(), modes: crate::settings::ScreenModes::default(), title_press: None, menu_screen: 0, touch: false, native: (cols * 8, rows * 16), tap: None } }
 
     /// wm's scale became `scale`, its grid `cols` × `rows` (000-APP-0061): the frames follow, an open Settings
     /// window too; the pointer is placed again by the next mouse event.
@@ -710,9 +752,82 @@ impl Wm {
     pub fn relayout(&mut self, layout: Layout, scale: u16) {
         self.desk.arrange(layout);
         self.scale = scale;
-        (self.pointer, self.drag) = (None, None);
+        (self.pointer, self.drag, self.tap) = (None, None, None);
         let first = self.first();
         if let Mode::Settings(settings) = &mut self.mode { settings.resize((first.w, first.h), scale); }
+        // A finger's press does not survive a turn of the screen (100005-APP-0203).
+        if let Mode::Launcher(open) = &mut self.mode { open.cancel(); }
+    }
+
+    /// A cell's size in pixels at wm's scale.
+    pub fn cell(&self) -> (usize, usize) { crate::scale::cell(self.scale) }
+
+    /// The launcher's area within the first screen: between its bars (100005-APP-0197).
+    pub fn launcher_area(&self) -> Rect { let first = self.first(); Rect::new(0, 1, first.w, first.h.saturating_sub(2)) }
+
+    /// The launcher's icon on the desk, in touch mode while the first screen shows its bars.
+    pub fn icon(&self) -> Option<Rect> { (self.touch && !self.full_first()).then(|| launcher::icon(self.desk.area(), self.cell())) }
+
+    /// The shortcuts' tiles on the desk (100005-APP-0203), the first `n` of them where only `n` fit.
+    pub fn tiles(&self) -> Vec<Rect> {
+        let labels: Vec<&str> = self.background.shortcuts.iter().map(|s| s.label.as_str()).collect();
+        shortcuts::tiles(self.desk.area(), self.cell(), &labels)
+    }
+
+    /// The shortcut at cell (x, y) of the desk, where nothing covers it.
+    fn tile_at(&self, x: usize, y: usize) -> Option<usize> {
+        if self.desk.hit(x, y) != Hit::Desktop { return None; }
+        self.tiles().iter().position(|r| r.contains(x, y))
+    }
+
+    /// The touch launcher opened at the top of the catalogue.
+    pub fn open_launcher(&mut self) { self.mode = Mode::Launcher(Launcher::new()); }
+
+    /// Time passing (`now` ms set by the caller): a press held still on a program in the launcher or on a shortcut
+    /// becomes a hold. Whether that changed what is drawn.
+    pub fn tick(&mut self) -> bool {
+        let now = self.now;
+        if let Mode::Launcher(open) = &mut self.mode { return open.tick(&self.programs, now); }
+        match &mut self.tap {
+            Some(t) if !t.moved && !t.held && now.saturating_sub(t.at) >= launcher::HOLD_MS => { t.held = true; true }
+            _ => false,
+        }
+    }
+
+    // What the launcher's outcome does: a program pinned closes it, so that the desk shows the new shortcut.
+    fn launched(&mut self, outcome: launcher::Outcome) -> Action {
+        match outcome {
+            launcher::Outcome::Stay => Action::Redraw,
+            launcher::Outcome::Close => { self.mode = Mode::Normal; Action::Redraw }
+            launcher::Outcome::Run(command) => { self.mode = Mode::Normal; Action::Run(command) }
+            launcher::Outcome::Say(text) => { self.notice = Some(text); Action::Redraw }
+            launcher::Outcome::Pin(item) => {
+                let mut config = self.background.clone();
+                match shortcuts::pin(&mut config.shortcuts, &item) {
+                    Ok(()) => { self.mode = Mode::Normal; self.background = config.clone(); Action::Pinned(config, format!("{} is on the desk: a tap starts it, holding it offers to remove it", item.label)) }
+                    Err(why) => { self.notice = Some(why); Action::Redraw }
+                }
+            }
+        }
+    }
+
+    // Shortcut `index` started: the program as the catalogue has it now, or why it is not there.
+    fn start_shortcut(&mut self, index: usize) -> Action {
+        let Some(s) = self.background.shortcuts.get(index) else { return Action::Redraw };
+        match shortcuts::find(&self.programs, s).and_then(|item| item.command.clone()) {
+            Some(command) => Action::Run(command),
+            None => { self.notice = Some(format!("{} is not among the programs now: hold its shortcut to remove it", s.label)); Action::Redraw }
+        }
+    }
+
+    // The offer's answer: Remove takes shortcut `index` off the desk; anything else keeps it.
+    fn unpin(&mut self, index: usize, remove: bool) -> Action {
+        self.mode = Mode::Normal;
+        if !remove || index >= self.background.shortcuts.len() { return Action::Redraw; }
+        let mut config = self.background.clone();
+        let gone = config.shortcuts.remove(index);
+        self.background = config.clone();
+        Action::Pinned(config, format!("{} is off the desk", gone.label))
     }
 
     /// The desk's screens by name and place, the first first (177-APP-0094): an open screen page shows them.
@@ -741,14 +856,7 @@ impl Wm {
                 // ↑ and ↓: the lines entered before, the one being typed kept (000-APP-0154).
                 if self.runs.key(key, line) { return Action::Redraw; }
                 return match line.key(key) {
-                    Edit::Submit => {
-                        let command = String::from(line.as_str().trim());
-                        self.mode = Mode::Normal;
-                        if command.is_empty() { return Action::Redraw; }
-                        if self.runs.get(0) != Some(command.as_str()) { self.runs.push(&command); self.runs_changed = true; }
-                        self.runs.reset();
-                        Action::Run(command)
-                    }
+                    Edit::Submit => self.run_line(),
                     Edit::Cancel => { self.mode = Mode::Normal; Action::Redraw }
                     _ => Action::Redraw,
                 };
@@ -795,6 +903,16 @@ impl Wm {
                     Code::Enter => { let item = items[*row]; self.mode = Mode::Normal; return self.bar(item, at); }
                     _ => { self.mode = Mode::Normal; if !key.alt() { return Action::Redraw; } }
                 }
+            }
+            Mode::Launcher(open) => {
+                let first = self.desk.screens.screens.first().copied().unwrap_or(Rect::new(0, 0, self.desk.cols, self.desk.rows));
+                let layout = open.layout(Rect::new(0, 1, first.w, first.h.saturating_sub(2)), crate::scale::cell(self.scale));
+                let outcome = open.key(&self.programs, &layout, key);
+                return self.launched(outcome);
+            }
+            Mode::Unpin { index, selected } => {
+                let index = *index;
+                return match crate::tui::widgets::buttons_key(key, selected, 2) { Some(choice) => self.unpin(index, choice == Some(0)), None => Action::Redraw };
             }
             Mode::Settings(settings) => {
                 return match settings.key(key, &self.background) {
@@ -942,10 +1060,12 @@ impl Wm {
         }
         // The keys' help closes on a click too.
         if pressed && matches!(self.mode, Mode::Help) { self.mode = Mode::Normal; return Action::Redraw; }
-        // Settings take the clicks while they are open (000-APP-0048).
+        // Settings take the clicks while they are open (000-APP-0048): from the press to the release, a click or a swipe
+        // along a row (100005-APP-0208).
         if let Mode::Settings(settings) = &mut self.mode {
-            if !pressed { return Action::Redraw; }
-            return match settings.click(lx, ly, &self.background) {
+            if pressed { settings.press(lx, ly); }
+            if !released { return Action::Redraw; }
+            return match settings.release(lx, ly, &self.background) {
                 Outcome::Stay => Action::Redraw,
                 Outcome::Close => { self.mode = Mode::Normal; Action::Redraw }
                 Outcome::Changed(config) => { self.background = config.clone(); Action::Settings(config) }
@@ -975,7 +1095,49 @@ impl Wm {
                 menu::Outcome::Say(text) => { self.mode = Mode::Normal; self.notice = Some(text); Action::Redraw }
             };
         }
+        // The touch launcher (100005-APP-0197): a press, the finger's moves, its lift and the wheel.
+        let (area, cell, now) = (self.launcher_area(), self.cell(), self.now);
+        if let Mode::Launcher(open) = &mut self.mode {
+            let layout = open.layout(area, cell);
+            let outcome = if pressed { open.press(&self.programs, &layout, lx, ly, now); launcher::Outcome::Stay }
+                else if released { open.release(&self.programs, &layout, lx, ly, now) }
+                else if buttons & 1 != 0 { open.drag(&self.programs, &layout, lx, ly); launcher::Outcome::Stay }
+                else if wheel != 0 { open.wheel(&self.programs, &layout, wheel); launcher::Outcome::Stay }
+                else { launcher::Outcome::Stay };
+            return self.launched(outcome);
+        }
+        // The offer to remove a shortcut (100005-APP-0203): Remove takes it off, a press anywhere else keeps it.
+        if let Mode::Unpin { index, .. } = self.mode {
+            if !pressed { return Action::Redraw; }
+            let (_, remove, _) = shortcuts::offer_rects(area, cell);
+            return self.unpin(index, remove.contains(lx, ly));
+        }
+        // The Run dialog (100005-APP-0209): its Run button starts the line, Cancel, its × or a press outside it close
+        // it, as Esc does, so that a finger alone can leave it.
+        if let Mode::Run(_) = self.mode {
+            if !pressed { return Action::Redraw; }
+            let (frame, run, cancel, close) = run_rects(view.w, view.h);
+            if run.contains(lx, ly) { return self.run_line(); }
+            if cancel.contains(lx, ly) || close.contains(lx, ly) || !frame.contains(lx, ly) { self.mode = Mode::Normal; }
+            return Action::Redraw;
+        }
         if (pressed || other_pressed || wheel != 0 || across != 0) && !matches!(self.mode, Mode::Normal) { return Action::Redraw; }
+        // The launcher's icon (100005-APP-0197) and the desk's shortcuts (100005-APP-0203): a tap opens the launcher or
+        // starts the program, a hold offers to remove the shortcut, a move away lets it go.
+        if pressed && matches!(self.mode, Mode::Normal) {
+            if self.icon().is_some_and(|r| r.contains(x, y)) { self.open_launcher(); return Action::Redraw; }
+            if let Some(index) = self.tile_at(x, y) { self.tap = Some(Tap { index, x, y, at: now, moved: false, held: false }); return Action::Redraw; }
+        }
+        if let Some(mut t) = self.tap {
+            if x.abs_diff(t.x) * cell.0 > launcher::SLOP_PX || y.abs_diff(t.y) * cell.1 > launcher::SLOP_PX { (t.moved, t.held) = (true, false); }
+            if !t.moved && now.saturating_sub(t.at) >= launcher::HOLD_MS { t.held = true; }
+            self.tap = Some(t);
+            if buttons & 1 != 0 { return Action::Redraw; }
+            self.tap = None;
+            if t.held { self.mode = Mode::Unpin { index: t.index, selected: 1 }; return Action::Redraw; }
+            if !t.moved && self.tile_at(x, y) == Some(t.index) { return self.start_shortcut(t.index); }
+            return Action::Redraw;
+        }
         if pressed || (other_pressed && self.drag.is_none()) {
             return match self.desk.hit(x, y) {
                 Hit::Close(id) if pressed => Action::Close(id),
@@ -1150,16 +1312,28 @@ impl Wm {
     // Alt+R, Enter on the desk or the bar's item: the Run window, empty, its history from the newest again.
     fn open_run(&mut self) -> Action { self.runs.reset(); self.mode = Mode::Run(InputLine::new()); Action::Redraw }
 
-    fn mode_name(&self) -> &'static str { match self.mode { Mode::Normal => "NORMAL", Mode::Move { .. } => "MOVE", Mode::Run(_) => "RUN", Mode::Help => "HELP", Mode::Menu(_) => "MENU", Mode::List { .. } => "LIST", Mode::Settings(_) => "SETTINGS", Mode::More { .. } => "MORE" } }
+    // The Run dialog's line started in a window, kept first among the earlier ones (000-APP-0154); nothing typed: closed.
+    fn run_line(&mut self) -> Action {
+        let Mode::Run(line) = &self.mode else { return Action::Redraw };
+        let command = String::from(line.as_str().trim());
+        self.mode = Mode::Normal;
+        if command.is_empty() { return Action::Redraw; }
+        if self.runs.get(0) != Some(command.as_str()) { self.runs.push(&command); self.runs_changed = true; }
+        self.runs.reset();
+        Action::Run(command)
+    }
+
+    fn mode_name(&self) -> &'static str { match self.mode { Mode::Normal => "NORMAL", Mode::Move { .. } => "MOVE", Mode::Run(_) => "RUN", Mode::Help => "HELP", Mode::Menu(_) => "MENU", Mode::List { .. } => "LIST", Mode::Settings(_) => "SETTINGS", Mode::More { .. } => "MORE", Mode::Launcher(_) => "LAUNCHER", Mode::Unpin { .. } => "UNPIN" } }
 
     /// Settings (000-APP-0048), at the page of the background.
     pub fn open_settings(&mut self) {
         let first = self.first();
         let mut settings = Settings::new(&self.background, (first.w, first.h));
         (settings.shell, settings.lister) = (self.shell, self.lister);
-        (settings.pixels, settings.scale, settings.fish) = (self.pixels, self.scale, self.fish.clone());
+        (settings.pixels, settings.scale, settings.fish, settings.tilt) = (self.pixels, self.scale, self.fish.clone(), self.tilt);
         settings.set_desk(self.screens.clone());
         settings.modes = self.modes.clone();
+        settings.native = self.native;
         self.mode = Mode::Settings(settings);
     }
 
@@ -1190,11 +1364,13 @@ impl Wm {
                 return (owner, shown);
             }
             self.bars(grid);
+            self.draw_touch(grid);
             dialogs(self, grid, &mut shown);
             for (index, tag) in owner.iter_mut().enumerate() { if *tag != 0 && grid.get(index % cols, index / cols) != PIXELS { *tag = 0; } }
             return (owner, shown);
         }
         self.bars(grid);
+        self.draw_touch(grid);
         let mut shown = match self.desk.focused() { Some(w) if w.content == Content::Text => cursor.map(|(x, y)| (w.rect.x + 1 + x, w.rect.y + 1 + y)).filter(|&(x, y)| x + 1 < w.rect.right() && y + 1 < w.rect.bottom()), _ => None };
         dialogs(self, grid, &mut shown);
         // A dialog over a pixel window: its cells are no longer the window's.
@@ -1202,6 +1378,21 @@ impl Wm {
             if *tag != 0 && grid.get(index % cols, index / cols) != PIXELS { *tag = 0; }
         }
         (owner, shown)
+    }
+
+    // The shortcuts where the desk shows (100005-APP-0203), and the launcher's icon over the windows (100005-APP-0197).
+    fn draw_touch(&self, grid: &mut Grid) {
+        let lit = self.tap.filter(|t| !t.moved).map(|t| (t.index, t.held));
+        for (index, r) in self.tiles().into_iter().enumerate() {
+            let mut cells = alloc::vec![Cell::BLANK; r.w * r.h];
+            let mut tile = Grid::new(&mut cells, r.w, r.h);
+            shortcuts::draw(&mut tile, &self.programs, &self.background.shortcuts[index..=index], &[Rect::new(0, 0, r.w, r.h)], lit.filter(|l| l.0 == index).map(|l| (0, l.1)));
+            for (i, c) in cells.iter().enumerate() {
+                let (x, y) = (r.x + i % r.w, r.y + i / r.w);
+                if self.desk.hit(x, y) == Hit::Desktop { grid.put(x, y, c.ch, c.style); }
+            }
+        }
+        if let Some(r) = self.icon() { launcher::draw_icon(grid, r); }
     }
 
     // The top bar and the status line, on the first screen (177-APP-0094).
@@ -1252,6 +1443,10 @@ impl Wm {
             (Mode::List { .. }, _) => String::from("WINDOWS: arrows and Enter or a click bring one to the front; Alt+W closes it; Esc: back"),
             (Mode::Settings(_), _) => String::from("SETTINGS: changes show at once and are kept in data/wm.conf; Esc or Alt+S: close"),
             (Mode::More { .. }, _) => String::from("MORE: what the top bar has no room for; a click or Enter does it, as its key does; Esc: close"),
+            (Mode::Launcher(_), Some(notice)) => notice.clone(),
+            (Mode::Launcher(_), _) => String::from("PROGRAMS: a tap opens a group or starts a program; hold one to pin it to the desk; drag to scroll; ×: close"),
+            (Mode::Unpin { .. }, _) => String::from("SHORTCUT: Remove takes it off the desk; Keep, Esc or a tap elsewhere leaves it"),
+            (Mode::Run(_), _) => String::from("RUN: Enter or Run starts the program in a window; Esc, Cancel, × or a tap elsewhere: close"),
             (_, Some(notice)) => notice.clone(),
             _ if self.desk.windows.is_empty() => String::from("No windows. Enter or Alt+R: run a program in a window; F1 or Alt+H: keys; Alt+Q: leave"),
             _ => format!("{} windows; keys go to \"{}\"", self.desk.windows.len(), self.desk.focused().map_or("", |w| w.title.as_str())),
@@ -1275,8 +1470,28 @@ impl Wm {
         }
         match &mut self.mode {
             Mode::Help => { message(grid, "wm — keys", &HELP[..HELP.len() - 1], &["OK"], 0, theme); Some(None) }
-            Mode::Run(line) => Some(Some(crate::tui::widgets::input_dialog(grid, "Run in a window", if self.runs.is_empty() { "Program and arguments:" } else { "Program and arguments (↑ ↓: earlier ones):" }, line, 60, theme))),
+            Mode::Run(line) => {
+                // The prompt, the line typed, and its buttons and × for the mouse and a finger (100005-APP-0209).
+                let (frame, run, cancel, close) = run_rects(grid.cols, grid.rows);
+                let inner = crate::tui::widgets::dialog(grid, "Run in a window", frame.w, frame.h, theme);
+                grid.text(inner.x + 1, inner.y, if self.runs.is_empty() { "Program and arguments:" } else { "Program and arguments (↑ ↓: earlier ones):" }, theme.dialog);
+                let column = line.draw(grid, inner.x + 1, inner.y + 1, inner.w.saturating_sub(2), theme.input);
+                grid.text(run.x, run.y, "[ Run ]", theme.selected);
+                grid.text(cancel.x, cancel.y, "[ Cancel ]", theme.dialog);
+                grid.text(close.x, close.y, " × ", theme.dialog_frame);
+                Some(Some((column, inner.y + 1)))
+            }
             Mode::Menu(open) => { open.draw(&self.programs, grid, theme); Some(None) }
+            Mode::Launcher(open) => {
+                let layout = open.layout(Rect::new(0, 1, grid.cols, grid.rows.saturating_sub(2)), crate::scale::cell(self.scale));
+                open.draw(&self.programs, &layout, grid);
+                Some(None)
+            }
+            Mode::Unpin { index, selected } => {
+                let label = self.background.shortcuts.get(*index).map_or("", |s| s.label.as_str());
+                shortcuts::draw_offer(grid, Rect::new(0, 1, grid.cols, grid.rows.saturating_sub(2)), crate::scale::cell(self.scale), label, *selected);
+                Some(None)
+            }
             Mode::Settings(settings) => Some(settings.draw(grid, theme, &self.background)),
             Mode::More { .. } => {
                 let (Some(area), Mode::More { items, row, .. }) = (self.more_area(), &self.mode) else { return None };
@@ -1295,7 +1510,7 @@ impl Wm {
     /// Whether the pointer's move from cell `was` to where it is now changed nothing drawn but the pointer
     /// (215-PRT-0018): in no menu, dialog, drag or placement, and over no item of the top bar, which lights under it.
     pub fn moved_alone(&self, was: Option<(usize, usize)>) -> bool {
-        matches!(self.mode, Mode::Normal) && self.drag.is_none() && self.desk.held.is_none()
+        matches!(self.mode, Mode::Normal) && self.drag.is_none() && self.desk.held.is_none() && self.tap.is_none()
             && was.is_some_and(|(x, y)| local(self.first(), x, y).1 != 0) && self.pointer.is_some_and(|(x, y)| local(self.first(), x, y).1 != 0)
     }
 
@@ -1306,12 +1521,17 @@ impl Wm {
             Mode::Menu(open) => format!(" MENU={}", open.path(&self.programs)),
             Mode::List { .. } => format!(" LIST={}", self.list_selected().map_or(String::from("-"), |(_, id)| format!("{}", id))),
             Mode::More { items, row, .. } => format!(" MORE={}", items.get(*row).map_or("-", |&i| bar_label(i))),
+            Mode::Launcher(open) => format!(" LAUNCHER={}", open.status(&self.programs)),
+            Mode::Unpin { index, .. } => format!(" UNPIN={}", self.background.shortcuts.get(*index).map_or("-", |s| s.label.as_str())),
             Mode::Settings(s) if s.browser.is_some() => { let b = s.browser.as_ref().unwrap(); format!(" SETTINGS=Background:Image file BROWSE={}:{}", b.dir, b.entries.get(b.selected).map_or("-", |e| e.0.as_str())) }
             Mode::Settings(s) => format!(" SETTINGS={}{}", crate::settings::PAGES[s.page], if s.on_pages { String::new() } else if s.page == crate::settings::DATE { format!(":{}", crate::settings::CLOCK_ROWS[s.clock_row]) } else if s.page == crate::settings::SCREEN { format!(":{}", s.screen_row_name()) } else if s.page == crate::settings::NETWORK { format!(":{}", crate::settings::NETWORK_ROWS.get(s.net_row).map_or("Name", |r| r.0)) } else if s.page == crate::settings::KEYBOARD { format!(":{}", crate::settings::KEYBOARD_ROWS[s.key_row]) } else if s.page == crate::settings::SOUND { format!(":{}", crate::settings::SOUND_ROWS[s.sound_row]) } else { format!(":{}", crate::settings::row_name(&self.background, s.row)) }),
             _ => String::new(),
         };
         let battery = self.chip().map_or(String::new(), |c| format!(" BATTERY={}", c.trim()));
         let hub = if self.hub.is_empty() { String::new() } else { format!(" HUB={}", self.hub.len()) };
-        format!("MODE={} {}{}{}{}{}", self.mode_name(), self.desk.status(), pointer, menu, battery, hub)
+        // Touch mode and the shortcuts, when there are (100005-APP-0197, 100005-APP-0203).
+        let touch = if self.touch { " TOUCH=ON" } else { "" };
+        let pinned = if self.background.shortcuts.is_empty() { String::new() } else { format!(" SHORTCUTS={}", self.background.shortcuts.iter().map(|s| s.label.as_str()).collect::<Vec<_>>().join(",")) };
+        format!("MODE={} {}{}{}{}{}{}{}", self.mode_name(), self.desk.status(), pointer, menu, battery, hub, touch, pinned)
     }
 }

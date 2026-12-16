@@ -5,13 +5,17 @@
 /// for `REQUEST_WINDOW_MANAGER`) attaches, gets the windows, copies of their surfaces and wake endpoints, saves where
 /// it puts them, and either detaches (windows and programs stay, hidden) or closes all (every program is asked to end).
 /// A manager that ends is detached. A window ends with its program.
-package mind:window@1.0.0;
+/// 2.0 (205-KRN-0394): the manager queues a pointer's position in a window's surface as a cell of a text window's
+/// content and a pixel of a pixel window's; 1.0 gave a cell for both. A surface's header says its layout (2), and a
+/// manager refuses one of layout 1 by name.
+package mind:window@2.0.0;
 
 interface window {
     /// Why a request failed. `denied`: not the manager, or not the window's owner; `busy`: another manager is attached.
     enum error { invalid, limit, not-found, denied, busy }
 
-    /// What a window's content is.
+    /// What a window's content is: cells, whose pointer events name a cell, or pixels, whose pointer events name a
+    /// pixel of the content.
     enum kind { text, pixels }
 
     /// Where the manager put a window: position and size in cells, stacking order (higher: in front), minimized or

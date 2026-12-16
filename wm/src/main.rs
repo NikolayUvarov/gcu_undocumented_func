@@ -28,7 +28,7 @@ use mind::ipc::{self, Endpoint, Message};
 use mind::keys::Key;
 use mind::mem::{Mapping, Pages};
 use mind::tui::{Rect, Terminal, DARK};
-use mind::window::{Kind, Surface, STATE_CLOSE, TITLE};
+use mind::window::{Kind, Surface, LAYOUT, STATE_CLOSE, TITLE};
 use wm::background::{self, Backdrop, Cells, Config, Info, Power, CLEAR};
 use wm::damage::{Damage, Px};
 use wm::desk::{Action, Content, Mode, Win, Wm, BACKGROUND};
@@ -332,6 +332,11 @@ impl Manager {
             // A window whose surface the broker cannot lend yet (its program is still setting it up) is tried again at
             // the next sync, whatever the generation says (211-APP-0044: the shell's window opened for a question).
             let Some(live) = adopt(info.id) else { self.generation = u64::MAX; continue };
+            // A surface of another layout is not shown (window.wit 2.0, 205-KRN-0394).
+            if let Some(layout) = live.surface.layout().filter(|&l| l != LAYOUT) {
+                mind::println!("[WM] WINDOW {} REFUSED: ITS SURFACE HAS LAYOUT {}, WM READS LAYOUT {} (WINDOW.WIT 2.0: A PIXEL WINDOW'S POINTER IN PIXELS)", info.id, layout, LAYOUT);
+                continue;
+            }
             let content = if info.kind == api::Kind::Pixels { Content::Pixels } else { Content::Text };
             let size = live.surface.check().map_or((info.width as usize, info.height as usize), |(_, w, h)| (w, h));
             let mut win = Win::new(info.id, info.owner, content, size, info.title.as_str());
@@ -514,6 +519,14 @@ fn read_config() -> Config {
     }
 }
 
+// Touch mode as `touch` decides it on a native panel of `native` pixels, logged (100005-APP-0197).
+fn touch_line(config: &Config, native: (usize, usize)) -> bool {
+    let on = wm::launcher::touch_on(config.touch, native);
+    let how = wm::launcher::TOUCHES.iter().find(|t| t.1 == config.touch).map_or("auto", |t| t.0);
+    mind::println!("[WM] TOUCH {} ({}, THE PANEL {}X{})", if on { "ON" } else { "OFF" }, how.to_uppercase(), native.0, native.1);
+    on
+}
+
 // The background's configuration into data/wm.conf, for the next wm too (000-APP-0048).
 fn save(config: &Config) -> bool {
     let text = config.format();
@@ -668,8 +681,19 @@ fn fish_lines(backdrop: &mut Backdrop, manager: &mut Wm) {
         mind::println!("[WM] AQUARIUM SHOWCASE: {}", name);
     }
     if let Some(mind) = scene.mind_news() { mind::println!("[WM] AQUARIUM INTELLIGENCE {}", mind_line(mind, &scene.brain)); }
-    manager.fish = scene.world().tags();
-    if let Mode::Settings(settings) = &mut manager.mode { settings.fish.clone_from(&manager.fish); }
+    // The tilt (100005-APP-0206): its state when it changed, and each shrimp its fish or camera ate.
+    let (state, caught) = scene.tilt_news();
+    let steer = scene.settings.steer.name().to_uppercase();
+    match state {
+        Some(wm::aquarium::TiltState::Off) => mind::println!("[WM] AQUARIUM STEER OFF: THE FISH AND THE CAMERA SWIM BY THEMSELVES"),
+        Some(wm::aquarium::TiltState::NoSensor) => mind::println!("[WM] AQUARIUM STEER {}: NO TILT SENSOR, DISPLAY.WIT GIVES WM NO GRAVITY YET; NOTHING IS STEERED", steer),
+        Some(wm::aquarium::TiltState::Steering) => mind::println!("[WM] AQUARIUM STEER {}: THE TILT STEERS THE FISH FOLLOWED IN FISH-EYE AND THE CAMERA IN TRAVEL", steer),
+        Some(wm::aquarium::TiltState::Quiet) => mind::println!("[WM] AQUARIUM STEER {}: NO TILT READING FOR 1 S; LEVEL", steer),
+        None => {}
+    }
+    if let Some(n) = caught { mind::println!("[WM] AQUARIUM SHRIMP EATEN: {}", n); }
+    (manager.fish, manager.tilt) = (scene.world().tags(), scene.sensed());
+    if let Mode::Settings(settings) = &mut manager.mode { (settings.fish, settings.tilt) = (manager.fish.clone(), manager.tilt); }
 }
 
 // The fish's intelligence as the log says it, at the start and when it changed (000-APP-0174): `OFF: THE FISH STEER BY
@@ -765,6 +789,60 @@ fn draw_pointer(screen: &Screen, x: usize, y: usize, size: (usize, usize), colou
     for row in 0..size.1 {
         for col in 0..size.0 {
             if let Some(color) = wm::pointer::pixel(size, colour, col, row) { screen.pixel(x + col, y + row, color); }
+        }
+    }
+}
+
+// The pointer alone moved to `to` (215-PRT-0018): the pixels it covered put back, those it now covers kept, it drawn
+// there; false when it is not shown or did not move.
+fn move_pointer(screen: &Screen, shown: &mut Option<(usize, usize, (usize, usize))>, under: &mut Vec<u32>, to: (usize, usize), colour: usize, damage: &mut Damage) -> bool {
+    let Some((sx, sy, size)) = shown.as_mut() else { return false };
+    if (*sx, *sy) == to { return false; }
+    put_under(screen, *sx, *sy, *size, under);
+    damage.add((*sx, *sy, size.0, size.1));
+    (*sx, *sy) = to;
+    *under = save_under(screen, to.0, to.1, *size);
+    draw_pointer(screen, to.0, to.1, *size, colour);
+    damage.add((to.0, to.1, size.0, size.1));
+    true
+}
+
+// What was drawn shown on a lent desk's screens; a desk refused for good gives way to wm's own screen.
+fn present(lent: &mut Option<Lent>, damage: &mut Damage, rebuild: &mut bool, refused: &mut Option<u32>) {
+    let Some(l) = lent.as_mut() else { return };
+    match show_desk(l, damage, mind::time::uptime_ms()) {
+        Shown::Done => {}
+        Shown::Relay => { mind::println!("[WM] DESK STALE: THE SCREENS CHANGED, LAID OUT AGAIN"); *rebuild = true; }
+        Shown::Refused(why) => {
+            mind::println!("[WM] DESK {}: THE FIRST SCREEN ALONE UNTIL THE SCREENS CHANGE", why);
+            *refused = Some(l.generation);
+            *rebuild = true;
+        }
+    }
+}
+
+// Between a frame's parts (205-APP-0193): the input that came kept for the loop's next pass, and a move drawn at once,
+// its stages in the trace; a batch that moved nothing waits for the next pass's frame and is counted there.
+struct Between<'a> { held: &'a mut wm::bands::Held<(Input, Option<(usize, usize)>)>, stamps: &'a mut wm::latency::Stamps, latency: &'a mut wm::latency::Latency }
+
+impl Between<'_> {
+    #[allow(clippy::too_many_arguments)]
+    fn poll(&mut self, screen: &Screen, shown: &mut Option<(usize, usize, (usize, usize))>, under: &mut Vec<u32>, (px, py): (&mut usize, &mut usize), origin: (usize, usize),
+            visible: bool, colour: usize, damage: &mut Damage, lent: &mut Option<Lent>, rebuild: &mut bool, refused: &mut Option<u32>) {
+        let polled = mind::time::monotonic_ns();
+        // Each with the pointer's pixel as it was read, for a pixel window's click (205-KRN-0394).
+        let n = self.held.take(|| mind::input::read_input().map(|input| (input, mind::input::pointer_pixel()))) as u32;
+        let read = mind::time::monotonic_ns();
+        let waiting = self.stamps.waiting(polled);
+        if self.held.room() { self.stamps.read(read); }
+        if n == 0 { return; }
+        if let Some((gx, gy)) = mind::input::pointer_pixel() { (*px, *py) = (origin.0 + gx, origin.1 + gy); }
+        if visible && move_pointer(screen, shown, under, (*px, *py), colour, damage) {
+            present(lent, damage, rebuild, refused);
+            self.latency.add(wm::latency::Pass { waiting, to_frame: 0, frame: mind::time::monotonic_ns().saturating_sub(read), events: n, background: true });
+        } else {
+            self.held.since = self.held.since.or(Some(polled));
+            self.held.counted += n;
         }
     }
 }
@@ -993,6 +1071,11 @@ fn main(info: &'static BootInfo) {
     manager.wm.desk.background = backdrop.shown();
     manager.wm.background = backdrop.config.clone();
     mind::println!("[WM] BACKGROUND {}", backdrop.config.format().lines().filter(|l| !l.starts_with('#')).collect::<Vec<_>>().join("; "));
+    // Touch mode from the screen's own panel, unturned (100005-APP-0197): BootInfo's even on a turned desk.
+    manager.wm.native = (info.width, info.height);
+    manager.wm.touch = touch_line(&backdrop.config, manager.wm.native);
+    // Whether the status line said that the shortcuts last for this session only (100005-APP-0203).
+    let mut pins_warned = false;
     // The Run window's lines from the last wm (000-APP-0154).
     if let Ok(file) = mind::fs::File::open(wm::desk::RUNS_FILE) {
         let mut text = vec![0u8; file.size().min(wm::desk::RUNS * 260 + 128)];
@@ -1078,6 +1161,10 @@ fn main(info: &'static BootInfo) {
     let mut shown_pointer: Option<(usize, usize, (usize, usize))> = None;
     let mut under: Vec<u32> = Vec::new();
     let mut moves = Moves::default();
+    // Where an input's time goes, a minute at a time (205-APP-0193).
+    let (mut latency, mut stamps) = (wm::latency::Latency::new(started), wm::latency::Stamps::default());
+    // Input read between a frame's bands, for the next pass (205-APP-0193).
+    let mut held: wm::bands::Held<(Input, Option<(usize, usize)>)> = wm::bands::Held::default();
     let (mut free, mut total): (Option<u64>, Option<u64>) = (None, None); // the free memory the background shows
     // The frames as last read, and the traffic's line made from the two last samples (000-APP-0049); until when the
     // shell is not asked again after it did not answer in time (000-APP-0096).
@@ -1169,7 +1256,18 @@ fn main(info: &'static BootInfo) {
             let front = if matches!(manager.wm.mode, Mode::Normal) { manager.wm.desk.focused().map_or(0, |w| w.owner) } else { 0 };
             if clip_front != Some(front) && mind::clipboard::front(clip, front).is_ok() { clip_front = Some(front); }
         }
-        while let Some(input) = mind::input::read_input() {
+        // A finger held still in the launcher or on a shortcut becomes a hold (100005-APP-0197, 100005-APP-0203).
+        manager.wm.now = mind::time::uptime_ms();
+        if manager.wm.tick() { relayout = true; }
+        let reading = mind::time::monotonic_ns();
+        // Input read between the last frame's bands first, in its order, then what came since (205-APP-0193).
+        let mut events = core::mem::take(&mut held.counted);
+        let waited_held = held.since.take().map_or(0, |t| reading.saturating_sub(t));
+        loop {
+            let (input, pixel) = match held.pop() {
+                Some(kept) => kept,
+                None => match mind::input::read_input() { Some(input) => { events = events.saturating_add(1); (input, mind::input::pointer_pixel()) } None => break },
+            };
             busy = true;
             let mut virtual_key = false;
             let input = if let (true, Input::Pointer(p)) = (use_keyboard, input) {
@@ -1214,11 +1312,14 @@ fn main(info: &'static BootInfo) {
                     // Screens of different sizes leave parts of the desk on none: a move that ends there is put back on
                     // the nearest pixel of a screen (177-APP-0094, 177-KRN-0347).
                     let off = lent.as_ref().filter(|l| l.screens.len() > 1).zip(mind::input::pointer_pixel());
-                    if let Some((gx, gy)) = off.and_then(|(l, (gx, gy))| wm::screens::put_back(&placed_of(l, (x0, y0)), gx, gy)) {
+                    let put = off.and_then(|(l, (gx, gy))| wm::screens::put_back(&placed_of(l, (x0, y0)), gx, gy));
+                    if let Some((gx, gy)) = put {
                         mind::input::pointer_to(gx, gy);
                         (p.x, p.y) = mind::input::pointer_cell().unwrap_or((p.x, p.y));
                     }
-                    if let Some((gx, gy)) = mind::input::pointer_pixel() { (px, py) = (x0 + gx, y0 + gy); }
+                    // Where it was put back, or the pixel as this event left it: one kept between bands was read before
+                    // the newer ones (205-KRN-0394).
+                    if let Some((gx, gy)) = put.or(pixel) { (px, py) = (x0 + gx, y0 + gy); }
                     manager.wm.now = mind::time::uptime_ms(); // for a double click on a title (211-APP-0046)
                     manager.wm.pointer_scroll(p.x, p.y, p.buttons, p.wheel, p.across)
                 }
@@ -1412,6 +1513,13 @@ fn main(info: &'static BootInfo) {
                     manager.wm.notice = Some(text);
                     last_sync = 0;
                 }
+                Action::Pinned(config, line) => {
+                    // The desk's shortcuts (100005-APP-0203): kept with the owner's other settings, else for this session.
+                    let saved = run.is_none() && save(&config);
+                    backdrop.config.shortcuts = config.shortcuts.clone();
+                    mind::println!("[WM] SHORTCUTS {}{}", wm::shortcuts::format(&config.shortcuts), if saved { "; SAVED" } else { "; NOT SAVED" });
+                    manager.wm.notice = Some(wm::shortcuts::said(&line, saved, &mut pins_warned));
+                }
                 Action::Settings(config) => {
                     // Settings changed the background (000-APP-0048): used at once and kept in data/wm.conf; a run of
                     // `wm reef` writes nothing there (000-APP-0180).
@@ -1422,6 +1530,8 @@ fn main(info: &'static BootInfo) {
                     fish_lines(&mut backdrop, &mut manager.wm);
                     manager.wm.background = backdrop.config.clone();
                     manager.wm.desk.background = backdrop.shown();
+                    // Touch mode turned on or off by Settings' screen page (100005-APP-0197).
+                    if wm::launcher::touch_on(backdrop.config.touch, manager.wm.native) != manager.wm.touch { manager.wm.touch = touch_line(&backdrop.config, manager.wm.native); }
                     (next_pattern, next_info) = (0, 0);
                     mind::println!("[WM] SETTINGS {}{}", backdrop.config.format().lines().filter(|l| !l.starts_with('#')).collect::<Vec<_>>().join("; "), if saved { "; SAVED" } else { "; NOT SAVED" });
                     // A picture wm could not show, from the file's row: Settings, still open, offer the choice of another
@@ -1454,8 +1564,13 @@ fn main(info: &'static BootInfo) {
                     }
                 }
                 Action::Pointer { id, x, y, buttons, wheel, across } => {
+                    // A pixel window gets the pixel of its content under the pointer, a text window the cell (205-KRN-0394).
+                    let pixels = manager.wm.desk.get(id).is_some_and(|w| w.content == Content::Pixels);
+                    let at = (px.saturating_sub(x0), py.saturating_sub(y0));
+                    let (x, y) = if pixels { wm::desk::content_pixel(at, cell, manager.wm.desk.content(id)) } else { (x, y) };
                     manager.pointer(id, mind::window::pointer_at(buttons, x, y, wheel, across));
-                    if log { mind::println!("[WM] POINTER {} AT {},{} BUTTONS={} WHEEL={} ACROSS={}", id, x, y, buttons, wheel, across); }
+                    let pixel = if pixels { format!(" PIXEL, THE POINTER AT {},{} OF THE GRID", at.0, at.1) } else { String::new() };
+                    if log { mind::println!("[WM] POINTER {} AT {},{}{} BUTTONS={} WHEEL={} ACROSS={}", id, x, y, pixel, buttons, wheel, across); }
                 }
             }
             if use_keyboard && keyboard.open && matches!(phone_keys::Target::of(&manager.wm), phone_keys::Target::Empty) {
@@ -1463,8 +1578,9 @@ fn main(info: &'static BootInfo) {
             }
             if log { mind::println!("[WM] {}", manager.wm.status()); }
         }
-        // The menu's programs, a few at a time while nothing else happens (the menu is not changed while it is open).
-        if !busy && !matches!(manager.wm.mode, Mode::Menu(_)) {
+        // The menu's programs, a few at a time while nothing else happens (the menu and the touch launcher are not
+        // changed while they are open, so that no entry moves under the pointer or the finger).
+        if !busy && !matches!(manager.wm.mode, Mode::Menu(_) | Mode::Launcher(_)) {
             if let Some(p) = programs.as_mut() {
                 if p.step(2) {
                     manager.wm.programs = menu::catalogue(&p.found);
@@ -1474,7 +1590,20 @@ fn main(info: &'static BootInfo) {
                 }
             }
         }
+        let waiting = stamps.waiting(reading).max(waited_held);
+        stamps.read(mind::time::monotonic_ns());
         manager.modifiers(mind::input::modifiers());
+        // A move alone drawn at once, before the rest of the pass and the background's frame (205-APP-0193).
+        let mut shown_at = None;
+        if !relayout && !rebuild && manager.wm.pointer.is_some() {
+            let began = mind::time::monotonic_ns();
+            if move_pointer(&screen, &mut shown_pointer, &mut under, (px, py), backdrop.config.pointer_colour, &mut damage) {
+                present(&mut lent, &mut damage, &mut rebuild, &mut refused);
+                let ended = mind::time::monotonic_ns();
+                moves.add(true, ended.saturating_sub(began));
+                shown_at = Some((began, ended));
+            }
+        }
         let now = mind::time::uptime_ms();
         if now - last_sync >= SYNC_MS { last_sync = now; if manager.sync() { relayout = true; mind::println!("[WM] {}", manager.wm.status()); } }
         // A screen offered, gone or placed anew (177-APP-0094): the desk laid out again at the next frame.
@@ -1686,6 +1815,9 @@ fn main(info: &'static BootInfo) {
             spans.add(Phase::Scene, drawing.elapsed());
             background_moved = true;
             frame_began = Some(now);
+            // A move that came while the scene was drawn, drawn before its pixels (205-APP-0193).
+            Between { held: &mut held, stamps: &mut stamps, latency: &mut latency }
+                .poll(&screen, &mut shown_pointer, &mut under, (&mut px, &mut py), (x0, y0), manager.wm.pointer.is_some(), backdrop.config.pointer_colour, &mut damage, &mut lent, &mut rebuild, &mut refused);
         }
         let drawn = Elapsed::start();
         // The composition's time, the expansion's taken out; the cells the expansion drew and kept (000-APP-0188).
@@ -1761,43 +1893,53 @@ fn main(info: &'static BootInfo) {
         } else {
             // Nothing else changed: the background's cells and the pointer over them again; or the pointer alone, the
             // pixels it covered put back (215-PRT-0018).
-            let moved = manager.wm.pointer.is_some() && shown_pointer.is_some_and(|(sx, sy, _)| (sx, sy) != (px, py));
+            let visible = manager.wm.pointer.is_some();
+            let colour = backdrop.config.pointer_colour;
+            if visible && move_pointer(&screen, &mut shown_pointer, &mut under, (px, py), colour, &mut damage) { moves.add(true, drawn.elapsed()); }
             let repainted = background_moved && !shown_background.is_empty();
-            if repainted || moved { if let Some((sx, sy, size)) = shown_pointer { put_under(&screen, sx, sy, size, &under); damage.add((sx, sy, size.0, size.1)); } }
             if repainted {
+                // In bands of rows, the input read between them and a move drawn at once (205-APP-0193); the pointer
+                // taken off only while a band under it is drawn.
                 let expanding = Elapsed::start();
-                cells_drawn = paint(&screen, &row_pixels, (x0, y0), cell, term.cols(), shown_background.len(), (0..shown_background.len()).filter(|&i| shown_background[i]), &backdrop, &mut damage,
-                                    &mut reef_shown);
+                let (cols, count) = (term.cols(), shown_background.len());
+                let mut between = Between { held: &mut held, stamps: &mut stamps, latency: &mut latency };
+                wm::bands::in_bands(count / cols.max(1), |step| match step {
+                    wm::bands::Step::Between => between.poll(&screen, &mut shown_pointer, &mut under, (&mut px, &mut py), (x0, y0), visible, colour, &mut damage, &mut lent, &mut rebuild, &mut refused),
+                    wm::bands::Step::Band(first, end) => {
+                        let (top, bottom) = (y0 + first * cell.1, y0 + end * cell.1);
+                        let hidden = shown_pointer.filter(|&(_, sy, size)| wm::bands::meets(top, bottom, sy, size.1));
+                        if let Some((sx, sy, size)) = hidden { put_under(&screen, sx, sy, size, &under); }
+                        let band = paint(&screen, &row_pixels, (x0, y0), cell, cols, count, (first * cols..end * cols).filter(|&i| shown_background[i]), &backdrop, &mut damage, &mut reef_shown);
+                        (cells_drawn.0, cells_drawn.1) = (cells_drawn.0 + band.0, cells_drawn.1 + band.1);
+                        if let Some((sx, sy, size)) = hidden {
+                            under = save_under(&screen, sx, sy, size);
+                            draw_pointer(&screen, sx, sy, size, colour);
+                            damage.add((sx, sy, size.0, size.1));
+                        }
+                    }
+                });
                 expanded = expanding.elapsed();
-            }
-            if repainted || moved {
-                if let Some((sx, sy, size)) = shown_pointer.as_mut() {
-                    if moved { (*sx, *sy) = (px, py); }
-                    under = save_under(&screen, *sx, *sy, *size);
-                    draw_pointer(&screen, *sx, *sy, *size, backdrop.config.pointer_colour);
-                    damage.add((*sx, *sy, size.0, size.1));
-                }
-                if moved { moves.add(true, drawn.elapsed()); }
             }
             if !repainted { frame_began = None; }
         }
         // What the frame changed, shown on its screens; a desk refused for good gives way to wm's own screen.
-        if let Some(l) = lent.as_mut() {
-            match show_desk(l, &mut damage, mind::time::uptime_ms()) {
-                Shown::Done => {}
-                Shown::Relay => { mind::println!("[WM] DESK STALE: THE SCREENS CHANGED, LAID OUT AGAIN"); rebuild = true; }
-                Shown::Refused(why) => {
-                    mind::println!("[WM] DESK {}: THE FIRST SCREEN ALONE UNTIL THE SCREENS CHANGE", why);
-                    refused = Some(l.generation);
-                    rebuild = true;
-                }
-            }
-        }
+        present(&mut lent, &mut damage, &mut rebuild, &mut refused);
         spans.add(Phase::Expansion, expanded);
         spans.add(Phase::Composition, drawn.elapsed().saturating_sub(expanded));
         if let Some(line) = moves.line() { mind::println!("{line}"); }
         let after = mind::time::uptime_ms();
         let after_ns = mind::time::monotonic_ns();
+        // The input's stages up to its pixels handed on; the minute's line (205-APP-0193).
+        if events > 0 {
+            // A move drawn at once was shown then; anything else with the frame (205-APP-0193).
+            let (began, ended) = shown_at.unwrap_or((drawn.0, after_ns));
+            latency.add(wm::latency::Pass { waiting, to_frame: began.saturating_sub(reading), frame: ended.saturating_sub(began), events, background: background_moved || stamps.background });
+        }
+        stamps.background = background_moved;
+        if latency.due(after_ns) {
+            if let Some(line) = latency.line(after_ns) { mind::println!("[WM] INPUT TO PRESENT: {}", line); }
+            latency = wm::latency::Latency::new(after_ns);
+        }
         if let Some(began) = frame_began {
             // The phases of the minute's frames beside their time (000-APP-0188). Every span starts at the first frame's
             // end: wm's start and its first frame are not frames' time.
@@ -1821,6 +1963,7 @@ fn main(info: &'static BootInfo) {
                 if let Some(line) = t.rest(after, scene) { mind::println!("{}", line); part_phases(&mut spans); }
                 mind::println!("{}", t.summary(after, scene));
                 if let Some(line) = spans.all.as_ref().and_then(|a| a.line(after_ns)) { mind::println!("[WM] REEF RUN PHASES: {}", line); }
+                if let Some(line) = latency.line(after_ns) { mind::println!("[WM] INPUT TO PRESENT: {}", line); }
                 if lent.as_ref().is_some_and(|l| l.taken) { let _ = mind::idl::wire::with_timeout(DESK_MS, || display::desk_gone(DISPLAY)); }
                 let _ = api::detach(BROKER);
                 mind::println!("[WM] DONE");
@@ -1828,10 +1971,15 @@ fn main(info: &'static BootInfo) {
             }
         }
         // Until the pattern's next frame is due, 30 ms at most so that keys and the mouse are not kept waiting.
-        let wait = if busy { 5 } else if !sleep.held() && backdrop.moving() { next_pattern.saturating_sub(after).clamp(1, 30) } else { 30 };
+        // Input read between bands is not in the kernel's queue to end the sleep: none then (205-APP-0193).
+        let wait = if !held.is_empty() { 0 } else if busy { 5 } else if !sleep.held() && backdrop.moving() { next_pattern.saturating_sub(after).clamp(1, 30) } else { 30 };
         let waited = Elapsed::start();
-        mind::time::sleep(wait);
-        spans.add(Phase::Waiting, waited.elapsed());
+        if wait > 0 { mind::time::sleep(wait); }
+        let slept = waited.elapsed();
+        spans.add(Phase::Waiting, slept);
+        stamps.sleep(slept);
+        // A wake that came late: the waiting stage leaves the sleep out (205-APP-0193).
+        if wait > 0 { latency.slept(wait as u64 * 1_000_000, slept); }
         spans.asked(wait);
     }
 }

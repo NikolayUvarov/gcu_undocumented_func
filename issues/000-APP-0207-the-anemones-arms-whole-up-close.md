@@ -30,6 +30,34 @@ So up close the anemone falls apart into beads, while in the Linux prototype its
 - **QEMU:** the wm and reef suites pass.
 - **The look** on the boards and the phone is MOB's and the maintainer's.
 
+## Progress
+
+**2026-12-16, commit f71bf2e37 on `claude/wizardly-franklin-kec1a9`:** each arm drawn as a tube up close.
+
+- **How.** `Anemone::draw_arm` (`wm/src/aquarium/reef.rs`) projects the arm's 9 joints.
+  - A stretch between two joints whose ends are 1.5 columns thick or more is filled as one tube. Each cell's distance from the stretch's axis gives its depth, radius, glow and shading, the rows counted twice a column's height.
+  - Where two stretches meet, a cell belongs to the one nearer it, so the joint shows no seam.
+  - The rim glyph runs along the arm's outline.
+  - A thinner stretch is drawn point by point as before, 3 points a stretch.
+- **Host test** `an_anemones_arm_up_close_is_one_tube_with_its_rim_on_its_outline` (`tests/aquarium_host.rs`). It draws each of the 50 arms alone from 0.6, 0.9, 1.2, 1.6 and 2.0 units and checks every view where the arm covers 60 cells or more, at least 40 of them.
+  - It finds no rim cell inside the arm, farther from its edge than the rim's band, and each arm is one piece.
+  - With the old point-by-point drawing forced, it fails at once: 32 rim cells inside an arm of 397.
+- **All 51 aquarium host tests** pass, the 6 of 100005-APP-0206 included.
+- **The time** to draw both anemones' arms on 160 × 50 cells, host build `-O`, per frame, measured on this container (MC-12.1):
+
+  | Camera | Before | After |
+  |---|---|---|
+  | at 3.2 units, the stop | 196 µs, 1262 cells | 199 µs, 1263 cells |
+  | at 1.2 units | 713 µs, 5579 cells | 949 µs, 5744 cells |
+  | at 0.6 units | 773 µs, 6243 cells | 1022 µs, 6347 cells |
+
+  At the stop it costs the same; up close a third more.
+- **QEMU, x86, this container (TCG, 4 CPUs):** the whole wm suite passed at ca0d99027 (21 checks) and again at c5984ecd0 (22).
+- **The reef suite, the same container, at c5984ecd0:** passed (30 minutes travelling at 1920 × 1080, 7.2 frames a second of 10 under TCG; the figures are in [100005-APP-0206](100005-APP-0206-the-aquarium-steered-by-the-phones-tilt.md)). The suite's travel passes the anemones at the stop's distance, not up close.
+- **Not done yet:**
+  - MOB's answer on the prototype's arms (asked on `internal-dev-messages`, `MOB/2026-12-16T1029Z-APP-aquarium-tilt-steering-and-the-anemones-arms.md`);
+  - the look on the boards and the phone.
+
 ## Related
 
 - [000-APP-0171](000-APP-0171-a-native-ascii-aquarium-in-wm.md): the anemone's arms.

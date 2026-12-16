@@ -1,7 +1,7 @@
 //! What stays on the sea floor (000-APP-0171): rocks, branching corals, the sand's specks and ripples, the anemone
 //! whose arms sway in the surge and light up where a fish touches them, and the plankton in the water. After ASCII
 //! Lab's clownfish (THIRD_PARTY.md); rocks and mounds are cast cell by cell, the rest projected point by point.
-use super::draw::{line, pick, Grid, View, FILL, FOG_FAR, MOTE, NEAR, REEF, ROCK, SAND, WATER};
+use super::draw::{line, pick, Grid, View, P2, FILL, FOG_FAR, MOTE, NEAR, REEF, ROCK, SAND, WATER};
 use super::math::{clamp01, div, exp_neg, hash, hash01, mix, mul, q, rgb, shade, sin, spin, sqrt64, Rng, F, ONE, V3};
 
 /// The light comes from above, the left and the camera's side.
@@ -346,50 +346,110 @@ impl Anemone {
         foot.draw(grid, view, ROCK, REEF);
         let Some(c) = view.project(self.centre) else { return };
         if c.z > FOG_FAR { return; }
-        for arm in 0..ARMS {
-            let depth = clamp01(q!(1.1) - mul(q!(0.7), self.back[arm])).max(q!(0.3));
-            let points: [V3; NODES] = core::array::from_fn(|n| self.rest[arm][n].add(self.bend[arm][n]));
-            const FINE: usize = 3;
-            for k in 0..(NODES - 1) * FINE + 1 {
-                let (n, f) = (k / FINE, ((k % FINE) as F * ONE) / FINE as F);
-                let (a, b) = (points[n.min(NODES - 1)], points[(n + 1).min(NODES - 1)]);
-                let p = a.add(b.sub(a).scale(f));
-                let u = (k as F * ONE) / ((NODES - 1) * FINE) as F;
-                let glow = self.glow[arm][n.min(NODES - 1)];
-                let Some(pr) = view.project(p) else { continue };
-                let thick = if u > q!(0.9) { mul(ARM_R + q!(0.006), super::math::sqrt(clamp01(ONE - mul(div(u - q!(0.9), q!(0.1)), div(u - q!(0.9), q!(0.1)))))) + q!(0.004) }
-                            else { ARM_R + q!(0.008) - mul(q!(0.014), u) };
-                let r = mul(pr.s, thick).max(q!(0.5)); // columns
-                let tipness = super::math::smooth(div(u - q!(0.30), q!(0.62)));
-                let tone = shade(mix(STEM, TIP, tipness), depth);
-                let shine = mul(mul(glow, q!(0.55) + mul(q!(0.45), depth)), q!(0.25) + mul(q!(0.75), tipness));
-                let (rc, rr) = ((r >> 16) as i64 + 1, (r >> 17) as i64 + 1);
-                // only the grid's cells, and of them only those inside the disc and nearer than what is there: a cell
-                // the grid would refuse costs no colour (000-APP-0188)
-                let (c0, c1) = ((pr.col() - rc).max(0), (pr.col() + rc).min(grid.cols as i64 - 1));
-                let (r0, r1) = ((pr.row() - rr).max(0), (pr.row() + rr).min(grid.rows as i64 - 1));
+        for arm in 0..ARMS { self.draw_arm(grid, view, arm); }
+    }
+
+    /// Arm `arm`'s points as they are now, root first.
+    pub fn arm(&self, arm: usize) -> [V3; NODES] { core::array::from_fn(|n| self.rest[arm][n].add(self.bend[arm][n])) }
+
+    /// Arm `arm` alone into `grid`: each stretch between two of its points one tube on the screen where it is
+    /// `TUBE` columns thick or more, so up close the arm stays whole (000-APP-0207); thinner, point by point as before.
+    pub fn draw_arm(&self, grid: &mut Grid, view: &View, arm: usize) {
+        let depth = clamp01(q!(1.1) - mul(q!(0.7), self.back[arm])).max(q!(0.3));
+        let points = self.arm(arm);
+        let ends: [Option<P2>; NODES] = core::array::from_fn(|n| view.project(points[n]));
+        let last = NODES - 1;
+        let radius = |p: &P2, n: usize| mul(p.s, thick((n as F * ONE) / last as F));
+        for n in 0..last {
+            match (ends[n], ends[n + 1]) {
+                (Some(a), Some(b)) if radius(&a, n).max(radius(&b, n + 1)) >= TUBE => self.tube(grid, view, arm, depth, &ends, n),
+                _ => for k in n * FINE..(n + 1) * FINE + (n + 1 == last) as usize { self.bead(grid, view, arm, depth, &points, k); },
+            }
+        }
+    }
+
+    // Sample `k` of an arm's FINE between each two of its points, drawn as a disc.
+    fn bead(&self, grid: &mut Grid, view: &View, arm: usize, depth: F, points: &[V3; NODES], k: usize) {
+        let (n, f) = (k / FINE, ((k % FINE) as F * ONE) / FINE as F);
+        let (a, b) = (points[n.min(NODES - 1)], points[(n + 1).min(NODES - 1)]);
+        let p = a.add(b.sub(a).scale(f));
+        let u = (k as F * ONE) / ((NODES - 1) * FINE) as F;
+        let glow = self.glow[arm][n.min(NODES - 1)];
+        let Some(pr) = view.project(p) else { return };
+        let r = mul(pr.s, thick(u)).max(q!(0.5)); // columns
+        let (rc, rr) = ((r >> 16) as i64 + 1, (r >> 17) as i64 + 1);
+        // only the grid's cells, and of them only those inside the disc and nearer than what is there: a cell the grid
+        // would refuse costs no colour (000-APP-0188)
+        let (c0, c1) = ((pr.col() - rc).max(0), (pr.col() + rc).min(grid.cols as i64 - 1));
+        let (r0, r1) = ((pr.row() - rr).max(0), (pr.row() + rr).min(grid.rows as i64 - 1));
+        let r2 = r as i64 * r as i64;
+        for row in r0..=r1 {
+            for col in c0..=c1 {
+                if pr.z >= grid.depth[row as usize * grid.cols + col as usize] { continue; }
+                let (ox, oy) = (((col << 16) + (ONE as i64 / 2)) - pr.x, (((row << 16) + (ONE as i64 / 2)) - pr.y) * 2);
+                let s = ox * ox + oy * oy;
+                if s >= r2 { continue; }
+                let broken = (hash(arm as u64, k as u64) & 7) == 0;
+                paint(grid, view, (col, row, pr.z), (ox, oy, s, r), (u, glow, depth), broken, line(-oy, ox / 2));
+            }
+        }
+    }
+
+    // Stretch `n` of an arm, from its point n to n + 1, both projected, as one tube on the screen: a cell is the
+    // stretch's when it is within the arm's radius of it and nearer it, against the radius, than the stretches beside
+    // it, so the rim lies on the arm's outline and nowhere inside it.
+    fn tube(&self, grid: &mut Grid, view: &View, arm: usize, depth: F, ends: &[Option<P2>; NODES], n: usize) {
+        let last = NODES - 1;
+        // stretch m's nearest point to (cx, cy) (columns, and rows counted twice, as wide as a column): its share of
+        // the way, the offset from it, the offset's square, the radius there and how far along the arm it is
+        let near = |m: usize, cx: i64, cy: i64| -> Option<(F, i64, i64, i64, F, F)> {
+            let (a, b) = (ends[m]?, ends[m + 1]?);
+            let (ex, ey, dx, dy) = (b.x - a.x, (b.y - a.y) * 2, cx - a.x, (cy - a.y) * 2);
+            // the share in Q16: the dot product (Q32) over the length's square cut to Q16; a stretch shorter than a
+            // 256th of a column is a point
+            let ee = (ex * ex + ey * ey) >> 16;
+            let t = if ee == 0 { 0 } else { ((dx * ex + dy * ey) / ee).clamp(0, ONE as i64) as F };
+            let (ox, oy) = (dx - ((ex * t as i64) >> 16), dy - ((ey * t as i64) >> 16));
+            let u = (m as F * ONE + t) / last as F;
+            Some((t, ox, oy, ox * ox + oy * oy, mul(a.s + mul(b.s - a.s, t), thick(u)).max(q!(0.5)), u))
+        };
+        let (Some(a), Some(b)) = (ends[n], ends[n + 1]) else { return };
+        let most = (mul(a.s.max(b.s), thick((n as F * ONE) / last as F)).max(q!(0.5)) as i64 >> 16) + 1;
+        let (c0, c1) = (((a.x.min(b.x) >> 16) - most).max(0), ((a.x.max(b.x) >> 16) + most).min(grid.cols as i64 - 1));
+        let (r0, r1) = (((a.y.min(b.y) >> 16) - most / 2 - 1).max(0), ((a.y.max(b.y) >> 16) + most / 2 + 1).min(grid.rows as i64 - 1));
+        let along = line(b.x - a.x, b.y - a.y);
+        let (reach, ey) = ((most + 1) << 16, b.y - a.y);
+        for row in r0..=r1 {
+            // the columns this row can meet the tube in: those of the stretch within the radius's rows of it, widened by
+            // the radius
+            let mid = (row << 16) + (ONE as i64 / 2);
+            let (lo, hi) = if ey == 0 { (0, ONE as i64) } else {
+                let (t0, t1) = (((mid - reach / 2 - a.y) << 16) / ey, ((mid + reach / 2 - a.y) << 16) / ey);
+                (t0.min(t1).max(0), t0.max(t1).min(ONE as i64))
+            };
+            if lo > hi { continue; }
+            let (x0, x1) = (a.x + (((b.x - a.x) * lo) >> 16), a.x + (((b.x - a.x) * hi) >> 16));
+            let (c0, c1) = ((((x0.min(x1) - reach) >> 16)).max(c0), (((x0.max(x1) + reach) >> 16)).min(c1));
+            for col in c0..=c1 {
+                let (cx, cy) = ((col << 16) + (ONE as i64 / 2), (row << 16) + (ONE as i64 / 2));
+                let Some((t, ox, oy, d2, r, u)) = near(n, cx, cy) else { return };
                 let r2 = r as i64 * r as i64;
-                for row in r0..=r1 {
-                    for col in c0..=c1 {
-                        if pr.z >= grid.depth[row as usize * grid.cols + col as usize] { continue; }
-                        let (ox, oy) = (((col << 16) + (ONE as i64 / 2)) - pr.x, (((row << 16) + (ONE as i64 / 2)) - pr.y) * 2);
-                        let s = ox * ox + oy * oy;
-                        if s >= r2 { continue; }
-                        let d = (((s as u64).isqrt() as i64) << 16) / r as i64;
-                        // the lamp is up and to the left
-                        let lit = clamp01(q!(0.5) - ((((ox * 8 + oy * 6) / 10) << 15) / r as i64).clamp(-(ONE as i64), ONE as i64) as F);
-                        let rim = d > q!(0.70) as i64;
-                        let value = q!(0.14) + mul(q!(0.24), lit) + mul(q!(0.42), mul(tipness, tipness)) + mul(q!(0.25), shine);
-                        let (ch, colour) = if rim {
-                            let broken = (hash(arm as u64, k as u64) & 7) != 0;
-                            (line(-oy, ox / 2), shade(tone, mul(q!(0.70) + mul(q!(0.45), lit) + mul(q!(0.3), tipness), if broken { ONE } else { q!(0.5) })))
-                        } else {
-                            (pick(FILL, mul(value, q!(1.25))), shade(tone, q!(0.30) + mul(q!(0.34), lit) + mul(q!(0.6), mul(tipness, tipness))))
-                        };
-                        let colour = super::math::add(colour, shade(GLOW, mul(shine, if rim { q!(0.62) } else { q!(0.34) })));
-                        grid.put(col, row, pr.z, ch, view.fade(colour, pr.z, row), REEF);
-                    }
-                }
+                if d2 >= r2 { continue; }
+                // near a joint the stretch beside may be nearer: the one before wins a tie, this one against the one after
+                let mine = |m: Option<usize>, joint: &P2, tie: bool| {
+                    let (jx, jy) = (cx - joint.x, (cy - joint.y) * 2);
+                    if jx * jx + jy * jy >= 4 * r2 { return true; }
+                    m.and_then(|m| near(m, cx, cy)).is_none_or(|(_, _, _, e2, rm, _)| {
+                        let (ours, theirs) = (d2 as i128 * rm as i128 * rm as i128, e2 as i128 * r2 as i128);
+                        if tie { ours <= theirs } else { ours < theirs }
+                    })
+                };
+                if !mine(n.checked_sub(1), &a, false) || !mine((n + 1 < last).then_some(n + 1), &b, true) { continue; }
+                let z = a.z + mul(b.z - a.z, t);
+                if z >= grid.depth[row as usize * grid.cols + col as usize] { continue; }
+                let glow = self.glow[arm][n] + mul(self.glow[arm][n + 1] - self.glow[arm][n], t);
+                let k = n * FINE + ((t as usize * FINE) >> 16).min(FINE - 1);
+                paint(grid, view, (col, row, z), (ox, oy, d2, r), (u, glow, depth), (hash(arm as u64, k as u64) & 7) == 0, along);
             }
         }
     }
@@ -397,6 +457,40 @@ impl Anemone {
     pub fn sane(&self, bound: F) -> bool {
         self.rest.iter().zip(self.bend.iter()).all(|(r, b)| r.iter().zip(b.iter()).all(|(p, d)| p.z.abs() < bound && p.x.abs() < bound && d.len() < q!(2.0)))
     }
+}
+
+// An arm's thickness at `u` along it (units): thinning towards its rounded tip over its last tenth.
+fn thick(u: F) -> F {
+    if u > q!(0.9) { let w = div(u - q!(0.9), q!(0.1)); mul(ARM_R + q!(0.006), super::math::sqrt(clamp01(ONE - mul(w, w)))) + q!(0.004) }
+    else { ARM_R + q!(0.008) - mul(q!(0.014), u) }
+}
+
+// A stretch of an arm this many columns thick or more is drawn as a tube (000-APP-0207); the samples of a thinner one
+// between each two of its points.
+const TUBE: F = q!(1.5);
+const FINE: usize = 3;
+
+// One cell of an arm at (col, row) and depth z: `ox`, `oy` its offset from the arm's middle there (columns, rows
+// counted twice), `s` the offset's square and `r` the arm's radius; `u` how far along the arm, its glow and the arm's
+// depth in the mound. A soft fill lighter on the lit side, and a rim along `along` where the cell is near the outline,
+// some of it darker (`broken`).
+#[allow(clippy::too_many_arguments)]
+fn paint(grid: &mut Grid, view: &View, (col, row, z): (i64, i64, F), (ox, oy, s, r): (i64, i64, i64, F), (u, glow, depth): (F, F, F), broken: bool, along: u8) {
+    let tipness = super::math::smooth(div(u - q!(0.30), q!(0.62)));
+    let tone = shade(mix(STEM, TIP, tipness), depth);
+    let shine = mul(mul(glow, q!(0.55) + mul(q!(0.45), depth)), q!(0.25) + mul(q!(0.75), tipness));
+    let d = (((s as u64).isqrt() as i64) << 16) / r as i64;
+    // the lamp is up and to the left
+    let lit = clamp01(q!(0.5) - ((((ox * 8 + oy * 6) / 10) << 15) / r as i64).clamp(-(ONE as i64), ONE as i64) as F);
+    let rim = d > q!(0.70) as i64;
+    let value = q!(0.14) + mul(q!(0.24), lit) + mul(q!(0.42), mul(tipness, tipness)) + mul(q!(0.25), shine);
+    let (ch, colour) = if rim {
+        (along, shade(tone, mul(q!(0.70) + mul(q!(0.45), lit) + mul(q!(0.3), tipness), if broken { q!(0.5) } else { ONE })))
+    } else {
+        (pick(FILL, mul(value, q!(1.25))), shade(tone, q!(0.30) + mul(q!(0.34), lit) + mul(q!(0.6), mul(tipness, tipness))))
+    };
+    let colour = super::math::add(colour, shade(GLOW, mul(shine, if rim { q!(0.62) } else { q!(0.34) })));
+    grid.put(col, row, z, ch, view.fade(colour, z, row), REEF);
 }
 
 /// A speck of plankton hanging in the water.

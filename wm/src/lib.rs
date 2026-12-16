@@ -7,9 +7,12 @@ pub use mind::{jpegdec, keys, png, tui};
 
 pub mod aquarium;
 pub mod background;
+pub mod bands;
 pub mod cellpaint;
 pub mod damage;
 pub mod desk;
+pub mod latency;
+pub mod launcher;
 pub mod menu;
 pub mod phases;
 pub mod pointer;
@@ -22,6 +25,7 @@ pub mod scope;
 #[path = "../../shell/src/proxymode.rs"]
 pub mod proxymode;
 pub mod screens;
+pub mod shortcuts;
 pub mod settings;
 /// MIND Hub's requests that wait for the user, which `improve` keeps in the user's files (100003-APP-0153).
 #[path = "../../improve/app/src/waiting.rs"]

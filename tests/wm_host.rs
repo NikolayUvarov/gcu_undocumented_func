@@ -21,6 +21,10 @@ mod tui;
 mod desk;
 #[path = "../wm/src/menu.rs"]
 mod menu;
+#[path = "../wm/src/launcher.rs"]
+mod launcher;
+#[path = "../wm/src/shortcuts.rs"]
+mod shortcuts;
 #[path = "../libmind/src/inflate.rs"]
 mod inflate;
 #[path = "../libmind/src/png.rs"]
@@ -53,6 +57,10 @@ mod aquarium;
 mod reefrun;
 #[path = "../wm/src/phases.rs"]
 mod phases;
+#[path = "../wm/src/latency.rs"]
+mod latency;
+#[path = "../wm/src/bands.rs"]
+mod bands;
 #[path = "../wm/src/cellpaint.rs"]
 mod cellpaint;
 
@@ -361,13 +369,14 @@ fn the_mouse_goes_to_the_programs() {
     wm.pointer(title.x + 10, title.y + 5, 2, 0);
     wm.pointer(title.x + 10, title.y + 5, 0, 0);
     assert_eq!(rect(&wm.desk, 3), before);
-    // In wm's run line the mouse goes nowhere; the help closes on a click (issue u008).
+    // While wm's run line is open the mouse goes to no window (issue u008), and a press outside it closes it
+    // (100005-APP-0209); the help closes on a click.
     wm.key(alt_char('r'));
-    assert_eq!(wm.pointer(inner.x + 3, inner.y + 2, 1, 0), Action::Redraw);
-    wm.pointer(inner.x + 3, inner.y + 2, 0, 0);
     assert_eq!(wm.pointer(inner.x + 3, inner.y + 2, 0, 1), Action::Redraw);
     assert!(wm.status().starts_with("MODE=RUN"));
-    wm.key(key(KEY_ESC));
+    assert_eq!(wm.pointer(inner.x + 3, inner.y + 2, 1, 0), Action::Redraw);
+    assert!(wm.status().starts_with("MODE=NORMAL"), "{}", wm.status());
+    wm.pointer(inner.x + 3, inner.y + 2, 0, 0);
     wm.key(alt_char('h'));
     assert_eq!(wm.pointer(inner.x + 3, inner.y + 2, 1, 0), Action::Redraw);
     wm.pointer(inner.x + 3, inner.y + 2, 0, 0);
@@ -1021,7 +1030,7 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
     assert_eq!((c.aquarium, c.picture), (d, Picture::Abstract));
     // First person and Showcase (000-APP-0172): the fish followed by its number, Showcase's times in seconds.
     assert_eq!((d.follow, d.show), (aquarium::Follow::Auto, aquarium::Showtimes { anemone: 30, travel: 45, fish: 40, blend: 5 }));
-    assert!(Config::default().format().contains("aquarium-follow = auto\naquarium-showcase-anemone = 30\naquarium-showcase-travel = 45\naquarium-showcase-fish = 40\naquarium-showcase-blend = 5\naquarium-intelligence = off\naquarium-brain = cpu\naquarium-brain-rate = 4\naquarium-brain-budget = 2000\naquarium-water = on\naquarium-sand = on\naquarium-palette = bright\naquarium-fish-cap = auto\naquarium-beams = 100\naquarium-detail = normal\ndesk = auto\ndesktop = off\n"), "{}", Config::default().format());
+    assert!(Config::default().format().contains("aquarium-follow = auto\naquarium-showcase-anemone = 30\naquarium-showcase-travel = 45\naquarium-showcase-fish = 40\naquarium-showcase-blend = 5\naquarium-intelligence = off\naquarium-brain = cpu\naquarium-brain-rate = 4\naquarium-brain-budget = 2000\naquarium-water = on\naquarium-sand = on\naquarium-palette = bright\naquarium-fish-cap = auto\naquarium-beams = 100\naquarium-detail = normal\naquarium-steer = off\ndesk = auto\ndesktop = off\n"), "{}", Config::default().format());
     let (c, problems) = Config::parse("aquarium-motion = fish-eye; aquarium-follow = 12\naquarium-showcase-anemone = 10; aquarium-showcase-travel = 600 s\n\
                                        aquarium-showcase-fish = 20; aquarium-showcase-blend = 30");
     assert!(problems.is_empty(), "{:?}", problems);
@@ -1104,6 +1113,18 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
         assert!(problems.len() == 1 && problems[0].contains(why), "{}: {:?}", line, problems);
         assert_eq!(c.aquarium, d, "{}", line);
     }
+    // The tilt (100005-APP-0206): off when missing, each base read and written back, a wrong one named.
+    assert_eq!(d.steer, aquarium::Steering::Off);
+    for steer in aquarium::Steering::ALL {
+        let (c, problems) = Config::parse(&format!("aquarium-steer = {}", steer.name()));
+        assert!(problems.is_empty(), "{:?}", problems);
+        assert_eq!(c.aquarium, aquarium::Settings { steer, ..d });
+        assert!(c.format().contains(&format!("\naquarium-steer = {}\n", steer.name())), "{}", c.format());
+        assert_eq!(Config::parse(&c.format()).0, c);
+    }
+    let (c, problems) = Config::parse("aquarium-steer = gyro");
+    assert!(problems.len() == 1 && problems[0].contains("aquarium-steer is off, tilt-forward or tilt-back"), "{:?}", problems);
+    assert_eq!(c.aquarium, d);
     let (c, _) = Config::parse("aquarium-intelligence = on\naquarium-fish-cap = 4\naquarium-beams = 50\naquarium-detail = low");
     assert_eq!(c.aquarium, aquarium::Settings { intelligence: true, fish_cap: Some(4), beams: 50, detail: aquarium::Detail::Low, ..d });
     // wm at each boot (000-APP-0178): off by default, on and off read and written back; a wrong value named, off kept.
@@ -1240,11 +1261,12 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
 
     // The fish's intelligence (000-APP-0174): its rows after the others while the picture is the aquarium, each key of
     // its own, the page scrolling down to them.
-    use settings::{first_row, row_count, COLOUR_ROWS, MIND_ROW, MIND_ROWS, ROWS, WATER_ROW, WORK_ROW, WORK_ROWS};
-    assert_eq!((row_count(&travel), row_count(&Config::default())), (ROWS.len() + COLOUR_ROWS.len() + MIND_ROWS.len() + WORK_ROWS.len(), ROWS.len()));
+    use settings::{first_row, row_count, COLOUR_ROWS, MIND_ROW, MIND_ROWS, ROWS, STEER_ROW, STEER_ROWS, WATER_ROW, WORK_ROW, WORK_ROWS};
+    assert_eq!((row_count(&travel), row_count(&Config::default())), (ROWS.len() + COLOUR_ROWS.len() + MIND_ROWS.len() + WORK_ROWS.len() + STEER_ROWS.len(), ROWS.len()));
     let rows = s.rows(&travel);
     assert_eq!(rows[MIND_ROW..WORK_ROW].iter().map(|r| r.0).collect::<Vec<_>>(), MIND_ROWS);
-    assert_eq!(rows[WORK_ROW..].iter().map(|r| r.0).collect::<Vec<_>>(), WORK_ROWS);
+    assert_eq!(rows[WORK_ROW..STEER_ROW].iter().map(|r| r.0).collect::<Vec<_>>(), WORK_ROWS);
+    assert_eq!(rows[STEER_ROW..].iter().map(|r| r.0).collect::<Vec<_>>(), STEER_ROWS);
     // Before them the water's and the sand's colours (000-APP-0175), each a box of its own.
     assert_eq!(rows[WATER_ROW..MIND_ROW].iter().map(|r| (r.0, r.1.as_str())).collect::<Vec<_>>(),
                [("Water", "[x]  the water's blues"), ("Sand", "[x]  the sea floor's sand colour"), ("Palette", "< bright >  deeper water between the beams")]);
@@ -1259,7 +1281,18 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
     };
     assert!(top(&s, &travel)[0].contains("kept in data/wm.conf:  ↓ more rows"), "{:?}", top(&s, &travel)[0]);
     for _ in 0..30 { s.key(key(KEY_DOWN), &travel); }
-    // The workload (000-APP-0180), the last rows: each changes alone, the intelligence's settings kept.
+    // The tilt (100005-APP-0206), the last row: off, then forward and back, the others kept; no sensor said.
+    assert_eq!((s.row, settings::row_name(&travel, s.row)), (STEER_ROW, "Steering"));
+    assert_eq!(s.rows(&travel)[STEER_ROW].1, "< off >  the fish and the camera swim by themselves");
+    let Outcome::Changed(forward) = s.key(key(KEY_RIGHT), &travel) else { panic!("steer") };
+    assert_eq!(forward.aquarium, aquarium::Settings { steer: aquarium::Steering::Forward, ..travel.aquarium });
+    assert_eq!(s.rows(&forward)[STEER_ROW].1, "< tilt-forward >  the phone held 45 degrees forward, sitting: a fish in fish-eye, the camera in travel; no tilt sensor here");
+    let Outcome::Changed(back) = s.key(key(KEY_LEFT), &travel) else { panic!("steer back") };
+    s.tilt = true;
+    assert_eq!(s.rows(&back)[STEER_ROW].1, "< tilt-back >  the phone held 45 degrees back, lying: a fish in fish-eye, the camera in travel");
+    s.tilt = false;
+    s.key(key(KEY_UP), &travel);
+    // The workload (000-APP-0180): each changes alone, the intelligence's settings kept.
     assert_eq!((s.row, settings::row_name(&travel, s.row)), (settings::WORK_ROW + 2, "Detail"));
     assert_eq!(s.rows(&travel)[settings::WORK_ROW + 2].1, "< normal >  a point for each cell a fish covers");
     let Outcome::Changed(high) = s.key(key(KEY_RIGHT), &travel) else { panic!("detail") };
@@ -1338,7 +1371,10 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
     assert!(lines[0].contains("kept in data/wm.conf:  ↑↓ more rows") && lines[ROWS.len()].contains("Budget"), "{:?}", lines);
     for _ in 0..3 { s.key(key(KEY_DOWN), &on); }
     let lines = top(&s, &on);
-    assert!(lines[0].contains("kept in data/wm.conf:  ↑ more rows") && lines[ROWS.len()].contains("Detail"), "{:?}", lines);
+    assert!(lines[0].contains("kept in data/wm.conf:  ↑↓ more rows") && lines[ROWS.len()].contains("Detail"), "{:?}", lines);
+    s.key(key(KEY_DOWN), &on);
+    let lines = top(&s, &on);
+    assert!(lines[0].contains("kept in data/wm.conf:  ↑ more rows") && lines[ROWS.len()].contains("Steering"), "{:?}", lines);
     // Another picture: its rows only, the chosen row back within them.
     s.key(key(KEY_UP), &Config::default());
     assert!(!top(&s, &Config::default())[0].contains("more rows") && settings::row_name(&Config::default(), s.row) == "Face", "{}", s.row);
@@ -2058,7 +2094,7 @@ fn every_page_and_row_of_settings_reacts() {
         assert_eq!(s.key(key(KEY_ENTER), &config), Outcome::SetKeymap { layout: 0, switch: 1 });
         assert_eq!(s.key(key(KEY_LEFT), &config), Outcome::SetKeymap { layout: 0, switch: 4 }, "round: before the first, none");
         let inner = s.area().inner();
-        assert_eq!(s.click(inner.x + 30, inner.y + 1, &config), Outcome::SetKeymap { layout: 1, switch: 0 });
+        assert_eq!(s.click(inner.x + 34, inner.y + 1, &config), Outcome::SetKeymap { layout: 1, switch: 0 }, "a click on the value, off its arrows");
         assert_eq!(s.key_row, 0);
         for line in screen(&s).lines() { assert!(!line.contains("To read:"), "{}", line); }
     }
@@ -2093,7 +2129,7 @@ fn every_page_and_row_of_settings_reacts() {
         assert_eq!(s.key(key(KEY_ENTER), &config), Outcome::Stay);
         assert_eq!(s.message.as_deref(), Some("This microphone has no boost"));
         let inner = s.area().inner();
-        assert_eq!(s.click(inner.x + 30, inner.y + 3, &config), Outcome::Level(String::from("mic 8")), "a click on a slider steps it up");
+        assert_eq!(s.click(inner.x + 34, inner.y + 3, &config), Outcome::Level(String::from("mic 8")), "a click on a slider, off its arrows, steps it up");
         assert_eq!(s.sound_row, 2);
         for line in screen(&s).lines() { assert!(!line.contains("To read:"), "{}", line); }
         // The microphone's meter (000-APP-0077): its level and that it records only while the page is open.
@@ -3645,6 +3681,131 @@ fn a_minute_of_screen_sleep_holds_the_reef_and_wakes_without_time_debt() {
     assert_eq!(scene.advance(100), 0);
 }
 
+#[test]
+fn an_inputs_time_to_its_frame_a_minute_at_a_time() {
+    use latency::{Latency, Pass, Samples, Stamps, KEPT, LATE_NS, SPAN_NS};
+    // Nearest-rank percentiles of 1..=100 ms, and the worst; none without a time (205-APP-0193).
+    let mut s = Samples::default();
+    assert_eq!(s.percentile(50), None);
+    for ms in (1..=100u64).rev() { s.add(ms * 1_000_000); }
+    assert_eq!((s.percentile(50), s.percentile(95), s.percentile(100), s.percentile(0), s.worst()), (Some(50_000_000), Some(95_000_000), Some(100_000_000), Some(1_000_000), 100_000_000));
+    // Bounded: a hundred thousand times hold at most KEPT, thinned evenly, the worst and the count exact.
+    let mut s = Samples::default();
+    for i in 0..100_000u64 { s.add(i); }
+    assert!(s.held() <= KEPT && s.held() >= KEPT / 2, "{}", s.held());
+    assert_eq!((s.seen(), s.worst()), (100_000, 99_999));
+    let p50 = s.percentile(50).unwrap();
+    assert!((49_000..=51_000).contains(&p50), "{}", p50);
+    let p95 = s.percentile(95).unwrap();
+    assert!((94_000..=96_000).contains(&p95), "{}", p95);
+    // A single worst time among many short ones moves the worst, not the median.
+    let mut s = Samples::default();
+    for _ in 0..5000 { s.add(1_000_000); }
+    s.add(80_000_000);
+    assert_eq!((s.percentile(50), s.percentile(95), s.worst()), (Some(1_000_000), Some(1_000_000), 80_000_000));
+    // The wait before a read: the time wm was awake since it last found no input; its sleep ends at an input.
+    let mut st = Stamps::default();
+    assert_eq!(st.waiting(5_000_000), 0);
+    st.read(10_000_000);
+    st.sleep(30_000_000);
+    assert_eq!(st.waiting(45_000_000), 5_000_000);
+    st.sleep(20_000_000);
+    assert_eq!(st.waiting(45_000_000), 0);
+    st.read(50_000_000);
+    assert_eq!(st.waiting(62_000_000), 12_000_000);
+    // A span's line: its passes, events and the most in one, each stage's p50/p95/worst in ms, those with a background frame.
+    let mut l = Latency::new(1_000_000_000);
+    assert_eq!(l.line(2_000_000_000), None);
+    assert!(!l.due(1_000_000_000 + SPAN_NS - 1) && l.due(1_000_000_000 + SPAN_NS));
+    l.add(Pass { waiting: 400_000, to_frame: 100_000, frame: 800_000, events: 1, background: false });
+    l.add(Pass { waiting: 12_000_000, to_frame: 2_000_000, frame: 9_000_000, events: 9, background: true });
+    assert_eq!(l.line(61_000_000_000).unwrap(), "2 PASSES WITH 10 EVENTS, AT MOST 9 IN ONE, IN 60.0 S; MS AS P50/P95/WORST: WAITING AT MOST 0.4/12.0/12.0, \
+                                                TO ITS FRAME 0.1/2.0/2.0, ITS FRAME 0.8/9.0/9.0, IN ALL 1.3/23.0/23.0; 1 WITH A BACKGROUND FRAME IN OR JUST BEFORE THEM, \
+                                                IN ALL 23.0/23.0/23.0; NO SLEEP ENDED OVER 10 MS LATE");
+    // A sleep that ended past the time asked by more than LATE_NS counts, with the most past it; one ended early by an
+    // input, or on time, does not.
+    l.slept(30_000_000, 5_000_000);
+    l.slept(30_000_000, 30_000_000 + LATE_NS);
+    assert_eq!(l.late, 0);
+    l.slept(5_000_000, 417_000_000);
+    assert!(l.line(61_000_000_000).unwrap().ends_with("; 1 SLEEP ENDED OVER 10 MS LATE, AT MOST 412.0 MS"));
+    l.slept(30_000_000, 95_500_000);
+    assert_eq!((l.late, l.late_worst), (2, 412_000_000));
+    assert!(l.line(61_000_000_000).unwrap().ends_with("; 2 SLEEPS ENDED OVER 10 MS LATE, AT MOST 412.0 MS"));
+    assert_eq!(l.stage(3).seen(), 2);
+    let mut l = Latency::new(0);
+    l.add(Pass { waiting: 0, to_frame: 0, frame: 1_000_000, events: 3, background: false });
+    assert!(l.line(1_500_000_000).unwrap().ends_with("IN ALL 1.0/1.0/1.0; NONE WITH A BACKGROUND FRAME IN OR JUST BEFORE THEM; NO SLEEP ENDED OVER 10 MS LATE"));
+}
+
+#[test]
+fn a_pixel_windows_pointer_is_a_pixel_of_its_content() {
+    // 205-KRN-0394: the content has 8 × 16 pixels a cell, shown over wm's cell as `blit` draws it.
+    let inner = Rect::new(10, 3, 40, 15);
+    assert_eq!(desk::content_pixel((10 * 8, 3 * 16), (8, 16), inner), (0, 0), "100 %: the content's first pixel");
+    assert_eq!(desk::content_pixel((10 * 8 + 44, 3 * 16 + 56), (8, 16), inner), (44, 56));
+    // 150 %: cells of 12 × 24; a pixel of the grid shows content pixel (x × 8 / 12, y × 16 / 24).
+    assert_eq!(desk::content_pixel((10 * 12 + 67, 3 * 24 + 85), (12, 24), inner), (44, 56));
+    assert_eq!(desk::content_pixel((10 * 12 + 66, 3 * 24 + 84), (12, 24), inner), (44, 56));
+    assert_eq!(desk::content_pixel((10 * 12 + 65, 3 * 24 + 83), (12, 24), inner), (43, 55));
+    // 200 %: two pixels of the grid a pixel of the content.
+    assert_eq!(desk::content_pixel((10 * 16 + 89, 3 * 32 + 113), (16, 32), inner), (44, 56));
+    // Outside its content (on its frame, or the grid beyond), the nearest pixel of it.
+    assert_eq!(desk::content_pixel((0, 0), (12, 24), inner), (0, 0));
+    assert_eq!(desk::content_pixel((5000, 5000), (12, 24), inner), (40 * 8 - 1, 15 * 16 - 1));
+    assert_eq!(desk::content_pixel((10 * 8 + 3, 0), (8, 16), Rect::new(10, 3, 0, 0)), (0, 0), "no content: its corner");
+}
+
+#[test]
+fn the_background_in_bands_and_the_pointer_between_them() {
+    use bands::{bands, in_bands, meets, rows_per_band, Held, Step, BANDS, HELD};
+    // 205-APP-0193: the rows in at most BANDS bands of two rows or more, each row once, in order.
+    assert_eq!(rows_per_band(90), 6);
+    assert_eq!((rows_per_band(10), rows_per_band(0)), (2, 2));
+    for rows in [0usize, 1, 2, 7, 37, 90, 135, 300] {
+        let all: Vec<(usize, usize)> = bands(rows, rows_per_band(rows)).collect();
+        assert!(all.len() <= BANDS, "{} rows: {:?}", rows, all);
+        assert_eq!(all.iter().flat_map(|&(a, b)| a..b).collect::<Vec<_>>(), (0..rows).collect::<Vec<_>>());
+        assert!(all.iter().all(|&(a, b)| b > a));
+    }
+    assert_eq!(bands(7, 2).collect::<Vec<_>>(), vec![(0, 2), (2, 4), (4, 6), (6, 7)]);
+    // A band meets the pointer's rows when they share one.
+    assert!(meets(0, 96, 90, 20) && meets(96, 192, 90, 20) && !meets(112, 208, 90, 20) && !meets(0, 90, 90, 20) && !meets(0, 96, 10, 0));
+    // A move during a long frame is drawn within one band: 15 bands of 4 ms, moves coming at 13 ms and 37 ms are drawn
+    // at the next moment between bands; the frame's end would have been 60 ms.
+    let (mut now, arrivals, mut drawn, mut steps) = (0u64, [13u64, 37], Vec::new(), Vec::new());
+    in_bands(90, |step| {
+        steps.push(step);
+        match step {
+            Step::Band(..) => now += 4,
+            Step::Between => if let Some(&a) = arrivals.iter().find(|&&a| a <= now && !drawn.iter().any(|&(was, _)| was == a)) { drawn.push((a, now)); },
+        }
+    });
+    assert_eq!(now, 60);
+    assert_eq!(drawn, vec![(13, 16), (37, 40)]);
+    assert!(drawn.iter().all(|&(a, at)| at - a <= 4));
+    assert_eq!(steps.iter().filter(|s| matches!(s, Step::Between)).count(), 14);
+    assert!(matches!(steps.first(), Some(Step::Band(0, 6))) && matches!(steps.last(), Some(Step::Band(84, 90))));
+    // A burst read between bands is kept in order, a key's release and a button's included, and the next pass takes it
+    // before anything newer.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum E { Move(i32), Press(u8), Release(u8), Down, Up, Wheel(i8) }
+    let mut queue: std::collections::VecDeque<E> = [E::Move(1), E::Press(30), E::Release(30), E::Down, E::Move(2), E::Up, E::Wheel(-1)].into_iter().collect();
+    let mut held = Held::default();
+    let mut read = 0;
+    in_bands(20, |step| if step == Step::Between && read == 0 { read = held.take(|| queue.pop_front()); });
+    assert_eq!((read, held.len(), queue.len()), (7, 7, 0));
+    queue.push_back(E::Move(3));
+    let next_pass: Vec<E> = core::iter::from_fn(|| held.pop().or_else(|| queue.pop_front())).collect();
+    assert_eq!(next_pass, vec![E::Move(1), E::Press(30), E::Release(30), E::Down, E::Move(2), E::Up, E::Wheel(-1), E::Move(3)]);
+    // At most HELD are kept; the rest wait where they were.
+    let mut many: std::collections::VecDeque<u32> = (0..HELD as u32 + 10).collect();
+    let mut held = Held::default();
+    assert_eq!(held.take(|| many.pop_front()), HELD);
+    assert!(!held.room() && !held.push(0) && many.len() == 10 && held.pop() == Some(0));
+    assert!(held.push(7) && held.len() == HELD);
+}
+
 // 100005-APP-0204: Settings on a phone at 200%: 45 × 51 cells upright, the pages' list above the page in two columns;
 // 103 × 22 turned, beside it and shorter, the background page scrolling. Nothing is drawn outside the window, and the
 // keys' line stays.
@@ -3701,4 +3862,384 @@ fn settings_reflow_on_a_phone() {
     let page: Vec<String> = (turned.page.y..turned.page.bottom()).map(|y| (turned.page.x..turned.page.right()).map(|x| grid.get(x, y).ch).collect()).collect();
     assert!(page[0].contains("↑ more rows"), "{:?}", page[0]);
     assert!(page.iter().any(|line| line.starts_with(settings::row_name(&config, s.row))), "{:?}", page);
+}
+
+#[test]
+fn the_touch_launcher() {
+    use launcher::{icon, target, Launcher, Outcome, HOLD_MS};
+    let root = menu::with_shell(catalogue(&programs(true)));
+    // A target is about 7 mm whatever the text's scale: 72 pixels, 3 rows of 32 at 200 %, 5 of 16 at 100 %.
+    let cell = scale::cell(200);
+    assert_eq!(target(cell), (5, 3));
+    assert_eq!(target(scale::cell(100)), (9, 5));
+    // The POCO's 720 x 1650 at 200 %: 45 x 51 cells, the area between the bars; the icon at its bottom-left.
+    let area = Rect::new(0, 1, 45, 49);
+    let r = icon(area, cell);
+    assert_eq!((r.x, r.y, r.w, r.h), (0, 47, 5, 3));
+    let mut l = Launcher::new();
+    let lay = l.layout(area, cell);
+    assert!(lay.row == 3 && lay.back.is_none() && lay.list.y == 4, "{:?}", lay);
+    let tap = |l: &mut Launcher, x: usize, y: usize, at: usize| { let lay = l.layout(area, cell); l.press(&root, &lay, x, y, at); l.release(&root, &lay, x, y, at + 80) };
+    // A tap on a group enters it; inside, Back is there.
+    assert_eq!(tap(&mut l, 10, 11, 0), Outcome::Stay);
+    assert_eq!(l.title(&root), "Programs › System");
+    assert!(l.layout(area, cell).back.is_some());
+    // A tap on a program starts it, once.
+    assert_eq!(tap(&mut l, 10, 8, 1000), Outcome::Run("top".into()));
+    assert_eq!(l.release(&root, &l.layout(area, cell), 10, 8, 1100), Outcome::Stay);
+    // A finger that wanders less than a cell of 16 pixels still taps.
+    let lay = l.layout(area, cell);
+    l.press(&root, &lay, 10, 8, 1200);
+    l.drag(&root, &lay, 11, 8);
+    assert_eq!(l.release(&root, &lay, 11, 8, 1300), Outcome::Run("top".into()));
+    // Held still for HOLD_MS, a program is pinned and not started; the hold shows before the finger lifts.
+    l.press(&root, &lay, 10, 11, 2000);
+    assert!(!l.tick(&root, 2000 + HOLD_MS - 1));
+    assert!(l.tick(&root, 2000 + HOLD_MS));
+    assert_eq!(l.held(), Some(2));
+    match l.release(&root, &lay, 10, 11, 2000 + HOLD_MS + 50) { Outcome::Pin(item) => assert_eq!(item.command.as_deref(), Some("console uptime")), other => panic!("{:?}", other) }
+    // Without a tick between, the time held at the lift decides the same.
+    l.press(&root, &lay, 10, 11, 3000);
+    assert!(matches!(l.release(&root, &lay, 10, 11, 3000 + HOLD_MS), Outcome::Pin(_)));
+    // A move ends the hold: neither pinned nor started.
+    l.press(&root, &lay, 10, 11, 4000);
+    l.drag(&root, &lay, 10, 12);
+    assert!(!l.tick(&root, 4000 + HOLD_MS));
+    assert_eq!(l.release(&root, &lay, 10, 12, 4000 + HOLD_MS), Outcome::Stay);
+    // So does the screen turning.
+    l.press(&root, &lay, 10, 11, 5000);
+    l.cancel();
+    assert_eq!(l.release(&root, &lay, 10, 11, 5000 + HOLD_MS), Outcome::Stay);
+    // A group is never held: only a program is pinned.
+    let mut top = Launcher::new();
+    let tl = top.layout(area, cell);
+    top.press(&root, &tl, 10, 8, 0);
+    assert!(!top.tick(&root, HOLD_MS));
+    // Back to the group above, where System is chosen; then the close button, and a tap off the launcher, close it.
+    assert_eq!(tap(&mut l, 1, 2, 6000), Outcome::Stay);
+    assert!(l.path.is_empty() && l.chosen == Some(2));
+    assert_eq!(tap(&mut l, 42, 2, 7000), Outcome::Close);
+    assert_eq!(tap(&mut l, 10, 0, 8000), Outcome::Close);
+    // The shell's window is the first entry.
+    assert_eq!(tap(&mut l, 10, 5, 9000), Outcome::Run("shell".into()));
+    // Scrolling: five entries of three rows in a list of seven rows scroll by eight at most.
+    let small = Rect::new(0, 1, 45, 10);
+    let mut s = Launcher::new();
+    let lay = s.layout(small, cell);
+    assert_eq!((lay.list.h, s.most(&root, &lay)), (7, 8));
+    s.press(&root, &lay, 10, 8, 0);
+    s.drag(&root, &lay, 10, 4);
+    assert_eq!(s.scroll, 4);
+    assert_eq!(s.release(&root, &lay, 10, 4, 100), Outcome::Stay, "a drag starts nothing");
+    s.press(&root, &lay, 10, 9, 200);
+    s.drag(&root, &lay, 10, 0);
+    assert_eq!(s.scroll, 8);
+    s.release(&root, &lay, 10, 0, 300);
+    assert_eq!(s.entry(&lay, 0), None, "Shell scrolled away");
+    s.wheel(&root, &lay, -10);
+    assert_eq!(s.scroll, 0);
+    // The keys: Down chooses, Enter opens, Left goes back and closes at the top, Esc closes.
+    let mut k = Launcher::new();
+    assert_eq!(k.key(&root, &lay, key(KEY_DOWN)), Outcome::Stay);
+    assert_eq!(k.key(&root, &lay, key(KEY_DOWN)), Outcome::Stay);
+    assert_eq!(k.chosen, Some(1));
+    assert_eq!(k.key(&root, &lay, key(KEY_ENTER)), Outcome::Stay);
+    assert_eq!(k.title(&root), "Programs › Files");
+    assert_eq!(k.key(&root, &lay, key(KEY_ENTER)), Outcome::Stay, "nothing chosen inside yet");
+    assert_eq!(k.key(&root, &lay, key(KEY_DOWN)), Outcome::Stay);
+    assert_eq!(k.key(&root, &lay, key(KEY_ENTER)), Outcome::Run("fm".into()));
+    assert_eq!(k.key(&root, &lay, key(KEY_LEFT)), Outcome::Stay);
+    assert_eq!((k.path.len(), k.chosen), (0, Some(1)));
+    assert_eq!(k.key(&root, &lay, key(KEY_LEFT)), Outcome::Close);
+    assert_eq!(k.key(&root, &lay, key(KEY_ESC)), Outcome::Close);
+    // Drawn: the title, the entries and the close button in their places.
+    let mut cells = vec![Cell::BLANK; 45 * 51];
+    let mut grid = Grid::new(&mut cells, 45, 51);
+    let mut d = Launcher::new();
+    let lay = d.layout(area, cell);
+    d.draw(&root, &lay, &mut grid);
+    let row = |grid: &Grid, y: usize| (0..45).map(|x| grid.get(x, y).ch).collect::<String>();
+    assert!(row(&grid, 2).contains("Programs") && row(&grid, 2).contains('×'), "{}", row(&grid, 2));
+    assert!(row(&grid, 5).contains("Shell") && row(&grid, 8).contains("Files") && row(&grid, 8).contains('›'), "{}", row(&grid, 8));
+    assert!(row(&grid, 6).contains('─'));
+    tap(&mut d, 10, 11, 0);
+    let lay = d.layout(area, cell);
+    d.draw(&root, &lay, &mut grid);
+    assert!(row(&grid, 2).contains("‹ Back") && row(&grid, 2).contains("Programs › System"), "{}", row(&grid, 2));
+}
+
+#[test]
+fn shortcuts_kept_found_and_said() {
+    use shortcuts::{find, format, parse, pin, said, Shortcut, MOST};
+    let sc = |label: &str, command: &str| Shortcut { label: label.to_string(), command: command.to_string() };
+    // The kept line read back, and what it refuses.
+    let list = vec![sc("fm", "fm"), sc("top", "console top"), sc("clock --text", "clock --text")];
+    assert_eq!(format(&list), "fm: fm, top: console top, clock --text: clock --text");
+    assert_eq!(parse(&format(&list)), Ok(list.clone()));
+    assert_eq!(parse("none"), Ok(vec![]));
+    assert_eq!(format(&[]), "none");
+    assert!(parse("fm fm").is_err() && parse("fm: fm, top: fm").is_err() && parse("x: y=z").is_err() && parse(": fm").is_err());
+    let many = (0..=MOST).map(|i| format!("p{i}: p{i}")).collect::<Vec<_>>().join(", ");
+    assert!(parse(&many).is_err());
+    // In wm.conf with touch mode, through the whole file.
+    let config = background::Config { touch: launcher::Touch::On, shortcuts: list.clone(), ..background::Config::default() };
+    let (back, problems) = background::Config::parse(&config.format());
+    assert!(problems.is_empty(), "{:?}", problems);
+    assert_eq!(back, config);
+    let (_, problems) = background::Config::parse("touch = sometimes\nshortcuts = fm\n");
+    assert_eq!(problems.len(), 2, "{:?}", problems);
+    // Touch mode's auto: on when the panel stands upright, as the POCO's 720 x 1650 does.
+    use launcher::{touch_on, Touch};
+    assert!(touch_on(Touch::Auto, (720, 1650)) && !touch_on(Touch::Auto, (1280, 800)));
+    assert!(touch_on(Touch::On, (1280, 800)) && !touch_on(Touch::Off, (720, 1650)));
+    // Found again in the catalogue as it is now: a program in another group keeps its shortcut, one whose command changed
+    // is found by its name, a missing one is not found.
+    let root = menu::with_shell(catalogue(&programs(true)));
+    assert_eq!(find(&root, &sc("uptime", "console uptime")).and_then(|i| i.command.clone()), Some("console uptime".into()));
+    assert_eq!(find(&root, &sc("top", "console top")).and_then(|i| i.command.clone()), Some("top".into()));
+    assert!(find(&root, &sc("gone", "gone")).is_none());
+    // No duplicate, and no group.
+    let mut kept = Vec::new();
+    let uptime = Item::program("uptime", "console uptime");
+    assert_eq!(pin(&mut kept, &uptime), Ok(()));
+    assert_eq!(pin(&mut kept, &uptime), Err("uptime is on the desk already".into()));
+    assert!(pin(&mut kept, &root[1]).is_err());
+    assert!(pin(&mut kept, &Item::program("a,b", "a,b")).is_err());
+    assert_eq!(kept.len(), 1);
+    // Where data/wm.conf cannot be written, the status line says once that they last for this session.
+    let mut warned = false;
+    assert_eq!(said("fm is on the desk", true, &mut warned), "fm is on the desk");
+    assert!(said("fm is on the desk", false, &mut warned).contains("for this session only"));
+    assert_eq!(said("top is on the desk", false, &mut warned), "top is on the desk");
+}
+
+#[test]
+fn a_program_pinned_started_and_removed_by_touch() {
+    use launcher::HOLD_MS;
+    // The POCO's 720 x 1650 at 200 %, touch mode on.
+    let mut wm = Wm::new(45, 51);
+    (wm.scale, wm.touch) = (200, true);
+    wm.programs = menu::with_shell(catalogue(&programs(true)));
+    assert_eq!(wm.icon().map(|r| (r.x, r.y, r.w, r.h)), Some((0, 47, 5, 3)));
+    let tap = |wm: &mut Wm, x: usize, y: usize| { wm.pointer(x, y, 1, 0); wm.pointer(x, y, 0, 0) };
+    // The icon opens the launcher; a tap on System enters it.
+    tap(&mut wm, 1, 48);
+    assert!(matches!(wm.mode, Mode::Launcher(_)), "{}", wm.status());
+    assert!(wm.status().contains("LAUNCHER=top SCROLL=0") && wm.status().contains("TOUCH=ON"), "{}", wm.status());
+    wm.now = 100;
+    tap(&mut wm, 10, 11);
+    assert!(wm.status().contains("LAUNCHER=System SCROLL=0"), "{}", wm.status());
+    // Holding uptime pins it: the launcher closes on the desk, which shows the new shortcut.
+    wm.now = 200;
+    wm.pointer(10, 11, 1, 0);
+    wm.now = 200 + HOLD_MS;
+    assert!(wm.tick());
+    match wm.pointer(10, 11, 0, 0) {
+        Action::Pinned(config, line) => { assert_eq!(shortcuts::format(&config.shortcuts), "uptime: console uptime"); assert!(line.starts_with("uptime is on the desk"), "{}", line); }
+        other => panic!("{:?}", other),
+    }
+    assert!(matches!(wm.mode, Mode::Normal) && wm.status().contains("SHORTCUTS=uptime"), "{}", wm.status());
+    let tile = wm.tiles()[0];
+    assert_eq!((tile.x, tile.y, tile.h), (1, 2, 3));
+    let mut cells = vec![Cell::BLANK; 45 * 51];
+    let mut grid = Grid::new(&mut cells, 45, 51);
+    wm.draw(&mut grid, &DARK, &mut |_, _, _| None, None);
+    let row = |grid: &Grid, y: usize| (0..45).map(|x| grid.get(x, y).ch).collect::<String>();
+    assert!(row(&grid, 3).contains("uptime") && row(&grid, 48).contains('≡'), "{}\n{}", row(&grid, 3), row(&grid, 48));
+    // A tap on the shortcut starts the program, once.
+    wm.now = 1000;
+    assert_eq!(tap(&mut wm, tile.x + 1, tile.y + 1), Action::Run("console uptime".into()));
+    assert_eq!(wm.pointer(tile.x + 1, tile.y + 1, 0, 0), Action::Redraw);
+    // A window over the shortcut hides it from the finger.
+    wm.desk.add(text(1, "fm"));
+    wm.desk.place(1, Rect::new(0, 1, 30, 20));
+    wm.now = 1100;
+    assert!(!matches!(tap(&mut wm, tile.x + 1, tile.y + 1), Action::Run(_)));
+    wm.desk.remove(1);
+    // Pinned again: no duplicate, the status line says why.
+    tap(&mut wm, 1, 48);
+    wm.now = 2000;
+    tap(&mut wm, 10, 11);
+    wm.pointer(10, 11, 1, 0);
+    wm.now = 2000 + HOLD_MS;
+    assert_eq!(wm.pointer(10, 11, 0, 0), Action::Redraw);
+    assert_eq!(wm.notice.as_deref(), Some("uptime is on the desk already"));
+    wm.key(key(KEY_ESC));
+    assert!(matches!(wm.mode, Mode::Normal));
+    // A finger moving off the shortcut lets it go: nothing starts and nothing is offered.
+    wm.now = 3000;
+    wm.pointer(tile.x + 1, tile.y + 1, 1, 0);
+    wm.pointer(tile.x + 1, tile.y + 4, 1, 0);
+    wm.now = 3000 + HOLD_MS;
+    assert!(!wm.tick());
+    assert_eq!(wm.pointer(tile.x + 1, tile.y + 4, 0, 0), Action::Redraw);
+    assert!(matches!(wm.mode, Mode::Normal));
+    // Holding the shortcut offers to remove it; Keep, then Remove.
+    let hold = |wm: &mut Wm, at: usize| { wm.now = at; wm.pointer(tile.x + 1, tile.y + 1, 1, 0); wm.now = at + HOLD_MS; assert!(wm.tick()); wm.pointer(tile.x + 1, tile.y + 1, 0, 0) };
+    hold(&mut wm, 4000);
+    assert!(matches!(wm.mode, Mode::Unpin { index: 0, selected: 1 }) && wm.status().contains("UNPIN=uptime"), "{}", wm.status());
+    let (_, remove, keep) = shortcuts::offer_rects(wm.launcher_area(), wm.cell());
+    assert_eq!(tap(&mut wm, keep.x + 1, keep.y + 1), Action::Redraw);
+    assert!(matches!(wm.mode, Mode::Normal) && wm.background.shortcuts.len() == 1);
+    hold(&mut wm, 5000);
+    // The offer answers the press, as Settings' buttons do; the lift that follows does nothing more.
+    match wm.pointer(remove.x + 1, remove.y + 1, 1, 0) {
+        Action::Pinned(config, line) => { assert!(config.shortcuts.is_empty()); assert_eq!(line, "uptime is off the desk"); }
+        other => panic!("{:?}", other),
+    }
+    assert_eq!(wm.pointer(remove.x + 1, remove.y + 1, 0, 0), Action::Redraw);
+    assert!(!wm.status().contains("SHORTCUTS"));
+    // The keys answer the offer too: Enter on the chosen Keep.
+    wm.background.shortcuts = vec![shortcuts::Shortcut { label: "gone".into(), command: "gone".into() }];
+    hold(&mut wm, 6000);
+    assert_eq!(wm.key(key(KEY_ENTER)), Action::Redraw);
+    assert_eq!(wm.background.shortcuts.len(), 1);
+    // A missing program's shortcut says why it does not start.
+    wm.now = 7000;
+    assert_eq!(tap(&mut wm, tile.x + 1, tile.y + 1), Action::Redraw);
+    assert_eq!(wm.notice.as_deref(), Some("gone is not among the programs now: hold its shortcut to remove it"));
+    // A turn of the screen while a finger holds a program in the launcher forgets the press.
+    tap(&mut wm, 1, 48);
+    wm.now = 8000;
+    wm.pointer(10, 5, 1, 0);
+    wm.relayout(screens::layout((103, 22), &[]), 200);
+    wm.now = 8000 + HOLD_MS;
+    assert!(!wm.tick());
+    // Without touch mode there is no icon, and a tap there is the desk's.
+    wm.mode = Mode::Normal;
+    wm.touch = false;
+    assert!(wm.icon().is_none());
+}
+
+#[test]
+fn a_value_steps_down_and_up_on_its_arrows_and_by_a_swipe_along_its_row() {
+    // 100005-APP-0208: a click on a value's `<` steps it down and on its `>` up, a cell beside each too; elsewhere on
+    // the row as before. A swipe along the row of SWIPE cells or more steps the value of the row where it began, down to
+    // the left and up to the right; a shorter move is a click where it went down; a move up or down does nothing.
+    use background::{Config, Picture};
+    use settings::{Outcome, Settings, SWIPE};
+    let config = Config::default();
+    let mut s = Settings::new(&config, (160, 50));
+    s.on_pages = false;
+    let page = s.layout().page;
+    // Contrast, row 4: `< 20% >`, its `<` 12 cells into the row and its `>` 6 cells after that.
+    let (v, y) = (page.x + 12, page.y + 1 + 4);
+    let contrast = |o: Outcome| match o { Outcome::Changed(c) => c.contrast, other => panic!("{:?}", other) };
+    for (at, want) in [(v - 1, 15), (v, 15), (v + 1, 15), (v + 3, 25), (v + 5, 25), (v + 6, 25), (v + 7, 25), (v + 20, 25)] {
+        assert_eq!(contrast(s.click(at, y, &config)), want, "a click {} cells into the value", at as i64 - v as i64);
+        assert_eq!(s.row, 4);
+    }
+    // At its end it stays, and says so.
+    let lowest = Config { contrast: 0, ..config.clone() };
+    assert_eq!(s.click(v, y, &lowest), Outcome::Stay);
+    assert!(s.message.as_deref().is_some_and(|m| m.contains("at its lowest already")), "{:?}", s.message);
+    // Swipes.
+    s.press(v + 8, y);
+    assert_eq!(contrast(s.release(v + 8 + SWIPE, y, &config)), 25, "to the right: up");
+    s.press(v + 20, y);
+    assert_eq!(contrast(s.release(v + 20 - SWIPE, y + 1, &config)), 15, "to the left: down, the row where it began");
+    s.press(v, y);
+    assert_eq!(contrast(s.release(v + SWIPE - 1, y, &config)), 15, "a shorter move: a click on the `<` where it went down");
+    s.press(v + 8, y);
+    assert_eq!(s.release(v + 8 + SWIPE, y + 3, &config), Outcome::Stay, "more up or down than across: nothing");
+    assert_eq!(s.release(v, y, &config), Outcome::Stay, "no press: nothing");
+    // A swipe on the file's row or outside the window changes nothing and closes nothing.
+    s.press(v, page.y + 2);
+    assert_eq!(s.release(v + SWIPE, page.y + 2, &config), Outcome::Stay);
+    s.press(0, 0);
+    assert_eq!(s.release(SWIPE, 0, &config), Outcome::Stay);
+    // The aquarium's rows: the arrows do what ← and → do, its motion's row (the file's elsewhere) and Steering's too.
+    let aquarium = Config { picture: Picture::Aquarium, ..config.clone() };
+    for row in [1, settings::STEER_ROW] {
+        let mut s = Settings::new(&aquarium, (160, 50));
+        s.on_pages = false;
+        s.row = row;
+        let first = settings::first_row_in(&aquarium, row, s.layout().rows_shown());
+        let y = page.y + 1 + row - first;
+        let close = s.rows(&aquarium)[row].1.chars().position(|c| c == '>').unwrap();
+        let (left, right) = (s.click(v, y, &aquarium), s.click(v + close, y, &aquarium));
+        assert_eq!(s.row, row);
+        assert_ne!(left, right, "row {}", row);
+        assert_eq!(left, s.key(key(KEY_LEFT), &aquarium), "row {}: < as ←", row);
+        assert_eq!(right, s.key(key(KEY_RIGHT), &aquarium), "row {}: > as →", row);
+        s.press(v + close + 2, y);
+        assert_eq!(s.release(v + close + 2 + SWIPE, y, &aquarium), right, "row {}: a swipe to the right as →", row);
+        s.press(v + close + 2, y);
+        assert_eq!(s.release(v + close + 2 - SWIPE, y, &aquarium), left, "row {}: a swipe to the left as ←", row);
+    }
+    // The date page: a field's arrows and a swipe along it step it around its ends; on the button, a swipe sets nothing.
+    let mut s = Settings::new(&config, (160, 50));
+    let inner = s.area().inner();
+    s.click(inner.x + 2, inner.y + settings::DATE, &config);
+    let row = |r: usize| page.y + 1 + r;
+    assert_eq!(s.click(v + 7, row(0), &config), Outcome::Stay);
+    assert_eq!((s.fields[0], s.clock_row, s.edited), (2027, 0, true), "the year's >");
+    s.click(v - 1, row(0), &config);
+    assert_eq!(s.fields[0], 2026, "the year's <");
+    s.press(v + 10, row(1));
+    s.release(v + 10 - SWIPE, row(1), &config);
+    assert_eq!(s.fields[1], 12, "the month swiped left, around from January");
+    s.press(v, row(7));
+    assert_eq!(s.release(v + SWIPE, row(7), &config), Outcome::Stay, "no clock set by a swipe");
+}
+
+#[test]
+fn settings_take_a_swipe_from_the_desk_when_the_finger_comes_up() {
+    // 100005-APP-0208: wm gives Settings the press and the release; the press alone changes nothing.
+    let mut wm = Wm::new(160, 50);
+    wm.key(alt_char('s'));
+    wm.key(key(KEY_RIGHT));
+    let Mode::Settings(s) = &wm.mode else { panic!() };
+    let page = s.layout().page;
+    let (v, y) = (page.x + 12, page.y + 1 + 4);
+    let contrast = wm.background.contrast;
+    assert_eq!(wm.pointer(v + 9, y, 1, 0), Action::Redraw);
+    assert_eq!(wm.pointer(v + 11, y, 1, 0), Action::Redraw);
+    assert_eq!(wm.background.contrast, contrast, "nothing while it is down");
+    match wm.pointer(v + 9 + settings::SWIPE, y, 0, 0) { Action::Settings(c) => assert_eq!(c.contrast, contrast + 5), other => panic!("{:?}", other) }
+    wm.pointer(v, y, 1, 0);
+    match wm.pointer(v, y, 0, 0) { Action::Settings(c) => assert_eq!(c.contrast, contrast), other => panic!("{:?}", other) }
+    assert!(wm.status().starts_with("MODE=SETTINGS"), "{}", wm.status());
+}
+
+#[test]
+fn the_run_dialog_closes_by_its_buttons_its_cross_and_a_press_outside_it() {
+    // 100005-APP-0209: a phone has no Esc: Cancel, the × on its frame and a press outside the Run dialog close it; Run
+    // starts what was typed, as Enter does; a press elsewhere on it leaves it open.
+    let mut wm = Wm::new(160, 50);
+    let (frame, run, cancel, close) = desk::run_rects(160, 50);
+    wm.key(alt_char('r'));
+    let lines = draw_wm(&mut wm);
+    assert!(lines[run.y].contains("[ Run ]  [ Cancel ]"), "{}", lines[run.y]);
+    assert_eq!(lines[run.y].chars().skip(run.x).take(run.w).collect::<String>(), "[ Run ]");
+    assert_eq!(lines[cancel.y].chars().skip(cancel.x).take(cancel.w).collect::<String>(), "[ Cancel ]");
+    assert_eq!(lines[close.y].chars().skip(close.x).take(close.w).collect::<String>(), " × ");
+    assert!(lines[frame.y].contains("Run in a window") && lines[frame.y + 1].contains("Program and arguments"), "{:?}", &lines[frame.y..frame.bottom()]);
+    assert!(lines[49].contains("Esc, Cancel, × or a tap elsewhere: close"), "{}", lines[49]);
+    for (x, y, what) in [(cancel.x, cancel.y, "Cancel"), (cancel.right() - 1, cancel.y, "Cancel's end"), (close.x + 1, close.y, "the ×"),
+                         (frame.x - 1, frame.y + 2, "left of it"), (frame.x + 3, frame.bottom(), "under it")] {
+        if !matches!(wm.mode, Mode::Run(_)) { wm.key(alt_char('r')); }
+        assert!(wm.status().starts_with("MODE=RUN"), "{}", wm.status());
+        assert_eq!(wm.pointer(x, y, 1, 0), Action::Redraw);
+        wm.pointer(x, y, 0, 0);
+        assert!(wm.status().starts_with("MODE=NORMAL"), "{}: {}", what, wm.status());
+    }
+    // A press on the line or the frame's title leaves it, with what was typed.
+    wm.key(alt_char('r'));
+    for ch in "clock".chars() { wm.key(chr(ch)); }
+    for (x, y) in [(frame.x + 5, frame.y + 2), (frame.x + 20, frame.y), (run.x - 1, run.y)] {
+        wm.pointer(x, y, 1, 0);
+        wm.pointer(x, y, 0, 0);
+        assert!(matches!(&wm.mode, Mode::Run(l) if l.as_str() == "clock"), "{},{}: {}", x, y, wm.status());
+    }
+    assert_eq!(wm.pointer(run.x + 3, run.y, 1, 0), Action::Run(String::from("clock")));
+    assert!(wm.status().starts_with("MODE=NORMAL"), "{}", wm.status());
+    // Run with nothing typed only closes it, as Enter does.
+    wm.pointer(run.x + 3, run.y, 0, 0);
+    wm.key(alt_char('r'));
+    assert_eq!(wm.pointer(run.x, run.y, 1, 0), Action::Redraw);
+    assert!(wm.status().starts_with("MODE=NORMAL"), "{}", wm.status());
+    // On a phone's narrow screen it fits, its buttons and × inside.
+    let (frame, run, cancel, close) = desk::run_rects(45, 25);
+    assert!(frame.w == 45 && run.right() < cancel.x && cancel.right() <= frame.inner().right() && close.right() < frame.right(), "{:?}", (frame, run, cancel, close));
 }
