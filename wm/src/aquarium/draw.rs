@@ -105,8 +105,77 @@ impl P2 {
 /// The camera: at `cam`, its axes in the reef `right`, `up` and `fwd` (length one); `level` when they are x, y and z,
 /// the view along +z of `aquarium` and `travel`. A cell is twice as tall as it is wide (the 8 × 16 font), so a unit
 /// covers half as many rows as columns. `bg` is each row's water, worked out once a view.
+/// `top` and `span`: the rows the water's shading runs down, from shallow to deep (100005-APP-0214).
 #[derive(Clone, Debug)]
-pub struct View { pub cam: V3, pub right: V3, pub up: V3, pub fwd: V3, pub level: bool, pub focal: F, pub cx: F, pub cy: F, pub cols: usize, pub rows: usize, pub floor: F, tint: Tint, bg: [u32; MAX_ROWS] }
+pub struct View { pub cam: V3, pub right: V3, pub up: V3, pub fwd: V3, pub level: bool, pub focal: F, pub cx: F, pub cy: F, pub cols: usize, pub rows: usize, pub floor: F, tint: Tint, bg: [u32; MAX_ROWS],
+                  top: F, span: usize }
+
+/// Where a view's lens stands on a grid of `cols` × `rows` (100005-APP-0214): the columns a unit covers at depth one, the
+/// lens's middle (Q16 column and row), and the water's shading from shallow at row `top` (Q16) over `span` rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Frame { pub cols: usize, pub rows: usize, pub focal: F, pub cx: F, pub cy: F, pub top: F, pub span: usize, pub at: (usize, usize) }
+
+impl Frame {
+    /// A screen's own: 0.75 × cols columns a unit at depth 1, the horizon of a level view three eighths of the way down.
+    pub fn of(cols: usize, rows: usize) -> Self {
+        Frame { cols, rows, focal: (cols as F * ONE) * 3 / 4, cx: cols as F * ONE / 2, cy: rows as F * ONE * 3 / 8, top: 0, span: rows, at: (0, 0) }
+    }
+}
+
+/// The frame around a screen of `cols` × `rows` cells that holds it turned by `angle` (turns, clockwise as a wheel) about
+/// its lens's middle (100005-APP-0214): the screen's lens and shading, a cell more than the turned corners need on each
+/// side (as many on the left as on the right), at most `MAX_COLS` × `MAX_ROWS`. A cell is twice as tall as it is wide.
+pub fn turned_frame(cols: usize, rows: usize, angle: F) -> Frame {
+    let screen = Frame::of(cols, rows);
+    let (c, s) = (cos(angle) as i64, sin(angle) as i64);
+    // the corners from the lens's middle, in widths of a cell (Q16), turned
+    let (left, up) = (-(screen.cx as i64), -2 * screen.cy as i64);
+    let (right, down) = (((cols as i64) << 16) + left, ((rows as i64) << 17) + up);
+    let mut wide = (0i64, 0i64, 0i64); // the farthest across, up and down
+    for (dx, dy) in [(left, up), (right, up), (left, down), (right, down)] {
+        let (x, y) = ((dx * c - dy * s) >> 16, (dx * s + dy * c) >> 16);
+        wide = (wide.0.max(x.abs()), wide.1.max(-y), wide.2.max(y));
+    }
+    around(screen, wide)
+}
+
+/// The frame every turn of a screen of `cols` × `rows` fits in (100005-APP-0214): its farthest corner's reach every way.
+pub fn widest_frame(cols: usize, rows: usize) -> Frame {
+    let screen = Frame::of(cols, rows);
+    let (across, up, down) = (screen.cx as i64, 2 * screen.cy as i64, 2 * (((rows as i64) << 16) - screen.cy as i64));
+    let reach = math::sqrt64(across * across + up.max(down) * up.max(down)) as i64 + ONE as i64;
+    around(screen, (reach, reach, reach))
+}
+
+// The screen's frame with cells added round it for a turned picture that reaches `wide` (widths of a cell, Q16) across
+// either way, up and down from the lens's middle.
+fn around(screen: Frame, wide: (i64, i64, i64)) -> Frame {
+    let (cols, rows) = (screen.cols, screen.rows);
+    let beyond = |need: i64, have: i64| (((need - have).max(0) + 0xFFFF) >> 16) as usize + 1;
+    let side = beyond(wide.0, screen.cx as i64).min(MAX_COLS.saturating_sub(cols) / 2);
+    let above = beyond(wide.1 / 2, screen.cy as i64).min(MAX_ROWS.saturating_sub(rows));
+    let below = beyond(wide.2 / 2, ((rows as i64) << 16) - screen.cy as i64).min(MAX_ROWS.saturating_sub(rows + above));
+    Frame { cols: cols + 2 * side, rows: rows + above + below, focal: screen.focal, cx: screen.cx + (side as F) * ONE, cy: screen.cy + (above as F) * ONE,
+            top: (above as F) * ONE, span: rows, at: (side, above) }
+}
+
+/// The screen's grid taken from `wide`, drawn in `frame` around it, turned by `angle` (100005-APP-0214): each cell the one
+/// its middle falls on there, turned about the lens's middle; nearest the edge where the frame holds no more.
+pub fn sample(screen: &mut Grid, wide: &Grid, frame: &Frame, angle: F) {
+    let own = Frame::of(screen.cols, screen.rows);
+    let (c, s) = (cos(angle) as i64, sin(angle) as i64);
+    let (last_col, last_row) = (wide.cols as i64 - 1, wide.rows as i64 - 1);
+    for row in 0..screen.rows {
+        let dy = 2 * (((row as i64) << 16) + ONE as i64 / 2 - own.cy as i64);
+        for col in 0..screen.cols {
+            let dx = ((col as i64) << 16) + ONE as i64 / 2 - own.cx as i64;
+            let (x, y) = ((dx * c - dy * s) >> 16, (dx * s + dy * c) >> 16);
+            let (wc, wr) = (((frame.cx as i64 + x) >> 16).clamp(0, last_col), ((frame.cy as i64 + y / 2) >> 16).clamp(0, last_row));
+            let (i, j) = (row * screen.cols + col, wr as usize * wide.cols + wc as usize);
+            (screen.cells[i], screen.depth[i], screen.owner[i]) = (wide.cells[j], wide.depth[j], wide.owner[j]);
+        }
+    }
+}
 
 /// Which of the background's colours are painted (000-APP-0175): the water's, black when not; the sand's, the water's
 /// colour there when not; and the light's palette (000-APP-0181).
@@ -137,14 +206,17 @@ impl View {
 
     /// Looking along `yaw` (turns about y, as a fish's: 0 is +x, ¼ is +z) and up by `pitch` (turns): 0.75 × cols columns
     /// a unit at depth 1, the horizon of a level view three eighths of the way down.
-    pub fn turned(cam: V3, yaw: F, pitch: F, cols: usize, rows: usize, floor: F) -> Self {
+    pub fn turned(cam: V3, yaw: F, pitch: F, cols: usize, rows: usize, floor: F) -> Self { Self::framed(cam, yaw, pitch, Frame::of(cols, rows), floor) }
+
+    /// The same on the grid `frame` says, its lens where the frame puts it (100005-APP-0214).
+    pub fn framed(cam: V3, yaw: F, pitch: F, frame: Frame, floor: F) -> Self {
         // the horizon above the middle: a lens shifted down, so the camera looks down on the reef without tilting
         let level = (yaw & 0xFFFF) == ONE / 4 && pitch == 0;
         let (cy, sy, cp, sp) = (cos(yaw), sin(yaw), cos(pitch), sin(pitch));
         let (right, up, fwd) = if level { (V3::new(ONE, 0, 0), V3::new(0, ONE, 0), V3::new(0, 0, ONE)) }
                                else { (V3::new(sy, 0, -cy), V3::new(-mul(cy, sp), cp, -mul(sy, sp)), V3::new(mul(cy, cp), sp, mul(sy, cp))) };
-        let mut v = Self { cam, right, up, fwd, level, focal: (cols as F * ONE) * 3 / 4, cx: cols as F * ONE / 2, cy: rows as F * ONE * 3 / 8,
-                           cols, rows, floor, tint: Tint::default(), bg: [0; MAX_ROWS] };
+        let Frame { cols, rows, focal, cx, cy: middle, top, span, .. } = frame;
+        let mut v = Self { cam, right, up, fwd, level, focal, cx, cy: middle, cols, rows, floor, tint: Tint::default(), bg: [0; MAX_ROWS], top, span };
         for row in 0..rows.min(MAX_ROWS) { v.bg[row] = v.water(row as i32); }
         v
     }
@@ -194,12 +266,12 @@ impl View {
     // The water's colour on `row`: shallow above, deep below, and the floor's sand, fogged, where the row's ray meets it;
     // black for the water `tint` leaves out, the water's colour for the sand.
     fn water(&self, row: i32) -> u32 {
-        let rows = self.rows.max(1) as F;
+        let rows = self.span.max(1) as F;
         let below = (row as i64) * ONE as i64 + ONE as i64 / 2 - self.cy as i64;
         let height = self.cam.y - self.floor;
         let (tint, sea) = (self.tint, |t: F| if self.tint.water { mix(SHALLOW, DEEP, t) } else { 0 });
         if self.level {
-            let water = sea(row * ONE / rows);
+            let water = sea((row * ONE - self.top) / rows);
             if below <= 0 || height <= 0 || !tint.sand { return water; }
             // The floor's depth on this row: height × focal / (2 × rows below the middle).
             let z = ((height as i64 * self.focal as i64) / (2 * below)).min(F::MAX as i64) as F;
@@ -211,7 +283,7 @@ impl View {
         let flat = math::sqrt64(d.x as i64 * d.x as i64 + d.z as i64 * d.z as i64).max(1);
         let slope = div(d.y, flat);
         let at = self.cy as i64 - ((slope as i64 * self.focal as i64) >> 17) - ONE as i64 / 2; // Q16 rows
-        let water = sea((at / rows as i64).clamp(0, ONE as i64) as F);
+        let water = sea(((at - self.top as i64) / rows as i64).clamp(0, ONE as i64) as F);
         if d.y >= 0 || height <= 0 || !tint.sand { return water; }
         let z = div(height, -d.y);
         mix(mix(SAND_NEAR, SAND_FAR, clamp01(div(z, q!(12.0)))), water, Self::fog(z))
@@ -251,8 +323,9 @@ pub fn line(dx: i64, dy: i64) -> u8 {
     if py > 2 * px { b'|' } else if px > 2 * py { b'-' } else if (dx < 0) != (dy < 0) { b'/' } else { b'\\' }
 }
 
-/// Where a fish's flank meets the water, its edge in its own colour, a little broken (ASCII Lab's outline pass).
-pub fn outline(grid: &mut Grid, tick: u64) {
+/// Where a fish's flank meets the water, its edge in its own colour, a little broken (ASCII Lab's outline pass); broken
+/// by the cell's place on the screen, whose first cell is `at` on the grid (100005-APP-0214).
+pub fn outline(grid: &mut Grid, tick: u64, at: (usize, usize)) {
     let (cols, rows) = (grid.cols, grid.rows);
     let fish = |g: &Grid, c: i64, r: i64| c >= 0 && r >= 0 && c < cols as i64 && r < rows as i64 && g.owner[r as usize * cols + c as usize] == FISH;
     let fin = |g: &Grid, c: i64, r: i64| c >= 0 && r >= 0 && c < cols as i64 && r < rows as i64 && g.owner[r as usize * cols + c as usize] == FIN;
@@ -263,7 +336,8 @@ pub fn outline(grid: &mut Grid, tick: u64) {
             let (up, down, left, right) = (!fish(grid, c, r - 1), !fish(grid, c, r + 1), !fish(grid, c - 1, r), !fish(grid, c + 1, r));
             if !(up || down || left || right) { continue; }
             if fin(grid, c, r - 1) || fin(grid, c, r + 1) || fin(grid, c - 1, r) || fin(grid, c + 1, r) { continue; }
-            if math::hash(tick / 7, (r as u64) << 20 | c as u64) & 0xFF < 31 { continue; } // a soft, broken line
+            let (sr, sc) = ((r - at.1 as i64) as u64, (c - at.0 as i64) as u64 & 0xF_FFFF);
+            if math::hash(tick / 7, sr << 20 | sc) & 0xFF < 31 { continue; } // a soft, broken line
             let ch = match (up, down, left, right) {
                 (true, _, true, _) => b'/',
                 (_, true, true, _) => b'\\',

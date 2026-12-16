@@ -128,8 +128,8 @@ impl Config {
     /// (µs a step, 000-APP-0174); `aquarium-water = on | off` and `aquarium-sand = on | off` (000-APP-0175);
     /// `aquarium-palette = bright | soft` (000-APP-0181, bright when not said); `aquarium-fish-cap = auto | 0..32`,
     /// `aquarium-beams = 0..100` (of each hundred) and `aquarium-detail = low | normal | high` (000-APP-0180);
-    /// `aquarium-steer = off | tilt-forward | tilt-back` (100005-APP-0206); `desk = auto
-    /// | always | off` (177-APP-0094); `desktop = on | off` (000-APP-0178: the shell starts wm at each boot); `touch = auto | on
+    /// `aquarium-steer = off | tilt-forward | tilt-back` (100005-APP-0206); `aquarium-horizon = screen | level`
+    /// (100005-APP-0214); `desk = auto | always | off` (177-APP-0094); `desktop = on | off` (000-APP-0178: the shell starts wm at each boot); `touch = auto | on
     /// | off` (100005-APP-0197) and `shortcuts = none | label: command, …` (100005-APP-0203); `safe-area = on | off` and
     /// `safe-insets = auto | top right bottom left radius` (pixels, 100005-APP-0198).
     /// What is not said stays the default; each part not understood is named in the second value.
@@ -272,6 +272,10 @@ impl Config {
                         Some(steer) => config.aquarium.steer = steer,
                         None => wrong("aquarium-steer is off, tilt-forward or tilt-back"),
                     },
+                    "aquarium-horizon" => match aquarium::Horizon::parse(value) {
+                        Some(horizon) => config.aquarium.horizon = horizon,
+                        None => wrong("aquarium-horizon is screen or level"),
+                    },
                     "aquarium-intelligence" => match value {
                         "off" => config.aquarium.intelligence = false,
                         "on" => config.aquarium.intelligence = true,
@@ -371,6 +375,7 @@ impl Config {
                  # aquarium-beams = 0..100 (of each hundred of the light's beams, each with its pool on the sand); aquarium-detail = low | normal | high (the fish's points)\n\
                  # aquarium-steer = off | tilt-forward (the phone held 45 degrees forward, sitting) | tilt-back (45 degrees back, lying):\n\
                  #   its tilt steers the fish in fish-eye and the camera in travel, and the shrimp they eat are counted\n\
+                 # aquarium-horizon = screen (along the screen) | level (level with the ground as the phone turns, by its tilt sensor)\n\
                  # desk = auto (with more than one screen, wm draws them all as one desk) | always (with one too) | off (the others show the first)\n\
                  # desktop = on (the shell starts wm at each boot, after autorun.msh) | off (the shell's prompt; wm when typed)\n\
                  # touch = auto (on when the screen's own panel stands upright, as a phone's) | on | off: the launcher's icon, large targets\n\
@@ -382,7 +387,7 @@ impl Config {
                  aquarium-animation = {}\naquarium-seed = {}\naquarium-follow = {}\naquarium-showcase-anemone = {}\naquarium-showcase-travel = {}\n\
                  aquarium-showcase-fish = {}\naquarium-showcase-blend = {}\naquarium-intelligence = {}\naquarium-brain = {}\n\
                  aquarium-brain-rate = {}\naquarium-brain-budget = {}\naquarium-water = {}\naquarium-sand = {}\naquarium-palette = {}\naquarium-fish-cap = {}\naquarium-beams = {}\n\
-                 aquarium-detail = {}\naquarium-steer = {}\ndesk = {}\ndesktop = {}\ntouch = {}\nshortcuts = {}\nsafe-area = {}\nsafe-insets = {}\n",
+                 aquarium-detail = {}\naquarium-steer = {}\naquarium-horizon = {}\ndesk = {}\ndesktop = {}\ntouch = {}\nshortcuts = {}\nsafe-area = {}\nsafe-insets = {}\n",
                 picture, pattern, self.speed, self.contrast, self.complexity, self.info, if shown.is_empty() { String::from("none") } else { shown.join(", ") },
                 self.time_size, self.text_size, FACES.iter().find(|f| f.1 == self.face).map_or("digital", |f| f.0), place,
                 self.frame_ms.map_or(String::from("auto"), |ms| format!("{}", ms)), scale,
@@ -390,7 +395,7 @@ impl Config {
                 a.seed.map_or(String::from("random"), |s| format!("{}", s)), match a.follow { aquarium::Follow::Auto => String::from("auto"), aquarium::Follow::Number(n) => format!("{}", n) },
                 a.show.anemone, a.show.travel, a.show.fish, a.show.blend, if a.intelligence { "on" } else { "off" }, a.brain.name(), a.brain_rate, a.brain_budget,
                 if a.water { "on" } else { "off" }, if a.sand { "on" } else { "off" }, a.palette.name(),
-                a.fish_cap.map_or(String::from("auto"), |n| format!("{}", n)), a.beams, a.detail.name(), a.steer.name(), LENDS.iter().find(|l| l.1 == self.desk).map_or("auto", |l| l.0),
+                a.fish_cap.map_or(String::from("auto"), |n| format!("{}", n)), a.beams, a.detail.name(), a.steer.name(), a.horizon.name(), LENDS.iter().find(|l| l.1 == self.desk).map_or("auto", |l| l.0),
                 if self.desktop { "on" } else { "off" }, crate::launcher::TOUCHES.iter().find(|t| t.1 == self.touch).map_or("auto", |t| t.0),
                 crate::shortcuts::format(&self.shortcuts), if self.safe_area { "on" } else { "off" },
                 self.safe_insets.map_or(String::from("auto"), |e| format!("{} {} {} {} {}", e[0], e[1], e[2], e[3], e[4])))
@@ -1293,7 +1298,7 @@ impl Backdrop {
 
     /// The pattern moves (a picture alone does not): `abstract`, `combined`, or a picture that could not be read.
     pub fn moving(&self) -> bool {
-        if self.config.picture == Picture::Aquarium { return self.scene.as_ref().is_some_and(|s| !s.settings.paused); }
+        if self.config.picture == Picture::Aquarium { return self.scene.as_ref().is_some_and(|s| !s.settings.paused || s.turning()); }
         self.shown() && (self.base.is_none() || matches!(self.config.picture, Picture::Combined(_)))
     }
 }

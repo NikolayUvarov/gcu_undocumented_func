@@ -1,5 +1,6 @@
 //! `wm`'s Settings (000-APP-0048): one window for what can be configured, opened from the top bar or with Alt+S. Its
-//! first page is the desktop background (000-APP-0047, 000-APP-0050), kept in `data/wm.conf`. The date and time page
+//! first pages are the desktop background's (000-APP-0047, 000-APP-0050), kept in `data/wm.conf`: the picture, what is
+//! shown over it, and its motion, under one heading (100005-APP-0214). The date and time page
 //! sets the clock through the shell, at once and without a question (000-APP-0055, 000-APP-0060). The screen page sets
 //! wm's scale and the pointer's size and colour (000-APP-0061), kept in `data/wm.conf` too. The network page opens what
 //! shows or sets each part of the network: `wifi`, and the shell's commands in `console` (550-APP-0033). The other
@@ -12,8 +13,20 @@ use crate::tui::widgets::{Edit, InputLine};
 use crate::tui::{Grid, Rect, Theme};
 use alloc::{format, string::String, vec::Vec};
 
-pub const PAGES: [&str; 6] = ["Background", "Keyboard", "Date and time", "Network", "Sound", "Screen"];
-/// The background page's rows.
+/// The pages: the background's three first (100005-APP-0214), the picture, what is shown over it and what moves it, then
+/// the system's.
+pub const PAGES: [&str; 8] = ["Picture", "Time and CPU", "Motion", "Keyboard", "Date and time", "Network", "Sound", "Screen"];
+/// The heading the background's pages stand under in the pages' column beside a page (100005-APP-0214).
+pub const GROUP: &str = "Background";
+/// The background's pages (100005-APP-0214); Settings opens on the picture's.
+pub const PICTURE: usize = 0;
+pub const TIME: usize = 1;
+pub const MOTION: usize = 2;
+/// Whether page `page` is one of the background's (100005-APP-0214).
+pub fn background_page(page: usize) -> bool { page <= MOTION }
+// Whether page `page` has rows to set (a page to read says so instead).
+fn enterable(page: usize) -> bool { background_page(page) || [KEYBOARD, DATE, NETWORK, SOUND, SCREEN].contains(&page) }
+/// The background's rows, by number: each of its pages shows some of them (`page_rows`).
 pub const ROWS: [&str; 19] = ["Picture", "Image file", "Pattern", "Speed", "Contrast", "Complexity", "Brightness", "Time", "Seconds", "Time size", "Date",
     "CPU load", "Free memory", "Battery", "Network", "Text size", "Place", "Face", "Frames"];
 // The rows ← and → step through (the others: the file typed, and boxes ticked).
@@ -46,18 +59,35 @@ pub const WORK_ROWS: [&str; 3] = ["Fish at most", "Beams", "Detail"];
 pub const WORK_ROW: usize = MIND_ROW + MIND_ROWS.len();
 const BEAMS_ROW: usize = WORK_ROW + 1;
 const DETAIL_ROW: usize = WORK_ROW + 2;
-/// What the phone's tilt steers from (100005-APP-0206), after the workload.
-pub const STEER_ROWS: [&str; 1] = ["Steering"];
+/// What the phone's tilt steers from (100005-APP-0206), after the workload; where the horizon lies (100005-APP-0214).
+pub const STEER_ROWS: [&str; 2] = ["Steering", "Horizon"];
 pub const STEER_ROW: usize = WORK_ROW + WORK_ROWS.len();
+pub const HORIZON_ROW: usize = STEER_ROW + 1;
 // The caps on the fish offered: auto (the density's own number), then none to all.
 const CAPS: [Option<u8>; 11] = [None, Some(0), Some(1), Some(2), Some(4), Some(8), Some(12), Some(16), Some(20), Some(24), Some(32)];
-/// The background page's rows: the aquarium's colours, intelligence and workload after the others.
-pub fn row_count(config: &Config) -> usize { ROWS.len() + if config.picture == Picture::Aquarium { COLOUR_ROWS.len() + MIND_ROWS.len() + WORK_ROWS.len() + STEER_ROWS.len() } else { 0 } }
-/// The first row the background page shows with row `row` chosen: it holds `ROWS.len()` rows, scrolling down to it.
-pub fn first_row(config: &Config, row: usize) -> usize { first_row_in(config, row, ROWS.len()) }
+/// The background's rows page `page` shows, by number, in order (100005-APP-0214): over the picture, the time and the
+/// computer's numbers; the picture, what it is and how it looks (the aquarium's fish, light, colours and workload); its
+/// motion, the pattern's pace and frames or the aquarium's camera, frames, intelligence and tilt. None on another page.
+pub fn page_rows(config: &Config, page: usize) -> Vec<usize> {
+    let aquarium = config.picture == Picture::Aquarium;
+    match page {
+        TIME => (6..=17).collect(),
+        PICTURE if aquarium => Vec::from([0, 3, 4, WATER_ROW, SAND_ROW, PALETTE_ROW, WORK_ROW, BEAMS_ROW, DETAIL_ROW]),
+        PICTURE => Vec::from([0, FILE, 2, 4, 5]),
+        MOTION if aquarium => Vec::from([1, 2, 5, FRAMES_ROW, MIND_ROW, BRAIN_ROW, RATE_ROW, BUDGET_ROW, STEER_ROW, HORIZON_ROW]),
+        MOTION => Vec::from([3, FRAMES_ROW]),
+        _ => Vec::new(),
+    }
+}
+/// How many rows page `page` shows.
+pub fn row_count(config: &Config, page: usize) -> usize { page_rows(config, page).len() }
+// Row `row`'s place on page `page`: the first when it is not there.
+fn place_of_row(config: &Config, page: usize, row: usize) -> usize { page_rows(config, page).iter().position(|&r| r == row).unwrap_or(0) }
+/// The first row page `page` shows with row `row` chosen: it holds `ROWS.len()` rows, scrolling down to it.
+pub fn first_row(config: &Config, page: usize, row: usize) -> usize { first_row_in(config, page, row, ROWS.len()) }
 
-/// The same in a page that holds `shown` rows (a short screen, 100005-APP-0204).
-pub fn first_row_in(config: &Config, row: usize, shown: usize) -> usize { row.min(row_count(config) - 1).saturating_sub(shown.max(1) - 1) }
+/// The same in a page that holds `shown` rows (a short screen, 100005-APP-0204): a place on the page.
+pub fn first_row_in(config: &Config, page: usize, row: usize, shown: usize) -> usize { place_of_row(config, page, row).saturating_sub(shown.max(1) - 1) }
 // Whether row `row` is one of the aquarium's on its page.
 fn scene_row(config: &Config, row: usize) -> bool {
     config.picture == Picture::Aquarium && ((1..=5).contains(&row) || row == FRAMES_ROW || (WATER_ROW..STEER_ROW + STEER_ROWS.len()).contains(&row))
@@ -95,16 +125,16 @@ const PLACES: [Place; 5] = [Place::TopLeft, Place::TopRight, Place::Center, Plac
 const SPEEDS: [u8; 10] = [1, 2, 3, 5, 8, 10, 15, 20, 30, 50];
 /// The keyboard page (000-APP-0048) and its rows: the layout and what switches it, set at once through the shell
 /// (`shell.wit` 1.10); the values in `keyboard.wit`'s order.
-pub const KEYBOARD: usize = 1;
+pub const KEYBOARD: usize = 3;
 pub const KEYBOARD_ROWS: [&str; 2] = ["Layout", "Switch"];
 pub const LAYOUTS: [&str; 2] = ["US (QWERTY)", "Russian (ЙЦУКЕН)"];
 pub const SWITCHES: [&str; 5] = ["Ctrl+Shift or Alt+Shift", "Ctrl+Shift", "Alt+Shift", "Caps Lock", "none"];
 /// The date and time page, and its rows: the fields, then the button.
-pub const DATE: usize = 2;
+pub const DATE: usize = 4;
 /// The screen page and its rows: wm's scale, the pointer's size and its colour (000-APP-0061), the first screen's mode
 /// from the next start (000-APP-0111), whether the shell starts wm at each boot (000-APP-0178); below them, on a desk
 /// of several screens, a row for where each after the first stands (177-APP-0094), `PLACE_ROWS` named by its order.
-pub const SCREEN: usize = 5;
+pub const SCREEN: usize = 7;
 pub const SCREEN_ROWS: [&str; 7] = ["Scale", "Pointer", "Colour", "Mode", "At boot", "Touch", "Safe area"];
 /// The screen page's row of `desktop` in data/wm.conf (000-APP-0178).
 pub const DESKTOP_ROW: usize = 4;
@@ -174,10 +204,10 @@ pub fn place_text(screens: &[DeskScreen], (side, other, align): (usize, usize, u
     format!("{} {} at its {}", SIDES[side], screens.get(other).map_or("?", |s| s.name.as_str()), edge)
 }
 /// The network page (550-APP-0033) and its rows: a name, what Enter starts, and what it is for.
-pub const NETWORK: usize = 3;
+pub const NETWORK: usize = 5;
 /// The sound page (000-APP-0076, 000-APP-0077) and its rows: the levels, set at once through the shell's `volume` and
 /// `mic`, which keep them in data/sound.conf.
-pub const SOUND: usize = 4;
+pub const SOUND: usize = 6;
 pub const SOUND_ROWS: [&str; 4] = ["Volume", "Muted", "Microphone", "Boost"];
 /// A slider's step, in per cent.
 pub const SOUND_STEP: u8 = 5;
@@ -269,14 +299,19 @@ pub fn layout(screen: (usize, usize)) -> Layout {
 }
 
 impl Layout {
-    /// Where page `i`'s name is: its first cell and width.
+    /// Where page `i`'s name is: its first cell and width. Beside the page, under the background's heading first.
     pub fn page_at(&self, i: usize) -> (usize, usize, usize) {
+        if !self.stacked { return (self.pages.x, self.pages.y + 1 + i, self.pages.w); }
         let w = self.pages.w / self.columns;
         (self.pages.x + i % self.columns * w, self.pages.y + i / self.columns, w)
     }
-    /// The page whose name is at cell (x, y).
+    /// Where the background's heading is beside the page: its first cell and width (100005-APP-0214); None above it, where
+    /// the list has no room for it.
+    pub fn heading_at(&self) -> Option<(usize, usize, usize)> { (!self.stacked).then_some((self.pages.x, self.pages.y, self.pages.w)) }
+    /// The page whose name is at cell (x, y); the heading's, the picture's.
     pub fn page_of(&self, x: usize, y: usize) -> Option<usize> {
         if !self.pages.contains(x, y) { return None; }
+        if !self.stacked { return (y - self.pages.y).checked_sub(1).map_or(Some(PICTURE), |i| (i < PAGES.len()).then_some(i)); }
         let i = (y - self.pages.y) * self.columns + (x - self.pages.x) * self.columns / self.pages.w.max(1);
         (i < PAGES.len()).then_some(i)
     }
@@ -443,7 +478,7 @@ impl Settings {
     pub fn new(config: &Config, screen: (usize, usize)) -> Self {
         let mut file = InputLine::new();
         if let Some(name) = config.picture.file() { for ch in name.chars() { file.insert(ch); } }
-        Self { page: 0, row: 0, on_pages: true, file, screen, now: None, fields: [2026, 1, 1, 0, 0, 0], edited: false, typed: None, clock_row: 0, zone: 0, message: None, shell: false,
+        Self { page: PICTURE, row: 0, on_pages: true, file, screen, now: None, fields: [2026, 1, 1, 0, 0, 0], edited: false, typed: None, clock_row: 0, zone: 0, message: None, shell: false,
                screen_row: 0, pixels: (screen.0 * 8, screen.1 * 16), scale: 100, net_row: 0, keymap: None, key_row: 0, sound: None, sound_note: None, sound_row: 0, meter: None, browser: None, lister: no_files, country: None, proxy: None, machine: None, hostname: InputLine::new(), fish: (None, Vec::new()), tilt: false, desk: Vec::new(), asked: Vec::new(), modes: ScreenModes::default(), native: (screen.0 * 8, screen.1 * 16), press: None, scroll: None }
     }
 
@@ -668,6 +703,7 @@ impl Settings {
                 BEAMS_ROW => a.beams = next(&(aquarium::BEAMS.0..=aquarium::BEAMS.1).step_by(10).collect::<Vec<u8>>(), a.beams, step),
                 DETAIL_ROW => a.detail = aquarium::Detail::ALL[cycle(aquarium::Detail::ALL.iter().position(|&d| d == a.detail).unwrap_or(1), aquarium::Detail::ALL.len())],
                 STEER_ROW => a.steer = aquarium::Steering::ALL[cycle(aquarium::Steering::ALL.iter().position(|&s| s == a.steer).unwrap_or(0), aquarium::Steering::ALL.len())],
+                HORIZON_ROW => a.horizon = aquarium::Horizon::ALL[cycle(aquarium::Horizon::ALL.iter().position(|&h| h == a.horizon).unwrap_or(0), aquarium::Horizon::ALL.len())],
                 _ => a.fps = next(&range(aquarium::FPS), a.fps, step),
             }
             return (c != *config).then_some(c);
@@ -709,12 +745,12 @@ impl Settings {
         self.scroll = None;
         if self.browser.is_some() { return self.browse_key(key, config); }
         if key.code() == Code::Esc || (key.alt() && key.letter() == Some('s')) { return Outcome::Close; }
-        let enterable = [0, KEYBOARD, DATE, NETWORK, SOUND, SCREEN].contains(&self.page);
+        let enterable = enterable(self.page);
         if key.code() == Code::Tab { self.on_pages = !self.on_pages || !enterable; return Outcome::Stay; }
         if self.on_pages {
             match key.code() {
-                Code::Up => self.open(self.page.saturating_sub(1)),
-                Code::Down => self.open((self.page + 1).min(PAGES.len() - 1)),
+                Code::Up => self.open(self.page.saturating_sub(1), config),
+                Code::Down => self.open((self.page + 1).min(PAGES.len() - 1), config),
                 Code::Right | Code::Enter if enterable => self.on_pages = false,
                 Code::Right | Code::Enter => self.to_read(),
                 _ => {}
@@ -778,11 +814,14 @@ impl Settings {
             };
             return self.screen_step(config, self.screen_row, step);
         }
-        // The aquarium's last rows go with it when another picture came meanwhile.
-        self.row = self.row.min(row_count(config) - 1);
+        // The page's rows as the picture has them now: a row another picture took away gives way to the first.
+        let rows = page_rows(config, self.page);
+        if rows.is_empty() { return Outcome::Stay; }
+        let at = place_of_row(config, self.page, self.row);
+        self.row = rows[at];
         match key.code() {
-            Code::Up => { (self.row, self.message) = (self.row.saturating_sub(1), None); Outcome::Stay }
-            Code::Down => { (self.row, self.message) = ((self.row + 1).min(row_count(config) - 1), None); Outcome::Stay }
+            Code::Up => { (self.row, self.message) = (rows[at.saturating_sub(1)], None); Outcome::Stay }
+            Code::Down => { (self.row, self.message) = (rows[(at + 1).min(rows.len() - 1)], None); Outcome::Stay }
             Code::F(3) if self.row == FILE && !scene_row(config, FILE) => { self.browse(); Outcome::Stay }
             _ if self.row == FILE && !scene_row(config, FILE) => match self.file.key(key) {
                 Edit::Submit if self.file.as_str().trim().is_empty() => { self.browse(); Outcome::Stay }
@@ -810,7 +849,7 @@ impl Settings {
     /// A picture wm could not show: when it came from the file's row or the browser, the choice of another, saying
     /// why; a kind stepped on the Picture row keeps the notice alone, so the arrows go on stepping.
     pub fn not_shown(&mut self, why: String) {
-        if self.page == 0 && self.row == FILE && !self.on_pages { self.offer(why); }
+        if self.page == PICTURE && self.row == FILE && !self.on_pages { self.offer(why); }
     }
 
     /// The choice of a picture instead of the file typed, saying why: it is the picture already, or wm could not show
@@ -895,9 +934,12 @@ impl Settings {
         Outcome::Run(String::from(command))
     }
 
-    // Page `page` shown, its line about the last try gone.
-    fn open(&mut self, page: usize) {
-        if page != self.page { (self.message, self.scroll) = (None, None); }
+    // Page `page` shown, its line about the last try gone; another of the background's pages from its first row.
+    fn open(&mut self, page: usize, config: &Config) {
+        if page != self.page {
+            (self.message, self.scroll) = (None, None);
+            if let Some(&first) = page_rows(config, page).first() { self.row = first; }
+        }
         self.page = page;
     }
 
@@ -1007,8 +1049,8 @@ impl Settings {
     /// chosen row.
     pub fn first_shown(&self, config: &Config, shown: usize) -> usize {
         match self.scroll {
-            Some(first) => first.min(row_count(config).saturating_sub(shown.max(1))),
-            None => first_row_in(config, self.row, shown),
+            Some(first) => first.min(row_count(config, self.page).saturating_sub(shown.max(1))),
+            None => first_row_in(config, self.page, self.row, shown),
         }
     }
 
@@ -1016,8 +1058,8 @@ impl Settings {
     // `by` rows further down (up when negative), from the first to the last; nothing chosen or changed.
     fn scroll_rows(&mut self, x: usize, y: usize, by: i64, config: &Config) {
         let (page, shown) = (self.layout().page, self.layout().rows_shown());
-        if self.page != 0 || self.browser.is_some() || !page.contains(x, y) || !(1..=shown).contains(&(y - page.y)) { return; }
-        let most = row_count(config).saturating_sub(shown.max(1)) as i64;
+        if !background_page(self.page) || self.browser.is_some() || !page.contains(x, y) || !(1..=shown).contains(&(y - page.y)) { return; }
+        let most = row_count(config, self.page).saturating_sub(shown.max(1)) as i64;
         self.scroll = Some((self.first_shown(config, shown) as i64 + by).clamp(0, most) as usize);
     }
 
@@ -1039,7 +1081,7 @@ impl Settings {
         }
         if !inner.contains(x, y) { return if swipe.is_some() { Outcome::Stay } else { Outcome::Close }; }
         if let Some(i) = layout.page_of(x, y) {
-            if swipe.is_none() { self.open(i); self.on_pages = true; }
+            if swipe.is_none() { self.open(i, config); self.on_pages = true; }
             return Outcome::Stay;
         }
         if !page.contains(x, y) { return Outcome::Stay; }
@@ -1047,8 +1089,9 @@ impl Settings {
         // The cell within a row's value, which starts after its name's 11 cells and a space, for its arrows.
         let at = x as i64 - (page.x + 12) as i64;
         let (shown, first) = (layout.rows_shown(), self.first_shown(config, layout.rows_shown()));
-        if self.page == 0 && (1..=shown).contains(&cy) && first + cy - 1 < row_count(config) {
-            (self.row, self.on_pages, self.message) = (first + cy - 1, false, None);
+        let lines = page_rows(config, self.page);
+        if background_page(self.page) && (1..=shown).contains(&cy) && first + cy - 1 < lines.len() {
+            (self.row, self.on_pages, self.message) = (lines[first + cy - 1], false, None);
             let step = swipe.or_else(|| self.rows(config).get(self.row).and_then(|(_, value)| arrow(value, at))).unwrap_or(0);
             if self.row != FILE || scene_row(config, FILE) { return self.changed(config, self.row, step); }
             if swipe.is_some() { return Outcome::Stay; }
@@ -1057,7 +1100,7 @@ impl Settings {
             if self.change(config, FILE, 0).is_none() { return self.take_file(config); }
         }
         // A page to read says so.
-        if ![0, KEYBOARD, DATE, NETWORK, SOUND, SCREEN].contains(&self.page) {
+        if !enterable(self.page) {
             if swipe.is_none() { self.to_read(); }
             return Outcome::Stay;
         }
@@ -1160,6 +1203,12 @@ impl Settings {
                          if self.tilt { "" } else { "; no tilt sensor here" }),
         };
         rows.push((STEER_ROWS[0], format!("< {} >  {}", a.steer.name(), steer)));
+        // The horizon (100005-APP-0214): along the screen, or level with the ground by the same sensor.
+        let horizon = match a.horizon {
+            aquarium::Horizon::Screen => String::from("along the screen"),
+            aquarium::Horizon::Level => format!("level with the ground as the phone turns{}", if self.tilt { "" } else { "; no tilt sensor here" }),
+        };
+        rows.push((STEER_ROWS[1], format!("< {} >  {}", a.horizon.name(), horizon)));
         rows
     }
 
@@ -1169,17 +1218,20 @@ impl Settings {
         grid.frame_titled(layout.window, crate::tui::Line::Double, "Settings", theme.dialog_frame, theme.dialog_frame);
         let inner = layout.window.inner();
         grid.restyle(inner, theme.dialog);
+        // Beside the page, the background's pages under their heading (100005-APP-0214).
+        if let Some((hx, hy, hw)) = layout.heading_at() { grid.text_padded(hx, hy, &format!(" {}", GROUP), hw.saturating_sub(1), theme.dialog); }
         for (i, name) in PAGES.iter().enumerate() {
             let style = if i == self.page { if self.on_pages { theme.selected } else { theme.accent } } else { theme.dialog };
             let (px, py, pw) = layout.page_at(i);
-            grid.text_padded(px, py, &format!(" {}", name), pw.saturating_sub(1), style);
+            let indent = if !layout.stacked && background_page(i) { "   " } else { " " };
+            grid.text_padded(px, py, &format!("{}{}", indent, name), pw.saturating_sub(1), style);
         }
         if layout.stacked { for x in inner.x..inner.right() { grid.put(x, layout.pages.bottom(), '─', theme.dialog); } }
         else { for y in inner.y..inner.bottom() { grid.put(inner.x + LIST - 1, y, '│', theme.dialog); } }
         let (x, w, top, page) = (layout.page.x, layout.page.w, layout.page.y, layout.page);
         let clip = Clip { bottom: page.bottom() };
         let mut cursor = None;
-        if let (0, Some(b)) = (self.page, &self.browser) {
+        if let (PICTURE, Some(b)) = (self.page, &self.browser) {
             // The picture's file (000-APP-0072): the directory, its directories and pictures, the one chosen.
             let shown = if b.dir.is_empty() { String::from("/") } else { b.dir.clone() };
             grid.text_max(x, top, &format!("Choose the picture (BMP, PNG, JPEG): {}", shown), w, theme.dialog);
@@ -1196,18 +1248,25 @@ impl Settings {
             };
             if let Some(why) = &b.why { grid.text_max(x, page.bottom().saturating_sub(2), why, w, theme.accent); }
             grid.text_max(x, page.bottom().saturating_sub(1), &note, w, theme.accent);
-        } else if self.page == 0 {
-            // The rows that fit, scrolled down to the chosen one; the title says which way more are.
+        } else if background_page(self.page) {
+            // The page's rows that fit, scrolled down to the chosen one; the title says which way more are.
             let shown = layout.rows_shown();
-            let (rows, first) = (self.rows(config), self.first_shown(config, shown));
-            let more = match (first > 0, rows.len() > first + shown) { (true, true) => "  ↑↓ more rows", (true, false) => "  ↑ more rows", (false, true) => "  ↓ more rows", _ => "" };
-            let title = if layout.stacked { format!("The background, in data/wm.conf:{}", more) } else { format!("The desktop background, kept in data/wm.conf:{}", more) };
-            grid.text_max(x, top, &title, w, theme.dialog);
-            for (i, (name, value)) in rows.iter().enumerate().skip(first).take(shown) {
-                let chosen = !self.on_pages && self.row == i;
+            let (rows, ids, first) = (self.rows(config), page_rows(config, self.page), self.first_shown(config, shown));
+            let more = match (first > 0, ids.len() > first + shown) { (true, true) => "  ↑↓ more rows", (true, false) => "  ↑ more rows", (false, true) => "  ↓ more rows", _ => "" };
+            // Under the pages' list (a phone) the list says which page it is; the title leaves room for the arrows.
+            let title = match (self.page, layout.stacked) {
+                (_, true) => "Kept in data/wm.conf:",
+                (TIME, false) => "Shown over the background, kept in data/wm.conf:",
+                (MOTION, false) => "The background's motion, kept in data/wm.conf:",
+                _ => "The desktop background, kept in data/wm.conf:",
+            };
+            grid.text_max(x, top, &format!("{}{}", title, more), w, theme.dialog);
+            for (at, &id) in ids.iter().enumerate().skip(first).take(shown) {
+                let Some((name, value)) = rows.get(id) else { continue };
+                let chosen = !self.on_pages && self.row == id;
                 let line = format!("{:<11} {}", name, value);
-                grid.text_padded(x, top + 1 + i - first, &line, w, if chosen { theme.selected } else { theme.dialog });
-                if chosen && i == FILE && !scene_row(config, FILE) { cursor = Some((x + 12 + self.file.cursor_chars(), top + 1 + i - first)); }
+                grid.text_padded(x, top + 1 + at - first, &line, w, if chosen { theme.selected } else { theme.dialog });
+                if chosen && id == FILE && !scene_row(config, FILE) { cursor = Some((x + 12 + self.file.cursor_chars(), top + 1 + at - first)); }
             }
             if let Some(message) = &self.message { clip.text_max(grid, x, top + 1 + shown, message, w, theme.accent); }
         } else if self.page == SOUND {
@@ -1289,7 +1348,7 @@ impl Settings {
             if let Some(message) = &self.message { clip.text_max(grid, x, top + 1 + lines.len(), message, w, theme.accent); }
         }
         let help = if self.browser.is_some() { "↑↓: choose · Enter: open it or take the picture · Backspace: up · Esc: back" }
-            else if self.on_pages && ![0, KEYBOARD, DATE, NETWORK, SOUND, SCREEN].contains(&self.page) { "↑↓: page · this page is to read · Esc: close" }
+            else if self.on_pages && !enterable(self.page) { "↑↓: page · this page is to read · Esc: close" }
             else if !self.on_pages && self.page == SOUND { "↑↓: rows · ← →: the level by 5 % · Enter Space: tick, at once through the shell · Tab: pages · Esc: close" }
             else if !self.on_pages && self.page == KEYBOARD { "↑↓: rows · ← → Enter Space: change, at once through the shell · Tab: pages · Esc: close" }
             else if !self.on_pages && self.page == NETWORK && self.net_row == NAME_ROW { "type the machine's name · Enter: set it, through the shell · ↑: rows · Esc: close" }
