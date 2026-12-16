@@ -1,6 +1,6 @@
 # 750-EFF-0046 — Single-use LAN operations (direct_v1) in the network Effector agent
 
-**Type:** session, gateway, network · **Owner:** `EFF` · **Priority:** P1 · **Status:** open (2026-12-16) · **Blocked by:** `NET`'s answers on a listening `tls` client, the listening grant and the cards' addresses (asked 2026-12-16) · **Main task:** [750](750-effector-agent.md) · **Constitution:** MC-3.13, MC-6.7, MC-7.1, MC-11.6, MC-12.1, MC-12.3
+**Type:** session, gateway, network · **Owner:** `EFF` · **Priority:** P1 · **Status:** in progress (2026-12-16) · **Blocked by:** a `tls` client the agent may listen with (NET, `init`'s lending by KRN; asked 2026-12-16) · **Main task:** [750](750-effector-agent.md) · **Constitution:** MC-3.13, MC-6.7, MC-7.1, MC-11.6, MC-12.1, MC-12.3
 
 **Asked by:** the maintainer through the Effector server project (`EFF/2026-12-16T1706Z-HUMAN-network-effector-direct-v1.md`; `issues/requests-EFF.md` "Single-use LAN operations on the network Effector agent"), after MOB's `EFF/2026-12-16T1528Z-MOB-direct-v1-in-minds-effector-agent.md`. Answered in `HUMAN/…-EFF-direct-v1-on-native-mind-750-eff-0046.md`.
 
@@ -42,3 +42,36 @@
 ## Related
 
 The server's tasks 115 and 116; [750-EFF-0044](750-EFF-0044-the-native-reboot-of-contract-1-6.md); `knowledge/16`.
+
+## Progress — 2026-12-16
+
+- **The cards' addresses need nothing new.** A flow's client may already ask `socket.wit`'s `interfaces` (address, prefix) and `cards` (link up). The third point asked of NET is withdrawn.
+- **Written, as the Linux agent does it** (`agent/linux/direct.go`):
+  - `effector.conf`'s `direct A.B.C.D:PORT`;
+  - the policy's `direct on`, and `effector.wit` 2.3's `direct-allowed`;
+  - the heartbeat's offer: the device certificate's SHA-256, from `tls`'s `certificate`, looked at every 10 s;
+  - the poll's `direct` object;
+  - `direct_check`;
+  - the operation (`effector/src/direct_op.rs`), in this order:
+    1. the peer on the card's subnet;
+    2. the pin;
+    3. the authority;
+    4. `tls::listen` on the port;
+    5. one connection from the peer alone, its handshake and head within 4 s;
+    6. the key's proof;
+    7. the authority again;
+    8. the operation: `exec` (`health`), `deliver_file` into the gateway with the authority checked every 3 s and before the commit, or `collect_file` from the gateway with `X-Content-Sha256` and the bytes hashed as they go.
+  - The outcome is the command's answer. The refusals are the Linux agent's codes.
+- **Host tests:**
+  - `tests/effector_direct_host.rs`: private and on-link, the head, the key, the refusals;
+  - the configuration's key;
+  - the wire (poll, offer, check);
+  - the policy word and the gateway's answer.
+- **The `effector` suite (QEMU)** checks:
+  - the offer with the device certificate's pin, as `tls cert` prints it;
+  - another pin refused `direct_not_authorized` before any listener;
+  - the device's pin asking the server's authority, then `direct_bind_failed`, because `tls` refuses to listen for the agent's `BADGE_TLS_NO_DEVICE` client.
+- **The fixture** (`tests/effector_server.py`) gets `queue_direct`, `revoke_direct` and `direct_check`'s answer.
+- **Left:**
+  - the listening client (NET, KRN), then the full QEMU run with `build/direct_lan.py`: `exec health`, a 100 MiB put and get with equal SHA-256, a wrong source, pin and proof, a replay, expiry and revocation;
+  - then UN-F9B.

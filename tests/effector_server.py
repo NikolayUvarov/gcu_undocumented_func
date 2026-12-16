@@ -376,6 +376,15 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 self._reply(200, {"status": "ok"})
             elif self.route == "/api/commands/ack":
                 command_id, raw = data.get("command_id"), data.get("result")
+                # direct_v1's authority (750-EFF-0046, the server's task 115): active while the command is sent and its
+                # agent still offers direct; `revoke_direct` ends it.
+                if data.get("direct_check") is True:
+                    command = fixture.commands.get(command_id) if identifier(command_id) else None
+                    fixture.direct_checks.append(command_id)
+                    offered = command is not None and "direct" in fixture.agents.get(command["agent_id"], {})
+                    active = command is not None and command["action"] == "direct_v1" and command["status"] == "sent" and offered and command_id not in fixture.revoked
+                    self._reply(200, {"status": "ok", "direct_active": command_id if active else ""})
+                    return
                 if not identifier(command_id) or not isinstance(raw, str):
                     raise ValueError("command_id and string result required")
                 command = fixture.commands.get(command_id)
@@ -509,6 +518,7 @@ class EffectorFixture:
         self.deployment_results = []
         self.telemetry = collections.deque()
         self.beats = collections.deque(maxlen=MAX_REQUESTS)
+        self.direct_checks, self.revoked = [], set()
         self.activated = True
         self.down_until = 0.0
         self.delayed = 0  # requests a `delay` fault has held, counted as each one starts its wait
@@ -561,6 +571,18 @@ class EffectorFixture:
 
     def __exit__(self, *_):
         self.close()
+
+    def queue_direct(self, agent, operation, payload, direct, command_id=None):
+        """A direct_v1 command (750-EFF-0046): the admitted `operation`, its parameters and the `direct` object."""
+        command_id = self.queue(agent, "direct_v1", payload, command_id=command_id)
+        with self.changed:
+            self.commands[command_id]["operation"] = operation
+            self.commands[command_id]["direct"] = dict(direct)
+        return command_id
+
+    def revoke_direct(self, command_id):
+        with self.lock:
+            self.revoked.add(command_id)
 
     def queue(self, agent, action, payload="", program="", command_id=None, expires_in=None):
         with self.changed:

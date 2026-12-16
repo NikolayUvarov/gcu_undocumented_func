@@ -19787,10 +19787,12 @@ def effector_suite(args, disk):
     watcher.start()
     # The broker grants a program the smallest term and volume of its lines, and init keeps that grant across restarts:
     # both lines alike, so the rogue's does not shrink the session's budget.
-    (disk / "netpolicy.txt").write_text(f"effector 10.0.2.2 tcp {server.port} 86400 1000000000\neffector 10.0.2.2 tcp {rogue.port} 86400 1000000000\n")
+    # 750-EFF-0046: the executor's listening line for single-use LAN operations, from QEMU's host alone.
+    (disk / "netpolicy.txt").write_text(f"effector 10.0.2.2 tcp {server.port} 86400 1000000000\neffector 10.0.2.2 tcp {rogue.port} 86400 1000000000\n"
+                                        "listen effector tcp 46171 from 10.0.2.2/32\n")
     (disk / "data" / "effector").mkdir(parents=True, exist_ok=True)
     (disk / "data" / "mode.conf").write_text("development\n")
-    conf = lambda port: f"effector-config 1\nserver https://10.0.2.2:{port}/effector\npin leaf:{server.leaf_pin}\nhostname mind-qemu\nrestart-after 40\n"
+    conf = lambda port: f"effector-config 1\nserver https://10.0.2.2:{port}/effector\npin leaf:{server.leaf_pin}\nhostname mind-qemu\nrestart-after 40\ndirect 10.0.2.15:46171\n"
     (disk / "data" / "effector" / "effector.conf").write_text(conf(server.port))
     (disk / "data" / "effector" / "token").write_text(token + "\n")
     # The owner's policy (750-EFF-0003, 0007): files under data/reports/ and the system log may leave the machine, and
@@ -19800,7 +19802,7 @@ def effector_suite(args, disk):
     package_key = sign_manifest.public_key(app_package.TEST_SEED).hex()
     (disk / "data" / "effector" / "policy").write_text("effector-policy 1\nagent on\ncollect data/reports/\nlog ring\nscreen on\n"
                                                        "deliver data/inbox/\nservice sysmon restart\nmax-bytes 1048576\n"
-                                                       f"packages on\npackage-key memtest {package_key}\n")
+                                                       f"packages on\npackage-key memtest {package_key}\ndirect on\n")
     (disk / "data" / "inbox").mkdir(parents=True, exist_ok=True)
     (disk / "data" / "machine").mkdir(parents=True, exist_ok=True)  # where the shell's `hostname` keeps the name
     report = bytes((i * 7 + 3) % 256 for i in range(50000))  # two of the gateway's 32 KiB pieces
@@ -19904,6 +19906,7 @@ def effector_suite(args, disk):
         print(f"PASS: the native contract 1.6 (750-EFF-0044): every heartbeat says it, {('boot ' + booted[1]) if booted else 'no boot ID'}, "
               "reboot not allowed; a native reboot without the owner's reboot on answered denied", flush=True)
         effector_actions_check(vm, server, agent, until, beats)
+        effector_direct_check(vm, server, agent, until)
         effector_packages_check(vm, server, agent, until, args)
         # 801-EFF-0027: a command with a 10-minute term by the server's clock is run, not `command_expired`, though the
         # device's clock is 3 h past it; the log names the offset.
@@ -19933,14 +19936,15 @@ def effector_suite(args, disk):
         # Restarted: the journal read back, every answer already acknowledged; a redelivered command gets its saved
         # answer again, not a new one.
         require(vm.command("svc restart effector"), "effector")
-        # 24 answers: the native reboot's denial (750-EFF-0044) and the slow delivery (801-EFF-0039) count too.
-        until("(24 SAVED RESULTS, 0 TO ACKNOWLEDGE)", 60)
+        # 26 answers: the native reboot's denial (750-EFF-0044), the slow delivery (801-EFF-0039) and the two direct_v1
+        # operations (750-EFF-0046) count too.
+        until("(26 SAVED RESULTS, 0 TO ACKNOWLEDGE)", 60)
         server.redeliver(restart_id)
         out = until(f"EFFECTOR: REPEATED {restart_id}: THE SAVED ANSWER AGAIN", 60)
         # Not run again after the restart; the first run's line may have left the log's ring by now.
-        assert f"EFFECTOR: FAILED {restart_id}" not in out.rpartition("(24 SAVED RESULTS, 0 TO ACKNOWLEDGE)")[2], out[-3000:]
+        assert f"EFFECTOR: FAILED {restart_id}" not in out.rpartition("(26 SAVED RESULTS, 0 TO ACKNOWLEDGE)")[2], out[-3000:]
         until(f"EFFECTOR: ACK {restart_id} failed ACCEPTED", 30)
-        print("PASS: restarted by svc, the agent reads its journal back (24 saved results, none to acknowledge again) and "
+        print("PASS: restarted by svc, the agent reads its journal back (26 saved results, none to acknowledge again) and "
               "answers a redelivered command with the saved answer, journaled once", flush=True)
         # 750-EFF-0033 (the Effector project's 81-01): redelivered commands answered before. The last measured result is
         # kept and sent again the same, which the server takes; an older one's is not kept, so it is answered completed
@@ -20684,6 +20688,44 @@ def refused_release(vm, server, agent, bundle, payload, logged):
           "through the agent, refused by the updater as its timestamp names another channel; the command answered failed "
           "(digest), the running slot, its boot "
           "record and nothing staged as before, and the agent's next heartbeat accepted", flush=True)
+
+
+def effector_direct_check(vm, server, agent, until):
+    """750-EFF-0046: single-use LAN operations. With the owner's `direct 10.0.2.15:46171`, `direct on` and the listening
+    line for QEMU's host, every heartbeat offers them with the device certificate's SHA-256, the pin `tls cert` gives.
+    A direct_v1 naming another pin is refused `direct_not_authorized` before any listener; one naming the device's asks
+    the server's authority (`direct_check`), then the listener: until the agent holds a `tls` client that may present the
+    device (asked of NET and KRN), tls refuses it, said in the log, and the operation is answered `direct_bind_failed`."""
+    deadline = time.monotonic() + 60
+    while "direct" not in server.agents[agent] and time.monotonic() < deadline:
+        time.sleep(1)
+    offer = server.agents[agent].get("direct")
+    assert offer and offer["address"] == "10.0.2.15" and offer["port"] == 46171, (server.agents[agent], vm.command("dmesg -s effector", raw=True)[-1500:])
+    pem = re.search(r"-----BEGIN CERTIFICATE-----\r?\n.*?-----END CERTIFICATE-----", vm.command("tls cert"), re.S)[0].replace("\r", "")
+    device = hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
+    assert offer["certificate_sha256"] == device, (offer, device)
+    key_sha = hashlib.sha256(os.urandom(32)).hexdigest()
+    payload = {"command": "health", "run_as": "service", "session": "service", "timeout_seconds": 30}
+
+    def outcome(command_id):
+        until(f"EFFECTOR: {command_id}: direct_v1 ", 90)
+        limit = time.monotonic() + 30
+        while not server.operation(command_id) and time.monotonic() < limit:
+            time.sleep(1)
+        return server.operation(command_id)
+    wrong = server.queue_direct(agent, "exec", payload, {"peer": "10.0.2.2", "key_sha256": key_sha, "certificate_sha256": "00" * 32})
+    result = outcome(wrong)
+    assert result and result["status"] == "failed" and result["result"]["error"] == "direct_not_authorized", result
+    assert wrong not in server.direct_checks, "refused before asking the server"
+    right = server.queue_direct(agent, "exec", payload, {"peer": "10.0.2.2", "key_sha256": key_sha, "certificate_sha256": device})
+    result = outcome(right)
+    assert right in server.direct_checks, server.direct_checks
+    out = vm.command("dmesg -s effector", raw=True)
+    assert result and result["status"] == "failed" and result["result"]["error"] == "direct_bind_failed", result
+    require(out, f"EFFECTOR: {right}: NO LISTENER ON TCP 46171 (tls REFUSED IT")
+    print(f"PASS: single-use LAN operations offered (750-EFF-0046): 10.0.2.15:46171 with the device certificate's SHA-256 "
+          f"{device[:16]}…; another pin refused direct_not_authorized before any listener; the device's pin asked the "
+          "server's authority, then tls refused the listener to the agent's client, answered direct_bind_failed", flush=True)
 
 
 def effector_actions_check(vm, server, agent, until, beats):
