@@ -185,6 +185,8 @@ USER_CRATES=(
     "recovery:recovery:recovery.elf"
     "camera:camera:camera.elf"
     "pixwin:pixwin:pixwin.elf"
+    "skeleton:skeleton:skeleton.elf"
+    "lend:lend:lend.elf"
     "improve/app:improve:improve.elf"
     "msg:msg:msg.elf"
     "mail:mail:mail.elf"

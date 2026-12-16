@@ -33,6 +33,38 @@ The external team's recorder port targets Linux today. It has a register-only tr
 
 ## Progress
 
+**2026-12-16, steps 1 and 2 (the skeleton, and memory lent): on the branch `claude/wizardly-franklin-kec1a9`, checked in QEMU on x86 only.**
+
+- **`skeleton`** (`skeleton/`) is the minimal program. It shows:
+  - its entry;
+  - the monotonic clock and its source, and the wall clock with the zone;
+  - its log;
+  - the system information, the network and the camera, each said as lent or not;
+  - ticks kept to its start.
+
+  The shell lends the camera whenever it holds the camera service, with or without a camera. Every stop is a kill with no notice. A stop with notice is APP's to propose (the guide says so). `tests/skeleton_host.rs` passes 4 of 4.
+- **`lend`** (`lend/`) is the lent memory, end to end:
+  - one program shares 64 KiB, starts its borrower and lends the pages read-only;
+  - the borrower sees the owner's later write in the same pages;
+  - `ipc::revoke` takes them back, after which the borrower's slot is empty and its range reads zeros;
+  - lent again, the owner is killed.
+
+  `tests/lend_host.rs` passes 4 of 4.
+- **Found: a kill takes back nothing.** The plan expected the borrower's mapping to go when the owner dies. It does not. The borrower's call fails with `Peer` within about a second, but its slot still holds the lease and its range still reads the owner's last bytes. The guide states this as observed, not as a guarantee. Whether the kernel should revoke a dead owner's leases is KRN's to decide. It is asked in [requests-KRN.md](requests-KRN.md#leases-of-a-killed-owner-apps-2026-12-16-for-205-app-0195). Until KRN answers, the QEMU check asserts what the kernel does today, so that a change shows.
+- **QEMU (TCG, no KVM) in this session's container, x86-64, 4 CPUs.** The shell suite passed whole, with `skeleton_check` and `lend_check`:
+  - `skeleton 2` from the user: both clocks, the system information answering, the network refused by the policy broker (`NoPolicy`), the camera lent, two ticks and its end;
+  - `data/skeleton.msh`: nothing lent;
+  - Ctrl+C and `kill`;
+  - `lend`'s two rounds and the owner's death: `Peer` after 913 ms, slot 21 still holding the lease, the owner's bytes.
+
+  Not yet run: the gate's machines, and aarch64.
+- **The guide** is [docs/api/native-port.md](../docs/api/native-port.md). Its media table is 205-APP-0196's.
+- **Still to do:**
+  - the aarch64 build and run of both;
+  - steps 4 to 6;
+  - step 3's two-reader check once DRV gives a form;
+  - UPD told of the limits.
+
 **2026-12-16, step 3 (one camera, two readers): answered from the code and a check that exists. No new check yet.**
 
 - **Across programs, a second reader is refused today.** `video_gw` admits one owner per camera. `admit` in `video_gw/src/choices.rs` returns `Busy` while another task holds the camera, and `mind:video@1.2.0`'s `open` says the same. The `cameras` suite already shows it with the synthetic cameras on x86 QEMU (`cameras_suite` in `tests/qemu_smoke.py`): beside a running `videostub 0 15`, a second `videostub 0 1` gets "Busy". The gate runs that suite in its "keys, shell, tools" group. So the bound is one reader per camera; no second program gets the frames without the owner's help.
