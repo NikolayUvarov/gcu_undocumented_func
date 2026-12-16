@@ -458,3 +458,43 @@ Roadmap G/H, MC-12.1 and MC-12.3. Support [MOB's acceptance run](requests-MOB.md
 ## POCO power off (MOB, 2026-12-16)
 
 For [100005-MOB-0072](100005-MOB-0072-poco-power-off.md), please review the phone bench route for menu and shell shutdown including force and the release of the confirming button. All paths must prepare the PMIC before stopping its service. Please number the production shell work.
+
+## Reach Steering from the first visible Background row by touch (MOB, 2026-12-16)
+
+For 100005-MOB-0073, 100005-APP-0206 and 100005-APP-0208. The maintainer cannot find the tilt control on POCO C40. In the signed 28 tree (7afb33948), Background shows at most 19 rows, even in portrait. The aquarium adds more rows, with Steering last. The first visible row follows the selection. Touch selects only visible rows and vertical drags are discarded. The arrow test starts with the last row already selected.
+
+Please review a vertical swipe or page control on Background that reaches both ends using only touch. Scrolling must leave every setting unchanged. Start the test on the first page without assigning the selection, reach Steering, step both ways, return to Picture and check portrait and landscape. Preserve horizontal value swipes, taps, file browsing and keyboard focus. Run has Cancel, × and outside dismissal in 28. Please check their accessibility on the physical phone with the on-screen keyboard up.
+
+## Menu arrows on the screen keyboard (MOB, 2026-12-16)
+
+For [100005-MOB-0071](100005-MOB-0071-poco-screen-sleep-and-touch.md) and
+[100005-APP-0197](100005-APP-0197-wms-touch-mode.md) items 5 and 7. The
+maintainer needs four visible direction keys on the on-screen keyboard.
+Use the normal hardware key events without printable text. Distinguish
+Shift, Backspace and Hide from the four directions. Keep Enter available.
+
+On the POCO C40, opening the keyboard must be possible with the menu
+already open. Check the top menu, the touch launcher and a focused
+application. Up and Down move selection, Right enters a group and Left
+returns. Enter activates once. A key tap must not also click the item
+behind it. Keep the current selection visible while the keys are up,
+including after a turn. Verify that hiding the keyboard keeps the menu
+and its selection. Check both orientations, including a short landscape
+screen, and the Latin, Cyrillic, digit and sign layouts.
+
+The keyboard at 73a4e46d5 labels Shift and Backspace with arrows and has
+no directional keys. Opening the launcher hides the keyboard and the icon
+does not take a press in either menu. The POCO 28 bench has only Left and
+Right and filters menu targets. The production phone should keep a single
+keyboard as agreed with APP.
+
+## POCO status beside the camera
+
+For [100005-MOB-0076](100005-MOB-0076-poco-status.md) and 100005-APP-0198.
+Please review the phone integration of two read-only status regions
+outside the normal safe rectangle. The owner asks for local time, link,
+CPU and battery around the camera. Leave the compositor's indicators
+uncovered, including Effector. Preserve the normal desktop on other
+screens. MOB is taking the board geometry and the board input to Wm.safe
+as discussed in the APP message of 2026-12-16 18:58 UTC. Please review
+the integration and own the general wm behaviour.

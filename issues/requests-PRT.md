@@ -21,3 +21,12 @@ Roadmap H / 205, MC-12.1 and MC-12.3. Attach this reproduction case to [205-PRT-
 The operator verified SPI → NVMe EFI → MindCore Live and cold return to Linux without microSD. The Linux initramfs observed the link up with the bridge alone. A rescan was insufficient. A bounded Gen1 retry while the port was still empty exposed all partitions at kernel +4.49 s. This observation belongs to Linux. Preserve the firmware-owned controller refusal in MindCore until ownership, mappings and bounded recovery are established.
 
 Record the cardless handoff state, compare cold and warm startup, and demonstrate native read-only detection with matching volume identity and reference-sector digests. Report what is still needed by STO for a separate writable data target. The Linux demo is reserved. Use existing traces and models first. No repartitioning, firmware replacement or experiments on its live partitions.
+
+## POCO C40 battery status
+
+For [100005-MOB-0076](100005-MOB-0076-poco-status.md), please coordinate
+with KRN and MOB on a read-only charge sample for the phone in the battery
+service. The paired loader reads voltage and percentage from SH366101
+on I2C6. The current service assumes an ACPI EC. Avoid invented current,
+power source, charging state and time estimates. Agree a versioned
+partial reading if needed. Keep timestamps and unavailable states explicit.
