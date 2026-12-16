@@ -993,3 +993,60 @@ sand gradient. Near four fifths of the way down the screen, the background
 before the light pass averages `#1F1D19` at 180×56 and `#1A1A19` at 430×90.
 The viewing angle affects the apparent distance to the sand. Compare the
 two palettes at a fixed camera pose and grid when checking a new build.
+
+## Working with the board without a microSD (2026-12-16)
+
+This is the procedure the A733 sessions used on 2026-12-16, under the maintainer's word to MOB of that day: «Батарейки нет. Камеру использовать можно, устройство твоё, работай с ним полностью». Trials 16 and 17, the shared window and the first native NVMe read followed it. The facts each run learned are in [hwdocs/a733-ths.md](../../hwdocs/a733-ths.md), [hwdocs/a733-pcie-nvme.md](../../hwdocs/a733-pcie-nvme.md), [hwdocs/a733-cpu-clocks.md](../../hwdocs/a733-cpu-clocks.md) and [hwdocs/hym8563.md](../../hwdocs/hym8563.md); these four come with the branch `claude/205-PRT-0023-a733-nvme-stop`.
+
+### The boot chain since 2026-12-14
+
+- **SPI U-Boot reads NVMe p1.** It starts Ubuntu from p2 unless `UOVNEXT.BIN` at the root of p1 begins with the bytes `MIND` (512 bytes long).
+  - In that case U-Boot zeroes the file, reads it back, and starts `boot/mind.img` (the EDK2 uImage) with `boot/mind.dtb`.
+  - The launcher `EFI/BOOT/BOOTAA64.EFI` then starts MIND from p3.
+- **The HDMI menu.** Key 2 in the initramfs menu arms the same flag; with no key, the menu chooses Ubuntu after 7 s.
+- **A one-shot from running Ubuntu** writes the marker the way the menu's script does:
+  1. check that `TRIAL.MODE` is `mind`, that the files exist and that `UOVNEXT.BIN` is 512 zero bytes;
+  2. write `MIND` and 508 zero bytes with `conv=notrunc`, `sync`, and compare;
+  3. `systemctl reboot`.
+- The microSD is out of the board. Ubuntu on p2 runs the recorder demo.
+
+### A trial, step by step
+
+1. **Take the lock:** `~/.local/share/mind-bench/board-a733.lock` (flock). One agent at a time; release it as soon as the original image is back.
+2. **Set the clock first.** Check that chrony has synchronised Ubuntu's clock, then `hwclock -w --utc -f /dev/rtc0` and read it back. The board has no RTC cell. Without valid time, MIND's TLS fails and its Effector agent never connects, as in trial 16. Package the image with `--time-server` too.
+3. **Back up and record:**
+   - back up the region of p3 the new image will cover, **at the new image's full size**. On 2026-12-16 a 112 MiB image overwrote 2 MiB that had not been saved; the original image ends at 109 MiB;
+   - record `sfdisk -d` and the hashes of the EFI partition's files.
+4. **Stage:** write the image to p3 only, read it back at its full size, and compare the partition table.
+5. **Arm, then reboot.** The MIND agent (`mind_977ec0c936dff058`, the board's owner ID added to the private copy only) came online about 42 s after the reboot.
+6. **Collect** the ring log with Effector's `collect_logs name=ring`.
+7. **Return over the effector485 cable on COM17.**
+   - The Effector server refuses `reboot` and `system_restart` as operation kinds for this agent.
+   - First `hello` and `log`, to confirm that the A733 is on the bus; then `reboot`. Ubuntu was back 40–50 s later.
+   - The cable's `get` fetches files the boot left in `ram:link/` (the camera's still and clip in the window).
+8. **Restore and verify.** Write the original image back (manifest `8d633f634`, SHA-256 `d2d58401…` for 114294784 bytes, then its saved tail) and read it back. Compare:
+   - the partition table;
+   - the EFI files;
+   - `UOVNEXT.BIN`, which must be 512 zero bytes;
+   - unorangevideo, ConfigAgent, ascii-clownfish and ascii-aquarium-telnet, which must all be active.
+
+   Then release the lock.
+
+### `--trial` and the timed returns, as seen on the board
+
+- An image packaged with `--trial` boots slot A on trial with one try. The kernel restarts the board if init has not confirmed it within 120 s.
+- init confirms at READY and then waits for the Effector agent. It restarts the board when no heartbeat is accepted within 600 s, plus 30 s.
+- **The Live agent refuses a trial boot:** `EFFECTOR: TRIAL IDENTITY REFUSED: NO KEPT AGENT ID; FALLBACK FILES NOT CHANGED`, then a restart every 31 s. So a `--trial` image never connects. In the window of 2026-12-16 10:37, init restarted the board about 10.5 min after READY, and Ubuntu was back by itself at 10:49:15.
+- Until the agent can keep an identity on a trial boot, package **without** `--trial` and return over the cable.
+
+### What the runs of 2026-12-16 showed
+
+- **Trial 17** (22fefb477): `sunxi_ths` wrote the calibration words Linux writes on this chip and read five sensors for six minutes. The firmware leaves both CPU clusters at 1014 MHz.
+- **The window** (d21bbb077):
+  - The NPU's identity matched VIP9000NANODI PID 0x1000003B.
+  - The HDMI capture stick 534D:2109 streamed with no error, but its picture was black.
+  - The AIC8800's SDC1 refused the driver (`SDC1 NOT IDLE OR NOT V5P3X`).
+- **The NVMe run** (e4b9c8fa0):
+  - MIND's loader stopped the SSD (26 ms shutdown, 8 ms disable).
+  - The kernel granted the idle controller and took 72800 KiB of the firmware's memory back.
+  - `nvme` read sectors 0–2047 read-only, equal to Linux's. No write was sent.

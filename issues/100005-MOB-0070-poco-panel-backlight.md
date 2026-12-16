@@ -30,3 +30,13 @@ The separate `--sd-wcn-touch-dsi-accel` profile adds the prepared I2C5
 handoff to the enrolled BOE build. The preceding BOE profile retains its
 own template. The station and recovery paths are unchanged. Physical
 rotation requires the matching sensor and compositor work.
+
+At `bdb5c35b0` (fast-test `35b94e88a`) two independent builds reproduced
+the pinned unbound template. The earlier paired BOE image was byte-identical
+on the same host and input. Both profiles passed the compiled SD and WCN
+tree checks, and the loader's 44 host tests passed. The new profile exercised
+silent hardware, a populated sensor hub window, clock and pin failures, an
+incorrect controller or chip ID, transfer abort, an unexpected FIFO length
+and disable timeout. A separate test with the presentation branch's device
+reader accepted the compiled trees in 16 combinations of USB, WCN, touch
+and sensor presence. No physical sensor result is claimed by those tests.
