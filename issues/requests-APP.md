@@ -454,3 +454,7 @@ Roadmap G/H, MC-12.1 and MC-12.3. Support [MOB's acceptance run](requests-MOB.md
 - Confirm the first usable media path for masked frames, captions, a segment index, PCM timing, seeking and export. Identify available native JPEG, H.264, H.265, AAC and MP4 facilities or explicit gaps per format. A Linux FFmpeg process is not available to a native test by assumption. Hand off hardware codecs to DRV and the durable target to STO. Check real decoding, time order, frame count, dimensions, colour and A/V drift on independent equipment.
 
 **Companion work in the external port.** Share test vectors for the five missing controls (readiness, components, HDMI, discovery and removal), the per-component report, redaction of credentials, startup exposure grace, masked images, titles, event triggers and muted PIN intervals. The external team owns implementation of recorder logic, APIs and UI. A host pass must stay labelled as such.
+
+## POCO power off (MOB, 2026-12-16)
+
+For [100005-MOB-0072](100005-MOB-0072-poco-power-off.md), please review the phone bench route for menu and shell shutdown including force and the release of the confirming button. All paths must prepare the PMIC before stopping its service. Please number the production shell work.
