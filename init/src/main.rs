@@ -106,7 +106,7 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "the Zero 3's SPI0 page, init having opened its clocks, reset and pins; badged clients; polled",
     "a client of sunxi_spi badged for the NOR flash on chip select 0, its reads only",
     "the POCO C40's SPMI arbiter: its core, read-write channels and EE 0's observer channels; badged clients; polled",
-    "a client of spmi_pmic badged for the PON block and GPIO 5, read only; input; the DSI host's page for the backlight; polled",
+    "a client of spmi_pmic badged for the PON block and GPIO 5, read only; input; the DSI host's page for the backlight and a report-only display client; polled",
     "the POCO C40's ssi1 page and GPIO block page (U-Boot opened ssi1's clocks and pins); data/firmware/novatek/ read-only; input; optional orientation reader; polled",
     "POCO SC7A20: the I2C5 page prepared by U-Boot and the sensor-only display endpoint",
     "the flow of program unred (its lines and a proxy-only line's loopback listening grant); a TLS client with the right to the device certificate when tls runs; a read-only scope of data/unred/",
@@ -1258,6 +1258,9 @@ impl Init {
             "compositor" => {
                 // A board with no screen the firmware left on (100004-KRN-0297): not started, so not restarted for ever.
                 if self.screen_mib == 0 { return Err(Error::NotFound); }
+                if self.nodes.jr510.dsi.is_some() && self.nodes.jr510.touch_hz.is_some() {
+                    let _ = core::fmt::Write::write_str(&mut args, "panel=poco-c40");
+                }
                 grants.add(SLOT_SERVICE, self.server(&mut minted, "compositor")?, ALL); // requests from the shell's display client (151)
                 grants.add(SLOT_MEM, minted.mint(PLATFORM_FRAMEBUFFER, 0, 0)?, 0); grants.add(SLOT_PRIV, minted.privilege(CAP_KIND_DISPLAY)?, 0);
                 // The H5's flip (display.wit 1.6, 100004-KRN-0323): the region of sunxi_display's back buffers, made here
@@ -1712,6 +1715,9 @@ impl Init {
                 // is the whole host, MC-3.1's cost (the profile's).
                 if let Some(dsi) = self.nodes.jr510.dsi {
                     grants.add(SLOT_DEV1, minted.mint(PLATFORM_MMIO, dsi, 0)?, 0);
+                    if self.running(service_index("compositor")) {
+                        grants.add(SLOT_DISPLAY, self.badged(&mut minted, "compositor", mind::display::BADGE_BACKLIGHT)?, CLIENT);
+                    }
                     let _ = core::fmt::Write::write_fmt(&mut args, format_args!(" backlight={}", jr510_nodes::BACKLIGHT_ON));
                 }
             }

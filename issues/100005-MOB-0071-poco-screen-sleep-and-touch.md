@@ -1,6 +1,6 @@
 # 100005-MOB-0071 — POCO C40 display sleep and a touch desktop
 
-**Type:** phone integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-16) · **Blocked by:** [KRN](requests-KRN.md) and [APP](requests-APP.md) integration review, phone run after presentation · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1, MC-12.3, MC-12.4
+**Type:** phone integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-16) · **Blocked by:** [KRN](requests-KRN.md) and [APP](100005-APP-0205-the-aquarium-sleeps-while-the-screen-is-off.md) integration review, phone run after presentation · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -19,6 +19,12 @@ On signed POCO release 21, a short Power press outside the menu sends DCS bright
 - [ ] At 720×1650 and 1650×720 keep controls and their targets clear of the camera in all turns. Leave the wallpaper full bleed.
 - [ ] Test the launcher's hierarchy, a long press to pin one item, and a new improvement request with touch against a test hub.
 - [ ] Verify the signed slot on the handset after the presentation and record the build, timings, connectivity and fallback.
+
+## Integration progress, 2026-12-16
+
+Display 1.9 on the bench supplies the acknowledged panel state and rotating margins. The presentation phone remains on release 21. APP owns the touch layout, [long-press shortcuts](100005-APP-0203-desk-shortcuts-pinned-by-a-long-press.md), [scaling](100005-APP-0204-wms-scale-on-a-phone.md) and [persistent sleep control](100005-APP-0205-the-aquarium-sleeps-while-the-screen-is-off.md). The default here is to sleep.
+
+The installed image includes improve. Its command line creates requests through a registered hub. The window lists and replies, with a touch form for a new request still pending. The local client, protocol and server checks used an isolated test hub. No request was filed with a live hub.
 
 ## Related
 

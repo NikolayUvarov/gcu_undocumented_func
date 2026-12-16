@@ -43,6 +43,8 @@ pub const BADGE_FLIP: u16 = 5;
 pub const BADGE_ORIENTATION: u16 = 6;
 /// The touch driver can read the orientation, without permission to turn the screen.
 pub const BADGE_TOUCH: u16 = 7;
+/// Only the board's backlight driver reports completed brightness commands.
+pub const BADGE_BACKLIGHT: u16 = 8;
 pub const SLOT_FLIP: usize = 7;
 /// The driver screens the compositor holds: the second and the third.
 pub const DRIVER_SCREENS: usize = 2;

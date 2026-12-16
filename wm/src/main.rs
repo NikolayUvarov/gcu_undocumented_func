@@ -9,6 +9,7 @@ extern crate alloc;
 mod meter;
 #[path = "../../common/poco_presentation.rs"]
 mod poco_presentation;
+mod panel_sleep;
 
 use alloc::format;
 use alloc::string::String;
@@ -1052,6 +1053,13 @@ fn main(info: &'static BootInfo) {
     let (mut shown_background, mut clock, mut cpu, mut next_pattern, mut next_info): (Vec<bool>, _, Option<(u64, u64)>, usize, usize) = (Vec::new(), mind::rtc::Clock::new(), None, 0, 0);
     let mut last_pattern = mind::time::uptime_ms();
     let mut frame_times = FrameTimes::default();
+    let panel = holds(SLOT_DISPLAY) && (cfg!(feature = "panel-test") ||
+        (cfg!(target_arch = "aarch64") && (info.width, info.height) == (720, 1650)));
+    #[cfg(feature = "panel-test")]
+    if panel && matches!(display::backlight(DISPLAY, false), Ok(Err(display::Error::Denied))) {
+        mind::println!("[WM] PANEL TEST REPORT DENIED");
+    }
+    let mut sleep = panel_sleep::Sleep::default();
     let mut tally = run.as_ref().map(|r| wm::reefrun::Tally::new(r, mind::time::uptime_ms() as usize));
     // What the background's frames spend their time on, and the reef's cells as last drawn (000-APP-0188).
     let started = mind::time::monotonic_ns();
@@ -1600,12 +1608,37 @@ fn main(info: &'static BootInfo) {
             if mic_meter.take().is_some() { mind::println!("[WM] SOUND PAGE METER STOPPED"); }
             (metered, next_meter) = (false, 0);
         }
+        // Keep serving the desktop while the POCO panel is dark, including an incoming wake or turn.
+        if panel {
+            let aquarium = backdrop.scene.is_some();
+            let single = seen.as_ref().is_none_or(|d| d.screens.len() == 1);
+            let state = sleep.update(now, aquarium && single, || {
+                mind::idl::wire::with_timeout(60, || display::panel_lit(DISPLAY)).ok()
+            });
+            #[cfg(feature = "panel-test")]
+            if state != panel_sleep::Change::Same {
+                if let Some(s) = &backdrop.scene {
+                    mind::println!("[WM] PANEL TEST {} {} {} {} {} {} {} {}", sleep.held() as u8, now,
+                        s.seed, s.world().steps, s.frames, s.brain.made, s.dropped_ms, s.digest());
+                }
+            }
+            match state {
+                panel_sleep::Change::Hold => mind::println!("[WM] AQUARIUM HELD WHILE PANEL OFF AT {} MS", now),
+                panel_sleep::Change::Resume => {
+                    (last_pattern, next_pattern, next_info) = (now, now + backdrop.interval(), 0);
+                    reef_shown.forget();
+                    relayout = true;
+                    mind::println!("[WM] AQUARIUM RESUMED WITHOUT CATCH-UP AT {} MS", now);
+                }
+                panel_sleep::Change::Same => {}
+            }
+        }
         // The reef holds while no cell shows it: no steps, and none to catch up once a cell shows it again (000-APP-0171).
         if backdrop.scene.is_some() && !shown_background.is_empty() && !shown_background.contains(&true) && now >= next_pattern {
             (last_pattern, next_pattern) = (now, now + backdrop.interval());
         }
-        let pattern_due = backdrop.moving() && now >= next_pattern;
-        if backdrop.shown() && (pattern_due || now >= next_info) {
+        let pattern_due = !sleep.held() && backdrop.moving() && now >= next_pattern;
+        if !sleep.held() && backdrop.shown() && (pattern_due || now >= next_info) {
             if pattern_due {
                 let simulated = Elapsed::start();
                 backdrop.advance(now - last_pattern);
@@ -1834,7 +1867,7 @@ fn main(info: &'static BootInfo) {
         }
         // Until the pattern's next frame is due, 30 ms at most so that keys and the mouse are not kept waiting.
         // Input read between bands is not in the kernel's queue to end the sleep: none then (205-APP-0193).
-        let wait = if !held.is_empty() { 0 } else if busy { 5 } else if backdrop.moving() { next_pattern.saturating_sub(after).clamp(1, 30) } else { 30 };
+        let wait = if !held.is_empty() { 0 } else if busy { 5 } else if !sleep.held() && backdrop.moving() { next_pattern.saturating_sub(after).clamp(1, 30) } else { 30 };
         let waited = Elapsed::start();
         if wait > 0 { mind::time::sleep(wait); }
         let slept = waited.elapsed();

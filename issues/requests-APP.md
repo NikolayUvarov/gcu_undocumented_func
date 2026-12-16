@@ -379,6 +379,16 @@ The Power-key menu in the shell is MOB's 100005-MOB-0062, written by MOB under t
 
 For [100005-MOB-0071](100005-MOB-0071-poco-screen-sleep-and-touch.md), the maintainer's report on release 21. Please extend 100005-APP-0197, 0198 and 100003-APP-0202 and number any additional work.
 
+Numbered on 2026-12-16, each at P1:
+- the touch launcher's tree: [100005-APP-0197](100005-APP-0197-wms-touch-mode.md), plan item 7;
+- the shortcuts pinned by a hold: [100005-APP-0203](100005-APP-0203-desk-shortcuts-pinned-by-a-long-press.md);
+- the scale (even letters at 150 %, 200 % on the phone, Settings that reflow, targets apart from the text): [100005-APP-0204](100005-APP-0204-wms-scale-on-a-phone.md);
+- the aquarium asleep while the screen is off: [100005-APP-0205](100005-APP-0205-the-aquarium-sleeps-while-the-screen-is-off.md), waiting for the state MOB's bench addition reports;
+- the new request's form in `improve window`: [100003-APP-0202](100003-APP-0202-improve-on-a-phones-live-boot.md), plan item 5;
+- the cutout over the top bar: [100005-APP-0198](100005-APP-0198-the-screens-safe-areas.md).
+
+The points below are kept as MOB wrote them.
+
 - Offer one large system icon for the touch launcher. Open a navigable tree from the current catalogue, with back, close, scroll and large targets. Keep it clear of the cutout and corners in every rotation. Keep pointer and keyboard menus usable. An action on a group enters it, a tap on a leaf launches once.
 - Holding a leaf pins a desktop shortcut without launching. Cancel on drag away, scroll or turn. Avoid duplicates. Persist a validated catalogue identity, handle moved or missing apps and provide removal. Explain session-only state if storage is unavailable.
 - Keep touch target size independent of global text scaling. 150% repeats columns and rows unevenly in glyph_cell. At 200% the 84×26 gate excludes both 45×51 and 103×22. Reflow Settings or scroll, keep Apply and Cancel reachable, and offer crisp text. Give a reason for a scale that cannot fit.

@@ -126,3 +126,7 @@ Only the owner-bound `--sd-wcn-touch-dsi` profile adds this disabled DSI node. U
 ### POCO presentation bench (100005-KRN-0385, 100005-MOB-0046)
 
 The opt-in bench uses handoff 56, with a single I2C5 page and a sensor-only display client for jr510_accel after an exact board and node match. The touch driver has an orientation-only client on that board. The compositor rotates the lent desktop into the native panel. The paired loader without I2C5 leaves the sensor absent. The display service and its clients must be installed together. No hardware rotation result is claimed here.
+
+### POCO display power bench (100005-MOB-0071)
+
+On the JR510 profile with a DSI page and a running compositor, init also lends pmic_keys a report-only display endpoint. The compositor trusts the driver's acknowledgement of a brightness command. There is no light sensor feedback. During loss of the driver or endpoint the state can be stale. A restarted compositor starts lit until a successful report. The insets are provisional board policy. Neither a physical fit nor a power saving on release 21 has been established. The QEMU-only panel-test feature is excluded from the handset build.

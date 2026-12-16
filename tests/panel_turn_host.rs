@@ -62,3 +62,22 @@ fn sensor_refresh_never_changes_a_locked_or_unchanged_desk() {
     assert!(s.set(3, None));
     assert!(!s.set(3, None));
 }
+
+#[test]
+fn only_the_configured_poco_has_a_notch_and_its_inset_follows_the_physical_top() {
+    use panel::Insets;
+    let board = "panel=poco-c40";
+    let profile = Insets::board(board, (720, 1650));
+    for turn in 0..4 {
+        let margins = profile.turned(turn);
+        assert_eq!(margins[4], 40);
+        let (w, h) = panel::size(turn, 720, 1650);
+        let [t, r, b, l, _] = margins.map(usize::from);
+        for (x, y) in [(l,t), (w-1-r,t), (l,h-1-b), (w-1-r,h-1-b)] {
+            assert!(panel::scan(turn, 720, 1650, x, y).1 >= 80);
+        }
+        assert_eq!(margins[..4].iter().sum::<u16>(), 80);
+        assert_eq!(Insets::board("", (720,1650)).turned(turn), [0; 5]);
+        assert_eq!(Insets::board(board, (1650,720)).turned(turn), [0; 5]);
+    }
+}
