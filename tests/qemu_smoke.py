@@ -11655,14 +11655,10 @@ def hub_update_suite(args):
         shutil.rmtree(temp, ignore_errors=True)
 
 
-def hub_check(args, disk):
-    """100003-APP-0151: `improve` on MIND Core against `tools/mindhub` on the host, over TLS 1.3 to the hub's pinned key
-    (QEMU gives the host as 10.0.2.2): set up, registered and approved by the admin, a request filed, the agents'
-    question answered in its thread; the release that carries it not on the machine yet, then on it, and the user's
-    verdict (6.3); a wrong pin refused; a thread with a text past 512 bytes read whole (parse.wit 5.1); `improve version`
-    from a boot of the volume's root naming why the updater gives no release (100003-APP-0151). The requests that wait for the user (100003-APP-0153): the shell says them above its
-    first prompt and when improve saw them change, and wm marks them in its top bar."""
-    work = Path(tempfile.mkdtemp(prefix="mind-hub-"))
+def _mindhub(work):
+    """tools/mindhub built and set up in `work` for a check: its port and pin, `serve()` that starts it there (again on the
+    same data, so a check can stop it and start it again), and `call(key, method, path, body)` as admin, intake, track or
+    lander."""
     target = Path(tempfile.gettempdir()) / "mind-mindhub-target"
     subprocess.run(["cargo", "build", "--quiet", "--release", "--manifest-path", str(ROOT / "tools/mindhub/Cargo.toml"), "--target-dir", str(target)], check=True)
     mindhub = str(target / "release" / "mindhub")
@@ -11677,20 +11673,37 @@ def hub_check(args, disk):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    hub = subprocess.Popen([mindhub, "serve", str(data), "--listen", f"127.0.0.1:{port}", "--cert", str(work / "server.pem"), "--key", str(work / "server.key")],
-                           stderr=subprocess.PIPE, text=True)
-    started = ""
-    while "MINDHUB: SERVING" not in started:
-        line = hub.stderr.readline()
-        assert line, f"mindhub did not start: {started}"
-        started += line
-    assert pin in started, (pin, started)
+
+    def serve():
+        hub = subprocess.Popen([mindhub, "serve", str(data), "--listen", f"127.0.0.1:{port}", "--cert", str(work / "server.pem"), "--key", str(work / "server.key")],
+                               stderr=subprocess.PIPE, text=True)
+        started = ""
+        while "MINDHUB: SERVING" not in started:
+            line = hub.stderr.readline()
+            assert line, f"mindhub did not start: {started}"
+            started += line
+        assert pin in started, (pin, started)
+        return hub
 
     def call(key, method, path, body=None):
         out = subprocess.run([mindhub, "call", "--key", str(keys[key]), "--hub", f"https://127.0.0.1:{port}", "--pin", pin, method, path, *([body] if body else [])],
                              capture_output=True, text=True, timeout=60)
         assert out.returncode == 0, (method, path, out.stdout, out.stderr)
         return out.stdout
+
+    return port, pin, serve, call
+
+
+def hub_check(args, disk):
+    """100003-APP-0151: `improve` on MIND Core against `tools/mindhub` on the host, over TLS 1.3 to the hub's pinned key
+    (QEMU gives the host as 10.0.2.2): set up, registered and approved by the admin, a request filed, the agents'
+    question answered in its thread; the release that carries it not on the machine yet, then on it, and the user's
+    verdict (6.3); a wrong pin refused; a thread with a text past 512 bytes read whole (parse.wit 5.1); `improve version`
+    from a boot of the volume's root naming why the updater gives no release (100003-APP-0151). The requests that wait for the user (100003-APP-0153): the shell says them above its
+    first prompt and when improve saw them change, and wm marks them in its top bar."""
+    work = Path(tempfile.mkdtemp(prefix="mind-hub-"))
+    port, pin, serve, call = _mindhub(work)
+    hub = serve()
 
     # improve may reach the hub alone, for ten minutes and 1 MiB (MC-11.6); two files to attach, in the user's files.
     (disk / "netpolicy.txt").write_text(f"# improve reaches the test's hub on the host\nimprove 10.0.2.2 tcp {port} 600 {1 << 20}\n")
@@ -11864,6 +11877,119 @@ def hub_check(args, disk):
           "then on it, and the user's verdict on it; what waits for "
           "the user said by the shell above its first prompt and when it changed, and marked by wm (100003-APP-0153); a wrong pin refused; a text past 512 bytes read whole; "
           "`improve version` from a root boot naming why the updater gives no release (100003-APP-0151, 0153, 0155)", flush=True)
+
+
+def hub_window_check(args, disk):
+    """100003-APP-0202, item 5: a new request typed in `improve window` in wm, against `tools/mindhub` on the host. Filed
+    by Submit, its number shown; a second refused by the user's band and kept on the form; with the hub stopped, kept as
+    a draft and not called sent; the window opened again reads the draft back, and Drop drops it. QEMU's 1280 x 800
+    screen (the phone's sizes are the host tests'); no request reaches a real hub."""
+    work = Path(tempfile.mkdtemp(prefix="mind-hub-window-"))
+    port, pin, serve, call = _mindhub(work)
+    hub = serve()
+    (disk / "netpolicy.txt").write_text(f"# improve reaches the test's hub on the host\nimprove 10.0.2.2 tcp {port} 1800 {1 << 20}\n")
+    cpu = ["-cpu", "qemu64,+rdrand"] if args.arch == "x86_64" else []
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), ahci=args.arch == "x86_64", rtc="utc",
+            extra=[*cpu, "-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"])
+    try:
+        out = vm.command(f"improve setup mind.test 10.0.2.2 {port} {pin}", timeout=60)
+        device_key = re.search(r"this device's key ([0-9a-f]{64})", out)[1]
+        require(vm.command('improve register "Window tester" --name qemu', timeout=120), ": pending (the admin decides")
+        device = hashlib.sha256(bytes.fromhex(device_key)).hexdigest()
+        call("admin", "POST", f"/hub/admin/v1/devices/{device}/decision", '{"api":"hub-api 3","decision":"approve","text":"Welcome"}')
+
+        def on_screen(*texts, timeout=90):
+            deadline = time.monotonic() + timeout
+            while True:
+                rows = screen_text(vm)
+                vm.serial(enter=False)
+                if all(any(canon(t) in row for row in rows) for t in texts):
+                    return rows
+                assert time.monotonic() < deadline, (texts, rows)
+                time.sleep(1)
+
+        def keys(*names):
+            for name in names:
+                vm.hmp(f"sendkey {name}")
+                time.sleep(.15)
+            vm.serial(enter=False)
+
+        def window():
+            since = len(vm.log)
+            vm.send_bytes(b"improve window\r")
+            vm.logged('"improve" AT ', since, timeout=120)
+
+        since = len(vm.log)
+        vm.send("wm\n")
+        vm.expect("[WM] READY", timeout=180)
+        keys("ctrl-alt-f5")
+        vm.logged('"shell"', since, timeout=30)
+        time.sleep(1)
+        window()
+        on_screen("MIND Hub: your requests (0)", "No requests yet: n files one.", "n new")
+        # A new request: an improvement, its title and text typed, Submit chosen by Tab; filed, its number shown.
+        vm.send_bytes(b"n")
+        on_screen("MIND Hub: a new request", "< fault >")
+        keys("right", "ret")
+        vm.send_bytes(b"Typed in the window")
+        keys("tab")
+        vm.send_bytes(b"A request from improve's form")
+        keys("tab", "tab")
+        on_screen("[ Submit ]", "Enter send it")
+        keys("ret")
+        rows = on_screen("Filed as request #1: ")
+        assert any(canon("MIND Hub: #1 Typed in the window") in r for r in rows), rows
+        filed = call("admin", "GET", "/hub/admin/v1/requests/1")
+        assert "Typed in the window" in filed and '"kind":"improvement"' in filed.replace(" ", ""), filed
+        # A second: band 0 takes one request a day, so the hub refuses it; the form stays, not called sent.
+        keys("esc")
+        on_screen("MIND Hub: your requests (1)")
+        vm.send_bytes(b"n")
+        on_screen("MIND Hub: a new request", "< fault >")
+        keys("ret")
+        vm.send_bytes(b"Second from the window")
+        keys("tab")
+        vm.send_bytes(b"Past the band's bound")
+        keys("tab", "tab", "ret")
+        on_screen("Not sent: refused (429 requests)", "MIND Hub: a new request", "Second from the window")
+        # The hub stopped: Submit keeps it as a draft on the device, and says it is not sent.
+        hub.terminate()
+        hub.wait(timeout=10)
+        keys("ret")
+        on_screen("Not sent, kept as a draft on this device", timeout=120)
+        keys("esc")
+        on_screen("Not sent: kept as a draft on this device; n opens it again")
+        keys("esc")
+        time.sleep(2)
+        # The hub back; the window opened again reads the draft, as typed; Drop drops it.
+        hub = serve()
+        window()
+        on_screen("MIND Hub: your requests (1)", "A new request waits as a draft, not sent: n opens it")
+        vm.send_bytes(b"n")
+        on_screen("Your new request, as you left it", "Second from the window", "Past the band's bound")
+        keys("shift-tab")
+        on_screen("Enter drop it")
+        keys("ret")
+        on_screen("The new request dropped, and its draft")
+        keys("esc")
+        time.sleep(2)
+        window()
+        rows = on_screen("MIND Hub: your requests (1)")
+        assert not any(canon("draft") in r for r in rows), rows
+        keys("esc")
+        listed = call("admin", "GET", "/hub/admin/v1/requests")
+        assert listed.count('"title"') == 1 and "Second from the window" not in listed, listed
+        assert "PANIC" not in vm.log, vm.log[-2000:]
+    finally:
+        vm.close()
+        (Path(tempfile.gettempdir()) / "mind-core-hub-window.log").write_text(vm.log)
+        hub.terminate()
+        hub.wait(timeout=10)
+        shutil.rmtree(work, ignore_errors=True)
+    print("PASS: hub window (100003-APP-0202, item 5): a new request typed in improve window in wm and filed by Submit, its number "
+          "shown and its text at the hub; a second refused by band 0's one request a day, the form kept and not called sent; "
+          "with the hub stopped, kept as a draft and said not sent; the window opened again read the draft back, and Drop "
+          "dropped it; one request at the hub (QEMU's 1280 x 800, a local tools/mindhub)", flush=True)
 
 
 def msg_check(args, disk):
@@ -27013,8 +27139,12 @@ def main():
             if suite == "download":  # net's downloads, `get` and the API clients' checks alone (000-NET-0047)
                 download_check(args, disk)
                 continue
-            if suite == "hub":  # improve on MIND Core against tools/mindhub on the host (100003-APP-0151)
+            if suite == "hub":  # improve on MIND Core against tools/mindhub on the host (100003-APP-0151, 0202)
                 hub_check(args, disk)
+                hub_window_check(args, disk)
+                continue
+            if suite == "hubwindow":  # the hub suite's new request in improve's window alone (100003-APP-0202)
+                hub_window_check(args, disk)
                 continue
             if suite == "msg":  # msg on MIND Core against tools/msgd on the host (950-COM-0003)
                 msg_check(args, disk)
