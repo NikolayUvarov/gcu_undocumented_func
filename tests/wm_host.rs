@@ -4115,6 +4115,133 @@ fn settings_take_a_swipe_from_the_desk_when_the_finger_comes_up() {
 }
 
 #[test]
+fn the_background_rows_reach_steering_by_a_finger() {
+    // 100005-APP-0211: a vertical swipe on the background rows scrolls them, the rows following the finger, and changes
+    // and chooses nothing; at the far end a swipe along Steering and its arrows step it; back at the top Picture is
+    // tapped; a key brings the chosen row back into sight.
+    use settings::{row_count, Outcome, Settings, STEER_ROW};
+    fn draw(wm: &mut Wm) -> Vec<String> {
+        let (w, h) = (wm.desk.cols, wm.desk.rows);
+        let mut cells = vec![Cell::BLANK; w * h];
+        let mut grid = Grid::new(&mut cells, w, h);
+        wm.draw(&mut grid, &DARK, &mut |_: u32, _: usize, _: usize| None, None);
+        (0..h).map(|y| (0..w).map(|x| grid.get(x, y).ch).collect()).collect()
+    }
+    fn row_at(wm: &mut Wm, page: Rect, shown: usize, name: &str) -> Option<usize> {
+        let lines = draw(wm);
+        (page.y + 1..=page.y + shown).find(|&y| lines[y].chars().skip(page.x).collect::<String>().starts_with(name))
+    }
+    fn swipe(wm: &mut Wm, x: usize, from: usize, to: usize) -> Action {
+        assert_eq!(wm.pointer(x, from, 1, 0), Action::Redraw);
+        wm.pointer(x, to, 0, 0)
+    }
+    // A phone upright and turned at 200 %, upright at 100 %, and a desktop.
+    for (w, h, touch) in [(45, 51, true), (103, 22, true), (90, 103, true), (160, 50, false)] {
+        let mut wm = Wm::new(w, h);
+        wm.touch = touch;
+        wm.background.picture = Picture::Aquarium;
+        let config = wm.background.clone();
+        wm.key(alt_char('s'));
+        let Mode::Settings(s) = &wm.mode else { panic!() };
+        let (page, shown) = (s.layout().page, s.layout().rows_shown());
+        assert!(shown < row_count(&config), "{}x{}: more rows than fit", w, h);
+        let x = page.x + 2;
+        assert_eq!(row_at(&mut wm, page, shown, "Picture"), Some(page.y + 1), "{}x{}", w, h);
+        assert_eq!(row_at(&mut wm, page, shown, "Steering"), None, "{}x{}", w, h);
+        // Up the screen to the end, by swipes of two rows or more; nothing changes and nothing is chosen.
+        let mut swipes = 0;
+        while row_at(&mut wm, page, shown, "Steering").is_none() {
+            let from = page.y + shown;
+            assert_eq!(swipe(&mut wm, x, from, from - (shown - 1).max(2)), Action::Redraw, "{}x{}", w, h);
+            swipes += 1;
+            assert!(swipes <= row_count(&config), "{}x{}: Steering not reached", w, h);
+        }
+        assert_eq!(wm.background, config, "{}x{}: scrolling changed a setting", w, h);
+        let Mode::Settings(s) = &wm.mode else { panic!() };
+        assert!((s.row, s.on_pages) == (0, true), "{}x{}: scrolling chose a row", w, h);
+        assert_eq!(s.first_shown(&config, shown), row_count(&config) - shown, "{}x{}: Steering is the last row", w, h);
+        let lines = draw(&mut wm);
+        assert!(lines[page.y].contains("↑ more") && !lines[page.y].contains('↓'), "{}x{}: {}", w, h, lines[page.y]);
+        // Further up it stays at the end.
+        let y = row_at(&mut wm, page, shown, "Steering").unwrap();
+        swipe(&mut wm, x, page.y + shown, page.y + 1);
+        assert_eq!(row_at(&mut wm, page, shown, "Steering"), Some(y), "{}x{}", w, h);
+        assert_eq!(y, page.y + shown, "{}x{}: the last row at the page's foot", w, h);
+        // Steering stepped both ways: along it, then by its arrows; the rows stay where they are.
+        let v = page.x + 12;
+        let steer = |c: &Config| c.aquarium.steer;
+        let before = steer(&config);
+        wm.pointer(v + 6, y, 1, 0);
+        let Action::Settings(right) = wm.pointer(v + 6 + settings::SWIPE, y, 0, 0) else { panic!("{}x{}: a swipe to the right", w, h) };
+        assert_ne!(steer(&right), before, "{}x{}", w, h);
+        wm.pointer(v + 6 + settings::SWIPE, y, 1, 0);
+        let Action::Settings(left) = wm.pointer(v + 6, y, 0, 0) else { panic!("{}x{}: a swipe to the left", w, h) };
+        assert_eq!(steer(&left), before, "{}x{}: back", w, h);
+        let line = draw(&mut wm)[y].clone();
+        let close = line.chars().skip(v).position(|c| c == '>').unwrap();
+        for (at, what) in [(v, "<"), (v + close, ">")] {
+            wm.pointer(at, y, 1, 0);
+            let Action::Settings(c) = wm.pointer(at, y, 0, 0) else { panic!("{}x{}: {}", w, h, what) };
+            assert_ne!(steer(&c), steer(&left), "{}x{}: {}", w, h, what);
+            wm.pointer(if at == v { v + close } else { v }, y, 1, 0);
+            let Action::Settings(c) = wm.pointer(if at == v { v + close } else { v }, y, 0, 0) else { panic!() };
+            assert_eq!(steer(&c), before, "{}x{}: {} undone", w, h, what);
+        }
+        assert_eq!(row_at(&mut wm, page, shown, "Steering"), Some(y), "{}x{}: stepping kept the rows", w, h);
+        let Mode::Settings(s) = &wm.mode else { panic!() };
+        assert_eq!(s.row, STEER_ROW);
+        // Down the screen back to the top, then Picture tapped on its arrow.
+        let mut swipes = 0;
+        while row_at(&mut wm, page, shown, "Picture").is_none() {
+            swipe(&mut wm, x, page.y + 1, page.y + 1 + (shown - 1).max(2));
+            swipes += 1;
+            assert!(swipes <= row_count(&config), "{}x{}: Picture not reached", w, h);
+        }
+        assert_eq!(row_at(&mut wm, page, shown, "Picture"), Some(page.y + 1), "{}x{}", w, h);
+        assert_eq!(wm.background.aquarium.steer, before);
+        assert!(draw(&mut wm)[page.y].contains("↓ more"), "{}x{}", w, h);
+        wm.pointer(v, page.y + 1, 1, 0);
+        let Action::Settings(c) = wm.pointer(v, page.y + 1, 0, 0) else { panic!("{}x{}: Picture's <", w, h) };
+        assert_ne!(c.picture, Picture::Aquarium, "{}x{}", w, h);
+        let Mode::Settings(s) = &wm.mode else { panic!() };
+        assert_eq!((s.row, s.on_pages), (0, false), "{}x{}", w, h);
+    }
+    // A swipe begun off the rows scrolls nothing; a key brings the chosen row back into sight.
+    let aquarium = Config { picture: Picture::Aquarium, ..Config::default() };
+    let mut s = Settings::new(&aquarium, (45, 51));
+    let (layout, shown) = (s.layout(), s.layout().rows_shown());
+    let (page, x) = (layout.page, layout.page.x + 2);
+    s.press(x, page.y + shown);
+    assert_eq!(s.release(x, page.y + 1, &aquarium), Outcome::Stay);
+    assert_eq!(s.first_shown(&aquarium, shown), (shown - 1).min(row_count(&aquarium) - shown), "as far as the finger went, to the end");
+    s.press(x, page.y + 1);
+    s.release(x, page.y + shown, &aquarium);
+    s.press(x, page.y + 5);
+    s.release(x, page.y + 2, &aquarium);
+    let scrolled = s.first_shown(&aquarium, shown);
+    assert_eq!(scrolled, 3, "back at the top, then three rows");
+    s.press(x, layout.window.y);
+    s.release(x, layout.window.y + 4, &aquarium);
+    assert_eq!(s.first_shown(&aquarium, shown), scrolled, "a swipe on the frame");
+    s.press(x, page.y + 4);
+    s.release(x + 1, page.y + 2, &aquarium);
+    assert_eq!(s.first_shown(&aquarium, shown), scrolled + 2, "a short swipe, a little across");
+    s.press(x, page.y + 2);
+    s.release(x + 3, page.y + 4, &aquarium);
+    assert_eq!(s.first_shown(&aquarium, shown), scrolled + 2, "more across than up or down: nothing");
+    s.key(key(KEY_DOWN), &aquarium);
+    assert_eq!(s.first_shown(&aquarium, shown), 0, "Down from the pages chooses the first row and shows it");
+    // Rows that all fit do not scroll.
+    let plain = Config::default();
+    let mut s = Settings::new(&plain, (160, 50));
+    let (page, shown) = (s.layout().page, s.layout().rows_shown());
+    assert_eq!(shown, row_count(&plain));
+    s.press(page.x + 2, page.y + shown);
+    s.release(page.x + 2, page.y + 1, &plain);
+    assert_eq!(s.first_shown(&plain, shown), 0);
+}
+
+#[test]
 fn the_run_dialog_closes_by_its_buttons_its_cross_and_a_press_outside_it() {
     // 100005-APP-0209: a phone has no Esc: Cancel, the × on its frame and a press outside the Run dialog close it; Run
     // starts what was typed, as Enter does; a press elsewhere on it leaves it open.
