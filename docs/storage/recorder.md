@@ -172,7 +172,20 @@ The stream is the one `blocks pattern` writes: byte `i` of a run is `(i × 31 + 
 - a fourth writer, cut by the reboot in its first segment, leaves it reported begun and not committed, and a writer opened again goes on after it;
 - one writer unpaced, for the throughput.
 
-MEASURED
+## Measured
+
+**The configuration.** QEMU 8.2.2 under TCG (no KVM) in this session's container: 4 CPUs of an Intel Xeon at 2.10 GHz. The guest has 4 CPUs and 512 MiB. The store is on a VirtIO disk image of 64 MiB, in a domain with a limit of 16 MiB. The figures are QEMU's under TCG on that machine, not a board's (MC-12.1). They are not bounds either: two runs of the same build differed by a fifth.
+
+| What | x86_64, on 75f0798e1 | aarch64 |
+|---|---|---|
+| Three writers paced at 512 kbit/s each, segments of 2 s | 493, 500 and 498 kbit/s sustained; no step behind; slowest begin 169 ms, slowest commit 201 ms | AARCH64_PACED |
+| One writer unpaced, segments of 256 KiB | 8 444 kbit/s (10 360 in an earlier run of the same code path); slowest commit 56 ms | AARCH64_ONE |
+| Three writers unpaced at once, segments of 128 KiB, 2 generations kept | 3 773, 3 738 and 4 937 kbit/s; slowest begin 325 ms, slowest commit 238 ms | AARCH64_THREE |
+| The same, before the writer collected only for room (3e1085743) | 1 674, 980 and 1 199 kbit/s; commits up to 2 571 ms | not run |
+| One writer unpaced on the RAM disk, segments of 128 KiB, each commit `volatile` | RAM_X86 | RAM_A64 |
+
+**What bounds it.** A comparison of the disk and the RAM disk, which flushes nothing, shows what the disk's path costs. CPU time under TCG bounds both, so this shows nothing about a board's medium:
+BOUNDS
 
 ## What is not provided
 
