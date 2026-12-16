@@ -27,6 +27,24 @@ MOB's request of 2026-12-09, for [178-MOB-0024](178-MOB-0024-a733-npu-native-pat
 - [ ] The NPU's driver receives only its registers, its interrupt and its pool; a test shows a grant outside them refused.
 - [ ] The pool is reclaimed when the driver ends (a test on the board).
 
+## Progress
+
+**2026-12-16, MOB's board runs** (`KRN/2026-12-16T1108Z-MOB-…` and `KRN/2026-12-16T1145Z-MOB-…`):
+
+- **Part A**, init's power-on list with `npu-identity` (b36eef0a4), on the window image d21bbb077, 10:37–10:49 UTC:
+  - every masked write read back as listed;
+  - the identity read was model 0x9000, revision 0x9202, customer 0x1000003b, product 0x05090009, the same as Linux's;
+  - init then stopped the NPU.
+  - The record, with the cable log's SHA-256, is on `claude/178-DRV-0154-a733-npu-first-job` (a55242c9d).
+- **Part B**, init's grants to `a733_npu` with `npu-job`, on the bench branch at 1b82ded1d, de68d0af5 and 823e40e05.
+  - **Reviewed by KRN and accepted in shape. Delegated to MOB**, as 205-KRN-0352 was; MOB makes it and lands it with the service.
+  - **Its DMA contract is (b) of the plan:** a bounded pool of 20 KiB below 4 GiB that the kernel owns. The NPU runs with its MMU off, so the addresses in its command stream are physical, and `a733_npu` can make the NPU reach any memory. With `npu-job`, `a733_npu` is therefore in the TCB for memory, and `docs/profile` says so in the same commit; no isolation is claimed.
+  - **SPI 65 cannot be lent yet:** a node's line above SPI 15 is [205-KRN-0398](205-KRN-0398-a-nodes-line-above-spi-15-lent-on-aarch64.md). Until then the service polls, and init lends no line.
+- **The first job** ran on the board, polled, at 11:41 UTC on 823e40e05:
+  - it reached its event within 2.4 ms;
+  - a command stream that does not end was reset at its 20 ms deadline;
+  - its outputs fail the 8-bit bounds (178-DRV-0154).
+
 ## Related
 
 - [178-MOB-0024](178-MOB-0024-a733-npu-native-path.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md).

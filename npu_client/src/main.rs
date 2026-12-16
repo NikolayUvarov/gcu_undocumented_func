@@ -33,7 +33,7 @@ fn check(ep: Endpoint) -> Option<&'static str> {
     for (o, b) in a.bias.iter().enumerate() { params[9 + 4 * o..13 + 4 * o].copy_from_slice(&b.to_le_bytes()); }
     // The seventh board run's first call failed when the service began to serve: each call's error is logged.
     let status = match npu::status(ep) { Ok(s) => s, Err(e) => { mind::println!("[NPU_CLIENT] STATUS CALL: {:?}", e); return None } };
-    mind::println!("[NPU_CLIENT] STATUS: MODEL {:#x} CUSTOMER {:#x}, LOADED {}, RUNS {}, RESETS {}", status.model, status.customer, status.loaded, status.runs, status.resets);
+    mind::println!("[NPU_CLIENT] STATUS: MODEL {:#x} CUSTOMER {:#x}, LOADED {}, RUNS {}, RESETS {}, QUARANTINED {}, DEADLINE {} MS", status.model, status.customer, status.loaded, status.runs, status.resets, status.quarantined, status.deadline_ms);
     let loaded = npu::load(ep, &npu::Job { layers: List::from_slice(&[layer])?, parameters: List::from_slice(&params)? }).ok()?;
     mind::println!("[NPU_CLIENT] LOAD: {:?}", loaded);
     if loaded.is_err() { return Some("LOAD REFUSED: FAIL"); }

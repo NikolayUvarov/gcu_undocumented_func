@@ -1752,7 +1752,7 @@ impl Init {
                 // After its test it serves idl/npu.wit 1.0 (a draft under review) on its own endpoint, kept here.
                 let server = match self.server(&mut minted, name) { Ok(s) => s, Err(e) => { let _ = self.npu_power(false); return Err(e); } };
                 grants.add(SLOT_SERVICE, server, ALL);
-                let _ = core::fmt::Write::write_str(&mut args, "vip9000nanodi pid=0x1000003b test");
+                let _ = core::fmt::Write::write_str(&mut args, "vip9000nanodi pid=0x1000003b test client=1");
             }
             // A test client of idl/npu.wit 1.0 (178-DRV-0154, bench only): a733_npu's endpoint, badged, in its SLOT_DEV0.
             "npu_client" => {

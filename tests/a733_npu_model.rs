@@ -41,7 +41,10 @@ fn known() -> Vec<(Vec<u8>, Vec<u8>)> {
         } else { user };
         list.push((conv_stream(&c), c.weights.to_vec()));
     }
-    // The probes' identity on two channels.
+    // The addition and the probes' identity on two channels.
+    let (mut aw, mut ab) = (vec![0u8; 32], vec![0i32; 4]);
+    let add = job::lower_add(16, 16, 4, first::SHAPE_QUANT[0], job::Quant { scale: 1.0 / 32.0, zero: 100 }, job::Quant { scale: 1.0 / 16.0, zero: 90 }, &mut aw, &mut ab).unwrap();
+    list.push((conv_stream(&add), add.weights.to_vec()));
     let probe = [2u8, 0, 0, 2];
     let q = [job::Quant { scale: 1.0, zero: 0 }, job::Quant { scale: 0.5, zero: 0 }, job::Quant { scale: 1.0, zero: 0 }];
     list.push((conv_stream(&job::Conv::pointwise(16, 16, 2, 2, q, &probe, &[0, 0])), probe.to_vec()));

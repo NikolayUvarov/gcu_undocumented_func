@@ -203,8 +203,24 @@ fn shape_weights(ic: u32, oc: u32, k: u32) -> Vec<u8> {
 #[test]
 fn the_shapes_encode_as_mesas_bytes() {
     let g = goldens();
-    assert_eq!(g.len(), SHAPES.len());
+    assert_eq!(g.len(), SHAPES.len() + 1, "the shapes, then the addition");
     assert!(g.iter().any(|x| x.requantized.is_some()));
+    // The addition: Mesa's plain form over 15x15x4 inputs (main.c's `addition`).
+    let add = g.last().unwrap();
+    assert_eq!(add.name, "add-15x15x4");
+    let q = |scale: f32, zero: u8| Quant { scale, zero };
+    let (mut aw, mut ab) = (vec![0u8; 32], vec![0i32; 4]);
+    let c = job::lower_add(15, 15, 4, q(1.0 / 64.0, 128), q(1.0 / 32.0, 100), q(1.0 / 16.0, 90), &mut aw, &mut ab).unwrap();
+    assert_eq!(vec![c.width, c.in_ch, c.kernel, c.out_width(), c.out_ch], add.lowered);
+    assert_eq!(Some((c.weight.scale.to_bits(), c.weight.zero)), add.requantized);
+    assert_eq!(c.bias.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>(), add.biases);
+    assert_eq!(c.weights, &add.weights[..]);
+    let mut coef = vec![0u8; job::coefficient_room(&A733, &c)];
+    let cache = job::coefficients(&A733, &c, &mut coef).unwrap();
+    assert_eq!(&coef[..cache], &add.coefficients[..]);
+    let at = job::Addresses { descriptor: 0x4000_1000, coefficients: 0x4000_2000, input: 0x4000_3000, output: 0x4000_4000 };
+    let d: Vec<u8> = job::descriptor(&MESA_A733, &c, &at, cache as u32).unwrap().iter().flat_map(|w| w.to_le_bytes()).collect();
+    assert_eq!(d, add.descriptor);
     for (golden, &(name, side, ic, oc, k, stride, pad, relu, depthwise, per_channel)) in g.iter().zip(SHAPES.iter()) {
         assert_eq!(golden.name, name);
         // A depthwise kernel is [1][ky][kx][oc] in TFLite: here [oc][ky][kx].

@@ -1,5 +1,6 @@
-// The NPU service's jobs for its clients (idl/npu.wit 1.0, a draft under review): one loaded job of one or two layers,
-// built at the board check's shape layout, and one run at a time. Generic over the device: a host model runs it too.
+// The NPU service's jobs for its client (idl/npu.wit 1.0): one loaded job of one or two layers, built at the board
+// check's shape layout, and one run kept at a time. It serves one badge, and each job and run answers only the badge
+// that made it (KRN's review of 2026-12-16). Generic over the device: a host model runs it too.
 use crate::{fe, first, job};
 
 pub const MAX_LAYERS: usize = 2;
@@ -10,7 +11,7 @@ const MAX_WEIGHTS: usize = 4608;
 const MAX_CHANNELS: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Error { Malformed, TooLarge, NotFound, Busy, Pending, Reset, Fault, Quarantined, Unavailable }
+pub enum Error { Malformed, TooLarge, NotFound, Busy, Pending, Reset, Fault, Quarantined, Unavailable, Denied }
 
 /// One layer as a client describes it (idl/npu.wit `layer`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -30,24 +31,28 @@ impl Layer {
 pub struct Run { pub micros: u32, pub bytes: u32 }
 
 pub struct Service {
-    engine: fe::Engine, ready: bool, identity: [u32; 3],
+    engine: fe::Engine, ready: bool, identity: [u32; 3], client: Option<u64>, owner: u64,
     layers: [Option<Layer>; MAX_LAYERS], parameters: [u8; MAX_PARAMETERS], biases: [[i32; MAX_CHANNELS]; MAX_LAYERS], command_bytes: u32,
-    run: u32, in_flight: Option<(u32, u64)>, finished: Option<(u32, Run)>, pub runs: u64, pub resets: u32, pub faults: u32,
+    run: u32, in_flight: Option<(u32, u64, u64)>, finished: Option<(u32, Run, u64)>, pub runs: u64, pub resets: u32, pub faults: u32,
 }
 
 fn rd(pool: *mut u8, at: usize) -> u8 { unsafe { core::ptr::read_volatile(pool.add(at)) } }
 fn wr(pool: *mut u8, at: usize, v: u8) { unsafe { core::ptr::write_volatile(pool.add(at), v) } }
 
 impl Service {
-    /// A service for the core behind `dev`: reset and initialised, or unavailable when that fails.
-    pub fn new(dev: &mut impl first::Device) -> Service {
+    /// A service for the core behind `dev`, serving the badge `client` (none: it refuses every call): reset and
+    /// initialised, or unavailable when that fails.
+    pub fn new(dev: &mut impl first::Device, client: Option<u64>) -> Service {
         let mut engine = fe::Engine::new();
         let identity = first::IDENTITY.map(|(offset, _)| dev.read(offset));
         let ready = identity.iter().zip(first::IDENTITY).all(|(&v, (_, want))| v == want) && engine.reset(dev).is_ok() && fe::init(dev) == first::START_IDLE;
-        Service { engine, ready, identity, layers: [None; MAX_LAYERS], parameters: [0; MAX_PARAMETERS], biases: [[0; MAX_CHANNELS]; MAX_LAYERS], command_bytes: 0,
+        Service { engine, ready, identity, client, owner: 0, layers: [None; MAX_LAYERS], parameters: [0; MAX_PARAMETERS], biases: [[0; MAX_CHANNELS]; MAX_LAYERS], command_bytes: 0,
             run: 0, in_flight: None, finished: None, runs: 0, resets: 0, faults: 0 }
     }
     pub fn status(&self) -> ([u32; 3], bool) { (self.identity, self.layers[0].is_some()) }
+    pub fn quarantined(&self) -> bool { matches!(self.engine.state, fe::State::Quarantined(_)) }
+    /// Whether `badge` is the client served.
+    pub fn serves(&self, badge: u64) -> Result<(), Error> { if self.client == Some(badge) { Ok(()) } else { Err(Error::Denied) } }
 
     // Layer `l` as the core runs it (a stride-2 first layer lowered, its weights into `lowered`).
     fn conv<'a>(&'a self, l: usize, lowered: &'a mut [u8]) -> Result<job::Conv<'a>, Error> {
@@ -60,8 +65,10 @@ impl Service {
     }
 
     /// Builds the job into the pool (device address `base`, `first::POOL_NEEDED` bytes), replacing the loaded one.
-    pub fn load(&mut self, pool: *mut u8, base: u64, layers: &[Layer], parameters: &[u8]) -> Result<(), Error> {
+    pub fn load(&mut self, badge: u64, pool: *mut u8, base: u64, layers: &[Layer], parameters: &[u8]) -> Result<(), Error> {
+        self.serves(badge)?;
         if self.in_flight.is_some() { return Err(Error::Busy); }
+        self.owner = badge;
         if layers.is_empty() { return Err(Error::Malformed); }
         if layers.len() > MAX_LAYERS || parameters.len() > MAX_PARAMETERS || layers.iter().any(|l| l.weights() > MAX_WEIGHTS || l.out_ch as usize > MAX_CHANNELS) { return Err(Error::TooLarge); }
         let weights: usize = layers.iter().map(|l| l.weights()).sum();
@@ -112,11 +119,12 @@ impl Service {
     fn refuse(&mut self, e: Error) -> Result<(), Error> { self.layers = [None; MAX_LAYERS]; Err(e) }
 
     /// Starts the loaded job on `input` (the first layer's input tensor); its run's number.
-    pub fn submit(&mut self, dev: &mut impl first::Device, pool: *mut u8, base: u64, input: &[u8]) -> Result<u32, Error> {
+    pub fn submit(&mut self, badge: u64, dev: &mut impl first::Device, pool: *mut u8, base: u64, input: &[u8]) -> Result<u32, Error> {
+        self.serves(badge)?;
         if !self.ready { return Err(Error::Unavailable); }
         if matches!(self.engine.state, fe::State::Quarantined(_)) { return Err(Error::Quarantined); }
         if self.in_flight.is_some() { return Err(Error::Busy); }
-        let first_layer = self.layers[0].ok_or(Error::NotFound)?;
+        let first_layer = self.layers[0].filter(|_| self.owner == badge).ok_or(Error::NotFound)?;
         if input.len() != first_layer.in_bytes() { return Err(Error::Malformed); }
         if first_layer.stride == 2 {
             let mut lowered = [0u8; MAX_WEIGHTS];
@@ -133,16 +141,17 @@ impl Service {
             Err(_) => return Err(Error::Unavailable),
         }
         self.run = self.run.wrapping_add(1);
-        self.in_flight = Some((self.run, dev.now_ns()));
+        self.in_flight = Some((self.run, dev.now_ns(), badge));
         self.finished = None;
         Ok(self.run)
     }
 
     /// Waits up to `timeout_ms` (at most the job's deadline) for run `run`.
-    pub fn wait(&mut self, dev: &mut impl first::Device, run: u32, timeout_ms: u32) -> Result<Run, Error> {
-        if let Some((done, r)) = self.finished { if done == run { return Ok(r); } }
-        let Some((current, start)) = self.in_flight else { return Err(Error::NotFound) };
-        if current != run { return Err(Error::NotFound); }
+    pub fn wait(&mut self, badge: u64, dev: &mut impl first::Device, run: u32, timeout_ms: u32) -> Result<Run, Error> {
+        self.serves(badge)?;
+        if let Some((done, r, by)) = self.finished { if done == run && by == badge { return Ok(r); } }
+        let Some((current, start, by)) = self.in_flight else { return Err(Error::NotFound) };
+        if current != run || by != badge { return Err(Error::NotFound); }
         let waited = dev.now_ns();
         loop {
             let now = dev.now_ns();
@@ -153,7 +162,7 @@ impl Service {
                     let last = self.layers.iter().flatten().last().copied().ok_or(Error::NotFound)?;
                     let r = Run { micros: ((now - start) / 1000) as u32, bytes: last.out_bytes() as u32 };
                     self.in_flight = None;
-                    self.finished = Some((run, r));
+                    self.finished = Some((run, r, badge));
                     self.runs += 1;
                     return Ok(r);
                 }
@@ -174,9 +183,11 @@ impl Service {
     }
 
     /// The finished run's output from `offset`, at most `out.len()` bytes; how many.
-    pub fn read(&self, pool: *mut u8, run: u32, offset: usize, out: &mut [u8]) -> Result<usize, Error> {
-        let Some((done, r)) = self.finished else { return Err(Error::NotFound) };
-        if done != run { return Err(Error::NotFound); }
+    pub fn read(&self, badge: u64, pool: *mut u8, run: u32, offset: usize, out: &mut [u8]) -> Result<usize, Error> {
+        self.serves(badge)?;
+        let Some((done, r, by)) = self.finished else { return Err(Error::NotFound) };
+        if done != run || by != badge { return Err(Error::NotFound); }
+        if offset >= r.bytes as usize { return Err(Error::Malformed); }
         let at = if self.layers[1].is_some() { first::SHAPE_OUTPUTS[1] } else { first::SHAPE_OUTPUTS[0] };
         let n = (r.bytes as usize).saturating_sub(offset).min(out.len());
         for (i, slot) in out[..n].iter_mut().enumerate() { *slot = rd(pool, at + offset + i); }

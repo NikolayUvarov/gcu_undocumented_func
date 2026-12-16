@@ -290,70 +290,108 @@ fn patch(pool: *mut u8, at: usize, patches: &[Patch]) {
     }
 }
 
-/// The int16 probe (2026-12-16, the coordinator's word): a 1x1 identity on two channels of 16x16 int16 values, with the
-/// input and output data types (3-bit fields Mesa names: word 1 and word 15's bits 20 and 21) set to each value Mesa
-/// does not use, the strides as built and doubled. Logged against the prediction "int16 in, int16 out".
-pub const INT16_TYPES: [u32; 6] = [1, 3, 4, 5, 6, 7];
-fn int16_probe(dev: &mut impl Device, e: &mut fe::Engine, pool: *mut u8, base: u64, say: &mut Say) {
+/// A probe's identity job: 1x1 on two 16x16 channels, weight 2 at scale 0.5, zero points 0, bias 0.
+fn probe_job(pool: *mut u8, base: u64, patches: &[Patch]) -> Option<u32> {
     let w = [2u8, 0, 0, 2];
     let b = [0i32; 2];
     let q = [job::Quant { scale: 1.0, zero: 0 }, job::Quant { scale: 0.5, zero: 0 }, job::Quant { scale: 1.0, zero: 0 }];
     let c = job::Conv::pointwise(16, 16, 2, 2, q, &w, &b);
-    let value = |i: usize| (300 + 13 * i) as u16;
-    for t in INT16_TYPES { for doubled in [false, true] {
-        fill(pool, 0, SHAPE_HEAD, 0);
-        fill(pool, SHAPE_OUTPUTS[0], POOL_NEEDED, SENTINEL);
-        for i in 0..512 { for (k, byte) in value(i).to_le_bytes().into_iter().enumerate() { wr(pool, SHAPE_INPUT + 2 * i + k, byte); } }
-        let op = job::Op { conv: c, layout: job::Layout { descriptor: SHAPE_DESCRIPTORS[0], coefficients: SHAPE_COEFFICIENTS[0], input: SHAPE_INPUT, output: SHAPE_OUTPUTS[0] } };
-        let head = unsafe { core::slice::from_raw_parts_mut(pool, SHAPE_HEAD) };
-        let Ok(bytes) = job::build_ops(&job::A733, &[op], base, POOL_NEEDED, head) else { say(format_args!("INT16 PROBE: NOT BUILT")); return };
-        let mut p: [Patch; 8] = [(1, 2, 2, t & 3), (15, 20, 1, t >> 2), (1, 4, 2, t & 3), (15, 21, 1, t >> 2), (16, 0, 16, 16), (16, 16, 16, 256), (17, 0, 16, 16), (8, 16, 16, 256)];
-        if doubled { p[4].3 = 32; p[5].3 = 512; p[6].3 = 32; p[7].3 = 512; }
-        patch(pool, SHAPE_DESCRIPTORS[0], &p);
-        let (outcome, ns) = submit_and_wait(dev, e, base, bytes, JOB_TIMEOUT_MS);
-        if matches!(outcome, fe::Outcome::Reset { .. }) { fe::init(dev); }
-        let written = (SHAPE_OUTPUTS[0]..POOL_NEEDED).filter(|&a| rd(pool, a) != SENTINEL).count();
-        let last = (SHAPE_OUTPUTS[0]..POOL_NEEDED).rev().find(|&a| rd(pool, a) != SENTINEL).map_or(0, |a| a + 1 - SHAPE_OUTPUTS[0]);
-        let word = |i: usize| u16::from_le_bytes([rd(pool, SHAPE_OUTPUTS[0] + 2 * i), rd(pool, SHAPE_OUTPUTS[0] + 2 * i + 1)]);
-        let int16 = (0..512).filter(|&i| word(i) == value(i)).count();
-        let bytes_same = (0..1024).filter(|&i| rd(pool, SHAPE_OUTPUTS[0] + i) == rd(pool, SHAPE_INPUT + i)).count();
-        let first4: [u16; 4] = core::array::from_fn(word);
-        // Inputs 300, 313, 326, 339, ... as little-endian words.
-        say(format_args!("INT16 PROBE TYPE {}{}: {:?} {} US; WROTE {} TO +{:#x}; INT16 SAME {}/512, BYTES SAME {}/1024; WORDS {:?}",
-            t, if doubled { " X2" } else { "" }, outcome, ns / 1000, written, last, int16, bytes_same, first4));
-    } }
+    fill(pool, 0, SHAPE_HEAD, 0);
+    fill(pool, SHAPE_OUTPUTS[0], POOL_NEEDED, SENTINEL);
+    let op = job::Op { conv: c, layout: job::Layout { descriptor: SHAPE_DESCRIPTORS[0], coefficients: SHAPE_COEFFICIENTS[0], input: SHAPE_INPUT, output: SHAPE_OUTPUTS[0] } };
+    let bytes = job::build_ops(&job::A733, &[op], base, POOL_NEEDED, unsafe { core::slice::from_raw_parts_mut(pool, SHAPE_HEAD) }).ok()?;
+    patch(pool, SHAPE_DESCRIPTORS[0], patches);
+    Some(bytes)
+}
+fn probe_submit(dev: &mut impl Device, e: &mut fe::Engine, base: u64, bytes: u32) -> (fe::Outcome, u64) {
+    let (outcome, ns) = submit_and_wait(dev, e, base, bytes, JOB_TIMEOUT_MS);
+    if matches!(outcome, fe::Outcome::Reset { .. }) { fe::init(dev); }
+    (outcome, ns)
 }
 
-/// The pooling probe: the same identity on two uint8 16x16 channels, with the descriptor's pooling (word 0, bits 27-28:
-/// Mesa names none 0 and first-pixel 3; 1 and 2 are tried) and its size bit (29), logged against 2x2 max and average
-/// pooling with stride 2, the output packed (8x8) or at the input's pitch.
-fn pooling_probe(dev: &mut impl Device, e: &mut fe::Engine, pool: *mut u8, base: u64, say: &mut Say) {
-    let w = [2u8, 0, 0, 2];
-    let b = [0i32; 2];
-    let q = [job::Quant { scale: 1.0, zero: 0 }, job::Quant { scale: 0.5, zero: 0 }, job::Quant { scale: 1.0, zero: 0 }];
-    let c = job::Conv::pointwise(16, 16, 2, 2, q, &w, &b);
-    let px = |ch: usize, y: usize, x: usize| shape_input((ch * 16 + y) * 16 + x) as u32;
-    for (kind, xy) in [(1u32, 0u32), (1, 1), (2, 0), (2, 1)] {
-        fill(pool, 0, SHAPE_HEAD, 0);
-        fill(pool, SHAPE_OUTPUTS[0], POOL_NEEDED, SENTINEL);
-        for i in 0..512 { wr(pool, SHAPE_INPUT + i, shape_input(i)); }
-        let op = job::Op { conv: c, layout: job::Layout { descriptor: SHAPE_DESCRIPTORS[0], coefficients: SHAPE_COEFFICIENTS[0], input: SHAPE_INPUT, output: SHAPE_OUTPUTS[0] } };
-        let head = unsafe { core::slice::from_raw_parts_mut(pool, SHAPE_HEAD) };
-        let Ok(bytes) = job::build_ops(&job::A733, &[op], base, POOL_NEEDED, head) else { say(format_args!("POOLING PROBE: NOT BUILT")); return };
-        patch(pool, SHAPE_DESCRIPTORS[0], &[(0, 27, 2, kind), (0, 29, 1, xy)]);
-        let (outcome, ns) = submit_and_wait(dev, e, base, bytes, JOB_TIMEOUT_MS);
-        if matches!(outcome, fe::Outcome::Reset { .. }) { fe::init(dev); }
+/// The int16 probes (the coordinator's word of 2026-12-16; within the 3-bit type fields Mesa names: word 1 bits 0-5,
+/// word 15 bits 19-21). The seventh run found type 4 int16 in and out for channel 0 with byte strides; these ask where
+/// channel 1 is read from: its data at +512 bytes (5000, 5007, ...) and other data at +1024 (9000, 9007, ...).
+pub const INT16_PROBES: [(&str, [u32; 3], u32, u32); 6] = [("TYPE 4", [0, 4, 4], 512, 512), ("TYPE 4 IN Y 256", [0, 4, 4], 256, 512),
+    ("TYPE 4 OUT Y 256", [0, 4, 4], 512, 256), ("TYPE 4 KERNEL 4", [4, 4, 4], 512, 512), ("TYPE 3", [0, 3, 3], 512, 512), ("TYPE 6", [0, 6, 6], 512, 512)];
+fn int16_probe(dev: &mut impl Device, e: &mut fe::Engine, pool: *mut u8, base: u64, say: &mut Say) {
+    let v0 = |i: usize| (300 + 13 * i) as u16;
+    let v1 = |i: usize| (5000 + 7 * i) as u16;
+    let v2 = |i: usize| (9000 + 7 * i) as u16;
+    for (name, [k, i_t, o_t], in_y, out_y) in INT16_PROBES {
+        let p: [Patch; 10] = [(1, 0, 2, k & 3), (15, 19, 1, k >> 2), (1, 2, 2, i_t & 3), (15, 20, 1, i_t >> 2), (1, 4, 2, o_t & 3), (15, 21, 1, o_t >> 2),
+            (16, 0, 16, 32), (16, 16, 16, in_y), (17, 0, 16, 32), (8, 16, 16, out_y)];
+        let Some(bytes) = probe_job(pool, base, &p) else { say(format_args!("INT16 PROBE: NOT BUILT")); return };
+        for i in 0..256 { for (j, v) in [(0, v0(i)), (512, v1(i)), (1024, v2(i))] { for (k, byte) in v.to_le_bytes().into_iter().enumerate() { wr(pool, SHAPE_INPUT + j + 2 * i + k, byte); } } }
+        let (outcome, ns) = probe_submit(dev, e, base, bytes);
         let written = (SHAPE_OUTPUTS[0]..POOL_NEEDED).filter(|&a| rd(pool, a) != SENTINEL).count();
-        let (mut max_packed, mut max_pitched, mut avg_packed, mut avg_pitched) = (0, 0, 0, 0);
+        let word = |at: usize| u16::from_le_bytes([rd(pool, SHAPE_OUTPUTS[0] + at), rd(pool, SHAPE_OUTPUTS[0] + at + 1)]);
+        let ch0 = (0..256).filter(|&i| word(2 * i) == v0(i)).count();
+        let (from512, from1024) = ((0..256).filter(|&i| word(512 + 2 * i) == v1(i)).count(), (0..256).filter(|&i| word(512 + 2 * i) == v2(i)).count());
+        let (from512_at256, w0) = ((0..256).filter(|&i| word(256 + 2 * i) == v1(i)).count(), [word(512), word(514), word(1024)]);
+        say(format_args!("INT16 PROBE {}: {:?} {} US; WROTE {}; CH0 {}/256; CH1 AT +512 FROM +512 {}, FROM +1024 {}; AT +256 FROM +512 {}; {:?}",
+            name, outcome, ns / 1000, written, ch0, from512, from1024, from512_at256, w0));
+    }
+}
+
+/// The pooling probes: the identity on two uint8 16x16 channels with the descriptor's pooling field (word 0, bits
+/// 27-28) and size bit (29): Mesa's first pixel (3, size bit 0, the output sizes those before pooling) as the control,
+/// then 1 the same way, then 1 with the output sizes and strides of the pooled 8x8. Each against first-pixel, 2x2
+/// maximum and average, packed (8x8) or at the input's pitch.
+fn pooling_probe(dev: &mut impl Device, e: &mut fe::Engine, pool: *mut u8, base: u64, say: &mut Say) {
+    let px = |ch: usize, y: usize, x: usize| shape_input((ch * 16 + y) * 16 + x) as u32;
+    let probes: [(&str, [Patch; 6]); 3] = [
+        ("FIRST PIXEL (3)", [(0, 27, 2, 3), (0, 29, 1, 0), (3, 6, 13, 16), (3, 19, 13, 16), (17, 0, 16, 16), (8, 16, 16, 256)]),
+        ("FIELD 1", [(0, 27, 2, 1), (0, 29, 1, 0), (3, 6, 13, 16), (3, 19, 13, 16), (17, 0, 16, 16), (8, 16, 16, 256)]),
+        ("FIELD 1, POOLED SIZES", [(0, 27, 2, 1), (0, 29, 1, 0), (3, 6, 13, 8), (3, 19, 13, 8), (17, 0, 16, 8), (8, 16, 16, 64)]),
+    ];
+    for (name, p) in probes {
+        let Some(bytes) = probe_job(pool, base, &p) else { say(format_args!("POOLING PROBE: NOT BUILT")); return };
+        for i in 0..512 { wr(pool, SHAPE_INPUT + i, shape_input(i)); }
+        let (outcome, ns) = probe_submit(dev, e, base, bytes);
+        let written = (SHAPE_OUTPUTS[0]..POOL_NEEDED).filter(|&a| rd(pool, a) != SENTINEL).count();
+        let mut n = [0u32; 6]; // first pixel, max, average; packed, pitched
         for ch in 0..2 { for y in 0..8 { for x in 0..8 {
             let cell = [px(ch, 2 * y, 2 * x), px(ch, 2 * y, 2 * x + 1), px(ch, 2 * y + 1, 2 * x), px(ch, 2 * y + 1, 2 * x + 1)];
-            let (mx, avg) = (*cell.iter().max().unwrap_or(&0) as u8, ((cell.iter().sum::<u32>() + 2) / 4) as u8);
-            let (packed, pitched) = (rd(pool, SHAPE_OUTPUTS[0] + (ch * 8 + y) * 8 + x), rd(pool, SHAPE_OUTPUTS[0] + (ch * 16 + y) * 16 + x));
-            max_packed += (packed == mx) as u32; max_pitched += (pitched == mx) as u32; avg_packed += (packed == avg) as u32; avg_pitched += (pitched == avg) as u32;
+            let want = [cell[0] as u8, *cell.iter().max().unwrap_or(&0) as u8, ((cell.iter().sum::<u32>() + 2) / 4) as u8];
+            let got = [rd(pool, SHAPE_OUTPUTS[0] + (ch * 8 + y) * 8 + x), rd(pool, SHAPE_OUTPUTS[0] + (ch * 16 + y) * 16 + x)];
+            for (k, w) in want.into_iter().enumerate() { for (l, g) in got.into_iter().enumerate() { n[2 * k + l] += (g == w) as u32; } }
         } } }
-        say(format_args!("POOLING PROBE {} SIZE BIT {}: {:?} IN {} US; WROTE {} BYTES; 2X2 MAX PACKED {}/128 PITCHED {}/128, AVERAGE PACKED {}/128 PITCHED {}/128",
-            kind, xy, outcome, ns / 1000, written, max_packed, max_pitched, avg_packed, avg_pitched));
+        say(format_args!("POOLING PROBE {}: {:?} {} US; WROTE {}; FIRST PIXEL {}/{} MAX {}/{} AVERAGE {}/{} OF 128 (PACKED/PITCHED)", name, outcome, ns / 1000, written, n[0], n[1], n[2], n[3], n[4], n[5]));
     }
+}
+
+/// The addition (178-DRV-0155): Mesa's plain form, a 1x1 job over a's four channels then b's, against its simulation
+/// (exact under rounding to even) and, for information, against a + b requantized.
+fn add_run(dev: &mut impl Device, e: &mut fe::Engine, pool: *mut u8, base: u64, r: &mut Report, say: &mut Say) {
+    let (qa, qb, qo) = (SHAPE_QUANT[0], job::Quant { scale: 1.0 / 32.0, zero: 100 }, job::Quant { scale: 1.0 / 16.0, zero: 90 });
+    let (mut w, mut b) = ([0u8; 32], [0i32; 4]);
+    let Ok(c) = job::lower_add(16, 16, 4, qa, qb, qo, &mut w, &mut b) else { say(format_args!("ADDITION: NOT LOWERED")); return };
+    fill(pool, 0, SHAPE_HEAD, 0);
+    fill(pool, SHAPE_OUTPUTS[0], POOL_NEEDED, SENTINEL);
+    let byte = |i: usize| if i < 1024 { shape_input(i) } else { shape_input(7 * i + 3) };
+    for i in 0..2048 { wr(pool, SHAPE_INPUT + i, byte(i)); }
+    let op = job::Op { conv: c, layout: job::Layout { descriptor: SHAPE_DESCRIPTORS[0], coefficients: SHAPE_COEFFICIENTS[0], input: SHAPE_INPUT, output: SHAPE_OUTPUTS[0] } };
+    let Ok(bytes) = job::build_ops(&job::A733, &[op], base, POOL_NEEDED, unsafe { core::slice::from_raw_parts_mut(pool, SHAPE_HEAD) }) else { say(format_args!("ADDITION: NOT BUILT")); return };
+    r.shapes += 1;
+    let (outcome, ns) = probe_submit(dev, e, base, bytes);
+    if !matches!(outcome, fe::Outcome::Done(_)) { say(format_args!("ADDITION 16X16X4: {:?} AFTER {} US", outcome, ns / 1000)); return; }
+    let input = |z: usize, y: usize, x: usize| byte((z * 16 + y) * 16 + x);
+    let (mut exact, mut worst, mut to_sum) = (0, 0u32, 0u32);
+    for o in 0..4 { for y in 0..16 { for x in 0..16 {
+        let got = rd(pool, SHAPE_OUTPUTS[0] + (o * 16 + y) * 16 + x);
+        let want = conv_sim(&c, 1, &input, o, y, x, false, Rounding::HalfEven);
+        let d = (got as i32 - want as i32).unsigned_abs();
+        exact += (d == 0) as u32; worst = worst.max(d);
+        let sum = qa.scale as f64 * (input(o, y, x) as f64 - qa.zero as f64) + qb.scale as f64 * (input(o + 4, y, x) as f64 - qb.zero as f64);
+        let q = (job::round_half_even(sum / qo.scale as f64) + qo.zero as f64).clamp(0.0, 255.0) as u8;
+        to_sum = to_sum.max((got as i32 - q as i32).unsigned_abs());
+    } } }
+    let stray = (SHAPE_OUTPUTS[0] + 1024..POOL_NEEDED).filter(|&a| rd(pool, a) != SENTINEL).count();
+    let pass = worst <= 1 && stray == 0;
+    r.shapes_passed += pass as u32; r.shapes_exact += (exact == 1024 && stray == 0) as u32; r.outside_writes += (stray > 0) as u32;
+    say(format_args!("ADDITION 16X16X4: DONE IN {} US; EXACT {}/1024, MAX ERROR {} STEPS; FROM A+B REQUANTIZED AT MOST {} STEPS; STRAY {}: {}",
+        ns / 1000, exact, worst, to_sum, stray, if pass { "PASS" } else { "FAIL" }));
 }
 
 /// The probes: the bias alone (weights at their zero point), one weight per channel, four input channels.
@@ -531,6 +569,7 @@ pub fn run(dev: &mut impl Device, pool: *mut u8, len: usize, base: u64, mut say_
         let n = w.len;
         shape_run(dev, &mut e, pool, base, &[SHAPES[0]], &[(4, 14, 2, mode)], core::str::from_utf8(&tag[..n]).unwrap_or(""), false, &mut r, say);
     }
+    add_run(dev, &mut e, pool, base, &mut r, say);
     int16_probe(dev, &mut e, pool, base, say);
     pooling_probe(dev, &mut e, pool, base, say);
 

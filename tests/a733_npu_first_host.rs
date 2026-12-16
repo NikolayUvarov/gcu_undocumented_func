@@ -32,20 +32,21 @@ fn the_board_check_passes_on_a_core_whose_y_strides_are_bytes() {
     assert_eq!((r.channel_error_steps, r.probe_bias_steps, r.probe_weight_steps, r.four_channels_steps), (0, Some(0), Some(0), Some(0)));
     assert!(has(&lines, "BUILDER'S FIELDS: IN X/Y STRIDE 32/1024, OUT X/Y STRIDE 32/1024, TILE HEIGHT 4"), "{lines:?}");
     // Every shape, the two layers in one submit among them, equals the CPU's simulation.
-    assert_eq!((r.shapes, r.shapes_passed, r.shapes_exact, r.outside_writes), (10, 10, 10, 0), "{r:?}");
+    assert_eq!((r.shapes, r.shapes_passed, r.shapes_exact, r.outside_writes), (11, 11, 11, 0), "{r:?}");
     assert!(has(&lines, "3X3 VALID 3>16: DONE IN"), "{lines:?}");
     assert!(lines.iter().any(|l| l.starts_with("3X3 VALID 3>16") && l.contains("EXACT 3136/3136, MAX ERROR 0 STEPS")), "{lines:?}");
     assert!(lines.iter().any(|l| l.starts_with("3X3 STRIDE 2 SAME 3>16") && l.contains("EXACT 4096/4096") && l.ends_with(": PASS")), "{lines:?}");
     assert!(lines.iter().any(|l| l.starts_with("TWO LAYERS") && l.contains("EXACT 8192/8192") && l.ends_with(": PASS")), "{lines:?}");
-    assert!(has(&lines, "SHAPES 10 OF 10 WITHIN ONE STEP, 10 EXACT; JOBS WRITING OUTSIDE 0"), "{lines:?}");
+    assert!(has(&lines, "SHAPES 11 OF 11 WITHIN ONE STEP, 11 EXACT; JOBS WRITING OUTSIDE 0"), "{lines:?}");
+    assert!(lines.iter().any(|l| l.starts_with("ADDITION 16X16X4: DONE") && l.contains("EXACT 1024/1024") && l.ends_with(": PASS")), "{lines:?}");
     assert!(lines.iter().any(|l| l.starts_with("DEPTHWISE 3X3 SAME 16") && l.ends_with(": PASS")), "{lines:?}");
     assert!(lines.iter().any(|l| l.starts_with("PER-CHANNEL 3X3 SAME 3>8") && l.ends_with(": PASS")), "{lines:?}");
     assert!(lines.iter().any(|l| l.starts_with("3X3 VALID 3>16 ROUNDING: ") && l.contains("HALF-EVEN 3136,")), "{lines:?}");
     assert!(has(&lines, "3X3 VALID 3>16 ROUNDING FIELD 0: DONE IN"), "{lines:?}");
-    assert_eq!(lines.iter().filter(|l| l.starts_with("INT16 PROBE TYPE")).count(), 12);
-    assert_eq!(lines.iter().filter(|l| l.starts_with("POOLING PROBE")).count(), 4);
+    assert_eq!(lines.iter().filter(|l| l.starts_with("INT16 PROBE TYPE")).count(), 6);
+    assert_eq!(lines.iter().filter(|l| l.starts_with("POOLING PROBE")).count(), 3);
     assert!(has(&lines, "PROBE BIAS CH 1: GOT [59, 59"), "{lines:?}");
-    assert_eq!(e.starts, 1 + 3 + 10 + 3 + 12 + 4 + 1 + 1);
+    assert_eq!(e.starts, 1 + 3 + 10 + 3 + 1 + 6 + 3 + 1 + 1);
     assert!(lines[0].starts_with("IDENTITY MODEL 0x9000"));
     assert!(lines[1].starts_with("AT START: CLOCK 0x00070100, IDLE 0x7fffffff"));
     assert!(lines.iter().any(|l| l.contains("FORCED TIMEOUT: Reset")));
@@ -56,7 +57,7 @@ fn the_board_check_passes_on_a_core_whose_y_strides_are_bytes() {
 fn a_core_that_reads_kernels_transposed_is_told_apart() {
     let (r, lines, _) = run(|e| e.transpose_kernel = true);
     // 1x1 jobs pass; each 3x3 one fails, and matches the transposed simulation instead.
-    assert_eq!((r.shapes, r.shapes_passed), (10, 2), "{r:?}");
+    assert_eq!((r.shapes, r.shapes_passed), (11, 3), "{r:?}");
     assert!(lines.iter().any(|l| l.starts_with("3X3 VALID 3>16") && l.contains("KERNEL TRANSPOSED 3136/3136") && l.ends_with(": FAIL")), "{lines:?}");
     assert!(has(&lines, "3X3 VALID 3>16 OUTPUTS: GOT"), "{lines:?}");
 }

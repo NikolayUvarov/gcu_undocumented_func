@@ -71,6 +71,24 @@ static void shape(const char *name, unsigned w, unsigned ic, unsigned oc, unsign
    dump("weights", op.weight_tensor, op.weight_tensor_size);
    encode(&op);
 }
+/* An addition as etna_ml_lower_add_v8 lowers it: odd width, channels not a multiple of 3, so its plain form (a 1x1
+ * job over both inputs' channels). Input scales 1/64 and 1/32, zero points 128 and 100; output 1/16, 90. */
+static void addition(const char *name, unsigned w, unsigned c) {
+   struct pipe_tensor a = { .dims = { 1, w, w, c }, .scale = 0x1p-6f, .zero_point = 128 }, b = { .dims = { 1, w, w, c }, .scale = 0x1p-5f, .zero_point = 100 };
+   struct pipe_tensor o = { .dims = { 1, w, w, c }, .scale = 0x1p-4f, .zero_point = 90 };
+   struct pipe_tensor *ins[2] = { &a, &b }, *outs[1] = { &o };
+   struct pipe_ml_operation pop = { .type = PIPE_ML_OPERATION_TYPE_ADD, .input_tensors = ins, .output_tensors = outs };
+   struct etna_ml_subgraph g = { .screen = &screen };
+   struct etna_operation op = {0};
+   printf("shape %s\n", name);
+   etna_ml_lower_add_v8(&g, &pop, &op);
+   op.input_tensors[0] = 0; op.output_tensors[0] = 1;
+   printf("lowered %u %u %u %u %u\n", op.input_width, op.input_channels, op.weight_width, op.output_width, op.output_channels);
+   printf("requantized %08x %u\n", fui(op.weight_scale), op.weight_zero_point);
+   dump("biases", op.bias_tensor, 4 * op.output_channels);
+   dump("weights", op.weight_tensor, op.weight_tensor_size);
+   encode(&op);
+}
 int main(void) {
    uint8_t weights[9] = { 190, 39, 84, 53, 255, 70, 0, 17, 134 };
    int32_t bias[3] = { 5741, -10046, 143520 };
@@ -96,5 +114,6 @@ int main(void) {
    shape("dw3-same-16", 16, 16, 16, 3, 1, true, false, true, false);
    shape("dw3-valid-12", 16, 12, 12, 3, 1, false, false, true, false);
    shape("k3s1-same-3-8-per-channel", 16, 3, 8, 3, 1, true, false, false, true);
+   addition("add-15x15x4", 15, 4);
    return 0;
 }
