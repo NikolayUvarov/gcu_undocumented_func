@@ -518,3 +518,5 @@ preserving trusted marks, interaction on other screens and release on
 exit, crash, sleep or generation change. Check the first tap after exit.
 MOB supplies the renderer, markers and physical measurement checks.
 Coordinate any missing display service guarantees with KRN.
+
+Taken into [100005-APP-0213](100005-APP-0213-panelgrid-on-one-screens-whole-raster.md) on 2026-12-16. The program's ask for a whole screen is asked of KRN in [requests-KRN.md](requests-KRN.md), "One screen's whole raster for a pixel window".
