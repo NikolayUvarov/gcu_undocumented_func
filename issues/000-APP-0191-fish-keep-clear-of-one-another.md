@@ -1,0 +1,39 @@
+# 000-APP-0191 — The aquarium's fish keep clear of one another
+
+**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (2026-12-16) · **Blocked by:** — · **Asked by:** MOB, for the maintainer (`requests-APP.md`, "Aquarium spacing during close passes", 2026-12-13; `APP/2026-12-13T2039Z-MOB-a733-fish-spacing-and-clip.md` and `APP/2026-12-13T2111Z-MOB-a733-spacing-reference.md` on `internal-dev-messages`) · **Roadmap:** track G; H / 205 · **Constitution:** MC-5.5, MC-12.1, MC-12.3
+
+## Problem
+
+The maintainer saw fish pass through one another in `wm`'s aquarium on the Orange Pi 4 Pro ([205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md)). The fish steer apart by their centres only, so two bodies can still cross, above all in a dense school, head on near the tank's side, and the moray's long, bending body.
+
+The drawing's part, the near plane of 0.015 for all projected geometry, is MOB's change in [000-APP-0190](000-APP-0190-first-person-optics-and-the-water-surface.md)'s branch, which APP reviews there. This task is the swimming.
+
+## Plan
+
+1. **A body, not a point.** Each fish is a few points along its spine in world coordinates (the moray's points its joints, [000-APP-0177](000-APP-0177-the-moray-turns-along-its-body.md)), each with a clearance by the kind's size.
+2. **Steering by the nearest points.** Separation acts on the nearest pair of points of two neighbours, found through the scene's existing grid, so the cost stays bounded by the neighbours a fish already has.
+3. **The predicted positions checked.** After the steering step, the next positions are checked, and a contact left over is corrected in at most two passes that include the tank's bounds. In MOB's Ubuntu reference this brought the steps below 0.42 scene units between centres, in a school of 32 with the intelligence off, from 2336 of 3000 to none.
+4. **Head on.** Two fish meeting head on each turn to their own side, chosen by their ids, so they pass without spinning, freezing or a jump: the turn and the displacement in a step stay bounded.
+5. **What stays.** Fish at different depths still pass in front of one another on the screen, because the clearance is in three dimensions. A fish reaching food may come as close to it as before: the clearance is between fish. The run stays deterministic for a seed.
+
+## Acceptance criteria
+
+- **Host tests** (`tests/aquarium_host.rs`), at the largest population, with the intelligence off and on, for several seeds:
+  - the dense school;
+  - the residents near an anemone;
+  - several fish feeding at once;
+  - head-on passes near the tank's side.
+
+  In each, no two bodies closer than their clearance after a step, the turn and the displacement in a step within their bounds, and the same frames for the same seed.
+- **The bites.** Contacts with food and misses stay as before, the last 400 ms before a bite included: the existing bite tests pass.
+- **First person** at the largest population: the camera's fish keeps clear too.
+- **Measurements, recorded apart from MOB's Ubuntu reference:**
+  - the smallest distances and the close passes;
+  - the simulation's time a frame on the host, before and after.
+- **QEMU:** the wm and reef suites pass. The look on the board is MOB's and the maintainer's.
+
+## Related
+
+- [000-APP-0171](000-APP-0171-a-native-ascii-aquarium-in-wm.md), [000-APP-0174](000-APP-0174-aquarium-intelligence-as-its-own-setting.md) and [000-APP-0177](000-APP-0177-the-moray-turns-along-its-body.md).
+- [000-APP-0190](000-APP-0190-first-person-optics-and-the-water-surface.md): the near plane.
+- [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md).
