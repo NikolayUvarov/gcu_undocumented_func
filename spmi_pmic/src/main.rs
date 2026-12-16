@@ -1,7 +1,7 @@
 #![no_std]
 #![no_main]
 // Ring 3 service that owns the POCO C40's PMIC arbiter (100005-MOB-0030; init's grants: 100005-KRN-0361): Qualcomm's
-// SPMI arbiter version 5 in front of the PM6125. It serves idl/pmic.wit 1.1 to clients init badges; each badge allows
+// SPMI arbiter version 5 in front of the PM6125. It serves idl/pmic.wit 1.2 to clients init badges; each badge allows
 // only its registers (common/jr510_pmic.rs), and a request outside them is refused before any register is touched.
 // SLOT_DEV0: the arbiter's core (its channel map); SLOT_DEV1: the read-write channels; SLOT_OBSERVER: execution
 // environment 0's observer channels. The interrupt and configuration ranges are lent to no one: commands are polled.
@@ -14,6 +14,14 @@ use mind::ipc::Endpoint;
 #[path = "../../common/jr510_pmic.rs"]
 mod jr510_pmic;
 mod serve;
+mod off;
+
+fn wait_ms(ms: usize) {
+    let start = mind::time::monotonic_ns();
+    while mind::time::monotonic_ns().saturating_sub(start) < ms as u64 * 1_000_000 {
+        mind::time::sleep(1);
+    }
+}
 mod spmi;
 
 use spmi::{Arbiter, Fault, Region};
@@ -51,8 +59,11 @@ fn main(_info: &'static BootInfo) {
         Err(Fault::Version(v)) => { mind::println!("{} THE ARBITER'S VERSION IS {:#010x}, NOT VERSION 5'S: NOT DRIVEN", TAG, v); return }
         Err(e) => { mind::println!("{} THE ARBITER NOT READ: {:?}", TAG, e); return }
     };
-    mind::println!("{} SPMI ARBITER VERSION {:#010x}: {} CHANNELS, {} MAPPED; {} KIB OF READ-WRITE CHANNELS, {} KIB OF OBSERVER CHANNELS; SERVING pmic.wit 1.1 BY BADGE",
+    mind::println!("{} SPMI ARBITER VERSION {:#010x}: {} CHANNELS, {} MAPPED; {} KIB OF READ-WRITE CHANNELS, {} KIB OF OBSERVER CHANNELS; SERVING pmic.wit 1.2 BY BADGE",
         TAG, arbiter.version, arbiter.channels, arbiter.mapped, rw / 1024, obs / 1024);
+    let mut port = off::Pmic(&mut arbiter, wait_ms);
+    let action = off::long_power(&mut port);
+    mind::println!("{} PM6125 LONG POWER SHUTDOWN {:?}, PS_HOLD {:?}, KEY {:?}", TAG, action, arbiter.read(0, 0x85a), arbiter.read(0, 0x842));
     let mut refused = 0u32;
     loop {
         // Requests are checked against idl/pmic.wit before they are served (MC-2.4), then against the badge.
@@ -63,6 +74,11 @@ fn main(_info: &'static BootInfo) {
             if refused.is_power_of_two() { mind::println!("{} {} OF SLAVE {} {:#06x} REFUSED TO PID {} (BADGE {}): NOT ITS REGISTER ({} REFUSED SO FAR)", TAG, what, slave, address, request.sender, badge, refused); }
         };
         let _ = match pmic::decode(&request, RECEIVED) {
+            Ok((pmic::Request::PrepareOff, call)) => {
+                let result = off::prepare(&mut off::Pmic(&mut arbiter, wait_ms), badge, request.sender);
+                mind::println!("{} PM6125 PREPARE SHUTDOWN: {:?}", TAG, result);
+                pmic::reply_prepare_off(call, result.map_err(error))
+            }
             Ok((pmic::Request::Ranges, call)) => {
                 let mut list = [pmic::Range { slave: 0, base: 0, length: 0, write: false }; 4];
                 let grants = jr510_pmic::grants(badge);
