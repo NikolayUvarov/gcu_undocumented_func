@@ -131,7 +131,8 @@ impl Config {
     /// cpu | npu`, `aquarium-brain-rate = 1..10` (each fish's decisions a second) and `aquarium-brain-budget = 250..5000`
     /// (µs a step, 000-APP-0174); `aquarium-water = on | off` and `aquarium-sand = on | off` (000-APP-0175);
     /// `aquarium-palette = bright | soft` (000-APP-0181, bright when not said); `aquarium-fish-cap = auto | 0..32`,
-    /// `aquarium-beams = 0..100` (of each hundred) and `aquarium-detail = low | normal | high` (000-APP-0180); `desk = auto
+    /// `aquarium-beams = 0..100` (of each hundred) and `aquarium-detail = low | normal | high` (000-APP-0180);
+    /// `aquarium-steer = off | tilt-forward | tilt-back` (100005-APP-0206); `desk = auto
     /// | always | off` (177-APP-0094); `desktop = on | off` (000-APP-0178: the shell starts wm at each boot); `touch = auto | on
     /// | off` (100005-APP-0197) and `shortcuts = none | label: command, …` (100005-APP-0203).
     /// What is not said stays the default; each part not understood is named in the second value.
@@ -275,6 +276,10 @@ impl Config {
                         Some(detail) => config.aquarium.detail = detail,
                         None => wrong("aquarium-detail is low, normal or high"),
                     },
+                    "aquarium-steer" => match aquarium::Steering::parse(value) {
+                        Some(steer) => config.aquarium.steer = steer,
+                        None => wrong("aquarium-steer is off, tilt-forward or tilt-back"),
+                    },
                     "aquarium-intelligence" => match value {
                         "off" => config.aquarium.intelligence = false,
                         "on" => config.aquarium.intelligence = true,
@@ -364,6 +369,8 @@ impl Config {
                  # aquarium-palette = bright (deeper water between the beams) | soft (brighter light over all the water)\n\
                  # aquarium-fish-cap = auto (as many as aquarium-fish brings) | 0..32 (at most that many fish)\n\
                  # aquarium-beams = 0..100 (of each hundred of the light's beams, each with its pool on the sand); aquarium-detail = low | normal | high (the fish's points)\n\
+                 # aquarium-steer = off | tilt-forward (the phone held 45 degrees forward, sitting) | tilt-back (45 degrees back, lying):\n\
+                 #   its tilt steers the fish in fish-eye and the camera in travel, and the shrimp they eat are counted\n\
                  # desk = auto (with more than one screen, wm draws them all as one desk) | always (with one too) | off (the others show the first)\n\
                  # desktop = on (the shell starts wm at each boot, after autorun.msh) | off (the shell's prompt; wm when typed)\n\
                  # touch = auto (on when the screen's own panel stands upright, as a phone's) | on | off: the launcher's icon, large targets\n\
@@ -373,7 +380,7 @@ impl Config {
                  aquarium-animation = {}\naquarium-seed = {}\naquarium-follow = {}\naquarium-showcase-anemone = {}\naquarium-showcase-travel = {}\n\
                  aquarium-showcase-fish = {}\naquarium-showcase-blend = {}\naquarium-intelligence = {}\naquarium-brain = {}\n\
                  aquarium-brain-rate = {}\naquarium-brain-budget = {}\naquarium-water = {}\naquarium-sand = {}\naquarium-palette = {}\naquarium-fish-cap = {}\naquarium-beams = {}\n\
-                 aquarium-detail = {}\ndesk = {}\ndesktop = {}\ntouch = {}\nshortcuts = {}\n",
+                 aquarium-detail = {}\naquarium-steer = {}\ndesk = {}\ndesktop = {}\ntouch = {}\nshortcuts = {}\n",
                 picture, pattern, self.speed, self.contrast, self.complexity, self.info, if shown.is_empty() { String::from("none") } else { shown.join(", ") },
                 self.time_size, self.text_size, FACES.iter().find(|f| f.1 == self.face).map_or("digital", |f| f.0), place,
                 self.frame_ms.map_or(String::from("auto"), |ms| format!("{}", ms)), scale,
@@ -381,7 +388,7 @@ impl Config {
                 a.seed.map_or(String::from("random"), |s| format!("{}", s)), match a.follow { aquarium::Follow::Auto => String::from("auto"), aquarium::Follow::Number(n) => format!("{}", n) },
                 a.show.anemone, a.show.travel, a.show.fish, a.show.blend, if a.intelligence { "on" } else { "off" }, a.brain.name(), a.brain_rate, a.brain_budget,
                 if a.water { "on" } else { "off" }, if a.sand { "on" } else { "off" }, a.palette.name(),
-                a.fish_cap.map_or(String::from("auto"), |n| format!("{}", n)), a.beams, a.detail.name(), LENDS.iter().find(|l| l.1 == self.desk).map_or("auto", |l| l.0),
+                a.fish_cap.map_or(String::from("auto"), |n| format!("{}", n)), a.beams, a.detail.name(), a.steer.name(), LENDS.iter().find(|l| l.1 == self.desk).map_or("auto", |l| l.0),
                 if self.desktop { "on" } else { "off" }, crate::launcher::TOUCHES.iter().find(|t| t.1 == self.touch).map_or("auto", |t| t.0),
                 crate::shortcuts::format(&self.shortcuts))
     }
@@ -1215,20 +1222,35 @@ impl Backdrop {
     // the information to be drawn on them: the reef shows through around it. Without a reef, the frame dark and still.
     fn reef(&mut self) {
         self.spot = None;
-        let Some(scene) = self.scene.as_mut() else { self.frame.fill(DARK); return };
-        scene.render();
-        let Some(((x, y, w, h), _, edge)) = layout_in(&self.config, self.info_area(), self.unit, self.zoom) else { return };
         let Cells { origin, size: (cw, ch), cols, rows } = self.cells;
-        if cw == 0 || ch == 0 { return; }
         let unit = self.unit.max(1);
-        let (x, y, right, bottom) = (x.saturating_sub(edge) * unit, y.saturating_sub(edge) * unit, (x + w + edge) * unit, (y + h + edge) * unit);
-        let spot = (x.saturating_sub(origin.0) / cw, y.saturating_sub(origin.1) / ch,
-                    right.saturating_sub(origin.0).div_ceil(cw).min(cols), bottom.saturating_sub(origin.1).div_ceil(ch).min(rows));
+        let spot = layout_in(&self.config, self.info_area(), self.unit, self.zoom).filter(|_| cw > 0 && ch > 0).map(|((x, y, w, h), _, edge)| {
+            let (x, y, right, bottom) = (x.saturating_sub(edge) * unit, y.saturating_sub(edge) * unit, (x + w + edge) * unit, (y + h + edge) * unit);
+            (x.saturating_sub(origin.0) / cw, y.saturating_sub(origin.1) / ch, right.saturating_sub(origin.0).div_ceil(cw).min(cols), bottom.saturating_sub(origin.1).div_ceil(ch).min(rows))
+        });
+        let corner = self.corner(spot);
+        let Some(scene) = self.scene.as_mut() else { self.frame.fill(DARK); return };
+        scene.corner = corner;
+        scene.render();
+        let Some(spot) = spot else { return };
         let (x0, x1) = ((origin.0 + spot.0 * cw) / unit, (origin.0 + spot.2 * cw).div_ceil(unit).min(self.width));
         for fy in (origin.1 + spot.1 * ch) / unit..(origin.1 + spot.3 * ch).div_ceil(unit).min(self.height) {
             if x0 < x1 { self.frame[fy * self.width + x0..fy * self.width + x1].fill(CLEAR); }
         }
         self.spot = Some(spot);
+    }
+
+    // Where the aquarium counts the shrimp its tilt's fish or camera ate (100005-APP-0206): at the first screen's top
+    // right, the row under the top bar and a column in from the edge, or under the information when it stands there.
+    fn corner(&self, spot: Option<(usize, usize, usize, usize)>) -> Option<(usize, usize)> {
+        let Cells { origin, size: (cw, ch), cols, rows } = self.cells;
+        if cw == 0 || ch == 0 { return None; }
+        let (x, y, w, _) = self.info_area();
+        let unit = self.unit.max(1);
+        let end = (((x + w) * unit).saturating_sub(origin.0) / cw).min(cols).checked_sub(1)?;
+        let mut row = (y * unit).saturating_sub(origin.1).div_ceil(ch) + 1;
+        if let Some((_, top, right, bottom)) = spot { if top <= row && row < bottom && right + 1 >= end { row = bottom; } }
+        (row < rows).then_some((end, row))
     }
 
     /// The colour of the screen's pixel (x, y).

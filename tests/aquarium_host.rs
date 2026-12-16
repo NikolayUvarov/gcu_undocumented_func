@@ -1728,6 +1728,175 @@ fn the_first_person_lens_inverts_cell_centres_and_keeps_the_world() {
     }
 }
 
+// Arm `arm` of an anemone drawn alone, the camera `back` units in front of the arm's middle and looking at it along +z:
+// the grid, which cells are the arm's and which of them its rim; None when the arm is not all on the screen.
+fn arm_alone(a: &aquarium::reef::Anemone, arm: usize, back: F) -> Option<(Grid, Vec<bool>, Vec<bool>)> {
+    let points = a.arm(arm);
+    let view = View::turned(points[aquarium::reef::NODES / 2].sub(V3::new(0, 0, back)), ONE / 4, 0, 160, 50, FLOOR);
+    for p in points {
+        let pr = view.project(p)?;
+        if pr.col() < 2 || pr.row() < 2 || pr.col() > 157 || pr.row() > 47 { return None; }
+    }
+    let mut g = Grid::new(160, 50).unwrap();
+    g.clear(&view);
+    a.draw_arm(&mut g, &view, arm);
+    let mine: Vec<bool> = g.owner.iter().map(|&o| o == REEF).collect();
+    let rim = g.cells.iter().zip(&mine).map(|(c, &m)| m && b"|-/\\".contains(&c.ch)).collect();
+    Some((g, mine, rim))
+}
+
+#[test]
+fn an_anemones_arm_up_close_is_one_tube_with_its_rim_on_its_outline() {
+    // 000-APP-0207: up close each arm was a string of beads, every bead with its rim. Now its rim is a band along its
+    // outline, and its cells are one piece.
+    let a = aquarium::reef::Anemone::new(V3::new(0, FLOOR + q!(0.12), q!(4.0)), 0, 7);
+    let mut seen = 0;
+    for arm in 0..aquarium::reef::ARMS {
+        for back in [q!(0.6), q!(0.9), q!(1.2), q!(1.6), q!(2.0)] {
+            let Some((_, mine, rim)) = arm_alone(&a, arm, back) else { continue };
+            let at = |c: i64, r: i64| c >= 0 && r >= 0 && c < 160 && r < 50 && mine[(r * 160 + c) as usize];
+            let cells = mine.iter().filter(|&&m| m).count();
+            if cells < 60 { continue; }
+            seen += 1;
+            // the rim is a band along the outline: no rim cell farther from the nearest cell not the arm's than about a
+            // third of the arm's widest half (in columns, a row counting two); a bead's ring crosses the arm's middle
+            let outside = |c: i64, r: i64| -> i64 {
+                let mut best = i64::MAX;
+                for dr in -12i64..=12 { for dc in -24i64..=24 { if !at(c + dc, r + dr) { best = best.min(dc * dc + 4 * dr * dr); } } }
+                best
+            };
+            let cells_at: Vec<(i64, i64)> = (0..mine.len()).filter(|&i| mine[i]).map(|i| ((i % 160) as i64, (i / 160) as i64)).collect();
+            let widest = cells_at.iter().map(|&(c, r)| outside(c, r)).max().unwrap();
+            let band = |d2: i64| { let d = (d2 as f64).sqrt(); d <= 0.35 * (widest as f64).sqrt() + 1.5 };
+            let inner = cells_at.iter().filter(|&&(c, r)| rim[(r * 160 + c) as usize] && !band(outside(c, r))).count();
+            assert_eq!(inner, 0, "arm {} from {}: {} rim cells inside the arm of {}", arm, back, inner, cells);
+            // one piece: every cell of the arm reached from the first through its neighbours
+            let first = mine.iter().position(|&m| m).unwrap();
+            let mut reached = vec![false; mine.len()];
+            let mut todo = vec![first];
+            reached[first] = true;
+            while let Some(i) = todo.pop() {
+                let (c, r) = ((i % 160) as i64, (i / 160) as i64);
+                for (dc, dr) in [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, 1), (-1, 1), (1, -1)] {
+                    if at(c + dc, r + dr) { let j = ((r + dr) * 160 + c + dc) as usize; if !reached[j] { reached[j] = true; todo.push(j); } }
+                }
+            }
+            assert_eq!(reached.iter().filter(|&&x| x).count(), cells, "arm {} from {}: the arm in pieces", arm, back);
+        }
+    }
+    assert!(seen >= 40, "{} arms seen whole up close", seen);
+}
+
+// 100005-APP-0206: the phone's tilt steering the fish followed and the travel camera, and the shrimp they eat counted.
+use aquarium::tilt::{self, Pilot, Reading, Steering, Stick, Turn, DEAD, FULL};
+use aquarium::world::{path_x, CAMERA_CORRIDOR, CAMERA_TURN, FISH_CORRIDOR, PILOT_HIGH, PILOT_LOW};
+use aquarium::TiltState;
+
+// The reading of a phone whose face is `pitch` degrees towards the sky and turned `wheel` degrees clockwise as a wheel,
+// on a desk turned by `turn`: 1 g, in the panel's axes.
+fn reading(pitch: f64, wheel: f64, turn: Turn) -> Reading {
+    let (p, w) = (pitch.to_radians(), wheel.to_radians());
+    let (dx, dy, z) = (-w.sin() * p.cos() * 1000.0, w.cos() * p.cos() * 1000.0, p.sin() * 1000.0);
+    // the desk's axes into the panel's: the inverse of the turn
+    let (x, y) = match turn { Turn::Up => (dx, dy), Turn::Right => (dy, -dx), Turn::Down => (-dx, -dy), Turn::Left => (-dy, dx) };
+    Reading { x: x.round() as i32, y: y.round() as i32, z: z.round() as i32 }
+}
+
+fn degrees(d: f64) -> F { (d / 360.0 * 65536.0).round() as F }
+fn part(past: f64) -> F { ((past - 4.0) / 26.0 * 65536.0).clamp(0.0, 65536.0).round() as F }
+
+#[test]
+fn the_tilt_from_gravity_for_both_bases_and_each_turn_of_the_desk() {
+    assert_eq!((DEAD, FULL), (degrees(4.0) - 0, degrees(30.0)));
+    let near = |a: F, b: F, what: &str| assert!((a - b).abs() <= q!(0.012), "{}: {} for {}", what, a as f64 / 65536.0, b as f64 / 65536.0);
+    for turn in [Turn::Up, Turn::Right, Turn::Down, Turn::Left] {
+        for (steering, base) in [(Steering::Forward, 45.0), (Steering::Back, -45.0)] {
+            let at = |pitch: f64, wheel: f64| tilt::stick(steering, reading(base + pitch, wheel, turn), turn).unwrap();
+            assert_eq!(at(0.0, 0.0), Stick::default(), "{:?} {:?}: at the base, level", steering, turn);
+            // within the dead zone nothing; past it in proportion; from 30° fully, and no more beyond
+            assert_eq!(at(3.0, -3.0), Stick::default(), "{:?} {:?}: the dead zone", steering, turn);
+            for (tilt, what) in [(10.0, "10°"), (17.0, "17°"), (30.0, "30°"), (40.0, "40°")] {
+                let s = at(tilt, 0.0);
+                near(s.dive, part(tilt), &format!("{:?} {:?}: the top edge {} away dives", steering, turn, what));
+                near(s.turn, 0, "no turn");
+                near(at(-tilt, 0.0).dive, -part(tilt), &format!("{:?} {:?}: {} towards you climbs", steering, turn, what));
+                near(at(0.0, tilt).turn, part(tilt), &format!("{:?} {:?}: turned {} clockwise turns right", steering, turn, what));
+                near(at(0.0, -tilt).turn, -part(tilt), &format!("{:?} {:?}: {} anticlockwise turns left", steering, turn, what));
+                assert!(s.dive <= ONE && at(0.0, tilt).turn <= ONE);
+            }
+            // the right edge 20° down, the face as at the base, turns right as well
+            let (r, a) = (reading(base, 0.0, Turn::Up), 20f64.to_radians());
+            let side = Reading { x: (-1000.0 * a.sin()).round() as i32, y: (r.y as f64 * a.cos()).round() as i32, z: (r.z as f64 * a.cos()).round() as i32 };
+            let s = tilt::stick(steering, side, Turn::Up).unwrap();
+            assert!(s.turn > part(20.0) / 2 && s.dive.abs() <= q!(0.012), "{:?}: the right edge down turns right: {:?}", steering, s);
+        }
+    }
+    assert_eq!(tilt::stick(Steering::Off, reading(45.0, 0.0, Turn::Up), Turn::Up), None, "off, no stick");
+    assert_eq!(tilt::stick(Steering::Forward, Reading { x: 50, y: 100, z: 150 }, Turn::Up), None, "under 0.3 g, no stick");
+    for s in Steering::ALL { assert_eq!(Steering::parse(s.name()), Some(s)); }
+    assert_eq!(Steering::parse("tilt"), None);
+    // eased over 150 ms: a quarter of the way each step of 50 ms
+    let mut p = Pilot { want: Stick { dive: ONE, turn: -ONE }, now: Stick::default() };
+    p.ease(50);
+    assert_eq!((p.now.dive, p.now.turn), (ONE / 4, -ONE / 4));
+    for _ in 0..40 { p.ease(50); }
+    assert!(p.now.dive > ONE - q!(0.01) && p.now.turn < -ONE + q!(0.01));
+}
+
+// A fish-eye reef stepped until a fish is followed.
+fn following(seed: u64) -> World {
+    let mut w = World::new(seed, Motion::FishEye, 3, 5).unwrap();
+    for _ in 0..400 { if w.follow.is_some() { break; } w.step(); }
+    assert!(w.follow.is_some(), "seed {}: a fish to follow", seed);
+    w
+}
+
+fn the_followed(w: &World) -> &Fish { w.fish.iter().find(|f| Some(f.id) == w.follow).unwrap() }
+
+#[test]
+fn the_fish_followed_goes_where_the_tilt_steers_it_within_its_bounds() {
+    for seed in [3u64, 17, 2026] {
+        // a turn to the right is a yaw falling, to the left rising
+        for (turn, sign) in [(ONE, -1i64), (-ONE, 1)] {
+            let mut w = following(seed);
+            w.steer(Some(Stick { dive: 0, turn }));
+            let mut swung = 0i64;
+            for _ in 0..60 { let before = the_followed(&w).yaw; w.step(); swung += turn_to(before, the_followed(&w).yaw) as i64; }
+            assert!(swung * sign > q!(0.15) as i64, "seed {}: turned {} in 3 s", seed, swung as f64 / 65536.0);
+            let others = w.fish.iter().filter(|f| Some(f.id) != w.follow && f.steer.is_some()).count();
+            assert_eq!(others, 0, "seed {}: the others swim by their rules", seed);
+            w.check().unwrap();
+        }
+        // diving down to the sand and no deeper, climbing to the water's top and no higher
+        let mut w = following(seed);
+        w.steer(Some(Stick { dive: ONE, turn: 0 }));
+        let mut lowest = F::MAX;
+        for _ in 0..600 { w.step(); lowest = lowest.min(the_followed(&w).pos.y); }
+        assert!(lowest >= PILOT_LOW - q!(0.12) && lowest < PILOT_LOW + q!(0.2), "seed {}: dived to {}", seed, lowest as f64 / 65536.0);
+        w.steer(Some(Stick { dive: -ONE, turn: 0 }));
+        let mut highest = F::MIN;
+        for _ in 0..600 { w.step(); highest = highest.max(the_followed(&w).pos.y); }
+        assert!(highest <= PILOT_HIGH + q!(0.12) && highest > PILOT_HIGH - q!(0.2), "seed {}: climbed to {}", seed, highest as f64 / 65536.0);
+        // headed straight across the reef, it turns back along the edge of its corridor
+        let id = w.follow.unwrap();
+        let f = w.fish.iter_mut().find(|f| f.id == id).unwrap();
+        (f.yaw, f.pitch) = (0, 0);
+        w.steer(Some(Stick::default()));
+        let mut widest = 0;
+        for _ in 0..1200 {
+            w.step();
+            let f = the_followed(&w);
+            widest = widest.max((f.pos.x - path_x(w.origin * SEG as i64 + f.pos.z as i64)).abs());
+        }
+        assert!(widest > FISH_CORRIDOR - q!(3.0) && widest <= FISH_CORRIDOR + q!(1.0), "seed {}: {} from the path", seed, widest as f64 / 65536.0);
+        // let go, it swims on by its rules
+        w.steer(None);
+        w.step();
+        assert_eq!(the_followed(&w).steer, None, "seed {}: let go", seed);
+        w.check().unwrap();
+    }
+}
+
 #[test]
 fn showcase_opens_and_closes_the_lens_with_the_camera() {
     let mut w = World::new(733, Motion::Showcase, 5, 5).unwrap();
@@ -1743,4 +1912,147 @@ fn showcase_opens_and_closes_the_lens_with_the_camera() {
         w.step();
     }
     panic!("no complete first-person handoff");
+}
+
+#[test]
+fn the_travel_camera_turns_rises_and_keeps_to_its_corridor() {
+    for seed in [5u64, 99] {
+        let mut w = World::new(seed, Motion::Travel, 3, 5).unwrap();
+        let path = |w: &World| path_x(w.cam.abs + q!(3.2) as i64);
+        w.steer(Some(Stick { dive: ONE, turn: ONE }));
+        for k in 0..900 {
+            w.step();
+            assert_eq!(w.cam.abs, schedule(w.cam.clock).0, "seed {}: the camera keeps its schedule", seed);
+            let e = w.eye;
+            assert!((e.at.x - path(&w)).abs() <= CAMERA_CORRIDOR && e.at.y >= PILOT_LOW && e.at.y <= PILOT_HIGH, "seed {} step {}: {:?}", seed, k, e);
+            assert!(turn_to(ONE / 4, e.yaw).abs() <= CAMERA_TURN);
+        }
+        // turned fully right, it went right across the reef to its corridor's edge, and down to the sand
+        let e = w.eye;
+        assert_eq!((turn_to(ONE / 4, e.yaw), w.cam.side), (-CAMERA_TURN, CAMERA_CORRIDOR), "seed {}", seed);
+        assert_eq!(e.at.y, PILOT_LOW);
+        assert!(e.pitch < 0, "diving, it looks down");
+        // the other way, and up
+        w.steer(Some(Stick { dive: -ONE, turn: -ONE }));
+        for _ in 0..1200 { w.step(); }
+        assert_eq!((turn_to(ONE / 4, w.eye.yaw), w.cam.side, w.eye.at.y), (CAMERA_TURN, -CAMERA_CORRIDOR, PILOT_HIGH), "seed {}", seed);
+        // let go, back on the reef's path in a few seconds, level again
+        w.steer(None);
+        for _ in 0..200 { w.step(); }
+        assert_eq!((w.cam.turn, w.cam.side, w.cam.lift, w.cam.tip, w.eye.yaw, w.eye.pitch), (0, 0, 0, 0, ONE / 4, 0), "seed {}", seed);
+        w.check().unwrap();
+    }
+}
+
+// A morsel here in the window and its place: the first in front of `at` within `within`.
+fn a_morsel(w: &World) -> (usize, usize) {
+    for (i, s) in w.segs.iter().enumerate() {
+        for k in 0..s.nfood { if s.food[k].here() { return (i, k); } }
+    }
+    panic!("no morsel in the window");
+}
+
+// The morsel moved so that at the next step it is at `to`.
+fn put_morsel(w: &mut World, (i, k): (usize, usize), to: V3) {
+    let t = w.time() + q!(0.05);
+    let m = &mut w.segs[i].food[k];
+    m.home = m.home.add(to.sub(m.at(t)));
+}
+
+#[test]
+fn a_shrimp_reached_by_the_steered_fish_or_the_camera_is_eaten_once_and_counted() {
+    // the fish followed, its mouth at a morsel
+    let mut w = following(41);
+    w.steer(Some(Stick::default()));
+    w.step();
+    let (before, at) = (w.eaten, a_morsel(&w));
+    let f = the_followed(&w);
+    let mouth = f.mouth().add(f.heading().scale(mul(mul(f.speed, f.length), q!(0.05))));
+    put_morsel(&mut w, at, mouth);
+    w.step();
+    assert_eq!((w.caught, w.eaten), (1, before + 1), "the fish steered ate it");
+    assert!(!w.segs[at.0].food[at.1].here(), "and it is gone");
+    for _ in 0..20 { w.step(); }
+    assert_eq!(w.caught, 1, "eaten once");
+    // the travel camera, resting at an anemone, its eye at a morsel
+    let mut w = World::new(41, Motion::Travel, 3, 5).unwrap();
+    w.steer(Some(Stick::default()));
+    while w.cam.speed > 0 || w.cam.turn != 0 { w.step(); }
+    let at = a_morsel(&w);
+    let eye = w.eye.at;
+    put_morsel(&mut w, at, eye.add(V3::new(q!(0.1), 0, q!(0.1))));
+    w.step();
+    assert_eq!(w.caught, 1, "the camera ate it");
+    for _ in 0..20 { w.step(); }
+    assert_eq!(w.caught, 1, "eaten once");
+    // not steered, the camera eats nothing
+    let mut w = World::new(41, Motion::Travel, 3, 5).unwrap();
+    while w.cam.speed > 0 { w.step(); }
+    let (at, eye) = (a_morsel(&w), w.eye.at);
+    put_morsel(&mut w, at, eye);
+    w.step();
+    assert_eq!(w.caught, 0, "a camera not steered eats nothing");
+}
+
+fn an_aquarium(motion: Motion, steer: Steering) -> Aquarium {
+    Aquarium::new(Settings { motion, seed: Some(77), steer, ..Settings::default() }, 77, 100, 30).unwrap()
+}
+
+#[test]
+fn the_same_tilts_give_the_same_frames_and_off_nothing_changes() {
+    let tilts = |a: &mut Aquarium, wheel: f64| for k in 0..200 {
+        if k % 3 == 0 { a.sense(reading(45.0 + (k as f64 / 7.0).sin() * 20.0, wheel, Turn::Up), Turn::Up); }
+        a.advance(50);
+    };
+    for motion in [Motion::FishEye, Motion::Travel] {
+        let (mut a, mut b, mut c) = (an_aquarium(motion, Steering::Forward), an_aquarium(motion, Steering::Forward), an_aquarium(motion, Steering::Forward));
+        tilts(&mut a, 15.0);
+        tilts(&mut b, 15.0);
+        tilts(&mut c, -15.0);
+        assert_eq!(a.digest(), b.digest(), "{:?}: the same tilts, the same scene", motion);
+        assert_ne!(a.digest(), c.digest(), "{:?}: other tilts, another scene", motion);
+        assert_eq!(a.tilt_state(), TiltState::Steering);
+        // off, the readings change nothing; asked for with no sensor, nothing is steered either
+        let (mut off, mut none, mut quiet) = (an_aquarium(motion, Steering::Off), an_aquarium(motion, Steering::Off), an_aquarium(motion, Steering::Forward));
+        tilts(&mut off, 15.0);
+        for _ in 0..200 { none.advance(50); quiet.advance(50); }
+        assert_eq!(off.digest(), none.digest(), "{:?}: off, the tilt changes nothing", motion);
+        assert_eq!(quiet.digest(), none.digest(), "{:?}: no sensor, nothing steered", motion);
+        assert_eq!((off.tilt_state(), quiet.tilt_state()), (TiltState::Off, TiltState::NoSensor));
+        assert!(off.world().pilot.is_none() && quiet.world().pilot.is_none());
+    }
+    // a second with no reading: level, and said
+    let mut a = an_aquarium(Motion::FishEye, Steering::Back);
+    a.sense(reading(-45.0 + 25.0, 20.0, Turn::Left), Turn::Left);
+    a.advance(50);
+    assert!(a.world().pilot.unwrap().want.dive > q!(0.7));
+    for _ in 0..21 { a.advance(50); }
+    assert_eq!((a.tilt_state(), a.world().pilot.unwrap().want), (TiltState::Quiet, Stick::default()));
+}
+
+#[test]
+fn the_shrimp_eaten_are_counted_at_the_top_right_from_the_first_and_again_from_none() {
+    let mut a = an_aquarium(Motion::Travel, Steering::Forward);
+    a.corner = Some((99, 1));
+    let row = |a: &mut Aquarium| { let g = a.render(); (0..g.cols).map(|c| g.cells[g.cols + c].ch as char).collect::<String>() };
+    // down among the shrimp, then across the reef one way and the other until the camera eats one
+    let mut k = 0;
+    while a.caught() == 0 && k < 24_000 {
+        let (pitch, wheel) = if k < 25 { (75.0, 0.0) } else { (45.0, if (k / 80) % 2 == 0 { 30.0 } else { -30.0 }) };
+        a.sense(reading(pitch, wheel, Turn::Up), Turn::Up);
+        a.advance(50);
+        if a.caught() == 0 { assert!(!row(&mut a).contains("@))<"), "step {}: none eaten, no count", k); }
+        k += 1;
+    }
+    assert_eq!(a.caught(), 1, "a shrimp eaten in {} s", k / 20);
+    let shown = row(&mut a);
+    assert!(shown[..99].ends_with(" @))< 1 "), "the count at the top right: {:?}", shown);
+    // off: no count; on again: from none
+    let mut s = a.settings;
+    s.steer = Steering::Off;
+    assert!(a.configure(s));
+    assert!(!row(&mut a).contains("@))<"), "off, no count");
+    s.steer = Steering::Back;
+    assert!(a.configure(s));
+    assert_eq!(a.caught(), 0, "on again, from none");
 }
