@@ -172,3 +172,63 @@ The 8-bit test fails. The FP16 target (≤ 0.01) stays open.
 - descriptor experiments that change one stride field at a time.
 
 The 8-bit test fails, and FP16 stays open.
+
+## Before the fourth boot, 2026-12-16: the silence explained, the sources read, the experiments built
+
+**Why the third boot's service went silent: logd's rate limit, not a fault.**
+
+- logd keeps at most 64 records a second from one sender (`RATE` in `logd/src/ring.rs`). It says how many it refused only in front of that sender's next record.
+- The third boot's log holds exactly 64 records from `a733_npu`. The service wrote the rest within the same second and then went quiet. So the refused count never appeared, and the service had not stopped.
+- The service now waits 25 ms after each record. Each line now fits a 200-byte record with its prefix, which the host test checks. Dumps are 64 bytes a line.
+
+**The third boot's rows, read again offline (this board, this build only):**
+
+- The 128-byte "rows" are four 32-byte image rows.
+  - Output channel c's row y lies at 32·(y + c), so the output planes are one row apart.
+  - The 1088 written bytes are 34 such rows.
+- Channel 1's group is the bitwise OR of channel 0's row 4b+1 and channel 1's row 4b: 256 of 256 outputs.
+- The 64 bytes past row 31 (0x400–0x43f) are still not explained.
+
+**Which source settled the layout fields: none so far.** The two steps were taken in this order.
+
+1. **Fully open sources.** None of these names a layout field other than those of the ported v8 descriptor:
+   - Mesa main after 5ebfd870 (the etnaviv ML files);
+   - the etnaviv kernel driver;
+   - the hwdb row for customer 0x1000003b;
+   - the i.MX 8M Plus and Amlogic paths, which use the same descriptor.
+2. **The graph ACUITY compiled for our own model.**
+   - **Permission.** The maintainer's word of 2026-12-16: «это не совсем обратная разработка, так что я не вижу большой проблемы. Но сначала посмотри в совсем открытых источниках».
+   - **What was read.** Facts only, from the 1024-point graph of 2026-12-10 (ACUITY 6.30.22, `--dtype float`, FP16 graph I/O). Register names come from Mesa's `state_3d.xml.h`.
+   - **What its command stream does:**
+     - writes `CL_KICKER` (0x00920) with 0xbadabeeb twice;
+     - writes `PS_INST_ADDR` (0x01028);
+     - loads shader uniforms at `SH_HALTI5_UNIFORMS` (0x36000 on).
+   - **What it never writes:** `PS_NN_INST_ADDR` (0x010a0) or `PS_TP_INST_ADDR` (0x010b8).
+   - **So:** ACUITY ran this FP16 graph as two shader dispatches, not as an NN job. The graph holds no NN descriptor, and this step settles no field.
+   - Nothing from the graph, ACUITY or its output is in the repository. The job builder stays Mesa's port.
+
+**The fourth boot measures the fields instead** (bench only; 178-DRV-0155 for the builder).
+
+- **The pool** grows to 64 KiB:
+  - commands;
+  - descriptor at +0x1000;
+  - coefficients at +0x2000;
+  - an 8 KiB input region at +0x4000;
+  - an 8 KiB output region at +0x6000;
+  - a guard to the end.
+  
+  Before each job the output region and the guard are filled with 0xff. Bytes written into the guard or the input are reported.
+- **The first job** runs as before. Its rows are scored against the third boot's fit, and its written bytes are dumped.
+- **The probes** run as before: bias, one weight, four channels.
+- **Seven configurations**, each changing one field of Mesa's descriptor: the baseline, out y stride 64, out x stride 64, in y stride 64, in x stride 64, tile height 2, tile height 1.
+- **Three identity jobs per configuration**, one per channel:
+  - Channel c passes input plane c through unchanged. The other two channels write the tags 240 + c'.
+  - Every input byte names its 32-byte granule, so each output row shows where it was written and where it was read from.
+  - Each job is logged against two predictions: Mesa's reading of the fields, and the third boot's fit.
+- **The affine job, adapted.** Where a configuration shows three whole planes that do not overlap, the affine job runs with that configuration. Its inputs are placed where the planes were read, its outputs are taken where they were written, and the result is checked against the bounds.
+- **Then** the forced timeout, the reset and the rerun.
+
+**Host tests.**
+
+- `tests/a733_npu_first_host.rs` has 7 tests. The model core reads the fields either as Mesa does or as the third boot showed. The first reading passes every check and every adapted job. The second is recognised, and nothing is adapted.
+- `tests/a733_npu_job_host.rs` (7) still matches Mesa's golden bytes.
