@@ -31,7 +31,8 @@ fn check(ep: Endpoint) -> Option<&'static str> {
     let mut params = [0u8; 9 + 12];
     params[..9].copy_from_slice(&a.weights);
     for (o, b) in a.bias.iter().enumerate() { params[9 + 4 * o..13 + 4 * o].copy_from_slice(&b.to_le_bytes()); }
-    let status = npu::status(ep).ok()?;
+    // The seventh board run's first call failed when the service began to serve: each call's error is logged.
+    let status = match npu::status(ep) { Ok(s) => s, Err(e) => { mind::println!("[NPU_CLIENT] STATUS CALL: {:?}", e); return None } };
     mind::println!("[NPU_CLIENT] STATUS: MODEL {:#x} CUSTOMER {:#x}, LOADED {}, RUNS {}, RESETS {}", status.model, status.customer, status.loaded, status.runs, status.resets);
     let loaded = npu::load(ep, &npu::Job { layers: List::from_slice(&[layer])?, parameters: List::from_slice(&params)? }).ok()?;
     mind::println!("[NPU_CLIENT] LOAD: {:?}", loaded);
@@ -52,7 +53,7 @@ fn check(ep: Endpoint) -> Option<&'static str> {
         for k in 0..3 {
             let x: [i64; 3] = core::array::from_fn(|j| input[j * plane + i] as i64 - c.input.zero as i64);
             let acc: i64 = (0..3).map(|j| x[j] * (c.weights[3 * k + j] as i64 - c.weight.zero as i64)).sum::<i64>() + c.bias[k] as i64;
-            let sim = (job::libm_round(acc as f64 * c.conv_scale() as f64) + c.output.zero as f64).clamp(0.0, 255.0) as u8;
+            let sim = (job::round_half_even(acc as f64 * c.conv_scale() as f64) + c.output.zero as f64).clamp(0.0, 255.0) as u8;
             let got = out.get(k * plane + i).copied().unwrap_or(0);
             exact += (got == sim) as usize;
             to_f64 = to_f64.max((job::dequantize(got, c.output) - f[k]).abs());
