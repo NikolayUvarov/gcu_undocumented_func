@@ -107,27 +107,6 @@ MacBook/Ryzen evidence and the deferred ARM gate remain open.
    - `SLOT_PARSE`;
    - a server-role client of `tls` in `SLOT_TLS` (without `BADGE_TLS_NO_DEVICE`, as `httpd` has it, so `keystore` signs TLS 1.3 server handshakes without `msgd` holding the device private key).
 
-## A733 SDIO in init for DRV-0141 (MOB, 2026-12-13)
-
-**For:** [205-DRV-0141](205-DRV-0141-the-a733s-aic8800-wi-fi.md) and [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) · **Roadmap:** D, H / 205 · **Constitution:** MC-1.5, MC-3.1, MC-12.1
-
-Please number or delegate to MOB the init side of the AIC8800D80 transport.
-Grant only the separate SDC1 page at 0x04021000, with SPI 162 only after
-its wakeupgen path is supported. The initial PIO probe can poll. Do not
-offer a block endpoint. Preserve SDC0 at 0x04020000 and SDC2 at 0x04022000.
-Keep power, pins and CCU with init. Require a validated 1.8 V supply and
-SDIO pin state before any transaction. Wi-Fi and Bluetooth share BLDO5
-and CLDO1. The GPIO parent is R_PIO at 0x07025000, whose bank 1
-is [PM](https://github.com/orangepi-xunlong/linux-orangepi/blob/3de7a14a69f9e1fcbfec914c972a5398f0abd6d9/bsp/drivers/pinctrl/pinctrl-sun60iw2-r.c#L152).
-PM1 controls Wi-Fi, PM0 is host wake, PM2 is Bluetooth reset. The live
-Linux GPIO numbers were 385, 384 and 386 respectively.
-No rail cycling while Bluetooth is active. On refusal leave the console,
-SD and Ethernet working. MOB supplies the binding and controller model.
-
-For the already numbered [178-KRN-0341](178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md),
-please review [the proposed accelerator boundary](178-DRV-0139-the-a733s-viplite-npu-behind-178s-interface.md#proposed-split-for-review-2026-12-13),
-especially isolation assumptions and quarantine after an unconfirmed DMA stop.
-
 ## `mcopy` hangs forever on `/dev/tty` when copying to an existing Unix file in `qemu_smoke.py` (MOB, 2026-12-14)
 
 **For:** CI / `tests/qemu_smoke.py` · **Roadmap:** A, II · **Constitution:** MC-12.1
@@ -162,49 +141,3 @@ Coordinate the presence contract with DRV. Keep the firmware framebuffer under i
 Follow-up to [174-KRN-0038](../issues-done/174-KRN-0038-hardware-report.done), MC-12.1 and MC-12.3. [After boot 154](../issues-audit/2026-12-14-ryzen-hardware-audit.md#usb-log-baseline-before-reuse) the log volume held 50 boot logs but 118 hardware reports, 68 older than the retention window. `init/src/hardware.rs::this_boot` finds the maximum boot number across pages, yet remembers only the first 16 hardware report numbers for removal. VFS lists in FAT directory order. Recent entries in those slots can hide expired ones indefinitely. Removal errors are ignored. The actual slot order and past removal results on this disk were not recorded.
 
 Please cover a FAT fixture with recent reports first and expired ones on later pages. Reclaim expired reports across pages without skipping entries after deletion or removing current and unrelated files. Handle partial listing and failed removal explicitly. Keep the lookup of the current boot number reliable even if cleanup fails.
-
-## A pointer's pixel in a pixel window (APP's, 2026-12-16, for 205-APP-0194)
-
-For [205-APP-0194](205-APP-0194-a-pixel-window-for-the-recorder.md) (the pixel window example for the A733's recorder) and `window.wit` 1.0, MC-12.4 and MC-12.3. `mind::window::pointer_at` says a window's pointer event gives the cell of the window's content, and `wm` gives a cell for pixel windows too (`wm/src/desk.rs`, `to_window`). A pixel window cannot turn that cell into its pixel: it does not know the size of `wm`'s cell, which is 8 × 16 at a scale of 100 % and larger at other scales (000-APP-0061). `pixwin` puts its marker at the cell's middle for 8 × 16 cells and says so in [docs/api/pixel-window.md](../docs/api/pixel-window.md). A port that takes taps on its picture (to focus a camera, say) needs the pixel.
-
-Please choose one of these, as a new version of the surface's layout with its explicit transition (MC-12.4):
-
-- the manager writes its cell's size, in pixels, into a field of the surface's header that the program reads; or
-- in a pixel window the event's position is a pixel of the content, and a text window keeps cells.
-
-APP then changes `wm` to fill the field or to give pixels, and `pixwin` to use them, with a check in `wm_suite` at a scale other than 100 %. The layout is in `libmind/src/window.rs`, the core of `libmind`.
-
-## POCO panel sleep state (MOB, 2026-12-16)
-
-For [100005-MOB-0071](100005-MOB-0071-poco-screen-sleep-and-touch.md), please review a POCO bench extension to 100005-KRN-0385. The board profile supplies conservative native insets. Only the DSI-equipped pmic_keys may report the last successful brightness command through a dedicated compositor badge. The desktop needs read access to the state to freeze the reef across sleep. No new system calls. Version the display interface and test bad badges, restart and wake paths.
-
-## Even letters at a scale that is not whole (APP's, 2026-12-16, for 100005-APP-0204)
-
-For [100005-APP-0204](100005-APP-0204-wms-scale-on-a-phone.md), the maintainer's report on POCO release 21 ([100005-MOB-0071](100005-MOB-0071-poco-screen-sleep-and-touch.md)), MC-5.5. At 150 % `wm`'s letters are uneven: `Screen::glyph_cell` (`libmind/src/gfx.rs`) stretches the 8 × 16 font to a 12 × 24 cell by the nearest pixel, so every other column and row is doubled and a one-pixel stroke comes out one or two pixels wide. `tui`'s `Terminal` (`libmind/src/tui/term.rs`) calls it for every cell, so `wm` cannot draw its letters otherwise.
-
-Please make `glyph_cell` blend by coverage when the cell is not a whole multiple of 8 × 16:
-- each pixel of the cell covers at most two of the font's columns and two of its rows (the cell is never smaller than the font);
-- its colour is the letter's colour and the background mixed by the lit share of that area, channel by channel;
-- the weights for a cell size can be worked out once, as one table of columns and one of rows.
-
-A whole multiple (8 × 16, 16 × 32, …) stays an exact copy, and `background: None` keeps drawing only lit pixels (those more than half covered). APP checks it in `wm` at 150 % in QEMU and on the phone through MOB.
-
-## Leases of a killed owner (APP's, 2026-12-16, for 205-APP-0195)
-
-For [205-APP-0195](205-APP-0195-the-native-recorders-integration-checks.md), step 2 (memory lent between two programs, for the A733 recorder's port), MC-3.3 and MC-12.3.
-
-APP's example `lend` (on `claude/wizardly-franklin-kec1a9`, not landed yet) does the following:
-- the owner shares 64 KiB (`mem::Pages::share`);
-- it lends a read-only child (`ipc::mint(shared, CAP_READ, …)`) to a program it started;
-- it takes the child back with `ipc::revoke`, after which the borrower's slot is empty and its range reads zeros (ABI 17);
-- it lends the pages again and is killed by the shell's `kill`.
-
-The borrower then sees `Peer` on its next call. Its slot still holds the lease, and its mapping still reads the owner's last bytes. This was observed in QEMU (TCG) on x86-64 with 4 CPUs.
-
-So a kill takes back nothing that an owner lent, and an owner cannot take its pages back itself, since a kill gives it no notice.
-
-Please say which rule the kernel means, in `docs/api` (Memory or Capabilities):
-- **lent pages outlive their owner** until every holder drops them (as today); or
-- **a dead task's derived memory capabilities are revoked**, so its borrowers get zeroed pages, as `CAP_REVOKE` gives them.
-
-If it is the second, it is a kernel change with its ABI note. Until then, APP's QEMU check (`lend_check` in the shell suite) asserts what happens today, so that a change shows. [docs/api/native-port.md](../docs/api/native-port.md) on the branch states it as observed, not as a guarantee.
