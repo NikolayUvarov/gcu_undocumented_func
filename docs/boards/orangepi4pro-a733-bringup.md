@@ -231,6 +231,10 @@ The Linux reference had VIPcore bound to 0x03600000, the GPU at
 ALSA listed HDMI and I2S4 with ES8389 at I2C7 address 0x10.
 Enumeration alone does not qualify media or acceleration under MIND.
 
+### First native NVMe read, 2026-12-16
+
+MIND's loader shut the SSD down (CC.SHN, 26 ms) and disabled it (CC.EN, 8 ms) before the handover (205-PRT-0023). The kernel then found it idle, granted it, and took back the firmware's 72800 KiB of boot-services memory (205-KRN-0375). `nvme` started read-only by init's word (205-KRN-0350). It identified HYV128X3(XT), firmware VC400618, 250069680 sectors, and read sectors 0–2047 with SHA-256 `ac459828…`, equal to Linux's. Partition 1's first MiB was equal as well, apart from Linux's one-byte mounted flag. No write was sent. The run was one one-shot boot; the return went over the effector485 cable, and the original MIND image was restored. No SSD-removed boot and no NVMe restart were tested.
+
 ### Next native read
 
 Agree on the shutdown of enabled firmware queues with KRN and PRT before
