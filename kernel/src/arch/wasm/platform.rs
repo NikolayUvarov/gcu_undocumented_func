@@ -9,6 +9,7 @@ pub fn node_line(line: u32) -> bool { (line as usize) < super::context::MSI_FIRS
 pub fn dma_coherent() -> bool { true }
 pub fn console() -> usize { 0 }
 pub fn console_line() -> Option<usize> { Some(super::serial::LINE) }
+pub fn second_line() -> Option<usize> { None } // no second console channel (100004-KRN-0378)
 pub fn irq(_line: usize) -> bool { false }
 pub unsafe fn board_from_tree(_address: u64) -> bool { true }
 pub fn reserved(_each: impl FnMut(u64, u64)) {}

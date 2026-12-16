@@ -1,6 +1,6 @@
 # 100005-KRN-0382 — A key code for a device's menu key: `KEY_MENU`
 
-**Type:** system-call ABI (key codes), `libmind` · **Owner:** `KRN` · **Priority:** P2 · **Status:** open · **Blocked by:** — · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-12.4, MC-12.7
+**Type:** system-call ABI (key codes), `libmind` · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress · **Blocked by:** — · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-12.4, MC-12.7
 
 ## Problem
 
@@ -21,11 +21,15 @@ MOB's request of 2026-12-13 (`KRN/2026-12-13T1425Z-MOB-a-menu-key-code-for-the-p
 
 ## Acceptance criteria
 
-- [ ] A host test in `tests/keys_host.rs`:
+- [x] A host test in `tests/keys_host.rs` (`the_menu_key_is_a_code_of_its_own`):
   - `KEY_MENU` is 37, the code after `KEY_MUTE`;
   - it is no other key's or the pointer's;
   - it is an event word's key, named `Code::Menu`.
-- [ ] `ABI_VERSION` 47 and `docs/api/README.md` name it.
+- [x] `ABI_VERSION` 47 and `docs/api/README.md` name it.
+
+## Progress
+
+2026-12-13, KRN: made on `claude/100004-KRN-0378-uart1-second-console`, in ABI 47 with 100004-KRN-0378; it closes once that branch lands.
 
 ## Related
 
