@@ -5,7 +5,12 @@ console with no wm running. Use one screen. The diagnostic temporarily
 draws on its entire pixel surface without applying text scale or safe
 insets. It leaves settings and the compositor's indicators alone.
 
-An unattended run shows each page for eight seconds, twice. Tap and release
+The check takes over wm's event loop. While it runs, the desktop pauses
+drawing, sensor and battery updates, and replies to requests for windows.
+Finish or exit the check before starting another application. The screen
+lease, generation and panel power are still checked.
+
+An unattended run shows all ten pages for eight seconds each, twice. Tap and release
 to advance and hold the new page for up to a minute. Tap on the last page
 or press Escape to resume the desk. Rotation of the lent desk or turning
 the panel off ends the measurement. For the enrolled POCO bench only,
