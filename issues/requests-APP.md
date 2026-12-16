@@ -385,3 +385,7 @@ Taken into [100005-APP-0197](100005-APP-0197-wms-touch-mode.md), plan item 5, on
 For [100005-MOB-0071](100005-MOB-0071-poco-screen-sleep-and-touch.md), the maintainer has only the panel on the POCO. Please extend [100005-APP-0197](100005-APP-0197-wms-touch-mode.md), item 5. In addition to showing the keyboard when a field asks, make a visible, reachable keyboard control available by touch even when no such request arrives. Offer Hide directly on the keyboard and a way to reopen it without physical keys. A manual dismissal must stick while editing the same field. Neither opening nor hiding submits, clicks through, changes focus, loses the caret or discards text.
 
 Cover the shell, Run and the [new request form](100003-APP-0202-improve-on-a-phones-live-boot.md). Keep controls clear of the cutout and corners. Keep the edited line visible. Test both orientations, 100%, 150%, 200%, rotating with the panel open, and cancellation if the target disappears during a press. Verify Russian, English, digits, punctuation, Backspace, Space and Enter in a touch-only loop. Preserve hardware input and the ordinary desktop. MOB will supply a POCO bench exercise for review. APP keeps the production wm change.
+
+## POCO power off (MOB, 2026-12-16)
+
+For [100005-MOB-0072](100005-MOB-0072-poco-power-off.md), please review the phone bench route for menu and shell shutdown including force and the release of the confirming button. All paths must prepare the PMIC before stopping its service. Please number the production shell work.
