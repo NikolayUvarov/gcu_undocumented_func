@@ -253,6 +253,8 @@ settings changes. MOB supplies local commands and measurement checks.
 
 ## POCO operation journal after cable staging
 
+**Taken by EFF, 2026-12-16:** [801-EFF-0048](801-EFF-0048-health-says-the-journal-cannot-be-written.md): the health check answered in that mode too, naming the failing step.
+
 For [100005-MOB-0077](100005-MOB-0077-panel-grid.md), 2026-12-16.
 See [801-EFF-0032](801-EFF-0032-a-failed-journal-or-audit-write-never-stops-the-command-path.md).
 The enrolled handset returned to the desktop after direct staging. The
