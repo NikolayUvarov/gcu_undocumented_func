@@ -574,3 +574,32 @@ The bounds were 0.0235 and 0.039, declared in 178-MOB-0024 before any run. The o
   - **Guess, not yet tested:** a stack overflow. Serving holds on the stack a decoded request (a 12 KiB job), its private copy, the service's own state of about 13 KiB and an 8 KiB output buffer, against the default stack of 64 KiB.
   - The service now asks for 256 KiB (`-zstack-size`, its own `.cargo/config.toml`); not yet built.
   - This is our service's own fault, not the kernel's or `wire`'s, so nothing goes to KRN.
+
+## Eleventh boot, 2026-12-16 16:04 UTC: the client works through npu.wit; int16 bias and kernel probes
+
+**Configuration:**
+
+- Orange Pi 4 Pro (A733), warm reboot, the firmware's clocks, not a trial, `npu-job`, polled, MMU off;
+- bench 667b74941 (this branch's a256 KiB stack through the linker script's PT_GNU_STACK);
+- seeded ISO `15799c64…`;
+- cable log `cable-log-11.txt`, SHA-256 `464e996090ad1e7b7e7f60083c8f43b6258123435684b86e6369bbd8a5dbf6d6`.
+
+**Lock and restore:**
+
+- The lock was held from 16:03:51 to 16:07:55 UTC.
+- After the run, the original p3 image, the GPT and the EFI files were verified, UOVNEXT.BIN was clear, and the demo services were active.
+
+**Results** (for this board and configuration only):
+
+- **The stack was the cause.**
+  - `-zstack-size` had given the service no PT_GNU_STACK at all (`readelf`), so the first image of this round was not booted.
+  - With the linker script's 256 KiB `.stack`, the client completed through `mind:npu 1.0`: status; load of the affine job; submit; wait (528 µs); read of 3072 bytes, exact 3072/3072 against the integer simulation and 0.01601 from float64; then `not-found` for another run and `malformed` for a short input.
+  - The client's line: "TEST COMPLETE: PASS".
+  - Each request was answered `Ok`.
+- **The shapes:** 13 of 13 exact again.
+- **int16, channel 1's bias** (data type 4): 1, 16 and 128 written at +8 all drove channel 1 to 32767.
+  - So the word at +8 is not channel 1's bias in units: even 1 there is huge.
+  - **Guess:** channel 1's bias field begins two bytes earlier (byte 6) and is wider than 32 bits, so +8 lands at its bit 16 or above.
+- **int16, kernel type 4:**
+  - Channel 1 came back as (input − 128) × w × 0.5: w 1 → 2436 for 5000, w 2 → 4872, w 0 → 0. So with kernel type 4 channel 1 reads the 8-bit weight as it is, and still without its bias.
+  - Channel 0 saturated at 32767 for every w.
