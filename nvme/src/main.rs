@@ -181,7 +181,8 @@ impl Nvme {
         let (per_sector, mut shown) = (512 / size, 0);
         for index in 0..count.min(128) as usize {
             if shown == 4 { break; }
-            if index % per_sector == 0 && !self.transfer(OP_READ, entries + (index / per_sector) as u64, 1) { return; }
+            // Read again for each entry: a partition's reads below reuse the same buffer (the board's trial of 2026-12-16).
+            if !self.transfer(OP_READ, entries + (index / per_sector) as u64, 1) { return; }
             let entry = &self.dma.bytes(DATA, 512)[index % per_sector * size..][..size];
             if entry[..16].iter().all(|&b| b == 0) { continue; }
             let (first, last) = (word(entry, 32, 8), word(entry, 40, 8));
