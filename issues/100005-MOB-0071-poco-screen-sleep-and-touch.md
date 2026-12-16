@@ -1,6 +1,6 @@
 # 100005-MOB-0071 — POCO C40 display sleep and a touch desktop
 
-**Type:** phone integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-16) · **Blocked by:** [APP keyboard](requests-APP.md#a-keyboard-one-can-both-open-and-dismiss-by-touch-mob-2026-12-16), [KRN](requests-KRN.md) and [APP](100005-APP-0205-the-aquarium-sleeps-while-the-screen-is-off.md) integration review, phone run after presentation · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1, MC-12.3, MC-12.4
+**Type:** phone integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-16) · **Blocked by:** [APP menu arrows](requests-APP.md#menu-arrows-on-the-screen-keyboard-mob-2026-12-16), [APP keyboard](requests-APP.md#a-keyboard-one-can-both-open-and-dismiss-by-touch-mob-2026-12-16), [KRN](requests-KRN.md) and [APP](100005-APP-0205-the-aquarium-sleeps-while-the-screen-is-off.md) integration review, phone run after presentation · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -14,6 +14,8 @@ On signed POCO release 21, a short Power press outside the menu sends DCS bright
 4. Check the installed improve client and the path to a new request without sending an actual ticket.
 
 ## Acceptance criteria
+
+- [ ] Navigate the top menu and launcher with four on-screen direction keys and Enter, without a physical keyboard. Check that the selected item stays visible, only one action fires and Hide retains the selection in both orientations. [APP menu arrows](requests-APP.md#menu-arrows-on-the-screen-keyboard-mob-2026-12-16).
 
 - [ ] Touch only, no hardware keyboard. Open the keyboard explicitly, type into the focused field, hide it and reopen it without submitting, losing focus or changing the draft. Repeat in both orientations and in the improvement form. [APP request](requests-APP.md#a-keyboard-one-can-both-open-and-dismiss-by-touch-mob-2026-12-16), [100005-APP-0197](100005-APP-0197-wms-touch-mode.md) item 5.
 
@@ -61,3 +63,24 @@ Bench acc78b73b on codex/100005-MOB-0071-poco-keyboard reached fast-test in e01f
 ## POCO C40 slot A, 2026-12-16
 
 The signed release 28 (7afb33948) uses normal wm settings with a first-run phone default. The screen showed the launcher and keyboard controls. After USB returned, the trial boot recorded A confirmed at sequence 65 with B27 retained. The current log establishes the activation of the new slot. It cannot exclude a separate reset in an earlier session. AArch64 normal ran on four QEMU CPUs. A separate AAVMF test returned to 27 on an unconfirmed trial and on a modified component. That rollback was in emulation. Physical taps to dismiss Run, touch access to the last aquarium rows and sleep with steering remain to be checked.
+
+## Direction keys, 2026-12-16
+
+The signed 28 keyboard has Left and Right and ignores the two program
+menus. On the integrated branch the phone overlay runs only in the
+touch-test fixture with production touch disabled. Keep that separation.
+
+- MOB commit `7dded2a3c` entered fast-test through `b2ba66d27`. The x86-64
+  touch-test build succeeded. On the MOB branch five POCO host tests and
+  88 wm host tests passed. The fixture draws four distinct keys, sends
+  ordinary direction events with no text and accepts the top menu and
+  launcher. The tests navigate into Files, change selection, return,
+  hide and reopen the keyboard and launch a program with Enter. The
+  glyphs and hit regions were checked at three scales and four turns.
+- A separate host probe of wm's own keyboard at the same commit found
+  no direction events in the Latin, Cyrillic, digit or sign layouts.
+  The keyboard icon could not open the panel while retaining either
+  menu. Both results reproduced with the POCO portrait and landscape
+  grids at 100%, 150% and 200%. APP was notified in `eead216bf`.
+- Keep the [production request](requests-APP.md#menu-arrows-on-the-screen-keyboard-mob-2026-12-16)
+  and physical checks open. No phone update was performed for this run.
