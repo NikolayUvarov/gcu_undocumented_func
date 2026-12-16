@@ -1,6 +1,6 @@
 # 177-APP-0192 — `wm`'s desk follows a screen that goes and comes back
 
-**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (2026-12-16) · **Blocked by:** the display path's report of a screen removed and returned (DRV and KRN, asked by MOB; the upstream event is missing today) · **Asked by:** MOB, for the maintainer (`requests-APP.md`, "Ryzen desktop resize", 2026-12-14) · **Roadmap:** H / 177, 213 · **Constitution:** MC-12.1, MC-12.3
+**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (2026-12-16) · **Blocked by:** the display path's report of a screen removed and returned (KRN and DRV: [requests-KRN.md, "Ryzen desktop generation"](requests-KRN.md#ryzen-desktop-generation-mob-2026-12-14), MOB's; the upstream event is missing today) · **Asked by:** MOB, for the maintainer (`requests-APP.md`, "Ryzen desktop resize", 2026-12-14) · **Roadmap:** H / 177, 213 · **Constitution:** MC-12.1, MC-12.3
 
 ## Problem
 
