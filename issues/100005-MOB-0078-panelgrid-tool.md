@@ -1,6 +1,6 @@
 # 100005-MOB-0078 — Standalone panelgrid with live controls on phones and monitors
 
-**Type:** diagnostic application and bench integration · **Owner:** MOB (patterns and measurements), APP (application and display handoff requested) · **Priority:** P1 · **Status:** planned (2026-12-16) · **Blocked by:** [APP](requests-APP.md#standalone-panelgrid-and-display-handoff) for the application, [EFF](requests-EFF.md#panelgrid-bench-controls) for remote control · **Roadmap:** H / 100005, G · **Constitution:** MC-3.11, MC-12.1, MC-12.3, MC-12.4
+**Type:** diagnostic application and bench integration · **Owner:** MOB (patterns and measurements), APP (application), EFF (remote control) · **Priority:** P1 · **Status:** split agreed (2026-12-17) · **Blocked by:** 100005-APP-0213, [100005-KRN-0413](100005-KRN-0413-one-screens-whole-raster-for-a-pixel-window.md), 100005-EFF-0049 · **Roadmap:** H / 100005, G · **Constitution:** MC-3.11, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -71,3 +71,14 @@ must not require a special wm build or different hard-coded geometry.
 [Bench prototype](100005-MOB-0077-panel-grid.md),
 [POCO status](100005-MOB-0076-poco-status.md),
 [Trusted marks](100005-KRN-0409-the-compositors-marks-clear-of-a-rounded-corner.md).
+
+## Work split, 2026-12-17 (Moscow)
+
+APP took the standalone application and full-raster handoff in
+100005-APP-0213 with KRN review of 100005-KRN-0413. EFF reported its
+bounded command path on a branch in 100005-EFF-0049. The handset's B30
+still runs the temporary wm loop. The first portrait measurements in
+[0077](100005-MOB-0077-panel-grid.md) use that loop. They do not exercise
+the independent application or remote commands. Keep a hold and explicit
+frame acknowledgement in the application. Several markers washed out on
+bright frames and a partial camera frame needed to be discarded.

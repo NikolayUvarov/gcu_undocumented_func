@@ -1,6 +1,6 @@
 # 100005-MOB-0076 — POCO C40 status on both sides of the front camera
 
-**Type:** phone integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-16) · **Blocked by:** [100005-KRN-0408](100005-KRN-0408-the-pocos-fuel-gauge-in-init.md) and [PRT](requests-PRT.md#poco-c40-battery-status) for the live battery, [physical edge checks](100005-MOB-0077-panel-grid.md) · **Roadmap:** H / 100005 · **Constitution:** MC-3.3, MC-3.11, MC-12.1, MC-12.3
+**Type:** phone integration · **Owner:** MOB · **Priority:** P1 · **Status:** portrait observed in B30 (2026-12-17) · **Blocked by:** [100005-KRN-0408](100005-KRN-0408-the-pocos-fuel-gauge-in-init.md) and [PRT](requests-PRT.md#poco-c40-battery-status) for the live battery, [rotation and placement checks](100005-MOB-0077-panel-grid.md) · **Roadmap:** H / 100005 · **Constitution:** MC-3.3, MC-3.11, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -75,3 +75,12 @@ into fast-test through `fda2683c3`. The phone still has signed 28.
   at all turns and scales, then removed the readings. No old text remained.
   The sample percentages were synthetic. Physical readings, service grants,
   display geometry and suspend/resume on the handset remain to be verified.
+
+## POCO C40, confirmed release 30, 2026-12-17 (Moscow)
+
+The [external camera run](100005-MOB-0077-panel-grid.md) showed the time
+and USB to the left of the notch and a changing CPU load to its right.
+The compositor dot remained visible. The clock advanced between shots.
+This checks the current portrait layout only. The log said
+`battery NOT STARTED: NO DEVICE`, and no percentage appeared. Keep the
+SH366101 grant, runtime service and checks of all scales and rotations open.
