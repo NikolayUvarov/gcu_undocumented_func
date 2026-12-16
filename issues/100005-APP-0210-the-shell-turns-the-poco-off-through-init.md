@@ -19,8 +19,17 @@ MOB's bench (`codex/100005-MOB-0072-poco-poweroff`, e2c349074) takes the shell's
    - the PMIC did not confirm;
    - only the operator's shell may turn the phone off;
    - init did not answer in time.
-3. **The Power key.** The confirming message tells a person holding Power to let it go, before the PMIC's own long-press reset can act. A person who confirmed by touch is not told to release a key they never pressed.
+3. **The Power key.** On the key menu's route, the confirming message tells a person holding Power to let it go, before the PMIC's own long-press reset can act. A person who confirmed by touch is not told to release a key they never pressed.
 4. **What the shell includes.** The token init gives is a word of its own, not the PMIC's whole table of grants.
+
+## Decisions with MOB
+
+The review is `MOB/2026-12-16T1319Z-APP-review-of-the-shells-power-off-on-the-poco-bench.md` on `internal-dev-messages`. MOB answered in `APP/2026-12-16T1326Z-MOB-frost-shutdown-review-answers.md`:
+
+- **No answer in time.** The shell says that init did not answer in time, and that whether the phone turns off is unknown: the services may already be stopping after the PMIC agreed.
+- **frost's DSI without its SPMI.** The word is given there too, on purpose. The shell refuses then, `-f` included, and says why, since a bare SYSTEM_OFF can reset this board.
+- **The release hint.** It shows only on the key menu's route (`shell/src/keymenuctl.rs`): a two-second hold of Power gives Menu, and `Menu::press` returns Shutdown on a hold after its question, with the key perhaps still down. A touch on `wm`'s menu or on Y/N gets no hint.
+- **The word.** It is a common string of its own, with no PMIC grants in the shell.
 
 ## Acceptance criteria
 
