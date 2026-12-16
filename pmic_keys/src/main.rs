@@ -109,9 +109,16 @@ fn main(_info: &'static BootInfo) {
     let mut keys = Keys::new();
     let mut menu: Option<Menu> = None;
     let mut said = [false; 3];
+    let probe = option_env!("MIND_POCO_SCAN_BENCH") == Some("sd-power8");
+    let mut next_observation = 0;
     loop {
         mind::time::sleep(POLL_MS);
         let now = mind::time::uptime_ms() as u64;
+        if let Some((bus, _, _)) = screen.as_mut().filter(|_| probe) {
+            if let Some([power, mode, video, fifo, phy]) = backlight::observe(bus, now, &mut next_observation) {
+                mind::println!("{} DSI POWER {:#x} MODE {:#x} VIDEO {:#x} FIFO {:#x} PHY {:#x}", TAG, power, mode, video, fifo, phy);
+            }
+        }
         if menu.is_some_and(|m| m.expired(now)) { menu = None; }
         let now_read = sample(&mut errors);
         keys.poll(now_read, now, &mut |out| {

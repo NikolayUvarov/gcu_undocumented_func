@@ -16,8 +16,17 @@ pub const GEN_CMD_EMPTY: u32 = 1 << 0;
 pub const GEN_CMD_FULL: u32 = 1 << 1;
 pub const GEN_PLD_W_EMPTY: u32 = 1 << 2;
 pub const GEN_PLD_W_FULL: u32 = 1 << 3;
+const PHY_STATUS: usize = 0xb0;
 /// The registers' span the driver uses.
-pub const SPAN: usize = CMD_PKT_STATUS + 4;
+pub const SPAN: usize = PHY_STATUS + 4;
+
+// Sparse observations around the blanking interval and the delayed radio probe (100005-MOB-0069).
+pub fn observe<B: Bus>(bus: &mut B, now: u64, next: &mut usize) -> Option<[u32; 5]> {
+    const AT_MS: &[u64] = &[0, 24_000, 32_000, 65_000, 90_000, 98_000, 115_000, 140_000];
+    if now < *AT_MS.get(*next)? { return None; }
+    while AT_MS.get(*next).is_some_and(|&at| now >= at) { *next += 1; }
+    Some([0x04, 0x34, 0x38, CMD_PKT_STATUS, PHY_STATUS].map(|offset| bus.read(offset)))
+}
 /// DSI data types: a generic long write and a DCS long write.
 pub const GENERIC_LONG: u8 = 0x29;
 pub const DCS_LONG: u8 = 0x39;
