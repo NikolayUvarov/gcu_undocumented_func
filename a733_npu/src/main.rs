@@ -2,7 +2,7 @@
 #![no_main]
 // The A733's NPU service (178-DRV-0154): init has powered, reset and clocked the VIP9000NANODI and lends its page, its
 // line (SPI 65) and a pool below 4 GiB. With `test` it runs the board check (first.rs): the first job against the CPU, the
-// layout experiments, a forced timeout and the job again; then it holds the core reset and idle. No client interface
+// probes and shapes, a forced timeout and the job again; then it holds the core reset and idle. No client interface
 // yet: 178's accelerator contract is KRN's.
 use mind::abi::{BootInfo, CAP_KIND_DMA, CAP_KIND_IRQ, CAP_KIND_MMIO, SLOT_DEV0, SLOT_IRQ, SLOT_MEM};
 use mind::dev::{cap_info, Dma, Irq, Mmio};
@@ -48,8 +48,9 @@ fn main(_info: &'static BootInfo) {
         let len = pool.len();
         // logd keeps 64 records a second from a sender and says how many it refused only at the next: one each 25 ms.
         let report = first::run(&mut npu, pool.bytes(0, len).as_mut_ptr(), len, base, |a| { mind::println!("[A733_NPU] {}", a); let _ = mind::time::sleep(LOG_PACE_MS); });
-        mind::println!("[A733_NPU] TEST {}: FIRST JOB {}, TIMEOUT RESET {}, AFTER THE RESET {}", if report.passed && report.hang_reset && report.rerun_identical { "COMPLETE" } else { "INCOMPLETE" },
-            if report.passed { "PASS" } else if report.done { "FAIL" } else { "NOT DONE" }, report.hang_reset, report.rerun_identical);
+        let complete = report.passed && report.hang_reset && report.rerun_identical && report.shapes_passed == report.shapes && report.shapes > 0;
+        mind::println!("[A733_NPU] TEST {}: FIRST JOB {}, SHAPES {}/{}, TIMEOUT RESET {}, AFTER THE RESET {}", if complete { "COMPLETE" } else { "INCOMPLETE" },
+            if report.passed { "PASS" } else if report.done { "FAIL" } else { "NOT DONE" }, report.shapes_passed, report.shapes, report.hang_reset, report.rerun_identical);
     }
     idle(npu.irq);
 }

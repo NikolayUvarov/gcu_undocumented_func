@@ -1,13 +1,13 @@
 #!/bin/bash
-# Mesa's own NN v8 coefficient stream and NN descriptor for the A733 NPU's first job, as the hex golden vectors of
-# tests/a733_npu_job_host.rs (178-DRV-0155). Fetches three files of Mesa at the pinned commit, checks them, compiles
+# Mesa's own NN v8 coefficient streams and NN descriptors for the A733 NPU's first job and the shapes of 2026-12-16, as
+# the hex golden vectors of tests/a733_npu_job_host.rs and tests/data/a733_npu_mesa_golden.txt (178-DRV-0155). Fetches three files of Mesa at the pinned commit, checks them, compiles
 # their encoder and create_nn_config with stub.h's stand-ins and main.c's inputs, and prints the bytes. Nothing of Mesa
 # is kept in this repository.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORK="${1:-$(mktemp -d)}"
 COMMIT=5ebfd870b9c3fd5b1abe573ad9e7e99df1d08346
-fetch() { curl -sSf --max-time 60 -o "$WORK/$(basename "$1")" "https://gitlab.freedesktop.org/mesa/mesa/-/raw/$COMMIT/$1"; }
+fetch() { [ -s "$WORK/$(basename "$1")" ] || curl -sSf --max-time 60 -o "$WORK/$(basename "$1")" "https://gitlab.freedesktop.org/mesa/mesa/-/raw/$COMMIT/$1"; }
 fetch src/gallium/drivers/etnaviv/etnaviv_ml_nn.c
 fetch src/gallium/drivers/etnaviv/etnaviv_ml_nn_v8.c
 fetch src/gallium/drivers/etnaviv/etnaviv_ml.h
@@ -21,6 +21,7 @@ SUMS
     sed -n '/^struct etna_operation {/,/^};/p' "$WORK/etnaviv_ml.h"
     sed -n '22,814p' "$WORK/etnaviv_ml_nn_v8.c"
     sed -n '16,182p' "$WORK/etnaviv_ml_nn.c"
+    sed -n '376,495p' "$WORK/etnaviv_ml_nn.c"
     echo 'static unsigned etna_ml_calculate_tiling(struct etna_screen *s, const struct etna_operation *o, unsigned *x, unsigned *y) { return etna_ml_calculate_tiling_v8(s, o, x, y); }'
     sed -n '995,1292p' "$WORK/etnaviv_ml_nn.c"
     cat "$HERE/main.c"

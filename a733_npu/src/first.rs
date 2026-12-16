@@ -1,5 +1,6 @@
 // The A733 NPU's board check (178-DRV-0154, 178-DRV-0155): identity, reset, init, the affine job against the CPU, the
-// layout experiments, a forced timeout and its reset, the job again. Generic over the device: a host model runs it too.
+// probes, the shapes (k x k, stride 2, padding, relu, two jobs in one submit) against the CPU, a forced timeout and its
+// reset, the job again. Generic over the device: a host model runs it too.
 use crate::{fe, job};
 
 pub trait Device: fe::Registers {
@@ -27,11 +28,8 @@ pub const LAYOUT: job::Layout = job::Layout { descriptor: 0x1000, coefficients: 
 pub const INPUT_BYTES: usize = 0x2000;
 pub const OUTPUT_BYTES: usize = 0x2000;
 pub const POOL_NEEDED: usize = 0x10000;
-/// What the output region and the guard hold before each job; no job here writes 0xff where the core behaves.
+/// What the output regions and the guard hold before each job.
 pub const SENTINEL: u8 = 0xff;
-/// The output region is read in row-sized chunks: one row of the 32x32 image.
-pub const CHUNK: usize = 32;
-const CHUNKS: usize = OUTPUT_BYTES / CHUNK;
 const SIDE: usize = job::SIDE as usize;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -40,11 +38,8 @@ pub struct Report {
     pub done: bool, pub npu_ns: u64, pub cpu_ns: u64, pub to_simulation: f64, pub to_float64: f64, pub finite: bool, pub passed: bool,
     pub hang_reset: bool, pub rerun_done: bool, pub rerun_identical: bool, pub fe_debug: [u32; 4],
     pub channel_error_steps: u32, pub probe_bias_steps: Option<u32>, pub probe_weight_steps: Option<u32>, pub four_channels_steps: Option<u32>,
-    /// Identity jobs whose first row sat where Mesa's reading of the fields puts it; those where the reading of the
-    /// fourth run (y strides are channel distances in bytes) puts it.
-    pub as_mesa: u32, pub as_bytes: u32, pub experiments: u32,
-    /// Configurations whose planes did not overlap, and of those, the ones whose affine job passed the bounds.
-    pub adaptable: u32, pub adapted_passed: u32,
+    /// The shapes run, and those whose every output was within one step of the CPU's integer simulation.
+    pub shapes: u32, pub shapes_passed: u32,
     /// Jobs that wrote outside their output region (the guard to the pool's end, or the input).
     pub outside_writes: u32,
 }
@@ -73,58 +68,152 @@ impl Fields {
     pub fn read(d: &[u32; job::DESCRIPTOR_WORDS]) -> Fields {
         Fields { in_x_stride: d[16] & 0xffff, in_y_stride: d[16] >> 16, out_x_stride: d[17] & 0xffff, out_y_stride: d[8] >> 16, tile_y: (d[4] >> 25) & 0x7f }
     }
-    pub fn write(&self, d: &mut [u32; job::DESCRIPTOR_WORDS]) {
-        d[16] = (self.in_y_stride << 16) | (self.in_x_stride & 0xffff);
-        d[17] = (d[17] & !0xffff) | (self.out_x_stride & 0xffff);
-        d[8] = (d[8] & 0xffff) | (self.out_y_stride << 16);
-        d[4] = (d[4] & !(0x7f << 25)) | ((self.tile_y & 0x7f) << 25);
-    }
 }
-
-/// The configurations of the fifth run: Mesa's y strides (32, rows per plane: the control), then y strides of whole
-/// planes (the builder's own since that run), each alone, with tile height 1, and of two planes. A plane of the 32x32
-/// uint8 image is 1024 bytes.
-pub const PLANE: u32 = job::SIDE * job::SIDE;
-fn mesa_strides(f: Fields) -> Fields { Fields { in_y_stride: job::SIDE, out_y_stride: job::SIDE, ..f } }
-fn planar(f: Fields) -> Fields { Fields { in_y_stride: PLANE, out_y_stride: PLANE, ..f } }
-// One side whole, the other as Mesa writes it.
-fn out_planar(f: Fields) -> Fields { Fields { out_y_stride: PLANE, ..mesa_strides(f) } }
-fn in_planar(f: Fields) -> Fields { Fields { in_y_stride: PLANE, ..mesa_strides(f) } }
-fn planar_tile_1(f: Fields) -> Fields { Fields { tile_y: 1, ..planar(f) } }
-fn two_planes(f: Fields) -> Fields { Fields { in_y_stride: 2 * PLANE, out_y_stride: 2 * PLANE, ..f } }
-pub const EXPERIMENTS: [(&str, fn(Fields) -> Fields); 6] = [("MESA'S Y STRIDES", mesa_strides), ("Y STRIDES 1024", planar), ("OUT Y STRIDE 1024", out_planar),
-    ("IN Y STRIDE 1024", in_planar), ("Y 1024, TILE HEIGHT 1", planar_tile_1), ("Y STRIDES 2048", two_planes)];
 
 /// Where channel `c` lies: its first output row and the step between rows, its input plane's first row and step, in bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Place { pub out: usize, pub out_step: usize, pub input: usize, pub in_step: usize }
-/// Mesa's reading: rows `x stride` apart, planes `x stride * y stride` apart.
-pub fn mesa(f: Fields, c: usize) -> Place {
-    let (ox, oy, ix, iy) = (f.out_x_stride as usize, f.out_y_stride as usize, f.in_x_stride as usize, f.in_y_stride as usize);
-    Place { out: c * ox * oy, out_step: ox, input: c * ix * iy, in_step: ix }
+
+/// The shapes (178-DRV-0155): each one convolution, or two in one submit, against the CPU's integer simulation. Their
+/// weights lie within 7 of the zero point and their inputs over the whole range, so the outputs spread rather than
+/// saturate. A stride-2 shape runs as the stride-1 job Mesa lowers it to, its input reshuffled by the CPU (no TP unit).
+#[derive(Clone, Copy, Debug)]
+pub struct Shape { pub name: &'static str, pub side: u32, pub in_ch: u32, pub out_ch: u32, pub kernel: u32, pub stride: u32, pub pad: bool, pub relu: bool }
+const fn shape(name: &'static str, side: u32, in_ch: u32, out_ch: u32, kernel: u32, stride: u32, pad: bool, relu: bool) -> Shape {
+    Shape { name, side, in_ch, out_ch, kernel, stride, pad, relu }
 }
-/// The fourth run's reading (2026-12-16): rows `x stride` bytes apart, channels `y stride` bytes apart.
-pub fn bytes(f: Fields, c: usize) -> Place {
-    Place { out: c * f.out_y_stride as usize, out_step: f.out_x_stride as usize, input: c * f.in_y_stride as usize, in_step: f.in_x_stride as usize }
+pub const SHAPES: [Shape; 6] = [shape("3X3 VALID 3>16", 16, 3, 16, 3, 1, false, false), shape("3X3 SAME 16>16 RELU", 16, 16, 16, 3, 1, true, true),
+    shape("3X3 SAME 16>16", 16, 16, 16, 3, 1, true, false), shape("1X1 3>16", 16, 3, 16, 1, 1, false, false),
+    shape("1X1 16>16", 16, 16, 16, 1, 1, false, false), shape("3X3 STRIDE 2 SAME 3>16", 32, 3, 16, 3, 2, true, false)];
+/// Two layers in one submit: the second reads the first's output.
+pub const TWO_LAYERS: [Shape; 2] = [shape("TWO LAYERS: 3X3 SAME 3>16 RELU", 16, 3, 16, 3, 1, true, true), shape("THEN 1X1 16>16", 16, 16, 16, 1, 1, false, false)];
+pub const SHAPE_QUANT: [job::Quant; 3] = [job::Quant { scale: 1.0 / 64.0, zero: 128 }, job::Quant { scale: 1.0 / 128.0, zero: 120 }, job::Quant { scale: 1.0 / 16.0, zero: 100 }];
+/// Weight `n` of the shape's [oc][ic][ky][kx] (output channel `o`), its bias and its input byte `n` (planar).
+pub fn shape_weight(n: usize, o: usize) -> u8 { (113 + (n * 29 + o * 7 + 3) % 15) as u8 }
+pub fn shape_bias(o: usize) -> i32 { o as i32 * 100 - 700 }
+pub fn shape_input(n: usize) -> u8 { ((n * 37 + 11) % 256) as u8 }
+/// A layer's quantization: its input is the layer before's output.
+pub fn shape_quant(layer: usize) -> [job::Quant; 3] { if layer == 0 { SHAPE_QUANT } else { [SHAPE_QUANT[2], SHAPE_QUANT[1], SHAPE_QUANT[2]] } }
+/// Where a shape's parts lie: two descriptors and two coefficient regions in the head, the input, the first output (the
+/// second job's input) and the second output, then the guard to the pool's end.
+pub const SHAPE_HEAD: usize = 0x6000;
+pub const SHAPE_DESCRIPTORS: [usize; 2] = [0x1000, 0x1100];
+pub const SHAPE_COEFFICIENTS: [usize; 2] = [0x2000, 0x4000];
+pub const SHAPE_INPUT: usize = 0x6000;
+pub const SHAPE_OUTPUTS: [usize; 2] = [0x8000, 0xa000];
+const MAX_WEIGHTS: usize = 16 * 16 * 9;
+const MAX_TENSOR: usize = 16 * 16 * 16;
+
+// The integer simulation of shape `s` at output (o, y, x): "same" pads by k/2 around for stride 1, after the image for
+// stride 2 (as TFLite); outside the image reads the input zero point. `transposed` swaps the kernel's x and y.
+fn shape_sim(s: &Shape, q: [job::Quant; 3], w: &[u8], input: &dyn Fn(usize, usize, usize) -> u8, o: usize, y: usize, x: usize, transposed: bool) -> u8 {
+    let (k, ic, side) = (s.kernel as usize, s.in_ch as usize, s.side as usize);
+    let before = if s.pad && s.stride == 1 { k / 2 } else { 0 };
+    let (zi, zw) = (q[0].zero as i64, q[1].zero as i64);
+    let mut acc = shape_bias(o) as i64;
+    for z in 0..ic { for ky in 0..k { for kx in 0..k {
+        let (iy, ix) = ((y * s.stride as usize + ky) as isize - before as isize, (x * s.stride as usize + kx) as isize - before as isize);
+        let v = if iy >= 0 && ix >= 0 && (iy as usize) < side && (ix as usize) < side { input(z, iy as usize, ix as usize) as i64 } else { zi };
+        let (a, b) = if transposed { (kx, ky) } else { (ky, kx) };
+        acc += (w[((o * ic + z) * k + a) * k + b] as i64 - zw) * (v - zi);
+    } } }
+    let scale = (q[0].scale * q[1].scale / q[2].scale) as f64;
+    let mut out = job::libm_round(acc as f64 * scale) + q[2].zero as f64;
+    if s.relu { out = out.max(q[2].zero as f64); }
+    out.clamp(0.0, 255.0) as u8
+}
+fn shape_out_side(s: &Shape) -> usize {
+    let (side, k) = (s.side as usize, s.kernel as usize);
+    if s.stride == 2 { if s.pad { side.div_ceil(2) } else { (side - k) / 2 + 1 } } else if s.pad { side } else { side + 1 - k }
 }
 
-/// The identity jobs: output channel `c` is input plane `c` (zero points 0, weight 2 at scale 0.5), the other two channels
-/// write their tags 240 + c'. Input bytes name their 32-byte granule (1 + granule, at most 239), so each output row says
-/// which input bytes it was read from.
-pub const TAG: u8 = 240;
-pub const ID_INPUT: job::Quant = job::Quant { scale: 1.0, zero: 0 };
-pub const ID_WEIGHT: job::Quant = job::Quant { scale: 0.5, zero: 0 };
-pub const ID_OUTPUT: job::Quant = job::Quant { scale: 1.0, zero: 0 };
-pub struct Identity { pub weights: [u8; 9], pub bias: [i32; 3] }
-pub fn identity(c: usize) -> Identity {
-    Identity { weights: core::array::from_fn(|i| if i == 4 * c { 2 } else { 0 }), bias: core::array::from_fn(|o| if o == c { 0 } else { 2 * (TAG as i32 + o as i32) }) }
+// Layer `l` of a shape as the job runs it: a stride-2 layer lowered (its weights into `lowered`), else as given.
+fn shape_conv<'a>(s: &Shape, l: usize, w: &'a [u8], bias: &'a [i32], lowered: &'a mut [u8]) -> Result<job::Conv<'a>, job::Refused> {
+    let q = shape_quant(l);
+    let n = (s.in_ch * s.out_ch * s.kernel * s.kernel) as usize;
+    let user = job::Conv { width: s.side, height: s.side, in_ch: s.in_ch, out_ch: s.out_ch, kernel: s.kernel, pad: s.pad, relu: s.relu, tiling_stride: 1,
+        input: q[0], weight: q[1], output: q[2], weights: &w[..n], bias: &bias[..s.out_ch as usize] };
+    if s.stride == 2 { job::lower_stride2(&user, lowered) } else { Ok(user) }
 }
-impl Identity {
-    pub fn conv(&self) -> job::Conv<'_> {
-        job::Conv { width: job::SIDE, height: job::SIDE, in_ch: 3, out_ch: 3, input: ID_INPUT, weight: ID_WEIGHT, output: ID_OUTPUT, weights: &self.weights, bias: &self.bias }
+
+// Layer `l`'s outputs against the simulation of `input`; the simulation kept in `keep` for the next layer. Returns exact
+// outputs, outputs, the largest error in steps, outputs equal to the kernel-transposed simulation, and the first 8.
+fn shape_check(pool: *mut u8, s: &Shape, l: usize, w: &[u8], input: &dyn Fn(usize, usize, usize) -> u8, mut keep: Option<&mut [u8]>) -> (usize, usize, u32, usize, [u8; 8], [u8; 8]) {
+    let side = shape_out_side(s);
+    let q = shape_quant(l);
+    let (mut exact, mut total, mut worst, mut transposed, mut got8, mut sim8) = (0, 0, 0u32, 0, [0u8; 8], [0u8; 8]);
+    for o in 0..s.out_ch as usize { for y in 0..side { for x in 0..side {
+        let i = (o * side + y) * side + x;
+        let want = shape_sim(s, q, w, input, o, y, x, false);
+        if let Some(k) = keep.as_deref_mut() { k[i] = want; }
+        let got = rd(pool, SHAPE_OUTPUTS[l] + i);
+        let d = (got as i32 - want as i32).unsigned_abs();
+        total += 1; exact += (d == 0) as usize; worst = worst.max(d);
+        transposed += if s.kernel > 1 { (got == shape_sim(s, q, w, input, o, y, x, true)) as usize } else { (d == 0) as usize };
+        if i < 8 { got8[i] = got; sim8[i] = want; }
+    } } }
+    (exact, total, worst, transposed, got8, sim8)
+}
+
+// One shape (one or two layers) built, run and checked: every output against the simulation, and the kernel transposed.
+fn shape_run(dev: &mut impl Device, e: &mut fe::Engine, pool: *mut u8, base: u64, layers: &[Shape], r: &mut Report, say: &mut Say) {
+    let mut weights = [[0u8; MAX_WEIGHTS]; 2];
+    let (mut lowered0, mut lowered1) = ([0u8; MAX_WEIGHTS], [0u8; MAX_WEIGHTS]);
+    let mut bias = [[0i32; 16]; 2];
+    let first = layers[0];
+    let two = layers.len() == 2;
+    for (l, s) in layers.iter().enumerate() {
+        let n = (s.in_ch * s.out_ch * s.kernel * s.kernel) as usize;
+        for i in 0..n { weights[l][i] = shape_weight(i, i / (n / s.out_ch as usize)); }
+        for o in 0..s.out_ch as usize { bias[l][o] = shape_bias(o); }
     }
+    fill(pool, 0, SHAPE_HEAD, 0);
+    fill(pool, SHAPE_OUTPUTS[0], POOL_NEEDED, SENTINEL);
+    let image = |z: usize, y: usize, x: usize| shape_input((z * first.side as usize + y) * first.side as usize + x);
+    let conv0 = match shape_conv(&first, 0, &weights[0], &bias[0], &mut lowered0) { Ok(c) => c, Err(why) => { say(format_args!("{}: NOT LOWERED: {:?}", first.name, why)); return } };
+    if first.stride == 2 {
+        let side = first.side as usize;
+        job::reshuffle2(&conv0, |z, y, x| (y < side && x < side).then(|| image(z, y, x)), |i, v| wr(pool, SHAPE_INPUT + i, v));
+    } else {
+        for i in 0..(first.side * first.side * first.in_ch) as usize { wr(pool, SHAPE_INPUT + i, shape_input(i)); }
+    }
+    let op0 = job::Op { conv: conv0, layout: job::Layout { descriptor: SHAPE_DESCRIPTORS[0], coefficients: SHAPE_COEFFICIENTS[0], input: SHAPE_INPUT, output: SHAPE_OUTPUTS[0] } };
+    let built = if two {
+        let conv1 = match shape_conv(&layers[1], 1, &weights[1], &bias[1], &mut lowered1) { Ok(c) => c, Err(why) => { say(format_args!("{}: NOT LOWERED: {:?}", layers[1].name, why)); return } };
+        let op1 = job::Op { conv: conv1, layout: job::Layout { descriptor: SHAPE_DESCRIPTORS[1], coefficients: SHAPE_COEFFICIENTS[1], input: SHAPE_OUTPUTS[0], output: SHAPE_OUTPUTS[1] } };
+        job::build_ops(&job::A733, &[op0, op1], base, POOL_NEEDED, unsafe { core::slice::from_raw_parts_mut(pool, SHAPE_HEAD) })
+    } else {
+        job::build_ops(&job::A733, &[op0], base, POOL_NEEDED, unsafe { core::slice::from_raw_parts_mut(pool, SHAPE_HEAD) })
+    };
+    let bytes = match built { Ok(b) => b, Err(why) => { say(format_args!("{}: NOT BUILT: {:?}", first.name, why)); return } };
+    r.shapes += 1;
+    let (outcome, ns) = submit_and_wait(dev, e, base, bytes, JOB_TIMEOUT_MS);
+    if matches!(outcome, fe::Outcome::Reset { .. }) { fe::init(dev); }
+    if !matches!(outcome, fe::Outcome::Done(_)) { say(format_args!("{}: {:?} AFTER {} US", first.name, outcome, ns / 1000)); return; }
+    // The CPU's simulation, layer by layer: the first layer's simulated outputs feed the second's.
+    let start = dev.now_ns();
+    let mut mid = [0u8; MAX_TENSOR];
+    let a = shape_check(pool, &first, 0, &weights[0], &image, if two { Some(&mut mid[..]) } else { None });
+    let (exact, total, worst, transposed, got8, sim8) = if two {
+        let s1 = layers[1];
+        let side = s1.side as usize;
+        let input = |z: usize, y: usize, x: usize| mid[(z * side + y) * side + x];
+        let b = shape_check(pool, &s1, 1, &weights[1], &input, None);
+        (a.0 + b.0, a.1 + b.1, a.2.max(b.2), a.3 + b.3, b.4, b.5)
+    } else { a };
+    let cpu_ns = dev.now_ns() - start;
+    // Nothing past each output, up to the next region or the pool's end.
+    let end = |l: usize, s: &Shape| { let side = shape_out_side(s); SHAPE_OUTPUTS[l] + side * side * s.out_ch as usize };
+    let mut stray = (end(0, &first)..SHAPE_OUTPUTS[1]).filter(|&a| rd(pool, a) != SENTINEL).count();
+    let from = if two { end(1, &layers[1]) } else { SHAPE_OUTPUTS[1] };
+    stray += (from..POOL_NEEDED).filter(|&a| rd(pool, a) != SENTINEL).count();
+    r.outside_writes += (stray > 0) as u32;
+    let pass = worst <= 1 && stray == 0;
+    r.shapes_passed += pass as u32;
+    say(format_args!("{}: DONE IN {} US, CPU {} US; EXACT {}/{}, MAX ERROR {} STEPS, KERNEL TRANSPOSED {}/{}, STRAY {}: {}",
+        first.name, ns / 1000, cpu_ns / 1000, exact, total, worst, transposed, total, stray, if pass { "PASS" } else { "FAIL" }));
+    if !pass { say(format_args!("{} OUTPUTS: GOT {:?} SIM {:?}", first.name, got8, sim8)); }
 }
-pub fn granule_value(at: usize) -> u8 { (at / CHUNK + 1).min(239) as u8 }
 
 /// The probes: the bias alone (weights at their zero point), one weight per channel, four input channels.
 // Biases that drive channel 0 below 0 and channel 2 above 255: saturation shows as 0 and 255, a wrap as 248 and 10.
@@ -171,108 +260,12 @@ fn outside(pool: *mut u8, input: &dyn Fn(usize) -> u8, name: &str, say: &mut Say
     guard + inputs > 0
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Chunk { Untouched, Value(u8), Mixed }
-fn chunk(pool: *mut u8, i: usize) -> Chunk {
-    let at = LAYOUT.output + i * CHUNK;
-    let v = rd(pool, at);
-    if (1..CHUNK).any(|j| rd(pool, at + j) != v) { Chunk::Mixed } else if v == SENTINEL { Chunk::Untouched } else { Chunk::Value(v) }
-}
-
-// The output region as runs of the chunks a job touched: `ii=vv+d*n/s` is n chunks from chunk ii, s apart (left out when
-// 1), holding vv, vv+d, ...; `ii=vv*n/s` n chunks of vv; `ii=vv` one; `ii=MX*n/s` chunks whose bytes differ.
-fn runs(pool: *mut u8, name: &str, say: &mut Say) {
-    const LINES: usize = 4;
-    let mut touched = [(0usize, Chunk::Untouched); CHUNKS];
-    let mut count = 0;
-    for i in 0..CHUNKS { let k = chunk(pool, i); if k != Chunk::Untouched { touched[count] = (i, k); count += 1; } }
-    let list = &touched[..count];
-    let mut text = [0u8; 150];
-    let (mut len, mut lines, mut more, mut j) = (0usize, 0usize, 0usize, 0usize);
-    while j < list.len() {
-        let (i, first) = list[j];
-        let next = list.get(j + 1).copied();
-        let step = next.map_or(1, |(ni, _)| if ni - i <= 8 { ni - i } else { 1 });
-        // Rows of one plane step by a granule or two; a larger step is another channel's row.
-        let delta = match (first, next.map(|n| n.1)) {
-            (Chunk::Value(a), Some(Chunk::Value(b))) if a < TAG && b < TAG && (b as i32 - a as i32).abs() <= 8 => b as i32 - a as i32, _ => 0,
-        };
-        let mut n = 1;
-        while let Some(&(ni, k)) = list.get(j + n) {
-            let follows = ni == i + n * step && match (first, k) {
-                (Chunk::Value(a), Chunk::Value(b)) => b as i32 == a as i32 + delta * n as i32,
-                (Chunk::Mixed, Chunk::Mixed) => true,
-                _ => false,
-            };
-            if !follows { break; }
-            n += 1;
-        }
-        let step = if n == 1 { 1 } else { step };
-        let mut token = [0u8; 24];
-        let mut w = Writer { buf: &mut token, len: 0 };
-        let _ = match first {
-            Chunk::Value(v) if n == 1 => core::fmt::write(&mut w, format_args!(" {:02x}={:02x}", i, v)),
-            Chunk::Value(v) if delta == 0 => core::fmt::write(&mut w, format_args!(" {:02x}={:02x}*{}", i, v, n)),
-            Chunk::Value(v) => core::fmt::write(&mut w, format_args!(" {:02x}={:02x}{:+}*{}", i, v, delta, n)),
-            _ => core::fmt::write(&mut w, format_args!(" {:02x}=MX*{}", i, n)),
-        };
-        if step > 1 { let _ = core::fmt::write(&mut w, format_args!("/{}", step)); }
-        let t = w.len;
-        if len + t > text.len() && lines + 1 < LINES {
-            say(format_args!("{} RUNS{}", name, core::str::from_utf8(&text[..len]).unwrap_or("?")));
-            lines += 1;
-            len = 0;
-        }
-        if len + t <= text.len() { text[len..len + t].copy_from_slice(&token[..t]); len += t; } else { more += 1; }
-        j += n;
-    }
-    if len > 0 { say(format_args!("{} RUNS{}{}", name, core::str::from_utf8(&text[..len]).unwrap_or("?"), if more > 0 { " AND MORE" } else { "" })); }
-    else { say(format_args!("{} RUNS: NOTHING WRITTEN", name)); }
-}
-
-struct Writer<'a> { buf: &'a mut [u8], len: usize }
-impl core::fmt::Write for Writer<'_> {
-    fn write_str(&mut self, s: &str) -> core::fmt::Result {
-        let b = s.as_bytes();
-        if self.len + b.len() > self.buf.len() { return Err(core::fmt::Error); }
-        self.buf[self.len..self.len + b.len()].copy_from_slice(b);
-        self.len += b.len();
-        Ok(())
-    }
-}
-
-// The identity rows of channel `c` (values 1..=239): how many, the first, and the commonest steps between neighbours.
-fn measured(pool: *mut u8) -> (usize, Option<Place>) {
-    let (mut n, mut first, mut prev) = (0, None, None::<(usize, u8)>);
-    let (mut steps, mut counts) = ([(0usize, 0usize); 4], [0usize; 4]);
-    for i in 0..CHUNKS {
-        let Chunk::Value(v) = chunk(pool, i) else { continue };
-        if !(1..TAG).contains(&v) { continue; }
-        n += 1;
-        if first.is_none() { first = Some((i, v)); }
-        if let Some((pi, pv)) = prev {
-            if v > pv {
-                let s = ((i - pi) * CHUNK, (v - pv) as usize * CHUNK);
-                match steps.iter().position(|&x| x == s) { Some(k) => counts[k] += 1, None => if let Some(k) = counts.iter().position(|&c| c == 0) { steps[k] = s; counts[k] = 1; } }
-            }
-        }
-        prev = Some((i, v));
-    }
-    let best = (0..4).max_by_key(|&k| counts[k]).filter(|&k| counts[k] > 0).map(|k| steps[k]);
-    (n, first.map(|(i, v)| { let (os, is) = best.unwrap_or((0, 0)); Place { out: i * CHUNK, out_step: os, input: (v as usize - 1) * CHUNK, in_step: is } }))
-}
-
-// One job of `c` built at the layout with `fields` in its descriptor, run; the output region and guard filled first.
-fn job_run(dev: &mut impl Device, e: &mut fe::Engine, pool: *mut u8, base: u64, c: &job::Conv, fields: Option<Fields>) -> (fe::Outcome, u64) {
+// One job of `c` built at the layout, run; the output region and guard filled first.
+fn job_run(dev: &mut impl Device, e: &mut fe::Engine, pool: *mut u8, base: u64, c: &job::Conv) -> (fe::Outcome, u64) {
     fill(pool, LAYOUT.output, POOL_NEEDED, SENTINEL);
     fill(pool, 0, LAYOUT.input, 0);
     let slice = unsafe { core::slice::from_raw_parts_mut(pool, LAYOUT.input) };
     let Ok(bytes) = job::build(&job::A733, c, base, &LAYOUT, POOL_NEEDED, slice) else { return (fe::Outcome::Pending, 0) };
-    if let Some(f) = fields {
-        let mut d: [u32; job::DESCRIPTOR_WORDS] = core::array::from_fn(|i| u32::from_le_bytes(core::array::from_fn(|b| rd(pool, LAYOUT.descriptor + 4 * i + b))));
-        f.write(&mut d);
-        for (i, w) in d.iter().enumerate() { for (b, v) in w.to_le_bytes().into_iter().enumerate() { wr(pool, LAYOUT.descriptor + 4 * i + b, v); } }
-    }
     let (outcome, ns) = submit_and_wait(dev, e, base, bytes, JOB_TIMEOUT_MS);
     // A job the deadline reset leaves the core as its reset does: init again before the next.
     if matches!(outcome, fe::Outcome::Reset { .. }) { fe::init(dev); }
@@ -308,21 +301,6 @@ fn place_inputs(pool: *mut u8, conv: &job::Conv, places: &[Place; 3]) {
     }
 }
 
-// Whether channels' rows (32 bytes each, `SIDE` of them) overlap one another or leave their region.
-fn disjoint(places: &[Place; 3], input: bool) -> bool {
-    let mut used = [false; INPUT_BYTES / CHUNK];
-    for p in places {
-        let (start, step) = if input { (p.input, p.in_step) } else { (p.out, p.out_step) };
-        if step < CHUNK || step % CHUNK != 0 || start % CHUNK != 0 { return false; }
-        for y in 0..SIDE {
-            let at = (start + y * step) / CHUNK;
-            if at >= used.len() || used[at] { return false; }
-            used[at] = true;
-        }
-    }
-    true
-}
-
 /// The whole board check, logged through `say`; the pool (device address `base`, at least POOL_NEEDED) is the job's.
 pub fn run(dev: &mut impl Device, pool: *mut u8, len: usize, base: u64, mut say_fn: impl FnMut(core::fmt::Arguments)) -> Report {
     let say: &mut Say = &mut say_fn;
@@ -356,7 +334,7 @@ pub fn run(dev: &mut impl Device, pool: *mut u8, len: usize, base: u64, mut say_
         checksum += f[0] + f[1] + f[2];
     }
     r.cpu_ns = dev.now_ns() - start;
-    let (outcome, ns) = job_run(dev, &mut e, pool, base, &conv, None);
+    let (outcome, ns) = job_run(dev, &mut e, pool, base, &conv);
     r.command_bytes = job::COMMAND_WORDS as u32 * 4;
     let words: [u32; job::DESCRIPTOR_WORDS] = core::array::from_fn(|i| u32::from_le_bytes(core::array::from_fn(|b| rd(pool, LAYOUT.descriptor + 4 * i + b))));
     let baseline = Fields::read(&words);
@@ -385,60 +363,25 @@ pub fn run(dev: &mut impl Device, pool: *mut u8, len: usize, base: u64, mut say_
     // The probes, against their own simulation.
     let zeros = zero_weights(&conv);
     let bias_only = job::Conv { weights: &zeros, bias: &PROBE_BIAS, ..conv };
-    let (outcome, ns) = job_run(dev, &mut e, pool, base, &bias_only, None);
+    let (outcome, ns) = job_run(dev, &mut e, pool, base, &bias_only);
     say(format_args!("PROBE BIAS {:?}: {:?} IN {} US", PROBE_BIAS, outcome, ns / 1000));
     if matches!(outcome, fe::Outcome::Done(_)) { r.probe_bias_steps = Some(channels(pool, &bias_only, &quantized, "PROBE BIAS", say)); }
     let one = one_weight(&conv);
     let one_job = job::Conv { weights: &one, bias: &[0, 0, 0], ..conv };
-    let (outcome, ns) = job_run(dev, &mut e, pool, base, &one_job, None);
+    let (outcome, ns) = job_run(dev, &mut e, pool, base, &one_job);
     say(format_args!("PROBE ONE WEIGHT ({} ON THE DIAGONAL): {:?} IN {} US", PROBE_WEIGHT, outcome, ns / 1000));
     if matches!(outcome, fe::Outcome::Done(_)) { r.probe_weight_steps = Some(channels(pool, &one_job, &quantized, "PROBE ONE WEIGHT", say)); }
     // A fourth input channel at its zero point, its weights at theirs: in case this core takes input channels in pairs.
     for i in 0..plane { wr(pool, LAYOUT.input + 3 * plane + i, conv.input.zero); }
     let four = four_channels(&conv);
     let four_job = job::Conv { in_ch: 4, weights: &four, ..conv };
-    let (outcome, ns) = job_run(dev, &mut e, pool, base, &four_job, None);
+    let (outcome, ns) = job_run(dev, &mut e, pool, base, &four_job);
     say(format_args!("FOUR INPUT CHANNELS (THE FOURTH AT ITS ZERO POINT): {:?} IN {} US", outcome, ns / 1000));
     if matches!(outcome, fe::Outcome::Done(_)) { r.four_channels_steps = Some(channels(pool, &four_job, &quantized, "FOUR CHANNELS", say)); }
 
-    // The layout experiments: per configuration, one identity job per channel, its rows against both predictions; when
-    // the planes it shows do not overlap, the affine job with its inputs and outputs where they showed.
-    for (name, change) in EXPERIMENTS {
-        let f = change(baseline);
-        let mut places = [None::<Place>; 3];
-        let mut complete = true;
-        for c in 0..3 {
-            for a in 0..INPUT_BYTES { wr(pool, LAYOUT.input + a, granule_value(a)); }
-            let id = identity(c);
-            let (outcome, ns) = job_run(dev, &mut e, pool, base, &id.conv(), Some(f));
-            r.experiments += 1;
-            let (m, t) = (mesa(f, c), bytes(f, c));
-            if !matches!(outcome, fe::Outcome::Done(_)) { say(format_args!("{} CH {}: {:?} AFTER {} US", name, c, outcome, ns / 1000)); complete = false; continue; }
-            let (n, got) = measured(pool);
-            // The verdict looks at the first row's places; the steps between surviving rows show overwrites as well.
-            let (is_m, is_t) = got.map_or((false, false), |p| ((p.out, p.input) == (m.out, m.input), (p.out, p.input) == (t.out, t.input)));
-            r.as_mesa += is_m as u32; r.as_bytes += is_t as u32;
-            let verdict = match (is_m, is_t) { (true, true) => "BOTH PREDICTED IT", (true, false) => "AS MESA", (false, true) => "AS BYTES", _ => "NEITHER" };
-            match got {
-                Some(p) => say(format_args!("{} CH {}: {} OWN ROWS, FIRST AT OUT +{:#x} STEP {:#x} FROM IN +{:#x} STEP {:#x}; MESA +{:#x}/+{:#x}, BYTES +{:#x}/+{:#x}: {}",
-                    name, c, n, p.out, p.out_step, p.input, p.in_step, m.out, m.input, t.out, t.input, verdict)),
-                None => say(format_args!("{} CH {}: NO ROW OF ITS OWN; MESA +{:#x}/+{:#x}, BYTES +{:#x}/+{:#x}", name, c, m.out, m.input, t.out, t.input)),
-            }
-            runs(pool, name, say);
-            r.outside_writes += outside(pool, &granule_value, name, say) as u32;
-            if n == SIDE { places[c] = got; } else { complete = false; }
-        }
-        let places = match (complete, places) { (true, [Some(a), Some(b), Some(c)]) => [a, b, c], _ => { say(format_args!("{}: NOT ADAPTABLE (A CHANNEL'S ROWS WERE OVERWRITTEN OR MISSING)", name)); continue } };
-        if !disjoint(&places, true) || !disjoint(&places, false) { say(format_args!("{}: NOT ADAPTABLE (PLANES OVERLAP)", name)); continue; }
-        r.adaptable += 1;
-        place_inputs(pool, &conv, &places);
-        let (outcome, ns) = job_run(dev, &mut e, pool, base, &conv, Some(f));
-        if !matches!(outcome, fe::Outcome::Done(_)) { say(format_args!("{} ADAPTED: {:?} AFTER {} US", name, outcome, ns / 1000)); continue; }
-        let (to_sim, to_f64, finite, steps) = affine_errors(pool, &conv, &places);
-        let pass = finite && to_sim <= BOUND_SIMULATION && to_f64 <= BOUND_FLOAT64;
-        r.adapted_passed += pass as u32;
-        say(format_args!("{} ADAPTED AFFINE: DONE IN {} US; MAX |NPU-SIMULATION| {:.5}, MAX |NPU-FLOAT64| {:.5}, STEPS {:?}: {}", name, ns / 1000, to_sim, to_f64, steps, if pass { "PASS" } else { "FAIL" }));
-    }
+    // The shapes, each against the CPU's integer simulation.
+    for s in SHAPES { shape_run(dev, &mut e, pool, base, &[s], &mut r, say); }
+    shape_run(dev, &mut e, pool, base, &TWO_LAYERS, &mut r, say);
 
     // A stream that never ends: the deadline resets the core, and nothing late is taken as a result.
     let h = fe::hang((base + (job::COMMANDS_AT + HANG_AT) as u64) as u32);
@@ -449,12 +392,11 @@ pub fn run(dev: &mut impl Device, pool: *mut u8, len: usize, base: u64, mut say_
     if !r.hang_reset { return r; }
     let idle = fe::init(dev);
     for (a, &v) in input_copy.iter().enumerate() { wr(pool, LAYOUT.input + a, v); }
-    let (outcome, ns) = job_run(dev, &mut e, pool, base, &conv, None);
+    let (outcome, ns) = job_run(dev, &mut e, pool, base, &conv);
     r.rerun_done = matches!(outcome, fe::Outcome::Done(_));
     r.rerun_identical = r.rerun_done && (0..OUTPUT_BYTES).all(|a| rd(pool, LAYOUT.output + a) == first[a]);
     say(format_args!("AFTER THE RESET (INIT IDLE {:#010x}): {:?} IN {} US, OUTPUTS {}", idle, outcome, ns / 1000, if r.rerun_identical { "IDENTICAL" } else { "DIFFERENT OR MISSING" }));
-    say(format_args!("EXPERIMENTS {}: AS MESA {}, AS BYTES {}; ADAPTABLE {}, ADAPTED AFFINE PASSED {}; JOBS WRITING OUTSIDE {}",
-        r.experiments, r.as_mesa, r.as_bytes, r.adaptable, r.adapted_passed, r.outside_writes));
+    say(format_args!("SHAPES {} OF {} WITHIN ONE STEP; JOBS WRITING OUTSIDE {}", r.shapes_passed, r.shapes, r.outside_writes));
     let _ = e.reset(dev);
     r
 }

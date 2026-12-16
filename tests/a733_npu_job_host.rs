@@ -16,7 +16,7 @@ const POOL: usize = 0x5000;
 // The same core as Mesa reads the y strides (rows per plane): the golden bytes are Mesa's own.
 const MESA_A733: job::Core = job::Core { y_strides_in_bytes: false, ..A733 };
 fn golden_conv() -> Conv<'static> {
-    Conv { width: 32, height: 32, in_ch: 3, out_ch: 3, weights: &WEIGHTS, bias: &BIAS,
+    Conv { width: 32, height: 32, in_ch: 3, out_ch: 3, kernel: 1, pad: false, relu: false, tiling_stride: 1, weights: &WEIGHTS, bias: &BIAS,
         input: Quant { scale: f32::from_bits(0x3bd18ead), zero: 177 }, weight: Quant { scale: f32::from_bits(0x3bb281c0), zero: 53 },
         output: Quant { scale: f32::from_bits(0x3cc08893), zero: 29 } }
 }
@@ -151,4 +151,131 @@ fn the_first_jobs_arithmetic_meets_the_simulation_and_the_predeclared_bound() {
     println!("output step {step:.5}, model vs simulation {to_sim:.5}, model vs float64 {to_f64:.5}");
     assert!(to_sim <= 0.0235 && to_sim <= step + 1e-9, "one output step of the simulation");
     assert!(to_f64 <= 0.039, "the predeclared 8-bit bound");
+}
+
+// --- The shapes of 2026-12-16: Mesa's own encoder (tests/data/a733_npu_mesa_golden.txt, from tools/npu_mesa_golden) ---
+
+struct Golden { name: String, lowered: Vec<u32>, weights: Vec<u8>, tiling: Vec<u32>, coefficients: Vec<u8>, descriptor: Vec<u8> }
+fn goldens() -> Vec<Golden> {
+    let text = include_str!("data/a733_npu_mesa_golden.txt");
+    let mut out: Vec<Golden> = Vec::new();
+    let lines: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
+    let mut at = 0;
+    let hex_block = |at: &mut usize, n: usize| -> Vec<u8> {
+        let mut v = Vec::new();
+        while v.len() < n { v.extend(hex(lines[*at])); *at += 1; }
+        v
+    };
+    while at < lines.len() {
+        let l = lines[at];
+        at += 1;
+        let f: Vec<&str> = l.split_whitespace().collect();
+        match f[0] {
+            "shape" => out.push(Golden { name: f[1].into(), lowered: vec![], weights: vec![], tiling: vec![], coefficients: vec![], descriptor: vec![] }),
+            "lowered" => out.last_mut().unwrap().lowered = f[1..].iter().map(|v| v.parse().unwrap()).collect(),
+            "tiling" => out.last_mut().unwrap().tiling = vec![f[1].parse().unwrap(), f[2].parse().unwrap(), f[4].parse().unwrap()],
+            "weights" => { let n = f[1].parse().unwrap(); out.last_mut().unwrap().weights = hex_block(&mut at, n); }
+            "coefficients" => { let n = f[1].parse().unwrap(); out.last_mut().unwrap().coefficients = hex_block(&mut at, n); }
+            "descriptor" => { let n = f[1].parse().unwrap(); out.last_mut().unwrap().descriptor = hex_block(&mut at, n); }
+            _ => {}
+        }
+    }
+    out
+}
+// main.c's shapes: name, image side, in and out channels, kernel, stride, "same" padding, relu.
+const SHAPES: [(&str, u32, u32, u32, u32, u32, bool, bool); 5] = [
+    ("k3s1-valid-3-16", 16, 3, 16, 3, 1, false, false), ("k3s1-same-16-16-relu", 16, 16, 16, 3, 1, true, true),
+    ("k1-3-16", 16, 3, 16, 1, 1, false, false), ("k1-16-16", 16, 16, 16, 1, 1, false, false), ("k3s2-same-3-16", 32, 3, 16, 3, 2, true, false)];
+const SHAPE_QUANT: [Quant; 3] = [Quant { scale: 1.0 / 64.0, zero: 128 }, Quant { scale: 1.0 / 128.0, zero: 120 }, Quant { scale: 1.0 / 16.0, zero: 100 }];
+// main.c's weights, OHWI, turned into this builder's [oc][ic][ky][kx].
+fn shape_weights(ic: u32, oc: u32, k: u32) -> Vec<u8> {
+    let (ic, oc, k) = (ic as usize, oc as usize, k as usize);
+    let ohwi = |o: usize, y: usize, x: usize, i: usize| { let n = ((o * k + y) * k + x) * ic + i; ((n * 29 + o * 7 + 3) % 251) as u8 };
+    let mut w = Vec::with_capacity(oc * ic * k * k);
+    for o in 0..oc { for i in 0..ic { for y in 0..k { for x in 0..k { w.push(ohwi(o, y, x, i)); } } } }
+    w
+}
+
+#[test]
+fn the_shapes_encode_as_mesas_bytes() {
+    let g = goldens();
+    assert_eq!(g.len(), SHAPES.len());
+    for (golden, &(name, side, ic, oc, k, stride, pad, relu)) in g.iter().zip(SHAPES.iter()) {
+        assert_eq!(golden.name, name);
+        let weights = shape_weights(ic, oc, k);
+        let bias: Vec<i32> = (0..oc as i32).map(|o| o * 100 - 700).collect();
+        let user = Conv { width: side, height: side, in_ch: ic, out_ch: oc, kernel: k, pad, relu, tiling_stride: 1,
+            input: SHAPE_QUANT[0], weight: SHAPE_QUANT[1], output: SHAPE_QUANT[2], weights: &weights, bias: &bias };
+        let mut lowered_weights = vec![0u8; 4 * weights.len()];
+        let c = if stride == 2 { job::lower_stride2(&user, &mut lowered_weights).unwrap() } else { user };
+        assert_eq!(vec![c.width, c.in_ch, c.kernel, c.out_width(), c.out_ch], golden.lowered, "{name}: lowered sizes");
+        assert_eq!(c.weights, &golden.weights[..], "{name}: weights as Mesa orders them");
+        let (tx, ty, sb) = job::tiling(&A733, &c);
+        assert_eq!(vec![tx, ty, sb], golden.tiling, "{name}: tiling");
+        let mut coef = vec![0u8; job::coefficient_room(&A733, &c)];
+        let cache = job::coefficients(&A733, &c, &mut coef).unwrap();
+        assert_eq!(&coef[..cache], &golden.coefficients[..], "{name}: coefficients");
+        let at = job::Addresses { descriptor: 0x4000_1000, coefficients: 0x4000_2000, input: 0x4000_3000, output: 0x4000_4000 };
+        let d = job::descriptor(&MESA_A733, &c, &at, cache as u32).unwrap();
+        let bytes: Vec<u8> = d.iter().flat_map(|w| w.to_le_bytes()).collect();
+        assert_eq!(bytes, golden.descriptor, "{name}: descriptor");
+        // This core's descriptor carries whole planes in its y strides, and differs in nothing else.
+        let ours = job::descriptor(&A733, &c, &at, cache as u32).unwrap();
+        for i in 0..job::DESCRIPTOR_WORDS { if i != 8 && i != 16 { assert_eq!(ours[i], d[i], "{name}: word {i}"); } }
+        assert_eq!((ours[8] >> 16, ours[16] >> 16), (c.out_width() * c.out_height(), c.width * c.height), "{name}");
+    }
+}
+
+#[test]
+fn several_jobs_share_one_submit_and_the_stride_two_input_is_reshuffled() {
+    // Two layers: 3x3 "same" 3->16 with relu, then 1x1 16->16, the second reading the first's output.
+    let w1 = shape_weights(3, 16, 3);
+    let w2 = shape_weights(16, 16, 1);
+    let bias: Vec<i32> = (0..16).map(|o| o * 100 - 700).collect();
+    let l1 = Conv { width: 16, height: 16, in_ch: 3, out_ch: 16, kernel: 3, pad: true, relu: true, tiling_stride: 1,
+        input: SHAPE_QUANT[0], weight: SHAPE_QUANT[1], output: SHAPE_QUANT[2], weights: &w1, bias: &bias };
+    let l2 = Conv::pointwise(16, 16, 16, 16, [SHAPE_QUANT[2], SHAPE_QUANT[1], SHAPE_QUANT[2]], &w2, &bias);
+    let ops = [job::Op { conv: l1, layout: job::Layout { descriptor: 0x1000, coefficients: 0x2000, input: 0x6000, output: 0x8000 } },
+               job::Op { conv: l2, layout: job::Layout { descriptor: 0x1100, coefficients: 0x4000, input: 0x8000, output: 0xa000 } }];
+    let mut head = vec![0u8; 0x6000];
+    let bytes = job::build_ops(&A733, &ops, 0x4000_0000, 0x10000, &mut head).unwrap() as usize;
+    assert_eq!(bytes, job::command_words(2) * 4);
+    let word = |i: usize| u32::from_le_bytes(head[4 * i..4 * i + 4].try_into().unwrap());
+    let cmds: Vec<u32> = (0..bytes / 4).map(word).collect();
+    // Each job loads its own descriptor; one flush pair closes the batch, then the tail.
+    let inst: Vec<u32> = cmds.chunks(2).filter(|p| p[0] == 0x0801_0428).map(|p| p[1]).collect();
+    assert_eq!(inst, [0x4000_1000, 0x4000_1100]);
+    assert_eq!(cmds.chunks(2).filter(|p| p[0] == 0x0801_0e03).count(), 2 + 1);
+    let d2: [u32; job::DESCRIPTOR_WORDS] = std::array::from_fn(|i| u32::from_le_bytes(head[0x1100 + 4 * i..0x1100 + 4 * i + 4].try_into().unwrap()));
+    assert_eq!((d2[6], d2[7]), (0x4000_8000, 0x4000_a000));
+    // Parts overlapping the head, or a tensor past the pool, are refused.
+    let bad = [job::Op { conv: l1, layout: job::Layout { descriptor: 0x1000, coefficients: 0x2000, input: 0x1000, output: 0x8000 } }];
+    assert_eq!(job::build_ops(&A733, &bad, 0x4000_0000, 0x10000, &mut head), Err(job::Refused::Room));
+    let past = [job::Op { conv: l2, layout: job::Layout { descriptor: 0x1000, coefficients: 0x2000, input: 0x6000, output: 0xf800 } }];
+    assert_eq!(job::build_ops(&A733, &past, 0x4000_0000, 0x10000, &mut head), Err(job::Refused::Room));
+
+    // A stride-2 3x3 "same" convolution: the reshuffled input times the lowered weights equals the strided convolution.
+    let w = shape_weights(3, 4, 3);
+    let b4 = [0i32; 4];
+    let user = Conv { width: 8, height: 8, in_ch: 3, out_ch: 4, kernel: 3, pad: true, relu: false, tiling_stride: 1,
+        input: SHAPE_QUANT[0], weight: SHAPE_QUANT[1], output: SHAPE_QUANT[2], weights: &w, bias: &b4 };
+    let mut lw = vec![0u8; 4 * w.len()];
+    let low = job::lower_stride2(&user, &mut lw).unwrap();
+    let image = |z: usize, y: usize, x: usize| ((z * 64 + y * 8 + x) * 37 % 256) as u8;
+    let mut r = vec![0u8; low.tensor_bytes(low.in_ch)];
+    job::reshuffle2(&low, |z, y, x| (y < 8 && x < 8).then(|| image(z, y, x)), |i, v| r[i] = v);
+    let (lw_, lh) = (low.width as usize, low.height as usize);
+    for o in 0..4 { for y in 0..4 { for x in 0..4 {
+        let (zi, zw) = (SHAPE_QUANT[0].zero as i64, SHAPE_QUANT[1].zero as i64);
+        let strided: i64 = (0..3).flat_map(|z| (0..3).flat_map(move |ky| (0..3).map(move |kx| (z, ky, kx)))).map(|(z, ky, kx)| {
+            let (iy, ix) = (2 * y + ky, 2 * x + kx);
+            let v = if iy < 8 && ix < 8 { image(z, iy, ix) as i64 } else { zi };
+            (w[((o * 3 + z) * 3 + ky) * 3 + kx] as i64 - zw) * (v - zi)
+        }).sum();
+        let lowered: i64 = (0..12).flat_map(|c| (0..2).flat_map(move |ky| (0..2).map(move |kx| (c, ky, kx)))).map(|(c, ky, kx)| {
+            (low.weights[((o * 12 + c) * 2 + ky) * 2 + kx] as i64 - zw) * (r[(c * lh + y + ky) * lw_ + x + kx] as i64 - zi)
+        }).sum();
+        assert_eq!(lowered, strided, "o {o} y {y} x {x}");
+    } } }
+    assert_eq!((low.out_width(), low.out_height()), (4, 4));
 }
