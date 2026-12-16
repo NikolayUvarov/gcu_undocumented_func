@@ -30,6 +30,7 @@ What the project has learned: verified findings about the code, the hardware and
 | [13-checking-recordings-in-qemu.md](13-checking-recordings-in-qemu.md) | A recording's sound and pictures checked in QEMU: QEMU's audio back ends, ALSA's `file` plugin as a microphone that gives a test tone, what the host can measure of the tone, and what FFmpeg reads of `camera`'s files (205-APP-0196) |
 | [14-wm-frame-and-input-timing.md](14-wm-frame-and-input-timing.md) | Where `wm`'s time goes: a background frame's phases on the A733 and in QEMU, what made the scene and the expansion cheaper (and what did not), an input drawn between bands of the background, QEMU's late wakes (000-APP-0188, 205-APP-0193) |
 | [15-aquarium-fish-keep-clear.md](15-aquarium-fish-keep-clear.md) | Fish that keep clear of one another in `wm`'s aquarium: bodies as segments, steering by the nearest points, a check after the step; the host's and QEMU's figures, what it did not remove, a plan's wrong assumption (000-APP-0191) |
+| [16-effector-direct-lan.md](16-effector-direct-lan.md) | Effector's single-use LAN access (direct_v1): how an endpoint offers it, the A733 test (exec, 100 MiB put/get with equal hashes), who supports it |
 
 A new topic file takes the next number and gets a row here in the same commit.
 

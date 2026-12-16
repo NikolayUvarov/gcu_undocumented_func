@@ -151,3 +151,16 @@ pub fn area(layout: &Layout, s: usize) -> Rect {
         _ => { let r = layout.screens[0]; Rect::new(r.x, r.y + 1, r.w, r.h.saturating_sub(2)) }
     }
 }
+
+/// Move only the desktop controls inside the panel. The wallpaper retains the full grid.
+pub fn inset(layout: &mut Layout, cell: (usize, usize), edges: [u16; 5]) {
+    let [t, r, b, l, radius] = edges.map(usize::from);
+    let Some(screen) = layout.screens.first_mut() else { return; };
+    let margin = |v: usize, step| v.max(radius / 2).div_ceil(step);
+    let (left, top) = (margin(l, cell.0), margin(t, cell.1));
+    let w = screen.w.saturating_sub(left + margin(r, cell.0));
+    let h = screen.h.saturating_sub(top + margin(b, cell.1));
+    if w >= crate::scale::FEWEST.0 && h >= crate::scale::FEWEST.1 {
+        *screen = Rect::new(screen.x + left, screen.y + top, w, h);
+    }
+}

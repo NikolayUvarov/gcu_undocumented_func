@@ -123,10 +123,15 @@ Physical Ryzen and MacBook validation remain pending.
 
 Only the owner-bound `--sd-wcn-touch-dsi` profile adds this disabled DSI node. U-Boot trusts the enrolled panel inputs, the configured SSI1 bus and the inherited display state. It sends the BOE level 1024 over the generic FIFO after checking the command configuration and FIFO status. On success, the release 14 SD system (038bfac02) can grant the full host page at 0x30620000 to `pmic_keys`. This includes timing control outside the FIFO and therefore adds the driver to the display TCB (MC-3.1). The readiness checks cannot establish the actual panel model or visible light. This path requires the paired test handset. The original paired profile grants no DSI page.
 
-### POCO presentation bench (100005-KRN-0385, 100005-MOB-0046)
+### POCO handset bench (100005-KRN-0385, 100005-MOB-0046)
 
 The opt-in bench uses handoff 56, with a single I2C5 page and a sensor-only display client for jr510_accel after an exact board and node match. The touch driver has an orientation-only client on that board. The compositor rotates the lent desktop into the native panel. The paired loader without I2C5 leaves the sensor absent. The display service and its clients must be installed together. No hardware rotation result is claimed here.
 
 ### POCO display power bench (100005-MOB-0071)
 
 On the JR510 profile with a DSI page and a running compositor, init also lends pmic_keys a report-only display endpoint. The compositor trusts the driver's acknowledgement of a brightness command. There is no light sensor feedback. During loss of the driver or endpoint the state can be stale. A restarted compositor starts lit until a successful report. The insets are provisional board policy. Neither a physical fit nor a power saving on release 21 has been established. The QEMU-only panel-test feature is excluded from the handset build.
+
+
+### POCO gravity and desktop defaults (100005-MOB-0073, 100005-MOB-0071)
+
+The display 1.10 bench trusts the SC7A20 driver for mounted acceleration and the uptime of each reading. Only the unbadged foreground lender of a mapped desk may obtain this motion data. An inactive or unlit panel does not request the higher sampling rate. There is no per-application sensor grant. Physical report rate, control directions and fit around the camera still need handset evidence. The old forced presentation flag is removed. A missing wm.conf on the enrolled panel supplies the initial desktop and aquarium, while an existing file controls startup and settings.

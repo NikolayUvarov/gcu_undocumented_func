@@ -3,7 +3,7 @@
 // Ring-3 accelerometer and screen-orientation driver for the POCO C40 (Xiaomi frost, JLQ JR510, 100005-MOB-0046).
 // Drives Synopsys DesignWare I2C5 at 0x34100000 directly from the AP (path B, zero proprietary blobs, single 4 KiB
 // MMIO page in SLOT_DEV0, MC-3.1). Auto-detects Silan SC7A20 (0x18, WHO_AM_I 0x11) or MiraMEMS DA215S (0x27, CHIP_ID
-// 0x13), polls at 10 Hz, and classifies screen orientation with flat hold, hysteresis, debounce, and lock switch.
+// 0x13), polls faster while the desktop asks for tilt, and classifies screen orientation with flat hold, hysteresis, debounce, and lock switch.
 use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, CAP_KIND_MMIO, SLOT_DEV0, SLOT_DISPLAY};
 use mind::idl::{display, wire};
 use mind::ipc::Endpoint;
@@ -120,8 +120,23 @@ fn main(_info: &'static BootInfo) {
     let mut first_logged = false;
     let mut errors = 0u32;
 
+    let mut fast = false;
+    let mut due = mind::time::uptime_ms() + a.poll_ms as usize;
+    let mut classify_at = 0;
+    let mut stats = (0usize, 0usize);
+    let mut fast_until = 0;
     loop {
-        mind::time::sleep(a.poll_ms as usize);
+        let now = mind::time::uptime_ms();
+        if due > now { mind::time::sleep(due - now); }
+        let now = mind::time::uptime_ms();
+        if fast && now >= fast_until && accel.streaming(false).is_ok() { fast = false; }
+        let period = if fast { 20 } else { a.poll_ms as usize };
+        due = if due + period > now { due + period } else { now + period };
+        match accel.fresh() {
+            Ok(true) => {}
+            Ok(false) => { if now >= classify_at { classifier.missed_sample(); } continue; }
+            Err(_) => { classifier.missed_sample(); continue; }
+        }
         let sample = match accel.read_sample() {
             Ok(s) => s,
             Err(e) => {
@@ -144,6 +159,25 @@ fn main(_info: &'static BootInfo) {
                 classifier.current().name()
             );
         }
+        let at = mind::time::uptime_ms();
+        let [x, y, z] = orient::axes(sample);
+        let streaming = matches!(wire::with_timeout(40, || display::measured(Endpoint(SLOT_DISPLAY), x, y, z, at as u64)), Ok(Ok(true)));
+        if streaming {
+            if !fast { stats = (at, 0); }
+            stats.1 += 1;
+            if at - stats.0 >= 5000 {
+                mind::println!("{} TILT {} FRESH REPORTS IN {} MS", TAG, stats.1 - 1, at - stats.0);
+                stats = (at, 1);
+            }
+            fast_until = at + 1000;
+        }
+        if fast != streaming && accel.streaming(streaming).is_ok() {
+            fast = streaming;
+            due = at + if fast { 20 } else { a.poll_ms as usize };
+        }
+        // Changing the tilt sampling rate must not shorten the turn debounce.
+        if at < classify_at { continue; }
+        classify_at = at + a.poll_ms as usize;
         let Some(next) = reports.next(&mut classifier, sample, mind::time::uptime_ms()) else { continue; };
         // USB on the observer's right means a clockwise pixel turn into the portrait scan.
         let turn = match next {

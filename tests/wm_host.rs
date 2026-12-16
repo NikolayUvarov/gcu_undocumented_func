@@ -5,8 +5,8 @@
 extern crate alloc;
 #[path = "../shell/src/desktop.rs"]
 mod shell_desktop;
-#[path = "../common/poco_presentation.rs"]
-mod poco_presentation;
+#[path = "../common/poco_panel.rs"]
+mod poco_panel;
 #[path = "../wm/src/panel_sleep.rs"]
 mod panel_sleep;
 #[path = "../common/abi.rs"]
@@ -966,21 +966,21 @@ fn each_pattern_has_its_own_look_contrast_and_complexity() {
 }
 
 #[test]
-fn the_poco_presentation_is_opt_in_and_keeps_the_same_reef_across_turns() {
+fn only_the_enrolled_poco_gets_defaults_and_keeps_the_same_reef_across_turns() {
     use background::{Cells, Lend};
-    use poco_presentation::selected;
+    use poco_panel::selected;
     let portrait = (720, 1650);
     let landscape = (1650, 720);
-    assert!(selected(Some("1"), true, portrait));
-    assert!(!selected(None, true, portrait));
-    assert!(!selected(Some("0"), true, portrait));
-    assert!(!selected(Some("1"), false, portrait));
-    assert!(!selected(Some("1"), true, landscape));
-    assert!(!selected(Some("1"), true, (720, 1600)));
+    assert!(selected(true, portrait, 40));
+    assert!(!selected(true, portrait, 0));
+    assert!(!selected(false, portrait, 0));
+    assert!(!selected(false, portrait, 40));
+    assert!(!selected(true, landscape, 40));
+    assert!(!selected(true, (720, 1600), 40));
     // A fresh wm still gets the native BootInfo after the first task has turned the lent desk.
-    let launch = |native, desk| (selected(Some("1"), true, native), scale::cells(100, desk));
+    let launch = |native, desk| (selected(true, native, 40), scale::cells(100, desk));
     assert_eq!(launch(portrait, landscape), (true, (206, 45)));
-    let config = Config::presentation();
+    let config = Config::phone_defaults();
     assert!(config.desktop && config.desk == Lend::Always && config.desk.lends(1));
     assert_eq!(config.picture, Picture::Aquarium);
     assert_eq!(config.aquarium.motion, aquarium::Motion::Showcase);
@@ -3658,6 +3658,48 @@ fn a_cell_drawn_a_row_at_a_time_is_the_cell_drawn_a_pixel_at_a_time() {
 }
 
 #[test]
+fn a_minute_of_screen_sleep_holds_the_reef_and_wakes_without_time_debt() {
+    use panel_sleep::{Change, Sleep};
+    let mut sleep = Sleep::default();
+    let mut settings = Config::phone_defaults().aquarium;
+    settings.intelligence = true;
+    let mut scene = aquarium::Aquarium::new(settings, 7, 90, 103).unwrap();
+    scene.advance(250);
+    scene.render();
+    let snapshot = |s: &aquarium::Aquarium| (s.digest(), s.world().time(), s.frames, s.dropped_ms, s.brain.made, s.seed);
+    let before = snapshot(&scene);
+    assert!(before.4 > 0);
+    let mut last = 250usize;
+    let mut next = 250usize;
+    let mut renders = 0;
+    for t in (250..=60250).step_by(20) {
+        let change = sleep.update(t, true, || if t == 350 { None } else { Some(t == 60250) });
+        if t == 250 { assert_eq!(change, Change::Hold); }
+        if t == 60250 {
+            assert_eq!(change, Change::Resume);
+            assert_eq!(renders, 0);
+            assert_eq!(snapshot(&scene), before);
+            last = t;
+            next = t + 83;
+        }
+        if !sleep.held() {
+            if t >= next { scene.advance((t-last) as u64); }
+            scene.render();
+            renders += 1;
+        }
+    }
+    assert_eq!(renders, 1);
+    assert_eq!(scene.world().time(), before.1);
+    assert_eq!(scene.dropped_ms, before.3);
+    assert_eq!(scene.advance(100), 2);
+    scene.settings.paused = true;
+    assert_eq!(sleep.update(60270, true, || panic!("too soon")), Change::Same);
+    assert_eq!(sleep.update(60350, true, || Some(false)), Change::Hold);
+    assert_eq!(sleep.update(60355, false, || panic!("a second monitor is visible")), Change::Resume);
+    assert_eq!(scene.advance(100), 0);
+}
+
+#[test]
 fn an_inputs_time_to_its_frame_a_minute_at_a_time() {
     use latency::{Latency, Pass, Samples, Stamps, KEPT, LATE_NS, SPAN_NS};
     // Nearest-rank percentiles of 1..=100 ms, and the worst; none without a time (205-APP-0193).
@@ -3780,48 +3822,6 @@ fn the_background_in_bands_and_the_pointer_between_them() {
     assert_eq!(held.take(|| many.pop_front()), HELD);
     assert!(!held.room() && !held.push(0) && many.len() == 10 && held.pop() == Some(0));
     assert!(held.push(7) && held.len() == HELD);
-}
-
-#[test]
-fn a_minute_of_screen_sleep_holds_the_reef_and_wakes_without_time_debt() {
-    use panel_sleep::{Change, Sleep};
-    let mut sleep = Sleep::default();
-    let mut settings = Config::presentation().aquarium;
-    settings.intelligence = true;
-    let mut scene = aquarium::Aquarium::new(settings, 7, 90, 103).unwrap();
-    scene.advance(250);
-    scene.render();
-    let snapshot = |s: &aquarium::Aquarium| (s.digest(), s.world().time(), s.frames, s.dropped_ms, s.brain.made, s.seed);
-    let before = snapshot(&scene);
-    assert!(before.4 > 0);
-    let mut last = 250usize;
-    let mut next = 250usize;
-    let mut renders = 0;
-    for t in (250..=60250).step_by(20) {
-        let change = sleep.update(t, true, || if t == 350 { None } else { Some(t == 60250) });
-        if t == 250 { assert_eq!(change, Change::Hold); }
-        if t == 60250 {
-            assert_eq!(change, Change::Resume);
-            assert_eq!(renders, 0);
-            assert_eq!(snapshot(&scene), before);
-            last = t;
-            next = t + 83;
-        }
-        if !sleep.held() {
-            if t >= next { scene.advance((t-last) as u64); }
-            scene.render();
-            renders += 1;
-        }
-    }
-    assert_eq!(renders, 1);
-    assert_eq!(scene.world().time(), before.1);
-    assert_eq!(scene.dropped_ms, before.3);
-    assert_eq!(scene.advance(100), 2);
-    scene.settings.paused = true;
-    assert_eq!(sleep.update(60270, true, || panic!("too soon")), Change::Same);
-    assert_eq!(sleep.update(60350, true, || Some(false)), Change::Hold);
-    assert_eq!(sleep.update(60355, false, || panic!("a second monitor is visible")), Change::Resume);
-    assert_eq!(scene.advance(100), 0);
 }
 
 // 100005-APP-0204: Settings on a phone at 200%: 45 × 51 cells upright, the pages' list above the page in two columns;
@@ -4260,4 +4260,30 @@ fn the_run_dialog_closes_by_its_buttons_its_cross_and_a_press_outside_it() {
     // On a phone's narrow screen it fits, its buttons and × inside.
     let (frame, run, cancel, close) = desk::run_rects(45, 25);
     assert!(frame.w == 45 && run.right() < cancel.x && cancel.right() <= frame.inner().right() && close.right() < frame.right(), "{:?}", (frame, run, cancel, close));
+}
+
+#[test]
+fn phone_controls_clear_the_cutout_in_each_turn_without_cropping_the_reef() {
+    for scale in [100, 150, 200] {
+        for turn in 0..4 {
+            let size = if turn % 2 == 0 { (720,1650) } else { (1650,720) };
+            let cell = scale::cell(scale);
+            let grid = scale::cells(scale, size);
+            let mut margins = [80, 0, 0, 0, 40];
+            margins[..4].rotate_left(turn);
+            let mut layout = screens::layout(grid, &[]);
+            screens::inset(&mut layout, cell, margins);
+            let mut w = desk::Wm::new(grid.0, grid.1);
+            w.relayout(layout, scale);
+            w.touch = true;
+            let first = w.first();
+            assert!(first.x * cell.0 >= margins[3] as usize && first.y * cell.1 >= margins[0] as usize);
+            assert!(first.right() * cell.0 <= size.0 - margins[1] as usize);
+            assert!(first.bottom() * cell.1 <= size.1 - margins[2] as usize);
+            assert!(first.w >= scale::FEWEST.0 && first.h >= scale::FEWEST.1);
+            let icon = w.icon().unwrap();
+            assert!(first.contains(icon.x, icon.y) && first.contains(icon.right()-1, icon.bottom()-1));
+            assert_eq!((w.desk.cols,w.desk.rows), grid);
+        }
+    }
 }

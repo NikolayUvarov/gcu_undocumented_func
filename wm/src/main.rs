@@ -7,8 +7,8 @@
 // broker: when wm leaves (Alt+Q) or dies, the programs keep running and the next wm shows them where they were.
 extern crate alloc;
 mod meter;
-#[path = "../../common/poco_presentation.rs"]
-mod poco_presentation;
+#[path = "../../common/poco_panel.rs"]
+mod poco_panel;
 mod panel_sleep;
 use mind::{abi, input, tui};
 use wm::desk;
@@ -686,7 +686,7 @@ fn fish_lines(backdrop: &mut Backdrop, manager: &mut Wm) {
     let steer = scene.settings.steer.name().to_uppercase();
     match state {
         Some(wm::aquarium::TiltState::Off) => mind::println!("[WM] AQUARIUM STEER OFF: THE FISH AND THE CAMERA SWIM BY THEMSELVES"),
-        Some(wm::aquarium::TiltState::NoSensor) => mind::println!("[WM] AQUARIUM STEER {}: NO TILT SENSOR, DISPLAY.WIT GIVES WM NO GRAVITY YET; NOTHING IS STEERED", steer),
+        Some(wm::aquarium::TiltState::NoSensor) => mind::println!("[WM] AQUARIUM STEER {}: NO TILT SENSOR READING YET, NOTHING IS STEERED", steer),
         Some(wm::aquarium::TiltState::Steering) => mind::println!("[WM] AQUARIUM STEER {}: THE TILT STEERS THE FISH FOLLOWED IN FISH-EYE AND THE CAMERA IN TRAVEL", steer),
         Some(wm::aquarium::TiltState::Quiet) => mind::println!("[WM] AQUARIUM STEER {}: NO TILT READING FOR 1 S; LEVEL", steer),
         None => {}
@@ -932,10 +932,18 @@ fn desk_now() -> Option<display::Desk> {
 
 // wm's cells over the desk's screens, the grid of `term` starting at pixel `origin` (Terminal centres it); one screen,
 // the grid, without a desk.
-fn layout_of(lent: Option<&Lent>, term: &Terminal, cell: (usize, usize), origin: (usize, usize)) -> wm::screens::Layout {
+fn layout_of(phone: bool, lent: Option<&Lent>, term: &Terminal, cell: (usize, usize), origin: (usize, usize)) -> wm::screens::Layout {
     let (cols, rows) = (term.cols(), term.rows());
-    let Some(l) = lent else { return wm::screens::layout((cols, rows), &[]) };
-    wm::screens::from_pixels((cols * cell.0, rows * cell.1), &placed_of(l, origin), cell)
+    let mut layout = match lent {
+        Some(l) => wm::screens::from_pixels((cols * cell.0, rows * cell.1), &placed_of(l, origin), cell),
+        None => wm::screens::layout((cols, rows), &[]),
+    };
+    if phone {
+        if let Ok(m) = mind::idl::wire::with_timeout(DESK_MS, || display::safe_area(DISPLAY)) {
+            wm::screens::inset(&mut layout, cell, [m.top, m.right, m.bottom, m.left, m.radius]);
+        }
+    }
+    layout
 }
 
 // The desk's screens in pixels of the grid that starts at pixel `origin`, the first first.
@@ -1025,12 +1033,16 @@ fn main(info: &'static BootInfo) {
     }
     if holds(SLOT_FILE) { mind::fs::use_endpoint(Endpoint(SLOT_FILE)); }
     let Some(own) = Screen::new(info) else { return };
-    let presentation = run.is_none() && poco_presentation::enabled(matches!(info.boot_slot.slot, BOOT_SLOT_A | BOOT_SLOT_B), (info.width, info.height));
+    let phone = poco_panel::enabled(matches!(info.boot_slot.slot, BOOT_SLOT_A | BOOT_SLOT_B), (info.width, info.height));
     let config = match &run {
-        None if presentation => {
-            mind::println!("[WM] POCO PRESENTATION: AQUARIUM SHOWCASE, SETTINGS FOR THIS SESSION ONLY");
-            Config::presentation()
-        }
+        None if phone => match read_file(background::FILE, 64 << 10) {
+            Some(bytes) => {
+                let (config, problems) = Config::parse(&String::from_utf8_lossy(&bytes));
+                for problem in problems { mind::println!("[WM] {}: {}", background::FILE, problem); }
+                config
+            }
+            None => Config::phone_defaults(),
+        },
         None => read_config(),
         Some(run) => {
             let (config, problems) = wm::reefrun::over(&read_config(), run);
@@ -1043,7 +1055,7 @@ fn main(info: &'static BootInfo) {
     // The desk over every screen (177-APP-0094): wm draws it and lends it to the compositor where wm.conf's `desk` says
     // so (`auto`: with more than one screen); else its own screen, which the first shows and the others mirror.
     let mut seen = desk_now();
-    let mut lent = seen.as_ref().filter(|d| config.desk.lends(d.screens.len())).and_then(Lent::new);
+    let mut lent = seen.as_ref().filter(|d| phone || config.desk.lends(d.screens.len())).and_then(Lent::new);
     mind::println!("[WM] {}", desk_said(seen.as_ref(), lent.as_ref(), config.desk));
     let mut screen = lent.as_ref().map_or(own, Lent::screen);
     let own_rows = unsafe { Pixels::at(info.fb_ptr, info.width, info.height, info.stride) };
@@ -1063,7 +1075,7 @@ fn main(info: &'static BootInfo) {
     let mut manager = Manager { wm: Wm::new(term.cols(), term.rows()), lives: Vec::new(), generation: u64::MAX, saved: Vec::new(), recordings: Vec::new() };
     fish_lines(&mut backdrop, &mut manager.wm);
     manager.wm.modes = screen_modes(info);
-    manager.wm.relayout(layout_of(lent.as_ref(), &term, cell, (x0, y0)), scale);
+    manager.wm.relayout(layout_of(phone, lent.as_ref(), &term, cell, (x0, y0)), scale);
     (manager.wm.pixels, manager.wm.scale, backdrop.zoom) = (pixels, scale, scale as usize);
     mind::println!("[WM] SCALE {}%{}: CELLS OF {}X{} PIXELS ON {}X{}", scale, if backdrop.config.scale.is_none() { " (AUTO)" } else { "" }, cell.0, cell.1, pixels.0, pixels.1);
     mind::println!("{}", pointer_line(&backdrop.config, scale));
@@ -1194,7 +1206,7 @@ fn main(info: &'static BootInfo) {
         if core::mem::take(&mut rebuild) {
             keyboard_size = None;
             let now_desk = desk_now();
-            let lends = now_desk.as_ref().is_some_and(|d| backdrop.config.desk.lends(d.screens.len()) && refused != Some(d.generation));
+            let lends = now_desk.as_ref().is_some_and(|d| (phone || backdrop.config.desk.lends(d.screens.len())) && refused != Some(d.generation));
             let same = lends && lent.as_ref().is_some_and(|l| now_desk.as_ref().is_some_and(|d| d.generation == l.generation));
             if !same {
                 let was_taken = lent.as_ref().is_some_and(|l| l.taken);
@@ -1213,7 +1225,7 @@ fn main(info: &'static BootInfo) {
                 let changed_scale = wanted != scale;
                 (scale, cell, term) = (wanted, wm::scale::cell(wanted), grid);
                 if let Some((_, gx, gy)) = term.screen() { (x0, y0) = (gx, gy); }
-                manager.wm.relayout(layout_of(lent.as_ref(), &term, cell, (x0, y0)), scale);
+                manager.wm.relayout(layout_of(phone, lent.as_ref(), &term, cell, (x0, y0)), scale);
                 manager.wm.set_screens(lent.as_ref().map_or_else(Vec::new, Lent::named));
                 manager.wm.pixels = pixels;
                 // The background over the new desk, or at the new scale.
@@ -1240,8 +1252,9 @@ fn main(info: &'static BootInfo) {
                 relayout = true;
             }
         }
-        let use_keyboard = (presentation || cfg!(feature = "touch-test"))
+        let use_keyboard = (manager.wm.touch || cfg!(feature = "touch-test"))
             && seen.as_ref().is_none_or(|d| d.screens.len() == 1);
+        if !use_keyboard && keyboard_size.take().is_some() { keyboard.dismiss(); }
         if use_keyboard && keyboard_size != Some((pixels,cell)) {
             let margins = mind::idl::wire::with_timeout(DESK_MS, || display::safe_area(DISPLAY));
             let edges = match margins {
@@ -1523,7 +1536,7 @@ fn main(info: &'static BootInfo) {
                 Action::Settings(config) => {
                     // Settings changed the background (000-APP-0048): used at once and kept in data/wm.conf; a run of
                     // `wm reef` writes nothing there (000-APP-0180).
-                    let saved = !presentation && run.is_none() && save(&config);
+                    let saved = run.is_none() && save(&config);
                     let (pointer_before, desk_before, desktop_before) = ((backdrop.config.pointer, backdrop.config.pointer_colour), backdrop.config.desk, backdrop.config.desktop);
                     let problem = backdrop.change(config, &mut |file| read_file(file, 32 << 20));
                     reef_line(&mut backdrop);
@@ -1558,9 +1571,8 @@ fn main(info: &'static BootInfo) {
                     }
                     // Another `desk` in wm.conf (177-APP-0094): the screens laid out again.
                     if backdrop.config.desk != desk_before { rebuild = true; }
-                    if (presentation || run.is_some()) && manager.wm.notice.as_deref().is_some_and(|n| n.contains("data/wm.conf")) {
-                        manager.wm.notice = Some(String::from(if presentation { "Settings apply to this presentation only" }
-                                                             else { "Settings: used for this run alone; wm reef writes nothing to data/wm.conf" }));
+                    if run.is_some() && manager.wm.notice.as_deref().is_some_and(|n| n.contains("data/wm.conf")) {
+                        manager.wm.notice = Some(String::from("Settings: used for this run alone, no file written"));
                     }
                 }
                 Action::Pointer { id, x, y, buttons, wheel, across } => {
@@ -1612,7 +1624,7 @@ fn main(info: &'static BootInfo) {
             match desk_now() {
                 Some(d) => if seen.as_ref().map(|s| s.generation) != Some(d.generation) { mind::println!("[WM] DESK: THE SCREENS CHANGED, GENERATION {}", d.generation); rebuild = true; },
                 // No answer: not asked again for a while, so that the frames do not wait for it.
-                None => next_screens = now + if presentation { LEND_MS } else { SCREENS_QUIET_MS },
+                None => next_screens = now + if phone { LEND_MS } else { SCREENS_QUIET_MS },
             }
         }
         if let Some(id) = shell_window.filter(|&id| manager.wm.desk.get(id).is_some()) {
@@ -1743,6 +1755,17 @@ fn main(info: &'static BootInfo) {
         if !sleep.held() && backdrop.shown() && (pattern_due || now >= next_info) {
             if pattern_due {
                 let simulated = Elapsed::start();
+                if let Some(scene) = backdrop.scene.as_mut().filter(|s| s.settings.steer != wm::aquarium::Steering::Off) {
+                    if let Ok(Ok(sample)) = mind::idl::wire::with_timeout(30, || display::gravity(DISPLAY)) {
+                        use wm::aquarium::{Reading, Turn};
+                        let turn = match sample.turn {
+                            display::Orientation::Up => Turn::Up, display::Orientation::Right => Turn::Right,
+                            display::Orientation::Down => Turn::Down, display::Orientation::Left => Turn::Left,
+                        };
+                        let [x, y, z] = [sample.x, sample.y, sample.z].map(|v| v as i16 as i32);
+                        scene.sense_at(Reading { x, y, z }, turn, u64::from(sample.age_ms));
+                    }
+                }
                 backdrop.advance(now - last_pattern);
                 fish_lines(&mut backdrop, &mut manager.wm);
                 spans.add(Phase::Simulation, simulated.elapsed());

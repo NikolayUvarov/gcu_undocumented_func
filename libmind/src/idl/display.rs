@@ -8,6 +8,7 @@
 //! the screens stand side by side on one desk, which the task in front may draw across all of them (1.7, 177-KRN-0274).
 //! 1.8 replaces 1.7 with the desk orientation, the safe area and the accelerometer client (100005-KRN-0385).
 //! 1.9 replaces 1.8 with a panel state read and a backlight-only reporter (100005-MOB-0071).
+//! 1.10 replaces 1.9 with fresh native acceleration for the foreground desk (100005-MOB-0073).
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -17,7 +18,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:display";
-pub const VERSION: (u8, u8, u8) = (1, 9, 0);
+pub const VERSION: (u8, u8, u8) = (1, 10, 0);
 const MAJOR: usize = 1;
 
 /// Why a capture failed: no task has a screen in front yet, or there is no memory for the copy; `denied`: a
@@ -193,13 +194,23 @@ impl Wire for SafeArea {
     fn decode(r: &mut Reader) -> Option<Self> { Some(Self { top: Wire::decode(r)?, right: Wire::decode(r)?, bottom: Wire::decode(r)?, left: Wire::decode(r)?, radius: Wire::decode(r)? }) }
 }
 
+/// Mounted acceleration in mg as signed 16-bit two's complement. Native x right, y top, z out of the glass.
+/// The turn and age in ms are sampled together at read time. The axes do not rotate with the desk.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Acceleration { pub x: u16, pub y: u16, pub z: u16, pub turn: Orientation, pub age_ms: u32 }
+impl Wire for Acceleration {
+    const MAX: usize = <u16 as Wire>::MAX + <u16 as Wire>::MAX + <u16 as Wire>::MAX + <Orientation as Wire>::MAX + <u32 as Wire>::MAX;
+    fn encode(&self, w: &mut Writer) -> Option<()> { self.x.encode(w)?; self.y.encode(w)?; self.z.encode(w)?; self.turn.encode(w)?; self.age_ms.encode(w)?; Some(()) }
+    fn decode(r: &mut Reader) -> Option<Self> { Some(Self { x: Wire::decode(r)?, y: Wire::decode(r)?, z: Wire::decode(r)?, turn: Wire::decode(r)?, age_ms: Wire::decode(r)? }) }
+}
+
 pub fn mode(endpoint: Endpoint) -> Result<Mode> {
     let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
         w.len()
     };
-    let reply = wire::call_buffer(endpoint, 37 | MAJOR << 8, &buffer, length)?;
+    let reply = wire::call_buffer(endpoint, 59 | MAJOR << 8, &buffer, length)?;
     let length = wire::buffer_reply(&reply, 12, false, false)?;
     let length = length.ok_or(SysError::Invalid)?;
     Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <Mode as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? })
@@ -208,7 +219,7 @@ pub fn mode(endpoint: Endpoint) -> Result<Mode> {
 /// What is on the screen now (the screen of the task in front): a sealed read-only copy (SHARE_RO) of
 /// `stride * height` pixels `0x00RRGGBB`, row after row.
 pub fn capture(endpoint: Endpoint, receive: usize) -> Result<core::result::Result<(), Error>> {
-    let words = [38 | MAJOR << 8, 0];
+    let words = [60 | MAJOR << 8, 0];
     let (reply, received) = wire::call_receiving(endpoint, words, None, receive)?;
     match wire::check_cap_reply(&reply, received, receive)? {
         None => Ok(Ok(())),
@@ -219,7 +230,7 @@ pub fn capture(endpoint: Endpoint, receive: usize) -> Result<core::result::Resul
 /// A camera stream is open: the compositor shows the camera mark for 1.5 s after the last call. The video gateway
 /// calls it while any stream is open (issue 158, 1.1); nothing turns the mark off sooner.
 pub fn camera(endpoint: Endpoint) -> Result<()> {
-    let words = [39 | MAJOR << 8, 0];
+    let words = [61 | MAJOR << 8, 0];
     let reply = wire::call(endpoint, words, None)?;
     wire::check_reply(&reply, [0, 0], false).map(drop)
 }
@@ -228,7 +239,7 @@ pub fn camera(endpoint: Endpoint) -> Result<()> {
 /// state: a ring with a dot for a client badged `BADGE_REMOTE_LINK` (link's), a filled circle for one badged
 /// `BADGE_REMOTE_EFFECTOR` (the Effector gateway's), both in `mind::display`. Other clients get `denied`.
 pub fn remote(endpoint: Endpoint, state: RemoteState) -> Result<core::result::Result<(), Error>> {
-    let words = [40 | MAJOR << 8 | ((state) as usize) << 16, 0];
+    let words = [62 | MAJOR << 8 | ((state) as usize) << 16, 0];
     let reply = wire::call(endpoint, words, None)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
     wire::check_reply(&reply, [0, 0], false)?;
@@ -248,7 +259,7 @@ pub fn remote(endpoint: Endpoint, state: RemoteState) -> Result<core::result::Re
 /// the same way, a lease of its own: each badge names one screen, which only its client offers and lets go. Each
 /// screen shows the whole first screen at its own size, with the same fit and marks.
 pub fn offer_screen(endpoint: Endpoint, width: u16, height: u16, pitch: u32, format: PixelFormat, pixels: usize) -> Result<core::result::Result<(), Error>> {
-    let words = [41 | MAJOR << 8 | ((width) as usize) << 16 | ((height) as usize) << 32, ((pitch) as usize) << 0 | ((format) as usize) << 32];
+    let words = [63 | MAJOR << 8 | ((width) as usize) << 16 | ((height) as usize) << 32, ((pitch) as usize) << 0 | ((format) as usize) << 32];
     let reply = wire::call(endpoint, words, Some((pixels, false)))?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
     wire::check_reply(&reply, [0, 0], false)?;
@@ -258,7 +269,7 @@ pub fn offer_screen(endpoint: Endpoint, width: u16, height: u16, pitch: u32, for
 /// The caller's screen is gone (its monitor unplugged, its pipe off): the compositor stops drawing into it and lets
 /// its mapping go before it answers.
 pub fn screen_gone(endpoint: Endpoint) -> Result<core::result::Result<(), Error>> {
-    let words = [42 | MAJOR << 8, 0];
+    let words = [64 | MAJOR << 8, 0];
     let reply = wire::call(endpoint, words, None)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
     wire::check_reply(&reply, [0, 0], false)?;
@@ -269,7 +280,7 @@ pub fn screen_gone(endpoint: Endpoint) -> Result<core::result::Result<(), Error>
 /// restart. Only a client with no badge may choose (the shell's, and the copies it lends the programs it starts);
 /// a remote path's or a driver's gets `denied`.
 pub fn mirror_fit(endpoint: Endpoint, fit: Fit) -> Result<core::result::Result<(), Error>> {
-    let words = [43 | MAJOR << 8 | ((fit) as usize) << 16, 0];
+    let words = [65 | MAJOR << 8 | ((fit) as usize) << 16, 0];
     let reply = wire::call(endpoint, words, None)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
     wire::check_reply(&reply, [0, 0], false)?;
@@ -284,7 +295,7 @@ pub fn mirror(endpoint: Endpoint) -> Result<core::result::Result<Mirror, Error>>
         let mut w = Writer::new(buffer.as_mut_slice());
         w.len()
     };
-    let reply = wire::call_buffer(endpoint, 44 | MAJOR << 8, &buffer, length)?;
+    let reply = wire::call_buffer(endpoint, 66 | MAJOR << 8, &buffer, length)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
     let length = wire::buffer_reply(&reply, 9, false, false)?;
     let length = length.ok_or(SysError::Invalid)?;
@@ -298,7 +309,7 @@ pub fn mirror(endpoint: Endpoint) -> Result<core::result::Result<Mirror, Error>>
 /// fit the region, `no-screen` when the compositor holds no region. Offering again starts over; `screen-gone` from
 /// the same client, or the driver's end, gives the first screen back to buffer 0 alone.
 pub fn offer_buffers(endpoint: Endpoint, count: u8, width: u32, height: u32, pitch: u32) -> Result<core::result::Result<(), Error>> {
-    let words = [45 | MAJOR << 8 | ((count) as usize) << 16 | ((width) as usize) << 24, ((height) as usize) << 0 | ((pitch) as usize) << 32];
+    let words = [67 | MAJOR << 8 | ((count) as usize) << 16 | ((width) as usize) << 24, ((height) as usize) << 0 | ((pitch) as usize) << 32];
     let reply = wire::call(endpoint, words, None)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
     wire::check_reply(&reply, [0, 0], false)?;
@@ -311,7 +322,7 @@ pub fn offer_buffers(endpoint: Endpoint, count: u8, width: u32, height: u32, pit
 /// releases the buffer the last answer handed over. `no-screen` before `offer-buffers`, `bad-screen` for a buffer
 /// past `count`.
 pub fn next_frame(endpoint: Endpoint, shown: u8) -> Result<core::result::Result<u8, Error>> {
-    let words = [46 | MAJOR << 8 | ((shown) as usize) << 16, 0];
+    let words = [68 | MAJOR << 8 | ((shown) as usize) << 16, 0];
     let reply = wire::call(endpoint, words, None)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
     let _ = wire::check_reply(&reply, [0xff0000, 0x0], false)?;
@@ -325,7 +336,7 @@ pub fn screens(endpoint: Endpoint) -> Result<Desk> {
         let mut w = Writer::new(buffer.as_mut_slice());
         w.len()
     };
-    let reply = wire::call_buffer(endpoint, 47 | MAJOR << 8, &buffer, length)?;
+    let reply = wire::call_buffer(endpoint, 69 | MAJOR << 8, &buffer, length)?;
     let length = wire::buffer_reply(&reply, 118, false, false)?;
     let length = length.ok_or(SysError::Invalid)?;
     Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <Desk as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? })
@@ -347,7 +358,7 @@ pub fn place(endpoint: Endpoint, name: &str, side: Side, other: &str, align: Ali
         align.encode(&mut w).ok_or(SysError::Invalid)?;
         w.len()
     };
-    let reply = wire::call_buffer(endpoint, 48 | MAJOR << 8, &buffer, length)?;
+    let reply = wire::call_buffer(endpoint, 70 | MAJOR << 8, &buffer, length)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(DeskError::from_code(code).ok_or(SysError::Invalid)?)); }
     let length = wire::buffer_reply(&reply, 0, false, false)?;
     if length != Some(0) { return Err(SysError::Invalid); }
@@ -364,7 +375,7 @@ pub fn name_screen(endpoint: Endpoint, name: &str) -> Result<core::result::Resul
         codec::encode_str::<16>(name, &mut w).ok_or(SysError::Invalid)?;
         w.len()
     };
-    let reply = wire::call_buffer(endpoint, 49 | MAJOR << 8, &buffer, length)?;
+    let reply = wire::call_buffer(endpoint, 71 | MAJOR << 8, &buffer, length)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(DeskError::from_code(code).ok_or(SysError::Invalid)?)); }
     let length = wire::buffer_reply(&reply, 0, false, false)?;
     if length != Some(0) { return Err(SysError::Invalid); }
@@ -379,7 +390,7 @@ pub fn name_screen(endpoint: Endpoint, name: &str) -> Result<core::result::Resul
 /// task is, every driver screen mirrors the first, as before. `stale` for another generation (read `screens`
 /// again), `bad-screen` for pixels too few, `denied` from a task not in front.
 pub fn desk_surface(endpoint: Endpoint, generation: u32, pixels: usize) -> Result<core::result::Result<(), DeskError>> {
-    let words = [50 | MAJOR << 8 | ((generation) as usize) << 16, 0];
+    let words = [72 | MAJOR << 8 | ((generation) as usize) << 16, 0];
     let reply = wire::call(endpoint, words, Some((pixels, false)))?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(DeskError::from_code(code).ok_or(SysError::Invalid)?)); }
     wire::check_reply(&reply, [0, 0], false)?;
@@ -390,7 +401,7 @@ pub fn desk_surface(endpoint: Endpoint, generation: u32, pixels: usize) -> Resul
 /// so the lender draws nothing there meanwhile and no screen shows half a frame. `no-screen` with no desk lent by
 /// the caller, `stale` after the layout changed.
 pub fn desk_drawn(endpoint: Endpoint, x: u16, y: u16, width: u16, height: u16) -> Result<core::result::Result<(), DeskError>> {
-    let words = [51 | MAJOR << 8 | ((x) as usize) << 16 | ((y) as usize) << 32 | ((width) as usize) << 48, ((height) as usize) << 0];
+    let words = [73 | MAJOR << 8 | ((x) as usize) << 16 | ((y) as usize) << 32 | ((width) as usize) << 48, ((height) as usize) << 0];
     let reply = wire::call(endpoint, words, None)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(DeskError::from_code(code).ok_or(SysError::Invalid)?)); }
     wire::check_reply(&reply, [0, 0], false)?;
@@ -399,7 +410,7 @@ pub fn desk_drawn(endpoint: Endpoint, x: u16, y: u16, width: u16, height: u16) -
 
 /// The lent desk is let go: the screens mirror the first again, and the compositor unmaps it before it answers.
 pub fn desk_gone(endpoint: Endpoint) -> Result<core::result::Result<(), DeskError>> {
-    let words = [52 | MAJOR << 8, 0];
+    let words = [74 | MAJOR << 8, 0];
     let reply = wire::call(endpoint, words, None)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(DeskError::from_code(code).ok_or(SysError::Invalid)?)); }
     wire::check_reply(&reply, [0, 0], false)?;
@@ -407,7 +418,7 @@ pub fn desk_gone(endpoint: Endpoint) -> Result<core::result::Result<(), DeskErro
 }
 
 pub fn orientation(endpoint: Endpoint) -> Result<Orientation> {
-    let words = [53 | MAJOR << 8, 0];
+    let words = [75 | MAJOR << 8, 0];
     let reply = wire::call(endpoint, words, None)?;
     let _ = wire::check_reply(&reply, [0xff0000, 0x0], false)?;
     Ok(Orientation::from_code(wire::field(&reply, 0, 16, 8)).ok_or(SysError::Invalid)?)
@@ -419,7 +430,7 @@ pub fn safe_area(endpoint: Endpoint) -> Result<SafeArea> {
         let mut w = Writer::new(buffer.as_mut_slice());
         w.len()
     };
-    let reply = wire::call_buffer(endpoint, 54 | MAJOR << 8, &buffer, length)?;
+    let reply = wire::call_buffer(endpoint, 76 | MAJOR << 8, &buffer, length)?;
     let length = wire::buffer_reply(&reply, 10, false, false)?;
     let length = length.ok_or(SysError::Invalid)?;
     Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <SafeArea as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? })
@@ -427,16 +438,16 @@ pub fn safe_area(endpoint: Endpoint) -> Result<SafeArea> {
 
 /// The unbadged desktop client can override or unlock the board sensor.
 pub fn set_orientation(endpoint: Endpoint, turn: Orientation, locked: bool) -> Result<core::result::Result<(), Error>> {
-    let words = [55 | MAJOR << 8 | ((turn) as usize) << 16 | ((locked) as usize) << 24, 0];
+    let words = [77 | MAJOR << 8 | ((turn) as usize) << 16 | ((locked) as usize) << 24, 0];
     let reply = wire::call(endpoint, words, None)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
     wire::check_reply(&reply, [0, 0], false)?;
     Ok(Ok(()))
 }
 
-/// Only init's orientation sensor may submit a gravity reading.
+/// Only init's orientation sensor may submit a settled turn.
 pub fn sensed(endpoint: Endpoint, turn: Orientation) -> Result<core::result::Result<(), Error>> {
-    let words = [56 | MAJOR << 8 | ((turn) as usize) << 16, 0];
+    let words = [78 | MAJOR << 8 | ((turn) as usize) << 16, 0];
     let reply = wire::call(endpoint, words, None)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
     wire::check_reply(&reply, [0, 0], false)?;
@@ -445,7 +456,7 @@ pub fn sensed(endpoint: Endpoint, turn: Orientation) -> Result<core::result::Res
 
 /// The last reported panel state, lit by default. This is a command acknowledgement, not an optical measurement.
 pub fn panel_lit(endpoint: Endpoint) -> Result<bool> {
-    let words = [57 | MAJOR << 8, 0];
+    let words = [79 | MAJOR << 8, 0];
     let reply = wire::call(endpoint, words, None)?;
     let _ = wire::check_reply(&reply, [0x10000, 0x0], false)?;
     Ok(wire::field(&reply, 0, 16, 1) != 0)
@@ -453,11 +464,35 @@ pub fn panel_lit(endpoint: Endpoint) -> Result<bool> {
 
 /// Only the board's backlight driver reports successful brightness changes.
 pub fn backlight(endpoint: Endpoint, lit: bool) -> Result<core::result::Result<(), Error>> {
-    let words = [58 | MAJOR << 8 | ((lit) as usize) << 16, 0];
+    let words = [80 | MAJOR << 8 | ((lit) as usize) << 16, 0];
     let reply = wire::call(endpoint, words, None)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
     wire::check_reply(&reply, [0, 0], false)?;
     Ok(Ok(()))
+}
+
+/// Only the sensor badge may publish. The timestamp is the end of the I2C read on the uptime clock.
+/// True requests fast sampling while a foreground desktop is polling with the panel lit.
+pub fn measured(endpoint: Endpoint, x: u16, y: u16, z: u16, at_ms: u64) -> Result<core::result::Result<bool, Error>> {
+    let words = [81 | MAJOR << 8 | ((x) as usize) << 16 | ((y) as usize) << 32 | ((z) as usize) << 48, ((at_ms) as usize) << 0];
+    let reply = wire::call(endpoint, words, None)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let _ = wire::check_reply(&reply, [0x10000, 0x0], false)?;
+    Ok(Ok(wire::field(&reply, 0, 16, 1) != 0))
+}
+
+/// Only the current foreground borrower of the desk may ask. No sample gives no-screen.
+pub fn gravity(endpoint: Endpoint) -> Result<core::result::Result<Acceleration, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 82 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 11, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <Acceleration as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
 }
 
 /// A request to the `display` interface that passed the receiver's schema check.
@@ -485,6 +520,8 @@ pub enum Request {
     Sensed { turn: Orientation },
     PanelLit,
     Backlight { lit: bool },
+    Measured { x: u16, y: u16, z: u16, at_ms: u64 },
+    Gravity,
 }
 
 /// Checks a received message against the schema (MC-2.4): method, major version, unused bits, capability kind, and
@@ -494,63 +531,63 @@ pub fn decode(request: &Received, cap: usize) -> core::result::Result<(Request, 
     let words = request.data;
     wire::header(request, cap, MAJOR)?;
     match words[0] & 0xFF {
-        37 => {
+        59 => {
             let mut copy = [0u8; 1];
             let (call, length) = wire::take_buffer(request, cap, 12, &mut copy)?;
             let mut r = Reader::new(&copy[..length]);
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::Mode, call))
         }
-        38 => {
+        60 => {
             wire::body(request, cap, [0x0, 0x0], CAP_KIND_NONE, false)?;
             Ok((Request::Capture, Call::words(request, cap)))
         }
-        39 => {
+        61 => {
             wire::body(request, cap, [0x0, 0x0], CAP_KIND_NONE, false)?;
             Ok((Request::Camera, Call::words(request, cap)))
         }
-        40 => {
+        62 => {
             wire::body(request, cap, [0xff0000, 0x0], CAP_KIND_NONE, false)?;
             let Some(state) = RemoteState::from_code(wire::field(&words, 0, 16, 8)) else { wire::discard(request, cap); return Err(Reject::Invalid) };
             Ok((Request::Remote { state }, Call::words(request, cap)))
         }
-        41 => {
+        63 => {
             wire::body(request, cap, [0xffffffff0000, 0xffffffffff], CAP_KIND_MMIO, true)?;
             let Some(format) = PixelFormat::from_code(wire::field(&words, 1, 32, 8)) else { wire::discard(request, cap); return Err(Reject::Invalid) };
             Ok((Request::OfferScreen { width: wire::field(&words, 0, 16, 16) as u16, height: wire::field(&words, 0, 32, 16) as u16, pitch: wire::field(&words, 1, 0, 32) as u32, format, pixels: cap }, Call::words(request, cap)))
         }
-        42 => {
+        64 => {
             wire::body(request, cap, [0x0, 0x0], CAP_KIND_NONE, false)?;
             Ok((Request::ScreenGone, Call::words(request, cap)))
         }
-        43 => {
+        65 => {
             wire::body(request, cap, [0xff0000, 0x0], CAP_KIND_NONE, false)?;
             let Some(fit) = Fit::from_code(wire::field(&words, 0, 16, 8)) else { wire::discard(request, cap); return Err(Reject::Invalid) };
             Ok((Request::MirrorFit { fit }, Call::words(request, cap)))
         }
-        44 => {
+        66 => {
             let mut copy = [0u8; 1];
             let (call, length) = wire::take_buffer(request, cap, 9, &mut copy)?;
             let mut r = Reader::new(&copy[..length]);
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::Mirror, call))
         }
-        45 => {
+        67 => {
             wire::body(request, cap, [0xffffffffff0000, 0xffffffffffffffff], CAP_KIND_NONE, false)?;
             Ok((Request::OfferBuffers { count: wire::field(&words, 0, 16, 8) as u8, width: wire::field(&words, 0, 24, 32) as u32, height: wire::field(&words, 1, 0, 32) as u32, pitch: wire::field(&words, 1, 32, 32) as u32 }, Call::words(request, cap)))
         }
-        46 => {
+        68 => {
             wire::body(request, cap, [0xff0000, 0x0], CAP_KIND_NONE, false)?;
             Ok((Request::NextFrame { shown: wire::field(&words, 0, 16, 8) as u8 }, Call::words(request, cap)))
         }
-        47 => {
+        69 => {
             let mut copy = [0u8; 1];
             let (call, length) = wire::take_buffer(request, cap, 118, &mut copy)?;
             let mut r = Reader::new(&copy[..length]);
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::Screens, call))
         }
-        48 => {
+        70 => {
             let mut copy = [0u8; 38];
             let (call, length) = wire::take_buffer(request, cap, 0, &mut copy)?;
             let mut r = Reader::new(&copy[..length]);
@@ -561,7 +598,7 @@ pub fn decode(request: &Received, cap: usize) -> core::result::Result<(Request, 
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::Place { name, side, other, align }, call))
         }
-        49 => {
+        71 => {
             let mut copy = [0u8; 18];
             let (call, length) = wire::take_buffer(request, cap, 0, &mut copy)?;
             let mut r = Reader::new(&copy[..length]);
@@ -569,46 +606,57 @@ pub fn decode(request: &Received, cap: usize) -> core::result::Result<(Request, 
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::NameScreen { name }, call))
         }
-        50 => {
+        72 => {
             wire::body(request, cap, [0xffffffff0000, 0x0], CAP_KIND_MEMORY, true)?;
             Ok((Request::DeskSurface { generation: wire::field(&words, 0, 16, 32) as u32, pixels: cap }, Call::words(request, cap)))
         }
-        51 => {
+        73 => {
             wire::body(request, cap, [0xffffffffffff0000, 0xffff], CAP_KIND_NONE, false)?;
             Ok((Request::DeskDrawn { x: wire::field(&words, 0, 16, 16) as u16, y: wire::field(&words, 0, 32, 16) as u16, width: wire::field(&words, 0, 48, 16) as u16, height: wire::field(&words, 1, 0, 16) as u16 }, Call::words(request, cap)))
         }
-        52 => {
+        74 => {
             wire::body(request, cap, [0x0, 0x0], CAP_KIND_NONE, false)?;
             Ok((Request::DeskGone, Call::words(request, cap)))
         }
-        53 => {
+        75 => {
             wire::body(request, cap, [0x0, 0x0], CAP_KIND_NONE, false)?;
             Ok((Request::Orientation, Call::words(request, cap)))
         }
-        54 => {
+        76 => {
             let mut copy = [0u8; 1];
             let (call, length) = wire::take_buffer(request, cap, 10, &mut copy)?;
             let mut r = Reader::new(&copy[..length]);
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::SafeArea, call))
         }
-        55 => {
+        77 => {
             wire::body(request, cap, [0x1ff0000, 0x0], CAP_KIND_NONE, false)?;
             let Some(turn) = Orientation::from_code(wire::field(&words, 0, 16, 8)) else { wire::discard(request, cap); return Err(Reject::Invalid) };
             Ok((Request::SetOrientation { turn, locked: wire::field(&words, 0, 24, 1) != 0 }, Call::words(request, cap)))
         }
-        56 => {
+        78 => {
             wire::body(request, cap, [0xff0000, 0x0], CAP_KIND_NONE, false)?;
             let Some(turn) = Orientation::from_code(wire::field(&words, 0, 16, 8)) else { wire::discard(request, cap); return Err(Reject::Invalid) };
             Ok((Request::Sensed { turn }, Call::words(request, cap)))
         }
-        57 => {
+        79 => {
             wire::body(request, cap, [0x0, 0x0], CAP_KIND_NONE, false)?;
             Ok((Request::PanelLit, Call::words(request, cap)))
         }
-        58 => {
+        80 => {
             wire::body(request, cap, [0x10000, 0x0], CAP_KIND_NONE, false)?;
             Ok((Request::Backlight { lit: wire::field(&words, 0, 16, 1) != 0 }, Call::words(request, cap)))
+        }
+        81 => {
+            wire::body(request, cap, [0xffffffffffff0000, 0xffffffffffffffff], CAP_KIND_NONE, false)?;
+            Ok((Request::Measured { x: wire::field(&words, 0, 16, 16) as u16, y: wire::field(&words, 0, 32, 16) as u16, z: wire::field(&words, 0, 48, 16) as u16, at_ms: wire::field(&words, 1, 0, 64) as u64 }, Call::words(request, cap)))
+        }
+        82 => {
+            let mut copy = [0u8; 1];
+            let (call, length) = wire::take_buffer(request, cap, 11, &mut copy)?;
+            let mut r = Reader::new(&copy[..length]);
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::Gravity, call))
         }
         _ => { wire::discard(request, cap); Err(Reject::Invalid) }
     }
@@ -696,4 +744,12 @@ pub fn reply_panel_lit(call: Call, value: bool) -> Result<()> {
 pub fn reply_backlight(call: Call, value: core::result::Result<(), Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
     wire::finish(call, [0, 0])
+}
+pub fn reply_measured(call: Call, value: core::result::Result<bool, Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::finish(call, [((value) as usize) << 16, 0])
+}
+pub fn reply_gravity(call: Call, value: core::result::Result<&Acceleration, Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| value.encode(w))
 }

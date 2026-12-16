@@ -194,3 +194,8 @@ impl Reports {
         self.last = Some((turn, now, delivered));
     }
 }
+
+/// Native panel axes after the calibrated mount. The desk applies the quarter turn once.
+pub fn axes(sample: Sample) -> [u16; 3] {
+    [sample.x_mg, sample.y_mg, sample.z_mg].map(|v| v as i16 as u16)
+}

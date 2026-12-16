@@ -105,8 +105,8 @@ impl Default for Config {
 }
 
 impl Config {
-    /// The standalone POCO showcase uses a single lent screen so a turn changes the grid (100005-KRN-0385).
-    pub fn presentation() -> Self {
+    /// Defaults for a POCO with no saved configuration (100005-KRN-0385).
+    pub fn phone_defaults() -> Self {
         let aquarium = aquarium::Settings {
             motion: aquarium::Motion::Showcase, fps: 12, fish_cap: Some(8), beams: 70,
             show: aquarium::Showtimes { anemone: 16, travel: 25, fish: 18, blend: 4 },

@@ -21,6 +21,7 @@ pub const SC7A20_REG_FIFO_CTRL: u8 = 0x2E;
 pub const SC7A20_AUTO_INC: u8 = 0x80;
 /// CTRL1: 25 Hz ODR (0x30), normal mode, Z/Y/X enabled (0x07).
 pub const SC7A20_CTRL1_25HZ_XYZ: u8 = 0x37;
+pub const SC7A20_CTRL1_50HZ_XYZ: u8 = 0x47;
 /// CTRL4: BDU=1 (0x80), FS=±4g (0x10), HR=1 (0x08) -> 12-bit left-justified, 2 mg/LSB (matches sshub.bin 0x98).
 pub const SC7A20_CTRL4_BDU_4G_HR: u8 = 0x98;
 
@@ -204,6 +205,17 @@ impl<I: I2cBus> Accel<I> {
         }
 
         Err(AccelFault::NotFound { sc7a20_id: sc_id, da215s_id: da_id })
+    }
+
+    /// Raise the SC7A20 data rate only for an active tilt reader.
+    pub fn streaming(&mut self, on: bool) -> Result<(), I::Fault> {
+        let rate = if on { SC7A20_CTRL1_50HZ_XYZ } else { SC7A20_CTRL1_25HZ_XYZ };
+        self.i2c.write_reg(SC7A20_ADDR, SC7A20_REG_CTRL1, rate)
+    }
+
+    /// ZYXDA marks a new XYZ sample. Do not renew the age with a duplicate.
+    pub fn fresh(&mut self) -> Result<bool, I::Fault> {
+        self.i2c.read_reg(SC7A20_ADDR, SC7A20_REG_STATUS).map(|status| status & 8 != 0)
     }
 
     /// Reads one raw 3-axis sample in milli-g (before board mount transform).
