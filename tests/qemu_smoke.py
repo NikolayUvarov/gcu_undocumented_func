@@ -19940,7 +19940,7 @@ def effector_suite(args, disk):
         # Not run again after the restart; the first run's line may have left the log's ring by now.
         assert f"EFFECTOR: FAILED {restart_id}" not in out.rpartition("(24 SAVED RESULTS, 0 TO ACKNOWLEDGE)")[2], out[-3000:]
         until(f"EFFECTOR: ACK {restart_id} failed ACCEPTED", 30)
-        print("PASS: restarted by svc, the agent reads its journal back (22 saved results, none to acknowledge again) and "
+        print("PASS: restarted by svc, the agent reads its journal back (24 saved results, none to acknowledge again) and "
               "answers a redelivered command with the saved answer, journaled once", flush=True)
         # 750-EFF-0033 (the Effector project's 81-01): redelivered commands answered before. The last measured result is
         # kept and sent again the same, which the server takes; an older one's is not kept, so it is answered completed
