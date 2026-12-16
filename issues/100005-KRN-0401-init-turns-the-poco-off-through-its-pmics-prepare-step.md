@@ -1,6 +1,6 @@
 # 100005-KRN-0401 — `init` turns the POCO C40 off through its PMIC's prepare step
 
-**Type:** init (aarch64), IDL · **Owner:** `KRN`; MOB makes it, delegated (2026-12-16) · **Priority:** P2 · **Status:** open · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-3.8, MC-12.1, MC-12.3, MC-12.4
+**Type:** init (aarch64), IDL · **Owner:** `KRN`; MOB makes it, delegated (2026-12-16) · **Priority:** P2 · **Status:** in progress (2026-12-16) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-3.8, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -46,6 +46,12 @@ KRN's decisions of 2026-12-16, on the bench's route:
    - the menu's power off and the key's long hold both leave the phone off, with the USB cable in and out;
    - the PON and POFF reasons are logged at the next start;
    - nothing is claimed until it is seen.
+
+## Progress on 2026-12-16
+
+- MOB implemented the reviewed `power-off` call at 9062e9973 on `codex/100005-MOB-0072-poco-poweroff`. The branch at edacf97fd went into fast-test at 87b7c3ee7 before the checks on the branch. Both init targets built. The panel-only aarch64 image check covered 62 services. All 39 generated bindings were checked.
+- 382 Rust host tests passed, including 17 PMIC tests and the caller and prepare policy checks. The IDL fuzzer passed all three tests. The IDL tools passed 13 tests, the JR510 tools 39 and the WCN library 33. Four-CPU aarch64 QEMU passed normal, lifecycle with the RTC restart fixture, shutdown, poweroff -f and reboot --off. QEMU does not exercise PM6125.
+- Inspection of the service stop path found no PMIC restore write after prepare. The paired handset still runs the earlier card build B 27. The [loader observations](../docs/boards/poco-c40-external-power.md) are separate from acceptance of the new init. The physical matrix and DRV review remain open.
 
 ## Related
 

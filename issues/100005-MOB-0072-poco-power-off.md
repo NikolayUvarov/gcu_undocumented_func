@@ -1,6 +1,6 @@
 # 100005-MOB-0072 — POCO C40 stays off after shutdown
 
-**Type:** phone integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-16) · **Blocked by:** [KRN](requests-KRN.md#poco-power-off-mob-2026-12-16) and [DRV](requests-DRV.md#poco-power-off-mob-2026-12-16) review, APP follow-up 100005-APP-0210 · **Roadmap:** H / 100005 · **Constitution:** MC-2.4, MC-3.1, MC-12.1, MC-12.3, MC-12.4
+**Type:** phone integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-16) · **Blocked by:** [100005-KRN-0401](100005-KRN-0401-init-turns-the-poco-off-through-its-pmics-prepare-step.md), [DRV](requests-DRV.md#poco-power-off-mob-2026-12-16) review, APP follow-up 100005-APP-0210 · **Roadmap:** H / 100005 · **Constitution:** MC-2.4, MC-3.1, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -14,7 +14,7 @@ Check the PMIC configuration before shutdown. Keep the arbiter in spmi_pmic. Rou
 
 - [ ] On the enrolled phone, menu, shell shutdown, poweroff and reboot --off including force prepare shutdown. On failure refuse without requesting reset.
 - [ ] Test long Power separately, including release and the Power plus Volume Down recovery path. Keep the two-second menu and short screen toggle.
-- [ ] Observe the handset with and without external power. Check for a new boot, verify deliberate power-on and reboot, and separate stock charger behaviour from MIND.
+- [x] Observe the handset with and without external power. Check for a new boot, verify deliberate power-on and reboot, and separate stock charger behaviour from MIND.
 - [ ] Verify denied clients, failures, original register bits, unaffected boards and independent slot recovery.
 
 ## Related
@@ -56,3 +56,17 @@ Release 26 reads the Gen2 PMIC reason latches, then suppresses CBLPWR and USB in
 - On the bench at 5a2ee4d86 the initial hold still opens the hardware menu at two seconds. The tap selects. The confirming hold now waits for two stable released samples. The PMIC release check still applies. A definite refusal may restore the immediately interrupted live desktop on its own console. A lost answer never triggers a second command. See the review follow-up 4f158a9fa.
 - The branch was merged to fast-test at d1a508339 before tests on the branch. All 381 Rust host tests passed, including confirmation across the old timeout, a bounced release, a read failure, a short press, and the explicit versus ambiguous reply cases. The 33 WCN library tests, 39 JR510 tools tests, IDL verification and 13 tests, aarch64 QEMU normal on four CPUs, lifecycle with the RTC restart fixture, shutdown, poweroff -f and reboot --off passed.
 - Local USB, all 162 files checked on the card. The paired boot image was restored at 14:07:30 UTC. Release 27 started wm and the server accepted the heartbeat five seconds after ready. The disk record at sequence 62 confirmed B with fallback A. No change to the PMIC wake mask since release 26.
+
+### Confirmation with the cable in, 2026-12-16
+
+- The operator was asked to hold for five seconds on the final confirmation, release and leave USB connected. The USB relay stopped at 14:36:03 UTC. The camera recorded the startup logo, boot text and desktop. USB enumerated at 14:36:49. The same confirmed B 27 reported PON 40, WARM 00, POFF 02, SEQ 80 and triggers e4 before the driver. This run reached PS_HOLD and woke on external power. The duration and count of presses were not measured.
+- APP reviewed the menu at 96cfee004 on internal-dev-messages. KRN reviewed the route at 1bf4cfa0d and delegated [100005-KRN-0401](100005-KRN-0401-init-turns-the-poco-off-through-its-pmics-prepare-step.md). The production name is `power-off`. The shell work remains in 100005-APP-0210.
+- The owner clarified the target. A powered-down handset on battery stays off. If the hardware starts from external power, show battery charge without launching the desktop. On the paired BOE profile, handle this before touching the card. A tap shows the reading again. A deliberate fresh hold starts MIND. On stable removal, ask for shutdown. Preserve recovery, restart and trial boot. Verify charge display, idle, unplug and manual startup separately on the handset. A charger screen is not evidence of electrical power-off.
+
+### Paired cable screen on the BOE handset
+
+- Bench code ecf7f8c7d was merged to fast-test at 2daa89656. The original paired loader was reproduced byte for byte before changing it. Two clean builds produced the same new unbound template. All 45 JR510 host tests passed, including the cable and gauge model. The paired device-tree checks passed. See [the board evidence](../docs/boards/poco-c40-external-power.md).
+- The new loader was written locally to boot_a. The card remains on B 27. A normal restart returned to wm and Effector. A menu shutdown with USB attached produced a 69 percent battery reading followed by a dark display. The boot firmware still starts on external power. This is a screen in the loader before a card session. It makes no change to charging limits. The test says nothing about SoC suspend or electrical power draw.
+- A tap lit the gauge again. On unplug and reconnect the logo was followed by 69 percent and blanking. The desktop and wired agent stayed down. See the dated frames in the board note. The production init call in 100005-KRN-0401 is a separate build.
+- A fresh two to three second press and release started B 27 from the blank gauge. The wired agent returned a new log. Holding Power until blanking on USB showed a logo and 70 percent, then blanked with no desktop. On battery, both a long hold and the menu left the screen dark for over 110 seconds each. The operator confirmed a deliberate battery start and menu shutdown on the first attempt. These results cover the installed paired loader with B 27 only. Recovery, forced shell commands, PMIC review and production integration remain open.
+- Round 243 and the phone branches were brought together in fast-test at af1ab95c9. Use e38413cec or later for transfers. Two new tests cover Live volume flags and card installer isolation. See the board note for the initial failure and the retest on be51378a7 and 6744b8d42.

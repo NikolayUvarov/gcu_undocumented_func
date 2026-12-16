@@ -5,7 +5,7 @@
 #[path = "../common/fdt.rs"]
 mod fdt;
 
-use fdt::{board, console, cpus, reserved, Conduit, Led, Tree, Uart, UartKind, Watchdog, WatchdogKind};
+use fdt::{board, console, cpus, h5_second_uart, reserved, Conduit, Led, SecondUart, Tree, Uart, UartKind, Watchdog, WatchdogKind};
 
 // QEMU 8.2's `virt,acpi=off,gic-version=2,highmem=off` with four Cortex-A53 and 2 GiB, as U-Boot 2025.10 (Ubuntu's
 // u-boot-qemu) hands it to the loader through the UEFI configuration table.
@@ -380,4 +380,37 @@ fn a733_explicit_console_is_not_replaced_by_alias_and_bad_uart_is_refused() {
     }
     let blob = a733_tree(Some(b"serial0:57600n8\0"), "allwinner,sunxi-wakeupgen", 3, 1, false, "okay", Some(4));
     assert_eq!(console(&Tree::open(&blob).unwrap()).unwrap().speed, Some(57600));
+}
+
+// A copy of `blob` with the bytes at `value`'s place in it (a property's value) changed by `change`.
+fn patched(blob: &[u8], value: &[u8], change: impl FnOnce(&mut [u8])) -> Vec<u8> {
+    let at = value.as_ptr() as usize - blob.as_ptr() as usize;
+    let mut copy = blob.to_vec(); change(&mut copy[at..at + value.len()]); copy
+}
+
+#[test]
+fn the_h5s_uart1_on_its_exact_tuple_alone() {
+    // 100004-KRN-0378: the Zero Plus2's UART1, the AP6212A's Bluetooth, at 0x01C28400 on SPI 1.
+    let tree = Tree::open(ZERO_PLUS2).unwrap();
+    let uart1 = Some(SecondUart { base: 0x01C2_8400, spi: 1, ccu: 0x01C2_0000, pio: 0x01C2_0800 });
+    assert_eq!(h5_second_uart(&tree), uart1);
+    assert_eq!(board(&tree).second_uart, uart1);
+    // The A64 has a UART1 at the same address, the H618 and QEMU none: no other board opens one.
+    for blob in [PINEPHONE, ZERO3, VIRT_V2, VIRT_V3] { assert_eq!(h5_second_uart(&Tree::open(blob).unwrap()), None); }
+    // The H5's tree with one part of the tuple changed is refused: UART1 disabled, on another SPI, another root, no CCU.
+    let node = tree.at_path(b"/soc/serial@1c28400").unwrap();
+    let root = tree.at_path(b"/").unwrap();
+    let ccu = tree.find(|n| n.compatible(&["allwinner,sun50i-h5-ccu"])).unwrap();
+    let variants = [
+        patched(ZERO_PLUS2, node.prop("status").unwrap(), |v| v[..4].copy_from_slice(b"fail")),
+        patched(ZERO_PLUS2, node.prop("interrupts").unwrap(), |v| v[7] = 2),
+        patched(ZERO_PLUS2, node.prop("reg-io-width").unwrap(), |v| v[3] = 1),
+        patched(ZERO_PLUS2, root.prop("compatible").unwrap(), |v| { let n = v.len(); v[n - 2] = b'6'; }),
+        patched(ZERO_PLUS2, ccu.prop("compatible").unwrap(), |v| v[0] = b'x'),
+    ];
+    for (i, blob) in variants.iter().enumerate() {
+        let tree = Tree::open(blob).unwrap();
+        assert_eq!(h5_second_uart(&tree), None, "variant {i}");
+        assert!(board(&tree).console.is_some(), "variant {i}: the console stays");
+    }
 }

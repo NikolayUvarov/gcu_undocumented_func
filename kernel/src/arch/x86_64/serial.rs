@@ -22,3 +22,11 @@ pub unsafe fn serial_write_byte(b: u8) {
 pub unsafe fn console_take(_out: &mut [u8]) -> usize { 0 }
 pub unsafe fn console_room() -> bool { false }
 pub unsafe fn console_interrupts(_rx: bool, _tx: bool) {}
+
+// No second console channel (100004-KRN-0378).
+pub unsafe fn second_open() -> bool { false }
+pub unsafe fn second_rate(_rate: u32) -> bool { false }
+pub unsafe fn second_take(_out: &mut [u8]) -> (usize, u64) { (0, 0) }
+pub unsafe fn second_room() -> bool { false }
+pub unsafe fn second_send(_byte: u8) {}
+pub unsafe fn second_interrupts(_rx: bool, _tx: bool) {}

@@ -18,10 +18,25 @@ pub struct Tuple { pub compatible: &'static [&'static str], pub ranges: &'static
 pub const SD_HOST: Tuple = Tuple { compatible: &["jlq,sdhci-jlq"], ranges: &[(0x3445_6000, 0x1000)] };
 /// The USB controller, a DWC2 (HS OTG).
 pub const DWC2: Tuple = Tuple { compatible: &["jlq,dwc2-usb", "snps,dwc2"], ranges: &[(0x3074_0000, 0x4_0000)] };
+/// The property our U-Boot adds to the DWC2's node when it has set the controller up for the host role (its clock on,
+/// out of reset, the PHY's VBUS-valid override off): without it the node is not lent, as a read of a gated core may hang.
+pub const DWC2_HOST_READY: &str = "mind,usb-host";
 /// The PMIC arbiter (Qualcomm's SPMI v5): core, chnls, obsrvr, intr, cnfg. The kernel's table keeps the first four.
 pub const SPMI: Tuple = Tuple { compatible: &["qcom,spmi-pmic-arb"], ranges: &[(0x21c4_0000, 0x1100), (0x21e0_0000, 0x200_0000), (0x23e0_0000, 0x10_0000), (0x23f0_0000, 0xa_0000), (0x21c0_a000, 0x2_6000)] };
+/// The touch panel's SPI controller (ssi1, a Synopsys SSI), one page (100005-KRN-0361, for DRV's nvt_ts).
+pub const SSI1: Tuple = Tuple { compatible: &["jlq,jlq-spi"], ranges: &[(0x3410_2000, 0x1000)] };
+/// The AP's GPIO block, one page: the touch panel's select (GPIO 65) and interrupt (GPIO 9).
+pub const GPIO: Tuple = Tuple { compatible: &["jlq,jr510-gpio"], ranges: &[(0x3450_D000, 0x1000)] };
+/// The DSI host (a DesignWare MIPI DSI), one page: pmic_keys writes the panel's backlight through its packet FIFO.
+pub const DSI: Tuple = Tuple { compatible: &["jlq,dw-mipi-dsi"], ranges: &[(0x3062_0000, 0x1000)] };
 /// The tuples, in the order `find` numbers them.
-pub const TUPLES: [&Tuple; 3] = [&SD_HOST, &DWC2, &SPMI];
+pub const TUPLES: [&Tuple; 6] = [&SD_HOST, &DWC2, &SPMI, &SSI1, &GPIO, &DSI];
+/// The tuples whose page is lent alone: no other node's range may share it.
+const ALONE: [usize; 4] = [0, 3, 4, 5];
+/// The level a short Power press lights the panel at (of 0x7FF): half of its range.
+pub const BACKLIGHT_ON: u16 = 0x400;
+/// The touch panel on ssi1 (a child: an address on the SPI bus, not the CPU's, so not in the kernel's table).
+pub const PANEL: &str = "novatek,NVT-ts-spi";
 /// The arbiter's ranges by index, as init lends them.
 pub const SPMI_CORE: usize = 0;
 pub const SPMI_CHANNELS: usize = 1;
@@ -55,6 +70,14 @@ pub struct Nodes {
     pub sd_host: Option<usize>,
     pub dwc2: Option<usize>,
     pub spmi: Option<usize>,
+    pub ssi1: Option<usize>,
+    pub gpio: Option<usize>,
+    pub dsi: Option<usize>,
+    /// ssi1's input clock in Hz, from its `clock-frequency`, when ssi1 is bound and has the panel as an enabled child: U-Boot
+    /// writes both only after it opened ssi1's clocks and set its pins (`mind_touch`). None: nvt_ts is not started.
+    pub touch_hz: Option<u32>,
+    /// Whether the DWC2's node bears DWC2_HOST_READY (100005-DRV-0151).
+    pub dwc2_host_ready: bool,
     /// The nodes init never lends nor writes, by index (bit n: node n).
     pub never: u128,
     /// The nodes refused, with why, in the table's order; past REFUSALS_MAX only counted.
@@ -68,7 +91,9 @@ impl Nodes {
         if let Some(free) = self.refused.iter_mut().find(|r| r.is_none()) { *free = Some((node, why)); }
         self.refused_count += 1;
     }
-    fn bound(&mut self, kind: usize) -> &mut Option<usize> { match kind { 0 => &mut self.sd_host, 1 => &mut self.dwc2, _ => &mut self.spmi } }
+    fn bound(&mut self, kind: usize) -> &mut Option<usize> {
+        match kind { 0 => &mut self.sd_host, 1 => &mut self.dwc2, 2 => &mut self.spmi, 3 => &mut self.ssi1, 4 => &mut self.gpio, _ => &mut self.dsi }
+    }
 }
 
 fn ranges(node: &PlatformNode) -> &[[u64; 2]] { &node.regs[..(node.reg_count as usize).min(node.regs.len())] }
@@ -123,13 +148,41 @@ pub fn find(tree: &fdt::Tree, table: &[u8]) -> Nodes {
         let Some(kind) = TUPLES.iter().position(|t| t.compatible[0].as_bytes() == record.compatible()) else { continue };
         let verdict = if !board { Err(Refusal::Board) } else { check(tree, &record, TUPLES[kind]) }
             .and_then(|()| {
-                // The microSD host's page is lent alone: no other node's range may share it.
+                // The microSD host's, ssi1's, the GPIO block's and the DSI host's pages are lent alone: no other node's range may share them.
                 let page = record.regs[0][0];
-                let shared = kind == 0 && all().any(|(i, n)| i != index && ranges(&n).iter().any(|&[a, l]| meets(a, l, page)));
+                let shared = ALONE.contains(&kind) && all().any(|(i, n)| i != index && ranges(&n).iter().any(|&[a, l]| meets(a, l, page)));
                 if shared { Err(Refusal::Neighbour) } else { Ok(()) }
             })
             .and_then(|()| if found.bound(kind).is_some() { Err(Refusal::Second) } else { Ok(()) });
         match verdict { Ok(()) => *found.bound(kind) = Some(index), Err(why) => found.refuse(index, why) }
+        if kind == 1 && found.dwc2 == Some(index) {
+            found.dwc2_host_ready = tree_node(tree, &record).is_some_and(|n| n.prop(DWC2_HOST_READY).is_some());
+        }
     }
+    found.touch_hz = found.ssi1.and_then(|index| touch_clock(tree, table, index));
     found
+}
+
+// ssi1's `clock-frequency` (1 to 800 MHz) when its tree node has the panel as an enabled child.
+fn touch_clock(tree: &fdt::Tree, table: &[u8], index: usize) -> Option<u32> {
+    let record = nodes::read(table)?.1.nth(index)?;
+    let node = tree_node(tree, &record)?;
+    let panel = tree.find(|n| n.is_child_of(&node) && n.enabled() && strings_are(n.prop("compatible"), &[PANEL]));
+    panel.and(node.u32("clock-frequency")).filter(|hz| (1_000_000..=800_000_000).contains(hz))
+}
+
+/// Stops the DWC2's DMA before its region is lent or reused: the core soft reset ends every channel's transfer
+/// (100005-DRV-0151). False when it does not read as a DWC2, with nothing written, or when the reset does not end
+/// within 20 waits. `read` and `write` reach the node's range; `wait` lets a millisecond pass.
+pub fn halt_dwc2(mut read: impl FnMut(usize) -> Option<u32>, mut write: impl FnMut(usize, u32) -> bool, mut wait: impl FnMut()) -> bool {
+    const GRSTCTL: usize = 0x10; const GSNPSID: usize = 0x40; const CSFTRST: u32 = 1; const CSFTRST_DONE: u32 = 1 << 29;
+    let Some(id) = read(GSNPSID) else { return false };
+    if !matches!(id & 0xFFFF_F000, 0x4F54_2000 | 0x4F54_3000 | 0x4F54_4000) || !write(GRSTCTL, CSFTRST) { return false; }
+    for _ in 0..20 {
+        let Some(r) = read(GRSTCTL) else { return false };
+        // From 4.20a the reset's end is CSFTRST_DONE, cleared by writing it; before, CSFTRST clears itself.
+        if id & 0xFFFF >= 0x420A { if r & CSFTRST_DONE != 0 { return write(GRSTCTL, (r & !CSFTRST) | CSFTRST_DONE); } } else if r & CSFTRST == 0 { return true; }
+        wait();
+    }
+    false
 }

@@ -228,6 +228,8 @@ pub struct Nodes {
     pub jr510: crate::jr510_nodes::Nodes,
     /// The board's I2C bus for sunxi_i2c, bound on its exact tuple (100004-KRN-0366).
     pub twi: Option<crate::sunxi_twi_nodes::Binding>,
+    /// The board's SPI bus for sunxi_spi, bound on its exact tuple (100004-KRN-0368).
+    pub spi: Option<crate::sunxi_spi_nodes::Binding>,
 }
 
 // The EHCI nodes found, each after a space, or ` -1` when none was (100004-KRN-0314).
@@ -321,6 +323,10 @@ pub fn platform_nodes() -> Nodes {
                 Ok(binding) => binding,
                 Err(reason) => { mind::println!("[INIT] I2C BUS BINDING REFUSED: {}", reason); None }
             };
+            found.spi = match crate::sunxi_spi_nodes::find(&t, table.1.as_slice()) {
+                Ok(binding) => binding,
+                Err(reason) => { mind::println!("[INIT] SPI BUS BINDING REFUSED: {}", reason); None }
+            };
             jr510_refusals(&found.jr510, table.1.as_slice());
             for node in found.a733_ehci.into_iter().flatten() {
                 if let Some(free) = found.ehci.iter_mut().find(|e| e.is_none()) { *free = Some((node, true)); }
@@ -335,8 +341,9 @@ pub fn platform_nodes() -> Nodes {
     mind::println!("[INIT] PLATFORM NODES: {}{}; CONSOLE {}, RTC {}, PL061 {}, BCM2711 GPIO {}, TPM {}, MMC {}, EHCI{}, SDIO {}, EMAC {}, CCU {}, CODEC {}, IR {}, DE2 {}, H616 DISPLAY {} OF {} (-1: NONE)", header.count, if header.left_out > 0 { " AND MORE LEFT OUT" } else { "" },
         at(found.console), at(found.rtc.map(|(node, _, _)| node)), at(found.pl061), at(found.bcm2711), at(found.tpm), at(found.mmc.map(|(node, _)| node)), ehci, at(found.sdio), at(found.emac), at(found.ccu), at(found.codec.map(|(node, _)| node)), at(found.ir.map(|(node, _)| node)), at(found.de2_mixer), found.h616_display.iter().flatten().count(), found.h616_display.len());
     let j = found.jr510;
-    if j.sd_host.is_some() || j.dwc2.is_some() || j.spmi.is_some() || j.refused_count > 0 {
-        mind::println!("[INIT] JR510 NODES: SD HOST {}, DWC2 {}, SPMI {}; {} REFUSED (-1: NONE)", at(j.sd_host), at(j.dwc2), at(j.spmi), j.refused_count);
+    if j.sd_host.is_some() || j.dwc2.is_some() || j.spmi.is_some() || j.ssi1.is_some() || j.gpio.is_some() || j.dsi.is_some() || j.refused_count > 0 {
+        mind::println!("[INIT] JR510 NODES: SD HOST {}, DWC2 {}{}, SPMI {}, SSI1 {}, GPIO {}, DSI {}; {} REFUSED (-1: NONE)", at(j.sd_host), at(j.dwc2),
+            if j.dwc2_host_ready { " (SET UP FOR THE HOST BY U-BOOT)" } else { "" }, at(j.spmi), at(j.ssi1), at(j.gpio), at(j.dsi), j.refused_count);
     }
     if !other_console.as_str().is_empty() { mind::println!("[INIT] THE CONSOLE ({}) STAYS THE KERNEL'S: THE SHELL'S SERIAL CONSOLE DRIVES A PL011 ONLY", other_console.as_str()); }
     found
@@ -406,6 +413,15 @@ pub fn halt_a733_gmac(slot: usize) -> bool {
     Mapping::new(slot).is_ok_and(|map| crate::a733_gmac::halt(&mut UsbRegisters(map)))
 }
 
+/// The POCO C40's DWC2 halted by its core soft reset (100005-DRV-0151): before it is lent, and when usb_host stops.
+pub fn halt_dwc2(slot: usize) -> bool {
+    use crate::dwc3_platform::Registers;
+    let Ok(map) = Mapping::new(slot) else { return false };
+    let io = core::cell::RefCell::new(UsbRegisters(map));
+    crate::jr510_nodes::halt_dwc2(|at| io.borrow_mut().read(at), |at, v| io.borrow_mut().write(at, v), || { mind::time::sleep(1); })
+}
+
+/// Whether a DMA region lies wholly below 4 GiB, as a 32-bit controller reaches it (the A733's USB, the DWC2).
 pub fn a733_usb_dma_fits(dma: usize, bytes: usize) -> bool {
     mind::mem::dma_physical(dma).is_ok_and(|base| crate::dwc3_platform::dma_fits(base, bytes, false))
 }
