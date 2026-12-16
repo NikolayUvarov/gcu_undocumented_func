@@ -473,3 +473,43 @@ The bounds were 0.0235 and 0.039, declared in 178-MOB-0024 before any run. The o
 - The service now logs each refused request and failed reply, and the client logs each error. The next run would say which.
 
 **Scope:** evidence for this board and configuration only (MC-12.1); tests against our own simulation (MC-12.2).
+
+## Eighth boot, 2026-12-16 15:02 UTC: every shape exact; addition; int16 channel 1; the client's error named
+
+**Under:** the coordinator's round of 2026-12-16, after the maintainer's scope («ожидается поддержка всех возможных вариантов…»).
+
+**Configuration:**
+
+- Orange Pi 4 Pro (A733), warm reboot, the firmware's clocks, not a trial, `npu-job`, polled, MMU off;
+- bench 4099c24e6 (this branch's 1df238e92 and 043563b53, the client given badge 1);
+- seeded ISO `9925bbbe…`;
+- cable log `cable-log-8.txt`, SHA-256 `2cd7538f2c5c7cbf5f190f2321dd1882b7190b1fe99846a5e1315302c9b2ec5f`.
+
+**Lock and restore:**
+
+- The lock was held from 15:01:07 to 15:04:45 UTC.
+- After the run, the original p3 image, the GPT and the EFI files were verified, UOVNEXT.BIN was clear, and the demo services were active.
+
+**What it showed** (for this board and configuration only):
+
+- **Every shape byte-exact** against the simulation that rounds to even: 11 of 11, "SHAPES 11 OF 11 WITHIN ONE STEP, 11 EXACT".
+  - The two layers in one submit: 8192/8192.
+  - The new element-wise addition (Mesa's plain form, 16×16×4 + 16×16×4): 1024/1024, and within one step of a + b requantized.
+  - The affine job: byte-exact, 0.01601 against float64.
+- **int16, type 4** (the strides are in bytes):
+  - Channel 0 came back exact, 256/256, in every variant.
+  - Channel 1 was read where its y stride put it (an input y stride of 256 read it 256 bytes in). It came back as its input minus 128 (5000 → 4872), so the 8-bit zero-point correction (128 − zero point, folded into the bias) seems to reach it. This is a guess, to be probed.
+  - Kernel type 4 as well: channel 0 no longer exact.
+- **Pooling:** Mesa's own first-pixel value (3) hung with this job. Field 1 matched neither maximum nor average, with either output size. As agreed, pooling waits.
+- **The `npu.wit` client:**
+  - The service logged "SERVING mind:npu 1.0 TO BADGE Some(1): READY" at 8.466 s. The client's pending `status` call failed one millisecond later with the error `Peer`.
+  - No refused request and no failed reply was logged, so the call failed before the service decoded it.
+  - **Guess, to be checked:** the buffer call's memory capability could not be received into the service's slot 9, or the service's capability quota is spent. The service's `recv` errors are not yet logged.
+
+**Still open:**
+
+- the int16 bias and weight encoding;
+- pooling;
+- the client's `Peer` error;
+- fully connected layers: they need the builder's non-square kernel, Mesa's factorisation into at most 15 × 15;
+- tiling in spatial bands.

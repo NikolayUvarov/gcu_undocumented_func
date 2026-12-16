@@ -2,7 +2,7 @@
 
 What MIND has found about the Allwinner A733's NPU: its identity, its power and reset, its front end, and how its NN
 cores read Mesa's etnaviv v8 NN descriptor. The shader cores are in [vip9000nanodi-shader.md](vip9000nanodi-shader.md)
-(another agent's). Method and provenance: [knowledge/07-npu-vivante-nn-jobs.md](../knowledge/07-npu-vivante-nn-jobs.md).
+(another agent's). Method and provenance: [knowledge/09-npu-vivante-nn-jobs.md](../knowledge/09-npu-vivante-nn-jobs.md).
 Records: issues 178-KRN-0341, 178-DRV-0154, 178-DRV-0155, 178-MOB-0024.
 
 **Scope of every fact below** unless it says otherwise:
@@ -61,8 +61,8 @@ These are observations on one board, not proofs (MC-12.1, 12.2).
 | `in_image_x_stride`, `out_image_x_stride` | The row pitch in bytes (64 gave rows 64 bytes apart) | boot 4 |
 | Mesa's values (y = 32 for a 32×32 image) | Each channel starts one row after the one before. Channels overlap inside a tile with their bytes OR'd, and the next tile overwrites them | boots 2–4 |
 | Rounding (word 4, bits 14–15) | 1 (Mesa's) rounds a half step **to even**: every output of nine shapes; 0 rounds away from zero (3136/3136); 2 and 3 moved about half the outputs by one step | boot 7, log `fe922672…` |
-| Data types (word 1, bits 0–5; word 15, bits 19–21; 3 bits each) | Mesa writes 0 (int8), names 2 (uint8). In = out = 1 or 7: hung. 5: ended, wrote nothing. 3: each value came back plus 32768. 4 with byte strides doubled: channel 0 came back as exact int16, channel 1 did not (256/512). 6: 128/512 | boot 7 |
-| Pooling (word 0, bits 27–28) and size bit 29 | Field 1: wrote 380–442 bytes matching neither 2×2 maximum nor average. Field 2: hung. Not settled | boot 7 |
+| Data types (word 1, bits 0–5; word 15, bits 19–21; 3 bits each) | Mesa writes 0 (int8) and names 2 (uint8). In = out = 1 or 7: hung. 5: ended, wrote nothing. 3: each value plus 32768 (boot 7). 4: int16 in and out, strides in bytes (an input y stride of 256 read channel 1 256 bytes in). Channel 0 came back exact, 256/256 in every variant. Channel 1 came back as its input minus 128 (5000 → 4872). Kernel type 4 as well: channel 0 no longer exact. 6: 64 of channel 1's values exact | boots 7 and 8, logs `fe922672…`, `2cd7538f…` |
+| Pooling (word 0, bits 27–28) and size bit 29 | Field 1 wrote 98–442 bytes matching neither 2×2 maximum nor average, with the output sizes before or after pooling. Field 2 hung. Mesa's first pixel (3) with this job hung as well. Not settled | boots 7 and 8 |
 | Depthwise bit (word 22 bit 17), relu (word 2 bit 24), "same" offsets | As Mesa encodes them: exact outputs (3×3 depthwise, relu, 3×3 same) | boots 6 and 7 |
 
 - **No TP unit:** the hwdb row has `tp_core_count` 0. Mesa's stride-2 lowering needs its input reshuffled, which the CPU does here.
@@ -101,4 +101,5 @@ These are observations on one board, not proofs (MC-12.1, 12.2).
   - depthwise 3×3 same (16 channels) and valid (12 channels).
 - **1×1 shapes:** 3→16 and 16→16.
 - **Per-channel** 3×3 same 3→8, requantized as Mesa does.
-- **Two layers in one submit** (boot 6, within one step; the even-rounding simulation of it is yet to run).
+- **Two layers in one submit:** 8192/8192 (boot 8).
+- **Element-wise addition** (Mesa's plain form, 16×16×4 + 16×16×4): 1024/1024 against its simulation, and within one step of a + b requantized (boot 8, log `2cd7538f…`).
