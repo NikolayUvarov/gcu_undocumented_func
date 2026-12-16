@@ -61,3 +61,7 @@ Bench acc78b73b on codex/100005-MOB-0071-poco-keyboard reached fast-test in e01f
 ## POCO C40 slot A, 2026-12-16
 
 The signed release 28 (7afb33948) uses normal wm settings with a first-run phone default. The screen showed the launcher and keyboard controls. After USB returned, the trial boot recorded A confirmed at sequence 65 with B27 retained. The current log establishes the activation of the new slot. It cannot exclude a separate reset in an earlier session. AArch64 normal ran on four QEMU CPUs. A separate AAVMF test returned to 27 on an unconfirmed trial and on a modified component. That rollback was in emulation. Physical taps to dismiss Run, touch access to the last aquarium rows and sleep with steering remain to be checked.
+
+## Production touch keyboard, 2026-12-16
+
+APP review d30453386 identified the risk of covering Run with the phone overlay. The phone now uses wm's keyboard (100005-APP-0197) and its placement of Run above the keys. The bench overlay requires touch-test with production touch mode off. Background uses APP's scrolling (100005-APP-0211). Configuration parsing is shared. The phone-specific defaults still apply only when no configuration was read. This follows release 28 and needs a new handset run.

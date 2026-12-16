@@ -29,3 +29,7 @@ The bench uses display 1.10 (1763d11ca) and the normal desktop consumer (7afb339
 ## Touch navigation bench for APP review, 2026-12-16
 
 A vertical drag starting on a Background row scrolls by the distance dragged, bounded by Picture and the last row. Horizontal swipes still step the value. The gesture does not write settings. The regression starts on the first page and reaches Steering, selects forward, restores off and returns to Picture without using a keyboard or assigning the row. Physical validation remains open.
+
+## APP review, 2026-12-16
+
+The integration branch takes APP's 0211 first-row tracking and preserves the keyboard focus. A failed gravity request, including a timeout, now defers further requests by a second. A successful retry immediately restores per-frame sampling. The phone still needs a run with this change.

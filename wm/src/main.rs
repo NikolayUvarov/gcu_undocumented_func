@@ -508,14 +508,14 @@ fn backdrop(config: Config, screen: &Screen) -> (Backdrop, Option<String>) {
 fn clock_us() -> u64 { mind::time::monotonic_ns() / 1000 }
 
 // data/wm.conf, or the default without it; what is not understood is logged.
-fn read_config() -> Config {
+fn read_config_or(fallback: fn() -> Config) -> Config {
     match read_file(background::FILE, 64 << 10) {
         Some(data) => {
             let (config, problems) = Config::parse(&String::from_utf8_lossy(&data));
             for problem in &problems { mind::println!("[WM] {}: {}", background::FILE, problem); }
             config
         }
-        None => Config::default(),
+        None => fallback(),
     }
 }
 
@@ -1035,17 +1035,9 @@ fn main(info: &'static BootInfo) {
     let Some(own) = Screen::new(info) else { return };
     let phone = poco_panel::enabled(matches!(info.boot_slot.slot, BOOT_SLOT_A | BOOT_SLOT_B), (info.width, info.height));
     let config = match &run {
-        None if phone => match read_file(background::FILE, 64 << 10) {
-            Some(bytes) => {
-                let (config, problems) = Config::parse(&String::from_utf8_lossy(&bytes));
-                for problem in problems { mind::println!("[WM] {}: {}", background::FILE, problem); }
-                config
-            }
-            None => Config::phone_defaults(),
-        },
-        None => read_config(),
+        None => read_config_or(if phone { Config::phone_defaults } else { Config::default }),
         Some(run) => {
-            let (config, problems) = wm::reefrun::over(&read_config(), run);
+            let (config, problems) = wm::reefrun::over(&read_config_or(Config::default), run);
             for problem in problems { mind::println!("[WM] REEF RUN: {}", problem); }
             mind::println!("[WM] REEF RUN {} S, data/wm.conf's settings{}{} (not saved)", run.seconds, if run.lines.is_empty() { "" } else { " with " },
                            run.lines.lines().collect::<Vec<_>>().join("; "));
@@ -1106,6 +1098,7 @@ fn main(info: &'static BootInfo) {
         mind::println!("[WM] PANEL TEST REPORT DENIED");
     }
     let mut sleep = panel_sleep::Sleep::default();
+    let mut gravity = panel_sleep::GravityPoll::default();
     let mut tally = run.as_ref().map(|r| wm::reefrun::Tally::new(r, mind::time::uptime_ms() as usize));
     // What the background's frames spend their time on, and the reef's cells as last drawn (000-APP-0188).
     let started = mind::time::monotonic_ns();
@@ -1252,7 +1245,7 @@ fn main(info: &'static BootInfo) {
                 relayout = true;
             }
         }
-        let use_keyboard = (manager.wm.touch || cfg!(feature = "touch-test"))
+        let use_keyboard = cfg!(feature = "touch-test") && !manager.wm.touch
             && seen.as_ref().is_none_or(|d| d.screens.len() == 1);
         if !use_keyboard && keyboard_size.take().is_some() { keyboard.dismiss(); }
         if use_keyboard && keyboard_size != Some((pixels,cell)) {
@@ -1767,7 +1760,7 @@ fn main(info: &'static BootInfo) {
             if pattern_due {
                 let simulated = Elapsed::start();
                 if let Some(scene) = backdrop.scene.as_mut().filter(|s| s.settings.steer != wm::aquarium::Steering::Off) {
-                    if let Ok(Ok(sample)) = mind::idl::wire::with_timeout(30, || display::gravity(DISPLAY)) {
+                    if let Some(sample) = gravity.read(now, || mind::idl::wire::with_timeout(30, || display::gravity(DISPLAY)).ok()?.ok()) {
                         use wm::aquarium::{Reading, Turn};
                         let turn = match sample.turn {
                             display::Orientation::Up => Turn::Up, display::Orientation::Right => Turn::Right,
