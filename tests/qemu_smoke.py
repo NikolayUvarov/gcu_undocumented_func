@@ -24012,7 +24012,12 @@ def wm_suite(vm):
             # the marker's white at the grid's pixel of the click, which shows that pixel of the content at this scale.
             cw, ch = cell
             x, y, _, _ = state()[2][view]
-            at = re.findall(r"POINTER=(\d+),(\d+)", "".join(seen))[-1]
+            # where the pointer is now: a scale's change puts it in the screen's middle, and wm names its cell once moved
+            mark = len("".join(seen))
+            vm.hmp(f"mouse_move {cw} 0")
+            while not re.search(r"POINTER=\d+,\d+", "".join(seen)[mark:]):
+                wait("POINTER=", lines=0)
+            at = re.findall(r"POINTER=(\d+),(\d+)", "".join(seen)[mark:])[-1]
             for move in mouse_moves((x + 1 + 5 - int(at[0])) * cw, (y + 1 + 3 - int(at[1])) * ch):
                 vm.hmp(move)
                 time.sleep(.05)
