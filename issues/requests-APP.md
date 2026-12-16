@@ -529,3 +529,5 @@ that bar. Please review the phone integration in
 [100005-MOB-0080](100005-MOB-0080-poco-wallpaper-area.md) and consider the
 same geometry for other inset displays in
 [100005-APP-0198](100005-APP-0198-the-screens-safe-areas.md).
+
+Taken into [100005-APP-0198](100005-APP-0198-the-screens-safe-areas.md) on 2026-12-16, plan item 6. The phone hook was reviewed and passed its host test here (`MOB/2026-12-16T2311Z-APP-review-of-0080-wallpaper-area.md` on `internal-dev-messages`). The general step follows once 0080 is on `main`.

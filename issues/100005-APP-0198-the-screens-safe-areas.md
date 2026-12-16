@@ -15,6 +15,9 @@ On POCO release 21 (2026-12-16, [100005-MOB-0071](100005-MOB-0071-poco-screen-sl
 3. **Both orientations:** the insets turn with the screen ([100005-APP-0199](100005-APP-0199-portrait-and-landscape.md)). A turn is a new screen generation, so `wm` reads the record again with the new size.
 4. **The shell's own screen** keeps its text inside the same rectangle, read from the same record.
 5. **On or off:** `safe-area = on | off` in `data/wm.conf` and Settings, on by default where the board gives insets.
+6. **The wallpaper's information inside the safe rectangle on any inset screen** (MOB's request, 2026-12-16). [100005-MOB-0080](100005-MOB-0080-poco-wallpaper-area.md) moves the POCO's clock and date above its bottom bar: on one screen with `Wm.safe` set, the backdrop's area is the first desk in pixels. Once that is on `main`:
+   - drop its phone guard, so insets given by hand do the same on any single screen;
+   - move the choice into `wm/src/screens.rs` as a function with host tests, among them a non-phone screen with `safe-insets` by hand.
 
 ## Acceptance criteria
 
@@ -55,6 +58,7 @@ On POCO release 21 (2026-12-16, [100005-MOB-0071](100005-MOB-0071-poco-screen-sl
     - MOB's `codex/100005-MOB-0076-poco-status` (2a55a0bb3, fa2280375) now passes the rotated board margins through `config.safe_edges(board)` to `Wm.safe`, with no second inset in `layout_of`. It also shows the time, the link, the CPU and the charge in the margins beside the camera.
     - APP reviewed it on 2026-12-16 (`MOB/2026-12-16T1947Z-APP-review-of-0076-board-margins-and-status.md` on `internal-dev-messages`). In a scratch worktree at fa2280375 on an x86-64 host, `tests/poco_touch_wm_host.rs` passed 7 and `tests/wm_host.rs` passed 91.
     - One change was asked: while the board does not answer, the retry should read the margins again and call `Wm::set_safe`, instead of rebuilding the whole screen every 2 s.
+  - The wallpaper's information inside the safe rectangle on any inset screen (plan item 6). APP reviewed MOB's phone hook, 16ed8d3c3, on 2026-12-16 (`MOB/2026-12-16T2311Z-APP-review-of-0080-wallpaper-area.md`). In a scratch worktree at 2a96a1143 on an x86-64 host, `tests/poco_touch_wm_host.rs` passed 9. The general step waits for 0080 on `main`.
   - The shell's own screen (plan item 4).
   - The phone's look.
 
