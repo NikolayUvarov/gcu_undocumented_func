@@ -27,7 +27,7 @@ pub struct Report {
     pub identity: [u32; 3], pub init_idle: u32, pub command_bytes: u32,
     pub done: bool, pub npu_ns: u64, pub cpu_ns: u64, pub to_simulation: f64, pub to_float64: f64, pub finite: bool, pub passed: bool,
     pub hang_reset: bool, pub rerun_done: bool, pub rerun_identical: bool, pub fe_debug: [u32; 4],
-    pub channel_error_steps: u32, pub probe_bias_steps: Option<u32>, pub probe_weight_steps: Option<u32>,
+    pub channel_error_steps: u32, pub probe_bias_steps: Option<u32>, pub probe_weight_steps: Option<u32>, pub four_channels_steps: Option<u32>,
 }
 
 fn rd(pool: *mut u8, at: usize) -> u8 { unsafe { core::ptr::read_volatile(pool.add(at)) } }
@@ -47,17 +47,20 @@ fn submit_and_wait(dev: &mut impl Device, e: &mut fe::Engine, address: u64, byte
 }
 
 /// The probes after the first job: its bias alone (weights at their zero point), then one weight per channel.
-pub const PROBE_BIAS: [i32; 3] = [0, 20000, 143520];
-pub const PROBE_WEIGHT: u8 = 100;
+// Biases that drive channel 0 below 0 and channel 2 above 255: saturation shows as 0 and 255, a wrap as 248 and 10.
+pub const PROBE_BIAS: [i32; 3] = [-25000, 20000, 160000];
+// The strongest 8-bit weight on the diagonal (255, 202 above its zero point): about 0.3 output steps per input step.
+pub const PROBE_WEIGHT: u8 = 202;
 
 // What the integer simulation gives for input bytes `x` (one per plane) on output channel `c`.
-fn simulated(c: &job::Conv, x: [u8; 3], channel: usize) -> u8 {
-    let acc: i64 = (0..3).map(|k| (x[k] as i64 - c.input.zero as i64) * (c.weights[3 * channel + k] as i64 - c.weight.zero as i64)).sum::<i64>() + c.bias[channel] as i64;
+fn simulated(c: &job::Conv, x: [u8; 4], channel: usize) -> u8 {
+    let n = c.in_ch as usize;
+    let acc: i64 = (0..n).map(|k| (x[k] as i64 - c.input.zero as i64) * (c.weights[n * channel + k] as i64 - c.weight.zero as i64)).sum::<i64>() + c.bias[channel] as i64;
     (job::libm_round(acc as f64 * c.input.scale as f64 * c.weight.scale as f64 / c.output.scale as f64) + c.output.zero as f64).clamp(0.0, 255.0) as u8
 }
 
 // Each channel's outputs against the simulation: first bytes, the largest and mean error in steps, the counts at 0 and 255.
-fn channels(pool: *mut u8, c: &job::Conv, input: impl Fn(usize) -> [u8; 3], name: &str, say: &mut impl FnMut(core::fmt::Arguments)) -> u32 {
+fn channels(pool: *mut u8, c: &job::Conv, input: impl Fn(usize) -> [u8; 4], name: &str, say: &mut impl FnMut(core::fmt::Arguments)) -> u32 {
     let plane = job::POINTS;
     let mut worst = 0;
     for ch in 0..3 {
@@ -73,6 +76,16 @@ fn channels(pool: *mut u8, c: &job::Conv, input: impl Fn(usize) -> [u8; 3], name
         say(format_args!("{} CHANNEL {}: GOT {:?} SIMULATION {:?}; MAX ERROR {} STEPS, MEAN {:.2}, AT 0: {}, AT 255: {}", name, ch, got8, sim8, max, sum as f64 / plane as f64, zeros, full));
     }
     worst
+}
+
+// Every output byte in hex, 128 a line, for the offline analysis of a board run.
+fn dump(pool: *mut u8, name: &str, say: &mut impl FnMut(core::fmt::Arguments)) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    for line in 0..(3 * job::POINTS / 128) {
+        let mut text = [0u8; 256];
+        for j in 0..128 { let b = rd(pool, job::OUTPUT_AT + line * 128 + j); text[2 * j] = HEX[(b >> 4) as usize]; text[2 * j + 1] = HEX[(b & 15) as usize]; }
+        say(format_args!("{} OUT {:04x} {}", name, line * 128, core::str::from_utf8(&text).unwrap_or("?")));
+    }
 }
 
 // One job built into the pool and run; the outputs zeroed before.
@@ -159,19 +172,29 @@ pub fn run(dev: &mut impl Device, pool: *mut u8, len: usize, base: u64, mut say:
     say(format_args!("FIRST JOB: DONE IN {} US (SUBMIT TO EVENT); CPU FLOAT64 {} US (CHECKSUM {:.3}); MAX |NPU-SIMULATION| {:.5}, MAX |NPU-FLOAT64| {:.5}: {} (BOUNDS {}, {})",
         ns / 1000, r.cpu_ns / 1000, checksum, to_sim, to_f64, if r.passed { "PASS" } else { "FAIL" }, BOUND_SIMULATION, BOUND_FLOAT64));
     say(format_args!("FIRST OUTPUTS {:?}", &first[..8]));
-    let quantized = |i: usize| -> [u8; 3] { core::array::from_fn(|k| rd(pool, job::INPUT_AT + k * plane + i)) };
+    let zp = conv.input.zero;
+    let quantized = |i: usize| -> [u8; 4] { core::array::from_fn(|k| if k < 3 { rd(pool, job::INPUT_AT + k * plane + i) } else { zp }) };
     r.channel_error_steps = channels(pool, &conv, quantized, "FIRST JOB", &mut say);
+    dump(pool, "FIRST JOB", &mut say);
     // The probes: the bias alone, then one weight per channel, each against its own simulation.
     let zero_weights = [conv.weight.zero; 9];
     let bias_only = job::Conv { weights: &zero_weights, bias: &PROBE_BIAS, ..conv };
     let (outcome, ns) = job_run(dev, &mut e, pool, base, &bias_only);
     say(format_args!("PROBE BIAS {:?}: {:?} IN {} US", PROBE_BIAS, outcome, ns / 1000));
-    if matches!(outcome, fe::Outcome::Done(_)) { r.probe_bias_steps = Some(channels(pool, &bias_only, quantized, "PROBE BIAS", &mut say)); }
+    if matches!(outcome, fe::Outcome::Done(_)) { r.probe_bias_steps = Some(channels(pool, &bias_only, quantized, "PROBE BIAS", &mut say)); dump(pool, "PROBE BIAS", &mut say); }
     let one: [u8; 9] = core::array::from_fn(|i| if i / 3 == i % 3 { conv.weight.zero + PROBE_WEIGHT } else { conv.weight.zero });
     let one_weight = job::Conv { weights: &one, bias: &[0, 0, 0], ..conv };
     let (outcome, ns) = job_run(dev, &mut e, pool, base, &one_weight);
     say(format_args!("PROBE ONE WEIGHT ({} ON THE DIAGONAL): {:?} IN {} US", PROBE_WEIGHT, outcome, ns / 1000));
-    if matches!(outcome, fe::Outcome::Done(_)) { r.probe_weight_steps = Some(channels(pool, &one_weight, quantized, "PROBE ONE WEIGHT", &mut say)); }
+    if matches!(outcome, fe::Outcome::Done(_)) { r.probe_weight_steps = Some(channels(pool, &one_weight, quantized, "PROBE ONE WEIGHT", &mut say)); dump(pool, "PROBE ONE WEIGHT", &mut say); }
+    // The candidate fix: the same job with a fourth input channel at its zero point, its weights at theirs, in case this
+    // core takes its input channels in pairs (the 2026-12-16 run read channels 1 and 2 both 128 bytes in).
+    for i in 0..plane { wr(pool, job::INPUT_AT + 3 * plane + i, zp); }
+    let four: [u8; 12] = core::array::from_fn(|i| if i % 4 == 3 { conv.weight.zero } else { conv.weights[3 * (i / 4) + i % 4] });
+    let four_channels = job::Conv { in_ch: 4, weights: &four, ..conv };
+    let (outcome, ns) = job_run(dev, &mut e, pool, base, &four_channels);
+    say(format_args!("FOUR INPUT CHANNELS (THE FOURTH AT ITS ZERO POINT): {:?} IN {} US", outcome, ns / 1000));
+    if matches!(outcome, fe::Outcome::Done(_)) { r.four_channels_steps = Some(channels(pool, &four_channels, quantized, "FOUR CHANNELS", &mut say)); dump(pool, "FOUR CHANNELS", &mut say); }
 
     // A stream that never ends: the deadline resets the core, and nothing late is taken as a result.
     let h = fe::hang((base + (job::COMMANDS_AT + HANG_AT) as u64) as u32);

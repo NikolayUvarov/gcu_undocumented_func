@@ -27,16 +27,18 @@ impl Exec {
         let cache = job::coefficients(&job::A733, &c, &mut vec![0u8; job::coefficient_room(&job::A733, &c)]).unwrap() as u64;
         // The model cannot decode the stream: it knows each job's weights by its bias words.
         let words: Vec<i32> = (0..3u64).map(|oc| self.word(coef + cache - 12 + 4 * oc) as i32).collect();
-        let weights: [u8; 9] = if words == [0, 20000, 143520] { [53; 9] }
-            else if words.iter().all(|&w| w == -4900) { std::array::from_fn(|i| if i / 3 == i % 3 { 153 } else { 53 }) }
-            else { conv_data.weights };
+        let nz = ((d[0] >> 6) & 0x3fff) as u64;
+        let weights: Vec<u8> = if words == [-25000, 20000, 160000] { vec![53; 9] }
+            else if words.iter().all(|&w| w == -9898) { (0..9).map(|i| if i / 3 == i % 3 { 255 } else { 53 }).collect() }
+            else if nz == 4 { (0..12).map(|i| if i % 4 == 3 { 53 } else { conv_data.weights[3 * (i / 4) + i % 4] }).collect() }
+            else { conv_data.weights.to_vec() };
         let (wz, oz) = ((d[22] & 0xff) as i64, ((d[22] >> 8) & 0xff) as i64 + self.skew as i64);
         let scale = job::descriptor_scale(&d);
         let plane = ((d[1] >> 6) & 0x1fff) as u64 * ((d[1] >> 19) & 0x1fff) as u64;
         for oc in 0..3u64 {
             let bias = self.word(coef + cache - 12 + 4 * oc) as i32 as i64;
             for p in 0..plane {
-                let acc = (0..3u64).fold(bias, |a, ic| a + (weights[(3 * oc + ic) as usize] as i64 - wz) * (self.byte(input + ic * plane + p) as i64 - 128));
+                let acc = (0..nz).fold(bias, |a, ic| a + (weights[(nz * oc + ic) as usize] as i64 - wz) * (self.byte(input + ic * plane + p) as i64 - 128));
                 let v = (job::libm_round(acc as f64 * scale) + oz as f64).clamp(0.0, 255.0) as u8;
                 unsafe { *self.pool.add((output - self.base + oc * plane + p) as usize) = v; }
             }
@@ -88,10 +90,14 @@ fn the_board_check_passes_on_a_core_that_runs_the_job() {
     assert!(r.done && r.finite && r.passed, "{r:?}");
     assert!(r.to_simulation <= first::BOUND_SIMULATION && r.to_float64 <= first::BOUND_FLOAT64);
     assert!(r.hang_reset && r.rerun_done && r.rerun_identical, "{r:?}");
-    assert_eq!((r.channel_error_steps, r.probe_bias_steps, r.probe_weight_steps), (0, Some(0), Some(0)));
-    assert_eq!(e.starts, 5);
-    assert!(lines.iter().any(|l| l.starts_with("PROBE BIAS CHANNEL 2: GOT [242, 242")), "{lines:?}");
-    assert!(lines.iter().filter(|l| l.contains("CHANNEL") && l.contains("MAX ERROR 0 STEPS")).count() == 9);
+    assert_eq!((r.channel_error_steps, r.probe_bias_steps, r.probe_weight_steps, r.four_channels_steps), (0, Some(0), Some(0), Some(0)));
+    assert_eq!(e.starts, 6);
+    assert!(lines.iter().any(|l| l.starts_with("PROBE BIAS CHANNEL 0: GOT [0, 0")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.starts_with("PROBE BIAS CHANNEL 2: GOT [255, 255")), "{lines:?}");
+    assert!(lines.iter().filter(|l| l.contains("CHANNEL") && l.contains("MAX ERROR 0 STEPS")).count() == 12);
+    // Four dumps of 24 lines each, 128 output bytes a line, in hex.
+    assert_eq!(lines.iter().filter(|l| l.contains(" OUT ")).count(), 4 * 24);
+    assert!(lines.iter().any(|l| l.starts_with("FIRST JOB OUT 0000 0b1a2d03")), "{:?}", lines.iter().find(|l| l.contains("FIRST JOB OUT 0000")));
     assert!(lines[0].starts_with("IDENTITY MODEL 0x9000"));
     assert!(lines[1].starts_with("AT START: CLOCK 0x00070100, IDLE 0x7fffffff"));
     assert!(lines.iter().any(|l| l.contains("FORCED TIMEOUT: Reset")));
@@ -115,7 +121,7 @@ fn a_job_that_never_ends_is_reported_with_the_front_ends_state() {
 fn wrong_outputs_fail_the_bounds() {
     let (r, lines, _) = run(|e| e.skew = 3);
     assert!(r.done && !r.passed);
-    assert_eq!((r.channel_error_steps, r.probe_bias_steps, r.probe_weight_steps), (3, Some(3), Some(3)));
+    assert_eq!((r.channel_error_steps, r.probe_bias_steps, r.probe_weight_steps, r.four_channels_steps), (3, Some(3), Some(3), Some(3)));
     assert!(r.to_simulation > first::BOUND_SIMULATION);
     assert!(lines.iter().any(|l| l.contains(": FAIL")));
 }
