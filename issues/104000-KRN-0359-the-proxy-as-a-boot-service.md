@@ -79,6 +79,21 @@ Made on `claude/104000-KRN-0359-unred-boot-service`, on `main` f8084ebd517a with
   - the build and the normal suite pass;
   - `--suites proxyservice` passes, with the same local line in `unred`.
 
+## Progress (2026-12-16)
+
+- **Merged with `main`** (2b78740f5): `unred` is now handoff 52, after `nvt_ts` and last before the shell. That is 67 images and `BootInfo` 1624 bytes, numbered above 0366's, 0368's and 0361's handoffs, which landed first. The system-call ABI does not change.
+- **PRX's part is 104000-PRX-0005** (`claude/104000-PRX-0005-unred-boot-scope`, in round 245): `unred` reads its file through `init`'s scope of `data/unred/` when the named open fails, and says so once.
+- **`proxy_check` follows `unred` as a boot service.** PRX found that the `net` and `proxy` suites still ran `unred --check-config` and `run unred &`, which a boot image cannot answer (`KRN/2026-12-16T1631Z-PRX-…`). Now the check:
+  - waits for `init` to start `unred` from its file and its policy lines;
+  - reads its log by the `ps` table's pid, sent raw;
+  - expects the file read through the scope, and the HTTPS listener on 8443 that a boot service's TLS client may make. A program run from the shell was refused it.
+  - The rest of the check is unchanged: the forward and reverse proxy, the redirect, the https upstream, the retries, the reloads and the probes.
+- **Runs in QEMU x86_64, in the kernel session's container,** on this branch with PRX-0005's branch merged (not committed here):
+  - host tests `boot_abi`, `services` and `runtime` pass;
+  - `--suites proxy,proxyservice` pass;
+  - `--suites normal,net` pass, with `proxy_check` inside `net`.
+- **Not run yet:** aarch64 on this merge, and the `modes` suite. Both run before the landing request.
+
 ## Related
 
 - [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md), the main task.
