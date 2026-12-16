@@ -1,6 +1,6 @@
 # 100005-MOB-0072 — POCO C40 stays off after shutdown
 
-**Type:** phone integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-16) · **Blocked by:** [KRN](requests-KRN.md#poco-power-off-mob-2026-12-16) and [APP](requests-APP.md#poco-power-off-mob-2026-12-16) review · **Roadmap:** H / 100005 · **Constitution:** MC-2.4, MC-3.1, MC-12.1, MC-12.3, MC-12.4
+**Type:** phone integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-16) · **Blocked by:** [KRN](requests-KRN.md#poco-power-off-mob-2026-12-16) and [DRV](requests-DRV.md#poco-power-off-mob-2026-12-16) review, APP follow-up 100005-APP-0210 · **Roadmap:** H / 100005 · **Constitution:** MC-2.4, MC-3.1, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -27,3 +27,26 @@ Check the PMIC configuration before shutdown. Keep the arbiter in spmi_pmic. Rou
 - The review branch `codex/100005-MOB-0072-poco-poweroff` at e2c349074 was merged into fast-test at 7809aad1d. Review request 6904ad1c0 is on internal-dev-messages. The implementation is pending review.
 - The branch built for aarch64. The 15 PMIC model tests, 39 JR510 tool tests, IDL checks, aarch64 normal suite on 4 CPUs and separate aarch64 QEMU checks for shutdown, poweroff -f and reboot --off passed. QEMU does not exercise the PM6125.
 - Release 25 was written through USB to the cable source on the dedicated card, read back and applied by release 21. The paired autonomous boot image was restored before starting the phone. The Effector server accepted the heartbeat over the wired relay. The on-disk record at sequence 56 confirmed B with fallback A. The driver read back Power action 04 and PS_HOLD 01 on startup. The latter must change only on shutdown. The camera showed the desktop with the aquarium and keyboard control. See the [heartbeat follow-up](requests-EFF.md#poco-c40-update-heartbeat-while-receiving-and-staging-mob-2026-12-15).
+
+### Bench implementation
+
+The boot readings are not a trace of firmware executing SYSTEM_OFF. The frost [PON driver](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/47cd8bd80c2c910ed35feadf16e41785fd114603/drivers/soc/jlq/pmic/pon/qpnp-power-on.c) describes disabling the action before changing it. The trial checks the hardware, keeps the recovery chord, waits for key release on software shutdown, verifies the action and refuses on failure. Hardware acceptance remains open.
+
+### Cable wake follow-up
+
+On release 25 the attached shutdown still returned to MIND. USB closed at 13:11:29 UTC and enumerated again at 13:12:14. The camera saw boot text and the desktop. On battery the same menu action left the panel dark for over 100 seconds. Inserting USB alone brought the logo and then the desktop back. The driver had read back Power action 04 at boot. This is separate from a measured long press.
+
+Release 26 reads the Gen2 PMIC reason latches, then suppresses CBLPWR and USB insertion wake only. Preserve the physical Power wake bit and refuse to change the mask unless Power remains enabled. Read the value back before committing an action. Roll the wake byte back on error. The initial diagnostic read was e4, so only CBLPWR needs clearing on this handset. No charger configuration or permanent fuse is written. See Xiaomi's [trigger definitions](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/47cd8bd80c2c910ed35feadf16e41785fd114603/include/linux/input/qpnp-power-on.h) and [enable register](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/47cd8bd80c2c910ed35feadf16e41785fd114603/drivers/soc/jlq/pmic/pon/qpnp-power-on.c#L850-L875). Verify both shutdown paths and a deliberate manual start before closing.
+
+### Release 26, 2026-12-16
+
+- The bench branch at eda820d3d reached fast-test at e464ec998 before the tests. The cable source on the test card was read back in full. The paired autonomous loader was restored before boot. The first contact over the USB relay was accepted 17 seconds after ready. Slot A, version 26, was confirmed on disk at sequence 59 with B available as fallback.
+- At this update boot, before user shutdown, PON was 41, WARM 00, POFF 02 and SEQ 80 (hex). The trigger byte changed from e4 to a4. Power remained enabled, single-key action read back 04 and PS_HOLD was still 01 at startup. These readings describe the update boot only.
+- On the branch, 378 host tests including 16 PMIC tests passed. The JR510 tools, IDL checks, four-CPU aarch64 QEMU normal suite, separate shutdown, poweroff -f and reboot --off checks passed. The lifecycle check passed with the services suite's RTC restart fixture. An earlier standalone run on release 25 omitted that step and failed its RTC PID check. Generic QEMU does not exercise the phone's power circuit.
+- APP reviewed the shell route on e2c349074 and proposed wording and release guidance in 100005-APP-0210 (messages 99c5aae35 and fb7beecdf). The release hint is for a held physical key only. KRN and DRV review is pending. The bench code is not on main.
+
+### Two different failures on release 26
+
+- At uptime 103.111 s the hardware menu selected shutdown. The PMIC release check timed out at 105.633 s. Init declined before stopping services. The shell had discarded the return target for the background desktop. The operator saw only the console and repeated shutdown. This case needs a release-aware confirmation and a return to the same desktop on explicit refusal. Do not retry on an ambiguous IPC failure.
+- The second menu attempt disconnected USB at 13:33:27 UTC. The camera saw a new logo. USB returned at 13:34:10. The new boot of the same A slot reported PON 40 (external supply), POFF 02 (PS_HOLD), WARM 00 and SEQ 80. The trigger byte was e4 again before initialization. Changing it to a4 at runtime did not keep this phone off on USB. These observations do not locate the stage at which it changed back.
+- The operator held Power alone until the display went dark. The relay ended at 13:43:55. USB came back at 13:44:40. This time POFF was 80 (Power), PON c0 (Power and cable), WARM 00 and SEQ 80. The order of the two wake inputs is unknown. See the vendor [reason table](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/47cd8bd80c2c910ed35feadf16e41785fd114603/drivers/soc/jlq/pmic/pon/qpnp-power-on.c#L254-L276).
