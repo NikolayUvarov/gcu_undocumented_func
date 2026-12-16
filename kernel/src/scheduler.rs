@@ -21,6 +21,7 @@ const RECEIVE_MASK: usize = (1 << IPC_TIMEOUT_SHIFT) - 1; // arg2 of IPC: the re
 // A console read within this long pushes back on its writer (LOG takes only what fits); an application counts as read from its start.
 // A reader still waiting for the CPU after it, with less than this much of its own run time since, pushes back too (000-KRN-0277).
 const CONSOLE_READER_NS: u64 = 1_000_000_000;
+const EXITED_KEPT: usize = 4; // ended tasks whose unread console output is kept (205-KRN-0414: faces' owner and its two faces)
 // The longest a task is held for the compositor's copy (000-KRN-0086): a bound for a compositor that neither releases
 // nor waits. A hold also ends when the compositor waits or ends, so a loaded machine that stops the compositor's CPU
 // while the guest's time runs on does not end it mid-copy (000-KRN-0186).
@@ -180,7 +181,7 @@ struct Scheduler {
     focus_owner: usize, // holder of process control that set the focus; focus returns to it
     listeners: [Option<Listener>; INPUT_LISTENERS], // keys taken out of the focused stream (INPUT_LISTEN)
     notices: [usize; 8], notice_count: usize, // NOTICE values for the focus owner
-    exited_console: Option<(u64, Queue<4096>)>, // unread output of the last focused or screenless task that exited
+    exited: Vec<(u64, Queue<4096>)>, // unread output of the last EXITED_KEPT focused or screenless tasks that exited, by PID, oldest first
     ended: [(u64, usize, u64); EXIT_STATUSES], ended_next: usize, // (PID, reason, spawner's PID) of the last tasks that ended (EXIT_STATUS)
     dirty: bool, endpoints: Vec<bool>, endpoint_owner: Vec<Option<(usize, u64)>>, irq_bind: [[Option<IrqBinding>; IRQ_SHARERS]; LINES], irq_pending: [bool; LINES], msi: [Option<(usize, u16)>; MSI_VECTORS], send_seq: u64, flush: [bool; cpu::MAX], woken: [bool; cpu::MAX], woken_at: [u64; cpu::MAX], late: Lateness, lines: [StatLine; STAT_LINES], lines_next: u64, readied: Cpus, // woken: a wake IPI is on its way to that CPU; readied: CPUs a task became ready for since the last wake_idle
     on_cpu: [Vec<usize>; cpu::MAX], // each CPU's task slots in order, sized to them: added at spawn, removed at reap
@@ -280,7 +281,7 @@ pub fn init(info: &BootInfo) -> Result<(), &'static str> {
     let devices = unsafe { pci::enumerate() };
     let mut endpoints = alloc::vec![false; ENDPOINTS]; endpoints[..FIRST_ENDPOINT].fill(true);
     let mut boot = *info; (boot.random_source, boot.random_seed) = (0, [0; 32]); // the generator holds it (100000-KRN-0279)
-    unsafe { *core::ptr::addr_of_mut!(SCHEDULER) = Some(Scheduler { boot, tasks: Table::new(), current: [0; cpu::MAX], idle_sp: [0; cpu::MAX], faults: [None; 16], fault_cursor: 0, next_pid: 1, foreground: 0, focus_owner: 0, listeners: [None; INPUT_LISTENERS], notices: [0; 8], notice_count: 0, exited_console: None, ended: [(0, 0, 0); EXIT_STATUSES], ended_next: 0, dirty: true, endpoints, endpoint_owner: alloc::vec![None; ENDPOINTS], irq_bind: [[None; IRQ_SHARERS]; LINES], irq_pending: [false; LINES], msi: [None; MSI_VECTORS], send_seq: 0, flush: [false; cpu::MAX], woken: [false; cpu::MAX], woken_at: [0; cpu::MAX], late: Lateness::NONE, lines: [StatLine { seq: 0, len: 0, reserved: 0, text: [0; STAT_LINE_BYTES] }; STAT_LINES], lines_next: 0, readied: Cpus::NONE, on_cpu: [const { Vec::new() }; cpu::MAX], accounting: Accounting::new(), cursor: [[0; 2]; cpu::MAX], orphans: Vec::new(), exits: Vec::new(), exits_lost: 0, tree: tree::Tree::new(), revoking: Vec::new(), revocation: [const { None }; cpu::MAX], devices, dma: Vec::new(), lent_whole: Vec::new(), made_screen: false, lent: Vec::new(), reserve: 0, composited: 0, next_node: 1, next_wake: u64::MAX, next_expiry: u64::MAX, held: None, wanted: None, zeroing: [const { None }; cpu::MAX], storms: [Storm::NONE; MSI_VECTORS], console: None, second: None, states_second: 0 }); }
+    unsafe { *core::ptr::addr_of_mut!(SCHEDULER) = Some(Scheduler { boot, tasks: Table::new(), current: [0; cpu::MAX], idle_sp: [0; cpu::MAX], faults: [None; 16], fault_cursor: 0, next_pid: 1, foreground: 0, focus_owner: 0, listeners: [None; INPUT_LISTENERS], notices: [0; 8], notice_count: 0, exited: Vec::with_capacity(EXITED_KEPT), ended: [(0, 0, 0); EXIT_STATUSES], ended_next: 0, dirty: true, endpoints, endpoint_owner: alloc::vec![None; ENDPOINTS], irq_bind: [[None; IRQ_SHARERS]; LINES], irq_pending: [false; LINES], msi: [None; MSI_VECTORS], send_seq: 0, flush: [false; cpu::MAX], woken: [false; cpu::MAX], woken_at: [0; cpu::MAX], late: Lateness::NONE, lines: [StatLine { seq: 0, len: 0, reserved: 0, text: [0; STAT_LINE_BYTES] }; STAT_LINES], lines_next: 0, readied: Cpus::NONE, on_cpu: [const { Vec::new() }; cpu::MAX], accounting: Accounting::new(), cursor: [[0; 2]; cpu::MAX], orphans: Vec::new(), exits: Vec::new(), exits_lost: 0, tree: tree::Tree::new(), revoking: Vec::new(), revocation: [const { None }; cpu::MAX], devices, dma: Vec::new(), lent_whole: Vec::new(), made_screen: false, lent: Vec::new(), reserve: 0, composited: 0, next_node: 1, next_wake: u64::MAX, next_expiry: u64::MAX, held: None, wanted: None, zeroing: [const { None }; cpu::MAX], storms: [Storm::NONE; MSI_VECTORS], console: None, second: None, states_second: 0 }); }
     crate::serial_only(&alloc::format!("MIND CORE KERNEL: TASK STATES AT {:#X}, {} BYTES, EACH SECOND\n", core::ptr::addr_of!(STATES) as usize, STATES_BYTES));
     #[cfg(feature = "bar-move-test")]
     unsafe { (*core::ptr::addr_of_mut!(SCHEDULER)).as_mut().unwrap().bar_move_test(); }
@@ -645,9 +646,8 @@ impl Scheduler {
         }
         for other in 1..self.tasks.len() { if self.tasks[other].as_ref().is_some_and(|t| t.state == State::BlockedReply(slot)) { self.fail_reply(other); } }
         if self.foreground == slot {
-            // Output the focus owner has not read yet is kept until the next focused task exits.
-            let console = core::mem::replace(&mut self.tasks[slot].as_mut().unwrap().console, Queue::new());
-            self.exited_console = Some((pid, console));
+            // Output the focus owner has not read yet is kept until EXITED_KEPT more tasks exited with output.
+            self.keep_console(slot, pid);
             // A task started in front (SPAWN_FOREGROUND) gives the focus back to the one that started it, which the focus
             // owner still sees in front: no notice (issue 160).
             let handed = self.tasks[slot].as_ref().unwrap().handed_by.filter(|&(s, p)| s != self.focus_owner && self.tasks[s].as_ref().is_some_and(|t| t.pid == p) && self.live(s));
@@ -660,8 +660,7 @@ impl Scheduler {
         }
         else if self.tasks[slot].as_ref().is_some_and(|t| t.screen.is_none() && !t.service && !t.console.is_empty()) {
             // A console program (no screen) that exits: its launcher reads the last output after the exit.
-            let console = core::mem::replace(&mut self.tasks[slot].as_mut().unwrap().console, Queue::new());
-            self.exited_console = Some((pid, console));
+            self.keep_console(slot, pid);
         }
         if self.focus_owner == slot { self.focus_owner = 0; if self.foreground == slot { self.focus(0); } }
         for listener in self.listeners.iter_mut() { if listener.is_some_and(|l| l.slot == slot) { *listener = None; } }
@@ -712,6 +711,8 @@ impl Scheduler {
         unsafe { core::ptr::write_volatile(core::ptr::addr_of_mut!((*mailbox).result), ERR_PEER); }
         let task = self.tasks[slot].as_mut().unwrap(); task.state = State::Ready; self.readied.mark(task.cpu);
     }
+    // An ended task's unread console output, kept among the last EXITED_KEPT, so others' exits leave it (205-KRN-0414).
+    fn keep_console(&mut self, slot: usize, pid: u64) { let console = core::mem::replace(&mut self.tasks[slot].as_mut().unwrap().console, Queue::new()); if console.is_empty() { return; } if self.exited.len() >= EXITED_KEPT { self.exited.remove(0); } self.exited.push((pid, console)); }
     fn find(&self, pid: u64) -> Option<usize> { (1..self.tasks.len()).find(|&i| { self.tasks[i].as_ref().is_some_and(|t| t.pid == pid && t.state != State::Exited) }) }
     // A free endpoint index; the tables double when full (issue 171), unless the kernel heap cannot grow them.
     fn new_endpoint(&mut self) -> Option<usize> {
@@ -1632,9 +1633,9 @@ impl Scheduler {
                 let reader = self.tasks[slot].as_ref().map_or((0, 0, 0), |t| (slot, t.pid, t.run_ns));
                 let queue = match self.find(request.arg1 as u64) {
                     Some(target) => { let t = self.tasks[target].as_mut().unwrap(); if console { t.console_read_ns = crate::clock::now_ns(); t.console_reader = reader; &mut t.console } else { &mut t.log } }
-                    // The last focused or screenless program that exited: its unread output (for TASK_LOGS too, so a
+                    // One of the last focused or screenless programs that exited: its unread output (for TASK_LOGS too, so a
                     // background console program's output can be read after it ended).
-                    None => match self.exited_console.as_mut() { Some((pid, queue)) if *pid == request.arg1 as u64 => queue, _ => return Err(ERR_NOT_FOUND) },
+                    None => match self.exited.iter_mut().find(|(pid, _)| *pid == request.arg1 as u64) { Some((_, queue)) => queue, None => return Err(ERR_NOT_FOUND) },
                 };
                 let mut buffer = [0u8; 4096]; let mut len = 0;
                 while len < capacity { let Some(byte) = queue.pop() else { break }; buffer[len] = byte; len += 1; }
