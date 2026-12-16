@@ -15,6 +15,7 @@ extern crate alloc;
 use alloc::{boxed::Box, rc::Rc, string::String, vec::Vec};
 use core::cell::Cell;
 mod workers;
+mod beat;
 use effector::session::{self, Accepted, Artifact, Outcome, RebootStep, Session, Time};
 use effector::{bench, config, incoming, journal, telemetry, trial_journal, update, wire};
 use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, SLOT_FILE, SLOT_LIFECYCLE, SLOT_NETWORK, SLOT_PARSE, SLOT_TLS, SLOT_VFS};
@@ -118,6 +119,7 @@ impl Transport for Link {
             let n = match tls::send(TLS, self.session, &data[sent..end]) {
                 Ok(Ok(n)) => n as usize, Ok(Err(tls::Error::Again)) => 0, _ => return Err(http::Error::Transport),
             };
+            if n > 0 { beat::session::progress(); }
             if now() as u64 >= deadline || cut_short() { return Err(http::Error::Transport); }
             if n == 0 { mind::time::sleep(2); }
             sent += n;
@@ -132,6 +134,7 @@ impl Transport for Link {
             match tls::receive(TLS, self.session, length as u32, &mut buffer[..length]) {
                 Ok(Ok(n)) if n > 0 => {
                     self.progress.set(now());
+                    beat::session::progress();
                     if now() as u64 >= deadline || cut_short() { return Err(http::Error::Transport); }
                     return Ok(n as usize);
                 }
@@ -145,6 +148,54 @@ impl Transport for Link {
     }
 }
 impl Drop for Link { fn drop(&mut self) { let _ = tls::close(TLS, self.session); } }
+
+/// The heartbeat worker's connection (801-EFF-0039): its own TLS session on the copy of the flow lent to it, pinned as
+/// the session's is, and its own requests; nothing else of the session's.
+mod beat_link {
+    use super::*;
+    pub type Open = Box<Connection<Link>>;
+
+    fn connect(s: &beat::Settings) -> Option<Open> {
+        let session = match tls::attach(TLS, SLOT_NETWORK) { Ok(Ok(x)) => x, _ => return None };
+        let mut pins = mind::idl::codec::List::<tls::Pin, 2>::default();
+        for (kind, digest) in &s.pins {
+            let mut d = mind::idl::codec::List::default();
+            for b in digest { d.push(*b); }
+            pins.push(tls::Pin { kind: if *kind == 1 { tls::PinKind::Spki } else { tls::PinKind::Leaf }, digest: d });
+        }
+        match tls::connect_pins(TLS, session, &s.tls_name, s.address, s.port, pins.as_slice(), CONNECT_MS) {
+            Ok(Ok(_)) => Some(Box::new(Connection::new(Link { session, limits: Rc::new(Cell::new(incoming::Limits::REQUEST)), progress: Rc::new(Cell::new(0)) }))),
+            _ => { let _ = tls::close(TLS, session); None }
+        }
+    }
+
+    /// One heartbeat with `body`; its HTTP status, None without an answer (the connection is then dropped).
+    pub fn send(open: &mut Option<Open>, s: &beat::Settings, body: &[u8]) -> Option<u16> {
+        if open.is_none() { *open = connect(s); }
+        let url = Url::parse(&s.url).ok()?;
+        let mut authorization = String::from("Bearer ");
+        authorization.push_str(&s.token);
+        let all = [("Content-Type", "application/json"), ("X-Effector-Agent-ID", s.agent_id.as_str()), ("Authorization", authorization.as_str())];
+        let headers = if s.token.is_empty() { &all[..2] } else { &all[..] };
+        let mut parser = mind::parse::Service(PARSER);
+        let mut source = body;
+        let status = {
+            let connection = open.as_deref_mut()?;
+            let mut response = connection.request(Method::Post, &url, headers, Some((body.len() as u64, &mut source as &mut dyn http::Source)), &mut parser, false).ok();
+            match response.as_mut() {
+                Some(r) => {
+                    let mut chunk = [0u8; 1024];
+                    let mut whole = true;
+                    loop { match r.read(&mut chunk) { Ok(0) => break, Ok(_) => {} Err(_) => { whole = false; break } } }
+                    whole.then_some(r.status)
+                }
+                None => None,
+            }
+        };
+        if status.is_none() || open.as_ref().is_some_and(|c| !c.open()) { *open = None; }
+        status
+    }
+}
 
 struct DownloadClock;
 impl incoming::Clock for DownloadClock {
@@ -515,6 +566,8 @@ impl Agent {
         let reason = reason.or(workers::stop_marked());
         LAST_UNTIL.store(now() + LAST_MS, Relaxed);
         LAST.store(true, Relaxed);
+        // No heartbeat of the worker's after this one (801-EFF-0039).
+        if !beat::session::stop() { mind::println!("EFFECTOR: THE HEARTBEAT WORKER'S REQUEST WAS STILL ON THE WAY"); }
         let outcome = self.heartbeat(true, None);
         mind::println!("EFFECTOR: init STOPS IT ({:?}): SHUTTING_DOWN SENT ({:?}), ENDING", reason, outcome);
         mind::process::exit_with(0)
@@ -776,7 +829,7 @@ impl Agent {
                         }
                         if self.running.as_ref().is_some_and(|r| &r.id == id) || self.update.as_ref().is_some_and(|u| &u.pending.id == id) { continue; }
                         let received = if gateway_ok {
-                            session.dispatch(command, admitted, |at| self.act(command, at, initiator, reason))
+                            session.dispatch(command, admitted, |at| self.act_held(command, at, initiator, reason))
                         } else { session.receive(command, admitted) };
                         self.keep_answer(session, received, id, action);
                     }
@@ -908,6 +961,48 @@ impl Agent {
 
     /// The action of a command the gateway serves, or `None` for one it does not (answered `denied`).
     #[inline(never)]
+    /// `act` with the heartbeat worker sending meanwhile (801-EFF-0039): the session's body with this command busy, the
+    /// worker told the session is held until `act` returns. The worker stops on its own if no progress comes.
+    fn act_held(&mut self, command: session::Command<'_>, admitted: Time, initiator: &str, reason: &str) -> Option<session::Final> {
+        self.beat_body(Some((command.id, command.action)));
+        let before = beat::session::report().accepted;
+        let _ = beat::session::active(true);
+        let done = self.act(command, admitted, initiator, reason);
+        let _ = beat::session::active(false);
+        let r = beat::session::report();
+        if r.accepted > before { mind::println!("EFFECTOR: {}: {} HEARTBEATS SENT BY THE WORKER MEANWHILE", command.id, r.accepted - before); }
+        done
+    }
+
+    /// The body the heartbeat worker sends while the session is held: this heartbeat's, with `busy` naming the command
+    /// in hand and without the agent's time, which would be stale.
+    #[inline(never)]
+    fn beat_body(&self, busy: Option<(&str, &str)>) {
+        let mut buf = [0u8; 2048];
+        let mut since = [0u8; 20];
+        let since = server_unix().map_or("1970-01-01T00:00:00Z", |t| wire::rfc3339_utc(t, &mut since));
+        let busy = busy.map(|(command, action)| wire::Busy { since, command, action });
+        let h = wire::Heartbeat { agent_id: &self.agent_id, hostname: &self.hostname, arch: wire::arch(), agent_version: env!("CARGO_PKG_VERSION"), stopping: false, agent_time: None,
+            busy, load: self.load, update: wire::fallback(&self.fallback), volatile: self.volatile,
+            native: wire::Native { boot_id: &self.boot_id, reboot_allowed: false, trial_pending: self.update.is_some() || self.journal_gate.held() } };
+        if let Ok(body) = wire::heartbeat(&mut buf, &h) { beat::session::body(body); }
+    }
+
+    /// The updater's state through the gateway, with the heartbeat worker sending meanwhile (801-EFF-0039): a busy
+    /// updater (keeping a release in the store after a restart, MOB's POCO) answers late, and the session's loop waits.
+    /// A wait over 2 s is logged, beside the gateway's own measure.
+    #[inline(never)]
+    fn updater_state(&self) -> Option<gateway::UpdateState> {
+        let was = beat::session::active(true);
+        if !was { self.beat_body(None); }
+        let (begun, sent) = (now(), beat::session::report().accepted);
+        let answer = gateway::update_state(GATEWAY).ok();
+        if !was { let _ = beat::session::active(false); }
+        let took = now() - begun;
+        if took >= 2000 { mind::println!("EFFECTOR: THE UPDATER'S STATE TOOK {} MS; THE HEARTBEAT WORKER SENT {} MEANWHILE", took, beat::session::report().accepted - sent); }
+        answer
+    }
+
     fn act(&mut self, command: session::Command<'_>, admitted: Time, initiator: &str, reason: &str) -> Option<session::Final> {
         use session::{Failure, Final};
         let session::Command { id, action, program, payload, .. } = command;
@@ -1207,7 +1302,7 @@ impl Agent {
         if version.is_some_and(|v| v != staged) {
             return self.update_answer(id, 1, &alloc::format!("staged version {}, not the {} the command names: not applied", staged, version.unwrap_or(0)), "version");
         }
-        let running = gateway::update_state(GATEWAY).map_or(0, |s| s.running);
+        let running = self.updater_state().map_or(0, |s| s.running);
         let boot_unix = mind::rtc::unix_time().map(|t| t.saturating_sub(now() as u64 / 1000));
         let pending = update::Pending::new(command, admitted, now() as u64, boot_unix, running, staged);
         // Kept and flushed before the apply: the restart leaves no time after it.
@@ -1234,7 +1329,7 @@ impl Agent {
     /// `update`, until the updater confirms a trial and forgets it.
     fn look_at_updates(&mut self) {
         if mind::dev::cap_info(SLOT_GATEWAY).0 != CAP_KIND_ENDPOINT { return; }
-        let Ok(u) = gateway::update_state(GATEWAY) else { return };
+        let Some(u) = self.updater_state() else { return };
         let failure = u.failure.as_str();
         let line = if wire::fallback(failure).is_some() { String::from(failure) } else { String::new() };
         if line != self.fallback {
@@ -1265,6 +1360,7 @@ impl Agent {
     fn last_heartbeat(&mut self) {
         // The connection may have closed while the agent worked (an update's staging takes minutes on a slow machine):
         // a failed try drops it, and the next opens a new one.
+        if !beat::session::quiet() { mind::println!("EFFECTOR: THE HEARTBEAT WORKER'S REQUEST WAS STILL ON THE WAY"); }
         let mut outcome = Outcome::Retry;
         for _ in 0..3 {
             outcome = self.heartbeat(true, None);
@@ -1287,10 +1383,13 @@ impl Agent {
     #[inline(never)]
     fn update_step(&mut self, session: &mut Session) {
         if self.journal_gate.held() { return; }
+        {
+            let Some(u) = self.update.as_mut() else { return };
+            if now() < u.look_at || session.busy() { return; }
+            u.look_at = now() + UPDATE_LOOK_MS;
+        }
+        let state = self.updater_state();
         let Some(u) = self.update.as_mut() else { return };
-        if now() < u.look_at || session.busy() { return; }
-        u.look_at = now() + UPDATE_LOOK_MS;
-        let state = gateway::update_state(GATEWAY).ok();
         let view = state.as_ref().filter(|s| s.slot != 0 || s.running != 0).map(|s| update::View {
             slot: s.slot, trial: s.trial, running: s.running, recorded: s.recorded, confirmed: s.confirmed, staged: s.staged, failure: s.failure.as_str(),
         });
@@ -1469,6 +1568,20 @@ impl trial_journal::Files for JournalFiles<'_> {
     fn promote(&mut self) -> Result<(), trial_journal::Error> {
         fs::rename(&self.path(trial_journal::Name::New), &self.path(trial_journal::Name::Journal)).map_err(|_| trial_journal::Error::Io)
     }
+}
+
+/// The heartbeat worker (801-EFF-0039), with the connection's settings: the session's heartbeats go on while it is held.
+#[inline(never)]
+fn start_beat(agent: &mut Agent) {
+    let c = &agent.config;
+    let mut url = String::from("https://");
+    url.push_str(c.host());
+    if c.port() != 443 { let _ = core::fmt::write(&mut url, format_args!(":{}", c.port())); }
+    url.push_str(c.base_path()); url.push_str("/api/heartbeat");
+    let pins = c.pins().map(|p| (match p.kind { config::PinKind::Leaf => 0u8, config::PinKind::Spki => 1 }, p.digest)).collect();
+    let settings = beat::Settings { url, tls_name: String::from(c.tls_name()), address: c.address().unwrap_or(0), port: c.port(), pins,
+                                    token: agent.token.clone(), agent_id: agent.agent_id.clone() };
+    match settings.encode() { Some(bytes) => agent.pool.start_beat(&bytes), None => mind::println!("EFFECTOR: NO HEARTBEAT WORKER: THE SETTINGS DO NOT FIT ITS PAGE") }
 }
 
 /// This boot's ID for the native contract 1.6 (750-EFF-0044), the same across the agent's restarts and new at each
@@ -1660,6 +1773,7 @@ fn start(trial: bool) -> (Box<Agent>, Box<Session>, Option<usize>) {
         if agent.boot_id.is_empty() { mind::println!("EFFECTOR: NO BOOT ID (NO BOOT LOG, NOT A LIVE BOOT): THE SERVER SENDS NO NATIVE reboot"); }
         else { mind::println!("EFFECTOR: BOOT ID {} (NATIVE CONTRACT {})", agent.boot_id, wire::NATIVE_CONTRACT); }
     }
+    if service { start_beat(&mut agent); }
     let session = recover(&mut agent);
     let count = session.record_count();
     agent.executed_total = read_file(&agent.path("executed"), 24).and_then(|b| core::str::from_utf8(&b).ok().and_then(|t| t.trim().parse().ok())).unwrap_or(0);
