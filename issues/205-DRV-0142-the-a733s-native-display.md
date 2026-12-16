@@ -132,6 +132,22 @@ boot only (MC-12.1).
 - **This establishes** HDMI output of the boot screen at 1920x1080 into this capture device, with the firmware
   856589050d26. It does not establish mode setting, hotplug or another monitor.
 
+## The second bench boot of 1216b, 2026-12-16
+
+One MIND boot, 2026-12-16 12:37:47–12:55:46 UTC, under the maintainer's word to MOB of 2026-12-16. Image: bench
+branch `claude/205-MOB-0023-a733-bench-1216b`, code c8c65ac1a. ISO before seeding `635c2b77…3f24`, seeded privately
+with the owner ID, the firmware and `autorun-bg.msh` (`72a5821c…a913`). Not on trial, returned over effector485; the
+original region was written back and verified at 12:57. Logs and files are private, on LEG9 in
+`~/mind-wt/a733-notes/bench1216b2/`. Evidence for this board, this image and this boot only (MC-12.1).
+
+- **The DE at boot.** `A733 DE: LAYER 0xFF008405 SIZE 0x437077F PITCH 7680 AT 0xFC000000, BLENDER 0x101, TOP
+  0xCC0111; BOOT SCREEN 0xFC000000`, then `THE BOOT SCREEN IS SCANNED` (0.285 s). Nothing was written.
+- **MIND's own screenshot** at 25 s: 1920x1080, 99.3% non-black, mean lit colour #222431. It shows the shell's screen.
+- **No HDMI self-view this boot.** A second camera (0BDA:3035) was on the board, and it came up as camera 0. The
+  autorun's `camera` took that one, not the 534D:2109 capture stick. So nothing new about HDMI output is shown here.
+  Round 1's self-view stands.
+- **Next:** name the capture stick in the autorun (`camera 1`, or by its USB IDs).
+
 ## Related
 
 - [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md): the board's baseline and its evidence.

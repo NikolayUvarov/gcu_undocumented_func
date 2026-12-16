@@ -175,6 +175,43 @@ boot only (MC-12.1).
   - A card left selected needs WLAN_REG_ON pulsed again: a restart path that asks init for it, or a reset in the
     driver's grant.
 
+## The second bench boot of 1216b, 2026-12-16: the firmware runs
+
+One MIND boot, 2026-12-16 12:37:47–12:55:46 UTC, under the maintainer's word to MOB of 2026-12-16. Image: bench
+branch `claude/205-MOB-0023-a733-bench-1216b`, code c8c65ac1a. ISO before seeding `635c2b77…3f24`, seeded privately
+with the owner ID, the firmware and `autorun-bg.msh` (`72a5821c…a913`). Not on trial, returned over effector485; the
+original region was written back and verified at 12:57. Logs and files are private, on LEG9 in
+`~/mind-wt/a733-notes/bench1216b2/`. Evidence for this board, this image and this boot only (MC-12.1).
+
+- **Rails, read by the driver itself.** `RAILS READ: AXP8191 0x21 0xbc, BLDO5 1800000 UV, CLDO1 1800000 UV` (5.923 s),
+  through its client in slot 6 (4f932e565).
+- **Its own WLAN_REG_ON pulse.** `WLAN_REG_ON PULSED: LOW 50 MS, HIGH 100 MS (PM DATA 0x02)` at each start, the boot's
+  and the restart's.
+- **The card.** `CARD: RCA 0xd9c8, OCR 0xa0ffff00, 2 FUNCTIONS … MANFID c8a1:0082`. Function 1 has no MANFID tuple of
+  its own (`Err(Identity)`); function 2's is c8a1:0182. Taken as an AICSemi card, function 1 as the Wi-Fi's. Then
+  `BUS: 4 LINE(S) AT DIVIDER 1`, and the ROM answered: `Chip { rev: 7, subrev: 130, h: false }`.
+- **The firmware, at the boot's start: not found.** `FIRMWARE LOAD FAILED: Missing(Table)`. The load named
+  `aic8800d80/<file>`, and init's scope is already that directory. Fixed in 0db3bd789.
+- **The firmware, after a restart with 0db3bd789** (`replace`, unverified, SHA-256 `73bab6a0…7ffac`, at 836.8 s):
+  - All four pinned files read and matched: the patch table (23288 B), adid (1708 B), patch (24744 B), fmacfw
+    (341212 B). Then 2880 table writes.
+  - `FIRMWARE RUNNING: … IMAGE VERSION 0x06090101, BOOT STATUS 0x21, IN 1720 MS`.
+- **The radio did not start.** `RADIO START FAILED: Bus(Timeout(123)); STRAY 0` (844.8 s). The first request after
+  the start, MM_SET_STACK_START_REQ, got no confirm in 6 s, and nothing at all was read back. No scan ran, and no
+  frame was sent.
+- **Not explained yet.** The framing (header CRC-8, the dummy word, task ids), the credits and the receive decode
+  match aic8800_fdrv. The difference left is timing and state: Linux's fdrv sends its first message well after the
+  start, once its probe has set function 1 up again (block size, enable, byte mode off, wake 0x11, 5 ms, the sleep
+  register's 0x10).
+- **Next** (one restart in the next window is enough):
+  - say the function's registers (INTR_PENDING, MISC_INT_STATUS, FLOW_CTRL_Q1) and the wake result right after the
+    start and after the first request;
+  - wait for the firmware before the first request, then do fdrv's function set-up in full;
+  - then one passive scan per band, as planned.
+- **The cable** (100004-LNK, noted for that track): the first `replace` failed with `storage failed (code 3)` when
+  ram:link held 8 MB. The next one of the same name was refused with `BAD_REQUEST (code 5)`: the endpoint resumed a
+  put that link's store had dropped. A new file name went through.
+
 ## Related
 
 - [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md): the board's baseline and its evidence.

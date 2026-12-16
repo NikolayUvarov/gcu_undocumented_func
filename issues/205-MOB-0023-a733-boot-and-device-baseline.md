@@ -483,3 +483,25 @@ Logs on LEG9 in `~/.local/share/mind-bench/a733-window/`.
   through U-Boot with the one-shot spent. This is the first time that return has been seen on this board.
 - **Until EFF answers,** board images are packaged without `--trial`, and the effector485 cable is the way back.
 
+## The second bench boot of 1216b, 2026-12-16
+
+One MIND boot, 2026-12-16 12:37:47–12:55:46 UTC, under the maintainer's word to MOB of 2026-12-16. Image: bench
+branch `claude/205-MOB-0023-a733-bench-1216b`, code c8c65ac1a. ISO before seeding `635c2b77…3f24`, seeded privately
+with the owner ID, the firmware and `autorun-bg.msh` (`72a5821c…a913`). Not on trial, returned over effector485; the
+original region was written back and verified at 12:57. Logs and files are private, on LEG9 in
+`~/mind-wt/a733-notes/bench1216b2/`. Evidence for this board, this image and this boot only (MC-12.1).
+
+- **Booted** with the one-shot spent; the manifest was verified (62 images, the test key), slot A, a Live boot.
+- **The lock** was held from 12:35:50 to 12:57:11.
+- **Over the cable:**
+  - three files fetched (a screenshot, a still and a clip);
+  - one `aic8800` restart with 0db3bd789;
+  - the return by `reboot`.
+- **Ubuntu came back** by 12:56:24. `restore-original.sh` then:
+  - wrote p3 back and read it back (`2f58b4fc…`);
+  - found the GPT unchanged, the EFI files unchanged and UOVNEXT.BIN 512 zero bytes;
+  - found these running: `ascii-aquarium-telnet`, `ascii-clownfish`, `ConfigAgent`, `unorangevideo` and
+    `uov-kms-console`.
+- **Clean-up.** The 110 MiB images on the board were removed; the originals stay on LEG9.
+- **Results:** Wi-Fi in 205-DRV-0141 (the firmware runs, the radio does not start yet); display in 205-DRV-0142;
+  cameras in 205-DRV-0157.

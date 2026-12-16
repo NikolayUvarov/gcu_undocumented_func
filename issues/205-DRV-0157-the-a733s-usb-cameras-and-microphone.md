@@ -61,6 +61,26 @@ boot only (MC-12.1).
 - **Self-view method.** A camera started in the foreground shows its own screen. Start it in the background, or in a
   wm window.
 
+## The second bench boot of 1216b, 2026-12-16
+
+One MIND boot, 2026-12-16 12:37:47–12:55:46 UTC, under the maintainer's word to MOB of 2026-12-16. Image: bench
+branch `claude/205-MOB-0023-a733-bench-1216b`, code c8c65ac1a. ISO before seeding `635c2b77…3f24`, seeded privately
+with the owner ID, the firmware and `autorun-bg.msh` (`72a5821c…a913`). Not on trial, returned over effector485; the
+original region was written back and verified at 12:57. Logs and files are private, on LEG9 in
+`~/mind-wt/a733-notes/bench1216b2/`. Evidence for this board, this image and this boot only (MC-12.1).
+
+- **Two cameras.**
+  - Camera 0: `0BDA:3035 "USB 2.0 RDSC Camera"`, high speed, on the XHCI port. UVC 1.00, MJPEG and YUY2, settings up
+    to 3072 bytes a microframe.
+  - Camera 1: `534D:2109 "USB Video"` (the HDMI capture stick), on EHCI 1 behind a 1A40:0101 hub.
+- **Camera 0, still** (PID 42): 320x240 MJPEG, 1 good frame, 0 broken. 74.9% non-black, mean lit colour #08565C: a
+  view out of a window.
+- **Camera 0, 10 s clip** (PID 43): `80 GOOD FRAMES, 0 BROKEN`, ended by EOF 80. The stream: 3,032,160 bytes, 0
+  missed, 0 with errors.
+- **Not tested this boot.** The capture stick on EHCI was not opened, so the 64-frame isochronous room (bdfdd117b)
+  has no board evidence yet; only its host test covers it.
+- Files are private (they show a room): `~/.local/share/mind-bench/a733-wifi-trial/selfview-1216b2/`.
+
 ## Plan
 
 1. **Trial 17.** `autorun.msh` takes one still and 10 s of video from camera 0 with the shared `camera` program. The
