@@ -774,6 +774,25 @@ impl Scheduler {
         true
     }
 
+    // Memory of a task that ended, lent to others (205-KRN-0396): every capability to it and every mapping of it goes, as
+    // CAP_REVOKE on each would (a lease's place becomes the borrower's own page); true while a CPU must switch away first.
+    unsafe fn revoke_lent(&mut self, physical: usize, size: usize) -> bool {
+        let (cpu, current, mut wait) = (cpu::id(), self.current, false);
+        let lent = |c: &Capability| matches!(*c, Capability::Memory(p, s, _) if p < physical + size && physical < p + s);
+        for slot in 1..self.tasks.len() {
+            let Some(held) = self.tasks[slot].as_ref().map(|t| t.cspace.len()) else { continue };
+            for index in 1..held { if self.tasks[slot].as_ref().unwrap().cspace[index].as_ref().is_some_and(lent) { self.remove(slot, index); } }
+            let task = self.tasks[slot].as_mut().unwrap();
+            if task.pending_cap.as_ref().is_some_and(|p| lent(&p.cap)) { let pending = task.pending_cap.take(); self.forget_send(pending); }
+            let task = self.tasks[slot].as_mut().unwrap();
+            let remote = task.cpu != cpu && current[task.cpu] == slot;
+            let (changed, made) = task.heap.revoke_range(&mut task.space, physical, size, !remote, task.state != State::Exited);
+            if changed && remote { self.flush[task.cpu] = true; wait = true; cpu::wake(task.cpu); }
+            if made > 0 { self.walk_payers(slot, |t| t.memory_tree += made * HEAP_PAGE_SIZE); }
+        }
+        wait
+    }
+
     // Frees exited tasks only after their CPU has switched to a different CR3.
     fn reap(&mut self) {
         let mut released: Vec<Region> = Vec::new();
@@ -787,7 +806,12 @@ impl Scheduler {
                 list.remove(at);
                 if list.is_empty() { *list = Vec::new(); } else if let Some(exact) = exact_copy(list) { *list = exact; }
             }
-            released.extend(task.heap.take_regions()); released.extend(task.screen.take());
+            // What it lent goes from its borrowers, as CAP_REVOKE would, and is kept while a CPU may still reach it (205-KRN-0396).
+            for region in task.heap.take_regions() {
+                let (at, length) = (region.ptr() as usize, region.len());
+                if self.referenced(at, length) && unsafe { self.revoke_lent(at, length) } { self.orphans.push(Orphan { region, owner: None }); reap_soon(); }
+            }
+            released.extend(task.screen.take());
         }
         self.tasks.shrink(); // empty chunks at the end of the table go back to the kernel heap
         // The IRQ binding is removed once nobody owns the line capability anymore.
