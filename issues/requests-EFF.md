@@ -205,3 +205,30 @@ in effector/src/main.rs via effector_gw's update_state and update::status.
 Measure the wait in both clients before attributing the entire gap to
 it. A busy updater must not cause a false acceptance or the loss of a
 pending trial or fallback report.
+
+## Single-use LAN operations on the network Effector agent (2026-12-16)
+
+Requested by the maintainer through the Effector server project, following
+MOB's `EFF/2026-12-16T1528Z-MOB-direct-v1-in-minds-effector-agent.md`.
+Please assign an EFF task under [750](750-effector-agent.md) and coordinate
+the listener, network grant and TLS requirements with their owners.
+The server-side reference is sst-test-deploy task 115, `docs/direct-lan.md`
+and `build/direct_lan.py`. The goal is one client for Linux, Windows and
+native MIND. The serial link remains independent.
+
+- Require explicit local owner policy and an active private interface.
+  Advertise `direct` only when ready over HTTPS. No persistent listener.
+- Parse the admitted `direct_v1` command, including `operation`, `direct`
+  and `new_hostport`, within native poll limits. Preserve the owner's
+  restrictions on commands, readable volumes and writable data paths.
+- Accept one TLS 1.3 connection for that operation from the selected
+  on-link peer. Verify the certificate pin at the client, the one-time
+  proof at the agent and current admission at the server. Recheck every
+  three seconds and before publishing a file. A released reservation,
+  policy change, loss of authority or 20 s without a valid request closes
+  access and revokes any temporary network grant.
+- Test the same client for an admitted exec and a 100 MiB round trip with
+  equal SHA-256. Include wrong source, pin and proof, replay, expiry and
+  revocation. Check the final ACK and that file bytes stay off the server.
+  Report the native build, owner setup and evidence from QEMU and hardware
+  separately. Existing installations must continue to use the regular path.
