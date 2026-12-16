@@ -56,7 +56,6 @@ Tracks work in parallel; open tracks can be taken now. Their codes, ranges, owne
 | [100005-KRN-0374](100005-KRN-0374-the-kernels-lasting-log-in-a-mind-log-range.md) | The kernel's lasting log in a range the device tree names `mind,log`, for the POCO C40's log over USB (MOB's request) | `KRN`; MOB may make it, KRN reviews | P2 | — | H / 100005 |
 | [100005-KRN-0382](100005-KRN-0382-a-menu-key-code.md) | A key code for a device's menu key, `KEY_MENU` (37), in ABI 47 with 100004-KRN-0378: the POCO C40's Power held 2 s (MOB's request) | `KRN` | P2 | — | H / 100005 |
 | [100005-KRN-0385](100005-KRN-0385-the-compositor-turns-the-screen.md) | The compositor turns the screen: orientation in `display.wit` 1.8, a sensor's source with a lock, a safe area (MOB's requests) | `KRN`; MOB may make it, KRN reviews | P2 | — | H / 100005 |
-| [100005-KRN-0386](100005-KRN-0386-the-jr510s-soter-boot-path.md) | The JR510's Soter boot path: a handoff from U-Boot first, a typed kernel call only if the modem does not survive (MOB's request) | `KRN`; MOB tests, KRN decides | P2 | Handset evidence recorded, KRN review | H / 100005 |
 | [100005-KRN-0387](100005-KRN-0387-the-jr510s-boot-entropy.md) | The JR510's boot entropy: a SoC source, else a seed renewed on the card, for an unattended boot (MOB's request) | `KRN`; MOB measures, KRN and UPD review | P2 | — | H / 100005 |
 | [205-KRN-0388](205-KRN-0388-the-a733s-sdio-for-the-aic8800-in-init.md) | The A733's SDC1 in init for the AIC8800D80: its page, pins and WLAN_REG_ON, a firmware scope; started only on an opt-in word until the rails are read (MOB's request) | `KRN`; MOB makes it, KRN reviews | P2 | — | D, H / 205 |
 | [205-KRN-0389](205-KRN-0389-the-a733s-pmic-read-only-on-s-twi0.md) | The A733's AXP8191 read only on S_TWI0: a second `sunxi_i2c` instance, for the Wi-Fi rails (MOB's question) | `KRN`; MOB makes it, KRN reviews | P2 | — | D, H / 205 |
@@ -621,6 +620,7 @@ Requests that wait for a track to number them: [requests-BLT.md](requests-BLT.md
 
 | № | Task | Result |
 |---|---|---|
+| [100005-KRN-0386](../issues-done/100005-KRN-0386-the-jr510s-soter-boot-path.done) | The JR510's Soter boot path | U-Boot's handoff kept: the modem reached WLFW MissionReady and WMI READY after EFI's exit on releases 16 and 19; no kernel Soter call (2026-12-16) |
 | [100005-MOB-0027](../issues-done/100005-MOB-0027-poco-c40-first-light.done) | POCO C40 first light and EFI boot from microSD | Shell reached on the handset on 2026-12-12. Presentation logo verified separately on 2026-12-16. |
 | [100004-KRN-0318](../issues-done/100004-KRN-0318-init-gives-wlan-bcm-fmac-as-its-radio.done) | `init` gives `wlan` the client of `bcm_fmac` as its radio | fullmac join, ping and a `wifi` scan on the H5 (2026-12-13) |
 | [100004-KRN-0304](../issues-done/100004-KRN-0304-dma-regions-uncached-where-dma-is-not-coherent.done) | DMA regions mapped uncached on a device-tree board whose DMA is not coherent | H5 SD card read back on exact main 202612130843 (2026-12-13) |
