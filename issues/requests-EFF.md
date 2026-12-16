@@ -243,6 +243,8 @@ native MIND. The serial link remains independent.
 
 ## Panelgrid bench controls
 
+**Taken by EFF, 2026-12-17:** [100005-EFF-0049](100005-EFF-0049-panelgrids-controls-through-effector.md): the server's `exec_v1` of `panelgrid <line>`, handed through `effector.wit` 2.4's bench lines under `bench on`.
+
 For [100005-MOB-0078](100005-MOB-0078-panelgrid-tool.md), requested by the maintainer on 2026-12-16.
 Please identify a suitable existing authorised operation or number the
 work for a bounded panelgrid session. Limit control to selecting an output,

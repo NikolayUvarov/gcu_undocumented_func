@@ -354,6 +354,17 @@ The Effector server's `docs/direct-lan.md` and `build/direct_lan.py`: one admitt
   6. **The outcome is the command's answer,** sent by the usual ACK. A delivery's or collection's answer is `{"path","status":"completed","exit_code":0,"direct":true,"size","sha256"}`.
 - **The refusals** are the Linux agent's codes: `invalid_direct_request`, `direct_not_authorized`, `direct_bind_failed`, `direct_unreachable_or_firewall` (no valid request within 20 s), `direct_cancelled_or_expired` and `direct_source_changed`.
 
+### panelgrid's controls (100005-EFF-0049, for 100005-MOB-0078)
+
+- **The operation:** the server's existing `exec_v1`, whose command is `panelgrid` followed by one command line of panelgrid's (100005-APP-0213): `list`, `start --screen NAME`, `show …`, `phase`, `hold`, `next`, `prev`, `play …`, `status` or `stop`, with `--session N` and `--seq N`.
+- **What the agent does with it:** it hands the line to the gateway (`effector.wit` 2.4's `bench-put`), only under the owner's `bench on`, and audited.
+- **What the program does:** it takes the line through its own client, badged `BADGE_BENCH` (`bench-take`), and answers it (`bench-answer`).
+- **The result** is that one-line answer as `stdout`: exit 0 for `OK …`, 1 for `REFUSED: …`.
+  - A line nobody answers within 30 s is `expired`.
+  - One line waits at a time; another is `busy`.
+- **A repeated delivery** gets the saved answer, and the line is not handed again. A line repeated by the server under a new command ID is panelgrid's `--seq` to tell apart.
+- **Nothing else crosses:** no shell, no photo, no setting.
+
 ## Bounds and errors
 
 | Item | Contract 1.0 client limit or requirement |

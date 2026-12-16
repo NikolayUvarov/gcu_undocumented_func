@@ -17,7 +17,7 @@ pub const SCREEN_MAX: u64 = 2 << 20;
 /// Who asks: the session (`mind::effector::BADGE_SESSION`), the shell for the owner (`BADGE_OWNER`), or a client with
 /// any other badge, which every request refuses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Badge { Session, Owner, Other }
+pub enum Badge { Session, Owner, Bench, Other }
 
 /// Why a request was not done; the IDL's `error`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,7 +143,22 @@ pub struct Gateway {
     next_handle: u32,
     kept: VecDeque<String>,
     connection: Option<(bool, bool, u64)>, // the session's last report: connected, activated, when (uptime ms)
+    bench: Option<Bench>,
+    next_bench: u32,
 }
+
+/// A line the session handed a bench program (100005-EFF-0049): its number, text, whether the program took it, its
+/// answer once given, and when it is dropped unanswered (uptime ms).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Bench { id: u32, line: String, taken: bool, answer: Option<String>, until_ms: u64 }
+
+/// How long a bench line waits for its answer.
+pub const BENCH_MS: u64 = 30_000;
+/// The longest bench line and answer.
+pub const BENCH_LINE_MAX: usize = 128;
+pub const BENCH_ANSWER_MAX: usize = 256;
+
+fn printable(text: &str) -> bool { text.bytes().all(|b| (0x20..0x7f).contains(&b)) }
 
 impl Default for Gateway { fn default() -> Self { Self::new() } }
 
@@ -168,7 +183,7 @@ fn unhex(s: &str) -> Option<[u8; 32]> {
 
 impl Gateway {
     pub fn new() -> Self {
-        Self { policy: None, policy_sha256: [0; 32], policy_read_ms: 0, out: None, inc: None, next_handle: 1, kept: VecDeque::new(), connection: None }
+        Self { policy: None, policy_sha256: [0; 32], policy_read_ms: 0, out: None, inc: None, next_handle: 1, kept: VecDeque::new(), connection: None, bench: None, next_bench: 1 }
     }
 
     pub fn policy_loaded(&self) -> bool { self.policy.is_some() }
@@ -326,6 +341,51 @@ impl Gateway {
     /// Whether the policy says `direct on` (750-EFF-0046), for the session's offer: audits nothing, changes nothing.
     pub fn direct_allowed(&self, badge: Badge) -> bool {
         badge == Badge::Session && self.policy.as_ref().is_some_and(|p| p.decide(Ask::Direct).is_ok())
+    }
+
+    /// The session hands the bench program a line (100005-EFF-0049) under `bench on`, audited; `busy` while another
+    /// waits. Its number.
+    pub fn bench_put(&mut self, m: &mut dyn Machine, badge: Badge, o: &Origin<'_>, line: &str) -> Result<u32, Fail> {
+        if line.is_empty() || line.len() > BENCH_LINE_MAX || !printable(line) { let _ = self.audited(m, Some(o), "bench", "malformed", "refused"); return Err(Fail::Malformed); }
+        let now = m.uptime_ms();
+        if self.bench.as_ref().is_some_and(|b| now < b.until_ms) { let _ = self.audited(m, Some(o), "bench", "busy", "refused"); return Err(Fail::Busy); }
+        self.admit(m, badge, o, &alloc::format!("bench {}", line), Some(Ask::Bench))?;
+        let id = self.next_bench;
+        self.next_bench = self.next_bench.wrapping_add(1).max(1);
+        self.bench = Some(Bench { id, line: String::from(line), taken: false, answer: None, until_ms: now + BENCH_MS });
+        Ok(id)
+    }
+
+    /// The session asks for line `id`'s answer: given (the line then done), `busy` while it waits, `expired` once its
+    /// time passed (the line then dropped), `not-found` for no such line.
+    pub fn bench_result(&mut self, m: &mut dyn Machine, badge: Badge, id: u32) -> Result<String, Fail> {
+        if badge != Badge::Session { return Err(Fail::Denied); }
+        let now = m.uptime_ms();
+        let Some(b) = self.bench.as_mut().filter(|b| b.id == id) else { return Err(Fail::NotFound) };
+        if let Some(answer) = b.answer.take() { self.bench = None; return Ok(answer); }
+        if now >= b.until_ms { self.bench = None; return Err(Fail::Expired); }
+        Err(Fail::Busy)
+    }
+
+    /// A bench program takes the line waiting for it, once.
+    pub fn bench_take(&mut self, m: &mut dyn Machine, badge: Badge) -> Result<(u32, String), Fail> {
+        if badge != Badge::Bench { return Err(Fail::Denied); }
+        let now = m.uptime_ms();
+        match self.bench.as_mut() {
+            Some(b) if !b.taken && now < b.until_ms => { b.taken = true; Ok((b.id, b.line.clone())) }
+            _ => Err(Fail::NotFound),
+        }
+    }
+
+    /// A bench program answers the line it took.
+    pub fn bench_answer(&mut self, m: &mut dyn Machine, badge: Badge, id: u32, answer: &str) -> Result<(), Fail> {
+        if badge != Badge::Bench { return Err(Fail::Denied); }
+        if answer.len() > BENCH_ANSWER_MAX || !printable(answer) { return Err(Fail::Malformed); }
+        let now = m.uptime_ms();
+        match self.bench.as_mut() {
+            Some(b) if b.id == id && b.taken && b.answer.is_none() && now < b.until_ms => { b.answer = Some(String::from(answer)); Ok(()) }
+            _ => Err(Fail::NotFound),
+        }
     }
 
     /// The restart `reboot` admitted: `init` checks the owner's policy again and restarts the machine, or refuses.
