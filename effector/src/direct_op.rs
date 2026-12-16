@@ -62,7 +62,9 @@ impl Agent {
         let mut buf = [0u8; 256];
         let Ok(body) = wire::direct_check(&mut buf, id) else { return false };
         let body = body.to_vec();
-        let status = self.request(Method::Post, "/api/commands/ack", "", Some(&body));
+        let mut status = self.request(Method::Post, "/api/commands/ack", "", Some(&body));
+        // A kept connection the server had closed meanwhile answers nothing: once more, on a new one.
+        if status.is_none() { status = self.request(Method::Post, "/api/commands/ack", "", Some(&body)); }
         let active = status == Some(200) && self.answer(|v| wire::direct_active(v, id)).unwrap_or(false);
         if !active { mind::println!("EFFECTOR: {}: direct_check ANSWERED {:?}, {} BYTES: NOT ACTIVE", id, status, self.body.len()); }
         active
