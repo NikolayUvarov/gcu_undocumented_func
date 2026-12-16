@@ -80,7 +80,7 @@ HOST_SEED=0
 MODEM_HANDOFF=
 WCN_INPUT=
 MINUTES=10; AUTORUN=""; MODE=iso; UBOOT=""; WAIT=1; EXTRA=240; LABEL=run; BUILD_ONLY=0
-SD=0; USBHOST=0; GADGET=""; STAGE=0; LOG=0; FETCH_ONLY=0; NO_WM=0; FIRMWARE=0; SWAP=0; SWAP_MINUTES=90
+SD=0; USBHOST=0; GADGET=""; STAGE=0; LOG=0; FETCH_ONLY=0; NO_WM=0; LIVE_FIRMWARE=0; SWAP=0; SWAP_MINUTES=90
 [[ $SOURCE == --fetch-log ]] && { FETCH_ONLY=1; LABEL=log; }
 while (($#)); do
     case "$1" in
@@ -111,7 +111,7 @@ while (($#)); do
         --sd) SD=1; shift ;;
         --usbhost) USBHOST=1; shift ;;
         --no-wm) NO_WM=1; shift ;;
-        --firmware) FIRMWARE=1; shift ;;
+        --firmware) LIVE_FIRMWARE=1; shift ;;
         --usbtest) USBHOST=2; shift ;;
         --swap) SWAP=1; shift ;;
         --swap-minutes) SWAP_MINUTES="${2:?}"; shift 2 ;;
@@ -139,7 +139,7 @@ if [[ -n $CARD_RELAY ]]; then
         die "--card-relay requires an executable, unprivileged user and a monitored --card-boot"
 fi
 if [[ -n $CARD_MODE ]]; then
-    (( !STAGE && !FETCH_ONLY && !LOG && !HOST_SEED && !SWAP && !BUILD_ONLY && !USBHOST && !SD )) &&
+    (( !STAGE && !FETCH_ONLY && !LOG && !HOST_SEED && !SWAP && !BUILD_ONLY && !USBHOST && !SD && !NO_WM && !LIVE_FIRMWARE )) &&
         [[ -z $MODEM_HANDOFF$AUTORUN$EFFECTOR_CONFIG$CHECK_CATALOG$GADGET$UBOOT && $MODE = iso ]] ||
         die "card mode is exclusive and never flashes internal storage"
     if [[ $CARD_MODE == boot || $CARD_MODE == enroll ]]; then
@@ -189,7 +189,7 @@ if ((STAGE && HOST_SEED)) && [[ -n $EFFECTOR_CONFIG ]]; then args+=(--bench-utc)
 ((USBHOST == 1)) && args+=(--usbhost)
 ((USBHOST == 2)) && args+=(--usbtest)
 ((NO_WM)) && args+=(--no-wm)
-((FIRMWARE)) && args+=(--firmware)
+((LIVE_FIRMWARE)) && args+=(--firmware)
 python3 "$HERE/ramvol.py" "${args[@]}" | tee -a "$OUT_LOG"
 if ((BUILD_ONLY)); then say "built: $RUN/vendor_boot-mind.img and $RUN/vendor_boot-mind.vol"; exit 0; fi
 fi
