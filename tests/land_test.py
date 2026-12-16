@@ -189,6 +189,49 @@ def test_a_pool_gives_a_failed_builds_groups_to_another_lane():
         assert [g for lane, g in again.effector.commands if lane == "acc1" and not g.startswith("=build")] == ["=" + g for g in taken["acc1"]]
 
 
+def test_two_lanes_of_one_machine_build_before_either_runs_a_suite():
+    # 000-KRN-0397: rounds 243d and 243e, x86 boot on x32-2 while x32 built the aarch64 image beside it.
+    class Effector:
+        def __init__(self):
+            threading = __import__("threading")
+            self.events, self.lock = [], threading.Lock()
+        def run(self, machine, command, timeout, reason, key, queue_ttl=None):
+            group, lane = command.split('--group "')[1].split('"')[0][1:], reason.split(" on ")[-1]
+            with self.lock: self.events.append(("start", lane, group))
+            time.sleep(.2 if lane == "x32" and group.startswith("build") else .4 if lane == "acc1" and not group.startswith("build") else .01)
+            with self.lock: self.events.append(("end", lane, group))
+            return "completed", 0, f"PASS   5s       {group}\n"
+    time = __import__("time")
+    part_of = {"build (x86)": "host", "build (x86 test programs)": "x86", "build (aarch64)": "aarch64",
+               "host tests": "host", "x86: a": "x86", "x86: b": "x86", "aarch64: c": "aarch64", "aarch64: d": "aarch64"}
+    queue = [(p, g) for g, p in part_of.items() if not g.startswith("build")]
+    with tempfile.TemporaryDirectory() as temp:
+        gate = land.Gate("a" * 40, "t", Effector(), pathlib.Path(os.devnull), exact=True)
+        gate.trees.update({"x32", "x32-2", "acc1"})
+        gate.pool(["x32", "x32-2", "acc1"], list(queue), part_of, {"host tests": 900, "aarch64: c": 800, "x86: a": 50}, pathlib.Path(temp) / "taken.json")
+        events = gate.effector.events
+        assert {r["group"] for r in gate.results if r["state"] == "PASS"} >= {g for _, g in queue}, gate.results
+        for lane in ("x32", "x32-2"):  # each builds both images, the x86 one first
+            builds = [g for kind, l, g in events if kind == "start" and l == lane and g.startswith("build")]
+            assert builds == ["build (x86)", "build (x86 test programs)", "build (aarch64)"], (lane, builds)
+        # No suite starts on x32's machine before the last build there has ended.
+        last_build = max(i for i, (kind, l, g) in enumerate(events) if kind == "end" and l.startswith("x32") and g.startswith("build"))
+        first_suite = min(i for i, (kind, l, g) in enumerate(events) if kind == "start" and l.startswith("x32") and not g.startswith("build"))
+        assert last_build < first_suite, events
+        # A machine with one lane builds an image only when it takes one of its groups.
+        acc1 = [g for kind, l, g in events if kind == "start" and l == "acc1"]
+        for arch, build in (("x86", "build (x86)"), ("aarch64", "build (aarch64)")):
+            assert (build in acc1) == any(land.BUILT_BY[part_of[g]] == arch for g in acc1 if not g.startswith("build")), acc1
+    # A lane that has no tree lets the other lane of its machine go on at once.
+    gate = land.Gate("a" * 40, "t", Effector(), pathlib.Path(os.devnull))
+    gate.building = {"x32": {"x32", "x32-2"}}
+    gate.built_first("x32-2", wait=False)
+    gate.built_first("x32", wait=True)
+    assert gate.building == {"x32": set()}
+    taken, minutes, left = land.simulate(["x32", "x32-2"], queue, {})
+    assert not left and all(taken.values()), taken
+
+
 def test_a_tree_waits_for_an_earlier_runs_operations_in_its_clone():
     old, other, mine = ({"id": i, "reason": f"{land.TRACK} landing gate {tag}: x86: a on {lane}"}
                         for i, tag, lane in (("1", "land-old", "rz"), ("2", "land-old", "rz-2"), ("3", "land-new", "rz")))
