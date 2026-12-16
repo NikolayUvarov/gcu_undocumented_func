@@ -1,0 +1,37 @@
+# 105000-MVM-0003 — Native `mindvm.elf` runtime on MIND Core (`x86_64` and `aarch64`) — done
+
+**Type:** user-space program & build staging (`mindvm/`, `02_build.sh`) · **Owner:** `MVM` · **Priority:** P2 · **Status:** done (2026-12-13) · **Blocked by:** — · **Main task:** [105000](../issues/105000-portable-application-bytecode-and-language.md) · **Roadmap:** tracks E (component runtime) and G (user services); [RFC 002](../constitution/EN/RFC_002_MindVM_and_MindApp_v0.1.md) · **Constitution:** MC-3.1, MC-3.7, MC-5.1, MC-6.10–6.12, MC-11.1, MC-12.1–12.4
+
+## Problem
+
+To run portable `.mapp` v1 packages natively on MIND Core (`x86_64` and `aarch64`) without privileges, ambient filesystem/network authority, or changes to `02_build.sh`'s native `.elf` pipeline (`RFC 002 §1.1`, `§3`, Stage `V1`), MIND Core needs a `#![no_std]` static-PIE user-space runner (`mindvm.elf`) staged into both `usb_root/` and `aarch64_root/` that binds explicit `--dir alias=path:ro|rw` VFS scopes (`SLOT_FILE`), live `SLOT_BLOCKSTORE` `MIND-CKP` format-4 checkpoints (`--store <name>`), CAR v1 import/export, 2D UI canvas output (`--ppm`, `--tui`), and `REQUEST_CONSOLE` compatibility with `wm`'s program launcher.
+
+## Plan
+
+1. Create `mindvm/` (`mindvm/Cargo.toml`, `mindvm/.cargo/config.toml`, `mindvm/linker.ld`, `mindvm/src/main.rs`) as a first-party `#![no_std]` MIND Core user-space program (`#[forbid(unsafe_code)]` application module) declaring `REQUEST_CONSOLE | REQUEST_FILES | REQUEST_BLOCKSTORE | REQUEST_NETWORK | REQUEST_TLS | REQUEST_OWN` and `mind::about!(...)`.
+2. Implement CLI subcommands:
+   - `mindvm` (no arguments): prints clean summary and usage line to console output (`wm` launcher compatible);
+   - `mindvm info <pkg.mapp>` and `mindvm verify <pkg.mapp> [--pubkey <64-hex>]`;
+   - `mindvm run <pkg.mapp> [--dir alias=path:ro|rw] [--store <name>] [--fuel <N>] [--mem-pages <P>] [--ppm <out.ppm>] [--tui] [--pubkey <64-hex>] [-- args...]`;
+   - `mindvm export-car <store_name> <out.car>` and `mindvm import-car <in.car> <store_name>` bridging live `SLOT_BLOCKSTORE` `MIND-CKP` format-4 heads to portable CAR v1 archives;
+   - `mindvm check` (executes `MV-N01`..`MV-N12`, multi-turn `app-fp` v1.1 + live `SLOT_BLOCKSTORE` stale-epoch fencing + CAR migration, and `core-det` v1.0 Marain component);
+   - `mindvm bench` (measures cold verify + predecode latency and warm 64-bit `FastOp` step throughput).
+3. Stage `"mindvm:mindvm:mindvm.elf"` in `USER_CRATES` in `02_build.sh` (automatically picked up by `scripts/build_aarch64.sh`).
+
+## Acceptance criteria
+
+- [x] `mindvm.elf` builds and stages cleanly in `./02_build.sh` (`usb_root/mindvm.elf`) and `./scripts/build_aarch64.sh` (`aarch64_root/mindvm.elf`) with valid `.mind_request` (`REQUEST_CONSOLE` included) and `.mind_about` sections.
+- [x] `mindvm` (no args), `help mindvm`, `mindvm check`, `mindvm bench`, `mindvm info`, `mindvm verify` (including `MC-12.4` version refusal and Ed25519 `--pubkey` verification), `mindvm import-car` / `export-car` (checked by `blocks import --check`), and `mindvm run` all pass in QEMU on both `x86_64` and `aarch64`.
+
+## Resolution
+
+Implemented native `mindvm.elf` on `agy/MVM-bytecode` (2026-12-13):
+- Added `mindvm/{Cargo.toml,Cargo.lock,.cargo/config.toml,linker.ld,src/main.rs}` and registered `"mindvm:mindvm:mindvm.elf"` in `02_build.sh` (`USER_CRATES`).
+- Wired `RemoteBlockStore` over `mind::idl::blockstore` (`SLOT_BLOCKSTORE`) and `MindCoreFsBackend` over `SLOT_FILE` (`:ro` / `:rw` explicit mounts, `..` traversal refusal `MV-N12`).
+- Verified in QEMU (`tests/qemu_smoke.py --suites mindvm` on `x86_64` and `--arch aarch64 --suites mindvm` on `aarch64`) alongside `tests/manifest_test.py`. Note (`MC-12.1`, `MC-12.2`): QEMU `x86_64` and `aarch64` TCG runs verify configured execution paths and do not substitute for physical hardware board measurements.
+
+## Related
+
+- [105000](../issues/105000-portable-application-bytecode-and-language.md) — Main task: `MindVM`, `.mapp`, and `MindApp`
+- [105000-MVM-0002](105000-MVM-0002-mindvm-core-and-mapp-v1-codec.done) — `mindvm_core` engine and `.mapp` v1 codec
+- [105000-MVM-0004](105000-MVM-0004-host-runner-sdk-and-cross-os-verification.done) — Host `tools/mindvm`, `#![no_std]` guest SDK, and cross-OS verification

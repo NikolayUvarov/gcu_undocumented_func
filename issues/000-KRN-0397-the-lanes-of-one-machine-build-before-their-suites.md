@@ -46,3 +46,13 @@ A machine with one lane keeps building an image only when it takes one of its gr
 
 - [000-KRN-0349](../issues-done/000-KRN-0349-a-programs-start-beside-another-gate-lane.done): the same stall beside the reproducible and previous-release builds, which then moved under `nice`.
 - [262-KRN-0348](../issues-done/262-KRN-0348-tasks-leave-a-cpu-that-zeroes.done): a stall with another cause.
+
+## Progress (2026-12-16, KRN)
+
+- In main since round 243 (91e1d56e1; gate r243f on candidate 70e9be57ac32, every group of `scripts/ci_local.sh --list` green on acc1, acc2, x32 and x32-2, no rerun).
+- **Criterion 1: met.** `tests/land_test.py` passed with the new test on the branch, and again in the gate's host tests.
+- **Criterion 2: met in r243f.**
+  - x32 and x32-2 built x86 at 12:30, the test programs at 12:31 and aarch64 at 12:37 to 12:38, before any suite.
+  - No suite failed on either lane.
+- **Criterion 3: one gate so far.** "x86: boot, display, shell, memory, clock" passed on acc1 in r243f. It stays open for the gates that follow.
+- **The findings** are in [knowledge/10](../knowledge/10-gate-suites-beside-builds.md).

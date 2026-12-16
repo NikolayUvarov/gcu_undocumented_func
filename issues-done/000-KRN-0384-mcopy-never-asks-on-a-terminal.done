@@ -1,6 +1,6 @@
-# 000-KRN-0384 — Every `mcopy` out of an image passes `-n`, so none asks on a terminal
+# 000-KRN-0384 — Every `mcopy` out of an image passes `-n`, so none asks on a terminal — done
 
-**Type:** tests · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress · **Blocked by:** — · **Roadmap:** track A (the gate) · **Constitution:** MC-12.1
+**Type:** tests · **Owner:** `KRN` · **Priority:** P2 · **Status:** done (2026-12-16) · **Blocked by:** — · **Roadmap:** track A (the gate) · **Constitution:** MC-12.1
 
 ## Problem
 
@@ -21,8 +21,13 @@ MOB's request of 2026-12-14 (`issues/requests-KRN.md`, 06d42879e; `KRN/2026-12-1
 ## Acceptance criteria
 
 - [x] `tests/mcopy_test.py` passes, and fails on main before the change (it names the three calls).
-- [ ] The gate's groups that run those suites pass.
+- [x] The gate's groups that run those suites pass.
 
 ## Related
 
 - 000-NET-0086: the same wait, fixed in the keystore helpers.
+
+## Resolution
+
+- **What changed.** Every `mcopy` that the tests run out of an image passes `-n`. `tests/mcopy_test.py` checks the calls, and fails without them.
+- **Landed** in round 243 (main 91e1d56e1). Gate r243f ran every group that uses those suites on acc1, acc2, x32 and x32-2, and all passed with no rerun.

@@ -56,3 +56,10 @@ The shape BLT proposed, with these choices (KRN, 2026-12-13):
 
 - [100004-KRN-0370](100004-KRN-0370-the-zero-3s-uart5-in-init.md): the shape accepted for the H5, given its number here.
 - 100000-KRN-0222: the console's channel.
+
+## Progress (2026-12-16, KRN)
+
+- In main since round 243 (91e1d56e1; gate r243f on candidate 70e9be57ac32, every group of `scripts/ci_local.sh --list` green on acc1, acc2, x32 and x32-2, no rerun). The QEMU suites are unchanged in it.
+- **Still open.**
+  - Criterion 2's aarch64 check that index 1 is refused without a second 16550.
+  - Criterion 3, the H5's run with `bt_hci`.

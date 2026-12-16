@@ -14,3 +14,6 @@ endif
 endif
 obj-$(CONFIG_MIND_SD_TOUCH) += mind_touch.o
 obj-$(CONFIG_MIND_SD_WCN_TOUCH) += mind_touch.o
+ifndef CONFIG_MMC_WRITE
+obj-y += mind_touch_live.o
+endif

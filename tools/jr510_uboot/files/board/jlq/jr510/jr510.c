@@ -493,6 +493,9 @@ static void short_name(char *out, const char *name)
 	out[n] = 0;
 }
 
+#ifndef CONFIG_MMC_WRITE
+void mind_touch_fixup(void *blob);
+#endif
 bool mind_usb_host_ready(void);
 bool mind_tee_region(u64 *base, u64 *size);
 bool mind_usb_gadget_ready(void);
@@ -532,6 +535,7 @@ static int start_live_modem(void *data, u32 size)
 	return ret;
 }
 
+#ifndef CONFIG_MMC_WRITE
 /* Separate, transient USB input for the paired handset. No copy in the ISO or the device tree. */
 #define WCN_INPUT 0xb8000000UL
 #define WCN_BYTES (10 * SZ_1M)
@@ -573,7 +577,7 @@ static int publish_wcn_input(void *blob)
 		return -FDT_ERR_BADSTATE;
 	return 0;
 }
-
+#endif
 #ifdef CONFIG_MMC_WRITE
 /* A card session is bound to the checked EFI loader and carries fresh time and entropy. */
 static u32 trial_utc;
@@ -660,6 +664,7 @@ void fastboot_oem_board(char *cmd_parameter, void *data, u32 size, char *respons
 	int ret;
 	struct arm_smccc_res result;
 
+#ifndef CONFIG_MMC_WRITE
 	if (cmd_parameter && !strcmp(cmd_parameter, "wcn-input")) {
 		if (stage_wcn_input(data, size))
 			fastboot_fail("private input refused", response);
@@ -667,6 +672,7 @@ void fastboot_oem_board(char *cmd_parameter, void *data, u32 size, char *respons
 			fastboot_okay(NULL, response);
 		return;
 	}
+#endif
 #ifdef CONFIG_MIND_SD_AUTOBOOT
 	if (cmd_parameter && !strcmp(cmd_parameter, "sd-enroll")) {
 		bool ok = (ulong)data == CONFIG_FASTBOOT_BUF_ADDR && sd_enroll(data, size);
@@ -731,7 +737,7 @@ static int set_live_seed(void *blob, const void *bytes, int len)
 
 /*
  * The OS's tree: every reserved range, as no-map so EFI keeps it reserved; the microSD host and the DWC2 enabled, the
- * DWC2 marked `mind,usb-host` when it is set up for the host role (100005-MOB-0040).
+ * DWC2 marked `mind,usb-host` when it is set up for the host role (100005-MOB-0040); ssi1 and the GPIO block for touch.
  */
 int ft_board_setup(void *blob, struct bd_info *bd)
 {
@@ -852,14 +858,19 @@ int ft_board_setup(void *blob, struct bd_info *bd)
 #endif
 		}
 	}
+#ifndef CONFIG_MMC_WRITE
+	mind_touch_fixup(blob);
+#endif
 	if (!IS_ENABLED(CONFIG_MIND_SD_RADIO_FILES) && modem_phase != WCN_OFF) {
 		bool ready = from_dtb && !kept_bad && !reservation_error && mind_wcn_unused() &&
 			     mind_tee_region(&tee_b, &tee_s) && wcn_reserved(rsv, rsv_count) &&
 			     boot_seed.state == 2;
 
 		ret = wcn_publish(blob, &modem_phase, ready);
+#ifndef CONFIG_MMC_WRITE
 		if (!ret && wcn_input)
 			ret = publish_wcn_input(blob);
+#endif
 		if (ret) {
 			printf("MIND: modem handoff refused (%d)\n", ret);
 			seed_wipe(&boot_seed, sizeof(boot_seed));

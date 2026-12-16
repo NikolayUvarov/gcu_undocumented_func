@@ -43,3 +43,8 @@ The boot volume was plainly the card's. Refusing an ambiguous store is safe ([30
 
 - [307-KRN-0177](../issues-done/307-KRN-0177-the-stores-own-partition-classified-and-granted.done): the store's own partition, classified and granted.
 - [307-KRN-0236](307-KRN-0236-the-copys-partition-on-a-real-machine.md): the copy's partition on a real machine.
+
+## Progress (2026-12-16, KRN)
+
+- In main since round 243 (91e1d56e1; gate r243f on candidate 70e9be57ac32, every group of `scripts/ci_local.sh --list` green on acc1, acc2, x32 and x32-2, no rerun).
+- **Still open.** Criterion 3, the Zero 3's run with the stick in, is MOB's.
