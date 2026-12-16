@@ -364,6 +364,15 @@ For [100005-MOB-0072](100005-MOB-0072-poco-power-off.md), please review the fros
 
 Please extend DRV-0151 evidence to direct keyboard and mouse separately and together on a hub. Coordinate host quiescence and recovery on disconnect with KRN. Report hub and child speeds, PRE or split errors, stuck channels and HID input after replug. MOB is preparing the enrolled SD handoff. A28's direct failure occurred with no host path in the enrolled loader.
 
+**Live handover follow-up, 2026-12-17.** Under KRN's delegation of
+[100005-KRN-0406](100005-KRN-0406-init-changes-the-pocos-usb-role-live.md)
+to MOB, please confirm how usb_host and usb_serial report a bounded
+stop of transfers and DMA, including a lost peer and a stuck channel.
+Please identify the owner of GPIO61 and I2C4 readback on frost and
+agree the narrow status and boost controls with MOB. The host test
+must distinguish its own sourced VBUS from an incoming supply. The
+first USB host experiment uses a fixed role at boot.
+
 ## POCO C40 boot volume after staging
 
 For [100005-MOB-0079](100005-MOB-0079-poco-card-recovery.md), please review
