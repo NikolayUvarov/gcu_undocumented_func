@@ -45,3 +45,15 @@ APP's reflow f447f5812 is included in the phone bench at cadaefc7c. It reached f
 
 - 403 host cases (73 for wm), 33 radio library and 39 JR510 Python tests passed. AArch64 normal passed on four QEMU CPUs. The separate panel fixture held 71 steps, 38 renders and 225 decisions unchanged for 61006 ms.
 - The standard AAVMF ramfb exposed 800 × 600 here. In two separate boots, a disposable loader provided a linear memory framebuffer of the size asked for in data/displays.txt. The ordinary compositor reported 720 × 1650 and 1650 × 720. In Settings, Screen, Scale, keyboard input selected 100%, 150%, 200%, 150% and 200%. The log reported 45 × 51 and 103 × 22 cells at 200%, respectively. The test loader is outside the archive. This is functional evidence for the grids, with physical touch, cutout fit and fractional glyph quality still open. APP notified in 3f2f17263.
+
+## Touch keyboard integration bench
+
+The owner requested manual show and hide after the presentation phone was disconnected. This private presentation profile overlays a KBD control on the desk, opening a keyboard for the active window or Run on an empty desk. Hide dismisses it, retaining the draft. It never submits text on a toggle. The keyboard can move to the opposite edge of the screen. It follows the visible text cursor and reserves the camera edge. Russian, English, digits and punctuation use ordinary window key events. Pinning the production implementation and automatic field activation remain with APP under 100005-APP-0197. No new input capability or global key injection.
+
+## Version 24 prepared, 2026-12-16
+
+Bench acc78b73b on codex/100005-MOB-0071-poco-keyboard reached fast-test in e01f4bcc0 before tests on the MOB branch. The signed presentation bundle passed the release, archive, and panel-only checks. It supersedes local 23. The phone remains on 21. No update has been queued.
+
+- AArch64 normal passed on four QEMU CPUs. The 362 host cases included 73 wm cases and four POCO touch cases. The latter check all four panel orientations at 100%, 150% and 200%, draft and caret retention, mixed Russian and English input, and cancellation on drag, rotation or focus change. The radio library passed 33 cases and the JR510 Python suite passed 39.
+- In six AArch64 QEMU boots the compositor reported 720 × 1650 or 1650 × 720, each at 100%, 150% and 200%. The same disposable memory framebuffer as for 23 and the wm touch-test switch enabled a virtual tablet exercise with the aquarium and desk = always. After starting wm, the tablet alone tapped KBD, f, Hide, KBD, m and Enter. Exactly one fm window opened. KBD, Tab and Hide switched the focused file manager from left to right exactly once, without a pointer click reaching it. Its own log was read after the interaction.
+- The test loader and touch-test switch are absent from the signed package. Still pending are physical touch and cutout checks on release 24, general touch mode and automatic activation in text fields. This bench applies only to the POCO presentation desktop and does not add input before wm.
