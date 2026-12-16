@@ -144,11 +144,17 @@ fn read_rails() -> Result<Rails, &'static str> {
     if cap_info(SLOT_DEV1).0 != CAP_KIND_ENDPOINT { return Err("NO PMIC CLIENT IN SLOT_DEV1"); }
     let mut bytes = [0u8; 3];
     for (k, &register) in a733_rails::REGISTERS.iter().enumerate() {
-        let mut out = [0u8; 1];
-        match mind::idl::i2c::transfer(Endpoint(SLOT_DEV1), a733_rails::AXP8191, &[register], 1, &mut out) {
-            Ok(Ok(1)) => bytes[k] = out[0],
-            _ => return Err("AN AXP8191 RAIL REGISTER NOT READ"),
+        let mut got = None;
+        // Three tries, 10 ms apart; each failure is said with what the bus or the call answered.
+        for attempt in 0..3 {
+            let mut out = [0u8; 1];
+            match mind::idl::i2c::transfer(Endpoint(SLOT_DEV1), a733_rails::AXP8191, &[register], 1, &mut out) {
+                Ok(Ok(1)) => { got = Some(out[0]); break; }
+                other => say(format_args!("AXP8191 +{:#04x} TRY {}: {:?}", register, attempt + 1, other)),
+            }
+            let _ = mind::time::sleep(10);
         }
+        bytes[k] = got.ok_or("AN AXP8191 RAIL REGISTER NOT READ")?;
     }
     let (bldo5_uv, cldo1_uv) = a733_rails::read(bytes[0], bytes[1], bytes[2]);
     say(format_args!("RAILS READ: AXP8191 0x21 {:#04x}, BLDO5 {} UV, CLDO1 {} UV", bytes[0], bldo5_uv, cldo1_uv));
@@ -158,7 +164,17 @@ fn read_rails() -> Result<Rails, &'static str> {
 fn setup(args: &str, length: usize) -> Result<Setup, &'static str> {
     // Since 205-KRN-0389 the rails are read, never taken on trust: `rails=pmic` alone is accepted.
     let rails = match word(args, "rails") {
-        Some(r) if r.starts_with("pmic") => read_rails()?,
+        Some(r) if r.starts_with("pmic") => match read_rails() {
+            Ok(rails) => rails,
+            // init read the same three registers before it drove the pins (205-KRN-0389): its values are taken, said so.
+            Err(why) => {
+                let mut v = r.split(',').skip(1).map(|x| x.parse::<u32>().ok());
+                match (v.next().flatten(), v.next().flatten()) {
+                    (Some(bldo5_uv), Some(cldo1_uv)) => { say(format_args!("{}: INIT'S READ TAKEN, BLDO5 {} UV, CLDO1 {} UV", why, bldo5_uv, cldo1_uv)); Rails::Read { bldo5_uv, cldo1_uv } }
+                    _ => return Err(why),
+                }
+            }
+        },
         Some(_) => return Err("RAILS NOT READ BY MIND (rails=pmic EXPECTED)"),
         None => return Err("NO rails= ARGUMENT"),
     };
@@ -196,8 +212,25 @@ fn run(args: &str) {
     let kept = port.kept();
     say(format_args!("SDC1 FOUND: REVISION {:#010x}, CLKCR {:#010x}, WIDTH {}, NTSR {:#010x}; IDENTIFICATION DIVIDER {} FROM {} HZ", version, kept.clkcr, kept.width, kept.ntsr, clocks.ident, setup.card_base_hz));
     let start = mind::time::monotonic_ns();
-    let (card, d80) = match discover::select(&mut port, clocks) {
-        Ok(found) => found,
+    // Selection, then each function's identity said whatever it is (the first board run refused an identity unseen).
+    // Five tries 300 ms apart: a card left selected by an earlier start may take longer to come back after its reset.
+    let mut selected = None;
+    for attempt in 1..=5 {
+        match sdio::init(&mut port, clocks, false) {
+            Ok(card) => { selected = Some(card); break; }
+            Err(e) => { say(format_args!("SELECTION TRY {} FAILED: {:?}", attempt, e)); let _ = mind::time::sleep(300); }
+        }
+    }
+    let Some(card) = selected else { return };
+    say(format_args!("CARD: RCA {:#06x}, OCR {:#010x}, {} FUNCTIONS, MEMORY {}, CCCR/SDIO {:#04x}, CAPABILITY {:#04x}, MANFID {:04x}:{:04x}",
+        card.rca, card.ocr, card.functions, card.memory, card.revision, card.capability, card.vendor, card.device));
+    for f in 1..=card.functions.min(7) {
+        let class = sdio::read_byte(&mut port, 0, sdio::fbr(f)).map(|b| b & 15);
+        say(format_args!("FUNCTION {}: CLASS {:?}, CIS MANFID {:x?}", f, class, identify::identity(&mut port, f)));
+    }
+    let d80 = match identify::probe(&mut port, &card) {
+        Ok(d80) => d80,
+        Err(e) if card.vendor == 0xc8a1 => { say(format_args!("NOT THE D80 PAIR SEEN ON LINUX ({:?}); AN AICSEMI CARD: GOING ON, FUNCTION 1 TAKEN AS THE WI-FI'S", e)); identify::D80 { wlan: 1, bsp: 2 } }
         Err(e) => { say(format_args!("IDENTIFICATION FAILED: {:?}", e)); return; }
     };
     say(format_args!("CARD: RCA {:#06x}, OCR {:#010x}, {} FUNCTIONS, MEMORY {}, CCCR/SDIO {:#04x}, CAPABILITY {:#04x}, MANFID {:04x}:{:04x}, BLOCK {}, SPEED {:#04x}",
