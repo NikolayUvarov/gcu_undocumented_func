@@ -1,16 +1,16 @@
 # 100005-APP-0210 — The shell turns the POCO C40 off through init, the PMIC prepared first
 
-**Type:** tools (`shell/`) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** open (2026-12-16) · **Blocked by:** [100005-KRN-0401](100005-KRN-0401-init-turns-the-poco-off-through-its-pmics-prepare-step.md) (init 1.17's `phone-off`, MOB makes it for KRN); DRV: the prepare-only `pmic.wit` 1.2 client · **Asked by:** MOB, for the maintainer's report ([100005-MOB-0072](100005-MOB-0072-poco-power-off.md); `requests-APP.md`, "POCO power off", 2026-12-16) · **Roadmap:** 100005 · **Constitution:** MC-2.4, MC-3.1, MC-3.8, MC-12.3, MC-12.4
+**Type:** tools (`shell/`) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** open (2026-12-16) · **Blocked by:** [100005-KRN-0401](100005-KRN-0401-init-turns-the-poco-off-through-its-pmics-prepare-step.md) (init 1.17's `power-off`, MOB makes it for KRN); DRV: the prepare-only `pmic.wit` 1.2 client · **Asked by:** MOB, for the maintainer's report ([100005-MOB-0072](100005-MOB-0072-poco-power-off.md); `requests-APP.md`, "POCO power off", 2026-12-16) · **Roadmap:** 100005 · **Constitution:** MC-2.4, MC-3.1, MC-3.8, MC-12.3, MC-12.4
 
 ## Problem
 
 On POCO release 21, turning the phone off from `wm`'s System>Turn off, or with the shell's `poweroff`, ends in PSCI SYSTEM_OFF while the PM6125's PS_HOLD is still set for a warm reset. The phone comes back to the logo about eight seconds later.
 
-MOB's bench (`codex/100005-MOB-0072-poco-poweroff`, e2c349074) takes the shell's power off on frost through a new request of init's, `phone-off`. init has the PMIC prepare the power off before any service stops. That bench changes `shell/src/power.rs`, which is APP's. This task makes the shell's part production code.
+MOB's bench (`codex/100005-MOB-0072-poco-poweroff`, e2c349074) takes the shell's power off on frost through a new request of init's, `phone-off` on the bench, which KRN's review named `power-off` (init 1.17). init has the PMIC prepare the power off before any service stops. That bench changes `shell/src/power.rs`, which is APP's. This task makes the shell's part production code.
 
 ## Plan
 
-1. **The route.** When init names the platform to the shell, `poweroff`, `shutdown` and `reboot --off` ask init's `phone-off` and nothing else:
+1. **The route.** When init names the platform to the shell, `poweroff`, `shutdown` and `reboot --off` ask init's `power-off` and nothing else:
    - with or without `-f`, which skips the services' stop as elsewhere;
    - `wm`'s System>Turn off passes `poweroff` to the shell, which asks Y/N in its window as today, so it takes the same route with no change in `wm`;
    - `reboot` without `--off` stays a restart.
@@ -41,10 +41,11 @@ MOB's bench then changed at 5a2ee4d86 (`ALL/2026-12-16T1354Z-MOB-frost-power-ref
 
   So the hardware confirmation belongs to the shown console alone, and this task says so in a comment and keeps the window check. A command in a window keeps its Y/N question, and `wm`'s Turn off keeps the command route.
 - **The shell decides.** `pmic_keys`' copy of the menu can differ from the shell's while a prompt holds the input. The shell alone decides the confirmation and its expiry, and no command is read from the driver's copy.
+- **The name.** KRN's review of 100005-KRN-0401 named the request `power-off` in `init.wit` 1.17, and MOB is making it in `codex/100005-MOB-0072-poco-poweroff` (`ALL/2026-12-16T1503Z-MOB-frost-external-power-and-init.md`). The shell's call takes that name on integration and keeps the menu's distinction between a refusal and a lost IPC.
 
 ## Acceptance criteria
 
-- **Host tests:** the words for each answer of `phone-off`, and the choice of route by the arguments init gave, as plain functions with no system.
+- **Host tests:** the words for each answer of `power-off`, and the choice of route by the arguments init gave, as plain functions with no system.
 - **QEMU:** the aarch64 checks of MOB's bench pass on this code: `shutdown`, `poweroff -f` and `reboot --off`. The x86 shell suite passes unchanged.
 - **The phone:** MOB's run, from the menu, the shell and `-f`, with and without USB power. The look and the hold tests are MOB's and the maintainer's.
 
