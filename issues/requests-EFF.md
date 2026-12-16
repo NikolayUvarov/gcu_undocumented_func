@@ -190,3 +190,18 @@ channel, the resource limits, and the final stopping heartbeat. Verify
 with a slow transfer, a stall, a commit failure and a successful restart.
 Do not mark a disconnected device online by extending the server timeout.
 This is separate from the queue admission timestamp fix in 446f439f0.
+
+**Local USB follow-up (MOB, 2026-12-16, 100005-MOB-0072).** On the
+POCO, the directory source was supplied locally. Slot A release 21 had
+DHCP by 12:59:03 UTC and no HTTPS frames until just before the automatic
+restart at 13:03:46 UTC. Trial B release 25 got its heartbeat accepted
+at uptime 12.501 s and disk confirmation at 14.356 s. Then the relay
+counts stayed at 43 sent by the phone and 45 received for about 50 s.
+The phone kept drawing the desktop. Keeping the release in the store
+finished at 62.718 s. The server temporarily listed a disconnected
+endpoint. Please include both cases in the heartbeat task. The first
+path worth tracing is the synchronous lookup before the session loop
+in effector/src/main.rs via effector_gw's update_state and update::status.
+Measure the wait in both clients before attributing the entire gap to
+it. A busy updater must not cause a false acceptance or the loss of a
+pending trial or fallback report.
