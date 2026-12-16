@@ -291,11 +291,8 @@ fn patch(pool: *mut u8, at: usize, patches: &[Patch]) {
 }
 
 /// A probe's identity job: 1x1 on two 16x16 channels, weight 2 at scale 0.5, zero points 0, bias 0.
-fn probe_job(pool: *mut u8, base: u64, patches: &[Patch]) -> Option<u32> {
-    let w = [2u8, 0, 0, 2];
-    let b = [0i32; 2];
-    let q = [job::Quant { scale: 1.0, zero: 0 }, job::Quant { scale: 0.5, zero: 0 }, job::Quant { scale: 1.0, zero: 0 }];
-    let c = job::Conv::pointwise(16, 16, 2, 2, q, &w, &b);
+fn probe_job_with(pool: *mut u8, base: u64, c: &job::Conv, patches: &[Patch]) -> Option<u32> {
+    let c = *c;
     fill(pool, 0, SHAPE_HEAD, 0);
     fill(pool, SHAPE_OUTPUTS[0], POOL_NEEDED, SENTINEL);
     let op = job::Op { conv: c, layout: job::Layout { descriptor: SHAPE_DESCRIPTORS[0], coefficients: SHAPE_COEFFICIENTS[0], input: SHAPE_INPUT, output: SHAPE_OUTPUTS[0] } };
@@ -312,30 +309,28 @@ fn probe_submit(dev: &mut impl Device, e: &mut fe::Engine, base: u64, bytes: u32
 /// The int16 probes, second round (the coordinator's word of 2026-12-16): type 4 in and out, strides in bytes, as the
 /// eighth run found exact for channel 0 and channel 1 its input minus 128. The zero-point guess tested directly: the
 /// bias words (the stream's last two; as built 256 each, the 8-bit correction 128 x 2) changed one at a time.
-/// The ninth run found channel 0's word moves channel 0 and channel 1's word (+4) moves nothing; the tenth asks whether
-/// int16 biases are 64 bits: words from channel 0's on (+0, +4, +8, +12; past the stream's end there are zeros), and
-/// the kernel type 4 (16-bit weights?) with the biases as built. The last value is the kernel type.
-pub const INT16_BIASES: [(&str, [i32; 4], u32); 5] = [("AS BUILT", [256, 256, 0, 0], 0), ("CH1 AT +8", [256, 0, 256, 0], 0), ("CH1 AT +12", [256, 0, 0, 256], 0),
-    ("ALL FOUR 256", [256, 256, 256, 256], 0), ("KERNEL TYPE 4", [256, 256, 0, 0], 4)];
+/// The eleventh run's int16 probes: channel 1's bias (read at +8, the tenth run found) at small values, to measure its
+/// scale; then the kernel type 4 with 8-bit weights 1, 2 and 0 on the diagonal, to see how it reads them. Name, the
+/// words from channel 0's on (+0, +4, +8, +12), the kernel type, the diagonal weight.
+pub const INT16_BIASES: [(&str, [i32; 4], u32, u8); 6] = [("CH1 +8 = 1", [256, 0, 1, 0], 0, 2), ("CH1 +8 = 16", [256, 0, 16, 0], 0, 2),
+    ("CH1 +8 = 128", [256, 0, 128, 0], 0, 2), ("KERNEL 4, W 1", [256, 256, 0, 0], 4, 1), ("KERNEL 4, W 2", [256, 256, 0, 0], 4, 2), ("KERNEL 4, W 0", [256, 256, 0, 0], 4, 0)];
 fn int16_probe(dev: &mut impl Device, e: &mut fe::Engine, pool: *mut u8, base: u64, say: &mut Say) {
     let v = |c: usize, i: usize| if c == 0 { (300 + 13 * i) as i32 } else { (5000 + 7 * i) as i32 };
-    let w = [2u8, 0, 0, 2];
     let q = [job::Quant { scale: 1.0, zero: 0 }, job::Quant { scale: 0.5, zero: 0 }, job::Quant { scale: 1.0, zero: 0 }];
-    let c = job::Conv::pointwise(16, 16, 2, 2, q, &w, &[0, 0]);
-    let mut scratch = [0u8; 512];
-    let Ok(cache) = job::coefficients(&job::A733, &c, &mut scratch[..job::coefficient_room(&job::A733, &c)]) else { say(format_args!("INT16 PROBE: NO STREAM")); return };
-    for (name, biases, kernel) in INT16_BIASES {
+    for (name, biases, kernel, diagonal) in INT16_BIASES {
+        let w = [diagonal, 0, 0, diagonal];
+        let c = job::Conv::pointwise(16, 16, 2, 2, q, &w, &[0, 0]);
+        let mut scratch = [0u8; 512];
+        let Ok(cache) = job::coefficients(&job::A733, &c, &mut scratch[..job::coefficient_room(&job::A733, &c)]) else { say(format_args!("INT16 PROBE: NO STREAM")); return };
         let p: [Patch; 10] = [(1, 0, 2, kernel & 3), (15, 19, 1, kernel >> 2), (1, 2, 2, 0), (15, 20, 1, 1), (1, 4, 2, 0), (15, 21, 1, 1), (16, 0, 16, 32), (16, 16, 16, 512), (17, 0, 16, 32), (8, 16, 16, 512)];
-        let Some(bytes) = probe_job(pool, base, &p) else { say(format_args!("INT16 PROBE: NOT BUILT")); return };
+        let Some(bytes) = probe_job_with(pool, base, &c, &p) else { say(format_args!("INT16 PROBE: NOT BUILT")); return };
         for (k, b) in biases.iter().enumerate() { for (j, byte) in b.to_le_bytes().into_iter().enumerate() { wr(pool, SHAPE_COEFFICIENTS[0] + cache - 8 + 4 * k + j, byte); } }
-        // The words past the stream lie in the coefficient region's zeros; the descriptor's kernel cache end is rounded
-        // up to 128 bytes past the stream, so they are in what the core loads.
         for ch in 0..2 { for i in 0..256 { for (k, byte) in (v(ch, i) as u16).to_le_bytes().into_iter().enumerate() { wr(pool, SHAPE_INPUT + 512 * ch + 2 * i + k, byte); } } }
         let (outcome, ns) = probe_submit(dev, e, base, bytes);
         let word = |at: usize| u16::from_le_bytes([rd(pool, SHAPE_OUTPUTS[0] + at), rd(pool, SHAPE_OUTPUTS[0] + at + 1)]) as i32;
         let count = |ch: usize, d: i32| (0..256).filter(|&i| word(512 * ch + 2 * i) == v(ch, i) + d).count();
-        say(format_args!("INT16 BIAS {}: {:?} {} US; CH0 SAME {} -128 {} +128 {}; CH1 SAME {} -128 {} +128 {}; WORDS {} {} {} {} (IN 300 313 5000 5007)",
-            name, outcome, ns / 1000, count(0, 0), count(0, -128), count(0, 128), count(1, 0), count(1, -128), count(1, 128), word(0), word(2), word(512), word(514)));
+        say(format_args!("INT16 {}: {:?} {} US; CH0 SAME {} -128 {}; CH1 SAME {} -128 {}; WORDS {} {} {} {} (IN 300 313 5000 5007)",
+            name, outcome, ns / 1000, count(0, 0), count(0, -128), count(1, 0), count(1, -128), word(0), word(2), word(512), word(514)));
     }
 }
 
