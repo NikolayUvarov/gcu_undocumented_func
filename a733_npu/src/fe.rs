@@ -25,6 +25,37 @@ pub const fn event(id: u32) -> [u32; 2] { [(1 << 27) | (1 << 16) | 0x0e01, (id &
 /// its stall, a cache flush, the job's event, then the end of the stream.
 pub const TAIL: [u32; 10] = { let (e, n) = (event(EVENT_ID), end()); [0x0801_0e02, 0x3000_0701, 0x4800_0000, 0x3000_0701, 0x0801_0e03, 0x0000_0c23, e[0], e[1], n[0], n[1]] };
 
+/// vipcore's init_vip for this core, its MMU left off as the reset leaves it: clock, counters, module gating, the
+/// reorder bypass (no AXI SRAM here), unlimited outstanding reads, every interrupt on. Returns the idle word.
+pub fn init(regs: &mut impl Registers) -> u32 {
+    regs.write(CLOCK, CLOCK_RUN);
+    regs.write(CLOCK, CLOCK_RUN & !(1 << 11));
+    regs.write(SOFT_RESET, 1 << 1);
+    regs.write(0x03c, !0); // memory counters reset
+    regs.write(0x03c, 0);
+    regs.write(0x100, 0x0014_0021); // module clock gating; bit 10 clear, as this core has the conformance fix
+    regs.write(0x104, 0);
+    let v = regs.read(0x10c);
+    regs.write(0x10c, (v & !(1 << 16)) | 1 << 17);
+    let v = regs.read(0x090);
+    regs.write(0x090, v | 1 << 6);
+    let v = regs.read(0x414);
+    regs.write(0x414, v & !1);
+    regs.write(IRQ_ENABLE, !0);
+    regs.read(IDLE)
+}
+
+/// A command stream that never ends: a WAIT, then a LINK back to it. For the forced timeout of the board test.
+pub const fn hang(address: u32) -> [u32; 4] { let (w, l) = (wait(1600), link(16, address)); [w[0], w[1], l[0], l[1]] }
+
+/// Every store the device may read is done before the doorbell, and every load after the event sees its writes.
+pub fn barrier() {
+    #[cfg(target_arch = "aarch64")]
+    unsafe { core::arch::asm!("dsb sy", options(nostack, preserves_flags)); }
+    #[cfg(not(target_arch = "aarch64"))]
+    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+}
+
 pub trait Registers {
     fn read(&mut self, offset: usize) -> u32;
     fn write(&mut self, offset: usize, value: u32);
@@ -64,6 +95,7 @@ impl Engine {
         self.state = State::Running { generation: self.generation, deadline_ms: now_ms.saturating_add(timeout_ms) };
         let _ = regs.read(IRQ_ACK); // an event left from before this job is not its completion
         regs.write(IRQ_ENABLE, !0);
+        barrier();
         regs.write(CMD_ADDRESS, address as u32);
         regs.write(CMD_CONTROL, 0x0001_0000 | (bytes >> 3));
         Ok(self.generation)
@@ -81,11 +113,12 @@ impl Engine {
                 Err(why) => Outcome::Quarantined(why),
             };
         }
-        if irq & (1 << EVENT_ID) != 0 { self.state = State::Idle; return Outcome::Done(generation); }
+        if irq & (1 << EVENT_ID) != 0 { barrier(); self.state = State::Idle; return Outcome::Done(generation); }
         Outcome::Pending
     }
 
     /// Cancels the running job, as at a client's exit: the core reset, the job's generation over.
+    #[allow(dead_code)] // the service has no clients yet
     pub fn cancel(&mut self, regs: &mut impl Registers) -> Outcome {
         match self.state {
             State::Running { generation, .. } => match self.reset(regs) { Ok(()) => Outcome::Reset { generation, faults: 0 }, Err(why) => Outcome::Quarantined(why) },

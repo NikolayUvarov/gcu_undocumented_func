@@ -129,3 +129,18 @@ fn the_reset_is_vipcores_sequence() {
     want.extend([(0x55c, 0x00ff_ffff), (0x90, 0)]);
     assert_eq!(v.writes, want);
 }
+
+#[test]
+fn init_is_vipcores_without_the_mmu() {
+    let mut v = vip(0);
+    v.regs.insert(0x10c, 0x015a_0880); v.regs.insert(0x090, 0x0000_0001); v.regs.insert(0x414, 0x0000_0041);
+    assert_eq!(fe::init(&mut v), fe::IDLE_ALL);
+    assert_eq!(v.writes, [(0, 0x0007_0900), (0, 0x0007_0100), (fe::SOFT_RESET, 2), (0x3c, !0), (0x3c, 0), (0x100, 0x0014_0021), (0x104, 0),
+        (0x10c, 0x015a_0880), (0x90, 0x41), (0x414, 0x40), (fe::IRQ_ENABLE, !0)]);
+    assert!(!v.writes.iter().any(|&(o, _)| (0x388..=0x394).contains(&o)), "the MMU's registers stay as the reset left them");
+}
+
+#[test]
+fn the_hang_never_reaches_an_event() {
+    assert_eq!(fe::hang(0x4000_0800), [0x3800_0640, 0, 0x4000_0002, 0x4000_0800]);
+}
