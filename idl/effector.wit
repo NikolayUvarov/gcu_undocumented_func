@@ -47,7 +47,10 @@
 /// 2.2 (750-EFF-0044, the Effector server's native contract 1.6): `reboot-allowed` says whether the owner's policy allows
 /// a restart and `init` lent the gateway its lifecycle client, for the heartbeat's `reboot_allowed`. The session only;
 /// a 2.1 client never calls it.
-package mind:effector@2.2.0;
+///
+/// 2.3 (750-EFF-0046, the server's direct_v1): `direct-allowed` says whether the owner's policy says `direct on`, for
+/// the heartbeat's offer of single-use LAN operations. The session only; a 2.2 client never calls it.
+package mind:effector@2.3.0;
 
 interface effector {
     /// Why a request was not done. `denied`: the policy does not name it, or the client's badge may not ask it;
@@ -185,4 +188,7 @@ interface effector {
     /// Whether a `reboot` would be admitted now: the owner's policy says `reboot on` and `init` lent the gateway its
     /// lifecycle client (2.2). The session alone gets a true answer; it audits nothing and changes nothing.
     reboot-allowed: func() -> bool;
+    /// Whether the owner's policy says `direct on` (2.3): single-use LAN operations may be offered. The files and
+    /// commands they carry are still asked one by one. The session alone gets a true answer; it changes nothing.
+    direct-allowed: func() -> bool;
 }

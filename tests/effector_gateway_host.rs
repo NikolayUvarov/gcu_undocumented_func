@@ -566,3 +566,16 @@ fn a_package_is_received_under_packages_on_checked_by_its_digest_then_run_and_au
     // Only the session's client.
     assert_eq!(g.package_begin(&mut m, Badge::Owner, &o, Operation::Install, 10, &sha), Err(Fail::Denied));
 }
+
+#[test]
+fn direct_allowed_says_the_policys_word_to_the_session_alone() {
+    // 750-EFF-0046: the heartbeat's offer, from the loaded policy; nothing audited.
+    let (mut g, mut m) = ready();
+    assert!(!g.direct_allowed(Badge::Session), "no `direct on`");
+    m.policy = Some(format!("{}direct on\n", POLICY).into_bytes());
+    g.reload_policy(&mut m, Badge::Owner).unwrap();
+    let lines = m.audit.len();
+    assert!(g.direct_allowed(Badge::Session));
+    assert!(!g.direct_allowed(Badge::Other) && !g.direct_allowed(Badge::Owner));
+    assert_eq!(m.audit.len(), lines, "nothing audited");
+}
