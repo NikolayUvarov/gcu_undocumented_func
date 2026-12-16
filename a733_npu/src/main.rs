@@ -55,15 +55,17 @@ fn main(_info: &'static BootInfo) {
         mind::println!("[A733_NPU] TEST {}: FIRST JOB {}, SHAPES {}/{}, TIMEOUT RESET {}, AFTER THE RESET {}", if complete { "COMPLETE" } else { "INCOMPLETE" },
             if report.passed { "PASS" } else if report.done { "FAIL" } else { "NOT DONE" }, report.shapes_passed, report.shapes, report.hang_reset, report.rerun_identical);
     }
+    // `client=N`: the badge init gave the one client (none on main yet, so every call is denied).
+    let client = args.split_ascii_whitespace().find_map(|w| w.strip_prefix("client=")).and_then(|v| v.parse::<u64>().ok());
     let len = pool.len();
-    serve(&mut npu, pool.bytes(0, len).as_mut_ptr(), len, base)
+    serve(&mut npu, pool.bytes(0, len).as_mut_ptr(), len, base, client)
 }
 
 fn error(e: serve::Error) -> idl::Error {
     match e {
         serve::Error::Malformed => idl::Error::Malformed, serve::Error::TooLarge => idl::Error::TooLarge, serve::Error::NotFound => idl::Error::NotFound,
         serve::Error::Busy => idl::Error::Busy, serve::Error::Pending => idl::Error::Pending, serve::Error::Reset => idl::Error::Reset,
-        serve::Error::Fault => idl::Error::Fault, serve::Error::Quarantined => idl::Error::Quarantined, serve::Error::Unavailable => idl::Error::Unavailable,
+        serve::Error::Fault => idl::Error::Fault, serve::Error::Quarantined => idl::Error::Quarantined, serve::Error::Unavailable => idl::Error::Unavailable, serve::Error::Denied => idl::Error::Denied,
     }
 }
 fn layer(l: &idl::Layer) -> serve::Layer {
@@ -74,11 +76,11 @@ fn layer(l: &idl::Layer) -> serve::Layer {
 
 // Serves idl/npu.wit 1.0, a draft under review (178-DRV-0154): requests are checked against it before they are served
 // (MC-2.4); the line is acknowledged when it fires. Without a pool of the board check's size it serves nothing.
-fn serve(npu: &mut Npu, pool: *mut u8, len: usize, base: u64) -> ! {
+fn serve(npu: &mut Npu, pool: *mut u8, len: usize, base: u64, client: Option<u64>) -> ! {
     if len < first::POOL_NEEDED { idle(npu.irq.take()); }
     npu.serving = true;
-    let mut service = serve::Service::new(npu);
-    mind::println!("[A733_NPU] SERVING mind:npu 1.0 (A DRAFT): {}", if service.status().0 == first::IDENTITY.map(|(_, v)| v) { "READY" } else { "NOT THIS NPU" });
+    let mut service = serve::Service::new(npu, client);
+    mind::println!("[A733_NPU] SERVING mind:npu 1.0 TO BADGE {:?}: {}", client, if service.status().0 == first::IDENTITY.map(|(_, v)| v) { "READY" } else { "NOT THIS NPU" });
     let mut out = [0u8; serve::MAX_TENSOR];
     loop {
         let Ok(request) = Endpoint::SERVICE.recv(RECEIVED_CAP) else { continue };
@@ -89,20 +91,24 @@ fn serve(npu: &mut Npu, pool: *mut u8, len: usize, base: u64) -> ! {
             Ok((idl::Request::Load { job }, call)) => {
                 let layers: [serve::Layer; serve::MAX_LAYERS] = core::array::from_fn(|i| layer(&job.layers.as_slice().get(i).copied().unwrap_or_default()));
                 let n = job.layers.len().min(serve::MAX_LAYERS);
-                idl::reply_load(call, service.load(pool, base, &layers[..n], job.parameters.as_slice()).map_err(error))
+                idl::reply_load(call, service.load(request.badge as u64, pool, base, &layers[..n], job.parameters.as_slice()).map_err(error))
             }
-            Ok((idl::Request::Submit { input }, call)) => idl::reply_submit(call, service.submit(npu, pool, base, input.as_slice()).map_err(error)),
+            Ok((idl::Request::Submit { input }, call)) => idl::reply_submit(call, service.submit(request.badge as u64, npu, pool, base, input.as_slice()).map_err(error)),
             Ok((idl::Request::Wait { run, timeout_ms }, call)) => {
-                let r = service.wait(npu, run, timeout_ms).map(|r| idl::Run { micros: r.micros, bytes: r.bytes }).map_err(error);
+                let r = service.wait(request.badge as u64, npu, run, timeout_ms).map(|r| idl::Run { micros: r.micros, bytes: r.bytes }).map_err(error);
                 idl::reply_wait(call, r.as_ref().map_err(|e| *e))
             }
             Ok((idl::Request::Read { run, offset }, call)) => {
-                let n = service.read(pool, run, offset as usize, &mut out).map_err(error);
+                let n = service.read(request.badge as u64, pool, run, offset as usize, &mut out).map_err(error);
                 idl::reply_read(call, n.map(|n| &out[..n]))
             }
             Ok((idl::Request::Status, call)) => {
                 let (id, loaded) = service.status();
-                idl::reply_status(call, &idl::Status { model: id[0], revision: id[1], customer: id[2], loaded, runs: service.runs, resets: service.resets, faults: service.faults })
+                // The status is the served client's too (KRN: one badge).
+                if service.serves(request.badge as u64).is_err() { idl::reply_status(call, &idl::Status::default()) } else {
+                    idl::reply_status(call, &idl::Status { model: id[0], revision: id[1], customer: id[2], loaded, runs: service.runs, resets: service.resets, faults: service.faults,
+                        quarantined: service.quarantined(), deadline_ms: first::JOB_TIMEOUT_MS as u32 })
+                }
             }
             Err(reject) => { mind::println!("[A733_NPU] REQUEST FROM PID {} REFUSED: {:?}", request.sender, reject); Ok(()) }
         };
