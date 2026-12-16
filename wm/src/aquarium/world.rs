@@ -302,6 +302,10 @@ impl World {
     // A fish joins the reef with the next number, unless its identity lives already (a segment made again).
     fn join(&mut self, mut f: Fish) {
         if self.alive(f.id) || self.fish.len() >= self.limit() { return; }
+        // never into another fish's body (000-APP-0191): aside to a clear place, a follower's place in its school with it
+        let Some(to) = super::apart::clear_place(&f, &self.fish) else { return };
+        if let Role::Follow { leader, offset } = f.role { f.role = Role::Follow { leader, offset: offset.add(to.sub(f.pos)) }; }
+        f.pos = to;
         f.tag = self.next_tag;
         self.next_tag = self.next_tag.wrapping_add(1).max(1);
         self.fish.push(f);
@@ -739,6 +743,8 @@ impl World {
                 else if m.gone > 1 { self.segs[i].food[k].gone -= 1; }
             }
         }
+        // Each fish turns away from the bodies near it (000-APP-0191), from where they all are before any swims.
+        super::apart::steer_apart(&mut self.fish);
         for i in 0..self.fish.len() {
             let mut f = self.fish[i].clone();
             if Some(f.id) == pilot {
@@ -785,6 +791,8 @@ impl World {
             }
             self.fish[i] = f;
         }
+        // What the turns left touching, pushed apart a little (000-APP-0191).
+        super::apart::push_apart(&mut self.fish);
         // Fish that left: behind the camera, far to a side or beyond the window. Never one that can be seen, nor the
         // one followed.
         let end = WINDOW as F * SEG;

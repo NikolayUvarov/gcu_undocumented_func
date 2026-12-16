@@ -47,7 +47,8 @@ APP makes the change in `libmind/src/window.rs` under this number. KRN reviews t
     - At 150 %, the click on the grid's pixel 78,132 named the content's pixel 44,56.
     - In each case the marker's white showed at that pixel on the screen.
   - At c5984ecd0 the whole suite passed again, 22 checks.
-  - **Left:** the aarch64 builds, and KRN's review.
+  - **aarch64:** `ARCH=aarch64 ./02_build.sh` built the whole image at 1dcbd4fd6 (the code of c5984ecd0), `wm` and `pixwin` included, with no warning. The host tests are the same on both.
+  - **Left:** KRN's review (asked on `internal-dev-messages`, `KRN/2026-12-16T1158Z-APP-205-krn-0394-ready-for-your-review.md`), and an aarch64 run of the wm suite if KRN asks for one.
 
 ## Related
 

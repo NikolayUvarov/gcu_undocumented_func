@@ -5,6 +5,7 @@
 //! fish's first person in turn (`showcase`, 000-APP-0172). After ASCII Lab's clownfish (THIRD_PARTY.md). Fixed point and fixed steps of 50 ms:
 //! the same seed and the same steps give the same scene, whenever the frames come. No system calls:
 //! tests/aquarium_host.rs. The fish's intelligence is a setting of its own, off by default (brain.rs, 000-APP-0174).
+pub mod apart;
 pub mod brain;
 pub mod draw;
 mod optics;

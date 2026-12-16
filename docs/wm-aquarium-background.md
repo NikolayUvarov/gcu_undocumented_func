@@ -55,6 +55,18 @@ transport are not runtime prerequisites for this background.
   schooling fish and a flatter reef fish. They differ in silhouette and fin
   movement as well as color and size. Their appearance is stylized, not a
   biological simulation claim. Avoid obvious synchronized swimming cycles.
+- Fish keep clear of one another (requested 2026-12-13, 000-APP-0191). Each
+  body is a few points along its spine, the moray's five along its bend, with
+  a radius that holds its body and fins.
+  - **Steering.** Neighbours steer apart by the nearest points of their
+    bodies; two meeting head on each turn to their own side.
+  - **Pushing.** A contact left after the step is pushed apart in at most two
+    passes, never past the sand or the water's top.
+  - **Placing.** A fish joining the reef where another is goes aside to a
+    clear place.
+  - **Kept as before.** The clearance is in three dimensions, so fish at other
+    depths still pass in front of one another on the screen. A fish still
+    reaches its food. The scene stays the same for the same seed.
 - Controls: motion mode, camera speed, population density, brightness/contrast,
   frame-rate cap, animation pause and a seed for repeatable diagnostics.
   Normal starts may choose a new seed and report it in diagnostic output.

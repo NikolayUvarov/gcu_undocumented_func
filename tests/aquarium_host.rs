@@ -2056,3 +2056,149 @@ fn the_shrimp_eaten_are_counted_at_the_top_right_from_the_first_and_again_from_n
     assert!(a.configure(s));
     assert_eq!(a.caught(), 0, "on again, from none");
 }
+
+// 000-APP-0191: the fish keep clear of one another.
+use aquarium::apart::{nearest, PUSH};
+
+// The pairs of fish whose bodies overlap, and the least room between two of them (units).
+fn overlaps(fish: &[Fish]) -> (usize, F) {
+    let bodies: Vec<_> = fish.iter().map(|f| f.body()).collect();
+    let (mut n, mut least) = (0, F::MAX);
+    for i in 0..bodies.len() {
+        for j in i + 1..bodies.len() {
+            let room = nearest(&bodies[i], &bodies[j]).0 - bodies[i].r - bodies[j].r;
+            least = least.min(room);
+            if room < 0 { n += 1; }
+        }
+    }
+    (n, least)
+}
+
+// Each fish of `after` that was in `before` turned and moved within its bounds in the step, its place taken back by
+// `back` along z where the window moved: at most 0.3 turns a second, and its fastest swim (3 lengths a second at the
+// quickest pace) and the two pushes apart.
+fn within_bounds(before: &[(u64, V3, F)], after: &[Fish], back: F, what: &str) {
+    for f in after {
+        let Some(&(_, pos, yaw)) = before.iter().find(|b| b.0 == f.id) else { continue };
+        let moved = V3::new(f.pos.x, f.pos.y, f.pos.z + back).sub(pos).len();
+        let most = mul(mul(q!(3.0), mul(f.length, q!(1.6))), q!(0.05)) + 2 * PUSH + q!(0.002);
+        assert!(moved <= most, "{}: fish {} moved {} in a step, at most {}", what, f.id, moved as f64 / 65536.0, most as f64 / 65536.0);
+        assert!(turn_to(yaw, f.yaw).abs() <= mul(q!(0.3), q!(0.05)) + 4, "{}: fish {} turned {} in a step", what, f.id, turn_to(yaw, f.yaw));
+    }
+}
+
+// A step of `w`, checked: within the bounds, and no two bodies overlapping after it. The least room.
+fn step_clear(w: &mut World, what: &str) -> F {
+    let before: Vec<(u64, V3, F)> = w.fish.iter().map(|f| (f.id, f.pos, f.yaw)).collect();
+    let origin = w.origin;
+    w.step();
+    within_bounds(&before, &w.fish, ((w.origin - origin) * SEG as i64) as F, what);
+    let (n, least) = overlaps(&w.fish);
+    assert_eq!(n, 0, "{}: {} pairs overlap, the least room {}", what, n, least as f64 / 65536.0);
+    least
+}
+
+#[test]
+fn no_two_fish_overlap_at_the_largest_population_in_any_motion() {
+    // The most fish (Fish at 5), each motion, several seeds; the camera's fish in fish-eye among them.
+    for motion in [Motion::Aquarium, Motion::Travel, Motion::FishEye] {
+        for seed in [1u64, 7, 733] {
+            let mut w = World::new(seed, motion, 5, 5).unwrap();
+            let (mut most, mut least) = (0, F::MAX);
+            for k in 0..1500 {
+                least = least.min(step_clear(&mut w, &format!("{:?} seed {} step {}", motion, seed, k)));
+                most = most.max(w.fish.len());
+            }
+            assert!(most >= 12, "{:?} seed {}: {} fish at most", motion, seed, most);
+            assert!(least >= 0);
+        }
+    }
+}
+
+#[test]
+fn no_two_fish_overlap_while_the_model_steers_them() {
+    // The intelligence on: the model's wishes are bent away from the bodies near too.
+    for seed in [7u32, 733] {
+        let s = Settings { intelligence: true, density: 5, seed: Some(seed), ..settings(Motion::Aquarium) };
+        let mut a = Aquarium::new(s, seed, 160, 48).unwrap();
+        for k in 0..600 {
+            let before: Vec<(u64, V3, F)> = a.world().fish.iter().map(|f| (f.id, f.pos, f.yaw)).collect();
+            let origin = a.world().origin;
+            a.advance(STEP_MS);
+            let w = a.world();
+            within_bounds(&before, &w.fish, ((w.origin - origin) * SEG as i64) as F, &format!("seed {} step {}", seed, k));
+            assert_eq!(overlaps(&w.fish).0, 0, "seed {} step {}", seed, k);
+        }
+    }
+}
+
+#[test]
+fn a_dense_school_all_aiming_at_one_place_keeps_clear() {
+    // Seven followers whose places beside the leader are all the leader's own: they crowd it and one another.
+    for seed in [3u64, 11] {
+        let mut w = World::new(seed, Motion::Aquarium, 5, 5).unwrap();
+        w.fish.clear();
+        // in front of the camera, where the reef keeps its fish
+        let at = V3::new(w.eye.at.x, q!(-0.3), w.eye.at.z + q!(4.0));
+        w.fish.push(Fish::new(1000, Design::Chromis, q!(0.3), Role::Wander, at, ONE / 4, Rng::new(seed)));
+        for k in 1..8u64 {
+            let ring = V3::new(mul(q!(0.7), cos(k as F * ONE / 7)), q!(0.1) * (k as F % 3 - 1), mul(q!(0.7), sin(k as F * ONE / 7)));
+            w.fish.push(Fish::new(1000 + k, Design::Chromis, q!(0.28), Role::Follow { leader: 1000, offset: V3::default() }, at.add(ring), ONE / 4, Rng::new(seed + k)));
+        }
+        assert_eq!(overlaps(&w.fish).0, 0, "placed clear");
+        let mut least = F::MAX;
+        for k in 0..600 { least = least.min(step_clear(&mut w, &format!("seed {} school step {}", seed, k))); }
+        // they crowd it, near
+        let leader = w.fish.iter().find(|f| f.id == 1000).map(|f| f.pos).unwrap();
+        let school: Vec<F> = w.fish.iter().filter(|f| (1001..1008).contains(&f.id)).map(|f| f.pos.sub(leader).len()).collect();
+        assert!(school.len() == 7 && school.iter().all(|&d| d < q!(1.5)), "seed {}: the school kept together: {:?}", seed, school.iter().map(|&d| d as f64 / 65536.0).collect::<Vec<_>>());
+        assert!(least < q!(0.1), "seed {}: they came close, {}", seed, least as f64 / 65536.0);
+    }
+}
+
+#[test]
+fn hungry_fish_feeding_at_once_keep_clear_and_still_eat() {
+    for seed in [5u64, 99] {
+        let mut w = World::new(seed, Motion::Aquarium, 5, 5).unwrap();
+        for k in 0..2400 {
+            if k % 200 == 0 { for f in w.fish.iter_mut() { f.hunger = ONE; } }
+            step_clear(&mut w, &format!("seed {} feeding step {}", seed, k));
+        }
+        assert!(w.eaten >= 3, "seed {}: {} eaten", seed, w.eaten);
+    }
+}
+
+#[test]
+fn two_fish_meeting_head_on_near_the_side_turn_each_to_its_own_side_and_pass() {
+    for seed in [2u64, 8, 21] {
+        let mut w = World::new(seed, Motion::Aquarium, 1, 5).unwrap();
+        w.fish.clear();
+        // across the view, a little aside of the camera's line
+        let (x, y, z) = (w.eye.at.x + q!(3.0), q!(-0.4), w.eye.at.z + q!(2.0));
+        let mut a = Fish::new(2001, Design::Tang, q!(0.55), Role::Wander, V3::new(x, y, z), ONE / 4, Rng::new(seed));
+        let mut b = Fish::new(2002, Design::Unicorn, q!(0.6), Role::Wander, V3::new(x, y, z + q!(3.0)), 3 * ONE / 4, Rng::new(seed + 1));
+        (a.target, b.target) = (V3::new(x, y, z + q!(6.0)), V3::new(x, y, z - q!(3.0)));
+        (a.timer, b.timer, a.cruise, b.cruise) = (q!(60.0), q!(60.0), q!(0.9), q!(0.9));
+        w.fish.extend([a, b]);
+        let mut sides = (0, 0);
+        for k in 0..300 {
+            step_clear(&mut w, &format!("seed {} head on step {}", seed, k));
+            let (a, b) = (&w.fish[0], &w.fish[1]);
+            if (a.pos.z - b.pos.z).abs() < q!(0.3) { sides = (a.pos.x - x, b.pos.x - x); }
+            if a.pos.z > b.pos.z + q!(1.0) { break; }
+        }
+        let (a, b) = (&w.fish[0], &w.fish[1]);
+        assert!(a.pos.z > b.pos.z + q!(1.0), "seed {}: they passed ({:?}, {:?})", seed, a.pos, b.pos);
+        // both to their own right or both to their left, as their identities choose: on either side of the line
+        assert!(sides.0 != 0 && sides.1 != 0 && (sides.0 > 0) != (sides.1 > 0), "seed {}: apart as they met: {:?}", seed, sides);
+    }
+}
+
+#[test]
+fn keeping_clear_gives_the_same_steps_for_the_same_seed() {
+    for motion in [Motion::Aquarium, Motion::Travel] {
+        let mut a = World::new(733, motion, 5, 5).unwrap();
+        let mut b = World::new(733, motion, 5, 5).unwrap();
+        for _ in 0..800 { a.step(); b.step(); assert_eq!(a.digest(), b.digest()); }
+    }
+}
