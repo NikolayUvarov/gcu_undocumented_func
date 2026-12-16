@@ -143,6 +143,28 @@ Four 10 s clips of camera 1 (the same `camera -r 10 -t 10`, 640x480 YUY2 scaled 
   Not shown yet.
 - Next: per-read timing and queue depth in `video_gw` (DRV, this delegation). Nothing to send to APP yet.
 
+## Where the stick's frames go: gaps between pumps, and the loop timed (2026-12-16)
+
+`video_gw`'s own stream lines, from the four clips in the table above:
+
+| Clip | Pumps in 10 s | The longest gap between two | Lost |
+|---|---|---|---|
+| 3rd bench boot, 1080p | 685 | 39 ms | 0 dropped, 1 broken |
+| display boot, 720p crop | 514 | 129 ms | 120 dropped, 18 broken |
+| EDID boot, 1080p | 358 | 127 ms | 1061 dropped, 40 broken |
+| EDID boot, 720p scaled | 696 | 120 ms | 251 dropped, 10 broken |
+
+- At 640x480 YUY2, setting 3, the stream runs at about 24 KiB a millisecond, so the 64-frame isochronous ring holds
+  about 64 ms.
+- Whenever `video_gw` went more than about 64 ms without a pump, the ring fell behind and its queue overflowed.
+- The clean clip's longest gap was 39 ms; the losing clips' were 120–129 ms.
+- What held `video_gw` for over 100 ms is not known. The candidates: the compositor's mark call, a read's answer (the
+  frame's copy into the reader's buffer), a request's handling, or the scheduler.
+
+The gateway's loop is now timed by phase (the mark, the pumps, the waiting reads, the receive's wait, a request), and
+each stream's end says its longest turn in each and the most one pump took from `usb_host`'s queue. No boot is spent on
+it alone: the next board boot with a clip says where the gap comes from. Host tests `video_gw` 12, `uvc` 22, `video` 8.
+
 ## Plan
 
 1. **Trial 17.** `autorun.msh` takes one still and 10 s of video from camera 0 with the shared `camera` program. The
