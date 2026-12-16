@@ -91,8 +91,9 @@ Made on `claude/104000-KRN-0359-unred-boot-service`, on `main` f8084ebd517a with
 - **Runs in QEMU x86_64, in the kernel session's container,** on this branch with PRX-0005's branch merged (not committed here):
   - host tests `boot_abi`, `services` and `runtime` pass;
   - `--suites proxy,proxyservice` pass;
-  - `--suites normal,net` pass, with `proxy_check` inside `net`.
-- **Not run yet:** aarch64 on this merge, and the `modes` suite. Both run before the landing request.
+  - `--suites normal,net` pass, with `proxy_check` inside `net`;
+  - `--suites modes` passes, with `proxy_service_check` inside it.
+- **aarch64 (QEMU virt, the same container and tree):** the build passes, and `--suites proxy,proxyservice` pass.
 
 ## Related
 
