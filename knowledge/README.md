@@ -28,6 +28,7 @@ What the project has learned: verified findings about the code, the hardware and
 | [11-hdmi-self-view-loop.md](11-hdmi-self-view-loop.md) | A board judging its own HDMI output through a USB capture stick on its own USB: the loop, what it showed on the A733, its traps |
 | [12-wlanfm-host-supplicant.md](12-wlanfm-host-supplicant.md) | wlanfm 1.1: FullMAC radios whose host driver runs the WPA2 exchange (AIC8800D80, WCN3990), shared design, differences, NET's open questions |
 | [16-effector-direct-lan.md](16-effector-direct-lan.md) | Effector's single-use LAN access (direct_v1): how an endpoint offers it, the A733 test (exec, 100 MiB put/get with equal hashes), who supports it |
+| [19-the-gates-host-tests-group-and-a-silent-gate.md](19-the-gates-host-tests-group-and-a-silent-gate.md) | The gate's `host tests` group grew past its 3300 s limit with no test failing (r240 to r244b), and 000-KRN-0405's split; a gate silent after a container restart, its polls failing unsaid (r244), and 000-KRN-0402 |
 | [20-effector485-line-speed.md](20-effector485-line-speed.md) | The effector485 cable's speed on two CH340 RS-485 converters: the raw line per rate (the chip's gaps, the damaged first byte, the losses at 2 Mbit/s), MIND Link per rate × frame size × pause, the 4.3 ms per exchange, what a faster converter must be, proposals (a preamble byte, a window) |
 
 A new topic file takes the next number and gets a row here in the same commit.
