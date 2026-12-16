@@ -23,6 +23,7 @@ What the project has learned: verified findings about the code, the hardware and
 | [06-apple-security-lessons.md](06-apple-security-lessons.md) | Apple's platform security mechanisms, their equivalents on Intel, AMD and ARM, what MIND Core has, and what it could take (proposals, in priority order) |
 | [07-sha-256-and-random-number-instructions.md](07-sha-256-and-random-number-instructions.md) | SHA-256 and random-number instructions on x86-64 and AArch64: how MIND Core detects them, which QEMU 8.2.2 models offer them, speed natively and under TCG, what was not observed on boards |
 | [08-qemu-under-tcg-as-a-storage-bench.md](08-qemu-under-tcg-as-a-storage-bench.md) | What the store's figures from QEMU under TCG mean, and a negative result: a check that read an ended program's log failed under load (round r243d) |
+| [09-checking-recordings-in-qemu.md](09-checking-recordings-in-qemu.md) | A recording's sound and pictures checked in QEMU: QEMU's audio back ends, ALSA's `file` plugin as a microphone that gives a test tone, what the host can measure of the tone, and what FFmpeg reads of `camera`'s files (205-APP-0196) |
 
 A new topic file takes the next number and gets a row here in the same commit.
 
