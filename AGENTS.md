@@ -107,7 +107,9 @@ The tracks — codes, ranges, directories, owners, branches, statuses and starti
    If only part is done, the issue stays open with a progress section. If the remainder is large, split it into a new issue.
 8. **Push your branch, then post a landing request** (section 4).
 9. **Clean up local builds and worktrees** (maintainer's decision, 2026-12-16).
-   - Keep at most the three most recent build versions per target, counting the deployed build and its rollback within that limit. After each build remove superseded local images, release bundles and duplicate staging directories. Share caches where practical.
+   - Keep at most the three most recent build versions per target, counting the deployed build and its rollback within that limit. Remove superseded images and release bundles. Keep only what an open task, deployment or recovery still needs.
+   - Delete intermediate build outputs and staging directories immediately after packaging. Keep the verified package and the evidence needed to reproduce it.
+   - On LEG9 check free space on Windows `C:` (from WSL, `df -h /mnt/c`) before starting any build. Do not start a build with less than 12 GB free. Coordinate across sessions so that at most one AArch64 build runs on LEG9 at a time.
    - At the end of a task remove your unused worktrees with `git worktree remove` and delete their obsolete output directories, including those under `~/mind-wt`. Verify the space reclaimed.
    - Check for active processes, uncommitted, untracked and ignored files, and commits without a surviving ref before deletion. Preserve unique work, keys, firmware, recovery data and test evidence. Never force removal or delete another agent's work.
 
