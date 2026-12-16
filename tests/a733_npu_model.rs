@@ -29,7 +29,7 @@ fn known() -> Vec<(Vec<u8>, Vec<u8>)> {
         let w: Vec<u8> = (0..n).map(|i| first::shape_weight(i, i / (n / s.out_ch as usize))).collect();
         let b: Vec<i32> = (0..s.out_ch as usize).map(first::shape_bias).collect();
         let q = first::shape_quant(l);
-        let user = job::Conv { width: s.side, height: s.side, in_ch: s.in_ch, out_ch: s.out_ch, kernel: s.kernel, pad: s.pad, relu: s.relu, tiling_stride: 1, depthwise: s.depthwise,
+        let user = job::Conv { width: s.side, height: s.side, in_ch: s.in_ch, out_ch: s.out_ch, kernel: s.kernel, pad: s.pad, relu: s.relu, tiling_stride: 1, depthwise: s.depthwise, fc: false,
             input: q[0], weight: q[1], output: q[2], weights: &w, bias: &b };
         let mut lowered = vec![0u8; 4 * n];
         let (mut rw, mut rb) = (vec![0u8; n], vec![0i32; s.out_ch as usize]);
@@ -45,6 +45,16 @@ fn known() -> Vec<(Vec<u8>, Vec<u8>)> {
     let (mut aw, mut ab) = (vec![0u8; 32], vec![0i32; 4]);
     let add = job::lower_add(16, 16, 4, first::SHAPE_QUANT[0], job::Quant { scale: 1.0 / 32.0, zero: 100 }, job::Quant { scale: 1.0 / 16.0, zero: 90 }, &mut aw, &mut ab).unwrap();
     list.push((conv_stream(&add), add.weights.to_vec()));
+    // The fully connected layer and the bands' job.
+    let fw: Vec<u8> = (0..4096).map(|i| first::shape_weight(i, i / 256)).collect();
+    let fb: Vec<i32> = (0..16).map(first::shape_bias).collect();
+    let fc = job::Conv { width: 256, height: 1, in_ch: 1, out_ch: 16, kernel: 1, pad: false, relu: false, tiling_stride: 1, depthwise: false, fc: true,
+        input: first::SHAPE_QUANT[0], weight: first::SHAPE_QUANT[1], output: first::SHAPE_QUANT[2], weights: &fw, bias: &fb };
+    list.push((conv_stream(&fc), fw.clone()));
+    let bw: Vec<u8> = (0..2304).map(|i| first::shape_weight(i, i / 144)).collect();
+    let band = job::Conv { width: 50, height: 10, in_ch: 16, out_ch: 16, kernel: 3, pad: false, relu: false, tiling_stride: 1, depthwise: false, fc: false,
+        input: first::SHAPE_QUANT[0], weight: first::SHAPE_QUANT[1], output: first::SHAPE_QUANT[2], weights: &bw, bias: &fb };
+    list.push((conv_stream(&band), bw.clone()));
     let probe = [2u8, 0, 0, 2];
     let q = [job::Quant { scale: 1.0, zero: 0 }, job::Quant { scale: 0.5, zero: 0 }, job::Quant { scale: 1.0, zero: 0 }];
     list.push((conv_stream(&job::Conv::pointwise(16, 16, 2, 2, q, &probe, &[0, 0])), probe.to_vec()));
@@ -77,9 +87,13 @@ impl Exec {
         let d: [u32; job::DESCRIPTOR_WORDS] = std::array::from_fn(|i| self.word(descriptor + 4 * i as u64));
         let (coef, input, output) = (((d[5] & 0x3ff_ffff) as u64) << 6, d[6] as u64, d[7] as u64);
         // The model cannot decode the stream: it finds the job whose stream it is.
-        let (s, weights) = self.known.iter().find(|(s, _)| s.iter().enumerate().all(|(i, &b)| self.byte(coef + i as u64) == b)).expect("a job the model knows").clone();
+        // Its weights' part, that is: the bias words at its end may be a probe's own.
+        let biases = 4 * (d[4] & 0x3fff) as usize;
+        let (s, weights) = self.known.iter().find(|(s, _)| s.len() > biases && s[..s.len() - biases].iter().enumerate().all(|(i, &b)| self.byte(coef + i as u64) == b))
+            .expect("a job the model knows").clone();
         let field = |w: usize, shift: u32, width: u32| ((d[w] >> shift) & ((1u32 << width) - 1)) as i64;
-        let (k, nz, out_ch) = (field(0, 2, 4), field(0, 6, 14), field(4, 0, 14));
+        // The kernel's width (word 0) and height (word 8): square but for a fully connected job's view.
+        let (k, kyn, nz, out_ch) = (field(0, 2, 4), field(8, 12, 4), field(0, 6, 14), field(4, 0, 14));
         let (w, h, ow, oh) = (field(1, 6, 13), field(1, 19, 13), field(3, 6, 13), field(3, 19, 13));
         let pad = if field(4, 16, 1) == 1 { 8 - field(2, 0, 3) } else { 0 };
         let (relu, border, depthwise) = (field(2, 24, 1) == 1, field(15, 2, 16), field(22, 17, 1) == 1);
@@ -93,12 +107,12 @@ impl Exec {
         let out_at = |x: u64, y: u64, c: u64| match self.kind { Kind::Mesa => output + x + ox * y + ox * oy * c, Kind::Bytes => output + x + ox * y + oy * c };
         for oc in 0..out_ch { for y in 0..oh { for x in 0..ow {
             let mut acc = bias[oc as usize];
-            for z in 0..kz { for ky in 0..k { for kx in 0..k {
+            for z in 0..kz { for ky in 0..kyn { for kx in 0..k {
                 let (sy, sx) = (y + ky - pad, x + kx - pad);
                 let zc = if depthwise { oc } else { z };
                 let v = if sy >= 0 && sx >= 0 && sy < h && sx < w { self.byte(in_at(sx as u64, sy as u64, zc as u64)) as i64 } else { border };
-                let (a, b) = if self.transpose_kernel { (kx, ky) } else { (ky, kx) };
-                acc += (weights[(((oc * kz + z) * k + a) * k + b) as usize] as i64 - wz) * (v - 128);
+                let (a, b) = if self.transpose_kernel && k == kyn { (kx, ky) } else { (ky, kx) };
+                acc += (weights[(((oc * kz + z) * kyn + a) * k + b) as usize] as i64 - wz) * (v - 128);
             } } }
             // This core rounds a half step to even (the seventh board run).
             let mut q = job::round_half_even(acc as f64 * scale) + oz as f64;

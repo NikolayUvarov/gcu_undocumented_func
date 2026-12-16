@@ -82,8 +82,20 @@ fn serve(npu: &mut Npu, pool: *mut u8, len: usize, base: u64, client: Option<u64
     let mut service = serve::Service::new(npu, client);
     mind::println!("[A733_NPU] SERVING mind:npu 1.0 TO BADGE {:?}: {}", client, if service.status().0 == first::IDENTITY.map(|(_, v)| v) { "READY" } else { "NOT THIS NPU" });
     let mut out = [0u8; serve::MAX_TENSOR];
+    let (mut failures, mut logged_first) = (0u32, false);
     loop {
-        let Ok(request) = Endpoint::SERVICE.recv(RECEIVED_CAP) else { continue };
+        // The eighth run's client got `Peer` before any request was decoded: each failed receive is logged (the first
+        // eight), then the loop waits a moment, so a failing endpoint cannot spin.
+        let request = match Endpoint::SERVICE.recv(RECEIVED_CAP) {
+            Ok(r) => r,
+            Err(e) => {
+                failures += 1;
+                if failures <= 8 { mind::println!("[A733_NPU] RECEIVE {} FAILED: {:?}", failures, e); }
+                let _ = mind::time::sleep(10);
+                continue;
+            }
+        };
+        if !logged_first { logged_first = true; mind::println!("[A733_NPU] FIRST REQUEST: PID {} BADGE {} CALL {} CAPABILITY {}", request.sender, request.badge, request.is_call, request.cap_received); }
         if request.irq.is_some() { if let Some(i) = &npu.irq { let _ = i.ack(); } continue; }
         // The seventh board run's client got an error from its first call when the service began to serve: each refused
         // request and each reply that fails is logged, to find which.

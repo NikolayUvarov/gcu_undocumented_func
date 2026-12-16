@@ -16,7 +16,7 @@ const POOL: usize = 0x5000;
 // The same core as Mesa reads the y strides (rows per plane): the golden bytes are Mesa's own.
 const MESA_A733: job::Core = job::Core { y_strides_in_bytes: false, ..A733 };
 fn golden_conv() -> Conv<'static> {
-    Conv { width: 32, height: 32, in_ch: 3, out_ch: 3, kernel: 1, pad: false, relu: false, tiling_stride: 1, depthwise: false, weights: &WEIGHTS, bias: &BIAS,
+    Conv { width: 32, height: 32, in_ch: 3, out_ch: 3, kernel: 1, pad: false, relu: false, tiling_stride: 1, depthwise: false, fc: false, weights: &WEIGHTS, bias: &BIAS,
         input: Quant { scale: f32::from_bits(0x3bd18ead), zero: 177 }, weight: Quant { scale: f32::from_bits(0x3bb281c0), zero: 53 },
         output: Quant { scale: f32::from_bits(0x3cc08893), zero: 29 } }
 }
@@ -203,10 +203,27 @@ fn shape_weights(ic: u32, oc: u32, k: u32) -> Vec<u8> {
 #[test]
 fn the_shapes_encode_as_mesas_bytes() {
     let g = goldens();
-    assert_eq!(g.len(), SHAPES.len() + 1, "the shapes, then the addition");
+    assert_eq!(g.len(), SHAPES.len() + 2, "the shapes, then the addition and the fully connected layer");
     assert!(g.iter().any(|x| x.requantized.is_some()));
+    // The fully connected layer: 256 inputs to 16 outputs (main.c's `fully_connected`).
+    let fc = g.last().unwrap();
+    assert_eq!(fc.name, "fc-256-16");
+    let fw: Vec<u8> = (0..256 * 16).map(|i| ((i * 29 + (i / 256) * 7 + 3) % 251) as u8).collect();
+    let fb: Vec<i32> = (0..16).map(|o| o * 100 - 700).collect();
+    let c = Conv { width: 256, height: 1, in_ch: 1, out_ch: 16, kernel: 1, pad: false, relu: false, tiling_stride: 1, depthwise: false, fc: true,
+        input: SHAPE_QUANT[0], weight: SHAPE_QUANT[1], output: SHAPE_QUANT[2], weights: &fw, bias: &fb };
+    assert_eq!(vec![c.width, c.in_ch, c.width, c.out_width(), c.out_ch], fc.lowered);
+    assert_eq!(c.weights, &fc.weights[..]);
+    let (tx, ty, sb) = job::tiling(&A733, &c);
+    assert_eq!(vec![tx, ty, sb], fc.tiling);
+    let mut coef = vec![0u8; job::coefficient_room(&A733, &c)];
+    let cache = job::coefficients(&A733, &c, &mut coef).unwrap();
+    assert_eq!(&coef[..cache], &fc.coefficients[..]);
+    let at = job::Addresses { descriptor: 0x4000_1000, coefficients: 0x4000_2000, input: 0x4000_3000, output: 0x4000_4000 };
+    let d: Vec<u8> = job::descriptor(&MESA_A733, &c, &at, cache as u32).unwrap().iter().flat_map(|w| w.to_le_bytes()).collect();
+    assert_eq!(d, fc.descriptor, "the fully connected descriptor");
     // The addition: Mesa's plain form over 15x15x4 inputs (main.c's `addition`).
-    let add = g.last().unwrap();
+    let add = &g[g.len() - 2];
     assert_eq!(add.name, "add-15x15x4");
     let q = |scale: f32, zero: u8| Quant { scale, zero };
     let (mut aw, mut ab) = (vec![0u8; 32], vec![0i32; 4]);
@@ -229,7 +246,7 @@ fn the_shapes_encode_as_mesas_bytes() {
             (0..oc * k * k).map(|j| { let (o, yx) = (j / (k * k), j % (k * k)); let n = yx * oc + o; ((n * 29 + o * 7 + 3) % 251) as u8 }).collect()
         } else { shape_weights(ic, oc, k) };
         let bias: Vec<i32> = (0..oc as i32).map(|o| o * 100 - 700).collect();
-        let user = Conv { width: side, height: side, in_ch: ic, out_ch: oc, kernel: k, pad, relu, tiling_stride: 1, depthwise,
+        let user = Conv { width: side, height: side, in_ch: ic, out_ch: oc, kernel: k, pad, relu, tiling_stride: 1, depthwise, fc: false,
             input: SHAPE_QUANT[0], weight: SHAPE_QUANT[1], output: SHAPE_QUANT[2], weights: &weights, bias: &bias };
         let mut lowered_weights = vec![0u8; 4 * weights.len()];
         let (mut rq_weights, mut rq_bias) = (vec![0u8; weights.len()], vec![0i32; oc as usize]);
@@ -266,7 +283,7 @@ fn several_jobs_share_one_submit_and_the_stride_two_input_is_reshuffled() {
     let w1 = shape_weights(3, 16, 3);
     let w2 = shape_weights(16, 16, 1);
     let bias: Vec<i32> = (0..16).map(|o| o * 100 - 700).collect();
-    let l1 = Conv { width: 16, height: 16, in_ch: 3, out_ch: 16, kernel: 3, pad: true, relu: true, tiling_stride: 1, depthwise: false,
+    let l1 = Conv { width: 16, height: 16, in_ch: 3, out_ch: 16, kernel: 3, pad: true, relu: true, tiling_stride: 1, depthwise: false, fc: false,
         input: SHAPE_QUANT[0], weight: SHAPE_QUANT[1], output: SHAPE_QUANT[2], weights: &w1, bias: &bias };
     let l2 = Conv::pointwise(16, 16, 16, 16, [SHAPE_QUANT[2], SHAPE_QUANT[1], SHAPE_QUANT[2]], &w2, &bias);
     let ops = [job::Op { conv: l1, layout: job::Layout { descriptor: 0x1000, coefficients: 0x2000, input: 0x6000, output: 0x8000 } },
@@ -291,7 +308,7 @@ fn several_jobs_share_one_submit_and_the_stride_two_input_is_reshuffled() {
     // A stride-2 3x3 "same" convolution: the reshuffled input times the lowered weights equals the strided convolution.
     let w = shape_weights(3, 4, 3);
     let b4 = [0i32; 4];
-    let user = Conv { width: 8, height: 8, in_ch: 3, out_ch: 4, kernel: 3, pad: true, relu: false, tiling_stride: 1, depthwise: false,
+    let user = Conv { width: 8, height: 8, in_ch: 3, out_ch: 4, kernel: 3, pad: true, relu: false, tiling_stride: 1, depthwise: false, fc: false,
         input: SHAPE_QUANT[0], weight: SHAPE_QUANT[1], output: SHAPE_QUANT[2], weights: &w, bias: &b4 };
     let mut lw = vec![0u8; 4 * w.len()];
     let low = job::lower_stride2(&user, &mut lw).unwrap();
