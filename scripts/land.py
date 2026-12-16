@@ -40,6 +40,7 @@ ANSWER = re.compile(r"^\*\*(Landed|Returned|Superseded):\*\*\s+`?([^`\s]+\.md)`?
 WITHDRAWN = re.compile(r"\*\*Withdraws:\*\*\s+`?(?:LANDING/)?([^`\s]+\.md)`?")
 SUMMARY = re.compile(r"^(PASS|FAIL)\s+(\d+)s\s+(.+?)\s*$", re.M)
 GROUP_LIMIT = 3300  # a group's own limit, inside Effector's 3500 s, so that one that hangs still leaves its logs (000-KRN-0210)
+BUILDS_WAIT = 3600  # s a lane waits for the other lanes of its machine to build before its suites (000-KRN-0397)
 
 
 def bounded(command, limit, group, mark):
@@ -450,6 +451,13 @@ def simulate(lanes, queue, seconds):
     """{lane: [group]} and the minutes until the last ends, as a pool would run `queue` if every estimate held."""
     queue, free = list(queue), {lane: 0.0 for lane in lanes}
     ready, taken = {lane: set() for lane in lanes}, {lane: [] for lane in lanes}
+    # The lanes of one machine build every image they may read before either's suites (000-KRN-0397).
+    for machine in {lane.split("-")[0] for lane in lanes}:
+        shared = [lane for lane in lanes if lane.split("-")[0] == machine]
+        if len(shared) > 1:
+            archs = {BUILT_BY[part] for part, _ in queue if part in POOL_PARTS[machine]}
+            for lane in shared:
+                ready[lane] = set(archs); free[lane] = max(sum(build_seconds(l, a) for a in archs) for l in shared)
     while queue:
         lane = min((l for l in lanes if pick(queue, l, ready[l], seconds)), key=lambda l: (free[l], lanes.index(l)), default=None)
         if lane is None:
@@ -590,6 +598,8 @@ class Gate:
         self.commit, self.tag, self.effector, self.out = commit, tag, effector, out
         self.results, self.lock, self.trees = [], threading.Lock(), set()
         self.exact = exact  # the tree's ci_local.sh takes `--group =NAME` for that group alone
+        # {machine: its pool lanes still building first} and the condition they wait on (000-KRN-0397).
+        self.building, self.built = {}, threading.Condition(self.lock)
 
     def lane(self, name):
         machine, _, n = name.partition("-")
@@ -698,6 +708,10 @@ class Gate:
         order: their operations' keys match, and Effector answers with the results it holds."""
         taken = json.loads(taken_path.read_text()) if taken_path.exists() else {}
         queue = [e for e in queue if not any(e[1] in groups for groups in taken.values())]
+        for machine in {lane.split("-")[0] for lane in lanes}:
+            shared = [lane for lane in lanes if lane.split("-")[0] == machine]
+            if len(shared) > 1:
+                self.building[machine] = set(shared)
         threads = [threading.Thread(target=self.pool_lane, args=(lane, queue, part_of, seconds, taken, taken_path)) for lane in lanes]
         for thread in threads: thread.start()
         for thread in threads: thread.join()
@@ -705,11 +719,43 @@ class Gate:
             self.results.append({"group": group, "state": "ERROR", "seconds": 0, "lane": "-"})
             self.log(f"not run, no lane took it: {group}")
 
+    def build(self, name, arch, part_of, ready, broken, n):
+        """Builds `arch`'s image on lane `name` unless it is built or failed there; the lane's next group number."""
+        if arch in ready or arch in broken:
+            return n
+        for _, build in builds_for({arch}, part_of):
+            rows = self.group(name, part_of[build], build, n); n += 1
+            if any(state != "PASS" for state, _, _ in rows):
+                broken.add(arch)
+                return n
+        ready.add(arch)
+        return n
+
+    def built_first(self, name, wait):
+        """Lane `name` has built what it builds first, or has no tree; with `wait`, it waits until its machine's other
+        lanes have too (BUILDS_WAIT at most)."""
+        machine = name.split("-")[0]
+        with self.built:
+            self.building.get(machine, set()).discard(name)
+            self.built.notify_all()
+            if wait and not self.built.wait_for(lambda: not self.building.get(machine), timeout=BUILDS_WAIT):
+                self.log(f"{name}: starts its groups while {', '.join(sorted(self.building[machine]))} still build")
+
     def pool_lane(self, name, queue, part_of, seconds, taken, taken_path):
+        machine = name.split("-")[0]
         if name not in self.trees and not self.tree(name):
+            self.built_first(name, wait=False)
             return  # its groups stay in the queue for the others
-        builds = {b: arch for arch, names in BUILDS.items() for b in names}
         mine, ready, broken, n = list(taken.get(name, [])), set(), set(), 1
+        if machine in self.building:
+            # A machine with two lanes: each builds every image it may read first, and none runs a suite there until the
+            # other has built too, so that no build runs beside the other lane's QEMU (000-KRN-0397, rounds 243d and 243e).
+            with self.lock:
+                parts = {part for part, _ in queue if part in POOL_PARTS[machine]} | {part_of[group] for group in mine}
+            for arch in ("x86", "aarch64"):
+                if any(BUILT_BY[part] == arch for part in parts):
+                    n = self.build(name, arch, part_of, ready, broken, n)
+            self.built_first(name, wait=True)
         while True:
             if mine:
                 group = mine.pop(0)
@@ -724,14 +770,7 @@ class Gate:
                     taken.setdefault(name, []).append(group)
                     taken_path.write_text(json.dumps(taken, indent=1))
             arch = BUILT_BY[part]
-            if arch not in ready and arch not in broken:
-                for _, build in builds_for({part}, part_of):
-                    rows = self.group(name, part_of[build], build, n); n += 1
-                    if any(state != "PASS" for state, _, _ in rows):
-                        broken.add(arch)
-                        break
-                else:
-                    ready.add(arch)
+            n = self.build(name, arch, part_of, ready, broken, n)
             if arch in broken:  # its groups here would test the clone's previous image: another lane takes this one
                 with self.lock:
                     taken[name].remove(group)
