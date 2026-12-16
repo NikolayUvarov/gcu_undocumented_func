@@ -1,6 +1,6 @@
 # 100005-MOB-0076 — POCO C40 status on both sides of the front camera
 
-**Type:** phone integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-16) · **Blocked by:** [APP](requests-APP.md#poco-status-beside-the-camera), [KRN](requests-KRN.md#poco-c40-fuel-gauge-access), [PRT](requests-PRT.md#poco-c40-battery-status) for the live battery · **Roadmap:** H / 100005 · **Constitution:** MC-3.3, MC-3.11, MC-12.1, MC-12.3
+**Type:** phone integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-16) · **Blocked by:** [100005-KRN-0408](100005-KRN-0408-the-pocos-fuel-gauge-in-init.md) and [PRT](requests-PRT.md#poco-c40-battery-status) for the live battery, [physical edge checks](100005-MOB-0077-panel-grid.md) · **Roadmap:** H / 100005 · **Constitution:** MC-3.3, MC-3.11, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -41,6 +41,9 @@ Keep the compositor's more conservative 80 pixel top inset pending a
 physical check. Its present radius of 40 is smaller than the vendor's.
 
 ## Related
+
+[100005-KRN-0409](100005-KRN-0409-the-compositors-marks-clear-of-a-rounded-corner.md) tracks compositor marks. Keep the 68 px corner in wm only until KRN clears the marks. APP reviewed the status integration on the host and requested a lighter retry on missing margins after rotation.
+
 
 [POCO desktop](100005-MOB-0071-poco-screen-sleep-and-touch.md),
 [safe areas](100005-APP-0198-the-screens-safe-areas.md),

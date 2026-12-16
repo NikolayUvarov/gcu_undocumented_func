@@ -32,6 +32,7 @@ What the project has learned: verified findings about the code, the hardware and
 | [15-aquarium-fish-keep-clear.md](15-aquarium-fish-keep-clear.md) | Fish that keep clear of one another in `wm`'s aquarium: bodies as segments, steering by the nearest points, a check after the step; the host's and QEMU's figures, what it did not remove, a plan's wrong assumption (000-APP-0191) |
 | [16-effector-direct-lan.md](16-effector-direct-lan.md) | Effector's single-use LAN access (direct_v1): how an endpoint offers it, the A733 test (exec, 100 MiB put/get with equal hashes), who supports it |
 | [17-an-anemones-arm-in-character-cells.md](17-an-anemones-arm-in-character-cells.md) | An anemone's arm drawn in character cells: how ASCII Lab and the maintainer's prototype draw it, the beads `wm` drew up close, a smooth spine and a tube owned by the arm's nearest stretch, what it costs (000-APP-0207) |
+| [19-the-gates-host-tests-group-and-a-silent-gate.md](19-the-gates-host-tests-group-and-a-silent-gate.md) | The gate's `host tests` group grew past its 3300 s limit with no test failing (r240 to r244b), and 000-KRN-0405's split; a gate silent after a container restart, its polls failing unsaid (r244), and 000-KRN-0402 |
 
 A new topic file takes the next number and gets a row here in the same commit.
 
