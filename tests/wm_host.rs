@@ -3565,7 +3565,7 @@ fn a_cell_drawn_a_row_at_a_time_is_the_cell_drawn_a_pixel_at_a_time() {
 
 #[test]
 fn an_inputs_time_to_its_frame_a_minute_at_a_time() {
-    use latency::{Latency, Pass, Samples, Stamps, KEPT, SPAN_NS};
+    use latency::{Latency, Pass, Samples, Stamps, KEPT, LATE_NS, SPAN_NS};
     // Nearest-rank percentiles of 1..=100 ms, and the worst; none without a time (205-APP-0193).
     let mut s = Samples::default();
     assert_eq!(s.percentile(50), None);
@@ -3603,11 +3603,21 @@ fn an_inputs_time_to_its_frame_a_minute_at_a_time() {
     l.add(Pass { waiting: 12_000_000, to_frame: 2_000_000, frame: 9_000_000, events: 9, background: true });
     assert_eq!(l.line(61_000_000_000).unwrap(), "2 PASSES WITH 10 EVENTS, AT MOST 9 IN ONE, IN 60.0 S; MS AS P50/P95/WORST: WAITING AT MOST 0.4/12.0/12.0, \
                                                 TO ITS FRAME 0.1/2.0/2.0, ITS FRAME 0.8/9.0/9.0, IN ALL 1.3/23.0/23.0; 1 WITH A BACKGROUND FRAME IN OR JUST BEFORE THEM, \
-                                                IN ALL 23.0/23.0/23.0");
+                                                IN ALL 23.0/23.0/23.0; NO SLEEP ENDED OVER 10 MS LATE");
+    // A sleep that ended past the time asked by more than LATE_NS counts, with the most past it; one ended early by an
+    // input, or on time, does not.
+    l.slept(30_000_000, 5_000_000);
+    l.slept(30_000_000, 30_000_000 + LATE_NS);
+    assert_eq!(l.late, 0);
+    l.slept(5_000_000, 417_000_000);
+    assert!(l.line(61_000_000_000).unwrap().ends_with("; 1 SLEEP ENDED OVER 10 MS LATE, AT MOST 412.0 MS"));
+    l.slept(30_000_000, 95_500_000);
+    assert_eq!((l.late, l.late_worst), (2, 412_000_000));
+    assert!(l.line(61_000_000_000).unwrap().ends_with("; 2 SLEEPS ENDED OVER 10 MS LATE, AT MOST 412.0 MS"));
     assert_eq!(l.stage(3).seen(), 2);
     let mut l = Latency::new(0);
     l.add(Pass { waiting: 0, to_frame: 0, frame: 1_000_000, events: 3, background: false });
-    assert!(l.line(1_500_000_000).unwrap().ends_with("IN ALL 1.0/1.0/1.0; NONE WITH A BACKGROUND FRAME IN OR JUST BEFORE THEM"));
+    assert!(l.line(1_500_000_000).unwrap().ends_with("IN ALL 1.0/1.0/1.0; NONE WITH A BACKGROUND FRAME IN OR JUST BEFORE THEM; NO SLEEP ENDED OVER 10 MS LATE"));
 }
 
 #[test]
