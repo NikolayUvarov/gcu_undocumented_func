@@ -11,6 +11,9 @@ pub enum Target {
     Empty,
     Window(u32, u64),
     Run,
+    Menu,
+    Launcher,
+    More,
     Settings(usize, usize, usize),
     Other,
 }
@@ -20,6 +23,9 @@ impl Target {
         match &w.mode {
             Mode::Normal => w.desk.focused().map_or(Self::Empty, |win| Self::Window(win.id, win.owner)),
             Mode::Run(_) => Self::Run,
+            Mode::Menu(_) => Self::Menu,
+            Mode::Launcher(_) => Self::Launcher,
+            Mode::More { .. } => Self::More,
             Mode::Settings(s) => Self::Settings(s.page, s.row, s.clock_row),
             _ => Self::Other,
         }
@@ -35,6 +41,8 @@ enum Key {
     Space,
     Back,
     Left,
+    Up,
+    Down,
     Right,
     Enter,
     Esc,
@@ -47,12 +55,14 @@ enum Key {
 impl Key {
     fn label(self) -> &'static str {
         match self {
-            Self::Shift => "↑",
+            Self::Shift => "⇑",
             Self::Change => "RU",
             Self::Symbols => "123",
             Self::Space => "Space",
-            Self::Back => "<-",
+            Self::Back => "BS",
             Self::Left => "←",
+            Self::Up => "↑",
+            Self::Down => "↓",
             Self::Right => "→",
             Self::Enter => "Enter",
             Self::Esc => "Esc",
@@ -73,6 +83,8 @@ impl Key {
             Self::Tab => (KEY_TAB, Some('\t')),
             Self::Esc => (KEY_ESC, Some('\x1b')),
             Self::Left => (KEY_LEFT, None),
+            Self::Up => (KEY_UP, None),
+            Self::Down => (KEY_DOWN, None),
             Self::Right => (KEY_RIGHT, None),
             _ => return None,
         };
@@ -190,8 +202,9 @@ impl Keyboard {
                 visit(Char(c), slot(r, i, n));
             }
         }
-        for (i, key) in [Shift, Change, Symbols, Left, Right, Back].into_iter().enumerate() {
-            visit(key, slot(3, i, 6));
+        let controls = [Shift, Change, Symbols, Left, Up, Down, Right, Back];
+        for (i, key) in controls.into_iter().enumerate() {
+            visit(key, slot(3, i, controls.len()));
         }
         for (i, key) in [Esc, Tab, Space, Enter, Move, Hide].into_iter().enumerate() {
             visit(key, slot(4, i, 6));
@@ -303,8 +316,8 @@ impl Keyboard {
                     Key::Change if self.russian => "EN",
                     Key::Symbols if self.symbols => "ABC",
                     Key::Shift if self.symbols => "#+",
-                    Key::Move if self.above => "↓",
-                    Key::Move => "↑",
+                    Key::Move if self.above => "Base",
+                    Key::Move => "Top",
                     _ => key.label(),
                 };
                 grid.text_max(face.x + face.w.saturating_sub(label.chars().count()) / 2, y, label, face.w, style);
@@ -367,10 +380,78 @@ mod tests {
                             assert_eq!(owner[y * cols + x], 0);
                         }
                     });
+                    if k.open {
+                        for (dir, label, code) in [
+                            (Key::Left, '←', KEY_LEFT),
+                            (Key::Up, '↑', KEY_UP),
+                            (Key::Down, '↓', KEY_DOWN),
+                            (Key::Right, '→', KEY_RIGHT),
+                        ] {
+                            let (x, y) = at(&k, dir);
+                            assert_eq!(k.hit(x, y), Some(dir));
+                            let mut found = false;
+                            k.keys(|c, r| {
+                                if c == dir {
+                                    found = (r.x..r.right()).any(|x| (r.y..r.bottom()).any(|y| g.get(x, y).ch == label));
+                                }
+                            });
+                            assert!(found, "missing {label}");
+                            let Tap::Type(event) = tap(&mut k, dir, Target::Run) else { panic!() };
+                            assert_eq!(event.to_word(), keys::event(code, 0, 0));
+                        }
+                    }
                     assert_ne!(tap(&mut k, key, Target::Run), Tap::Pass);
                 }
                 assert!(!k.open);
             }
+        }
+    }
+
+    fn type_key(k: &mut Keyboard, w: &mut Wm, key: Key) -> Action {
+        let Tap::Type(e) = tap(k, key, Target::of(w)) else { panic!("no event for {key:?}") };
+        let press = keys::Key::from_event(e.to_word()).unwrap();
+        if key != Key::Enter {
+            assert_eq!(press.char(), None);
+        }
+        w.key(press)
+    }
+
+    #[test]
+    fn four_keys_navigate_the_top_menu_and_launcher_without_clicking_through() {
+        use crate::menu::Item;
+        use Key::*;
+        for (cols, rows, cell, edges) in [
+            (90, 103, (8, 16), [80, 0, 0, 0, 40]),
+            (103, 22, (16, 32), [0, 0, 0, 80, 40]),
+        ] {
+            let mut w = Wm::new(cols, rows);
+            w.programs = vec![
+                Item::submenu("Files", vec![Item::program("Edit", "edit"), Item::program("View", "view")]),
+                Item::program("Other", "other"),
+            ];
+            let mut k = Keyboard::default();
+            k.resize(Layout::new(cols, rows, cell, edges));
+            w.pointer(1, 0, 1, 0);
+            w.pointer(1, 0, 0, 0);
+            assert_eq!(Target::of(&w), Target::Menu);
+            assert_eq!(tap(&mut k, Show, Target::of(&w)), Tap::Show);
+            for (key, path) in [
+                (Down, "Files"), (Right, "Files>Edit"), (Down, "Files>View"),
+                (Up, "Files>Edit"), (Left, "Files"), (Right, "Files>Edit"),
+            ] {
+                assert_eq!(type_key(&mut k, &mut w, key), Action::Redraw);
+                let Mode::Menu(m) = &w.mode else { panic!("menu closed") };
+                assert_eq!(m.path(&w.programs), path);
+            }
+            assert_eq!(tap(&mut k, Hide, Target::of(&w)), Tap::Hide);
+            assert_eq!(tap(&mut k, Show, Target::of(&w)), Tap::Show);
+            assert_eq!(type_key(&mut k, &mut w, Enter), Action::Run("edit".into()));
+            w.open_launcher();
+            assert_eq!(Target::of(&w), Target::Launcher);
+            for key in [Down, Right, Down, Left, Right, Up] {
+                assert_eq!(type_key(&mut k, &mut w, key), Action::Redraw);
+            }
+            assert_eq!(type_key(&mut k, &mut w, Enter), Action::Run("view".into()));
         }
     }
 
