@@ -8,6 +8,7 @@
 #   SOURCE              a tree with a built aarch64_root/ (./04_make_usb_image_aarch64.sh or 02_build.sh made it), a
 #                       directory of the volume's files, or a MIND aarch64 disk image (.img)
 #   --modem-handoff FILE  start the pinned modem in RAM before a --stage --host-seed Live ISO (100005-MOB-0041)
+#   --wcn-input DIR    one private modem pair and two verified WLAN files for a passive Live survey
 #   --card-radio-files DIR    enrolled touch card and MOB-0067 boot_a, send three release artifacts and continue
 #   --card-touch DIR    already enrolled card and MOB-0066 boot_a, send only the verified Novatek files and continue
 #   --card-inspect      read the dedicated MIND card prefix through U-Boot and return to stock fastboot
@@ -77,6 +78,7 @@ CARD_STAY=0
 ROOT_EFI=""
 HOST_SEED=0
 MODEM_HANDOFF=
+WCN_INPUT=
 MINUTES=10; AUTORUN=""; MODE=iso; UBOOT=""; WAIT=1; EXTRA=240; LABEL=run; BUILD_ONLY=0
 SD=0; USBHOST=0; GADGET=""; STAGE=0; LOG=0; FETCH_ONLY=0; NO_WM=0; FIRMWARE=0; SWAP=0; SWAP_MINUTES=90
 [[ $SOURCE == --fetch-log ]] && { FETCH_ONLY=1; LABEL=log; }
@@ -116,6 +118,7 @@ while (($#)); do
         --gadget) GADGET="${2:?}"; shift 2 ;;
         --log) LOG=1; shift ;;
         --host-seed) HOST_SEED=1; shift ;;
+        --wcn-input) WCN_INPUT="$(realpath "${2:?}")"; shift 2 ;;
         --modem-handoff) MODEM_HANDOFF="$(realpath "${2:?}")"; shift 2 ;;
         --stage) STAGE=1; shift ;;
         --uboot) UBOOT="$(realpath "${2:?}")"; shift 2 ;;
@@ -126,6 +129,10 @@ while (($#)); do
         *) die "unknown option $1" ;;
     esac
 done
+if [[ -n $WCN_INPUT ]]; then
+    [[ -n $MODEM_HANDOFF && -d $WCN_INPUT && -z $AUTORUN ]] && ((MINUTES > 0)) ||
+        die "--wcn-input requires --modem-handoff and timed return"
+fi
 if ((CARD_STAY)) && [[ $CARD_MODE != boot ]]; then die "--card-stay requires --card-boot"; fi
 if [[ -n $CARD_RELAY ]]; then
     [[ $CARD_MODE == boot && $WAIT == 1 && -f $CARD_RELAY && -x $CARD_RELAY && $EUID != 0 ]] ||
@@ -433,6 +440,10 @@ if ((STAGE || GADGET)); then
                     die "modem handoff refused, no ISO sent"
                 fi
                 record "modem_authenticated=1"
+                if [[ -n $WCN_INPUT ]] && ! python3 -B "$HERE/wcn_input.py" "$WCN_INPUT" "$FASTBOOT" >> "$OUT_LOG" 2>&1; then
+                    fb oem run:mind_fastboot >> "$OUT_LOG" 2>&1 || true
+                    die "WCN input refused, no ISO sent"
+                fi
             fi
             if ((HOST_SEED)); then
                 say "one fresh seed from the trusted USB bench for this Live ISO"
