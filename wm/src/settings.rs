@@ -550,8 +550,8 @@ impl Settings {
                                                      if crate::launcher::touch_on(config.touch, self.native) { "on: the launcher's icon, large targets" } else { "off" })),
                    (SCREEN_ROWS[SAFE_ROW], match (config.safe_area, config.safe_insets) {
                        (false, _) => String::from("[ ]  the whole screen"),
-                       (true, None) => String::from("[x]  clear of the notch and the corners the board gives"),
-                       (true, Some(e)) => format!("[x]  clear of {} {} {} {} px, corners {} (data/wm.conf)", e[0], e[1], e[2], e[3], e[4]),
+                       (true, None) => String::from("[x]  clear of the board's notch and corners"),
+                       (true, Some(e)) => format!("[x]  clear of {} {} {} {} px, corners {} (wm.conf)", e[0], e[1], e[2], e[3], e[4]),
                    })]);
         for (i, name) in (1..self.desk.len()).zip(PLACE_ROWS) {
             let at = self.place_now(i).map(|at| (at % 8 / 2, at / 8, at % 2));

@@ -166,6 +166,9 @@ impl Programs {
     }
 }
 
+// How long input must have been quiet before the catalogue's next read (205-APP-0193).
+const CATALOGUE_QUIET_MS: usize = 500;
+
 // A program wm started: what to tell the user, its process, the window lent to it to see (issue u014).
 struct Started { message: String, pid: u64, window: Option<u32> }
 
@@ -1151,6 +1154,8 @@ fn main(info: &'static BootInfo) {
     // A reef run reads no programs for the menu: their files, read between frames, would be in its frames' time
     // (000-APP-0188).
     let mut programs = run.is_none().then(Programs::new);
+    // When the last input came, in ms of uptime: the catalogue is read only after a quiet while (205-APP-0193).
+    let mut input_ms = 0usize;
     manager.wm.programs = vec![if run.is_some() { menu::Item::note("A run of the aquarium", "wm reef measures the aquarium alone: no programs are read for the menu") }
                                else { menu::Item::note("Looking for programs…", "wm is still reading the programs on the boot disk: open the menu again in a moment") }];
     manager.wm.shell = holds(SLOT_SHELL);
@@ -1277,7 +1282,7 @@ fn main(info: &'static BootInfo) {
                 Some(kept) => kept,
                 None => match mind::input::read_input() { Some(input) => { events = events.saturating_add(1); (input, mind::input::pointer_pixel()) } None => break },
             };
-            busy = true;
+            (busy, input_ms) = (true, mind::time::uptime_ms());
             let mut virtual_key = false;
             let input = if let (true, Input::Pointer(p)) = (use_keyboard, input) {
                 let target = phone_keys::Target::of(&manager.wm);
@@ -1599,9 +1604,10 @@ fn main(info: &'static BootInfo) {
             }
             if log { mind::println!("[WM] {}", manager.wm.status()); }
         }
-        // The menu's programs, a few at a time while nothing else happens (the menu and the touch launcher are not
-        // changed while they are open, so that no entry moves under the pointer or the finger).
-        if !busy && !matches!(manager.wm.mode, Mode::Menu(_) | Mode::Launcher(_)) {
+        // The menu's programs, a few at a time while nothing else happens, and not until input has been quiet a while: a
+        // pass's two reads took 0.15 to 0.8 s in QEMU when wm woke late, and the next input waited behind them (205-APP-0193). The menu and
+        // the touch launcher are not changed while they are open, so that no entry moves under the pointer or the finger.
+        if !busy && mind::time::uptime_ms().saturating_sub(input_ms) >= CATALOGUE_QUIET_MS && !matches!(manager.wm.mode, Mode::Menu(_) | Mode::Launcher(_)) {
             if let Some(p) = programs.as_mut() {
                 if p.step(2) {
                     manager.wm.programs = menu::catalogue(&p.found);
