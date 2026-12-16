@@ -1059,6 +1059,8 @@ fn main(info: &'static BootInfo) {
     let mut shown_pointer: Option<(usize, usize, (usize, usize))> = None;
     let mut under: Vec<u32> = Vec::new();
     let mut moves = Moves::default();
+    // Where an input's time goes, a minute at a time (205-APP-0193).
+    let (mut latency, mut stamps) = (wm::latency::Latency::new(started), wm::latency::Stamps::default());
     let (mut free, mut total): (Option<u64>, Option<u64>) = (None, None); // the free memory the background shows
     // The frames as last read, and the traffic's line made from the two last samples (000-APP-0049); until when the
     // shell is not asked again after it did not answer in time (000-APP-0096).
@@ -1139,8 +1141,11 @@ fn main(info: &'static BootInfo) {
             let front = if matches!(manager.wm.mode, Mode::Normal) { manager.wm.desk.focused().map_or(0, |w| w.owner) } else { 0 };
             if clip_front != Some(front) && mind::clipboard::front(clip, front).is_ok() { clip_front = Some(front); }
         }
+        let reading = mind::time::monotonic_ns();
+        let mut events = 0u32;
         while let Some(input) = mind::input::read_input() {
             busy = true;
+            events = events.saturating_add(1);
             // A move alone may be drawn alone (215-PRT-0018); anything else lays the desk out again.
             let moving = matches!(input, Input::Pointer(p) if p.buttons == buttons && p.wheel == 0 && p.across == 0);
             if !moving { relayout = true; }
@@ -1411,6 +1416,8 @@ fn main(info: &'static BootInfo) {
                 }
             }
         }
+        let waiting = stamps.waiting(reading);
+        stamps.read(mind::time::monotonic_ns());
         manager.modifiers(mind::input::modifiers());
         let now = mind::time::uptime_ms();
         if now - last_sync >= SYNC_MS { last_sync = now; if manager.sync() { relayout = true; mind::println!("[WM] {}", manager.wm.status()); } }
@@ -1707,6 +1714,15 @@ fn main(info: &'static BootInfo) {
         if let Some(line) = moves.line() { mind::println!("{line}"); }
         let after = mind::time::uptime_ms();
         let after_ns = mind::time::monotonic_ns();
+        // The input's stages up to its pixels handed on; the minute's line (205-APP-0193).
+        if events > 0 {
+            latency.add(wm::latency::Pass { waiting, to_frame: drawn.0.saturating_sub(reading), frame: after_ns.saturating_sub(drawn.0), events, background: background_moved || stamps.background });
+        }
+        stamps.background = background_moved;
+        if latency.due(after_ns) {
+            if let Some(line) = latency.line(after_ns) { mind::println!("[WM] INPUT TO PRESENT: {}", line); }
+            latency = wm::latency::Latency::new(after_ns);
+        }
         if let Some(began) = frame_began {
             // The phases of the minute's frames beside their time (000-APP-0188). Every span starts at the first frame's
             // end: wm's start and its first frame are not frames' time.
@@ -1730,6 +1746,7 @@ fn main(info: &'static BootInfo) {
                 if let Some(line) = t.rest(after, scene) { mind::println!("{}", line); part_phases(&mut spans); }
                 mind::println!("{}", t.summary(after, scene));
                 if let Some(line) = spans.all.as_ref().and_then(|a| a.line(after_ns)) { mind::println!("[WM] REEF RUN PHASES: {}", line); }
+                if let Some(line) = latency.line(after_ns) { mind::println!("[WM] INPUT TO PRESENT: {}", line); }
                 if lent.as_ref().is_some_and(|l| l.taken) { let _ = mind::idl::wire::with_timeout(DESK_MS, || display::desk_gone(DISPLAY)); }
                 let _ = api::detach(BROKER);
                 mind::println!("[WM] DONE");
@@ -1740,7 +1757,9 @@ fn main(info: &'static BootInfo) {
         let wait = if busy { 5 } else if backdrop.moving() { next_pattern.saturating_sub(after).clamp(1, 30) } else { 30 };
         let waited = Elapsed::start();
         mind::time::sleep(wait);
-        spans.add(Phase::Waiting, waited.elapsed());
+        let slept = waited.elapsed();
+        spans.add(Phase::Waiting, slept);
+        stamps.sleep(slept);
         spans.asked(wait);
     }
 }
