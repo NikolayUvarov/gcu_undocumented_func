@@ -81,6 +81,27 @@ original region was written back and verified at 12:57. Logs and files are priva
   has no board evidence yet; only its host test covers it.
 - Files are private (they show a room): `~/.local/share/mind-bench/a733-wifi-trial/selfview-1216b2/`.
 
+## The third bench boot of 1216b, 2026-12-16
+
+One MIND boot, 2026-12-16 13:22–13:30 UTC (the reboot into it at 13:22:02; the cable answered at 13:22:37), under
+the coordinator's conditions of that day, after the NPU agent's fourth boot. Image: bench branch
+`claude/205-MOB-0023-a733-bench-1216b`. The tree is c8c65ac1a's aarch64 build, with `aic8800` rebuilt at b5b1b4377
+(`d9ac4b67…`) and the manifest signed again. ISO before seeding `4ac347b5…09ae`, seeded privately with the owner ID,
+the firmware and `autorun-selfview.msh` (`1f76d7e0…9342`). Not on trial, returned over effector485. The original
+region was written back and verified at 13:31. Logs and files are private, on LEG9 in `~/mind-wt/a733-notes/bench1216b3/`.
+Evidence for this board, this image and this boot only (MC-12.1).
+
+- **The capture stick 534D:2109** on EHCI 1 (camera 1, YUY2 640x480 at alternate setting 3, scaled to 320x240):
+  - Still (PID 42): 2 good frames, 0 broken.
+  - 10 s clip (PID 43): `100 FRAMES … 98 GOOD FRAMES, 1 BROKEN` (1 overflow), ended by EOF 99. The stream: 80816
+    packets, 62,437,426 bytes, 0 with errors, 0 dropped, **0 times behind**. In the first bench boot of 1216b it was
+    25 good and 200 broken, with the ring 16 frames deep.
+  - So with the 64-frame isochronous room (bdfdd117b), the stick's frames come through on this board.
+- **The RDSC camera 0BDA:3035** on XHCI (camera 0): still, 1 good frame, 0 broken; dark (0.4% non-black) in the
+  evening light.
+- Files are private: `~/.local/share/mind-bench/a733-wifi-trial/selfview-1216b3/`. They hold the clip, three of its
+  frames and the stills.
+
 ## Plan
 
 1. **Trial 17.** `autorun.msh` takes one still and 10 s of video from camera 0 with the shared `camera` program. The

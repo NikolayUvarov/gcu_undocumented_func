@@ -505,3 +505,31 @@ original region was written back and verified at 12:57. Logs and files are priva
 - **Clean-up.** The 110 MiB images on the board were removed; the originals stay on LEG9.
 - **Results:** Wi-Fi in 205-DRV-0141 (the firmware runs, the radio does not start yet); display in 205-DRV-0142;
   cameras in 205-DRV-0157.
+
+## The third bench boot of 1216b, 2026-12-16
+
+One MIND boot, 2026-12-16 13:22–13:30 UTC (the reboot into it at 13:22:02; the cable answered at 13:22:37), under
+the coordinator's conditions of that day, after the NPU agent's fourth boot. Image: bench branch
+`claude/205-MOB-0023-a733-bench-1216b`. The tree is c8c65ac1a's aarch64 build, with `aic8800` rebuilt at b5b1b4377
+(`d9ac4b67…`) and the manifest signed again. ISO before seeding `4ac347b5…09ae`, seeded privately with the owner ID,
+the firmware and `autorun-selfview.msh` (`1f76d7e0…9342`). Not on trial, returned over effector485. The original
+region was written back and verified at 13:31. Logs and files are private, on LEG9 in `~/mind-wt/a733-notes/bench1216b3/`.
+Evidence for this board, this image and this boot only (MC-12.1).
+
+- **The lock** was held from 13:20:47 to 13:31:28, after the NPU agent's fourth boot had returned.
+- **Before staging,** under Ubuntu: chrony was synced and the RTC written (`hwclock -w`). The AXP8191 read 0x21 = 0xBE,
+  and 0x2E = 0x2F = 0x0D.
+- **Staging.** p3 held the original region (`2f58b4fc…`), was written, read back, and the one-shot armed.
+- **Over the cable:**
+  - the log;
+  - three files fetched (two stills and a clip);
+  - one `aic8800` restart with 781b69c45;
+  - the return by `reboot` at 13:30:21.
+- **Ubuntu came back** by 13:31:01. `restore-original.sh` then:
+  - wrote p3 back and read it back;
+  - found the GPT unchanged, the EFI files unchanged and UOVNEXT.BIN 512 zero bytes;
+  - found these running: `ascii-aquarium-telnet`, `ascii-clownfish`, `ConfigAgent`, `unorangevideo` and
+    `uov-kms-console`.
+- **Clean-up.** The images on the board were removed.
+- **Results:** Wi-Fi in 205-DRV-0141 (the radio starts; a passive scan of each band); display in 205-DRV-0142;
+  cameras in 205-DRV-0157.

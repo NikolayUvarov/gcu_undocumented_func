@@ -212,6 +212,48 @@ original region was written back and verified at 12:57. Logs and files are priva
   ram:link held 8 MB. The next one of the same name was refused with `BAD_REQUEST (code 5)`: the endpoint resumed a
   put that link's store had dropped. A new file name went through.
 
+## The third bench boot of 1216b, 2026-12-16: the radio starts and both bands are scanned
+
+One MIND boot, 2026-12-16 13:22–13:30 UTC (the reboot into it at 13:22:02; the cable answered at 13:22:37), under
+the coordinator's conditions of that day, after the NPU agent's fourth boot. Image: bench branch
+`claude/205-MOB-0023-a733-bench-1216b`. The tree is c8c65ac1a's aarch64 build, with `aic8800` rebuilt at b5b1b4377
+(`d9ac4b67…`) and the manifest signed again. ISO before seeding `4ac347b5…09ae`, seeded privately with the owner ID,
+the firmware and `autorun-selfview.msh` (`1f76d7e0…9342`). Not on trial, returned over effector485. The original
+region was written back and verified at 13:31. Logs and files are private, on LEG9 in `~/mind-wt/a733-notes/bench1216b3/`.
+Evidence for this board, this image and this boot only (MC-12.1).
+
+- **As before:** the rails, the driver's own pulse, the card, the 4-bit bus, and the four pinned files. `FIRMWARE RUNNING
+  … IMAGE VERSION 0x06090101, BOOT STATUS 0x21, IN 1702 MS`.
+- **Then, in aic8800_fdrv's order (b5b1b4377):**
+  - 500 ms of waiting: `FIRMWARE WAIT: 0 RECORDS IN 503 MS`;
+  - function 1's blocks and enable again;
+  - `WAKE WORD GIVEN: SLEEP REGISTER 0x10 5 MS LATER, AWAKE`;
+  - the interrupts on, then `WAKE WORD TAKEN AFTER 0 POLLS OF INTR_TO_DEVICE`.
+- **The registers** were the same at each step, from the start to after the first request:
+  - CCCR: IOE 02, IOR 06, IEN 07, INT 00;
+  - block sizes: function 1 0x200, function 2 0;
+  - function 1, 0x00..0x0A: `07 10 00 7f .. 00 00 01 00 02 00`;
+  - function 2: `00 00 00 00 .. 00 00 01 00 00 00`.
+- **The radio started.**
+  - `FIRST REQUEST (MM_SET_STACK_START_REQ) CONFIRMED`.
+  - Then `RADIO: FIRMWARE la Jul 03 2024 15:25:18 - g21266be.., MAC cc:21:9d:06:01:25, 5 GHZ true, LMAC 0x06090101, VIF 0, AWAKE true, STRAY 0`.
+  - Which change mattered, the wait or the set-up, is not isolated: the registers did not change.
+- **The scans, at the boot's start.** They ran, but the driver took SCANU_START_CFM_ADDTIONAL (the request's
+  acceptance, 2 bytes) for the scan's end. The 2.4 GHz scan "ended" after 5 ms, and its networks were said under
+  5 GHz. Fixed in 781b69c45.
+- **The scans after a restart with 781b69c45** (`replace`, unverified, `7e5fe01c…`, at 434 s). Each request asked for
+  a passive scan with every channel listen-only (no-IR), and no join was asked. Nothing was measured over the air.
+  - 2.4 GHz: accepted `[00, 01]`; 16 networks on channels 1 to 13, from −65 to −94 dBm; 13 channel surveys; end
+    `(0, 0, 16)` in 1496 ms.
+  - 5 GHz: accepted `[00, 01]`; 6 networks on channels 36, 44, 52 and 149, from −60 to −82 dBm; 25 channel surveys;
+    end `(0, 0, 6)` in 2877 ms.
+  - `DONE: NOTHING JOINED`, 0 bad records.
+  - The SSIDs heard are in the private log, not here.
+- **Next:**
+  - the join waits for NET's answer on wlanfm (WPA2's handshake on the host);
+  - the driver as a wlanfm service;
+  - a channel's 0x004f records are MM_CHANNEL_SURVEY_IND, counted now and not read.
+
 ## Related
 
 - [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md): the board's baseline and its evidence.

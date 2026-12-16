@@ -148,6 +148,24 @@ original region was written back and verified at 12:57. Logs and files are priva
   Round 1's self-view stands.
 - **Next:** name the capture stick in the autorun (`camera 1`, or by its USB IDs).
 
+## The third bench boot of 1216b, 2026-12-16
+
+One MIND boot, 2026-12-16 13:22–13:30 UTC (the reboot into it at 13:22:02; the cable answered at 13:22:37), under
+the coordinator's conditions of that day, after the NPU agent's fourth boot. Image: bench branch
+`claude/205-MOB-0023-a733-bench-1216b`. The tree is c8c65ac1a's aarch64 build, with `aic8800` rebuilt at b5b1b4377
+(`d9ac4b67…`) and the manifest signed again. ISO before seeding `4ac347b5…09ae`, seeded privately with the owner ID,
+the firmware and `autorun-selfview.msh` (`1f76d7e0…9342`). Not on trial, returned over effector485. The original
+region was written back and verified at 13:31. Logs and files are private, on LEG9 in `~/mind-wt/a733-notes/bench1216b3/`.
+Evidence for this board, this image and this boot only (MC-12.1).
+
+- **The DE at boot:** `TOP 0x3D0011`, then `THE BOOT SCREEN IS SCANNED`. Nothing was written.
+- **The HDMI self-view through the capture stick 534D:2109**, named in the autorun as camera 1. video_gw listed `0 "USB
+  2.0 RDSC Camera", 1 "USB Video"`, and the capture opened `CAMERA 1 "USB Video"`.
+  - The 10 s clip's frames show the shell's screen: text lines and the camera mark at the top right.
+  - The still is 1.0% non-black. It is the stream's first frame, darker than the clip's.
+- **This establishes** the boot screen's 1920x1080 reaching HDMI on this board again, as in the first bench boot. It
+  does not establish mode setting, hotplug or another monitor.
+
 ## Related
 
 - [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md): the board's baseline and its evidence.
