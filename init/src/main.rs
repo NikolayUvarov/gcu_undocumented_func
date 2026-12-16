@@ -111,6 +111,8 @@ const CLIENT: u8 = CAP_WRITE | CAP_GRANT;
 // DMA buffer sizes of the drivers; the regions are minted once and survive driver restarts.
 const SERVICE_QUOTA: u16 = 256; // tasks and endpoints init keeps for the services and their restarts (issue 171)
 const AHCI_DMA_BYTES: usize = 128 * 1024; // commands, FIS and a 64 KiB data buffer
+// Whether power_on found the R_PPU gate off, for the stop that puts it back (KRN's review of 178-KRN-0341).
+static NPU_R_PPU_OFF: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 const A733_NPU_POOL_BYTES: usize = 0x5000; // the first job: commands, descriptor, coefficients, input, output (178-DRV-0155)
 const NVME_DMA_BYTES: usize = 128 * 1024; // queues, identify page, PRP list and a 64 KiB data buffer
 const VIRTIO_BLK_DMA_BYTES: usize = 128 * 1024; // the virtqueue, request headers and a 64 KiB data buffer
@@ -937,7 +939,12 @@ impl Init {
         let b = self.nodes.a733_npu.ok_or(Error::NotFound)?;
         let at = |block| match block { a733_npu::Block::RCcu => b.r_ccu, a733_npu::Block::Pck => b.pck, a733_npu::Block::Ccu => b.ccu };
         let io = |w: a733_npu::Write| node_update(at(w.block), w.offset, w.mask, w.value);
-        let done = if on { a733_npu::power_on(io, || { mind::time::sleep(1); }) } else { a733_npu::power_off(io, || { mind::time::sleep(1); }) };
+        let done = if on {
+            a733_npu::power_on(io, || { mind::time::sleep(1); }).map(|r| NPU_R_PPU_OFF.store(r.r_ppu_off, core::sync::atomic::Ordering::Relaxed))
+        } else {
+            let restore = a733_npu::Restore { r_ppu_off: NPU_R_PPU_OFF.load(core::sync::atomic::Ordering::Relaxed) };
+            a733_npu::power_off(io, || { mind::time::sleep(1); }, restore)
+        };
         done.map_err(|why| { mind::println!("[INIT] A733 NPU {}: {:?}", if on { "NOT POWERED" } else { "NOT STOPPED" }, why); Error::Other(ERR_BUSY) })
     }
 
