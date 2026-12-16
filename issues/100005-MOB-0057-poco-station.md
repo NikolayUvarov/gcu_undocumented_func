@@ -90,3 +90,19 @@ At 1cffbb203 both release targets built on LEG9. The branch passed 208 host case
 ## Related
 
 [NET request](requests-NET.md), [receive diagnostics](100005-MOB-0052-poco-htt-receive.md), [radio](../idl/wlanfm.wit).
+
+## Isolated OFDM6 observation, 2026-12-17
+
+For the passive channel-8 power bench only, compile wcn_wifi with
+`MIND_POCO_RATE_PROBE=ofdm6`. After a single-chain START on PDEV 0, a
+matching empty TPC report and matching PDEV statistic, query the maximum
+and minimum for one 20 MHz OFDM rate. Record two raw words, a malformed
+reply or a bounded timeout and wait for an independent STOP response.
+This adds no permission to associate or send data. The normal join and
+the ordinary power diagnostic send no extra request. Device support for
+this PDEV command and the units on this firmware are unverified.
+
+Wire references are Qualcomm's [PDEV GET TPC request and event](https://android.googlesource.com/kernel/msm-modules/wlan-fw-api/+/67eace76bc836e8c19e5cc87fc6d88ea1eb54cc5/fw/wmi_unified.h#24455)
+and [TLV definitions](https://android.googlesource.com/kernel/msm-modules/wlan-fw-api/+/67eace76bc836e8c19e5cc87fc6d88ea1eb54cc5/fw/wmi_tlv_defs.h#3862).
+Compare the log with the original ZeroTail and the matching statistics,
+then verify recovery on the ordinary enrolled slot.

@@ -536,13 +536,21 @@ fn main(_info: &'static BootInfo) {
                             let stopped = match scratch.startup.station_parts(&mut dev.io, &mut dev.memory, mind::time::uptime_ms) {
                                 Ok((radio, mut device)) if radio.can_rescan() => {
                                     let result = device.set_country(radio, *b"UZ", &[(8, 10, false)])
-                                        .and_then(|_| device.check_power(radio, 8, |ms| { mind::time::sleep(ms); }));
+                                        .and_then(|_| {
+                                            let wait = |ms| { mind::time::sleep(ms); };
+                                            if option_env!("MIND_POCO_RATE_PROBE") == Some("ofdm6") {
+                                                device.check_rate(radio, wait)
+                                            } else { device.check_power(radio, 8, wait) }
+                                        });
                                     let state = device.check();
                                     mind::println!("{} W8: {} {:?} {:?}", TAG, device.stage(), result, state);
                                     mind::println!("{} W8: POWER {:?} TX {:?} RX {:?} MASK {:?} MAX {:?} STATS {:?}/{} STOP {} WAIT_MS {:?}", TAG,
                                         state.tpc, state.start_tx_streams, state.start_rx_streams, state.start_mask,
                                         state.start_max_dbm, state.stats, state.stats_len, state.stopped, state.settling_ms);
                                     mind::println!("{} W8: START MAC/PDEV {:?} TPC PDEV {:?}", TAG, state.start_pdev, state.pdev);
+                                    if option_env!("MIND_POCO_RATE_PROBE") == Some("ofdm6") {
+                                        mind::println!("{} W8: OFDM6 {:?} STOP {}", TAG, state.ofdm6, state.stopped);
+                                    }
                                     state.stopped
                                 }
                                 Ok(_) => { mind::println!("{} W8: RADIO NOT IDLE", TAG); return; }

@@ -9,7 +9,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 mod policy;
 use policy::Policy;
-pub use policy::{Check, PowerStats, Tpc};
+pub use policy::{Check, PowerStats, RateReport, Tpc};
 
 const WAIT: usize = 500;
 const BUFFERED: usize = 8;
@@ -259,6 +259,9 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
                 matches!(id, wmi::WMI_UPDATE_STATS_EVENTID | wmi::WMI_ROAM_SCAN_CHANNEL_LIST_EVENTID) {
                 continue;
             }
+            // A late rate reply is unrelated to STOP and is never a STOP acknowledgement.
+            if !starting && self.stage == "TPC STOP" && self.check.ofdm6 == RateReport::Timeout
+                && id == policy::RATE_EVENT { continue; }
             if iter.next_tlv() != Ok(None) { return Err(Error::Transport); }
             return match (starting, id, tag) {
                 (true, wmi::WMI_VDEV_START_RESP_EVENTID, 40)

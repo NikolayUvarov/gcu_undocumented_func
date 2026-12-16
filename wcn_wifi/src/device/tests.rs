@@ -148,6 +148,15 @@ impl Fabric {
                 };
                 self.report(0x4001, 37, &head, table);
             }
+            0x401b => {
+                assert_eq!(self.ram.load(addr + 12), (482 << 16) | 20);
+                assert_eq!(core::array::from_fn::<_, 5, _>(|i| self.ram.load(addr + 16 + 4 * i)), [0, 1, 0, 0, 3]);
+                if self.fault == "w8b-late" { return; }
+                let id = u32::from(self.fault == "w8b-wrong-id");
+                let numbers = [10, 0, 0, 0, 2, 0, 0, 0];
+                let size = if self.fault == "w8b-short" { 4 } else { 8 };
+                self.report(0x400e, 476, &id.to_le_bytes(), Some((16, &numbers[..size])));
+            }
             0x16001 => {
                 assert_eq!(self.ram.load(addr + 12), (143 << 16) | 20);
                 assert_eq!(self.ram.load(addr + 16), 4);
@@ -203,6 +212,7 @@ impl Fabric {
                 assert_eq!(self.ram.load(addr + 112), (half / 2) << 8);
                 if self.fault.starts_with("stats-") || self.fault.starts_with("w8b") {
                     let mut started = [0; 44];
+                    if self.fault.starts_with("w8b") && self.fault != "w8b-no-mask" { started[16] = 1; }
                     if self.fault == "w8b-pdev" { started[24..28].copy_from_slice(&1u32.to_le_bytes()); }
                     started[28] = u8::from(self.fault.starts_with("stats-"));
                     if self.fault != "stats-empty" { started[36] = 5; }
@@ -226,7 +236,10 @@ impl Fabric {
             0x6002 => {
                 for id in [7, 9] { self.queue(1, htc_packet(2, &[4, 0, id, 0])); }
             }
-            0x5006 => self.queue(2, htc_packet(1, &[2, 0x50, 0, 0, 4, 0, 41, 0, 0, 0, 0, 0])),
+            0x5006 => {
+                if self.fault == "w8b-late" { self.report(0x400e, 476, &[0; 4], Some((16, &[0; 8]))); }
+                if self.fault != "w8b-no-stop" { self.queue(2, htc_packet(1, &[2, 0x50, 0, 0, 4, 0, 41, 0, 0, 0, 0, 0])); }
+            }
             0x5005 | 0x5007 => {}
             _ => panic!("unexpected command"),
         }
@@ -623,4 +636,36 @@ fn refused_start_never_waits_or_requests_power() {
     assert!(dev.check_power(&radio, 8, |_| panic!()).is_err());
     assert_eq!(dev.check().settling_ms, None);
     assert_eq!(dev.io.sent, [0x3a001, 0x4003, 0x5003]);
+}
+
+#[test]
+fn one_passive_rate_query_after_the_measured_zero_tail_cannot_unlock_transmission() {
+    use RateReport::*;
+    let raw = Raw { maximum: 10, minimum: 2 };
+    for (fault, expected) in [
+        ("w8b", raw), ("w8b-late", Timeout), ("w8b-short", Malformed), ("w8b-wrong-id", WrongPdev),
+        ("w8b-no-stop", raw), ("w8b-no-mask", Skipped), ("w8b-pdev", Skipped), ("w8b-timeout", Skipped),
+    ] {
+        let (mut io, mut dma) = Fabric::new();
+        let mut htc = endpoint();
+        let mut queue = Queue::new();
+        let mut radio = enabled(&dma);
+        let mut dev = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
+        dev.io.fault = fault;
+        assert_eq!(dev.check_rate(&radio, settle), Err(Error::Refused));
+        assert!(dev.io.sent.is_empty());
+        dev.set_country(&mut radio, *b"UZ", &[(8, 10, false)]).unwrap();
+        let result = dev.check_rate(&radio, settle);
+        let stopped = fault != "w8b-no-stop";
+        assert_eq!(result, Err(if stopped { Error::Transport } else { Error::Timeout }), "{fault}");
+        let state = dev.check();
+        assert_eq!((state.tpc, state.ofdm6, state.stopped), (Tpc::ZeroTail, expected, stopped), "{fault}");
+        assert!(!dev.bank && !dev.started && dev.ap.is_none() && dev.allowed().is_empty());
+        assert!(!dev.prepare(AP, 8));
+        if expected == Skipped {
+            assert_eq!(dev.io.sent, [0x3a001, 0x4003, 0x5003, 0x400c, 0x16001, 0x5006]);
+        } else {
+            assert_eq!(dev.io.sent, [0x3a001, 0x4003, 0x5003, 0x400c, 0x16001, 0x401b, 0x5006]);
+        }
+    }
 }
