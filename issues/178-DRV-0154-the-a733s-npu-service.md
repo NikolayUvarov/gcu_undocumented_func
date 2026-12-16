@@ -410,3 +410,66 @@ The bounds were 0.0235 and 0.039, declared in 178-MOB-0024 before any run. The o
 - **Tests:** host tests on the model core (`tests/a733_npu_serve_host.rs`, 5), and the IDL fuzz test receives it.
 - **Review asked:** of KRN and APP on 2026-12-16 14:09 UTC (`internal-dev-messages`, `KRN/` and `APP/` `2026-12-16T1409Z-MOB-npu-wit-1-0-draft-for-review.md`).
 - **Not landed** without their word. No client receives the endpoint.
+
+## Seventh boot, 2026-12-16 14:34 UTC: rounding found, depthwise and per-channel jobs, the int16 and pooling probes, the client
+
+**Under:** the maintainer's word to MOB of 2026-12-16 and the coordinator's round of 2026-12-16 (int16 probing agreed, within the bits Mesa names).
+
+**Configuration:**
+
+- Orange Pi 4 Pro (A733), warm reboot from Ubuntu, the firmware's clocks, not a trial, `npu-job`, the NPU polled, its MMU off;
+- bench 1d99ef000 (this branch's 94348a56c, handoff 54 with `npu_client`);
+- seeded ISO `014be009…`, `a733_npu.elf` `7ded4c8e…`;
+- cable log `cable-log-7.txt`, SHA-256 `fe92267266b02d1618ff39e266e80e1e3593506664a19fffc8655705d7554809`.
+
+**Lock and restore:**
+
+- The lock was held from 14:33:23 to 14:37:10 UTC.
+- After the run, the original p3 image (`d2d58401…` and `30e14955…`), the GPT and the EFI files were verified, UOVNEXT.BIN was clear, and the demo services were active.
+
+**The service's check ended "TEST COMPLETE: FIRST JOB PASS, SHAPES 10/10"**, with no job writing outside its output. The forced timeout reset the core, and the rerun gave identical outputs.
+
+**The off-by-one outputs are the hardware's rounding of a half step: to even.**
+
+- With Mesa's rounding field (1), every output of the nine single-layer shapes equals a simulation that rounds a half step to even. For example: 3136/3136, 4096/4096 (twice), 2352/2352.
+- Rounding away from zero, as the simulation did, matched 3132 to 4093 of each.
+- The two layers gave 8190/8192 against a simulation whose first layer still rounded away from zero, which fed the second; it is not run since the simulation changed.
+- With the field set to 0, the first shape matched rounding away from zero at all 3136 outputs.
+- With 2 or 3, about half the outputs moved by one step.
+- **The simulation now rounds to even, as the core does with Mesa's field** (`job::round_half_even`, the host model too). The fix is from this run's data; a run with it has not been made yet.
+- The affine job's scale is no power of two, so it has no halfway values; it stays byte-exact under either rounding.
+
+**Depthwise and per-channel jobs (178-DRV-0155) on the board:**
+
+- Depthwise 3×3 "same" on 16 channels: 4096/4096 exact under rounding to even.
+- Depthwise 3×3 valid on 12 channels: 2352/2352 exact under rounding to even.
+- Per-channel 3×3 "same" 3→8, requantized as Mesa does: 2048/2048 exact under every rounding.
+- Each took 1015–1018 µs from submit to event.
+
+**The int16 probe** (data type fields 1 and 3–7, input and output set together; strides as built, then doubled):
+
+| Type | Outcome |
+|---|---|
+| 1 and 7 | Ran past the deadline, reset |
+| 5 | Ended and wrote nothing |
+| 3 | Wrote each input plus 32768 (300 became 33068) |
+| 4 | Wrote int16 values. With byte strides doubled, channel 0's 256 values came out exactly as put in; channel 1's did not (256 of 512 the same) |
+| 6 | Wrote 256 bytes, 128 of 512 values the same |
+
+- **So, on this board:** type 4 behaves as int16 in and int16 out for one channel. Type 3 looks unsigned 16-bit with a 32768 offset.
+- **Not yet known:** why channel 1 differs, the 16-bit weight and bias encoding, and 16-bit precision. These need further one-field probes.
+
+**The pooling probe** (pooling field 1 and 2, size bit 0 and 1):
+
+- With 1 the job ended and wrote 380–442 bytes that match neither 2×2 maximum nor average, packed or at the input's pitch.
+- With 2 it ran past the deadline.
+- Nothing is settled.
+
+**The client of `npu.wit` failed.**
+
+- `npu_client` started at 6.0 s.
+- Its first call (`status`) returned an error at 9.229 s, the moment the service finished its check and began to serve.
+- The cause is not known: a refused request or a failed reply would both end that way.
+- The service now logs each refused request and failed reply, and the client logs each error. The next run would say which.
+
+**Scope:** evidence for this board and configuration only (MC-12.1); tests against our own simulation (MC-12.2).

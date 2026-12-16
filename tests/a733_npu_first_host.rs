@@ -40,7 +40,7 @@ fn the_board_check_passes_on_a_core_whose_y_strides_are_bytes() {
     assert!(has(&lines, "SHAPES 10 OF 10 WITHIN ONE STEP, 10 EXACT; JOBS WRITING OUTSIDE 0"), "{lines:?}");
     assert!(lines.iter().any(|l| l.starts_with("DEPTHWISE 3X3 SAME 16") && l.ends_with(": PASS")), "{lines:?}");
     assert!(lines.iter().any(|l| l.starts_with("PER-CHANNEL 3X3 SAME 3>8") && l.ends_with(": PASS")), "{lines:?}");
-    assert!(has(&lines, "3X3 VALID 3>16 ROUNDING: AWAY 3136, "), "{lines:?}");
+    assert!(lines.iter().any(|l| l.starts_with("3X3 VALID 3>16 ROUNDING: ") && l.contains("HALF-EVEN 3136,")), "{lines:?}");
     assert!(has(&lines, "3X3 VALID 3>16 ROUNDING FIELD 0: DONE IN"), "{lines:?}");
     assert_eq!(lines.iter().filter(|l| l.starts_with("INT16 PROBE TYPE")).count(), 12);
     assert_eq!(lines.iter().filter(|l| l.starts_with("POOLING PROBE")).count(), 4);

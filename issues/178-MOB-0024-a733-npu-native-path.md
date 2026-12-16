@@ -265,3 +265,11 @@ This is evidence for this board, configuration and job only (MC-12.1, 12.2). The
    - Unlike the strides, these values are not named in any open source. This step therefore needs the coordinator's and the maintainer's word before it starts.
 
 The FP16 target stays open; nothing above has been run.
+
+**int16 on the NN cores, a first probe (seventh run, 2026-12-16):**
+
+- I set the data type fields, which Mesa names but uses only at 0 and 2, to each other value in turn.
+- With 4, and the strides doubled to bytes, one channel of a 1×1 identity came back as exact int16 values.
+- The second channel, the 16-bit weight and bias encoding, and the precision are still open.
+- This is one probe on one board (178-DRV-0154). The ≤ 0.01 FP16 target stays open.
+- FP16 on the shader cores waits for the maintainer's word.

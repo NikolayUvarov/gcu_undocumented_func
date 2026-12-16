@@ -132,3 +132,29 @@ The fourth and fifth board runs ([178-DRV-0154](178-DRV-0154-the-a733s-npu-servi
 - kernels with padding other than 3 and 5;
 - tensors past the 64 KiB bench pool;
 - precision beyond 8 bits (178-MOB-0024).
+
+## Depthwise and per-channel, 2026-12-16
+
+**What the builder now ports from Mesa:**
+
+- Mesa's v8 depthwise encoding:
+  - one kernel per channel, `weights[(oc * k + ky) * k + kx]`;
+  - blocks of at least nine weights, padded with the zero point;
+  - the cores' channel order: from the last core's first, every eighth.
+- Mesa's per-channel requantisation (`calc_quantization`, `requantize_weights`, `requantize_bias`). This core has no per-channel scales, so the weights go to one scale over all channels, lossy, as Mesa does.
+
+**Host tests:**
+
+- Three more golden shapes match Mesa's own encoder byte for byte, in weights, coefficients, descriptor, requantised scale, zero point and biases:
+  - depthwise 3×3 "same" on 16 channels;
+  - depthwise 3×3 valid on 12 channels;
+  - per-channel 3×3 "same" 3→8.
+- `tests/a733_npu_job_host.rs` passes 10/10.
+
+**On the board:** the seventh run ([178-DRV-0154](178-DRV-0154-the-a733s-npu-service.md#seventh-boot-2026-12-16-1434-utc-rounding-found-depthwise-and-per-channel-jobs-the-int16-and-pooling-probes-the-client)) gave exact outputs under rounding to even, for that board and configuration only.
+
+**Still not built:**
+
+- **Element-wise addition** (Mesa's `etna_ml_lower_add_v8`) and **fully connected layers** (Mesa's `etna_ml_lower_fully_connected`): Mesa covers both; they are the next ports.
+- **Pooling:** Mesa uses only its first-pixel form; the board's probe of the field settled nothing.
+- **Tiling of tensors larger than the bench pool's 8 KiB regions:** not built. Spatial bands with a halo, one job each, would need no larger pool. A larger pool is init's, in 178-KRN-0341's part.

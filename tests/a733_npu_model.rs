@@ -97,7 +97,8 @@ impl Exec {
                 let (a, b) = if self.transpose_kernel { (kx, ky) } else { (ky, kx) };
                 acc += (weights[(((oc * kz + z) * k + a) * k + b) as usize] as i64 - wz) * (v - 128);
             } } }
-            let mut q = job::libm_round(acc as f64 * scale) + oz as f64;
+            // This core rounds a half step to even (the seventh board run).
+            let mut q = job::round_half_even(acc as f64 * scale) + oz as f64;
             if relu { q = q.max(oz as f64); }
             self.put(out_at(x as u64, y as u64, oc as u64), q.clamp(0.0, 255.0) as u8);
         } } }

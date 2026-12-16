@@ -482,6 +482,14 @@ pub fn quant(lo: f32, hi: f32) -> Quant {
 pub fn quantize(v: f64, q: Quant) -> u8 { (libm_round(v / q.scale as f64) + q.zero as f64).clamp(0.0, 255.0) as u8 }
 pub fn dequantize(v: u8, q: Quant) -> f64 { (v as f64 - q.zero as f64) * q.scale as f64 }
 /// C's round: half away from zero.
+/// How this core rounds a requantized value halfway between two steps with Mesa's rounding field (1): to even. The
+/// seventh board run (2026-12-16) matched it at every output of nine shapes; the field's 0 rounds away from zero.
+pub fn round_half_even(v: f64) -> f64 {
+    let r = libm_round(v);
+    let t = v as i64 as f64;
+    let frac = if v >= 0.0 { v - t } else { t - v };
+    if frac == 0.5 && (r as i64) % 2 != 0 { r - if v > 0.0 { 1.0 } else { -1.0 } } else { r }
+}
 pub fn libm_round(v: f64) -> f64 {
     if !(v.abs() < 9.0e15) { return v; } // no fraction left, or not finite
     let t = v as i64 as f64; // truncates toward zero
