@@ -1,10 +1,10 @@
 // GICv3 (distributor and the CPU's redistributor at their `virt` addresses, the CPU interface through system
 // registers) and the EL1 virtual timer as the 100 Hz tick (issue 201). Device lines are SPIs; line n is SPI 32 + n.
 // MSI lines (MSI_FIRST + n) are LPIs 8192 + n, raised by the ITS from the writes of the devices (issue 202).
-use super::context::{Event, MSI_FIRST};
+use super::context::{Event, MSI_FIRST, NODE_LINES};
 use core::alloc::Layout;
 use core::arch::asm;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 // Where the distributor, the first redistributor (CPU 0's; each CPU's has its RD and SGI/PPI pages of 64 KiB) and
 // the ITS are, and the virtual timer's PPI: the board's (board.rs, from the MADT and GTDT).
@@ -172,16 +172,50 @@ unsafe fn rearm() -> u64 {
     passed
 }
 
+// Node SPIs above 15 the kernel lent, each the line NODE_FIRST + k past the MSI lines (205-KRN-0398); 0 a free entry. An
+// entry stays its SPI's for the boot, so a driver that starts again gets the same line.
+const NODE_FIRST: usize = MSI_FIRST + LPIS;
+static NODE_SPI: [AtomicU32; NODE_LINES] = [const { AtomicU32::new(0) }; NODE_LINES];
+
+/// The line of a node's SPI: SPI 0..15 its own number, a higher one its entry, taken the first time; None past the
+/// distributor's lines, in GICv2m's frame or with every entry taken.
+pub fn node_line(spi: u32) -> Option<usize> {
+    let (lines, v2m) = (unsafe { ((read32(gicd() + 4) & 0x1F) + 1) * 32 }, V2M_SPI.load(Ordering::Relaxed) as u32);
+    let intid = spi.saturating_add(32);
+    if intid >= lines.min(1020) || (intid >= v2m & 0xFFFF && intid < (v2m & 0xFFFF) + (v2m >> 16)) { return None; }
+    line_of(spi).or_else(|| NODE_SPI.iter().position(|e| e.compare_exchange(0, spi, Ordering::AcqRel, Ordering::Acquire).is_ok()).map(|k| NODE_FIRST + k))
+}
+// The SPI of a device line: its number below MSI_FIRST, a node line's entry; None for an MSI line or a free entry.
+fn spi_of(line: usize) -> Option<usize> {
+    if line < MSI_FIRST { return Some(line); }
+    NODE_SPI.get(line.checked_sub(NODE_FIRST)?).map(|e| e.load(Ordering::Acquire) as usize).filter(|&spi| spi != 0)
+}
+// The line of SPI `spi`, as `spi_of` gives it back.
+fn line_of(spi: u32) -> Option<usize> {
+    if (spi as usize) < MSI_FIRST { return Some(spi as usize); }
+    NODE_SPI.iter().position(|e| e.load(Ordering::Acquire) == spi).map(|k| NODE_FIRST + k)
+}
+// Test kernel only: SPIs 40 and 41 lent as lines, 40 again, one past the distributor; 40 raised and taken (205-KRN-0398).
+#[cfg(feature = "node-line-test")]
+pub unsafe fn node_test() {
+    let (line, again, next, past) = (node_line(40), node_line(40), node_line(41), node_line(2000));
+    let raised = line.and_then(|line| {
+        set_irq_masked(line as u8, false);
+        write32(gicd() + 0x200 + (32 + 40) / 32 * 4, 1 << ((32 + 40) % 32)); // GICD_ISPENDR
+        (0..100_000).find_map(|_| match acknowledge() { Event::Irq(taken) => Some(taken), _ => None })
+    });
+    let _ = core::fmt::Write::write_fmt(&mut crate::PanicSerial, format_args!("MIND CORE KERNEL: NODE LINE TEST: SPI 40 AS LINE {:?}, AGAIN {:?}, SPI 41 AS {:?}, SPI 2000 AS {:?}; RAISED AS LINE {:?}, MASKED AFTER: {}\n",
+        line, again, next, past, raised, line.is_some_and(|l| irq_masked(l as u8))));
+}
+unsafe fn mask_spi(spi: usize, masked: bool) { write32(gicd() + if masked { 0x180 } else { 0x100 } + (32 + spi) / 32 * 4, 1 << ((32 + spi) % 32)); }
+
 // MSI lines are edge-triggered LPIs: like MSI on x86 they are not masked at the controller.
 pub fn irq_masked(line: u8) -> bool {
-    if line as usize >= MSI_FIRST { return false; }
-    let spi = 32 + line as usize;
-    unsafe { read32(gicd() + 0x100 + spi / 32 * 4) & 1 << (spi % 32) == 0 }
+    let Some(spi) = spi_of(line as usize) else { return false };
+    unsafe { read32(gicd() + 0x100 + (32 + spi) / 32 * 4) & 1 << ((32 + spi) % 32) == 0 }
 }
 pub unsafe fn set_irq_masked(line: u8, masked: bool) {
-    if line as usize >= MSI_FIRST { return; }
-    let spi = 32 + line as usize;
-    write32(gicd() + if masked { 0x180 } else { 0x100 } + spi / 32 * 4, 1 << (spi % 32));
+    if let Some(spi) = spi_of(line as usize) { mask_spi(spi, masked); }
 }
 
 // Takes the pending interrupt from the CPU interface and ends it; a device line stays disabled until its driver
@@ -201,7 +235,11 @@ pub unsafe fn acknowledge() -> Event {
         SGI_WAKE => Event::Wake,
         LPI_FIRST.. => Event::Irq(MSI_FIRST + (intid - LPI_FIRST) as usize),
         id if id >= v2m_first && id < v2m_first + v2m_count.min(16) => Event::Irq(MSI_FIRST + (id - v2m_first) as usize),
-        32..1020 => { set_irq_masked((intid - 32) as u8, true); Event::Irq((intid - 32) as usize) }
+        // A device line stays masked until its driver acknowledges it; an SPI no line has is masked for good.
+        32..1020 => match line_of(intid - 32) {
+            Some(line) => { set_irq_masked(line as u8, true); Event::Irq(line) }
+            None => { mask_spi((intid - 32) as usize, true); Event::Wake }
+        },
         _ => Event::Wake,
     };
     if v2() { write32(gicc() + 0x10, iar as u32); } else { asm!("msr icc_eoir1_el1, {}", "isb", in(reg) intid as u64); }
