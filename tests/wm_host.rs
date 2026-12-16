@@ -2333,10 +2333,17 @@ fn the_scale_follows_the_screen_and_settings() {
         assert_eq!(scale::auto(screen), auto, "{:?}", screen);
         assert!(scale::fits(auto, screen));
     }
-    // What a user may choose leaves 84 × 26 cells for Settings: a MacBook Pro up to 400%, the suites' 1280 × 800 to 150%.
-    assert_eq!(scale::offered((2880, 1800)).collect::<Vec<_>>(), [100, 150, 200, 250, 300, 400]);
-    assert_eq!(scale::offered((1280, 800)).collect::<Vec<_>>(), [100, 150]);
-    assert_eq!(scale::offered((3840, 2160)).collect::<Vec<_>>(), [100, 150, 200, 250, 300, 400, 500]);
+    // What a user may choose leaves 40 × 20 cells, the least Settings reflows into (100005-APP-0204): a MacBook Pro up to
+    // 500%, the suites' 1280 × 800 to 250%, the POCO C40's 720 × 1650 to 200% either way up.
+    assert_eq!(scale::offered((2880, 1800)).collect::<Vec<_>>(), [100, 150, 200, 250, 300, 400, 500]);
+    assert_eq!(scale::offered((1280, 800)).collect::<Vec<_>>(), [100, 150, 200, 250]);
+    assert_eq!(scale::offered((3840, 2160)).collect::<Vec<_>>(), [100, 150, 200, 250, 300, 400, 500, 600]);
+    assert_eq!(scale::offered((720, 1650)).collect::<Vec<_>>(), [100, 150, 200]);
+    assert_eq!(scale::offered((1650, 720)).collect::<Vec<_>>(), [100, 150, 200]);
+    assert_eq!(scale::cells(200, (720, 1650)), (45, 51));
+    assert_eq!(scale::cells(200, (1650, 720)), (103, 22));
+    assert_eq!(scale::left_out_text((720, 1650)), "From 250%: 36 × 41 cells, short of the 40 × 20 Settings needs.");
+    assert_eq!(scale::left_out_text((7680, 4320)), "Every scale fits: each leaves 40 × 20 cells or more.");
     assert_eq!(scale::resolve(Some(150), (1280, 800)), 150);
     assert_eq!(scale::resolve(Some(400), (1280, 800)), 100, "too large for the screen: auto");
     assert_eq!(scale::resolve(Some(175), (2880, 1800)), 200, "not a scale offered: auto");
@@ -2374,17 +2381,18 @@ fn the_scale_follows_the_screen_and_settings() {
     assert!(!s.on_pages);
     let mut seen = Vec::new();
     let mut now = config.clone();
-    for _ in 0..7 {
+    for _ in 0..8 {
         match s.key(key(KEY_RIGHT), &now) { Outcome::Changed(c) => { seen.push(c.scale); now = c; } other => panic!("{:?}", other) }
     }
-    assert_eq!(seen, [Some(100), Some(150), Some(200), Some(250), Some(300), Some(400), None], "on, and back to auto");
-    match s.key(key(KEY_LEFT), &now) { Outcome::Changed(c) => assert_eq!(c.scale, Some(400)), other => panic!("{:?}", other) }
+    assert_eq!(seen, [Some(100), Some(150), Some(200), Some(250), Some(300), Some(400), Some(500), None], "on, and back to auto");
+    match s.key(key(KEY_LEFT), &now) { Outcome::Changed(c) => assert_eq!(c.scale, Some(500)), other => panic!("{:?}", other) }
     let mut cells = vec![Cell::BLANK; 240 * 75];
     let mut grid = Grid::new(&mut cells, 240, 75);
     s.draw(&mut grid, &DARK, &now);
     let shown: String = (0..75).map(|y| (0..240).map(|x| grid.get(x, y).ch).collect::<String>()).collect::<Vec<_>>().join("\n");
     for text in ["Scale       < auto (200%) >", "The screen: 2880 × 1800 pixels.", "At 200%: cells of 16 × 32 pixels, 180 × 56 of them.",
-                 "Here: auto (200%), 100%, 150%, 200%, 250%, 300%, 400%.", "background's lines grow with the scale.",
+                 "Here: auto (200%), 100%, 150%, 200%, 250%, 300%, 400%, 500%.", "From 600%: 60 × 18 cells, short of the 40 × 20 Settings needs.",
+                 "Windows and the background's lines grow with the scale.",
                  "Pointer     < auto (200%) >", "Colour      < white >", "The pointer: 16 × 24 pixels; auto draws it at the scale."] {
         assert!(shown.contains(text), "{}\n{}", text, shown);
     }
@@ -3754,4 +3762,62 @@ fn a_minute_of_screen_sleep_holds_the_reef_and_wakes_without_time_debt() {
     assert_eq!(sleep.update(60350, true, || Some(false)), Change::Hold);
     assert_eq!(sleep.update(60355, false, || panic!("a second monitor is visible")), Change::Resume);
     assert_eq!(scene.advance(100), 0);
+}
+
+// 100005-APP-0204: Settings on a phone at 200%: 45 × 51 cells upright, the pages' list above the page in two columns;
+// 103 × 22 turned, beside it and shorter, the background page scrolling. Nothing is drawn outside the window, and the
+// keys' line stays.
+#[test]
+fn settings_reflow_on_a_phone() {
+    use settings::{layout, Outcome, Settings, LEAST, PAGES, ROWS};
+    let config = background::Config::default();
+    let upright = layout((45, 51));
+    assert!(upright.stacked && upright.columns == 2, "{:?}", upright);
+    assert!(upright.window.w == 45 && upright.window.h <= 51 - 3, "{:?}", upright.window);
+    assert!(upright.page.w >= LEAST.0 - 4 && upright.page.h >= ROWS.len(), "{:?}", upright.page);
+    assert_eq!(upright.help.h, 2);
+    let turned = layout((103, 22));
+    assert!(!turned.stacked && turned.window.w == 84 && turned.window.h == 19, "{:?}", turned);
+    assert!(turned.rows_shown() < ROWS.len());
+    assert_eq!(layout((160, 50)).window.h, 23, "a large screen as before");
+    for (cols, rows) in [(45, 51), (103, 22), (40, 20)] {
+        let l = layout((cols, rows));
+        assert!(l.window.right() <= cols && l.window.bottom() <= rows && l.page.bottom() <= l.help.y && (!l.stacked || l.pages.bottom() < l.page.y), "{:?}", l);
+        for page in 0..PAGES.len() {
+            let mut s = Settings::new(&config, (cols, rows));
+            let (px, py, _) = l.page_at(page);
+            assert_eq!(s.click(px + 1, py, &config), Outcome::Stay);
+            assert_eq!(s.page, page);
+            let mut cells = vec![Cell::BLANK; cols * rows];
+            let mut grid = Grid::new(&mut cells, cols, rows);
+            s.draw(&mut grid, &DARK, &config);
+            for y in 0..rows {
+                for x in 0..cols {
+                    assert!(l.window.contains(x, y) || grid.get(x, y).ch == ' ', "page {} at {}x{}: ({}, {}) drawn outside", page, cols, rows, x, y);
+                }
+            }
+            let keys: String = (l.help.y..l.help.bottom()).flat_map(|y| (l.help.x..l.help.right()).map(move |x| (x, y))).map(|(x, y)| grid.get(x, y).ch).collect();
+            assert!(keys.contains("Esc"), "page {} at {}x{}: {:?}", page, cols, rows, keys);
+            let (px, py, _) = l.page_at(page);
+            let name: String = (px..px + 15).map(|x| grid.get(x, py).ch).collect();
+            assert!(name.trim() == PAGES[page] || PAGES[page].starts_with(name.trim()), "{:?}", name);
+        }
+    }
+    // Upright: a tap on a page's name opens it, a tap on a row of the background page changes that row.
+    let mut s = Settings::new(&config, (45, 51));
+    let (px, py, _) = upright.page_at(settings::SCREEN);
+    assert_eq!(s.click(px + 2, py, &config), Outcome::Stay);
+    assert_eq!(s.page, settings::SCREEN);
+    let mut s = Settings::new(&config, (45, 51));
+    match s.click(upright.page.x + 5, upright.page.y + 1 + 2, &config) { Outcome::Changed(c) => assert_ne!(c.pattern, config.pattern), other => panic!("{:?}", other) }
+    // Turned: the last row is reached by scrolling, drawn, and a tap on it chooses it.
+    let mut s = Settings::new(&config, (103, 22));
+    s.on_pages = false;
+    for _ in 0..ROWS.len() { s.key(key(KEY_DOWN), &config); }
+    let mut cells = vec![Cell::BLANK; 103 * 22];
+    let mut grid = Grid::new(&mut cells, 103, 22);
+    s.draw(&mut grid, &DARK, &config);
+    let page: Vec<String> = (turned.page.y..turned.page.bottom()).map(|y| (turned.page.x..turned.page.right()).map(|x| grid.get(x, y).ch).collect()).collect();
+    assert!(page[0].contains("↑ more rows"), "{:?}", page[0]);
+    assert!(page.iter().any(|line| line.starts_with(settings::row_name(&config, s.row))), "{:?}", page);
 }

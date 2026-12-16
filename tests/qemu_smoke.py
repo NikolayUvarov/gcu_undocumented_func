@@ -1686,6 +1686,8 @@ def shell_suite(vm):
     vm.serial()
     print("PASS: shell line editing (Home/End/Left/Delete), history, Esc, Tab completion, Cyrillic input and display, PS/2 history, scrollback", flush=True)
     msh_check(vm)
+    skeleton_check(vm)
+    lend_check(vm)
     line_faces_check(vm)
     # pins (issue u015): no pin controller on QEMU (issue 206), so no gpio client to show; it says so and ends with 1.
     require(vm.command("pins"), "pins: no client of the gpio service")
@@ -1974,6 +1976,11 @@ requires: network
 ping 10.0.2.2 or { print("ping failed: {error}") }
 print("network allowed")
 """,
+    "skeleton.msh": """#!msh
+requires: log
+# skeleton (205-APP-0195) from a script that declared only the log: none of the grants it asks for is lent.
+skeleton 1
+""",
     "check.msh": """#!msh
 fn twice(x) { return x * 2 }
 print(twice(nope(1)))
@@ -1983,6 +1990,91 @@ let x = 1
 let = 2
 """,
 }
+
+
+def skeleton_check(vm):
+    """skeleton (205-APP-0195), a native program's skeleton for a port: its clocks and its lines; the system information
+    lent and the network refused by the policy broker when the user starts it; nothing it asked for lent from a script
+    that declared only the log; a run stopped by Ctrl+C in the console and one stopped by `kill`, with no notice to it."""
+    out = vm.command("skeleton 2", timeout=30)
+    clock = re.search(r"SKELETON: MONOTONIC CLOCK (\d+) MS SINCE BOOT, RESOLUTION (\d+) NS, FROM (THE TSC AT \d+ HZ|THE TICK)", out)
+    assert clock and int(clock[1]) > 0, out
+    require(out, "SKELETON: WALL CLOCK 20")
+    require(out, "SKELETON: SYSINFO LENT")
+    require(out, "SKELETON: SYSINFO ANSWERED: UP ")
+    require(out, "NETWORK FOR skeleton: NoPolicy")  # the shell says why, the program only that it has none
+    require(out, "SKELETON: NETWORK NOT LENT (REFUSED, OR NO SUCH SERVICE)")
+    require(out, "SKELETON: CAMERA LENT")  # the shell holds the camera service, which answers with or without a camera
+    ticks = [int(ms) for ms in re.findall(r"SKELETON: TICK \d+ OF 2 AT (\d+) MS", out)]
+    ended = re.search(r"SKELETON: ENDED AFTER (\d+) MS", out)
+    assert len(ticks) == 2 and ended and 1000 <= ticks[0] < ticks[1] and 2000 <= int(ended[1]) < 4000, out
+    # From a script that declared only the log: the launcher lends none of them, and the shell asks the broker nothing.
+    out = vm.command("msh data/skeleton.msh", timeout=30)
+    require(out, "SKELETON: SYSINFO NOT LENT")
+    require(out, "SKELETON: NETWORK NOT LENT")
+    assert "NETWORK FOR skeleton" not in out and "SYSINFO ANSWERED" not in out, out
+    require(out, "SKELETON: ENDED AFTER ")
+    # Ctrl+C in the console kills it between two lines: it says no more, and ps no longer lists it.
+    vm.send("skeleton 60\n")
+    vm.expect("SKELETON: TICK 1 OF 60", timeout=20)
+    vm.send_bytes(b"\x03")
+    out = vm.expect("MIND> ", timeout=10)
+    assert "^C" in out and "SKELETON: ENDED" not in out and "TICK 3 OF 60" not in out, out
+    assert " skeleton" not in vm.command("ps"), "skeleton still listed after Ctrl+C"
+    # Started in the background, `kill` ends it; its lines until then are in its log.
+    started = re.search(r"PID=(\d+) NAME=skeleton BACKGROUND", vm.command("run skeleton 60 &"))
+    assert started, "skeleton did not start in the background"
+    pid = started[1]
+    time.sleep(1.5)
+    require(vm.command(f"logs {pid}"), "SKELETON: TICK 1 OF 60")
+    require(vm.command(f"kill {pid}"), f"KILLED PID={pid}")
+    time.sleep(.3)
+    assert " skeleton" not in vm.command("ps"), "skeleton still listed after kill"
+    print("PASS: skeleton (205-APP-0195): the monotonic and wall clocks, the system information lent and the network refused "
+          "by the policy, nothing lent from a script that declared only the log, Ctrl+C and kill end it at once with no "
+          "notice to it", flush=True)
+
+
+def lend_check(vm):
+    """lend (205-APP-0195), memory lent between two programs: the owner starts its borrower and lends it pages
+    read-only; the borrower reads the pattern and sees the owner's later write in the same pages; the lease taken back
+    leaves the borrower's slot empty and its range reading zeros; lent again, the owner is killed, and the borrower says
+    what its range then reads."""
+    def drained(pid, until, timeout=30):
+        text, end = "", time.time() + timeout
+        while until not in text:
+            assert time.time() < end, f"no {until!r} in pid {pid}'s log: {text[-2000:]}"
+            text += vm.command(f"logs {pid}")
+            if until not in text:
+                time.sleep(.5)
+        return text
+    started = re.search(r"PID=(\d+) NAME=lend BACKGROUND", vm.command("run lend --hold 600 &"))
+    assert started, "lend did not start in the background"
+    owner = started[1]
+    said = drained(owner, "HELD BY THE BORROWER")
+    borrower = re.search(r"\[LEND\] OWNER: 65536 BYTES SHARED; BORROWER PID (\d+) STARTED", said)
+    assert borrower, said
+    borrower = borrower[1]
+    require(said, f"[LEND] OWNER: LEASE 1 LENT READ-ONLY TO PID {borrower}")
+    require(said, "[LEND] OWNER: THE BORROWER READ COUNTER 1, THE PATTERN INTACT; COUNTER 2 WRITTEN")
+    require(said, "[LEND] OWNER: THE BORROWER SAW COUNTER 2; LEASE 1 TAKEN BACK: Ok(")
+    require(said, f"[LEND] OWNER: LEASE 2 LENT READ-ONLY TO PID {borrower}")
+    read = drained(borrower, "LEASE 2 MAPPED")
+    require(read, "[LEND] BORROWER: LEASE 1 MAPPED, 65536 BYTES READ-ONLY; COUNTER 1, THE PATTERN INTACT")
+    require(read, "[LEND] BORROWER: THE OWNER WROTE COUNTER 2; READ HERE AS 2: THE SAME PAGES, NOT A COPY")
+    require(read, "[LEND] BORROWER: LEASE 1 TAKEN BACK: SLOT 21 EMPTY; THE RANGE READS ZEROS")
+    require(read, "[LEND] BORROWER: LEASE 2 MAPPED; COUNTER 2, THE RANGE READS THE OWNER'S BYTES")
+    # The owner killed while its pages are lent: the borrower outlives it and says what it kept.
+    require(vm.command(f"kill {owner}"), f"KILLED PID={owner}")
+    after = drained(borrower, "ENDING IN 60 S", timeout=20)
+    ended = re.search(r"\[LEND\] BORROWER: THE OWNER ENDED \((.+?)\) AFTER (\d+) MS; SLOT 21 (EMPTY|STILL HOLDS THE LEASE); THE RANGE READS (ZEROS|THE OWNER'S BYTES|OTHER BYTES)", after)
+    assert ended, after
+    # A kill revokes nothing: the borrower keeps the pages and their last bytes (docs/api/native-port.md says so).
+    assert (ended[3], ended[4]) == ("STILL HOLDS THE LEASE", "THE OWNER'S BYTES"), after
+    require(vm.command(f"kill {borrower}"), f"KILLED PID={borrower}")
+    print(f"PASS: lend (205-APP-0195): pages lent read-only to a program the owner started, its write seen in the same "
+          f"pages, the lease taken back (slot empty, the range zeros), lent again; the owner killed: the borrower saw it "
+          f"end ({ended[1]}) after {ended[2]} ms, slot 21 {ended[3].lower()}, the range reading {ended[4].lower()}", flush=True)
 
 
 def msh_check(vm):
