@@ -90,3 +90,12 @@ build stopped on digest 3e238d33 instead of the pinned 27eb89d4. Restore
 the common base from 6744b8d42. Keep the panel nodes in the profile
 fragments and check their counts in each profile. Never replace a
 reference digest with the observed mismatch.
+
+The restored base alone still gave 30b63a8d for Live and fba8e11b
+for the paired template. A comparison of the generated headers traced
+both to VDEV_CREATE. The MIND station now requests a band and stream
+record. The standalone U-Boot passive survey uses a single fixed TLV
+and patches the device address at byte 28 of its HTC frame. Encode
+that survey explicitly with WmiWriter, checking the length and offset.
+The generated header matches 6744b8d42 byte for byte. Leave the
+station's stream negotiation and all loader digest pins unchanged.
