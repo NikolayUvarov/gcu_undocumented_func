@@ -1,5 +1,5 @@
 {
-  "budget": 8905,
+  "budget": 9023,
   "unit": "lines of Rust in kernel/src, without blank lines and comments, every architecture (scripts/kernel_budget.py)",
   "measured": {
     "date": "2026-10-21",
@@ -115,6 +115,11 @@
       "date": "2026-12-15",
       "to": 8905,
       "why": "100005-KRN-0374 (77 lines, 60 common including the AArch64-only writer in klog and 17 in arch/aarch64): only the kernel sees its pre-task log, all SYSCALL_LOG bytes, the identity map and the last call to PSCI (MC-1.2). A task could not capture early failures or close the log at reset. The range checks and MIND-LOG 1 format live in common/ with host tests. 8905 lines after the change, no spare room added."
+    },
+    {
+      "date": "2026-12-16",
+      "to": 9023,
+      "why": "100004-KRN-0378 (118 lines: aarch64 60, serial.rs's second UART: its opening, rate, bytes and interrupts, and board.rs's, devicetree.rs's and platform.rs's record of it; common 44, the scheduler's channel index, its interrupt path and CONSOLE_RATE, with the tuple in common/fdt.rs and the divisor, APB2 and masked-write rules in common/nodes.rs, which host tests check; x86_64 and wasm 7 each, the stubs where no board has one; 100005-KRN-0382's KEY_MENU adds none): the H5's UART1, the AP6212A's Bluetooth line, shares its page with the console the kernel drives, so no driver can be lent its registers and only the kernel can drive it (MC-1.2, MC-3.1). 9023 lines after it, no spare room added."
     }
   ]
 }
