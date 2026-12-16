@@ -34,10 +34,11 @@ def agent_files(path):
                        cwd=ROOT, check=True)
         result = subprocess.run([check], input=data, capture_output=True)
     if result.returncode:
-        raise ValueError('Effector needs a valid pinned, unicast, token-none configuration for this Live image')
-    grant, config = result.stdout.split(b'\n', 1)
+        raise ValueError('Effector requires the active diagnostic policy and a pinned, unicast, token-none endpoint')
+    endpoint, policy = result.stdout.split(b'\0')
+    grant, config = endpoint.split(b'\n', 1)
     return {'data/effector/effector.conf': config,
-            'data/effector/policy': Path(__file__).with_name('live.policy').read_bytes()}, grant + b'\n'
+            'data/effector/policy': policy}, grant + b'\n'
 
 
 def network_files(effector=None, bench=None):
