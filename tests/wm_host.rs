@@ -4810,3 +4810,174 @@ fn the_safe_area_is_a_setting() {
     assert_eq!(s.key(key(KEY_ENTER), &on), Outcome::Changed(off.clone()));
     assert_eq!(s.key(key(KEY_RIGHT), &off), Outcome::Changed(on.clone()));
 }
+
+// A whole screen for a pixel window (100005-APP-0213): wm's cells, the owners of the pixels, and what each cell shows.
+fn draw_whole(wm: &mut Wm) -> (Vec<String>, Vec<u16>) {
+    let (w, h) = (wm.desk.cols, wm.desk.rows);
+    let mut cells = vec![Cell::BLANK; w * h];
+    let mut grid = Grid::new(&mut cells, w, h);
+    let (owner, _) = wm.draw(&mut grid, &DARK, &mut |_: u32, _: usize, _: usize| None, None);
+    ((0..h).map(|y| (0..w).map(|x| grid.get(x, y).ch).collect()).collect(), owner)
+}
+
+// The question's Allow and Refuse buttons on the desk, its view above the on-screen keyboard.
+fn grant_buttons(wm: &Wm) -> ((usize, usize), (usize, usize)) {
+    let mut view = wm.view();
+    if let Some(p) = wm.keyboard_panel().filter(|p| p.y > view.y && view.contains(p.x, p.y)) { view.h = (p.y - view.y).min(view.h); }
+    let (_, allow, refuse) = desk::grant_rects(view.w, view.h);
+    ((view.x + allow.x + 1, view.y + allow.y), (view.x + refuse.x + 1, view.y + refuse.y))
+}
+
+#[test]
+fn a_pixel_window_gets_a_whole_screen_only_after_the_users_yes_and_gives_it_back() {
+    use desk::WholeNews::*;
+    for (w, h) in [(720, 1650), (1650, 720), (1280, 800), (1279, 799)] {
+        for scale in [100u16, 150, 200] {
+            for safe in [None, Some([80, 0, 0, 0, 40])] {
+                let cell = scale::cell(scale);
+                let layout = screens::from_pixels((w, h), &[screens::Placed { x: 0, y: 0, width: w, height: h, first: true }], cell);
+                let mut wm = Wm::new(layout.cols, layout.rows);
+                wm.touch = true;
+                wm.relayout(layout, scale);
+                wm.set_safe(safe);
+                let all = Rect::new(0, 0, wm.desk.cols, wm.desk.rows);
+                let case = format!("{}x{} at {} %, safe area {:?}", w, h, scale, safe);
+                wm.desk.add(pixels(1, "panelgrid", 320, 176));
+                wm.desk.add(text(2, "fm"));
+                wm.show_keyboard(false);
+                assert!(wm.keyboard_panel().is_some(), "{}", case);
+                // Asks that cannot be granted: a text window, a screen that is not there.
+                assert!(wm.ask_whole(2, 0).is_err() && wm.ask_whole(1, 1).is_err() && wm.ask_whole(9, 0).is_err(), "{}", case);
+                // Refused by Esc, by Enter on Refuse (chosen first), by a press on Refuse and by a press outside the question.
+                for refuse in 0..4 {
+                    assert_eq!(wm.ask_whole(1, 0), Ok(()), "{}", case);
+                    assert!(wm.status().starts_with("MODE=GRANT") && wm.status().contains(" GRANT=1@0"), "{}: {}", case, wm.status());
+                    let (lines, _) = draw_whole(&mut wm);
+                    assert!(lines.iter().any(|l| l.contains("Whole screen")) && lines.iter().any(|l| l.contains("[ Allow ]") && l.contains("[ Refuse ]")), "{}", case);
+                    assert!(lines.iter().any(|l| l.contains("\"panelgrid\" asks for all")), "{}: {:?}", case, lines);
+                    assert!(wm.ask_whole(1, 0).is_err(), "one question at a time: {}", case);
+                    match refuse {
+                        0 => { wm.key(key(KEY_ESC)); }
+                        1 => { wm.key(key(KEY_ENTER)); }
+                        2 => { let (_, (x, y)) = grant_buttons(&wm); wm.pointer(x, y, 1, 0); wm.pointer(x, y, 0, 0); }
+                        _ => { let v = wm.view(); wm.pointer(v.x, v.y + 2, 1, 0); wm.pointer(v.x, v.y + 2, 0, 0); }
+                    }
+                    assert_eq!(wm.whole_news.drain(..).collect::<Vec<_>>(), vec![Refused { id: 1 }], "{} ({})", case, refuse);
+                    assert!(wm.desk.whole.is_none() && wm.status().starts_with("MODE=NORMAL"), "{}: {}", case, wm.status());
+                }
+                // Granted by Allow, with the keys or with a finger; each end gives the desk back.
+                for end in 0..5 {
+                    wm.ask_whole(1, 0).unwrap();
+                    if end % 2 == 0 { wm.key(key(KEY_LEFT)); wm.key(key(KEY_ENTER)); } else {
+                        let ((x, y), _) = grant_buttons(&wm);
+                        assert_eq!(wm.pointer(x, y, 1, 0), Action::Redraw);
+                        // The finger's lift goes to no program.
+                        assert_eq!(wm.pointer(x, y, 0, 0), Action::Redraw, "{}", case);
+                    }
+                    assert_eq!(wm.whole_news.drain(..).collect::<Vec<_>>(), vec![Granted { id: 1, screen: 0 }], "{} ({})", case, end);
+                    assert_eq!(wm.desk.focus(), Some(1), "{}", case);
+                    assert_eq!(wm.desk.content(1), all, "the whole screen, its safe area's margins too: {}", case);
+                    assert!(wm.status().contains(" WHOLE=1") && wm.keyboard_panel().is_none() && wm.icon().is_none(), "{}: {}", case, wm.status());
+                    let (lines, owner) = draw_whole(&mut wm);
+                    let top = wm.desk.windows.len() as u16;
+                    assert!(owner.iter().all(|&tag| tag == top), "every cell shows the window's pixels: {}", case);
+                    assert!(lines.iter().all(|l| l.chars().all(|c| c == ' ')), "no bar, frame or key over it: {}", case);
+                    // The pointer anywhere on it, and the keys, go to its program.
+                    assert_eq!(wm.pointer(0, 0, 1, 0), Action::Pointer { id: 1, x: 0, y: 0, buttons: 1, wheel: 0, across: 0 }, "{}", case);
+                    let (cx, cy) = (wm.desk.cols - 1, wm.desk.rows - 1);
+                    assert_eq!(wm.pointer(cx, cy, 0, 0), Action::Pointer { id: 1, x: cx, y: cy, buttons: 0, wheel: 0, across: 0 }, "{}", case);
+                    assert_eq!(wm.key(chr('n')), Action::Forward, "{}", case);
+                    // A finger held on it when the grant ends: the release goes elsewhere, and the next press must be one.
+                    wm.pointer(5, 5, 1, 0);
+                    let why = match end {
+                        0 => { assert_eq!(wm.key(alt_char('f')), Action::Redraw); "a key of wm" }
+                        1 => { assert!(wm.end_whole("asleep")); "asleep" }
+                        2 => { assert!(wm.remove(1).is_some()); wm.desk.add(pixels(1, "panelgrid", 320, 176)); "the window closed" }
+                        3 => {
+                            if safe.is_some() { wm.set_safe(None); wm.set_safe(safe); } else { let laid = wm.desk.screens.clone(); wm.relayout(laid, scale); }
+                            "the screens changed"
+                        }
+                        _ => { assert!(wm.end_whole("the program asked")); "the program asked" }
+                    };
+                    assert_eq!(wm.whole_news.drain(..).collect::<Vec<_>>(), vec![Ended { id: 1, why }], "{} ({})", case, end);
+                    assert!(wm.desk.whole.is_none() && !wm.status().contains("WHOLE"), "{}", case);
+                    assert!(wm.keyboard_panel().is_some(), "the keys come back: {}", case);
+                    assert!(wm.desk.get(1).is_some_and(|w| !w.full), "{}", case);
+                    // The first tap after: the top bar's "wm" opens the programs.
+                    let first = wm.first();
+                    wm.pointer(first.x + 1, first.y, 1, 0);
+                    assert!(wm.status().starts_with("MODE=MENU"), "the first tap after the end ({}): {}: {}", why, case, wm.status());
+                    wm.pointer(first.x + 1, first.y, 0, 0);
+                    wm.key(key(KEY_ESC));
+                    assert!(wm.status().starts_with("MODE=NORMAL"), "{}", case);
+                }
+                // A question the top bar closes is a refusal; one open while the screens change, too.
+                wm.ask_whole(1, 0).unwrap();
+                let first = wm.first();
+                wm.pointer(first.x + 1, first.y, 1, 0);
+                wm.pointer(first.x + 1, first.y, 0, 0);
+                assert_eq!(wm.whole_news.drain(..).collect::<Vec<_>>(), vec![Refused { id: 1 }], "{}", case);
+                wm.key(key(KEY_ESC));
+                wm.ask_whole(1, 0).unwrap();
+                let laid = wm.desk.screens.clone();
+                wm.relayout(laid, scale);
+                assert_eq!(wm.whole_news.drain(..).collect::<Vec<_>>(), vec![Refused { id: 1 }], "{}", case);
+                // While another dialog is open, or another window has a whole screen, the ask waits for another time.
+                wm.key(alt_char('r'));
+                assert_eq!(wm.ask_whole(1, 0), Err("wm is asking something else"), "{}", case);
+                wm.key(key(KEY_ESC));
+                wm.desk.add(pixels(3, "pixwin", 64, 64));
+                wm.ask_whole(3, 0).unwrap();
+                wm.key(key(KEY_RIGHT));
+                wm.key(key(KEY_ENTER));
+                assert_eq!(wm.ask_whole(1, 0), Err("another window has a whole screen"), "{}", case);
+                assert_eq!(wm.ask_whole(3, 0), Ok(()), "asked again, it keeps it: {}", case);
+                assert!(wm.status().starts_with("MODE=NORMAL"), "{}", case);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_whole_screen_leaves_the_other_screen_to_the_desk() {
+    use desk::WholeNews::*;
+    let two = [screens::Placed { x: 0, y: 0, width: 1280, height: 800, first: true }, screens::Placed { x: 1280, y: 0, width: 720, height: 1600, first: false }];
+    let layout = screens::from_pixels((2000, 1600), &two, (8, 16));
+    let second = layout.screens[1];
+    let mut wm = Wm::new(layout.cols, layout.rows);
+    wm.relayout(layout, 100);
+    wm.desk.add(pixels(1, "panelgrid", 320, 176));
+    wm.desk.add(text(2, "fm"));
+    assert_eq!(wm.desk.screen_of(wm.desk.get(2).unwrap().rect), 0);
+    // The question shows on the screen asked for.
+    wm.ask_whole(1, 1).unwrap();
+    assert_eq!(wm.view(), second);
+    let ((x, y), _) = grant_buttons(&wm);
+    assert!(second.contains(x, y));
+    wm.pointer(x, y, 1, 0);
+    wm.pointer(x, y, 0, 0);
+    assert_eq!(wm.whole_news.drain(..).collect::<Vec<_>>(), vec![Granted { id: 1, screen: 1 }]);
+    assert_eq!(wm.desk.content(1), second);
+    let (lines, owner) = draw_whole(&mut wm);
+    let cols = wm.desk.cols;
+    assert!((second.y..second.bottom()).all(|y| (second.x..second.right()).all(|x| owner[y * cols + x] == 2)), "the second screen is the window's");
+    assert!(lines[0].chars().take(8).collect::<String>().contains("wm"), "the first keeps its bars: {}", lines[0].chars().take(40).collect::<String>());
+    // The first screen answers: its window takes the keys, the top bar opens the programs; the grant stays.
+    let fm = wm.desk.get(2).unwrap().rect;
+    assert_eq!(wm.pointer(fm.x + 3, fm.y + 3, 1, 0), Action::Pointer { id: 2, x: 2, y: 2, buttons: 1, wheel: 0, across: 0 });
+    wm.pointer(fm.x + 3, fm.y + 3, 0, 0);
+    assert_eq!(wm.desk.focus(), Some(2));
+    assert_eq!(wm.key(chr('q')), Action::Forward);
+    wm.pointer(1, 0, 1, 0);
+    assert!(wm.status().starts_with("MODE=MENU") && wm.status().contains(" WHOLE=1"), "{}", wm.status());
+    wm.pointer(1, 0, 0, 0);
+    wm.key(key(KEY_ESC));
+    // A press on the second screen brings the window back in front, and goes to it.
+    assert_eq!(wm.pointer(second.x, second.y + 10, 1, 0), Action::Pointer { id: 1, x: 0, y: 10, buttons: 1, wheel: 0, across: 0 });
+    wm.pointer(second.x, second.y + 10, 0, 0);
+    assert_eq!(wm.desk.focus(), Some(1));
+    // A screen gone ends it.
+    wm.relayout(screens::layout((160, 50), &[]), 100);
+    assert_eq!(wm.whole_news.drain(..).collect::<Vec<_>>(), vec![Ended { id: 1, why: "the screens changed" }]);
+    assert!(wm.desk.whole.is_none());
+}
