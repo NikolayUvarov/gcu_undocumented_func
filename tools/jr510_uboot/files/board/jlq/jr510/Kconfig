@@ -38,3 +38,7 @@ config MIND_SD_WCN_TOUCH
 config MIND_SD_WCN_DSI
 	bool "POCO C40 restore the BOE backlight on the enrolled card"
 	depends on MIND_SD_WCN_TOUCH
+
+config MIND_SD_WCN_ACCEL
+	bool "POCO C40 offer I2C5 to MIND after checking the SC7A20"
+	depends on MIND_SD_WCN_DSI

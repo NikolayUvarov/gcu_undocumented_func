@@ -534,3 +534,22 @@ unchanged from the touch profile.
 On the enrolled BOE handset only, use `--sd-wcn-touch-dsi ROOT.EFI --radio-pin FILE` with fresh, private `--work` and `--out` directories. Follow the owner-bound WCN steps above. Both SD slots must handle private input cleanup. The activation path requires the panel files and the 80 MHz SSI1 setup. The extra DSI node starts disabled. U-Boot checks its register range and the stock command configuration, then sends FF 10, FB 01 and 51 04 00 to restore half brightness. It changes no display timings. A stalled FIFO leaves the node disabled and does not prevent local or USB boot. A malformed board tree refuses the handoff.
 
 Run `bash tools/jr510_uboot/check-sd-autoboot.sh WORK` on this build. Check the camera separately from the shell log. Check a short press outside the menu (dark), a two-second hold (lit, menu), a tap (wm), then exit and reopen. Record brightness, touch and the USB relay independently. A drained FIFO alone says nothing about emitted light. Keep the verified touch-only loader available for recovery through stock FASTBOOT.
+
+## POCO C40 paired boot with the SC7A20 (100005-MOB-0046)
+
+For the same enrolled handset and both cleanup-capable slots, select
+`--sd-wcn-touch-dsi-accel ROOT.EFI --radio-pin FILE` with fresh private
+`--work` and `--out` directories. Keep the radio profile's paired inputs
+private. The verified touch bus is a prerequisite. U-Boot checks the hub
+load window, opens I2C5 with the measured 66,666,667 Hz input, checks the
+clock and pin registers, verifies the controller and reads only WHO_AM_I
+from address 0x18. A missing sensor or timeout leaves the bus disabled.
+The sensor does not have to answer for the phone to boot. The driver
+configures measurement mode.
+
+The presentation profile uses the board-specific compatible
+`jlq,jr510-i2c5` on `/i2c@34100000` for init to recognize the prepared
+bus. The node has one 4 KiB range, no interrupt and the input clock.
+The driver argument remains `snps,designware-i2c`. No extra page is lent
+for clocks or pins. Run `check-sd-autoboot.sh WORK` to exercise the tree,
+the I2C5 probe and its failure paths. Check physical auto-rotation separately.

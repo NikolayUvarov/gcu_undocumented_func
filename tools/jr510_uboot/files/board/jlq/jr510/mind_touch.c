@@ -101,6 +101,13 @@ static void panel_write(unsigned int reg, u32 value)
 #include "panel_light.h"
 #endif
 
+#ifdef CONFIG_MIND_SD_WCN_ACCEL
+static u32 accel_read(ulong reg) { return readl(reg); }
+static void accel_write(ulong reg, u32 value) { writel(value, reg); }
+static void accel_delay(unsigned int us) { udelay(us); }
+#include "accel_tree.h"
+#endif
+
 int mind_touch_fixup(void *blob)
 {
 	int ret = touch_tree(blob, touch_hz);
@@ -108,6 +115,10 @@ int mind_touch_fixup(void *blob)
 #ifdef CONFIG_MIND_SD_WCN_DSI
 	if (!ret)
 		ret = panel_tree(blob, touch_hz);
+#endif
+#ifdef CONFIG_MIND_SD_WCN_ACCEL
+	if (!ret)
+		ret = accel_tree(blob, touch_hz);
 #endif
 	return ret;
 }
