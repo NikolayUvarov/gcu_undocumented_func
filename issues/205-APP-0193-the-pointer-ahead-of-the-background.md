@@ -78,6 +78,44 @@ So a delayed report from the receiver, an old input queue, a busy compositor and
   - QEMU's numbers, not the A733's: TCG emulates the CPU, so the costs of drawing are far from the board's.
   - Not yet: the moving preview (the camera's window) as a third case; the board through MOB; the wm and reef suites on aarch64.
   - The wm suite passes on x86-64 with step 4 (QEMU TCG, this container, 2026-12-16, at 0770ef2d9: 21 checks).
+- **2026-12-16, step 3's third case: the moving preview, and wm's late sleeps.** In 6c8226a3a:
+  - `--suites latency` has the moving preview. `camera` is started from the desk (Alt+R) on its synthetic source (`disk/video/synthetic`, 320 × 240 at 10 frames a second); the moves begin once its window is up.
+  - wm counts its late sleeps: a sleep that ended more than 10 ms past the time asked, and the most past it. The line ends `; N SLEEPS ENDED OVER 10 MS LATE, AT MOST X MS` (`Latency::slept`; host test in `an_inputs_time_to_its_frame_a_minute_at_a_time`, 76 wm host tests pass).
+  - After each case the suite gives where wm, the compositor, camera and video_gw run (`ps`), and the kernel's late timed waits by minute (`dmesg -s kernel`, the line of [000-KRN-0276](000-KRN-0276-late-ends-of-timed-waits-counted.md)).
+  - The check. Each case read input, the to-its-frame p95 is under 20 ms, and no pass waited 5 s. Before, it was the worst wait under 1 s. Showcase failed that in 3 of 6 runs (1038 to 1698 ms) while wm's own work in those passes was short. QEMU's late wakes reach 0.7 s, so the worst says little about wm there. The to-its-frame p95 is what step 4 changed: 112 ms before, 0.0 after.
+
+  QEMU (TCG, x86-64, 4 vCPUs, this session's container), 3440 × 1440, a move of 8 pixels every 20 ms for 62 s, 3100 moves. "Before" is 55054b974 reverted in the working tree, one run; "after" is 6c8226a3a. The before code has no count of late sleeps. Times in ms as p50/p95/worst:
+
+  | Case | | Waiting at most | To its frame | Its frame | In all | Passes | wm's CPU | Sleeps ended late |
+  |---|---|---|---|---|---|---|---|---|
+  | Static desktop | before | 0.1/1.0/65.8 | 0.2/1.1/65.4 | 0.2/0.6/4.1 | 0.8/2.3/66.9 | 1932 | 4 % | — |
+  | | after | 0.1/1.1/61.5 | 0.1/0.5/3.2 | 0.2/0.5/3.8 | 0.7/1.7/62.1 | 1845 | 3 % | 519, at most 565.8 |
+  | Showcase at 20 frames a second | before | 66.9/209.9/636.5 | 36.9/112.2/235.8 | 27.1/115.4/585.6 | 152.3/424.5/805.0 | 550 | 50 % | — |
+  | | after | 5.6/91.5/1091.7 | 0.0/0.0/34.2 | 0.0/0.3/25.7 | 5.8/91.5/1091.8 | 1398 | 53 % | 56, at most 351.1 |
+  | A moving preview | before | 0.1/4.8/118.8 | 0.1/0.7/695.4 | 0.2/4.2/6.9 | 0.8/5.8/700.6 | 1995 | 7 % | — |
+  | | after | 4.8/379.5/527.0 | 0.3/1.4/760.6 | 0.1/0.6/4.5 | 5.4/380.7/765.8 | 188 | 2 % | 95, at most 947.6 |
+
+  - **The late wakes are the kernel's.** wm's late sleeps agree with the kernel's line to the millisecond: 565, 351 and 947 ms at most. The kernel puts most of them "on an idle CPU after a wake IPI", the IPI up to 0.7 s after the time was up. The 947 ms was found late by the boot CPU's tick. The compositor, video_gw and wm all run on CPU 0. These figures went to KRN for 000-KRN-0276.
+  - **The preview has two modes in QEMU, with either build.** In the fast mode wm passes the loop about 2000 times a minute. In the slow mode it passes about 190 to 280 times: nearly every wake of wm comes 0.3 to 0.7 s late, from a sleep, an input, a reply to `desk_now` or a read of the programs' catalogue. Over 11 runs of the case the slow mode came 3 times in 4 before and 6 times in 7 after. The table's "before" row is a fast run, so its preview row does not compare with the "after" row.
+  - **Slow runs compared** (the case alone, in ms as p50/p95/worst):
+
+    | Build | Waiting at most | In all | Passes | Sleeps ended late |
+    |---|---|---|---|---|
+    | before, 3 runs | 4.2–5.3 / 17.3–50.9 / 71.5–792.6 | 7.7–9.5 / 49.0–61.2 / 731.9–1443.2 | 186–279 | 95–152, at most 588.6–724.1 |
+    | after, 6 runs | 4.2–5.3 / 319.1–389.1 / 491.7–738.0 | 4.6–5.9 / 321.4–411.2 / 693.7–929.0 | 185–244 | 95–118, at most 641.3–947.6 (3 runs with the count) |
+
+    The worst values are no worse after step 4, but the 95th percentile is. Temporary marks in wm's loop, never committed, timed the parts of each long pass (over 300 ms; over 400 ms in the first marked run after). The blocks of 100 ms or more:
+    - before (one marked run, 144 long passes): 134 in the sleep, 18 in the read of input and of the catalogue;
+    - after (two marked runs, 219 long passes): 165 in the sleep, 35 in the read of input and of the catalogue, 18 in `follow()`, 13 around the reads of the battery and MIND Hub's requests, and 1 at `desk_now`.
+
+    A pass's waiting counts the time awake since the last empty read. A block in `follow()` or the reads after it falls into the next pass's waiting, and that is where the after build's 95th percentile comes from. `follow()` reads shared memory and calls nothing that waits for long. Step 4 did not change it or the reads after it. A block of 300 to 570 ms there means wm was not run for that long. Why that happens after step 4 and not before is not known yet. One untested guess: the move drawn at once wakes the compositor on wm's own CPU 0.
+  - **What the measure misses in the slow mode.** The waiting leaves the sleep out because an input ends wm's sleep at once. A wake that comes 0.5 s late leaves out an input's 0.5 s with it, in either build. The count of late sleeps now shows how often that happened.
+  - **wm's own slow part.** While the programs' catalogue loads, its reads (two files a pass) take 0.15 to 0.8 s a pass in the slow mode, and the catalogue takes 14 to 28 s. They run only in passes without input. That is still a pass the next input waits behind. It is noted here; a read that does not hold up input is for later.
+  - Not yet:
+    - why wm is not run in `follow()` after step 4 in the slow mode;
+    - the board, through MOB;
+    - the wm and reef suites on aarch64;
+    - the catalogue read without holding up input.
 
 ## Related
 
