@@ -647,12 +647,62 @@ fn a733_pcie_reads_the_parked_firmware_status_before_refusing_a_live_controller(
         assert_eq!(broken.observed, None);
         assert_eq!(broken.reads.last(), Some(&at));
     }
-    for register in [(0x1c, 2), (0x1c, 4), (0x1c, 8), (0x14, 1 << 14), (0x14, 2 << 14)] {
+    for register in [(0x1c, 2), (0x1c, 4), (0x1c, 0xc), (0x1c, 0x14), (0x14, 1 << 14), (0x14, 2 << 14)] {
         let mut busy = Endpoint { register: Some(register), ..new() };
-        assert!(device.park(&mut busy).is_none());
+        assert!(device.park(&mut busy).is_none(), "{register:x?}");
         assert!(busy.observed.is_some());
         assert_eq!(busy.writes, [0x502]);
     }
+    // Condition 4 (KRN, 2026-12-16): a shutdown completed before the handover (SHST 2) and NSSRO or PP set are idle.
+    for csts in [8, 0x10, 0x18, 0x20] {
+        let mut stopped = Endpoint { register: Some((0x1c, csts)), ..new() };
+        assert!(device.park(&mut stopped).is_some(), "CSTS {csts:#x}");
+    }
+}
+
+// The firmware's admin queues read through the parked BAR, and where they lie (condition 1).
+struct Queues([u32; 4]);
+impl a733_pcie::Read for Queues {
+    fn ccu(&mut self, _: u32) -> Option<u32> { panic!("CCU") }
+    fn dbi(&mut self, _: u32) -> Option<u32> { panic!("DBI") }
+    fn cfg0(&mut self, _: u32) -> Option<u32> { panic!("CFG0") }
+}
+impl a733_pcie::Endpoint for Queues {
+    fn command(&mut self, _: u16) -> Option<()> { panic!("command") }
+    fn nvme(&mut self, offset: u32) -> Option<u32> { Some(self.0[((offset - 0x28) / 4) as usize]) }
+    fn observed(&mut self, _: &a733_pcie::Status) {}
+}
+
+#[test]
+fn a733_pcie_keeps_the_grant_only_while_the_firmwares_queues_are_in_its_boot_services_memory() {
+    use a733_pcie::{admin_queues, queues_kept};
+    assert_eq!(admin_queues(&mut Queues([0xbd40_0000, 1, 0xbd40_1000, 0])), Some((0x1_bd40_0000, 0xbd40_1000)));
+    assert_eq!(admin_queues(&mut Queues([u32::MAX, 0, 0, 0])), None, "an unreadable queue register refuses");
+    // Boot-services data (4) below 0xc000_0000, conventional (7) above it, nothing past 0x2_0000_0000.
+    let kind = |at: u64| (at < 0x2_0000_0000).then_some(if at < 0xc000_0000 { 4 } else { 7 });
+    assert!(queues_kept(0xbd40_0000, 0xbd40_1000, kind));
+    assert!(queues_kept(0, 0, kind), "never set up: no firmware queue");
+    assert!(!queues_kept(0xbd40_0000, 0xc000_1000, kind), "a completion queue in conventional memory");
+    assert!(!queues_kept(0x3_0000_0000, 0xbd40_1000, kind), "outside the map");
+}
+
+#[test]
+fn a733_pcie_board_is_the_orange_pi_4_pros_root_alone_and_a_quiet_host_gives_memory_back() {
+    use a733_pcie::{board, quiet};
+    let blob = pcie_tree(1, "");
+    assert!(board(&Tree::open(&blob).unwrap()));
+    let other = blob.windows(22).position(|w| w == b"xunlong,orangepi-4-pro").map(|at| {
+        let mut b = blob.clone(); b[at..at + 22].copy_from_slice(b"xunlong,orangepi-4-prx"); b }).unwrap();
+    assert!(!board(&Tree::open(&other).unwrap()), "another sun60iw2p1 board");
+    // quiet: an unclocked gate, a held reset or a link down is quiet; a fault is no answer; a live link is not quiet.
+    assert_eq!(quiet(&mut Retained::default()), Some(false));
+    for (offset, value) in [(0x1380, 0), (0x1384, 0), (0x138c, 1 << 16)] {
+        let mut bus = Retained { gate: Some((offset, value)), ..Default::default() };
+        assert_eq!(quiet(&mut bus), Some(true), "{offset:#x}");
+        assert_eq!(bus.links, 0, "no DBI read behind a closed gate");
+    }
+    assert_eq!(quiet(&mut Retained { drop_at: 1, ..Default::default() }), Some(true));
+    assert_eq!(quiet(&mut Retained { fail_at: 4, ..Default::default() }), None);
 }
 
 #[test]

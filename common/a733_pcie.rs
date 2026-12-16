@@ -38,8 +38,9 @@ pub fn conflict(start: u64, size: u64, ram: bool) -> bool {
     owns(start & !mask, ((end - 1) | mask).saturating_add(1))
 }
 
+/// The Orange Pi 4 Pro's root exactly (KRN's review condition 2, 2026-12-16): no other sun60iw2p1 board takes this path.
 pub fn board(tree: &Tree) -> bool {
-    tree.at_path(b"/").is_some_and(|r| r.compatible(&["xunlong,orangepi-4-pro", "arm,sun60iw2p1"]))
+    tree.at_path(b"/").and_then(|r| r.prop("compatible")) == Some(b"xunlong,orangepi-4-pro\0arm,sun60iw2p1\0".as_slice())
 }
 
 fn clocks(rc: &Node, ccu: &Node, ph: u32) -> bool {
@@ -127,6 +128,17 @@ pub fn link(io: &mut impl Read) -> Option<()> {
     (status != u32::MAX && status & 3 == 3).then_some(())
 }
 
+/// Whether nothing behind the host can master: its bus gates or resets closed, or the link down (condition 2).
+/// Some(true) only on reads that answered; a fault is None, which keeps the firmware's memory.
+pub fn quiet(io: &mut impl Read) -> Option<bool> {
+    for (offset, mask) in [(0x1380, 1 << 31), (0x1384, 1 << 31), (0x138c, 3 << 16)] {
+        let value = io.ccu(offset)?;
+        if value != u32::MAX && value & mask != mask { return Some(true); }
+    }
+    let status = io.dbi(0x40_0e0c)?;
+    Some(status != u32::MAX && status & 3 != 3)
+}
+
 impl Host {
     /// Observe the exact DXE handoff without changing link training, address translation or endpoint state.
     pub fn retained(&self, io: &mut impl Read) -> Option<Controller> {
@@ -160,8 +172,23 @@ pub trait Endpoint: Read {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Status { pub version: u32, pub cap_low: u32, pub cc: u32, pub csts: u32 }
 impl Status {
-    // Reject enabled, ready, fatal, shutdown and inaccessible controllers without touching the queues.
-    pub fn idle(&self) -> bool { self.cc & 0xc001 == 0 && self.csts == 0 }
+    /// Disabled and not shutting down: CC.EN and CC.SHN clear, CSTS.RDY and CFS clear, SHST none or complete; NSSRO and
+    /// PP are not states of the queues and are masked (KRN's review condition 4, 2026-12-16).
+    pub fn idle(&self) -> bool { self.cc & 0xc001 == 0 && self.csts & 0x3 == 0 && matches!(self.csts >> 2 & 3, 0 | 2) }
+}
+
+/// The firmware's admin queues, ASQ and ACQ (64-bit each at +0x28 and +0x30), read through the parked BAR.
+pub fn admin_queues(io: &mut impl Endpoint) -> Option<(u64, u64)> {
+    let mut word = |at| io.nvme(at).filter(|v| *v != u32::MAX);
+    let asq = word(0x28)? as u64 | (word(0x2c)? as u64) << 32;
+    let acq = word(0x30)? as u64 | (word(0x34)? as u64) << 32;
+    Some((asq, acq))
+}
+
+/// Whether both queues lie in the firmware's boot-services memory (types 3 and 4), which the pool takes only after the
+/// park, or were never set (0); a queue in memory of another type may already be in the pool: the grant is refused (condition 1).
+pub fn queues_kept(asq: u64, acq: u64, kind_at: impl Fn(u64) -> Option<u32>) -> bool {
+    [asq, acq].into_iter().all(|at| at == 0 || matches!(kind_at(at), Some(3 | 4)))
 }
 
 fn status(io: &mut impl Endpoint) -> Option<Status> {

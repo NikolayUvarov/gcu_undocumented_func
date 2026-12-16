@@ -1,6 +1,6 @@
 # 205-KRN-0375 — The A733's PCIe as the firmware left it: configuration reads checked, and the one NVMe on the kernel's PCI path
 
-**Type:** kernel (aarch64), PCI · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number (delegated 2026-12-13), and KRN reviews it before its landing request · **Priority:** P1 · **Status:** in progress (2026-12-13, 9f99c0498 on `codex/205-KRN-0375-a733-retained-pcie` in native trial 13, KRN review and enabled-controller handoff pending) · **Blocked by:** [205-KRN-0376](205-KRN-0376-a-device-read-that-survives-an-abort.md) (the contained read) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-12.1, MC-12.3
+**Type:** kernel (aarch64), PCI · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number (delegated 2026-12-13), and KRN reviews it before its landing request · **Priority:** P1 · **Status:** in progress (2026-12-16: KRN reviewed 9f99c0498 and its seven conditions are met on `claude/205-KRN-0375-a733-retained-pcie`; a board run with the loader's stop of 205-PRT-0023 is pending) · **Blocked by:** [205-KRN-0376](205-KRN-0376-a-device-read-that-survives-an-abort.md) (the contained read) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -40,6 +40,22 @@ As MOB's request sets it out. No system-call change.
 1. **The CCU first:** before the first DBI read, the controller's bus gate and reset are read from the CCU (a plain read that cannot abort) and must show it clocked and out of reset. Otherwise there is one line and no read.
 2. **Every controller and configuration read** goes through the contained read. A fault is one line naming the register, and the steps after it are skipped.
 3. **Polling first.** No line or MSI is bound in this task.
+
+## KRN's decision on the Command store (2026-12-16): accepted
+
+The issue's first conditions allowed reads only. The branch adds one write: a 32-bit word to 0x20000004, the firmware's Command with bus mastering (bit 2) cleared and INTx disable (bit 10) set. The Status half is zero, which leaves its write-one-to-clear bits alone. It runs only after the whole chain of checks passed, and it is contained like the reads. KRN accepted it in `MOB/2026-12-16T0404Z-KRN-review-of-205-krn-0375-and-the-cc-en-question.md`: it stops the SSD's DMA before the kernel takes memory the firmware owned.
+
+## Conditions before the landing request (KRN, 2026-12-16), as met on `claude/205-KRN-0375-a733-retained-pcie`
+
+1. **Park before the pool takes memory: met by the second option.** After the park, the probe reads the firmware's ASQ and ACQ through the parked BAR. The grant stands only when both lie in boot-services memory (types 3 and 4) or were never set. Otherwise it is refused, and the line names both addresses and their memory types. Host test: `a733_pcie_keeps_the_grant_only_while_the_firmwares_queues_are_in_its_boot_services_memory`.
+2. **The board tuple: met.** `board()` takes the Orange Pi 4 Pro's root alone, both strings exactly. When the CCU shows the host unclocked or in reset, or its link is down, nothing can master: the probe says so and the firmware's boot-services memory is taken. Host test: `a733_pcie_board_is_the_orange_pi_4_pros_root_alone_and_a_quiet_host_gives_memory_back`.
+3. **The refusal line: met.** It names the read that faulted with its kind and ESR, apart from the last read that answered. A check that fails names the register and the value refused. A controller that is not idle after the park is named by its own line, after the CC and CSTS line.
+4. **`idle()`: met.** It requires CC.EN and CC.SHN clear, CSTS.RDY and CFS clear, and SHST none or complete. NSSRO and PP are masked. Host cases accept CSTS 0x8, 0x10, 0x18 and 0x20 and refuse 0x2, 0x4, 0xC and 0x14.
+5. **The budget's why: met.** It is one entry, 8828 → 8948 (120 lines), with a reason for each part: the containment, the tree binding, the NVMe status model. After KRN-0378 lands, it is recounted on top of that.
+6. **`docs/profile/bootstrap.md`: met.** It says that trials 12 and 13 read natively, and that the idle grant has not yet run on the board.
+7. **Merge main: met** at fc372e3b4. The text conflicts in 0350, 0375 and `issues/README.md` were resolved keeping both sides.
+
+The firmware's stop of the SSD before the handover, KRN's preferred answer to the CC.EN question, is 205-PRT-0023's: the loader on `claude/205-PRT-0023-a733-nvme-stop`. The follow-up KRN named, the NVMe's restart that loses the SSD until a reboot, gets its own number when this lands.
 
 ## Acceptance criteria
 
