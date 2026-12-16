@@ -250,6 +250,11 @@ fn an_offer_is_kept_apart_and_a_journal_follows_one_entry_after_another() {
     assert_eq!(checks(&mut b, "diary"), 5);
     let (r, _) = record(&mut b, "peer/alpha/diary");
     assert_eq!((r.found, r.there, r.here), (Found::Followed, 5, 5));
+    // Pulled again: the same now, as it was kept; nothing published.
+    let versions: Vec<u64> = all(&b).into_iter().map(|n| n.1).collect();
+    let got = pull(&mut b, &copy, true).unwrap();
+    assert_eq!(outcome(&got, "diary"), Outcome::Kept { record: None, found: Found::Same, here: 5, stuck: false });
+    assert_eq!(all(&b).into_iter().map(|n| n.1).collect::<Vec<_>>(), versions);
     // The peer goes on, past one pass of the follower: 2, then 150 more.
     for k in 5..7 { append(&mut a, "diary", &format!("alpha {k}")); }
     let got = pull(&mut b, &offer(&mut a, "alpha", &["diary"]), true).unwrap();

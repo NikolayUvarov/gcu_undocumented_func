@@ -179,7 +179,8 @@ fn one<S: Store>(store: &mut S, s: &Statement, cid: &Cid, copy: &[u8; 32], now: 
     // Where both are the same now, that is the last point they were.
     let (there, same) = if matches!(found, Found::Same | Found::Followed) { (s.version, here) } else { last };
     let r = Record { statement: *cid, copy: *copy, found, here: same, there, pulled: now.calendar, clock: now.clock };
-    let unchanged = held.is_some_and(|(h, _)| !fresh && h.found == found && h.here == same && h.there == there);
+    // The same statement found again as it was kept (followed then, the same now) publishes nothing.
+    let unchanged = held.is_some_and(|(h, _)| !fresh && (h.found == found || h.found == Found::Followed && found == Found::Same) && h.here == same && h.there == there);
     let version = if unchanged { None } else {
         let mut bytes = [0u8; RECORD_MAX];
         let len = r.encode(&mut bytes)?;

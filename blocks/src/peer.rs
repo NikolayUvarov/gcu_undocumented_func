@@ -129,7 +129,8 @@ fn pull(path: &str, adopt: bool, buffer: &mut [u8; CHUNK], data: &mut [u8; CHUNK
             Outcome::Kept { record, found, here, stuck } => {
                 if found == Found::Conflict { conflicts += 1; }
                 let (lv, lr) = p.local;
-                mind::print!("{} {}: THERE VERSION {} {}, HERE VERSION {} {}", word(found), s.name, s.version, root(s.root), lv, if lv == 0 { Shown(None) } else { root(lr) });
+                mind::print!("{} {}: THERE VERSION {} {}, ", word(found), s.name, s.version, root(s.root));
+                if lv == 0 { mind::print!("HERE NO NAME"); } else { mind::print!("HERE VERSION {} {}", lv, root(lr)); }
                 match found {
                     Found::Followed => mind::print!(", NOW VERSION {}", here),
                     Found::Conflict => mind::print!("; BOTH KEPT"),

@@ -5817,6 +5817,164 @@ def agent_two_machines_check(args):
           f"saved at version {versions[0]}; the first, still running, refused it before and after (313-STO-0060)", flush=True)
 
 
+def peer_two_machines_check(args):
+    """315-STO-0061: a peer's names pulled from a copy, between two machines named alpha and beta, each with its own boot
+    image and its store on a disk of its own, one running at a time; the host carries each offer from one image to the
+    other. Alpha appends three notes to `diary`, publishes `notes`, offers both, appends a fourth and offers `diary`
+    again. Beta pulls the first offer: both kept under peer/alpha/, nothing of its own moved; with --adopt, `diary`
+    follows entry by entry to alpha's head and checks whole, its entries alpha's, and `notes` is published at alpha's
+    root. Beta appends its own fourth note and offers `diary`; alpha's second offer is a conflict there, both kept, and
+    the first again is refused as older. An offer is not imported, a plain copy is not pulled, a domain offers nothing,
+    and `peer forget` removes what alpha's names kept. Alpha, started again from its disk, pulls beta's offer with
+    --adopt: a conflict, its own diary as it was."""
+    if not raw_tools():
+        print("SKIP: the peers' two machines' check needs mkfs.fat and mtools", flush=True)
+        return
+    import copy
+    small = copy.copy(args)
+    small.cpus = 1  # as tally's check, beside another lane of the gate (313-STO-0054)
+    began = time.monotonic()
+    # RDRAND on x86 for the store's volume key and a domain's.
+    cpu = () if args.arch == "aarch64" else ("-cpu", "qemu64,+rdrand")
+
+    def run(vm, line, timeout=240):
+        vm.send(f"blocks {line}\n")
+        return vm.expect("MIND> ", timeout=timeout, after=f"blocks {line}\n")
+
+    def offered(vm, line, label, count):
+        out = run(vm, line)
+        done = re.search(rf"^OFFERED {count} NAMES AS {label}: (\d+) BLOCKS, (\d+) BYTES TO (\S+); SHA-256 ([0-9a-f]{{64}})\r?$", out, re.M)
+        assert done, out
+        return out, done[3], done[4]
+
+    def append(vm, note, seq):
+        out = run(vm, f"journal append diary note {note}")
+        entry = re.search(rf"^APPENDED diary SEQUENCE {seq} BOOT \d+ ENTRY (\S+) CONTENT {cid_raw(note.encode())} \(FLUSHED\)\r?$", out, re.M)
+        assert entry, out
+        return entry[1]
+
+    def entries(vm, count):
+        out = run(vm, "journal list diary")
+        require(out, f"{count} ENTRIES OF diary AT VERSION {count}, NEWEST FIRST")
+        return re.findall(r"^ENTRY \d+ (\S+) BOOT", out, re.M)
+
+    with tempfile.TemporaryDirectory(prefix="smoke-peer-", dir=ROOT / IMAGE) as temp:
+        temp = Path(temp)
+        machines = {}
+        for label in ("alpha", "beta"):
+            (temp / label).mkdir()
+            image, start, _ = raw_fat_image(temp / label, extra={"data/machine/name": f"{label}\n".encode()})
+            store = temp / label / "store.img"
+            with store.open("wb") as f:
+                f.truncate(8 << 20)  # blank: the store formats it at its first start
+            machines[label] = (image, f"{image}@@{start * 512}", store)
+
+        def boot(label, what):
+            image, _, store = machines[label]
+            extra = ("-drive", f"format=raw,file={store},if=none,id=store,snapshot=off", "-device", "virtio-blk-pci,drive=store", *cpu)
+            vm = VM(small, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, extra=extra)
+            require(vm.command("dmesg -s init", raw=True), f"THE BLOCK STORE'S DISK: virtio_blk")
+            require(vm.command("dmesg -s init", raw=True), f"({what})")
+            require(vm.service_logs("blockstore", "[BLOCKSTORE] READY"), "[BLOCKSTORE] READY")
+            return vm
+
+        def carry(source, path, digest, target):
+            # The file as the source's image holds it, once its bytes are those the offer wrote; then onto the target's.
+            copied = temp / Path(path).name
+            for _ in range(30):
+                subprocess.run(["mcopy", "-o", "-i", machines[source][1], f"::{path}", str(copied)], env=MTOOLS_ENV, capture_output=True)
+                if copied.exists() and hashlib.sha256(copied.read_bytes()).hexdigest() == digest:
+                    break
+                time.sleep(1)
+            assert copied.exists() and hashlib.sha256(copied.read_bytes()).hexdigest() == digest, f"{path} did not reach {source}'s image"
+            return lambda: subprocess.run(["mcopy", "-o", "-i", machines[target][1], str(copied), f"::{path}"], env=MTOOLS_ENV, check=True, capture_output=True)
+
+        vm = None
+        try:
+            # Alpha: three notes and an object, offered under the machine's name; a fourth note, and diary offered again.
+            vm = boot("alpha", "BLANK")
+            a = [append(vm, f"alpha note {k}", k) for k in (1, 2, 3)]
+            require(vm.command("write ram:notes.txt notes of alpha", raw=True), "WROTE 15 BYTES")
+            notes = cid_raw(b"notes of alpha\n")
+            require(run(vm, "put ram:notes.txt"), f"PUT {notes} SIZE 15")
+            require(run(vm, f"publish notes {notes}"), "PUBLISHED notes VERSION 1")
+            out, first, first_sha = offered(vm, "offer data/a1.car diary notes", "alpha", 2)
+            require_all(out, f"OFFER diary VERSION 3 ROOT {a[2]}", f"OFFER notes VERSION 1 ROOT {notes}")
+            a.append(append(vm, "alpha note 4", 4))
+            out, second, second_sha = offered(vm, "offer data/a2.car diary", "alpha", 1)
+            require(out, f"OFFER diary VERSION 4 ROOT {a[3]}")
+            put = [carry("alpha", first, first_sha, "beta"), carry("alpha", second, second_sha, "beta")]
+            vm.close()
+            vm = None
+            for p in put:
+                p()
+
+            # Beta: kept apart, then followed.
+            vm = boot("beta", "BLANK")
+            out = run(vm, "pull data/a1.car")
+            require_all(out, f"AHEAD diary: THERE VERSION 3 ROOT {a[2]}, HERE NO NAME; KEPT AS peer/alpha/diary VERSION 1",
+                        f"AHEAD notes: THERE VERSION 1 ROOT {notes}, HERE NO NAME; KEPT AS peer/alpha/notes VERSION 1")
+            assert re.search(rf"^PULLED data/a1\.car FROM alpha: 2 NAMES, \d+ BLOCKS \(\d+ STORED, 0 REPAIRED, \d+ HELD\), \d+ BYTES; SHA-256 {first_sha}; 0 CONFLICTS\r?$", out, re.M), out
+            require(run(vm, "resolve diary"), "blocks: resolve diary: NotFound")
+            out = run(vm, "pull --adopt data/a1.car")
+            require_all(out, f"FOLLOWED diary: THERE VERSION 3 ROOT {a[2]}, HERE NO NAME, NOW VERSION 3; KEPT AS peer/alpha/diary VERSION 2",
+                        f"FOLLOWED notes: THERE VERSION 1 ROOT {notes}, HERE NO NAME, NOW VERSION 1; KEPT AS peer/alpha/notes VERSION 2")
+            require(run(vm, "journal check diary"), "CHECKED diary: 3 ENTRIES, SEQUENCE 1 TO 3, AT VERSION 3: WHOLE")
+            assert entries(vm, 3) == a[2::-1], vm.output
+            require(run(vm, "resolve notes"), f"notes VERSION 1 ROOT {notes}")
+            # Pulled again: the same, nothing published.
+            require_all(run(vm, "pull --adopt data/a1.car"), f"SAME diary: THERE VERSION 3 ROOT {a[2]}, HERE VERSION 3 ROOT {a[2]}; KEPT AS peer/alpha/diary ALREADY",
+                        "; 0 CONFLICTS")
+            # Beta's own fourth note: alpha's fourth is a conflict, both kept, beta's diary as it is.
+            b4 = append(vm, "beta note 4", 4)
+            out = run(vm, "pull --adopt data/a2.car")
+            require_all(out, f"CONFLICT diary: THERE VERSION 4 ROOT {a[3]}, HERE VERSION 4 ROOT {b4}; BOTH KEPT; KEPT AS peer/alpha/diary VERSION 3",
+                        f"SHA-256 {second_sha}; 1 CONFLICTS")
+            require(run(vm, "resolve diary"), f"diary VERSION 4 ROOT {b4}")
+            require(run(vm, "journal check diary"), "CHECKED diary: 4 ENTRIES, SEQUENCE 1 TO 4, AT VERSION 4: WHOLE")
+            require(run(vm, "pull data/a1.car"), "REFUSED diary VERSION 3 FROM alpha: OLDER THAN VERSION 4 HELD IN peer/alpha/diary")
+            out = run(vm, "peer list alpha")
+            require_all(out, f"KEPT peer/alpha/diary VERSION 3: CONFLICT; STATED VERSION 4 ROOT {a[3]} AT ",
+                        f"THE SAME LAST AT THERE 3 HERE 3; COPY {second_sha}",
+                        f"KEPT peer/alpha/notes VERSION 2: FOLLOWED; STATED VERSION 1 ROOT {notes} AT ", "2 NAMES KEPT FROM alpha")
+            # An offer is not imported, a plain copy is not pulled, and a memory domain offers nothing.
+            require(run(vm, "import data/a2.car"), "an offer, whose roots are statements, is pulled: blocks pull")
+            require(run(vm, "export data/plain.car notes"), "EXPORTED 1 NAMES")
+            require(run(vm, "pull data/plain.car"), "blocks: pull: data/plain.car is not an offer: its roots are not one peer's statements of its names")
+            domain = re.search(r"DOMAIN (\d+) MADE", run(vm, "domain new"))
+            assert domain, vm.output
+            require(run(vm, f"-d {domain[1]} offer data/d.car diary"), "blocks: offer: a memory domain is not copied")
+            out, third, third_sha = offered(vm, "offer data/b1.car diary", "beta", 1)
+            require(out, f"OFFER diary VERSION 4 ROOT {b4}")
+            # Alpha forgotten: its names removed, beta's diary whole.
+            require_all(run(vm, "peer forget alpha"), "REMOVED peer/alpha/diary AT VERSION 3", "REMOVED peer/alpha/notes AT VERSION 2",
+                        "FORGOT alpha: 2 NAMES REMOVED", "COLLECTED ")
+            require(run(vm, "peer list alpha"), "0 NAMES KEPT FROM alpha")
+            require(run(vm, "journal check diary"), "CHECKED diary: 4 ENTRIES, SEQUENCE 1 TO 4, AT VERSION 4: WHOLE")
+            put = carry("beta", third, third_sha, "alpha")
+            vm.close()
+            vm = None
+            put()
+
+            # Alpha again, its store from its disk: beta's diary a conflict, alpha's own as it was.
+            vm = boot("alpha", "THE STORE'S")
+            out = run(vm, "pull --adopt data/b1.car")
+            require_all(out, f"CONFLICT diary: THERE VERSION 4 ROOT {b4}, HERE VERSION 4 ROOT {a[3]}; BOTH KEPT; KEPT AS peer/beta/diary VERSION 1",
+                        f"PULLED data/b1.car FROM beta: 1 NAMES,", f"SHA-256 {third_sha}; 1 CONFLICTS")
+            require(run(vm, "resolve diary"), f"diary VERSION 4 ROOT {a[3]}")
+            require(run(vm, "journal check diary"), "CHECKED diary: 4 ENTRIES, SEQUENCE 1 TO 4, AT VERSION 4: WHOLE")
+            assert entries(vm, 4) == a[::-1], vm.output
+        finally:
+            if vm:
+                vm.close()
+    print(f"TIME: the peers' two machines' check took {time.monotonic() - began:.0f} s", flush=True)
+    print("PASS: a peer's names pulled from a copy between two machines: alpha's offer kept apart on beta, nothing moved; "
+          "with --adopt its journal followed entry by entry to alpha's head and checked whole, its object published; "
+          "after each appended its own, each pull a conflict with both kept and neither moved, an older statement refused, "
+          "an offer not imported, a plain copy not pulled, a domain offering nothing, and the forgotten peer's names removed "
+          "(315-STO-0061)", flush=True)
+
+
 def store_journal_check(vm):
     """312-STO-0034: a journal through `blocks journal`. Three notes are appended, each entry published by
     compare-and-swap at the name's next version; `check` reads them whole from the head, and `list` prints them newest
@@ -26885,6 +27043,7 @@ def main():
                 store_partition_disk_check(args, disk)  # two more, the store on an NVMe and an AHCI partition (307-STO-0044)
                 tally_two_machines_check(args)  # two machines at once, a component moved from one to the other (313)
                 agent_two_machines_check(args)  # the same with the agent's session, through the stand-in provider (313-STO-0060)
+                peer_two_machines_check(args)  # a peer's names pulled from a copy, both ways, each store on its disk (315-STO-0061)
                 store_refused_flush_check(args, disk)  # a drive that refuses every flush (307-STO-0055)
                 archive_disk_check(args, disk)  # a recorder's archive: three writers, a reboot, digests (307-STO-0062)
                 sha_instructions_check(args)  # x86's SHA extensions hashing the store's blocks (310-STO-0058)
