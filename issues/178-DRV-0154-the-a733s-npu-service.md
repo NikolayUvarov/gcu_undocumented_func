@@ -290,3 +290,63 @@ The 8-bit test fails, and FP16 stays open.
 - With Mesa's values (both 32 for a 32×32 image), each channel starts one row after the one before. That explains the first three boots' failures.
 - **Untested hypothesis:** with in and out y strides of 1024 (one plane of a 32×32 uint8 tensor), the planes would not overlap, and the affine job would meet its bounds.
 - It needs a fifth boot, which needs agreement. The 8-bit test fails until then, and FP16 stays open.
+
+## Fifth boot, 2026-12-16 13:32 UTC: with whole planes in the y strides, the affine job meets its bounds
+
+**Under:** the maintainer's word to MOB of 2026-12-16, with the coordinator's agreement to this one boot.
+
+**Configuration:**
+
+- MIND on the Orange Pi 4 Pro (A733), warm reboot from Ubuntu, the firmware's clocks, not a trial, `npu-job`;
+- bench b5ec88d7c (this branch's 711f79616 and the 64 KiB pool);
+- seeded ISO `b2c083f1…`, manifest `277ffe611186043e` (test key), `a733_npu.elf` `2d613247…`;
+- the NPU polled (SPI 65 is not lent);
+- cable log `cable-log-5.txt`, SHA-256 `02a3d62cdc5344b28c3f492b82ef71750618925f49c7b675b2bbf23ca1fd6d58`.
+
+**Lock and restore:**
+
+- The lock was held from 13:31:29 to 13:35:17 UTC.
+- After the run, the original p3 image (head `d2d58401…` and tail `30e14955…`), the GPT and the EFI files were verified, UOVNEXT.BIN was clear, and the demo services were active.
+
+**The run:**
+
+- 75 records reached the log, with nothing refused, in 2.3 s.
+- All 28 jobs ended, and none ran out its deadline.
+- No job wrote outside its output region.
+- The forced timeout reset the core, and the rerun gave identical outputs.
+
+**Mesa's y strides (32) gave the same bytes as boots 2–4.**
+
+- The first job (the builder of that build still wrote 32) failed again.
+- The probes repeat boot 4.
+
+**The identity jobs:**
+
+| Configuration | What the board showed | Matches the bytes reading |
+|---|---|---|
+| Y strides 1024 | All three channels intact, at out and in +0, +0x400, +0x800, rows 32 bytes apart | yes |
+| Y 1024, tile height 1 | All three channels intact, at out and in +0, +0x400, +0x800, rows 32 bytes apart | yes |
+| Y strides 2048 | All three channels intact, at +0, +0x800, +0x1000 | yes |
+| Out y stride 1024 alone | Outputs whole planes; channels 1 and 2 read the input in a scrambled row order | no |
+| In y stride 1024 alone | Input plane 2 read at +0x800; outputs overlapping one row apart | yes for ch 2 |
+
+**The affine job, adapted to the three whole-plane configurations.** It ran on the same quantized input as the CPU's float64 transform in this boot (1986 µs, soft float).
+
+| Configuration | Done in (submit to event) | Max error against the simulation | Max error against float64 | Max step error per channel | Result |
+|---|---|---|---|---|---|
+| Y strides 1024 | 1020 µs | 0.00000 | 0.01601 | 0, 0, 0 | PASS |
+| Y 1024, tile height 1 | 1015 µs | 0.00000 | 0.01601 | 0, 0, 0 | PASS |
+| Y strides 2048 | 1058 µs | 0.00000 | 0.01601 | 0, 0, 0 | PASS |
+
+The bounds were 0.0235 and 0.039, declared in 178-MOB-0024 before any run. The outputs equal the integer simulation byte for byte.
+
+**What this is evidence of, and what it is not:**
+
+- It is evidence for this board, this configuration (MIND bench b5ec88d7c, warm reboot, the firmware's clocks, polled, the MMU off, the descriptor with y strides of whole planes) and this one job (the fixed 3×3 affine on 1024 points as a 1×1 uint8 convolution).
+- It is a test, not a proof (MC-12.2). It says nothing of another board, configuration, shape or operator (MC-12.1).
+- The FP16 target stays open.
+
+**Since this run, the builder emits these y strides itself** (178-DRV-0155). The descriptor that passed above is the one the builder now writes for this layout: words 8 and 16 carry 1024 and nothing else changes, which a host test checks.
+
+- The builder's own first job has not run on the board since the change.
+- The board check keeps Mesa's strides as its control.

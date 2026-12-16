@@ -13,6 +13,8 @@ const BIAS: [i32; 3] = [5741, -10046, 143520];
 // The pool of the golden files: each part on its own 4 KiB.
 const L: job::Layout = job::Layout { descriptor: 0x1000, coefficients: 0x2000, input: 0x3000, output: 0x4000 };
 const POOL: usize = 0x5000;
+// The same core as Mesa reads the y strides (rows per plane): the golden bytes are Mesa's own.
+const MESA_A733: job::Core = job::Core { y_strides_in_bytes: false, ..A733 };
 fn golden_conv() -> Conv<'static> {
     Conv { width: 32, height: 32, in_ch: 3, out_ch: 3, weights: &WEIGHTS, bias: &BIAS,
         input: Quant { scale: f32::from_bits(0x3bd18ead), zero: 177 }, weight: Quant { scale: f32::from_bits(0x3bb281c0), zero: 53 },
@@ -47,10 +49,27 @@ fn coefficients_are_mesas_bytes() {
 fn the_descriptor_is_mesas_bytes() {
     let c = golden_conv();
     let at = job::Addresses { descriptor: 0x4000_1000, coefficients: 0x4000_2000, input: 0x4000_3000, output: 0x4000_4000 };
-    let words = job::descriptor(&A733, &c, &at, 268).unwrap();
+    let words = job::descriptor(&MESA_A733, &c, &at, 268).unwrap();
     let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
     assert_eq!(bytes, hex(GOLDEN_DESCRIPTOR));
     assert_eq!(job::descriptor_scale(&words), c.conv_scale() as f64);
+}
+
+// The A733's descriptor is Mesa's but for the y strides: a whole 32x32 uint8 plane (1024 bytes) where Mesa has 32 rows,
+// as the fifth board run (2026-12-16) needed for the outputs to meet their bounds (178-DRV-0154).
+#[test]
+fn the_a733s_descriptor_carries_whole_planes_in_its_y_strides() {
+    let c = golden_conv();
+    let at = job::Addresses { descriptor: 0x4000_1000, coefficients: 0x4000_2000, input: 0x4000_3000, output: 0x4000_4000 };
+    let mesa = job::descriptor(&MESA_A733, &c, &at, 268).unwrap();
+    let ours = job::descriptor(&A733, &c, &at, 268).unwrap();
+    for i in 0..job::DESCRIPTOR_WORDS { if i != 8 && i != 16 { assert_eq!(ours[i], mesa[i], "word {i}"); } }
+    assert_eq!((mesa[8] >> 16, mesa[16] >> 16), (32, 32));
+    assert_eq!((ours[8] >> 16, ours[16] >> 16), (1024, 1024));
+    assert_eq!((ours[8] & 0xffff, ours[16] & 0xffff), (mesa[8] & 0xffff, mesa[16] & 0xffff));
+    let wide = Conv { width: 64, height: 64, ..c };
+    let w = job::descriptor(&A733, &wide, &at, 268).unwrap();
+    assert_eq!((w[8] >> 16, w[16] >> 16), (4096, 4096));
 }
 
 #[test]
@@ -66,7 +85,7 @@ fn the_command_stream_is_mesas_states_then_vipcores_tail() {
 fn a_build_lays_the_job_out_in_its_pool_and_refuses_what_does_not_fit() {
     let c = golden_conv();
     let mut pool = vec![0u8; POOL];
-    let bytes = job::build(&A733, &c, 0x4000_0000, &L, POOL, &mut pool).unwrap();
+    let bytes = job::build(&MESA_A733, &c, 0x4000_0000, &L, POOL, &mut pool).unwrap();
     assert_eq!(bytes as usize, job::COMMAND_WORDS * 4);
     assert_eq!(pool[L.coefficients..L.coefficients + 268], hex(GOLDEN_COEFFICIENTS)[..]);
     assert_eq!(pool[L.descriptor..L.descriptor + 136], hex(GOLDEN_DESCRIPTOR)[..]);

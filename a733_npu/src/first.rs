@@ -81,16 +81,18 @@ impl Fields {
     }
 }
 
-/// The fifth run's configurations: Mesa's descriptor (the control), then y strides of whole planes, together, alone,
-/// with tile height 1, and of two planes. A plane of the 32x32 uint8 image is 1024 bytes.
+/// The configurations of the fifth run: Mesa's y strides (32, rows per plane: the control), then y strides of whole
+/// planes (the builder's own since that run), each alone, with tile height 1, and of two planes. A plane of the 32x32
+/// uint8 image is 1024 bytes.
 pub const PLANE: u32 = job::SIDE * job::SIDE;
-fn same(f: Fields) -> Fields { f }
+fn mesa_strides(f: Fields) -> Fields { Fields { in_y_stride: job::SIDE, out_y_stride: job::SIDE, ..f } }
 fn planar(f: Fields) -> Fields { Fields { in_y_stride: PLANE, out_y_stride: PLANE, ..f } }
-fn out_planar(f: Fields) -> Fields { Fields { out_y_stride: PLANE, ..f } }
-fn in_planar(f: Fields) -> Fields { Fields { in_y_stride: PLANE, ..f } }
+// One side whole, the other as Mesa writes it.
+fn out_planar(f: Fields) -> Fields { Fields { out_y_stride: PLANE, ..mesa_strides(f) } }
+fn in_planar(f: Fields) -> Fields { Fields { in_y_stride: PLANE, ..mesa_strides(f) } }
 fn planar_tile_1(f: Fields) -> Fields { Fields { tile_y: 1, ..planar(f) } }
 fn two_planes(f: Fields) -> Fields { Fields { in_y_stride: 2 * PLANE, out_y_stride: 2 * PLANE, ..f } }
-pub const EXPERIMENTS: [(&str, fn(Fields) -> Fields); 6] = [("BASELINE", same), ("Y STRIDES 1024", planar), ("OUT Y STRIDE 1024", out_planar),
+pub const EXPERIMENTS: [(&str, fn(Fields) -> Fields); 6] = [("MESA'S Y STRIDES", mesa_strides), ("Y STRIDES 1024", planar), ("OUT Y STRIDE 1024", out_planar),
     ("IN Y STRIDE 1024", in_planar), ("Y 1024, TILE HEIGHT 1", planar_tile_1), ("Y STRIDES 2048", two_planes)];
 
 /// Where channel `c` lies: its first output row and the step between rows, its input plane's first row and step, in bytes.
@@ -360,7 +362,7 @@ pub fn run(dev: &mut impl Device, pool: *mut u8, len: usize, base: u64, mut say_
     let baseline = Fields::read(&words);
     say(format_args!("JOB AT {:#x}: DESCRIPTOR +{:#x}, COEFFICIENTS +{:#x}, INPUT +{:#x}, OUTPUT +{:#x}; SCALE {:e} (DESCRIPTOR {:e})", base,
         LAYOUT.descriptor, LAYOUT.coefficients, LAYOUT.input, LAYOUT.output, conv.conv_scale(), job::descriptor_scale(&words)));
-    say(format_args!("BASELINE FIELDS: IN X/Y STRIDE {}/{}, OUT X/Y STRIDE {}/{}, TILE HEIGHT {}", baseline.in_x_stride, baseline.in_y_stride,
+    say(format_args!("BUILDER'S FIELDS: IN X/Y STRIDE {}/{}, OUT X/Y STRIDE {}/{}, TILE HEIGHT {}", baseline.in_x_stride, baseline.in_y_stride,
         baseline.out_x_stride, baseline.out_y_stride, baseline.tile_y));
     r.done = matches!(outcome, fe::Outcome::Done(_));
     r.npu_ns = ns;
@@ -377,19 +379,6 @@ pub fn run(dev: &mut impl Device, pool: *mut u8, len: usize, base: u64, mut say_
     let quantized = |i: usize| -> [u8; 4] { core::array::from_fn(|k| if k < 3 { input_copy[k * plane + i] } else { conv.input.zero }) };
     r.channel_error_steps = channels(pool, &conv, &quantized, "FIRST JOB", say);
     r.outside_writes += outside(pool, &|a| input_copy[a], "FIRST JOB", say) as u32;
-    // The third run's rows of 128 bytes, read again: row 4b is channel 0's row 4b, row 4b+1 channel 0's row 4b+1 OR'd with
-    // channel 1's row 4b, row 4b+2 channel 2's row 4b; inputs read from plane 0 at rows y, y+4, y+4.
-    let sim_rows = |c: usize, y: usize, x: usize| -> u8 { simulated(&conv, [input_copy[SIDE * y + x], input_copy[SIDE * (y + 4) + x], input_copy[SIDE * (y + 4) + x], 0], c) };
-    let mut fits = [0u32; 4];
-    for b in 0..8 { for x in 0..SIDE {
-        let row = |k: usize| rd(pool, LAYOUT.output + 128 * b + 32 * k + x);
-        let y = 4 * b;
-        fits[0] += (row(0) == sim_rows(0, y, x)) as u32;
-        fits[1] += (row(1) == sim_rows(0, y + 1, x) | sim_rows(1, y, x)) as u32;
-        fits[2] += (row(2) == sim_rows(2, y, x)) as u32;
-        fits[3] += (row(3) == sim_rows(0, y + 3, x) | sim_rows(1, y + 2, x) | sim_rows(2, y + 1, x)) as u32;
-    } }
-    say(format_args!("FIRST JOB IN 128-BYTE ROWS (THE THIRD RUN'S FIT): ROW 4B {}/256, 4B+1 {}/256, 4B+2 {}/256, 4B+3 (ALL THREE OR'D) {}/256", fits[0], fits[1], fits[2], fits[3]));
     let mut first = [0u8; OUTPUT_BYTES];
     for (a, slot) in first.iter_mut().enumerate() { *slot = rd(pool, LAYOUT.output + a); }
 

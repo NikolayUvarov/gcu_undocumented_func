@@ -1,11 +1,14 @@
 // The A733 NPU's first job: a 1x1 convolution with bias, per-tensor uint8, planar tensors, as Mesa's etnaviv builds it (178-DRV-0155).
 // Ported from Mesa main 5ebfd870b9c3fd5b1abe573ad9e7e99df1d08346 (MIT): etnaviv_ml_nn.c's NN descriptor and
 // etnaviv_ml_nn_v8.c's tiling and coefficient stream; the command words from etnaviv_ml.c, state.xml.h and vipcore. See THIRD_PARTY.md.
+// One change for this core: its y strides are channel distances in bytes (`Core::y_strides_in_bytes`, 178-DRV-0154).
 
-/// The core's numbers Mesa's hwdb row `vip9000nano-di+` (customer 0x1000003b) gives.
+/// The core's numbers Mesa's hwdb row `vip9000nano-di+` (customer 0x1000003b) gives, and how it reads the descriptor's
+/// y strides: Mesa writes rows per plane; the A733's core took them as the distance between channels in bytes on the
+/// fourth and fifth board runs (2026-12-16, 178-DRV-0154), so its descriptor carries whole planes there.
 #[derive(Clone, Copy, Debug)]
-pub struct Core { pub nn_cores: u32, pub input_depth: u32, pub accum_depth: u32, pub sram: u32, pub float_post_mult: bool }
-pub const A733: Core = Core { nn_cores: 8, input_depth: 9, accum_depth: 32, sram: 0x80000, float_post_mult: true };
+pub struct Core { pub nn_cores: u32, pub input_depth: u32, pub accum_depth: u32, pub sram: u32, pub float_post_mult: bool, pub y_strides_in_bytes: bool }
+pub const A733: Core = Core { nn_cores: 8, input_depth: 9, accum_depth: 32, sram: 0x80000, float_post_mult: true, y_strides_in_bytes: true };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Quant { pub scale: f32, pub zero: u8 }
@@ -245,11 +248,13 @@ pub fn descriptor(core: &Core, c: &Conv, at: &Addresses, coef_cache: u32) -> Res
     if kernel_start + coef_cache + image_cache >= core.sram { return Err(Refused::Room); }
     let kernel_end = align(kernel_start + coef_cache, 128).min(core.sram).max(0xa00);
     let (image_start, image_end) = if image_cache >= kernel_start { (kernel_end, (kernel_end + image_cache).min(core.sram)) } else { (0, 0x800) };
-    set(8, 0, 2, 1); set(8, 2, 2, 1); set(8, 12, 4, 1); set(8, 16, 16, out_y);
+    // The y strides: Mesa's rows per plane, or on this core a whole plane of uint8 in bytes (at most 64 x 64 here).
+    let (in_y_stride, out_y_stride) = if core.y_strides_in_bytes { (in_x * in_y, out_x * out_y) } else { (in_y, out_y) };
+    set(8, 0, 2, 1); set(8, 2, 2, 1); set(8, 12, 4, 1); set(8, 16, 16, out_y_stride);
     set(11, 0, 32, kernel_start); set(12, 0, 32, kernel_end); set(13, 0, 32, image_start); set(14, 0, 32, image_end);
     // word 15: border constant (input zero point), the multiplier's bits 1..6, the shift's bits 5..6
     set(15, 2, 16, c.input.zero as u32); set(15, 22, 6, (bits >> 1) & 0x3f); set(15, 28, 2, (shift >> 5) & 3);
-    set(16, 0, 16, in_x); set(16, 16, 16, in_y);
+    set(16, 0, 16, in_x); set(16, 16, 16, in_y_stride);
     set(17, 0, 16, out_x); set(17, 24, 8, (bits >> 7) & 0xff);
     set(18, 0, 26, 0); set(19, 0, 26, 0xffff_ffff >> 6); set(20, 0, 26, 0); set(21, 0, 26, 0xffff_ffff >> 6);
     set(22, 0, 8, c.weight.zero as u32); set(22, 8, 8, c.output.zero as u32); set(22, 18, 8, (bits >> 15) & 0xff);

@@ -5,9 +5,9 @@ mod job { include!("../a733_npu/src/job.rs"); }
 mod first { include!("../a733_npu/src/first.rs"); }
 use std::collections::HashMap;
 
-// How the model reads the descriptor's layout fields: as Mesa's code means them (y strides are rows per plane), or as
-// the fourth board run (2026-12-16) showed this core doing (y strides are the distance between channels in bytes),
-// writing tile by tile in channel order. Bytes outside the pool are neither read (0) nor written.
+// How the model reads the descriptor's layout fields: as the fourth and fifth board runs (2026-12-16) showed this core
+// doing (y strides are the distance between channels in bytes; the default), or as Mesa's code means them (rows per
+// plane). It writes tile by tile in channel order; bytes outside the pool are neither read (0) nor written.
 #[derive(Clone, Copy, PartialEq)]
 enum Kind { Mesa, Bytes }
 
@@ -41,7 +41,7 @@ struct Exec { regs: HashMap<usize, u32>, pool: *mut u8, base: u64, clock: u64, p
 impl Exec {
     fn new(pool: *mut u8, base: u64) -> Self {
         let known = known().iter().map(|k| (stream(k), k.weights.clone(), k.in_ch)).collect();
-        Exec { regs: HashMap::new(), pool, base, clock: 0, pending: 0, left: None, kind: Kind::Mesa, known, identity: [0x9000, 0x9202, 0x1000_003b], skew: 0, never: false, stuck_reset: false, starts: 0, resets: 0 }
+        Exec { regs: HashMap::new(), pool, base, clock: 0, pending: 0, left: None, kind: Kind::Bytes, known, identity: [0x9000, 0x9202, 0x1000_003b], skew: 0, never: false, stuck_reset: false, starts: 0, resets: 0 }
     }
     fn byte(&self, address: u64) -> u8 { if address < self.base || address >= self.base + first::POOL_NEEDED as u64 { 0 } else { unsafe { *self.pool.add((address - self.base) as usize) } } }
     fn put(&self, address: u64, v: u8) { if address >= self.base && address < self.base + first::POOL_NEEDED as u64 { unsafe { *self.pool.add((address - self.base) as usize) = v; } } }
@@ -117,48 +117,48 @@ fn run(setup: impl FnOnce(&mut Exec)) -> (first::Report, Vec<String>, Exec) {
 fn has(lines: &[String], start: &str) -> bool { lines.iter().any(|l| l.starts_with(start)) }
 
 #[test]
-fn the_board_check_passes_on_a_core_that_reads_the_fields_as_mesa() {
+fn the_board_check_passes_on_a_core_whose_y_strides_are_bytes() {
     let (r, lines, e) = run(|_| {});
     for l in &lines { println!("{l}"); }
     assert_eq!(r.identity, [0x9000, 0x9202, 0x1000_003b]);
     assert_eq!(r.init_idle, fe::IDLE_ALL);
+    // The builder's own descriptor (whole planes in the y strides) gives the first job and its probes exactly.
     assert!(r.done && r.finite && r.passed, "{r:?}");
+    assert!(r.to_simulation <= first::BOUND_SIMULATION && r.to_float64 <= first::BOUND_FLOAT64);
     assert!(r.hang_reset && r.rerun_done && r.rerun_identical, "{r:?}");
     assert_eq!((r.channel_error_steps, r.probe_bias_steps, r.probe_weight_steps, r.four_channels_steps), (0, Some(0), Some(0), Some(0)));
-    // Six configurations of three identity jobs; only Mesa's own descriptor keeps its planes in the pool.
-    assert_eq!((r.experiments, r.adaptable, r.adapted_passed), (18, 1, 1), "{r:?}");
-    assert_eq!(e.starts, 1 + 3 + 18 + 1 + 1 + 1);
-    assert!(has(&lines, "BASELINE RUNS 00=01+1*32 20=f1*32 40=f2*32"), "{lines:?}");
-    assert!(has(&lines, "BASELINE CH 1: 32 OWN ROWS, FIRST AT OUT +0x400 STEP 0x20 FROM IN +0x400 STEP 0x20; MESA +0x400/+0x400, BYTES +0x20/+0x20: AS MESA"), "{lines:?}");
-    assert!(has(&lines, "BASELINE ADAPTED AFFINE") && lines.iter().filter(|l| l.contains("ADAPTED AFFINE:")).count() == 1);
+    assert!(has(&lines, "BUILDER'S FIELDS: IN X/Y STRIDE 32/1024, OUT X/Y STRIDE 32/1024, TILE HEIGHT 4"), "{lines:?}");
+    // Mesa's y strides overlap the channels one row apart; whole planes (with tile height 4 or 1, or two planes) do not.
+    assert_eq!((r.experiments, r.adaptable, r.adapted_passed, r.outside_writes), (18, 3, 3, 0), "{r:?}");
+    assert!(has(&lines, "MESA'S Y STRIDES: NOT ADAPTABLE"), "{lines:?}");
+    for name in ["Y STRIDES 1024", "Y 1024, TILE HEIGHT 1", "Y STRIDES 2048"] {
+        assert!(lines.iter().any(|l| l.starts_with(&format!("{name} ADAPTED AFFINE")) && l.ends_with(": PASS")), "{name}: {lines:?}");
+    }
+    assert!(has(&lines, "Y STRIDES 1024 CH 2: 32 OWN ROWS, FIRST AT OUT +0x800 STEP 0x20 FROM IN +0x800 STEP 0x20; MESA +0x10000/+0x10000, BYTES +0x800/+0x800: AS BYTES"), "{lines:?}");
+    assert!(has(&lines, "Y STRIDES 1024 RUNS 00=f0*32 20=f1*32 40=41+1*32"), "{lines:?}");
+    // One y stride alone leaves the other side's channels overlapping.
+    assert!(has(&lines, "OUT Y STRIDE 1024: NOT ADAPTABLE (PLANES OVERLAP)"), "{lines:?}");
+    assert!(has(&lines, "IN Y STRIDE 1024: NOT ADAPTABLE"), "{lines:?}");
     assert!(has(&lines, "PROBE BIAS CH 0: GOT [0, 0"), "{lines:?}");
+    assert!(has(&lines, "PROBE BIAS CH 1: GOT [59, 59"), "{lines:?}");
     assert!(has(&lines, "PROBE BIAS CH 2: GOT [255, 255"), "{lines:?}");
+    assert_eq!(e.starts, 1 + 3 + 18 + 3 + 1 + 1);
     assert!(lines[0].starts_with("IDENTITY MODEL 0x9000"));
     assert!(lines[1].starts_with("AT START: CLOCK 0x00070100, IDLE 0x7fffffff"));
-    assert!(has(&lines, "BASELINE FIELDS: IN X/Y STRIDE 32/32, OUT X/Y STRIDE 32/32, TILE HEIGHT 4"));
     assert!(lines.iter().any(|l| l.contains("FORCED TIMEOUT: Reset")));
     assert!(lines.len() < 120, "{} lines", lines.len());
 }
 
 #[test]
-fn a_core_whose_y_strides_are_bytes_passes_with_whole_plane_strides() {
-    let (r, lines, _) = run(|e| e.kind = Kind::Bytes);
+fn a_core_that_reads_the_y_strides_as_mesa_does_fails_the_builders_job() {
+    let (r, lines, _) = run(|e| e.kind = Kind::Mesa);
     for l in &lines { println!("{l}"); }
-    // Mesa's descriptor overlaps the channels one row apart: the first job fails, as on the board.
+    // Rows per plane: whole-plane y strides put channels 1 and 2 32 KiB and 64 KiB away, past the output region.
     assert!(r.done && !r.passed, "{r:?}");
-    assert!(has(&lines, "BASELINE: NOT ADAPTABLE"), "{lines:?}");
-    // Whole planes in both y strides (with tile height 4 or 1, or two planes) separate the channels: the affine job passes.
-    assert_eq!((r.adaptable, r.adapted_passed, r.outside_writes), (3, 3, 0), "{r:?}");
-    for name in ["Y STRIDES 1024", "Y 1024, TILE HEIGHT 1", "Y STRIDES 2048"] {
-        assert!(lines.iter().any(|l| l.starts_with(&format!("{name} ADAPTED AFFINE")) && l.ends_with(": PASS")), "{name}: {lines:?}");
-    }
-    assert!(has(&lines, "Y STRIDES 1024 CH 2: 32 OWN ROWS, FIRST AT OUT +0x800 STEP 0x20 FROM IN +0x800 STEP 0x20; MESA +0x10000/+0x10000, BYTES +0x800/+0x800: AS BYTES"), "{lines:?}");
-    assert!(has(&lines, "Y STRIDES 2048 CH 2: 32 OWN ROWS, FIRST AT OUT +0x1000"), "{lines:?}");
-    // One y stride alone leaves the other side's channels overlapping.
-    assert!(has(&lines, "OUT Y STRIDE 1024: NOT ADAPTABLE (PLANES OVERLAP)"), "{lines:?}");
-    assert!(has(&lines, "IN Y STRIDE 1024: NOT ADAPTABLE"), "{lines:?}");
-    assert!(r.as_bytes >= 15, "{r:?}");
-    assert!(r.hang_reset && r.rerun_identical);
+    assert_eq!((r.adaptable, r.adapted_passed), (1, 1), "{r:?}");
+    assert!(lines.iter().any(|l| l.starts_with("MESA'S Y STRIDES ADAPTED AFFINE") && l.ends_with(": PASS")), "{lines:?}");
+    assert!(has(&lines, "MESA'S Y STRIDES CH 1: 32 OWN ROWS, FIRST AT OUT +0x400 STEP 0x20 FROM IN +0x400 STEP 0x20; MESA +0x400/+0x400, BYTES +0x20/+0x20: AS MESA"), "{lines:?}");
+    assert!(r.outside_writes > 0);
 }
 
 #[test]
