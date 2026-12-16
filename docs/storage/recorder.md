@@ -170,11 +170,14 @@ The stream is the one `blocks pattern` writes: byte `i` of a run is `(i × 31 + 
 - a reader checking each camera while they write;
 - after a reboot, every segment kept is listed with the SHA-256 the test computes for its bytes and read back whole;
 - a fourth writer, cut by the reboot in its first segment, leaves it reported begun and not committed, and a writer opened again goes on after it;
-- one writer unpaced, 16 segments of 128 KiB with 2 generations kept, then three unpaced at once: the throughput, and how long a begin and a commit take while others write.
+- one writer unpaced, 16 segments of 128 KiB with 2 generations kept, then three unpaced at once: the throughput, and how long a begin and a commit take while others write;
+- once the three unpaced writers have ended, each one's two newest generations are listed from the store with the SHA-256 the test computes and checked whole. A writer's figures are reported only if its log was read, as only one ended program keeps its unread log.
 
 **QEMU:** `store_archive_ram_check`, in the same suite: the single unpaced writer's shape on the RAM disk, each commit reported `volatile`, and the segments kept read back whole.
 
 The whole `store` suite passed on the tree of 75f0798e1: 40 checks on x86_64 and 45 on aarch64. `archive_disk_check` passed again, alone, on eb282ecc8, which changed only its single writer's shape.
+
+On a gate's loaded machine (round r243d), one of the three unpaced writers ended before its log was read, and the check waited for that log until it failed. Since a3cb1248d the check verifies these writers from the store instead. On a3cb1248d it passed alone with the `wm` suite running beside it, on x86_64 and on aarch64. It passed again on x86_64 with one writer's log dropped on purpose. In that run a second writer's log was lost on its own, because it ended a moment before the third.
 
 ## Measured
 
