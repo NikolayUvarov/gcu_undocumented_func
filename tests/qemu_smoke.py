@@ -2166,12 +2166,18 @@ def faces_check(vm):
     assert out.find("[FACES] THE WINDOW FACE SHOWS STATE 1") > first, out
     assert out.find("[FACES] THE TEXT FACE SHOWS STATE 2") > second.start(), out
     ended = re.search(r"\[FACES\] ENDED AFTER 8 S: STATE 2: STOPPED, FRAME (\d+)", out)
-    assert ended and ended[1] == second[1], out
-    # The faces end when they find the owner gone: `ps` lists none of them a moment later.
+    if not ended:  # the prompt came back before the owner's end (seen once on the i9): what the owner said after it
+        started = re.search(r"STARTED PID=(\d+) NAME=faces FOREGROUND", out)
+        time.sleep(5)
+        raise AssertionError(("the prompt before the owner's end", out, vm.command(f"logs {started[1]}") if started else "", vm.command("ps")))
+    assert ended[1] == second[1], out
+    # The faces end when they find the owner gone: `ps` lists none of them a moment later. `ps`' rows give real PIDs,
+    # which the harness does not count from its base as it does "PID n".
     time.sleep(2.5)
     rows = vm.command("ps")
-    left = set(re.findall(r"^[ \t]*(\d+)[ \t]", rows, re.M)) & set(pids.values())
-    assert not left, (pids, sorted(left), rows)
+    real = lambda ordinals: {str(int(pid) + BASE) for pid in ordinals}
+    left = set(re.findall(r"^[ \t]*(\d+)[ \t]", rows, re.M)) & real(pids.values())
+    assert not left, (pids, BASE, sorted(left), rows)
     # The owner hears each face end, through the loader's watch (loader 1.11): a killed face is named, and with none
     # left the owner ends.
     started = re.search(r"PID=(\d+) NAME=faces BACKGROUND", vm.command("run faces --view both 60 &"))
@@ -2186,8 +2192,8 @@ def faces_check(vm):
     logs_until(vm, owner, "[FACES] NO FACE LEFT, STATE 0: STOPPED, FRAME 0; ENDING")
     time.sleep(1)
     rows = vm.command("ps")
-    left = set(re.findall(r"^[ \t]*(\d+)[ \t]", rows, re.M)) & {owner, *faces.values()}
-    assert not left, (owner, faces, sorted(left), rows)
+    left = set(re.findall(r"^[ \t]*(\d+)[ \t]", rows, re.M)) & real({owner, *faces.values()})
+    assert not left, (owner, faces, BASE, sorted(left), rows)
     # No --view: data/faces.conf names it; none starts no face and says the state each second.
     vm.command("write data/faces.conf view = none")
     out = vm.command("faces 3", timeout=30)
