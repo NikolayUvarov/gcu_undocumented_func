@@ -175,6 +175,7 @@ pub unsafe fn boot(raw_info: *const BootInfo) {
         firmware::device_tree(info.device_tree);
         frames::init(core::slice::from_raw_parts(info.memory_map, info.memory_map_len));
         cpu::prepare(info).expect("CPU state");
+        #[cfg(all(feature = "contained-read-test", target_arch = "aarch64"))] platform::contained_test(); // 205-KRN-0376
         // The firmware's boot-services memory, now that the tables and vectors are the kernel's: all but what the kernel
         // still reads, the boot CPU's stack among it, before init's root quota is the pool's size (100004-KRN-0301).
         #[cfg(target_arch = "aarch64")] {
@@ -185,7 +186,9 @@ pub unsafe fn boot(raw_info: *const BootInfo) {
             let map = core::slice::from_raw_parts(info.memory_map, info.memory_map_len);
             // U-Boot's EHCI and OHCI keep their lists there (100004-KRN-0307).
             arch::devicetree::stop_usb(info.device_tree, |at| map.iter().any(|r| nodes::holds_ram(r.kind) && r.start <= at && at < r.start + r.pages * 4096));
-            let (taken, kept) = frames::take_boot_services(map, &keep);
+            // A failed PCIe handoff cannot establish ownership of firmware DMA buffers.
+            let (taken, kept) = if pcicfg::probe(info.device_tree, map) { frames::take_boot_services(map, &keep) }
+                else { (0, map.iter().filter(|r| matches!(r.kind, 3 | 4)).count()) };
             let _ = core::fmt::Write::write_fmt(&mut PanicSerial, format_args!("MIND CORE KERNEL: FRAMES: {} KIB MORE FROM THE FIRMWARE'S BOOT-SERVICES MEMORY, {} RANGES OF IT KEPT (THE BOOT CPU'S STACK AT {:#x})\n", taken >> 10, kept, sp));
         }
         // The loader's seed into the generator and wiped, before the scheduler copies the record (100000-KRN-0279).

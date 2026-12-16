@@ -47,6 +47,8 @@ mod font16;
 mod aquarium;
 #[path = "../wm/src/reefrun.rs"]
 mod reefrun;
+#[path = "../wm/src/phases.rs"]
+mod phases;
 
 use abi::*;
 use desk::{Action, Content, Desk, Hit, Mode, Win, Wm};
@@ -1157,6 +1159,24 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
     let Outcome::Changed(round) = s.key(key(KEY_RIGHT), &show) else { panic!("motion") };
     assert_eq!(round.aquarium.motion, Motion::Aquarium);
     assert!(s.rows(&show)[1].1.contains("< showcase >  anemone 30 s, travel 45 s, a fish 40 s"), "{:?}", s.rows(&show)[1]);
+    // First-person optics persist separately from the camera and its fish (205-MOB-0023).
+    for cfg in [&eye, &show] {
+        let mut page = Settings::new(cfg, (160, 50));
+        assert_eq!(cfg.aquarium.lens, aquarium::Lens::Fisheye);
+        assert_eq!(settings::row_count(cfg), settings::LENS_ROW + 1);
+        page.key(key(KEY_ENTER), cfg);
+        for _ in 0..settings::LENS_ROW { page.key(key(KEY_DOWN), cfg); }
+        assert_eq!(page.row, settings::LENS_ROW);
+        assert_eq!(page.rows(cfg)[page.row].0, "Eye lens");
+        let Outcome::Changed(normal) = page.key(key(KEY_LEFT), cfg) else { panic!("lens") };
+        assert_eq!(normal.aquarium, aquarium::Settings { lens: aquarium::Lens::Normal, ..cfg.aquarium });
+        assert_eq!(Config::parse(&normal.format()), (normal.clone(), vec![]));
+        assert_eq!(page.key(key(KEY_RIGHT), &normal), Outcome::Changed(cfg.clone()));
+    }
+    let (bad, problems) = Config::parse("aquarium-lens = broken");
+    assert_eq!(bad.aquarium.lens, aquarium::Lens::Fisheye);
+    assert_eq!(problems.len(), 1);
+    assert!(problems[0].contains("aquarium-lens"));
     // fish-eye's Camera row chooses the fish: auto, then the live fish's numbers in order, and round again.
     assert!(s.rows(&eye)[1].1.contains("< fish-eye >") && s.rows(&eye)[2].0 == "Follow" && settings::row_name(&eye, 2) == "Follow");
     s.key(key(KEY_DOWN), &eye);
@@ -3461,4 +3481,51 @@ fn console_and_the_tests_start_in_wm_the_rest_of_the_network_in_the_shell() {
     for name in menu::TESTS { assert!(menu::starts_itself(name), "{}", name); }
     assert!(menu::CATEGORIES.iter().any(|(label, names)| *label == "Tests and performance" && *names == menu::TESTS));
     for name in ["agent", "msg", "tgtxt", "mail", "www", "netcheck", "telnet"] { assert!(!menu::starts_itself(name), "{}", name); }
+}
+
+#[test]
+fn a_frames_phases_and_the_cells_kept() {
+    use phases::{Drawn, Phase, Phases, Spans};
+    // What a span of frames spent, a frame's share each, the rest the loop's other work (000-APP-0188).
+    let mut p = Phases::new(1_000_000_000);
+    assert_eq!(p.line(1_100_000_000), None);
+    p.add(Phase::Simulation, 2_000_000);
+    p.add(Phase::Scene, 10_000_000);
+    p.add(Phase::Expansion, 6_000_000);
+    p.add(Phase::Composition, 4_000_000);
+    p.add(Phase::Waiting, 70_000_000);
+    p.asked_ms = 60;
+    p.frame(3000, 0);
+    p.frame(1000, 2000);
+    assert_eq!(p.line(1_100_000_000).unwrap(), "2 FRAMES IN 0.1 S, ONE EVERY 50.0 MS: SIMULATION 1.0, SCENE 5.0, EXPANSION 3.0, COMPOSITION 2.0, \
+                                                INFORMATION 0.0, WAITING 35.0 (30 ASKED), THE REST 4.0 MS A FRAME; 2000 CELLS DRAWN AND 1000 KEPT A FRAME");
+    // Phases longer than the span leave no rest, not a negative one.
+    p.add(Phase::Information, 50_000_000);
+    assert!(p.line(1_100_000_000).unwrap().contains("INFORMATION 25.0, WAITING 35.0 (30 ASKED), THE REST 0.0 MS A FRAME"));
+    // The minute alone, or with a reef run's spans: each present takes every phase and frame.
+    let mut s = Spans { minute: Phases::new(0), part: None, all: None };
+    s.add(Phase::Scene, 5);
+    s.asked(3);
+    s.frame(7, 1);
+    assert_eq!((s.minute.ns[1], s.minute.asked_ms, s.minute.frames, s.minute.drawn, s.minute.kept), (5, 3, 1, 7, 1));
+    let mut s = Spans { minute: Phases::new(0), part: Some(Phases::new(0)), all: Some(Phases::new(0)) };
+    s.add(Phase::Waiting, 9);
+    s.frame(2, 0);
+    for p in [&s.minute, s.part.as_ref().unwrap(), s.all.as_ref().unwrap()] { assert_eq!((p.ns[5], p.frames, p.drawn), (9, 1, 2)); }
+    // The reef's cells as last drawn: the same cell again is kept; another, one marked stale, any after `forget` or on a
+    // grid of another size are drawn; a cell not the reef's (None) always.
+    let mut d = Drawn::default();
+    assert!(d.draw(0, 3, Some(5u32)));
+    assert!(!d.draw(0, 3, Some(5)));
+    assert!(d.draw(0, 3, Some(6)));
+    assert!(!d.draw(0, 3, Some(6)));
+    assert!(d.draw(1, 3, None) && d.draw(1, 3, None));
+    d.stale(0);
+    assert!(d.draw(0, 3, Some(6)));
+    assert!(!d.draw(0, 3, Some(6)));
+    d.forget();
+    assert!(d.draw(0, 3, Some(6)));
+    assert!(d.draw(0, 4, Some(6)) && !d.draw(0, 4, Some(6)));
+    assert!(d.draw(9, 4, Some(1)) && d.draw(9, 4, Some(1)));
+    d.stale(9); // outside the grid: nothing to mark
 }

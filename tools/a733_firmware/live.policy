@@ -1,0 +1,6 @@
+effector-policy 1
+agent on
+log ring
+log boot
+screen on
+reboot on

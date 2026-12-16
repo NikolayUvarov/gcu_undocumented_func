@@ -201,6 +201,15 @@ Senders wait on an endpoint in the order they sent, each until a receiver takes 
 | `hostname` | the machine's name (000-KRN-0180, with 000-APP-0123's rule): `DIR` `data/machine`, `FILE`, `DEFAULT` `mindcore`; with `alloc`, `label` (an RFC 1123 label, capitals taken as small letters) and `read` (the file's bytes to the name and its `Source`). `sysmon` answers it to any client as `sysinfo.wit` 4.2 `hostname()`, read at each call through a read-only scope of `data/machine/` alone |
 | `idl` | generated MIND IDL bindings (`idl::vfs`, `idl::audio`, ...) and their codec |
 
+## A733 calendar access on i2c.wit 1.0 (205-DRV-0143)
+
+The v101 backend accepts only R_TWI2 at `0x07085000`, without a scan.
+Badge 2 identifies the RTC client. Its one request to address `0x51` writes
+selector `00` then reads nine bytes with a repeated START. Other selectors,
+addresses and lengths are denied before hardware access. The controller
+uses a 24 MHz input and polls at a bus speed of 400 kHz. Enabling this
+backend on a board requires the separate init binding 205-KRN-0360.
+
 ## Private state on a Live boot (205-KRN-0353)
 
 On every boot, the `ram:` root reserves `system/`. The same badge table as on the boot volume controls access there. A listing of `ram:system/` shows only the caller's own directory, including through scoped handles. A user can format `ram:` only before the reserved directory exists. Other user files and `ram:link/` keep their existing access rules.
@@ -220,6 +229,8 @@ takes that version alone (000-KRN-0175). A change of system calls alone needs no
 Handoff 25 adds two images, `bt_hci` after `rtw88_wifi` (700-KRN-0176) and `nnd` after `sysmon` (262-KRN-0178): they renumber
 the images after them and move every field after `extra_programs`, so a loader of handoff 24 or older is refused, as no compatibility with older versions is kept before the first release.
 Handoff 38 adds `display`, the Radeon's display engine, after `clipboard` and last before the shell (213-KRN-0270): 53 images, `BootInfo` 1224 bytes.
+For the A733 root compatible `arm,sun60iw2p1`, init passes `read-only` to the first `nvme` instance unless the loader passed the exact `nvme-write` word from `link.conf` (205-KRN-0350). The word changes only the driver argument. The VFS and block store receive no client of that disk in either mode. The experimental Orange Pi 4 Pro binding exposes only the retained 01:00.0 after the checks in [205-KRN-0375](../../issues/205-KRN-0375-the-a733s-pcie-configuration-reads.md). Board validation is pending. The block interface and boot handoff stay unchanged.
+
 Handoff 41 adds `sunxi_mmc`, the Allwinner SD slot's driver, after `display` and last before the shell; `init` starts it right after `nvme`, before `vfs_server` (100004-KRN-0299): 54 images, `BootInfo` 1240 bytes. `block.kind` answers `BLOCK_KIND_MMC` (7) for its card. The experimental A733 path (205-KRN-0344) selects only the qualified enabled SD/CCU/pinctrl tuple and passes the private `a733-sd-24m` profile argument after checking retained state; the block ABI is unchanged. The [board qualification note](../boards/orangepi4pro-a733-mmc.md) names its narrow grants and current native limits.
 
 Handoff 42 adds `bcm_fmac`, the H5's Wi-Fi on mmc1's SDIO, after `sunxi_mmc` and last before the shell; `init` starts it after `vfs_server` (100004-KRN-0306): 55 images, `BootInfo` 1256 bytes.
@@ -235,6 +246,8 @@ Handoff 46 adds the first screen's modes after the seed (100004-KRN-0324, APP's 
 Handoff 47 adds `a733_gmac` after `sun8i_emac` (205-KRN-0352): 59 boot images, `BootInfo` 1496 bytes. The syscall ABI remains 46. The loader and kernel must be installed together; a different handoff version is refused. Init starts the polled GMAC service before netstack only on the qualified A733 tuple, with MAC MMIO, 266240 bytes DMA and its badged network endpoint. CCU, pins and syscfg stay private to init.
 
 Handoff 48 adds `spmi_pmic` and `pmic_keys`, the POCO C40's PMIC arbiter's service and its keys, after `sunxi_ir` and last before the shell (100005-KRN-0361): 61 images, `BootInfo` 1512 bytes. `spmi_pmic` serves `pmic.wit` 1.0 (100005-MOB-0030).
+
+Handoff 49 adds `sunxi_i2c` and `axp_pmic`, the Allwinner boards' I2C bus service and the Zero 3's PMIC on it, after `sunxi_ir` and before `spmi_pmic` (100004-KRN-0366): 63 images, `BootInfo` 1560 bytes. `sunxi_i2c` serves `i2c.wit` 1.0 (100004-MOB-0006); `axp_pmic` serves `pmic.wit` 1.1 (100004-MOB-0007).
 
 `boot_flags` (173-KRN-0036) holds `BOOT_SAFE` when Esc or S was pressed at the loader, before or within the second it waits
 after `ESC OR S WITHIN 1 S`. init then ignores `data/services.txt`. The kernel sets three more in each task's copy, each a freeze's evidence for init's safe start: `BOOT_WATCHDOG_RESTARTED` (the platform's watchdog restarted the last run, 000-KRN-0217), `BOOT_LAST_RUN_FAULTED` (the kernel recorded a fault of its own as the last run of this slot stopped, 801-KRN-0261) and `BOOT_LAST_END_HARDWARE` (ABI 45: the AMD FCH's S5 reset status names a thermal trip, a CPU shutdown, a sync flood, a parity error, the failed-boot timer or the watchdog, 213-KRN-0329). On an AMD FCH the kernel says the record's every bit at boot (`MIND CORE KERNEL: THE LAST END: AMD FCH S5 RESET STATUS 0x…: …`) and writes it back to clear it, as Linux does; another system run in between may have cleared it first.

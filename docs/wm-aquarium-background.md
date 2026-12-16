@@ -93,6 +93,14 @@ transport are not runtime prerequisites for this background.
   the points drawn for them a frame, and the backend's decisions while on;
   then it leaves as when detached. These are the measuring host's numbers
   (MC-12.1).
+- Each of those lines comes with the frames' phases (000-APP-0188): the
+  simulation, the scene, its expansion into the screen's pixels, the
+  composition around it, the information read once a second, the wait for the
+  next frame and the rest of wm's loop, a frame's share of each, and the cells
+  the expansion drew and kept, from the first frame on. Outside a run the same
+  comes once a minute with the frame line. The expansion draws again only the reef's cells that
+  changed since they were drawn, and every cell once a second, so that what
+  another program drew over the reef lasts a second at most.
 - Preserve aspect ratio when the screen, font size or `wm` scale changes. The
   prototype uses 12×18 glyph cells; MIND's font is 8×16, so projection and glyph
   placement must account for the different cell geometry.
@@ -100,6 +108,21 @@ transport are not runtime prerequisites for this background.
   and painting the existing information overlay above it.
 
 ## Fish first person and Showcase (requested 2026-12-10)
+
+The first-person **Eye lens** setting (000-APP-0190, 205-MOB-0023) is
+`aquarium-lens = fisheye | normal`. The default maps angle to radius,
+up to 150° horizontally. Narrow grids reduce that angle to keep the corners
+in front. The camera eases the lens in and out during Showcase. The fish,
+clock and intelligence keep running across a lens change.
+
+With Water enabled, both lenses show the underside of the water. Long
+swells bend the crests. Short crossing waves break up the highlights,
+and each sunlit patch follows a moving crest along both horizontal axes.
+As one crest leaves the patch, the next takes over gradually. Two fainter
+shafts can be visible during this handover. The slope under each glint
+steers its beam and pool. All phases use simulation time and the absolute
+position along the reef. With Water disabled, the ripples are hidden
+and the separate Beams control still works.
 
 These are separate modes of MIND's desktop aquarium, available from `wm`'s
 background settings and its persisted configuration. They are not limited to
@@ -190,6 +213,12 @@ approaches it, consumes it at mouth contact, and changes its hunger/energy;
 one item can be consumed only once. Keep food and respawn state bounded and
 visible across camera modes. These are stylised game animals, not a biological
 feeding or species-accuracy claim.
+
+When the camera passes a shrimp, its visible parts and the crumbs from
+a bite use a near plane of 0.015 world units. The reef and fish keep
+their usual 0.25. A missed shrimp can leave through the edge of the
+frame or pass the eye without triggering a bite. The camera has no
+effect on feeding, hunger or respawn.
 
 A visual defect reported in the Ubuntu first-person reference must not be
 carried into MIND: light shafts drawn in screen coordinates do not move when

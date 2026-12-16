@@ -2,6 +2,8 @@
 #![no_main]
 #[path = "../../common/a733_mmc.rs"]
 mod a733_mmc;
+#[path = "../../common/a733_twi.rs"]
+mod a733_twi;
 #[path = "../../common/a733_gmac.rs"]
 mod a733_gmac;
 // init: holds the bootstrap authority (platform privilege) and is the only place with service policy:
@@ -28,8 +30,13 @@ mod a733_usb;
 mod jr510_nodes;
 #[path = "../../common/jr510_pmic.rs"]
 mod jr510_pmic;
+#[path = "../../common/sunxi_twi_nodes.rs"]
+mod sunxi_twi_nodes;
+#[path = "../../common/sunxi_i2c_clients.rs"]
+mod sunxi_i2c_clients;
 mod hardware;
 mod legacy;
+mod nvme_policy;
 mod safe;
 mod services;
 
@@ -49,7 +56,7 @@ const RECEIVED: usize = 9; // fixed slot for the buffer of an idl/init.wit call
 const INIT_PID: u64 = 1; // the kernel's first task
 // What each boot service holds, for `svc` (the grants below, in short).
 const HOLDS: [&str; BOOT_IMAGES] = [
-    "restart and process control", "observe privilege", "ports 0x70-0x71", "ports 0x60, 0x64; IRQ 1 and 12; input",
+    "restart and process control", "observe privilege", "CMOS ports, RTC registers, a read-only I2C client for the HYM8563, or a clock in memory", "ports 0x60, 0x64; IRQ 1 and 12; input",
     "VirtIO input BARs and MSI-X vectors (or IRQs), up to two devices; 24 KiB DMA; input", "framebuffer; display", "ports 0x1F0-0x1F7, 0x3F6", "AHCI registers; 128 KiB DMA",
     "xHCI registers; 512 KiB DMA", "a USB client for mass storage interfaces", "a USB client for HID interfaces; input", "VirtIO block BAR; 128 KiB DMA", "NVMe registers; 128 KiB DMA",
     "8 MiB of memory", "write clients of the block devices", "a USB client for serial converters", "the console UART (COM1's ports, the console's node, or the kernel's console channel) and its line, with link.conf's `uart`", "the serial line's client (a converter's, or the console UART's); a VFS client confined to data/link/; a log reader; an application's loader client", "a write client of its own disk (else of ramdisk#1) and of its copy's when there is one; keystore's client for its own secrets", "pin controller registers; a VFS client", "the embedded controller's two ports (ECDT)",
@@ -78,6 +85,8 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "the A733 GMAC210 MAC registers; 266240 bytes DMA below 4 GiB; net endpoint; polled",
     "the H5's DE2 mixer 0's first 16 KiB and TCON TV's page, back buffers of the GOP's frame; or the H616's DE, HDMI, PHY and TCONs and an 8 MiB region, init having opened their clocks",
     "the H5's CIR page, shared with R_PIO's; input; polled; init opened its clocks, reset and pin",
+    "an Allwinner TWI's page (the Zero 3's R_I2C, the H5's TWI0 or the A733's R_TWI2), init having opened its clock, reset and pins; badged clients; polled",
+    "a client of sunxi_i2c badged for the AXP313A at 0x36, read only; its endpoint for pmic.wit",
     "the POCO C40's SPMI arbiter: its core, read-write channels and EE 0's observer channels; badged clients; polled",
     "a client of spmi_pmic badged for the PON block and GPIO 5, read only; input; polled",
     "screen; process control; input; the serial line"];
@@ -468,7 +477,7 @@ impl Init {
         let mut candidates = [None; 4];
         let (mut found, mut named_seen) = (0, false);
         for name in STORE_DRIVERS {
-            if !self.running(service_index(name)) { continue; }
+            if !self.nodes.nvme.may_lend(name) || !self.running(service_index(name)) { continue; }
             let Ok(keeper) = self.keeper(name) else { continue };
             let Ok(client) = ipc::mint_badged(keeper, CLIENT, 0) else { continue };
             match mind::block::Device::open(Endpoint(client)) {
@@ -1114,6 +1123,14 @@ impl Init {
                         Ok(page) => { grants.add(SLOT_DEV0, page, 0); let _ = core::fmt::Write::write_str(&mut args, compatible); }
                         Err(e) => mind::println!("[INIT] rtc: {} NOT GRANTED ({:?}): A CLOCK IN MEMORY", compatible, e),
                     },
+                    // The keeper exists before the optional bus starts. The client tolerates a missing peer.
+                    None if self.nodes.a733_twi.is_some() => match self.badged(&mut minted, "sunxi_i2c", sunxi_i2c_clients::BADGE_HYM8563) {
+                        Ok(client) => {
+                            grants.add(SLOT_DEV0, client, CLIENT);
+                            let _ = core::fmt::Write::write_str(&mut args, "haoyu,hym8563");
+                        }
+                        Err(e) => mind::println!("[INIT] NO HYM8563 CLIENT ({:?}), USING MEMORY", e),
+                    },
                     None if cfg!(target_arch = "aarch64") => {}
                     None => grants.add(SLOT_DEV0, minted.ports(0x70, 2)?, 0),
                 }
@@ -1401,7 +1418,11 @@ impl Init {
                 let device = platform::find_device(0x01_08_02, 0xFF_FF_FF, instance)?; self.devices[index] = Some(device);
                 grants.add(SLOT_DEV0, Self::bar(&mut minted, device, 0, CAP_KIND_MMIO)?, 0);
                 grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL); grants.copy(SLOT_MEM, self.dma(index, NVME_DMA_BYTES)?, 0);
-                if instance > 0 { let _ = core::fmt::Write::write_fmt(&mut args, format_args!("{}", instance)); }
+                self.nodes.nvme.argument(instance, &mut args).map_err(|_| Error::Invalid)?;
+                if instance == 0 && !self.nodes.nvme.may_lend(name) {
+                    let mode = if self.nodes.nvme == nvme_policy::Policy::ReadOnly { "READ-ONLY" } else { "nvme-write" };
+                    mind::println!("[INIT] nvme: {}, NO CLIENT FOR VFS_SERVER OR BLOCKSTORE", mode);
+                }
             }
             // The Allwinner SD slot (100004-KRN-0299, for 100004-MOB-0005): the first sunxi MMC node's registers, its compatible
             // string, and `ro` until link.conf has `mmc-write`, as no board has yet read its card through this driver.
@@ -1431,6 +1452,46 @@ impl Init {
                 let _ = core::fmt::Write::write_str(&mut args, compatible);
                 if self.nodes.a733_mmc.is_some() { let _ = core::fmt::Write::write_fmt(&mut args, format_args!(" {}", a733_mmc::PROFILE)); }
                 if !self.link_word("mmc-write") { let _ = core::fmt::Write::write_str(&mut args, " ro"); }
+            }
+            // The boards' I2C buses (100004-KRN-0366, for MOB's 100004-MOB-0006): the Zero 3's R_I2C or the H5's TWI0, bound
+            // on its exact tuple (sunxi_twi_nodes); its clock, reset and pins read, and written by the kernel's masked writes
+            // only where U-Boot left them otherwise; then its page alone. Polled: no line. Clients by badge
+            // (common/sunxi_i2c_clients.rs).
+            "sunxi_i2c" => {
+                let bus = if let Some(b) = self.nodes.a733_twi {
+                    match b.open(node_update) {
+                        Ok(Ok(())) => {}
+                        Ok(Err(offset)) => {
+                            mind::println!("[INIT] A733 R_TWI2 CLOCK OR PIN CHECK FAILED AT +{:#X}", offset);
+                            return Err(Error::NotFound);
+                        }
+                        Err(e) => {
+                            mind::println!("[INIT] A733 R_TWI2 SETUP FAILED ({:?})", e);
+                            return Err(Error::NotFound);
+                        }
+                    }
+                    let _ = b.args(&mut args);
+                    b.bus
+                } else {
+                    let b = self.nodes.twi.ok_or(Error::NotFound)?;
+                    if let Err(offset) = sunxi_twi_nodes::open(&b, node_update)? {
+                        mind::println!("[INIT] sunxi_i2c: THE MASKED WRITE AT +{:#X} DID NOT TAKE: NOT STARTED", offset);
+                        return Err(Error::NotFound);
+                    }
+                    let _ = b.args(&mut args);
+                    b.bus
+                };
+                grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, bus, 0)?, 0);
+                grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
+            }
+            // The Zero 3's AXP313A (100004-KRN-0366, for MOB's 100004-MOB-0007), only while sunxi_i2c runs on its R_I2C:
+            // sunxi_i2c's client badged for 0x36 with a `read` access, so the bus refuses any write to the PMIC; its own
+            // endpoint for pmic.wit, whose clients init badges (none yet).
+            "axp_pmic" => {
+                if !self.nodes.twi.is_some_and(|b| b.profile.board == sunxi_twi_nodes::Board::Zero3) || !self.running(service_index("sunxi_i2c")) { return Err(Error::NotFound); }
+                grants.add(SLOT_DEV0, self.badged(&mut minted, "sunxi_i2c", sunxi_i2c_clients::BADGE_AXP313A)?, CLIENT);
+                grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
+                let _ = core::fmt::Write::write_str(&mut args, "x-powers,axp313a");
             }
             // The POCO C40's PMIC arbiter (100005-KRN-0361, for MOB's 100005-MOB-0030): spmi_pmic alone holds it, bound on
             // the exact tuple: its core, its read-write channels and execution environment 0's observer channels. The
@@ -1602,7 +1663,7 @@ impl Init {
                 (self.vfs_parts, self.vfs_whole) = ([None; VFS_PARTS], [false; UNITS]);
                 // The live system's volume in memory first: on a disc no other driver shows it (352-KRN-0268).
                 for driver in ["ramdisk#2", "ata", "ahci", "usb_storage", "virtio_blk", "virtio_blk#1", "virtio_blk#2", "nvme", "sunxi_mmc"] {
-                    if Some(driver) == store.0 || Some(driver) == store.1 || !self.running(service_index(driver)) { continue; }
+                    if !self.nodes.nvme.may_lend(driver) || Some(driver) == store.0 || Some(driver) == store.1 || !self.running(service_index(driver)) { continue; }
                     let before = self.vfs_parts.iter().flatten().count();
                     if self.vfs_windows(driver).is_none() {
                         if slot < SLOT_BLOCK_FIRST + BLOCK_DEVICES {
@@ -3310,7 +3371,7 @@ fn boot(info: &'static BootInfo) {
         policy => { let mut word = [0u8; 48]; let n = policy.word(&mut word); mind::println!("[INIT] PLATFORM POWER POLICY FOR WLAN: UNKNOWN ({}): HELD BACK, NOT ENFORCED; ONLY rtw89_wifi IS GIVEN THE WORD", core::str::from_utf8(&word[17.min(n)..n]).unwrap_or("?")); }
     }
     // The devices outside PCI init may lend, by their compatible strings (100000-KRN-0171).
-    init.nodes = hardware::platform_nodes();
+    init.nodes = hardware::platform_nodes(init.link.as_ref().map_or(&[], |words| words.as_slice()));
     // The launch record, as the bootloader printed it on the serial line, into the system log (350-UPD-0004, MC-9.5).
     {
         let (launch, slot) = (&info.launch, &info.boot_slot);

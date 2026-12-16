@@ -50,7 +50,9 @@ fn write(files: Endpoint, dir: u32, name: &str, data: &[u8]) -> bool {
 
 // The kernel's memory object of `kind`, mapped, with its slot (dropped by `done` once the mapping is gone).
 pub fn object(kind: usize, a: usize) -> Option<(usize, Mapping)> {
-    let slot = platform::cap(kind, a, 0).ok()?;
+    map_object(platform::cap(kind, a, 0).ok()?)
+}
+fn map_object(slot: usize) -> Option<(usize, Mapping)> {
     match Mapping::new(slot) { Ok(map) => Some((slot, map)), Err(_) => { let _ = mind::ipc::drop_cap(slot); None } }
 }
 pub fn done((slot, map): (usize, Mapping)) { drop(map); let _ = mind::ipc::drop_cap(slot); }
@@ -192,6 +194,7 @@ pub struct Nodes {
     /// The first Allwinner SD/MMC controller, mmc0, the SD slot, with its compatible string (100004-KRN-0299). Only the
     /// first: on the H5 the second `-h5-mmc` is the Wi-Fi's SDIO.
     pub mmc: Option<(usize, &'static str)>,
+    pub nvme: crate::nvme_policy::Policy,
     pub a733_mmc: Option<crate::a733_mmc::Binding>,
     pub a733_gmac: Option<crate::a733_gmac::Binding>,
     /// The H5's second `-h5-mmc`, mmc1, the Wi-Fi module's SDIO (100004-KRN-0306): its child, `brcm,bcm4329-fmac`, is on
@@ -224,6 +227,9 @@ pub struct Nodes {
     pub h616_display: [Option<usize>; mind::nodes::H616_DISPLAY.len()],
     /// The POCO C40's microSD host, DWC2 and PMIC arbiter; its eMMC host is refused (100005-MOB-0029).
     pub jr510: crate::jr510_nodes::Nodes,
+    /// The board's I2C bus for sunxi_i2c, bound on its exact tuple (100004-KRN-0366).
+    pub twi: Option<crate::sunxi_twi_nodes::Binding>,
+    pub a733_twi: Option<crate::a733_twi::Binding>,
 }
 
 // The EHCI nodes found, each after a space, or ` -1` when none was (100004-KRN-0314).
@@ -245,8 +251,9 @@ const SUNXI_MMC: [&str; 3] = ["allwinner,sun50i-h616-mmc", "allwinner,sun50i-h5-
 pub const SDIO_WIFI: &[u8] = b"allwinner,sun50i-h5-mmc";
 
 /// Reads the kernel's table and names what was found on the boot log.
-pub fn platform_nodes() -> Nodes {
+pub fn platform_nodes(link: &[u8]) -> Nodes {
     let mut found = Nodes::default();
+    if !cfg!(target_arch = "aarch64") { found.nvme = crate::nvme_policy::Policy::Normal; }
     let Some(table) = object(PLATFORM_NODES, 0) else { mind::println!("[INIT] PLATFORM NODES NOT READ"); return found };
     let Some((header, records)) = mind::nodes::read(table.1.as_slice()) else { mind::println!("[INIT] PLATFORM NODES: A SHORT TABLE, NOT READ"); done(table); return found };
     let mut other_console = FixedBuf::<{ NODE_COMPATIBLE }>::new();
@@ -297,8 +304,15 @@ pub fn platform_nodes() -> Nodes {
         *whole = page.is_some_and(|page| records().is_some_and(|all| all.enumerate().filter(|(i, n)| i != index && n.regs[..n.reg_count as usize].iter().any(|&[base, size]| size != 0 && base < page + 0x1000 && base + size > page))
             .all(|(_, n)| mind::nodes::rtc_sharer(n.compatible()))));
     }
-    if let Some(tree) = object(PLATFORM_DEVICE_TREE, 0) {
+    // A missing tree is normal on ACPI. Failure to map a supplied tree must not enable NVMe writes.
+    let tree = match platform::cap(PLATFORM_DEVICE_TREE, 0, 0) {
+        Ok(slot) => map_object(slot),
+        Err(mind::sys::Error::NotFound) => { found.nvme = crate::nvme_policy::Policy::Normal; None }
+        Err(_) => None,
+    };
+    if let Some(tree) = tree {
         if let Some(t) = crate::fdt::Tree::open(tree.1.as_slice()) {
+            if cfg!(target_arch = "aarch64") { found.nvme = crate::nvme_policy::Policy::from_tree(&t, link); }
             found.dwc3 = crate::dwc3_platform::find(&t, table.1.as_slice());
             found.a733_ehci = crate::a733_usb::find(&t, table.1.as_slice());
             found.a733_gmac = match crate::a733_gmac::find(&t, table.1.as_slice()) {
@@ -308,6 +322,20 @@ pub fn platform_nodes() -> Nodes {
             found.a733_mmc = crate::a733_mmc::find(&t, table.1.as_slice());
             if let Some(binding) = found.a733_mmc { found.mmc = Some((binding.sd, crate::a733_mmc::COMPATIBLE)); }
             found.jr510 = crate::jr510_nodes::find(&t, table.1.as_slice());
+            found.twi = match crate::sunxi_twi_nodes::find(&t, table.1.as_slice()) {
+                Ok(binding) => binding,
+                Err(reason) => { mind::println!("[INIT] I2C BUS BINDING REFUSED: {}", reason); None }
+            };
+            found.a733_twi = match crate::a733_twi::find(&t, table.1.as_slice()) {
+                Ok(Some(binding)) if found.twi.is_none() && found.rtc.is_none() => Some(binding),
+                Ok(Some(_)) => {
+                    found.twi = None;
+                    mind::println!("[INIT] A733 R_TWI2 BINDING REFUSED, CONFLICTING BUS OR RTC");
+                    None
+                }
+                Ok(None) => None,
+                Err(reason) => { mind::println!("[INIT] A733 R_TWI2 BINDING REFUSED, {}", reason); None }
+            };
             jr510_refusals(&found.jr510, table.1.as_slice());
             for node in found.a733_ehci.into_iter().flatten() {
                 if let Some(free) = found.ehci.iter_mut().find(|e| e.is_none()) { *free = Some((node, true)); }

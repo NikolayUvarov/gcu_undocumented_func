@@ -1,5 +1,5 @@
 {
-  "budget": 8797,
+  "budget": 8925,
   "unit": "lines of Rust in kernel/src, without blank lines and comments, every architecture (scripts/kernel_budget.py)",
   "measured": {
     "date": "2026-10-21",
@@ -105,6 +105,21 @@
       "date": "2026-12-13",
       "to": 8797,
       "why": "100004-KRN-0367 (7 lines: aarch64 platform.rs's kernel_owns_bits, 4; its x86_64 and wasm forms, 1 each; node_update's pure read, 1; the per-pin rule is common/nodes.rs's sunxi_pin_bits, outside kernel/src, with its host test): NODE_UPDATE in the status LED's bank refuses only the LED's own bits and its data register, so init can set SPI0's and TWI0's pins there. The LED's bank is driven by the boot CPU's tick, and which bits of it a write may reach is the kernel's to decide before it writes (MC-1.2, MC-3.1): no service can hold that bank. 8797 lines after it, no spare room added."
+    },
+    {
+      "date": "2026-12-13",
+      "to": 8828,
+      "why": "205-KRN-0376 (31 lines in kernel/src/arch/aarch64: platform.rs's contained read, its assembly, its resume and the test kernel's two reads, 28; report.rs's resume_after_fault and context.rs's resume_at, which were empty on aarch64, 2; main.rs's test call, 1): a 32-bit device read whose synchronous abort or SError resumes as an error, for 205-KRN-0375's reads of the A733's PCIe controller, which may abort while it is unclocked or its link is down. The exception vectors, ELR and the mask of SError are the processor's state at EL1, which only the kernel holds (MC-1.2), and an SError taken anywhere else stops the kernel; no task can contain its own read. 8828 lines after it, no spare room added."
+    },
+    {
+      "date": "2026-12-13",
+      "to": 8922,
+      "why": "205-KRN-0375 (94 lines): the A733 retained PCIe handoff must validate the identity map and park firmware DMA before the frame allocator recycles boot-services pages. Only EL1 owns the vectors for the contained Command store, the PCI config space, the page attributes and the grant exclusions (MC-1.2, MC-3.1). The NVMe command queues and data transfers remain in the driver. 8922 lines after the change, no spare room added."
+    },
+    {
+      "date": "2026-12-13",
+      "to": 8925,
+      "why": "205-KRN-0375 (3 lines): report the A733 NVMe registers as observed after firmware bus mastering stops and before a grant. Only EL1 can see the contained reads at that point (MC-1.2). No user process exists yet and an enabled controller receives no grant. No unused lines."
     }
   ]
 }

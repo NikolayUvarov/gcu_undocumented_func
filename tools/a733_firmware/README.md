@@ -175,8 +175,8 @@ EHCI1. Serial through the high-speed hub remains a separate DRV request.
 
 ## Network trials (205-DRV-0140)
 
-With no network flags the packager adds no flow grants. Two options add
-bounded entries to the shared volume's `netpolicy.txt`. The trial budget
+Test images require `--effector-config PATH`. Only explicit offline
+recovery uses `--link-only`. The trial budget
 for each program is one hour and 64 MiB, shared by its rules.
 
 - `--bench-peer 192.0.2.33:49152` allows only netbench TCP and UDP to
@@ -190,12 +190,16 @@ for each program is one hour and 64 MiB, shared by its rules.
   server explicitly using `token none`. The host helper uses the agent's
   Rust parser and keeps the HTTPS endpoint, address, TLS name, pins and
   restart interval. It names this trial `mind-a733-live`, gives the agent
-  one TCP destination and writes an owner policy with `agent off` for a
-  heartbeat-only trial. No remote commands are enabled. No adjacent token,
+  one TCP destination and installs [the test policy](live.policy) with
+  `agent on`. After matching the new ID on the cable and activating
+  it on the server, check health, ring and boot logs, screenshots and
+  reboot. The one-shot has already been consumed, so reboot returns to
+  Ubuntu. The image omits remote-update. The policy grants no file
+  transfers, service changes, scripts or updates. No adjacent token,
   ID, policy or journal is imported. Do not supply credentials in the URL.
 
 The packager reads the settings back from the final ISO and records their
 hashes with the actual slot A binaries. Use the trusted cable to check UTC
-before TLS on a board without a clock. The Live agent still needs private
-writable state and audit storage from KRN/EFF. Packaging does not establish
-a heartbeat or a durable update. Keep the trial ISO private.
+before TLS on a board without a clock. Live identity and audit state
+are in RAM. Verify the current ID on every boot. Packaging alone does
+not establish command delivery or persistence. Keep the trial ISO private.
