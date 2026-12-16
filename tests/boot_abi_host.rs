@@ -59,8 +59,8 @@ fn version_read_needs_only_the_old_record() {
 // (110-NET-0070).
 #[test]
 fn the_handoff_takes_only_its_own_loader() {
-    // Handoff 52 on 205-DRV-0141's bench merge: `aic8800`; renumbered above main's when it lands.
-    assert_eq!(BOOT_HANDOFF_VERSION, 52);
+    // Handoff 52 on 205-DRV-0141's bench merge: `aic8800`; 53 on 178-DRV-0154's: `a733_npu`; renumbered above main's when they land.
+    assert_eq!(BOOT_HANDOFF_VERSION, 53);
     // A handoff is numbered above every ABI when it changes; an ABI change alone leaves it (ABI 26, 750-KRN-0192; ABI 29,
     // 100000-KRN-0222). It stays above every ABI a loader wrote in its place before the handoff existed (ABI 18 and older,
     // 351-KRN-0166). Handoffs 33, 34 and 35 came at ABI 32 (110-NET-0070, 112-NET-0072, 000-KRN-0235), as handoff 30 at ABI 29 (100000-KRN-0221), and ABIs 33 (801-KRN-0246), 34 (000-KRN-0217) and 35 (801-KRN-0261) left it. Handoff 36 came at ABI 35, with ABI 36
@@ -71,8 +71,8 @@ fn the_handoff_takes_only_its_own_loader() {
     // Handoff 47 adds a733_gmac while the syscall ABI remains 46 (205-KRN-0352); handoff 48 spmi_pmic and pmic_keys (100005-KRN-0361); handoff 49 sunxi_i2c and axp_pmic (100004-KRN-0366); handoff 50 sunxi_spi and spi_nor (100004-KRN-0368); handoff 51 sunxi_ths (100004-KRN-0371).
     const ABI_AT_THE_HANDOFF: u32 = 46;
     assert!(BOOT_HANDOFF_VERSION > ABI_AT_THE_HANDOFF && ABI_VERSION >= ABI_AT_THE_HANDOFF, "a handoff that changed was numbered above every ABI then");
-    assert_eq!(BOOT_IMAGES, 67, "a change of the boot images is a change of the handoff");
-    assert_eq!(size_of::<BootInfo>(), 1624, "a change of BootInfo is a change of the handoff");
+    assert_eq!(BOOT_IMAGES, 68, "a change of the boot images is a change of the handoff");
+    assert_eq!(size_of::<BootInfo>(), 1640, "a change of BootInfo is a change of the handoff");
     // httpd serves through tls and parse, so it starts after both (110-NET-0070); it comes after effector, as the
     // gateway's lists of services hold the first 48 units alone (requests-EFF.md).
     let at = BOOT_SERVICES.iter().position(|&name| name == "httpd").unwrap();
@@ -119,7 +119,9 @@ fn the_handoff_takes_only_its_own_loader() {
     assert_eq!((BOOT_SERVICES[display + 7], BOOT_SERVICES[display + 8]), ("spmi_pmic", "pmic_keys"));
     assert_eq!((BOOT_FILES[display + 7], BOOT_FILES[display + 8]), ("spmi_pmic.elf", "pmic_keys.elf"));
     // aic8800, the A733's Wi-Fi on SDC1, after them and last before the shell, past vfs_server for its firmware (205-DRV-0141).
-    assert_eq!((BOOT_SERVICES[display + 9], BOOT_SERVICES[display + 10], BOOT_FILES[display + 9]), ("aic8800", "shell", "aic8800.elf"));
+    assert_eq!((BOOT_SERVICES[display + 9], BOOT_FILES[display + 9]), ("aic8800", "aic8800.elf"));
+    // a733_npu, the A733's NPU, after it and last before the shell (178-DRV-0154's bench).
+    assert_eq!((BOOT_SERVICES[display + 10], BOOT_SERVICES[display + 11], BOOT_FILES[display + 10]), ("a733_npu", "shell", "a733_npu.elf"));
     assert!(radio > BOOT_SERVICES.iter().position(|&name| name == "vfs_server").unwrap());
     assert!(BOOT_SERVICES.iter().position(|&name| name == "effector").unwrap() < 48, "the gateway's lists hold the effector session");
     assert!(at > BOOT_SERVICES.iter().position(|&name| name == "parse").unwrap() && at > BOOT_SERVICES.iter().position(|&name| name == "netpolicy").unwrap());

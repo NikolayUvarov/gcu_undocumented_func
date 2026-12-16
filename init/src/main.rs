@@ -105,11 +105,13 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "the POCO C40's SPMI arbiter: its core, read-write channels and EE 0's observer channels; badged clients; polled",
     "a client of spmi_pmic badged for the PON block and GPIO 5, read only; input; polled",
     "the A733's SDC1 registers (its radio, after init set its clock, pins and WLAN_REG_ON); a reader of data/firmware/; polled",
+    "the A733 NPU's page after init powered, reset and clocked it; its line, SPI 65; a 20 KiB pool below 4 GiB",
     "screen; process control; input; the serial line"];
 const CLIENT: u8 = CAP_WRITE | CAP_GRANT;
 // DMA buffer sizes of the drivers; the regions are minted once and survive driver restarts.
 const SERVICE_QUOTA: u16 = 256; // tasks and endpoints init keeps for the services and their restarts (issue 171)
 const AHCI_DMA_BYTES: usize = 128 * 1024; // commands, FIS and a 64 KiB data buffer
+const A733_NPU_POOL_BYTES: usize = 0x5000; // the first job: commands, descriptor, coefficients, input, output (178-DRV-0155)
 const NVME_DMA_BYTES: usize = 128 * 1024; // queues, identify page, PRP list and a 64 KiB data buffer
 const VIRTIO_BLK_DMA_BYTES: usize = 128 * 1024; // the virtqueue, request headers and a 64 KiB data buffer
 const XHCI_DMA_BYTES: usize = 512 * 1024; // rings, contexts, scratchpad, a 64 KiB data buffer and a pool of pages (usb_host)
@@ -743,6 +745,12 @@ impl Init {
                 }
             }
         }
+        // The NPU stopped by its clocks, resets and domain before its pool is cleared or lent again (178-KRN-0341).
+        if unit_name(index) == "a733_npu" && self.npu_power(false).is_err() {
+            self.quarantined[index] = true;
+            mind::println!("[INIT] A733 NPU NOT STOPPED: POOL RETAINED, NO RESTART");
+            return Err(Error::Other(ERR_BUSY));
+        }
         if unit_name(index) == "a733_gmac" {
             let bar = self.plans[index].as_ref().and_then(|p| p.grants.list[..p.grants.count].iter().find(|g| g.child as usize == SLOT_DEV0)).map(|g| g.own as usize);
             if !bar.is_some_and(hardware::halt_a733_gmac) {
@@ -919,11 +927,21 @@ impl Init {
         Ok(())
     }
 
+    // The A733's NPU powered, its resets released and clocked (on), or stopped (off), by a733_npu's checked list (178-KRN-0341).
+    fn npu_power(&self, on: bool) -> Result<()> {
+        let b = self.nodes.a733_npu.ok_or(Error::NotFound)?;
+        let at = |block| match block { a733_npu::Block::RCcu => b.r_ccu, a733_npu::Block::Pck => b.pck, a733_npu::Block::Ccu => b.ccu };
+        let io = |w: a733_npu::Write| node_update(at(w.block), w.offset, w.mask, w.value);
+        let done = if on { a733_npu::power_on(io, || { mind::time::sleep(1); }) } else { a733_npu::power_off(io, || { mind::time::sleep(1); }) };
+        done.map_err(|why| { mind::println!("[INIT] A733 NPU {}: {:?}", if on { "NOT POWERED" } else { "NOT STOPPED" }, why); Error::Other(ERR_BUSY) })
+    }
+
     // The A733's NPU with link.conf's `npu-identity` (178-KRN-0341): powered, its resets released and clocked by the kernel's
     // masked writes from a733_npu's list, its identity read through its page held for that moment, then stopped again, as
     // no service has it yet. Each step's readback is checked; any failure stops what started.
     fn npu_identity(&self) {
-        let Some(b) = self.nodes.a733_npu.filter(|_| self.link_word("npu-identity")) else { return };
+        // With `npu-job` the NPU is a733_npu's: its read is the service's, not init's.
+        let Some(b) = self.nodes.a733_npu.filter(|_| self.link_word("npu-identity") && !self.link_word("npu-job")) else { return };
         let at = |block| match block { a733_npu::Block::RCcu => b.r_ccu, a733_npu::Block::Pck => b.pck, a733_npu::Block::Ccu => b.ccu };
         let io = |w: a733_npu::Write| node_update(at(w.block), w.offset, w.mask, w.value);
         let before: [u32; 4] = [(a733_npu::Block::Pck, a733_npu::PWSR), (a733_npu::Block::Ccu, 0xb00), (a733_npu::Block::Ccu, 0xb04), (a733_npu::Block::RCcu, 0x1ac)]
@@ -1698,6 +1716,17 @@ impl Init {
                 grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, b.sdc1, 0)?, 0);
                 grants.add(SLOT_VFS, self.badged(&mut minted, "vfs_server", mind::fs::BADGE_READER)?, CLIENT);
                 let _ = core::fmt::Write::write_fmt(&mut args, format_args!("{} hz={} rails=retained pins=sdc1 wlan=ready reset=own", a733_mmc::COMPATIBLE, a733_sdio::CARD_HZ));
+            }
+            // The A733's NPU (178-DRV-0154, a bench candidate for KRN's review in 178-KRN-0341), only with link.conf's
+            // `npu-job`: init powers, resets and clocks it by a733_npu's checked list, then lends its page, its line
+            // (SPI 65) and a 20 KiB pool below 4 GiB (uncached: the tree has no dma-coherent). `test` runs the first job.
+            "a733_npu" => {
+                let b = self.nodes.a733_npu.filter(|_| self.link_word("npu-job")).ok_or(Error::NotFound)?;
+                if self.npu_power(true).is_err() { return Err(Error::NotFound); }
+                grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, b.npu, 0)?, 0);
+                grants.add(SLOT_IRQ, minted.mint(PLATFORM_NODE_IRQ, b.npu, 0)?, 0);
+                grants.copy(SLOT_MEM, self.dma(index, A733_NPU_POOL_BYTES)?, 0);
+                let _ = core::fmt::Write::write_str(&mut args, "vip9000nanodi pid=0x1000003b test");
             }
             // The H5's CIR receiver on the expansion board (100004-KRN-0317, for DRV's 100004-DRV-0124): its clocks and pin
             // opened, then its page lent whole with R_PIO's registers, which share it (MC-3.1's cost, the profile's);
@@ -3337,7 +3366,7 @@ fn boot_order() -> impl Iterator<Item = usize> {
 // What a safe start may leave out (000-KRN-0076): the drivers and gateways of radios, cameras and sound, which a frozen
 // run was most likely in; only those a run of this slot was starting when it ended (000-KRN-0217). Their plans are
 // prepared and their devices stopped, so `svc start` starts them (000-KRN-0131), and so do they by themselves later.
-const SAFE_LEFT_OUT: [&str; 10] = ["bcm_wifi", "bcm_fmac", "aic8800", "video_gw", "audio_gw", "tts", "rtw89_wifi", "rtw88_wifi", "bt_hci", "display"];
+const SAFE_LEFT_OUT: [&str; 11] = ["bcm_wifi", "bcm_fmac", "aic8800", "a733_npu", "video_gw", "audio_gw", "tts", "rtw89_wifi", "rtw88_wifi", "bt_hci", "display"];
 // The run's mark is cleared this long after READY: a run that got that far ended well enough.
 const MARK_CLEAR_MS: usize = 60_000;
 

@@ -26,7 +26,7 @@ def bench_peer(value):
 
 
 # link.conf words a bench image may carry: read-only bring-up steps only, never a write policy.
-LINK_WORDS = ('npu-identity',)
+LINK_WORDS = ('npu-identity', 'npu-job')
 
 
 def link_conf(words):

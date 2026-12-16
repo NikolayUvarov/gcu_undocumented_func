@@ -178,8 +178,10 @@ fn the_phones_pmic_service_and_keys_start_last_before_the_shell_and_can_be_turne
     assert_eq!(at(&units, "pmic_keys"), at(&units, "spmi_pmic") + 1);
     // 205-DRV-0141's bench branch: aic8800, the A733's Wi-Fi, between them and the shell.
     assert_eq!(at(&units, "aic8800"), at(&units, "pmic_keys") + 1);
-    assert_eq!(at(&units, "shell"), at(&units, "aic8800") + 1);
-    assert!(configurable("spmi_pmic") && configurable("pmic_keys") && configurable("aic8800"));
+    // 178-DRV-0154's bench: a733_npu, the A733's NPU, after it.
+    assert_eq!(at(&units, "a733_npu"), at(&units, "aic8800") + 1);
+    assert_eq!(at(&units, "shell"), at(&units, "a733_npu") + 1);
+    assert!(configurable("spmi_pmic") && configurable("pmic_keys") && configurable("aic8800") && configurable("a733_npu"));
     assert!(NEEDS.contains(&("pmic_keys", "spmi_pmic")));
 }
 
