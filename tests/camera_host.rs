@@ -1,9 +1,12 @@
 //! Host tests of `camera`'s choice of camera (camera/src/pick.rs, 158-APP-0147): `-c <n>` within what the gateway lists,
 //! the next one round from the last, and the window's title. The camera's modes (camera/src/modes.rs, 158-APP-0152):
 //! `-m <n>` checked, `m` and Shift+`m` round the offered ones, a mode in words. A recording's sound (camera/src/sound.rs,
-//! 205-APP-0196): whole blocks, lined up with the first frame, as long as the frames, and its drift.
+//! 205-APP-0196): whole blocks, lined up with the first frame, as long as the frames, and its drift. A recording in
+//! segments (camera/src/segments.rs): its list written and read again, a time found, a part exported.
 #![allow(dead_code)]
 extern crate alloc;
+#[path = "../camera/src/segments.rs"]
+mod segments;
 #[path = "../camera/src/pick.rs"]
 mod pick;
 #[path = "../camera/src/modes.rs"]
@@ -117,4 +120,75 @@ fn samples_the_device_lost_given_back_as_silence() {
     assert_eq!((out.len(), blocks.lost, blocks.written), (10, 10, 5), "4 were to be dropped, 6 more lost, 5 fit");
     blocks.take(&[9], &mut out);
     assert_eq!(out.len(), 10, "past the limit nothing is written");
+}
+
+fn listed(segments: &[(u64, u32)], rate: u32) -> segments::List {
+    let head = segments::Head { width: 320, height: 240, fps: 10, rate, channels: if rate > 0 { 2 } else { 0 } };
+    let segments = segments.iter().enumerate().map(|(n, &(first_frame, frames))| segments::Segment {
+        name: format!("rec-{:03}.avi", n), first_frame, frames,
+        first_sample: segments::sample_of(first_frame, rate, 10), samples: segments::sample_of(first_frame + frames as u64, rate, 10) - segments::sample_of(first_frame, rate, 10), bytes: 1000 + n as u64,
+    }).collect();
+    let mut list = segments::List { head, segments, whole: 0 };
+    list.whole = list.text().len();
+    list
+}
+
+#[test]
+fn a_segments_list_written_and_read_again() {
+    let list = listed(&[(0, 10), (10, 10), (20, 7)], 48_000);
+    let text = list.text();
+    assert_eq!(text, "MIND RECORDING 1 320X240 10/S SOUND 48000 2\nrec-000.avi 0 10 0 48000 1000\nrec-001.avi 10 10 48000 48000 1001\nrec-002.avi 20 7 96000 33600 1002\n");
+    assert_eq!(segments::parse(&text), Ok(list.clone()));
+    assert_eq!(list.frames(), 27);
+    // A line cut short by the power going is not read, and `whole` says where it began.
+    let cut = format!("{}rec-003.avi 27 1", text);
+    assert_eq!(segments::parse(&cut).map(|l| (l.segments.len(), l.whole)), Ok((3, text.len())));
+    // Without sound.
+    let quiet = listed(&[(0, 10)], 0);
+    assert_eq!(quiet.text(), "MIND RECORDING 1 320X240 10/S SOUND 0 0\nrec-000.avi 0 10 0 0 1000\n");
+    assert_eq!(segments::parse(&quiet.text()), Ok(quiet));
+}
+
+#[test]
+fn a_list_not_as_written_refused() {
+    assert_eq!(segments::parse("MIND RECORDING 2 320X240 10/S SOUND 0 0\n"), Err("MIND RECORDING 2: this camera reads version 1 only".into()), "another version, by name");
+    assert_eq!(segments::parse("RIFF....AVI "), Err("not a recording list (MIND RECORDING 1)".into()));
+    assert_eq!(segments::parse("MIND RECORDING 1 320X240 0/S SOUND 0 0\n"), Err("line 1: MIND RECORDING 1 320X240 0/S SOUND 0 0".into()), "no rate");
+    assert_eq!(segments::parse("MIND RECORDING 1 320X240 10/S SOUND 0 0\nrec-000.avi 0 ten 0 0 1\n"), Err("line 2: rec-000.avi 0 ten 0 0 1".into()));
+    assert_eq!(segments::parse("MIND RECORDING 1 320X240 10/S SOUND 0 0\n../x.avi 0 1 0 0 1\n"), Err("line 2: ../x.avi 0 1 0 0 1".into()), "a name beside the list only");
+}
+
+#[test]
+fn segments_named_beside_their_list() {
+    assert_eq!(segments::segment_path("data/rec.lst", 0), "data/rec-000.avi");
+    assert_eq!(segments::segment_path("ram:rec", 12), "ram:rec-012.avi");
+    assert_eq!(segments::segment_path("data.d/rec", 1), "data.d/rec-001.avi", "a dot in a directory is not an extension");
+    assert_eq!(segments::file_name("data/rec-001.avi"), "rec-001.avi");
+    assert_eq!((segments::beside("data/rec.lst", "rec-001.avi"), segments::beside("rec.lst", "rec-001.avi")), ("data/rec-001.avi".into(), "rec-001.avi".into()));
+    // The sound splits where the frames do: the segments' samples add up to the whole.
+    let (rate, fps) = (44_100, 30);
+    let edges: Vec<u64> = [0, 30, 60, 77].iter().map(|&f| segments::sample_of(f, rate, fps)).collect();
+    assert_eq!(edges, [0, 44_100, 88_200, 113_190]);
+}
+
+#[test]
+fn a_time_found_and_a_part_exported() {
+    let list = listed(&[(0, 10), (10, 10), (20, 7)], 48_000);
+    assert_eq!((segments::at(&list, 0), segments::at(&list, 999), segments::at(&list, 1000), segments::at(&list, 2650)), (Some((0, 0)), Some((0, 9)), Some((1, 0)), Some((2, 6))));
+    assert_eq!(segments::at(&list, 2700), None, "past the end");
+    assert_eq!(segments::covering(&list, 1200, 2100), 1..3);
+    assert_eq!(segments::covering(&list, 1000, 2000), 1..2, "a segment ending where the part begins is not in it");
+    assert_eq!((segments::covering(&list, 0, 5000), segments::covering(&list, 2700, 3000), segments::covering(&list, 500, 500)), (0..3, 0..0, 0..0));
+    let part = segments::export(&list, 1..3, "out/part.lst");
+    assert_eq!(part.text(), "MIND RECORDING 1 320X240 10/S SOUND 48000 2\npart-000.avi 0 10 0 48000 1001\npart-001.avi 10 7 48000 33600 1002\n");
+    assert_eq!(part.whole, part.text().len());
+}
+
+#[test]
+fn the_picture_shown_at_a_frame() {
+    // An empty frame repeats the one before it.
+    let frames = [(4, 900), (912, 0), (920, 0), (928, 880), (1016, 0)];
+    assert_eq!([0, 1, 2, 3, 4, 9].map(|f| segments::picture_at(&frames, f)), [Some(0), Some(0), Some(0), Some(3), Some(3), Some(3)]);
+    assert_eq!(segments::picture_at(&[(4, 0), (12, 0)], 1), None, "the picture is in an earlier segment");
+    assert_eq!(segments::picture_at(&[], 0), None);
 }

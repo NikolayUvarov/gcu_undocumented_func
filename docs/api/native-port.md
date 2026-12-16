@@ -111,6 +111,49 @@ What a native recorder finds for pictures, sound and files, format by format. Ea
 | AAC | none | — | out of scope until 0196 step 4 |
 | MP4 | none; AVI is the container today | — | out of scope until 0196 step 4 |
 
+## The system's counters (step 6)
+
+What a native recorder can measure today, through which interface, and the grant it asks for (`mind::request!`). Read from the interfaces in `idl/` at this revision, not measured on the board. "Gap" names the track that owns the missing piece.
+
+| Cost | Per process | Per camera or device | How | Status |
+|---|---|---|---|---|
+| Processor time | the task's `run-ns`, `runs`, `ticks`, its CPU and whether it was throttled | — | `sysinfo.wit` 4.2 `tasks`; `REQUEST_SYSINFO` | present |
+| The machine's load | — | each CPU's busy and idle time; a history of samples (busy share, interrupts, calls, messages, switches, memory used, tasks) | `sysinfo.wit` `cpus`, `history`, `load`; `REQUEST_SYSINFO` | present |
+| Memory | the task's image, stack, screen, heap and `shared` (other owners' pages it maps), its kernel pages | the kernel's memory by use; `pool`, the machine's pages free for programs | `sysinfo.wit` `tasks`, `memory`, `pool`; `REQUEST_SYSINFO` | present |
+| Frames | — | the frame's `sequence` since the stream opened, and when it was due; a jump in `sequence` is frames the reader did not take | `video.wit` 1.2 `read`, `frame`; `REQUEST_CAMERA` | present; the frames the camera or the USB path lost are not told apart from the frames the reader missed: gap, DRV's (item 2 of the [camera paths request](../../issues/requests-DRV.md#a733-recorder-camera-and-microphone-paths-2026-12-14) measures drops per channel; no interface counts them) |
+| Sound lost | — | capture buffers lost to overflow since capture started | `audio.wit` `overflows`; `SLOT_AUDIO`, lent to every program | present |
+| Messages | the task's calls, sends and receives | each endpoint's messages, busy answers and timeouts | `sysinfo.wit` `tasks`, `endpoints`; `REQUEST_SYSINFO` | present |
+| File and disk I/O | none: no bytes read or written per task | the store's blocks, bytes, used and damaged sectors (`blockstore.wit` `stat`); a volume's size and free space (`vfs.wit` `volume`) | — | gap per task, STO's for the store and KRN's for `vfs_server` |
+| Transfers in progress | none | none | — | gap: what a recorder has in flight is its own count today |
+| The network | — | a card's frames sent, received and dropped, its interrupts | `net.wit` 1.3 `counters`; `REQUEST_NET_COUNTERS` | present |
+| The log | — | records dropped from the ring and suppressed | `log.wit` `state`; `REQUEST_LOG` | present |
+| Temperature | — | none: no interface reads a sensor | — | gap, DRV's (asked in [requests-DRV.md](../../issues/requests-DRV.md#a733-recorder-media-acceleration-and-counters-2026-12-14)) |
+| Accelerator use and fallback | — | the model service's budget and use per session (`nn.wit` 1.0 `usage`, `status`), on the processors only: it names no device and no fallback | `REQUEST_NN` | gap, DRV's and NRL's (the same request) |
+| The battery | — | its status, on machines that have one | `battery.wit` `status`; `REQUEST_BATTERY` | present |
+
+**A counter that is absent is not zero.** A request the service refuses answers `denied` or `unavailable` (`sysinfo.wit` `error`), and a slot left empty means the grant was not lent. A recorder shows such a counter as unavailable, not as 0.
+
+**How old a sample is.** `sysinfo.wit`'s samples carry no time of their own. A recorder stamps a sample when it reads it (`mind::time::monotonic_ns`). `history` keeps a fast and a slow series; `load` gives `fast-ms` and `slow-ms`, their spacing.
+
+## Where a recording is written (step 6)
+
+What a program may write, and how it asks. The durable archive itself, with its space, quota and recovery, is STO's: [307-STO-0062](../../issues/307-STO-0062-a-recorders-archive-in-the-store.md) for the contract and [307-STO-0063](../../issues/307-STO-0063-the-recorders-archive-on-the-a733.md) for the A733.
+
+| Where | How it is lent | What survives | Space |
+|---|---|---|---|
+| The files of every volume, to read | `SLOT_VFS`, filled for every program; it writes nothing | — | — |
+| One directory the user names | `REQUEST_FILE`: the directory of the file in its first argument, or the directory named (260-APP-0185); `ram:` without either. Writable where the user may write: `ram:`, `log:` and `data/` | `data/` and `log:` survive a restart; `ram:` never does | `vfs.wit` `volume`: the volume's size and free space |
+| The user's files | `REQUEST_FILES`: the shell's own client, writing on `ram:`, `log:` and in `data/`. `camera` and `record` ask for it | as above | as above |
+| Its own directory | `REQUEST_OWN`: `system/own/<name>/` on the boot volume, made at each start, reached by no other program; only for a program run by its name from the booted slot, the volume's root or `data/apps/` (000-KRN-0170) | survives a restart | the boot volume's free space; no quota per program yet |
+| The store | `REQUEST_BLOCKSTORE`, or `REQUEST_BLOCKSTORE_READ` to read only; files over the store through `storefs` (`vfs.wit` 2.6 over `fs/<volume>`) | as the store's durability says (`blockstore.wit` `stats`) | `blockstore.wit` `stat` |
+
+**Not there today:**
+
+- **A second disk.** `vfs_server` mounts the boot volume, its `log` partition, a disk labelled `MIND MODELS` (read-only) and `ram`. A volume on another disk, such as separate media for the archive, is mounted by none of them. The store is the route STO is shaping for it (307-STO-0062).
+- **A list of volumes.** `vfs.wit` opens a volume by name and has no call that lists them. A program knows the names above.
+- **A RAM volume told apart** by the interface: `vfs.wit`'s `volume` gives no "volatile" flag. A program knows `ram:` by its name. The store's `durability` says it for the store.
+- **A quota.** Neither the boot volume nor `ram:` bounds one program's share.
+
 ## What is checked, and where (MC-12.1)
 
 **On the host:** `tests/skeleton_host.rs` checks `skeleton`'s parts that need no system:
@@ -141,5 +184,4 @@ The same suite's `lend_check` runs `lend` (below): both rounds, the lease taken 
 These are the issue's other steps:
 
 - the table of grants per worker;
-- one state with a console face and a window face;
-- the system's counters and the storage choice, mapped to the interfaces a program can use.
+- one state with a console face and a window face.

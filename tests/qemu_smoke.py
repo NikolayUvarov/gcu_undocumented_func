@@ -1690,6 +1690,7 @@ def shell_suite(vm):
     msh_check(vm)
     skeleton_check(vm)
     lend_check(vm)
+    faces_check(vm)
     line_faces_check(vm)
     # pins (issue u015): no pin controller on QEMU (issue 206), so no gpio client to show; it says so and ends with 1.
     require(vm.command("pins"), "pins: no client of the gpio service")
@@ -1994,10 +1995,22 @@ let = 2
 }
 
 
+def logs_until(vm, pid, until, timeout=30):
+    """A background program's log, drained by `logs` until it holds `until`."""
+    text, end = "", time.time() + timeout
+    while until not in text:
+        assert time.time() < end, f"no {until!r} in pid {pid}'s log: {text[-2000:]}"
+        text += vm.command(f"logs {pid}")
+        if until not in text:
+            time.sleep(.5)
+    return text
+
+
 def skeleton_check(vm):
     """skeleton (205-APP-0195), a native program's skeleton for a port: its clocks and its lines; the system information
     lent and the network refused by the policy broker when the user starts it; nothing it asked for lent from a script
-    that declared only the log; a run stopped by Ctrl+C in the console and one stopped by `kill`, with no notice to it."""
+    that declared only the log; a run stopped by Ctrl+C in the console and one stopped by `kill`, with no notice to it;
+    with --pass, a second skeleton it starts as a recorder starts a worker, given copies of what it was lent."""
     out = vm.command("skeleton 2", timeout=30)
     clock = re.search(r"SKELETON: MONOTONIC CLOCK (\d+) MS SINCE BOOT, RESOLUTION (\d+) NS, FROM (THE TSC AT \d+ HZ|THE TICK)", out)
     assert clock and int(clock[1]) > 0, out
@@ -2007,6 +2020,7 @@ def skeleton_check(vm):
     require(out, "NETWORK FOR skeleton: NoPolicy")  # the shell says why, the program only that it has none
     require(out, "SKELETON: NETWORK NOT LENT (REFUSED, OR NO SUCH SERVICE)")
     require(out, "SKELETON: CAMERA LENT")  # the shell holds the camera service, which answers with or without a camera
+    require(out, "SKELETON: CAMERA ANSWERED: 0 CAMERAS")  # this suite's disk has no synthetic camera
     ticks = [int(ms) for ms in re.findall(r"SKELETON: TICK \d+ OF 2 AT (\d+) MS", out)]
     ended = re.search(r"SKELETON: ENDED AFTER (\d+) MS", out)
     assert len(ticks) == 2 and ended and 1000 <= ticks[0] < ticks[1] and 2000 <= int(ended[1]) < 4000, out
@@ -2032,9 +2046,33 @@ def skeleton_check(vm):
     require(vm.command(f"kill {pid}"), f"KILLED PID={pid}")
     time.sleep(.3)
     assert " skeleton" not in vm.command("ps"), "skeleton still listed after kill"
+    # --pass (step 4): the first passes copies of what it holds of the three to a second it starts through the loader;
+    # the network was refused it, so it has none to pass. The second's log says what it got and that both services answer.
+    started = re.search(r"PID=(\d+) NAME=skeleton BACKGROUND", vm.command("run skeleton --pass 60 &"))
+    assert started, "skeleton --pass did not start in the background"
+    first = started[1]
+    said = logs_until(vm, first, "TO A SECOND PROGRAM, PID")
+    passed = re.search(r"SKELETON: PASSED (.+) TO A SECOND PROGRAM, PID (\d+)", said)
+    assert passed and passed[1] == "SYSINFO, CAMERA", said
+    second = passed[2]
+    got = logs_until(vm, second, "SKELETON: TICK 1 OF 60")
+    for line in ["SKELETON: STARTED BY ANOTHER PROGRAM, WITH THE GRANTS IT PASSED", "SKELETON: SYSINFO LENT",
+                 "SKELETON: SYSINFO ANSWERED: UP ", "SKELETON: NETWORK NOT LENT", "SKELETON: CAMERA LENT",
+                 "SKELETON: CAMERA ANSWERED: 0 CAMERAS"]:
+        require(got, line)
+    # The second is a program of its own: the first's end does not end it, and it keeps its copies.
+    require(vm.command(f"kill {first}"), f"KILLED PID={first}")
+    time.sleep(2.5)
+    after = vm.command(f"logs {second}")
+    later = re.findall(r"SKELETON: TICK (\d+) OF 60", after)
+    assert later, f"the second skeleton said no tick after the first was killed: {after}"
+    require(vm.command(f"kill {second}"), f"KILLED PID={second}")
+    time.sleep(.3)
+    assert " skeleton" not in vm.command("ps"), "a skeleton still listed after both were killed"
     print("PASS: skeleton (205-APP-0195): the monotonic and wall clocks, the system information lent and the network refused "
           "by the policy, nothing lent from a script that declared only the log, Ctrl+C and kill end it at once with no "
-          "notice to it", flush=True)
+          "notice to it; --pass gave a second program copies of the system information and the camera, both answering "
+          f"there, and the second kept running after the first was killed (tick {later[-1]})", flush=True)
 
 
 def lend_check(vm):
@@ -2043,13 +2081,7 @@ def lend_check(vm):
     leaves the borrower's slot empty and its range reading zeros; lent again, the owner is killed, and the borrower says
     what its range then reads."""
     def drained(pid, until, timeout=30):
-        text, end = "", time.time() + timeout
-        while until not in text:
-            assert time.time() < end, f"no {until!r} in pid {pid}'s log: {text[-2000:]}"
-            text += vm.command(f"logs {pid}")
-            if until not in text:
-                time.sleep(.5)
-        return text
+        return logs_until(vm, pid, until, timeout)
     started = re.search(r"PID=(\d+) NAME=lend BACKGROUND", vm.command("run lend --hold 600 &"))
     assert started, "lend did not start in the background"
     owner = started[1]
@@ -2077,6 +2109,42 @@ def lend_check(vm):
     print(f"PASS: lend (205-APP-0195): pages lent read-only to a program the owner started, its write seen in the same "
           f"pages, the lease taken back (slot empty, the range zeros), lent again; the owner killed: the borrower saw it "
           f"end ({ended[1]}) after {ended[2]} ms, slot 21 {ended[3].lower()}, the range reading {ended[4].lower()}", flush=True)
+
+
+def faces_check(vm):
+    """faces (205-APP-0195), one state shown by two faces: the owner starts a text face and a window face, each a
+    program of its own with a badged copy of the owner's endpoint and, for the window, the window broker's client; each
+    changes the state once by itself (--auto) and shows the other's change; the owner's end ends them. With no --view
+    the view comes from data/faces.conf; --view none starts no face. No window manager runs here: the windows are
+    the broker's, and what they show is the wm suite's to look at."""
+    out = vm.command("faces --view both --auto 8", timeout=40)
+    require(out, "[FACES] VIEW BOTH (FROM THE ARGUMENT)")
+    pids = dict(re.findall(r"\[FACES\] (TEXT|WINDOW) FACE STARTED, PID (\d+), IN A WINDOW", out))
+    assert set(pids) == {"TEXT", "WINDOW"}, out
+    # Each face's change, then the other face showing it; the text face changes it at 2 s, the window face at 4 s.
+    first = out.find("[FACES] STATE 1: RECORDING, FRAME 0 BY THE TEXT FACE")
+    second = re.search(r"\[FACES\] STATE 2: STOPPED, FRAME (\d+) BY THE WINDOW FACE", out)
+    assert first >= 0 and second and second.start() > first, out
+    assert 10 <= int(second[1]) <= 30, out  # about 2 s of recording at 10 frames a second
+    assert out.find("[FACES] THE WINDOW FACE SHOWS STATE 1") > first, out
+    assert out.find("[FACES] THE TEXT FACE SHOWS STATE 2") > second.start(), out
+    ended = re.search(r"\[FACES\] ENDED AFTER 8 S: STATE 2: STOPPED, FRAME (\d+)", out)
+    assert ended and ended[1] == second[1], out
+    # The faces end when they find the owner gone: `ps` lists none of them a moment later.
+    time.sleep(2.5)
+    rows = vm.command("ps")
+    assert not any(re.search(rf"^\s*{pid}\s", rows, re.M) for pid in pids.values()), rows
+    # No --view: data/faces.conf names it; none starts no face and says the state each second.
+    vm.command("write data/faces.conf view = none")
+    out = vm.command("faces 3", timeout=30)
+    require(out, "[FACES] VIEW NONE (FROM data/faces.conf)")
+    assert "FACE STARTED" not in out and len(re.findall(r"\[FACES\] STATE 0: STOPPED, FRAME 0", out)) >= 2, out
+    require(out, "[FACES] ENDED AFTER 3 S: STATE 0: STOPPED, FRAME 0")
+    vm.command("rm data/faces.conf")
+    print(f"PASS: faces (205-APP-0195): one state, two faces: the text face (PID {pids['TEXT']}) and the window face (PID "
+          f"{pids['WINDOW']}) started by the owner, each a client of its endpoint; each changed the state once and showed "
+          f"the other's change; {second[1]} frames counted while it recorded; the faces ended with the owner; the view "
+          "taken from data/faces.conf when not given", flush=True)
 
 
 def msh_check(vm):
@@ -9331,9 +9399,66 @@ def sysmon_name_check(vm):
           "the directory removed ends the scope until sysmon starts again with a new one", flush=True)
 
 
+# QEMU's microphone as a test tone (205-APP-0196): 500 Hz on the left, 1000 Hz on the right, at 48 kHz.
+TONE_HZ, TONE_RATE = (500, 1000), 48000
+
+# Reads the first 96 frames ALSA's `tone` device captures, as hex; the configuration comes from ALSA_CONFIG_PATH.
+TONE_PROBE = """import ctypes, sys
+alsa, pcm, frames = ctypes.CDLL("libasound.so.2"), ctypes.c_void_p(), ctypes.create_string_buffer(96 * 4)
+assert alsa.snd_pcm_open(ctypes.byref(pcm), b"tone", 1, 0) == 0
+assert alsa.snd_pcm_set_params(pcm, 2, 3, 2, int(sys.argv[1]), 1, 100000) == 0
+assert alsa.snd_pcm_readi(pcm, frames, 96) == 96
+print(frames.raw.hex())"""
+
+
+def tone_microphone(args, folder):
+    """QEMU's arguments and ALSA configuration for an HD Audio microphone that hears a test tone: ALSA's file plugin
+    gives a capture a raw file's samples (60 s of TONE_HZ at TONE_RATE) in place of a null device's silence, as QEMU
+    takes them. None where this host's QEMU has no ALSA audio or its ALSA cannot read the file."""
+    try:
+        drivers = subprocess.run([args.qemu, "-audiodev", "help"], capture_output=True, text=True, timeout=30).stdout.split()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if "alsa" not in drivers:
+        return None
+    period = TONE_RATE // math.gcd(*TONE_HZ)  # a whole cycle of both channels: 96 frames
+    cycle = b"".join(struct.pack("<hh", *(round(8000 * math.sin(2 * math.pi * hz * i / TONE_RATE)) for hz in TONE_HZ)) for i in range(period))
+    raw, conf = folder / "tone.raw", folder / "tone.conf"
+    raw.write_bytes(cycle * (60 * TONE_RATE // period))
+    conf.write_text(f'pcm.tone {{ type file slave.pcm {{ type null }} file "/dev/null" infile "{raw}" format "raw" }}\npcm.quiet {{ type null }}\n')
+    try:
+        probe = subprocess.run([sys.executable, "-I", "-c", TONE_PROBE, str(TONE_RATE)], capture_output=True, text=True, timeout=30,
+                               env={**os.environ, "ALSA_CONFIG_PATH": str(conf)})
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if probe.stdout.strip() != cycle.hex():
+        return None
+    # No polling: a null device's descriptor is always ready, and QEMU's timer paces the reads as the guest takes them.
+    device = f"alsa,id=snd0,in.dev=tone,out.dev=quiet,in.try-poll=off,out.try-poll=off,in.frequency={TONE_RATE},in.channels=2,in.format=s16"
+    return ["-audiodev", device, "-device", "intel-hda", "-device", "hda-duplex,audiodev=snd0"], str(conf)
+
+
+def tone_heard(pcm, rate):
+    """The test tone in 16-bit stereo `pcm`: the frames in runs of silence (8 or more frames of zeros in both channels,
+    which the tone never gives), the time heard between them, and each channel's frequency from its sign changes there."""
+    samples = struct.unpack(f"<{len(pcm) // 2}h", pcm[:len(pcm) // 4 * 4])
+    left, right = samples[0::2], samples[1::2]
+    quiet, run = bytearray(len(left)), 0
+    for i in range(len(left) + 1):
+        if i < len(left) and left[i] == 0 and right[i] == 0:
+            run += 1
+            continue
+        if run >= 8:
+            quiet[i - run:i] = b"\x01" * run
+        run = 0
+    heard = [i for i in range(len(left) - 1) if not quiet[i] and not quiet[i + 1]]
+    hz = [sum((channel[i] < 0) != (channel[i + 1] < 0) for i in heard) / 2 / (len(heard) / rate) if heard else 0.0 for channel in (left, right)]
+    return sum(quiet), len(heard) / rate, hz
+
+
 def camera_sound_check(vm):
-    """205-APP-0196: `camera -a` records the microphone's sound beside the frames (QEMU's HD Audio with no host sound
-    gives silence at its rate): 3 s of frames and as much sound, lined up with the first frame, its drift said; `camera
+    """205-APP-0196: `camera -a` records the microphone's sound beside the frames (QEMU's HD Audio hears a test tone,
+    or silence at its rate where the host cannot give one): 3 s of frames and as much sound, lined up with the first frame, its drift said; `camera
     -f` leaves a whole file as it is; a recording killed before its end is given its index again up to its last whole
     chunk. Returns the two files' names and what the summary says of them."""
     if "[-a]" not in vm.command("camera --help", timeout=30):
@@ -9372,10 +9497,129 @@ def camera_sound_check(vm):
     return (rate, samples, chunks, overflows, began, drift, int(cut[1]), int(cut[4]), lost)
 
 
-def camera_sound_files(mtype, sound):
+def camera_segments_check(vm):
+    """205-APP-0196 step 2: `camera -g 1` records 3 s with sound in three segments of 10 frames named by a list, a line
+    added as each is whole; `-f` finds the list whole; `-p` writes the picture shown at 1.5 s, found through the list and
+    the segment's index; `-x` copies the whole segments from 1.2 s to 2.1 s under a list of their own; a time past the end
+    is refused. A segmented recording killed while it runs has its list repaired: the segments after its last line given
+    their index and listed. Returns what the host checks of the files."""
+    if "-g seconds" not in vm.command("camera --help", timeout=30):
+        print("SKIP: camera's segments: this tree's camera records no segments (205-APP-0196)", flush=True)
+        return None
+    out = vm.command("camera -c 0 -r 10 -g 1 -t 3 -a data/seg.lst", timeout=120).replace("\r", "")
+    got = re.search(r"\[CAMERA\] VIDEO data/seg.lst: 30 FRAMES \((\d+) PICTURES\) 320X240 AT 10/S, SEQUENCE \d+\.\.\d+, TIMESTAMPS (?:ON|OFF) THE RATE, (\d+) BYTES IN 3 SEGMENTS OF 10 FRAMES; "
+                    r"SOUND (\d+) SAMPLES AT (\d+) HZ \(3000\.0 MS\) IN (\d+) CHUNKS, (\d+) OVERFLOWS(?: \((\d+\.\d) MS LOST, SILENCE IN THEIR PLACE\))?, "
+                    r"THE MICROPHONE FROM (-?\d+\.\d) MS \(THE FIRST FRAME AT 0\), DRIFT (-?\d+\.\d) MS\n", out)
+    assert got and int(got[3]) == 3 * int(got[4]), (out[-2000:], got and got.groups())
+    require(vm.command("camera -f data/seg.lst", timeout=60), "[CAMERA] WHOLE data/seg.lst: 3 SEGMENTS, 30 FRAMES; NOTHING TO REPAIR")
+    shown = vm.command("camera -p data/seg.lst 1500 data/at.bmp", timeout=60).replace("\r", "")
+    picture = re.search(r"\[CAMERA\] PICTURE data/seg.lst AT 1500 MS, FRAME 15: THE PICTURE OF FRAME (\d+) \((seg-00[01].avi) FRAME (\d+)\), 320X240, (\d+) JPEG BYTES; data/at.bmp 230454 BYTES\n", shown)
+    assert picture and int(picture[1]) == 10 * int(picture[2][6]) + int(picture[3]) <= 15, shown
+    exported = vm.command("camera -x data/seg.lst 1200 2100 data/part.lst", timeout=60).replace("\r", "")
+    copied = re.search(r"\[CAMERA\] EXPORTED data/seg.lst FROM 1200 MS TO 2100 MS: 2 SEGMENTS \(seg-001.avi TO seg-002.avi\), FRAMES 10 TO 29 \(1000 MS TO 3000 MS, WHOLE SEGMENTS\), (\d+) BYTES; LISTED IN data/part.lst\n", exported)
+    assert copied, exported
+    require(vm.command("camera -p data/seg.lst 3000 data/none.bmp", timeout=30), "camera: data/seg.lst: 3000 MS IS PAST ITS END (30 FRAMES AT 10/S)")
+    # Killed while it records: the segments listed stay whole; the ones under way are repaired and listed.
+    started = re.search(r"PID=(\d+) NAME=camera BACKGROUND", vm.command("run camera -c 0 -r 10 -g 1 -t 60 -a data/cutg.lst &"))
+    assert started, vm.log[-1500:]
+    log = ""
+    for _ in range(80):
+        log += vm.service_logs("audio_gw")
+        if f"CAPTURE STARTED FOR PID {started[1]}" in log:
+            break
+        time.sleep(.25)
+    require(log, f"[AUDIO] CAPTURE STARTED FOR PID {started[1]}")
+    time.sleep(4)
+    require(vm.command(f"kill {started[1]}"), f"KILLED PID={started[1]}")
+    fixed = vm.command("camera -f data/cutg.lst", timeout=60).replace("\r", "")
+    cut = re.search(r"\[CAMERA\] (?:REPAIRED data/cutg.lst: (\d+) SEGMENTS LISTED, (\d+) ADDED \((\d+) OF THEM REPAIRED\)(?:, A LINE CUT SHORT DROPPED \(\d+ BYTES\))?, (\d+) FRAMES"
+                    r"|WHOLE data/cutg.lst: (\d+) SEGMENTS, (\d+) FRAMES; NOTHING TO REPAIR)(; [^\n]*)?\n", fixed)
+    assert cut and int(cut[4] or cut[6]) >= 5, fixed
+    segments = int(cut[1]) + int(cut[2]) if cut[1] else int(cut[5])
+    require(vm.command("camera -f data/cutg.lst", timeout=60), f"[CAMERA] WHOLE data/cutg.lst: {segments} SEGMENTS, {cut[4] or cut[6]} FRAMES; NOTHING TO REPAIR")
+    return {"samples": int(got[3]), "rate": int(got[4]), "overflows": int(got[6]), "lost": float(got[7] or 0), "began": float(got[8]),
+            "picture": (int(picture[1]), picture[2], int(picture[3])), "cut": (segments, int(cut[4] or cut[6])), "said": (got[0].strip(), picture[0].strip(), copied[0].strip(), cut[0].strip())}
+
+
+def avi_chunks(avi, fourcc):
+    """The data of an AVI's chunks named `fourcc` in the `movi` list, in their order (the files camera writes)."""
+    at, chunks = avi.index(b"movi") + 4, []
+    while at + 8 <= len(avi) and avi[at:at + 4] in (b"00dc", b"01wb"):
+        size = struct.unpack_from("<I", avi, at + 4)[0]
+        if avi[at:at + 4] == fourcc:
+            chunks.append(avi[at + 8:at + 8 + size])
+        at += 8 + size + (size & 1)
+    return chunks
+
+
+def camera_segments_files(mtype, segmented, tone=False):
+    """The segmented recording read on the host. Its list names three segments of 10 frames and 48 000 samples each.
+    ffprobe (a checker, not part of MIND Core) reads each one's Motion JPEG frames and PCM. The tone, where QEMU gave it,
+    is heard in each. The BMP `-p` wrote is the segment's JPEG for that frame as ffmpeg decodes it, within the decoders'
+    rounding. The export's files are the segments' own bytes, listed from frame 0."""
+    rate = segmented["rate"]
+    text = mtype("data/seg.lst").decode()
+    lines = text.splitlines()
+    assert lines[0] == f"MIND RECORDING 1 320X240 10/S SOUND {rate} 2" and len(lines) == 4, text
+    files, quiet, heard = {}, 0, 0.0
+    for n, line in enumerate(lines[1:]):
+        name, first_frame, frames, first_sample, samples, size = line.split(" ")
+        assert (name, int(first_frame), int(frames), int(first_sample), int(samples)) == (f"seg-{n:03}.avi", 10 * n, 10, rate * n, rate), text
+        avi = files[name] = mtype(f"data/{name}")
+        assert len(avi) == int(size) and avi[:4] == b"RIFF", (name, len(avi), size)
+        if shutil.which("ffprobe") and shutil.which("ffmpeg"):
+            probe = Path(tempfile.gettempdir()) / "mind-core-segment.avi"
+            probe.write_bytes(avi)
+            video = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,width,height,nb_frames", "-of", "csv=p=0", str(probe)],
+                                   capture_output=True, text=True).stdout.strip()
+            decoded = subprocess.run(["ffmpeg", "-v", "error", "-i", str(probe), "-map", "0:a", "-f", "s16le", "-"], capture_output=True).stdout
+            assert video == "mjpeg,320,240,10" and len(decoded) == rate * 4, (name, video, len(decoded))
+            if tone:
+                # A segment mostly lost to the gateway's overflows has too little heard to measure.
+                silent, seconds, hz = tone_heard(decoded, rate)
+                quiet, heard = quiet + silent, heard + seconds
+                assert seconds < 0.1 or all(abs(got - want) <= want * 0.03 for got, want in zip(hz, TONE_HZ)), (name, silent, seconds, hz)
+    if tone and shutil.which("ffmpeg"):
+        # The segments' sound together: silence only where the summary says, as in the single file.
+        most = (segmented["lost"] + max(segmented["began"], 0)) * rate / 1000 + rate / 1000 + 2 * (segmented["overflows"] + 3)
+        assert heard > 0.5 and quiet <= most, (heard, quiet, most, segmented)
+    # The picture at 1.5 s: the segment's own JPEG for that frame (an empty frame repeats the one before it).
+    whole, name, frame = segmented["picture"]
+    pictures = avi_chunks(files[name], b"00dc")
+    every = avi_chunks(files["seg-000.avi"], b"00dc") + avi_chunks(files["seg-001.avi"], b"00dc")
+    assert pictures[frame] == every[whole] and every[whole] and not any(every[whole + 1:16]), (whole, name, frame, [len(p) for p in every])
+    bmp, apart = mtype("data/at.bmp"), None
+    assert bmp[:2] == b"BM" and struct.unpack_from("<iiH", bmp, 18) == (320, 240, 1), bmp[:54]
+    if shutil.which("ffmpeg"):
+        rgb = subprocess.run(["ffmpeg", "-v", "error", "-f", "mjpeg", "-i", "-", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], input=pictures[frame], capture_output=True).stdout
+        assert len(rgb) == 320 * 240 * 3, len(rgb)
+        mine = b"".join(bytes(v for i in range(0, 960, 3) for v in (row[i + 2], row[i + 1], row[i])) for row in (bmp[54 + y * 960:54 + (y + 1) * 960] for y in range(239, -1, -1)))
+        apart = sum(abs(a - b) for a, b in zip(mine, rgb)) / len(rgb)
+        # The two decoders round apart; another frame of the moving bars, or channels swapped, is far more.
+        assert apart < 8, apart
+    # The export: the segments' own bytes under new names, listed from frame 0.
+    part = mtype("data/part.lst").decode().splitlines()
+    assert part[0] == lines[0] and [line.split(" ")[:5] for line in part[1:]] == [["part-000.avi", "0", "10", "0", str(rate)], ["part-001.avi", "10", "10", str(rate), str(rate)]], part
+    assert mtype("data/part-000.avi") == files["seg-001.avi"] and mtype("data/part-001.avi") == files["seg-002.avi"]
+    # The list repaired after the kill names segments that are whole.
+    cut = mtype("data/cutg.lst").decode().splitlines()
+    assert len(cut) == segmented["cut"][0] + 1 and sum(int(line.split(" ")[2]) for line in cut[1:]) == segmented["cut"][1], cut
+    for line in cut[1:]:
+        avi = mtype(f"data/{line.split(' ')[0]}")
+        assert len(avi) == int(line.split(" ")[5]) and len(avi_chunks(avi, b"00dc")) == int(line.split(" ")[2]), line
+    print(f"PASS: camera's segments: {segmented['said'][0]}; {segmented['said'][1]}; {segmented['said'][2]}; after a kill {segmented['said'][3]}; on the host the list's "
+          f"3 segments of 10 frames and {rate} samples each, the picture at 1.5 s the segment's JPEG"
+          f"{f' as ffmpeg decodes it (mean difference {apart:.2f} of 255)' if apart is not None else ''}, the export the segments' own bytes"
+          f"{f', the tone heard for {heard:.2f} s across the segments, {quiet * 1000 / rate:.1f} ms silent' if tone else ''}", flush=True)
+
+
+def camera_sound_files(mtype, sound, tone=False):
     """The two recordings with sound read on the host: ffprobe (a checker on this side, not part of MIND Core) finds
-    the Motion JPEG frames and the PCM stream of each, the sound as long as the frames."""
-    rate, samples, _, _, _, _, frames, cut_samples, _ = sound
+    the Motion JPEG frames and the PCM stream of each, the sound as long as the frames. With QEMU's test tone, what
+    ffmpeg decodes is the tone where it was heard, each channel at its own frequency (a wrong rate or channel order
+    moves them), and no silence beyond what camera's summary gave back for samples lost and a late microphone."""
+    rate, samples, _, overflows, began, _, frames, cut_samples, lost = sound
+    heard = []
     for name, count, pcm in (("data/sound.avi", 30, samples), ("data/cut.avi", frames, cut_samples)):
         avi = mtype(name)
         assert avi[:4] == b"RIFF" and avi[8:12] == b"AVI " and struct.unpack_from("<I", avi, 4)[0] == len(avi) - 8, (name, avi[:64])
@@ -9389,8 +9633,18 @@ def camera_sound_files(mtype, sound):
             assert (video, audio) == (f"mjpeg,320,240,10/1,{count}", f"pcm_s16le,{rate},2"), (name, video, audio)
             decoded = subprocess.run(["ffmpeg", "-v", "error", "-i", str(probe), "-map", "0:a", "-f", "s16le", "-"], capture_output=True).stdout
             assert len(decoded) == pcm * 4, (name, len(decoded), pcm)
+            if tone:
+                silent, seconds, hz = tone_heard(decoded, rate)
+                assert seconds > 0.5 and all(abs(got - want) <= want * 0.03 for got, want in zip(hz, TONE_HZ)), (name, silent, seconds, hz)
+                if name == "data/sound.avi":
+                    # Silence only where the summary says: lost samples given back and a microphone that began late, to
+                    # within 1 ms and the run edges' frames (the tone is zero in both channels at every 48th frame).
+                    most = (lost + max(began, 0)) * rate / 1000 + rate / 1000 + 2 * (overflows + 1)
+                    assert silent <= most, (name, silent, most, lost, began, overflows)
+                heard.append(f"{name}: {hz[0]:.1f} Hz and {hz[1]:.1f} Hz over {seconds:.2f} s, {silent * 1000 / rate:.1f} ms silent")
+    tone_said = f"; QEMU's test tone heard ({TONE_HZ[0]} Hz left, {TONE_HZ[1]} Hz right): {'; '.join(heard)} (summary: {lost:.1f} ms lost)" if heard else ""
     print(f"PASS: camera's sound files: ffprobe reads 30 Motion JPEG frames and {samples} PCM samples at {rate} Hz in the recording, "
-          f"{frames} frames and {cut_samples} samples in the one repaired after its kill", flush=True)
+          f"{frames} frames and {cut_samples} samples in the one repaired after its kill{tone_said}", flush=True)
 
 
 def cameras_suite(args):
@@ -9406,9 +9660,22 @@ def cameras_suite(args):
     with tempfile.TemporaryDirectory(prefix="smoke-cameras-", dir=ROOT / IMAGE) as temp:
         image, start, _ = raw_fat_image(Path(temp), extra={"video/synthetic": b"2 test patterns stand in for two cameras\n",
                                                             "videostub.elf": Path(args.video_elf).read_bytes()})
-        # QEMU's HD Audio with no host sound: the microphone camera -a records gives silence at its rate (205-APP-0196).
-        sound_card = {"audio": "none", "audio_card": "HDA"} if args.arch == "x86_64" else {}
-        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, **sound_card)
+        # QEMU's HD Audio: the microphone camera -a records hears a test tone where this host's QEMU and ALSA can give
+        # one, silence at its rate otherwise (205-APP-0196). QEMU's ALSA reads its configuration from its environment.
+        tone = tone_microphone(args, Path(temp)) if args.arch == "x86_64" else None
+        sound_card = {"extra": tone[0]} if tone else {"audio": "none", "audio_card": "HDA"} if args.arch == "x86_64" else {}
+        if args.arch == "x86_64" and not tone:
+            print("NOTE: cameras: QEMU's microphone gives silence: this host's QEMU or ALSA cannot give it a test tone", flush=True)
+        before = os.environ.get("ALSA_CONFIG_PATH")
+        try:
+            if tone:
+                os.environ["ALSA_CONFIG_PATH"] = tone[1]
+            vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, **sound_card)
+        finally:
+            if before is None:
+                os.environ.pop("ALSA_CONFIG_PATH", None)
+            else:
+                os.environ["ALSA_CONFIG_PATH"] = before
         try:
             require(vm.service_logs("video_gw", "SYNTHETIC SOURCE"), "[VIDEO] SYNTHETIC SOURCE: video/synthetic on the boot disk, TWO PATTERNS")
             require(vm.command("videostub 2 1", timeout=30), "VIDEO STUB: OPEN CAMERA 2 320X240 AT 10/S: NotFound (2 CAMERAS LISTED)")
@@ -9442,12 +9709,16 @@ def cameras_suite(args):
             stepped = cameras_modes_check(vm)
             programs = cameras_programs_check(vm)
             sound = camera_sound_check(vm) if sound_card else None
+            segmented = camera_segments_check(vm) if sound else None
             require(vm.command("sync"), "OK")
         finally:
             vm.close()
         if sound:
             part = f"{image}@@{start * 512}"
-            camera_sound_files(lambda name: subprocess.run(["mtype", "-i", part, f"::/{name}"], env=MTOOLS_ENV, capture_output=True).stdout, sound)
+            read = lambda name: subprocess.run(["mtype", "-i", part, f"::/{name}"], env=MTOOLS_ENV, capture_output=True).stdout
+            camera_sound_files(read, sound, bool(tone))
+            if segmented:
+                camera_segments_files(read, segmented, bool(tone))
     print(f"PASS: cameras: two test patterns listed; one read for 15 s ({got[1]} frames) while the other was read for 3 s ({read[1]} frames), "
           f"each its own pattern; the camera a program holds is busy for another, a third camera not found{programs} (158-DRV-0082); "
           f"a pattern's 3 modes listed and each opened in turn ({stepped}), `opened` naming the mode (158-DRV-0083)"

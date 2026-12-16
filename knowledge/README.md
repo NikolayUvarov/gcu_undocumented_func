@@ -27,6 +27,7 @@ What the project has learned: verified findings about the code, the hardware and
 | [10-gate-suites-beside-builds.md](10-gate-suites-beside-builds.md) | The gate's suites beside builds on one machine: `ata` polls IDE, a read over 2 ms costs a tick, and a build on the other lane pushed program loads past the shell's wait (r243d, r243e); 000-KRN-0397's builds-first order, as seen in r243f |
 | [11-hdmi-self-view-loop.md](11-hdmi-self-view-loop.md) | A board judging its own HDMI output through a USB capture stick on its own USB: the loop, what it showed on the A733, its traps |
 | [12-wlanfm-host-supplicant.md](12-wlanfm-host-supplicant.md) | wlanfm 1.1: FullMAC radios whose host driver runs the WPA2 exchange (AIC8800D80, WCN3990), shared design, differences, NET's open questions |
+| [13-checking-recordings-in-qemu.md](13-checking-recordings-in-qemu.md) | A recording's sound and pictures checked in QEMU: QEMU's audio back ends, ALSA's `file` plugin as a microphone that gives a test tone, what the host can measure of the tone, and what FFmpeg reads of `camera`'s files (205-APP-0196) |
 
 A new topic file takes the next number and gets a row here in the same commit.
 
