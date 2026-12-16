@@ -7,7 +7,7 @@
 #[path = "../aic8800/src/discover.rs"] mod discover;
 
 use identify::{probe, Error, D80};
-use discover::{discover, Error as Start, Setup};
+use discover::{discover, Error as Start, Rails, Setup};
 struct Unopened;
 impl model::Function for Unopened {
     fn read(&mut self, _: u32) -> u8 { panic!("function accessed before identification") }
@@ -71,7 +71,7 @@ fn malformed_cis_stops_before_out_of_range_or_bulk_io() {
 }
 
 const SETUP: Setup = Setup {
-    base: 0x0402_1000, length: 4096, pg0_to_pg5_sdc1: true, bldo5_uv: 1_800_000, cldo1_uv: 1_800_000,
+    base: 0x0402_1000, length: 4096, pg0_to_pg5_sdc1: true, rails: Rails::Read { bldo5_uv: 1_800_000, cldo1_uv: 1_800_000 },
     wlan_ready: true, exclusive_reset: true, card_base_hz: 24_000_000,
 };
 
@@ -110,8 +110,8 @@ fn no_controller_access_before_radio_and_shared_reset_ownership() {
         (Setup { length: 8192, ..SETUP }, Start::Wiring),
         (Setup { pg0_to_pg5_sdc1: false, ..SETUP }, Start::Wiring),
         (Setup { wlan_ready: false, ..SETUP }, Start::Power),
-        (Setup { bldo5_uv: 3_300_000, ..SETUP }, Start::Power),
-        (Setup { cldo1_uv: 0, ..SETUP }, Start::Power),
+        (Setup { rails: Rails::Read { bldo5_uv: 3_300_000, cldo1_uv: 1_800_000 }, ..SETUP }, Start::Power),
+        (Setup { rails: Rails::Read { bldo5_uv: 1_800_000, cldo1_uv: 0 }, ..SETUP }, Start::Power),
         (Setup { exclusive_reset: false, ..SETUP }, Start::Shared),
     ] {
         assert_eq!(discover(&mut s, &mut t, setup), Err(error));

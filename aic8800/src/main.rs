@@ -1,0 +1,254 @@
+#![no_std]
+#![no_main]
+// Ring 3 driver of the Orange Pi 4 Pro's AIC8800D80 Wi-Fi on the A733's SDC1 (205-DRV-0141), its first stages: the card
+// selected on one line at identification speed and both functions identified (CMD5, CMD52, CIS); then four lines,
+// the firmware from data/firmware/aic8800d80/ (scripts/firmware/aic8800d80.py fetches it; never in the image) loaded
+// and started as aicbsp does; then the radio started and one passive scan whose networks are said. It sends no frame:
+// every channel is listen-only. Not yet served to `wlan`. SLOT_DEV0: SDC1's page; SLOT_VFS: a reader for the
+// firmware. Arguments from init: the compatible string, `hz=` the card clock at divider 0, `rails=`, `pins=sdc1`,
+// `wlan=ready`, `reset=own`. Polled: no line.
+use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, CAP_KIND_MMIO, SLOT_DEV0, SLOT_VFS};
+use mind::dev::{cap_info, Mmio};
+use mind::mem::Pages;
+
+#[allow(dead_code)]
+#[path = "../../sunxi_mmc/src/host.rs"]
+mod host;
+#[allow(dead_code)]
+#[path = "../../sunxi_mmc/src/sdio.rs"]
+mod sdio;
+#[allow(dead_code)]
+mod bus;
+#[allow(dead_code)]
+mod discover;
+#[allow(dead_code)]
+mod fw;
+#[allow(dead_code)]
+mod identify;
+#[allow(dead_code)]
+mod msg;
+#[allow(dead_code)]
+mod scan;
+
+use discover::{Rails, Setup};
+
+const TAG: &str = "[AIC8800]";
+const DIR: &str = "data/firmware/aic8800d80/";
+// Four lines at divider 1: 12 MHz or less under both controller clock models from a 24 MHz input.
+const DATA_DIVIDER: u8 = 1;
+const SCAN_NS: u64 = 20_000_000_000;
+
+/// The files the load may read: name, size, SHA-256, as scripts/firmware/aic8800d80.py pins them.
+struct Pinned { name: &'static str, bytes: usize, sha256: &'static str }
+const FILES: [Pinned; 5] = [
+    Pinned { name: "fw_adid_8800d80_u02.bin", bytes: 1_708, sha256: "a526cbd02fcdc495f049f3ad6b5933cb08cd984b16790c716a060d582fee1a56" },
+    Pinned { name: "fw_patch_8800d80_u02.bin", bytes: 24_744, sha256: "4ad4eede4d347c45ed61b23508e7843dc884f0e411bf957f95410001d0cfc4d0" },
+    Pinned { name: "fw_patch_table_8800d80_u02.bin", bytes: 23_288, sha256: "5ff184105fdc4c4679e026418f4da293efec8df02a3a3ca22cee723c17df4a60" },
+    Pinned { name: "fmacfw_8800d80_u02.bin", bytes: 341_212, sha256: "55b5a20865aca7cd2edaae1733a36da45d2b0b29060bc243d8e9ec212e139f6c" },
+    Pinned { name: "fmacfw_8800d80_h_u02.bin", bytes: 341_260, sha256: "ae8d548df96c132c445f888b91eab5ef03c19991b8bdef4fc12ebfcbf9f953e7" },
+];
+
+fn say(args: core::fmt::Arguments) { mind::println!("{} {}", TAG, args); }
+
+struct Regs(Mmio);
+impl host::Bus for Regs {
+    fn read(&mut self, offset: usize) -> u32 { self.0.read32(offset) }
+    fn write(&mut self, offset: usize, value: u32) { self.0.write32(offset, value) }
+}
+struct System;
+impl host::Clock for System {
+    fn now_ns(&mut self) -> u64 { mind::time::monotonic_ns() }
+    fn sleep(&mut self) { let _ = mind::time::sleep(1); }
+}
+
+fn hex32(text: &str) -> Option<[u8; 32]> {
+    let mut out = [0u8; 32];
+    if text.len() != 64 { return None; }
+    for (k, byte) in out.iter_mut().enumerate() { *byte = u8::from_str_radix(text.get(2 * k..2 * k + 2)?, 16).ok()?; }
+    Some(out)
+}
+
+#[allow(dead_code)]
+#[derive(Debug)]
+enum FileError { Grant, Open(mind::fs::Error), Size(usize), Memory, Read(mind::sys::Error), Short, Hash }
+
+/// One pinned file read whole and checked by its size and SHA-256.
+fn load(file: &Pinned) -> Result<Pages, FileError> {
+    if cap_info(SLOT_VFS).0 != CAP_KIND_ENDPOINT { return Err(FileError::Grant); }
+    let mut path = mind::util::FixedBuf::<96>::new();
+    let _ = core::fmt::Write::write_fmt(&mut path, format_args!("{}{}", DIR, file.name));
+    mind::idl::wire::with_timeout(2_000, || {
+        let handle = mind::fs::File::open(path.as_str()).map_err(FileError::Open)?;
+        if handle.size() != file.bytes { return Err(FileError::Size(handle.size())); }
+        let mut bytes = Pages::new(file.bytes).ok_or(FileError::Memory)?;
+        let mut at = 0;
+        for chunk in bytes.as_mut_slice()[..file.bytes].chunks_mut(mind::fs::CHUNK) {
+            let count = handle.read_at(at, chunk).map_err(FileError::Open)?;
+            if count != chunk.len() { return Err(FileError::Short); }
+            at += count;
+        }
+        if Some(mind::sha256::digest(&bytes.as_slice()[..file.bytes])) != hex32(file.sha256) { return Err(FileError::Hash); }
+        Ok(bytes)
+    })
+}
+
+/// The firmware files for fw::load, each read and checked on first use.
+struct Store { held: [Option<Pages>; FILES.len()], said: [bool; FILES.len()] }
+impl Store {
+    fn index(name: &str) -> Option<usize> { FILES.iter().position(|f| f.name == name) }
+    fn get(&mut self, name: &str) -> Option<&[u8]> {
+        let k = Self::index(name)?;
+        if self.held[k].is_none() && !self.said[k] {
+            match load(&FILES[k]) {
+                Ok(pages) => { say(format_args!("{}{}: {} BYTES, SHA-256 AS PINNED", DIR, name, FILES[k].bytes)); self.held[k] = Some(pages); }
+                Err(e) => { say(format_args!("{}{}: NOT TAKEN ({:?})", DIR, name, e)); self.said[k] = true; }
+            }
+        }
+        self.held[k].as_ref().map(|p| &p.as_slice()[..FILES[k].bytes])
+    }
+}
+impl fw::Files for Store {
+    fn size(&mut self, name: &str) -> Option<usize> { self.get(name).map(|b| b.len()) }
+    fn read(&mut self, name: &str, offset: usize, out: &mut [u8]) -> bool {
+        match self.get(name) { Some(b) if offset + out.len() <= b.len() => { out.copy_from_slice(&b[offset..offset + out.len()]); true } _ => false }
+    }
+}
+
+// Bytes as text for the log, anything not printable as '.'.
+struct Text<'a>(&'a [u8]);
+impl core::fmt::Display for Text<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        for &b in self.0 { core::fmt::Write::write_char(f, if (0x20..0x7f).contains(&b) { b as char } else { '.' })?; }
+        Ok(())
+    }
+}
+struct Mac([u8; 6]);
+impl core::fmt::Display for Mac {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        let m = self.0;
+        write!(f, "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}", m[0], m[1], m[2], m[3], m[4], m[5])
+    }
+}
+
+fn word<'a>(args: &'a str, key: &str) -> Option<&'a str> {
+    args.split_whitespace().find_map(|w| w.strip_prefix(key).and_then(|r| r.strip_prefix('=')))
+}
+
+fn setup(args: &str, length: usize) -> Result<Setup, &'static str> {
+    let rails = match word(args, "rails") {
+        Some("retained") => Rails::Retained,
+        Some(r) => {
+            let mut parts = r.split(',').map(|v| v.parse::<u32>().ok());
+            match (parts.next().flatten(), parts.next().flatten()) { (Some(b), Some(c)) => Rails::Read { bldo5_uv: b, cldo1_uv: c }, _ => return Err("rails=") }
+        }
+        None => return Err("NO rails= ARGUMENT"),
+    };
+    let hz = word(args, "hz").and_then(|v| v.parse::<u64>().ok()).ok_or("NO hz= ARGUMENT")?;
+    Ok(Setup {
+        base: 0x0402_1000, length, rails,
+        pg0_to_pg5_sdc1: word(args, "pins") == Some("sdc1"),
+        wlan_ready: word(args, "wlan") == Some("ready"),
+        exclusive_reset: word(args, "reset") == Some("own"),
+        card_base_hz: hz,
+    })
+}
+
+mind::entry!(main);
+fn main(_info: &'static BootInfo) {
+    mind::about!("aic8800 — driver of the Orange Pi 4 Pro's AIC8800D80 Wi-Fi on the A733's SDC1: identification, firmware load,\none passive scan (205-DRV-0141).\nUsage: started by init.");
+    let args = mind::process::args_str();
+    if cap_info(SLOT_DEV0).0 != CAP_KIND_MMIO { say(format_args!("NO REGISTERS IN SLOT_DEV0: NOT DRIVEN")); return; }
+    let Ok(registers) = Mmio::map(SLOT_DEV0) else { say(format_args!("SDC1'S PAGE NOT MAPPED: NOT DRIVEN")); return };
+    if registers.len() < host::SPAN { say(format_args!("SDC1'S PAGE IS {} BYTES: SHORT", registers.len())); return; }
+    let setup = match setup(args, registers.len()) { Ok(s) => s, Err(why) => { say(format_args!("{}: NOT DRIVEN", why)); return } };
+    let clocks = match setup.clocks() { Ok(c) => c, Err(e) => { say(format_args!("SETUP REFUSED ({:?}) FOR {:?}", e, args)); return } };
+    if setup.rails == Rails::Retained { say(format_args!("RAILS BLDO5/CLDO1 LEFT BY THE PREVIOUS BOOT, NOT READ BY MIND (BENCH BUILD)")); }
+    let mut regs = Regs(registers);
+    if let Err(e) = discover::idle(&mut regs) { say(format_args!("SDC1 NOT IDLE OR NOT V5P3X ({:?}): NOT TOUCHED", e)); return; }
+    let mut port = host::Host::new(regs, System, true);
+    let kept = port.kept();
+    say(format_args!("SDC1 FOUND: CLKCR {:#010x}, WIDTH {}, NTSR {:#010x}; IDENTIFICATION DIVIDER {} FROM {} HZ", kept.clkcr, kept.width, kept.ntsr, clocks.ident, setup.card_base_hz));
+    let start = mind::time::monotonic_ns();
+    let (card, d80) = match discover::select(&mut port, clocks) {
+        Ok(found) => found,
+        Err(e) => { say(format_args!("IDENTIFICATION FAILED: {:?}", e)); return; }
+    };
+    say(format_args!("CARD: RCA {:#06x}, OCR {:#010x}, {} FUNCTIONS, MEMORY {}, CCCR/SDIO {:#04x}, CAPABILITY {:#04x}, MANFID {:04x}:{:04x}, BLOCK {}, SPEED {:#04x}",
+        card.rca, card.ocr, card.functions, card.memory, card.revision, card.capability, card.vendor, card.device, card.block_max, card.speed));
+    say(format_args!("FUNCTIONS: {} IS C8A1:0082 (WI-FI), {} IS C8A1:0182 (BSP), CLASS 07; IN {} MS", d80.wlan, d80.bsp, (mind::time::monotonic_ns() - start) / 1_000_000));
+    match discover::widen(&mut port, &card, DATA_DIVIDER) {
+        Ok(four) => say(format_args!("BUS: {} LINE(S) AT DIVIDER {}", if four { 4 } else { 1 }, DATA_DIVIDER)),
+        Err(e) => { say(format_args!("BUS WIDTH OR CLOCK NOT SET ({:?}): NO FIRMWARE LOAD", e)); return; }
+    }
+    if let Err(e) = bus::init(&mut port) { say(format_args!("FUNCTION 1 SET-UP FAILED: {:?}", e)); return; }
+    let mut ctl = msg::Control::new(port);
+    let mut files = Store { held: [None, None, None, None, None], said: [false; FILES.len()] };
+    let mut table = [0u8; 24 * 1024];
+    let mut log = |step: fw::Step<'_>| match step {
+        fw::Step::Print(text) => say(format_args!("FIRMWARE: {}", Text(&text[..text.len().min(120)]))),
+        fw::Step::Uploaded(name, address, bytes) => say(format_args!("UPLOADED {} AT {:#x}: {} BYTES", name, address, bytes)),
+        other => say(format_args!("LOAD: {:?}", other)),
+    };
+    let start = mind::time::monotonic_ns();
+    let booted = match fw::load(&mut ctl, &mut files, &fw::Options::DEFAULT, &mut table, &mut log) {
+        Ok(b) => b,
+        Err(e) => { say(format_args!("FIRMWARE LOAD FAILED: {:?}; MESSAGES SENT {}, READS {}, STRAY {}", e, ctl.counts.sent, ctl.counts.reads, ctl.counts.stray)); return; }
+    };
+    say(format_args!("FIRMWARE RUNNING: {:?}, IMAGE VERSION {:#010x}, BOOT STATUS {:#x}, IN {} MS", booted.chip, booted.version, booted.boot_status, (mind::time::monotonic_ns() - start) / 1_000_000));
+    // Every channel listen-only: no probe request leaves the radio in this build.
+    let mut two = [msg::Channel { freq: 0, band: 0, flags: 0, tx_power: 0 }; 13];
+    let mut five = [msg::Channel { freq: 0, band: 0, flags: 0, tx_power: 0 }; 25];
+    let n2 = fw::channels(&fw::CHANNELS_2G4, 20, &mut two);
+    let n5 = fw::channels(&fw::CHANNELS_5G, 20, &mut five);
+    for c in two.iter_mut().chain(five.iter_mut()) { c.flags |= msg::CHAN_NO_IR; }
+    let config = fw::RadioConfig { tx_power: msg::TxPower::DEFAULT, xtal: None, me: msg::MeConfig::PLAIN, two: &two[..n2], five: &five[..n5], mac: None, coex: true };
+    let mut stray = 0;
+    let radio = match fw::start(&mut ctl, &config, &mut stray) {
+        Ok(r) => r,
+        Err(e) => { say(format_args!("RADIO START FAILED: {:?}; STRAY {}", e, stray)); return; }
+    };
+    say(format_args!("RADIO: FIRMWARE {}, MAC {}, 5 GHZ {}, LMAC {:#010x}, VIF {}, AWAKE {}, STRAY {}", Text(&radio.version[..radio.version_len]), Mac(radio.mac), radio.five_ghz, radio.lmac.lmac, radio.vif, radio.awake, stray));
+    for (band, list) in [("2.4 GHZ", &two[..n2]), ("5 GHZ", &five[..n5])] {
+        if band == "5 GHZ" && !radio.five_ghz { continue; }
+        passive(&mut ctl, radio.vif, band, list);
+    }
+    say(format_args!("DONE: NOTHING JOINED, NO FRAME SENT; MESSAGES {}, READS {}, RECORDS {}, BAD {}", ctl.counts.sent, ctl.counts.reads, ctl.counts.records, ctl.counts.bad));
+    loop { let _ = mind::time::sleep(60_000); }
+}
+
+// One passive scan of `channels`, each network said once; its end is SCANU_START_CFM_ADDTIONAL.
+fn passive<S: bus::Sdio>(ctl: &mut msg::Control<S>, vif: u8, band: &str, channels: &[msg::Channel]) {
+    let param = match scan::start(vif, channels, &[], false) { Ok(p) => p, Err(e) => { say(format_args!("{} SCAN NOT BUILT: {:?}", band, e)); return } };
+    if let Err(e) = ctl.post(msg::SCANU_START_REQ, &param) { say(format_args!("{} SCAN NOT SENT: {:?}", band, e)); return; }
+    let start = mind::time::monotonic_ns();
+    let (mut heard, mut bad, mut ended) = (0u32, 0u32, None);
+    let mut seen = [[0u8; 6]; 64];
+    while ended.is_none() && mind::time::monotonic_ns() - start < SCAN_NS {
+        let polled = ctl.poll(&mut |record| {
+            let bus::Record::Message(bytes) = record else { return };
+            let Ok(m) = msg::message(bytes) else { bad += 1; return };
+            match m.id {
+                msg::SCANU_RESULT_IND => match scan::result(m.param) {
+                    Ok(h) => {
+                        let k = heard as usize;
+                        if seen[..k.min(64)].contains(&h.bssid) { return; }
+                        if k < 64 { seen[k] = h.bssid; }
+                        heard += 1;
+                        say(format_args!("{} NET {}: CH {}, {} DBM, {}{}{}, SSID {} BYTES \"{}\"", band, heard, h.channel, h.rssi,
+                            if h.privacy() { "PRIVACY" } else { "OPEN" }, if h.rsn.is_empty() { "" } else { " RSN" }, if h.wpa.is_empty() { "" } else { " WPA" }, h.ssid.len(), Text(h.ssid)));
+                    }
+                    Err(_) => bad += 1,
+                },
+                msg::SCANU_START_CFM_ADDTIONAL => ended = Some(scan::done(m.param)),
+                msg::SCANU_START_CFM => say(format_args!("{} SCAN ACCEPTED: {:?}", band, scan::done(m.param))),
+                id => say(format_args!("{} SCAN: MESSAGE {} ({:#06x})", band, msg::name(id), id)),
+            }
+        });
+        match polled {
+            Ok(true) => {}
+            Ok(false) => { let _ = mind::time::sleep(5); }
+            Err(e) => { say(format_args!("{} SCAN READ FAILED: {:?}", band, e)); return; }
+        }
+    }
+    say(format_args!("{} SCAN: {} NETWORKS, {} UNREAD, END {:?}, IN {} MS", band, heard, bad, ended, (mind::time::monotonic_ns() - start) / 1_000_000));
+}
