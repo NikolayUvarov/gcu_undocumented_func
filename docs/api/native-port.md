@@ -53,7 +53,7 @@ In the console, Esc or Ctrl+C stops it. Started with `run skeleton &`, it is sto
   - the firmware's variables and the store's recovery client are lent only after a question to the user, asked every time.
 - **Started from an `msh` script**, a program gets only the grants the script's `requires:` line names. A script with no `requires:` line runs with the session's authority. `data/skeleton.msh` in the shell suite names only `log`, so `skeleton` gets neither the system information nor the network.
 
-The grants each kind of program gets (step 4 of the issue) are not tabulated here yet.
+What a program can pass on of its grants, to a second program or to a worker, is in [Grants passed on](#grants-passed-on-a-second-program-and-a-worker-step-4) below.
 
 ### How it is stopped
 
@@ -62,6 +62,31 @@ The grants each kind of program gets (step 4 of the issue) are not tabulated her
 **Not there today: a stop with notice.** A program cannot ask for time to finish a file or close a stream before it ends. A port that writes files must keep each write safe to cut off: a journal, or a file renamed into place once it is complete.
 
 The console's keys and `kill` are the shell's, so a stop with notice is APP's to propose. It would need a new interface between the shell and the program. It is recorded in [205-APP-0195](../../issues/205-APP-0195-the-native-recorders-integration-checks.md) and not designed yet.
+
+## Grants passed on: a second program and a worker (step 4)
+
+A recorder may split its work in two ways.
+
+- **A second program,** started through the loader as the shell starts one: `loader::begin`, then `loader::grant` for each slot passed, then `loader::commit`. `skeleton --pass` does this.
+  - Any program may start one.
+  - It passes only copies of capabilities it holds, into the 24 launch slots. Nothing else reaches the second program, whatever its request note asks.
+- **A worker** (`mind::process::start_worker`, the system call `WORKER_START`): a copy of the same program on another CPU, in an address space of its own. It holds exactly the capabilities passed to it.
+  - Only a program the owner names in `data/memory.conf` may start workers: the loader then starts it with `SPAWN_WORKERS`.
+  - At most one live worker per online CPU, and two on a machine with one CPU.
+  - A worker ends when its creator ends.
+
+What each grant does when it is passed on, read from the services' code at this revision:
+
+| Grant | The shell lends it | A copy passed on | It ends | Checked in QEMU |
+|---|---|---|---|---|
+| System information (`SLOT_SYSINFO`) | to a program that asks for it (`REQUEST_SYSINFO`) | answers the second program or the worker as it answers the first | with the holder | the shell suite's `skeleton --pass`: lent to the second program, which reads it |
+| Network (`SLOT_NETWORK`) | through the policy broker, as a grant bound to the program's PID; refused (`NoPolicy`) where the policy names no such program. `wm` cannot lend it, so such a program starts in the shell's window | works while the program it was bound to lives | when that program ends, the broker revokes every copy and closes their sockets (`netpolicy`, `end`) | only the refusal: the suite's policy has no line for `skeleton`, so neither program has the network |
+| Window (`SLOT_WINDOW`) | a copy of the shell's window client, to a program that asks for one (`REQUEST_WINDOW`) and to any program that is not a console one started from the shell's window under `wm` | opens windows of its own. Each window belongs to the PID that opened it, at most 8 a PID | a window ends with the PID that opened it (`windows`, `expire`). The copy itself is not tied to the first program | the shell suite's `faces`: the window face, a second program, opens its own window |
+| Camera (`SLOT_CAMERA`) | the shell's camera client, to a program that asks for it (`REQUEST_CAMERA`) where the camera service runs | either program may open a camera. A camera has one owner at a time, so a second open of it is refused as busy | a stream closes when its owner's PID ends (`video_gw`) | the shell suite's `skeleton --pass`: the second program's camera answers (no camera on that disk) |
+
+A worker holds the copies it was given under the same rules. The windows it opens and the streams it reads are its own PID's.
+
+**Not checked:** a worker holding any of these, and the network passed on where the policy grants it.
 
 ## Memory lent between two programs: the `lend` example
 
@@ -183,5 +208,4 @@ The same suite's `lend_check` runs `lend` (below): both rounds, the lease taken 
 
 These are the issue's other steps:
 
-- the table of grants per worker;
 - one state with a console face and a window face.
