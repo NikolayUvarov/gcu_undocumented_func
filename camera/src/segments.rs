@@ -44,6 +44,12 @@ impl List {
 /// The first sample (of every channel) of frame `frame` at `fps`, with sound at `rate`: where the segments split the sound.
 pub fn sample_of(frame: u64, rate: u32, fps: u32) -> u64 { frame * rate as u64 / fps.max(1) as u64 }
 
+/// How many of `samples` samples, the first at `at` in the whole recording, go to each open part, the parts ending at
+/// `ends` in order: each takes those before its end, and what is past the last end waits for the part after it.
+pub fn shares(mut at: u64, mut samples: u64, ends: &[u64]) -> Vec<u64> {
+    ends.iter().map(|&end| { let take = end.saturating_sub(at).min(samples); (at, samples) = (at + take, samples - take); take }).collect()
+}
+
 /// Segment `n` of the recording listed at `list`: beside it, the list's name without its extension, a dash and three
 /// digits (`data/rec.lst` gives `data/rec-000.avi`).
 pub fn segment_path(list: &str, n: usize) -> String {

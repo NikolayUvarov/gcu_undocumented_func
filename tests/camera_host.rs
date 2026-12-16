@@ -134,6 +134,21 @@ fn listed(segments: &[(u64, u32)], rate: u32) -> segments::List {
 }
 
 #[test]
+fn sound_ahead_of_the_frames_waits_for_its_segment() {
+    // 1 s segments at 48 kHz: the sound reaches past the last open segment, as on a fast host with a slow encoder.
+    let end = |frame| segments::sample_of(frame, 48_000, 10);
+    assert_eq!(segments::shares(0, 106_699, &[end(10)]), vec![48_000]);
+    // The rest waits: the next read starts where the first segment ended, with the second segment open.
+    assert_eq!(segments::shares(48_000, 58_699 + 37_301, &[end(10), end(20)]), vec![0, 48_000]);
+    assert_eq!(segments::shares(96_000, 48_000, &[end(20), end(30)]), vec![0, 48_000]);
+    // Two segments still open share one read at their boundary; nothing is taken past the last end.
+    assert_eq!(segments::shares(40_000, 20_000, &[end(10), end(20)]), vec![8_000, 12_000]);
+    assert_eq!(segments::shares(90_000, 20_000, &[end(10), end(20)]), vec![0, 6_000]);
+    // One file without segments takes everything.
+    assert_eq!(segments::shares(5, 7, &[u64::MAX]), vec![7]);
+}
+
+#[test]
 fn a_segments_list_written_and_read_again() {
     let list = listed(&[(0, 10), (10, 10), (20, 7)], 48_000);
     let text = list.text();
