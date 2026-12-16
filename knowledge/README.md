@@ -21,6 +21,8 @@ What the project has learned: verified findings about the code, the hardware and
 | [04-handoff-vs-code-matrix.md](04-handoff-vs-code-matrix.md) | Comparison of the handoff document with the code, links to issues |
 | [05-observations-and-risks.md](05-observations-and-risks.md) | Other observations and risks not covered by issues, or covered only partially |
 | [06-apple-security-lessons.md](06-apple-security-lessons.md) | Apple's platform security mechanisms, their equivalents on Intel, AMD and ARM, what MIND Core has, and what it could take (proposals, in priority order) |
+| [07-sha-256-and-random-number-instructions.md](07-sha-256-and-random-number-instructions.md) | SHA-256 and random-number instructions on x86-64 and AArch64: how MIND Core detects them, which QEMU 8.2.2 models offer them, speed natively and under TCG, what was not observed on boards |
+| [08-qemu-under-tcg-as-a-storage-bench.md](08-qemu-under-tcg-as-a-storage-bench.md) | What the store's figures from QEMU under TCG mean, and a negative result: a check that read an ended program's log failed under load (round r243d) |
 
 A new topic file takes the next number and gets a row here in the same commit.
 
