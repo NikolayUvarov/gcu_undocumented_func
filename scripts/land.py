@@ -355,7 +355,7 @@ DEFAULT_SECONDS = 600
 # groups added since, timed alone. A gate's records replace them, but only records of the same set of groups (estimates),
 # so a gate after groups are added or split plans from these (000-KRN-0364).
 SECONDS = {
-    "host tests": 2677, "models (TLC)": 201, "NRL checks": 52, "network driver without legacy": 6,
+    "host tests": 1500, "host tests, crates": 1700, "models (TLC)": 201, "NRL checks": 52, "network driver without legacy": 6,
     "x86: 16 CPUs": 116, "x86: AVX state": 92, "x86: AVX state, one CPU": 56, "x86: NVMe boot disk": 130,
     "x86: RAM above 4 GiB": 1516, "x86: Secure Boot with our keys": 23, "x86: TSC measured again": 50,
     "x86: USB image": 187, "x86: a developer's release through the Effector agent": 62,
@@ -662,7 +662,7 @@ class Gate:
         command = self.prelude(name) + (
             f"cd {clone} || exit 3\n[ \"$(git rev-parse HEAD)\" = \"{self.commit}\" ] || {{ echo \"TREE MOVED\"; exit 5; }}\n"
             # Only the SSH client's host tests need sshd; a machine without it (i9) still runs the host part's other groups.
-            + (f"[ -x \"${{MIND_SSHD:-/usr/sbin/sshd}}\" ] || export MIND_SSHD=/bin/true\n" if part == "host" and group != "host tests" else "")
+            + (f"[ -x \"${{MIND_SSHD:-/usr/sbin/sshd}}\" ] || export MIND_SSHD=/bin/true\n" if part == "host" and not group.startswith("host tests") else "")
             # A build runs below the suites' priority: on a machine with two lanes it would starve the other's QEMU (2026-10-30, i9).
             + ("nice -n 10 " if group in {b for names in BUILDS.values() for b in names} else "")
             + bounded(f"scripts/ci_local.sh --only {part} --group \"{'=' if self.exact else ''}{group}\" > \"$TMPDIR/land-group.out\" 2>&1",
