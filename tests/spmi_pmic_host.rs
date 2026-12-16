@@ -323,10 +323,10 @@ fn only_the_current_shell_and_then_init_can_prepare_shutdown() {
 }
 
 #[test]
-fn frost_changes_only_the_two_selected_actions_and_preserves_recovery() {
+fn frost_changes_only_cable_wake_and_the_two_selected_actions_and_preserves_recovery() {
     let (mut a, model) = phone_with_reason();
     for (addr, value) in [(0x804,1), (0x805,4), (0x810,4), (0x842,8), (0x843,0x80), (0x84a,1),
-                          (0x84b,0x80), (0x85a,0xb1), (0x85b,0x82)] {
+                          (0x84b,0x80), (0x880,0xe4), (0x85a,0xb1), (0x85b,0x82)] {
         model.borrow_mut().set(0,addr,value);
     }
     let mut p = off::Pmic(&mut a, |_| {});
@@ -334,7 +334,7 @@ fn frost_changes_only_the_two_selected_actions_and_preserves_recovery() {
         off::long_power(&mut p).unwrap();
         off::prepare(&mut p, jr510_pmic::BADGE_OFF, 1).unwrap();
     }
-    assert_eq!(model.borrow().writes, [(0,0x843,0), (0,0x842,4), (0,0x843,0x80),
+    assert_eq!(model.borrow().writes, [(0,0x880,0xa4), (0,0x843,0), (0,0x842,4), (0,0x843,0x80),
                                       (0,0x85b,2), (0,0x85a,0xb4), (0,0x85b,0x82)]);
 }
 
@@ -342,13 +342,13 @@ fn frost_changes_only_the_two_selected_actions_and_preserves_recovery() {
 fn refuse_unsafe_hardware_or_still_pressed_keys_without_any_write() {
     use serve::Error::*;
     for (addr, value, key, error) in [
-        (0x805, 5, false, Failed), (0x85b, 0, false, Failed), (0x85a, 0xf, false, Failed),
+        (0x880, 0x64, false, Failed), (0x805, 5, false, Failed), (0x85b, 0, false, Failed), (0x85a, 0xf, false, Failed),
         (0x810, 1, false, Timeout), (0x810, 2, false, Timeout), (0x810, 2, true, Failed),
         (0x84b, 0, true, Failed), (0x84a, 4, true, Failed), (0x843, 0, true, Failed),
     ] {
         let (mut a, model) = phone_with_reason();
         for (at, v) in [(0x804,1), (0x805,4), (0x810,4), (0x842,8), (0x843,0x80), (0x84a,1),
-                        (0x84b,0x80), (0x85a,1), (0x85b,0x80), (addr,value)] {
+                        (0x84b,0x80), (0x880,0xa4), (0x85a,1), (0x85b,0x80), (addr,value)] {
             model.borrow_mut().set(0,at,v);
         }
         let mut p = off::Pmic(&mut a, |_| {});
@@ -366,7 +366,7 @@ fn wait_for_stable_release_and_restore_after_an_ambiguous_write() {
         fn wait(&mut self, ms: usize) { assert!(matches!(ms, 1 | 20)); }
         fn read(&mut self, addr: u16) -> Result<u8, Error> {
             Ok(match addr {
-                0x804 => 1, 0x805 => 4,
+                0x804 => 1, 0x805 => 4, 0x880 => 0xa4,
                 0x810 => { self.samples += 1; [1, 0, 1, 0, 0][self.samples - 1] }
                 0x85a | 0x85b => {
                     let v = self.ctrl[(addr - 0x85a) as usize];
@@ -388,5 +388,40 @@ fn wait_for_stable_release_and_restore_after_an_ambiguous_write() {
             assert_eq!(off::prepare(&mut p, jr510_pmic::BADGE_OFF, 1), Err(Error::Failed));
             assert_eq!(p.ctrl, [1, 0x80]);
         }
+    }
+}
+
+#[test]
+fn cable_wake_is_independent_of_charging_and_key_wake() {
+    use serve::Error;
+    struct Wake { trigger: u8, writable: bool, valid: bool, writes: Vec<u8> }
+    impl off::Port for Wake {
+        fn read(&mut self, addr: u16) -> Result<u8, Error> {
+            Ok(match addr {
+                0x804 => 1, 0x805 => 4, 0x810 => 4,
+                0x880 => self.trigger, 0x85a => 4, 0x85b if self.valid => 0x80,
+                0x85b => return Err(Error::Timeout), _ => panic!("unexpected register"),
+            })
+        }
+        fn write(&mut self, addr: u16, v: u8) -> Result<(), Error> {
+            assert_eq!(addr, 0x880);
+            self.writes.push(v);
+            if self.writable { self.trigger = v; }
+            Ok(())
+        }
+        fn wait(&mut self, ms: usize) { assert_eq!(ms, 20); }
+    }
+    for trigger in 0x80..=0xff {
+        let mut p = Wake { trigger, writable: true, valid: true, writes: Vec::new() };
+        off::prepare(&mut p, jr510_pmic::BADGE_OFF, 1).unwrap();
+        assert_eq!(p.trigger, trigger & !0x50);
+        assert_eq!(p.writes.len(), usize::from(trigger & 0x50 != 0));
+    }
+    for writable in [true, false] {
+        let mut p = Wake { trigger: 0xe4, writable, valid: false, writes: Vec::new() };
+        let error = if writable { Error::Timeout } else { Error::Failed };
+        assert_eq!(off::prepare(&mut p, jr510_pmic::BADGE_OFF, 1), Err(error));
+        assert_eq!(p.trigger, 0xe4);
+        assert_eq!(p.writes, [0xa4, 0xe4]);
     }
 }

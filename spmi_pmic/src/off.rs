@@ -9,6 +9,9 @@ const TYPE: u16 = 0x804;
 const SUBTYPE: u16 = 0x805;
 const STATUS: u16 = 0x810;
 const PS_HOLD: u16 = 0x85a;
+const TRIGGER_EN: u16 = 0x880;
+const KEY_WAKE: u8 = 1 << 7;
+const CABLE_WAKE: u8 = (1 << 6) | (1 << 4);
 const POWER: u16 = 0x842;
 const ENABLE: u8 = 0x80;
 const MASK: u8 = 0x0f;
@@ -82,6 +85,23 @@ fn shutdown(p: &mut impl Port, at: u16) -> Result<(), Error> {
     result
 }
 
+// Gen2 PON controls wake sources separately from the charger. Preserve the physical Power key.
+fn shutdown_without_cable_wake(p: &mut impl Port, at: u16) -> Result<(), Error> {
+    let old = p.read(TRIGGER_EN)?;
+    if old & KEY_WAKE == 0 {
+        return Err(Error::Failed);
+    }
+    let value = old & !CABLE_WAKE;
+    if value == old {
+        return shutdown(p, at);
+    }
+    let result = verified(p, TRIGGER_EN, value).and_then(|()| shutdown(p, at));
+    if result.is_err() && verified(p, TRIGGER_EN, old).is_err() {
+        let _ = verified(p, TRIGGER_EN, old);
+    }
+    result
+}
+
 // The second-stage key action is independent of PS_HOLD. Leave timing, RESIN and combination controls alone.
 pub fn long_power(p: &mut impl Port) -> Result<(), Error> {
     check(p)?;
@@ -89,7 +109,7 @@ pub fn long_power(p: &mut impl Port) -> Result<(), Error> {
     if p.read(STATUS)? & 3 != 0 || p.read(0x84a)? & MASK != 1 || p.read(0x84b)? & ENABLE == 0 {
         return Err(Error::Failed);
     }
-    shutdown(p, POWER)
+    shutdown_without_cable_wake(p, POWER)
 }
 
 pub fn prepare(p: &mut impl Port, badge: u16, sender: u64) -> Result<(), Error> {
@@ -102,7 +122,7 @@ pub fn prepare(p: &mut impl Port, badge: u16, sender: u64) -> Result<(), Error> 
     for _ in 0..121 {
         let released = p.read(STATUS)? & 3 == 0;
         if up && released {
-            return shutdown(p, PS_HOLD);
+            return shutdown_without_cable_wake(p, PS_HOLD);
         }
         up = released;
         p.wait(20);

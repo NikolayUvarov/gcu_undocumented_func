@@ -61,8 +61,9 @@ fn main(_info: &'static BootInfo) {
     };
     mind::println!("{} SPMI ARBITER VERSION {:#010x}: {} CHANNELS, {} MAPPED; {} KIB OF READ-WRITE CHANNELS, {} KIB OF OBSERVER CHANNELS; SERVING pmic.wit 1.2 BY BADGE",
         TAG, arbiter.version, arbiter.channels, arbiter.mapped, rw / 1024, obs / 1024);
-    let mut port = off::Pmic(&mut arbiter, wait_ms);
-    let action = off::long_power(&mut port);
+    mind::println!("{} PM6125 PON {:?} WARM {:?} POFF {:?} SEQ {:?} TRIGGERS {:?}", TAG, arbiter.read(0, 0x8c0), arbiter.read(0, 0x8c2), arbiter.read(0, 0x8c5), arbiter.read(0, 0x8c7), arbiter.read(0, 0x880));
+    let action = off::long_power(&mut off::Pmic(&mut arbiter, wait_ms));
+    mind::println!("{} PM6125 WAKE AFTER SETUP {:?}", TAG, arbiter.read(0, 0x880));
     mind::println!("{} PM6125 LONG POWER SHUTDOWN {:?}, PS_HOLD {:?}, KEY {:?}", TAG, action, arbiter.read(0, 0x85a), arbiter.read(0, 0x842));
     let mut refused = 0u32;
     loop {
