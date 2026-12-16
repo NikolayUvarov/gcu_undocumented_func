@@ -1,14 +1,14 @@
 //! Host tests of libmind/src/archive.rs (307-STO-0062; MC-4.4, 4.5, 4.8, 4.11): a recorder's archive on the block
 //! store's own logic (blockstore/src/store.rs on a simulated medium). Segments written in pieces, committed and read
 //! back by SHA-256 after the store is mounted again, numbering going on there; an info's encoding strict; generations
-//! rotated by count into a fixed set of slots, so the store's names stay bounded however long the recording, and what a
-//! removed generation held freed; generations removed for room, and a segment that meets a full store dropped and
-//! reported begun, not committed; a medium stopped at each write of a recording, whole or torn, leaves every segment
-//! whose commit returned committed and readable, the one being written begun or absent, and a writer that goes on
-//! after it; calendar times going back, without a clock or after a reboot, kept as data and ordering nothing; three
-//! cameras written in turn while a reader checks them, and two writers of one camera told of the conflict; a reader
-//! following a generation its writer moves, and counting one removed, under it; a domain's limit taken as room; shapes
-//! not of the archive refused.
+//! rotated by count into a fixed set of slots, so the store's names stay bounded however long the recording, a removed
+//! generation no longer counted by the quota and what it held freed by a collection the writer leaves for room;
+//! generations removed for room, and a segment that meets a full store dropped and reported begun, not committed; a
+//! medium stopped at each write of a recording, whole or torn, leaves every segment whose commit returned committed and
+//! readable, the one being written begun or absent, and a writer that goes on after it; calendar times going back,
+//! without a clock or after a reboot, kept as data and ordering nothing; three cameras written in turn while a reader
+//! checks them, and two writers of one camera told of the conflict; a reader following a generation its writer moves,
+//! and counting one removed, under it; a domain's limit taken as room; shapes not of the archive refused.
 #![allow(dead_code)]
 #[path = "../libmind/src/sha256.rs"]
 mod sha256;
@@ -89,7 +89,8 @@ struct Arch<'s, 'a> { s: &'s mut Local<'a>, domain: Option<u16> }
 fn error(e: store::Error) -> Error {
     match e {
         store::Error::Conflict => Error::Conflict,
-        store::Error::Full | store::Error::Quota => Error::Full,
+        store::Error::Full => Error::Full,
+        store::Error::Quota => Error::Quota,
         store::Error::Incomplete => Error::Missing,
         store::Error::Corrupt => Error::Corrupt,
         _ => Error::Store,
@@ -284,15 +285,17 @@ fn generations_rotate_through_bounded_slots() {
         assert_eq!(found.iter().map(|(n, _)| *n).collect::<Vec<_>>(), (115..=120).collect::<Vec<_>>());
         for (n, data) in found { assert_eq!(data, Some(pattern(n, 20_000 + n as usize))); }
         assert_eq!(archive::find(&mut a, &pre(), &cam("side"), 114, &mut t.buffer, &mut t.scratch), Err(Error::NotFound));
-        // What the removed generations held is freed once their leases end: the store holds about what is kept.
-        a.s.set_time(now + 2 * LEASE_NS);
-        a.s.collect().unwrap();
+        // The owner's account counts each generation once, one version of it kept, and no removed one, collected or not.
         let kept: u64 = (115..=120u64).map(|n| 20_000 + n).sum();
-        let bytes = a.s.stats().bytes;
-        assert!(bytes >= kept && bytes < kept + 64 * 1024, "{bytes} held for {kept}");
-        // The owner's account counts each generation once: one version of it is kept.
         let retained = a.s.usage(OWNER).retained;
         assert!(retained >= kept && retained < kept + 4096, "{retained} retained for {kept}");
+        // The writer collected nothing, as it had room: the removed generations' blocks are still on the medium.
+        assert!(a.s.stats().bytes > 10 * kept, "{} held", a.s.stats().bytes);
+        // What they held is freed by a collection once their leases end: the store holds about what is kept.
+        a.s.set_time(now + 2 * LEASE_NS);
+        a.s.collect().unwrap();
+        let bytes = a.s.stats().bytes;
+        assert!(bytes >= kept && bytes < kept + 64 * 1024, "{bytes} held for {kept}");
         let held = archive::generations(&mut a, &pre(), &cam("side"), &mut t.buffer, &mut t.scratch).unwrap();
         assert_eq!((held.len(), held.oldest().unwrap().number, held.newest().unwrap().number), (3, 58, 60));
     });
@@ -544,14 +547,15 @@ fn a_reader_follows_generations_its_writer_moves_or_removes() {
         let checked = archive::check(&mut r, &pre(), &cam("move"), [&mut t.buffer, &mut t.scratch, &mut t.nodes, &mut t.chunk]).unwrap();
         assert!(r.gets >= r.at);
         assert_eq!(checked, archive::Checked { generations: 1, committed: 3, begun: 0, bytes: 60_000, removed: 0 });
-        // Removed: two generations of two segments. While a check reads the first, the writer records two more: the
-        // first generation is removed for the third, and collected.
+        // Removed: two generations of two segments. While a check reads the first, the writer records two more, the
+        // first generation removed for the third, and a collection runs.
         let (mut w, _) = Writer::open(&mut a, &pre(), &cam("gone"), 2, 2, 0, &mut t.buffer, &mut t.scratch).unwrap();
         a.s.set_time(3 * LEASE_NS);
         for n in 1..=4 { record(&mut a, &mut w, &mut t, 3 * LEASE_NS + n * 1_000, &pattern(n, 20_000), 5000).unwrap(); }
         let then: fn(&mut Arch<'_, '_>, &mut Writer, &mut Tools) = |a, w, t| {
             a.s.set_time(6 * LEASE_NS);
             for n in 5..=6 { record(a, w, t, 6 * LEASE_NS + n * 1_000, &pattern(n, 20_000), 5000).unwrap(); }
+            a.collect().unwrap();
         };
         let mut r = Racing { a: &mut a, gets: 0, at: 7, w, t: Tools::new(), then };
         let checked = archive::check(&mut r, &pre(), &cam("gone"), [&mut t.buffer, &mut t.scratch, &mut t.nodes, &mut t.chunk]).unwrap();

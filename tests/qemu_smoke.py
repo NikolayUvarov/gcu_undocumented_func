@@ -5281,12 +5281,12 @@ def store_archive_ram_check(vm):
     costs under TCG. 16 segments of 128 KiB, 4 a generation, 2 kept: the two oldest generations removed, the rest read
     back whole."""
     out = vm.command("blocks archive bench rec ram 128 16 4 2", raw=True, timeout=600)
-    found = re.search(r"RECORDED ram: 16 SEGMENTS, 2097152 BYTES IN (\d+) MS: (\d+) KBIT/S SUSTAINED, \d+ TICKS BEHIND, SLOWEST COMMIT (\d+) MS, (\d+) GENERATIONS REMOVED", out)
-    assert found and int(found[4]) >= 2 and out.count("(VOLATILE)") == 16, out
+    found = re.search(r"RECORDED ram: 16 SEGMENTS, 2097152 BYTES IN (\d+) MS: (\d+) KBIT/S SUSTAINED, \d+ TICKS BEHIND, SLOWEST BEGIN (\d+) MS, SLOWEST COMMIT (\d+) MS, (\d+) GENERATIONS REMOVED", out)
+    assert found and int(found[5]) >= 2 and out.count("(VOLATILE)") == 16, out
     checked = re.search(r"CHECKED ram: ([12]) GENERATIONS, (\d+) SEGMENTS COMMITTED, 0 BEGUN AND NOT COMMITTED, (\d+) BYTES: WHOLE", vm.command("blocks archive check rec ram", raw=True, timeout=240))
     assert checked and int(checked[3]) == int(checked[2]) * 131072 and int(checked[2]) >= 4, vm.output
     print(f"PASS: a recorder's archive on the RAM disk, unpaced, segments of 128 KiB, each commit volatile: {found[2]} kbit/s, "
-          f"slowest commit {found[3]} ms, {found[4]} generations removed and the {checked[2]} segments kept read back whole "
+          f"slowest begin {found[3]} ms, slowest commit {found[4]} ms, {found[5]} generations removed and the {checked[2]} segments kept read back whole "
           f"(307-STO-0062). QEMU under TCG, not a board's", flush=True)
 
 
@@ -25515,7 +25515,7 @@ def archive_disk_check(args, disk):
         def recorded(text):
             # A writer's commits, by segment: bytes and the first 16 hex digits of the SHA-256; and its summary.
             commits = {int(m[1]): (int(m[3]), m[4]) for m in re.finditer(r"^COMMITTED \S+ SEGMENT (\d+) GENERATION (\d+) BYTES (\d+) SHA256 ([0-9a-f]{16})\.\.\. COMMIT \d+ MS \(FLUSHED\)", text, re.M)}
-            summary = re.search(r"RECORDED \S+: (\d+) SEGMENTS, (\d+) BYTES IN (\d+) MS: (\d+) KBIT/S SUSTAINED, (\d+) TICKS BEHIND, SLOWEST COMMIT (\d+) MS, (\d+) GENERATIONS REMOVED", text)
+            summary = re.search(r"RECORDED \S+: (\d+) SEGMENTS, (\d+) BYTES IN (\d+) MS: (\d+) KBIT/S SUSTAINED, (\d+) TICKS BEHIND, SLOWEST BEGIN (\d+) MS, SLOWEST COMMIT (\d+) MS, (\d+) GENERATIONS REMOVED", text)
             assert summary and sorted(commits) == list(range(1, int(summary[1]) + 1)) and sum(b for b, _ in commits.values()) == int(summary[2]), text
             return commits, summary
 
@@ -25581,7 +25581,7 @@ def archive_disk_check(args, disk):
             more = int(re.search(r"RECORDED cut: (\d+) SEGMENTS", again)[1])
             require(archive("check rec cut"), f"CHECKED cut: 1 GENERATIONS, {more} SEGMENTS COMMITTED, 1 BEGUN AND NOT COMMITTED")
             # One writer unpaced: segments of 256 KiB as fast as the store takes them.
-            bench = re.search(r"RECORDED bench: 12 SEGMENTS, 3145728 BYTES IN (\d+) MS: (\d+) KBIT/S SUSTAINED, \d+ TICKS BEHIND, SLOWEST COMMIT (\d+) MS", archive("bench rec bench 256 12 4 3", timeout=600))
+            bench = re.search(r"RECORDED bench: 12 SEGMENTS, 3145728 BYTES IN (\d+) MS: (\d+) KBIT/S SUSTAINED, \d+ TICKS BEHIND, SLOWEST BEGIN (\d+) MS, SLOWEST COMMIT (\d+) MS", archive("bench rec bench 256 12 4 3", timeout=600))
             assert bench, vm.output
             require(archive("check rec bench"), "CHECKED bench: 3 GENERATIONS, 12 SEGMENTS COMMITTED, 0 BEGUN AND NOT COMMITTED, 3145728 BYTES: WHOLE")
             # Three unpaced at once, segments of 128 KiB: 16, 20 and 24 of them, so that they end apart.
@@ -25594,13 +25594,14 @@ def archive_disk_check(args, disk):
                 assert int(raced[cam][2]) == (16 + 4 * k) * 131072, raced[cam][0]
         finally:
             vm.close()
-    paced = "; ".join(f"{cam} {s[4]} kbit/s, {s[5]} ticks behind, slowest commit {s[6]} ms, {s[7]} generations removed" for cam, (_, s) in done.items())
+    paced = "; ".join(f"{cam} {s[4]} kbit/s, {s[5]} ticks behind, slowest begin {s[6]} ms, slowest commit {s[7]} ms, {s[8]} generations removed" for cam, (_, s) in done.items())
     print(f"PASS: a recorder's archive on a disk the store owns, written from a memory domain with a limit of 16 MiB (307-STO-0062): "
           f"three writers at {rate} kbit/s each at once ({paced}) and a reader checking each while they wrote; after a reboot "
           f"every segment kept reads back whole, listed with the SHA-256 the test computed for its bytes; a segment cut by the "
           f"reboot is reported begun and not committed, and a writer opened again goes on after it; one writer unpaced, "
-          f"segments of 256 KiB: {bench[2]} kbit/s, slowest commit {bench[3]} ms; three unpaced at once, segments of 128 KiB: "
-          f"{', '.join(f'{s[4]} kbit/s' for s in raced.values())} (slowest commits {', '.join(f'{s[6]} ms' for s in raced.values())}). "
+          f"segments of 256 KiB: {bench[2]} kbit/s, slowest begin {bench[3]} ms, slowest commit {bench[4]} ms; three unpaced at "
+          f"once, segments of 128 KiB, 2 generations kept: {', '.join(f'{s[4]} kbit/s' for s in raced.values())} (slowest begins "
+          f"{', '.join(f'{s[6]} ms' for s in raced.values())}, slowest commits {', '.join(f'{s[7]} ms' for s in raced.values())}). "
           f"QEMU {arch} under TCG, not a board's", flush=True)
 
 

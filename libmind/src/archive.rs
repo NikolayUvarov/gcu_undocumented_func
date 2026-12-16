@@ -6,9 +6,10 @@
 //! commit moves the generation, changed, to a free slot and removes the slot it was in, in one commit of the store
 //! (MC-4.10): a cut leaves it as it was or as it is after, and the store keeps one version of each generation, which
 //! its owner's account counts once. A segment begun and never committed stays a file, and is reported so, never read as
-//! a segment. A rotation removes the oldest generation's slot, which ends every version the store keeps of it, and a
-//! collection then frees what only it retained. The slots are reused, since a removed name keeps its place among the
-//! store's names. The calendar time is the writer's claim, kept as data: no name, number or order comes from it. No
+//! a segment. A rotation removes the oldest generation's slot, which ends every version the store keeps of it: a quota
+//! stops counting it at once, and the next collection frees what only it retained. The writer collects only for room,
+//! as a collection holds every client of the store. The slots are reused, since a removed name keeps its place among
+//! the store's names. The calendar time is the writer's claim, kept as data: no name, number or order comes from it. No
 //! heap and no system calls: tests/archive_host.rs.
 use crate::cid::{Cid, Codec};
 use crate::dag::{self, Blocks, Builder, CHUNK};
@@ -41,8 +42,10 @@ const GENERATION: &[u8] = b"generation";
 pub enum Error {
     /// The store refused or failed; its own reason is the caller's to keep.
     Store,
-    /// No room, in the store or within its domain's limit.
+    /// No room on the store's medium.
     Full,
+    /// A limit refused a publication: the owner's quota, or its domain's limit.
+    Quota,
     /// Another writer published since: two writers of one camera.
     Conflict,
     /// A block the store does not hold.
@@ -526,26 +529,30 @@ impl Writer {
     /// The segment being written, and its bytes so far.
     pub fn writing(&self) -> Option<(u64, u64)> { self.open.as_ref().map(|o| (o.info.segment, o.bytes)) }
 
-    /// Removes the camera's oldest generation, never the current one, and collects: NoOlder if there is none. Returns
-    /// the generation removed.
+    /// Removes the camera's oldest generation, never the current one: NoOlder if there is none. A quota stops counting
+    /// it at once; its blocks are freed by the next collection, which walks every root the store retains and holds
+    /// every client of the store meanwhile, so it is run only for room. Returns the generation removed.
     pub fn remove_oldest<S: Store>(&mut self, store: &mut S, buffer: &mut [u8; CHUNK], scratch: &mut [u8; CHUNK]) -> Result<Generation, Error> {
         let held = generations(store, &self.prefix, &self.camera, buffer, scratch)?;
         let Some(oldest) = held.oldest().filter(|g| held.len() > 1 && self.current.is_none_or(|c| c.number != g.number)) else { return Err(Error::NoOlder) };
         store.unpublish(slot_name(&self.prefix, &self.camera, oldest.slot as usize).as_str(), oldest.version)?;
-        store.collect()?;
         Ok(oldest)
     }
 
-    /// Begins the next segment at `now`: the oldest generations removed while the room is below the reserve, a new
-    /// generation once the current holds `per_generation` segments (the oldest removed if `kept` are held), and the
-    /// generation placed with the segment's info.
+    /// Begins the next segment at `now`: below the reserve, a collection, then the oldest generations removed and
+    /// collected while it stays below; a new generation once the current holds `per_generation` segments (the oldest
+    /// removed if `kept` are held); and the generation placed with the segment's info.
     pub fn begin<S: Store>(&mut self, store: &mut S, builder: &mut Builder, now: Reading, buffer: &mut [u8; CHUNK], scratch: &mut [u8; CHUNK]) -> Result<Begun, Error> {
         if self.open.is_some() { return Err(Error::Invalid); }
         if self.next > SEGMENT_MAX { return Err(Error::TooLarge); }
         let mut removed = 0;
-        while store.room()? < self.reserve {
-            self.remove_oldest(store, buffer, scratch)?;
-            removed += 1;
+        if store.room()? < self.reserve {
+            store.collect()?;
+            while store.room()? < self.reserve {
+                self.remove_oldest(store, buffer, scratch)?;
+                store.collect()?;
+                removed += 1;
+            }
         }
         let info = Info { camera: self.camera, segment: self.next, start: now.monotonic, calendar: now.calendar, clock: now.clock, done: None };
         let (begun, begun_len) = put_info(store, &info)?;
@@ -623,16 +630,18 @@ impl Writer {
         Ok(Committed { info, data, generation: g.number, version: placed.version, removed })
     }
 
-    // Places as `place` does; refused for room, the store's or a domain's limit (which a domain's own client cannot
-    // read), it removes the oldest generation and tries again. Returns the generations removed.
+    // Places as `place` does. Refused by a limit, the owner's quota or a domain's (which a domain's own client cannot
+    // read), it removes the oldest generation and tries again; refused for the medium's room or a free slot, it
+    // collects once, then removes the oldest and collects. Returns the generations removed.
     fn place_in_room<S: Store>(&mut self, store: &mut S, number: u32, dir: Cid, buffer: &mut [u8; CHUNK], scratch: &mut [u8; CHUNK]) -> Result<(Generation, u32), Error> {
-        let mut removed = 0;
+        let (mut removed, mut collected) = (0, false);
         loop {
             match self.place(store, number, dir) {
-                Err(Error::Full) => match self.remove_oldest(store, buffer, scratch) {
-                    Ok(_) => removed += 1,
-                    Err(Error::NoOlder) => return Err(Error::Full),
-                    Err(e) => return Err(e),
+                Err(Error::Full) if !collected => { store.collect()?; collected = true; }
+                Err(e @ (Error::Quota | Error::Full)) => match self.remove_oldest(store, buffer, scratch) {
+                    Ok(_) => { removed += 1; if e == Error::Full { store.collect()?; } }
+                    Err(Error::NoOlder) => return Err(e),
+                    Err(other) => return Err(other),
                 },
                 placed => return placed.map(|g| (g, removed)),
             }

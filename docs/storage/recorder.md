@@ -90,10 +90,11 @@ Each segment is written in three steps:
 **When a commit returns,** the segment is committed at the class it names: `flushed` on a disk, the medium's flush done before the names were written (MC-4.4).
 
 **Rotation and room:**
-- **Kept generations.** When a new generation would make more than the kept number (2 to 15), the oldest is removed and a collection runs.
-- **The reserve.** Before each `begin`, while the room the store reports (`usage` and `stat`) is below the writer's reserve, the oldest generation is removed.
-- **A limit met on publishing.** A publication refused for room, by the store or by the domain's limit that the writer cannot read, removes the oldest generation and tries again.
-- **When no generation but the current is left,** the segment is dropped: it stays begun, never committed, and the writer is told `Full`.
+- **Kept generations.** When a new generation would make more than the kept number (2 to 15), the oldest is removed. A quota stops counting it at once; its blocks stay on the medium until the next collection.
+- **The reserve.** Before each `begin`, if the room the store reports (`usage` and `stat`) is below the writer's reserve, a collection runs. Then, while the room stays below, the oldest generation is removed and a collection runs again.
+- **A limit met on publishing.** A publication refused by a limit, the owner's quota or the domain's limit that the writer cannot read, removes the oldest generation and tries again (`quota`). One refused for the medium's room first runs a collection, then removes the oldest and collects (`full`).
+- **When no generation but the current is left,** the segment is dropped: it stays begun, never committed, and the writer is told `Full` or `Quota`.
+- **Collections only for room.** A collection walks every root the store retains, and the store answers no other call until it ends: it answers one call at a time. So the writer runs one only when it needs room, and the store runs its own when a put finds none. Before this rule, a collection at each rotation made the commits of three writers wait up to 2.6 s on x86 under TCG (Measured).
 
 **Interrupted:**
 - **The segment in progress** at a reset, a cut or a refusal stays begun. A reader is told `NotCommitted` for it (`find`) and counts it begun (`check`).

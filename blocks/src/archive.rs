@@ -24,7 +24,7 @@ static mut CHUNK_BUFFER: [u8; CHUNK] = [0; CHUNK];
 impl Remote {
     fn refusal(&mut self, e: Refusal) -> Error {
         self.last = Some(e);
-        match e { Refusal::Conflict => Error::Conflict, Refusal::Full | Refusal::Quota => Error::Full, Refusal::Incomplete => Error::Missing, Refusal::Corrupt => Error::Corrupt, _ => Error::Store }
+        match e { Refusal::Conflict => Error::Conflict, Refusal::Full => Error::Full, Refusal::Quota => Error::Quota, Refusal::Incomplete => Error::Missing, Refusal::Corrupt => Error::Corrupt, _ => Error::Store }
     }
 }
 
@@ -126,7 +126,7 @@ struct Shape { per: usize, kept: usize, reserve: u64 }
 
 fn refused(what: &str, e: Error, remote: &Remote) {
     match (e, remote.last) {
-        (Error::Store | Error::Full, Some(s)) => mind::println!("blocks: archive {}: {:?} (the store: {:?})", what, e, s),
+        (Error::Store | Error::Full | Error::Quota, Some(s)) => mind::println!("blocks: archive {}: {:?} (the store: {:?})", what, e, s),
         _ => mind::println!("blocks: archive {}: {:?}", what, e),
     }
 }
@@ -164,14 +164,14 @@ fn record(prefix: &Prefix, camera: &archive::Camera, rate: Option<u64>, length: 
         None => mind::println!("OPENED {} AT SEGMENT {}: {} GENERATIONS", camera, opened.next, opened.generations),
     }
     let start = mind::time::monotonic_ns();
-    let (mut written, mut segments, mut removed, mut behind, mut slowest) = (0u64, 0u64, 0u32, 0u64, 0u64);
+    let (mut written, mut segments, mut removed, mut behind, mut slowest, mut slowest_begin) = (0u64, 0u64, 0u32, 0u64, 0u64, 0u64);
     let mut stream_at = 0u64;
     loop {
         let begun_at = mind::time::monotonic_ns();
         let done = match rate { Some(_) => begun_at - start >= total, None => segments >= total };
         if done { break; }
         match w.begin(remote, builder, now(), buffer, data) {
-            Ok(b) => removed += b.removed,
+            Ok(b) => { removed += b.removed; slowest_begin = slowest_begin.max(mind::time::monotonic_ns() - begun_at); }
             Err(e) => return refused("record: begin", e, remote),
         }
         // The segment's bytes: due by the clock at the rate, or `length` of them at once.
@@ -214,7 +214,7 @@ fn record(prefix: &Prefix, camera: &archive::Camera, rate: Option<u64>, length: 
         }
     }
     let ms = ((mind::time::monotonic_ns() - start) / 1_000_000).max(1);
-    mind::println!("RECORDED {}: {} SEGMENTS, {} BYTES IN {} MS: {} KBIT/S SUSTAINED, {} TICKS BEHIND, SLOWEST COMMIT {} MS, {} GENERATIONS REMOVED", camera, segments, written, ms, written * 8 / ms, behind, slowest / 1_000_000, removed);
+    mind::println!("RECORDED {}: {} SEGMENTS, {} BYTES IN {} MS: {} KBIT/S SUSTAINED, {} TICKS BEHIND, SLOWEST BEGIN {} MS, SLOWEST COMMIT {} MS, {} GENERATIONS REMOVED", camera, segments, written, ms, written * 8 / ms, behind, slowest_begin / 1_000_000, slowest / 1_000_000, removed);
 }
 
 fn list(prefix: &Prefix, camera: &archive::Camera, buffer: &mut [u8; CHUNK], data: &mut [u8; CHUNK], remote: &mut Remote) {
