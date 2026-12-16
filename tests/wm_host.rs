@@ -5,8 +5,8 @@
 extern crate alloc;
 #[path = "../shell/src/desktop.rs"]
 mod shell_desktop;
-#[path = "../common/poco_presentation.rs"]
-mod poco_presentation;
+#[path = "../common/poco_panel.rs"]
+mod poco_panel;
 #[path = "../wm/src/panel_sleep.rs"]
 mod panel_sleep;
 #[path = "../common/abi.rs"]
@@ -966,21 +966,21 @@ fn each_pattern_has_its_own_look_contrast_and_complexity() {
 }
 
 #[test]
-fn the_poco_presentation_is_opt_in_and_keeps_the_same_reef_across_turns() {
+fn only_the_enrolled_poco_gets_defaults_and_keeps_the_same_reef_across_turns() {
     use background::{Cells, Lend};
-    use poco_presentation::selected;
+    use poco_panel::selected;
     let portrait = (720, 1650);
     let landscape = (1650, 720);
-    assert!(selected(Some("1"), true, portrait));
-    assert!(!selected(None, true, portrait));
-    assert!(!selected(Some("0"), true, portrait));
-    assert!(!selected(Some("1"), false, portrait));
-    assert!(!selected(Some("1"), true, landscape));
-    assert!(!selected(Some("1"), true, (720, 1600)));
+    assert!(selected(true, portrait, 40));
+    assert!(!selected(true, portrait, 0));
+    assert!(!selected(false, portrait, 0));
+    assert!(!selected(false, portrait, 40));
+    assert!(!selected(true, landscape, 40));
+    assert!(!selected(true, (720, 1600), 40));
     // A fresh wm still gets the native BootInfo after the first task has turned the lent desk.
-    let launch = |native, desk| (selected(Some("1"), true, native), scale::cells(100, desk));
+    let launch = |native, desk| (selected(true, native, 40), scale::cells(100, desk));
     assert_eq!(launch(portrait, landscape), (true, (206, 45)));
-    let config = Config::presentation();
+    let config = Config::phone_defaults();
     assert!(config.desktop && config.desk == Lend::Always && config.desk.lends(1));
     assert_eq!(config.picture, Picture::Aquarium);
     assert_eq!(config.aquarium.motion, aquarium::Motion::Showcase);
@@ -3643,7 +3643,7 @@ fn a_cell_drawn_a_row_at_a_time_is_the_cell_drawn_a_pixel_at_a_time() {
 fn a_minute_of_screen_sleep_holds_the_reef_and_wakes_without_time_debt() {
     use panel_sleep::{Change, Sleep};
     let mut sleep = Sleep::default();
-    let mut settings = Config::presentation().aquarium;
+    let mut settings = Config::phone_defaults().aquarium;
     settings.intelligence = true;
     let mut scene = aquarium::Aquarium::new(settings, 7, 90, 103).unwrap();
     scene.advance(250);
@@ -4242,4 +4242,30 @@ fn the_run_dialog_closes_by_its_buttons_its_cross_and_a_press_outside_it() {
     // On a phone's narrow screen it fits, its buttons and × inside.
     let (frame, run, cancel, close) = desk::run_rects(45, 25);
     assert!(frame.w == 45 && run.right() < cancel.x && cancel.right() <= frame.inner().right() && close.right() < frame.right(), "{:?}", (frame, run, cancel, close));
+}
+
+#[test]
+fn phone_controls_clear_the_cutout_in_each_turn_without_cropping_the_reef() {
+    for scale in [100, 150, 200] {
+        for turn in 0..4 {
+            let size = if turn % 2 == 0 { (720,1650) } else { (1650,720) };
+            let cell = scale::cell(scale);
+            let grid = scale::cells(scale, size);
+            let mut margins = [80, 0, 0, 0, 40];
+            margins[..4].rotate_left(turn);
+            let mut layout = screens::layout(grid, &[]);
+            screens::inset(&mut layout, cell, margins);
+            let mut w = desk::Wm::new(grid.0, grid.1);
+            w.relayout(layout, scale);
+            w.touch = true;
+            let first = w.first();
+            assert!(first.x * cell.0 >= margins[3] as usize && first.y * cell.1 >= margins[0] as usize);
+            assert!(first.right() * cell.0 <= size.0 - margins[1] as usize);
+            assert!(first.bottom() * cell.1 <= size.1 - margins[2] as usize);
+            assert!(first.w >= scale::FEWEST.0 && first.h >= scale::FEWEST.1);
+            let icon = w.icon().unwrap();
+            assert!(first.contains(icon.x, icon.y) && first.contains(icon.right()-1, icon.bottom()-1));
+            assert_eq!((w.desk.cols,w.desk.rows), grid);
+        }
+    }
 }

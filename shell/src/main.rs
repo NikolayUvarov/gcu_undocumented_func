@@ -14,8 +14,8 @@ mod clockzone;
 mod console;
 mod desktop;
 mod desktopctl;
-#[path = "../../common/poco_presentation.rs"]
-mod poco_presentation;
+#[path = "../../common/poco_panel.rs"]
+mod poco_panel;
 mod waits;
 mod domainrun;
 mod files;
@@ -1993,7 +1993,7 @@ fn main(info: &'static BootInfo) {
     // Voice control from data/voice.conf, tried the same way once the boot's passphrase is answered (000-APP-0052).
     let mut voice_next = Some(0u64);
     // wm, where data/wm.conf says `desktop = on`: once autorun.msh has ended, at the first start of a boot (000-APP-0178).
-    let presentation = poco_presentation::enabled(matches!(info.boot_slot.slot, BOOT_SLOT_A | BOOT_SLOT_B), (info.width, info.height));
+    let phone = poco_panel::enabled(matches!(info.boot_slot.slot, BOOT_SLOT_A | BOOT_SLOT_B), (info.width, info.height));
     let (mut desktop_next, mut desktop_until) = (Some(0u64).filter(|_| starts <= 1), u64::MAX);
     loop {
         for index in 0..SESSIONS { if shell.activate(index) { shell.tend(); } }
@@ -2092,7 +2092,7 @@ fn main(info: &'static BootInfo) {
         }
         if let Some(next) = desktop_next.filter(|&next| menu.is_none() && autorun.is_none() && start.drawn() && !passctl::boot_asks(&shell) && now >= next) {
             desktop_until = desktop_until.min(now + desktop::WAIT_MS);
-            desktop_next = match desktopctl::load(&mut shell, now >= desktop_until, presentation) { clockzone::Load::Later => Some(next.max(now) + 1000), clockzone::Load::Done => None };
+            desktop_next = match desktopctl::load(&mut shell, now >= desktop_until, phone) { clockzone::Load::Later => Some(next.max(now) + 1000), clockzone::Load::Done => None };
         }
         // The ended clients of `nnd` revoked and their badges retired (262-APP-0112): each 100 ms, or a second after
         // `nnd` did not answer.
