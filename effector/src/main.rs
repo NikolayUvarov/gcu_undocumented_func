@@ -966,9 +966,9 @@ impl Agent {
     fn act_held(&mut self, command: session::Command<'_>, admitted: Time, initiator: &str, reason: &str) -> Option<session::Final> {
         self.beat_body(Some((command.id, command.action)));
         let before = beat::session::report().accepted;
-        beat::session::active(true);
+        let _ = beat::session::active(true);
         let done = self.act(command, admitted, initiator, reason);
-        beat::session::active(false);
+        let _ = beat::session::active(false);
         let r = beat::session::report();
         if r.accepted > before { mind::println!("EFFECTOR: {}: {} HEARTBEATS SENT BY THE WORKER MEANWHILE", command.id, r.accepted - before); }
         done
@@ -986,6 +986,21 @@ impl Agent {
             busy, load: self.load, update: wire::fallback(&self.fallback), volatile: self.volatile,
             native: wire::Native { boot_id: &self.boot_id, reboot_allowed: false, trial_pending: self.update.is_some() || self.journal_gate.held() } };
         if let Ok(body) = wire::heartbeat(&mut buf, &h) { beat::session::body(body); }
+    }
+
+    /// The updater's state through the gateway, with the heartbeat worker sending meanwhile (801-EFF-0039): a busy
+    /// updater (keeping a release in the store after a restart, MOB's POCO) answers late, and the session's loop waits.
+    /// A wait over 2 s is logged, beside the gateway's own measure.
+    #[inline(never)]
+    fn updater_state(&self) -> Option<gateway::UpdateState> {
+        let was = beat::session::active(true);
+        if !was { self.beat_body(None); }
+        let (begun, sent) = (now(), beat::session::report().accepted);
+        let answer = gateway::update_state(GATEWAY).ok();
+        if !was { let _ = beat::session::active(false); }
+        let took = now() - begun;
+        if took >= 2000 { mind::println!("EFFECTOR: THE UPDATER'S STATE TOOK {} MS; THE HEARTBEAT WORKER SENT {} MEANWHILE", took, beat::session::report().accepted - sent); }
+        answer
     }
 
     fn act(&mut self, command: session::Command<'_>, admitted: Time, initiator: &str, reason: &str) -> Option<session::Final> {
@@ -1287,7 +1302,7 @@ impl Agent {
         if version.is_some_and(|v| v != staged) {
             return self.update_answer(id, 1, &alloc::format!("staged version {}, not the {} the command names: not applied", staged, version.unwrap_or(0)), "version");
         }
-        let running = gateway::update_state(GATEWAY).map_or(0, |s| s.running);
+        let running = self.updater_state().map_or(0, |s| s.running);
         let boot_unix = mind::rtc::unix_time().map(|t| t.saturating_sub(now() as u64 / 1000));
         let pending = update::Pending::new(command, admitted, now() as u64, boot_unix, running, staged);
         // Kept and flushed before the apply: the restart leaves no time after it.
@@ -1314,7 +1329,7 @@ impl Agent {
     /// `update`, until the updater confirms a trial and forgets it.
     fn look_at_updates(&mut self) {
         if mind::dev::cap_info(SLOT_GATEWAY).0 != CAP_KIND_ENDPOINT { return; }
-        let Ok(u) = gateway::update_state(GATEWAY) else { return };
+        let Some(u) = self.updater_state() else { return };
         let failure = u.failure.as_str();
         let line = if wire::fallback(failure).is_some() { String::from(failure) } else { String::new() };
         if line != self.fallback {
@@ -1368,10 +1383,13 @@ impl Agent {
     #[inline(never)]
     fn update_step(&mut self, session: &mut Session) {
         if self.journal_gate.held() { return; }
+        {
+            let Some(u) = self.update.as_mut() else { return };
+            if now() < u.look_at || session.busy() { return; }
+            u.look_at = now() + UPDATE_LOOK_MS;
+        }
+        let state = self.updater_state();
         let Some(u) = self.update.as_mut() else { return };
-        if now() < u.look_at || session.busy() { return; }
-        u.look_at = now() + UPDATE_LOOK_MS;
-        let state = gateway::update_state(GATEWAY).ok();
         let view = state.as_ref().filter(|s| s.slot != 0 || s.running != 0).map(|s| update::View {
             slot: s.slot, trial: s.trial, running: s.running, recorded: s.recorded, confirmed: s.confirmed, staged: s.staged, failure: s.failure.as_str(),
         });

@@ -71,11 +71,13 @@ pub mod session {
         write(b, SEQ, (seq | 1) + 1);
     }
 
-    /// The session goes into a long action (`true`) or comes out of it.
-    pub fn active(on: bool) {
-        let Some(b) = base() else { return };
+    /// The session goes into a long action (`true`) or comes out of it; whether it was in one.
+    pub fn active(on: bool) -> bool {
+        let Some(b) = base() else { return false };
         if on { write(b, PROGRESS, crate::now() as u64); }
+        let was = read(b, ACTIVE) != 0;
         write(b, ACTIVE, on as u64);
+        was
     }
 
     /// The session moved: bytes came or went, or a gateway call answered.

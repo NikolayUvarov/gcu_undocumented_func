@@ -51,7 +51,10 @@ Taken again by the standing owner's session for MOB's POCO reports, which asked 
 - **Tests:**
   - **Host:** the settings' encoding (`tests/effector_beat_host.rs`).
   - **QEMU:** the `effector` suite's slow delivery, eight 64 KiB pieces 1.5 s apart, about 10 s. Heartbeats must come at most 4 s apart and name the command busy, and the file must arrive whole.
+- **The updater's state** (MOB's frost case, 12-16). After a restart, the session's loop asks for the updater's state through the gateway (`update_step`, `look_at_updates`), and a busy updater answers late: on the POCO it was keeping the release in the store for about 50 s.
+  - Those calls now hold the worker too.
+  - A wait over 2 s is logged on both sides: `EFFECTOR: THE UPDATER'S STATE TOOK N MS; THE HEARTBEAT WORKER SENT M MEANWHILE` and `[EFFECTOR_GW] THE UPDATER'S STATUS TOOK N MS`.
 - **Left:**
-  - the startup lookup before the first heartbeat (MOB's frost case, 12-16), to be measured in both clients;
+  - the POCO's own numbers for that wait (MOB);
   - the one-CPU run and a stop during a transfer, in QEMU;
   - the POCO itself (MOB).
