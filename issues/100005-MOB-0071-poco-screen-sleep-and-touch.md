@@ -67,3 +67,24 @@ The signed release 28 (7afb33948) uses normal wm settings with a first-run phone
 ## Production touch keyboard, 2026-12-16
 
 APP review d30453386 identified the risk of covering Run with the phone overlay. The phone now uses wm's keyboard (100005-APP-0197) and its placement of Run above the keys. The bench overlay requires touch-test with production touch mode off. Background uses APP's scrolling (100005-APP-0211). Configuration parsing is shared. The phone-specific defaults still apply only when no configuration was read. This follows release 28 and needs a new handset run.
+
+## Direction keys, 2026-12-16
+
+The signed 28 keyboard has Left and Right and ignores the two program
+menus. On the integrated branch the phone overlay runs only in the
+touch-test fixture with production touch disabled. Keep that separation.
+
+- MOB commit `7dded2a3c` entered fast-test through `b2ba66d27`. The x86-64
+  touch-test build succeeded. On the MOB branch five POCO host tests and
+  88 wm host tests passed. The fixture draws four distinct keys, sends
+  ordinary direction events with no text and accepts the top menu and
+  launcher. The tests navigate into Files, change selection, return,
+  hide and reopen the keyboard and launch a program with Enter. The
+  glyphs and hit regions were checked at three scales and four turns.
+- A separate host probe of wm's own keyboard at the same commit found
+  no direction events in the Latin, Cyrillic, digit or sign layouts.
+  The keyboard icon could not open the panel while retaining either
+  menu. Both results reproduced with the POCO portrait and landscape
+  grids at 100%, 150% and 200%. APP was notified in `eead216bf`.
+- Keep the [production request](requests-APP.md#menu-arrows-on-the-screen-keyboard-mob-2026-12-16)
+  and physical checks open. No phone update was performed for this run.
