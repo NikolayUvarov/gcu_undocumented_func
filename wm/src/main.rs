@@ -26,6 +26,8 @@ use wm::background::{self, Backdrop, Cells, Config, Info, Power, CLEAR};
 use wm::damage::{Damage, Px};
 use wm::desk::{Action, Content, Mode, Win, Wm, BACKGROUND};
 use wm::menu::{self, Kind as ProgramKind};
+use wm::cellpaint::Pixels;
+use wm::phases::{Drawn, Phase, Phases, Spans};
 
 // REQUEST_GPIO: the pin controller's client where the board has one, passed on to pins and pinmap (issue u017).
 // REQUEST_CAMERA: the video gateway's client, passed on to camera (158-APP-0043; the shell lends it without a question).
@@ -168,6 +170,30 @@ const TONE_MS: usize = 150;
 // asks for the display (`record -w`) sees window `front`, the one in front when the user started it.
 fn launch(command: &str, front: Option<u32>) -> Result<Started, String> { start(command, front, false) }
 
+// The network, which only the shell lends a program and wm cannot (shell.wit 1.14, 260-APP-0185, 950-APP-0186).
+const SHELL_LENDS: u32 = mind::process::REQUEST_NETWORK | mind::process::REQUEST_TLS | mind::process::REQUEST_SSH;
+
+// A program that asks for the network starts in the shell's window, as typed there: what wm says of it; None to start
+// it here, as before (no shell, a program that does not ask, a shell that refuses this wm, or one wm starts itself).
+fn through_shell(command: &str) -> Option<String> {
+    if !holds(SLOT_SHELL) { return None; }
+    // The menu's `console <program>` too: the shell's window is a console of its own.
+    let command = command.strip_prefix("console ").map_or(command, str::trim);
+    let name = command.split_whitespace().next().filter(|&name| !menu::starts_itself(name))?;
+    let requests = loader::inspect_requests(Endpoint::LOADER, name).ok()?.ok()?;
+    if requests & SHELL_LENDS == 0 { return None; }
+    let text = match mind::idl::wire::with_timeout(SETTING_MS, || mind::idl::shell::start_program(Endpoint(SLOT_SHELL), command)) {
+        Ok(Ok(())) => format!("{name}: started in the shell's window, which lends it the network and what else it asks"),
+        Ok(Err(mind::idl::shell::Error::Busy)) => format!("{name} not started: the shell's window runs a program (type {command} in another shell window)"),
+        Ok(Err(mind::idl::shell::Error::Invalid)) => format!("{name} not started: the shell starts no program of that name"),
+        Ok(Err(mind::idl::shell::Error::Refused)) => return None,
+        Ok(Err(error)) => format!("{name} not started in the shell's window ({error:?}): type {command} in the shell"),
+        Err(error) => shell_failed(&format!("{name} not started"), "start-program", "1.14", SETTING_MS, error),
+    };
+    mind::println!("[WM] THROUGH THE SHELL: {}", text);
+    Some(text)
+}
+
 // `pass`: `console` is started for a console program that asks for the display; it gets the lease to pass on.
 fn start(command: &str, front: Option<u32>, pass: bool) -> Result<Started, String> {
     let (name, args) = command.split_once(' ').map_or((command, ""), |(n, a)| (n, a.trim()));
@@ -182,8 +208,21 @@ fn start(command: &str, front: Option<u32>, pass: bool) -> Result<Started, Strin
             .map_err(|_| format!("{} is a console program, and there is no console to run it in: run it in the shell", name));
     }
     if requests & mind::process::REQUEST_WINDOW_MANAGER != 0 { return Err(format!("{} is a window manager", name)); }
+    // One file: a client confined to its directory, or to the directory named (260-APP-0185), as the shell makes it,
+    // from wm's own files client; a directory lent as itself reaches the program with `/` at its end, as from the shell.
+    let mut marked = None;
+    let lent_dir = (needs.file && !needs.files && holds(SLOT_FILE)).then(|| {
+        let path = args.split_whitespace().next().unwrap_or("");
+        let (volume, rest) = if path.is_empty() { ("ram", "") } else { mind::fs::split(path) };
+        mind::fs::Dir::root(volume).and_then(|root| {
+            let mut named = None;
+            let dir = wm::scope::lent_dir(rest, |name| { named = root.dir(name, false).ok(); named.is_some() });
+            marked = wm::scope::passed(args, rest, dir);
+            match named { Some(named) => Ok(named), None => root.dir(dir, false) }
+        }).ok()
+    }).flatten();
     if !matches!(api::client(BROKER, RECEIVE), Ok(Ok(()))) { return Err(String::from("the window broker gives no client")); }
-    let session = match loader::begin(Endpoint::LOADER, name, args) {
+    let session = match loader::begin(Endpoint::LOADER, name, marked.as_deref().unwrap_or(args)) {
         Ok(Ok(session)) => session,
         Ok(Err(error)) => { let _ = ipc::drop_cap(RECEIVE); return Err(failed(error)); }
         Err(_) => { let _ = ipc::drop_cap(RECEIVE); return Err(lost()); }
@@ -196,11 +235,8 @@ fn start(command: &str, front: Option<u32>, pass: bool) -> Result<Started, Strin
     if needs.files {
         if holds(SLOT_FILE) && grant(SLOT_FILE, SLOT_FILE) { lent.push("files"); } else { missing.push("files"); }
     } else if needs.file {
-        // One file: a client confined to its directory, as the shell makes it, from wm's own files client.
-        let path = args.split_whitespace().next().unwrap_or("");
-        let (volume, rest) = if path.is_empty() { ("ram", "") } else { mind::fs::split(path) };
-        let parent = rest.rfind('/').map_or("", |i| &rest[..i]);
-        let scoped = holds(SLOT_FILE) && mind::fs::Dir::root(volume).and_then(|root| root.dir(parent, false)).and_then(|dir| dir.scope(true, SCOPE)).is_ok();
+        // The directory chosen above.
+        let scoped = lent_dir.is_some_and(|dir| dir.scope(true, SCOPE).is_ok());
         if scoped && grant(SLOT_FILE, SCOPE) { lent.push("a directory"); } else { missing.push("the file's directory"); }
         if scoped { let _ = ipc::drop_cap(SCOPE); }
     }
@@ -529,26 +565,41 @@ fn cpu_times() -> Option<(u64, u64)> {
     Some(list.as_slice().iter().filter(|c| c.online).fold((0, 0), |(busy, idle), c| (busy + c.busy_ns, idle + c.idle_ns)))
 }
 
-// The background's pixels in the cells `cells` (indices in a grid `cols` wide, of `cell` pixels, in order): neighbours
-// in a row as one rectangle, filled by runs of one colour (000-APP-0091). How many cells it painted.
+// The background's pixels in the cells `cells` (indices in a grid `cols` wide and `count` cells large, of `cell`
+// pixels, in order): neighbours in a row as one rectangle, filled by runs of one colour (000-APP-0091). A reef's cell
+// that `shown` holds as it is now is kept (000-APP-0188). How many cells it painted, and how many it kept.
 // On a lent desk, each cell painted is in `damage` (177-APP-0094).
-fn paint(screen: &Screen, origin: (usize, usize), cell: (usize, usize), cols: usize, cells: impl Iterator<Item = usize>, backdrop: &Backdrop, damage: &mut Damage) -> usize {
+#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
+fn paint(screen: &Screen, rows: &Pixels, origin: (usize, usize), cell: (usize, usize), cols: usize, count: usize, cells: impl Iterator<Item = usize>, backdrop: &Backdrop,
+         damage: &mut Damage, shown: &mut Drawn<wm::aquarium::Cell>) -> (usize, usize) {
     let mut fill = |x: usize, y: usize, w: usize, h: usize, colour: u32| screen.fill(x, y, w, h, colour);
-    let (mut painted, mut run): (usize, Option<(usize, usize)>) = (0, None); // the run of cells: its first and its length
+    let (mut painted, mut kept, mut run): (usize, usize, Option<(usize, usize)>) = (0, 0, None); // the run of cells: its first and its length
     let mut flush = |run: (usize, usize)| {
         let (first, length) = run;
         backdrop.blocks(origin.0 + first % cols * cell.0, origin.1 + first / cols * cell.1, length * cell.0, cell.1, &mut fill);
     };
     for index in cells {
+        // The reef's cell as drawn last time stays; under the information it is drawn each time.
+        let reef = backdrop.cell(index % cols, index / cols);
+        let over = backdrop.over(index % cols, index / cols);
+        if !shown.draw(index, count, reef.filter(|_| !over)) {
+            kept += 1;
+            if let Some(done) = run.take() { flush(done); }
+            continue;
+        }
         painted += 1;
         damage.cell(index, cols, origin, cell);
         // The reef's glyph in its cell (000-APP-0171), the information's pixels over it where they are drawn; the frame's
         // pixels elsewhere.
-        if let Some(c) = backdrop.cell(index % cols, index / cols) {
+        if let Some(c) = reef {
             if let Some(done) = run.take() { flush(done); }
             let (x, y) = (origin.0 + index % cols * cell.0, origin.1 + index / cols * cell.1);
-            screen.glyph_cell(x, y, cell.0, cell.1, c.ch as char, c.fg, Some(c.bg));
-            if backdrop.over(index % cols, index / cols) {
+            // a cell of the 8 × 16 font a row at a time (000-APP-0188); any other, or one off the edge, a pixel at a time
+            if cell != (8, 16) || !rows.glyph(x, y, mind::font16::glyph(c.ch as char), c.fg, c.bg) {
+                screen.glyph_cell(x, y, cell.0, cell.1, c.ch as char, c.fg, Some(c.bg));
+            }
+            if over {
                 backdrop.blocks(x, y, cell.0, cell.1, &mut |x, y, w, h, colour| if colour != CLEAR { screen.fill(x, y, w, h, colour) });
             }
             continue;
@@ -560,7 +611,7 @@ fn paint(screen: &Screen, origin: (usize, usize), cell: (usize, usize), cols: us
         };
     }
     if let Some(done) = run { flush(done); }
-    painted
+    (painted, kept)
 }
 
 // wm's cells as the aquarium draws on them (000-APP-0171), then its start in the log, and what stands in when its memory
@@ -634,10 +685,11 @@ fn mind_line(mind: wm::aquarium::Mind, chosen: &wm::aquarium::brain::Brain) -> S
 #[derive(Default)]
 struct FrameTimes { frames: usize, total_ms: usize, worst_ms: usize, since: usize, logged: bool }
 impl FrameTimes {
-    fn add(&mut self, ms: usize, now: usize, backdrop: &Backdrop, free: Option<u64>) {
+    // Whether it logged.
+    fn add(&mut self, ms: usize, now: usize, backdrop: &Backdrop, free: Option<u64>) -> bool {
         if self.frames == 0 { self.since = now; }
         (self.frames, self.total_ms, self.worst_ms) = (self.frames + 1, self.total_ms + ms, self.worst_ms.max(ms));
-        if self.logged && now < self.since + 60_000 { return; }
+        if self.logged && now < self.since + 60_000 { return false; }
         mind::println!("[WM] BACKGROUND FRAME {} MS ON AVERAGE, {} MS AT MOST, {} FRAMES IN {} S ({}X{} BLOCKS OF {} PX)", self.total_ms / self.frames, self.worst_ms,
                        self.frames, (now - self.since) / 1000, backdrop.width, backdrop.height, backdrop.unit);
         if let Some(scene) = backdrop.scene.as_ref() {
@@ -652,6 +704,7 @@ impl FrameTimes {
             }
         }
         *self = FrameTimes { logged: true, ..FrameTimes::default() };
+        true
     }
 }
 
@@ -730,6 +783,8 @@ impl Lent {
     }
     // Its pixels as a screen: `size`, the stride its width.
     fn screen(&self) -> Screen { unsafe { Screen::at(self.pages.address() as *mut u32, self.size.0, self.size.1, self.size.0) } }
+    // The same pixels for cells drawn a row at a time.
+    fn pixels(&self) -> Pixels { unsafe { Pixels::at(self.pages.address() as *mut u32, self.size.0, self.size.1, self.size.0) } }
     // The first screen's rectangle on it.
     fn first(&self) -> Px { self.screens.first().copied().unwrap_or((0, 0, self.size.0, self.size.1)) }
     // `3286X1080, GENERATION 4: boot 1920X1080 AT 1366,0; HDMI-A-1 1366X768 AT 0,0`
@@ -834,6 +889,16 @@ fn show_sound(settings: &mut wm::settings::Settings) -> bool {
     changed
 }
 
+// The shell's line on the proxy-only mode, which `netpolicy` prints last (104000-APP-0183); None without its commands,
+// an answer or the line.
+fn proxy_mode() -> Option<String> {
+    if !holds(SLOT_SHELL) { return None; }
+    let mut out = alloc::vec![0u8; 7000];
+    let n = mind::idl::wire::with_timeout(SHELL_MS, || mind::idl::shell::run(Endpoint(SLOT_SHELL), "netpolicy", &mut out)).ok()?.ok()?;
+    let text = core::str::from_utf8(&out[..n.min(out.len())]).ok()?;
+    text.lines().rev().map(str::trim).find(|l| wm::proxymode::parse(l).is_some()).map(String::from)
+}
+
 // The machine's name as the shell says it (shell.wit 1.11, 000-APP-0123); None without its commands or an answer.
 fn machine_name() -> Option<String> {
     if !holds(SLOT_SHELL) { return None; }
@@ -861,8 +926,13 @@ fn show_clock(settings: &mut wm::settings::Settings) {
     settings.zone = mind::rtc::zone().minutes();
 }
 fn main(info: &'static BootInfo) {
-    mind::about!("wm — window manager: programs in windows side by side (text and pixel windows), moved, resized and snapped.\nUsage: wm [program ...]   (wm fm fm clock dzen-clock; with arguments: wm fm data, edit ram:a.txt)\nAlt+Tab next window, Alt+arrows halves, Alt+1..4 quarters, Alt+Enter maximize, Alt+F full screen, Alt+L the windows,\nAlt+M move/resize, Alt+W close, Alt+R run, Alt+H keys, Alt+Q leave (the programs keep running), Alt+X close all.\nThe mouse drags titles and corners.");
+    mind::about!("wm — window manager: programs in windows side by side (text and pixel windows), moved, resized and snapped.\nUsage: wm [program ...]   (wm fm fm clock dzen-clock; with arguments: wm fm data, edit ram:a.txt)\n       wm reef [seconds] [key=value ...]   the aquarium for that long (60 s) with data/wm.conf's keys and these over them, unsaved;\n       its frames a second, the fish and the points drawn every 10 s and in sum, then wm leaves (wm reef 120 aquarium-detail=low)\nAlt+Tab next window, Alt+arrows halves, Alt+1..4 quarters, Alt+Enter maximize, Alt+F full screen, Alt+L the windows,\nAlt+M move/resize, Alt+W close, Alt+R run, Alt+H keys, Alt+Q leave (the programs keep running), Alt+X close all.\nThe mouse drags titles and corners.");
     if !holds(SLOT_WINDOW) { mind::println!("[WM] NO WINDOW BROKER CLIENT: START WM FROM THE SHELL"); return; }
+    // `wm reef SECONDS [key=value ...]`: a repeatable run of the aquarium, then wm leaves (000-APP-0180).
+    let run = match wm::reefrun::asked(mind::process::args_str()) {
+        Some(Err(why)) => { mind::println!("[WM] {}", why); return; }
+        asked => asked.and_then(Result::ok),
+    };
     match api::attach(BROKER) {
         Ok(Ok(_)) => {}
         Ok(Err(api::Error::Busy)) => { mind::println!("[WM] ANOTHER WINDOW MANAGER IS ATTACHED"); return; }
@@ -870,13 +940,24 @@ fn main(info: &'static BootInfo) {
     }
     if holds(SLOT_FILE) { mind::fs::use_endpoint(Endpoint(SLOT_FILE)); }
     let Some(own) = Screen::new(info) else { return };
-    let config = read_config();
+    let config = match &run {
+        None => read_config(),
+        Some(run) => {
+            let (config, problems) = wm::reefrun::over(&read_config(), run);
+            for problem in problems { mind::println!("[WM] REEF RUN: {}", problem); }
+            mind::println!("[WM] REEF RUN {} S, data/wm.conf's settings{}{} (not saved)", run.seconds, if run.lines.is_empty() { "" } else { " with " },
+                           run.lines.lines().collect::<Vec<_>>().join("; "));
+            config
+        }
+    };
     // The desk over every screen (177-APP-0094): wm draws it and lends it to the compositor where wm.conf's `desk` says
     // so (`auto`: with more than one screen); else its own screen, which the first shows and the others mirror.
     let mut seen = desk_now();
     let mut lent = seen.as_ref().filter(|d| config.desk.lends(d.screens.len())).and_then(Lent::new);
     mind::println!("[WM] {}", desk_said(seen.as_ref(), lent.as_ref(), config.desk));
     let mut screen = lent.as_ref().map_or(own, Lent::screen);
+    let own_rows = unsafe { Pixels::at(info.fb_ptr, info.width, info.height, info.stride) };
+    let mut row_pixels = lent.as_ref().map_or(own_rows, Lent::pixels);
     // The first screen's pixels, for the scale and Settings.
     let mut pixels = lent.as_ref().map_or((own.width, own.height), |l| { let f = l.first(); (f.2, f.3) });
     // The scale as data/wm.conf says, or auto for this screen (000-APP-0061).
@@ -911,6 +992,11 @@ fn main(info: &'static BootInfo) {
     let (mut shown_background, mut clock, mut cpu, mut next_pattern, mut next_info): (Vec<bool>, _, Option<(u64, u64)>, usize, usize) = (Vec::new(), mind::rtc::Clock::new(), None, 0, 0);
     let mut last_pattern = mind::time::uptime_ms();
     let mut frame_times = FrameTimes::default();
+    let mut tally = run.as_ref().map(|r| wm::reefrun::Tally::new(r, mind::time::uptime_ms() as usize));
+    // What the background's frames spend their time on, and the reef's cells as last drawn (000-APP-0188).
+    let started = mind::time::monotonic_ns();
+    let mut spans = Spans { minute: Phases::new(started), part: tally.as_ref().map(|_| Phases::new(started)), all: tally.as_ref().map(|_| Phases::new(started)) };
+    let mut reef_shown = Drawn::default();
     let mut next_clock = 0usize; // when Settings' date page reads the clock again
     let mut next_country = 0usize; // when Settings' network page reads the station's country again
     let mut next_sound = 0usize; // when its sound page reads the levels again
@@ -945,15 +1031,18 @@ fn main(info: &'static BootInfo) {
     }
     mind::println!("[WM] READY {}X{} WINDOWS {}", term.cols(), term.rows(), manager.lives.len());
     // `wm fm, fm data, clock` or `wm fm fm clock`: the programs to start.
-    let args = mind::process::args_str().trim();
+    let args = if run.is_some() { "" } else { mind::process::args_str().trim() };
     let commands: Vec<&str> = if args.contains(',') { args.split(',').map(str::trim).filter(|c| !c.is_empty()).collect() } else { args.split_whitespace().collect() };
     for command in commands {
         let result = launch(command, None);
         if let Err(error) = &result { mind::println!("[WM] {}", error); }
         manager.wm.notice = Some(result.map_or_else(|e| e, |s| s.message));
     }
-    let mut programs = Some(Programs::new());
-    manager.wm.programs = vec![menu::Item::note("Looking for programs…", "wm is still reading the programs on the boot disk: open the menu again in a moment")];
+    // A reef run reads no programs for the menu: their files, read between frames, would be in its frames' time
+    // (000-APP-0188).
+    let mut programs = run.is_none().then(Programs::new);
+    manager.wm.programs = vec![if run.is_some() { menu::Item::note("A run of the aquarium", "wm reef measures the aquarium alone: no programs are read for the menu") }
+                               else { menu::Item::note("Looking for programs…", "wm is still reading the programs on the boot disk: open the menu again in a moment") }];
     manager.wm.shell = holds(SLOT_SHELL);
     manager.wm.lister = list_dir;
     if holds(SLOT_SHELL) { manager.wm.programs = menu::with_shell(core::mem::take(&mut manager.wm.programs)); }
@@ -1008,6 +1097,7 @@ fn main(info: &'static BootInfo) {
             seen = now_desk;
             let size = (screen.width, screen.height);
             screen = lent.as_ref().map_or(own, Lent::screen);
+            row_pixels = lent.as_ref().map_or(own_rows, Lent::pixels);
             pixels = lent.as_ref().map_or((own.width, own.height), |l| { let f = l.first(); (f.2, f.3) });
             let wanted = wm::scale::resolve(backdrop.config.scale, pixels);
             if let Some(grid) = Terminal::scaled(screen, wm::scale::cell(wanted)) {
@@ -1031,6 +1121,7 @@ fn main(info: &'static BootInfo) {
                 if let Some(problem) = place_reef(&mut backdrop, &term, cell) { mind::println!("[WM] {}", problem); manager.wm.notice = Some(problem); }
                 manager.wm.desk.background = backdrop.shown();
                 (shown_background, shown_pointer) = (Vec::new(), None);
+                reef_shown.forget();
                 (px, py) = middle(lent.as_ref(), &screen);
                 screen.clear(0);
                 (next_pattern, next_info) = (0, 0);
@@ -1110,10 +1201,12 @@ fn main(info: &'static BootInfo) {
                     last_sync = 0;
                 }
                 Action::Run(command) => {
-                    let result = launch(&command, manager.wm.desk.focus());
-                    if let Err(error) = &result { mind::println!("[WM] {}", error); }
-                    if let Ok(Started { pid, window: Some(id), .. }) = &result { manager.recordings.push((*id, *pid, mind::time::uptime_ms() + recording_ms(&command))); }
-                    manager.wm.notice = Some(result.map_or_else(|e| e, |s| s.message));
+                    if let Some(text) = through_shell(&command) { manager.wm.notice = Some(text); } else {
+                        let result = launch(&command, manager.wm.desk.focus());
+                        if let Err(error) = &result { mind::println!("[WM] {}", error); }
+                        if let Ok(Started { pid, window: Some(id), .. }) = &result { manager.recordings.push((*id, *pid, mind::time::uptime_ms() + recording_ms(&command))); }
+                        manager.wm.notice = Some(result.map_or_else(|e| e, |s| s.message));
+                    }
                     last_sync = 0;
                 }
                 Action::HubWindow => {
@@ -1261,8 +1354,9 @@ fn main(info: &'static BootInfo) {
                     last_sync = 0;
                 }
                 Action::Settings(config) => {
-                    // Settings changed the background (000-APP-0048): used at once and kept in data/wm.conf.
-                    let saved = save(&config);
+                    // Settings changed the background (000-APP-0048): used at once and kept in data/wm.conf; a run of
+                    // `wm reef` writes nothing there (000-APP-0180).
+                    let saved = run.is_none() && save(&config);
                     let (pointer_before, desk_before, desktop_before) = ((backdrop.config.pointer, backdrop.config.pointer_colour), backdrop.config.desk, backdrop.config.desktop);
                     let problem = backdrop.change(config, &mut |file| read_file(file, 32 << 20));
                     reef_line(&mut backdrop);
@@ -1295,6 +1389,9 @@ fn main(info: &'static BootInfo) {
                     }
                     // Another `desk` in wm.conf (177-APP-0094): the screens laid out again.
                     if backdrop.config.desk != desk_before { rebuild = true; }
+                    if run.is_some() && manager.wm.notice.as_deref().is_some_and(|n| n.contains("data/wm.conf")) {
+                        manager.wm.notice = Some(String::from("Settings: used for this run alone; wm reef writes nothing to data/wm.conf"));
+                    }
                 }
                 Action::Pointer { id, x, y, buttons, wheel, across } => {
                     manager.pointer(id, mind::window::pointer_at(buttons, x, y, wheel, across));
@@ -1400,6 +1497,13 @@ fn main(info: &'static BootInfo) {
                     settings.country = read;
                     relayout = true;
                 }
+                // And the proxy-only mode, as the shell's netpolicy says it (104000-APP-0183).
+                let said = proxy_mode();
+                if said != settings.proxy {
+                    mind::println!("[WM] NETWORK PAGE: {}", wm::proxymode::page_line(said.as_deref()));
+                    settings.proxy = said;
+                    relayout = true;
+                }
             }
             if settings.page == wm::settings::DATE && now >= next_clock {
                 // The RTC itself, not the background's clock, which reads it once a minute: the shell may just have set it.
@@ -1421,8 +1525,10 @@ fn main(info: &'static BootInfo) {
         let pattern_due = backdrop.moving() && now >= next_pattern;
         if backdrop.shown() && (pattern_due || now >= next_info) {
             if pattern_due {
+                let simulated = Elapsed::start();
                 backdrop.advance(now - last_pattern);
                 fish_lines(&mut backdrop, &mut manager.wm);
+                spans.add(Phase::Simulation, simulated.elapsed());
                 // The aquarium keeps its frames a second: the next frame is due an interval after this one was, not after
                 // it began late, unless it is a whole interval late (000-APP-0171).
                 let interval = backdrop.interval();
@@ -1430,7 +1536,11 @@ fn main(info: &'static BootInfo) {
                 (last_pattern, next_pattern) = (now, next);
             }
             if now >= next_info {
+                let read = Elapsed::start();
                 next_info = now + INFO_MS;
+                // The whole reef drawn again once a second, so that what another program drew over it lasts a second at
+                // most (000-APP-0188).
+                reef_shown.forget();
                 if now < fresh_clock { clock = mind::rtc::Clock::new(); }
                 if let Some((busy, idle)) = cpu_times() {
                     if let Some((was_busy, was_idle)) = cpu {
@@ -1480,13 +1590,18 @@ fn main(info: &'static BootInfo) {
                     let pool = mind::idl::sysinfo::pool(Endpoint::SYSINFO).ok().and_then(|r| r.ok());
                     (free, total) = (pool.as_ref().map(|p| p.frames_free), pool.as_ref().map(|p| p.frames));
                 }
+                spans.add(Phase::Information, read.elapsed());
             }
             let info = Info { seconds: clock.seconds_since_midnight(), date: clock.date(), cpu: &[], free, total, battery: manager.wm.battery, net: net_text.as_deref(), traffic: &[] };
+            let drawing = Elapsed::start();
             backdrop.render(&info, &|ch| *mind::font16::glyph(ch));
+            spans.add(Phase::Scene, drawing.elapsed());
             background_moved = true;
             frame_began = Some(now);
         }
         let drawn = Elapsed::start();
+        // The composition's time, the expansion's taken out; the cells the expansion drew and kept (000-APP-0188).
+        let (mut expanded, mut cells_drawn) = (0u64, (0usize, 0usize));
         if changed || relayout {
             let cell_px = cell;
             let focused_cursor = manager.wm.desk.focus().and_then(|id| manager.live(id)).and_then(|l| l.surface.cursor());
@@ -1527,8 +1642,14 @@ fn main(info: &'static BootInfo) {
             let cols = term.cols();
             // The background in the cells that just became the desktop's, those under the pointer, or all when it moved.
             if !cells.is_empty() {
+                // A cell that showed something else (a window, the pointer, the screen drawn from nothing) is drawn whole.
+                for (i, &now_shown) in cells.iter().enumerate() { if !now_shown || !shown_background.get(i).copied().unwrap_or(false) { reef_shown.stale(i); } }
+                for &i in &touched { reef_shown.stale(i); }
                 let fresh = |i: &usize| cells[*i] && (background_moved || !shown_background.get(*i).copied().unwrap_or(false) || touched.contains(i));
-                if paint(&screen, (x0, y0), cell, cols, (0..cells.len()).filter(fresh), &backdrop, &mut damage) == 0 { frame_began = None; }
+                let expanding = Elapsed::start();
+                cells_drawn = paint(&screen, &row_pixels, (x0, y0), cell, cols, cells.len(), (0..cells.len()).filter(fresh), &backdrop, &mut damage, &mut reef_shown);
+                expanded = expanding.elapsed();
+                if cells_drawn == (0, 0) { frame_began = None; }
             } else { frame_began = None; }
             shown_background = cells;
             if relayout { pixels = manager.wm.desk.windows.iter().filter(|w| w.content == Content::Pixels).map(|w| w.id).collect(); }
@@ -1552,7 +1673,12 @@ fn main(info: &'static BootInfo) {
             let moved = manager.wm.pointer.is_some() && shown_pointer.is_some_and(|(sx, sy, _)| (sx, sy) != (px, py));
             let repainted = background_moved && !shown_background.is_empty();
             if repainted || moved { if let Some((sx, sy, size)) = shown_pointer { put_under(&screen, sx, sy, size, &under); damage.add((sx, sy, size.0, size.1)); } }
-            if repainted { paint(&screen, (x0, y0), cell, term.cols(), (0..shown_background.len()).filter(|&i| shown_background[i]), &backdrop, &mut damage); }
+            if repainted {
+                let expanding = Elapsed::start();
+                cells_drawn = paint(&screen, &row_pixels, (x0, y0), cell, term.cols(), shown_background.len(), (0..shown_background.len()).filter(|&i| shown_background[i]), &backdrop, &mut damage,
+                                    &mut reef_shown);
+                expanded = expanding.elapsed();
+            }
             if repainted || moved {
                 if let Some((sx, sy, size)) = shown_pointer.as_mut() {
                     if moved { (*sx, *sy) = (px, py); }
@@ -1576,11 +1702,45 @@ fn main(info: &'static BootInfo) {
                 }
             }
         }
+        spans.add(Phase::Expansion, expanded);
+        spans.add(Phase::Composition, drawn.elapsed().saturating_sub(expanded));
         if let Some(line) = moves.line() { mind::println!("{line}"); }
         let after = mind::time::uptime_ms();
-        if let Some(began) = frame_began { frame_times.add(after - began, after, &backdrop, free); }
+        let after_ns = mind::time::monotonic_ns();
+        if let Some(began) = frame_began {
+            // The phases of the minute's frames beside their time (000-APP-0188). Every span starts at the first frame's
+            // end: wm's start and its first frame are not frames' time.
+            let first = !frame_times.logged;
+            spans.frame(cells_drawn.0, cells_drawn.1);
+            if frame_times.add(after - began, after, &backdrop, free) {
+                if !first { if let Some(line) = spans.minute.line(after_ns) { mind::println!("[WM] BACKGROUND PHASES: {}", line); } }
+                spans.minute = Phases::new(after_ns);
+                if first { (spans.part, spans.all) = (spans.part.as_ref().map(|_| Phases::new(after_ns)), spans.all.as_ref().map(|_| Phases::new(after_ns))); }
+            }
+        }
+        // The run's lines, and at its end its sum; then wm leaves as when detached (000-APP-0180). Each with its phases
+        // (000-APP-0188).
+        let part_phases = |spans: &mut Spans| if let Some(p) = spans.part.as_mut() {
+            if let Some(line) = p.line(after_ns) { mind::println!("[WM] REEF PHASES: {}", line); }
+            *p = Phases::new(after_ns);
+        };
+        if let (Some(t), Some(scene)) = (tally.as_mut(), backdrop.scene.as_ref()) {
+            if let Some(line) = frame_began.and_then(|began| t.add(after - began, after, scene)) { mind::println!("{}", line); part_phases(&mut spans); }
+            if t.done(after) {
+                if let Some(line) = t.rest(after, scene) { mind::println!("{}", line); part_phases(&mut spans); }
+                mind::println!("{}", t.summary(after, scene));
+                if let Some(line) = spans.all.as_ref().and_then(|a| a.line(after_ns)) { mind::println!("[WM] REEF RUN PHASES: {}", line); }
+                if lent.as_ref().is_some_and(|l| l.taken) { let _ = mind::idl::wire::with_timeout(DESK_MS, || display::desk_gone(DISPLAY)); }
+                let _ = api::detach(BROKER);
+                mind::println!("[WM] DONE");
+                return;
+            }
+        }
         // Until the pattern's next frame is due, 30 ms at most so that keys and the mouse are not kept waiting.
         let wait = if busy { 5 } else if backdrop.moving() { next_pattern.saturating_sub(after).clamp(1, 30) } else { 30 };
+        let waited = Elapsed::start();
         mind::time::sleep(wait);
+        spans.add(Phase::Waiting, waited.elapsed());
+        spans.asked(wait);
     }
 }

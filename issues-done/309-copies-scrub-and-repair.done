@@ -50,4 +50,4 @@ The last two landed in `main` 4e5a72be (2026-11-05).
 
 ## Related
 
-[300-STO-0005](300-STO-0005-corruption-on-the-platform.done), [307](../issues/307-the-stores-own-partition.md), [313](../issues/313-persistent-actors.md).
+[300-STO-0005](300-STO-0005-corruption-on-the-platform.done), [307](../issues/307-the-stores-own-partition.md), [313](313-persistent-actors.done).

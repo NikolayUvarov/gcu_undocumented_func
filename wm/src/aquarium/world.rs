@@ -8,7 +8,7 @@
 //! ways, as the fish may turn back. 000-APP-0173: food in every segment that hungry fish go for and eat, and a
 //! unicornfish and a moray among the fish that pass.
 use super::draw::{ahead, outline, shafts, Grid, Tint, View, FOG_FAR, REEF, ROCK};
-use super::fish::{Design, Fish, Role, HUNGRY, STARE, STEP};
+use super::fish::{Design, Detail, Fish, Role, HUNGRY, STARE, STEP};
 use super::food::{Shrimp, BITE, PER_SEGMENT, SEE};
 use super::math::{cos, div, hash, lerp, mul, q, rgb, sin, smooth, sqrt, sqrt64, turn_to, Rng, F, ONE, V3};
 use super::reef::{draw_motes, respawn, sand, step_motes, Anemone, Coral, Mote, Rock, Stand};
@@ -162,6 +162,8 @@ pub struct World {
     next_tag: u32,
     /// Morsels eaten (000-APP-0173).
     pub eaten: u64,
+    /// The most fish the reef keeps (`aquarium-fish-cap`, 000-APP-0180); None, the density's own number.
+    pub cap: Option<u8>,
 }
 
 impl World {
@@ -170,7 +172,7 @@ impl World {
         let mut w = World { seed, motion, density: density.clamp(1, 5), speed: speed.min(10), origin: 0, segs: Vec::new(), fish: Vec::new(), anemones: Vec::new(),
                             motes: Vec::new(), corals: Vec::new(), cam: Camera::default(), steps: 0, rng: Rng::new(hash(seed, 0x51A7)), visitors: 0, rebased: 0, retired: 0, made: 0,
                             eye: Eye::default(), blend: None, follow: None, want: Follow::Auto, follows: 0, phase: Phase::Anemone, phase_left: 0, station: 0,
-                            times: SHOWTIMES, waited: 0, next_tag: 1, eaten: 0 };
+                            times: SHOWTIMES, waited: 0, next_tag: 1, eaten: 0, cap: None };
         w.segs.try_reserve_exact(WINDOW).ok()?;
         w.fish.try_reserve_exact(MAX_FISH).ok()?;
         w.anemones.try_reserve_exact(MAX_ANEMONES).ok()?;
@@ -270,10 +272,12 @@ impl World {
 
     fn wanderers(&self) -> usize { self.fish.iter().filter(|f| !matches!(f.role, Role::Resident { .. })).count() }
     fn quota(&self) -> usize { (4 + 4 * self.density as usize).min(MAX_FISH - RESIDENTS * MAX_ANEMONES) }
+    // The most fish the reef holds: the cap set, else all the density brings.
+    fn limit(&self) -> usize { self.cap.map_or(MAX_FISH, |n| (n as usize).min(MAX_FISH)) }
 
     // A fish joins the reef with the next number, unless its identity lives already (a segment made again).
     fn join(&mut self, mut f: Fish) {
-        if self.alive(f.id) || self.fish.len() >= MAX_FISH { return; }
+        if self.alive(f.id) || self.fish.len() >= self.limit() { return; }
         f.tag = self.next_tag;
         self.next_tag = self.next_tag.wrapping_add(1).max(1);
         self.fish.push(f);
@@ -444,7 +448,7 @@ impl World {
 
     // A wanderer or a school at `at`, with identities from `base`, if the quota allows.
     fn spawn_group(&mut self, base: u64, at: V3, rng: &mut Rng) {
-        let room = self.quota().saturating_sub(self.wanderers());
+        let room = self.quota().saturating_sub(self.wanderers()).min(self.limit().saturating_sub(self.fish.len()));
         if room == 0 { return; }
         let pick = rng.unit();
         let yaw = rng.unit();
@@ -756,8 +760,9 @@ impl World {
             f.pos.z > 0 && f.pos.z < end && flat < FOG_FAR + q!(4.0) && d.dot(along) > -q!(9.0)
         });
         self.retired += (before - self.fish.len()) as u64;
+        self.trim();
         // New visitors beyond the fog, every 3 s while the reef has room: ahead of the camera, within the window.
-        if self.steps % 60 == 0 && self.wanderers() < self.quota() {
+        if self.steps % 60 == 0 && self.wanderers() < self.quota() && self.fish.len() < self.limit() {
             self.visitors += 1;
             let mut rng = Rng::new(hash(self.seed ^ 0x7155, self.visitors));
             let at = if !turns {
@@ -776,6 +781,23 @@ impl World {
         step_motes(&mut self.motes, cam, along, moving, t, &mut self.rng);
         self.eye = self.look();
         self.keep_turn();
+    }
+
+    /// Another cap on the fish (000-APP-0180): those beyond it leave at once, paused or not.
+    pub fn set_cap(&mut self, cap: Option<u8>) { self.cap = cap; self.trim(); }
+
+    // Fish beyond the cap, when it was lowered, leave (000-APP-0180): the farthest from the camera first, wanderers
+    // before residents, the one followed last. The camera finds another or travels, as when a fish leaves.
+    fn trim(&mut self) {
+        let (at, follow) = (self.eye.at, self.follow);
+        while self.fish.len() > self.limit() {
+            let Some(i) = (0..self.fish.len()).max_by_key(|&i| {
+                let f = &self.fish[i];
+                (Some(f.id) != follow, !matches!(f.role, Role::Resident { .. }), f.pos.sub(at).len(), core::cmp::Reverse(f.tag))
+            }) else { break };
+            self.fish.swap_remove(i);
+            self.retired += 1;
+        }
     }
 
     // A segment left the window: its anemone, and its residents but one followed, which wanders on from there.
@@ -813,8 +835,9 @@ impl World {
     /// The view the camera has of a grid of `cols` × `rows`.
     pub fn view(&self, cols: usize, rows: usize) -> View { View::turned(self.eye.at, self.eye.yaw, self.eye.pitch, cols, rows, FLOOR) }
 
-    /// Everything into `grid`, over the background's colours `tint` chooses.
-    pub fn draw(&self, grid: &mut Grid, tint: Tint) {
+    /// Everything into `grid`, over the background's colours `tint` chooses, `beams` of each hundred of the light's
+    /// beams standing and the fish at `detail` (000-APP-0180); the points and rays the fish took.
+    pub fn draw(&self, grid: &mut Grid, tint: Tint, beams: u8, detail: Detail) -> usize {
         let t = self.time();
         let view = self.view(grid.cols, grid.rows).tinted(tint);
         grid.clear(&view);
@@ -825,14 +848,16 @@ impl World {
         }
         for a in &self.anemones { a.draw(grid, &view); }
         for s in &self.segs { for m in &s.food[..s.nfood] { m.draw(grid, &view, t); } }
+        let mut drawn = 0;
         for f in &self.fish {
             // the fish whose eyes the camera is at, or nearly, is not drawn
             if Some(f.id) == self.follow && f.pos.sub(self.eye.at).len() < mul(INSIDE, f.length) { continue; }
-            f.draw(grid, &view, t);
+            drawn += f.draw(grid, &view, t, detail);
         }
         outline(grid, self.steps);
         draw_motes(&self.motes, grid, &view, t);
-        shafts(grid, &view, t, self.seed, self.origin * SEG as i64);
+        shafts(grid, &view, t, self.seed, self.origin * SEG as i64, beams);
+        drawn
     }
 
     /// The reef's memory in bytes.
@@ -845,6 +870,7 @@ impl World {
     /// What must hold at every step: pools within their caps, the window whole, every number within its bounds.
     pub fn check(&self) -> Result<(), &'static str> {
         if self.fish.len() > MAX_FISH { return Err("more fish than 32"); }
+        if self.fish.len() > self.limit() { return Err("more fish than the cap"); }
         if self.segs.len() != WINDOW { return Err("the window is not 12 segments"); }
         if self.anemones.len() > MAX_ANEMONES { return Err("more anemones than 2"); }
         if self.motes.len() != MOTES { return Err("motes lost or added"); }

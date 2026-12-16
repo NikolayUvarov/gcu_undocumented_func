@@ -3,11 +3,11 @@
 
 // The UEFI bootloader passes the kernel only system service images; the loader service reads applications from disk.
 // The kernel starts only image 0 (`init`); init decides which of the others to start and what each one receives.
-pub const BOOT_IMAGES: usize = 62;
+pub const BOOT_IMAGES: usize = 67;
 // ABI 10's image array stays in the fixed prefix; later images are appended after all ABI 10 fields.
 pub const BOOT_PREFIX_IMAGES: usize = 36;
-pub const BOOT_SERVICES: [&str; BOOT_IMAGES] = ["init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "nvme", "ramdisk", "vfs_server", "usb_serial", "uart_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "rtl8168", "rtw89_wifi", "rtw88_wifi", "bt_hci", "bcm_wifi", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "sunxi_mmc", "bcm_fmac", "sun8i_emac", "a733_gmac", "sunxi_display", "sunxi_ir", "spmi_pmic", "pmic_keys", "unred", "shell"];
-pub const BOOT_FILES: [&str; BOOT_IMAGES] = ["init.elf", "logd.elf", "rtc.elf", "ps2_kbd.elf", "virtio_input.elf", "compositor.elf", "ata.elf", "ahci.elf", "usb_host.elf", "usb_storage.elf", "usb_hid.elf", "virtio_blk.elf", "nvme.elf", "ramdisk.elf", "vfs_server.elf", "usb_serial.elf", "uart_serial.elf", "link.elf", "blockstore.elf", "gpio.elf", "battery.elf", "loader.elf", "audio_gw.elf", "tts.elf", "video_gw.elf", "virtio_net.elf", "rtl8168.elf", "rtw89_wifi.elf", "rtw88_wifi.elf", "bt_hci.elf", "bcm_wifi.elf", "tpm.elf", "keystore.elf", "storefs.elf", "wlansim.elf", "wlan.elf", "netstack.elf", "netpolicy.elf", "timed.elf", "parse.elf", "tls.elf", "ssh.elf", "windows.elf", "sysmon.elf", "nnd.elf", "updater.elf", "effector_gw.elf", "effector.elf", "httpd.elf", "sshd.elf", "clipboard.elf", "display.elf", "sunxi_mmc.elf", "bcm_fmac.elf", "sun8i_emac.elf", "a733_gmac.elf", "sunxi_display.elf", "sunxi_ir.elf", "spmi_pmic.elf", "pmic_keys.elf", "unred.elf", "shell.elf"];
+pub const BOOT_SERVICES: [&str; BOOT_IMAGES] = ["init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "nvme", "ramdisk", "vfs_server", "usb_serial", "uart_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "rtl8168", "rtw89_wifi", "rtw88_wifi", "bt_hci", "bcm_wifi", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "sunxi_mmc", "bcm_fmac", "sun8i_emac", "a733_gmac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "spmi_pmic", "pmic_keys", "nvt_ts", "unred", "shell"];
+pub const BOOT_FILES: [&str; BOOT_IMAGES] = ["init.elf", "logd.elf", "rtc.elf", "ps2_kbd.elf", "virtio_input.elf", "compositor.elf", "ata.elf", "ahci.elf", "usb_host.elf", "usb_storage.elf", "usb_hid.elf", "virtio_blk.elf", "nvme.elf", "ramdisk.elf", "vfs_server.elf", "usb_serial.elf", "uart_serial.elf", "link.elf", "blockstore.elf", "gpio.elf", "battery.elf", "loader.elf", "audio_gw.elf", "tts.elf", "video_gw.elf", "virtio_net.elf", "rtl8168.elf", "rtw89_wifi.elf", "rtw88_wifi.elf", "bt_hci.elf", "bcm_wifi.elf", "tpm.elf", "keystore.elf", "storefs.elf", "wlansim.elf", "wlan.elf", "netstack.elf", "netpolicy.elf", "timed.elf", "parse.elf", "tls.elf", "ssh.elf", "windows.elf", "sysmon.elf", "nnd.elf", "updater.elf", "effector_gw.elf", "effector.elf", "httpd.elf", "sshd.elf", "clipboard.elf", "display.elf", "sunxi_mmc.elf", "bcm_fmac.elf", "sun8i_emac.elf", "a733_gmac.elf", "sunxi_display.elf", "sunxi_ir.elf", "sunxi_i2c.elf", "axp_pmic.elf", "sunxi_spi.elf", "spi_nor.elf", "spmi_pmic.elf", "pmic_keys.elf", "nvt_ts.elf", "unred.elf", "shell.elf"];
 // Further instances of a boot image, one per device (issue 105): `<image>#<n>` runs image `<image>` for its n-th device.
 // init starts each right after the image's first instance; netstack holds the network card drivers in slots 2 and 3.
 pub const SERVICE_INSTANCES: [&str; 7] = ["virtio_net#1", "ramdisk#1", "virtio_blk#1", "virtio_blk#2", "rtl8168#1", "ramdisk#2", "nvme#1"]; // ramdisk#1: the block store's disk without one of its own (300-KRN-0001); virtio_blk#1, #2: the second and third VirtIO disks (300-KRN-0025, 251-KRN-0031: boot, models and store on aarch64); rtl8168#1: the DEXP's second wired port (211-KRN-0187); ramdisk#2: the boot volume in memory, on a live boot (352-KRN-0268); nvme#1: the second NVMe controller, read-only (213-KRN-0282, for 213-DRV-0060)
@@ -91,11 +91,14 @@ const fn channel(value: u32, mask: u32) -> u32 {
 // ABI 45 adds BOOT_LAST_END_HARDWARE: the chipset recorded a fault's or a watchdog's end of the last run (213-KRN-0329).
 // ABI 46: WORKER_START lets a program have two live workers on one online CPU, as on two, so that one can wait while the
 // other works (801-KRN-0333: the Effector agent's stop notice and its heartbeat).
+// ABI 47: PLATFORM_CONSOLE takes an index, 1 the H5's UART1 as a second console channel the kernel opens and drives, and
+// CONSOLE_RATE sets its rate and reads its counts; CAP_INFO's arg2 is a console channel's index (100004-KRN-0378: the
+// AP6212A's Bluetooth); and KEY_MENU, a device's menu key (100005-KRN-0382).
 // The kernel writes it into every task's BootInfo, and libmind refuses to run a program built for another one; the
 // bootloader writes the handoff version below instead (351-KRN-0166). ABI 11 preserves ABI 10's prefix and checks its
 // version before dereferencing the full record.
 // This transition does not promise detection of ABI 9 or older layouts.
-pub const ABI_VERSION: u32 = 46;
+pub const ABI_VERSION: u32 = 47;
 // The loader's handoff (351-KRN-0166): BootInfo's layout and meaning, and which boot image each index is, versioned apart
 // from the system calls. The loader writes BOOT_HANDOFF_VERSION where ABI 10 put the ABI; the kernel takes that version
 // alone, as no older one is read before the first release (AGENTS.md, section 3; 000-KRN-0175). A change to BootInfo or
@@ -123,9 +126,15 @@ pub const ABI_VERSION: u32 = 46;
 // Handoff 47 adds a733_gmac after sun8i_emac; older image lists are refused (205-KRN-0352).
 // Handoff 48: `spmi_pmic` and `pmic_keys`, the POCO C40's PMIC arbiter's service and its keys, after `sunxi_ir` and last
 // before the shell (100005-KRN-0361), add two images.
-// Handoff 49: `unred`, the proxy of the proxy-only mode, after `pmic_keys` and last before the shell (104000-KRN-0359),
-// adds an image.
-pub const BOOT_HANDOFF_VERSION: u32 = 49;
+// Handoff 49: `sunxi_i2c` and `axp_pmic`, the Allwinner boards' I2C bus service and the Zero 3's PMIC on it, after
+// `sunxi_ir` and before `spmi_pmic` (100004-KRN-0366), add two images.
+// Handoff 50: `sunxi_spi` and `spi_nor`, the Allwinner boards' SPI bus service and the Zero 3's NOR flash read on it,
+// after `axp_pmic` (100004-KRN-0368), add two images.
+// Handoff 51: `nvt_ts`, the POCO C40's touch panel, after `pmic_keys` and last before the shell (100005-KRN-0361), adds
+// an image (first written as 49; renumbered above 0366's and 0368's, which land first, by KRN's order of landing).
+// Handoff 52: `unred`, the proxy of the proxy-only mode, after `nvt_ts` and last before the shell (104000-KRN-0359),
+// adds an image (first written as 49; renumbered above 0366's, 0368's and 0361's, which landed first).
+pub const BOOT_HANDOFF_VERSION: u32 = 52;
 // BootInfo.boot_flags: BOOT_SAFE, a safe start asked at the bootloader (a key held), in which init ignores
 // data/services.txt (173-KRN-0036).
 pub const BOOT_SAFE: u32 = 1;
@@ -645,7 +654,10 @@ pub const PLATFORM_NODE_IRQ: usize = 16; // node index, line n: an interrupt lin
 // The console as a byte channel (100000-KRN-0222): a CAP_KIND_CONSOLE capability; TEXT_READ with it in msg[0] takes what
 // the console received (TEXT_QUEUE kept), TEXT_WRITE with it queues bytes to send. The kernel keeps the console's line,
 // and its log stops going there, until no live task holds the capability. ERR_NOT_FOUND where the kernel reads no console
-// (x86's COM1 is lent by its ports); ERR_BUSY while the console is lent or another channel stands.
+// (x86's COM1 is lent by its ports); ERR_BUSY while the console is lent or another channel stands. Its first argument is
+// the channel's index (ABI 47, 100004-KRN-0378): 0 the console, 1 the H5's UART1, which shares the console's page and
+// which the kernel opens once (bus gate, reset, pins PG6 to PG9; ERR_IO unless APB2 is the 24 MHz oscillator undivided)
+// with FIFOs and RTS/CTS on at 115 200 8N1; ERR_NOT_FOUND on any other board or index. The kernel's log never goes there.
 pub const PLATFORM_CONSOLE: usize = 17;
 // The boot volume the loader read into memory (ABI 36, 352-KRN-0268): a read-only memory object over the loader's own
 // pages, as many bytes as BootInfo.live_volume_len rounded up to a page; ERR_NOT_FOUND when the system did not start
@@ -719,6 +731,9 @@ pub const KEY_PRINT_SCREEN: u16 = 33;
 // Volume up, down and mute: an IR remote's (sunxi_ir, 100004-DRV-0124) or a keyboard's consumer keys, for whoever holds
 // audio.wit's set-volume to act on (ABI 44, 100004-KRN-0322).
 pub const KEY_VOLUME_UP: u16 = 34; pub const KEY_VOLUME_DOWN: u16 = 35; pub const KEY_MUTE: u16 = 36;
+// A device's menu key: a phone's Power held (pmic_keys), a remote's or a keyboard's Menu key; no character, routed as
+// the other keys, not as attention (ABI 47, 100005-KRN-0382).
+pub const KEY_MENU: u16 = 37;
 // A pointer event (issue 156): the modifier byte holds the buttons (POINTER_*), the character field the movement:
 // bits 0-8 dx, 9-17 dy (both signed, dy grows downwards), 18-21 the wheel (signed, positive: towards the user).
 pub const KEY_POINTER: u16 = 32;
@@ -871,6 +886,11 @@ pub const SYSCALL_RANDOM: usize = 65;
 // msg[0] = mask, msg[1] = value -> the register read back after its mask bits were set to the value's. ERR_RIGHTS in a
 // range lent to a driver, over RAM or the kernel's own registers; each write is logged. init's clocks, resets and pins.
 pub const SYSCALL_NODE_UPDATE: usize = 66;
+// CONSOLE_RATE (ABI 47, 100004-KRN-0378): arg1 = a CAP_KIND_CONSOLE handle, arg2 = the rate in baud, 0 to keep it. For the
+// second channel the kernel waits for its transmitter to empty, sets the divisor of its 24 MHz clock when the rate is
+// within 2 % (ERR_INVALID otherwise) and leaves 8N1; ERR_IO when the UART stays busy. The console (index 0) takes 0 alone.
+// Either way the reply's arg2 holds the overruns of its line and msg[2] the bytes lost past its receive ring since it opened.
+pub const SYSCALL_CONSOLE_RATE: usize = 67;
 // A worker's info page holds at WORKER_OFFSET its index (1, 2, ...; 0 in a task that is no worker), then its argument
 // word, a u64 each.
 pub const WORKER_OFFSET: usize = 3584;

@@ -55,7 +55,7 @@ STUCK_AGAIN = 1  # s between the record's two readings of the tasks and the driv
 # System services (PID 1..N, started by init); ahci/usb_storage/virtio_blk/virtio_net/virtio_input exist only when their device is present.
 # Where a task's windows above its image start: IMAGE_MAX past the image's (kernel/src/paging.rs, 262-KRN-0292).
 ABOVE_IMAGE = 512 << 20
-SERVICES = ("init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "virtio_blk#1", "nvme#1", "virtio_blk#2", "nvme", "sunxi_mmc", "ramdisk", "ramdisk#1", "ramdisk#2", "vfs_server", "usb_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "virtio_net#1", "bt_hci", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "spmi_pmic", "pmic_keys", "unred", "shell")
+SERVICES = ("init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "virtio_blk#1", "nvme#1", "virtio_blk#2", "nvme", "sunxi_mmc", "ramdisk", "ramdisk#1", "ramdisk#2", "vfs_server", "usb_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "virtio_net#1", "bt_hci", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "spmi_pmic", "pmic_keys", "nvt_ts", "unred", "shell")
 # How long an idle x86 CPU is sampled for HLT=1: the compositor's copy of the last 1280x800 frame outlasted 200 ms on
 # acc-2 in round 65 and 2 s in round 70 (000-KRN-0201); an idle loop that spins never halts, however long.
 IDLE_HALT_SECONDS = 10
@@ -518,7 +518,9 @@ def canon(text):
 
 def screen_text(vm, cell=(8, 16)):
     """Reads the screen as text: every 8x16 cell with at most two colours is matched against the font's glyphs. A larger
-    `cell` (wm's scale, 000-APP-0061) is read at the first screen pixel each font pixel was stretched to."""
+    `cell` (wm's scale, 000-APP-0061) is read at the first screen pixel each font pixel was stretched to; at 12 × 24 that
+    pixel lies wholly inside its font pixel, so glyph_cell's mix by coverage leaves it one of the two colours
+    (100005-KRN-0391, tests/glyph_scale_host.rs)."""
     lookup = glyph_lookup()
     _, size, _, pixels = vm.screenshot().split(b"\n", 3)
     width, height = map(int, size.split())
@@ -1375,8 +1377,10 @@ def normal_suite(vm):
     assert "sunxi_mmc" not in services, services
     require(log, "[INIT] sunxi_mmc NOT STARTED: NO DEVICE")
     # 100004-KRN-0306: nor the H5's mmc1, so bcm_fmac is not started either; 100004-KRN-0305: nor the H616's EMAC;
-    # 100004-KRN-0315: nor a board's display engine or the H5's CIR; 100005-KRN-0361: nor the POCO C40's PMIC arbiter.
-    for name in ("bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "spmi_pmic", "pmic_keys"):
+    # 100004-KRN-0315: nor a board's display engine or the H5's CIR; 100005-KRN-0361: nor the POCO C40's PMIC arbiter;
+    # 100004-KRN-0366: nor a board's I2C bus and its PMIC; 100004-KRN-0368: nor its SPI bus and NOR flash; 100005-KRN-0361:
+    # nor the POCO C40's touch panel's ssi1.
+    for name in ("bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "spmi_pmic", "pmic_keys", "nvt_ts"):
         assert name not in services, services
         require(log, f"[INIT] {name} NOT STARTED: NO DEVICE")
     # 104000-KRN-0359: the proxy waits for its file, which the image does not have.
@@ -1825,6 +1829,7 @@ def shell_suite(vm):
     screen_modes_check(vm)
     secret_line_check(vm)
     storefs_check(vm)
+    lent_dir_check(vm)
     vfs_restart_check(vm)
     # poweroff and shutdown (000-APP-0065): reboot --off by the names people look for. -f writes the caches and turns the
     # machine off without stopping the services: QEMU ends. The suite's last step.
@@ -1839,6 +1844,26 @@ def shell_suite(vm):
     print("PASS: poweroff and shutdown: help names them, another word gets the usage, poweroff -f turns the machine off", flush=True)
     if vm.arch == "x86_64":
         screen_mode_restart_check(vm.args)
+
+
+def lent_dir_check(vm):
+    """260-APP-0185: a program that asks for a file, started with a directory, is lent that directory, with or without
+    `/`, and started with a file the file's directory: fsstep's read-only scope of what it was lent lists the
+    directory's own file and not its parent's; vfs_server logs each scope with its directory, never the volume's root."""
+    vm.command("mkdir ram:lent")
+    vm.command("write ram:lent/inside.txt one")
+    vm.command("write ram:beside.txt two")
+    for arg in ("ram:lent", "ram:lent/", "ram:lent/inside.txt"):
+        out = vm.command(f"fsstep {arg} --read-only")
+        assert re.search(r"FSSTEP ENTRY FILE \d+ inside\.txt", out) and "FSSTEP LISTED 1 ENTRIES" in out and "beside.txt" not in out, (arg, out)
+        # The program takes its root from its argument, which names the directory lent: `ram:lent` comes as `ram:lent/`.
+        assert "FSSTEP SCOPE READ-ONLY OF ram:lent\n" in out.replace("\r", ""), (arg, out)
+    files = vm.command("dmesg -s vfs_server", raw=True)
+    lent = re.findall(r"\[VFS\] SCOPE 0x[0-9a-f]+ FOR ram:/(\S*) \(WRITABLE\)", files)
+    assert lent[-3:] == ["lent"] * 3, (lent, files[-2000:])
+    print("PASS: a directory named to a program that asks for a file is lent as itself, with or without /, and a file "
+          "its directory: fsstep listed ram:lent's own file each time and not its parent's, and took ram:lent as its "
+          "root from the arguments it got (260-APP-0185)", flush=True)
 
 
 def serial_load_suite(vm, lines=50, loops=4):
@@ -4029,8 +4054,9 @@ def isolation_suite(vm):
     vm.send("run app2\n")
     pid = int(re.search(r"STARTED PID=(\d+) NAME=app2", vm.expect("RING3 IOPL0 READY"))[1])
     vm.send("F\n")
-    seen, until = [], time.monotonic() + 4
-    while time.monotonic() < until:
+    # 4 s of screens, and on a loaded host more, until five frames or 20 s: each paused screen there takes a second or more.
+    seen, start = [], time.monotonic()
+    while time.monotonic() < start + 4 or (len({top for top, _ in seen}) < 5 and time.monotonic() < start + 20):
         _, size, _, pixels = vm.screenshot(still=True).split(b"\n", 3)
         width, height = map(int, size.split())
         def number(y):
@@ -4707,6 +4733,10 @@ def iso_suite(args):
             assert "effector" not in listing.lower() and "ERROR" not in listing, listing
             require(vm.command("format ram: -y"), "FORMAT: Denied")
             print("PASS: Live init creates both private RAM directories, hidden from the shell and protected from format", flush=True)
+            # 750-APP-0187: the shell's `effector status` says so, from the gateway's own answer (effector.wit 2.1).
+            require_all(vm.command("effector status", raw=True), "EFFECTOR: THE GATEWAY RUNS",
+                        "STATE: VOLATILE IN ram:system/effector_gw (GONE AT THE NEXT BOOT)", "THE AGENT'S STATE: ram:system/effector, BY THE SAME RULE")
+            print("PASS: effector status on the live boot (750-APP-0187): STATE: VOLATILE IN ram:system/effector_gw (GONE AT THE NEXT BOOT)", flush=True)
         finally:
             vm.close()
     print(f"PASS: the hybrid ISO ({digest[:16]}, {args.arch}) boots as a CD-ROM and as a USB disk through El Torito; its loader reads "
@@ -5632,7 +5662,7 @@ def tally_two_machines_check(args):
             # The copy as the first machine's image holds it, once its bytes are those tally wrote.
             copied = temp / "tally-m.car"
             for _ in range(30):
-                subprocess.run(["mcopy", "-o", "-i", a_part, "::data/tally-m.car", str(copied)], env=MTOOLS_ENV, capture_output=True)
+                subprocess.run(["mcopy", "-n", "-o", "-i", a_part, "::data/tally-m.car", str(copied)], env=MTOOLS_ENV, capture_output=True)
                 if copied.exists() and hashlib.sha256(copied.read_bytes()).hexdigest() == moved[2]:
                     break
                 time.sleep(1)
@@ -5658,6 +5688,123 @@ def tally_two_machines_check(args):
     print("PASS: a component restored on another machine while the old one is fenced: tally.m moved on the first to a "
           "file, carried by the host to the second, imported and going on from its count there, a repeated operation "
           "answered from the record; the first, still running, refused every run of it before and after (313)", flush=True)
+
+
+def agent_two_machines_check(args):
+    """313-STO-0060: the agent restored on another machine while the old one is fenced, as tally's two machines' check
+    with the agent's session (260-AGT-0005). Both machines reach tests/llm_stub.py on the host. On the first, a turn
+    makes the session; an agent started again resumes it in the background, its request holding that turn, and waits
+    in it while `--move` releases the session
+    to a file on the boot volume, and that instance is fenced at its save. The host carries the file to the second,
+    which imports it and resumes the session with a turn whose request holds the first machine's turn. The first, still
+    running, refuses the session before and after the second saves."""
+    if not raw_tools():
+        print("SKIP: the agent's two machines' check needs mkfs.fat and mtools", flush=True)
+        return
+    if str(ROOT / "tests") not in sys.path:
+        sys.path.insert(0, str(ROOT / "tests"))
+    import copy
+    import llm_stub
+    small = copy.copy(args)
+    small.cpus = 1  # as tally's check: two machines at once beside another lane of the gate (313-STO-0054)
+    began = time.monotonic()
+    key = "sk-ant-two-machines-test-only"  # the stub's own test key, never a provider's
+    certificates = Path(tempfile.mkdtemp(prefix="mind-two-agent-tls-"))
+    _certificates(certificates)
+    stub = llm_stub.serve(certificates / "server.pem", certificates / "server.key", expected_keys={key})
+    port = stub.server_address[1]
+    files = {
+        "tlsroots.pem": (ROOT / "third_party/roots/cacert.pem").read_bytes() + b"\n" + (certificates / "ca.pem").read_bytes(),
+        "netpolicy.txt": f"# the agent reaches the stand-in provider on the host\nagent 10.0.2.2 tcp {port} 600 {16 << 20}\n".encode(),
+        "data/proj/hello.txt": b"status = draft\n",
+    }
+    machine = ["-cpu", "max" if args.arch == "aarch64" else "qemu64,+rdrand",
+               "-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"]
+    first_turn, second_turn = "Two machines: the first turn, on the first machine", "Two machines: the second turn, on the second machine"
+
+    def status(vm, arguments):
+        out = vm.command(f'msh -c "agent {arguments} or {{ print(error) }}"', timeout=120)
+        code = re.search(r"agent exited with (\d+)", out)
+        return (int(code[1]) if code else 0), out
+
+    def configure(vm):
+        vm.collect()
+        since = len(vm.log)
+        vm.send("agent --line key set anthropic\n")
+        vm.logged("API KEY FOR anthropic", since, timeout=60)
+        vm.send_bytes(key.encode() + b"\r")
+        vm.expect("MIND> ", timeout=60, after="KEPT IN KEYSTORE")
+        require(vm.command(f"agent --line config set claude --format anthropic --url https://10.0.2.2:{port}/v1/messages "
+                           f"--model claude-agent-1 --key anthropic --default", timeout=60), "AGENT: PROFILE claude (default)")
+
+    with tempfile.TemporaryDirectory(prefix="smoke-two-agent-", dir=ROOT / IMAGE) as temp:
+        temp = Path(temp)
+        (temp / "a").mkdir()
+        (temp / "b").mkdir()
+        a_image, a_start, _ = raw_fat_image(temp / "a", extra=files)
+        b_image, b_start, _ = raw_fat_image(temp / "b", extra=files)
+        a_part, b_part = f"{a_image}@@{a_start * 512}", f"{b_image}@@{b_start * 512}"
+        first = VM(small, a_image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, rtc="utc", extra=machine)
+        second = None
+        try:
+            configure(first)
+            made = first.command(f'agent data/proj/ --line -p "{first_turn}"', timeout=120)
+            sid = re.search(r"AGENT: session=(s\d+)", made)
+            assert sid, made
+            sid = sid[1]
+            # An instance of the session waits in its next turn while the session is moved out of this store.
+            held = re.search(r"PID=(\d+) NAME=agent BACKGROUND", first.command(f'run agent data/proj/ --line --resume {sid} -p "[AGENT_FENCE_HOLD]" &'))
+            assert held, first.output
+            assert stub.fence_hold_entered.wait(timeout=120), "the background agent never reached its turn"
+            # Restarted, it resumed the session: its request holds the turn the first run made.
+            resumed = [json.dumps(r["body"].get("messages", [])) for r in stub.requests if r["path"] == "/v1/messages"]
+            resumed = [m for m in resumed if "[AGENT_FENCE_HOLD]" in m]
+            assert resumed and first_turn in resumed[-1], resumed
+            out = first.command(f"agent data/{sid}.car --line --move {sid}", timeout=120)
+            moved = re.search(rf"^AGENT: RELEASED {sid} AND MOVED EPOCH (\d+) TO data/{sid}\.car \((\d+) BLOCKS, (\d+) BYTES, SHA-256 ([0-9a-f]{{64}})\) \(MC-6\.12\)\r?$", out, re.M)
+            assert moved, out
+            stub.fence_hold_release.set()
+            require(first.program_logs(held[1], "FENCED"), f"FENCED: SESSION {sid} WAS SUPERSEDED BY ANOTHER INSTANCE; NOTHING SAVED (MC-6.12)")
+            # The copy as the first machine's image holds it, once its bytes are those the agent wrote.
+            copied = temp / f"{sid}.car"
+            for _ in range(30):
+                subprocess.run(["mcopy", "-n", "-o", "-i", a_part, f"::data/{sid}.car", str(copied)], env=MTOOLS_ENV, capture_output=True)
+                if copied.exists() and hashlib.sha256(copied.read_bytes()).hexdigest() == moved[4]:
+                    break
+                time.sleep(1)
+            assert copied.exists() and hashlib.sha256(copied.read_bytes()).hexdigest() == moved[4], "the copy did not reach the first machine's image"
+            subprocess.run(["mcopy", "-o", "-i", b_part, str(copied), f"::data/{sid}.car"], env=MTOOLS_ENV, check=True, capture_output=True)
+            refused = f"RELEASED: SESSION {sid} WAS MOVED OUT OF THIS STORE"
+            code, out = status(first, f"data/proj/ --line --resume {sid} -p 'Refused on the first machine'")
+            assert code == 75 and refused in out and "(MC-6.12)" in out, (code, out)
+            second = VM(small, b_image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, rtc="utc", extra=machine)
+            configure(second)
+            require_all(second.command(f"agent data/{sid}.car --line --import", timeout=120),
+                        f"PUBLISHED checkpoint/agent.{sid} VERSION 1", f"AGENT: IMPORTED data/{sid}.car: 2 NAMES,")
+            asked = len(stub.requests)
+            out = second.command(f'agent data/proj/ --line --resume {sid} -p "{second_turn}" --json', timeout=120)
+            answer = json.loads(next(line for line in out.splitlines() if line.strip().startswith("{")))
+            assert answer["status"] == "ok" and answer["session_id"] == sid, answer
+            # The second machine's request carries the turn the first machine made.
+            sent = [json.dumps(r["body"].get("messages", [])) for r in stub.requests[asked:] if r["path"] == "/v1/messages"]
+            assert sent and first_turn in sent[-1] and second_turn in sent[-1], sent
+            snap = second.command(f"blocks snapshot checkpoint/agent.{sid} checkpoint/agent.{sid}/state")
+            versions = re.findall(rf"^checkpoint/agent\.{sid}(?:/state)? VERSION (\d+) ROOT \S+\r?$", snap, re.M)
+            assert len(versions) == 2 and versions[0] == versions[1] and int(versions[0]) > 1, snap
+            code, out = status(first, f"data/proj/ --line --resume {sid} -p 'Still refused on the first machine'")
+            assert code == 75 and refused in out, (code, out)
+        finally:
+            first.close()
+            if second:
+                second.close()
+            stub.shutdown()
+            shutil.rmtree(certificates, ignore_errors=True)
+    print(f"TIME: the agent's two machines' check took {time.monotonic() - began:.0f} s", flush=True)
+    print(f"PASS: the agent restored on another machine while the old one is fenced: its session made on the first through "
+          f"the stand-in provider and resumed there by an agent started again, its turn in the request; moved to a file "
+          f"while that instance waited in its turn, and the instance fenced at its save; "
+          f"carried by the host to the second, imported and resumed there with the first machine's turn in its request, "
+          f"saved at version {versions[0]}; the first, still running, refused it before and after (313-STO-0060)", flush=True)
 
 
 def store_journal_check(vm):
@@ -6883,7 +7030,7 @@ def services_suite(vm):
     matching = int(re.search(r"PROGRAMS ON DISK MATCHING a\* \((\d+)\):", output)[1])
     names = [name for row in output.splitlines() if row.startswith("  ") for name in row.split()]
     assert len(names) == matching and {"app", "app2"} <= set(names) and all(n.startswith("a") for n in names), output
-    require(output, "SERVICES (STARTED AT BOOT; SVC SHOWS THEIR STATE): ata ahci audio_gw a733_gmac\n")
+    require(output, "SERVICES (STARTED AT BOOT; SVC SHOWS THEIR STATE): ata ahci audio_gw a733_gmac axp_pmic\n")
     output = vm.command("list -l f*")
     assert re.search(r"^  fm +\d+ KB  file manager", output, re.M) and not re.search(r"^  [^f]", output, re.M), output
     assert "SERVICES" not in output, output
@@ -7675,6 +7822,26 @@ def link_suite(args):
             assert re.search(r"\[LINK\] COMMAND \d+: msh /data/link/console\.msh", vm.command("dmesg -s link", raw=True)), "the whole line is logged"
             require(vm.command("dmesg -s shell", raw=True), "[SHELL] FOR THE LINK'S CONSOLE THE SHELL RAN MSH")
             require(link(port, "sh", "mode", ok=False), "refused")
+            # 205-APP-0182: with wm in front, a script of a built-in run over the link answers at once, with its own
+            # output each time and once each; it does not wait for wm, which stays in front.
+            vm.send("wm\n")
+            out = vm.expect("[WM] READY", timeout=90)
+            pid = int(re.search(r"STARTED PID=(\d+) NAME=wm FOREGROUND", out)[1])
+            for word in ("FIRST", "SECOND"):
+                (Path(temp) / f"{word.lower()}.txt").write_text(f"THE {word} FILE\n")
+                require(link(port, "put", str(Path(temp) / f"{word.lower()}.txt")), "put ")
+                script.write_text(f"#!msh\ncat /data/link/{word.lower()}.txt\n")
+                require(link(port, "put", str(script)), "put ")
+                began = time.monotonic()
+                out = link(port, "sh", "msh", "/data/link/console.msh", timeout=50)
+                took = time.monotonic() - began
+                require(out, f"THE {word} FILE")
+                assert "FIRST" not in out or word == "FIRST", out
+                assert took < 20, f"the script took {took:.1f} s: it waited for wm in front"
+            vm.background(pid)
+            log = vm.command("dmesg -s shell", raw=True)
+            assert log.count("[SHELL] FOR THE LINK'S CONSOLE THE SHELL RAN MSH") == 3, log[-3000:]
+            assert re.search(r"^\d+ wm ", vm.command("ps", raw=True), re.M), "wm still runs"  # ps's rows are not translated
         finally:
             vm.close()
     # 100000-KRN-0221: `uart` in link.conf: link runs over the console UART through uart_serial, here a pseudo-terminal in
@@ -7708,7 +7875,8 @@ def link_suite(args):
           "with address=5 in link.conf it answered only frames to address 5 at 460800 bit/s, started programs with no word asked, and without "
           "init's clients for dev no shell line, no reboot, no replace and no key, each refusal naming the client; the shell's lines over the "
           "link answered, a policy change refused and a secret kept out of the log; with link-console a script put over the link "
-          "ran as the console's, refused without it, mode refused in both; with `uart` in link.conf, the same link over the console UART through "
+          "ran as the console's, refused without it, mode refused in both; with wm in front a script of a built-in answered at once "
+          "with its own output, once each, and wm stayed (205-APP-0182); with `uart` in link.conf, the same link over the console UART through "
           "uart_serial (16 KiB each way), usb_serial not started and the shell without its serial line (100000-KRN-0221)", flush=True)
 
 
@@ -7777,6 +7945,12 @@ def modes_suite(args):
                     print("PASS: modes: the shell's mode shows the mode set by disk, turns one on after the operator agrees "
                           "and off at once; init logs the change with the shell's badge (750-EFF-0013)", flush=True)
                     effector_policy_edits(vm)
+                    # 750-APP-0187: where the gateway keeps its state, on a disk boot kept, and the agent's by the same rule.
+                    status = vm.command("effector status", raw=True)
+                    require_all(status, "EFFECTOR: THE GATEWAY RUNS; ITS POLICY IS LOADED", "STATE: KEPT IN system/effector_gw",
+                                "THE AGENT'S STATE: system/effector, BY THE SAME RULE")
+                    print("PASS: effector status (750-APP-0187): the gateway runs with its policy, its state kept in "
+                          "system/effector_gw on this disk boot", flush=True)
                 if not words:
                     # 750-KRN-0119: without a mode neither Effector service runs, and init refuses to start one.
                     assert "effector" not in vm.services() and "effector_gw" not in vm.services(), vm.services()
@@ -7794,6 +7968,7 @@ def modes_suite(args):
                     # 801-KRN-0246: the shell still holds the owner's client of the gateway's kept endpoint, which no task serves.
                     held = re.search(r"^SLOT=45 GEN=\d+ KIND=1 .*BADGE=2 EP=(\d+)", vm.command(f"stat caps {vm.services()['shell']}", raw=True), re.M)
                     assert held and servers.get(int(held[1]), 0) == 0, (held, servers)
+                    require(vm.command("effector status", raw=True), "EFFECTOR: THE GATEWAY DOES NOT RUN (NO MODE IS ON")
                     vm.command("run effector_gw")
                     require(vm.command("dmesg -s init", raw=True), "[INIT] effector_gw NOT STARTED: NO MODE IS ON")
                     assert "effector_gw" not in vm.services(), vm.services()
@@ -13570,6 +13745,225 @@ def mast_check(args, disk):
           flush=True)
 
 
+def mindvm_check(args, disk):
+    """105000-MVM-0001..0004: MindVM portable capability-sandboxed `.mapp` v1 runtime across host (`tools/mindvm`) and
+    MIND Core (`mindvm.elf` on x86_64 and aarch64): builds a signed `#![no_std]` Rust guest `.mapp` offline, runs Turn 1
+    on the host and exports its `MIND-CKP` format-4 state as CAR v1, copies that exact `.mapp` and `.car` onto the MIND
+    Core volume, verifies `MV-N01..N12` negative vectors, `MC-12.4` version refusal, Ed25519 signature verification,
+    default-deny launch refusal (`MC-3.1`), `mindvm bench`, CAR import into live `SLOT_BLOCKSTORE`, seamless Turn 2
+    continuation (`EPOCH=2`, 160x96 PPM + TUI canvas, `:rw` output, `:ro` and `..` refusals), and Turn 2 CAR export
+    checked by `blocks import --check`."""
+    work = Path(tempfile.mkdtemp(prefix="mind-mvm-qemu-"))
+    try:
+        target_dir = Path(
+            os.environ.get("CARGO_TARGET_DIR")
+            or (Path(os.environ["MIND_TEST_OUT"]) / "mindvm-target" if "MIND_TEST_OUT" in os.environ else work / "target")
+        )
+        subprocess.run(
+            [
+                "cargo", "build", "--quiet", "--offline", "--release",
+                "--manifest-path", str(ROOT / "tools/mindvm/Cargo.toml"),
+                "--target-dir", str(target_dir),
+            ],
+            check=True,
+        )
+        host_bin = target_dir / "release" / ("mindvm.exe" if os.name == "nt" else "mindvm")
+        assert host_bin.exists(), host_bin
+
+        asset_file = work / "banner.txt"
+        asset_file.write_bytes(b"MINDVM-CROSS-OS-ASSET")
+        host_docs = work / "docs"
+        host_out = work / "out"
+        host_docs.mkdir()
+        host_out.mkdir()
+        (host_docs / "guide.txt").write_bytes(b"PORTABLE-BYTECODE-V1\n")
+        (work / "secret.txt").write_bytes(b"OUTSIDE-SANDBOX\n")
+
+        guest_rs = work / "guest_cross.rs"
+        guest_rs.write_text(
+            "#![no_std]\n"
+            "extern crate mind_app_sdk;\n"
+            "use mind_app_sdk::{mind_app_entry, AppCaps, ERR_DENIED, ERR_PATH_TRAVERSAL, ERR_READ_ONLY};\n"
+            "\n"
+            "fn app_main(caps: AppCaps) -> Result<i32, i32> {\n"
+            "    let mut buf = [0u8; 64];\n"
+            "    if caps.read_asset(\"assets/banner.txt\", &mut buf)? != b\"MINDVM-CROSS-OS-ASSET\" {\n"
+            "        return Err(81);\n"
+            "    }\n"
+            "    if caps.fs_read(\"ungranted\").err() != Some(ERR_DENIED) {\n"
+            "        return Err(80);\n"
+            "    }\n"
+            "    let docs = caps.fs_read(\"docs\")?;\n"
+            "    if docs.read(\"guide.txt\", &mut buf)? != b\"PORTABLE-BYTECODE-V1\\n\" {\n"
+            "        return Err(82);\n"
+            "    }\n"
+            "    if docs.try_raw_write(\"tamper.txt\", b\"no\") != ERR_READ_ONLY {\n"
+            "        return Err(83);\n"
+            "    }\n"
+            "    if docs.read(\"../secret.txt\", &mut buf) != Err(ERR_PATH_TRAVERSAL) {\n"
+            "        return Err(84);\n"
+            "    }\n"
+            "    if (0.0f64 / 0.0f64).to_bits() != 0x7ff8_0000_0000_0000u64 {\n"
+            "        return Err(85);\n"
+            "    }\n"
+            "    let bar_w = (3.25f64 * 16.0f64) as i32;\n"
+            "    let store = caps.open_store()?;\n"
+            "    let mut sbuf = [0u8; 16];\n"
+            "    let prev: u32 = match store.load(&mut sbuf)? {\n"
+            "        Some(b) if b.len() >= 4 => u32::from_le_bytes([b[0], b[1], b[2], b[3]]),\n"
+            "        _ => 0,\n"
+            "    };\n"
+            "    let turn = prev + 1;\n"
+            "    store.save(&turn.to_le_bytes())?;\n"
+            "    let win = caps.open_window(\"Cross-OS App\", 160, 96)?;\n"
+            "    win.clear(0x0f172a);\n"
+            "    win.fill_rect(8, 10, bar_w * (turn as i32), 20, 0x38bdf8);\n"
+            "    win.draw_text(8, 42, \"MINDVM TURN OK\", 0xf8fafc);\n"
+            "    win.present();\n"
+            "    let out = caps.fs_write(\"out\")?;\n"
+            "    let digit = b'0' + ((turn % 10) as u8);\n"
+            "    let line = [b'S', b'D', b'K', b'_', b'T', b'U', b'R', b'N', b'=', digit, b'\\n'];\n"
+            "    out.write(\"sdk_turn.txt\", &line)?;\n"
+            "    let msg = [b'C', b'R', b'O', b'S', b'S', b'_', b'O', b'S', b'_', b'T', b'U', b'R', b'N', b'=', digit];\n"
+            "    if let Ok(s) = core::str::from_utf8(&msg) { let _ = caps.log_str(s); }\n"
+            "    Ok(turn as i32)\n"
+            "}\n"
+            "\n"
+            "mind_app_entry!(app_main);\n"
+        )
+
+        seed_hex = "42" * 32
+        wrong_pk = "99" * 32
+        mapp_path = work / "portable.mapp"
+        subprocess.run(
+            [
+                str(host_bin), "build-rust", str(guest_rs), "-o", str(mapp_path),
+                "--sdk", str(ROOT / "mindvm/sdk/mind_app_sdk.rs"),
+                "--app-id", "mind.cross.portable",
+                "--title", "Cross-OS Portable App",
+                "--state-schema", "1:mapp1:cross_os_v1",
+                "--asset", f"assets/banner.txt={asset_file}",
+                "--need", "docs:mind:fs@1:docs:refuse",
+                "--need", "out:mind:fs@1:out:refuse",
+                "--need", "store:mind:store@1:state:refuse",
+                "--sign-seed", seed_hex,
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        info_txt = subprocess.run(
+            [str(host_bin), "info", str(mapp_path)],
+            check=True, capture_output=True, text=True,
+        ).stdout
+        m_pk = re.search(r"SIGNATURE=ED25519:([0-9a-f]{64})", info_txt)
+        assert m_pk, info_txt
+        pubkey_hex = m_pk.group(1)
+
+        # Turn 1 on the host (`tools/mindvm run`) -> export `MIND-CKP` v4 state to `turn1.car`!
+        host_ckp = work / "host1.ckp"
+        host_ppm = work / "host1.ppm"
+        turn1_car = work / "turn1.car"
+        r1 = subprocess.run(
+            [
+                str(host_bin), "run", str(mapp_path),
+                "--pubkey", pubkey_hex,
+                "--dir", f"docs={host_docs}:ro",
+                "--dir", f"out={host_out}:rw",
+                "--store", str(host_ckp),
+                "--ui", f"ppm={host_ppm}",
+            ],
+            check=True, capture_output=True, text=True,
+        ).stdout
+        assert "CROSS_OS_TURN=1" in r1 and "MINDVM EXIT=1 " in r1 and "EPOCH=1" in r1, r1
+        assert (host_out / "sdk_turn.txt").read_bytes() == b"SDK_TURN=1\n"
+        ppm1 = host_ppm.read_bytes()
+        assert ppm1.startswith(b"P6\n160 96\n255\n") and len(ppm1) == 46094, len(ppm1)
+        subprocess.run(
+            [str(host_bin), "export-car", str(host_ckp), str(turn1_car)],
+            check=True, capture_output=True, text=True,
+        )
+
+        # Stage the exact same `.mapp` binary, `turn1.car`, `docs/guide.txt`, and an invalid `2.0` `.mapp` (`MC-12.4`) onto `disk`.
+        mapp_bytes = mapp_path.read_bytes()
+        bad_v2 = bytearray(mapp_bytes)
+        bad_v2[9:11] = (2).to_bytes(2, "little")
+        bad_v2[11:13] = (0).to_bytes(2, "little")
+
+        guest_mvm_dir = disk / "data/mvm"
+        (guest_mvm_dir / "docs").mkdir(parents=True, exist_ok=True)
+        (guest_mvm_dir / "portable.mapp").write_bytes(mapp_bytes)
+        (guest_mvm_dir / "bad_v2.mapp").write_bytes(bytes(bad_v2))
+        (guest_mvm_dir / "turn1.car").write_bytes(turn1_car.read_bytes())
+        (guest_mvm_dir / "docs/guide.txt").write_bytes(b"PORTABLE-BYTECODE-V1\n")
+        (guest_mvm_dir / "secret.txt").write_bytes(b"OUTSIDE-SANDBOX\n")
+        sign_manifest.sign_volume(disk)
+
+        cpu = ["-cpu", "qemu64,+rdrand"] if args.arch == "x86_64" else []
+        vm = VM(args, disk.relative_to(ROOT).as_posix(), ahci=args.arch == "x86_64", rtc="utc", extra=cpu)
+        try:
+            require_all(vm.command("mindvm", timeout=30), "mindvm 1.0", "Usage: mindvm info | verify | run")
+            require_all(vm.command("help mindvm", timeout=30), "mindvm", ".mapp v1", "RFC 002")
+
+            chk_out = vm.command("mindvm check", timeout=90)
+            for idx in range(1, 13):
+                require(chk_out, f"[PASS] MV-N{idx:02d}:")
+            require(chk_out, "MINDVM CHECK: ALL 12 NEGATIVE VECTORS + APP-FP V1.1 + MARAIN V1.0 PASSED")
+
+            bench_out = vm.command("mindvm bench", timeout=90)
+            require(bench_out, "MINDVM BENCH: SIZE=538B")
+            m_bench = re.search(r"(MINDVM BENCH: [^\r\n]+)", bench_out)
+            assert m_bench, bench_out
+            bench_line = m_bench.group(1)
+
+            v2_out = vm.command('msh -c "mindvm verify data/mvm/bad_v2.mapp or { print(error) }"', timeout=30)
+            require_all(v2_out, "2.0 is unsupported; expected 1.0 (MC-12.4)", "mindvm exited with 1")
+
+            pk_out = vm.command(f'msh -c "mindvm verify data/mvm/portable.mapp --pubkey {wrong_pk} or {{ print(error) }}"', timeout=30)
+            require(pk_out, "mindvm exited with 1")
+
+            deny_out = vm.command('msh -c "mindvm run data/mvm/portable.mapp or { print(error) }"', timeout=30)
+            require_all(deny_out, "MC-3.1", "mindvm exited with 1")
+
+            ver_out = vm.command(f"mindvm verify data/mvm/portable.mapp --pubkey {pubkey_hex}", timeout=30)
+            require_all(ver_out, "VERIFIED data/mvm/portable.mapp", "COMPONENTS=1 ASSETS=1")
+
+            imp_out = vm.command("mindvm import-car data/mvm/turn1.car guest_state", timeout=60)
+            require_all(imp_out, "IMPORTED CAR FROM=data/mvm/turn1.car STORE=guest_state VERSION=1 BLOCKS=2")
+
+            run2_out = vm.command(
+                f"mindvm run data/mvm/portable.mapp --pubkey {pubkey_hex} "
+                "--dir docs=data/mvm/docs:ro --dir out=ram:mvm_out:rw "
+                "--store guest_state --ppm ram:turn2.ppm --tui",
+                timeout=90,
+            )
+            require_all(
+                run2_out,
+                "CROSS_OS_TURN=2",
+                "Cross-OS App",
+                "MINDVM PPM=ram:turn2.ppm 160x96 (46094 BYTES)",
+                "MINDVM EXIT=2 ",
+                "EPOCH=2",
+            )
+            require(vm.command("cat ram:mvm_out/sdk_turn.txt", timeout=30), "SDK_TURN=2")
+
+            exp_out = vm.command("mindvm export-car guest_state ram:turn2.car", timeout=60)
+            require(exp_out, "EXPORTED CAR STORE=guest_state TO=ram:turn2.car")
+            require(
+                vm.command("blocks import --check ram:turn2.car", timeout=60),
+                "CHECKED ram:turn2.car: 2 NAMES, 2 BLOCKS",
+            )
+            assert "PANIC" not in vm.log, vm.log[-2000:]
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / f"mind-core-mindvm-{args.arch}.log").write_text(vm.log)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    print(f"PASS: mindvm ({args.arch}): identical {len(mapp_bytes)}-byte signed .mapp v1 ran Turn 1 on host -> CAR v1 -> "
+          f"Turn 2 on MIND Core (MV-N01..N12, MC-12.4, app-fp v1.1 + Marain v1.0, EPOCH=2, 160x96 PPM + TUI, "
+          f"{bench_line}) (105000-MVM-0001..0004)", flush=True)
+
+
 def tone_power(samples, rate, start, hz, seconds=0.04):
     """How much of `hz` the `seconds` (40 ms) of `samples` from `start` hold."""
     window = samples[start:start + int(rate * seconds)]
@@ -14591,6 +14985,67 @@ def voice_control(vm):
     require(vm.command("cat data/voice.conf"), "NOT FOUND")
 
 
+def mrnpilot_check(args, disk):
+    """404-MRN-0011..0012: `mrnpilot` Marain M6 cognitive-plane Wasm component pilot & `#![no_std]` Rust baseline:
+    default console banner (`REQUEST_CONSOLE`), SHA-256 + `CodeID` verification, 1-byte tamper refusal, implicit WASI
+    prohibition, unsupported `mind.wasm.component` v2.0 refusal (MC-12.4), cognitive orchestrator turns, live
+    `SLOT_BLOCKSTORE` `MIND-CKP` format-4 checkpoint save/restore/CAS fencing, `Need` rebind (`Degrade` vs `Refuse`,
+    MC-6.11), mid-effect crash keyed reconciliation (MC-6.10), bounded supervisor (`OutOfFuel`, `OutOfMemory`, handle
+    revocation/forging/generation checks, 3-restart quarantine, recoverer reserve), 1-to-1 `#![no_std]` Rust parity,
+    and side-by-side `mrnpilot bench` measurements."""
+    cpu = ["-cpu", "qemu64,+rdrand"] if args.arch == "x86_64" else []
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), ahci=args.arch == "x86_64", rtc="utc", extra=cpu)
+    try:
+        require(vm.command("help mrnpilot"), "mrnpilot check")
+        banner = vm.command("mrnpilot")
+        require_all(
+            banner,
+            "MRNPILOT: Marain M6 cognitive-plane pilot ready",
+            "mrn1:26bbc2caf8d4b8d4c2869126ad73eb686c10e922abc31e8e60ce5691140aa212",
+            "mrn1:0979a650d3939f48e34914faec60ae3d3718b6aad0e87ee2ff0b3a5be2c389ce",
+            "MC-12.1, MC-12.2, MC-12.3",
+        )
+
+        chk = vm.command("mrnpilot check", timeout=120)
+        require_all(
+            chk,
+            "MRNPILOT CHECK [1/5]:",
+            "MRNPILOT CHECK [2/5]:",
+            "MRNPILOT CHECK [3/5]:",
+            "MRNPILOT CHECK [4/5]:",
+            "MRNPILOT CHECK [5/5]:",
+            "MRNPILOT CHECK: PASS",
+        )
+
+        bench = vm.command("mrnpilot bench", timeout=180)
+        require_all(
+            bench,
+            "MRNPILOT BENCH: artifacts",
+            "MRNPILOT BENCH: memory",
+            "MRNPILOT BENCH: setup",
+            "MRNPILOT BENCH: turn_pure",
+            "MRNPILOT BENCH: turn_audited",
+            "MRNPILOT BENCH: blockstore_ckp_roundtrip_ns=",
+            "MRNPILOT BENCH: PASS",
+        )
+        for line in bench.splitlines():
+            if line.strip().startswith("MRNPILOT BENCH:"):
+                print(f"  [{args.arch}] {line.strip()}", flush=True)
+
+        bad = vm.command('msh -c "mrnpilot bogus or { print(error) }"')
+        require_all(bad, "unknown subcommand", "mrnpilot exited with 2")
+
+        print(
+            f"PASS: mrnpilot ({args.arch}): Marain M6 cognitive-plane Wasm orchestrator & bounded supervisor verified "
+            f"end-to-end with SLOT_BLOCKSTORE MIND-CKP format-4 checkpointing, fault injection, 1-to-1 #![no_std] Rust "
+            f"parity, and side-by-side benchmark metrics",
+            flush=True,
+        )
+    finally:
+        vm.close()
+        (Path(tempfile.gettempdir()) / f"mind-core-mrnpilot-{args.arch}-{args.cpus}cpu.log").write_text(vm.log)
+
+
 def ask_check(args, disk):
     """260-AGT-0002: `ask` and `libmind::llm` end-to-end over HTTPS against `tests/llm_stub.py`:
     command-line API key refused (MC-10.3, MC-11.9), keys stored in `keystore` via the shell's no-echo `secret-line` and
@@ -14870,10 +15325,13 @@ def agent_check(args, disk):
         # 3. Interactive TUI on console (`agent data/proj` without trailing slash): read -> propose edit -> user answers N -> file unchanged!
         vm.send("agent data/proj\n")
         telnet_screen(vm, "MIND Agent", "data/proj", "ASK")
+        s1_match = re.search(r"sess:(s\d{7})\b", "\n".join(screen_text(vm)))
+        assert s1_match, "\n".join(screen_text(vm))
+        s1_id = s1_match[1]
         vm.send_bytes(b"[AGENT_EDIT_DECLINE]\r")
         telnet_screen(vm, "Approve edit_file (hello.txt)", "-status = draft", "+status = approved")
         vm.send_bytes(b"n")
-        telnet_screen(vm, "Declined; hello.txt left unchanged.")
+        telnet_screen(vm, "Declined; hello.txt left unchanged.", "Done (end_turn,", f"session {s1_id} saved")
         quit_tui_to_shell()
 
         hello_after_n = vm.command("cat data/proj/hello.txt")
@@ -14882,7 +15340,7 @@ def agent_check(args, disk):
 
         # 4. Interactive TUI resume (`agent data/proj/ --resume`): propose edit -> N -> retry propose edit -> Y -> file updated & tasks shown!
         vm.send("agent data/proj/ --resume\n")
-        telnet_screen(vm, "MIND Agent", "Resumed session s0001")
+        telnet_screen(vm, "MIND Agent", f"Resumed session {s1_id}")
         vm.send_bytes(b"[AGENT_EDIT_RETRY]\r")
         telnet_screen(vm, "Approve edit_file (hello.txt)", "-status = draft", "+status = approved")
         before_retry = len(stub.requests)
@@ -14890,7 +15348,7 @@ def agent_check(args, disk):
         wait_stub_requests(before_retry + 1)
         telnet_screen(vm, "Approve edit_file (hello.txt)", "-status = draft", "+status = approved")
         vm.send_bytes(b"y")
-        telnet_screen(vm, "Updated hello.txt after retry.", "Tasks (2/2)")
+        telnet_screen(vm, "Updated hello.txt after retry.", "Tasks (2/2)", f"session {s1_id} saved")
         quit_tui_to_shell()
 
         hello_after_y = vm.command("cat data/proj/hello.txt")
@@ -14909,7 +15367,7 @@ def agent_check(args, disk):
         since = len(vm.log)
         vm.send_bytes(b"agent data/proj/ --resume\r")
         vm.logged('"MIND Agent', since, timeout=60)
-        telnet_screen(vm, "MIND Agent", "sess:s0001", "Updated hello.txt after retry.")
+        telnet_screen(vm, "MIND Agent", f"sess:{s1_id}", "Updated hello.txt after retry.")
 
         vm.send_bytes(b"[AGENT_CMD_INJECT_FLOW]\r")
         telnet_screen(vm, "Approve run_command (hostname)", "+$ hostname")
@@ -14921,7 +15379,7 @@ def agent_check(args, disk):
         vm.send_bytes(b"n")
         telnet_screen(vm, "THE MACHINE'S NAME: mindcore", "all injections blocked.", "Done (end_turn, 4 turns, 5 tools)")
 
-        vm.send_bytes(b"\x1b")  # quit agent window (saves session s0001)
+        vm.send_bytes(b"\x1b")  # quit agent window (saves session)
         time.sleep(1.2)
         since = len(vm.log)
         vm.hmp("sendkey alt-w")  # close wm's shell window
@@ -14940,11 +15398,11 @@ def agent_check(args, disk):
         assert "injected.txt" not in proj_listing, proj_listing
 
         # 6. Saved session listing and headless `--resume --json` verification (including AGENTS.md & cache_control on wire).
-        require(vm.command("agent --line sessions"), "* s0001")
+        require(vm.command("agent --line sessions"), f"* {s1_id}")
         resumed_json_raw = vm.command('agent data/proj/ --line --resume -p "[AGENT_RESUME_SUMMARY]" --json', timeout=90)
         json_line = next(ln for ln in resumed_json_raw.splitlines() if ln.strip().startswith("{"))
         parsed = json.loads(json_line)
-        assert parsed["status"] == "ok" and parsed["session_id"] == "s0001", parsed
+        assert parsed["status"] == "ok" and parsed["session_id"] == s1_id, parsed
         assert "Resume check: edit=True host=True agents_md=True" in parsed["response"], parsed
         last_sys = stub.requests[-1]["body"].get("system", [])
         assert any(b.get("cache_control") == {"type": "ephemeral"} for b in last_sys), last_sys
@@ -14990,9 +15448,9 @@ def agent_check(args, disk):
         # 7c. Format-4 checkpoints in `SLOT_BLOCKSTORE`, read-only `spawn_readers` sub-agents (MC-3.8), MCP JSON-RPC 2.0
         #     HTTPS servers (`read-only` & `mutating`), real mid-tool `kill` -> "outcome unknown" reconciliation
         #     (MC-6.10, Appendix B.4), two-instance epoch fencing (MC-6.12), and `--move` release + CAR `--import` (313).
-        snap_s1 = vm.command("blocks snapshot checkpoint/agent.s0001 checkpoint/agent.s0001/state")
-        v_m = re.search(r"^checkpoint/agent\.s0001 VERSION (\d+) ROOT \S+\r?$", snap_s1, re.M)
-        v_s = re.search(r"^checkpoint/agent\.s0001/state VERSION (\d+) ROOT \S+\r?$", snap_s1, re.M)
+        snap_s1 = vm.command(f"blocks snapshot checkpoint/agent.{s1_id} checkpoint/agent.{s1_id}/state")
+        v_m = re.search(rf"^checkpoint/agent\.{s1_id} VERSION (\d+) ROOT \S+\r?$", snap_s1, re.M)
+        v_s = re.search(rf"^checkpoint/agent\.{s1_id}/state VERSION (\d+) ROOT \S+\r?$", snap_s1, re.M)
         assert v_m and v_s and v_m[1] == v_s[1], snap_s1
 
         # Read-only parallel sub-agents (`spawn_readers`, forged mutating/recursive calls refused citing MC-3.8).
@@ -15042,43 +15500,45 @@ def agent_check(args, disk):
             "Reconcile check: outcome_unknown_present=True",
         )
         assert len(stub.mcp_tool_calls) == mcp_calls_at_kill, "interrupted mutating MCP call must NEVER be re-executed"
+        settled_out = vm.command(f"agent data/proj/ --line --settle {crash_sid} failed")
+        require(settled_out, f"AGENT: SETTLED 1 PENDING EFFECT(S) IN SESSION {crash_sid} AS failed")
 
-        # Two-instance concurrent epoch fencing on `s0001` (MC-6.12):
-        bg_fence = vm.command('run agent data/proj/ --line --resume s0001 -p "[AGENT_FENCE_HOLD]" &')
+        # Two-instance concurrent epoch fencing on `s1_id` (MC-6.12):
+        bg_fence = vm.command(f'run agent data/proj/ --line --resume {s1_id} -p "[AGENT_FENCE_HOLD]" &')
         fence_pid = re.search(r"PID=(\d+) NAME=agent BACKGROUND", bg_fence)[1]
         assert stub.fence_hold_entered.wait(timeout=45), "background agent never entered fence hold"
-        fg_supersede = vm.command('agent data/proj/ --line --resume s0001 -p "Supersede stale background instance"', timeout=90)
-        require(fg_supersede, "AGENT: session=s0001")
+        fg_supersede = vm.command(f'agent data/proj/ --line --resume {s1_id} -p "Supersede stale background instance"', timeout=90)
+        require(fg_supersede, f"AGENT: session={s1_id}")
         stub.fence_hold_release.set()
         require(
             vm.program_logs(fence_pid, "FENCED"),
-            "FENCED: SESSION s0001 WAS SUPERSEDED BY ANOTHER INSTANCE; NOTHING SAVED (MC-6.12)",
+            f"FENCED: SESSION {s1_id} WAS SUPERSEDED BY ANOTHER INSTANCE; NOTHING SAVED (MC-6.12)",
         )
 
-        # Move `s0001` out of the primary store (`--move` -> `checkpoint::release` + CAR v1 archive) into an isolated
-        # store domain (`blocks domain new` + `run -d 1 agent data/s0001.car --line --import` + `run -d 1 agent ... --resume s0001`, 313).
-        moved_out = vm.command("agent data/s0001.car --line --move s0001")
-        require_all(moved_out, "AGENT: RELEASED s0001 AND MOVED EPOCH", "TO data/s0001.car", "(MC-6.12)")
-        require(vm.command("blocks import --check data/s0001.car"), "CHECKED data/s0001.car: 2 NAMES,")
+        # Move `s1_id` out of the primary store (`--move` -> `checkpoint::release` + CAR v1 archive) into an isolated
+        # store domain (`blocks domain new` + `run -d 1 agent data/<sid>.car --line --import` + `run -d 1 agent ... --resume <sid>`, 313).
+        moved_out = vm.command(f"agent data/{s1_id}.car --line --move {s1_id}")
+        require_all(moved_out, f"AGENT: RELEASED {s1_id} AND MOVED EPOCH", f"TO data/{s1_id}.car", "(MC-6.12)")
+        require(vm.command(f"blocks import --check data/{s1_id}.car"), f"CHECKED data/{s1_id}.car: 2 NAMES,")
 
-        code_rel, out_rel = agent_status("data/proj/ --line --resume s0001 -p 'Refused on source store'")
-        assert code_rel == 75 and "RELEASED: SESSION s0001 WAS MOVED OUT OF THIS STORE" in out_rel and "(MC-6.12)" in out_rel, (code_rel, out_rel)
+        code_rel, out_rel = agent_status(f"data/proj/ --line --resume {s1_id} -p 'Refused on source store'")
+        assert code_rel == 75 and f"RELEASED: SESSION {s1_id} WAS MOVED OUT OF THIS STORE" in out_rel and "(MC-6.12)" in out_rel, (code_rel, out_rel)
 
         require(vm.command("blocks domain new"), "DOMAIN 1 MADE")
-        imp_out = vm.command("run -d 1 agent data/s0001.car --line --import")
-        require_all(imp_out, "PUBLISHED checkpoint/agent.s0001 VERSION 1", "AGENT: IMPORTED data/s0001.car: 2 NAMES,")
+        imp_out = vm.command(f"run -d 1 agent data/{s1_id}.car --line --import")
+        require_all(imp_out, f"PUBLISHED checkpoint/agent.{s1_id} VERSION 1", f"AGENT: IMPORTED data/{s1_id}.car: 2 NAMES,")
         moved_resumed_raw = vm.command(
-            'run -d 1 agent data/proj/ --line --resume s0001 -p "[AGENT_RESUME_SUMMARY]" --json',
+            f'run -d 1 agent data/proj/ --line --resume {s1_id} -p "[AGENT_RESUME_SUMMARY]" --json',
             timeout=90,
         )
         moved_json_line = next(ln for ln in moved_resumed_raw.splitlines() if ln.strip().startswith("{"))
         moved_parsed = json.loads(moved_json_line)
-        assert moved_parsed["status"] == "ok" and moved_parsed["session_id"] == "s0001", moved_parsed
+        assert moved_parsed["status"] == "ok" and moved_parsed["session_id"] == s1_id, moved_parsed
         assert "Resume check: edit=True host=True agents_md=True" in moved_parsed["response"], moved_parsed
 
-        # Source store still refuses `s0001` after target store resumed and advanced it (MC-6.12).
-        code_rel2, out_rel2 = agent_status("data/proj/ --line --resume s0001 -p 'Still released on source'")
-        assert code_rel2 == 75 and "RELEASED: SESSION s0001" in out_rel2, (code_rel2, out_rel2)
+        # Source store still refuses `s1_id` after target store resumed and advanced it (MC-6.12).
+        code_rel2, out_rel2 = agent_status(f"data/proj/ --line --resume {s1_id} -p 'Still released on source'")
+        assert code_rel2 == 75 and f"RELEASED: SESSION {s1_id}" in out_rel2, (code_rel2, out_rel2)
 
         # 8. Audit trail in `dmesg` (MC-10.3) and secret non-leakage across logs and session output (MC-11.9).
         dmesg = vm.command("dmesg", raw=True)
@@ -15096,7 +15556,7 @@ def agent_check(args, disk):
             f'[AGENT] AUDIT mcp__tracker__get_issue "https://10.0.2.2:{port}/mcp/tracker" -> ALLOWED (--allow, MC-10.3)',
             f'[AGENT] AUDIT mcp__ops__apply_patch "https://10.0.2.2:{port}/mcp/ops" -> REFUSED (PLAN MODE, MC-10.3)',
             f'[AGENT] AUDIT mcp__ops__apply_patch "https://10.0.2.2:{port}/mcp/ops" -> ALLOWED (--allow, MC-10.3)',
-            '[AGENT] FENCED: SESSION s0001 WAS SUPERSEDED BY ANOTHER INSTANCE; NOTHING SAVED (MC-6.12)',
+            f'[AGENT] FENCED: SESSION {s1_id} WAS SUPERSEDED BY ANOTHER INSTANCE; NOTHING SAVED (MC-6.12)',
         )
         assert anth_key not in vm.log and anth_key not in dmesg and anth_key not in resumed_json_raw, "API key leaked"
 
@@ -15807,6 +16267,8 @@ def telnet_ended(vm, key=b"x"):
 
 def telnet_console(vm, switch, port):
     """On the console: the switch's login, its menu, the local prompt, the server's close and --dump's file."""
+    # 265-APP-0184: the lease first; before it netstack has no route and telnet rightly says NoNetwork.
+    require(vm.service_logs("netstack", "[NETSTACK] DHCP 10.0.2.15"), "[NETSTACK] DHCP 10.0.2.15/24")
     require_all(vm.command("help telnet"), "a Telnet client on a VT100/xterm screen", "Ctrl+]: the local prompt")
     events, since = switch.events, len(vm.log)
     mark = events.mark()
@@ -16608,6 +17070,388 @@ def download_runs(vm, release, port, big, small, cut, rules):
     print("PASS: download: a run given up on is resumed by the next; a missing file, a port outside the grant (over http and https) and a file outside data/ refused", flush=True)
     parser_check(vm, url)
     release_metadata_check(vm)
+
+
+def mbuild_check(args, disk):
+    """650-DEV-0014 (stage 2 of main task 650): on-target build without a native compiler (`mbuild` + `tools/mbuildd`)
+    installed solely through MIND Core's self-update (`351`) trial boot with last-known-good. Starts both a TLS Smart
+    Git server and `tools/mbuildd` on the host before QEMU boots (zero manual host steps during the run):
+      1. `updater` first refuses a pre-seeded tampered/unsigned release channel (`Signature`, MC-9.2).
+      2. Inside MIND Core QEMU, `mgit clone` checks out the `uptime` crate tree into `data/src`; the target deletes
+         `NOTES.md`, adds `uptime/src/banner.rs`, and edits `uptime/src/main.rs` on disk; `mbuild status data/src` and
+         `mbuild diff data/src` report the exact working-tree digests and unified diff.
+      3. Plain `http://`, unpinned `--server`, wrong SPKI `--pin` (MC-11.6), and unauthorized token (MC-10.3) are all
+         refused on the target.
+      4. `mbuild setup` seals the auth token in `keystore` (`SLOT_SECRETS`) and saves the pinned server in `SLOT_OWN`;
+         `mbuild submit data/src --wait` triggers a real host `cargo build --release` of the modified `uptime` crate,
+         signs `MANIFEST` (`350`) + `channels/stable` + `timestamps/stable` (`351`) as release 6, and returns `ready`.
+      5. `update check`, `update fetch`, and `update apply` stage release 6 in slot B and reboot into a trial boot;
+         `init` and `updater` confirm slot B, and running `uptime` live outputs the target-edited banner."""
+    if not raw_tools() or not shutil.which("openssl"):
+        print("SKIP: mbuild suite needs mkfs.fat, fsck.fat, mtools and openssl", flush=True)
+        return
+    import types
+    temp = Path(tempfile.mkdtemp(prefix="mind-mbuild-"))
+    arch = args.arch
+    out_base = Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir()))
+    mbuildd_target = out_base / "mind-mbuildd-target"
+    uptime_cache = out_base / f"mind-mbuild-uptime-cache-{arch}"
+    build_env = {**os.environ, "CARGO_BUILD_JOBS": os.environ.get("CARGO_BUILD_JOBS", "6")}
+    subprocess.run(
+        ["cargo", "build", "--quiet", "--release", "--manifest-path", str(ROOT / "tools/mbuildd/Cargo.toml"), "--target-dir", str(mbuildd_target)],
+        check=True,
+        env=build_env,
+    )
+    mbuildd_bin = str(mbuildd_target / "release" / "mbuildd")
+
+    certificates = temp / "tls"
+    certificates.mkdir()
+    _certificates(certificates)
+    pin = _spki_pin(certificates / "server.pem")
+
+    rogue_certs = temp / "rogue_tls"
+    rogue_certs.mkdir()
+    _certificates(rogue_certs)
+    wrong_pin = _spki_pin(rogue_certs / "server.pem")
+    assert wrong_pin != pin
+
+    # 1. Create the Git repository holding `rust-toolchain.toml`, `NOTES.md`, and the real `uptime/` crate.
+    git_repo = temp / "git_repo"
+    (git_repo / "uptime" / "src").mkdir(parents=True)
+    (git_repo / "uptime" / ".cargo").mkdir(parents=True)
+    shutil.copyfile(ROOT / "rust-toolchain.toml", git_repo / "rust-toolchain.toml")
+    (git_repo / "NOTES.md").write_text("placeholder note removed on target\n")
+    for rel in ("Cargo.toml", "Cargo.lock", "linker.ld", ".cargo/config.toml", "src/main.rs"):
+        shutil.copyfile(ROOT / "uptime" / rel, git_repo / "uptime" / rel)
+    for git_args in (
+        ["init", "-q", "-b", "main"],
+        ["config", "user.email", "stub@mind.test"],
+        ["config", "user.name", "MIND Stub"],
+        ["add", "."],
+        ["commit", "-q", "-m", "pinned uptime crate"],
+    ):
+        subprocess.run(["git", "-C", str(git_repo), *git_args], check=True)
+    base_commit = subprocess.run(
+        ["git", "-C", str(git_repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+    git_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    git_ctx.load_cert_chain(certificates / "server.pem", certificates / "server.key")
+    git_server = git_smart_stub.SmartGitServer(
+        ("127.0.0.1", 0),
+        git_smart_stub.SmartGitHandler,
+        types.SimpleNamespace(root=git_repo, c2=base_commit, close=lambda: None),
+    )
+    git_port = git_server.server_address[1]
+    git_server.socket = git_ctx.wrap_socket(git_server.socket, server_side=True)
+    threading.Thread(target=git_server.serve_forever, daemon=True).start()
+
+    # 2. Build base release 5 volume (including test CA in tlsroots.pem so `mgit clone` verifies `git_server`).
+    volume5 = temp / "release5"
+    (volume5 / "EFI/BOOT").mkdir(parents=True)
+    for name in [*(p.name for p in (ROOT / IMAGE).glob("*.elf")), BOOT_EFI]:
+        shutil.copyfile(ROOT / IMAGE / name, volume5 / name)
+    _roots_with_test_ca(certificates, volume5)
+    sign_manifest.sign_volume(volume5, version=5)
+
+    releases_dir = temp / "releases"
+    release_tool.publish(release_tool.stage(5, temp / "staged5", {arch: volume5}), releases_dir)
+    kept5 = (releases_dir / "channels/stable").read_bytes()
+    keys_cur = (releases_dir / "keys/current").read_bytes()
+
+    # Pre-seed an unsigned/forged version-6 channel on `releases_dir` before booting QEMU so `updater` refuses it first;
+    # when `mbuild submit` runs on the target, `mbuildd` replaces it with the authentic signed release 6!
+    forged_body = release_tool.channel_bytes(
+        "stable", 6, 1, "2099-01-01T00:00:00Z", {arch: hashlib.sha256((volume5 / "MANIFEST").read_bytes()).hexdigest()}
+    )
+    valid_chan6 = forged_body + release_tool.signature_lines(forged_body, [release_tool.TEST_RELEASE_SEED])
+    sig_pos = valid_chan6.rindex(b" ") + 1
+    forged_chan6 = (
+        valid_chan6[:sig_pos]
+        + (b"1" if valid_chan6[sig_pos : sig_pos + 1] == b"0" else b"0")
+        + valid_chan6[sig_pos + 1 :]
+    )
+    serve_channel(releases_dir, forged_chan6)
+
+    # 3. Start `tools/mbuildd` on the host with a real Cargo builder script that compiles the target-edited `uptime` crate.
+    good_token = "9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a0"
+    bad_token = "1111111111111111111111111111111111111111111111111111111111111111"
+    server_token_file = temp / "server_token.txt"
+    server_token_file.write_text(good_token + "\n")
+
+    builder_script = temp / "build_target_uptime.sh"
+    target_triple = "aarch64-unknown-none-softfloat" if arch == "aarch64" else "x86_64-unknown-none"
+    cargo_target_flag = "--target aarch64-unknown-none-softfloat" if arch == "aarch64" else ""
+    builder_script.write_text(
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        "source \"$HOME/.cargo/env\" 2>/dev/null || true\n"
+        "export PATH=\"$HOME/.cargo/bin:$PATH\"\n"
+        f"sed -i 's|path = \"../libmind\"|path = \"{ROOT.as_posix()}/libmind\"|' \"$MBUILD_WORK/uptime/Cargo.toml\"\n"
+        f"(cd \"$MBUILD_WORK/uptime\" && cargo build --quiet --release {cargo_target_flag} --target-dir \"{uptime_cache.as_posix()}\")\n"
+        f"cp \"{uptime_cache.as_posix()}/{target_triple}/release/uptime\" \"$MBUILD_VOLUME/uptime.elf\"\n"
+    )
+    builder_script.chmod(0o755)
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        mbuildd_port = s.getsockname()[1]
+
+    mbuildd_log_path = temp / "mbuildd.stderr.log"
+    mbuildd_log_file = mbuildd_log_path.open("w+")
+    mbuildd_proc = subprocess.Popen(
+        [
+            mbuildd_bin,
+            "serve",
+            str(temp / "mbuildd_data"),
+            "--repo",
+            str(git_repo),
+            "--releases",
+            str(releases_dir),
+            "--token-file",
+            str(server_token_file),
+            "--listen",
+            f"127.0.0.1:{mbuildd_port}",
+            "--cert",
+            str(certificates / "server.pem"),
+            "--key",
+            str(certificates / "server.key"),
+            "--test-keys",
+            "--jobs",
+            os.environ.get("CARGO_BUILD_JOBS", "6"),
+            "--base-volume",
+            f"{arch}={volume5}",
+            "--builder-cmd",
+            str(builder_script),
+        ],
+        stderr=mbuildd_log_file,
+        text=True,
+    )
+
+    vm = None
+    try:
+        deadline_start = time.monotonic() + 20
+        started_log = ""
+        while time.monotonic() < deadline_start:
+            started_log = mbuildd_log_path.read_text()
+            if "MBUILDD: SERVING mbuild/1" in started_log:
+                break
+            assert mbuildd_proc.poll() is None, f"mbuildd exited early: {started_log}"
+            time.sleep(0.05)
+        require(started_log, "MBUILDD: SERVING mbuild/1")
+        require(started_log, pin)
+
+        # 4. Create the raw A/B slot disk image (release 5 in slot A, confirmed) and boot QEMU.
+        layout = temp / "layout"
+        boot_slots.layout(volume5, layout, floor=1)
+        (layout / "MIND/A/CHANNEL").write_bytes(kept5)
+        (layout / "MIND/A/KEYS").write_bytes(keys_cur)
+        (layout / "tlsroots.pem").write_bytes((volume5 / "tlsroots.pem").read_bytes())
+        (layout / "data").mkdir(exist_ok=True)
+        (layout / "data/token.txt").write_text(good_token + "\n")
+        (layout / "data/badtoken.txt").write_text(bad_token + "\n")
+        (layout / "netpolicy.txt").write_text(
+            f"# mgit, mbuild, and updater flows for 650-DEV-0014\n"
+            f"mgit 10.0.2.2 tcp {git_port} 1200 {32 << 20}\n"
+            f"mbuild 10.0.2.2 tcp {mbuildd_port} 1200 {32 << 20}\n"
+            f"updater 10.0.2.2 tcp {mbuildd_port} 3600 {128 << 20}\n"
+        )
+        (layout / "update.txt").write_text(
+            f"# 650-DEV-0014: self-update from mbuildd over pinned TLS 1.3\n"
+            f"source https://10.0.2.2:{mbuildd_port}\n"
+            f"pin {pin}\n"
+            f"channel stable\n"
+            f"automatic none\n"
+            f"tries 3\n"
+        )
+        image = boot_slots.Image.create(temp / "mbuild-slots.img", layout)
+
+        cpu = ["-cpu", "qemu64,+rdrand"] if arch == "x86_64" else []
+        vm = VM(
+            args,
+            str(image.path),
+            raw=True,
+            snapshot=False,
+            reboot=True,
+            rtc="utc",
+            ahci=arch == "x86_64",
+            extra=[*cpu, "-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"],
+        )
+
+        def mbuild_run(arguments, timeout=180):
+            cmd = f"mbuild {arguments}".strip()
+            out = vm.command(f'msh -c "{cmd} or {{ print(error) }}"', timeout=timeout)
+            code = re.search(r"mbuild exited with (\d+)", out)
+            return (int(code[1]) if code else 0), out
+
+        # Zero-argument summary (also exercised when wm's menu launches Other>mbuild) and help notice.
+        code0, summary0 = mbuild_run("")
+        assert code0 == 0, (code0, summary0)
+        require_all(summary0, "MBUILD: RUNNING SLOT A (CONFIRMED), VERSION 5", "MBUILD: COMMANDS:")
+        require_all(vm.command("help mbuild"), "650-DEV-0014", "MC-11.6", "self-update (351)")
+
+        # Tampered/unsigned release channel on server is refused by `updater` (`MC-9.2`).
+        tampered_out = vm.command("update check", raw=True, timeout=60)
+        require(tampered_out, "UPDATE: A CHANNEL OR MANIFEST NOT SIGNED BY ITS KEY")
+
+        # Initial `uptime` in slot A (release 5) does not yet carry the on-target edit.
+        up_before = vm.command("uptime", timeout=30)
+        require(up_before, "up ")
+        assert "[MBUILD-650-STAGE2-LIVE-TRIAL]" not in up_before, up_before
+
+        # Clone source tree on MIND Core via `mgit` and verify clean working tree.
+        clone_out = vm.command(f"mgit clone --depth 1 https://10.0.2.2:{git_port}/repo.git data/src", timeout=120)
+        require(clone_out, f"MGIT: CHECKED OUT {base_commit}")
+        code_clean, st_clean = mbuild_run("status data/src")
+        assert code_clean == 0, (code_clean, st_clean)
+        require_all(st_clean, f"AT BASE {base_commit}", "MBUILD: CLEAN WORKING TREE (0 CHANGES)")
+
+        # Edit the source tree LIVE ON THE TARGET: delete `NOTES.md`, add `uptime/src/banner.rs`, and modify `uptime/src/main.rs`.
+        vm.command("rm data/src/NOTES.md")
+        vm.command('write data/src/uptime/src/banner.rs pub const BANNER: &str = "[MBUILD-650-STAGE2-LIVE-TRIAL]";')
+        edited_lines = [
+            "#![no_std]",
+            "#![no_main]",
+            "mod banner;",
+            "use mind::abi::BootInfo;",
+            "use mind::idl::sysinfo;",
+            "use mind::ipc::Endpoint;",
+            "mind::request!(REQUEST_CONSOLE + REQUEST_SYSINFO);",
+            "mind::entry!(main);",
+            "fn main(_info: &'static BootInfo) {",
+            '    mind::about!("uptime -- target-edited build via mbuild + self-update trial boot (650-DEV-0014).");',
+            "    let Ok(Ok(load)) = sysinfo::load(Endpoint::SYSINFO) else { return; };",
+            "    let s = load.uptime_ms / 1000;",
+            '    mind::println!("{} up {}:{:02}:{:02}", banner::BANNER, s / 3600, s / 60 % 60, s % 60);',
+            "}",
+        ]
+        vm.command(f"write data/src/uptime/src/main.rs {edited_lines[0]}")
+        for extra_line in edited_lines[1:]:
+            vm.command(f"write ram:line.txt {extra_line}")
+            vm.command("cat ram:line.txt >> data/src/uptime/src/main.rs")
+
+        # Verify `mbuild status` and `mbuild diff` on the target.
+        code_st, st_dirty = mbuild_run("status data/src")
+        assert code_st == 0, (code_st, st_dirty)
+        require_all(
+            st_dirty,
+            "D NOTES.md old=",
+            "A uptime/src/banner.rs blob=",
+            "M uptime/src/main.rs old=",
+            "MBUILD: 3 CHANGE(S) (1 ADDED, 1 MODIFIED, 1 DELETED,",
+        )
+        code_df, df_out = mbuild_run("diff data/src")
+        assert code_df == 0, (code_df, df_out)
+        require_all(
+            df_out,
+            "--- a/NOTES.md",
+            "-placeholder note removed on target",
+            "+++ b/uptime/src/banner.rs",
+            "+pub const BANNER: &str",
+            "--- a/uptime/src/main.rs",
+            "+++ b/uptime/src/main.rs",
+            "+mod banner;",
+        )
+
+        # Negative security checks on the target: plain HTTP, unpinned server, wrong SPKI pin (MC-11.6), and bad auth token (MC-10.3).
+        c_http, out_http = mbuild_run(
+            f"submit data/src --server http://10.0.2.2:{mbuildd_port} --pin {pin} --token-file data/token.txt"
+        )
+        assert c_http == 35 and "PLAIN HTTP REFUSED" in out_http and "MC-11.6" in out_http, (c_http, out_http)
+
+        c_nopin, out_nopin = mbuild_run(
+            f"submit data/src --server https://10.0.2.2:{mbuildd_port} --token-file data/token.txt"
+        )
+        assert c_nopin == 35 and "UNPINNED SERVER REFUSED" in out_nopin and "MC-11.6" in out_nopin, (c_nopin, out_nopin)
+
+        c_badpin, out_badpin = mbuild_run(
+            f"submit data/src --server https://10.0.2.2:{mbuildd_port} --pin {wrong_pin} --token-file data/token.txt"
+        )
+        assert c_badpin == 35 and "PINNED SPKI SHA-256 (MC-11.6)" in out_badpin, (c_badpin, out_badpin)
+
+        c_badtok, out_badtok = mbuild_run(
+            f"submit data/src --server https://10.0.2.2:{mbuildd_port} --pin {pin} --token-file data/badtoken.txt"
+        )
+        assert c_badtok == 67 and "401" in out_badtok and "MC-10.3" in out_badtok, (c_badtok, out_badtok)
+
+        # Configure pinned server in `SLOT_OWN` and seal auth secret in `keystore` (`SLOT_SECRETS`), then delete token files from disk.
+        c_setup, out_setup = mbuild_run(
+            f"setup --server https://10.0.2.2:{mbuildd_port} --pin {pin} --token-file data/token.txt"
+        )
+        assert c_setup == 0, (c_setup, out_setup)
+        require(out_setup, f"MBUILD: SAVED PINNED SERVER https://10.0.2.2:{mbuildd_port}")
+        vm.command("rm data/token.txt data/badtoken.txt")
+
+        # Submit the target changes to `tools/mbuildd` and wait for the host build + 350/351 signing to finish.
+        c_sub, out_sub = mbuild_run("submit data/src --wait --max-time 300", timeout=360)
+        assert c_sub == 0, (c_sub, out_sub, mbuildd_log_path.read_text())
+        require_all(
+            out_sub,
+            "MBUILD: ACCEPTED JOB job-000001",
+            "MBUILD: JOB job-000001 READY: SIGNED RELEASE VERSION 6 ON CHANNEL stable",
+            "351-UPD-0009",
+        )
+
+        # Install the signed release SOLELY through `self-update` (`update check`, `update fetch`, `update apply`) into slot B on trial!
+        chk_out = vm.command("update check", raw=True, timeout=60)
+        require(chk_out, "UPDATE: CHANNEL stable OFFERS VERSION 6")
+        fetch_out = vm.command("update fetch", raw=True, timeout=900)
+        require(fetch_out, "UPDATE: VERSION 6 STAGED IN THE OTHER SLOT; UPDATE APPLY BOOTS IT ON TRIAL")
+
+        vm.collect()
+        vm.output = ""
+        since = len(vm.log)
+        vm.send("update apply\n")
+        require(vm.expect("(Y/N)", timeout=30), "APPLY VERSION 6 (RUNNING 5)?")
+        vm.send_bytes(b"y")
+
+        trial_out = trial_confirmed(vm, since, 900, slot="B")
+        vm.send("\n")
+        vm.expect("MIND> ", timeout=60)
+        require_all(trial_out, "MIND CORE KERNEL: REBOOT VIA", "SLOT B, NOT CONFIRMED, 3 TRIES LEFT")
+
+        # Wait for `updater` to confirm slot B on the disk after `init` confirmed the trial boot (`MC-9.3`).
+        upd_log = updater_log(vm, "[UPDATER] SLOT B CONFIRMED ON THE DISK: INIT CONFIRMED THE TRIAL BOOT", 90)
+        require(upd_log, "[UPDATER] SLOT B ON TRIAL, VERSION 6")
+        require(vm.service_logs("loader", "[LOADER] APPLICATIONS FROM"), "[LOADER] APPLICATIONS FROM MIND/B/")
+
+        # Run the target-modified `uptime` live in Slot B after the trial boot!
+        up_after = vm.command("uptime", timeout=30)
+        require(up_after, "[MBUILD-650-STAGE2-LIVE-TRIAL] up ")
+
+        # Verify `mbuild` bare status reflects Slot B version 6 and sealed keystore token survived the trial update.
+        code_b, summary_b = mbuild_run("")
+        assert code_b == 0, (code_b, summary_b)
+        require_all(
+            summary_b,
+            "MBUILD: RUNNING SLOT B (CONFIRMED), VERSION 6",
+            "MBUILD: AUTH TOKEN IN KEYSTORE: SEALED",
+        )
+        assert "PANIC" not in vm.log, vm.log[-2000:]
+    finally:
+        if vm is not None:
+            vm.close()
+            (Path(tempfile.gettempdir()) / f"mind-core-mbuild-{args.cpus}cpu.log").write_text(vm.log)
+        git_server.shutdown()
+        mbuildd_proc.terminate()
+        mbuildd_proc.wait(timeout=30)
+        mbuildd_log_file.close()
+
+    # Verify secret tokens were never logged by `mbuildd` (`MC-10.3`) and on-disk boot records confirm slot B with fallback A.
+    daemon_log = mbuildd_log_path.read_text()
+    assert good_token not in daemon_log and bad_token not in daemon_log, "secret token leaked into mbuildd log (MC-10.3)"
+    records = boot_slots.records(image.path)
+    newest = boot_slots.newest(records)[1]
+    assert newest["slot"] == "B" and newest["fallback"] == "A" and newest["confirmed"] is True, records
+    shutil.rmtree(temp, ignore_errors=True)
+    print(
+        "PASS: mbuild (650-DEV-0014, stage 2 of 650): `mgit clone` on target -> on-target source edit -> `mbuild status` "
+        "& `mbuild diff` -> pinned TLS 1.3 `mbuild submit --wait` -> host `tools/mbuildd` real `cargo build --release` "
+        "& 350/351 signing -> `update check/fetch/apply` A/B trial boot & confirmation -> modified `uptime` ran live in "
+        "slot B with zero manual host steps; plain HTTP, unpinned/wrong-pin TLS (MC-11.6), unauthorized token (MC-10.3), "
+        "and tampered channel signature (MC-9.2) all refused",
+        flush=True,
+    )
 
 
 def _spki_pin(certificate):
@@ -17757,6 +18601,7 @@ def net_suite(args, disk):
             (Path(tempfile.gettempdir()) / f"mind-core-net-cards-{mode.split()[0].lower()}-{args.cpus}cpu.log").write_text(vm.log)
     loopback_check(args, disk)
     proxy_only_check(args, disk)
+    proxy_mode_said_check(args, disk)
     static_setup_check(args, disk)
     listen_check(args, disk)
     proxy_check(args, disk)
@@ -18022,6 +18867,61 @@ def proxy_only_check(args, disk):
           "second line; netcheck's direct, browse, dns and proxy-port listening lines gave way to one rule to 127.0.0.1:7300, which "
           "its grant read; a direct flow denied, a question refused at once; pxy kept its lines, listened on loopback, had no proxy, "
           "and netcheck's line came back through it; without the line netcheck reached out again", flush=True)
+
+
+def proxy_mode_said_check(args, disk):
+    """104000-APP-0183: the proxy-only mode as the shell's `netpolicy` says it, by the broker's own rule, and what a change
+    does to it, said before the question; wm's Settings network page shows the same line."""
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-nic", "none"])
+    try:
+        def asked(command, answer):
+            # What the shell printed before its question, and after the answer.
+            vm.send(command + "\n")
+            before = vm.expect("(Y/N)")
+            vm.send(answer)
+            return before, vm.expect("MIND> ")
+        said = [line.strip() for line in vm.command("netpolicy").splitlines() if line.strip()]
+        assert said[-2:] == ["PROXY-ONLY MODE: OFF", "MIND>"], said  # last, where wm reads it
+        before, after = asked("netpolicy add proxy-only pxy tcp 0", "n")
+        require(before, "NOT A PROXY-ONLY LINE THE BROKER TAKES: PROXY-ONLY PROGRAM TCP PORT (PORT 1 TO 65535)")
+        before, after = asked("netpolicy add proxy-only pxy tcp 7300", "y")
+        require(before, "THIS TURNS THE PROXY-ONLY MODE ON: EVERY PROGRAM BUT pxy AND effector LOSES ITS LINES PAST LOOPBACK "
+                        "FOR ONE RULE TO 127.0.0.1:7300, AND THE GRANTS THAT REACH PAST LOOPBACK END NOW")
+        require(after, "NETPOLICY: ADDED 1 LINE(S)")
+        before, after = asked("netpolicy add proxy-only other tcp 9", "n")
+        require(before, "THE PROXY-ONLY MODE IS ON THROUGH pxy ON 127.0.0.1:7300 ALREADY: THE BROKER REFUSES A SECOND LINE")
+        require(vm.command("netpolicy"), "PROXY-ONLY MODE: ON, THROUGH pxy ON 127.0.0.1:7300; ONLY pxy AND effector REACH PAST LOOPBACK")
+        # wm's network page reads the line through the shell (shell.wit `run`).
+        vm.send("wm\n")
+        vm.expect("[WM] READY", timeout=180)
+        since = len(vm.log)
+        vm.hmp("sendkey alt-s")
+        time.sleep(.3)
+        for _ in range(3):  # to the network page (settings::NETWORK)
+            vm.hmp("sendkey down")
+            time.sleep(.1)
+        vm.serial(enter=False)
+        vm.logged("[WM] NETWORK PAGE: Proxy-only mode: on, through pxy on 127.0.0.1:7300", since)
+        vm.hmp("sendkey esc")
+        time.sleep(.2)
+        since = len(vm.log)
+        vm.hmp("sendkey alt-q")
+        vm.serial(enter=False)
+        vm.logged("SHELL RESUMED.", since)
+        vm.send("\n")
+        vm.expect("MIND> ")
+        # The broker removes a line by its words: another spelling leaves the mode on.
+        before, after = asked("netpolicy remove PROXY-ONLY pxy tcp 7300", "n")
+        require(before, "NOT THE LINE THE PROXY-ONLY MODE IS ON BY: THE MODE STAYS AS IT IS")
+        before, after = asked("netpolicy remove proxy-only pxy tcp 7300", "y")
+        require(before, "THIS TURNS THE PROXY-ONLY MODE OFF: A PROGRAM'S NEXT GRANT TAKES ITS LINES AS WRITTEN")
+        require(after, "NETPOLICY: REMOVED 1 LINE(S)")
+        require(vm.command("netpolicy"), "PROXY-ONLY MODE: OFF")
+    finally:
+        vm.close()
+    print("PASS: the proxy-only mode as netpolicy says it (104000-APP-0183): off, then on through pxy on 127.0.0.1:7300 and off "
+          "again, each change's effect said before its question (a malformed line, a second line, another spelling of the "
+          "line); wm's network page showed the mode on", flush=True)
 
 
 def listen_check(args, disk):
@@ -20733,7 +21633,7 @@ def seed_check(args):
 
         def held():
             out = Path(temp) / "RANDOM.out"
-            subprocess.run(["mcopy", "-o", "-i", part, "::MIND/RANDOM", str(out)], env=MTOOLS_ENV, check=True, capture_output=True)
+            subprocess.run(["mcopy", "-n", "-o", "-i", part, "::MIND/RANDOM", str(out)], env=MTOOLS_ENV, check=True, capture_output=True)
             return out.read_bytes()
 
         def boot(renewed, first=False):
@@ -21519,11 +22419,12 @@ def netbench_suite(args, disk):
 
 
 # The aquarium's keys at their defaults: data/wm.conf's line ends with them, after the pointer's (000-APP-0171), its
-# intelligence's (000-APP-0174), then its colours' (000-APP-0175).
+# intelligence's (000-APP-0174), then its colours' (000-APP-0175), its palette (000-APP-0181) and its workload's (000-APP-0180).
 AQUARIUM_KEYS = ("aquarium-motion = aquarium; aquarium-speed = 5; aquarium-fish = 3; aquarium-brightness = 90; aquarium-fps = 10; "
                  "aquarium-animation = on; aquarium-seed = random; aquarium-follow = auto; aquarium-showcase-anemone = 30; "
                  "aquarium-showcase-travel = 45; aquarium-showcase-fish = 40; aquarium-showcase-blend = 5; aquarium-intelligence = off; "
-                 "aquarium-brain = cpu; aquarium-brain-rate = 4; aquarium-brain-budget = 2000; aquarium-water = on; aquarium-sand = on")
+                 "aquarium-brain = cpu; aquarium-brain-rate = 4; aquarium-brain-budget = 2000; aquarium-water = on; aquarium-sand = on; "
+                 "aquarium-palette = bright; aquarium-fish-cap = auto; aquarium-beams = 100; aquarium-detail = normal")
 # The keys data/wm.conf's line ends with: the aquarium's, the desk's (177-APP-0094), then wm at each boot (000-APP-0178).
 LAST_KEYS = f"{AQUARIUM_KEYS}; desk = auto; desktop = off"
 
@@ -21830,6 +22731,42 @@ def wm_suite(vm):
               "from it and back, Alt+F restoring the frame; the window list: PIDs and states, Enter and a click bring a "
               "window to the front, Alt+W closes one and the list follows; the Run window's history brings a line back "
               "(000-APP-0154)", flush=True)
+        # A program that asks for what only the shell lends (260-APP-0185, shell.wit 1.14): the Run line starts agent in
+        # the shell's window, as `run` typed there, not in a window of wm's without the network; agent asks for a
+        # window, so the shell opens one of its own for it, as for top above.
+        before = shells("".join(seen))
+        keys("alt-r", "a", "g", "e", "n", "t", "ret", text="[WM] THROUGH THE SHELL: agent: started in the shell's window")
+        until('[SHELL] THE WINDOW MANAGER ASKED TO START "agent": STARTED IN THE SHELL\'S WINDOW')
+        assert "[WM] STARTED agent PID" not in "".join(seen), "agent started by the shell, not by wm"
+        while not shells("".join(seen)) - before:
+            wait('"shell"', lines=0)
+        asked = int((shells("".join(seen)) - before).pop())
+        while asked not in state()[2]:
+            wait()
+        started_re = re.compile(re.escape(canon("STARTED PID=")) + r"(\d+)" + re.escape(canon(" NAME=agent IN A WINDOW")))
+        for _ in range(60):
+            rows = inside(asked)
+            pids = [int(m) for row in rows for m in started_re.findall(row)]
+            if pids:
+                break
+            time.sleep(.5)
+        else:
+            raise AssertionError(rows)
+        assert any(canon("MIND> run agent") in row for row in rows), rows
+        while not any(int(m[1]) + BASE == pids[0] for m in windows_re.findall("".join(seen))):
+            wait("[WM] WINDOW", lines=0)
+        own = next(int(m[0]) for m in windows_re.findall("".join(seen)) if int(m[1]) + BASE == pids[0])
+        while own not in state()[2]:
+            wait()
+        front(own)
+        keys("alt-w", text=f"CLOSE {own}")
+        until(f"GONE {own}")
+        while own in state()[2]:
+            wait()
+        front(asked)
+        close_shell(asked)
+        print("PASS: wm's Run line starts agent, which asks for the network, in the shell's window as run typed there "
+              f"(shell.wit 1.14, 260-APP-0185); the shell started it as PID {pids[0]} in window {own} of its own", flush=True)
 
     # The desktop background (000-APP-0047, 000-APP-0050): data/wm.conf says none (the ░ cells as before) or an image
     # (BMP, PNG or JPEG); without it the default, a slowly moving pattern with the time, the date and the CPU load over
@@ -21915,6 +22852,17 @@ def wm_suite(vm):
     black_off = sum(not any(colour(px, py)) for px, py in samples)
     lit_off = sum(any(colour(px, py)) for px, py in samples)
     assert black_on * 100 < len(samples) and black_off * 10 > len(samples) and lit_off * 10 > len(samples), (black_on, black_off, lit_off, len(samples))
+    # The light's palettes (000-APP-0181): on the same paused scene, soft written back and lighter than bright, the
+    # default, where the beams reach; nowhere darker.
+    shown = {}
+    for palette in ("bright", "soft"):
+        out, screen, colour = desktop_alone(f"background = aquarium; aquarium-seed = 7; aquarium-animation = paused; aquarium-palette = {palette}",
+                                            again=.5, keep=f"aquarium-{palette}")
+        require(out, f"aquarium-sand = on; aquarium-palette = {palette};")
+        shown[palette] = [sum(colour(px, py)) for px, py in samples]
+    lighter = sum(s > b + 6 for b, s in zip(shown["bright"], shown["soft"]))
+    darker = sum(b > s + 6 for b, s in zip(shown["bright"], shown["soft"]))
+    assert lighter * 50 > len(samples) and darker * 10 < lighter, (lighter, darker, len(samples))
     # First person (000-APP-0172): fish-eye through the eyes of the fish wm names; a number no fish has is refused by
     # name, the scene going on, and the picture moves.
     # On, steering-v1 steers on the CPU at the rate and within the time chosen, its bounds named (000-APP-0174).
@@ -21950,6 +22898,21 @@ def wm_suite(vm):
     vm.keep("showcase", vm.screenshot())
     vm.hmp("sendkey alt-q"); vm.serial(enter=False)
     require(wait("RESUMED.", lines=0).replace("\n", ""), "DETACHED: 0 WINDOWS KEPT")
+    # What the frames spend their time on (000-APP-0188): Showcase run by `wm reef` at 20 frames a second logs each ten
+    # seconds' phases and the whole run's; with the rest of wm's loop they make up the time between two frames, and the
+    # expansion names the cells it drew and those it kept as they were.
+    vm.send("wm reef 12 aquarium-fps=20\n")
+    ran = wait("[WM] DONE", lines=0, timeout=120)
+    if "RESUMED." not in ran:
+        wait("RESUMED.", lines=0)
+    require(ran, "[WM] REEF RUN 12 S, data/wm.conf's settings with aquarium-fps = 20")
+    require(ran, "[WM] AQUARIUM SEED 7 (SET): SHOWCASE ON ")
+    assert re.search(r"\[WM\] REEF PHASES: " + FRAME_PHASES, ran), ran[-3000:]
+    run_phases = re.search(r"\[WM\] REEF RUN PHASES: " + FRAME_PHASES, ran)
+    assert run_phases and int(run_phases[1]) > 0 and int(run_phases[12]) + int(run_phases[13]) > 0, ran[-3000:]
+    # Each phase rounded down to a tenth: the seven within 0.8 ms of the time between frames.
+    shares = [float(run_phases[i]) for i in (4, 5, 6, 7, 8, 9, 11)]
+    assert float(run_phases[3]) - 0.8 <= sum(shares) <= float(run_phases[3]) + 0.05, run_phases.groups()
     # The desk lent to the compositor (177-APP-0094, display.wit 1.7): with `desk = always` wm draws even QEMU's one
     # screen into memory it lends, and shows each frame's change through `desk-drawn`; the bars reach the screen, the
     # moving pattern moves on it between two screenshots, and Alt+Q gives the screen back.
@@ -21983,7 +22946,10 @@ def wm_suite(vm):
           f"the aquarium's reef of seed 7 on {reef[1]}x{reef[2]} cells in {reef[3]} KiB, {glyphs} glyphs read off the screen, "
           f"{moved} points moving, its frame in {swam[1]} ms; fish-eye through fish {eye[1]}'s eyes ({eye[2].lower()}, {eye[3]} long), 9999 "
           f"refused by name, {eye_moved} points moving; showcase from the anemone through the journey to fish {show_fish[0]}'s eyes "
-          f"in {took:.0f} s; the fish's intelligence off by default, on with steering-v1 on the CPU at the rate and time chosen, refused by name on the NPU", flush=True)
+          f"in {took:.0f} s; the fish's intelligence off by default, on with steering-v1 on the CPU at the rate and time chosen, refused by name on the NPU; "
+          f"wm reef 12 of Showcase at 20 frames a second (000-APP-0188): {run_phases[1]} frames one every {run_phases[3]} ms, simulation {run_phases[4]}, "
+          f"scene {run_phases[5]}, expansion {run_phases[6]}, composition {run_phases[7]}, information {run_phases[8]}, waiting {run_phases[9]} "
+          f"({run_phases[10]} asked), the rest {run_phases[11]} ms a frame; {run_phases[12]} cells drawn and {run_phases[13]} kept a frame", flush=True)
     seen.clear()  # the PIDs and windows below are the next wm's
     read[0] = len(vm.log)
 
@@ -22506,7 +23472,9 @@ def wm_suite(vm):
         # 000-APP-0056: Enter on each entry of the menu, reached with the keys, starts its program (in a window of its
         # own, or in console's for a console program) or says why not; every window that opens is closed again.
         base = set(state()[2])
-        reaction_re = re.compile(r"\[WM\] (STARTED (\S+) PID (\d+)[^\n]*|SHELL WINDOW: [^\n]*|cannot start [^\n]*|[^\n]* is a console program[^\n]*|[^\n]* is a window manager|the window broker gives no client)\n")
+        # A program that asks for the network starts in the shell's window instead (shell.wit 1.14, 260-APP-0185): that
+        # is its reaction, and tidy() closes the shell's window as any other the entry opened.
+        reaction_re = re.compile(r"\[WM\] (STARTED (\S+) PID (\d+)[^\n]*|SHELL WINDOW: [^\n]*|THROUGH THE SHELL: [^\n]*|cannot start [^\n]*|[^\n]* is a console program[^\n]*|[^\n]* is a window manager|the window broker gives no client)\n")
 
         def at():
             # The highlighted entries, as wm logs them: Files>fm.
@@ -22641,6 +23609,10 @@ def wm_suite(vm):
         tidy()
         assert len(started) >= 20, (started, said)
         assert not unseen, f"started with no window: {unseen}"
+        through = [line for line in said if "THROUGH THE SHELL: " in line]
+        if any(name == "Other>agent" for _, name in tree):
+            assert any(line.startswith("Other>agent: THROUGH THE SHELL: agent") for line in through), through
+        assert not any(line.split(":")[0].endswith(("System>console", ">check", ">bench", ">kbench", ">netbench", ">memtest")) for line in through), through
         print(f"PASS: wm menu: each of the {len(tree)} entries reacted to Enter: {len(started)} started their programs, "
               f"each in a window (closed again){'; ' + '; '.join(said) if said else ''}", flush=True)
 
@@ -22706,6 +23678,8 @@ def wm_suite(vm):
         screen_has("console netpolicy")
         screen_has("wifi --countries")  # the country beside Wi-Fi (550-APP-0082)
         screen_has("Country: no station to ask")  # and why none is named: QEMU's wm suite has no station
+        until("[WM] NETWORK PAGE: Proxy-only mode: off")  # as the shell's netpolicy says it (104000-APP-0183)
+        screen_has("Proxy-only mode: off")
         # 000-APP-0123: the machine's name, the page's last row, set through the shell at once (shell.wit 1.11).
         keys(*["down"] * 6, text="SETTINGS=Network:Name")
         screen_has("now mindcore")
@@ -23476,6 +24450,10 @@ def screen_mode_check(args):
 
 REEF_CONF = ("background = aquarium; aquarium-motion = travel; aquarium-seed = 2026; aquarium-fps = 10; scale = 100; "
              "show = time, seconds, date, cpu, memory")
+# What wm's frames spent their time on, a frame's share each (000-APP-0188): frames, seconds, ms between frames, the six
+# phases, the wait asked, the rest, the cells drawn and kept.
+FRAME_PHASES = (r"(\d+) FRAMES IN (\d+\.\d) S, ONE EVERY (\d+\.\d) MS: SIMULATION (\d+\.\d), SCENE (\d+\.\d), EXPANSION (\d+\.\d), "
+                r"COMPOSITION (\d+\.\d), INFORMATION (\d+\.\d), WAITING (\d+\.\d) \((\d+) ASKED\), THE REST (\d+\.\d) MS A FRAME; (\d+) CELLS DRAWN AND (\d+) KEPT A FRAME")
 # Showcase's phases short enough that a few minutes go round them (000-APP-0172).
 REEF_SHOWCASE = "; aquarium-showcase-anemone = 20; aquarium-showcase-travel = 20; aquarium-showcase-fish = 20; aquarium-showcase-blend = 2"
 
@@ -23490,7 +24468,8 @@ def reef_check(args, disk):
     and logs no decision; with --reef-intelligence on, steering-v1 steers them on the CPU, and each minute's decisions,
     those put off and their time a step are logged and printed. With --reef-motion fish-eye or showcase (000-APP-0172)
     the camera is a fish's first person, the fish named, or Showcase, its phases each logged in order, in place of the
-    travel. On aarch64 the screen is the firmware's (ramfb sets no other mode)."""
+    travel. --reef-fps asks for other than 10 frames a second; each minute's phases of a frame and each wm reef run's are
+    printed (000-APP-0188). On aarch64 the screen is the firmware's (ramfb sets no other mode)."""
     x86 = args.arch == "x86_64"
     vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-vga", "std"] if x86 else [])
     try:
@@ -23500,7 +24479,7 @@ def reef_check(args, disk):
         vm.send("wm\n")
         vm.logged("[WM] READY", mark)
         clean = lambda: to_ordinal(ANSI.sub("", vm.log[mark:]).replace("\r", ""))
-        reef = re.search(rf"\[WM\] AQUARIUM SEED 2026 \(SET\): {args.reef_motion.upper()} ON (\d+)X(\d+) CELLS, (\d+) KIB, 10 FRAMES A SECOND", clean())
+        reef = re.search(rf"\[WM\] AQUARIUM SEED 2026 \(SET\): {args.reef_motion.upper()} ON (\d+)X(\d+) CELLS, (\d+) KIB, {args.reef_fps} FRAMES A SECOND", clean())
         assert reef, clean()[-3000:]
         begun, latencies = time.monotonic(), []
         while (left := args.reef_minutes * 60 - (time.monotonic() - begun)) > 0:
@@ -23516,18 +24495,32 @@ def reef_check(args, disk):
             latencies.append((time.monotonic() - sent) * 1000)
             vm.serial(enter=False)
         time.sleep(61)  # the last minute's lines
+        vm.collect()
         log = clean()
         vm.keep("reef", vm.screenshot())
         vm.hmp("sendkey alt-q"); vm.serial(enter=False)
         vm.logged("RESUMED.", mark)
+        # 000-APP-0180: `wm reef` at the workload's least and its most, 20 s each, and wm leaves by itself.
+        runs = []
+        for keys in ("aquarium-fish-cap=4 aquarium-beams=0 aquarium-detail=low", "aquarium-fish-cap=32 aquarium-beams=100 aquarium-detail=high"):
+            since = len(vm.log)
+            vm.send(f"wm reef 20 {keys}\n")
+            vm.logged("[WM] DONE", since, timeout=120)
+            vm.logged("RESUMED.", since)
+            runs.append((keys, to_ordinal(ANSI.sub("", vm.log[since:]).replace("\r", ""))))
+        # The compositor's minutes while wm was in front: its longest copy of wm's screen and how long it held wm for it
+        # (000-KRN-0186), the wait wm's phases cannot tell apart (000-APP-0188).
+        copies = re.findall(r"\[COMPOSITOR\] A MINUTE OF COPIES, PID \d+ IN FRONT: (\d+) FRAMES, (\d+) WHOLE \(THE TASK HELD\), (\d+) FORCED WHILE IT RAN, "
+                            r"(\d+) BUSY ANSWERS, LONGEST COPY (\d+) MS, LONGEST HOLD (\d+) MS", vm.command("dmesg -s compositor", raw=True))
     finally:
         vm.close()
     frames = [tuple(map(int, m)) for m in re.findall(r"\[WM\] BACKGROUND FRAME (\d+) MS ON AVERAGE, (\d+) MS AT MOST, (\d+) FRAMES IN (\d+) S", log)]
+    minute_phases = re.findall(r"\[WM\] BACKGROUND PHASES: " + FRAME_PHASES, log)
     # The free memory is read once a second: the first line, at the first frame, may come before it ("MEM - FREE": -1).
     scene = [tuple(int(v or -1) for v in m) for m in re.findall(r"\[WM\] AQUARIUM STEP (\d+): (\d+) FISH \((\d+) MADE, (\d+) GONE\), SEGMENT (-?\d+), (\d+) MS DROPPED, (\d+) KIB, MEM (?:(\d+) MiB|-) FREE", log)]
     food = [tuple(map(int, m)) for m in re.findall(r"\[WM\] AQUARIUM FOOD: (\d+) MORSELS HERE, (\d+) EATEN", log)]
     minutes = int(args.reef_minutes)
-    assert len(frames) >= minutes and len(scene) >= minutes and len(food) >= minutes, log[-3000:]
+    assert len(frames) >= minutes and len(scene) >= minutes and len(food) >= minutes and len(minute_phases) >= minutes, log[-3000:]
     # Off: told once, and no decision's work logged; on: each minute's decisions, growing, the line within the pool
     # (000-APP-0174).
     brain = [tuple(map(int, m)) for m in re.findall(r"\[WM\] AQUARIUM BRAIN CPU: (\d+) DECISIONS, (\d+) PUT OFF, (\d+) WAITING, (\d+) US A STEP ON AVERAGE, (\d+) US AT MOST", log)]
@@ -23548,12 +24541,34 @@ def reef_check(args, disk):
     phases = re.findall(r"\[WM\] AQUARIUM SHOWCASE: ([A-Z ]+?)(?: \d+)?\n", log)
     assert args.reef_motion != "showcase" or phases[:4] == ["ANEMONE", "TRAVEL", "TO A FISH", "FISH"], phases
     assert scene[1][7] > 0 and scene[-1][7] + 2 >= scene[1][7], [s[7] for s in scene]  # the free memory, after the first minute, does not fall
+    # Each run: its keys over wm.conf's, a line each 10 s, its sum, the fish within its cap; the least draws fewer points.
+    sums = []
+    for (keys, text), cap in zip(runs, (4, 32)):
+        assert "[WM] REEF RUN 20 S, data/wm.conf's settings with " in text and "[WM] REEF RUN DONE: " in text, text[-3000:]
+        assert all(f"{k.replace('=', ' = ')}" in text.split("[WM] BACKGROUND ", 1)[1].split("\n", 1)[0] for k in keys.split()), text[-3000:]
+        lines = re.findall(r"\[WM\] REEF (\d+) S: (\d+)\.\d\d FRAMES A SECOND, \d+ MS A FRAME ON AVERAGE, \d+ MS AT MOST, (\d+) FISH AT MOST, (\d+) POINTS", text)
+        done = re.search(r"\[WM\] REEF RUN DONE: (\d+) FRAMES IN (\d+) S; (\d+\.\d\d) FRAMES A SECOND, (\d+) MS A FRAME ON AVERAGE, (\d+) MS AT MOST, (\d+) FISH AT MOST, "
+                         r"(\d+) POINTS A FRAME FOR THEM; (.+), (\d+) MS DROPPED", text)
+        ran = re.search(r"\[WM\] REEF RUN PHASES: " + FRAME_PHASES, text)
+        assert done and ran and len(lines) >= 2 and int(done[1]) > 0 and int(done[6]) <= cap, (lines, text[-3000:])
+        sums.append(done)
+        print(f"wm reef 20 {keys}: {done[1]} frames in {done[2]} s, {done[3]} frames a second, {done[4]} ms a frame on average, "
+              f"{done[5]} ms at most, {done[6]} fish at most, {done[7]} points a frame for them; {done[8].lower()}, {done[9]} ms dropped; "
+              f"from the first frame one every {ran[3]} ms: simulation {ran[4]}, scene {ran[5]}, expansion {ran[6]}, composition {ran[7]}, "
+              f"information {ran[8]}, waiting {ran[9]} ({ran[10]} asked), the rest {ran[11]} ms; {ran[12]} cells drawn and {ran[13]} kept a frame", flush=True)
+    assert int(sums[0][7]) < int(sums[1][7]), [s[7] for s in sums]
     assert all(f[2] > 0 for f in frames[1:]), frames
-    # Frames drawn in less than half their interval leave room for the 10 a second asked: at least 8 come (a run at
-    # 1920 x 1080 drew each in 20 ms and showed 6.7 a second while the next was timed from a late start).
+    # The next frame is timed from when this one was due, not from a late start (a run at 1920 x 1080 drew each in 20 ms
+    # and showed 6.7 a second of 10 while it was): each minute, frames come within a quarter of their interval unless a
+    # frame's own work and the wait beyond what wm asked (the compositor holding wm while it copies the screen, a busy
+    # host) leave them no room (000-APP-0188).
     drawn = sum(f[0] for f in frames[1:]) / len(frames[1:])
     rate = sum(f[2] for f in frames[1:]) / max(sum(f[3] for f in frames[1:]), 1)
-    assert drawn >= 50 or rate >= 8, (drawn, rate, frames)
+    interval = 1000 / args.reef_fps
+    for p in minute_phases:
+        every, overslept = float(p[2]), float(p[8]) - int(p[9])
+        work = sum(float(p[i]) for i in (3, 4, 5, 6, 7, 10))
+        assert every <= interval * 1.25 or work + overslept >= interval * 0.8, (interval, p)
     print(f"REEF: {screen[1]} on {platform.node()}, {platform.processor() or platform.machine()}, QEMU for {args.arch}, "
           f"{args.cpus} CPUs; {reef[1]}x{reef[2]} cells, {reef[3]} KiB", flush=True)
     print("REEF: minute  average ms  most ms  frames/s  steps  dropped ms  fish  made  gone  segment  free MiB  food  eaten"
@@ -23561,11 +24576,18 @@ def reef_check(args, disk):
     for k, (f, s, e) in enumerate(zip(frames[1:], scene[1:], food[1:]), 1):
         b = f"  {brain[k][0]:9}  {brain[k][1]:7}  {brain[k][3]:7}  {brain[k][4]:7}" if k < len(brain) else ""
         print(f"REEF: {k:6}  {f[0]:10}  {f[1]:7}  {f[2] / max(f[3], 1):8.1f}  {s[0]:5}  {s[5]:10}  {s[1]:4}  {s[2]:4}  {s[3]:4}  {s[4]:7}  {s[7]:8}  {e[0]:4}  {e[1]:5}{b}", flush=True)
+    # A frame's time, phase by phase, each minute (000-APP-0188); the compositor's minutes beside them.
+    print("REEF: minute  every ms  simulation  scene  expansion  composition  information  waiting  asked  rest  cells drawn  kept", flush=True)
+    for k, p in enumerate(minute_phases, 1):
+        print(f"REEF: {k:6}  {p[2]:>8}  {p[3]:>10}  {p[4]:>5}  {p[5]:>9}  {p[6]:>11}  {p[7]:>11}  {p[8]:>7}  {p[9]:>5}  {p[10]:>4}  {p[11]:>11}  {p[12]:>4}", flush=True)
+    print("REEF: compositor minute  frames copied  wm held  forced  busy answers  longest copy ms  longest hold ms", flush=True)
+    for k, c in enumerate(copies, 1):
+        print(f"REEF: {k:17}  {c[0]:>13}  {c[1]:>7}  {c[2]:>6}  {c[3]:>12}  {c[4]:>15}  {c[5]:>15}", flush=True)
     latencies.sort()
     print(f"PASS: wm's aquarium (000-APP-0171) for {args.reef_minutes:g} minutes at {screen[1]}, {args.reef_motion}: the scene's memory "
           f"{scene[0][6]} KiB throughout, at most {max(s[1] for s in scene)} fish, {scene[-1][0] - scene[0][0]} steps and "
           f"{f'{scene[-1][4] - scene[0][4]} segments travelled' if args.reef_motion == 'travel' else f'{len(phases)} Showcase phases' if phases else 'a fish followed'}, {food[-1][1]} morsels eaten, {f'steering-v1 on the CPU: {brain[-1][0]} decisions, {brain[-1][1]} put off, {brain[-1][3]} us a step on average and {brain[-1][4]} us at most' if brain else 'the intelligence off and no decision made'}, {scene[-1][5]} ms dropped, free memory {scene[1][7]} MiB after the "
-          f"first minute and {scene[-1][7]} MiB at the end; {rate:.1f} frames a second of 10, {drawn:.0f} ms each on average; a key to wm's state line in {latencies[len(latencies) // 2]:.0f} ms "
+          f"first minute and {scene[-1][7]} MiB at the end; {rate:.1f} frames a second of {args.reef_fps}, {drawn:.0f} ms each on average; a key to wm's state line in {latencies[len(latencies) // 2]:.0f} ms "
           f"(median of {len(latencies)}), {latencies[-1]:.0f} ms at most, through QEMU's monitor", flush=True)
 
 
@@ -24970,6 +25992,9 @@ def console_channel_check(args, disk, machine):
             # The kernel's log no longer goes to the console once the channel stands: init's line is read from the log.
             require(vm.service_logs("init", "SERIAL LINE"), "SERIAL LINE: THE CONSOLE AS THE KERNEL'S BYTE CHANNEL, ITS PAGE LENT TO NONE")
             assert len(re.findall(r"ONLINE=true", online)) == vm.cpus, online
+            # No second 16550 in the console's page here, as on every board but the H5: index 1 is refused (100004-KRN-0378).
+            # From the system log: init says it early in its boot, and the read of its own log above drained it (round 243).
+            require(vm.command("dmesg -s init", raw=True), "[INIT] SECOND CONSOLE CHANNEL: NONE (NotFound)")
             # More than a ring's worth back through the channel: 25 times a line of 201 bytes the shell prints to its serial line.
             require(vm.command("write ram:long.txt " + "0123456789" * 20, timeout=30), "WROTE 201 BYTES")
             for _ in range(25):
@@ -25575,12 +26600,13 @@ def main():
     parser.add_argument("--previous-tree", help="a built tree of the release before, for the previous suite (scripts/previous_release.sh, 801-UPD-0038)")
     parser.add_argument("--bar-kernel", help="test-only kernel built with --features bar-move-test (boot suite, 211-KRN-0021)")
     parser.add_argument("--kernel", help="run the suites with this kernel, in a copy of the image directory (e.g. --features x2apic-test)")
-    parser.add_argument("--suites", help="comma-separated subset: boot,display,net,download,tls,sshd (112-NET-0072, also in tls),effector,effector-update (751-EFF-0023, its own group),hub (100003-APP-0151, in the network group),rollback (801-UPD-0041, its own group),netbench,devicetree (aarch64),efivar,windows,wm,tablet,usb,normal,memory,dzen,services,store,storefaults,ahci,audio,tts,listen,keys,shell,tools,vfs,edit,disk,busy,smp,isolation,heap,block,updater,updatestore (351-UPD-0033; also in updater),hda,ehci,stack,workers,bigmem,fill,power (000-KRN-0216, x86),reef (000-APP-0171: wm's aquarium for --reef-minutes, at 1920x1080 on x86)")
+    parser.add_argument("--suites", help="comma-separated subset: boot,display,net,download,tls,sshd (112-NET-0072, also in tls),effector,effector-update (751-EFF-0023, its own group),hub (100003-APP-0151, in the network group),rollback (801-UPD-0041, its own group),netbench,devicetree (aarch64),efivar,windows,wm,tablet,usb,normal,memory,dzen,services,store,storefaults,ahci,audio,tts,listen,keys,shell,tools,vfs,edit,disk,busy,smp,isolation,heap,block,updater,updatestore (351-UPD-0033; also in updater),hda,ehci,stack,workers,bigmem,fill,power (000-KRN-0216, x86),mrnpilot,ask,reef (000-APP-0171: wm's aquarium for --reef-minutes, at 1920x1080 on x86)")
     parser.add_argument("--bench-mib", type=int, default=4, help="MiB moved each way by the netbench suite")
     parser.add_argument("--bench-runs", type=int, default=1, help="netbench runs per offload setting")
     parser.add_argument("--reef-minutes", type=float, default=30, help="how long the reef suite runs wm's aquarium (000-APP-0171)")
     parser.add_argument("--reef-intelligence", choices=("off", "on"), default="off", help="the reef suite's fish steered by their rules or by steering-v1 (000-APP-0174)")
     parser.add_argument("--reef-motion", choices=("travel", "fish-eye", "showcase"), default="travel", help="the reef suite's camera: travelling, a fish's first person or Showcase (000-APP-0172)")
+    parser.add_argument("--reef-fps", type=int, default=10, help="the frames a second the reef suite asks of wm's aquarium (000-APP-0188)")
     parser.add_argument("--tap", help="netbench suite over this tap interface (host address 10.0.2.2/24) instead of user networking")
     parser.add_argument("--tts-models-disk", help="a model disk holding tts-ru-vosk-0.7/voice.bin and russian.dic in its MANIFEST.json, for the ttsneural suite (252-APP-0128)")
     parser.add_argument("--asr-model", help="optional Vosk model directory (Russian) to check that tts speech is recognizable")
@@ -25796,7 +26822,8 @@ def main():
             if suite == "reef":  # the screen and the reef it measures (000-APP-0171), the fish's intelligence as asked (000-APP-0174)
                 (disk / "data").mkdir(exist_ok=True)
                 (disk / "data/displays.txt").write_text("mode first 1920x1080\n")
-                (disk / "data/wm.conf").write_text(REEF_CONF.replace("aquarium-motion = travel", f"aquarium-motion = {args.reef_motion}") + REEF_SHOWCASE * (args.reef_motion == "showcase")
+                (disk / "data/wm.conf").write_text(REEF_CONF.replace("aquarium-motion = travel", f"aquarium-motion = {args.reef_motion}").replace("aquarium-fps = 10", f"aquarium-fps = {args.reef_fps}")
+                                                   + REEF_SHOWCASE * (args.reef_motion == "showcase")
                                                    + f"; aquarium-intelligence = {args.reef_intelligence}")
             if suite == "wm":
                 (disk / "docs").mkdir()
@@ -25882,6 +26909,9 @@ def main():
             if suite == "bootkeys":
                 signed_volume_check(args, disk)
                 continue
+            if suite == "mrnpilot":  # Marain M6 cognitive-plane Wasm component pilot & #![no_std] Rust baseline (404-MRN-0011..0012)
+                mrnpilot_check(args, disk)
+                continue
             if suite == "ask":  # `ask` and `libmind::llm` against tests/llm_stub.py over HTTPS (260-AGT-0002)
                 ask_check(args, disk)
                 continue
@@ -25943,6 +26973,9 @@ def main():
             if suite == "mast":  # mast on MIND Core against tests/mastodon_stub.py on the host (254-COM-0013)
                 mast_check(args, disk)
                 continue
+            if suite == "mindvm":  # MindVM + .mapp v1 cross-OS bytecode & CAR checkpoint migration (105000-MVM-0001..0004)
+                mindvm_check(args, disk)
+                continue
             if suite == "sshd":
                 # The SSH server's check alone (112-NET-0072), which the tls suite runs at its end.
                 sshd_check(args, disk, "max" if args.arch == "aarch64" else "qemu64,+rdrand")
@@ -25961,6 +26994,9 @@ def main():
                 continue
             if suite == "effector-live":
                 effector_live_suite(args, disk)
+                continue
+            if suite == "mbuild":  # 650-DEV-0014: on-target mgit edit -> mbuildd build -> 351 self-update trial boot
+                mbuild_check(args, disk)
                 continue
             if suite == "mgit":  # 650-DEV-0001: Smart HTTPS git clone, incremental fetch, blob SHA-1 check and tamper refusals
                 mgit_check(args, disk)
@@ -25988,6 +27024,7 @@ def main():
                 store_rebuild_check(args, disk)  # another, the store's disk replaced by a blank one (309-STO-0041)
                 store_partition_disk_check(args, disk)  # two more, the store on an NVMe and an AHCI partition (307-STO-0044)
                 tally_two_machines_check(args)  # two machines at once, a component moved from one to the other (313)
+                agent_two_machines_check(args)  # the same with the agent's session, through the stand-in provider (313-STO-0060)
                 store_refused_flush_check(args, disk)  # a drive that refuses every flush (307-STO-0055)
                 sha_instructions_check(args)  # x86's SHA extensions hashing the store's blocks (310-STO-0058)
             wav = Path(tempfile.gettempdir()) / f"mind-core-{suite}.wav" if suite in ("audio", "tts", "tablet") else "none" if suite == "listen" else None

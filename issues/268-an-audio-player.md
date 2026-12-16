@@ -1,0 +1,82 @@
+# 268 — An audio player: MP3 and the current formats
+
+**Type:** main task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (planned, 2026-12-13) · **Blocked by:** — in QEMU (AC97 and HDA in `audio_gw`); real machines as [551](551-sound-on-pcs.md) (`DRV`) brings their sound; Bluetooth headphones through [700](700-bluetooth.md) (`BLT`) · **Roadmap:** track G (user services: audio) · **Constitution:** MC-3.1, MC-5.1, MC-11.3, MC-11.4, MC-11.11, MC-12.1, MC-12.3
+
+**Recorded by:** the tools track, 2026-12-13, at the maintainer's request: an application that plays audio, MP3 and other current formats.
+
+## Problem
+
+**MIND Core has sound but no player.**
+- `audio_gw` (`audio.wit`) plays 16-bit stereo PCM at 48 kHz.
+- `beep` plays tones and `tts` speaks.
+- `listen --wav FILE` converts one WAV to 16 kHz mono and plays it once, as a test of the voice front end, not as music.
+
+**What a player needs and is missing:**
+- decoders for the formats music comes in;
+- a resampler to 48 kHz at music's quality;
+- a playlist, and seeking;
+- the tags: title, artist, album, cover;
+- a screen.
+
+## Plan
+
+**One program, `play`.**
+- **How it runs:**
+  - `play <file or directory>...` in the console, a line with the time and keys;
+  - a `wm` window with the playlist;
+  - started from `fm` with Enter on a sound file.
+- **What it gets:** the files through its VFS scope alone, read-only (MC-3.1), and its own `audio_gw` client.
+
+**The decoders are adapters.**
+- **What a decoder gets:** the bytes of one file and a memory quota (MC-11.4). It returns PCM and the tags.
+- **What a decoder never gets:** a file system, the network or a device.
+- **Malformed frames** are skipped and counted, never crash or overrun the quota (MC-11.11).
+
+**The formats, in order of how free and how common they are:**
+1. **WAV** (PCM and IEEE float, 8 to 32 bits, any rate, mono to 7.1 mixed down), from `mind::voice`'s parser, and **FLAC** (lossless, RFC 9639).
+2. **MP3** (MPEG-1 and 2 Layer III, with ID3v1 and ID3v2 tags and covers). Its patents have expired.
+3. **Ogg Vorbis** and **Opus** (RFC 6716, in Ogg, RFC 7845). Both are royalty-free.
+4. **AAC-LC** in MP4 and M4A, and **ALAC**, after a check of their licences and patents, recorded in the issue before any code.
+
+Each decoder is our own `no_std` code, tested on the host bit for bit, or within the format's stated tolerance, against the reference decoder's output. Third-party code is used only where it is cleaner to take, with its source and licence recorded in THIRD_PARTY.md.
+
+**Playback:**
+- each file's rate changed to 48 kHz by a polyphase filter of music's quality (`mind::voice`'s resampler is built for speech at 16 kHz);
+- gapless from track to track where the format says where the gap is;
+- the volume through `audio.wit`'s levels;
+- ReplayGain from the tags, off by default.
+
+**The player:**
+- play, pause, stop, the next and the previous, seeking by keys and the mouse;
+- repeat one or all, shuffle;
+- a playlist of files and directories, saved as M3U8 in `data/apps/play/`;
+- the place in the last playlist kept across restarts;
+- the tags and the cover (PNG or JPEG) in the window.
+
+**Later, each its own task when wanted:**
+- media keys from a keyboard and headphones;
+- a library of the music on a disk, by artist and album, from the store's index;
+- streams over HTTP (radio) through the network broker's grant;
+- playing on while `wm` locks the screen.
+
+**Budgets:**
+- **Real time:** decoding runs ahead of playback by a bounded buffer, at most 0.5 s. An underrun is counted and reported, never hidden.
+- **Memory:** the player's memory is its own quota (MC-5.1).
+
+## Acceptance criteria
+
+- **Host tests for each decoder** on a stated corpus:
+  - the formats' conformance streams where they are published (for example FLAC's test files, Opus's test vectors), and files of our own making;
+  - the output compared with the reference decoder's;
+  - malformed files skipped or refused, with no crash and no overrun;
+  - the resampler's response measured: passband flat to 20 kHz within 0.1 dB, the stopband stated.
+- **A QEMU suite `play`:**
+  - a WAV, a FLAC, an MP3, an Ogg Vorbis and an Opus file of the same tone;
+  - each played through AC97 and HDA;
+  - QEMU's captured output compared with the expected tone.
+- **On a real machine** (MC-12.1), as 551 brings its sound: music played on the MacBook Pro or the Ryzen, with the underruns counted.
+- **Docs:** a section in `docs/tools/README.md` and `README_RU.md`, and `play --help`.
+
+## Related
+
+[551](551-sound-on-pcs.md) (sound on real PCs), [700](700-bluetooth.md) (Bluetooth audio), [269](269-a-voice-recorder.md) (the voice recorder), [267](267-camera-and-gallery.md) (sound in videos), `docs/voice/README.md` (`mind::voice`'s WAV parser and resampler).

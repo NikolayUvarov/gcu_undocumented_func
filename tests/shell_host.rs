@@ -31,6 +31,8 @@ mod ping;
 mod modes;
 #[path = "../shell/src/policyedit.rs"]
 mod policyedit;
+#[path = "../shell/src/effstatus.rs"]
+mod effstatus;
 #[path = "../shell/src/grantterm.rs"]
 mod grantterm;
 #[path = "../libmind/src/effector/policy.rs"]
@@ -49,6 +51,12 @@ mod flowask;
 mod named;
 #[path = "../shell/src/hostname.rs"]
 mod hostname;
+#[path = "../shell/src/scope.rs"]
+mod scope;
+#[path = "../shell/src/proxymode.rs"]
+mod proxymode;
+#[path = "../netpolicy/src/mode.rs"]
+mod netmode;
 #[path = "../shell/src/wifilend.rs"]
 mod wifilend;
 #[path = "../shell/src/secret.rs"]
@@ -67,6 +75,8 @@ mod installer;
 mod screens;
 #[path = "../shell/src/desktop.rs"]
 mod desktop;
+#[path = "../shell/src/waits.rs"]
+mod waits;
 use ring::{Position, Ring, LINES};
 
 fn ring(stride: usize, cols: usize, rows: usize) -> Ring<Vec<u32>> { Ring::new(vec![0; LINES * stride], stride, cols, rows) }
@@ -1219,4 +1229,156 @@ fn the_second_screens_fit_shown_set_and_kept() {
     assert_eq!(second(Some((1920, 1080, Fit::Stretch, 1920, 1080))), "SCREEN: THE SECOND SCREEN 1920X1080, STRETCH: THE FIRST FILLS IT");
     assert_eq!(chosen(Fit::Stretch, Ok(())), "SCREEN: THE SECOND SCREEN SHOWS THE FIRST FILLING IT (SECOND STRETCH), KEPT IN data/displays.txt");
     assert_eq!(chosen(Fit::Keep, Err("READ-ONLY DEVICE")), "SCREEN: THE SECOND SCREEN SHOWS THE FIRST IN ITS OWN SHAPE (SECOND KEEP), NOT KEPT: data/displays.txt: READ-ONLY DEVICE");
+}
+
+// 205-APP-0182: a script's command waits for a program it started, never for wm already in front or a console program
+// already running, so a built-in run through the Link with wm in front answers at once.
+#[test]
+fn a_scripts_command_waits_only_for_what_it_started() {
+    use waits::started;
+    let wm = Some(75);
+    // a built-in with wm in front: nothing of its own
+    assert_eq!(started(wm, wm), None);
+    // a built-in with nothing in front, and with a console program already running
+    assert_eq!(started(None, None), None);
+    assert_eq!(started(Some(40), Some(40)), None);
+    // a program the command started in front of wm, and one with nothing in front: its own
+    assert_eq!(started(wm, Some(81)), Some(81));
+    assert_eq!(started(None, Some(81)), Some(81));
+    // a console program started while none ran
+    assert_eq!(started(None, Some(82)), Some(82));
+    // wm left the front during the command: nothing to wait for, and wm is not taken for the command's program
+    assert_eq!(started(wm, None), None);
+    // the next call starts from what holds the front then, not from the call before
+    let mut front = wm;
+    for (now, own) in [(wm, None), (Some(90), Some(90)), (Some(90), None), (None, None)] {
+        assert_eq!(started(front, now), own);
+        front = now;
+    }
+}
+
+// A program asking for a file is lent the directory named as itself, with or without `/`, and a file or a name not
+// there yet its directory: never the parent of a directory named (260-APP-0185).
+#[test]
+fn a_directory_named_is_lent_as_itself_and_a_file_its_directory() {
+    use scope::lent_dir;
+    let dirs = ["proj", "proj/sub", "docs"];
+    fn lent<'a>(rest: &'a str, dirs: &[&str]) -> &'a str { lent_dir(rest, |name| dirs.contains(&name)) }
+    for (rest, want) in [("proj", "proj"), ("proj/", "proj"), ("proj/sub", "proj/sub"), ("proj/sub//", "proj/sub"), ("proj/notes.txt", "proj"),
+                         ("proj/sub/a.txt", "proj/sub"), ("notes.txt", ""), ("proj/new.txt", "proj"), ("gone/", "gone"), ("", "")] {
+        assert_eq!(lent(rest, &dirs), want, "{rest:?}");
+    }
+    let mut asked = Vec::new();
+    lent_dir("proj/a.txt", |name| { asked.push(String::from(name)); false });
+    lent_dir("gone/", |name| { asked.push(String::from(name)); false });
+    assert_eq!(asked, ["proj/a.txt"], "a name ending in / is a directory without asking");
+}
+
+// The arguments the program gets name the directory lent by the rule agent, edit, fsstep, download and effector share:
+// the first argument's directory, the argument itself when it ends in `/` (260-APP-0185, as round 237's agent suite
+// found when `agent data/proj` was lent data/proj and took data as its root).
+#[test]
+fn a_directory_lent_as_itself_reaches_the_program_with_a_slash() {
+    use scope::{lent_dir, passed};
+    let dirs = ["proj", "proj/sub", "data/proj"];
+    // The programs' own rule: the volume, and the path up to its last `/`, which `mind::fs::use_scope` trims of `/`.
+    fn root(args: &str) -> String {
+        let first = args.split_whitespace().next().unwrap_or("");
+        let (volume, rest) = first.split_once(':').map_or(("", first), |(v, r)| (v, r));
+        let parent = rest.rfind('/').map_or("", |i| rest[..i].trim_end_matches('/'));
+        if volume.is_empty() { String::from(parent) } else { format!("{volume}:{parent}") }
+    }
+    for (args, want, lent) in [
+        ("data/proj", "data/proj/", "data/proj"),
+        ("data/proj --resume", "data/proj/ --resume", "data/proj"),
+        ("  proj/sub  -p x", "  proj/sub/  -p x", "proj/sub"),
+        ("ram:proj --read-only", "ram:proj/ --read-only", "ram:proj"),
+        ("proj/", "proj/", "proj"),
+        ("proj//", "proj//", "proj"),
+        ("proj/notes.txt 3", "proj/notes.txt 3", "proj"),
+        ("notes.txt", "notes.txt", ""),
+        ("gone/", "gone/", "gone"),
+        ("ram:", "ram:", "ram:"),
+        ("", "", ""),
+    ] {
+        let first = args.split_whitespace().next().unwrap_or("");
+        let (volume, rest) = first.split_once(':').map_or(("", first), |(v, r)| (v, r));
+        let dir = lent_dir(rest, |name| dirs.contains(&name));
+        let got = passed(args, rest, dir);
+        assert_eq!(got.as_deref().unwrap_or(args), want, "{args:?}");
+        assert_eq!(got.is_some(), want != args, "{args:?}: None when the arguments stay as typed");
+        let lent_root = if volume.is_empty() { String::from(dir) } else { format!("{volume}:{dir}") };
+        assert_eq!(lent_root, lent, "{args:?}");
+        if !first.is_empty() && first != "ram:" { assert_eq!(root(want), lent, "{args:?}: the program's root is the one lent"); }
+    }
+}
+
+// 750-APP-0187: `effector status` says where the gateway keeps its state, volatile on a live boot, and the agent's by the
+// same rule; without a mode, that the gateway does not run.
+#[test]
+fn effector_status_says_where_the_state_is_kept() {
+    use effstatus::{lines, Gateway};
+    let live = lines(Gateway::Runs { volatile: true, directory: "ram:system/effector_gw" }, Some((true, false)));
+    assert_eq!(live, [
+        "EFFECTOR: THE GATEWAY RUNS; ITS POLICY IS LOADED; NO ACTION RUNS",
+        "STATE: VOLATILE IN ram:system/effector_gw (GONE AT THE NEXT BOOT)",
+        "THE AGENT'S STATE: ram:system/effector, BY THE SAME RULE",
+    ]);
+    let disk = lines(Gateway::Runs { volatile: false, directory: "system/effector_gw" }, Some((false, true)));
+    assert_eq!(disk, [
+        "EFFECTOR: THE GATEWAY RUNS; NO POLICY IS LOADED, SO IT DENIES EVERYTHING; AN ACTION RUNS",
+        "STATE: KEPT IN system/effector_gw",
+        "THE AGENT'S STATE: system/effector, BY THE SAME RULE",
+    ]);
+    // No status answer, and a directory of another name: no agent's line is made up.
+    assert_eq!(lines(Gateway::Runs { volatile: false, directory: "system/elsewhere" }, None), ["EFFECTOR: THE GATEWAY RUNS", "STATE: KEPT IN system/elsewhere"]);
+    assert!(lines(Gateway::NotRunning, None)[0].contains("THE GATEWAY DOES NOT RUN"));
+    assert_eq!(lines(Gateway::NoClient, None), ["EFFECTOR: THE SHELL HOLDS NO CLIENT OF THE GATEWAY"]);
+    assert_eq!(lines(Gateway::NoAnswer, None).len(), 1);
+    assert!(policyedit::USAGE.starts_with("USAGE: EFFECTOR POLICY") && policyedit::USAGE.ends_with("| EFFECTOR STATUS"));
+}
+
+// The proxy-only mode as `netpolicy` says it and wm's network page shows it (104000-APP-0183), by the broker's rule.
+#[test]
+fn netpolicy_says_the_proxy_only_mode_by_the_brokers_rule() {
+    // The broker's rule, as the shell applies it to the lines it pages: comments left out, the first well-formed line.
+    let mode = |text: &'static str| {
+        let (mode, more) = netmode::mode_of(text.lines().map(|l| l.split('#').next().unwrap_or("").trim()));
+        (mode.map(|m| (m.proxy, m.port)), more)
+    };
+    assert_eq!(mode("pxy 10.0.0.1 tcp 80\n"), (None, 0));
+    assert_eq!(mode("# proxy-only pxy tcp 7300\nproxy-only pxy tcp 7300\n"), (Some(("pxy", 7300)), 0));
+    assert_eq!(mode("proxy-only pxy tcp 0\nproxy-only pxy tcp 7300\nPROXY-ONLY other tcp 9\n"), (Some(("pxy", 7300)), 2));
+
+    let on = proxymode::summary(Some(("pxy", 7300)));
+    assert_eq!(on, "PROXY-ONLY MODE: ON, THROUGH pxy ON 127.0.0.1:7300; ONLY pxy AND effector REACH PAST LOOPBACK");
+    assert_eq!(proxymode::summary(None), "PROXY-ONLY MODE: OFF");
+    assert_eq!(proxymode::left_out(0), None);
+    assert!(proxymode::left_out(2).unwrap().starts_with("PROXY-ONLY MODE: 2 OTHER PROXY-ONLY LINE(S) LEFT OUT"));
+    // wm reads back what the shell said, and nothing else.
+    assert_eq!(proxymode::parse(&on), Some(Some(("pxy".to_string(), 7300))));
+    assert_eq!(proxymode::parse("  PROXY-ONLY MODE: OFF \r"), Some(None));
+    for other in [proxymode::left_out(1).unwrap().as_str(), "PROXY-ONLY MODE: ON, THROUGH pxy ON 127.0.0.1:0; X", "pxy 10.0.0.1 tcp 80", ""] {
+        assert_eq!(proxymode::parse(other), None, "{other:?}");
+    }
+    assert_eq!(proxymode::page_line(Some(&on)), "Proxy-only mode: on, through pxy on 127.0.0.1:7300");
+    assert_eq!(proxymode::page_line(Some("PROXY-ONLY MODE: OFF")), "Proxy-only mode: off");
+    assert_eq!(proxymode::page_line(None), "Proxy-only mode: not read (the shell's netpolicy shows it)");
+
+    // The note before the question: the line as the broker reads it, against the mode in force and its line.
+    let note = |adding: bool, line: &str, mode: Option<((&str, u16), &str)>| {
+        proxymode::change_note(adding, line, netmode::names_the_mode(line), netmode::proxy_only_line(line), mode)
+    };
+    let held = Some((("pxy", 7300), "proxy-only pxy tcp 7300"));
+    assert_eq!(note(true, "pxy 10.0.0.1 tcp 80", None), None);
+    assert_eq!(note(false, "pxy 10.0.0.1 tcp 80", held), None);
+    assert!(note(true, "proxy-only pxy tcp 0", None).unwrap().starts_with("NOT A PROXY-ONLY LINE THE BROKER TAKES"));
+    assert!(note(true, "proxy-only pxy tcp 7300", None).unwrap().starts_with("THIS TURNS THE PROXY-ONLY MODE ON: EVERY PROGRAM BUT pxy AND effector"));
+    assert!(note(true, "proxy-only other tcp 9", held).unwrap().ends_with("ALREADY: THE BROKER REFUSES A SECOND LINE"));
+    assert!(note(false, "proxy-only  pxy tcp 7300  # the proxy", held).unwrap().starts_with("THIS TURNS THE PROXY-ONLY MODE OFF"));
+    // The broker removes by words with their letter case, so another spelling of the line leaves the mode on.
+    for other in ["PROXY-ONLY pxy tcp 7300", "proxy-only pxy tcp 7301", "proxy-only pxy tcp 0"] {
+        assert!(note(false, other, held).unwrap().starts_with("NOT THE LINE THE PROXY-ONLY MODE IS ON BY"), "{other}");
+    }
+    assert!(note(false, "proxy-only pxy tcp 7300", None).unwrap().starts_with("NOT THE LINE THE PROXY-ONLY MODE IS ON BY"));
 }

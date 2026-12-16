@@ -1239,7 +1239,7 @@ Planned on 2026-10-27 from the kernel session's draft. None of it is a guarantee
 | [310](../../issues/310-the-index-on-the-medium.md) | The index on the medium, 64-bit sectors (a layout after 3), longer histories | when sizes ask for it |
 | [311](../../issues-done/311-storefs-a-file-face.done) | `storefs`: a file view of a named root, with snapshots and history | after 307 |
 | [312](../../issues-done/312-the-minds-memory.done) | A journal, assertions and derived indexes, forgetting by domain | the journal built ([312-STO-0034](../../issues-done/312-STO-0034-a-journal-checked-from-its-head.done), above), a text index derived from it ([312-STO-0035](../../issues-done/312-STO-0035-a-text-index-derived-from-a-journal.done), above), and assertions about objects kept in a journal ([312-STO-0038](../../issues-done/312-STO-0038-assertions-about-objects.done), above); no personal data before 308 |
-| [313](../../issues/313-persistent-actors.md) | Checkpoints of services with queues, an effect journal | after 308 |
+| [313](../../issues-done/313-persistent-actors.done) | Checkpoints of services with queues, an effect journal | done 2026-12-12: [checkpoints.md](checkpoints.md); the agent restored on another machine ([313-STO-0060](../../issues-done/313-STO-0060-the-agent-restored-on-another-machine.done)) |
 | [314](../../issues/314-models-mapped-from-the-store.md) | Models mapped read-only from the store | after 307 |
-| [315](../../issues/315-memory-across-machines.md) | Memory across machines | an intention only |
+| [315](../../issues/315-memory-across-machines.md) | Memory across machines: a peer's names pulled into `peer/<machine>/`, a local name moved forward only by proof, conflicts reported; statements signed by the machine; pulled over TLS | planned 2026-12-13 (a plan, not built): step 1, from a file, is STO's alone; steps 2 and 3 wait for `NET` and `KRN` |
 

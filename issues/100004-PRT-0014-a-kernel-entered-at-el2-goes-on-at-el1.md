@@ -1,6 +1,6 @@
 # 100004-PRT-0014 — A kernel entered at EL2 goes on at EL1
 
-**Type:** porting (kernel, aarch64) · **Owner:** `PRT` (the kernel session) · **Priority:** P1 · **Status:** open (in `main` since round 111, 2026-11-10; the boards' runs left) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md); [100000](100000-a-phone-the-pinephone-first.md), stage 1 · **Roadmap:** track H · **Constitution:** MC-1.2, MC-1.3, MC-12.1
+**Type:** porting (kernel, aarch64) · **Owner:** `PRT` (the kernel session) · **Priority:** P1 · **Status:** open (2026-12-13: the H5 names EL2 and starts init; the Zero 3's run left) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md); [100000](100000-a-phone-the-pinephone-first.md), stage 1 · **Roadmap:** track H · **Constitution:** MC-1.2, MC-1.3, MC-12.1
 
 ## Problem
 
@@ -69,6 +69,11 @@ On the branch `claude/100004-PRT-0014-leave-el2`.
 - **The boards' runs** (100004-MOB-0002, 0003): no real core has run this yet.
 
 **Landed** in round 111 (`main` 08cdd8d8, 2026-11-10): every group of the gate passed, the two at EL2 among them. They ran on PCU: "aarch64: the board from a device tree, under U-Boot" and "aarch64: RAM, ACPI and PCI above 4 GiB". **Left:** the boards' first boots (100004-MOB-0002, 0003).
+
+
+### Board run on the H5, 2026-12-13 (MC-12.1)
+
+On the H5, in the console's capture on COM16 of the same morning's restarts (U-Boot SPL and U-Boot 2026.10 of Oct 05 2026, `NOTICE: BL31: v2.15.0(release):v2.15.0`, `Built : 16:29:49, May 28 2026`, `Detected Allwinner H5 SoC (1718)`, `model: OrangePi Zero Plus2`): `MIND CORE KERNEL: BOARD FROM THE DEVICE TREE: GICV2 … CPUS 4 PSCI SMC … ENTERED AT EL2`, then `MIND CORE KERNEL: INIT STARTED`, and `check`'s `4 of 4 processors online` on release **202612130843**, exact `main` 7ffb81e37, installed through Effector (operation `20261213084400.337561922_001223`, slot B confirmed 40 s after ready) on the maintainer's Orange Pi Zero Plus 2 H5 with its expansion board and its card (U-Boot 2026.10 of Oct 05 2026, TF-A BL31 v2.15.0, SDHC MID 0x28 OEM "BE", 30535 MiB), Wi-Fi CoolNet2 on channel 8; console FTDI on LEG9 COM16 at 115200; system log `log:boot0110.log` and the console's capture in the bench's archive (`logs-2026-12-13/h5/`). The H5's half met; the Zero 3's is its session's.
 
 ## Related
 

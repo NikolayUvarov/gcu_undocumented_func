@@ -1,8 +1,8 @@
 # 313-STO-0033 — A component moved to another store through a copy, active in one place only — done
 
-**Type:** storage (`libmind` `checkpoint`, `tally`, `blocks`) · **Owner:** `STO` track · **Priority:** P2 · **Status:** done (2026-10-30) · **Blocked by:** — (uses [309-STO-0031](309-STO-0031-a-copy-of-named-roots-in-a-file.done)'s copies, on this branch) · **Main task:** [313](../issues/313-persistent-actors.md) · **Constitution:** MC-6.10, MC-6.11, MC-6.12, Appendix B.4
+**Type:** storage (`libmind` `checkpoint`, `tally`, `blocks`) · **Owner:** `STO` track · **Priority:** P2 · **Status:** done (2026-10-30) · **Blocked by:** — (uses [309-STO-0031](309-STO-0031-a-copy-of-named-roots-in-a-file.done)'s copies, on this branch) · **Main task:** [313](313-persistent-actors.done) · **Constitution:** MC-6.10, MC-6.11, MC-6.12, Appendix B.4
 
-Split from [313](../issues/313-persistent-actors.md) (2026-10-30), its third step: "a move to another machine through a copy of its store, and a rebind".
+Split from [313](313-persistent-actors.done) (2026-10-30), its third step: "a move to another machine through a copy of its store, and a rebind".
 
 ## Problem
 
@@ -84,7 +84,7 @@ A component's checkpoint lives in one store. A copy of its names ([309-STO-0031]
 - **The docs:** docs/storage/checkpoints.md version 4, and the profile's MC-6.10–6.12 rows (x86 and aarch64) with their evidence. Each says what is not provided:
   - a move checked across two live stores;
   - a move back into a store the component left.
-- **[313](../issues/313-persistent-actors.md) stays open:** a service with queues on format 2, and its own acceptance criteria.
+- **[313](313-persistent-actors.done) stays open:** a service with queues on format 2, and its own acceptance criteria.
 
 ## Acceptance criteria
 
@@ -100,4 +100,4 @@ A component's checkpoint lives in one store. A copy of its names ([309-STO-0031]
 
 ## Related
 
-[313](../issues/313-persistent-actors.md), [313-STO-0026](313-STO-0026-operation-ids-and-queues-in-a-checkpoint.done), [313-STO-0030](313-STO-0030-messages-between-components.done), [309-STO-0031](309-STO-0031-a-copy-of-named-roots-in-a-file.done), [306](306-checkpoints-and-rebinding.done).
+[313](313-persistent-actors.done), [313-STO-0026](313-STO-0026-operation-ids-and-queues-in-a-checkpoint.done), [313-STO-0030](313-STO-0030-messages-between-components.done), [309-STO-0031](309-STO-0031-a-copy-of-named-roots-in-a-file.done), [306](306-checkpoints-and-rebinding.done).

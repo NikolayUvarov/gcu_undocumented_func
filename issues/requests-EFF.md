@@ -103,3 +103,132 @@ The November 19 request and rounds 149/200's evidence are recorded in [801-EFF-0
 ### The Effector services' state on a live boot: taken (2026-12-12)
 
 KRN's request of 2026-12-12 for 205-KRN-0353 is [205-EFF-0042](205-EFF-0042-the-effector-services-state-on-a-live-boot.md).
+
+## Keep update admission time across staging and reboot (MOB, 2026-12-13)
+
+For [751-EFF-0023](751-EFF-0023-the-agent-installs-a-developers-release.md),
+[801-EFF-0039](801-EFF-0039-heartbeat-during-blocking-transfers.md) and
+[205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md), MC-12.1, MC-12.3.
+On Ryzen the agent admitted update_agent at 07:52:01 UTC, 5 s into a 40 s
+queue TTL. Transfer and staging took about 370 s, inside the 2700 s operation
+timeout. The new boot confirmed version 202612130732 in B on disk at 14.529 s,
+and Effector logged the confirmation at 18.655 s. The server received
+`expired / command_expired`. Do not retry the installation from that result.
+
+At e1dca7872, effector/src/main.rs checks runnable before act, then samples
+time again for receive_with. update_agent records Pending.received_unix
+after staging. Reconciliation uses that late timestamp, so session.rs
+can replace a confirmed result with Expired. On the production Session,
+a fake clock with expiry 1040 admitted at 1005 yields Expired for
+receive_with(1375, Completed) and Completed for receive_with(1005, Completed).
+The 24 host tests plus this local reproducer passed.
+
+Please retain one admission timestamp for synchronous work and durable
+pending updates. Test slow success, failure, replay after reboot and a
+command already expired on entry. Keep queue expiry at admission, execution
+timeouts, clock checks, durable result ordering and deduplication intact.
+
+A second instance on MacBook Pro with the same package also returned
+command_expired. MIND/BOOT1 had confirmed A at 13.364 s after start,
+and the agent logged the confirmed version at 25.032 s. The separate
+[store quota report](351-UPD-0061-the-running-release-kept-after-a-quota-refusal.md)
+did not occur on Ryzen.
+
+**Follow-up, MOB 2026-12-14.** [Boot 153](../issues-audit/2026-12-14-ryzen-hardware-audit.md#boot-153-and-the-three-trial-changes) reproduced the false expiry. EFF candidate `446f439f0` passed the short-queue QEMU check. Verify a new installation started by the corrected agent. No old record was rewritten.
+
+## Live reboot result after a ring transfer (MOB, 2026-12-13)
+
+For [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md),
+[750-EFF-0010](750-EFF-0010-reboot.md) and 205-EFF-0042, MC-6.7,
+MC-12.1 and MC-12.3. The existing allowed exec command `reboot`
+on A733 Live returned to SD Ubuntu, but its server operation expired
+without acknowledgement. See [trial 15](../docs/boards/orangepi4pro-a733-bringup.md#trial-15-with-the-long-running-effector-allowance)
+for timings. Health and a complete ring transfer immediately preceded
+the request. No other operation was active. Trials 13 and 14 used the
+same binaries and returned completed. The network allowance differed.
+
+Please reproduce under a controlled delayed or lost final answer.
+Trace gateway admission, journal state, transmission, server receipt,
+acknowledgement and the ten-second gateway restart timer separately.
+Keep authorization and replay protection. Check that an ambiguous
+timeout does not trigger a second reboot. A Live restart into another
+OS cannot recover a volatile journal or prove server receipt. Report
+the missing observation explicitly. Please map this to an EFF task.
+
+**Separate reproduction on Ryzen, 2026-12-14.** [Boot 150](../issues-audit/2026-12-14-ryzen-hardware-audit.md#return-to-ubuntu-and-the-missing-acknowledgement)
+ran confirmed slot B, x86_64 with a persistent journal. The last operation
+before reboot was health. At 1317.852 s the agent logged completion with
+no journal error. The gateway restarted the machine at 1327.813 s.
+The stop heartbeat was accepted. No corresponding command ACK line
+was observed. The server timed out after 45 s and Ubuntu returned.
+Please include this case in the trace and distinguish the stop heartbeat
+from command delivery. No second request was sent.
+
+**Reboot follow-up, MOB 2026-12-14.** [Boot 153](../issues-audit/2026-12-14-ryzen-hardware-audit.md#boot-153-and-the-three-trial-changes) included `924139282` for [750-EFF-0010](750-EFF-0010-reboot.md). The network ACK was accepted before the shutdown heartbeat and 9.67 s before init asked for a restart. The machine returned to Ubuntu. A733 Live and repeated delivery across two MIND boots remain separate cases.
+
+## POCO C40 check-only update discovery (MOB, 2026-12-15)
+
+For [750-EFF-0009](750-EFF-0009-system-update.md), [750-UPD-0020](750-UPD-0020-the-gateways-client-of-the-updater.md) and MOB-0048 on the POCO C40, MC-7.5 and MC-12.3. At 91ebb8029 the gateway's `Request::UpdateCheck` calls `not_yet` even with `update check`. The session's signed `update_agent` bundle path is separate. The POCO Live bench starts both services, and the token-free QEMU peer received a heartbeat and ring log. These do not show update discovery.
+
+Please cover a check-only request through the gateway and agree the trigger and report with UPD and APP. Use the installed owner's channel and keys. No version, channel or signing root supplied by the peer may replace them. Distinguish an absent channel, an unreachable channel, no newer version and a verified offer. Show the list locally. Neither a check, a timeout nor a server request authorizes download or installation. Both need the user's explicit local confirmation for that release. Test no payload transfer on check, denial and restart, and no activation in Live. Please point MOB to the owner and regression suite.
+
+## POCO C40 update heartbeat while receiving and staging (MOB, 2026-12-15)
+
+For 100005-MOB-0048 and the removable trial 100005-MOB-0061, see also
+[750-EFF-0009](750-EFF-0009-system-update.md). A physical AArch64 handset
+on the restricted USB network accepted a release operation on slot A.
+The server showed the endpoint offline while the operation remained running.
+During the missing heartbeats, frames to the phone continued from 1,173
+to 27,375 with no malformed, denied or overflow frames at the bench relay.
+The same session had returned a signed offer and a verified ring beforehand.
+
+Please keep reporting real progress and liveness during synchronous
+download, commit and staging, including a slow card. The session loop
+in effector/src/main.rs currently waits in update_agent. Preserve the
+single operation, redelivery and journal semantics, the authenticated
+channel, the resource limits, and the final stopping heartbeat. Verify
+with a slow transfer, a stall, a commit failure and a successful restart.
+Do not mark a disconnected device online by extending the server timeout.
+This is separate from the queue admission timestamp fix in 446f439f0.
+
+**Local USB follow-up (MOB, 2026-12-16, 100005-MOB-0072).** On the
+POCO, the directory source was supplied locally. Slot A release 21 had
+DHCP by 12:59:03 UTC and no HTTPS frames until just before the automatic
+restart at 13:03:46 UTC. Trial B release 25 got its heartbeat accepted
+at uptime 12.501 s and disk confirmation at 14.356 s. Then the relay
+counts stayed at 43 sent by the phone and 45 received for about 50 s.
+The phone kept drawing the desktop. Keeping the release in the store
+finished at 62.718 s. The server temporarily listed a disconnected
+endpoint. Please include both cases in the heartbeat task. The first
+path worth tracing is the synchronous lookup before the session loop
+in effector/src/main.rs via effector_gw's update_state and update::status.
+Measure the wait in both clients before attributing the entire gap to
+it. A busy updater must not cause a false acceptance or the loss of a
+pending trial or fallback report.
+
+## Single-use LAN operations on the network Effector agent (2026-12-16)
+
+Requested by the maintainer through the Effector server project, following
+MOB's `EFF/2026-12-16T1528Z-MOB-direct-v1-in-minds-effector-agent.md`.
+Please assign an EFF task under [750](750-effector-agent.md) and coordinate
+the listener, network grant and TLS requirements with their owners.
+The server-side reference is sst-test-deploy task 115, `docs/direct-lan.md`
+and `build/direct_lan.py`. The goal is one client for Linux, Windows and
+native MIND. The serial link remains independent.
+
+- Require explicit local owner policy and an active private interface.
+  Advertise `direct` only when ready over HTTPS. No persistent listener.
+- Parse the admitted `direct_v1` command, including `operation`, `direct`
+  and `new_hostport`, within native poll limits. Preserve the owner's
+  restrictions on commands, readable volumes and writable data paths.
+- Accept one TLS 1.3 connection for that operation from the selected
+  on-link peer. Verify the certificate pin at the client, the one-time
+  proof at the agent and current admission at the server. Recheck every
+  three seconds and before publishing a file. A released reservation,
+  policy change, loss of authority or 20 s without a valid request closes
+  access and revokes any temporary network grant.
+- Test the same client for an admitted exec and a 100 MiB round trip with
+  equal SHA-256. Include wrong source, pin and proof, replay, expiry and
+  revocation. Check the final ACK and that file bytes stay off the server.
+  Report the native build, owner setup and evidence from QEMU and hardware
+  separately. Existing installations must continue to use the regular path.

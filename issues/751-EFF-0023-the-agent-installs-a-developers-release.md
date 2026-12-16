@@ -1,6 +1,6 @@
 # 751-EFF-0023 — The agent installs a developer's release the server sends, while the owner's `remote-update` is on
 
-**Type:** service, interface · **Owner:** `EFF` · **Priority:** P1 · **Status:** in progress (2026-10-30) · **Blocked by:** the Effector server: `update_agent` for MIND endpoints (the hardware criterion only) · **Main task:** [751](751-system-updates-at-a-developers-request.md) · **Constitution:** MC-12.6, MC-7.5, MC-9.3, MC-3.8, MC-10.3
+**Type:** service, interface · **Owner:** `EFF` · **Priority:** P1 · **Status:** in progress (2026-12-14) · **Blocked by:** confirmation reporting on hardware, remaining machine checks · **Main task:** [751](751-system-updates-at-a-developers-request.md) · **Constitution:** MC-12.6, MC-7.5, MC-9.3, MC-3.8, MC-10.3
 
 ## Problem
 
@@ -95,6 +95,24 @@ The maintainer (2026-10-29): a developer agent updates a machine's system throug
 - **Plan item 6,** the heartbeat's `update` field: waits for the server's field.
 - **Plan item 7,** the mark: red already whenever the policy says `update apply` (a change past a check); a red mark
   for `remote-update` alone, with no policy line, is not done.
+
+## Progress — 2026-12-14, preserve admission across a long update
+
+The server now supplies the bundle. On Ryzen, slot B admitted the operation
+about eight seconds into its 60-second queue term. Transfer and staging
+took more than four minutes. On the next USB boot, A confirmed release
+202612141543 at 13.131 s. The agent saw that success at 16.112 s but
+returned `expired` at 16.189 s. The server accepted that answer. See
+[the request](requests-EFF.md#keep-update-admission-time-across-staging-and-reboot-mob-2026-12-13).
+
+The session now samples the command's admission time once, uses it when
+journaling the outcome and stores it in the pending update's existing
+`received` field. The uptime for restart detection is still sampled at
+apply. Already expired commands, missing time, gateway operation deadlines,
+the journal and replay checks retain their separate handling. A previous
+agent may already have saved the late time. The receiving build cannot
+reconstruct the earlier timestamp from such a record. Test a subsequent
+installation begun by the new agent. Keep the machine-specific checks open.
 
 ## Related
 

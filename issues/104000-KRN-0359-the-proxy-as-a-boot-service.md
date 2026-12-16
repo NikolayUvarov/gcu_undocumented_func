@@ -1,6 +1,6 @@
 # 104000-KRN-0359 — `init` starts the proxy as a boot service, and says why `timed` waits in the proxy-only mode
 
-**Type:** `init` · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-12: made on `claude/104000-KRN-0359-unred-boot-service`; its check passes on x86_64 and aarch64 with PRX's change made locally, which waits in `requests-PRX.md`) · **Blocked by:** [requests-PRX.md](requests-PRX.md) (`unred` reading its file through `init`'s scope, 2026-12-12); [104000-NET-0121](104000-NET-0121-the-proxy-only-mode-in-netpolicy.md) (the line, in the landing queue) · **Roadmap:** [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md), D, G · **Constitution:** MC-3.4, MC-3.13, MC-11.3, MC-12.4
+**Type:** `init` · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-16: merged with main as handoff 52; `proxy_check` follows `unred` as a boot service) · **Blocked by:** 104000-PRX-0005 (`unred` reads its file through `init`'s scope; in the landing queue) · **Roadmap:** [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md), D, G · **Constitution:** MC-3.4, MC-3.13, MC-11.3, MC-12.4
 
 **Asked by:** the maintainer, 2026-12-12, recorded by `EFF` in `requests-KRN.md` · **Recorded:** 2026-12-12, numbered by the kernel session
 
@@ -22,7 +22,7 @@
    Until then it waits, as `timed` does, and says why once: `[INIT] unred NOT STARTED: …`.
 2. **Its grants:**
    - a read-only scope of `data/unred/`;
-   - its private directory for its state, by [205-KRN-0353](205-KRN-0353-effector-state-on-a-live-boot.md)'s rule: on the boot volume, or under `ram:system` on a Live boot;
+   - its private directory for its state, by [205-KRN-0353](../issues-done/205-KRN-0353-effector-state-on-a-live-boot.done)'s rule: on the boot volume, or under `ram:system` on a Live boot;
    - its flow from the policy, which gives the proxy its own lines and its loopback listening grant;
    - a client of `tls` with the server role, as `httpd` has it, for the proxy's TLS front ends.
    - It restarts as any boot service does.
@@ -82,6 +82,6 @@ Made on `claude/104000-KRN-0359-unred-boot-service`, on `main` f8084ebd517a with
 ## Related
 
 - [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md), the main task.
-- [104000-NET-0121](104000-NET-0121-the-proxy-only-mode-in-netpolicy.md), the mode.
-- [205-KRN-0353](205-KRN-0353-effector-state-on-a-live-boot.md), private state on a Live boot.
+- [104000-NET-0121](../issues-done/104000-NET-0121-the-proxy-only-mode-in-netpolicy.done), the mode.
+- [205-KRN-0353](../issues-done/205-KRN-0353-effector-state-on-a-live-boot.done), private state on a Live boot.
 - 111-KRN-0206, the flow-only start.

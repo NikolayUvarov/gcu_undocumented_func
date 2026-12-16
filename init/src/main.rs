@@ -28,6 +28,14 @@ mod a733_usb;
 mod jr510_nodes;
 #[path = "../../common/jr510_pmic.rs"]
 mod jr510_pmic;
+#[path = "../../common/sunxi_twi_nodes.rs"]
+mod sunxi_twi_nodes;
+#[path = "../../common/sunxi_i2c_clients.rs"]
+mod sunxi_i2c_clients;
+#[path = "../../common/sunxi_spi_nodes.rs"]
+mod sunxi_spi_nodes;
+#[path = "../../common/sunxi_spi_clients.rs"]
+mod sunxi_spi_clients;
 // The broker's own reading of a `proxy-only` line (104000-NET-0121), so that init needs no second parser.
 #[path = "../../netpolicy/src/mode.rs"]
 #[allow(dead_code)]
@@ -82,8 +90,13 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "the A733 GMAC210 MAC registers; 266240 bytes DMA below 4 GiB; net endpoint; polled",
     "the H5's DE2 mixer 0's first 16 KiB and TCON TV's page, back buffers of the GOP's frame; or the H616's DE, HDMI, PHY and TCONs and an 8 MiB region, init having opened their clocks",
     "the H5's CIR page, shared with R_PIO's; input; polled; init opened its clocks, reset and pin",
+    "an Allwinner TWI's page (the Zero 3's R_I2C or the H5's TWI0), init having opened its clock, reset and pins; badged clients; polled",
+    "a client of sunxi_i2c badged for the AXP313A at 0x36, read only; its endpoint for pmic.wit",
+    "the Zero 3's SPI0 page, init having opened its clocks, reset and pins; badged clients; polled",
+    "a client of sunxi_spi badged for the NOR flash on chip select 0, its reads only",
     "the POCO C40's SPMI arbiter: its core, read-write channels and EE 0's observer channels; badged clients; polled",
-    "a client of spmi_pmic badged for the PON block and GPIO 5, read only; input; polled",
+    "a client of spmi_pmic badged for the PON block and GPIO 5, read only; input; the DSI host's page for the backlight; polled",
+    "the POCO C40's ssi1 page and GPIO block page (U-Boot opened ssi1's clocks and pins); data/firmware/novatek/ read-only; input; polled",
     "the flow of program unred (its lines and a proxy-only line's loopback listening grant); a TLS client with the right to the device certificate when tls runs; a read-only scope of data/unred/",
     "screen; process control; input; the serial line"];
 const CLIENT: u8 = CAP_WRITE | CAP_GRANT;
@@ -293,7 +306,9 @@ struct Init { plans: [Option<Plan>; UNITS], pids: [u64; UNITS], dma: [Option<usi
               ready: Option<usize>, settled_said: bool,
               // The kernel's record of the last run it stopped on a fault, taken as the boot started (801-KRN-0265), and
               // the last run that did not end as asked, from its mark (801-UPD-0045).
-              fault: Option<idl_init::Fault>, unfinished: Option<idl_init::Unfinished> }
+              fault: Option<idl_init::Fault>, unfinished: Option<idl_init::Unfinished>,
+              // The second console channel, the H5's UART1, kept for bt_hci's `uart` (100004-KRN-0378, 100004-BLT-0016).
+              second_console: Option<usize> }
 
 // The EMAC node's properties init passes on (100004-KRN-0305).
 struct EmacTree { phy: Option<u32>, mode: mind::util::FixedBuf<16>, tx_ps: u32, rx_ps: u32, mac: Option<[u8; 6]> }
@@ -474,7 +489,8 @@ impl Init {
     }
     // The block store's own partition when no VirtIO disk is its own (307-KRN-0177), looked for once: every driver's table
     // is read and logged, and the one partition of the store's type with its superblock, or the one store.txt names, gets
-    // window STORE_WINDOW on its driver. Never a partition because it is blank; with two candidates or more, none.
+    // window STORE_WINDOW on its driver. Never a partition because it is blank; with two candidates or more, the one on the
+    // disk the system booted from when that disk alone holds the boot volume and only it (307-KRN-0377), else none.
     fn store_partition(&mut self) -> Option<StorePart> {
         if let Some(found) = self.store_part { return found; }
         let found = self.look_for_store_partition();
@@ -487,7 +503,7 @@ impl Init {
         let length = self.read_boot_file(STORE_TXT, &mut text);
         let named = partition::named(&text[..length]).unwrap_or_else(|why| { mind::println!("[INIT] {}", why); None });
         let mut candidates = [None; 4];
-        let (mut found, mut named_seen) = (0, false);
+        let (mut found, mut named_seen, mut boot_disks, boot) = (0, false, 0, self.boot_volume);
         for name in STORE_DRIVERS {
             if !self.running(service_index(name)) { continue; }
             let Ok(keeper) = self.keeper(name) else { continue };
@@ -496,6 +512,8 @@ impl Init {
                 Ok(mut disk) => {
                     let table = partition::read_table(disk.sectors(), &mut |lba, out| disk.read(lba, 1).map(|s| out.copy_from_slice(&s[..partition::SECTOR])).is_ok());
                     log_table(name, &table);
+                    let boot_here = matches!(boot.kind, VOLUME_MBR | VOLUME_GPT) && partition::holds_volume(&table, boot.start, boot.sectors);
+                    boot_disks += boot_here as usize;
                     // Never sectors vfs_server reaches: a disk it holds whole, or one of its windows (307-KRN-0229).
                     if self.vfs_whole[service_index(name)] && table.partitions().next().is_some() {
                         mind::println!("[INIT] {}: VFS_SERVER HOLDS THE WHOLE DISK: NONE OF ITS PARTITIONS IS THE STORE'S", name);
@@ -514,7 +532,7 @@ impl Init {
                         }
                         named_seen |= named == Some(part.id);
                         match partition::candidate(part, &first, named) {
-                            Some(why) => { if found < candidates.len() { candidates[found] = Some((name, *part, why)); } found += 1; }
+                            Some(why) => { if found < candidates.len() { candidates[found] = Some((name, *part, why, boot_here)); } found += 1; }
                             None => mind::println!("[INIT] {} PARTITION {}: THE STORE'S TYPE WITHOUT ITS SUPERBLOCK: NOT TAKEN, UNLESS {} NAMES IT", name, part.number, STORE_TXT),
                         }
                     }
@@ -530,8 +548,14 @@ impl Init {
             mind::println!("[INIT] {} NAMES PARTITION {}: NO DISK HAS IT", STORE_TXT, core::str::from_utf8(&text[..n]).unwrap_or("?"));
         }
         let why_text = |why| match why { partition::Why::Found => "ITS TYPE AND SUPERBLOCK", partition::Why::Named => "NAMED IN STORE.TXT", partition::Why::FoundAndNamed => "ITS TYPE AND SUPERBLOCK, NAMED IN STORE.TXT" };
-        match (found, candidates[0]) {
-            (1, Some((driver, part, why))) => {
+        let on_boot: [bool; 4] = core::array::from_fn(|i| candidates[i].is_some_and(|c| c.3));
+        let chosen = if found > candidates.len() { None } else { partition::choose(&on_boot[..found], boot_disks) };
+        match (found, chosen.and_then(|i| candidates[i])) {
+            (_, Some((driver, part, why, _))) => {
+                if found > 1 {
+                    mind::println!("[INIT] {} CANDIDATES FOR THE STORE'S PARTITION: THE ONE ON THE BOOT VOLUME'S DISK TAKEN", found);
+                    for (other, p, w, _) in candidates.into_iter().flatten().filter(|c| c.0 != driver || c.1.number != part.number) { mind::println!("[INIT] LEFT: {} PARTITION {} ({})", other, p.number, why_text(w)); }
+                }
                 let Ok(count) = u32::try_from(part.count) else {
                     mind::println!("[INIT] {} PARTITION {}: {} SECTORS, MORE THAN A WINDOW HOLDS (2 TIB): NOT THE STORE'S", driver, part.number, part.count);
                     return None;
@@ -543,8 +567,9 @@ impl Init {
             }
             (0, _) => { mind::println!("[INIT] NO PARTITION OF THE STORE'S: NONE OF ITS TYPE WITH ITS SUPERBLOCK, NONE {} NAMES", STORE_TXT); None }
             (n, _) => {
-                mind::println!("[INIT] THE STORE'S PARTITION REFUSED: {} CANDIDATES, NONE TAKEN", n);
-                for (driver, part, why) in candidates.into_iter().flatten() { mind::println!("[INIT] A CANDIDATE: {} PARTITION {} ({})", driver, part.number, why_text(why)); }
+                let on = on_boot.iter().filter(|&&b| b).count();
+                mind::println!("[INIT] THE STORE'S PARTITION REFUSED: {} CANDIDATES, {} ON THE BOOT VOLUME'S DISK, {} DISKS HOLD THAT VOLUME: NONE TAKEN", n, on, boot_disks);
+                for (driver, part, why, here) in candidates.into_iter().flatten() { mind::println!("[INIT] A CANDIDATE: {} PARTITION {} ({}){}", driver, part.number, why_text(why), if here { ", ON THE BOOT VOLUME'S DISK" } else { "" }); }
                 None
             }
         }
@@ -709,6 +734,15 @@ impl Init {
             if !bar.is_some_and(hardware::halt_dwc3) {
                 self.quarantined[index] = true;
                 mind::println!("[INIT] PLATFORM XHCI NOT HALTED: DMA RETAINED, NO RESTART");
+                return Err(Error::Other(ERR_BUSY));
+            }
+        }
+        // The POCO C40's DWC2 (100005-DRV-0151): its core soft reset ends any transfer before the region is reused.
+        if unit_name(index) == "usb_host" && self.devices[index].is_none() && self.nodes.jr510.dwc2_host_ready {
+            let bar = self.plans[index].as_ref().and_then(|p| p.grants.list[..p.grants.count].iter().find(|g| g.child as usize == SLOT_DEV0)).map(|g| g.own as usize);
+            if bar.is_some_and(|bar| !hardware::halt_dwc2(bar)) {
+                self.quarantined[index] = true;
+                mind::println!("[INIT] JR510 DWC2 NOT HALTED: DMA RETAINED, NO RESTART");
                 return Err(Error::Other(ERR_BUSY));
             }
         }
@@ -1191,7 +1225,9 @@ impl Init {
                 // alone, a PCI one or a board's node (100004-KRN-0302): SLOT_DEV0 and SLOT_MEM stay empty then.
                 let xhci = platform::find_device(0x0C_03_30, 0xFF_FF_FF, 0).ok();
                 let ohci = platform::find_device(0x0C_03_10, 0xFF_FF_FF, 0).ok();
-                if xhci.is_none() && self.nodes.dwc3.is_none() && ohci.is_none() && platform::find_device(0x0C_03_20, 0xFF_FF_FF, 0).is_err() && self.nodes.ehci[0].is_none() { return Err(Error::NotFound); }
+                // The POCO C40's DWC2 (100005-KRN-0361, for DRV's 100005-DRV-0151), only when U-Boot set it up for the host role.
+                let dwc2 = self.nodes.jr510.dwc2.filter(|_| self.nodes.jr510.dwc2_host_ready);
+                if xhci.is_none() && self.nodes.dwc3.is_none() && ohci.is_none() && platform::find_device(0x0C_03_20, 0xFF_FF_FF, 0).is_err() && self.nodes.ehci[0].is_none() && dwc2.is_none() { return Err(Error::NotFound); }
                 if let Some(device) = xhci {
                     self.devices[index] = Some(device);
                     grants.add(SLOT_DEV0, Self::bar(&mut minted, device, 0, CAP_KIND_MMIO)?, 0);
@@ -1209,6 +1245,20 @@ impl Init {
                     let _ = core::fmt::Write::write_str(&mut args, dwc3_platform::ARGUMENTS);
                     if let Some(speed) = host.maximum_speed { let _ = core::fmt::Write::write_fmt(&mut args, format_args!(" maximum-speed={}", speed)); }
                     mind::println!("[INIT] PLATFORM XHCI NODE {} AT {:X}, {} BYTES; FIRMWARE PHY/CLOCKS, POLLED", host.index, host.base, host.bytes);
+                } else if let Some(node) = dwc2 {
+                    // Its one range in SLOT_DEV0, halted first; a DMA region below 4 GiB in SLOT_MEM; no interrupt (polled).
+                    // U-Boot's `mind_usb` set up the PHY, its supplies, the clock, the resets and the charger's 5 V boost.
+                    let bar = minted.mint(PLATFORM_MMIO, node, 0)?;
+                    if !hardware::halt_dwc2(bar) {
+                        mind::println!("[INIT] JR510 DWC2 NODE {}: NOT A DWC2 OR ITS SOFT RESET DID NOT END: NOT LENT", node);
+                        return Err(Error::Other(ERR_BUSY));
+                    }
+                    let dma = self.dma(index, mind::usb::DWC2_DMA_BYTES)?;
+                    if !hardware::a733_usb_dma_fits(dma, mind::usb::DWC2_DMA_BYTES) { mind::println!("[INIT] JR510 DWC2 NODE {}: DMA DOES NOT FIT BELOW 4 GIB", node); return Err(Error::Invalid); }
+                    grants.add(SLOT_DEV0, bar, 0);
+                    grants.copy(SLOT_MEM, dma, 0);
+                    let _ = core::fmt::Write::write_str(&mut args, jr510_nodes::DWC2.compatible[0]);
+                    mind::println!("[INIT] JR510 DWC2 NODE {} AT 30740000: HALTED; U-BOOT'S PHY, CLOCK AND 5 V BOOST; POLLED", node);
                 }
                 grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
                 // Further xHCI controllers in PCI order (213-KRN-0099, driven by 213-DRV-0048): each its BAR0 and its own
@@ -1454,6 +1504,54 @@ impl Init {
                 if self.nodes.a733_mmc.is_some() { let _ = core::fmt::Write::write_fmt(&mut args, format_args!(" {}", a733_mmc::PROFILE)); }
                 if !self.link_word("mmc-write") { let _ = core::fmt::Write::write_str(&mut args, " ro"); }
             }
+            // The boards' I2C buses (100004-KRN-0366, for MOB's 100004-MOB-0006): the Zero 3's R_I2C or the H5's TWI0, bound
+            // on its exact tuple (sunxi_twi_nodes); its clock, reset and pins read, and written by the kernel's masked writes
+            // only where U-Boot left them otherwise; then its page alone. Polled: no line. Clients by badge
+            // (common/sunxi_i2c_clients.rs).
+            "sunxi_i2c" => {
+                let b = self.nodes.twi.ok_or(Error::NotFound)?;
+                // A refused or failed opening is no device, never a failed boot service: the boot goes on (condition 4).
+                match sunxi_twi_nodes::open(&b, node_update) {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(offset)) => { mind::println!("[INIT] sunxi_i2c: THE MASKED WRITE AT +{:#X} DID NOT TAKE: NOT STARTED", offset); return Err(Error::NotFound); }
+                    Err(e) => { mind::println!("[INIT] sunxi_i2c: ITS CLOCK, RESET OR PINS NOT READ OR WRITTEN ({:?}): NOT STARTED", e); return Err(Error::NotFound); }
+                }
+                grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, b.bus, 0)?, 0);
+                grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
+                let _ = b.args(&mut args);
+            }
+            // The Zero 3's AXP313A (100004-KRN-0366, for MOB's 100004-MOB-0007), only while sunxi_i2c runs on its R_I2C:
+            // sunxi_i2c's client badged for 0x36 with a `read` access, so the bus refuses any write to the PMIC; its own
+            // endpoint for pmic.wit, whose clients init badges (none yet).
+            "axp_pmic" => {
+                if !self.nodes.twi.is_some_and(|b| b.profile.board == sunxi_twi_nodes::Board::Zero3) || !self.running(service_index("sunxi_i2c")) { return Err(Error::NotFound); }
+                grants.add(SLOT_DEV0, self.badged(&mut minted, "sunxi_i2c", sunxi_i2c_clients::BADGE_AXP313A)?, CLIENT);
+                grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
+                let _ = core::fmt::Write::write_str(&mut args, "x-powers,axp313a");
+            }
+            // The Zero 3's SPI bus (100004-KRN-0368, for MOB's 100004-MOB-0035): SPI0, bound on its exact tuple (sunxi_spi_nodes);
+            // its clocks, reset and pins read, and written by the kernel's masked writes only where U-Boot left them
+            // otherwise; then its page alone. Polled: no line. Clients by badge (common/sunxi_spi_clients.rs).
+            "sunxi_spi" => {
+                let b = self.nodes.spi.ok_or(Error::NotFound)?;
+                // A refused or failed opening is no device, never a failed boot service. On the Zero 3 PC_CFG0 lies in the
+                // bank of the kernel's status LED (PC13), whose writes NODE_UPDATE allows since 100004-KRN-0367 when they leave PC13 alone.
+                match sunxi_spi_nodes::open(&b, node_update) {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(offset)) => { mind::println!("[INIT] sunxi_spi: THE MASKED WRITE AT +{:#X} DID NOT TAKE: NOT STARTED", offset); return Err(Error::NotFound); }
+                    Err(e) => { mind::println!("[INIT] sunxi_spi: ITS CLOCKS, RESET OR PINS NOT READ OR WRITTEN ({:?}): NOT STARTED", e); return Err(Error::NotFound); }
+                }
+                grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, b.bus, 0)?, 0);
+                grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
+                let _ = b.args(&mut args);
+            }
+            // The Zero 3's NOR flash (100004-KRN-0368, for MOB's 100004-MOB-0035), only while sunxi_spi runs: its client badged
+            // for chip select 0 with a flash-read access, so no program, erase or write-enable command reaches the chip.
+            "spi_nor" => {
+                if self.nodes.spi.is_none() || !self.running(service_index("sunxi_spi")) { return Err(Error::NotFound); }
+                grants.add(SLOT_DEV0, self.badged(&mut minted, "sunxi_spi", sunxi_spi_clients::BADGE_NOR)?, CLIENT);
+                let _ = core::fmt::Write::write_str(&mut args, "jedec,spi-nor");
+            }
             // The POCO C40's PMIC arbiter (100005-KRN-0361, for MOB's 100005-MOB-0030): spmi_pmic alone holds it, bound on
             // the exact tuple: its core, its read-write channels and execution environment 0's observer channels. The
             // interrupt and configuration ranges are lent to no one (it polls; the table keeps four ranges). Its clients
@@ -1474,6 +1572,27 @@ impl Init {
                 grants.add(SLOT_DEV0, self.badged(&mut minted, "spmi_pmic", jr510_pmic::BADGE_KEYS)?, CLIENT);
                 grants.add(SLOT_PRIV, minted.privilege(CAP_KIND_INPUT)?, 0);
                 let _ = core::fmt::Write::write_str(&mut args, "qcom,spmi-pmic-arb slave=0 pon=0x800 vol-up=5");
+                // The DSI host's page, bound on its exact tuple and lent alone, for the panel's backlight on a short Power
+                // press (100005-MOB-0043, for DRV's 100005-DRV-0144): the driver writes only its packet FIFO, but the page
+                // is the whole host, MC-3.1's cost (the profile's).
+                if let Some(dsi) = self.nodes.jr510.dsi {
+                    grants.add(SLOT_DEV1, minted.mint(PLATFORM_MMIO, dsi, 0)?, 0);
+                    let _ = core::fmt::Write::write_fmt(&mut args, format_args!(" backlight={}", jr510_nodes::BACKLIGHT_ON));
+                }
+            }
+            // The POCO C40's touch panel (100005-KRN-0361, made by MOB, for DRV's 100005-DRV-0145): ssi1's page
+            // and the GPIO block's page, each bound on its exact tuple and lent alone; U-Boot opened ssi1's clocks and set
+            // its pins (`mind_touch`) and only then named the panel and ssi1's input clock, so init writes nothing. The GPIO
+            // page is lent whole (the select and the interrupt line are two of its 128 pins): MC-3.1's cost, the profile's.
+            // data/firmware/novatek/ read-only in SLOT_FILE (`scopes_of`; SLOT_VFS is SLOT_DEV1, the GPIO page's), the input
+            // privilege, as a tablet's; polled, no line.
+            "nvt_ts" => {
+                let j = self.nodes.jr510;
+                let (Some(spi), Some(gpio), Some(hz)) = (j.ssi1, j.gpio, j.touch_hz) else { return Err(Error::NotFound) };
+                grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, spi, 0)?, 0);
+                grants.add(SLOT_DEV1, minted.mint(PLATFORM_MMIO, gpio, 0)?, 0);
+                grants.add(SLOT_PRIV, minted.privilege(CAP_KIND_INPUT)?, 0);
+                let _ = core::fmt::Write::write_fmt(&mut args, format_args!("{} clock={}", jr510_nodes::PANEL, hz));
             }
             // The Zero 3's EMAC (100004-KRN-0305, for DRV's 100004-DRV-0120): its clocks, reset and pins and the syscon's
             // clock register opened by the kernel's masked writes, from the tree and DRV's list; then its page, a DMA region
@@ -3141,6 +3260,8 @@ fn scopes_of(name: &str) -> &'static [(usize, u16, &'static str, bool, bool)] {
         "bt_hci" => &[(SLOT_FILE, mind::fs::BADGE_USER, "data/bluetooth", true, true), (SLOT_INPUT_SETTINGS, mind::fs::BADGE_USER, INPUT_DIR, false, true)],
         // The input devices' settings (700-KRN-0300, for 700-BLT-0014): read-only, made at start; the user's tools write them.
         "usb_hid" | "sunxi_ir" => &[(SLOT_INPUT_SETTINGS, mind::fs::BADGE_USER, INPUT_DIR, false, true)],
+        // The touch panel's firmware alone, read-only, never made (100005-KRN-0361): SLOT_VFS is SLOT_DEV1, its GPIO page.
+        "nvt_ts" => &[(SLOT_FILE, mind::fs::BADGE_USER, "data/firmware/novatek", false, false)],
         _ => &[],
     }
 }
@@ -3352,7 +3473,7 @@ fn boot(info: &'static BootInfo) {
                          modes: idl_init::ModeState::default(), link_console: false, replaced: [None; UNITS], placed: [Placed::default(); UNITS],
                          configuration: idl_init::Configuration::Absent, shell_nn: None, shell_clipboard: None, test_key: info.launch.test_key != 0, safe: false, flow_looked: 0, proxy_only: false, waits_for: None, owner_kept: None, notices: [const { None }; UNITS],
                          power: hardware::power_policy(), nodes: hardware::Nodes::default(), trial: Trial::default(),
-                         run_mark: None, mark: safe::Mark::default(), settling: [None; SAFE_LEFT_OUT.len()], left_out: 0, returning: 0, ready: None, settled_said: false, fault: None, unfinished: None };
+                         run_mark: None, mark: safe::Mark::default(), settling: [None; SAFE_LEFT_OUT.len()], left_out: 0, returning: 0, ready: None, settled_said: false, fault: None, unfinished: None, second_console: None };
     // Where this build came from, so that logs of different builds are told apart (211-KRN-0044; 02_build.sh sets it).
     mind::println!("[INIT] BUILD: BRANCH {}, COMMIT {}", option_env!("MIND_BUILD_BRANCH").unwrap_or("UNKNOWN"), option_env!("MIND_BUILD_COMMIT").unwrap_or("UNKNOWN"));
     // The tables' transmit power policy for a WLAN radio, kept for its starts (213-KRN-0122). Unknown is a finding, held
@@ -3363,6 +3484,13 @@ fn boot(info: &'static BootInfo) {
     }
     // The devices outside PCI init may lend, by their compatible strings (100000-KRN-0171).
     init.nodes = hardware::platform_nodes();
+    // The second console channel (100004-KRN-0378): the kernel opens the H5's UART1 for it; no other board has one.
+    if cfg!(target_arch = "aarch64") {
+        match platform::cap(PLATFORM_CONSOLE, 1, 0) {
+            Ok(channel) => { init.second_console = Some(channel); mind::println!("[INIT] SECOND CONSOLE CHANNEL: OPENED, KEPT FOR BT_HCI"); }
+            Err(error) => mind::println!("[INIT] SECOND CONSOLE CHANNEL: NONE ({:?})", error),
+        }
+    }
     // The launch record, as the bootloader printed it on the serial line, into the system log (350-UPD-0004, MC-9.5).
     {
         let (launch, slot) = (&info.launch, &info.boot_slot);
