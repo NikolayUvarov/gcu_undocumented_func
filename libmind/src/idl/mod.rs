@@ -26,6 +26,7 @@ pub mod rtc;
 pub mod serial;
 pub mod shell;
 pub mod socket;
+pub mod spi;
 pub mod ssh;
 pub mod sysinfo;
 pub mod tls;
