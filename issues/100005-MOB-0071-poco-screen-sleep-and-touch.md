@@ -1,6 +1,6 @@
 # 100005-MOB-0071 — POCO C40 display sleep and a touch desktop
 
-**Type:** phone integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-16) · **Blocked by:** [KRN](requests-KRN.md) and [APP](requests-APP.md) integration review, phone run after presentation · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1, MC-12.3, MC-12.4
+**Type:** phone integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-16) · **Blocked by:** [KRN](requests-KRN.md) and [APP](100005-APP-0205-the-aquarium-sleeps-while-the-screen-is-off.md) integration review, phone run after presentation · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -20,6 +20,19 @@ On signed POCO release 21, a short Power press outside the menu sends DCS bright
 - [ ] Test the launcher's hierarchy, a long press to pin one item, and a new improvement request with touch against a test hub.
 - [ ] Verify the signed slot on the handset after the presentation and record the build, timings, connectivity and fallback.
 
+## Integration progress, 2026-12-16
+
+Display 1.9 on the bench supplies the acknowledged panel state and rotating margins. The presentation phone remains on release 21. APP owns the touch layout, [long-press shortcuts](100005-APP-0203-desk-shortcuts-pinned-by-a-long-press.md), [scaling](100005-APP-0204-wms-scale-on-a-phone.md) and [persistent sleep control](100005-APP-0205-the-aquarium-sleeps-while-the-screen-is-off.md). The default here is to sleep.
+
+The installed image includes improve. Its command line creates requests through a registered hub. The window lists and replies, with a touch form for a new request still pending. The local client, protocol and server checks used an isolated test hub. No request was filed with a live hub.
+
 ## Related
 
 [100005-KRN-0385](100005-KRN-0385-the-compositor-turns-the-screen.md), [100005-APP-0197](100005-APP-0197-wms-touch-mode.md), [100005-APP-0198](100005-APP-0198-the-screens-safe-areas.md), [100003-APP-0202](100003-APP-0202-improve-on-a-phones-live-boot.md).
+
+## Results for f50d5d933, 2026-12-16
+
+- Branch codex/100005-KRN-0385-poco-presentation, merged into fast-test in 1c589c0e9 before running checks on the branch. The integration bench includes a temporary wm consumer. APP owns its production version. KRN and APP received the review request in dd200a9ce. The code awaits integration.
+- The host suites passed 402 cases including wm, IDL fuzzing, the panel transform, PMIC, the accelerometer, touch and the aquarium. The radio library passed 33 and the Python JR510 suites passed 39. The IDL check and kernel line budget passed. The separate improve and hub tests passed 70 cases.
+- Local AAVMF on four CPUs passed normal and the panel sleep fixture. The compositor denied a forged report from the unbadged client. During 60976 ms of simulated screen-off time, the same scene stayed at 70 steps, 38 renders and 222 decisions, with no dropped time. Checked the same seed and digest before the first redraw. The button and failed writes were covered separately by host tests.
+- The signed test package for version 22 passed archive and panel-only slot checks. No test feature in the package. It remains local. No update was queued. Confirm on hardware after the presentation, including both wake gestures, the top inset and the corners. The phone remains on version 21.
