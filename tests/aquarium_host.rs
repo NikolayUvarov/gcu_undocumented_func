@@ -2248,3 +2248,171 @@ fn an_old_reading_never_restarts_the_turn() {
     assert_eq!(a.tilt_state(), TiltState::Steering);
     assert_ne!(a.world().pilot.unwrap().want, Stick::default());
 }
+
+// 100005-APP-0214: the horizon level with the ground as the phone turns as a wheel, the picture turned against it.
+use aquarium::draw::{sample, turned_frame, widest_frame, Frame};
+use aquarium::tilt::{Horizon, Level, LEAN_MG};
+use aquarium::BUDGET;
+
+#[test]
+fn the_roll_from_gravity_for_each_turn_of_the_desk_and_none_lying_flat() {
+    for turn in [Turn::Up, Turn::Right, Turn::Down, Turn::Left] {
+        for pitch in [0.0, 30.0, 60.0, -40.0] {
+            for wheel in [0.0, 10.0, -10.0, 45.0, -90.0, 135.0, 179.0] {
+                let r = tilt::roll(reading(pitch, wheel, turn), turn).unwrap_or_else(|| panic!("{:?} {} {}", turn, pitch, wheel));
+                assert!(turn_to(degrees(wheel), r).abs() <= q!(0.003), "{:?} pitch {} wheel {}: {}°", turn, pitch, wheel, r as f64 * 360.0 / 65536.0);
+            }
+        }
+        // Nearer than about 15° to lying flat the angle is the sensor's noise: none.
+        assert_eq!(tilt::roll(reading(80.0, 30.0, turn), turn), None, "{:?}", turn);
+        assert_eq!(tilt::roll(reading(-80.0, 30.0, turn), turn), None, "{:?}", turn);
+        assert!(tilt::roll(reading(70.0, 30.0, turn), turn).is_some(), "{:?}: 340 mg across the face", turn);
+    }
+    assert!((1000.0 * 80f64.to_radians().cos()) < LEAN_MG as f64 && (1000.0 * 70f64.to_radians().cos()) > LEAN_MG as f64);
+    assert_eq!((Horizon::default(), Horizon::parse("level"), Horizon::parse("screen"), Horizon::parse("tilt")), (Horizon::Screen, Some(Horizon::Level), Some(Horizon::Screen), None));
+}
+
+#[test]
+fn the_horizon_eases_the_short_way_round_and_settles() {
+    // From 170° to -170°: through 180°, not back through none.
+    let mut l = Level { want: degrees(-170.0), now: degrees(170.0) };
+    let mut seen = Vec::new();
+    for _ in 0..40 { l.ease(50); seen.push(l.now); }
+    assert!(seen.iter().all(|&a| a.abs() >= degrees(169.9)), "the short way: {:?}", seen.iter().map(|&a| a as f64 * 360.0 / 65536.0).collect::<Vec<_>>());
+    assert_eq!(l.now, l.want, "settled");
+    // A step's share: a quarter of the gap a 50 ms step, none at 0 ms, at once within a two-thousandth of a turn.
+    let mut l = Level { want: degrees(40.0), now: 0 };
+    l.ease(0);
+    assert_eq!(l.now, 0);
+    l.ease(50);
+    assert!(close(l.now, degrees(10.0), 2), "{}", l.now);
+    let mut l = Level { want: ONE / 4096, now: 0 };
+    l.ease(1);
+    assert_eq!(l.now, ONE / 4096);
+}
+
+// The screen's grid at `angle` drawn through the turned frame, as `render` does.
+fn turned(w: &World, cols: usize, rows: usize, angle: F) -> (Grid, Frame) {
+    let frame = turned_frame(cols, rows, angle);
+    let mut wide = Grid::new(frame.cols, frame.rows).unwrap();
+    w.draw_in(&mut wide, frame, Tint::default(), 100, Detail::Normal);
+    let mut screen = Grid::new(cols, rows).unwrap();
+    sample(&mut screen, &wide, &frame, angle);
+    (screen, frame)
+}
+
+// Unturned, the turned path draws each cell inside the screen's edge as the screen's own does: the outline broken at
+// the same cells. On the edge the wide picture goes on beyond it, a fish the edge cuts and a beam's dust there.
+#[test]
+fn unturned_the_turned_path_draws_the_screen_cell_for_cell() {
+    for (cols, rows, motion) in [(160, 48, Motion::Travel), (45, 51, Motion::FishEye), (103, 22, Motion::Aquarium), (90, 103, Motion::Showcase)] {
+        let mut a = Aquarium::new(settings(motion), 5, cols, rows).unwrap();
+        for _ in 0..120 { a.advance(STEP_MS); }
+        let mut direct = Grid::new(cols, rows).unwrap();
+        a.world().draw(&mut direct, Tint::default(), 100, Detail::Normal);
+        let (screen, frame) = turned(a.world(), cols, rows, 0);
+        assert!(frame.cols > cols && frame.rows > rows, "{}x{}: a margin all round", cols, rows);
+        let inside = |i: usize| (1..cols - 1).contains(&(i % cols)) && (1..rows - 1).contains(&(i / cols));
+        let same = |i: usize| (direct.cells[i], direct.depth[i], direct.owner[i]) == (screen.cells[i], screen.depth[i], screen.owner[i]);
+        let differ: Vec<_> = (0..cols * rows).filter(|&i| inside(i) && !same(i)).map(|i| (i % cols, i / cols, direct.cells[i].ch as char, screen.cells[i].ch as char)).collect();
+        assert!(differ.is_empty(), "{}x{} {:?}: {} cells differ: {:?}", cols, rows, motion, differ.len(), &differ[..differ.len().min(6)]);
+        assert!((0..cols * rows).filter(|&i| same(i)).count() * 100 >= cols * rows * 99, "{}x{}: the edge too, nearly all", cols, rows);
+    }
+}
+
+// Each column's first row of sand: where the picture with its sand differs from the one without.
+fn sand_line(a: &mut Aquarium) -> Vec<usize> {
+    let with: Vec<u32> = a.render().cells.iter().map(|c| c.bg).collect();
+    let mut s = a.settings;
+    s.sand = false;
+    assert!(a.configure(s));
+    let without: Vec<u32> = a.render().cells.iter().map(|c| c.bg).collect();
+    s.sand = true;
+    assert!(a.configure(s));
+    let (cols, rows) = (a.grid().cols, a.grid().rows);
+    (0..cols).map(|c| (0..rows).find(|&r| with[r * cols + c] != without[r * cols + c]).unwrap_or(rows)).collect()
+}
+
+fn middle(mut v: Vec<usize>) -> f64 { v.sort_unstable(); v[v.len() / 2] as f64 }
+
+#[test]
+fn level_the_horizon_stays_with_the_ground_as_the_phone_turns() {
+    let (cols, rows) = (160, 48);
+    for turn in [Turn::Up, Turn::Right, Turn::Down, Turn::Left] {
+        for wheel in [15.0, -15.0, 8.0] {
+            let mut a = Aquarium::new(Settings { horizon: Horizon::Level, ..settings(Motion::Aquarium) }, 3, cols, rows).unwrap();
+            for _ in 0..40 { a.sense(reading(30.0, wheel, turn), turn); a.advance(STEP_MS); }
+            assert_eq!(a.level.now, a.level.want, "{:?} {}: settled", turn, wheel);
+            assert!(turn_to(a.level.now, degrees(wheel)).abs() <= q!(0.003), "{:?} {}: {}", turn, wheel, a.level.now);
+            assert!(!a.turning());
+            // The horizon rises to the right as the phone turns clockwise, by the turn's slope: a row is two columns.
+            let line = sand_line(&mut a);
+            let (left, right) = (middle(line[10..30].to_vec()), middle(line[130..150].to_vec()));
+            let slope = 120.0 * wheel.to_radians().tan() / 2.0;
+            assert!(((left - right) - slope).abs() <= 2.5, "{:?} {}°: rows {} on the left and {} on the right, {} expected between", turn, wheel, left, right, slope);
+        }
+    }
+    // Along the screen, or turned with nothing read: flat.
+    for (horizon, sensed) in [(Horizon::Screen, true), (Horizon::Level, false)] {
+        let mut a = Aquarium::new(Settings { horizon, ..settings(Motion::Aquarium) }, 3, cols, rows).unwrap();
+        for _ in 0..40 { if sensed { a.sense(reading(30.0, 15.0, Turn::Up), Turn::Up); } a.advance(STEP_MS); }
+        assert_eq!(a.level, Level::default(), "{:?}", horizon);
+        let line = sand_line(&mut a);
+        assert_eq!(middle(line[10..30].to_vec()), middle(line[130..150].to_vec()), "{:?}: flat", horizon);
+    }
+}
+
+#[test]
+fn the_horizon_holds_lying_flat_goes_back_when_the_sensor_is_quiet_and_turns_while_paused() {
+    let mut a = Aquarium::new(Settings { horizon: Horizon::Level, ..settings(Motion::Aquarium) }, 3, 100, 30).unwrap();
+    for _ in 0..30 { a.sense(reading(20.0, 25.0, Turn::Up), Turn::Up); a.advance(STEP_MS); }
+    let leaning = a.level.now;
+    assert!(turn_to(leaning, degrees(25.0)).abs() <= q!(0.003));
+    // Laid nearly flat: the last turn held, not the noise.
+    for k in 0..30 { a.sense(reading(85.0, if k % 2 == 0 { 120.0 } else { -60.0 }, Turn::Up), Turn::Up); a.advance(STEP_MS); }
+    assert_eq!(a.level.now, leaning, "held lying flat");
+    // A second with no reading: back along the screen, by degrees.
+    for _ in 0..21 { a.advance(STEP_MS); }
+    assert!(a.turning() && a.level.want == 0 && a.level.now != 0, "easing back");
+    for _ in 0..40 { a.advance(STEP_MS); }
+    assert_eq!(a.level, Level::default());
+    // Paused, the scene stands but the horizon still turns.
+    let mut s = a.settings;
+    s.paused = true;
+    assert!(a.configure(s));
+    let still = a.digest();
+    a.sense(reading(20.0, -30.0, Turn::Up), Turn::Up);
+    assert_eq!(a.advance(STEP_MS), 0);
+    assert!(a.turning() && a.level.now < 0, "turning while paused");
+    assert_eq!(a.digest(), still);
+}
+
+#[test]
+fn the_turned_frame_fits_the_widest_and_its_memory_the_budget() {
+    for (cols, rows) in [(45, 51), (103, 22), (160, 48), (90, 103), (206, 45), (480, 135), (1, 1)] {
+        let most = widest_frame(cols, rows);
+        for k in 0..256 {
+            let f = turned_frame(cols, rows, (k * ONE / 256) - ONE / 2);
+            assert!(f.cols <= most.cols && f.rows <= most.rows && f.cols * f.rows <= most.cols * most.rows, "{}x{} at {}/256: {:?} in {:?}", cols, rows, k, (f.cols, f.rows), (most.cols, most.rows));
+            assert!(f.cols >= cols && f.rows >= rows);
+        }
+        assert!(most.cols <= aquarium::draw::MAX_COLS && most.rows <= aquarium::draw::MAX_ROWS);
+        // Turned once, the scene holds the wide grid within its budget, and drops it on a new size.
+        let Some(mut a) = Aquarium::new(Settings { horizon: Horizon::Level, ..settings(Motion::Aquarium) }, 3, cols, rows) else { continue };
+        let flat = a.workspace();
+        for _ in 0..30 { a.sense(reading(20.0, 33.0, Turn::Up), Turn::Up); a.advance(STEP_MS); }
+        a.render();
+        assert!(a.workspace() > flat && a.workspace() <= BUDGET, "{}x{}: {} bytes", cols, rows, a.workspace());
+        assert!(a.resize(cols.max(2) - 1, rows));
+        assert!(a.workspace() < flat + 16 * 1024, "{}x{}: dropped", cols, rows);
+    }
+    // Refused, the picture stays along the screen, as a scene whose horizon is the screen's draws it.
+    let small = Aquarium::new(settings(Motion::Aquarium), 3, 160, 48).unwrap().workspace() + 1024;
+    let (mut b, mut c) = (Aquarium::within(Settings { horizon: Horizon::Level, ..settings(Motion::Aquarium) }, 3, 160, 48, small).unwrap(), Aquarium::new(settings(Motion::Aquarium), 3, 160, 48).unwrap());
+    for _ in 0..30 {
+        for x in [&mut b, &mut c] { x.sense(reading(20.0, 33.0, Turn::Up), Turn::Up); x.advance(STEP_MS); }
+    }
+    assert!(b.turning() || b.level.now != 0, "turned, as asked");
+    let along = c.render().cells.clone();
+    assert!(b.render().cells == along && b.workspace() <= small, "no room to turn: along the screen");
+}

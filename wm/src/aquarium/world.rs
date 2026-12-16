@@ -7,7 +7,7 @@
 //! a journey along the reef and a fish's first person, blending from one to the next; the window then reaches both
 //! ways, as the fish may turn back. 000-APP-0173: food in every segment that hungry fish go for and eat, and a
 //! unicornfish and a moray among the fish that pass.
-use super::draw::{ahead, outline, shafts, Grid, Tint, View, FOG_FAR, REEF, ROCK};
+use super::draw::{ahead, outline, shafts, Frame, Grid, Tint, View, FOG_FAR, REEF, ROCK};
 use super::fish::{Design, Detail, Fish, Role, HUNGRY, STARE, STEP};
 use super::food::{Shrimp, BITE, PER_SEGMENT, SEE};
 use super::math::{cos, div, hash, lerp, mul, q, rgb, sin, smooth, sqrt, sqrt64, turn_to, Rng, F, ONE, V3};
@@ -952,13 +952,19 @@ impl World {
     }
 
     /// The view the camera has of a grid of `cols` × `rows`.
-    pub fn view(&self, cols: usize, rows: usize) -> View { View::turned(self.eye.at, self.eye.yaw, self.eye.pitch, cols, rows, FLOOR).through(self.lens, self.eye_weight()) }
+    pub fn view(&self, cols: usize, rows: usize) -> View { self.view_in(Frame::of(cols, rows)) }
+
+    /// The view the camera has through `frame`'s lens (100005-APP-0214), the fish's eye's lens over it (000-APP-0190).
+    pub fn view_in(&self, frame: Frame) -> View { View::framed(self.eye.at, self.eye.yaw, self.eye.pitch, frame, FLOOR).through(self.lens, self.eye_weight()) }
 
     /// Everything into `grid`, over the background's colours `tint` chooses, `beams` of each hundred of the light's
     /// beams standing and the fish at `detail` (000-APP-0180); the points and rays the fish took.
-    pub fn draw(&self, grid: &mut Grid, tint: Tint, beams: u8, detail: Detail) -> usize {
+    pub fn draw(&self, grid: &mut Grid, tint: Tint, beams: u8, detail: Detail) -> usize { self.draw_in(grid, Frame::of(grid.cols, grid.rows), tint, beams, detail) }
+
+    /// The same through `frame`'s lens, the grid its size (100005-APP-0214).
+    pub fn draw_in(&self, grid: &mut Grid, frame: Frame, tint: Tint, beams: u8, detail: Detail) -> usize {
         let t = self.time();
-        let view = self.view(grid.cols, grid.rows).tinted(tint);
+        let view = self.view_in(frame).tinted(tint);
         grid.clear(&view);
         if tint.water && view.eye > 0 { super::optics::surface(grid, &view, self.origin * SEG as i64, t); }
         sand(grid, &view, self.seed, self.origin * (SEG as i64 >> 12), t);
@@ -974,7 +980,7 @@ impl World {
             if Some(f.id) == self.follow && f.pos.sub(self.eye.at).len() < mul(INSIDE, f.length) { continue; }
             drawn += f.draw(grid, &view, t, detail);
         }
-        outline(grid, self.steps);
+        outline(grid, self.steps, frame.at);
         draw_motes(&self.motes, grid, &view, t);
         shafts(grid, &view, t, self.seed, self.origin * SEG as i64, beams);
         drawn
