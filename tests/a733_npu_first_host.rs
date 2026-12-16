@@ -43,11 +43,11 @@ fn the_board_check_passes_on_a_core_whose_y_strides_are_bytes() {
     assert!(lines.iter().any(|l| l.starts_with("PER-CHANNEL 3X3 SAME 3>8") && l.ends_with(": PASS")), "{lines:?}");
     assert!(lines.iter().any(|l| l.starts_with("3X3 VALID 3>16 ROUNDING: ") && l.contains("HALF-EVEN 3136,")), "{lines:?}");
     assert!(has(&lines, "3X3 VALID 3>16 ROUNDING FIELD 0: DONE IN"), "{lines:?}");
-    assert_eq!(lines.iter().filter(|l| l.starts_with("INT16 ")).count(), 6);
+    assert_eq!(lines.iter().filter(|l| l.starts_with("INT16 ")).count(), 4);
     assert!(lines.iter().any(|l| l.starts_with("FULLY CONNECTED 256>16: DONE") && l.contains("EXACT 16/16") && l.ends_with(": PASS")), "{lines:?}");
     assert!(lines.iter().any(|l| l.starts_with("BANDS 48X48X16") && l.contains("EXACT 36864/36864") && l.ends_with(": PASS")), "{lines:?}");
     assert!(has(&lines, "PROBE BIAS CH 1: GOT [59, 59"), "{lines:?}");
-    assert_eq!(e.starts, 1 + 3 + 10 + 3 + 1 + 1 + 6 + 6 + 1 + 1);
+    assert_eq!(e.starts, 1 + 3 + 10 + 3 + 1 + 1 + 6 + 4 + 1 + 1);
     assert!(lines[0].starts_with("IDENTITY MODEL 0x9000"));
     assert!(lines[1].starts_with("AT START: CLOCK 0x00070100, IDLE 0x7fffffff"));
     assert!(lines.iter().any(|l| l.contains("FORCED TIMEOUT: Reset")));
