@@ -76,7 +76,7 @@ On 2026-12-13 the POCO C40 (720 × 1650) ran `wm` by touch: taps worked and a wi
     - `the_on_screen_keyboards_keys`: the panel upright and turned at 100 %, 150 % and 200 %; every cell one key's in each layer; the touch-only loop typing `Hi, мир! 4№q` and Enter, Backspace included; Shift and Caps; the holds; a slide off and a cancel typing nothing.
     - `the_on_screen_keyboard_opened_and_hidden_by_touch`: the icon, the frames kept above and given back, the focus kept, no click through, the drawn keys, Run's line above them, a dismissal kept while Run's line is edited, reopened without closing Run, Enter running the line.
     - `the_on_screen_keyboard_turned_and_left`: a turn with a finger down; 200 % turned; touch mode off; a full-screen window.
-  - The QEMU check of the `tablet` suite's touch mode gains the keys: the icon shows them, ▼ hides them, Run shows them, and `clock` with ↵ typed on them starts clock. It has not run yet.
+  - The QEMU check of the `tablet` suite's touch mode gains the keys: the icon shows them, ▼ hides them, Run shows them, and `clock` with ↵ typed on them starts clock. It passed on 2026-12-16 at 6d2b2ca56: the `tablet` suite, 2 checks, suite exit 0, built with `./02_build.sh` and run in QEMU (TCG, x86-64, 4 CPUs, `virtio-tablet`) in this session's container. It is no phone (MC-12.1).
 
 ## Related
 

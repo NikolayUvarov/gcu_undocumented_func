@@ -427,8 +427,14 @@ impl Desk {
         let (cols, rows) = (self.cols.min(grid.cols), self.rows.min(grid.rows));
         let mut owner = alloc::vec![0u16; cols * rows];
         let full = self.full_screen();
-        // On one screen a full-screen window is all there is; on two, the other screen keeps the desk (177-APP-0094).
-        if let (Some(id), 1) = (full, self.screens.screens.len()) { self.draw_full(id, Rect::new(0, 0, cols, rows), grid, theme, cell, &mut owner); return owner; }
+        // What lies outside the screens, or in the margins the safe area leaves (100005-APP-0198): the wallpaper, or the
+        // plain desk.
+        if self.screens.screens.first().is_some_and(|&first| first != Rect::new(0, 0, cols, rows)) {
+            if self.background { grid.fill(Rect::new(0, 0, cols, rows), BACKGROUND.ch, BACKGROUND.style); } else { grid.fill(Rect::new(0, 0, cols, rows), '░', Style::new(0x30485C, 0x182430)); }
+        }
+        // On one screen a full-screen window is all there is, inside the safe area; on two, the other screen keeps the
+        // desk (177-APP-0094).
+        if let (Some(id), 1) = (full, self.screens.screens.len()) { self.draw_full(id, self.screens.screens[0], grid, theme, cell, &mut owner); return owner; }
         for s in 0..self.screens.screens.len() {
             let area = self.screen_area(s);
             if self.background { grid.fill(area, BACKGROUND.ch, BACKGROUND.style); } else { grid.fill(area, '░', Style::new(0x30485C, 0x182430)); }
@@ -721,6 +727,11 @@ pub struct Wm {
     pub scale: u16,
     /// The desk's screens by name and place in pixels, as last laid out (177-APP-0094), for the screen page's places.
     pub screens: Vec<crate::settings::DeskScreen>,
+    /// The screen's safe area in force (100005-APP-0198): the board's or data/wm.conf's, None when off or none given;
+    /// the first screen is laid out inside it (`screens::inset`).
+    pub safe: Option<screens::Edges>,
+    // The desk's screens as last laid out, before the safe area.
+    laid: Layout,
     /// The first screen's modes and the one at the next start (000-APP-0111), for Settings' screen page.
     pub modes: crate::settings::ScreenModes,
     // The last press on a title: the window, the cell and when.
@@ -794,7 +805,7 @@ pub fn runs_read(text: &str, runs: &mut History<RUNS>) {
 }
 
 impl Wm {
-    pub fn new(cols: usize, rows: usize) -> Self { Self { desk: Desk::new(cols, rows), mode: Mode::Normal, notice: None, offer: None, drag: None, pointer: None, buttons: 0, grab: None, programs: Vec::new(), background: Config::default(), shell: false, lister: crate::settings::no_files, battery: None, fish: (None, Vec::new()), tilt: false, battery_minutes: false, hub: Vec::new(), runs: alloc::boxed::Box::new(History::new()), runs_changed: false, now: 0, pixels: (cols * 8, rows * 16), scale: 100, screens: Vec::new(), modes: crate::settings::ScreenModes::default(), title_press: None, menu_screen: 0, touch: false, native: (cols * 8, rows * 16), tap: None, keyboard: Keyboard::new(), keyboard_asked: false } }
+    pub fn new(cols: usize, rows: usize) -> Self { Self { desk: Desk::new(cols, rows), mode: Mode::Normal, notice: None, offer: None, drag: None, pointer: None, buttons: 0, grab: None, programs: Vec::new(), background: Config::default(), shell: false, lister: crate::settings::no_files, battery: None, fish: (None, Vec::new()), tilt: false, battery_minutes: false, hub: Vec::new(), runs: alloc::boxed::Box::new(History::new()), runs_changed: false, now: 0, pixels: (cols * 8, rows * 16), scale: 100, screens: Vec::new(), modes: crate::settings::ScreenModes::default(), title_press: None, menu_screen: 0, touch: false, native: (cols * 8, rows * 16), tap: None, keyboard: Keyboard::new(), keyboard_asked: false, safe: None, laid: screens::layout((cols, rows), &[]) } }
 
     /// wm's scale became `scale`, its grid `cols` × `rows` (000-APP-0061): the frames follow, an open Settings
     /// window too; the pointer is placed again by the next mouse event.
@@ -803,6 +814,9 @@ impl Wm {
     /// The desk's screens laid out anew, in cells at wm's scale `scale` (177-APP-0094): the frames follow (`arrange`), and
     /// an open Settings window takes the first screen's size.
     pub fn relayout(&mut self, layout: Layout, scale: u16) {
+        self.laid = layout.clone();
+        let mut layout = layout;
+        if let Some(edges) = self.safe { screens::inset(&mut layout, crate::scale::cell(scale), edges); }
         self.desk.arrange(layout);
         self.scale = scale;
         (self.pointer, self.drag, self.tap) = (None, None, None);
@@ -812,6 +826,14 @@ impl Wm {
         if let Mode::Launcher(open) = &mut self.mode { open.cancel(); }
         self.keyboard.cancel();
         self.sync_keyboard();
+    }
+
+    /// The safe area in force became `edges` (100005-APP-0198): the screens laid out again, the first inside it.
+    pub fn set_safe(&mut self, edges: Option<screens::Edges>) {
+        let edges = edges.filter(|e| e.iter().any(|&v| v > 0));
+        if edges == self.safe { return; }
+        self.safe = edges;
+        self.relayout(self.laid.clone(), self.scale);
     }
 
     /// A cell's size in pixels at wm's scale.

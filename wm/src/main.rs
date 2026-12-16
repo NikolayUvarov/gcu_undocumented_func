@@ -932,18 +932,10 @@ fn desk_now() -> Option<display::Desk> {
 
 // wm's cells over the desk's screens, the grid of `term` starting at pixel `origin` (Terminal centres it); one screen,
 // the grid, without a desk.
-fn layout_of(phone: bool, lent: Option<&Lent>, term: &Terminal, cell: (usize, usize), origin: (usize, usize)) -> wm::screens::Layout {
+fn layout_of(lent: Option<&Lent>, term: &Terminal, cell: (usize, usize), origin: (usize, usize)) -> wm::screens::Layout {
     let (cols, rows) = (term.cols(), term.rows());
-    let mut layout = match lent {
-        Some(l) => wm::screens::from_pixels((cols * cell.0, rows * cell.1), &placed_of(l, origin), cell),
-        None => wm::screens::layout((cols, rows), &[]),
-    };
-    if phone {
-        if let Ok(m) = mind::idl::wire::with_timeout(DESK_MS, || display::safe_area(DISPLAY)) {
-            wm::screens::inset(&mut layout, cell, [m.top, m.right, m.bottom, m.left, m.radius]);
-        }
-    }
-    layout
+    let Some(l) = lent else { return wm::screens::layout((cols, rows), &[]) };
+    wm::screens::from_pixels((cols * cell.0, rows * cell.1), &placed_of(l, origin), cell)
 }
 
 // The desk's screens in pixels of the grid that starts at pixel `origin`, the first first.
@@ -1033,7 +1025,8 @@ fn main(info: &'static BootInfo) {
     }
     if holds(SLOT_FILE) { mind::fs::use_endpoint(Endpoint(SLOT_FILE)); }
     let Some(own) = Screen::new(info) else { return };
-    let phone = poco_panel::enabled(matches!(info.boot_slot.slot, BOOT_SLOT_A | BOOT_SLOT_B), (info.width, info.height));
+    let mut board = poco_panel::margins(matches!(info.boot_slot.slot, BOOT_SLOT_A | BOOT_SLOT_B), (info.width, info.height));
+    let phone = board.is_some();
     let config = match &run {
         None => read_config_or(if phone { Config::phone_defaults } else { Config::default }),
         Some(run) => {
@@ -1067,7 +1060,10 @@ fn main(info: &'static BootInfo) {
     let mut manager = Manager { wm: Wm::new(term.cols(), term.rows()), lives: Vec::new(), generation: u64::MAX, saved: Vec::new(), recordings: Vec::new() };
     fish_lines(&mut backdrop, &mut manager.wm);
     manager.wm.modes = screen_modes(info);
-    manager.wm.relayout(layout_of(phone, lent.as_ref(), &term, cell, (x0, y0)), scale);
+    // Apply the configured or rotated board margins once, in Wm::relayout (100005-APP-0198).
+    manager.wm.safe = backdrop.config.safe_edges(board);
+    if let Some([t, r, b, l, radius]) = manager.wm.safe { mind::println!("[WM] SAFE AREA {} {} {} {} PX, CORNERS {} PX", t, r, b, l, radius); }
+    manager.wm.relayout(layout_of(lent.as_ref(), &term, cell, (x0, y0)), scale);
     (manager.wm.pixels, manager.wm.scale, backdrop.zoom) = (pixels, scale, scale as usize);
     mind::println!("[WM] SCALE {}%{}: CELLS OF {}X{} PIXELS ON {}X{}", scale, if backdrop.config.scale.is_none() { " (AUTO)" } else { "" }, cell.0, cell.1, pixels.0, pixels.1);
     mind::println!("{}", pointer_line(&backdrop.config, scale));
@@ -1218,7 +1214,11 @@ fn main(info: &'static BootInfo) {
                 let changed_scale = wanted != scale;
                 (scale, cell, term) = (wanted, wm::scale::cell(wanted), grid);
                 if let Some((_, gx, gy)) = term.screen() { (x0, y0) = (gx, gy); }
-                manager.wm.relayout(layout_of(phone, lent.as_ref(), &term, cell, (x0, y0)), scale);
+                if phone && !same {
+                    board = poco_panel::margins(true, (info.width, info.height));
+                }
+                manager.wm.safe = backdrop.config.safe_edges(board);
+                manager.wm.relayout(layout_of(lent.as_ref(), &term, cell, (x0, y0)), scale);
                 manager.wm.set_screens(lent.as_ref().map_or_else(Vec::new, Lent::named));
                 manager.wm.pixels = pixels;
                 // The background over the new desk, or at the new scale.
@@ -1249,9 +1249,8 @@ fn main(info: &'static BootInfo) {
             && seen.as_ref().is_none_or(|d| d.screens.len() == 1);
         if !use_keyboard && keyboard_size.take().is_some() { keyboard.dismiss(); }
         if use_keyboard && keyboard_size != Some((pixels,cell)) {
-            let margins = mind::idl::wire::with_timeout(DESK_MS, || display::safe_area(DISPLAY));
-            let edges = match margins {
-                Ok(m) if m.radius != 0 => [m.top,m.right,m.bottom,m.left,m.radius],
+            let edges = match manager.wm.safe {
+                Some(edges) => edges,
                 _ if pixels.0 < pixels.1 => [80,0,80,0,40],
                 _ => [0,80,0,80,40],
             };
@@ -1549,6 +1548,8 @@ fn main(info: &'static BootInfo) {
                     manager.wm.desk.background = backdrop.shown();
                     // Touch mode turned on or off by Settings' screen page (100005-APP-0197).
                     if wm::launcher::touch_on(backdrop.config.touch, manager.wm.native) != manager.wm.touch { manager.wm.touch = touch_line(&backdrop.config, manager.wm.native); manager.wm.sync_keyboard(); }
+                    // The safe area turned on or off by Settings' screen page (100005-APP-0198): the screens laid out again.
+                    manager.wm.set_safe(backdrop.config.safe_edges(board));
                     (next_pattern, next_info) = (0, 0);
                     mind::println!("[WM] SETTINGS {}{}", backdrop.config.format().lines().filter(|l| !l.starts_with('#')).collect::<Vec<_>>().join("; "), if saved { "; SAVED" } else { "; NOT SAVED" });
                     // A picture wm could not show, from the file's row: Settings, still open, offer the choice of another

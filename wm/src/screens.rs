@@ -152,15 +152,47 @@ pub fn area(layout: &Layout, s: usize) -> Rect {
     }
 }
 
-/// Move only the desktop controls inside the panel. The wallpaper retains the full grid.
-pub fn inset(layout: &mut Layout, cell: (usize, usize), edges: [u16; 5]) {
+/// A screen's safe area in pixels, as `display.wit` 1.8's `safe-area` gives it (100005-KRN-0385): the insets of the top,
+/// right, bottom and left edges, then the corners' radius.
+pub type Edges = [u16; 5];
+
+/// The insets of the top, right, bottom and left edges in cells of `cell` pixels that keep a rectangle on a screen of
+/// `size` cells clear of `edges` (100005-APP-0198): each edge's own inset, and at each rounded corner enough on one or
+/// both of its edges that the rectangle's corner lies inside the arc; of the ways to do so, the one leaving most cells.
+pub fn clear_of(edges: Edges, size: (usize, usize), cell: (usize, usize)) -> [usize; 4] {
+    let (cw, ch) = (cell.0.max(1), cell.1.max(1));
     let [t, r, b, l, radius] = edges.map(usize::from);
-    let Some(screen) = layout.screens.first_mut() else { return; };
-    let margin = |v: usize, step| v.max(radius / 2).div_ceil(step);
-    let (left, top) = (margin(l, cell.0), margin(t, cell.1));
-    let w = screen.w.saturating_sub(left + margin(r, cell.0));
-    let h = screen.h.saturating_sub(top + margin(b, cell.1));
-    if w >= crate::scale::FEWEST.0 && h >= crate::scale::FEWEST.1 {
-        *screen = Rect::new(screen.x + left, screen.y + top, w, h);
+    // The inset one edge needs at a corner when the other edge there is `other` pixels in.
+    let need = |other: usize| if other >= radius { 0 } else { radius - root((radius * radius - (radius - other) * (radius - other)) as u64) as usize };
+    let rows = |px: usize| px.div_ceil(ch);
+    let cols = |px: usize| px.div_ceil(cw);
+    let mut best: Option<(usize, [usize; 4])> = None;
+    // The top and bottom tried from their own insets to past the corners; the sides then as little as the corners need.
+    for top in rows(t)..=rows(t.max(radius)) {
+        for bottom in rows(b)..=rows(b.max(radius)) {
+            let (tp, bp) = (top * ch, bottom * ch);
+            let left = cols(l.max(need(tp)).max(need(bp)));
+            let right = cols(r.max(need(tp)).max(need(bp)));
+            let cells = size.0.saturating_sub(left + right) * size.1.saturating_sub(top + bottom);
+            if best.is_none_or(|(most, _)| cells > most) { best = Some((cells, [top, right, bottom, left])); }
+        }
     }
+    best.map_or([0; 4], |(_, insets)| insets)
+}
+
+// The integer square root of `n`, rounded down.
+fn root(n: u64) -> u64 {
+    let (mut low, mut high) = (0u64, n.min(u32::MAX as u64) + 1);
+    while high - low > 1 { let mid = (low + high) / 2; if mid * mid <= n { low = mid } else { high = mid } }
+    low
+}
+
+/// The first screen of `layout`, of cells of `cell` pixels, kept clear of `edges` (100005-APP-0198): wm's bars, windows,
+/// menus and controls go inside; the wallpaper still covers the whole desk. Unchanged when it would leave fewer cells
+/// than Settings need (`scale::FEWEST`).
+pub fn inset(layout: &mut Layout, cell: (usize, usize), edges: Edges) {
+    let Some(screen) = layout.screens.first_mut() else { return };
+    let [top, right, bottom, left] = clear_of(edges, (screen.w, screen.h), cell);
+    let (w, h) = (screen.w.saturating_sub(left + right), screen.h.saturating_sub(top + bottom));
+    if w >= crate::scale::FEWEST.0 && h >= crate::scale::FEWEST.1 { *screen = Rect::new(screen.x + left, screen.y + top, w, h); }
 }
