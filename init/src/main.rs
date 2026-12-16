@@ -491,7 +491,8 @@ impl Init {
     }
     // The block store's own partition when no VirtIO disk is its own (307-KRN-0177), looked for once: every driver's table
     // is read and logged, and the one partition of the store's type with its superblock, or the one store.txt names, gets
-    // window STORE_WINDOW on its driver. Never a partition because it is blank; with two candidates or more, none.
+    // window STORE_WINDOW on its driver. Never a partition because it is blank; with two candidates or more, the one on the
+    // disk the system booted from when that disk alone holds the boot volume and only it (307-KRN-0377), else none.
     fn store_partition(&mut self) -> Option<StorePart> {
         if let Some(found) = self.store_part { return found; }
         let found = self.look_for_store_partition();
@@ -504,7 +505,7 @@ impl Init {
         let length = self.read_boot_file(STORE_TXT, &mut text);
         let named = partition::named(&text[..length]).unwrap_or_else(|why| { mind::println!("[INIT] {}", why); None });
         let mut candidates = [None; 4];
-        let (mut found, mut named_seen) = (0, false);
+        let (mut found, mut named_seen, mut boot_disks, boot) = (0, false, 0, self.boot_volume);
         for name in STORE_DRIVERS {
             if !self.running(service_index(name)) { continue; }
             let Ok(keeper) = self.keeper(name) else { continue };
@@ -513,6 +514,8 @@ impl Init {
                 Ok(mut disk) => {
                     let table = partition::read_table(disk.sectors(), &mut |lba, out| disk.read(lba, 1).map(|s| out.copy_from_slice(&s[..partition::SECTOR])).is_ok());
                     log_table(name, &table);
+                    let boot_here = matches!(boot.kind, VOLUME_MBR | VOLUME_GPT) && partition::holds_volume(&table, boot.start, boot.sectors);
+                    boot_disks += boot_here as usize;
                     // Never sectors vfs_server reaches: a disk it holds whole, or one of its windows (307-KRN-0229).
                     if self.vfs_whole[service_index(name)] && table.partitions().next().is_some() {
                         mind::println!("[INIT] {}: VFS_SERVER HOLDS THE WHOLE DISK: NONE OF ITS PARTITIONS IS THE STORE'S", name);
@@ -531,7 +534,7 @@ impl Init {
                         }
                         named_seen |= named == Some(part.id);
                         match partition::candidate(part, &first, named) {
-                            Some(why) => { if found < candidates.len() { candidates[found] = Some((name, *part, why)); } found += 1; }
+                            Some(why) => { if found < candidates.len() { candidates[found] = Some((name, *part, why, boot_here)); } found += 1; }
                             None => mind::println!("[INIT] {} PARTITION {}: THE STORE'S TYPE WITHOUT ITS SUPERBLOCK: NOT TAKEN, UNLESS {} NAMES IT", name, part.number, STORE_TXT),
                         }
                     }
@@ -547,8 +550,14 @@ impl Init {
             mind::println!("[INIT] {} NAMES PARTITION {}: NO DISK HAS IT", STORE_TXT, core::str::from_utf8(&text[..n]).unwrap_or("?"));
         }
         let why_text = |why| match why { partition::Why::Found => "ITS TYPE AND SUPERBLOCK", partition::Why::Named => "NAMED IN STORE.TXT", partition::Why::FoundAndNamed => "ITS TYPE AND SUPERBLOCK, NAMED IN STORE.TXT" };
-        match (found, candidates[0]) {
-            (1, Some((driver, part, why))) => {
+        let on_boot: [bool; 4] = core::array::from_fn(|i| candidates[i].is_some_and(|c| c.3));
+        let chosen = if found > candidates.len() { None } else { partition::choose(&on_boot[..found], boot_disks) };
+        match (found, chosen.and_then(|i| candidates[i])) {
+            (_, Some((driver, part, why, _))) => {
+                if found > 1 {
+                    mind::println!("[INIT] {} CANDIDATES FOR THE STORE'S PARTITION: THE ONE ON THE BOOT VOLUME'S DISK TAKEN", found);
+                    for (other, p, w, _) in candidates.into_iter().flatten().filter(|c| c.0 != driver || c.1.number != part.number) { mind::println!("[INIT] LEFT: {} PARTITION {} ({})", other, p.number, why_text(w)); }
+                }
                 let Ok(count) = u32::try_from(part.count) else {
                     mind::println!("[INIT] {} PARTITION {}: {} SECTORS, MORE THAN A WINDOW HOLDS (2 TIB): NOT THE STORE'S", driver, part.number, part.count);
                     return None;
@@ -560,8 +569,9 @@ impl Init {
             }
             (0, _) => { mind::println!("[INIT] NO PARTITION OF THE STORE'S: NONE OF ITS TYPE WITH ITS SUPERBLOCK, NONE {} NAMES", STORE_TXT); None }
             (n, _) => {
-                mind::println!("[INIT] THE STORE'S PARTITION REFUSED: {} CANDIDATES, NONE TAKEN", n);
-                for (driver, part, why) in candidates.into_iter().flatten() { mind::println!("[INIT] A CANDIDATE: {} PARTITION {} ({})", driver, part.number, why_text(why)); }
+                let on = on_boot.iter().filter(|&&b| b).count();
+                mind::println!("[INIT] THE STORE'S PARTITION REFUSED: {} CANDIDATES, {} ON THE BOOT VOLUME'S DISK, {} DISKS HOLD THAT VOLUME: NONE TAKEN", n, on, boot_disks);
+                for (driver, part, why, here) in candidates.into_iter().flatten() { mind::println!("[INIT] A CANDIDATE: {} PARTITION {} ({}){}", driver, part.number, why_text(why), if here { ", ON THE BOOT VOLUME'S DISK" } else { "" }); }
                 None
             }
         }

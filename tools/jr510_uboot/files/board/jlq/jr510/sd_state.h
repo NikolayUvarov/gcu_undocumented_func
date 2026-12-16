@@ -35,11 +35,14 @@ static int sd_diverse(const unsigned char *seed)
 	return diff != 0;
 }
 
+#ifndef CONFIG_MIND_SD_WCN
 static int sd_enrollment(const unsigned char *p, unsigned int len)
 {
 	return len == 76 && !memcmp(p, "MIND-A01", 8) && !memcmp(p + 8, sd_root_hash, 32) &&
 	       sd_diverse(p + 40) && sd_get(p + 72) >= SD_STAMP_MIN && sd_get(p + 72) < SD_STAMP_END;
 }
+
+#endif
 
 /* A counter reading can be seconds since power-on. Never interpret it as a Unix timestamp. */
 static unsigned int sd_utc(unsigned int utc, unsigned int anchor, unsigned int now)

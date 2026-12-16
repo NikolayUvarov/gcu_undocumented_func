@@ -123,6 +123,35 @@ static void env_set(const char *name, const char *value)
 }
 static ulong get_timer(ulong start) { return 127; }
 
+#ifdef CONFIG_MIND_SD_WCN_TOUCH
+static int panel_missing, panel_error, radio_result, checked, panels, radios;
+static bool radio_owned;
+static int touch_missing(void)
+{
+	assert(boot_seed.state == 2);
+	checked++;
+	return panel_missing;
+}
+static int mind_touch_setup(void)
+{
+	assert(!panel_missing);
+	panels++;
+	return panel_error;
+}
+static const char *env_get(const char *name)
+{
+	assert(!strcmp(name, "serial#"));
+	return "id0";
+}
+static int radio_start(const char *serial)
+{
+	assert(!strcmp(serial, "id0") && checked == radios + 1 && boot_seed.state == 2);
+	radios++;
+	radio_owned = radio_result == 1;
+	return radio_result;
+}
+#endif
+
 #include "files/board/jlq/jr510/sd_autoboot.h"
 
 static bool start(void)
@@ -136,6 +165,40 @@ static bool start(void)
 	return result;
 }
 
+#ifdef CONFIG_MIND_SD_WCN_TOUCH
+int main(void)
+{
+	u8 secret[32] = {1};
+	int i;
+
+	memcpy(root, sd_root_hash, sizeof(root));
+	assert(!start() && !recovery && !writes);
+	enrolled = true;
+	assert(!start() && !writes);
+	sd_record(stored, secret, counter, 1797357787);
+	wrong = true;
+	assert(!start() && !writes);
+	wrong = false;
+	stale = true;
+	assert(!start() && writes == 1 && !checked && !panels && !radios);
+	stale = false;
+	for (i = -1; i <= 3; i++) {
+		panel_missing = i;
+		radio_result = i & 1;
+		assert(start() && checked == i + 2 && panels == (i >= 0));
+		assert(radio_owned == radio_result);
+	}
+	panel_missing = 0;
+	panel_error = -1;
+	radio_result = 1;
+	assert(start() && radio_owned && panels == 2);
+	panel_error = 0;
+	radio_result = -1;
+	assert(!start() && !radio_owned && !recovery && radios == 7 && panels == 3);
+	assert(!memcmp(&boot_seed, &(struct live_seed){0}, sizeof(boot_seed)));
+	return 0;
+}
+#else
 int main(void)
 {
 	u8 packet[76] = "MIND-A01", saved[80], first[32];
@@ -207,3 +270,4 @@ int main(void)
 	assert(sd_utc(SD_STAMP_END - 2, 1, 2) == SD_STAMP_END - 1);
 	return 0;
 }
+#endif

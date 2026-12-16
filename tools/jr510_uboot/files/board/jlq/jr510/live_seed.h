@@ -17,6 +17,7 @@ static void seed_wipe(void *ptr, unsigned int size)
 		*p++ = 0;
 }
 
+#ifndef CONFIG_MIND_SD_WCN
 static int seed_take(struct live_seed *s, const unsigned char *input, unsigned int size)
 {
 	unsigned int i, different = 0;
@@ -33,6 +34,8 @@ static int seed_take(struct live_seed *s, const unsigned char *input, unsigned i
 	s->state = 1;
 	return 0;
 }
+
+#endif
 
 static int seed_bind(struct live_seed *s, const unsigned char *digest, int staged_iso)
 {

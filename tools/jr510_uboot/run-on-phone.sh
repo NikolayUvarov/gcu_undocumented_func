@@ -9,7 +9,8 @@
 #                       directory of the volume's files, or a MIND aarch64 disk image (.img)
 #   --modem-handoff FILE  start the pinned modem in RAM before a --stage --host-seed Live ISO (100005-MOB-0041)
 #   --wcn-input DIR    one private modem pair and two verified WLAN files for a passive Live survey
-
+#   --card-radio-files DIR    enrolled touch card and MOB-0067 boot_a, send three release artifacts and continue
+#   --card-touch DIR    already enrolled card and MOB-0066 boot_a, send only the verified Novatek files and continue
 #   --card-inspect      read the dedicated MIND card prefix through U-Boot and return to stock fastboot
 #   --card-provision BEFORE AFTER SHA256  replace only the checked MIND FAT on the test microSD
 #   --card-snapshot IMG  copy the original FAT partition to a new private sparse image
@@ -38,6 +39,10 @@
 #                       and what the RAM held from before the run (the last run's log) as previous-log.txt
 #   --stage             write nothing: send the volume to U-Boot's own fastboot, which boots it from RAM (needs a
 #                       vendor_boot_a written earlier with --gadget N)
+#   --no-wm             no data/wm.conf in the volume (by default wm starts with the aquarium once the autorun ends,
+#                       so only with --minutes 0 or an autorun that does not restart: 100005-MOB-0043)
+#   --firmware          add the touch panel's proprietary firmware from proprietary/firmware/ (the image is then for
+#                       this phone alone, never published; ramvol.py checks the files against their pins)
 #   --uboot IMG         write IMG (build.sh's uboot-jr510.img) to boot_a first
 #   --no-wait           do not wait for fastboot to come back
 #   --timeout S         seconds to wait beyond the N minutes (default 240)
@@ -67,6 +72,7 @@ SOURCE="$1"; shift
 EFFECTOR_CONFIG=""
 CHECK_CATALOG=""
 CARD_MODE=""
+FIRMWARE=()
 CARD_RELAY=""
 CARD_STAY=0
 ROOT_EFI=""
@@ -74,12 +80,18 @@ HOST_SEED=0
 MODEM_HANDOFF=
 WCN_INPUT=
 MINUTES=10; AUTORUN=""; MODE=iso; UBOOT=""; WAIT=1; EXTRA=240; LABEL=run; BUILD_ONLY=0
-SD=0; USBHOST=0; GADGET=""; STAGE=0; LOG=0; FETCH_ONLY=0; SWAP=0; SWAP_MINUTES=90
+SD=0; USBHOST=0; GADGET=""; STAGE=0; LOG=0; FETCH_ONLY=0; NO_WM=0; LIVE_FIRMWARE=0; SWAP=0; SWAP_MINUTES=90
 [[ $SOURCE == --fetch-log ]] && { FETCH_ONLY=1; LABEL=log; }
 while (($#)); do
     case "$1" in
         --card-stay) CARD_STAY=1; shift ;;
         --card-relay) CARD_RELAY="$(realpath "${2:?}")"; shift 2 ;;
+        --card-touch|--card-radio-files)
+            [[ -z $CARD_MODE ]] || die "choose one card operation"
+            FIRMWARE=("$(realpath "${2:?}")")
+            CARD_MODE=touch
+            if [[ $1 == --card-radio-files ]]; then CARD_MODE=release; FIRMWARE+=(--radio); fi
+            shift 2 ;;
         --card-inspect) [[ -z $CARD_MODE ]] || die "choose one card operation"; CARD_MODE=inspect; shift ;;
         --card-provision)
             [[ -z $CARD_MODE ]] || die "choose one card operation"
@@ -98,6 +110,8 @@ while (($#)); do
         --mode) MODE="${2:?}"; shift 2 ;;
         --sd) SD=1; shift ;;
         --usbhost) USBHOST=1; shift ;;
+        --no-wm) NO_WM=1; shift ;;
+        --firmware) LIVE_FIRMWARE=1; shift ;;
         --usbtest) USBHOST=2; shift ;;
         --swap) SWAP=1; shift ;;
         --swap-minutes) SWAP_MINUTES="${2:?}"; shift 2 ;;
@@ -119,18 +133,20 @@ if [[ -n $WCN_INPUT ]]; then
     [[ -n $MODEM_HANDOFF && -d $WCN_INPUT && -z $AUTORUN ]] && ((MINUTES > 0)) ||
         die "--wcn-input requires --modem-handoff and timed return"
 fi
-
 if ((CARD_STAY)) && [[ $CARD_MODE != boot ]]; then die "--card-stay requires --card-boot"; fi
 if [[ -n $CARD_RELAY ]]; then
     [[ $CARD_MODE == boot && $WAIT == 1 && -f $CARD_RELAY && -x $CARD_RELAY && $EUID != 0 ]] ||
         die "--card-relay requires an executable, unprivileged user and a monitored --card-boot"
 fi
 if [[ -n $CARD_MODE ]]; then
-    (( !STAGE && !FETCH_ONLY && !LOG && !HOST_SEED && !SWAP && !BUILD_ONLY && !USBHOST && !SD )) &&
+    (( !STAGE && !FETCH_ONLY && !LOG && !HOST_SEED && !SWAP && !BUILD_ONLY && !USBHOST && !SD && !NO_WM && !LIVE_FIRMWARE )) &&
         [[ -z $MODEM_HANDOFF$AUTORUN$EFFECTOR_CONFIG$CHECK_CATALOG$GADGET$UBOOT && $MODE = iso ]] ||
         die "card mode is exclusive and never flashes internal storage"
     if [[ $CARD_MODE == boot || $CARD_MODE == enroll ]]; then
         [[ -f $ROOT_EFI ]] || die "missing card loader"
+    fi
+    if ((${#FIRMWARE[@]})); then
+        python3 -IB "$HERE/touch_files.py" "${FIRMWARE[@]}" || die "missing verified firmware"
     fi
     GADGET=60
     MINUTES=20
@@ -172,11 +188,29 @@ if ((STAGE && HOST_SEED)) && [[ -n $EFFECTOR_CONFIG ]]; then args+=(--bench-utc)
 ((SD)) && args+=(--sd)
 ((USBHOST == 1)) && args+=(--usbhost)
 ((USBHOST == 2)) && args+=(--usbtest)
+((NO_WM)) && args+=(--no-wm)
+((LIVE_FIRMWARE)) && args+=(--firmware)
 python3 "$HERE/ramvol.py" "${args[@]}" | tee -a "$OUT_LOG"
 if ((BUILD_ONLY)); then say "built: $RUN/vendor_boot-mind.img and $RUN/vendor_boot-mind.vol"; exit 0; fi
 fi
 
-fb() { sudo -n "$FASTBOOT" "$@"; }
+panel_serial=""
+panel_device() {
+    local devices
+    devices="$(sudo -n "$FASTBOOT" devices 2>/dev/null)" || return 1
+    [[ ${devices%$'\r'} =~ ^([a-zA-Z0-9]{1,31})[[:blank:]]+(fastboot|Android[[:blank:]]Fastboot)[[:blank:]]*$ ]] || return 1
+    printf '%s' "${BASH_REMATCH[1]}"
+}
+fb() {
+    if [[ ${#FIRMWARE[@]} != 0 && $1 != devices ]]; then
+        local device
+        device="$(panel_device)" || return 1
+        [[ -z $panel_serial || $panel_serial == "$device" ]] || return 1
+        sudo -n "$FASTBOOT" -s "$device" "$@"
+    else
+        sudo -n "$FASTBOOT" "$@"
+    fi
+}
 present() { [[ -n "$(fb devices 2>/dev/null)" ]]; }
 var() { fb getvar "$1" 2>&1 | tr -d '\r' | sed -n "s/^$1: //p" | head -1; }
 # The phone's line in usbipd's list: attached to WSL when it is the phone's stock or U-Boot fastboot, never otherwise.
@@ -207,7 +241,7 @@ wait_fastboot() {
     local until=$((SECONDS + $1))
     while ((SECONDS < until)); do
         if present; then
-            local product; product="$(var product)"
+            local product; product="$(var product)" || product=""
             [[ $product == "$2" ]] && return 0
             [[ $product != "${SEEN_PRODUCT:-}" ]] && echo "[$(date -u +%H:%M:%S)] fastboot answers, product '$product', not $2" >> "$OUT_LOG"
             SEEN_PRODUCT="$product"
@@ -246,6 +280,10 @@ say "waiting for the phone's lock"
 flock -w 3600 9 || die "the phone's lock was not free within an hour"
 say "lock taken; looking for the phone's fastboot (busid ${BUSID:-by its IDs})"
 wait_fastboot 60 frost || die "the phone is not in its fastboot. It needs hands: hold Power + Volume Down about 10 s, then run again"
+if ((${#FIRMWARE[@]})); then
+    panel_serial="$(panel_device)" || die "expected exactly one stock handset"
+    [[ $(var product) == frost ]] || die "unexpected stock handset"
+fi
 unlocked="$(var unlocked)"; slot="$(var current-slot)"
 say "fastboot: product frost, unlocked $unlocked, current slot $slot"
 [[ $unlocked == yes && $slot == a ]] || die "not the unlocked POCO C40 on slot a: nothing written"
@@ -325,10 +363,22 @@ if ((SWAP)); then
     say "the stock fastboot did not come back within $SWAP_MINUTES min: hands needed (Power + Volume Down about 10 s, the cable in)"
     exit 2
 fi
+if ((${#FIRMWARE[@]})); then
+    serial="$(var serialno || true)"
+    [[ -z $serial || $panel_serial == "$serial" ]] || die "inconsistent stock handset identity"
+fi
 say "restarting"
 fb reboot 2>&1 | tr -d '\r' | tee -a "$OUT_LOG"
 started=$SECONDS
 record "minutes=$MINUTES" "uboot=${UBOOT:-}" "stage=$STAGE"
+if ((${#FIRMWARE[@]})); then
+    wait_fastboot 120 jr510 || die "no firmware window, check current firmware and SD boot"
+    [[ $(panel_device) == "$panel_serial" ]] || die "not the matching JR510 firmware session"
+    printf '%s' "$panel_serial" | python3 -IB "$HERE/touch_files.py" "${FIRMWARE[@]}" --send "$FASTBOOT" ||
+        die "firmware transfer refused"
+    say "verified the firmware files on the card and requested continuation into MIND"
+    exit 0
+fi
 wait_gone 90 || say "the phone did not leave fastboot within 90 s"
 
 if ((STAGE || GADGET)); then

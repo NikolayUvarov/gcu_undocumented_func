@@ -24,9 +24,10 @@ It fetches U-Boot v2026.10 into `~/.cache/mind/jr510-uboot` (never into this rep
 | `files/board/jlq/jr510/mind_entry.S` | U-Boot's first instructions: x0 kept, mark 0 painted |
 | `files/board/jlq/jr510/mind.env` | The boot script: the keys, the microSD, MIND's loader, back to fastboot |
 | `files/drivers/mmc/jlq_sdhci.c` | The microSD host: the card clock from top_crg, the gates and reset in hblk, the supplies PM6125 L22 and L5, the PHY's delay line |
-| `files/arch/arm/dts/jr510-frost.dts` | U-Boot's tree: the framebuffer, PSCI, the CPUs, the timer, the GIC, the SPMI arbiter and PM6125, the microSD host; the UART (disabled) |
+| `files/arch/arm/dts/jr510-frost.dts` | U-Boot's tree: the framebuffer, PSCI, the CPUs, the timer, the GIC, the SPMI arbiter and PM6125, the microSD host; the UART (disabled); ssi1 with the touch panel and the GPIO block (disabled until `mind_touch`) |
 | `files/configs/jr510_frost_defconfig` | EFI loader, FAT, MMC read-only, video console, SPMI, PMIC keys; no environment on a disk, no network, no watchdog |
 | `mind.patch` (also) | fastboot's `upload` (`fb_command.c`, `f_fastboot.c`), for `fastboot get_staged`; `disk/part_iso.c`: an El Torito entry's count of 1 reaches the end of the medium, as EDK2 reads it |
+| `files/board/jlq/jr510/mind_touch.c` | The touch panel's bus for MIND's `nvt_ts` (100005-MOB-0043): ssi1's clocks and pins opened and read back, then ssi1 and the GPIO block `okay` in the OS's tree with ssi1's clock; `mind_touch id` reads the chip's trim ID |
 | `files/board/jlq/jr510/mind_usb.c` | The DWC2's PHY, the charger's 5 V boost and its state, the node bound to the host or the gadget driver, the devices counted, a variant run's core settings (`mind_dwc2_knobs`); the gadget's deadline |
 | `files/board/jlq/jr510/mind_wcn.c` | `mind_wcn`, run at every start: reads SMEM (its version, partitions and items, socinfo) and the RPM's glink-rpm table, what the boot chain leaves for the Wi-Fi; writes nothing (100005-MOB-0041) |
 | `smem_fixture.py` | A made-up SMEM (version 12) and a tree that reserves it, for `mind_wcn` in QEMU: `qemu_check.py u-boot.bin --dtb DIR/smem.dtb --load DIR/smem.bin@0x88300000` |
@@ -111,6 +112,8 @@ tools/jr510_uboot/run-on-phone.sh <tree with aarch64_root/ | volume directory | 
 - `--usbtest` (`usbhost=2`): `mind_usbtest` tries the core's host settings one after another in one adapter swap (100005-MOB-0044). Part A has the keyboard alone in the adapter; then the boost is off for 30 s while the hub takes its place; part B has the hub with its devices. Each variant sets the UTMI+ width, TOutCal, full speed only and HFIR (`mind_dwc2_*`, through a hook `mind.patch` adds to U-Boot's DWC2 host driver), then shows `usb tree`, the devices' count, the charger's state and the core's registers. Part B's best variant runs again before MIND, which inherits its width. The core is single-point (GHWCFG2 bit 5): it has no split transactions, so a high-speed hub's full- and low-speed devices are reached only with the port at full speed;
 - `--gadget N`: its own fastboot over the DWC2 gadget (product `jr510`, with the stock fastboot's IDs since 100005-MOB-0031) for N s, ended early by `fastboot continue`. Its console is read with `fastboot oem console`, and `fastboot oem run:<command>` runs a U-Boot command. It writes no disk (`CONFIG_FASTBOOT_FLASH` off). With a `vendor_boot_a` written once with `--gadget N`, `run-on-phone.sh SOURCE --stage` writes nothing at all: it sends the volume to U-Boot's fastboot buffer at 0xB0000000 (`fastboot stage`), names it in `mind_next`, and U-Boot checks and boots it from RAM.
 - without `--usbhost` (every other boot): right before MIND, `mind_link_usb` sets the PHY up for the device role (`mind_usb phy gadget`, which leaves the core off the bus) and U-Boot marks the DWC2's node `mind,usb-gadget = <serial#>`. MIND's init then lends the controller to `usb_serial`, and the phone is a CDC-ACM serial device on the PC's cable, with the stock fastboot's IDs and its serial number: MIND Link's line (100005-DRV-0152). On WSL it is attached as the fastboot is, and shows as `/dev/ttyACM0`.
+
+**The desktop and the touch panel (100005-MOB-0043).** `ramvol.py` puts `data/wm.conf` (`desktop = on`, `background = aquarium`) into the volume, so the shell starts `wm` once `autorun.msh` ends: with `--minutes 0` (no restart autorun) the phone comes up in `wm` with the aquarium; `--no-wm` leaves the file out, and a source with its own `data/wm.conf` keeps it. Before MIND, `mind_touch` opens ssi1's clocks and pins for `nvt_ts` (`mind_pre`, and before the card's `bootefi`). `--firmware` adds the panel's firmware from `proprietary/firmware/novatek/` (`scripts/firmware/nt36525b.py` puts it there from the stock `vendor_boot.img`), checked against its pins: that image holds Xiaomi's and Novatek's file and is for this phone alone, never published. Without it `nvt_ts` says the file is missing and touch stays off.
 
 `mind_usb` (`files/board/jlq/jr510/mind_usb.c`) follows the stock kernel's `phy-jlq-dwc2.c`: PM6125 L15 at 3.3 V, the PHY's control and parameter words at 0x3450E2E0, the USB resets at top_crg 0x200 and the AHB clock gate, then the role's VBUS-valid override. The controller's node is disabled, and `mind_usb bind host|gadget` binds it to U-Boot's DWC2 host or gadget driver, which both match `snps,dwc2`. The boost is the charger's (SD7601 at I2C4 0x6b, or SGM4154x at 0x3b): R01 bit 5 on, 5.15 V and 1.2 A, read-modify-write only, through I2C4 driven by its registers. None of it is tried on the phone yet.
 
@@ -396,3 +399,165 @@ can still require Power and Volume Down.
 The opt-in presentation build shows **KBD** near the bottom right. Tap it to type in the focused window. On an empty desktop it also opens Run. Tap **Hide** to dismiss the keyboard without submitting, then **KBD** to continue. Use **RU** or **EN** to change languages, **123** for digits and symbols, the lower arrow to move the panel, and Enter to confirm. Shift applies to one letter. On the symbol page it switches symbol sets.
 
 The touch-test Cargo feature on wm enables the same controls for the virtual display fixture only. Release images omit this feature. APP owns the general touch mode and automatic field activation. No keyboard is offered before wm starts.
+
+## Enrolled SD with BOE touch (100005-MOB-0066)
+
+This profile keeps the enrolled loader, rotating seed, USB link and A/B boot of
+MOB-0063. It needs a matching slot with the JR510 SSI1, GPIO and Novatek init
+support. It has no WCN handoff. The build and image contain no panel firmware.
+
+1. Use `build.sh --sd-touch ROOT.EFI --work WORK --out OUT` with separate
+   directories and the same pinned EFI. The checked U-Boot SHA-256 is
+   `2b9f1dd84f51537f708afb2b3bb697c02d242e6121b659f6f127b5e1fc16cdc7`.
+2. Prepare both files using `scripts/firmware/nt36525b.py` on the owner's
+   host. Keep them in the private store. The BOE panel uses the LV file.
+   Both must be 118784 bytes each and match the two release digests.
+3. With stock fastboot on the designated enrolled phone and the matching
+   image already in boot_a, leave the phone in stock fastboot. Run
+   `tools/jr510_uboot/run-on-phone.sh . --card-touch "$PWD/proprietary/firmware/novatek"`.
+   This command checks the source and USB identity before restarting. The
+   missing files open a 90-second window on JR510. The host stages the pair
+   in RAM and requests `oem board:touch-files` followed by `fastboot continue`.
+   This operation creates missing files under `/data/firmware/novatek/` on
+   the existing card and checks both by reading them back. It has no shell,
+   upload or general write command. It never reads the card into the host.
+4. With both verified files present, subsequent starts skip the USB window.
+   Keep using the usual relay for the wired MIND link if needed. Missing or
+   damaged firmware leaves touch disabled and still permits ordinary SD boot.
+   The writer refuses a conflicting existing file. Correct it separately on
+   the owner's private card. Do not re-enroll. Volume Down during the first
+   three seconds or Power at the end selects stock fastboot in this profile.
+
+Run `python3 -B tools/jr510_uboot/test_sd_touch.py` to check the installer
+and simulated USB sessions. The model does not exercise physical I/O or
+confirm which panel is attached.
+
+## Release file installer on the touch SD (100005-MOB-0067)
+
+This separate build is for the owner of the already personalized test
+card after BOE touch installation. It omits the WCN, TEE and eMMC modules.
+The only new operation accepts three fixed Xiaomi frost V13.0.17.0
+release files. It sends no user data or internal partition.
+
+Prepare the owner's `proprietary/firmware/qcom/jr510/` directory before
+the session. Keep the existing `--modem-handoff` file there under the
+name `modem.pil` (46440448 bytes). Place `wlanmdsp.mbn` (4041588 bytes)
+and `bdwlan.bin` (26328 bytes) there using `scripts/firmware/jr510.py`.
+The helper and phone check all three release hashes. Keep the files
+outside version control and outside every image.
+
+Build with `tools/jr510_uboot/build.sh --sd-radio-install ROOT.EFI --work WORK --out OUT`.
+With that image already installed on the selected test phone's boot_a,
+leave the phone in stock fastboot and run the following from the owner's host
+
+```sh
+tools/jr510_uboot/run-on-phone.sh . --card-radio-files "$PWD/proprietary/firmware/qcom/jr510"
+```
+
+The wrapper takes the shared lock, verifies the only USB serial, checks
+the product and restarts the phone. U-Boot offers a 180-second window
+only if verified touch files and the enrolled SD are present and a
+release file is missing. The dedicated 50520064-byte packet uses zero
+padding to 8192-byte cluster boundaries. `oem board:radio-files` accepts
+it once. Before creating any directory or file, U-Boot compares the
+FAT16 copies, checks geometry, space and the enrolled record, and checks
+existing files by digest. It requires 6167 free clusters for a complete
+set plus 16 for directory growth and headroom. It writes only missing
+files under `/data/firmware/qcom/jr510/` and verifies the result from the
+card before acknowledging the operation. `fastboot continue` starts the
+ordinary enrolled touch profile. When all three files already exist
+the transfer is skipped. This skip does not validate their digests.
+
+A short transfer, insufficient space, conflicting existing files or a
+changed enrollment refuses installation. FAT writes are not transactional.
+Do not remove power or the card mid-transfer. A partial existing file
+requires separate local correction. A successful transfer establishes
+neither radio operation nor power-loss durability. Manual recovery is
+unchanged from the touch profile.
+
+## Owner-bound WCN input on enrolled microSD (100005-MOB-0064)
+
+Use this experimental build only with a reviewed MIND slot which can
+consume and clear KRN-0383's private 10 MiB window. The profile prepares
+inputs. It does not configure a station, connect to a network or enroll
+a card. The ordinary SD boot and the release file installer are separate
+builds. Never put EFS, an internal storage dump, a serial number or Wi-Fi
+credentials on the card or into an OS image.
+
+The owner supplies a trusted local SHA256SUMS for the paired phone's GPT
+and modem volumes. Only the lines for the 8704-byte primary GPT snapshot
+and the two 3145728-byte modem partitions are used. The helper does not
+open any modem data. Feed the matching serial from a verified private
+source on stdin. Use mode 0600 for inputs and 0700 for directories,
+outside every checkout. Use fresh output and build directories. For
+example, with the owner-only variables already set, run
+
+```sh
+umask 077
+python3 -IB tools/jr510_uboot/radio_pin.py pin "$SUMS" "$BINDING" < "$SERIAL_FILE"
+tools/jr510_uboot/build.sh --sd-wcn "$ROOT_EFI" --radio-pin "$BINDING" --work "$WORK" --out "$PRIVATE_OUTPUT"
+```
+
+Only the unbound template digest is printed. The personalized output
+contains derived commitments, which can help identify the phone. Keep
+both output files and the pin private. A commitment cannot authenticate
+a modified bootloader, a substituted backup or its owner.
+
+The three release artifacts under `/data/firmware/qcom/jr510/` on the
+written test card come from Xiaomi frost V13.0.17.0.RGFRUXM. Use the
+same two-TA and modem pack as `--modem-handoff`, named `modem.pil`, plus
+the two files from `scripts/firmware/jr510.py`. Install these separately,
+never in the image. A missing or changed input leaves radio unavailable.
+The sequence checks the enrolled loader, rotates and verifies the seed,
+then checks all three release digests before considering the eMMC pair.
+The handset serial and primary GPT must match before either private
+partition is read. PIO uses the already configured eMMC host, leaves
+the SD controller and pinmux alone, and restores the argument, block,
+transfer and interrupt-enable registers. It acknowledges interrupts.
+A transfer error can reset the host command and data lines. Bootloader
+diagnostic USB commands and the general internal reader are absent.
+
+The separate Soter authentication stage still uses its read-only RPMB
+service, including temporary partition access changes, a read request
+frame and restoration. It does not authorize a storage or key write.
+A failed modem start requires reset. The USB link remains optional.
+Volume Down within three seconds or Power at the end selects stock
+fastboot. No physical readiness, persistence or network claim follows
+from the synthetic tests.
+
+Run `python3 -B tools/jr510_uboot/test_sd_radio.py` with a C compiler,
+OpenSSL, zlib and sanitizers. Use `check-sd-autoboot.sh WORK` and
+`check-wcn-handoff.sh WORK` for the compiled DTB tests.
+
+## POCO C40 paired boot with the BOE backlight (100005-MOB-0070)
+
+On the enrolled BOE handset only, use `--sd-wcn-touch-dsi ROOT.EFI --radio-pin FILE` with fresh, private `--work` and `--out` directories. Follow the owner-bound WCN steps above. Both SD slots must handle private input cleanup. The activation path requires the panel files and the 80 MHz SSI1 setup. The extra DSI node starts disabled. U-Boot checks its register range and the stock command configuration, then sends FF 10, FB 01 and 51 04 00 to restore half brightness. It changes no display timings. A stalled FIFO leaves the node disabled and does not prevent local or USB boot. A malformed board tree refuses the handoff.
+
+Run `bash tools/jr510_uboot/check-sd-autoboot.sh WORK` on this build. Check the camera separately from the shell log. Check a short press outside the menu (dark), a two-second hold (lit, menu), a tap (wm), then exit and reopen. Record brightness, touch and the USB relay independently. A drained FIFO alone says nothing about emitted light. Keep the verified touch-only loader available for recovery through stock FASTBOOT.
+
+## POCO C40 paired boot with the SC7A20 (100005-MOB-0046)
+
+For the same enrolled handset and both cleanup-capable slots, select
+`--sd-wcn-touch-dsi-accel ROOT.EFI --radio-pin FILE` with fresh private
+`--work` and `--out` directories. Keep the radio profile's paired inputs
+private. The verified touch bus is a prerequisite. U-Boot checks the hub
+load window, opens I2C5 with the measured 66,666,667 Hz input, checks the
+clock and pin registers, verifies the controller and reads only WHO_AM_I
+from address 0x18. A missing sensor or timeout leaves the bus disabled.
+The sensor does not have to answer for the phone to boot. The driver
+configures measurement mode.
+
+The presentation profile uses the board-specific compatible
+`jlq,jr510-i2c5` on `/i2c@34100000` for init to recognize the prepared
+bus. The node has one 4 KiB range, no interrupt and the input clock.
+The driver argument remains `snps,designware-i2c`. No extra page is lent
+for clocks or pins. Run `check-sd-autoboot.sh WORK` to exercise the tree,
+the I2C5 probe and its failure paths. Check physical auto-rotation separately.
+
+## External power on the paired BOE and SC7A20 phone (100005-MOB-0072)
+
+The `--sd-wcn-touch-dsi-accel` boot image reads the PM6125 Gen2 events before starting a card session. A cable start after PS_HOLD or long Power opens a battery screen. The paired profile alone uses the tested panel registers. A normal restart with USB (PON 41 hex), recovery request or unknown startup proceeds through the existing path. See the [measurements and limits](../../hwdocs/pm6125-frost.md).
+
+The battery symbol shows the gauge's percent. A question mark means no reading. The bolt reports external power. No setting on the charger or battery pack is changed. The panel blanks after eight seconds. Tap Power for another reading, or hold it for two seconds and release to boot. An already held key must be released first. Volume Down requests stock fastboot. When unplugged for 600 ms, the loader checks for released keys, verifies the PS_HOLD action and requests SYSTEM_OFF. On failure the phone stays in the indicator loop with manual startup available. The timer's event stream wakes WFE while waiting. The loader does not enter system suspend.
+
+Use the paired build and recovery procedure above. Test with `python3 -m unittest discover -s tools/jr510_uboot` and `bash tools/jr510_uboot/check-sd-autoboot.sh WORK`. The model checks the observed starts, key timing, PS_HOLD errors, cable bounce, the gauge reads and pixel bounds. Check the actual display, input, power loss, recovery and gauge on the handset separately.

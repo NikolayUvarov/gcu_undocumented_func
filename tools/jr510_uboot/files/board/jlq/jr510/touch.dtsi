@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+/ {
+	spi@34102000 {
+		compatible = "jlq,jlq-spi";
+		reg = <0x0 0x34102000 0x0 0x1000>;
+		interrupts = <0 56 4>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		status = "disabled";
+
+		/* The BOE panel's NT36525B (Xiaomi's frost tree, dsi_panel_boe_nt36525b_lv.dts): select GPIO 65, interrupt GPIO 9. */
+		touchscreen@0 {
+			compatible = "novatek,NVT-ts-spi";
+			status = "disabled";
+			reg = <0>;
+			spi-max-frequency = <10000000>;
+			novatek,swrst-n8-addr = <0x03f0fe>;
+			novatek,spi-rd-fast-addr = <0x03f310>;
+			mind,cs-pin = <65>;
+			mind,irq-pin = <9>;
+		};
+	};
+
+	gpio@3450d000 {
+		compatible = "jlq,jr510-gpio";
+		reg = <0x0 0x3450d000 0x0 0x1000>;
+		status = "disabled";
+	};
+};

@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+/ {
+	dsi@30620000 {
+		compatible = "jlq,dw-mipi-dsi";
+		reg = <0x0 0x30620000 0x0 0x1000>;
+		status = "disabled";
+	};
+};

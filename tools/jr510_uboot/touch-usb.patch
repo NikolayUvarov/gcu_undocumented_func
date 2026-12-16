@@ -1,0 +1,13 @@
+--- a/drivers/fastboot/fb_command.c
++++ b/drivers/fastboot/fb_command.c
+@@ -154,2 +154,8 @@
+-	for (i = 0; i < FASTBOOT_COMMAND_COUNT; i++) {
+-		if (!strcmp(commands[i].command, cmd_string)) {
++	/* MOB-0066 accepts only the panel packet and continuation, never boot, upload or a shell. */
++	if (strcmp(cmd_string, "getvar") && strcmp(cmd_string, "download") &&
++	    strcmp(cmd_string, "continue") && strcmp(cmd_string, "oem board")) {
++		fastboot_fail("restricted profile", response);
++		return -1;
++	}
++	for (i = 0; i < FASTBOOT_COMMAND_COUNT; i++) {
++		if (!strcmp(commands[i].command, cmd_string)) {
