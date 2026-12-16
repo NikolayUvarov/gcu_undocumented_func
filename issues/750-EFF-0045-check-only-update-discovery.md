@@ -1,6 +1,6 @@
 # 750-EFF-0045 — Check-only update discovery through the gateway
 
-**Type:** gateway, session · **Owner:** `EFF` · **Priority:** P2 · **Status:** open (2026-12-16) · **Blocked by:** — (`update.wit`'s `check` already reads and verifies the owner's channel without a download) · **Main task:** [750](750-effector-agent.md), [750-EFF-0009](750-EFF-0009-system-update.md) · **Constitution:** MC-7.5, MC-12.3
+**Type:** gateway, session · **Owner:** `EFF` · **Priority:** P2 · **Status:** open (2026-12-16); **the work is MOB's 100005-MOB-0055** (Codex, 2026-12-15, `codex/100005-MOB-0055-poco-blockers`, in `fast-test`), which EFF reviews and does not duplicate · **Blocked by:** 100005-MOB-0055's landing · **Main task:** [750](750-effector-agent.md), [750-EFF-0009](750-EFF-0009-system-update.md) · **Constitution:** MC-7.5, MC-12.3
 
 **Asked by:** MOB (POCO C40), `issues/requests-EFF.md` "POCO C40 check-only update discovery" and `EFF/2026-12-14T2320Z-MOB-poco-c40-check-only-discovery.md`
 
@@ -30,3 +30,12 @@
 ## Related
 
 [750-EFF-0009](750-EFF-0009-system-update.md), [750-UPD-0020](750-UPD-0020-the-gateways-client-of-the-updater.md), 100005-MOB-0048.
+
+## Progress — 2026-12-16
+
+- **MOB already made the gateway's and the agent's parts** as 100005-MOB-0055 (e5766f5ff, 12-15):
+  - `effector_gw` answers `update-check` through the updater's check;
+  - the agent's `check_channel` reports no newer release, a verified offer, no owner source or an unavailable channel;
+  - it touches `update.wit` (with UPD) and comes with host tests.
+- **Found** when 750-EFF-0044 was merged into `fast-test`, where both meet in `effector/src/main.rs`. The merge kept both.
+- **EFF's part now:** review 100005-MOB-0055 when it is posted for landing, and close this issue with it. The local report (APP) and the Live boot's refusal stay as acceptance criteria above.
