@@ -14,8 +14,5 @@ rustflags = [
     "-C", "link-arg=-pie",
     "-C", "link-arg=-zmax-page-size=4096",
     "-C", "link-arg=--no-dynamic-linker",
-    "-C", "link-arg=-znotext",
-    # 256 KiB of stack (PT_GNU_STACK): serving npu.wit holds a decoded request (a 12 KiB job), its private copy, the
-    # service's state and an 8 KiB output on the stack; the tenth board run's service stopped at its first request.
-    "-C", "link-arg=-zstack-size=262144"
+    "-C", "link-arg=-znotext"
 ]
