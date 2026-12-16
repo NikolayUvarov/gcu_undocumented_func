@@ -3,6 +3,8 @@ use super::*;
 
 const COUNTRY: u32 = 0x3a001;
 const TPC: u32 = 0x4001;
+const GET_RATE: u32 = 0x401b;
+pub(super) const RATE_EVENT: u32 = 0x400e;
 const REQUEST_STATS: u32 = 0x16001;
 const PDEV_ONLY: u32 = 4;
 const CHANNELS: usize = wmi::JR510_SURVEY.len();
@@ -46,6 +48,27 @@ pub enum PowerStats {
     HalfDbm(u32),
 }
 
+/// Raw firmware words for one rate. No units or permission to transmit are inferred.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub enum RateReport {
+    #[default]
+    Skipped,
+    Timeout,
+    Transport,
+    Malformed,
+    WrongPdev,
+    Raw { maximum: u32, minimum: u32 },
+}
+
+fn rate_report(packet: &[u8]) -> RateReport {
+    let Ok((RATE_EVENT, mut iter)) = WmiIter::parse(packet) else { return RateReport::Malformed; };
+    let Ok(Some((476, header))) = iter.next_tlv() else { return RateReport::Malformed; };
+    let Ok(Some((wmi::TAG_ARRAY_UINT32, words))) = iter.next_tlv() else { return RateReport::Malformed; };
+    if header.len() != 4 || words.len() != 8 || iter.next_tlv() != Ok(None) { return RateReport::Malformed; }
+    if word(header, 0) != 0 { return RateReport::WrongPdev; }
+    RateReport::Raw { maximum: word(words, 0), minimum: word(words, 4) }
+}
+
 /// Only the named scalar fields, table lengths and structural diagnostics may reach the log.
 #[derive(Clone, Copy, Default)]
 pub struct Check {
@@ -75,6 +98,7 @@ pub struct Check {
     pub start_pdev: Option<u32>,
     pub tpc_services: Option<u8>,
     pub stats: PowerStats,
+    pub ofdm6: RateReport,
     pub stats_len: usize,
     pub settling_ms: Option<usize>,
 }
@@ -323,13 +347,22 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
 
     /// Query only. The station repeats the check on join, even on the same channel.
     pub fn check_power(&mut self, radio: &wmi::WcnRadio, channel: u8, sleep: fn(usize)) -> Result<(), Error> {
+        self.probe_power(radio, channel, sleep, false)
+    }
+
+    // Only the explicitly selected passive channel-8 bench can ask for this additional report.
+    pub fn check_rate(&mut self, radio: &wmi::WcnRadio, sleep: fn(usize)) -> Result<(), Error> {
+        self.probe_power(radio, 8, sleep, true)
+    }
+
+    fn probe_power(&mut self, radio: &wmi::WcnRadio, channel: u8, sleep: fn(usize), rate: bool) -> Result<(), Error> {
         if self.failed || !radio.station_pool(self.dma) || !radio.ready { return Err(Error::Transport); }
         if self.started || self.ap.is_some() || self.queue.count != 0 || radio.scanning
             || radio.joined_bssid != 0 { return Err(Error::Busy); }
         if radio.country != *b"UZ" { return Err(Error::Refused); }
         let cap = self.policy.cap(channel).ok_or(Error::Refused)?;
         self.check.tpc_services = radio.tpc_services;
-        let result = self.query_power(channel, cap, Some(sleep));
+        let result = self.query_power(channel, cap, Some((sleep, rate)));
         if result.is_err() { self.poison(); } else { self.stage = "TPC STOPPED"; }
         result
     }
@@ -346,8 +379,23 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
         }
     }
 
+    fn sample_rate(&mut self, packet: &mut [u8; BUF]) -> RateReport {
+        // PDEV zero, one chain, 20 MHz, NSS index zero, OFDM, hardware rate 3 (6 Mbps).
+        let mut cmd = [0; 28];
+        let mut fields = [0; 20];
+        fields[4] = 1;
+        fields[16] = 3;
+        WmiWriter::new(&mut cmd, GET_RATE).unwrap().tlv(482, &fields).unwrap();
+        if self.command(&cmd).is_err() { return RateReport::Transport; }
+        match self.response(RATE_EVENT, packet) {
+            Ok(n) => rate_report(&packet[..n]),
+            Err(Error::Timeout) => RateReport::Timeout,
+            Err(_) => RateReport::Transport,
+        }
+    }
+
     // Configure half-dBm units and query the operational channel with hardware ACK still disabled.
-    fn query_power(&mut self, ch: u8, cap: u8, diagnostic: Option<fn(usize)>) -> Result<(), Error> {
+    fn query_power(&mut self, ch: u8, cap: u8, diagnostic: Option<(fn(usize), bool)>) -> Result<(), Error> {
         self.check = Check { cap_dbm: cap, status: self.check.status, country_matches: self.check.country_matches,
             rules_2g: self.check.rules_2g, tpc_services: self.check.tpc_services, ..Check::default() };
         self.stage = "POWER";
@@ -363,7 +411,7 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
         self.command(&cmd[..n])?;
         self.vdev_ack(true)?;
         // Allow one beacon interval after START only on the passive SD probe (100005-MOB-0069).
-        if let Some(sleep) = diagnostic {
+        if let Some((sleep, _)) = diagnostic {
             let start = (self.now)();
             sleep(120);
             self.check.settling_ms = Some((self.now)().wrapping_sub(start));
@@ -377,6 +425,14 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
         if diagnostic.is_some() && result.is_err() && self.check.empty_tpc(ch) {
             self.stage = "PDEV STATS";
             self.check.stats = self.sample_channel(&mut packet);
+            // Reproduce the observed JR510 zero tail only. Never use this in tune or change the rejection.
+            if matches!(diagnostic, Some((_, true))) && ch == 8 && self.check.tpc == Tpc::ZeroTail
+                && self.check.start_pdev == Some(0) && self.check.start_mask == Some(1)
+                && self.check.start_max_dbm == Some(i32::from(cap))
+                && self.check.stats == PowerStats::HalfDbm(2 * u32::from(cap)) {
+                self.stage = "OFDM6";
+                self.check.ofdm6 = self.sample_rate(&mut packet);
+            }
         }
         let n = wmi::station_stop(&mut cmd).map_err(|_| Error::Transport)?;
         self.command(&cmd[..n])?;
@@ -465,6 +521,23 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_single_rate_report_has_two_words_and_no_trailer() {
+        let mut packet = [0; 28];
+        let mut w = WmiWriter::new(&mut packet, RATE_EVENT).unwrap();
+        w.tlv(476, &[0; 4]).unwrap().tlv(16, &[10, 0, 0, 0, 2, 0, 0, 0]).unwrap();
+        let n = w.finish();
+        assert_eq!(rate_report(&packet[..n]), RateReport::Raw { maximum: 10, minimum: 2 });
+        for len in 0..=packet.len() {
+            if len != n { assert_eq!(rate_report(&packet[..len]), RateReport::Malformed); }
+        }
+        for at in [0, 4, 6, 12, 14] {
+            let mut changed = packet;
+            changed[at] ^= 1;
+            assert_eq!(rate_report(&changed[..n]), RateReport::Malformed);
+        }
+    }
 
     #[test]
     fn tpc_100_places_pdev_after_the_tables_and_never_accepts_damaged_tails() {
