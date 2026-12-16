@@ -4824,6 +4824,42 @@ def iso_suite(args):
         finally:
             vm.close()
             server.close()
+        # 750-EFF-0044: the server's native reboot on a live boot with the owner's `reboot on`. The agent answers accepted
+        # with this boot's ID, a random one in ram:; init restarts the machine once that answer is taken; the same agent
+        # (the owner's agent_id) comes back with a new boot ID, which completes the operation.
+        server = effector_server.EffectorFixture(token=token).start()
+        payloads = slots(read_payloads(ROOT / IMAGE, args.arch), args.arch)
+        payloads["data/mode.conf"] = b"development\n"
+        payloads["netpolicy.txt"] = f"effector 10.0.2.2 tcp {server.port} 86400 1000000000\n".encode()
+        payloads["data/effector/effector.conf"] = (f"effector-config 1\nserver https://10.0.2.2:{server.port}/effector\n"
+                                                   f"pin leaf:{server.leaf_pin}\nhostname mind-live\n").encode()
+        payloads["data/effector/token"] = (token + "\n").encode()
+        payloads["data/effector/agent_id"] = (owner + "\n").encode()
+        payloads["data/effector/policy"] = b"effector-policy 1\nagent on\nlog ring\nreboot on\n"
+        make_iso.boot_volume(payloads, volume, when)
+        reboot_iso = temp / "reboot.iso"
+        make_iso.write_iso(volume, reboot_iso, when, args.arch)
+        vm = VM(args, reboot_iso.relative_to(ROOT).as_posix(), usb=True, reboot=True, extra=network + cpu)
+        try:
+            deadline = time.monotonic() + 180
+            while not any(b.get("agent_id") == owner and b.get("reboot_allowed") for b in list(server.beats)) and time.monotonic() < deadline:
+                time.sleep(1)
+            first = [b for b in list(server.beats) if b.get("agent_id") == owner and b.get("reboot_allowed")]
+            assert first and first[-1].get("native_contract") == "1.6" and str(first[-1].get("boot_id", "")).startswith("mind-live-"), list(server.beats)[-1:]
+            old = first[-1]["boot_id"]
+            reboot_id = server.queue(owner, "reboot")
+            deadline = time.monotonic() + 240
+            while (server.operation(reboot_id) or {}).get("status") != "completed" and time.monotonic() < deadline:
+                time.sleep(2)
+            result = server.operation(reboot_id)
+            assert result and result["status"] == "completed" and result["result"]["old_boot_id"] == old and result["result"]["new_boot_id"] != old, result
+            new = result["result"]["new_boot_id"]
+            assert new.startswith("mind-live-"), result
+            print(f"PASS: the native reboot on a live boot (750-EFF-0044): accepted in boot {old}, the machine restarted once the "
+                  f"answer was taken, and the same agent {owner} came back in boot {new}, which completed the operation", flush=True)
+        finally:
+            vm.close()
+            server.close()
     print(f"PASS: the hybrid ISO ({digest[:16]}, {args.arch}) boots as a CD-ROM and as a USB disk through El Torito; its loader reads "
           f"and checks the kernel and the services, then the whole volume ({kb} KB) into memory, which ramdisk#2 serves "
           "read-only and vfs_server mounts as the boot volume; programs run from it, a write is refused, the store takes no disk, "
@@ -19850,6 +19886,23 @@ def effector_suite(args, disk):
         assert f"{collect_id}" in audit and f"{outside_id}" in audit, audit[-2000:]
         print(f"PASS: collect_file through the gateway: {len(report)} bytes under the policy's root uploaded with their SHA-256 "
               "and acknowledged completed; a file outside it refused (failed: denied) and not sent; both in the gateway's audit", flush=True)
+        # 750-EFF-0044: the native contract 1.6 in every heartbeat, this boot's ID when it has one, and a native reboot the
+        # owner's policy does not allow (no `reboot on`) answered denied, nothing restarted.
+        record = server.agents[agent]
+        assert record.get("native_contract") == "1.6" and record.get("reboot_allowed") is False and record.get("update_trial_pending") is False, record
+        out = session()
+        booted = re.search(r"EFFECTOR: BOOT ID (\S+) \(NATIVE CONTRACT 1\.6\)", out)
+        assert booted or "EFFECTOR: NO BOOT ID" in out, out[-2000:]
+        assert record.get("boot_id") == (booted[1] if booted else None), record
+        reboot_id = server.queue(agent, "reboot")
+        until(f"EFFECTOR: {reboot_id}: reboot DENIED")
+        deadline = time.monotonic() + 60
+        while not server.operation(reboot_id) and time.monotonic() < deadline:
+            time.sleep(1)
+        result = server.operation(reboot_id)
+        assert result and result["status"] == "denied" and result["result"]["error"] == "reboot not allowed by the owner", result
+        print(f"PASS: the native contract 1.6 (750-EFF-0044): every heartbeat says it, {('boot ' + booted[1]) if booted else 'no boot ID'}, "
+              "reboot not allowed; a native reboot without the owner's reboot on answered denied", flush=True)
         effector_actions_check(vm, server, agent, until, beats)
         effector_packages_check(vm, server, agent, until, args)
         # 801-EFF-0027: a command with a 10-minute term by the server's clock is run, not `command_expired`, though the
