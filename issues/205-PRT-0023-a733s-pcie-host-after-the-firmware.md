@@ -1,6 +1,6 @@
 # 205-PRT-0023 — A733's PCIe host after the firmware: MIND's own configuration access to the NVMe
 
-**Type:** board, PCIe host · **Owner:** `PRT`; MOB / Codex may make it on its own branch under this number · **Priority:** P2 · **Status:** in progress (2026-12-13, trial 12 identified 10ec:5765, CC.EN still set, no native read) · **Blocked by:** native read trial: [init mode](205-KRN-0350-the-a733s-nvme-started-read-only.md) and [205-KRN-0375](205-KRN-0375-the-a733s-pcie-configuration-reads.md), waiting on [205-KRN-0376](205-KRN-0376-a-device-read-that-survives-an-abort.md) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-12.1, MC-12.3
+**Type:** board, PCIe host · **Owner:** `PRT`; MOB / Codex may make it on its own branch under this number · **Priority:** P2 · **Status:** in progress (2026-12-13, trials 13 and 15 confirmed CC.EN and RDY, ownership pending, no native disk read) · **Blocked by:** KRN and PRT handoff review, [init mode](205-KRN-0350-the-a733s-nvme-started-read-only.md) and [205-KRN-0375](205-KRN-0375-the-a733s-pcie-configuration-reads.md), waiting on [205-KRN-0376](205-KRN-0376-a-device-read-that-survives-an-abort.md) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -15,7 +15,13 @@ MOB's request of 2026-12-10 ("A733 native PCIe host after firmware exit"), for [
 read the retained BAR at 0x22100000. CC at BAR+0x14 was 0x460001.
 The kernel refused to grant the device. The Live cable and desktop worked
 and Ubuntu returned. Review a bounded controller handoff with KRN before
-the next trial. No storage acceptance criterion is complete.
+enabling native access. No storage acceptance criterion is complete.
+
+[Trial 13](../docs/boards/orangepi4pro-a733-bringup.md#trial-13-on-the-board-and-network-return-to-ubuntu)
+confirmed the enabled controller was also ready, without changing its
+queues. [Trial 15](../docs/boards/orangepi4pro-a733-bringup.md#trial-15-with-the-long-running-effector-allowance)
+again measured CC 0x460001 and CSTS 1. KRN and PRT review of the
+handoff remains open. The controller grant was withheld in both runs.
 
 ## Plan
 
