@@ -288,31 +288,26 @@ pub fn commands(descriptor: u32) -> [u32; COMMAND_WORDS] {
     out
 }
 
-/// Where the job lies in its pool: commands, descriptor, coefficients, input, output, each on its own 4 KiB.
+/// The commands lead the pool; the other parts lie where a `Layout` puts them.
 pub const COMMANDS_AT: usize = 0x0000;
-pub const DESCRIPTOR_AT: usize = 0x1000;
-pub const COEFFICIENTS_AT: usize = 0x2000;
-pub const INPUT_AT: usize = 0x3000;
-pub const OUTPUT_AT: usize = 0x4000;
-pub const POOL_BYTES: usize = 0x5000;
+/// Where a job's parts lie in its pool, as offsets from its device address: descriptor, coefficients, input, output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Layout { pub descriptor: usize, pub coefficients: usize, pub input: usize, pub output: usize }
 
-/// The job written into `pool` (device address `base`, zeroed): its command bytes.
-pub fn build(core: &Core, c: &Conv, base: u64, pool: &mut [u8]) -> Result<u32, Refused> {
-    if pool.len() < POOL_BYTES { return Err(Refused::Address); }
-    build_parts(core, c, base, pool)
-}
-
-/// The commands, descriptor and coefficients alone, into the pool's first INPUT_AT bytes (zeroed); the tensors' pages untouched.
-pub fn build_parts(core: &Core, c: &Conv, base: u64, pool: &mut [u8]) -> Result<u32, Refused> {
+/// The job written into `head`, the pool's first `l.input` bytes (zeroed; device address `base`), for tensors at `l`'s
+/// offsets in a pool of `pool_bytes`: its command bytes. The tensors' bytes are the caller's.
+pub fn build(core: &Core, c: &Conv, base: u64, l: &Layout, pool_bytes: usize, head: &mut [u8]) -> Result<u32, Refused> {
     c.check()?;
-    if pool.len() < INPUT_AT || base % 0x1000 != 0 || base + POOL_BYTES as u64 > 1 << 32 { return Err(Refused::Address); }
-    if c.tensor_bytes(c.in_ch) > OUTPUT_AT - INPUT_AT || c.tensor_bytes(c.out_ch) > POOL_BYTES - OUTPUT_AT || coefficient_room(core, c) > INPUT_AT - COEFFICIENTS_AT { return Err(Refused::Room); }
+    let room = coefficient_room(core, c);
+    if base % 0x1000 != 0 || base + pool_bytes as u64 > 1 << 32 || head.len() < l.input || l.descriptor % 64 != 0 || l.coefficients % 64 != 0
+        || l.descriptor < COMMAND_WORDS * 4 || l.descriptor + DESCRIPTOR_WORDS * 4 > l.coefficients { return Err(Refused::Address); }
+    if l.coefficients + room > l.input || l.input + c.tensor_bytes(c.in_ch) > l.output || l.output + c.tensor_bytes(c.out_ch) > pool_bytes { return Err(Refused::Room); }
     let b = base as u32;
-    let at = Addresses { descriptor: b + DESCRIPTOR_AT as u32, coefficients: b + COEFFICIENTS_AT as u32, input: b + INPUT_AT as u32, output: b + OUTPUT_AT as u32 };
-    let cache = coefficients(core, c, &mut pool[COEFFICIENTS_AT..INPUT_AT])?;
-    for (i, w) in descriptor(core, c, &at, cache as u32)?.iter().enumerate() { pool[DESCRIPTOR_AT + 4 * i..DESCRIPTOR_AT + 4 * i + 4].copy_from_slice(&w.to_le_bytes()); }
+    let at = Addresses { descriptor: b + l.descriptor as u32, coefficients: b + l.coefficients as u32, input: b + l.input as u32, output: b + l.output as u32 };
+    let cache = coefficients(core, c, &mut head[l.coefficients..l.coefficients + room])?;
+    for (i, w) in descriptor(core, c, &at, cache as u32)?.iter().enumerate() { head[l.descriptor + 4 * i..l.descriptor + 4 * i + 4].copy_from_slice(&w.to_le_bytes()); }
     let cmd = commands(at.descriptor);
-    for (i, w) in cmd.iter().enumerate() { pool[COMMANDS_AT + 4 * i..COMMANDS_AT + 4 * i + 4].copy_from_slice(&w.to_le_bytes()); }
+    for (i, w) in cmd.iter().enumerate() { head[COMMANDS_AT + 4 * i..COMMANDS_AT + 4 * i + 4].copy_from_slice(&w.to_le_bytes()); }
     Ok((cmd.len() * 4) as u32)
 }
 

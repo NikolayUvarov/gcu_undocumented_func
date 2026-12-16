@@ -129,3 +129,106 @@ Two boots, under the board lock from 11:20 to 11:43 UTC:
 **After the boots.** The original MIND image (d2d58401… plus its tail 30e14955…) was restored and verified, together with the GPT, the EFI files, UOVNEXT.BIN (512 zero bytes) and the demo services. The lock was released at 11:43:31 UTC.
 
 The 8-bit test fails. The FP16 target (≤ 0.01) stays open.
+
+## Third boot, 2026-12-16 12:11 UTC: the probes, and the layout this core uses
+
+**Under:** the maintainer's word to MOB of 2026-12-16, with the coordinator's agreement to this one boot.
+
+**Configuration:** the same as before (warm reboot, the firmware's clocks, not a trial), plus:
+
+- bench 6c9382209, which adds 73d8f266a's per-channel dumps, the bias and one-weight probes, and the four-channel candidate;
+- seeded ISO `42e2b541…`, manifest `b52bff49b91d8513`;
+- cable logs `b3529748…` and `9203635c…`.
+
+**Lock and restore:** lock from 12:04 to 12:14 UTC. The original image was restored and verified afterwards.
+
+**What ran:**
+
+- Identity, the start state, the reset and init were as in boot 2.
+- The first job ended in at most 2.7 ms, the same bytes as boot 2.
+- The bias probe ended in at most 1.3 ms, the one-weight probe in at most 1.0 ms.
+- The service then stopped logging after the one-weight probe's channel 0. It reported no fault and no exit, so the four-channel job, the forced timeout and the rerun have no record in this boot.
+- logd keeps 200-byte records, so each dump line kept about 85 of its 128 bytes.
+- I returned the board over the cable rather than wait, as the outputs lay outside the planes the descriptor names.
+
+**What the numbers show, for this board and build only:**
+
+- **The outputs are not planar.**
+  - Every written byte lies in the first 1088 bytes of the output page, in 128-byte rows.
+  - Each row holds channel 0 in bytes 0–31 and channel 1 in bytes 32–63; channel 2 starts at byte 64.
+  - Nothing was written past 0x440 of the 3072 bytes the planar layout expects.
+- **Saturation is correct, with no wrap.** The bias probe (−25000, 20000, 160000) gave 0, 59 and 255, as the simulation does.
+- **The inputs are read in the same 128-byte rows.**
+  - Channel 0 of the first job (256 of 256 outputs) and channel 2 (168 of 168) are reproduced exactly by one reading of the input: input channel 0 at 128·y + x, and input channels 1 and 2 both at 128·y + 128 + x.
+  - No other plane offsets tried fit.
+  - Channel 1 (17 of 256) is not explained by any input offset, bias word or kernel swap tried.
+  - The one-weight probe's channel 0 matched the simulation for its first 8 outputs (x alone).
+- **Conclusion.** Mesa's v8 descriptor, as ported, does not describe this core's tensor layout: its row and channel strides differ from the planar NCHW that Mesa uses on the T527 and i.MX 8M Plus. Which descriptor fields set them on this core is not known.
+
+**Next.** A fourth boot needs the coordinator's agreement. It would be worth it only with:
+
+- dump lines short enough for logd, paced so the service is not held up by the console;
+- outputs decoded in the observed 128-byte rows;
+- descriptor experiments that change one stride field at a time.
+
+The 8-bit test fails, and FP16 stays open.
+
+## Before the fourth boot, 2026-12-16: the silence explained, the sources read, the experiments built
+
+**Why the third boot's service went silent: logd's rate limit, not a fault.**
+
+- logd keeps at most 64 records a second from one sender (`RATE` in `logd/src/ring.rs`). It says how many it refused only in front of that sender's next record.
+- The third boot's log holds exactly 64 records from `a733_npu`. The service wrote the rest within the same second and then went quiet. So the refused count never appeared, and the service had not stopped.
+- The service now waits 25 ms after each record. Each line now fits a 200-byte record with its prefix, which the host test checks. Dumps are 64 bytes a line.
+
+**The third boot's rows, read again offline (this board, this build only):**
+
+- The 128-byte "rows" are four 32-byte image rows.
+  - Output channel c's row y lies at 32·(y + c), so the output planes are one row apart.
+  - The 1088 written bytes are 34 such rows.
+- Channel 1's group is the bitwise OR of channel 0's row 4b+1 and channel 1's row 4b: 256 of 256 outputs.
+- The 64 bytes past row 31 (0x400–0x43f) are still not explained.
+
+**Which source settled the layout fields: none so far.** The two steps were taken in this order.
+
+1. **Fully open sources.** None of these names a layout field other than those of the ported v8 descriptor:
+   - Mesa main after 5ebfd870 (the etnaviv ML files);
+   - the etnaviv kernel driver;
+   - the hwdb row for customer 0x1000003b;
+   - the i.MX 8M Plus and Amlogic paths, which use the same descriptor.
+2. **The graph ACUITY compiled for our own model.**
+   - **Permission.** The maintainer's word of 2026-12-16: «это не совсем обратная разработка, так что я не вижу большой проблемы. Но сначала посмотри в совсем открытых источниках».
+   - **What was read.** Facts only, from the 1024-point graph of 2026-12-10 (ACUITY 6.30.22, `--dtype float`, FP16 graph I/O). Register names come from Mesa's `state_3d.xml.h`.
+   - **What its command stream does:**
+     - writes `CL_KICKER` (0x00920) with 0xbadabeeb twice;
+     - writes `PS_INST_ADDR` (0x01028);
+     - loads shader uniforms at `SH_HALTI5_UNIFORMS` (0x36000 on).
+   - **What it never writes:** `PS_NN_INST_ADDR` (0x010a0) or `PS_TP_INST_ADDR` (0x010b8).
+   - **So:** ACUITY ran this FP16 graph as two shader dispatches, not as an NN job. The graph holds no NN descriptor, and this step settles no field.
+   - Nothing from the graph, ACUITY or its output is in the repository. The job builder stays Mesa's port.
+
+**The fourth boot measures the fields instead** (bench only; 178-DRV-0155 for the builder).
+
+- **The pool** grows to 64 KiB:
+  - commands;
+  - descriptor at +0x1000;
+  - coefficients at +0x2000;
+  - an 8 KiB input region at +0x4000;
+  - an 8 KiB output region at +0x6000;
+  - a guard to the end.
+  
+  Before each job the output region and the guard are filled with 0xff. Bytes written into the guard or the input are reported.
+- **The first job** runs as before. Its rows are scored against the third boot's fit, and its written bytes are dumped.
+- **The probes** run as before: bias, one weight, four channels.
+- **Seven configurations**, each changing one field of Mesa's descriptor: the baseline, out y stride 64, out x stride 64, in y stride 64, in x stride 64, tile height 2, tile height 1.
+- **Three identity jobs per configuration**, one per channel:
+  - Channel c passes input plane c through unchanged. The other two channels write the tags 240 + c'.
+  - Every input byte names its 32-byte granule, so each output row shows where it was written and where it was read from.
+  - Each job is logged against two predictions: Mesa's reading of the fields, and the third boot's fit.
+- **The affine job, adapted.** Where a configuration shows three whole planes that do not overlap, the affine job runs with that configuration. Its inputs are placed where the planes were read, its outputs are taken where they were written, and the result is checked against the bounds.
+- **Then** the forced timeout, the reset and the rerun.
+
+**Host tests.**
+
+- `tests/a733_npu_first_host.rs` has 7 tests. The model core reads the fields either as Mesa does or as the third boot showed. The first reading passes every check and every adapted job. The second is recognised, and nothing is adapted.
+- `tests/a733_npu_job_host.rs` (7) still matches Mesa's golden bytes.

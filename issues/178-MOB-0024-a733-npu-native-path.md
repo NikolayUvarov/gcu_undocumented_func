@@ -185,3 +185,5 @@ The board run waits for two things: a hardware window, since the board is reserv
 - The outputs fail the predeclared 8-bit bounds: the maximum error against the simulation is 5.99, against 0.0235. The cause is open.
 
 The acceptance criterion "a MIND service executes a known graph and matches CPU reference outputs" stays unmet.
+
+A third, agreed boot (12:11 UTC, bench 6c9382209) showed, for this board and build only, that this core reads and writes the job's tensors in 128-byte rows, with channel 0 at bytes 0–31 and channel 1 at bytes 32–63 of each row, not in planes. Its saturation matches the simulation (0 and 255). Mesa's v8 descriptor does not describe that layout on this core. Details: [178-DRV-0154](178-DRV-0154-the-a733s-npu-service.md#third-boot-2026-12-16-1211-utc-the-probes-and-the-layout-this-core-uses).

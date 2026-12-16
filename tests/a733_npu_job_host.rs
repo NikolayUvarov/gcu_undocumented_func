@@ -10,6 +10,9 @@ const GOLDEN_COEFFICIENTS: &str = "100000000000000000000000000000000000000067152
 const GOLDEN_DESCRIPTOR: &str = "c60010a000080001000000ac080800010340800880000001003000400040004005102000000000000000000000080000000a00000000000000080000c402003b200020002000009400000000ffffff0300000000ffffff03351d10020000000000000000000000000000000000000000ffffff030000807f000080ff000000000000000000000000";
 const WEIGHTS: [u8; 9] = [190, 39, 84, 53, 255, 70, 0, 17, 134];
 const BIAS: [i32; 3] = [5741, -10046, 143520];
+// The pool of the golden files: each part on its own 4 KiB.
+const L: job::Layout = job::Layout { descriptor: 0x1000, coefficients: 0x2000, input: 0x3000, output: 0x4000 };
+const POOL: usize = 0x5000;
 fn golden_conv() -> Conv<'static> {
     Conv { width: 32, height: 32, in_ch: 3, out_ch: 3, weights: &WEIGHTS, bias: &BIAS,
         input: Quant { scale: f32::from_bits(0x3bd18ead), zero: 177 }, weight: Quant { scale: f32::from_bits(0x3bb281c0), zero: 53 },
@@ -62,16 +65,19 @@ fn the_command_stream_is_mesas_states_then_vipcores_tail() {
 #[test]
 fn a_build_lays_the_job_out_in_its_pool_and_refuses_what_does_not_fit() {
     let c = golden_conv();
-    let mut pool = vec![0u8; job::POOL_BYTES];
-    let bytes = job::build(&A733, &c, 0x4000_0000, &mut pool).unwrap();
+    let mut pool = vec![0u8; POOL];
+    let bytes = job::build(&A733, &c, 0x4000_0000, &L, POOL, &mut pool).unwrap();
     assert_eq!(bytes as usize, job::COMMAND_WORDS * 4);
-    assert_eq!(pool[job::COEFFICIENTS_AT..job::COEFFICIENTS_AT + 268], hex(GOLDEN_COEFFICIENTS)[..]);
-    assert_eq!(pool[job::DESCRIPTOR_AT..job::DESCRIPTOR_AT + 136], hex(GOLDEN_DESCRIPTOR)[..]);
-    assert_eq!(job::build(&A733, &c, 0x4000_0800, &mut pool), Err(job::Refused::Address));
-    assert_eq!(job::build(&A733, &c, 0xffff_c000, &mut pool), Err(job::Refused::Address));
-    assert_eq!(job::build(&A733, &c, 0x4000_0000, &mut pool[..0x4000]), Err(job::Refused::Address));
+    assert_eq!(pool[L.coefficients..L.coefficients + 268], hex(GOLDEN_COEFFICIENTS)[..]);
+    assert_eq!(pool[L.descriptor..L.descriptor + 136], hex(GOLDEN_DESCRIPTOR)[..]);
+    assert_eq!(job::build(&A733, &c, 0x4000_0800, &L, POOL, &mut pool), Err(job::Refused::Address));
+    assert_eq!(job::build(&A733, &c, 0xffff_c000, &L, POOL, &mut pool), Err(job::Refused::Address));
+    assert_eq!(job::build(&A733, &c, 0x4000_0000, &L, POOL, &mut pool[..0x2000]), Err(job::Refused::Address));
+    let crossed = job::Layout { descriptor: 0x40, ..L };
+    assert_eq!(job::build(&A733, &c, 0x4000_0000, &crossed, POOL, &mut pool), Err(job::Refused::Address));
     let big = Conv { width: 64, height: 64, ..c };
-    assert_eq!(job::build(&A733, &big, 0x4000_0000, &mut pool), Err(job::Refused::Room));
+    assert_eq!(job::build(&A733, &big, 0x4000_0000, &L, POOL, &mut pool), Err(job::Refused::Room));
+    assert_eq!(job::build(&A733, &c, 0x4000_0000, &L, 0x4800, &mut pool), Err(job::Refused::Room));
     let short = Conv { weights: &WEIGHTS[..8], ..c };
     assert_eq!(short.check(), Err(job::Refused::Weights));
     let wide = Conv { in_ch: 65, ..c };
@@ -102,14 +108,14 @@ fn the_first_jobs_arithmetic_meets_the_simulation_and_the_predeclared_bound() {
     assert_eq!(points.len(), job::POINTS);
     let a = job::affine();
     let c = a.conv();
-    let mut pool = vec![0u8; job::POOL_BYTES];
-    job::build(&A733, &c, 0x4000_0000, &mut pool).unwrap();
+    let mut pool = vec![0u8; POOL];
+    job::build(&A733, &c, 0x4000_0000, &L, POOL, &mut pool).unwrap();
     let plane = job::POINTS;
     let mut input = vec![0u8; 3 * plane];
     for (i, p) in points.iter().enumerate() { for k in 0..3 { input[k * plane + i] = job::quantize(p[k], c.input); } }
-    let d: [u32; job::DESCRIPTOR_WORDS] = core::array::from_fn(|i| u32::from_le_bytes(pool[job::DESCRIPTOR_AT + 4 * i..job::DESCRIPTOR_AT + 4 * i + 4].try_into().unwrap()));
+    let d: [u32; job::DESCRIPTOR_WORDS] = core::array::from_fn(|i| u32::from_le_bytes(pool[L.descriptor + 4 * i..L.descriptor + 4 * i + 4].try_into().unwrap()));
     let cache = job::coefficients(&A733, &c, &mut vec![0u8; job::coefficient_room(&A733, &c)]).unwrap();
-    let out = model(&c, &d, &pool[job::COEFFICIENTS_AT..job::INPUT_AT], cache, &input);
+    let out = model(&c, &d, &pool[L.coefficients..L.input], cache, &input);
     let step = c.output.scale as f64;
     let (mut to_sim, mut to_f64): (f64, f64) = (0.0, 0.0);
     for (i, p) in points.iter().enumerate() {
