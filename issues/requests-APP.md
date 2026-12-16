@@ -440,6 +440,8 @@ does not take a press in either menu. The POCO 28 bench has only Left and
 Right and filters menu targets. The production phone should keep a single
 keyboard as agreed with APP.
 
+Taken into [100005-APP-0212](100005-APP-0212-arrow-keys-on-the-screen-keyboard.md) on 2026-12-16, at P1. The request is kept as MOB wrote it.
+
 ## POCO status beside the camera
 
 For [100005-MOB-0076](100005-MOB-0076-poco-status.md) and 100005-APP-0198.
@@ -450,3 +452,5 @@ uncovered, including Effector. Preserve the normal desktop on other
 screens. MOB is taking the board geometry and the board input to Wm.safe
 as discussed in the APP message of 2026-12-16 18:58 UTC. Please review
 the integration and own the general wm behaviour.
+
+Taken into [100005-APP-0198](100005-APP-0198-the-screens-safe-areas.md) on 2026-12-16: the integration was reviewed there (`MOB/2026-12-16T1947Z-APP-review-of-0076-board-margins-and-status.md` on `internal-dev-messages`). The status regions stay MOB's board code; `Wm.safe` and the layout in it stay APP's. The request is kept as MOB wrote it.
