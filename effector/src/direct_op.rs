@@ -166,7 +166,7 @@ impl Agent {
                 _ => break Err("direct_cancelled_or_expired"),
             }
         };
-        if let Err(code) = moved { let _ = gateway::close(GATEWAY, handle); return Err(code); }
+        if let Err(code) = moved { mind::println!("EFFECTOR: {}: deliver_file STOPPED AT {}/{}: {}", id, offset, size, code); let _ = gateway::close(GATEWAY, handle); return Err(code); }
         // The authority once more before the file takes its name (the server's direct-lan.md).
         if !self.direct_check(id) { let _ = gateway::close(GATEWAY, handle); respond(conn, 403, "text/plain", b"refused\n", &[]); return Err("direct_not_authorized"); }
         let d = match gateway::deliver_commit(GATEWAY, handle) {
@@ -193,19 +193,19 @@ impl Agent {
         let started = respond_head(conn, 200, "application/octet-stream", &headers);
         let mut hash = sha256::Sha256::new();
         let (mut offset, mut piece, mut next_check) = (0u64, alloc::vec![0u8; 32768], now() as u64 + direct::RECHECK_MS);
-        let sent = started && loop {
-            if offset == t.size { break true; }
+        let stopped: Option<&str> = if !started { Some("THE RESPONSE HEAD WAS NOT SENT") } else { loop {
+            if offset == t.size { break None; }
             let now_ms = now() as u64;
-            if now_ms >= deadline { break false; }
-            if now_ms >= next_check { next_check = now_ms + direct::RECHECK_MS; if !self.direct_check(id) { break false; } }
-            let n = match gateway::read(GATEWAY, t.handle, offset, &mut piece) { Ok(Ok(n)) if n > 0 => n, _ => break false };
+            if now_ms >= deadline { break Some("THE OPERATION'S TIME ENDED"); }
+            if now_ms >= next_check { next_check = now_ms + direct::RECHECK_MS; if !self.direct_check(id) { break Some("THE SERVER'S AUTHORITY ENDED"); } }
+            let n = match gateway::read(GATEWAY, t.handle, offset, &mut piece) { Ok(Ok(n)) if n > 0 => n, _ => break Some("THE GATEWAY'S READ FAILED") };
             hash.update(&piece[..n]);
-            if !send_all(conn, &piece[..n]) { break false; }
+            if !send_all(conn, &piece[..n]) { break Some("THE PEER TOOK NO MORE"); }
             offset += n as u64;
             beat::session::progress();
-        };
+        } };
         let _ = gateway::close(GATEWAY, t.handle);
-        if !sent { return Err("direct_cancelled_or_expired"); }
+        if let Some(why) = stopped { mind::println!("EFFECTOR: {}: collect_file STOPPED AT {}/{}: {}", id, offset, t.size, why); return Err("direct_cancelled_or_expired"); }
         let mut hex = [0u8; 64];
         const HEX: &[u8; 16] = b"0123456789abcdef";
         for (i, b) in hash.finish().iter().enumerate() { hex[2 * i] = HEX[(b >> 4) as usize]; hex[2 * i + 1] = HEX[(b & 15) as usize]; }

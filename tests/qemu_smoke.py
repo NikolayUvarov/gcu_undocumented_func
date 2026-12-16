@@ -20706,7 +20706,8 @@ def direct_request(port, pin, op_id, key, body=b"", timeout=120):
         while True:
             try:
                 chunk = s.recv(1 << 20)
-            except (ssl.SSLError, ConnectionError):
+            except (ssl.SSLError, ConnectionError) as e:
+                print(f"NOTE: the direct client's read ended after {len(got)} bytes: {e!r}", flush=True)
                 break
             if not chunk:
                 break
@@ -20792,7 +20793,7 @@ def effector_direct_suite(args, disk):
             replayed = False
         assert not replayed, "a second request was served"
         # 100 MiB put, then got back: equal SHA-256, and none of it through the server.
-        big = bytes((i * 31 + 7) & 0xFF for i in range(1 << 16)) * 1600
+        big = bytes((i * 31 + 7) & 0xFF for i in range(1 << 16)) * (16 * int(os.environ.get("MIND_DIRECT_MIB", "100")))  # 100 MiB
         digest = hashlib.sha256(big).hexdigest()
         put_id, key = operation("deliver_file", {"path": "data/inbox/big.bin", "size": len(big), "sha256": digest, "max_bytes": len(big), "overwrite": True, "timeout_seconds": 900})
         begun = time.monotonic()
