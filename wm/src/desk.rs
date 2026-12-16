@@ -837,6 +837,15 @@ impl Wm {
         self.relayout(self.laid.clone(), self.scale);
     }
 
+    /// The pointer's input went elsewhere for a while, its releases with it (MOB's full-screen panel check, started by
+    /// Run's button on its press, 100005-MOB-0077): the buttons held, a drag, a tap, a grab and a press on the keys or
+    /// in the launcher are forgotten, so that the next press is one (100005-APP-0209).
+    pub fn let_go(&mut self) {
+        (self.buttons, self.drag, self.tap, self.grab, self.desk.held) = (0, None, None, None, None);
+        self.keyboard.cancel();
+        if let Mode::Launcher(open) = &mut self.mode { open.cancel(); }
+    }
+
     /// A cell's size in pixels at wm's scale.
     pub fn cell(&self) -> (usize, usize) { crate::scale::cell(self.scale) }
 
