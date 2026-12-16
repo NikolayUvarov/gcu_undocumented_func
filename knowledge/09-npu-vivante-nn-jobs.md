@@ -31,7 +31,7 @@ How MIND builds NN jobs for the A733's NPU without the vendor's driver or compil
 - **The y strides.** The descriptor's y strides are the byte distance between channels, not rows per plane. The builder writes whole planes (`Core::y_strides_in_bytes`). With Mesa's values every channel lands one row after the one before.
 - **Rounding.** A half step rounds to even with Mesa's rounding field. The CPU simulation must round the same way to be byte-exact.
 - **No TP unit,** so stride 2 needs its input reshuffled on the CPU.
-- **int16:** data type value 4 behaves as int16 in and out, with strides in bytes. Channel 0 came back exact (boots 7 and 8). Channel 1 came back as its input minus 128 (boot 8). Boot 9 (corrected 2026-12-16): in int16 mode too the core subtracts 128 from each input and the bias word carries the correction (channel 0's word moved channel 0 by half its value), but channel 1's word, 4 bytes on, moved nothing. A guess, not yet tested: the biases are wider than 32 bits in that mode. Half-float convolutions are not in the NN cores per the hwdb.
+- **int16:** data type value 4 behaves as int16 in and out, with strides in bytes. Channel 0 came back exact (boots 7 and 8). Channel 1 came back as its input minus 128 (boot 8). Boot 9 (corrected 2026-12-16): in int16 mode too the core subtracts 128 from each input and the bias word carries the correction (channel 0's word moved channel 0 by half its value), but channel 1's word, 4 bytes on, moved nothing. Boot 10: channel 1's bias is read 8 bytes on, scaled far more (256 there saturated it). The layout is still open. Half-float convolutions are not in the NN cores per the hwdb.
 
 ## Provenance: where the layout facts came from
 
@@ -56,5 +56,5 @@ How MIND builds NN jobs for the A733's NPU without the vendor's driver or compil
   - Boot 7: an error, unnamed.
   - Boot 8: the error `Peer`.
   - Boot 9: the service received and decoded the call (badge, call, capability) and logged no failed reply, yet the caller's call ended with `Peer`.
-  - The cause is still open (corrected 2026-12-16): the reply does not reach the caller.
+  - Boot 10 (corrected 2026-12-16): no request was logged after its reply, so the service stops while decoding or answering its first request. From the kernel's code, `Peer` follows for a caller blocked on a task that ended. A stack overflow is the guess, not yet tested: the request, its copy and the service's state hold over 40 KiB of a 64 KiB stack.
 - **Mesa's own pooling value (first pixel, 3) hung** with a 1×1 job on this core (boot 8).
