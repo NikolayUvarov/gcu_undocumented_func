@@ -21,6 +21,7 @@ loader-abi-test = [] # takes only BOOT_HANDOFF_VERSION + 1 from the bootloader (
 trial-test = [] # a trial boot's deadline is at most 15 s (351-KRN-0014)
 x2apic-test = [] # the boot CPU switches to x2APIC before the kernel reads the mode, as many PCs' firmware leaves it (211-PRT-0002)
 bar-move-test = [] # packs a small BAR into another device's page, as Apple's firmware does, then grants it (211-KRN-0021); CPU 1 storms edu's MSI from 10 s on (000-KRN-0077)
+contained-read-test = [] # aarch64: a PL011 register and the hole after it read through the contained read at boot (205-KRN-0376)
 protection-test = [] # x86: the kernel reads and jumps into a program's page once; SMAP and SMEP must fault (000-KRN-0039)
 xsave-pad-test = [] # the vector area padded to AMX's size (11 KiB), for the larger frames QEMU cannot emulate (174-KRN-0037)
 watchdog-test = [] # every CPU stopped for good 20 s after the machine's first boot on x86, after each boot on aarch64, and a trial boot at once once the watchdog is armed, for the watchdog to reset (000-KRN-0076, 100004-PRT-0015, 801-KRN-0258)

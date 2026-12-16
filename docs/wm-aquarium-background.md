@@ -73,7 +73,9 @@ transport are not runtime prerequisites for this background.
   its beam. It lies along the floor in every camera mode, behind fish, food
   and the reef nearer than it, shows on black water too, comes in by degrees
   near the camera and fades into the fog faster than the sand. Its strength
-  follows the palette.
+  follows the palette. At the maintainer's word (2026-12-13, 000-APP-0189)
+  its light at the foot is two thirds of what it was at first and its edge
+  more gradual, a fifth wider, in both palettes.
 - The scene's workload has three controls of its own (requested 2026-12-12,
   000-APP-0180), apart from each other and from the intelligence's settings;
   none turns inference on. `aquarium-fish-cap` (**Fish at most**) is `auto`,
@@ -87,12 +89,20 @@ transport are not runtime prerequisites for this background.
   same.
 - `wm reef [seconds] [key=value ...]` is a repeatable run: the aquarium for
   that long (60 s, at most 3600) with data/wm.conf's settings and the keys
-  given over them, unsaved. wm logs the settings it used and the
-  intelligence's state, a missing NPU named; every 10 s and in sum it logs the
-  frames a second, a frame's cost on average and at most, the fish at most and
-  the points drawn for them a frame, and the backend's decisions while on;
-  then it leaves as when detached. These are the measuring host's numbers
+  given over them, unsaved, and no programs read for the menu. wm logs the
+  settings it used and the intelligence's state, a missing NPU named; every
+  10 s and in sum it logs the frames a second, a frame's cost on average and
+  at most, the fish at most and the points drawn for them a frame, and the
+  backend's decisions while on; then it leaves as when detached. These are the measuring host's numbers
   (MC-12.1).
+- Each of those lines comes with the frames' phases (000-APP-0188): the
+  simulation, the scene, its expansion into the screen's pixels, the
+  composition around it, the information read once a second, the wait for the
+  next frame and the rest of wm's loop, a frame's share of each, and the cells
+  the expansion drew and kept, from the first frame on. Outside a run the same
+  comes once a minute with the frame line. The expansion draws again only the reef's cells that
+  changed since they were drawn, and every cell once a second, so that what
+  another program drew over the reef lasts a second at most.
 - Preserve aspect ratio when the screen, font size or `wm` scale changes. The
   prototype uses 12×18 glyph cells; MIND's font is 8×16, so projection and glyph
   placement must account for the different cell geometry.
