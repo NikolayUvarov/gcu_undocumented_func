@@ -197,6 +197,8 @@ pub struct Nodes {
     pub nvme: crate::nvme_policy::Policy,
     pub a733_mmc: Option<crate::a733_mmc::Binding>,
     pub a733_gmac: Option<crate::a733_gmac::Binding>,
+    /// The A733's NPU and the CCU, R_CCU and PCK-600 nodes of its power, reset and clock steps (178-KRN-0341).
+    pub a733_npu: Option<crate::a733_npu::Binding>,
     /// The H5's second `-h5-mmc`, mmc1, the Wi-Fi module's SDIO (100004-KRN-0306): its child, `brcm,bcm4329-fmac`, is on
     /// no bus the CPU reaches, so the table does not list it; the second node is the rule MOB's 100004-MOB-0015 gives.
     pub sdio: Option<usize>,
@@ -325,6 +327,10 @@ pub fn platform_nodes(link: &[u8]) -> Nodes {
             found.a733_gmac = match crate::a733_gmac::find(&t, table.1.as_slice()) {
                 Ok(binding) => binding,
                 Err(reason) => { mind::println!("[INIT] A733 GMAC BINDING REFUSED: {}", reason); None }
+            };
+            found.a733_npu = match crate::a733_npu::find(&t, table.1.as_slice()) {
+                Ok(binding) => binding,
+                Err(reason) => { mind::println!("[INIT] A733 NPU BINDING REFUSED: {}", reason); None }
             };
             found.a733_mmc = crate::a733_mmc::find(&t, table.1.as_slice());
             if let Some(binding) = found.a733_mmc { found.mmc = Some((binding.sd, crate::a733_mmc::COMPATIBLE)); }
