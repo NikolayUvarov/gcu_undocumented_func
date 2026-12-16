@@ -23791,6 +23791,125 @@ def wm_suite(vm):
     until(f"GONE {ended}")
     while ended in state()[2]:
         wait()
+
+    def pixwin_window():
+        # 205-APP-0194: pixwin, the example of a pixel window, on its own synthetic source (-s: no camera needed), at
+        # most 5 refreshes a second, a closed view opening again after 12 s. Resized twice; arrows and a click reach it
+        # (the marker white where the click was); paused, its picture stays as it was and it is not drawn again; closed,
+        # its surface is given back while the source goes on; opened again with the source further on; Esc ends it.
+        bars = [bytes.fromhex(c) for c in ("e04040", "40c040", "4060e0", "e0c040")]
+
+        def showing(window):
+            for _ in range(20):
+                time.sleep(.3)
+                counts = colours(window, bars)
+                if all(n > 100 for n in counts.values()):
+                    return counts
+            raise AssertionError(counts)
+
+        def content(window):
+            # The window's content as rows of RGB bytes, from a screenshot.
+            _, size, _, pixels = vm.screenshot().split(b"\n", 3)
+            vm.serial(enter=False)
+            width = int(size.split()[0])
+            x, y, w, h = state()[2][window]
+            return [pixels[(py * width + (x + 1) * 8) * 3:(py * width + (x + w - 1) * 8) * 3] for py in range((y + 1) * 16, (y + h - 1) * 16)]
+
+        said = []  # what pixwin logged, as `logs` hands it over
+
+        def asked(pid):
+            # pixwin's log since the last look and what `stat` says of it, while wm waits in the background.
+            vm.background(wm_pid)
+            said.append(vm.command(f"logs {pid}"))
+            stat = vm.command(f"stat {pid}")
+            vm.send(f"fg {wm_pid}\n")
+            vm.expect(f"FOREGROUND PID={wm_pid}")
+            mapped = re.search(r"MAPPED=(\d+)", stat)
+            assert mapped, stat
+            return int(mapped[1])
+
+        mark = len(seen)
+        run_line("pixwin -s -r 5 -o 12", "STARTED pixwin")
+        pid = re.findall(r"\[WM\] STARTED pixwin PID (\d+)", "".join(seen[mark:]))[-1]
+        while not any(m[1] == pid for m in windows_re.findall("".join(seen[mark:]))):
+            wait("[WM] WINDOW", lines=0)
+        view = next(int(m[0]) for m in windows_re.findall("".join(seen[mark:])) if m[1] == pid)
+        while state()[1] != view:
+            wait()
+        assert state()[2][view][2:] == (42, 17), state()  # 320 × 240 in its frame
+        showing(view)
+        # Resized twice: the left half, then Alt+0 back to its own 320 × 240.
+        keys("alt-left")
+        until(f"[WM] PIXELS {view} 624X736")
+        larger = showing(view)
+        at = len("".join(seen))
+        keys("alt-0")
+        while f"[WM] PIXELS {view} 320X240" not in "".join(seen)[at:]:
+            wait(f"[WM] PIXELS {view} 320X240", lines=0)
+        # Arrows move the marker from the middle; a click on the content's cell 5,3 puts it at that cell's middle.
+        keys("right", "right", "down")
+        x, y, _, _ = state()[2][view]
+        point(x + 1 + 5, y + 1 + 3)
+        mouse("mouse_button 1", "mouse_button 0", lines=2)
+        until(f"[WM] POINTER {view} AT 5,3 BUTTONS=1")
+        for _ in range(20):
+            time.sleep(.3)
+            if content(view)[56][44 * 3:45 * 3] == b"\xff\xff\xff":
+                break
+        else:
+            raise AssertionError("no marker where the click was")
+        # The bars move; paused (Enter) the picture stays as it was for 3 s; Enter again resumes it.
+        moving = content(view)
+        time.sleep(.6)
+        assert content(view) != moving, "the picture moves"
+        keys("ret")
+        time.sleep(.5)
+        still = content(view)
+        time.sleep(3)
+        assert content(view) == still, "paused, the view is not drawn again"
+        keys("ret")
+        time.sleep(.5)
+        mapped_open = asked(pid)
+        # Closed: its surface is unmapped and the source goes on; 12 s later a new view of the same source opens.
+        keys("alt-w", text=f"CLOSE {view}")
+        until(f"GONE {view}")
+        while view in state()[2]:
+            wait()
+        mapped_closed = asked(pid)
+        assert mapped_open - mapped_closed >= 1280 * 800 * 4, (mapped_open, mapped_closed)
+        while sum(m[1] == pid for m in windows_re.findall("".join(seen[mark:]))) < 2:
+            wait("[WM] WINDOW", lines=0, timeout=30)
+        again = [int(m[0]) for m in windows_re.findall("".join(seen[mark:])) if m[1] == pid][-1]
+        while state()[1] != again:
+            wait()
+        showing(again)
+        mapped_again = asked(pid)
+        assert abs(mapped_again - mapped_open) <= 65536, (mapped_open, mapped_again)
+        log = to_ordinal("".join(said))
+        opened = re.findall(r"\[PIXWIN\] VIEW (\d) OPENED: WINDOW \d+, 320X240 WITH ROOM FOR 1280X800; THE SOURCE AT FRAME (\d+)", log)
+        assert [n for n, _ in opened] == ["1", "2"], log
+        for line in ("[PIXWIN] SOURCE synthetic 320X240 AT 25/S; AT MOST 5 REFRESHES A SECOND; A CLOSED VIEW OPENS AGAIN AFTER 12 S",
+                     "[PIXWIN] VIEW 1 SIZE 624X736", "[PIXWIN] VIEW 1 SIZE 320X240", "[PIXWIN] KEY RIGHT: MARKER 168,120",
+                     "[PIXWIN] KEY RIGHT: MARKER 176,120", "[PIXWIN] KEY DOWN: MARKER 176,128", "[PIXWIN] CLICK AT CELL 5,3: MARKER 44,56"):
+            require(log, line)
+        paused = re.search(r"\[PIXWIN\] RESUMED AFTER (\d+) MS: (\d+) REFRESHES WHILE PAUSED, THE SOURCE FROM FRAME (\d+) TO (\d+)", log)
+        assert paused and int(paused[2]) == 0 and int(paused[1]) >= 3000, log
+        assert int(paused[4]) - int(paused[3]) >= 25 * (int(paused[1]) - 500) // 1000, paused[0]
+        closed = re.search(r"\[PIXWIN\] VIEW 1 CLOSED AFTER (\d+) MS: (\d+) REFRESHES, ITS SURFACE GIVEN BACK; THE SOURCE AT FRAME (\d+), GOING ON", log)
+        assert closed and 0 < int(closed[2]) <= 5 * int(closed[1]) // 1000 + 1, log
+        assert int(opened[1][1]) - int(closed[3]) >= 25 * 11, (closed[0], opened[1])
+        keys("esc")
+        until(f"GONE {again}")
+        while again in state()[2]:
+            wait()
+        print(f"PASS: wm: pixwin (205-APP-0194), a pixel window on its synthetic source: resized to 624 × 736 ({sum(larger.values())} of "
+              f"its bars' points) and back to 320 × 240, arrows and a click moved its marker (white at the click's cell), "
+              f"{closed[2]} refreshes in {closed[1]} ms at most 5 a second, paused {paused[1]} ms with the picture unchanged and "
+              f"0 refreshes while the source went from frame {paused[3]} to {paused[4]}, closed with {(mapped_open - mapped_closed) // 1024} "
+              f"KiB of its surface unmapped while the source went on, opened again 12 s later at frame {opened[1][1]}, and Esc "
+              "ended it", flush=True)
+
+    pixwin_window()
     # Settings (000-APP-0048): Alt+S opens them at the background's page; the picture goes to an image (data/background.bmp
     # is not there: the pattern, and a notice), then to none, and the desktop's free cells are the ░ cells at once; the
     # choice is kept in data/wm.conf for the next wm (checked as it starts again below).
@@ -24479,7 +24598,10 @@ def latency_check(args, disk):
             time.sleep(3)
             def cpu():
                 vm.background(pid)
-                run, age = map(int, re.search(r"RUN_MS=(\d+) AGE_MS=(\d+)", vm.command(f"stat {pid}"))[1:3])
+                said = vm.command(f"stat {pid}")
+                times = re.search(r"RUN_MS=(\d+) AGE_MS=(\d+)", said)
+                assert times, said
+                run, age = int(times[1]), int(times[2])
                 vm.send(f"fg {pid}\n")
                 vm.expect(f"FOREGROUND PID={pid}")
                 time.sleep(1)
