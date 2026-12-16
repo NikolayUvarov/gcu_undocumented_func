@@ -546,6 +546,46 @@ def screen_text(vm, cell=(8, 16)):
     return lines
 
 
+def stroke_weights(vm, cell=(12, 24), lines=None):
+    """Every one-pixel stroke of the text on the screen at `cell` (in the text rows `lines`, or all), as (its font column, its weight across its width in
+    screen pixels): a lit font pixel with no lit neighbour in its row, weighed in a screen row wholly inside its font row
+    by each pixel's share between the cell's two colours (100005-KRN-0391's coverage; nearest-pixel stretching to
+    12 × 24 gave 2 at even columns and 1 at odd ones)."""
+    lookup = glyph_lookup()
+    _, size, _, pixels = vm.screenshot().split(b"\n", 3)
+    width, height = map(int, size.split())
+    cw, ch = cell
+    x0, y0 = width % cw // 2, height % ch // 2
+    xs, ys = [(c * cw + 7) // 8 for c in range(8)], [(r * ch + 15) // 16 for r in range(16)]
+    at = lambda x, y: pixels[(y * width + x) * 3:(y * width + x) * 3 + 3]
+    found = []
+    for cy in range(height // ch) if lines is None else lines:
+        for cx in range(width // cw):
+            left, top = x0 + cx * cw, y0 + cy * ch
+            rows = [[at(left + xs[c], top + ys[r]) for c in range(8)] for r in range(16)]
+            colours = {p for row in rows for p in row}
+            if len(colours) != 2:
+                continue
+            for fg in colours:
+                bits = tuple(sum(0x80 >> c for c in range(8) if row[c] == fg) for row in rows)
+                if lookup.get(bits) is not None:
+                    break
+            else:
+                continue
+            bg = (colours - {fg}).pop()
+            k = max(range(3), key=lambda i: abs(fg[i] - bg[i]))
+            if abs(fg[k] - bg[k]) < 64:
+                continue
+            for r, row in enumerate(bits):
+                for c in range(8):
+                    lit = lambda n: 0 <= n < 8 and row & (0x80 >> n)
+                    if not lit(c) or lit(c - 1) or lit(c + 1):
+                        continue
+                    span = range(c * cw // 8, -(-(c + 1) * cw // 8))
+                    found.append((c, sum((at(left + x, top + ys[r])[k] - bg[k]) / (fg[k] - bg[k]) for x in span)))
+    return found
+
+
 def check_text16(vm, x, y, text, color, background):
     """The screen shows `text` in the 8x16 font at (x, y), pixel for pixel."""
     glyphs = font16()
@@ -23800,12 +23840,19 @@ def wm_suite(vm):
         else:
             raise AssertionError(rows)
         assert len(rows) == 33 and len(rows[0]) == 106, (len(rows), len(rows[0]))
+        # 100005-KRN-0391 seen in wm: in the top bar and Settings' Scale row, a one-pixel stroke weighs 1.5 screen
+        # pixels across, at an even font column and an odd one alike (nearest-pixel stretching gave 2 and 1).
+        weights = stroke_weights(vm, (12, 24), [0] + [i for i, row in enumerate(rows) if canon("Scale       < 150% >") in row])
+        even, odd = [w for c, w in weights if c % 2 == 0], [w for c, w in weights if c % 2]
+        uneven = [(c, round(w, 2)) for c, w in weights if abs(w - 1.5) > .12]
+        assert len(even) >= 20 and len(odd) >= 20 and not uneven, (len(even), len(odd), uneven[:20])
         keys("left", text="[WM] SCALE 100%: CELLS OF 8X16 PIXELS, 160X50 OF THEM")
         keys("left", text=f"; scale = auto; pointer = auto; pointer-colour = white; {LAST_KEYS}; SAVED")
         screen_has("Scale       < auto (100%) >")
         print("PASS: wm scale: auto gives 100% on 1280 × 800; Settings' screen page set 150% (12 × 24 cells, 106 × 33 of "
               "them, the frames in the same share of the screen, the text read at that cell, kept in data/wm.conf), then "
-              "100% and auto again", flush=True)
+              f"100% and auto again; at 150% {len(even)} one-pixel strokes at even font columns and {len(odd)} at odd ones "
+              f"each weigh 1.5 pixels across ({min(even + odd):.2f} to {max(even + odd):.2f}, 100005-KRN-0391)", flush=True)
         # The pointer's rows: 200% and yellow, drawn so where the mouse moved it; then auto and white again.
         require("".join(seen), "[WM] POINTER SIZE 100% (AUTO): 8X12 PIXELS, WHITE")
         keys("down", text="SETTINGS=Screen:Pointer")
