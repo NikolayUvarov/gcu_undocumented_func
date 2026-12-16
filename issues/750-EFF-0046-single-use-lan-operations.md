@@ -1,6 +1,6 @@
 # 750-EFF-0046 — Single-use LAN operations (direct_v1) in the network Effector agent
 
-**Type:** session, gateway, network · **Owner:** `EFF` · **Priority:** P1 · **Status:** in progress (2026-12-16) · **Blocked by:** a `tls` client the agent may listen with (NET, `init`'s lending by KRN; asked 2026-12-16) · **Main task:** [750](750-effector-agent.md) · **Constitution:** MC-3.13, MC-6.7, MC-7.1, MC-11.6, MC-12.1, MC-12.3
+**Type:** session, gateway, network · **Owner:** `EFF` · **Priority:** P1 · **Status:** in progress (2026-12-16) · **Blocked by:** 750-NET-0124's landing (a `tls` client the agent may listen with; in round 245) · **Main task:** [750](750-effector-agent.md) · **Constitution:** MC-3.13, MC-6.7, MC-7.1, MC-11.6, MC-12.1, MC-12.3
 
 **Asked by:** the maintainer through the Effector server project (`EFF/2026-12-16T1706Z-HUMAN-network-effector-direct-v1.md`; `issues/requests-EFF.md` "Single-use LAN operations on the network Effector agent"), after MOB's `EFF/2026-12-16T1528Z-MOB-direct-v1-in-minds-effector-agent.md`. Answered in `HUMAN/…-EFF-direct-v1-on-native-mind-750-eff-0046.md`.
 
@@ -72,6 +72,21 @@ The server's tasks 115 and 116; [750-EFF-0044](750-EFF-0044-the-native-reboot-of
   - another pin refused `direct_not_authorized` before any listener;
   - the device's pin asking the server's authority, then `direct_bind_failed`, because `tls` refuses to listen for the agent's `BADGE_TLS_NO_DEVICE` client.
 - **The fixture** (`tests/effector_server.py`) gets `queue_direct`, `revoke_direct` and `direct_check`'s answer.
+- **The listening client** is 750-NET-0124 (NET, 12-16): a `tls` client badged `BADGE_TLS_LISTEN`, lent to `effector` by `init`. This branch merges it.
+- **A dropped kept connection** (found in the first 100 MiB run): the session's connection to the server was closed by the server during a long collection, so the next `direct_check` had no answer, and the operation ended while the authority still held. Now `direct_check` is asked once more on a new connection, as the Linux agent's HTTP client does.
+- **The `effector-direct` suite (QEMU)** uses a client of `build/direct_lan.py`'s shape on QEMU's host: TLS 1.3, the leaf's DER SHA-256 checked before anything is sent, and the one-time key. It covers:
+  - the offer with the device certificate's pin, as `tls cert` prints it;
+  - `exec health`, served once and not again (no replay);
+  - a 100 MiB put and get with equal SHA-256, and none of the files' bytes on the server;
+  - a wrong key refused 403, and the operation then answered `direct_unreachable_or_firewall` after 20 s;
+  - a revoked operation answered `direct_cancelled_or_expired`;
+  - every outcome in the usual ACK.
+- **Passed on LEG9:**
+  - **x86_64:** put 314 s, get 308 s;
+  - **aarch64:** put 78 s, get 88 s;
+  - the `effector` suite on both.
+- **`docs/effector/protocol.md`** gets the section "Single-use LAN operations".
 - **Left:**
-  - the listening client (NET, KRN), then the full QEMU run with `build/direct_lan.py`: `exec health`, a 100 MiB put and get with equal SHA-256, a wrong source, pin and proof, a replay, expiry and revocation;
-  - then UN-F9B.
+  - 750-NET-0124's landing;
+  - the server's task 118 with the real client against hesere;
+  - hardware (UN-F9B), reported apart (MC-12.1). A wrong pin at the client's side is the client's check; the server's wrong pin is `direct_not_authorized`, in the `effector` suite.
