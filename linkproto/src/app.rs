@@ -466,7 +466,8 @@ impl<F: Files> Service for FileService<F> {
                 let data = &p[DATA_HEAD..];
                 let w = self.writing.as_mut().ok_or(code::BAD_REQUEST)?;
                 if offset != w.done || offset + data.len() as u64 > w.size { return Err(code::BAD_REQUEST); }
-                self.files.write_at(offset, data)?;
+                // A write the store refused may have taken part of the bytes: that put is not resumed (800-LNK-0059).
+                if let Err(e) = self.files.write_at(offset, data) { self.writing = None; return Err(e); }
                 w.sha.update(data);
                 w.done += data.len() as u64;
                 Ok(0)

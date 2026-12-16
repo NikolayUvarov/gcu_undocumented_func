@@ -83,7 +83,12 @@ fn take(q: &mut VecDeque<u8>, out: &mut [u8]) -> usize {
 #[derive(Default)]
 struct Disk { files: BTreeMap<String, Vec<u8>>, dirs: BTreeSet<String>, open: Option<(String, Vec<u8>)>, reading: Vec<u8>, writes: u32, log: Vec<u8>,
               console: Vec<u8>, runs: Vec<Run>, starts: u32, reboots: u32, commands: u32, replaced: Vec<(String, String)>, inputs: Vec<u64>,
-              commit_stall: u64, stalled: u64, uptime: Option<u64> }
+              commit_stall: u64, stalled: u64, uptime: Option<u64>, store: Option<Store> }
+
+/// A put held as link's store holds it (link/src/main.rs): writes gathered into a buffer of `chunk` bytes, written out
+/// when it fills, onto a volume of `room` bytes; a write that does not follow what was gathered is refused.
+#[derive(Default)]
+struct Store { chunk: usize, room: usize, start: usize, gathered: Vec<u8> }
 
 /// A program of the simulated end: `echo.elf` prints its arguments and ends; `loop.elf` prints a line a poll until stopped.
 /// A shell command (COMMAND) ends at once: its line echoed with exit 0, or `refused` with exit 1 for `netpolicy add`.
@@ -105,10 +110,25 @@ impl Files for Disk {
         if size > 64 << 20 { return Err(code::IO); }
         if !self.parent_exists(name) { return Err(code::NOT_FOUND); }
         self.open = Some((name.into(), Vec::new()));
+        if let Some(s) = self.store.as_mut() { (s.start, s.gathered) = (0, Vec::new()); }
         Ok(())
     }
     fn write_at(&mut self, offset: u64, data: &[u8]) -> Result<(), u8> {
         let (_, buf) = self.open.as_mut().ok_or(code::BAD_REQUEST)?;
+        if let Some(s) = self.store.as_mut() {
+            if offset as usize != s.start + s.gathered.len() { return Err(code::BAD_REQUEST); }
+            for &b in data {
+                s.gathered.push(b);
+                if s.gathered.len() == s.chunk {
+                    // The volume full: the gathered bytes stay, as link's drain leaves them.
+                    if buf.len() + s.chunk > s.room { return Err(code::IO); }
+                    buf.append(&mut s.gathered);
+                    s.start = buf.len();
+                }
+            }
+            self.writes += 1;
+            return Ok(());
+        }
         assert_eq!(offset as usize, buf.len(), "written out of order");
         buf.extend_from_slice(data);
         self.writes += 1;
@@ -117,7 +137,8 @@ impl Files for Disk {
     fn commit(&mut self, _digest: &[u8; 32], matches: bool) -> Result<(), u8> {
         // A disk slow to flush: the answer waits `commit_stall` ms.
         self.stalled = self.commit_stall;
-        let (name, buf) = self.open.take().ok_or(code::BAD_REQUEST)?;
+        let (name, mut buf) = self.open.take().ok_or(code::BAD_REQUEST)?;
+        if let Some(s) = self.store.as_mut() { buf.append(&mut s.gathered); }
         if matches { self.files.insert(name, buf); }
         Ok(())
     }
@@ -746,6 +767,22 @@ fn interrupted_put_resumes() {
     let (_, resumed) = c.put("r.bin", 3, |_, out| { out[..3].copy_from_slice(b"new"); 3 }).unwrap();
     assert_eq!(resumed, 0);
     assert_eq!(get(&mut c, "r.bin").unwrap(), b"new");
+}
+
+/// A put that the volume could not hold fails with IO, and the same put tried again once there is room starts afresh
+/// and goes through: the slave does not offer to resume a put whose bytes its store did not keep (800-LNK-0059; seen on
+/// the A733 board, 2026-12-16, as BAD_REQUEST on every try of that name).
+#[test]
+fn a_put_after_a_failed_write_starts_afresh() {
+    let (mut c, _link) = pair(Faults::default(), 9, 0);
+    c.master.line.service.files.store = Some(Store { chunk: 4096, room: 20_000, ..Store::default() });
+    let bytes = data(50 * 1000, 12);
+    assert_eq!(put(&mut c, "a.elf", &bytes), Err(Error::Refused(code::IO)));
+    c.master.line.service.files.store.as_mut().unwrap().room = 1 << 20;
+    let read = |off: u64, out: &mut [u8]| { let rest = &bytes[off as usize..]; let n = rest.len().min(out.len()); out[..n].copy_from_slice(&rest[..n]); n };
+    let (digest, resumed) = c.put("a.elf", bytes.len() as u64, read).unwrap();
+    assert_eq!((resumed, digest), (0, sha(&bytes)));
+    assert_eq!(get(&mut c, "a.elf").unwrap(), bytes);
 }
 
 #[test]
