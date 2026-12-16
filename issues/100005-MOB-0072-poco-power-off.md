@@ -31,3 +31,9 @@ Check the PMIC configuration before shutdown. Keep the arbiter in spmi_pmic. Rou
 ### Bench implementation
 
 The boot readings are not a trace of firmware executing SYSTEM_OFF. The frost [PON driver](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/47cd8bd80c2c910ed35feadf16e41785fd114603/drivers/soc/jlq/pmic/pon/qpnp-power-on.c) describes disabling the action before changing it. The trial checks the hardware, keeps the recovery chord, waits for key release on software shutdown, verifies the action and refuses on failure. Hardware acceptance remains open.
+
+### Cable wake follow-up
+
+On release 25 the attached shutdown still returned to MIND. USB closed at 13:11:29 UTC and enumerated again at 13:12:14. The camera saw boot text and the desktop. On battery the same menu action left the panel dark for over 100 seconds. Inserting USB alone brought the logo and then the desktop back. The driver had read back Power action 04 at boot. This is separate from a measured long press.
+
+The next frost trial reads the Gen2 PMIC reason latches, then suppresses CBLPWR and USB insertion wake only. Preserve the physical Power wake bit and refuse to change the mask unless Power remains enabled. Read the value back before committing an action. Roll the wake byte back on error. The initial diagnostic read was e4, so only CBLPWR needs clearing on this handset. No charger configuration or permanent fuse is written. See Xiaomi's [trigger definitions](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/47cd8bd80c2c910ed35feadf16e41785fd114603/include/linux/input/qpnp-power-on.h) and [enable register](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/47cd8bd80c2c910ed35feadf16e41785fd114603/drivers/soc/jlq/pmic/pon/qpnp-power-on.c#L850-L875). Verify both shutdown paths and a deliberate manual start before closing.
