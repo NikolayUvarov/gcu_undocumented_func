@@ -108,3 +108,19 @@ Init logged `IDENTITY MATCHES VIP9000NANODI PID 0x1000003B`. These equal Linux's
 - any grant or DMA.
 
 It is evidence for this board and this build only (MC-12.1).
+
+## KRN's review of 2026-12-16 (MOB/2026-12-16T0801Z-KRN-…): conditions met on the branch
+
+**The delegation** of init's part to this session is confirmed.
+
+**Conditions met:**
+
+- **The R_PPU gate.** `power_on` reads it before writing and returns a `Restore`. `power_off` turns the gate off again, after the domain is off, when it was off before. A failed start does the same. On the board it was found on (0x1), so it stays on.
+- **Never lent.** `kept_by_init` names the PCK-600 and the R_CCU. Init marks them at discovery, and `Minted::mint` refuses them to any service while init's own NODE_UPDATE still reaches them.
+- **Documented.** `npu-identity` is described in `docs/link/mindlink.md` and its Russian version, with the board read of the same day.
+
+**Tests:** `tests/a733_npu_host.rs` (8 tests).
+
+**Still to do:** the merge of main after round 243, and the landing request posted again then.
+
+**Part B** is agreed in shape: SLOT_DEV0 only after part A's steps, SPI 65 through `PLATFORM_NODE_IRQ`, an uncached pool below 4 GiB never reused before the DMA is shown stopped, and variant (b). It waits for the service to be numbered. The bench branch shows it with a 20 KiB pool.

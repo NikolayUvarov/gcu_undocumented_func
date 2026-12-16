@@ -86,6 +86,12 @@ pub const POLLS: usize = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault<E> { Io(E), Refused(&'static str, Block, usize, u32) }
+/// What power_off puts back as power_on found it: the R_PPU gate, when it was off (KRN's review of 2026-12-16).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Restore { pub r_ppu_off: bool }
+
+/// The nodes init writes for the NPU and never mints for a service: the PCK-600 and the R_CCU (KRN's review).
+pub fn kept_by_init(b: &Binding) -> [usize; 2] { [b.pck, b.r_ccu] }
 
 fn step<E>(io: &mut impl FnMut(Write) -> Result<u32, E>, s: Write) -> Result<u32, Fault<E>> {
     let now = io(s).map_err(Fault::Io)?;
@@ -105,28 +111,32 @@ fn settled<E>(io: &mut impl FnMut(Write) -> Result<u32, E>, wait: &mut impl FnMu
 }
 
 /// Powers the NPU's domain, releases its resets and starts its clocks; a step that fails stops what started before it.
-pub fn power_on<E>(mut io: impl FnMut(Write) -> Result<u32, E>, mut wait: impl FnMut()) -> Result<(), Fault<E>> {
+pub fn power_on<E>(mut io: impl FnMut(Write) -> Result<u32, E>, mut wait: impl FnMut()) -> Result<Restore, Fault<E>> {
     let pll = io(read(Block::Ccu, PLL_PERI0.0)).map_err(Fault::Io)?;
     if pll & PLL_PERI0.1 != PLL_PERI0.1 { return Err(Fault::Refused("PLL-PERI0 NOT RUNNING", Block::Ccu, PLL_PERI0.0, pll)); }
     for (offset, bit) in KEPT_GATES {
         let gate = io(read(Block::Ccu, offset)).map_err(Fault::Io)?;
         if gate & bit == 0 { return Err(Fault::Refused("A GATE INIT DOES NOT WRITE IS OFF", Block::Ccu, offset, gate)); }
     }
-    step(&mut io, PPU_GATE)?;
-    for d in DELAYS { step(&mut io, d)?; }
+    let restore = Restore { r_ppu_off: io(read(Block::RCcu, PPU_GATE.offset)).map_err(Fault::Io)? & PPU_GATE.mask == 0 };
+    let early = step(&mut io, PPU_GATE).and_then(|_| DELAYS.into_iter().try_for_each(|d| step(&mut io, d).map(|_| ())));
+    if let Err(e) = early { if restore.r_ppu_off { let _ = step(&mut io, Write { value: 0, ..PPU_GATE }); } return Err(e); }
     let started = step(&mut io, w(Block::Pck, PWPR, 0xf, ON)).and_then(|_| match settled(&mut io, &mut wait, ON)? {
         status if status & 0xf == ON => CLOCK_ON.into_iter().try_for_each(|s| step(&mut io, s).map(|_| ())),
         status => Err(Fault::Refused("DOMAIN NOT ON", Block::Pck, PWSR, status)),
     });
-    if started.is_err() { let _ = power_off(&mut io, &mut wait); }
-    started
+    if started.is_err() { let _ = power_off(&mut io, &mut wait, restore); }
+    started.map(|()| restore)
 }
 
 /// Stops the clocks, asserts the resets and turns the domain off, refused when its status does not say off in time.
-pub fn power_off<E>(mut io: impl FnMut(Write) -> Result<u32, E>, mut wait: impl FnMut()) -> Result<(), Fault<E>> {
+/// The R_PPU gate goes back off only once the domain is off, when power_on found it off.
+pub fn power_off<E>(mut io: impl FnMut(Write) -> Result<u32, E>, mut wait: impl FnMut(), restore: Restore) -> Result<(), Fault<E>> {
     for s in CLOCK_OFF { step(&mut io, s)?; }
     step(&mut io, w(Block::Pck, PWPR, 0xf, 0))?;
-    match settled(&mut io, &mut wait, 0)? { status if status & 0xf == 0 => Ok(()), status => Err(Fault::Refused("DOMAIN NOT OFF", Block::Pck, PWSR, status)) }
+    match settled(&mut io, &mut wait, 0)? { status if status & 0xf == 0 => {}, status => return Err(Fault::Refused("DOMAIN NOT OFF", Block::Pck, PWSR, status)) }
+    if restore.r_ppu_off { step(&mut io, Write { value: 0, ..PPU_GATE })?; }
+    Ok(())
 }
 
 // Model, revision, customer (the vendor's PID), product and ECO, as Linux's vipcore reads them on the board (2026-12-16).

@@ -95,7 +95,7 @@ struct Model { regs: HashMap<(u8, usize), u32>, log: Vec<Write>, delay: usize, p
 impl Model {
     fn new() -> Self {
         let regs = [((Block::Ccu as u8, 0xa0), 0xff12_6310u32), ((Block::Ccu as u8, 0x5c0), 0xb101_03f1), ((Block::Ccu as u8, 0x5e0), 0xf005_4803),
-            ((Block::Ccu as u8, 0xb00), 0x0000_0000), ((Block::Ccu as u8, 0xb04), 0x0008_0000)].into_iter().collect();
+            ((Block::Ccu as u8, 0xb00), 0x0000_0000), ((Block::Ccu as u8, 0xb04), 0x0008_0000), ((Block::RCcu as u8, 0x1ac), 0x0000_0001)].into_iter().collect();
         Model { regs, log: vec![], delay: 2, polls: 0, stuck: false, fail_at: None }
     }
     fn io(&mut self, s: Write) -> Result<u32, &'static str> {
@@ -118,7 +118,7 @@ fn power_on_writes_the_vendors_order_and_power_off_undoes_it() {
     let mut m = Model::new();
     let mut waits = 0;
     let model = std::cell::RefCell::new(&mut m);
-    assert_eq!(npu::power_on(|s| model.borrow_mut().io(s), || waits += 1), Ok(()));
+    assert_eq!(npu::power_on(|s| model.borrow_mut().io(s), || waits += 1), Ok(npu::Restore { r_ppu_off: false }));
     let mut expected = vec![npu::PPU_GATE];
     expected.extend(npu::DELAYS);
     expected.push(Write { block: Block::Pck, offset: npu::PWPR, mask: 0xf, value: 8 });
@@ -127,10 +127,11 @@ fn power_on_writes_the_vendors_order_and_power_off_undoes_it() {
     assert_eq!(waits, 2);
     assert_eq!(m.regs[&(Block::Ccu as u8, 0xb00)], 0x8300_0003);
     assert_eq!(m.regs[&(Block::Ccu as u8, 0xb04)], 0x000f_0001);
-    // The reads before any write: PLL-PERI0 and the two gates init never writes.
-    assert_eq!(m.log[..3].iter().map(|s| (s.offset, s.mask)).collect::<Vec<_>>(), [(0xa0, 0), (0x5c0, 0), (0x5e0, 0)]);
+    // The reads before any write: PLL-PERI0, the two gates init never writes, and the R_PPU gate as found.
+    assert_eq!(m.log[..4].iter().map(|s| (s.offset, s.mask)).collect::<Vec<_>>(), [(0xa0, 0), (0x5c0, 0), (0x5e0, 0), (0x1ac, 0)]);
     m.log.clear(); m.polls = 0;
-    assert_eq!(npu::power_off(|s| m.io(s), || {}), Ok(()));
+    assert_eq!(npu::power_off(|s| m.io(s), || {}, npu::Restore::default()), Ok(()));
+    assert_eq!(m.regs[&(Block::RCcu as u8, 0x1ac)], 1, "found on, left on");
     assert_eq!(m.regs[&(Block::Ccu as u8, 0xb00)], 0x0300_0003);
     assert_eq!(m.regs[&(Block::Ccu as u8, 0xb04)], 0x0008_0000);
     assert_eq!(m.regs[&(Block::Pck as u8, npu::PWSR)] & 0xf, 0);
@@ -160,7 +161,7 @@ fn a_domain_that_never_comes_on_is_turned_off_and_no_clock_starts() {
 
 #[test]
 fn every_failed_step_after_power_up_stops_the_clocks_and_the_domain() {
-    let total = 3 + 1 + npu::DELAYS.len() + 1 + 3 + npu::CLOCK_ON.len();
+    let total = 4 + 1 + npu::DELAYS.len() + 1 + 3 + npu::CLOCK_ON.len();
     for at in 0..total {
         let mut m = Model::new();
         m.fail_at = Some(at);
@@ -189,4 +190,32 @@ fn identity_is_the_boards_npu_and_never_reads_the_acknowledge() {
     assert!(!ok);
     let (_, ok) = npu::identity(|_| 0);
     assert!(!ok);
+}
+
+#[test]
+fn an_r_ppu_gate_found_off_is_off_again_after_the_stop_and_after_a_failure() {
+    let mut m = Model::new();
+    m.regs.insert((Block::RCcu as u8, 0x1ac), 0);
+    let restore = npu::power_on(|s| m.io(s), || {}).unwrap();
+    assert_eq!(restore, npu::Restore { r_ppu_off: true });
+    assert_eq!(m.regs[&(Block::RCcu as u8, 0x1ac)], 1);
+    m.polls = 0;
+    assert_eq!(npu::power_off(|s| m.io(s), || {}, restore), Ok(()));
+    assert_eq!(m.regs[&(Block::RCcu as u8, 0x1ac)], 0);
+    let last = *m.log.last().unwrap();
+    assert_eq!((last.block, last.offset, last.mask, last.value), (Block::RCcu, 0x1ac, 1, 0), "only after the domain is off");
+    for at in [5, 10, 12, 15] { // a delay, the policy, a status read, a clock step
+        let mut m = Model::new();
+        m.regs.insert((Block::RCcu as u8, 0x1ac), 0);
+        m.fail_at = Some(at);
+        assert!(npu::power_on(|s| m.io(s), || {}).is_err());
+        assert_eq!(m.regs[&(Block::RCcu as u8, 0x1ac)], 0, "failure at {at}");
+    }
+}
+
+#[test]
+fn the_pck_and_the_r_ccu_are_init_s_alone() {
+    let b = find(&Tree::default()).unwrap().unwrap();
+    assert_eq!(npu::kept_by_init(&b), [b.pck, b.r_ccu]);
+    assert!(!npu::kept_by_init(&b).contains(&b.npu) && !npu::kept_by_init(&b).contains(&b.ccu));
 }
