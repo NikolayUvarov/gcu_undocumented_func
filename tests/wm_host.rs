@@ -4616,8 +4616,8 @@ fn the_safe_area_is_a_setting() {
     assert_eq!(problems.len(), 3, "{:?}", problems);
     // The row says which, and Enter, → and ← turn it.
     let mut s = Settings::new(&on, (160, 50));
-    assert_eq!(s.screen_rows(&on)[SAFE_ROW], (SCREEN_ROWS[SAFE_ROW], String::from("[x]  clear of the notch and the corners the board gives")));
-    assert_eq!(s.screen_rows(&given)[SAFE_ROW].1, "[x]  clear of 80 0 0 0 px, corners 40 (data/wm.conf)");
+    assert_eq!(s.screen_rows(&on)[SAFE_ROW], (SCREEN_ROWS[SAFE_ROW], String::from("[x]  clear of the board's notch and corners")));
+    assert_eq!(s.screen_rows(&given)[SAFE_ROW].1, "[x]  clear of 80 0 0 0 px, corners 40 (wm.conf)");
     assert_eq!(s.screen_rows(&off)[SAFE_ROW].1, "[ ]  the whole screen");
     for _ in 0..SCREEN { s.key(key(KEY_DOWN), &on); }
     s.key(key(KEY_ENTER), &on);
