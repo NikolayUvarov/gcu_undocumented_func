@@ -44,7 +44,6 @@ Tracks work in parallel; open tracks can be taken now. Their codes, ranges, owne
 | [205-KRN-0376](205-KRN-0376-a-device-read-that-survives-an-abort.md) | aarch64: a device read that survives a synchronous abort or an SError, for the A733's PCIe | `KRN` | P1 | — | H / 205 |
 | [307-KRN-0377](307-KRN-0377-the-stores-partition-on-the-boot-disk-first.md) | The store's partition on the boot volume's disk first: a second MIND disk no longer costs a board its store (MOB's remark) | `KRN` | P2 | — | 307 |
 | [000-KRN-0381](000-KRN-0381-the-compositors-comparison-a-word-at-a-time.md) | The compositor compares a held task's screen a wide word at a time (APP's request, for 000-APP-0188) | `KRN` | P2 | — | track A |
-| [000-KRN-0384](000-KRN-0384-mcopy-never-asks-on-a-terminal.md) | Every `mcopy` out of an image in the tests passes `-n`, so none waits on a terminal (MOB's request) | `KRN` | P2 | — | track A |
 | [100005-KRN-0361](100005-KRN-0361-the-jr510s-devices-in-init.md) | The JR510's devices in init: the nodes lent by exact tuple, the eMMC host never lent, and the grants of the phone's drivers (MOB's request) | `KRN`; MOB may make it | P2 | — (the USB point: DRV's DWC2 host driver) | H / 100005 |
 | [100004-KRN-0366](100004-KRN-0366-the-allwinner-boards-i2c-buses-in-init.md) | The Allwinner boards' I2C buses in init: `sunxi_i2c` bound on the Zero 3's R_I2C and the H5's TWI0 by exact tuple, `axp_pmic` its read-only client by badge (MOB's request) | `KRN`; MOB may make it | P2 | the bus service and its interface (100004-MOB-0006), the PMIC client (100004-MOB-0007) | H / 100004 |
 | [100004-KRN-0367](100004-KRN-0367-node-update-in-the-status-leds-bank.md) | `NODE_UPDATE` in the status LED's bank: a mask of 0 only reads, and writes that leave the LED's bits alone are allowed (MOB's request) | `KRN` | P1 | — | H / 100004 |
@@ -636,6 +635,7 @@ Requests that wait for a track to number them: [requests-BLT.md](requests-BLT.md
 
 | № | Task | Result |
 |---|---|---|
+| [000-KRN-0384](../issues-done/000-KRN-0384-mcopy-never-asks-on-a-terminal.done) | Every `mcopy` out of an image in the tests passes `-n` | `mcopy_test.py`; the gate's groups green in round 243 (2026-12-16) |
 | [100005-KRN-0386](../issues-done/100005-KRN-0386-the-jr510s-soter-boot-path.done) | The JR510's Soter boot path | U-Boot's handoff kept: the modem reached WLFW MissionReady and WMI READY after EFI's exit on releases 16 and 19; no kernel Soter call (2026-12-16) |
 | [100005-MOB-0027](../issues-done/100005-MOB-0027-poco-c40-first-light.done) | POCO C40 first light and EFI boot from microSD | Shell reached on the handset on 2026-12-12. Presentation logo verified separately on 2026-12-16. |
 | [100004-KRN-0318](../issues-done/100004-KRN-0318-init-gives-wlan-bcm-fmac-as-its-radio.done) | `init` gives `wlan` the client of `bcm_fmac` as its radio | fullmac join, ping and a `wifi` scan on the H5 (2026-12-13) |

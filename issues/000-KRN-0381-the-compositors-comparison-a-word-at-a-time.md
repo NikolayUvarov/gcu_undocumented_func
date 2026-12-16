@@ -44,3 +44,9 @@ Either may follow if the hold stays long.
 
 - 000-APP-0188: where the aquarium's frame time goes.
 - 000-KRN-0186: the task held while its screen is compared.
+
+## Progress (2026-12-16, KRN)
+
+- In main since round 243 (91e1d56e1; gate r243f on candidate 70e9be57ac32, every group of `scripts/ci_local.sh --list` green on acc1, acc2, x32 and x32-2, no rerun).
+- **Criterion 2, partly.** The QEMU suites are unchanged in that gate. The reef suite's `LONGEST HOLD` was not recorded before and after on one host, so that part stays open.
+- **Criterion 3.** MOB's A733 run is still to come.
