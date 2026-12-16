@@ -24449,6 +24449,69 @@ def reef_check(args, disk):
           f"(median of {len(latencies)}), {latencies[-1]:.0f} ms at most, through QEMU's monitor", flush=True)
 
 
+
+# 205-APP-0193: the stages of `[WM] INPUT TO PRESENT`, each as p50/p95/worst in ms.
+INPUT_TO_PRESENT = (r"\[WM\] INPUT TO PRESENT: (\d+) PASSES WITH (\d+) EVENTS, AT MOST (\d+) IN ONE, IN (\d+\.\d) S; MS AS P50/P95/WORST: "
+                    r"WAITING AT MOST ([\d./]+), TO ITS FRAME ([\d./]+), ITS FRAME ([\d./]+), IN ALL ([\d./]+); "
+                    r"(?:NONE WITH A BACKGROUND FRAME IN OR JUST BEFORE THEM|(\d+) WITH A BACKGROUND FRAME IN OR JUST BEFORE THEM, IN ALL ([\d./]+))")
+
+
+def latency_check(args, disk):
+    """205-APP-0193: where a pointer move's time goes in wm, at the screen size --latency-mode (3440x1440, 430 x 90 cells,
+    as the A733's monitor) on x86. Two cases, each wm on its own: a static desktop (no background) and Showcase at 20
+    frames a second (`wm reef`). In each, after wm is ready, QEMU's mouse moves 8 pixels every 20 ms round a square for
+    --latency-seconds; wm's minute line gives each stage's p50, p95 and worst, and the shell's `stat` wm's CPU time over
+    the moves. The numbers are this host's and this QEMU's, printed as such (MC-12.1); the checks hold that every move
+    was read, none waited without bound, and the line came."""
+    width, height = (int(v) for v in args.latency_mode.split("x"))
+    extra = ["-vga", "none", "-device", f"VGA,xres={width},yres={height},vgamem_mb=64"]
+    cases = (("static desktop", "wm\n"), ("Showcase at 20 frames a second", f"wm reef {int(args.latency_seconds) + 30} aquarium-motion=showcase aquarium-fps=20\n"))
+    results = []
+    for name, command in cases:
+        vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=extra)
+        try:
+            screen = re.search(r"\[COMPOSITOR\] SCREEN (\d+X\d+), STRIDE", vm.command("dmesg -s compositor", raw=True))
+            assert screen, vm.log[-2000:]
+            mark = len(vm.log)
+            vm.send(command)
+            out = vm.expect("[WM] READY", timeout=180)
+            pid = int(re.search(r"STARTED PID=(\d+) NAME=wm FOREGROUND", out)[1])
+            time.sleep(3)
+            def cpu():
+                vm.background(pid)
+                run, age = map(int, re.search(r"RUN_MS=(\d+) AGE_MS=(\d+)", vm.command(f"stat {pid}"))[1:3])
+                vm.send(f"fg {pid}\n")
+                vm.expect(f"FOREGROUND PID={pid}")
+                time.sleep(1)
+                return run, age
+            run0, age0 = cpu()
+            since = len(vm.log)
+            square, sent, begun = [(8, 0)] * 25 + [(0, 8)] * 25 + [(-8, 0)] * 25 + [(0, -8)] * 25, 0, time.monotonic()
+            while time.monotonic() - begun < args.latency_seconds:
+                dx, dy = square[sent % len(square)]
+                vm.qmp("input-send-event", events=[{"type": "rel", "data": {"axis": "x", "value": dx}}, {"type": "rel", "data": {"axis": "y", "value": dy}}])
+                sent += 1
+                time.sleep(max(0, begun + sent * .02 - time.monotonic()))
+            run1, age1 = cpu()
+            vm.logged("[WM] INPUT TO PRESENT: ", since, timeout=90)
+            log = to_ordinal(ANSI.sub("", vm.log[mark:]).replace("\r", ""))
+            lines = re.findall(INPUT_TO_PRESENT, log)
+            assert lines, log[-3000:]
+            cells = re.search(r"\[WM\] SCALE \d+%(?: \(AUTO\))?: CELLS OF \d+X\d+ PIXELS, (\d+X\d+) OF THEM", log)
+            vm.keep(f"latency-{name.split()[0].lower()}", vm.screenshot())
+        finally:
+            vm.close()
+        line = max(lines, key=lambda l: int(l[0]))  # the minute with the moves
+        results.append((name, screen[1], cells[1] if cells else "?", sent, line, (run1 - run0) / max(age1 - age0, 1)))
+        assert int(line[1]) > 0 and float(line[4].split("/")[2]) < 1000, line
+    print(f"LATENCY: QEMU for {args.arch}, {args.cpus} CPUs, on {platform.node()}, {platform.processor() or platform.machine()}; "
+          "a move every 20 ms; ms as p50/p95/worst", flush=True)
+    print("LATENCY: case                            screen     cells   moves  passes  events  most  waiting at most  to its frame  its frame        in all           with a background frame  wm CPU", flush=True)
+    for name, size, cells, sent, l, share in results:
+        background = f"{l[8]}: {l[9]}" if l[8] else "none"
+        print(f"LATENCY: {name:30}  {size:9}  {cells:6}  {sent:5}  {l[0]:6}  {l[1]:6}  {l[2]:4}  {l[4]:15}  {l[5]:12}  {l[6]:15}  {l[7]:15}  {background:23}  {share:5.0%}", flush=True)
+    print(f"PASS: wm's input to present (205-APP-0193) at {results[0][1]}: " + "; ".join(f"{n}, {l[7]} ms in all (p50/p95/worst), wm {share:.0%} of a CPU" for n, _, _, _, l, share in results), flush=True)
+
 def display_suite(args, disk):
     # Colours are right on every QEMU display adapter: the compositor converts to the framebuffer's pixel format.
     for name, display in [("std", ["-vga", "std"]), ("virtio", ["-vga", "virtio"]), ("ramfb", ["-vga", "none", "-device", "ramfb"])]:
@@ -26466,13 +26529,15 @@ def main():
     parser.add_argument("--previous-tree", help="a built tree of the release before, for the previous suite (scripts/previous_release.sh, 801-UPD-0038)")
     parser.add_argument("--bar-kernel", help="test-only kernel built with --features bar-move-test (boot suite, 211-KRN-0021)")
     parser.add_argument("--kernel", help="run the suites with this kernel, in a copy of the image directory (e.g. --features x2apic-test)")
-    parser.add_argument("--suites", help="comma-separated subset (giveup, 500-ASR-0012, only when named, with --isolation-elf): boot,display,net,download,tls,sshd (112-NET-0072, also in tls),effector,effector-update (751-EFF-0023, its own group),hub (100003-APP-0151, in the network group),rollback (801-UPD-0041, its own group),netbench,devicetree (aarch64),efivar,windows,wm,tablet,usb,normal,memory,dzen,services,store,storefaults,ahci,audio,tts,listen,keys,shell,tools,vfs,edit,disk,busy,smp,isolation,heap,block,updater,updatestore (351-UPD-0033; also in updater),hda,ehci,stack,workers,bigmem,fill,power (000-KRN-0216, x86),mrnpilot,ask,reef (000-APP-0171: wm's aquarium for --reef-minutes, at 1920x1080 on x86)")
+    parser.add_argument("--suites", help="comma-separated subset (giveup, 500-ASR-0012, only when named, with --isolation-elf): boot,display,net,download,tls,sshd (112-NET-0072, also in tls),effector,effector-update (751-EFF-0023, its own group),hub (100003-APP-0151, in the network group),rollback (801-UPD-0041, its own group),netbench,devicetree (aarch64),efivar,windows,wm,tablet,usb,normal,memory,dzen,services,store,storefaults,ahci,audio,tts,listen,keys,shell,tools,vfs,edit,disk,busy,smp,isolation,heap,block,updater,updatestore (351-UPD-0033; also in updater),hda,ehci,stack,workers,bigmem,fill,power (000-KRN-0216, x86),mrnpilot,ask,reef (000-APP-0171: wm's aquarium for --reef-minutes, at 1920x1080 on x86),latency (205-APP-0193: wm's input to present at --latency-mode, x86)")
     parser.add_argument("--bench-mib", type=int, default=4, help="MiB moved each way by the netbench suite")
     parser.add_argument("--bench-runs", type=int, default=1, help="netbench runs per offload setting")
     parser.add_argument("--reef-minutes", type=float, default=30, help="how long the reef suite runs wm's aquarium (000-APP-0171)")
     parser.add_argument("--reef-intelligence", choices=("off", "on"), default="off", help="the reef suite's fish steered by their rules or by steering-v1 (000-APP-0174)")
     parser.add_argument("--reef-motion", choices=("travel", "fish-eye", "showcase"), default="travel", help="the reef suite's camera: travelling, a fish's first person or Showcase (000-APP-0172)")
     parser.add_argument("--reef-fps", type=int, default=10, help="the frames a second the reef suite asks of wm's aquarium (000-APP-0188)")
+    parser.add_argument("--latency-mode", default="3440x1440", help="the screen the latency suite asks of the loader, WIDTHxHEIGHT (205-APP-0193)")
+    parser.add_argument("--latency-seconds", type=float, default=62, help="how long the latency suite moves the mouse in each case (205-APP-0193)")
     parser.add_argument("--tap", help="netbench suite over this tap interface (host address 10.0.2.2/24) instead of user networking")
     parser.add_argument("--tts-models-disk", help="a model disk holding tts-ru-vosk-0.7/voice.bin and russian.dic in its MANIFEST.json, for the ttsneural suite (252-APP-0128)")
     parser.add_argument("--asr-model", help="optional Vosk model directory (Russian) to check that tts speech is recognizable")
@@ -26685,6 +26750,10 @@ def main():
             if suite == "bench":
                 (disk / "video").mkdir()  # the video gateway's test pattern stands in for a camera (issue 158)
                 (disk / "video/synthetic").write_bytes(b"the video gateway's test pattern stands in for a camera\n")
+            if suite == "latency":  # the screen asked of the loader, no background but the reef runs' (205-APP-0193)
+                (disk / "data").mkdir(exist_ok=True)
+                (disk / "data/displays.txt").write_text(f"mode first {args.latency_mode}\n")
+                (disk / "data/wm.conf").write_text("background = none; scale = 100; aquarium-seed = 2026" + REEF_SHOWCASE)
             if suite == "reef":  # the screen and the reef it measures (000-APP-0171), the fish's intelligence as asked (000-APP-0174)
                 (disk / "data").mkdir(exist_ok=True)
                 (disk / "data/displays.txt").write_text("mode first 1920x1080\n")
@@ -26817,6 +26886,9 @@ def main():
                 continue
             if suite == "reef":  # wm's aquarium for --reef-minutes at 1920 x 1080 (000-APP-0171)
                 reef_check(args, disk)
+                continue
+            if suite == "latency":  # wm's input to present at --latency-mode (205-APP-0193)
+                latency_check(args, disk)
                 continue
             if suite == "download":  # net's downloads, `get` and the API clients' checks alone (000-NET-0047)
                 download_check(args, disk)

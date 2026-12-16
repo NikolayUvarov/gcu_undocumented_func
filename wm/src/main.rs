@@ -762,6 +762,59 @@ fn draw_pointer(screen: &Screen, x: usize, y: usize, size: (usize, usize), colou
     }
 }
 
+// The pointer alone moved to `to` (215-PRT-0018): the pixels it covered put back, those it now covers kept, it drawn
+// there; false when it is not shown or did not move.
+fn move_pointer(screen: &Screen, shown: &mut Option<(usize, usize, (usize, usize))>, under: &mut Vec<u32>, to: (usize, usize), colour: usize, damage: &mut Damage) -> bool {
+    let Some((sx, sy, size)) = shown.as_mut() else { return false };
+    if (*sx, *sy) == to { return false; }
+    put_under(screen, *sx, *sy, *size, under);
+    damage.add((*sx, *sy, size.0, size.1));
+    (*sx, *sy) = to;
+    *under = save_under(screen, to.0, to.1, *size);
+    draw_pointer(screen, to.0, to.1, *size, colour);
+    damage.add((to.0, to.1, size.0, size.1));
+    true
+}
+
+// What was drawn shown on a lent desk's screens; a desk refused for good gives way to wm's own screen.
+fn present(lent: &mut Option<Lent>, damage: &mut Damage, rebuild: &mut bool, refused: &mut Option<u32>) {
+    let Some(l) = lent.as_mut() else { return };
+    match show_desk(l, damage, mind::time::uptime_ms()) {
+        Shown::Done => {}
+        Shown::Relay => { mind::println!("[WM] DESK STALE: THE SCREENS CHANGED, LAID OUT AGAIN"); *rebuild = true; }
+        Shown::Refused(why) => {
+            mind::println!("[WM] DESK {}: THE FIRST SCREEN ALONE UNTIL THE SCREENS CHANGE", why);
+            *refused = Some(l.generation);
+            *rebuild = true;
+        }
+    }
+}
+
+// Between a frame's parts (205-APP-0193): the input that came kept for the loop's next pass, and a move drawn at once,
+// its stages in the trace; a batch that moved nothing waits for the next pass's frame and is counted there.
+struct Between<'a> { held: &'a mut wm::bands::Held<Input>, stamps: &'a mut wm::latency::Stamps, latency: &'a mut wm::latency::Latency }
+
+impl Between<'_> {
+    #[allow(clippy::too_many_arguments)]
+    fn poll(&mut self, screen: &Screen, shown: &mut Option<(usize, usize, (usize, usize))>, under: &mut Vec<u32>, (px, py): (&mut usize, &mut usize), origin: (usize, usize),
+            visible: bool, colour: usize, damage: &mut Damage, lent: &mut Option<Lent>, rebuild: &mut bool, refused: &mut Option<u32>) {
+        let polled = mind::time::monotonic_ns();
+        let n = self.held.take(mind::input::read_input) as u32;
+        let read = mind::time::monotonic_ns();
+        let waiting = self.stamps.waiting(polled);
+        if self.held.room() { self.stamps.read(read); }
+        if n == 0 { return; }
+        if let Some((gx, gy)) = mind::input::pointer_pixel() { (*px, *py) = (origin.0 + gx, origin.1 + gy); }
+        if visible && move_pointer(screen, shown, under, (*px, *py), colour, damage) {
+            present(lent, damage, rebuild, refused);
+            self.latency.add(wm::latency::Pass { waiting, to_frame: 0, frame: mind::time::monotonic_ns().saturating_sub(read), events: n, background: true });
+        } else {
+            self.held.since = self.held.since.or(Some(polled));
+            self.held.counted += n;
+        }
+    }
+}
+
 // The desk wm draws for the compositor to show across the screens (177-APP-0094, display.wit 1.7): its memory, the
 // generation and the screens it was laid for (in pixels, the first first, with their names), whether the compositor
 // took it, and when to offer it again after a refusal.
@@ -1061,6 +1114,8 @@ fn main(info: &'static BootInfo) {
     let mut moves = Moves::default();
     // Where an input's time goes, a minute at a time (205-APP-0193).
     let (mut latency, mut stamps) = (wm::latency::Latency::new(started), wm::latency::Stamps::default());
+    // Input read between a frame's bands, for the next pass (205-APP-0193).
+    let mut held: wm::bands::Held<Input> = wm::bands::Held::default();
     let (mut free, mut total): (Option<u64>, Option<u64>) = (None, None); // the free memory the background shows
     // The frames as last read, and the traffic's line made from the two last samples (000-APP-0049); until when the
     // shell is not asked again after it did not answer in time (000-APP-0096).
@@ -1142,10 +1197,15 @@ fn main(info: &'static BootInfo) {
             if clip_front != Some(front) && mind::clipboard::front(clip, front).is_ok() { clip_front = Some(front); }
         }
         let reading = mind::time::monotonic_ns();
-        let mut events = 0u32;
-        while let Some(input) = mind::input::read_input() {
+        // Input read between the last frame's bands first, in its order, then what came since (205-APP-0193).
+        let mut events = core::mem::take(&mut held.counted);
+        let waited_held = held.since.take().map_or(0, |t| reading.saturating_sub(t));
+        loop {
+            let input = match held.pop() {
+                Some(input) => input,
+                None => match mind::input::read_input() { Some(input) => { events = events.saturating_add(1); input } None => break },
+            };
             busy = true;
-            events = events.saturating_add(1);
             // A move alone may be drawn alone (215-PRT-0018); anything else lays the desk out again.
             let moving = matches!(input, Input::Pointer(p) if p.buttons == buttons && p.wheel == 0 && p.across == 0);
             if !moving { relayout = true; }
@@ -1416,9 +1476,20 @@ fn main(info: &'static BootInfo) {
                 }
             }
         }
-        let waiting = stamps.waiting(reading);
+        let waiting = stamps.waiting(reading).max(waited_held);
         stamps.read(mind::time::monotonic_ns());
         manager.modifiers(mind::input::modifiers());
+        // A move alone drawn at once, before the rest of the pass and the background's frame (205-APP-0193).
+        let mut shown_at = None;
+        if !relayout && !rebuild && manager.wm.pointer.is_some() {
+            let began = mind::time::monotonic_ns();
+            if move_pointer(&screen, &mut shown_pointer, &mut under, (px, py), backdrop.config.pointer_colour, &mut damage) {
+                present(&mut lent, &mut damage, &mut rebuild, &mut refused);
+                let ended = mind::time::monotonic_ns();
+                moves.add(true, ended.saturating_sub(began));
+                shown_at = Some((began, ended));
+            }
+        }
         let now = mind::time::uptime_ms();
         if now - last_sync >= SYNC_MS { last_sync = now; if manager.sync() { relayout = true; mind::println!("[WM] {}", manager.wm.status()); } }
         // A screen offered, gone or placed anew (177-APP-0094): the desk laid out again at the next frame.
@@ -1605,6 +1676,9 @@ fn main(info: &'static BootInfo) {
             spans.add(Phase::Scene, drawing.elapsed());
             background_moved = true;
             frame_began = Some(now);
+            // A move that came while the scene was drawn, drawn before its pixels (205-APP-0193).
+            Between { held: &mut held, stamps: &mut stamps, latency: &mut latency }
+                .poll(&screen, &mut shown_pointer, &mut under, (&mut px, &mut py), (x0, y0), manager.wm.pointer.is_some(), backdrop.config.pointer_colour, &mut damage, &mut lent, &mut rebuild, &mut refused);
         }
         let drawn = Elapsed::start();
         // The composition's time, the expansion's taken out; the cells the expansion drew and kept (000-APP-0188).
@@ -1677,38 +1751,37 @@ fn main(info: &'static BootInfo) {
         } else {
             // Nothing else changed: the background's cells and the pointer over them again; or the pointer alone, the
             // pixels it covered put back (215-PRT-0018).
-            let moved = manager.wm.pointer.is_some() && shown_pointer.is_some_and(|(sx, sy, _)| (sx, sy) != (px, py));
+            let visible = manager.wm.pointer.is_some();
+            let colour = backdrop.config.pointer_colour;
+            if visible && move_pointer(&screen, &mut shown_pointer, &mut under, (px, py), colour, &mut damage) { moves.add(true, drawn.elapsed()); }
             let repainted = background_moved && !shown_background.is_empty();
-            if repainted || moved { if let Some((sx, sy, size)) = shown_pointer { put_under(&screen, sx, sy, size, &under); damage.add((sx, sy, size.0, size.1)); } }
             if repainted {
+                // In bands of rows, the input read between them and a move drawn at once (205-APP-0193); the pointer
+                // taken off only while a band under it is drawn.
                 let expanding = Elapsed::start();
-                cells_drawn = paint(&screen, &row_pixels, (x0, y0), cell, term.cols(), shown_background.len(), (0..shown_background.len()).filter(|&i| shown_background[i]), &backdrop, &mut damage,
-                                    &mut reef_shown);
+                let (cols, count) = (term.cols(), shown_background.len());
+                let mut between = Between { held: &mut held, stamps: &mut stamps, latency: &mut latency };
+                wm::bands::in_bands(count / cols.max(1), |step| match step {
+                    wm::bands::Step::Between => between.poll(&screen, &mut shown_pointer, &mut under, (&mut px, &mut py), (x0, y0), visible, colour, &mut damage, &mut lent, &mut rebuild, &mut refused),
+                    wm::bands::Step::Band(first, end) => {
+                        let (top, bottom) = (y0 + first * cell.1, y0 + end * cell.1);
+                        let hidden = shown_pointer.filter(|&(_, sy, size)| wm::bands::meets(top, bottom, sy, size.1));
+                        if let Some((sx, sy, size)) = hidden { put_under(&screen, sx, sy, size, &under); }
+                        let band = paint(&screen, &row_pixels, (x0, y0), cell, cols, count, (first * cols..end * cols).filter(|&i| shown_background[i]), &backdrop, &mut damage, &mut reef_shown);
+                        (cells_drawn.0, cells_drawn.1) = (cells_drawn.0 + band.0, cells_drawn.1 + band.1);
+                        if let Some((sx, sy, size)) = hidden {
+                            under = save_under(&screen, sx, sy, size);
+                            draw_pointer(&screen, sx, sy, size, colour);
+                            damage.add((sx, sy, size.0, size.1));
+                        }
+                    }
+                });
                 expanded = expanding.elapsed();
-            }
-            if repainted || moved {
-                if let Some((sx, sy, size)) = shown_pointer.as_mut() {
-                    if moved { (*sx, *sy) = (px, py); }
-                    under = save_under(&screen, *sx, *sy, *size);
-                    draw_pointer(&screen, *sx, *sy, *size, backdrop.config.pointer_colour);
-                    damage.add((*sx, *sy, size.0, size.1));
-                }
-                if moved { moves.add(true, drawn.elapsed()); }
             }
             if !repainted { frame_began = None; }
         }
         // What the frame changed, shown on its screens; a desk refused for good gives way to wm's own screen.
-        if let Some(l) = lent.as_mut() {
-            match show_desk(l, &mut damage, mind::time::uptime_ms()) {
-                Shown::Done => {}
-                Shown::Relay => { mind::println!("[WM] DESK STALE: THE SCREENS CHANGED, LAID OUT AGAIN"); rebuild = true; }
-                Shown::Refused(why) => {
-                    mind::println!("[WM] DESK {}: THE FIRST SCREEN ALONE UNTIL THE SCREENS CHANGE", why);
-                    refused = Some(l.generation);
-                    rebuild = true;
-                }
-            }
-        }
+        present(&mut lent, &mut damage, &mut rebuild, &mut refused);
         spans.add(Phase::Expansion, expanded);
         spans.add(Phase::Composition, drawn.elapsed().saturating_sub(expanded));
         if let Some(line) = moves.line() { mind::println!("{line}"); }
@@ -1716,7 +1789,9 @@ fn main(info: &'static BootInfo) {
         let after_ns = mind::time::monotonic_ns();
         // The input's stages up to its pixels handed on; the minute's line (205-APP-0193).
         if events > 0 {
-            latency.add(wm::latency::Pass { waiting, to_frame: drawn.0.saturating_sub(reading), frame: after_ns.saturating_sub(drawn.0), events, background: background_moved || stamps.background });
+            // A move drawn at once was shown then; anything else with the frame (205-APP-0193).
+            let (began, ended) = shown_at.unwrap_or((drawn.0, after_ns));
+            latency.add(wm::latency::Pass { waiting, to_frame: began.saturating_sub(reading), frame: ended.saturating_sub(began), events, background: background_moved || stamps.background });
         }
         stamps.background = background_moved;
         if latency.due(after_ns) {
@@ -1754,9 +1829,10 @@ fn main(info: &'static BootInfo) {
             }
         }
         // Until the pattern's next frame is due, 30 ms at most so that keys and the mouse are not kept waiting.
-        let wait = if busy { 5 } else if backdrop.moving() { next_pattern.saturating_sub(after).clamp(1, 30) } else { 30 };
+        // Input read between bands is not in the kernel's queue to end the sleep: none then (205-APP-0193).
+        let wait = if !held.is_empty() { 0 } else if busy { 5 } else if backdrop.moving() { next_pattern.saturating_sub(after).clamp(1, 30) } else { 30 };
         let waited = Elapsed::start();
-        mind::time::sleep(wait);
+        if wait > 0 { mind::time::sleep(wait); }
         let slept = waited.elapsed();
         spans.add(Phase::Waiting, slept);
         stamps.sleep(slept);
