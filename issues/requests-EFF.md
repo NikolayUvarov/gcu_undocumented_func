@@ -232,3 +232,13 @@ native MIND. The serial link remains independent.
   revocation. Check the final ACK and that file bytes stay off the server.
   Report the native build, owner setup and evidence from QEMU and hardware
   separately. Existing installations must continue to use the regular path.
+
+## Panelgrid bench controls
+
+For [100005-MOB-0078](100005-MOB-0078-panelgrid-tool.md), requested by the maintainer on 2026-12-16.
+Please identify a suitable existing authorised operation or number the
+work for a bounded panelgrid session. Limit control to selecting an output,
+showing a validated pattern, holding, advancing, playing a sequence,
+reporting frame status and stopping. Support a frame acknowledgement and
+idempotent retries. No arbitrary shell commands, photo transfer or persistent
+settings changes. MOB supplies local commands and measurement checks.
