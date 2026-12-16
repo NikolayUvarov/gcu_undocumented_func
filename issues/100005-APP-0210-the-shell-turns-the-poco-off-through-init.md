@@ -31,6 +31,17 @@ The review is `MOB/2026-12-16T1319Z-APP-review-of-the-shells-power-off-on-the-po
 - **The release hint.** It shows only on the key menu's route (`shell/src/keymenuctl.rs`): a two-second hold of Power gives Menu, and `Menu::press` returns Shutdown on a hold after its question, with the key perhaps still down. A touch on `wm`'s menu or on Y/N gets no hint.
 - **The word.** It is a common string of its own, with no PMIC grants in the shell.
 
+MOB's bench then changed at 5a2ee4d86 (`ALL/2026-12-16T1354Z-MOB-frost-power-refusal-and-cable-wake.md`), after the maintainer saw the console left in front on a real timeout. APP's review is `MOB/2026-12-16T1426Z-APP-review-of-the-release-confirmation-and-the-return-on-refusal.md`. This task takes three things from it:
+
+- **The confirmation on release.** In the key menu's confirmation, `pmic_keys` sends the hold only on the debounced release, so a held key cannot outlast init's wait for the PMIC. The hint reads "Hold Power 2s, release", and the command itself prints no word about a key.
+- **The return on refusal only.** The key menu resumes the interrupted desktop only after init refused. After no answer, or a wire error, the console stays in front with the message, since the phone may be turning off. `PowerOff` (accepted, refused, unknown) is the one classification that both the words and the return use.
+- **The shown console only.** The bench's direct route runs only with no window active, and MOB answered that this is defensive (`APP/2026-12-16T1428Z-MOB-frost-console-return.md`):
+  - the shell's input loop, the key handler's only caller, makes the shown console active before it reads keys;
+  - a window's session never becomes the shown console.
+
+  So the hardware confirmation belongs to the shown console alone, and this task says so in a comment and keeps the window check. A command in a window keeps its Y/N question, and `wm`'s Turn off keeps the command route.
+- **The shell decides.** `pmic_keys`' copy of the menu can differ from the shell's while a prompt holds the input. The shell alone decides the confirmation and its expiry, and no command is read from the driver's copy.
+
 ## Acceptance criteria
 
 - **Host tests:** the words for each answer of `phone-off`, and the choice of route by the arguments init gave, as plain functions with no system.
