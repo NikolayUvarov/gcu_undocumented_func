@@ -184,6 +184,7 @@ USER_CRATES=(
     "wifi:wifi:wifi.elf"
     "recovery:recovery:recovery.elf"
     "camera:camera:camera.elf"
+    "pixwin:pixwin:pixwin.elf"
     "improve/app:improve:improve.elf"
     "msg:msg:msg.elf"
     "mail:mail:mail.elf"

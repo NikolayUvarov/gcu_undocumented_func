@@ -37,6 +37,24 @@ An external team ports a video recorder to MIND Core for the Orange Pi 4 Pro. Th
 - The guide page in `docs/api`.
 - Labelled as a QEMU and host result. The board is MOB's to run in an agreed window, and the recorder's own interface is the external team's.
 
+## Progress
+
+2026-12-16, on `claude/wizardly-franklin-kec1a9`, not landed:
+
+- **The example** is [`pixwin/`](../pixwin/src/main.rs), commented for a porter, with the parts that need no system in [`pixwin/src/view.rs`](../pixwin/src/view.rs).
+  - Its source: a camera through `video.wit` when one is lent, or its own synthetic source (`-s`), whose frames carry their numbers.
+  - Its view: a pixel window opened as a `mind::windowed::Window`, with room for the screen. It takes each size `wm` asks for, reads the arrows, Enter, Esc and `q`, and puts a marker where a click was.
+  - Its pace: a refresh only after a change, at most `-r` a second.
+  - A closed view drops the `Window` (unmapped and removed) while the source goes on. With `-o` a new view opens after that many seconds, and without it the program ends.
+  - Its `[PIXWIN]` lines count frames, refreshes, pauses and views.
+  - It builds for x86-64 and aarch64 (`aarch64-unknown-none-softfloat`) with no warnings, and is in `02_build.sh`'s list.
+- **Host tests:** [`tests/pixwin_host.rs`](../tests/pixwin_host.rs), 5 tests, pass.
+- **The QEMU check** is written in `wm_suite`, not run yet: `pixwin -s -r 5 -o 12` resized twice, arrows and a click, 3 s paused with the same pixels and 0 refreshes, the refresh bound, `stat`'s `MAPPED` falling by the surface when closed and back when opened again, the source further on, Esc.
+- **The guide** is [docs/api/pixel-window.md](../docs/api/pixel-window.md).
+- **Found:** a pixel window gets `wm`'s cell under the pointer, not its pixel, and cannot know the cell's size. The marker is right at a scale of 100 % only. This was asked of `KRN` in [requests-KRN.md](requests-KRN.md#a-pointers-pixel-in-a-pixel-window-apps-2026-12-16-for-205-app-0194), as a new version of the surface's layout.
+
+Not yet: the `wm` suite on x86 and aarch64 with the check.
+
 ## Related
 
 - [205-APP-0193](205-APP-0193-the-pointer-ahead-of-the-background.md): the first half of the same request.
