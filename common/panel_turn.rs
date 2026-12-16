@@ -49,3 +49,27 @@ impl Insets {
         [edges[0], edges[1], edges[2], edges[3], self.radius]
     }
 }
+
+/// One sample in native coordinates. A reader renews the faster cadence for at most one second.
+#[derive(Default)]
+pub struct Gravity {
+    sample: Option<([u16; 3], u64)>,
+    requested: Option<u64>,
+}
+
+impl Gravity {
+    pub fn clear(&mut self) { *self = Self::default(); }
+
+    pub fn publish(&mut self, axes: [u16; 3], at: u64, now: u64) -> Option<bool> {
+        if at > now || now - at > 1000 || self.sample.is_some_and(|(_, last)| at <= last)
+            || axes.iter().any(|&v| (v as i16).unsigned_abs() > 4000) { return None; }
+        self.sample = Some((axes, at));
+        Some(self.requested.is_some_and(|t| now.saturating_sub(t) < 1000))
+    }
+
+    pub fn read(&mut self, now: u64) -> Option<([u16; 3], u32)> {
+        self.requested = Some(now);
+        let (axes, at) = self.sample?;
+        Some((axes, now.saturating_sub(at).min(u32::MAX as u64) as u32))
+    }
+}

@@ -191,7 +191,12 @@ impl Aquarium {
 
     /// A reading of the phone's tilt as it comes, with the desk's turn (100005-APP-0206).
     pub fn sense(&mut self, reading: Reading, turn: Turn) {
-        self.tilt = Some((reading, turn, 0));
+        self.sense_at(reading, turn, 0);
+    }
+
+    /// A repeated IPC read cannot make an old sample fresh again.
+    pub fn sense_at(&mut self, reading: Reading, turn: Turn, age_ms: u64) {
+        self.tilt = Some((reading, turn, age_ms));
         self.world.steer(self.want());
     }
 

@@ -2012,3 +2012,18 @@ fn keeping_clear_gives_the_same_steps_for_the_same_seed() {
         for _ in 0..800 { a.step(); b.step(); assert_eq!(a.digest(), b.digest()); }
     }
 }
+
+#[test]
+fn an_old_reading_never_restarts_the_turn() {
+    let mut a = an_aquarium(Motion::Travel, Steering::Forward);
+    let sample = reading(60.0, -20.0, Turn::Right);
+    for _ in 0..3 {
+        a.sense_at(sample, Turn::Right, 1001);
+        assert_eq!(a.tilt_state(), TiltState::Quiet);
+        assert_eq!(a.world().pilot.unwrap().want, Stick::default());
+        a.advance(50);
+    }
+    a.sense_at(sample, Turn::Right, 1);
+    assert_eq!(a.tilt_state(), TiltState::Steering);
+    assert_ne!(a.world().pilot.unwrap().want, Stick::default());
+}

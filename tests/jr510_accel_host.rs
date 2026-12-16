@@ -704,3 +704,21 @@ fn display_reports_only_settled_samples_and_retries_with_a_bounded_rate() {
     classifier.set_locked(true);
     for now in [4200, 4300, 4400] { assert_eq!(tx.next(&mut classifier, right, now), None); }
 }
+
+#[test]
+fn fresh_gravity_in_native_coordinates_and_idle_rate_restored() {
+    let mut bus = DwModel::new();
+    bus.attach(SC7A20_ADDR, Box::new(Sc7a20Model::new()));
+    let i2c = DwI2c::start(bus, 66_666_667, 400_000).unwrap();
+    let mut sensor = Accel::probe_and_init(i2c, MountMatrix::IDENTITY).unwrap();
+    for (active, expected) in [(true, 0x47), (false, 0x37)] {
+        sensor.streaming(active).unwrap();
+        assert_eq!(sensor.i2c.read_reg(SC7A20_ADDR, SC7A20_REG_CTRL1).unwrap(), expected);
+    }
+    for (status, ready) in [(0, false), (0x07, false), (0x08, true), (0x88, true)] {
+        sensor.i2c.write_reg(SC7A20_ADDR, chip::SC7A20_REG_STATUS, status).unwrap();
+        assert_eq!(sensor.fresh().unwrap(), ready);
+    }
+    let panel = chip::Sample { x_mg: -999, y_mg: 999, z_mg: -1 };
+    assert_eq!(orient::axes(panel).map(|v| v as i16), [-999, 999, -1]);
+}

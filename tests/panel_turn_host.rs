@@ -81,3 +81,28 @@ fn only_the_configured_poco_has_a_notch_and_its_inset_follows_the_physical_top()
         assert_eq!(Insets::board(board, (1650,720)).turned(turn), [0; 5]);
     }
 }
+
+#[test]
+fn gravity_ages_in_panel_coordinates_even_during_a_turn_and_lock() {
+    let mut g = panel::Gravity::default();
+    let axes = [(-700i16) as u16, 700, 10];
+    assert_eq!(g.read(5), None);
+    assert_eq!(g.publish(axes, 8, 10), Some(true));
+    let mut s = panel::State::default();
+    for i in 0..4 {
+        s.set(i, Some(true));
+        assert!(!s.set((i + 1) % 4, None));
+        assert_eq!(g.read(20), Some((axes, 12)));
+    }
+    assert!(g.publish(axes, 8, 22).is_none());
+    assert!(g.publish([0, 4001, 0], 19, 22).is_none());
+    assert!(g.publish(axes, 23, 22).is_none());
+    assert!(g.publish(axes, 9, 1010).is_none());
+    assert_eq!(g.publish(axes, 1020, 1020), Some(false));
+    assert_eq!(g.read(2220), Some((axes, 1200)));
+    assert_eq!(g.read(u64::MAX), Some((axes, u32::MAX)));
+    g.clear();
+    assert_eq!(g.publish(axes, 2500, 2501), Some(false));
+    g.clear();
+    assert!(g.read(2510).is_none());
+}
