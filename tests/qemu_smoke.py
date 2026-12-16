@@ -5947,7 +5947,8 @@ def peer_two_machines_check(args):
             out, third, third_sha = offered(vm, "offer data/b1.car diary", "beta", 1)
             require(out, f"OFFER diary VERSION 4 ROOT {b4}")
             # Alpha forgotten: its names removed, beta's diary whole.
-            require_all(run(vm, "peer forget alpha"), "REMOVED peer/alpha/diary AT VERSION 3", "REMOVED peer/alpha/notes AT VERSION 2",
+            # Each removal one version past the record it removes.
+            require_all(run(vm, "peer forget alpha"), "REMOVED peer/alpha/diary AT VERSION 4", "REMOVED peer/alpha/notes AT VERSION 3",
                         "FORGOT alpha: 2 NAMES REMOVED", "COLLECTED ")
             require(run(vm, "peer list alpha"), "0 NAMES KEPT FROM alpha")
             require(run(vm, "journal check diary"), "CHECKED diary: 4 ENTRIES, SEQUENCE 1 TO 4, AT VERSION 4: WHOLE")

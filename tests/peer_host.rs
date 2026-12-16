@@ -430,15 +430,36 @@ fn names_and_shapes_not_of_a_peer_are_refused() {
     assert_eq!(journal::decode_statement(&out[..n]).unwrap().root, None);
     out[3] = 2;
     assert_eq!(journal::decode_statement(&out[..n]), Err(dag::Error::Version));
+    out[3] = 1;
+    // Every byte changed to every other value, and every cut: refused, or read as exactly what it encodes.
     for at in 0..n {
-        let mut changed = out;
-        changed[at] ^= 0x01;
-        assert!(journal::decode_statement(&changed[..n]).map_or(true, |d| d != Statement { root: None, ..s }), "{at}");
+        for value in 0..=255u8 {
+            let mut changed = out;
+            changed[at] = value;
+            if let Ok(d) = journal::decode_statement(&changed[..n]) {
+                let mut again = [0u8; journal::STATEMENT_MAX];
+                let len = d.encode(&mut again).unwrap();
+                assert_eq!(&again[..len], &changed[..n], "{at} {value}");
+            }
+        }
+        assert!(journal::decode_statement(&out[..at]).is_err(), "{at}");
     }
     let r = Record { statement: Cid::of(Codec::DagCbor, &out[..n]), copy: [5; 32], found: Found::Behind, here: 4, there: 3, pulled: 9, clock: Clock::Network };
     let mut out = [0u8; journal::RECORD_MAX];
     let n = r.encode(&mut out).unwrap();
     assert_eq!(journal::decode_record(&out[..n]), Ok(r));
+    for at in 0..n {
+        for value in 0..=255u8 {
+            let mut changed = out;
+            changed[at] = value;
+            if let Ok(d) = journal::decode_record(&changed[..n]) {
+                let mut again = [0u8; journal::RECORD_MAX];
+                let len = d.encode(&mut again).unwrap();
+                assert_eq!(&again[..len], &changed[..n], "{at} {value}");
+            }
+        }
+        assert!(journal::decode_record(&out[..at]).is_err(), "{at}");
+    }
     assert_eq!(Record { there: 0, ..r }.encode(&mut out), Err(dag::Error::Format));
     assert_eq!(Record { statement: Cid::of(Codec::Raw, b"x"), ..r }.encode(&mut out), Err(dag::Error::Format));
     // The store takes a record, but publishes none whose statement is not one: here, the empty directory.
