@@ -2170,7 +2170,24 @@ def faces_check(vm):
     # The faces end when they find the owner gone: `ps` lists none of them a moment later.
     time.sleep(2.5)
     rows = vm.command("ps")
-    assert not any(re.search(rf"^\s*{pid}\s", rows, re.M) for pid in pids.values()), rows
+    left = set(re.findall(r"^[ \t]*(\d+)[ \t]", rows, re.M)) & set(pids.values())
+    assert not left, (pids, sorted(left), rows)
+    # The owner hears each face end, through the loader's watch (loader 1.11): a killed face is named, and with none
+    # left the owner ends.
+    started = re.search(r"PID=(\d+) NAME=faces BACKGROUND", vm.command("run faces --view both 60 &"))
+    assert started, "faces did not start in the background"
+    owner = started[1]
+    text = logs_until(vm, owner, "[FACES] WINDOW FACE STARTED")
+    faces = dict(re.findall(r"\[FACES\] (TEXT|WINDOW) FACE STARTED, PID (\d+), IN A WINDOW", text))
+    assert set(faces) == {"TEXT", "WINDOW"}, text
+    require(vm.command(f"kill {faces['TEXT']}"), f"KILLED PID={faces['TEXT']}")
+    logs_until(vm, owner, "[FACES] THE TEXT FACE ENDED")
+    require(vm.command(f"kill {faces['WINDOW']}"), f"KILLED PID={faces['WINDOW']}")
+    logs_until(vm, owner, "[FACES] NO FACE LEFT, STATE 0: STOPPED, FRAME 0; ENDING")
+    time.sleep(1)
+    rows = vm.command("ps")
+    left = set(re.findall(r"^[ \t]*(\d+)[ \t]", rows, re.M)) & {owner, *faces.values()}
+    assert not left, (owner, faces, sorted(left), rows)
     # No --view: data/faces.conf names it; none starts no face and says the state each second.
     vm.command("write data/faces.conf view = none")
     out = vm.command("faces 3", timeout=30)
@@ -2180,8 +2197,9 @@ def faces_check(vm):
     vm.command("rm data/faces.conf")
     print(f"PASS: faces (205-APP-0195): one state, two faces: the text face (PID {pids['TEXT']}) and the window face (PID "
           f"{pids['WINDOW']}) started by the owner, each a client of its endpoint; each changed the state once and showed "
-          f"the other's change; {second[1]} frames counted while it recorded; the faces ended with the owner; the view "
-          "taken from data/faces.conf when not given", flush=True)
+          f"the other's change; {second[1]} frames counted while it recorded; the faces ended with the owner; each face "
+          "killed was named by the owner, which ended with none left; the view taken from data/faces.conf when not given",
+          flush=True)
 
 
 def msh_check(vm):

@@ -100,7 +100,7 @@ faces [--view text|window|both|none] [--auto] [SECONDS]
   - a copy of that endpoint, badged 1 for the text face and 2 for the window face, in `SLOT_INIT`;
   - for the window face, and for the text face with `--view both`, a copy of the owner's window client.
 
-  The owner watches each face's PID on the same endpoint (`process::watch`).
+  Before each commit the owner asks the loader to send that face's exit notice to the same endpoint (`loader::watch`, loader 1.11). `process::watch` does not do here: it covers only a task its caller spawned, and the loader spawns the faces. Its first version used it, and in x86 QEMU both faces started with their ends not watched.
 - **The faces.** Every 100 ms a face calls the owner: `get`, or `toggle` when R was pressed, or `close` for Q or Esc. The answer is the state in two words: the revision and the recording bit, then the frames. A face draws again only when the state it gets differs from the one it shows. The text face draws with `mind::tui` on its own screen (`fg PID` shows it) or in a text window. The window face draws in a pixel window.
 - **The owner decides.** It knows a face by the badge of its call. It changes the state, logs the change and which face asked for it, and logs the first time each face shows a new revision. A face holds no state of its own.
 - **Ends.** A face that closes or ends is reported by its exit notice, and the owner ends when no face is left. When the owner ends, or after `SECONDS`, each face's next call fails and the face ends.
@@ -230,6 +230,7 @@ The same suite's `skeleton_check` also runs `skeleton --pass`: the first program
 
 `tests/faces_host.rs` checks `faces`' arguments, the view chosen and the state's two words. The shell suite's `faces_check` runs:
 - `faces --view both --auto 8`: both faces start, each in a window. Each changes the state once by itself, the other face shows the change, the owner ends after 8 s with the frames counted between the changes, and then `ps` lists neither face;
+- `run faces --view both 60 &`, then each face killed: the owner names each end, and ends when none is left;
 - `data/faces.conf` with `view = none`, then `faces 3`: no face, and the state logged each second.
 
 **Not checked:** the board, and frames read by `skeleton`. Only the `wm` suite's disk has the synthetic camera, and neither `skeleton` nor `pixwin`'s camera path is checked there yet.

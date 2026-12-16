@@ -11,7 +11,7 @@ mod state;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use mind::abi::{BootInfo, CAP_GRANT, CAP_KIND_ENDPOINT, CAP_WRITE, ERR_TIMEOUT, SLOT_INIT, SLOT_WINDOW};
+use mind::abi::{BootInfo, CAP_GRANT, CAP_KIND_ENDPOINT, CAP_READ, CAP_WRITE, ERR_TIMEOUT, SLOT_INIT, SLOT_WINDOW};
 use mind::idl::loader;
 use mind::ipc::{self, Endpoint, Message};
 use mind::time::uptime_ms;
@@ -59,6 +59,13 @@ fn start(endpoint: Endpoint, face: Face, auto: bool, window: bool) -> Result<u64
     let copy = ipc::mint_badged(endpoint.0, CAP_WRITE | CAP_GRANT, face.badge());
     let lent = copy.and_then(|copy| { let lent = loader::grant(Endpoint::LOADER, session, SLOT_INIT as u8, copy); let _ = ipc::drop_cap(copy); lent?.map_err(to) });
     let lent = lent.and_then(|()| if window { loader::grant(Endpoint::LOADER, session, SLOT_WINDOW as u8, SLOT_WINDOW)?.map_err(to) } else { Ok(()) });
+    // The loader spawns the face, so only it can watch it: its exit notice comes to the owner's endpoint (loader 1.11).
+    let lent = lent.and_then(|()| {
+        let notices = ipc::mint(endpoint.0, CAP_READ, 0, 0)?;
+        let watched = loader::watch(Endpoint::LOADER, session, notices);
+        let _ = ipc::drop_cap(notices);
+        watched?.map_err(to)
+    });
     if let Err(error) = lent { let _ = loader::abort(Endpoint::LOADER, session); return Err(error); }
     loader::commit(Endpoint::LOADER, session)?.map_err(to)
 }
@@ -84,9 +91,7 @@ fn owner(view: Option<View>, seconds: Option<u32>, auto: bool) {
         let window = face == Face::Window || view == View::Both && broker;
         match start(endpoint, face, auto, window) {
             Ok(pid) => {
-                let watched = mind::process::watch(pid, endpoint).is_ok();
-                mind::println!("[FACES] {} FACE STARTED, PID {}, {}{}", face.name(), pid, if window { "IN A WINDOW" } else { "ON ITS OWN SCREEN (fg PID SHOWS IT)" },
-                               if watched { "" } else { "; ITS END NOT WATCHED" });
+                mind::println!("[FACES] {} FACE STARTED, PID {}, {}", face.name(), pid, if window { "IN A WINDOW" } else { "ON ITS OWN SCREEN (fg PID SHOWS IT)" });
                 faces.push((face, pid, None));
             }
             Err(error) => mind::println!("[FACES] THE {} FACE DID NOT START: {:?}", face.name(), error),
