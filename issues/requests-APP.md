@@ -388,4 +388,6 @@ Cover the shell, Run and the [new request form](100003-APP-0202-improve-on-a-pho
 
 ## POCO power off (MOB, 2026-12-16)
 
+Taken into [100005-APP-0210](100005-APP-0210-the-shell-turns-the-poco-off-through-init.md) on 2026-12-16, at P1; the bench reviewed on `internal-dev-messages`. The request is kept as MOB wrote it.
+
 For [100005-MOB-0072](100005-MOB-0072-poco-power-off.md), please review the phone bench route for menu and shell shutdown including force and the release of the confirming button. All paths must prepare the PMIC before stopping its service. Please number the production shell work.
