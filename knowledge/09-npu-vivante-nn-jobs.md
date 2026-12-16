@@ -18,6 +18,7 @@ How MIND builds NN jobs for the A733's NPU without the vendor's driver or compil
   - It compiles their encoder with a small stub of Mesa's types and prints Mesa's own bytes for chosen shapes: weights as ordered, tiling, coefficient stream, descriptor, requantised scales and biases.
   - `tests/a733_npu_job_host.rs` compares the port with them byte for byte. Nine shapes and one addition were covered by 2026-12-16.
   - Nothing of Mesa is kept in the repository beyond the port and its licence.
+  - Fully connected and addition are covered too.
   - The stub compiles on x86: Mesa's conversions of a negative double to `uint8_t` are undefined in C. The port follows the intended value for weights (wrap), and aarch64's saturation where the golden shows it (the addition's zero point).
 - **A model core for the service's logic.** The host tests run the board check and the service against a model that executes the descriptor it finds (`tests/a733_npu_model.rs`). The model is told this core's readings (below), so it stays a model, not evidence.
 - **On the board, one field per job.**
@@ -30,7 +31,7 @@ How MIND builds NN jobs for the A733's NPU without the vendor's driver or compil
 - **The y strides.** The descriptor's y strides are the byte distance between channels, not rows per plane. The builder writes whole planes (`Core::y_strides_in_bytes`). With Mesa's values every channel lands one row after the one before.
 - **Rounding.** A half step rounds to even with Mesa's rounding field. The CPU simulation must round the same way to be byte-exact.
 - **No TP unit,** so stride 2 needs its input reshuffled on the CPU.
-- **int16:** data type value 4 behaves as int16 in and out, with strides in bytes. Channel 0 came back exact (boots 7 and 8). Channel 1 came back as its input minus 128 (boot 8, corrected 2026-12-16): the 8-bit zero-point correction seems to reach it, a guess still to be probed. Half-float convolutions are not in the NN cores per the hwdb.
+- **int16:** data type value 4 behaves as int16 in and out, with strides in bytes. Channel 0 came back exact (boots 7 and 8). Channel 1 came back as its input minus 128 (boot 8). Boot 9 (corrected 2026-12-16): in int16 mode too the core subtracts 128 from each input and the bias word carries the correction (channel 0's word moved channel 0 by half its value), but channel 1's word, 4 bytes on, moved nothing. Boot 10: channel 1's bias is read 8 bytes on, scaled far more (256 there saturated it). The layout is still open. Half-float convolutions are not in the NN cores per the hwdb.
 
 ## Provenance: where the layout facts came from
 
@@ -53,6 +54,10 @@ How MIND builds NN jobs for the A733's NPU without the vendor's driver or compil
 - **Pooling field 1** wrote bytes matching neither 2×2 maximum nor average. Still open.
 - **A client's first call to the service failed** the moment the service began to serve.
   - Boot 7: an error, unnamed.
-  - Boot 8: the error `Peer`, before the service decoded the call.
-  - The cause is still open (corrected 2026-12-16). The guess is the buffer call's memory capability, or the service's capability quota.
+  - Boot 8: the error `Peer`.
+  - Boot 9: the service received and decoded the call (badge, call, capability) and logged no failed reply, yet the caller's call ended with `Peer`.
+  - Boot 10 (corrected 2026-12-16): no request was logged after its reply, so the service stops while decoding or answering its first request. From the kernel's code, `Peer` follows for a caller blocked on a task that ended. A stack overflow is the guess, not yet tested: the request, its copy and the service's state hold over 40 KiB of a 64 KiB stack.
+  - Boot 11 (corrected 2026-12-16): **the cause was the stack.**
+    - `-zstack-size` gives a program no PT_GNU_STACK; the linker script's `.stack` section does (262-KRN-0164).
+    - With 256 KiB the service answered every call, and the client's affine job came back exact through `mind:npu 1.0`.
 - **Mesa's own pooling value (first pixel, 3) hung** with a 1×1 job on this core (boot 8).
