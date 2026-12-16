@@ -24,7 +24,7 @@ pub fn draw(screen: Screen, menu: Menu) {
         line(2 + i * 2, item.name(), fg, bg);
     }
     line(12, if menu.confirm { "Volume cancels" } else { "Volume +/- moves" }, light, dark);
-    line(14, if menu.confirm { "Hold Power 2s to confirm" } else { "Tap Power to select" }, accent, dark);
+    line(14, if menu.confirm { "Hold Power 2s, release" } else { "Tap Power to select" }, accent, dark);
 }
 
 // A local prompt for credentials or a user's consent always takes priority.
@@ -61,9 +61,16 @@ pub fn key(shell: &mut Shell, menu: &mut Option<Menu>, back: &mut ReturnTo, key:
     let Some(item) = Menu::press(menu, press, now) else { return true };
     mind::println!("[SHELL] KEY MENU: {}", item.name());
     if item == Item::Exit { dismiss(shell, back); return true; }
-    *back = ReturnTo::default();
     shell.term.unscroll();
     let _ = writeln!(shell.term, "\n{}", item.name());
+    if item == Item::Shutdown && !crate::is_window(shell.active) && crate::power::phone() {
+        let result = crate::power::phone_off(&mut shell.term, false);
+        mind::println!("[SHELL] KEY MENU SHUTDOWN {:?}", result);
+        if back.after_shutdown(result) { dismiss(shell, back); }
+        if shell.focused.is_none() && shell.console.is_none() { shell.prompt(); }
+        return true;
+    }
+    *back = ReturnTo::default();
     match item {
         Item::Wm => desktop(shell),
         Item::Tests => tests(shell),

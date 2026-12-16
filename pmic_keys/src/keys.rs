@@ -85,7 +85,7 @@ impl Keys {
     pub fn held(&self, key: Key) -> bool { self.state[key as usize].stable }
 
     /// One poll at `now` (ms); `out` gets what it sends.
-    pub fn poll(&mut self, sample: Sample, now: u64, out: &mut impl FnMut(Out)) {
+    pub fn poll(&mut self, sample: Sample, now: u64, confirming: bool, out: &mut impl FnMut(Out)) {
         for key in KEYS {
             let state = &mut self.state[key as usize];
             let Some(level) = sample.of(key) else { state.edge = None; continue };
@@ -112,7 +112,8 @@ impl Keys {
             state.edge = None;
             if !level { continue; }
             match key {
-                Key::Power => if !state.long_said && now.saturating_sub(state.pressed_at) >= LONG_MS { state.long_said = true; out(Out::PowerHeld) },
+                // Confirm only on debounced release so a held key cannot outlast the PMIC release deadline.
+                Key::Power => if !confirming && !state.long_said && now.saturating_sub(state.pressed_at) >= LONG_MS { state.long_said = true; out(Out::PowerHeld) },
                 _ => if now >= state.next_repeat { state.next_repeat = now + REPEAT_EVERY_MS; out(Out::Volume(key, true)) },
             }
         }
