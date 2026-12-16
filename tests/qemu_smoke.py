@@ -24339,7 +24339,10 @@ def latency_check(args, disk):
             time.sleep(3)
             def cpu():
                 vm.background(pid)
-                run, age = map(int, re.search(r"RUN_MS=(\d+) AGE_MS=(\d+)", vm.command(f"stat {pid}"))[1:3])
+                said = vm.command(f"stat {pid}")
+                times = re.search(r"RUN_MS=(\d+) AGE_MS=(\d+)", said)
+                assert times, said
+                run, age = int(times[1]), int(times[2])
                 vm.send(f"fg {pid}\n")
                 vm.expect(f"FOREGROUND PID={pid}")
                 time.sleep(1)
