@@ -493,7 +493,12 @@ impl Machine for Host {
 
     fn update_state(&mut self) -> Option<UpdateState> {
         if !present(SLOT_UPDATE) { return None; }
-        let s = update::status(Endpoint(SLOT_UPDATE)).ok()?;
+        let begun = mind::time::uptime_ms();
+        let s = update::status(Endpoint(SLOT_UPDATE));
+        // A busy updater answers late, and the session waits for it (801-EFF-0039): said when over 2 s.
+        let took = mind::time::uptime_ms() - begun;
+        if took >= 2000 { mind::println!("[EFFECTOR_GW] THE UPDATER'S STATUS TOOK {} MS", took); }
+        let s = s.ok()?;
         Some(UpdateState { slot: s.slot, trial: s.trial, running: s.running, recorded: s.recorded, confirmed: s.confirmed, staged: s.staged, failure: String::from(s.failure.as_str()) })
     }
 

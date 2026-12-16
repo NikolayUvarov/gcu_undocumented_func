@@ -291,13 +291,16 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 if not command or command["agent_id"] != agent or command["action"] not in ("deliver_file", "update_agent") or command["status"] != "sent":
                     self._error(409, "no sent delivery")
                     return
-                self._download(fixture.files.get("command:" + command_id), fault)
+                data = fixture.files.get("command:" + command_id)
+            # Streamed outside the lock, as a server serves other requests meanwhile (801-EFF-0039's heartbeats).
+            self._download(data, fault)
         elif self.route.startswith("/api/deployment/download/"):
             package = self.route.rsplit("/", 1)[1]
             if not package_identifier(package):
                 raise ValueError("invalid package id")
             with fixture.lock:
-                self._download(fixture.files.get("package:" + package), fault)
+                data = fixture.files.get("package:" + package)
+            self._download(data, fault)
         else:
             self._error(404, "unknown route")
 
@@ -339,7 +342,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             end = start + max(0, min(len(data) - start - 1, int(fault.value or (len(data) - start) // 2)))
             self.close_connection = True
         for at in range(start, end, 65536):
+            if at > start and fault and fault.kind == "slow_download":
+                time.sleep(float(fault.value))  # a slow link: each 64 KiB piece after the first waits (801-EFF-0039)
             self.wfile.write(data[at:min(at + 65536, end)])
+            self.wfile.flush()
         self.wfile.flush()
 
     def _post(self):
@@ -605,11 +611,13 @@ class EffectorFixture:
             self.down_until = time.monotonic() + seconds
 
     def inject(self, route, kind, value=None):
-        kinds = {"delay", "drop", "redirect", "ack_500", "unknown_fields", "cut_stream", "cut_download"}
+        kinds = {"delay", "drop", "redirect", "ack_500", "unknown_fields", "cut_stream", "cut_download", "slow_download"}
         if kind not in kinds or not route.startswith("/api/"):
             raise ValueError("unknown fault")
         if kind == "delay" and not 0 <= float(value) <= 5:
             raise ValueError("fixture delay limit")
+        if kind == "slow_download" and not 0 < float(value) <= 2:
+            raise ValueError("fixture slow download limit")
         with self.lock:
             if len(self.faults) >= 16 and route not in self.faults:
                 raise ValueError("fixture fault route limit")

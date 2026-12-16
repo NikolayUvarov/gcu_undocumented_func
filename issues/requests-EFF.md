@@ -170,7 +170,7 @@ from command delivery. No second request was sent.
 
 ## POCO C40 check-only update discovery (MOB, 2026-12-15)
 
-**Taken by EFF, 2026-12-16:** [750-EFF-0045](750-EFF-0045-check-only-update-discovery.md); `update.wit`'s `check` already gives the four outcomes, so the gateway calls it.
+**Taken by EFF, 2026-12-16:** [750-EFF-0045](750-EFF-0045-check-only-update-discovery.md), whose work is MOB's own 100005-MOB-0055 (12-15), reviewed by EFF.
 
 For [750-EFF-0009](750-EFF-0009-system-update.md), [750-UPD-0020](750-UPD-0020-the-gateways-client-of-the-updater.md) and MOB-0048 on the POCO C40, MC-7.5 and MC-12.3. At 91ebb8029 the gateway's `Request::UpdateCheck` calls `not_yet` even with `update check`. The session's signed `update_agent` bundle path is separate. The POCO Live bench starts both services, and the token-free QEMU peer received a heartbeat and ring log. These do not show update discovery.
 

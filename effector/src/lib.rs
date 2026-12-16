@@ -5,6 +5,7 @@ pub use mind::sha256;
 pub use mind::http;
 pub mod incoming;
 pub mod bench;
+pub mod beat_settings;
 pub mod config;
 pub mod journal;
 pub mod trial_journal;
