@@ -45,6 +45,12 @@ fn known() -> Vec<(Vec<u8>, Vec<u8>)> {
     let (mut aw, mut ab) = (vec![0u8; 32], vec![0i32; 4]);
     let add = job::lower_add(16, 16, 4, first::SHAPE_QUANT[0], job::Quant { scale: 1.0 / 32.0, zero: 100 }, job::Quant { scale: 1.0 / 16.0, zero: 90 }, &mut aw, &mut ab).unwrap();
     list.push((conv_stream(&add), add.weights.to_vec()));
+    // The int16 probes' identities with diagonal weights 1 and 0.
+    for d in [1u8, 0] {
+        let w = [d, 0, 0, d];
+        let q = [job::Quant { scale: 1.0, zero: 0 }, job::Quant { scale: 0.5, zero: 0 }, job::Quant { scale: 1.0, zero: 0 }];
+        list.push((conv_stream(&job::Conv::pointwise(16, 16, 2, 2, q, &w, &[0, 0])), w.to_vec()));
+    }
     // The fully connected layer and the bands' job.
     let fw: Vec<u8> = (0..4096).map(|i| first::shape_weight(i, i / 256)).collect();
     let fb: Vec<i32> = (0..16).map(first::shape_bias).collect();
