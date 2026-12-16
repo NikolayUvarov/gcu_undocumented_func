@@ -330,7 +330,7 @@ impl Manager {
         let gone: Vec<u32> = self.lives.iter().map(|l| l.id).filter(|id| !infos.iter().any(|i| i.id == *id)).collect();
         for id in gone {
             mind::println!("[WM] GONE {}", id);
-            self.wm.desk.remove(id);
+            self.wm.remove(id);
             self.lives.retain(|l| l.id != id);
         }
         infos.sort_by_key(|i| i.place.z);
@@ -1740,6 +1740,8 @@ fn main(info: &'static BootInfo) {
             relayout = true;
             mind::println!("[WM] {}", manager.wm.status());
         }
+        // What wm answered a program's ask for a whole screen (100005-APP-0213): logged until window.wit carries it to the program.
+        for news in manager.wm.whole_news.drain(..) { mind::println!("[WM] {}", news); }
         let (changed, mut pixels) = manager.follow();
         if !manager.wm.desk.take_changed().is_empty() { relayout = true; }
         // The battery for the top bar and the background (211-APP-0070).

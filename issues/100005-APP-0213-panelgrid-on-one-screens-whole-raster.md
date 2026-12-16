@@ -70,3 +70,27 @@ What stands in the way today (read in the tree on 2026-12-16):
 - [100005-APP-0209](100005-APP-0209-the-run-dialog-closed-by-a-finger.md): `Wm::let_go`, for the prototype's lost release.
 - [205-APP-0194](205-APP-0194-a-pixel-window-for-the-recorder.md): pixwin, the pixel window example.
 - [100005-APP-0198](100005-APP-0198-the-screens-safe-areas.md): the safe rectangle, which a whole-screen grant leaves out.
+
+## Progress
+
+2026-12-16: wm's side of plan item 2, in `wm/src/desk.rs`.
+- **The grant.** `Wm::ask_whole(window, screen)` opens a question on the screen asked for (`Mode::Grant`, "Whole screen"), with `[ Allow ]` and `[ Refuse ]`; Refuse is chosen first. The ask fails at once, with the reason, for a text window, a screen that is not there, another window's whole screen, or another dialog open. Esc, Refuse, a press outside the question, the top bar and a change of the screens refuse it.
+- **The picture.** `Desk::whole` holds the window and its screen's cells before the safe area is taken off. `content`, `hit`, `draw` and `covered` follow it: the window is drawn over the screen's every cell, with no frame, and the bars, the launcher's icon and the on-screen keyboard leave that screen.
+- **The other screens** keep their bars, windows and keys. A press there goes to their windows, and a press back on the granted screen brings its window in front again.
+- **The end.** `Wm::end_whole(why)` gives the screen back, as do:
+  - any Alt key of wm, Alt+F doing nothing else;
+  - the window closing (`Wm::remove`, which `main.rs` now calls for a window gone);
+  - a new layout of the screens (`relayout`, a safe area changed included).
+
+  Each end calls `let_go`, so the pointer's next press is a press even when a finger was down at the end. The keys come back if they were open.
+- **What the program hears.** `Wm::whole_news` holds what each program is to be told (`GRANTED`, `REFUSED`, `ENDED: why`). `main.rs` logs it as `[WM] WHOLE …`, and nothing calls `ask_whole` there until KRN's interface exists.
+- **Host tests** in `tests/wm_host.rs`:
+  - `a_pixel_window_gets_a_whole_screen_only_after_the_users_yes_and_gives_it_back` covers 720 × 1650, 1650 × 720, 1280 × 800 and 1279 × 799, at 100, 150 and 200 %, with and without the POCO's safe area (80 px at the top, radius 40). It checks the refusals, a grant by the keys and by a finger, the whole raster's cells, the pointer and keys going to the program, five ends with a finger held, and the first tap after each.
+  - `a_whole_screen_leaves_the_other_screen_to_the_desk` covers two screens, 1280 × 800 and 720 × 1600.
+  - All 91 tests pass on this cloud container (x86-64 Linux host, `rustc --edition=2021 --test`).
+
+Not done:
+- **The raster's last partial cell.** The grant covers whole cells: at 720 × 1650 and 100 %, 103 rows of 16 px leave the last 2 px rows to `main.rs`, whose pixel copy must reach the screen's raster when the grant is wired.
+- **The interface and the program.** KRN's interface, the program `panelgrid`, its QEMU check and `docs/tools` wait for KRN's answer.
+- **The phone's way out.** Its call from MOB's Power-key menu is `Wm::end_whole`, not wired yet.
+- **The owner's list.** The grant without a question (plan item 2) is not done. It needs the program's name from the kernel's process list, never from the window's title.
