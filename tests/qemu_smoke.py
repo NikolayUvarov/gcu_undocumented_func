@@ -23101,9 +23101,16 @@ def wm_suite(vm):
         return state()
 
     def point(x, y):
-        # From the cell the last state line names; its pixel within the cell stays the same.
-        px, py = map(int, re.findall(r"POINTER=(\d+),(\d+)", "".join(seen))[-1])
-        for move in mouse_moves((x - px) * 8, (y - py) * 16):
+        # From the cell the last state line names, its pixel within the cell kept. When it names none, the pointer is
+        # where wm last put it (a scale's change puts it in the screen's middle): from the grid's corner, where it stops.
+        last = re.findall(r"\[WM\] MODE=.*$", "".join(seen), re.M)[-1]
+        named = re.search(r"POINTER=(\d+),(\d+)", last)
+        if named:
+            px, py = map(int, named.groups())
+            moves = mouse_moves((x - px) * 8, (y - py) * 16)
+        else:
+            moves = mouse_moves(-2000, -1200) + mouse_moves(x * 8 + 4, y * 16 + 8)
+        for move in moves:
             vm.hmp(move)
             time.sleep(.05)
 
