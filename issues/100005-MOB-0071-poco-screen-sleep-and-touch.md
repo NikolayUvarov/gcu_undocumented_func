@@ -1,6 +1,6 @@
 # 100005-MOB-0071 — POCO C40 display sleep and a touch desktop
 
-**Type:** phone integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-16) · **Blocked by:** [KRN](requests-KRN.md) and [APP](100005-APP-0205-the-aquarium-sleeps-while-the-screen-is-off.md) integration review, phone run after presentation · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1, MC-12.3, MC-12.4
+**Type:** phone integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-16) · **Blocked by:** [APP keyboard](requests-APP.md#a-keyboard-one-can-both-open-and-dismiss-by-touch-mob-2026-12-16), [KRN](requests-KRN.md) and [APP](100005-APP-0205-the-aquarium-sleeps-while-the-screen-is-off.md) integration review, phone run after presentation · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -14,6 +14,8 @@ On signed POCO release 21, a short Power press outside the menu sends DCS bright
 4. Check the installed improve client and the path to a new request without sending an actual ticket.
 
 ## Acceptance criteria
+
+- [ ] Touch only, no hardware keyboard. Open the keyboard explicitly, type into the focused field, hide it and reopen it without submitting, losing focus or changing the draft. Repeat in both orientations and in the improvement form. [APP request](requests-APP.md#a-keyboard-one-can-both-open-and-dismiss-by-touch-mob-2026-12-16), [100005-APP-0197](100005-APP-0197-wms-touch-mode.md) item 5.
 
 - [ ] Hold the picture off for 60 seconds. No simulation steps, decisions or reef renders in that interval. A short press and a hold wake the same reef without skipped scene time. Test a failed DSI command and lost notifications.
 - [ ] At 720×1650 and 1650×720 keep controls and their targets clear of the camera in all turns. Leave the wallpaper full bleed.
@@ -36,3 +38,10 @@ The installed image includes improve. Its command line creates requests through 
 - The host suites passed 402 cases including wm, IDL fuzzing, the panel transform, PMIC, the accelerometer, touch and the aquarium. The radio library passed 33 and the Python JR510 suites passed 39. The IDL check and kernel line budget passed. The separate improve and hub tests passed 70 cases.
 - Local AAVMF on four CPUs passed normal and the panel sleep fixture. The compositor denied a forged report from the unbadged client. During 60976 ms of simulated screen-off time, the same scene stayed at 70 steps, 38 renders and 222 decisions, with no dropped time. Checked the same seed and digest before the first redraw. The button and failed writes were covered separately by host tests.
 - The signed test package for version 22 passed archive and panel-only slot checks. No test feature in the package. It remains local. No update was queued. Confirm on hardware after the presentation, including both wake gestures, the top inset and the corners. The phone remains on version 21.
+
+## Version 23 prepared, 2026-12-16
+
+APP's reflow f447f5812 is included in the phone bench at cadaefc7c. It reached fast-test via cdcc2edd7 before rerunning tests on the bench. This supersedes the local 22 package. The new signed test archive passed its integrity, release and panel-only checks. The phone remains on 21.
+
+- 403 host cases (73 for wm), 33 radio library and 39 JR510 Python tests passed. AArch64 normal passed on four QEMU CPUs. The separate panel fixture held 71 steps, 38 renders and 225 decisions unchanged for 61006 ms.
+- The standard AAVMF ramfb exposed 800 × 600 here. In two separate boots, a disposable loader provided a linear memory framebuffer of the size asked for in data/displays.txt. The ordinary compositor reported 720 × 1650 and 1650 × 720. In Settings, Screen, Scale, keyboard input selected 100%, 150%, 200%, 150% and 200%. The log reported 45 × 51 and 103 × 22 cells at 200%, respectively. The test loader is outside the archive. This is functional evidence for the grids, with physical touch, cutout fit and fractional glyph quality still open. APP notified in 3f2f17263.
