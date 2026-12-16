@@ -2,6 +2,9 @@
 // aic8800 and tests/a733_i2c_host.rs include it. Facts from the vendor's axp2101 driver (linux-orangepi 3de7a14a):
 // LDO switches at 0x21 (BLDO5 bit 2, CLDO1 bit 3); each LDO's voltage selector in bits 4:0, 500 mV + 100 mV a step.
 
+/// The slot of aic8800's client of sunxi_i2c#1: SLOT_PRIV's number, which aic8800 never holds. SLOT_DEV1 is SLOT_VFS's
+/// number (3), where its firmware scope lands (the 2026-12-16 bench run read Err(Invalid) from vfs_server there).
+pub const PMIC_SLOT: usize = 6;
 /// The PMIC's address on S_TWI0.
 pub const AXP8191: u8 = 0x36;
 /// The registers read, in this order: the switches, BLDO5's selector, CLDO1's selector.
@@ -25,3 +28,14 @@ pub fn read(switches: u8, bldo5: u8, cldo1: u8) -> (u32, u32) {
 
 /// Whether both are on at exactly 1.8 V.
 pub fn ready(switches: u8, bldo5: u8, cldo1: u8) -> bool { read(switches, bldo5, cldo1) == (MICROVOLTS, MICROVOLTS) }
+
+// The radio's enable, WLAN_REG_ON, is PM1 in R_PIO (bank M: configuration at +0x30, data at +0x40). init sets it as an
+// output and pulses it at boot (205-KRN-0388); aic8800 pulses it again at each start through R_PIO's page in
+// R_PIO_SLOT, SLOT_SERIAL's number, which it never holds. The page reaches PL and PM's other pins too (MC-3.1's cost).
+pub const PM_MUX: usize = 0x30;
+pub const PM_DATA: usize = 0x40;
+pub const WLAN_REG_ON: u32 = 1 << 1;
+pub const R_PIO_SLOT: usize = 9;
+/// Low, then high, as Linux's aicbsp waits: 50 ms each way at least.
+pub const REG_ON_LOW_MS: usize = 50;
+pub const REG_ON_HIGH_MS: usize = 100;

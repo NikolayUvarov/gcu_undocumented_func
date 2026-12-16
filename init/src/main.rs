@@ -1748,7 +1748,10 @@ impl Init {
                 if let Err(e) = self.sdio_open(&b) { mind::println!("[INIT] aic8800: SDC1 SETUP NOT DONE ({:?}): NOT STARTED", e); return Err(Error::NotFound); }
                 grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, b.sdc1, 0)?, 0);
                 // Its own read of the same three registers before CMD5.
-                grants.add(SLOT_DEV1, self.badged(&mut minted, "sunxi_i2c#1", sunxi_i2c_clients::BADGE_AXP8191)?, CLIENT);
+                grants.add(a733_rails::PMIC_SLOT, self.badged(&mut minted, "sunxi_i2c#1", sunxi_i2c_clients::BADGE_AXP8191)?, CLIENT);
+                // R_PIO's page, for the driver's own WLAN_REG_ON pulse at each start: init holds no platform privilege by a
+                // restart. It reaches PL and PM's other pins too (a bench candidate for 205-KRN-0388's review).
+                grants.add(a733_sdio::R_PIO_SLOT, minted.mint(PLATFORM_MMIO, b.r_pio, 0)?, 0);
                 let _ = core::fmt::Write::write_fmt(&mut args, format_args!("{} hz={} rails=pmic,{},{} pins=sdc1 wlan=ready reset=own", a733_mmc::COMPATIBLE, a733_sdio::CARD_HZ, bldo5, cldo1));
             }
             // The H5's CIR receiver on the expansion board (100004-KRN-0317, for DRV's 100004-DRV-0124): its clocks and pin

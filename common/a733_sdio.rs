@@ -12,9 +12,7 @@ pub const GATE: usize = 0xD1C;
 pub const PG_MUX: usize = 0x380;
 pub const PG_DRIVE: usize = 0x3A0;
 pub const PG_PULL: usize = 0x3B0;
-pub const PM_MUX: usize = 0x30;
-pub const PM_DATA: usize = 0x40;
-const WLAN_REG_ON: u32 = 1 << 1;
+pub use crate::a733_rails::{PM_DATA, PM_MUX, REG_ON_HIGH_MS, REG_ON_LOW_MS, R_PIO_SLOT, WLAN_REG_ON};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Block { Ccu, Pins, RPins }
@@ -23,7 +21,7 @@ pub enum Block { Ccu, Pins, RPins }
 pub struct Write { pub block: Block, pub offset: usize, pub mask: u32, pub value: u32, pub settle_ms: usize }
 const fn w(block: Block, offset: usize, mask: u32, value: u32, settle_ms: usize) -> Write { Write { block, offset, mask, value, settle_ms } }
 /// Linux's state for the radio (read on this board, 2026-12-16): MSI-lite1 open (0x00030001), SMHC1 on, PG0..5 function 2 with pull-ups, PG0 at
-/// drive 1; then PM1 output, low 20 ms and high 100 ms before CMD5. PG6..9 (UART1) and the other PM pins are kept.
+/// drive 1; then PM1 output, low 50 ms and high 100 ms before CMD5. PG6..9 (UART1) and the other PM pins are kept.
 pub const SETUP: [Write; 10] = [
     w(Block::Ccu, MSI_LITE1, 0x0003_0001, 0x0003_0001, 1),
     w(Block::Ccu, CLOCK, !0, 0, 0),
@@ -33,8 +31,8 @@ pub const SETUP: [Write; 10] = [
     w(Block::Pins, PG_DRIVE, 0x00FF_FFFF, 0x0000_0001, 0),
     w(Block::Pins, PG_PULL, 0xFFF, 0x555, 0),
     w(Block::RPins, PM_MUX, 0xF0, 0x10, 0),
-    w(Block::RPins, PM_DATA, WLAN_REG_ON, 0, 20),
-    w(Block::RPins, PM_DATA, WLAN_REG_ON, WLAN_REG_ON, 100),
+    w(Block::RPins, PM_DATA, WLAN_REG_ON, 0, REG_ON_LOW_MS),
+    w(Block::RPins, PM_DATA, WLAN_REG_ON, WLAN_REG_ON, REG_ON_HIGH_MS),
 ];
 const VOLTS: [u32; 2] = [1_800_000; 2];
 const RAILS: &[u8] = b"axp8191-bldo5\0axp8191-cldo1\0";

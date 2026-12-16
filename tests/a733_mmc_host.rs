@@ -97,6 +97,7 @@ fn pin_irq_truncation_is_qualified_but_unknown_resources_are_refused() {
     assert_eq!(mmc::find(&tree,records.as_bytes()),None);
 }
 
+#[path = "../common/a733_rails.rs"] mod a733_rails;
 #[path = "../common/a733_sdio.rs"] mod radio;
 use mmc as a733_mmc;
 

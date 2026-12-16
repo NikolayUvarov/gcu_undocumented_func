@@ -8,7 +8,7 @@
 // data/firmware/aic8800d80 (205-KRN-0388). Arguments from init: the compatible string, `hz=` the card clock at
 // divider 0, `rails=pmic` (it reads BLDO5 and CLDO1 itself through SLOT_DEV1, a client of sunxi_i2c#1, before any
 // command: 205-KRN-0389), `pins=sdc1`, `wlan=ready`, `reset=own`. Polled: no line.
-use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, CAP_KIND_MMIO, SLOT_DEV0, SLOT_DEV1, SLOT_VFS};
+use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, CAP_KIND_MMIO, SLOT_DEV0, SLOT_VFS};
 use mind::ipc::Endpoint;
 use mind::dev::{cap_info, Mmio};
 use mind::mem::Pages;
@@ -141,14 +141,14 @@ fn word<'a>(args: &'a str, key: &str) -> Option<&'a str> {
 // BLDO5 and CLDO1 read by the driver itself through its client of sunxi_i2c#1 (SLOT_DEV1), before any command to the
 // card (205-KRN-0389): the three registers, each one byte.
 fn read_rails() -> Result<Rails, &'static str> {
-    if cap_info(SLOT_DEV1).0 != CAP_KIND_ENDPOINT { return Err("NO PMIC CLIENT IN SLOT_DEV1"); }
+    if cap_info(a733_rails::PMIC_SLOT).0 != CAP_KIND_ENDPOINT { return Err("NO PMIC CLIENT IN ITS SLOT"); }
     let mut bytes = [0u8; 3];
     for (k, &register) in a733_rails::REGISTERS.iter().enumerate() {
         let mut got = None;
         // Three tries, 10 ms apart; each failure is said with what the bus or the call answered.
         for attempt in 0..3 {
             let mut out = [0u8; 1];
-            match mind::idl::i2c::transfer(Endpoint(SLOT_DEV1), a733_rails::AXP8191, &[register], 1, &mut out) {
+            match mind::idl::i2c::transfer(Endpoint(a733_rails::PMIC_SLOT), a733_rails::AXP8191, &[register], 1, &mut out) {
                 Ok(Ok(1)) => { got = Some(out[0]); break; }
                 other => say(format_args!("AXP8191 +{:#04x} TRY {}: {:?}", register, attempt + 1, other)),
             }
@@ -159,6 +159,21 @@ fn read_rails() -> Result<Rails, &'static str> {
     let (bldo5_uv, cldo1_uv) = a733_rails::read(bytes[0], bytes[1], bytes[2]);
     say(format_args!("RAILS READ: AXP8191 0x21 {:#04x}, BLDO5 {} UV, CLDO1 {} UV", bytes[0], bldo5_uv, cldo1_uv));
     Ok(Rails::Read { bldo5_uv, cldo1_uv })
+}
+
+// PM1 alone in R_PIO's PM data register (bank M at +0x30: data at +0x40), read, cleared, set; the other PM bits kept.
+fn pulse_reg_on() -> Result<u32, &'static str> {
+    if cap_info(a733_rails::R_PIO_SLOT).0 != CAP_KIND_MMIO { return Err("NO R_PIO PAGE"); }
+    let pins = Mmio::map(a733_rails::R_PIO_SLOT).map_err(|_| "R_PIO NOT MAPPED")?;
+    if pins.len() < a733_rails::PM_DATA + 4 { return Err("R_PIO PAGE SHORT"); }
+    if pins.read32(a733_rails::PM_MUX) & 0xF0 != 0x10 { return Err("PM1 IS NOT AN OUTPUT"); }
+    let data = pins.read32(a733_rails::PM_DATA);
+    pins.write32(a733_rails::PM_DATA, data & !a733_rails::WLAN_REG_ON);
+    let _ = mind::time::sleep(a733_rails::REG_ON_LOW_MS);
+    let low = pins.read32(a733_rails::PM_DATA);
+    pins.write32(a733_rails::PM_DATA, low | a733_rails::WLAN_REG_ON);
+    let _ = mind::time::sleep(a733_rails::REG_ON_HIGH_MS);
+    Ok(pins.read32(a733_rails::PM_DATA))
 }
 
 fn setup(args: &str, length: usize) -> Result<Setup, &'static str> {
@@ -208,6 +223,11 @@ fn run(args: &str) {
         Err(discover::Error::Controller(v)) => { say(format_args!("SDC1 REVISION {:#010x}, NOT {:#010x} OR {:#010x}: NOT TOUCHED", v, discover::VERSIONS[0], discover::VERSIONS[1])); return; }
         Err(e) => { say(format_args!("SDC1 NOT IDLE ({:x?}: GCTRL, IMASK|IDIE, DMAC, CMD, STATUS): NOT TOUCHED", e)); return; }
     };
+    // WLAN_REG_ON low, then high, at each start: a card left selected by an earlier start answers CMD5 again.
+    match pulse_reg_on() {
+        Ok(data) => say(format_args!("WLAN_REG_ON PULSED: LOW {} MS, HIGH {} MS (PM DATA {:#04x})", a733_rails::REG_ON_LOW_MS, a733_rails::REG_ON_HIGH_MS, data)),
+        Err(why) => say(format_args!("WLAN_REG_ON NOT PULSED: {}; GOING ON WITH INIT'S PULSE AT BOOT", why)),
+    }
     let mut port = host::Host::new(regs, System, true);
     let kept = port.kept();
     say(format_args!("SDC1 FOUND: REVISION {:#010x}, CLKCR {:#010x}, WIDTH {}, NTSR {:#010x}; IDENTIFICATION DIVIDER {} FROM {} HZ", version, kept.clkcr, kept.width, kept.ntsr, clocks.ident, setup.card_base_hz));
