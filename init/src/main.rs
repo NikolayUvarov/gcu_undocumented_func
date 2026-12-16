@@ -2031,7 +2031,8 @@ impl Init {
                     Some(flow) => grants.add(SLOT_NETWORK, flow, CLIENT),
                     None => mind::println!("[INIT] effector: NO NETWORK GRANT"),
                 }
-                if self.present("tls") { grants.add(SLOT_TLS, self.badged(&mut minted, "tls", mind::network::BADGE_TLS_NO_DEVICE)?, CLIENT); }
+                // A TLS client that may listen for one admitted operation, never sign in as the device (750-NET-0124).
+                if self.present("tls") { grants.add(SLOT_TLS, self.badged(&mut minted, "tls", mind::network::BADGE_TLS_LISTEN)?, CLIENT); }
                 if self.present("parse") { self.lend(&mut grants, SLOT_PARSE, "parse")?; }
                 grants.add(mind::effector::SLOT_GATEWAY, self.badged(&mut minted, "effector_gw", mind::effector::BADGE_SESSION)?, CLIENT);
                 // init's client for its stop notice alone, so its last heartbeat can say it is going (750-KRN-0194).
