@@ -199,3 +199,31 @@ hashes with the actual slot A binaries. Use the trusted cable to check UTC
 before TLS on a board without a clock. The Live agent still needs private
 writable state and audit storage from KRN/EFF. Packaging does not establish
 a heartbeat or a durable update. Keep the trial ISO private.
+
+### Compare a read-only A733 NVMe trial (205-MOB-0023, 205-PRT-0023)
+
+The primary driver hashes **sectors 0 through 2047**, including the GPT
+header, entries and padding. The old LBA 1 digest cannot verify this read.
+For this particular Linux reference, first check that namespace 1 has
+250069680 logical sectors of 512 bytes and that partition 1 starts at 2048.
+Stop if the layout or device differs. In an approved capture window, run
+the reference step on the Linux board with an already available reader.
+Keep only the printed reference line in a private file on the test host.
+
+```sh
+sudo -n head -c 1048576 /dev/nvme0n1 | python3 -B tools/a733_firmware/nvme_readback.py reference
+```
+
+On the host, use the raw init and primary NVMe lines of one boot, without
+timestamps or prefixes. Keep the firmware, image and board IDs with that
+capture. The checker accepts one complete ordered read, with no partition
+client, the read-only mode, expected namespace size and matching digest.
+
+```sh
+python3 -B tools/a733_firmware/nvme_readback.py compare linux-reference.txt mind-boot.log
+python3 -B tools/a733_firmware/test_nvme_readback.py
+```
+
+The checker has no disk path or boot control. It checks GPT geometry for
+this comparison only. A match does not establish GPT integrity, absence of
+writes, persistent boot or recovery. Keep all raw disk data and logs private.
