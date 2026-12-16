@@ -73,7 +73,13 @@ The drawing's part, the near plane of 0.015 for all projected geometry, is MOB's
 
   The centres still come under 0.42 where small fish swim side by side, clear of each other.
 - **QEMU, x86, this container (TCG, 4 CPUs):** the whole wm suite passed at 7ffd0dc40, 22 checks.
-- **Not done yet:** the reef suite on this change. The look on the board is MOB's and the maintainer's.
+- **The reef suite, the same container, at 7ffd0dc40:** passed. It ran the aquarium travelling for 30 minutes at 1920 × 1080:
+  - the scene's memory 323 KiB throughout, at most 22 fish, 35746 steps;
+  - 6.6 frames a second of 10, 47 ms a frame on average, 20100 ms dropped;
+  - a key to `wm`'s state line in 71 ms (median of 30).
+
+  The run before this change, in the same container, drew 7.2 frames a second at 42 ms ([100005-APP-0206](100005-APP-0206-the-aquarium-steered-by-the-phones-tilt.md)). The gap is far larger than the 8 µs a step this change costs on the host, so it is more likely the container's load than the change, but that is not shown. QEMU's figures, not a board's (MC-12.1).
+- **Not done yet:** the look on the board, which is MOB's and the maintainer's.
 
 ## Related
 

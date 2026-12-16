@@ -35,7 +35,7 @@ APP makes the change in `libmind/src/window.rs` under this number. KRN reviews t
   - `libmind/src/window.rs`: a layout word at offset 28, `LAYOUT = 2`, written by the broker's `init`. `layout()` reads a header without it as 1. `check()` refuses any other layout, so `pixel`, `cell`, `damage` and `draw` refuse it too.
   - `wm` logs a window whose surface has another layout as refused and does not show it. For a pixel window it turns the pointer's pixel of the grid into the content's pixel (`wm/src/desk.rs`, `content_pixel`, as `blit` draws). Input kept between the background's bands (205-APP-0193) keeps the pixel it was read at. Its `[WM] POINTER` line names the content's pixel and the grid's.
   - `pixwin` puts its marker on the pixel (`CLICK AT PIXEL x,y`); [docs/api/pixel-window.md](../docs/api/pixel-window.md) says so.
-  - Host tests: `a_surface_of_another_layout_is_refused` and a pixel window's last pixel in `tests/window_host.rs` (8 pass), `a_pixel_windows_pointer_is_a_pixel_of_its_content` in `tests/wm_host.rs` (77 pass), the marker in `tests/pixwin_host.rs` (5 pass).
+  - Host tests: `a_surface_of_another_layout_is_refused` and a pixel window's last pixel in `tests/window_host.rs` (7 pass; "8" in the message to KRN of 11:58 was wrong), `a_pixel_windows_pointer_is_a_pixel_of_its_content` in `tests/wm_host.rs` (77 pass), the marker in `tests/pixwin_host.rs` (5 pass).
   - `wm_suite`'s pixwin check taps at 100 % and at 150 % (12 × 24 cells). The content's pixel must lie in the cell under the pointer's, and with the pointer moved off, a screenshot must show the marker's white at the grid's pixel of the tap.
   - Not yet: that check's run in QEMU, the aarch64 builds, and KRN's review. The wm suite runs on x86 only, so the aarch64 part of the criterion is its builds and host tests unless KRN asks for an aarch64 run.
 - **2026-12-16, later, APP: the check passed in QEMU on x86.**
@@ -47,7 +47,8 @@ APP makes the change in `libmind/src/window.rs` under this number. KRN reviews t
     - At 150 %, the click on the grid's pixel 78,132 named the content's pixel 44,56.
     - In each case the marker's white showed at that pixel on the screen.
   - At c5984ecd0 the whole suite passed again, 22 checks.
-  - **aarch64:** `ARCH=aarch64 ./02_build.sh` built the whole image at 1dcbd4fd6 (the code of c5984ecd0), `wm` and `pixwin` included, with no warning. The host tests are the same on both.
+  - **aarch64:** `ARCH=aarch64 ./02_build.sh` built the whole image at 1dcbd4fd6 (the code of c5984ecd0), `wm` and `pixwin` included, with no warning, and again at 82707d643. The host tests are the same on both.
+  - At 7ffd0dc40, with 000-APP-0191 and 205-APP-0194's fix for round 243, the whole wm suite passed again, 22 checks.
   - **Left:** KRN's review (asked on `internal-dev-messages`, `KRN/2026-12-16T1158Z-APP-205-krn-0394-ready-for-your-review.md`), and an aarch64 run of the wm suite if KRN asks for one.
 
 ## Related
