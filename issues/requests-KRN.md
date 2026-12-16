@@ -107,6 +107,53 @@ MacBook/Ryzen evidence and the deferred ARM gate remain open.
    - `SLOT_PARSE`;
    - a server-role client of `tls` in `SLOT_TLS` (without `BADGE_TLS_NO_DEVICE`, as `httpd` has it, so `keystore` signs TLS 1.3 server handshakes without `msgd` holding the device private key).
 
+## A733 SDIO in init for DRV-0141 (MOB, 2026-12-13)
+
+**For:** [205-DRV-0141](205-DRV-0141-the-a733s-aic8800-wi-fi.md) and [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) · **Roadmap:** D, H / 205 · **Constitution:** MC-1.5, MC-3.1, MC-12.1
+
+Please number or delegate to MOB the init side of the AIC8800D80 transport.
+Grant only the separate SDC1 page at 0x04021000, with SPI 162 only after
+its wakeupgen path is supported. The initial PIO probe can poll. Do not
+offer a block endpoint. Preserve SDC0 at 0x04020000 and SDC2 at 0x04022000.
+Keep power, pins and CCU with init. Require a validated 1.8 V supply and
+SDIO pin state before any transaction. Wi-Fi and Bluetooth share BLDO5
+and CLDO1. The GPIO parent is R_PIO at 0x07025000, whose bank 1
+is [PM](https://github.com/orangepi-xunlong/linux-orangepi/blob/3de7a14a69f9e1fcbfec914c972a5398f0abd6d9/bsp/drivers/pinctrl/pinctrl-sun60iw2-r.c#L152).
+PM1 controls Wi-Fi, PM0 is host wake, PM2 is Bluetooth reset. The live
+Linux GPIO numbers were 385, 384 and 386 respectively.
+No rail cycling while Bluetooth is active. On refusal leave the console,
+SD and Ethernet working. MOB supplies the binding and controller model.
+
+For the already numbered [178-KRN-0341](178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md),
+please review [the proposed accelerator boundary](178-DRV-0139-the-a733s-viplite-npu-behind-178s-interface.md#proposed-split-for-review-2026-12-13),
+especially isolation assumptions and quarantine after an unconfirmed DMA stop.
+
+## POCO C40 (JR510) `wcn_wifi` boot image, MMIO/DMA regions and IRQs in init (MOB, 2026-12-13)
+
+**For:** [100005-MOB-0045](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/5deae1a24/issues/100005-MOB-0045-jr510-wlan-stack.md) and `100005-MOB-0041` (W4–W8) · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1, MC-12.2
+
+Please number (and optionally delegate to MOB, following [100005-KRN-0361](../issues-done/100005-KRN-0361-poco-c40-init-grants.done)) init's grants and boot-image wiring for `wcn_wifi` (`wcn_wifi/Cargo.toml`, `qcom_ipc/`) on the POCO C40 (`jlq,jr510` / `xiaomi,frost`) only, bound to the exact tuple of its stock DTB nodes:
+
+1. **Boot image:** add `wcn_wifi:wcn_wifi:wcn_wifi.elf` to the build (`02_build.sh`) and init's configurable boot images, started only on the JR510 tuple with argument `qcom,icnss`. `wcn_wifi` verifies `qcom,icnss` and every mandatory region's exact base and size via `cap_info` before touching any register.
+2. **Mandatory regions for W4–W6 bringup:**
+   - `SLOT_VFS` (3): read-only VFS scope for `data/firmware/qcom/jr510/` (`wlanmdsp.mbn`, `bdwlan.bin` / `bdwlan.bNN`);
+   - slot 16 (`SLOT_RPM_RAM`): MMIO `0x245F_0000` + `0x7000` (`qcom,rpm-msg-ram`);
+   - slot 17 (`SLOT_SMEM`): MMIO `0x8830_0000` + `0x20_0000` (`qcom,smem`, no-map);
+   - slot 18 (`SLOT_TCSR`): MMIO `0x24D1_0000` + `0x1000` (`tcsr-mutex`, lock 3 at `+0x0C`);
+   - slot 19 (`SLOT_APCS`): MMIO `0x3450_E000` + `0x1000` (`jlq,jr510-apcs-global`, IPC word at `+0x2FC`);
+   - slot 20 (`SLOT_MSA`): DMA or MMIO `0x8870_0000` + `0x20_0000` (`wlan_msa`, no-map).
+3. **Interrupts (optional polling works initially, IRQs avoid busy wait):**
+   - slot 21 (`SLOT_IRQ_RPM`): GIC SPI 153 (edge, `rpm-glink`);
+   - slot 22 (`SLOT_IRQ_GLINK`): GIC SPI 117 (edge, `mpss` GLINK);
+   - slot 23 (`SLOT_IRQ_SMP2P`): GIC SPI 119 (edge, `mpss` SMP2P).
+4. **W7/W8 grants (WMI READY with matching DMS address twice in U-Boot on 2026-12-15):**
+   - `SLOT_MEM` (5): one private contiguous 64 KiB DMA grant, page aligned below 4 GiB. Require uncached mapping on this non-coherent path and a grant lifetime through modem reset. Keep it separate from WLAN MSA, the other modem carve-outs, firmware and all remote storage. Do not reuse a bootloader diagnostic pool or relend any submitted buffers after failure before reset.
+   - `SLOT_DEV0` (2): MMIO `0x2C80_0000` + `0x80_0000` (`qcom,icnss` Copy Engines);
+   - slots 24..35 (`SLOT_IRQ_CE_FIRST`): GIC SPI 160..171 (level, 12 CE lines);
+   - `SLOT_SERVICE` (1): `idl/wlanfm.wit` endpoint badged to `wlan` alone (MC-2.3).
+
+No ABI change. Note: if telephony (`100005-MOB-0047`) shares SMEM/GLINK/QRTR with `wcn_wifi` later, a single `qcom_ipc` owner or proxy service will own slots 16..23; for initial W4–W6 bringup, lending them to `wcn_wifi` alone lets us test on the phone cleanly. The MIND driver has yet to run on this phone (MC-12.1).
+
 ## `mcopy` hangs forever on `/dev/tty` when copying to an existing Unix file in `qemu_smoke.py` (MOB, 2026-12-14)
 
 **For:** CI / `tests/qemu_smoke.py` · **Roadmap:** A, II · **Constitution:** MC-12.1
@@ -180,3 +227,5 @@ Please number (and optionally delegate to MOB, following [100005-KRN-0361](../is
    - `SLOT_SERVICE` (1): `idl/wlanfm.wit` endpoint badged to `wlan` alone (MC-2.3).
 
 No ABI change. Note: if telephony (`100005-MOB-0047`) shares SMEM/GLINK/QRTR with `wcn_wifi` later, a single `qcom_ipc` owner or proxy service will own slots 16..23; for initial W4–W6 bringup, lending them to `wcn_wifi` alone lets us test on the phone cleanly. Nothing has run on the phone yet (MC-12.1).
+
+Please assess a typed, capability-bound service on the boot CPU only. Verify the actual boot affinity. The prior phone run recorded MPIDR 0x81000400. Reject any other owner, board or operation and validate each buffer against reserved ranges. The original probe uses the 2 MiB mind-tee area, the 4 MiB shared pool at 0x94E00000, and stage-specific loader access to the reserved modem and qbl regions. Retain all vendor authentication checks. No arbitrary SMC forwarding, general secure-memory grant, persistent RPMB writes or eMMC writes are requested. KRN owns any required ABI proposal, transition and refusal tests. MOB will verify the handoff and ordered initialization on the phone.

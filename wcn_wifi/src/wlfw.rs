@@ -1,6 +1,6 @@
 //! Qualcomm WLFW QMI client (`wlan_firmware_service_v01`, service 0x45, version 1, instance 0) (100005-MOB-0045).
 //! Implements the ADRASTEA / WCN3990 bringup sequence from ISC `ath10k/qmi_wlfw_v01.{c,h}` and `icnss2`:
-//! IND_REGISTER -> MSA_INFO -> MSA_READY -> CAP -> BDF_DOWNLOAD (<=6144B segments) -> wait FW_READY -> WLAN_CFG -> WLAN_MODE.
+//! IND_REGISTER -> MSA_INFO -> MSA_READY -> CAP -> BDF_DOWNLOAD (<=6144B segments) -> CAL_REPORT -> wait FW_READY -> DMS WLAN address -> MAC_ADDR -> WLAN_CFG -> WLAN_MODE.
 //! Every response's QMI result TLV (`0x02`) is verified, and MSA regions are checked to stay inside `wlan_msa`.
 #![allow(dead_code)]
 
@@ -13,13 +13,17 @@ pub const INSTANCE_WORD: u32 = encode_instance(1, 0);
 pub const MSG_IND_REGISTER: u16 = 0x0020;
 pub const MSG_FW_READY_IND: u16 = 0x0021;
 pub const MSG_WLAN_MODE: u16 = 0x0022;
+pub const DMS_SERVICE_ID: u32 = 2;
+pub const MSG_DMS_GET_MAC: u16 = 0x005C;
+pub const MSG_MAC_ADDR: u16 = 0x0033;
 pub const MSG_WLAN_CFG: u16 = 0x0023;
 pub const MSG_CAP: u16 = 0x0024;
 pub const MSG_BDF_DOWNLOAD: u16 = 0x0025;
+pub const MSG_CAL_REPORT: u16 = 0x0026;
 pub const MSG_MSA_INFO: u16 = 0x002D;
 pub const MSG_MSA_READY: u16 = 0x002E;
-pub const MSG_MSA_READY_IND: u16 = 0x002F;
-pub const MSG_PIN_CONNECT_RESULT_IND: u16 = 0x0037;
+pub const MSG_MSA_READY_IND: u16 = 0x002B;
+pub const MSG_PIN_CONNECT_RESULT_IND: u16 = 0x002C;
 pub const MSG_FW_INIT_DONE_IND: u16 = 0x0038;
 
 pub const CLIENT_ID_HOST: u32 = 0x4B4E_454C;
@@ -33,7 +37,7 @@ pub const MAX_MSA_REGIONS: usize = 4;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CePipeCfg {
     pub pipe_num: u32,
-    pub pipe_dir: u32, // 0 = host->target (src), 1 = target->host (dst)
+    pub pipe_dir: u32, // 1 to host, 2 to target, 3 both ways, 4 host only
     pub nentries: u32,
     pub nbytes_max: u32,
     pub flags: u32,
@@ -103,7 +107,13 @@ pub enum Stage {
     WaitCap,
     NeedBdf,
     WaitBdfSegment { next_offset: usize, seg_id: u32, total_size: usize },
+    NeedCalReport,
+    WaitCalReport,
     WaitFwReady,
+    WaitDms,
+    NeedMac,
+    WaitMac,
+    NeedCfg,
     WaitWlanCfg,
     WaitWlanMode,
     MissionReady,
@@ -118,6 +128,7 @@ pub enum Error {
     UnexpectedMsg(u16),
     TxnMismatch { expected: u16, got: u16 },
     MsaOutOfBounds { addr: u64, size: u32 },
+    InvalidAddress,
     InvalidState,
 }
 
@@ -129,6 +140,7 @@ impl From<qmi::Error> for Error {
 pub struct WlfwClient {
     txns: TxnAlloc,
     pending_txn: u16,
+    mac: Option<[u8; 6]>,
     msa_base: u64,
     msa_size: u32,
     pub stage: Stage,
@@ -137,6 +149,7 @@ pub struct WlfwClient {
     pub cap: Capabilities,
     pub fw_ready_seen: bool,
     pub msa_ready_ind_seen: bool,
+    pub pin_connect_result_seen: bool,
     pub fw_init_done_seen: bool,
 }
 
@@ -145,6 +158,7 @@ impl WlfwClient {
         Self {
             txns: TxnAlloc::new(),
             pending_txn: 0,
+            mac: None,
             msa_base,
             msa_size,
             stage: Stage::Init,
@@ -153,6 +167,7 @@ impl WlfwClient {
             cap: Capabilities::ZERO,
             fw_ready_seen: false,
             msa_ready_ind_seen: false,
+            pin_connect_result_seen: false,
             fw_init_done_seen: false,
         }
     }
@@ -175,6 +190,7 @@ impl WlfwClient {
 
     /// Step 2: encodes `MSA_INFO` (0x002D) request.
     pub fn build_msa_info(&mut self, out: &mut [u8]) -> Result<usize, Error> {
+        if self.stage != Stage::WaitMsaInfo || self.pending_txn != 0 { return Err(Error::InvalidState); }
         let txn = self.txns.next();
         let mut w = TlvWriter::new(out, MsgType::Request, txn, MSG_MSA_INFO)?;
         w.u64(0x01, self.msa_base)?;
@@ -187,6 +203,7 @@ impl WlfwClient {
 
     /// Step 3: encodes `MSA_READY` (0x002E) request.
     pub fn build_msa_ready(&mut self, out: &mut [u8]) -> Result<usize, Error> {
+        if self.stage != Stage::WaitMsaReady || self.pending_txn != 0 { return Err(Error::InvalidState); }
         let txn = self.txns.next();
         let w = TlvWriter::new(out, MsgType::Request, txn, MSG_MSA_READY)?;
         let len = w.finish()?;
@@ -197,6 +214,7 @@ impl WlfwClient {
 
     /// Step 4: encodes `CAP` (0x0024) request.
     pub fn build_cap(&mut self, out: &mut [u8]) -> Result<usize, Error> {
+        if self.stage != Stage::WaitCap || self.pending_txn != 0 { return Err(Error::InvalidState); }
         let txn = self.txns.next();
         let w = TlvWriter::new(out, MsgType::Request, txn, MSG_CAP)?;
         let len = w.finish()?;
@@ -207,9 +225,10 @@ impl WlfwClient {
 
     /// Step 5: encodes the next `BDF_DOWNLOAD` (0x0025) segment (at most `MAX_BDF_CHUNK` bytes) from `bdf`.
     pub fn build_bdf_segment(&mut self, bdf: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+        if self.pending_txn != 0 || bdf.is_empty() || bdf.len() > u32::MAX as usize { return Err(Error::InvalidState); }
         let (offset, seg_id) = match self.stage {
             Stage::NeedBdf => (0usize, 0u32),
-            Stage::WaitBdfSegment { next_offset, seg_id, .. } => (next_offset, seg_id),
+            Stage::WaitBdfSegment { next_offset, seg_id, total_size } if total_size == bdf.len() && next_offset < total_size => (next_offset, seg_id),
             _ => return Err(Error::InvalidState),
         };
         let remain = bdf.len().saturating_sub(offset);
@@ -238,6 +257,87 @@ impl WlfwClient {
         Ok(len)
     }
 
+    pub fn build_cal_report(&mut self, out: &mut [u8]) -> Result<usize, Error> {
+        if self.stage != Stage::NeedCalReport { return Err(Error::InvalidState); }
+        let txn = self.txns.next();
+        let mut w = TlvWriter::new(out, MsgType::Request, txn, MSG_CAL_REPORT)?;
+        w.u8(0x01, 0)?; // No saved calibration IDs on the JR510.
+        let len = w.finish()?;
+        self.pending_txn = txn;
+        self.stage = Stage::WaitCalReport;
+        Ok(len)
+    }
+
+    fn check_result(r: &TlvReader<'_>, mid: u16) -> Result<(), Error> {
+        let mut results = r.iter().filter(|(tag, _)| *tag == qmi::TLV_RESULT);
+        let (_, raw) = results.next().ok_or(Error::MissingResult)?;
+        if raw.len() != 4 || results.next().is_some() {
+            return Err(qmi::Error::MalformedTlv.into());
+        }
+        let res = QmiResult::decode(raw)?;
+        if !res.is_ok() {
+            return Err(Error::QmiFailure(mid, res.error));
+        }
+        Ok(())
+    }
+
+    /// DMS has a separate QRTR endpoint and a single transaction per modem boot.
+    pub fn needs_dms(&self) -> bool {
+        self.stage == Stage::WaitFwReady && self.fw_ready_seen && self.pending_txn == 0
+    }
+
+    pub fn build_dms_request(&mut self, out: &mut [u8]) -> Result<usize, Error> {
+        if !self.needs_dms() { return Err(Error::InvalidState); }
+        let mut w = TlvWriter::new(out, MsgType::Request, 1, MSG_DMS_GET_MAC)?;
+        w.u32(1, 0)?; // WLAN only.
+        let n = w.finish()?;
+        self.stage = Stage::WaitDms;
+        Ok(n)
+    }
+
+    pub fn on_dms_rx(&mut self, msg: &[u8]) -> Result<(), Error> {
+        if self.stage != Stage::WaitDms { return self.fail(Error::InvalidState); }
+        match Self::parse_dms_mac(msg) {
+            Ok(addr) => {
+                self.mac = Some(addr);
+                self.stage = Stage::NeedMac;
+                Ok(())
+            }
+            Err(e) => self.fail(e),
+        }
+    }
+
+    fn parse_dms_mac(msg: &[u8]) -> Result<[u8; 6], Error> {
+        let (h, r) = TlvReader::parse(msg)?;
+        if h.msg_type != MsgType::Response || h.msg_id != MSG_DMS_GET_MAC ||
+            h.txn_id != 1 || qmi::HEADER_SIZE + h.len as usize != msg.len() {
+            return Err(Error::UnexpectedMsg(h.msg_id));
+        }
+        Self::check_result(&r, h.msg_id)?;
+        let mut addresses = r.iter().filter(|(tag, _)| *tag == 0x10);
+        let (_, raw) = addresses.next().ok_or(Error::InvalidAddress)?;
+        if raw.len() != 7 || raw[0] != 6 || raw[1] & 1 != 0 || raw[1..] == [0; 6] ||
+            addresses.next().is_some() {
+            return Err(Error::InvalidAddress);
+        }
+        raw[1..].try_into().map_err(|_| Error::InvalidAddress)
+    }
+
+    fn build_mac_request(&mut self, out: &mut [u8]) -> Result<usize, Error> {
+        let mac = self.mac.ok_or(Error::InvalidAddress)?;
+        let txn = self.txns.next();
+        let mut w = TlvWriter::new(out, MsgType::Request, txn, MSG_MAC_ADDR)?;
+        w.bytes(0x10, &mac)?;
+        let n = w.finish()?;
+        self.pending_txn = txn;
+        self.stage = Stage::WaitMac;
+        Ok(n)
+    }
+
+    pub fn mission_address(&self) -> Option<[u8; 6]> {
+        if self.stage == Stage::MissionReady { self.mac } else { None }
+    }
+
     /// Step 7: encodes `WLAN_CFG` (0x0023) with copy-engine pipes and service mappings.
     pub fn build_wlan_cfg(
         &mut self,
@@ -246,9 +346,10 @@ impl WlfwClient {
         svc_map: &[SvcPipeMap],
         out: &mut [u8],
     ) -> Result<usize, Error> {
-        if self.stage != Stage::WaitFwReady || !self.fw_ready_seen { return Err(Error::InvalidState); }
+        if self.stage != Stage::NeedCfg || !self.fw_ready_seen || self.pending_txn != 0 { return Err(Error::InvalidState); }
         let txn = self.txns.next();
         let mut w = TlvWriter::new(out, MsgType::Request, txn, MSG_WLAN_CFG)?;
+        if host_version.len() > 16 || pipes.len() > 12 || svc_map.len() > 24 { return Err(Error::InvalidState); }
         w.str(0x10, host_version)?;
         w.write_tlv(0x11, |sub| {
             sub.u8(pipes.len() as u8)?;
@@ -270,6 +371,15 @@ impl WlfwClient {
             }
             Ok(())
         })?;
+        w.write_tlv(0x13, |sub| {
+            let shadow = crate::ce::WCN3990_SHADOW;
+            sub.u8(shadow.len() as u8)?;
+            for &(pipe, offset) in shadow {
+                sub.u16(pipe)?;
+                sub.u16(offset)?;
+            }
+            Ok(())
+        })?;
         let len = w.finish()?;
         self.pending_txn = txn;
         self.stage = Stage::WaitWlanCfg;
@@ -278,6 +388,7 @@ impl WlfwClient {
 
     /// Step 8: encodes `WLAN_MODE` (0x0022) (e.g. `MODE_MISSION = 0`).
     pub fn build_wlan_mode(&mut self, mode: u32, out: &mut [u8]) -> Result<usize, Error> {
+        if self.stage != Stage::WaitWlanMode || self.pending_txn != 0 { return Err(Error::InvalidState); }
         let txn = self.txns.next();
         let mut w = TlvWriter::new(out, MsgType::Request, txn, MSG_WLAN_MODE)?;
         w.u32(0x01, mode)?;
@@ -288,16 +399,48 @@ impl WlfwClient {
         Ok(len)
     }
 
+    /// Only a matching response can release the next request.
+    pub fn next_request(&mut self, bdf: &[u8], out: &mut [u8]) -> Result<Option<usize>, Error> {
+        if self.pending_txn != 0 { return Ok(None); }
+        let n = match self.stage {
+            Stage::Init => self.build_ind_register(out)?,
+            Stage::WaitMsaInfo => self.build_msa_info(out)?,
+            Stage::WaitMsaReady => self.build_msa_ready(out)?,
+            Stage::WaitCap => self.build_cap(out)?,
+            Stage::NeedBdf | Stage::WaitBdfSegment { .. } => self.build_bdf_segment(bdf, out)?,
+            Stage::NeedCalReport => self.build_cal_report(out)?,
+            Stage::NeedMac => self.build_mac_request(out)?,
+            Stage::NeedCfg => self.build_wlan_cfg(
+                "MIND-WCN3990", crate::ce::WCN3990_PIPES, crate::ce::WCN3990_SVC_MAP, out)?,
+            Stage::WaitWlanMode => self.build_wlan_mode(MODE_MISSION, out)?,
+            _ => return Ok(None),
+        };
+        Ok(Some(n))
+    }
+
     /// Processes an incoming QMI message (Response or Indication) from WLFW (`0x45`).
     /// Advances `self.stage`; on error sets `self.stage = Stage::Failed(err)` and returns `Err(err)`.
     pub fn on_rx(&mut self, msg: &[u8]) -> Result<Stage, Error> {
+        if let Stage::Failed(err) = self.stage { return Err(err); }
+        let result = self.receive(msg);
+        if let Err(err) = result { self.stage = Stage::Failed(err); }
+        result
+    }
+
+    fn receive(&mut self, msg: &[u8]) -> Result<Stage, Error> {
         let (hdr, r) = TlvReader::parse(msg)?;
+        if qmi::HEADER_SIZE + hdr.len as usize != msg.len() {
+            return Err(qmi::Error::MalformedTlv.into());
+        }
         if hdr.msg_type == MsgType::Indication {
+            if hdr.msg_id == MSG_FW_READY_IND && hdr.len != 0 {
+                return Err(qmi::Error::MalformedTlv.into());
+            }
             match hdr.msg_id {
-                MSG_FW_READY_IND => { self.fw_ready_seen = true; }
+                MSG_FW_READY_IND if matches!(self.stage, Stage::WaitCalReport | Stage::WaitFwReady) => self.fw_ready_seen = true,
                 MSG_MSA_READY_IND => { self.msa_ready_ind_seen = true; }
                 MSG_FW_INIT_DONE_IND => { self.fw_init_done_seen = true; }
-                MSG_PIN_CONNECT_RESULT_IND => {}
+                MSG_PIN_CONNECT_RESULT_IND => self.pin_connect_result_seen = true,
                 _ => {}
             }
             return Ok(self.stage);
@@ -305,17 +448,11 @@ impl WlfwClient {
         if hdr.msg_type != MsgType::Response {
             return self.fail(Error::UnexpectedMsg(hdr.msg_id));
         }
-        if hdr.txn_id != self.pending_txn {
+        if self.pending_txn == 0 || hdr.txn_id != self.pending_txn {
             return self.fail(Error::TxnMismatch { expected: self.pending_txn, got: hdr.txn_id });
         }
-        let res = match r.find_result() {
-            Some(v) => v,
-            None => return self.fail(Error::MissingResult),
-        };
-        if !res.is_ok() {
-            return self.fail(Error::QmiFailure(hdr.msg_id, res.error));
-        }
-
+        Self::check_result(&r, hdr.msg_id)?;
+        self.pending_txn = 0;
         match (self.stage, hdr.msg_id) {
             (Stage::WaitIndRegister, MSG_IND_REGISTER) => {
                 // Caller immediately issues MSA_INFO next.
@@ -334,9 +471,11 @@ impl WlfwClient {
             }
             (Stage::WaitBdfSegment { next_offset, total_size, .. }, MSG_BDF_DOWNLOAD) => {
                 if next_offset >= total_size {
-                    self.stage = Stage::WaitFwReady;
+                    self.stage = Stage::NeedCalReport;
                 }
             }
+            (Stage::WaitCalReport, MSG_CAL_REPORT) => self.stage = Stage::WaitFwReady,
+            (Stage::WaitMac, MSG_MAC_ADDR) => self.stage = Stage::NeedCfg,
             (Stage::WaitWlanCfg, MSG_WLAN_CFG) => {
                 self.stage = Stage::WaitWlanMode;
             }
@@ -352,22 +491,23 @@ impl WlfwClient {
         self.msa_regions = [None; MAX_MSA_REGIONS];
         self.msa_region_count = 0;
         // WCN3990 returns mem_region_info in mandatory TLV 0x03 (verified live in mob41-w5l-wlfw).
-        let Some(raw) = r.find(0x03).or_else(|| r.find(0x10)) else { return Ok(()) };
+        let raw = r.find(0x03).ok_or(qmi::Error::MalformedTlv)?;
         let mut sub = SubReader::new(raw);
         let count = sub.u8()? as usize;
-        let msa_end = self.msa_base.saturating_add(self.msa_size as u64);
+        if !(1..=MAX_MSA_REGIONS).contains(&count) || raw.len() != 1 + 13 * count {
+            return Err(qmi::Error::MalformedTlv.into());
+        }
+        let msa_end = self.msa_base.checked_add(self.msa_size as u64).ok_or(Error::InvalidState)?;
         for i in 0..count {
             let addr = sub.u64()?;
             let size = sub.u32()?;
             let secure_flag = sub.u8()?;
             let end = addr.checked_add(size as u64).ok_or(Error::MsaOutOfBounds { addr, size })?;
-            if addr < self.msa_base || end > msa_end {
+            if size == 0 || addr < self.msa_base || end > msa_end || secure_flag > 1 {
                 return self.fail(Error::MsaOutOfBounds { addr, size });
             }
-            if i < MAX_MSA_REGIONS {
-                self.msa_regions[i] = Some(MsaRegion { addr, size, secure_flag });
-                self.msa_region_count = i + 1;
-            }
+            self.msa_regions[i] = Some(MsaRegion { addr, size, secure_flag });
+            self.msa_region_count = i + 1;
         }
         Ok(())
     }

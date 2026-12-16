@@ -5,7 +5,7 @@
 
 pub const HEADER_SIZE: usize = 8;
 pub const EP_CTRL: u8 = 0;
-pub const MAX_ENDPOINTS: usize = 8;
+pub const MAX_ENDPOINTS: usize = 9;
 
 pub const FLAG_NEED_CREDIT_UPDATE: u8 = 1 << 0;
 pub const FLAG_HAS_TRAILER: u8 = 1 << 1;
@@ -15,7 +15,9 @@ pub const MSG_CONNECT_SERVICE_ID: u16 = 2;
 pub const MSG_CONNECT_SERVICE_RESP_ID: u16 = 3;
 pub const MSG_SETUP_COMPLETE_ID: u16 = 4;
 pub const MSG_SETUP_COMPLETE_EX_ID: u16 = 5;
-pub const MSG_READY_EX_ID: u16 = 6;
+const DISABLE_CREDIT_FLOW: u16 = 1 << 3;
+// WCN3990 starts with one WMI credit regardless of READY's advertised count.
+const WMI_CREDITS: u16 = 1;
 
 pub const SVC_HTC_CTRL: u16 = 0x0001;
 pub const SVC_WMI_CONTROL: u16 = 0x0100;
@@ -52,7 +54,7 @@ impl FrameHeader {
     }
 }
 
-/// Target readiness info from `MSG_READY_ID` / `MSG_READY_EX_ID`.
+/// Both READY formats start with the same fields and message ID.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReadyInfo {
     pub credit_count: u16,
@@ -68,6 +70,7 @@ pub enum Event<'a> {
     ServiceRefused { service_id: u16, status: u8 },
     Data { endpoint_id: u8, payload: &'a [u8] },
     ControlIgnored(u16),
+    TrailerOnly,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +78,8 @@ pub enum Error {
     BufferTooSmall,
     Truncated,
     BadTrailer,
+    BadControl,
+    TooLarge,
     UnknownEndpoint,
     NoCredits,
 }
@@ -95,14 +100,15 @@ impl EndpointState {
 pub struct Htc {
     pub ready: Option<ReadyInfo>,
     pub setup_complete: bool,
+    pending: Option<u16>,
     endpoints: [EndpointState; MAX_ENDPOINTS],
 }
 
 impl Htc {
     pub const fn new() -> Self {
         let mut endpoints = [EndpointState::EMPTY; MAX_ENDPOINTS];
-        endpoints[0] = EndpointState { connected: true, service_id: SVC_HTC_CTRL, max_msg_size: 256, tx_credits: 2 };
-        Self { ready: None, setup_complete: false, endpoints }
+        endpoints[0] = EndpointState { connected: true, service_id: SVC_HTC_CTRL, max_msg_size: 256, tx_credits: 0 };
+        Self { ready: None, setup_complete: false, pending: None, endpoints }
     }
 
     pub fn endpoint_for(&self, service_id: u16) -> Option<u8> {
@@ -114,7 +120,15 @@ impl Htc {
     }
 
     /// Encodes `MSG_CONNECT_SERVICE_ID` on `EP_CTRL` requesting a connection to `service_id`.
-    pub fn build_connect_service(&self, service_id: u16, conn_flags: u16, out: &mut [u8]) -> Result<usize, Error> {
+    pub fn build_connect_service(&mut self, service_id: u16, out: &mut [u8]) -> Result<usize, Error> {
+        if self.ready.is_none() || self.pending.is_some() || self.endpoint_for(service_id).is_some() {
+            return Err(Error::BadControl);
+        }
+        let conn_flags = match service_id {
+            SVC_WMI_CONTROL => WMI_CREDITS << 8,
+            SVC_HTT_DATA => DISABLE_CREDIT_FLOW,
+            _ => return Err(Error::BadControl),
+        };
         let payload_len = 8usize;
         if out.len() < HEADER_SIZE + payload_len { return Err(Error::BufferTooSmall); }
         FrameHeader { endpoint_id: EP_CTRL, flags: 0, payload_len: payload_len as u16, control: [0; 4] }.encode(&mut out[..8]);
@@ -123,6 +137,7 @@ impl Htc {
         out[12..14].copy_from_slice(&conn_flags.to_le_bytes());
         out[14] = 0; // meta_len
         out[15] = 0; // reserved
+        self.pending = Some(service_id);
         Ok(HEADER_SIZE + payload_len)
     }
 
@@ -140,15 +155,19 @@ impl Htc {
         Ok(HEADER_SIZE + payload_len)
     }
 
-    /// Wraps an upper-layer payload (WMI or HTT) in an HTC frame, consuming 1 TX credit (when `consume_credit` is true).
-    pub fn wrap_tx(&mut self, endpoint_id: u8, payload: &[u8], consume_credit: bool, out: &mut [u8]) -> Result<usize, Error> {
+    /// Only WMI uses flow control. The credit cost includes the HTC header.
+    pub fn wrap_tx(&mut self, endpoint_id: u8, payload: &[u8], out: &mut [u8]) -> Result<usize, Error> {
         let ep = self.endpoints.get_mut(endpoint_id as usize).filter(|e| e.connected).ok_or(Error::UnknownEndpoint)?;
+        if payload.len() > ep.max_msg_size as usize { return Err(Error::TooLarge); }
         if out.len() < HEADER_SIZE + payload.len() { return Err(Error::BufferTooSmall); }
-        if consume_credit {
-            if ep.tx_credits == 0 { return Err(Error::NoCredits); }
-            ep.tx_credits -= 1;
+        let mut flags = 0;
+        if ep.service_id == SVC_WMI_CONTROL {
+            let size = self.ready.ok_or(Error::BadControl)?.credit_size as usize;
+            let cost = (HEADER_SIZE + payload.len()).div_ceil(size);
+            if cost > ep.tx_credits as usize { return Err(Error::NoCredits); }
+            ep.tx_credits -= cost as u16;
+            flags = FLAG_NEED_CREDIT_UPDATE;
         }
-        let flags = if consume_credit && ep.tx_credits <= 1 { FLAG_NEED_CREDIT_UPDATE } else { 0 };
         FrameHeader { endpoint_id, flags, payload_len: payload.len() as u16, control: [0; 4] }.encode(&mut out[..8]);
         out[HEADER_SIZE..HEADER_SIZE + payload.len()].copy_from_slice(payload);
         Ok(HEADER_SIZE + payload.len())
@@ -160,12 +179,16 @@ impl Htc {
         let total = HEADER_SIZE + hdr.payload_len as usize;
         if total > frame.len() { return Err(Error::Truncated); }
 
+        if !self.endpoints.get(hdr.endpoint_id as usize).is_some_and(|ep| ep.connected) {
+            return Err(Error::UnknownEndpoint);
+        }
         let mut payload_end = total;
         if hdr.flags & FLAG_HAS_TRAILER != 0 {
             let trailer_len = hdr.control[0] as usize;
-            if trailer_len > hdr.payload_len as usize { return Err(Error::BadTrailer); }
+            if trailer_len < 4 || trailer_len > hdr.payload_len as usize { return Err(Error::BadTrailer); }
             payload_end = total - trailer_len;
             self.parse_trailer(&frame[payload_end..total])?;
+            if payload_end == HEADER_SIZE { return Ok(Event::TrailerOnly); }
         }
 
         let payload = &frame[HEADER_SIZE..payload_end];
@@ -175,66 +198,62 @@ impl Htc {
         if payload.len() < 2 { return Err(Error::Truncated); }
         let msg_id = u16::from_le_bytes([payload[0], payload[1]]);
         match msg_id {
-            MSG_READY_ID | MSG_READY_EX_ID => {
+            MSG_READY_ID => {
                 if payload.len() < 8 { return Err(Error::Truncated); }
                 let info = ReadyInfo {
                     credit_count: u16::from_le_bytes([payload[2], payload[3]]),
                     credit_size: u16::from_le_bytes([payload[4], payload[5]]),
                     max_endpoints: payload[6],
                 };
+                if info.credit_size == 0 || self.ready.is_some() { return Err(Error::BadControl); }
                 self.ready = Some(info);
                 Ok(Event::Ready(info))
             }
             MSG_CONNECT_SERVICE_RESP_ID => {
-                if payload.len() < 10 { return Err(Error::Truncated); }
+                if payload.len() < 8 { return Err(Error::Truncated); }
                 let service_id = u16::from_le_bytes([payload[2], payload[3]]);
+                if self.pending != Some(service_id) { return Err(Error::BadControl); }
                 let status = payload[4];
                 let ep_id = payload[5];
                 let max_msg_size = u16::from_le_bytes([payload[6], payload[7]]);
                 if status != CONN_STATUS_SUCCESS {
+                    self.pending = None;
                     return Ok(Event::ServiceRefused { service_id, status });
                 }
-                if (ep_id as usize) < MAX_ENDPOINTS {
-                    let init_credits = if service_id == SVC_WMI_CONTROL {
-                        self.ready.map_or(2, |r| r.credit_count.min(4))
-                    } else {
-                        self.ready.map_or(0, |r| r.credit_count)
-                    };
-                    self.endpoints[ep_id as usize] = EndpointState {
-                        connected: true,
-                        service_id,
-                        max_msg_size,
-                        tx_credits: init_credits,
-                    };
+                let ep = self.endpoints.get_mut(ep_id as usize).ok_or(Error::UnknownEndpoint)?;
+                if ep.connected || ep_id >= self.ready.ok_or(Error::BadControl)?.max_endpoints || max_msg_size == 0 {
+                    return Err(Error::BadControl);
                 }
+                *ep = EndpointState {
+                    connected: true,
+                    service_id,
+                    max_msg_size,
+                    tx_credits: if service_id == SVC_WMI_CONTROL { WMI_CREDITS } else { 0 },
+                };
+                self.pending = None;
                 Ok(Event::ServiceConnected { service_id, endpoint_id: ep_id, max_msg_size })
             }
             other => Ok(Event::ControlIgnored(other)),
         }
     }
 
-    fn parse_trailer(&mut self, trailer: &[u8]) -> Result<(), Error> {
-        let mut at = 0;
-        while at < trailer.len() {
-            if at + 2 > trailer.len() { return Err(Error::BadTrailer); }
-            let rec_id = trailer[at];
-            let rec_len = trailer[at + 1] as usize;
-            let body_start = at + 2;
-            let body_end = body_start + rec_len;
-            if body_end > trailer.len() { return Err(Error::BadTrailer); }
-            if rec_id == TRAILER_CREDIT_REPORT {
-                let mut i = body_start;
-                while i + 2 <= body_end {
-                    let ep = trailer[i] as usize;
-                    let delta = trailer[i + 1] as u16;
-                    if ep < MAX_ENDPOINTS {
-                        self.endpoints[ep].tx_credits = self.endpoints[ep].tx_credits.saturating_add(delta);
-                    }
-                    i += 2;
+    fn parse_trailer(&mut self, mut trailer: &[u8]) -> Result<(), Error> {
+        // Validate every record before committing any returned credit.
+        let mut endpoints = self.endpoints;
+        while !trailer.is_empty() {
+            let header = trailer.get(..4).ok_or(Error::BadTrailer)?;
+            let end = 4 + header[1] as usize;
+            let body = trailer.get(4..end).ok_or(Error::BadTrailer)?;
+            if header[0] == TRAILER_CREDIT_REPORT {
+                if body.is_empty() || body.len() % 4 != 0 { return Err(Error::BadTrailer); }
+                for report in body.chunks_exact(4) {
+                    let ep = endpoints.get_mut(report[0] as usize).filter(|ep| ep.connected).ok_or(Error::BadTrailer)?;
+                    ep.tx_credits = ep.tx_credits.checked_add(report[1] as u16).ok_or(Error::BadTrailer)?;
                 }
             }
-            at = body_end;
+            trailer = &trailer[end..];
         }
+        self.endpoints = endpoints;
         Ok(())
     }
 }

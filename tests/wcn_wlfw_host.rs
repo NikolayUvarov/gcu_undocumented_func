@@ -97,12 +97,26 @@ impl ModelWlfw {
                 let chunk = data.bytes(seg_len).unwrap();
                 self.received_bdf.extend_from_slice(chunk);
             }
+            0x0026 => {
+                assert_eq!(&req[7..], &[1, 1, 0, 0]);
+            }
+            wlfw::MSG_MAC_ADDR => {
+                assert_eq!(&req[7..], &[0x10, 6, 0, 2, 17, 34, 51, 68, 85]);
+            }
             MSG_WLAN_CFG => {
                 assert_eq!(r.find_str(0x10), Some("MIND-WCN3990"));
                 let pipes = SubReader::new(r.find(0x11).unwrap()).u8().unwrap();
                 let svcs = SubReader::new(r.find(0x12).unwrap()).u8().unwrap();
                 assert_eq!(pipes as usize, ce::WCN3990_PIPES.len());
                 assert_eq!(svcs as usize, ce::WCN3990_SVC_MAP.len());
+                let raw = r.find(0x13).unwrap();
+                assert_eq!(raw.len(), 49);
+                let mut shadow = SubReader::new(raw);
+                assert_eq!(shadow.u8(), Ok(12));
+                for (slot, pipe) in [0, 3, 4, 5, 7, 1, 2, 7, 8, 9, 10, 11].into_iter().enumerate() {
+                    assert_eq!(shadow.u16(), Ok(pipe));
+                    assert_eq!(shadow.u16(), Ok(if slot < 5 { 0x3c } else { 0x40 }));
+                }
                 self.saw_wlan_cfg = true;
             }
             MSG_WLAN_MODE => {
@@ -157,15 +171,25 @@ fn wlfw_full_bringup_sequence_with_26k_bdf() {
         let n = client.build_bdf_segment(&bdf, &mut req).unwrap();
         segs += 1;
         let r = srv.handle(&req[..n], &mut resp);
-        if client.on_rx(&resp[..r]).unwrap() == Stage::WaitFwReady { break; }
+        if client.on_rx(&resp[..r]).unwrap() == Stage::NeedCalReport { break; }
     }
     assert_eq!(segs, 5);
     assert_eq!(srv.received_bdf, bdf);
 
-    // 6. FW_READY indication arrives.
+    // JR510 has no saved calibration IDs. FW_READY follows the acknowledgement.
+    let n = client.build_cal_report(&mut req).unwrap();
+    assert_eq!(&req[..n], &[0, 10, 0, 0x26, 0, 4, 0, 1, 1, 0, 0]);
+    let r = srv.handle(&req[..n], &mut resp);
+    assert_eq!(client.on_rx(&resp[..r]).unwrap(), Stage::WaitFwReady);
+    assert_eq!(client.next_request(&bdf, &mut req), Ok(None));
     let ind_len = TlvWriter::new(&mut resp, MsgType::Indication, 0, MSG_FW_READY_IND).unwrap().finish().unwrap();
     assert_eq!(client.on_rx(&resp[..ind_len]).unwrap(), Stage::WaitFwReady);
     assert!(client.fw_ready_seen);
+
+    query_mac(&mut client);
+    let n = client.next_request(&bdf, &mut req).unwrap().unwrap();
+    let r = srv.handle(&req[..n], &mut resp);
+    assert_eq!(client.on_rx(&resp[..r]).unwrap(), Stage::NeedCfg);
 
     // 7. WLAN_CFG
     let n = client.build_wlan_cfg("MIND-WCN3990", ce::WCN3990_PIPES, ce::WCN3990_SVC_MAP, &mut req).unwrap();
@@ -207,4 +231,158 @@ fn wlfw_refuses_msa_escape_and_qmi_errors() {
     // Default board_id 0xFF selects bdwlan.bin.
     let mut fname = [0u8; 16];
     assert_eq!(wlfw::Capabilities::ZERO.bdf_filename(&mut fname), "bdwlan.bin");
+}
+
+#[test]
+fn indications_do_not_replace_a_pending_transaction() {
+    let mut client = WlfwClient::new(0x8870_0000, 0x20_0000);
+    let mut srv = ModelWlfw::jr510();
+    let mut req = [0u8; 6400];
+    let mut resp = [0u8; 512];
+    let bdf = vec![0x5a; 26_328];
+    for (i, mid) in [0x20, 0x2d, 0x2e, 0x24, 0x25, 0x25, 0x25, 0x25, 0x25, 0x26, 0x33, 0x23, 0x22].into_iter().enumerate() {
+        if mid == 0x33 { query_mac(&mut client); }
+        let n = client.next_request(&bdf, &mut req).unwrap().unwrap();
+        let (hdr, _) = TlvReader::parse(&req[..n]).unwrap();
+        assert_eq!((hdr.msg_id, hdr.txn_id), (mid, i as u16 + 1));
+        let before = client.stage;
+        let r = srv.handle(&req[..n], &mut resp);
+        if mid == 0x2d {
+            client.on_rx(&[4, 1, 0, 0x2b, 0, 0, 0]).unwrap();
+            assert!(client.msa_ready_ind_seen);
+        }
+        if mid == 0x26 {
+            client.on_rx(&[4, 2, 0, 0x2c, 0, 14, 0, 16, 4, 0, 0, 0, 0, 0, 18, 4, 0, 43, 130, 0, 0]).unwrap();
+            assert!(client.pin_connect_result_seen);
+            client.on_rx(&[4, 3, 0, 0x21, 0, 0, 0]).unwrap();
+            assert!(client.fw_ready_seen);
+        }
+        client.on_rx(&[4, 5, 0, 0x38, 0, 0, 0]).unwrap();
+        assert_eq!(client.stage, before);
+        assert_eq!(client.next_request(&bdf, &mut req), Ok(None));
+        client.on_rx(&resp[..r]).unwrap();
+    }
+    assert_eq!(client.stage, Stage::MissionReady);
+    assert_eq!(client.mission_address(), Some([2, 17, 34, 51, 68, 85]));
+    assert_eq!(srv.received_bdf, bdf);
+    assert_eq!(client.next_request(&bdf, &mut req), Ok(None));
+}
+
+#[test]
+fn failed_report_or_unmatched_response_never_starts_mission_mode() {
+    let mut client = WlfwClient::new(0x8870_0000, 0x20_0000);
+    let mut buf = [0u8; 128];
+    assert_eq!(client.build_wlan_mode(MODE_MISSION, &mut buf), Err(Error::InvalidState));
+    client.stage = Stage::NeedCalReport;
+    client.on_rx(&[4, 1, 0, 0x21, 0, 0, 0]).unwrap();
+    assert!(!client.fw_ready_seen);
+    client.build_cal_report(&mut buf).unwrap();
+    let n = encode_result_resp(1, 0x26, QmiResult::failure(ERR_INVALID_ARG), &mut buf).unwrap();
+    assert_eq!(client.on_rx(&buf[..n]), Err(Error::QmiFailure(0x26, ERR_INVALID_ARG)));
+    assert_eq!(client.next_request(&[], &mut buf), Ok(None));
+    let mut client = WlfwClient::new(0x8870_0000, 0x20_0000);
+    client.build_ind_register(&mut buf).unwrap();
+    let n = encode_result_resp(2, 0x20, QmiResult::SUCCESS, &mut buf).unwrap();
+    assert_eq!(client.on_rx(&buf[..n]), Err(Error::TxnMismatch { expected: 1, got: 2 }));
+    assert_eq!(client.next_request(&[], &mut buf), Ok(None));
+}
+
+#[test]
+fn missing_msa_map_and_changed_bdf_length_stop_before_the_next_segment() {
+    let mut client = WlfwClient::new(0x8870_0000, 0x20_0000);
+    let mut buf = [0u8; 6400];
+    client.stage = Stage::WaitMsaInfo;
+    client.build_msa_info(&mut buf).unwrap();
+    let n = encode_result_resp(1, 0x2d, QmiResult::SUCCESS, &mut buf).unwrap();
+    assert!(matches!(client.on_rx(&buf[..n]), Err(Error::Qmi(qmi::Error::MalformedTlv))));
+    assert!(matches!(client.stage, Stage::Failed(_)));
+    let mut client = WlfwClient::new(0x8870_0000, 0x20_0000);
+    client.stage = Stage::NeedBdf;
+    assert_eq!(client.build_bdf_segment(&[], &mut buf), Err(Error::InvalidState));
+    client.build_bdf_segment(&[0; 6145], &mut buf).unwrap();
+    let n = encode_result_resp(1, 0x25, QmiResult::SUCCESS, &mut buf).unwrap();
+    client.on_rx(&buf[..n]).unwrap();
+    assert_eq!(client.build_bdf_segment(&[0; 12], &mut buf), Err(Error::InvalidState));
+}
+
+#[test]
+fn malformed_or_duplicate_success_cannot_advance_wlfw() {
+    for body in [&[2,4,0,0,0,0,0,2,4,0,1,0,1,0][..], &[2,5,0,0,0,0,0,0], &[2,4,0,0,0,0,0,0]] {
+        let mut c = WlfwClient::new(0x8870_0000, 0x20_0000);
+        c.build_ind_register(&mut [0; 64]).unwrap();
+        let mut pkt = vec![2,1,0,0x20,0,if body.len() == 8 && body[1] == 4 { 7 } else { body.len() as u8 },0];
+        pkt.extend_from_slice(body);
+        assert!(matches!(c.on_rx(&pkt), Err(Error::Qmi(qmi::Error::MalformedTlv))));
+        assert!(matches!(c.stage, Stage::Failed(_)));
+    }
+}
+
+fn query_mac(client: &mut WlfwClient) {
+    let mut req = [0; 16];
+    let n = client.build_dms_request(&mut req).unwrap();
+    assert_eq!(&req[..n], &[0, 1, 0, 0x5c, 0, 7, 0, 1, 4, 0, 0, 0, 0, 0]);
+    assert_eq!(client.next_request(&[], &mut req), Ok(None));
+    assert_eq!(client.build_dms_request(&mut req), Err(Error::InvalidState));
+    client.on_dms_rx(&VALID_DMS).unwrap();
+    assert_eq!(client.stage, Stage::NeedMac);
+    assert_eq!(client.mission_address(), None);
+}
+
+const VALID_DMS: [u8; 24] = [
+    2, 1, 0, 0x5c, 0, 17, 0, 2, 4, 0, 0, 0, 0, 0, 0x10, 7, 0, 6, 2, 17, 34, 51, 68, 85,
+];
+
+fn waiting_for_dms() -> WlfwClient {
+    let mut client = WlfwClient::new(0x8870_0000, 0x20_0000);
+    assert!(client.build_dms_request(&mut [0; 16]).is_err());
+    client.stage = Stage::WaitFwReady;
+    client.fw_ready_seen = true;
+    assert_eq!(client.next_request(&[], &mut [0; 640]), Ok(None));
+    client.build_dms_request(&mut [0; 16]).unwrap();
+    client
+}
+
+#[test]
+fn dms_rejects_wrong_service_duplicate_truncated_and_invalid_identity() {
+    assert!(waiting_for_dms().on_rx(&VALID_DMS).is_err());
+    let mut bad = Vec::new();
+    for len in 0..VALID_DMS.len() { bad.push(VALID_DMS[..len].to_vec()); }
+    for offset in 0..19 {
+        let mut msg = VALID_DMS.to_vec();
+        msg[offset] ^= 1;
+        bad.push(msg);
+    }
+    for extra in [&VALID_DMS[14..], &VALID_DMS[7..14]] {
+        let mut msg = VALID_DMS.to_vec();
+        msg.extend_from_slice(extra);
+        msg[5] += extra.len() as u8;
+        bad.push(msg);
+    }
+    let mut zero = VALID_DMS.to_vec();
+    zero[18..].fill(0);
+    bad.push(zero);
+    for msg in bad {
+        let mut client = waiting_for_dms();
+        assert!(client.on_dms_rx(&msg).is_err());
+        assert!(matches!(client.stage, Stage::Failed(_)));
+        assert_eq!(client.mission_address(), None);
+        assert_eq!(client.next_request(&[], &mut [0; 640]), Ok(None));
+    }
+}
+
+#[test]
+fn dms_address_needs_an_acknowledged_wlfw_mac_command() {
+    for refused in [true, false] {
+        let mut client = waiting_for_dms();
+        client.on_dms_rx(&VALID_DMS).unwrap();
+        let mut req = [0; 640];
+        let n = client.next_request(&[], &mut req).unwrap().unwrap();
+        assert_eq!(&req[..n], &[0, 1, 0, 0x33, 0, 9, 0, 16, 6, 0, 2, 17, 34, 51, 68, 85]);
+        assert_eq!(client.next_request(&[], &mut req), Ok(None));
+        let (mid, result) = if refused { (0x33, QmiResult::failure(1)) } else { (0x23, QmiResult::SUCCESS) };
+        let n = encode_result_resp(1, mid, result, &mut req).unwrap();
+        assert!(client.on_rx(&req[..n]).is_err());
+        assert_eq!(client.mission_address(), None);
+        assert_eq!(client.next_request(&[], &mut req), Ok(None));
+    }
 }
