@@ -188,3 +188,23 @@ Please make `glyph_cell` blend by coverage when the cell is not a whole multiple
 - the weights for a cell size can be worked out once, as one table of columns and one of rows.
 
 A whole multiple (8 × 16, 16 × 32, …) stays an exact copy, and `background: None` keeps drawing only lit pixels (those more than half covered). APP checks it in `wm` at 150 % in QEMU and on the phone through MOB.
+
+## Leases of a killed owner (APP's, 2026-12-16, for 205-APP-0195)
+
+For [205-APP-0195](205-APP-0195-the-native-recorders-integration-checks.md), step 2 (memory lent between two programs, for the A733 recorder's port), MC-3.3 and MC-12.3.
+
+APP's example `lend` (on `claude/wizardly-franklin-kec1a9`, not landed yet) does the following:
+- the owner shares 64 KiB (`mem::Pages::share`);
+- it lends a read-only child (`ipc::mint(shared, CAP_READ, …)`) to a program it started;
+- it takes the child back with `ipc::revoke`, after which the borrower's slot is empty and its range reads zeros (ABI 17);
+- it lends the pages again and is killed by the shell's `kill`.
+
+The borrower then sees `Peer` on its next call. Its slot still holds the lease, and its mapping still reads the owner's last bytes. This was observed in QEMU (TCG) on x86-64 with 4 CPUs.
+
+So a kill takes back nothing that an owner lent, and an owner cannot take its pages back itself, since a kill gives it no notice.
+
+Please say which rule the kernel means, in `docs/api` (Memory or Capabilities):
+- **lent pages outlive their owner** until every holder drops them (as today); or
+- **a dead task's derived memory capabilities are revoked**, so its borrowers get zeroed pages, as `CAP_REVOKE` gives them.
+
+If it is the second, it is a kernel change with its ABI note. Until then, APP's QEMU check (`lend_check` in the shell suite) asserts what happens today, so that a change shows. [docs/api/native-port.md](../docs/api/native-port.md) on the branch states it as observed, not as a guarantee.
