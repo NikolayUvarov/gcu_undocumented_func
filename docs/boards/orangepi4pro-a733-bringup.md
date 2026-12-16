@@ -248,6 +248,11 @@ and rollback still require distinct tests.
 - **The native first contact.** `npu-identity` in `link.conf` makes init power, reset and clock the NPU, read and log its identity, and stop it again ([178-KRN-0341](../../issues/178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md#on-the-board-2026-12-16-inits-steps-and-the-identity-read)). No A733 boot touches the NPU without that word.
 - **On the board** (window image d21bbb077, 10:37–10:49 UTC, warm reboot, the firmware's clocks): MIND read model 0x9000, revision 0x9202, customer 0x1000003b, product 0x05090009 and ECO 0x08000000, with idle 0x7fffffff, and stopped the NPU again.
 
+### NPU shader (PPU) cores: the first dispatches, 2026-12-16
+
+- **What ran.** `a733_npu` with the word `shader` (178-DRV-0158): nine compute dispatches on the NPU's shader core, built from Mesa's etnaviv ISA and VeriSilicon galcore's PPU dispatch (both MIT). Bench 7602ae9f1, one boot at 15:36 UTC, board lock 15:35:33–15:40:29Z, returned by the cable, p3 restored and verified, demo services active.
+- **Result.** galcore's own program and all of MIND's ran as predicted, except that CONV flushes half subnormals. The fixed affine transform of 1024 points with FP16 inputs and outputs was within 0.00209 of float64 (178-MOB-0024's bound 0.01). Each dispatch ended within the service's 1 ms poll. Cable log `8b8e1afb…`; details in [178-DRV-0158](../../issues/178-DRV-0158-a733-npu-shader-cores.md) and [hwdocs/vip9000nanodi-shader.md](../../hwdocs/vip9000nanodi-shader.md).
+
 ## Observed Linux baseline
 
 The captured running device tree reports a 4 GiB RAM range starting at

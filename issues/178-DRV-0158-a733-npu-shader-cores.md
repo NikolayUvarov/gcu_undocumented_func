@@ -1,6 +1,6 @@
 # 178-DRV-0158 — the A733 NPU's shader (PPU) cores: compute dispatch, FP16 first
 
-**Type:** driver (the shader-core path of `a733_npu`) · **Owner:** `DRV` (the A733's Claude session, MOB track) · **Priority:** P1 · **Status:** open (2026-12-16): encoder, dispatch and board check built and tested on the host; the first board run waits · **Blocked by:** a board run (the board lock; one boot per stretch, a second one by agreement) · **Main task:** [178](178-models-on-every-accelerator.md) step 6 · **Roadmap:** A, G, H · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.2, MC-12.3
+**Type:** driver (the shader-core path of `a733_npu`) · **Owner:** `DRV` (the A733's Claude session, MOB track) · **Priority:** P1 · **Status:** open (2026-12-16): the first board run (15:36 UTC) ran every dispatch as predicted but the subnormals; the FP16 affine transform met 0.01 (0.00209). The service's interface and finer timing remain · **Blocked by:** 178's accelerator contract for the interface; a second boot by agreement for timing · **Main task:** [178](178-models-on-every-accelerator.md) step 6 · **Roadmap:** A, G, H · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -26,7 +26,7 @@ Negative results: Mesa's gallium etnaviv driver has no compute dispatch (no `lau
 ## Plan
 
 1. **Host side (done 2026-12-16).** `ppu.rs`: the encoder, galcore's end-of-block rule, the dispatch builder, f16 ↔ f32 on the CPU. `ppu_check.rs`: the board check. `tools/npu_shader_golden/galcore.sh`: galcore's words as golden data. `tests/a733_npu_ppu_host.rs`: Mesa's vectors, galcore's words and commands, the half floats (every pattern round trips; 300 random singles against a search), and the whole check on a model core that interprets the instruction subset as predicted.
-2. **First board run** (`a733_npu` with the word `shader`): every dispatch logged against the predictions below.
+2. **First board run** (`a733_npu` with the word `shader`): every dispatch logged against the predictions below. Done 2026-12-16 15:36 UTC (below).
 3. From its result: the FP16 path the service will offer (an interface proposal through 178's contract, not a fact yet), then wider shapes (any 3×3 or N×K matrix, batches), then int8/int16 on the shader cores if the NN cores' paths leave gaps.
 
 ## Predictions for the first board run (stated 2026-12-16, before it)
@@ -45,13 +45,41 @@ In order; each one is reported with its outcome (done, reset, quarantined), its 
 
 The test passes (`SHADER TEST COMPLETE`) when 1 and 2 hold, 8 or 9 meets the bound, and the core is not quarantined. It would be evidence for this board, this image and these dispatches only (MC-12.1, MC-12.2); it would not make the shader path a supported interface (MC-12.3).
 
+## First board run, 2026-12-16 15:36 UTC: every dispatch ran; FP16 affine 0.00209 against 0.01
+
+Under the maintainer's word to MOB of 2026-12-16 (the board is MOB's). One boot.
+
+- **Image.** Bench `claude/178-DRV-0158-a733-npu-shader-bench` at 7602ae9f1: the NPU bench 82fd5034b, this branch's 2b6ab0ad4, and init's argument `shader` instead of `test` (bench only). Packaged ISO `2f6cd415…`, seeded with this board's owner ID and a fresh RANDOM (`e491cd7b…`), `a733_npu.elf` `08c95c11…`, `init.elf` `085d76f6…`, slot A, the test key. Not a trial: returned by the cable.
+- **Procedure.** Board lock 15:35:33–15:40:29Z. Staged on p3 from Ubuntu with the RTC set from chrony (`stage-npu.sh`), one-shot armed, rebooted at 15:36:31Z; the cable's hello answered from MIND's link and the log is the A733's; `reboot` over the cable at 15:38:48Z. p3 restored and verified: the original image `d2d58401…` and tail `30e14955…`, GPT and EFI files unchanged, `UOVNEXT.BIN` 512 zero bytes, unorangevideo, ConfigAgent, ascii-clownfish and ascii-aquarium-telnet active. The image and p3's copy deleted on the board and here.
+- **Log.** `~/.local/share/mind-bench/a733-npu-shader/cable-log-1.txt`, 42965 bytes, SHA-256 `8b8e1afb37d0e6fd4b6538c9bb9fe98bcc3ade56499febed9a7ecfea306d9826`. The pool at 0xf13c0000; the check from 6.012 s to 6.576 s.
+
+| # | Dispatch | Predicted | Board |
+|---|---|---|---|
+| 1 | galcore's program, 64×6 image of ones | 384/384 bytes 2 | **384/384**, nothing past the image, input unchanged |
+| 2 | Index, galcore's marks | 256/256 | **256/256** |
+| 3 | Index, Mesa's words, no marks | none | **256/256**: this two-instruction program needs no marks |
+| 4 | Index, groups of 16 | 256/256 | **256/256** |
+| 5 | f32 multiply-add | 256/256 exact | **256/256** |
+| 6 | CONV f16→f32, 16 patterns | 16/16 (subnormals maybe 0) | **14/16**: the two subnormal halves 0x03ff and 0x0001 came back as 0; normals, ±0 and infinity exact |
+| 7 | CONV f32→f16, 16 values | 16/16 | **15/16**: 3.0e-5 (half subnormal 0x01f7) came back as 0; ties to even, overflow to infinity and 2^-14 exact; the word's high half 0 in all 16 |
+| 8 | Affine FP16, CONV (15 instructions) | ≤ 0.0025, all halves as the CPU's f32 | **0.00209: PASS**; 3072/3072 halves equal to the CPU's prediction |
+| 9 | Affine FP16, integer conversions (27 instructions) | the same | **0.00209: PASS**; 3072/3072 |
+
+- No dispatch timed out; no reset; no write outside the output regions. `SHADER TEST COMPLETE`. The service then served `mind:npu` 1.0 as before.
+- **Times.** Every dispatch reported 1.01–1.35 ms from submit to event (the CONV f16→f32 one 3.4 ms): that is the service's 1 ms poll, so each dispatch took at most about that; the run does not resolve it further. The CPU's soft-float f32 prediction of the 1024 points took 0.96–1.02 ms.
+- **Reading, not a test:** CONV flushes half subnormals to zero both ways on this core. No input or output half of the affine data is subnormal (both paths equalled the CPU's exact prediction at every half), so those runs say nothing about subnormals. For these values `FP32_TO_FP16_CONV_FIX = 0` showed no difference beyond the flush.
+- **Outside this task:** the bench's `npu_client` (178-DRV-0154's) then got `Peer` on five status calls after the service logged its first request (14.002 s); passed to that task.
+
+This is evidence for this board, this image and these dispatches only (MC-12.1, MC-12.2). The shader path is not offered through any interface yet (MC-12.3).
+
 ## Acceptance criteria
 
 - [x] Encoder and dispatch builder checked on the host against Mesa's and galcore's own words.
-- [ ] A shader dispatched by MIND runs on the board's PPU and its output matches the prediction (2 above).
-- [ ] The FP16 affine transform on the shader cores within 0.01 of float64 on the board, with the NPU and CPU times.
+- [x] A shader dispatched by MIND runs on the board's PPU and its output matches the prediction (2 above): 2026-12-16, this board and image only.
+- [x] The FP16 affine transform on the shader cores within 0.01 of float64 on the board: 0.00209, 2026-12-16, this board and image only. Its time is known only as at most one 1 ms poll (below).
+- [ ] The dispatch's own time, below the service's 1 ms poll (a busy poll or the interrupt; SPI 65 is not lent, 178-KRN-0341).
 - [ ] The service offers the FP16 path through 178's accelerator contract (KRN and APP review).
-- [ ] `hwdocs/vip9000nanodi-shader.md` and `knowledge/` hold what was learned, negative results included.
+- [x] `hwdocs/vip9000nanodi-shader.md` and `knowledge/15-vivante-shader-compute.md` hold what was learned, negative results included.
 
 ## Related
 
