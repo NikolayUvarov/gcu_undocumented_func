@@ -17,6 +17,12 @@ impl Grant {
 pub const BADGE_KEYS: u16 = 1;
 /// init: the reboot reason, written before init restarts the phone, so that its bootloader opens fastboot.
 pub const BADGE_REBOOT_REASON: u16 = 2;
+/// Only init can ask to prepare shutdown. This badge grants no raw register reads or writes.
+pub const BADGE_OFF: u16 = 3;
+pub const SHELL_OFF: &str = "frost-pm6125";
+pub fn off_allowed(badge: u16, caller: u64, shell: u64, mode: u16) -> bool {
+    badge == mode && shell != 0 && caller == shell
+}
 
 /// The PON block of slave 0 (Xiaomi's frost tree: `qcom,power-on@800`).
 pub const PON: u16 = 0x0800;

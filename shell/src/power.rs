@@ -2,6 +2,8 @@
 //! caches to the disks, stops the boot services in reverse start order through `init`'s lifecycle requests (so drivers
 //! quiesce their devices), then resets the machine (`REBOOT`, kernel issue 152), or turns it off: ACPI S5 on x86
 //! (000-KRN-0080), PSCI on aarch64 (issue 203). `-f` skips stopping the services.
+#[path = "../../common/jr510_pmic.rs"]
+mod jr510_pmic;
 use crate::console::Console;
 use crate::files;
 use core::fmt::Write;
@@ -31,6 +33,14 @@ pub fn poweroff(out: &mut Console, args: &[u8]) {
 
 fn down(out: &mut Console, force: bool, off: bool) {
     files::flush_all();
+    if off && mind::process::args_str().split_ascii_whitespace().any(|arg| arg == jr510_pmic::SHELL_OFF) {
+        let _ = writeln!(out, "POWERING OFF: RELEASE POWER");
+        let result = mind::idl::wire::with_timeout(8000, || idl_init::phone_off(Endpoint(mind::abi::SLOT_MODE), force));
+        if !matches!(result, Ok(Ok(()))) {
+            let _ = writeln!(out, "ERROR: PHONE POWER OFF NOT CONFIRMED: {:?}", result);
+        }
+        return;
+    }
     if !force {
         match idl_init::list(Endpoint::INIT) {
             Ok(Ok(services)) => {

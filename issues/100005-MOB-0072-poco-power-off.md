@@ -20,3 +20,7 @@ Check the PMIC configuration before shutdown. Keep the arbiter in spmi_pmic. Rou
 ## Related
 
 [PMIC](100005-MOB-0030-poco-c40-pmic-service.md), [desktop](100005-MOB-0071-poco-screen-sleep-and-touch.md), [Xiaomi frost driver](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/47cd8bd80c2c910ed35feadf16e41785fd114603/drivers/soc/jlq/pmic/pon/jlq-poweroff.c).
+
+## Progress, 2026-12-16
+
+The camera caught the menu shutdown of release 21 with USB attached, a dark panel and the boot logo eight seconds later. USB enumerated again. On the same phone in diagnostic U-Boot, SID 0 had type/subtype 01/04, PS_HOLD 01/80, separate Power 08/80, combination 01/80. These are boot readings, not a trace of firmware executing SYSTEM_OFF. The frost [action definitions](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/47cd8bd80c2c910ed35feadf16e41785fd114603/include/dt-bindings/input/qcom,qpnp-power-on.h) identify warm reset, DVDD hard reset and shutdown (04). The [PON driver](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/47cd8bd80c2c910ed35feadf16e41785fd114603/drivers/soc/jlq/pmic/pon/qpnp-power-on.c) describes disabling the action before changing it. The trial checks the hardware, keeps the recovery chord, waits for key release on software shutdown, verifies the action and refuses on failure. Hardware acceptance remains open.
