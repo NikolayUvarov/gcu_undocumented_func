@@ -61,7 +61,7 @@ The external team's recorder port targets Linux today. It has a register-only tr
 - **The guide** is [docs/api/native-port.md](../docs/api/native-port.md). Its media table is 205-APP-0196's.
 - **Still to do:**
   - the aarch64 build and run of both;
-  - steps 4 to 6;
+  - steps 4 and 5 (step 6: below);
   - step 3's two-reader check once DRV gives a form;
   - UPD told of the limits.
 
@@ -71,6 +71,34 @@ The external team's recorder port targets Linux today. It has a register-only tr
 - **Within one program it is covered.** The pixel window ([205-APP-0194](205-APP-0194-a-pixel-window-for-the-recorder.md)) keeps the source apart from the view: a view closes and opens again while the source goes on, so a preview and a writer in one program share one stream. Its QEMU check uses the synthetic source only. The camera path is not checked in QEMU yet.
 - **The gap is DRV's.** It is recorded in [requests-DRV.md](requests-DRV.md#a-second-reader-of-one-camera-apps-2026-12-16-for-205-app-0195), next to item 3 ("Video contract") of the A733 recorder request. KRN is not asked for anything yet. The pieces an owner would need to relay its frames already exist: `mem::Pages::share`, a read-only `ipc::mint` and `ipc::revoke`. Step 2's check is where they are tried end to end; until then nothing here says the relay works (MC-12.3).
 - **Still to do for step 3:** the check of two readers once DRV gives a form, first in QEMU with the synthetic source, then MOB's check on the board.
+
+**2026-12-16, step 6 (the counters and where a recording is written): mapped from the interfaces, in the guide. Read from `idl/` and the shell's grants at this revision; nothing measured.**
+
+- **The guide's two new sections** in [docs/api/native-port.md](../docs/api/native-port.md): "The system's counters" and "Where a recording is written". Each line names the interface, the grant to ask for, and present or gap.
+- **Present:**
+  - processor time, memory and messages per task, and the machine's load (`sysinfo.wit` 4.2, `REQUEST_SYSINFO`);
+  - frames by their sequence (`video.wit` 1.2) and sound lost (`audio.wit` `overflows`);
+  - a card's counters (`REQUEST_NET_COUNTERS`), the log's drops and the battery.
+- **Gaps, each with its owner:**
+  - temperature: no interface reads a sensor (DRV, already asked in the A733 counters request);
+  - accelerator use and fallback: `nn.wit` 1.0 names no device (DRV and NRL, the same request);
+  - frames lost upstream are not told apart from frames the reader missed (DRV, item 2 of the camera paths request);
+  - bytes read and written per task: none (STO for the store, KRN for `vfs_server`);
+  - transfers in flight: none.
+- **Where a program writes:**
+  - a named directory (`REQUEST_FILE`);
+  - the user's files (`REQUEST_FILES`);
+  - its own directory (`REQUEST_OWN`);
+  - the store (`REQUEST_BLOCKSTORE`).
+
+  Not there:
+  - a second disk: `vfs_server` mounts only the boot disk's volumes, `MIND MODELS` and `ram`;
+  - a call that lists volumes;
+  - a volatile flag on a volume;
+  - a quota per program.
+
+  The archive's contract is STO's (307-STO-0062, 307-STO-0063), and the guide points there.
+- **Still to do for step 6:** nothing in APP's code. The gaps wait on their owners; the guide is corrected when they answer.
 
 ## Related
 
