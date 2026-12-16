@@ -43,6 +43,9 @@ const DIR: &str = "data/firmware/aic8800d80/";
 // Four lines at divider 1: 12 MHz or less under both controller clock models from a 24 MHz input.
 const DATA_DIVIDER: u8 = 1;
 const SCAN_NS: u64 = 20_000_000_000;
+// How long the firmware is given after its start before the first request, and how many of its records are said.
+const FIRMWARE_WAIT_NS: u64 = 500_000_000;
+const RECORDS_SAID: u32 = 16;
 
 /// The files the load may read: name, size, SHA-256, as scripts/firmware/aic8800d80.py pins them.
 struct Pinned { name: &'static str, bytes: usize, sha256: &'static str }
@@ -133,6 +136,59 @@ impl core::fmt::Display for Mac {
         let m = self.0;
         write!(f, "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}", m[0], m[1], m[2], m[3], m[4], m[5])
     }
+}
+
+// A register as read: its value, a failed read ("--"), or one not read (".."), as 0x04's read is the receive's.
+#[derive(Clone, Copy)]
+enum Byte { Read(u8), Failed, Skipped }
+impl core::fmt::Display for Byte {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        match self { Byte::Read(b) => write!(f, "{:02x}", b), Byte::Failed => f.write_str("--"), Byte::Skipped => f.write_str("..") }
+    }
+}
+
+// The CCCR (I/O enable and ready, interrupt enable and pending), both functions' block sizes, and functions 1 and 2's
+// registers 0x00..=0x0A, said as read; the receive status 0x04 only when `status`.
+fn say_registers<S: bus::Sdio>(sdio: &mut S, when: &str, status: bool) {
+    let mut r = |function: u8, address: u32| sdio.read_byte(function, address).map_or(Byte::Failed, Byte::Read);
+    let cccr = [r(0, 0x02), r(0, 0x03), r(0, 0x04), r(0, 0x05), r(0, 0x111), r(0, 0x110), r(0, 0x211), r(0, 0x210)];
+    say(format_args!("REGISTERS {}: CCCR IOE {} IOR {} IEN {} INT {}; BLOCK F1 {}{} F2 {}{}", when, cccr[0], cccr[1], cccr[2], cccr[3], cccr[4], cccr[5], cccr[6], cccr[7]));
+    for function in [bus::WLAN, 2] {
+        let mut v = [Byte::Skipped; 11];
+        for (address, slot) in v.iter_mut().enumerate() {
+            if address as u32 != bus::MISC_INT_STATUS || status { *slot = r(function, address as u32); }
+        }
+        say(format_args!("REGISTERS {} F{}: {} {} {} {} {} {} {} {} {} {} {} (0x00..0x0A)", when, function, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10]));
+    }
+}
+
+// The firmware's first records after its start, said (at most RECORDS_SAID), for FIRMWARE_WAIT_NS before any request.
+fn wait_for_firmware<S: bus::Sdio>(ctl: &mut msg::Control<S>) {
+    let start = mind::time::monotonic_ns();
+    let (mut records, mut said) = (0u32, 0u32);
+    while mind::time::monotonic_ns() - start < FIRMWARE_WAIT_NS {
+        let polled = ctl.poll(&mut |record| {
+            records += 1;
+            if said >= RECORDS_SAID { return; }
+            said += 1;
+            match record {
+                bus::Record::Print(text) => say(format_args!("FIRMWARE: {}", Text(&text[..text.len().min(120)]))),
+                bus::Record::Message(bytes) => match msg::message(bytes) {
+                    Ok(m) => say(format_args!("FIRMWARE MESSAGE {} ({:#06x}), {} BYTES", msg::name(m.id), m.id, m.param.len())),
+                    Err(e) => say(format_args!("FIRMWARE MESSAGE UNREAD: {:?}", e)),
+                },
+                bus::Record::Data(b) => say(format_args!("FIRMWARE DATA RECORD, {} BYTES", b.len())),
+                bus::Record::DataConfirm(b) => say(format_args!("FIRMWARE DATA CONFIRM, {} BYTES", b.len())),
+                bus::Record::Other(kind, b) => say(format_args!("FIRMWARE RECORD OF TYPE {:#04x}, {} BYTES", kind, b.len())),
+            }
+        });
+        match polled {
+            Ok(true) => {}
+            Ok(false) => { let _ = mind::time::sleep(5); }
+            Err(e) => { say(format_args!("FIRMWARE WAIT: READ FAILED: {:?}", e)); break; }
+        }
+    }
+    say(format_args!("FIRMWARE WAIT: {} RECORDS IN {} MS", records, (mind::time::monotonic_ns() - start) / 1_000_000));
 }
 
 fn word<'a>(args: &'a str, key: &str) -> Option<&'a str> {
@@ -284,7 +340,27 @@ fn run(args: &str) {
     for c in two.iter_mut().chain(five.iter_mut()) { c.flags |= msg::CHAN_NO_IR; }
     let config = fw::RadioConfig { tx_power: msg::TxPower::DEFAULT, xtal: None, me: msg::MeConfig::PLAIN, two: &two[..n2], five: &five[..n5], mac: None, coex: true };
     let mut stray = 0;
-    let radio = match fw::start(&mut ctl, &config, &mut stray) {
+    // Linux's first request comes well after the start, once its probe set function 1 up again: wait, then that set-up,
+    // with the registers said at each step (205-DRV-0141, the second bench boot's timeout).
+    say_registers(&mut ctl.sdio, "AFTER THE START", false);
+    wait_for_firmware(&mut ctl);
+    say_registers(&mut ctl.sdio, "AFTER THE WAIT", false);
+    let mut look = |ctl: &mut msg::Control<_>, stage: fw::Stage| match stage {
+        fw::Stage::Enabled => say_registers(&mut ctl.sdio, "ENABLED AGAIN", false),
+        fw::Stage::Woken(sleep) => say(format_args!("WAKE WORD GIVEN: SLEEP REGISTER {:#04x} 5 MS LATER, {}", sleep, if sleep & bus::AWAKE != 0 { "AWAKE" } else { "NOT AWAKE" })),
+        fw::Stage::Ready(taken) => {
+            match taken {
+                Some(n) => say(format_args!("WAKE WORD TAKEN AFTER {} POLLS OF INTR_TO_DEVICE", n)),
+                None => say(format_args!("WAKE WORD NOT TAKEN: INTR_TO_DEVICE BIT 0 STILL SET AFTER {} POLLS", bus::TAKE_POLLS)),
+            }
+            say_registers(&mut ctl.sdio, "BEFORE THE FIRST REQUEST", false);
+        }
+        fw::Stage::First(confirmed) => {
+            say(format_args!("FIRST REQUEST (MM_SET_STACK_START_REQ) {}", if confirmed { "CONFIRMED" } else { "NOT CONFIRMED" }));
+            say_registers(&mut ctl.sdio, "AFTER THE FIRST REQUEST", !confirmed);
+        }
+    };
+    let radio = match fw::start_observed(&mut ctl, &config, &mut stray, &mut look) {
         Ok(r) => r,
         Err(e) => { say(format_args!("RADIO START FAILED: {:?}; STRAY {}", e, stray)); return; }
     };

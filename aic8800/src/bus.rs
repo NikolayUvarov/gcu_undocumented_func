@@ -167,6 +167,21 @@ pub fn wake<S: Sdio>(s: &mut S) -> Result<(), Error<S::Fault>> {
     Err(Error::Asleep(last))
 }
 
+/// Polls of INTR_TO_DEVICE after the wake word before a message, and their spacing (aic8800_fdrv's power control).
+pub const TAKE_POLLS: u32 = 50;
+pub const TAKE_POLL_NS: u64 = 200_000;
+
+/// The wake word as aic8800_fdrv's power control gives it before a message: WAKE into INTR_TO_DEVICE, then that register
+/// read until the chip clears its bit 0. The polls it took; None when it did not clear in TAKE_POLLS (Linux goes on).
+pub fn wake_taken<S: Sdio>(s: &mut S) -> Result<Option<u32>, Error<S::Fault>> {
+    s.write_byte(WLAN, INTR_TO_DEVICE, WAKE).map_err(Error::Bus)?;
+    for n in 0..TAKE_POLLS {
+        if s.read_byte(WLAN, INTR_TO_DEVICE).map_err(Error::Bus)? & 0x01 == 0 { return Ok(Some(n)); }
+        s.pause(TAKE_POLL_NS);
+    }
+    Ok(None)
+}
+
 // The pause before the n-th poll of the credits: 200 µs, then 2 ms, then 10 ms (Linux's schedule).
 fn credit_pause(n: u32) -> u64 { if n < 30 { 200_000 } else if n < 40 { 2_000_000 } else { 10_000_000 } }
 

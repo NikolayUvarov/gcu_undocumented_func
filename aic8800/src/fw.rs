@@ -436,19 +436,53 @@ pub fn channels(numbers: &[u8], tx_power: i8, out: &mut [Channel]) -> usize {
     n
 }
 
+/// Where the radio's start stands, for a caller that reads the registers between its steps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    /// Function 1 given 512-byte blocks and enabled again, as aic8800_fdrv's probe does.
+    Enabled,
+    /// Byte mode off and the wake word given: the sleep register (INTR_PENDING) PROBE_WAKE_NS later.
+    Woken(u8),
+    /// The interrupts on, then the wake word before the first message: the polls until the chip took it.
+    Ready(Option<u32>),
+    /// The first request (MM_SET_STACK_START_REQ) confirmed, or not.
+    First(bool),
+}
+
+/// The probe's wait between its wake word and its read of the sleep register (aicwf_sdiov3_func_init's mdelay(5)).
+pub const PROBE_WAKE_NS: u64 = 5_000_000;
+
 /// The radio started after `load`: the bus woken again, then each message and its confirm in aic8800_fdrv's order.
 /// Unsolicited messages meanwhile are counted as stray.
 pub fn start<S: Sdio>(ctl: &mut Control<S>, config: &RadioConfig, stray: &mut u32) -> Result<Radio, StartError<S::Fault>> {
-    // The function's set-up again (byte mode off, the wake word, the interrupts); a chip that does not show awake is
-    // only noted, as Linux only logs it.
-    ctl.sdio.write_byte(bus::WLAN, bus::BYTEMODE_ENABLE, bus::NO_BYTE_MODE).map_err(|f| StartError::Bus(Error::Bus(f)))?;
-    let awake = match bus::wake(&mut ctl.sdio) { Ok(()) => true, Err(Error::Asleep(_)) => false, Err(e) => return Err(e.into()) };
+    start_observed(ctl, config, stray, &mut |_, _| {})
+}
+
+/// `start`, with `look` called at each `Stage` so a caller can read the registers there.
+pub fn start_observed<S: Sdio>(ctl: &mut Control<S>, config: &RadioConfig, stray: &mut u32, look: &mut dyn FnMut(&mut Control<S>, Stage)) -> Result<Radio, StartError<S::Fault>> {
+    let bus_fault = |f| StartError::Bus(Error::Bus(f));
+    // Function 1 set up again as aic8800_fdrv's probe does after aicbsp's load (aicwf_sdiov3_func_init).
+    ctl.sdio.set_block_size(bus::WLAN, bus::BLOCK as u16).map_err(bus_fault)?;
+    ctl.sdio.enable(bus::WLAN).map_err(bus_fault)?;
+    look(ctl, Stage::Enabled);
+    ctl.sdio.write_byte(bus::WLAN, bus::BYTEMODE_ENABLE, bus::NO_BYTE_MODE).map_err(bus_fault)?;
+    ctl.sdio.write_byte(bus::WLAN, bus::INTR_TO_DEVICE, bus::WAKE).map_err(bus_fault)?;
+    ctl.sdio.pause(PROBE_WAKE_NS);
+    let sleep = ctl.sdio.read_byte(bus::WLAN, bus::INTR_PENDING).map_err(bus_fault)?;
+    look(ctl, Stage::Woken(sleep));
+    // A chip that does not show awake is woken as aicbsp does, and only noted, as Linux only logs it.
+    let awake = sleep & bus::AWAKE != 0 || match bus::wake(&mut ctl.sdio) { Ok(()) => true, Err(Error::Asleep(_)) => false, Err(e) => return Err(e.into()) };
+    // Its bus start turns the interrupts on; its power control gives the wake word before the first message.
     bus::interrupts(&mut ctl.sdio)?;
+    let taken = bus::wake_taken(&mut ctl.sdio)?;
+    look(ctl, Stage::Ready(taken));
     let mut other = |_: Record<'_>| *stray += 1;
     let mut cfm = [0u8; msg::E2A_PARAM_MAX];
     let mut ask = |ctl: &mut Control<S>, id: u16, param: &[u8], cfm: &mut [u8]| ctl.call(id, param, cfm, &mut other);
 
-    let n = ask(ctl, msg::MM_SET_STACK_START_REQ, &msg::stack_start(true, false, msg::STACK_VENDOR_D80, false), &mut cfm)?;
+    let first = ask(ctl, msg::MM_SET_STACK_START_REQ, &msg::stack_start(true, false, msg::STACK_VENDOR_D80, false), &mut cfm);
+    look(ctl, Stage::First(first.is_ok()));
+    let n = first?;
     let (five_ghz, vendor_info) = msg::stack_start_cfm(&cfm[..n.min(cfm.len())]).map_err(|b| StartError::Confirm(msg::MM_SET_STACK_START_CFM, b))?;
     let n = ask(ctl, msg::MM_GET_FW_VERSION_REQ, &msg::fw_version(), &mut cfm)?;
     let text = msg::fw_version_cfm(&cfm[..n.min(cfm.len())]).map_err(|b| StartError::Confirm(msg::MM_GET_FW_VERSION_CFM, b))?;

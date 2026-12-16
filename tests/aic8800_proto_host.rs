@@ -844,6 +844,36 @@ fn the_radio_starts_in_aic8800_fdrv_s_order() {
 }
 
 #[test]
+fn the_start_sets_function_1_up_again_as_fdrv_s_probe_and_says_each_stage() {
+    let config = fw::RadioConfig { tx_power: msg::TxPower { enable: false, ..msg::TxPower::DEFAULT }, xtal: None, me: msg::MeConfig::PLAIN, two: &[], five: &[], mac: None, coex: false };
+    // Answered: blocks and enable first, then byte mode off and the wake word, the sleep register, the interrupts and the
+    // wake word again, all before the first request.
+    let (mut ctl, fwm) = control();
+    let (mut stages, mut sent) = (Vec::new(), Vec::new());
+    let mut stray = 0;
+    let watch = fwm.clone();
+    fw::start_observed(&mut ctl, &config, &mut stray, &mut |_, stage| { stages.push(stage); sent.push(watch.borrow().requests.len()); }).unwrap();
+    assert_eq!(stages, [fw::Stage::Enabled, fw::Stage::Woken(bus::AWAKE), fw::Stage::Ready(None), fw::Stage::First(true)]);
+    assert_eq!(sent, [0, 0, 0, 1], "every stage before the first request is seen before it is sent");
+    assert_eq!(ctl.sdio.ops[..3], ["block", "enable", "f1"]);
+    let m = fwm.borrow();
+    assert_eq!(m.writes[..2], [(1, bus::BYTEMODE_ENABLE, bus::NO_BYTE_MODE), (1, bus::INTR_TO_DEVICE, bus::WAKE)]);
+    let wakes: Vec<usize> = m.writes.iter().enumerate().filter(|w| *w.1 == (1, bus::INTR_TO_DEVICE, bus::WAKE)).map(|w| w.0).collect();
+    let interrupts = m.writes.iter().position(|w| *w == (1, bus::INTR_ENABLE, bus::INTERRUPTS)).unwrap();
+    assert_eq!(wakes.len(), 2, "the probe's wake word and the power control's");
+    assert!(wakes[1] > interrupts, "the second after the interrupts");
+    drop(m);
+    // Unanswered: the stage says so, and the start ends with the request's timeout.
+    let (mut ctl, fwm) = control();
+    fwm.borrow_mut().silent.insert(msg::MM_SET_STACK_START_REQ);
+    let mut stages = Vec::new();
+    let r = fw::start_observed(&mut ctl, &config, &mut stray, &mut |_, stage| stages.push(stage));
+    assert_eq!(r, Err(fw::StartError::Bus(Error::Timeout(msg::MM_SET_STACK_START_REQ))));
+    assert_eq!(stages.last(), Some(&fw::Stage::First(false)));
+    assert_eq!(fwm.borrow().requests.len(), 1, "nothing after the unanswered request");
+}
+
+#[test]
 fn the_start_takes_the_board_s_mac_and_refuses_an_interface_the_firmware_refused() {
     let (mut ctl, fwm) = control();
     fwm.borrow_mut().answers.insert(msg::MM_ADD_IF_REQ, vec![5, 0]);
