@@ -12,6 +12,7 @@ extern crate alloc;
 #[path = "../libmind/src/jpeg.rs"] mod jpeg;
 #[path = "../libmind/src/jpegdec.rs"] mod jpegdec;
 #[path = "../wm/src/desk.rs"] mod desk;
+#[path = "../tools/jr510_uboot/phone_keys.rs"] mod phone_keys;
 #[path = "../wm/src/menu.rs"] mod menu;
 #[path = "../wm/src/scale.rs"] mod scale;
 #[path = "../wm/src/screens.rs"] mod screens;

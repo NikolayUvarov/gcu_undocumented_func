@@ -553,3 +553,8 @@ bus. The node has one 4 KiB range, no interrupt and the input clock.
 The driver argument remains `snps,designware-i2c`. No extra page is lent
 for clocks or pins. Run `check-sd-autoboot.sh WORK` to exercise the tree,
 the I2C5 probe and its failure paths. Check physical auto-rotation separately.
+### Touch typing on the POCO presentation bench (100005-MOB-0071)
+
+The opt-in presentation build shows **KBD** near the bottom right. Tap it to type in the focused window. On an empty desktop it also opens Run. Tap **Hide** to dismiss the keyboard without submitting, then **KBD** to continue. Use **RU** or **EN** to change languages, **123** for digits and symbols, the lower arrow to move the panel, and Enter to confirm. Shift applies to one letter. On the symbol page it switches symbol sets.
+
+The touch-test Cargo feature on wm enables the same controls for the virtual display fixture only. Release images omit this feature. APP owns the general touch mode and automatic field activation. No keyboard is offered before wm starts.
