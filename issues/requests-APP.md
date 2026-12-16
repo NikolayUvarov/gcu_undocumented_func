@@ -470,3 +470,26 @@ For 100005-MOB-0073, 100005-APP-0206 and 100005-APP-0208. The maintainer cannot 
 Please review a vertical swipe or page control on Background that reaches both ends using only touch. Scrolling must leave every setting unchanged. Start the test on the first page without assigning the selection, reach Steering, step both ways, return to Picture and check portrait and landscape. Preserve horizontal value swipes, taps, file browsing and keyboard focus. Run has Cancel, × and outside dismissal in 28. Please check their accessibility on the physical phone with the on-screen keyboard up.
 
 Taken into [100005-APP-0211](100005-APP-0211-the-background-rows-scrolled-by-a-finger.md) on 2026-12-16, at P1; the Run dialog's check on the physical phone with the on-screen keys up is left to MOB's bench and the maintainer, as [100005-APP-0209](100005-APP-0209-the-run-dialog-closed-by-a-finger.md) leaves its look on the phone to the maintainer. The request is kept as MOB wrote it.
+
+## Menu arrows on the screen keyboard (MOB, 2026-12-16)
+
+For [100005-MOB-0071](100005-MOB-0071-poco-screen-sleep-and-touch.md) and
+[100005-APP-0197](100005-APP-0197-wms-touch-mode.md) items 5 and 7. The
+maintainer needs four visible direction keys on the on-screen keyboard.
+Use the normal hardware key events without printable text. Distinguish
+Shift, Backspace and Hide from the four directions. Keep Enter available.
+
+On the POCO C40, opening the keyboard must be possible with the menu
+already open. Check the top menu, the touch launcher and a focused
+application. Up and Down move selection, Right enters a group and Left
+returns. Enter activates once. A key tap must not also click the item
+behind it. Keep the current selection visible while the keys are up,
+including after a turn. Verify that hiding the keyboard keeps the menu
+and its selection. Check both orientations, including a short landscape
+screen, and the Latin, Cyrillic, digit and sign layouts.
+
+The keyboard at 73a4e46d5 labels Shift and Backspace with arrows and has
+no directional keys. Opening the launcher hides the keyboard and the icon
+does not take a press in either menu. The POCO 28 bench has only Left and
+Right and filters menu targets. The production phone should keep a single
+keyboard as agreed with APP.
