@@ -32,6 +32,16 @@ KRN's review of 1c2014038 (2026-12-16). MOB makes it under this number on its br
 - On a board, with the word set: init's setup lines, the chip's CMD5 answer and the firmware read through the scope, recorded with the build. Without the word: no write to SDC1, PG0..PG5 or PM1.
 - The A733 profile names the image, its grants and the rails' state.
 
+## Progress
+
+**2026-12-16, on MOB's bench branch** (`claude/205-MOB-0023-a733-bench-1216b`; `KRN/2026-12-16T1145Z-MOB-205-krn-0388-and-0389-made-on-the-bench-branch.md`):
+
+- **Made** (9485239aa): the firmware comes from a read-only scope of `data/firmware/aic8800d80`, and the driver polls.
+- **SDC1's revision register** reads 0x04050530 on this board, not the SD slot's 0x02050530 (read on Ubuntu, read-only). Both are taken (4535a6326).
+- **MSI-lite1** (CCU +0x59C, the tree's `mmc_msi_lite`): init opens it as Linux has it. That is one masked write of its gate and two of its resets, each read back.
+  - It stays under this task, KRN's answer: it is SDC1's own path.
+- **Landing:** after the next board window shows the steps (MC-12.1), with the handoff and the instance renumbered above main's.
+
 ## Related
 
 [205-DRV-0141](205-DRV-0141-the-a733s-aic8800-wi-fi.md), [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md), [205-KRN-0389](205-KRN-0389-the-a733s-pmic-read-only-on-s-twi0.md), [205-KRN-0390](205-KRN-0390-the-a733s-uart1-a-second-console-channel.md), 205-KRN-0352 (the GMAC's delegation, the same shape).
