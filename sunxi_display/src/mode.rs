@@ -1,11 +1,11 @@
 //! The mode the driver sets (100004-DRV-0122). TCON TV 0 has no divider of its own: its pixel clock is the one init's
-//! CCU writes make (`clock=`), so only a timing at that clock can be set. The PHY has settings up to 148.5 MHz.
+//! CCU writes make (`clock=`), so only a timing at that clock can be set. The PHY has settings up to 297 MHz.
 //! With `screen=WxH` the region is a screen of that size (the first screen), and the mode must be that size.
 use crate::edid::Edid;
 use crate::timing::{self, Timing};
 
 /// The highest pixel clock the PHY's settings here cover.
-pub const PHY_MAX_KHZ: u32 = 148_500;
+pub const PHY_MAX_KHZ: u32 = 297_000;
 /// How far a timing's clock may be from the clock init made: 0.5 %, so 59.94 Hz timings run at 60 Hz.
 pub const CLOCK_SLACK_PER_MILLE: u32 = 5;
 

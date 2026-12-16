@@ -1,12 +1,12 @@
-# 100004-PRT-0015 — The Allwinner SoCs' watchdog: a frozen board restarts by itself
+# 100004-PRT-0015 — The Allwinner SoCs' watchdog: a frozen board restarts by itself — done
 
-**Type:** port (`kernel/src/arch/aarch64`, `common/fdt.rs`) · **Owner:** `PRT` (the kernel session) · **Priority:** P1 · **Status:** in progress (2026-12-13: the H5's reset 16.0 s after a freeze seen; the Zero 3's run left) · **Blocked by:** — (the boards' runs: MOB, 100004-MOB-0002, 0003) · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-1.2, MC-5.1, MC-12.1, MC-12.2
+**Type:** port (`kernel/src/arch/aarch64`, `common/fdt.rs`) · **Owner:** `PRT` (the kernel session) · **Priority:** P1 · **Status:** done (2026-12-13) · **Blocked by:** — (the boards' runs: MOB, 100004-MOB-0002, 0003) · **Main task:** [100004](../issues/100004-two-allwinner-boards-before-the-phone.md) · **Roadmap:** track H · **Constitution:** MC-1.2, MC-5.1, MC-12.1, MC-12.2
 
 ## Problem
 
 MOB asks for it (`internal-dev-messages`, `KRN/2026-11-12…-MOB-…-watchdog-a-frozen-board-restarts-by-itself.md`). The maintainer wants the SoCs' hardware watchdogs used (2026-11-12).
 
-- **x86 has one.** The chipset's watchdog is the kernel's own: Intel's TCO ([000-KRN-0076](000-KRN-0076-a-frozen-machine-restarts-and-starts-safely.md)) and the AMD FCH's ([213-KRN-0125](213-KRN-0125-the-amd-fch-watchdog.md)). It is armed with the tick and fed from the boot CPU's tick.
+- **x86 has one.** The chipset's watchdog is the kernel's own: Intel's TCO ([000-KRN-0076](../issues/000-KRN-0076-a-frozen-machine-restarts-and-starts-safely.md)) and the AMD FCH's ([213-KRN-0125](../issues/213-KRN-0125-the-amd-fch-watchdog.md)). It is armed with the tick and fed from the boot CPU's tick.
 - **aarch64 has none.** A frozen board stays frozen until someone pulls its power.
 
 The two boards' trees (100004-PRT-0013) name the watchdog by `compatible`:
@@ -62,6 +62,14 @@ Not covered: a board stopped in U-Boot, a card that does not boot, a wedged chip
 - **Landed** in `main` d44b673a (round 123, candidate 73298271: its 45 groups passed on the maintainer's machines; GitHub CI on the candidate sat queued, as on earlier rounds).
 - **Left:** the boards' runs (MOB).
 
+## Progress — 2026-12-13: the Zero 3 reset by its watchdog (MOB)
+
+A test release, **202612130651**: `main` 7ffb81e37 with the kernel built `--features watchdog-test` (its aarch64 freeze second moved from 20 to 12 in the bench copy only; unused here, as the trial path below came first), the other images main's. Effector operation `20261213065242.088377910_001117`; COM3 on LEG9 read raw at 115200 throughout (`wdt-console-0652.txt`, SHA-256 `88b4f99f3a1a25b303563a364e4d2cb0cdcc310c12eda87c78f1230219cee04d`, kept on LEG9). The console:
+- 06:56:47.4 UTC `BOOT: SLOT A LOADED ON TRIAL`, then `WATCHDOG: ALLWINNER A31 AT 0x30090a0, A RESET AFTER 16 S WITHOUT THE BOOT CPU'S TICK` and `WATCHDOG TEST: THE TRIAL STOPPED FOR GOOD BEFORE INIT`;
+- nothing for 16 s, then at **06:57:03.4** `U-Boot SPL 2026.10`: the watchdog's reset, 16.0 s after the freeze (within the 0.05 s the reading's chunks allow);
+- `RECORD MIND\BOOT0 SEQUENCE 25: SLOT A, NOT CONFIRMED, 0 TRIES LEFT`, `SLOT A NOT CONFIRMED, NO TRIES LEFT`, `SLOT B LOADED`: the board came back on its previous release by itself; Effector reported `fell back: slot B runs version 202612080506`.
+
+The board's criterion is met for the Zero 3 with this build (MC-12.1). The Zero Plus2's run is the H5's lead session's. Then exact main was released again (202612130657, confirmed).
 
 ### Board run on the H5, 2026-12-13 (MC-12.1)
 
@@ -79,6 +87,10 @@ The first run (09:16) showed the same sequence, untimed. Nothing else could rest
 
 ## Related
 
-- [100004](100004-two-allwinner-boards-before-the-phone.md): the two boards.
-- [000-KRN-0076](000-KRN-0076-a-frozen-machine-restarts-and-starts-safely.md), [213-KRN-0125](213-KRN-0125-the-amd-fch-watchdog.md): x86's watchdogs.
-- [100004-PRT-0014](100004-PRT-0014-a-kernel-entered-at-el2-goes-on-at-el1.md): the EL2 exit the boards' cards carry.
+- [100004](../issues/100004-two-allwinner-boards-before-the-phone.md): the two boards.
+- [000-KRN-0076](../issues/000-KRN-0076-a-frozen-machine-restarts-and-starts-safely.md), [213-KRN-0125](../issues/213-KRN-0125-the-amd-fch-watchdog.md): x86's watchdogs.
+- [100004-PRT-0014](../issues/100004-PRT-0014-a-kernel-entered-at-el2-goes-on-at-el1.md): the EL2 exit the boards' cards carry.
+
+## Resolution
+
+Host and QEMU criteria met at landing (round 123). The boards: on the Zero 3 (2026-12-13, a `watchdog-test` build of main 7ffb81e37, release 202612130651) and on the Zero Plus2 (the same day, releases 202612130915 and 202612130933) every CPU stopped and the A31 watchdog reset the board 16.0 s later, each then falling back to its confirmed slot (Progress).

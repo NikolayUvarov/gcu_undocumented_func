@@ -34,6 +34,14 @@ mod jr510_pmic;
 mod sunxi_twi_nodes;
 #[path = "../../common/sunxi_i2c_clients.rs"]
 mod sunxi_i2c_clients;
+#[path = "../../common/sunxi_spi_nodes.rs"]
+mod sunxi_spi_nodes;
+#[path = "../../common/sunxi_spi_clients.rs"]
+mod sunxi_spi_clients;
+#[path = "../../common/sunxi_ths_nodes.rs"]
+mod sunxi_ths_nodes;
+#[path = "../../common/a733_cpu_clock.rs"]
+mod a733_cpu_clock;
 mod hardware;
 mod legacy;
 mod nvme_policy;
@@ -87,6 +95,9 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "the H5's CIR page, shared with R_PIO's; input; polled; init opened its clocks, reset and pin",
     "an Allwinner TWI's page (the Zero 3's R_I2C, the H5's TWI0 or the A733's R_TWI2), init having opened its clock, reset and pins; badged clients; polled",
     "a client of sunxi_i2c badged for the AXP313A at 0x36, read only; its endpoint for pmic.wit",
+    "the Zero 3's SPI0 page, init having opened its clocks, reset and pins; badged clients; polled",
+    "a client of sunxi_spi badged for the NOR flash on chip select 0, its reads only",
+    "the board's thermal sensor page (Zero 3 H616, H5 or A733), init having opened its clocks, reset and syscon bit; polled; on the A733 a restart-only lifecycle client",
     "the POCO C40's SPMI arbiter: its core, read-write channels and EE 0's observer channels; badged clients; polled",
     "a client of spmi_pmic badged for the PON block and GPIO 5, read only; input; polled",
     "screen; process control; input; the serial line"];
@@ -178,6 +189,20 @@ const DISPLAY_THIRD_SCREEN: (usize, usize) = (0x240_0000, 0x140_0000);
 fn node_update(node: usize, offset: usize, mask: u32, value: u32) -> core::result::Result<u32, mind::sys::Error> {
     if hardware::never_lent(node) { mind::println!("[INIT] NODE {} IS NEVER WRITTEN: REFUSED", node); return Err(mind::sys::Error::Rights); }
     platform::node_update(node, offset, mask, value)
+}
+
+// The A733's CPU clocks as the firmware left them, one line from seven reads that write nothing (205-DRV-0153, asked of KRN).
+fn a733_cpu_clock_line(node: usize) {
+    use a733_cpu_clock as c;
+    let read = || -> core::result::Result<([(u32, u32); 3], u32), mind::sys::Error> {
+        let mut regs = [(0, 0); 3];
+        for (i, &(_, pll, cpu)) in c::CLUSTERS.iter().enumerate() { regs[i] = (node_update(node, pll, 0, 0)?, node_update(node, cpu, 0, 0)?); }
+        Ok((regs, node_update(node, c::PLL_BACK, 0, 0)?))
+    };
+    match read() {
+        Ok((regs, back)) => { let mut line = mind::util::FixedBuf::<400>::new(); let _ = c::line(&mut line, regs, back); mind::println!("[INIT] {}", line.as_str()); }
+        Err(e) => mind::println!("[INIT] THE A733'S CPU CLOCKS NOT READ ({:?})", e),
+    }
 }
 
 struct Minted { slots: [usize; SPAWN_GRANTS_MAX], count: usize }
@@ -1474,9 +1499,11 @@ impl Init {
                     b.bus
                 } else {
                     let b = self.nodes.twi.ok_or(Error::NotFound)?;
-                    if let Err(offset) = sunxi_twi_nodes::open(&b, node_update)? {
-                        mind::println!("[INIT] sunxi_i2c: THE MASKED WRITE AT +{:#X} DID NOT TAKE: NOT STARTED", offset);
-                        return Err(Error::NotFound);
+                    // A refused or failed opening is no device, never a failed boot service: the boot goes on (condition 4).
+                    match sunxi_twi_nodes::open(&b, node_update) {
+                        Ok(Ok(_)) => {}
+                        Ok(Err(offset)) => { mind::println!("[INIT] sunxi_i2c: THE MASKED WRITE AT +{:#X} DID NOT TAKE: NOT STARTED", offset); return Err(Error::NotFound); }
+                        Err(e) => { mind::println!("[INIT] sunxi_i2c: ITS CLOCK, RESET OR PINS NOT READ OR WRITTEN ({:?}): NOT STARTED", e); return Err(Error::NotFound); }
                     }
                     let _ = b.args(&mut args);
                     b.bus
@@ -1492,6 +1519,55 @@ impl Init {
                 grants.add(SLOT_DEV0, self.badged(&mut minted, "sunxi_i2c", sunxi_i2c_clients::BADGE_AXP313A)?, CLIENT);
                 grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
                 let _ = core::fmt::Write::write_str(&mut args, "x-powers,axp313a");
+            }
+            // The Zero 3's SPI bus (100004-KRN-0368, for MOB's 100004-MOB-0035): SPI0, bound on its exact tuple (sunxi_spi_nodes);
+            // its clocks, reset and pins read, and written by the kernel's masked writes only where U-Boot left them
+            // otherwise; then its page alone. Polled: no line. Clients by badge (common/sunxi_spi_clients.rs).
+            "sunxi_spi" => {
+                let b = self.nodes.spi.ok_or(Error::NotFound)?;
+                // A refused or failed opening is no device, never a failed boot service. On the Zero 3 PC_CFG0 lies in the
+                // bank of the kernel's status LED (PC13), whose writes NODE_UPDATE allows since 100004-KRN-0367 when they leave PC13 alone.
+                match sunxi_spi_nodes::open(&b, node_update) {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(offset)) => { mind::println!("[INIT] sunxi_spi: THE MASKED WRITE AT +{:#X} DID NOT TAKE: NOT STARTED", offset); return Err(Error::NotFound); }
+                    Err(e) => { mind::println!("[INIT] sunxi_spi: ITS CLOCKS, RESET OR PINS NOT READ OR WRITTEN ({:?}): NOT STARTED", e); return Err(Error::NotFound); }
+                }
+                grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, b.bus, 0)?, 0);
+                grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
+                let _ = b.args(&mut args);
+            }
+            // The Zero 3's NOR flash (100004-KRN-0368, for MOB's 100004-MOB-0035), only while sunxi_spi runs: its client badged
+            // for chip select 0 with a flash-read access, so no program, erase or write-enable command reaches the chip.
+            "spi_nor" => {
+                if self.nodes.spi.is_none() || !self.running(service_index("sunxi_spi")) { return Err(Error::NotFound); }
+                grants.add(SLOT_DEV0, self.badged(&mut minted, "sunxi_spi", sunxi_spi_clients::BADGE_NOR)?, CLIENT);
+                let _ = core::fmt::Write::write_str(&mut args, "jedec,spi-nor");
+            }
+            // The Allwinner boards' thermal sensor (100004-KRN-0371, for DRV's 100004-DRV-0147): bound on its exact
+            // tuple with its page unshared (GPADC/LRADC refused if enabled); clocks, reset and (on H616) syscon +0x0
+            // bit 16 opened by masked writes, read first and logged; calibration read from the SID's calibration words
+            // alone with mask 0 (100004-KRN-0367) and passed as sid=.
+            "sunxi_ths" => {
+                let b = self.nodes.ths.ok_or(Error::NotFound)?;
+                match sunxi_ths_nodes::open(&b, node_update, |block, offset, old, now, written| {
+                    let kind = match block { sunxi_ths_nodes::Block::Ccu => "CCU", sunxi_ths_nodes::Block::Syscon => "SYSCON" };
+                    if written { mind::println!("[INIT] sunxi_ths: {} +{:#X} {:#010X} -> {:#010X}", kind, offset, old, now); }
+                    else { mind::println!("[INIT] sunxi_ths: {} +{:#X} {:#010X} (UNCHANGED)", kind, offset, old); }
+                }) {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(offset)) => { mind::println!("[INIT] sunxi_ths: THE MASKED WRITE AT +{:#X} DID NOT TAKE: NOT STARTED", offset); return Err(Error::NotFound); }
+                    Err(e) => { mind::println!("[INIT] sunxi_ths: ITS CLOCKS, RESET OR SYSCON NOT READ OR WRITTEN ({:?}): NOT STARTED", e); return Err(Error::NotFound); }
+                }
+                let sid = match sunxi_ths_nodes::read_sid(&b, node_update) {
+                    Ok(sid) => Some(sid),
+                    Err(e) => { mind::println!("[INIT] sunxi_ths: SID CALIBRATION NOT READ ({:?}): UNCALIBRATED", e); None }
+                };
+                grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, b.ths, 0)?, 0);
+                // The A733 alone (205-DRV-0153, asked of KRN): a client badged to ask only an orderly restart, at a critical trip.
+                if b.profile.compatible == sunxi_ths_nodes::A733.compatible {
+                    grants.add(SLOT_LIFECYCLE, minted.badged(SLOT_SERVICE, CLIENT, mind::process::BADGE_REBOOT)?, CLIENT);
+                }
+                let _ = b.args(sid.as_ref(), &mut args);
             }
             // The POCO C40's PMIC arbiter (100005-KRN-0361, for MOB's 100005-MOB-0030): spmi_pmic alone holds it, bound on
             // the exact tuple: its core, its read-write channels and execution environment 0's observer channels. The
@@ -3372,6 +3448,8 @@ fn boot(info: &'static BootInfo) {
     }
     // The devices outside PCI init may lend, by their compatible strings (100000-KRN-0171).
     init.nodes = hardware::platform_nodes(init.link.as_ref().map_or(&[], |words| words.as_slice()));
+    // The A733's CPU clocks, read with mask 0 and written nowhere (205-DRV-0153).
+    if let Some(node) = init.nodes.a733_cpu_clock { a733_cpu_clock_line(node); }
     // The launch record, as the bootloader printed it on the serial line, into the system log (350-UPD-0004, MC-9.5).
     {
         let (launch, slot) = (&info.launch, &info.boot_slot);

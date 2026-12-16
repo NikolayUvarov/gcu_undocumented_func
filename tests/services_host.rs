@@ -152,11 +152,29 @@ fn the_boards_i2c_bus_and_its_pmic_start_after_sunxi_ir_and_can_be_turned_off() 
 }
 
 #[test]
+fn the_boards_spi_bus_and_its_flash_start_after_the_pmic_and_can_be_turned_off() {
+    // 100004-KRN-0368: sunxi_spi, then spi_nor, its client, after axp_pmic. Turning the bus off turns the reader off.
+    let units = units();
+    assert_eq!(at(&units, "sunxi_spi"), at(&units, "axp_pmic") + 1);
+    assert_eq!(at(&units, "spi_nor"), at(&units, "sunxi_spi") + 1);
+    assert!(configurable("sunxi_spi") && configurable("spi_nor"));
+    assert!(NEEDS.contains(&("spi_nor", "sunxi_spi")));
+}
+
+#[test]
+fn the_boards_thermal_sensor_starts_after_spi_nor_and_can_be_turned_off() {
+    // 100004-KRN-0371: sunxi_ths after spi_nor, configurable.
+    let units = units();
+    assert_eq!(at(&units, "sunxi_ths"), at(&units, "spi_nor") + 1);
+    assert!(configurable("sunxi_ths"));
+}
+
+#[test]
 fn the_phones_pmic_service_and_keys_start_last_before_the_shell_and_can_be_turned_off() {
     // 100005-KRN-0361: spmi_pmic, then pmic_keys, its client, after sunxi_ir; the shell follows them. Turning the
     // service off turns the keys off.
     let units = units();
-    assert_eq!(at(&units, "spmi_pmic"), at(&units, "axp_pmic") + 1);
+    assert_eq!(at(&units, "spmi_pmic"), at(&units, "sunxi_ths") + 1);
     assert_eq!(at(&units, "pmic_keys"), at(&units, "spmi_pmic") + 1);
     assert_eq!(at(&units, "shell"), at(&units, "pmic_keys") + 1);
     assert!(configurable("spmi_pmic") && configurable("pmic_keys"));

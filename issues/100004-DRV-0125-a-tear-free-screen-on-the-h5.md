@@ -307,7 +307,7 @@ On bench release **202612130947** (`claude/MOB-h5-bench-1213` 5d56be108: exact `
 
 ## Related
 
-- [100004-DRV-0122](100004-DRV-0122-the-zero-3s-hdmi-display.md): `sunxi_display` for the Zero 3, which this extends.
+- [100004-DRV-0122](../issues-done/100004-DRV-0122-the-zero-3s-hdmi-display.done): `sunxi_display` for the Zero 3, which this extends.
 - [100004-MOB-0018](../issues-done/100004-MOB-0018-a-picture-on-the-h5s-hdmi.done): U-Boot's registers on the H5.
 - [100004-KRN-0313](100004-KRN-0313-a-framebuffer-mapped-non-cacheable-on-aarch64.md): the framebuffer non-cacheable.
 - [100004-KRN-0304](../issues-done/100004-KRN-0304-dma-regions-uncached-where-dma-is-not-coherent.done): uncached DMA regions.
