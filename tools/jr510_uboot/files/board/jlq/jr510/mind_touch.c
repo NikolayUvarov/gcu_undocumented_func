@@ -99,6 +99,29 @@ static void panel_write(unsigned int reg, u32 value)
 }
 
 #include "panel_light.h"
+#ifdef CONFIG_MIND_SD_WCN_ACCEL
+bool mind_charge_panel(bool lit)
+{
+	const unsigned int cmds[][2] = {
+		{0x10ff, 0x229}, {0x01fb, 0x229}, {0x2453, 0x229}, {0x51, 0x339},
+	};
+	int i;
+
+	if (lit)
+		return panel_light();
+	if (panel_read(0x68) != 0x010f7f00 || !panel_wait(15, 5))
+		return false;
+	for (i = 0; i < 4; i++) {
+		panel_write(0x70, cmds[i][0]);
+		if (!panel_wait(10, 0))
+			return false;
+		panel_write(0x6c, cmds[i][1]);
+		if (!panel_wait(15, 5))
+			return false;
+	}
+	return true;
+}
+#endif
 #endif
 
 #ifdef CONFIG_MIND_SD_WCN_ACCEL

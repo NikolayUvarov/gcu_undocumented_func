@@ -529,3 +529,11 @@ bus. The node has one 4 KiB range, no interrupt and the input clock.
 The driver argument remains `snps,designware-i2c`. No extra page is lent
 for clocks or pins. Run `check-sd-autoboot.sh WORK` to exercise the tree,
 the I2C5 probe and its failure paths. Check physical auto-rotation separately.
+
+## External power on the paired BOE and SC7A20 phone (100005-MOB-0072)
+
+The `--sd-wcn-touch-dsi-accel` boot image reads the PM6125 Gen2 events before starting a card session. A cable start after PS_HOLD or long Power opens a battery screen. The paired profile alone uses the tested panel registers. A normal restart with USB (PON 41 hex), recovery request or unknown startup proceeds through the existing path. See the [measurements and limits](../../hwdocs/pm6125-frost.md).
+
+The battery symbol shows the gauge's percent. A question mark means no reading. The bolt reports external power. No setting on the charger or battery pack is changed. The panel blanks after eight seconds. Tap Power for another reading, or hold it for two seconds and release to boot. An already held key must be released first. Volume Down requests stock fastboot. When unplugged for 600 ms, the loader checks for released keys, verifies the PS_HOLD action and requests SYSTEM_OFF. On failure the phone stays in the indicator loop with manual startup available. The timer's event stream wakes WFE while waiting. The loader does not enter system suspend.
+
+Use the paired build and recovery procedure above. Test with `python3 -m unittest discover -s tools/jr510_uboot` and `bash tools/jr510_uboot/check-sd-autoboot.sh WORK`. The model checks the observed starts, key timing, PS_HOLD errors, cable bounce, the gauge reads and pixel bounds. Check the actual display, input, power loss, recovery and gauge on the handset separately.

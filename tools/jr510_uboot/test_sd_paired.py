@@ -10,6 +10,13 @@ PROFILE = ["-DCONFIG_MIND_SD_AUTOBOOT", "-DCONFIG_MIND_SD_WCN", "-DCONFIG_MIND_S
 
 
 class Paired(unittest.TestCase):
+    def test_charger(self):
+        with tempfile.TemporaryDirectory() as d:
+            model = Path(d) / "charger"
+            subprocess.run(["cc", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+                            "-fno-sanitize-recover=all", HERE / "charge_check.c", "-o", model], check=True)
+            subprocess.run([model], check=True, timeout=6)
+
     def test_gates(self):
         with tempfile.TemporaryDirectory() as d:
             model = Path(d) / "model"

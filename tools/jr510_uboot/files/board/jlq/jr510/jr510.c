@@ -913,6 +913,99 @@ static void mind_serial(void)
 #endif
 }
 
+#ifdef CONFIG_MIND_SD_WCN_ACCEL
+#include "charge.h"
+#include "gauge.h"
+#include "meter.h"
+
+static int do_mind_fastboot(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[]);
+
+bool mind_charge_panel(bool lit);
+
+static void charge_display(bool show, bool cable)
+{
+	if (show)
+		meter_paint((unsigned int *)FB_BASE, gauge_percent(), cable);
+	else
+		memset((void *)FB_BASE, 0, FB_STRIDE * FB_H);
+	flush_dcache_range(FB_BASE, FB_BASE + FB_H * FB_STRIDE);
+	mind_charge_panel(show);
+}
+
+/* Use the Cortex-A55 physical counter event stream while only polling the key and cable. */
+static void charge_wait(void)
+{
+	ulong start = get_timer(0);
+
+	do {
+		asm volatile("wfe" ::: "memory");
+	} while (get_timer(start) < 50);
+}
+
+static void frost_power(struct udevice *pmic)
+{
+	struct charge_state state = {0};
+	struct frost_start s;
+	struct arm_smccc_res res;
+	u64 old, events;
+	int rt;
+
+	if (pmic_reg_read(pmic, 0x804) != 1 || pmic_reg_read(pmic, 0x805) != 4)
+		return;
+	s.pon = pmic_reg_read(pmic, 0x8c0);
+	s.warm = pmic_reg_read(pmic, 0x8c2);
+	s.poff = pmic_reg_read(pmic, 0x8c5);
+	s.sequence = pmic_reg_read(pmic, 0x8c7);
+	printf("MIND: PM6125 PON %d WARM %d POFF %d SEQ %d TRIGGERS %d\n",
+	       s.pon, s.warm, s.poff, s.sequence, pmic_reg_read(pmic, 0x880));
+	if (!charge_start(s, boot_reason) || current_el() != 2 ||
+	    readl(D32_LAYER0 + D32_LAYER_P0) != FB_BASE)
+		return;
+	rt = pmic_reg_read(pmic, 0x810);
+	if (rt < 0 || rt == 255 || (rt & 2))
+		return;
+	asm volatile("mrs %0, cnthctl_el2" : "=r"(old));
+	events = (old & ~0xfcULL) | CNTHCTL_EL2_EVNT_I(15) | CNTHCTL_EL2_EVNT_EN;
+	asm volatile("msr cnthctl_el2, %0; isb" :: "r"(events) : "memory");
+	charge_display(true, rt & 4);
+	state.lit_at = get_timer(0);
+	for (;;) {
+		charge_wait();
+		rt = pmic_reg_read(pmic, 0x810);
+		switch (charge_step(&state, get_timer(0), rt)) {
+		case STAY:
+			continue;
+		case SHOW:
+			charge_display(true, rt & 4);
+			continue;
+		case BLANK:
+			charge_display(false, false);
+			continue;
+		case OFF:
+			charge_display(false, false);
+			if (charge_off(pmic)) {
+				arm_smccc_smc(0x84000008, 0, 0, 0, 0, 0, 0, 0, &res);
+			}
+			/* A refused or returned shutdown must never start the OS or repeatedly call PSCI. */
+			state.lit_at = get_timer(0);
+			state.dark = false;
+			charge_display(true, false);
+			continue;
+		case RECOVER:
+			do_mind_fastboot(NULL, 0, 0, NULL);
+			continue;
+		case BOOT:
+			break;
+		}
+		break;
+	}
+	asm volatile("msr cnthctl_el2, %0; isb" :: "r"(old) : "memory");
+	memset((void *)FB_BASE, 0, FB_STRIDE * FB_H);
+	flush_dcache_range(FB_BASE, FB_BASE + FB_H * FB_STRIDE);
+	mind_charge_panel(true);
+}
+#endif
+
 int board_late_init(void)
 {
 	struct udevice *pmic;
@@ -923,8 +1016,12 @@ int board_late_init(void)
 	pmic = mind_pmic();
 	if (pmic) {
 		boot_reason = pmic_reg_read(pmic, PM_REBOOT_REASON);
+#ifdef CONFIG_MIND_SD_WCN_ACCEL
+		frost_power(pmic);
+#else
 		printf("MIND: PON reason %x, PON 0x84c %x\n", pmic_reg_read(pmic, PM_PON_REASON1),
 		       pmic_reg_read(pmic, PM_PON_84C));
+#endif
 	} else {
 		printf("MIND: PMIC not found: no keys, no reboot into fastboot\n");
 	}
