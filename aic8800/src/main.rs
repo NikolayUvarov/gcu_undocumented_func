@@ -4,9 +4,9 @@
 // selected on one line at identification speed and both functions identified (CMD5, CMD52, CIS); then four lines,
 // the firmware from data/firmware/aic8800d80/ (scripts/firmware/aic8800d80.py fetches it; never in the image) loaded
 // and started as aicbsp does; then the radio started and one passive scan whose networks are said. It sends no frame:
-// every channel is listen-only. Not yet served to `wlan`. SLOT_DEV0: SDC1's page; SLOT_VFS: a reader for the
-// firmware. Arguments from init: the compatible string, `hz=` the card clock at divider 0, `rails=`, `pins=sdc1`,
-// `wlan=ready`, `reset=own`. Polled: no line.
+// every channel is listen-only. Not yet served to `wlan`. SLOT_DEV0: SDC1's page; SLOT_VFS: a read-only scope of
+// data/firmware/aic8800d80 (205-KRN-0388). Arguments from init: the compatible string, `hz=` the card clock at
+// divider 0, `rails=`, `pins=sdc1`, `wlan=ready`, `reset=own`. Polled: no line.
 use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, CAP_KIND_MMIO, SLOT_DEV0, SLOT_VFS};
 use mind::dev::{cap_info, Mmio};
 use mind::mem::Pages;
@@ -33,6 +33,7 @@ mod scan;
 use discover::{Rails, Setup};
 
 const TAG: &str = "[AIC8800]";
+// The firmware's directory, which init lends as the scope's root (205-KRN-0388): files are named from it.
 const DIR: &str = "data/firmware/aic8800d80/";
 // Four lines at divider 1: 12 MHz or less under both controller clock models from a 24 MHz input.
 const DATA_DIVIDER: u8 = 1;
@@ -75,10 +76,8 @@ enum FileError { Grant, Open(mind::fs::Error), Size(usize), Memory, Read(mind::s
 /// One pinned file read whole and checked by its size and SHA-256.
 fn load(file: &Pinned) -> Result<Pages, FileError> {
     if cap_info(SLOT_VFS).0 != CAP_KIND_ENDPOINT { return Err(FileError::Grant); }
-    let mut path = mind::util::FixedBuf::<96>::new();
-    let _ = core::fmt::Write::write_fmt(&mut path, format_args!("{}{}", DIR, file.name));
     mind::idl::wire::with_timeout(2_000, || {
-        let handle = mind::fs::File::open(path.as_str()).map_err(FileError::Open)?;
+        let handle = mind::fs::File::open(file.name).map_err(FileError::Open)?;
         if handle.size() != file.bytes { return Err(FileError::Size(handle.size())); }
         let mut bytes = Pages::new(file.bytes).ok_or(FileError::Memory)?;
         let mut at = 0;

@@ -104,7 +104,7 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "the board's thermal sensor page (Zero 3 H616, H5 or A733), init having opened its clocks, reset and syscon bit; polled; on the A733 a restart-only lifecycle client",
     "the POCO C40's SPMI arbiter: its core, read-write channels and EE 0's observer channels; badged clients; polled",
     "a client of spmi_pmic badged for the PON block and GPIO 5, read only; input; polled",
-    "the A733's SDC1 registers (its radio, after init set its clock, pins and WLAN_REG_ON); a reader of data/firmware/; polled",
+    "the A733's SDC1 registers (its radio, after init set its clock, pins and WLAN_REG_ON); a read-only scope of data/firmware/aic8800d80; polled",
     "screen; process control; input; the serial line"];
 const CLIENT: u8 = CAP_WRITE | CAP_GRANT;
 // DMA buffer sizes of the drivers; the regions are minted once and survive driver restarts.
@@ -161,6 +161,7 @@ const STOP_NOTICE_MS: usize = 2000; // what a service warned of its stop has to 
 const LINK_DIR: &str = "data/link"; // the only files the link to another machine reaches (800-KRN-0128)
 const LIVE_LINK_DIR: &str = "ram:link"; // link's files on a live boot, whose boot volume is read-only: gone at the next boot (205-KRN-0346)
 const FIRMWARE_DIR: &str = "data/firmware"; // the drivers' proprietary files; link writes there in developer mode (800-KRN-0173)
+const AIC8800_FIRMWARE_DIR: &str = "data/firmware/aic8800d80"; // aic8800's scope (205-KRN-0388)
 const REPLACE_MAX: usize = 16 << 20; // the largest image a service may be replaced with from data/link/ (800-KRN-0144)
 const MODE_FILE: &str = "data/mode.conf"; // the machine's modes, kept across restarts (750-KRN-0143)
 const MODE_SERVICES: [&str; 2] = ["effector_gw", "effector"]; // run only in a mode (750-EFF-0013), the gateway first
@@ -1688,15 +1689,16 @@ impl Init {
                 grants.add(SLOT_VFS, self.badged(&mut minted, "vfs_server", mind::fs::BADGE_READER)?, CLIENT);
                 let _ = core::fmt::Write::write_str(&mut args, core::str::from_utf8(hardware::SDIO_WIFI).unwrap_or(""));
             }
-            // The A733's AIC8800D80 on SDC1 (205-DRV-0141, a bench candidate for KRN's review): SDC1's clock, reset and
-            // PG0..PG5 set as Linux leaves them for the radio, PM1 (WLAN_REG_ON) pulsed, then SDC1's page and a reader for
-            // data/firmware/aic8800d80/. The rails are not read by MIND yet: the driver is told so. Polled: no line.
+            // The A733's AIC8800D80 on SDC1 (205-KRN-0388, for 205-DRV-0141): only with link.conf's `aic8800` until the
+            // rails are read (205-KRN-0389); SDC1's clock, reset and PG0..PG5 set as Linux leaves them, PM1 (WLAN_REG_ON)
+            // pulsed, then SDC1's page alone. Its firmware comes in a read-only scope of data/firmware/aic8800d80
+            // (`scopes_of`). Polled: no line.
             "aic8800" => {
                 let b = self.nodes.a733_sdio.ok_or(Error::NotFound)?;
+                if !self.link_word("aic8800") { return Err(Error::NotFound); }
                 // A setup that did not take leaves the radio off, never the boot unhealthy (a trial would restart).
                 if let Err(e) = self.sdio_open(&b) { mind::println!("[INIT] aic8800: SDC1 SETUP NOT DONE ({:?}): NOT STARTED", e); return Err(Error::NotFound); }
                 grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, b.sdc1, 0)?, 0);
-                grants.add(SLOT_VFS, self.badged(&mut minted, "vfs_server", mind::fs::BADGE_READER)?, CLIENT);
                 let _ = core::fmt::Write::write_fmt(&mut args, format_args!("{} hz={} rails=retained pins=sdc1 wlan=ready reset=own", a733_mmc::COMPATIBLE, a733_sdio::CARD_HZ));
             }
             // The H5's CIR receiver on the expansion board (100004-KRN-0317, for DRV's 100004-DRV-0124): its clocks and pin
@@ -3265,7 +3267,7 @@ fn read_policy_file(files: Endpoint, text: &mut [u8]) -> Option<Option<usize>> {
 }
 
 fn not_found(name: &str) -> &'static str {
-    match name { "timed" => "THE POLICY GIVES IT NO TIME SERVER", "httpd" | "sshd" => "THE POLICY GIVES IT NO LISTENING GRANT", "compositor" => "NO SCREEN",
+    match name { "timed" => "THE POLICY GIVES IT NO TIME SERVER", "httpd" | "sshd" => "THE POLICY GIVES IT NO LISTENING GRANT", "compositor" => "NO SCREEN", "aic8800" => "NO SDC1 RADIO, OR NO `aic8800` IN LINK.CONF (205-KRN-0388)",
                  "ramdisk#2" => "NO BOOT VOLUME IN MEMORY: NOT A LIVE BOOT", _ => "NO DEVICE" }
 }
 
@@ -3285,6 +3287,8 @@ fn scopes_of(name: &str) -> &'static [(usize, u16, &'static str, bool, bool)] {
         // The models nnd reads, and nothing else of the volumes (262-KRN-0178): each scope's root is its directory. Neither
         // is made: a boot writes nothing to the boot volume for nnd, whose scope waits for the owner's data/models/.
         "nnd" => &[(SLOT_VFS, mind::fs::BADGE_USER, NN_MODELS_DIR, false, false), (NND_MODELS, mind::fs::BADGE_USER, "models:", false, false)],
+        // The AIC8800D80's firmware, read only and never made (205-KRN-0388): the files the bench put on the disk.
+        "aic8800" => &[(SLOT_VFS, mind::fs::BADGE_USER, AIC8800_FIRMWARE_DIR, false, false)],
         // The neural voice (252-KRN-0230): the model disk read-only, in SLOT_FILE, whose root holds MANIFEST.json, which each
         // model file is checked against (MC-4.2). Without the disk none, and tts speaks with the formant voice.
         "tts" => &[(SLOT_FILE, mind::fs::BADGE_USER, "models:", false, false)],

@@ -20,7 +20,8 @@ class LiveNetwork(unittest.TestCase):
     def test_link_words_are_read_only_bring_up_steps(self):
         self.assertEqual(link_conf([]), b'baud=460800 dev\n')
         self.assertEqual(link_conf(['npu-identity']), b'baud=460800 dev npu-identity\n')
-        for bad in (['mmc-write'], ['npu-identity', 'npu-identity'], ['uart']):
+        self.assertEqual(link_conf(['npu-identity', 'aic8800']), b'baud=460800 dev npu-identity aic8800\n')
+        for bad in (['mmc-write'], ['npu-identity', 'npu-identity'], ['uart'], ['aic8800', 'aic8800']):
             with self.assertRaises(ValueError):
                 link_conf(bad)
 

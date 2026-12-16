@@ -25,8 +25,9 @@ def bench_peer(value):
     return str(ip), int(port)
 
 
-# link.conf words a bench image may carry: read-only bring-up steps only, never a write policy.
-LINK_WORDS = ('npu-identity',)
+# link.conf words a bench image may carry: bring-up steps only, never a write policy. `aic8800` starts the A733's
+# radio on rails Ubuntu left on, until MIND reads them (205-KRN-0388).
+LINK_WORDS = ('npu-identity', 'aic8800')
 
 
 def link_conf(words):
