@@ -72,3 +72,10 @@ On a failure it logs the front end's debug words (+0x660, +0x664, +0x668, +0x66c
 - `tests/a733_npu_fe_host.rs` (10) now also covers vipcore's init and the hang stream.
 
 Neither the encoding nor the arithmetic has been shown on the hardware yet.
+
+## Bench image for the first board run, 2026-12-16 (built, not run)
+
+- **Branch:** `claude/205-MOB-0023-a733-npu-bench-1216` (de68d0af5). It is the shared window branch, plus this branch, plus init's part for KRN's review (image `a733_npu`, handoff 53 on the bench only).
+- **Build:** `scripts/build_aarch64.sh` passed.
+- **Package:** the window's configuration with `npu-job` and no `--trial`. ISO SHA-256 `b58d859027cfd8e7ad1df2fdcf9287b2be6c1b039e16f2a69d00bfc0a5611d68`.
+- **Not run:** no QEMU and no board run yet. The recipe and the run's needs are with the bench files on LEG9 (`~/.local/share/mind-bench/a733-npu-bench/`).
