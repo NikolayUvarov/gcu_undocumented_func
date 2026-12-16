@@ -369,13 +369,14 @@ fn the_mouse_goes_to_the_programs() {
     wm.pointer(title.x + 10, title.y + 5, 2, 0);
     wm.pointer(title.x + 10, title.y + 5, 0, 0);
     assert_eq!(rect(&wm.desk, 3), before);
-    // In wm's run line the mouse goes nowhere; the help closes on a click (issue u008).
+    // While wm's run line is open the mouse goes to no window (issue u008), and a press outside it closes it
+    // (100005-APP-0209); the help closes on a click.
     wm.key(alt_char('r'));
-    assert_eq!(wm.pointer(inner.x + 3, inner.y + 2, 1, 0), Action::Redraw);
-    wm.pointer(inner.x + 3, inner.y + 2, 0, 0);
     assert_eq!(wm.pointer(inner.x + 3, inner.y + 2, 0, 1), Action::Redraw);
     assert!(wm.status().starts_with("MODE=RUN"));
-    wm.key(key(KEY_ESC));
+    assert_eq!(wm.pointer(inner.x + 3, inner.y + 2, 1, 0), Action::Redraw);
+    assert!(wm.status().starts_with("MODE=NORMAL"), "{}", wm.status());
+    wm.pointer(inner.x + 3, inner.y + 2, 0, 0);
     wm.key(alt_char('h'));
     assert_eq!(wm.pointer(inner.x + 3, inner.y + 2, 1, 0), Action::Redraw);
     wm.pointer(inner.x + 3, inner.y + 2, 0, 0);
@@ -2111,7 +2112,7 @@ fn every_page_and_row_of_settings_reacts() {
         assert_eq!(s.key(key(KEY_ENTER), &config), Outcome::SetKeymap { layout: 0, switch: 1 });
         assert_eq!(s.key(key(KEY_LEFT), &config), Outcome::SetKeymap { layout: 0, switch: 4 }, "round: before the first, none");
         let inner = s.area().inner();
-        assert_eq!(s.click(inner.x + 30, inner.y + 1, &config), Outcome::SetKeymap { layout: 1, switch: 0 });
+        assert_eq!(s.click(inner.x + 34, inner.y + 1, &config), Outcome::SetKeymap { layout: 1, switch: 0 }, "a click on the value, off its arrows");
         assert_eq!(s.key_row, 0);
         for line in screen(&s).lines() { assert!(!line.contains("To read:"), "{}", line); }
     }
@@ -2146,7 +2147,7 @@ fn every_page_and_row_of_settings_reacts() {
         assert_eq!(s.key(key(KEY_ENTER), &config), Outcome::Stay);
         assert_eq!(s.message.as_deref(), Some("This microphone has no boost"));
         let inner = s.area().inner();
-        assert_eq!(s.click(inner.x + 30, inner.y + 3, &config), Outcome::Level(String::from("mic 8")), "a click on a slider steps it up");
+        assert_eq!(s.click(inner.x + 34, inner.y + 3, &config), Outcome::Level(String::from("mic 8")), "a click on a slider, off its arrows, steps it up");
         assert_eq!(s.sound_row, 2);
         for line in screen(&s).lines() { assert!(!line.contains("To read:"), "{}", line); }
         // The microphone's meter (000-APP-0077): its level and that it records only while the page is open.
@@ -4126,4 +4127,137 @@ fn a_program_pinned_started_and_removed_by_touch() {
     wm.mode = Mode::Normal;
     wm.touch = false;
     assert!(wm.icon().is_none());
+}
+
+#[test]
+fn a_value_steps_down_and_up_on_its_arrows_and_by_a_swipe_along_its_row() {
+    // 100005-APP-0208: a click on a value's `<` steps it down and on its `>` up, a cell beside each too; elsewhere on
+    // the row as before. A swipe along the row of SWIPE cells or more steps the value of the row where it began, down to
+    // the left and up to the right; a shorter move is a click where it went down; a move up or down does nothing.
+    use background::{Config, Picture};
+    use settings::{Outcome, Settings, SWIPE};
+    let config = Config::default();
+    let mut s = Settings::new(&config, (160, 50));
+    s.on_pages = false;
+    let page = s.layout().page;
+    // Contrast, row 4: `< 20% >`, its `<` 12 cells into the row and its `>` 6 cells after that.
+    let (v, y) = (page.x + 12, page.y + 1 + 4);
+    let contrast = |o: Outcome| match o { Outcome::Changed(c) => c.contrast, other => panic!("{:?}", other) };
+    for (at, want) in [(v - 1, 15), (v, 15), (v + 1, 15), (v + 3, 25), (v + 5, 25), (v + 6, 25), (v + 7, 25), (v + 20, 25)] {
+        assert_eq!(contrast(s.click(at, y, &config)), want, "a click {} cells into the value", at as i64 - v as i64);
+        assert_eq!(s.row, 4);
+    }
+    // At its end it stays, and says so.
+    let lowest = Config { contrast: 0, ..config.clone() };
+    assert_eq!(s.click(v, y, &lowest), Outcome::Stay);
+    assert!(s.message.as_deref().is_some_and(|m| m.contains("at its lowest already")), "{:?}", s.message);
+    // Swipes.
+    s.press(v + 8, y);
+    assert_eq!(contrast(s.release(v + 8 + SWIPE, y, &config)), 25, "to the right: up");
+    s.press(v + 20, y);
+    assert_eq!(contrast(s.release(v + 20 - SWIPE, y + 1, &config)), 15, "to the left: down, the row where it began");
+    s.press(v, y);
+    assert_eq!(contrast(s.release(v + SWIPE - 1, y, &config)), 15, "a shorter move: a click on the `<` where it went down");
+    s.press(v + 8, y);
+    assert_eq!(s.release(v + 8 + SWIPE, y + 3, &config), Outcome::Stay, "more up or down than across: nothing");
+    assert_eq!(s.release(v, y, &config), Outcome::Stay, "no press: nothing");
+    // A swipe on the file's row or outside the window changes nothing and closes nothing.
+    s.press(v, page.y + 2);
+    assert_eq!(s.release(v + SWIPE, page.y + 2, &config), Outcome::Stay);
+    s.press(0, 0);
+    assert_eq!(s.release(SWIPE, 0, &config), Outcome::Stay);
+    // The aquarium's rows: the arrows do what ← and → do, its motion's row (the file's elsewhere) and Steering's too.
+    let aquarium = Config { picture: Picture::Aquarium, ..config.clone() };
+    for row in [1, settings::STEER_ROW] {
+        let mut s = Settings::new(&aquarium, (160, 50));
+        s.on_pages = false;
+        s.row = row;
+        let first = settings::first_row_in(&aquarium, row, s.layout().rows_shown());
+        let y = page.y + 1 + row - first;
+        let close = s.rows(&aquarium)[row].1.chars().position(|c| c == '>').unwrap();
+        let (left, right) = (s.click(v, y, &aquarium), s.click(v + close, y, &aquarium));
+        assert_eq!(s.row, row);
+        assert_ne!(left, right, "row {}", row);
+        assert_eq!(left, s.key(key(KEY_LEFT), &aquarium), "row {}: < as ←", row);
+        assert_eq!(right, s.key(key(KEY_RIGHT), &aquarium), "row {}: > as →", row);
+        s.press(v + close + 2, y);
+        assert_eq!(s.release(v + close + 2 + SWIPE, y, &aquarium), right, "row {}: a swipe to the right as →", row);
+        s.press(v + close + 2, y);
+        assert_eq!(s.release(v + close + 2 - SWIPE, y, &aquarium), left, "row {}: a swipe to the left as ←", row);
+    }
+    // The date page: a field's arrows and a swipe along it step it around its ends; on the button, a swipe sets nothing.
+    let mut s = Settings::new(&config, (160, 50));
+    let inner = s.area().inner();
+    s.click(inner.x + 2, inner.y + settings::DATE, &config);
+    let row = |r: usize| page.y + 1 + r;
+    assert_eq!(s.click(v + 7, row(0), &config), Outcome::Stay);
+    assert_eq!((s.fields[0], s.clock_row, s.edited), (2027, 0, true), "the year's >");
+    s.click(v - 1, row(0), &config);
+    assert_eq!(s.fields[0], 2026, "the year's <");
+    s.press(v + 10, row(1));
+    s.release(v + 10 - SWIPE, row(1), &config);
+    assert_eq!(s.fields[1], 12, "the month swiped left, around from January");
+    s.press(v, row(7));
+    assert_eq!(s.release(v + SWIPE, row(7), &config), Outcome::Stay, "no clock set by a swipe");
+}
+
+#[test]
+fn settings_take_a_swipe_from_the_desk_when_the_finger_comes_up() {
+    // 100005-APP-0208: wm gives Settings the press and the release; the press alone changes nothing.
+    let mut wm = Wm::new(160, 50);
+    wm.key(alt_char('s'));
+    wm.key(key(KEY_RIGHT));
+    let Mode::Settings(s) = &wm.mode else { panic!() };
+    let page = s.layout().page;
+    let (v, y) = (page.x + 12, page.y + 1 + 4);
+    let contrast = wm.background.contrast;
+    assert_eq!(wm.pointer(v + 9, y, 1, 0), Action::Redraw);
+    assert_eq!(wm.pointer(v + 11, y, 1, 0), Action::Redraw);
+    assert_eq!(wm.background.contrast, contrast, "nothing while it is down");
+    match wm.pointer(v + 9 + settings::SWIPE, y, 0, 0) { Action::Settings(c) => assert_eq!(c.contrast, contrast + 5), other => panic!("{:?}", other) }
+    wm.pointer(v, y, 1, 0);
+    match wm.pointer(v, y, 0, 0) { Action::Settings(c) => assert_eq!(c.contrast, contrast), other => panic!("{:?}", other) }
+    assert!(wm.status().starts_with("MODE=SETTINGS"), "{}", wm.status());
+}
+
+#[test]
+fn the_run_dialog_closes_by_its_buttons_its_cross_and_a_press_outside_it() {
+    // 100005-APP-0209: a phone has no Esc: Cancel, the × on its frame and a press outside the Run dialog close it; Run
+    // starts what was typed, as Enter does; a press elsewhere on it leaves it open.
+    let mut wm = Wm::new(160, 50);
+    let (frame, run, cancel, close) = desk::run_rects(160, 50);
+    wm.key(alt_char('r'));
+    let lines = draw_wm(&mut wm);
+    assert!(lines[run.y].contains("[ Run ]  [ Cancel ]"), "{}", lines[run.y]);
+    assert_eq!(lines[run.y].chars().skip(run.x).take(run.w).collect::<String>(), "[ Run ]");
+    assert_eq!(lines[cancel.y].chars().skip(cancel.x).take(cancel.w).collect::<String>(), "[ Cancel ]");
+    assert_eq!(lines[close.y].chars().skip(close.x).take(close.w).collect::<String>(), " × ");
+    assert!(lines[frame.y].contains("Run in a window") && lines[frame.y + 1].contains("Program and arguments"), "{:?}", &lines[frame.y..frame.bottom()]);
+    assert!(lines[49].contains("Esc, Cancel, × or a tap elsewhere: close"), "{}", lines[49]);
+    for (x, y, what) in [(cancel.x, cancel.y, "Cancel"), (cancel.right() - 1, cancel.y, "Cancel's end"), (close.x + 1, close.y, "the ×"),
+                         (frame.x - 1, frame.y + 2, "left of it"), (frame.x + 3, frame.bottom(), "under it")] {
+        if !matches!(wm.mode, Mode::Run(_)) { wm.key(alt_char('r')); }
+        assert!(wm.status().starts_with("MODE=RUN"), "{}", wm.status());
+        assert_eq!(wm.pointer(x, y, 1, 0), Action::Redraw);
+        wm.pointer(x, y, 0, 0);
+        assert!(wm.status().starts_with("MODE=NORMAL"), "{}: {}", what, wm.status());
+    }
+    // A press on the line or the frame's title leaves it, with what was typed.
+    wm.key(alt_char('r'));
+    for ch in "clock".chars() { wm.key(chr(ch)); }
+    for (x, y) in [(frame.x + 5, frame.y + 2), (frame.x + 20, frame.y), (run.x - 1, run.y)] {
+        wm.pointer(x, y, 1, 0);
+        wm.pointer(x, y, 0, 0);
+        assert!(matches!(&wm.mode, Mode::Run(l) if l.as_str() == "clock"), "{},{}: {}", x, y, wm.status());
+    }
+    assert_eq!(wm.pointer(run.x + 3, run.y, 1, 0), Action::Run(String::from("clock")));
+    assert!(wm.status().starts_with("MODE=NORMAL"), "{}", wm.status());
+    // Run with nothing typed only closes it, as Enter does.
+    wm.pointer(run.x + 3, run.y, 0, 0);
+    wm.key(alt_char('r'));
+    assert_eq!(wm.pointer(run.x, run.y, 1, 0), Action::Redraw);
+    assert!(wm.status().starts_with("MODE=NORMAL"), "{}", wm.status());
+    // On a phone's narrow screen it fits, its buttons and × inside.
+    let (frame, run, cancel, close) = desk::run_rects(45, 25);
+    assert!(frame.w == 45 && run.right() < cancel.x && cancel.right() <= frame.inner().right() && close.right() < frame.right(), "{:?}", (frame, run, cancel, close));
 }
