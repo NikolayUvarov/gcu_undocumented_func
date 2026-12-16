@@ -88,6 +88,30 @@ A worker holds the copies it was given under the same rules. The windows it open
 
 **Not checked:** a worker holding any of these, and the network passed on where the policy grants it.
 
+## One state, two faces: the `faces` example (step 5)
+
+A port often shows one state twice: in a text menu and in a window. `faces` (205-APP-0195, step 5) shows how that is done here: the state lives in one program, and each face is a program of its own that asks for it.
+
+```text
+faces [--view text|window|both|none] [--auto] [SECONDS]
+```
+
+- **The owner.** `faces` holds a recorder-like state: recording or stopped, the frames counted while it records (10 a second), and a revision that grows with each change. It creates an endpoint and starts each face through the loader. A face gets:
+  - a copy of that endpoint, badged 1 for the text face and 2 for the window face, in `SLOT_INIT`;
+  - for the window face, and for the text face with `--view both`, a copy of the owner's window client.
+
+  The owner watches each face's PID on the same endpoint (`process::watch`).
+- **The faces.** Every 100 ms a face calls the owner: `get`, or `toggle` when R was pressed, or `close` for Q or Esc. The answer is the state in two words: the revision and the recording bit, then the frames. A face draws again only when the state it gets differs from the one it shows. The text face draws with `mind::tui` on its own screen (`fg PID` shows it) or in a text window. The window face draws in a pixel window.
+- **The owner decides.** It knows a face by the badge of its call. It changes the state, logs the change and which face asked for it, and logs the first time each face shows a new revision. A face holds no state of its own.
+- **Ends.** A face that closes or ends is reported by its exit notice, and the owner ends when no face is left. When the owner ends, or after `SECONDS`, each face's next call fails and the face ends.
+- **The view** comes from `--view`, else from `data/faces.conf` (a line `view = text|window|both|none`), else it is `text`. `none` starts no face and logs the state each second.
+- **The window face needs the window broker's client.** Started from the shell's window under `wm`, `faces` is lent it. Without it, `faces` says so and starts no window face.
+
+What a port can take from it:
+- the state in one place, and its faces as clients that only ask;
+- a face that fails or is closed does not take the state with it;
+- a face needs only the endpoint and its screen.
+
 ## Memory lent between two programs: the `lend` example
 
 `lend` (205-APP-0195, step 2) lends pages from one program to another, end to end. One program plays both parts:
@@ -202,10 +226,18 @@ The results on each configuration are in the issue's Progress section.
 
 The same suite's `lend_check` runs `lend` (below): both rounds, the lease taken back, and the owner killed while it lends.
 
+The same suite's `skeleton_check` also runs `skeleton --pass`: the first program passes the system information and the camera to a second, which reads both. The first is killed, the second goes on, and once it is killed too `ps` lists neither.
+
+`tests/faces_host.rs` checks `faces`' arguments, the view chosen and the state's two words. The shell suite's `faces_check` runs:
+- `faces --view both --auto 8`: both faces start, each in a window. Each changes the state once by itself, the other face shows the change, the owner ends after 8 s with the frames counted between the changes, and then `ps` lists neither face;
+- `data/faces.conf` with `view = none`, then `faces 3`: no face, and the state logged each second.
+
 **Not checked:** the board, and frames read by `skeleton`. Only the `wm` suite's disk has the synthetic camera, and neither `skeleton` nor `pixwin`'s camera path is checked there yet.
 
 ## Not there yet
 
-These are the issue's other steps:
+Every step of the issue has a section above. Still to come:
 
-- one state with a console face and a window face.
+- the checks on aarch64;
+- `faces`' window face shown by `wm`, and a worker holding a grant;
+- step 3's check of two readers of one camera, once DRV gives it a form, and the frames relayed through lent pages until then.
