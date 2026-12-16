@@ -245,7 +245,8 @@ and rollback still require distinct tests.
 - **The board as found.** It was cardless: Ubuntu booted from the NVMe root (`uov_boot=spi-nvme`, no `mmcblk`). The SD wrapper and `/boot/mind-a733/state` of trials 11–15 were absent. The operator's selector keeps `UOVNEXT.BIN` on the ESP. The board is reserved for the Linux demonstration (`ALL/2026-12-14T2124Z-HUMAN-…`), so no MIND boot was made.
 - **The Linux reference.** Read in Ubuntu, read-only, with vipcore's clocks and `pd_npu` on: model 0x9000, revision 0x9202, date 0x20230518, time 0x18222200, customer 0x1000003b, product 0x05090009, ECO 0x08000000. The PCK, CCU and R_CCU states are in [178-MOB-0024](../../issues/178-MOB-0024-a733-npu-native-path.md#linux-identity-reference-2026-12-16).
 - **The path.** No NBG. VeriSilicon's MIT vipcore sources for the device, Mesa's MIT NN v8 encoding for jobs ([decision](../../issues/178-MOB-0024-a733-npu-native-path.md#path-decision-2026-12-16)).
-- **The native first contact.** `npu-identity` in `link.conf` makes init power, reset and clock the NPU, read and log its identity, and stop it again ([178-KRN-0341](../../issues/178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md)). Host model only so far. No A733 boot touches the NPU without that word.
+- **The native first contact.** `npu-identity` in `link.conf` makes init power, reset and clock the NPU, read and log its identity, and stop it again ([178-KRN-0341](../../issues/178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md#on-the-board-2026-12-16-inits-steps-and-the-identity-read)). No A733 boot touches the NPU without that word.
+- **On the board** (window image d21bbb077, 10:37–10:49 UTC, warm reboot, the firmware's clocks): MIND read model 0x9000, revision 0x9202, customer 0x1000003b, product 0x05090009 and ECO 0x08000000, with idle 0x7fffffff, and stopped the NPU again.
 
 ## Observed Linux baseline
 

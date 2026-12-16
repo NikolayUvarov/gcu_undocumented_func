@@ -20,7 +20,7 @@ The board's VIPLite NPU executes the vendor graph under Ubuntu, but no MIND driv
 - [x] Compiler/graph/runtime versions and licensing/source dependencies resolved or a concrete blocking dependency documented; no restricted binaries committed or put in published images.
 - [x] A path whose source MIND may carry chosen, with evidence (2026-12-16, below).
 - [ ] Driver, kernel grants and runtime integration have agreed owners and numbered implementation tasks. DRV: 178-DRV-0154 and 0155. KRN: 178-KRN-0341, its delegation for init's part asked. NRL: open.
-- [ ] MIND powers, clocks and resets the NPU and reads its identity on the board, matching the Linux reference below.
+- [x] MIND powers, clocks and resets the NPU and reads its identity on the board, matching the Linux reference below. Seen 2026-12-16 after a warm reboot with the firmware's clocks ([178-KRN-0341](178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md#on-the-board-2026-12-16-inits-steps-and-the-identity-read)).
 - [ ] A MIND service executes a known graph and matches CPU reference outputs within stated tolerances; timings are for the same graph/input on CPU and NPU.
 - [ ] Device memory isolation, bounds, cache/address-width handling and cancellation/reset tested; failure logs identify CPU fallback and resource reclamation.
 - [ ] Profile states supported operators/precisions, firmware/compiler TCB, tested board and remaining limitations. Ubuntu baseline alone cannot close this task.
