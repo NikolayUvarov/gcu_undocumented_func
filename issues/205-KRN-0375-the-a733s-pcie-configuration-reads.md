@@ -1,6 +1,6 @@
 # 205-KRN-0375 — The A733's PCIe as the firmware left it: configuration reads checked, and the one NVMe on the kernel's PCI path
 
-**Type:** kernel (aarch64), PCI · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number (delegated 2026-12-13), and KRN reviews it before its landing request · **Priority:** P1 · **Status:** in progress (2026-12-16: KRN reviewed 9f99c0498 and its seven conditions are met on `claude/205-KRN-0375-a733-retained-pcie`; a board run with the loader's stop of 205-PRT-0023 is pending) · **Blocked by:** [205-KRN-0376](205-KRN-0376-a-device-read-that-survives-an-abort.md) (the contained read) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-12.1, MC-12.3
+**Type:** kernel (aarch64), PCI · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number (delegated 2026-12-13), and KRN reviews it before its landing request · **Priority:** P1 · **Status:** in progress (2026-12-16: KRN's seven conditions met on `claude/205-KRN-0375-a733-retained-pcie`; the board granted the idle SSD and took the firmware's memory back; the SSD-removed check and KRN's landing review are pending) · **Blocked by:** [205-KRN-0376](205-KRN-0376-a-device-read-that-survives-an-abort.md) (the contained read) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -56,6 +56,27 @@ The issue's first conditions allowed reads only. The branch adds one write: a 32
 7. **Merge main: met** at fc372e3b4. The text conflicts in 0350, 0375 and `issues/README.md` were resolved keeping both sides.
 
 The firmware's stop of the SSD before the handover, KRN's preferred answer to the CC.EN question, is 205-PRT-0023's: the loader on `claude/205-PRT-0023-a733-nvme-stop`. The follow-up KRN named, the NVMe's restart that loses the SSD until a reboot, gets its own number when this lands.
+
+## Board run, 2026-12-16 (the first native read)
+
+The bench `claude/205-PRT-0023-a733-nvme-bench` at e4b9c8fa0 combined this branch at fa2bf4225 with the loader's stop of 205-PRT-0023 and the shared window image. It was packaged without `--trial`; ISO sha 8f223abd… before seeding, 957f3873… after. One one-shot boot ran at 11:16:42 UTC from the cardless NVMe boot, under the maintainer's word to MOB of 2026-12-16. Firmware uImage `856589050d26`, launcher `585a56e49531`, `BOARD.DTB` `360316301b5a`.
+
+```text
+0.251 MIND CORE BOOT: NVME 00:03.0: SHUT DOWN (COMPLETE IN 26 MS) AND DISABLED IN 8 MS BEFORE THE HANDOVER: CC 0x0, CSTS 0x0
+0.252 MIND CORE KERNEL: A733 PCIE 1F6D:ABCD LINK UP 01:00.0 ID 576510EC CLASS 010802 BAR 0x22100000 CMD 0x106
+0.252 MIND CORE KERNEL: A733 PCIE VS 0x10400 CAP.LO 0xFF0103FF CC 0x0 CSTS 0x0
+0.252 MIND CORE KERNEL: A733 PCIE: THE FIRMWARE'S ADMIN QUEUES 0x13C337000 AND 0x13C338000 LIE IN ITS BOOT-SERVICES MEMORY
+0.252 MIND CORE KERNEL: FRAMES: 72800 KIB MORE FROM THE FIRMWARE'S BOOT-SERVICES MEMORY, 0 RANGES OF IT KEPT
+0.512 [INIT] STARTED nvme PID=7
+```
+
+- The identification, the link and 01:00.0's class were read, and the NVMe was found on the PCI path. The controller was idle after the loader's stop.
+- The firmware's admin queues lay in its boot-services memory (condition 1). The pool then took all of that memory: before, trials 12 to 15 kept its 40 ranges.
+- The driver's read is recorded in 205-KRN-0350 and 205-PRT-0023.
+- The board returned to Ubuntu over the effector485 cable. The original MIND image was restored and read back; the partition table and the EFI partition were unchanged.
+- Not tested: a boot with the SSD removed (acceptance criterion 3), and an NVMe restart. The restart is the follow-up KRN named.
+
+Evidence for this board and this build only (MC-12.1).
 
 ## Acceptance criteria
 
