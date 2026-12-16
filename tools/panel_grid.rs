@@ -64,8 +64,8 @@ pub fn colour(page: usize, w: usize, h: usize, x: usize, y: usize) -> u32 {
     // A broad lit margin distinguishes a physical mask from a gap between grid lines.
     if page == 3 { return if edge < 96 { 0xdceaf4 } else { DARK }; }
     let (step, phase) = if page == 1 { (16, 0) } else { (8, 4) };
-    let (a, b) = (x.abs_diff(phase), y.abs_diff(phase));
-    if a % 64 < 2 || b % 64 < 2 { return if page == 1 { CYAN } else { GOLD }; }
+    let (a, b) = ((x % 64 + 64 - phase) % 64, (y % 64 + 64 - phase) % 64);
+    if a < 2 || b < 2 { return if page == 1 { CYAN } else { GOLD }; }
     if a % step == 0 || b % step == 0 { return if edge < 96 { WHITE } else { 0x486172 }; }
     DARK
 }

@@ -40,6 +40,7 @@ fn calibration_lines_remain_visible_in_the_reference_even_under_the_camera() {
     for i in 2..96 {
         assert_eq!(p(1,355,i)!=0x081522,i%16==0 || i%64==1);
         assert_eq!(p(2,354,i)!=0x081522,i%8==4 || i%64==5);
+        assert_eq!(p(2,i,354)!=0x081522,i%8==4 || i%64==5);
     }
     assert_eq!(p(3,360,96),0x081522);
     assert_eq!(p(1,720,0),0);
