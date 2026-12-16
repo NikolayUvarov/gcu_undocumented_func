@@ -15014,7 +15014,7 @@ def sound_meter_check(vm):
     since = len(vm.log)
     vm.hmp("sendkey alt-s")
     time.sleep(.3)
-    for key in ["down"] * 4:  # to the sound page (settings::SOUND): it shows while the pages' list is in front
+    for key in ["down"] * 6:  # to the sound page (settings::SOUND): it shows while the pages' list is in front
         vm.hmp(f"sendkey {key}")
         time.sleep(.1)
     vm.serial(enter=False)
@@ -15112,7 +15112,7 @@ def audio_suite(vm, wav):
     since = len(vm.log)
     vm.hmp("sendkey alt-s")
     time.sleep(.3)
-    for key in ["down"] * 4 + ["ret"]:  # to the sound page (settings::SOUND), and into it
+    for key in ["down"] * 6 + ["ret"]:  # to the sound page (settings::SOUND), and into it
         vm.hmp(f"sendkey {key}")
         time.sleep(.1)
     vm.serial(enter=False)
@@ -18840,7 +18840,7 @@ def wifi_join_check(vm):
     since = len(vm.log)
     vm.hmp("sendkey alt-s")
     time.sleep(.3)
-    for _ in range(3):  # to the network page (settings::NETWORK)
+    for _ in range(5):  # to the network page (settings::NETWORK)
         vm.hmp("sendkey down")
         time.sleep(.1)
     vm.serial(enter=False)
@@ -19748,7 +19748,7 @@ def proxy_mode_said_check(args, disk):
         since = len(vm.log)
         vm.hmp("sendkey alt-s")
         time.sleep(.3)
-        for _ in range(3):  # to the network page (settings::NETWORK)
+        for _ in range(5):  # to the network page (settings::NETWORK)
             vm.hmp("sendkey down")
             time.sleep(.1)
         vm.serial(enter=False)
@@ -23627,7 +23627,7 @@ AQUARIUM_KEYS = ("aquarium-lens = fisheye; aquarium-motion = aquarium; aquarium-
                  "aquarium-animation = on; aquarium-seed = random; aquarium-follow = auto; aquarium-showcase-anemone = 30; "
                  "aquarium-showcase-travel = 45; aquarium-showcase-fish = 40; aquarium-showcase-blend = 5; aquarium-intelligence = off; "
                  "aquarium-brain = cpu; aquarium-brain-rate = 4; aquarium-brain-budget = 2000; aquarium-water = on; aquarium-sand = on; "
-                 "aquarium-palette = bright; aquarium-fish-cap = auto; aquarium-beams = 100; aquarium-detail = normal; aquarium-steer = off")
+                 "aquarium-palette = bright; aquarium-fish-cap = auto; aquarium-beams = 100; aquarium-detail = normal; aquarium-steer = off; aquarium-horizon = screen")
 # The keys data/wm.conf's line ends with: the aquarium's, the desk's (177-APP-0094), wm at each boot (000-APP-0178), then
 # touch mode (100005-APP-0197) and the desk's shortcuts (100005-APP-0203).
 LAST_KEYS = f"{AQUARIUM_KEYS}; desk = auto; desktop = off; touch = auto; shortcuts = none; safe-area = on; safe-insets = auto"
@@ -24487,7 +24487,7 @@ def wm_suite(vm):
         assert mode == "SETTINGS", mode
         print("PASS: wm top bar: with a window in front, the items before Settings are in more ▼'s menu, opened by a click; "
               "Settings stay on the bar right of it, and a click opens them", flush=True)
-        keys(*["down"] * 5, text="SETTINGS=Screen")
+        keys(*["down"] * 7, text="SETTINGS=Screen")
         keys("ret", text="SETTINGS=Screen:Scale")
         screen_has("Scale       < auto (100%) >")
         keys("right", text=f"; scale = 100; pointer = auto; pointer-colour = white; {LAST_KEYS}; SAVED")
@@ -24573,7 +24573,7 @@ def wm_suite(vm):
         assert (max(mx) - min(mx) + 1, max(my) - min(my) + 1) == (12, 18), (min(mx), max(mx), min(my), max(my))
         # pointer = none past the largest size: no arrow drawn, before or after the mouse moves, its moves still taken.
         keys("alt-s", text="MODE=SETTINGS")
-        keys(*["down"] * 5, text="SETTINGS=Screen")
+        keys(*["down"] * 7, text="SETTINGS=Screen")
         keys("ret", text="SETTINGS=Screen:Scale")
         keys("down", text="SETTINGS=Screen:Pointer")
         for size in ["250", "300", "400", "500", "600", "800"]:
@@ -24645,7 +24645,7 @@ def wm_suite(vm):
         # The keyboard page (000-APP-0048, shell.wit 1.10): the layout read from the shell, → Russian set at once through
         # it (no question, no window of the shell's), ← US again; the page stays open.
         keys("alt-s", text="MODE=SETTINGS")
-        keys("down", "ret", text="SETTINGS=Keyboard:Layout")
+        keys(*["down"] * 3, "ret", text="SETTINGS=Keyboard:Layout")
         screen_has("Layout      < US (QWERTY) >")
         keys("right", text="[WM] SET KEYBOARD Russian")
         until("THE SHELL SET THE KEYBOARD: Ru, CtrlOrAltShift AT ONCE")
@@ -24706,7 +24706,7 @@ def wm_suite(vm):
         # question and no window of the shell's), shown on the page, which stays open; then back.
         def page():
             keys("alt-s", text="MODE=SETTINGS")
-            keys("down", "down", "ret", text="SETTINGS=Date and time:Year")
+            keys(*["down"] * 4, "ret", text="SETTINGS=Date and time:Year")
             return shown_year()
 
         def shown_year(want=None):
@@ -24908,47 +24908,52 @@ def wm_suite(vm):
               f"each in a window (closed again){'; ' + '; '.join(said) if said else ''}", flush=True)
 
     def settings_react():
-        # 000-APP-0056: each row of Settings' background page changes and is changed back (Left steps back, Enter ticks a
+        # 000-APP-0056: each row of Settings' background pages changes and is changed back (Left steps back, Enter ticks a
         # box again), and the image's file with nothing typed says what to do; each page to read says so on Enter; Enter
-        # on a field of the date page sets the clock at once.
+        # on a field of the date page sets the clock at once. The background's rows on its three pages (100005-APP-0214).
         kept = re.findall(r"\[WM\] SETTINGS ([^\n]*); SAVED", "".join(seen))[-1]
-        rows = ["Picture", "Image file", "Pattern", "Speed", "Contrast", "Complexity", "Brightness", "Time", "Seconds", "Time size", "Date", "CPU load",
-                "Free memory", "Battery", "Network", "Text size", "Place", "Face", "Frames"]
+        pages = [("Picture", ["Picture", "Image file", "Pattern", "Contrast", "Complexity"]),
+                 ("Time and CPU", ["Brightness", "Time", "Seconds", "Time size", "Date", "CPU load", "Free memory", "Battery", "Network", "Text size", "Place", "Face"]),
+                 ("Motion", ["Speed", "Frames"])]
         keys("alt-s", text="MODE=SETTINGS")
-        keys("ret", text="SETTINGS=Background:Picture")
         changed = 0
-        for index, row in enumerate(rows):
-            if index:
-                keys("down", text=f"SETTINGS=Background:{row}")
-            if row == "Image file":
-                # Enter with nothing typed browses data/ for the picture (000-APP-0072); Esc goes back, Enter on a
-                # picture sets it; the picture row puts none back, through combined.
-                keys("ret", text="BROWSE=data:..")
-                screen_has("Choose the picture (BMP, PNG, JPEG): data")
-                keys("esc", text="SETTINGS=Background:Image file")
-                keys("f3", text="BROWSE=data:..")
-                # Directories come first: data/media/ when a screenshot or a recording made it before (000-APP-0089).
-                keys("down", text="BROWSE=data:")
-                if last_state().endswith("BROWSE=data:media"):
-                    keys("down", text="BROWSE=data:sky.bmp")
-                assert last_state().endswith("BROWSE=data:sky.bmp"), last_state()
-                keys("down", text="BROWSE=data:sky.jpg")
-                keys("ret", text="[WM] SETTINGS background = image data/sky.jpg;")
-                assert last_state().endswith("SETTINGS=Background:Image file"), last_state()
-                keys("up", text="SETTINGS=Background:Picture")
-                keys("right", text="[WM] SETTINGS background = combined data/sky.jpg;")  # under the pattern (000-APP-0100)
-                keys("right", text="[WM] SETTINGS background = aquarium;")  # the reef (000-APP-0171)
-                require("".join(seen), "[WM] AQUARIUM SEED ")
-                keys("right", text="[WM] SETTINGS ")
+        for at, (page, rows) in enumerate(pages):
+            if at:
+                keys("tab", text=f"SETTINGS={pages[at - 1][0]}")
+                keys("down", text=f"SETTINGS={page}")
+            keys("ret", text=f"SETTINGS={page}:{rows[0]}")
+            for index, row in enumerate(rows):
+                if index:
+                    keys("down", text=f"SETTINGS={page}:{row}")
+                if row == "Image file":
+                    # Enter with nothing typed browses data/ for the picture (000-APP-0072); Esc goes back, Enter on a
+                    # picture sets it; the picture row puts none back, through combined.
+                    keys("ret", text="BROWSE=data:..")
+                    screen_has("Choose the picture (BMP, PNG, JPEG): data")
+                    keys("esc", text="SETTINGS=Picture:Image file")
+                    keys("f3", text="BROWSE=data:..")
+                    # Directories come first: data/media/ when a screenshot or a recording made it before (000-APP-0089).
+                    keys("down", text="BROWSE=data:")
+                    if last_state().endswith("BROWSE=data:media"):
+                        keys("down", text="BROWSE=data:sky.bmp")
+                    assert last_state().endswith("BROWSE=data:sky.bmp"), last_state()
+                    keys("down", text="BROWSE=data:sky.jpg")
+                    keys("ret", text="[WM] SETTINGS background = image data/sky.jpg;")
+                    assert last_state().endswith("SETTINGS=Picture:Image file"), last_state()
+                    keys("up", text="SETTINGS=Picture:Picture")
+                    keys("right", text="[WM] SETTINGS background = combined data/sky.jpg;")  # under the pattern (000-APP-0100)
+                    keys("right", text="[WM] SETTINGS background = aquarium;")  # the reef (000-APP-0171)
+                    require("".join(seen), "[WM] AQUARIUM SEED ")
+                    keys("right", text="[WM] SETTINGS ")
+                    assert re.findall(r"\[WM\] SETTINGS ([^\n]*); SAVED", seen[-1])[-1] == kept, (row, seen[-1])
+                    keys("down", text="SETTINGS=Picture:Image file")
+                    continue
+                keys("ret", text="[WM] SETTINGS ")
+                assert re.findall(r"\[WM\] SETTINGS ([^\n]*); SAVED", seen[-1])[-1] != kept, (row, seen[-1])
+                keys("ret" if row in ("Time", "Seconds", "Date", "CPU load", "Free memory", "Battery", "Network") else "left", text="[WM] SETTINGS ")
                 assert re.findall(r"\[WM\] SETTINGS ([^\n]*); SAVED", seen[-1])[-1] == kept, (row, seen[-1])
-                keys("down", text="SETTINGS=Background:Image file")
-                continue
-            keys("ret", text="[WM] SETTINGS ")
-            assert re.findall(r"\[WM\] SETTINGS ([^\n]*); SAVED", seen[-1])[-1] != kept, (row, seen[-1])
-            keys("ret" if row in ("Time", "Seconds", "Date", "CPU load", "Free memory", "Battery", "Network") else "left", text="[WM] SETTINGS ")
-            assert re.findall(r"\[WM\] SETTINGS ([^\n]*); SAVED", seen[-1])[-1] == kept, (row, seen[-1])
-            changed += 1
-        keys("tab", text="SETTINGS=Background")
+                changed += 1
+        keys("tab", text="SETTINGS=Motion")
         # The keyboard page is entered (000-APP-0048, keyboard_from_settings); the sound page too (000-APP-0076): with no
         # sound card here, it shows the shell's line saying so (the audio suite sets a level from it; the screen page
         # sets the scale, 000-APP-0061, scale_from_settings).
@@ -24997,7 +25002,7 @@ def wm_suite(vm):
         while wifi in state()[2]:
             wait()
         keys("alt-s", text="MODE=SETTINGS")
-        keys("down", "down", text="SETTINGS=Date and time")
+        keys(*["down"] * 4, text="SETTINGS=Date and time")
         keys("ret", text="SETTINGS=Date and time:Year")
         # Enter on each field sets the clock to the fields too, at once (000-APP-0060): the fields show the clock, so it
         # stays as it was; no window of the shell's opens, and Settings stay open on the field.
@@ -25017,7 +25022,7 @@ def wm_suite(vm):
             assert last_state().startswith(f"MODE=SETTINGS") and last_state().split("SETTINGS=", 2)[-1].startswith(f"Date and time:{field}"), (field, last_state())
         assert not [m for m in windows_re.findall("".join(seen)) if m[0] not in known], "no window opened"
         keys("esc", text="MODE=NORMAL")
-        print(f"PASS: wm settings: each of the {changed} rows of the background page changed and changed back, the image's "
+        print(f"PASS: wm settings: each of the {changed} rows of the background's three pages changed and changed back, the image's "
               "file with nothing typed says what to do, each page to read says so, the network page's Wi-Fi row starts wifi, and Enter on each of the date page's "
               "six fields set the clock at once, with no window of the shell's", flush=True)
 
@@ -25317,7 +25322,7 @@ def wm_suite(vm):
         # At 150 % (12 × 24 cells) the click's pixel is the content's pixel under it too; then auto (100 %) again, and
         # Alt+0 gives the window back its 320 × 240.
         keys("alt-s", text="MODE=SETTINGS")
-        keys(*["down"] * 5, text="SETTINGS=Screen")
+        keys(*["down"] * 7, text="SETTINGS=Screen")
         keys("ret", text="SETTINGS=Screen:Scale")
         keys("right", text="; scale = 100; ")
         keys("right", text="[WM] SCALE 150%: CELLS OF 12X24 PIXELS, 106X33 OF THEM")
@@ -25326,7 +25331,7 @@ def wm_suite(vm):
             wait()
         tapped.append(tap((12, 24)))
         keys("alt-s", text="MODE=SETTINGS")
-        keys(*["down"] * 5, text="SETTINGS=Screen")
+        keys(*["down"] * 7, text="SETTINGS=Screen")
         keys("ret", text="SETTINGS=Screen:Scale")
         keys("left", text="[WM] SCALE 100%: CELLS OF 8X16 PIXELS, 160X50 OF THEM")
         keys("left", text="; scale = auto; ")
@@ -25394,11 +25399,11 @@ def wm_suite(vm):
               "ended it", flush=True)
 
     pixwin_window()
-    # Settings (000-APP-0048): Alt+S opens them at the background's page; the picture goes to an image (data/background.bmp
+    # Settings (000-APP-0048): Alt+S opens them at the background's picture page (100005-APP-0214); the picture goes to an image (data/background.bmp
     # is not there: the pattern, and a notice), then to none, and the desktop's free cells are the ░ cells at once; the
     # choice is kept in data/wm.conf for the next wm (checked as it starts again below).
     keys("alt-s", text="MODE=SETTINGS")
-    assert last_state().endswith("SETTINGS=Background"), last_state()
+    assert last_state().endswith("SETTINGS=Picture"), last_state()
     keys("ret")
     keys("right", text="[WM] SETTINGS background = image data/background.bmp")
     keys("right", text="[WM] SETTINGS background = combined data/background.bmp")  # the image under the pattern (000-APP-0100)

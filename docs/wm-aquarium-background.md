@@ -124,6 +124,31 @@ transport are not runtime prerequisites for this background.
     sensor and steers nothing.
   - **The log.** `wm` logs the setting's state when it changes and each
     shrimp eaten.
+- The horizon level with the ground (requested 2026-12-16, 100005-APP-0214).
+  `aquarium-horizon` (**Horizon**, on the Motion page) is `screen` (the
+  default) or `level`.
+  - **What it does.** With `level`, the phone turned like a wheel turns the
+    picture the other way about the lens's middle, so the water's top, the
+    sand and the light's beams stay level with the ground. It works with any
+    steering, `off` included, and in every camera mode.
+  - **The angle.** It is the angle of gravity across the face, from the desk's
+    top edge, the desk's own turn taken into account. It eases over 150 ms the
+    short way round. Lying within about 15° of flat (under 250 mg across the
+    face), the last angle is held, since the angle there is the sensor's
+    noise. A second after the last reading, the picture eases back along the
+    screen. Paused, the scene stands still but the horizon still turns.
+  - **How it is drawn.** The scene is drawn unturned into a larger grid of
+    glyph cells around the screen's, through the same lens. Each cell of the
+    screen then takes the cell its middle falls on, turned, a row counting as
+    two columns. The water's shading stays the screen's. The shrimp count and
+    the information over the picture are not turned. The larger grid is made
+    once for each screen size, within the aquarium's 16 MiB; when it is
+    refused, the picture stays along the screen.
+  - **Evidence.** Host tests only (tests/aquarium_host.rs). Unturned, the path
+    gives the screen's own picture cell for cell inside its edge. Turned 8° or
+    15° either way on each turn of the desk, the sand's edge slopes as the
+    angle says, within 2.5 rows over 120 columns. The tilt reading does not
+    reach `wm` yet (see the sensor above), so nothing on a phone has shown it.
 - `wm reef [seconds] [key=value ...]` is a repeatable run: the aquarium for
   that long (60 s, at most 3600) with data/wm.conf's settings and the keys
   given over them, unsaved, and no programs read for the menu. wm logs the
