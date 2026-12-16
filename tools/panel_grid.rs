@@ -1,8 +1,10 @@
 //! Full physical screen probe for phone bring-up (100005-MOB-0077). Coordinates are zero-based pixels.
 use alloc::format;
 
-pub const PAGES: usize = 4;
-pub const STEP_MS: usize = 10_000;
+pub const PITCH: [usize; 3] = [24, 12, 6];
+pub const PAGES: usize = 4 + 2 * PITCH.len();
+pub const RGB_CMY: [u32; 6] = [0xff0000, 0x00ff00, 0x0000ff, 0x00ffff, 0xff00ff, 0xffff00];
+pub const STEP_MS: usize = 8_000;
 pub const WHITE: u32 = 0xffffff;
 const DARK: u32 = 0x081522;
 const CYAN: u32 = 0x41e1ff;
@@ -14,12 +16,13 @@ pub struct Probe {
     start: usize,
     page: usize,
     pressed: bool,
+    discard: bool,
     manual: bool,
 }
 
 impl Probe {
     pub fn new(now: usize, pressed: bool) -> Self {
-        Self { start: now, page: 0, pressed, manual: false }
+        Self { start: now, page: 0, pressed, discard: pressed, manual: false }
     }
 
     // Two unattended passes, or a minute from the last manual change.
@@ -44,7 +47,8 @@ impl Probe {
     // Advance on a complete tap. Ignore the release of the key that opened the probe.
     pub fn touch(&mut self, now: usize, down: bool) -> bool {
         let was = core::mem::replace(&mut self.pressed, down);
-        !was || down || now.saturating_sub(self.start) < 300 || self.next(now)
+        if !was || down { return true; }
+        core::mem::take(&mut self.discard) || self.next(now)
     }
 }
 
@@ -55,6 +59,13 @@ pub fn colour(page: usize, w: usize, h: usize, x: usize, y: usize) -> u32 {
     let dy = y.min(h - y - 1);
     let edge = dx.min(dy);
     if edge == 0 { return WHITE; }
+    // Each pair lights every square exactly once. No smoothing and no unmeasurable partial padding.
+    if page >= 4 {
+        let Some(&pitch) = PITCH.get((page - 4) / 2) else { return 0 };
+        let (col, row) = (x / pitch, y / pitch);
+        if (col ^ row ^ page) & 1 != 0 { return 0; }
+        return RGB_CMY[(col / 2 + 2 * (row / 2) + 3 * (row % 2)) % 6];
+    }
     if page == 0 {
         if let Ok(i) = FRAMES.binary_search(&edge) {
             return [WHITE, CYAN, GOLD][i % 3];
@@ -75,18 +86,23 @@ pub fn draw(page: usize, w: usize, h: usize, mut pixel: impl FnMut(usize, usize,
     for y in 0..h {
         for x in 0..w { pixel(x, y, colour(page, w, h, x, y)); }
     }
-    if w < 320 || h < 320 { return; }
-    let label = ["FRAMES  0 4 8 12 16 24 32 40 48 64 80", "GRID 16 PX   MAJOR 64   ORIGIN 0,0",
-                 "GRID 8 PX   MAJOR 64   ORIGIN 4,4", "LIT EDGE 96 PX   OUTER LINE 1 PX"][page];
+    if w < 320 || h < 320 || page >= PAGES { return; }
+    let squares;
+    let label = if page < 4 { ["FRAMES  0 4 8 12 16 24 32 40 48 64 80", "GRID 16 PX   MAJOR 64   ORIGIN 0,0",
+                 "GRID 8 PX   MAJOR 64   ORIGIN 4,4", "LIT EDGE 96 PX   OUTER LINE 1 PX"][page] } else {
+        squares = format!("RGBCMY    {} PX    PHASE {}", PITCH[(page - 4) / 2], if page % 2 == 0 { "A" } else { "B" });
+        &squares
+    };
     let line = |s: &str| (w - 8 * s.len()) / 2;
-    let title = format!("{} x {}    {}/4", w, h, page + 1);
+    let title = format!("{} x {}    {}/{}", w, h, page + 1, PAGES);
     let hint = if page + 1 == PAGES { "TAP TO FINISH   ESC TO EXIT" } else { "TAP FOR NEXT   ESC TO EXIT" };
     let cy = h / 2;
     // Four asymmetric fiducials and numbered rulers, inside the bright strip.
     if w >= 480 && h >= 480 {
+        // Keep rulers off the outer 96 pixels, including on the smallest panels with markers.
         let phase = if page == 2 { 4 } else { 0 };
         for x in (128 + phase..w - 112).step_by(64) {
-            for y in [104, h - 120] { text(x - 12, y, &format!("{x}")); }
+            for y in [104, h - 120] { let n = format!("{x}"); text(x - n.len() * 4, y, &n); }
         }
         for y in (128 + phase..h - 112).step_by(64) {
             if y.abs_diff(cy) > 54 {

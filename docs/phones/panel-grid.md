@@ -5,7 +5,7 @@ console with no wm running. Use one screen. The diagnostic temporarily
 draws on its entire pixel surface without applying text scale or safe
 insets. It leaves settings and the compositor's indicators alone.
 
-An unattended run shows each page for ten seconds, twice. Tap and release
+An unattended run shows each page for eight seconds, twice. Tap and release
 to advance and hold the new page for up to a minute. Tap on the last page
 or press Escape to resume the desk. Rotation of the lent desk or turning
 the panel off ends the measurement. For the enrolled POCO bench only,
@@ -18,6 +18,16 @@ with no wm arguments. Regular confirmed boots have no automatic check.
 | 2 | 16 px grid starting at (0, 0), major lines every 64 | Check rotation, perspective and frame scale. |
 | 3 | 8 px grid starting at (4, 4), major lines every 64 | Check the transition between the first grid's lines. |
 | 4 | Solid pale 96 px margin with a white outermost line | Distinguish a mask from a grid gap. |
+| 5–6 | 24 px squares, phases A and B | Compare saturated red, green, blue, cyan, magenta and yellow against black. |
+| 7–8 | 12 px squares, phases A and B | Check the intermediate steps around the cutout. |
+| 9–10 | 6 px squares, phases A and B | Resolve smaller changes in the visible arc. |
+
+Each pair swaps black and colour on the same lattice. The origin stays at
+the top left and partial cells at the far edges stay partial. In the outer
+margin, apart from the white border and markers, take the brighter channel
+of the two aligned views to trace the illuminated outline. Use the pale
+field as a cross-check. Use the larger pitch if the camera cannot resolve
+six pixels, and the local rulers to estimate measurement uncertainty.
 
 Use the external camera. A digital screenshot only shows the reference.
 Keep the entire panel and some bezel in frame. On screens at least
