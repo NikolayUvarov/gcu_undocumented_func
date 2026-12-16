@@ -4621,3 +4621,17 @@ fn the_on_screen_keyboard_turned_and_left() {
     wm.show_keyboard(false);
     assert_eq!(wm.desk.content(1), Rect::new(0, 0, 45, 38));
 }
+
+#[test]
+fn a_failed_gravity_read_backs_off_then_fresh_readings_resume_every_frame() {
+    let mut poll = panel_sleep::GravityPoll::default();
+    assert_eq!(poll.read(0, || Some(1)), Some(1));
+    assert_eq!(poll.read(16, || None::<u8>), None);
+    for t in [17, 32, 640, 1015] {
+        assert_eq!(poll.read(t, || panic!("an early retry")), None::<u8>);
+    }
+    assert_eq!(poll.read(1016, || None::<u8>), None);
+    assert_eq!(poll.read(2015, || panic!("second early retry")), None::<u8>);
+    assert_eq!(poll.read(2016, || Some(2)), Some(2));
+    assert_eq!(poll.read(2032, || Some(3)), Some(3));
+}

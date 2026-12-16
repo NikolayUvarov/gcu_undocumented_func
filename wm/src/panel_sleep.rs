@@ -24,3 +24,16 @@ impl Sleep {
         }
     }
 }
+
+// Keep a missing compositor or sensor from costing one IPC timeout per frame.
+#[derive(Default)]
+pub struct GravityPoll { retry_at: usize }
+
+impl GravityPoll {
+    pub fn read<T>(&mut self, now: usize, sample: impl FnOnce() -> Option<T>) -> Option<T> {
+        if now < self.retry_at { return None; }
+        let value = sample();
+        if value.is_none() { self.retry_at = now.saturating_add(1000); }
+        value
+    }
+}
