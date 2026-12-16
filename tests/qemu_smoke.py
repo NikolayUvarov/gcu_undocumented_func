@@ -23936,16 +23936,22 @@ def wm_suite(vm):
                 vm.hmp("sendkey ret")
                 vm.serial(enter=False)
                 command, question = POWER[name.split(">")[-1]]
+
+                def shows(text):
+                    # `text` on a row, one cell of it perhaps under wm's pointer, which reads as "?" (round 243's gate)
+                    t = canon(text)
+                    return any(sum(a != b and b != "?" for a, b in zip(t, row[i:i + len(t)])) == 0 and sum(a != b for a, b in zip(t, row[i:i + len(t)])) <= 1
+                               for row in screen for i in range(len(row) - len(t) + 1))
                 screen = []
                 for _ in range(40):
                     time.sleep(.3)
                     screen = screen_text(vm)
                     vm.serial(enter=False)
-                    if any(canon(question) in row for row in screen):
+                    if shows(question):
                         break
                 else:
                     raise AssertionError((name, screen))
-                assert any(canon(f"{command}    (ASKED BY PID") in row for row in screen), screen
+                assert shows(f"{command}    (ASKED BY PID"), screen
                 vm.hmp("sendkey n")
                 vm.serial(enter=False)
                 until(f'THE SHELL RAN "{command}"')
