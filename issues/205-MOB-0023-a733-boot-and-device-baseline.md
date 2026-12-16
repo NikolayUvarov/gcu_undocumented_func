@@ -469,3 +469,17 @@ renderer running. The maintainer then requested wide by default and
 reported the beam sources visible against empty space. These are Ubuntu
 observations only. The [native wm change](requests-APP.md#first-person-optics-and-the-water-surface-mob-2026-12-13)
 and the matching MIND run remain open.
+
+## The packager's `--trial` on the board, 2026-12-16
+
+The shared window ran image d21bbb077, packaged with `--trial` (5e5058709: slot A on trial, one try), 10:37–10:49 UTC.
+Logs on LEG9 in `~/.local/share/mind-bench/a733-window/`.
+- **The agent never connected.** It printed `EFFECTOR: TRIAL IDENTITY REFUSED: NO KEPT AGENT ID; FALLBACK FILES NOT
+  CHANGED` from 5.520 s and restarted every 31 s.
+  - The rule is the agent's (801-EFF-0038): on a trial it does not write a kept agent_id.
+  - On a Live boot the kept state is volatile in `ram:`, so the seeded owner ID can never be adopted.
+  - Asked of EFF on internal-dev-messages (`EFF/2026-12-16T1100Z-MOB-a733-live-trial-refuses-the-owners-agent-id.md`).
+- **init's bound returned the board.** init's 600 s refusal and restart did return it to Ubuntu by itself at 10:49:15,
+  through U-Boot with the one-shot spent. This is the first time that return has been seen on this board.
+- **Until EFF answers,** board images are packaged without `--trial`, and the effector485 cable is the way back.
+

@@ -84,6 +84,34 @@ responsive and wm was started from the shell (PID 42). The maintainer confirmed 
 2026-12-12. This establishes the boot selection on this
 monitor, not general mode support, hot-plug or vblank flipping.
 
+## The self-view and a first DE step, 2026-12-16
+
+- **The loop.** The board's HDMI goes into the MacroSilicon 534d:2109 capture stick on its own USB (Ubuntu's EDID
+  name "HDMI TO USB"). So MIND can look at its own screen without a person.
+- **The black capture** of the 2026-12-16 window was the camera showing its own screen full-screen (205-DRV-0157). It
+  is not evidence against HDMI output.
+- **The firmware.** The UEFI firmware that starts MIND is NVMe p1's `/boot/mind.img`, SHA-256
+  `856589050d262da0b7dbb55dcaa329f0d0a595f62073fb5e84e45c5551689eb7`: bec87b908, which keeps the DE layer and blender
+  after ExitBootServices. The SPI flash holds the vendor boot (spi0.0, 16 MiB, SHA-256
+  `0943d69a0bf4b2eea5ff1a05b04dd41953c11adb84ebf20b32f9d801a0451ce3`), not our UEFI. No SPI write is involved.
+  Both were read read-only from Ubuntu on 2026-12-16.
+- **With the capture stick's EDID,** the firmware takes its 1080p path: MIND's log says GOP 0 1920x1080 at 0xFC000000.
+  That path has not had a picture confirmed on this board.
+- **The first native step** (`claude/205-MOB-0023-a733-bench-1216b` 6b05aabe2):
+  - init reads VCH0 layer 0 (attributes, size, pitch, address), the blender and DE top's status once at boot, and logs
+    them;
+  - it puts the layer and blender back on only when they are off and the layer scans the boot screen;
+  - register facts are from the pinned firmware's SunxiHdmiDxe (edk2-a733 408c9cb0);
+  - host test `tests/a733_display_host.rs`.
+- **Plan for native mode setting.** The register sequences for both boot modes are in `tools/a733_firmware`
+  (`display_mode.h`, the wide profile, and SunxiHdmiDxe's 1080p values):
+  1. a `sunxi_display` back end for the A733 replays the DE/TCON_TV/HDMI sequence for a mode chosen from the EDID the
+     firmware publishes;
+  2. it polls HPD at the DW-HDMI;
+  3. each step is checked through the self-view, so no one needs to watch.
+
+  A mode change and a replug still need the maintainer's monitor, batched.
+
 ## Related
 
 - [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md): the board's baseline and its evidence.

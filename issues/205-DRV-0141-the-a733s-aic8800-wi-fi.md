@@ -120,6 +120,29 @@ nothing here has run on the board yet (MC-12.1).
   the Effector server accepts the agent, init or the kernel restarts the board, and the spent one-shot gives
   Ubuntu (5e5058709). It is not yet run on the board.
 
+## The first board run, 2026-12-16 (shared window, image d21bbb077)
+
+One MIND boot, 10:37–10:49 UTC, under the maintainer's word to MOB of 2026-12-16. The logs are private, on LEG9 in
+`~/.local/share/mind-bench/a733-window/cable-log-*.txt`.
+- **What the firmware left.** init found SDC1 unclocked and in reset, with its pins unset:
+  `[INIT] A733 SDC1 FOUND: CLOCK 0x0, GATE 0x0, PG 0xFFFFFFFF, PM 0xFFFFFF, PM DATA 0x0`.
+  - init's setup took (5.221 s).
+  - The driver then refused the controller: `SDC1 NOT IDLE OR NOT V5P3X (Controller)` (5.247 s). It made no CMD5 and no
+    scan.
+- **The cause.** Read read-only from Ubuntu afterwards (11:12 UTC): SDC1's revision register (+0x300) is 0x04050530.
+  The driver expected 0x02050530, the SD slot's. The ID is a different revision of the same v5p3x controller.
+- **The fix,** on `claude/205-MOB-0023-a733-bench-1216b` 4535a6326:
+  - both revisions are taken, and any other refusal logs the words read;
+  - init also opens MSI-lite1 (CCU +0x59C), the tree's `mmc_msi_lite` for SDC1, as Linux has it (0x00030001).
+  - Not yet run on the board.
+- **205-KRN-0388 and 0389** (KRN's review of the init candidate) are done on the same branch, 9485239aa and 3fbf38d82:
+  - the firmware comes in a read-only scope of `data/firmware/aic8800d80`;
+  - a second `sunxi_i2c` instance runs on S_TWI0 for the AXP8191, read only, three registers;
+  - init reads BLDO5 and CLDO1 before it touches SDC1, its pins or WLAN_REG_ON, and the driver reads them again
+    before CMD5;
+  - the `aic8800` link.conf word went with 0389.
+  - Host tests only (MC-12.1).
+
 ## Related
 
 - [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md): the board's baseline and its evidence.

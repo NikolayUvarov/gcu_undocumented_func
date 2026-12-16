@@ -15,6 +15,32 @@ In the code today:
 The C615 (046d:082c, behind the Terminus hub on EHCI1) has video (0x81) and a microphone (0x86) on isochronous IN
 endpoints. The two GDZS cameras are bulk.
 
+## The first board run, 2026-12-16 (shared window, image d21bbb077)
+
+Under the maintainer's word to MOB of 2026-12-16 ("the camera may be used").
+- **Enumeration.** EHCI 1 found the hub 1A40:0101 and 534D:2109, both at high speed. The CH340 is on OHCI 0 at full
+  speed. `video_gw` read 534D:2109's descriptors (UVC 1.00, isochronous EP 0x83).
+- **The streams.** The autorun opened it at 640x480 YUY2, scaled to 320x240 at 10/s. The coordinator counted 2478,
+  10528 and 77968 packets (62 MB) with 0 errors and 0 drops. `cam0.bmp` (320x240) and `cam0.avi` (MJPEG, 100 frames)
+  were fetched.
+- **The picture was black,** 1.3% non-black, mean lit colour #003A00. The reason, from the compositor's lines:
+  - The board's HDMI goes into this same capture stick: Ubuntu's DRM shows `HDMI-A-1` with EDID "HDMI TO USB".
+  - Each `camera` run took the screen full-screen ("SCREEN OF PID 40 IN FRONT … 0 OF 2073600 PIXELS NOT BLACK"), and
+    wrote 2–153 pixels a second.
+  - So HDMI carried the camera's own near-black screen: a feedback loop. It is not evidence that MIND's picture never
+    reaches HDMI. The shell's screen, in front between runs, had 2,058,240 non-black pixels.
+- **What this establishes.** The isochronous capture path from this device through EHCI's iTDs to `video_gw`
+  delivered data without counted loss in this one run (MC-12.1). It establishes nothing about picture content or
+  sustained load.
+- **The next run's self-view** (`~/.local/share/mind-bench/a733-wifi-trial/autorun-display.msh`):
+  1. wm starts first, then the run waits 20 s;
+  2. a screenshot (what MIND drew);
+  3. the camera's still and a 10 s clip in its window (what HDMI carried);
+  4. a second screenshot.
+
+  `judge-bmp.py` there gives the non-black share and the mean colour. The cameras the recorder request names
+  (C615, GDZS) are not attached now.
+
 ## Plan
 
 1. **Trial 17.** `autorun.msh` takes one still and 10 s of video from camera 0 with the shared `camera` program. The

@@ -1,6 +1,6 @@
 # 205-BLT-0017 — the A733's AIC8800D80 Bluetooth over UART1
 
-**Type:** driver bring-up · **Owner:** `BLT` (the Claude session's) · **Priority:** P2, after the Wi-Fi firmware load · **Status:** open (2026-12-16: Linux reference read; nothing run in MIND) · **Blocked by:** [205-DRV-0141](205-DRV-0141-the-a733s-aic8800-wi-fi.md)'s firmware load on the board; a KRN task for the A733's UART1 as the second channel, after 100004-KRN-0378 ([request](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/internal-dev-messages/KRN/2026-12-16T0450Z-MOB-a733-uart1-as-a-second-channel-for-bluetooth.md)) · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** H / 205 · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
+**Type:** driver bring-up · **Owner:** `BLT` (the Claude session's) · **Priority:** P2, after the Wi-Fi firmware load · **Status:** open (2026-12-16: Linux reference read; nothing run in MIND) · **Blocked by:** [205-DRV-0141](205-DRV-0141-the-a733s-aic8800-wi-fi.md)'s firmware load on the board; 205-KRN-0390, the A733's UART1 as the second channel (KRN's, numbered 2026-12-16, after 100004-KRN-0378 lands) · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** H / 205 · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
 
 ## Problem
 
