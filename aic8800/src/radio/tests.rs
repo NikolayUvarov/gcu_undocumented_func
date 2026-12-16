@@ -1,0 +1,396 @@
+//! The radio against the chip's model (tests/aic8800_chip.rs) and a test access point (wpa's authenticator): genuine
+//! EAPOL frames both ways; the answer before any key, the keys, the port, then the link; every way a join ends, with
+//! the keys out of the firmware and nothing of the association kept. Made-up networks and keys (MC-12.1).
+#![allow(dead_code)]
+use super::*;
+use crate::fw;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::rc::Rc;
+use std::{vec, vec::Vec};
+use wpa::authenticator::{Authenticator, FRAME_MAX};
+use wpa::eapol::Gtk;
+
+include!("../../../tests/aic8800_chip.rs");
+
+const OWN: [u8; 6] = [2, 0, 0, 0, 0, 1];
+const AP: [u8; 6] = [2, 0, 0, 0, 0, 2];
+const OTHER: [u8; 6] = [2, 0, 0, 0, 0, 3];
+const PMK: [u8; 32] = [0x51; 32];
+const CH: u8 = 6;
+const STA: u8 = 9;
+const GTK: Gtk = Gtk { id: 1, key: [0x77; 16] };
+const CHANNELS: [u8; 15] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 36, 40];
+
+fn random(out: &mut [u8; 32]) -> bool { out.fill(0x5A); true }
+
+fn radio() -> (Radio<Direct>, Rc<RefCell<Fw>>) {
+    let (ctl, fw) = control();
+    (Radio::new(ctl, 0, OWN, true, &CHANNELS, random), fw)
+}
+
+// SCANU_RESULT_IND's parameters for a beacon of `bssid`.
+fn result(bssid: [u8; 6], ssid: &[u8], channel: u8, rssi: i8, privacy: bool, rsn: &[u8]) -> Vec<u8> {
+    let mut frame = vec![0u8; 24 + 12];
+    frame[0] = 0x80;
+    frame[16..22].copy_from_slice(&bssid);
+    frame[34] = if privacy { 0x11 } else { 0x01 };
+    frame.extend_from_slice(&[0, ssid.len() as u8]);
+    frame.extend_from_slice(ssid);
+    frame.extend_from_slice(&[3, 1, channel]);
+    frame.extend_from_slice(rsn);
+    let mut p = vec![0u8; scan::RESULT_HEADER];
+    p[0..2].copy_from_slice(&(frame.len() as u16).to_le_bytes());
+    p[4..6].copy_from_slice(&msg::frequency(channel).to_le_bytes());
+    p[6] = if channel > 14 { msg::BAND_5G } else { msg::BAND_2G4 };
+    p[9] = rssi as u8;
+    p.extend_from_slice(&frame);
+    p
+}
+
+fn scanned(r: &mut Radio<Direct>, fw: &Rc<RefCell<Fw>>, results: &[Vec<u8>]) {
+    let mut records: Vec<Vec<u8>> = results.iter().map(|p| e2a(msg::SCANU_RESULT_IND, p)).collect();
+    records.push(e2a(msg::SCANU_START_CFM, &[0, 0, results.len() as u8]));
+    fw.borrow_mut().after.insert(msg::SCANU_START_REQ, records);
+    r.scan(&[]).unwrap();
+    assert!(until(r, |r| r.waiting().0 > 0));
+    assert_eq!(r.event().unwrap().happened, Happened::ScanDone);
+}
+
+fn lab(r: &mut Radio<Direct>, fw: &Rc<RefCell<Fw>>) { scanned(r, fw, &[result(AP, b"lab", CH, -50, true, &own_rsne())]); }
+
+// SM_CONNECT_IND's parameters: the status, the access point, its station index.
+fn connect_ind(status: u16) -> Vec<u8> {
+    let mut p = vec![0u8; msg::CONNECT_IND_PARAM];
+    p[0..2].copy_from_slice(&status.to_le_bytes());
+    p[2..8].copy_from_slice(&AP);
+    p[10] = STA;
+    p[11] = CH;
+    p[820..822].copy_from_slice(&3u16.to_le_bytes());
+    p
+}
+
+// A data record as the chip uploads it: RX header, then an 802.11 data frame from the DS (access point `transmitter`).
+fn rx(dst: [u8; 6], src: [u8; 6], transmitter: [u8; 6], ethertype: [u8; 2], body: &[u8], protected: bool) -> Vec<u8> {
+    let mut mpdu = vec![0x08, 0x02, 0, 0];
+    for a in [dst, transmitter, src] { mpdu.extend_from_slice(&a); }
+    mpdu.extend_from_slice(&[0x10, 0]);
+    if protected { mpdu.extend_from_slice(&[1, 0, 0, 0x20, 0, 0, 0, 0]); }
+    mpdu.extend_from_slice(&[0xAA, 0xAA, 0x03, 0, 0, 0]);
+    mpdu.extend_from_slice(&ethertype);
+    mpdu.extend_from_slice(body);
+    let mut record = vec![0u8; bus::RX_HW_HEADER];
+    record[0..2].copy_from_slice(&(mpdu.len() as u16).to_le_bytes());
+    let decr = if protected { data::DECR_CCMP128 } else { data::DECR_NONE };
+    record[data::RX_STATUS_AT..data::RX_STATUS_AT + 4].copy_from_slice(&(decr << 2).to_le_bytes());
+    let flags = data::RX_FLAG_UPLOAD | (STA as u32) << 16;
+    record[data::RX_FLAGS_AT..data::RX_FLAGS_AT + 4].copy_from_slice(&flags.to_le_bytes());
+    record.extend_from_slice(&mpdu);
+    while record.len() % 4 != 0 { record.push(0); }
+    record
+}
+
+fn eapol_to_station(frame: &[u8]) -> Vec<u8> { rx(OWN, AP, AP, [0x88, 0x8E], frame, false) }
+
+fn until(r: &mut Radio<Direct>, done: impl Fn(&Radio<Direct>) -> bool) -> bool {
+    for _ in 0..2000 { if done(r) { return true; } r.pump().unwrap(); }
+    done(r)
+}
+
+// A data frame the station sent: its descriptor and payload.
+fn sent(record: &[u8]) -> (&[u8], &[u8]) { (&record[4..4 + data::DESC], &record[4 + data::DESC..]) }
+
+// The frame kinds the chip took, in order: a message's id, or 0 for a data frame.
+fn order(fw: &Fw) -> Vec<u16> { fw.frames.iter().map(|f| if f[2] == bus::TYPE_DATA { 0 } else { msg::u16_at(f, 8) }).collect() }
+
+fn ids(fw: &Fw) -> Vec<u16> { fw.requests.iter().map(|r| r.0).collect() }
+
+/// Joined and up: scan, join, the 4-way handshake with the test access point. The access point is returned.
+fn up(r: &mut Radio<Direct>, fw: &Rc<RefCell<Fw>>) -> Authenticator {
+    lab(r, fw);
+    fw.borrow_mut().after.insert(msg::SM_CONNECT_REQ, vec![e2a(msg::SM_CONNECT_IND, &connect_ind(0))]);
+    r.join(b"lab", AP, CH, Security::Wpa2Psk, &PMK).unwrap();
+    let mut ap = Authenticator::new(PMK, AP, OWN, &own_rsne(), [0x33; 32]).unwrap();
+    let mut m = [0u8; FRAME_MAX];
+    let n = ap.message_1(&mut m).unwrap();
+    let before = fw.borrow().data.len();
+    fw.borrow_mut().queue(vec![eapol_to_station(&m[..n])]);
+    assert!(until(r, |_| fw.borrow().data.len() > before), "message 2 sent");
+    let m2 = sent(&fw.borrow().data[before]).1.to_vec();
+    ap.message_2(&m2).unwrap();
+    let n = ap.message_3(&GTK, [9, 0, 0, 0, 0, 0, 0, 0], &mut m).unwrap();
+    {
+        let mut f = fw.borrow_mut();
+        f.queued.insert(msg::MM_KEY_ADD_REQ, VecDeque::from(vec![vec![0, 4], vec![0, 5]]));
+        f.queue(vec![eapol_to_station(&m[..n])]);
+    }
+    assert!(until(r, |r| r.linked()), "up");
+    let m4 = sent(fw.borrow().data.last().unwrap()).1.to_vec();
+    ap.confirmation(&m4).unwrap();
+    ap
+}
+
+#[test]
+fn a_scan_is_passive_and_keeps_each_bssid_once_at_its_strongest() {
+    let (mut r, fw) = radio();
+    scanned(&mut r, &fw, &[
+        result(AP, b"lab", CH, -70, true, &own_rsne()),
+        result(AP, b"lab", CH, -50, true, &own_rsne()),
+        result(AP, b"lab", CH, -60, true, &own_rsne()),
+        result(OTHER, b"open", 36, -40, false, &[]),
+    ]);
+    let p = fw.borrow().requests.iter().find(|q| q.0 == msg::SCANU_START_REQ).unwrap().1.clone();
+    assert_eq!(p[367] as usize, CHANNELS.len());
+    for k in 0..CHANNELS.len() { assert_eq!(msg::Channel::get(&p[6 * k..]).flags, msg::CHAN_NO_IR, "every channel listen-only"); }
+    let mut out = [NO_BSS; 16];
+    assert_eq!(r.results(0, &mut out), Ok(2));
+    assert_eq!((out[0].bssid, out[0].signal, out[0].ssid(), out[0].channel, out[0].privacy, out[0].rsn()), (AP, 50, &b"lab"[..], CH, true, &own_rsne()[..]));
+    assert_eq!((out[1].bssid, out[1].signal, out[1].privacy, out[1].rsn_len), (OTHER, 40, false, 0));
+    assert_eq!(r.results(1, &mut out), Ok(1));
+    assert_eq!(r.results(5, &mut out), Ok(0));
+    assert_eq!(r.scan(&[200]), Err(Refusal::Invalid), "a channel the radio may not use");
+}
+
+#[test]
+fn a_wpa2_join_goes_up_only_after_the_answer_the_keys_and_the_port() {
+    let (mut r, fw) = radio();
+    let ap = up(&mut r, &fw);
+    let f = fw.borrow();
+    // The join: this BSS on its channel, the host's control port for EAPOL, the station's RSN element.
+    let c = &f.requests.iter().find(|q| q.0 == msg::SM_CONNECT_REQ).unwrap().1;
+    assert_eq!((&c[1..4], &c[34..40], msg::u16_at(c, 40), msg::u32_at(c, 48), &c[52..54]), (&b"lab"[..], &AP[..], msg::frequency(CH), msg::CONTROL_PORT_HOST | msg::WPA_WPA2_IN_USE, &[0x88u8, 0x8E][..]));
+    assert_eq!(&c[64..64 + 22], &own_rsne()[..]);
+    // Message 2, then message 4, each EAPOL to the access point asking a confirm; then the keys, then the port.
+    let o = order(&f);
+    let at = |id: u16, nth: usize| o.iter().enumerate().filter(|(_, &x)| x == id).nth(nth).unwrap().0;
+    assert!(at(0, 1) < at(msg::MM_KEY_ADD_REQ, 0) && at(msg::MM_KEY_ADD_REQ, 1) < at(msg::ME_SET_CONTROL_PORT_REQ, 0), "{o:?}");
+    for record in &f.data {
+        let (d, _) = sent(record);
+        assert_eq!((msg::u32_at(d, 4) >> 31, &d[8..14], &d[14..20], &d[20..22], d[25]), (1, &AP[..], &OWN[..], &[0x88u8, 0x8E][..], STA));
+    }
+    assert_eq!(f.tx_confirms, 2);
+    let keys: Vec<&Vec<u8>> = f.requests.iter().filter(|q| q.0 == msg::MM_KEY_ADD_REQ).map(|q| &q.1).collect();
+    assert_eq!((keys[0][1], keys[0][43], keys[0][40], &keys[0][8..24]), (STA, 1, msg::CIPHER_CCMP, &ap.ptk().unwrap().tk[..]));
+    assert_eq!((keys[1][0], keys[1][1], keys[1][43], &keys[1][8..24]), (GTK.id, 0xFF, 0, &GTK.key[..]));
+    assert_eq!(f.requests.iter().find(|q| q.0 == msg::ME_SET_CONTROL_PORT_REQ).unwrap().1, vec![STA, 1]);
+    drop(f);
+    assert_eq!(r.event(), Ok(Happening { happened: Happened::LinkUp, bssid: AP, channel: CH, cause: Cause::None, reason: 0 }));
+    assert_eq!(r.info().channel, CH);
+}
+
+#[test]
+fn frames_go_both_ways_once_up_and_only_the_access_points_reach_the_station() {
+    let (mut r, fw) = radio();
+    let _ap = up(&mut r, &fw);
+    let mut eth = vec![0u8; 60];
+    eth[0..6].copy_from_slice(&AP);
+    eth[6..12].copy_from_slice(&OWN);
+    eth[12..14].copy_from_slice(&[0x08, 0x00]);
+    eth[14..].iter_mut().enumerate().for_each(|(k, b)| *b = k as u8);
+    r.send(&eth).unwrap();
+    let (d, payload) = { let f = fw.borrow(); let (d, p) = sent(f.data.last().unwrap()); (d.to_vec(), p.to_vec()) };
+    assert_eq!((msg::u16_at(&d, 0), msg::u32_at(&d, 4), &d[20..22], d[22], d[24], d[25]), (46, 0, &[0x08u8, 0x00][..], data::HWQ_BE, 0, STA));
+    assert_eq!(payload, eth[14..]);
+    assert_eq!(r.send(&eth[..13]), Err(Refusal::Invalid));
+    let body: Vec<u8> = (0..40).collect();
+    fw.borrow_mut().queue(vec![
+        rx(OWN, OTHER, AP, [0x08, 0x00], &body, true),
+        rx(OWN, OTHER, OTHER, [0x08, 0x00], &body, true),
+        rx([0xFF; 6], OTHER, AP, [0x08, 0x06], &body, true),
+    ]);
+    assert!(until(&mut r, |r| r.waiting().1 == 2));
+    let mut out = [0u8; data::FRAME_MAX];
+    let n = r.receive(&mut out).unwrap();
+    assert_eq!((&out[0..6], &out[6..12], &out[12..14], &out[14..n]), (&OWN[..], &OTHER[..], &[0x08u8, 0x00][..], &body[..]));
+    assert_eq!(&out[..6], &OWN);
+    assert_eq!(r.receive(&mut out).map(|_| out[12..14].to_vec()), Ok(vec![0x08, 0x06]));
+    assert_eq!(r.receive(&mut out), Err(Refusal::Empty));
+}
+
+#[test]
+fn a_leave_takes_the_keys_out_disassociates_and_a_rejoin_starts_afresh() {
+    let (mut r, fw) = radio();
+    let _ = up(&mut r, &fw);
+    assert_eq!(r.event().unwrap().happened, Happened::LinkUp);
+    assert!(r.holds_keys());
+    let from = fw.borrow().requests.len();
+    r.leave().unwrap();
+    let after: Vec<(u16, Vec<u8>)> = fw.borrow().requests[from..].to_vec();
+    assert_eq!(after, vec![(msg::MM_KEY_DEL_REQ, vec![4]), (msg::MM_KEY_DEL_REQ, vec![5]), (msg::SM_DISCONNECT_REQ, vec![3, 0, 0, 0])]);
+    assert_eq!(r.event(), Ok(Happening { happened: Happened::LinkDown, bssid: AP, channel: CH, cause: Cause::Left, reason: 0 }));
+    assert!(!r.holds_keys() && !r.linked());
+    assert_eq!(r.send(&[0; 60]), Err(Refusal::Invalid));
+    r.leave().unwrap();
+    assert_eq!(r.event(), Err(Refusal::Empty), "no link-down without a link");
+    // A new join: a new handshake, a fresh ANonce answered, up again.
+    let _ = up(&mut r, &fw);
+    assert!(r.linked());
+}
+
+#[test]
+fn a_refused_key_ends_the_join_without_a_link_and_takes_out_what_went_in() {
+    let (mut r, fw) = radio();
+    lab(&mut r, &fw);
+    fw.borrow_mut().after.insert(msg::SM_CONNECT_REQ, vec![e2a(msg::SM_CONNECT_IND, &connect_ind(0))]);
+    r.join(b"lab", AP, CH, Security::Wpa2Psk, &PMK).unwrap();
+    let mut ap = Authenticator::new(PMK, AP, OWN, &own_rsne(), [0x33; 32]).unwrap();
+    let mut m = [0u8; FRAME_MAX];
+    let n = ap.message_1(&mut m).unwrap();
+    fw.borrow_mut().queue(vec![eapol_to_station(&m[..n])]);
+    assert!(until(&mut r, |_| fw.borrow().data.len() == 1));
+    let m2 = sent(&fw.borrow().data[0]).1.to_vec();
+    ap.message_2(&m2).unwrap();
+    let n = ap.message_3(&GTK, [0; 8], &mut m).unwrap();
+    {
+        let mut f = fw.borrow_mut();
+        f.queued.insert(msg::MM_KEY_ADD_REQ, VecDeque::from(vec![vec![0, 4], vec![1, 0]]));
+        f.queue(vec![eapol_to_station(&m[..n])]);
+    }
+    assert!(until(&mut r, |r| r.waiting().0 > 0));
+    assert_eq!(r.event().map(|h| (h.happened, h.cause)), Ok((Happened::LinkDown, Cause::Handshake)));
+    let f = fw.borrow();
+    assert!(!ids(&f).contains(&msg::ME_SET_CONTROL_PORT_REQ), "no port without every key");
+    assert!(f.requests.contains(&(msg::MM_KEY_DEL_REQ, vec![4])) && ids(&f).contains(&msg::SM_DISCONNECT_REQ));
+    drop(f);
+    assert!(!r.linked() && !r.holds_keys());
+}
+
+#[test]
+fn an_answer_the_chip_did_not_send_ends_the_join_before_any_key() {
+    let (mut r, fw) = radio();
+    lab(&mut r, &fw);
+    fw.borrow_mut().after.insert(msg::SM_CONNECT_REQ, vec![e2a(msg::SM_CONNECT_IND, &connect_ind(0))]);
+    r.join(b"lab", AP, CH, Security::Wpa2Psk, &PMK).unwrap();
+    let mut ap = Authenticator::new(PMK, AP, OWN, &own_rsne(), [0x33; 32]).unwrap();
+    let mut m = [0u8; FRAME_MAX];
+    let n = ap.message_1(&mut m).unwrap();
+    fw.borrow_mut().queue(vec![eapol_to_station(&m[..n])]);
+    assert!(until(&mut r, |_| fw.borrow().data.len() == 1));
+    let m2 = sent(&fw.borrow().data[0]).1.to_vec();
+    ap.message_2(&m2).unwrap();
+    let n = ap.message_3(&GTK, [0; 8], &mut m).unwrap();
+    {
+        let mut f = fw.borrow_mut();
+        f.tx_status = 0;
+        f.queue(vec![eapol_to_station(&m[..n])]);
+    }
+    assert!(until(&mut r, |r| r.waiting().0 > 0));
+    assert_eq!(r.event().map(|h| h.cause), Ok(Cause::Handshake));
+    assert!(!ids(&fw.borrow()).contains(&msg::MM_KEY_ADD_REQ), "no key after an answer not sent");
+    assert!(!r.holds_keys());
+}
+
+#[test]
+fn a_refusal_a_timeout_and_a_deauthentication_each_end_with_their_cause() {
+    // Refused by the access point: its status, and no disassociation to send.
+    let (mut r, fw) = radio();
+    lab(&mut r, &fw);
+    fw.borrow_mut().after.insert(msg::SM_CONNECT_REQ, vec![e2a(msg::SM_CONNECT_IND, &connect_ind(17))]);
+    r.join(b"lab", AP, CH, Security::Wpa2Psk, &PMK).unwrap();
+    assert!(until(&mut r, |r| r.waiting().0 > 0));
+    assert_eq!(r.event().map(|h| (h.cause, h.reason)), Ok((Cause::Refused, 17)));
+    assert!(!ids(&fw.borrow()).contains(&msg::SM_DISCONNECT_REQ));
+    assert!(!r.holds_keys());
+    // Associated, but no exchange in ten seconds.
+    let (mut r, fw) = radio();
+    lab(&mut r, &fw);
+    fw.borrow_mut().after.insert(msg::SM_CONNECT_REQ, vec![e2a(msg::SM_CONNECT_IND, &connect_ind(0))]);
+    r.join(b"lab", AP, CH, Security::Wpa2Psk, &PMK).unwrap();
+    r.pump().unwrap();
+    r.ctl.sdio.now += JOIN_NS;
+    r.pump().unwrap();
+    assert_eq!(r.event().map(|h| h.cause), Ok(Cause::Timeout));
+    assert!(ids(&fw.borrow()).contains(&msg::SM_DISCONNECT_REQ));
+    // Up, then deauthenticated by the access point: its reason, the keys out.
+    let (mut r, fw) = radio();
+    let _ = up(&mut r, &fw);
+    let _ = r.event();
+    let from = fw.borrow().requests.len();
+    fw.borrow_mut().queue(vec![e2a(msg::SM_DISCONNECT_IND, &[7, 0, 0, 0])]);
+    assert!(until(&mut r, |r| r.waiting().0 > 0));
+    assert_eq!(r.event().map(|h| (h.happened, h.cause, h.reason)), Ok((Happened::LinkDown, Cause::Deauthenticated, 7)));
+    assert_eq!(ids(&fw.borrow())[from..], [msg::MM_KEY_DEL_REQ, msg::MM_KEY_DEL_REQ]);
+    assert!(!r.linked() && !r.holds_keys());
+}
+
+#[test]
+fn eapol_from_another_sender_never_reaches_the_supplicant() {
+    let (mut r, fw) = radio();
+    lab(&mut r, &fw);
+    fw.borrow_mut().after.insert(msg::SM_CONNECT_REQ, vec![e2a(msg::SM_CONNECT_IND, &connect_ind(0))]);
+    r.join(b"lab", AP, CH, Security::Wpa2Psk, &PMK).unwrap();
+    let mut ap = Authenticator::new(PMK, AP, OWN, &own_rsne(), [0x33; 32]).unwrap();
+    let mut m = [0u8; FRAME_MAX];
+    let n = ap.message_1(&mut m).unwrap();
+    fw.borrow_mut().queue(vec![
+        rx(OWN, OTHER, AP, [0x88, 0x8E], &m[..n], false),
+        rx(OWN, AP, OTHER, [0x88, 0x8E], &m[..n], false),
+        rx(OTHER, AP, AP, [0x88, 0x8E], &m[..n], false),
+    ]);
+    for _ in 0..50 { r.pump().unwrap(); }
+    assert!(fw.borrow().data.is_empty(), "no answer to another sender or another station's frame");
+}
+
+#[test]
+fn joins_the_radio_does_not_make_are_refused_before_any_request() {
+    let (mut r, fw) = radio();
+    let tkip = [0x30, 20, 1, 0, 0x00, 0x0F, 0xAC, 2, 1, 0, 0x00, 0x0F, 0xAC, 4, 1, 0, 0x00, 0x0F, 0xAC, 2, 0, 0];
+    scanned(&mut r, &fw, &[result(AP, b"lab", CH, -50, true, &own_rsne()), result(OTHER, b"mixed", 1, -50, true, &tkip)]);
+    let before = fw.borrow().requests.len();
+    assert_eq!(r.join(b"lab", AP, CH, Security::Wpa2PskTkipGroup, &PMK), Err(Refusal::Unsupported));
+    assert_eq!(r.join(b"lab", AP, CH, Security::Wpa2Psk, &[0; 32]), Err(Refusal::Invalid), "a zero PMK");
+    assert_eq!(r.join(b"lab", OTHER, CH, Security::Wpa2Psk, &PMK), Err(Refusal::Invalid), "a BSS the scan did not hear");
+    assert_eq!(r.join(b"lab", AP, 1, Security::Wpa2Psk, &PMK), Err(Refusal::Invalid), "another channel");
+    assert_eq!(r.join(b"mixed", OTHER, 1, Security::Wpa2Psk, &PMK), Err(Refusal::Unsupported), "a TKIP group");
+    assert_eq!(r.join(b"lab", AP, CH, Security::Open, &[0; 32]), Err(Refusal::Unsupported), "open to a private network");
+    assert_eq!(fw.borrow().requests.len(), before);
+    r.join(b"lab", [0; 6], 0, Security::Wpa2Psk, &PMK).unwrap();
+    assert_eq!(r.join(b"lab", AP, CH, Security::Wpa2Psk, &PMK), Err(Refusal::Busy));
+    assert_eq!(r.scan(&[]), Err(Refusal::Busy));
+}
+
+#[test]
+fn a_group_rekey_while_up_installs_the_new_key_and_keeps_the_link() {
+    let (mut r, fw) = radio();
+    let mut ap = up(&mut r, &fw);
+    let _ = r.event();
+    let mut m = [0u8; FRAME_MAX];
+    let next = Gtk { id: 2, key: [0x78; 16] };
+    let n = ap.group(&next, [1, 0, 0, 0, 0, 0, 0, 0], &mut m).unwrap();
+    let before = fw.borrow().data.len();
+    {
+        let mut f = fw.borrow_mut();
+        f.queued.insert(msg::MM_KEY_ADD_REQ, VecDeque::from(vec![vec![0, 6]]));
+        f.queue(vec![rx(OWN, AP, AP, [0x88, 0x8E], &m[..n], true)]);
+    }
+    assert!(until(&mut r, |_| fw.borrow().requests.last().is_some_and(|q| q.0 == msg::MM_KEY_ADD_REQ)));
+    let f = fw.borrow();
+    assert_eq!(f.data.len(), before + 1, "the group answer");
+    let k = &f.requests.last().unwrap().1;
+    assert_eq!((k[0], k[1], &k[8..24]), (2, 0xFF, &next.key[..]));
+    drop(f);
+    assert!(r.linked());
+    assert_eq!(r.event(), Err(Refusal::Empty), "no second link-up");
+}
+
+#[test]
+fn a_cleanup_the_firmware_does_not_confirm_leaves_the_radio_refusing_joins() {
+    let (mut r, fw) = radio();
+    let _ = up(&mut r, &fw);
+    fw.borrow_mut().silent.insert(msg::SM_DISCONNECT_REQ);
+    assert_eq!(r.leave(), Err(Refusal::Failed));
+    assert!(!r.holds_keys());
+    assert_eq!(r.join(b"lab", AP, CH, Security::Wpa2Psk, &PMK), Err(Refusal::Failed));
+}
+
+#[test]
+fn an_open_network_goes_up_on_association() {
+    let (mut r, fw) = radio();
+    scanned(&mut r, &fw, &[result(AP, b"cafe", CH, -50, false, &[])]);
+    fw.borrow_mut().after.insert(msg::SM_CONNECT_REQ, vec![e2a(msg::SM_CONNECT_IND, &connect_ind(0))]);
+    r.join(b"cafe", AP, CH, Security::Open, &[0; 32]).unwrap();
+    assert!(until(&mut r, |r| r.linked()));
+    let c = &fw.borrow().requests.iter().find(|q| q.0 == msg::SM_CONNECT_REQ).unwrap().1.clone();
+    assert_eq!((msg::u32_at(c, 48), msg::u16_at(c, 54)), (0, 0), "no control port, no elements");
+    assert!(!ids(&fw.borrow()).contains(&msg::MM_KEY_ADD_REQ));
+}

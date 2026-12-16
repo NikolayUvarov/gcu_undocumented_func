@@ -3,12 +3,13 @@
 // Ring 3 driver of the Orange Pi 4 Pro's AIC8800D80 Wi-Fi on the A733's SDC1 (205-DRV-0141), its first stages: the card
 // selected on one line at identification speed and both functions identified (CMD5, CMD52, CIS); then four lines,
 // the firmware from data/firmware/aic8800d80/ (scripts/firmware/aic8800d80.py fetches it; never in the image) loaded
-// and started as aicbsp does; then the radio started and one passive scan whose networks are said. It sends no frame:
-// every channel is listen-only. Not yet served to `wlan`. SLOT_DEV0: SDC1's page; SLOT_VFS: a read-only scope of
+// and started as aicbsp does; then the radio started. With a wlanfm endpoint in SLOT_SERVICE it serves idl/wlanfm.wit
+// 1.1 to `wlan` (serve.rs, radio.rs: the WPA2 exchange on the host); without one, one passive scan per band whose
+// networks are said, sending no frame (every channel listen-only). SLOT_DEV0: SDC1's page; SLOT_VFS: a read-only scope of
 // data/firmware/aic8800d80 (205-KRN-0388). Arguments from init: the compatible string, `hz=` the card clock at
 // divider 0, `rails=pmic` (it reads BLDO5 and CLDO1 itself through SLOT_DEV1, a client of sunxi_i2c#1, before any
 // command: 205-KRN-0389), `pins=sdc1`, `wlan=ready`, `reset=own`. Polled: no line.
-use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, CAP_KIND_MMIO, SLOT_DEV0, SLOT_VFS};
+use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, CAP_KIND_MMIO, SLOT_DEV0, SLOT_SERVICE, SLOT_VFS};
 use mind::ipc::Endpoint;
 use mind::dev::{cap_info, Mmio};
 use mind::mem::Pages;
@@ -25,6 +26,8 @@ mod a733_rails;
 #[allow(dead_code)]
 mod bus;
 #[allow(dead_code)]
+mod data;
+#[allow(dead_code)]
 mod discover;
 #[allow(dead_code)]
 mod fw;
@@ -33,7 +36,10 @@ mod identify;
 #[allow(dead_code)]
 mod msg;
 #[allow(dead_code)]
+mod radio;
+#[allow(dead_code)]
 mod scan;
+mod serve;
 
 use discover::{Rails, Setup};
 
@@ -57,7 +63,7 @@ const FILES: [Pinned; 5] = [
     Pinned { name: "fmacfw_8800d80_h_u02.bin", bytes: 341_260, sha256: "ae8d548df96c132c445f888b91eab5ef03c19991b8bdef4fc12ebfcbf9f953e7" },
 ];
 
-fn say(args: core::fmt::Arguments) { mind::println!("{} {}", TAG, args); }
+pub(crate) fn say(args: core::fmt::Arguments) { mind::println!("{} {}", TAG, args); }
 
 struct Regs(Mmio);
 impl host::Bus for Regs {
@@ -365,12 +371,23 @@ fn run(args: &str) {
         Err(e) => { say(format_args!("RADIO START FAILED: {:?}; STRAY {}", e, stray)); return; }
     };
     say(format_args!("RADIO: FIRMWARE {}, MAC {}, 5 GHZ {}, LMAC {:#010x}, VIF {}, AWAKE {}, STRAY {}", Text(&radio.version[..radio.version_len]), Mac(radio.mac), radio.five_ghz, radio.lmac.lmac, radio.vif, radio.awake, stray));
+    if cap_info(SLOT_SERVICE).0 == CAP_KIND_ENDPOINT {
+        // Every channel stays listen-only until the station sets its country's limits.
+        let mut channels = [0u8; fw::CHANNELS_2G4.len() + fw::CHANNELS_5G.len()];
+        let n = fw::CHANNELS_2G4.len();
+        channels[..n].copy_from_slice(&fw::CHANNELS_2G4);
+        let m = if radio.five_ghz { channels[n..].copy_from_slice(&fw::CHANNELS_5G); channels.len() } else { n };
+        serve::run(radio::Radio::new(ctl, radio.vif, radio.mac, radio.five_ghz, &channels[..m], random));
+    }
     for (band, list) in [("2.4 GHZ", &two[..n2]), ("5 GHZ", &five[..n5])] {
         if band == "5 GHZ" && !radio.five_ghz { continue; }
         passive(&mut ctl, radio.vif, band, list);
     }
     say(format_args!("DONE: NOTHING JOINED, NO FRAME SENT; MESSAGES {}, READS {}, RECORDS {}, BAD {}", ctl.counts.sent, ctl.counts.reads, ctl.counts.records, ctl.counts.bad));
 }
+
+// A fresh value for a handshake's SNonce from the CPU's generator; false when it has none.
+fn random(out: &mut [u8; 32]) -> bool { mind::random::fill(out) }
 
 // One passive scan of `channels`, each network said once: SCANU_START_CFM_ADDTIONAL accepts the request, and
 // SCANU_START_CFM ends the scan (aic8800_fdrv: rwnx_send_scanu_req and rwnx_rx_scanu_start_cfm).

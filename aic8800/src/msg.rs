@@ -452,7 +452,8 @@ pub fn connect(c: &Connect) -> Result<[u8; CONNECT_PARAM], Bad> {
     out[34..40].copy_from_slice(&c.bssid);
     c.channel.put(&mut out[40..46]);
     put32(&mut out, 48, c.flags);
-    put16(&mut out, 52, c.ethertype);
+    // The control port's type as cfg80211 gives it, big-endian (rwnx_msg_tx.c copies its __be16 control_port_ethertype).
+    out[52..54].copy_from_slice(&c.ethertype.to_be_bytes());
     put16(&mut out, 54, c.ies.len() as u16);
     put16(&mut out, 56, c.listen_interval);
     out[58] = c.dont_wait_bcmc as u8;
@@ -462,6 +463,8 @@ pub fn connect(c: &Connect) -> Result<[u8; CONNECT_PARAM], Bad> {
     out[64..64 + c.ies.len()].copy_from_slice(c.ies);
     Ok(out)
 }
+/// MM_KEY_DEL_REQ: the firmware's key at `hw_key_idx` (MM_KEY_ADD_CFM's) removed.
+pub fn key_del(hw_key_idx: u8) -> [u8; 1] { [hw_key_idx] }
 pub fn disconnect(reason: u16, vif: u8) -> [u8; 4] { let mut out = [0u8; 4]; put16(&mut out, 0, reason); out[2] = vif; out }
 /// ME_SET_CONTROL_PORT_REQ: the station's port opened (the host's handshake done) or closed.
 pub fn control_port(sta: u8, open: bool) -> [u8; 2] { [sta, open as u8] }
