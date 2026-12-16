@@ -68,6 +68,8 @@ pub const DBG_BINDING_CFM: u16 = id(TASK_DBG, 22);
 pub const DBG_BINDING_IND: u16 = id(TASK_DBG, 23);
 // SCANU.
 pub const SCANU_START_REQ: u16 = id(TASK_SCANU, 0);
+/// One channel's survey during a scan (an indication; lmac_msg.h's MM index 79).
+pub const MM_CHANNEL_SURVEY_IND: u16 = id(TASK_MM, 79);
 /// The scan's end (an indication: Linux waits for SCANU_START_CFM_ADDTIONAL as the request's confirm).
 pub const SCANU_START_CFM: u16 = id(TASK_SCANU, 1);
 pub const SCANU_RESULT_IND: u16 = id(TASK_SCANU, 4);
@@ -552,7 +554,7 @@ impl<S: Sdio> Control<S> {
 /// A message's name, for the log.
 pub fn name(id: u16) -> &'static str {
     match id {
-        MM_RESET_REQ => "MM_RESET_REQ", MM_RESET_CFM => "MM_RESET_CFM", MM_START_REQ => "MM_START_REQ", MM_START_CFM => "MM_START_CFM",
+        MM_RESET_REQ => "MM_RESET_REQ", MM_CHANNEL_SURVEY_IND => "MM_CHANNEL_SURVEY_IND", MM_RESET_CFM => "MM_RESET_CFM", MM_START_REQ => "MM_START_REQ", MM_START_CFM => "MM_START_CFM",
         MM_VERSION_REQ => "MM_VERSION_REQ", MM_VERSION_CFM => "MM_VERSION_CFM", MM_ADD_IF_REQ => "MM_ADD_IF_REQ", MM_ADD_IF_CFM => "MM_ADD_IF_CFM",
         MM_KEY_ADD_REQ => "MM_KEY_ADD_REQ", MM_KEY_ADD_CFM => "MM_KEY_ADD_CFM", MM_CONNECTION_LOSS_IND => "MM_CONNECTION_LOSS_IND",
         MM_SET_COEX_REQ => "MM_SET_COEX_REQ", MM_SET_COEX_CFM => "MM_SET_COEX_CFM", MM_SET_RF_CALIB_REQ => "MM_SET_RF_CALIB_REQ",

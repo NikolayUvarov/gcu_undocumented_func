@@ -372,12 +372,13 @@ fn run(args: &str) {
     say(format_args!("DONE: NOTHING JOINED, NO FRAME SENT; MESSAGES {}, READS {}, RECORDS {}, BAD {}", ctl.counts.sent, ctl.counts.reads, ctl.counts.records, ctl.counts.bad));
 }
 
-// One passive scan of `channels`, each network said once; its end is SCANU_START_CFM_ADDTIONAL.
+// One passive scan of `channels`, each network said once: SCANU_START_CFM_ADDTIONAL accepts the request, and
+// SCANU_START_CFM ends the scan (aic8800_fdrv: rwnx_send_scanu_req and rwnx_rx_scanu_start_cfm).
 fn passive<S: bus::Sdio>(ctl: &mut msg::Control<S>, vif: u8, band: &str, channels: &[msg::Channel]) {
     let param = match scan::start(vif, channels, &[], false) { Ok(p) => p, Err(e) => { say(format_args!("{} SCAN NOT BUILT: {:?}", band, e)); return } };
     if let Err(e) = ctl.post(msg::SCANU_START_REQ, &param) { say(format_args!("{} SCAN NOT SENT: {:?}", band, e)); return; }
     let start = mind::time::monotonic_ns();
-    let (mut heard, mut bad, mut ended) = (0u32, 0u32, None);
+    let (mut heard, mut bad, mut ended, mut surveys) = (0u32, 0u32, None, 0u32);
     let mut seen = [[0u8; 6]; 64];
     while ended.is_none() && mind::time::monotonic_ns() - start < SCAN_NS {
         let polled = ctl.poll(&mut |record| {
@@ -395,8 +396,9 @@ fn passive<S: bus::Sdio>(ctl: &mut msg::Control<S>, vif: u8, band: &str, channel
                     }
                     Err(_) => bad += 1,
                 },
-                msg::SCANU_START_CFM_ADDTIONAL => ended = Some(scan::done(m.param)),
-                msg::SCANU_START_CFM => say(format_args!("{} SCAN ACCEPTED: {:?}", band, scan::done(m.param))),
+                msg::SCANU_START_CFM => ended = Some(scan::done(m.param)),
+                msg::SCANU_START_CFM_ADDTIONAL => say(format_args!("{} SCAN ACCEPTED: {:02x?}", band, &m.param[..m.param.len().min(8)])),
+                msg::MM_CHANNEL_SURVEY_IND => surveys += 1,
                 id => say(format_args!("{} SCAN: MESSAGE {} ({:#06x})", band, msg::name(id), id)),
             }
         });
@@ -406,5 +408,5 @@ fn passive<S: bus::Sdio>(ctl: &mut msg::Control<S>, vif: u8, band: &str, channel
             Err(e) => { say(format_args!("{} SCAN READ FAILED: {:?}", band, e)); return; }
         }
     }
-    say(format_args!("{} SCAN: {} NETWORKS, {} UNREAD, END {:?}, IN {} MS", band, heard, bad, ended, (mind::time::monotonic_ns() - start) / 1_000_000));
+    say(format_args!("{} SCAN: {} NETWORKS, {} UNREAD, {} CHANNEL SURVEYS, END {:?}, IN {} MS", band, heard, bad, surveys, ended, (mind::time::monotonic_ns() - start) / 1_000_000));
 }
