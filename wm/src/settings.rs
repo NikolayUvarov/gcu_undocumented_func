@@ -979,10 +979,25 @@ impl Settings {
 
     /// The button or the finger up at cell (x, y) (100005-APP-0208): moved along a row by SWIPE cells or more, more
     /// across than up or down, it steps the value of the row where it went down, down to the left and up to the right;
-    /// moved less, a click where it went down; moved otherwise, nothing.
+    /// a vertical swipe scrolls Background without stepping a value. A short press clicks where it began.
     pub fn release(&mut self, x: usize, y: usize, config: &Config) -> Outcome {
         let Some((px, py)) = self.press.take() else { return Outcome::Stay };
         let (dx, dy) = (x as i64 - px as i64, y as i64 - py as i64);
+        if self.page == 0 && self.browser.is_none() && dy.abs() >= 2 && 2 * dy.abs() > dx.abs() {
+            let layout = self.layout();
+            let (page, shown, count) = (layout.page, layout.rows_shown(), row_count(config));
+            if page.contains(px, py) && (1..=shown).contains(&(py - page.y)) && count > shown {
+                let first = first_row_in(config, self.row, shown);
+                let next = first.saturating_add_signed(-dy as isize).min(count - shown);
+                // The selection anchors the bottom of a scrolled page. At the top restore Picture.
+                if next != first {
+                    self.row = if next == 0 { 0 } else { next + shown - 1 };
+                    self.on_pages = false;
+                    self.message = None;
+                }
+            }
+            return Outcome::Stay;
+        }
         if dx.abs() >= SWIPE as i64 && dx.abs() > 2 * dy.abs() { return self.hit(px, py, Some(if dx < 0 { -1 } else { 1 }), config); }
         if dx.abs() < SWIPE as i64 && dy.abs() <= 1 { return self.click(px, py, config); }
         Outcome::Stay

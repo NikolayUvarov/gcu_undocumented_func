@@ -25,3 +25,7 @@ APP's request of 2026-12-16 needs a fresh acceleration vector while the phone is
 ## POCO C40 slot A, 2026-12-16
 
 The bench uses display 1.10 (1763d11ca) and the normal desktop consumer (7afb33948) on codex/100005-MOB-0071-poco-touch-release. The SC7A20 returned a portrait sample (+3, −41, +994 mg). That is idle polling with steering off. It does not measure active sampling. The phone confirmed release 28 after the agent heartbeat. The host decoder corpus now covers the signed acceleration record (aaf72a052, three cases passed after fixing its missing sample). Active rate, input direction and sleep remain open. See the [touch reachability request](requests-APP.md#reach-steering-from-the-first-visible-background-row-by-touch-mob-2026-12-16).
+
+## Touch navigation bench for APP review, 2026-12-16
+
+A vertical drag starting on a Background row scrolls by the distance dragged, bounded by Picture and the last row. Horizontal swipes still step the value. The gesture does not write settings. The regression starts on the first page and reaches Steering, selects forward, restores off and returns to Picture without using a keyboard or assigning the row. Physical validation remains open.
