@@ -4,19 +4,21 @@
 // user agreed (REQUEST_CAMERA). It shows the stream on its screen (a window in wm), takes a still as a BMP, or records
 // an AVI of Motion JPEG frames (as `record`, issue 093). While the stream is open the compositor shows the camera mark.
 // The camera's modes (video.wit 1.1, 158-APP-0152): -m picks one, m and Shift+m step through those offered, each opened
-// at its own size and rate; the mode in use is in the log and the title.
+// at its own size and rate; the mode in use is in the log and the title. A recording with -a has the microphone's sound
+// beside the frames, Esc ends it early with its index, and -f repairs a file cut before its end (205-APP-0196).
 extern crate alloc;
 #[path = "../../shell/src/bmp.rs"]
 mod bmp;
 mod modes;
 mod pick;
+mod sound;
 
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use mind::abi::{BootInfo, CAP_GRANT, CAP_KIND_ENDPOINT, CAP_READ, CAP_WRITE, SLOT_CAMERA, SLOT_FILE};
 use mind::avi::{self, Index};
-use mind::fs::File;
+use mind::fs::{File, MODE_WRITE};
 use mind::gfx::Screen;
 use mind::idl::video as idl;
 use mind::ipc::Endpoint;
@@ -28,7 +30,7 @@ mind::request!(REQUEST_CAMERA | REQUEST_FILES);
 const CAMERA: Endpoint = Endpoint(SLOT_CAMERA);
 const QUALITY: u8 = 75;
 
-struct Options { width: usize, height: usize, rate: u8, camera: u8, mode: Option<u16>, still: Option<String>, video: Option<(u32, String)> }
+struct Options { width: usize, height: usize, rate: u8, camera: u8, mode: Option<u16>, still: Option<String>, video: Option<(u32, String)>, sound: bool, fix: Option<String> }
 
 // The stream's size and rate: as asked, or a mode's own.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -37,9 +39,9 @@ struct Shape { width: usize, height: usize, rate: u8 }
 impl Shape { fn bytes(&self) -> usize { self.width * self.height * 4 } }
 
 fn options(args: &str) -> Result<Options, String> {
-    let mut options = Options { width: 320, height: 240, rate: 10, camera: 0, mode: None, still: None, video: None };
+    let mut options = Options { width: 320, height: 240, rate: 10, camera: 0, mode: None, still: None, video: None, sound: false, fix: None };
     let mut words = args.split_whitespace();
-    let usage = || String::from("usage: camera [-c n] [-m mode] [-z WxH] [-r fps] [-s still.bmp] [-t seconds video.avi]");
+    let usage = || String::from("usage: camera [-c n] [-m mode] [-z WxH] [-r fps] [-s still.bmp] [-t seconds [-a] video.avi] | camera -f video.avi");
     while let Some(word) = words.next() {
         match word {
             "-z" => {
@@ -52,11 +54,17 @@ fn options(args: &str) -> Result<Options, String> {
             "-s" => options.still = Some(String::from(words.next().ok_or_else(usage)?)),
             "-t" => {
                 let seconds = words.next().and_then(|s| s.parse().ok()).filter(|&s| s > 0).ok_or_else(usage)?;
-                options.video = Some((seconds, String::from(words.next().ok_or_else(usage)?)));
+                let mut path = words.next().ok_or_else(usage)?;
+                if path == "-a" { options.sound = true; path = words.next().ok_or_else(usage)?; }
+                options.video = Some((seconds, String::from(path)));
             }
+            "-a" => options.sound = true,
+            "-f" => options.fix = Some(String::from(words.next().ok_or_else(usage)?)),
             _ => return Err(usage()),
         }
     }
+    if options.sound && options.video.is_none() { return Err(String::from("-a: sound only beside a recording (-t seconds video.avi)")); }
+    if options.fix.is_some() && (options.video.is_some() || options.still.is_some()) { return Err(usage()); }
     Ok(options)
 }
 
@@ -215,13 +223,43 @@ fn step_mode(cameras: &mut Cameras, shape: Shape, forward: bool) -> Option<(Shap
     }
 }
 
+// A file cut before its index and final header were written (the power gone, the program killed) read again chunk by
+// chunk and given both, cut to its last whole chunk; a whole file left as it is (205-APP-0196).
+fn repair(path: &str) -> Result<String, String> {
+    let failed = |e: mind::fs::Error| format!("{}: {:?}", path, e);
+    let mut file = File::open_mode(path, MODE_WRITE).map_err(failed)?;
+    let len = file.size();
+    let mut head = alloc::vec![0u8; avi::header_len(Some(avi::Sound { rate: 1, channels: 1 })).min(len)];
+    let got = file.read_at(0, &mut head).map_err(failed)?;
+    let shape = avi::shape(&head[..got]).ok_or_else(|| format!("{}: not an AVI file that camera or record wrote", path))?;
+    let mut error = None;
+    let index = avi::scan(&shape, len, &mut |at, buffer| file.read_at(at, buffer).unwrap_or_else(|e| { error = Some(e); 0 }));
+    if let Some(e) = error { return Err(failed(e)); }
+    let table = index.index();
+    let (frames, pictures) = (index.frames.len(), index.frames.iter().filter(|f| f.1 > 0).count());
+    let sound = index.sound.map_or(String::new(), |s| format!(", {} SOUND BLOCKS ({} SAMPLES AT {} HZ)", index.blocks.len(), index.samples(), s.rate));
+    let mut tail = alloc::vec![0u8; table.len()];
+    if len == index.end() + table.len() && file.read_at(index.end(), &mut tail).map_err(failed)? == tail.len() && tail == table {
+        return Ok(format!("WHOLE {}: {} FRAMES ({} PICTURES){}, {} BYTES; NOTHING TO REPAIR", path, frames, pictures, sound, len));
+    }
+    file.write_at(index.end(), &table).map_err(failed)?;
+    file.write_at(0, &avi::header(shape.width, shape.height, shape.fps, &index, true)).map_err(failed)?;
+    if len > index.end() + table.len() { file.truncate(index.end() + table.len()).map_err(failed)?; }
+    file.flush().map_err(failed)?;
+    Ok(format!("REPAIRED {}: {} FRAMES ({} PICTURES){}, THE CHUNKS WHOLE IN {} OF {} BYTES; {} BYTES WITH THE INDEX", path, frames, pictures, sound, index.end(), len, index.end() + table.len()))
+}
+
 fn fail(message: &str) -> ! { mind::println!("camera: {}", message); mind::process::exit_with(1) }
 
 mind::entry!(main);
 fn main(info: &'static BootInfo) {
-    mind::about!("camera — what a camera sees, through the video gateway (lent by the shell as it starts): on its screen or in a\nwindow, a still (BMP) or a recording (AVI, Motion JPEG). A green mark in the screen's corner shows a camera is on.\nUsage: camera [-c n] [-m mode] [-z WxH] [-r fps] [-s still.bmp] [-t seconds video.avi]   (default: camera 0, 320x240 at 10 per second)\n-m: one of the camera's modes, at its own size and rate. n or Tab: the next camera. m, Shift+m: the next and the earlier mode. Esc or q: stop.");
+    mind::about!("camera — what a camera sees, through the video gateway (lent by the shell as it starts): on its screen or in a\nwindow, a still (BMP) or a recording (AVI, Motion JPEG). A green mark in the screen's corner shows a camera is on.\nUsage: camera [-c n] [-m mode] [-z WxH] [-r fps] [-s still.bmp] [-t seconds [-a] video.avi] | camera -f video.avi   (default: camera 0, 320x240 at 10 per second)\n-m: one of the camera's modes, at its own size and rate. n or Tab: the next camera. m, Shift+m: the next and the earlier mode. Esc or q: stop.\n-a: the microphone's sound in the recording. Esc or q ends a recording early, its file whole. -f: a recording cut before its end (the\npower gone, the program killed) given its index again, up to its last whole frame or sound block.");
     if mind::dev::cap_info(SLOT_FILE).0 == CAP_KIND_ENDPOINT { mind::fs::use_endpoint(Endpoint(SLOT_FILE)); }
     let options = match options(mind::process::args_str()) { Ok(o) => o, Err(e) => fail(&e) };
+    if let Some(path) = &options.fix {
+        match repair(path) { Ok(summary) => mind::println!("[CAMERA] {}", summary), Err(e) => fail(&e) }
+        return;
+    }
     if mind::dev::cap_info(SLOT_CAMERA).0 != CAP_KIND_ENDPOINT { fail("no camera was granted (start camera from the shell and allow it)") }
     let list = idl::cameras(CAMERA).unwrap_or_default();
     let current = match pick::chosen(options.camera, list.len()) { Ok(index) => index, Err(e) => fail(&e) };
@@ -248,19 +286,119 @@ fn main(info: &'static BootInfo) {
     if let Some(screen) = &screen { screen.clear(0); }
     let result = run(&options, shape, &mut cameras, &mut buffer, screen, windowed);
     let _ = idl::close(CAMERA);
+    if options.sound { let _ = mind::audio::record_stop(); }
     match result { Ok(summary) => mind::println!("[CAMERA] {}", summary), Err(e) => fail(&e) }
 }
 
 // Shows frames until Esc, or takes the still, or records; returns what it did.
+// The microphone's capture beside a recording (-a, 205-APP-0196): its rate, the samples taken into blocks, the time it
+// began on the monotonic clock, as the frames' times are, and what it gave.
+struct Capture { rate: u32, blocks: sound::Blocks, began_ns: u64, last_ns: u64, chunks: usize, overflows: u32, after_us: Option<i64>, read: Vec<i16>, pcm: Vec<u8> }
+
+impl Capture {
+    fn start() -> Result<Self, String> {
+        mind::audio::record_start().map_err(|e| format!("-a: the microphone cannot be opened ({:?}): no capture device, or another program records", e))?;
+        let rate = mind::audio::info().map_or(48_000, |info| info.rate as u32);
+        let now = mind::time::monotonic_ns();
+        Ok(Self { rate, blocks: sound::Blocks::new(2), began_ns: now, last_ns: now, chunks: 0, overflows: 0, after_us: None, read: alloc::vec![0; 8192], pcm: Vec::new() })
+    }
+
+    // What the microphone gave since the last call, as whole blocks in `self.pcm`; the first call lines it up with the
+    // first frame's time and limits it to the frames' length.
+    fn gather(&mut self, first_us: u64, frames: u32, fps: u8) -> Result<(), String> {
+        if self.after_us.is_none() {
+            self.after_us = Some((self.began_ns / 1000) as i64 - first_us as i64);
+            self.blocks.limit(frames as u64 * self.rate as u64 / fps.max(1) as u64);
+            self.blocks.align(sound::offset(first_us, self.began_ns, self.rate), &mut self.pcm);
+        }
+        let mut lost_at = None;
+        loop {
+            let (got, overflow) = mind::audio::record_read(&mut self.read).map_err(|e| format!("-a: the microphone: {:?}", e))?;
+            if overflow { self.overflows += 1; lost_at.get_or_insert(self.pcm.len()); }
+            if got == 0 { break; }
+            self.blocks.take(&self.read[..got], &mut self.pcm);
+            self.last_ns = mind::time::monotonic_ns();
+        }
+        // The gateway dropped samples: as many as the clock says are missing, past what the device may hold unread
+        // (20 ms), come back as silence where they were lost, so the sound after them keeps its time.
+        if let Some(at) = lost_at {
+            self.last_ns = mind::time::monotonic_ns();
+            let behind = sound::behind(self.last_ns - self.began_ns, self.rate, self.blocks.read + self.blocks.lost, self.rate as u64 / 50);
+            self.blocks.fill(behind, &mut self.pcm, at);
+        }
+        Ok(())
+    }
+
+    fn summary(&self) -> sound::Summary {
+        sound::Summary { written: self.blocks.written, short: self.blocks.short(), lost: self.blocks.lost, rate: self.rate, chunks: self.chunks, overflows: self.overflows,
+                         capture_after_frame_us: self.after_us.unwrap_or(0), drift_us: sound::drift_us(self.blocks.read + self.blocks.lost, self.rate, self.last_ns - self.began_ns) }
+    }
+}
+
+// A recording under way: its file, its index, the frames it is to have, and the sound beside them.
+struct Recording<'a> { file: File, index: Index, total: u32, path: &'a str, capture: Option<Capture> }
+
+impl Recording<'_> {
+    fn failed(&self, e: mind::fs::Error) -> String { format!("{}: {:?}", self.path, e) }
+
+    // A chunk of a frame (`sound` false) or of sound written after those before it, padded to an even length.
+    fn put(&mut self, sound: bool, data: &[u8]) -> Result<(), String> {
+        let (at, chunk) = if sound { self.index.add_sound(data.len() as u32) } else { self.index.add(data.len() as u32) };
+        let file = &mut self.file;
+        let written = file.write_at(at, &chunk).and_then(|_| if data.is_empty() { Ok(0) } else { file.write_at(at + 8, data) })
+            .and_then(|_| if data.len() % 2 == 1 { file.write_at(at + 8 + data.len(), &[0]) } else { Ok(0) });
+        written.map(drop).map_err(|e| self.failed(e))
+    }
+
+    // What the microphone gave since the last read, written as one chunk.
+    fn sound(&mut self, first_us: u64, fps: u8) -> Result<(), String> {
+        let total = self.total;
+        let Some(capture) = self.capture.as_mut() else { return Ok(()) };
+        capture.gather(first_us, total, fps)?;
+        if capture.pcm.is_empty() { return Ok(()); }
+        let pcm = core::mem::take(&mut capture.pcm);
+        capture.chunks += 1;
+        self.put(true, &pcm)?;
+        if let Some(capture) = self.capture.as_mut() { capture.pcm = pcm; capture.pcm.clear(); }
+        Ok(())
+    }
+
+    // The sound up to the end of the frames written: what the microphone still holds is read, for at most a second; what
+    // it did not give by then the summary says.
+    fn sound_to_end(&mut self, first_us: u64, fps: u8) -> Result<(), String> {
+        self.sound(first_us, fps)?;
+        let frames = self.index.frames.len() as u64;
+        let Some(capture) = self.capture.as_mut() else { return Ok(()) };
+        capture.blocks.limit(frames * capture.rate as u64 / fps.max(1) as u64);
+        let deadline = mind::time::monotonic_ns() + 1_000_000_000;
+        while self.capture.as_ref().is_some_and(|c| c.blocks.short() > 0) && mind::time::monotonic_ns() < deadline {
+            mind::time::sleep(10);
+            self.sound(first_us, fps)?;
+        }
+        Ok(())
+    }
+
+    // The index after the chunks and the header that counts them: the file whole. Its length.
+    fn finish(&mut self, width: usize, height: usize, fps: u8) -> Result<usize, String> {
+        let table = self.index.index();
+        self.file.write_at(self.index.end(), &table).map_err(|e| self.failed(e))?;
+        self.file.write_at(0, &avi::header(width as u32, height as u32, fps as u32, &self.index, true)).map_err(|e| self.failed(e))?;
+        self.file.flush().map_err(|e| self.failed(e))?;
+        Ok(self.index.end() + table.len())
+    }
+}
+
 fn run(options: &Options, mut shape: Shape, cameras: &mut Cameras, buffer: &mut Buffer, mut screen: Option<Screen>, windowed: bool) -> Result<String, String> {
     let (mut width, mut height) = (shape.width, shape.height);
     let mut at = screen.as_ref().map(|screen| place(screen, width, height, windowed));
     let mut bytes = shape.bytes();
     let mut recording = match &options.video {
         Some((seconds, path)) => {
+            let capture = if options.sound { Some(Capture::start()?) } else { None };
+            let index = capture.as_ref().map_or_else(Index::default, |c| Index::with_sound(avi::Sound { rate: c.rate, channels: 2 }));
             let mut file = File::create(path).map_err(|e| format!("{}: {:?}", path, e))?;
-            file.write_at(0, &avi::header(width as u32, height as u32, shape.rate as u32, &Index::default(), false)).map_err(|e| format!("{}: {:?}", path, e))?;
-            Some((file, Index::default(), *seconds * shape.rate as u32, path.as_str()))
+            file.write_at(0, &avi::header(width as u32, height as u32, shape.rate as u32, &index, false)).map_err(|e| format!("{}: {:?}", path, e))?;
+            Some(Recording { file, index, total: *seconds * shape.rate as u32, path: path.as_str(), capture })
         }
         None => None,
     };
@@ -272,13 +410,17 @@ fn run(options: &Options, mut shape: Shape, cameras: &mut Cameras, buffer: &mut 
     let (mut first, mut last, mut on_grid, mut frames, mut pictures) = (None::<idl::Frame>, None::<idl::Frame>, true, 0u32, 0u32);
     loop {
         let (frame, pixels) = buffer.read(bytes)?;
+        let start = *first.get_or_insert(frame);
+        // The microphone is read before and after each slow step, a frame's showing and its encoding: the gateway
+        // holds a third of a second or so (205-APP-0196).
+        if let Some(rec) = recording.as_mut() { rec.sound(start.timestamp_us, shape.rate)?; }
         // A window the manager gave another size: the frame is scaled to it from now on (158).
         if let Some(resized) = mind::windowed::pixels_resized() {
             if let Some(new) = Screen::new(&resized) { new.clear(0); at = Some(place(&new, width, height, true)); screen = Some(new); }
         }
         // In a window the frame is published at once, or wm shows it only when something else redraws (158).
         if let (Some(screen), Some(at)) = (&screen, &at) { show(screen, at, pixels, width); mind::windowed::flush(); }
-        let start = *first.get_or_insert(frame);
+        if let Some(rec) = recording.as_mut() { rec.sound(start.timestamp_us, shape.rate)?; }
         on_grid &= last.is_none_or(|l| frame.sequence > l.sequence) && frame.timestamp_us - start.timestamp_us == (frame.sequence - start.sequence) as u64 * period_us;
         last = Some(frame);
         frames += 1;
@@ -286,31 +428,30 @@ fn run(options: &Options, mut shape: Shape, cameras: &mut Cameras, buffer: &mut 
             let size = write_still(path, pixels, width, height)?;
             return Ok(format!("STILL {}: {}X{}, FRAME {}, {} BYTES", path, width, height, frame.sequence, size));
         }
-        if let Some((file, index, total, path)) = recording.as_mut() {
-            let put = |file: &mut File, index: &mut Index, data: &[u8]| -> Result<(), String> {
-                let (at, chunk) = index.add(data.len() as u32);
-                let written = file.write_at(at, &chunk).and_then(|_| if data.is_empty() { Ok(0) } else { file.write_at(at + 8, data) })
-                    .and_then(|_| if data.len() % 2 == 1 { file.write_at(at + 8 + data.len(), &[0]) } else { Ok(0) });
-                written.map(drop).map_err(|e| format!("{}: {:?}", path, e))
-            };
+        let quit = asked();
+        if let Some(rec) = recording.as_mut() {
             // The numbers between the last picture and this one: the last picture again.
-            while (index.frames.len() as u32) < *total && start.sequence + index.frames.len() as u32 != frame.sequence { put(file, index, &[])?; }
-            if (index.frames.len() as u32) < *total {
+            while (rec.index.frames.len() as u32) < rec.total && start.sequence + rec.index.frames.len() as u32 != frame.sequence { rec.put(false, &[])?; }
+            if (rec.index.frames.len() as u32) < rec.total {
                 jpeg.clear();
                 encoder.encode_again(pixels, None, width, height, width, &mut rows, &mut jpeg);
-                put(file, index, &jpeg)?;
+                rec.put(false, &jpeg)?;
                 pictures += 1;
             }
-            if index.frames.len() as u32 >= *total {
-                let table = index.index();
-                file.write_at(index.end(), &table).map_err(|e| format!("{}: {:?}", path, e))?;
-                file.write_at(0, &avi::header(width as u32, height as u32, shape.rate as u32, index, true)).map_err(|e| format!("{}: {:?}", path, e))?;
-                file.flush().map_err(|e| format!("{}: {:?}", path, e))?;
-                return Ok(format!("VIDEO {}: {} FRAMES ({} PICTURES) {}X{} AT {}/S, SEQUENCE {}..{}, TIMESTAMPS {}, {} BYTES", path, total, pictures, width, height, shape.rate,
-                                  start.sequence, start.sequence + *total - 1, if on_grid { "ON THE RATE" } else { "OFF THE RATE" }, index.end() + table.len()));
+            rec.sound(start.timestamp_us, shape.rate)?;
+            // Esc or q ends it early, its file whole, as the full length would (205-APP-0196).
+            let early = quit == Asked::Quit;
+            if rec.index.frames.len() as u32 >= rec.total || early {
+                rec.sound_to_end(start.timestamp_us, shape.rate)?;
+                let length = rec.finish(width, height, shape.rate)?;
+                let written = rec.index.frames.len() as u32;
+                let sound = rec.capture.as_ref().map_or(String::new(), |c| format!("; {}", c.summary().line()));
+                return Ok(format!("VIDEO {}: {} FRAMES ({} PICTURES){} {}X{} AT {}/S, SEQUENCE {}..{}, TIMESTAMPS {}, {} BYTES{}", rec.path, written, pictures,
+                                  if early { format!(", ENDED EARLY OF {}", rec.total) } else { String::new() }, width, height, shape.rate,
+                                  start.sequence, start.sequence + written.max(1) - 1, if on_grid { "ON THE RATE" } else { "OFF THE RATE" }, length, sound));
             }
         }
-        match asked() {
+        match quit {
             Asked::Quit => return Ok(format!("SHOWN {} FRAMES", frames)),
             // Only while it shows: a still or a recording keeps its camera to the end.
             Asked::Next if options.still.is_none() && recording.is_none() => {

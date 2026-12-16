@@ -9170,6 +9170,68 @@ def sysmon_name_check(vm):
           "the directory removed ends the scope until sysmon starts again with a new one", flush=True)
 
 
+def camera_sound_check(vm):
+    """205-APP-0196: `camera -a` records the microphone's sound beside the frames (QEMU's HD Audio with no host sound
+    gives silence at its rate): 3 s of frames and as much sound, lined up with the first frame, its drift said; `camera
+    -f` leaves a whole file as it is; a recording killed before its end is given its index again up to its last whole
+    chunk. Returns the two files' names and what the summary says of them."""
+    if "[-a]" not in vm.command("camera --help", timeout=30):
+        print("SKIP: camera's sound: this tree's camera records no sound (205-APP-0196)", flush=True)
+        return None
+    out = vm.command("camera -c 0 -r 10 -t 3 -a data/sound.avi", timeout=120).replace("\r", "")
+    got = re.search(r"\[CAMERA\] VIDEO data/sound.avi: 30 FRAMES \((\d+) PICTURES\) 320X240 AT 10/S, SEQUENCE \d+\.\.\d+, TIMESTAMPS (?:ON|OFF) THE RATE, (\d+) BYTES; "
+                    r"SOUND (\d+) SAMPLES AT (\d+) HZ \(3000\.0 MS\) IN (\d+) CHUNKS, (\d+) OVERFLOWS(?: \((\d+\.\d) MS LOST, SILENCE IN THEIR PLACE\))?, "
+                    r"THE MICROPHONE FROM (-?\d+\.\d) MS \(THE FIRST FRAME AT 0\), DRIFT (-?\d+\.\d) MS\n", out)
+    assert got, (out[-2000:], vm.service_logs("audio_gw")[-1500:])
+    pictures, size, samples, rate, chunks, overflows = int(got[1]), int(got[2]), int(got[3]), int(got[4]), int(got[5]), int(got[6])
+    lost, began, drift = float(got[7] or 0), float(got[8]), float(got[9])
+    # The sound as long as the frames, whatever the gateway dropped while the slow TCG encoder ran (silence in its place).
+    assert samples == 3 * rate and chunks >= 3 and abs(began) < 1000 and abs(drift) < 500 and (lost > 0) == (overflows > 0), got.groups()
+    require(vm.service_logs("audio_gw", "CAPTURE STOPPED"), "[AUDIO] CAPTURE STARTED FOR PID")
+    whole = vm.command("camera -f data/sound.avi", timeout=60)
+    require(whole, f"[CAMERA] WHOLE data/sound.avi: 30 FRAMES ({pictures} PICTURES), {chunks} SOUND BLOCKS ({samples} SAMPLES AT {rate} HZ), {size} BYTES; NOTHING TO REPAIR")
+    # Killed while it records: its chunks are on the disk, its index and its header's counts are not.
+    started = re.search(r"PID=(\d+) NAME=camera BACKGROUND", vm.command("run camera -c 0 -r 10 -t 60 -a data/cut.avi &"))
+    assert started, vm.log[-1500:]
+    log = ""
+    for _ in range(80):
+        log += vm.service_logs("audio_gw")
+        if f"CAPTURE STARTED FOR PID {started[1]}" in log:
+            break
+        time.sleep(.25)
+    require(log, f"[AUDIO] CAPTURE STARTED FOR PID {started[1]}")
+    time.sleep(4)
+    require(vm.command(f"kill {started[1]}"), f"KILLED PID={started[1]}")
+    repaired = vm.command("camera -f data/cut.avi", timeout=60).replace("\r", "")
+    cut = re.search(r"\[CAMERA\] REPAIRED data/cut.avi: (\d+) FRAMES \((\d+) PICTURES\), (\d+) SOUND BLOCKS \((\d+) SAMPLES AT (\d+) HZ\), THE CHUNKS WHOLE IN (\d+) OF (\d+) BYTES; (\d+) BYTES WITH THE INDEX", repaired)
+    assert cut and int(cut[1]) >= 5 and int(cut[3]) >= 1 and int(cut[5]) == rate and int(cut[6]) <= int(cut[7]), (repaired, cut and cut.groups())
+    require(vm.command("camera -f data/cut.avi", timeout=60),
+            f"[CAMERA] WHOLE data/cut.avi: {cut[1]} FRAMES ({cut[2]} PICTURES), {cut[3]} SOUND BLOCKS ({cut[4]} SAMPLES AT {rate} HZ), {cut[8]} BYTES; NOTHING TO REPAIR")
+    require(vm.command("camera -s data/none.bmp -a", timeout=30), "camera: -a: sound only beside a recording (-t seconds video.avi)")
+    return (rate, samples, chunks, overflows, began, drift, int(cut[1]), int(cut[4]), lost)
+
+
+def camera_sound_files(mtype, sound):
+    """The two recordings with sound read on the host: ffprobe (a checker on this side, not part of MIND Core) finds
+    the Motion JPEG frames and the PCM stream of each, the sound as long as the frames."""
+    rate, samples, _, _, _, _, frames, cut_samples, _ = sound
+    for name, count, pcm in (("data/sound.avi", 30, samples), ("data/cut.avi", frames, cut_samples)):
+        avi = mtype(name)
+        assert avi[:4] == b"RIFF" and avi[8:12] == b"AVI " and struct.unpack_from("<I", avi, 4)[0] == len(avi) - 8, (name, avi[:64])
+        if shutil.which("ffprobe") and shutil.which("ffmpeg"):
+            probe = Path(tempfile.gettempdir()) / "mind-core-sound.avi"
+            probe.write_bytes(avi)
+            def probed(stream, entries):
+                return subprocess.run(["ffprobe", "-v", "error", "-select_streams", stream, "-show_entries", f"stream={entries}", "-of", "csv=p=0", str(probe)],
+                                      capture_output=True, text=True).stdout.strip()
+            video, audio = probed("v:0", "codec_name,width,height,r_frame_rate,nb_frames"), probed("a:0", "codec_name,sample_rate,channels")
+            assert (video, audio) == (f"mjpeg,320,240,10/1,{count}", f"pcm_s16le,{rate},2"), (name, video, audio)
+            decoded = subprocess.run(["ffmpeg", "-v", "error", "-i", str(probe), "-map", "0:a", "-f", "s16le", "-"], capture_output=True).stdout
+            assert len(decoded) == pcm * 4, (name, len(decoded), pcm)
+    print(f"PASS: camera's sound files: ffprobe reads 30 Motion JPEG frames and {samples} PCM samples at {rate} Hz in the recording, "
+          f"{frames} frames and {cut_samples} samples in the one repaired after its kill", flush=True)
+
+
 def cameras_suite(args):
     """158-DRV-0082: the video gateway holds a stream for each camera. With two test patterns (video/synthetic begins
     with "2"), tests/video_stub reads the first for 15 s while another reads the second for 3 s, each its own pattern (its
@@ -9181,9 +9243,11 @@ def cameras_suite(args):
         return
     assert args.video_elf, "the cameras suite needs tests/video_stub's build (scripts/x86_fixtures.sh)"
     with tempfile.TemporaryDirectory(prefix="smoke-cameras-", dir=ROOT / IMAGE) as temp:
-        image, _, _ = raw_fat_image(Path(temp), extra={"video/synthetic": b"2 test patterns stand in for two cameras\n",
-                                                        "videostub.elf": Path(args.video_elf).read_bytes()})
-        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+        image, start, _ = raw_fat_image(Path(temp), extra={"video/synthetic": b"2 test patterns stand in for two cameras\n",
+                                                            "videostub.elf": Path(args.video_elf).read_bytes()})
+        # QEMU's HD Audio with no host sound: the microphone camera -a records gives silence at its rate (205-APP-0196).
+        sound_card = {"audio": "none", "audio_card": "HDA"} if args.arch == "x86_64" else {}
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, **sound_card)
         try:
             require(vm.service_logs("video_gw", "SYNTHETIC SOURCE"), "[VIDEO] SYNTHETIC SOURCE: video/synthetic on the boot disk, TWO PATTERNS")
             require(vm.command("videostub 2 1", timeout=30), "VIDEO STUB: OPEN CAMERA 2 320X240 AT 10/S: NotFound (2 CAMERAS LISTED)")
@@ -9216,11 +9280,18 @@ def cameras_suite(args):
             assert len(closed) == 2 and max(closed) >= 142, (closed, log)
             stepped = cameras_modes_check(vm)
             programs = cameras_programs_check(vm)
+            sound = camera_sound_check(vm) if sound_card else None
+            require(vm.command("sync"), "OK")
         finally:
             vm.close()
+        if sound:
+            part = f"{image}@@{start * 512}"
+            camera_sound_files(lambda name: subprocess.run(["mtype", "-i", part, f"::/{name}"], env=MTOOLS_ENV, capture_output=True).stdout, sound)
     print(f"PASS: cameras: two test patterns listed; one read for 15 s ({got[1]} frames) while the other was read for 3 s ({read[1]} frames), "
           f"each its own pattern; the camera a program holds is busy for another, a third camera not found{programs} (158-DRV-0082); "
-          f"a pattern's 3 modes listed and each opened in turn ({stepped}), `opened` naming the mode (158-DRV-0083)", flush=True)
+          f"a pattern's 3 modes listed and each opened in turn ({stepped}), `opened` naming the mode (158-DRV-0083)"
+          + (f"; camera -a recorded 3 s with {sound[1]} samples at {sound[0]} Hz in {sound[2]} chunks ({sound[3]} overflows, {sound[8]} ms lost and filled with silence), the microphone from "
+             f"{sound[4]} ms of the first frame, drift {sound[5]} ms; a recording killed repaired by camera -f to {sound[6]} frames, a whole one left (205-APP-0196)" if sound else ""), flush=True)
 
 
 def cameras_modes_check(vm):

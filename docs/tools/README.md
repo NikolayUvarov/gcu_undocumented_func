@@ -534,7 +534,7 @@ Its own commands (issue u006), done with what it holds: `ps` (the task table fro
 
 ### 4.12 `camera` — what a camera sees (issue 158)
 
-`camera [-z WxH] [-r fps] [-s still.bmp] [-t seconds video.avi]` works through the video gateway `video_gw` (`idl/video.wit`).
+`camera [-c n] [-m mode] [-z WxH] [-r fps] [-s still.bmp] [-t seconds [-a] video.avi]` works through the video gateway `video_gw` (`idl/video.wit`); `camera -f video.avi` repairs a recording.
 
 - **Who gets the camera.** The gateway's only client is the shell's. It lends it in slot 24 to a program that asks for `REQUEST_CAMERA`, without a question: starting the program is the user's request. The camera mark shows while a stream is open. A script must declare `camera`. `wm` asks the shell for the client and lends it to a program it starts that asks for it, and `console` does the same, so `camera` from `wm`'s menu, its run line, `console` or the shell's window shows the stream in its window (158-APP-0043). A program started without the client says so: `camera` exits with 1.
 - **The stream.** One task owns a camera at a time. Frames come at the requested rate, each with its number and the time it was taken, into a buffer `camera` lends for each read. The gateway logs every open and close with who asked.
@@ -542,8 +542,14 @@ Its own commands (issue u006), done with what it holds: `ps` (the task table fro
 - **What `camera` does:**
   - by default, shows the stream on its screen (a window in `wm`) until Esc or `q`;
   - with `-s`, writes one frame as a 24-bit BMP;
-  - with `-t`, records an AVI of Motion JPEG frames (the encoder of `record`).
+  - with `-t`, records an AVI of Motion JPEG frames (the encoder of `record`). Esc or `q` ends a recording early, its file whole.
   - Defaults: 320 × 240 at 10 frames a second.
+  - **Sound** (205-APP-0196): with `-a`, the microphone's sound is recorded beside the frames, as 16-bit PCM at the audio gateway's rate, two channels, a chunk after each frame.
+    - The capture's start and the frames' times are read from one monotonic clock. Samples from before the first frame's time are dropped, and silence fills the time from the first frame to the capture's start. The sound is cut to the frames' length. At the end, `camera` reads what the microphone still holds for up to a second more, and the summary names what is missing (`SHORT BY`).
+    - The microphone is read before and after each slow step: after a frame comes, after it is shown and after it is encoded. The gateway's capture holds about a third of a second on HD Audio. When it drops samples, the number the clock says are missing is written as silence where they were lost, so the sound after them keeps its time.
+    - The summary line, after the frames, gives the samples, the chunks, the overflows the gateway reported and the time lost in them, the time the microphone began against the first frame, and the drift of the sound's clock against the monotonic one over the recording.
+    - The microphone is the audio gateway's, one task at a time. Not yet: a request and a mark for it, as the camera has.
+  - **Repair** (205-APP-0196): `-f video.avi` takes a recording cut before its end (the power gone, the program killed). It reads the file chunk by chunk from its header, keeps the chunks up to the last whole one, writes the index after them and the header's counts, and cuts what follows. A whole file is left as it is, and `camera` says so. Only the AVI files `camera` and `record` write are read.
   - **Its cameras and their modes** (158-APP-0147, 158-APP-0152, `video.wit` 1.1): `-c n` picks a camera of those the gateway lists, and `n` or Tab steps to the next. `-m n` picks one of the camera's modes at its own size and rate, in place of `-z` and `-r`; one the list does not hold, or that is not offered now, is refused with what is. `m` steps to the next mode the gateway offers and Shift+`m` to the one before, each opened at its own size, so it comes unscaled. The mode in use is in `[CAMERA] OPENED … : MODE 1 (OF 0 TO 2), 320x240 at 10/s SYNTHETIC` and the window's title. A camera with one mode offered, or a gateway of 1.0, is named and stays as it is. A still or a recording keeps its camera and mode.
 - **Sources.** There is no camera driver yet: UVC over `usb_host` is the next step of 158. With `video/synthetic` on the boot disk, the gateway serves a moving test pattern instead: eight colour bars moving left 4 pixels a frame, and the frame number in the bottom rows. The QEMU `vfs` suite checks the still against it pixel for pixel.
 
