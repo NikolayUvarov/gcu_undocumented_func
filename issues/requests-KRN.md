@@ -141,3 +141,17 @@ Coordinate the presence contract with DRV. Keep the firmware framebuffer under i
 Follow-up to [174-KRN-0038](../issues-done/174-KRN-0038-hardware-report.done), MC-12.1 and MC-12.3. [After boot 154](../issues-audit/2026-12-14-ryzen-hardware-audit.md#usb-log-baseline-before-reuse) the log volume held 50 boot logs but 118 hardware reports, 68 older than the retention window. `init/src/hardware.rs::this_boot` finds the maximum boot number across pages, yet remembers only the first 16 hardware report numbers for removal. VFS lists in FAT directory order. Recent entries in those slots can hide expired ones indefinitely. Removal errors are ignored. The actual slot order and past removal results on this disk were not recorded.
 
 Please cover a FAT fixture with recent reports first and expired ones on later pages. Reclaim expired reports across pages without skipping entries after deletion or removing current and unrelated files. Handle partial listing and failed removal explicitly. Keep the lookup of the current boot number reliable even if cleanup fails.
+
+For the already numbered [178-KRN-0341](178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md),
+please review [the proposed accelerator boundary](178-DRV-0139-the-a733s-viplite-npu-behind-178s-interface.md#proposed-split-for-review-2026-12-13),
+especially isolation assumptions and quarantine after an unconfirmed DMA stop.
+
+## POCO C40 DesignWare I2C5 grant and orientation event sink for `jr510_accel` (MOB, 2026-12-13)
+
+**For:** [100005-MOB-0046](100005-MOB-0046-poco-c40-i2c5-accel-and-rotation.md) and the 2026-12-13 17:02 UTC screen-rotation request · **Roadmap:** H / 100005 · **Constitution:** MC-2.4, MC-3.1, MC-12.1, MC-12.4
+
+The U-Boot hardware probe on the POCO C40 (run `20261213T181952Z-accel-probe`) confirmed that path B (AP-direct DesignWare I2C5 at `0x34100000`, no proprietary `sshub.bin`) works: `IC_COMP_TYPE = 0x44570140` (`v2.02a`), clocks already open (`TOP_CRG+0x120 = 0x25`, `CM4_SYSCTRL+0x00C = 0x0002fcfd`), `0x3303c000` unloaded, and Silan SC7A20 answered at `0x18` (`WHO_AM_I = 0x11`).
+
+**Asked of KRN (or delegated to MOB for the JR510 `init` binding):**
+1. **Exact-tuple node binding in `common/jr510_nodes.rs` and `init`:** lend only the single 4 KiB page `reg = <0 0x34100000 0 0x1000>`, `compatible = "snps,designware-i2c"`, `status = "okay"` to `jr510_accel.elf` in `SLOT_DEV0` (no IRQ, no DMA, no CRG/pinctrl/mailbox pages, preserving the eMMC `0x34458000` never-lent rule; MC-3.1). Add `jr510_accel` to the boot-image list.
+2. **Orientation event sink in `display.wit` (next minor/major version per MC-12.4) alongside compositor software rotation (from the 17:02 UTC message):** allow a badged orientation source (`jr510_accel`) to report orientation updates (`0 / 90 / 180 / 270`) to the compositor, while keeping manual override + rotation-lock authority with the shell/Power-key menu and reporting the active orientation back to clients (`wm`, `nvt_ts`).

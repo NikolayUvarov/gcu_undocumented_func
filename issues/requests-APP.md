@@ -383,3 +383,29 @@ The points below are kept as MOB wrote them.
 For [100005-MOB-0071](100005-MOB-0071-poco-screen-sleep-and-touch.md), the maintainer has only the panel on the POCO. Please extend [100005-APP-0197](100005-APP-0197-wms-touch-mode.md), item 5. In addition to showing the keyboard when a field asks, make a visible, reachable keyboard control available by touch even when no such request arrives. Offer Hide directly on the keyboard and a way to reopen it without physical keys. A manual dismissal must stick while editing the same field. Neither opening nor hiding submits, clicks through, changes focus, loses the caret or discards text.
 
 Cover the shell, Run and the [new request form](100003-APP-0202-improve-on-a-phones-live-boot.md). Keep controls clear of the cutout and corners. Keep the edited line visible. Test both orientations, 100%, 150%, 200%, rotating with the panel open, and cancellation if the target disappears during a press. Verify Russian, English, digits, punctuation, Backspace, Space and Enter in a touch-only loop. Preserve hardware input and the ordinary desktop. MOB will supply a POCO bench exercise for review. APP keeps the production wm change.
+
+- Use a wide equidistant lens by default when looking through a fish's
+  eyes. Keep ordinary perspective selectable and saved independently of
+  motion, follow, palette and intelligence. Suggested key
+  `aquarium-lens = fisheye | normal`. Switching lenses keeps the same
+  fish, simulation, and clock. Ease into and out of it in Showcase.
+- The Ubuntu target is 150° horizontally on 3440×1440. Use angular
+  projection and its inverse, accounting for rectangular cells and narrow
+  screens. Keep directions, visibility, occlusion and lights coherent.
+- Show a softly moving underside of the water where the camera sees the
+  beam sources. The shafts meet the surface through the same view, without
+  a floating cut end. Respect the existing water switch and both palettes.
+- Check defaults, round-trip, invalid input, turns, both lenses and the
+  return to the other modes. Check frames and timing on MIND separately
+  from the Ubuntu reference. MOB will prepare a native candidate and
+  hardware checks. Please assign an APP number and coordinate integration.
+
+## POCO C40 auto-rotation lock and manual override in the Power-key menu (MOB, 2026-12-13)
+
+**For:** [100005-MOB-0046](100005-MOB-0046-poco-c40-i2c5-accel-and-rotation.md) and the 2026-12-13 17:02 UTC message (`APP/2026-12-13T1702Z-MOB-the-phone-ran-wm-by-touch-rotation-and-rounded-corners.md`) · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.4
+
+The U-Boot probe on the POCO C40 (run `20261213T181952Z-accel-probe`) confirmed the fitted accelerometer is a Silan SC7A20 at `0x18` on DesignWare I2C5 (`0x34100000`), reachable directly from the AP without any proprietary sensor-hub blob. `jr510_accel/` (DW I2C5 + SC7A20/DA215S + gravity orientation classifier with hysteresis, flat-table hold, debounce, and rotation lock) is ready and host-tested.
+
+**Asked of APP (extending the 17:02 UTC rotation & rounded-corners request):**
+1. Add a **rotation lock toggle (`Auto-rotate: on / locked`)** alongside the manual **Portrait / Landscape** override in the `KEY_MENU` Power-key menu (`100005-KRN-0382`). When locked, automatic updates from `jr510_accel` are ignored while the manual menu choice still turns the screen.
+2. Keep the **corner-safe area** insets and larger touch targets from the 17:02 UTC request consistent across both portrait (`720×1650`) and landscape (`1650×720`) orientations.
