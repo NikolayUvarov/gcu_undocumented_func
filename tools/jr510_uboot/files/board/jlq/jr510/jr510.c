@@ -493,6 +493,9 @@ static void short_name(char *out, const char *name)
 	out[n] = 0;
 }
 
+#ifndef CONFIG_MMC_WRITE
+void mind_touch_fixup(void *blob);
+#endif
 bool mind_usb_host_ready(void);
 bool mind_tee_region(u64 *base, u64 *size);
 bool mind_usb_gadget_ready(void);
@@ -682,7 +685,7 @@ static int set_live_seed(void *blob, const void *bytes, int len)
 
 /*
  * The OS's tree: every reserved range, as no-map so EFI keeps it reserved; the microSD host and the DWC2 enabled, the
- * DWC2 marked `mind,usb-host` when it is set up for the host role (100005-MOB-0040).
+ * DWC2 marked `mind,usb-host` when it is set up for the host role (100005-MOB-0040); ssi1 and the GPIO block for touch.
  */
 int ft_board_setup(void *blob, struct bd_info *bd)
 {
@@ -803,6 +806,9 @@ int ft_board_setup(void *blob, struct bd_info *bd)
 #endif
 		}
 	}
+#ifndef CONFIG_MMC_WRITE
+	mind_touch_fixup(blob);
+#endif
 	if (!IS_ENABLED(CONFIG_MIND_SD_RADIO_FILES) && modem_phase != WCN_OFF) {
 		bool ready = from_dtb && !kept_bad && !reservation_error && mind_wcn_unused() &&
 			     mind_tee_region(&tee_b, &tee_s) && wcn_reserved(rsv, rsv_count) &&

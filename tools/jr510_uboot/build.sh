@@ -17,7 +17,7 @@ UBOOT_TAG="v2026.10"
 UBOOT_COMMIT="5508406582f6f7120dce0c4b3059819a41788db2"
 DEFCONFIG="jr510_frost_defconfig"
 # u-boot.bin from the pinned release, mind.patch and files/ (100005-MOB-0041), built with Ubuntu 24.04's gcc-aarch64-linux-gnu 13.3.0.
-UBOOT_SHA256="434ddb937949a5494e0f354bd2bf8bd5274c2d9d5ecd4d04a74b7b55cdb17356"
+UBOOT_SHA256="59d47ae1a6f4e1ff5772e90ef066e623a9616fe8baeb8d81472e86b3809d2b12"
 CROSS="${CROSS_COMPILE:-aarch64-linux-gnu-}"
 
 OUT="$REPO/dist/jr510"
@@ -111,7 +111,9 @@ git -C "$SRC" clean -q -fdx
 echo ">>> Applying mind.patch and files/"
 git -C "$SRC" apply --whitespace=nowarn "$HERE/mind.patch"
 cp -r "$HERE/files/." "$SRC/"
-if ((TOUCH || PAIRED_TOUCH)); then
+if ((!SD_TRIAL)); then
+    cat "$HERE/files/board/jlq/jr510/live-touch.dtsi" >> "$SRC/arch/arm/dts/jr510-frost.dts"
+elif ((TOUCH || PAIRED_TOUCH)); then
     cat "$HERE/files/board/jlq/jr510/touch.dtsi" >> "$SRC/arch/arm/dts/jr510-frost.dts"
 fi
 if ((DSI)); then

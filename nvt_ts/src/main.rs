@@ -6,11 +6,12 @@
 // first finger down moves the pointer as a tablet's does, with the left button held, to the focused task through the
 // input privilege; the compositor and wm take it as they take a tablet's.
 // Slots: SLOT_DEV0 the SPI controller's page; SLOT_DEV1 the GPIO block's page (its writes name the pins they change);
-// SLOT_MEM, when lent, the firmware file as memory, else SLOT_VFS reads data/firmware/novatek/; SLOT_PRIV the input
-// privilege, without which touches are only logged. The controller's clocks and the pins' functions are init's to set.
+// SLOT_MEM, when lent, the firmware file as memory, else SLOT_FILE, a read-only scope of data/firmware/novatek/; SLOT_PRIV the input
+// privilege, without which touches are only logged. The controller's clocks and the pins' functions are U-Boot's to set (mind_touch).
 // Arguments: nvt_ts/src/args.rs.
-use mind::abi::{pointer_absolute, BootInfo, CAP_KIND_ENDPOINT, CAP_KIND_INPUT, CAP_KIND_MEMORY, CAP_KIND_MMIO, POINTER_LEFT, POINTER_SCALE, SLOT_DEV0, SLOT_DEV1, SLOT_MEM, SLOT_PRIV, SLOT_VFS};
+use mind::abi::{pointer_absolute, BootInfo, CAP_KIND_ENDPOINT, CAP_KIND_INPUT, CAP_KIND_MEMORY, CAP_KIND_MMIO, POINTER_LEFT, POINTER_SCALE, SLOT_DEV0, SLOT_DEV1, SLOT_FILE, SLOT_MEM, SLOT_PRIV};
 use mind::dev::{cap_info, input_key, Mmio};
+use mind::ipc::Endpoint;
 use mind::mem::{Mapping, Pages};
 
 mod args;
@@ -64,7 +65,9 @@ fn firmware(pinned: &Pinned) -> Result<(Held, &'static str), Missing> {
         if mind::sha256::digest(&map.as_slice()[..pinned.bytes]) != pinned.sha256 { return Err(Missing::Hash); }
         return Ok((Held::Lent(map), "LENT BY INIT"));
     }
-    if cap_info(SLOT_VFS).0 != CAP_KIND_ENDPOINT { return Err(Missing::NoGrant); }
+    // The firmware's directory alone, read-only, in SLOT_FILE (SLOT_VFS is SLOT_DEV1, the GPIO block's page).
+    if cap_info(SLOT_FILE).0 != CAP_KIND_ENDPOINT { return Err(Missing::NoGrant); }
+    mind::fs::use_scope(Endpoint(SLOT_FILE), args::FIRMWARE_DIR.trim_end_matches('/'));
     let mut path = mind::util::FixedBuf::<64>::new();
     let _ = core::fmt::Write::write_fmt(&mut path, format_args!("{}{}", args::FIRMWARE_DIR, pinned.name));
     mind::idl::wire::with_timeout(2_000, || {

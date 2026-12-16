@@ -3,6 +3,9 @@
 //! back, or no restart at all.
 #![allow(dead_code)]
 extern crate alloc;
+#[path = "../libmind/src/sha256.rs"] mod sha256;
+#[path = "../effector/src/session.rs"] mod session;
+use session::{Accepted, Command, Failure, Final, Outcome, Session, Time};
 #[path = "../effector/src/update.rs"] mod update;
 use update::*;
 
@@ -91,4 +94,68 @@ fn while_init_decides_the_kept_update_waits_with_no_limit() {
     assert_eq!(answer(verdict(&p, true, Some(&view(b'A', p.running, b'B', false, "")), Some(Trial::NoTrial), 0)).2, "fell-back");
     // The agent alone restarted: no restart since the apply, whatever init says.
     assert_eq!(answer(verdict(&p, false, Some(&view(b'A', p.running, b'B', false, "")), Some(Trial::Deciding), 0)).2, "restart");
+}
+
+const ADMITTED: Time = Time { monotonic_ms: 5_000, unix_seconds: Some(1005) };
+const STAGED: Time = Time { monotonic_ms: 265_000, unix_seconds: Some(1265) };
+
+fn release() -> Command<'static> {
+    Command { id: "update", agent_id: "mind-test", action: "update_agent", program: "MIND Core", payload: "{}", expires_unix: Some(1060) }
+}
+
+#[test]
+fn slow_work_keeps_its_actual_result_even_after_the_queue_term() {
+    for result in [Final::Completed, Final::Failed(Failure::Digest), Final::Failed(Failure::Expired)] {
+        let mut old = Session::new("mind-test", &[], 0).unwrap();
+        assert!(old.runnable(&release(), ADMITTED));
+        let Accepted::Store(late) = old.receive_with(release(), STAGED, result).unwrap() else { panic!() };
+        assert_eq!(late.record.result, Final::Expired, "sampling at completion loses the action's result");
+
+        let mut s = Session::new("mind-test", &[], 0).unwrap();
+        let Accepted::Store(write) = s.dispatch(release(), ADMITTED, |at| {
+            assert_eq!(at, ADMITTED);
+            Some(result)
+        }).unwrap() else { panic!() };
+        assert_eq!(write.record.result, result);
+        assert_eq!(write.record.expires_unix, Some(1060));
+    }
+}
+
+#[test]
+fn late_or_unclocked_updates_do_not_start() {
+    let mut s = Session::new("mind-test", &[], 0).unwrap();
+    let missing = Time { unix_seconds: None, ..ADMITTED };
+    assert_eq!(s.dispatch(release(), missing, |_| panic!("no clock")), Err(session::Error::Clock));
+    let expired = Time { unix_seconds: Some(1060), ..ADMITTED };
+    let Accepted::Store(write) = s.dispatch(release(), expired, |_| panic!("already expired")).unwrap() else { panic!() };
+    assert_eq!(write.record.result, Final::Expired);
+}
+
+#[test]
+fn after_a_slow_install_the_new_boot_reports_confirmation_without_reexecuting() {
+    let command = release();
+    let previous = Session::new(command.agent_id, &[], 0).unwrap();
+    assert!(previous.runnable(&command, ADMITTED));
+    let pending = Pending::new(command, ADMITTED, STAGED.monotonic_ms, Some(1000), 5, 6);
+    let p = read(write(&pending).unwrap().as_bytes()).unwrap();
+    assert_eq!(p.received_unix, ADMITTED.unix_seconds);
+    assert_eq!(p.at_ms, STAGED.monotonic_ms);
+    assert!(restarted(&p, 20_000, None));
+    let confirmed = view(b'B', p.staged, b'B', true, "");
+    assert!(matches!(verdict(&p, true, Some(&confirmed), Some(Trial::Confirmed), 0), Verdict::Answer { exit_code: 0, .. }));
+
+    let mut s = Session::new(&p.agent_id, &[], 0).unwrap();
+    let hb = s.heartbeat(0).unwrap().unwrap();
+    s.heartbeat_done(hb, Outcome::Accepted, 100, 0).unwrap();
+    let received = Time { monotonic_ms: 20_000, unix_seconds: p.received_unix };
+    let kept = Command { id: &p.id, agent_id: &p.agent_id, action: &p.action, program: &p.program, payload: &p.payload, expires_unix: p.expires_unix };
+    let Accepted::Store(write) = s.receive_with(kept, received, Final::Reported).unwrap() else { panic!() };
+    assert_eq!(write.record.result, Final::Reported);
+    let now = Time { monotonic_ms: 21_000, unix_seconds: Some(1300) };
+    assert_eq!(s.next_ack(now), Ok(None));
+    s.stored(write, true).unwrap();
+    let ack = s.next_ack(now).unwrap().unwrap();
+    s.ack_done(ack, Outcome::Accepted, now.monotonic_ms, 0).unwrap();
+    assert_eq!(s.dispatch(command, now, |_| panic!("reinstalled")), Ok(Accepted::Replay));
+    assert_eq!(s.next_ack(now).unwrap().unwrap().record, write.record);
 }
