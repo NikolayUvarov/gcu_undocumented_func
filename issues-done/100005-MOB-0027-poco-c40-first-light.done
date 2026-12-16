@@ -1,10 +1,10 @@
-# 100005-MOB-0027 — The POCO C40 (JLQ JR510): how its bootloader boots, and a probe for its screen
+# 100005-MOB-0027 — The POCO C40 (JLQ JR510): how its bootloader boots, and a probe for its screen — done
 
-**Type:** porting, research · **Owner:** `MOB` (Claude session) · **Priority:** P2 · **Status:** in progress (2026-12-12: U-Boot runs from `boot_a`, reads the microSD and returns to fastboot by itself; MIND's loader from the card not tried yet) · **Blocked by:** — · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** porting, research · **Owner:** `MOB` (Claude session) · **Priority:** P2 · **Status:** done (2026-12-16) · **Blocked by:** — · **Roadmap:** H / [100005](../issues/100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
-The maintainer's POCO C40 is a candidate mobile test platform beside the X-Prime tablet ([100005-MOB-0026](100005-MOB-0026-xprime-a15max-first-light.md)). It is Xiaomi `frost`, model 220333QPG. Before MIND Core can run on it, we need to know:
+The maintainer's POCO C40 is a candidate mobile test platform beside the X-Prime tablet ([100005-MOB-0026](../issues/100005-MOB-0026-xprime-a15max-first-light.md)). It is Xiaomi `frost`, model 220333QPG. Before MIND Core can run on it, we need to know:
 
 - how its bootloader starts an image, and whether it can start one from RAM;
 - where the framebuffer is that the bootloader leaves on the screen, and its pixel format;
@@ -177,7 +177,7 @@ Ways to make it safe:
 ## Recommendation: the path to MIND's EFI loader on this phone
 
 - **The phone's own UEFI cannot be used directly.** It is UEFI with a GOP at EL2, but it has no FAT, no shell and no way to choose an EFI file, and `fastboot boot` is disabled. It boots only Android boot images.
-- **Recommended: our U-Boot with `EFI_LOADER` as the "kernel" of `boot_b`.** This is the same model as the tablet ([100005-MOB-0026](100005-MOB-0026-xprime-a15max-first-light.md)), and as mainline U-Boot on ABL phones.
+- **Recommended: our U-Boot with `EFI_LOADER` as the "kernel" of `boot_b`.** This is the same model as the tablet ([100005-MOB-0026](../issues/100005-MOB-0026-xprime-a15max-first-light.md)), and as mainline U-Boot on ABL phones.
   - JLQ's LinuxBootApp loads a header-v3 `boot` image whose kernel is a position-independent U-Boot in an arm64 Image header (`CONFIG_POSITION_INDEPENDENT`, gzip'd). It passes the DTB from `vendor_boot`, with memory and the command line filled in.
   - U-Boot then:
     - runs at EL2;
@@ -203,12 +203,12 @@ Ways to make it safe:
 - [x] U-Boot runs from `boot_a` on the phone: its console on the D32 layer, the memory and reserved ranges from the bootloader's tree.
 - [x] U-Boot returns the phone to fastboot by itself (the reboot reason; Volume Down not tried yet).
 - [x] U-Boot reads the microSD card.
-- [ ] U-Boot starts MIND's `/EFI/BOOT/BOOTAA64.EFI` from the card.
+- [x] U-Boot starts MIND's `/EFI/BOOT/BOOTAA64.EFI` from the card.
 
 ## Related
 
-- [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md): the main task.
-- [100005-MOB-0026](100005-MOB-0026-xprime-a15max-first-light.md): the same probe on the X-Prime tablet, whose LK does run images from RAM.
+- [100005](../issues/100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md): the main task.
+- [100005-MOB-0026](../issues/100005-MOB-0026-xprime-a15max-first-light.md): the same probe on the X-Prime tablet, whose LK does run images from RAM.
 
 ## Progress (2026-12-12): the probe ran on the phone, from boot_a
 
@@ -424,3 +424,13 @@ QEMU only (MC-12.1): QEMU has no GIC at the phone's addresses.
 - Once MIND runs, the phone does not return to fastboot by itself: power and volume-down, held about 10 s, bring it back.
 
 This is evidence for this phone, this U-Boot and this image only (MC-12.1). Photos are kept privately in `~/.local/share/mind-bench/poco/mind-run1-20261212/`.
+
+## Resolution
+
+The probe and JR510 U-Boot reached MIND's shell from the physical card on 2026-12-12. See the 10:26 UTC run above, recorded in 2e076c87a and landed on main with f8084ebd5 on 2026-12-12. The input, storage and radio limits recorded for that first image describe that run only.
+
+### Boot artwork on the presentation handset, 2026-12-16
+
+The early firmware displays the normal startup image from the active logo partition on this revision. A RAM preview alone did not persist. Stock fastboot lacked fetch. The previously tested diagnostic U-Boot temporarily occupied boot_a to read logo_a through its read-only eMMC command. All 50331648 bytes matched the private factory original. The new frames keep the top 256 lines, extra byte of each pixel, padding and two other images. The backup and device-specific files remain private.
+
+After writing only the active logo partition for the artwork, the phone and host digests agreed and the entire partition compared equal to the prepared file. The paired presentation boot_a was restored. The normal reboot at 05:20 UTC showed the ship and powered by mind-core-os, the unlock indicator, then the desktop and moving aquarium on release 21. No changes to the other slot or fastboot artwork. This observation applies only to that handset and firmware. The logo is independent of the microSD software release.
