@@ -238,6 +238,8 @@ Handoff 47 adds `a733_gmac` after `sun8i_emac` (205-KRN-0352): 59 boot images, `
 
 Handoff 48 adds `spmi_pmic` and `pmic_keys`, the POCO C40's PMIC arbiter's service and its keys, after `sunxi_ir` and last before the shell (100005-KRN-0361): 61 images, `BootInfo` 1512 bytes. `spmi_pmic` serves `pmic.wit` 1.0 (100005-MOB-0030).
 
+Handoff 49 adds `sunxi_i2c` and `axp_pmic`, the Allwinner boards' I2C bus service and the Zero 3's PMIC on it, after `sunxi_ir` and before `spmi_pmic` (100004-KRN-0366): 63 images, `BootInfo` 1560 bytes. `sunxi_i2c` serves `i2c.wit` 1.0 (100004-MOB-0006); `axp_pmic` serves `pmic.wit` 1.1 (100004-MOB-0007).
+
 `boot_flags` (173-KRN-0036) holds `BOOT_SAFE` when Esc or S was pressed at the loader, before or within the second it waits
 after `ESC OR S WITHIN 1 S`. init then ignores `data/services.txt`. The kernel sets three more in each task's copy, each a freeze's evidence for init's safe start: `BOOT_WATCHDOG_RESTARTED` (the platform's watchdog restarted the last run, 000-KRN-0217), `BOOT_LAST_RUN_FAULTED` (the kernel recorded a fault of its own as the last run of this slot stopped, 801-KRN-0261) and `BOOT_LAST_END_HARDWARE` (ABI 45: the AMD FCH's S5 reset status names a thermal trip, a CPU shutdown, a sync flood, a parity error, the failed-boot timer or the watchdog, 213-KRN-0329). On an AMD FCH the kernel says the record's every bit at boot (`MIND CORE KERNEL: THE LAST END: AMD FCH S5 RESET STATUS 0x…: …`) and writes it back to clear it, as Linux does; another system run in between may have cleared it first.
 

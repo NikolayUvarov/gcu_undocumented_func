@@ -1,0 +1,17 @@
+[package]
+name = "mbuildd"
+version = "0.1.0"
+edition = "2021"
+description = "Authenticated TLS 1.3 host build and signed 351 release channel server for MIND Core target builds (650-DEV-0014)"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+httpd = { path = "../httpd" }
+rustls = { version = "0.23.45", default-features = false, features = ["std"] }
+sha2 = { version = "0.10", default-features = false }
+hmac = { version = "0.12", default-features = false }
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+webpki = { package = "rustls-webpki", version = "0.103.13", default-features = false, features = ["std"] }

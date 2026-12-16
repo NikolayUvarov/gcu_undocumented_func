@@ -1,0 +1,67 @@
+// Marain M6 cognitive-plane orchestrator component (`404-MRN-0011`).
+// Pure integer and ADT cognitive planning & routing (zero floating point in Core per RFC 001 §16 line 479):
+// validates prompt token budgets, computes deterministic model/route provenance digests, and records
+// audited orchestration steps through a policy-attenuated `Log` capability adapter.
+
+module marain.m6.orchestrator
+
+enum LogError {
+    Denied,
+    Revoked,
+    QuotaExceeded,
+    TooLarge,
+    Unavailable,
+}
+
+effect Log {
+    fn write(msg: String) -> Result<Unit, LogError>
+}
+
+enum RouteKind {
+    LocalNnd(U64),
+    SummarizeFirst(U64),
+    RejectBudget(U64),
+}
+
+fn classify_route(prompt_tokens: U64, max_budget: U64) -> {} RouteKind {
+    if prompt_tokens > max_budget {
+        RouteKind.RejectBudget(prompt_tokens - max_budget)
+    } else {
+        if (prompt_tokens * 2) > max_budget {
+            RouteKind.SummarizeFirst(max_budget - prompt_tokens)
+        } else {
+            RouteKind.LocalNnd(max_budget - prompt_tokens)
+        }
+    }
+}
+
+// Pure fast-path cognitive route & provenance digest used by `mrnpilot bench` (zero floating point).
+fn fast_route_pure(step_id: U64, prompt_tokens: U64, max_budget: U64, model_rev: U64) -> {} U64 {
+    match classify_route(prompt_tokens, max_budget) {
+        RouteKind.LocalNnd(headroom) => (step_id * 100000) + (model_rev * 1000) + (headroom * 10) + 1,
+        RouteKind.SummarizeFirst(headroom) => (step_id * 100000) + (model_rev * 1000) + (headroom * 10) + 2,
+        RouteKind.RejectBudget(excess) => (step_id * 100000) + (model_rev * 1000) + (excess * 10) + 3,
+    }
+}
+
+// Effectful cognitive orchestration turn with audited `Log.write` receipt.
+fn plan_cognitive_turn(
+    step_id: U64,
+    prompt_tokens: U64,
+    max_budget: U64,
+    model_rev: U64,
+) -> {Log} Result<U64, LogError> {
+    let route = classify_route(prompt_tokens, max_budget)
+    let audit_msg = match route {
+        RouteKind.LocalNnd(_h) => "route=local_nnd",
+        RouteKind.SummarizeFirst(_h) => "route=summarize_first",
+        RouteKind.RejectBudget(_e) => "route=reject_over_budget",
+    }
+    match perform Log.write(audit_msg) {
+        Err(e) => Err(e),
+        Ok(()) => {
+            let digest = fast_route_pure(step_id, prompt_tokens, max_budget, model_rev)
+            Ok(digest)
+        },
+    }
+}

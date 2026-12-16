@@ -1,6 +1,6 @@
 # 205-MOB-0023 — Orange Pi 4 Pro: boot contract and device baseline
 
-**Type:** board bring-up and firmware integration · **Owner:** MOB / Codex (maintainer's Orange Pi work) · **Priority:** P1 · **Status:** in progress (2026-12-13, trial 12 at faf8de829 returned to Ubuntu, PCIe identified the SSD, enabled NVMe refused before native I/O) · **Blocked by:** [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md), [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation), [PRT handoff review](205-PRT-0022-the-loaders-copied-kernel-made-visible-to-instruction-fetch.md), [peripheral requests](requests-DRV.md#a733-peripheral-work-after-first-boot-mob-2026-12-13), [SDIO grants](requests-KRN.md#a733-sdio-in-init-for-drv-0141-mob-2026-12-13), [EHCI serial](requests-DRV.md#ch340-on-ehci-pipes-and-polled-bulk-in-are-missing-mob-2026-12-12), [native SD](205-MOB-0025-a733-mmc-v5p3x.md), [205-DRV-0140](205-DRV-0140-the-a733s-gmac-for-native-effector.md), [205-DRV-0143](205-DRV-0143-the-a733s-hym8563-rtc-over-i2c.md), [205-MOB-0028](205-MOB-0028-a733-cold-ethernet-identity.md), [native PCIe host](205-PRT-0023-a733s-pcie-host-after-the-firmware.md), [stale STOP after reboot](requests-LNK.md#finish-a-missing-run-after-reboot-mob-2026-12-13), [Link responsiveness](requests-LNK.md#keep-the-link-responsive-during-a-shell-call-mob-2026-12-12), [update result after reboot](requests-EFF.md#keep-update-admission-time-across-staging-and-reboot-mob-2026-12-13), [351-UPD-0061](351-UPD-0061-the-running-release-kept-after-a-quota-refusal.md), [softer aquarium light](requests-APP.md#softer-pools-on-the-aquarium-floor-mob-2026-12-13), [fish lens and surface](requests-APP.md#first-person-optics-and-the-water-surface-mob-2026-12-13) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** board bring-up and firmware integration · **Owner:** MOB / Codex (maintainer's Orange Pi work) · **Priority:** P1 · **Status:** in progress (2026-12-13, trial 15 at 8d633f634 verified the annual Effector grant, health and ring, Ubuntu returned but the reboot result timed out, NVMe ownership pending) · **Blocked by:** [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md), [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation), [PRT handoff review](205-PRT-0022-the-loaders-copied-kernel-made-visible-to-instruction-fetch.md), [peripheral requests](requests-DRV.md#a733-peripheral-work-after-first-boot-mob-2026-12-13), [SDIO grants](requests-KRN.md#a733-sdio-in-init-for-drv-0141-mob-2026-12-13), [EHCI serial](requests-DRV.md#ch340-on-ehci-pipes-and-polled-bulk-in-are-missing-mob-2026-12-12), [native SD](205-MOB-0025-a733-mmc-v5p3x.md), [205-DRV-0140](205-DRV-0140-the-a733s-gmac-for-native-effector.md), [205-DRV-0143](205-DRV-0143-the-a733s-hym8563-rtc-over-i2c.md), [205-MOB-0028](205-MOB-0028-a733-cold-ethernet-identity.md), [native PCIe host](205-PRT-0023-a733s-pcie-host-after-the-firmware.md), [stale STOP after reboot](requests-LNK.md#finish-a-missing-run-after-reboot-mob-2026-12-13), [Link responsiveness](requests-LNK.md#keep-the-link-responsive-during-a-shell-call-mob-2026-12-12), [reboot acknowledgement](requests-EFF.md#live-reboot-result-after-a-ring-transfer-mob-2026-12-13), [update result after reboot](requests-EFF.md#keep-update-admission-time-across-staging-and-reboot-mob-2026-12-13), [351-UPD-0061](351-UPD-0061-the-running-release-kept-after-a-quota-refusal.md), [softer aquarium light](requests-APP.md#softer-pools-on-the-aquarium-floor-mob-2026-12-13), [APP fish spacing](requests-APP.md#aquarium-spacing-during-close-passes-mob-2026-12-13), [fish lens and surface](requests-APP.md#first-person-optics-and-the-water-surface-mob-2026-12-13) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -389,6 +389,30 @@ means were 0.69 ms simulation, 27.59 scene, 20.87 expansion, 34.68 waiting
 0.0 ms. Nine separately sampled compositor minutes gave 6345 whole
 copies, zero forced, longest copy 55 ms and hold 40 ms. These windows
 need not coincide. Sent the phase lines to APP for 000-APP-0188.
+
+### Native trial 15 on the Orange Pi 4 Pro, 2026-12-13
+
+[Board result](../docs/boards/orangepi4pro-a733-bringup.md#trial-15-with-the-long-running-effector-allowance).
+The same activated Live endpoint received the owner-selected allowance.
+Health and ring transfer passed. The server timed out on reboot and
+the machine returned to SD Ubuntu. Await the EFF review before counting
+reboot confirmation as reliable. Native NVMe ownership is still pending.
+
+### Native trial 14 on the Orange Pi 4 Pro, 2026-12-13
+
+[Repeat boot with the same agent](../docs/boards/orangepi4pro-a733-bringup.md#trial-14-with-the-same-agent-on-the-same-board).
+The device-local owner file retained the activation. Health, ring,
+screenshot and restart worked over Ethernet. Saved boot log unavailable.
+The network grant remains bounded. Journal and audit are still in RAM.
+
+### Native trial 13 on the Orange Pi 4 Pro, 2026-12-13
+
+[Board result and limits](../docs/boards/orangepi4pro-a733-bringup.md#trial-13-on-the-board-and-network-return-to-ubuntu).
+After owner activation the Live agent accepted network commands.
+Health passed three times. Both ring logs matched the running manifest.
+Network reboot returned to Ubuntu. The one-hour network grant and
+per-boot ID in this image still limit unattended tests. The protected
+NVMe controller remains enabled and ready after firmware handoff.
 
 ### Native trial 12 on the Orange Pi 4 Pro, 2026-12-13
 

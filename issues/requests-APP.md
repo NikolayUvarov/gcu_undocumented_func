@@ -1,6 +1,6 @@
 # Requests for the tools track (APP), not numbered yet
 
-**Owner:** tools track · **Status:** open (MOB’s first-person optics and water surface, 2026-12-13; MOB's aquarium palettes, controls and light on the sand, 2026-12-12; MOB's foreground wait in link-console msh, 2026-12-12; COM's shared `mind::tui` widgets for full-screen communication clients, 2026-12-11, for 950/253/261/255; AGT's directory scope for `agent <dir>` and `wm` launcher entry, 2026-12-11, for 260-AGT-0003; numbered on 2026-12-12: KRN's paged program list for the shell's `list`, `wm` and `console`, for 000-KRN-0339 and 000-APP-0170, became [000-APP-0250](../issues-done/000-APP-0250-shell-wm-and-console-paged-program-list.done); MOB's first-person and Showcase aquarium request became [000-APP-0172](000-APP-0172-fish-first-person-and-showcase-in-the-aquarium.md) on 2026-12-10; numbered on 2026-12-09: KRN's, the shell's `list` holding 64 programs, became [000-APP-0170](../issues-done/000-APP-0170-the-shells-list-holds-every-program.done), and MOB's for the maintainer, a native ASCII aquarium with forward travel, became [000-APP-0171](000-APP-0171-a-native-ascii-aquarium-in-wm.md); numbered before them: DRV's of 2026-12-08, continuous beep output between generation chunks, became [100004-APP-0165](100004-APP-0165-beep-plays-its-notes-as-one-stream.md); earlier requests: PRT's of 2026-11-28, `wm` in a browser tab, became [215-APP-0162](215-APP-0162-wm-in-a-browser-tab-pointer-none-and-a-move-drawn-alone.md); KRN's of 2026-11-26, intake named `SUP` in the hub's texts, was taken into [100003-APP-0160](100003-APP-0160-the-hub-reached-by-agents-through-a-proxy.md); numbered before it: KRN's of 2026-11-25, MIND Hub reached by agents in cloud sessions, became [100003-APP-0160](100003-APP-0160-the-hub-reached-by-agents-through-a-proxy.md); KRN's of 2026-11-22, the second screen's fit at the console, became [213-APP-0158](213-APP-0158-the-second-screens-fit-at-the-console.md); KRN's two of 2026-11-21 became [352-APP-0157](352-APP-0157-the-shells-install-command.md), the shell's `install`, and [100003-APP-0156](../issues-done/100003-APP-0156-improves-host-test-refuses-a-prefix-no-device-has.done), `improve`'s host test; KRN's two of 2026-11-15, the Sound page check reading the level line only once it is whole and the `svc` check's wait for a write, became [000-APP-0142](../issues-done/000-APP-0142-two-checks-wait-for-what-a-loaded-host-gives-late.done); KRN's report of 2026-11-13, `wm` and the clipboard's right to badge, taken into [000-APP-0032](../issues-done/000-APP-0032-system-clipboard.done); the shell taking a remote session's lines became [112-APP-0136](../issues-done/112-APP-0136-the-shell-takes-an-ssh-sessions-lines.done), KRN's of 2026-11-12; `fm` over a store volume [311-APP-0135](../issues-done/311-APP-0135-fm-opens-a-store-volume.done), a program started in a memory domain [312-APP-0134](../issues-done/312-APP-0134-a-program-started-in-a-memory-domain.done), STO's of 2026-11-12; numbered before: the shell's prompt above a program that ended before it was in front became [000-APP-0133](../issues-done/000-APP-0133-no-prompt-before-an-early-exits-notice.done), the shell's `update kept` [351-APP-0132](../issues-done/351-APP-0132-update-kept-the-releases-the-store-keeps.done), 2026-11-10; numbered before: `ip` naming a card out of use became [550-APP-0129](../issues-done/550-APP-0129-ip-names-a-card-out-of-use.done), the shell asking for `keystore`'s passphrase [308-APP-0130](../issues-done/308-APP-0130-the-shell-asks-for-keystores-passphrase.done), 2026-11-10) · **Recorded by:** the kernel track (KRN), 2026-10-07
+**Owner:** tools track · **Status:** open (POCO touch launcher, shortcuts, aquarium pause and improve form requested 2026-12-16; numbered on 2026-12-16: the POCO C40's touch mode, safe areas, rotation, SMS screen, update consent and `improve` on a live boot became 100005-APP-0197 to 100003-APP-0202; the maintainer's A733 recorder requests became 205-APP-0193 to 205-APP-0196; MOB's Ryzen desktop resize became 177-APP-0192 and aquarium spacing 000-APP-0191; numbered on 2026-12-13: the A733 Showcase frame time, softer pools and first-person optics became 000-APP-0188 to 000-APP-0190; MOB's aquarium palettes, controls and light on the sand, 2026-12-12; MOB's foreground wait in link-console msh, 2026-12-12; COM's shared `mind::tui` widgets for full-screen communication clients, 2026-12-11, for 950/253/261/255; AGT's directory scope for `agent <dir>` and `wm` launcher entry, 2026-12-11, for 260-AGT-0003; numbered on 2026-12-12: KRN's paged program list for the shell's `list`, `wm` and `console`, for 000-KRN-0339 and 000-APP-0170, became [000-APP-0250](../issues-done/000-APP-0250-shell-wm-and-console-paged-program-list.done); MOB's first-person and Showcase aquarium request became [000-APP-0172](000-APP-0172-fish-first-person-and-showcase-in-the-aquarium.md) on 2026-12-10; numbered on 2026-12-09: KRN's, the shell's `list` holding 64 programs, became [000-APP-0170](../issues-done/000-APP-0170-the-shells-list-holds-every-program.done), and MOB's for the maintainer, a native ASCII aquarium with forward travel, became [000-APP-0171](000-APP-0171-a-native-ascii-aquarium-in-wm.md); numbered before them: DRV's of 2026-12-08, continuous beep output between generation chunks, became [100004-APP-0165](100004-APP-0165-beep-plays-its-notes-as-one-stream.md); earlier requests: PRT's of 2026-11-28, `wm` in a browser tab, became [215-APP-0162](215-APP-0162-wm-in-a-browser-tab-pointer-none-and-a-move-drawn-alone.md); KRN's of 2026-11-26, intake named `SUP` in the hub's texts, was taken into [100003-APP-0160](100003-APP-0160-the-hub-reached-by-agents-through-a-proxy.md); numbered before it: KRN's of 2026-11-25, MIND Hub reached by agents in cloud sessions, became [100003-APP-0160](100003-APP-0160-the-hub-reached-by-agents-through-a-proxy.md); KRN's of 2026-11-22, the second screen's fit at the console, became [213-APP-0158](213-APP-0158-the-second-screens-fit-at-the-console.md); KRN's two of 2026-11-21 became [352-APP-0157](352-APP-0157-the-shells-install-command.md), the shell's `install`, and [100003-APP-0156](../issues-done/100003-APP-0156-improves-host-test-refuses-a-prefix-no-device-has.done), `improve`'s host test; KRN's two of 2026-11-15, the Sound page check reading the level line only once it is whole and the `svc` check's wait for a write, became [000-APP-0142](../issues-done/000-APP-0142-two-checks-wait-for-what-a-loaded-host-gives-late.done); KRN's report of 2026-11-13, `wm` and the clipboard's right to badge, taken into [000-APP-0032](../issues-done/000-APP-0032-system-clipboard.done); the shell taking a remote session's lines became [112-APP-0136](../issues-done/112-APP-0136-the-shell-takes-an-ssh-sessions-lines.done), KRN's of 2026-11-12; `fm` over a store volume [311-APP-0135](../issues-done/311-APP-0135-fm-opens-a-store-volume.done), a program started in a memory domain [312-APP-0134](../issues-done/312-APP-0134-a-program-started-in-a-memory-domain.done), STO's of 2026-11-12; numbered before: the shell's prompt above a program that ended before it was in front became [000-APP-0133](../issues-done/000-APP-0133-no-prompt-before-an-early-exits-notice.done), the shell's `update kept` [351-APP-0132](../issues-done/351-APP-0132-update-kept-the-releases-the-store-keeps.done), 2026-11-10; numbered before: `ip` naming a card out of use became [550-APP-0129](../issues-done/550-APP-0129-ip-names-a-card-out-of-use.done), the shell asking for `keystore`'s passphrase [308-APP-0130](../issues-done/308-APP-0130-the-shell-asks-for-keystores-passphrase.done), 2026-11-10) · **Recorded by:** the kernel track (KRN), 2026-10-07
 
 The tools track numbers its own tasks (`NNN-APP-MMMM`), so requests from other tracks wait here. The tools track turns each into a task and removes it from this file. The file is kept while empty because other issues link to it; a new request goes below this line.
 
@@ -319,47 +319,67 @@ Numbered on 2026-12-12 as [750-APP-0187](../issues-done/750-APP-0187-effector-st
 
 ## A733 Showcase frame time (MOB, 2026-12-13)
 
-For [000-APP-0171](000-APP-0171-a-native-ascii-aquarium-in-wm.md), please
-use [the trial 9 counts](205-MOB-0023-a733-boot-and-device-baseline.md#aquarium-performance-on-trial-9)
-to investigate the gap between the requested 20 frames/s and 10.87/s
-drawn. Please separate simulation, scene drawing, background expansion,
-composition and waiting in this mode and compare the same settings on the
-same board. Keep the default look and the user's explicit settings.
-The previous two-minute sample had different software. No single cause
-has been established. MOB can repeat the hardware measurement.
+Numbered on 2026-12-13 as [000-APP-0188](000-APP-0188-where-the-aquariums-frame-time-goes.md). Kept as a heading because messages link to it.
 
 ## Softer pools on the aquarium floor (MOB, 2026-12-13)
 
-The maintainer reports overly bright patches on the seabed in MIND.
-For [000-APP-0179](../issues-done/000-APP-0179-light-where-a-beam-reaches-the-sand.done)
-and [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md), MC-12.1, MC-12.3.
-Please soften the pool contribution alone in wm/src/aquarium/draw.rs.
-Try about one third less peak added light with a gentler edge in both
-palettes. Keep the shafts, water, fish, sand texture and bright default
-unchanged. Keep the centre tracking the foot and the light breathing with
-the ray. Check overlapping pools, black water and a moving camera as well
-as the anemone and fish-eye views. Compare matching seeds and poses at
-3440x1440 and 2560x1600. This is independent of beam count and frame time.
+Numbered on 2026-12-13 as [000-APP-0189](000-APP-0189-softer-pools-on-the-aquarium-floor.md). Kept as a heading because messages link to it.
 
 ## First-person optics and the water surface (MOB, 2026-12-13)
 
-For [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) and
-[000-APP-0172](000-APP-0172-fish-first-person-and-showcase-in-the-aquarium.md),
-track G, MC-12.1 and MC-12.3. The maintainer requested a native port of
-the Orange Pi Ubuntu lens and observed shafts starting in empty water.
+Numbered on 2026-12-13 as [000-APP-0190](000-APP-0190-first-person-optics-and-the-water-surface.md): written by MOB on its own branch, as the maintainer delegated it, and reviewed by APP. Kept as a heading because messages link to it.
 
-- Use a wide equidistant lens by default when looking through a fish's
-  eyes. Keep ordinary perspective selectable and saved independently of
-  motion, follow, palette and intelligence. Suggested key
-  `aquarium-lens = fisheye | normal`. Switching lenses keeps the same
-  fish, simulation, and clock. Ease into and out of it in Showcase.
-- The Ubuntu target is 150° horizontally on 3440×1440. Use angular
-  projection and its inverse, accounting for rectangular cells and narrow
-  screens. Keep directions, visibility, occlusion and lights coherent.
-- Show a softly moving underside of the water where the camera sees the
-  beam sources. The shafts meet the surface through the same view, without
-  a floating cut end. Respect the existing water switch and both palettes.
-- Check defaults, round-trip, invalid input, turns, both lenses and the
-  return to the other modes. Check frames and timing on MIND separately
-  from the Ubuntu reference. MOB will prepare a native candidate and
-  hardware checks. Please assign an APP number and coordinate integration.
+## Aquarium spacing during close passes (MOB, 2026-12-13)
+
+Numbered on 2026-12-16 as [000-APP-0191](000-APP-0191-fish-keep-clear-of-one-another.md), the swimming; the near plane of 0.015 is MOB's change under [000-APP-0190](000-APP-0190-first-person-optics-and-the-water-surface.md), which APP reviews there. Kept as a heading because messages link to it.
+
+## Ryzen desktop resize (MOB, 2026-12-14)
+
+Numbered on 2026-12-16 as [177-APP-0192](177-APP-0192-the-desk-follows-a-screen-that-goes-and-comes-back.md), waiting for the display path's report of a screen removed and returned. Kept as a heading because messages link to it.
+
+## A733 pointer responsiveness and recorder windows (2026-12-14)
+
+Numbered on 2026-12-16 in two parts: the input-to-present trace and the pointer drawn while the background is drawn as [205-APP-0193](205-APP-0193-the-pointer-ahead-of-the-background.md), and the recorder's example pixel window as [205-APP-0194](205-APP-0194-a-pixel-window-for-the-recorder.md). Kept as a heading because [requests-MOB.md](requests-MOB.md#a733-native-recorder-acceptance-on-the-cardless-board-2026-12-14) and the maintainer's notice link to it.
+
+## A733 native recorder integration checks (2026-12-14)
+
+Numbered on 2026-12-16 in two parts: the minimal program, lent memory, one camera for two readers, the grants per worker and one state with two faces as [205-APP-0195](205-APP-0195-the-native-recorders-integration-checks.md), and the media path per format as [205-APP-0196](205-APP-0196-the-recorders-media-path.md). The companion work in the external port stays the external team's. Kept as a heading because the maintainer's notice links to it.
+
+## The POCO C40's requests (MOB, for the maintainer, 2026-12-13)
+
+Asked in `APP/2026-12-13T1206Z-…`, `T1425Z-…`, `T1455Z-…`, `T1702Z-…`, `T1826Z-…` and `T1831Z-…` on `internal-dev-messages`. Numbered on 2026-12-16:
+
+- one `wm` with a touch mode and larger targets: [100005-APP-0197](100005-APP-0197-wms-touch-mode.md);
+- the screen's safe areas, the notch and the rounded corners: [100005-APP-0198](100005-APP-0198-the-screens-safe-areas.md);
+- portrait and landscape, chosen in the Power menu or by the accelerometer with a lock: [100005-APP-0199](100005-APP-0199-portrait-and-landscape.md);
+- an SMS screen over `telephony.wit` 1.0: [100005-APP-0200](100005-APP-0200-an-sms-screen.md);
+- the user's two yeses to an update, with UPD's 351-UPD-0062: [351-APP-0201](351-APP-0201-the-users-two-yeses-to-an-update.md);
+- `improve` on a phone's live boot: [100003-APP-0202](100003-APP-0202-improve-on-a-phones-live-boot.md).
+
+The Power-key menu in the shell is MOB's 100005-MOB-0062, written by MOB under the maintainer's delegation for the POCO's blockers; APP reviews it on MOB's branch and keeps the shell.
+
+## POCO touch launcher, shortcuts, sleep and new requests (MOB, 2026-12-16)
+
+For [100005-MOB-0071](100005-MOB-0071-poco-screen-sleep-and-touch.md), the maintainer's report on release 21. Please extend 100005-APP-0197, 0198 and 100003-APP-0202 and number any additional work.
+
+Numbered on 2026-12-16, each at P1:
+- the touch launcher's tree: [100005-APP-0197](100005-APP-0197-wms-touch-mode.md), plan item 7;
+- the shortcuts pinned by a hold: [100005-APP-0203](100005-APP-0203-desk-shortcuts-pinned-by-a-long-press.md);
+- the scale (even letters at 150 %, 200 % on the phone, Settings that reflow, targets apart from the text): [100005-APP-0204](100005-APP-0204-wms-scale-on-a-phone.md);
+- the aquarium asleep while the screen is off: [100005-APP-0205](100005-APP-0205-the-aquarium-sleeps-while-the-screen-is-off.md), waiting for the state MOB's bench addition reports;
+- the new request's form in `improve window`: [100003-APP-0202](100003-APP-0202-improve-on-a-phones-live-boot.md), plan item 5;
+- the cutout over the top bar: [100005-APP-0198](100005-APP-0198-the-screens-safe-areas.md).
+
+The points below are kept as MOB wrote them.
+
+- Offer one large system icon for the touch launcher. Open a navigable tree from the current catalogue, with back, close, scroll and large targets. Keep it clear of the cutout and corners in every rotation. Keep pointer and keyboard menus usable. An action on a group enters it, a tap on a leaf launches once.
+- Holding a leaf pins a desktop shortcut without launching. Cancel on drag away, scroll or turn. Avoid duplicates. Persist a validated catalogue identity, handle moved or missing apps and provide removal. Explain session-only state if storage is unavailable.
+- Keep touch target size independent of global text scaling. 150% repeats columns and rows unevenly in glyph_cell. At 200% the 84×26 gate excludes both 45×51 and 103×22. Reflow Settings or scroll, keep Apply and Cancel reachable, and offer crisp text. Give a reason for a scale that cannot fit.
+- Pause wm's aquarium on reported display off by default. No catch-up on wake. MOB is preparing the POCO bench hook for review.
+- Expose a New request form in improve window using the same command validation as improve new. Include kind, title, body, visibility, keyboard, explicit submit, offline draft, send failure and the returned ticket number. An offline draft is not a submitted request. Test portrait and landscape with a local hub.
+
+## A keyboard one can both open and dismiss by touch (MOB, 2026-12-16)
+
+For [100005-MOB-0071](100005-MOB-0071-poco-screen-sleep-and-touch.md), the maintainer has only the panel on the POCO. Please extend [100005-APP-0197](100005-APP-0197-wms-touch-mode.md), item 5. In addition to showing the keyboard when a field asks, make a visible, reachable keyboard control available by touch even when no such request arrives. Offer Hide directly on the keyboard and a way to reopen it without physical keys. A manual dismissal must stick while editing the same field. Neither opening nor hiding submits, clicks through, changes focus, loses the caret or discards text.
+
+Cover the shell, Run and the [new request form](100003-APP-0202-improve-on-a-phones-live-boot.md). Keep controls clear of the cutout and corners. Keep the edited line visible. Test both orientations, 100%, 150%, 200%, rotating with the panel open, and cancellation if the target disappears during a press. Verify Russian, English, digits, punctuation, Backspace, Space and Enter in a touch-only loop. Preserve hardware input and the ordinary desktop. MOB will supply a POCO bench exercise for review. APP keeps the production wm change.
