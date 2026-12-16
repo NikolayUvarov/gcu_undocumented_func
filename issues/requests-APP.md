@@ -460,3 +460,9 @@ Roadmap G/H, MC-12.1 and MC-12.3. Support [MOB's acceptance run](requests-MOB.md
 ## POCO power off (MOB, 2026-12-16)
 
 For [100005-MOB-0072](100005-MOB-0072-poco-power-off.md), please review the phone bench route for menu and shell shutdown including force and the release of the confirming button. All paths must prepare the PMIC before stopping its service. Please number the production shell work.
+
+## Reach Steering from the first visible Background row by touch (MOB, 2026-12-16)
+
+For 100005-MOB-0073, 100005-APP-0206 and 100005-APP-0208. The maintainer cannot find the tilt control on POCO C40. In the signed 28 tree (7afb33948), Background shows at most 19 rows, even in portrait. The aquarium adds more rows, with Steering last. The first visible row follows the selection. Touch selects only visible rows and vertical drags are discarded. The arrow test starts with the last row already selected.
+
+Please review a vertical swipe or page control on Background that reaches both ends using only touch. Scrolling must leave every setting unchanged. Start the test on the first page without assigning the selection, reach Steering, step both ways, return to Picture and check portrait and landscape. Preserve horizontal value swipes, taps, file browsing and keyboard focus. Run has Cancel, × and outside dismissal in 28. Please check their accessibility on the physical phone with the on-screen keyboard up.
