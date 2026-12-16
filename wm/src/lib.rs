@@ -10,6 +10,7 @@ pub mod background;
 pub mod cellpaint;
 pub mod damage;
 pub mod desk;
+pub mod latency;
 pub mod menu;
 pub mod phases;
 pub mod pointer;

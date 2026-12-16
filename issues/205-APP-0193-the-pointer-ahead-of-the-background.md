@@ -42,6 +42,19 @@ So a delayed report from the receiver, an old input queue, a busy compositor and
 - The wm and reef suites pass on x86-64 and aarch64.
 - The A733's numbers are MOB's to take in a hardware window agreed with the operator. They are recorded apart from QEMU's and the host's (MC-12.1). Display ownership questions go to [205-DRV-0142](205-DRV-0142-the-a733s-native-display.md) with the trace.
 
+## Progress
+
+- **2026-12-16, step 1: the trace.** [`wm/src/latency.rs`](../wm/src/latency.rs), wired into `wm/src/main.rs`'s loop. For each pass of the loop that read input:
+  - **waiting at most:** the time `wm` was awake since it last found no input. An input ends `wm`'s sleep at once (`SYSCALL_WAIT`, the kernel's `route_key`), so the sleep is not counted. This is a bound, not the input's own wait: an event carries no time of its own;
+  - **to its frame:** from the read to the start of the composition, the background's simulation and scene included when that frame was due;
+  - **its frame:** from the start of the composition until its pixels are on `wm`'s screen or handed to the compositor (`show_desk`);
+  - **in all:** the three together.
+
+  Each minute, and at the end of a reef run, `[WM] INPUT TO PRESENT` gives each stage's p50, p95 and worst in ms; the passes, their events and the most in one pass; and the total for the passes with a background frame in them or in the pass before. At most 1024 times are kept per stage, thinned evenly; the worst and the counts are exact. No key and no content is kept. The input path reports no losses today, so the line has none to give.
+  - Host test: `an_inputs_time_to_its_frame_a_minute_at_a_time` in `tests/wm_host.rs` (percentiles, the bound on samples, the wait's bound, the line).
+  - `wm` builds for x86-64 and aarch64 without warnings.
+  - Not yet: the QEMU numbers (step 3), the fix (step 4).
+
 ## Related
 
 - [000-APP-0188](000-APP-0188-where-the-aquariums-frame-time-goes.md): the background's frame time.

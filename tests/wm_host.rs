@@ -49,6 +49,8 @@ mod aquarium;
 mod reefrun;
 #[path = "../wm/src/phases.rs"]
 mod phases;
+#[path = "../wm/src/latency.rs"]
+mod latency;
 #[path = "../wm/src/cellpaint.rs"]
 mod cellpaint;
 
@@ -3563,4 +3565,51 @@ fn a_cell_drawn_a_row_at_a_time_is_the_cell_drawn_a_pixel_at_a_time() {
     assert!(pixels.iter().all(|&p| p == 7));
     // a row: the high bit leftmost
     assert_eq!(cellpaint::row(0b1000_0001, 9, 4), [9, 4, 4, 4, 4, 4, 4, 9]);
+}
+
+#[test]
+fn an_inputs_time_to_its_frame_a_minute_at_a_time() {
+    use latency::{Latency, Pass, Samples, Stamps, KEPT, SPAN_NS};
+    // Nearest-rank percentiles of 1..=100 ms, and the worst; none without a time (205-APP-0193).
+    let mut s = Samples::default();
+    assert_eq!(s.percentile(50), None);
+    for ms in (1..=100u64).rev() { s.add(ms * 1_000_000); }
+    assert_eq!((s.percentile(50), s.percentile(95), s.percentile(100), s.percentile(0), s.worst()), (Some(50_000_000), Some(95_000_000), Some(100_000_000), Some(1_000_000), 100_000_000));
+    // Bounded: a hundred thousand times hold at most KEPT, thinned evenly, the worst and the count exact.
+    let mut s = Samples::default();
+    for i in 0..100_000u64 { s.add(i); }
+    assert!(s.held() <= KEPT && s.held() >= KEPT / 2, "{}", s.held());
+    assert_eq!((s.seen(), s.worst()), (100_000, 99_999));
+    let p50 = s.percentile(50).unwrap();
+    assert!((49_000..=51_000).contains(&p50), "{}", p50);
+    let p95 = s.percentile(95).unwrap();
+    assert!((94_000..=96_000).contains(&p95), "{}", p95);
+    // A single worst time among many short ones moves the worst, not the median.
+    let mut s = Samples::default();
+    for _ in 0..5000 { s.add(1_000_000); }
+    s.add(80_000_000);
+    assert_eq!((s.percentile(50), s.percentile(95), s.worst()), (Some(1_000_000), Some(1_000_000), 80_000_000));
+    // The wait before a read: the time wm was awake since it last found no input; its sleep ends at an input.
+    let mut st = Stamps::default();
+    assert_eq!(st.waiting(5_000_000), 0);
+    st.read(10_000_000);
+    st.sleep(30_000_000);
+    assert_eq!(st.waiting(45_000_000), 5_000_000);
+    st.sleep(20_000_000);
+    assert_eq!(st.waiting(45_000_000), 0);
+    st.read(50_000_000);
+    assert_eq!(st.waiting(62_000_000), 12_000_000);
+    // A span's line: its passes, events and the most in one, each stage's p50/p95/worst in ms, those with a background frame.
+    let mut l = Latency::new(1_000_000_000);
+    assert_eq!(l.line(2_000_000_000), None);
+    assert!(!l.due(1_000_000_000 + SPAN_NS - 1) && l.due(1_000_000_000 + SPAN_NS));
+    l.add(Pass { waiting: 400_000, to_frame: 100_000, frame: 800_000, events: 1, background: false });
+    l.add(Pass { waiting: 12_000_000, to_frame: 2_000_000, frame: 9_000_000, events: 9, background: true });
+    assert_eq!(l.line(61_000_000_000).unwrap(), "2 PASSES WITH 10 EVENTS, AT MOST 9 IN ONE, IN 60.0 S; MS AS P50/P95/WORST: WAITING AT MOST 0.4/12.0/12.0, \
+                                                TO ITS FRAME 0.1/2.0/2.0, ITS FRAME 0.8/9.0/9.0, IN ALL 1.3/23.0/23.0; 1 WITH A BACKGROUND FRAME IN OR JUST BEFORE THEM, \
+                                                IN ALL 23.0/23.0/23.0");
+    assert_eq!(l.stage(3).seen(), 2);
+    let mut l = Latency::new(0);
+    l.add(Pass { waiting: 0, to_frame: 0, frame: 1_000_000, events: 3, background: false });
+    assert!(l.line(1_500_000_000).unwrap().ends_with("IN ALL 1.0/1.0/1.0; NONE WITH A BACKGROUND FRAME IN OR JUST BEFORE THEM"));
 }
