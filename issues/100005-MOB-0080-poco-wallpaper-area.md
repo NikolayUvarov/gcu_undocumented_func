@@ -44,3 +44,18 @@ test uses hours and minutes so the clock fits portrait. It does not test
 an oversized clock with seconds at that scale.
 
 B30 on the phone predates this fix. APP review and an on-glass check remain.
+
+## Local release 31, 2026-12-17
+
+After the text-only sync, the signed local release uses `2a96a1143`
+(fast-test `ef6e1836f`). The wm and phone code is unchanged from
+`16ed8d3c3`. Rebuilt wm, init with the source stamp, usb_host and usb_hid
+for AArch64 and checked all signed files against the release 30 base.
+The panel profile keeps the USB connection on a normal PC boot.
+
+On LEG9, 247 host checks passed on that revision, including the 170 above
+and 77 USB and JR510 checks. AAVMF on an emulated disk loaded 31 on trial,
+selected 30 after no confirmation, and selected 30 again after an altered
+usb_hid.elf in the trial slot. The disk passed fsck. Physical slots remain
+A28 and B30 as last observed. Before any write, check the [card recovery
+follow-up](100005-MOB-0079-poco-card-recovery.md) and the confirmed slot.
