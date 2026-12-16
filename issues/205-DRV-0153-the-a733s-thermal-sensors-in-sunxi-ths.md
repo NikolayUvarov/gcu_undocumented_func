@@ -1,6 +1,6 @@
 # 205-DRV-0153 — The A733's thermal sensors in `sunxi_ths`: calibration, the tree's trips, and a restart at a critical trip
 
-**Type:** driver (`sunxi_ths`), with init's part asked of KRN · **Owner:** `DRV` (the A733's Claude session) · **Priority:** P1 · **Status:** in progress (2026-12-16: driver, binding and host tests made; board run pending) · **Blocked by:** KRN's review of init's part (the binding on 100004-KRN-0371's table, the restart-only lifecycle client, the CPU clock line) · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** H / 205 · **Constitution:** MC-3.1, MC-5.1, MC-6.4, MC-12.1, MC-12.3
+**Type:** driver (`sunxi_ths`), with init's part asked of KRN · **Owner:** `DRV` (the A733's Claude session) · **Priority:** P1 · **Status:** in progress (2026-12-16: trial 17 read five calibrated sensors on the board; KRN review of init's part and a passive-trip limit pending) · **Blocked by:** KRN's review of init's part (the binding on 100004-KRN-0371's table, the restart-only lifecycle client, the CPU clock line) · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** H / 205 · **Constitution:** MC-3.1, MC-5.1, MC-6.4, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -28,7 +28,8 @@ Ubuntu on NVMe, Linux 5.15.147-sun60iw2, the recorder demo running (load average
 1. **The driver** (`sunxi_ths/src/a733.rs`):
    - the setup as Linux's, each register read back. Registers that all read zero are called unclocked.
    - the calibration from `sid=` (24 hex digits). A missing factory temperature, a value outside 12 bits, or a half that does not take its value leaves that sensor's temperature **UNKNOWN**. The log never shows a guessed number.
-   - polling each second. A count of 0 or 0xFFF, or a value outside −40..150 °C, is unknown. Ten polls with no count changing are **stale**: every temperature is unknown until one moves.
+   - polling each second. A count of 0 or 0xFFF, or a value outside −40..150 °C, is unknown. +0x20 is the per-sensor new-sample status, cleared by writing it. A sensor without a new sample for ten polls is **stale**: its temperature is unknown until it samples again.
+   - a fault in the setup is logged once, and the driver then waits instead of exiting, so init does not restart it in a loop.
    - one line a minute, and at once when a sensor moves 5 °C. A line when a trip of the tree is reached, and when the sensor falls 3 °C below it.
    - **Protection:** a critical trip held for three polls asks init for an orderly restart. This uses a lifecycle client badged to ask only that. One-shot MIND runs return to Ubuntu, whose cpufreq cooling and critical shutdown apply. Without the client there is only the line.
 2. **init's part, KRN's** (asked in `KRN/` on `internal-dev-messages`):
@@ -43,11 +44,44 @@ Ubuntu on NVMe, Linux 5.15.147-sun60iw2, the recorder demo running (load average
 
 - [x] Host tests: `tests/sunxi_ths_host.rs` (8 A733 cases: Linux's setup, the board's conversion and calibration vectors, unknown and out-of-range values, trips with hysteresis, one restart after three critical polls, stale counts), `tests/sunxi_ths_nodes_host.rs` (4 A733 cases on a synthetic vendor-shaped tree), `tests/a733_cpu_clock_host.rs` (3 cases). The captured board tree (not in the repository) bound THS 20, CCU 10, SID 18 and the CPU PLL block 9 with 85 nodes and none left out.
 - [x] `sunxi_ths` and `init` build for aarch64.
-- [ ] On the A733, with the build and firmware named: init's writes and `sid=`, the calibration words equal to Linux's, five temperatures compared with a matched Ubuntu reading, and the CPU clock line.
+- [x] On the A733, with the build and firmware named: init's writes and `sid=`, the calibration words equal to Linux's, five temperatures beside an Ubuntu reading taken before and after, and the CPU clock line (trial 17, below).
 - [ ] KRN's review of init's part, and its landing.
 - [ ] A passive-trip load limit, from KRN's answer.
 
 Host tests are not evidence of the board (MC-12.1), and readings are the controller's, not a thermometer's.
+
+## Board trials, 2026-12-16
+
+Both were one-shot Live boots from the cardless NVMe boot, firmware uImage `856589050d26`, launcher `585a56e49531`, `BOARD.DTB` `360316301b5a`. Each was staged on the MIND partition with full readback, and the original image was restored afterwards and read back. The partition table, the EFI partition's files and Ubuntu were unchanged.
+
+**Trial 16.** The image was the bench merge `claude/205-DRV-0153-a733-trial` at `76a30f189`: 8d633f634, this branch at 1b4dac5a5 and the live-control packager. ISO sha `d1f01708…`.
+- init opened CCU +0xFE4 (0x00000000 → 0x00010001); +0xFC0 was 0x80000000 already.
+- `sunxi_ths` read CTRL0, the filter and the period back. Then it refused: `REGISTER 0x20 READ BACK 0x00000000, NOT THE 0x0000001f WRITTEN`. It exited, and init restarted it into quarantine.
+- +0x20 is the sample status, cleared by writing it. Linux reads 0x1F there because nothing clears it. Fixed in 5446d2522, which also makes a setup fault wait instead of exit.
+- The HYM8563 had its low-voltage flag set and the policy named no time server. Every TLS handshake failed (`FailedToGetCurrentTime`), so the Live agent never connected.
+- The cable log, fetched later by the coordinator, gave the CPU clock line: little and big 1014 MHz (PLL N 39), DSU 780 MHz.
+
+**Trial 17.** The image was `claude/205-DRV-0153-a733-trial` at `22fefb477`, with 5446d2522 and the packager's `--time-server`. ISO sha `48e3370e…` after seeding (`20fec3c7…` before). The manifest was `5e338523273dab49` (test key), 61 images, slot A.
+- Before arming, Ubuntu's chrony-synchronised clock was written to the RTC, whose flag cleared. The RTC seeded MIND at 5.6 s and TLS verified the server at 8.6 s. timed set the clock at 16 s: 4 of 4 servers agreed, offset −478 ms.
+- init: CCU +0xFE4 0x00000000 → 0x00010001, +0xFC0 unchanged.
+- `sunxi_ths` at 5.5 s: counts before calibration 0x8a8 0x8b0 0x8c3 0x8a6 0x8a5. The calibration it wrote was CPU-BIG 0x7ef, DDR 0x7ee, NPU 0x7f3, CPU-LITTLE 0x7f9, GPU 0x7eb, words 0x07ee07ef 0x07f907f3 0x000007eb. These are exactly the words Linux writes on this chip.
+- MIND's readings during six minutes under the Live desktop and aquarium, with the fan fitted:
+
+  | Uptime | CPU-BIG | DDR | NPU | CPU-LITTLE | GPU |
+  |---|---|---|---|---|---|
+  | 6 s | 36.5 °C | 36.0 °C | 35.8 °C | 37.5 °C | 35.5 °C |
+  | 126 s | 33.4 °C | 33.8 °C | 32.7 °C | 34.7 °C | 32.7 °C |
+  | 366 s | 32.9 °C | 31.7 °C | 31.6 °C | 33.6 °C | 31.8 °C |
+
+  All five sensors sampled at each poll; no stale line was logged. No trip was reached.
+- The CPU clock line was the same as in trial 16: 1014 MHz on both clusters, DSU 780 MHz. MIND runs below Linux's 1794 and 2002 MHz.
+- Ubuntu before the boot, under the recorder's load (load average 5, 1794/2002 MHz), read big 50–52, DDR 43–47, NPU 46–47, little 54–56, GPU 46–51 °C.
+- Ubuntu after the return, 30 s into its own boot at full clock, read big 46–49, DDR 42–45, NPU 41–44, little 48–51, GPU 42–44 °C. The calibration words were again 0x07ee07ef 0x07f907f3 0x000007eb.
+- The two systems run different loads and clocks, so the readings are not a matched pair. What matches exactly is the calibration and the conversion of a given count.
+- The Effector server refuses `reboot` and `system_restart` as operation kinds. The return to Ubuntu went through the effector485 cable on COM17 (`hello`, `log`, `reboot`).
+- Logs, private to LEG9: `~/.local/share/mind-bench/a733-trial17/` (ring logs `efeaa59eced4…` and `2832a36e19ea…`, the cable log, the Ubuntu readings).
+
+Evidence for this board and these builds only (MC-12.1). The readings are the controller's, not a thermometer's.
 
 ## Related
 
