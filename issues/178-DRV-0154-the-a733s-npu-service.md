@@ -129,3 +129,46 @@ Two boots, under the board lock from 11:20 to 11:43 UTC:
 **After the boots.** The original MIND image (d2d58401… plus its tail 30e14955…) was restored and verified, together with the GPT, the EFI files, UOVNEXT.BIN (512 zero bytes) and the demo services. The lock was released at 11:43:31 UTC.
 
 The 8-bit test fails. The FP16 target (≤ 0.01) stays open.
+
+## Third boot, 2026-12-16 12:11 UTC: the probes, and the layout this core uses
+
+**Under:** the maintainer's word to MOB of 2026-12-16, with the coordinator's agreement to this one boot.
+
+**Configuration:** the same as before (warm reboot, the firmware's clocks, not a trial), plus:
+
+- bench 6c9382209, which adds 73d8f266a's per-channel dumps, the bias and one-weight probes, and the four-channel candidate;
+- seeded ISO `42e2b541…`, manifest `b52bff49b91d8513`;
+- cable logs `b3529748…` and `9203635c…`.
+
+**Lock and restore:** lock from 12:04 to 12:14 UTC. The original image was restored and verified afterwards.
+
+**What ran:**
+
+- Identity, the start state, the reset and init were as in boot 2.
+- The first job ended in at most 2.7 ms, the same bytes as boot 2.
+- The bias probe ended in at most 1.3 ms, the one-weight probe in at most 1.0 ms.
+- The service then stopped logging after the one-weight probe's channel 0. It reported no fault and no exit, so the four-channel job, the forced timeout and the rerun have no record in this boot.
+- logd keeps 200-byte records, so each dump line kept about 85 of its 128 bytes.
+- I returned the board over the cable rather than wait, as the outputs lay outside the planes the descriptor names.
+
+**What the numbers show, for this board and build only:**
+
+- **The outputs are not planar.**
+  - Every written byte lies in the first 1088 bytes of the output page, in 128-byte rows.
+  - Each row holds channel 0 in bytes 0–31 and channel 1 in bytes 32–63; channel 2 starts at byte 64.
+  - Nothing was written past 0x440 of the 3072 bytes the planar layout expects.
+- **Saturation is correct, with no wrap.** The bias probe (−25000, 20000, 160000) gave 0, 59 and 255, as the simulation does.
+- **The inputs are read in the same 128-byte rows.**
+  - Channel 0 of the first job (256 of 256 outputs) and channel 2 (168 of 168) are reproduced exactly by one reading of the input: input channel 0 at 128·y + x, and input channels 1 and 2 both at 128·y + 128 + x.
+  - No other plane offsets tried fit.
+  - Channel 1 (17 of 256) is not explained by any input offset, bias word or kernel swap tried.
+  - The one-weight probe's channel 0 matched the simulation for its first 8 outputs (x alone).
+- **Conclusion.** Mesa's v8 descriptor, as ported, does not describe this core's tensor layout: its row and channel strides differ from the planar NCHW that Mesa uses on the T527 and i.MX 8M Plus. Which descriptor fields set them on this core is not known.
+
+**Next.** A fourth boot needs the coordinator's agreement. It would be worth it only with:
+
+- dump lines short enough for logd, paced so the service is not held up by the console;
+- outputs decoded in the observed 128-byte rows;
+- descriptor experiments that change one stride field at a time.
+
+The 8-bit test fails, and FP16 stays open.
