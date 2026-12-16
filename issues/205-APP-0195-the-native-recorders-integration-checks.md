@@ -50,7 +50,7 @@ The external team's recorder port targets Linux today. It has a register-only tr
   - lent again, the owner is killed.
 
   `tests/lend_host.rs` passes 4 of 4.
-- **Found: a kill takes back nothing.** The plan expected the borrower's mapping to go when the owner dies. It does not. The borrower's call fails with `Peer` within about a second, but its slot still holds the lease and its range still reads the owner's last bytes. The guide states this as observed, not as a guarantee. Whether the kernel should revoke a dead owner's leases is KRN's to decide. It is asked in [requests-KRN.md](requests-KRN.md#leases-of-a-killed-owner-apps-2026-12-16-for-205-app-0195). Until KRN answers, the QEMU check asserts what the kernel does today, so that a change shows.
+- **Found: before ABI 48 a kill took back nothing.** The plan expected the borrower's mapping to go when the owner dies. Up to ABI 47 it did not: the borrower's call failed with `Peer` within about a second, but its slot still held the lease and its range still read the owner's last bytes. KRN's rule, [205-KRN-0396](205-KRN-0396-memory-lent-by-a-task-that-dies.md) (ABI 48), revokes a dead owner's leases as `CAP_REVOKE` would. `lend_check` now asserts that: after the kill, slot 21 is empty and the range reads zeros. It fails without 0396, so it lands in the same round, after it. The guide says the same, with the earlier behaviour named.
 - **QEMU (TCG, no KVM) in this session's container, x86-64, 4 CPUs.** The shell suite passed whole, with `skeleton_check` and `lend_check`:
   - `skeleton 2` from the user: both clocks, the system information answering, the network refused by the policy broker (`NoPolicy`), the camera lent, two ticks and its end;
   - `data/skeleton.msh`: nothing lent;
