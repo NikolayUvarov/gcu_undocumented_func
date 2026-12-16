@@ -466,3 +466,12 @@ MOB supplies the renderer, markers and physical measurement checks.
 Coordinate any missing display service guarantees with KRN.
 
 Taken into [100005-APP-0213](100005-APP-0213-panelgrid-on-one-screens-whole-raster.md) on 2026-12-16. The program's ask for a whole screen is asked of KRN in [requests-KRN.md](requests-KRN.md), "One screen's whole raster for a pixel window".
+
+## POCO wallpaper information above the status line
+
+MOB, 2026-12-17, P1. The maintainer reported the lower bar covering the
+wallpaper information on the POCO. The B30 photograph shows the date under
+that bar. Please review the phone integration in
+[100005-MOB-0080](100005-MOB-0080-poco-wallpaper-area.md) and consider the
+same geometry for other inset displays in
+[100005-APP-0198](100005-APP-0198-the-screens-safe-areas.md).

@@ -1871,6 +1871,16 @@ fn main(info: &'static BootInfo) {
         if backdrop.scene.is_some() && !shown_background.is_empty() && !shown_background.contains(&true) && now >= next_pattern {
             (last_pattern, next_pattern) = (now, now + backdrop.interval());
         }
+        if phone {
+            let area = manager.wm.safe.filter(|_| manager.wm.desk.screens.screens.len() == 1)
+                .map(|_| phone_status::wallpaper_area(manager.wm.first(), cell, (x0, y0)))
+                .or_else(|| lent.as_ref().map(Lent::first));
+            if backdrop.area != area {
+                backdrop.area = area;
+                next_info = 0;
+                relayout = true;
+            }
+        }
         let strip = board.filter(|&edges| manager.wm.safe == Some(edges) && backdrop.config.safe_insets.is_none()
             && manager.wm.desk.screens.screens.len() == 1)
             .and_then(|edges| phone_status::Strip::fit(manager.wm.pixels, cell, (x0, y0), edges, manager.wm.first()));
