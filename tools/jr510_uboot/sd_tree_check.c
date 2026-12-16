@@ -24,6 +24,90 @@ static void restore(void)
 }
 
 #ifdef CHECK_PAIRED
+#ifdef CHECK_ACCEL
+enum accel_fault {
+	NONE, HUB, PCLK, CLK, SCL, SDA, TYPE, ENABLE, ABORT, TIMEOUT, EXTRA, WRONG_ID, DISABLE
+};
+static enum accel_fault fault;
+static unsigned int pclk, clk, scl, sda, commands, enabled, transactions, delays;
+static unsigned int accel_read(unsigned long reg)
+{
+	if (reg >= 0x3303c000 && reg < 0x3303c020)
+		return fault == HUB && reg == 0x3303c01c;
+	switch (reg) {
+	case 0x3410300c: return fault == PCLK ? 0 : pclk;
+	case 0x34511120: return fault == CLK ? 0 : clk;
+	case 0x34501058: return fault == SCL ? 0 : scl;
+	case 0x3450105c: return fault == SDA ? 0 : sda;
+	case 0x341000fc: return fault == TYPE ? ~0U : 0x44570140;
+	case 0x3410009c: return fault == ENABLE ? 0 : fault == DISABLE && commands ? 1 : enabled;
+	case 0x34100040: return 0;
+	case 0x34100034: return fault == ABORT ? 0x40 : 0;
+	case 0x34100070: return fault == TIMEOUT ? 0 : 0xe;
+	case 0x34100078: return fault == EXTRA ? 2 : 1;
+	case 0x34100010: assert(commands == 2); return fault == WRONG_ID ? 0xff : 0x11;
+	default: assert(0); return 0;
+	}
+}
+static void accel_write(unsigned long reg, unsigned int value)
+{
+	transactions++;
+	switch (reg) {
+	case 0x3410300c: assert(value == (pclk | 0x60) || fault == PCLK); pclk = value; break;
+	case 0x34511120: assert(value == 0x70005); clk = value; break;
+	case 0x34501058: assert(value == 0x1100 || fault == SCL); scl = value; break;
+	case 0x3450105c: assert(value == 0x1100 || fault == SDA); sda = value; break;
+	case 0x3410006c: enabled = value; break;
+	case 0x34100000: assert(value == 0x65); break;
+	case 0x3410001c: assert(value == 43); break;
+	case 0x34100020: assert(value == 111); break;
+	case 0x3410007c: assert(value == 21); break;
+	case 0x34100038: case 0x3410003c: case 0x34100030: assert(!value); break;
+	case 0x34100004: assert(value == 0x18); break;
+	case 0x34100010:
+		assert(enabled && commands < 2 && value == (commands ? 0x300 : 0x0f));
+		commands++;
+		break;
+	default: assert(0);
+	}
+}
+static void accel_delay(unsigned int us)
+{
+	delays += us;
+	assert(delays <= 150010);
+}
+#include "files/board/jlq/jr510/accel_tree.h"
+
+static void reset_accel(void)
+{
+	pclk = 0x2fc9d;
+	clk = enabled = commands = transactions = delays = 0;
+	scl = sda = 0x1200;
+}
+
+static void check_accel(void)
+{
+	int n = fdt_path_offset(tree, "/i2c@34100000");
+	const char *bad[] = { "clock-frequency", "status", "compatible", "reg", "interrupts", "interrupts-extended" };
+	unsigned int i;
+
+	assert(n >= 0 && !accel_tree(tree, 0) && !accel_tree(tree, 79999999) && !transactions);
+	for (i = 0; i < sizeof(bad) / sizeof(*bad); i++) {
+		assert(!fdt_setprop_u32(tree, n, bad[i], 0));
+		assert(accel_tree(tree, 80000000) < 0 && !transactions);
+		restore();
+	}
+	for (fault = HUB; fault <= DISABLE; fault++) {
+		reset_accel();
+		assert(!accel_tree(tree, 80000000) && !enabled);
+		assert(!strcmp(fdt_getprop(tree, n, "status", NULL), "disabled"));
+		if (fault == HUB)
+			assert(!transactions);
+	}
+	fault = NONE;
+	reset_accel();
+}
+#endif
 #ifdef CHECK_DSI
 static unsigned int reads, writes, stuck_at, stuck_status, command_mode;
 
@@ -165,6 +249,9 @@ int main(int argc, char **argv)
 	assert(sd_tree(tree, 0, true, "id0") < 0);
 	restore();
 #ifdef CHECK_PAIRED
+#ifdef CHECK_ACCEL
+	check_accel();
+#endif
 #ifdef CHECK_DSI
 	check_panel();
 #endif
@@ -182,6 +269,12 @@ int main(int argc, char **argv)
 	assert(writes == (enabled ? 6u : 0u));
 	n = fdt_path_offset(tree, "/dsi@30620000");
 	assert(n >= 0 && !strcmp(fdt_getprop(tree, n, "status", NULL), enabled ? "okay" : "disabled"));
+#ifdef CHECK_ACCEL
+	assert(!accel_tree(tree, enabled ? 80000000 : 0));
+	assert(!enabled || (commands == 2 && !accel_read(0x3410009c)));
+	n = fdt_path_offset(tree, "/i2c@34100000");
+	assert(n >= 0 && !strcmp(fdt_getprop(tree, n, "status", NULL), enabled ? "okay" : "disabled"));
+#endif
 #endif
 	assert(!fdt_pack(tree));
 #endif

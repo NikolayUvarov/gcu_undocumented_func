@@ -23,3 +23,10 @@ Add an explicit paired profile with the previously exercised BOE DCS brightness 
 ## Progress on 2026-12-15 UTC
 
 Two builds in independent directories reproduced the unbound SHA-256 pinned at 3b4dc2df0. The first directory stopped at the template check before binding. The previous profile produced the same bound image as the one installed at 21:10 UTC. The paired build has no provisioning or diagnostic command. After fast-test 5c35af713, 44 Python cases passed and the real DTB and libfdt checks passed on both profiles. The DSI mock exercised refusal of an altered node or incompatible host and a blocked FIFO before and after every write. The new DTB also passed the eight combinations of USB, touch and WCN using the JR510 discovery sources from 038bfac02 and 1f4555847. Those checks used synthetic FIFO status. Physical brightness is still open. Review requested in ALL/2026-12-15T2138Z-MOB-poco-boe-handoff.md.
+
+### Presentation profile (100005-MOB-0046, 2026-12-16)
+
+The separate `--sd-wcn-touch-dsi-accel` profile adds the prepared I2C5
+handoff to the enrolled BOE build. The preceding BOE profile retains its
+own template. The station and recovery paths are unchanged. Physical
+rotation requires the matching sensor and compositor work.

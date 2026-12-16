@@ -17,6 +17,7 @@ if grep -qx 'CONFIG_MIND_SD_WCN_TOUCH=y' "$o/build/.config"; then
     grep -qx 'CONFIG_MIND_SD_WCN=y' "$o/build/.config"
     extra=()
     if grep -qx 'CONFIG_MIND_SD_WCN_DSI=y' "$o/build/.config"; then extra=(-DCHECK_DSI); fi
+    if grep -qx 'CONFIG_MIND_SD_WCN_ACCEL=y' "$o/build/.config"; then extra+=(-DCHECK_ACCEL); fi
     cc -Wall -Wextra -Werror -fsanitize=address,undefined -DCHECK_PAIRED "${extra[@]}" -I "$o/src/scripts/dtc/libfdt" \
         sd_tree_check.c "$o"/build/scripts/dtc/libfdt/*.o -o "$t/check"
     rustc --edition=2021 wcn_handoff_check.rs -o "$t/wcn"

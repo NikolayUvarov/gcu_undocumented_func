@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+/ {
+	i2c@34100000 {
+		compatible = "jlq,jr510-i2c5";
+		reg = <0 0x34100000 0 0x1000>;
+		clock-frequency = <66666667>;
+		status = "disabled";
+	};
+};
