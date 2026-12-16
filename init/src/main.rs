@@ -1579,7 +1579,8 @@ impl Init {
             // data/firmware/aic8800d80/. The rails are not read by MIND yet: the driver is told so. Polled: no line.
             "aic8800" => {
                 let b = self.nodes.a733_sdio.ok_or(Error::NotFound)?;
-                self.sdio_open(&b)?;
+                // A setup that did not take leaves the radio off, never the boot unhealthy (a trial would restart).
+                if let Err(e) = self.sdio_open(&b) { mind::println!("[INIT] aic8800: SDC1 SETUP NOT DONE ({:?}): NOT STARTED", e); return Err(Error::NotFound); }
                 grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, b.sdc1, 0)?, 0);
                 grants.add(SLOT_VFS, self.badged(&mut minted, "vfs_server", mind::fs::BADGE_READER)?, CLIENT);
                 let _ = core::fmt::Write::write_fmt(&mut args, format_args!("{} hz={} rails=retained pins=sdc1 wlan=ready reset=own", a733_mmc::COMPATIBLE, a733_sdio::CARD_HZ));
