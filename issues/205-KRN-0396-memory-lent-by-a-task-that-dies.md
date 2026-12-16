@@ -61,3 +61,13 @@ Memory meant to outlive its lender already has its own call, `MEM_DETACH`, and a
 - The owner lends a page to a child and ends.
 - The child, which keeps reading the page, then reads zeros of its own and finds its slot empty.
 - The shell's `free` shows no memory object held while the child still runs.
+
+**Tested** on the branch at 7ebb65154, with main merged, ABI 48 and the budget raise: this session's container, QEMU under TCG, x86-64.
+- **4 CPUs:** isolation, heap, services and memory, all passed.
+- **1 CPU:** smp, isolation, heap and services, all passed.
+- **The case `L` itself:**
+  - The owner printed `THE OWNER ENDS WITH ITS LEASE LENT`.
+  - The child's log read `OWNER ENDED: ITS LEASE READS ZEROS OF ITS OWN, ITS SLOT EMPTY`.
+  - `free` showed `OBJECTS=0` while the child still ran.
+- **The kernel** builds for x86_64, aarch64 and wasm64.
+- **Not run here:** the aarch64 suites and the rest of the x86 suites. The landing gate runs every group.
