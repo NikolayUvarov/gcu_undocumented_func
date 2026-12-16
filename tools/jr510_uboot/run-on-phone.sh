@@ -12,6 +12,11 @@
 #   --mode iso|mbr      iso (default): a live boot from memory; mbr: a disk, so MIND looks for its volume on its disks
 #   --sd                U-Boot powers and reads the microSD before MIND (the SD host then starts as U-Boot left it)
 #   --usbhost           U-Boot starts USB host mode before MIND (an OTG adapter in the phone: hands)
+#   --usbtest           U-Boot tries the USB host's variants before MIND, its parts A and B (100005-MOB-0044, hands)
+#   --swap              write, but do not restart: the phone has one USB-C port, so the maintainer takes the PC's cable
+#                       out, puts the OTG adapter in and restarts the phone himself (Power held about 10 s); the script
+#                       holds the lock and waits up to --swap-minutes (default 90) for the phone to leave and come back
+#                       to the stock fastboot, the cable back in (100005-MOB-0040). Not with --gadget, --log or --stage
 #   --gadget N          U-Boot runs its own fastboot (product jr510) for N s before MIND; the script reads its console
 #   --log               after the run, fetch MIND's log (100005-MOB-0031): the phone is restarted from the stock
 #                       fastboot into U-Boot, whose own fastboot sends the MIND-LOG blocks a warm reset kept in the
@@ -46,7 +51,7 @@ die() { echo "run-on-phone: $*" >&2; exit 1; }
 [[ $# -ge 1 ]] || die "SOURCE missing (the usage is at the top of the script)"
 SOURCE="$1"; shift
 MINUTES=10; AUTORUN=""; MODE=iso; UBOOT=""; WAIT=1; EXTRA=240; LABEL=run; BUILD_ONLY=0
-SD=0; USBHOST=0; GADGET=""; STAGE=0; LOG=0; FETCH_ONLY=0
+SD=0; USBHOST=0; GADGET=""; STAGE=0; LOG=0; FETCH_ONLY=0; SWAP=0; SWAP_MINUTES=90
 [[ $SOURCE == --fetch-log ]] && { FETCH_ONLY=1; LABEL=log; }
 while (($#)); do
     case "$1" in
@@ -55,6 +60,9 @@ while (($#)); do
         --mode) MODE="${2:?}"; shift 2 ;;
         --sd) SD=1; shift ;;
         --usbhost) USBHOST=1; shift ;;
+        --usbtest) USBHOST=2; shift ;;
+        --swap) SWAP=1; shift ;;
+        --swap-minutes) SWAP_MINUTES="${2:?}"; shift 2 ;;
         --gadget) GADGET="${2:?}"; shift 2 ;;
         --log) LOG=1; shift ;;
         --stage) STAGE=1; shift ;;
@@ -72,6 +80,8 @@ GADGET="${GADGET:-0}"
 [[ $GADGET =~ ^[0-9]+$ ]] || die "--gadget: seconds"
 ((LOG && GADGET == 0)) && die "--log needs U-Boot's own fastboot: --gadget N with N > 0"
 [[ -z $UBOOT || -f $UBOOT ]] || die "--uboot $UBOOT: no such file"
+# With the adapter in the PC's place no fastboot is reached before MIND: U-Boot's own one would wait for nothing.
+((SWAP && (LOG || STAGE || GADGET > 0))) && die "--swap: not with --gadget, --log or --stage (the PC's cable is out)"
 
 RUN="$BENCH/runs/$(date -u +%Y%m%dT%H%M%SZ)-$LABEL"
 mkdir -p "$RUN"
@@ -85,7 +95,8 @@ say "building the volume from $SOURCE"
 args=("$SOURCE" --out "$RUN/vendor_boot-mind.img" --minutes "$MINUTES" --mode "$MODE" --gadget "$GADGET")
 [[ -n $AUTORUN ]] && args+=(--autorun "$AUTORUN")
 ((SD)) && args+=(--sd)
-((USBHOST)) && args+=(--usbhost)
+((USBHOST == 1)) && args+=(--usbhost)
+((USBHOST == 2)) && args+=(--usbtest)
 python3 "$HERE/ramvol.py" "${args[@]}" | tee -a "$OUT_LOG"
 if ((BUILD_ONLY)); then say "built: $RUN/vendor_boot-mind.img and $RUN/vendor_boot-mind.vol"; exit 0; fi
 fi
@@ -210,6 +221,21 @@ if ((STAGE)); then
 else
     say "writing vendor_boot_a: $(sha256sum "$RUN/vendor_boot-mind.img" | cut -c1-16)…"
     fb flash vendor_boot_a "$RUN/vendor_boot-mind.img" 2>&1 | tr -d '\r' | tee -a "$OUT_LOG"
+fi
+if ((SWAP)); then
+    record "minutes=$MINUTES" "uboot=${UBOOT:-}" "stage=0" "swap=1"
+    say "written; NOT restarted. Hands: take the PC's cable out, put the OTG adapter in, hold Power about 10 s to restart"
+    say "waiting up to $SWAP_MINUTES min for the phone to leave fastboot and come back to it (the cable back in)"
+    wait_gone $((SWAP_MINUTES * 60)) || die "the phone never left fastboot within $SWAP_MINUTES min"
+    started=$SECONDS
+    say "the phone left fastboot: the run is on"
+    if wait_fastboot $((SWAP_MINUTES * 60)) frost; then
+        say "back in the stock fastboot after $((SECONDS - started)) s"
+        record "back_in_fastboot_s=$((SECONDS - started))"
+        exit 0
+    fi
+    say "the stock fastboot did not come back within $SWAP_MINUTES min: hands needed (Power + Volume Down about 10 s, the cable in)"
+    exit 2
 fi
 say "restarting"
 fb reboot 2>&1 | tr -d '\r' | tee -a "$OUT_LOG"
