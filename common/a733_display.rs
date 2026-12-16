@@ -6,6 +6,14 @@
 pub const DE_COMPATIBLE: &str = "allwinner,display-engine-v352";
 pub const DE_BASE: u64 = 0x0500_0000;
 pub const DE_SIZE: u64 = 0x40_0000;
+/// The HDMI node (the DesignWare controller, its top PHY 0xE0000 above it) and TCON TV 0, as the board's tree has them, for
+/// sunxi_display's re-timing (205-DRV-0142).
+pub const HDMI_COMPATIBLE: &str = "allwinner,sunxi-hdmi";
+pub const HDMI_BASE: u64 = 0x0552_0000;
+pub const HDMI_SIZE: u64 = 0x10_0000;
+pub const TCON_TV_COMPATIBLE: &str = "allwinner,tcon-tv";
+pub const TCON_TV_BASE: u64 = 0x0573_0000;
+pub const TCON_TV_SIZE: u64 = 0x1000;
 /// VCH0 layer 0's attributes (bit 0: on), its size, its pitch and its address; the blender's pipe enables; DE top's status.
 pub const VCH0_ATTR: usize = 0x10_1000;
 pub const VCH0_SIZE: usize = 0x10_1004;

@@ -19,6 +19,8 @@ use mind::dev::{cap_info, Dma, Mmio};
 use mind::idl::display::{self as wit, PixelFormat};
 use mind::ipc::Endpoint;
 
+#[allow(dead_code)]
+mod a733;
 mod ccu;
 mod de2;
 mod de33;
@@ -42,6 +44,8 @@ const TAG: &str = "[SUNXI_DISPLAY]";
 const COMPATIBLE: [&str; 1] = ["allwinner,sun50i-h616-dw-hdmi"];
 /// The H5's DE2 mixer 0 (its tree has the H3's compatible string): the page flip on U-Boot's mode.
 const FLIP_COMPATIBLE: &str = "allwinner,sun8i-h3-de2-mixer-0";
+/// The A733's HDMI output (205-DRV-0142): the firmware's mode read back, re-timed to `mode=` where init passes one.
+const A733_COMPATIBLE: &str = "allwinner,sun60i-a733-hdmi";
 /// The H5's board check (`test`): flips between the GOP's framebuffer and colour bars, a second each.
 const TEST_FLIPS: usize = 6;
 const SLOT_TCON_TOP: usize = 7;
@@ -50,16 +54,17 @@ const SLOT_TCON_TV: usize = 8;
 const POLL_MS: usize = 500;
 
 // The arguments init passes.
-struct Args<'a> { compatible: &'a str, clock_khz: u32, screen: Option<(u16, u16)>, pattern: bool, fb: Option<u64>, test: bool }
+struct Args<'a> { compatible: &'a str, clock_khz: u32, screen: Option<(u16, u16)>, pattern: bool, fb: Option<u64>, test: bool, mode: Option<&'a str> }
 
 fn args(text: &str) -> Args<'_> {
-    let mut args = Args { compatible: "", clock_khz: ccu::PIXEL_KHZ, screen: None, pattern: false, fb: None, test: false };
+    let mut args = Args { compatible: "", clock_khz: ccu::PIXEL_KHZ, screen: None, pattern: false, fb: None, test: false, mode: None };
     for word in text.split_whitespace() {
         if let Some(value) = word.strip_prefix("clock=") { args.clock_khz = value.parse().unwrap_or(0); }
         else if let Some(value) = word.strip_prefix("screen=") {
             args.screen = value.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).filter(|&(w, h)| w > 0 && h > 0);
         }
         else if let Some(value) = word.strip_prefix("fb=0x") { args.fb = u64::from_str_radix(value, 16).ok(); }
+        else if let Some(value) = word.strip_prefix("mode=") { args.mode = Some(value); }
         else if word == "pattern" { args.pattern = true; }
         else if word == "test" { args.test = true; }
         else if word.contains(',') { args.compatible = word; }
@@ -250,6 +255,7 @@ fn main(info: &'static BootInfo) {
     mind::about!("sunxi_display — driver of the Allwinner H616's HDMI output (DE 3.3, TCON TV, DesignWare HDMI): the monitor's EDID, a mode, a framebuffer scanned out; on the H5, page flips at vertical blank on U-Boot's mode (DE2).\nUsage: started by init with the node's compatible string, clock=, screen=WxH and pattern; on the H5, fb= and test.");
     let args = args(mind::process::args_str());
     if args.compatible == FLIP_COMPATIBLE { h5(info, &args) }
+    if args.compatible == A733_COMPATIBLE { a733_output(info, &args) }
     if !args.compatible.is_empty() && !COMPATIBLE.contains(&args.compatible) {
         mind::println!("{} {} IS NO HDMI OUTPUT THIS DRIVER SERVES: NOT DRIVEN", TAG, args.compatible);
         idle();
@@ -279,6 +285,96 @@ fn main(info: &'static BootInfo) {
 
 // Nothing to drive: the grant held, nothing more done with it.
 fn idle() -> ! { loop { mind::time::sleep(3_600_000); } }
+
+// The A733 (205-DRV-0142): the HDMI output the firmware lit, read back and said; with `mode=`, re-timed by a733.rs's
+// steps, and the firmware's 1080p60 put back by the same steps if one fails. The DE keeps scanning the boot screen, so
+// a smaller mode shows its top left. Slots: SLOT_DEV0 the DE, SLOT_DEV1 the HDMI node (the controller at 0, its top PHY
+// at a733::TOP_PHY), SLOT_TCON_TV TCON TV 0.
+fn a733_output(info: &BootInfo, args: &Args) -> ! {
+    let map = |slot| if cap_info(slot).0 == CAP_KIND_MMIO { Mmio::map(slot).ok() } else { None };
+    let (Some(de), Some(hdmi), Some(tv)) = (map(SLOT_DEV0), map(SLOT_DEV1), map(SLOT_TCON_TV)) else {
+        mind::println!("{} A733: THE DE, HDMI OR TCON TV WINDOW NOT LENT: NOT DRIVEN", TAG);
+        idle()
+    };
+    let say_now = |when: &str| {
+        let running = a733::running(tv.read32(a733::TCON_CTL), tv.read32(a733::TCON_BASIC2), tv.read32(a733::TCON_BASIC3), tv.read32(a733::TCON_BASIC4));
+        mind::println!("{} A733 HDMI {}: TCON TV {:?} (W, H, HT, VT), TOP PHY PLL {:#010x}, PHY_STAT0 {:#04x}, DE OUTPUT {:#010x}, LAYER {:#010x} AT {:#010x}",
+            TAG, when, running, hdmi.read32(a733::TOP_PHY + 0x20), hdmi.read8(a733::PHY_STAT0), de.read32(a733::DE_SIZES[0]), de.read32(a733::DE_SIZES[1]), de.read32(0x10_1018));
+    };
+    say_now("AS THE FIRMWARE LEFT IT");
+    let Some(name) = args.mode else { mind::println!("{} A733: NO MODE ASKED, THE FIRMWARE'S KEPT", TAG); idle() };
+    let Some(t) = a733::timing(name) else { mind::println!("{} A733: {} IS NOT A MODE THIS DRIVER SETS: THE FIRMWARE'S KEPT", TAG, name); idle() };
+    if t.width > info.width as u32 || t.height > info.height as u32 {
+        mind::println!("{} A733: {} IS LARGER THAN THE BOOT SCREEN {}x{}: THE FIRMWARE'S KEPT", TAG, name, info.width, info.height);
+        idle()
+    }
+    let start = mind::time::monotonic_ns();
+    match a733_steps(&de, &hdmi, &tv, &t) {
+        Ok(()) => {
+            mind::println!("{} A733 HDMI RE-TIMED TO {} AT {} KHZ (VIC {}) IN {} MS: THE BOOT SCREEN'S TOP LEFT SHOWN", TAG, name, t.khz, t.vic, (mind::time::monotonic_ns() - start) / 1_000_000);
+            say_now("NOW");
+        }
+        Err((k, step)) => {
+            mind::println!("{} A733 HDMI: STEP {} ({:?}) FAILED: THE FIRMWARE'S 1920x1080 PUT BACK", TAG, k, step);
+            match a733_steps(&de, &hdmi, &tv, &a733::CEA_1080P60) {
+                Ok(()) => say_now("PUT BACK"),
+                Err((k, step)) => mind::println!("{} A733 HDMI: PUTTING 1080P60 BACK FAILED AT STEP {} ({:?}): THE NEXT BOOT'S FIRMWARE LIGHTS IT", TAG, k, step),
+            }
+        }
+    }
+    idle()
+}
+
+// a733.rs's steps for `t` on the three windows: the first that fails, and where.
+fn a733_steps(de: &Mmio, hdmi: &Mmio, tv: &Mmio, t: &a733::Timing) -> Result<(), (usize, a733::Step)> {
+    use a733::{Block as B, Step};
+    let (steps, n) = a733::steps(t).ok_or((0, Step::Pause(0)))?;
+    let word = |block: B, offset: usize| -> (&Mmio, usize) {
+        match block { B::Dw => (hdmi, offset), B::TopPhy => (hdmi, a733::TOP_PHY + offset), B::Tcon => (tv, offset), B::De => (de, offset) }
+    };
+    for (k, step) in steps[..n].iter().enumerate() {
+        let done = match *step {
+            Step::Write8(offset, value) => { hdmi.write8(offset, value); true }
+            Step::Mask8(offset, mask, on) => { let v = hdmi.read8(offset); hdmi.write8(offset, if on { v | mask } else { v & !mask }); true }
+            Step::Touch8(offset) => { hdmi.write8(offset, hdmi.read8(offset)); true }
+            Step::Write32(block, offset, value) => { let (w, at) = word(block, offset); w.write32(at, value); true }
+            Step::Update32(block, offset, clear, set) => { let (w, at) = word(block, offset); w.write32(at, (w.read32(at) & !clear) | set); true }
+            Step::WaitPllLock => a733_wait(|| hdmi.read32(a733::TOP_PHY + 0x40) & 1 != 0, 200, 100),
+            Step::PhyI2c(address, data) => a733_phy_write(hdmi, address, data),
+            Step::WaitTmdsLock => a733_wait(|| hdmi.read8(a733::PHY_STAT0) & 1 != 0, 500, 5),
+            Step::Pause(us) => { a733_pause(us); true }
+        };
+        if !done { return Err((k, *step)); }
+    }
+    Ok(())
+}
+
+// One Synopsys PHY register over the controller's PHY I2C master: done, or its error or no answer in 10 ms.
+fn a733_phy_write(hdmi: &Mmio, address: u8, data: u16) -> bool {
+    hdmi.write8(a733::IH_I2CMPHY_STAT0, 0x03);
+    hdmi.write8(a733::PHY_I2CM_ADDRESS, address);
+    hdmi.write8(a733::PHY_I2CM_DATAO_1, (data >> 8) as u8);
+    hdmi.write8(a733::PHY_I2CM_DATAO_0, data as u8);
+    hdmi.write8(a733::PHY_I2CM_OPERATION, 0x10);
+    for _ in 0..1000 {
+        a733_pause(10);
+        let status = hdmi.read8(a733::IH_I2CMPHY_STAT0);
+        if status != 0 { hdmi.write8(a733::IH_I2CMPHY_STAT0, status); return status & 0x01 == 0; }
+    }
+    false
+}
+
+fn a733_wait(ready: impl Fn() -> bool, tries: u32, us: u32) -> bool {
+    for _ in 0..tries { if ready() { return true; } a733_pause(us); }
+    ready()
+}
+
+// A pause of `us` microseconds: slept by the millisecond, spun below it.
+fn a733_pause(us: u32) {
+    if us >= 1000 { let _ = mind::time::sleep(us as usize / 1000); return; }
+    let end = mind::time::monotonic_ns() + us as u64 * 1000;
+    while mind::time::monotonic_ns() < end { core::hint::spin_loop(); }
+}
 
 // --- The H5: page flips on U-Boot's mode (100004-DRV-0125) ---
 
