@@ -309,11 +309,11 @@ fn probe_submit(dev: &mut impl Device, e: &mut fe::Engine, base: u64, bytes: u32
 /// The int16 probes, second round (the coordinator's word of 2026-12-16): type 4 in and out, strides in bytes, as the
 /// eighth run found exact for channel 0 and channel 1 its input minus 128. The zero-point guess tested directly: the
 /// bias words (the stream's last two; as built 256 each, the 8-bit correction 128 x 2) changed one at a time.
-/// The eleventh run's int16 probes: channel 1's bias (read at +8, the tenth run found) at small values, to measure its
-/// scale; then the kernel type 4 with 8-bit weights 1, 2 and 0 on the diagonal, to see how it reads them. Name, the
-/// words from channel 0's on (+0, +4, +8, +12), the kernel type, the diagonal weight.
-pub const INT16_BIASES: [(&str, [i32; 4], u32, u8); 6] = [("CH1 +8 = 1", [256, 0, 1, 0], 0, 2), ("CH1 +8 = 16", [256, 0, 16, 0], 0, 2),
-    ("CH1 +8 = 128", [256, 0, 128, 0], 0, 2), ("KERNEL 4, W 1", [256, 256, 0, 0], 4, 1), ("KERNEL 4, W 2", [256, 256, 0, 0], 4, 2), ("KERNEL 4, W 0", [256, 256, 0, 0], 4, 0)];
+/// The twelfth run's int16 probes: the guess that channel 1's bias field starts at byte 6 (the eleventh run: 1 at +8
+/// saturates channel 1), with 256 (predicted: channel 1 exact) and 512 (predicted: + 128) there, and with kernel type
+/// 4. Name, the words from channel 0's on (+0, +4, +8, +12), the kernel type, the diagonal weight.
+pub const INT16_BIASES: [(&str, [i32; 4], u32, u8); 4] = [("AS BUILT", [256, 256, 0, 0], 0, 2), ("CH1 256 AT BYTE 6", [256, 256 << 16, 0, 0], 0, 2),
+    ("CH1 512 AT BYTE 6", [256, 512 << 16, 0, 0], 0, 2), ("CH1 256 AT BYTE 6, KERNEL 4", [256, 256 << 16, 0, 0], 4, 2)];
 fn int16_probe(dev: &mut impl Device, e: &mut fe::Engine, pool: *mut u8, base: u64, say: &mut Say) {
     let v = |c: usize, i: usize| if c == 0 { (300 + 13 * i) as i32 } else { (5000 + 7 * i) as i32 };
     let q = [job::Quant { scale: 1.0, zero: 0 }, job::Quant { scale: 0.5, zero: 0 }, job::Quant { scale: 1.0, zero: 0 }];
