@@ -802,7 +802,7 @@ fn desk_said(seen: Option<&display::Desk>, lent: Option<&Lent>, mode: background
     let mode = background::LENDS.iter().find(|l| l.1 == mode).map_or("auto", |l| l.0);
     match (seen, lent) {
         (_, Some(l)) => format!("DESK {} DRAWN BY WM (desk = {})", l.line(), mode),
-        (None, None) => String::from("DESK: NO ANSWER FROM THE COMPOSITOR (display.wit 1.7): THE FIRST SCREEN ALONE"),
+        (None, None) => String::from("DESK: NO ANSWER FROM THE COMPOSITOR (display.wit 1.8): THE FIRST SCREEN ALONE"),
         (Some(d), None) if background::LENDS.iter().any(|l| l.0 == mode && l.1.lends(d.screens.len())) =>
             format!("DESK {}X{}: NO MEMORY FOR IT, OR THE COMPOSITOR REFUSED IT: THE FIRST SCREEN ALONE", d.width, d.height),
         (Some(d), None) => format!("DESK: {} SCREEN{}, NOT LENT (desk = {}): THE OTHERS SHOW THE FIRST", d.screens.len(), if d.screens.len() == 1 { "" } else { "S" }, mode),

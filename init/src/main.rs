@@ -100,7 +100,8 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "a client of sunxi_spi badged for the NOR flash on chip select 0, its reads only",
     "the POCO C40's SPMI arbiter: its core, read-write channels and EE 0's observer channels; badged clients; polled",
     "a client of spmi_pmic badged for the PON block and GPIO 5, read only; input; the DSI host's page for the backlight; polled",
-    "the POCO C40's ssi1 page and GPIO block page (U-Boot opened ssi1's clocks and pins); data/firmware/novatek/ read-only; input; polled",
+    "the POCO C40's ssi1 page and GPIO block page (U-Boot opened ssi1's clocks and pins); data/firmware/novatek/ read-only; input; optional orientation reader; polled",
+    "POCO SC7A20: the I2C5 page prepared by U-Boot and the sensor-only display endpoint",
     "POCO WCN: private radio input, passive Live survey or opt-in station endpoint on verified Live and enrolled slots",
     "screen; process control; input; the serial line"];
 const CLIENT: u8 = CAP_WRITE | CAP_GRANT;
