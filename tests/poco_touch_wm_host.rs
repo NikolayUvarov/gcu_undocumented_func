@@ -103,6 +103,55 @@ fn a_frost_tap_opens_and_closes_the_top_menu_and_a_drag_moves_a_title() {
 }
 
 #[test]
+fn the_wallpaper_date_and_its_shadow_clear_the_phones_bottom_row() {
+    use background::{Backdrop, Config, Face, Place, layout_in};
+
+    for turn in 0..4 {
+        let pixels = panel_turn::size(turn, SIZE.0, SIZE.1);
+        let (mut bg, problem) = Backdrop::new(Config::phone_defaults(), pixels, &mut |_| None);
+        assert!(problem.is_none());
+        for scale in [100, 150, 200] {
+            let (cw, ch) = scale::cell(scale);
+            let (cols, rows) = scale::cells(scale, pixels);
+            let origin = ((pixels.0 % cw) / 2, (pixels.1 % ch) / 2);
+            let mut wm = desk::Wm::new(cols, rows);
+            wm.rescale(cols, rows, scale);
+            bg.zoom = scale as usize;
+            assert!(bg.place(background::Cells { origin, size: (cw, ch), cols, rows }).is_none());
+            let info = background::Info { seconds: Some(43200), date: Some((2026, 12, 17)), ..Default::default() };
+            let mut edges = panel_turn::Insets::board("panel=poco-c40", SIZE).turned(turn);
+            for radius in [40, 68] {
+                edges[4] = radius;
+                wm.set_safe(Some(edges));
+                let desk = wm.first();
+                let bar = origin.1 + (desk.bottom() - 1) * ch;
+                if turn == 0 && scale == 100 && radius == 40 {
+                    let ((_, y, _, h), _, small) = layout_in(&bg.config, (0, 0, bg.width, bg.height), bg.unit, bg.zoom).unwrap();
+                    assert!((y + h) * bg.unit > bar && (y + h - 16 * small) * bg.unit < bar + ch);
+                }
+                bg.area = Some(phone_status::wallpaper_area(desk, (cw, ch), origin));
+                for place in [Place::BottomRight, Place::BottomLeft] {
+                    for face in [Face::Digital, Face::Analog] {
+                        let mut cfg = Config::phone_defaults();
+                        cfg.place = place;
+                        cfg.face = face;
+                        if scale == 200 { cfg.seconds = false; }
+                        let ((x, y, w, h), _, edge) = layout_in(&cfg, bg.info_area(), bg.unit, bg.zoom).expect("clock and date");
+                        assert!((y + h + edge) * bg.unit <= bar, "turn {turn}, scale {scale}, radius {radius}");
+                        assert!((x - edge) * bg.unit >= origin.0 + desk.x * cw);
+                        assert!((x + w + edge) * bg.unit <= origin.0 + desk.right() * cw);
+                        bg.config = cfg;
+                        bg.render(&info, &|_| [0xff; 16]);
+                        assert!(bg.over((x * bg.unit - origin.0) / cw, ((y + h - 1) * bg.unit - origin.1) / ch));
+                        assert!((0..cols).all(|col| !bg.over(col, desk.bottom() - 1)));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn the_phone_indicators_miss_the_cutout_corners_controls_and_compositor_marks() {
     use phone_status::{Link, Status, Strip};
     use tui::{Cell, Grid};

@@ -72,6 +72,11 @@ pub fn margins(phone: bool, pixels: (usize, usize), board: Option<[u16; 5]>) -> 
     board.or_else(|| phone.then_some(if pixels.0 < pixels.1 { [80, 0, 80, 0, 68] } else { [0, 80, 0, 80, 68] }))
 }
 
+// Use the same cell edges as the bars, including the terminal's centring pixels (100005-MOB-0080).
+pub fn wallpaper_area(desk: Rect, (cw, ch): (usize, usize), (x, y): (usize, usize)) -> (usize, usize, usize, usize) {
+    (x + desk.x * cw, y + desk.y * ch, desk.w * cw, desk.h * ch)
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Strip { pub first: Rect, pub second: Rect, pub side: bool }
 
