@@ -726,6 +726,8 @@ fn main(_info: &'static BootInfo) {
             }
             // Where the private state is, and whether it outlives the boot (205-EFF-0042): any client may ask.
             wit::Request::State => wit::reply_state(reply, &place),
+            // The heartbeat's `reboot_allowed` (750-EFF-0044): the policy's word, with init's client to ask.
+            wit::Request::RebootAllowed => wit::reply_reboot_allowed(reply, gw.reboot_allowed(badge) && present(SLOT_LIFECYCLE)),
             wit::Request::ReloadPolicy => {
                 let summary = gw.reload_policy(m, badge).map(|(version, sha, rules, read_ms)| wit::PolicySummary { version, sha256: hex(&sha), rules, read_ms });
                 wit::reply_reload_policy(reply, summary.as_ref().map_err(|f| error(*f)))

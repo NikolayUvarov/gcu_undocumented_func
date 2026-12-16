@@ -39,6 +39,33 @@ pub struct Heartbeat<'a> {
     /// The agent's state is on the RAM disk of a live boot, gone at the next one (205-EFF-0042): sent as
     /// `state_persistence: "volatile"`, which the server does not keep yet (its JSON decoding passes it by).
     pub volatile: bool,
+    /// The server's native contract 1.6 (750-EFF-0044, its task 114): this boot's ID, whether the owner allows a
+    /// restart, and whether an update's trial is unsettled; the server sends `reboot` only to an agent that says these.
+    pub native: Native<'a>,
+}
+
+/// The native contract's fields (1.6): `boot_id` (1 to 128 letters, digits, `.`, `-`, `_`, new at each boot; none
+/// when the agent has none), `reboot_allowed` and `update_trial_pending`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Native<'a> { pub boot_id: &'a str, pub reboot_allowed: bool, pub trial_pending: bool }
+
+/// The native contract this agent speaks.
+pub const NATIVE_CONTRACT: &str = "1.6";
+
+/// Whether `id` is a boot ID as the server takes one (its `validBootID`).
+pub fn boot_id_valid(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 128 && id != "." && id != ".." && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_')
+}
+
+/// A native `reboot`'s answer before the restart, `{"status":"accepted","boot_id":ID}`, or its refusal or failure,
+/// `{"status":"denied"|"failed","error":WHY}` (contract 1.6).
+pub fn reboot_result<'b>(buf: &'b mut [u8], status: &str, boot_id: &str, error: &str) -> Result<&'b [u8], Error> {
+    let mut w = Writer::new(buf);
+    w.object()?;
+    w.field_str("status", status)?;
+    if status == "accepted" { w.field_str("boot_id", boot_id)?; } else { w.field_str("error", error)?; }
+    w.end()?;
+    Ok(w.finish()?)
 }
 
 /// A trial the updater refused and fell back from (801-UPD-0037): the refused version and the updater's line, kept
@@ -86,6 +113,10 @@ pub fn heartbeat<'b>(buf: &'b mut [u8], h: &Heartbeat<'_>) -> Result<&'b [u8], E
     w.key("programs")?; w.array()?; w.end()?;
     w.field_str("system_state", if h.stopping { "shutting_down" } else { "running" })?;
     if h.volatile { w.field_str("state_persistence", "volatile")?; }
+    w.field_str("native_contract", NATIVE_CONTRACT)?;
+    if boot_id_valid(h.native.boot_id) { w.field_str("boot_id", h.native.boot_id)?; }
+    w.field_bool("reboot_allowed", h.native.reboot_allowed && boot_id_valid(h.native.boot_id))?;
+    w.field_bool("update_trial_pending", h.native.trial_pending)?;
     w.field_bool("busy", h.busy.is_some())?;
     if let Some(b) = h.busy {
         w.field_str("busy_since", b.since)?;
