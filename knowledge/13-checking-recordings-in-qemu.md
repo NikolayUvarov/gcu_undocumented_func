@@ -1,4 +1,4 @@
-# 09 — Checking a recording's sound and pictures in QEMU: a test tone through ALSA, and the host's FFmpeg as the checker
+# 13 — Checking a recording's sound and pictures in QEMU: a test tone through ALSA, and the host's FFmpeg as the checker
 
 **Revision:** 2026-12-16, branch `claude/wizardly-franklin-kec1a9`. **Track:** `APP`. **Why:** task 205-APP-0196 checks `camera`'s recordings in QEMU, away from any board. Its first checks recorded QEMU's silence, which shows the timing and the container but not what was heard. This file records what was learned on the way to a test tone, and what the host's FFmpeg reads of `camera`'s files.
 
