@@ -25744,24 +25744,48 @@ def archive_disk_check(args, disk):
             bench = re.search(r"RECORDED bench: 16 SEGMENTS, 2097152 BYTES IN (\d+) MS: (\d+) KBIT/S SUSTAINED, \d+ TICKS BEHIND, SLOWEST BEGIN (\d+) MS, SLOWEST COMMIT (\d+) MS, 2 GENERATIONS REMOVED", archive("bench rec bench 128 16 4 2", timeout=600))
             assert bench, vm.output
             require(archive("check rec bench"), "CHECKED bench: 2 GENERATIONS, 8 SEGMENTS COMMITTED, 0 BEGUN AND NOT COMMITTED, 1048576 BYTES: WHOLE")
-            # Three unpaced at once, segments of 128 KiB: 16, 20 and 24 of them, so that they end apart.
-            racers = {}
-            for k, cam in enumerate(("race1", "race2", "race3")):
-                out = vm.command(f"run -d {domain} blocks archive bench rec {cam} 128 {16 + 4 * k} 4 2 &")
+            # Three unpaced at once, segments of 128 KiB: 16, 20 and 24 of them, 4 a generation, 2 kept. Each is checked
+            # from the store once all have ended, as a log may end with its task (r243d: race1's never came back on a
+            # loaded machine); their figures are those their logs gave.
+            racers, counts = {}, {"race1": 16, "race2": 20, "race3": 24}
+            for cam, count in counts.items():
+                out = vm.command(f"run -d {domain} blocks archive bench rec {cam} 128 {count} 4 2 &")
                 racers[cam] = int(re.search(r"PID=(\d+) NAME=blocks BACKGROUND", out)[1])
-            raced = {cam: recorded(log)[1] for cam, log in follow(racers).items()}
-            for k, cam in enumerate(racers):
-                assert int(raced[cam][2]) == (16 + 4 * k) * 131072, raced[cam][0]
+            logs, deadline = {cam: "" for cam in racers}, time.time() + 600
+            while True:
+                for cam, pid in racers.items():
+                    out = vm.command(f"logs {pid}").replace("\r", "")
+                    body = re.search(r"LOGS PID=\d+ \([^)]*\):\n(.*)\nEND LOGS", out, re.S)
+                    logs[cam] += body[1] if body else ""
+                    assert "blocks: archive" not in logs[cam] and "DROPPED" not in logs[cam], logs[cam]
+                # ps's rows are real PIDs: ended when its row says EXITED or is gone.
+                states = {int(p): state for p, _, state in re.findall(r"^(\d+) ([\w#-]+) (\S+)", vm.command("ps", raw=True), re.M)}
+                if all(states.get(pid + BASE, "EXITED") == "EXITED" for pid in racers.values()):
+                    break
+                assert time.time() < deadline, ({cam: states.get(pid + BASE) for cam, pid in racers.items()}, logs)
+                time.sleep(1)
+            raced = {}
+            for cam, count in counts.items():
+                listed = archive(f"list rec {cam}")
+                found = {int(m[1]): (int(m[2]), m[3]) for m in re.finditer(r"^  SEGMENT (\d+) BYTES (\d+) MS \d+ CALENDAR \d+ \w+ SHA256 ([0-9a-f]{64}) DATA ", listed, re.M)}
+                # Its two newest generations: segments count - 7 to count, each 128 KiB of the stream at its place.
+                assert sorted(found) == list(range(count - 7, count + 1)), listed
+                for n, (size, sha) in found.items():
+                    assert size == 131072 and sha == hashlib.sha256(archive_stream((n - 1) * 131072, 131072)).hexdigest(), (cam, n, size, sha)
+                require(archive(f"check rec {cam}"), f"CHECKED {cam}: 2 GENERATIONS, 8 SEGMENTS COMMITTED, 0 BEGUN AND NOT COMMITTED, 1048576 BYTES: WHOLE")
+                if "RECORDED" in logs[cam]:
+                    raced[cam] = recorded(logs[cam])[1]
+                    assert int(raced[cam][1]) == count and int(raced[cam][2]) == count * 131072, raced[cam][0]
         finally:
             vm.close()
     paced = "; ".join(f"{cam} {s[4]} kbit/s, {s[5]} ticks behind, slowest begin {s[6]} ms, slowest commit {s[7]} ms, {s[8]} generations removed" for cam, (_, s) in done.items())
+    unpaced = "; ".join(f"{cam} {raced[cam][4]} kbit/s, slowest begin {raced[cam][6]} ms, slowest commit {raced[cam][7]} ms" if cam in raced else f"{cam}: its log was not read" for cam in counts)
     print(f"PASS: a recorder's archive on a disk the store owns, written from a memory domain with a limit of 16 MiB (307-STO-0062): "
           f"three writers at {rate} kbit/s each at once ({paced}) and a reader checking each while they wrote; after a reboot "
           f"every segment kept reads back whole, listed with the SHA-256 the test computed for its bytes; a segment cut by the "
           f"reboot is reported begun and not committed, and a writer opened again goes on after it; one writer unpaced, "
           f"16 segments of 128 KiB: {bench[2]} kbit/s, slowest begin {bench[3]} ms, slowest commit {bench[4]} ms; three unpaced at "
-          f"once, segments of 128 KiB, 2 generations kept: {', '.join(f'{s[4]} kbit/s' for s in raced.values())} (slowest begins "
-          f"{', '.join(f'{s[6]} ms' for s in raced.values())}, slowest commits {', '.join(f'{s[7]} ms' for s in raced.values())}). "
+          f"once, segments of 128 KiB, 2 generations kept, each read back whole from the store ({unpaced}). "
           f"QEMU {arch} under TCG, not a board's", flush=True)
 
 
