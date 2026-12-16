@@ -3,9 +3,11 @@ use alloc::format;
 use alloc::string::String;
 
 pub const USAGE: &str = "skeleton — the smallest native program a port starts from: its clocks, its log, the grants it asked for, and how it is stopped.\n\
-Usage: skeleton [SECONDS]  (1 to 3600, default 5)\n\
+Usage: skeleton [--pass] [SECONDS]  (1 to 3600, default 5)\n\
 It says the monotonic and the wall clock, whether each grant it asked for was lent (the system information, the network,\n\
-the camera), then a line a second. In the console Esc or Ctrl+C stops it; started with `run skeleton &`, `kill PID` does.";
+the camera) and whether the service answers, then a line a second. In the console Esc or Ctrl+C stops it; started with\n\
+`run skeleton &`, `kill PID` does. --pass: it also starts a second skeleton in the background with copies of what it was\n\
+lent, as a recorder starts a worker, and names its PID: `logs PID` shows what the second one got.";
 
 pub const DEFAULT_SECONDS: u32 = 5;
 pub const MAX_SECONDS: u32 = 3600;
@@ -18,6 +20,40 @@ pub fn seconds(args: &str) -> Result<u32, &'static str> {
         Ok(n) if (1..=MAX_SECONDS).contains(&n) => Ok(n),
         _ => Err("skeleton: SECONDS is a number from 1 to 3600"),
     }
+}
+
+/// How it runs: alone, passing its grants on to a second program it starts, or as that second program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode { Alone, Pass, Passed }
+
+/// The arguments of the second program `--pass` starts.
+pub const PASSED: &str = "--passed";
+
+/// The mode and the seconds, from the whole argument text: `[--pass] [SECONDS]`, or `--passed [SECONDS]`.
+pub fn mode(args: &str) -> Result<(Mode, u32), &'static str> {
+    let args = args.trim();
+    let (mode, rest) = match args.split_once(' ').map_or((args, ""), |(first, rest)| (first, rest)) {
+        ("--pass", rest) => (Mode::Pass, rest),
+        (PASSED, rest) => (Mode::Passed, rest),
+        _ => (Mode::Alone, args),
+    };
+    seconds(rest)
+        .map(|seconds| (mode, seconds))
+        .map_err(|error| if mode == Mode::Alone && args.starts_with('-') { "skeleton: the arguments are [--pass] [SECONDS]" } else { error })
+}
+
+/// The line of the program that passed its grants: what it passed, to which PID.
+pub fn passed(names: &[&str], pid: u64) -> String {
+    if names.is_empty() { return format!("SKELETON: PASSED NOTHING (NONE LENT) TO A SECOND PROGRAM, PID {}", pid); }
+    format!("SKELETON: PASSED {} TO A SECOND PROGRAM, PID {}", names.join(", "), pid)
+}
+
+/// The second program's first line.
+pub const STARTED_BY: &str = "SKELETON: STARTED BY ANOTHER PROGRAM, WITH THE GRANTS IT PASSED";
+
+/// The camera service's answer: the cameras it lists.
+pub fn camera(count: usize) -> String {
+    format!("SKELETON: CAMERA ANSWERED: {} CAMERA{}", count, if count == 1 { "" } else { "S" })
 }
 
 /// The monotonic clock's line: `now_ns` since boot, its resolution, and what it counts (`tsc_hz` 0: the tick).

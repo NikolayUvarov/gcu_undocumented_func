@@ -6,10 +6,13 @@ extern crate alloc;
 
 mod report;
 
+use alloc::format;
+use alloc::vec::Vec;
 use mind::abi::{BootInfo, SLOT_CAMERA, SLOT_NETWORK, SLOT_SYSINFO};
-use mind::idl::sysinfo;
+use mind::idl::{loader, sysinfo, video};
 use mind::ipc::Endpoint;
 use mind::time::monotonic_ns;
+use report::Mode;
 
 // Console: its lines go to the shell that started it. The rest the launcher lends if it may.
 mind::request!(REQUEST_CONSOLE | REQUEST_SYSINFO | REQUEST_NETWORK | REQUEST_CAMERA);
@@ -18,10 +21,11 @@ mind::entry!(main);
 
 fn main(_info: &'static BootInfo) {
     mind::about!(report::USAGE);
-    let seconds = match report::seconds(mind::process::args_str()) {
-        Ok(seconds) => seconds,
+    let (mode, seconds) = match report::mode(mind::process::args_str()) {
+        Ok(chosen) => chosen,
         Err(error) => { mind::println!("{}", error); return; }
     };
+    if mode == Mode::Passed { mind::println!("{}", report::STARTED_BY); }
     let start = monotonic_ns();
     let (_, resolution, tsc_hz) = mind::time::clock_info();
     mind::println!("{}", report::monotonic(start, resolution, tsc_hz));
@@ -38,6 +42,19 @@ fn main(_info: &'static BootInfo) {
     }
     mind::println!("{}", report::grant("NETWORK", lent(SLOT_NETWORK)));
     mind::println!("{}", report::grant("CAMERA", lent(SLOT_CAMERA)));
+    if lent(SLOT_CAMERA) {
+        match video::cameras(Endpoint(SLOT_CAMERA)) {
+            Ok(cameras) => mind::println!("{}", report::camera(cameras.len())),
+            Err(error) => mind::println!("SKELETON: CAMERA DID NOT ANSWER: {:?}", error),
+        }
+    }
+    // As a recorder starts a worker: a second program, given copies of what this one was lent and nothing else.
+    if mode == Mode::Pass {
+        match pass(seconds) {
+            Ok((names, pid)) => mind::println!("{}", report::passed(&names, pid)),
+            Err(error) => mind::println!("SKELETON: THE SECOND PROGRAM DID NOT START: {:?}", error),
+        }
+    }
     // A kill (Esc or Ctrl+C in the console, `kill PID`) ends the program between two lines, with no notice to it.
     for tick in 1..=seconds {
         let due = report::due(start, tick);
@@ -45,4 +62,21 @@ fn main(_info: &'static BootInfo) {
         mind::println!("SKELETON: TICK {} OF {} AT {} MS", tick, seconds, (monotonic_ns() - start) / 1_000_000);
     }
     mind::println!("SKELETON: ENDED AFTER {} MS", (monotonic_ns() - start) / 1_000_000);
+}
+
+// Starts `skeleton --passed SECONDS` with a copy of each grant this program holds of the three it asks for; the loader
+// takes only the launch slots, and the second program gets nothing else from this one.
+fn pass(seconds: u32) -> Result<(Vec<&'static str>, u64), mind::Error> {
+    let to = |error: loader::Error| mind::Error::Other(error as usize);
+    let session = loader::begin(Endpoint::LOADER, "skeleton", &format!("{} {}", report::PASSED, seconds))?.map_err(to)?;
+    let mut names = Vec::new();
+    for (slot, name) in [(SLOT_SYSINFO, "SYSINFO"), (SLOT_NETWORK, "NETWORK"), (SLOT_CAMERA, "CAMERA")] {
+        if mind::dev::cap_info(slot).0 == 0 { continue; }
+        if let Err(error) = loader::grant(Endpoint::LOADER, session, slot as u8, slot).and_then(|r| r.map_err(to)) {
+            let _ = loader::abort(Endpoint::LOADER, session);
+            return Err(error);
+        }
+        names.push(name);
+    }
+    loader::commit(Endpoint::LOADER, session)?.map_err(to).map(|pid| (names, pid))
 }

@@ -119,6 +119,7 @@ So a delayed report from the receiver, an old input queue, a busy compositor and
 
 ## Related
 
+- [knowledge/14](../knowledge/14-wm-frame-and-input-timing.md): what this task learned, in the knowledge base.
 - [000-APP-0188](000-APP-0188-where-the-aquariums-frame-time-goes.md): the background's frame time.
 - [205-APP-0194](205-APP-0194-a-pixel-window-for-the-recorder.md): the second half of the same request.
 - MOB's "A733 pointer latency and RTC retention" in [requests-MOB.md](requests-MOB.md#a733-pointer-latency-and-rtc-retention-2026-12-14): the board's side.

@@ -53,7 +53,11 @@ An external team ports a video recorder to MIND Core for the Orange Pi 4 Pro. Th
   - Its first run (2026-12-16, QEMU TCG x86-64 in a container) found 1 refresh while paused: a frame that came before Enter waited for its turn under the bound and was drawn after the pause began, the old picture again. Fixed in `pixwin/src/view.rs`: `Pace` keeps the source's new frame (`fresh`) apart from the view's own changes, and a pause drops a waiting frame while a marker moved before Enter is still drawn (a host test added).
   - The second run passed: 44 refreshes in 13577 ms at most 5 a second, paused 4902 ms with the picture unchanged and 0 refreshes while the source went from frame 186 to 308, 4004 KiB of its surface unmapped when closed, opened again 12 s later. QEMU's result, not a board's (MC-12.1).
 - **The guide** is [docs/api/pixel-window.md](../docs/api/pixel-window.md).
-- **Found:** a pixel window gets `wm`'s cell under the pointer, not its pixel, and cannot know the cell's size. The marker is right at a scale of 100 % only. This was asked of `KRN` in [requests-KRN.md](requests-KRN.md#a-pointers-pixel-in-a-pixel-window-apps-2026-12-16-for-205-app-0194), as a new version of the surface's layout.
+- **Found:** a pixel window gets `wm`'s cell under the pointer, not its pixel, and cannot know the cell's size. The marker is right at a scale of 100 % only. This was asked of `KRN` in [requests-KRN.md](requests-KRN.md#a-pointers-pixel-in-a-pixel-window-apps-2026-12-16-for-205-app-0194), as a new version of the surface's layout. KRN numbered it [205-KRN-0394](205-KRN-0394-a-pointers-pixel-in-a-pixel-window.md), and APP made it on this branch.
+- **Returned from round 243** (`LANDING/2026-12-16T1226Z-KRN-round-70e9be57.md`), the branch at 9d86adeff.
+  - **The failure.** The x86 wm suite failed twice on x32-2. The pixwin check's click left `wm`'s pointer at cell 6,5. Then `every_entry_reacts` read System>Restart's question in the shell's window under it as `RESTA?T THE MACHINE? (Y/N)`, until its 12 s ran out.
+  - **Why it passed here.** Since 205-KRN-0394 the check changes the scale after its last click, and a scale's change forgets the pointer.
+  - **The fix,** at 7ffd0dc40, so the read does not hang on where the pointer is: the question and its `ASKED BY` line match with at most one cell read as `?` where the pointer covers a letter. The whole wm suite passed with it here, 22 checks (QEMU TCG x86-64, this session's container).
 
 Not yet: the `wm` suite on aarch64 with the check.
 

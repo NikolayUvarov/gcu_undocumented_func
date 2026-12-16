@@ -3,7 +3,7 @@
 #![no_std]
 extern crate alloc;
 
-pub use mind::{jpegdec, keys, png, tui};
+pub use mind::{abi, jpegdec, keys, png, tui};
 
 pub mod aquarium;
 pub mod background;
@@ -11,6 +11,7 @@ pub mod bands;
 pub mod cellpaint;
 pub mod damage;
 pub mod desk;
+pub mod keyboard;
 pub mod latency;
 pub mod launcher;
 pub mod menu;

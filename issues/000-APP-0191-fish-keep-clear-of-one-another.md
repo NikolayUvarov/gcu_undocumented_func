@@ -72,10 +72,18 @@ The drawing's part, the near plane of 0.015 for all projected geometry, is MOB's
   | a step, most | 51.4 µs | 60.4 µs |
 
   The centres still come under 0.42 where small fish swim side by side, clear of each other.
-- **Not done yet:** the QEMU wm and reef suites on this change. The look on the board is MOB's and the maintainer's.
+- **QEMU, x86, this container (TCG, 4 CPUs):** the whole wm suite passed at 7ffd0dc40, 22 checks.
+- **The reef suite, the same container, at 7ffd0dc40:** passed. It ran the aquarium travelling for 30 minutes at 1920 × 1080:
+  - the scene's memory 323 KiB throughout, at most 22 fish, 35746 steps;
+  - 6.6 frames a second of 10, 47 ms a frame on average, 20100 ms dropped;
+  - a key to `wm`'s state line in 71 ms (median of 30).
+
+  The run before this change, in the same container, drew 7.2 frames a second at 42 ms ([100005-APP-0206](100005-APP-0206-the-aquarium-steered-by-the-phones-tilt.md)). The gap is far larger than the 8 µs a step this change costs on the host, so it is more likely the container's load than the change, but that is not shown. QEMU's figures, not a board's (MC-12.1).
+- **Not done yet:** the look on the board, which is MOB's and the maintainer's.
 
 ## Related
 
+- [knowledge/15](../knowledge/15-aquarium-fish-keep-clear.md): what this task learned, in the knowledge base.
 - [000-APP-0171](000-APP-0171-a-native-ascii-aquarium-in-wm.md), [000-APP-0174](000-APP-0174-aquarium-intelligence-as-its-own-setting.md) and [000-APP-0177](000-APP-0177-the-moray-turns-along-its-body.md).
 - [000-APP-0190](000-APP-0190-first-person-optics-and-the-water-surface.md): the near plane.
 - [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md).

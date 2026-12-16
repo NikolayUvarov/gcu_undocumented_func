@@ -23,6 +23,8 @@ mod desk;
 mod menu;
 #[path = "../wm/src/launcher.rs"]
 mod launcher;
+#[path = "../wm/src/keyboard.rs"]
+mod keyboard;
 #[path = "../wm/src/shortcuts.rs"]
 mod shortcuts;
 #[path = "../libmind/src/inflate.rs"]
@@ -4203,6 +4205,136 @@ fn settings_take_a_swipe_from_the_desk_when_the_finger_comes_up() {
 }
 
 #[test]
+fn the_background_rows_reach_steering_by_a_finger() {
+    // 100005-APP-0211: a vertical swipe on the background rows scrolls them, the rows following the finger, and changes
+    // and chooses nothing; at the far end a swipe along Steering and its arrows step it; back at the top Picture is
+    // tapped; a key brings the chosen row back into sight.
+    use settings::{row_count, Outcome, Settings, STEER_ROW};
+    fn draw(wm: &mut Wm) -> Vec<String> {
+        let (w, h) = (wm.desk.cols, wm.desk.rows);
+        let mut cells = vec![Cell::BLANK; w * h];
+        let mut grid = Grid::new(&mut cells, w, h);
+        wm.draw(&mut grid, &DARK, &mut |_: u32, _: usize, _: usize| None, None);
+        (0..h).map(|y| (0..w).map(|x| grid.get(x, y).ch).collect()).collect()
+    }
+    fn row_at(wm: &mut Wm, page: Rect, shown: usize, name: &str) -> Option<usize> {
+        let lines = draw(wm);
+        (page.y + 1..=page.y + shown).find(|&y| lines[y].chars().skip(page.x).collect::<String>().starts_with(name))
+    }
+    fn swipe(wm: &mut Wm, x: usize, from: usize, to: usize) -> Action {
+        assert_eq!(wm.pointer(x, from, 1, 0), Action::Redraw);
+        wm.pointer(x, to, 0, 0)
+    }
+    // A phone upright and turned at 200 %, a short window, upright and turned at 100 %, and a desktop.
+    for (w, h, touch) in [(45, 51, true), (103, 22, true), (40, 20, true), (90, 103, true), (206, 45, true), (160, 50, false)] {
+        let mut wm = Wm::new(w, h);
+        wm.touch = touch;
+        wm.background.picture = Picture::Aquarium;
+        let config = wm.background.clone();
+        wm.key(alt_char('s'));
+        let Mode::Settings(s) = &wm.mode else { panic!() };
+        let (page, shown) = (s.layout().page, s.layout().rows_shown());
+        assert!(shown < row_count(&config), "{}x{}: more rows than fit", w, h);
+        let x = page.x + 2;
+        assert_eq!(row_at(&mut wm, page, shown, "Picture"), Some(page.y + 1), "{}x{}", w, h);
+        assert_eq!(row_at(&mut wm, page, shown, "Steering"), None, "{}x{}", w, h);
+        // Up the screen to the end, by swipes of two rows or more; nothing changes and nothing is chosen.
+        let mut swipes = 0;
+        while row_at(&mut wm, page, shown, "Steering").is_none() {
+            let from = page.y + shown;
+            assert_eq!(swipe(&mut wm, x, from, from - (shown - 1).max(2)), Action::Redraw, "{}x{}", w, h);
+            swipes += 1;
+            assert!(swipes <= row_count(&config), "{}x{}: Steering not reached", w, h);
+        }
+        assert_eq!(wm.background, config, "{}x{}: scrolling changed a setting", w, h);
+        let Mode::Settings(s) = &wm.mode else { panic!() };
+        assert!((s.row, s.on_pages) == (0, true), "{}x{}: scrolling chose a row", w, h);
+        assert_eq!(s.first_shown(&config, shown), row_count(&config) - shown, "{}x{}: Steering is the last row", w, h);
+        let lines = draw(&mut wm);
+        assert!(lines[page.y].contains('↑') && !lines[page.y].contains('↓'), "{}x{}: the title says more rows are above: {}", w, h, lines[page.y]);
+        // Further up it stays at the end.
+        let y = row_at(&mut wm, page, shown, "Steering").unwrap();
+        swipe(&mut wm, x, page.y + shown, page.y + 1);
+        assert_eq!(row_at(&mut wm, page, shown, "Steering"), Some(y), "{}x{}", w, h);
+        assert_eq!(y, page.y + shown, "{}x{}: the last row at the page's foot", w, h);
+        // Steering stepped both ways: along it, then by its arrows; the rows stay where they are.
+        let v = page.x + 12;
+        let steer = |c: &Config| c.aquarium.steer;
+        let before = steer(&config);
+        wm.pointer(v + 6, y, 1, 0);
+        let Action::Settings(right) = wm.pointer(v + 6 + settings::SWIPE, y, 0, 0) else { panic!("{}x{}: a swipe to the right", w, h) };
+        assert_ne!(steer(&right), before, "{}x{}", w, h);
+        wm.pointer(v + 6 + settings::SWIPE, y, 1, 0);
+        let Action::Settings(left) = wm.pointer(v + 6, y, 0, 0) else { panic!("{}x{}: a swipe to the left", w, h) };
+        assert_eq!(steer(&left), before, "{}x{}: back", w, h);
+        let line = draw(&mut wm)[y].clone();
+        let close = line.chars().skip(v).position(|c| c == '>').unwrap();
+        for (at, what) in [(v, "<"), (v + close, ">")] {
+            wm.pointer(at, y, 1, 0);
+            let Action::Settings(c) = wm.pointer(at, y, 0, 0) else { panic!("{}x{}: {}", w, h, what) };
+            assert_ne!(steer(&c), steer(&left), "{}x{}: {}", w, h, what);
+            wm.pointer(if at == v { v + close } else { v }, y, 1, 0);
+            let Action::Settings(c) = wm.pointer(if at == v { v + close } else { v }, y, 0, 0) else { panic!() };
+            assert_eq!(steer(&c), before, "{}x{}: {} undone", w, h, what);
+        }
+        assert_eq!(row_at(&mut wm, page, shown, "Steering"), Some(y), "{}x{}: stepping kept the rows", w, h);
+        let Mode::Settings(s) = &wm.mode else { panic!() };
+        assert_eq!(s.row, STEER_ROW);
+        // Down the screen back to the top, then Picture tapped on its arrow.
+        let mut swipes = 0;
+        while row_at(&mut wm, page, shown, "Picture").is_none() {
+            swipe(&mut wm, x, page.y + 1, page.y + 1 + (shown - 1).max(2));
+            swipes += 1;
+            assert!(swipes <= row_count(&config), "{}x{}: Picture not reached", w, h);
+        }
+        assert_eq!(row_at(&mut wm, page, shown, "Picture"), Some(page.y + 1), "{}x{}", w, h);
+        assert_eq!(wm.background.aquarium.steer, before);
+        assert!(draw(&mut wm)[page.y].contains('↓'), "{}x{}: more rows below", w, h);
+        wm.pointer(v, page.y + 1, 1, 0);
+        let Action::Settings(c) = wm.pointer(v, page.y + 1, 0, 0) else { panic!("{}x{}: Picture's <", w, h) };
+        assert_ne!(c.picture, Picture::Aquarium, "{}x{}", w, h);
+        let Mode::Settings(s) = &wm.mode else { panic!() };
+        assert_eq!((s.row, s.on_pages), (0, false), "{}x{}", w, h);
+    }
+    // A swipe begun off the rows scrolls nothing; a key brings the chosen row back into sight.
+    let aquarium = Config { picture: Picture::Aquarium, ..Config::default() };
+    let mut s = Settings::new(&aquarium, (45, 51));
+    let (layout, shown) = (s.layout(), s.layout().rows_shown());
+    let (page, x) = (layout.page, layout.page.x + 2);
+    s.press(x, page.y + shown);
+    assert_eq!(s.release(x, page.y + 1, &aquarium), Outcome::Stay);
+    assert_eq!(s.first_shown(&aquarium, shown), (shown - 1).min(row_count(&aquarium) - shown), "as far as the finger went, to the end");
+    s.press(x, page.y + 1);
+    s.release(x, page.y + shown, &aquarium);
+    s.press(x, page.y + 5);
+    s.release(x, page.y + 2, &aquarium);
+    let scrolled = s.first_shown(&aquarium, shown);
+    assert_eq!(scrolled, 3, "back at the top, then three rows");
+    s.press(x, layout.window.y);
+    s.release(x, layout.window.y + 4, &aquarium);
+    assert_eq!(s.first_shown(&aquarium, shown), scrolled, "a swipe on the frame");
+    s.press(x, page.y);
+    s.release(x, page.y + 4, &aquarium);
+    assert_eq!(s.first_shown(&aquarium, shown), scrolled, "a swipe on the page's title");
+    s.press(x, page.y + 4);
+    s.release(x + 1, page.y + 2, &aquarium);
+    assert_eq!(s.first_shown(&aquarium, shown), scrolled + 2, "a short swipe, a little across");
+    s.press(x, page.y + 2);
+    s.release(x + 3, page.y + 4, &aquarium);
+    assert_eq!(s.first_shown(&aquarium, shown), scrolled + 2, "more across than up or down: nothing");
+    s.key(key(KEY_DOWN), &aquarium);
+    assert_eq!(s.first_shown(&aquarium, shown), 0, "Down from the pages chooses the first row and shows it");
+    // Rows that all fit do not scroll.
+    let plain = Config::default();
+    let mut s = Settings::new(&plain, (160, 50));
+    let (page, shown) = (s.layout().page, s.layout().rows_shown());
+    assert_eq!(shown, row_count(&plain));
+    s.press(page.x + 2, page.y + shown);
+    s.release(page.x + 2, page.y + 1, &plain);
+    assert_eq!(s.first_shown(&plain, shown), 0);
+}
+
+#[test]
 fn the_run_dialog_closes_by_its_buttons_its_cross_and_a_press_outside_it() {
     // 100005-APP-0209: a phone has no Esc: Cancel, the × on its frame and a press outside the Run dialog close it; Run
     // starts what was typed, as Enter does; a press elsewhere on it leaves it open.
@@ -4268,4 +4400,224 @@ fn phone_controls_clear_the_cutout_in_each_turn_without_cropping_the_reef() {
             assert_eq!((w.desk.cols,w.desk.rows), grid);
         }
     }
+}
+
+// The middle of the face of the first key that is `cap` over `panel`, on the row of its label.
+fn key_middle(k: &keyboard::Keyboard, panel: Rect, cap: keyboard::Cap) -> (usize, usize) {
+    let f = k.slots(panel).into_iter().find(|s| s.cap == cap).unwrap_or_else(|| panic!("{:?} in {:?}", cap, k.layer)).face;
+    (f.x + f.w / 2, f.y + f.h.saturating_sub(1) / 2)
+}
+
+#[test]
+fn the_on_screen_keyboards_keys() {
+    use keyboard::{panel, Cap, Keyboard, Layer, Outcome, ROWS};
+    // The POCO's panel upright and turned, at 100 %, 150 % and 200 %: the keys above the status line, a target of
+    // 72 pixels high each where half the room between the bars holds four of them, else a share of that half.
+    for (screen, scale, at, row) in [((720, 1650), 100, 82, 5), ((720, 1650), 150, 55, 3), ((720, 1650), 200, 38, 3),
+                                     ((1650, 720), 100, 24, 5), ((1650, 720), 150, 17, 3), ((1650, 720), 200, 13, 2)] {
+        let cell = scale::cell(scale);
+        let (cols, rows) = scale::cells(scale, screen);
+        let first = Rect::new(0, 0, cols, rows);
+        let p = panel(first, cell);
+        assert_eq!((p.x, p.y, p.w, p.h), (0, at, cols, row * ROWS), "{:?} at {} %", screen, scale);
+        assert_eq!(p.bottom() + 1, rows, "the status line stays under the keys");
+        assert!(p.h <= (rows - 2) / 2 && (row * cell.1 >= launcher::TARGET_PX || row == (rows - 2) / 2 / ROWS), "{:?} at {} %: {} px", screen, scale, row * cell.1);
+        // Every cell of the panel is one key's, in each layer; a key's face is inside its place, a letter at least 7 cells
+        // of 8 pixels wide on the narrowest screen at 100 %.
+        for layer in [Layer::Latin, Layer::Cyrillic, Layer::Digits, Layer::Signs] {
+            let mut k = Keyboard::new();
+            k.layer = layer;
+            let slots = k.slots(p);
+            for y in p.y..p.bottom() { for x in p.x..p.right() { assert_eq!(slots.iter().filter(|s| s.hit.contains(x, y)).count(), 1, "{:?} {:?} at {},{}", screen, layer, x, y); } }
+            for s in &slots { assert!(s.face.x >= s.hit.x && s.face.right() <= s.hit.right() && s.face.y == s.hit.y && s.face.bottom() <= s.hit.bottom() && s.face.w > 0 && s.face.h > 0, "{:?}", s); }
+            if (screen, scale) == ((720, 1650), 100) { assert!(slots.iter().filter(|s| matches!(s.cap, Cap::Char(_))).all(|s| s.face.w >= 7), "{:?}", layer); }
+        }
+    }
+    // A touch-only loop: English with Shift, a comma and a space, Russian, digits and signs, Backspace and Enter.
+    let p = panel(Rect::new(0, 0, 90, 103), scale::cell(100));
+    let mut k = Keyboard::new();
+    let mut typed = String::new();
+    let mut words = Vec::new();
+    let mut now = 0;
+    for cap in [Cap::Shift, Cap::Char('h'), Cap::Char('i'), Cap::Char(','), Cap::Space, Cap::Language, Cap::Char('м'), Cap::Char('и'), Cap::Char('р'),
+                Cap::Digits, Cap::Char('!'), Cap::Space, Cap::Char('4'), Cap::Char('2'), Cap::Backspace, Cap::Signs, Cap::Char('№'), Cap::Letters,
+                Cap::Language, Cap::Char('q'), Cap::Enter] {
+        let (x, y) = key_middle(&k, p, cap);
+        k.press(p, x, y, now);
+        assert_eq!(k.pressed().map(|i| k.slots(p)[i].cap), Some(cap));
+        if let Outcome::Type(word) = k.release(p, x, y, now + 90) {
+            words.push(word);
+            let key = Key::from_event(word).expect("a key press");
+            match key.code() { keys::Code::Backspace => { typed.pop(); } keys::Code::Enter => typed.push('\n'), _ => typed.push(key.text().expect("a character")) }
+        }
+        now += 200;
+    }
+    assert_eq!(typed, "Hi, мир! 4№q\n");
+    // The words are a keyboard's: Shift's letter with MOD_SHIFT, Backspace and Enter as the PS/2 decoder makes them.
+    assert_eq!(words[0], event(0, 'H' as u32, MOD_SHIFT));
+    assert!(words.contains(&event(KEY_BACKSPACE, 0x08, 0)) && words.last() == Some(&event(KEY_ENTER, '\n' as u32, 0)));
+    // Shift once is for one letter; twice it holds for every letter until a third tap.
+    assert_eq!(k.tap(Cap::Shift, false), Outcome::Stay);
+    assert_eq!(k.tap(Cap::Shift, false), Outcome::Stay);
+    assert_eq!(k.name(), "EN+CAPS");
+    assert_eq!((k.tap(Cap::Char('a'), false), k.tap(Cap::Char('b'), false)), (Outcome::Type(event(0, 'A' as u32, MOD_CAPS)), Outcome::Type(event(0, 'B' as u32, MOD_CAPS))));
+    k.tap(Cap::Shift, false);
+    assert_eq!(k.tap(Cap::Char('c'), false), Outcome::Type(event(0, 'c' as u32, 0)));
+    // A hold gives a letter's other form: е → ё, ь → ъ; other keys type as tapped.
+    k.tap(Cap::Language, false);
+    let (x, y) = key_middle(&k, p, Cap::Char('е'));
+    k.press(p, x, y, 10_000);
+    assert_eq!(k.release(p, x, y, 10_000 + launcher::HOLD_MS), Outcome::Type(event(0, 'ё' as u32, 0)));
+    assert_eq!(k.tap(Cap::Char('ь'), true), Outcome::Type(event(0, 'ъ' as u32, 0)));
+    assert_eq!(k.tap(Cap::Char('ж'), true), Outcome::Type(event(0, 'ж' as u32, 0)));
+    // A finger that lifts off the key it pressed types nothing, nor does one cancelled meanwhile.
+    let (x, y) = key_middle(&k, p, Cap::Char('ж'));
+    let (ox, oy) = key_middle(&k, p, Cap::Char('э'));
+    k.press(p, x, y, 11_000);
+    k.drag(p, ox, oy);
+    assert_eq!(k.pressed(), None);
+    assert_eq!(k.release(p, ox, oy, 11_090), Outcome::Stay);
+    k.press(p, x, y, 12_000);
+    k.cancel();
+    assert_eq!(k.release(p, x, y, 12_090), Outcome::Stay);
+    // A finger that wanders within its key still types it.
+    k.press(p, x, y, 13_000);
+    k.drag(p, x + 1, y + 1);
+    assert_eq!(k.release(p, x + 1, y + 1, 13_090), Outcome::Type(event(0, 'ж' as u32, 0)));
+}
+
+#[test]
+fn the_on_screen_keyboard_opened_and_hidden_by_touch() {
+    use keyboard::Cap;
+    // The POCO's 720 x 1650 at 100 %, touch mode on: the shell's window fills the area, in front; another lies low.
+    let mut wm = Wm::new(90, 103);
+    (wm.scale, wm.touch) = (100, true);
+    wm.desk.add(text(2, "fm"));
+    wm.desk.place(2, Rect::new(10, 60, 40, 30));
+    wm.desk.add(text(1, "shell"));
+    wm.desk.place(1, wm.desk.area());
+    wm.desk.take_changed();
+    let tap = |wm: &mut Wm, x: usize, y: usize| { let a = wm.pointer(x, y, 1, 0); assert_eq!(a, Action::Redraw); wm.pointer(x, y, 0, 0) };
+    // The keyboard's icon beside the launcher's opens it: no click reaches a window, the focus stays.
+    let launcher = wm.icon().unwrap();
+    let icon = wm.keyboard_icon().unwrap();
+    assert_eq!((icon.x, icon.y, icon.w, icon.h), (launcher.right() + 1, launcher.y, launcher.w, launcher.h));
+    assert_eq!(tap(&mut wm, icon.x + 1, icon.y + 1), Action::Redraw);
+    let panel = wm.keyboard_panel().expect("shown");
+    assert_eq!((panel.y, panel.h), (82, 20));
+    assert!(wm.status().contains(" KEYBOARD=EN") && wm.status().starts_with("MODE=NORMAL"), "{}", wm.status());
+    assert_eq!(wm.desk.focus(), Some(1));
+    // The windows keep above the keys: the one filling the area fills what is left, the low one moves up.
+    assert_eq!(rect(&wm.desk, 1), (0, 1, 90, 81));
+    assert_eq!(rect(&wm.desk, 2), (10, 52, 40, 30));
+    let mut changed = wm.desk.take_changed();
+    changed.sort();
+    assert_eq!(changed, vec![1, 2]);
+    // The icons leave the window's last lines clear while the keys show.
+    assert!(wm.icon().is_none() && wm.keyboard_icon().is_none());
+    // A key's tap is a key's word for whatever has the keys: in the desk's mode, the window in front.
+    let (x, y) = key_middle(&wm.keyboard, panel, Cap::Char('h'));
+    assert_eq!(tap(&mut wm, x, y), Action::Typed(event(0, 'h' as u32, 0)));
+    assert_eq!(wm.key(Key(event(0, 'h' as u32, 0))), Action::Forward);
+    // A press on the keys that ends over a window reaches no window; one on a window that ends on the keys stays the
+    // window's.
+    wm.pointer(x, y, 1, 0);
+    assert_eq!(wm.pointer(x, 10, 1, 0), Action::Redraw);
+    assert_eq!(wm.pointer(x, 10, 0, 0), Action::Redraw);
+    assert!(matches!(wm.pointer(30, 10, 1, 0), Action::Pointer { id: 1, .. }));
+    assert!(matches!(wm.pointer(x, y, 0, 0), Action::Pointer { id: 1, .. }));
+    // Drawn: the keys over the foot of the screen, the status line under them.
+    let mut cells = vec![Cell::BLANK; 90 * 103];
+    let mut grid = Grid::new(&mut cells, 90, 103);
+    wm.draw(&mut grid, &DARK, &mut |_, _, _| None, None);
+    let row = |grid: &Grid, y: usize| (0..90).map(|x| grid.get(x, y).ch).collect::<String>();
+    let letters = row(&grid, key_middle(&wm.keyboard, panel, Cap::Char('q')).1);
+    assert!(letters.contains('q') && letters.contains('p'), "{}", letters);
+    assert!(row(&grid, key_middle(&wm.keyboard, panel, Cap::Space).1).contains("English"));
+    // ▼ hides it: each window gets its frame back, the focus is the same.
+    let (x, y) = key_middle(&wm.keyboard, panel, Cap::Hide);
+    assert_eq!(tap(&mut wm, x, y), Action::Redraw);
+    assert!(wm.keyboard_panel().is_none() && !wm.status().contains("KEYBOARD"), "{}", wm.status());
+    assert_eq!((rect(&wm.desk, 1), rect(&wm.desk, 2), wm.desk.focus()), ((0, 1, 90, 101), (10, 60, 40, 30), Some(1)));
+    // A window moved while the keys show stays where it was put.
+    tap(&mut wm, icon.x + 1, icon.y + 1);
+    wm.desk.place(2, Rect::new(5, 20, 40, 30));
+    let (x, y) = key_middle(&wm.keyboard, panel, Cap::Hide);
+    tap(&mut wm, x, y);
+    assert_eq!(rect(&wm.desk, 2), (5, 20, 40, 30));
+    // Run asks for text: the keys show with it and its line above them; the keys edit the line as a keyboard's do.
+    wm.key(alt_char('r'));
+    let panel = wm.keyboard_panel().expect("shown for Run");
+    let (frame, run, _, _) = desk::run_rects(90, panel.y);
+    assert!(frame.bottom() <= panel.y, "{:?} {:?}", frame, panel);
+    let typing = |wm: &mut Wm, cap: Cap| {
+        let (x, y) = key_middle(&wm.keyboard, wm.keyboard_panel().unwrap(), cap);
+        match tap(wm, x, y) { Action::Typed(word) => wm.key(Key(word)), other => other }
+    };
+    for c in "ls".chars() { typing(&mut wm, Cap::Char(c)); }
+    assert!(matches!(&wm.mode, Mode::Run(l) if l.as_str() == "ls"), "{}", wm.status());
+    // ▼ hides the keys; they stay hidden while that line is edited, and Run stays.
+    typing(&mut wm, Cap::Hide);
+    wm.key(chr('x'));
+    assert!(wm.keyboard_panel().is_none() && matches!(&wm.mode, Mode::Run(l) if l.as_str() == "lsx"), "{}", wm.status());
+    // Their icon brings them back without closing Run or losing its line.
+    let icon = wm.keyboard_icon().unwrap();
+    assert_eq!(tap(&mut wm, icon.x + 1, icon.y + 1), Action::Redraw);
+    assert!(wm.keyboard_panel().is_some() && matches!(&wm.mode, Mode::Run(l) if l.as_str() == "lsx"), "{}", wm.status());
+    // Run's own button is where it is drawn, above the keys.
+    let mut cells = vec![Cell::BLANK; 90 * 103];
+    let mut grid = Grid::new(&mut cells, 90, 103);
+    wm.draw(&mut grid, &DARK, &mut |_, _, _| None, None);
+    assert_eq!(row(&grid, run.y).chars().skip(run.x).take(7).collect::<String>(), "[ Run ]");
+    // Enter on the keys runs the line; the keys opened by hand stay.
+    assert_eq!(typing(&mut wm, Cap::Enter), Action::Run(String::from("lsx")));
+    assert!(wm.keyboard_panel().is_some() && wm.status().starts_with("MODE=NORMAL"), "{}", wm.status());
+    // The keys Run opened go with it.
+    typing(&mut wm, Cap::Hide);
+    wm.key(alt_char('r'));
+    assert!(wm.keyboard_panel().is_some());
+    wm.key(key(KEY_ESC));
+    assert!(wm.keyboard_panel().is_none() && wm.status().starts_with("MODE=NORMAL"), "{}", wm.status());
+    assert_eq!(rect(&wm.desk, 1), (0, 1, 90, 101));
+}
+
+#[test]
+fn the_on_screen_keyboard_turned_and_left() {
+    use keyboard::Cap;
+    // The panel turned with the keys open and a finger on one: the press is let go, the keys and the window follow.
+    let mut wm = Wm::new(90, 103);
+    (wm.scale, wm.touch) = (100, true);
+    wm.desk.add(text(1, "shell"));
+    wm.desk.place(1, wm.desk.area());
+    wm.show_keyboard(false);
+    let panel = wm.keyboard_panel().unwrap();
+    let (x, y) = key_middle(&wm.keyboard, panel, Cap::Char('a'));
+    wm.pointer(x, y, 1, 0);
+    wm.relayout(screens::layout((206, 45), &[]), 100);
+    let panel = wm.keyboard_panel().expect("still shown");
+    assert_eq!((panel.y, panel.w, panel.h), (24, 206, 20));
+    assert_eq!(rect(&wm.desk, 1), (0, 1, 206, 23));
+    assert_eq!(wm.pointer(x, y, 0, 0), Action::Redraw);
+    // At 200 % turned the keys take half the room between the bars, the window the rest.
+    wm.relayout(screens::layout((103, 22), &[]), 200);
+    let panel = wm.keyboard_panel().unwrap();
+    assert_eq!((panel.y, panel.h), (13, 8));
+    assert_eq!(rect(&wm.desk, 1), (0, 1, 103, 12));
+    // Back upright at 200 %; then touch mode turned off hides the keys and gives the window its area.
+    wm.relayout(screens::layout((45, 51), &[]), 200);
+    assert_eq!((wm.keyboard_panel().unwrap().y, rect(&wm.desk, 1)), (38, (0, 1, 45, 37)));
+    wm.touch = false;
+    wm.sync_keyboard();
+    assert!(wm.keyboard_panel().is_none() && !wm.keyboard.open);
+    assert_eq!(rect(&wm.desk, 1), (0, 1, 45, 49));
+    // Out of touch mode there is no keyboard to show, and Run asks for none.
+    wm.show_keyboard(false);
+    wm.key(alt_char('r'));
+    assert!(wm.keyboard_panel().is_none() && wm.keyboard_icon().is_none());
+    // A full-screen window keeps above the keys too.
+    wm.key(key(KEY_ESC));
+    wm.touch = true;
+    wm.desk.toggle_full(1);
+    wm.show_keyboard(false);
+    assert_eq!(wm.desk.content(1), Rect::new(0, 0, 45, 38));
 }

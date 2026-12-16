@@ -1,6 +1,6 @@
 # 100005-APP-0204 — `wm`'s scale on a phone: even letters at 150 %, a 200 % that fits, Settings that reflow
 
-**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** open (2026-12-16) · **Blocked by:** the even letters alone: `glyph_cell` is in `libmind/src/gfx.rs`, KRN's ([requests-KRN.md](requests-KRN.md), "Even letters at a scale that is not whole"); the rest is `wm`'s · **Asked by:** MOB, for the maintainer's report on POCO release 21 ([100005-MOB-0071](100005-MOB-0071-poco-screen-sleep-and-touch.md); `requests-APP.md`, "POCO touch launcher, shortcuts, sleep and new requests", third point) · **Roadmap:** 100005 · **Constitution:** MC-5.5, MC-12.1, MC-12.3
+**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** open (2026-12-16) · **Blocked by:** plan item 4's screen size in millimetres, [100005-KRN-0403](100005-KRN-0403-a-screens-size-in-millimetres.md) (`display.wit` 1.8; 0 for unknown, where 72 pixels stay); the even letters are in main ([100005-KRN-0391](100005-KRN-0391-even-letters-at-a-scale-that-is-not-whole.md), round 243) · **Asked by:** MOB, for the maintainer's report on POCO release 21 ([100005-MOB-0071](100005-MOB-0071-poco-screen-sleep-and-touch.md); `requests-APP.md`, "POCO touch launcher, shortcuts, sleep and new requests", third point) · **Roadmap:** 100005 · **Constitution:** MC-5.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -53,6 +53,13 @@ The maintainer's report on POCO release 21 (720 × 1650):
   73 of 73 pass in this session's container. Nothing has run in QEMU or on the phone yet.
 
 Still to do: plan item 1 (KRN's), plan item 4 with 0197's touch mode, and the QEMU check at a phone-sized mode.
+
+**2026-12-16, plan item 1 seen in `wm` (the check written, not run yet).** KRN's coverage blend ([100005-KRN-0391](100005-KRN-0391-even-letters-at-a-scale-that-is-not-whole.md)) is in main since round 243, and this branch has main.
+- **The check.** The wm suite's 150 % step now weighs every one-pixel stroke of the text in the top bar and Settings' Scale row, in a screen row wholly inside its font row, by each pixel's share between the cell's two colours (`stroke_weights` in `tests/qemu_smoke.py`). It asks for at least 20 strokes at even font columns and 20 at odd ones, each weighing 1.5 pixels across (± 0.12).
+- **The measure itself,** on synthetic 12 × 24 screens of Settings' words drawn on the host: 191 strokes at even columns and 317 at odd ones weigh 1.5 each with the coverage blend, and 2.0 and 1.0 with nearest-pixel stretching, as before 0391.
+- Not yet: the suite's run; the phone's look at 150 % and 200 % (MOB, the maintainer).
+
+**2026-12-16, plan item 4.** 100005-APP-0197's launcher already makes a target `TARGET_PX` (72) pixels high whatever the text's scale, and a target is at least one cell, so a larger text makes it larger, never smaller. 72 pixels are 7 mm on the POCO's 268 ppi panel only. No part of the system knows a screen's size in millimetres, so that is asked of KRN, which numbered it [100005-KRN-0403](100005-KRN-0403-a-screens-size-in-millimetres.md): it comes through `display.wit` 1.8, with 0 for unknown, where the 72 pixels stay.
 
 ## Related
 

@@ -50,7 +50,7 @@ The external team's recorder port targets Linux today. It has a register-only tr
   - lent again, the owner is killed.
 
   `tests/lend_host.rs` passes 4 of 4.
-- **Found: a kill takes back nothing.** The plan expected the borrower's mapping to go when the owner dies. It does not. The borrower's call fails with `Peer` within about a second, but its slot still holds the lease and its range still reads the owner's last bytes. The guide states this as observed, not as a guarantee. Whether the kernel should revoke a dead owner's leases is KRN's to decide. It is asked in [requests-KRN.md](requests-KRN.md#leases-of-a-killed-owner-apps-2026-12-16-for-205-app-0195). Until KRN answers, the QEMU check asserts what the kernel does today, so that a change shows.
+- **Found: before ABI 48 a kill took back nothing.** The plan expected the borrower's mapping to go when the owner dies. Up to ABI 47 it did not: the borrower's call failed with `Peer` within about a second, but its slot still held the lease and its range still read the owner's last bytes. KRN's rule, [205-KRN-0396](205-KRN-0396-memory-lent-by-a-task-that-dies.md) (ABI 48), revokes a dead owner's leases as `CAP_REVOKE` would. `lend_check` now asserts that: after the kill, slot 21 is empty and the range reads zeros. It fails without 0396, so it lands in the same round, after it. The guide says the same, with the earlier behaviour named.
 - **QEMU (TCG, no KVM) in this session's container, x86-64, 4 CPUs.** The shell suite passed whole, with `skeleton_check` and `lend_check`:
   - `skeleton 2` from the user: both clocks, the system information answering, the network refused by the policy broker (`NoPolicy`), the camera lent, two ticks and its end;
   - `data/skeleton.msh`: nothing lent;
@@ -61,7 +61,7 @@ The external team's recorder port targets Linux today. It has a register-only tr
 - **The guide** is [docs/api/native-port.md](../docs/api/native-port.md). Its media table is 205-APP-0196's.
 - **Still to do:**
   - the aarch64 build and run of both;
-  - steps 4 to 6;
+  - steps 4 and 5 (step 6: below);
   - step 3's two-reader check once DRV gives a form;
   - UPD told of the limits.
 
@@ -71,6 +71,60 @@ The external team's recorder port targets Linux today. It has a register-only tr
 - **Within one program it is covered.** The pixel window ([205-APP-0194](205-APP-0194-a-pixel-window-for-the-recorder.md)) keeps the source apart from the view: a view closes and opens again while the source goes on, so a preview and a writer in one program share one stream. Its QEMU check uses the synthetic source only. The camera path is not checked in QEMU yet.
 - **The gap is DRV's.** It is recorded in [requests-DRV.md](requests-DRV.md#a-second-reader-of-one-camera-apps-2026-12-16-for-205-app-0195), next to item 3 ("Video contract") of the A733 recorder request. KRN is not asked for anything yet. The pieces an owner would need to relay its frames already exist: `mem::Pages::share`, a read-only `ipc::mint` and `ipc::revoke`. Step 2's check is where they are tried end to end; until then nothing here says the relay works (MC-12.3).
 - **Still to do for step 3:** the check of two readers once DRV gives a form, first in QEMU with the synthetic source, then MOB's check on the board.
+
+**2026-12-16, steps 4 and 5 (grants passed on, and one state with two faces): written, and checked on x86 QEMU in part.**
+
+- **Step 4, the table.** The guide's "Grants passed on" section ([docs/api/native-port.md](../docs/api/native-port.md)) says, for system information, network, window and camera, what the shell lends, what a copy passed to a second program or a worker does, and when it ends. It was read from the services' code at this revision (`netpolicy`, `windows`, `video_gw`, the shell's lending):
+  - a network grant is bound to a PID, and the broker revokes every copy when that PID ends;
+  - each window belongs to the PID that opened it;
+  - a camera has one owner PID at a time.
+- **Step 4, the check.** `skeleton --pass` starts a second program through the loader (`begin`, `grant`, `commit`) and passes it copies of the system information and the camera. Each answers there, and the second keeps running after the first is killed. The shell suite checks it.
+- **Step 5, `faces`** (`faces/`, `tests/faces_host.rs`). One program owns the state, and each face is a program of its own: a text face (`mind::tui`) and a window face (a pixel window). Every 100 ms a face calls the owner. The view comes from `--view`, else from `data/faces.conf`, else it is `text`. The shell suite's `faces_check` runs it with `--auto`, then in the background with each face killed.
+- **Found: `process::watch` does not cover a program the loader started.** It covers only a task its caller spawned. In the shell suite on x86 QEMU, at 1ae0a7b52, both faces logged "ITS END NOT WATCHED". `faces` now asks the loader for each face's exit notice before the commit (`loader::watch`, loader 1.11; 11f6e968e). The guide says so.
+- **QEMU (TCG), x86-64, 4 CPUs, the maintainer's i9 through Effector, at 1ae0a7b52:**
+  - `skeleton` with `--pass` and `lend` passed: the borrower saw the owner end (`Peer`) after 811 ms, and slot 21 still held the lease;
+  - `faces_check` failed: the ends were not watched (above), and the check's `ps` assertion failed although the listing it printed held neither face.
+- **The `ps` assertion was the check's own error.** The harness counts "PID n" in a command's output from the shell's PID (`to_ordinal`), but `ps`' rows keep real PIDs. So the faces' ordinals 13 and 14 matched `video_gw` and `tpm`. The check makes them real first (aac98df42).
+- **At 11f6e968e on the i9,** the owner's `--auto 8` run gave the prompt back before its "ENDED AFTER 8 S" line, once, and the serial log held no later line of it. Not seen in this session's container. The check now shows the owner's own log and `ps` if it happens again.
+- **QEMU (TCG), x86-64, 4 CPUs, this session's container, at aac98df42:** the shell suite passed whole, `faces_check` included:
+  - the `--auto` run: each face changed the state once and showed the other's change, 23 frames counted while it recorded, the faces gone with the owner;
+  - in the background, each face killed and named by the owner (`loader::watch`), which ended with none left;
+  - `data/faces.conf`'s `view = none`.
+- **QEMU (TCG), 4 CPUs, the maintainer's i9 through Effector, at aac98df42** (one operation: the x86-64 shell suite, then the aarch64 build and its shell suite):
+  - x86-64: the shell suite passed whole, 23 PASS lines in 195 s. `lend`: the borrower saw the owner end (`Peer`) after 716 ms. `faces`: 22 frames counted while it recorded;
+  - aarch64: the shell suite passed whole, 22 PASS lines in 128 s, `skeleton --pass`, `lend` and `faces` included. `lend`: `Peer` after 306 ms. `faces`: 20 frames;
+  - both still saw slot 21 hold the lease after the owner's kill, as ABI 47 does (see "Found" above for ABI 48);
+  - the early prompt seen once at 11f6e968e did not come back in either run.
+- **UPD told** (`UPD/2026-12-16T1716Z-APP-grant-and-persistence-limits-a-native-port-meets.md` on `internal-dev-messages`, with a correction of its point 5): every stop is a kill; grants are per launch; a network grant and, from ABI 48, memory lent die with their program; settings in `data/` are read on any boot volume and changed only on one that can be written; a start at boot only through `/autorun.msh` or a program that already starts.
+- **Not run yet:** a worker holding a grant, and the network passed on where the policy grants it.
+
+**2026-12-16, step 6 (the counters and where a recording is written): mapped from the interfaces, in the guide. Read from `idl/` and the shell's grants at this revision; nothing measured.**
+
+- **The guide's two new sections** in [docs/api/native-port.md](../docs/api/native-port.md): "The system's counters" and "Where a recording is written". Each line names the interface, the grant to ask for, and present or gap.
+- **Present:**
+  - processor time, memory and messages per task, and the machine's load (`sysinfo.wit` 4.2, `REQUEST_SYSINFO`);
+  - frames by their sequence (`video.wit` 1.2) and sound lost (`audio.wit` `overflows`);
+  - a card's counters (`REQUEST_NET_COUNTERS`), the log's drops and the battery.
+- **Gaps, each with its owner:**
+  - temperature: no interface reads a sensor (DRV, already asked in the A733 counters request);
+  - accelerator use and fallback: `nn.wit` 1.0 names no device (DRV and NRL, the same request);
+  - frames lost upstream are not told apart from frames the reader missed (DRV, item 2 of the camera paths request);
+  - bytes read and written per task: none (STO for the store, KRN for `vfs_server`);
+  - transfers in flight: none.
+- **Where a program writes:**
+  - a named directory (`REQUEST_FILE`);
+  - the user's files (`REQUEST_FILES`);
+  - its own directory (`REQUEST_OWN`);
+  - the store (`REQUEST_BLOCKSTORE`).
+
+  Not there:
+  - a second disk: `vfs_server` mounts only the boot disk's volumes, `MIND MODELS` and `ram`;
+  - a call that lists volumes;
+  - a volatile flag on a volume;
+  - a quota per program.
+
+  The archive's contract is STO's (307-STO-0062, 307-STO-0063), and the guide points there.
+- **Still to do for step 6:** nothing in APP's code. The gaps wait on their owners; the guide is corrected when they answer.
 
 ## Related
 
