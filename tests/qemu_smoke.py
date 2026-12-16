@@ -20130,6 +20130,14 @@ def effector_suite(args, disk):
             time.sleep(1)
         answer = server.operation(refused)
         assert answer and answer["status"] == "failed" and answer["result"].get("error") == "journal", (answer, server.operation(first))
+        # 801-EFF-0048: the health check is still answered, unhealthy and naming the journal's failing step.
+        sick = server.queue(agent, "exec_v1", {"command": "health", "run_as": "service", "session": "service", "timeout_seconds": 60})
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline and not (server.operation(sick) or {}).get("status"):
+            time.sleep(1)
+        answer = server.operation(sick)
+        said = (answer or {}).get("result", {}).get("stdout", "")
+        assert answer and said.startswith("unhealthy: ") and "the agent's journal cannot be written (" in said, answer
         beats_then = len(server.beats)
         time.sleep(6)
         assert len(server.beats) > beats_then, "the heartbeats go on with the disk gone"
@@ -20146,7 +20154,7 @@ def effector_suite(args, disk):
             vm.collect()
         restarted = vm.process.poll() is not None or vm.log.count("MIND CORE BOOT: STARTED") > boot_line
         print(f"PASS: the boot disk gone under the agent ({driver} stopped, vfs_server the same): heartbeats went on, a "
-              f"collect_logs was refused `journal` and not run, a reboot was answered completed; init "
+              f"collect_logs was refused `journal` and not run, health answered unhealthy naming the journal (801-EFF-0048), a reboot was answered completed; init "
               f"{'restarted the machine' if restarted else 'did not restart it (it reads the owner policy from the disk: asked of KRN)'}", flush=True)
     finally:
         stop_watch.set()

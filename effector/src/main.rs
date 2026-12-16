@@ -861,7 +861,17 @@ impl Agent {
     #[inline(never)]
     fn unjournaled(&mut self, id: &str, action: &str, payload: &str, initiator: &str, reason: &str) {
         use session::{Failure, Final};
-        let reboot = action == "exec_v1" && self.parsed(payload.as_bytes(), |v| wire::exec_command(v).map(String::from)).ok().is_some_and(|c| c.trim() == "reboot");
+        let command = if action == "exec_v1" { self.parsed(payload.as_bytes(), |v| wire::exec_command(v).map(String::from)).ok() } else { None };
+        let reboot = command.as_deref().is_some_and(|c| c.trim() == "reboot");
+        // The health check reads and changes nothing, so it is answered too, unhealthy and naming the journal's failing
+        // step (never its contents): a bench tells a lost journal from a lost connection (801-EFF-0048).
+        let health = command.as_deref().is_some_and(|c| c.trim() == "health");
+        let mut text = [0u8; 1024];
+        let said = health.then(|| {
+            let state = health_line().map_or_else(|| String::from("no gateway"), |(_, l)| String::from(l.split_once(": ").map_or(l.as_str(), |(_, rest)| rest)));
+            let line = alloc::format!("unhealthy: {}; the agent's journal cannot be written ({}): commands but health and reboot are refused unjournaled", state, self.journal_problem);
+            wire::exec_result(&mut text, 1, &line, "journal").ok().and_then(|j| core::str::from_utf8(j).ok()).map(String::from)
+        }).flatten();
         let answer = if !reboot { Final::Failed(Failure::Journal) } else {
             match gateway::reboot(GATEWAY, &origin(id, initiator, reason, ACTION_S), REBOOT_DELAY_MS) {
                 Ok(Ok(())) => { self.restart_at = Some(now() + REBOOT_DELAY_MS as usize); Final::Completed }
@@ -870,12 +880,13 @@ impl Agent {
             }
         };
         let mut buf = [0u8; 1024];
-        let status = match wire::ack(&mut buf, id, answer.result_json()) {
+        let status = match wire::ack(&mut buf, id, said.as_deref().unwrap_or(answer.result_json())) {
             Ok(body) => { let body = body.to_vec(); self.request(Method::Post, "/api/commands/ack", "", Some(&body)) }
             Err(_) => None,
         };
         let taken = if status == Some(200) && self.answer(wire::ok_answer).is_ok() { "ACCEPTED" } else { "NOT ACCEPTED" };
         if reboot { mind::println!("EFFECTOR: THE JOURNAL CANNOT BE WRITTEN: reboot {} ANSWERED {} WITHOUT IT, {}", id, answer.status(), taken); }
+        else if said.is_some() { mind::println!("EFFECTOR: THE JOURNAL CANNOT BE WRITTEN: health {} ANSWERED UNHEALTHY WITHOUT IT, {}", id, taken); }
         else { mind::println!("EFFECTOR: {} {} REFUSED UNJOURNALED (journal), {}", id, action, taken); }
     }
 
