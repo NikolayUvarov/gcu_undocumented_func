@@ -4425,6 +4425,18 @@ fn the_run_dialog_closes_by_its_buttons_its_cross_and_a_press_outside_it() {
     wm.key(alt_char('r'));
     assert_eq!(wm.pointer(run.x, run.y, 1, 0), Action::Redraw);
     assert!(wm.status().starts_with("MODE=NORMAL"), "{}", wm.status());
+    wm.pointer(run.x, run.y, 0, 0);
+    // Run acts on the press. When its release goes elsewhere (MOB's panel check takes the pointer, 100005-MOB-0077),
+    // wm still holds the button and the next press is no press; `let_go` forgets it, and the next press is one.
+    wm.key(alt_char('r'));
+    for ch in "panelgrid".chars() { wm.key(chr(ch)); }
+    assert_eq!(wm.pointer(run.x + 3, run.y, 1, 0), Action::Run(String::from("panelgrid")));
+    wm.key(alt_char('r'));
+    wm.pointer(cancel.x + 1, cancel.y, 1, 0);
+    assert!(matches!(wm.mode, Mode::Run(_)), "a press after a release wm never saw: {}", wm.status());
+    wm.let_go();
+    wm.pointer(cancel.x + 1, cancel.y, 1, 0);
+    assert!(wm.status().starts_with("MODE=NORMAL"), "{}", wm.status());
     // On a phone's narrow screen it fits, its buttons and × inside.
     let (frame, run, cancel, close) = desk::run_rects(45, 25);
     assert!(frame.w == 45 && run.right() < cancel.x && cancel.right() <= frame.inner().right() && close.right() < frame.right(), "{:?}", (frame, run, cancel, close));
