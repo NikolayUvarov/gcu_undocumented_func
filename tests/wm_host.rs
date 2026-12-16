@@ -4204,6 +4204,42 @@ fn a_value_steps_down_and_up_on_its_arrows_and_by_a_swipe_along_its_row() {
 }
 
 #[test]
+fn a_finger_reaches_steering_from_picture_and_returns_without_editing_other_rows() {
+    use background::{Config, Picture};
+    use settings::{Outcome, Settings, STEER_ROW, SWIPE};
+    for screen in [(45, 51), (103, 22), (40, 20), (90, 103), (206, 45)] {
+        let config = Config { picture: Picture::Aquarium, ..Config::default() };
+        let mut s = Settings::new(&config, screen);
+        let layout = s.layout();
+        let (shown, page) = (layout.rows_shown(), layout.page);
+        let (x, top, bottom) = (page.x + 12, page.y + 1, page.y + shown);
+        assert!(shown >= 3 && STEER_ROW >= shown);
+        s.press(x, page.y);
+        assert_eq!(s.release(x, 0, &config), Outcome::Stay);
+        assert_eq!(s.row, 0, "the title does not scroll");
+        for _ in 0..=STEER_ROW {
+            s.press(x, bottom);
+            assert_eq!(s.release(x + 1, top, &config), Outcome::Stay);
+            if s.row == STEER_ROW { break; }
+        }
+        assert_eq!(s.row, STEER_ROW, "{:?}", screen);
+        assert_eq!(settings::first_row_in(&config, s.row, shown) + shown - 1, STEER_ROW);
+        assert!(!s.on_pages);
+        s.press(x, bottom);
+        let Outcome::Changed(next) = s.release(x + SWIPE, bottom, &config) else { panic!("forward") };
+        assert_eq!(next.aquarium.steer, aquarium::Steering::Forward);
+        s.press(x + SWIPE, bottom);
+        assert_eq!(s.release(x, bottom, &next), Outcome::Changed(config.clone()));
+        for _ in 0..=STEER_ROW {
+            s.press(x, top);
+            assert_eq!(s.release(x, bottom, &config), Outcome::Stay);
+            if s.row == 0 { break; }
+        }
+        assert_eq!(s.row, 0);
+    }
+}
+
+#[test]
 fn settings_take_a_swipe_from_the_desk_when_the_finger_comes_up() {
     // 100005-APP-0208: wm gives Settings the press and the release; the press alone changes nothing.
     let mut wm = Wm::new(160, 50);
