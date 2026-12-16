@@ -1446,6 +1446,10 @@ fn main(info: &'static BootInfo) {
                 Action::Redraw => {}
                 Action::Close(id) => manager.close(id),
                 Action::Run(command) if command == "panelgrid" => {
+                    // Run acts on the press. End this button in the normal desk before the probe consumes the release.
+                    if let Input::Pointer(p) = input {
+                        if p.buttons != 0 { let _ = manager.wm.pointer(p.x, p.y, 0, 0); }
+                    }
                     calibrate = true;
                     break;
                 }
