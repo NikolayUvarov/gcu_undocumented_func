@@ -1,0 +1,177 @@
+// Model of the two A733 SDIO functions. No firmware, power transitions or radio transmissions.
+#![allow(dead_code)]
+#[path = "../sunxi_mmc/src/host.rs"] mod host;
+#[path = "../sunxi_mmc/src/sdio.rs"] mod sdio;
+#[path = "sdio_model.rs"] mod model;
+#[path = "../aic8800/src/identify.rs"] mod identify;
+#[path = "../aic8800/src/discover.rs"] mod discover;
+
+use identify::{probe, Error, D80};
+use discover::{discover, Error as Start, Setup};
+struct Unopened;
+impl model::Function for Unopened {
+    fn read(&mut self, _: u32) -> u8 { panic!("function accessed before identification") }
+    fn write(&mut self, _: u32, _: u8) { panic!("function modified before identification") }
+}
+fn d80_card() -> model::Card {
+    let mut card = model::Card::new(0, 0, vec![Box::new(Unopened), Box::new(Unopened)]);
+    for n in 1..=2 {
+        let at = model::CIS_AT + card.cis.len() as u32;
+        card.fbr[n][0] = 7;
+        card.fbr[n][9..12].copy_from_slice(&at.to_le_bytes()[..3]);
+        card.cis.extend_from_slice(&[0x00, 0x81, 1, 0x05, 0x20, 4, 0xa1, 0xc8, 0x82, (n - 1) as u8, 0xff]);
+    }
+    card
+}
+fn selected() -> (model::TestHost, sdio::Card) {
+    let mut host = model::host(d80_card(), model::Faults::default());
+    let card = sdio::init(&mut host, sdio::Clocks { ident: 65, data: 1 }, true).unwrap();
+    host.bus.seen.clear();
+    (host, card)
+}
+#[test]
+fn two_independent_manufacturer_tuples_by_cmd52_read_only() {
+    let (mut host, card) = selected();
+    assert_eq!(probe(&mut host, &card), Ok(D80 { wlan: 1, bsp: 2 }));
+    assert_eq!(host.bus.card.cccr[2], 0);
+    assert!(host.bus.seen.iter().all(|cmd| cmd.index == 52 && cmd.arg >> 28 == 0));
+}
+#[test]
+fn no_combination_card_wrong_function_or_shared_identity() {
+    let (mut host, card) = selected();
+    for bad in [sdio::Card { memory: true, ..card }, sdio::Card { functions: 1, ..card }, sdio::Card { rca: 0, ..card }] {
+        assert_eq!(probe(&mut host, &bad), Err(Error::Topology));
+    }
+    assert!(host.bus.seen.is_empty());
+    let first = host.bus.card.fbr[1];
+    host.bus.card.fbr[2] = first;
+    assert_eq!(probe(&mut host, &card), Err(Error::Identity));
+    host.bus.card.fbr[1][0] = 0x0f;
+    assert_eq!(probe(&mut host, &card), Err(Error::Class));
+}
+#[test]
+fn malformed_cis_stops_before_out_of_range_or_bulk_io() {
+    for addr in [0, sdio::CIS_START - 1, sdio::CIS_END + 1, 0xffffff] {
+        let (mut host, card) = selected();
+        host.bus.card.fbr[1][9..12].copy_from_slice(&addr.to_le_bytes()[..3]);
+        assert_eq!(probe(&mut host, &card), Err(Error::Pointer));
+        assert_eq!(host.bus.seen.len(), 4);
+    }
+    for malformed in [&[0x20, 3, 1, 2, 3, 0xff][..], &[0x20,4,1,2,3,4,0x20,4,1,2,3,4,0xff], &[0; 65]] {
+        let (mut host, card) = selected();
+        let start = host.bus.card.cis.len() - 22;
+        host.bus.card.cis.truncate(start);
+        host.bus.card.cis.extend_from_slice(malformed);
+        assert_eq!(probe(&mut host, &card), Err(Error::Tuple));
+        assert!(host.bus.seen.len() <= 68);
+    }
+    let (mut host, card) = selected();
+    host.bus.faults.stuck = Some(52);
+    assert!(matches!(probe(&mut host, &card), Err(Error::Bus(_))));
+}
+
+const SETUP: Setup = Setup {
+    base: 0x0402_1000, length: 4096, pg0_to_pg5_sdc1: true, bldo5_uv: 1_800_000, cldo1_uv: 1_800_000,
+    wlan_ready: true, exclusive_reset: true, card_base_hz: 24_000_000,
+};
+
+struct Sdc1 {
+    model: model::Model,
+    inject: Option<(usize, u32)>,
+    reads: usize,
+    writes: usize,
+}
+impl host::Bus for Sdc1 {
+    fn read(&mut self, offset: usize) -> u32 {
+        self.reads += 1;
+        if let Some((at, value)) = self.inject {
+            if offset == at { return value; }
+        }
+        if offset == host::VERSION { host::V5P3X_VERSION } else { self.model.read(offset) }
+    }
+    fn write(&mut self, offset: usize, value: u32) {
+        self.writes += 1;
+        self.model.write(offset, value);
+    }
+}
+fn port(faults: model::Faults) -> (Sdc1, model::TestClock) {
+    let model = model::Model::new(d80_card(), faults);
+    let clock = model::TestClock { card: model.elapsed.clone(), ..Default::default() };
+    (Sdc1 { model, inject: None, reads: 0, writes: 0 }, clock)
+}
+
+#[test]
+fn no_controller_access_before_radio_and_shared_reset_ownership() {
+    let (mut s, mut t) = port(Default::default());
+    for (setup, error) in [
+        (Setup { base: 0x0402_0000, ..SETUP }, Start::Wiring),
+        (Setup { base: 0x0402_2000, ..SETUP }, Start::Wiring),
+        (Setup { length: host::SPAN, ..SETUP }, Start::Wiring),
+        (Setup { length: 8192, ..SETUP }, Start::Wiring),
+        (Setup { pg0_to_pg5_sdc1: false, ..SETUP }, Start::Wiring),
+        (Setup { wlan_ready: false, ..SETUP }, Start::Power),
+        (Setup { bldo5_uv: 3_300_000, ..SETUP }, Start::Power),
+        (Setup { cldo1_uv: 0, ..SETUP }, Start::Power),
+        (Setup { exclusive_reset: false, ..SETUP }, Start::Shared),
+    ] {
+        assert_eq!(discover(&mut s, &mut t, setup), Err(error));
+    }
+    for card_base_hz in [0, 399_999, 102_400_001, 200_000_000, 204_000_000, 400_000_000, u64::MAX] {
+        assert_eq!(discover(&mut s, &mut t, Setup { card_base_hz, ..SETUP }), Err(Start::Clock));
+    }
+    assert_eq!((s.reads, s.writes), (0, 0));
+}
+
+#[test]
+fn no_reset_or_command_when_the_host_is_busy_or_unrecognized() {
+    for register in [
+        (host::VERSION, !0), (host::GCTRL, host::DMA_ENABLE), (host::GCTRL, host::INT_ENABLE),
+        (host::IMASK, 1), (host::IDIE, 1),
+        (host::GCTRL, host::DDR), (host::GCTRL, host::SOFT_RESET), (host::DMAC, 1 << 7),
+        (host::DMAC, 1), (host::CMD, host::START), (host::STATUS, host::CARD_BUSY | host::FIFO_EMPTY),
+        (host::STATUS, 0),
+    ] {
+        let (mut s, mut t) = port(Default::default());
+        s.inject = Some(register);
+        let expected = if register.0 == host::VERSION { Start::Controller } else { Start::Active };
+        assert_eq!(discover(&mut s, &mut t, SETUP), Err(expected));
+        assert_eq!(s.writes, 0);
+    }
+}
+
+#[test]
+fn discovery_stays_on_one_line_and_at_identification_speed_through_both_cis_reads() {
+    for (hz, expected) in [(400_000, 0), (400_001, 1), (800_001, 2), (12_000_000, 29),
+                           (24_000_000, 59), (100_000_000, 249), (102_400_000, 255)] {
+        let faults = model::Faults { base_hz: Some(hz), ocr: Some(0x0030_0000), ..Default::default() };
+        let (mut s, mut t) = port(faults);
+        assert_eq!(discover(&mut s, &mut t, Setup { card_base_hz: hz, ..SETUP }), Ok(D80 { wlan: 1, bsp: 2 }));
+        assert_eq!(s.model.card.cccr[2], 0);
+        assert_eq!((s.model.imask, s.model.dmac), (0, 0));
+        let d = (s.model.latched & host::DIVIDER) as u64;
+        assert_eq!(d, expected);
+        let shared_hz = if d == 0 { hz } else { hz / (2 * d) };
+        assert!((100_000..=400_000).contains(&shared_hz));
+        assert!((100_000..=400_000).contains(&hz.div_ceil(d + 1)));
+        assert!(s.model.seen.iter().all(|c| c.width == 0 && c.hz == shared_hz));
+        let cmds = &s.model.seen;
+        assert_eq!(cmds[0].arg, sdio::direct(true, 0, false, sdio::IO_ABORT, sdio::RESET));
+        assert!(cmds[1..].iter().all(|c| matches!(c.index, 0 | 3 | 5 | 7) || c.index == 52 && c.arg >> 28 == 0));
+        assert!(cmds.iter().any(|c| c.index == 5 && c.arg == 0x0030_0000));
+    }
+}
+
+#[test]
+fn failed_selection_has_a_deadline_and_never_enables_data_traffic() {
+    for fault in [
+        model::Faults { no_card: true, ..Default::default() },
+        model::Faults { never_ready: true, ..Default::default() },
+        model::Faults { ocr: Some(0x80), ..Default::default() },
+    ] {
+        let (mut s, mut t) = port(fault);
+        assert!(matches!(discover(&mut s, &mut t, SETUP), Err(Start::Selection(_))));
+        assert!(t.now < sdio::READY_NS + 100_000_000);
+        assert!(s.model.seen.iter().all(|c| matches!(c.index, 0 | 5 | 52)));
+        assert_eq!(s.model.card.cccr[2], 0);
+    }
+}

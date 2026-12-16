@@ -22,3 +22,8 @@ APP's request (`issues/requests-KRN.md`, 2026-12-16, for [100005-APP-0204](10000
 ## Related
 
 [100005-APP-0204](100005-APP-0204-wms-scale-on-a-phone.md), [100005-MOB-0071](100005-MOB-0071-poco-screen-sleep-and-touch.md).
+
+## Progress (2026-12-16, KRN)
+
+- In main since round 243 (91e1d56e1; gate r243f on candidate 70e9be57ac32, every group of `scripts/ci_local.sh --list` green on acc1, acc2, x32 and x32-2, no rerun).
+- **Still open.** APP's check in `wm` at 150 % and the phone's run, recorded in 100005-APP-0204.
