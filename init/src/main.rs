@@ -105,7 +105,8 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "the POCO C40's SPMI arbiter: its core, read-write channels and EE 0's observer channels; badged clients; polled",
     "a client of spmi_pmic badged for the PON block and GPIO 5, read only; input; polled",
     "the A733's SDC1 registers (its radio, after init set its clock, pins and WLAN_REG_ON); a reader of data/firmware/; polled",
-    "the A733 NPU's page after init powered, reset and clocked it; its line, SPI 65; a 20 KiB pool below 4 GiB",
+    "the A733 NPU's page after init powered, reset and clocked it; its line, SPI 65; a 64 KiB pool below 4 GiB; its own endpoint for idl/npu.wit (a draft)",
+    "a733_npu's endpoint, badged: a test client of idl/npu.wit 1.0 (a draft, bench only)",
     "screen; process control; input; the serial line"];
 const CLIENT: u8 = CAP_WRITE | CAP_GRANT;
 // DMA buffer sizes of the drivers; the regions are minted once and survive driver restarts.
@@ -1748,7 +1749,15 @@ impl Init {
                 }
                 let pool = match self.dma(index, A733_NPU_POOL_BYTES) { Ok(p) => p, Err(e) => { let _ = self.npu_power(false); return Err(e); } };
                 grants.copy(SLOT_MEM, pool, 0);
+                // After its test it serves idl/npu.wit 1.0 (a draft under review) on its own endpoint, kept here.
+                let server = match self.server(&mut minted, name) { Ok(s) => s, Err(e) => { let _ = self.npu_power(false); return Err(e); } };
+                grants.add(SLOT_SERVICE, server, ALL);
                 let _ = core::fmt::Write::write_str(&mut args, "vip9000nanodi pid=0x1000003b test");
+            }
+            // A test client of idl/npu.wit 1.0 (178-DRV-0154, bench only): a733_npu's endpoint, badged, in its SLOT_DEV0.
+            "npu_client" => {
+                if !self.link_word("npu-job") || !self.present("a733_npu") { return Err(Error::NotFound); }
+                grants.add(SLOT_DEV0, self.badged(&mut minted, "a733_npu", 1)?, CLIENT);
             }
             // The H5's CIR receiver on the expansion board (100004-KRN-0317, for DRV's 100004-DRV-0124): its clocks and pin
             // opened, then its page lent whole with R_PIO's registers, which share it (MC-3.1's cost, the profile's);

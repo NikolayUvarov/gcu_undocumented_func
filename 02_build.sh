@@ -102,6 +102,7 @@ USER_CRATES=(
     "sun8i_emac:sun8i_emac:sun8i_emac.elf"
     "aic8800:aic8800:aic8800.elf"
     "a733_npu:a733_npu:a733_npu.elf"
+    "npu_client:npu_client:npu_client.elf"
     "a733_gmac:a733_gmac:a733_gmac.elf"
     "sunxi_display:sunxi_display:sunxi_display.elf"
     "sunxi_ir:sunxi_ir:sunxi_ir.elf"
