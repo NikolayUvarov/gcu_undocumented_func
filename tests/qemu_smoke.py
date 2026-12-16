@@ -23992,7 +23992,7 @@ def wm_suite(vm):
         keys("ret", text=f"; {LAST_KEYS}; SAVED")
         # 100005-APP-0198: Safe area, below Touch, goes off and on again; QEMU's screen gives no insets, so nothing moves.
         keys("down", text="SETTINGS=Screen:Safe area")
-        screen_has("Safe area   [x]  clear of the notch and the corners the board gives")
+        screen_has("Safe area   [x]  clear of the board's notch and corners")
         keys("ret", text="; shortcuts = none; safe-area = off; safe-insets = auto; SAVED")
         screen_has("Safe area   [ ]  the whole screen")
         keys("ret", text=f"; {LAST_KEYS}; SAVED")

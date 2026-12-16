@@ -1,6 +1,7 @@
 //! The desktop menu of `wm` (issue u003): a right click on the desktop (or Alt+P) opens the programs on the boot disk
 //! by category; a category's programs open beside it when the mouse is on it or Right is pressed; a click or Enter on
-//! a program starts it in a window. No system calls: tests/wm_host.rs.
+//! a program starts it in a window. A level taller than the screen shows the page of its highlighted item, ▲ and ▼ on
+//! its frame turning the pages (100005-APP-0212). No system calls: tests/wm_host.rs.
 use crate::keys::{Code, Key};
 use crate::tui::{Grid, Line, Rect, Style, Theme};
 use alloc::format;
@@ -115,6 +116,11 @@ impl Menu {
         items
     }
 
+    /// The first item level `level` shows in `shown` rows: the page of its highlighted item.
+    pub fn first(&self, level: usize, shown: usize) -> usize {
+        match self.levels.get(level) { Some(&i) if i != NONE && shown > 0 => i / shown * shown, _ => 0 }
+    }
+
     /// The frame of each open level on a screen of `cols` × `rows` (between its top bar and status line).
     pub fn rects(&self, root: &[Item], cols: usize, rows: usize) -> Vec<Rect> {
         let (top, bottom) = (1, rows.saturating_sub(1));
@@ -127,7 +133,9 @@ impl Menu {
                 None => (self.x, self.y),
                 Some(parent) => {
                     let right = parent.right().saturating_sub(1);
-                    (if right + w <= cols { right } else { parent.x.saturating_sub(w.saturating_sub(1)) }, parent.y + self.levels[level - 1])
+                    // Beside its parent's highlighted item, on the page shown.
+                    let row = self.levels[level - 1] - self.first(level - 1, parent.h.saturating_sub(2));
+                    (if right + w <= cols { right } else { parent.x.saturating_sub(w.saturating_sub(1)) }, parent.y + row)
                 }
             };
             rects.push(Rect::new(x.min(cols - w), y.clamp(top, bottom.saturating_sub(h).max(top)), w, h));
@@ -141,7 +149,8 @@ impl Menu {
         for (level, r) in rects.iter().enumerate().rev() {
             if !r.contains(x, y) { continue; }
             let inner = r.inner();
-            let index = y.checked_sub(inner.y).filter(|&i| i < inner.h && i < self.items(root, level).len());
+            let first = self.first(level, inner.h);
+            let index = y.checked_sub(inner.y).filter(|&i| i < inner.h).map(|i| i + first).filter(|&i| i < self.items(root, level).len());
             return index.map(|i| (level, i));
         }
         None
@@ -154,9 +163,26 @@ impl Menu {
         if self.items(root, level).get(index).is_some_and(|item| !item.children.is_empty()) { self.levels.push(NONE); }
     }
 
+    // The level whose ▲ (-1) or ▼ (1) is at cell (x, y): the top or the foot of its frame, with items that way.
+    fn turn_at(&self, root: &[Item], cols: usize, rows: usize, x: usize, y: usize) -> Option<(usize, isize)> {
+        let rects = self.rects(root, cols, rows);
+        let (level, r) = rects.iter().enumerate().rev().find(|(_, r)| r.contains(x, y))?;
+        let shown = r.h.saturating_sub(2);
+        let first = self.first(level, shown);
+        if y == r.y && first > 0 { Some((level, -1)) } else if y + 1 == r.bottom() && first + shown < self.items(root, level).len() { Some((level, 1)) } else { None }
+    }
+
     /// The mouse at cell (x, y), `pressed` if a button went down: the item under it is highlighted; a press on a
-    /// program starts it, one on an entry that starts nothing says why, one outside the menu closes it.
+    /// program starts it, one on an entry that starts nothing says why, one on a level's ▲ or ▼ shows its page before
+    /// or after, one outside the menu closes it.
     pub fn pointer(&mut self, root: &[Item], cols: usize, rows: usize, x: usize, y: usize, pressed: bool) -> Outcome {
+        if let (true, Some((level, way))) = (pressed, self.turn_at(root, cols, rows, x, y)) {
+            let shown = self.rects(root, cols, rows)[level].h.saturating_sub(2).max(1);
+            let first = self.first(level, shown);
+            let to = if way < 0 { first - shown } else { first + shown };
+            self.highlight(root, level, to.min(self.items(root, level).len().saturating_sub(1)));
+            return Outcome::Stay;
+        }
         match self.hit(root, cols, rows, x, y) {
             Some((level, index)) => {
                 self.highlight(root, level, index);
@@ -200,11 +226,16 @@ impl Menu {
             grid.fill(*r, ' ', theme.dialog);
             grid.frame(*r, Line::Single, theme.dialog);
             let inner = r.inner();
-            for (index, item) in self.items(root, level).iter().enumerate().take(inner.h) {
+            let (items, first) = (self.items(root, level), self.first(level, inner.h));
+            for (index, item) in items.iter().enumerate().skip(first).take(inner.h) {
                 let style = if self.levels[level] == index { theme.selected } else if item.command.is_none() && item.children.is_empty() { Style::new(theme.dim.fg, theme.dialog.bg) } else { theme.dialog };
-                grid.text_padded(inner.x, inner.y + index, &format!(" {}", item.label), inner.w, style);
-                if !item.children.is_empty() { grid.put(inner.right().saturating_sub(1), inner.y + index, '►', style); }
+                let y = inner.y + index - first;
+                grid.text_padded(inner.x, y, &format!(" {}", item.label), inner.w, style);
+                if !item.children.is_empty() { grid.put(inner.right().saturating_sub(1), y, '►', style); }
             }
+            // More items above or below the page shown.
+            if first > 0 { grid.put(inner.right().saturating_sub(1), r.y, '▲', theme.dialog); }
+            if first + inner.h < items.len() { grid.put(inner.right().saturating_sub(1), r.bottom() - 1, '▼', theme.dialog); }
         }
     }
 

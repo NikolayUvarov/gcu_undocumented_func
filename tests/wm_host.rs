@@ -4433,13 +4433,14 @@ fn the_on_screen_keyboards_keys() {
             if (screen, scale) == ((720, 1650), 100) { assert!(slots.iter().filter(|s| matches!(s.cap, Cap::Char(_))).all(|s| s.face.w >= 7), "{:?}", layer); }
         }
     }
-    // A touch-only loop: English with Shift, a comma and a space, Russian, digits and signs, Backspace and Enter.
+    // A touch-only loop: English with Shift, a comma from the digits and a space, Russian, digits and signs, Backspace
+    // and Enter.
     let p = panel(Rect::new(0, 0, 90, 103), scale::cell(100));
     let mut k = Keyboard::new();
     let mut typed = String::new();
     let mut words = Vec::new();
     let mut now = 0;
-    for cap in [Cap::Shift, Cap::Char('h'), Cap::Char('i'), Cap::Char(','), Cap::Space, Cap::Language, Cap::Char('м'), Cap::Char('и'), Cap::Char('р'),
+    for cap in [Cap::Shift, Cap::Char('h'), Cap::Char('i'), Cap::Digits, Cap::Char(','), Cap::Letters, Cap::Space, Cap::Language, Cap::Char('м'), Cap::Char('и'), Cap::Char('р'),
                 Cap::Digits, Cap::Char('!'), Cap::Space, Cap::Char('4'), Cap::Char('2'), Cap::Backspace, Cap::Signs, Cap::Char('№'), Cap::Letters,
                 Cap::Language, Cap::Char('q'), Cap::Enter] {
         let (x, y) = key_middle(&k, p, cap);
@@ -4636,6 +4637,177 @@ fn a_failed_gravity_read_backs_off_then_fresh_readings_resume_every_frame() {
     assert_eq!(poll.read(2032, || Some(3)), Some(3));
 }
 
+// 100005-APP-0212: four arrow keys in every layer, upright and turned, at each scale and on a short screen; Shift,
+// Backspace, Enter and Hide never look like an arrow.
+#[test]
+fn the_on_screen_keyboards_arrows() {
+    use keyboard::{panel, Cap, Keyboard, Layer, Outcome};
+    let arrows = [(Cap::Left, KEY_LEFT, '←'), (Cap::Up, KEY_UP, '↑'), (Cap::Down, KEY_DOWN, '↓'), (Cap::Right, KEY_RIGHT, '→')];
+    for (screen, scale) in [((720, 1650), 100), ((720, 1650), 150), ((720, 1650), 200), ((1650, 720), 100), ((1650, 720), 150),
+                            ((1650, 720), 200), ((1280, 400), 100), ((1280, 400), 200)] {
+        let (cols, rows) = scale::cells(scale, screen);
+        let p = panel(Rect::new(0, 0, cols, rows), scale::cell(scale));
+        for layer in [Layer::Latin, Layer::Cyrillic, Layer::Digits, Layer::Signs] {
+            for lock in [false, true] {
+                let mut k = Keyboard::new();
+                k.layer = layer;
+                if lock { k.tap(Cap::Shift, false); k.tap(Cap::Shift, false); }
+                let slots = k.slots(p);
+                let mut cells = vec![Cell::BLANK; cols * rows];
+                let mut grid = Grid::new(&mut cells, cols, rows);
+                k.draw(&mut grid, p);
+                let face = |cap: Cap| { let f = slots.iter().find(|s| s.cap == cap).unwrap_or_else(|| panic!("{:?} {:?}", cap, layer)).face; (f.x..f.right()).map(|x| grid.get(x, f.y + f.h.saturating_sub(1) / 2).ch).collect::<String>() };
+                // Each arrow shows its arrow alone and types a keyboard's arrow: no text, no Shift.
+                for &(cap, code, glyph) in &arrows {
+                    assert_eq!(face(cap).trim(), glyph.to_string(), "{:?} at {} % {:?}", screen, scale, layer);
+                    let mut tapped = k.clone();
+                    let Outcome::Type(word) = tapped.tap(cap, false) else { panic!("{:?}", cap) };
+                    assert_eq!(word, event(code, 0, 0));
+                    let key = Key::from_event(word).expect("a key press");
+                    assert!(key.text().is_none() && !key.shift(), "{:?}", cap);
+                    assert_eq!(tapped.shift, k.shift, "an arrow leaves the shift as it was");
+                }
+                // Enter and Hide in every layer; the keys that are not arrows show none of the four.
+                for s in slots.iter().filter(|s| !arrows.iter().any(|a| a.0 == s.cap)) {
+                    let shown = face(s.cap);
+                    assert!(!shown.contains(['←', '↑', '↓', '→']), "{:?} shows {:?} at {:?} {} % {:?}", s.cap, shown, screen, scale, layer);
+                }
+                assert!(face(Cap::Enter).contains('↵') && face(Cap::Hide).contains('▼'));
+                if matches!(layer, Layer::Latin | Layer::Cyrillic) {
+                    assert!(face(Cap::Shift).contains('⇑') && face(Cap::Backspace).contains('⇐'));
+                    if lock { assert!(face(Cap::Shift).contains("⇑ Caps") || face(Cap::Shift).contains("⇑⇑"), "{:?}", face(Cap::Shift)); }
+                }
+                // Upright at 100 % the keys say what they are.
+                if (screen, scale, layer, lock) == ((720, 1650), 100, Layer::Latin, false) {
+                    for (cap, name) in [(Cap::Shift, "⇑ Shift"), (Cap::Backspace, "⇐ Bksp"), (Cap::Enter, "↵ Enter"), (Cap::Hide, "▼ Hide")] {
+                        assert_eq!(face(cap).trim(), name);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// 100005-APP-0212: the keys open over the top menu and the launcher, which keep above them with the item chosen in
+// sight, also after a turn; a key's tap clicks nothing behind it, and hiding the keys keeps the menu and its choice.
+#[test]
+fn the_on_screen_keyboard_over_the_menu_and_the_launcher() {
+    use keyboard::Cap;
+    let tools: Vec<Item> = (0..90).map(|i| Item::program(&format!("tool{:02}", i), &format!("tool{:02} -x", i))).collect();
+    let programs = vec![Item::submenu("Files", vec![Item::program("fm", "fm")]), Item::submenu("Tools", tools), Item::program("edit", "edit")];
+    let mut wm = Wm::new(90, 103);
+    (wm.scale, wm.touch) = (100, true);
+    wm.programs = programs.clone();
+    wm.desk.add(text(1, "shell"));
+    wm.desk.place(1, wm.desk.area());
+    let tap = |wm: &mut Wm, x: usize, y: usize| { assert_eq!(wm.pointer(x, y, 1, 0), Action::Redraw); wm.pointer(x, y, 0, 0) };
+    // A key of the keys: its word goes where a keyboard's would, as wm's main loop sends it.
+    let press = |wm: &mut Wm, cap: Cap| {
+        let (x, y) = key_middle(&wm.keyboard, wm.keyboard_panel().expect("keys shown"), cap);
+        match tap(wm, x, y) { Action::Typed(word) => wm.key(Key(word)), other => other }
+    };
+    let screen = |wm: &mut Wm| {
+        let (cols, rows) = (wm.desk.cols, wm.desk.rows);
+        let mut cells = vec![Cell::BLANK; cols * rows];
+        let mut grid = Grid::new(&mut cells, cols, rows);
+        wm.draw(&mut grid, &DARK, &mut |_, _, _| None, None);
+        (0..rows).map(|y| (0..cols).map(|x| grid.get(x, y).ch).collect::<String>()).collect::<Vec<_>>()
+    };
+    let path = |wm: &Wm| match &wm.mode { Mode::Menu(open) => open.path(&wm.programs), _ => String::from("closed") };
+    // The top menu open, the keyboard's icon beside the launcher's takes a press and the menu stays.
+    wm.key(alt_char('p'));
+    let icon = wm.keyboard_icon().expect("the icon in the menu");
+    assert_eq!(tap(&mut wm, icon.x + 1, icon.y + 1), Action::Redraw);
+    let panel = wm.keyboard_panel().expect("shown over the menu");
+    assert!(matches!(wm.mode, Mode::Menu(_)), "{}", wm.status());
+    // ↓ chooses, → enters a group, ← comes back; a key's tap moves nothing behind it.
+    press(&mut wm, Cap::Down);
+    press(&mut wm, Cap::Down);
+    assert_eq!(path(&wm), "Tools");
+    let (x, y) = key_middle(&wm.keyboard, panel, Cap::Char('t'));
+    assert_eq!(tap(&mut wm, x, y), Action::Typed(event(0, 't' as u32, 0)));
+    assert_eq!(path(&wm), "Tools", "the tap reached no item behind the keys");
+    press(&mut wm, Cap::Right);
+    press(&mut wm, Cap::Up);
+    assert_eq!(path(&wm), "Tools>tool89");
+    // The group is taller than the room above the keys: its page with tool89 shows there, ▲ above it.
+    let menu_rects = |wm: &Wm| { let Mode::Menu(open) = &wm.mode else { panic!() }; open.rects(&wm.programs, 90, panel.y) };
+    let rects = menu_rects(&wm);
+    assert!(rects.iter().all(|r| r.bottom() <= panel.y), "{:?} above {}", rects, panel.y);
+    let shown = screen(&mut wm);
+    let at = shown.iter().position(|l| l.contains("tool89")).expect("tool89 drawn");
+    assert!(at > rects[1].y && at < panel.y, "tool89 on row {}", at);
+    assert!(shown[rects[1].y].contains('▲') && !shown.iter().any(|l| l.contains("tool00")));
+    // ▲ on the frame shows the page before; ▼ the one after.
+    let Mode::Menu(open) = &wm.mode else { panic!() };
+    let shown_rows = rects[1].h - 2;
+    let first = open.first(1, shown_rows);
+    assert_eq!(tap(&mut wm, rects[1].right() - 2, rects[1].y), Action::Redraw);
+    assert_eq!(path(&wm), format!("Tools>tool{:02}", first - shown_rows));
+    assert_eq!(tap(&mut wm, rects[1].right() - 2, rects[1].bottom() - 1), Action::Redraw);
+    assert_eq!(path(&wm), format!("Tools>tool{:02}", first));
+    for _ in 0..first { press(&mut wm, Cap::Up); }
+    press(&mut wm, Cap::Up);
+    assert_eq!(path(&wm), "Tools>tool89");
+    // ▼ hides the keys: the menu and its choice stay, the whole screen its own again.
+    press(&mut wm, Cap::Hide);
+    assert!(wm.keyboard_panel().is_none() && path(&wm) == "Tools>tool89", "{}", wm.status());
+    assert!(screen(&mut wm).iter().any(|l| l.contains("tool89")));
+    // Back with the keys; the screen turned: the choice still in sight above them.
+    let icon = wm.keyboard_icon().expect("the icon in the menu");
+    tap(&mut wm, icon.x + 1, icon.y + 1);
+    wm.relayout(screens::layout((206, 45), &[]), 100);
+    let panel = wm.keyboard_panel().expect("still shown");
+    let at = screen(&mut wm).iter().position(|l| l.contains("tool89")).expect("tool89 drawn after the turn");
+    assert!(at < panel.y && path(&wm) == "Tools>tool89", "row {} above {}", at, panel.y);
+    // Enter starts it once and closes the menu; the keys opened by hand stay.
+    assert_eq!(press(&mut wm, Cap::Enter), Action::Run(String::from("tool89 -x")));
+    assert!(wm.status().starts_with("MODE=NORMAL") && wm.keyboard_panel().is_some(), "{}", wm.status());
+    // A window in front gets the arrows as a keyboard's.
+    assert_eq!(press(&mut wm, Cap::Down), Action::Forward);
+    // Upright again; the launcher opens over the desk and keeps above the keys.
+    wm.relayout(screens::layout((90, 103), &[]), 100);
+    wm.open_launcher();
+    let panel = wm.keyboard_panel().expect("the keys stay with the launcher");
+    let layout = |wm: &Wm| { let Mode::Launcher(open) = &wm.mode else { panic!("{}", wm.status()) }; open.layout_keys(wm.launcher_area(), wm.cell(), false) };
+    assert!(layout(&wm).list.bottom() <= panel.y, "{:?} {:?}", layout(&wm), panel);
+    // ↓ twice chooses Tools, → enters it, ↑ wraps to its last: in sight above the keys.
+    press(&mut wm, Cap::Down);
+    press(&mut wm, Cap::Down);
+    press(&mut wm, Cap::Right);
+    press(&mut wm, Cap::Up);
+    let launcher_choice = |wm: &Wm| { let Mode::Launcher(open) = &wm.mode else { panic!() }; (open.title(&wm.programs), open.chosen) };
+    assert_eq!(launcher_choice(&wm), (String::from("Programs › Tools"), Some(89)));
+    let chosen_in_sight = |wm: &mut Wm| {
+        let list = layout(wm).list;
+        let rows = screen(wm);
+        rows.iter().enumerate().any(|(y, l)| y >= list.y && y < list.bottom() && l.contains("tool89"))
+    };
+    assert!(chosen_in_sight(&mut wm));
+    // A key's tap opens nothing behind the keys.
+    let (x, y) = key_middle(&wm.keyboard, panel, Cap::Space);
+    assert_eq!(tap(&mut wm, x, y), Action::Typed(event(0, ' ' as u32, 0)));
+    assert_eq!(launcher_choice(&wm), (String::from("Programs › Tools"), Some(89)));
+    // Hidden, the list reaches the status line and the choice stays; the launcher's head brings the keys back.
+    press(&mut wm, Cap::Hide);
+    assert!(wm.keyboard_panel().is_none() && launcher_choice(&wm).1 == Some(89));
+    assert!(chosen_in_sight(&mut wm));
+    let keys = { let Mode::Launcher(open) = &wm.mode else { panic!() }; open.layout_keys(wm.launcher_area(), wm.cell(), true).keys.expect("the keys' button") };
+    let rows = screen(&mut wm);
+    assert!((keys.y..keys.bottom()).any(|y| rows[y].chars().skip(keys.x).take(keys.w).collect::<String>().contains("•••")), "{:?}", &rows[keys.y..keys.bottom()]);
+    assert_eq!(tap(&mut wm, keys.x + 1, keys.y + 1), Action::Redraw);
+    assert!(wm.keyboard_panel().is_some() && launcher_choice(&wm).1 == Some(89) && chosen_in_sight(&mut wm));
+    // Turned with the launcher and the keys: still in sight; ← goes back to the groups, Enter there enters Tools.
+    wm.relayout(screens::layout((206, 45), &[]), 100);
+    assert!(chosen_in_sight(&mut wm), "{:?} {:?}", layout(&wm), wm.keyboard_panel());
+    press(&mut wm, Cap::Left);
+    assert_eq!(launcher_choice(&wm), (String::from("Programs"), Some(1)));
+    assert_eq!(press(&mut wm, Cap::Enter), Action::Redraw);
+    press(&mut wm, Cap::Down);
+    assert_eq!(press(&mut wm, Cap::Enter), Action::Run(String::from("tool00 -x")));
+    assert!(wm.status().starts_with("MODE=NORMAL") && wm.keyboard_panel().is_some(), "{}", wm.status());
+}
+
 // 100005-APP-0198: the safe rectangle in cells keeps wm clear of the notch and the rounded corners, and of the ways to
 // do so leaves the most cells; the POCO's edges in its four turns at 100, 150 and 200 %.
 #[test]
@@ -4746,8 +4918,8 @@ fn the_safe_area_is_a_setting() {
     assert_eq!(problems.len(), 3, "{:?}", problems);
     // The row says which, and Enter, → and ← turn it.
     let mut s = Settings::new(&on, (160, 50));
-    assert_eq!(s.screen_rows(&on)[SAFE_ROW], (SCREEN_ROWS[SAFE_ROW], String::from("[x]  clear of the notch and the corners the board gives")));
-    assert_eq!(s.screen_rows(&given)[SAFE_ROW].1, "[x]  clear of 80 0 0 0 px, corners 40 (data/wm.conf)");
+    assert_eq!(s.screen_rows(&on)[SAFE_ROW], (SCREEN_ROWS[SAFE_ROW], String::from("[x]  clear of the board's notch and corners")));
+    assert_eq!(s.screen_rows(&given)[SAFE_ROW].1, "[x]  clear of 80 0 0 0 px, corners 40 (wm.conf)");
     assert_eq!(s.screen_rows(&off)[SAFE_ROW].1, "[ ]  the whole screen");
     for _ in 0..SCREEN { s.key(key(KEY_DOWN), &on); }
     s.key(key(KEY_ENTER), &on);

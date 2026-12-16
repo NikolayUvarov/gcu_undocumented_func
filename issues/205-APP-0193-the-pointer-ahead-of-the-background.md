@@ -115,7 +115,7 @@ So a delayed report from the receiver, an old input queue, a busy compositor and
     - why wm is not run in `follow()` after step 4 in the slow mode;
     - the board, through MOB;
     - the wm and reef suites on aarch64;
-    - the catalogue read without holding up input.
+    - the catalogue read without holding up input. **2026-12-16, a first step:** wm reads the catalogue only once input has been quiet for 500 ms (`CATALOGUE_QUIET_MS` in `wm/src/main.rs`). So while the user is typing, pointing or touching, no pass reads it, and a read starts only after a pause. An input that comes during a read still waits behind it. A read that never holds input up needs the reads off wm's loop, which is not done. Its effect on the slow mode has not been measured. The x86 `wm` suite passed with it at 124db6630 (22 checks in this session's container), the menu's 81 entries included, so the catalogue still loads.
 
 ## Related
 

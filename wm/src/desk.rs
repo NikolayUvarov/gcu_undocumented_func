@@ -826,6 +826,7 @@ impl Wm {
         if let Mode::Launcher(open) = &mut self.mode { open.cancel(); }
         self.keyboard.cancel();
         self.sync_keyboard();
+        self.keep_chosen();
     }
 
     /// The safe area in force became `edges` (100005-APP-0198): the screens laid out again, the first inside it.
@@ -839,8 +840,22 @@ impl Wm {
     /// A cell's size in pixels at wm's scale.
     pub fn cell(&self) -> (usize, usize) { crate::scale::cell(self.scale) }
 
-    /// The launcher's area within the first screen: between its bars (100005-APP-0197).
-    pub fn launcher_area(&self) -> Rect { let first = self.first(); Rect::new(0, 1, first.w, first.h.saturating_sub(2)) }
+    /// The launcher's area within the first screen: between its bars (100005-APP-0197), or between the top bar and the
+    /// on-screen keyboard while it shows (100005-APP-0212).
+    pub fn launcher_area(&self) -> Rect {
+        let (view, first) = (self.dialog_view(), self.first());
+        Rect::new(0, 1, view.w, view.h.saturating_sub(if view.h < first.h { 1 } else { 2 }))
+    }
+
+    // The open launcher's parts, with the keyboard's button while the keyboard can show and is hidden.
+    fn launcher_layout(&self, open: &Launcher) -> launcher::Layout { open.layout_keys(self.launcher_area(), self.cell(), self.touch && !self.keyboard.open) }
+
+    // The entry the launcher's keys chose kept in sight after its list was laid out anew (100005-APP-0212).
+    fn keep_chosen(&mut self) {
+        let Mode::Launcher(open) = &self.mode else { return };
+        let layout = self.launcher_layout(open);
+        if let Mode::Launcher(open) = &mut self.mode { open.keep(&self.programs, &layout); }
+    }
 
     /// The launcher's icon on the desk, in touch mode while the first screen shows its bars and the on-screen keyboard
     /// is hidden (open, it leaves the line being edited clear).
@@ -876,16 +891,28 @@ impl Wm {
             self.keyboard.cancel();
         }
         let rows = self.keyboard_panel().map_or(0, |p| self.first().bottom().saturating_sub(p.y));
+        if rows == self.desk.kept { return; }
         self.desk.keep(rows);
+        self.keep_chosen();
     }
 
-    // Where the open dialog is drawn: Run's above the on-screen keyboard, so that its line stays in sight.
+    // Where the open dialog is drawn: Run, the menu, the launcher and its offer above the on-screen keyboard, so that
+    // Run's line and the item chosen stay in sight (100005-APP-0212).
     fn dialog_view(&self) -> Rect {
         let view = self.view();
-        match (&self.mode, self.keyboard_panel()) {
-            (Mode::Run(_), Some(p)) if p.y > view.y => Rect::new(view.x, view.y, view.w, (p.y - view.y).min(view.h)),
+        let above = matches!(self.mode, Mode::Run(_) | Mode::Menu(_) | Mode::Launcher(_) | Mode::Unpin { .. });
+        match self.keyboard_panel() {
+            Some(p) if above && p.y > view.y && view.contains(p.x, p.y) => Rect::new(view.x, view.y, view.w, (p.y - view.y).min(view.h)),
             _ => view,
         }
+    }
+
+    // Whether the open menu covers cell (x, y).
+    fn menu_covers(&self, x: usize, y: usize) -> bool {
+        let Mode::Menu(open) = &self.mode else { return false };
+        let view = self.dialog_view();
+        let (lx, ly) = local(view, x, y);
+        view.contains(x, y) && open.rects(&self.programs, view.w, view.h).iter().any(|r| r.contains(lx, ly))
     }
 
     // A pointer event while the keyboard shows, over its keys or with a finger down on them: the keys take it, no
@@ -916,8 +943,9 @@ impl Wm {
         self.tiles().iter().position(|r| r.contains(x, y))
     }
 
-    /// The touch launcher opened at the top of the catalogue, over the whole first screen: the keyboard hides.
-    pub fn open_launcher(&mut self) { self.mode = Mode::Launcher(Launcher::new()); self.hide_keyboard(); }
+    /// The touch launcher opened at the top of the catalogue, over the first screen: above the on-screen keyboard where
+    /// it shows (100005-APP-0212), which stays unless Run's line asked for it.
+    pub fn open_launcher(&mut self) { self.mode = Mode::Launcher(Launcher::new()); self.sync_keyboard(); }
 
     /// Time passing (`now` ms set by the caller): a press held still on a program in the launcher or on a shortcut
     /// becomes a hold. Whether that changed what is drawn.
@@ -937,6 +965,7 @@ impl Wm {
             launcher::Outcome::Close => { self.mode = Mode::Normal; Action::Redraw }
             launcher::Outcome::Run(command) => { self.mode = Mode::Normal; Action::Run(command) }
             launcher::Outcome::Say(text) => { self.notice = Some(text); Action::Redraw }
+            launcher::Outcome::Keys => { self.show_keyboard(false); Action::Redraw }
             launcher::Outcome::Pin(item) => {
                 let mut config = self.background.clone();
                 match shortcuts::pin(&mut config.shortcuts, &item) {
@@ -992,6 +1021,7 @@ impl Wm {
     }
 
     fn key_event(&mut self, key: Key) -> Action {
+        let launcher_layout = if let Mode::Launcher(open) = &self.mode { Some(self.launcher_layout(open)) } else { None };
         match &mut self.mode {
             Mode::Help => { if matches!(key.code(), Code::Esc | Code::Enter | Code::F(1) | Code::F(10)) || key.alt() { self.mode = Mode::Normal; } return Action::Redraw; }
             Mode::Run(line) => {
@@ -1047,8 +1077,7 @@ impl Wm {
                 }
             }
             Mode::Launcher(open) => {
-                let first = self.desk.screens.screens.first().copied().unwrap_or(Rect::new(0, 0, self.desk.cols, self.desk.rows));
-                let layout = open.layout(Rect::new(0, 1, first.w, first.h.saturating_sub(2)), crate::scale::cell(self.scale));
+                let Some(layout) = launcher_layout else { return Action::Redraw };
                 let outcome = open.key(&self.programs, &layout, key);
                 return self.launched(outcome);
             }
@@ -1179,9 +1208,11 @@ impl Wm {
         if let Some(panel) = self.keyboard_panel() {
             if self.keyboard.pressing() || (panel.contains(x, y) && self.drag.is_none() && self.tap.is_none()) { return self.keyboard_pointer(panel, x, y, buttons, pressed, released); }
         }
-        if pressed && matches!(self.mode, Mode::Normal | Mode::Run(_)) && self.keyboard_icon().is_some_and(|r| r.contains(x, y)) { self.show_keyboard(false); return Action::Redraw; }
-        // The bars are the first screen's, a dialog the screen it is on (177-APP-0094): the cell within each.
-        let (first, view) = (self.first(), self.view());
+        // In the menu too, where the menu leaves it uncovered (100005-APP-0212).
+        if pressed && matches!(self.mode, Mode::Normal | Mode::Run(_) | Mode::Menu(_)) && self.keyboard_icon().is_some_and(|r| r.contains(x, y)) && !self.menu_covers(x, y) { self.show_keyboard(false); return Action::Redraw; }
+        // The bars are the first screen's, a dialog the screen it is on (177-APP-0094): the cell within each, the
+        // dialog's above the on-screen keyboard.
+        let (first, view) = (self.first(), self.dialog_view());
         let ((bx, by), (lx, ly)) = (local(first, x, y), local(view, x, y));
         if pressed && by == 0 && !self.full_first() {
             // The battery's item: a click shows the minutes, or the charge again (211-APP-0070).
@@ -1245,9 +1276,9 @@ impl Wm {
             };
         }
         // The touch launcher (100005-APP-0197): a press, the finger's moves, its lift and the wheel.
-        let (area, cell, now) = (self.launcher_area(), self.cell(), self.now);
+        let (area, cell, now, keys) = (self.launcher_area(), self.cell(), self.now, self.touch && !self.keyboard.open);
         if let Mode::Launcher(open) = &mut self.mode {
-            let layout = open.layout(area, cell);
+            let layout = open.layout_keys(area, cell, keys);
             let outcome = if pressed { open.press(&self.programs, &layout, lx, ly, now); launcher::Outcome::Stay }
                 else if released { open.release(&self.programs, &layout, lx, ly, now) }
                 else if buttons & 1 != 0 { open.drag(&self.programs, &layout, lx, ly); launcher::Outcome::Stay }
@@ -1623,6 +1654,7 @@ impl Wm {
             grid.text(inner.x + 1, inner.bottom() - 1, "Enter: to the front · Alt+W: close · Esc: back", theme.dialog);
             return Some(None);
         }
+        let (launcher_layout, launcher_area) = (if let Mode::Launcher(open) = &self.mode { Some(self.launcher_layout(open)) } else { None }, self.launcher_area());
         match &mut self.mode {
             Mode::Help => { message(grid, "wm — keys", &HELP[..HELP.len() - 1], &["OK"], 0, theme); Some(None) }
             Mode::Run(line) => {
@@ -1638,13 +1670,12 @@ impl Wm {
             }
             Mode::Menu(open) => { open.draw(&self.programs, grid, theme); Some(None) }
             Mode::Launcher(open) => {
-                let layout = open.layout(Rect::new(0, 1, grid.cols, grid.rows.saturating_sub(2)), crate::scale::cell(self.scale));
-                open.draw(&self.programs, &layout, grid);
+                if let Some(layout) = launcher_layout { open.draw(&self.programs, &layout, grid); }
                 Some(None)
             }
             Mode::Unpin { index, selected } => {
                 let label = self.background.shortcuts.get(*index).map_or("", |s| s.label.as_str());
-                shortcuts::draw_offer(grid, Rect::new(0, 1, grid.cols, grid.rows.saturating_sub(2)), crate::scale::cell(self.scale), label, *selected);
+                shortcuts::draw_offer(grid, launcher_area, crate::scale::cell(self.scale), label, *selected);
                 Some(None)
             }
             Mode::Settings(settings) => Some(settings.draw(grid, theme, &self.background)),
