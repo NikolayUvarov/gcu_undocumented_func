@@ -215,7 +215,8 @@ pub unsafe fn prepare_stack(_stack: usize, size: usize) -> usize { crate::paging
 
 // `destination` is a task's context record.
 /// Never needed on aarch64: no checked read faults (arch/aarch64/report.rs).
-pub unsafe fn resume_at(_sp: usize, _pc: u64) {}
+// A kernel fault resumed at `pc`, with its syndrome in x2 for the contained read (205-KRN-0376).
+pub unsafe fn resume_at(sp: usize, pc: u64) { let f = frame(sp); f[ELR] = pc; f[X0 + 2] = f[ESR]; }
 pub unsafe fn save(sp: usize, destination: usize) { core::ptr::copy(sp as *const u8, destination as *mut u8, SIZE); }
 
 pub unsafe fn initial(saved: usize, entry: usize, stack_top: usize) {

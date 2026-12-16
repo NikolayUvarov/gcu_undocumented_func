@@ -1,0 +1,100 @@
+// Marain M6 bounded supervisor & fault-injection component (`404-MRN-0011`).
+// Evaluates restart-vs-quarantine window budgets with epoch fencing and exposes deterministic
+// runaway CPU (`OutOfFuel`) and linear-memory (`OutOfMemory`) fault targets for live containment checks.
+
+module marain.m6.supervisor
+
+enum LogError {
+    Denied,
+    Revoked,
+    QuotaExceeded,
+    TooLarge,
+    Unavailable,
+}
+
+effect Log {
+    fn write(msg: String) -> Result<Unit, LogError>
+}
+
+record Slab128 {
+    w0: U64,
+    w1: U64,
+    w2: U64,
+    w3: U64,
+    w4: U64,
+    w5: U64,
+    w6: U64,
+    w7: U64,
+    w8: U64,
+    w9: U64,
+    w10: U64,
+    w11: U64,
+    w12: U64,
+    w13: U64,
+    w14: U64,
+    w15: U64,
+}
+
+fn alloc_slab(v: U64) -> {} Slab128 {
+    Slab128 {
+        w0: v,
+        w1: v,
+        w2: v,
+        w3: v,
+        w4: v,
+        w5: v,
+        w6: v,
+        w7: v,
+        w8: v,
+        w9: v,
+        w10: v,
+        w11: v,
+        w12: v,
+        w13: v,
+        w14: v,
+        w15: v,
+    }
+}
+
+fn alloc_1kb(v: U64) -> {} U64 {
+    let s0 = alloc_slab(v)
+    let s1 = alloc_slab(s0.w0)
+    let s2 = alloc_slab(s1.w1)
+    let s3 = alloc_slab(s2.w2)
+    let s4 = alloc_slab(s3.w3)
+    let s5 = alloc_slab(s4.w4)
+    let s6 = alloc_slab(s5.w5)
+    let s7 = alloc_slab(s6.w6)
+    wrapping_add_u64(s7.w15, 1)
+}
+
+// Returns `Ok(current_epoch + 1)` when `crashes_in_window <= max_restarts`, or `Ok(0)` when quarantined.
+fn evaluate_restart(
+    crashes_in_window: U64,
+    max_restarts: U64,
+    current_epoch: U64,
+) -> {Log} Result<U64, LogError> {
+    if crashes_in_window <= max_restarts {
+        match perform Log.write("supervisor=restart_admitted") {
+            Err(e) => Err(e),
+            Ok(()) => Ok(current_epoch + 1),
+        }
+    } else {
+        match perform Log.write("supervisor=actor_quarantined") {
+            Err(e) => Err(e),
+            Ok(()) => Ok(0),
+        }
+    }
+}
+
+rec {
+    fn fault_infinite_loop(seed: U64) -> {} U64 {
+        fault_infinite_loop(wrapping_add_u64(seed, 1))
+    }
+
+    fn fault_exhaust_memory(seed: U64) -> {} U64 {
+        let a = alloc_1kb(seed)
+        let b = alloc_1kb(a)
+        fault_exhaust_memory(b)
+    }
+}
