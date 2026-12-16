@@ -29,3 +29,10 @@ The installed image includes improve. Its command line creates requests through 
 ## Related
 
 [100005-KRN-0385](100005-KRN-0385-the-compositor-turns-the-screen.md), [100005-APP-0197](100005-APP-0197-wms-touch-mode.md), [100005-APP-0198](100005-APP-0198-the-screens-safe-areas.md), [100003-APP-0202](100003-APP-0202-improve-on-a-phones-live-boot.md).
+
+## Results for f50d5d933, 2026-12-16
+
+- Branch codex/100005-KRN-0385-poco-presentation, merged into fast-test in 1c589c0e9 before running checks on the branch. The integration bench includes a temporary wm consumer. APP owns its production version. KRN and APP received the review request in dd200a9ce. The code awaits integration.
+- The host suites passed 402 cases including wm, IDL fuzzing, the panel transform, PMIC, the accelerometer, touch and the aquarium. The radio library passed 33 and the Python JR510 suites passed 39. The IDL check and kernel line budget passed. The separate improve and hub tests passed 70 cases.
+- Local AAVMF on four CPUs passed normal and the panel sleep fixture. The compositor denied a forged report from the unbadged client. During 60976 ms of simulated screen-off time, the same scene stayed at 70 steps, 38 renders and 222 decisions, with no dropped time. Checked the same seed and digest before the first redraw. The button and failed writes were covered separately by host tests.
+- The signed test package for version 22 passed archive and panel-only slot checks. No test feature in the package. It remains local. No update was queued. Confirm on hardware after the presentation, including both wake gestures, the top inset and the corners. The phone remains on version 21.

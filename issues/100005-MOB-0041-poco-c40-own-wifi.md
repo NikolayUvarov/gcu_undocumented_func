@@ -146,7 +146,7 @@ Requests to KRN, NET and DRV are sent when their stage is next, not before: W3's
 
 ## Related
 
-- [100005-MOB-0027](100005-MOB-0027-poco-c40-first-light.md): the phone, the stock tree's reserved ranges, U-Boot in `boot_a`.
+- [100005-MOB-0027](../issues-done/100005-MOB-0027-poco-c40-first-light.done): the phone, the stock tree's reserved ranges, U-Boot in `boot_a`.
 - [100005-MOB-0031](100005-MOB-0031-poco-c40-log-over-usb.md): the run's log back over USB, which carries W1's lines.
 - 100005-MOB-0040 (on its branch): the U-Boot this is built on.
 - [100005-MOB-0030](100005-MOB-0030-poco-c40-pmic-service.md): `spmi_pmic`, the PMIC's one owner.
