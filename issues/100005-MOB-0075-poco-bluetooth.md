@@ -32,3 +32,11 @@ RTS, RX/TX DMA and a wake register at 34510510. /soc@0/bt_wcn3990
 (qcom,wcn3990) describes SW_CTRL and IO/core/PA/XTAL supplies.
 The nearby wcn3950 node is a Slimbus audio function. Neither node identifies
 the HCI revision. The installed OS has no evidenced transport to that UART.
+
+## Bench checkpoint, 2026-12-16
+
+At `b14eff579` the eight bt_hci and 58 bt_host tests passed on the
+development host. These cover generic software paths. The onboard UART
+controller has yet to return its first HCI identity on this handset.
+The separate USB role change in MOB-0074 does not bring up that link.
+Keep the touch keyboard available during pairing and after a disconnect.
