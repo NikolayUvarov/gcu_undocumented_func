@@ -64,3 +64,12 @@ Each of these services polls today.
 - [178-KRN-0341](178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md): part B's line.
 - [205-KRN-0388](205-KRN-0388-the-a733s-sdio-for-the-aic8800-in-init.md): no interrupt until this task.
 - 205-KRN-0352 (in `issues-done/`): the GMAC polls.
+
+**Tested again** at 3442690972, with main's round 243 merged and 205-KRN-0396 merged under it: this session's container, QEMU under TCG.
+- **The aarch64 build with fixtures:** done.
+- **`tests/aarch64_smoke.py`:** 22 checks passed, the test kernel's line among them: `NODE LINE TEST: SPI 40 AS LINE Some(32), AGAIN Some(32), SPI 41 AS Some(33), SPI 2000 AS None; RAISED AS LINE Some(32), MASKED AFTER: true`.
+- **The devicetree suite:** 6 checks passed.
+- **The kernel** builds for x86_64, aarch64 and wasm64.
+- **The budget** is 9002: 8970 after 205-KRN-0396, then this task's 32 lines in its own commit.
+
+**Criterion 3** is MOB's run on the A733: SPI 65 lent to `a733_npu`.
