@@ -78,11 +78,14 @@ fn serve(npu: &mut Npu, pool: *mut u8, len: usize, base: u64) -> ! {
     if len < first::POOL_NEEDED { idle(npu.irq.take()); }
     npu.serving = true;
     let mut service = serve::Service::new(npu);
+    mind::println!("[A733_NPU] SERVING mind:npu 1.0 (A DRAFT): {}", if service.status().0 == first::IDENTITY.map(|(_, v)| v) { "READY" } else { "NOT THIS NPU" });
     let mut out = [0u8; serve::MAX_TENSOR];
     loop {
         let Ok(request) = Endpoint::SERVICE.recv(RECEIVED_CAP) else { continue };
         if request.irq.is_some() { if let Some(i) = &npu.irq { let _ = i.ack(); } continue; }
-        let _ = match idl::decode(&request, RECEIVED_CAP) {
+        // The seventh board run's client got an error from its first call when the service began to serve: each refused
+        // request and each reply that fails is logged, to find which.
+        let replied = match idl::decode(&request, RECEIVED_CAP) {
             Ok((idl::Request::Load { job }, call)) => {
                 let layers: [serve::Layer; serve::MAX_LAYERS] = core::array::from_fn(|i| layer(&job.layers.as_slice().get(i).copied().unwrap_or_default()));
                 let n = job.layers.len().min(serve::MAX_LAYERS);
@@ -101,8 +104,9 @@ fn serve(npu: &mut Npu, pool: *mut u8, len: usize, base: u64) -> ! {
                 let (id, loaded) = service.status();
                 idl::reply_status(call, &idl::Status { model: id[0], revision: id[1], customer: id[2], loaded, runs: service.runs, resets: service.resets, faults: service.faults })
             }
-            Err(_) => Ok(()),
+            Err(reject) => { mind::println!("[A733_NPU] REQUEST FROM PID {} REFUSED: {:?}", request.sender, reject); Ok(()) }
         };
+        if let Err(e) = replied { mind::println!("[A733_NPU] REPLY TO PID {} FAILED: {:?}", request.sender, e); }
     }
 }
 

@@ -114,8 +114,9 @@ const MAX_TENSOR: usize = 16 * 16 * 16;
 /// A descriptor field a probe sets after the build: word, shift, width, value.
 pub type Patch = (usize, u32, u32, u32);
 
-/// How a value halfway between two steps is rounded: away from zero (C's round, the simulation's so far), up, to even,
-/// down. The sixth board run's outputs differed from the simulation by one step at a few outputs (178-DRV-0154).
+/// How a value halfway between two steps is rounded: away from zero (C's round), up, to even, down. The sixth board run's
+/// outputs differed by one step from a simulation that rounded away from zero; the seventh's matched rounding to even at
+/// every output (178-DRV-0154), which the simulation now does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rounding { Away, HalfUp, HalfEven, HalfDown }
 pub const ROUNDINGS: [Rounding; 4] = [Rounding::Away, Rounding::HalfUp, Rounding::HalfEven, Rounding::HalfDown];
@@ -125,7 +126,7 @@ pub fn round_with(v: f64, m: Rounding) -> f64 {
         Rounding::Away => job::libm_round(v),
         Rounding::HalfUp => floor(v + 0.5),
         Rounding::HalfDown => -floor(-v + 0.5),
-        Rounding::HalfEven => { let r = job::libm_round(v); if (v - floor(v)) == 0.5 && (r as i64) % 2 != 0 { r - if v > 0.0 { 1.0 } else { -1.0 } } else { r } }
+        Rounding::HalfEven => job::round_half_even(v),
     }
 }
 
@@ -170,13 +171,13 @@ fn shape_check(pool: *mut u8, s: &Shape, c: &job::Conv, l: usize, input: &dyn Fn
     let mut k = Checked::default();
     for o in 0..s.out_ch as usize { for y in 0..side { for x in 0..side {
         let i = (o * side + y) * side + x;
-        let want = conv_sim(c, s.stride as usize, input, o, y, x, false, Rounding::Away);
+        let want = conv_sim(c, s.stride as usize, input, o, y, x, false, Rounding::HalfEven);
         if let Some(keep) = keep.as_deref_mut() { keep[i] = want; }
         let got = rd(pool, SHAPE_OUTPUTS[l] + i);
         let d = (got as i32 - want as i32).unsigned_abs();
         k.total += 1; k.exact += (d == 0) as usize; k.worst = k.worst.max(d);
-        k.transposed += if s.kernel > 1 { (got == conv_sim(c, s.stride as usize, input, o, y, x, true, Rounding::Away)) as usize } else { (d == 0) as usize };
-        for (n, m) in ROUNDINGS.into_iter().enumerate() { k.rounding[n] += (got == if n == 0 { want } else { conv_sim(c, s.stride as usize, input, o, y, x, false, m) }) as usize; }
+        k.transposed += if s.kernel > 1 { (got == conv_sim(c, s.stride as usize, input, o, y, x, true, Rounding::HalfEven)) as usize } else { (d == 0) as usize };
+        for (n, m) in ROUNDINGS.into_iter().enumerate() { k.rounding[n] += (got == if m == Rounding::HalfEven { want } else { conv_sim(c, s.stride as usize, input, o, y, x, false, m) }) as usize; }
         if i < 8 { k.got8[i] = got; k.sim8[i] = want; }
     } } }
     k
@@ -368,7 +369,7 @@ pub fn four_channels(c: &job::Conv) -> [u8; 12] { core::array::from_fn(|i| if i 
 fn simulated(c: &job::Conv, x: [u8; 4], channel: usize) -> u8 {
     let n = c.in_ch as usize;
     let acc: i64 = (0..n).map(|k| (x[k] as i64 - c.input.zero as i64) * (c.weights[n * channel + k] as i64 - c.weight.zero as i64)).sum::<i64>() + c.bias[channel] as i64;
-    (job::libm_round(acc as f64 * c.input.scale as f64 * c.weight.scale as f64 / c.output.scale as f64) + c.output.zero as f64).clamp(0.0, 255.0) as u8
+    (job::round_half_even(acc as f64 * c.input.scale as f64 * c.weight.scale as f64 / c.output.scale as f64) + c.output.zero as f64).clamp(0.0, 255.0) as u8
 }
 
 type Say<'a> = dyn FnMut(core::fmt::Arguments) + 'a;
