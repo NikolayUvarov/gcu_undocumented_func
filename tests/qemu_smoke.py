@@ -4787,6 +4787,43 @@ def iso_suite(args):
         finally:
             vm.close()
             server.close()
+        # 205-EFF-0043: the same live boot on trial, slot A with one try, its volume seeded with the owner's agent_id as
+        # the A733's packaging does (--trial). The state is in ram:, which no fallback slot reads, so the agent keeps the
+        # owner's ID there, the server accepts its heartbeat and init confirms the trial.
+        owner = "mind_00000000a733f00d"
+        server = effector_server.EffectorFixture(token=token).start()
+        payloads = slots(read_payloads(ROOT / IMAGE, args.arch), args.arch)
+        payloads["data/mode.conf"] = b"development\n"
+        payloads["netpolicy.txt"] = f"effector 10.0.2.2 tcp {server.port} 86400 1000000000\n".encode()
+        payloads["data/effector/effector.conf"] = (f"effector-config 1\nserver https://10.0.2.2:{server.port}/effector\n"
+                                                   f"pin leaf:{server.leaf_pin}\nhostname mind-live\n").encode()
+        payloads["data/effector/token"] = (token + "\n").encode()
+        payloads["data/effector/agent_id"] = (owner + "\n").encode()
+        payloads["data/effector/policy"] = b"effector-policy 1\nagent on\nlog ring\n"
+        payloads["MIND/BOOT0"] = boot_slots.record(1, "A", tries=1, confirmed=False)
+        make_iso.boot_volume(payloads, volume, when)
+        trial_iso = temp / "trial.iso"
+        make_iso.write_iso(volume, trial_iso, when, args.arch)
+        vm = VM(args, trial_iso.relative_to(ROOT).as_posix(), usb=True, extra=network + cpu)
+        try:
+            deadline = time.monotonic() + 180
+            while not any(b.get("agent_id") == owner for b in list(server.beats)) and time.monotonic() < deadline:
+                time.sleep(1)
+            agent = vm.command("dmesg -s effector", raw=True)
+            assert any(b.get("agent_id") == owner and b.get("state_persistence") == "volatile" for b in list(server.beats)), agent[-2500:]
+            require(agent, "EFFECTOR: TRIAL ON A LIVE BOOT: THE IDENTITY GOES TO ram:system/effector, WHICH NO FALLBACK SLOT READS")
+            require(agent, f"EFFECTOR: AGENT ID {owner} FROM data/effector/agent_id, KEPT IN ram:system/effector")
+            assert "TRIAL IDENTITY REFUSED" not in agent, agent[-2500:]
+            said = "[INIT] TRIAL BOOT CONFIRMED: THE EFFECTOR SERVER ACCEPTED THE AGENT'S HEARTBEAT"
+            deadline = time.monotonic() + 60
+            while said not in (log := vm.command("dmesg -s init", raw=True)) and time.monotonic() < deadline:
+                time.sleep(2)
+            require(log, said)
+            print(f"PASS: a live boot on trial (205-EFF-0043): the agent kept the owner's agent_id {owner} in ram:system/effector, "
+                  "which no fallback slot reads, the server accepted its volatile heartbeat and init confirmed the trial", flush=True)
+        finally:
+            vm.close()
+            server.close()
     print(f"PASS: the hybrid ISO ({digest[:16]}, {args.arch}) boots as a CD-ROM and as a USB disk through El Torito; its loader reads "
           f"and checks the kernel and the services, then the whole volume ({kb} KB) into memory, which ramdisk#2 serves "
           "read-only and vfs_server mounts as the boot volume; programs run from it, a write is refused, the store takes no disk, "

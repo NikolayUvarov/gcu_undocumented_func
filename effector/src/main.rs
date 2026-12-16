@@ -1532,6 +1532,10 @@ fn start(trial: bool) -> (Box<Agent>, Box<Session>, Option<usize>) {
     if volatile {
         mind::println!("EFFECTOR: THE STATE IS VOLATILE IN {}, GONE AT THE NEXT BOOT: NO ANSWER REPLAYED, NO UPDATE KEPT AND NO IDENTITY ACROSS BOOTS", place);
     }
+    // On trial, the kept identity is not written where the fallback slot reads it (801-EFF-0038). A volatile state is
+    // in ram:, which no slot reads, so a Live boot on trial may keep the owner's or a new identity there (205-EFF-0043).
+    let guarded = trial && !volatile;
+    if trial && volatile { mind::println!("EFFECTOR: TRIAL ON A LIVE BOOT: THE IDENTITY GOES TO {}, WHICH NO FALLBACK SLOT READS", place); }
     let hostname = String::from(config.hostname());
     let mut agent = Box::new(Agent { config, token: String::new(), agent_id: String::new(), own_hostname: hostname.clone(), hostname, dir, volatile, connection: None, reconnect_at: 0, reconnect_ms: 1000, body: Vec::new(), activation_noted: false, activated: false,
         telemetry_at: 0, last: None, telemetry_said: None, executed: 0, executed_total: 0, cpu_model: cpu_model(),
@@ -1544,7 +1548,7 @@ fn start(trial: bool) -> (Box<Agent>, Box<Session>, Option<usize>) {
         None => fail(format_args!("NO VALID TOKEN FILE BESIDE THE CONFIGURATION")),
     }
     if service && !agent.config.no_token() && kept.as_deref().and_then(config::token).is_none() {
-        if trial { fail(format_args!("TRIAL IDENTITY REFUSED: NO KEPT PRIVATE TOKEN; FALLBACK FILES NOT CHANGED")); }
+        if guarded { fail(format_args!("TRIAL IDENTITY REFUSED: NO KEPT PRIVATE TOKEN; FALLBACK FILES NOT CHANGED")); }
         let written = File::open_mode(&agent.path("token"), MODE_WRITE | MODE_CREATE | fs::MODE_TRUNCATE).and_then(|mut f| { f.write_at(0, agent.token.as_bytes())?; f.write_at(agent.token.len(), b"\n")?; f.flush() });
         if written.is_err() { fail(format_args!("CANNOT KEEP THE TOKEN IN {}", place)); }
         mind::println!("EFFECTOR: THE TOKEN IS KEPT IN {}; THE OWNER MAY REMOVE {}/token", place, OWNER_DIR);
@@ -1556,7 +1560,7 @@ fn start(trial: bool) -> (Box<Agent>, Box<Session>, Option<usize>) {
     match read_file(&id_path, 80) {
         Some(bytes) => match config::agent_id(&bytes) { Some(id) => agent.agent_id = String::from(id), None => fail(format_args!("agent_id IS MALFORMED")) },
         None if service && owner_id.is_some() => {
-            if trial { fail(format_args!("TRIAL IDENTITY REFUSED: NO KEPT AGENT ID; FALLBACK FILES NOT CHANGED")); }
+            if guarded { fail(format_args!("TRIAL IDENTITY REFUSED: NO KEPT AGENT ID; FALLBACK FILES NOT CHANGED")); }
             let Some(id) = owner_id.as_deref().and_then(config::agent_id) else { fail(format_args!("{}/agent_id IS MALFORMED", OWNER_DIR)) };
             let written = File::open_mode(&id_path, MODE_WRITE | MODE_CREATE).and_then(|mut f| { f.write_at(0, id.as_bytes())?; f.write_at(id.len(), b"\n")?; f.flush() });
             if written.is_err() { fail(format_args!("CANNOT WRITE {}", id_path)); }
@@ -1564,7 +1568,7 @@ fn start(trial: bool) -> (Box<Agent>, Box<Session>, Option<usize>) {
             mind::println!("EFFECTOR: AGENT ID {} FROM {}/agent_id, KEPT IN {}", id, OWNER_DIR, place);
         }
         None => {
-            if trial { fail(format_args!("TRIAL IDENTITY REFUSED: NO KEPT AGENT ID; FALLBACK FILES NOT CHANGED")); }
+            if guarded { fail(format_args!("TRIAL IDENTITY REFUSED: NO KEPT AGENT ID; FALLBACK FILES NOT CHANGED")); }
             let Some(random) = mind::random::u64() else { fail(format_args!("NO RANDOM SOURCE FOR THE AGENT ID")) };
             let mut out = [0u8; 21];
             let id = config::new_agent_id(random, &mut out);
