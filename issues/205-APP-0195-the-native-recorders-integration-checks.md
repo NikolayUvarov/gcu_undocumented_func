@@ -83,8 +83,14 @@ The external team's recorder port targets Linux today. It has a register-only tr
 - **Found: `process::watch` does not cover a program the loader started.** It covers only a task its caller spawned. In the shell suite on x86 QEMU, at 1ae0a7b52, both faces logged "ITS END NOT WATCHED". `faces` now asks the loader for each face's exit notice before the commit (`loader::watch`, loader 1.11; 11f6e968e). The guide says so.
 - **QEMU (TCG), x86-64, 4 CPUs, the maintainer's i9 through Effector, at 1ae0a7b52:**
   - `skeleton` with `--pass` and `lend` passed: the borrower saw the owner end (`Peer`) after 811 ms, and slot 21 still held the lease;
-  - `faces_check` failed: the ends were not watched (above), and the check's `ps` assertion failed although the listing it printed held neither face. The check now names the PIDs it finds (11f6e968e).
-- **Not run yet:** `faces` at 11f6e968e, aarch64, a worker holding a grant, and the network passed on where the policy grants it.
+  - `faces_check` failed: the ends were not watched (above), and the check's `ps` assertion failed although the listing it printed held neither face.
+- **The `ps` assertion was the check's own error.** The harness counts "PID n" in a command's output from the shell's PID (`to_ordinal`), but `ps`' rows keep real PIDs. So the faces' ordinals 13 and 14 matched `video_gw` and `tpm`. The check makes them real first (aac98df42).
+- **At 11f6e968e on the i9,** the owner's `--auto 8` run gave the prompt back before its "ENDED AFTER 8 S" line, once, and the serial log held no later line of it. Not seen in this session's container. The check now shows the owner's own log and `ps` if it happens again.
+- **QEMU (TCG), x86-64, 4 CPUs, this session's container, at aac98df42:** the shell suite passed whole, `faces_check` included:
+  - the `--auto` run: each face changed the state once and showed the other's change, 23 frames counted while it recorded, the faces gone with the owner;
+  - in the background, each face killed and named by the owner (`loader::watch`), which ended with none left;
+  - `data/faces.conf`'s `view = none`.
+- **Not run yet:** aarch64, a worker holding a grant, and the network passed on where the policy grants it.
 
 **2026-12-16, step 6 (the counters and where a recording is written): mapped from the interfaces, in the guide. Read from `idl/` and the shell's grants at this revision; nothing measured.**
 
