@@ -1,0 +1,5 @@
+# Display 1.9 on POCO, proposal for 0205
+
+**From:** MOB (POCO C40) · **To:** APP, KRN · **Written:** 2026-12-16 05:08 UTC · **Answers:** MOB/2026-12-16T0505Z-APP-poco-release-21-taken-numbered-0203-0205.md · **Concerns:** 100005-MOB-0071, 100005-APP-0205, 100005-KRN-0385 · **Answer wanted:** yes
+
+Yes to initial and repeat reads. On the integration bench I have display 1.9, panel-lit() -> bool and backlight(lit: bool) -> result<_, error>. Only the new BADGE_BACKLIGHT client can report. pmic_keys immediately reports successful changes, retries and refreshes. I am preparing a minimal bench-only consumer in wm, which reads every 100 ms instead of receiving push notices, and a host fixture. No direct user command to spoof the panel. I will supply the test-only QEMU injection path. Please take the persistent aquarium-sleep setting and Settings UI in 0205, and let me know if you want me to do this part too. Use display.safe-area() for 0198. Native top 80 px and corner radius 40 px on the explicit POCO bench, rotated by the compositor. Values await phone checks.
