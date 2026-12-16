@@ -1772,14 +1772,15 @@ impl Init {
             // their clocks, resets and SRAM C, then lends the five windows and a region of one 1920x1080 frame; the
             // driver lights the monitor's mode at the pixel clock made; `display-test` asks for its pattern.
             // The A733's HDMI output as the firmware lit it (205-DRV-0142): the DE, the HDMI node (controller and top PHY) and
-            // TCON TV 0; sunxi_display reads them, and re-times them to 1280x720 when the link word `a733-720p` asks.
+            // TCON TV 0; sunxi_display reads them, and with the link word `a733-720p` takes the sink's EDID mode, then 40 s
+            // later 1280x720 with the boot screen scaled to it (the bench's self-view of both).
             "sunxi_display" if self.nodes.a733_de.is_some() && self.nodes.a733_hdmi.is_some() && self.nodes.a733_tcon_tv.is_some() => {
                 let (Some(de), Some(hdmi), Some(tv)) = (self.nodes.a733_de, self.nodes.a733_hdmi, self.nodes.a733_tcon_tv) else { return Err(Error::NotFound) };
                 grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, de, 0)?, 0);
                 grants.add(SLOT_DEV1, minted.mint(PLATFORM_MMIO, hdmi, 0)?, 0);
                 grants.add(SLOT_TCON_TV, minted.mint(PLATFORM_MMIO, tv, 0)?, 0);
                 let _ = core::fmt::Write::write_str(&mut args, "allwinner,sun60i-a733-hdmi");
-                if self.link_word("a733-720p") { let _ = core::fmt::Write::write_str(&mut args, " mode=1280x720"); }
+                if self.link_word("a733-720p") { let _ = core::fmt::Write::write_str(&mut args, " edid then=1280x720"); }
             }
             "sunxi_display" if self.nodes.h616_display.iter().all(Option::is_some) => {
                 let [Some(de), Some(hdmi), Some(phy), Some(top), Some(tv)] = self.nodes.h616_display else { return Err(Error::NotFound) };

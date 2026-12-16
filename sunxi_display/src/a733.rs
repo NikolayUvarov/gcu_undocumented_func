@@ -28,6 +28,12 @@ pub fn timing(name: &str) -> Option<Timing> {
     match name { "1920x1080" => Some(CEA_1080P60), "1280x720" => Some(CEA_720P60), _ => None }
 }
 
+/// The mode for a sink's preferred timing (its pixel clock in kHz, active width and height): one of those with PLL and
+/// PHY rows here, the clock within 0.5% (a 59.94 Hz timing's 148.35 MHz taken as 60 Hz's); None for any other.
+pub fn for_preferred(khz: u32, width: u32, height: u32) -> Option<Timing> {
+    [CEA_1080P60, CEA_720P60].into_iter().find(|t| t.width == width && t.height == height && khz.abs_diff(t.khz) * 200 <= t.khz)
+}
+
 /// The top PHY's PLL from the 26 MHz DCXO for a pixel clock: its factors (n, p0 in register 0x20's fields), and
 /// registers 0x28, 0x2C, 0x30 (phy_top.c's sun60i_phypll_26m rows 74250 and 148500: 0xE81F5A00, 0xE80F5A00).
 pub fn top_pll(khz: u32) -> Option<(u32, u32, u32, u32)> {
@@ -83,6 +89,69 @@ pub const TCON_ENABLE: u32 = 1 << 31;
 // output), and DE top's word that makes them take effect.
 pub const DE_SIZES: [usize; 5] = [0x8108, 0x10_1004, 0x10_10E8, 0x28_1008, 0x28_108C];
 pub const DE_COMMIT: usize = 0x810C;
+/// The sizes on the scaler's input side (the layer and its channel's window) and on its output side (the blender's pipe
+/// 0 and output, DE top's output).
+pub const DE_SOURCE_SIZES: [usize; 2] = [0x10_1004, 0x10_10E8];
+pub const DE_OUTPUT_SIZES: [usize; 3] = [0x28_1008, 0x28_108C, 0x8108];
+
+// VCH0's scaler, the DE352's ASU: the channel at DE+0x100000 and its scaler 0x4000 above it (de_ovl_platform.c,
+// de_scaler.c's CHN_SCALER_OFFSET), its words as de_scaler_type.h's struct asu_reg lays them out: control, global
+// alpha, mode, direction threshold, output size, the Y and C input sizes, steps and phases, then six tables of 32
+// phases (Y horizontal taps 0-3 and 4-7, Y vertical taps 0-3, the same for C). A step is the ratio in 19 fraction
+// bits, shifted left by one; a table word is four signed taps summing to 64.
+pub const ASU: usize = 0x10_4000;
+pub const ASU_CTL: usize = ASU;
+pub const ASU_ON: u32 = 0x111;
+pub const ASU_TABLES: [usize; 6] = [0x100, 0x200, 0x300, 0x400, 0x500, 0x600];
+pub const PHASES: usize = 32;
+const STEP_FRACTION: u32 = 19;
+const TAP_SUM: i32 = 64;
+
+/// The scaler's taps for one phase: `taps` taps centred on tap `centre` at phase 0, the sample `phase`/32 of a tap
+/// past it, weighted by a tent as wide as the ratio `from`/`to` (a downscale averages what it drops; at most one tap
+/// wide, as linear, otherwise), summing to 64.
+pub fn taps(from: u32, to: u32, taps: usize, centre: usize, phase: usize) -> [i32; 8] {
+    let support = ((32 * from) / to).max(32) as i32;
+    let at = (centre * 32 + phase) as i32;
+    let mut w = [0i32; 8];
+    for (t, slot) in w.iter_mut().enumerate().take(taps) { *slot = (support - (t as i32 * 32 - at).abs()).max(0); }
+    let sum: i32 = w.iter().sum();
+    let mut out = [0i32; 8];
+    for t in 0..taps { out[t] = (w[t] * TAP_SUM + sum / 2) / sum; }
+    let error = TAP_SUM - out.iter().sum::<i32>();
+    let peak = (0..taps).max_by_key(|&t| out[t]).unwrap_or(0);
+    out[peak] += error;
+    out
+}
+
+/// Four taps as one table word, tap 0 in the low byte.
+pub fn word(t: &[i32]) -> u32 { t.iter().take(4).enumerate().fold(0, |w, (k, &v)| w | (v as u8 as u32) << (8 * k)) }
+
+/// The ASU's words for scaling `from` (the boot screen) to `to` (the mode): its set-up, then its six tables.
+pub fn scaler(from: (u32, u32), to: (u32, u32)) -> ([(usize, u32); 15 + 6 * PHASES], usize) {
+    let step = |a: u32, b: u32| ((((a as u64) << STEP_FRACTION) / b as u64) as u32) << 1;
+    let (hstep, vstep) = (step(from.0, to.0), step(from.1, to.1));
+    let input = (from.1 - 1) << 16 | (from.0 - 1);
+    let mut out = [(0usize, 0u32); 15 + 6 * PHASES];
+    let mut n = 0;
+    for (offset, value) in [
+        (0x04, 0xFF), (0x10, 0), (0x20, 0x0028_0414), (0x30, 0), (0x40, (to.1 - 1) << 16 | (to.0 - 1)),
+        (0x50, input), (0x54, hstep), (0x58, vstep), (0x60, 0), (0x64, 0),
+        (0x70, input), (0x74, hstep), (0x78, vstep), (0x80, 0), (0x84, 0),
+    ] { out[n] = (ASU + offset, value); n += 1; }
+    for (k, table) in ASU_TABLES.iter().enumerate() {
+        for phase in 0..PHASES {
+            let value = match k % 3 {
+                0 => word(&taps(from.0, to.0, 8, 3, phase)[0..4]),
+                1 => word(&taps(from.0, to.0, 8, 3, phase)[4..8]),
+                _ => word(&taps(from.1, to.1, 4, 1, phase)[0..4]),
+            };
+            out[n] = (ASU + table + 4 * phase, value);
+            n += 1;
+        }
+    }
+    (out, n)
+}
 
 /// Which block a step is on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,10 +178,11 @@ pub enum Step {
     Pause(u32),
 }
 
-pub const STEPS_MAX: usize = 96;
+pub const STEPS_MAX: usize = 320;
 
-/// The steps for `t`, in order; None for a timing without PLL and PHY rows here.
-pub fn steps(t: &Timing) -> Option<([Step; STEPS_MAX], usize)> {
+/// The steps for `t` with the DE scanning a boot screen of `source` (width, height), in order; None for a timing
+/// without PLL and PHY rows here. A mode smaller than the source is filled by the scaler; the same size turns it off.
+pub fn steps(t: &Timing, source: (u32, u32)) -> Option<([Step; STEPS_MAX], usize)> {
     let (factors, ldo, pattern0, pattern1) = top_pll(t.khz)?;
     let phy = phy_writes(t.khz)?;
     let mut out = [Step::Pause(0); STEPS_MAX];
@@ -164,9 +234,19 @@ pub fn steps(t: &Timing) -> Option<([Step; STEPS_MAX], usize)> {
     for (offset, value) in tcon(t) { push(Step::Write32(Block::Tcon, offset, value)); }
     let delay = (vt - t.height - 5).min(31);
     push(Step::Write32(Block::Tcon, TCON_CTL, TCON_ENABLE | delay << 4));
-    // 6. The DE's sizes, taken; the frame composer takes its timing.
+    // 6. The DE: the boot screen scaled to the mode, or shown as it is; its sizes, taken.
     let size = (t.height - 1) << 16 | (t.width - 1);
-    for offset in DE_SIZES { push(Step::Write32(Block::De, offset, size)); }
+    if (t.width, t.height) == source {
+        push(Step::Write32(Block::De, ASU_CTL, 0));
+        for offset in DE_SIZES { push(Step::Write32(Block::De, offset, size)); }
+    } else {
+        let whole = (source.1 - 1) << 16 | (source.0 - 1);
+        for offset in DE_SOURCE_SIZES { push(Step::Write32(Block::De, offset, whole)); }
+        let (words, count) = scaler(source, (t.width, t.height));
+        for &(offset, value) in &words[..count] { push(Step::Write32(Block::De, offset, value)); }
+        push(Step::Write32(Block::De, ASU_CTL, ASU_ON));
+        for offset in DE_OUTPUT_SIZES { push(Step::Write32(Block::De, offset, size)); }
+    }
     push(Step::Write32(Block::De, DE_COMMIT, 1));
     push(Step::Touch8(FC_INVIDCONF));
     Some((out, n))

@@ -19,7 +19,8 @@ const FIRMWARE_FC: [(usize, u8); 31] = [
     (0x1025, 0x10), (0x1029, 0x03), (0x102a, 0x1b), (0x1030, 0x0c),
 ];
 
-fn list(t: &a733::Timing) -> Vec<Step> { let (s, n) = a733::steps(t).unwrap(); s[..n].to_vec() }
+const BOOT: (u32, u32) = (1920, 1080);
+fn list(t: &a733::Timing) -> Vec<Step> { let (s, n) = a733::steps(t, BOOT).unwrap(); s[..n].to_vec() }
 fn at(steps: &[Step], step: Step) -> usize { steps.iter().position(|s| *s == step).unwrap_or_else(|| panic!("{step:?} missing")) }
 fn tcon_writes(steps: &[Step]) -> Vec<(usize, u32)> { steps.iter().filter_map(|s| match s { Step::Write32(Block::Tcon, o, v) => Some((*o, *v)), _ => None }).collect() }
 
@@ -51,7 +52,15 @@ fn for_720p60_the_steps_carry_cea_861_and_the_vendors_rows() {
     assert_eq!(tcon_writes(&s), [(0x98, 1500), (0x9c, 0x04FF_02CF), (0xa0, 0x0671_0103), (0xa4, 0x05DC_0018), (0xa8, 0x0027_0004), (0x304, 751 << 12), (0x308, 750 << 12), (0x90, 0x8000_0190)]);
     assert!(s.contains(&Step::Update32(Block::TopPhy, 0x20, 0x7F_FFE2, 0x001F_5A00)), "phy_top.c's 0xE81F5A00");
     assert_eq!(a733::phy_writes(74_250).unwrap()[..3], [(0x06, 0x0002), (0x10, 0x1142), (0x11, 0x0214)]);
-    for offset in a733::DE_SIZES { assert!(s.contains(&Step::Write32(Block::De, offset, 0x02CF_04FF))); }
+    // The boot screen stays 1920x1080 on the scaler's input; the blender and DE top take 1280x720; the ASU on.
+    for offset in a733::DE_SOURCE_SIZES { assert!(s.contains(&Step::Write32(Block::De, offset, 0x0437_077F))); }
+    for offset in a733::DE_OUTPUT_SIZES { assert!(s.contains(&Step::Write32(Block::De, offset, 0x02CF_04FF))); }
+    for (offset, value) in [(0x40, 0x02CF_04FF), (0x50, 0x0437_077F), (0x54, 0x18_0000), (0x58, 0x18_0000), (0x70, 0x0437_077F)] {
+        assert!(s.contains(&Step::Write32(Block::De, a733::ASU + offset, value)), "ASU +{offset:#x}");
+    }
+    let on = at(&s, Step::Write32(Block::De, a733::ASU_CTL, a733::ASU_ON));
+    let table = s.iter().position(|x| matches!(x, Step::Write32(Block::De, o, _) if *o == a733::ASU + 0x100)).unwrap();
+    assert!(table < on && on < at(&s, Step::Write32(Block::De, a733::DE_COMMIT, 1)), "tables before the scaler is on, all before the commit");
 }
 
 #[test]
@@ -83,11 +92,48 @@ fn clocks_and_modes_without_rows_are_refused() {
     assert_eq!(a733::phy_writes(297_000), None);
     assert_eq!(a733::timing("3440x1440"), None);
     let odd = a733::Timing { khz: 65_000, ..a733::CEA_720P60 };
-    assert!(a733::steps(&odd).is_none());
+    assert!(a733::steps(&odd, BOOT).is_none());
 }
 
 #[test]
 fn the_running_timing_is_read_back_from_tcon_tv() {
     assert_eq!(a733::running(0x800001f0, 0x077f0437, 0x089700bf, 0x08ca0028), Some((1920, 1080, 2200, 1125)));
     assert_eq!(a733::running(0x0, 0x077f0437, 0x089700bf, 0x08ca0028), None);
+}
+
+#[test]
+fn a_sinks_preferred_timing_picks_a_mode_with_rows_or_none() {
+    assert_eq!(a733::for_preferred(148_500, 1920, 1080), Some(a733::CEA_1080P60));
+    assert_eq!(a733::for_preferred(148_352, 1920, 1080), Some(a733::CEA_1080P60), "59.94 Hz");
+    assert_eq!(a733::for_preferred(74_250, 1280, 720), Some(a733::CEA_720P60));
+    assert_eq!(a733::for_preferred(324_000, 3440, 1440), None, "the maintainer's monitor: no rows yet");
+    assert_eq!(a733::for_preferred(138_500, 1920, 1080), None, "a reduced-blanking 1080p is not CEA's");
+}
+
+#[test]
+fn the_scalers_taps_are_a_tent_as_wide_as_the_ratio_and_sum_to_64() {
+    // 1920 to 1280: support 1.5 taps; at phase 0 the taps next to the centre take what the dropped third covers.
+    assert_eq!(a733::taps(1920, 1280, 8, 3, 0), [0, 0, 13, 38, 13, 0, 0, 0]);
+    assert_eq!(a733::taps(1080, 720, 4, 1, 0)[..4], [13, 38, 13, 0]);
+    assert_eq!(a733::taps(1920, 1280, 8, 3, 16)[..8], [0, 0, 0, 32, 32, 0, 0, 0], "half way, the taps 1.5 away weigh nothing");
+    // The same size is linear interpolation, as the firmware's 4-tap linear table.
+    assert_eq!(a733::taps(1280, 1280, 4, 1, 8)[..4], [0, 48, 16, 0]);
+    for (from, to) in [(1920, 1280), (1080, 720), (1920, 1920)] {
+        for phase in 0..32 {
+            assert_eq!(a733::taps(from, to, 8, 3, phase).iter().sum::<i32>(), 64, "{from}/{to} phase {phase}");
+            assert_eq!(a733::taps(from, to, 4, 1, phase)[..4].iter().sum::<i32>(), 64);
+        }
+    }
+    assert_eq!(a733::word(&[0, 0x40, 0, 0]), 0x0000_4000, "tap 0 in the low byte, as linearcoefftab32_4tab's first row");
+    assert_eq!(a733::word(&[-4, 36, 36, -4]) & 0xFF, 0xFC);
+    let (words, n) = a733::scaler((1920, 1080), (1280, 720));
+    assert_eq!(n, 15 + 6 * 32);
+    assert!(words[..n].iter().all(|&(o, _)| (a733::ASU..a733::ASU + 0x680).contains(&o)));
+}
+
+#[test]
+fn the_same_size_turns_the_scaler_off_so_1080p_puts_the_firmwares_picture_back() {
+    let s = list(&a733::CEA_1080P60);
+    assert!(s.contains(&Step::Write32(Block::De, a733::ASU_CTL, 0)));
+    assert!(!s.iter().any(|x| matches!(x, Step::Write32(Block::De, o, _) if *o >= a733::ASU + 0x10 && *o < a733::ASU + 0x700)));
 }
