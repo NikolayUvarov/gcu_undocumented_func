@@ -51,7 +51,10 @@ On POCO release 21 (2026-12-16, [100005-MOB-0071](100005-MOB-0071-poco-screen-sl
   - The first run, at ebc668682, failed. The row's value was cut at the Settings window's edge, and the row's text was shortened in 81f505174.
 - **Recorded** in [knowledge/18](../knowledge/18-a-safe-rectangle-in-character-cells.md).
 - **Not yet:**
-  - The board's insets from `display.wit` 1.8. MOB's bench feeds the POCO's values to `screens::inset` in `layout_of`; once 1.8 is on `main`, they go to `config.safe_edges(board)` and `Wm::set_safe` instead.
+  - The board's insets from `display.wit` 1.8 on `main`.
+    - MOB's `codex/100005-MOB-0076-poco-status` (2a55a0bb3, fa2280375) now passes the rotated board margins through `config.safe_edges(board)` to `Wm.safe`, with no second inset in `layout_of`. It also shows the time, the link, the CPU and the charge in the margins beside the camera.
+    - APP reviewed it on 2026-12-16 (`MOB/2026-12-16T1947Z-APP-review-of-0076-board-margins-and-status.md` on `internal-dev-messages`). In a scratch worktree at fa2280375 on an x86-64 host, `tests/poco_touch_wm_host.rs` passed 7 and `tests/wm_host.rs` passed 91.
+    - One change was asked: while the board does not answer, the retry should read the margins again and call `Wm::set_safe`, instead of rebuilding the whole screen every 2 s.
   - The shell's own screen (plan item 4).
   - The phone's look.
 
