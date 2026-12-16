@@ -8,6 +8,8 @@ mod a733_twi;
 mod a733_sdio;
 #[path = "../../common/a733_rails.rs"]
 mod a733_rails;
+#[path = "../../common/a733_display.rs"]
+mod a733_display;
 #[path = "../../common/a733_gmac.rs"]
 mod a733_gmac;
 #[path = "../../common/a733_npu.rs"]
@@ -3535,6 +3537,31 @@ mind::entry!(main);
 // A service that does not answer never stops the boot or the supervision of the others (000-KRN-0075).
 fn main(info: &'static BootInfo) { wire::with_timeout(CALL_LIMIT_MS, || boot(info)) }
 
+// The A733's DE as the firmware left it (205-DRV-0142): read once; the desktop layer and the blender put back on only
+// when they scan the boot screen MIND draws into, by two masked writes read back. Anything else is only said.
+fn a733_display(node: usize, screen: u64) {
+    use a733_display::{decide, Decision, State};
+    let read = |offset| node_update(node, offset, 0, 0);
+    let state = match (read(a733_display::VCH0_ATTR), read(a733_display::VCH0_SIZE), read(a733_display::VCH0_PITCH), read(a733_display::VCH0_ADDR), read(a733_display::BLD_CTL), read(a733_display::TOP_STATUS)) {
+        (Ok(attr), Ok(size), Ok(pitch), Ok(addr), Ok(bld), Ok(top)) => State { attr, size, pitch, addr, bld, top },
+        _ => return mind::println!("[INIT] A733 DE: ITS REGISTERS NOT READ"),
+    };
+    mind::println!("[INIT] A733 DE: LAYER {:#X} SIZE {:#X} PITCH {} AT {:#X}, BLENDER {:#X}, TOP {:#X}; BOOT SCREEN {:#X}", state.attr, state.size, state.pitch, state.addr, state.bld, state.top, screen);
+    match decide(state, screen) {
+        Decision::Showing => mind::println!("[INIT] A733 DE: THE BOOT SCREEN IS SCANNED"),
+        Decision::OtherBuffer => mind::println!("[INIT] A733 DE: THE LAYER READS ANOTHER BUFFER: NOTHING WRITTEN"),
+        Decision::Restore(writes) => {
+            for (offset, mask, value) in writes {
+                match node_update(node, offset, mask, value) {
+                    Ok(after) if after & mask == value => {}
+                    other => return mind::println!("[INIT] A733 DE: +{:#X} NOT PUT BACK ({:?})", offset, other),
+                }
+            }
+            mind::println!("[INIT] A733 DE: LAYER AND BLENDER PUT BACK ON OVER THE BOOT SCREEN");
+        }
+    }
+}
+
 // The boot screen's physical address from the kernel's physical map (100004-KRN-0325), for sunxi_display's `fb=`; 0 if none.
 // Statistics need the observe privilege, which init holds only in escrow: it mints its own for this read and drops it (100004-KRN-0332).
 fn framebuffer_at() -> u64 {
@@ -3570,6 +3597,7 @@ fn boot(info: &'static BootInfo) {
     }
     // The devices outside PCI init may lend, by their compatible strings (100000-KRN-0171).
     init.nodes = hardware::platform_nodes(init.link.as_ref().map_or(&[], |words| words.as_slice()));
+    if let Some(de) = init.nodes.a733_de { a733_display(de, init.fb.0); }
     // The A733's CPU clocks, read with mask 0 and written nowhere (205-DRV-0153).
     if let Some(node) = init.nodes.a733_cpu_clock { a733_cpu_clock_line(node); }
     // The launch record, as the bootloader printed it on the serial line, into the system log (350-UPD-0004, MC-9.5).
