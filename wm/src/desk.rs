@@ -697,6 +697,19 @@ pub struct Wm {
 /// (177-APP-0094).
 fn local(r: Rect, x: usize, y: usize) -> (usize, usize) { if r.contains(x, y) { (x - r.x, y - r.y) } else { (r.w, r.h) } }
 
+/// The Run dialog's size in cells: its prompt, the line typed, a blank row and its buttons, in a frame.
+const RUN_SIZE: (usize, usize) = (60, 6);
+
+/// Where the Run dialog is on a screen of `w` × `h` cells (100005-APP-0209): its frame, its Run and Cancel buttons on
+/// its last row, and its × on the frame's top right, three cells wide.
+pub fn run_rects(w: usize, h: usize) -> (Rect, Rect, Rect, Rect) {
+    let frame = Rect::new(0, 0, w, h).centered(RUN_SIZE.0, RUN_SIZE.1);
+    let inner = frame.inner();
+    let (y, both) = (inner.bottom().saturating_sub(1), "[ Run ]".len() + 2 + "[ Cancel ]".len());
+    let x = inner.x + inner.w.saturating_sub(both) / 2;
+    (frame, Rect::new(x, y, 7, 1), Rect::new(x + 9, y, 10, 1), Rect::new(frame.right().saturating_sub(5), frame.y, 3, 1))
+}
+
 /// `draw` in a grid of `r`'s cells, copied from `grid` and back: what is drawn there keeps within that screen.
 fn within<T>(grid: &mut Grid, r: Rect, draw: impl FnOnce(&mut Grid) -> T) -> T {
     if r == grid.area() { return draw(grid); }
@@ -843,14 +856,7 @@ impl Wm {
                 // ↑ and ↓: the lines entered before, the one being typed kept (000-APP-0154).
                 if self.runs.key(key, line) { return Action::Redraw; }
                 return match line.key(key) {
-                    Edit::Submit => {
-                        let command = String::from(line.as_str().trim());
-                        self.mode = Mode::Normal;
-                        if command.is_empty() { return Action::Redraw; }
-                        if self.runs.get(0) != Some(command.as_str()) { self.runs.push(&command); self.runs_changed = true; }
-                        self.runs.reset();
-                        Action::Run(command)
-                    }
+                    Edit::Submit => self.run_line(),
                     Edit::Cancel => { self.mode = Mode::Normal; Action::Redraw }
                     _ => Action::Redraw,
                 };
@@ -1054,10 +1060,12 @@ impl Wm {
         }
         // The keys' help closes on a click too.
         if pressed && matches!(self.mode, Mode::Help) { self.mode = Mode::Normal; return Action::Redraw; }
-        // Settings take the clicks while they are open (000-APP-0048).
+        // Settings take the clicks while they are open (000-APP-0048): from the press to the release, a click or a swipe
+        // along a row (100005-APP-0208).
         if let Mode::Settings(settings) = &mut self.mode {
-            if !pressed { return Action::Redraw; }
-            return match settings.click(lx, ly, &self.background) {
+            if pressed { settings.press(lx, ly); }
+            if !released { return Action::Redraw; }
+            return match settings.release(lx, ly, &self.background) {
                 Outcome::Stay => Action::Redraw,
                 Outcome::Close => { self.mode = Mode::Normal; Action::Redraw }
                 Outcome::Changed(config) => { self.background = config.clone(); Action::Settings(config) }
@@ -1103,6 +1111,15 @@ impl Wm {
             if !pressed { return Action::Redraw; }
             let (_, remove, _) = shortcuts::offer_rects(area, cell);
             return self.unpin(index, remove.contains(lx, ly));
+        }
+        // The Run dialog (100005-APP-0209): its Run button starts the line, Cancel, its × or a press outside it close
+        // it, as Esc does, so that a finger alone can leave it.
+        if let Mode::Run(_) = self.mode {
+            if !pressed { return Action::Redraw; }
+            let (frame, run, cancel, close) = run_rects(view.w, view.h);
+            if run.contains(lx, ly) { return self.run_line(); }
+            if cancel.contains(lx, ly) || close.contains(lx, ly) || !frame.contains(lx, ly) { self.mode = Mode::Normal; }
+            return Action::Redraw;
         }
         if (pressed || other_pressed || wheel != 0 || across != 0) && !matches!(self.mode, Mode::Normal) { return Action::Redraw; }
         // The launcher's icon (100005-APP-0197) and the desk's shortcuts (100005-APP-0203): a tap opens the launcher or
@@ -1295,6 +1312,17 @@ impl Wm {
     // Alt+R, Enter on the desk or the bar's item: the Run window, empty, its history from the newest again.
     fn open_run(&mut self) -> Action { self.runs.reset(); self.mode = Mode::Run(InputLine::new()); Action::Redraw }
 
+    // The Run dialog's line started in a window, kept first among the earlier ones (000-APP-0154); nothing typed: closed.
+    fn run_line(&mut self) -> Action {
+        let Mode::Run(line) = &self.mode else { return Action::Redraw };
+        let command = String::from(line.as_str().trim());
+        self.mode = Mode::Normal;
+        if command.is_empty() { return Action::Redraw; }
+        if self.runs.get(0) != Some(command.as_str()) { self.runs.push(&command); self.runs_changed = true; }
+        self.runs.reset();
+        Action::Run(command)
+    }
+
     fn mode_name(&self) -> &'static str { match self.mode { Mode::Normal => "NORMAL", Mode::Move { .. } => "MOVE", Mode::Run(_) => "RUN", Mode::Help => "HELP", Mode::Menu(_) => "MENU", Mode::List { .. } => "LIST", Mode::Settings(_) => "SETTINGS", Mode::More { .. } => "MORE", Mode::Launcher(_) => "LAUNCHER", Mode::Unpin { .. } => "UNPIN" } }
 
     /// Settings (000-APP-0048), at the page of the background.
@@ -1418,6 +1446,7 @@ impl Wm {
             (Mode::Launcher(_), Some(notice)) => notice.clone(),
             (Mode::Launcher(_), _) => String::from("PROGRAMS: a tap opens a group or starts a program; hold one to pin it to the desk; drag to scroll; ×: close"),
             (Mode::Unpin { .. }, _) => String::from("SHORTCUT: Remove takes it off the desk; Keep, Esc or a tap elsewhere leaves it"),
+            (Mode::Run(_), _) => String::from("RUN: Enter or Run starts the program in a window; Esc, Cancel, × or a tap elsewhere: close"),
             (_, Some(notice)) => notice.clone(),
             _ if self.desk.windows.is_empty() => String::from("No windows. Enter or Alt+R: run a program in a window; F1 or Alt+H: keys; Alt+Q: leave"),
             _ => format!("{} windows; keys go to \"{}\"", self.desk.windows.len(), self.desk.focused().map_or("", |w| w.title.as_str())),
@@ -1441,7 +1470,17 @@ impl Wm {
         }
         match &mut self.mode {
             Mode::Help => { message(grid, "wm — keys", &HELP[..HELP.len() - 1], &["OK"], 0, theme); Some(None) }
-            Mode::Run(line) => Some(Some(crate::tui::widgets::input_dialog(grid, "Run in a window", if self.runs.is_empty() { "Program and arguments:" } else { "Program and arguments (↑ ↓: earlier ones):" }, line, 60, theme))),
+            Mode::Run(line) => {
+                // The prompt, the line typed, and its buttons and × for the mouse and a finger (100005-APP-0209).
+                let (frame, run, cancel, close) = run_rects(grid.cols, grid.rows);
+                let inner = crate::tui::widgets::dialog(grid, "Run in a window", frame.w, frame.h, theme);
+                grid.text(inner.x + 1, inner.y, if self.runs.is_empty() { "Program and arguments:" } else { "Program and arguments (↑ ↓: earlier ones):" }, theme.dialog);
+                let column = line.draw(grid, inner.x + 1, inner.y + 1, inner.w.saturating_sub(2), theme.input);
+                grid.text(run.x, run.y, "[ Run ]", theme.selected);
+                grid.text(cancel.x, cancel.y, "[ Cancel ]", theme.dialog);
+                grid.text(close.x, close.y, " × ", theme.dialog_frame);
+                Some(Some((column, inner.y + 1)))
+            }
             Mode::Menu(open) => { open.draw(&self.programs, grid, theme); Some(None) }
             Mode::Launcher(open) => {
                 let layout = open.layout(Rect::new(0, 1, grid.cols, grid.rows.saturating_sub(2)), crate::scale::cell(self.scale));

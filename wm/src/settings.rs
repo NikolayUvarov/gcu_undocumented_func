@@ -234,6 +234,8 @@ const FIELDS: [(u32, u32, u32); 6] = [(2000, 2099, 4), (1, 12, 2), (1, 31, 2), (
 const WIDTH: usize = 84;
 const HEIGHT: usize = 23;
 const LIST: usize = 17; // the pages' column
+/// How far along a row the button or the finger goes, held, to step its value: a swipe, in cells (100005-APP-0208).
+pub const SWIPE: usize = 3;
 /// The grid's rows Settings leaves to the top bar and the status line.
 const BARS: usize = 3;
 /// The least Settings reflows into (100005-APP-0204): a page's name and value side by side, the pages' list, a few rows.
@@ -330,6 +332,8 @@ pub struct Settings {
     pub desk: Vec<DeskScreen>, pub asked: Vec<Option<usize>>, pub modes: ScreenModes,
     /// The screen's own panel in pixels, unturned (BootInfo's), from which `touch = auto` decides (100005-APP-0197).
     pub native: (usize, usize),
+    /// Where the button or the finger went down, until it comes up: a click or a swipe (100005-APP-0208).
+    press: Option<(usize, usize)>,
 }
 
 /// Where the station's country came from (wifi.wit 1.2): not known yet; the user's choice; announced by `announced` of
@@ -435,7 +439,7 @@ impl Settings {
         let mut file = InputLine::new();
         if let Some(name) = config.picture.file() { for ch in name.chars() { file.insert(ch); } }
         Self { page: 0, row: 0, on_pages: true, file, screen, now: None, fields: [2026, 1, 1, 0, 0, 0], edited: false, typed: None, clock_row: 0, zone: 0, message: None, shell: false,
-               screen_row: 0, pixels: (screen.0 * 8, screen.1 * 16), scale: 100, net_row: 0, keymap: None, key_row: 0, sound: None, sound_note: None, sound_row: 0, meter: None, browser: None, lister: no_files, country: None, proxy: None, machine: None, hostname: InputLine::new(), fish: (None, Vec::new()), tilt: false, desk: Vec::new(), asked: Vec::new(), modes: ScreenModes::default(), native: (screen.0 * 8, screen.1 * 16) }
+               screen_row: 0, pixels: (screen.0 * 8, screen.1 * 16), scale: 100, net_row: 0, keymap: None, key_row: 0, sound: None, sound_note: None, sound_row: 0, meter: None, browser: None, lister: no_files, country: None, proxy: None, machine: None, hostname: InputLine::new(), fish: (None, Vec::new()), tilt: false, desk: Vec::new(), asked: Vec::new(), modes: ScreenModes::default(), native: (screen.0 * 8, screen.1 * 16), press: None }
     }
 
     /// The grid became `screen` cells at `scale` (000-APP-0061): the window is centred on it anew.
@@ -555,13 +559,7 @@ impl Settings {
             Code::Up => { self.clock_row = row.saturating_sub(1); self.typed = None; }
             Code::Down => { self.clock_row = (row + 1).min(SET); self.typed = None; }
             // The zone at once, as the screen page's rows (000-APP-0099).
-            Code::Left | Code::Right if row == ZONE => return self.zone_step(if key.code() == Code::Right { ZONE_STEP } else { -ZONE_STEP }),
-            Code::Left | Code::Right if row < ZONE => {
-                let (lo, hi, _) = FIELDS[row];
-                let v = self.fields[row];
-                self.fields[row] = if key.code() == Code::Right { if v >= hi { lo } else { v + 1 } } else if v <= lo { hi } else { v - 1 };
-                (self.edited, self.typed, self.message) = (true, None, None);
-            }
+            Code::Left | Code::Right => return self.clock_step(if key.code() == Code::Right { 1 } else { -1 }),
             Code::Char if row < ZONE && key.char().is_some_and(|c| c.is_ascii_digit()) => {
                 // Digits replace the field as they are typed; the field's last digit ends it.
                 let digit = key.char().and_then(|c| c.to_digit(10)).unwrap_or(0);
@@ -574,6 +572,24 @@ impl Settings {
             Code::Enter => return self.set(),
             Code::Char if key.char() == Some(' ') => return self.set(),
             _ => {}
+        }
+        Outcome::Stay
+    }
+
+    // The date page's row `row` as shown after its name: a field or the zone between its arrows.
+    fn clock_value(&self, row: usize) -> String {
+        if row == ZONE { format!("< {} >  at once; the RTC keeps UTC", zone_name(self.zone)) } else { format!("< {:0width$} >", self.fields[row.min(ZONE - 1)], width = FIELDS[row.min(ZONE - 1)].2 as usize) }
+    }
+
+    // ← → on the date page's row: a field one on or back around its ends; the zone set through the shell at once.
+    fn clock_step(&mut self, step: i32) -> Outcome {
+        let row = self.clock_row;
+        if row == ZONE { return self.zone_step(if step > 0 { ZONE_STEP } else { -ZONE_STEP }); }
+        if row < ZONE {
+            let (lo, hi, _) = FIELDS[row];
+            let v = self.fields[row];
+            self.fields[row] = if step > 0 { if v >= hi { lo } else { v + 1 } } else if v <= lo { hi } else { v - 1 };
+            (self.edited, self.typed, self.message) = (true, None, None);
         }
         Outcome::Stay
     }
@@ -954,13 +970,31 @@ impl Settings {
     /// Where its parts are on this screen (100005-APP-0204).
     pub fn layout(&self) -> Layout { layout(self.screen) }
 
-    /// A click at cell (x, y): a page's name opens it, a row of the background page is chosen and changed, a click on
-    /// a page to read says so, a click outside the window closes it.
-    pub fn click(&mut self, x: usize, y: usize, config: &Config) -> Outcome {
+    /// A click at cell (x, y): a page's name opens it, a row is chosen and its value changed (on its `<` or `>`: one
+    /// down or up, 100005-APP-0208), a click on a page to read says so, a click outside the window closes it.
+    pub fn click(&mut self, x: usize, y: usize, config: &Config) -> Outcome { self.hit(x, y, None, config) }
+
+    /// The button or the finger down at cell (x, y): what it does waits for it to come up (100005-APP-0208).
+    pub fn press(&mut self, x: usize, y: usize) { self.press = Some((x, y)); }
+
+    /// The button or the finger up at cell (x, y) (100005-APP-0208): moved along a row by SWIPE cells or more, more
+    /// across than up or down, it steps the value of the row where it went down, down to the left and up to the right;
+    /// moved less, a click where it went down; moved otherwise, nothing.
+    pub fn release(&mut self, x: usize, y: usize, config: &Config) -> Outcome {
+        let Some((px, py)) = self.press.take() else { return Outcome::Stay };
+        let (dx, dy) = (x as i64 - px as i64, y as i64 - py as i64);
+        if dx.abs() >= SWIPE as i64 && dx.abs() > 2 * dy.abs() { return self.hit(px, py, Some(if dx < 0 { -1 } else { 1 }), config); }
+        if dx.abs() < SWIPE as i64 && dy.abs() <= 1 { return self.click(px, py, config); }
+        Outcome::Stay
+    }
+
+    // A click at cell (x, y), or a swipe `swipe` (-1 left, 1 right) that began there: a swipe only steps a row's value.
+    fn hit(&mut self, x: usize, y: usize, swipe: Option<i32>, config: &Config) -> Outcome {
         let layout = self.layout();
         let (inner, page) = (layout.window.inner(), layout.page);
         if let Some(b) = self.browser.as_mut() {
             // A click on an entry chooses it and does what Enter does; elsewhere in the window nothing, outside it Esc.
+            if swipe.is_some() { return Outcome::Stay; }
             if !inner.contains(x, y) { self.browser = None; return Outcome::Stay; }
             let room = page.h.saturating_sub(3);
             let first = b.selected.saturating_sub(room.saturating_sub(1));
@@ -970,31 +1004,44 @@ impl Settings {
             }
             return Outcome::Stay;
         }
-        if !inner.contains(x, y) { return Outcome::Close; }
-        if let Some(i) = layout.page_of(x, y) { self.open(i); self.on_pages = true; return Outcome::Stay; }
+        if !inner.contains(x, y) { return if swipe.is_some() { Outcome::Stay } else { Outcome::Close }; }
+        if let Some(i) = layout.page_of(x, y) {
+            if swipe.is_none() { self.open(i); self.on_pages = true; }
+            return Outcome::Stay;
+        }
         if !page.contains(x, y) { return Outcome::Stay; }
         let cy = y - page.y;
+        // The cell within a row's value, which starts after its name's 11 cells and a space, for its arrows.
+        let at = x as i64 - (page.x + 12) as i64;
         let (shown, first) = (layout.rows_shown(), first_row_in(config, self.row, layout.rows_shown()));
         if self.page == 0 && (1..=shown).contains(&cy) && first + cy - 1 < row_count(config) {
             (self.row, self.on_pages, self.message) = (first + cy - 1, false, None);
-            if self.row != FILE { return self.changed(config, self.row, 0); }
+            let step = swipe.or_else(|| self.rows(config).get(self.row).and_then(|(_, value)| arrow(value, at))).unwrap_or(0);
+            if self.row != FILE || scene_row(config, FILE) { return self.changed(config, self.row, step); }
+            if swipe.is_some() { return Outcome::Stay; }
             if self.file.as_str().trim().is_empty() { self.browse(); return Outcome::Stay; }
             // The picture's own file clicked: the choice of another (a file typed but not taken waits for Enter).
             if self.change(config, FILE, 0).is_none() { return self.take_file(config); }
         }
         // A page to read says so.
-        if ![0, KEYBOARD, DATE, NETWORK, SOUND, SCREEN].contains(&self.page) { self.to_read(); }
+        if ![0, KEYBOARD, DATE, NETWORK, SOUND, SCREEN].contains(&self.page) {
+            if swipe.is_none() { self.to_read(); }
+            return Outcome::Stay;
+        }
         // The sound page: a click on a row chooses it and steps it on.
         if self.page == SOUND && (1..=SOUND_ROWS.len()).contains(&cy) {
             (self.sound_row, self.on_pages) = (cy - 1, false);
-            return self.sound_step(self.sound_row, 1);
+            let step = swipe.or_else(|| arrow(&self.sound_rows()[self.sound_row].1, at)).unwrap_or(1);
+            return self.sound_step(self.sound_row, step);
         }
         // The keyboard page: a click on a row chooses it and steps it on.
         if self.page == KEYBOARD && (1..=KEYBOARD_ROWS.len()).contains(&cy) {
             (self.key_row, self.on_pages) = (cy - 1, false);
-            return self.keymap_step(self.key_row, 1);
+            let step = swipe.or_else(|| arrow(&self.keymap_rows()[self.key_row].1, at)).unwrap_or(1);
+            return self.keymap_step(self.key_row, step);
         }
         // The network page: a click on a row starts what it opens.
+        if swipe.is_some() && self.page == NETWORK { return Outcome::Stay; }
         if self.page == NETWORK && (1..=NETWORK_ROWS.len()).contains(&cy) {
             (self.net_row, self.on_pages) = (cy - 1, false);
             return self.network();
@@ -1006,12 +1053,14 @@ impl Settings {
         // The screen page: a click on a row chooses it and steps it on.
         if self.page == SCREEN && (1..=self.screen_count()).contains(&cy) {
             (self.screen_row, self.on_pages) = (cy - 1, false);
-            return self.screen_step(config, self.screen_row, 1);
+            let step = swipe.or_else(|| self.screen_rows(config).get(self.screen_row).and_then(|(_, value)| arrow(value, at))).unwrap_or(1);
+            return self.screen_step(config, self.screen_row, step);
         }
-        // The date page: a field is chosen (← → change it), the button sets the clock.
+        // The date page: a field is chosen (← →, its arrows or a swipe change it), the button sets the clock.
         if self.page == DATE && (1..=CLOCK_ROWS.len()).contains(&cy) {
             (self.clock_row, self.on_pages, self.typed) = (cy - 1, false, None);
-            if self.clock_row == SET { return self.set(); }
+            if self.clock_row == SET { return if swipe.is_some() { Outcome::Stay } else { self.set() }; }
+            if let Some(step) = swipe.or_else(|| arrow(&self.clock_value(self.clock_row), at)) { return self.clock_step(step); }
         }
         Outcome::Stay
     }
@@ -1197,11 +1246,7 @@ impl Settings {
             grid.text_max(x, top, &format!("The clock, {}: {}", zone_name(self.zone), now), w, theme.dialog);
             for (i, name) in CLOCK_ROWS.iter().enumerate() {
                 let chosen = !self.on_pages && self.clock_row == i;
-                let line = if i == SET { format!("[ {} ]  at once, through the shell", name) } else if i == ZONE {
-                    format!("{:<11} < {} >  at once; the RTC keeps UTC", name, zone_name(self.zone))
-                } else {
-                    format!("{:<11} < {:0width$} >", name, self.fields[i], width = FIELDS[i].2 as usize)
-                };
+                let line = if i == SET { format!("[ {} ]  at once, through the shell", name) } else { format!("{:<11} {}", name, self.clock_value(i)) };
                 clip.text_padded(grid, x, top + 1 + i, &line, w, if chosen { theme.selected } else { theme.dialog });
             }
             if let Some(message) = &self.message { clip.notes(grid, x, top + 2 + CLOCK_ROWS.len(), &[message.as_str()], w, theme.accent); }
@@ -1240,6 +1285,14 @@ fn frames(config: &Config) -> String {
         None => format!("auto: {}", say(500 / config.speed.clamp(1, 10) as u32)),
         Some(ms) => say(ms),
     }
+}
+
+// The step a click `at` cells into a row's value gives (100005-APP-0208): -1 on its `<` or a cell beside it, 1 on its
+// `>` or a cell beside it; None elsewhere, or for a value without arrows.
+fn arrow(value: &str, at: i64) -> Option<i32> {
+    if !value.starts_with("< ") { return None; }
+    let close = value.chars().position(|c| c == '>')? as i64;
+    if (-1..=1).contains(&at) { Some(-1) } else if (close - 1..=close + 1).contains(&at) { Some(1) } else { None }
 }
 
 fn next<T: Copy + PartialOrd>(steps: &[T], now: T, step: i32) -> T {
