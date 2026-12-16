@@ -25711,7 +25711,8 @@ def console_channel_check(args, disk, machine):
             require(vm.service_logs("init", "SERIAL LINE"), "SERIAL LINE: THE CONSOLE AS THE KERNEL'S BYTE CHANNEL, ITS PAGE LENT TO NONE")
             assert len(re.findall(r"ONLINE=true", online)) == vm.cpus, online
             # No second 16550 in the console's page here, as on every board but the H5: index 1 is refused (100004-KRN-0378).
-            require(vm.service_logs("init", "SECOND CONSOLE CHANNEL"), "SECOND CONSOLE CHANNEL: NONE (NotFound)")
+            # From the system log: init says it early in its boot, and the read of its own log above drained it (round 243).
+            require(vm.command("dmesg -s init", raw=True), "[INIT] SECOND CONSOLE CHANNEL: NONE (NotFound)")
             # More than a ring's worth back through the channel: 25 times a line of 201 bytes the shell prints to its serial line.
             require(vm.command("write ram:long.txt " + "0123456789" * 20, timeout=30), "WROTE 201 BYTES")
             for _ in range(25):
