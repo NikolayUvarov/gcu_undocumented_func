@@ -31,9 +31,9 @@ pub enum Mode {
     Receive,
 }
 
-// Separate the first shell frame from the first RPM vote on the enrolled diagnostic only.
+// Keep the radio idle past two blanking intervals on the enrolled diagnostic only.
 pub fn panel_observation_ms(mode: Mode, private: bool) -> Option<usize> {
-    (private && mode == Mode::PowerCheck).then_some(6_000)
+    (private && mode == Mode::PowerCheck).then_some(90_000)
 }
 
 pub fn mode(args: &str) -> Option<Mode> {

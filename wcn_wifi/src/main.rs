@@ -249,7 +249,10 @@ fn main(_info: &'static BootInfo) {
     if let Some(ms) = startup::panel_observation_ms(mode, private) {
         let start = mind::time::uptime_ms();
         mind::println!("{} W4: PANEL CHECK BEFORE RPM, WAIT {} MS", TAG, ms);
-        mind::time::sleep(ms);
+        // A single WAIT is limited to 60 seconds.
+        for delay in [ms.min(60_000), ms.saturating_sub(60_000)] {
+            if delay != 0 { mind::time::sleep(delay); }
+        }
         mind::println!("{} W4: PANEL CHECK ELAPSED {} MS", TAG, mind::time::uptime_ms().wrapping_sub(start));
     }
     mind::println!("{} JR510 GRANTS VERIFIED (vfs={}, ce={}, storage={}); STARTING W4 RPM VOTES", TAG, has_vfs, has_ce, ram.is_some());

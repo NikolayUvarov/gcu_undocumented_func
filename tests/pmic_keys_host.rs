@@ -181,6 +181,29 @@ fn a_stuck_dsi_fifo_is_a_fault_not_a_hang() {
 }
 
 #[test]
+fn the_panel_probe_reads_only_status_and_configuration_at_bounded_times() {
+    struct Host(Vec<usize>);
+    impl backlight::Bus for Host {
+        fn read(&mut self, offset: usize) -> u32 { self.0.push(offset); offset as u32 }
+        fn write(&mut self, _: usize, _: u32) { panic!("read-only observation"); }
+    }
+    let mut dsi = Host(Vec::new());
+    let mut next = 0;
+    for t in [1525, 24_000, 32_000, 65_000, 90_000, 98_000, 115_000, 140_000] {
+        let expected = [4, 0x34, 0x38, 0x74, 0xb0];
+        assert_eq!(backlight::observe(&mut dsi, t, &mut next), Some(expected));
+        assert_eq!(backlight::observe(&mut dsi, t + 20, &mut next), None);
+        assert_eq!(std::mem::take(&mut dsi.0), expected.map(|v| v as usize));
+    }
+    assert_eq!(backlight::observe(&mut dsi, u64::MAX, &mut next), None);
+    assert_eq!(backlight::SPAN, 0xb4);
+    next = 0;
+    assert!(backlight::observe(&mut dsi, 100_000, &mut next).is_some());
+    assert_eq!(backlight::observe(&mut dsi, 100_020, &mut next), None);
+    assert_eq!(next, 6);
+}
+
+#[test]
 fn each_hold_restores_the_requested_level_even_when_the_last_command_was_on() {
     let mut screen = Some((Dsi::default(), 0x400, false));
     let restore = [(0x229, vec![0x10ff]), (0x229, vec![0x01fb]), (0x339, vec![0x0451])];

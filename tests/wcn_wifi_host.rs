@@ -6,7 +6,7 @@
 #[test]
 fn only_private_power_check_defers_rpm_for_the_panel_observation() {
     use startup::{panel_observation_ms, Mode::*};
-    assert_eq!(panel_observation_ms(PowerCheck, true), Some(6_000));
+    assert_eq!(panel_observation_ms(PowerCheck, true), Some(90_000));
     assert_eq!(panel_observation_ms(PowerCheck, false), None);
     for mode in [Ready, Station, Survey, Repeat, Peer, Channel(8), Receive] {
         assert_eq!(panel_observation_ms(mode, true), None);

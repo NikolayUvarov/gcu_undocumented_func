@@ -55,6 +55,12 @@ The signed release 17 at 281babe91 (fast-test 88f2e114e) contains the hold resto
 
 The next passive diagnostic reports the [START MAC/PDEV word](https://android.googlesource.com/kernel/msm-modules/wlan-fw-api/+/67eace76bc836e8c19e5cc87fc6d88ea1eb54cc5/fw/wmi_unified.h#11724) beside the TPC PDEV word. The firmware header also names this field MAC ID. Record absence on short START responses separately from zero. Do not retarget any command on the basis of this diagnostic. No rate limit, authorization or join result changes.
 
+### DSI handoff on the enrolled phone (2026-12-16 UTC)
+
+MOB-0070 booted confirmed 16 A. Discovery reported DSI 13, zero refused nodes, the command configuration 0x010f7f00 and FIFO status 0x00050015. The camera saw text at 03:27:11 and darkness by 03:27:13, before a Power press. The first touch was recorded at 73.498 s. The tap issued off at 77.244 s and the hold requested the menu brightness at 83.805 s. The shell opened the menu at 83.811 s. The maintainer reported no visible picture. The USB Effector connection survived. WCN stopped after seven passive BSS and the same empty table. A second brightness request alone is insufficient evidence of recovery.
+
+After 58153deef (fast-test 9b07a9636), both driver targets built and 288 host checks and 38 boot checks passed. The next combined test uses a 90-second observation interval before the first RPM request on the enrolled power diagnostic only. Compare the camera with eight bounded read-only samples of the already lent DSI host. This separates the radio startup from the first minute of the desktop test. It does not isolate the input staging or the bootloader.
+
 ## Related
 
 [Touch](100005-MOB-0043-poco-c40-wm-at-start-and-touch.md), [station service](100005-MOB-0065-poco-station-service.md), [WCN init](100005-KRN-0383-poco-wcn-init.md), [independent boot](../issues-done/100005-MOB-0063-poco-independent-boot.done).
