@@ -10,6 +10,8 @@ use mind::ipc::Endpoint;
 mod fe;
 mod first;
 mod job;
+mod ppu;
+mod ppu_check;
 mod serve;
 use mind::idl::npu as idl;
 
@@ -54,6 +56,14 @@ fn main(_info: &'static BootInfo) {
         let complete = report.passed && report.hang_reset && report.rerun_identical && report.shapes_passed == report.shapes && report.shapes > 0;
         mind::println!("[A733_NPU] TEST {}: FIRST JOB {}, SHAPES {}/{}, TIMEOUT RESET {}, AFTER THE RESET {}", if complete { "COMPLETE" } else { "INCOMPLETE" },
             if report.passed { "PASS" } else if report.done { "FAIL" } else { "NOT DONE" }, report.shapes_passed, report.shapes, report.hang_reset, report.rerun_identical);
+    }
+    // `shader`: the shader (PPU) cores' check (178-DRV-0158), after the NN cores' when both are asked.
+    if args.split_ascii_whitespace().any(|w| w == "shader") {
+        let len = pool.len();
+        let r = ppu_check::run(&mut npu, pool.bytes(0, len).as_mut_ptr(), len, base, |a| { mind::println!("[A733_NPU] {}", a); let _ = mind::time::sleep(LOG_PACE_MS); });
+        mind::println!("[A733_NPU] SHADER TEST {}: GALCORE {:?}, INDEX {:?}/{:?}/{:?}, F32 {:?}, CONV {:?}/{:?}, AFFINE FP16 CONV {} {:.5}, INTEGER {} {:.5}, RESETS {}",
+            if r.complete() { "COMPLETE" } else { "INCOMPLETE" }, r.galcore, r.index, r.index_unmarked, r.index_groups, r.fma, r.to_single, r.to_half,
+            if r.affine_hw.passed { "PASS" } else { "FAIL" }, r.affine_hw.max_float64, if r.affine_sw.passed { "PASS" } else { "FAIL" }, r.affine_sw.max_float64, r.resets);
     }
     // `client=N`: the badge init gave the one client (none on main yet, so every call is denied).
     let client = args.split_ascii_whitespace().find_map(|w| w.strip_prefix("client=")).and_then(|v| v.parse::<u64>().ok());
