@@ -155,3 +155,28 @@ The U-Boot hardware probe on the POCO C40 (run `20261213T181952Z-accel-probe`) c
 **Asked of KRN (or delegated to MOB for the JR510 `init` binding):**
 1. **Exact-tuple node binding in `common/jr510_nodes.rs` and `init`:** lend only the single 4 KiB page `reg = <0 0x34100000 0 0x1000>`, `compatible = "snps,designware-i2c"`, `status = "okay"` to `jr510_accel.elf` in `SLOT_DEV0` (no IRQ, no DMA, no CRG/pinctrl/mailbox pages, preserving the eMMC `0x34458000` never-lent rule; MC-3.1). Add `jr510_accel` to the boot-image list.
 2. **Orientation event sink in `display.wit` (next minor/major version per MC-12.4) alongside compositor software rotation (from the 17:02 UTC message):** allow a badged orientation source (`jr510_accel`) to report orientation updates (`0 / 90 / 180 / 270`) to the compositor, while keeping manual override + rotation-lock authority with the shell/Power-key menu and reporting the active orientation back to clients (`wm`, `nvt_ts`).
+
+## POCO C40 (JR510) `wcn_wifi` boot image, MMIO/DMA regions and IRQs in init (MOB, 2026-12-13)
+
+**For:** [100005-MOB-0045](100005-MOB-0045-jr510-wlan-stack.md) and `100005-MOB-0041` (W4–W8) · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1, MC-12.2
+
+Please number (and optionally delegate to MOB, following [100005-KRN-0361](../issues-done/100005-KRN-0361-poco-c40-init-grants.done)) init's grants and boot-image wiring for `wcn_wifi` (`wcn_wifi/Cargo.toml`, `qcom_ipc/`) on the POCO C40 (`jlq,jr510` / `xiaomi,frost`) only, bound to the exact tuple of its stock DTB nodes:
+
+1. **Boot image:** add `wcn_wifi:wcn_wifi:wcn_wifi.elf` to the build (`02_build.sh`) and init's configurable boot images, started only on the JR510 tuple with argument `qcom,icnss`. `wcn_wifi` verifies `qcom,icnss` and every mandatory region's exact base and size via `cap_info` before touching any register.
+2. **Mandatory regions for W4–W6 bringup:**
+   - `SLOT_VFS` (3): read-only VFS scope for `data/firmware/qcom/jr510/` (`wlanmdsp.mbn`, `bdwlan.bin` / `bdwlan.bNN`);
+   - slot 16 (`SLOT_RPM_RAM`): MMIO `0x245F_0000` + `0x7000` (`qcom,rpm-msg-ram`);
+   - slot 17 (`SLOT_SMEM`): MMIO `0x8830_0000` + `0x20_0000` (`qcom,smem`, no-map);
+   - slot 18 (`SLOT_TCSR`): MMIO `0x24D1_0000` + `0x1000` (`tcsr-mutex`, lock 3 at `+0x0C`);
+   - slot 19 (`SLOT_APCS`): MMIO `0x3450_E000` + `0x1000` (`jlq,jr510-apcs-global`, IPC word at `+0x2FC`);
+   - slot 20 (`SLOT_MSA`): DMA or MMIO `0x8870_0000` + `0x20_0000` (`wlan_msa`, no-map).
+3. **Interrupts (optional polling works initially, IRQs avoid busy wait):**
+   - slot 21 (`SLOT_IRQ_RPM`): GIC SPI 153 (edge, `rpm-glink`);
+   - slot 22 (`SLOT_IRQ_GLINK`): GIC SPI 117 (edge, `mpss` GLINK);
+   - slot 23 (`SLOT_IRQ_SMP2P`): GIC SPI 119 (edge, `mpss` SMP2P).
+4. **W7/W8 follow-up grants (once W6 passes on the phone):**
+   - `SLOT_DEV0` (2): MMIO `0x2C80_0000` + `0x80_0000` (`qcom,icnss` Copy Engines);
+   - slots 24..35 (`SLOT_IRQ_CE_FIRST`): GIC SPI 160..171 (level, 12 CE lines);
+   - `SLOT_SERVICE` (1): `idl/wlanfm.wit` endpoint badged to `wlan` alone (MC-2.3).
+
+No ABI change. Note: if telephony (`100005-MOB-0047`) shares SMEM/GLINK/QRTR with `wcn_wifi` later, a single `qcom_ipc` owner or proxy service will own slots 16..23; for initial W4–W6 bringup, lending them to `wcn_wifi` alone lets us test on the phone cleanly. Nothing has run on the phone yet (MC-12.1).

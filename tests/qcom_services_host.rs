@@ -1,0 +1,278 @@
+//! Host tests for qcom_ipc's AP services: Service Locator (0x40) and TFTP over QRTR (4096) (100005-MOB-0045).
+//! Models the modem's `elf_loader` discovering `wlan_pd` and fetching `wlanmdsp.mbn` with seek/rsize/wsize/blksize.
+//! Host models only; nothing here has run on the phone (MC-12.1, MC-12.2).
+#![allow(dead_code)]
+
+#[path = "../qcom_ipc/src/shm.rs"]
+mod shm;
+#[path = "../qcom_ipc/src/qrtr.rs"]
+mod qrtr;
+#[path = "../qcom_ipc/src/qmi.rs"]
+mod qmi;
+#[path = "../qcom_ipc/src/servloc.rs"]
+mod servloc;
+#[path = "../qcom_ipc/src/tftp.rs"]
+mod tftp;
+
+use qmi::{MsgType, QmiResult, SubReader, TlvReader, TlvWriter, ERR_MALFORMED_MSG};
+use servloc::{ServLoc, MSG_GET_DOMAIN_LIST, MSG_IND_REGISTER, MSG_PFR};
+use std::collections::HashMap;
+use tftp::{
+    FileStore, Outcome, TftpServer, ERR_ACCESS_VIOLATION, ERR_END_OF_TRANSFER, ERR_NOT_FOUND,
+    OP_ACK, OP_DATA, OP_ERROR, OP_OACK, OP_RRQ, OP_WRQ,
+};
+
+struct MemFs {
+    files: HashMap<String, Vec<u8>>,
+}
+
+impl FileStore for MemFs {
+    fn size(&mut self, path: &str) -> Option<usize> { self.files.get(path).map(|v| v.len()) }
+    fn read_at(&mut self, path: &str, offset: usize, out: &mut [u8]) -> Option<usize> {
+        let data = self.files.get(path)?;
+        if offset > data.len() { return None; }
+        let n = (data.len() - offset).min(out.len());
+        out[..n].copy_from_slice(&data[offset..offset + n]);
+        Some(n)
+    }
+}
+
+fn build_rrq(path: &str, mode: &str, opts: &[(&str, &str)]) -> Vec<u8> {
+    let mut v = Vec::new();
+    v.extend_from_slice(&OP_RRQ.to_be_bytes());
+    v.extend_from_slice(path.as_bytes());
+    v.push(0);
+    v.extend_from_slice(mode.as_bytes());
+    v.push(0);
+    for &(k, val) in opts {
+        v.extend_from_slice(k.as_bytes());
+        v.push(0);
+        v.extend_from_slice(val.as_bytes());
+        v.push(0);
+    }
+    v
+}
+
+fn build_ack(blk: u16) -> [u8; 4] {
+    let mut b = [0u8; 4];
+    b[0..2].copy_from_slice(&OP_ACK.to_be_bytes());
+    b[2..4].copy_from_slice(&blk.to_be_bytes());
+    b
+}
+
+#[test]
+fn service_locator_serves_jr510_domains_and_pfr() {
+    let sl = ServLoc::jr510();
+    let mut req = [0u8; 128];
+    let mut resp = [0u8; 512];
+
+    // 1. Query "tms/servreg" -> returns both root_pd and wlan_pd with instance 180.
+    let mut w = TlvWriter::new(&mut req, MsgType::Request, 1, MSG_GET_DOMAIN_LIST).unwrap();
+    w.str(0x01, "tms/servreg").unwrap();
+    let rlen = w.finish().unwrap();
+    let n = sl.handle(&req[..rlen], &mut resp).unwrap();
+    let (hdr, r) = TlvReader::parse(&resp[..n]).unwrap();
+    assert_eq!((hdr.msg_type, hdr.txn_id, hdr.msg_id), (MsgType::Response, 1, MSG_GET_DOMAIN_LIST));
+    assert_eq!(r.find_result(), Some(QmiResult::SUCCESS));
+    assert_eq!(r.find_u16(0x10), Some(2));
+    assert_eq!(r.find_u16(0x11), Some(1));
+    let mut sub = SubReader::new(r.find(0x12).unwrap());
+    assert_eq!(sub.u8().unwrap(), 2);
+    assert_eq!(sub.str_u8().unwrap(), "msm/modem/root_pd");
+    assert_eq!((sub.u32().unwrap(), sub.bool().unwrap(), sub.u32().unwrap()), (180, false, 0));
+    assert_eq!(sub.str_u8().unwrap(), "msm/modem/wlan_pd");
+    assert_eq!((sub.u32().unwrap(), sub.bool().unwrap(), sub.u32().unwrap()), (180, false, 0));
+
+    // 2. Paginated query with domain_offset=1 returns only wlan_pd while total_domains stays 2.
+    let mut w = TlvWriter::new(&mut req, MsgType::Request, 2, MSG_GET_DOMAIN_LIST).unwrap();
+    w.str(0x01, "tms/servreg").unwrap().u32(0x10, 1).unwrap();
+    let rlen = w.finish().unwrap();
+    let n = sl.handle(&req[..rlen], &mut resp).unwrap();
+    let (_, r) = TlvReader::parse(&resp[..n]).unwrap();
+    assert_eq!(r.find_u16(0x10), Some(2));
+    let mut sub = SubReader::new(r.find(0x12).unwrap());
+    assert_eq!(sub.u8().unwrap(), 1);
+    assert_eq!(sub.str_u8().unwrap(), "msm/modem/wlan_pd");
+
+    // 3. Query "kernel/elf_loader" and "wlan/fw" -> wlan_pd, instance 180.
+    for svc in ["kernel/elf_loader", "wlan/fw"] {
+        let mut w = TlvWriter::new(&mut req, MsgType::Request, 3, MSG_GET_DOMAIN_LIST).unwrap();
+        w.str(0x01, svc).unwrap();
+        let rlen = w.finish().unwrap();
+        let n = sl.handle(&req[..rlen], &mut resp).unwrap();
+        let (_, r) = TlvReader::parse(&resp[..n]).unwrap();
+        assert_eq!(r.find_u16(0x10), Some(1));
+        let mut sub = SubReader::new(r.find(0x12).unwrap());
+        assert_eq!(sub.u8().unwrap(), 1);
+        assert_eq!(sub.str_u8().unwrap(), "msm/modem/wlan_pd");
+        assert_eq!(sub.u32().unwrap(), 180);
+    }
+
+    // 4. PFR (0x24) and IND_REGISTER (0x20) return SUCCESS.
+    for msg_id in [MSG_PFR, MSG_IND_REGISTER] {
+        let mut w = TlvWriter::new(&mut req, MsgType::Request, 4, msg_id).unwrap();
+        w.str(0x01, "wlan/fw").unwrap().str(0x02, "reason").unwrap();
+        let rlen = w.finish().unwrap();
+        let n = sl.handle(&req[..rlen], &mut resp).unwrap();
+        let (_, r) = TlvReader::parse(&resp[..n]).unwrap();
+        assert_eq!(r.find_result(), Some(QmiResult::SUCCESS));
+    }
+
+    // 5. Missing service TLV returns ERR_MALFORMED_MSG.
+    let w = TlvWriter::new(&mut req, MsgType::Request, 5, MSG_GET_DOMAIN_LIST).unwrap();
+    let rlen = w.finish().unwrap();
+    let n = sl.handle(&req[..rlen], &mut resp).unwrap();
+    let (_, r) = TlvReader::parse(&resp[..n]).unwrap();
+    assert_eq!(r.find_result(), Some(QmiResult::failure(ERR_MALFORMED_MSG)));
+}
+
+#[test]
+fn tftp_serves_wlanmdsp_slice_with_options_and_refuses_writes_and_traversal() {
+    let mut fs = MemFs { files: HashMap::new() };
+    let blob: Vec<u8> = (0..10_000usize).map(|i| ((i * 13 + 7) & 0xFF) as u8).collect();
+    fs.files.insert("data/firmware/qcom/jr510/wlanmdsp.mbn".to_string(), blob.clone());
+
+    let mut srv = TftpServer::new("data/firmware/qcom/jr510/", 4096);
+    let mut tx_buf = [0u8; 2048];
+    let mut next_port = 0x4100u32;
+
+    // 1. Model elf_loader RRQ with blksize=1024, tsize=0, seek=4096, rsize=2500, wsize=2, timeoutms=1000.
+    let rrq = build_rrq(
+        "/readonly/firmware/image/wlanmdsp.mbn",
+        "octet",
+        &[("blksize", "1024"), ("tsize", "0"), ("seek", "4096"), ("rsize", "2500"), ("wsize", "2"), ("timeoutms", "1000")],
+    );
+    let mut sent = Vec::new();
+    let out = srv.handle_listen(
+        &mut fs,
+        4096,
+        0,
+        77,
+        &rrq,
+        &mut tx_buf,
+        || { let p = next_port; next_port += 1; p },
+        |sp, dn, dp, data| sent.push((sp, dn, dp, data.to_vec())),
+    );
+    assert_eq!(out, Outcome::Started { local_port: 0x4100 });
+    assert_eq!(sent.len(), 1);
+    let (xfer_port, dn, dp, ref oack) = sent[0];
+    assert_eq!((xfer_port, dn, dp), (0x4100, 0, 77));
+    assert_eq!(u16::from_be_bytes([oack[0], oack[1]]), OP_OACK);
+    let oack_str = String::from_utf8_lossy(&oack[2..]);
+    assert!(oack_str.contains("blksize\01024\0"));
+    assert!(oack_str.contains("tsize\02500\0"));
+    assert!(oack_str.contains("rsize\02500\0"));
+    assert!(oack_str.contains("seek\04096\0"));
+    assert!(oack_str.contains("wsize\02\0"));
+
+    // 2. Client ACKs OACK (block 0) -> receives window of 2 blocks (1024 + 1024).
+    sent.clear();
+    let ack0 = build_ack(0);
+    assert_eq!(
+        srv.handle_session(&mut fs, xfer_port, 0, 77, &ack0, &mut tx_buf, |sp, dn, dp, d| sent.push((sp, dn, dp, d.to_vec()))),
+        Outcome::Continued
+    );
+    assert_eq!(sent.len(), 2);
+    assert_eq!(u16::from_be_bytes([sent[0].3[0], sent[0].3[1]]), OP_DATA);
+    assert_eq!(u16::from_be_bytes([sent[0].3[2], sent[0].3[3]]), 1);
+    assert_eq!(u16::from_be_bytes([sent[1].3[2], sent[1].3[3]]), 2);
+    let mut got = Vec::new();
+    got.extend_from_slice(&sent[0].3[4..]);
+    got.extend_from_slice(&sent[1].3[4..]);
+
+    // 3. Client ACKs block 2 -> receives final short block 3 (452 bytes).
+    sent.clear();
+    let ack2 = build_ack(2);
+    assert_eq!(
+        srv.handle_session(&mut fs, xfer_port, 0, 77, &ack2, &mut tx_buf, |sp, dn, dp, d| sent.push((sp, dn, dp, d.to_vec()))),
+        Outcome::Continued
+    );
+    assert_eq!(sent.len(), 1);
+    assert_eq!(u16::from_be_bytes([sent[0].3[2], sent[0].3[3]]), 3);
+    assert_eq!(sent[0].3.len() - 4, 452);
+    got.extend_from_slice(&sent[0].3[4..]);
+    assert_eq!(got, blob[4096..4096 + 2500]);
+
+    // 4. Client ACKs block 3 -> session closes cleanly.
+    let ack3 = build_ack(3);
+    assert_eq!(
+        srv.handle_session(&mut fs, xfer_port, 0, 77, &ack3, &mut tx_buf, |_, _, _, _| {}),
+        Outcome::Completed
+    );
+    assert!(!srv.has_session(xfer_port));
+
+    // 5. Error 9 (Qualcomm end-of-transfer) closes cleanly as Completed, not an error.
+    let rrq2 = build_rrq("/readonly/firmware/image/wlanmdsp.mbn", "octet", &[("blksize", "512")]);
+    let Outcome::Started { local_port: p2 } = srv.handle_listen(
+        &mut fs, 4096, 0, 88, &rrq2, &mut tx_buf,
+        || { let p = next_port; next_port += 1; p }, |_, _, _, _| {},
+    ) else { panic!("expected Started") };
+    let mut err9 = [0u8; 8];
+    err9[0..2].copy_from_slice(&OP_ERROR.to_be_bytes());
+    err9[2..4].copy_from_slice(&ERR_END_OF_TRANSFER.to_be_bytes());
+    assert_eq!(srv.handle_session(&mut fs, p2, 0, 88, &err9, &mut tx_buf, |_, _, _, _| {}), Outcome::Completed);
+
+    // 6. Live JR510 vendor path prefix (/readonly/vendor/firmware_mnt/image/wlanmdsp.mbn) with blksize=7680, wsize=10.
+    let mut big_srv = TftpServer::new("data/firmware/qcom/jr510/", 8192);
+    let mut big_tx = [0u8; 8200];
+    let vendor_rrq = build_rrq(
+        "/readonly/vendor/firmware_mnt/image/wlanmdsp.mbn",
+        "octet",
+        &[("blksize", "7680"), ("tsize", "0"), ("seek", "0"), ("rsize", "10000"), ("wsize", "10")],
+    );
+    sent.clear();
+    let Outcome::Started { local_port: vp } = big_srv.handle_listen(
+        &mut fs, 4096, 0, 101, &vendor_rrq, &mut big_tx,
+        || { let p = next_port; next_port += 1; p },
+        |sp, dn, dp, d| sent.push((sp, dn, dp, d.to_vec())),
+    ) else { panic!("expected Started for vendor path") };
+    assert!(String::from_utf8_lossy(&sent[0].3[2..]).contains("blksize\07680\0"));
+    sent.clear();
+    assert_eq!(
+        big_srv.handle_session(&mut fs, vp, 0, 101, &build_ack(0), &mut big_tx, |sp, dn, dp, d| sent.push((sp, dn, dp, d.to_vec()))),
+        Outcome::Continued
+    );
+    assert_eq!(sent.len(), 2); // 7680 + 2320 = 10000 bytes in 1 window
+    assert_eq!((sent[0].3.len() - 4, sent[1].3.len() - 4), (7680, 2320));
+    assert_eq!(big_srv.handle_session(&mut fs, vp, 0, 101, &build_ack(2), &mut big_tx, |_, _, _, _| {}), Outcome::Completed);
+
+    // 7. RAM-only WRQ sink for /readwrite/server_check.txt (modem liveness probe: "hello").
+    let mut wrq_ok = Vec::new();
+    wrq_ok.extend_from_slice(&OP_WRQ.to_be_bytes());
+    wrq_ok.extend_from_slice(b"/readwrite/server_check.txt\0octet\0blksize\07680\0wsize\010\0");
+    sent.clear();
+    let Outcome::Started { local_port: wp } = big_srv.handle_listen(
+        &mut fs, 4096, 0, 102, &wrq_ok, &mut big_tx,
+        || { let p = next_port; next_port += 1; p },
+        |sp, dn, dp, d| sent.push((sp, dn, dp, d.to_vec())),
+    ) else { panic!("expected Started for /readwrite/server_check.txt") };
+    assert_eq!(u16::from_be_bytes([sent[0].3[0], sent[0].3[1]]), OP_OACK);
+    let mut wr_data = Vec::new();
+    wr_data.extend_from_slice(&OP_DATA.to_be_bytes());
+    wr_data.extend_from_slice(&1u16.to_be_bytes());
+    wr_data.extend_from_slice(b"hello");
+    sent.clear();
+    assert_eq!(
+        big_srv.handle_session(&mut fs, wp, 0, 102, &wr_data, &mut big_tx, |sp, dn, dp, d| sent.push((sp, dn, dp, d.to_vec()))),
+        Outcome::Completed
+    );
+    assert_eq!(sent[0].3, build_ack(1));
+    assert!(!big_srv.has_session(wp));
+
+    // 8. WRQ outside /readwrite/, traversal paths, and missing files are strictly refused.
+    for bad_wrq in ["/readonly/firmware/image/wlanmdsp.mbn", "/readwrite/../escape", "/readwrite/sub/a.tmp", "/etc/passwd"] {
+        let mut wrq = Vec::new();
+        wrq.extend_from_slice(&OP_WRQ.to_be_bytes());
+        wrq.extend_from_slice(bad_wrq.as_bytes());
+        wrq.extend_from_slice(b"\0octet\0");
+        assert_eq!(srv.handle_listen(&mut fs, 4096, 0, 99, &wrq, &mut tx_buf, || 0x4200, |_, _, _, _| {}), Outcome::Refused(ERR_ACCESS_VIOLATION));
+    }
+
+    for bad_path in ["/etc/passwd", "/readonly/firmware/image/../secret", "/readonly/vendor/firmware_mnt/image/../secret", "/readonly/firmware/image/sub/a.mbn", "/readonly/firmware/image/"] {
+        let r = build_rrq(bad_path, "octet", &[]);
+        assert_eq!(srv.handle_listen(&mut fs, 4096, 0, 99, &r, &mut tx_buf, || 0x4200, |_, _, _, _| {}), Outcome::Refused(ERR_ACCESS_VIOLATION));
+    }
+
+    let missing = build_rrq("/readonly/firmware/image/nonexistent.mbn", "octet", &[]);
+    assert_eq!(srv.handle_listen(&mut fs, 4096, 0, 99, &missing, &mut tx_buf, || 0x4200, |_, _, _, _| {}), Outcome::Refused(ERR_NOT_FOUND));
+}
