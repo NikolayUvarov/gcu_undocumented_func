@@ -212,3 +212,56 @@ This is evidence for this board, configuration and job only (MC-12.1, 12.2). The
 - completion by interrupt, as SPI 65 is not lent (178-KRN-0341);
 - isolation through the NPU's MMU;
 - the profile entry.
+
+### Precision beyond 8 bits, 2026-12-16: what open sources say, and a plan (no board run)
+
+**What the open sources say** (Mesa 5ebfd870 and main, its hwdb `gc_feature_database.h`, vipcore 2.0 MIT, the etnaviv kernel driver):
+
+- **Mesa's NN descriptor.**
+  - Its kernel, input and output data types are 3-bit fields.
+  - Mesa writes only INT8 (0) and notes UINT8 (2).
+  - It has no 16-bit or floating-point NN encoding, and no coefficient stream for 16-bit weights.
+  - vipcore and the etnaviv kernel driver encode no NN job at all.
+- **The hwdb row for customer 0x1000003b:**
+
+  | Field | Value |
+  |---|---|
+  | `NNCoreCount_INT8` | 8 |
+  | `NNCoreCount_INT16` | 8 |
+  | `NNCoreCount_FLOAT16` | 0 |
+  | `NNCoreCount_BFLOAT` | 0 |
+  | `NN_INT16_ALU` | 1 |
+  | `NN_FP16_ALU` | 1 |
+  | `NNFP16_XYDP_X`, `NNFP16_XYDP_Y`, `NNFP16_ZDP` | 1 |
+
+- **My reading, not a test:**
+  - The NN cores have 16-bit integer convolution paths.
+  - Half-float convolution on the NN cores is not listed; the FP16 features are of an ALU and its dot products, not of the NN cores.
+  - This fits the step-2 fact that ACUITY ran our FP16 graph of 2026-12-10 on the shader cores (178-DRV-0154).
+- **So no open source names how to ask this core for int16 or FP16 convolutions.**
+
+**What ≤ 0.01 would take, by arithmetic on the job of 2026-12-10:**
+
+- The outputs span 5.99, so one 8-bit output step is 0.0235. Rounding the output alone can then reach 0.0118. One 8-bit job cannot meet 0.01.
+- **With 16-bit activations:**
+  - the input and output steps fall below 1e-4;
+  - 8-bit per-tensor weights add at most 3 × 0.0027 × 1.13 ≈ 0.0092, worst case;
+  - 16-bit weights would make that negligible.
+- **With only the 8-bit fields known today:**
+  - one job per output channel (per-channel weight steps, at most 0.0022);
+  - output windows (several jobs with shifted biases and a 0.004 output step);
+  - this still leaves a worst case near 0.013: weights 0.0075, the 8-bit input 0.0038, rounding 0.002.
+  - Splitting each input into high and low bytes (twice the jobs) would cut the input term. Measuring is the only way to know where the bound falls.
+
+**Plan, in order (each step to be agreed):**
+
+1. **8-bit, with known fields only.** The windowed, per-channel affine job on the board, its worst error against float64 reported. It needs no new encoding, only more jobs per run. It may come close to 0.01 but cannot be promised.
+2. **FP16 on the shader cores.**
+   - An open-source study first: Mesa's etnaviv compute path (the `CL_*` states, `PS_INST_ADDR`, uniforms at `SH_HALTI5_UNIFORMS`, all in Mesa's headers) and its NIR compiler for the Vivante ISA.
+   - From that, a sized plan for a single FP16 kernel of the affine transform.
+   - This is the path that matches the target as written (FP16 inputs and outputs).
+3. **int16 on the NN cores.**
+   - The type field's values for int16 and the 16-bit weight stream would have to be found by experiments on the board, as the strides were.
+   - Unlike the strides, these values are not named in any open source. This step therefore needs the coordinator's and the maintainer's word before it starts.
+
+The FP16 target stays open; nothing above has been run.

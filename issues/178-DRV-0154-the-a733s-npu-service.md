@@ -350,3 +350,63 @@ The bounds were 0.0235 and 0.039, declared in 178-MOB-0024 before any run. The o
 
 - The builder's own first job has not run on the board since the change.
 - The board check keeps Mesa's strides as its control.
+
+## Sixth boot, 2026-12-16 14:00 UTC: the builder's own job, and seven shapes
+
+**Under:** the maintainer's word to MOB of 2026-12-16 and the coordinator's round of 2026-12-16 (one boot after the builder's default and the shapes were built).
+
+**Configuration:**
+
+- MIND on the Orange Pi 4 Pro (A733), warm reboot from Ubuntu, the firmware's clocks, not a trial, `npu-job`;
+- the NPU polled, the MMU off;
+- bench 5595bd1d7 (this branch's 881c555cd);
+- seeded ISO `9f792cbf…`, manifest `7086ca53796dcdaf` (test key), `a733_npu.elf` `6d04f367…`;
+- cable log `cable-log-6.txt`, SHA-256 `853d4e5aef2194c32e064bb425f5add0ff62641a78dcb0d7f1ba8f663d335448`.
+
+**Lock and restore:**
+
+- The lock was held from 13:59:57 to 14:03:24 UTC.
+- After the run, the GPT and the EFI files were unchanged, UOVNEXT.BIN was clear and the demo services were active. The restore script's earlier checks of the original image passed, as the script stops at the first failure.
+
+**The run:**
+
+- 33 records reached the log, ending "TEST COMPLETE: FIRST JOB PASS, SHAPES 7/7, TIMEOUT RESET true, AFTER THE RESET true".
+- The forced timeout reset the core, and the rerun gave identical outputs.
+
+**The builder's own first job** ran with no patching: the descriptor the builder writes, y strides 1024. It equalled the integer simulation byte for byte, and its worst error against float64 was 0.01601, inside the bounds 0.0235 and 0.039. NPU 1150 µs, CPU float64 1950 µs (soft float).
+
+**The probes:**
+
+- Bias alone: 0, 59 and 255, as the simulation gives.
+- The one-weight and four-channel probes ran.
+
+**The shapes, each against the CPU's integer simulation** (bound declared beforehand: every output within one step):
+
+| Shape | NPU (submit to event) | CPU simulation | Exact | Max error | Matches with the kernel transposed |
+|---|---|---|---|---|---|
+| 3×3 valid, 3→16, 16×16 | 1018 µs | 10.9 ms | 3132/3136 | 1 step | 538/3136 |
+| 3×3 same, 16→16, relu | 1016 µs | 45.2 ms | 4093/4096 | 1 step | 1220 |
+| 3×3 same, 16→16 | 1027 µs | 45.2 ms | 4092/4096 | 1 step | 316 |
+| 1×1, 3→16 | 1016 µs | 4.7 ms | 4088/4096 | 1 step | (same kernel) |
+| 1×1, 16→16 | 1020 µs | 7.9 ms | 4086/4096 | 1 step | (same kernel) |
+| 3×3 stride 2 same, 3→16, 32×32 in (lowered to 2×2 on 12 channels; the CPU reshuffled the input) | 1015 µs | 13.9 ms | 4088/4096 | 1 step | 1300 |
+| Two layers in one submit: 3×3 same 3→16 relu, then 1×1 16→16 | 1068 µs | 21.8 ms | 8174/8192 (both layers) | 1 step | — |
+
+- No job wrote outside its output.
+- The kernel's orientation is [ky][kx] as the builder writes it: the transposed simulation matches few outputs.
+- The outputs off by one step are rounding differences at the requantisation; their cause was not examined.
+
+**What this is evidence of, and what it is not:**
+
+- It is evidence for this board, this configuration and these seven jobs only (MC-12.1).
+- It is a test against our own simulation, not a proof (MC-12.2).
+- The CPU times are MIND's soft-float simulation, not an optimised CPU path.
+
+**The interface draft (after this boot, not on the board yet).**
+
+- **What it is:** `idl/npu.wit` 1.0 (`mind:npu@1.0.0`), with its generated bindings and the service serving it (`serve.rs`, ecb33edea).
+  - It loads a job of one or two layers, submits, waits, reads, and gives the status.
+  - Its errors include the reset of a run past its deadline, and a fault.
+- **Tests:** host tests on the model core (`tests/a733_npu_serve_host.rs`, 5), and the IDL fuzz test receives it.
+- **Review asked:** of KRN and APP on 2026-12-16 14:09 UTC (`internal-dev-messages`, `KRN/` and `APP/` `2026-12-16T1409Z-MOB-npu-wit-1-0-draft-for-review.md`).
+- **Not landed** without their word. No client receives the endpoint.

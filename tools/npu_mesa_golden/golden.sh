@@ -20,8 +20,8 @@ SUMS
     cat "$HERE/stub.h"
     sed -n '/^struct etna_operation {/,/^};/p' "$WORK/etnaviv_ml.h"
     sed -n '22,814p' "$WORK/etnaviv_ml_nn_v8.c"
-    sed -n '16,182p' "$WORK/etnaviv_ml_nn.c"
-    sed -n '376,495p' "$WORK/etnaviv_ml_nn.c"
+    sed -n '16,294p' "$WORK/etnaviv_ml_nn.c"
+    sed -n '356,495p' "$WORK/etnaviv_ml_nn.c"
     echo 'static unsigned etna_ml_calculate_tiling(struct etna_screen *s, const struct etna_operation *o, unsigned *x, unsigned *y) { return etna_ml_calculate_tiling_v8(s, o, x, y); }'
     sed -n '995,1292p' "$WORK/etnaviv_ml_nn.c"
     cat "$HERE/main.c"

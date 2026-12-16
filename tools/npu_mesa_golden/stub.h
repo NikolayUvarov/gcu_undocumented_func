@@ -46,3 +46,6 @@ static inline struct pipe_resource *etna_ml_get_resource(struct etna_ml_subgraph
 static inline unsigned etna_ml_get_offset(struct etna_ml_subgraph *g, unsigned idx) { return g->offsets[idx]; }
 static inline void etna_ml_calc_addition_sizes(unsigned *a, unsigned *b, unsigned *c, unsigned *d, unsigned *e, unsigned *f) { abort(); }
 static inline unsigned etna_ml_calculate_tiling_v7(struct etna_screen *s, const void *o, unsigned *x, unsigned *y) { abort(); }
+/* Mesa's pipe_tensor and pipe_ml_operation, only the fields its per-channel requantization reads. */
+struct pipe_tensor { float *scales; int *zero_points; };
+struct pipe_ml_operation { struct { struct pipe_tensor *weight_tensor, *bias_tensor; bool depthwise; } conv; };
