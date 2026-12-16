@@ -129,11 +129,20 @@ fn the_zero_3s_tree_names_the_node() {
 }
 
 // The A733 (205-DRV-0153): a model of its THS registers from the vendor's 5.15 sunxi_thermal.c, and the board's own values.
-struct A733Model { regs: [u32; 64], gated: bool, stuck: Option<usize>, writes: Vec<(usize, u32)> }
-impl A733Model { fn new() -> Self { Self { regs: [0; 64], gated: false, stuck: None, writes: Vec::new() } } }
+// `samples`: bits the converter sets in the status before each of its reads, one entry a read.
+struct A733Model { regs: [u32; 64], gated: bool, stuck: Option<usize>, writes: Vec<(usize, u32)>, samples: Vec<u32> }
+impl A733Model { fn new() -> Self { Self { regs: [0; 64], gated: false, stuck: None, writes: Vec::new(), samples: Vec::new() } } }
 impl Bus for &mut A733Model {
-    fn read(&mut self, offset: usize) -> u32 { if self.gated { 0 } else { self.regs[offset / 4] } }
-    fn write(&mut self, offset: usize, value: u32) { self.writes.push((offset, value)); if !self.gated && self.stuck != Some(offset) { self.regs[offset / 4] = value; } }
+    fn read(&mut self, offset: usize) -> u32 {
+        if offset == a733::DATA_STATUS && !self.samples.is_empty() { self.regs[offset / 4] |= self.samples.remove(0); }
+        if self.gated { 0 } else { self.regs[offset / 4] }
+    }
+    fn write(&mut self, offset: usize, value: u32) {
+        self.writes.push((offset, value));
+        if self.gated || self.stuck == Some(offset) { return; }
+        // The sample status clears the bits written, as the board showed (0x20 read 0 after 0x1F was written).
+        if offset == a733::DATA_STATUS { self.regs[offset / 4] &= !value; } else { self.regs[offset / 4] = value; }
+    }
 }
 
 // The Orange Pi 4 Pro on 2026-12-16 under Linux 5.15.147-sun60iw2: its SID words at 0x03006244, the calibration words Linux
@@ -153,8 +162,25 @@ fn a733_setup_is_linuxs_in_order_and_read_back() {
     m.gated = true;
     assert_eq!(a733::A733::start(&mut m).err(), Some(Fault::Unclocked));
     let mut m = A733Model::new();
-    m.stuck = Some(a733::DATA_INTC);
-    assert_eq!(a733::A733::start(&mut m).err(), Some(Fault::Readback { offset: 0x20, wrote: 0x1F, read: 0 }));
+    m.stuck = Some(a733::PERIOD);
+    assert_eq!(a733::A733::start(&mut m).err(), Some(Fault::Readback { offset: 0x08, wrote: 0x0001_C000, read: 0 }));
+    // The status register is written to clear it, never read back: its 0 after the write is no fault.
+    let mut m = A733Model::new();
+    m.regs[a733::DATA_STATUS / 4] = 0x1F;
+    assert!(a733::A733::start(&mut m).is_ok());
+    assert_eq!(m.regs[a733::DATA_STATUS / 4], 0);
+}
+
+#[test]
+fn a733_new_samples_are_the_status_bits_cleared_by_writing_them() {
+    let mut m = A733Model::new();
+    m.samples = vec![0, 0x3D]; // bit 5 is no sensor's
+    let mut t = a733::A733::start(&mut m).unwrap();
+    assert_eq!(t.sampled(), 0, "nothing sampled yet");
+    assert_eq!(t.sampled(), 0x1D);
+    drop(t);
+    assert_eq!(m.writes.last(), Some(&(a733::DATA_STATUS, 0x1D)), "the five sensors' bits written back");
+    assert_eq!(m.regs[a733::DATA_STATUS / 4], 0x20);
 }
 
 #[test]
@@ -203,17 +229,17 @@ fn a733_without_factory_data_or_out_of_range_the_temperature_is_unknown() {
 #[test]
 fn a733_trips_reached_and_left_once_with_hysteresis() {
     let mut w = a733::Watch::default();
-    let raw = |n: u32| [n, n + 1, n + 2, n + 3, n + 4];
+    let all = 0x1F;
     let at = |cpu_big: i32| [Some(cpu_big), Some(40_000), Some(40_000), Some(40_000), Some(40_000)];
-    assert_eq!(w.poll(raw(1), at(69_000)).reached, 0);
-    assert_eq!(w.poll(raw(2), at(70_500)).reached, 1 << 0, "the big CPUs' 70 C passive trip");
-    assert_eq!(w.poll(raw(3), at(71_000)).reached, 0, "not again");
-    assert_eq!(w.poll(raw(4), at(68_000)).left, 0, "within the hysteresis");
-    assert_eq!(w.poll(raw(5), at(66_900)).left, 1 << 0);
+    assert_eq!(w.poll(all, at(69_000)).reached, 0);
+    assert_eq!(w.poll(all, at(70_500)).reached, 1 << 0, "the big CPUs' 70 C passive trip");
+    assert_eq!(w.poll(all, at(71_000)).reached, 0, "not again");
+    assert_eq!(w.poll(all, at(68_000)).left, 0, "within the hysteresis");
+    assert_eq!(w.poll(all, at(66_900)).left, 1 << 0);
     // An unknown temperature neither reaches nor leaves a trip.
-    assert_eq!(w.poll(raw(6), [None, Some(40_000), Some(40_000), Some(40_000), Some(40_000)]), a733::Change::default());
+    assert_eq!(w.poll(all, [None, Some(40_000), Some(40_000), Some(40_000), Some(40_000)]), a733::Change::default());
     // The GPU's passive trip is at 60 C.
-    assert_eq!(w.poll(raw(7), [Some(40_000), Some(40_000), Some(40_000), Some(40_000), Some(61_000)]).reached, 1 << 8);
+    assert_eq!(w.poll(all, [Some(40_000), Some(40_000), Some(40_000), Some(40_000), Some(61_000)]).reached, 1 << 8);
 }
 
 #[test]
@@ -222,23 +248,25 @@ fn a733_a_critical_trip_asks_once_after_three_polls() {
     let hot = [Some(40_000), Some(40_000), Some(40_000), Some(111_000), Some(40_000)];
     let cool = [Some(40_000); 5];
     let mut asked = vec![];
-    for (i, mc) in [hot, hot, cool, hot, hot, hot, hot, hot].iter().enumerate() {
-        asked.push(w.poll([i as u32 + 1, 9, 9, 9, 9], *mc).critical);
-    }
+    for mc in [hot, hot, cool, hot, hot, hot, hot, hot] { asked.push(w.poll(0x1F, mc).critical); }
     assert_eq!(asked, [false, false, false, false, false, true, false, false], "a cool poll restarts the count; asked once");
 }
 
 #[test]
-fn a733_stale_counts_make_every_temperature_unknown() {
+fn a733_a_sensor_without_new_samples_is_stale_and_acts_on_no_trip() {
     let mut w = a733::Watch::default();
     let hot = [Some(111_000); 5];
     let mut changes = vec![];
-    for _ in 0..a733::STALE_POLLS + 3 { changes.push(w.poll([0x700; 5], hot)); }
-    assert_eq!(changes.iter().filter(|c| c.stale == Some(true)).count(), 1);
-    assert!(w.stale());
-    // Stale readings act on no trip, critical included.
-    assert!(changes[a733::STALE_POLLS as usize..].iter().all(|c| !c.critical && c.reached == 0));
-    assert_eq!(w.poll([0x701, 0x700, 0x700, 0x700, 0x700], [Some(40_000); 5]).stale, Some(false));
+    // Only the DDR sensor (bit 1) keeps sampling.
+    for _ in 0..a733::STALE_POLLS + 3 { changes.push(w.poll(0x02, hot)); }
+    assert_eq!(changes.iter().filter_map(|c| c.stale).collect::<Vec<_>>(), vec![0x1D], "one line when the four go quiet");
+    assert_eq!(w.stale(), 0x1D);
+    // Stale sensors act on no trip; the DDR's own critical trip still counts.
+    assert!(changes[..3].iter().any(|c| c.critical), "three hot polls of every sensor before they went quiet");
+    let mut w = a733::Watch::default();
+    for _ in 0..a733::STALE_POLLS { w.poll(0, hot); }
+    assert!((0..5).all(|_| !w.poll(0, hot).critical), "no sensor sampling: no restart");
+    assert_eq!(w.poll(0x1F, [Some(40_000); 5]).stale, Some(0));
 }
 
 #[test]
