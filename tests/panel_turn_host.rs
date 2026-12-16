@@ -1,0 +1,64 @@
+//! The logical desk and absolute touch coordinates share the panel transform (100005-KRN-0385).
+#[path = "../common/panel_turn.rs"] mod panel;
+#[allow(dead_code)]
+#[path = "../compositor/src/desk.rs"] mod desk;
+
+#[test]
+fn every_turned_pixel_has_one_destination_and_round_trips() {
+    for (w, h) in [(1, 1), (5, 7), (4, 3), (720, 1650)] {
+        for turn in 0..4 {
+            let (cols, rows) = panel::size(turn, w, h);
+            let mut seen = vec![false; w * h];
+            for y in 0..rows {
+                for x in 0..cols {
+                    let (a, b) = panel::scan(turn, w, h, x, y);
+                    assert!(a < w && b < h);
+                    assert!(!std::mem::replace(&mut seen[b*w+a], true));
+                    assert_eq!(panel::touch(turn, w, h, a, b), (x, y));
+                }
+            }
+            assert!(seen.into_iter().all(|p| p));
+        }
+    }
+    assert_eq!(panel::scan(1, 720, 1650, 0, 0), (719, 0));
+    assert_eq!(panel::scan(3, 720, 1650, 0, 0), (0, 1649));
+}
+
+#[test]
+fn clipped_damage_only_changes_pixels_inside_the_turned_box() {
+    for turn in 0..4 {
+        let (w, h) = (5, 7);
+        let (width, height) = panel::size(turn, w, h);
+        let screen = desk::Laid { width, height, x: 2, y: 3, ..Default::default() };
+        let pitch = width + 3;
+        let pixels = (0..(height + 4)*pitch).map(|n| n as u32 + 1).collect::<Vec<_>>();
+        for rect in [(0,0,3,4), (1,1,3,4), (width+1,height+2,4,4), (2,3,width,height), (0,1,1,1)] {
+            let mut out = [0u32; 35];
+            desk::show(&pixels, pitch, &screen, rect, |x,y,p| {
+                let (a,b) = panel::scan(turn,w,h,x,y);
+                out[b*w+a] = p;
+            });
+            for b in 0..h {
+                for a in 0..w {
+                    let (x,y) = panel::touch(turn,w,h,a,b);
+                    let (x,y) = (x+2,y+3);
+                    let inside = (rect.0..rect.0+rect.2).contains(&x) && (rect.1..rect.1+rect.3).contains(&y);
+                    assert_eq!(out[b*w+a], if inside { pixels[y*pitch+x] } else { 0 });
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn sensor_refresh_never_changes_a_locked_or_unchanged_desk() {
+    let mut s = panel::State::default();
+    assert!(!s.set(0, None));
+    assert!(s.set(1, None));
+    assert!(!s.set(1, Some(true)));
+    assert!(!s.set(3, None));
+    assert_eq!(s.turn, 1);
+    assert!(s.set(2, Some(false)));
+    assert!(s.set(3, None));
+    assert!(!s.set(3, None));
+}

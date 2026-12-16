@@ -4,7 +4,9 @@
 // Drives Synopsys DesignWare I2C5 at 0x34100000 directly from the AP (path B, zero proprietary blobs, single 4 KiB
 // MMIO page in SLOT_DEV0, MC-3.1). Auto-detects Silan SC7A20 (0x18, WHO_AM_I 0x11) or MiraMEMS DA215S (0x27, CHIP_ID
 // 0x13), polls at 10 Hz, and classifies screen orientation with flat hold, hysteresis, debounce, and lock switch.
-use mind::abi::{BootInfo, CAP_KIND_MMIO, SLOT_DEV0};
+use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, CAP_KIND_MMIO, SLOT_DEV0, SLOT_DISPLAY};
+use mind::idl::{display, wire};
+use mind::ipc::Endpoint;
 use mind::dev::{cap_info, Mmio};
 
 mod args;
@@ -42,6 +44,10 @@ fn main(_info: &'static BootInfo) {
         );
         return;
     }
+    if cap_info(SLOT_DISPLAY).0 != CAP_KIND_ENDPOINT {
+        mind::println!("{} NO ORIENTATION CLIENT", TAG);
+        return;
+    }
     if cap_info(SLOT_DEV0).0 != CAP_KIND_MMIO {
         mind::println!("{} NO I2C5 MMIO CAPABILITY IN SLOT_DEV0", TAG);
         return;
@@ -50,8 +56,8 @@ fn main(_info: &'static BootInfo) {
         mind::println!("{} I2C5 REGISTERS NOT MAPPED", TAG);
         return;
     };
-    if mmio.len() < dw_i2c::SPAN {
-        mind::println!("{} I2C5 PAGE TOO SMALL: {} < {}", TAG, mmio.len(), dw_i2c::SPAN);
+    if mmio.len() != 4096 {
+        mind::println!("{} EXPECTED ONE I2C5 PAGE, GOT {} BYTES", TAG, mmio.len());
         return;
     }
 
@@ -100,10 +106,17 @@ fn main(_info: &'static BootInfo) {
         if a.locked { "ON" } else { "OFF" }
     );
 
+    if accel.kind != chip::ChipKind::Sc7a20 {
+        mind::println!("{} UNCALIBRATED MOUNT, NO ROTATION", TAG);
+        return;
+    }
     let mut cfg = Config::DEFAULT;
     cfg.settle_samples = a.settle;
     cfg.allow_portrait_180 = a.allow_180;
     let mut classifier = Classifier::new(Orientation::Portrait0, a.locked, cfg);
+    let mut reports = orient::Reports::default();
+    let mut delivered = None;
+    let mut failures = 0u32;
     let mut first_logged = false;
     let mut errors = 0u32;
 
@@ -131,16 +144,25 @@ fn main(_info: &'static BootInfo) {
                 classifier.current().name()
             );
         }
-        if let Some(next) = classifier.feed(sample) {
-            mind::println!(
-                "{} ORIENTATION -> {} ({} DEG; X={} Y={} Z={} MG)",
-                TAG,
-                next.name(),
-                next.degrees(),
-                sample.x_mg,
-                sample.y_mg,
-                sample.z_mg
-            );
+        let Some(next) = reports.next(&mut classifier, sample, mind::time::uptime_ms()) else { continue; };
+        // USB on the observer's right means a clockwise pixel turn into the portrait scan.
+        let turn = match next {
+            Orientation::Portrait0 => display::Orientation::Up,
+            Orientation::Landscape90 => display::Orientation::Right,
+            Orientation::Portrait180 => display::Orientation::Down,
+            Orientation::Landscape270 => display::Orientation::Left,
+        };
+        let result = wire::with_timeout(100, || display::sensed(Endpoint(SLOT_DISPLAY), turn));
+        let ok = matches!(result, Ok(Ok(())));
+        reports.sent(next, mind::time::uptime_ms(), ok);
+        if !ok {
+            failures = failures.saturating_add(1);
+            if failures.is_power_of_two() {
+                mind::println!("{} ORIENTATION REFUSED: {:?} ({} SO FAR)", TAG, result, failures);
+            }
+        } else if delivered != Some(next) {
+            delivered = Some(next);
+            mind::println!("{} SENSED {} ({} DEG)", TAG, next.name(), next.degrees());
         }
     }
 }

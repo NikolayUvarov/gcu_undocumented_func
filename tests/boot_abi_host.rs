@@ -59,7 +59,7 @@ fn version_read_needs_only_the_old_record() {
 // (110-NET-0070).
 #[test]
 fn the_handoff_takes_only_its_own_loader() {
-    assert_eq!(BOOT_HANDOFF_VERSION, 54);
+    assert_eq!(BOOT_HANDOFF_VERSION, 57);
     // A handoff is numbered above every ABI when it changes; an ABI change alone leaves it (ABI 26, 750-KRN-0192; ABI 29,
     // 100000-KRN-0222). It stays above every ABI a loader wrote in its place before the handoff existed (ABI 18 and older,
     // 351-KRN-0166). Handoffs 33, 34 and 35 came at ABI 32 (110-NET-0070, 112-NET-0072, 000-KRN-0235), as handoff 30 at ABI 29 (100000-KRN-0221), and ABIs 33 (801-KRN-0246), 34 (000-KRN-0217) and 35 (801-KRN-0261) left it. Handoff 36 came at ABI 35, with ABI 36
@@ -72,8 +72,8 @@ fn the_handoff_takes_only_its_own_loader() {
     // Handoff 54 adds sunxi_spi, spi_nor and nvt_ts to the WCN combination of 52.
     const ABI_AT_THE_HANDOFF: u32 = 47;
     assert!(BOOT_HANDOFF_VERSION > ABI_AT_THE_HANDOFF && ABI_VERSION >= ABI_AT_THE_HANDOFF, "a handoff that changed was numbered above every ABI then");
-    assert_eq!(BOOT_IMAGES, 68, "a change of the boot images is a change of the handoff");
-    assert_eq!(size_of::<BootInfo>(), 1640, "a change of BootInfo is a change of the handoff");
+    assert_eq!(BOOT_IMAGES, 69, "a change of the boot images is a change of the handoff");
+    assert_eq!(size_of::<BootInfo>(), 1656, "a change of BootInfo is a change of the handoff");
     // httpd serves through tls and parse, so it starts after both (110-NET-0070); it comes after effector, as the
     // gateway's lists of services hold the first 48 units alone (requests-EFF.md).
     let at = BOOT_SERVICES.iter().position(|&name| name == "httpd").unwrap();
@@ -119,11 +119,10 @@ fn the_handoff_takes_only_its_own_loader() {
     assert_eq!((BOOT_FILES[display + 6], BOOT_FILES[display + 7]), ("spmi_pmic.elf", "pmic_keys.elf"));
     // nvt_ts, the POCO C40's touch panel, before unred: after the compositor, whose pointer it moves, and after
     // vfs_server, which reads it its firmware (100005-KRN-0361).
-    assert_eq!((BOOT_SERVICES[display + 8], BOOT_SERVICES[display + 9], BOOT_FILES[display + 8]), ("nvt_ts", "unred", "nvt_ts.elf"));
-
-    // unred, the proxy of the proxy-only mode, after nvt_ts followed by wcn_wifi (104000-KRN-0359).
-    assert_eq!((BOOT_SERVICES[display + 9], BOOT_SERVICES[display + 10], BOOT_FILES[display + 9]), ("unred", "wcn_wifi", "unred.elf"));
-    assert_eq!((BOOT_FILES[display + 10], BOOT_SERVICES[display + 11]), ("wcn_wifi.elf", "shell"));
+    assert_eq!((BOOT_SERVICES[display + 8], BOOT_SERVICES[display + 9], BOOT_FILES[display + 8]), ("nvt_ts", "jr510_accel", "nvt_ts.elf"));
+    assert_eq!((BOOT_FILES[display + 9], BOOT_SERVICES[display + 10]), ("jr510_accel.elf", "unred"));
+    assert_eq!((BOOT_FILES[display + 10], BOOT_SERVICES[display + 11]), ("unred.elf", "wcn_wifi"));
+    assert_eq!((BOOT_FILES[display + 11], BOOT_SERVICES[display + 12]), ("wcn_wifi.elf", "shell"));
     assert!(radio > BOOT_SERVICES.iter().position(|&name| name == "vfs_server").unwrap());
     assert!(BOOT_SERVICES.iter().position(|&name| name == "effector").unwrap() < 48, "the gateway's lists hold the effector session");
     assert!(at > BOOT_SERVICES.iter().position(|&name| name == "parse").unwrap() && at > BOOT_SERVICES.iter().position(|&name| name == "netpolicy").unwrap());

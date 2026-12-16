@@ -114,42 +114,24 @@ impl Classifier {
 
     /// Feeds one gravity sample (milli-g). Returns `Some(new_orientation)` only when unlocked and settled.
     pub fn feed(&mut self, s: Sample) -> Option<Orientation> {
-        if self.locked {
-            self.pending = None;
-            return None;
-        }
-        let Some(candidate) = self.classify_instant(s) else {
-            self.pending = None;
+        let before = self.current;
+        self.settled(s).filter(|turn| *turn != before)
+    }
+
+    // A restarted client also needs the first settled reading, even if it matches the default portrait.
+    fn settled(&mut self, s: Sample) -> Option<Orientation> {
+        let Some(candidate) = self.classify_instant(s).filter(|_| !self.locked) else {
+            self.missed_sample();
             return None;
         };
-        if candidate == self.current {
-            self.pending = None;
-            return None;
-        }
-        let need = self.config.settle_samples.max(1);
-        match self.pending {
-            Some((prev, count)) if prev == candidate => {
-                let next = count.saturating_add(1);
-                if next >= need {
-                    self.current = candidate;
-                    self.pending = None;
-                    Some(candidate)
-                } else {
-                    self.pending = Some((candidate, next));
-                    None
-                }
-            }
-            _ => {
-                if need == 1 {
-                    self.current = candidate;
-                    self.pending = None;
-                    Some(candidate)
-                } else {
-                    self.pending = Some((candidate, 1));
-                    None
-                }
-            }
-        }
+        let count = match self.pending {
+            Some((prev, count)) if prev == candidate => count.saturating_add(1),
+            _ => 1,
+        };
+        self.pending = Some((candidate, count));
+        if count < self.config.settle_samples.max(1) { return None; }
+        self.current = candidate;
+        Some(candidate)
     }
 
     fn classify_instant(&self, s: Sample) -> Option<Orientation> {
@@ -189,5 +171,26 @@ impl Classifier {
         };
 
         Some(cand)
+    }
+}
+
+/// A new turn is immediate after debounce. Retry a failed call and periodically refresh a restarted compositor.
+#[derive(Default)]
+pub struct Reports {
+    last: Option<(Orientation, usize, bool)>,
+}
+
+impl Reports {
+    pub fn next(&self, classifier: &mut Classifier, sample: Sample, now: usize) -> Option<Orientation> {
+        let turn = classifier.settled(sample)?;
+        if let Some((old, at, delivered)) = self.last {
+            let interval = if delivered { 2_000 } else { 500 };
+            if turn == old && now.wrapping_sub(at) < interval { return None; }
+        }
+        Some(turn)
+    }
+
+    pub fn sent(&mut self, turn: Orientation, now: usize, delivered: bool) {
+        self.last = Some((turn, now, delivered));
     }
 }

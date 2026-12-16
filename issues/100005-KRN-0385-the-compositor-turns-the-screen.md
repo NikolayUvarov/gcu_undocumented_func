@@ -51,3 +51,9 @@ The shape KRN takes (2026-12-16):
 - 000-KRN-0381: the compositor's comparison a word at a time.
 - 100005-MOB-0043 (`nvt_ts`), 100005-MOB-0046 (`jr510_accel`).
 - APP: wm's side (its layout at the new size, the safe area).
+
+## Enrolled POCO presentation bench (2026-12-16)
+
+The maintainer requests an autonomous aquarium desktop with automatic rotation. Use the private AArch64 build flag `MIND_POCO_PRESENTATION=1`, USB networking and no enrolled WCN opt-in. On 720×1650 A/B boots the shell starts one ordinary wm. Its showcase uses a lent desktop and follows the compositor generation. On the earlier paired loader the accelerometer remains absent and the desk stays upright. The I2C5 loader must be checked against both slots before the sensor run.
+
+The bench loader and kernel move together to handoff 56 (68 images, ABI 47). The public handoff number is assigned only after integration. Display 1.8 retires selectors 1 through 16 because the wire header carries only the major version. A stale desk must be lent again. The initial scope is the desktop. The firmware console, capture orientation, an explicit safe area, menu lock UI and full acceptance checks remain separate.

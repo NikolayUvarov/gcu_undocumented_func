@@ -35,10 +35,13 @@ pub const SSI1: Tuple = Tuple { compatible: &["jlq,jlq-spi"], ranges: &[(0x3410_
 pub const GPIO: Tuple = Tuple { compatible: &["jlq,jr510-gpio"], ranges: &[(0x3450_D000, 0x1000)] };
 /// The DSI host (a DesignWare MIPI DSI), one page: pmic_keys writes the panel's backlight through its packet FIFO.
 pub const DSI: Tuple = Tuple { compatible: &["jlq,dw-mipi-dsi"], ranges: &[(0x3062_0000, 0x1000)] };
+/// The accelerometer's AP bus after the loader has set its pins and clock (100005-MOB-0046).
+pub const I2C5: Tuple = Tuple { compatible: &["jlq,jr510-i2c5"], ranges: &[(0x3410_0000, PAGE)] };
+pub const I2C5_HZ: u32 = 66_666_667;
 /// The tuples, in the order `find` numbers them.
-pub const TUPLES: [&Tuple; 6] = [&SD_HOST, &DWC2, &SPMI, &SSI1, &GPIO, &DSI];
+pub const TUPLES: [&Tuple; 7] = [&SD_HOST, &DWC2, &SPMI, &SSI1, &GPIO, &DSI, &I2C5];
 /// The tuples whose page is lent alone: no other node's range may share it.
-const ALONE: [usize; 4] = [0, 3, 4, 5];
+const ALONE: [usize; 5] = [0, 3, 4, 5, 6];
 /// The level a short Power press lights the panel at (of 0x7FF): half of its range.
 pub const BACKLIGHT_ON: u16 = 0x400;
 /// The touch panel on ssi1 (a child: an address on the SPI bus, not the CPU's, so not in the kernel's table).
@@ -74,6 +77,7 @@ pub const REFUSALS_MAX: usize = 8;
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Nodes {
     pub wcn: Option<[usize; 7]>,
+    pub i2c5: Option<usize>,
     pub sd_host: Option<usize>,
     pub dwc2: Option<usize>,
     pub spmi: Option<usize>,
@@ -117,7 +121,7 @@ impl Nodes {
         self.refused_count += 1;
     }
     fn bound(&mut self, kind: usize) -> &mut Option<usize> {
-        match kind { 0 => &mut self.sd_host, 1 => &mut self.dwc2, 2 => &mut self.spmi, 3 => &mut self.ssi1, 4 => &mut self.gpio, _ => &mut self.dsi }
+        match kind { 0 => &mut self.sd_host, 1 => &mut self.dwc2, 2 => &mut self.spmi, 3 => &mut self.ssi1, 4 => &mut self.gpio, 5 => &mut self.dsi, _ => &mut self.i2c5 }
     }
 }
 
@@ -158,10 +162,35 @@ fn check(tree: &fdt::Tree, record: &PlatformNode, tuple: &Tuple) -> Result<(), R
     Ok(())
 }
 
+// I2C5 must have a unique handoff from the loader and a complete platform table before lending the bus.
+fn check_i2c5(tree: &fdt::Tree, record: &PlatformNode, omitted: bool) -> Result<(), Refusal> {
+    let root = tree.at_path(b"/").ok_or(Refusal::Board)?;
+    if root.cells() != (2, 2) || root.props().filter(|(name, _)| *name == b"compatible").count() != 1 {
+        return Err(Refusal::Board);
+    }
+    if omitted || record.flags != 0 || record.line_count != 0 { return Err(Refusal::Ranges); }
+    let node = tree_node(tree, record).ok_or(Refusal::Ranges)?;
+    if node.depth() != 1 || node.name() != b"i2c@34100000" || node.prop("reg").map(|p| p.len()) != Some(16)
+        || node.has("interrupts") || node.has("interrupts-extended") { return Err(Refusal::Ranges); }
+    if node.prop("status") != Some(b"okay\0") || node.u32("clock-frequency") != Some(I2C5_HZ) { return Err(Refusal::Status); }
+    for key in ["compatible", "reg", "status", "clock-frequency"] {
+        if node.props().filter(|(name, _)| *name == key.as_bytes()).count() != 1 { return Err(Refusal::Second); }
+    }
+    let mut count = 0usize;
+    let valid = tree.walk(|n| {
+        if (n.depth() == 1 && n.name() == node.name()) || n.string("compatible") == Some(I2C5.compatible[0].as_bytes()) {
+            count += 1;
+        }
+        true
+    });
+    if !valid || count != 1 { return Err(Refusal::Second); }
+    Ok(())
+}
+
 /// The JR510's nodes in the kernel's table, the nodes never lent, and the refusals.
 pub fn find(tree: &fdt::Tree, table: &[u8]) -> Nodes {
     let mut found = Nodes::default();
-    let Some((_, records)) = nodes::read(table) else { return found };
+    let Some((header, records)) = nodes::read(table) else { return found };
     let board = tree.at_path(b"/").is_some_and(|r| strings_are(r.prop("compatible"), &BOARD));
     if board { found.wcn = passive_wcn(tree, table); }
     let all = || nodes::read(table).map(|(_, r)| r).into_iter().flatten().enumerate();
@@ -174,7 +203,8 @@ pub fn find(tree: &fdt::Tree, table: &[u8]) -> Nodes {
         let Some(kind) = TUPLES.iter().position(|t| t.compatible[0].as_bytes() == record.compatible()) else { continue };
         let verdict = if !board { Err(Refusal::Board) } else { check(tree, &record, TUPLES[kind]) }
             .and_then(|()| {
-                // The microSD host's, ssi1's, the GPIO block's and the DSI host's pages are lent alone: no other node's range may share them.
+                if kind == 6 { check_i2c5(tree, &record, header.left_out != 0)?; }
+                // No other node may share an exclusively lent page.
                 let page = record.regs[0][0];
                 let shared = ALONE.contains(&kind) && all().any(|(i, n)| i != index && ranges(&n).iter().any(|&[a, l]| meets(a, l, page)));
                 if shared { Err(Refusal::Neighbour) } else { Ok(()) }

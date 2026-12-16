@@ -677,3 +677,30 @@ fn frost_sc7a20_measured_mount_respects_orientation_and_explicit_override() {
         assert_eq!(c.current(), target);
     }
 }
+
+#[test]
+fn display_reports_only_settled_samples_and_retries_with_a_bounded_rate() {
+    let mut classifier = Classifier::new(Orientation::Portrait0, false, Config::DEFAULT);
+    let mut tx = orient::Reports::default();
+    let upright = Sample { x_mg: 2, y_mg: 993, z_mg: 34 };
+    let right = Sample { x_mg: 986, y_mg: 15, z_mg: 43 };
+    let flat = Sample { x_mg: 8, y_mg: 18, z_mg: 970 };
+    for now in [100, 200] { assert_eq!(tx.next(&mut classifier, upright, now), None); }
+    assert_eq!(tx.next(&mut classifier, upright, 300), Some(Orientation::Portrait0));
+    tx.sent(Orientation::Portrait0, 300, false);
+    assert_eq!(tx.next(&mut classifier, upright, 799), None);
+    assert_eq!(tx.next(&mut classifier, upright, 800), Some(Orientation::Portrait0));
+    tx.sent(Orientation::Portrait0, 800, true);
+    assert_eq!(tx.next(&mut classifier, upright, 2799), None);
+    assert_eq!(tx.next(&mut classifier, upright, 2800), Some(Orientation::Portrait0));
+    tx.sent(Orientation::Portrait0, 2800, true);
+    for now in [2900, 3000] { assert_eq!(tx.next(&mut classifier, right, now), None); }
+    classifier.missed_sample();
+    for now in [3200, 3300] { assert_eq!(tx.next(&mut classifier, right, now), None); }
+    assert_eq!(tx.next(&mut classifier, right, 3400), Some(Orientation::Landscape90));
+    tx.sent(Orientation::Landscape90, 3400, false);
+    assert_eq!(tx.next(&mut classifier, flat, 4000), None);
+    assert_eq!(tx.next(&mut classifier, right, 4100), None);
+    classifier.set_locked(true);
+    for now in [4200, 4300, 4400] { assert_eq!(tx.next(&mut classifier, right, now), None); }
+}

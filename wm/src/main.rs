@@ -7,6 +7,8 @@
 // broker: when wm leaves (Alt+Q) or dies, the programs keep running and the next wm shows them where they were.
 extern crate alloc;
 mod meter;
+#[path = "../../common/poco_presentation.rs"]
+mod poco_presentation;
 
 use alloc::format;
 use alloc::string::String;
@@ -853,7 +855,7 @@ fn desk_said(seen: Option<&display::Desk>, lent: Option<&Lent>, mode: background
     let mode = background::LENDS.iter().find(|l| l.1 == mode).map_or("auto", |l| l.0);
     match (seen, lent) {
         (_, Some(l)) => format!("DESK {} DRAWN BY WM (desk = {})", l.line(), mode),
-        (None, None) => String::from("DESK: NO ANSWER FROM THE COMPOSITOR (display.wit 1.7): THE FIRST SCREEN ALONE"),
+        (None, None) => String::from("DESK: NO ANSWER FROM THE COMPOSITOR (display.wit 1.8): THE FIRST SCREEN ALONE"),
         (Some(d), None) if background::LENDS.iter().any(|l| l.0 == mode && l.1.lends(d.screens.len())) =>
             format!("DESK {}X{}: NO MEMORY FOR IT, OR THE COMPOSITOR REFUSED IT: THE FIRST SCREEN ALONE", d.width, d.height),
         (Some(d), None) => format!("DESK: {} SCREEN{}, NOT LENT (desk = {}): THE OTHERS SHOW THE FIRST", d.screens.len(), if d.screens.len() == 1 { "" } else { "S" }, mode),
@@ -993,7 +995,12 @@ fn main(info: &'static BootInfo) {
     }
     if holds(SLOT_FILE) { mind::fs::use_endpoint(Endpoint(SLOT_FILE)); }
     let Some(own) = Screen::new(info) else { return };
+    let presentation = run.is_none() && poco_presentation::enabled(matches!(info.boot_slot.slot, BOOT_SLOT_A | BOOT_SLOT_B), (info.width, info.height));
     let config = match &run {
+        None if presentation => {
+            mind::println!("[WM] POCO PRESENTATION: AQUARIUM SHOWCASE, SETTINGS FOR THIS SESSION ONLY");
+            Config::presentation()
+        }
         None => read_config(),
         Some(run) => {
             let (config, problems) = wm::reefrun::over(&read_config(), run);
@@ -1166,11 +1173,7 @@ fn main(info: &'static BootInfo) {
                 manager.wm.pixels = pixels;
                 // The background over the new desk, or at the new scale.
                 if (screen.width, screen.height) != size {
-                    let (seed, cpu, traffic) = (backdrop.seed, core::mem::take(&mut backdrop.cpu), core::mem::take(&mut backdrop.traffic));
-                    let (fresh, problem) = Backdrop::new(backdrop.config.clone(), (screen.width, screen.height), &mut |file| read_file(file, 32 << 20));
-                    backdrop = fresh;
-                    backdrop.clock = clock_us;
-                    (backdrop.seed, backdrop.cpu, backdrop.traffic) = (seed, cpu, traffic);
+                    let problem = backdrop.turn((screen.width, screen.height), &mut |file| read_file(file, 32 << 20));
                     if let Some(problem) = problem { mind::println!("[WM] {}", problem); manager.wm.notice = Some(problem); }
                 }
                 backdrop.area = lent.as_ref().map(Lent::first);
@@ -1421,7 +1424,7 @@ fn main(info: &'static BootInfo) {
                 Action::Settings(config) => {
                     // Settings changed the background (000-APP-0048): used at once and kept in data/wm.conf; a run of
                     // `wm reef` writes nothing there (000-APP-0180).
-                    let saved = run.is_none() && save(&config);
+                    let saved = !presentation && run.is_none() && save(&config);
                     let (pointer_before, desk_before, desktop_before) = ((backdrop.config.pointer, backdrop.config.pointer_colour), backdrop.config.desk, backdrop.config.desktop);
                     let problem = backdrop.change(config, &mut |file| read_file(file, 32 << 20));
                     reef_line(&mut backdrop);
@@ -1454,8 +1457,9 @@ fn main(info: &'static BootInfo) {
                     }
                     // Another `desk` in wm.conf (177-APP-0094): the screens laid out again.
                     if backdrop.config.desk != desk_before { rebuild = true; }
-                    if run.is_some() && manager.wm.notice.as_deref().is_some_and(|n| n.contains("data/wm.conf")) {
-                        manager.wm.notice = Some(String::from("Settings: used for this run alone; wm reef writes nothing to data/wm.conf"));
+                    if (presentation || run.is_some()) && manager.wm.notice.as_deref().is_some_and(|n| n.contains("data/wm.conf")) {
+                        manager.wm.notice = Some(String::from(if presentation { "Settings apply to this presentation only" }
+                                                             else { "Settings: used for this run alone; wm reef writes nothing to data/wm.conf" }));
                     }
                 }
                 Action::Pointer { id, x, y, buttons, wheel, across } => {
@@ -1498,7 +1502,7 @@ fn main(info: &'static BootInfo) {
             match desk_now() {
                 Some(d) => if seen.as_ref().map(|s| s.generation) != Some(d.generation) { mind::println!("[WM] DESK: THE SCREENS CHANGED, GENERATION {}", d.generation); rebuild = true; },
                 // No answer: not asked again for a while, so that the frames do not wait for it.
-                None => next_screens = now + SCREENS_QUIET_MS,
+                None => next_screens = now + if presentation { LEND_MS } else { SCREENS_QUIET_MS },
             }
         }
         if let Some(id) = shell_window.filter(|&id| manager.wm.desk.get(id).is_some()) {

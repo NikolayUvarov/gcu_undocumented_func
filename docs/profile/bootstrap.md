@@ -122,3 +122,7 @@ Physical Ryzen and MacBook validation remain pending.
 ### Optional JR510 paired BOE boot (100005-MOB-0070)
 
 Only the owner-bound `--sd-wcn-touch-dsi` profile adds this disabled DSI node. U-Boot trusts the enrolled panel inputs, the configured SSI1 bus and the inherited display state. It sends the BOE level 1024 over the generic FIFO after checking the command configuration and FIFO status. On success, the release 14 SD system (038bfac02) can grant the full host page at 0x30620000 to `pmic_keys`. This includes timing control outside the FIFO and therefore adds the driver to the display TCB (MC-3.1). The readiness checks cannot establish the actual panel model or visible light. This path requires the paired test handset. The original paired profile grants no DSI page.
+
+### POCO presentation bench (100005-KRN-0385, 100005-MOB-0046)
+
+The opt-in bench uses handoff 56, with a single I2C5 page and a sensor-only display client for jr510_accel after an exact board and node match. The touch driver has an orientation-only client on that board. The compositor rotates the lent desktop into the native panel. The paired loader without I2C5 leaves the sensor absent. The display service and its clients must be installed together. No hardware rotation result is claimed here.

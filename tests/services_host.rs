@@ -211,17 +211,18 @@ fn the_phones_touch_panel_starts_before_the_proxy_and_can_be_turned_off() {
     // 100005-KRN-0361: nvt_ts after pmic_keys, long after vfs_server (its firmware) and the compositor; then the proxy.
     let units = units();
     assert_eq!(at(&units, "nvt_ts"), at(&units, "pmic_keys") + 1);
-    assert_eq!(at(&units, "unred"), at(&units, "nvt_ts") + 1);
+    assert_eq!(at(&units, "jr510_accel"), at(&units, "nvt_ts") + 1);
+    assert_eq!(at(&units, "unred"), at(&units, "jr510_accel") + 1);
     assert!(at(&units, "nvt_ts") > at(&units, "vfs_server") && at(&units, "nvt_ts") > at(&units, "compositor"));
-    assert!(configurable("nvt_ts"));
+    assert!(configurable("nvt_ts") && configurable("jr510_accel"));
 }
 
 #[test]
 fn the_proxy_starts_before_wcn_after_its_broker_and_can_be_turned_off() {
-    // 104000-KRN-0359: unred after nvt_ts, before wcn_wifi and the shell; after netpolicy, whose flow it needs, and tls,
+    // 104000-KRN-0359: unred after jr510_accel, before wcn_wifi and the shell; after netpolicy, whose flow it needs, and tls,
     // whose client it holds when tls runs. Turning the broker off turns the proxy off.
     let units = units();
-    assert_eq!(at(&units, "unred"), at(&units, "nvt_ts") + 1);
+    assert_eq!(at(&units, "unred"), at(&units, "jr510_accel") + 1);
     assert!(at(&units, "shell") > at(&units, "unred"));
     assert!(at(&units, "unred") > at(&units, "netpolicy") && at(&units, "unred") > at(&units, "tls"));
     assert!(configurable("unred"));

@@ -12,7 +12,7 @@ import release
 import sign_manifest
 
 # Pin the order too, as unrelated branches can allocate the same handoff number.
-ORDER = "2022851ad54863b94d3375fe05322341919c96a9cf6460ab0d6d6d16fe7ef815"
+ORDER = "736c055b866c76cffc96ea5a4464c4fa122b9316637746b588ef9478d870e58b"
 OMITTED = {"ata.elf", "ps2_kbd.elf", "rtl8168.elf", "rtw89_wifi.elf", "bcm_wifi.elf", "wlansim.elf"}
 LOADER = "EFI/BOOT/BOOTAA64.EFI"
 
@@ -21,13 +21,13 @@ def profile(revision):
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("expected a full commit hash")
     abi = subprocess.check_output(["git", "-C", ROOT, "show", revision + ":common/abi.rs"], text=True)
-    for name, value in (("BOOT_IMAGES", 67), ("BOOT_HANDOFF_VERSION", 55), ("ABI_VERSION", 47)):
+    for name, value in (("BOOT_IMAGES", 68), ("BOOT_HANDOFF_VERSION", 56), ("ABI_VERSION", 47)):
         if not re.search(rf"^pub const {name}: (?:usize|u32) = {value};$", abi, re.M):
             raise ValueError(f"expected {name} {value}")
     names = re.search(r"BOOT_FILES[^=]*=\s*\[(.*?)\];", abi, re.S)
     files = re.findall(r'"([\w-]+\.elf)"', names[1]) if names else []
     if hashlib.sha256("\n".join(files).encode()).hexdigest() != ORDER:
-        raise ValueError("POCO handoff 55 requires the ordered panel and station image table")
+        raise ValueError("POCO handoff 56 requires the ordered panel, accelerometer and station image table")
     return files
 
 
@@ -101,4 +101,4 @@ if __name__ == "__main__":
         present = check(args.volume, args.revision, args.require_usb, args.sd_power, args.panel_only)
     except (OSError, ValueError, subprocess.CalledProcessError, release.ReleaseError) as e:
         parser.error(str(e))
-    print(f"POCO release checked: 55/67 ABI 47, loader, kernel and {present} required aarch64 services")
+    print(f"POCO release checked: 56/68 ABI 47, loader, kernel and {present} required aarch64 services")
