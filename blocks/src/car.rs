@@ -33,7 +33,7 @@ impl car::Store for Remote {
 }
 
 // A copy read from a file of the user's. The file system takes offsets of 32 bits.
-struct Input(File);
+pub(crate) struct Input(pub(crate) File);
 impl Source for Input {
     fn read_at(&mut self, at: u64, out: &mut [u8]) -> Result<usize, car::Error> {
         let Ok(at) = u32::try_from(at) else { return Ok(0) };
@@ -44,10 +44,11 @@ impl Source for Input {
 }
 
 // A copy written to a file, made at the first write: a refusal before it leaves a file of that name as it was.
-struct Output<'p> { path: &'p str, file: Option<File>, size: u64 }
-impl Output<'_> {
+pub(crate) struct Output<'p> { path: &'p str, file: Option<File>, size: u64 }
+impl<'p> Output<'p> {
+    pub(crate) fn new(path: &'p str) -> Self { Output { path, file: None, size: 0 } }
     // Written whole and flushed; else the part written, no copy, goes.
-    fn close(self, whole: bool) -> bool {
+    pub(crate) fn close(self, whole: bool) -> bool {
         let Some(file) = self.file else { return false };
         if whole && file.flush().is_ok() { return true; }
         drop(file);
@@ -90,15 +91,19 @@ pub fn command<'a>(which: &str, mut words: impl Iterator<Item = &'a str>, buffer
     }
 }
 
+// The steps a walk takes: those the store gives its own, four for each block its index can hold, and 64.
+pub(crate) fn steps(what: &str) -> Option<u64> {
+    match blockstore::stat(store()) {
+        Ok(Ok(s)) => Some(4 * s.capacity as u64 + 64),
+        Ok(Err(e)) => { mind::println!("blocks: {}: {:?}", what, e); None }
+        Err(e) => { store_silent(e); None }
+    }
+}
+
 // export: each name's version and root, then the blocks and bytes written and the file's SHA-256.
 fn export(path: &str, names: &[&str], buffer: &mut [u8; CHUNK], data: &mut [u8; CHUNK], remote: &mut Remote) {
-    // A walk takes the steps the store gives its own: four for each block its index can hold, and 64.
-    let steps = match blockstore::stat(store()) {
-        Ok(Ok(s)) => 4 * s.capacity as u64 + 64,
-        Ok(Err(e)) => return mind::println!("blocks: export: {:?}", e),
-        Err(e) => return store_silent(e),
-    };
-    let mut output = Output { path, file: None, size: 0 };
+    let Some(steps) = steps("export") else { return };
+    let mut output = Output::new(path);
     let done = car::export(remote, names, &mut output, steps, buffer, data, |name, version, root| match root {
         Some(root) => mind::println!("EXPORT {} VERSION {} ROOT {}", name, version, root),
         None if version == 0 => mind::println!("blocks: export: {}: no such name", name),
@@ -115,7 +120,7 @@ fn export(path: &str, names: &[&str], buffer: &mut [u8; CHUNK], data: &mut [u8; 
     }
 }
 
-fn refused(what: &str, path: &str, r: Refused) { mind::println!("blocks: {}: {} refused at byte {}: {:?}", what, path, r.at, r.error) }
+pub(crate) fn refused(what: &str, path: &str, r: Refused) { mind::println!("blocks: {}: {} refused at byte {}: {:?}", what, path, r.at, r.error) }
 
 // import --check: each name in the file, then its blocks, bytes and SHA-256; nothing put.
 fn check(path: &str, buffer: &mut [u8; CHUNK], data: &mut [u8; CHUNK]) {
@@ -155,6 +160,7 @@ fn import(path: &str, buffer: &mut [u8; CHUNK], data: &mut [u8; CHUNK], remote: 
             }
         }
         Err(Refused { error: car::Error::Store(e), .. }) => report("import", e, remote),
+        Err(Refused { error: car::Error::Block, at }) => mind::println!("blocks: import: {} refused at byte {}: Block (a block out of its schema or its place; an offer, whose roots are statements, is pulled: blocks pull)", path, at),
         Err(r) => refused("import", path, r),
     }
 }
