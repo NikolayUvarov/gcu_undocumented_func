@@ -4,6 +4,7 @@ pub const SIZE: usize = 832; // 37 words, then 32 V registers, FPCR and FPSR (th
 pub fn size() -> usize { SIZE }
 pub const X0: usize = 0; pub const SP_EL0: usize = 31; pub const ELR: usize = 32; pub const SPSR: usize = 33; pub const ESR: usize = 34; pub const FAR: usize = 35; pub const KIND: usize = 36;
 pub const MSI_FIRST: usize = 16;
+pub const NODE_LINES: usize = 0; // no node lines past the MSI vectors (205-KRN-0398)
 // Kinds, as the aarch64 vectors push them.
 pub const SYNC_KERNEL: u64 = 0; pub const IRQ_KERNEL: u64 = 1; pub const SYNC_TASK: u64 = 2; pub const IRQ_TASK: u64 = 3;
 pub const EC_SVC64: u64 = 0x15;

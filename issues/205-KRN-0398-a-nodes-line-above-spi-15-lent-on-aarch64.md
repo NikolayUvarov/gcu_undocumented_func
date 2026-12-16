@@ -38,6 +38,27 @@ Each of these services polls today.
 - The H5's lines below 16 are lent as before (the devicetree suite).
 - On the A733, the NPU's SPI 65 is lent to `a733_npu`, which then waits instead of polling: MOB's board run, recorded with its build.
 
+## Progress
+
+**2026-12-16, on `claude/205-KRN-0398-node-lines-above-spi-15`** (98c1d6575):
+
+- **The table:** `NODE_SPI` in `kernel/src/arch/aarch64/interrupts.rs`, 16 entries, line `NODE_FIRST + k` past the 16 MSI lines.
+  - `platform::node_line` returns the line, or None past the distributor's lines, in GICv2m's frame or with every entry taken.
+  - `irq_masked`, `set_irq_masked` and `acknowledge` map lines and SPIs both ways. An SPI no line has is masked for good.
+  - `STAT_IRQS` lists the node lines lent.
+  - `NODE_LINES` is 0 on x86 and wasm, so their lines do not change.
+- **Not a host test but a test kernel:** the table reads the distributor, so plan item 5 became a QEMU check.
+  - `node-line-test`, built with `contained-read-test`: SPI 40 is lent as line 32 and again as 32, SPI 41 as 33, and SPI 2000 is refused. SPI 40, set pending at the distributor, is taken as line 32 and left masked.
+  - `tests/aarch64_smoke.py` checks it.
+- **Run in this session's container** (QEMU virt, GICv3, TCG):
+  - `tests/aarch64_smoke.py` passes with the new check;
+  - the devicetree suite passes, its console channel on a line below 16 among it;
+  - the kernel builds for x86_64, aarch64 and wasm64.
+- **Left:**
+  - the kernel budget's raise, in a commit of its own after round 243;
+  - criterion 3, MOB's A733 run.
+- **Not changed:** the console's channel compares the kernel's line with the board's SPI. A console UART above SPI 15 would need the same mapping; no board has one yet.
+
 ## Related
 
 - [178-KRN-0341](178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md): part B's line.

@@ -143,6 +143,11 @@ def main():
     store = re.search(r"MIND CORE KERNEL: CONTAINED STORE TEST AT 0x9001000: 1 ESR (0x[0-9A-F]+)", output)
     assert store and int(store[1], 16) >> 26 == 0x25 and int(store[1], 16) & 0x40, output[-3000:]
     assert "KERNEL PANIC" not in output and "KERNEL EXCEPTION" not in output, output[-3000:]
+    # 205-KRN-0398: SPIs above 15 lent as lines past the MSI lines, the same SPI to the same line, one past the GIC's
+    # lines refused; SPI 40 set pending at the distributor comes back as its line, masked until a driver acknowledges it.
+    require(output, "MIND CORE KERNEL: NODE LINE TEST: SPI 40 AS LINE Some(32), AGAIN Some(32), SPI 41 AS Some(33), SPI 2000 AS None; RAISED AS LINE Some(32), MASKED AFTER: true")
+    print("PASS: aarch64 node lines above SPI 15 (205-KRN-0398): SPI 40 lent as line 32 and again as 32, SPI 41 as 33, SPI 2000 "
+          "refused; SPI 40 raised at the distributor is taken as line 32 and left masked", flush=True)
     print(f"PASS: aarch64 contained read: the PL011's ID register reads 0x11, the hole after it ends in a synchronous abort "
           f"(ESR {found[1]}) that resumes as an error, and the boot reaches [INIT] READY", flush=True)
 

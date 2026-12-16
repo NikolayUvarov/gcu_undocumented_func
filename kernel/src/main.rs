@@ -199,6 +199,7 @@ pub unsafe fn boot(raw_info: *const BootInfo) {
         // Printed before any task can run, so it never lands in the middle of a task's console output.
         serial_print("MIND CORE KERNEL: INIT STARTED\n");
         interrupts::init();
+        #[cfg(all(feature = "node-line-test", target_arch = "aarch64"))] interrupts::node_test(); // 205-KRN-0398
         clock::calibrate();
         cpu::start(info);
     }
