@@ -2115,8 +2115,8 @@ def skeleton_check(vm):
 def lend_check(vm):
     """lend (205-APP-0195), memory lent between two programs: the owner starts its borrower and lends it pages
     read-only; the borrower reads the pattern and sees the owner's later write in the same pages; the lease taken back
-    leaves the borrower's slot empty and its range reading zeros; lent again, the owner is killed, and the borrower says
-    what its range then reads."""
+    leaves the borrower's slot empty and its range reading zeros; lent again, the owner is killed, and the kernel takes
+    the lease back as revoke did (ABI 48, 205-KRN-0396): the slot empty, the range zeros."""
     def drained(pid, until, timeout=30):
         return logs_until(vm, pid, until, timeout)
     started = re.search(r"PID=(\d+) NAME=lend BACKGROUND", vm.command("run lend --hold 600 &"))
@@ -2135,17 +2135,17 @@ def lend_check(vm):
     require(read, "[LEND] BORROWER: THE OWNER WROTE COUNTER 2; READ HERE AS 2: THE SAME PAGES, NOT A COPY")
     require(read, "[LEND] BORROWER: LEASE 1 TAKEN BACK: SLOT 21 EMPTY; THE RANGE READS ZEROS")
     require(read, "[LEND] BORROWER: LEASE 2 MAPPED; COUNTER 2, THE RANGE READS THE OWNER'S BYTES")
-    # The owner killed while its pages are lent: the borrower outlives it and says what it kept.
+    # The owner killed while its pages are lent: the borrower outlives it and says what it has left.
     require(vm.command(f"kill {owner}"), f"KILLED PID={owner}")
     after = drained(borrower, "ENDING IN 60 S", timeout=20)
     ended = re.search(r"\[LEND\] BORROWER: THE OWNER ENDED \((.+?)\) AFTER (\d+) MS; SLOT 21 (EMPTY|STILL HOLDS THE LEASE); THE RANGE READS (ZEROS|THE OWNER'S BYTES|OTHER BYTES)", after)
     assert ended, after
-    # A kill revokes nothing: the borrower keeps the pages and their last bytes (docs/api/native-port.md says so).
-    assert (ended[3], ended[4]) == ("STILL HOLDS THE LEASE", "THE OWNER'S BYTES"), after
+    # A dead owner's leases are revoked (205-KRN-0396): nothing of its pages is left to the borrower.
+    assert (ended[3], ended[4]) == ("EMPTY", "ZEROS"), after
     require(vm.command(f"kill {borrower}"), f"KILLED PID={borrower}")
     print(f"PASS: lend (205-APP-0195): pages lent read-only to a program the owner started, its write seen in the same "
           f"pages, the lease taken back (slot empty, the range zeros), lent again; the owner killed: the borrower saw it "
-          f"end ({ended[1]}) after {ended[2]} ms, slot 21 {ended[3].lower()}, the range reading {ended[4].lower()}", flush=True)
+          f"end ({ended[1]}) after {ended[2]} ms, its lease revoked: slot 21 empty, the range reading zeros", flush=True)
 
 
 def faces_check(vm):
