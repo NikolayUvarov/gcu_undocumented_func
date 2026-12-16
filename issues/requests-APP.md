@@ -493,3 +493,14 @@ no directional keys. Opening the launcher hides the keyboard and the icon
 does not take a press in either menu. The POCO 28 bench has only Left and
 Right and filters menu targets. The production phone should keep a single
 keyboard as agreed with APP.
+
+## POCO status beside the camera
+
+For [100005-MOB-0076](100005-MOB-0076-poco-status.md) and 100005-APP-0198.
+Please review the phone integration of two read-only status regions
+outside the normal safe rectangle. The owner asks for local time, link,
+CPU and battery around the camera. Leave the compositor's indicators
+uncovered, including Effector. Preserve the normal desktop on other
+screens. MOB is taking the board geometry and the board input to Wm.safe
+as discussed in the APP message of 2026-12-16 18:58 UTC. Please review
+the integration and own the general wm behaviour.

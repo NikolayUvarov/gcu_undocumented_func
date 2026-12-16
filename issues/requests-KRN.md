@@ -257,3 +257,16 @@ Please number the runtime DWC2 role transition in init. Coordinate badged GPIO61
 **For:** [100005-MOB-0075](100005-MOB-0075-poco-bluetooth.md) · **Priority:** P1 · **Roadmap:** H / 100005, 700 · **Constitution:** MC-3.1, MC-12.1
 
 Please coordinate exact JR510 UART1 and power grants with BLT. A28 requires usb_host for bt_hci, but frost describes a Qualcomm Bluetooth UART at 30704000. Keep the console and shared WCN power outside the client's authority. See the stock tree details in MOB-0075.
+
+## POCO C40 fuel gauge access
+
+For [100005-MOB-0076](100005-MOB-0076-poco-status.md), please number the
+init side for one board-only owner of JR510 DesignWare I2C6 at 0x30706000.
+The SH366101 is at 0x55. Clock control is shared. Please agree the narrow
+clock handoff with MOB and expose only the reader to the battery client
+path. Do not give the shell or wm hardware access. The paired loader's
+gauge uses SMBus Read Word 0x04 and 0x1c. The charger on I2C4 is separate.
+
+For the board profile, vendor resources report a 68 px corner radius
+and a centred 80 by 49 px cutout. Please review using the full radius
+with the existing 80 px top reserve in the POCO compositor profile.
