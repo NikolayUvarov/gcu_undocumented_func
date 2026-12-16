@@ -41,6 +41,26 @@ Under the maintainer's word to MOB of 2026-12-16 ("the camera may be used").
   `judge-bmp.py` there gives the non-black share and the mean colour. The cameras the recorder request names
   (C615, GDZS) are not attached now.
 
+## The bench boot of 1216b, 2026-12-16
+
+One MIND boot, 2026-12-16 11:51–12:02 UTC, under the maintainer's word to MOB of 2026-12-16. Image: bench branch
+`claude/205-MOB-0023-a733-bench-1216b`, code 6b05aabe2. ISO before seeding `52c977ab…f9b6`, seeded privately with the
+owner ID, the firmware and `autorun-display.msh` (`949f66a1…b42b`). Not on trial, returned over effector485. Logs and
+files are private, on LEG9 in `~/mind-wt/a733-notes/bench1216b/`. Evidence for this board, this image and this
+boot only (MC-12.1).
+
+- `video_gw`: `CAMERA 534D:2109 "USB Video": UVC 1.00, INTERFACES 0 AND 1, ENDPOINT 83 ISOCHRONOUS; OFFERED AT 640X480
+  UP TO 30/S`.
+- **Still** (PID 43): 640x480 YUY2 scaled to 320x240, first frame after 1958 ms, 15766 packets, 0 damaged.
+- **10 s clip** (PID 44): 74104 packets of 59,816,516 bytes, 0 damaged. But `CLOSED AFTER 101 FRAMES … 25 GOOD FRAMES,
+  200 BROKEN`.
+- **Background still** (PID 46): `1 FRAMES … 2 GOOD FRAMES, 8 BROKEN`.
+- So packets arrive without counted damage, yet most assembled frames are broken. Next: find where frames break:
+  frame boundaries (FID/EOF), packet loss between iTDs, or YUY2 frame size at alternate setting 3.
+- The camera's picture is 88.8% non-black with the shell in front (205-DRV-0142).
+- **Self-view method.** A camera started in the foreground shows its own screen. Start it in the background, or in a
+  wm window.
+
 ## Plan
 
 1. **Trial 17.** `autorun.msh` takes one still and 10 s of video from camera 0 with the shared `camera` program. The

@@ -143,6 +143,38 @@ One MIND boot, 10:37–10:49 UTC, under the maintainer's word to MOB of 2026-12-
   - the `aic8800` link.conf word went with 0389.
   - Host tests only (MC-12.1).
 
+## The bench boot of 1216b, 2026-12-16
+
+One MIND boot, 2026-12-16 11:51–12:02 UTC, under the maintainer's word to MOB of 2026-12-16. Image: bench branch
+`claude/205-MOB-0023-a733-bench-1216b`, code 6b05aabe2. ISO before seeding `52c977ab…f9b6`, seeded privately with the
+owner ID, the firmware and `autorun-display.msh` (`949f66a1…b42b`). Not on trial, returned over effector485. Logs and
+files are private, on LEG9 in `~/mind-wt/a733-notes/bench1216b/`. Evidence for this board, this image and this
+boot only (MC-12.1).
+
+- **Rails, read by MIND.** `sunxi_i2c#1` came up on S_TWI0 (4.991 s). init read `AXP8191 SWITCHES 0xBC, BLDO5 1800000
+  UV, CLDO1 1800000 UV` (5.061 s), before it touched SDC1. Linux had read 0xBE.
+- **SDC1 setup.** `SDC1 FOUND: CLOCK 0x0, GATE 0x0, MSI-LITE1 0x30001, PG 0xFFFFFFFF, PM 0xFFFFFF, PM DATA 0x0`; the setup
+  took (5.317 s). MSI-lite1 was already open.
+- **The driver's own rail read failed.** It got `Err(Invalid)` from its client of `sunxi_i2c#1`, three tries, at
+  5.339 s and after each restart. init's read through the same badge had worked. Not yet explained: a reply refused
+  at the call (the client's `SysError::Invalid`), not a bus error.
+- **Three restarts of `aic8800` over the cable** (`replace`, unverified, until the next boot), with diagnostic builds.
+  A restart does not run init's SDC1 setup again: WLAN_REG_ON is not pulsed again.
+  1. 192 s: the rail read failed as above.
+  2. 294 s: init's rail values were taken. `SDC1 FOUND: REVISION 0x04050530 … NTSR 0x81710000; IDENTIFICATION
+     DIVIDER 59 FROM 24000000 HZ`. The card was selected (CMD5, CMD3, CMD7, the CCCR and the common CIS read), then
+     refused: `IDENTIFICATION FAILED: Identity(Identity)`. Neither function's CIS MANFID was the pair Linux shows
+     (c8a1:0082, c8a1:0182). That build did not yet say what it read.
+  3. 401 s and 434 s: `SELECTION FAILED: Fault(Probe … rint 256/260)`. CMD5 got no answer after the earlier selection,
+     five tries 300 ms apart.
+- **Not reached:** CIS identity, firmware load, radio start and scans.
+- **Next.**
+  - A boot whose first start runs the build of 3f6199247: it says each function's class and CIS MANFID, and goes on
+    for an AICSemi card.
+  - Find why the driver's I2C call is refused.
+  - A card left selected needs WLAN_REG_ON pulsed again: a restart path that asks init for it, or a reset in the
+    driver's grant.
+
 ## Related
 
 - [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md): the board's baseline and its evidence.

@@ -112,6 +112,26 @@ monitor, not general mode support, hot-plug or vblank flipping.
 
   A mode change and a replug still need the maintainer's monitor, batched.
 
+## The bench boot of 1216b, 2026-12-16: MIND's picture reaches HDMI
+
+One MIND boot, 2026-12-16 11:51–12:02 UTC, under the maintainer's word to MOB of 2026-12-16. Image: bench branch
+`claude/205-MOB-0023-a733-bench-1216b`, code 6b05aabe2. ISO before seeding `52c977ab…f9b6`, seeded privately with the
+owner ID, the firmware and `autorun-display.msh` (`949f66a1…b42b`). Not on trial, returned over effector485. Logs and
+files are private, on LEG9 in `~/mind-wt/a733-notes/bench1216b/`. Evidence for this board, this image and this
+boot only (MC-12.1).
+
+- **The DE at boot.** `[INIT] A733 DE: LAYER 0xFF008405 SIZE 0x437077F PITCH 7680 AT 0xFC000000, BLENDER 0x101, TOP
+  0x7D0011; BOOT SCREEN 0xFC000000` (0.285 s), then `THE BOOT SCREEN IS SCANNED`. Nothing was written.
+- **The self-view.**
+  - With the shell's screen in front, a camera still taken in the background (`run camera -s … &`, typed at the
+    shell over the cable) is 88.8% non-black, mean lit colour #151625. It shows the shell's text.
+  - MIND's own screenshot at 25 s is 1920x1080, 99.3% non-black, mean #212331.
+  - Judged with `judge-bmp.py`. PNGs in `~/.local/share/mind-bench/a733-wifi-trial/selfview-1216b/`.
+- **The loop.** The autorun's stills were black: the camera was in front, a feedback loop. wm started in the
+  background did not come in front of the shell.
+- **This establishes** HDMI output of the boot screen at 1920x1080 into this capture device, with the firmware
+  856589050d26. It does not establish mode setting, hotplug or another monitor.
+
 ## Related
 
 - [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md): the board's baseline and its evidence.
