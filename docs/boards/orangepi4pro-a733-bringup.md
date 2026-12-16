@@ -228,6 +228,8 @@ The SD boot script still selected Ubuntu except for the one-shot.
   - package with `--time-server` so that timed can set the clock;
   - keep the effector485 cable (COM17) as the return path. The Effector server has no reboot operation for this agent.
 - No thermal protection beyond logging was exercised: no trip was reached. The passive-trip load limit waits for KRN.
+- **No RTC backup cell.** The maintainer's word to MOB, 2026-12-16, about 07:00 UTC, was «Батарейки нет». A cold power-off loses the HYM8563's time, so MIND needs timed's NTP servers after a cold start.
+- The shared window at 10:37 UTC repeated the readings. A `--trial` image keeps the Live agent from connecting (`TRIAL IDENTITY REFUSED: NO KEPT AGENT ID`). init then restarted the board into Ubuntu 10.5 min after READY, by itself.
 
 ### Linux peripheral reference after trial 14
 

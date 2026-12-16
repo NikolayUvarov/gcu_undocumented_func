@@ -1,6 +1,6 @@
 # 205-DRV-0153 — The A733's thermal sensors in `sunxi_ths`: calibration, the tree's trips, and a restart at a critical trip
 
-**Type:** driver (`sunxi_ths`), with init's part asked of KRN · **Owner:** `DRV` (the A733's Claude session) · **Priority:** P1 · **Status:** in progress (2026-12-16: trial 17 read five calibrated sensors on the board; KRN review of init's part and a passive-trip limit pending) · **Blocked by:** KRN's review of init's part (the binding on 100004-KRN-0371's table, the restart-only lifecycle client, the CPU clock line) · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** H / 205 · **Constitution:** MC-3.1, MC-5.1, MC-6.4, MC-12.1, MC-12.3
+**Type:** driver (`sunxi_ths`), with init's part asked of KRN · **Owner:** `DRV` (the A733's Claude session) · **Priority:** P1 · **Status:** in progress (2026-12-16: trial 17 and the shared window read five calibrated sensors on the board; KRN review of init's part and a passive-trip limit pending) · **Blocked by:** KRN's review of init's part (the binding on 100004-KRN-0371's table, the restart-only lifecycle client, the CPU clock line) · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** H / 205 · **Constitution:** MC-3.1, MC-5.1, MC-6.4, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -82,6 +82,18 @@ Both were one-shot Live boots from the cardless NVMe boot, firmware uImage `8565
 - Logs, private to LEG9: `~/.local/share/mind-bench/a733-trial17/` (ring logs `efeaa59eced4…` and `2832a36e19ea…`, the cable log, the Ubuntu readings).
 
 Evidence for this board and these builds only (MC-12.1). The readings are the controller's, not a thermometer's.
+
+**Shared window, 2026-12-16 10:37–10:49 UTC.** This boot ran under the maintainer's word to MOB of 2026-12-16 (about 07:00 UTC): «Батарейки нет. Камеру использовать можно, устройство твоё, работай с ним полностью».
+- The image was `claude/205-MOB-0023-a733-window-1216` at d21bbb077 (this branch's driver, 205-DRV-0141's Wi-Fi, 178-KRN-0341's NPU identity), packaged with `--trial`. ISO sha 75db660d… before seeding and 65850377… after.
+- `sunxi_ths` again wrote 0x07ee07ef 0x07f907f3 0x000007eb. It read 37.4/36.8/36.4/37.9/36.7 °C at 6 s and 32.1/31.3/31.2/33.6/31.1 °C at 546 s (big, DDR, NPU, little, GPU). No stale sensor and no trip.
+- The CPU clocks were the same as before: 1014/1014/780 MHz.
+- **The board has no RTC backup cell** (the maintainer's word above). A cold power-off loses the HYM8563's time, so after a cold start MIND depends on timed and its NTP servers. Before each boot from Ubuntu, the RTC is written from chrony's clock.
+  - In this boot the RTC seeded the clock at 14.7 s.
+  - timed set it at 16.2 s: 4 of 4 servers agreed, offset +489 ms.
+- `--trial` and the Live agent do not fit together. The agent refused to run on a trial boot (`TRIAL IDENTITY REFUSED: NO KEPT AGENT ID`) and restarted every 31 s, so no heartbeat reached the server.
+  - init restarted the board about 10.5 min after READY, as its 600 s rule says. Ubuntu was back at 10:49:15 without any reboot command.
+  - The logs came over the effector485 cable.
+- Ubuntu after the return read 40–48 °C with the same calibration words. The original MIND image was restored and read back.
 
 ## Related
 
