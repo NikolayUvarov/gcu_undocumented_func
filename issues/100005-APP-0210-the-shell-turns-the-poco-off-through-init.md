@@ -1,6 +1,6 @@
 # 100005-APP-0210 — The shell turns the POCO C40 off through init, the PMIC prepared first
 
-**Type:** tools (`shell/`) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** open (2026-12-16) · **Blocked by:** KRN: init 1.17's `phone-off`, from MOB's bench (`requests-KRN.md`, "POCO power off"); DRV: the prepare-only `pmic.wit` 1.2 client · **Asked by:** MOB, for the maintainer's report ([100005-MOB-0072](100005-MOB-0072-poco-power-off.md); `requests-APP.md`, "POCO power off", 2026-12-16) · **Roadmap:** 100005 · **Constitution:** MC-2.4, MC-3.1, MC-3.8, MC-12.3, MC-12.4
+**Type:** tools (`shell/`) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** open (2026-12-16) · **Blocked by:** [100005-KRN-0401](100005-KRN-0401-init-turns-the-poco-off-through-its-pmics-prepare-step.md) (init 1.17's `phone-off`, MOB makes it for KRN); DRV: the prepare-only `pmic.wit` 1.2 client · **Asked by:** MOB, for the maintainer's report ([100005-MOB-0072](100005-MOB-0072-poco-power-off.md); `requests-APP.md`, "POCO power off", 2026-12-16) · **Roadmap:** 100005 · **Constitution:** MC-2.4, MC-3.1, MC-3.8, MC-12.3, MC-12.4
 
 ## Problem
 
