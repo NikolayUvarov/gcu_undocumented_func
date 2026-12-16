@@ -339,7 +339,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             end = start + max(0, min(len(data) - start - 1, int(fault.value or (len(data) - start) // 2)))
             self.close_connection = True
         for at in range(start, end, 65536):
+            if at > start and fault and fault.kind == "slow_download":
+                time.sleep(float(fault.value))  # a slow link: each 64 KiB piece after the first waits (801-EFF-0039)
             self.wfile.write(data[at:min(at + 65536, end)])
+            self.wfile.flush()
         self.wfile.flush()
 
     def _post(self):
@@ -605,11 +608,13 @@ class EffectorFixture:
             self.down_until = time.monotonic() + seconds
 
     def inject(self, route, kind, value=None):
-        kinds = {"delay", "drop", "redirect", "ack_500", "unknown_fields", "cut_stream", "cut_download"}
+        kinds = {"delay", "drop", "redirect", "ack_500", "unknown_fields", "cut_stream", "cut_download", "slow_download"}
         if kind not in kinds or not route.startswith("/api/"):
             raise ValueError("unknown fault")
         if kind == "delay" and not 0 <= float(value) <= 5:
             raise ValueError("fixture delay limit")
+        if kind == "slow_download" and not 0 < float(value) <= 2:
+            raise ValueError("fixture slow download limit")
         with self.lock:
             if len(self.faults) >= 16 and route not in self.faults:
                 raise ValueError("fixture fault route limit")

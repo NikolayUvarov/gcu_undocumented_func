@@ -19933,12 +19933,12 @@ def effector_suite(args, disk):
         # Restarted: the journal read back, every answer already acknowledged; a redelivered command gets its saved
         # answer again, not a new one.
         require(vm.command("svc restart effector"), "effector")
-        # 23 answers: the native reboot's denial counts too (750-EFF-0044).
-        until("(23 SAVED RESULTS, 0 TO ACKNOWLEDGE)", 60)
+        # 24 answers: the native reboot's denial (750-EFF-0044) and the slow delivery (801-EFF-0039) count too.
+        until("(24 SAVED RESULTS, 0 TO ACKNOWLEDGE)", 60)
         server.redeliver(restart_id)
         out = until(f"EFFECTOR: REPEATED {restart_id}: THE SAVED ANSWER AGAIN", 60)
         # Not run again after the restart; the first run's line may have left the log's ring by now.
-        assert f"EFFECTOR: FAILED {restart_id}" not in out.rpartition("(23 SAVED RESULTS, 0 TO ACKNOWLEDGE)")[2], out[-3000:]
+        assert f"EFFECTOR: FAILED {restart_id}" not in out.rpartition("(24 SAVED RESULTS, 0 TO ACKNOWLEDGE)")[2], out[-3000:]
         until(f"EFFECTOR: ACK {restart_id} failed ACCEPTED", 30)
         print("PASS: restarted by svc, the agent reads its journal back (22 saved results, none to acknowledge again) and "
               "answers a redelivered command with the saved answer, journaled once", flush=True)
@@ -20733,6 +20733,26 @@ def effector_actions_check(vm, server, agent, until, beats):
     # The answer names the file as the gateway read it back under its name (750-EFF-0021).
     receipt = server.operation("deliver-1")["result"]["stdout"]
     assert receipt == f"delivered data/inbox/d.txt {len(delivery)} {hashlib.sha256(delivery).hexdigest()}", receipt
+    # 801-EFF-0039: a slow delivery (eight 64 KiB pieces, 1.5 s apart) holds the session about 10 s; the heartbeat worker
+    # sends meanwhile, every heartbeat period, naming the command busy, and stops once the session is free.
+    slow = bytes((i * 13 + 7) % 256 for i in range(512 * 1024))
+    published = server.publish(slow, command_id="deliver-slow")
+    server.inject("/api/commands/file", "slow_download", 1.5)
+    first = len(beats)
+    server.queue(agent, "deliver_file", {"path": "data/inbox/slow.bin", "max_bytes": 1048576, "timeout_seconds": 120, **published}, command_id="deliver-slow")
+    out = until("EFFECTOR: ACK deliver-slow completed WITH ITS RESULT ACCEPTED", 120)
+    sent = re.search(r"EFFECTOR: deliver-slow: (\d+) HEARTBEATS SENT BY THE WORKER MEANWHILE", out)
+    assert sent and int(sent[1]) >= 4, out[-2500:]
+    window = beats[first:]
+    gaps = [b - a for a, b in zip(window, window[1:])]
+    assert len(window) >= 6 and max(gaps) < 4.0, (len(window), max(gaps, default=None))
+    held = [b for b in list(server.beats) if b.get("busy") and b.get("executing_commands", [{}])[0].get("command_id") == "deliver-slow"]
+    # The worker's carry no agent_time (it would be stale); the session's own, once the answer waits, do.
+    assert any("agent_time" not in b for b in held), held[-2:]
+    assert server.operation("deliver-slow")["result"]["stdout"] == f"delivered data/inbox/slow.bin {len(slow)} {hashlib.sha256(slow).hexdigest()}", server.operation("deliver-slow")
+    print(f"PASS: heartbeats during a long action (801-EFF-0039): a {len(slow) // 1024} KiB delivery held the session ~10 s, "
+          f"the heartbeat worker sent {sent[1]} meanwhile naming the command busy, heartbeats at most {max(gaps):.1f} s apart; "
+          "the file whole by its SHA-256", flush=True)
     server.publish(b"x", command_id="deliver-2")
     server.queue(agent, "deliver_file", {"path": "data/elsewhere.txt", "max_bytes": 10, "size": 1, "sha256": hashlib.sha256(b"x").hexdigest()}, command_id="deliver-2")
     until("EFFECTOR: ACK deliver-2 failed ACCEPTED")

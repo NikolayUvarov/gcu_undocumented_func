@@ -1,6 +1,6 @@
 # 801-EFF-0039 — Keep the heartbeat independently scheduled during transfers
 
-Type: feature · Owner: EFF · Priority: P1 · Status: blocked, design recorded (2026-12-08) · Blocked by: KRN service-worker capacity and NET TLS scheduling requests below · Roadmap: V / 801 S5 and S7; 750 independently scheduled heartbeat · Constitution: MC-11.5, MC-12.1, MC-12.3
+Type: feature · Owner: EFF · Priority: P1 · Status: in progress (2026-12-16) · Blocked by: — (801-KRN-0333 and 801-NET-0110, its blockers, are done) · Roadmap: V / 801 S5 and S7; 750 independently scheduled heartbeat · Constitution: MC-11.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -34,3 +34,24 @@ The current session performs download, gateway writes and TLS reconnects synchro
 - 801-EFF-0037 (resumption); 801-EFF-0038 (trial journal hold)
 - [801-EFF-0036](801-EFF-0036-the-last-heartbeat-however-a-request-hangs.md)
 - `effector/src/workers.rs`, `effector/src/main.rs`, `tls/src/main.rs`, `kernel/src/scheduler.rs`
+
+## Progress — 2026-12-16, the heartbeat worker
+
+Taken again by the standing owner's session for MOB's POCO reports, which asked on 12-15 and 12-16 (`issues/requests-EFF.md`, "POCO C40 update heartbeat while receiving and staging"). Both blockers are done: 801-KRN-0333 (two workers on one CPU) and 801-NET-0110 (the client handshake stepped).
+
+- **The worker** (`effector/src/beat.rs`, `workers.rs` `BEAT`) is a copy of the agent holding only copies of the session's flow, `tls` and `parse` clients, plus a page it shares with the session. It has no journal, gateway, update or file client.
+  - It opens its own TLS session, pinned as the session's is, and sends the session's heartbeat body every `HEARTBEAT_MS`.
+  - **When it sends:** only while the session is held in an action (`act`), and only while its progress is fresh. Progress is bytes moved on the session's TLS session; with none for 60 s the session counts as held and the worker sends nothing, so a hung session is not shown alive.
+- **The body.** The session writes it before the action: the same fields, with `busy` naming the command in hand, and no `agent_time`, which would be stale.
+- **Stopping.**
+  - **On `init`'s stop notice,** the session sets the page's stop word. It waits up to 1 s for a request of the worker's that is on the way, then sends its `shutting_down`. The worker sends nothing after the stop word and ends.
+  - **Before a restart it knows of** (`last_heartbeat`), the session quiets the worker in the same way.
+  - **The remaining bound:** a worker's request still on the way after 1 s is said in the log. It is not stopped.
+- **Unchanged:** one operation at a time, redelivery, the journal, the saved answers and the session's own schedule. The worker's heartbeats are real heartbeats from the machine; no busy operation is counted as one, and the server's timeout is not touched.
+- **Tests:**
+  - **Host:** the settings' encoding (`tests/effector_beat_host.rs`).
+  - **QEMU:** the `effector` suite's slow delivery, eight 64 KiB pieces 1.5 s apart, about 10 s. Heartbeats must come at most 4 s apart and name the command busy, and the file must arrive whole.
+- **Left:**
+  - the startup lookup before the first heartbeat (MOB's frost case, 12-16), to be measured in both clients;
+  - the one-CPU run and a stop during a transfer, in QEMU;
+  - the POCO itself (MOB).
