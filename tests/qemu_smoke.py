@@ -5733,7 +5733,7 @@ def tally_two_machines_check(args):
             # The copy as the first machine's image holds it, once its bytes are those tally wrote.
             copied = temp / "tally-m.car"
             for _ in range(30):
-                subprocess.run(["mcopy", "-o", "-i", a_part, "::data/tally-m.car", str(copied)], env=MTOOLS_ENV, capture_output=True)
+                subprocess.run(["mcopy", "-n", "-o", "-i", a_part, "::data/tally-m.car", str(copied)], env=MTOOLS_ENV, capture_output=True)
                 if copied.exists() and hashlib.sha256(copied.read_bytes()).hexdigest() == moved[2]:
                     break
                 time.sleep(1)
@@ -5839,7 +5839,7 @@ def agent_two_machines_check(args):
             # The copy as the first machine's image holds it, once its bytes are those the agent wrote.
             copied = temp / f"{sid}.car"
             for _ in range(30):
-                subprocess.run(["mcopy", "-o", "-i", a_part, f"::data/{sid}.car", str(copied)], env=MTOOLS_ENV, capture_output=True)
+                subprocess.run(["mcopy", "-n", "-o", "-i", a_part, f"::data/{sid}.car", str(copied)], env=MTOOLS_ENV, capture_output=True)
                 if copied.exists() and hashlib.sha256(copied.read_bytes()).hexdigest() == moved[4]:
                     break
                 time.sleep(1)
@@ -21491,7 +21491,7 @@ def seed_check(args):
 
         def held():
             out = Path(temp) / "RANDOM.out"
-            subprocess.run(["mcopy", "-o", "-i", part, "::MIND/RANDOM", str(out)], env=MTOOLS_ENV, check=True, capture_output=True)
+            subprocess.run(["mcopy", "-n", "-o", "-i", part, "::MIND/RANDOM", str(out)], env=MTOOLS_ENV, check=True, capture_output=True)
             return out.read_bytes()
 
         def boot(renewed, first=False):
