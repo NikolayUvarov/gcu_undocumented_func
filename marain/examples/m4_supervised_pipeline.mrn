@@ -1,0 +1,39 @@
+// Marain M4 supervised actor pipeline example: compiles to M3 WebAssembly (`mind.wasm.component` v1.0)
+// and executes non-reentrant actor message handlers under M4 bounded mailboxes, session protocols, and supervision.
+// Host-bench simulation checks M0-M4 models within stated bounds only and attests no MIND Core OS guarantee (MC-12.2, MC-12.3, RFC 001 §15).
+
+module marain.m4.supervised_pipeline
+
+enum LogError {
+    Denied,
+    Revoked,
+    QuotaExceeded,
+    TooLarge,
+    Unavailable,
+}
+
+enum WorkerError {
+    Log(LogError),
+    BadBatch,
+}
+
+effect Log {
+    fn write(msg: String) -> Result<Unit, LogError>
+}
+
+fn handle_batch(batch_tag: String, items: U64) -> {Log} Result<U64, WorkerError> {
+    if items == 0 {
+        return Err(WorkerError.BadBatch)
+    }
+    let line = string_concat("processed:", batch_tag)
+    match perform Log.write(line) {
+        Err(e) => Err(WorkerError.Log(e)),
+        Ok(()) => Ok(items * 10),
+    }
+}
+
+rec {
+    fn runaway_worker(n: U64) -> {} U64 {
+        runaway_worker(wrapping_add_u64(n, 1))
+    }
+}

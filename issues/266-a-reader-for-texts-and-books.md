@@ -1,0 +1,87 @@
+# 266 — A reader for texts and books: plain text, FB2, EPUB, PDF, DOC and DOCX
+
+**Type:** main task, tools · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (planned, 2026-12-13) · **Blocked by:** — for the text view (stages 1–4); scalable fonts and text shaping (shared with [256](256-graphical-web-browser-current-standards-only.md) and [258](258-wysiwyg-document-editor.md)) for the page view (stage 5) and PDF (stage 6) · **Roadmap:** track G (user services) · **Constitution:** MC-3.1, MC-5.1, MC-11.3, MC-11.4, MC-11.5, MC-11.11, MC-12.1, MC-12.3
+
+**Recorded by:** the tools track, 2026-12-13, at the maintainer's request: a text reader, and a reader of books in FB2, EPUB, PDF, DOC and DOCX.
+
+## Problem
+
+MIND Core can show a file, but it cannot read a book.
+- `view` (`docs/tools/README.md` section 4.3) is a viewer: text with wrap and search, and hex. Large files are read by offset.
+  - It has no pages, no remembered place and no bookmarks.
+  - It reads only UTF-8: a Russian text in Windows-1251 or KOI8-R shows as mojibake.
+- No program reads a book's format.
+  - The WYSIWYG editor [258](258-wysiwyg-document-editor.md) plans DOCX import after ODT, and PDF only as export. It is an editor, it is P3, and it waits for scalable fonts.
+- What exists to build on, in `libmind`:
+  - `zip` and `inflate`, for EPUB and DOCX;
+  - `html`, a safe reducer of HTML to text, for EPUB's XHTML;
+  - `png` and `jpegdec`, for a book's pictures;
+  - `tui`, for a screen in the console and in a `wm` window.
+
+## Plan
+
+**One program, `read`.**
+- It is started as `read <file>`, from `fm` (Enter on a book) and from `wm`'s menu.
+- It runs in the console or in a `wm` window.
+- It gets the book's file through its VFS scope alone, read-only (MC-3.1), and writes only to its own `data/apps/read/`.
+
+**The formats are adapters, each its own parser** (MC-11.3, MC-11.11).
+- **What an adapter gets:** the bytes of one file and a memory quota (MC-11.4). It returns a typed document: text runs with their style, headings, paragraphs, lists, tables as text, notes, pictures by reference and the table of contents.
+- **What an adapter never gets:** a file system, the network or a device.
+- **Malformed input** is refused with a reason, or shown with what was lost named (MC-11.5), never as silence or a crash.
+- **One model for all formats:** a book's place is the same in every format: its chapter and its character offset.
+
+**In order:**
+1. **Plain text.**
+   - **The reader's screen:** pages that fit the screen, the place kept per book and restored at the next open, bookmarks, search, go to a percent.
+   - **Encodings:** UTF-8, UTF-16 with a BOM, Windows-1251, KOI8-R and CP866, guessed from the bytes and chosen by hand.
+   - **Hyphenation** for Russian and English. `view`'s text mode stays as it is.
+2. **FB2** (FictionBook 2, XML, also `.fb2.zip`):
+   - the description (title, author, annotation), sections and titles, emphasis, epigraphs and poems;
+   - notes as links, and the binary pictures (PNG and JPEG) shown in `wm`.
+
+   A bounded XML reader is a new `libmind` module, host-tested on malformed input.
+3. **EPUB** 2 and 3 (ZIP with XHTML):
+   - the container and the package (`content.opf`), the spine, the table of contents (NCX or the EPUB 3 navigation document);
+   - XHTML through a structural reducer of `html`'s kind, with CSS only for emphasis and alignment, and pictures;
+   - no scripts and no remote resources (MC-11.5).
+
+   A book with Adobe or other DRM is refused by name.
+4. **DOCX** (Office Open XML) and **DOC** (Word 97–2003, the OLE2 compound file):
+   - DOCX: `word/document.xml` through `zip`, with its paragraphs, styles as emphasis and headings, tables, footnotes and pictures;
+   - DOC: the compound file's directory, the text from the piece table, paragraph and character runs, and pictures where the file holds them;
+   - fields, macros and embedded objects are listed, never run.
+
+   DOCX's model is shared with 258's import, whichever comes first.
+5. **The page view in `wm`:** proportional fonts, justified lines, a book's own fonts where present, two pages on a wide screen, pictures in their place. It needs scalable fonts and shaping, the stage shared with 256 and 258.
+6. **PDF:**
+   - the cross-reference table and streams, `Flate` decoding, the page tree, content streams drawn as text and paths;
+   - embedded TrueType, CFF and Type 1 fonts, and pictures (JPEG; Flate-compressed images);
+   - a text layer for search;
+   - encrypted files refused by name unless they open with an empty password.
+
+   PDF is a page format: it is shown as pages, zoomed and moved, with a reflowed text view where its text allows. JavaScript, forms that act and embedded files are never run.
+
+**Budgets.**
+- The reader's memory is its own quota (MC-5.1). A book larger than it is opened chapter by chapter, never failing silently.
+- An adapter's time on one file is bounded and reported.
+
+## Acceptance criteria
+
+- **Host tests for each adapter** on a stated corpus, with what was kept and what was named as lost:
+  - texts in the five encodings;
+  - FB2 and EPUB books in the public domain (for example from Project Gutenberg and Wikisource), with their sources and licences recorded in THIRD_PARTY.md;
+  - DOCX and DOC files from LibreOffice's test documents;
+  - PDFs of their own making plus a stated public set.
+- **Fuzzing:** each adapter on mutated inputs with no crash and no overrun of its quota.
+- **A QEMU suite `read`:**
+  - a text in Windows-1251 opened and read on;
+  - the place kept across a restart;
+  - an FB2 and an EPUB with their tables of contents;
+  - a DOCX's table;
+  - a PDF page compared with its expected picture, once stage 6 is done.
+- **Docs:** a section in `docs/tools/README.md` and `README_RU.md`, and `read --help`.
+
+## Related
+
+[256](256-graphical-web-browser-current-standards-only.md) and [258](258-wysiwyg-document-editor.md) (scalable fonts and shaping), [257](257-full-text-editor.md) (the text editor), [255](255-text-web-browser.md) (`www`, `html`'s reducer), `view` (`docs/tools/README.md` section 4.3).

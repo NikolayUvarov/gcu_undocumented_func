@@ -1,0 +1,66 @@
+# 260-AGT-0008 — Target-verified checkpoint effect reconciliation, random 8-char session IDs, `create_fresh` conflict refusal and TUI post-reply `Esc` race fix — done
+
+**Type:** tools (`agent/`, `tests/`, `docs/agents/`, `docs/profile/agents.md`) · **Owner:** `AGT` · **Priority:** P1 · **Status:** done (2026-12-13) · **Blocked by:** — · **Main task:** [260](../issues/260-ai-agents-on-the-platform.md), [313](313-persistent-actors.done) · **Roadmap:** track G (user services), track B ("checkpoint/rebind"); Article 8 · **Constitution:** MC-6.10, MC-6.12, Appendix B.4, MC-12.1
+
+## Problem
+
+1. **TUI post-reply `Esc` quit race (`KRN` Round 238 report, for [000-KRN-0364](000-KRN-0364-the-communication-clients-in-the-gate.done)):**
+   - In `tests/qemu_smoke.py` (`agent_check`, steps 3 and 4), the test waited only for the streamed assistant delta text (`"Declined; hello.txt left unchanged."` and `"Updated hello.txt after retry."`) and immediately sent `Esc` (`quit_tui_to_shell()`) without waiting for `message_stop` and the post-turn checkpoint commit (`"Done (...) — session <id> saved"`).
+   - Under `aarch64` TCG load, `Esc` arrived while `TlsLlmInvoker::invoke` was still draining the trailing SSE `message_stop` / EOF chunk, causing `TlsLink::check_cancelled` or `TuiObserver::on_stream_event` to swallow `Esc` as a turn cancellation (`"Turn cancelled."`) rather than leaving `agent` at the idle prompt or quitting cleanly.
+2. **Checkpoint review against `313` (`STO` review of [260-AGT-0005](260-AGT-0005-effect-journal-and-checkpoint-sessions.done)):**
+   - **Target-verified reconciliation and manifest/state agreement (`MC-6.10`, Appendix B.4):** `restore_and_claim` unconditionally settled every `Outcome::Pending` entry in the format-4 `mind::checkpoint` manifest as `Outcome::Failed` while recording `EffectStatus::Unknown` (`"outcome unknown"`) in `Session`. For scoped project file/directory mutations (`write_file`, `edit_file`, `make_dir`), `agent` can inspect the target inside `Dir::scope` against pre-call and intended SHA-256 digests and deterministically settle `Outcome::Done` or `Outcome::Failed`; for external mutations (`run_command`, `mutating` MCP calls) or unexpected third-party file contents where the outcome genuinely cannot be determined automatically, the format-4 manifest entry must remain `Outcome::Pending` until an operator explicitly settles it (`--settle`).
+   - **`CheckpointPersistence::create_fresh` conflict check (`MC-6.12`):** `create_fresh` adopted `m.epoch` when `checkpoint::restore` returned `Restored::Found(m)` instead of refusing to overwrite/fence an already-existing session checkpoint.
+   - **Cross-store session ID collisions (`313` two-machine move):** `next_session_id` assigned sequential per-store counters (`s0001`, `s0002`, ...), so two machines that each created a first session both named it `s0001` and collided on `CAR` import (`CarOutcome::Conflict`).
+
+## Plan
+
+1. **Post-`MessageStop` `Esc` handling and `agent_check` idle synchronization:**
+   - Track `STREAM_STOP_SEEN` in `agent/src/main.rs` once `StreamEvent::MessageStop` arrives: stop draining `mind::input::read_key()` inside `TlsLink::check_cancelled` and `TuiObserver::on_stream_event` after `MessageStop` so any post-reply `Esc` stays in the input queue for the idle TUI loop, and return `Ok(turn)` whenever `llm::stream_turn` completed a valid `TurnResponse`.
+   - In `tests/qemu_smoke.py` (`agent_check`, steps 3 and 4), wait for `"Done ("` and `"session <id> saved"` on the TUI divider before calling `quit_tui_to_shell()`.
+2. **Target-verified file/directory reconciliation and `Outcome::Pending` manifest retention (`MC-6.10`, Appendix B.4):**
+   - Record `PendingTargetCheck` (`File { pre_sha256, intended_sha256 }`, `Directory { existed_before }`, or `External`) in `EffectRecord` before committing `Outcome::Pending`, and persist `effect_id` in `Session` inside `begin_effect` before `commit_state` so `Session.effect_journal` and `Manifest.pending()` carry identical effect IDs.
+   - On `--resume` (`restore_and_claim` and `SLOT_OWN` fallback), verify `Pending` file/directory targets in `Dir::scope`:
+     - target matches `intended_sha256` (or created directory exists) -> settle `Outcome::Done` (`is_error: false`);
+     - target matches `pre_sha256` (or new file/directory is still `NotFound`) -> settle `Outcome::Failed` (`is_error: true`);
+     - target has a third unexpected digest, VFS is degraded, or the tool was `External` (`run_command`, `mutating` MCP) -> keep `Outcome::Pending` in the format-4 manifest and attach `OUTCOME_UNKNOWN_TOOL_RESULT` in the transcript without re-execution.
+   - Add `agent [<dir>] [--line] --settle <session-id> <done|failed>` so an operator can explicitly settle remaining `Outcome::Pending` manifest entries after inspecting external state.
+3. **`create_fresh` conflict refusal and random 8-char `s1000000`..`s9999999` session IDs (`MC-6.12`):**
+   - Make `CheckpointPersistence::create_fresh` return an `EXIT_FENCED` conflict error when `Restored::Found` is returned rather than adopting `m.epoch`.
+   - Generate automatic session IDs as `s` + 7 random decimal digits (`s1000000`..`s9999999`, 8 ASCII bytes fitting FAT16 8.3 `<sid>.car`, `checkpoint/agent.<sid>` <= 32 bytes, and `r"s\d+"` in `313-STO-0060`), retrying on collision.
+
+## Acceptance criteria
+
+- **Host tests (`tests/agent_host.rs`):**
+  - Interrupted `write_file`/`edit_file`/`make_dir` settles `Outcome::Done` when the VFS target matches `intended_sha256` and `Outcome::Failed` when unchanged from `pre_sha256`;
+  - Interrupted `run_command` / `mutating` MCP (or third-hash file) remains `Outcome::Pending` in the raw format-4 `Manifest` while pairing `tool_use` with `OUTCOME_UNKNOWN_TOOL_RESULT`, and `settle_pending_effects` (`--settle`) settles it cleanly;
+  - `CheckpointPersistence::create_fresh` on an existing session ID refuses with conflict without bumping epoch or fencing the active owner;
+  - Random `s\d{7}` session IDs (`len == 8`) move and import across two stores that both already hold active sessions without colliding.
+- **QEMU (`--suites ask,agent` on BOTH `x86_64` and `aarch64`):**
+  - `ask` and `agent` suites pass end-to-end on both `x86_64` and `aarch64` (`--arch aarch64`) with dynamic `s\d{7}` session IDs, `--settle` verification on the killed MCP session, and zero TUI `Esc` quit races.
+- **Builds & docs:** `./02_build.sh` (`x86_64`) and `ARCH=aarch64 ./02_build.sh` (`aarch64`), updated `docs/agents/README{,_RU}.md` and `docs/profile/agents.md`.
+
+## Resolution
+
+Implemented on `agy/260-AGT-0008-ckpt-reconcile-and-quit-fix` (2026-12-13):
+- **TUI post-`MessageStop` `Esc` race fix (`agent/src/main.rs`, `tests/qemu_smoke.py`):**
+  - Added `STREAM_STOP_SEEN`: once `StreamEvent::MessageStop` arrives, `TlsLink::check_cancelled` and `TuiObserver::on_stream_event` stop polling `mind::input::read_key()` so any post-reply `Esc` remains in the kernel input queue for the idle TUI loop, and `TlsLlmInvoker::invoke` returns `Ok(turn)` whenever `llm::stream_turn` has completed a valid `TurnResponse`.
+  - Updated `agent_check` (`tests/qemu_smoke.py`, steps 3 and 4) to wait for `"Done (end_turn,"` and `f"session {s1_id} saved"` before `quit_tui_to_shell()`.
+- **Target-verified checkpoint reconciliation and `--settle` (`agent/src/tools.rs`, `agent/src/session.rs`, `agent/src/ckpt.rs`, `agent/src/args.rs`):**
+  - Recorded `PendingTargetCheck` (`File { pre_sha256, intended_sha256 }`, `Directory { existed_before }`, `External`) in `EffectRecord` and assigned `effect_id` inside `SessionPersistence::begin_effect` before `commit_state` so `Session.effect_journal` and `Manifest.pending()` carry matching IDs.
+  - On `--resume`, `restore_and_claim` verifies `Pending` project file/directory targets inside `Dir::scope` (`Outcome::Done` when matching `intended_sha256`, `Outcome::Failed` when matching `pre_sha256`), while keeping external (`run_command`, `mutating` MCP) or third-hash effects `Outcome::Pending` in the format-4 manifest and pairing `tool_use` with `OUTCOME_UNKNOWN_TOOL_RESULT` (`MC-6.10`, Appendix B.4).
+  - Added `agent [<dir>] [--line] --settle <session-id> <done|failed>` (`ckpt::settle_pending_effects`) for explicit operator settlement of remaining `Outcome::Pending` manifest entries.
+- **`create_fresh` conflict refusal and random 8-char `s\d{7}` session IDs (`agent/src/ckpt.rs`, `agent/src/main.rs`):**
+  - `CheckpointPersistence::create_fresh` refuses `Restored::Found` with `EXIT_FENCED` citing `(MC-6.12)` instead of adopting `m.epoch`.
+  - `CheckpointPersistence::create_fresh_random` and `format_session_id_from_seed` generate store-independent `s1000000`..`s9999999` IDs (8 ASCII bytes, fitting FAT16 8.3 `<sid>.car`, `checkpoint/agent.<sid>` <= 32 bytes, and `313-STO-0060`'s `r"s\d+"`) seeded from `mind::random::u64()` with collision retry.
+- **Verification:**
+  - Host tests: `tests/llm_host.rs` (12/12), `tests/ask_host.rs` (5/5), `tests/agent_host.rs` (19/19) — all passed.
+  - Target builds: `./02_build.sh` (`x86_64`) and `ARCH=aarch64 ./02_build.sh` (`aarch64`) — both clean.
+  - QEMU: `tests/qemu_smoke.py --suites ask,agent` (`x86_64`) and `tests/qemu_smoke.py --arch aarch64 --suites ask,agent` (`aarch64` TCG) — both passed end-to-end.
+  - Updated [docs/agents/README.md](../docs/agents/README.md), [docs/agents/README_RU.md](../docs/agents/README_RU.md), and [docs/profile/agents.md](../docs/profile/agents.md).
+
+## Related
+
+- [260](../issues/260-ai-agents-on-the-platform.md) — AI agents on the platform
+- [260-AGT-0005](260-AGT-0005-effect-journal-and-checkpoint-sessions.done) — Pre/post tool-call effect journal and format-4 checkpoints
+- [313](313-persistent-actors.done) — Persistent actors: checkpoints of services with queues
+- [000-KRN-0364](000-KRN-0364-the-communication-clients-in-the-gate.done) — The communication clients and `agent` in the CI gate
