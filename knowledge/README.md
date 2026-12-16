@@ -24,6 +24,7 @@ What the project has learned: verified findings about the code, the hardware and
 | [07-sha-256-and-random-number-instructions.md](07-sha-256-and-random-number-instructions.md) | SHA-256 and random-number instructions on x86-64 and AArch64: how MIND Core detects them, which QEMU 8.2.2 models offer them, speed natively and under TCG, what was not observed on boards |
 | [08-qemu-under-tcg-as-a-storage-bench.md](08-qemu-under-tcg-as-a-storage-bench.md) | What the store's figures from QEMU under TCG mean, and a negative result: a check that read an ended program's log failed under load (round r243d) |
 | [13-checking-recordings-in-qemu.md](13-checking-recordings-in-qemu.md) | A recording's sound and pictures checked in QEMU: QEMU's audio back ends, ALSA's `file` plugin as a microphone that gives a test tone, what the host can measure of the tone, and what FFmpeg reads of `camera`'s files (205-APP-0196) |
+| [14-wm-frame-and-input-timing.md](14-wm-frame-and-input-timing.md) | Where `wm`'s time goes: a background frame's phases on the A733 and in QEMU, what made the scene and the expansion cheaper (and what did not), an input drawn between bands of the background, QEMU's late wakes (000-APP-0188, 205-APP-0193) |
 
 A new topic file takes the next number and gets a row here in the same commit.
 
