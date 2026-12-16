@@ -78,7 +78,13 @@ So up close the anemone falls apart into beads, while in the Linux prototype its
 
 - **Recorded** in [knowledge/17](../knowledge/17-an-anemones-arm-in-character-cells.md), with how the reference and the prototype draw an arm.
 - **Found, left as it is:** the port's arms are thinner than the reference's (`ARM_R` 0.03 against 0.043, on a mound 0.8 of its size) and lack its swelling before the tip. Following the reference's proportions is the maintainer's choice, on a screen.
-- **Not done yet:** QEMU's wm and reef suites at this commit; the look on the boards and the phone.
+- **QEMU on the i9, x86-64, at 9719b5106** (Effector, operation `20261216171549.136081031_000214`, TCG, 4 CPUs):
+  - the `wm` suite: 22 checks passed (rc 0, 1309 s);
+  - the `reef` suite, Showcase for 30 minutes at 1920 × 1080: passed (rc 0, 1920 s). The scene's memory stayed at 323 KiB, with at most 22 fish, 36083 steps and 97 Showcase phases, the anemone's among them. It drew 10.5 frames a second of 10 at 22 ms each on average, and a key reached wm's state line in 19 ms (median of 30), 38 ms at most.
+  - Not run: the 5 minutes of fish-eye queued after them. The suite's Showcase took its default 30 minutes, so the operation ran out of its hour before it.
+- **QEMU on the i9, aarch64, at 150acf9c2** (Effector, operation `20261216181656.574120201_000013`, TCG, 4 CPUs): the `reef` suite, Showcase for 5 minutes at 800 × 600, passed (rc 0, 414 s). The scene's memory stayed at 118 KiB, with at most 22 fish, 7225 steps and 19 Showcase phases. It drew 10.6 frames a second of 10 at 21 ms each on average, and a key reached wm's state line in 20 ms (median of 5), 25 ms at most.
+  - The `wm` suite was queued there too by mistake: it is x86's only (`scripts/ci_local.sh` runs it on x86 alone), since its checks read a 1280 × 800 desk. At aarch64's 800 × 600 its first check, more than 150 cells of the plain desk on a row, saw the 100 the row has, and the suite stopped (rc 1, 16 s). This says nothing about the change.
+- **Not done yet:** the look on the boards and the phone.
 
 ## Related
 

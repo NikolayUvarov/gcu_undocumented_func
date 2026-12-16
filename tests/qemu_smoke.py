@@ -23419,7 +23419,7 @@ AQUARIUM_KEYS = ("aquarium-lens = fisheye; aquarium-motion = aquarium; aquarium-
                  "aquarium-palette = bright; aquarium-fish-cap = auto; aquarium-beams = 100; aquarium-detail = normal; aquarium-steer = off")
 # The keys data/wm.conf's line ends with: the aquarium's, the desk's (177-APP-0094), wm at each boot (000-APP-0178), then
 # touch mode (100005-APP-0197) and the desk's shortcuts (100005-APP-0203).
-LAST_KEYS = f"{AQUARIUM_KEYS}; desk = auto; desktop = off; touch = auto; shortcuts = none"
+LAST_KEYS = f"{AQUARIUM_KEYS}; desk = auto; desktop = off; touch = auto; shortcuts = none; safe-area = on; safe-insets = auto"
 
 
 def wm_suite(vm):
@@ -23786,6 +23786,13 @@ def wm_suite(vm):
     out, screen, colour = desktop_alone("background = none")
     require(out, "[WM] BACKGROUND background = none;")
     assert all(screen[row].count(canon("░")) > 150 for row in (5, 25, 45)), screen[5]
+    # The safe area given by hand (100005-APP-0198): the top bar below the screen's top 64 px, the status line above its
+    # foot's 32 px, the margins the plain desk.
+    out, screen, colour = desktop_alone("background = none; safe-insets = 64 0 32 0 24")
+    require(out, "[WM] SAFE AREA 64 0 32 0 PX, CORNERS 24 PX")
+    require(out, "; safe-area = on; safe-insets = 64 0 32 0 24")
+    assert all(screen[row] == canon("░") * len(screen[row]) for row in (0, 1, 2, 3, -2, -1)), screen[:5] + screen[-3:]
+    assert screen[4].startswith(canon(" wm │")) and not screen[-3].startswith(canon("░")), (screen[4], screen[-3])
     near = lambda got, want: max(abs(a - b) for a, b in zip(got, want)) <= 2
     for picture in ("sky.bmp", "sky.png", "sky.jpg"):
         out, screen, colour = desktop_alone(f"background = image data/{picture}")
@@ -23933,7 +23940,8 @@ def wm_suite(vm):
           f"({lit} points of 7040 changed), let go at Alt+Q; desk = auto with one screen lends nothing", flush=True)
     require(vm.command("rm data/wm.conf"), "OK")
     require(vm.command('write ram:fmrun.msh print("FM RAN IT")'), "WROTE")  # for fm's Enter on a script (000-APP-0067)
-    print("PASS: wm background: data/wm.conf's none keeps the desktop's ░ cells; a BMP, a PNG and a JPEG cover the "
+    print("PASS: wm background: data/wm.conf's none keeps the desktop's ░ cells; with safe-insets 64 0 32 0 24 the top bar "
+          "under four rows of them and the status line over two (100005-APP-0198); a BMP, a PNG and a JPEG cover the "
           f"desktop; the aurora pattern at speed 20 moves fast, its first frame drawn in {frame[1]} ms; combined, the "
           f"picture keeps its colours under the moving light ({kept} of {len(points)} points), its frame in {both[1]} ms; "
           f"the aquarium's reef of seed 7 on {reef[1]}x{reef[2]} cells in {reef[3]} KiB, {glyphs} glyphs read off the screen, "
@@ -24386,20 +24394,27 @@ def wm_suite(vm):
         keys("down", text="SETTINGS=Screen:Colour")
         keys("down", text="SETTINGS=Screen:Mode")
         keys("down", text="SETTINGS=Screen:At boot")
-        keys("ret", text="; desk = auto; desktop = on; touch = auto; shortcuts = none; SAVED")
+        keys("ret", text="; desk = auto; desktop = on; touch = auto; shortcuts = none; safe-area = on; safe-insets = auto; SAVED")
         screen_has("At boot     [x]  wm, started by the shell after autorun.msh")
         keys("ret", text=f"; {LAST_KEYS}; SAVED")
         # 100005-APP-0197: Touch, below At boot, goes on, off and back to auto, which is off on QEMU's landscape screen.
         keys("down", text="SETTINGS=Screen:Touch")
         screen_has("Touch       < auto > off")
-        keys("ret", text="; touch = on; shortcuts = none; SAVED")
+        keys("ret", text="; touch = on; shortcuts = none; safe-area = on; safe-insets = auto; SAVED")
         until("[WM] TOUCH ON (ON, THE PANEL 1280X800)")
-        keys("ret", text="; touch = off; shortcuts = none; SAVED")
+        keys("ret", text="; touch = off; shortcuts = none; safe-area = on; safe-insets = auto; SAVED")
         until("[WM] TOUCH OFF (OFF, THE PANEL 1280X800)")
+        keys("ret", text=f"; {LAST_KEYS}; SAVED")
+        # 100005-APP-0198: Safe area, below Touch, goes off and on again; QEMU's screen gives no insets, so nothing moves.
+        keys("down", text="SETTINGS=Screen:Safe area")
+        screen_has("Safe area   [x]  clear of the notch and the corners the board gives")
+        keys("ret", text="; shortcuts = none; safe-area = off; safe-insets = auto; SAVED")
+        screen_has("Safe area   [ ]  the whole screen")
         keys("ret", text=f"; {LAST_KEYS}; SAVED")
         keys("esc", text="MODE=NORMAL")
         print("PASS: wm settings: the screen page's At boot row turned desktop on in data/wm.conf and off again (000-APP-0178); "
-              "its Touch row turned touch mode on and off, then auto, kept there (100005-APP-0197)", flush=True)
+              "its Touch row turned touch mode on and off, then auto, kept there (100005-APP-0197); its Safe area row turned the safe area "
+              "off and on (100005-APP-0198)", flush=True)
         print("PASS: wm pointer: Settings' screen page set it to 200% and yellow (108 yellow pixels on the screen, the arrow's "
               "fill at twice its size); moved out of Settings, the arrow whole at its new place and nothing left where it was; then none past "
               "800% (no arrow drawn, the mouse's moves taken), "

@@ -58,6 +58,11 @@ The external team's recorder port targets Linux today. It has a register-only tr
   - `lend`'s two rounds and the owner's death: `Peer` after 913 ms, slot 21 still holding the lease, the owner's bytes.
 
   Not yet run: the gate's machines, and aarch64.
+- **With KRN's 0396, the assertion holds (2026-12-16).** This was checked in a scratch merge of this branch at 31ed8c12f with KRN's `claude/205-KRN-0396-leases-of-an-ended-owner` at ddd16091f. The merge was never pushed.
+  - Built locally with `./02_build.sh`: build exit 0.
+  - The x86 shell suite ran in QEMU (TCG, 4 CPUs) in this session's container: 23 PASS, 2 SKIP, suite exit 0. The two skipped checks need fixtures that `scripts/x86_fixtures.sh` builds: `secret_stub` and `storewrite_stub`.
+  - `lend_check`: "the owner killed: the borrower saw it end (Peer) after 818 ms, its lease revoked: slot 21 empty, the range reading zeros".
+  - The landing request names this, and must merge after KRN's 0396 in the same round.
 - **The guide** is [docs/api/native-port.md](../docs/api/native-port.md). Its media table is 205-APP-0196's.
 - **Still to do:**
   - the aarch64 build and run of both;
