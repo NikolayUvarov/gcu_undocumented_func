@@ -249,10 +249,7 @@ fn main(_info: &'static BootInfo) {
     if let Some(ms) = startup::panel_observation_ms(mode, private) {
         let start = mind::time::uptime_ms();
         mind::println!("{} W4: PANEL CHECK BEFORE RPM, WAIT {} MS", TAG, ms);
-        // A single WAIT is limited to 60 seconds.
-        for delay in [ms.min(60_000), ms.saturating_sub(60_000)] {
-            if delay != 0 { mind::time::sleep(delay); }
-        }
+        mind::time::sleep(ms);
         mind::println!("{} W4: PANEL CHECK ELAPSED {} MS", TAG, mind::time::uptime_ms().wrapping_sub(start));
     }
     mind::println!("{} JR510 GRANTS VERIFIED (vfs={}, ce={}, storage={}); STARTING W4 RPM VOTES", TAG, has_vfs, has_ce, ram.is_some());
@@ -536,7 +533,7 @@ fn main(_info: &'static BootInfo) {
                                 return;
                             }
                             // Passive radio query without an endpoint, peer, key material or data path.
-                            match scratch.startup.station_parts(&mut dev.io, &mut dev.memory, mind::time::uptime_ms) {
+                            let stopped = match scratch.startup.station_parts(&mut dev.io, &mut dev.memory, mind::time::uptime_ms) {
                                 Ok((radio, mut device)) if radio.can_rescan() => {
                                     let result = device.set_country(radio, *b"UZ", &[(8, 10, false)])
                                         .and_then(|_| device.check_power(radio, 8, |ms| { mind::time::sleep(ms); }));
@@ -546,9 +543,16 @@ fn main(_info: &'static BootInfo) {
                                         state.tpc, state.start_tx_streams, state.start_rx_streams, state.start_mask,
                                         state.start_max_dbm, state.stats, state.stats_len, state.stopped, state.settling_ms);
                                     mind::println!("{} W8: START MAC/PDEV {:?} TPC PDEV {:?}", TAG, state.start_pdev, state.pdev);
+                                    state.stopped
                                 }
-                                Ok(_) => mind::println!("{} W8: RADIO NOT IDLE", TAG),
-                                Err(e) => mind::println!("{} W8: TRANSPORT REFUSED {:?}", TAG, e),
+                                Ok(_) => { mind::println!("{} W8: RADIO NOT IDLE", TAG); return; }
+                                Err(e) => { mind::println!("{} W8: TRANSPORT REFUSED {:?}", TAG, e); return; }
+                            };
+                            if startup::keep_modem(mode, private, stopped) {
+                                // Leave CE and WMI untouched even if the power reply was refused.
+                                mind::println!("{} W8: MODEM SERVICE ONLY AFTER STOP", TAG);
+                                while modem(true, &mut None) { mind::time::sleep(2); }
+                                mind::println!("{} W8: MODEM SERVICE ENDED, RESET REQUIRED", TAG);
                             }
                             return;
                         }

@@ -61,6 +61,14 @@ MOB-0070 booted confirmed 16 A. Discovery reported DSI 13, zero refused nodes, t
 
 After 58153deef (fast-test 9b07a9636), both driver targets built and 288 host checks and 38 boot checks passed. The next combined test uses a 90-second observation interval before the first RPM request on the enrolled power diagnostic only. Compare the camera with eight bounded read-only samples of the already lent DSI host. This separates the radio startup from the first minute of the desktop test. It does not isolate the input staging or the bootloader.
 
+### Separate the panel from modem service lifetime (2026-12-16 UTC)
+
+Release 18 (ba5e3e861, fast-test 2fab68eda) passed 289 host and 38 boot checks, four-CPU AArch64 normal QEMU and AAVMF trial, unconfirmed and altered-payload fallback to 16. Effector over USB installed B 18, confirmed sequence 44 with A 16 as fallback. The camera saw a lit console beyond two minutes. With the 90-second delay, all nine RPM votes were acknowledged at 92.917 s but GLINK and QRTR never came up and WLFW timed out in Init at 127.918 s. This is not a viable startup delay.
+
+The operator confirmed two visible desktop starts separated by logout. The shell selected wm at 220.632 and 270.261 s, the compositor showed PID 38 then PID 39. The intervening menu exit returned to PID 38. Separate short presses outside the menu switched the display off and on. No menu selection switched it off.
+
+Restore the six-second observation window. Test whether servicing GLINK and modem storage after an acknowledged diagnostic STOP affects the blackout seen on 16. Do not relaunch the radio or use a rejected power report to transmit. Compare the camera against panel samples and any modem service exit.
+
 ## Related
 
 [Touch](100005-MOB-0043-poco-c40-wm-at-start-and-touch.md), [station service](100005-MOB-0065-poco-station-service.md), [WCN init](100005-KRN-0383-poco-wcn-init.md), [independent boot](../issues-done/100005-MOB-0063-poco-independent-boot.done).
