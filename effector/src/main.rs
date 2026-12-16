@@ -634,7 +634,7 @@ impl Agent {
         let h = wire::Heartbeat { agent_id: &self.agent_id, hostname: &self.hostname, arch: wire::arch(), agent_version: env!("CARGO_PKG_VERSION"), stopping, agent_time, busy, load: self.load,
             update: wire::fallback(&self.fallback), volatile: self.volatile,
             native: wire::Native { boot_id: &self.boot_id, reboot_allowed: matches!(gateway::reboot_allowed(GATEWAY), Ok(true)),
-                                   trial_pending: self.update.is_some() || self.journal_gate.held() } };
+                                   trial_pending: self.update.is_some() || self.journal_gate.held() }, direct: None };
         let Ok(body) = wire::heartbeat(&mut buf, &h) else { return Outcome::Permanent };
         let body: Vec<u8> = body.to_vec();
         let Some(status) = self.request(Method::Post, "/api/heartbeat", "", Some(&body)) else { return Outcome::Retry };
@@ -984,7 +984,7 @@ impl Agent {
         let busy = busy.map(|(command, action)| wire::Busy { since, command, action });
         let h = wire::Heartbeat { agent_id: &self.agent_id, hostname: &self.hostname, arch: wire::arch(), agent_version: env!("CARGO_PKG_VERSION"), stopping: false, agent_time: None,
             busy, load: self.load, update: wire::fallback(&self.fallback), volatile: self.volatile,
-            native: wire::Native { boot_id: &self.boot_id, reboot_allowed: false, trial_pending: self.update.is_some() || self.journal_gate.held() } };
+            native: wire::Native { boot_id: &self.boot_id, reboot_allowed: false, trial_pending: self.update.is_some() || self.journal_gate.held() }, direct: None };
         if let Ok(body) = wire::heartbeat(&mut buf, &h) { beat::session::body(body); }
     }
 
