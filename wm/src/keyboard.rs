@@ -2,8 +2,9 @@
 //! the first screen that make the event words a keyboard's keys make, for whatever has the keys (the window in front, or
 //! wm's own Run line). Its icon beside the launcher's opens it and its own ▼ hides it, so a finger alone types into any
 //! window. English, Russian, digits and signs; a key counts when the finger lifts on the key it pressed, and a hold
-//! gives a letter's other form (е → ё, ь → ъ). No system calls: tests/wm_host.rs.
-use crate::abi::{KEY_BACKSPACE, KEY_ENTER, MOD_CAPS, MOD_SHIFT};
+//! gives a letter's other form (е → ё, ь → ъ). Four arrow keys in every layer move through a menu, the launcher or a
+//! window's text (100005-APP-0212). No system calls: tests/wm_host.rs.
+use crate::abi::{KEY_BACKSPACE, KEY_DOWN, KEY_ENTER, KEY_LEFT, KEY_RIGHT, KEY_UP, MOD_CAPS, MOD_SHIFT};
 use crate::keys;
 use crate::launcher::{target, HOLD_MS};
 use crate::tui::{Grid, Rect, Style};
@@ -20,7 +21,7 @@ pub enum Layer { Latin, Cyrillic, Digits, Signs }
 
 /// What a key is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Cap { Char(char), Shift, Backspace, Enter, Space, Letters, Digits, Signs, Language, Hide }
+pub enum Cap { Char(char), Shift, Backspace, Enter, Space, Letters, Digits, Signs, Language, Hide, Left, Up, Down, Right }
 
 /// Shift: off, for the next letter, or held for every letter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,7 +93,8 @@ pub fn row(layer: Layer, n: usize) -> Vec<(Cap, usize)> {
         (Layer::Signs, 2) => { out.push((Cap::Digits, 4)); letters("«»€£°", &mut out); out.push((Cap::Backspace, 4)); }
         _ => {
             let first = if matches!(layer, Layer::Latin | Layer::Cyrillic) { Cap::Digits } else { Cap::Letters };
-            out.extend([(first, 3), (Cap::Language, 3), (Cap::Char(','), 2), (Cap::Space, 6), (Cap::Char('.'), 2), (Cap::Enter, 3), (Cap::Hide, 3)]);
+            // The arrows in every layer (100005-APP-0212); the comma and the full stop are in the digits' layer.
+            out.extend([(first, 2), (Cap::Language, 2), (Cap::Space, 6), (Cap::Left, 2), (Cap::Up, 2), (Cap::Down, 2), (Cap::Right, 2), (Cap::Enter, 2), (Cap::Hide, 2)]);
         }
     }
     out
@@ -168,7 +170,7 @@ impl Keyboard {
         self.tap(slots[index].cap, now.saturating_sub(p.at) >= HOLD_MS)
     }
 
-    /// What a key does: a character, Space, Backspace or Enter is typed; the others change the keys shown.
+    /// What a key does: a character, Space, Backspace, Enter or an arrow is typed; the others change the keys shown.
     pub fn tap(&mut self, cap: Cap, held: bool) -> Outcome {
         match cap {
             Cap::Char(c) => {
@@ -182,6 +184,11 @@ impl Keyboard {
             Cap::Space => Outcome::Type(keys::event(0, ' ' as u32, 0)),
             Cap::Backspace => Outcome::Type(keys::event(KEY_BACKSPACE, 0x08, 0)),
             Cap::Enter => Outcome::Type(keys::event(KEY_ENTER, '\n' as u32, 0)),
+            // An arrow is a keyboard's arrow: no text, no Shift.
+            Cap::Left => Outcome::Type(keys::event(KEY_LEFT, 0, 0)),
+            Cap::Up => Outcome::Type(keys::event(KEY_UP, 0, 0)),
+            Cap::Down => Outcome::Type(keys::event(KEY_DOWN, 0, 0)),
+            Cap::Right => Outcome::Type(keys::event(KEY_RIGHT, 0, 0)),
             Cap::Shift => { self.shift = match self.shift { Shift::Off => Shift::Once, Shift::Once => Shift::Lock, Shift::Lock => Shift::Off }; Outcome::Stay }
             Cap::Digits => { self.layer = Layer::Digits; Outcome::Stay }
             Cap::Signs => { self.layer = Layer::Signs; Outcome::Stay }
@@ -195,21 +202,28 @@ impl Keyboard {
         }
     }
 
-    /// A key's label as it is now: a letter in the shift's case, the language a key switches to.
-    pub fn label(&self, cap: Cap) -> Vec<char> {
+    /// A key's label as it is now, in `room` cells: a letter in the shift's case, the language a key switches to.
+    /// Shift, Backspace, Enter and Hide add their names where they fit, so that only the arrows are single arrows.
+    pub fn label(&self, cap: Cap, room: usize) -> Vec<char> {
         let upper = self.shift != Shift::Off;
+        let named = |long: &str, short: &str| -> Vec<char> { (if long.chars().count() <= room { long } else { short }).chars().collect() };
         match cap {
             Cap::Char(c) if upper && c.is_alphabetic() => c.to_uppercase().collect(),
             Cap::Char(c) => alloc::vec![c],
-            Cap::Shift => alloc::vec![if self.shift == Shift::Lock { '⇑' } else { '↑' }],
-            Cap::Backspace => alloc::vec!['←'],
-            Cap::Enter => alloc::vec!['↵'],
+            Cap::Shift if self.shift == Shift::Lock => named("⇑ Caps", "⇑⇑"),
+            Cap::Shift => named("⇑ Shift", "⇑"),
+            Cap::Backspace => named("⇐ Bksp", "⇐"),
+            Cap::Enter => named("↵ Enter", "↵"),
+            Cap::Left => alloc::vec!['←'],
+            Cap::Up => alloc::vec!['↑'],
+            Cap::Down => alloc::vec!['↓'],
+            Cap::Right => alloc::vec!['→'],
             Cap::Space => (if self.letters == Layer::Cyrillic { "Русский" } else { "English" }).chars().collect(),
             Cap::Letters => (if self.letters == Layer::Cyrillic { "АБВ" } else { "ABC" }).chars().collect(),
             Cap::Digits => "123".chars().collect(),
             Cap::Signs => "#+=".chars().collect(),
             Cap::Language => (if self.letters == Layer::Cyrillic { "EN" } else { "RU" }).chars().collect(),
-            Cap::Hide => alloc::vec!['▼'],
+            Cap::Hide => named("▼ Hide", "▼"),
         }
     }
 
@@ -227,7 +241,7 @@ impl Keyboard {
             let style = if on { lit } else if matches!(slot.cap, Cap::Char(_) | Cap::Space) { key } else { special };
             let f = slot.face;
             grid.fill(f, ' ', style);
-            let label = self.label(slot.cap);
+            let label = self.label(slot.cap, f.w);
             let (y, room) = (f.y + f.h.saturating_sub(1) / 2, f.w);
             let shown = label.len().min(room);
             let x = f.x + (room - shown) / 2;

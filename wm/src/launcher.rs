@@ -44,15 +44,16 @@ pub fn draw_icon(grid: &mut Grid, r: Rect) {
 
 /// What the launcher did with an event.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Outcome { Stay, Close, Run(String), Say(String), Pin(Item) }
+pub enum Outcome { Stay, Close, Run(String), Say(String), Pin(Item), Keys }
 
 /// What a cell is in the launcher.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Target { Back, Close, Item(usize), List, Head, Outside }
+pub enum Target { Back, Close, Keys, Item(usize), List, Head, Outside }
 
-/// The launcher's parts in its area: the head (back, title, close) a target high, then the list, a target an entry.
+/// The launcher's parts in its area: the head (back, title, the on-screen keyboard's button while it is hidden, close)
+/// a target high, then the list, a target an entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Layout { pub area: Rect, pub cell: (usize, usize), pub row: usize, pub back: Option<Rect>, pub title: Rect, pub close: Rect, pub list: Rect }
+pub struct Layout { pub area: Rect, pub cell: (usize, usize), pub row: usize, pub back: Option<Rect>, pub title: Rect, pub keys: Option<Rect>, pub close: Rect, pub list: Rect }
 
 /// A finger down: where and when, what it pressed and the scroll then; whether it moved (a drag) or was held.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,7 +87,10 @@ impl Launcher {
     }
 
     /// The parts in `area` with cells of `cell` pixels; the back button only inside a group.
-    pub fn layout(&self, area: Rect, cell: (usize, usize)) -> Layout {
+    pub fn layout(&self, area: Rect, cell: (usize, usize)) -> Layout { self.layout_keys(area, cell, false) }
+
+    /// As `layout`, with the button that shows the on-screen keyboard left of close where `keys` (100005-APP-0212).
+    pub fn layout_keys(&self, area: Rect, cell: (usize, usize), keys: bool) -> Layout {
         let (tw, th) = target(cell);
         let row = th.min(area.h / 3).max(1);
         let back_w = tw.max(8).min(area.w / 3);
@@ -94,9 +98,11 @@ impl Launcher {
         let back = (!self.path.is_empty()).then(|| Rect::new(area.x, area.y, back_w, row));
         let left = back.map_or(area.x, |b| b.right() + 1);
         let close = Rect::new(area.right() - close_w, area.y, close_w, row);
-        let title = Rect::new(left, area.y, close.x.saturating_sub(left + 1), row);
+        let keys = (keys && close.x >= left + 2 * close_w + 2).then(|| Rect::new(close.x - 1 - close_w, area.y, close_w, row));
+        let end = keys.map_or(close.x, |k| k.x);
+        let title = Rect::new(left, area.y, end.saturating_sub(left + 1), row);
         let list = Rect::new(area.x, area.y + row, area.w, area.h - row);
-        Layout { area, cell, row, back, title, close, list }
+        Layout { area, cell, row, back, title, keys, close, list }
     }
 
     /// The most the level shown scrolls, in cells.
@@ -114,6 +120,7 @@ impl Launcher {
         if !layout.area.contains(x, y) { return Target::Outside; }
         if layout.back.is_some_and(|b| b.contains(x, y)) { return Target::Back; }
         if layout.close.contains(x, y) { return Target::Close; }
+        if layout.keys.is_some_and(|k| k.contains(x, y)) { return Target::Keys; }
         if !layout.list.contains(x, y) { return Target::Head; }
         let index = (y - layout.list.y + self.scroll) / layout.row;
         if index < self.items(root).len() { Target::Item(index) } else { Target::List }
@@ -177,6 +184,7 @@ impl Launcher {
         match on {
             Target::Back => { self.back(); Outcome::Stay }
             Target::Close | Target::Outside => Outcome::Close,
+            Target::Keys => Outcome::Keys,
             Target::Item(index) => self.open(root, index),
             Target::List | Target::Head => Outcome::Stay,
         }
@@ -222,6 +230,12 @@ impl Launcher {
         Outcome::Stay
     }
 
+    /// The level shown laid out anew (the on-screen keyboard shown or hidden, the screen turned): the entry the keys
+    /// chose kept in the list, the scroll within the list's reach.
+    pub fn keep(&mut self, root: &[Item], layout: &Layout) {
+        match self.chosen { Some(index) => self.show(root, layout, index), None => self.scroll = self.scroll.min(self.most(root, layout)) }
+    }
+
     // Scrolls entry `index` into the list.
     fn show(&mut self, root: &[Item], layout: &Layout, index: usize) {
         let (top, bottom) = (index * layout.row, (index + 1) * layout.row);
@@ -244,6 +258,7 @@ impl Launcher {
             grid.text_max(b.x + 1, middle(b), "‹ Back", b.w.saturating_sub(1), button);
         }
         let close = Style::new(0xFFFFFF, 0xA03030);
+        if let Some(k) = layout.keys { crate::keyboard::draw_icon(grid, k); }
         grid.fill(layout.close, ' ', close);
         grid.put(layout.close.x + layout.close.w / 2, middle(layout.close), '×', close);
         let title = self.title(root);
