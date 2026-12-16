@@ -28,6 +28,7 @@ pub mod control;
 pub mod dag;
 pub mod index;
 pub mod journal;
+pub mod archive; // a recorder's archive: segments as objects, kept in generations under bounded names (307-STO-0062)
 pub mod tree;
 pub mod vector;
 pub mod worktree;
