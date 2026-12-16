@@ -51,7 +51,7 @@ A driver's proprietary file thus goes to a running machine with no disk written 
 
 | Command | Does |
 |---|---|
-| `hello` | the other end's name, protocol version and payload size, and the note it gives after its name on a line of its own: `note: files in memory, gone at the next boot` from MIND Core's `link` on a live boot (the protocol's additions of 2026-12-11, 205-LNK-0058). `put` and `ls` say the note too, on stderr. On an FTDI port, warns when the latency timer slows answers |
+| `hello` | the other end's name, the protocol and the largest payload agreed, the preamble where both use it, the first try's wait and the tries (800-LNK-0061), and the note it gives after its name on a line of its own: `note: files in memory, gone at the next boot` from MIND Core's `link` on a live boot (the protocol's additions of 2026-12-11, 205-LNK-0058). `put` and `ls` say the note too, on stderr. On an FTDI port, warns when the latency timer slows answers |
 | `put <file> [<name>] [--force]` | sends a file. Skipped when the other end has the same bytes (its SHA-256), unless `--force`. An interrupted put of the same name and size resumes |
 | `get <name> [<file>]` | fetches a file into `<file>.part`, renamed once its SHA-256 matches |
 | `ls [<dir>]` | a directory's files with their sizes, and its directories, ending in `/`; the top without `<dir>` |
@@ -81,10 +81,10 @@ A driver's proprietary file thus goes to a running machine with no disk written 
 | Option | Default |
 |---|---|
 | `--baud <rate>` | 115200. Rates from 9600 to 3000000 that Linux names (921600, 2000000 and others). Both ends must use the same rate |
-| `--timeout <ms>` | how long the first try waits: from the rate on a serial port, 2 s on TCP. Each next try waits twice as long, up to 4 s (or this, if longer), so a machine busy writing its disk for seconds still answers (800-LNK-0033) |
-| `--tries <n>` | 8 tries for each request: about 20 s of silence at 460800 bit/s before it gives up (290, 580, 1160 and 2320 ms, then 4 s each) |
+| `--timeout <ms>` | how long the first try waits. On a serial port, from the rate (800-LNK-0061): after the hello, two exchanges of the largest frame agreed and a margin, 61 ms at 921600 bit/s with 1 KiB frames and 256 ms with 8 KiB; a put or get follows the size of its frames. With an end of protocol 1, 200 ms and four 1 KiB frames' time (290 ms at 460800). 2 s on TCP. Each next try waits twice as long, up to 4 s (or this, if longer), so a machine busy writing its disk for seconds still answers (800-LNK-0033) |
+| `--tries <n>` | as many tries for each request as ride out 20 s of silence, at least 8 (11 at 921600 bit/s with 1 KiB frames). With an end of protocol 1, 8: 290, 580, 1160 and 2320 ms, then 4 s each at 460800 bit/s |
 | `--turnaround <us>` | `serve`: 500 µs before each answer, for an RS-485 converter to turn the line round |
-| `--payload <bytes>` | 1024: the largest frame's payload, from 64. Less for a noisy line, and 256 for QEMU's emulated converter (below) |
+| `--payload <bytes>` | 8192: the largest frame's payload, from 64, with an end that negotiates (protocol 3); an end of protocol 1 takes 1024 at most. A put or get starts with frames this large, halves them while exchanges must be sent again, and grows them back after 16 clean ones (never below 1 KiB). Less for a noisy line, and 256 for QEMU's emulated converter (below). With `serve`, the largest this end offers |
 | `--address <n>` | none: a line with one machine. On a line shared by several (below): the other end's address, 1 to 247; with `serve`, this end's own |
 
 Each file moved is reported with its size, time, rate and SHA-256. A refusal or a missing answer is reported with its reason, and the exit status is 1.
@@ -225,12 +225,15 @@ mindlink --baud 921600 /dev/ttyUSB0 get 10M.bin /tmp/10M.back
 cmp /tmp/10M.bin /tmp/10M.back
 ```
 
-**What to expect.** A frame takes about 10 bits per byte on the line, so 921 600 baud carries at most about 90 KB/s. Each 1 KiB request waits for its answer, so the result is lower.
+**What to expect.** A frame takes about 10 bits per byte on the line, so 921 600 baud carries at most about 90 KB/s. Each request waits for its answer, so the result is lower.
 
-What one pair of CH340 RS-485 converters reached on 2026-12-16 (the effector485 cable; [knowledge/20](../../knowledge/20-effector485-line-speed.md), 800-LNK-0060):
-- **At 460 800 bit/s:** 37 KB/s each way.
-- **At 921 600 bit/s and above:** no answer, because such converters damage the first byte after the line was idle.
-- **A bench build** that sends one 0xFF before each frame reached 61 KB/s at 921 600 and 80 KB/s at 1 500 000 (with `--timeout 30`). That build is not in `mindlink`.
+What one pair of CH340 RS-485 converters reached (the effector485 cable; [knowledge/20](../../knowledge/20-effector485-line-speed.md)), `mindlink` with its defaults on both ends:
+- **Two ends of protocol 3** (800-LNK-0061, 2026-12-16 UTC; 8 KiB frames and the preamble, negotiated):
+  - 44.7 KB/s at 460 800 bit/s;
+  - 74–80 KB/s at 921 600;
+  - 79–90 KB/s at 1 500 000, with more frames sent again;
+  - 2 000 000 lost many frames: 23–36 KB/s.
+- **An end of protocol 1 on either side,** a `link` or tool not yet updated: 37–38 KB/s at 460 800, and no answer above it, because such converters damage the first byte after the line was idle and that end sends no preamble (800-LNK-0060).
 
 ## On a board's UART
 

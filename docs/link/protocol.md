@@ -1,6 +1,14 @@
-# The MIND Link protocol, versions 1 and 2
+# The MIND Link protocol, versions 1 to 3
 
 Russian: [protocol_RU.md](protocol_RU.md).
+
+**Protocol 3, of 2026-12-17** (800-LNK-0061, the maintainer's decision on 800-LNK-0060's measurements): the ends negotiate their frames when they first talk (section 3b).
+- **The hello says 3.** An end of protocol 3 answers 3 to a master of 3, then the master sends NEGOTIATE: version, the preamble, the largest payload, a window. Each end uses the least of both.
+- **A preamble byte, 0xFF,** goes before a frame's leading zero where both ends agreed, and on a master's hello always. Some RS-485 converters damage the first byte after an idle line; the preamble takes the damage instead of the zero (section 2).
+- **Frames up to 8 KiB** where both agreed; a put or get chooses its chunk up to that (section 3b).
+- **A master's first try** is sized to the rate and the frames agreed (section 3).
+- **An end of protocol 1** is spoken to as before (section 3b): its hello's answer says 1, so the other end uses 1 KiB frames, protocol 1's waits and no preamble after the hello. This fallback is the maintainer's decision of 2026-12-17, an exception to the rule that keeps no older version of our own interfaces working before the first release (AGENTS.md, section 3). The cable is the way back into machines that update at different times. The fallback goes once every machine runs a `link` of protocol 3.
+- **The frame's own version is unchanged:** 1, or 2 with an address. Protocol 3 changes the hello, adds NEGOTIATE, and adds the preamble and the larger frames.
 
 **Additions of 2026-10-20** within version 1:
 - paths below the slave's directory, and requests for directories (800-LNK-0010);
@@ -63,7 +71,7 @@ A frame is:
 | 1 | kind | the request, or the answer (section 5) |
 | 1 | flags | 0; ignored by version 1 |
 | 2 | seq | sequence number, little-endian: pairs a request with its answer |
-| 2 | len | the payload's length, little-endian, at most 1024 |
+| 2 | len | the payload's length, little-endian: at most 1024, or what protocol 3 agreed, at most 8192 |
 | len | payload | |
 | 4 | crc | CRC-32C of everything before it, little-endian |
 
@@ -81,16 +89,22 @@ A frame is:
 
 **On the line**, the whole frame is COBS-encoded (Consistent Overhead Byte Stuffing), so it holds no zero byte. A zero byte goes before it and one after it. The one before (since 800-LNK-0039) ends whatever came before the frame: noise, or a console's line on the same UART, which would otherwise spoil the frame.
 
+**The preamble** (protocol 3): one byte 0xFF before the leading zero, so a frame on the line is `FF 00 <COBS> 00`.
+- **Why:** the CH340 RS-485 converters of 800-LNK-0060 damaged the first byte after an idle line above 460 800 bit/s, and that byte was the frame's leading zero, so the frame was lost. 0xFF's start bit is its only low bit: a late driver loses it whole, or damages it, and the zero after it arrives whole.
+- **Who sends it:** a master on its HELLO, always, since it does not know the other end yet; after it, both ends where NEGOTIATE agreed on it. A slave of protocol 3 sends it from its answer to a hello of protocol 3 on.
+- **An end of protocol 1** takes the hello's preamble as a damaged frame and drops it (counting it), and gets no preamble after the hello.
+
 A receiver:
 - collects bytes up to a zero byte, then decodes them;
+- since protocol 3, drops one byte between zeros without counting it: the preamble, whole or damaged (no frame is shorter than 12 bytes);
 - drops the frame, counting it, when any of these hold:
   - the bytes do not decode;
   - the frame is shorter than 12 bytes (13 in version 2);
   - the version is not 1 or 2;
   - in version 2, the address is not 1 to 247;
-  - `len` is over 1024 or does not match the frame's length;
+  - `len` is over the largest payload it takes (1024; 8192 in protocol 3) or does not match the frame's length;
   - the CRC does not match;
-- drops everything up to the next zero byte when more than 1 043 bytes come without one (a frame of at most 1 037 bytes takes at most 1 042 once COBS-encoded). A receiver of version 1 alone may drop after 1 042: it drops a version 2 frame anyway;
+- drops everything up to the next zero byte when more than 1 043 bytes come without one (a frame of at most 1 037 bytes takes at most 1 042 once COBS-encoded). A receiver of version 1 alone may drop after 1 042: it drops a version 2 frame anyway. A receiver of protocol 3 drops after 8 239 (a frame of at most 8 205 bytes takes at most 8 238);
 - treats a zero byte with nothing before it as nothing, so a sender may send a zero byte first to end any noise on the line.
 
 ## 3. Exchanges
@@ -102,7 +116,10 @@ A receiver:
 4. ignores any other frame:
    - a frame without bit 0x80 is its own echo (some RS-485 converters hear what they send);
    - another `seq` is an answer to an earlier try;
-5. when no answer comes within its wait, sends the same request again, with the same `seq`, a bounded number of times (the reference: 500 ms, 8 tries; the wait must exceed a full frame's time on the line at its speed);
+5. when no answer comes within its wait, sends the same request again, with the same `seq`, a bounded number of times; each try waits twice as long as the one before, up to 4 s (800-LNK-0033). The wait must exceed a full exchange's time on the line at its speed. The reference implementation's, on a serial line at rate `R` bit/s (800-LNK-0061):
+   - **after NEGOTIATE:** two exchanges of the largest frame agreed and a 64-byte answer, each byte 12.5 bit times, each exchange 5 ms more, and 20 ms: 61 ms at 921 600 bit/s with 1 KiB frames, 256 ms with 8 KiB;
+   - **with an end of protocol 1:** 200 ms and four 1 KiB frames' time, as before (290 ms at 460 800 bit/s);
+   - **the tries:** as many as ride out 20 s of silence, at least 8; with an end of protocol 1, 8;
 6. then fails the exchange with a timeout.
 
 **The slave:**
@@ -113,7 +130,7 @@ A receiver:
    - **or a refusal:** kind 0xFF, its channel and `seq`, and a one-byte payload, the code (section 6);
 4. may wait a moment before it answers, so that a half-duplex converter turns its line round.
 
-Each request is answered before the next is sent: stop and wait. A transfer's speed is therefore a payload of 1 024 bytes per round trip.
+Each request is answered before the next is sent: stop and wait. A transfer's speed is therefore a payload of 1 024 bytes per round trip, or up to 8 192 in protocol 3.
 
 ## 3a. Several slaves on one line (version 2)
 
@@ -127,11 +144,35 @@ On a shared line, such as two-wire RS-485 with several machines on its pair, eac
 - **A repeated request is per slave.** Each slave keeps its own last answer for a repeated request (step 2), and sees only the requests to it.
 - **A slave heard in nothing** (a missing address, a cable cut at it) is a timeout, as on a line of one. It does not stop the others.
 
+## 3b. Negotiation (protocol 3)
+
+1. **The master's HELLO** says `version` 3. Its `max_payload` keeps protocol 1's meaning, at most 1024. The HELLO goes with the preamble.
+2. **The slave's answer:**
+   - **to a master of 3:** `version` 3 and `max_payload` 1024; from this answer on it sends the preamble;
+   - **to a master of 1** (a hello of version 1): `version` 1, `max_payload` 1024 and no preamble, as before. It expects no NEGOTIATE. Its answers stay within 1024 bytes and the master's `max_payload`.
+3. **NEGOTIATE (channel 0, kind 4),** from a master whose hello was answered with 3. Request and answer carry each end's own:
+
+   | Bytes | Field | Meaning |
+   |---|---|---|
+   | 1 | version | 3 |
+   | 1 | flags | bit 0: this end takes and sends the preamble |
+   | 2 | max_payload | the largest payload this end takes, 64 to 8192, little-endian |
+   | 1 | window | the frames this end may have unanswered: 1 (stop and wait) in protocol 3, room for a later version |
+
+   A later version may add bytes; an end leaves the ones it does not know. A payload shorter than 5 bytes, or of a version below 3, is refused with BAD_REQUEST.
+4. **Each end uses the least of both:** the version's, `max_payload`'s and `window`'s minimum, and the preamble only when both flags have it. The slave uses them from its NEGOTIATE answer on; the master from that answer on.
+5. **An end of protocol 1** answers the HELLO with `version` 1 and refuses NEGOTIATE as an unknown kind (UNSUPPORTED). A master of 3 then sends no NEGOTIATE and speaks protocol 1: frames of at most 1024 bytes, no preamble after the hello, and protocol 1's waits.
+6. **A new hello** starts again: a slave forgets what it agreed, and takes the next hello's version.
+
+**What a put or get does with the frames agreed** (the reference implementation): it starts with chunks of the largest agreed, halves the chunk after an exchange that had to be sent again, and doubles it back after 16 clean ones, never below 1 KiB (or the largest agreed, if smaller). On a line that damages bytes, a lost large frame costs more than a lost small one; the halving keeps a transfer going where 8 KiB frames would be lost again and again. Other answers (the log, a run's output, a listing, the console) fill up to the largest agreed.
+
+**The CRC's strength for 8 KiB.** CRC-32C detects every error of up to 3 bits (Hamming distance 4) in frames of up to 2^31 bits, and every burst of up to 32 bits, by its published properties (Koopman, 2002); its distance 6 holds only up to 5 243 bits, which 1 KiB frames already pass. So 8 KiB frames have the same guarantees as 1 KiB ones. A damaged frame that passes the CRC is about 1 in 2^32 of the damaged frames, whatever their size. A put and a get also check the whole file by SHA-256. The limit is chosen by the measured damage instead (800-LNK-0061, knowledge/20): on the CH340 pair a lost frame costs its whole length, and above 8 KiB the gain per frame is small.
+
 ## 4. Channels
 
 | Channel | Name | Carries |
 |---|---|---|
-| 0 | control | hello, poll |
+| 0 | control | hello, poll, negotiate |
 | 1 | console | console bytes both ways |
 | 2 | files | put, get, list, stat, delete |
 | 3 | log | the slave's system log |
@@ -151,11 +192,14 @@ The slave refuses any other name with DENIED. Before the additions of 2026-10-20
 ### Control (channel 0)
 
 **HELLO (1).**
-- Request: `version u8 = 1`, `role u8 = 0` (master), `max_payload u16`, then the master's name (optional).
+- Request: `version u8` (3; 1 from a master of protocol 1), `role u8 = 0` (master), `max_payload u16`, then the master's name (optional).
 - Answer: `version u8`, `role u8 = 1` (slave), `max_payload u16`, then the slave's name (optional).
   - Since the additions of 2026-12-11, a note may follow the name: `; ` and then the note, as `MIND Core link; files in memory, gone at the next boot`. A master shows it apart from the name.
   - The name and the note are 64 bytes at most together, what masters read. A slave gives a note whole or not at all.
-- `max_payload` is 64 to 1024; a slave takes a smaller one as 64. Each end then sends payloads no larger than the smaller `max_payload`. A master may announce less than it can take, for a line that loses bytes or a converter with a small buffer.
+- `max_payload` is 64 to 1024; a slave takes a smaller one as 64. Each end then sends payloads no larger than the smaller `max_payload`, until NEGOTIATE agrees on more (section 3b). A master may announce less than it can take, for a line that loses bytes or a converter with a small buffer.
+- `version` in the answer: 3 to a master of protocol 3, else 1 (section 3b).
+
+**NEGOTIATE (4)** (protocol 3): section 3b.
 
 **POLL (2).** The line is alive.
 - Request: empty.
