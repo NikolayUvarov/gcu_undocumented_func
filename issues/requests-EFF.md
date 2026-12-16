@@ -240,3 +240,27 @@ native MIND. The serial link remains independent.
   revocation. Check the final ACK and that file bytes stay off the server.
   Report the native build, owner setup and evidence from QEMU and hardware
   separately. Existing installations must continue to use the regular path.
+
+## Panelgrid bench controls
+
+For [100005-MOB-0078](100005-MOB-0078-panelgrid-tool.md), requested by the maintainer on 2026-12-16.
+Please identify a suitable existing authorised operation or number the
+work for a bounded panelgrid session. Limit control to selecting an output,
+showing a validated pattern, holding, advancing, playing a sequence,
+reporting frame status and stopping. Support a frame acknowledgement and
+idempotent retries. No arbitrary shell commands, photo transfer or persistent
+settings changes. MOB supplies local commands and measurement checks.
+
+## POCO operation journal after cable staging
+
+For [100005-MOB-0077](100005-MOB-0077-panel-grid.md), 2026-12-16.
+See [801-EFF-0032](801-EFF-0032-a-failed-journal-or-audit-write-never-stops-the-command-path.md).
+The enrolled handset returned to the desktop after direct staging. The
+USB relay carried DHCP and HTTPS. The server reported online, idle and
+operations ready, yet two ring log requests at 20:12–20:13 UTC failed
+with exit code 1 and error `journal`. No command result or log followed.
+Please assess exposing the degraded state and the failing step through
+existing health reporting so a bench can distinguish connectivity from
+durable command admission. Preserve command replay protection and avoid
+recording or transferring sensitive journal contents. MOB will check
+the local update and storage paths independently.

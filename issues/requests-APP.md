@@ -498,3 +498,13 @@ uncovered, including Effector. Preserve the normal desktop on other
 screens. MOB is taking the board geometry and the board input to Wm.safe
 as discussed in the APP message of 2026-12-16 18:58 UTC. Please review
 the integration and own the general wm behaviour.
+
+## Standalone panelgrid and display handoff
+
+For [100005-MOB-0078](100005-MOB-0078-panelgrid-tool.md), requested by the maintainer on 2026-12-16.
+Please number the APP work for launching a separate test application from
+the console and launcher. Agree on a single output's full native surface,
+preserving trusted marks, interaction on other screens and release on
+exit, crash, sleep or generation change. Check the first tap after exit.
+MOB supplies the renderer, markers and physical measurement checks.
+Coordinate any missing display service guarantees with KRN.
