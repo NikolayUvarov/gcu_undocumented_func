@@ -1,6 +1,6 @@
 # 100005-APP-0197 — `wm`'s touch mode: one `wm` whose layout and input fit a finger
 
-**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (2026-12-16) · **Blocked by:** — · **Asked by:** MOB, for the maintainer (`APP/2026-12-13T1206Z-MOB-the-phone-wm-touch-mode-safe-areas-and-improve.md`, point 1, and `APP/2026-12-13T1702Z-MOB-the-phone-ran-wm-by-touch-rotation-and-rounded-corners.md`, point 3, on `internal-dev-messages`) · **Roadmap:** 100005 · **Constitution:** MC-5.5, MC-12.1, MC-12.3
+**Type:** tools (`wm/`) · **Owner:** tools track (`APP`) · **Priority:** P1 (P2 until 2026-12-16, raised for [100005-MOB-0071](100005-MOB-0071-poco-screen-sleep-and-touch.md)) · **Status:** open (2026-12-16) · **Blocked by:** — · **Asked by:** MOB, for the maintainer (`APP/2026-12-13T1206Z-MOB-the-phone-wm-touch-mode-safe-areas-and-improve.md`, point 1, and `APP/2026-12-13T1702Z-MOB-the-phone-ran-wm-by-touch-rotation-and-rounded-corners.md`, point 3, on `internal-dev-messages`) · **Roadmap:** 100005 · **Constitution:** MC-5.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -18,6 +18,14 @@ On 2026-12-13 the POCO C40 (720 × 1650) ran `wm` by touch: taps worked and a wi
    - a swipe down from the top opens the notices.
 5. **An on-screen keyboard** for a text field, shown when a window asks for text and no keyboard is attached. It sends keys through the same path a keyboard's take.
 6. **The phone's keys** stay as MOB's Power menu sends them (100005-MOB-0062, 100005-KRN-0382).
+7. **The touch launcher** (the maintainer's report on POCO release 21, [100005-MOB-0071](100005-MOB-0071-poco-screen-sleep-and-touch.md), 2026-12-16):
+   - one large system icon opens it;
+   - it is a tree of wm's catalogue as it is (`menu::catalogue` and `with_shell`), with back, close and scrolling, on large targets;
+   - a tap on a group enters it, and a tap on a program starts it once;
+   - holding a program pins it to the desk ([100005-APP-0203](100005-APP-0203-desk-shortcuts-pinned-by-a-long-press.md));
+   - it stays inside the safe rectangle in every turn ([100005-APP-0198](100005-APP-0198-the-screens-safe-areas.md));
+   - its targets' size does not follow the text's scale ([100005-APP-0204](100005-APP-0204-wms-scale-on-a-phone.md));
+   - the pointer's and the keyboard's menus stay as they are.
 
 ## Acceptance criteria
 
@@ -25,8 +33,9 @@ On 2026-12-13 the POCO C40 (720 × 1650) ran `wm` by touch: taps worked and a wi
   - the mode's choice from `auto`, `on` and `off`;
   - the scale it picks for 720 × 1650 and 1650 × 720;
   - each gesture from a sequence of touches, long press included;
-  - the keyboard's keys.
-- A QEMU check with a touch device (`virtio-tablet` standing in for the panel; it is no phone, MC-12.1): the mode turns on, a window opens full screen, the menu opens by a swipe, a word is typed on the on-screen keyboard.
+  - the keyboard's keys;
+  - the launcher's tree: a group entered, back, close, a scroll, a program started once by a tap and not by a hold.
+- A QEMU check with a touch device (`virtio-tablet` standing in for the panel; it is no phone, MC-12.1): the mode turns on, a window opens full screen, the menu opens by a swipe, the launcher's icon opens the tree and a program is started from it, a word is typed on the on-screen keyboard.
 - The phone: MOB's or the maintainer's run, recorded apart.
 
 ## Related
