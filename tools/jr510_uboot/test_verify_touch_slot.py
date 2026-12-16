@@ -93,6 +93,27 @@ class TouchRelease(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "MIND_POCO_WCN_STATION"):
             self.check()
 
+    def test_panel_control_only_with_usb_and_live_only_wcn(self):
+        init = self.volume / "init.elf"
+        data = init.read_bytes()
+        for mode in (b"usb-net", b"passive24", b"station24 usb-net", b"station24 passive24 usb-net",
+                     b"passive24-repeat usb-net", b"passive24-uz-power8 WCN SD POWER PROBE usb-net",
+                     b"passive24 WCN SD POWER PROBE usb-net"):
+            with self.subTest(mode=mode):
+                init.write_bytes(data.replace(b"station24", mode))
+                self.sign()
+                with self.assertRaisesRegex(ValueError, "enrolled panel control"):
+                    self.check(panel_only=True)
+        init.write_bytes(data.replace(b"station24", b"passive24 usb-net"))
+        self.sign()
+        self.assertEqual(self.check(panel_only=True), 61)
+        with self.assertRaisesRegex(ValueError, "one enrolled diagnostic"):
+            self.check(sd_power=True, panel_only=True)
+        with self.assertRaisesRegex(ValueError, "MIND_POCO_WCN_STATION"):
+            self.check()
+        with self.assertRaisesRegex(ValueError, "standalone sd-power8"):
+            self.check(sd_power=True)
+
     def test_missing_or_changed(self):
         (self.volume / "nvt_ts.elf").write_bytes(b"changed")
         with self.assertRaisesRegex(ValueError, "not as signed"):
