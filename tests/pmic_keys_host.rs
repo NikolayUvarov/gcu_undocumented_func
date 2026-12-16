@@ -46,7 +46,7 @@ fn a_sample_reads_the_pon_status_and_the_line() {
 
 fn run(keys: &mut Keys, polls: &[(Sample, u64)]) -> Vec<(u64, Out)> {
     let mut outs = vec![];
-    for &(sample, now) in polls { keys.poll(sample, now, &mut |o| outs.push((now, o))); }
+    for &(sample, now) in polls { keys.poll(sample, now, false, &mut |o| outs.push((now, o))); }
     outs
 }
 
@@ -244,7 +244,7 @@ fn a_single_five_second_hold_opens_the_menu_without_starting_wm() {
     let mut keys = Keys::new();
     let mut menu = None;
     for t in (0..=5100).step_by(20) {
-        keys.poll(if t < 5000 { power } else { idle() }, t, &mut |event| match event {
+        keys.poll(if t < 5000 { power } else { idle() }, t, false, &mut |event| match event {
             Out::PowerDown => {}
             Out::PowerHeld => assert_eq!(Menu::press(&mut menu, Hold, t), None),
             _ => panic!("unexpected event: {event:?}"),
@@ -253,7 +253,7 @@ fn a_single_five_second_hold_opens_the_menu_without_starting_wm() {
     assert_eq!(menu.unwrap().mark, 0);
     // The release above must not immediately select the default item.
     for t in (5120..=5300).step_by(20) {
-        keys.poll(if t < 5240 { power } else { idle() }, t, &mut |event| match event {
+        keys.poll(if t < 5240 { power } else { idle() }, t, false, &mut |event| match event {
             Out::PowerDown => {}
             Out::PowerTap => assert_eq!(Menu::press(&mut menu, Tap, t), Some(Item::Wm)),
             _ => panic!("unexpected event: {event:?}"),
@@ -407,4 +407,63 @@ fn a_panel_report_survives_lost_calls_and_new_commands_replace_pending_ones() {
     p.update(2220, |lit| { log.push((2220, lit)); true });
     assert_eq!(log.last(), Some(&(2220,true)));
     p.update(2300, |_| panic!("no pending off after wake"));
+}
+
+#[test]
+fn held_confirmation_waits_past_the_old_pmic_timeout_for_two_released_samples() {
+    let power = Sample::from(Some(keys::PON_POWER | 4), Some(1));
+    let mut menu = None;
+    for (press, t) in [(Hold, 0), (Up, 20), (Up, 40), (Tap, 60)] {
+        assert_eq!(Menu::press(&mut menu, press, t), None);
+    }
+    assert!(menu.unwrap().confirm);
+    let mut keys = Keys::new();
+    let mut actions = vec![];
+    for t in (80..=5400).step_by(20) {
+        let reading = match t {
+            4800 | 5100 => idle(),
+            5120 => Sample::default(),
+            5140.. => idle(),
+            _ => power,
+        };
+        keys.poll(reading, t, menu.is_some_and(|m| m.confirm), &mut |event| match event {
+            Out::PowerDown => {}
+            Out::PowerHeld => actions.push((t, Menu::press(&mut menu, Hold, t))),
+            _ => panic!("unwanted confirmation event: {event:?}"),
+        });
+        if t < 5160 { assert!(actions.is_empty()); }
+    }
+    assert_eq!(actions, [(5160, Some(Item::Shutdown))]);
+    assert!(menu.is_none());
+}
+
+#[test]
+fn short_release_in_confirmation_cannot_turn_the_phone_off() {
+    let power = Sample::from(Some(keys::PON_POWER), Some(1));
+    for (elapsed, expected) in [(1999, Out::PowerTap), (2000, Out::PowerHeld), (4500, Out::PowerHeld)] {
+        let mut keys = Keys::new();
+        let mut events = vec![];
+        for (sample, t) in [(power, 0), (power, 20), (power, elapsed - 1), (idle(), elapsed), (idle(), elapsed + 20)] {
+            keys.poll(sample, t, true, &mut |event| events.push((t, event)));
+        }
+        assert_eq!(events, [(20, Out::PowerDown), (elapsed + 20, expected)]);
+    }
+}
+
+#[test]
+fn only_an_explicit_refusal_can_resume_the_interrupted_desktop() {
+    use keymenu::PowerOff;
+    for (answer, resume) in [(Ok(Err(1)), true), (Ok(Ok(())), false), (Err(2), false)] {
+        for shown in [0, 1] {
+            let mut back = keymenu::ReturnTo::default();
+            back.background(36, 0, 100);
+            back.opened(0, 104);
+            assert_eq!(back.after_shutdown(PowerOff::from_reply(&answer)), resume);
+            assert_eq!(back.dismiss(shown), (resume && shown == 0).then_some(36));
+            assert_eq!(back.dismiss(0), None);
+        }
+    }
+    let mut back = keymenu::ReturnTo::default();
+    assert!(back.after_shutdown(PowerOff::Refused));
+    assert_eq!(back.dismiss(0), None);
 }

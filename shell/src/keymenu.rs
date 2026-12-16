@@ -38,6 +38,15 @@ pub fn desktop<E>(mut live: impl FnMut() -> Result<Option<u64>, ()>, focus: impl
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum PowerOff { Accepted, Refused, Unknown }
+
+impl PowerOff {
+    pub fn from_reply<E, T>(reply: &Result<Result<(), E>, T>) -> Self {
+        match reply { Ok(Ok(())) => Self::Accepted, Ok(Err(_)) => Self::Refused, Err(_) => Self::Unknown }
+    }
+}
+
 // Attention and the Menu key travel in separate queues. Only an immediately interrupted desktop can return.
 #[derive(Default)]
 pub struct ReturnTo {
@@ -54,6 +63,13 @@ impl ReturnTo {
         self.desktop = self.pending.take().and_then(|(pid, owner, at)| {
             (owner == console && now.saturating_sub(at) <= 500).then_some((pid, owner))
         });
+    }
+
+    // A lost reply may follow a successful shutdown. Only an explicit refusal can return to the desktop.
+    pub fn after_shutdown(&mut self, result: PowerOff) -> bool {
+        if result == PowerOff::Refused { return true; }
+        *self = Self::default();
+        false
     }
 
     pub fn dismiss(&mut self, console: usize) -> Option<u64> {

@@ -124,7 +124,7 @@ fn main(_info: &'static BootInfo) {
         }
         if menu.is_some_and(|m| m.expired(now)) { menu = None; }
         let now_read = sample(&mut errors);
-        keys.poll(now_read, now, &mut |out| {
+        keys.poll(now_read, now, menu.is_some_and(|m| m.confirm), &mut |out| {
             let first = |key: Key, said: &mut [bool; 3]| !core::mem::replace(&mut said[key as usize], true);
             match out {
                 Out::Volume(key, pressed) => {

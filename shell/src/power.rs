@@ -31,16 +31,23 @@ pub fn poweroff(out: &mut Console, args: &[u8]) {
     down(out, force, true);
 }
 
-fn down(out: &mut Console, force: bool, off: bool) {
+pub fn phone() -> bool {
+    mind::process::args_str().split_ascii_whitespace().any(|arg| arg == jr510_pmic::SHELL_OFF)
+}
+
+pub fn phone_off(out: &mut Console, force: bool) -> crate::keymenu::PowerOff {
     files::flush_all();
-    if off && mind::process::args_str().split_ascii_whitespace().any(|arg| arg == jr510_pmic::SHELL_OFF) {
-        let _ = writeln!(out, "POWERING OFF: RELEASE POWER");
-        let result = mind::idl::wire::with_timeout(8000, || idl_init::phone_off(Endpoint(mind::abi::SLOT_MODE), force));
-        if !matches!(result, Ok(Ok(()))) {
-            let _ = writeln!(out, "ERROR: PHONE POWER OFF NOT CONFIRMED: {:?}", result);
-        }
-        return;
+    let _ = writeln!(out, "POWERING OFF...");
+    let result = mind::idl::wire::with_timeout(8000, || idl_init::phone_off(Endpoint(mind::abi::SLOT_MODE), force));
+    if !matches!(result, Ok(Ok(()))) {
+        let _ = writeln!(out, "ERROR: PHONE POWER OFF NOT CONFIRMED: {:?}", result);
     }
+    crate::keymenu::PowerOff::from_reply(&result)
+}
+
+fn down(out: &mut Console, force: bool, off: bool) {
+    if off && phone() { phone_off(out, force); return; }
+    files::flush_all();
     if !force {
         match idl_init::list(Endpoint::INIT) {
             Ok(Ok(services)) => {
