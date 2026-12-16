@@ -176,11 +176,11 @@ The stream is the one `blocks pattern` writes: byte `i` of a run is `(i × 31 + 
 
 **The configuration.** QEMU 8.2.2 under TCG (no KVM) in this session's container: 4 CPUs of an Intel Xeon at 2.10 GHz. The guest has 4 CPUs and 512 MiB. The store is on a VirtIO disk image of 64 MiB, in a domain with a limit of 16 MiB. The figures are QEMU's under TCG on that machine, not a board's (MC-12.1). They are not bounds either: two runs of the same build differed by a fifth.
 
-| What | x86_64, on 75f0798e1 | aarch64 |
+| What | x86_64 (`qemu64` with RDRAND), on the tree of 75f0798e1 | aarch64 (`virt`, `max`), on 75f0798e1 |
 |---|---|---|
-| Three writers paced at 512 kbit/s each, segments of 2 s | 493, 500 and 498 kbit/s sustained; no step behind; slowest begin 169 ms, slowest commit 201 ms | AARCH64_PACED |
-| One writer unpaced, segments of 256 KiB | 8 444 kbit/s (10 360 in an earlier run of the same code path); slowest commit 56 ms | AARCH64_ONE |
-| Three writers unpaced at once, segments of 128 KiB, 2 generations kept | 3 773, 3 738 and 4 937 kbit/s; slowest begin 325 ms, slowest commit 238 ms | AARCH64_THREE |
+| Three writers paced at 512 kbit/s each, segments of 2 s | 493, 500 and 498 kbit/s sustained; no step behind; slowest begin 169 ms, slowest commit 201 ms | 499, 500 and 501 kbit/s sustained; no step behind; slowest begin 77 ms, slowest commit 65 ms |
+| One writer unpaced, segments of 256 KiB | 8 444 kbit/s (10 360 in an earlier run of the same code path); slowest commit 56 ms | 16 469 kbit/s; slowest commit 48 ms |
+| Three writers unpaced at once, segments of 128 KiB, 2 generations kept | 3 773, 3 738 and 4 937 kbit/s; slowest begin 325 ms, slowest commit 238 ms | 6 847, 6 126 and 7 600 kbit/s; slowest begin 190 ms, slowest commit 173 ms |
 | The same, before the writer collected only for room (3e1085743) | 1 674, 980 and 1 199 kbit/s; commits up to 2 571 ms | not run |
 | One writer unpaced on the RAM disk, segments of 128 KiB, each commit `volatile` | RAM_X86 | RAM_A64 |
 

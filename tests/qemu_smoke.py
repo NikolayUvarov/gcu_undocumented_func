@@ -25580,10 +25580,11 @@ def archive_disk_check(args, disk):
             require(again, "OPENED cut AT SEGMENT 2: 1 GENERATIONS; SEGMENT 1 WAS BEGUN AND NOT COMMITTED")
             more = int(re.search(r"RECORDED cut: (\d+) SEGMENTS", again)[1])
             require(archive("check rec cut"), f"CHECKED cut: 1 GENERATIONS, {more} SEGMENTS COMMITTED, 1 BEGUN AND NOT COMMITTED")
-            # One writer unpaced: segments of 256 KiB as fast as the store takes them.
-            bench = re.search(r"RECORDED bench: 12 SEGMENTS, 3145728 BYTES IN (\d+) MS: (\d+) KBIT/S SUSTAINED, \d+ TICKS BEHIND, SLOWEST BEGIN (\d+) MS, SLOWEST COMMIT (\d+) MS", archive("bench rec bench 256 12 4 3", timeout=600))
+            # One writer unpaced, as store_archive_ram_check writes on the RAM disk: 16 segments of 128 KiB as fast as the
+            # store takes them, 4 a generation, 2 kept.
+            bench = re.search(r"RECORDED bench: 16 SEGMENTS, 2097152 BYTES IN (\d+) MS: (\d+) KBIT/S SUSTAINED, \d+ TICKS BEHIND, SLOWEST BEGIN (\d+) MS, SLOWEST COMMIT (\d+) MS, 2 GENERATIONS REMOVED", archive("bench rec bench 128 16 4 2", timeout=600))
             assert bench, vm.output
-            require(archive("check rec bench"), "CHECKED bench: 3 GENERATIONS, 12 SEGMENTS COMMITTED, 0 BEGUN AND NOT COMMITTED, 3145728 BYTES: WHOLE")
+            require(archive("check rec bench"), "CHECKED bench: 2 GENERATIONS, 8 SEGMENTS COMMITTED, 0 BEGUN AND NOT COMMITTED, 1048576 BYTES: WHOLE")
             # Three unpaced at once, segments of 128 KiB: 16, 20 and 24 of them, so that they end apart.
             racers = {}
             for k, cam in enumerate(("race1", "race2", "race3")):
@@ -25599,7 +25600,7 @@ def archive_disk_check(args, disk):
           f"three writers at {rate} kbit/s each at once ({paced}) and a reader checking each while they wrote; after a reboot "
           f"every segment kept reads back whole, listed with the SHA-256 the test computed for its bytes; a segment cut by the "
           f"reboot is reported begun and not committed, and a writer opened again goes on after it; one writer unpaced, "
-          f"segments of 256 KiB: {bench[2]} kbit/s, slowest begin {bench[3]} ms, slowest commit {bench[4]} ms; three unpaced at "
+          f"16 segments of 128 KiB: {bench[2]} kbit/s, slowest begin {bench[3]} ms, slowest commit {bench[4]} ms; three unpaced at "
           f"once, segments of 128 KiB, 2 generations kept: {', '.join(f'{s[4]} kbit/s' for s in raced.values())} (slowest begins "
           f"{', '.join(f'{s[6]} ms' for s in raced.values())}, slowest commits {', '.join(f'{s[7]} ms' for s in raced.values())}). "
           f"QEMU {arch} under TCG, not a board's", flush=True)
