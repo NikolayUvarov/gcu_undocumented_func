@@ -27,7 +27,8 @@ def bench_peer(value):
 
 # link.conf words a bench image may carry: bring-up steps only, never a write policy. (`aic8800` went with
 # 205-KRN-0389: the radio starts on rails MIND reads.)
-LINK_WORDS = ('npu-identity',)
+# `a733-720p`: sunxi_display re-times the HDMI output to 1280x720 (205-DRV-0142).
+LINK_WORDS = ('npu-identity', 'a733-720p')
 
 
 def link_conf(words):
