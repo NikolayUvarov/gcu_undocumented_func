@@ -1,6 +1,6 @@
 # 100005-MOB-0072 — POCO C40 stays off after shutdown
 
-**Type:** phone integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-16) · **Blocked by:** [KRN](requests-KRN.md#poco-power-off-mob-2026-12-16) and [DRV](requests-DRV.md#poco-power-off-mob-2026-12-16) review, APP follow-up 100005-APP-0210 · **Roadmap:** H / 100005 · **Constitution:** MC-2.4, MC-3.1, MC-12.1, MC-12.3, MC-12.4
+**Type:** phone integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-16) · **Blocked by:** [100005-KRN-0401](100005-KRN-0401-init-turns-the-poco-off-through-its-pmics-prepare-step.md), [DRV](requests-DRV.md#poco-power-off-mob-2026-12-16) review, APP follow-up 100005-APP-0210 · **Roadmap:** H / 100005 · **Constitution:** MC-2.4, MC-3.1, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -50,3 +50,15 @@ Release 26 reads the Gen2 PMIC reason latches, then suppresses CBLPWR and USB in
 - At uptime 103.111 s the hardware menu selected shutdown. The PMIC release check timed out at 105.633 s. Init declined before stopping services. The shell had discarded the return target for the background desktop. The operator saw only the console and repeated shutdown. This case needs a release-aware confirmation and a return to the same desktop on explicit refusal. Do not retry on an ambiguous IPC failure.
 - The second menu attempt disconnected USB at 13:33:27 UTC. The camera saw a new logo. USB returned at 13:34:10. The new boot of the same A slot reported PON 40 (external supply), POFF 02 (PS_HOLD), WARM 00 and SEQ 80. The trigger byte was e4 again before initialization. Changing it to a4 at runtime did not keep this phone off on USB. These observations do not locate the stage at which it changed back.
 - The operator held Power alone until the display went dark. The relay ended at 13:43:55. USB came back at 13:44:40. This time POFF was 80 (Power), PON c0 (Power and cable), WARM 00 and SEQ 80. The order of the two wake inputs is unknown. See the vendor [reason table](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/47cd8bd80c2c910ed35feadf16e41785fd114603/drivers/soc/jlq/pmic/pon/qpnp-power-on.c#L254-L276).
+
+### Release 27, 2026-12-16
+
+- On the bench at 5a2ee4d86 the initial hold still opens the hardware menu at two seconds. The tap selects. The confirming hold now waits for two stable released samples. The PMIC release check still applies. A definite refusal may restore the immediately interrupted live desktop on its own console. A lost answer never triggers a second command. See the review follow-up 4f158a9fa.
+- The branch was merged to fast-test at d1a508339 before tests on the branch. All 381 Rust host tests passed, including confirmation across the old timeout, a bounced release, a read failure, a short press, and the explicit versus ambiguous reply cases. The 33 WCN library tests, 39 JR510 tools tests, IDL verification and 13 tests, aarch64 QEMU normal on four CPUs, lifecycle with the RTC restart fixture, shutdown, poweroff -f and reboot --off passed.
+- Local USB, all 162 files checked on the card. The paired boot image was restored at 14:07:30 UTC. Release 27 started wm and the server accepted the heartbeat five seconds after ready. The disk record at sequence 62 confirmed B with fallback A. No change to the PMIC wake mask since release 26.
+
+### Confirmation with the cable in, 2026-12-16
+
+- The operator was asked to hold for five seconds on the final confirmation, release and leave USB connected. The USB relay stopped at 14:36:03 UTC. The camera recorded the startup logo, boot text and desktop. USB enumerated at 14:36:49. The same confirmed B 27 reported PON 40, WARM 00, POFF 02, SEQ 80 and triggers e4 before the driver. This run reached PS_HOLD and woke on external power. The duration and count of presses were not measured.
+- APP reviewed the menu at 96cfee004 on internal-dev-messages. KRN reviewed the route at 1bf4cfa0d and delegated [100005-KRN-0401](100005-KRN-0401-init-turns-the-poco-off-through-its-pmics-prepare-step.md). The production name is `power-off`. The shell work remains in 100005-APP-0210.
+- The owner clarified the target. A powered-down handset on battery stays off. If the hardware starts from external power, show battery charge without launching the desktop. On the paired BOE profile, handle this before touching the card. A tap shows the reading again. A deliberate fresh hold starts MIND. On stable removal, ask for shutdown. Preserve recovery, restart and trial boot. Verify charge display, idle, unplug and manual startup separately on the handset. A charger screen is not evidence of electrical power-off.

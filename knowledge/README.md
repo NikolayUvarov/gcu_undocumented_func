@@ -1,7 +1,17 @@
 # knowledge/ — MIND CORE project knowledge base
 
-A folder for findings, verified facts and observations about the code. Each file covers one topic.
-Improvement tasks live separately in `issues/`.
+What the project has learned: verified findings about the code, the hardware and the technologies it studies. Each file covers one topic. Improvement tasks live separately in `issues/`. Every agent and contributor keeps it up to date ([AGENTS.md](../AGENTS.md), section 3, step 5).
+
+## Where knowledge lives
+
+| Kind | Place | Examples |
+|------|-------|----------|
+| A chip, SoC or device: registers, protocols, timings, firmware behaviour, quirks | [`hwdocs/<part>.md`](../hwdocs/README.md) (tables that tools read: `hwdocs/socs/`, `hwdocs/boards/`) | `hwdocs/rtl8852be.md`, `hwdocs/a733-gmac.md` |
+| A board: what runs on it, the evidence, how to work with it and get it back | [`docs/boards/<board>.md`](../docs/boards/) | `docs/boards/orangepi4pro-a733-bringup.md` |
+| A technology, method, tool or outside project studied | `knowledge/<topic>.md`, listed below | `06-apple-security-lessons.md` |
+| The code itself: architecture, build, contracts | `knowledge/` (files 01–05 below) | |
+
+## Files here
 
 | File | Contents |
 |------|-----------|
@@ -11,8 +21,18 @@ Improvement tasks live separately in `issues/`.
 | [04-handoff-vs-code-matrix.md](04-handoff-vs-code-matrix.md) | Comparison of the handoff document with the code, links to issues |
 | [05-observations-and-risks.md](05-observations-and-risks.md) | Other observations and risks not covered by issues, or covered only partially |
 | [06-apple-security-lessons.md](06-apple-security-lessons.md) | Apple's platform security mechanisms, their equivalents on Intel, AMD and ARM, what MIND Core has, and what it could take (proposals, in priority order) |
+| [07-sha-256-and-random-number-instructions.md](07-sha-256-and-random-number-instructions.md) | SHA-256 and random-number instructions on x86-64 and AArch64: how MIND Core detects them, which QEMU 8.2.2 models offer them, speed natively and under TCG, what was not observed on boards |
+| [08-qemu-under-tcg-as-a-storage-bench.md](08-qemu-under-tcg-as-a-storage-bench.md) | What the store's figures from QEMU under TCG mean, and a negative result: a check that read an ended program's log failed under load (round r243d) |
 
-Maintenance rules:
-- A fact is recorded only after it has been verified (a command plus its output, or a reference to a line of code).
-- If a fact becomes outdated, the file is corrected rather than having a contradiction appended.
-- Revision date: 2026-09-17, commit `8ad7550` (added howto build).
+A new topic file takes the next number and gets a row here in the same commit.
+
+## Rules (the maintainer's decision, 2026-12-16)
+
+- **Record what you learn, when you learn it.** Every task and every piece of research records its findings about hardware or a technology on its own branch. Research that ends without code is recorded too. An issue is not closed while its findings are missing here.
+- **Verified facts only.** Each fact names its source: a command and its output, a board log with its SHA-256, a line of code, or a document or source file with its version and licence. A guess is marked as a guess.
+- **Scope.** Each fact says the configuration it holds for: the board, the firmware, the image or commit, the mode (MC-12.1). A test result is evidence, not a proof (MC-12.2); a plan is not a fact (MC-12.3).
+- **Negative results too.** Record what was tried, what happened, and why it is believed to have failed, so nobody repeats it blind.
+- **Restricted sources.** Facts learned from a source whose terms restrict its use (a vendor SDK, a licence-bound tool's output) are recorded as facts only, with their provenance and the permission they rest on. The source's text, code or data never enter the repository.
+- **One truth per fact.** If a fact becomes outdated or turns out wrong, the file is corrected in place, with the date and the evidence, rather than having a contradiction appended.
+- **Text only.** No build, image or test reads `knowledge/`, so a commit that changes only it is text-only ([AGENTS.md](../AGENTS.md), section 4). `hwdocs/` is copied into images on request, so it goes through the gate with the code.
+- Revision date: 2026-12-16 (these rules added).
