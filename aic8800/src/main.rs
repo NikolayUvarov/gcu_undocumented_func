@@ -99,9 +99,10 @@ fn load(file: &Pinned) -> Result<Pages, FileError> {
 /// The firmware files for fw::load, each read and checked on first use.
 struct Store { held: [Option<Pages>; FILES.len()], said: [bool; FILES.len()] }
 impl Store {
-    fn index(name: &str) -> Option<usize> { FILES.iter().position(|f| f.name == name) }
+    // The load names files as Linux keeps them (aic8800d80/<file>); the scope's root is that directory already.
+    fn index(name: &str) -> Option<usize> { let base = name.rsplit('/').next().unwrap_or(name); FILES.iter().position(|f| f.name == base) }
     fn get(&mut self, name: &str) -> Option<&[u8]> {
-        let k = Self::index(name)?;
+        let Some(k) = Self::index(name) else { say(format_args!("{}: NOT A FILE THIS DRIVER PINS", name)); return None };
         if self.held[k].is_none() && !self.said[k] {
             match load(&FILES[k]) {
                 Ok(pages) => { say(format_args!("{}{}: {} BYTES, SHA-256 AS PINNED", DIR, name, FILES[k].bytes)); self.held[k] = Some(pages); }
