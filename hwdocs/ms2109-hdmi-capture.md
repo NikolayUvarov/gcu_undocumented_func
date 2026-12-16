@@ -1,7 +1,7 @@
 # USB HDMI capture stick 534D:2109 ("USB Video", MS2109) — 205-DRV-0157, 205-DRV-0142
 
 A USB 2.0 HDMI capture stick plugged into the Orange Pi 4 Pro's EHCI 1 behind a 1A40:0101 hub, with the board's own
-HDMI output fed into it. MIND uses it to see its own screen (the self-view, `knowledge/07-hdmi-self-view-loop.md`). Facts
+HDMI output fed into it. MIND uses it to see its own screen (the self-view, `knowledge/11-hdmi-self-view-loop.md`). Facts
 are for this stick on this board (MC-12.1). Logs are private on LEG9 in `~/mind-wt/a733-notes/`, by SHA-256 prefix.
 
 ## Identity
