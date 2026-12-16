@@ -599,7 +599,59 @@ The bounds were 0.0235 and 0.039, declared in 178-MOB-0024 before any run. The o
 - **The shapes:** 13 of 13 exact again.
 - **int16, channel 1's bias** (data type 4): 1, 16 and 128 written at +8 all drove channel 1 to 32767.
   - So the word at +8 is not channel 1's bias in units: even 1 there is huge.
-  - **Guess:** channel 1's bias field begins two bytes earlier (byte 6) and is wider than 32 bits, so +8 lands at its bit 16 or above.
+  - **Guess:** channel 1's bias field begins two bytes earlier (byte 6) and is wider than 32 bits, so +8 lands at its bit 16 or above. (Corrected 2026-12-16: the twelfth boot confirmed byte 6; the width is still a guess.)
 - **int16, kernel type 4:**
   - Channel 1 came back as (input − 128) × w × 0.5: w 1 → 2436 for 5000, w 2 → 4872, w 0 → 0. So with kernel type 4 channel 1 reads the 8-bit weight as it is, and still without its bias.
   - Channel 0 saturated at 32767 for every w.
+
+## Twelfth boot, 2026-12-16 18:10 UTC: channel 1's int16 bias is at byte 6
+
+**Under:** the coordinator's round of 2026-12-16 (the twelfth boot agreed; the last full build before the WSL disk is compacted), and its word after the power cycle (one more boot of the same image).
+
+**Configuration:**
+
+- Orange Pi 4 Pro (A733), warm reboot, the firmware's clocks, not a trial, `npu-job`, polled, MMU off;
+- bench cf0a89826 (this branch's abf3a6b07 probes);
+- seeded ISO `75911f7c…`;
+- log: MIND's ring, taken with Effector's `collect_logs` from `mind_977ec0c936dff058`, not over the cable (see below). `ring-12b.txt`, SHA-256 `90b316abfe86274f3049d55fcfa9527218c650e8e230bf01b690829a25d93961`.
+
+**The first attempt (17:04 UTC) lost its log.**
+
+- The board did boot MIND at about 17:05. Its Effector agent was online until 18:04:07.
+- The effector485 cable on COM17 received nothing from 17:02 on: 1 byte through an Ubuntu cold start and two MIND boots, while its sent count kept rising.
+- I read the silent cable, the Ubuntu agent's last state `shutting_down`, a ping that answered and refused TCP ports as a stuck Ubuntu shutdown. That was wrong: the answers came from MIND's network. I did not ask the MIND agent.
+- The coordinator asked the maintainer for a power cycle (about 18:04). Ubuntu came back at 18:04:58, so that boot's ring was lost.
+- The image was restored and verified at 18:08, and the lock was released at 18:08:36.
+
+**The run (lock 18:09:09 to 18:15:34 UTC):**
+
+- The image was staged again and read back, and the one-shot was armed.
+- MIND's agent was online at 18:11:03, and the ring was collected at 18:11:32.
+- With the cable dead, the board was returned with the MIND agent's `exec reboot` (18:13:36). Ubuntu was back at 18:15:10.
+- After the run, the original p3 image, its tail, the GPT and the EFI files were verified. UOVNEXT.BIN was clear, and the four demo services were active.
+- **The clock after the cold start:** Ubuntu came up 3593 s behind, and chrony stepped it at 18:04:50. After the restore, `hwclock` read 18:15:24.81 against the system's 18:15:24.49 UTC.
+
+**Results** (for this board and configuration only):
+
+- **Unchanged:**
+  - first job PASS (0.01601 from float64);
+  - 13 of 13 shapes exact;
+  - the forced timeout reset and the job after it identical;
+  - the client "TEST COMPLETE: PASS" through `mind:npu 1.0` (518 µs, 3072/3072).
+- **int16 (data type 4), the bias words.** The probe used a diagonal weight of 2 at scale 0.5, so an output equals its input when the bias corrects the core's −128. The inputs were channel 0 300 + 13i and channel 1 5000 + 7i. The words are counted from channel 0's bias word:
+
+  | Words at +0, +4 (kernel type) | Channel 0 | Channel 1 |
+  |---|---|---|
+  | 256, 256 (as built; type 0) | 256/256 exact | input − 128, 256/256 |
+  | 256, 256 << 16 (256 at byte 6; type 0) | exact | **256/256 exact** |
+  | 256, 512 << 16 (512 at byte 6; type 0) | exact | input + 128 (5128), as predicted |
+  | 256, 256 << 16 (type 4) | exact | exact |
+
+- **What this settles:** channel 1's bias begins at byte 6, six bytes after channel 0's. It moves its channel by half its value, as channel 0's does.
+  - The earlier readings fit this. "+4 moved nothing" (boot 9): the word at +4 held 256 in bytes 4–5, below channel 1's field. "1 at +8 saturates" (boot 11): byte 8 is bit 16 of channel 1's field.
+- **Kernel type 4:**
+  - Bytes 4–5 held 256 in boot 11 and saturated channel 0; with 0 there (boot 12), channel 0 came back exact.
+  - **Guess, not tested:** each channel's bias is 48 bits, and kernel type 4 reads all of them while type 0 reads the low 32.
+- **Not done:** the coefficient stream's encoding of 16-bit weight values (above 255, or signed) was not built or run. Every type-4 job so far carried the 8-bit stream, whose weights the core read as they are.
+
+**Scope:** evidence for this board and configuration only (MC-12.1); tests against our own simulation (MC-12.2).
