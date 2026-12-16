@@ -1409,9 +1409,11 @@ fn a_pool_of_light_lies_about_its_beams_foot_brightest_there() {
     let (fc, fr) = ((at.x >> 16) as usize, (at.y >> 16) as usize);
     let (lit, _) = pool_alone(&view, &b, &|_| {});
     let top = *lit.iter().max().unwrap();
-    let peak = lit.iter().position(|&x| x == top).unwrap();
-    let (pc, pr) = (peak % 160, peak / 160);
-    assert!(pc.abs_diff(fc) <= 1 && pr.abs_diff(fr) <= 1, "brightest at ({}, {}), the foot at ({}, {})", pc, pr, fc, fr);
+    // the middle of the brightest cells, a few abreast on its flat top (000-APP-0189)
+    let brightest: Vec<usize> = (0..lit.len()).filter(|&i| lit[i] == top).collect();
+    let middle = |f: fn(usize) -> usize| (brightest.iter().map(|&i| f(i)).min().unwrap() + brightest.iter().map(|&i| f(i)).max().unwrap()) / 2;
+    let (pc, pr) = (middle(|i| i % 160), middle(|i| i / 160));
+    assert!(pc.abs_diff(fc) <= 1 && pr.abs_diff(fr) <= 1, "brightest about ({}, {}), the foot at ({}, {})", pc, pr, fc, fr);
     assert!(top >= 40, "the brightest cell is {} levels brighter", top);
     // falling off from the foot every way, gradually: by a few levels a cell, not at once
     let row = |r: usize| (0..160).map(|c| lit[r * 160 + c]).collect::<Vec<_>>();
@@ -1439,6 +1441,23 @@ fn a_pool_of_light_lies_about_its_beams_foot_brightest_there() {
     let (w, _) = pool_alone(&view, &wide, &|_| {});
     assert!(*s.iter().max().unwrap() > top, "stronger");
     assert!(w.iter().filter(|&&x| x >= 10).count() > lit.iter().filter(|&&x| x >= 10).count(), "wider");
+}
+
+#[test]
+fn a_pool_is_softer_than_at_first_in_both_palettes() {
+    // 000-APP-0189: about two thirds of 0179's light at the foot, and its edge more gradual, in both palettes; on the
+    // grey, 0179's pool added 77 levels at the most (bright) and 105 (soft), with 24 and 34 between neighbouring cells.
+    let b = a_beam(0);
+    for (palette, most, step) in [(Palette::Bright, 77, 24), (Palette::Soft, 105, 34)] {
+        let view = over(&b, q!(3.0), q!(5.0), q!(-0.08)).tinted(Tint { palette, ..Tint::default() });
+        let (lit, _) = pool_alone(&view, &b, &|_| {});
+        let top = *lit.iter().max().unwrap();
+        let steepest = (0..lit.len()).flat_map(|i| [(i % 160 + 1 < 160).then(|| (lit[i] - lit[i + 1]).abs()), (i + 160 < lit.len()).then(|| (lit[i] - lit[i + 160]).abs())])
+                                     .flatten().max().unwrap();
+        eprintln!("{}: the brightest {} levels, {} between neighbours", palette.name(), top, steepest);
+        assert!(top * 10 <= most * 7 && top * 10 >= most * 6, "{}: {} levels at the foot, against {}", palette.name(), top, most);
+        assert!(steepest * 10 <= step * 7, "{}: {} levels between neighbours, against {}", palette.name(), steepest, step);
+    }
 }
 
 #[test]

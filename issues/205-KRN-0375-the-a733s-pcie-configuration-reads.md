@@ -1,6 +1,6 @@
 # 205-KRN-0375 — The A733's PCIe as the firmware left it: configuration reads checked, and the one NVMe on the kernel's PCI path
 
-**Type:** kernel (aarch64), PCI · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number (delegated 2026-12-13), and KRN reviews it before its landing request · **Priority:** P1 · **Status:** in progress (2026-12-13, 9f99c0498 in native trial 13, KRN review and enabled-controller handoff pending) · **Blocked by:** [205-KRN-0376](205-KRN-0376-a-device-read-that-survives-an-abort.md) (the contained read) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-12.1, MC-12.3
+**Type:** kernel (aarch64), PCI · **Owner:** `KRN`; MOB / Codex may make it on its own branch under this number (delegated 2026-12-13), and KRN reviews it before its landing request · **Priority:** P1 · **Status:** in progress (2026-12-16: KRN reviewed 9f99c0498 and its seven conditions are met on `claude/205-KRN-0375-a733-retained-pcie`; a board run with the loader's stop of 205-PRT-0023 is pending) · **Blocked by:** [205-KRN-0376](205-KRN-0376-a-device-read-that-survives-an-abort.md) (the contained read) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -41,6 +41,22 @@ As MOB's request sets it out. No system-call change.
 2. **Every controller and configuration read** goes through the contained read. A fault is one line naming the register, and the steps after it are skipped.
 3. **Polling first.** No line or MSI is bound in this task.
 
+## KRN's decision on the Command store (2026-12-16): accepted
+
+The issue's first conditions allowed reads only. The branch adds one write: a 32-bit word to 0x20000004, the firmware's Command with bus mastering (bit 2) cleared and INTx disable (bit 10) set. The Status half is zero, which leaves its write-one-to-clear bits alone. It runs only after the whole chain of checks passed, and it is contained like the reads. KRN accepted it in `MOB/2026-12-16T0404Z-KRN-review-of-205-krn-0375-and-the-cc-en-question.md`: it stops the SSD's DMA before the kernel takes memory the firmware owned.
+
+## Conditions before the landing request (KRN, 2026-12-16), as met on `claude/205-KRN-0375-a733-retained-pcie`
+
+1. **Park before the pool takes memory: met by the second option.** After the park, the probe reads the firmware's ASQ and ACQ through the parked BAR. The grant stands only when both lie in boot-services memory (types 3 and 4) or were never set. Otherwise it is refused, and the line names both addresses and their memory types. Host test: `a733_pcie_keeps_the_grant_only_while_the_firmwares_queues_are_in_its_boot_services_memory`.
+2. **The board tuple: met.** `board()` takes the Orange Pi 4 Pro's root alone, both strings exactly. When the CCU shows the host unclocked or in reset, or its link is down, nothing can master: the probe says so and the firmware's boot-services memory is taken. Host test: `a733_pcie_board_is_the_orange_pi_4_pros_root_alone_and_a_quiet_host_gives_memory_back`.
+3. **The refusal line: met.** It names the read that faulted with its kind and ESR, apart from the last read that answered. A check that fails names the register and the value refused. A controller that is not idle after the park is named by its own line, after the CC and CSTS line.
+4. **`idle()`: met.** It requires CC.EN and CC.SHN clear, CSTS.RDY and CFS clear, and SHST none or complete. NSSRO and PP are masked. Host cases accept CSTS 0x8, 0x10, 0x18 and 0x20 and refuse 0x2, 0x4, 0xC and 0x14.
+5. **The budget's why: met.** It is one entry, 8828 → 8948 (120 lines), with a reason for each part: the containment, the tree binding, the NVMe status model. After KRN-0378 lands, it is recounted on top of that.
+6. **`docs/profile/bootstrap.md`: met.** It says that trials 12 and 13 read natively, and that the idle grant has not yet run on the board.
+7. **Merge main: met** at fc372e3b4. The text conflicts in 0350, 0375 and `issues/README.md` were resolved keeping both sides.
+
+The firmware's stop of the SSD before the handover, KRN's preferred answer to the CC.EN question, is 205-PRT-0023's: the loader on `claude/205-PRT-0023-a733-nvme-stop`. The follow-up KRN named, the NVMe's restart that loses the SSD until a reboot, gets its own number when this lands.
+
 ## Acceptance criteria
 
 - [ ] Host tests of the model on both captured trees, as on MOB's branch, plus the CCU's check of condition 1.
@@ -51,6 +67,48 @@ As MOB's request sets it out. No system-call change.
   - with the SSD removed, the Live shell and the cable still work.
 
   Host tests are not evidence of the board (MC-12.1).
+
+## Candidate for kernel review, 2026-12-13
+
+The candidate includes 205-KRN-0376 at 87c8d589b. The EDK2 reference is
+[SunxiPcieDxe](https://github.com/by-ai-for-ai/edk2-a733/blob/408c9cb091d0aa991b78a20cc8162b4ace385a4d/Platform/OrangePi/OrangePi4ProPkg/Drivers/SunxiPcieDxe/SunxiPcieDxe.c).
+The [vendor CCU definitions](https://github.com/orangepi-xunlong/linux-orangepi/blob/3de7a14a69f9e1fcbfec914c972a5398f0abd6d9/bsp/drivers/clk/sunxi-ng/ccu-sun60iw2.c)
+and the tree name the PCIe AUX and AXI clocks and two resets.
+
+- The ARM64 kernel checks the identity map after installing the vectors.
+  A RAM page anywhere in a containing 2 MiB block, firmware or reserved
+  memory, a competing device page, ECAM or a coherent tree refuses the probe.
+  The CCU's three registers are checked first. No PHY, power, clock, DBI,
+  translation or BAR writes. The platform-node path cannot lend the PCIe
+  ranges or change these clock registers.
+- Only the fixed CFG0 Command low half changes, with zero in Status. A
+  marked store has the same abort recovery and SError window as the load.
+  The test kernel exercises the store at QEMU virt's unassigned page.
+  A late asynchronous error outside that window remains a kernel fault.
+- The kernel parks bus mastering, masks INTx and checks readback. It
+  refuses live firmware queues (CC.EN or CSTS.RDY), fatal status and
+  inaccessible registers. On a refused handoff the boot-services ranges
+  remain outside the frame pool. An enabled controller needs a separate
+  firmware shutdown agreement. No reset or media operation is attempted.
+- Only 10ec:5765, class 010802 at 01:00.0, retained 16 KiB BAR0 at
+  0x22100000, reaches the existing PCI grant path. Recheck the address and
+  idle state before rearming DMA. No MSI or line. The existing driver
+  polls and owns the queues in its private 128 KiB DMA region. On this
+  noncoherent path the kernel cleans and invalidates before uncached
+  mapping. This assumes identity DMA and makes no IOMMU isolation claim.
+- Use the 205-KRN-0350 read-only default, with neither write word present.
+  No client for VFS or blockstore. The board trial still needs a firmware
+  ID, exact image ID, serial log, GPT header read comparison and an
+  absent-device run. No change to the Linux installations or boot state.
+
+## Retained status after trial 12 (2026-12-13)
+
+The first refusal at CC.EN left CSTS unknown. Capture VS, CAP low, CC
+and CSTS after the Command readback, with a final link check. A fault
+or an inaccessible register stops the sequence. No new register write,
+queue, or change to the DMA grant. The board still refuses an enabled
+controller. A nonzero shutdown request or status also blocks the grant.
+KRN and PRT review of the ownership transition is outstanding.
 
 ## Related
 

@@ -29,6 +29,18 @@ DRV added an explicit read-only mode for the first instance in [205-DRV-0137](20
 3. The x86 and aarch64 NVMe groups stay green in the gate.
 4. MOB's first native run on the board identifies and reads the disk with no refused command. A refused write in the log, if one was tried, counts as the policy working. Its evidence is the board's own (MC-12.1); QEMU's runs are not.
 
+## Progress on 2026-12-13
+
+DRV-0137 landed in 22a6170c8. On the A733 root compatible `arm,sun60iw2p1`,
+`init` now selects the primary instance’s `read-only` argument before the
+first start and keeps it in the restart plan. The exact `nvme-write` boot
+word omits the argument. Neither mode offers this disk to the VFS or the
+block store. Even on a Live boot, the word cannot grant a whole disk.
+A bounded partition grant remains separate work.
+
+`tests/fdt_host.rs` feeds both choices to the driver's own argument parser
+and checks lending decisions, instance 1 and the QEMU device trees.
+
 ## Host checks and hardware status, 2026-12-13
 
 The driver argument landed at `22a6170c8`. MOB implemented the init

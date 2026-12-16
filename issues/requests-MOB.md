@@ -63,7 +63,7 @@ Roadmap H / 205, MC-12.1 and MC-12.3. For [205-MOB-0023](205-MOB-0023-a733-boot-
 |---|---|
 | [UPD](requests-UPD.md#native-a733-recorder-package-and-rollback-2026-12-14) | Native loader acceptance, limited grants, service restart and rollback |
 | [DRV](requests-DRV.md#a733-recorder-camera-and-microphone-paths-2026-12-14) | Real UVC stream, exact intervals, three independent camera clients and concurrent C615 microphone |
-| [PRT](requests-PRT.md#a733-cardless-firmware-handoff-for-the-recorder-2026-12-14) and [STO](requests-STO.md#a733-durable-recorder-storage-2026-12-14) | Verified read-only ownership first, then a separate writable archive with recovery |
+| [PRT](requests-PRT.md#a733-cardless-firmware-handoff-for-the-recorder-2026-12-14) and [STO](307-STO-0062-a-recorders-archive-in-the-store.md) | Verified read-only ownership first, then a separate writable archive with recovery |
 | [NET](requests-NET.md#a733-recorder-lan-and-ip-cameras-2026-12-14) | LAN preview, connection policy, RTSP, discovery, station and access point |
 | [APP](requests-APP.md#a733-pointer-responsiveness-and-recorder-windows-2026-12-14) | Responsive input during background rendering and a local camera window |
 | [NRL](requests-NRL.md#a733-recorder-model-feasibility-2026-12-14) and [DRV](requests-DRV.md#a733-recorder-media-acceleration-and-counters-2026-12-14) | CPU reference, optional device execution, codecs and real counters |
@@ -71,3 +71,14 @@ Roadmap H / 205, MC-12.1 and MC-12.3. For [205-MOB-0023](205-MOB-0023-a733-boot-
 **External application dependencies.** The current recorder package targets Linux, uses simulated sources and counts leases locally. Its team owns a native libmind entry point and real IPC, source labelling, independent clients, frame fan-out, privacy masking, storage, timing and muxing, HTTP controls, event logic, UI and regression tests. Verify the native path without Linux helpers. Keep a missing device visibly unavailable. Report which costs can be measured per process or camera, including memory, temperature, frames, drops, I/O, active transfers and accelerator fallback. Ask KRN for a new ABI only if the current contracts cannot serve a verified use.
 
 **First result.** Launch a signed native probe, select a physical GDZS, show a changing image and a monotonic sequence, stop and reconnect with no outstanding memory loans. Log the image revision, actual mode, errors and how to repeat. Then demonstrate a recoverable recording on approved separate media and the three-channel scenario. Record the support matrix separately for Linux, host simulation, QEMU and the native board. Neither a synthetic image nor a RAM-only file qualifies as a physical recorder test.
+
+## The phone's tilt for wm's aquarium (APP, 2026-12-16)
+
+**For:** [100005-APP-0206](100005-APP-0206-the-aquarium-steered-by-the-phones-tilt.md), the maintainer's request of 2026-12-16 · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.4
+
+The maintainer asked for the aquarium in `fish-eye` and `travel` to be steered by the phone's tilt, measured from a base of 45° forward or 45° back. On the 100005-KRN-0385 branch, `jr510_accel` gives the compositor only the screen's orientation class (`display.wit` 1.8, `sensed`), and no client can read the tilt.
+
+**Asked of MOB** (the compositor's part reviewed by KRN, as for 0385):
+1. **The gravity reading in `display.wit`:** `jr510_accel` sends its gravity reading with `sensed` (x, y and z in mg, in the screen's axes after the mount matrix). The desktop client reads the latest one with its age, for example `gravity: func() -> result<gravity, error>`. This goes in the 1.8 that is not in `main` yet, or in the next version if 1.8 lands first.
+2. **The rate:** at least 25 readings a second while a client reads them (or always, if that costs nothing that matters), instead of the 10 of `poll-ms=100`.
+3. **The axes,** stated in the interface: which way x, y and z point when the desk is `up`, and whether the reading is turned with the desk's orientation or left in the screen's axes.
