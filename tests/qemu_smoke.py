@@ -9360,7 +9360,7 @@ def camera_segments_files(mtype, segmented, tone=False):
     print(f"PASS: camera's segments: {segmented['said'][0]}; {segmented['said'][1]}; {segmented['said'][2]}; after a kill {segmented['said'][3]}; on the host the list's "
           f"3 segments of 10 frames and {rate} samples each, the picture at 1.5 s the segment's JPEG"
           f"{f' as ffmpeg decodes it (mean difference {apart:.2f} of 255)' if apart is not None else ''}, the export the segments' own bytes"
-          f"{f', the tone heard for {heard:.2f} s across the segments, {quiet * 1000 / rate:.1f} ms silent' if tone else ''}", flush=True)
+          f"{f', the tone heard for {heard:.2f} s across the segments, {quiet * 1000 / rate:.1f} ms silent' if tone and shutil.which('ffmpeg') and shutil.which('ffprobe') else ', the tone not measured (no ffmpeg on this host)' if tone else ''}", flush=True)
 
 
 def camera_sound_files(mtype, sound, tone=False):
@@ -9465,10 +9465,10 @@ def cameras_suite(args):
             vm.close()
         if sound:
             part = f"{image}@@{start * 512}"
-            read = lambda name: subprocess.run(["mtype", "-i", part, f"::/{name}"], env=MTOOLS_ENV, capture_output=True).stdout
-            camera_sound_files(read, sound, bool(tone))
+            from_disk = lambda name: subprocess.run(["mtype", "-i", part, f"::/{name}"], env=MTOOLS_ENV, capture_output=True).stdout
+            camera_sound_files(from_disk, sound, bool(tone))
             if segmented:
-                camera_segments_files(read, segmented, bool(tone))
+                camera_segments_files(from_disk, segmented, bool(tone))
     print(f"PASS: cameras: two test patterns listed; one read for 15 s ({got[1]} frames) while the other was read for 3 s ({read[1]} frames), "
           f"each its own pattern; the camera a program holds is busy for another, a third camera not found{programs} (158-DRV-0082); "
           f"a pattern's 3 modes listed and each opened in turn ({stepped}), `opened` naming the mode (158-DRV-0083)"
