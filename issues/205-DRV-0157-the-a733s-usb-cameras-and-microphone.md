@@ -102,6 +102,23 @@ Evidence for this board, this image and this boot only (MC-12.1).
 - Files are private: `~/.local/share/mind-bench/a733-wifi-trial/selfview-1216b3/`. They hold the clip, three of its
   frames and the stills.
 
+## The capture stick at 720p, 2026-12-16 (the display boot)
+
+One MIND boot, 2026-12-16 14:18–14:20 UTC, under the coordinator's conditions of that day. Image: bench branch
+`claude/205-MOB-0023-a733-bench-1216b`. The tree is c8c65ac1a's aarch64 build with `init` and `sunxi_display` rebuilt at
+542180b98 and `aic8800` at 781b69c45, the manifest signed again; packaged at 5b6c7bb8d with the link words
+`npu-identity` and `a733-720p`. ISO before seeding `52f2ff08…2ccd`, seeded privately with the owner ID, the firmware
+and `autorun-selfview.msh`. Not on trial, returned over effector485. The original region was written back and verified
+at 14:21. Logs are private, on LEG9 in `~/mind-wt/a733-notes/bench1216b4/`. Evidence for this board, this image and this
+boot only (MC-12.1).
+
+- **Clip** (PID 44, camera 1): `102 FRAMES … 94 GOOD FRAMES, 18 BROKEN` (17 by size, 1 overflow). The stream: 84848
+  packets, 0 with errors, **120 dropped (queue full), 33 times behind**.
+- `camera` answered only 38 reads, at most 654 ms apart, so the queue filled on the reading side.
+- The 3rd bench boot gave 98 of 100, 0 behind. The 64-frame ring held there, but not under this boot's load. Not
+  explained yet.
+- **Still:** 1 good frame.
+
 ## Plan
 
 1. **Trial 17.** `autorun.msh` takes one still and 10 s of video from camera 0 with the shared `camera` program. The

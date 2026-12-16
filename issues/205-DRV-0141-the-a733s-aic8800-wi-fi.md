@@ -254,6 +254,21 @@ Evidence for this board, this image and this boot only (MC-12.1).
   - the driver as a wlanfm service;
   - a channel's 0x004f records are MM_CHANNEL_SURVEY_IND, counted now and not read.
 
+## The boot image's own driver scans both bands, 2026-12-16 (the display boot)
+
+One MIND boot, 2026-12-16 14:18–14:20 UTC, under the coordinator's conditions of that day. Image: bench branch
+`claude/205-MOB-0023-a733-bench-1216b`. The tree is c8c65ac1a's aarch64 build with `init` and `sunxi_display` rebuilt at
+542180b98 and `aic8800` at 781b69c45, the manifest signed again; packaged at 5b6c7bb8d with the link words
+`npu-identity` and `a733-720p`. ISO before seeding `52f2ff08…2ccd`, seeded privately with the owner ID, the firmware
+and `autorun-selfview.msh`. Not on trial, returned over effector485. The original region was written back and verified
+at 14:21. Logs are private, on LEG9 in `~/mind-wt/a733-notes/bench1216b4/`. Evidence for this board, this image and this
+boot only (MC-12.1).
+
+- `aic8800` at 781b69c45, from the image itself without a replace: the radio started (same MAC and firmware).
+- 2.4 GHz: 18 networks, 13 channel surveys, end `(0, 0, 18)` in 1497 ms.
+- 5 GHz: 7 networks, 25 surveys, end `(0, 0, 7)` in 2880 ms.
+- Passive, nothing joined.
+
 ## Related
 
 - [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md): the board's baseline and its evidence.
