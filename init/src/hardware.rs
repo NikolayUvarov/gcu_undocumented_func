@@ -230,6 +230,7 @@ pub struct Nodes {
     /// The board's I2C bus for sunxi_i2c, bound on its exact tuple (100004-KRN-0366).
     pub twi: Option<crate::sunxi_twi_nodes::Binding>,
     pub a733_twi: Option<crate::a733_twi::Binding>,
+    pub a733_sdio: Option<crate::a733_sdio::Binding>,
 }
 
 // The EHCI nodes found, each after a space, or ` -1` when none was (100004-KRN-0314).
@@ -321,6 +322,7 @@ pub fn platform_nodes(link: &[u8]) -> Nodes {
             };
             found.a733_mmc = crate::a733_mmc::find(&t, table.1.as_slice());
             if let Some(binding) = found.a733_mmc { found.mmc = Some((binding.sd, crate::a733_mmc::COMPATIBLE)); }
+            found.a733_sdio = crate::a733_sdio::find(&t, table.1.as_slice());
             found.jr510 = crate::jr510_nodes::find(&t, table.1.as_slice());
             found.twi = match crate::sunxi_twi_nodes::find(&t, table.1.as_slice()) {
                 Ok(binding) => binding,

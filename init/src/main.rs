@@ -4,6 +4,8 @@
 mod a733_mmc;
 #[path = "../../common/a733_twi.rs"]
 mod a733_twi;
+#[path = "../../common/a733_sdio.rs"]
+mod a733_sdio;
 #[path = "../../common/a733_gmac.rs"]
 mod a733_gmac;
 // init: holds the bootstrap authority (platform privilege) and is the only place with service policy:
@@ -871,6 +873,24 @@ impl Init {
         })
     }
 
+    // SDC1 and the radio's enable as Linux leaves them (205-DRV-0141): each masked write read back, PM1 low then high.
+    fn sdio_open(&self, b: &a733_sdio::Binding) -> Result<()> {
+        let before = [node_update(b.ccu, a733_sdio::CLOCK, 0, 0)?, node_update(b.ccu, a733_sdio::GATE, 0, 0)?,
+                      node_update(b.pins, a733_sdio::PG_MUX, 0, 0)?, node_update(b.r_pio, a733_sdio::PM_MUX, 0, 0)?, node_update(b.r_pio, a733_sdio::PM_DATA, 0, 0)?];
+        mind::println!("[INIT] A733 SDC1 FOUND: CLOCK {:#X}, GATE {:#X}, PG {:#X}, PM {:#X}, PM DATA {:#X}", before[0], before[1], before[2], before[3], before[4]);
+        for w in a733_sdio::SETUP {
+            let node = match w.block { a733_sdio::Block::Ccu => b.ccu, a733_sdio::Block::Pins => b.pins, a733_sdio::Block::RPins => b.r_pio };
+            let actual = node_update(node, w.offset, w.mask, w.value)?;
+            if actual & w.mask != w.value & w.mask {
+                mind::println!("[INIT] A733 SDC1 SETUP +{:#X}: READBACK {:#X}, EXPECTED {:#X}/{:#X}", w.offset, actual, w.value, w.mask);
+                return Err(Error::Other(ERR_BUSY));
+            }
+            if w.settle_ms > 0 { let _ = mind::time::sleep(w.settle_ms); }
+        }
+        mind::println!("[INIT] A733 SDC1: 24 MHZ OSCILLATOR, PG0..PG5 SDC1, PM1 PULSED; RAILS NOT READ BY MIND");
+        Ok(())
+    }
+
     fn wired_cards(&self) -> [Option<&'static str>; 2] {
         let mut result = [None; 2]; let mut count = 0;
         for name in ["virtio_net", "virtio_net#1", "rtl8168", "rtl8168#1", "sun8i_emac", "a733_gmac"] {
@@ -1552,6 +1572,16 @@ impl Init {
                 grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, node, 0)?, 0);
                 grants.add(SLOT_VFS, self.badged(&mut minted, "vfs_server", mind::fs::BADGE_READER)?, CLIENT);
                 let _ = core::fmt::Write::write_str(&mut args, core::str::from_utf8(hardware::SDIO_WIFI).unwrap_or(""));
+            }
+            // The A733's AIC8800D80 on SDC1 (205-DRV-0141, a bench candidate for KRN's review): SDC1's clock, reset and
+            // PG0..PG5 set as Linux leaves them for the radio, PM1 (WLAN_REG_ON) pulsed, then SDC1's page and a reader for
+            // data/firmware/aic8800d80/. The rails are not read by MIND yet: the driver is told so. Polled: no line.
+            "aic8800" => {
+                let b = self.nodes.a733_sdio.ok_or(Error::NotFound)?;
+                self.sdio_open(&b)?;
+                grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, b.sdc1, 0)?, 0);
+                grants.add(SLOT_VFS, self.badged(&mut minted, "vfs_server", mind::fs::BADGE_READER)?, CLIENT);
+                let _ = core::fmt::Write::write_fmt(&mut args, format_args!("{} hz={} rails=retained pins=sdc1 wlan=ready reset=own", a733_mmc::COMPATIBLE, a733_sdio::CARD_HZ));
             }
             // The H5's CIR receiver on the expansion board (100004-KRN-0317, for DRV's 100004-DRV-0124): its clocks and pin
             // opened, then its page lent whole with R_PIO's registers, which share it (MC-3.1's cost, the profile's);
@@ -3191,7 +3221,7 @@ fn boot_order() -> impl Iterator<Item = usize> {
 // What a safe start may leave out (000-KRN-0076): the drivers and gateways of radios, cameras and sound, which a frozen
 // run was most likely in; only those a run of this slot was starting when it ended (000-KRN-0217). Their plans are
 // prepared and their devices stopped, so `svc start` starts them (000-KRN-0131), and so do they by themselves later.
-const SAFE_LEFT_OUT: [&str; 9] = ["bcm_wifi", "bcm_fmac", "video_gw", "audio_gw", "tts", "rtw89_wifi", "rtw88_wifi", "bt_hci", "display"];
+const SAFE_LEFT_OUT: [&str; 10] = ["bcm_wifi", "bcm_fmac", "aic8800", "video_gw", "audio_gw", "tts", "rtw89_wifi", "rtw88_wifi", "bt_hci", "display"];
 // The run's mark is cleared this long after READY: a run that got that far ended well enough.
 const MARK_CLEAR_MS: usize = 60_000;
 
