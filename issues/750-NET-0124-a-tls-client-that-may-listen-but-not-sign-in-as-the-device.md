@@ -1,6 +1,6 @@
 # 750-NET-0124 — A `tls` client that may listen, but never offers the device certificate as a client
 
-**Type:** service (`tls`), init · **Owner:** `NET` (KRN for `init`'s line) · **Priority:** P1 · **Status:** open · **Blocked by:** — · **Roadmap:** stage V / 750 · **Constitution:** MC-2.3, MC-3.1, MC-11.9
+**Type:** service (`tls`), init · **Owner:** `NET` (KRN for `init`'s line) · **Priority:** P1 · **Status:** in progress · **Blocked by:** — · **Roadmap:** stage V / 750 · **Constitution:** MC-2.3, MC-3.1, MC-11.9
 
 ## Problem
 
@@ -38,3 +38,19 @@ NET's decision of 2026-12-16:
 - 110-NET-0069 (`tls.wit` 1.3's server role).
 - 351-NET-0022 (`BADGE_TLS_NO_DEVICE`).
 - `docs/profile/threat-model.md`.
+
+## Progress (2026-12-16, NET)
+
+On `claude/750-NET-0124-a-listening-tls-client`:
+- **`libmind/src/network.rs`.** `BADGE_TLS_LISTEN` (2), and the rule as two functions:
+  - `tls_client_certificate(badge)` holds for an unbadged client alone;
+  - `tls_listen(badge)` holds unless the badge has `BADGE_TLS_NO_DEVICE`.
+- **`tls`** asks those functions on `start` with `client-certificate` and on `listen`.
+- **`init`** lends `effector` its `tls` client badged `BADGE_TLS_LISTEN`. Every other `BADGE_TLS_NO_DEVICE` copy is unchanged.
+- **`idl/tls.wit`'s text** names the badge, and the bindings are regenerated (`scripts/mind_idl.py --check` passes).
+- **`docs/profile/bootstrap.md`** says what `effector`'s client may do.
+
+**Tested** in this session's container:
+- `tests/tls_badges_host.rs`: 3 tests, passed;
+- `tests/netpolicy_host.rs`: 6, passed;
+- `tls` and `init` build for x86_64.
