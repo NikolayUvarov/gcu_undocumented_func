@@ -28,6 +28,10 @@ mod a733_usb;
 mod jr510_nodes;
 #[path = "../../common/jr510_pmic.rs"]
 mod jr510_pmic;
+#[path = "../../common/sunxi_twi_nodes.rs"]
+mod sunxi_twi_nodes;
+#[path = "../../common/sunxi_i2c_clients.rs"]
+mod sunxi_i2c_clients;
 mod hardware;
 mod legacy;
 mod safe;
@@ -78,6 +82,8 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "the A733 GMAC210 MAC registers; 266240 bytes DMA below 4 GiB; net endpoint; polled",
     "the H5's DE2 mixer 0's first 16 KiB and TCON TV's page, back buffers of the GOP's frame; or the H616's DE, HDMI, PHY and TCONs and an 8 MiB region, init having opened their clocks",
     "the H5's CIR page, shared with R_PIO's; input; polled; init opened its clocks, reset and pin",
+    "an Allwinner TWI's page (the Zero 3's R_I2C or the H5's TWI0), init having opened its clock, reset and pins; badged clients; polled",
+    "a client of sunxi_i2c badged for the AXP313A at 0x36, read only; its endpoint for pmic.wit",
     "the POCO C40's SPMI arbiter: its core, read-write channels and EE 0's observer channels; badged clients; polled",
     "a client of spmi_pmic badged for the PON block and GPIO 5, read only; input; polled",
     "screen; process control; input; the serial line"];
@@ -1498,6 +1504,31 @@ impl Init {
                 let _ = core::fmt::Write::write_str(&mut args, compatible);
                 if self.nodes.a733_mmc.is_some() { let _ = core::fmt::Write::write_fmt(&mut args, format_args!(" {}", a733_mmc::PROFILE)); }
                 if !self.link_word("mmc-write") { let _ = core::fmt::Write::write_str(&mut args, " ro"); }
+            }
+            // The boards' I2C buses (100004-KRN-0366, for MOB's 100004-MOB-0006): the Zero 3's R_I2C or the H5's TWI0, bound
+            // on its exact tuple (sunxi_twi_nodes); its clock, reset and pins read, and written by the kernel's masked writes
+            // only where U-Boot left them otherwise; then its page alone. Polled: no line. Clients by badge
+            // (common/sunxi_i2c_clients.rs).
+            "sunxi_i2c" => {
+                let b = self.nodes.twi.ok_or(Error::NotFound)?;
+                // A refused or failed opening is no device, never a failed boot service: the boot goes on (condition 4).
+                match sunxi_twi_nodes::open(&b, node_update) {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(offset)) => { mind::println!("[INIT] sunxi_i2c: THE MASKED WRITE AT +{:#X} DID NOT TAKE: NOT STARTED", offset); return Err(Error::NotFound); }
+                    Err(e) => { mind::println!("[INIT] sunxi_i2c: ITS CLOCK, RESET OR PINS NOT READ OR WRITTEN ({:?}): NOT STARTED", e); return Err(Error::NotFound); }
+                }
+                grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, b.bus, 0)?, 0);
+                grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
+                let _ = b.args(&mut args);
+            }
+            // The Zero 3's AXP313A (100004-KRN-0366, for MOB's 100004-MOB-0007), only while sunxi_i2c runs on its R_I2C:
+            // sunxi_i2c's client badged for 0x36 with a `read` access, so the bus refuses any write to the PMIC; its own
+            // endpoint for pmic.wit, whose clients init badges (none yet).
+            "axp_pmic" => {
+                if !self.nodes.twi.is_some_and(|b| b.profile.board == sunxi_twi_nodes::Board::Zero3) || !self.running(service_index("sunxi_i2c")) { return Err(Error::NotFound); }
+                grants.add(SLOT_DEV0, self.badged(&mut minted, "sunxi_i2c", sunxi_i2c_clients::BADGE_AXP313A)?, CLIENT);
+                grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
+                let _ = core::fmt::Write::write_str(&mut args, "x-powers,axp313a");
             }
             // The POCO C40's PMIC arbiter (100005-KRN-0361, for MOB's 100005-MOB-0030): spmi_pmic alone holds it, bound on
             // the exact tuple: its core, its read-write channels and execution environment 0's observer channels. The

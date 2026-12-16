@@ -47,6 +47,10 @@ mod font16;
 mod aquarium;
 #[path = "../wm/src/reefrun.rs"]
 mod reefrun;
+#[path = "../wm/src/phases.rs"]
+mod phases;
+#[path = "../wm/src/cellpaint.rs"]
+mod cellpaint;
 
 use abi::*;
 use desk::{Action, Content, Desk, Hit, Mode, Win, Wm};
@@ -3461,4 +3465,84 @@ fn console_and_the_tests_start_in_wm_the_rest_of_the_network_in_the_shell() {
     for name in menu::TESTS { assert!(menu::starts_itself(name), "{}", name); }
     assert!(menu::CATEGORIES.iter().any(|(label, names)| *label == "Tests and performance" && *names == menu::TESTS));
     for name in ["agent", "msg", "tgtxt", "mail", "www", "netcheck", "telnet"] { assert!(!menu::starts_itself(name), "{}", name); }
+}
+
+#[test]
+fn a_frames_phases_and_the_cells_kept() {
+    use phases::{Drawn, Phase, Phases, Spans};
+    // What a span of frames spent, a frame's share each, the rest the loop's other work (000-APP-0188).
+    let mut p = Phases::new(1_000_000_000);
+    assert_eq!(p.line(1_100_000_000), None);
+    p.add(Phase::Simulation, 2_000_000);
+    p.add(Phase::Scene, 10_000_000);
+    p.add(Phase::Expansion, 6_000_000);
+    p.add(Phase::Composition, 4_000_000);
+    p.add(Phase::Waiting, 70_000_000);
+    p.asked_ms = 60;
+    p.frame(3000, 0);
+    p.frame(1000, 2000);
+    assert_eq!(p.line(1_100_000_000).unwrap(), "2 FRAMES IN 0.1 S, ONE EVERY 50.0 MS: SIMULATION 1.0, SCENE 5.0, EXPANSION 3.0, COMPOSITION 2.0, \
+                                                INFORMATION 0.0, WAITING 35.0 (30 ASKED), THE REST 4.0 MS A FRAME; 2000 CELLS DRAWN AND 1000 KEPT A FRAME");
+    // Phases longer than the span leave no rest, not a negative one.
+    p.add(Phase::Information, 50_000_000);
+    assert!(p.line(1_100_000_000).unwrap().contains("INFORMATION 25.0, WAITING 35.0 (30 ASKED), THE REST 0.0 MS A FRAME"));
+    // The minute alone, or with a reef run's spans: each present takes every phase and frame.
+    let mut s = Spans { minute: Phases::new(0), part: None, all: None };
+    s.add(Phase::Scene, 5);
+    s.asked(3);
+    s.frame(7, 1);
+    assert_eq!((s.minute.ns[1], s.minute.asked_ms, s.minute.frames, s.minute.drawn, s.minute.kept), (5, 3, 1, 7, 1));
+    let mut s = Spans { minute: Phases::new(0), part: Some(Phases::new(0)), all: Some(Phases::new(0)) };
+    s.add(Phase::Waiting, 9);
+    s.frame(2, 0);
+    for p in [&s.minute, s.part.as_ref().unwrap(), s.all.as_ref().unwrap()] { assert_eq!((p.ns[5], p.frames, p.drawn), (9, 1, 2)); }
+    // The reef's cells as last drawn: the same cell again is kept; another, one marked stale, any after `forget` or on a
+    // grid of another size are drawn; a cell not the reef's (None) always.
+    let mut d = Drawn::default();
+    assert!(d.draw(0, 3, Some(5u32)));
+    assert!(!d.draw(0, 3, Some(5)));
+    assert!(d.draw(0, 3, Some(6)));
+    assert!(!d.draw(0, 3, Some(6)));
+    assert!(d.draw(1, 3, None) && d.draw(1, 3, None));
+    d.stale(0);
+    assert!(d.draw(0, 3, Some(6)));
+    assert!(!d.draw(0, 3, Some(6)));
+    d.forget();
+    assert!(d.draw(0, 3, Some(6)));
+    assert!(d.draw(0, 4, Some(6)) && !d.draw(0, 4, Some(6)));
+    assert!(d.draw(9, 4, Some(1)) && d.draw(9, 4, Some(1)));
+    d.stale(9); // outside the grid: nothing to mark
+}
+
+#[test]
+fn a_cell_drawn_a_row_at_a_time_is_the_cell_drawn_a_pixel_at_a_time() {
+    // 000-APP-0188: every glyph of the 8 × 16 font, as mind::gfx's glyph16 draws it with a background, on pixels wider
+    // apart than the screen is wide; a cell not wholly on them is left for the caller.
+    let (width, height, stride) = (37usize, 40usize, 48usize);
+    let by_pixel = |pixels: &mut Vec<u32>, x: usize, y: usize, rows: &[u8; 16], fg: u32, bg: u32| {
+        for (r, &bits) in rows.iter().enumerate() {
+            if y + r >= height { break; }
+            for c in 0..8 { if x + c < width { pixels[(y + r) * stride + x + c] = if bits & (0x80 >> c) != 0 { fg } else { bg }; } }
+        }
+    };
+    let chars: Vec<char> = (0x20u8..0x7F).map(|b| b as char).chain(['█', '░', 'é', '\u{2603}']).collect();
+    for (k, &ch) in chars.iter().enumerate() {
+        let rows = font16::glyph(ch);
+        let (fg, bg) = (0x10_2030 + k as u32 * 0x01_0305, 0xC0_B0A0 ^ (k as u32 * 0x0F_0F0F));
+        for (x, y) in [(0, 0), (29, 24), (13, 7)] {
+            let mut want = vec![0xDEAD_BEEFu32; stride * height];
+            let mut got = want.clone();
+            by_pixel(&mut want, x, y, rows, fg, bg);
+            let cell = unsafe { cellpaint::Pixels::at(got.as_mut_ptr(), width, height, stride) };
+            assert!(cell.glyph(x, y, rows, fg, bg), "{:?} at ({}, {}) drawn", ch, x, y);
+            assert!(got == want, "{:?} at ({}, {}): the same pixels, and none beside it", ch, x, y);
+        }
+    }
+    // off the right or the bottom edge, even by a pixel: nothing drawn
+    let mut pixels = vec![7u32; stride * height];
+    let cell = unsafe { cellpaint::Pixels::at(pixels.as_mut_ptr(), width, height, stride) };
+    for (x, y) in [(30, 0), (0, 25), (36, 39)] { assert!(!cell.glyph(x, y, font16::glyph('A'), 1, 2), "({}, {})", x, y); }
+    assert!(pixels.iter().all(|&p| p == 7));
+    // a row: the high bit leftmost
+    assert_eq!(cellpaint::row(0b1000_0001, 9, 4), [9, 4, 4, 4, 4, 4, 4, 9]);
 }

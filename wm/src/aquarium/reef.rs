@@ -11,26 +11,37 @@ const LIGHT: V3 = V3::new(q!(-0.451), q!(0.752), q!(-0.481));
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Rock { pub c: V3, pub r: V3, pub tone: u32 }
 
-/// Where a ray from `o` along `d` (z one) first meets the ellipsoid (c, r), above `floor`: its depth and normal.
-fn cast(o: V3, d: V3, c: V3, r: V3, floor: F) -> Option<(F, V3)> {
-    // In the ellipsoid's own units it is the unit sphere: |o' + t d'|² = 1.
-    let k = |v: F, r: F| ((v as i64) << 16) / r.max(1) as i64;
-    let (ox, oy, oz) = (k(o.x - c.x, r.x), k(o.y - c.y, r.y), k(o.z - c.z, r.z));
-    let (dx, dy, dz) = (k(d.x, r.x), k(d.y, r.y), k(d.z, r.z));
-    let a = (dx * dx + dy * dy + dz * dz) >> 16;
-    let b = (ox * dx + oy * dy + oz * dz) >> 16; // half of b
-    let cc = ((ox * ox + oy * oy + oz * oz) >> 16) - ONE as i64;
-    if a <= 0 { return None; }
-    let disc = (b as i128 * b as i128 - a as i128 * cc as i128) >> 16;
-    if disc < 0 { return None; }
-    let root = sqrt64((disc as i64).min(i64::MAX >> 17) << 16) as i64; // Q16
-    let t = ((-b - root) << 16) / a;
-    if t < NEAR as i64 || t > FOG_FAR as i64 { return None; }
-    let t = t as F;
-    let p = o.add(d.scale(t));
-    if p.y < floor { return None; }
-    let n = V3::new(div(p.x - c.x, mul(r.x, r.x).max(1)), div(p.y - c.y, mul(r.y, r.y).max(1)), div(p.z - c.z, mul(r.z, r.z).max(1)));
-    Some((t, n.unit()))
+/// Where rays from one point meet the ellipsoid (c, r): the start in the ellipsoid's own units is worked out once for
+/// all of them (000-APP-0188).
+struct Cast { c: V3, r: V3, ox: i64, oy: i64, oz: i64, cc: i64 }
+
+impl Cast {
+    fn from(o: V3, c: V3, r: V3) -> Self {
+        // In the ellipsoid's own units it is the unit sphere: |o' + t d'|² = 1.
+        let k = |v: F, r: F| ((v as i64) << 16) / r.max(1) as i64;
+        let (ox, oy, oz) = (k(o.x - c.x, r.x), k(o.y - c.y, r.y), k(o.z - c.z, r.z));
+        Self { c, r, ox, oy, oz, cc: ((ox * ox + oy * oy + oz * oz) >> 16) - ONE as i64 }
+    }
+
+    /// Where the ray from `o` along `d` (z one) first meets it, above `floor`: its depth and normal.
+    fn hit(&self, o: V3, d: V3, floor: F) -> Option<(F, V3)> {
+        let (c, r) = (self.c, self.r);
+        let k = |v: F, r: F| ((v as i64) << 16) / r.max(1) as i64;
+        let (dx, dy, dz) = (k(d.x, r.x), k(d.y, r.y), k(d.z, r.z));
+        let a = (dx * dx + dy * dy + dz * dz) >> 16;
+        let b = (self.ox * dx + self.oy * dy + self.oz * dz) >> 16; // half of b
+        if a <= 0 { return None; }
+        let disc = (b as i128 * b as i128 - a as i128 * self.cc as i128) >> 16;
+        if disc < 0 { return None; }
+        let root = sqrt64((disc as i64).min(i64::MAX >> 17) << 16) as i64; // Q16
+        let t = ((-b - root) << 16) / a;
+        if t < NEAR as i64 || t > FOG_FAR as i64 { return None; }
+        let t = t as F;
+        let p = o.add(d.scale(t));
+        if p.y < floor { return None; }
+        let n = V3::new(div(p.x - c.x, mul(r.x, r.x).max(1)), div(p.y - c.y, mul(r.y, r.y).max(1)), div(p.z - c.z, mul(r.z, r.z).max(1)));
+        Some((t, n.unit()))
+    }
 }
 
 impl Rock {
@@ -51,9 +62,10 @@ impl Rock {
         }
         if c0 > c1 { return; }
         let (c0, c1, r0, r1) = (c0.max(0), c1.min(grid.cols as i64 - 1), r0.max(0), r1.min(grid.rows as i64 - 1));
+        let from = Cast::from(view.cam, self.c, self.r);
         for row in r0..=r1 {
             for col in c0..=c1 {
-                let Some((t, n)) = cast(view.cam, view.ray(col, row), self.c, self.r, view.floor) else { continue };
+                let Some((t, n)) = from.hit(view.cam, view.ray(col, row), view.floor) else { continue };
                 let lit = clamp01(n.dot(LIGHT));
                 let lum = q!(0.05) + mul(q!(0.75), mul(lit, super::math::sqrt(lit)));
                 let tone = shade(self.tone, q!(0.28) + mul(q!(0.62), lit));
@@ -352,12 +364,18 @@ impl Anemone {
                 let tone = shade(mix(STEM, TIP, tipness), depth);
                 let shine = mul(mul(glow, q!(0.55) + mul(q!(0.45), depth)), q!(0.25) + mul(q!(0.75), tipness));
                 let (rc, rr) = ((r >> 16) as i64 + 1, (r >> 17) as i64 + 1);
-                for dr in -rr..=rr {
-                    for dc in -rc..=rc {
-                        let (col, row) = (pr.col() + dc, pr.row() + dr);
+                // only the grid's cells, and of them only those inside the disc and nearer than what is there: a cell
+                // the grid would refuse costs no colour (000-APP-0188)
+                let (c0, c1) = ((pr.col() - rc).max(0), (pr.col() + rc).min(grid.cols as i64 - 1));
+                let (r0, r1) = ((pr.row() - rr).max(0), (pr.row() + rr).min(grid.rows as i64 - 1));
+                let r2 = r as i64 * r as i64;
+                for row in r0..=r1 {
+                    for col in c0..=c1 {
+                        if pr.z >= grid.depth[row as usize * grid.cols + col as usize] { continue; }
                         let (ox, oy) = (((col << 16) + (ONE as i64 / 2)) - pr.x, (((row << 16) + (ONE as i64 / 2)) - pr.y) * 2);
-                        let d = ((((ox * ox + oy * oy) as u64).isqrt() as i64) << 16) / r as i64;
-                        if d >= ONE as i64 { continue; }
+                        let s = ox * ox + oy * oy;
+                        if s >= r2 { continue; }
+                        let d = (((s as u64).isqrt() as i64) << 16) / r as i64;
                         // the lamp is up and to the left
                         let lit = clamp01(q!(0.5) - ((((ox * 8 + oy * 6) / 10) << 15) / r as i64).clamp(-(ONE as i64), ONE as i64) as F);
                         let rim = d > q!(0.70) as i64;
