@@ -56,6 +56,27 @@ On 2026-12-13 the POCO C40 (720 × 1650) ran `wm` by touch: taps worked and a wi
   - Not done: the larger scale chosen from the panel's size (item 2), full-screen windows (item 3), gestures (item 4), the on-screen keyboard (item 5), the safe rectangle (waits for display 1.9 on `main`, [100005-APP-0198](100005-APP-0198-the-screens-safe-areas.md)).
   - Evidence: QEMU (TCG, x86-64, in this session's container), 2026-12-16: the `tablet` suite's touch check, QEMU's VirtIO tablet standing in for a panel (it is no phone, MC-12.1): `touch = on` logged `[WM] TOUCH ON (ON, THE PANEL 1280X800)`, the icon opened the launcher, a tap entered Files; the `wm` suite's Settings check: the Touch row turned the mode on and off, then auto, kept in `data/wm.conf`. Host tests: `tests/wm_host.rs`, 76 tests, pass (`the_touch_launcher`, `shortcuts_kept_found_and_said`, `a_program_pinned_started_and_removed_by_touch`, `settings_reflow_on_a_phone`).
   - Found by the QEMU check: the catalogue read in the background after `wm` starts changed under an open launcher, so a tap could land on an entry that was not there yet. The launcher, like the menu, is no longer changed while it is open.
+- **2026-12-16: item 5, the on-screen keyboard opened and hidden by touch** (MOB's request of 2026-12-16).
+  - `wm/src/keyboard.rs`: four rows of keys over the foot of the first screen, above the status line; each row a target high (72 pixels) where half the room between the bars holds four rows, else a quarter of that half (2 cells of 32 pixels, 64 pixels, at 200 % on the turned POCO). Each row is 11 keys wide.
+    - Layers: English (`qwerty`), Russian (`йцукен`; a hold of `HOLD_MS` on `е` or `ь` gives `ё` or `ъ`), `123` and `#+=`; Shift for one letter, twice for every letter; Backspace, Space, Enter, `RU`/`EN` and ▼ (Hide).
+    - A key counts when the finger lifts on the key it pressed. A finger slid off it, the screen turned (`relayout`) or the keys hidden meanwhile type nothing.
+    - Each key makes the event word a keyboard's key makes (`keys::event`: a letter with `MOD_SHIFT` or `MOD_CAPS` when shifted, Backspace and Enter as the PS/2 decoder makes them). `wm`'s main loop sends it where a key goes: `Wm::key`, then the window in front on `Forward`.
+  - Opened by its icon right of the launcher's, hidden by its own ▼. Neither changes the focus or the text, and nothing under the keys gets the press or the lift.
+    - The windows of the first screen keep above the keys (`Desk::keep`): one filling the area fills what is left, another is moved up or made shorter, and each gets its frame back when the keys hide unless it was changed meanwhile. A full-screen window ends above them.
+    - The icons are not drawn while the keys show, so the window's last lines stay clear.
+  - Run asks for text: it shows the keys at once, with its line above them. Hidden with ▼, they stay hidden while that line is edited; their icon brings them back without closing Run; keys Run showed go with Run.
+  - The state line says `KEYBOARD=EN` (`RU`, `123`, `SIGNS`, `+SHIFT`, `+CAPS`) while they show, never what is typed.
+  - Not done:
+    - a program's own field showing the keys: `window.wit` has no mark that a window wants text, asked of KRN in `requests-KRN.md` ("A window that says it wants text", 2026-12-16);
+    - auto-show for Settings' text rows;
+    - the icon while a window is full screen, which waits for item 3;
+    - the cutout and the corners, which wait for the safe rectangle ([100005-APP-0198](100005-APP-0198-the-screens-safe-areas.md)); the keys keep one row, the status line's, off the bottom edge;
+    - the phone itself (MOB's bench exercise).
+  - Evidence, host: `tests/wm_host.rs`, 83 tests, pass, on this session's container.
+    - `the_on_screen_keyboards_keys`: the panel upright and turned at 100 %, 150 % and 200 %; every cell one key's in each layer; the touch-only loop typing `Hi, мир! 4№q` and Enter, Backspace included; Shift and Caps; the holds; a slide off and a cancel typing nothing.
+    - `the_on_screen_keyboard_opened_and_hidden_by_touch`: the icon, the frames kept above and given back, the focus kept, no click through, the drawn keys, Run's line above them, a dismissal kept while Run's line is edited, reopened without closing Run, Enter running the line.
+    - `the_on_screen_keyboard_turned_and_left`: a turn with a finger down; 200 % turned; touch mode off; a full-screen window.
+  - The QEMU check of the `tablet` suite's touch mode gains the keys: the icon shows them, ▼ hides them, Run shows them, and `clock` with ↵ typed on them starts clock. It has not run yet.
 
 ## Related
 

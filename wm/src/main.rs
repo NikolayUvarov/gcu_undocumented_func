@@ -1282,8 +1282,19 @@ fn main(info: &'static BootInfo) {
                 let kept = mind::fs::File::create(wm::desk::RUNS_FILE).and_then(|mut file| file.write_at(0, text.as_bytes())).is_ok_and(|n| n == text.len());
                 mind::println!("[WM] RUN HISTORY: {} LINES{}", manager.wm.runs.len(), if kept { " KEPT IN data/wm-run.txt" } else { ", NOT KEPT: data/wm-run.txt CANNOT BE WRITTEN" });
             }
+            // A key of the on-screen keyboard (100005-APP-0197) goes where a keyboard's would: to wm's dialog, or to the
+            // window in front.
+            let (action, typed) = match action {
+                Action::Typed(word) => { manager.wm.notice = None; (Key::from_event(word).map_or(Action::Redraw, |key| manager.wm.key(key)), Some(word)) }
+                action => (action, None),
+            };
             match action {
-                Action::Forward => { if let Input::Key(event) = input { manager.forward(event.to_word()); } }
+                Action::Forward => match (input, typed) {
+                    (_, Some(word)) => manager.forward(word),
+                    (Input::Key(event), None) => manager.forward(event.to_word()),
+                    _ => {}
+                },
+                Action::Typed(_) => {}
                 Action::Redraw => {}
                 Action::Close(id) => manager.close(id),
                 Action::Run(command) if command == menu::SHELL && holds(SLOT_SHELL) => {
@@ -1472,7 +1483,7 @@ fn main(info: &'static BootInfo) {
                     manager.wm.background = backdrop.config.clone();
                     manager.wm.desk.background = backdrop.shown();
                     // Touch mode turned on or off by Settings' screen page (100005-APP-0197).
-                    if wm::launcher::touch_on(backdrop.config.touch, manager.wm.native) != manager.wm.touch { manager.wm.touch = touch_line(&backdrop.config, manager.wm.native); }
+                    if wm::launcher::touch_on(backdrop.config.touch, manager.wm.native) != manager.wm.touch { manager.wm.touch = touch_line(&backdrop.config, manager.wm.native); manager.wm.sync_keyboard(); }
                     (next_pattern, next_info) = (0, 0);
                     mind::println!("[WM] SETTINGS {}{}", backdrop.config.format().lines().filter(|l| !l.starts_with('#')).collect::<Vec<_>>().join("; "), if saved { "; SAVED" } else { "; NOT SAVED" });
                     // A picture wm could not show, from the file's row: Settings, still open, offer the choice of another
