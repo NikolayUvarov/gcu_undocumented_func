@@ -4505,3 +4505,124 @@ fn the_on_screen_keyboard_turned_and_left() {
     wm.show_keyboard(false);
     assert_eq!(wm.desk.content(1), Rect::new(0, 0, 45, 38));
 }
+
+// 100005-APP-0198: the safe rectangle in cells keeps wm clear of the notch and the rounded corners, and of the ways to
+// do so leaves the most cells; the POCO's edges in its four turns at 100, 150 and 200 %.
+#[test]
+fn the_safe_rectangle_clears_the_notch_and_the_corners() {
+    use screens::{clear_of, Edges};
+    // Whether insets in cells keep a rectangle on the grid inside the safe area, the grid from the screen's top left.
+    fn safe(edges: Edges, size: (usize, usize), cell: (usize, usize), insets: [usize; 4]) -> bool {
+        let [t, r, b, l, radius] = edges.map(usize::from);
+        let [top, right, bottom, left] = insets;
+        if left + right >= size.0 || top + bottom >= size.1 { return false; }
+        let (x0, y0, x1, y1) = (left * cell.0, top * cell.1, right * cell.0, bottom * cell.1);
+        if x0 < l || y0 < t || x1 < r || y1 < b { return false; }
+        // Each corner of the rectangle by its distances from the screen's edges: inside the corner's arc.
+        [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].iter().all(|&(dx, dy)| dx >= radius || dy >= radius || (radius - dx).pow(2) + (radius - dy).pow(2) <= radius.pow(2))
+    }
+    let cells = |size: (usize, usize), [top, right, bottom, left]: [usize; 4]| (size.0 - left - right) * (size.1 - top - bottom);
+    for scale in [100, 150, 200] {
+        let cell = scale::cell(scale);
+        for turn in 0..4 {
+            let mut edges: Edges = [0, 0, 0, 0, 40];
+            edges[turn] = 80;
+            let size = scale::cells(scale, if turn % 2 == 0 { (720, 1650) } else { (1650, 720) });
+            let got = clear_of(edges, size, cell);
+            assert!(safe(edges, size, cell, got), "{}% turn {}: {:?}", scale, turn, got);
+            // No other insets in cells keep clear and leave more cells.
+            let most = |px: usize, side: usize| (px + 40).div_ceil(side) + 1;
+            let mut best = 0;
+            for top in 0..=most(edges[0].into(), cell.1) { for bottom in 0..=most(edges[2].into(), cell.1) {
+                for left in 0..=most(edges[3].into(), cell.0) { for right in 0..=most(edges[1].into(), cell.0) {
+                    let insets = [top, right, bottom, left];
+                    if safe(edges, size, cell, insets) { best = best.max(cells(size, insets)); }
+                } }
+            } }
+            assert_eq!(cells(size, got), best, "{}% turn {}: {:?}", scale, turn, got);
+        }
+    }
+    // Upright at 100 %: below the notch, and three rows at the foot rather than five columns at each side.
+    assert_eq!(clear_of([80, 0, 0, 0, 40], (90, 103), (8, 16)), [5, 0, 3, 0]);
+    assert_eq!(clear_of([80, 0, 0, 0, 40], (45, 51), (16, 32)), [3, 0, 2, 0]);
+    // Turned so that the notch is at the left: ten columns there, and the right's corners cleared by its columns.
+    assert_eq!(clear_of([0, 0, 0, 80, 40], (206, 45), (8, 16)), [0, 5, 0, 10]);
+    assert_eq!(clear_of([0; 5], (90, 103), (8, 16)), [0; 4]);
+}
+
+// 100005-APP-0198: wm lays out its first screen inside the safe area: the bars, the windows and a window on the whole
+// screen inside it, the margins the desk's own; a screen too small for it keeps the whole.
+#[test]
+fn wm_keeps_its_bars_and_windows_inside_the_safe_area() {
+    fn draw(wm: &mut Wm) -> (Vec<String>, Vec<u16>) {
+        let (w, h) = (wm.desk.cols, wm.desk.rows);
+        let mut cells = vec![Cell::BLANK; w * h];
+        let mut grid = Grid::new(&mut cells, w, h);
+        let (owner, _) = wm.draw(&mut grid, &DARK, &mut |_: u32, _: usize, _: usize| None, None);
+        ((0..h).map(|y| (0..w).map(|x| grid.get(x, y).ch).collect()).collect(), owner)
+    }
+    let poco = Some([80, 0, 0, 0, 40]);
+    let mut wm = Wm::new(90, 103);
+    wm.desk.add(pixels(1, "clock", 320, 176));
+    wm.set_safe(poco);
+    assert_eq!(wm.safe, poco);
+    assert_eq!(wm.desk.screens.screens[0], Rect::new(0, 5, 90, 95));
+    assert_eq!(wm.desk.area(), Rect::new(0, 6, 90, 93), "below the top bar, above the status line");
+    let (frame, area) = (wm.desk.get(1).unwrap().rect, wm.desk.area());
+    assert!(frame.y >= area.y && frame.bottom() <= area.bottom() && frame.right() <= area.right(), "{:?} in {:?}", frame, area);
+    let (lines, _) = draw(&mut wm);
+    for y in (0..5).chain(100..103) { assert!(lines[y].chars().all(|c| c == '░'), "row {}: {}", y, lines[y]); }
+    assert!(lines[5].chars().any(|c| c != '░' && c != ' '), "the top bar below the notch: {}", lines[5]);
+    // A window on the whole screen fills the safe area, not the margins.
+    wm.desk.toggle_full(1);
+    assert_eq!(wm.desk.content(1), Rect::new(0, 5, 90, 95));
+    let (lines, owner) = draw(&mut wm);
+    let tag = wm.desk.index(1).unwrap() as u16 + 1;
+    for y in 0..103 { assert!((0..90).all(|x| (owner[y * 90 + x] == tag) == (5..100).contains(&y)), "row {}", y); }
+    assert!(lines[0].chars().all(|c| c == '░') && lines[102].chars().all(|c| c == '░'));
+    wm.desk.toggle_full(1);
+    // At 200 % the same pixels take fewer cells.
+    wm.rescale(45, 51, 200);
+    assert_eq!(wm.desk.screens.screens[0], Rect::new(0, 3, 45, 46));
+    // Off, or edges of nothing: the whole screen again.
+    wm.set_safe(None);
+    assert_eq!(wm.desk.screens.screens[0], Rect::new(0, 0, 45, 51));
+    wm.set_safe(Some([0; 5]));
+    assert_eq!((wm.safe, wm.desk.screens.screens[0]), (None, Rect::new(0, 0, 45, 51)));
+    // Too few cells left for Settings: the whole screen.
+    let mut small = Wm::new(45, 24);
+    small.set_safe(poco);
+    assert_eq!(small.desk.screens.screens[0], Rect::new(0, 0, 45, 24));
+}
+
+// 100005-APP-0198: data/wm.conf's safe-area and safe-insets, and Settings' screen page's Safe area row.
+#[test]
+fn the_safe_area_is_a_setting() {
+    use settings::{Outcome, Settings, SAFE_ROW, SCREEN, SCREEN_ROWS};
+    let on = background::Config::default();
+    assert!(on.safe_area && on.safe_insets.is_none());
+    assert!(on.format().ends_with("\nsafe-area = on\nsafe-insets = auto\n"), "{}", on.format());
+    let (given, problems) = background::Config::parse("safe-insets = 80 0 0 0 40\n");
+    assert!(problems.is_empty(), "{:?}", problems);
+    assert_eq!(given.safe_insets, Some([80, 0, 0, 0, 40]));
+    assert_eq!(background::Config::parse(&given.format()).0, given);
+    let off = background::Config { safe_area: false, ..on.clone() };
+    assert_eq!(background::Config::parse("safe-area = off\n").0, off);
+    // By hand before the board's; none when off.
+    assert_eq!((on.safe_edges(None), on.safe_edges(Some([1, 2, 3, 4, 5]))), (None, Some([1, 2, 3, 4, 5])));
+    assert_eq!(given.safe_edges(Some([1, 2, 3, 4, 5])), Some([80, 0, 0, 0, 40]));
+    assert_eq!(background::Config { safe_area: false, ..given.clone() }.safe_edges(Some([1, 2, 3, 4, 5])), None);
+    let (_, problems) = background::Config::parse("safe-insets = 80 0 0\nsafe-area = maybe\nsafe-insets = 80 0 0 0 x\n");
+    assert_eq!(problems.len(), 3, "{:?}", problems);
+    // The row says which, and Enter, → and ← turn it.
+    let mut s = Settings::new(&on, (160, 50));
+    assert_eq!(s.screen_rows(&on)[SAFE_ROW], (SCREEN_ROWS[SAFE_ROW], String::from("[x]  clear of the notch and the corners the board gives")));
+    assert_eq!(s.screen_rows(&given)[SAFE_ROW].1, "[x]  clear of 80 0 0 0 px, corners 40 (data/wm.conf)");
+    assert_eq!(s.screen_rows(&off)[SAFE_ROW].1, "[ ]  the whole screen");
+    for _ in 0..SCREEN { s.key(key(KEY_DOWN), &on); }
+    s.key(key(KEY_ENTER), &on);
+    for _ in 0..SAFE_ROW { s.key(key(KEY_DOWN), &on); }
+    assert_eq!(s.screen_row_name(), "Safe area");
+    assert_eq!(s.key(key(KEY_ENTER), &on), Outcome::Changed(off.clone()));
+    assert_eq!(s.key(key(KEY_RIGHT), &off), Outcome::Changed(on.clone()));
+}

@@ -1051,6 +1051,9 @@ fn main(info: &'static BootInfo) {
     let mut manager = Manager { wm: Wm::new(term.cols(), term.rows()), lives: Vec::new(), generation: u64::MAX, saved: Vec::new(), recordings: Vec::new() };
     fish_lines(&mut backdrop, &mut manager.wm);
     manager.wm.modes = screen_modes(info);
+    // The safe area from data/wm.conf (100005-APP-0198); the board's comes with display.wit 1.8's `safe-area`, not read yet.
+    manager.wm.safe = backdrop.config.safe_edges(None);
+    if let Some([t, r, b, l, radius]) = manager.wm.safe { mind::println!("[WM] SAFE AREA {} {} {} {} PX, CORNERS {} PX", t, r, b, l, radius); }
     manager.wm.relayout(layout_of(lent.as_ref(), &term, cell, (x0, y0)), scale);
     (manager.wm.pixels, manager.wm.scale, backdrop.zoom) = (pixels, scale, scale as usize);
     mind::println!("[WM] SCALE {}%{}: CELLS OF {}X{} PIXELS ON {}X{}", scale, if backdrop.config.scale.is_none() { " (AUTO)" } else { "" }, cell.0, cell.1, pixels.0, pixels.1);
@@ -1484,6 +1487,8 @@ fn main(info: &'static BootInfo) {
                     manager.wm.desk.background = backdrop.shown();
                     // Touch mode turned on or off by Settings' screen page (100005-APP-0197).
                     if wm::launcher::touch_on(backdrop.config.touch, manager.wm.native) != manager.wm.touch { manager.wm.touch = touch_line(&backdrop.config, manager.wm.native); manager.wm.sync_keyboard(); }
+                    // The safe area turned on or off by Settings' screen page (100005-APP-0198): the screens laid out again.
+                    manager.wm.set_safe(backdrop.config.safe_edges(None));
                     (next_pattern, next_info) = (0, 0);
                     mind::println!("[WM] SETTINGS {}{}", backdrop.config.format().lines().filter(|l| !l.starts_with('#')).collect::<Vec<_>>().join("; "), if saved { "; SAVED" } else { "; NOT SAVED" });
                     // A picture wm could not show, from the file's row: Settings, still open, offer the choice of another

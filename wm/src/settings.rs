@@ -105,11 +105,13 @@ pub const DATE: usize = 2;
 /// from the next start (000-APP-0111), whether the shell starts wm at each boot (000-APP-0178); below them, on a desk
 /// of several screens, a row for where each after the first stands (177-APP-0094), `PLACE_ROWS` named by its order.
 pub const SCREEN: usize = 5;
-pub const SCREEN_ROWS: [&str; 6] = ["Scale", "Pointer", "Colour", "Mode", "At boot", "Touch"];
+pub const SCREEN_ROWS: [&str; 7] = ["Scale", "Pointer", "Colour", "Mode", "At boot", "Touch", "Safe area"];
 /// The screen page's row of `desktop` in data/wm.conf (000-APP-0178).
 pub const DESKTOP_ROW: usize = 4;
 /// The screen page's row of `touch` (100005-APP-0197).
 pub const TOUCH_ROW: usize = 5;
+/// The screen page's row that keeps wm clear of the notch and the rounded corners, or not (100005-APP-0198).
+pub const SAFE_ROW: usize = 6;
 pub const PLACE_ROWS: [&str; 7] = ["Screen 2", "Screen 3", "Screen 4", "Screen 5", "Screen 6", "Screen 7", "Screen 8"];
 /// The sides and edges of the shell's `screen place NAME SIDE OTHER start|end` (display.wit 1.7's `place`).
 pub const SIDES: [&str; 4] = ["right-of", "left-of", "below", "above"];
@@ -521,6 +523,7 @@ impl Settings {
                 Some(Config { pointer: sizes[round(at, sizes.len())], ..config.clone() })
             }
             DESKTOP_ROW => Some(Config { desktop: !config.desktop, ..config.clone() }),
+            SAFE_ROW => Some(Config { safe_area: !config.safe_area, ..config.clone() }),
             TOUCH_ROW => {
                 let at = crate::launcher::TOUCHES.iter().position(|t| t.1 == config.touch).unwrap_or(0);
                 Some(Config { touch: crate::launcher::TOUCHES[round(at, crate::launcher::TOUCHES.len())].1, ..config.clone() })
@@ -541,7 +544,12 @@ impl Settings {
                    (SCREEN_ROWS[2], format!("< {} >", colour)), (SCREEN_ROWS[3], format!("< {} > now {}", mode_text(self.modes.next), mode_text(Some(self.modes.now)))),
                    (SCREEN_ROWS[DESKTOP_ROW], String::from(if config.desktop { "[x]  wm, started by the shell after autorun.msh" } else { "[ ]  the shell's prompt; wm when typed" })),
                    (SCREEN_ROWS[TOUCH_ROW], format!("< {} > {}", crate::launcher::TOUCHES.iter().find(|t| t.1 == config.touch).map_or("auto", |t| t.0),
-                                                     if crate::launcher::touch_on(config.touch, self.native) { "on: the launcher's icon, large targets" } else { "off" }))]);
+                                                     if crate::launcher::touch_on(config.touch, self.native) { "on: the launcher's icon, large targets" } else { "off" })),
+                   (SCREEN_ROWS[SAFE_ROW], match (config.safe_area, config.safe_insets) {
+                       (false, _) => String::from("[ ]  the whole screen"),
+                       (true, None) => String::from("[x]  clear of the notch and the corners the board gives"),
+                       (true, Some(e)) => format!("[x]  clear of {} {} {} {} px, corners {} (data/wm.conf)", e[0], e[1], e[2], e[3], e[4]),
+                   })]);
         for (i, name) in (1..self.desk.len()).zip(PLACE_ROWS) {
             let at = self.place_now(i).map(|at| (at % 8 / 2, at / 8, at % 2));
             rows.push((name, format!("{} < {} >", self.desk[i].name, at.map_or(String::from("where the desk put it"), |p| place_text(&self.desk, p)))));
