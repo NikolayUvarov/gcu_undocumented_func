@@ -21,3 +21,7 @@ APP's request of 2026-12-16 needs a fresh acceleration vector while the phone is
 ## Related
 
 [APP-0206](100005-APP-0206-the-aquarium-steered-by-the-phones-tilt.md), [KRN-0385](100005-KRN-0385-the-compositor-turns-the-screen.md), [MOB-0046](100005-MOB-0046-poco-c40-i2c5-accel-and-rotation.md), [MOB-0071](100005-MOB-0071-poco-screen-sleep-and-touch.md).
+
+## POCO C40 slot A, 2026-12-16
+
+The bench uses display 1.10 (1763d11ca) and the normal desktop consumer (7afb33948) on codex/100005-MOB-0071-poco-touch-release. The SC7A20 returned a portrait sample (+3, −41, +994 mg). That is idle polling with steering off. It does not measure active sampling. The phone confirmed release 28 after the agent heartbeat. The host decoder corpus now covers the signed acceleration record (aaf72a052, three cases passed after fixing its missing sample). Active rate, input direction and sleep remain open. See the [touch reachability request](requests-APP.md#reach-steering-from-the-first-visible-background-row-by-touch-mob-2026-12-16).
