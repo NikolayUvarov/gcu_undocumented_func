@@ -25098,7 +25098,7 @@ def touch_mode(vm):
     touch_at(14, 46, "KEYBOARD=EN")  # its icon, right of the launcher's
     assert "MODE=NORMAL" in state(start) and "KEYBOARD=EN" in state(start), state(start)
     start = len(vm.log)
-    touch_at(*key(3, 19, 3), "TOUCH=ON")  # ▼, at the bottom row's right
+    touch_at(*key(3, 20, 2), "TOUCH=ON")  # ▼, at the bottom row's right (its last 2 half keys, 100005-APP-0212)
     assert "KEYBOARD" not in state(start), state(start)
     # Run asks for text: the keys show with it; "clock" and ↵ typed on them start clock, and the keys go with Run.
     start = len(vm.log)
@@ -25108,7 +25108,7 @@ def touch_mode(vm):
     for at in (key(2, 8, 2), key(1, 18, 2), key(0, 17, 2), key(2, 8, 2), key(1, 16, 2)):  # c l o c k
         touch_at(*at, "MODE=RUN")
     start = len(vm.log)
-    touch_at(*key(3, 16, 3), "[WM] STARTED clock")  # ↵
+    touch_at(*key(3, 18, 2), "[WM] STARTED clock")  # ↵, left of ▼ (the arrows ← ↑ ↓ → before it, 100005-APP-0212)
     assert "MODE=NORMAL" in state(start) and "KEYBOARD" not in state(start), state(start)
     start = len(vm.log)
     vm.hmp("sendkey alt-x"); vm.serial(enter=False)
