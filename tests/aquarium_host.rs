@@ -1554,3 +1554,62 @@ fn the_workload_settings_change_alone_and_never_turn_the_intelligence_on() {
         assert!(a.mind().is_none());
     }
 }
+
+// Arm `arm` of an anemone drawn alone, the camera `back` units in front of the arm's middle and looking at it along +z:
+// the grid, which cells are the arm's and which of them its rim; None when the arm is not all on the screen.
+fn arm_alone(a: &aquarium::reef::Anemone, arm: usize, back: F) -> Option<(Grid, Vec<bool>, Vec<bool>)> {
+    let points = a.arm(arm);
+    let view = View::turned(points[aquarium::reef::NODES / 2].sub(V3::new(0, 0, back)), ONE / 4, 0, 160, 50, FLOOR);
+    for p in points {
+        let pr = view.project(p)?;
+        if pr.col() < 2 || pr.row() < 2 || pr.col() > 157 || pr.row() > 47 { return None; }
+    }
+    let mut g = Grid::new(160, 50).unwrap();
+    g.clear(&view);
+    a.draw_arm(&mut g, &view, arm);
+    let mine: Vec<bool> = g.owner.iter().map(|&o| o == REEF).collect();
+    let rim = g.cells.iter().zip(&mine).map(|(c, &m)| m && b"|-/\\".contains(&c.ch)).collect();
+    Some((g, mine, rim))
+}
+
+#[test]
+fn an_anemones_arm_up_close_is_one_tube_with_its_rim_on_its_outline() {
+    // 000-APP-0207: up close each arm was a string of beads, every bead with its rim. Now its rim is a band along its
+    // outline, and its cells are one piece.
+    let a = aquarium::reef::Anemone::new(V3::new(0, FLOOR + q!(0.12), q!(4.0)), 0, 7);
+    let mut seen = 0;
+    for arm in 0..aquarium::reef::ARMS {
+        for back in [q!(0.6), q!(0.9), q!(1.2), q!(1.6), q!(2.0)] {
+            let Some((_, mine, rim)) = arm_alone(&a, arm, back) else { continue };
+            let at = |c: i64, r: i64| c >= 0 && r >= 0 && c < 160 && r < 50 && mine[(r * 160 + c) as usize];
+            let cells = mine.iter().filter(|&&m| m).count();
+            if cells < 60 { continue; }
+            seen += 1;
+            // the rim is a band along the outline: no rim cell farther from the nearest cell not the arm's than about a
+            // third of the arm's widest half (in columns, a row counting two); a bead's ring crosses the arm's middle
+            let outside = |c: i64, r: i64| -> i64 {
+                let mut best = i64::MAX;
+                for dr in -12i64..=12 { for dc in -24i64..=24 { if !at(c + dc, r + dr) { best = best.min(dc * dc + 4 * dr * dr); } } }
+                best
+            };
+            let cells_at: Vec<(i64, i64)> = (0..mine.len()).filter(|&i| mine[i]).map(|i| ((i % 160) as i64, (i / 160) as i64)).collect();
+            let widest = cells_at.iter().map(|&(c, r)| outside(c, r)).max().unwrap();
+            let band = |d2: i64| { let d = (d2 as f64).sqrt(); d <= 0.35 * (widest as f64).sqrt() + 1.5 };
+            let inner = cells_at.iter().filter(|&&(c, r)| rim[(r * 160 + c) as usize] && !band(outside(c, r))).count();
+            assert_eq!(inner, 0, "arm {} from {}: {} rim cells inside the arm of {}", arm, back, inner, cells);
+            // one piece: every cell of the arm reached from the first through its neighbours
+            let first = mine.iter().position(|&m| m).unwrap();
+            let mut reached = vec![false; mine.len()];
+            let mut todo = vec![first];
+            reached[first] = true;
+            while let Some(i) = todo.pop() {
+                let (c, r) = ((i % 160) as i64, (i / 160) as i64);
+                for (dc, dr) in [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, 1), (-1, 1), (1, -1)] {
+                    if at(c + dc, r + dr) { let j = ((r + dr) * 160 + c + dc) as usize; if !reached[j] { reached[j] = true; todo.push(j); } }
+                }
+            }
+            assert_eq!(reached.iter().filter(|&&x| x).count(), cells, "arm {} from {}: the arm in pieces", arm, back);
+        }
+    }
+    assert!(seen >= 40, "{} arms seen whole up close", seen);
+}
