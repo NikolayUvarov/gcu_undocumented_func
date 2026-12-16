@@ -54,6 +54,15 @@ So a delayed report from the receiver, an old input queue, a busy compositor and
   - Host test: `an_inputs_time_to_its_frame_a_minute_at_a_time` in `tests/wm_host.rs` (percentiles, the bound on samples, the wait's bound, the line).
   - `wm` builds for x86-64 and aarch64 without warnings.
   - Not yet: the QEMU numbers (step 3), the fix (step 4).
+- **2026-12-16, step 3's suite.** `tests/qemu_smoke.py --suites latency`: the loader asked for `--latency-mode` (3440x1440 by default) through QEMU's VGA, two cases (a static desktop, Showcase at 20 frames a second with `wm reef`), a mouse move of 8 pixels every 20 ms for `--latency-seconds` (62), wm's line and its CPU time from `stat`. The moving preview is not in it yet. No numbers yet: the run waits for a free machine.
+- **2026-12-16, step 4: the fix, in code.** [`wm/src/bands.rs`](../wm/src/bands.rs) and `wm/src/main.rs`:
+  - a move read with nothing else is drawn at once, before the rest of the pass and the background's frame;
+  - between the scene and its pixels, and between bands of rows of the pixels (16 bands at most, two rows at least), wm reads the input that came and draws a move at once. The pointer is taken off only while a band under it is drawn, so the aquarium's kept cells stay right;
+  - what was read between bands is kept, in order, and the next pass takes it before any new input; while any is kept, wm does not sleep;
+  - the trace counts a batch drawn between bands at its drawing, and a batch that moved nothing at the next pass's frame.
+  - Host test: `the_background_in_bands_and_the_pointer_between_them` (bands, a move during a 60 ms frame drawn within one 4 ms band, a burst of keys, buttons, a release and the wheel kept in order, the bound on what is kept).
+  - `wm` builds for x86-64 and aarch64 without warnings; the wm host tests pass (72).
+  - Not yet: QEMU before and after, the wm and reef suites on both architectures.
 
 ## Related
 

@@ -51,6 +51,8 @@ mod reefrun;
 mod phases;
 #[path = "../wm/src/latency.rs"]
 mod latency;
+#[path = "../wm/src/bands.rs"]
+mod bands;
 #[path = "../wm/src/cellpaint.rs"]
 mod cellpaint;
 
@@ -3594,4 +3596,54 @@ fn an_inputs_time_to_its_frame_a_minute_at_a_time() {
     let mut l = Latency::new(0);
     l.add(Pass { waiting: 0, to_frame: 0, frame: 1_000_000, events: 3, background: false });
     assert!(l.line(1_500_000_000).unwrap().ends_with("IN ALL 1.0/1.0/1.0; NONE WITH A BACKGROUND FRAME IN OR JUST BEFORE THEM"));
+}
+
+#[test]
+fn the_background_in_bands_and_the_pointer_between_them() {
+    use bands::{bands, in_bands, meets, rows_per_band, Held, Step, BANDS, HELD};
+    // 205-APP-0193: the rows in at most BANDS bands of two rows or more, each row once, in order.
+    assert_eq!(rows_per_band(90), 6);
+    assert_eq!((rows_per_band(10), rows_per_band(0)), (2, 2));
+    for rows in [0usize, 1, 2, 7, 37, 90, 135, 300] {
+        let all: Vec<(usize, usize)> = bands(rows, rows_per_band(rows)).collect();
+        assert!(all.len() <= BANDS, "{} rows: {:?}", rows, all);
+        assert_eq!(all.iter().flat_map(|&(a, b)| a..b).collect::<Vec<_>>(), (0..rows).collect::<Vec<_>>());
+        assert!(all.iter().all(|&(a, b)| b > a));
+    }
+    assert_eq!(bands(7, 2).collect::<Vec<_>>(), vec![(0, 2), (2, 4), (4, 6), (6, 7)]);
+    // A band meets the pointer's rows when they share one.
+    assert!(meets(0, 96, 90, 20) && meets(96, 192, 90, 20) && !meets(112, 208, 90, 20) && !meets(0, 90, 90, 20) && !meets(0, 96, 10, 0));
+    // A move during a long frame is drawn within one band: 15 bands of 4 ms, moves coming at 13 ms and 37 ms are drawn
+    // at the next moment between bands; the frame's end would have been 60 ms.
+    let (mut now, arrivals, mut drawn, mut steps) = (0u64, [13u64, 37], Vec::new(), Vec::new());
+    in_bands(90, |step| {
+        steps.push(step);
+        match step {
+            Step::Band(..) => now += 4,
+            Step::Between => if let Some(&a) = arrivals.iter().find(|&&a| a <= now && !drawn.iter().any(|&(was, _)| was == a)) { drawn.push((a, now)); },
+        }
+    });
+    assert_eq!(now, 60);
+    assert_eq!(drawn, vec![(13, 16), (37, 40)]);
+    assert!(drawn.iter().all(|&(a, at)| at - a <= 4));
+    assert_eq!(steps.iter().filter(|s| matches!(s, Step::Between)).count(), 14);
+    assert!(matches!(steps.first(), Some(Step::Band(0, 6))) && matches!(steps.last(), Some(Step::Band(84, 90))));
+    // A burst read between bands is kept in order, a key's release and a button's included, and the next pass takes it
+    // before anything newer.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum E { Move(i32), Press(u8), Release(u8), Down, Up, Wheel(i8) }
+    let mut queue: std::collections::VecDeque<E> = [E::Move(1), E::Press(30), E::Release(30), E::Down, E::Move(2), E::Up, E::Wheel(-1)].into_iter().collect();
+    let mut held = Held::default();
+    let mut read = 0;
+    in_bands(20, |step| if step == Step::Between && read == 0 { read = held.take(|| queue.pop_front()); });
+    assert_eq!((read, held.len(), queue.len()), (7, 7, 0));
+    queue.push_back(E::Move(3));
+    let next_pass: Vec<E> = core::iter::from_fn(|| held.pop().or_else(|| queue.pop_front())).collect();
+    assert_eq!(next_pass, vec![E::Move(1), E::Press(30), E::Release(30), E::Down, E::Move(2), E::Up, E::Wheel(-1), E::Move(3)]);
+    // At most HELD are kept; the rest wait where they were.
+    let mut many: std::collections::VecDeque<u32> = (0..HELD as u32 + 10).collect();
+    let mut held = Held::default();
+    assert_eq!(held.take(|| many.pop_front()), HELD);
+    assert!(!held.room() && !held.push(0) && many.len() == 10 && held.pop() == Some(0));
+    assert!(held.push(7) && held.len() == HELD);
 }
