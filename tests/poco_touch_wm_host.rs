@@ -14,6 +14,8 @@ extern crate alloc;
 #[path = "../wm/src/keyboard.rs"] mod keyboard;
 #[path = "../wm/src/desk.rs"] mod desk;
 #[path = "../tools/jr510_uboot/phone_keys.rs"] mod phone_keys;
+#[path = "../tools/jr510_uboot/phone_status.rs"] mod phone_status;
+#[path = "../common/panel_turn.rs"] mod panel_turn;
 #[path = "../wm/src/launcher.rs"] mod launcher;
 #[path = "../wm/src/shortcuts.rs"] mod shortcuts;
 #[path = "../wm/src/menu.rs"] mod menu;
@@ -98,4 +100,93 @@ fn a_frost_tap_opens_and_closes_the_top_menu_and_a_drag_moves_a_title() {
     assert_eq!(deliver(&mut wm, &mut pen, packet(1, 719, 1649)), Some((89, 102, abi::POINTER_LEFT)));
     assert_eq!(deliver(&mut wm, &mut pen, up), Some((89, 102, 0)));
     assert_eq!(deliver(&mut wm, &mut pen, up), None);
+}
+
+#[test]
+fn the_phone_indicators_miss_the_cutout_corners_controls_and_compositor_marks() {
+    use phone_status::{Link, Status, Strip};
+    use tui::{Cell, Grid};
+
+    for turn in 0..4 {
+        let pixels = panel_turn::size(turn, SIZE.0, SIZE.1);
+        for scale in [100, 150, 200] {
+            let (cw, ch) = scale::cell(scale);
+            let (cols, rows) = scale::cells(scale, pixels);
+            let (ox, oy) = ((pixels.0 % cw) / 2, (pixels.1 % ch) / 2);
+            let mut edges = panel_turn::Insets::board("panel=poco-c40", SIZE).turned(turn);
+            for radius in [40, 68] {
+                edges[4] = radius;
+                let mut wm = desk::Wm::new(cols, rows);
+                wm.safe = Some(edges);
+                wm.rescale(cols, rows, scale);
+                let desk = wm.first();
+                wm.set_safe(Some(edges));
+                assert_eq!(wm.first(), desk);
+                let strip = Strip::fit(pixels, (cw, ch), (ox, oy), edges, desk).expect("space for status");
+                let mut cells = vec![Cell::BLANK; cols * rows];
+                let mut grid = Grid::new(&mut cells, cols, rows);
+                let full = Status { minute: Some(1439), link: Some(Link::Both), cpu: Some(100), battery: Some(100) };
+                strip.draw(&mut grid, full);
+                let mut text = String::new();
+                for y in 0..rows {
+                    for x in 0..cols {
+                        let c = grid.get(x, y);
+                        if c == Cell::BLANK { continue; }
+                        text.push(c.ch);
+                        assert!(strip.first.contains(x, y) || strip.second.contains(x, y));
+                        assert!(!desk.contains(x, y));
+                        for i in [0, cw - 1] {
+                            for j in [0, ch - 1] {
+                                let (a, b) = panel_turn::scan(turn, SIZE.0, SIZE.1, ox + x * cw + i, oy + y * ch + j);
+                                assert!(b < 80 + usize::from(strip.side && scale == 200) && (72..648).contains(&a) && !(304..416).contains(&a),
+                                        "turn {turn}, scale {scale}, native ({a},{b})");
+                                assert!(a < 618 || b > 24, "Effector or Link");
+                            }
+                        }
+                    }
+                }
+                let compact = text.replace(' ', "");
+                for expected in ["23:59", if strip.side { "USBWi-Fi" } else { "USB+WiFi" }, "CPU100%", "▮100%"] {
+                    assert!(compact.contains(expected), "turn {turn}, scale {scale}, {compact}");
+                }
+                wm.set_safe(None);
+                assert!(Strip::fit(pixels, (cw, ch), (ox, oy), edges, wm.first()).is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn the_status_does_not_guess_missing_values_or_reuse_samples() {
+    use phone_status::{load, recent, Link, Status, Strip};
+    use tui::{Cell, Grid, Rect};
+    let mut old = None;
+    assert_eq!(load(&mut old, Some((50, 50))), None);
+    assert_eq!(load(&mut old, Some((75, 125))), Some(25));
+    assert_eq!(load(&mut old, Some((75, 125))), None);
+    assert_eq!(load(&mut old, Some((10, 180))), None);
+    assert_eq!(load(&mut old, None), None);
+    assert_eq!(load(&mut old, Some((20, 200))), None);
+    assert_eq!(load(&mut old, Some((u64::MAX, 200))), Some(100));
+    assert_eq!(Link::read(None, None), None);
+    assert_eq!(Link::read(Some(false), None), Some(Link::Down));
+    assert_eq!(Link::read(Some(true), Some(false)), Some(Link::Wired));
+    assert_eq!(Link::read(None, Some(true)), Some(Link::Wifi));
+    assert_eq!(Link::read(Some(true), Some(true)), Some(Link::Both));
+    assert!(recent(0, 10_000) && recent(100, 0));
+    assert!(!recent(101, 0) && !recent(45, 10_001));
+    let safe = Rect::new(0, 5, 90, 95);
+    assert_eq!(phone_status::margins(false, SIZE, None), None);
+    let fallback = phone_status::margins(true, SIZE, None).unwrap();
+    assert_eq!(fallback, [80, 0, 80, 0, 68]);
+    assert!(Strip::fit(SIZE, (8, 16), (0, 1), fallback, safe).is_none());
+    assert_eq!(phone_status::margins(true, (1650, 720), None), Some([0, 80, 0, 80, 68]));
+    assert!(Strip::fit(SIZE, (8, 16), (0, 1), [0; 5], safe).is_none());
+    assert!(Strip::fit((1080, 2400), (8, 16), (0, 1), [80, 0, 0, 0, 40], safe).is_none());
+    let strip = Strip::fit(SIZE, (8, 16), (0, 1), [80, 0, 0, 0, 40], safe).unwrap();
+    let mut cells = vec![Cell::BLANK; 90 * 103];
+    let mut grid = Grid::new(&mut cells, 90, 103);
+    strip.draw(&mut grid, Status::default());
+    strip.draw(&mut grid, Status { minute: Some(1440), cpu: Some(101), battery: Some(255), link: None });
+    assert!(cells.iter().all(|c| *c == Cell::BLANK));
 }
