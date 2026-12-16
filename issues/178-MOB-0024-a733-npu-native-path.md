@@ -21,7 +21,7 @@ The board's VIPLite NPU executes the vendor graph under Ubuntu, but no MIND driv
 - [x] A path whose source MIND may carry chosen, with evidence (2026-12-16, below).
 - [ ] Driver, kernel grants and runtime integration have agreed owners and numbered implementation tasks. DRV: 178-DRV-0154 and 0155. KRN: 178-KRN-0341, its delegation for init's part asked. NRL: open.
 - [x] MIND powers, clocks and resets the NPU and reads its identity on the board, matching the Linux reference below. Seen 2026-12-16 after a warm reboot with the firmware's clocks ([178-KRN-0341](178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md#on-the-board-2026-12-16-inits-steps-and-the-identity-read)).
-- [ ] A MIND service executes a known graph and matches CPU reference outputs within stated tolerances; timings are for the same graph/input on CPU and NPU.
+- [x] A MIND service executes a known graph and matches CPU reference outputs within stated tolerances; timings are for the same graph/input on CPU and NPU. Met in the 8-bit form, on the Orange Pi 4 Pro only, on 2026-12-16 (fifth run, [178-DRV-0154](178-DRV-0154-the-a733s-npu-service.md#fifth-boot-2026-12-16-1332-utc-with-whole-planes-in-the-y-strides-the-affine-job-meets-its-bounds)): the fixed affine job, within the predeclared bounds 0.0235 and 0.039, 1.02 ms on the NPU and 1.99 ms on the CPU (soft float). The FP16 target stays open.
 - [ ] Device memory isolation, bounds, cache/address-width handling and cancellation/reset tested; failure logs identify CPU fallback and resource reclamation.
 - [ ] Profile states supported operators/precisions, firmware/compiler TCB, tested board and remaining limitations. Ubuntu baseline alone cannot close this task.
 
@@ -201,3 +201,14 @@ A third, agreed boot (12:11 UTC, bench 6c9382209) showed, for this board and bui
 - Nor did the ACUITY graph of our model, read for facts only under the maintainer's word of 2026-12-16: it runs on the shader cores and has no NN descriptor.
 
 Details: [178-DRV-0154](178-DRV-0154-the-a733s-npu-service.md#fourth-boot-2026-12-16-1316-utc-the-layout-experiments).
+
+**The fifth, agreed boot (13:32 UTC, bench b5ec88d7c)** set both y strides to one plane (1024 bytes). The affine job's outputs then equalled the integer simulation byte for byte. Against float64 they were within 0.01601, inside the predeclared bounds 0.0235 and 0.039. This held with tile height 4 or 1, and with 2048. The job took 1.02 ms on the NPU (submit to event, polled) and 1.99 ms for the CPU's soft-float transform of the same input.
+
+This is evidence for this board, configuration and job only (MC-12.1, 12.2). The job builder now writes these strides (178-DRV-0155).
+
+**Still open:**
+
+- the FP16 target;
+- completion by interrupt, as SPI 65 is not lent (178-KRN-0341);
+- isolation through the NPU's MMU;
+- the profile entry.

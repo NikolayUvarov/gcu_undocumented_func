@@ -31,7 +31,7 @@ Mesa's etnaviv ML code is MIT-licensed and gives the NN v8 descriptor (`etnaviv_
 ## Acceptance criteria
 
 - [ ] The host tests above pass. The aarch64 build passes.
-- [ ] On the board (MC-12.1), through 178-DRV-0154: the first job's outputs are within the predeclared tolerance, timed against the CPU on the same input. A CPU fallback cannot pass it.
+- [x] On the board (MC-12.1), through 178-DRV-0154: the first job's outputs are within the predeclared tolerance, timed against the CPU on the same input. A CPU fallback cannot pass it. Met on 2026-12-16 by the fifth run, for that board, configuration and job only. The job ran with the descriptor the builder now writes (y strides 1024): 0.00000 against the simulation, 0.01601 against float64, 1020 µs on the NPU against 1986 µs on the CPU (soft float). The outputs are bytes the NPU wrote over the 0xff sentinel; the service has no CPU path.
 - [ ] Unknowns are recorded as found: the NN descriptor on this core, and the absence of TP.
 
 ## Related
@@ -73,3 +73,31 @@ The FP16 criterion (≤ 0.01) remains open.
 See [178-DRV-0154](178-DRV-0154-the-a733s-npu-service.md#on-the-board-2026-12-16-the-first-job-ran-natively-its-outputs-fail-the-8-bit-bounds) for the configuration and the log.
 
 The NPU took this builder's descriptor and coefficients and reached the job's event in at most 2.4 ms. Its outputs do not match the integer simulation: the largest error, 5.99, is 255 steps, and channel 0 is off by up to 10 steps. Which part of the encoding this core reads differently is not yet known. The host golden tests still hold; they compare with Mesa, not with this hardware.
+
+## The y strides, 2026-12-16: whole planes on this core
+
+The fourth and fifth board runs ([178-DRV-0154](178-DRV-0154-the-a733s-npu-service.md#fifth-boot-2026-12-16-1332-utc-with-whole-planes-in-the-y-strides-the-affine-job-meets-its-bounds)) showed this core reading the descriptor's `in_image_y_stride` and `out_image_y_stride` differently from Mesa.
+
+- **What the core does with them:** it takes them as the distance between channels in bytes. Mesa writes rows per plane.
+- **Why the earlier runs failed:** with Mesa's 32 for a 32×32 image, each channel started one row after the one before.
+- **What passed:** with 1024 (one uint8 plane) in both, the affine job met its bounds on the board, byte for byte against the integer simulation.
+
+**The builder's change:**
+
+- `Core::y_strides_in_bytes` is true for `A733`.
+- With it, the builder writes width × height into both y strides. Nothing else changes.
+- The x strides stay Mesa's, as the row pitch in bytes.
+
+**Host tests:**
+
+- `tests/a733_npu_job_host.rs` (8):
+  - still matches Mesa's golden bytes, with the flag off;
+  - checks that the A733's descriptor differs only in words 8 and 16, which carry 1024 (4096 for 64×64).
+- `tests/a733_npu_first_host.rs` (7):
+  - its default model core reads the y strides as bytes, and passes the builder's first job, the probes and the three whole-plane configurations;
+  - a core reading them as Mesa does fails the builder's job.
+
+**Status:**
+
+- The aarch64 build of this change has not run. The board's passing build (b5ec88d7c) patched the same two fields after the build step.
+- Criterion 2 below is met for this board, configuration and job only. The FP16 target stays open in 178-MOB-0024.
