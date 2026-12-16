@@ -1,6 +1,6 @@
 # 178-MOB-0024 — A733 NPU: native execution path and reproducible baseline
 
-**Type:** accelerator feasibility and board integration · **Owner:** MOB / Codex, with DRV, KRN and NRL · **Priority:** P1 · **Status:** in progress (2026-12-10: own graphs compiled and CPU/NPU comparison measured on Ubuntu; native path unimplemented) · **Blocked by:** [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md), [178-DRV-0139 boundary](178-DRV-0139-the-a733s-viplite-npu-behind-178s-interface.md#proposed-split-for-review-2026-12-13), [178-KRN-0341](178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md), [NRL graphs](requests-NRL.md#a733-compiled-graphs-2026-12-09) · **Roadmap:** A, G, H / [178](178-models-on-every-accelerator.md), steps 0 and 6 · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
+**Type:** accelerator feasibility and board integration · **Owner:** MOB / Codex, with DRV, KRN and NRL · **Priority:** P1 · **Status:** in progress (2026-12-16: path decided, the open stack without NBG; Linux identity reference read; native first contact built, board run waits for a hardware window) · **Blocked by:** a hardware window on the board (reserved for the Linux demonstration, `ALL/2026-12-14T2124Z-HUMAN-…`), [178-KRN-0341](178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md), [178-DRV-0154](178-DRV-0154-the-a733s-npu-service.md), [178-DRV-0155](178-DRV-0155-the-a733s-npu-job-builder.md), [NRL graphs](requests-NRL.md#a733-compiled-graphs-2026-12-09) · **Roadmap:** A, G, H / [178](178-models-on-every-accelerator.md), steps 0 and 6 · **Constitution:** MC-1.5, MC-5.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -18,7 +18,9 @@ The board's VIPLite NPU executes the vendor graph under Ubuntu, but no MIND driv
 
 - [x] Ubuntu NPU hardware execution captured: exit zero, three IRQ completions, per-run times and explicit absence of a golden check.
 - [x] Compiler/graph/runtime versions and licensing/source dependencies resolved or a concrete blocking dependency documented; no restricted binaries committed or put in published images.
-- [ ] Driver, kernel grants and runtime integration have agreed owners and numbered implementation tasks.
+- [x] A path whose source MIND may carry chosen, with evidence (2026-12-16, below).
+- [ ] Driver, kernel grants and runtime integration have agreed owners and numbered implementation tasks. DRV: 178-DRV-0154 and 0155. KRN: 178-KRN-0341, its delegation for init's part asked. NRL: open.
+- [ ] MIND powers, clocks and resets the NPU and reads its identity on the board, matching the Linux reference below.
 - [ ] A MIND service executes a known graph and matches CPU reference outputs within stated tolerances; timings are for the same graph/input on CPU and NPU.
 - [ ] Device memory isolation, bounds, cache/address-width handling and cancellation/reset tested; failure logs identify CPU fallback and resource reclamation.
 - [ ] Profile states supported operators/precisions, firmware/compiler TCB, tested board and remaining limitations. Ubuntu baseline alone cannot close this task.
@@ -92,3 +94,68 @@ Before native execution, DRV/NRL need a documented NBG 2.0 loader/runtime path
 or a compiler output format the available open runtime can consume for the
 same A733 target. An old parser's version check must not be bypassed. This is
 a concrete dependency, separate from MIND boot and DMA/interrupt support.
+
+## Path decision, 2026-12-16
+
+**Decision: the open stack, with no NBG.** Two parts:
+
+- **The device side** comes from VeriSilicon's own vipcore v2 kernel sources, used under their MIT licence. That covers hardware states, the page-descriptor MMU, the front end's WAIT/LINK ring, completion, cancellation and reset.
+- **The jobs** come from Mesa's MIT etnaviv ML code, ported for the operations we need. That covers the NN v8 descriptors and the coefficient encoding.
+
+The vendor's NBG runtime is not used on MIND. Owners: DRV for [178-DRV-0154](178-DRV-0154-the-a733s-npu-service.md) (the service) and [178-DRV-0155](178-DRV-0155-the-a733s-npu-job-builder.md) (the job builder), KRN for init's part ([178-KRN-0341](178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md)).
+
+| Candidate | Source we may carry | Evidence | Size | Risk | Decision |
+|---|---|---|---|---|---|
+| (a) VIPLite: kernel part | Yes. 65 of the 67 C files in `vip2/` carry VeriSilicon's dual MIT/GPL notice (MIT chosen). The two Allwinner platform files are GPL-2.0: register facts only. | [linux-orangepi `3de7a14a`](https://github.com/orangepi-xunlong/linux-orangepi/tree/3de7a14a69f9e1fcbfec914c972a5398f0abd6d9/bsp/drivers/npu/aw_nna_vip/vip2); `modinfo`: Dual MIT/GPL | About 10k lines of C (hardware, MMU, tasks, power). The MIND subset for one core and one job: about 2k lines of Rust | Medium. This core uses the page-descriptor MMU (`mmu_pd_mode=1` in its database row), which no open driver has exercised | **Taken**, for 178-DRV-0154 |
+| (a) VIPLite: user part (NBG) | No | `libNBGlinker.so`, `libVIPhal.so`: Linux ELF objects that call `ioctl` and pthreads, so MIND cannot load them at all. The published VIPLite headers (`vip_lite.h`, `nbg_fmt_v2.h`) are marked confidential. ACUITY's EULA restricts reverse engineering. TIM-VX's MIT parser stops at 0x00010014 ([`702715d`](https://github.com/VeriSilicon/TIM-VX/blob/702715d714277376d7ff466b7b72833ff57564c1/include/tim/utils/nbg_parser/nbg_parser_impl.h), still main's head). NXP's and Amlogic's forks stop there too. | — | Not viable: no carriable source and no runtime MIND can execute | **Rejected.** Kept only as the private Linux baseline |
+| (b) Mesa etnaviv ML (Teflon) | Yes, MIT (`SPDX-License-Identifier: MIT`) | Mesa main [`5ebfd870`](https://gitlab.freedesktop.org/mesa/mesa/-/blob/5ebfd870b9c3fd5b1abe573ad9e7e99df1d08346/src/etnaviv/hwdb/allwinner/gc_feature_database.h) has this core's row (`vip9000nano-di+`: model 0x9000, rev 0x9202, product 0x5090009, ECO 0x8000000, customer 0x1000003b). That row came from VeriSilicon's database and has never been tested on this core. The NN v8 format runs MobileNetV1 bit-exact on the T527's VIP9000 (BayLibre, Mesa !45078, !46507) | `etnaviv_ml.c` (1142 lines), `_nn.c` (1347), `_nn_v8.c` (814): 3.3k lines of C. The subset for a 1x1 convolution: about 1.2k lines of Rust | High-medium. See below | **Taken**, for 178-DRV-0155 |
+| (c) Command streams from public documents, or a documented NBG loader | — | VeriSilicon publishes no front-end, NN or TP manual. No public loader takes 0x00020000. | — | — | **Collapses into (b).** Mesa's MIT, reverse-engineered formats are the only public description |
+
+**What is not yet established for (b):**
+
+- **No TP engine.** The A733's core has no TP engine (`tp_core_count` 0). Mesa uses TP jobs for NHWC/NCHW transposes, padding and reshuffles. The first job avoids them by keeping its tensors planar.
+- **Possible descriptor differences.** This core has features the T527's lacks: `NN_CMD_SUPPORT_SLICE`, `MMU_PAGE_DESCRIPTOR` and a stream processor. Whether its NN descriptor differs from Mesa's v8 is not known.
+- **No FP16.** Mesa programs only 8-bit tensors: its NN descriptor knows UINT8 (2) and INT8 (0). The hardware advertises `NN_FP16_ALU` and `NN_FLOAT32_IO`, but no open source encodes them.
+
+**What changes in the first comparison.** The predeclared FP16 criterion stays as it is: 1024 points, FP16 I/O, float64 reference, error ≤ 0.01. The open path cannot meet it until FP16 is programmable. The first open job is therefore a separate, labelled test: the same affine transform as a 1x1 convolution over a planar 3x32x32 tensor, quantized to 8 bits per tensor. Its tolerance is derived before the run from the quantization steps: one output step plus the input steps carried through the weights. Passing it does not pass the FP16 criterion. The Ubuntu ACUITY/VIPLite run remains the private Linux reference for timings.
+
+### Linux identity reference, 2026-12-16
+
+Read on the board in Ubuntu 1.0.6 (Linux 5.15.147-sun60iw2, boot `3c75d732`, NVMe root, no microSD). vipcore had probed with `power-domains` off in its own power management, so its clocks and resets stayed on. `pd_npu` reported on. The reads were read-only through `/dev/mem`, and register 0x10, the read-to-clear interrupt acknowledge, was not read.
+
+| Register | Value |
+|---|---|
+| Model +0x20 | 0x00009000 |
+| Revision +0x24 | 0x00009202 |
+| Date +0x28 | 0x20230518 |
+| Time +0x2c | 0x18222200 |
+| Customer (the vendor's "PID") +0x30 | 0x1000003b |
+| Product +0xa8 | 0x05090009 |
+| ECO +0xe8 | 0x08000000 |
+| Clock control +0x00 | 0x00040100 |
+| Feature words +0x1c, +0x34, +0x74, +0x84, +0x88, +0x94, +0xa0, +0xdc, +0xe0 | 0 (this generation describes itself through the database row) |
+
+vipcore's `debugfs/viplite/vip_info` agrees: `pid=0x1000003b, date=0x20230518, ver1=0x9000, ver2=0x9202`. The clock and power state was:
+
+- **PCK-600 domain 4:** policy and status 0x8 (on). Its delays were 0x1f1f1f, 0x1f1f, 0x08080808, 0x808 and 0x8.
+- **CCU:**
+  - PLL_NPU 0xf9105300 (1008 MHz), NPU clock 0x80000000, NPU bus and resets 0x000f0001;
+  - AHB gates 0xb10103f1 (bit 6 set) and MBUS gates 0xf0054803 (bit 18 set);
+  - PLL-PERI0 at +0xa0: 0xff126310 (2400 MHz, 480 MHz output). The GIC clock runs from that output (+0x560 = 0x83000000).
+- **R_CCU:** the R_PPU gate +0x1ac = 1.
+
+The values match Mesa's and vipcore's database rows for this core. They are this board's Linux values only (MC-12.1). MIND's own read is the open criterion above.
+
+### Native first contact: built, not yet run on the board
+
+`claude/178-KRN-0341-a733-npu-identity` (b36eef0a4). init binds the exact tuple and, only with `npu-identity` in `link.conf`, does the following:
+
+1. powers domain 4;
+2. releases the AHB, AXI and core resets;
+3. clocks the NPU at 120 MHz from pll-peri0-480m (below the lowest operating point, since nothing sets its supply yet);
+4. reads the five identity words through its page;
+5. stops it again.
+
+The steps are listed in `common/a733_npu.rs` and tested on a register model in `tests/a733_npu_host.rs`. The binding was also checked offline against the board's private Linux tree and its ESP tree (`BOARD.DTB` 360316301b5a…), and binds both.
+
+The board run waits for two things: a hardware window, since the board is reserved for the Linux demonstration, and the operator's cardless one-shot selector (`UOVNEXT.BIN` on the ESP). The SD wrapper of trials 11–15 is no longer on the board. This is an observation, not a measured result.
