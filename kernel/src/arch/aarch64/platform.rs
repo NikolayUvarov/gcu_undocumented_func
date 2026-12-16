@@ -77,8 +77,9 @@ pub fn contained_test() {
         };
     }
 }
-/// Whether a node's line `n` is one the kernel can bind: a device line, SPI 0..15 (line n is interrupt 32 + n).
-pub fn node_line(line: u32) -> bool { (line as usize) < super::context::MSI_FIRST }
+/// The kernel's line for a node's SPI `spi` (interrupt 32 + spi): SPI 0..15 its own number, a higher one an entry of its
+/// own past the MSI lines (205-KRN-0398); None when it cannot be lent.
+pub fn node_line(spi: u32) -> Option<usize> { super::interrupts::node_line(spi) }
 /// Whether devices see what the caches hold; a device tree with no `dma-coherent` says no (100004-KRN-0304).
 pub fn dma_coherent() -> bool { board::DMA_COHERENT.load(core::sync::atomic::Ordering::Relaxed) }
 /// The kernel's own console (logs stop going there once it is handed out).
