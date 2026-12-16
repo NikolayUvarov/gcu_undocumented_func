@@ -90,7 +90,12 @@ The external team's recorder port targets Linux today. It has a register-only tr
   - the `--auto` run: each face changed the state once and showed the other's change, 23 frames counted while it recorded, the faces gone with the owner;
   - in the background, each face killed and named by the owner (`loader::watch`), which ended with none left;
   - `data/faces.conf`'s `view = none`.
-- **Not run yet:** aarch64, a worker holding a grant, and the network passed on where the policy grants it.
+- **QEMU (TCG), 4 CPUs, the maintainer's i9 through Effector, at aac98df42** (one operation: the x86-64 shell suite, then the aarch64 build and its shell suite):
+  - x86-64: the shell suite passed whole, 23 PASS lines in 195 s. `lend`: the borrower saw the owner end (`Peer`) after 716 ms. `faces`: 22 frames counted while it recorded;
+  - aarch64: the shell suite passed whole, 22 PASS lines in 128 s, `skeleton --pass`, `lend` and `faces` included. `lend`: `Peer` after 306 ms. `faces`: 20 frames;
+  - both still saw slot 21 hold the lease after the owner's kill, as ABI 47 does (see "Found" above for ABI 48);
+  - the early prompt seen once at 11f6e968e did not come back in either run.
+- **Not run yet:** a worker holding a grant, and the network passed on where the policy grants it.
 
 **2026-12-16, step 6 (the counters and where a recording is written): mapped from the interfaces, in the guide. Read from `idl/` and the shell's grants at this revision; nothing measured.**
 
