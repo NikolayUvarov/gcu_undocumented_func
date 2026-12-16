@@ -52,6 +52,12 @@ impl core::fmt::Display for Temps {
     }
 }
 
+// After a fault the driver waits instead of exiting, so init does not restart it in a loop (trial 16, 2026-12-16).
+fn rest() -> ! {
+    mind::println!("{} WAITING WITHOUT A RESTART: NOTHING IS POLLED", TAG);
+    loop { mind::time::sleep(3_600_000); }
+}
+
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
     mind::about!("sunxi_ths — driver of the Allwinner H616's thermal sensors: the GPU's, VE's, CPU's and DRAM's temperatures in the system log.\nUsage: started by init with the node's compatible string, offset= and sid=.");
@@ -59,16 +65,16 @@ fn main(_info: &'static BootInfo) {
     if a.compatible == a733::COMPATIBLE { return run_a733(&a); }
     if !ths::COMPATIBLE.contains(&a.compatible) {
         mind::println!("{} {} IS NO THERMAL SENSOR THIS DRIVER SERVES: NOT DRIVEN", TAG, if a.compatible.is_empty() { "NO COMPATIBLE STRING" } else { a.compatible });
-        return;
+        rest();
     }
-    if cap_info(SLOT_DEV0).0 != CAP_KIND_MMIO { mind::println!("{} NO REGISTERS IN SLOT_DEV0", TAG); return; }
-    let Ok(mmio) = Mmio::map(SLOT_DEV0) else { mind::println!("{} ITS REGISTERS NOT MAPPED", TAG); return };
+    if cap_info(SLOT_DEV0).0 != CAP_KIND_MMIO { mind::println!("{} NO REGISTERS IN SLOT_DEV0", TAG); rest(); }
+    let Ok(mmio) = Mmio::map(SLOT_DEV0) else { mind::println!("{} ITS REGISTERS NOT MAPPED", TAG); rest() };
     let at = a.offset.unwrap_or(if mmio.len() >= 0x400 + ths::SPAN { 0x400 } else { 0 });
-    if mmio.len() < at + ths::SPAN { mind::println!("{} ITS REGISTERS ARE {} BYTES, FEWER THAN {:#x} + {:#x}", TAG, mmio.len(), at, ths::SPAN); return; }
+    if mmio.len() < at + ths::SPAN { mind::println!("{} ITS REGISTERS ARE {} BYTES, FEWER THAN {:#x} + {:#x}", TAG, mmio.len(), at, ths::SPAN); rest(); }
     let mut sensors = match Ths::start(Regs { mmio, at }) {
         Ok(sensors) => sensors,
-        Err(Fault::Unclocked) => { mind::println!("{} ITS REGISTERS READ AS ZERO: ITS BUS CLOCK IS GATED OR ITS RESET HELD (INIT'S TO OPEN)", TAG); return }
-        Err(Fault::Readback { offset, wrote, read }) => { mind::println!("{} REGISTER {:#x} READ BACK {:#010x}, NOT THE {:#010x} WRITTEN: NOT DRIVEN", TAG, offset, read, wrote); return }
+        Err(Fault::Unclocked) => { mind::println!("{} ITS REGISTERS READ AS ZERO: ITS BUS CLOCK IS GATED OR ITS RESET HELD (INIT'S TO OPEN)", TAG); rest() }
+        Err(Fault::Readback { offset, wrote, read }) => { mind::println!("{} REGISTER {:#x} READ BACK {:#010x}, NOT THE {:#010x} WRITTEN: NOT DRIVEN", TAG, offset, read, wrote); rest() }
     };
     // A first sample uncalibrated, so the log shows what the factory data changes.
     mind::time::sleep(600);
@@ -118,8 +124,8 @@ impl core::fmt::Display for A733Temps {
 }
 
 // What the A733's polling knows: each sensor's temperature only when calibrated, plausible and not stale.
-fn a733_known(raw: [u32; a733::SENSORS], calibrated: [bool; a733::SENSORS], stale: bool) -> [Option<i32>; a733::SENSORS] {
-    core::array::from_fn(|i| (calibrated[i] && !stale && a733::plausible(raw[i])).then(|| a733::millicelsius(raw[i])))
+fn a733_known(raw: [u32; a733::SENSORS], calibrated: [bool; a733::SENSORS], stale: u32) -> [Option<i32>; a733::SENSORS] {
+    core::array::from_fn(|i| (calibrated[i] && stale & 1 << i == 0 && a733::plausible(raw[i])).then(|| a733::millicelsius(raw[i])))
 }
 
 fn trip_line(change: u16, reached: bool, t: &A733Temps) {
@@ -134,14 +140,14 @@ fn trip_line(change: u16, reached: bool, t: &A733Temps) {
 // The A733 (205-DRV-0153): calibration from sid= (24 hex digits), polling each second, the tree's trips logged, and a
 // critical trip held for three polls asks init for an orderly restart through the lifecycle client, when one is granted.
 fn run_a733(a: &Args) {
-    if cap_info(SLOT_DEV0).0 != CAP_KIND_MMIO { mind::println!("{} NO REGISTERS IN SLOT_DEV0", TAG); return; }
-    let Ok(mmio) = Mmio::map(SLOT_DEV0) else { mind::println!("{} ITS REGISTERS NOT MAPPED", TAG); return };
+    if cap_info(SLOT_DEV0).0 != CAP_KIND_MMIO { mind::println!("{} NO REGISTERS IN SLOT_DEV0", TAG); rest(); }
+    let Ok(mmio) = Mmio::map(SLOT_DEV0) else { mind::println!("{} ITS REGISTERS NOT MAPPED", TAG); rest() };
     let at = a.offset.unwrap_or(0);
-    if mmio.len() < at + a733::SPAN { mind::println!("{} ITS REGISTERS ARE {} BYTES, FEWER THAN {:#x} + {:#x}", TAG, mmio.len(), at, a733::SPAN); return; }
+    if mmio.len() < at + a733::SPAN { mind::println!("{} ITS REGISTERS ARE {} BYTES, FEWER THAN {:#x} + {:#x}", TAG, mmio.len(), at, a733::SPAN); rest(); }
     let mut sensors = match a733::A733::start(Regs { mmio, at }) {
         Ok(sensors) => sensors,
-        Err(Fault::Unclocked) => { mind::println!("{} ITS REGISTERS READ AS ZERO: ITS BUS CLOCK IS GATED OR ITS RESET HELD (INIT'S TO OPEN)", TAG); return }
-        Err(Fault::Readback { offset, wrote, read }) => { mind::println!("{} REGISTER {:#x} READ BACK {:#010x}, NOT THE {:#010x} WRITTEN: NOT DRIVEN", TAG, offset, read, wrote); return }
+        Err(Fault::Unclocked) => { mind::println!("{} ITS REGISTERS READ AS ZERO: ITS BUS CLOCK IS GATED OR ITS RESET HELD (INIT'S TO OPEN)", TAG); rest() }
+        Err(Fault::Readback { offset, wrote, read }) => { mind::println!("{} REGISTER {:#x} READ BACK {:#010x}, NOT THE {:#010x} WRITTEN: NOT DRIVEN", TAG, offset, read, wrote); rest() }
     };
     mind::time::sleep(600);
     let first = sensors.raw();
@@ -174,20 +180,20 @@ fn run_a733(a: &Args) {
         TAG, if lifecycle { "AN ORDERLY RESTART IS ASKED OF INIT" } else { "ONLY A LINE: NO LIFECYCLE CLIENT GRANTED" });
     mind::time::sleep(600);
     let mut watch = a733::Watch::default();
+    let fresh = sensors.sampled();
     let raw = sensors.raw();
-    let mut last = A733Temps { raw, known: a733_known(raw, calibrated, false) };
-    mind::println!("{} {}", TAG, last);
+    let mut last = A733Temps { raw, known: a733_known(raw, calibrated, 0) };
+    mind::println!("{} {}; NEW SAMPLES {:#04x}", TAG, last, fresh);
     let (mut next, mut asked) = (mind::time::uptime_ms() as u64 + LOG_EVERY_MS, false);
     loop {
         mind::time::sleep(POLL_MS);
+        let fresh = sensors.sampled();
         let raw = sensors.raw();
-        let known = a733_known(raw, calibrated, watch.stale());
-        let change = watch.poll(raw, known);
+        let change = watch.poll(fresh, a733_known(raw, calibrated, 0));
         let now = A733Temps { raw, known: a733_known(raw, calibrated, watch.stale()) };
-        match change.stale {
-            Some(true) => mind::println!("{} NO COUNT CHANGED IN {} POLLS: THE CONVERTER STOPPED, EVERY TEMPERATURE UNKNOWN: {}", TAG, a733::STALE_POLLS, now),
-            Some(false) => mind::println!("{} THE COUNTS MOVE AGAIN: {}", TAG, now),
-            None => {}
+        if let Some(stale) = change.stale {
+            if stale != 0 { mind::println!("{} NO NEW SAMPLE IN {} POLLS FROM SENSORS {:#04x}: THEIR TEMPERATURES UNKNOWN: {}", TAG, a733::STALE_POLLS, stale, now); }
+            else { mind::println!("{} EVERY SENSOR SAMPLES AGAIN: {}", TAG, now); }
         }
         trip_line(change.reached, true, &now);
         trip_line(change.left, false, &now);
