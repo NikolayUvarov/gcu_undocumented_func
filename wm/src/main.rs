@@ -1085,6 +1085,7 @@ fn main(info: &'static BootInfo) {
     let Some(own) = Screen::new(info) else { return };
     let mut board = poco_panel::margins(matches!(info.boot_slot.slot, BOOT_SLOT_A | BOOT_SLOT_B), (info.width, info.height));
     let phone = board.is_some();
+    let mut margin_retry = phone_status::MarginRetry::default();
     let config = match &run {
         None => read_config_or(if phone { Config::phone_defaults } else { Config::default }),
         Some(run) => {
@@ -1279,8 +1280,9 @@ fn main(info: &'static BootInfo) {
                 let changed_scale = wanted != scale;
                 (scale, cell, term) = (wanted, wm::scale::cell(wanted), grid);
                 if let Some((_, gx, gy)) = term.screen() { (x0, y0) = (gx, gy); }
-                if phone && (!same || board.is_none()) {
+                if phone && !same {
                     board = poco_panel::margins(true, (info.width, info.height));
+                    margin_retry.begin(mind::time::uptime_ms(), board.is_none());
                 }
                 manager.wm.safe = backdrop.config.safe_edges(phone_status::margins(phone, pixels, board));
                 manager.wm.relayout(layout_of(lent.as_ref(), &term, cell, (x0, y0)), scale);
@@ -1714,11 +1716,18 @@ fn main(info: &'static BootInfo) {
         // A screen offered, gone or placed anew (177-APP-0094): the desk laid out again at the next frame.
         if now >= next_screens && holds(SLOT_DISPLAY) {
             next_screens = now + SCREENS_MS;
-            if phone && board.is_none() { rebuild = true; }
             match desk_now() {
                 Some(d) => if seen.as_ref().map(|s| s.generation) != Some(d.generation) { mind::println!("[WM] DESK: THE SCREENS CHANGED, GENERATION {}", d.generation); rebuild = true; },
                 // No answer: not asked again for a while, so that the frames do not wait for it.
                 None => next_screens = now + if phone { LEND_MS } else { SCREENS_QUIET_MS },
+            }
+        }
+        if phone && !rebuild && !sleep.held() {
+            if let Some(edges) = margin_retry.poll(now, || poco_panel::margins(true, (info.width, info.height))) {
+                board = Some(edges);
+                manager.wm.set_safe(backdrop.config.safe_edges(board));
+                keyboard_size = None;
+                relayout = true;
             }
         }
         if let Some(id) = shell_window.filter(|&id| manager.wm.desk.get(id).is_some()) {

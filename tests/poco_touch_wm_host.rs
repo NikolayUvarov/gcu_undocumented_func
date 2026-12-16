@@ -190,3 +190,25 @@ fn the_status_does_not_guess_missing_values_or_reuse_samples() {
     strip.draw(&mut grid, Status { minute: Some(1440), cpu: Some(101), battery: Some(255), link: None });
     assert!(cells.iter().all(|c| *c == Cell::BLANK));
 }
+
+#[test]
+fn missed_margins_retry_only_the_read_and_stop_after_an_answer_or_turn() {
+    let mut retry = phone_status::MarginRetry::default();
+    let quiet = || panic!("unexpected display read");
+    assert_eq!(retry.poll(0, quiet), None);
+    retry.begin(10, true);
+    for due in [2010, 6010, 14010, 30010, 60010, 90010] {
+        assert_eq!(retry.poll(due - 1, quiet), None);
+        let mut called = false;
+        assert_eq!(retry.poll(due, || { called = true; None }), None);
+        assert!(called);
+    }
+    let edges = [0, 80, 0, 0, 40];
+    assert_eq!(retry.poll(120010, || Some(edges)), Some(edges));
+    assert_eq!(retry.poll(160010, quiet), None);
+    retry.begin(170000, true);
+    assert_eq!(retry.poll(172000, || Some(edges)), Some(edges));
+    retry.begin(180000, true);
+    retry.begin(181000, false);
+    assert_eq!(retry.poll(182000, quiet), None);
+}

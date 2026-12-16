@@ -45,6 +45,28 @@ pub fn load(last: &mut Option<(u64, u64)>, now: Option<(u64, u64)>) -> Option<u8
     (total != 0).then(|| (busy * 100 / total) as u8)
 }
 
+// A silent display should not cause repeated desktop rebuilds after a turn.
+#[derive(Default)]
+pub struct MarginRetry {
+    next: Option<usize>,
+    wait: usize,
+}
+
+impl MarginRetry {
+    pub fn begin(&mut self, now: usize, missing: bool) {
+        self.wait = 2_000;
+        self.next = missing.then(|| now.saturating_add(self.wait));
+    }
+
+    pub fn poll(&mut self, now: usize, read: impl FnOnce() -> Option<[u16; 5]>) -> Option<[u16; 5]> {
+        if now < self.next? { return None; }
+        let edges = read();
+        self.wait = (self.wait * 2).min(30_000);
+        self.next = edges.is_none().then(|| now.saturating_add(self.wait));
+        edges
+    }
+}
+
 // After a turn with no reply, keep both possible camera edges clear until display answers.
 pub fn margins(phone: bool, pixels: (usize, usize), board: Option<[u16; 5]>) -> Option<[u16; 5]> {
     board.or_else(|| phone.then_some(if pixels.0 < pixels.1 { [80, 0, 80, 0, 68] } else { [0, 80, 0, 80, 68] }))
