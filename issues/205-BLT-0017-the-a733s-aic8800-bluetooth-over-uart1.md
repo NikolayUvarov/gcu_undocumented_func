@@ -19,6 +19,13 @@ The Orange Pi 4 Pro's Bluetooth is the AIC8800D80's (the Wi-Fi chip of 205-DRV-0
 
 ## Plan
 
+The H4 transport exists on `claude/100004-BLT-0016-h4-uart` (87dce08d9, the H5's AP6212): `bt_hci` runs over a byte channel
+when started with `uart`. The A733 then needs:
+- 205-KRN-0390, the kernel's channel on this board's UART1;
+- an init order in which `bt_hci` starts only after `aic8800` has put the chip's patches in.
+
+Then:
+
 1. After 205-DRV-0141's load runs on the board, its BTMODE entry included, take UART1 through KRN's second channel at
    1500000 baud with flow control.
 2. `bt_hci`: HCI Reset, then Read Local Version and Read BD_ADDR. Say what answers.
