@@ -10,7 +10,7 @@ pub const SPAN: usize = 0x100; // the registers used, from the node's start (the
 pub const CTRL0: usize = 0x00;
 pub const ENABLE: usize = 0x04;
 pub const PERIOD: usize = 0x08;
-pub const DATA_INTC: usize = 0x20; // data interrupt enables, written as Linux writes them; no line is bound
+pub const DATA_STATUS: usize = 0x20; // a bit a sensor, set by each new sample, cleared by writing it (read 0x1F under Linux)
 pub const FILTER: usize = 0x30;
 pub const CALIB: usize = 0xA0; // two sensors a word, 12 bits each at 0 and 16
 pub const DATA: usize = 0xC0; // one word a sensor, 12 bits
@@ -20,7 +20,8 @@ pub const CTRL0_VALUE: u32 = 479 << 16 | 47;
 pub const FILTER_VALUE: u32 = 1 << 2 | 1;
 pub const PERIOD_VALUE: u32 = 28 << 12;
 pub const ENABLE_VALUE: u32 = (1 << SENSORS) - 1;
-pub const SETUP: [(usize, u32); 5] = [(CTRL0, CTRL0_VALUE), (FILTER, FILTER_VALUE), (PERIOD, PERIOD_VALUE), (DATA_INTC, ENABLE_VALUE), (ENABLE, ENABLE_VALUE)];
+// Linux's order; the status is cleared there and is not read back (on the board it read 0 after the write, 2026-12-16).
+pub const SETUP: [(usize, u32); 5] = [(CTRL0, CTRL0_VALUE), (FILTER, FILTER_VALUE), (PERIOD, PERIOD_VALUE), (DATA_STATUS, ENABLE_VALUE), (ENABLE, ENABLE_VALUE)];
 
 /// The SID's calibration bytes: words +0x244, +0x248 and +0x24C (efuse values start at +0x200).
 pub const SID_BYTES: usize = 12;
@@ -77,9 +78,10 @@ impl<B: Bus> A733<B> {
     pub fn start(mut bus: B) -> Result<Self, Fault> {
         for (offset, value) in SETUP {
             bus.write(offset, value);
+            if offset == DATA_STATUS { continue; }
             let read = bus.read(offset);
             if read != value {
-                if read == 0 && SETUP.iter().all(|&(o, _)| bus.read(o) == 0) { return Err(Fault::Unclocked); }
+                if read == 0 && SETUP.iter().all(|&(o, _)| o == DATA_STATUS || bus.read(o) == 0) { return Err(Fault::Unclocked); }
                 return Err(Fault::Readback { offset, wrote: value, read });
             }
         }
@@ -100,6 +102,13 @@ impl<B: Bus> A733<B> {
 
     /// The sensors' last counts.
     pub fn raw(&mut self) -> [u32; SENSORS] { core::array::from_fn(|i| self.bus.read(DATA + 4 * i) & MASK) }
+
+    /// The sensors with a new sample since the last call: their status bits, cleared by writing them back.
+    pub fn sampled(&mut self) -> u32 {
+        let status = self.bus.read(DATA_STATUS) & ENABLE_VALUE;
+        if status != 0 { self.bus.write(DATA_STATUS, status); }
+        status
+    }
 }
 
 /// A trip of the board's tree: the sensor, its m°C and whether it is critical.
@@ -118,31 +127,34 @@ pub const TRIPS: [Trip; 11] = [
 pub const HYSTERESIS_MC: i32 = 3_000;
 /// Polls in a row at or above a critical trip before a restart is asked.
 pub const CRITICAL_POLLS: u32 = 3;
-/// Polls in a row with every count unchanged: the converter stopped and the readings are stale.
+/// Polls in a row without a new sample of a sensor: its readings are stale.
 pub const STALE_POLLS: u32 = 10;
 
-/// What one poll changed: trips reached or left (bits by TRIPS index), a critical trip held long enough, staleness.
+/// What one poll changed: trips reached or left (bits by TRIPS index), a critical trip held long enough, the stale sensors.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Change { pub reached: u16, pub left: u16, pub critical: bool, pub stale: Option<bool> }
+pub struct Change { pub reached: u16, pub left: u16, pub critical: bool, pub stale: Option<u32> }
 
-/// The trips' state across polls; an unknown temperature (None) neither reaches nor leaves a trip.
+/// The trips' state across polls; an unknown or stale temperature neither reaches nor leaves a trip.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Watch { active: u16, critical_polls: u32, same: u32, last: [u32; SENSORS], stale: bool }
+pub struct Watch { active: u16, critical_polls: u32, quiet: [u32; SENSORS], stale: u32 }
 
 impl Watch {
-    pub fn stale(&self) -> bool { self.stale }
+    /// The sensors whose readings are stale, a bit each.
+    pub fn stale(&self) -> u32 { self.stale }
 
-    /// One poll's counts and temperatures in, what changed out.
-    pub fn poll(&mut self, raw: [u32; SENSORS], mc: [Option<i32>; SENSORS]) -> Change {
+    /// One poll's new-sample bits and temperatures in, what changed out.
+    pub fn poll(&mut self, fresh: u32, mc: [Option<i32>; SENSORS]) -> Change {
         let mut change = Change::default();
-        self.same = if raw == self.last { self.same + 1 } else { 0 };
-        self.last = raw;
-        let stale = self.same >= STALE_POLLS;
+        let mut stale = 0;
+        for i in 0..SENSORS {
+            self.quiet[i] = if fresh & 1 << i != 0 { 0 } else { self.quiet[i].saturating_add(1) };
+            if self.quiet[i] >= STALE_POLLS { stale |= 1 << i; }
+        }
         if stale != self.stale { self.stale = stale; change.stale = Some(stale); }
         let mut critical_now = false;
         for (i, trip) in TRIPS.iter().enumerate() {
             let bit = 1u16 << i;
-            let Some(t) = mc[trip.sensor].filter(|_| !self.stale) else { continue };
+            let Some(t) = mc[trip.sensor].filter(|_| self.stale & 1 << trip.sensor == 0) else { continue };
             if self.active & bit == 0 && t >= trip.mc { self.active |= bit; change.reached |= bit; }
             else if self.active & bit != 0 && t < trip.mc - HYSTERESIS_MC { self.active &= !bit; change.left |= bit; }
             if trip.critical && t >= trip.mc { critical_now = true; }

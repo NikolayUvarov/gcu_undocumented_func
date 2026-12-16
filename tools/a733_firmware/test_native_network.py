@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from package_native import bench_peer, network_files, trial_modes
+from package_native import bench_peer, network_files, time_server, trial_modes
 
 
 class LiveNetwork(unittest.TestCase):
@@ -16,6 +16,15 @@ class LiveNetwork(unittest.TestCase):
         self.assertEqual(network_files(bench=bench_peer('192.0.2.33:49152')), {
             'netpolicy.txt': b'netbench 192.0.2.33 tcp 49152 3600 67108864\n'
                              b'netbench 192.0.2.33 udp 49152 3600 67108864\n'})
+
+    def test_time_servers_are_timed_lines(self):
+        files = network_files(time_servers=[time_server('89.109.251.19'), time_server('46.188.16.150')])
+        self.assertEqual(files, {'netpolicy.txt': b'timed 89.109.251.19 udp 123 4294967295\ntimed 46.188.16.150 udp 123 4294967295\n'})
+        for bad in ('192.168.2.1', '127.0.0.1', '224.0.0.1', '0.0.0.0', 'time.example'):
+            with self.assertRaises(ValueError):
+                time_server(bad)
+        with self.assertRaises(ValueError):
+            network_files(time_servers=['89.109.251.19'] * 2)
 
     def test_link_only_does_not_start_a_service_without_writable_state(self):
         self.assertEqual(trial_modes(True, None), b'link-console\n')

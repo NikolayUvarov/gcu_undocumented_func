@@ -25,6 +25,13 @@ def bench_peer(value):
     return str(ip), int(port)
 
 
+def time_server(value):
+    ip = ipaddress.IPv4Address(value)
+    if not ip.is_global or ip.is_multicast:
+        raise ValueError('expected a public unicast NTP server')
+    return str(ip)
+
+
 def agent_files(path):
     with path.open('rb') as source:
         data = source.read(2049)
@@ -41,8 +48,13 @@ def agent_files(path):
             'data/effector/policy': policy}, grant + b'\n'
 
 
-def network_files(effector=None, bench=None):
+def network_files(effector=None, bench=None, time_servers=()):
     files, grants = agent_files(effector) if effector else ({}, b'')
+    if len(time_servers) > 4 or len(set(time_servers)) != len(time_servers):
+        raise ValueError('at most four distinct time servers')
+    # timed sets the calendar clock that TLS needs when the board's RTC holds no valid time (trial 16).
+    for server in time_servers:
+        grants += f'timed {server} udp 123 4294967295\n'.encode('ascii')
     if bench:
         host, port = bench
         for protocol in ('tcp', 'udp'):
@@ -70,6 +82,8 @@ def main():
     parser.add_argument('--memory-config', type=Path)
     parser.add_argument('--effector-config', type=Path, help='pinned endpoint for Live diagnostics and reboot')
     parser.add_argument('--bench-peer', type=bench_peer, metavar='IPv4:PORT', help='one TCP/UDP netbench peer')
+    parser.add_argument('--time-server', type=time_server, action='append', default=[], metavar='IPv4',
+                        help='an NTP server for timed, up to four; two that agree set the clock')
     parser.add_argument('--link-only', action='store_true', help='cable console without maintenance or remote updates')
     parser.add_argument('--trial', action='store_true',
                         help='slot A on trial with one try: unless the Effector server accepts the agent, the kernel or init restarts the board')
@@ -81,7 +95,7 @@ def main():
         parser.error('Output must be a new directory; existing artifacts are not overwritten.')
     try:
         modes = trial_modes(args.link_only, args.effector_config)
-        network = network_files(args.effector_config, args.bench_peer)
+        network = network_files(args.effector_config, args.bench_peer, args.time_server)
     except ValueError as error:
         parser.error(str(error))
     payloads = make_usb_image.slots(make_usb_image.read_payloads(args.source, 'aarch64'), 'aarch64')
