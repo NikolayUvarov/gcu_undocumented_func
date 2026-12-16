@@ -63,8 +63,13 @@ The POCO C40's sensor is a Silan SC7A20 accelerometer (MOB's `jr510_accel`, 1000
   - `tests/aquarium_host.rs`, 6 new: the stick for both bases and every desk turn, the dead zone, the bounds and the ease; the fish steered within the sand, the top and its corridor, and let go; the travel camera within its turn and corridor, on its schedule, and back on the path; a shrimp eaten once by the fish or the camera and none by a camera not steered; the same tilts giving the same scene, and off or without a sensor nothing changed; the count at the top right from the first shrimp the camera ate through the tilt, and from none again. All 51 pass.
   - `tests/wm_host.rs`: the key's round trip and a wrong value named, the Steering row. All 77 pass.
 - **QEMU, x86, this container (TCG, 4 CPUs):** the whole wm suite passed at ca0d99027 (21 checks) and again at c5984ecd0 (22). The saved settings line carries `aquarium-steer = off`; the suite does not switch steering on.
+- **The reef suite, the same container, at c5984ecd0:** passed. It ran the aquarium travelling for 30 minutes at 1920 × 1080 with steering off:
+  - the scene's memory 323 KiB throughout, at most 22 fish, 35953 steps, 129 segments;
+  - 7.2 frames a second of 10, 42 ms a frame on average, 8550 ms dropped;
+  - a key to `wm`'s state line in 64 ms (median of 30).
+
+  These are QEMU's figures in this container, not a machine's, and not comparable with the earlier runs on the i9 (MC-12.1).
 - **Not done yet:**
-  - the reef suite on this work;
   - the reading: MOB's gravity through `display.wit` (asked, `requests-MOB.md`), then the steering on the phone at both bases.
 
 ## Related

@@ -53,8 +53,8 @@ So up close the anemone falls apart into beads, while in the Linux prototype its
 
   At the stop it costs the same; up close a third more.
 - **QEMU, x86, this container (TCG, 4 CPUs):** the whole wm suite passed at ca0d99027 (21 checks) and again at c5984ecd0 (22).
+- **The reef suite, the same container, at c5984ecd0:** passed (30 minutes travelling at 1920 × 1080, 7.2 frames a second of 10 under TCG; the figures are in [100005-APP-0206](100005-APP-0206-the-aquarium-steered-by-the-phones-tilt.md)). The suite's travel passes the anemones at the stop's distance, not up close.
 - **Not done yet:**
-  - the reef suite on this commit;
   - MOB's answer on the prototype's arms (asked on `internal-dev-messages`, `MOB/2026-12-16T1029Z-APP-aquarium-tilt-steering-and-the-anemones-arms.md`);
   - the look on the boards and the phone.
 
