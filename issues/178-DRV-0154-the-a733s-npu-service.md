@@ -543,3 +543,34 @@ The bounds were 0.0235 and 0.039, declared in 178-MOB-0024 before any run. The o
   - It waited 8 s, then called. The service logged "FIRST REQUEST: PID 38 BADGE 1 CALL true CAPABILITY true" at 14.015 s, with no refusal and no failed reply. Yet each of the client's five calls ended with `Peer` within a millisecond.
   - So the request is received and decoded, and the reply does not reach the caller.
   - **Next:** log every decode and reply result, and look at the buffer reply path (`wire::reply_buffer`) and the kernel's check that the caller still awaits the reply.
+
+## Tenth boot, 2026-12-16 15:43 UTC: int16 bias placement; the service stops at its first request
+
+**Configuration:**
+
+- Orange Pi 4 Pro (A733), warm reboot, the firmware's clocks, not a trial, `npu-job`, polled, MMU off;
+- bench f170a0683;
+- seeded ISO `5c76f729…`;
+- cable log `cable-log-10.txt`, SHA-256 `56626dff7e13f035e4f0433e922ff51aeb7e7b36a53ec0272c7507a9626c2fe7`.
+
+**Lock and restore:**
+
+- The lock was held from 15:42:27 to 15:46:25 UTC.
+- After the run, the original p3 image, the GPT and the EFI files were verified, UOVNEXT.BIN was clear, and the demo services were active.
+
+**Results** (for this board and configuration only):
+
+- **The shapes:** 13 of 13 exact again ("TEST COMPLETE").
+- **int16, data type 4:**
+  - Channel 1's bias is read at +8 from channel 0's word: 256 there drove channel 1 to 32767 (saturated). It is scaled far more than channel 0's (256 at +0 moves channel 0 by 128).
+  - The words at +4 and +12 moved nothing.
+  - Kernel type 4 with the 8-bit weights drove channel 0 to 32767 and left channel 1 as before.
+  - The 16-bit weight and bias layout is still open.
+- **The client.**
+  - This run logged each request only after its reply. No request line appeared, and no receive failure.
+  - Each of the client's five calls ended with `Peer`, the first at 14.017 s.
+  - The shader agent's boot (log `a733-npu-shader/cable-log-1.txt`, SHA-256 `8b8e1afb…`) logged "FIRST REQUEST … CAPABILITY true" at 14.002 s and then the same failure.
+  - **So the service stops while decoding or answering its first request.** From the kernel's code, `Peer` then follows: `fail_reply` for a caller blocked on a task that ended, and a send to an endpoint nobody reads. No fault line reached the log.
+  - **Guess, not yet tested:** a stack overflow. Serving holds on the stack a decoded request (a 12 KiB job), its private copy, the service's own state of about 13 KiB and an 8 KiB output buffer, against the default stack of 64 KiB.
+  - The service now asks for 256 KiB (`-zstack-size`, its own `.cargo/config.toml`); not yet built.
+  - This is our service's own fault, not the kernel's or `wire`'s, so nothing goes to KRN.

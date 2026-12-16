@@ -273,3 +273,5 @@ The FP16 target stays open; nothing above has been run.
 - The second channel, the 16-bit weight and bias encoding, and the precision are still open.
 - This is one probe on one board (178-DRV-0154). The ≤ 0.01 FP16 target stays open.
 - FP16 on the shader cores waits for the maintainer's word.
+
+**FP16, 2026-12-16:** the target (FP16 I/O, at most 0.01 against float64) was met on the NPU's shader cores by 178-DRV-0158 (the shader agent's track). The affine job came out within 0.00209 of float64. That is evidence for that board and its configuration only; the record is in 178-DRV-0158. The NN cores have no half-float convolutions (the hwdb row).
