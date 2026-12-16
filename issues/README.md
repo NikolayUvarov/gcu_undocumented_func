@@ -657,6 +657,7 @@ Requests that wait for a track to number them: [requests-BLT.md](requests-BLT.md
 
 | № | Task | Result |
 |---|---|---|
+| [800-LNK-0060](../issues-done/800-LNK-0060-effector485-speed-and-frame-size.done) | The effector485 cable's speed per rate and frame size, on the CH340 pair | raw line 46.0 KB/s at 460800 (clean) to 152.7 at 2 Mbit/s (lossy); stock MIND Link 37 KB/s at 460800, no answer above (the converters damage a frame's first byte); a bench build with a 0xFF preamble 61 KB/s at 921600 and 80 KB/s at 1.5 Mbit/s, 3 × 4 MiB each way; `knowledge/20` (2026-12-16) |
 | [000-KRN-0384](../issues-done/000-KRN-0384-mcopy-never-asks-on-a-terminal.done) | Every `mcopy` out of an image in the tests passes `-n` | `mcopy_test.py`; the gate's groups green in round 243 (2026-12-16) |
 | [100005-KRN-0386](../issues-done/100005-KRN-0386-the-jr510s-soter-boot-path.done) | The JR510's Soter boot path | U-Boot's handoff kept: the modem reached WLFW MissionReady and WMI READY after EFI's exit on releases 16 and 19; no kernel Soter call (2026-12-16) |
 | [100005-MOB-0027](../issues-done/100005-MOB-0027-poco-c40-first-light.done) | POCO C40 first light and EFI boot from microSD | Shell reached on the handset on 2026-12-12. Presentation logo verified separately on 2026-12-16. |
