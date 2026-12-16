@@ -20834,15 +20834,15 @@ def effector_suite(args, disk):
         # Restarted: the journal read back, every answer already acknowledged; a redelivered command gets its saved
         # answer again, not a new one.
         require(vm.command("svc restart effector"), "effector")
-        # 26 answers: the native reboot's denial (750-EFF-0044), the slow delivery (801-EFF-0039) and the two direct_v1
-        # operations (750-EFF-0046) count too.
-        until("(26 SAVED RESULTS, 0 TO ACKNOWLEDGE)", 60)
+        # 27 answers: the native reboot's denial (750-EFF-0044), the slow delivery (801-EFF-0039), the two direct_v1
+        # operations (750-EFF-0046) and a refused bench line (100005-EFF-0049) count too.
+        until("(27 SAVED RESULTS, 0 TO ACKNOWLEDGE)", 60)
         server.redeliver(restart_id)
         out = until(f"EFFECTOR: REPEATED {restart_id}: THE SAVED ANSWER AGAIN", 60)
         # Not run again after the restart; the first run's line may have left the log's ring by now.
-        assert f"EFFECTOR: FAILED {restart_id}" not in out.rpartition("(26 SAVED RESULTS, 0 TO ACKNOWLEDGE)")[2], out[-3000:]
+        assert f"EFFECTOR: FAILED {restart_id}" not in out.rpartition("(27 SAVED RESULTS, 0 TO ACKNOWLEDGE)")[2], out[-3000:]
         until(f"EFFECTOR: ACK {restart_id} failed ACCEPTED", 30)
-        print("PASS: restarted by svc, the agent reads its journal back (26 saved results, none to acknowledge again) and "
+        print("PASS: restarted by svc, the agent reads its journal back (27 saved results, none to acknowledge again) and "
               "answers a redelivered command with the saved answer, journaled once", flush=True)
         # 750-EFF-0033 (the Effector project's 81-01): redelivered commands answered before. The last measured result is
         # kept and sent again the same, which the server takes; an older one's is not kept, so it is answered completed
@@ -21863,6 +21863,12 @@ def effector_actions_check(vm, server, agent, until, beats):
     until(f"EFFECTOR: ACK {reboot_id} failed ACCEPTED")
     assert server.operation(reboot_id)["result"]["error"] == "denied", server.operation(reboot_id)
     require(vm.command("dmesg -s effector_gw", raw=True), f"{reboot_id} reboot?in?10000?ms denied refused")
+    # 100005-EFF-0049: panelgrid's controls ride `exec` as `panelgrid <line>`; without the owner's `bench on` the gateway
+    # refuses the line, audited, and no program is asked.
+    bench_id = server.queue(agent, "exec_v1", {"command": "panelgrid status --session 1 --seq 1", "run_as": "service", "session": "service", "timeout_seconds": 60})
+    until(f"EFFECTOR: ACK {bench_id} failed ACCEPTED")
+    assert server.operation(bench_id)["result"]["error"] == "denied", server.operation(bench_id)
+    require(vm.command("dmesg -s effector_gw", raw=True), f"{bench_id} bench?status?--session?1?--seq?1 denied refused")
     # The server's health check runs `exec` of the program's health command, `health` (750-EFF-0022).
     health_id = server.queue(agent, "exec_v1", {"command": "health", "run_as": "service", "session": "service", "timeout_seconds": 60})
     until(f"EFFECTOR: ACK {health_id} completed WITH ITS RESULT ACCEPTED")

@@ -1060,6 +1060,8 @@ impl Agent {
                 // The server's health check runs its program's health command, `health` for MIND (750-EFF-0022).
                 if command.trim() == "health" { return Some(self.health(id)); }
                 if command.trim() == "update check" { return Some(self.check_channel(id, &o)); }
+                // panelgrid's controls (100005-EFF-0049, for 100005-MOB-0078): one line handed to the bench program.
+                if let Some(line) = command.trim().strip_prefix("panelgrid ") { return Some(self.bench(id, line.trim(), &o)); }
                 if command.trim() != "reboot" { return None; }
                 match gateway::reboot(GATEWAY, &o, REBOOT_DELAY_MS) {
                     Ok(Ok(())) => {
@@ -1137,6 +1139,39 @@ impl Agent {
         let body = body.to_vec();
         let taken = self.request(Method::Post, "/api/commands/ack", "", Some(&body)) == Some(200) && self.answer(wire::ok_answer).is_ok();
         mind::println!("EFFECTOR: {}: reboot FAILED ({}), {}", r.id, why, if taken { "ANSWERED" } else { "NOT ANSWERED" });
+    }
+
+    /// A bench line (100005-EFF-0049): the server's `exec` of `panelgrid <line>` handed through the gateway, under the
+    /// owner's `bench on`, to the bench program (panelgrid), and its one-line answer back: exit 0 for `OK …`, 1 for a
+    /// refusal. The program's `--session` and `--seq` make a repeated line safe; a redelivered command gets this saved
+    /// answer, the line not handed again.
+    #[inline(never)]
+    fn bench(&mut self, id: &str, line: &str, o: &gateway::Origin) -> session::Final {
+        use session::{Failure, Final};
+        let put = match gateway::bench_put(GATEWAY, o, line) {
+            Ok(Ok(n)) => n,
+            Ok(Err(e)) => return Final::Failed(failure(e)),
+            Err(_) => return Final::Failed(Failure::Unsupported),
+        };
+        let until = now() + 35_000;
+        let answer = loop {
+            match gateway::bench_result(GATEWAY, put) {
+                Ok(Ok(a)) => break Ok(String::from(a.as_str())),
+                Ok(Err(gateway::Error::Busy)) if now() < until => { mind::time::sleep(50); }
+                Ok(Err(e)) => break Err(e),
+                Err(_) => break Err(gateway::Error::Io),
+            }
+        };
+        let answer = match answer {
+            Ok(a) => a,
+            Err(gateway::Error::Expired) => { mind::println!("EFFECTOR: {}: panelgrid DID NOT ANSWER IN 30 S", id); return Final::Failed(Failure::Expired); }
+            Err(e) => return Final::Failed(failure(e)),
+        };
+        let ok = answer.starts_with("OK");
+        let mut buf = [0u8; 1024];
+        let kept = wire::exec_result(&mut buf, if ok { 0 } else { 1 }, &answer, if ok { "" } else { "refused by panelgrid" }).ok().is_some_and(|json| self.keep_result(id, json));
+        mind::println!("EFFECTOR: {}: panelgrid {}", id, answer);
+        if kept { Final::Reported } else { Final::Failed(Failure::Io) }
     }
 
     /// The health check (750-EFF-0022), from the gateway's status: healthy when the owner's policy is loaded and no boot
