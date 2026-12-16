@@ -429,7 +429,7 @@ pub fn requantize(c: &Conv, pc: &PerChannel, weights: &mut [u8], bias: &mut [i32
     let diff = max - if min < 0.0 { min } else { 0.0 };
     let scale = diff / 255.0f32;
     if !(scale > 0.0) { return Err(Refused::Scale); }
-    let zero = libm_round(-(min / scale) as f64) as i64 as u8;
+    let zero = to_u8(libm_round(-(min / scale) as f64));
     for oc in 0..n { for i in 0..per {
         // C's (uint8_t) of the rounded double, then the zero point added in 8 bits, as Mesa's code does on aarch64 and x86.
         let r = libm_round(deq(oc, c.weights[oc * per + i]) as f64 / scale as f64) as i64;
@@ -438,6 +438,40 @@ pub fn requantize(c: &Conv, pc: &PerChannel, weights: &mut [u8], bias: &mut [i32
     let bias_scale = scale * c.input.scale;
     for oc in 0..n { bias[oc] = libm_round(((c.input.scale * pc.scales[oc]) * c.bias[oc] as f32) as f64 / bias_scale as f64) as i32; }
     Ok(Quant { scale, zero })
+}
+
+/// C's conversion of a double to uint8_t as Mesa's code meets it on aarch64, where this core's drivers run: saturated.
+fn to_u8(v: f64) -> u8 { if v <= 0.0 { 0 } else if v >= 255.0 { 255 } else { v as u8 } }
+
+/// Mesa's etna_ml_lower_add_v8 in its plain form: out = a + b as a 1x1 job over both inputs' channels, a's planes then
+/// b's in one tensor (`a` gives the job's input quantization; b's zero point is corrected in the bias). Its weights
+/// (2 * ch * ch) go into `weights` and its biases (ch) into `bias`. Subtraction is left out: Mesa's conversion of a
+/// negative weight to uint8 differs between the machines it builds on.
+#[allow(clippy::too_many_arguments)]
+pub fn lower_add<'a>(width: u32, height: u32, ch: u32, a: Quant, b: Quant, out: Quant, weights: &'a mut [u8], bias: &'a mut [i32]) -> Result<Conv<'a>, Refused> {
+    let n = (2 * ch * ch) as usize;
+    if weights.len() < n || bias.len() < ch as usize || ch == 0 { return Err(Refused::Weights); }
+    // calc_quant_params(min, max) with min = 1 * (b's scale / a's scale), max = 1, in single precision
+    let (mut min, mut max) = (b.scale / a.scale, 1.0f32);
+    if max < min { core::mem::swap(&mut max, &mut min); }
+    let scale = (max - if min < 0.0 { min } else { 0.0 }) / 255.0f32;
+    if !(scale > 0.0) { return Err(Refused::Scale); }
+    let zero = to_u8(libm_round(-(min / scale) as f64));
+    let (lo, hi) = (b.scale / a.scale, 1.0f32); // Mesa's min and max before calc_quant_params ordered them
+    let first = to_u8(libm_round(hi as f64 / scale as f64) + zero as f64);
+    let second = to_u8(libm_round(lo as f64 / scale as f64));
+    for i in 0..n {
+        let m = i % (2 * ch as usize + 1);
+        weights[i] = if m == 0 { first } else if m == ch as usize { second } else { zero };
+    }
+    let factor = (a.scale * scale) as f64; // a float product, widened
+    let b_scale = b.scale as f64 / factor;
+    let value = ((a.zero as i32 - b.zero as i32) as f64 * libm_round(b_scale)) as i32;
+    for slot in bias[..ch as usize].iter_mut() { *slot = value; }
+    let c = Conv { width, height, in_ch: 2 * ch, out_ch: ch, kernel: 1, pad: false, relu: false, tiling_stride: 1, depthwise: false,
+        input: a, weight: Quant { scale, zero }, output: out, weights: &weights[..n], bias: &bias[..ch as usize] };
+    c.check()?;
+    Ok(c)
 }
 
 /// The input `lower_stride2`'s job reads: channel 4z + p at (y, x) is input channel z at (2y + p/2, 2x + p%2), the input
