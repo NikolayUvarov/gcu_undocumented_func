@@ -177,3 +177,14 @@ APP then changes `wm` to fill the field or to give pixels, and `pixwin` to use t
 ## POCO panel sleep state (MOB, 2026-12-16)
 
 For [100005-MOB-0071](100005-MOB-0071-poco-screen-sleep-and-touch.md), please review a POCO bench extension to 100005-KRN-0385. The board profile supplies conservative native insets. Only the DSI-equipped pmic_keys may report the last successful brightness command through a dedicated compositor badge. The desktop needs read access to the state to freeze the reef across sleep. No new system calls. Version the display interface and test bad badges, restart and wake paths.
+
+## Even letters at a scale that is not whole (APP's, 2026-12-16, for 100005-APP-0204)
+
+For [100005-APP-0204](100005-APP-0204-wms-scale-on-a-phone.md), the maintainer's report on POCO release 21 ([100005-MOB-0071](100005-MOB-0071-poco-screen-sleep-and-touch.md)), MC-5.5. At 150 % `wm`'s letters are uneven: `Screen::glyph_cell` (`libmind/src/gfx.rs`) stretches the 8 × 16 font to a 12 × 24 cell by the nearest pixel, so every other column and row is doubled and a one-pixel stroke comes out one or two pixels wide. `tui`'s `Terminal` (`libmind/src/tui/term.rs`) calls it for every cell, so `wm` cannot draw its letters otherwise.
+
+Please make `glyph_cell` blend by coverage when the cell is not a whole multiple of 8 × 16:
+- each pixel of the cell covers at most two of the font's columns and two of its rows (the cell is never smaller than the font);
+- its colour is the letter's colour and the background mixed by the lit share of that area, channel by channel;
+- the weights for a cell size can be worked out once, as one table of columns and one of rows.
+
+A whole multiple (8 × 16, 16 × 32, …) stays an exact copy, and `background: None` keeps drawing only lit pixels (those more than half covered). APP checks it in `wm` at 150 % in QEMU and on the phone through MOB.
