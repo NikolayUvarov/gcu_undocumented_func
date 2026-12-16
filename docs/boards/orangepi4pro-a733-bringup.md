@@ -42,6 +42,10 @@ up at the time:
 up to 600 s for the Effector server to accept the agent; otherwise init (or the kernel, at 120 s, if init never
 confirms) restarts the board, and the spent one-shot gives Ubuntu. Restage p3 before the next one-shot: the loader
 leaves the record with no tries. Never boot a seeded image (owner ID inside) in QEMU with networking.
+QEMU check, 2026-12-16 (LEG9, QEMU virt, MIND_NET=none, the unseeded ISO a0c50629…): the kernel announced the
+120 s deadline. init confirmed it and waited for the agent. With no network, init asked the kernel to restart.
+The loader then read `MIND\BOOT1` with no tries left and started slot A untested: on the board the restart goes
+through U-Boot with the one-shot spent, to Ubuntu. Not yet run on the board.
 
 ## Hardware and local evidence, 2026-12-13
 

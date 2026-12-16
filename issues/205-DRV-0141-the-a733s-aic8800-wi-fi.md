@@ -118,7 +118,13 @@ nothing here has run on the board yet (MC-12.1).
   ([message](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/internal-dev-messages/NET/2026-12-16T0438Z-MOB-wlanfm-for-a-fullmac-radio-without-a-firmware-supplicant.md)).
 - **Timed return.** `tools/a733_firmware/package_native.py --trial` packages slot A on trial with one try. Unless
   the Effector server accepts the agent, init or the kernel restarts the board, and the spent one-shot gives
-  Ubuntu (5e5058709). It is not yet run on the board.
+  Ubuntu (5e5058709). In QEMU, with no network, on the unseeded ISO, init refused the trial and restarted the
+  machine; the loader then found no tries left. It is not yet run on the board.
+- **The shared bench image.** At the coordinator's word the board is reserved for the Linux demonstration. These parts
+  ride in one bench image that the thermal agent assembles: `claude/205-DRV-0141-a733-bench-merge` (3c73bcc8c), which is
+  its trial branch 76a30f189 with this branch, aic8800 as image 67 and handoff 52 for that bench only.
+  - init, the kernel, the bootloader and aic8800 build for aarch64 there.
+  - The boot ABI, services, svc, A733 MMC and AIC host tests pass there.
 
 ## Related
 
