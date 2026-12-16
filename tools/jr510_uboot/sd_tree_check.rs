@@ -7,7 +7,9 @@
 
 fn main() {
     let bytes = std::fs::read(std::env::args_os().nth(1).unwrap()).unwrap();
-    let usb = std::env::args().nth(2).unwrap() == "usb";
+    let mode = std::env::args().nth(2).unwrap();
+    let usb = mode == "usb";
+    let host = mode == "host";
     let tree = fdt::Tree::open(&bytes).unwrap();
     let mut table = nodes::Nodes::new();
     fdt::devices(&tree, |d| {
@@ -22,6 +24,7 @@ fn main() {
     assert_eq!(found.bench_utc, None);
     assert_eq!(found.dwc2_gadget_ready, usb);
     assert_eq!(found.serial(), if usb { "id0" } else { "" });
-    assert!(!found.dwc2_host_ready);
-    println!("frost SD and PMIC accepted by MIND, gadget={usb}, PMIC UTC={stamp:?}");
+    assert_eq!(found.dwc2_host_ready, host);
+    assert_eq!(found.dwc2.is_some(), usb || host);
+    println!("frost SD and PMIC accepted by MIND, gadget={usb}, host={host}, PMIC UTC={stamp:?}");
 }
