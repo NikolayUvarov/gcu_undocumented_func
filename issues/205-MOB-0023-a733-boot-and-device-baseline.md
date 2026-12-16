@@ -533,3 +533,44 @@ Evidence for this board, this image and this boot only (MC-12.1).
 - **Clean-up.** The images on the board were removed.
 - **Results:** Wi-Fi in 205-DRV-0141 (the radio starts; a passive scan of each band); display in 205-DRV-0142;
   cameras in 205-DRV-0157.
+
+## The display boot of 1216b, 2026-12-16
+
+One MIND boot, 2026-12-16 14:18–14:20 UTC, under the coordinator's conditions of that day. Image: bench branch
+`claude/205-MOB-0023-a733-bench-1216b`. The tree is c8c65ac1a's aarch64 build with `init` and `sunxi_display` rebuilt at
+542180b98 and `aic8800` at 781b69c45, the manifest signed again; packaged at 5b6c7bb8d with the link words
+`npu-identity` and `a733-720p`. ISO before seeding `52f2ff08…2ccd`, seeded privately with the owner ID, the firmware
+and `autorun-selfview.msh`. Not on trial, returned over effector485. The original region was written back and verified
+at 14:21. Logs are private, on LEG9 in `~/mind-wt/a733-notes/bench1216b4/`. Evidence for this board, this image and this
+boot only (MC-12.1).
+
+- **The lock** was held from 14:16:51 to 14:21:51.
+- **Before staging:** chrony synced and the RTC written. The AXP8191 read 0x21 = 0xBE and 0x2E = 0x2F = 0x0D.
+- **Staging:** p3 held the original region (`2f58b4fc…`), was written, read back, and the one-shot armed.
+- **The boot:** MIND answered at 14:18:30.
+  - `sunxi_display` re-timed HDMI to 1280x720 (205-DRV-0142).
+  - The stick's self-view showed it.
+  - The aic8800 scanned both bands (205-DRV-0141).
+  - Returned by `reboot` at 14:20:36.
+- **Restore:** p3 written back and read back; GPT, EFI files and UOVNEXT.BIN as before; the demo's services running.
+  The images on the board were removed.
+
+## The EDID boot of 1216b, 2026-12-16
+
+One MIND boot, 2026-12-16 14:40–14:43 UTC, under the coordinator's conditions of that day. Image: bench branch
+`claude/205-MOB-0023-a733-bench-1216b`. The tree is c8c65ac1a's aarch64 build with `init` and `sunxi_display` at
+4c81e932a and `aic8800` at 781b69c45, signed again, packaged with `npu-identity` and `a733-720p`. ISO before seeding
+`8e033b48…544e`, seeded privately with the owner ID, the firmware and `autorun-display2.msh`. Not on trial, returned
+over effector485, restored and verified. Logs are private, on LEG9 in `~/mind-wt/a733-notes/bench1216b5/`. Evidence
+for this board, this image and this boot only (MC-12.1).
+
+- **The lock** was held from 14:37:10 to 14:44:45.
+- **Before staging:** the RTC was written, and the rails read 0xBE / 0x0D / 0x0D.
+- **Staging:** p3 held the original region (`2f58b4fc…`), was written and read back, and the one-shot armed.
+- **The boot:** MIND answered at 14:40:43.
+  - The EDID was read and its mode kept; 720p was set and scaled at 45.7 s (205-DRV-0142).
+  - The stick's clips were taken at both modes (205-DRV-0157).
+  - The aic8800 scanned both bands: 20 networks and 5.
+  - Returned at 14:43:28.
+- **Restore:** p3 written back and read back; GPT, EFI files and UOVNEXT.BIN as before; services running. The images
+  on the board were removed.

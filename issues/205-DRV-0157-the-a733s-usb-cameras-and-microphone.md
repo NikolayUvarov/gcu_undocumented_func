@@ -102,6 +102,47 @@ Evidence for this board, this image and this boot only (MC-12.1).
 - Files are private: `~/.local/share/mind-bench/a733-wifi-trial/selfview-1216b3/`. They hold the clip, three of its
   frames and the stills.
 
+## The capture stick at 720p, 2026-12-16 (the display boot)
+
+One MIND boot, 2026-12-16 14:18–14:20 UTC, under the coordinator's conditions of that day. Image: bench branch
+`claude/205-MOB-0023-a733-bench-1216b`. The tree is c8c65ac1a's aarch64 build with `init` and `sunxi_display` rebuilt at
+542180b98 and `aic8800` at 781b69c45, the manifest signed again; packaged at 5b6c7bb8d with the link words
+`npu-identity` and `a733-720p`. ISO before seeding `52f2ff08…2ccd`, seeded privately with the owner ID, the firmware
+and `autorun-selfview.msh`. Not on trial, returned over effector485. The original region was written back and verified
+at 14:21. Logs are private, on LEG9 in `~/mind-wt/a733-notes/bench1216b4/`. Evidence for this board, this image and this
+boot only (MC-12.1).
+
+- **Clip** (PID 44, camera 1): `102 FRAMES … 94 GOOD FRAMES, 18 BROKEN` (17 by size, 1 overflow). The stream: 84848
+  packets, 0 with errors, **120 dropped (queue full), 33 times behind**.
+- `camera` answered only 38 reads, at most 654 ms apart, so the queue filled on the reading side.
+- The 3rd bench boot gave 98 of 100, 0 behind. The 64-frame ring held there, but not under this boot's load. Not
+  explained yet.
+- **Still:** 1 good frame.
+
+## The capture stick's lost frames, three boots compared, 2026-12-16
+
+One MIND boot, 2026-12-16 14:40–14:43 UTC, under the coordinator's conditions of that day. Image: bench branch
+`claude/205-MOB-0023-a733-bench-1216b`. The tree is c8c65ac1a's aarch64 build with `init` and `sunxi_display` at
+4c81e932a and `aic8800` at 781b69c45, signed again, packaged with `npu-identity` and `a733-720p`. ISO before seeding
+`8e033b48…544e`, seeded privately with the owner ID, the firmware and `autorun-display2.msh`. Not on trial, returned
+over effector485, restored and verified. Logs are private, on LEG9 in `~/mind-wt/a733-notes/bench1216b5/`. Evidence
+for this board, this image and this boot only (MC-12.1).
+
+Four 10 s clips of camera 1 (the same `camera -r 10 -t 10`, 640x480 YUY2 scaled to 320x240):
+
+| boot | window | mode | reads answered | most apart | dropped (queue full) | behind | good / broken |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 3rd bench | 36–46 s | 1080p | 67 | 166 ms | 0 | 0 | 98 / 1 |
+| display | 36–47 s | 720p crop | 38 | 654 ms | 120 | 33 | 94 / 18 |
+| EDID | 28–39 s | 1080p | 22 | 660 ms | 1061 | 65 | 78 / 40 |
+| EDID | 57–68 s | 720p scaled | 70 | 640 ms | 251 | 15 | 97 / 10 |
+
+- The losses follow how seldom the reads are answered, not the HDMI mode.
+- The packets dropped are `usb_host`'s queue to `video_gw`, which fills when `video_gw` does not drain it. So the
+  likelier bottleneck is `video_gw`'s own loop (taking packets and making frames on one thread), not APP's `camera`.
+  Not shown yet.
+- Next: per-read timing and queue depth in `video_gw` (DRV, this delegation). Nothing to send to APP yet.
+
 ## Plan
 
 1. **Trial 17.** `autorun.msh` takes one still and 10 s of video from camera 0 with the shared `camera` program. The

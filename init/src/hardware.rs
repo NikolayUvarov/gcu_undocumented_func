@@ -236,6 +236,9 @@ pub struct Nodes {
     pub a733_pmic_twi: Option<crate::a733_twi::Binding>,
     /// The A733's display engine, read at boot for its layer and blender (205-DRV-0142).
     pub a733_de: Option<usize>,
+    /// The A733's HDMI node and TCON TV 0, for sunxi_display's re-timing (205-DRV-0142).
+    pub a733_hdmi: Option<usize>,
+    pub a733_tcon_tv: Option<usize>,
     /// The board's SPI bus for sunxi_spi, bound on its exact tuple (100004-KRN-0368).
     pub spi: Option<crate::sunxi_spi_nodes::Binding>,
     /// The board's thermal sensor for sunxi_ths, bound on its exact tuple (100004-KRN-0371).
@@ -356,6 +359,8 @@ pub fn platform_nodes(link: &[u8]) -> Nodes {
             };
             if t.at_path(b"/").is_some_and(|r| r.compatible(&["arm,sun60iw2p1"])) {
                 found.a733_de = crate::a733_mmc::node(&t, table.1.as_slice(), crate::a733_display::DE_COMPATIBLE, crate::a733_display::DE_BASE, crate::a733_display::DE_SIZE);
+                found.a733_hdmi = crate::a733_mmc::node(&t, table.1.as_slice(), crate::a733_display::HDMI_COMPATIBLE, crate::a733_display::HDMI_BASE, crate::a733_display::HDMI_SIZE);
+                found.a733_tcon_tv = crate::a733_mmc::node(&t, table.1.as_slice(), crate::a733_display::TCON_TV_COMPATIBLE, crate::a733_display::TCON_TV_BASE, crate::a733_display::TCON_TV_SIZE);
             }
             found.a733_pmic_twi = match crate::a733_twi::find_pmic(&t, table.1.as_slice()) {
                 Ok(binding) => binding,

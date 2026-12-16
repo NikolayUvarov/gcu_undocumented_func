@@ -1,4 +1,4 @@
-# Orange Pi 4 Pro analogue audio: ES8389 over I2S4 — 205-DRV-0156
+# Orange Pi 4 Pro analogue audio: ES8389 over I2S4 — 205-DRV-0156 (the A733's side)
 
 Host-tested register models only: `common/es8389.rs`, `common/a733_i2s.rs`, `common/tone.rs`, checked by
 `tests/es8389_host.rs` and `tests/a733_i2s_host.rs` against models written from the same reading. That is not
@@ -34,55 +34,7 @@ inferred from the codec's coefficient table and the I2S divider code.
 
 ## ES8389
 
-The codec registers are 8-bit with an 8-bit address. The outputs are HPOL and HPOR.
-
-**Reads the driver makes.**
-- `0xFF` once at init, kept as the version. Version 0 adds `0x4D=0x00` and 70 ms before each playback unmute.
-- `0xF1` (CSM state) before each unmute. If it does not read 13 (on), the bias-on writes are repeated first.
-  Standby reads 7.
-- `0x6D` bit 7 (DMIC) in hw_params, used to choose a coefficient row.
-- At resume, `0x00`: 0xFF means the codec lost power and init runs again.
-- `0xFD` and `0xFE` (chip ID) are never read.
-
-Most registers are volatile in the driver's regmap, so a masked update reads the chip. A masked update writes only when
-the value changes.
-
-**Sequences** (as `Op` lists in `common/es8389.rs`):
-
-- `INIT` (probe), in this order:
-  1. read `0xFF`;
-  2. `F3=56 00=7E F3=38 24=64 25=04 45=03`;
-  3. `60=2A 61=C9 62=4F 63=06 6B=00 6D=16`;
-  4. `6E=AA 6F=66 70=99 23=00`, `6D&C0=0`, `23&03=0`, `72&70=10`, `73&70=10`;
-  5. `10=C4 01=08 F1=00 12..15=01 16=35 17=09 18=91 19=28 1A=01 1B=01 1C=11`;
-  6. `F0=13 02=00 04=00 05=10 06=00 07=C0 08=00 09=C0 0A=80 0B=04 0C=01 0D=00 0F=10 21=1F 22=7F 2F=C0 30=F4`;
-  7. `41=7F 42=7F 43=10 49=0F 4C=C0 00=00 03=C1 00=01 4D=02`;
-  8. both paths muted: `20&03=03 40&03=03`.
-
-  Probe then runs `STANDBY`. `01=08` leaves bit 0 clear: the codec consumes BCLK and LRCK.
-- `BIAS_ON`: `69&20=20 61=D9 64=8F 10=E4 00=01 03=C3`. The driver enables MCLK first.
-- `STANDBY`: `24&0F=04 25&0F=04 10=D4`, 70 ms, `61=59 64=00 03=00 00=3E 45&80=80`, 8 ms, `45&80=00`.
-- Unmute is `40&03=00`. Mute is `40&03=03`.
-- `POWER_OFF` (the driver's remove and shutdown): `01=28 69=00 60=00 00=00 10=CC`, 500 ms,
-  `10=00 61=08 F3=C1 F2=00`.
-- DAI format I2S with the codec as consumer: `20&1C=0 40&1C=0`. `0x01` is not written.
-- Word length goes into bits 7:5 of `0x20` and `0x40`: S16 is 3, S32 is 4. The driver also accepts S24, S20 and S18.
-- The driver's `set_tdm_slot` writes `2A&70` and `49&70` = slots << 4. Whether the machine driver calls it is unknown.
-  The models do not write it.
-- DAC volume is `0x46` and `0x47`, 0.5 dB a step from -95.5 dB (0x00). 0 dB is 0xBF and +32 dB is 0xFF. The model
-  refuses gain above 0 dB.
-
-**hw_params at 256 fs.** With MCLK on the MCLK pin (the default `everest,mclk-src`), the codec's sysclk is the rate
-the machine gives it. The driver's rows for 44.1 kHz at 11.2896 MHz and 48 kHz at 12.288 MHz are identical:
-
-| reg | 04 | 05 | 06 | 07 | 08 | 09 | 0A | 0F&C0 | 11 | 21 | 22 | 26 | 30&C0 | 41 | 42 | 43&81 | F0&72 | F1 | 16 | 18 | 19 |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| value | 01 | 41 | 04 | D0 | 10 | C1 | 80 | 40 | 00 | 1F | 7F | BF | C0 | 7F | 7F | 00 | 12 | 00 | 35 | 91 | 28 |
-
-**The DVDD and DMIC check.** A row matches on rate and MCLK. Its DVDD and DMIC fields then select only when odd, by
-their low bit; 0 and 2 admit anything. The driver reads the VDDD regulator: 1.8–2.0 V counts as 1.8 V, anything else
-as 3.3 V. Both rows above carry 2 and 2, so the board's DVDD does not change them. `Dvdd` is still a parameter. When
-no row matches, Linux only warns and keeps the init clocks. The model refuses.
+The codec's registers, sequences and live state are in [es8389.md](es8389.md).
 
 ## I2S4 (sun60iw2)
 
@@ -210,6 +162,25 @@ This differs from Linux in three places:
 - Linux mutes after the TX stop.
 
 Here MCLK runs throughout the codec's state changes, and mute comes first.
+
+## Linux's live I2S4 and clock words (2026-12-16)
+
+These were read through `/dev/mem` while the same 48 kHz tone played (`166cc4ff…`):
+
+- **The module clock.** CCU+0x1240 = 0x82000018: on, source 2 (pll-audio1-div5), ÷25. From 614.4 MHz that is
+  24.576 MHz, assuming the PLL runs at 614.4 MHz.
+- **The audio PLLs.** CCU+0x260 = 0xF9145500, +0x26C = 0xB8000000, +0x280 = 0xF9147F00, +0x28C = 0x30000000.
+- **I2S4 (0x02536000).**
+  - CTL 0x00060013; FMT0 0x00001F37 (32-bit slots, 16-bit samples, LRCK period 32 BCLKs a half, so 64 a frame).
+  - FMT1 0x00000000; ISTA 0x10; FCTL 0x000400F1; FSTA 0x10800188; INT 0x08.
+  - **CLKDIV 0x00000182**: MCLK code 2, BCLK code 8, MCLK out on.
+  - CHCFG 0; TX select 0x00100000 each; maps 0xFEDCBA98 / 0x76543210.
+- **The CLKDIV question.** 48 kHz × 64 BCLKs is 3.072 MHz, which is ÷8 of 24.576 MHz. The divider table above maps
+  code 8 to ÷24, which would give 1.024 MHz (16 kHz at 64 fs). Either the sun60i I2S codes BCLK differently (code 8 =
+  ÷8), or the module clock is not 24.576 MHz.
+  - **Open.** The model writes 0x152 (code 5 for ÷8 by the table) and is not confirmed.
+  - Next: read the vendor I2S driver's sun60i divider path, or measure BCLK.
+- MCLK code 2 gives ÷2 = 12.288 MHz (256 fs) under either reading.
 
 ## Only the board can confirm
 
