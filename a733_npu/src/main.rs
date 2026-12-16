@@ -82,7 +82,7 @@ fn serve(npu: &mut Npu, pool: *mut u8, len: usize, base: u64, client: Option<u64
     let mut service = serve::Service::new(npu, client);
     mind::println!("[A733_NPU] SERVING mind:npu 1.0 TO BADGE {:?}: {}", client, if service.status().0 == first::IDENTITY.map(|(_, v)| v) { "READY" } else { "NOT THIS NPU" });
     let mut out = [0u8; serve::MAX_TENSOR];
-    let (mut failures, mut logged_first) = (0u32, false);
+    let (mut failures, mut served) = (0u32, 0u32);
     loop {
         // The eighth run's client got `Peer` before any request was decoded: each failed receive is logged (the first
         // eight), then the loop waits a moment, so a failing endpoint cannot spin.
@@ -95,26 +95,30 @@ fn serve(npu: &mut Npu, pool: *mut u8, len: usize, base: u64, client: Option<u64
                 continue;
             }
         };
-        if !logged_first { logged_first = true; mind::println!("[A733_NPU] FIRST REQUEST: PID {} BADGE {} CALL {} CAPABILITY {}", request.sender, request.badge, request.is_call, request.cap_received); }
+        // The ninth run's client got Peer for each call the service had decoded and answered without an error: the first
+        // eight requests are logged with their decoding and reply, after the reply (a log line is itself a call).
+        served += 1;
+        let (sender, badge, is_call, carried) = (request.sender, request.badge, request.is_call, request.cap_received);
         if request.irq.is_some() { if let Some(i) = &npu.irq { let _ = i.ack(); } continue; }
         // The seventh board run's client got an error from its first call when the service began to serve: each refused
         // request and each reply that fails is logged, to find which.
+        let mut decoded = "REFUSED";
         let replied = match idl::decode(&request, RECEIVED_CAP) {
-            Ok((idl::Request::Load { job }, call)) => {
+            Ok((idl::Request::Load { job }, call)) => { decoded = "LOAD";
                 let layers: [serve::Layer; serve::MAX_LAYERS] = core::array::from_fn(|i| layer(&job.layers.as_slice().get(i).copied().unwrap_or_default()));
                 let n = job.layers.len().min(serve::MAX_LAYERS);
                 idl::reply_load(call, service.load(request.badge as u64, pool, base, &layers[..n], job.parameters.as_slice()).map_err(error))
             }
-            Ok((idl::Request::Submit { input }, call)) => idl::reply_submit(call, service.submit(request.badge as u64, npu, pool, base, input.as_slice()).map_err(error)),
-            Ok((idl::Request::Wait { run, timeout_ms }, call)) => {
+            Ok((idl::Request::Submit { input }, call)) => { decoded = "SUBMIT"; idl::reply_submit(call, service.submit(request.badge as u64, npu, pool, base, input.as_slice()).map_err(error)) }
+            Ok((idl::Request::Wait { run, timeout_ms }, call)) => { decoded = "WAIT";
                 let r = service.wait(request.badge as u64, npu, run, timeout_ms).map(|r| idl::Run { micros: r.micros, bytes: r.bytes }).map_err(error);
                 idl::reply_wait(call, r.as_ref().map_err(|e| *e))
             }
-            Ok((idl::Request::Read { run, offset }, call)) => {
+            Ok((idl::Request::Read { run, offset }, call)) => { decoded = "READ";
                 let n = service.read(request.badge as u64, pool, run, offset as usize, &mut out).map_err(error);
                 idl::reply_read(call, n.map(|n| &out[..n]))
             }
-            Ok((idl::Request::Status, call)) => {
+            Ok((idl::Request::Status, call)) => { decoded = "STATUS";
                 let (id, loaded) = service.status();
                 // The status is the served client's too (KRN: one badge).
                 if service.serves(request.badge as u64).is_err() { idl::reply_status(call, &idl::Status::default()) } else {
@@ -122,9 +126,9 @@ fn serve(npu: &mut Npu, pool: *mut u8, len: usize, base: u64, client: Option<u64
                         quarantined: service.quarantined(), deadline_ms: first::JOB_TIMEOUT_MS as u32 })
                 }
             }
-            Err(reject) => { mind::println!("[A733_NPU] REQUEST FROM PID {} REFUSED: {:?}", request.sender, reject); Ok(()) }
+            Err(_) => Ok(()),
         };
-        if let Err(e) = replied { mind::println!("[A733_NPU] REPLY TO PID {} FAILED: {:?}", request.sender, e); }
+        if served <= 8 { mind::println!("[A733_NPU] REQUEST {} FROM PID {} BADGE {} CALL {} CAPABILITY {}: {} REPLY {:?}", served, sender, badge, is_call, carried, decoded, replied); }
     }
 }
 
