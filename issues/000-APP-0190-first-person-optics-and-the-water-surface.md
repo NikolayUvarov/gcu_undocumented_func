@@ -40,6 +40,13 @@ The maintainer gave the implementation to MOB. APP reviews it and integrates it 
   - the setting's round trip and its refusal of a wrong value, and the row shown only under fish-eye and Showcase;
   - the water switch hiding the surface while Beams keeps the shafts.
 
+- **QEMU on a free host.** MOB's candidate 86aef7749, on its own, was run on the Effector machine i9 (TCG, 4 vCPUs, x86-64, 1920 × 1080) after MOB's own host was overloaded. All passed:
+  - the wm suite, 20 passed;
+  - the reef suite, Showcase, 0 ms dropped, 10 phases;
+  - the reef suite, 2 minutes of fish-eye, 0 ms dropped, a fish followed.
+
+  The frame times are QEMU's on that host and the candidate is on `main` without 0188's changes, so they do not isolate the lens's cost (MC-12.1): fish-eye averaged 49 ms a frame and Showcase 30 ms, at 10 frames a second.
+
 **Findings.**
 1. **The wide lens's cost.** APP asks for the pools and the sand before landing, for 000-APP-0188's Showcase on the A733; the surface may follow. On the host (x86-64, a Linux container), fish-eye at 430 × 90, seed 2026, 50 s:
 

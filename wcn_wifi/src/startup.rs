@@ -31,9 +31,14 @@ pub enum Mode {
     Receive,
 }
 
-// Keep the radio idle past two blanking intervals on the enrolled diagnostic only.
+// Leave time to observe the first shell frame before the enrolled diagnostic.
 pub fn panel_observation_ms(mode: Mode, private: bool) -> Option<usize> {
-    (private && mode == Mode::PowerCheck).then_some(90_000)
+    (private && mode == Mode::PowerCheck).then_some(6_000)
+}
+
+// Only service the modem transport once the private diagnostic has an acknowledged vdev stop.
+pub fn keep_modem(mode: Mode, private: bool, stopped: bool) -> bool {
+    mode == Mode::PowerCheck && private && stopped
 }
 
 pub fn mode(args: &str) -> Option<Mode> {
