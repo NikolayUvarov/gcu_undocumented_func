@@ -49,6 +49,8 @@ mod aquarium;
 mod reefrun;
 #[path = "../wm/src/phases.rs"]
 mod phases;
+#[path = "../wm/src/cellpaint.rs"]
+mod cellpaint;
 
 use abi::*;
 use desk::{Action, Content, Desk, Hit, Mode, Win, Wm};
@@ -3528,4 +3530,37 @@ fn a_frames_phases_and_the_cells_kept() {
     assert!(d.draw(0, 4, Some(6)) && !d.draw(0, 4, Some(6)));
     assert!(d.draw(9, 4, Some(1)) && d.draw(9, 4, Some(1)));
     d.stale(9); // outside the grid: nothing to mark
+}
+
+#[test]
+fn a_cell_drawn_a_row_at_a_time_is_the_cell_drawn_a_pixel_at_a_time() {
+    // 000-APP-0188: every glyph of the 8 × 16 font, as mind::gfx's glyph16 draws it with a background, on pixels wider
+    // apart than the screen is wide; a cell not wholly on them is left for the caller.
+    let (width, height, stride) = (37usize, 40usize, 48usize);
+    let by_pixel = |pixels: &mut Vec<u32>, x: usize, y: usize, rows: &[u8; 16], fg: u32, bg: u32| {
+        for (r, &bits) in rows.iter().enumerate() {
+            if y + r >= height { break; }
+            for c in 0..8 { if x + c < width { pixels[(y + r) * stride + x + c] = if bits & (0x80 >> c) != 0 { fg } else { bg }; } }
+        }
+    };
+    let chars: Vec<char> = (0x20u8..0x7F).map(|b| b as char).chain(['█', '░', 'é', '\u{2603}']).collect();
+    for (k, &ch) in chars.iter().enumerate() {
+        let rows = font16::glyph(ch);
+        let (fg, bg) = (0x10_2030 + k as u32 * 0x01_0305, 0xC0_B0A0 ^ (k as u32 * 0x0F_0F0F));
+        for (x, y) in [(0, 0), (29, 24), (13, 7)] {
+            let mut want = vec![0xDEAD_BEEFu32; stride * height];
+            let mut got = want.clone();
+            by_pixel(&mut want, x, y, rows, fg, bg);
+            let cell = unsafe { cellpaint::Pixels::at(got.as_mut_ptr(), width, height, stride) };
+            assert!(cell.glyph(x, y, rows, fg, bg), "{:?} at ({}, {}) drawn", ch, x, y);
+            assert!(got == want, "{:?} at ({}, {}): the same pixels, and none beside it", ch, x, y);
+        }
+    }
+    // off the right or the bottom edge, even by a pixel: nothing drawn
+    let mut pixels = vec![7u32; stride * height];
+    let cell = unsafe { cellpaint::Pixels::at(pixels.as_mut_ptr(), width, height, stride) };
+    for (x, y) in [(30, 0), (0, 25), (36, 39)] { assert!(!cell.glyph(x, y, font16::glyph('A'), 1, 2), "({}, {})", x, y); }
+    assert!(pixels.iter().all(|&p| p == 7));
+    // a row: the high bit leftmost
+    assert_eq!(cellpaint::row(0b1000_0001, 9, 4), [9, 4, 4, 4, 4, 4, 4, 9]);
 }

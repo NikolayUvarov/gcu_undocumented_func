@@ -1,0 +1,69 @@
+# 178-DRV-0155 — the A733's NPU job builder: Mesa's NN v8 encoding for a 1x1 convolution
+
+**Type:** driver (the service's job generation) · **Owner:** `DRV` (the A733's Claude session) · **Priority:** P1 · **Status:** open (2026-12-16) · **Blocked by:** — for the host part; [178-DRV-0154](178-DRV-0154-the-a733s-npu-service.md) for the board · **Main task:** [178](178-models-on-every-accelerator.md) step 6 · **Roadmap:** A, G, H · **Constitution:** MC-5.1, MC-12.1, MC-12.2, MC-12.3
+
+## Problem
+
+The vendor's NBG 0x00020000 has no loader MIND may carry ([178-MOB-0024](178-MOB-0024-a733-npu-native-path.md#path-decision-2026-12-16)), so the service builds its own jobs.
+
+Mesa's etnaviv ML code is MIT-licensed and gives the NN v8 descriptor (`etnaviv_ml_nn.c`) and the coefficient encoding (`etnaviv_ml_nn_v8.c`). It is pinned at Mesa main `5ebfd870b9c3fd5b1abe573ad9e7e99df1d08346`.
+
+- **This core is in Mesa's tables but untested.** Mesa's hwdb has its row (`vip9000nano-di+`, customer 0x1000003b), but nobody has run Mesa on it.
+- **The same format runs elsewhere.** The format is shown on the T527's VIP9000 core.
+- **This core differs.** It has no TP engine, and it has features the T527's lacks.
+
+## Plan
+
+1. **Port the subset for one operation.** That operation is a 1x1 convolution with bias, per-tensor 8-bit quantization, and planar (NCHW) tensors, so no TP transpose is needed. Attribute the port in THIRD_PARTY.md under MIT.
+2. **The description the service accepts.** It is checked before anything is built: operation, shapes, scales and zero points, weights, buffer handles and sizes. Anything else is refused with the reason, and the client chooses the CPU.
+3. **Host tests:**
+   - the encoded descriptor and coefficient bytes equal Mesa's for the same inputs, computed with Mesa's code on the host and stored as vectors;
+   - an integer reference of the quantized convolution;
+   - refusals for shapes, types and sizes out of range.
+4. **The first job's predeclared check** ([178-MOB-0024](178-MOB-0024-a733-npu-native-path.md)):
+   - the affine transform of 1024 points as a 3x32x32 planar tensor;
+   - the tolerance derived before the run (178-MOB-0024): within one output step (0.0235) of the exact integer simulation, and within 0.039 of float64, where the simulated 8-bit error is 0.0147;
+   - a float64 reference, all outputs finite;
+   - graph, input and output hashes frozen.
+
+   This test is not the FP16 criterion, which stays open.
+
+## Acceptance criteria
+
+- [ ] The host tests above pass. The aarch64 build passes.
+- [ ] On the board (MC-12.1), through 178-DRV-0154: the first job's outputs are within the predeclared tolerance, timed against the CPU on the same input. A CPU fallback cannot pass it.
+- [ ] Unknowns are recorded as found: the NN descriptor on this core, and the absence of TP.
+
+## Related
+
+[178-DRV-0139](178-DRV-0139-the-a733s-viplite-npu-behind-178s-interface.md), [178-DRV-0154](178-DRV-0154-the-a733s-npu-service.md), [178-MOB-0024](178-MOB-0024-a733-npu-native-path.md).
+
+## Progress, 2026-12-16: the builder, byte for byte against Mesa on the host
+
+`a733_npu/src/job.rs` ports what one 1x1 convolution needs from Mesa main `5ebfd870` (MIT; THIRD_PARTY.md):
+
+- the v8 tiling (32x4 tiles, one superblock on this core's 8 NN cores);
+- the Huffman coefficient stream in Mesa's non-ZRL mode: header, one stream per core, and biases carrying the zero-point correction;
+- the 34-word NN descriptor, with the float post-multiplier this core has (`NN_FLOAT_POST_MULT`) and full kernel and image caching;
+- the commands Mesa's `init_npu`, `emit_operation_nn` and `close_batch` emit, followed by vipcore's tail: semaphore, stall, flush, event 4, end;
+- the job laid out in a 20 KiB pool. Each part is on its own 4 KiB: commands, descriptor, coefficients, input, output. The pool must be below 4 GiB.
+
+**Golden vectors.** `tools/npu_mesa_golden/golden.sh` fetches Mesa's own files at that commit, checks their SHA-256, compiles Mesa's encoder and `create_nn_config` with stand-ins, and prints their bytes for the first job's inputs. `tests/a733_npu_job_host.rs` (7 tests) checks the following:
+
+- the coefficients (268 bytes) and the descriptor (136 bytes) equal Mesa's byte for byte;
+- the tiling equals Mesa's;
+- the command words are exact;
+- the pool layout is as described, and out-of-range sizes and addresses are refused;
+- the arithmetic Mesa's encoding implies matches the integer simulation and stays within the predeclared bound. That arithmetic is: the bias word with its correction, inputs taken as x − 128, the scale read back from the descriptor, and C rounding.
+
+**The first job's data.** The quantization is exactly that of the 12-10 ranges, so the same constants Mesa's harness took:
+
+- input scale 0.0063952 with zero point 177;
+- weight scale 0.0054476 with zero point 53;
+- output scale 0.0235026 with zero point 29.
+
+The points are the first 1024 of a 3-D Halton sequence over the input range whose transformed coordinates stay inside the output range. They are deterministic and need no file.
+
+**Result on the model.** The model matches the simulation exactly, and its error against float64 is 0.0160. This is within one output step (0.0235) and within 0.039, the bounds declared before any run. It is a host model of Mesa's encoding, not the hardware (MC-12.2). This core has no TP engine and has features Mesa has never run on, so whether it decodes the same is a question for the board.
+
+The FP16 criterion (≤ 0.01) remains open.

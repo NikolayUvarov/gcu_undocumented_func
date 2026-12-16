@@ -1,0 +1,33 @@
+# 403 — Marain M5: persistent state, checkpoint/rebind, schema migration and reproducible AOT recipe cache — done
+
+**Type:** main task · **Owner:** `MRN` track (`agy/403-404-MRN-m5-state-and-m6-pilot`) · **Priority:** P3 · **Status:** done (2026-12-13) · **Blocked by:** — ([401](401-marain-m3-wasm-component-and-runtime.done), [402](402-marain-m4-actors-mailboxes-and-supervision.done) done) · **Roadmap:** track E "M5: state and update" · **Constitution:** RFC 001 Marain v0.4 §§8–10, 15 (M5), 15.1, 16; MC-6.10, MC-6.11, MC-6.12, MC-12.1, MC-12.2, MC-12.3, MC-12.4
+
+## Problem
+
+After M3 ([`401`](401-marain-m3-wasm-component-and-runtime.done)) and M4 ([`402`](402-marain-m4-actors-mailboxes-and-supervision.done)), RFC 001 Marain v0.4 §§8–10, §15 (row `M5. State and update`), §15.1 (`Storage`, `Restore/update`, `Identity/AOT`, `Replay`), and §16 (`Checkpoint portability`, `Checkpoint protocol`) require pinning how Marain components persist portable typed state without raw Wasm linear-memory dumps, commit checkpoints atomically with `MIND-CKP` format-4 wire compatibility (`libmind/src/checkpoint.rs`), rebind logical `Need`s while preserving revocations (`MC-6.11`), reconcile `Pending` effects without blind repetition (`MC-6.10`), migrate state across `SchemaID`s with explicit refusal on incompatible schemas, and cache compiled artifacts under reproducible target/ABI-sensitive `BuildKey`s.
+
+## Plan
+
+- [`403-MRN-0009`](403-MRN-0009-m5-checkpoint-rebind-and-schema-migration.done) — M5 state & checkpoint specification ([`marain/spec/m5-state-and-aot-cache.md`](../marain/spec/m5-state-and-aot-cache.md)) and `MIND-CKP` format-4 + portable `MRN-ST01` typed state/migration/rebind/replay engine ([`marain/src/state.rs`](../marain/src/state.rs)).
+- [`403-MRN-0010`](403-MRN-0010-m5-reproducible-aot-cache-and-power-loss-model.done) — Reproducible `BuildKey` AOT/Wasm recipe cache (`marain build-aot` / `marain verify-aot` in [`marain/src/aot_cache.rs`](../marain/src/aot_cache.rs) and [`marain/src/main.rs`](../marain/src/main.rs)) and exhaustive power-loss / CAS fencing / migration / tamper fault-injection suite ([`marain/tests/m5_state_migration_and_aot.rs`](../marain/tests/m5_state_migration_and_aot.rs)).
+
+## Acceptance criteria
+
+- Portable typed state blocks (`MRN-ST01`) carry `SchemaID = mrn1:<sha256(canonical_type_ast)>` and never dump raw Wasm linear memory or raw capability handles (`MC-6.11`, RFC 001 §9 and §16).
+- Checkpoints use `MIND-CKP` format-4 wire encoding (`b"MIND-CKP"`, `FORMAT = 4`) and atomic two-name compare-and-swap (`checkpoint/<component>` and `checkpoint/<component>/state`), fencing stale writers (`MC-6.12`) and surviving power-loss fault sweeps with zero torn snapshots.
+- Restore rebinds logical `Need`s against current grants, preserves capability revocations across crash/restore, reconciles `Outcome::Pending` keyed publications without blind repetition (`MC-6.10`), applies verified `SchemaID_old -> SchemaID_new` migrators, and refuses incompatible schemas or incomplete dependencies.
+- `BuildKey` incorporates `CodeID`, transitive dependency `CodeID`s, compiler version, component ABI version, MIND IDL version, target triple, and optimization profile; tampered cached `.wasm` bytes are refused via SHA-256 `ArtifactCID` verification.
+- Non-determinism replay log (`ReplayLog`) serves recorded observations in sequence and refuses replay gaps rather than repeating external actions.
+- Plain non-attestation statement (`MC-12.2`, `MC-12.3`, RFC 001 §15): host-bench models verify M5 state/checkpoint/AOT rules within stated bounds only and attest no hardware storage flush or OS guarantee.
+
+## Related
+
+[400](400-marain-m0-m2-host-bench.done), [401](401-marain-m3-wasm-component-and-runtime.done), [402](402-marain-m4-actors-mailboxes-and-supervision.done), [403-MRN-0009](403-MRN-0009-m5-checkpoint-rebind-and-schema-migration.done), [403-MRN-0010](403-MRN-0010-m5-reproducible-aot-cache-and-power-loss-model.done), [404](404-marain-m6-cognitive-plane-pilot-and-evaluation.done), [`docs/storage/checkpoints.md`](../docs/storage/checkpoints.md), [`libmind/src/checkpoint.rs`](../libmind/src/checkpoint.rs), [`constitution/EN/RFC_001_Marain_v0.4.md`](../constitution/EN/RFC_001_Marain_v0.4.md).
+
+## Resolution
+
+Completed on 2026-12-13 on `agy/403-404-MRN-m5-state-and-m6-pilot` across [`403-MRN-0009`](403-MRN-0009-m5-checkpoint-rebind-and-schema-migration.done) and [`403-MRN-0010`](403-MRN-0010-m5-reproducible-aot-cache-and-power-loss-model.done):
+
+- **M5 specification ([`marain/spec/m5-state-and-aot-cache.md`](../marain/spec/m5-state-and-aot-cache.md), cross-linked from [`marain/spec/README.md`](../marain/spec/README.md)):** closes RFC 001 §16's `Checkpoint portability` and `Checkpoint protocol` questions by specifying `SchemaID`-headered `MRN-ST01` typed value snapshots, `MIND-CKP` format-4 two-name atomic commits, `Need` rebind modes (`Refuse` vs `Degrade`), keyed `Pending` publication reconciliation, verified `SchemaMigrator` transitions, `BuildKey`/`ArtifactCID` cache invariants, and `ReplayLog` boundaries.
+- **Checkpoint, rebind, schema migration & replay implementation ([`marain/src/state.rs`](../marain/src/state.rs)):** wire-compatible `MIND-CKP` format-4 manifest codec, `SchemaID` derivation (`compute_schema_id`), `MRN-ST01` typed value serializer rejecting capability/resource handles (`AuthorityInPersistentState`), `MigrationRegistry` (`IncompatibleSchema` refusal when unregistered), `Need` rebind & revocation check, keyed `reconcile_pending_effects`, retention GC pinning live and active-version roots, and `ReplayLog` (`ReplayGapRefused`).
+- **Reproducible AOT cache & power-loss test suite ([`marain/src/aot_cache.rs`](../marain/src/aot_cache.rs), CLI `marain build-aot` / `marain verify-aot` in [`marain/src/main.rs`](../marain/src/main.rs), [`marain/tests/m5_state_migration_and_aot.rs`](../marain/tests/m5_state_migration_and_aot.rs)):** `BuildKey` derivation, `AotCache` with SHA-256 `ArtifactTampered` and `IncompleteDependency` refusals, and fault-injection sweeps across block puts, two-name CAS commits, stale-epoch fencing, retention GC, pending-effect reconciliation, schema v1 -> v2 migration, and replay gaps.

@@ -317,3 +317,24 @@ First demonstrate a bounded image conversion or resize, one known inference, JPE
 For [213-DRV-0133](213-DRV-0133-wifi-rejoins-a-network-back-on-another-channel.md), MC-12.1 and MC-12.3. [Boot 154](../issues-audit/2026-12-14-ryzen-hardware-audit.md#boot-154-on-5-ghz) recovered automatically after the AP moved from 40 to 44 on the USB trial. Two restarts occurred. The first replacement failed before serving the station at `InitialPhy / Baseband`. Register `R_AX_SYS_FUNC_EN` read `0xDE` where `phy::guard` requires both low bits set. The next start succeeded. A later control on 44 took a single restart.
 
 Please reproduce on main, trace the enable and the guard read across the restart, and test a transient versus persistent mismatch. Retain the precondition before PHY writes and the clean stop on failure. Check full inboxes under sustained receive load separately from setup.
+
+## A second reader of one camera (APP's, 2026-12-16, for 205-APP-0195)
+
+For [205-APP-0195](205-APP-0195-the-native-recorders-integration-checks.md) step 3, roadmap H / 205, MC-12.1 and MC-12.3. This adds to item 3 ("Video contract") of [the A733 recorder request](#a733-recorder-camera-and-microphone-paths-2026-12-14) above.
+
+A recorder's writer and its preview may be two programs. Today the second one cannot read a camera the first has open:
+
+- `admit` in `video_gw/src/choices.rs` returns `Busy`;
+- `mind:video@1.2.0`'s `open` says "busy while another task owns it";
+- the `cameras` suite checks it on x86 QEMU: a second `videostub 0 1` beside a running `videostub 0 15` gets "Busy".
+
+Please choose a form, as a new version of `video.wit`. Two that APP can see:
+
+1. **A follower.** A second task gets the frames of a stream another task owns, without opening the device again. Either:
+   - a copy into its own lent buffer;
+   - or the same frame pages, lent read-only.
+
+   Its bound is a number of followers per camera. The owner's close ends the followers with `not-open`.
+2. **Explicit stream handles**, as item 3 already proposes. The owner hands a handle to a second program, and that program reads through it.
+
+Whichever DRV chooses, APP writes its side of the check (205-APP-0195): two programs reading camera 0 of the synthetic source in QEMU, both getting frames that advance, and the follower told when the owner closes. MOB's board check follows. Until a form exists, an owner can only relay frames itself through lent pages. That path is step 2 of 0195; it is not offered here as the answer.

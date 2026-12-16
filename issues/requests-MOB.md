@@ -63,7 +63,7 @@ Roadmap H / 205, MC-12.1 and MC-12.3. For [205-MOB-0023](205-MOB-0023-a733-boot-
 |---|---|
 | [UPD](requests-UPD.md#native-a733-recorder-package-and-rollback-2026-12-14) | Native loader acceptance, limited grants, service restart and rollback |
 | [DRV](requests-DRV.md#a733-recorder-camera-and-microphone-paths-2026-12-14) | Real UVC stream, exact intervals, three independent camera clients and concurrent C615 microphone |
-| [PRT](requests-PRT.md#a733-cardless-firmware-handoff-for-the-recorder-2026-12-14) and [STO](requests-STO.md#a733-durable-recorder-storage-2026-12-14) | Verified read-only ownership first, then a separate writable archive with recovery |
+| [PRT](requests-PRT.md#a733-cardless-firmware-handoff-for-the-recorder-2026-12-14) and [STO](307-STO-0062-a-recorders-archive-in-the-store.md) | Verified read-only ownership first, then a separate writable archive with recovery |
 | [NET](requests-NET.md#a733-recorder-lan-and-ip-cameras-2026-12-14) | LAN preview, connection policy, RTSP, discovery, station and access point |
 | [APP](requests-APP.md#a733-pointer-responsiveness-and-recorder-windows-2026-12-14) | Responsive input during background rendering and a local camera window |
 | [NRL](requests-NRL.md#a733-recorder-model-feasibility-2026-12-14) and [DRV](requests-DRV.md#a733-recorder-media-acceleration-and-counters-2026-12-14) | CPU reference, optional device execution, codecs and real counters |

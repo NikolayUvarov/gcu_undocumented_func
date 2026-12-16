@@ -63,6 +63,12 @@ impl Grid {
         true
     }
 
+    /// Whether `put` at (col, row) and `z` would draw: the cell is on the grid and nothing as near is there.
+    #[inline]
+    pub fn takes(&self, col: i64, row: i64, z: F) -> bool {
+        col >= 0 && row >= 0 && col < self.cols as i64 && row < self.rows as i64 && z < self.depth[row as usize * self.cols + col as usize]
+    }
+
     pub fn cell(&self, col: usize, row: usize) -> Option<&Cell> { (col < self.cols && row < self.rows).then(|| &self.cells[row * self.cols + col]) }
 
     /// Every colour times `k` (Q16): the brightness setting, or the dimmed corner under the clock.
@@ -121,8 +127,8 @@ impl Palette {
     pub fn parse(name: &str) -> Option<Self> { Self::ALL.into_iter().find(|p| p.name() == name) }
     // How much a beam brightens the glyphs and the water behind it, and whether it adds sunlight to all the water.
     fn light(self) -> ((F, F), bool) { match self { Palette::Bright => ((q!(0.42), q!(0.30)), false), Palette::Soft => ((q!(0.57), q!(0.38)), true) } }
-    // How much a beam's pool brightens the sand, and the sunlight it adds there (000-APP-0179).
-    fn pool(self) -> (F, u32) { match self { Palette::Bright => (q!(0.5), rgb(20, 22, 16)), Palette::Soft => (q!(0.7), rgb(30, 34, 28)) } }
+    // How much a beam's pool brightens the sand, and the sunlight it adds there: two thirds of 000-APP-0179's (000-APP-0189).
+    fn pool(self) -> (F, u32) { match self { Palette::Bright => (q!(0.33), rgb(13, 15, 11)), Palette::Soft => (q!(0.47), rgb(20, 23, 19)) } }
 }
 
 impl View {
@@ -310,9 +316,10 @@ const BEAM_FADE: F = q!(2.5);
 const BEAM_FAR_FADE: F = q!(8.0);
 /// The sunlight a beam adds to the water in `Palette::Soft`: so a beam shows on black water too (000-APP-0175).
 const SUN: u32 = rgb(18, 34, 44);
-/// A beam's pool on the sand (000-APP-0179): its radius in the beam's widths, and how far out it is drawn, in radii.
-const POOL_WIDE: F = q!(1.5);
-const POOL_REACH: F = q!(3.0);
+/// A beam's pool on the sand (000-APP-0179): its radius in the beam's widths, a fifth wider than at first for a gentler
+/// edge (000-APP-0189), and how far out it is drawn, in radii: as far as before.
+const POOL_WIDE: F = q!(1.8);
+const POOL_REACH: F = q!(2.5);
 /// Dust: three places a unit up each beam, in half widths across it; one in this many of them shows.
 const DUST_UP: i64 = 3;
 const DUST_ONE_IN: u64 = 7;
