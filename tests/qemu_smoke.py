@@ -518,7 +518,9 @@ def canon(text):
 
 def screen_text(vm, cell=(8, 16)):
     """Reads the screen as text: every 8x16 cell with at most two colours is matched against the font's glyphs. A larger
-    `cell` (wm's scale, 000-APP-0061) is read at the first screen pixel each font pixel was stretched to."""
+    `cell` (wm's scale, 000-APP-0061) is read at the first screen pixel each font pixel was stretched to; at 12 × 24 that
+    pixel lies wholly inside its font pixel, so glyph_cell's mix by coverage leaves it one of the two colours
+    (100005-KRN-0391, tests/glyph_scale_host.rs)."""
     lookup = glyph_lookup()
     _, size, _, pixels = vm.screenshot().split(b"\n", 3)
     width, height = map(int, size.split())
