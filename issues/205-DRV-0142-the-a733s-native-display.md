@@ -212,6 +212,47 @@ capture device. It does not establish:
 - scaling the screen to the mode (the compositor still draws 1920x1080);
 - the next step: the DE's scaler or a 1280x720 screen for the compositor, then EDID and the mode it prefers.
 
+## The mode from the EDID, and 720p filling the screen, 2026-12-16
+
+One MIND boot, 2026-12-16 14:40–14:43 UTC, under the coordinator's conditions of that day. Image: bench branch
+`claude/205-MOB-0023-a733-bench-1216b`. The tree is c8c65ac1a's aarch64 build with `init` and `sunxi_display` at
+4c81e932a and `aic8800` at 781b69c45, signed again, packaged with `npu-identity` and `a733-720p`. ISO before seeding
+`8e033b48…544e`, seeded privately with the owner ID, the firmware and `autorun-display2.msh`. Not on trial, returned
+over effector485, restored and verified. Logs are private, on LEG9 in `~/mind-wt/a733-notes/bench1216b5/`. Evidence
+for this board, this image and this boot only (MC-12.1).
+
+**The code** (4c81e932a):
+- `sunxi_display` reads the sink's EDID over the DesignWare DDC master, as the firmware's `MindDdcRead` does, and says
+  its name and preferred timing.
+- It sets that mode where it has rows (1080p60 and 720p60, within 0.5%), else 1080p60.
+- A smaller mode fills the screen:
+  - the layer keeps the 1920x1080 boot screen;
+  - VCH0's scaler (the DE352's ASU, at DE+0x104000) scales it;
+  - the blender and DE top take the mode.
+- The taps are a tent as wide as the ratio, computed here. The vendor's sources give only the place, the words and the
+  tables' format (THIRD_PARTY).
+- The same size turns the scaler off.
+- Host test `a733_hdmi` (8): the taps, the scaler's words, the order, and the 1080p fallback.
+
+**The board:**
+- `A733 EDID (256 BYTES) OF "HDMI TO USB": PREFERRED 1920x1080 AT 148500 KHZ (TOTAL 2200x1125); SET AS IT IS`, then
+  `1920x1080 RUNS ALREADY: NOTHING WRITTEN` (5.71 s).
+- At 45.7 s: `RE-TIMED TO 1280x720 AT 74250 KHZ (VIC 4) IN 52 MS; THE 1920x1080 BOOT SCREEN SCALED TO IT BY VCH0'S
+  ASU`. Read back: TCON TV 1280x720 with totals 1650x750, PLL 0xe81f5a00, PHY_STAT0 0xf3, ASU 0x111 with its output
+  720p, the layer 1920x1080.
+- **The self-view** (camera 1, the stick):
+  - Before the switch (the EDID's 1080p) and after it (720p), the clips' frames show the whole shell screen, the camera
+    mark at its top right included.
+  - At 720p the whole 1920x1080 screen is shown scaled, not cropped, with no artefacts seen at 320x240.
+  - Frames (private): `~/.local/share/mind-bench/a733-wifi-trial/selfview-1216b5/`.
+
+**Not established:**
+- a screen laid out at 1280x720 (the compositor and tasks still draw 1920x1080). That needs `BootInfo` at that size from
+  boot; asked of KRN in `KRN/2026-12-16T1445Z-MOB-request-a733-display-in-init-and-a-720p-boot-screen.md`;
+- modes beyond the two with rows;
+- hot-plug;
+- the maintainer's monitor (3440x1440: no rows, so it would fall back to 1080p).
+
 ## Related
 
 - [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md): the board's baseline and its evidence.
