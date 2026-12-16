@@ -937,8 +937,9 @@ impl Init {
     // SDC1 and the radio's enable as Linux leaves them (205-DRV-0141): each masked write read back, PM1 low then high.
     fn sdio_open(&self, b: &a733_sdio::Binding) -> Result<()> {
         let before = [node_update(b.ccu, a733_sdio::CLOCK, 0, 0)?, node_update(b.ccu, a733_sdio::GATE, 0, 0)?,
-                      node_update(b.pins, a733_sdio::PG_MUX, 0, 0)?, node_update(b.r_pio, a733_sdio::PM_MUX, 0, 0)?, node_update(b.r_pio, a733_sdio::PM_DATA, 0, 0)?];
-        mind::println!("[INIT] A733 SDC1 FOUND: CLOCK {:#X}, GATE {:#X}, PG {:#X}, PM {:#X}, PM DATA {:#X}", before[0], before[1], before[2], before[3], before[4]);
+                      node_update(b.pins, a733_sdio::PG_MUX, 0, 0)?, node_update(b.r_pio, a733_sdio::PM_MUX, 0, 0)?, node_update(b.r_pio, a733_sdio::PM_DATA, 0, 0)?,
+                      node_update(b.ccu, a733_sdio::MSI_LITE1, 0, 0)?];
+        mind::println!("[INIT] A733 SDC1 FOUND: CLOCK {:#X}, GATE {:#X}, MSI-LITE1 {:#X}, PG {:#X}, PM {:#X}, PM DATA {:#X}", before[0], before[1], before[5], before[2], before[3], before[4]);
         for w in a733_sdio::SETUP {
             let node = match w.block { a733_sdio::Block::Ccu => b.ccu, a733_sdio::Block::Pins => b.pins, a733_sdio::Block::RPins => b.r_pio };
             let actual = node_update(node, w.offset, w.mask, w.value)?;
@@ -948,7 +949,7 @@ impl Init {
             }
             if w.settle_ms > 0 { let _ = mind::time::sleep(w.settle_ms); }
         }
-        mind::println!("[INIT] A733 SDC1: 24 MHZ OSCILLATOR, PG0..PG5 SDC1, PM1 PULSED; RAILS NOT READ BY MIND");
+        mind::println!("[INIT] A733 SDC1: MSI-LITE1 OPEN, 24 MHZ OSCILLATOR, PG0..PG5 SDC1, PM1 PULSED");
         Ok(())
     }
 

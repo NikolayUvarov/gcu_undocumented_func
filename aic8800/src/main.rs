@@ -187,10 +187,14 @@ fn run(args: &str) {
     let setup = match setup(args, registers.len()) { Ok(s) => s, Err(why) => { say(format_args!("{}: NOT DRIVEN", why)); return } };
     let clocks = match setup.clocks() { Ok(c) => c, Err(e) => { say(format_args!("SETUP REFUSED ({:?}) FOR {:?}", e, args)); return } };
     let mut regs = Regs(registers);
-    if let Err(e) = discover::idle(&mut regs) { say(format_args!("SDC1 NOT IDLE OR NOT V5P3X ({:?}): NOT TOUCHED", e)); return; }
+    let version = match discover::idle(&mut regs) {
+        Ok(v) => v,
+        Err(discover::Error::Controller(v)) => { say(format_args!("SDC1 REVISION {:#010x}, NOT {:#010x} OR {:#010x}: NOT TOUCHED", v, discover::VERSIONS[0], discover::VERSIONS[1])); return; }
+        Err(e) => { say(format_args!("SDC1 NOT IDLE ({:x?}: GCTRL, IMASK|IDIE, DMAC, CMD, STATUS): NOT TOUCHED", e)); return; }
+    };
     let mut port = host::Host::new(regs, System, true);
     let kept = port.kept();
-    say(format_args!("SDC1 FOUND: CLKCR {:#010x}, WIDTH {}, NTSR {:#010x}; IDENTIFICATION DIVIDER {} FROM {} HZ", kept.clkcr, kept.width, kept.ntsr, clocks.ident, setup.card_base_hz));
+    say(format_args!("SDC1 FOUND: REVISION {:#010x}, CLKCR {:#010x}, WIDTH {}, NTSR {:#010x}; IDENTIFICATION DIVIDER {} FROM {} HZ", version, kept.clkcr, kept.width, kept.ntsr, clocks.ident, setup.card_base_hz));
     let start = mind::time::monotonic_ns();
     let (card, d80) = match discover::select(&mut port, clocks) {
         Ok(found) => found,

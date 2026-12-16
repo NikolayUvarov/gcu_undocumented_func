@@ -6,6 +6,8 @@ pub const BASE: u64 = 0x0402_1000;
 pub const CARD_HZ: u64 = 24_000_000;
 /// SMHC1's module clock and its bus gate and reset in the CCU; PG's mux, drive and pull; PM's mux and data in R_PIO.
 pub const CLOCK: usize = 0xD10;
+/// MSI-lite1, SDC1's bus bridge (the tree's `mmc_msi_lite`): its gate (bit 0) and its AHB and MBUS resets (bits 16, 17).
+pub const MSI_LITE1: usize = 0x59C;
 pub const GATE: usize = 0xD1C;
 pub const PG_MUX: usize = 0x380;
 pub const PG_DRIVE: usize = 0x3A0;
@@ -20,9 +22,10 @@ pub enum Block { Ccu, Pins, RPins }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Write { pub block: Block, pub offset: usize, pub mask: u32, pub value: u32, pub settle_ms: usize }
 const fn w(block: Block, offset: usize, mask: u32, value: u32, settle_ms: usize) -> Write { Write { block, offset, mask, value, settle_ms } }
-/// Linux's state for the radio (read on this board, 2026-12-16): SMHC1 on, PG0..5 function 2 with pull-ups, PG0 at
+/// Linux's state for the radio (read on this board, 2026-12-16): MSI-lite1 open (0x00030001), SMHC1 on, PG0..5 function 2 with pull-ups, PG0 at
 /// drive 1; then PM1 output, low 20 ms and high 100 ms before CMD5. PG6..9 (UART1) and the other PM pins are kept.
-pub const SETUP: [Write; 9] = [
+pub const SETUP: [Write; 10] = [
+    w(Block::Ccu, MSI_LITE1, 0x0003_0001, 0x0003_0001, 1),
     w(Block::Ccu, CLOCK, !0, 0, 0),
     w(Block::Ccu, GATE, 0x0001_0001, 0x0001_0001, 1),
     w(Block::Ccu, CLOCK, !0, 0x8000_0000, 1),

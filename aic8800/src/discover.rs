@@ -28,8 +28,10 @@ pub enum Error {
     Power,
     Shared,
     Clock,
-    Controller,
-    Active,
+    /// The revision read: neither v5p3x revision this driver knows.
+    Controller(u32),
+    /// GCTRL, IMASK, DMAC, CMD and STATUS as read: a transfer or DMA under way, or a reset not done.
+    Active([u32; 5]),
     Selection(sdio::Failure),
     Identity(identify::Error),
 }
@@ -49,16 +51,20 @@ impl Setup {
     }
 }
 
-/// Refuses a controller that is not v5p3x or is mid-transfer, before any write.
-pub fn idle<B: Bus>(bus: &mut B) -> Result<(), Error> {
-    if bus.read(host::VERSION) != host::V5P3X_VERSION { return Err(Error::Controller); }
-    if bus.read(host::GCTRL) & (host::DMA_ENABLE | host::DDR | host::RESETS | host::INT_ENABLE) != 0
-        || bus.read(host::IMASK) != 0 || bus.read(host::IDIE) != 0
-        || bus.read(host::DMAC) & (1 << 7 | 1) != 0 || bus.read(host::CMD) & host::START != 0
-        || bus.read(host::STATUS) & (host::CARD_BUSY | host::FIFO_EMPTY) != host::FIFO_EMPTY {
-        return Err(Error::Active);
+/// The v5p3x revisions: the SD slot's (SDC0) and SDC1's, which Linux reads as 0x04050530 on this board (2026-12-16).
+pub const VERSIONS: [u32; 2] = [host::V5P3X_VERSION, 0x0405_0530];
+
+/// Refuses a controller that is not v5p3x or is mid-transfer, before any write; the error carries what was read.
+pub fn idle<B: Bus>(bus: &mut B) -> Result<u32, Error> {
+    let version = bus.read(host::VERSION);
+    if !VERSIONS.contains(&version) { return Err(Error::Controller(version)); }
+    let words = [bus.read(host::GCTRL), bus.read(host::IMASK) | bus.read(host::IDIE), bus.read(host::DMAC), bus.read(host::CMD), bus.read(host::STATUS)];
+    if words[0] & (host::DMA_ENABLE | host::DDR | host::RESETS | host::INT_ENABLE) != 0 || words[1] != 0
+        || words[2] & (1 << 7 | 1) != 0 || words[3] & host::START != 0
+        || words[4] & (host::CARD_BUSY | host::FIFO_EMPTY) != host::FIFO_EMPTY {
+        return Err(Error::Active(words));
     }
-    Ok(())
+    Ok(version)
 }
 
 /// Selection on one line at identification speed, then both functions' identities; the host stays for the next stage.

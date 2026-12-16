@@ -133,8 +133,8 @@ fn no_reset_or_command_when_the_host_is_busy_or_unrecognized() {
     ] {
         let (mut s, mut t) = port(Default::default());
         s.inject = Some(register);
-        let expected = if register.0 == host::VERSION { Start::Controller } else { Start::Active };
-        assert_eq!(discover(&mut s, &mut t, SETUP), Err(expected));
+        let found = discover(&mut s, &mut t, SETUP);
+        if register.0 == host::VERSION { assert_eq!(found, Err(Start::Controller(!0))); } else { assert!(matches!(found, Err(Start::Active(_))), "{found:?}"); }
         assert_eq!(s.writes, 0);
     }
 }
@@ -174,4 +174,19 @@ fn failed_selection_has_a_deadline_and_never_enables_data_traffic() {
         assert!(s.model.seen.iter().all(|c| matches!(c.index, 0 | 5 | 52)));
         assert_eq!(s.model.card.cccr[2], 0);
     }
+}
+
+// 2026-12-16, window d21bbb077: SDC1 reads revision 0x04050530 (Linux, read-only), not the SD slot's 0x02050530; the
+// first board run refused it. Both v5p3x revisions are taken; any other is refused with the value read.
+#[test]
+fn sdc1s_own_revision_is_taken_and_others_named() {
+    for version in [0x0205_0530u32, 0x0405_0530] {
+        let (mut s, mut t) = port(Default::default());
+        s.inject = Some((host::VERSION, version));
+        assert_ne!(discover(&mut s, &mut t, SETUP), Err(Start::Controller(version)));
+    }
+    let (mut s, mut t) = port(Default::default());
+    s.inject = Some((host::VERSION, 0x0305_0530));
+    assert_eq!(discover(&mut s, &mut t, SETUP), Err(Start::Controller(0x0305_0530)));
+    assert_eq!(s.writes, 0);
 }
