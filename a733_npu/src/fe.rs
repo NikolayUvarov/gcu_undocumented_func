@@ -21,8 +21,9 @@ pub const fn wait(cycles: u16) -> [u32; 2] { [(7 << 27) | cycles as u32, 0] }
 pub const fn link(prefetch: u32, address: u32) -> [u32; 2] { [(8 << 27) | (prefetch >> 3), address] }
 /// The event the front end raises as interrupt bit `id` when it reaches it.
 pub const fn event(id: u32) -> [u32; 2] { [(1 << 27) | (1 << 16) | 0x0e01, (id & 0x1f) | (1 << 6)] }
-/// What the service appends after a job's commands: its event, then the end of the stream.
-pub const TAIL: [u32; 4] = { let (e, n) = (event(EVENT_ID), end()); [e[0], e[1], n[0], n[1]] };
+/// What the service appends after a job's commands, as vipcore's append_cmds: the semaphore from the front end and
+/// its stall, a cache flush, the job's event, then the end of the stream.
+pub const TAIL: [u32; 10] = { let (e, n) = (event(EVENT_ID), end()); [0x0801_0e02, 0x3000_0701, 0x4800_0000, 0x3000_0701, 0x0801_0e03, 0x0000_0c23, e[0], e[1], n[0], n[1]] };
 
 pub trait Registers {
     fn read(&mut self, offset: usize) -> u32;

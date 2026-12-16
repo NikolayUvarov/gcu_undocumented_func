@@ -37,3 +37,33 @@ Mesa's etnaviv ML code is MIT-licensed and gives the NN v8 descriptor (`etnaviv_
 ## Related
 
 [178-DRV-0139](178-DRV-0139-the-a733s-viplite-npu-behind-178s-interface.md), [178-DRV-0154](178-DRV-0154-the-a733s-npu-service.md), [178-MOB-0024](178-MOB-0024-a733-npu-native-path.md).
+
+## Progress, 2026-12-16: the builder, byte for byte against Mesa on the host
+
+`a733_npu/src/job.rs` ports what one 1x1 convolution needs from Mesa main `5ebfd870` (MIT; THIRD_PARTY.md):
+
+- the v8 tiling (32x4 tiles, one superblock on this core's 8 NN cores);
+- the Huffman coefficient stream in Mesa's non-ZRL mode: header, one stream per core, and biases carrying the zero-point correction;
+- the 34-word NN descriptor, with the float post-multiplier this core has (`NN_FLOAT_POST_MULT`) and full kernel and image caching;
+- the commands Mesa's `init_npu`, `emit_operation_nn` and `close_batch` emit, followed by vipcore's tail: semaphore, stall, flush, event 4, end;
+- the job laid out in a 20 KiB pool. Each part is on its own 4 KiB: commands, descriptor, coefficients, input, output. The pool must be below 4 GiB.
+
+**Golden vectors.** `tools/npu_mesa_golden/golden.sh` fetches Mesa's own files at that commit, checks their SHA-256, compiles Mesa's encoder and `create_nn_config` with stand-ins, and prints their bytes for the first job's inputs. `tests/a733_npu_job_host.rs` (7 tests) checks the following:
+
+- the coefficients (268 bytes) and the descriptor (136 bytes) equal Mesa's byte for byte;
+- the tiling equals Mesa's;
+- the command words are exact;
+- the pool layout is as described, and out-of-range sizes and addresses are refused;
+- the arithmetic Mesa's encoding implies matches the integer simulation and stays within the predeclared bound. That arithmetic is: the bias word with its correction, inputs taken as x − 128, the scale read back from the descriptor, and C rounding.
+
+**The first job's data.** The quantization is exactly that of the 12-10 ranges, so the same constants Mesa's harness took:
+
+- input scale 0.0063952 with zero point 177;
+- weight scale 0.0054476 with zero point 53;
+- output scale 0.0235026 with zero point 29.
+
+The points are the first 1024 of a 3-D Halton sequence over the input range whose transformed coordinates stay inside the output range. They are deterministic and need no file.
+
+**Result on the model.** The model matches the simulation exactly, and its error against float64 is 0.0160. This is within one output step (0.0235) and within 0.039, the bounds declared before any run. It is a host model of Mesa's encoding, not the hardware (MC-12.2). This core has no TP engine and has features Mesa has never run on, so whether it decodes the same is a question for the board.
+
+The FP16 criterion (≤ 0.01) remains open.

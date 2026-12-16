@@ -40,7 +40,7 @@ fn commands_are_vipcores_encodings() {
     assert_eq!(fe::wait(1600), [0x3800_0640, 0]);
     assert_eq!(fe::link(0x1000, 0x1234_5000), [0x4000_0200, 0x1234_5000]);
     assert_eq!(fe::event(4), [0x0801_0e01, 0x44]);
-    assert_eq!(fe::TAIL, [0x0801_0e01, 0x44, 0x1000_0000, 0]);
+    assert_eq!(fe::TAIL, [0x0801_0e02, 0x3000_0701, 0x4800_0000, 0x3000_0701, 0x0801_0e03, 0xc23, 0x0801_0e01, 0x44, 0x1000_0000, 0]);
 }
 
 #[test]
@@ -60,7 +60,7 @@ fn a_job_starts_at_its_address_and_ends_at_its_event() {
 fn addresses_and_lengths_the_front_end_cannot_take_are_refused() {
     let (mut v, mut e) = (vip(0), Engine::new());
     for (address, bytes, why) in [(0, 0x40, Refused::Address), (0x4000_0004, 0x40, Refused::Address), (0xffff_ffc0, 0x80, Refused::Address),
-        (0x1_0000_0000, 0x40, Refused::Address), (0x4000_0000, 8, Refused::Length), (0x4000_0000, 0x44, Refused::Length),
+        (0x1_0000_0000, 0x40, Refused::Address), (0x4000_0000, 32, Refused::Length), (0x4000_0000, 0x44, Refused::Length),
         (0x4000_0000, fe::PREFETCH_MAX + 8, Refused::Length)] {
         assert_eq!(e.submit(&mut v, address, bytes, 0, 100), Err(why), "{address:#x} {bytes:#x}");
     }
