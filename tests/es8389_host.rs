@@ -293,3 +293,26 @@ fn update_writes_only_a_change_and_bus_errors_stop_the_run() {
     assert_eq!(Es8389::probe(&mut m).map(|_| ()), Err(Error::Bus(3)));
     assert_eq!(m.writes().len(), 2, "nothing after the failed write");
 }
+
+
+// 205-DRV-0156: the board's state while Linux played differs from the upstream-derived model in these 21 registers; the
+// list is kept so that a change of either side is seen.
+#[test]
+fn the_board_state_differs_from_upstreams_in_21_known_registers() {
+    use es8389::BOARD_48K;
+    struct Regs([u8; 256]);
+    impl es8389::Bus for Regs {
+        type Error = ();
+        fn read(&mut self, reg: u8) -> Result<u8, ()> { Ok(self.0[reg as usize]) }
+        fn write(&mut self, reg: u8, v: u8) -> Result<(), ()> { self.0[reg as usize] = v; Ok(()) }
+        fn delay_ms(&mut self, _: u32) {}
+    }
+    let mut regs = Regs([0xff; 256]);
+    for &(r, v) in BOARD_48K { regs.0[r as usize] = v; }
+    let mut c = es8389::Es8389::probe(&mut regs).unwrap();
+    c.configure(&mut regs, 48000, 12_288_000, es8389::Width::S16, es8389::Dvdd::V3_3).unwrap();
+    c.bias_on(&mut regs).unwrap();
+    c.unmute(&mut regs).unwrap();
+    let differ: Vec<u8> = BOARD_48K.iter().filter(|&&(r, v)| regs.0[r as usize] != v).map(|&(r, _)| r).collect();
+    assert_eq!(differ, [0x04, 0x07, 0x08, 0x09, 0x0A, 0x0F, 0x10, 0x16, 0x18, 0x19, 0x20, 0x23, 0x24, 0x41, 0x4D, 0x60, 0x61, 0x6D, 0xF0, 0xF1, 0xF3]);
+}
