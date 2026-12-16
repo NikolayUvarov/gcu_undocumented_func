@@ -84,7 +84,7 @@ The storage track's answer to 307-KRN-0177 (the kernel session asked for the typ
 - **the copy's medium on a real machine:** a partition `store.txt` names, asked of KRN on 2026-11-12, [307-KRN-0236](307-KRN-0236-the-copys-partition-on-a-real-machine.md). STO's QEMU check follows once it is in;
 - **the MacBook Pro's and the Ryzen's sticks:** an object after a reboot and a power cut, the maintainer's, [issues-human](../issues-human/README.md) 16. The profile's Article 4 row then says what each machine reaches.
 
-**The A733 recorder's archive** (2026-12-16, MOB's request of 2026-12-14): [307-STO-0062](307-STO-0062-a-recorders-archive-in-the-store.md), the contract, an example and its limits on the host and in QEMU; [307-STO-0063](307-STO-0063-the-recorders-archive-on-the-a733.md), the same on a disposable medium of the board, once it writes one natively.
+**The A733 recorder's archive** (2026-12-16, MOB's request of 2026-12-14): [307-STO-0062](../issues-done/307-STO-0062-a-recorders-archive-in-the-store.done), the contract, an example and its limits on the host and in QEMU, done 2026-12-16 ([docs/storage/recorder.md](../docs/storage/recorder.md)); [307-STO-0063](307-STO-0063-the-recorders-archive-on-the-a733.md), the same on a disposable medium of the board, once it writes one natively.
 
 [307-KRN-0229](../issues-done/307-KRN-0229-vfs-servers-clients-bounded-to-its-own-partitions.done) is done: `vfs_server` gets a disk with a partition table as windows of its FAT partitions, never whole (round 114).
 

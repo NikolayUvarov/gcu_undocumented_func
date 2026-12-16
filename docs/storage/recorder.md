@@ -1,6 +1,6 @@
 # A recorder's archive: the contract, the model and its limits
 
-**Version:** 1 (2026-12-16) · **Track:** `STO`, task [307-STO-0062](../../issues/307-STO-0062-a-recorders-archive-in-the-store.md) of main task [307](../../issues/307-the-stores-own-partition.md) · **Constitution:** [v1.6](../../constitution/EN/MIND_CORE_Constitution_v1.6.md) MC-4.4, 4.5, 4.8, 4.11, 12.1, 12.3
+**Version:** 1 (2026-12-16) · **Track:** `STO`, task [307-STO-0062](../../issues-done/307-STO-0062-a-recorders-archive-in-the-store.done) of main task [307](../../issues/307-the-stores-own-partition.md) · **Constitution:** [v1.6](../../constitution/EN/MIND_CORE_Constitution_v1.6.md) MC-4.4, 4.5, 4.8, 4.11, 12.1, 12.3
 
 A program that records streams, such as a camera's, and must read back after a restart what it committed, keeps them as this document says. It covers:
 - where such an archive may live and how the program finds out what it has;
@@ -170,22 +170,37 @@ The stream is the one `blocks pattern` writes: byte `i` of a run is `(i × 31 + 
 - a reader checking each camera while they write;
 - after a reboot, every segment kept is listed with the SHA-256 the test computes for its bytes and read back whole;
 - a fourth writer, cut by the reboot in its first segment, leaves it reported begun and not committed, and a writer opened again goes on after it;
-- one writer unpaced, for the throughput.
+- one writer unpaced, 16 segments of 128 KiB with 2 generations kept, then three unpaced at once: the throughput, and how long a begin and a commit take while others write.
+
+**QEMU:** `store_archive_ram_check`, in the same suite: the single unpaced writer's shape on the RAM disk, each commit reported `volatile`, and the segments kept read back whole.
+
+The whole `store` suite passed on the tree of 75f0798e1: 40 checks on x86_64 and 45 on aarch64. `archive_disk_check` passed again, alone, on eb282ecc8, which changed only its single writer's shape.
 
 ## Measured
 
-**The configuration.** QEMU 8.2.2 under TCG (no KVM) in this session's container: 4 CPUs of an Intel Xeon at 2.10 GHz. The guest has 4 CPUs and 512 MiB. The store is on a VirtIO disk image of 64 MiB, in a domain with a limit of 16 MiB. The figures are QEMU's under TCG on that machine, not a board's (MC-12.1). They are not bounds either: two runs of the same build differed by a fifth.
+**The configuration.** QEMU 8.2.2 under TCG (no KVM) in this session's container: 4 CPUs of an Intel Xeon at 2.10 GHz. The guest has 4 CPUs and 512 MiB. The store is on a VirtIO disk image of 64 MiB, in a domain with a limit of 16 MiB. The figures are QEMU's under TCG on that machine, not a board's (MC-12.1). They are not bounds either: runs of the same code differed by up to a fifth.
 
-| What | x86_64 (`qemu64` with RDRAND), on the tree of 75f0798e1 | aarch64 (`virt`, `max`), on 75f0798e1 |
+**The runs.** Each architecture ran the archive's code of 75f0798e1 three times:
+- `archive_disk_check` alone on 75f0798e1;
+- the whole `store` suite on 75f0798e1;
+- `archive_disk_check` alone on eb282ecc8, whose single writer has the RAM disk's shape.
+
+A row says how many of them it covers. The RAM disk's row comes from the suite's main machine, whose store also holds the other checks' names.
+
+| What | x86_64 (`qemu64` with RDRAND) | aarch64 (`virt`, `max`) |
 |---|---|---|
-| Three writers paced at 512 kbit/s each, segments of 2 s | 493, 500 and 498 kbit/s sustained; no step behind; slowest begin 169 ms, slowest commit 201 ms | 499, 500 and 501 kbit/s sustained; no step behind; slowest begin 77 ms, slowest commit 65 ms |
-| One writer unpaced, segments of 256 KiB | 8 444 kbit/s (10 360 in an earlier run of the same code path); slowest commit 56 ms | 16 469 kbit/s; slowest commit 48 ms |
-| Three writers unpaced at once, segments of 128 KiB, 2 generations kept | 3 773, 3 738 and 4 937 kbit/s; slowest begin 325 ms, slowest commit 238 ms | 6 847, 6 126 and 7 600 kbit/s; slowest begin 190 ms, slowest commit 173 ms |
-| The same, before the writer collected only for room (3e1085743) | 1 674, 980 and 1 199 kbit/s; commits up to 2 571 ms | not run |
-| One writer unpaced on the RAM disk, segments of 128 KiB, each commit `volatile` | RAM_X86 | RAM_A64 |
+| Three writers paced at 512 kbit/s each, segments of 2 s; 3 runs | 478 to 500 kbit/s sustained each; at most 1 step behind; slowest begin 209 ms, slowest commit 250 ms | 497 to 502 kbit/s sustained each; no step behind; slowest begin 79 ms, slowest commit 81 ms |
+| One writer unpaced, segments of 256 KiB, the test's earlier shape; 2 runs on 75f0798e1 | 8 444 and 7 086 kbit/s; slowest begin 197 ms, slowest commit 59 ms | 16 469 and 15 988 kbit/s; slowest begin 57 ms, slowest commit 51 ms |
+| One writer unpaced, 16 segments of 128 KiB, 2 generations kept; 1 run on eb282ecc8 | 4 406 kbit/s; slowest begin 200 ms, slowest commit 88 ms | 9 258 kbit/s; slowest begin 66 ms, slowest commit 51 ms |
+| The same on the RAM disk, each commit `volatile`; 1 run, in the suite | 15 491 kbit/s; slowest begin 28 ms, slowest commit 32 ms | 10 727 kbit/s; slowest begin 50 ms, slowest commit 44 ms |
+| Three writers unpaced at once, segments of 128 KiB, 2 generations kept; 3 runs | 3 126 to 4 937 kbit/s each; slowest begin 595 ms, slowest commit 389 ms | 5 075 to 7 600 kbit/s each; slowest begin 190 ms, slowest commit 174 ms |
+| The same, before the writer collected only for room (3e1085743); 1 run | 1 674, 980 and 1 199 kbit/s; commits up to 2 571 ms | not run |
 
-**What bounds it.** A comparison of the disk and the RAM disk, which flushes nothing, shows what the disk's path costs. CPU time under TCG bounds both, so this shows nothing about a board's medium:
-BOUNDS
+**What bounds it.** Comparing the disk with the RAM disk, which flushes nothing, shows what the disk's path costs. CPU time under TCG bounds both, so this says nothing about a board's medium.
+- **x86_64.** In the same shape it wrote 4 406 kbit/s to the disk and 15 491 to the RAM disk: the disk's path took about three quarters of the time.
+- **aarch64.** It wrote 9 258 and 10 727 kbit/s: about a seventh.
+- **Why they differ** was not measured. Nothing here separates the guests' VirtIO drivers from QEMU's emulation of the two machines.
+- **How exact the fractions are.** Each rests on one run of each kind, and runs of the same code varied by up to a fifth.
 
 ## What is not provided
 
