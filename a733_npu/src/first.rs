@@ -27,6 +27,7 @@ pub struct Report {
     pub identity: [u32; 3], pub init_idle: u32, pub command_bytes: u32,
     pub done: bool, pub npu_ns: u64, pub cpu_ns: u64, pub to_simulation: f64, pub to_float64: f64, pub finite: bool, pub passed: bool,
     pub hang_reset: bool, pub rerun_done: bool, pub rerun_identical: bool, pub fe_debug: [u32; 4],
+    pub channel_error_steps: u32, pub probe_bias_steps: Option<u32>, pub probe_weight_steps: Option<u32>,
 }
 
 fn rd(pool: *mut u8, at: usize) -> u8 { unsafe { core::ptr::read_volatile(pool.add(at)) } }
@@ -42,6 +43,46 @@ fn submit_and_wait(dev: &mut impl Device, e: &mut fe::Engine, address: u64, byte
         dev.acknowledge();
         if outcome != fe::Outcome::Pending { return (outcome, dev.now_ns() - start); }
         dev.wait_event(1);
+    }
+}
+
+/// The probes after the first job: its bias alone (weights at their zero point), then one weight per channel.
+pub const PROBE_BIAS: [i32; 3] = [0, 20000, 143520];
+pub const PROBE_WEIGHT: u8 = 100;
+
+// What the integer simulation gives for input bytes `x` (one per plane) on output channel `c`.
+fn simulated(c: &job::Conv, x: [u8; 3], channel: usize) -> u8 {
+    let acc: i64 = (0..3).map(|k| (x[k] as i64 - c.input.zero as i64) * (c.weights[3 * channel + k] as i64 - c.weight.zero as i64)).sum::<i64>() + c.bias[channel] as i64;
+    (job::libm_round(acc as f64 * c.input.scale as f64 * c.weight.scale as f64 / c.output.scale as f64) + c.output.zero as f64).clamp(0.0, 255.0) as u8
+}
+
+// Each channel's outputs against the simulation: first bytes, the largest and mean error in steps, the counts at 0 and 255.
+fn channels(pool: *mut u8, c: &job::Conv, input: impl Fn(usize) -> [u8; 3], name: &str, say: &mut impl FnMut(core::fmt::Arguments)) -> u32 {
+    let plane = job::POINTS;
+    let mut worst = 0;
+    for ch in 0..3 {
+        let (mut max, mut sum, mut zeros, mut full) = (0i32, 0i64, 0, 0);
+        let (mut got8, mut sim8) = ([0u8; 8], [0u8; 8]);
+        for i in 0..plane {
+            let (g, e) = (rd(pool, job::OUTPUT_AT + ch * plane + i), simulated(c, input(i), ch));
+            if i < 8 { got8[i] = g; sim8[i] = e; }
+            let d = g as i32 - e as i32;
+            max = max.max(d.abs()); sum += d as i64; zeros += (g == 0) as u32; full += (g == 255) as u32;
+        }
+        worst = worst.max(max as u32);
+        say(format_args!("{} CHANNEL {}: GOT {:?} SIMULATION {:?}; MAX ERROR {} STEPS, MEAN {:.2}, AT 0: {}, AT 255: {}", name, ch, got8, sim8, max, sum as f64 / plane as f64, zeros, full));
+    }
+    worst
+}
+
+// One job built into the pool and run; the outputs zeroed before.
+fn job_run(dev: &mut impl Device, e: &mut fe::Engine, pool: *mut u8, base: u64, c: &job::Conv) -> (fe::Outcome, u64) {
+    for at in job::OUTPUT_AT..job::POOL_BYTES { wr(pool, at, 0); }
+    let slice = unsafe { core::slice::from_raw_parts_mut(pool, job::INPUT_AT) };
+    for b in slice.iter_mut() { *b = 0; }
+    match job::build_parts(&job::A733, c, base, slice) {
+        Ok(bytes) => submit_and_wait(dev, e, base + job::COMMANDS_AT as u64, bytes, JOB_TIMEOUT_MS),
+        Err(_) => (fe::Outcome::Pending, 0),
     }
 }
 
@@ -118,6 +159,19 @@ pub fn run(dev: &mut impl Device, pool: *mut u8, len: usize, base: u64, mut say:
     say(format_args!("FIRST JOB: DONE IN {} US (SUBMIT TO EVENT); CPU FLOAT64 {} US (CHECKSUM {:.3}); MAX |NPU-SIMULATION| {:.5}, MAX |NPU-FLOAT64| {:.5}: {} (BOUNDS {}, {})",
         ns / 1000, r.cpu_ns / 1000, checksum, to_sim, to_f64, if r.passed { "PASS" } else { "FAIL" }, BOUND_SIMULATION, BOUND_FLOAT64));
     say(format_args!("FIRST OUTPUTS {:?}", &first[..8]));
+    let quantized = |i: usize| -> [u8; 3] { core::array::from_fn(|k| rd(pool, job::INPUT_AT + k * plane + i)) };
+    r.channel_error_steps = channels(pool, &conv, quantized, "FIRST JOB", &mut say);
+    // The probes: the bias alone, then one weight per channel, each against its own simulation.
+    let zero_weights = [conv.weight.zero; 9];
+    let bias_only = job::Conv { weights: &zero_weights, bias: &PROBE_BIAS, ..conv };
+    let (outcome, ns) = job_run(dev, &mut e, pool, base, &bias_only);
+    say(format_args!("PROBE BIAS {:?}: {:?} IN {} US", PROBE_BIAS, outcome, ns / 1000));
+    if matches!(outcome, fe::Outcome::Done(_)) { r.probe_bias_steps = Some(channels(pool, &bias_only, quantized, "PROBE BIAS", &mut say)); }
+    let one: [u8; 9] = core::array::from_fn(|i| if i / 3 == i % 3 { conv.weight.zero + PROBE_WEIGHT } else { conv.weight.zero });
+    let one_weight = job::Conv { weights: &one, bias: &[0, 0, 0], ..conv };
+    let (outcome, ns) = job_run(dev, &mut e, pool, base, &one_weight);
+    say(format_args!("PROBE ONE WEIGHT ({} ON THE DIAGONAL): {:?} IN {} US", PROBE_WEIGHT, outcome, ns / 1000));
+    if matches!(outcome, fe::Outcome::Done(_)) { r.probe_weight_steps = Some(channels(pool, &one_weight, quantized, "PROBE ONE WEIGHT", &mut say)); }
 
     // A stream that never ends: the deadline resets the core, and nothing late is taken as a result.
     let h = fe::hang((base + (job::COMMANDS_AT + HANG_AT) as u64) as u32);
@@ -127,8 +181,7 @@ pub fn run(dev: &mut impl Device, pool: *mut u8, len: usize, base: u64, mut say:
     say(format_args!("FORCED TIMEOUT: {:?} AFTER {} US", outcome, ns / 1000));
     if !r.hang_reset { return r; }
     let idle = fe::init(dev);
-    for at in job::OUTPUT_AT..job::POOL_BYTES { wr(pool, at, 0); }
-    let (outcome, ns) = submit_and_wait(dev, &mut e, base + job::COMMANDS_AT as u64, r.command_bytes, JOB_TIMEOUT_MS);
+    let (outcome, ns) = job_run(dev, &mut e, pool, base, &conv);
     r.rerun_done = matches!(outcome, fe::Outcome::Done(_));
     r.rerun_identical = r.rerun_done && (0..plane * 3).all(|i| rd(pool, job::OUTPUT_AT + i) == first[i]);
     say(format_args!("AFTER THE RESET (INIT IDLE {:#010x}): {:?} IN {} US, OUTPUTS {}", idle, outcome, ns / 1000, if r.rerun_identical { "IDENTICAL" } else { "DIFFERENT OR MISSING" }));

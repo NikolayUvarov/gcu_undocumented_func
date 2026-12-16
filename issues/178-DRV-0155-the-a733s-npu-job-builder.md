@@ -67,3 +67,9 @@ The points are the first 1024 of a 3-D Halton sequence over the input range whos
 **Result on the model.** The model matches the simulation exactly, and its error against float64 is 0.0160. This is within one output step (0.0235) and within 0.039, the bounds declared before any run. It is a host model of Mesa's encoding, not the hardware (MC-12.2). This core has no TP engine and has features Mesa has never run on, so whether it decodes the same is a question for the board.
 
 The FP16 criterion (≤ 0.01) remains open.
+
+## On the board, 2026-12-16: the job ran; its outputs fail the 8-bit bounds
+
+See [178-DRV-0154](178-DRV-0154-the-a733s-npu-service.md#on-the-board-2026-12-16-the-first-job-ran-natively-its-outputs-fail-the-8-bit-bounds) for the configuration and the log.
+
+The NPU took this builder's descriptor and coefficients and reached the job's event in at most 2.4 ms. Its outputs do not match the integer simulation: the largest error, 5.99, is 255 steps, and channel 0 is off by up to 10 steps. Which part of the encoding this core reads differently is not yet known. The host golden tests still hold; they compare with Mesa, not with this hardware.

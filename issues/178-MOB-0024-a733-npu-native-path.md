@@ -174,3 +174,14 @@ The values match Mesa's and vipcore's database rows for this core. They are this
 The steps are listed in `common/a733_npu.rs` and tested on a register model in `tests/a733_npu_host.rs`. The binding was also checked offline against the board's private Linux tree and its ESP tree (`BOARD.DTB` 360316301b5a…), and binds both.
 
 The board run waits for two things: a hardware window, since the board is reserved for the Linux demonstration, and the operator's cardless one-shot selector (`UOVNEXT.BIN` on the ESP). The SD wrapper of trials 11–15 is no longer on the board. This is an observation, not a measured result.
+
+### First native job, 2026-12-16: it ran, its outputs fail
+
+[178-DRV-0154](178-DRV-0154-the-a733s-npu-service.md#on-the-board-2026-12-16-the-first-job-ran-natively-its-outputs-fail-the-8-bit-bounds) has the details. In short:
+
+- MIND submitted its own NN job on the A733's NPU after a warm reboot with the firmware's clocks (seeded image `cee5cf18…`, bench 823e40e05).
+- The job reached its event within 2.4 ms. The CPU's soft-float transform of the same input took 1.9 ms.
+- A forced timeout was reset, and the job ran again with identical outputs.
+- The outputs fail the predeclared 8-bit bounds: the maximum error against the simulation is 5.99, against 0.0235. The cause is open.
+
+The acceptance criterion "a MIND service executes a known graph and matches CPU reference outputs" stays unmet.

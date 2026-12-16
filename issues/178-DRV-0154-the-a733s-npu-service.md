@@ -72,3 +72,60 @@ On a failure it logs the front end's debug words (+0x660, +0x664, +0x668, +0x66c
 - `tests/a733_npu_fe_host.rs` (10) now also covers vipcore's init and the hang stream.
 
 Neither the encoding nor the arithmetic has been shown on the hardware yet.
+
+## Bench image for the first board run, 2026-12-16 (built, not run)
+
+- **Branch:** `claude/205-MOB-0023-a733-npu-bench-1216` (de68d0af5). It is the shared window branch, plus this branch, plus init's part for KRN's review (image `a733_npu`, handoff 53 on the bench only).
+- **Build:** `scripts/build_aarch64.sh` passed.
+- **Package:** the window's configuration with `npu-job` and no `--trial`. ISO SHA-256 `b58d859027cfd8e7ad1df2fdcf9287b2be6c1b039e16f2a69d00bfc0a5611d68`.
+- **Not run:** no QEMU and no board run yet. The recipe and the run's needs are with the bench files on LEG9 (`~/.local/share/mind-bench/a733-npu-bench/`).
+
+## On the board, 2026-12-16: the first job ran natively; its outputs fail the 8-bit bounds
+
+This run was made under the maintainer's word to MOB of 2026-12-16.
+
+**Configuration:**
+
+- MIND on the Orange Pi 4 Pro (A733), after a warm reboot from Ubuntu (SPI → NVMe, one-shot through UOVNEXT.BIN), with the firmware's clocks;
+- a Live image from `claude/205-MOB-0023-a733-npu-bench-1216`, slot A, not a trial;
+- logs taken over the effector485 cable.
+
+Two boots, under the board lock from 11:20 to 11:43 UTC:
+
+1. **Boot 1, 11:25 UTC.** Image de68d0af5, seeded ISO SHA-256 `74576d93…`, cable log `ec76963e…`.
+   - Init powered, reset and clocked the NPU, and every readback matched.
+   - Then the service was refused with `NO DEVICE`. This kernel lends node lines SPI 0..15 only (`MSI_FIRST` 16, `platform::node_line`), and the NPU is SPI 65.
+   - The failed path left the NPU powered.
+   - The evidence called for one change (823e40e05): the line is optional and the service polls, and a failed grant stops the NPU.
+2. **Boot 2, 11:41 UTC.** Image 823e40e05, packaged ISO `d1afe9dd…`, seeded `cee5cf18…`, manifest `3683a8ac642dda27`, cable log SHA-256 `a1a8851817db210fb7fb8be780ecba7560740f39259ef6d7a1ec89ebf5290d95`.
+
+```
+5.385 init: [INIT] a733_npu: SPI 65 NOT LENT (NotFound): THE KERNEL LENDS NODE LINES SPI 0..15 ONLY; THE SERVICE POLLS
+5.404 a733_npu: [A733_NPU] vip9000nanodi pid=0x1000003b test PAGE 0x1000 BYTES, POOL 0xf13c0000 (20480 BYTES), POLLED: NO LINE
+5.412 a733_npu: [A733_NPU] IDENTITY MODEL 0x9000 REVISION 0x9202 CUSTOMER 0x1000003b
+5.419 a733_npu: [A733_NPU] AT START: CLOCK 0x00070100, IDLE 0x7fffffff
+5.423 a733_npu: [A733_NPU] RESET AND INIT (MMU OFF): IDLE 0x7fffffff
+5.459 a733_npu: [A733_NPU] JOB AT 0xf13c0000: 112 COMMAND BYTES, DESCRIPTOR 0xf13c1000, COEFFICIENTS 0xf13c2000, INPUT 0xf13c3000, OUTPUT 0xf13c4000; SCALE 1.4823183e-3 (DESCRIPTOR 1.482318271882832e-3)
+5.481 a733_npu: [A733_NPU] FIRST JOB: DONE IN 2409 US (SUBMIT TO EVENT); CPU FLOAT64 1931 US (CHECKSUM 4727.779); MAX |NPU-SIMULATION| 5.99317, MAX |NPU-FLOAT64| 5.99981: FAIL (BOUNDS 0.0235, 0.039)
+5.482 a733_npu: [A733_NPU] FIRST OUTPUTS [15, 36, 44, 5, 42, 24, 30, 6]
+5.503 a733_npu: [A733_NPU] FORCED TIMEOUT: Reset { generation: 3, faults: 0 } AFTER 21097 US
+5.509 a733_npu: [A733_NPU] AFTER THE RESET (INIT IDLE 0x7fffffff): Done(5) IN 3933 US, OUTPUTS IDENTICAL
+5.509 a733_npu: [A733_NPU] TEST INCOMPLETE: FIRST JOB FAIL, TIMEOUT RESET true, AFTER THE RESET true
+```
+
+**What this shows, on this board and build only (MC-12.1):**
+
+- **The job ran.** MIND's own commands, descriptor and coefficients ran on the NPU with its MMU off and physical addresses below 4 GiB. The job reached its event.
+- **Timing.** The event came 2.4 ms after the submit, 3.9 ms on the second run. Both are polled in 1 ms sleeps, so they are upper bounds. The CPU's soft-float float64 transform of the same input took 1.9 ms.
+- **Recovery.** A command stream that never ends was reset by the 20 ms deadline, with no fault bits. After init, the job ran again with identical outputs.
+- **The outputs are wrong.**
+  - Channel 0's first eight bytes are 15, 36, 44, 5, 42, 24, 30, 6. The integer simulation expects 11, 26, 45, 3, 39, 26, 26, 3.
+  - The largest error, 5.99317, is exactly 255 output steps: an output at the opposite end of the 8-bit range. Channel 2 (expected near 222–251) is the likely place.
+- **Not explained.** None of the offline hypotheses reproduces the eight bytes:
+  - permuted input planes, int8 input, a transposed weight matrix, a spatial transpose, a missing zero-point correction.
+  - A least-squares fit on them gives weights near (0.766, 0.155, −0.011) against the true (0.746, −0.076, 0.170), with residuals up to 2.7 steps.
+- **The cause is open.** It may be this core's NN decoding (no TP engine, newer features) or the large bias of channel 2. The next step is a diagnostic run that dumps all three channels and adds two probe jobs (bias only; one weight per channel). That needs its own agreed boot.
+
+**After the boots.** The original MIND image (d2d58401… plus its tail 30e14955…) was restored and verified, together with the GPT, the EFI files, UOVNEXT.BIN (512 zero bytes) and the demo services. The lock was released at 11:43:31 UTC.
+
+The 8-bit test fails. The FP16 target (≤ 0.01) stays open.
