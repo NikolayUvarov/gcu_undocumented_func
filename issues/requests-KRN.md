@@ -128,6 +128,16 @@ For the already numbered [178-KRN-0341](178-KRN-0341-a733s-npu-memory-interrupt-
 please review [the proposed accelerator boundary](178-DRV-0139-the-a733s-viplite-npu-behind-178s-interface.md#proposed-split-for-review-2026-12-13),
 especially isolation assumptions and quarantine after an unconfirmed DMA stop.
 
+## POCO C40 DesignWare I2C5 grant and orientation event sink for `jr510_accel` (MOB, 2026-12-13)
+
+**For:** [100005-MOB-0046](100005-MOB-0046-poco-c40-i2c5-accel-and-rotation.md) and the 2026-12-13 17:02 UTC screen-rotation request · **Roadmap:** H / 100005 · **Constitution:** MC-2.4, MC-3.1, MC-12.1, MC-12.4
+
+The U-Boot hardware probe on the POCO C40 (run `20261213T181952Z-accel-probe`) confirmed that path B (AP-direct DesignWare I2C5 at `0x34100000`, no proprietary `sshub.bin`) works: `IC_COMP_TYPE = 0x44570140` (`v2.02a`), clocks already open (`TOP_CRG+0x120 = 0x25`, `CM4_SYSCTRL+0x00C = 0x0002fcfd`), `0x3303c000` unloaded, and Silan SC7A20 answered at `0x18` (`WHO_AM_I = 0x11`).
+
+**Asked of KRN (or delegated to MOB for the JR510 `init` binding):**
+1. **Exact-tuple node binding in `common/jr510_nodes.rs` and `init`:** lend only the single 4 KiB page `reg = <0 0x34100000 0 0x1000>`, `compatible = "snps,designware-i2c"`, `status = "okay"` to `jr510_accel.elf` in `SLOT_DEV0` (no IRQ, no DMA, no CRG/pinctrl/mailbox pages, preserving the eMMC `0x34458000` never-lent rule; MC-3.1). Add `jr510_accel` to the boot-image list.
+2. **Orientation event sink in `display.wit` (next minor/major version per MC-12.4) alongside compositor software rotation (from the 17:02 UTC message):** allow a badged orientation source (`jr510_accel`) to report orientation updates (`0 / 90 / 180 / 270`) to the compositor, while keeping manual override + rotation-lock authority with the shell/Power-key menu and reporting the active orientation back to clients (`wm`, `nvt_ts`).
+
 ## POCO C40 (JR510) `wcn_wifi` boot image, MMIO/DMA regions and IRQs in init (MOB, 2026-12-13)
 
 **For:** [100005-MOB-0045](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/5deae1a24/issues/100005-MOB-0045-jr510-wlan-stack.md) and `100005-MOB-0041` (W4–W8) · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1, MC-12.2
@@ -229,3 +239,11 @@ Please number (and optionally delegate to MOB, following [100005-KRN-0361](../is
 No ABI change. Note: if telephony (`100005-MOB-0047`) shares SMEM/GLINK/QRTR with `wcn_wifi` later, a single `qcom_ipc` owner or proxy service will own slots 16..23; for initial W4–W6 bringup, lending them to `wcn_wifi` alone lets us test on the phone cleanly. Nothing has run on the phone yet (MC-12.1).
 
 Please assess a typed, capability-bound service on the boot CPU only. Verify the actual boot affinity. The prior phone run recorded MPIDR 0x81000400. Reject any other owner, board or operation and validate each buffer against reserved ranges. The original probe uses the 2 MiB mind-tee area, the 4 MiB shared pool at 0x94E00000, and stage-specific loader access to the reserved modem and qbl regions. Retain all vendor authentication checks. No arbitrary SMC forwarding, general secure-memory grant, persistent RPMB writes or eMMC writes are requested. KRN owns any required ABI proposal, transition and refusal tests. MOB will verify the handoff and ordered initialization on the phone.
+
+## POCO C40 autonomous boot entropy (MOB, 2026-12-15)
+
+For 100005-MOB-0048 and 100005-MOB-0049, roadmap H / 100005, MC-11.9 and MC-12.1. Please include JR510 source qualification under [100000-KRN-0279](100000-KRN-0279-random-bytes-on-a-cpu-without-rndr.md) or number a separate item. The target is an unattended boot without a USB bench.
+
+- On V13.0.17.0.RGFRUXM with the JR510 Live ISO, build 16725f308ee2 and boot image 170534d5…, the kernel refused SYSCALL_RANDOM. Effector failed twice before generating its identity. The original bootloader tree lacked a chosen rng-seed in a separate size-only query. The Arm TRNG VERSION call via SMC on boot image 410ba05f… returned 0xffffffff. This rules out that interface on this path, not an SoC-specific source.
+- Please review a suitable board source or the loader's existing renewable MIND/RANDOM on a future writable boot medium with UPD. The current U-Boot cannot write that medium. A static seed, a clock, a MAC address or a saved agent ID alone cannot provide boot entropy for TLS.
+- Acceptance should include two autonomous boots with the source identified, refusal on unavailable or non-renewable input, no exported seed, and an agent that can start on each boot. A host-supplied seed during a trusted staged USB run is separate bench evidence.

@@ -264,8 +264,7 @@ impl<B: RegBus> DwI2c<B> {
         let _ = self.bus.read(IC_CLR_INTR);
 
         let res = self.run_phases(write, read);
-        let _ = self.set_enable(false);
-        res
+        res.and(self.set_enable(false))
     }
 
     fn run_phases(&mut self, write: &[u8], read: &mut [u8]) -> Result<(), Fault> {

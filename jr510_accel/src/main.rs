@@ -89,6 +89,7 @@ fn main(_info: &'static BootInfo) {
             return;
         }
     };
+    accel.mount = a.mount_for(accel.kind);
     mind::println!(
         "{} DETECTED {} AT {:#04x} (ID {:#04x}); POLLED EVERY {} MS (LOCK {})",
         TAG,
@@ -111,6 +112,7 @@ fn main(_info: &'static BootInfo) {
         let sample = match accel.read_sample() {
             Ok(s) => s,
             Err(e) => {
+                classifier.missed_sample();
                 errors = errors.saturating_add(1);
                 if errors.is_power_of_two() {
                     mind::println!("{} SAMPLE READ FAILED: {:?} ({} SO FAR)", TAG, e, errors);
