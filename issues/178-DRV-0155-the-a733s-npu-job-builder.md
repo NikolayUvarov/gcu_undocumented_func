@@ -101,3 +101,34 @@ The fourth and fifth board runs ([178-DRV-0154](178-DRV-0154-the-a733s-npu-servi
 
 - The aarch64 build of this change has not run. The board's passing build (b5ec88d7c) patched the same two fields after the build step.
 - Criterion 2 below is met for this board, configuration and job only. The FP16 target stays open in 178-MOB-0024.
+
+## More shapes, 2026-12-16: k × k kernels, stride 2, padding, relu, several jobs per submit
+
+**The builder now ports the rest of Mesa's v8 path it needs:**
+
+- k × k kernels (1 to 7), with their tiling, coefficient stream and descriptor;
+- "same" padding as Mesa offsets it (3 × 3 and 5 × 5);
+- the relu bit;
+- Mesa's stride-2 lowering (`strided_to_normal`: a stride-1 job on four times the channels). This core has no TP unit, so the CPU reshuffles the input (`reshuffle2`).
+- several NN jobs in one submit (Mesa's batch).
+
+**Host tests (`tests/a733_npu_job_host.rs`, 10):**
+
+- They match Mesa's own encoder byte for byte (weights as ordered, tiling, coefficients, descriptor) on five shapes:
+  - 3 × 3 valid 3→16;
+  - 3 × 3 same 16→16 relu;
+  - 1 × 1 3→16;
+  - 1 × 1 16→16;
+  - 3 × 3 stride 2 same 3→16.
+- The vectors are in `tests/data/a733_npu_mesa_golden.txt`, produced by `tools/npu_mesa_golden` from Mesa 5ebfd870, fetched and hash-checked. Nothing of Mesa is kept.
+- A further test checks that the reshuffled input times the lowered weights equals the direct strided convolution.
+
+**On the board:** the sixth boot ran seven shapes within one step of the CPU's integer simulation ([178-DRV-0154](178-DRV-0154-the-a733s-npu-service.md#sixth-boot-2026-12-16-1400-utc-the-builders-own-job-and-seven-shapes)). That is evidence for that board and configuration only.
+
+**Not covered:**
+
+- depthwise convolution, pooling, addition, fully connected layers;
+- per-channel quantization;
+- kernels with padding other than 3 and 5;
+- tensors past the 64 KiB bench pool;
+- precision beyond 8 bits (178-MOB-0024).
