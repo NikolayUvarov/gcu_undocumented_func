@@ -513,3 +513,33 @@ The bounds were 0.0235 and 0.039, declared in 178-MOB-0024 before any run. The o
 - the client's `Peer` error;
 - fully connected layers: they need the builder's non-square kernel, Mesa's factorisation into at most 15 × 15;
 - tiling in spatial bands.
+
+## Ninth boot, 2026-12-16 15:23 UTC: fully connected and bands exact; int16's bias; the client reaches the service
+
+**Configuration:**
+
+- Orange Pi 4 Pro (A733), warm reboot, the firmware's clocks, not a trial, `npu-job`, polled, MMU off;
+- bench 82fd5034b (this branch's b1bd7aaf1);
+- seeded ISO `e8de5048…`;
+- cable log `cable-log-9.txt`, SHA-256 `a2afa3324f996f8a263bfba1a5e9f4dd974dd4c58ea87e0235165472a49feb5b`.
+
+**Lock and restore:**
+
+- The lock was held from 15:22:10 to 15:25:59 UTC.
+- After the run, the original p3 image, the GPT and the EFI files were verified, UOVNEXT.BIN was clear, and the demo services were active.
+
+**Results** (for this board and configuration only):
+
+- **13 of 13 shapes byte-exact.**
+  - The new fully connected layer (256 → 16, Mesa's 8 × 8 × 4 view): 16/16.
+  - The bands (a 48 × 48 × 16 3×3 "same" convolution as six jobs of 8 rows over CPU-padded input with a one-row halo): 36864/36864, each job at most 1034 µs.
+  - The addition: 1024/1024.
+  - The two layers: 8192/8192.
+- **int16 (type 4), the zero-point guess tested directly:**
+  - Channel 0's bias word moves channel 0 by half its value: 256 (as built) gave exact, 0 gave input − 128. So in int16 mode too, the core subtracts 128 from each input and the bias word carries the correction.
+  - Channel 1's bias word (4 bytes after channel 0's) moved nothing: 256, 512 and 0 all gave input − 128.
+  - **Guess, to be probed next:** the int16 mode reads its biases wider than 32 bits per channel, so channel 1's lies further on.
+- **The `npu.wit` client:**
+  - It waited 8 s, then called. The service logged "FIRST REQUEST: PID 38 BADGE 1 CALL true CAPABILITY true" at 14.015 s, with no refusal and no failed reply. Yet each of the client's five calls ended with `Peer` within a millisecond.
+  - So the request is received and decoded, and the reply does not reach the caller.
+  - **Next:** log every decode and reply result, and look at the buffer reply path (`wire::reply_buffer`) and the kernel's check that the caller still awaits the reply.
