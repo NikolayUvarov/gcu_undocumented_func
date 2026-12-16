@@ -302,6 +302,29 @@ pub fn build(core: &Core, c: &Conv, base: u64, pool: &mut [u8]) -> Result<u32, R
     build_parts(core, c, base, pool)
 }
 
+/// Where a job's parts lie in its pool, as offsets from its device address.
+#[derive(Clone, Copy, Debug)]
+pub struct Layout { pub descriptor: usize, pub coefficients: usize, pub input: usize, pub output: usize }
+pub const DEFAULT_LAYOUT: Layout = Layout { descriptor: DESCRIPTOR_AT, coefficients: COEFFICIENTS_AT, input: INPUT_AT, output: OUTPUT_AT };
+
+/// The commands (at the pool's start), descriptor and coefficients for tensors at `l`'s offsets; `pool` reaches at least
+/// the coefficients' end and is zeroed there.
+pub fn build_layout(core: &Core, c: &Conv, base: u64, l: &Layout, pool: &mut [u8]) -> Result<u32, Refused> {
+    c.check()?;
+    let room = coefficient_room(core, c);
+    if base % 0x1000 != 0 || l.descriptor % 64 != 0 || l.coefficients % 64 != 0 || pool.len() < l.coefficients + room
+        || l.descriptor < COMMAND_WORDS * 4 || l.descriptor + DESCRIPTOR_WORDS * 4 > l.coefficients { return Err(Refused::Address); }
+    let top = [l.input + c.tensor_bytes(c.in_ch), l.output + c.tensor_bytes(c.out_ch), l.coefficients + room].into_iter().max().unwrap_or(0);
+    if base + top as u64 > 1 << 32 { return Err(Refused::Address); }
+    let b = base as u32;
+    let at = Addresses { descriptor: b + l.descriptor as u32, coefficients: b + l.coefficients as u32, input: b + l.input as u32, output: b + l.output as u32 };
+    let cache = coefficients(core, c, &mut pool[l.coefficients..l.coefficients + room])?;
+    for (i, w) in descriptor(core, c, &at, cache as u32)?.iter().enumerate() { pool[l.descriptor + 4 * i..l.descriptor + 4 * i + 4].copy_from_slice(&w.to_le_bytes()); }
+    let cmd = commands(at.descriptor);
+    for (i, w) in cmd.iter().enumerate() { pool[COMMANDS_AT + 4 * i..COMMANDS_AT + 4 * i + 4].copy_from_slice(&w.to_le_bytes()); }
+    Ok((cmd.len() * 4) as u32)
+}
+
 /// The commands, descriptor and coefficients alone, into the pool's first INPUT_AT bytes (zeroed); the tensors' pages untouched.
 pub fn build_parts(core: &Core, c: &Conv, base: u64, pool: &mut [u8]) -> Result<u32, Refused> {
     c.check()?;
