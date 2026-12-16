@@ -16,7 +16,8 @@ fn native_border_and_all_labels_are_inside_the_surface() {
             }, |x,y,s| {
                 assert!(x>0 && x+s.len()*8<w && y>0 && y+16<h);
             });
-            assert!(count>=w*h && pixels.iter().filter(|&&c| c==0).count()<=4*27*27);
+            assert!(count>=w*h);
+            if page<4 { assert!(pixels.iter().filter(|&&c| c==0).count()<=4*27*27); }
             for i in 0..w {
                 for j in [0,h-1] { assert_eq!(pixels[j*w+i], WHITE); }
             }
@@ -55,15 +56,42 @@ fn tap_release_and_timeout_restore_the_desktop() {
     assert_eq!(g.page(100+STEP_MS*PAGES*2),None);
     assert!(!g.next(100+STEP_MS*PAGES*2));
     let mut g=Probe::new(0,false);
-    for n in 1..=4 {
+    for n in 1..=PAGES {
         let t=n*500;
         assert!(g.touch(t,true));
         assert!(g.touch(t+100,true));
-        assert_eq!(g.touch(t+120,false),n<4);
-        if n<4 { assert_eq!(g.page(t+120),Some(n)); }
+        assert_eq!(g.touch(t+120,false),n<PAGES);
+        if n<PAGES { assert_eq!(g.page(t+120),Some(n)); }
     }
     let mut g=Probe::new(0,false);
     assert!(g.next(10_500));
     assert_eq!(g.page(70_499),Some(2));
     assert_eq!(g.page(70_500),None);
+}
+
+#[test]
+fn each_colour_pair_lights_the_whole_margin_once_in_exact_squares() {
+    for (i,&pitch) in grid::PITCH.iter().enumerate() {
+        let page=4+i*2;
+        for (w,h) in [(720,1650),(1650,720),(401,877)] {
+            let mut found=[false;6];
+            for x in 1..w-1 {
+                for y in 1..h-1 {
+                    let a=colour(page,w,h,x,y);
+                    let b=colour(page+1,w,h,x,y);
+                    let even=(x/pitch+y/pitch)%2==0;
+                    assert_eq!((a==0,b==0),(!even,even));
+                    assert_eq!(a,colour(page,w,h,(x/pitch*pitch).max(1),(y/pitch*pitch).max(1)));
+                    let id=grid::RGB_CMY.iter().position(|&p|p==(a|b)).unwrap();
+                    found[id]=true;
+                }
+            }
+            assert!(found.iter().all(|v|*v));
+        }
+        for q in [page,page+1] {
+            for (j,&c) in grid::RGB_CMY.iter().enumerate() {
+                assert_eq!(colour(q,720,1650,(2*j+q%2)*pitch+1,1),c);
+            }
+        }
+    }
 }
