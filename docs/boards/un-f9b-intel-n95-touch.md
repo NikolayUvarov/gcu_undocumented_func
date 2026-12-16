@@ -73,3 +73,26 @@ The DEXP machine running MIND (`mind-n100`) is also Alder Lake-N, so its PCH dev
 - the accelerometer on x86 I2C;
 - SDHCI on x86;
 - a portrait panel turned to landscape.
+
+## First MIND boot (2026-12-16, 15:39 UTC)
+
+- **How it was started.** The maintainer asked for MIND work on this machine. A one-shot UEFI BootNext (`bcdedit /set {fwbootmgr} bootsequence {2d9eeb81-f957-11f1-8fc3-806e6f6e6963}`) pointed at disk 1's `\EFI\BOOT\BOOTX64.EFI`, followed by a Windows restart. The display order still names only Windows Boot Manager, so the next restart returns to Windows.
+- **The image.** The USB disk's existing image, which earlier ran in the Ryzen (and carries rtw88 and rtl_bt firmware); it was not rebuilt. Its ring log was collected over Effector at 15:44 UTC: 520 lines.
+
+The log shows:
+
+| Area | Line (abridged) |
+|---|---|
+| Screen | GOP 0 800x1280 stride 800 BGR at 0x4000000000; EDID prefers 800x1280; the compositor draws 800x1280 |
+| Clock | LAPIC tick measured on the ACPI PM timer; TSC 1689 MHz; the PCH's over-clocking watchdog at 0x1854, a reset after 30 s without the tick |
+| SATA | `ahci` port 0: 1000215216 sectors. init reads the **GPT, 4 partitions** (EFI, MSR, Basic data, Recovery) and logs `ahci: NO PARTITION VFS_SERVER MOUNTS: IT GETS NONE OF THE DISK`. No Windows partition is opened |
+| USB | xHCI with 16 ports: 152D:2329 (the boot disk, high speed), 0BDA:C821 (full speed), hub 1A40:0201 |
+| Wi-Fi | `rtw88_wifi` on 10EC:C821, cut 4, firmware 8821 24.11, MAC 78:BE:81:B1:47:44, IQK done, 2.4 GHz 802.11b/g, channels 1-13. The autorun joined the remembered network after 3748 ms (2 tries) |
+| Bluetooth | `bt_hci` on 0BDA:C821: HCI 8 revision 000C, LMP subversion 8821. Patch 75B8F098, 34926 bytes, downloaded in 1863 ms. Address 78:BE:81:B1:47:45 |
+| Audio | HDA 1.0; codec 10EC:0269 (subsystem 10EC:111E). The headphone jack reads empty, so the speaker pins (0x14) play |
+| Power | ACPI S5 and the reset register found; the power button shuts the machine down (SCI 9) |
+| Absent | `battery` (no device), `rtl8168` (no device: the RTL8125 is not driven), and no touch, I2C, accelerometer or SDHCI service |
+| Effector | It found the kept identity `mind_bc5d2f3b851df7a6` belongs to another machine (Ryzen 9 5900HX, 32 GiB), not to this one. It took a **new agent ID `mind_70db4cee61e4a219`**, hostname `mind-n95`, which the maintainer then activated. `effector.conf` still names `mind-ryzen` |
+| Time | `timed` not started (the policy gives it no time server); calendar time from the CMOS RTC. The updater refused its timestamp as expired |
+
+So this machine's Wi-Fi, Bluetooth, audio, USB, SATA (read-only to MIND) and screen come up under MIND from an existing image. Touch, Ethernet and the battery do not. That is one boot, from one image.
