@@ -252,8 +252,8 @@ pub enum Error {
     /// The volume key is kept off the medium under this id, and no keeper gave it: none to ask, or another machine's
     /// medium. To `recover`, the keeper would not keep it.
     Kept([u8; 8]),
-    /// A `dag-cbor` block that is neither a node of `dag`'s schema, a directory of `tree`'s nor an entry of `journal`'s
-    /// (MC-4.2: the type is bound to the data); a name that is not 1 to NAME_MAX allowed bytes; a root whose tree or
+    /// A `dag-cbor` block that is neither a node of `dag`'s schema, a directory of `tree`'s, an entry of `journal`'s nor
+    /// a peer's statement or its record (MC-4.2: the type is bound to the data); a name that is not 1 to NAME_MAX allowed bytes; a root whose tree or
     /// journal is out of shape; a recovery key for a store whose volume key is not kept off the medium (308-STO-0028).
     Invalid,
     /// The name's current version is not the one the publisher expected (MC-4.3): nothing was published.
@@ -664,9 +664,12 @@ fn parse_free(sector: &[u8]) -> Option<u64> {
     (n >= 1).then_some(n)
 }
 
-// Whether `data` is what its type says: any bytes are raw, a node must decode as a file's, a directory or a journal's
-// entry.
-fn typed(codec: Codec, data: &[u8]) -> bool { codec == Codec::Raw || dag::decode(data).is_ok() || tree::decode(data).is_ok() || journal::decode(data).is_ok() }
+// Whether `data` is what its type says: any bytes are raw, a node must decode as a file's, a directory, a journal's
+// entry, or a peer's statement or its record (315-STO-0061).
+fn typed(codec: Codec, data: &[u8]) -> bool {
+    codec == Codec::Raw || dag::decode(data).is_ok() || tree::decode(data).is_ok() || journal::decode(data).is_ok()
+        || journal::decode_statement(data).is_ok() || journal::decode_record(data).is_ok()
+}
 
 /// Sectors of the record of a block of `len` bytes.
 pub const fn record_sectors(len: usize) -> usize { sealed_sectors(HEADER + len) }
