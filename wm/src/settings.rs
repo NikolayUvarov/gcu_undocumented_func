@@ -337,6 +337,9 @@ pub struct Settings {
     pub native: (usize, usize),
     /// Where the button or the finger went down, until it comes up: a click or a swipe (100005-APP-0208).
     press: Option<(usize, usize)>,
+    /// The background page's first row shown, where a finger scrolled it (100005-APP-0211); None: the rows follow the
+    /// chosen one.
+    pub scroll: Option<usize>,
 }
 
 /// Where the station's country came from (wifi.wit 1.2): not known yet; the user's choice; announced by `announced` of
@@ -442,7 +445,7 @@ impl Settings {
         let mut file = InputLine::new();
         if let Some(name) = config.picture.file() { for ch in name.chars() { file.insert(ch); } }
         Self { page: 0, row: 0, on_pages: true, file, screen, now: None, fields: [2026, 1, 1, 0, 0, 0], edited: false, typed: None, clock_row: 0, zone: 0, message: None, shell: false,
-               screen_row: 0, pixels: (screen.0 * 8, screen.1 * 16), scale: 100, net_row: 0, keymap: None, key_row: 0, sound: None, sound_note: None, sound_row: 0, meter: None, browser: None, lister: no_files, country: None, proxy: None, machine: None, hostname: InputLine::new(), fish: (None, Vec::new()), tilt: false, desk: Vec::new(), asked: Vec::new(), modes: ScreenModes::default(), native: (screen.0 * 8, screen.1 * 16), press: None }
+               screen_row: 0, pixels: (screen.0 * 8, screen.1 * 16), scale: 100, net_row: 0, keymap: None, key_row: 0, sound: None, sound_note: None, sound_row: 0, meter: None, browser: None, lister: no_files, country: None, proxy: None, machine: None, hostname: InputLine::new(), fish: (None, Vec::new()), tilt: false, desk: Vec::new(), asked: Vec::new(), modes: ScreenModes::default(), native: (screen.0 * 8, screen.1 * 16), press: None, scroll: None }
     }
 
     /// The grid became `screen` cells at `scale` (000-APP-0061): the window is centred on it anew.
@@ -698,6 +701,8 @@ impl Settings {
     /// A key: arrows move (Tab between the pages and the page), Left/Right step the row's value, Space or Enter
     /// change it on (and tick a box), typing edits the image's file on its row (Enter takes it), Esc or Alt+S closes.
     pub fn key(&mut self, key: Key, config: &Config) -> Outcome {
+        // The keys bring the chosen row back into sight (100005-APP-0211).
+        self.scroll = None;
         if self.browser.is_some() { return self.browse_key(key, config); }
         if key.code() == Code::Esc || (key.alt() && key.letter() == Some('s')) { return Outcome::Close; }
         let enterable = [0, KEYBOARD, DATE, NETWORK, SOUND, SCREEN].contains(&self.page);
@@ -888,7 +893,7 @@ impl Settings {
 
     // Page `page` shown, its line about the last try gone.
     fn open(&mut self, page: usize) {
-        if page != self.page { self.message = None; }
+        if page != self.page { (self.message, self.scroll) = (None, None); }
         self.page = page;
     }
 
@@ -983,28 +988,33 @@ impl Settings {
 
     /// The button or the finger up at cell (x, y) (100005-APP-0208): moved along a row by SWIPE cells or more, more
     /// across than up or down, it steps the value of the row where it went down, down to the left and up to the right;
-    /// a vertical swipe scrolls Background without stepping a value. A short press clicks where it began.
+    /// moved less, a click where it went down; moved two rows or more, more up or down than across, from one of the
+    /// background page's rows, it scrolls them as far, the rows following the finger (100005-APP-0211); otherwise nothing.
     pub fn release(&mut self, x: usize, y: usize, config: &Config) -> Outcome {
         let Some((px, py)) = self.press.take() else { return Outcome::Stay };
         let (dx, dy) = (x as i64 - px as i64, y as i64 - py as i64);
-        if self.page == 0 && self.browser.is_none() && dy.abs() >= 2 && 2 * dy.abs() > dx.abs() {
-            let layout = self.layout();
-            let (page, shown, count) = (layout.page, layout.rows_shown(), row_count(config));
-            if page.contains(px, py) && (1..=shown).contains(&(py - page.y)) && count > shown {
-                let first = first_row_in(config, self.row, shown);
-                let next = first.saturating_add_signed(-dy as isize).min(count - shown);
-                // The selection anchors the bottom of a scrolled page. At the top restore Picture.
-                if next != first {
-                    self.row = if next == 0 { 0 } else { next + shown - 1 };
-                    self.on_pages = false;
-                    self.message = None;
-                }
-            }
-            return Outcome::Stay;
-        }
         if dx.abs() >= SWIPE as i64 && dx.abs() > 2 * dy.abs() { return self.hit(px, py, Some(if dx < 0 { -1 } else { 1 }), config); }
         if dx.abs() < SWIPE as i64 && dy.abs() <= 1 { return self.click(px, py, config); }
+        if dy.abs() >= 2 && dy.abs() > dx.abs() { self.scroll_rows(px, py, -dy, config); }
         Outcome::Stay
+    }
+
+    /// The background page's first row shown in a page of `shown` rows: where a finger scrolled it, or down to the
+    /// chosen row.
+    pub fn first_shown(&self, config: &Config, shown: usize) -> usize {
+        match self.scroll {
+            Some(first) => first.min(row_count(config).saturating_sub(shown.max(1))),
+            None => first_row_in(config, self.row, shown),
+        }
+    }
+
+    // A finger's vertical swipe that began at cell (x, y): begun on one of the background page's rows (not its title),
+    // `by` rows further down (up when negative), from the first to the last; nothing chosen or changed.
+    fn scroll_rows(&mut self, x: usize, y: usize, by: i64, config: &Config) {
+        let (page, shown) = (self.layout().page, self.layout().rows_shown());
+        if self.page != 0 || self.browser.is_some() || !page.contains(x, y) || !(1..=shown).contains(&(y - page.y)) { return; }
+        let most = row_count(config).saturating_sub(shown.max(1)) as i64;
+        self.scroll = Some((self.first_shown(config, shown) as i64 + by).clamp(0, most) as usize);
     }
 
     // A click at cell (x, y), or a swipe `swipe` (-1 left, 1 right) that began there: a swipe only steps a row's value.
@@ -1032,7 +1042,7 @@ impl Settings {
         let cy = y - page.y;
         // The cell within a row's value, which starts after its name's 11 cells and a space, for its arrows.
         let at = x as i64 - (page.x + 12) as i64;
-        let (shown, first) = (layout.rows_shown(), first_row_in(config, self.row, layout.rows_shown()));
+        let (shown, first) = (layout.rows_shown(), self.first_shown(config, layout.rows_shown()));
         if self.page == 0 && (1..=shown).contains(&cy) && first + cy - 1 < row_count(config) {
             (self.row, self.on_pages, self.message) = (first + cy - 1, false, None);
             let step = swipe.or_else(|| self.rows(config).get(self.row).and_then(|(_, value)| arrow(value, at))).unwrap_or(0);
@@ -1186,7 +1196,7 @@ impl Settings {
         } else if self.page == 0 {
             // The rows that fit, scrolled down to the chosen one; the title says which way more are.
             let shown = layout.rows_shown();
-            let (rows, first) = (self.rows(config), first_row_in(config, self.row, shown));
+            let (rows, first) = (self.rows(config), self.first_shown(config, shown));
             let more = match (first > 0, rows.len() > first + shown) { (true, true) => "  ↑↓ more rows", (true, false) => "  ↑ more rows", (false, true) => "  ↓ more rows", _ => "" };
             let title = if layout.stacked { format!("The background, in data/wm.conf:{}", more) } else { format!("The desktop background, kept in data/wm.conf:{}", more) };
             grid.text_max(x, top, &title, w, theme.dialog);
