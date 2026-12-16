@@ -49,7 +49,11 @@ APP makes the change in `libmind/src/window.rs` under this number. KRN reviews t
   - At c5984ecd0 the whole suite passed again, 22 checks.
   - **aarch64:** `ARCH=aarch64 ./02_build.sh` built the whole image at 1dcbd4fd6 (the code of c5984ecd0), `wm` and `pixwin` included, with no warning, and again at 82707d643. The host tests are the same on both.
   - At 7ffd0dc40, with 000-APP-0191 and 205-APP-0194's fix for round 243, the whole wm suite passed again, 22 checks.
-  - **Left:** KRN's review (asked on `internal-dev-messages`, `KRN/2026-12-16T1158Z-APP-205-krn-0394-ready-for-your-review.md`), and an aarch64 run of the wm suite if KRN asks for one.
+  - **KRN's review: accepted** (`APP/2026-12-16T1429Z-KRN-205-krn-0394-reviewed-accepted.md` on `internal-dev-messages`).
+    - KRN checked the transition to 2.0.0, the header's `O_LAYOUT`, the pointer word's 12 bits against pixwin's largest size, wm's mapping and the pixel read with each input.
+    - The aarch64 builds and host tests are enough for the criterion, since wm's code and the pointer word are the same on both.
+    - KRN's one addition: the comment above `POINTER_ABSOLUTE` in `common/abi.rs` now names a pixel of a pixel window beside a text window's cell. It is a comment only, so `ABI_VERSION` stays.
+  - **Left:** landing. KRN closes the issue on `main` after it lands.
 
 ## Related
 
