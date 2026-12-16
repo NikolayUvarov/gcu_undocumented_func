@@ -10,6 +10,21 @@ PROFILE = ["-DCONFIG_MIND_SD_AUTOBOOT", "-DCONFIG_MIND_SD_WCN", "-DCONFIG_MIND_S
 
 
 class Paired(unittest.TestCase):
+    def test_otg(self):
+        env = subprocess.check_output(["cpp", "-P", *PROFILE, "-DCONFIG_MIND_SD_WCN_DSI",
+                                      "-DCONFIG_MIND_SD_WCN_ACCEL", BOARD / "mind.env"], text=True)
+        startup = env.split("mind_boot=", 1)[1]
+        self.assertNotIn("mind_link_usb", startup)
+        self.assertNotIn("mind_usb vbus", startup)
+        self.assertIn("mind_auto_sd", startup)
+        self.assertIn("mind_fastboot", startup)
+        with tempfile.TemporaryDirectory() as d:
+            model = Path(d) / "otg"
+            subprocess.run(["cc", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+                            "-fno-sanitize-recover=all", HERE / "sd_otg_check.c", "-o", model], check=True)
+            result = subprocess.check_output([model], timeout=6)
+            self.assertIn(b"frost SD OTG power and role model passed", result)
+
     def test_charger(self):
         with tempfile.TemporaryDirectory() as d:
             model = Path(d) / "charger"

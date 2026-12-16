@@ -6,6 +6,7 @@
 #include <string.h>
 #include <libfdt.h>
 #include "files/board/jlq/jr510/sd_tree.h"
+#include "files/board/jlq/jr510/sd_host_tree.h"
 
 #ifdef CHECK_PAIRED
 struct mind_range { uint64_t base, size; bool nomap; };
@@ -242,7 +243,20 @@ int main(int argc, char **argv)
 	assert(sd_tree(tree, 0, true, "id0") < 0);
 	restore();
 	n = fdt_path_offset(tree, "/usb@30740000");
+	assert(!fdt_setprop_u32(tree, n, "reg", 0x30740000));
+	assert(sd_host_tree(tree) < 0);
+	restore();
+	assert(!fdt_setprop_string(tree, n, "status", "okay"));
+	assert(sd_host_tree(tree) < 0);
+	restore();
+	assert(!fdt_setprop_string(tree, n, "compatible", "other"));
+	assert(sd_host_tree(tree) < 0);
+	restore();
+	assert(!fdt_setprop_string(tree, n, "mind,usb-gadget", "id0"));
+	assert(sd_host_tree(tree) < 0);
+	restore();
 	assert(!fdt_setprop_empty(tree, n, "mind,usb-host"));
+	assert(sd_host_tree(tree) < 0);
 	assert(sd_tree(tree, 0, true, "id0") < 0);
 	restore();
 	assert(sd_tree(tree, 0, true, "") == 0);
@@ -261,6 +275,10 @@ int main(int argc, char **argv)
 		assert(sd_tree(tree, 1797344000, true, "id0") == 1);
 	else
 		assert(sd_tree(tree, 0, false, "id0") == 0);
+	if (!strcmp(argv[1], "host")) {
+		assert(sd_host_tree(tree) == 0);
+		assert(sd_host_tree(tree) < 0);
+	}
 #ifdef CHECK_PAIRED
 	paired_touch(!strcmp(argv[3], "touch"));
 #ifdef CHECK_DSI
