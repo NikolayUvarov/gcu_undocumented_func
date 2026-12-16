@@ -103,9 +103,11 @@ pub const DATE: usize = 2;
 /// from the next start (000-APP-0111), whether the shell starts wm at each boot (000-APP-0178); below them, on a desk
 /// of several screens, a row for where each after the first stands (177-APP-0094), `PLACE_ROWS` named by its order.
 pub const SCREEN: usize = 5;
-pub const SCREEN_ROWS: [&str; 5] = ["Scale", "Pointer", "Colour", "Mode", "At boot"];
+pub const SCREEN_ROWS: [&str; 6] = ["Scale", "Pointer", "Colour", "Mode", "At boot", "Touch"];
 /// The screen page's row of `desktop` in data/wm.conf (000-APP-0178).
 pub const DESKTOP_ROW: usize = 4;
+/// The screen page's row of `touch` (100005-APP-0197).
+pub const TOUCH_ROW: usize = 5;
 pub const PLACE_ROWS: [&str; 7] = ["Screen 2", "Screen 3", "Screen 4", "Screen 5", "Screen 6", "Screen 7", "Screen 8"];
 /// The sides and edges of the shell's `screen place NAME SIDE OTHER start|end` (display.wit 1.7's `place`).
 pub const SIDES: [&str; 4] = ["right-of", "left-of", "below", "above"];
@@ -323,6 +325,8 @@ pub struct Settings {
     /// On the screen page: the desk's screens as wm last laid them out (177-APP-0094; one or none: no place rows), and
     /// the place asked for each since, as an index of its choices, until the screens are read again.
     pub desk: Vec<DeskScreen>, pub asked: Vec<Option<usize>>, pub modes: ScreenModes,
+    /// The screen's own panel in pixels, unturned (BootInfo's), from which `touch = auto` decides (100005-APP-0197).
+    pub native: (usize, usize),
 }
 
 /// Where the station's country came from (wifi.wit 1.2): not known yet; the user's choice; announced by `announced` of
@@ -428,7 +432,7 @@ impl Settings {
         let mut file = InputLine::new();
         if let Some(name) = config.picture.file() { for ch in name.chars() { file.insert(ch); } }
         Self { page: 0, row: 0, on_pages: true, file, screen, now: None, fields: [2026, 1, 1, 0, 0, 0], edited: false, typed: None, clock_row: 0, zone: 0, message: None, shell: false,
-               screen_row: 0, pixels: (screen.0 * 8, screen.1 * 16), scale: 100, net_row: 0, keymap: None, key_row: 0, sound: None, sound_note: None, sound_row: 0, meter: None, browser: None, lister: no_files, country: None, proxy: None, machine: None, hostname: InputLine::new(), fish: (None, Vec::new()), desk: Vec::new(), asked: Vec::new(), modes: ScreenModes::default() }
+               screen_row: 0, pixels: (screen.0 * 8, screen.1 * 16), scale: 100, net_row: 0, keymap: None, key_row: 0, sound: None, sound_note: None, sound_row: 0, meter: None, browser: None, lister: no_files, country: None, proxy: None, machine: None, hostname: InputLine::new(), fish: (None, Vec::new()), desk: Vec::new(), asked: Vec::new(), modes: ScreenModes::default(), native: (screen.0 * 8, screen.1 * 16) }
     }
 
     /// The grid became `screen` cells at `scale` (000-APP-0061): the window is centred on it anew.
@@ -507,6 +511,10 @@ impl Settings {
                 Some(Config { pointer: sizes[round(at, sizes.len())], ..config.clone() })
             }
             DESKTOP_ROW => Some(Config { desktop: !config.desktop, ..config.clone() }),
+            TOUCH_ROW => {
+                let at = crate::launcher::TOUCHES.iter().position(|t| t.1 == config.touch).unwrap_or(0);
+                Some(Config { touch: crate::launcher::TOUCHES[round(at, crate::launcher::TOUCHES.len())].1, ..config.clone() })
+            }
             _ => Some(Config { pointer_colour: round(config.pointer_colour, crate::pointer::COLOURS.len()), ..config.clone() }),
         };
         match changed {
@@ -521,7 +529,9 @@ impl Settings {
         let colour = crate::pointer::COLOURS.get(config.pointer_colour).map_or("white", |c| c.0);
         let mut rows = Vec::from([(SCREEN_ROWS[0], format!("< {} >", self.scale_text(config.scale))), (SCREEN_ROWS[1], format!("< {} >", pointer)),
                    (SCREEN_ROWS[2], format!("< {} >", colour)), (SCREEN_ROWS[3], format!("< {} > now {}", mode_text(self.modes.next), mode_text(Some(self.modes.now)))),
-                   (SCREEN_ROWS[DESKTOP_ROW], String::from(if config.desktop { "[x]  wm, started by the shell after autorun.msh" } else { "[ ]  the shell's prompt; wm when typed" }))]);
+                   (SCREEN_ROWS[DESKTOP_ROW], String::from(if config.desktop { "[x]  wm, started by the shell after autorun.msh" } else { "[ ]  the shell's prompt; wm when typed" })),
+                   (SCREEN_ROWS[TOUCH_ROW], format!("< {} > {}", crate::launcher::TOUCHES.iter().find(|t| t.1 == config.touch).map_or("auto", |t| t.0),
+                                                     if crate::launcher::touch_on(config.touch, self.native) { "on: the launcher's icon, large targets" } else { "off" }))]);
         for (i, name) in (1..self.desk.len()).zip(PLACE_ROWS) {
             let at = self.place_now(i).map(|at| (at % 8 / 2, at / 8, at % 2));
             rows.push((name, format!("{} < {} >", self.desk[i].name, at.map_or(String::from("where the desk put it"), |p| place_text(&self.desk, p)))));

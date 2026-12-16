@@ -21,6 +21,10 @@ mod tui;
 mod desk;
 #[path = "../wm/src/menu.rs"]
 mod menu;
+#[path = "../wm/src/launcher.rs"]
+mod launcher;
+#[path = "../wm/src/shortcuts.rs"]
+mod shortcuts;
 #[path = "../libmind/src/inflate.rs"]
 mod inflate;
 #[path = "../libmind/src/png.rs"]
@@ -3820,4 +3824,251 @@ fn settings_reflow_on_a_phone() {
     let page: Vec<String> = (turned.page.y..turned.page.bottom()).map(|y| (turned.page.x..turned.page.right()).map(|x| grid.get(x, y).ch).collect()).collect();
     assert!(page[0].contains("↑ more rows"), "{:?}", page[0]);
     assert!(page.iter().any(|line| line.starts_with(settings::row_name(&config, s.row))), "{:?}", page);
+}
+
+#[test]
+fn the_touch_launcher() {
+    use launcher::{icon, target, Launcher, Outcome, HOLD_MS};
+    let root = menu::with_shell(catalogue(&programs(true)));
+    // A target is about 7 mm whatever the text's scale: 72 pixels, 3 rows of 32 at 200 %, 5 of 16 at 100 %.
+    let cell = scale::cell(200);
+    assert_eq!(target(cell), (5, 3));
+    assert_eq!(target(scale::cell(100)), (9, 5));
+    // The POCO's 720 x 1650 at 200 %: 45 x 51 cells, the area between the bars; the icon at its bottom-left.
+    let area = Rect::new(0, 1, 45, 49);
+    let r = icon(area, cell);
+    assert_eq!((r.x, r.y, r.w, r.h), (0, 47, 5, 3));
+    let mut l = Launcher::new();
+    let lay = l.layout(area, cell);
+    assert!(lay.row == 3 && lay.back.is_none() && lay.list.y == 4, "{:?}", lay);
+    let tap = |l: &mut Launcher, x: usize, y: usize, at: usize| { let lay = l.layout(area, cell); l.press(&root, &lay, x, y, at); l.release(&root, &lay, x, y, at + 80) };
+    // A tap on a group enters it; inside, Back is there.
+    assert_eq!(tap(&mut l, 10, 11, 0), Outcome::Stay);
+    assert_eq!(l.title(&root), "Programs › System");
+    assert!(l.layout(area, cell).back.is_some());
+    // A tap on a program starts it, once.
+    assert_eq!(tap(&mut l, 10, 8, 1000), Outcome::Run("top".into()));
+    assert_eq!(l.release(&root, &l.layout(area, cell), 10, 8, 1100), Outcome::Stay);
+    // A finger that wanders less than a cell of 16 pixels still taps.
+    let lay = l.layout(area, cell);
+    l.press(&root, &lay, 10, 8, 1200);
+    l.drag(&root, &lay, 11, 8);
+    assert_eq!(l.release(&root, &lay, 11, 8, 1300), Outcome::Run("top".into()));
+    // Held still for HOLD_MS, a program is pinned and not started; the hold shows before the finger lifts.
+    l.press(&root, &lay, 10, 11, 2000);
+    assert!(!l.tick(&root, 2000 + HOLD_MS - 1));
+    assert!(l.tick(&root, 2000 + HOLD_MS));
+    assert_eq!(l.held(), Some(2));
+    match l.release(&root, &lay, 10, 11, 2000 + HOLD_MS + 50) { Outcome::Pin(item) => assert_eq!(item.command.as_deref(), Some("console uptime")), other => panic!("{:?}", other) }
+    // Without a tick between, the time held at the lift decides the same.
+    l.press(&root, &lay, 10, 11, 3000);
+    assert!(matches!(l.release(&root, &lay, 10, 11, 3000 + HOLD_MS), Outcome::Pin(_)));
+    // A move ends the hold: neither pinned nor started.
+    l.press(&root, &lay, 10, 11, 4000);
+    l.drag(&root, &lay, 10, 12);
+    assert!(!l.tick(&root, 4000 + HOLD_MS));
+    assert_eq!(l.release(&root, &lay, 10, 12, 4000 + HOLD_MS), Outcome::Stay);
+    // So does the screen turning.
+    l.press(&root, &lay, 10, 11, 5000);
+    l.cancel();
+    assert_eq!(l.release(&root, &lay, 10, 11, 5000 + HOLD_MS), Outcome::Stay);
+    // A group is never held: only a program is pinned.
+    let mut top = Launcher::new();
+    let tl = top.layout(area, cell);
+    top.press(&root, &tl, 10, 8, 0);
+    assert!(!top.tick(&root, HOLD_MS));
+    // Back to the group above, where System is chosen; then the close button, and a tap off the launcher, close it.
+    assert_eq!(tap(&mut l, 1, 2, 6000), Outcome::Stay);
+    assert!(l.path.is_empty() && l.chosen == Some(2));
+    assert_eq!(tap(&mut l, 42, 2, 7000), Outcome::Close);
+    assert_eq!(tap(&mut l, 10, 0, 8000), Outcome::Close);
+    // The shell's window is the first entry.
+    assert_eq!(tap(&mut l, 10, 5, 9000), Outcome::Run("shell".into()));
+    // Scrolling: five entries of three rows in a list of seven rows scroll by eight at most.
+    let small = Rect::new(0, 1, 45, 10);
+    let mut s = Launcher::new();
+    let lay = s.layout(small, cell);
+    assert_eq!((lay.list.h, s.most(&root, &lay)), (7, 8));
+    s.press(&root, &lay, 10, 8, 0);
+    s.drag(&root, &lay, 10, 4);
+    assert_eq!(s.scroll, 4);
+    assert_eq!(s.release(&root, &lay, 10, 4, 100), Outcome::Stay, "a drag starts nothing");
+    s.press(&root, &lay, 10, 9, 200);
+    s.drag(&root, &lay, 10, 0);
+    assert_eq!(s.scroll, 8);
+    s.release(&root, &lay, 10, 0, 300);
+    assert_eq!(s.entry(&lay, 0), None, "Shell scrolled away");
+    s.wheel(&root, &lay, -10);
+    assert_eq!(s.scroll, 0);
+    // The keys: Down chooses, Enter opens, Left goes back and closes at the top, Esc closes.
+    let mut k = Launcher::new();
+    assert_eq!(k.key(&root, &lay, key(KEY_DOWN)), Outcome::Stay);
+    assert_eq!(k.key(&root, &lay, key(KEY_DOWN)), Outcome::Stay);
+    assert_eq!(k.chosen, Some(1));
+    assert_eq!(k.key(&root, &lay, key(KEY_ENTER)), Outcome::Stay);
+    assert_eq!(k.title(&root), "Programs › Files");
+    assert_eq!(k.key(&root, &lay, key(KEY_ENTER)), Outcome::Stay, "nothing chosen inside yet");
+    assert_eq!(k.key(&root, &lay, key(KEY_DOWN)), Outcome::Stay);
+    assert_eq!(k.key(&root, &lay, key(KEY_ENTER)), Outcome::Run("fm".into()));
+    assert_eq!(k.key(&root, &lay, key(KEY_LEFT)), Outcome::Stay);
+    assert_eq!((k.path.len(), k.chosen), (0, Some(1)));
+    assert_eq!(k.key(&root, &lay, key(KEY_LEFT)), Outcome::Close);
+    assert_eq!(k.key(&root, &lay, key(KEY_ESC)), Outcome::Close);
+    // Drawn: the title, the entries and the close button in their places.
+    let mut cells = vec![Cell::BLANK; 45 * 51];
+    let mut grid = Grid::new(&mut cells, 45, 51);
+    let mut d = Launcher::new();
+    let lay = d.layout(area, cell);
+    d.draw(&root, &lay, &mut grid);
+    let row = |grid: &Grid, y: usize| (0..45).map(|x| grid.get(x, y).ch).collect::<String>();
+    assert!(row(&grid, 2).contains("Programs") && row(&grid, 2).contains('×'), "{}", row(&grid, 2));
+    assert!(row(&grid, 5).contains("Shell") && row(&grid, 8).contains("Files") && row(&grid, 8).contains('›'), "{}", row(&grid, 8));
+    assert!(row(&grid, 6).contains('─'));
+    tap(&mut d, 10, 11, 0);
+    let lay = d.layout(area, cell);
+    d.draw(&root, &lay, &mut grid);
+    assert!(row(&grid, 2).contains("‹ Back") && row(&grid, 2).contains("Programs › System"), "{}", row(&grid, 2));
+}
+
+#[test]
+fn shortcuts_kept_found_and_said() {
+    use shortcuts::{find, format, parse, pin, said, Shortcut, MOST};
+    let sc = |label: &str, command: &str| Shortcut { label: label.to_string(), command: command.to_string() };
+    // The kept line read back, and what it refuses.
+    let list = vec![sc("fm", "fm"), sc("top", "console top"), sc("clock --text", "clock --text")];
+    assert_eq!(format(&list), "fm: fm, top: console top, clock --text: clock --text");
+    assert_eq!(parse(&format(&list)), Ok(list.clone()));
+    assert_eq!(parse("none"), Ok(vec![]));
+    assert_eq!(format(&[]), "none");
+    assert!(parse("fm fm").is_err() && parse("fm: fm, top: fm").is_err() && parse("x: y=z").is_err() && parse(": fm").is_err());
+    let many = (0..=MOST).map(|i| format!("p{i}: p{i}")).collect::<Vec<_>>().join(", ");
+    assert!(parse(&many).is_err());
+    // In wm.conf with touch mode, through the whole file.
+    let config = background::Config { touch: launcher::Touch::On, shortcuts: list.clone(), ..background::Config::default() };
+    let (back, problems) = background::Config::parse(&config.format());
+    assert!(problems.is_empty(), "{:?}", problems);
+    assert_eq!(back, config);
+    let (_, problems) = background::Config::parse("touch = sometimes\nshortcuts = fm\n");
+    assert_eq!(problems.len(), 2, "{:?}", problems);
+    // Touch mode's auto: on when the panel stands upright, as the POCO's 720 x 1650 does.
+    use launcher::{touch_on, Touch};
+    assert!(touch_on(Touch::Auto, (720, 1650)) && !touch_on(Touch::Auto, (1280, 800)));
+    assert!(touch_on(Touch::On, (1280, 800)) && !touch_on(Touch::Off, (720, 1650)));
+    // Found again in the catalogue as it is now: a program in another group keeps its shortcut, one whose command changed
+    // is found by its name, a missing one is not found.
+    let root = menu::with_shell(catalogue(&programs(true)));
+    assert_eq!(find(&root, &sc("uptime", "console uptime")).and_then(|i| i.command.clone()), Some("console uptime".into()));
+    assert_eq!(find(&root, &sc("top", "console top")).and_then(|i| i.command.clone()), Some("top".into()));
+    assert!(find(&root, &sc("gone", "gone")).is_none());
+    // No duplicate, and no group.
+    let mut kept = Vec::new();
+    let uptime = Item::program("uptime", "console uptime");
+    assert_eq!(pin(&mut kept, &uptime), Ok(()));
+    assert_eq!(pin(&mut kept, &uptime), Err("uptime is on the desk already".into()));
+    assert!(pin(&mut kept, &root[1]).is_err());
+    assert!(pin(&mut kept, &Item::program("a,b", "a,b")).is_err());
+    assert_eq!(kept.len(), 1);
+    // Where data/wm.conf cannot be written, the status line says once that they last for this session.
+    let mut warned = false;
+    assert_eq!(said("fm is on the desk", true, &mut warned), "fm is on the desk");
+    assert!(said("fm is on the desk", false, &mut warned).contains("for this session only"));
+    assert_eq!(said("top is on the desk", false, &mut warned), "top is on the desk");
+}
+
+#[test]
+fn a_program_pinned_started_and_removed_by_touch() {
+    use launcher::HOLD_MS;
+    // The POCO's 720 x 1650 at 200 %, touch mode on.
+    let mut wm = Wm::new(45, 51);
+    (wm.scale, wm.touch) = (200, true);
+    wm.programs = menu::with_shell(catalogue(&programs(true)));
+    assert_eq!(wm.icon().map(|r| (r.x, r.y, r.w, r.h)), Some((0, 47, 5, 3)));
+    let tap = |wm: &mut Wm, x: usize, y: usize| { wm.pointer(x, y, 1, 0); wm.pointer(x, y, 0, 0) };
+    // The icon opens the launcher; a tap on System enters it.
+    tap(&mut wm, 1, 48);
+    assert!(matches!(wm.mode, Mode::Launcher(_)), "{}", wm.status());
+    assert!(wm.status().contains("LAUNCHER=top SCROLL=0") && wm.status().contains("TOUCH=ON"), "{}", wm.status());
+    wm.now = 100;
+    tap(&mut wm, 10, 11);
+    assert!(wm.status().contains("LAUNCHER=System SCROLL=0"), "{}", wm.status());
+    // Holding uptime pins it: the launcher closes on the desk, which shows the new shortcut.
+    wm.now = 200;
+    wm.pointer(10, 11, 1, 0);
+    wm.now = 200 + HOLD_MS;
+    assert!(wm.tick());
+    match wm.pointer(10, 11, 0, 0) {
+        Action::Pinned(config, line) => { assert_eq!(shortcuts::format(&config.shortcuts), "uptime: console uptime"); assert!(line.starts_with("uptime is on the desk"), "{}", line); }
+        other => panic!("{:?}", other),
+    }
+    assert!(matches!(wm.mode, Mode::Normal) && wm.status().contains("SHORTCUTS=uptime"), "{}", wm.status());
+    let tile = wm.tiles()[0];
+    assert_eq!((tile.x, tile.y, tile.h), (1, 2, 3));
+    let mut cells = vec![Cell::BLANK; 45 * 51];
+    let mut grid = Grid::new(&mut cells, 45, 51);
+    wm.draw(&mut grid, &DARK, &mut |_, _, _| None, None);
+    let row = |grid: &Grid, y: usize| (0..45).map(|x| grid.get(x, y).ch).collect::<String>();
+    assert!(row(&grid, 3).contains("uptime") && row(&grid, 48).contains('≡'), "{}\n{}", row(&grid, 3), row(&grid, 48));
+    // A tap on the shortcut starts the program, once.
+    wm.now = 1000;
+    assert_eq!(tap(&mut wm, tile.x + 1, tile.y + 1), Action::Run("console uptime".into()));
+    assert_eq!(wm.pointer(tile.x + 1, tile.y + 1, 0, 0), Action::Redraw);
+    // A window over the shortcut hides it from the finger.
+    wm.desk.add(text(1, "fm"));
+    wm.desk.place(1, Rect::new(0, 1, 30, 20));
+    wm.now = 1100;
+    assert!(!matches!(tap(&mut wm, tile.x + 1, tile.y + 1), Action::Run(_)));
+    wm.desk.remove(1);
+    // Pinned again: no duplicate, the status line says why.
+    tap(&mut wm, 1, 48);
+    wm.now = 2000;
+    tap(&mut wm, 10, 11);
+    wm.pointer(10, 11, 1, 0);
+    wm.now = 2000 + HOLD_MS;
+    assert_eq!(wm.pointer(10, 11, 0, 0), Action::Redraw);
+    assert_eq!(wm.notice.as_deref(), Some("uptime is on the desk already"));
+    wm.key(key(KEY_ESC));
+    assert!(matches!(wm.mode, Mode::Normal));
+    // A finger moving off the shortcut lets it go: nothing starts and nothing is offered.
+    wm.now = 3000;
+    wm.pointer(tile.x + 1, tile.y + 1, 1, 0);
+    wm.pointer(tile.x + 1, tile.y + 4, 1, 0);
+    wm.now = 3000 + HOLD_MS;
+    assert!(!wm.tick());
+    assert_eq!(wm.pointer(tile.x + 1, tile.y + 4, 0, 0), Action::Redraw);
+    assert!(matches!(wm.mode, Mode::Normal));
+    // Holding the shortcut offers to remove it; Keep, then Remove.
+    let hold = |wm: &mut Wm, at: usize| { wm.now = at; wm.pointer(tile.x + 1, tile.y + 1, 1, 0); wm.now = at + HOLD_MS; assert!(wm.tick()); wm.pointer(tile.x + 1, tile.y + 1, 0, 0) };
+    hold(&mut wm, 4000);
+    assert!(matches!(wm.mode, Mode::Unpin { index: 0, selected: 1 }) && wm.status().contains("UNPIN=uptime"), "{}", wm.status());
+    let (_, remove, keep) = shortcuts::offer_rects(wm.launcher_area(), wm.cell());
+    assert_eq!(tap(&mut wm, keep.x + 1, keep.y + 1), Action::Redraw);
+    assert!(matches!(wm.mode, Mode::Normal) && wm.background.shortcuts.len() == 1);
+    hold(&mut wm, 5000);
+    // The offer answers the press, as Settings' buttons do; the lift that follows does nothing more.
+    match wm.pointer(remove.x + 1, remove.y + 1, 1, 0) {
+        Action::Pinned(config, line) => { assert!(config.shortcuts.is_empty()); assert_eq!(line, "uptime is off the desk"); }
+        other => panic!("{:?}", other),
+    }
+    assert_eq!(wm.pointer(remove.x + 1, remove.y + 1, 0, 0), Action::Redraw);
+    assert!(!wm.status().contains("SHORTCUTS"));
+    // The keys answer the offer too: Enter on the chosen Keep.
+    wm.background.shortcuts = vec![shortcuts::Shortcut { label: "gone".into(), command: "gone".into() }];
+    hold(&mut wm, 6000);
+    assert_eq!(wm.key(key(KEY_ENTER)), Action::Redraw);
+    assert_eq!(wm.background.shortcuts.len(), 1);
+    // A missing program's shortcut says why it does not start.
+    wm.now = 7000;
+    assert_eq!(tap(&mut wm, tile.x + 1, tile.y + 1), Action::Redraw);
+    assert_eq!(wm.notice.as_deref(), Some("gone is not among the programs now: hold its shortcut to remove it"));
+    // A turn of the screen while a finger holds a program in the launcher forgets the press.
+    tap(&mut wm, 1, 48);
+    wm.now = 8000;
+    wm.pointer(10, 5, 1, 0);
+    wm.relayout(screens::layout((103, 22), &[]), 200);
+    wm.now = 8000 + HOLD_MS;
+    assert!(!wm.tick());
+    // Without touch mode there is no icon, and a tap there is the desk's.
+    wm.mode = Mode::Normal;
+    wm.touch = false;
+    assert!(wm.icon().is_none());
 }

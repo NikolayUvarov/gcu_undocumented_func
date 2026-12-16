@@ -49,11 +49,13 @@ An external team ports a video recorder to MIND Core for the Orange Pi 4 Pro. Th
   - Its `[PIXWIN]` lines count frames, refreshes, pauses and views.
   - It builds for x86-64 and aarch64 (`aarch64-unknown-none-softfloat`) with no warnings, and is in `02_build.sh`'s list.
 - **Host tests:** [`tests/pixwin_host.rs`](../tests/pixwin_host.rs), 5 tests, pass.
-- **The QEMU check** is written in `wm_suite`, not run yet: `pixwin -s -r 5 -o 12` resized twice, arrows and a click, 3 s paused with the same pixels and 0 refreshes, the refresh bound, `stat`'s `MAPPED` falling by the surface when closed and back when opened again, the source further on, Esc.
+- **The QEMU check** in `wm_suite`: `pixwin -s -r 5 -o 12` resized twice, arrows and a click, 3 s paused with the same pixels and 0 refreshes, the refresh bound, `stat`'s `MAPPED` falling by the surface when closed and back when opened again, the source further on, Esc.
+  - Its first run (2026-12-16, QEMU TCG x86-64 in a container) found 1 refresh while paused: a frame that came before Enter waited for its turn under the bound and was drawn after the pause began, the old picture again. Fixed in `pixwin/src/view.rs`: `Pace` keeps the source's new frame (`fresh`) apart from the view's own changes, and a pause drops a waiting frame while a marker moved before Enter is still drawn (a host test added).
+  - The second run passed: 44 refreshes in 13577 ms at most 5 a second, paused 4902 ms with the picture unchanged and 0 refreshes while the source went from frame 186 to 308, 4004 KiB of its surface unmapped when closed, opened again 12 s later. QEMU's result, not a board's (MC-12.1).
 - **The guide** is [docs/api/pixel-window.md](../docs/api/pixel-window.md).
 - **Found:** a pixel window gets `wm`'s cell under the pointer, not its pixel, and cannot know the cell's size. The marker is right at a scale of 100 % only. This was asked of `KRN` in [requests-KRN.md](requests-KRN.md#a-pointers-pixel-in-a-pixel-window-apps-2026-12-16-for-205-app-0194), as a new version of the surface's layout.
 
-Not yet: the `wm` suite on x86 and aarch64 with the check.
+Not yet: the `wm` suite on aarch64 with the check.
 
 ## Related
 

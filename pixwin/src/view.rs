@@ -158,15 +158,20 @@ impl Marker {
 
 /// When the view is drawn: only after something changed, and at most `rate` times a second.
 #[derive(Clone, Copy, Debug)]
-pub struct Pace { period: u64, last: Option<u64>, changed: bool, pub refreshes: u64 }
+pub struct Pace { period: u64, last: Option<u64>, changed: bool, fresh: bool, pub refreshes: u64 }
 
 impl Pace {
-    pub fn new(rate: u32) -> Self { Self { period: 1_000_000_000 / rate.max(1) as u64, last: None, changed: false, refreshes: 0 } }
+    pub fn new(rate: u32) -> Self { Self { period: 1_000_000_000 / rate.max(1) as u64, last: None, changed: false, fresh: false, refreshes: 0 } }
+    /// The view changed: its size, its marker or its state.
     pub fn change(&mut self) { self.changed = true; }
+    /// The source has a new frame.
+    pub fn fresh(&mut self) { self.fresh = true; }
+    /// Paused: a new frame waiting to be drawn is not drawn, since the picture stays as it was; the view's own changes still are.
+    pub fn pause(&mut self) { self.fresh = false; }
     /// Nanoseconds until the next refresh is due: None while nothing changed, 0 when it is due now.
     pub fn due_in(&self, now: u64) -> Option<u64> {
-        if !self.changed { return None; }
+        if !self.changed && !self.fresh { return None; }
         Some(self.last.map_or(0, |last| (last + self.period).saturating_sub(now)))
     }
-    pub fn drawn(&mut self, now: u64) { (self.last, self.changed) = (Some(now), false); self.refreshes += 1; }
+    pub fn drawn(&mut self, now: u64) { (self.last, self.changed, self.fresh) = (Some(now), false, false); self.refreshes += 1; }
 }

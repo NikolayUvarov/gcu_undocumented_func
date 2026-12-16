@@ -106,4 +106,14 @@ fn the_view_is_drawn_after_a_change_and_at_most_its_rate() {
     pace.drawn(11_000 * ms);
     pace.change();
     assert_eq!(pace.due_in(11_050 * ms), Some(150 * ms));
+    // Paused with a frame waiting for its turn: it is not drawn, while a change of the view's own still is.
+    pace.drawn(11_200 * ms);
+    pace.fresh();
+    assert_eq!(pace.due_in(11_250 * ms), Some(150 * ms));
+    pace.pause();
+    assert_eq!(pace.due_in(11_400 * ms), None, "paused: the waiting frame is dropped");
+    pace.fresh();
+    pace.change();
+    pace.pause();
+    assert_eq!(pace.due_in(11_400 * ms), Some(0), "the marker moved before Enter is still drawn");
 }
