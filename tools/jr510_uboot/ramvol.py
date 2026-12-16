@@ -15,10 +15,16 @@ tree it gives our U-Boot in boot_a. This script puts MIND's boot volume there, s
 - with --minutes N (the default 10) an autorun.msh restarts MIND after N minutes. U-Boot has already written the
   reboot reason "bootloader" to the PMIC, so the phone comes back in fastboot by itself;
 - the vendor_boot image keeps the stock header and the stock DTB, which the bootloader needs, from the stock
-  vendor_boot.img of MIUI V13.0.17.0.RGFRUXM on the maintainer's machine (never in this repository).
+  vendor_boot.img of MIUI V13.0.17.0.RGFRUXM on the maintainer's machine (never in this repository);
+- the phone's desktop (100005-MOB-0043): data/wm.conf says `desktop = on` with the aquarium as the background, so the
+  shell starts wm once autorun.msh has ended (never while a restart autorun runs: --minutes 0 for wm). A source that
+  has its own data/wm.conf keeps it; --no-wm leaves the file out;
+- --firmware adds the touch panel's firmware (data/firmware/novatek/, proprietary: Xiaomi's and Novatek's) from the
+  maintainer's store, checked against scripts/firmware/nt36525b.py's pins. The image then holds it: it is for his
+  phone alone and is never published (AGENTS.md section 3). Without it nvt_ts says the file is missing and touch stays off.
 
 Usage: ramvol.py SOURCE --out vendor_boot-mind.img [--minutes N] [--autorun FILE] [--mode iso|mbr] [--stock FILE]
-                 [--sd] [--usbhost | --usbtest] [--gadget N]
+                 [--sd] [--usbhost | --usbtest] [--gadget N] [--no-wm] [--firmware [DIR]]
 The header's words tell U-Boot what to do before MIND: sd=1 power and read the microSD, usbhost=1 USB host mode (2 with
 --usbtest: the host's variants tried one after another in one adapter swap, 100005-MOB-0044),
 gadget=N its own fastboot for N seconds (tools/jr510_uboot/README.md). Beside the image, <out>.vol is the volume alone.
@@ -84,6 +90,31 @@ def payloads_from(source, work):
             raise ValueError(f"{source}: its first partition has no EFI/BOOT/BOOTAA64.EFI")
         return files_under(out), ROOT
     raise ValueError(f"{source}: not a tree with aarch64_root/, a volume's directory or a disk image")
+
+
+# The phone's desktop: wm at each start, the aquarium behind it (wm/src/background.rs's keys, docs/wm-aquarium-background.md).
+WM_CONF = b"""# The POCO C40's desktop (tools/jr510_uboot/ramvol.py, 100005-MOB-0043): wm at each start, the aquarium behind it.
+desktop = on
+background = aquarium
+aquarium-motion = aquarium
+"""
+# The maintainer's store of proprietary files (ignored by git), where scripts/firmware/nt36525b.py puts the panel's.
+FIRMWARE_STORE = ROOT / "proprietary/firmware"
+
+
+def touch_firmware(store):
+    """The touch panel's firmware files by their path in the volume, each checked against nt36525b.py's pins."""
+    sys.path.insert(0, str(ROOT))
+    sys.dont_write_bytecode = True  # no __pycache__ left in the tree
+    from scripts.firmware import nt36525b  # noqa: E402
+    files = {}
+    for name, _, size, digest in nt36525b.ASSETS:
+        path = store / "novatek" / name
+        data = path.read_bytes() if path.is_file() else b""
+        if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError(f"{path}: missing or not the pinned file (scripts/proprietary.sh fetch puts it there)")
+        files[f"data/firmware/novatek/{name}"] = data
+    return files
 
 
 # The shell's commands that need a declared word in a script (shell/src/msh.rs, `needs`): the ones a run's end uses.
@@ -176,6 +207,9 @@ def main():
     ap.add_argument("--usbhost", action="store_true", help="U-Boot starts USB host mode (an OTG adapter) before MIND")
     ap.add_argument("--usbtest", action="store_true", help="U-Boot tries the USB host's variants (usbhost=2) before MIND")
     ap.add_argument("--gadget", type=int, default=0, help="U-Boot runs its own fastboot (product jr510) for N s before MIND")
+    ap.add_argument("--no-wm", action="store_true", help="no data/wm.conf: the shell stays the screen, no wm at start")
+    ap.add_argument("--firmware", type=Path, nargs="?", const=FIRMWARE_STORE,
+                    help="add the touch panel's proprietary firmware from DIR (default: the repository's proprietary/firmware)")
     args = ap.parse_args()
     try:
         if not 0 <= args.minutes <= 60:
@@ -185,6 +219,13 @@ def main():
         with tempfile.TemporaryDirectory(prefix=".mind-ramvol-", dir=out.parent) as work:
             payloads, tree = payloads_from(args.source, Path(work))
             payloads.pop("autorun.msh", None)
+            wm = "off" if args.no_wm else ("the source's" if "data/wm.conf" in payloads else "aquarium")
+            if args.no_wm:
+                payloads.pop("data/wm.conf", None)
+            elif "data/wm.conf" not in payloads:
+                payloads["data/wm.conf"] = WM_CONF
+            firmware = touch_firmware(args.firmware.resolve()) if args.firmware else {}
+            payloads.update(firmware)
             if args.autorun:
                 payloads["autorun.msh"] = args.autorun.read_bytes()
                 check_autorun(payloads["autorun.msh"])
@@ -204,7 +245,8 @@ def main():
         info = {"vendor_boot": str(out), "vendor_boot_sha256": hashlib.sha256(image).hexdigest(), "volume_bytes": size,
                 "volume_sha256": digest, "mode": args.mode, "files": len(payloads),
                 "volume": str(out.with_suffix(".vol")), "sd": args.sd, "usbhost": usbhost, "gadget_s": args.gadget,
-                "autorun": "custom" if args.autorun else (f"restart after {args.minutes} min" if args.minutes else "none")}
+                "autorun": "custom" if args.autorun else (f"restart after {args.minutes} min" if args.minutes else "none"),
+                "wm": wm, "proprietary": sorted(firmware)}
         out.with_suffix(".json").write_text(json.dumps(info, indent=1) + "\n")
     except (OSError, ValueError, subprocess.CalledProcessError) as e:
         sys.exit(f"ramvol: {e}")

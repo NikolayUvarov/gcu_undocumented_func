@@ -441,11 +441,12 @@ static void short_name(char *out, const char *name)
 	out[n] = 0;
 }
 
+void mind_touch_fixup(void *blob);
 bool mind_usb_host_ready(void);
 
 /*
  * The OS's tree: every reserved range, as no-map so EFI keeps it reserved; the microSD host and the DWC2 enabled, the
- * DWC2 marked `mind,usb-host` when it is set up for the host role (100005-MOB-0040).
+ * DWC2 marked `mind,usb-host` when it is set up for the host role (100005-MOB-0040); ssi1 and the GPIO block for touch.
  */
 int ft_board_setup(void *blob, struct bd_info *bd)
 {
@@ -487,6 +488,8 @@ int ft_board_setup(void *blob, struct bd_info *bd)
 			printf("MIND: the DWC2 is set up for the host role: marked mind,usb-host for MIND\n");
 		}
 	}
+	/* ssi1 and the GPIO block for the touch panel, once mind_touch's set-up held (mind_touch.c). */
+	mind_touch_fixup(blob);
 	return 0;
 }
 
