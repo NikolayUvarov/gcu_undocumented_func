@@ -248,8 +248,8 @@ Tracks work in parallel; open tracks can be taken now. Their codes, ranges, owne
 | [100005-MOB-0073](100005-MOB-0073-poco-gravity.md) | POCO C40 gravity for APP aquarium steering | `MOB` | P1 | 28 sensor detected, touch access and active rate pending | H / 100005 |
 | [100005-MOB-0074](100005-MOB-0074-poco-otg.md) | POCO C40 OTG host on SD, direct and hub HID, return to PC | `MOB` | P1 | KRN-0406, DRV and hardware | H / 100005 |
 | [100005-MOB-0075](100005-MOB-0075-poco-bluetooth.md) | POCO C40 onboard Bluetooth keyboard and mouse | `MOB` | P1 | BLT and KRN-0407 | H / 100005, 700 |
-| [100005-MOB-0076](100005-MOB-0076-poco-status.md) | POCO C40 status on both sides of the front camera | `MOB` | P1 | APP reviewed, KRN-0408, PRT and handset pending | H / 100005 |
-| [100005-MOB-0077](100005-MOB-0077-panel-grid.md) | Full-screen pixel grids for the physical camera cutout and corners | `MOB` | P1 | 30 staged, trial and panel check pending | H / 100005 |
+| [100005-MOB-0076](100005-MOB-0076-poco-status.md) | POCO C40 status on both sides of the front camera | `MOB` | P1 | B30 time, USB and CPU visible, charge and turns pending | H / 100005 |
+| [100005-MOB-0077](100005-MOB-0077-panel-grid.md) | Full-screen pixel grids for the physical camera cutout and corners | `MOB` | P1 | B30 confirmed, ten pages measured, placement pending | H / 100005 |
 | [100005-MOB-0078](100005-MOB-0078-panelgrid-tool.md) | Standalone panelgrid, live commands and camera measurements on phones and monitors | `MOB` | P1 | Planned, APP and EFF requests | H / 100005, G |
 | [100005-MOB-0079](100005-MOB-0079-poco-card-recovery.md) | POCO C40 FAT16 divergence after staging | `MOB` | P1 | Recovered, cause and cold restart pending | H / 100005 |
 | [100005-MOB-0031](100005-MOB-0031-poco-c40-log-over-usb.md) | The POCO C40's log back to LEG9 over USB with no hands: MIND-LOG 1 in the ramoops range a warm reset keeps, U-Boot's `mind_log` and fastboot `upload`, its gadget with the stock IDs and bulk OUT on endpoint 8, `run-on-phone.sh --log`; the kernel's writer asked of KRN | `MOB` | P1 | KRN: the kernel's lasting log | H / 100005 |
