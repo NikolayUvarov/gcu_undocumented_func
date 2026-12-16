@@ -1,6 +1,6 @@
 # 100005-MOB-0046 — POCO C40 accelerometer over DesignWare I2C5 and auto-rotation
 
-**Type:** driver, platform · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-16, calibrated SC7A20 and compositor integration) · **Blocked by:** 100005-KRN-0385 and handset verification · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-2.4, MC-3.1, MC-12.1, MC-12.2, MC-12.3, MC-12.4
+**Type:** driver, platform · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-16, SC7A20 and automatic rotation exercised on the presentation handset) · **Blocked by:** 100005-KRN-0385 and the menu lock in 100005-APP-0199 · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-2.4, MC-3.1, MC-12.1, MC-12.2, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -84,6 +84,10 @@ The host fixture replays the eight six-byte bursts and checks portrait then coun
 ## Sensor and compositor integration (2026-12-16)
 
 The presentation profile requires the exact clocked I2C5 page on frost. It restricts orientation reports to the calibrated SC7A20. After three consecutive readings the service reports the turn to the compositor. With USB on the viewer's right the sensor reports Landscape90 and the compositor rotates the pixels clockwise into the portrait scan. Flat or interrupted samples reset the candidate. IPC gives up after 100 ms, retries a settled direction after 500 ms on failure and refreshes it after two seconds on success so a restarted compositor can catch up. The bootloader, touch mapping, orientation client and presenter still require a joint run on hardware.
+
+## Handset check (2026-12-16)
+
+Paired loader bdb5c35b0, AArch64 presentation 61eae6924, signed version 21. The SC7A20 answered with ID 0x11 on I2C5. Its 100 ms poll delivered portrait and landscape turns with the lock off. The owner saw the aquarium in both orientations, confirmed the screen followed the handset and could use the menu. The desktop returned in landscape after a new session. See [100005-KRN-0385](100005-KRN-0385-the-compositor-turns-the-screen.md) for the sizes and times. The menu lock and its end-to-end check are still outstanding.
 
 ## Related
 

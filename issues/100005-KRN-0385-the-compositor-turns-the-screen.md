@@ -1,6 +1,6 @@
 # 100005-KRN-0385 — The compositor turns the screen: orientation in `display.wit`, a sensor's source and a safe area
 
-**Type:** compositor, service interface (`display.wit`) · **Owner:** `KRN`; MOB may make it on its own branch under this number (delegated 2026-12-16), and KRN reviews it before its landing request · **Priority:** P2 · **Status:** open · **Blocked by:** — · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-12.1, MC-12.4, MC-12.7
+**Type:** compositor, service interface (`display.wit`) · **Owner:** `KRN`; MOB may make it on its own branch under this number (delegated 2026-12-16), and KRN reviews it before its landing request · **Priority:** P2 · **Status:** in progress (2026-12-16, POCO A/B desktop exercised) · **Blocked by:** — · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-12.1, MC-12.4, MC-12.7
 
 ## Problem
 
@@ -37,7 +37,7 @@ The shape KRN takes (2026-12-16):
 
 ## Acceptance criteria
 
-- [ ] Host tests:
+- [x] Host tests:
   - the turn of boxes and pixels at the four angles, with odd sizes and boxes at the edges;
   - a box's turn and its inverse are the same box;
   - `display.wit` 1.8 in the IDL fuzzer;
@@ -57,3 +57,9 @@ The shape KRN takes (2026-12-16):
 The maintainer requests an autonomous aquarium desktop with automatic rotation. Use the private AArch64 build flag `MIND_POCO_PRESENTATION=1`, USB networking and no enrolled WCN opt-in. On 720×1650 A/B boots the shell starts one ordinary wm. Its showcase uses a lent desktop and follows the compositor generation. On the earlier paired loader the accelerometer remains absent and the desk stays upright. The I2C5 loader must be checked against both slots before the sensor run.
 
 The bench loader and kernel move together to handoff 56 (68 images, ABI 47). The public handoff number is assigned only after integration. Display 1.8 retires selectors 1 through 16 because the wire header carries only the major version. A stale desk must be lent again. The initial scope is the desktop. The firmware console, capture orientation, an explicit safe area, menu lock UI and full acceptance checks remain separate.
+
+### POCO C40 observation, 2026-12-16
+
+Paired loader bdb5c35b0 and signed AArch64 slot A version 21 at 61eae6924, presentation and USB networking enabled, enrolled WCN disabled. Effector completed the update and BOOT0 sequence 53 confirmed A with B version 20 retained. The shell requested wm at 3.671 s. The camera showed the aquarium moving before the first server acknowledgement. The owner confirmed automatic turns, fish in portrait and landscape, and menu input. The compositor recorded 720×1650 → 1650×720 → 720×1650 → 1650×720 with the same wm, then a fresh wm taking the landscape desk. The first full copies took 37,351 µs upright and 121,577 µs at 270°. These are individual samples. The latter exceeds the 83 ms interval requested at 12 fps.
+
+Host tests covered all four scan and inverse touch transforms, clipped damage, the lock and the 1.8 IDL fuzzer. The four-CPU AArch64 normal QEMU suite passed. Separate AAVMF slot tests exercised version 20 → 21 and return to 20 after an unconfirmed trial or a changed sensor executable. The QEMU pixel test, explicit safe area, all four physical angles with a menu lock, independent unplugged restart and full gate remain unverified.
