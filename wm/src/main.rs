@@ -674,8 +674,19 @@ fn fish_lines(backdrop: &mut Backdrop, manager: &mut Wm) {
         mind::println!("[WM] AQUARIUM SHOWCASE: {}", name);
     }
     if let Some(mind) = scene.mind_news() { mind::println!("[WM] AQUARIUM INTELLIGENCE {}", mind_line(mind, &scene.brain)); }
-    manager.fish = scene.world().tags();
-    if let Mode::Settings(settings) = &mut manager.mode { settings.fish.clone_from(&manager.fish); }
+    // The tilt (100005-APP-0206): its state when it changed, and each shrimp its fish or camera ate.
+    let (state, caught) = scene.tilt_news();
+    let steer = scene.settings.steer.name().to_uppercase();
+    match state {
+        Some(wm::aquarium::TiltState::Off) => mind::println!("[WM] AQUARIUM STEER OFF: THE FISH AND THE CAMERA SWIM BY THEMSELVES"),
+        Some(wm::aquarium::TiltState::NoSensor) => mind::println!("[WM] AQUARIUM STEER {}: NO TILT SENSOR, DISPLAY.WIT GIVES WM NO GRAVITY YET; NOTHING IS STEERED", steer),
+        Some(wm::aquarium::TiltState::Steering) => mind::println!("[WM] AQUARIUM STEER {}: THE TILT STEERS THE FISH FOLLOWED IN FISH-EYE AND THE CAMERA IN TRAVEL", steer),
+        Some(wm::aquarium::TiltState::Quiet) => mind::println!("[WM] AQUARIUM STEER {}: NO TILT READING FOR 1 S; LEVEL", steer),
+        None => {}
+    }
+    if let Some(n) = caught { mind::println!("[WM] AQUARIUM SHRIMP EATEN: {}", n); }
+    (manager.fish, manager.tilt) = (scene.world().tags(), scene.sensed());
+    if let Mode::Settings(settings) = &mut manager.mode { (settings.fish, settings.tilt) = (manager.fish.clone(), manager.tilt); }
 }
 
 // The fish's intelligence as the log says it, at the start and when it changed (000-APP-0174): `OFF: THE FISH STEER BY

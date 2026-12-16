@@ -12,11 +12,13 @@ pub mod food;
 pub mod math;
 pub mod reef;
 pub mod steering;
+pub mod tilt;
 pub mod world;
 
 pub use brain::{Backend, Refusal};
 pub use draw::{Cell, Grid, Palette, Tint};
 pub use fish::Detail;
+pub use tilt::{Reading, Steering, Stick, Turn};
 pub use world::{Follow, Motion, Phase, Showtimes, BLEND_S, PHASE_S, SHOWTIMES};
 
 use alloc::boxed::Box;
@@ -43,15 +45,16 @@ pub const BEAMS: (u8, u8) = (0, 100);
 /// the light's look, `bright` unless the owner chose `soft` (000-APP-0181). The workload's (000-APP-0180), each apart
 /// from the others and from the intelligence: `fish_cap` the most fish (None: the density's number), `beams` of each
 /// hundred of the light's beams standing, each with its pool on the sand, and `detail` how finely the fish are drawn.
+/// `steer` what the phone's tilt steers from, off by default (100005-APP-0206).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings { pub motion: Motion, pub speed: u8, pub density: u8, pub brightness: u8, pub fps: u8, pub paused: bool, pub seed: Option<u32>, pub follow: Follow, pub show: Showtimes,
                       pub intelligence: bool, pub brain: Backend, pub brain_rate: u8, pub brain_budget: u16, pub water: bool, pub sand: bool,
-                      pub palette: Palette, pub fish_cap: Option<u8>, pub beams: u8, pub detail: Detail }
+                      pub palette: Palette, pub fish_cap: Option<u8>, pub beams: u8, pub detail: Detail, pub steer: Steering }
 
 impl Default for Settings {
     fn default() -> Self { Self { motion: Motion::Aquarium, speed: 5, density: 3, brightness: 90, fps: 10, paused: false, seed: None, follow: Follow::Auto, show: SHOWTIMES, intelligence: false, brain: Backend::Cpu,
                                 brain_rate: brain::RATE, brain_budget: brain::BUDGET_US, water: true, sand: true, palette: Palette::Bright, fish_cap: None, beams: BEAMS.1,
-                                detail: Detail::Normal } }
+                                detail: Detail::Normal, steer: Steering::Off } }
 }
 
 /// Showcase's times within their bounds.
@@ -70,9 +73,17 @@ pub const BUDGET: usize = 16 << 20;
 /// The scene, its grid and its clock; the fish number `aquarium-follow` asked for that no fish has, and the changes of
 /// the fish followed, of Showcase's phase and of the intelligence wm has logged. The fish's brain, its steering model
 /// if one is in, and the clock that times its decisions (µs; `still`, none: only their count bounds a step). `drawn`:
-/// the points and rays the last frame's fish took (000-APP-0180).
+/// the points and rays the last frame's fish took (000-APP-0180). The tilt's (100005-APP-0206): its last reading and
+/// the desk's turn then, the ms since (None: no sensor has spoken), and where the shrimp eaten are counted on the
+/// grid: the cell after the count's last and its row.
 pub struct Aquarium { pub settings: Settings, pub seed: u32, world: World, grid: Grid, carry: u64, pub dropped_ms: u64, pub frames: u64, pub refused: Option<u32>, told: (u64, Option<(Phase, i64)>),
-                      pub brain: Brain, model: Option<Box<dyn Steer>>, pub clock: fn() -> u64, told_mind: Option<(Mind, u8, u16)>, budget: usize, pub drawn: usize }
+                      pub brain: Brain, model: Option<Box<dyn Steer>>, pub clock: fn() -> u64, told_mind: Option<(Mind, u8, u16)>, budget: usize, pub drawn: usize,
+                      tilt: Option<(Reading, Turn, u64)>, pub corner: Option<(usize, usize)>, told_tilt: (TiltState, u64) }
+
+/// The tilt as wm says it (100005-APP-0206): not asked, asked with no sensor that spoke, steering, or level after a
+/// second with no reading.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TiltState { Off, NoSensor, Steering, Quiet }
 
 /// The intelligence as wm logs it: off, refused (why), or on with its backend.
 pub type Mind = Option<Result<Backend, Refusal>>;
@@ -90,7 +101,7 @@ impl Aquarium {
         if world.bytes() > budget { return None; }
         let grid = Grid::new(cols, rows)?;
         let mut a = Aquarium { settings, seed, world, grid, carry: 0, dropped_ms: 0, frames: 0, refused: None, told: (0, None), brain: Brain::default(), model: None, clock: still,
-                               told_mind: None, budget, drawn: 0 };
+                               told_mind: None, budget, drawn: 0, tilt: None, corner: None, told_tilt: (TiltState::Off, 0) };
         a.world.times = bounded(settings.show);
         a.world.set_cap(settings.fish_cap);
         a.refused = a.world.set_follow(settings.follow).err();
@@ -127,7 +138,9 @@ impl Aquarium {
         if settings.seed.is_some_and(|s| s != self.seed) || (moved && !settings.motion.turns()) {
             let seed = settings.seed.unwrap_or(self.seed);
             let Some(world) = World::new(seed as u64, settings.motion, settings.density, settings.speed) else { return false };
+            let caught = self.world.caught;
             (self.world, self.seed, self.told) = (world, seed, (0, None));
+            self.world.caught = caught;
             self.brain.forget();
             self.world.times = bounded(settings.show);
             self.world.set_cap(settings.fish_cap);
@@ -139,7 +152,10 @@ impl Aquarium {
             if moved { self.world.set_motion(settings.motion); }
         }
         (self.world.speed, self.world.density) = (settings.speed.min(SPEED.1), settings.density.clamp(DENSITY.0, DENSITY.1));
+        // the shrimp counted again from none when the tilt steers again
+        if settings.steer != Steering::Off && self.settings.steer == Steering::Off { self.world.caught = 0; }
         self.settings = settings;
+        self.world.steer(self.want());
         self.think_or_not();
         true
     }
@@ -172,8 +188,51 @@ impl Aquarium {
         (follow, phase)
     }
 
+    /// A reading of the phone's tilt as it comes, with the desk's turn (100005-APP-0206).
+    pub fn sense(&mut self, reading: Reading, turn: Turn) {
+        self.tilt = Some((reading, turn, 0));
+        self.world.steer(self.want());
+    }
+
+    // The stick the tilt asks for: none while off or before a sensor spoke, level a second after its last reading or
+    // when it reads too weak to tell up from down.
+    fn want(&self) -> Option<Stick> {
+        let (reading, turn, since) = self.tilt?;
+        if self.settings.steer == Steering::Off { return None; }
+        if since > tilt::STALE_MS { return Some(Stick::default()); }
+        Some(tilt::stick(self.settings.steer, reading, turn).unwrap_or_default())
+    }
+
+    pub fn tilt_state(&self) -> TiltState {
+        match (self.settings.steer, self.tilt) {
+            (Steering::Off, _) => TiltState::Off,
+            (_, None) => TiltState::NoSensor,
+            (_, Some((_, _, since))) if since > tilt::STALE_MS => TiltState::Quiet,
+            _ => TiltState::Steering,
+        }
+    }
+
+    /// The shrimp the tilt's fish or camera ate since it was last switched on.
+    pub fn caught(&self) -> u64 { self.world.caught }
+
+    /// A tilt sensor has spoken.
+    pub fn sensed(&self) -> bool { self.tilt.is_some() }
+
+    /// What wm logs once: the tilt's state when it changed, and the shrimp counted when they grew.
+    pub fn tilt_news(&mut self) -> (Option<TiltState>, Option<u64>) {
+        let (state, caught) = (self.tilt_state(), self.world.caught);
+        let news = ((state != self.told_tilt.0).then_some(state), (caught > self.told_tilt.1).then_some(caught));
+        self.told_tilt = (state, caught);
+        news
+    }
+
     /// `ms` milliseconds on, in whole steps of 50 ms, at most `CATCH_UP` of them; paused, none. The steps taken.
     pub fn advance(&mut self, ms: u64) -> u64 {
+        if let Some((_, _, since)) = self.tilt.as_mut() {
+            *since = since.saturating_add(ms);
+            let want = self.want();
+            self.world.steer(want);
+        }
         if self.settings.paused { self.carry = 0; return 0; }
         let total = self.carry + ms;
         let mut n = total / STEP_MS;
@@ -197,8 +256,20 @@ impl Aquarium {
         self.drawn = self.world.draw(&mut self.grid, Tint { water: s.water, sand: s.sand, palette: s.palette }, s.beams.min(BEAMS.1), s.detail);
         let k = (self.settings.brightness.clamp(BRIGHTNESS.0, BRIGHTNESS.1) as F * math::ONE) / 100;
         if k < math::ONE { let (c, r) = (self.grid.cols, self.grid.rows); self.grid.dim(0..c, 0..r, k); }
+        if let Some(corner) = self.corner.filter(|_| s.steer != Steering::Off && self.world.caught > 0) { self.count(corner); }
         self.frames += 1;
         &self.grid
+    }
+
+    // The shrimp eaten, a shrimp's glyphs and the number on a dark chip, ending before `corner`'s cell on its row.
+    fn count(&mut self, (end, row): (usize, usize)) {
+        let text = alloc::format!(" @))< {} ", self.world.caught);
+        let (cols, n) = (self.grid.cols, text.len());
+        if row >= self.grid.rows || end > cols || n > end { return; }
+        for (k, ch) in text.bytes().enumerate() {
+            let fg = if (1..5).contains(&k) { math::rgb(255, 146, 128) } else { math::rgb(240, 240, 232) };
+            self.grid.cells[row * cols + end - n + k] = Cell { ch, fg, bg: math::rgb(10, 24, 36) };
+        }
     }
 
     pub fn grid(&self) -> &Grid { &self.grid }

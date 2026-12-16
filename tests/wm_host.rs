@@ -981,7 +981,7 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
     assert_eq!((c.aquarium, c.picture), (d, Picture::Abstract));
     // First person and Showcase (000-APP-0172): the fish followed by its number, Showcase's times in seconds.
     assert_eq!((d.follow, d.show), (aquarium::Follow::Auto, aquarium::Showtimes { anemone: 30, travel: 45, fish: 40, blend: 5 }));
-    assert!(Config::default().format().contains("aquarium-follow = auto\naquarium-showcase-anemone = 30\naquarium-showcase-travel = 45\naquarium-showcase-fish = 40\naquarium-showcase-blend = 5\naquarium-intelligence = off\naquarium-brain = cpu\naquarium-brain-rate = 4\naquarium-brain-budget = 2000\naquarium-water = on\naquarium-sand = on\naquarium-palette = bright\naquarium-fish-cap = auto\naquarium-beams = 100\naquarium-detail = normal\ndesk = auto\ndesktop = off\n"), "{}", Config::default().format());
+    assert!(Config::default().format().contains("aquarium-follow = auto\naquarium-showcase-anemone = 30\naquarium-showcase-travel = 45\naquarium-showcase-fish = 40\naquarium-showcase-blend = 5\naquarium-intelligence = off\naquarium-brain = cpu\naquarium-brain-rate = 4\naquarium-brain-budget = 2000\naquarium-water = on\naquarium-sand = on\naquarium-palette = bright\naquarium-fish-cap = auto\naquarium-beams = 100\naquarium-detail = normal\naquarium-steer = off\ndesk = auto\ndesktop = off\n"), "{}", Config::default().format());
     let (c, problems) = Config::parse("aquarium-motion = fish-eye; aquarium-follow = 12\naquarium-showcase-anemone = 10; aquarium-showcase-travel = 600 s\n\
                                        aquarium-showcase-fish = 20; aquarium-showcase-blend = 30");
     assert!(problems.is_empty(), "{:?}", problems);
@@ -1064,6 +1064,18 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
         assert!(problems.len() == 1 && problems[0].contains(why), "{}: {:?}", line, problems);
         assert_eq!(c.aquarium, d, "{}", line);
     }
+    // The tilt (100005-APP-0206): off when missing, each base read and written back, a wrong one named.
+    assert_eq!(d.steer, aquarium::Steering::Off);
+    for steer in aquarium::Steering::ALL {
+        let (c, problems) = Config::parse(&format!("aquarium-steer = {}", steer.name()));
+        assert!(problems.is_empty(), "{:?}", problems);
+        assert_eq!(c.aquarium, aquarium::Settings { steer, ..d });
+        assert!(c.format().contains(&format!("\naquarium-steer = {}\n", steer.name())), "{}", c.format());
+        assert_eq!(Config::parse(&c.format()).0, c);
+    }
+    let (c, problems) = Config::parse("aquarium-steer = gyro");
+    assert!(problems.len() == 1 && problems[0].contains("aquarium-steer is off, tilt-forward or tilt-back"), "{:?}", problems);
+    assert_eq!(c.aquarium, d);
     let (c, _) = Config::parse("aquarium-intelligence = on\naquarium-fish-cap = 4\naquarium-beams = 50\naquarium-detail = low");
     assert_eq!(c.aquarium, aquarium::Settings { intelligence: true, fish_cap: Some(4), beams: 50, detail: aquarium::Detail::Low, ..d });
     // wm at each boot (000-APP-0178): off by default, on and off read and written back; a wrong value named, off kept.
@@ -1200,11 +1212,12 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
 
     // The fish's intelligence (000-APP-0174): its rows after the others while the picture is the aquarium, each key of
     // its own, the page scrolling down to them.
-    use settings::{first_row, row_count, COLOUR_ROWS, MIND_ROW, MIND_ROWS, ROWS, WATER_ROW, WORK_ROW, WORK_ROWS};
-    assert_eq!((row_count(&travel), row_count(&Config::default())), (ROWS.len() + COLOUR_ROWS.len() + MIND_ROWS.len() + WORK_ROWS.len(), ROWS.len()));
+    use settings::{first_row, row_count, COLOUR_ROWS, MIND_ROW, MIND_ROWS, ROWS, STEER_ROW, STEER_ROWS, WATER_ROW, WORK_ROW, WORK_ROWS};
+    assert_eq!((row_count(&travel), row_count(&Config::default())), (ROWS.len() + COLOUR_ROWS.len() + MIND_ROWS.len() + WORK_ROWS.len() + STEER_ROWS.len(), ROWS.len()));
     let rows = s.rows(&travel);
     assert_eq!(rows[MIND_ROW..WORK_ROW].iter().map(|r| r.0).collect::<Vec<_>>(), MIND_ROWS);
-    assert_eq!(rows[WORK_ROW..].iter().map(|r| r.0).collect::<Vec<_>>(), WORK_ROWS);
+    assert_eq!(rows[WORK_ROW..STEER_ROW].iter().map(|r| r.0).collect::<Vec<_>>(), WORK_ROWS);
+    assert_eq!(rows[STEER_ROW..].iter().map(|r| r.0).collect::<Vec<_>>(), STEER_ROWS);
     // Before them the water's and the sand's colours (000-APP-0175), each a box of its own.
     assert_eq!(rows[WATER_ROW..MIND_ROW].iter().map(|r| (r.0, r.1.as_str())).collect::<Vec<_>>(),
                [("Water", "[x]  the water's blues"), ("Sand", "[x]  the sea floor's sand colour"), ("Palette", "< bright >  deeper water between the beams")]);
@@ -1219,7 +1232,18 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
     };
     assert!(top(&s, &travel)[0].contains("kept in data/wm.conf:  ↓ more rows"), "{:?}", top(&s, &travel)[0]);
     for _ in 0..30 { s.key(key(KEY_DOWN), &travel); }
-    // The workload (000-APP-0180), the last rows: each changes alone, the intelligence's settings kept.
+    // The tilt (100005-APP-0206), the last row: off, then forward and back, the others kept; no sensor said.
+    assert_eq!((s.row, settings::row_name(&travel, s.row)), (STEER_ROW, "Steering"));
+    assert_eq!(s.rows(&travel)[STEER_ROW].1, "< off >  the fish and the camera swim by themselves");
+    let Outcome::Changed(forward) = s.key(key(KEY_RIGHT), &travel) else { panic!("steer") };
+    assert_eq!(forward.aquarium, aquarium::Settings { steer: aquarium::Steering::Forward, ..travel.aquarium });
+    assert_eq!(s.rows(&forward)[STEER_ROW].1, "< tilt-forward >  the phone held 45 degrees forward, sitting: a fish in fish-eye, the camera in travel; no tilt sensor here");
+    let Outcome::Changed(back) = s.key(key(KEY_LEFT), &travel) else { panic!("steer back") };
+    s.tilt = true;
+    assert_eq!(s.rows(&back)[STEER_ROW].1, "< tilt-back >  the phone held 45 degrees back, lying: a fish in fish-eye, the camera in travel");
+    s.tilt = false;
+    s.key(key(KEY_UP), &travel);
+    // The workload (000-APP-0180): each changes alone, the intelligence's settings kept.
     assert_eq!((s.row, settings::row_name(&travel, s.row)), (settings::WORK_ROW + 2, "Detail"));
     assert_eq!(s.rows(&travel)[settings::WORK_ROW + 2].1, "< normal >  a point for each cell a fish covers");
     let Outcome::Changed(high) = s.key(key(KEY_RIGHT), &travel) else { panic!("detail") };
@@ -1298,7 +1322,10 @@ fn the_aquarium_is_configured_drawn_under_the_information_and_freed() {
     assert!(lines[0].contains("kept in data/wm.conf:  ↑↓ more rows") && lines[ROWS.len()].contains("Budget"), "{:?}", lines);
     for _ in 0..3 { s.key(key(KEY_DOWN), &on); }
     let lines = top(&s, &on);
-    assert!(lines[0].contains("kept in data/wm.conf:  ↑ more rows") && lines[ROWS.len()].contains("Detail"), "{:?}", lines);
+    assert!(lines[0].contains("kept in data/wm.conf:  ↑↓ more rows") && lines[ROWS.len()].contains("Detail"), "{:?}", lines);
+    s.key(key(KEY_DOWN), &on);
+    let lines = top(&s, &on);
+    assert!(lines[0].contains("kept in data/wm.conf:  ↑ more rows") && lines[ROWS.len()].contains("Steering"), "{:?}", lines);
     // Another picture: its rows only, the chosen row back within them.
     s.key(key(KEY_UP), &Config::default());
     assert!(!top(&s, &Config::default())[0].contains("more rows") && settings::row_name(&Config::default(), s.row) == "Face", "{}", s.row);

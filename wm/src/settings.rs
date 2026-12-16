@@ -46,10 +46,13 @@ pub const WORK_ROWS: [&str; 3] = ["Fish at most", "Beams", "Detail"];
 pub const WORK_ROW: usize = MIND_ROW + MIND_ROWS.len();
 const BEAMS_ROW: usize = WORK_ROW + 1;
 const DETAIL_ROW: usize = WORK_ROW + 2;
+/// What the phone's tilt steers from (100005-APP-0206), after the workload.
+pub const STEER_ROWS: [&str; 1] = ["Steering"];
+pub const STEER_ROW: usize = WORK_ROW + WORK_ROWS.len();
 // The caps on the fish offered: auto (the density's own number), then none to all.
 const CAPS: [Option<u8>; 11] = [None, Some(0), Some(1), Some(2), Some(4), Some(8), Some(12), Some(16), Some(20), Some(24), Some(32)];
 /// The background page's rows: the aquarium's colours, intelligence and workload after the others.
-pub fn row_count(config: &Config) -> usize { ROWS.len() + if config.picture == Picture::Aquarium { COLOUR_ROWS.len() + MIND_ROWS.len() + WORK_ROWS.len() } else { 0 } }
+pub fn row_count(config: &Config) -> usize { ROWS.len() + if config.picture == Picture::Aquarium { COLOUR_ROWS.len() + MIND_ROWS.len() + WORK_ROWS.len() + STEER_ROWS.len() } else { 0 } }
 /// The first row the background page shows with row `row` chosen: it holds `ROWS.len()` rows, scrolling down to it.
 pub fn first_row(config: &Config, row: usize) -> usize { first_row_in(config, row, ROWS.len()) }
 
@@ -57,7 +60,7 @@ pub fn first_row(config: &Config, row: usize) -> usize { first_row_in(config, ro
 pub fn first_row_in(config: &Config, row: usize, shown: usize) -> usize { row.min(row_count(config) - 1).saturating_sub(shown.max(1) - 1) }
 // Whether row `row` is one of the aquarium's on its page.
 fn scene_row(config: &Config, row: usize) -> bool {
-    config.picture == Picture::Aquarium && ((1..=5).contains(&row) || row == FRAMES_ROW || (WATER_ROW..WORK_ROW + WORK_ROWS.len()).contains(&row))
+    config.picture == Picture::Aquarium && ((1..=5).contains(&row) || row == FRAMES_ROW || (WATER_ROW..STEER_ROW + STEER_ROWS.len()).contains(&row))
 }
 // Whether the aquarium's Camera row chooses the fish the camera looks out of (`fish-eye`, 000-APP-0172).
 fn follow_row(config: &Config, row: usize) -> bool { config.picture == Picture::Aquarium && row == 2 && config.aquarium.motion == aquarium::Motion::FishEye }
@@ -68,6 +71,7 @@ pub fn row_name(config: &Config, row: usize) -> &'static str {
         1..=5 if config.picture == Picture::Aquarium => SCENE_ROWS[row - 1],
         FRAMES_ROW if config.picture == Picture::Aquarium => "Frames",
         WATER_ROW | SAND_ROW | PALETTE_ROW if config.picture == Picture::Aquarium => COLOUR_ROWS[row - WATER_ROW],
+        STEER_ROW.. if config.picture == Picture::Aquarium => STEER_ROWS.get(row - STEER_ROW).copied().unwrap_or(""),
         WORK_ROW.. if config.picture == Picture::Aquarium => WORK_ROWS.get(row - WORK_ROW).copied().unwrap_or(""),
         MIND_ROW.. if config.picture == Picture::Aquarium => MIND_ROWS.get(row - MIND_ROW).copied().unwrap_or(""),
         _ => ROWS.get(row).copied().unwrap_or(""),
@@ -300,8 +304,9 @@ pub struct Settings {
     pub page: usize, pub row: usize, pub on_pages: bool, pub file: InputLine, screen: (usize, usize),
     pub now: Option<((u32, u32, u32), u32)>, pub fields: [u32; 6], pub edited: bool, typed: Option<(u32, u32)>, pub clock_row: usize, pub zone: i32,
     pub message: Option<String>, pub shell: bool, pub screen_row: usize, pub pixels: (usize, usize), pub scale: u16, pub net_row: usize,
-    /// The aquarium's fish followed and every live fish's number, as wm last logged them (000-APP-0172).
-    pub fish: (Option<u32>, Vec<u32>),
+    /// The aquarium's fish followed and every live fish's number, as wm last logged them (000-APP-0172), and whether
+    /// a tilt sensor spoke (100005-APP-0206).
+    pub fish: (Option<u32>, Vec<u32>), pub tilt: bool,
     /// On the keyboard page: the layout and switch as the shell last answered (indices in `LAYOUTS` and `SWITCHES`;
     /// None: not read), and its row.
     pub keymap: Option<(usize, usize)>, pub key_row: usize,
@@ -430,7 +435,7 @@ impl Settings {
         let mut file = InputLine::new();
         if let Some(name) = config.picture.file() { for ch in name.chars() { file.insert(ch); } }
         Self { page: 0, row: 0, on_pages: true, file, screen, now: None, fields: [2026, 1, 1, 0, 0, 0], edited: false, typed: None, clock_row: 0, zone: 0, message: None, shell: false,
-               screen_row: 0, pixels: (screen.0 * 8, screen.1 * 16), scale: 100, net_row: 0, keymap: None, key_row: 0, sound: None, sound_note: None, sound_row: 0, meter: None, browser: None, lister: no_files, country: None, proxy: None, machine: None, hostname: InputLine::new(), fish: (None, Vec::new()), desk: Vec::new(), asked: Vec::new(), modes: ScreenModes::default(), native: (screen.0 * 8, screen.1 * 16) }
+               screen_row: 0, pixels: (screen.0 * 8, screen.1 * 16), scale: 100, net_row: 0, keymap: None, key_row: 0, sound: None, sound_note: None, sound_row: 0, meter: None, browser: None, lister: no_files, country: None, proxy: None, machine: None, hostname: InputLine::new(), fish: (None, Vec::new()), tilt: false, desk: Vec::new(), asked: Vec::new(), modes: ScreenModes::default(), native: (screen.0 * 8, screen.1 * 16) }
     }
 
     /// The grid became `screen` cells at `scale` (000-APP-0061): the window is centred on it anew.
@@ -635,6 +640,7 @@ impl Settings {
                 WORK_ROW => a.fish_cap = next(&CAPS, a.fish_cap, step),
                 BEAMS_ROW => a.beams = next(&(aquarium::BEAMS.0..=aquarium::BEAMS.1).step_by(10).collect::<Vec<u8>>(), a.beams, step),
                 DETAIL_ROW => a.detail = aquarium::Detail::ALL[cycle(aquarium::Detail::ALL.iter().position(|&d| d == a.detail).unwrap_or(1), aquarium::Detail::ALL.len())],
+                STEER_ROW => a.steer = aquarium::Steering::ALL[cycle(aquarium::Steering::ALL.iter().position(|&s| s == a.steer).unwrap_or(0), aquarium::Steering::ALL.len())],
                 _ => a.fps = next(&range(aquarium::FPS), a.fps, step),
             }
             return (c != *config).then_some(c);
@@ -1065,6 +1071,13 @@ impl Settings {
         rows.extend([(WORK_ROWS[0], match a.fish_cap { None => format!("< auto >  as many as Fish brings; {} here now", here), Some(n) => format!("< {} >  {} here now", n, here) }),
                      (WORK_ROWS[1], format!("< {} of 100 >  of the light's beams, each with its pool on the sand", a.beams)),
                      (WORK_ROWS[2], format!("< {} >  {}", a.detail.name(), detail))]);
+        // The tilt (100005-APP-0206): what it steers from, and whether a sensor spoke.
+        let steer = match a.steer {
+            aquarium::Steering::Off => String::from("the fish and the camera swim by themselves"),
+            s => format!("the phone held 45 degrees {}: a fish in fish-eye, the camera in travel{}", if s == aquarium::Steering::Forward { "forward, sitting" } else { "back, lying" },
+                         if self.tilt { "" } else { "; no tilt sensor here" }),
+        };
+        rows.push((STEER_ROWS[0], format!("< {} >  {}", a.steer.name(), steer)));
         rows
     }
 
