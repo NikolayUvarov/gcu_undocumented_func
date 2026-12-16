@@ -19,7 +19,7 @@ So up close the anemone falls apart into beads, while in the Linux prototype its
    - Its depth, radius, colour and glow come from that point of the spine.
    - The rim is drawn only at the tube's outline, its glyph along the arm.
 2. **As many spine samples as the arm's projected length needs,** within a bound.
-3. **Compared with MOB's Ubuntu prototype:** how it draws an arm up close is asked of MOB.
+3. **Compared with MOB's Ubuntu prototype:** how it draws an arm up close is asked of MOB (answered 2026-12-16, below).
 
 ## Acceptance criteria
 
@@ -54,9 +54,31 @@ So up close the anemone falls apart into beads, while in the Linux prototype its
   At the stop it costs the same; up close a third more.
 - **QEMU, x86, this container (TCG, 4 CPUs):** the whole wm suite passed at ca0d99027 (21 checks) and again at c5984ecd0 (22).
 - **The reef suite, the same container, at c5984ecd0:** passed (30 minutes travelling at 1920 × 1080, 7.2 frames a second of 10 under TCG; the figures are in [100005-APP-0206](100005-APP-0206-the-aquarium-steered-by-the-phones-tilt.md)). The suite's travel passes the anemones at the stop's distance, not up close.
-- **Not done yet:**
-  - MOB's answer on the prototype's arms (asked on `internal-dev-messages`, `MOB/2026-12-16T1029Z-APP-aquarium-tilt-steering-and-the-anemones-arms.md`);
-  - the look on the boards and the phone.
+- **Not done then:** MOB's answer on the prototype's arms, and the look on the boards and the phone.
+
+**2026-12-16, after MOB's answer:** the arm on a smooth spine, each cell owned by the arm's nearest stretch, as the prototype does.
+
+- **MOB's answer** (`APP/2026-12-16T1630Z-MOB-poco-tilt-and-anemone.md` on `internal-dev-messages`): the prototype resamples each arm to 60 points, takes for each cell the least squared distance over squared radius across the whole arm before shading, and draws the rim above 0.49 of it with a glyph along the arm. `wm`'s rim already began at 0.70 of the radius, the same threshold. The difference left was the straight stretches between the 9 points: up close each point showed a corner.
+- **How** (`wm/src/aquarium/reef.rs`):
+  - `Anemone::spine`: ASCII Lab's cubic Hermite through the 9 points, 3 samples between each two, 25 in all;
+  - `tube`: a row at a time, each cell to the stretch between two samples whose squared distance over squared radius is least over the whole arm, the earlier on a tie; drawn under 1, rim above 0.70 of the radius;
+  - each stretch made ready once (`Stretch`: its way's inverse, its two end radii), so a cell costs no division;
+  - a thin stretch is still a disc at each sample.
+- **Host tests:** `tests/aquarium_host.rs` passes 58 of 58.
+  - The new `an_anemones_arm_bends_smoothly_through_its_points`: over 400 steps of the surge, the spine passes through every point, and its largest turn from one sample to the next is at most two thirds of the corner the straight stretches make. Over 2000 steps the largest ratio seen was 0.62, the largest corner 30.5°.
+  - `an_anemones_arm_up_close_is_one_tube_with_its_rim_on_its_outline` passes unchanged.
+- **wm's release build** for x86-64 prints no warning.
+- **The time,** both anemones' arms on 160 × 50 cells, host `-O`, while another build loaded the container (compare the columns):
+
+  | Camera | Straight tubes (f71bf2e37) | Smooth spine |
+  |---|---|---|
+  | at 3.2 units, the stop | 209 µs, 1263 cells | 266 µs, 1282 cells |
+  | at 1.2 units | 1010 µs, 5744 cells | 1194 µs, 5751 cells |
+  | at 0.6 units | 1066 µs, 6347 cells | 1175 µs, 6349 cells |
+
+- **Recorded** in [knowledge/17](../knowledge/17-an-anemones-arm-in-character-cells.md), with how the reference and the prototype draw an arm.
+- **Found, left as it is:** the port's arms are thinner than the reference's (`ARM_R` 0.03 against 0.043, on a mound 0.8 of its size) and lack its swelling before the tip. Following the reference's proportions is the maintainer's choice, on a screen.
+- **Not done yet:** QEMU's wm and reef suites at this commit; the look on the boards and the phone.
 
 ## Related
 
