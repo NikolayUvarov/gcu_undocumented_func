@@ -1,7 +1,7 @@
 //! The link protocol over a simulated line that loses, corrupts, echoes and repeats bytes (800-LNK-0001).
-use linkproto::app::{hello_note, path_name, plain_name, Client, FileService, Files, RunOutput, EXIT_UNKNOWN, INPUT_MAX, MIN_PAYLOAD, NOTE_VOLATILE, RUN_ENDED, RUN_RUNNING, RUN_STOPPED};
+use linkproto::app::{hello_note, path_name, plain_name, Agreed, Client, FileService, Files, RunOutput, EXIT_UNKNOWN, INPUT_MAX, MIN_PAYLOAD, NOTE_VOLATILE, PROTOCOL, RUN_ENDED, RUN_RUNNING, RUN_STOPPED};
 use linkproto::endpoint::{channel, code, kind};
-use linkproto::frame::{self, Decoder, Header, MAX_PAYLOAD, MAX_WIRE};
+use linkproto::frame::{self, Decoder, Header, MAX_PAYLOAD, MAX_WIRE, V1_MAX_PAYLOAD};
 use linkproto::sha256::Sha256;
 use linkproto::{cobs, crc, Error, Line, Service, Slave};
 use std::cell::RefCell;
@@ -16,8 +16,11 @@ impl Rng {
 }
 
 /// What the line does to bytes, in parts per million: a whole write lost, a byte lost, a byte changed, a write sent twice.
+/// `first_damaged`: the first byte after the idle line arrives as the CH340 pair gave it above 460 800 bit/s
+/// (800-LNK-0060): shifted by a bit, so a frame's leading zero comes as 0x80, and a 0xFF, whose start bit is its only
+/// low bit, is lost.
 #[derive(Clone, Copy, Default)]
-struct Faults { lose_write: u64, lose_byte: u64, flip_byte: u64, repeat_write: u64, echo: bool }
+struct Faults { lose_write: u64, lose_byte: u64, flip_byte: u64, repeat_write: u64, echo: bool, first_damaged: bool }
 
 struct Wire { rng: Rng, faults: Faults }
 impl Wire {
@@ -25,22 +28,25 @@ impl Wire {
         if self.rng.chance(self.faults.lose_write) { return; }
         let times = if self.rng.chance(self.faults.repeat_write) { 2 } else { 1 };
         for _ in 0..times {
-            for &b in bytes {
+            for (i, &b) in bytes.iter().enumerate() {
                 if self.rng.chance(self.faults.lose_byte) { continue; }
+                if i == 0 && self.faults.first_damaged { if b != 0xFF { to.push_back(b >> 1 | 0x80); } continue; }
                 to.push_back(if self.rng.chance(self.faults.flip_byte) { b ^ (1 << (self.rng.next() % 8)) } else { b });
             }
         }
     }
 }
 
-/// Both directions and the clock, shared by the two ends.
-struct Shared { to_slave: VecDeque<u8>, to_master: VecDeque<u8>, wire: Wire, clock: u64, turnarounds: u32, held_until: u64 }
+/// Both directions and the clock, shared by the two ends, and each end's writes as it made them.
+struct Shared { to_slave: VecDeque<u8>, to_master: VecDeque<u8>, wire: Wire, clock: u64, turnarounds: u32, held_until: u64,
+                by_master: Vec<Vec<u8>>, by_slave: Vec<Vec<u8>> }
 type Link = Rc<RefCell<Shared>>;
 
 struct SlaveEnd(Link);
 impl Line for SlaveEnd {
     fn write(&mut self, bytes: &[u8]) -> bool {
         let s = &mut *self.0.borrow_mut();
+        s.by_slave.push(bytes.to_vec());
         s.wire.carry(bytes, &mut s.to_master);
         if s.wire.faults.echo { s.to_slave.extend(bytes); }
         true
@@ -50,17 +56,21 @@ impl Line for SlaveEnd {
     fn turnaround(&mut self) { self.0.borrow_mut().turnarounds += 1; }
 }
 
-/// The master's end runs the slave whenever it waits, as the other machine would meanwhile.
-struct MasterEnd { link: Link, slave: Slave<SlaveEnd>, service: FileService<Disk> }
+/// The master's end runs the slave whenever it waits, as the other machine would meanwhile; with `v1`, a slave of
+/// protocol 1.
+struct MasterEnd { link: Link, slave: Slave<SlaveEnd>, service: FileService<Disk>, v1: bool }
 impl Line for MasterEnd {
     fn write(&mut self, bytes: &[u8]) -> bool {
         let s = &mut *self.link.borrow_mut();
+        s.by_master.push(bytes.to_vec());
         s.wire.carry(bytes, &mut s.to_slave);
         if s.wire.faults.echo { s.to_master.extend(bytes); }
         true
     }
     fn read(&mut self, out: &mut [u8], timeout_ms: u32) -> usize {
-        while !self.link.borrow().to_slave.is_empty() { self.slave.serve(&mut self.service, 0).unwrap(); }
+        while !self.link.borrow().to_slave.is_empty() {
+            if self.v1 { self.slave.serve(&mut V1(&mut self.service), 0).unwrap(); } else { self.slave.serve(&mut self.service, 0).unwrap(); }
+        }
         // A slave busy writing its disk answers only once the write is done.
         let stall = core::mem::take(&mut self.service.files.stalled);
         if stall > 0 { let s = &mut *self.link.borrow_mut(); s.held_until = s.clock + stall; }
@@ -71,6 +81,19 @@ impl Line for MasterEnd {
         n
     }
     fn now_ms(&mut self) -> u64 { self.link.borrow().clock }
+}
+
+/// A slave of protocol 1, as `main` had it before 800-LNK-0061: it takes every hello as protocol 1's, answers with
+/// version 1 and 1 KiB, refuses NEGOTIATE as an unknown kind, and sends no preamble.
+struct V1<'a>(&'a mut FileService<Disk>);
+impl Service for V1<'_> {
+    fn handle(&mut self, ch: u8, k: u8, p: &[u8], reply: &mut [u8]) -> Result<usize, u8> {
+        match (ch, k) {
+            (channel::CONTROL, kind::HELLO) if !p.is_empty() => { let mut q = p.to_vec(); q[0] = 1; self.0.handle(ch, k, &q, reply) }
+            (channel::CONTROL, kind::NEGOTIATE) => Err(code::UNSUPPORTED),
+            _ => self.0.handle(ch, k, p, reply),
+        }
+    }
 }
 
 fn take(q: &mut VecDeque<u8>, out: &mut [u8]) -> usize {
@@ -263,8 +286,9 @@ impl Files for Disk {
 }
 
 fn pair(faults: Faults, seed: u64, clock: u64) -> (Client<MasterEnd>, Link) {
-    let link = Rc::new(RefCell::new(Shared { to_slave: VecDeque::new(), to_master: VecDeque::new(), wire: Wire { rng: Rng(seed), faults }, clock, turnarounds: 0, held_until: 0 }));
-    let end = MasterEnd { link: link.clone(), slave: Slave::new(SlaveEnd(link.clone())), service: FileService::new(Disk::default()) };
+    let link = Rc::new(RefCell::new(Shared { to_slave: VecDeque::new(), to_master: VecDeque::new(), wire: Wire { rng: Rng(seed), faults }, clock, turnarounds: 0, held_until: 0,
+                                             by_master: Vec::new(), by_slave: Vec::new() }));
+    let end = MasterEnd { link: link.clone(), slave: Slave::new(SlaveEnd(link.clone())), service: FileService::new(Disk::default()), v1: false };
     (Client::new(end), link)
 }
 
@@ -317,9 +341,9 @@ fn frame_round_trip_and_damage() {
     let h = Header { address: 0, channel: channel::FILES, kind: kind::PUT_DATA, flags: 0, seq: 0xBEEF };
     let payload = data(MAX_PAYLOAD, 7);
     let mut wire = [0u8; MAX_WIRE];
-    let n = frame::encode(&h, &payload, &mut wire).unwrap();
+    let n = frame::encode(&h, &payload, false, &mut wire).unwrap();
     assert_eq!(wire[n - 1], 0);
-    assert!(frame::encode(&h, &vec![0; MAX_PAYLOAD + 1], &mut wire.clone()).is_none());
+    assert!(frame::encode(&h, &vec![0; MAX_PAYLOAD + 1], false, &mut wire.clone()).is_none());
     let mut d = Decoder::new();
     // Noise first, then the frame: the decoder finds it after the next zero.
     let got: Vec<Header> = [1u8, 2, 3, 0].iter().chain(&wire[..n]).filter_map(|&b| d.push(b)).collect();
@@ -345,7 +369,7 @@ fn decoder_survives_noise() {
     for _ in 0..MAX_WIRE * 3 { d.push(0x55); }
     let mut wire = [0u8; MAX_WIRE];
     let h = Header { address: 0, channel: 1, kind: 2, flags: 0, seq: 3 };
-    let n = frame::encode(&h, b"after the noise", &mut wire).unwrap();
+    let n = frame::encode(&h, b"after the noise", false, &mut wire).unwrap();
     // The frame's leading zero ends the overlong run, so the frame itself is found (800-LNK-0039).
     assert_eq!(wire[0], 0);
     let got: Vec<Header> = wire[..n].iter().filter_map(|&b| d.push(b)).collect();
@@ -360,7 +384,10 @@ fn clean_line_hello_put_get_list() {
     let mut theirs = [0u8; 64];
     let (hello, n) = c.hello("test", &mut theirs).unwrap();
     assert_eq!(&theirs[..n], b"disk");
-    assert_eq!((hello.version, hello.role, hello.max_payload as usize), (frame::VERSION, linkproto::app::ROLE_SLAVE, MAX_PAYLOAD));
+    // Protocol 3 on both ends: the hello's field keeps protocol 1's 1 KiB, and the negotiation agrees on 8 KiB.
+    assert_eq!((hello.version, hello.role, hello.max_payload as usize), (PROTOCOL, linkproto::app::ROLE_SLAVE, V1_MAX_PAYLOAD));
+    assert_eq!(c.agreed, Agreed { version: PROTOCOL, max_payload: MAX_PAYLOAD, preamble: true, window: 1 });
+    assert_eq!(c.chunk, MAX_PAYLOAD - 8);
     for (name, len) in [("empty", 0), ("one", 1), ("chunk", c.chunk), ("odd", 3 * c.chunk + 17)] {
         let bytes = data(len, len as u64);
         assert_eq!(put(&mut c, name, &bytes).unwrap(), sha(&bytes));
@@ -445,7 +472,7 @@ fn refusals() {
 /// 800-LNK-0010's acceptance in the protocol: make a/b/, put a file there, move it to c/, delete a/; ls shows each step.
 #[test]
 fn directories_over_a_lossy_line() {
-    let faults = Faults { lose_write: 20_000, lose_byte: 20, flip_byte: 20, repeat_write: 20_000, echo: true };
+    let faults = Faults { lose_write: 20_000, lose_byte: 20, flip_byte: 20, repeat_write: 20_000, echo: true, first_damaged: false };
     let (mut c, _) = pair(faults, 21, 0);
     c.master.tries = 12;
     let ls = |c: &mut Client<MasterEnd>, dir: &str| -> String {
@@ -681,14 +708,16 @@ fn small_master_payload() {
 /// in order, each chunk written once.
 #[test]
 fn lossy_line_megabyte() {
-    let faults = Faults { lose_write: 30_000, lose_byte: 20, flip_byte: 20, repeat_write: 20_000, echo: false };
+    let faults = Faults { lose_write: 30_000, lose_byte: 20, flip_byte: 20, repeat_write: 20_000, echo: false, first_damaged: false };
     let (mut c, _) = pair(faults, 0xC0FFEE, 65_000);
     c.master.timeout_ms = 50;
     c.master.tries = 12;
     c.hello("lossy", &mut [0; 64]).unwrap();
     let bytes = data(1 << 20, 99);
+    let before = c.master.stats.requests;
     assert_eq!(put(&mut c, "big.bin", &bytes).unwrap(), sha(&bytes));
-    let chunks = (bytes.len() + c.chunk - 1) / c.chunk;
+    // Each PUT_DATA the master made, its chunk whatever the pace gave it, was written once: not PUT_OPEN nor PUT_CLOSE.
+    let chunks = (c.master.stats.requests - before - 2) as usize;
     assert_eq!(c.master.line.service.files.writes as usize, chunks, "a repeated request was carried out twice");
     assert_eq!(c.master.line.service.files.files["big.bin"], bytes);
     assert_eq!(get(&mut c, "big.bin").unwrap(), bytes);
@@ -772,7 +801,7 @@ fn fuzz_decoder_and_service() {
         let len = (rng.next() % 300) as usize;
         let payload: Vec<u8> = (0..len).map(|_| rng.next() as u8).collect();
         let h = Header { address: 0, channel: rng.next() as u8, kind: rng.next() as u8, flags: 0, seq: i as u16 };
-        let n = frame::encode(&h, &payload, &mut wire).unwrap();
+        let n = frame::encode(&h, &payload, false, &mut wire).unwrap();
         let mut bytes = wire[..n].to_vec();
         match rng.next() % 4 {
             0 => for _ in 0..1 + rng.next() % 4 { let at = (rng.next() as usize) % bytes.len(); bytes[at] = rng.next() as u8; },
@@ -870,12 +899,12 @@ fn a_shared_line_with_three_addressed_slaves_and_an_old_one() {
     let old = &c.master.line.slaves[3];
     assert_eq!(old.0.stats.requests, 0);
     assert!(old.1.files.files.is_empty());
-    // Without an address the master speaks version 1, and only the old slave answers it.
+    // Without an address the master speaks version 1, and only the old slave answers it: the hello and its negotiation.
     c.master.address = 0;
     let (_, n) = c.hello("master", &mut theirs).unwrap();
     assert_eq!(&theirs[..n], b"s0");
     assert_eq!(c.master.line.slaves.iter().map(|(s, _)| s.stats.requests).collect::<Vec<_>>(), vec![
-        c.master.line.slaves[0].0.stats.requests, c.master.line.slaves[1].0.stats.requests, c.master.line.slaves[2].0.stats.requests, 1]);
+        c.master.line.slaves[0].0.stats.requests, c.master.line.slaves[1].0.stats.requests, c.master.line.slaves[2].0.stats.requests, 2]);
     // An address nobody has: no answer, and no slave answered in its place.
     c.master.address = 9;
     assert_eq!(c.hello("master", &mut theirs).err(), Some(Error::Timeout));
@@ -886,12 +915,12 @@ fn a_shared_line_with_three_addressed_slaves_and_an_old_one() {
 fn an_addressed_frame_round_trip_and_its_limits() {
     let h = Header { address: 5, channel: channel::FILES, kind: kind::PUT_DATA, flags: 0, seq: 0x1234 };
     let mut wire = [0u8; MAX_WIRE];
-    let n = frame::encode(&h, b"to five", &mut wire).unwrap();
+    let n = frame::encode(&h, b"to five", false, &mut wire).unwrap();
     let mut d = Decoder::new();
     assert_eq!(wire[..n].iter().filter_map(|&b| d.push(b)).collect::<Vec<_>>(), vec![h]);
     assert_eq!(d.payload(), b"to five");
     // Beyond the last address, nothing is framed.
-    assert_eq!(frame::encode(&Header { address: frame::ADDRESS_MAX + 1, ..h }, b"", &mut wire), None);
+    assert_eq!(frame::encode(&Header { address: frame::ADDRESS_MAX + 1, ..h }, b"", false, &mut wire), None);
     // A version 2 frame whose address byte is 0 is dropped, even with a good CRC.
     let mut raw = vec![frame::VERSION_ADDRESSED, 0, h.channel, h.kind, 0, 0x34, 0x12, 0, 0];
     raw.extend_from_slice(&crc::crc32c(&raw).to_le_bytes());
@@ -901,4 +930,245 @@ fn an_addressed_frame_round_trip_and_its_limits() {
     let before = d.dropped;
     assert!(coded[..=m].iter().filter_map(|&b| d.push(b)).next().is_none());
     assert_eq!(d.dropped, before + 1);
+}
+
+/// The frame decoder of protocol 1, as `main` had it before 800-LNK-0061 (61b0cd83f): what an unchanged receiver makes
+/// of the frames a sender of protocol 3 makes.
+mod v1 {
+    use linkproto::{cobs, crc, frame::Header};
+    const HEADER: usize = 8;
+    const HEADER_ADDRESSED: usize = 9;
+    const CRC: usize = 4;
+    const MAX_PAYLOAD: usize = 1024;
+    const MAX_FRAME: usize = HEADER_ADDRESSED + MAX_PAYLOAD + CRC;
+    const MAX_RUN: usize = cobs::max_encoded(MAX_FRAME);
+
+    pub struct Decoder { wire: [u8; MAX_RUN + 1], len: usize, overflow: bool, raw: [u8; MAX_FRAME], pub dropped: u32 }
+
+    impl Decoder {
+        pub fn new() -> Self { Self { wire: [0; MAX_RUN + 1], len: 0, overflow: false, raw: [0; MAX_FRAME], dropped: 0 } }
+
+        pub fn push(&mut self, byte: u8) -> Option<Header> {
+            if byte != 0 {
+                if self.len < MAX_RUN + 1 { self.wire[self.len] = byte; self.len += 1; } else { self.overflow = true; }
+                return None;
+            }
+            let (len, overflow) = (self.len, self.overflow);
+            self.len = 0;
+            self.overflow = false;
+            if len == 0 { return None; }
+            let header = if overflow { None } else { self.check(len) };
+            if header.is_none() { self.dropped += 1; }
+            header
+        }
+
+        fn check(&mut self, len: usize) -> Option<Header> {
+            let n = cobs::decode(&self.wire[..len], &mut self.raw)?;
+            if n < HEADER + CRC { return None; }
+            let r = &self.raw;
+            let (header, address) = match r[0] {
+                1 => (HEADER, 0),
+                2 if n >= HEADER_ADDRESSED + CRC && (1..=247).contains(&r[1]) => (HEADER_ADDRESSED, r[1]),
+                _ => return None,
+            };
+            let h = &r[header - 7..header];
+            let payload_len = u16::from_le_bytes([h[5], h[6]]) as usize;
+            if payload_len > MAX_PAYLOAD || n != header + payload_len + CRC { return None; }
+            let end = header + payload_len;
+            if crc::crc32c(&r[..end]).to_le_bytes() != r[end..end + CRC] { return None; }
+            Some(Header { address, channel: h[0], kind: h[1], flags: h[2], seq: u16::from_le_bytes([h[3], h[4]]) })
+        }
+    }
+}
+
+// 800-LNK-0061, A: the preamble byte before a frame's leading zero. Whole, damaged into another byte or lost, the frame
+// after it is found, and none of it counts as a damaged frame; stray bytes before it still do.
+#[test]
+fn frames_with_the_preamble() {
+    let h = Header { address: 0, channel: channel::FILES, kind: kind::PUT_DATA, flags: 0, seq: 7 };
+    let payload = data(MAX_PAYLOAD, 61);
+    let mut wire = vec![0u8; MAX_WIRE];
+    let n = frame::encode(&h, &payload, true, &mut wire).unwrap();
+    assert_eq!((wire[0], wire[1], wire[n - 1]), (frame::PREAMBLE, 0, 0));
+    assert_eq!(n, frame::encode(&h, &payload, false, &mut vec![0u8; MAX_WIRE]).unwrap() + 1);
+    assert!(n <= MAX_WIRE && MAX_WIRE == frame::wire_len(MAX_PAYLOAD));
+    for first in [Some(0xFF), Some(0x80), Some(0xFE), Some(0x7F), Some(0x01), None] {
+        let mut d = Decoder::new();
+        let got: Vec<Header> = first.into_iter().chain(wire[1..n].iter().copied()).filter_map(|b| d.push(b)).collect();
+        assert_eq!(got, vec![h], "{first:?}");
+        assert_eq!(d.payload(), &payload[..]);
+        assert_eq!(d.dropped, 0, "{first:?}");
+    }
+    // Frames back to back, each with its preamble.
+    let mut d = Decoder::new();
+    let got = (0..3).flat_map(|_| wire[..n].to_vec()).filter(|&b| d.push(b).is_some()).count();
+    assert_eq!((got, d.dropped), (3, 0));
+    // A console's line before the frame: dropped with the preamble and counted, the frame found.
+    let mut d = Decoder::new();
+    let got: Vec<Header> = b"ok\r\n".iter().chain(&wire[..n]).filter_map(|&b| d.push(b)).collect();
+    assert_eq!((got, d.dropped), (vec![h], 1));
+}
+
+// 800-LNK-0060's converters damage the first byte after an idle line. With the preamble both ways from the hello on,
+// every exchange passes the first time. A master without it gets no answer, as protocol 1 got none above 460 800 bit/s;
+// a slave of protocol 1 hears the new master's hello, but its answer, without the preamble, is lost.
+#[test]
+fn a_line_that_damages_the_first_byte() {
+    let faults = Faults { first_damaged: true, ..Faults::default() };
+    let (mut c, link) = pair(faults, 5, 0);
+    c.hello("new", &mut [0; 64]).unwrap();
+    assert!(c.agreed.preamble);
+    let bytes = data(100_000, 5);
+    assert_eq!(put(&mut c, "a", &bytes).unwrap(), sha(&bytes));
+    assert_eq!(get(&mut c, "a").unwrap(), bytes);
+    assert_eq!((c.master.stats.retries, c.master.line.slave.stats.dropped), (0, 0));
+    assert!(link.borrow().by_master.iter().chain(&link.borrow().by_slave).all(|w| w[..2] == [frame::PREAMBLE, 0]));
+    let (mut c, _) = pair(faults, 6, 0);
+    (c.preamble, c.master.timeout_ms, c.master.tries) = (false, 50, 3);
+    assert_eq!(c.hello("no preamble", &mut [0; 64]).err(), Some(Error::Timeout));
+    let (mut c, _) = pair(faults, 7, 0);
+    c.master.line.v1 = true;
+    (c.master.timeout_ms, c.master.tries) = (50, 3);
+    assert_eq!(c.hello("new", &mut [0; 64]).err(), Some(Error::Timeout));
+    assert_eq!(c.master.line.slave.stats.requests, 3);
+}
+
+// A, compatibility: an unchanged receiver of protocol 1 given what a master of protocol 3 sends it, the hello with the
+// preamble and the requests after it without, finds every frame. The hello's preamble costs it one damaged frame in its
+// count (MIND Core's `link` logs the count), and a frame sent with the preamble one each.
+#[test]
+fn the_decoder_of_protocol_1_takes_the_new_frames() {
+    let (mut c, link) = pair(Faults::default(), 9, 0);
+    c.master.line.v1 = true;
+    c.hello("new", &mut [0; 64]).unwrap();
+    assert_eq!(c.agreed, Agreed::v1(V1_MAX_PAYLOAD));
+    let bytes = data(5000, 9);
+    assert_eq!(put(&mut c, "a", &bytes).unwrap(), sha(&bytes));
+    let sent = link.borrow().by_master.clone();
+    assert_eq!(sent[0][..2], [frame::PREAMBLE, 0], "the hello goes with the preamble");
+    assert!(sent[1..].iter().all(|w| w[0] == 0), "none after the hello");
+    let mut d = v1::Decoder::new();
+    let found = sent.iter().flatten().filter(|&&b| d.push(b).is_some()).count();
+    assert_eq!((found, d.dropped), (sent.len(), 1));
+    let h = Header { address: 0, channel: channel::LOG, kind: kind::LOG, flags: 0, seq: 1 };
+    let mut wire = vec![0u8; MAX_WIRE];
+    let n = frame::encode(&h, &data(V1_MAX_PAYLOAD, 3), true, &mut wire).unwrap();
+    let mut d = v1::Decoder::new();
+    let found = (0..5).flat_map(|_| wire[..n].to_vec()).filter(|&b| d.push(b).is_some()).count();
+    assert_eq!((found, d.dropped), (5, 5));
+}
+
+// Protocol 3 (800-LNK-0061): what two ends of protocol 3 agree, the least of both, and each speaking to an end of
+// protocol 1 as before.
+#[test]
+fn negotiation_new_and_old_both_ways() {
+    let bytes = data(3 * MAX_PAYLOAD + 11, 11);
+    // New and new: 8 KiB frames both ways, the preamble, a window of one.
+    let (mut c, link) = pair(Faults::default(), 11, 0);
+    c.hello("new", &mut [0; 64]).unwrap();
+    let both = Agreed { version: PROTOCOL, max_payload: MAX_PAYLOAD, preamble: true, window: 1 };
+    assert_eq!((c.agreed, c.master.line.service.agreed), (both, both));
+    assert_eq!(put(&mut c, "big", &bytes).unwrap(), sha(&bytes));
+    assert_eq!(get(&mut c, "big").unwrap(), bytes);
+    let longest = |w: &Vec<Vec<u8>>| w.iter().map(Vec::len).max().unwrap();
+    assert!(longest(&link.borrow().by_master) > 8000 && longest(&link.borrow().by_slave) > 8000);
+    assert!(longest(&link.borrow().by_master) <= MAX_WIRE);
+    // NEGOTIATE that is short, or below protocol 3, is refused.
+    assert_eq!(c.master.call(channel::CONTROL, kind::NEGOTIATE, &[3, 1, 0, 32], &mut [0; 16]), Err(Error::Refused(code::BAD_REQUEST)));
+    assert_eq!(c.master.call(channel::CONTROL, kind::NEGOTIATE, &[1, 1, 0, 32, 1], &mut [0; 16]), Err(Error::Refused(code::BAD_REQUEST)));
+    // The least of both: a master of 2 KiB without the preamble, a slave of 4 KiB.
+    let (mut c, link) = pair(Faults::default(), 12, 0);
+    (c.max_payload, c.preamble, c.master.line.service.max_payload) = (2048, false, 4096);
+    c.hello("small", &mut [0; 64]).unwrap();
+    let least = Agreed { version: PROTOCOL, max_payload: 2048, preamble: false, window: 1 };
+    assert_eq!((c.agreed, c.master.line.service.agreed, c.chunk), (least, least, 2040));
+    assert_eq!(put(&mut c, "x", &bytes).unwrap(), sha(&bytes));
+    // The hello's answer goes with it (a master of protocol 3 takes it), nothing after the negotiation.
+    assert_eq!(link.borrow().by_slave[0][..2], [frame::PREAMBLE, 0]);
+    assert!(link.borrow().by_master.iter().chain(&link.borrow().by_slave[1..]).all(|w| w[0] == 0), "no preamble either way");
+    // A new master, a slave of protocol 1: 1 KiB frames and no preamble after the hello, both ways.
+    let (mut c, link) = pair(Faults::default(), 13, 0);
+    c.master.line.v1 = true;
+    let (hello, _) = c.hello("new", &mut [0; 64]).unwrap();
+    assert_eq!((hello.version, c.agreed), (frame::VERSION, Agreed::v1(V1_MAX_PAYLOAD)));
+    assert_eq!(put(&mut c, "old", &bytes).unwrap(), sha(&bytes));
+    assert_eq!(get(&mut c, "old").unwrap(), bytes);
+    let v1_wire = frame::wire_len(V1_MAX_PAYLOAD) - 1;
+    assert!(link.borrow().by_master[1..].iter().all(|w| w[0] == 0 && w.len() <= v1_wire));
+    assert!(link.borrow().by_slave.iter().all(|w| w[0] == 0 && w.len() <= v1_wire));
+    // A master of protocol 1 (a hello of version 1, no preamble, no NEGOTIATE), a new slave: answered as before.
+    let (mut c, link) = pair(Faults::default(), 14, 0);
+    let mut r = [0u8; 64];
+    let n = c.master.call(channel::CONTROL, kind::HELLO, b"\x01\x00\x00\x04old", &mut r).unwrap();
+    assert_eq!((&r[..4], n), (&[frame::VERSION, 1, 0x00, 0x04][..], 4));
+    assert_eq!((c.master.line.service.agreed, c.chunk), (Agreed::v1(V1_MAX_PAYLOAD), V1_MAX_PAYLOAD - 8));
+    assert_eq!(put(&mut c, "from-old", &bytes).unwrap(), sha(&bytes));
+    assert_eq!(get(&mut c, "from-old").unwrap(), bytes);
+    assert!(link.borrow().by_slave.iter().all(|w| w[0] == 0 && w.len() <= v1_wire));
+    // The same slave, negotiated with, then said hello to by a master of protocol 1: back to protocol 1's frames.
+    let (mut c, _) = pair(Faults::default(), 15, 0);
+    c.hello("new", &mut [0; 64]).unwrap();
+    assert_eq!(c.master.line.service.agreed, both);
+    c.master.preamble = false;
+    c.master.call(channel::CONTROL, kind::HELLO, b"\x01\x00\x00\x04old", &mut r).unwrap();
+    assert_eq!(c.master.line.service.agreed, Agreed::v1(V1_MAX_PAYLOAD));
+}
+
+// B (800-LNK-0061): the first try from the rate and the largest frame agreed, protocol 1's for an end that did not
+// negotiate, and as many tries as ride out 20 s of silence (800-LNK-0033).
+#[test]
+fn waits_follow_the_rate() {
+    use linkproto::endpoint::{first_try_ms, tries_for, v1_first_try_ms, wait_ms, PATIENCE_MS};
+    // Protocol 1's, as mindlink and effector485 had it: 200 ms and four 1 KiB frames' time.
+    assert_eq!([460_800, 921_600, 1_500_000, 2_000_000].map(v1_first_try_ms), [290, 245, 227, 220]);
+    // Two exchanges of the largest frame and a small answer, 12.5 bit times a byte, 5 ms each, and 20 ms.
+    assert_eq!([first_try_ms(921_600, 1024), first_try_ms(1_500_000, 1024), first_try_ms(921_600, 8192), first_try_ms(460_800, 8192)], [61, 49, 256, 482]);
+    for baud in [115_200, 460_800, 921_600, 1_500_000, 2_000_000, 3_000_000] {
+        assert!(first_try_ms(baud, 8192) > first_try_ms(baud, 4096) && first_try_ms(baud, 4096) > first_try_ms(baud, 1024));
+    }
+    for first in [1, 30, 61, 256, 290, 2000, 15_000] {
+        let tries = tries_for(first);
+        let waited: u64 = (0..tries).map(|a| wait_ms(first, a)).sum();
+        assert!(tries >= 8 && waited >= PATIENCE_MS, "{first} ms: {tries} tries, {waited} ms");
+        assert!(tries == 8 || waited - wait_ms(first, tries - 1) < PATIENCE_MS, "{first} ms: more tries than needed");
+    }
+    assert_eq!((tries_for(290), tries_for(61)), (8, 11));
+    // In a session the waits follow what the hello agreed, protocol 1's with an end of protocol 1; given by hand, they stay.
+    let (mut c, _) = pair(Faults::default(), 16, 0);
+    (c.rate, c.auto_tries) = (Some(921_600), true);
+    c.hello("new", &mut [0; 64]).unwrap();
+    assert_eq!((c.master.timeout_ms, c.master.tries), (256, tries_for(256)));
+    let (mut c, _) = pair(Faults::default(), 17, 0);
+    c.master.line.v1 = true;
+    (c.rate, c.auto_tries) = (Some(921_600), true);
+    c.hello("new", &mut [0; 64]).unwrap();
+    assert_eq!((c.master.timeout_ms, c.master.tries), (245, 8));
+    let (mut c, _) = pair(Faults::default(), 18, 0);
+    (c.master.timeout_ms, c.master.tries) = (777, 3);
+    c.hello("new", &mut [0; 64]).unwrap();
+    assert_eq!((c.master.timeout_ms, c.master.tries), (777, 3));
+}
+
+// C (800-LNK-0061): 8 KiB frames over a line that damages bytes. The receivers' CRC drops each damaged frame, the tries
+// bring the data across, and the hashes match. Where little is damaged, the frames stay at 8 KiB; where much is, the
+// put and the get shrink theirs, so they still end.
+#[test]
+fn large_frames_over_a_damaging_line() {
+    for (flip, seed, fewest, most) in [(2, 21u64, 128, 160), (150, 22, 400, 1100)] {
+        let faults = Faults { flip_byte: flip, ..Faults::default() };
+        let (mut c, _) = pair(faults, seed, 0);
+        (c.master.timeout_ms, c.master.tries) = (50, 12);
+        c.hello("big", &mut [0; 64]).unwrap();
+        assert_eq!(c.agreed.max_payload, MAX_PAYLOAD);
+        let bytes = data(1 << 20, seed);
+        let before = c.master.stats.requests;
+        assert_eq!(put(&mut c, "big", &bytes).unwrap(), sha(&bytes));
+        let puts = c.master.stats.requests - before - 2;
+        assert!((fewest..=most).contains(&puts), "{flip} ppm: {puts} PUT_DATA");
+        assert_eq!(c.master.line.service.files.files["big"], bytes);
+        assert_eq!(get(&mut c, "big").unwrap(), bytes);
+        assert!(c.master.stats.retries > 0 && c.master.line.slave.stats.dropped > 0, "{flip} ppm: no damage struck");
+        // After the transfer the waits are the largest frame's again: here those given by hand.
+        assert_eq!((c.master.timeout_ms, c.master.tries), (50, 12));
+    }
 }

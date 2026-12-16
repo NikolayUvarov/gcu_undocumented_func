@@ -11,8 +11,11 @@ impl Drop for Server { fn drop(&mut self) { self.child.kill().ok(); self.child.w
 /// `serve` on `spec`, and the port its first line names.
 fn serve(spec: &str, dir: &Path, log: &Path) -> Server { serve_with(spec, dir, log, &[]) }
 
-fn serve_with(spec: &str, dir: &Path, log: &Path, extra: &[&str]) -> Server {
-    let mut child = Command::new(BIN).args([spec, "serve"]).arg(dir).arg("--log").arg(log).args(["--console", "sh"]).args(extra)
+fn serve_with(spec: &str, dir: &Path, log: &Path, extra: &[&str]) -> Server { serve_options(&[], spec, dir, log, extra) }
+
+/// `serve` with `options` before the port, as mindlink takes them.
+fn serve_options(options: &[&str], spec: &str, dir: &Path, log: &Path, extra: &[&str]) -> Server {
+    let mut child = Command::new(BIN).args(options).args([spec, "serve"]).arg(dir).arg("--log").arg(log).args(["--console", "sh"]).args(extra)
         .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
     let mut line = String::new();
     BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
@@ -165,7 +168,7 @@ fn the_other_ends_note() {
     // Short, to go with this host's name in the 64 bytes a hello's name has; link's own fits beside "MIND Core link".
     let s = serve_with("pty", &d.join("srv"), &d.join("srv.log"), &["--note", "in memory"]);
     let (ok, out) = run(&s.port, &["hello"], b"");
-    assert!(ok && out.contains("\", protocol 1") && out.contains("\nnote: in memory\n"), "{out}");
+    assert!(ok && out.contains("\", protocol 3") && out.contains("\nnote: in memory\n"), "{out}");
     assert!(!out.contains("; in memory"), "the note is not shown as part of the name: {out}");
     let (ok, out) = run(&s.port, &["put", d.join("cli/f.txt").to_str().unwrap()], b"");
     assert!(ok && out.contains(&format!("note: {}: in memory\n", s.port)) && out.contains("25 bytes"), "{out}");
@@ -178,6 +181,37 @@ fn the_other_ends_note() {
     let s = serve("pty", &d.join("srv"), &d.join("srv.log"));
     let (ok, out) = run(&s.port, &["hello"], b"");
     assert!(ok && out.contains("mindlink serve on") && !out.contains("in memory"), "{out}");
+    drop(s);
+    std::fs::remove_dir_all(&d).ok();
+}
+
+// 800-LNK-0061: two mindlinks agree on protocol 3, the least of their largest payloads and the preamble; the waits
+// follow the rate and the frames, or what was given by hand; a put and a get of 8 KiB frames move the bytes whole.
+#[test]
+fn the_frames_agreed() {
+    let d = scratch("agreed");
+    let data: Vec<u8> = (0..200_000u32).map(|i| (i.wrapping_mul(40_503) >> 7) as u8).collect();
+    std::fs::write(d.join("cli/f.bin"), &data).unwrap();
+    std::fs::write(d.join("srv.log"), "").unwrap();
+    let s = serve("pty", &d.join("srv"), &d.join("srv.log"));
+    let (ok, out) = run(&s.port, &["--baud", "921600", "hello"], b"");
+    assert!(ok && out.contains("\", protocol 3, payload up to 8192 bytes, a preamble byte before each frame, 256 ms a try, 9 tries"), "{out}");
+    let (ok, out) = run(&s.port, &["--payload", "1024", "--baud", "921600", "hello"], b"");
+    assert!(ok && out.contains(", payload up to 1024 bytes, a preamble byte before each frame, 61 ms a try, 11 tries"), "{out}");
+    let (ok, out) = run(&s.port, &["--timeout", "500", "--tries", "3", "hello"], b"");
+    assert!(ok && out.contains(", 500 ms a try, 3 tries"), "{out}");
+    let (ok, out) = run(&s.port, &["put", d.join("cli/f.bin").to_str().unwrap()], b"");
+    assert!(ok && out.contains("200000 bytes") && !out.contains("sent again"), "{out}");
+    let (ok, out) = run(&s.port, &["get", "f.bin", d.join("cli/back.bin").to_str().unwrap()], b"");
+    assert!(ok && out.contains("got f.bin"), "{out}");
+    assert_eq!(std::fs::read(d.join("cli/back.bin")).unwrap(), data);
+    drop(s);
+    // A slave that offers less: the least of both.
+    let s = serve_options(&["--payload", "2048"], "pty", &d.join("srv"), &d.join("srv.log"), &[]);
+    let (ok, out) = run(&s.port, &["hello"], b"");
+    assert!(ok && out.contains(", payload up to 2048 bytes, "), "{out}");
+    let (ok, out) = run(&s.port, &["get", "f.bin", d.join("cli/back2.bin").to_str().unwrap()], b"");
+    assert!(ok && std::fs::read(d.join("cli/back2.bin")).unwrap() == data, "{out}");
     drop(s);
     std::fs::remove_dir_all(&d).ok();
 }

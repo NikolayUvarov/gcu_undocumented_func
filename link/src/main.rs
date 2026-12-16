@@ -754,18 +754,27 @@ impl core::fmt::Display for Hex<'_> {
 
 static mut STORE: Store = Store { put: None, get: None, buffer: [0; CHUNK], start: 0, len: 0, known: [UNKNOWN; KNOWN], firmware: false, put_firmware: false, get_firmware: false };
 
-/// The service with each hello and refusal logged.
+/// The slave and its port, in a static: its buffers hold frames of 8 KiB (800-LNK-0061), more than the stack should.
+/// All zeros, so it costs no bytes in link's file; its endpoint is set in `main`.
+static mut SLAVE: Slave<Port> = Slave::new(Port { endpoint: Endpoint(0), pending: [0; 4096], at: 0, len: 0 });
+
+/// The service with each hello, negotiation and refusal logged.
 struct Logged(FileService<&'static mut Store>);
 impl Service for Logged {
     fn handle(&mut self, ch: u8, k: u8, p: &[u8], reply: &mut [u8]) -> Result<usize, u8> {
         if (ch, k) == (channel::CONTROL, kind::HELLO) {
             let name = p.get(4..).and_then(|n| core::str::from_utf8(n).ok()).unwrap_or("?");
-            mind::println!("[LINK] HELLO FROM \"{}\"", name);
+            mind::println!("[LINK] HELLO FROM \"{}\", PROTOCOL {}", name, p.first().copied().unwrap_or(0));
         }
         let r = self.0.handle(ch, k, p, reply);
         if let Err(c) = r { mind::println!("[LINK] REFUSED CHANNEL {} KIND {}: CODE {}", ch, k, c); }
+        if r.is_ok() && (ch, k) == (channel::CONTROL, kind::NEGOTIATE) {
+            let a = self.0.agreed;
+            mind::println!("[LINK] AGREED: PROTOCOL {}, FRAMES UP TO {} BYTES, {}PREAMBLE, WINDOW {}", a.version, a.max_payload, if a.preamble { "" } else { "NO " }, a.window);
+        }
         r
     }
+    fn preamble(&self) -> bool { self.0.preamble() }
 }
 
 /// The link's mark on the screen (800-LNK-0020): grey with no master heard for PEER_MS, red while one is and init's grants
@@ -848,7 +857,8 @@ fn main(_info: &'static BootInfo) {
     service.0.set_name("MIND Core link");
     // Files in memory: the hello says so after the name, for mindlink and effector485 to show (205-LNK-0058).
     if conf::volatile(files()) { service.0.set_note(NOTE_VOLATILE); }
-    let mut slave = Slave::new(Port { endpoint, pending: [0; 4096], at: 0, len: 0 });
+    let slave: &'static mut Slave<Port> = unsafe { &mut *core::ptr::addr_of_mut!(SLAVE) };
+    slave.line.endpoint = endpoint;
     slave.address = address();
     if slave.address != 0 { mind::println!("[LINK] ADDRESS {} ON A SHARED LINE: ONLY FRAMES TO IT ARE ANSWERED", slave.address); }
     let mut dropped = 0;

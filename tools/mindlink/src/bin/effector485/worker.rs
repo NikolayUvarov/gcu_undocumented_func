@@ -8,7 +8,8 @@ use crate::json::{s, Value};
 use crate::ops::{now, State, RUN_TIMEOUT};
 use linkproto::app::{hello_note, Client, EXIT_UNKNOWN, RUN_FAULTED, RUN_RUNNING, RUN_STOPPED};
 use linkproto::endpoint::code;
-use linkproto::frame::{MAX_PAYLOAD, MAX_WIRE};
+use linkproto::endpoint::{v1_first_try_ms, DEFAULT_TRIES};
+use linkproto::frame::MAX_PAYLOAD;
 use linkproto::Error;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -21,8 +22,9 @@ pub type Shared = Arc<Mutex<State>>;
 /// The state, even when a thread panicked holding it: one failed request must not stop the daemon (800-LNK-0022).
 pub fn lock(state: &Shared) -> std::sync::MutexGuard<'_, State> { state.lock().unwrap_or_else(|e| e.into_inner()) }
 
+/// The line's rate, and the waits, tries and largest payload given by hand (`None`: from the rate and what the hello agreed).
 #[derive(Clone, Copy)]
-pub struct Options { pub baud: u32, pub timeout: Option<u32>, pub tries: u32, pub payload: usize }
+pub struct Options { pub baud: u32, pub timeout: Option<u32>, pub tries: Option<u32>, pub payload: usize }
 
 pub fn explain(e: Error) -> String {
     match e {
@@ -92,15 +94,23 @@ fn why(c: &mut Client<BusLine>, bus: &Bus, e: Error) -> String {
     explain(e)
 }
 
-/// A client for the machine at `address`, its wait for an answer from the line's rate.
+/// A client for the machine at `address`: until its hello, protocol 1's wait at the line's rate; after it, the wait for
+/// the frames agreed (800-LNK-0061), unless given by hand.
 fn client(bus: &Arc<Bus>, address: u8, o: &Options) -> Client<BusLine> {
-    let wait = o.timeout.unwrap_or(if bus.serial() { 200 + (4 * MAX_WIRE as u64 * 10 * 1000 / o.baud as u64) as u32 } else { 2000 });
     let mut c = Client::new(bus.line());
-    c.master.timeout_ms = wait;
-    c.master.tries = o.tries;
+    c.master.timeout_ms = o.timeout.unwrap_or(if bus.serial() { v1_first_try_ms(o.baud) } else { 2000 });
+    c.master.tries = o.tries.unwrap_or(DEFAULT_TRIES);
+    (c.rate, c.auto_tries) = ((bus.serial() && o.timeout.is_none()).then_some(o.baud), o.tries.is_none());
     c.master.address = address;
     c.max_payload = o.payload;
     c
+}
+
+/// What the hello and its negotiation agreed, as the log and the endpoints show it: an end of protocol 1 as before.
+fn agreed(c: &Client<BusLine>) -> String {
+    let a = c.agreed;
+    if a.version < linkproto::app::PROTOCOL { return format!("protocol {}", a.version); }
+    format!("protocol {}, payload up to {}{}", a.version, a.max_payload, if a.preamble { ", preamble" } else { "" })
 }
 
 /// A hello to the machine, one try: its name and protocol, or why it did not answer.
@@ -109,8 +119,9 @@ fn connect(c: &mut Client<BusLine>, bus: &Bus) -> Result<String, String> {
     let mut theirs = [0u8; 64];
     let r = c.hello("effector485", &mut theirs);
     c.master.tries = all;
+    c.pace();
     match r {
-        Ok((hello, n)) => Ok(said(&theirs[..n], &format!("protocol {}", hello.version))),
+        Ok((_, n)) => Ok(said(&theirs[..n], &agreed(c))),
         Err(e) => Err(why(c, bus, e)),
     }
 }
@@ -362,7 +373,12 @@ fn execute(c: &mut Client<BusLine>, state: &Shared, id: &str, kind: &str, p: &Va
     let note = |text: String| with(state, id, |op| op.print(text.as_bytes()));
     let set = |key: &str, v: Value| with(state, id, |op| op.result.set(key, v));
     match kind {
-        "hello" => { let mut theirs = [0u8; 64]; let (h, n) = c.hello("effector485", &mut theirs)?; note(said(&theirs[..n], &format!("protocol {}, payload up to {}", h.version, h.max_payload)) + "\n"); }
+        "hello" => {
+            let mut theirs = [0u8; 64];
+            let (_, n) = c.hello("effector485", &mut theirs)?;
+            let payload = if c.agreed.version < linkproto::app::PROTOCOL { format!(", payload up to {}", c.agreed.max_payload) } else { String::new() };
+            note(said(&theirs[..n], &format!("{}{payload}, {} ms a try, {} tries", agreed(c), c.master.timeout_ms, c.master.tries)) + "\n");
+        }
         "put" | "install" => {
             let file = file.unwrap();
             let base = file.file_name().and_then(|n| n.to_str()).unwrap_or("file").to_string();

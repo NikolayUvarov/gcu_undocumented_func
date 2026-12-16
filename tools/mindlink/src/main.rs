@@ -9,9 +9,8 @@ mod port;
 #[path = "port_windows.rs"]
 mod port;
 
-use linkproto::app::{hello_note, Client, FileService};
-use linkproto::endpoint::code;
-use linkproto::frame::MAX_WIRE;
+use linkproto::app::{hello_note, Client, FileService, PROTOCOL};
+use linkproto::endpoint::{code, v1_first_try_ms, DEFAULT_TRIES};
 use linkproto::{Error, Line, Slave};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -60,14 +59,19 @@ commands: hello                       the other end's name and version, and its 
                                       --note gives <text> after this end's name in its hello (a <dir> in memory)
 names:    a path below the other end's directory, its parts joined by / (a/b/c.txt); no part . or ..
 options:  (before the command) --baud <rate>  serial rate (default 115200)
-          --timeout <ms>              how long one try waits for an answer (default from the rate)
-          --tries <n>                 tries for each request (default 8)
+          --timeout <ms>              how long the first try waits for an answer, each next twice as long up to 4 s
+                                      (default from the rate: two exchanges of the largest frame agreed and a margin,
+                                      61 ms at 921600 for 1 KiB frames; with an end of protocol 1, 200 ms and four 1 KiB
+                                      frames' time)
+          --tries <n>                 tries for each request (default: as many as ride out 20 s of silence, at least 8)
           --turnaround <us>           serve: pause before each answer, for RS-485 converters (default 500)
           --address <n>               on a line shared by several machines (RS-485, 800-LNK-0026): the other end's
                                       address, 1 to 247, from `address=<n>` in its link.conf; serve: this end's own.
                                       Without it, a line with one machine, as before
-          --payload <bytes>           the largest frame's payload, 64 to 1024 (default 1024): smaller for a noisy line,
-                                      or for QEMU's emulated converter, whose buffer holds 384 bytes";
+          --payload <bytes>           the largest frame's payload, 64 to 8192 (default 8192; an end of protocol 1 takes
+                                      1024 at most): smaller for a noisy line, or for QEMU's emulated converter, whose
+                                      buffer holds 384 bytes; serve: the largest this end offers. A put or get halves its
+                                      frames while they must be sent again, and grows them back on a clean line";
 
 pub fn hex(bytes: &[u8]) -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() }
 
@@ -110,11 +114,11 @@ fn rate(bytes: u64, t: Duration) -> String {
     format!("{:.1} s, {:.1} KB/s", s, bytes as f64 / s / 1000.0)
 }
 
-struct Options { baud: u32, timeout: Option<u32>, tries: u32, turnaround_us: u64, payload: usize, address: u8 }
+struct Options { baud: u32, timeout: Option<u32>, tries: Option<u32>, turnaround_us: u64, payload: usize, address: u8 }
 
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let mut o = Options { baud: 115200, timeout: None, tries: 8, turnaround_us: 500, payload: linkproto::frame::MAX_PAYLOAD, address: 0 };
+    let mut o = Options { baud: 115200, timeout: None, tries: None, turnaround_us: 500, payload: linkproto::frame::MAX_PAYLOAD, address: 0 };
     let num = |args: &mut Vec<String>, i: usize| -> u64 {
         let v = args.get(i + 1).and_then(|v| v.parse().ok()).unwrap_or_else(|| die(format!("{} takes a number", args[i])));
         args.drain(i..i + 2);
@@ -126,7 +130,7 @@ fn main() {
         match args[i].as_str() {
             "--baud" => o.baud = num(&mut args, i) as u32,
             "--timeout" => o.timeout = Some(num(&mut args, i) as u32),
-            "--tries" => o.tries = num(&mut args, i).max(1) as u32,
+            "--tries" => o.tries = Some(num(&mut args, i).max(1) as u32),
             "--turnaround" => o.turnaround_us = num(&mut args, i),
             "--payload" => o.payload = num(&mut args, i) as usize,
             "--address" => {
@@ -146,14 +150,14 @@ fn main() {
     if cmd == "board" { return board(port, &args.join(" ")); }
     if cmd == "sniff" { return sniff(port, args.first().map(|s| s.parse().unwrap_or_else(|_| die("sniff takes seconds"))).unwrap_or(10)); }
 
-    // One try waits for a request and an answer of the largest size at the line's rate, and a margin.
+    // Until the hello, protocol 1's wait at the line's rate; after it, the wait for the frames agreed (800-LNK-0061).
     let serial = !spec.contains(':');
-    let wait = o.timeout.unwrap_or(if serial { 200 + (4 * MAX_WIRE as u64 * 10 * 1000 / o.baud as u64) as u32 } else { 2000 });
     port.turnaround = Duration::ZERO;
     let latency = if serial { port.latency_ms() } else { None };
     let mut c = Client::new(port);
-    c.master.timeout_ms = wait;
-    c.master.tries = o.tries;
+    c.master.timeout_ms = o.timeout.unwrap_or(if serial { v1_first_try_ms(o.baud) } else { 2000 });
+    c.master.tries = o.tries.unwrap_or(DEFAULT_TRIES);
+    (c.rate, c.auto_tries) = ((serial && o.timeout.is_none()).then_some(o.baud), o.tries.is_none());
     c.master.address = o.address;
     c.max_payload = o.payload;
     let mut theirs = [0u8; 64];
@@ -164,8 +168,10 @@ fn main() {
     if let Some(note) = note.filter(|_| matches!(cmd.as_str(), "put" | "ls")) { eprintln!("note: {spec}: {note}"); }
     let result = match (cmd.as_str(), args.iter().map(String::as_str).collect::<Vec<_>>().as_slice()) {
         ("hello", []) => {
-            println!("{spec}: \"{name}\", protocol {}, payload up to {} bytes, {} ms a try, {} tries",
-                     hello.version, hello.max_payload, wait, o.tries);
+            let a = c.agreed;
+            println!("{spec}: \"{name}\", protocol {}, payload up to {} bytes{}, {} ms a try, {} tries", a.version, a.max_payload,
+                     if a.preamble { ", a preamble byte before each frame" } else { "" }, c.master.timeout_ms, c.master.tries);
+            if hello.version < PROTOCOL { println!("note: the other end does not negotiate (protocol 1): 1 KiB frames, protocol 1's waits"); }
             if let Some(note) = note { println!("note: {note}"); }
             if let Some(l) = latency.filter(|&l| l > 2) {
                 println!("note: the FTDI latency timer is {l} ms, which slows every answer; as root: echo 1 > /sys/bus/usb-serial/devices/<tty>/latency_timer");
@@ -519,6 +525,7 @@ fn serve(mut port: port::Port, args: &[String], o: &Options) {
     port.turnaround = Duration::from_micros(o.turnaround_us);
     let name = port.name.clone();
     let mut service = FileService::new(files);
+    service.max_payload = o.payload;
     let host = std::env::var("COMPUTERNAME").or_else(|_| fs::read_to_string("/proc/sys/kernel/hostname")).unwrap_or_default();
     service.set_name(&format!("mindlink serve on {}", host.trim()));
     if let Some(note) = note { if !service.set_note(&note) { die("--note: too long to go with this end's name in a hello"); } }
