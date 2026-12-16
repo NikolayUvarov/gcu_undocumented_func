@@ -16,6 +16,8 @@ use wm::desk;
 mod phone_keys;
 #[path = "../../tools/jr510_uboot/phone_status.rs"]
 mod phone_status;
+#[path = "../../tools/panel_grid.rs"]
+mod panel_grid;
 
 use alloc::format;
 use alloc::string::String;
@@ -934,6 +936,49 @@ fn show_desk(l: &mut Lent, damage: &mut Damage, now: usize) -> Shown {
     Shown::Done
 }
 
+// Full-screen diagnostic on the current surface only. Return to the normal loop on a turn or lost lease.
+fn check_panel(screen: &Screen, lent: &mut Option<Lent>, damage: &mut Damage,
+               held: &mut wm::bands::Held<(Input, Option<(usize, usize)>)>, pressed: bool) {
+    let mut probe = panel_grid::Probe::new(mind::time::uptime_ms(), pressed);
+    let (w, h) = (screen.width, screen.height);
+    let (mut shown, mut poll) = (None, 0);
+    while let Some(page) = probe.page(mind::time::uptime_ms()) {
+        let now = mind::time::uptime_ms();
+        if now >= poll {
+            poll = now + 500;
+            if holds(SLOT_DISPLAY) && mind::idl::wire::with_timeout(50, || display::panel_lit(DISPLAY)).ok() == Some(false) { break; }
+            if let Some(l) = lent.as_ref() {
+                if desk_now().is_some_and(|d| d.generation != l.generation) { break; }
+            }
+        }
+        if shown != Some(page) {
+            panel_grid::draw(page, w, h, |x,y,c| screen.pixel(x,y,c), |x,y,s| {
+                screen.text16(x, y, s, panel_grid::WHITE, Some(0x081522));
+            });
+            damage.all();
+            shown = Some(page);
+            mind::println!("[WM] PANEL GRID {}X{} PAGE {}", w, h, page + 1);
+        }
+        if let Some(l) = lent.as_mut() {
+            if !matches!(show_desk(l, damage, now), Shown::Done) { break; }
+        }
+        let input = held.pop().map(|i| i.0).or_else(mind::input::read_input);
+        let stay = match input {
+            Some(Input::Pointer(p)) => probe.touch(now, p.buttons != 0),
+            Some(Input::Key(k)) if k.pressed => match k.key {
+                KEY_ESC | KEY_MENU => false,
+                KEY_ENTER | KEY_RIGHT => probe.next(now),
+                _ if k.ch == Some(' ') => probe.next(now),
+                _ => true,
+            }
+            Some(_) => true,
+            None => { mind::time::sleep(40); true }
+        };
+        if !stay { break; }
+    }
+    mind::println!("[WM] PANEL GRID END");
+}
+
 // The desk now, as the compositor lays it out; None without its client or its answer.
 fn desk_now() -> Option<display::Desk> {
     if !holds(SLOT_DISPLAY) { return None; }
@@ -1021,7 +1066,7 @@ fn show_clock(settings: &mut wm::settings::Settings) {
     settings.zone = mind::rtc::zone().minutes();
 }
 fn main(info: &'static BootInfo) {
-    mind::about!("wm — window manager: programs in windows side by side (text and pixel windows), moved, resized and snapped.\nUsage: wm [program ...]   (wm fm fm clock dzen-clock; with arguments: wm fm data, edit ram:a.txt)\n       wm reef [seconds] [key=value ...]   the aquarium for that long (60 s) with data/wm.conf's keys and these over them, unsaved;\n       its frames a second, the fish and the points drawn every 10 s and in sum, then wm leaves (wm reef 120 aquarium-detail=low)\nAlt+Tab next window, Alt+arrows halves, Alt+1..4 quarters, Alt+Enter maximize, Alt+F full screen, Alt+L the windows,\nAlt+M move/resize, Alt+W close, Alt+R run, Alt+H keys, Alt+Q leave (the programs keep running), Alt+X close all.\nThe mouse drags titles and corners.");
+    mind::about!("wm — window manager: programs in windows side by side (text and pixel windows), moved, resized and snapped.\nUsage: wm [program ...]   (wm fm fm clock dzen-clock; with arguments: wm fm data, edit ram:a.txt)\n       wm panelgrid   full-screen panel check (also panelgrid in Run); tap for next, Esc to exit\n       wm reef [seconds] [key=value ...]   the aquarium for that long (60 s) with data/wm.conf's keys and these over them, unsaved;\n       its frames a second, the fish and the points drawn every 10 s and in sum, then wm leaves (wm reef 120 aquarium-detail=low)\nAlt+Tab next window, Alt+arrows halves, Alt+1..4 quarters, Alt+Enter maximize, Alt+F full screen, Alt+L the windows,\nAlt+M move/resize, Alt+W close, Alt+R run, Alt+H keys, Alt+Q leave (the programs keep running), Alt+X close all.\nThe mouse drags titles and corners.");
     if !holds(SLOT_WINDOW) { mind::println!("[WM] NO WINDOW BROKER CLIENT: START WM FROM THE SHELL"); return; }
     // `wm reef SECONDS [key=value ...]`: a repeatable run of the aquarium, then wm leaves (000-APP-0180).
     let run = match wm::reefrun::asked(mind::process::args_str()) {
@@ -1146,6 +1191,10 @@ fn main(info: &'static BootInfo) {
     mind::println!("[WM] READY {}X{} WINDOWS {}", term.cols(), term.rows(), manager.lives.len());
     // `wm fm, fm data, clock` or `wm fm fm clock`: the programs to start.
     let args = if run.is_some() { "" } else { mind::process::args_str().trim() };
+    // A dedicated POCO bench release may show the grids once on trial. Normal boots keep the desktop.
+    let on_trial = phone && info.boot_slot.trial != 0 && option_env!("MIND_POCO_PANEL_GRID") == Some("1");
+    let mut calibrate = args == "panelgrid" || (args.is_empty() && run.is_none() && on_trial);
+    let args = if args == "panelgrid" { "" } else { args };
     let commands: Vec<&str> = if args.contains(',') { args.split(',').map(str::trim).filter(|c| !c.is_empty()).collect() } else { args.split_whitespace().collect() };
     for command in commands {
         let result = launch(command, None);
@@ -1254,6 +1303,23 @@ fn main(info: &'static BootInfo) {
                     mind::println!("[WM] SCALE {}%{}: CELLS OF {}X{} PIXELS, {}X{} OF THEM", scale, if backdrop.config.scale.is_none() { " (AUTO)" } else { "" }, cell.0, cell.1, term.cols(), term.rows());
                 }
                 relayout = true;
+            }
+        }
+        if core::mem::take(&mut calibrate) {
+            if seen.as_ref().is_some_and(|d| d.screens.len() != 1) {
+                manager.wm.notice = Some("Panel grid needs one screen".into());
+                relayout = true;
+            } else {
+                manager.wm.hide_keyboard();
+                check_panel(&screen, &mut lent, &mut damage, &mut held, buttons != 0);
+                // The next layout must repaint every cell, the pointer and the aquarium, including the gutters.
+                buttons = 0;
+                (shown_pointer, shown_background) = (None, Vec::new());
+                screen.clear(0);
+                term.invalidate();
+                rebuild = true;
+                last_pattern = mind::time::uptime_ms();
+                continue;
             }
         }
         let use_keyboard = cfg!(feature = "touch-test") && !manager.wm.touch
@@ -1372,6 +1438,10 @@ fn main(info: &'static BootInfo) {
                 Action::Typed(_) => {}
                 Action::Redraw => {}
                 Action::Close(id) => manager.close(id),
+                Action::Run(command) if command == "panelgrid" => {
+                    calibrate = true;
+                    break;
+                }
                 Action::Run(command) if command == menu::SHELL && holds(SLOT_SHELL) => {
                     // The shell opens another window of its own each time (211-APP-0044, shell.wit 1.8, 000-APP-0097);
                     // it may be busy with a command for a while.
