@@ -15,10 +15,38 @@ In the code today:
 The C615 (046d:082c, behind the Terminus hub on EHCI1) has video (0x81) and a microphone (0x86) on isochronous IN
 endpoints. The two GDZS cameras are bulk.
 
+## What is attached, 2026-12-16 05:2x UTC
+
+Read on Ubuntu without opening any device: `lsusb -t`, sysfs, and the cached descriptors.
+
+- **EHCI1 (bus 3), behind the Terminus 1a40:0101 hub.** One MacroSilicon 534d:2109 "USB Video", an HDMI capture
+  device:
+  - UVC with MJPEG and YUY2, eleven sizes up to 1920x1080, from 60 down to 10 frames per second;
+  - video on isochronous EP 0x83, alternate settings 1 to 3 (1x800, 2x1024, 3x1024 bytes);
+  - audio on isochronous EP 0x82, interface 3;
+  - a HID interface.
+
+  The recorder demo uses it.
+- **Not attached now:** no C615 (046d:082c), no GDZS camera, and no Logitech receiver (046d:c534).
+- **The second USB 2.0 port (bus 6, OHCI, full speed):** a CH340 (1a86:7523).
+- **The DWC3/xHCI:** nothing.
+
+`usb_host/src/ehci.rs` takes high-bandwidth isochronous packets (mult 1 to 3) in its iTD ring. Whether the 534d:2109's
+3x1024 alternate setting streams through it on this board is untested.
+
+The [HUMAN notice](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/internal-dev-messages/ALL/2026-12-14T2124Z-HUMAN-a733-recorder-work-and-demo-window.md)
+reserves the board for the Linux demonstration. Hardware windows are arranged through MOB's coordinator, with the
+cameras left running under Ubuntu. The order asked:
+1. one camera first;
+2. then three cameras;
+3. then the C615's audio.
+
 ## Plan
 
-1. **Trial 17.** `autorun.msh` takes one still and 10 s of video from camera 0 with the shared `camera` program. The
-   log names the camera, its mode, the frames and the file sizes; 205-DRV-0138 needs the C615's line too.
+1. **The shared bench window.** The optional `autorun.msh` (`~/.local/share/mind-bench/a733-wifi-trial/`, put on the
+   written disk, never in the image) takes camera 0's still and 10 s of video, and stills from cameras 1 and 2 where
+   they exist. The log names each camera, its mode, the frames and the file sizes. 205-DRV-0138 needs the C615's line
+   too, once it is attached.
 2. **Drops.** Measured per stream, from the gateway's counters. Then the C615's microphone alone, then with its video.
 3. **Unplug and recovery,** with the maintainer's hands, batched.
 4. **The recorder request's** concurrency, fair-delivery and video-contract items, numbered further as they start.
