@@ -12,6 +12,37 @@ obtains native Ethernet DHCP without a manual driver replacement; see
 205-DRV-0140 for exact hashes and traffic results. USB serial works on xHCI;
 EHCI serial, a normal network Effector session and native NVMe remain open.
 
+## Connectivity and media, 2026-12-16 (Claude session)
+
+The state of each device. Host results are not board results (MC-12.1). The board has had no microSD since 12-14:
+it boots SPI U-Boot, then NVMe p1's `boot.scr`. A MIND trial is armed by writing `MIND` into `UOVNEXT.BIN`. Ubuntu
+on NVMe p2 is the default and runs the maintainer's recorder demo.
+
+| Device | State | Evidence | Blocked by |
+| --- | --- | --- | --- |
+| Wi-Fi, AIC8800D80 on SDC1 ([205-DRV-0141](../../issues/205-DRV-0141-the-a733s-aic8800-wi-fi.md)) | driver written for identification, firmware load, radio start and a passive scan; init candidate for KRN | host tests (7 + 31 + 5); aarch64 build; Linux register reference | a board trial; KRN's number for init's part; AXP8191 rails read natively; NET's choice for the WPA2 handshake (join only) |
+| Bluetooth, the same chip on UART1 | not started in MIND. Linux: UART1 (PG6..PG9, function 2), 1500000 baud, flow control; patches loaded with the Wi-Fi firmware | Linux log | the Wi-Fi load on the board; a KRN task for UART1 as the second channel (asked 2026-12-16, after 100004-KRN-0378) |
+| Native display ([205-DRV-0142](../../issues/205-DRV-0142-the-a733s-native-display.md)) | firmware's 3440x1440 boot mode kept; no native mode setting or hotplug | maintainer, 2026-12-12 | a native DE/TCON/HDMI driver; the maintainer's eyes for replug and mode choice |
+| Audio, ES8389 at I2C7 0x10 with I2S4 | not started in MIND | Linux ALSA listing | an I2C7 client and I2S4/DMA grants (KRN); the codec driver; the maintainer's ears |
+| USB cameras (UVC) | `usb_host` has one EHCI isochronous stream (iTDs) and `video_gw` serves UVC; not run on this board | x86/aarch64 QEMU suites only | a board trial (still and 10 s recording); the recorder request's concurrency items |
+| EHCI leftovers ([205-DRV-0138](../../issues/205-DRV-0138-the-a733s-ehci-registers-and-split-transactions.md)) | hub, receiver and split transactions seen 2026-12-12; the camera line and a first key report not captured | log 12626 | a trial with the camera plugged in and one key press |
+
+**Linux register reference** (read-only `/dev/mem` and debugfs on the running Ubuntu, 2026-12-16). Linux's Wi-Fi was
+up at the time:
+- **SMHC1.** CCU+0xD10 = 0x83000000 (a PLL source after tuning); +0xD1C = 0x00010001.
+- **PG.** PIO+0x380 = 0x22222222: PG0..PG5 are SDC1 and PG6, PG7 UART1, all function 2. PIO+0x384 = 0x0FFFF022.
+  Drive at +0x3A0 = 0x00000001. Pull at +0x3B0 = 0x555: PG0..PG5 pulled up.
+- **R_PIO PM bank** (stride 0x30). Configuration at +0x30 = 0x00F0111E; data at +0x40 = 0x1A, so PM1 is high.
+- **SDC1** (0x04021000). GCTRL 0x20000010, NTSR 0x01710000.
+- **AXP8191** (S_TWI0, 0x36). 0x21 = 0xBE; 0x2E = 0x2F = 0x0D, which is BLDO5 and CLDO1 at 1.8 V.
+- **Bank G's IO voltage** is detected by the pin controller itself (`auto_power_source_switch` in the vendor driver),
+  so MIND writes no voltage-mode register for PG.
+
+**Timed return.** A trial packaged with `package_native.py --trial` boots slot A on trial with one try. init waits
+up to 600 s for the Effector server to accept the agent; otherwise init (or the kernel, at 120 s, if init never
+confirms) restarts the board, and the spent one-shot gives Ubuntu. Restage p3 before the next one-shot: the loader
+leaves the record with no tries. Never boot a seeded image (owner ID inside) in QEMU with networking.
+
 ## Hardware and local evidence, 2026-12-13
 
 [Trial 11](../../issues/205-MOB-0023-a733-boot-and-device-baseline.md#native-trial-11-on-the-orange-pi-4-pro-2026-12-13)
