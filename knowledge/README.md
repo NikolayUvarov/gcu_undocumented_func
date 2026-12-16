@@ -24,6 +24,7 @@ What the project has learned: verified findings about the code, the hardware and
 | [07-sha-256-and-random-number-instructions.md](07-sha-256-and-random-number-instructions.md) | SHA-256 and random-number instructions on x86-64 and AArch64: how MIND Core detects them, which QEMU 8.2.2 models offer them, speed natively and under TCG, what was not observed on boards |
 | [08-qemu-under-tcg-as-a-storage-bench.md](08-qemu-under-tcg-as-a-storage-bench.md) | What the store's figures from QEMU under TCG mean, and a negative result: a check that read an ended program's log failed under load (round r243d) |
 | [09-npu-vivante-nn-jobs.md](09-npu-vivante-nn-jobs.md) | Building NN jobs for the A733's VIP9000NANODI from Mesa's etnaviv encoder: the golden-bytes method, what differs on this core, the provenance of each fact, the negative results |
+| [10-gate-suites-beside-builds.md](10-gate-suites-beside-builds.md) | The gate's suites beside builds on one machine: `ata` polls IDE, a read over 2 ms costs a tick, and a build on the other lane pushed program loads past the shell's wait (r243d, r243e); 000-KRN-0397's builds-first order, as seen in r243f |
 
 A new topic file takes the next number and gets a row here in the same commit.
 
