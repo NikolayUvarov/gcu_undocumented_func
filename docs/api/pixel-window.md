@@ -1,6 +1,6 @@
 # A pixel window: the `pixwin` example
 
-**Issue:** [205-APP-0194](../../issues/205-APP-0194-a-pixel-window-for-the-recorder.md) · **Program:** [`pixwin/`](../../pixwin/src/main.rs) · **Interfaces:** `idl/window.wit` 1.0 (through `mind::windowed::Window`), `idl/video.wit` (the camera, when one is lent) · **Constitution:** MC-3.1, MC-11.5, MC-12.1, MC-12.3
+**Issue:** [205-APP-0194](../../issues/205-APP-0194-a-pixel-window-for-the-recorder.md) · **Program:** [`pixwin/`](../../pixwin/src/main.rs) · **Interfaces:** `idl/window.wit` 2.0 (through `mind::windowed::Window`), `idl/video.wit` (the camera, when one is lent) · **Constitution:** MC-3.1, MC-11.5, MC-12.1, MC-12.3
 
 `pixwin` is a short program to start a port from: a program that shows a picture in a window of `wm`, takes the sizes the window manager gives it, reads keys and the mouse, refreshes at a bounded rate, and lets its window close without stopping what feeds it. It was written for a video recorder that an external team ports to MIND Core. The recorder's own control interface is that team's, and this page names none of it.
 
@@ -33,7 +33,7 @@ The program keeps three things apart, and a port should too:
 2. **The view** (`View`) is a pixel window opened with `mind::windowed::Window::open` on the broker client in `SLOT_WINDOW`.
    - It is opened with room for the whole screen (`BootInfo`'s width and height), so the manager can give it any size up to that. If the broker has no memory for that, it is opened at the source's size.
    - A size the manager asks for (`Surface::wanted`) is taken with `Surface::set_size`, and the frame is fitted to it again: scaled whole, its aspect kept, in the middle.
-   - Keys and the pointer come as `common/abi.rs` event words from `Window::event`.
+   - Keys and the pointer come as `common/abi.rs` event words from `Window::event`. A pointer event's position (`pointer_absolute_fields`) is a pixel of the view's content, whatever `wm`'s scale: `wm` maps the pointer's pixel of its grid through its cell size and the content's place in the window (`window.wit` 2.0, [205-KRN-0394](../../issues/205-KRN-0394-a-pointers-pixel-in-a-pixel-window.md)). A text window's events name a cell instead.
    - `pixwin` gives the broker an endpoint of its own (`window.wit`'s `wake`), and the manager sends a short message on it when it queues input. A wait listens on it in slices of 50 ms, so a wake missed while the program was busy costs at most that much.
 3. **The pace** (`Pace` in `view.rs`) draws the view only after something changed (a new frame while not paused, the marker, a new size, a new view), and no sooner than 1/`-r` of a second after the last draw. A window the manager hides (no manager attached) is not drawn until it is shown again.
 
@@ -54,7 +54,7 @@ A program that opens its window with `mind::windowed::pixels` ends when the mana
 
 - `SOURCE …` once: the source, its size and rate, the refresh bound and `-o`;
 - `VIEW n OPENED: WINDOW id, WxH WITH ROOM FOR WxH; THE SOURCE AT FRAME f` and `VIEW n SIZE WxH`;
-- `KEY …: MARKER x,y` and `CLICK AT CELL x,y: MARKER x,y`;
+- `KEY …: MARKER x,y` and `CLICK AT PIXEL x,y: MARKER x,y`;
 - `PAUSED AT SOURCE FRAME f`, then `RESUMED AFTER t MS: r REFRESHES WHILE PAUSED, THE SOURCE FROM FRAME a TO b`;
 - `VIEW n CLOSED AFTER t MS: r REFRESHES, ITS SURFACE GIVEN BACK; THE SOURCE AT FRAME f`, then `GOING ON` (with `-o`) or `STOPPED`;
 - `ENDED AFTER …` with the source's frames, the views and the refreshes.
@@ -64,7 +64,7 @@ A program that opens its window with `mind::windowed::pixels` ends when the mana
 - **Host:** `tests/pixwin_host.rs` covers the options and their bounds, the synthetic frames and their numbers, the fitting and drawing (at its own size a frame is copied), the marker, and the pace: at most 5 refreshes in a second of changes every millisecond at `-r 5`, and none in ten idle seconds.
 - **QEMU:** `wm_suite` in `tests/qemu_smoke.py` runs `pixwin -s -r 5 -o 12` in a window of `wm`, on a 1280 × 800 screen with no camera. It checks that:
   - the window is resized to the left half (624 × 736) and back to 320 × 240 (Alt+0), and the bars fill it each time;
-  - the arrows and a click reach it, and the marker is white at the click's cell on the screen;
+  - the arrows and a click reach it. A click at 100 % and one at 150 % (cells of 12 × 24) each name the content's pixel under the pointer: it lies in the content's cell under the pointer's cell, and with the pointer moved off, the screen shows the marker's white at the click's pixel;
   - the picture moves, and paused for 3 s the window's pixels stay the same, with 0 refreshes while the source ran on;
   - at most 5 refreshes a second over the view's life;
   - closed, `stat`'s `MAPPED` for the program falls by the surface (at least 1280 × 800 × 4 bytes) while the source goes on;
@@ -75,6 +75,5 @@ These are QEMU and host results, on the configurations those runs name (MC-12.1)
 
 ## What it does not do yet
 
-- **A click's position is a cell of `wm`'s grid, not a pixel.** `wm` queues a pointer's position in any window, text or pixels, as the cell of its grid under it (`mind::window::pointer_at`). `pixwin` puts the marker at that cell's middle for cells of 8 × 16 pixels, which is `wm`'s cell at a scale of 100 %. At another scale the marker is off by that ratio. A pixel position for pixel windows (or the cell's size in the surface's header) is a change of the surface's layout, which is the kernel track's (`libmind`'s core), and is asked for in `issues/requests-KRN.md`.
 - **The camera path is not checked in QEMU.** The camera path is the same `video.wit` reading that `camera` does, and `camera` is checked against the gateway's synthetic source. Whether a second client can read the same camera without opening it again is [205-APP-0195](../../issues/205-APP-0195-the-native-recorders-integration-checks.md)'s question.
 - **No damage rectangles.** Every refresh redraws the whole view and says so (`Surface::changed(None)`). A port that moves only a small part of the picture can name the rectangle instead.

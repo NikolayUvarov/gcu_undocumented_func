@@ -7,16 +7,19 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use crate::abi::{pointer_absolute_fields, pointer_absolute_scroll};
 
 /// A pointer event of a window (issue u001): the window manager queues an absolute pointer event (`common/abi.rs`,
-/// issue 161) whose position is the cell of the window's content, with the wheel's steps and the horizontal ones
-/// (211-KRN-0150, 211-APP-0090).
+/// issue 161) whose position is the cell of a text window's content or the pixel of a pixel window's (layout 2,
+/// 205-KRN-0394), with the wheel's steps and the horizontal ones (211-KRN-0150, 211-APP-0090).
 pub fn pointer_at(buttons: u8, x: usize, y: usize, wheel: i32, across: i32) -> usize { pointer_absolute_scroll(buttons, x, y, wheel, across) }
 
-/// The cell a window pointer event names, if `word` is one.
+/// The cell (text) or pixel (pixels) a window pointer event names, if `word` is one.
 pub fn pointer_position(word: usize) -> Option<(usize, usize)> { pointer_absolute_fields(word).map(|(_, x, y, _)| (x, y)) }
 
 /// The badge of the broker's manager client (the shell lends it for `REQUEST_WINDOW_MANAGER`).
 pub const BADGE_MANAGER: u16 = 1;
 pub const MAGIC: u32 = 0x4E49_574D; // "MWIN"
+/// The header's layout (window.wit 2.0, 205-KRN-0394): a pixel window's pointer events name a pixel of its content.
+/// Layout 1 (window.wit 1.0, no field: 0) named a cell in both kinds; a surface of another layout is refused.
+pub const LAYOUT: u32 = 2;
 pub const HEADER: usize = 4096;
 pub const TITLE: usize = 64;
 pub const EVENTS: usize = 64;
@@ -44,6 +47,7 @@ const O_SIZE: usize = 8; // width u16, height u16 (cells or pixels)
 const O_WANTED: usize = 12; // width u16, height u16 the manager asks for (0: no request)
 const O_CHANGES: usize = 16; // u32, bumped by the program after drawing
 const O_DAMAGE: usize = 20; // x, y, width, height u16: what the last changes touched (all 0: everything)
+const O_LAYOUT: usize = 28; // u32, LAYOUT, written by the broker
 const O_TITLE: usize = 32;
 const O_CURSOR: usize = 96; // x + 1 u16, y + 1 u16 of a text cursor (0: none), written by the program (issue 088)
 const O_STATE: usize = 128;
@@ -78,6 +82,7 @@ impl Surface {
         self.u32(O_KIND).store(kind as u32, Ordering::Relaxed);
         self.set_pair(O_SIZE, width, height);
         self.set_title(title);
+        self.u32(O_LAYOUT).store(LAYOUT, Ordering::Relaxed);
         self.u32(O_MAGIC).store(MAGIC, Ordering::Release);
     }
     pub fn set_title(&self, title: &str) {
@@ -131,9 +136,14 @@ impl Surface {
 
     // Manager and broker side.
 
-    /// The header's kind and size, if the program wrote a valid one that fits the surface's memory.
-    pub fn check(&self) -> Option<(Kind, usize, usize)> {
+    /// The header's layout, 1 for one without the field; None without a header.
+    pub fn layout(&self) -> Option<u32> {
         if self.len < HEADER || self.u32(O_MAGIC).load(Ordering::Acquire) != MAGIC { return None; }
+        Some(self.u32(O_LAYOUT).load(Ordering::Acquire).max(1))
+    }
+    /// The header's kind and size, if the program wrote a valid one of `LAYOUT` that fits the surface's memory.
+    pub fn check(&self) -> Option<(Kind, usize, usize)> {
+        if self.layout() != Some(LAYOUT) { return None; }
         let kind = self.kind()?;
         let (width, height) = self.pair(O_SIZE);
         (width > 0 && height > 0 && bytes(kind, width, height) <= self.len).then_some((kind, width, height))

@@ -181,7 +181,7 @@ fn input(view: &mut View, marker: &mut Marker, paused: &mut bool) -> Asked {
             let Some((buttons, x, y, _)) = pointer_absolute_fields(word) else { continue };
             let pressed = buttons & POINTER_LEFT != 0 && view.buttons & POINTER_LEFT == 0;
             view.buttons = buttons;
-            if pressed && marker.at_cell((x, y), view.size) { mind::println!("[PIXWIN] CLICK AT CELL {},{}: MARKER {},{}", x, y, marker.x, marker.y); asked = Asked::Changed; }
+            if pressed && marker.at_pixel((x, y), view.size) { mind::println!("[PIXWIN] CLICK AT PIXEL {},{}: MARKER {},{}", x, y, marker.x, marker.y); asked = Asked::Changed; }
             continue;
         }
         let Some(key) = Key::from_event(word) else { continue };

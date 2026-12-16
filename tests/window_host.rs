@@ -108,6 +108,21 @@ fn cursor_resize_and_pixels() {
 }
 
 #[test]
+fn a_surface_of_another_layout_is_refused() {
+    // 205-KRN-0394: the broker writes layout 2; one without the field (window.wit 1.0) reads as 1 and is refused.
+    let mut memory = region(bytes(Kind::Pixels, 32, 16));
+    let s = surface(&mut memory);
+    assert_eq!(s.layout(), None, "no header yet");
+    s.init(Kind::Pixels, 32, 16, "");
+    assert_eq!((s.layout(), s.check()), (Some(window::LAYOUT), Some((Kind::Pixels, 32, 16))));
+    for (written, read) in [(0u32, 1u32), (1, 1), (3, 3)] {
+        raw(&mut memory)[28..32].copy_from_slice(&written.to_le_bytes());
+        let s = surface(&mut memory);
+        assert_eq!((s.layout(), s.check(), s.pixel(0, 0)), (Some(read), None, None), "layout {written}");
+    }
+}
+
+#[test]
 fn pointer_events_of_a_window() {
     use abi::{event_key, pointer_absolute_fields, pointer_event, KEY_POINTER, POINTER_LEFT, POINTER_SCALE};
     let word = window::pointer_at(POINTER_LEFT, 77, 21, -1, 0);
@@ -115,6 +130,8 @@ fn pointer_events_of_a_window() {
     assert_eq!(window::pointer_position(word), Some((77, 21)));
     assert_eq!(pointer_absolute_fields(word), Some((POINTER_LEFT, 77, 21, -1)));
     assert_eq!(window::pointer_position(window::pointer_at(0, 300, 5000, 9, 0)), Some((300, POINTER_SCALE - 1)), "kept within the field");
+    let (w, h) = window::MAX_PIXELS;
+    assert_eq!(window::pointer_position(window::pointer_at(0, w - 1, h - 1, 0, 0)), Some((w - 1, h - 1)), "a pixel window's last pixel (205-KRN-0394)");
     assert_eq!(pointer_absolute_fields(window::pointer_at(0, 1, 2, 9, 0)), Some((0, 1, 2, 7)), "the wheel too");
     assert_eq!(abi::pointer_across(window::pointer_at(0, 1, 2, 0, -3)), -3, "the horizontal steps too (211-APP-0090)");
     // The kernel's mouse events carry motion, not a position.

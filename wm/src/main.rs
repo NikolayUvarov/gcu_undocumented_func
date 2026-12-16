@@ -28,7 +28,7 @@ use mind::ipc::{self, Endpoint, Message};
 use mind::keys::Key;
 use mind::mem::{Mapping, Pages};
 use mind::tui::{Rect, Terminal, DARK};
-use mind::window::{Kind, Surface, STATE_CLOSE, TITLE};
+use mind::window::{Kind, Surface, LAYOUT, STATE_CLOSE, TITLE};
 use wm::background::{self, Backdrop, Cells, Config, Info, Power, CLEAR};
 use wm::damage::{Damage, Px};
 use wm::desk::{Action, Content, Mode, Win, Wm, BACKGROUND};
@@ -332,6 +332,11 @@ impl Manager {
             // A window whose surface the broker cannot lend yet (its program is still setting it up) is tried again at
             // the next sync, whatever the generation says (211-APP-0044: the shell's window opened for a question).
             let Some(live) = adopt(info.id) else { self.generation = u64::MAX; continue };
+            // A surface of another layout is not shown (window.wit 2.0, 205-KRN-0394).
+            if let Some(layout) = live.surface.layout().filter(|&l| l != LAYOUT) {
+                mind::println!("[WM] WINDOW {} REFUSED: ITS SURFACE HAS LAYOUT {}, WM READS LAYOUT {} (WINDOW.WIT 2.0: A PIXEL WINDOW'S POINTER IN PIXELS)", info.id, layout, LAYOUT);
+                continue;
+            }
             let content = if info.kind == api::Kind::Pixels { Content::Pixels } else { Content::Text };
             let size = live.surface.check().map_or((info.width as usize, info.height as usize), |(_, w, h)| (w, h));
             let mut win = Win::new(info.id, info.owner, content, size, info.title.as_str());
@@ -807,14 +812,15 @@ fn present(lent: &mut Option<Lent>, damage: &mut Damage, rebuild: &mut bool, ref
 
 // Between a frame's parts (205-APP-0193): the input that came kept for the loop's next pass, and a move drawn at once,
 // its stages in the trace; a batch that moved nothing waits for the next pass's frame and is counted there.
-struct Between<'a> { held: &'a mut wm::bands::Held<Input>, stamps: &'a mut wm::latency::Stamps, latency: &'a mut wm::latency::Latency }
+struct Between<'a> { held: &'a mut wm::bands::Held<(Input, Option<(usize, usize)>)>, stamps: &'a mut wm::latency::Stamps, latency: &'a mut wm::latency::Latency }
 
 impl Between<'_> {
     #[allow(clippy::too_many_arguments)]
     fn poll(&mut self, screen: &Screen, shown: &mut Option<(usize, usize, (usize, usize))>, under: &mut Vec<u32>, (px, py): (&mut usize, &mut usize), origin: (usize, usize),
             visible: bool, colour: usize, damage: &mut Damage, lent: &mut Option<Lent>, rebuild: &mut bool, refused: &mut Option<u32>) {
         let polled = mind::time::monotonic_ns();
-        let n = self.held.take(mind::input::read_input) as u32;
+        // Each with the pointer's pixel as it was read, for a pixel window's click (205-KRN-0394).
+        let n = self.held.take(|| mind::input::read_input().map(|input| (input, mind::input::pointer_pixel()))) as u32;
         let read = mind::time::monotonic_ns();
         let waiting = self.stamps.waiting(polled);
         if self.held.room() { self.stamps.read(read); }
@@ -1147,7 +1153,7 @@ fn main(info: &'static BootInfo) {
     // Where an input's time goes, a minute at a time (205-APP-0193).
     let (mut latency, mut stamps) = (wm::latency::Latency::new(started), wm::latency::Stamps::default());
     // Input read between a frame's bands, for the next pass (205-APP-0193).
-    let mut held: wm::bands::Held<Input> = wm::bands::Held::default();
+    let mut held: wm::bands::Held<(Input, Option<(usize, usize)>)> = wm::bands::Held::default();
     let (mut free, mut total): (Option<u64>, Option<u64>) = (None, None); // the free memory the background shows
     // The frames as last read, and the traffic's line made from the two last samples (000-APP-0049); until when the
     // shell is not asked again after it did not answer in time (000-APP-0096).
@@ -1247,9 +1253,9 @@ fn main(info: &'static BootInfo) {
         let mut events = core::mem::take(&mut held.counted);
         let waited_held = held.since.take().map_or(0, |t| reading.saturating_sub(t));
         loop {
-            let input = match held.pop() {
-                Some(input) => input,
-                None => match mind::input::read_input() { Some(input) => { events = events.saturating_add(1); input } None => break },
+            let (input, pixel) = match held.pop() {
+                Some(kept) => kept,
+                None => match mind::input::read_input() { Some(input) => { events = events.saturating_add(1); (input, mind::input::pointer_pixel()) } None => break },
             };
             busy = true;
             let mut virtual_key = false;
@@ -1295,11 +1301,14 @@ fn main(info: &'static BootInfo) {
                     // Screens of different sizes leave parts of the desk on none: a move that ends there is put back on
                     // the nearest pixel of a screen (177-APP-0094, 177-KRN-0347).
                     let off = lent.as_ref().filter(|l| l.screens.len() > 1).zip(mind::input::pointer_pixel());
-                    if let Some((gx, gy)) = off.and_then(|(l, (gx, gy))| wm::screens::put_back(&placed_of(l, (x0, y0)), gx, gy)) {
+                    let put = off.and_then(|(l, (gx, gy))| wm::screens::put_back(&placed_of(l, (x0, y0)), gx, gy));
+                    if let Some((gx, gy)) = put {
                         mind::input::pointer_to(gx, gy);
                         (p.x, p.y) = mind::input::pointer_cell().unwrap_or((p.x, p.y));
                     }
-                    if let Some((gx, gy)) = mind::input::pointer_pixel() { (px, py) = (x0 + gx, y0 + gy); }
+                    // Where it was put back, or the pixel as this event left it: one kept between bands was read before
+                    // the newer ones (205-KRN-0394).
+                    if let Some((gx, gy)) = put.or(pixel) { (px, py) = (x0 + gx, y0 + gy); }
                     manager.wm.now = mind::time::uptime_ms(); // for a double click on a title (211-APP-0046)
                     manager.wm.pointer_scroll(p.x, p.y, p.buttons, p.wheel, p.across)
                 }
@@ -1544,8 +1553,13 @@ fn main(info: &'static BootInfo) {
                     }
                 }
                 Action::Pointer { id, x, y, buttons, wheel, across } => {
+                    // A pixel window gets the pixel of its content under the pointer, a text window the cell (205-KRN-0394).
+                    let pixels = manager.wm.desk.get(id).is_some_and(|w| w.content == Content::Pixels);
+                    let at = (px.saturating_sub(x0), py.saturating_sub(y0));
+                    let (x, y) = if pixels { wm::desk::content_pixel(at, cell, manager.wm.desk.content(id)) } else { (x, y) };
                     manager.pointer(id, mind::window::pointer_at(buttons, x, y, wheel, across));
-                    if log { mind::println!("[WM] POINTER {} AT {},{} BUTTONS={} WHEEL={} ACROSS={}", id, x, y, buttons, wheel, across); }
+                    let pixel = if pixels { format!(" PIXEL, THE POINTER AT {},{} OF THE GRID", at.0, at.1) } else { String::new() };
+                    if log { mind::println!("[WM] POINTER {} AT {},{}{} BUTTONS={} WHEEL={} ACROSS={}", id, x, y, pixel, buttons, wheel, across); }
                 }
             }
             if use_keyboard && keyboard.open && matches!(phone_keys::Target::of(&manager.wm), phone_keys::Target::Empty) {

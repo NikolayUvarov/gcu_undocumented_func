@@ -6,6 +6,9 @@
 //! for `REQUEST_WINDOW_MANAGER`) attaches, gets the windows, copies of their surfaces and wake endpoints, saves where
 //! it puts them, and either detaches (windows and programs stay, hidden) or closes all (every program is asked to end).
 //! A manager that ends is detached. A window ends with its program.
+//! 2.0 (205-KRN-0394): the manager queues a pointer's position in a window's surface as a cell of a text window's
+//! content and a pixel of a pixel window's; 1.0 gave a cell for both. A surface's header says its layout (2), and a
+//! manager refuses one of layout 1 by name.
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -15,8 +18,8 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:window";
-pub const VERSION: (u8, u8, u8) = (1, 0, 0);
-const MAJOR: usize = 1;
+pub const VERSION: (u8, u8, u8) = (2, 0, 0);
+const MAJOR: usize = 2;
 
 /// Why a request failed. `denied`: not the manager, or not the window's owner; `busy`: another manager is attached.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -32,7 +35,8 @@ impl Wire for Error {
     fn decode(r: &mut Reader) -> Option<Self> { Self::from_code(u8::decode(r)? as usize) }
 }
 
-/// What a window's content is.
+/// What a window's content is: cells, whose pointer events name a cell, or pixels, whose pointer events name a
+/// pixel of the content.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Kind { #[default] Text = 0, Pixels = 1 }
