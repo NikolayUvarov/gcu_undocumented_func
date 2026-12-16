@@ -1656,12 +1656,22 @@ impl Init {
             // page is lent whole (the select and the interrupt line are two of its 128 pins): MC-3.1's cost, the profile's.
             // data/firmware/novatek/ read-only in SLOT_FILE (`scopes_of`; SLOT_VFS is SLOT_DEV1, the GPIO page's), the input
             // privilege, as a tablet's; polled, no line.
+            "jr510_accel" => {
+                let i2c = self.nodes.jr510.i2c5.ok_or(Error::NotFound)?;
+                if !self.running(service_index("compositor")) { return Err(Error::NotFound); }
+                grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, i2c, 0)?, 0);
+                grants.add(SLOT_DISPLAY, self.badged(&mut minted, "compositor", mind::display::BADGE_ORIENTATION)?, CLIENT);
+                let _ = core::fmt::Write::write_fmt(&mut args, format_args!("snps,designware-i2c clock={} bus-hz=400000 poll-ms=100 allow180=on", jr510_nodes::I2C5_HZ));
+            }
             "nvt_ts" => {
                 let j = self.nodes.jr510;
                 let (Some(spi), Some(gpio), Some(hz)) = (j.ssi1, j.gpio, j.touch_hz) else { return Err(Error::NotFound) };
                 grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, spi, 0)?, 0);
                 grants.add(SLOT_DEV1, minted.mint(PLATFORM_MMIO, gpio, 0)?, 0);
                 grants.add(SLOT_PRIV, minted.privilege(CAP_KIND_INPUT)?, 0);
+                if j.i2c5.is_some() && self.running(service_index("compositor")) {
+                    grants.add(SLOT_DISPLAY, self.badged(&mut minted, "compositor", mind::display::BADGE_TOUCH)?, CLIENT);
+                }
                 let _ = core::fmt::Write::write_fmt(&mut args, format_args!("{} clock={}", jr510_nodes::PANEL, hz));
             }
             // The Zero 3's EMAC (100004-KRN-0305, for DRV's 100004-DRV-0120): its clocks, reset and pins and the syscon's

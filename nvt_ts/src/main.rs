@@ -25,6 +25,9 @@ use nvt::{Map, Nvt};
 use report::{Pointer, Report};
 use ssi::Ssi;
 
+#[path = "../../common/panel_turn.rs"]
+#[allow(dead_code)]
+mod panel_turn;
 const TAG: &str = "[NVT_TS]";
 const POLL_MS: usize = 10;
 /// Watchdog patterns in a row before the firmware is written again (NVT_TOUCH_WDT_RECOVERY's count).
@@ -142,6 +145,8 @@ fn main(_info: &'static BootInfo) {
     let input = cap_info(SLOT_PRIV).0 == CAP_KIND_INPUT;
     mind::println!("{} POLLED EVERY {} MS, {}x{} POINTS ON THE SCREEN{}", TAG, POLL_MS, x_max, y_max, if input { "" } else { "; NO INPUT PRIVILEGE: TOUCHES ARE LOGGED, NONE GOES ON" });
     let mut pointer = Pointer::new(x_max, y_max, POINTER_SCALE);
+    let sense = cap_info(mind::abi::SLOT_DISPLAY).0 == CAP_KIND_ENDPOINT;
+    let mut turn = 0;
     let mut buffer = [0u8; report::BYTES];
     let (mut failed, mut bad, mut watchdog, mut touched, mut handshake) = (0u32, 0u32, 0u32, false, false);
     loop {
@@ -171,9 +176,16 @@ fn main(_info: &'static BootInfo) {
             }
         };
         let (list, count) = fingers;
+        // Keep one transform through a gesture, querying the compositor on the next contact.
+        if sense && count > 0 && !pointer.down() {
+            if let Ok(rotation) = mind::idl::wire::with_timeout(120, || mind::idl::display::orientation(Endpoint(mind::abi::SLOT_DISPLAY))) {
+                turn = rotation as u8;
+            } else { continue; }
+        }
         pointer.feed(&list[..count], &mut |m| {
-            if !touched { touched = true; mind::println!("{} THE FIRST TOUCH: ({}, {}) OF {}x{}, THE POINTER AT ({}, {}) OF {} (THE NEXT NOT LOGGED)", TAG, list[0].x, list[0].y, x_max, y_max, m.x, m.y, POINTER_SCALE); }
-            if input { let word = pointer_absolute(if m.pressed { POINTER_LEFT } else { 0 }, m.x, m.y, 0); let _ = input_key(word, word, false); }
+            let (x, y) = panel_turn::touch(turn, POINTER_SCALE, POINTER_SCALE, m.x, m.y);
+            if !touched { touched = true; mind::println!("{} THE FIRST TOUCH: ({}, {}) OF {}x{}, THE POINTER AT ({}, {}) OF {} (THE NEXT NOT LOGGED)", TAG, list[0].x, list[0].y, x_max, y_max, x, y, POINTER_SCALE); }
+            if input { let word = pointer_absolute(if m.pressed { POINTER_LEFT } else { 0 }, x, y, 0); let _ = input_key(word, word, false); }
         });
     }
 }

@@ -43,8 +43,8 @@ impl Writer {
 /// A node of a synthetic tree: its name, compatible strings (NUL-separated), ranges and status (None: no property).
 /// `clock`: its clock-frequency; `panel`: a child SPI device of that compatible and status (the touch panel).
 #[derive(Clone)]
-struct N { name: &'static str, compatible: &'static str, ranges: Vec<(u64, u64)>, status: Option<&'static str>, host_ready: bool, gadget: Option<&'static str>, clock: Option<u32>, panel: Option<(&'static str, &'static str)> }
-fn n(name: &'static str, compatible: &'static str, ranges: &[(u64, u64)]) -> N { N { name, compatible, ranges: ranges.to_vec(), status: Some("okay"), host_ready: false, gadget: None, clock: None, panel: None } }
+struct N { name: &'static str, compatible: &'static str, ranges: Vec<(u64, u64)>, status: Option<&'static str>, host_ready: bool, gadget: Option<&'static str>, clock: Option<u32>, extra: Option<&'static str>, panel: Option<(&'static str, &'static str)> }
+fn n(name: &'static str, compatible: &'static str, ranges: &[(u64, u64)]) -> N { N { name, compatible, ranges: ranges.to_vec(), status: Some("okay"), host_ready: false, gadget: None, clock: None, extra: None, panel: None } }
 
 const ROOT: &str = "xiaomi,frost\0jlq,jr510";
 fn sd() -> N { n("mmc@34456000", "jlq,sdhci-jlq", &[(0x34456000, 0x1000)]) }
@@ -80,6 +80,7 @@ fn with_chosen(root: &str, nodes: &[N], mark: Option<&[u8]>, utc: Option<&[u8]>)
             w.cells("mind,bench-utc", &[1_797_344_000]);
         }
         if let Some(hz) = node.clock { w.cells("clock-frequency", &[hz]); }
+        if let Some(property) = node.extra { w.cells(property, &[0]); }
         // An SPI child: chip select 0 on ssi1's bus, not the CPU's, so not in the table either.
         if let Some((compatible, status)) = node.panel {
             w.cells("#address-cells", &[1]).cells("#size-cells", &[0]);
@@ -409,4 +410,35 @@ fn panel_and_station_require_independent_handoffs() {
     all[0].panel = None;
     let station = discover(&tree(ROOT, &all));
     assert_eq!((station.touch_hz, station.wcn), (None, wcn));
+}
+
+#[test]
+fn i2c5_only_on_the_clocked_frost_bus_away_from_touch_and_other_devices() {
+    let good = N { clock: Some(66_666_667), ..n("i2c@34100000", "jlq,jr510-i2c5", &[(0x34100000, 4096)]) };
+    let found = discover(&tree(ROOT, &[ssi1(), gpio(), good.clone(), dsi()]));
+    assert_eq!((found.i2c5, found.ssi1, found.gpio, found.dsi, found.refused_count),
+               (Some(2), Some(0), Some(1), Some(3), 0));
+    assert_eq!(discover(&tree("xiaomi,other", &[good.clone()])).i2c5, None);
+    assert_eq!(discover(&tree(ROOT, &[ssi1(), gpio(), dsi()])).i2c5, None);
+    for bad in [
+        N { name: "i2c@34101000", ..good.clone() },
+        N { compatible: "snps,designware-i2c", ..good.clone() },
+        N { compatible: "jlq,jr510-i2c5\0snps,designware-i2c", ..good.clone() },
+        N { clock: None, ..good.clone() },
+        N { clock: Some(19_200_000), ..good.clone() },
+        N { status: Some("disabled"), ..good.clone() },
+        N { status: None, ..good.clone() },
+        N { ranges: vec![(0x34100000, 8192)], ..good.clone() },
+        N { ranges: vec![(0x34100000, 4096), (0x34101000, 4096)], ..good.clone() },
+        N { ranges: vec![(0x34458000, 4096)], ..good.clone() },
+        N { extra: Some("interrupts"), ..good.clone() },
+        N { extra: Some("interrupts-extended"), ..good.clone() },
+        N { extra: Some("clock-frequency"), ..good.clone() },
+    ] {
+        assert_eq!(discover(&tree(ROOT, &[bad])).i2c5, None);
+    }
+    for other in [good.clone(), n("alias", "vendor,other", &[(0x34100fff, 1)]),
+                  n("other", "jlq,jr510-i2c5", &[(0x34101000, 4096)])] {
+        assert_eq!(discover(&tree(ROOT, &[good.clone(), other])).i2c5, None);
+    }
 }

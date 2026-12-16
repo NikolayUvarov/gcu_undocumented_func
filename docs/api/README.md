@@ -299,3 +299,7 @@ calibration and transmit-policy admission remain pending. Logs distinguish raw f
 zero-field defaults. No RTL8852BE radio endpoint or WLAN service is exposed yet.
 See [the service scope](../../rtw89_wifi/README.md) and
 [213-KRN-0114](../../issues/213-KRN-0114-realtek-driver-startup.md).
+
+### POCO bench display 1.8 (100005-KRN-0385)
+
+Replace the loader, kernel and services together (bench handoff 56, 68 images, 1640-byte BootInfo, system calls at ABI 47). Regenerate clients from `idl/display.wit`. The IDL compiler's optional `// first-method: N` starts a new selector range within a major version. Display 1.8 starts at 17. The compositor refuses the retired 1.7 range. Read the desk size from `screens`, re-lend after a generation change, and use `orientation` for the clockwise mapping into the physical panel. The sensor can only send `sensed`. The unbadged desktop can set and lock the orientation. No safe-area inset is asserted without a board measurement.

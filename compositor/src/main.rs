@@ -22,6 +22,8 @@ use mind::idl::wire;
 use mind::ipc::Endpoint;
 use mind::mem::{Mapping, Pages};
 
+#[path = "../../common/panel_turn.rs"]
+mod panel_turn;
 mod desk;
 mod flip;
 mod second;
@@ -273,6 +275,7 @@ enum Lit { Capture, Camera, Remote(Remote, RemoteState) }
 // remote mark, which its badge from init names (MC-3.11).
 fn serve(info: &BootInfo, source: Option<&Mapping>, request: Request, call: wire::Call, badge: u16, sender: u64, lines: &mut Budget) -> Option<Lit> {
     let lit = match request {
+        Request::Orientation | Request::SafeArea | Request::SetOrientation { .. } | Request::Sensed { .. } => None,
         Request::Capture => Some(Lit::Capture), Request::Camera => Some(Lit::Camera), Request::Mode => None,
         Request::Remote { state } => remote_of(badge).map(|mark| Lit::Remote(mark, state)),
         Request::OfferScreen { .. } | Request::ScreenGone | Request::MirrorFit { .. } | Request::Mirror => None, // second_screen's and mirror's
@@ -280,6 +283,7 @@ fn serve(info: &BootInfo, source: Option<&Mapping>, request: Request, call: wire
         Request::Screens | Request::Place { .. } | Request::NameScreen { .. } | Request::DeskSurface { .. } | Request::DeskDrawn { .. } | Request::DeskGone => None, // desk_request's
     };
     let _ = match request {
+        Request::Orientation | Request::SafeArea | Request::SetOrientation { .. } | Request::Sensed { .. } => Ok(()),
         Request::Camera => display::reply_camera(call),
         Request::Remote { .. } if lit.is_none() => {
             tell(lines, format_args!("[COMPOSITOR] REMOTE MARK REFUSED: PID {} (BADGE {}) HAS NO MARK (MC-3.11)", sender, badge));
@@ -413,7 +417,7 @@ fn flip_request(info: &BootInfo, request: Request, mut call: wire::Call, badge: 
 
 // A desk the task in front lent (1.7): its mapping, None once the layout changed (stale); its lender; the generation and
 // the screens it was laid for; its size.
-struct Lent { map: Option<Mapping>, pid: u64, generation: u32, laid: [Laid; SCREENS], count: usize, width: usize, height: usize }
+struct Lent { turn: u8, map: Option<Mapping>, pid: u64, generation: u32, laid: [Laid; SCREENS], count: usize, width: usize, height: usize }
 impl Lent {
     fn shows(&self, front: u64) -> bool { self.map.is_some() && self.pid == front }
     fn pixels(&self) -> &[u32] {
@@ -443,9 +447,10 @@ enum Desked { Done, Relaid, Show((usize, usize, usize, usize), Option<wire::Call
 // The desk's calls (1.7, 177-KRN-0274): the layout to anyone, places from a client with no badge, names from a driver
 // for its own screen, and the lease of a desk from the task in front alone (MC-3.11).
 #[allow(clippy::too_many_arguments)]
-fn desk_request(info: &BootInfo, request: Request, call: wire::Call, badge: u16, sender: u64, front: u64, layout: &mut Desk, names: &mut [Option<Name>; DRIVER_SCREENS],
+fn desk_request(info: &BootInfo, turn: u8, request: Request, call: wire::Call, badge: u16, sender: u64, front: u64, layout: &mut Desk, names: &mut [Option<Name>; DRIVER_SCREENS],
                 screens: &[Option<Second>; DRIVER_SCREENS], lent: &mut Option<Lent>, lines: &mut Budget) -> Desked {
-    let (list, n) = offered(info, screens, names);
+    let (mut list, n) = offered(info, screens, names);
+    (list[0].width, list[0].height) = panel_turn::size(turn, info.width, info.height);
     let mut laid = [Laid::default(); SCREENS];
     let (count, width, height) = layout.lay(&list[..n], &mut laid);
     match request {
@@ -493,7 +498,7 @@ fn desk_request(info: &BootInfo, request: Request, call: wire::Call, badge: u16,
             tell(lines, format_args!("[COMPOSITOR] DESK {}X{}, GENERATION {}, LENT BY PID {}: {:?}", width, height, generation, sender, answer.as_ref().map(|_| ())));
             match answer {
                 Ok(map) => {
-                    *lent = Some(Lent { map: Some(map), pid: sender, generation, laid, count, width, height });
+                    *lent = Some(Lent { turn, map: Some(map), pid: sender, generation, laid, count, width, height });
                     let _ = display::reply_desk_surface(call, Ok(()));
                     Desked::Show((0, 0, width, height), None)
                 }
@@ -543,12 +548,20 @@ fn show_desk(info: &BootInfo, l: &Lent, rect: (usize, usize, usize, usize), scre
     for laid in &l.laid[..l.count] {
         if laid.id == 0 {
             for y in 0..info.height { unsafe { core::ptr::write(spans.add(y), [info.width as u32, 0]); } }
-            desk::show(pixels, l.width, laid, rect, |c, r, p| {
+            let mut put = |c: usize, r: usize, p| {
                 let at = r * info.stride + c;
                 if !valid || unsafe { core::ptr::read(shadow.add(at)) } != p {
                     unsafe { core::ptr::write(shadow.add(at), p); let s = &mut *spans.add(r); *s = [s[0].min(c as u32), s[1].max(c as u32)]; }
                 }
-            });
+            };
+            if l.turn == 0 {
+                desk::show(pixels, l.width, laid, rect, put);
+            } else {
+                desk::show(pixels, l.width, laid, rect, |x, y, pixel| {
+                    let (c, r) = panel_turn::scan(l.turn, info.width, info.height, x, y);
+                    put(c, r, pixel);
+                });
+            }
             first_out(info, flip, gop, shadow, spans);
         } else if let Some(s) = screens[laid.id - 1].as_ref() {
             desk::show(pixels, l.width, laid, rect, |c, r, p| s.put_at(c, r, p));
@@ -591,6 +604,9 @@ fn main(info: &'static BootInfo) {
     let (gop, shadow) = (gop.as_ptr::<u32>(), shadow.as_mut_slice().as_mut_ptr() as *mut u32);
     let spans = spans.as_mut_slice().as_mut_ptr() as *mut [u32; 2]; // each row's changed columns, first and last
     let mut source: Option<Mapping> = None;
+    let mut orientation = panel_turn::State::default();
+    let mut turn_lines = Budget::new();
+    let mut samples = [0u8; 4];
     let mut valid = false;
     let mut captured = None::<usize>; // when the last capture was, while the dot is shown
     let mut filmed = None::<usize>; // when the video gateway last said a stream is open, while the mark is shown
@@ -736,7 +752,40 @@ fn main(info: &'static BootInfo) {
         if let Some(f) = flip.as_mut() { present(info, f, gop, region_at, shadow, valid, lits); }
         // Wait for the next frame, answering requests meanwhile (without a service endpoint: just wait).
         match Endpoint::SERVICE.recv_timeout(RECEIVED_CAP, if frame == Frame::Busy { 1 } else { FRAME_MS }) {
+            Ok(request) if matches!(request.data[0] & 255, 1..=16) => {
+                wire::discard(&request, RECEIVED_CAP);
+                tell(&mut turn_lines, format_args!("[COMPOSITOR] DISPLAY 1.7 REFUSED, REBUILD WITH 1.8"));
+                if request.is_call { let _ = wire::reject(wire::Reject::Version); }
+            }
             Ok(request) => match display::decode(&request, RECEIVED_CAP) {
+                Ok((decoded, _)) if (request.badge == mind::display::BADGE_ORIENTATION && !matches!(decoded, Request::Sensed { .. }))
+                    || (request.badge == mind::display::BADGE_TOUCH && decoded != Request::Orientation) => {
+                    wire::discard(&request, RECEIVED_CAP);
+                    let _ = wire::reject(wire::Reject::Invalid);
+                }
+                Ok((Request::Orientation, call)) => {
+                    let _ = display::reply_orientation(call, display::Orientation::from_code(orientation.turn as usize).unwrap_or_default());
+                }
+                Ok((Request::SafeArea, call)) => {
+                    let _ = display::reply_safe_area(call, &display::SafeArea::default());
+                }
+                Ok((decoded @ (Request::Sensed { .. } | Request::SetOrientation { .. }), call)) => {
+                    let (turn, lock, allowed) = match decoded {
+                        Request::Sensed { turn } => (turn, None, request.badge == mind::display::BADGE_ORIENTATION),
+                        Request::SetOrientation { turn, locked } => (turn, Some(locked), request.badge == 0),
+                        _ => unreachable!(),
+                    };
+                    let answer = if !allowed { Err(Error::Denied) } else {
+                        if orientation.set(turn as u8, lock) {
+                            layout.changed();
+                            relaid(info, &layout, &mut lent, front, &screens, shadow, valid, &mut refresh, &mut desk_lines);
+                            let (w, h) = panel_turn::size(orientation.turn, info.width, info.height);
+                            tell(&mut turn_lines, format_args!("[COMPOSITOR] TURN {:?} {}X{} GENERATION {}", turn, w, h, layout.generation));
+                        }
+                        Ok(())
+                    };
+                    let _ = if lock.is_none() { display::reply_sensed(call, answer) } else { display::reply_set_orientation(call, answer) };
+                }
                 Ok((decoded @ (Request::OfferBuffers { .. } | Request::NextFrame { .. }), call)) =>
                     flip_request(info, decoded, call, request.badge, request.sender, &mut flip, region.as_ref(), gop, shadow, valid, lits, &mut flip_lines),
                 Ok((Request::ScreenGone, call)) if request.badge == BADGE_FLIP => {
@@ -750,11 +799,20 @@ fn main(info: &'static BootInfo) {
                     }
                 }
                 Ok((decoded @ (Request::Screens | Request::Place { .. } | Request::NameScreen { .. } | Request::DeskSurface { .. } | Request::DeskDrawn { .. } | Request::DeskGone), call)) =>
-                    match desk_request(info, decoded, call, request.badge, request.sender, front, &mut layout, &mut names, &screens, &mut lent, &mut desk_lines) {
+                    match desk_request(info, orientation.turn, decoded, call, request.badge, request.sender, front, &mut layout, &mut names, &screens, &mut lent, &mut desk_lines) {
                         Desked::Done => {}
                         Desked::Relaid => relaid(info, &layout, &mut lent, front, &screens, shadow, valid, &mut refresh, &mut desk_lines),
                         Desked::Show(rect, drawn) => {
-                            if let Some(l) = lent.as_ref() { show_desk(info, l, rect, &screens, &mut flip, gop, shadow, spans, valid); valid = true; }
+                            if let Some(l) = lent.as_ref() {
+                                let sample = &mut samples[l.turn as usize];
+                                let start = if *sample < 2 { mind::time::monotonic_ns() } else { 0 };
+                                show_desk(info, l, rect, &screens, &mut flip, gop, shadow, spans, valid);
+                                valid = true;
+                                if start != 0 {
+                                    *sample += 1;
+                                    mind::println!("[COMPOSITOR] DESK TURN {} {}X{} IN {} US", l.turn, rect.2, rect.3, (mind::time::monotonic_ns() - start) / 1000);
+                                }
+                            }
                             if let Some(call) = drawn { let _ = display::reply_desk_drawn(call, Ok(())); }
                         }
                         Desked::Unshow => { for s2 in screens.iter().flatten() { s2.redraw(info, shadow, valid); } refresh = true; }

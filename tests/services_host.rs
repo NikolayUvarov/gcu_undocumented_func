@@ -199,7 +199,8 @@ fn the_phones_pmic_service_and_keys_start_last_before_the_shell_and_can_be_turne
     assert_eq!(at(&units, "spmi_pmic"), at(&units, "spi_nor") + 1);
     assert_eq!(at(&units, "pmic_keys"), at(&units, "spmi_pmic") + 1);
     assert!(at(&units, "shell") > at(&units, "pmic_keys"));
-    assert_eq!(at(&units, "wcn_wifi"), at(&units, "nvt_ts") + 1);
+    assert_eq!(at(&units, "jr510_accel"), at(&units, "nvt_ts") + 1);
+    assert_eq!(at(&units, "wcn_wifi"), at(&units, "jr510_accel") + 1);
     assert_eq!(at(&units, "shell"), at(&units, "wcn_wifi") + 1);
     assert!(configurable("wcn_wifi"));
     assert!(configurable("spmi_pmic") && configurable("pmic_keys"));
@@ -211,9 +212,10 @@ fn the_phones_touch_panel_precedes_the_radio_in_the_image_table() {
     // 100005-KRN-0361: nvt_ts after pmic_keys, long after vfs_server (its firmware) and the compositor; then the radio and shell.
     let units = units();
     assert_eq!(at(&units, "nvt_ts"), at(&units, "pmic_keys") + 1);
-    assert_eq!(at(&units, "wcn_wifi"), at(&units, "nvt_ts") + 1);
+    assert_eq!(at(&units, "jr510_accel"), at(&units, "nvt_ts") + 1);
+    assert_eq!(at(&units, "wcn_wifi"), at(&units, "jr510_accel") + 1);
     assert!(at(&units, "nvt_ts") > at(&units, "vfs_server") && at(&units, "nvt_ts") > at(&units, "compositor"));
-    assert!(configurable("nvt_ts"));
+    assert!(configurable("nvt_ts") && configurable("jr510_accel"));
 }
 
 #[test]

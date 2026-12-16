@@ -110,6 +110,7 @@ USER_CRATES=(
     "spmi_pmic:spmi_pmic:spmi_pmic.elf"
     "pmic_keys:pmic_keys:pmic_keys.elf"
     "nvt_ts:nvt_ts:nvt_ts.elf"
+    "jr510_accel:jr510_accel:jr510_accel.elf"
     "wcn_wifi:wcn_wifi:wcn_wifi.elf"
     "rtw89_wifi:rtw89_wifi:rtw89_wifi.elf"
     "rtw88_wifi:rtw88_wifi:rtw88_wifi.elf"

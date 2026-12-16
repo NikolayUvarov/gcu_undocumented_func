@@ -5,7 +5,9 @@
 /// stretched as the shell chooses (1.4, 213-KRN-0273), and a third screen through a second client (1.5, 213-KRN-0285);
 /// a driver that scans the first screen from buffers it flips at vertical blank takes its frames (1.6, 100004-KRN-0323);
 /// the screens stand side by side on one desk, which the task in front may draw across all of them (1.7, 177-KRN-0274).
-package mind:display@1.7.0;
+/// 1.8 replaces 1.7 with the desk orientation, the safe area and the accelerometer client (100005-KRN-0385).
+// first-method: 17
+package mind:display@1.8.0;
 
 interface display {
     /// Why a capture failed: no task has a screen in front yet, or there is no memory for the copy; `denied`: a
@@ -126,4 +128,14 @@ interface display {
     desk-drawn: func(x: u16, y: u16, width: u16, height: u16) -> result<_, desk-error>;
     /// The lent desk is let go: the screens mirror the first again, and the compositor unmaps it before it answers.
     desk-gone: func() -> result<_, desk-error>;
+
+    /// Clockwise from desk pixels into the physical scan. A change invalidates the old desk.
+    enum orientation { up, right, down, left }
+    record safe-area { top: u16, right: u16, bottom: u16, left: u16, radius: u16 }
+    orientation: func() -> orientation;
+    safe-area: func() -> safe-area;
+    /// The unbadged desktop client can override or unlock the board sensor.
+    set-orientation: func(turn: orientation, locked: bool) -> result<_, error>;
+    /// Only init's orientation sensor may submit a gravity reading.
+    sensed: func(turn: orientation) -> result<_, error>;
 }

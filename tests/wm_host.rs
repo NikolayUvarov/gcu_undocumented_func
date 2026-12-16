@@ -5,6 +5,8 @@
 extern crate alloc;
 #[path = "../shell/src/desktop.rs"]
 mod shell_desktop;
+#[path = "../common/poco_presentation.rs"]
+mod poco_presentation;
 #[path = "../common/abi.rs"]
 mod abi;
 #[path = "../libmind/src/keys.rs"]
@@ -950,6 +952,47 @@ fn each_pattern_has_its_own_look_contrast_and_complexity() {
         looks.push(f);
     }
     for i in 0..looks.len() { for j in i + 1..looks.len() { assert!(looks[i].iter().zip(&looks[j]).filter(|(x, y)| x != y).count() > w * h / 2); } }
+}
+
+#[test]
+fn the_poco_presentation_is_opt_in_and_keeps_the_same_reef_across_turns() {
+    use background::{Cells, Lend};
+    use poco_presentation::selected;
+    let portrait = (720, 1650);
+    let landscape = (1650, 720);
+    assert!(selected(Some("1"), true, portrait));
+    assert!(!selected(None, true, portrait));
+    assert!(!selected(Some("0"), true, portrait));
+    assert!(!selected(Some("1"), false, portrait));
+    assert!(!selected(Some("1"), true, landscape));
+    assert!(!selected(Some("1"), true, (720, 1600)));
+    let config = Config::presentation();
+    assert!(config.desktop && config.desk == Lend::Always && config.desk.lends(1));
+    assert_eq!(config.picture, Picture::Aquarium);
+    assert_eq!(config.aquarium.motion, aquarium::Motion::Showcase);
+    assert_eq!(config.aquarium.palette, aquarium::Palette::Bright);
+    assert!(!config.aquarium.intelligence && !config.aquarium.paused);
+    assert!(config.aquarium.fish_cap.is_some_and(|n| n > 0));
+    assert_eq!(Config::parse(&config.format()).0, config);
+    let mut no_image = |_: &str| -> Option<Vec<u8>> { panic!("no external background file") };
+    let (mut reef, problem) = background::Backdrop::new(config, portrait, &mut no_image);
+    assert_eq!(problem, None);
+    reef.seed = 7;
+    for screen in [portrait, landscape, portrait] {
+        let before = reef.scene.as_ref().map(|s| (s.seed, s.digest(), s.world().time()));
+        if before.is_some() { assert_eq!(reef.turn(screen, &mut no_image), None); }
+        let scale = scale::auto(screen);
+        let (cols, rows) = scale::cells(scale, screen);
+        assert_eq!(reef.place(Cells { origin: (0, 0), size: scale::cell(scale), cols, rows }), None);
+        let scene = reef.scene.as_mut().unwrap();
+        assert_eq!((scene.grid().cols, scene.grid().rows), (cols, rows));
+        if let Some(state) = before { assert_eq!((scene.seed, scene.digest(), scene.world().time()), state); }
+        let t = scene.world().time();
+        assert!(scene.advance(100) > 0);
+        assert!(scene.world().time() > t);
+        assert_eq!(scene.render().cells.len(), cols * rows);
+        assert_eq!(scene.check(), Ok(()));
+    }
 }
 
 #[test]

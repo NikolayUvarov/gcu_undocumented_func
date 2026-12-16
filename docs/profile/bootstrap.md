@@ -117,3 +117,7 @@ and every x86 and aarch64 QEMU group, passed on this code at the gate of
 10d3ec3 (in `main` since 289e84b). QEMU has no Realtek device: those groups
 show that the rest of the boot is unchanged, not that the Realtek drivers work.
 Physical Ryzen and MacBook validation remain pending.
+
+### POCO presentation bench (100005-KRN-0385, 100005-MOB-0046)
+
+The opt-in bench uses handoff 56, with a single I2C5 page and a sensor-only display client for jr510_accel after an exact board and node match. The touch driver has an orientation-only client on that board. The compositor rotates the lent desktop into the native panel. The paired loader without I2C5 leaves the sensor absent. The display service and its clients must be installed together. No hardware rotation result is claimed here.
