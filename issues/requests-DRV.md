@@ -1,6 +1,6 @@
 # Requests for the drivers track (DRV), not numbered yet
 
-**Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** (2026-12-13) waiting for numbering: A733 CH340 bulk transfers over EHCI, thermal sensing, cameras, audio, graphics and header buses. Round 228 landed the EHCI checks (205-DRV-0138, board checks partial) and the primary NVMe read-only argument (205-DRV-0137). numbered and delegated to MOB / Codex, kept until they land: 178-DRV-0139, 205-DRV-0140 to 0143; done and removed: `virtio_input`'s name (000-DRV-0135, round 209), the A733's DWC3 (205-DRV-0136, round 220)
+**Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** (2026-12-14) review pending for 213-DRV-0104. Waiting for numbering: Ryzen PHY restart, firmware-screen presence and digital audio, A733 CH340 bulk transfers over EHCI, thermal sensing, cameras, audio, graphics and header buses. Round 228 landed the EHCI checks (205-DRV-0138, board checks partial) and the primary NVMe read-only argument (205-DRV-0137). numbered and delegated to MOB / Codex, kept until they land: 178-DRV-0139, 205-DRV-0140 to 0143; done and removed: `virtio_input`'s name (000-DRV-0135, round 209), the A733's DWC3 (205-DRV-0136, round 220)
 
 The drivers track numbers its own tasks (`NNN-DRV-MMMM`), so requests from other tracks wait here. It turns each into a task and removes it from this file. The file is kept while empty because other issues link to it; a new request goes below the list.
 
@@ -280,3 +280,40 @@ board-specific changes. Shared driver changes need an owner and review.
 
 The [inventory](../issues-audit/2026-12-09-orangepi4pro-a733-audit.md)
 is a Linux reference. Each MIND result needs its firmware and build ID.
+
+## Ryzen digital audio (MOB, 2026-12-14)
+
+For [213](213-amd-ryzen-pc.md), MC-12.1 and MC-12.3. [Boot 149](../issues-audit/2026-12-14-ryzen-hardware-audit.md#what-worked-and-what-is-open) reports no route for the Radeon HDA codec 1002:aa01 on 05:00.1. The second HDA controller works for the analog path. Linux sees a valid HDMI-A-2 ELD with stereo PCM. [213-KRN-0127](213-KRN-0127-audio-gw-gets-a-second-hd-audio-function.md) enabled probing both controllers.
+
+Please cover a selectable HDMI output on a PCM-capable sink. Check ELD and hotplug, stereo playback at 48 kHz, fallback after disconnection and continued analog availability. Test DP only with a sink advertising audio. Report paths and refusals individually.
+
+## Ryzen firmware screen presence (MOB, 2026-12-14)
+
+Follow-up for [213-DRV-0127](213-DRV-0127-the-ryzens-usb-c-displayport.md) and [213](213-amd-ryzen-pc.md), MC-12.1 and MC-12.3. [Boot 151](../issues-audit/2026-12-14-ryzen-hardware-audit.md#firmware-display-replug) reproduced the maintainer's report. USB-C returned and HDMI stayed lit, but the desktop kept its old dimensions throughout an 11.7 s disconnection. The maintainer requested a later fix.
+
+Report firmware-owned DP presence transitions to KRN without giving up the firmware pipe. Debounce removal, report restoration only after successful link training and leave HDMI running. Check failed retrain and repeat events. Physical HBR ×4 recovery already passed on this machine.
+
+## Ryzen release on the deadline poll (MOB, 2026-12-14)
+
+For [213-DRV-0104](213-DRV-0104-the-sends-answer-the-drivers-side.md) and [213-DRV-0090](213-DRV-0090-the-receiver-goes-deaf-on-a-busy-channel.md), MC-12.1 and MC-12.3. Please review `bb3ddae05` on `codex/213-MOB-ryzen-trial-1214`. A ready RPQ release on the first late poll can answer the caller before a negative result. The hard stops are preserved. [Boot 153](../issues-audit/2026-12-14-ryzen-hardware-audit.md#wireless-performance-remains-open) still had long genuine waits, three beacon gaps, full inbox reports and inbound losses. Keep the item open. Please assess the interaction of transmit ownership and receive draining under load. See also the independent [NET request](requests-NET.md#first-echo-on-ryzen-mob-2026-12-14).
+
+## A733 recorder camera and microphone paths (2026-12-14)
+
+Roadmap H / 205, MC-12.1 and MC-12.3. For [the board work](205-MOB-0023-a733-boot-and-device-baseline.md), please number the independent checks below. The current Linux demo is reserved. Start with descriptors, replay and host tests. Coordinate physical access with MOB. Report the exact image and topology for each result.
+
+1. **UVC and UAC concurrency.** On 2026-12-14 Linux exposed two GDZS bulk video inputs on separate EHCI buses. Logitech C615 shares one of those buses and has two isochronous IN endpoints on the same device, video 0x81 and microphone 0x86 (mono S16_LE, including 48 kHz). Revision `8d633f634`, `usb_host/src/main.rs` (EHCI alternate setting) and `usb_host/src/ehci.rs::start_iso` allow one isochronous stream per controller. Verify video and capture separately and together. Either qualify a second simultaneous stream or document a tested alternative controller or separate microphone. Two interfaces of the same device travel together. Never silently drop audio.
+2. **Fair delivery.** EHCI rejects `bulk_stream` on this image and `video_gw` falls back to waiting reads. Measure one GDZS, two GDZS, then the C615 alongside them. Check starvation, sequence gaps, unplug/reconnect and simultaneous sound. Exercise 640×480 if offered, then 720p at real intervals. Report sustainable profiles, CPU and drops per channel.
+3. **Video contract.** `mind:video@1.2.0` permits one stream per caller. Demonstrate independent clients with isolated buffers and a supervisor, or propose explicit stream handles. Return stable port identity and exact interval selection, including the 7.5 FPS case when offered. The current open takes an integer rate, the listed mode has an interval and `choices.rs` caps size at 1280×1024. Verify actual `opened` and timing. Qualify 1080p only with bounded memory and tests. Evaluate an optional compressed MJPEG path before expensive re-encoding. Masked videos must never expose an original frame.
+4. **RTC and input support.** Link the new [cold-start and pointer evidence](requests-MOB.md#a733-pointer-latency-and-rtc-retention-2026-12-14) to [205-DRV-0143](205-DRV-0143-the-a733s-hym8563-rtc-over-i2c.md). Check clock validity across power loss. If APP measures upstream delay, compare interrupt timing and hub polling with 211-DRV-0017 on this hardware.
+
+## A733 recorder media acceleration and counters (2026-12-14)
+
+Roadmap H / 205 and [178](178-models-on-every-accelerator.md), MC-12.3. Extend existing A733 GPU and NPU work, including 178-DRV-0139. Record **separate** readiness and telemetry for PowerVR compute, VIPLite inference, Cedar VE decode and VE2 encode. Verify device ownership, memory sharing, reset after errors and a software fallback per operation. Coordinate kernel dependencies with KRN. Do not import Linux kernel binaries or proprietary firmware into the repository.
+
+First demonstrate a bounded image conversion or resize, one known inference, JPEG decoding and one H.264 segment. Then exercise H.265, JPEG chroma variants, crop, timestamps, loss and colour. Publish comparable CPU use, time, accuracy, temperature and actual execution counters per unit. Distinguish unavailable counters from zero activity and stale samples. No acceleration is required for the first CPU preview.
+
+## Ryzen PHY restart on a channel change (MOB, 2026-12-14)
+
+For [213-DRV-0133](213-DRV-0133-wifi-rejoins-a-network-back-on-another-channel.md), MC-12.1 and MC-12.3. [Boot 154](../issues-audit/2026-12-14-ryzen-hardware-audit.md#boot-154-on-5-ghz) recovered automatically after the AP moved from 40 to 44 on the USB trial. Two restarts occurred. The first replacement failed before serving the station at `InitialPhy / Baseband`. Register `R_AX_SYS_FUNC_EN` read `0xDE` where `phy::guard` requires both low bits set. The next start succeeded. A later control on 44 took a single restart.
+
+Please reproduce on main, trace the enable and the guard read across the restart, and test a transient versus persistent mismatch. Retain the precondition before PHY writes and the clean stop on failure. Check full inboxes under sustained receive load separately from setup.

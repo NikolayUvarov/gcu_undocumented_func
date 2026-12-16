@@ -6,7 +6,7 @@ pub const MAX: usize = 4096;
 
 // What the file may turn off or order: services init starts after vfs_server, the essential ones aside (the core,
 // loader, the link, the Effector services, which data/mode.conf decides, the shell, and tpm, which seals the device key).
-pub const CONFIGURABLE: [&str; 42] = ["blockstore", "storefs", "gpio", "battery", "audio_gw", "tts", "video_gw", "virtio_net", "rtl8168", "sun8i_emac", "a733_gmac", "rtw89_wifi", "rtw88_wifi", "bt_hci", "bcm_wifi", "bcm_fmac",
+pub const CONFIGURABLE: [&str; 43] = ["blockstore", "storefs", "gpio", "battery", "audio_gw", "tts", "video_gw", "virtio_net", "rtl8168", "sun8i_emac", "a733_gmac", "rtw89_wifi", "rtw88_wifi", "bt_hci", "bcm_wifi", "bcm_fmac", "aic8800",
                                       "keystore", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "httpd", "sshd", "ssh", "windows", "sysmon", "nnd", "updater", "clipboard", "display", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys"];
 // What one cannot work without: turning the second off turns the first off, and the first starts after it.
 pub const NEEDS: [(&str, &str); 16] = [("storefs", "blockstore"), ("netpolicy", "netstack"), ("timed", "netpolicy"), ("tls", "netstack"), ("tls", "keystore"), ("ssh", "netstack"), ("ssh", "keystore"), ("tts", "audio_gw"),

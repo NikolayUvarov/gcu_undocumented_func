@@ -236,6 +236,7 @@ pub struct Nodes {
     pub ths: Option<crate::sunxi_ths_nodes::Binding>,
     /// The A733's CPU PLL block, read once at boot with mask 0 (205-DRV-0153, asked of KRN).
     pub a733_cpu_clock: Option<usize>,
+    pub a733_sdio: Option<crate::a733_sdio::Binding>,
 }
 
 // The EHCI nodes found, each after a space, or ` -1` when none was (100004-KRN-0314).
@@ -327,6 +328,7 @@ pub fn platform_nodes(link: &[u8]) -> Nodes {
             };
             found.a733_mmc = crate::a733_mmc::find(&t, table.1.as_slice());
             if let Some(binding) = found.a733_mmc { found.mmc = Some((binding.sd, crate::a733_mmc::COMPATIBLE)); }
+            found.a733_sdio = crate::a733_sdio::find(&t, table.1.as_slice());
             found.jr510 = crate::jr510_nodes::find(&t, table.1.as_slice());
             found.twi = match crate::sunxi_twi_nodes::find(&t, table.1.as_slice()) {
                 Ok(binding) => binding,

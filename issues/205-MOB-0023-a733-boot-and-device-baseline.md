@@ -1,6 +1,6 @@
 # 205-MOB-0023 — Orange Pi 4 Pro: boot contract and device baseline
 
-**Type:** board bring-up and firmware integration · **Owner:** MOB / Codex (maintainer's Orange Pi work) · **Priority:** P1 · **Status:** in progress (2026-12-13, trial 12 at faf8de829 returned to Ubuntu, PCIe identified the SSD, enabled NVMe refused before native I/O) · **Blocked by:** [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md), [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation), [PRT handoff review](205-PRT-0022-the-loaders-copied-kernel-made-visible-to-instruction-fetch.md), [peripheral requests](requests-DRV.md#a733-peripheral-work-after-first-boot-mob-2026-12-13), [SDIO grants](requests-KRN.md#a733-sdio-in-init-for-drv-0141-mob-2026-12-13), [EHCI serial](requests-DRV.md#ch340-on-ehci-pipes-and-polled-bulk-in-are-missing-mob-2026-12-12), [native SD](205-MOB-0025-a733-mmc-v5p3x.md), [205-DRV-0140](205-DRV-0140-the-a733s-gmac-for-native-effector.md), [205-DRV-0143](205-DRV-0143-the-a733s-hym8563-rtc-over-i2c.md), [205-MOB-0028](205-MOB-0028-a733-cold-ethernet-identity.md), [native PCIe host](205-PRT-0023-a733s-pcie-host-after-the-firmware.md), [stale STOP after reboot](requests-LNK.md#finish-a-missing-run-after-reboot-mob-2026-12-13), [Link responsiveness](requests-LNK.md#keep-the-link-responsive-during-a-shell-call-mob-2026-12-12), [update result after reboot](requests-EFF.md#keep-update-admission-time-across-staging-and-reboot-mob-2026-12-13), [351-UPD-0061](351-UPD-0061-the-running-release-kept-after-a-quota-refusal.md), [softer aquarium light](requests-APP.md#softer-pools-on-the-aquarium-floor-mob-2026-12-13), [fish lens and surface](requests-APP.md#first-person-optics-and-the-water-surface-mob-2026-12-13) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+**Type:** board bring-up and firmware integration · **Owner:** MOB / Codex (maintainer's Orange Pi work) · **Priority:** P1 · **Status:** in progress (2026-12-13, trial 15 at 8d633f634 verified the annual Effector grant, health and ring, Ubuntu returned but the reboot result timed out, NVMe ownership pending) · **Blocked by:** [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md), [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation), [PRT handoff review](205-PRT-0022-the-loaders-copied-kernel-made-visible-to-instruction-fetch.md), [peripheral requests](requests-DRV.md#a733-peripheral-work-after-first-boot-mob-2026-12-13), [SDIO grants](requests-KRN.md#a733-sdio-in-init-for-drv-0141-mob-2026-12-13), [EHCI serial](requests-DRV.md#ch340-on-ehci-pipes-and-polled-bulk-in-are-missing-mob-2026-12-12), [native SD](205-MOB-0025-a733-mmc-v5p3x.md), [205-DRV-0140](205-DRV-0140-the-a733s-gmac-for-native-effector.md), [205-DRV-0143](205-DRV-0143-the-a733s-hym8563-rtc-over-i2c.md), [205-MOB-0028](205-MOB-0028-a733-cold-ethernet-identity.md), [native PCIe host](205-PRT-0023-a733s-pcie-host-after-the-firmware.md), [stale STOP after reboot](requests-LNK.md#finish-a-missing-run-after-reboot-mob-2026-12-13), [Link responsiveness](requests-LNK.md#keep-the-link-responsive-during-a-shell-call-mob-2026-12-12), [reboot acknowledgement](requests-EFF.md#live-reboot-result-after-a-ring-transfer-mob-2026-12-13), [update result after reboot](requests-EFF.md#keep-update-admission-time-across-staging-and-reboot-mob-2026-12-13), [351-UPD-0061](351-UPD-0061-the-running-release-kept-after-a-quota-refusal.md), [softer aquarium light](requests-APP.md#softer-pools-on-the-aquarium-floor-mob-2026-12-13), [APP fish spacing](requests-APP.md#aquarium-spacing-during-close-passes-mob-2026-12-13), [fish lens and surface](requests-APP.md#first-person-optics-and-the-water-surface-mob-2026-12-13) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -390,14 +390,29 @@ means were 0.69 ms simulation, 27.59 scene, 20.87 expansion, 34.68 waiting
 copies, zero forced, longest copy 55 ms and hold 40 ms. These windows
 need not coincide. Sent the phase lines to APP for 000-APP-0188.
 
-### Network control on A733 test images, 2026-12-13
+### Native trial 15 on the Orange Pi 4 Pro, 2026-12-13
 
-The maintainer requires Effector on for tests. The A733 packager now
-requires a pinned endpoint for ordinary trials and includes the agent-on
-policy with diagnostics and reboot. Cable-only recovery is explicit.
-Keep the existing one-shot and storage restrictions. Match the volatile
-ID to the cable before server activation, verify a real operation and
-check the return to Ubuntu. See [the test profile](../tools/a733_firmware/README.md#network-trials-205-drv-0140).
+[Board result](../docs/boards/orangepi4pro-a733-bringup.md#trial-15-with-the-long-running-effector-allowance).
+The same activated Live endpoint received the owner-selected allowance.
+Health and ring transfer passed. The server timed out on reboot and
+the machine returned to SD Ubuntu. Await the EFF review before counting
+reboot confirmation as reliable. Native NVMe ownership is still pending.
+
+### Native trial 14 on the Orange Pi 4 Pro, 2026-12-13
+
+[Repeat boot with the same agent](../docs/boards/orangepi4pro-a733-bringup.md#trial-14-with-the-same-agent-on-the-same-board).
+The device-local owner file retained the activation. Health, ring,
+screenshot and restart worked over Ethernet. Saved boot log unavailable.
+The network grant remains bounded. Journal and audit are still in RAM.
+
+### Native trial 13 on the Orange Pi 4 Pro, 2026-12-13
+
+[Board result and limits](../docs/boards/orangepi4pro-a733-bringup.md#trial-13-on-the-board-and-network-return-to-ubuntu).
+After owner activation the Live agent accepted network commands.
+Health passed three times. Both ring logs matched the running manifest.
+Network reboot returned to Ubuntu. The one-hour network grant and
+per-boot ID in this image still limit unattended tests. The protected
+NVMe controller remains enabled and ready after firmware handoff.
 
 ### Native trial 12 on the Orange Pi 4 Pro, 2026-12-13
 
@@ -454,44 +469,3 @@ renderer running. The maintainer then requested wide by default and
 reported the beam sources visible against empty space. These are Ubuntu
 observations only. The [native wm change](requests-APP.md#first-person-optics-and-the-water-surface-mob-2026-12-13)
 and the matching MIND run remain open.
-
-The maintainer delegated the native implementation to MOB for APP review.
-This candidate adds the saved Eye lens control, default wide, and a moving
-water surface. The same wave steers each beam and pool. The latest Ubuntu
-reference breaks up the repetitive crest pattern with crossing waves.
-On Ubuntu with video active, a 55 s sample at 3440×1440 measured 14.88
-presented frames/s at a target of 15 and no recorded misses. Seven lens
-tests passed on the board and 112 tests on the Ubuntu host. None of these
-figures describes MIND. APP review and a MIND run on the board are pending.
-
-## First-person light after APP review (2026-12-13)
-
-APP reviewed 86aef7749 under 000-APP-0190 and requested lower rendering
-cost before landing. The maintainer saw ripples passing across stationary
-shafts. The follow-up attaches each light source to the moving phase of
-a visible ripple, with a gradual handover to the next crest. Both lenses
-use the same motion. The wide path reuses floor depths and limits the sand
-and pool work. The desktop remains under APP review pending a native run.
-
-The Ubuntu reference passed 113 tests locally and eight optics tests on
-the Orange Pi 4 Pro. The HDMI service reported 14.6 fps at 3440×1440 in
-first person at 160 and 170 seconds. These measurements cover Ubuntu only.
-
-## Close shrimp on the live desktop (2026-12-13)
-
-The maintainer saw shrimp vanish in open water on Ubuntu and requested
-the same correction in MIND. In the native renderer the reef's 0.25
-near plane hid the entire animal by its centre before the mouth could
-reach it. The candidate clips the body, feelers and bite crumbs at
-0.015 units, independently of the reef. It leaves the simulation alone.
-See the [APP review request](requests-APP.md) for 000-APP-0190 and
-000-APP-0173. The previous board run predates this correction.
-
-On the x86 development host, replaying the native desktop aquarium
-with seed 2026, default settings except FishEye motion, 430 by 90 cells
-and 50 ms steps reproduced the gap in both lenses. From 54.00 s through
-54.35 s the old renderer drew zero cells of the nearby shrimp in each
-frame. At fb5d40d5d it drew 69–80 in normal and 52–77 in fisheye. At
-54.40 s the fourth bite replaced the animal with the first crumb in
-both. The bite times matched. This is a renderer replay, independent
-of the HDMI observation in Ubuntu.
