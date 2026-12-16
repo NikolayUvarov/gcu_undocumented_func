@@ -91,6 +91,7 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "a client of sunxi_i2c badged for the AXP313A at 0x36, read only; its endpoint for pmic.wit",
     "the POCO C40's SPMI arbiter: its core, read-write channels and EE 0's observer channels; badged clients; polled",
     "a client of spmi_pmic badged for the PON block and GPIO 5, read only; input; polled",
+    "the A733's SDC1 registers (its radio, after init set its clock, pins and WLAN_REG_ON); a reader of data/firmware/; polled",
     "screen; process control; input; the serial line"];
 const CLIENT: u8 = CAP_WRITE | CAP_GRANT;
 // DMA buffer sizes of the drivers; the regions are minted once and survive driver restarts.
