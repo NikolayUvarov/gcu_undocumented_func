@@ -1684,6 +1684,7 @@ def shell_suite(vm):
     msh_check(vm)
     skeleton_check(vm)
     lend_check(vm)
+    faces_check(vm)
     line_faces_check(vm)
     # pins (issue u015): no pin controller on QEMU (issue 206), so no gpio client to show; it says so and ends with 1.
     require(vm.command("pins"), "pins: no client of the gpio service")
@@ -2102,6 +2103,42 @@ def lend_check(vm):
     print(f"PASS: lend (205-APP-0195): pages lent read-only to a program the owner started, its write seen in the same "
           f"pages, the lease taken back (slot empty, the range zeros), lent again; the owner killed: the borrower saw it "
           f"end ({ended[1]}) after {ended[2]} ms, slot 21 {ended[3].lower()}, the range reading {ended[4].lower()}", flush=True)
+
+
+def faces_check(vm):
+    """faces (205-APP-0195), one state shown by two faces: the owner starts a text face and a window face, each a
+    program of its own with a badged copy of the owner's endpoint and, for the window, the window broker's client; each
+    changes the state once by itself (--auto) and shows the other's change; the owner's end ends them. With no --view
+    the view comes from data/faces.conf; --view none starts no face. No window manager runs here: the windows are
+    the broker's, and what they show is the wm suite's to look at."""
+    out = vm.command("faces --view both --auto 8", timeout=40)
+    require(out, "[FACES] VIEW BOTH (FROM THE ARGUMENT)")
+    pids = dict(re.findall(r"\[FACES\] (TEXT|WINDOW) FACE STARTED, PID (\d+), IN A WINDOW", out))
+    assert set(pids) == {"TEXT", "WINDOW"}, out
+    # Each face's change, then the other face showing it; the text face changes it at 2 s, the window face at 4 s.
+    first = out.find("[FACES] STATE 1: RECORDING, FRAME 0 BY THE TEXT FACE")
+    second = re.search(r"\[FACES\] STATE 2: STOPPED, FRAME (\d+) BY THE WINDOW FACE", out)
+    assert first >= 0 and second and second.start() > first, out
+    assert 10 <= int(second[1]) <= 30, out  # about 2 s of recording at 10 frames a second
+    assert out.find("[FACES] THE WINDOW FACE SHOWS STATE 1") > first, out
+    assert out.find("[FACES] THE TEXT FACE SHOWS STATE 2") > second.start(), out
+    ended = re.search(r"\[FACES\] ENDED AFTER 8 S: STATE 2: STOPPED, FRAME (\d+)", out)
+    assert ended and ended[1] == second[1], out
+    # The faces end when they find the owner gone: `ps` lists none of them a moment later.
+    time.sleep(2.5)
+    rows = vm.command("ps")
+    assert not any(re.search(rf"^\s*{pid}\s", rows, re.M) for pid in pids.values()), rows
+    # No --view: data/faces.conf names it; none starts no face and says the state each second.
+    vm.command("write data/faces.conf view = none")
+    out = vm.command("faces 3", timeout=30)
+    require(out, "[FACES] VIEW NONE (FROM data/faces.conf)")
+    assert "FACE STARTED" not in out and len(re.findall(r"\[FACES\] STATE 0: STOPPED, FRAME 0", out)) >= 2, out
+    require(out, "[FACES] ENDED AFTER 3 S: STATE 0: STOPPED, FRAME 0")
+    vm.command("rm data/faces.conf")
+    print(f"PASS: faces (205-APP-0195): one state, two faces: the text face (PID {pids['TEXT']}) and the window face (PID "
+          f"{pids['WINDOW']}) started by the owner, each a client of its endpoint; each changed the state once and showed "
+          f"the other's change; {second[1]} frames counted while it recorded; the faces ended with the owner; the view "
+          "taken from data/faces.conf when not given", flush=True)
 
 
 def msh_check(vm):

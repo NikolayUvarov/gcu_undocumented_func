@@ -187,6 +187,7 @@ USER_CRATES=(
     "pixwin:pixwin:pixwin.elf"
     "skeleton:skeleton:skeleton.elf"
     "lend:lend:lend.elf"
+    "faces:faces:faces.elf"
     "improve/app:improve:improve.elf"
     "msg:msg:msg.elf"
     "mail:mail:mail.elf"
