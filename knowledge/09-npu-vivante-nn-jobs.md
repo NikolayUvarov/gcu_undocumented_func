@@ -30,7 +30,7 @@ How MIND builds NN jobs for the A733's NPU without the vendor's driver or compil
 - **The y strides.** The descriptor's y strides are the byte distance between channels, not rows per plane. The builder writes whole planes (`Core::y_strides_in_bytes`). With Mesa's values every channel lands one row after the one before.
 - **Rounding.** A half step rounds to even with Mesa's rounding field. The CPU simulation must round the same way to be byte-exact.
 - **No TP unit,** so stride 2 needs its input reshuffled on the CPU.
-- **int16:** data type value 4 behaves as int16 in and out, for one channel so far. Half-float convolutions are not in the NN cores per the hwdb.
+- **int16:** data type value 4 behaves as int16 in and out, with strides in bytes. Channel 0 came back exact (boots 7 and 8). Channel 1 came back as its input minus 128 (boot 8, corrected 2026-12-16): the 8-bit zero-point correction seems to reach it, a guess still to be probed. Half-float convolutions are not in the NN cores per the hwdb.
 
 ## Provenance: where the layout facts came from
 
@@ -51,4 +51,8 @@ How MIND builds NN jobs for the A733's NPU without the vendor's driver or compil
   - data types 1 and 7;
   - pooling field 2.
 - **Pooling field 1** wrote bytes matching neither 2×2 maximum nor average. Still open.
-- **A client's first call to the service failed** the moment the service began to serve (boot 7). The cause is not yet known; logging was added.
+- **A client's first call to the service failed** the moment the service began to serve.
+  - Boot 7: an error, unnamed.
+  - Boot 8: the error `Peer`, before the service decoded the call.
+  - The cause is still open (corrected 2026-12-16). The guess is the buffer call's memory capability, or the service's capability quota.
+- **Mesa's own pooling value (first pixel, 3) hung** with a 1×1 job on this core (boot 8).
