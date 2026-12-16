@@ -232,3 +232,61 @@ The 8-bit test fails, and FP16 stays open.
 
 - `tests/a733_npu_first_host.rs` has 7 tests. The model core reads the fields either as Mesa does or as the third boot showed. The first reading passes every check and every adapted job. The second is recognised, and nothing is adapted.
 - `tests/a733_npu_job_host.rs` (7) still matches Mesa's golden bytes.
+
+## Fourth boot, 2026-12-16 13:16 UTC: the layout experiments
+
+**Under:** the maintainer's word to MOB of 2026-12-16, with the coordinator's agreement to this one boot.
+
+**Configuration:**
+
+- MIND on the Orange Pi 4 Pro (A733), warm reboot from Ubuntu, the firmware's clocks, not a trial, `npu-job`;
+- bench c1eb81baa (this branch's c172a3b38 plus a 64 KiB pool);
+- seeded ISO `14e9910f…`, manifest `2cfc8b298e2f218b` (test key), `a733_npu.elf` `d646fdb6…`;
+- cable log `cable-log-4.txt`, SHA-256 `88558a18e837fcc332885852bd8ab1227d275f486ed04c259fb43170fc7a9f04`.
+
+**Lock and restore:**
+
+- The lock was held from 13:14:09 to 13:18:49 UTC.
+- After the run, the original p3 image (head `d2d58401…` and tail `30e14955…`), the GPT, the EFI files and the clear UOVNEXT.BIN were verified, and the demo services were active.
+
+**The service ran to the end.**
+
+- All 101 records reached the log, with nothing refused, in 3.4 s (5.99–9.41 s).
+- Every one of the 34 jobs ended or was reset by its deadline.
+- No job wrote into the guard or the input.
+- The forced timeout reset the core, and the rerun gave identical outputs.
+
+**The first job and the probes repeat the third boot, at a new pool address:**
+
+- The first job's outputs are the same bytes as before. It failed the bounds again, and now finished in 1.0 ms.
+- The third boot's fit holds:
+
+  | Rows | Fit | Matched |
+  |---|---|---|
+  | 4b | channel 0 | 256/256 |
+  | 4b+1 | channel 0 OR channel 1 | 256/256 |
+  | 4b+2 | channel 2 | 256/256 |
+  | 4b+3 | all three OR'd | 48/256 |
+
+**What the identity jobs show, for this board and build only:**
+
+- **Output, the row pitch is `out_image_x_stride`:** with 64, channel 1's 32 rows lay 64 bytes apart, every one intact.
+- **Output, the distance between channels is `out_image_y_stride` in bytes, not in rows:**
+  - 32 gives 32 bytes (baseline);
+  - 64 gives 64 bytes (out y stride 64);
+  - with out x stride 64 it stays 32 bytes, so it does not depend on the row pitch.
+  - Mesa's reading (rows per plane, so 1024 and 2048 bytes) predicted none of these.
+- **Input, the row pitch is `in_image_x_stride`:** with 64, the rows were read 64 bytes apart.
+- **Input, the distance between channels:**
+  - with tile height 1: plane 1 at +32 and plane 2 at +64, which is `in_image_y_stride` in bytes;
+  - with in x stride 64: plane 2 at +64, again `in_image_y_stride` in bytes;
+  - with the baseline (tile height 4, x stride 32), where plane k would start on plane 0's row k: planes 1 and 2 were both read at +128 (shown intact with out x stride 64).
+- **The third boot's 64 unexplained bytes:** they are channel 2's rows 30 and 31. Those rows read the input 768 bytes below where the rest of the plane predicts.
+- **Two configurations hung:** in y stride 64, and tile height 2. All six of their jobs ran out the 100 ms deadline. Each was reset, and the next job ran.
+- **Overlap.** In every configuration that ran, the channels overlapped, so no affine job could be adapted (0 of 7). Where channels overlap inside a tile, the bytes are OR'd. A later tile overwrites them.
+
+**What this means.** On this core, the two "y stride" fields of Mesa's v8 descriptor carry the distance between channels in bytes. The x strides are the row pitches.
+
+- With Mesa's values (both 32 for a 32×32 image), each channel starts one row after the one before. That explains the first three boots' failures.
+- **Untested hypothesis:** with in and out y strides of 1024 (one plane of a 32×32 uint8 tensor), the planes would not overlap, and the affine job would meet its bounds.
+- It needs a fifth boot, which needs agreement. The 8-bit test fails until then, and FP16 stays open.

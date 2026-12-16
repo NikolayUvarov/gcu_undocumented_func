@@ -187,3 +187,17 @@ The board run waits for two things: a hardware window, since the board is reserv
 The acceptance criterion "a MIND service executes a known graph and matches CPU reference outputs" stays unmet.
 
 A third, agreed boot (12:11 UTC, bench 6c9382209) showed, for this board and build only, that this core reads and writes the job's tensors in 128-byte rows, with channel 0 at bytes 0–31 and channel 1 at bytes 32–63 of each row, not in planes. Its saturation matches the simulation (0 and 255). Mesa's v8 descriptor does not describe that layout on this core. Details: [178-DRV-0154](178-DRV-0154-the-a733s-npu-service.md#third-boot-2026-12-16-1211-utc-the-probes-and-the-layout-this-core-uses).
+
+**A fourth, agreed boot (13:16 UTC, bench c1eb81baa)** changed one descriptor field per job. It showed, for this board and build only:
+
+- The two "y stride" fields carry the distance between channels in bytes, and the x strides are the row pitches.
+- With Mesa's values (32 and 32 for a 32×32 image), each channel starts one row after the previous one, and the channels overwrite one another.
+
+**Untested:** y strides equal to one plane (1024 bytes) should give separate planes. That needs a fifth boot.
+
+**Sources:**
+
+- The fully open sources did not settle this.
+- Nor did the ACUITY graph of our model, read for facts only under the maintainer's word of 2026-12-16: it runs on the shader cores and has no NN descriptor.
+
+Details: [178-DRV-0154](178-DRV-0154-the-a733s-npu-service.md#fourth-boot-2026-12-16-1316-utc-the-layout-experiments).
