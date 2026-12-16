@@ -1988,10 +1988,22 @@ let = 2
 }
 
 
+def logs_until(vm, pid, until, timeout=30):
+    """A background program's log, drained by `logs` until it holds `until`."""
+    text, end = "", time.time() + timeout
+    while until not in text:
+        assert time.time() < end, f"no {until!r} in pid {pid}'s log: {text[-2000:]}"
+        text += vm.command(f"logs {pid}")
+        if until not in text:
+            time.sleep(.5)
+    return text
+
+
 def skeleton_check(vm):
     """skeleton (205-APP-0195), a native program's skeleton for a port: its clocks and its lines; the system information
     lent and the network refused by the policy broker when the user starts it; nothing it asked for lent from a script
-    that declared only the log; a run stopped by Ctrl+C in the console and one stopped by `kill`, with no notice to it."""
+    that declared only the log; a run stopped by Ctrl+C in the console and one stopped by `kill`, with no notice to it;
+    with --pass, a second skeleton it starts as a recorder starts a worker, given copies of what it was lent."""
     out = vm.command("skeleton 2", timeout=30)
     clock = re.search(r"SKELETON: MONOTONIC CLOCK (\d+) MS SINCE BOOT, RESOLUTION (\d+) NS, FROM (THE TSC AT \d+ HZ|THE TICK)", out)
     assert clock and int(clock[1]) > 0, out
@@ -2001,6 +2013,7 @@ def skeleton_check(vm):
     require(out, "NETWORK FOR skeleton: NoPolicy")  # the shell says why, the program only that it has none
     require(out, "SKELETON: NETWORK NOT LENT (REFUSED, OR NO SUCH SERVICE)")
     require(out, "SKELETON: CAMERA LENT")  # the shell holds the camera service, which answers with or without a camera
+    require(out, "SKELETON: CAMERA ANSWERED: 0 CAMERAS")  # this suite's disk has no synthetic camera
     ticks = [int(ms) for ms in re.findall(r"SKELETON: TICK \d+ OF 2 AT (\d+) MS", out)]
     ended = re.search(r"SKELETON: ENDED AFTER (\d+) MS", out)
     assert len(ticks) == 2 and ended and 1000 <= ticks[0] < ticks[1] and 2000 <= int(ended[1]) < 4000, out
@@ -2026,9 +2039,33 @@ def skeleton_check(vm):
     require(vm.command(f"kill {pid}"), f"KILLED PID={pid}")
     time.sleep(.3)
     assert " skeleton" not in vm.command("ps"), "skeleton still listed after kill"
+    # --pass (step 4): the first passes copies of what it holds of the three to a second it starts through the loader;
+    # the network was refused it, so it has none to pass. The second's log says what it got and that both services answer.
+    started = re.search(r"PID=(\d+) NAME=skeleton BACKGROUND", vm.command("run skeleton --pass 60 &"))
+    assert started, "skeleton --pass did not start in the background"
+    first = started[1]
+    said = logs_until(vm, first, "TO A SECOND PROGRAM, PID")
+    passed = re.search(r"SKELETON: PASSED (.+) TO A SECOND PROGRAM, PID (\d+)", said)
+    assert passed and passed[1] == "SYSINFO, CAMERA", said
+    second = passed[2]
+    got = logs_until(vm, second, "SKELETON: TICK 1 OF 60")
+    for line in ["SKELETON: STARTED BY ANOTHER PROGRAM, WITH THE GRANTS IT PASSED", "SKELETON: SYSINFO LENT",
+                 "SKELETON: SYSINFO ANSWERED: UP ", "SKELETON: NETWORK NOT LENT", "SKELETON: CAMERA LENT",
+                 "SKELETON: CAMERA ANSWERED: 0 CAMERAS"]:
+        require(got, line)
+    # The second is a program of its own: the first's end does not end it, and it keeps its copies.
+    require(vm.command(f"kill {first}"), f"KILLED PID={first}")
+    time.sleep(2.5)
+    after = vm.command(f"logs {second}")
+    later = re.findall(r"SKELETON: TICK (\d+) OF 60", after)
+    assert later, f"the second skeleton said no tick after the first was killed: {after}"
+    require(vm.command(f"kill {second}"), f"KILLED PID={second}")
+    time.sleep(.3)
+    assert " skeleton" not in vm.command("ps"), "a skeleton still listed after both were killed"
     print("PASS: skeleton (205-APP-0195): the monotonic and wall clocks, the system information lent and the network refused "
           "by the policy, nothing lent from a script that declared only the log, Ctrl+C and kill end it at once with no "
-          "notice to it", flush=True)
+          "notice to it; --pass gave a second program copies of the system information and the camera, both answering "
+          f"there, and the second kept running after the first was killed (tick {later[-1]})", flush=True)
 
 
 def lend_check(vm):
@@ -2037,13 +2074,7 @@ def lend_check(vm):
     leaves the borrower's slot empty and its range reading zeros; lent again, the owner is killed, and the borrower says
     what its range then reads."""
     def drained(pid, until, timeout=30):
-        text, end = "", time.time() + timeout
-        while until not in text:
-            assert time.time() < end, f"no {until!r} in pid {pid}'s log: {text[-2000:]}"
-            text += vm.command(f"logs {pid}")
-            if until not in text:
-                time.sleep(.5)
-        return text
+        return logs_until(vm, pid, until, timeout)
     started = re.search(r"PID=(\d+) NAME=lend BACKGROUND", vm.command("run lend --hold 600 &"))
     assert started, "lend did not start in the background"
     owner = started[1]

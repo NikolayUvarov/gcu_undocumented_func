@@ -7,12 +7,29 @@ use report::*;
 
 #[test]
 fn the_seconds_and_their_bounds() {
-    assert!(USAGE.starts_with("skeleton — ") && USAGE.contains("Usage: skeleton [SECONDS]"), "{}", USAGE);
+    assert!(USAGE.starts_with("skeleton — ") && USAGE.contains("Usage: skeleton [--pass] [SECONDS]"), "{}", USAGE);
     assert_eq!(seconds(""), Ok(DEFAULT_SECONDS));
     assert_eq!(seconds("  "), Ok(DEFAULT_SECONDS));
     assert_eq!(seconds("1"), Ok(1));
     assert_eq!(seconds(" 3600 "), Ok(3600));
     for wrong in ["0", "3601", "-1", "x", "1 2", "1.5"] { assert!(seconds(wrong).is_err(), "{}", wrong); }
+}
+
+#[test]
+fn passing_its_grants_on() {
+    assert_eq!(mode(""), Ok((Mode::Alone, DEFAULT_SECONDS)));
+    assert_eq!(mode(" 7 "), Ok((Mode::Alone, 7)));
+    assert_eq!(mode("--pass"), Ok((Mode::Pass, DEFAULT_SECONDS)));
+    assert_eq!(mode("--pass  30"), Ok((Mode::Pass, 30)));
+    assert_eq!(mode("--passed 30"), Ok((Mode::Passed, 30)));
+    assert_eq!(mode(&format!("{} 2", PASSED)), Ok((Mode::Passed, 2)));
+    assert_eq!(mode("--passx"), Err("skeleton: the arguments are [--pass] [SECONDS]"));
+    assert_eq!(mode("-1"), Err("skeleton: the arguments are [--pass] [SECONDS]"));
+    for wrong in ["--pass 0", "--pass x", "--passed 3601", "3 --pass", "x"] { assert!(mode(wrong).is_err(), "{}", wrong); }
+    assert_eq!(passed(&["SYSINFO", "CAMERA"], 23), "SKELETON: PASSED SYSINFO, CAMERA TO A SECOND PROGRAM, PID 23");
+    assert_eq!(passed(&[], 9), "SKELETON: PASSED NOTHING (NONE LENT) TO A SECOND PROGRAM, PID 9");
+    assert_eq!(camera(0), "SKELETON: CAMERA ANSWERED: 0 CAMERAS");
+    assert_eq!(camera(1), "SKELETON: CAMERA ANSWERED: 1 CAMERA");
 }
 
 #[test]
