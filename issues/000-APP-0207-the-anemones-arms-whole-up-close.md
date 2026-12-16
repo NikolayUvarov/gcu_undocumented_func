@@ -52,8 +52,9 @@ So up close the anemone falls apart into beads, while in the Linux prototype its
   | at 0.6 units | 773 µs, 6243 cells | 1022 µs, 6347 cells |
 
   At the stop it costs the same; up close a third more.
+- **QEMU, x86, this container (TCG, 4 CPUs):** the whole wm suite passed at ca0d99027 (21 checks) and again at c5984ecd0 (22).
 - **Not done yet:**
-  - the QEMU wm and reef suites on this commit;
+  - the reef suite on this commit;
   - MOB's answer on the prototype's arms (asked on `internal-dev-messages`, `MOB/2026-12-16T1029Z-APP-aquarium-tilt-steering-and-the-anemones-arms.md`);
   - the look on the boards and the phone.
 

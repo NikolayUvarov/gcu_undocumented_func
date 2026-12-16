@@ -62,8 +62,9 @@ The POCO C40's sensor is a Silan SC7A20 accelerometer (MOB's `jr510_accel`, 1000
 - **Host tests:**
   - `tests/aquarium_host.rs`, 6 new: the stick for both bases and every desk turn, the dead zone, the bounds and the ease; the fish steered within the sand, the top and its corridor, and let go; the travel camera within its turn and corridor, on its schedule, and back on the path; a shrimp eaten once by the fish or the camera and none by a camera not steered; the same tilts giving the same scene, and off or without a sensor nothing changed; the count at the top right from the first shrimp the camera ate through the tilt, and from none again. All 51 pass.
   - `tests/wm_host.rs`: the key's round trip and a wrong value named, the Steering row. All 77 pass.
+- **QEMU, x86, this container (TCG, 4 CPUs):** the whole wm suite passed at ca0d99027 (21 checks) and again at c5984ecd0 (22). The saved settings line carries `aquarium-steer = off`; the suite does not switch steering on.
 - **Not done yet:**
-  - the QEMU wm and reef suites on this work, once the image is built;
+  - the reef suite on this work;
   - the reading: MOB's gravity through `display.wit` (asked, `requests-MOB.md`), then the steering on the phone at both bases.
 
 ## Related
