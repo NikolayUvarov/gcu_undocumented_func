@@ -29,3 +29,17 @@
 ## Related
 
 [178-DRV-0139](178-DRV-0139-the-a733s-viplite-npu-behind-178s-interface.md), [178-DRV-0155](178-DRV-0155-the-a733s-npu-job-builder.md), [178-MOB-0024](178-MOB-0024-a733-npu-native-path.md), [178-KRN-0341](178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md).
+
+## Progress, 2026-12-16: the front end on a register model
+
+`a733_npu/src/fe.rs` holds what vipcore v2 does for one job, used under its MIT licence:
+
+- the commands (WAIT, LINK, EVENT, END);
+- the start: command address +0x654, control +0x3a4 with the prefetch in 8-byte units;
+- completion by event 4 at the acknowledge register +0x10, which a read clears;
+- the fault bits (AXI, MMU, cancel, error);
+- the soft reset: clock control and isolation at +0x000, +0x3a8 pulsed, two clean passes within ten tries, then idle 0x7fffffff.
+
+Around them it keeps one job at a time with a generation and a deadline. A fault, a missed deadline or a cancel resets the core. An event after a reset is reported stale. A reset that does not complete quarantines the core.
+
+`tests/a733_npu_fe_host.rs` covers this with 8 tests on a model core. Plan item 4's ring, timeout, reset, late completion and stuck-reset cases are covered. The MMU tables and the pool are not yet. No crate, binary, grant or board run yet.
