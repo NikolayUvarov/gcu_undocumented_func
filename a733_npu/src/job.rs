@@ -16,10 +16,11 @@ pub struct Quant { pub scale: f32, pub zero: u8 }
 /// One convolution as the NN core runs it, stride 1: `weights[((oc * in_ch + ic) * kernel + ky) * kernel + kx]`, tensors
 /// planar (x fastest, then y, then channel). `pad` keeps the size ("same", odd kernels from 3); without it the output
 /// is `kernel - 1` smaller. `relu` clamps below the output zero point. `tiling_stride` is 2 for the job a stride-2
-/// convolution becomes (`lower_stride2`), which Mesa tiles for its stride.
+/// convolution becomes (`lower_stride2`), which Mesa tiles for its stride. `depthwise`: each output channel convolves its
+/// own input channel (in_ch == out_ch), `weights[(oc * kernel + ky) * kernel + kx]`.
 #[derive(Clone, Copy, Debug)]
 pub struct Conv<'a> {
-    pub width: u32, pub height: u32, pub in_ch: u32, pub out_ch: u32, pub kernel: u32, pub pad: bool, pub relu: bool, pub tiling_stride: u32,
+    pub width: u32, pub height: u32, pub in_ch: u32, pub out_ch: u32, pub kernel: u32, pub pad: bool, pub relu: bool, pub tiling_stride: u32, pub depthwise: bool,
     pub input: Quant, pub weight: Quant, pub output: Quant, pub weights: &'a [u8], pub bias: &'a [i32],
 }
 
@@ -34,7 +35,8 @@ impl Conv<'_> {
         // one input channel into 2x2, which this builder does not.
         if !(1..=7).contains(&self.kernel) || self.kernel > self.width || self.kernel > self.height || (self.pad && self.kernel != 3 && self.kernel != 5)
             || (self.kernel == 1 && self.in_ch == 1) || !(1..=2).contains(&self.tiling_stride) { return Err(Refused::Shape); }
-        if self.weights.len() != (self.in_ch * self.out_ch * self.kernel * self.kernel) as usize { return Err(Refused::Weights); }
+        if self.depthwise && self.in_ch != self.out_ch { return Err(Refused::Shape); }
+        if self.weights.len() != (self.out_ch * self.kernel_size()) as usize { return Err(Refused::Weights); }
         if self.bias.len() != self.out_ch as usize { return Err(Refused::Bias); }
         let s = self.conv_scale();
         if !(s.is_finite() && s > 0.0 && s < 1.0) || [self.input, self.weight, self.output].iter().any(|q| !(q.scale.is_finite() && q.scale > 0.0)) { return Err(Refused::Scale); }
@@ -43,12 +45,14 @@ impl Conv<'_> {
     /// Mesa's float arithmetic: (input scale x weight scale) / output scale, in f32.
     pub fn conv_scale(&self) -> f32 { (self.input.scale * self.weight.scale) / self.output.scale }
     pub fn tensor_bytes(&self, channels: u32) -> usize { (self.width * self.height * channels) as usize }
+    /// Weights per output channel: a depthwise kernel reads one input channel.
+    pub fn kernel_size(&self) -> u32 { (if self.depthwise { 1 } else { self.in_ch }) * self.kernel * self.kernel }
     pub fn out_width(&self) -> u32 { if self.pad { self.width } else { self.width + 1 - self.kernel } }
     pub fn out_height(&self) -> u32 { if self.pad { self.height } else { self.height + 1 - self.kernel } }
     pub fn out_bytes(&self) -> usize { (self.out_width() * self.out_height() * self.out_ch) as usize }
     /// A 1x1 convolution of a `width` x `height` image.
     pub fn pointwise<'a>(width: u32, height: u32, in_ch: u32, out_ch: u32, q: [Quant; 3], weights: &'a [u8], bias: &'a [i32]) -> Conv<'a> {
-        Conv { width, height, in_ch, out_ch, kernel: 1, pad: false, relu: false, tiling_stride: 1, input: q[0], weight: q[1], output: q[2], weights, bias }
+        Conv { width, height, in_ch, out_ch, kernel: 1, pad: false, relu: false, tiling_stride: 1, depthwise: false, input: q[0], weight: q[1], output: q[2], weights, bias }
     }
 }
 
@@ -180,7 +184,7 @@ pub const HEADER_BYTES: usize = 64;
 /// Bytes Mesa reserves for the coefficients: header, two copies of each core's padded body, a tail.
 pub fn coefficient_room(core: &Core, c: &Conv) -> usize {
     let cores = c.out_ch.min(core.nn_cores);
-    (64 + cores * align(div_up(c.out_ch, cores) * (c.in_ch * c.kernel * c.kernel + 8), 64) * 2 + 64) as usize
+    (64 + cores * align(div_up(c.out_ch, cores) * (c.kernel_size() + 8), 64) * 2 + 64) as usize
 }
 
 /// etna_ml_create_coeffs_v8: header, one weight stream per core, then each channel's bias with the zero-point
@@ -211,16 +215,25 @@ pub fn coefficients(core: &Core, c: &Conv, out: &mut [u8]) -> Result<usize, Refu
                 let remaining = c.out_ch - cores * (superblocks - 1) * full;
                 remaining / cores + u32::from(core_index < remaining % cores)
             } else { full };
-            let kernel_size = c.in_ch * c.kernel * c.kernel;
-            let blocks = div_up(kernel_size, 9);
+            // encode_superblock: blocks of 9 weights (a depthwise kernel whole, padded to 9), kernels in turn; a depthwise
+            // core takes every nn_cores-th channel, from the last core's first.
+            let kernel_size = c.kernel_size();
+            let block_size = if c.depthwise { (c.kernel * c.kernel).max(9) } else { 9 };
+            let blocks = div_up(kernel_size, block_size);
+            let first_channel = if c.depthwise { cores - core_index - 1 + cores * full * s } else { first[s as usize] };
             for block in 0..blocks {
                 for kernel in 0..in_block {
-                    let oc = first[s as usize] + kernel;
-                    for k in 0..9 {
-                        let i = k + block * 9;
+                    let oc = if c.depthwise {
+                        let n = core.nn_cores;
+                        let oc = first_channel + kernel * n;
+                        if c.out_ch > 1 && oc >= c.out_ch - c.out_ch % n { oc - (n - c.out_ch % n) } else { oc }
+                    } else { first_channel + kernel };
+                    for k in 0..block_size {
+                        let i = k + block * block_size;
                         let w = if i >= kernel_size { wz } else { c.weights[(oc * kernel_size + i) as usize] };
                         e.byte(w.wrapping_sub(wz))?;
                     }
+                    if c.depthwise && block_size % 9 != 0 { for _ in 0..9 - block_size % 9 { e.byte(0)?; } }
                 }
             }
             first[s as usize] += in_block;
@@ -231,7 +244,7 @@ pub fn coefficients(core: &Core, c: &Conv, out: &mut [u8]) -> Result<usize, Refu
     let mut at = e.bits.word * 4;
     let correction = 128i32 - c.input.zero as i32;
     for oc in 0..c.out_ch {
-        let size = c.in_ch * c.kernel * c.kernel;
+        let size = c.kernel_size();
         let corr = (0..size).fold(0i32, |acc, i| acc.wrapping_add((c.weights[(oc * size + i) as usize] as i32 - wz as i32).wrapping_mul(correction)));
         e.bits.out.get_mut(at..at + 4).ok_or(Refused::Room)?.copy_from_slice(&c.bias[oc as usize].wrapping_add(corr).to_le_bytes());
         at += 4;
@@ -286,7 +299,7 @@ pub fn descriptor(core: &Core, c: &Conv, at: &Addresses, coef_cache: u32) -> Res
     set(17, 0, 16, out_x); set(17, 24, 8, (bits >> 7) & 0xff);
     // word 18: Mesa's v8 marks for an offset input (unused7_2 and unused7_3)
     set(18, 0, 26, 0); set(18, 29, 1, c.pad as u32); set(18, 30, 2, c.pad as u32); set(19, 0, 26, 0xffff_ffff >> 6); set(20, 0, 26, 0); set(21, 0, 26, 0xffff_ffff >> 6);
-    set(22, 0, 8, c.weight.zero as u32); set(22, 8, 8, c.output.zero as u32); set(22, 18, 8, (bits >> 15) & 0xff);
+    set(22, 0, 8, c.weight.zero as u32); set(22, 8, 8, c.output.zero as u32); set(22, 17, 1, c.depthwise as u32); set(22, 18, 8, (bits >> 15) & 0xff);
     // further1..8
     set(28, 0, 32, 0x3ff_ffff); set(29, 0, 32, 0x7f80_0000); set(30, 0, 32, 0xff80_0000);
     Ok(d)
@@ -395,10 +408,38 @@ pub fn lower_stride2<'a>(c: &Conv<'a>, weights: &'a mut [u8]) -> Result<Conv<'a>
         weights[(((oc * 4 * ic) + 4 * z + p) * k2 + ky) * k2 + kx] = w;
     } } } } }
     let grow = if c.pad { c.kernel / 2 } else { 0 };
+    if c.depthwise { return Err(Refused::Shape); }
     let lowered = Conv { width: c.width.div_ceil(2) + grow, height: c.height.div_ceil(2) + grow, in_ch: 4 * c.in_ch, kernel: k2 as u32, pad: false, tiling_stride: 2, weights: &weights[..n], ..*c };
     lowered.check()?;
     Ok(lowered)
 }
+/// Per-channel weight quantization, as TFLite gives it: a scale and a zero point per output channel; the biases are then
+/// in units of the input scale times the channel's weight scale.
+pub struct PerChannel<'a> { pub scales: &'a [f32], pub zeros: &'a [u8] }
+/// Mesa's calc_quantization, requantize_weights and requantize_bias: this core has no per-channel scales, so the weights
+/// are requantized to one scale over all channels (lossy), into `weights` and `bias`. Returns that scale and zero point.
+pub fn requantize(c: &Conv, pc: &PerChannel, weights: &mut [u8], bias: &mut [i32]) -> Result<Quant, Refused> {
+    let (n, per) = (c.out_ch as usize, c.kernel_size() as usize);
+    if pc.scales.len() != n || pc.zeros.len() != n || c.weights.len() != n * per || c.bias.len() != n || weights.len() < n * per || bias.len() < n { return Err(Refused::Weights); }
+    let deq = |oc: usize, v: u8| pc.scales[oc] * (v as i32 - pc.zeros[oc] as i32) as f32; // float times int, in single precision
+    let (mut max, mut min) = (0.0f32, f32::MAX);
+    for oc in 0..n { for &v in &c.weights[oc * per..(oc + 1) * per] { let d = deq(oc, v); if d > max { max = d; } if d < min { min = d; } } }
+    // calc_quant_params
+    if max < min { core::mem::swap(&mut max, &mut min); }
+    let diff = max - if min < 0.0 { min } else { 0.0 };
+    let scale = diff / 255.0f32;
+    if !(scale > 0.0) { return Err(Refused::Scale); }
+    let zero = libm_round(-(min / scale) as f64) as i64 as u8;
+    for oc in 0..n { for i in 0..per {
+        // C's (uint8_t) of the rounded double, then the zero point added in 8 bits, as Mesa's code does on aarch64 and x86.
+        let r = libm_round(deq(oc, c.weights[oc * per + i]) as f64 / scale as f64) as i64;
+        weights[oc * per + i] = (r as u8).wrapping_add(zero);
+    } }
+    let bias_scale = scale * c.input.scale;
+    for oc in 0..n { bias[oc] = libm_round(((c.input.scale * pc.scales[oc]) * c.bias[oc] as f32) as f64 / bias_scale as f64) as i32; }
+    Ok(Quant { scale, zero })
+}
+
 /// The input `lower_stride2`'s job reads: channel 4z + p at (y, x) is input channel z at (2y + p/2, 2x + p%2), the input
 /// zero point past the image. `input(z, y, x)` reads the original image.
 pub fn reshuffle2(lowered: &Conv, input: impl Fn(usize, usize, usize) -> Option<u8>, mut out: impl FnMut(usize, u8)) {

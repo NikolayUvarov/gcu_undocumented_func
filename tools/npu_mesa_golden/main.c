@@ -26,12 +26,15 @@ static void encode(struct etna_operation *op) {
 }
 /* The shapes' weights, OHWI as TFLite stores them, and their quantization (tests/a733_npu_job_host.rs repeats both). */
 static uint8_t shape_weight(unsigned i, unsigned oc) { return (uint8_t)((i * 29u + oc * 7u + 3u) % 251u); }
-static void shape(const char *name, unsigned w, unsigned ic, unsigned oc, unsigned k, unsigned stride, bool pad, bool relu) {
+/* depthwise: weights [1][ky][kx][oc] as TFLite stores them; per_channel: scales (1 + oc % 4) / 256 and zero points
+ * 113 + oc % 7 per output channel, requantized as Mesa does for a core without per-channel scales. */
+static void shape(const char *name, unsigned w, unsigned ic, unsigned oc, unsigned k, unsigned stride, bool pad, bool relu, bool depthwise, bool per_channel) {
    struct etna_ml_subgraph g = { .screen = &screen };
    struct etna_operation op = {0};
-   unsigned n = oc * k * k * ic;
+   printf("shape %s\n", name);
+   unsigned n = depthwise ? k * k * oc : oc * k * k * ic;
    uint8_t *weights = malloc(n);
-   for (unsigned i = 0; i < n; i++) weights[i] = shape_weight(i, i / (k * k * ic));
+   for (unsigned i = 0; i < n; i++) weights[i] = shape_weight(i, depthwise ? i % oc : i / (k * k * ic));
    int32_t *bias = malloc(4 * oc);
    for (unsigned o = 0; o < oc; o++) bias[o] = (int32_t)o * 100 - 700;
    op.type = ETNA_JOB_TYPE_NN; op.pointwise = k == 1; op.stride = stride; op.padding_same = pad; op.relu = relu;
@@ -45,9 +48,25 @@ static void shape(const char *name, unsigned w, unsigned ic, unsigned oc, unsign
    op.weight_width = op.weight_height = k;
    op.weight_tensor = weights; op.weight_tensor_size = n;
    op.bias_tensor = (uint8_t *)bias; op.bias_tensor_size = 4 * oc;
-   /* As etna_ml_lower_convolution: a stride becomes a stride-1 job (transposing too), else the weights are transposed. */
+   op.depthwise = depthwise;
+   /* As etna_ml_lower_convolution: a depthwise kernel reordered, a stride becomes a stride-1 job (transposing too), else
+    * the weights are transposed; then per-channel weights requantized to one scale. */
+   if (depthwise && oc > 1) reorder_for_hw_depthwise(&g, &op);
    if (stride > 1) strided_to_normal(&g, &op); else if (ic > 1) transpose(&g, &op);
-   printf("shape %s\n", name);
+   if (per_channel) {
+      float *scales = malloc(4 * oc), *bias_scales = malloc(4 * oc);
+      int *zeros = malloc(sizeof(int) * oc);
+      for (unsigned o = 0; o < oc; o++) { scales[o] = (float)(1 + o % 4) / 256.0f; zeros[o] = 113 + o % 7; bias_scales[o] = op.input_scale * scales[o]; }
+      struct pipe_tensor wt = { scales, zeros }, bt = { bias_scales, NULL };
+      struct pipe_ml_operation pop = { .conv = { &wt, &bt, depthwise } };
+      float scale; uint8_t zero;
+      calc_quantization(&g, &pop, &op, &scale, &zero);
+      op.weight_scale = scale; op.weight_zero_point = zero;
+      requantize_weights(&g, &pop, &op);
+      requantize_bias(&g, &pop, &op);
+      printf("requantized %08x %u\n", fui(scale), zero);
+      dump("biases", op.bias_tensor, 4 * oc);
+   }
    printf("lowered %u %u %u %u %u\n", op.input_width, op.input_channels, op.weight_width, op.output_width, op.output_channels);
    dump("weights", op.weight_tensor, op.weight_tensor_size);
    encode(&op);
@@ -69,10 +88,13 @@ int main(void) {
    printf("shape first-job\n");
    encode(&op);
    printf("header_offsets symbol_map %zu stream_size %zu\n", offsetof(struct etna_nn_header_v8, symbol_map), offsetof(struct etna_nn_header_v8, stream_size));
-   shape("k3s1-valid-3-16", 16, 3, 16, 3, 1, false, false);
-   shape("k3s1-same-16-16-relu", 16, 16, 16, 3, 1, true, true);
-   shape("k1-3-16", 16, 3, 16, 1, 1, false, false);
-   shape("k1-16-16", 16, 16, 16, 1, 1, false, false);
-   shape("k3s2-same-3-16", 32, 3, 16, 3, 2, true, false);
+   shape("k3s1-valid-3-16", 16, 3, 16, 3, 1, false, false, false, false);
+   shape("k3s1-same-16-16-relu", 16, 16, 16, 3, 1, true, true, false, false);
+   shape("k1-3-16", 16, 3, 16, 1, 1, false, false, false, false);
+   shape("k1-16-16", 16, 16, 16, 1, 1, false, false, false, false);
+   shape("k3s2-same-3-16", 32, 3, 16, 3, 2, true, false, false, false);
+   shape("dw3-same-16", 16, 16, 16, 3, 1, true, false, true, false);
+   shape("dw3-valid-12", 16, 12, 12, 3, 1, false, false, true, false);
+   shape("k3s1-same-3-8-per-channel", 16, 3, 8, 3, 1, true, false, false, true);
    return 0;
 }

@@ -16,7 +16,7 @@ const POOL: usize = 0x5000;
 // The same core as Mesa reads the y strides (rows per plane): the golden bytes are Mesa's own.
 const MESA_A733: job::Core = job::Core { y_strides_in_bytes: false, ..A733 };
 fn golden_conv() -> Conv<'static> {
-    Conv { width: 32, height: 32, in_ch: 3, out_ch: 3, kernel: 1, pad: false, relu: false, tiling_stride: 1, weights: &WEIGHTS, bias: &BIAS,
+    Conv { width: 32, height: 32, in_ch: 3, out_ch: 3, kernel: 1, pad: false, relu: false, tiling_stride: 1, depthwise: false, weights: &WEIGHTS, bias: &BIAS,
         input: Quant { scale: f32::from_bits(0x3bd18ead), zero: 177 }, weight: Quant { scale: f32::from_bits(0x3bb281c0), zero: 53 },
         output: Quant { scale: f32::from_bits(0x3cc08893), zero: 29 } }
 }
@@ -155,7 +155,7 @@ fn the_first_jobs_arithmetic_meets_the_simulation_and_the_predeclared_bound() {
 
 // --- The shapes of 2026-12-16: Mesa's own encoder (tests/data/a733_npu_mesa_golden.txt, from tools/npu_mesa_golden) ---
 
-struct Golden { name: String, lowered: Vec<u32>, weights: Vec<u8>, tiling: Vec<u32>, coefficients: Vec<u8>, descriptor: Vec<u8> }
+struct Golden { name: String, lowered: Vec<u32>, weights: Vec<u8>, tiling: Vec<u32>, coefficients: Vec<u8>, descriptor: Vec<u8>, requantized: Option<(u32, u8)>, biases: Vec<u8> }
 fn goldens() -> Vec<Golden> {
     let text = include_str!("data/a733_npu_mesa_golden.txt");
     let mut out: Vec<Golden> = Vec::new();
@@ -171,7 +171,9 @@ fn goldens() -> Vec<Golden> {
         at += 1;
         let f: Vec<&str> = l.split_whitespace().collect();
         match f[0] {
-            "shape" => out.push(Golden { name: f[1].into(), lowered: vec![], weights: vec![], tiling: vec![], coefficients: vec![], descriptor: vec![] }),
+            "shape" => out.push(Golden { name: f[1].into(), lowered: vec![], weights: vec![], tiling: vec![], coefficients: vec![], descriptor: vec![], requantized: None, biases: vec![] }),
+            "requantized" => out.last_mut().unwrap().requantized = Some((u32::from_str_radix(f[1], 16).unwrap(), f[2].parse().unwrap())),
+            "biases" => { let n = f[1].parse().unwrap(); out.last_mut().unwrap().biases = hex_block(&mut at, n); }
             "lowered" => out.last_mut().unwrap().lowered = f[1..].iter().map(|v| v.parse().unwrap()).collect(),
             "tiling" => out.last_mut().unwrap().tiling = vec![f[1].parse().unwrap(), f[2].parse().unwrap(), f[4].parse().unwrap()],
             "weights" => { let n = f[1].parse().unwrap(); out.last_mut().unwrap().weights = hex_block(&mut at, n); }
@@ -182,10 +184,12 @@ fn goldens() -> Vec<Golden> {
     }
     out
 }
-// main.c's shapes: name, image side, in and out channels, kernel, stride, "same" padding, relu.
-const SHAPES: [(&str, u32, u32, u32, u32, u32, bool, bool); 5] = [
-    ("k3s1-valid-3-16", 16, 3, 16, 3, 1, false, false), ("k3s1-same-16-16-relu", 16, 16, 16, 3, 1, true, true),
-    ("k1-3-16", 16, 3, 16, 1, 1, false, false), ("k1-16-16", 16, 16, 16, 1, 1, false, false), ("k3s2-same-3-16", 32, 3, 16, 3, 2, true, false)];
+// main.c's shapes: name, image side, in and out channels, kernel, stride, "same" padding, relu, depthwise, per-channel.
+const SHAPES: [(&str, u32, u32, u32, u32, u32, bool, bool, bool, bool); 8] = [
+    ("k3s1-valid-3-16", 16, 3, 16, 3, 1, false, false, false, false), ("k3s1-same-16-16-relu", 16, 16, 16, 3, 1, true, true, false, false),
+    ("k1-3-16", 16, 3, 16, 1, 1, false, false, false, false), ("k1-16-16", 16, 16, 16, 1, 1, false, false, false, false),
+    ("k3s2-same-3-16", 32, 3, 16, 3, 2, true, false, false, false), ("dw3-same-16", 16, 16, 16, 3, 1, true, false, true, false),
+    ("dw3-valid-12", 16, 12, 12, 3, 1, false, false, true, false), ("k3s1-same-3-8-per-channel", 16, 3, 8, 3, 1, true, false, false, true)];
 const SHAPE_QUANT: [Quant; 3] = [Quant { scale: 1.0 / 64.0, zero: 128 }, Quant { scale: 1.0 / 128.0, zero: 120 }, Quant { scale: 1.0 / 16.0, zero: 100 }];
 // main.c's weights, OHWI, turned into this builder's [oc][ic][ky][kx].
 fn shape_weights(ic: u32, oc: u32, k: u32) -> Vec<u8> {
@@ -200,14 +204,28 @@ fn shape_weights(ic: u32, oc: u32, k: u32) -> Vec<u8> {
 fn the_shapes_encode_as_mesas_bytes() {
     let g = goldens();
     assert_eq!(g.len(), SHAPES.len());
-    for (golden, &(name, side, ic, oc, k, stride, pad, relu)) in g.iter().zip(SHAPES.iter()) {
+    assert!(g.iter().any(|x| x.requantized.is_some()));
+    for (golden, &(name, side, ic, oc, k, stride, pad, relu, depthwise, per_channel)) in g.iter().zip(SHAPES.iter()) {
         assert_eq!(golden.name, name);
-        let weights = shape_weights(ic, oc, k);
+        // A depthwise kernel is [1][ky][kx][oc] in TFLite: here [oc][ky][kx].
+        let weights = if depthwise {
+            let (k, oc) = (k as usize, oc as usize);
+            (0..oc * k * k).map(|j| { let (o, yx) = (j / (k * k), j % (k * k)); let n = yx * oc + o; ((n * 29 + o * 7 + 3) % 251) as u8 }).collect()
+        } else { shape_weights(ic, oc, k) };
         let bias: Vec<i32> = (0..oc as i32).map(|o| o * 100 - 700).collect();
-        let user = Conv { width: side, height: side, in_ch: ic, out_ch: oc, kernel: k, pad, relu, tiling_stride: 1,
+        let user = Conv { width: side, height: side, in_ch: ic, out_ch: oc, kernel: k, pad, relu, tiling_stride: 1, depthwise,
             input: SHAPE_QUANT[0], weight: SHAPE_QUANT[1], output: SHAPE_QUANT[2], weights: &weights, bias: &bias };
         let mut lowered_weights = vec![0u8; 4 * weights.len()];
-        let c = if stride == 2 { job::lower_stride2(&user, &mut lowered_weights).unwrap() } else { user };
+        let (mut rq_weights, mut rq_bias) = (vec![0u8; weights.len()], vec![0i32; oc as usize]);
+        let c = if stride == 2 { job::lower_stride2(&user, &mut lowered_weights).unwrap() } else if per_channel {
+            let scales: Vec<f32> = (0..oc).map(|o| (1 + o % 4) as f32 / 256.0).collect();
+            let zeros: Vec<u8> = (0..oc).map(|o| (113 + o % 7) as u8).collect();
+            let q = job::requantize(&user, &job::PerChannel { scales: &scales, zeros: &zeros }, &mut rq_weights, &mut rq_bias).unwrap();
+            assert_eq!(Some((q.scale.to_bits(), q.zero)), golden.requantized, "{name}: the requantized scale and zero point");
+            let b: Vec<u8> = rq_bias.iter().flat_map(|v| v.to_le_bytes()).collect();
+            assert_eq!(b, golden.biases, "{name}: the requantized biases");
+            Conv { weight: q, weights: &rq_weights, bias: &rq_bias, ..user }
+        } else { user };
         assert_eq!(vec![c.width, c.in_ch, c.kernel, c.out_width(), c.out_ch], golden.lowered, "{name}: lowered sizes");
         assert_eq!(c.weights, &golden.weights[..], "{name}: weights as Mesa orders them");
         let (tx, ty, sb) = job::tiling(&A733, &c);
@@ -232,7 +250,7 @@ fn several_jobs_share_one_submit_and_the_stride_two_input_is_reshuffled() {
     let w1 = shape_weights(3, 16, 3);
     let w2 = shape_weights(16, 16, 1);
     let bias: Vec<i32> = (0..16).map(|o| o * 100 - 700).collect();
-    let l1 = Conv { width: 16, height: 16, in_ch: 3, out_ch: 16, kernel: 3, pad: true, relu: true, tiling_stride: 1,
+    let l1 = Conv { width: 16, height: 16, in_ch: 3, out_ch: 16, kernel: 3, pad: true, relu: true, tiling_stride: 1, depthwise: false,
         input: SHAPE_QUANT[0], weight: SHAPE_QUANT[1], output: SHAPE_QUANT[2], weights: &w1, bias: &bias };
     let l2 = Conv::pointwise(16, 16, 16, 16, [SHAPE_QUANT[2], SHAPE_QUANT[1], SHAPE_QUANT[2]], &w2, &bias);
     let ops = [job::Op { conv: l1, layout: job::Layout { descriptor: 0x1000, coefficients: 0x2000, input: 0x6000, output: 0x8000 } },
@@ -257,7 +275,7 @@ fn several_jobs_share_one_submit_and_the_stride_two_input_is_reshuffled() {
     // A stride-2 3x3 "same" convolution: the reshuffled input times the lowered weights equals the strided convolution.
     let w = shape_weights(3, 4, 3);
     let b4 = [0i32; 4];
-    let user = Conv { width: 8, height: 8, in_ch: 3, out_ch: 4, kernel: 3, pad: true, relu: false, tiling_stride: 1,
+    let user = Conv { width: 8, height: 8, in_ch: 3, out_ch: 4, kernel: 3, pad: true, relu: false, tiling_stride: 1, depthwise: false,
         input: SHAPE_QUANT[0], weight: SHAPE_QUANT[1], output: SHAPE_QUANT[2], weights: &w, bias: &b4 };
     let mut lw = vec![0u8; 4 * w.len()];
     let low = job::lower_stride2(&user, &mut lw).unwrap();

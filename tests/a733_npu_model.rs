@@ -25,16 +25,26 @@ fn known() -> Vec<(Vec<u8>, Vec<u8>)> {
     list.push((conv_stream(&job::Conv { in_ch: 4, weights: &four, ..c }), four.to_vec()));
     let layers: Vec<(first::Shape, usize)> = first::SHAPES.iter().map(|s| (*s, 0)).chain(first::TWO_LAYERS.iter().enumerate().map(|(l, s)| (*s, l))).collect();
     for (s, l) in layers {
-        let n = (s.in_ch * s.out_ch * s.kernel * s.kernel) as usize;
+        let n = (s.out_ch * if s.depthwise { 1 } else { s.in_ch } * s.kernel * s.kernel) as usize;
         let w: Vec<u8> = (0..n).map(|i| first::shape_weight(i, i / (n / s.out_ch as usize))).collect();
         let b: Vec<i32> = (0..s.out_ch as usize).map(first::shape_bias).collect();
         let q = first::shape_quant(l);
-        let user = job::Conv { width: s.side, height: s.side, in_ch: s.in_ch, out_ch: s.out_ch, kernel: s.kernel, pad: s.pad, relu: s.relu, tiling_stride: 1,
+        let user = job::Conv { width: s.side, height: s.side, in_ch: s.in_ch, out_ch: s.out_ch, kernel: s.kernel, pad: s.pad, relu: s.relu, tiling_stride: 1, depthwise: s.depthwise,
             input: q[0], weight: q[1], output: q[2], weights: &w, bias: &b };
         let mut lowered = vec![0u8; 4 * n];
-        let c = if s.stride == 2 { job::lower_stride2(&user, &mut lowered).unwrap() } else { user };
+        let (mut rw, mut rb) = (vec![0u8; n], vec![0i32; s.out_ch as usize]);
+        let c = if s.stride == 2 { job::lower_stride2(&user, &mut lowered).unwrap() } else if s.per_channel {
+            let scales: Vec<f32> = (0..s.out_ch as usize).map(first::shape_scale).collect();
+            let zeros: Vec<u8> = (0..s.out_ch as usize).map(first::shape_zero).collect();
+            let wq = job::requantize(&user, &job::PerChannel { scales: &scales, zeros: &zeros }, &mut rw, &mut rb).unwrap();
+            job::Conv { weight: wq, weights: &rw, bias: &rb, ..user }
+        } else { user };
         list.push((conv_stream(&c), c.weights.to_vec()));
     }
+    // The probes' identity on two channels.
+    let probe = [2u8, 0, 0, 2];
+    let q = [job::Quant { scale: 1.0, zero: 0 }, job::Quant { scale: 0.5, zero: 0 }, job::Quant { scale: 1.0, zero: 0 }];
+    list.push((conv_stream(&job::Conv::pointwise(16, 16, 2, 2, q, &probe, &[0, 0])), probe.to_vec()));
     list
 }
 
@@ -69,7 +79,8 @@ impl Exec {
         let (k, nz, out_ch) = (field(0, 2, 4), field(0, 6, 14), field(4, 0, 14));
         let (w, h, ow, oh) = (field(1, 6, 13), field(1, 19, 13), field(3, 6, 13), field(3, 19, 13));
         let pad = if field(4, 16, 1) == 1 { 8 - field(2, 0, 3) } else { 0 };
-        let (relu, border) = (field(2, 24, 1) == 1, field(15, 2, 16));
+        let (relu, border, depthwise) = (field(2, 24, 1) == 1, field(15, 2, 16), field(22, 17, 1) == 1);
+        let kz = if depthwise { 1 } else { nz };
         let bias: Vec<i64> = (0..out_ch).map(|oc| self.word(coef + s.len() as u64 - 4 * out_ch as u64 + 4 * oc as u64) as i32 as i64).collect();
         let (wz, oz) = (field(22, 0, 8), field(22, 8, 8) + self.skew as i64);
         let scale = job::descriptor_scale(&d);
@@ -79,11 +90,12 @@ impl Exec {
         let out_at = |x: u64, y: u64, c: u64| match self.kind { Kind::Mesa => output + x + ox * y + ox * oy * c, Kind::Bytes => output + x + ox * y + oy * c };
         for oc in 0..out_ch { for y in 0..oh { for x in 0..ow {
             let mut acc = bias[oc as usize];
-            for z in 0..nz { for ky in 0..k { for kx in 0..k {
+            for z in 0..kz { for ky in 0..k { for kx in 0..k {
                 let (sy, sx) = (y + ky - pad, x + kx - pad);
-                let v = if sy >= 0 && sx >= 0 && sy < h && sx < w { self.byte(in_at(sx as u64, sy as u64, z as u64)) as i64 } else { border };
+                let zc = if depthwise { oc } else { z };
+                let v = if sy >= 0 && sx >= 0 && sy < h && sx < w { self.byte(in_at(sx as u64, sy as u64, zc as u64)) as i64 } else { border };
                 let (a, b) = if self.transpose_kernel { (kx, ky) } else { (ky, kx) };
-                acc += (weights[(((oc * nz + z) * k + a) * k + b) as usize] as i64 - wz) * (v - 128);
+                acc += (weights[(((oc * kz + z) * k + a) * k + b) as usize] as i64 - wz) * (v - 128);
             } } }
             let mut q = job::libm_round(acc as f64 * scale) + oz as f64;
             if relu { q = q.max(oz as f64); }
