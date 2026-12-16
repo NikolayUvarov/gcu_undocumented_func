@@ -19,6 +19,16 @@ mod htc;
 #[path = "../../wcn_wifi/src/wmi_htt.rs"]
 mod wmi_htt;
 
+// The bootloader only listens. Its pinned survey has one fixed TLV and patches the MAC at HTC offset 28.
+fn survey_vdev(out: &mut [u8]) -> Result<usize, wmi_htt::Error> {
+    let mut fixed = [0u8; 20];
+    fixed[4] = 2;
+    fixed[12] = 2;
+    let mut cmd = wmi_htt::WmiWriter::new(out, wmi_htt::WMI_VDEV_CREATE_CMDID)?;
+    cmd.tlv(86, &fixed)?;
+    Ok(cmd.finish())
+}
+
 fn main() {
     let mut client = wlfw::WlfwClient::new(0x88700000, 0x200000);
     // The optional DMS exchange runs on-device before these static templates.
@@ -96,12 +106,16 @@ fn main() {
     for (k, name) in ["channel", "station", "passive"].iter().enumerate() {
         let n = match k {
             0 => wmi_htt::passive_channels(wmi_htt::JR510_SURVEY, &mut req),
-            1 => wmi_htt::station_vdev([2, 0, 0, 0, 0, 0], &mut req),
+            1 => survey_vdev(&mut req),
             _ => radio.build_survey(0, &mut req),
         }.unwrap();
         h.on_rx(&[1, 2, 8, 0, 8, 0, 0, 0, 1, 4, 0, 0, 1, 1, 0, 0]).unwrap();
         let len = h.wrap_tx(1, &req[..n], &mut frame).unwrap();
         frame[5] = k as u8 + 1;
+        if k == 1 {
+            assert_eq!(len, 36);
+            assert_eq!(&frame[28..34], &[2, 0, 0, 0, 0, 0]);
+        }
         println!("static const u8 wmi_{name}[] = {{");
         for chunk in frame[..len].chunks(12) {
             for byte in chunk { print!("0x{byte:02x},"); }
