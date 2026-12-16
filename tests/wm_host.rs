@@ -4135,8 +4135,8 @@ fn the_background_rows_reach_steering_by_a_finger() {
         assert_eq!(wm.pointer(x, from, 1, 0), Action::Redraw);
         wm.pointer(x, to, 0, 0)
     }
-    // A phone upright and turned at 200 %, upright at 100 %, and a desktop.
-    for (w, h, touch) in [(45, 51, true), (103, 22, true), (90, 103, true), (160, 50, false)] {
+    // A phone upright and turned at 200 %, a short window, upright and turned at 100 %, and a desktop.
+    for (w, h, touch) in [(45, 51, true), (103, 22, true), (40, 20, true), (90, 103, true), (206, 45, true), (160, 50, false)] {
         let mut wm = Wm::new(w, h);
         wm.touch = touch;
         wm.background.picture = Picture::Aquarium;
@@ -4161,7 +4161,7 @@ fn the_background_rows_reach_steering_by_a_finger() {
         assert!((s.row, s.on_pages) == (0, true), "{}x{}: scrolling chose a row", w, h);
         assert_eq!(s.first_shown(&config, shown), row_count(&config) - shown, "{}x{}: Steering is the last row", w, h);
         let lines = draw(&mut wm);
-        assert!(lines[page.y].contains("↑ more") && !lines[page.y].contains('↓'), "{}x{}: {}", w, h, lines[page.y]);
+        assert!(lines[page.y].contains('↑') && !lines[page.y].contains('↓'), "{}x{}: the title says more rows are above: {}", w, h, lines[page.y]);
         // Further up it stays at the end.
         let y = row_at(&mut wm, page, shown, "Steering").unwrap();
         swipe(&mut wm, x, page.y + shown, page.y + 1);
@@ -4199,7 +4199,7 @@ fn the_background_rows_reach_steering_by_a_finger() {
         }
         assert_eq!(row_at(&mut wm, page, shown, "Picture"), Some(page.y + 1), "{}x{}", w, h);
         assert_eq!(wm.background.aquarium.steer, before);
-        assert!(draw(&mut wm)[page.y].contains("↓ more"), "{}x{}", w, h);
+        assert!(draw(&mut wm)[page.y].contains('↓'), "{}x{}: more rows below", w, h);
         wm.pointer(v, page.y + 1, 1, 0);
         let Action::Settings(c) = wm.pointer(v, page.y + 1, 0, 0) else { panic!("{}x{}: Picture's <", w, h) };
         assert_ne!(c.picture, Picture::Aquarium, "{}x{}", w, h);
@@ -4223,6 +4223,9 @@ fn the_background_rows_reach_steering_by_a_finger() {
     s.press(x, layout.window.y);
     s.release(x, layout.window.y + 4, &aquarium);
     assert_eq!(s.first_shown(&aquarium, shown), scrolled, "a swipe on the frame");
+    s.press(x, page.y);
+    s.release(x, page.y + 4, &aquarium);
+    assert_eq!(s.first_shown(&aquarium, shown), scrolled, "a swipe on the page's title");
     s.press(x, page.y + 4);
     s.release(x + 1, page.y + 2, &aquarium);
     assert_eq!(s.first_shown(&aquarium, shown), scrolled + 2, "a short swipe, a little across");

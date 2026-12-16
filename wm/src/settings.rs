@@ -984,8 +984,8 @@ impl Settings {
 
     /// The button or the finger up at cell (x, y) (100005-APP-0208): moved along a row by SWIPE cells or more, more
     /// across than up or down, it steps the value of the row where it went down, down to the left and up to the right;
-    /// moved less, a click where it went down; moved two rows or more, more up or down than across, on the background
-    /// page's rows, it scrolls them as far, the rows following the finger (100005-APP-0211); moved otherwise, nothing.
+    /// moved less, a click where it went down; moved two rows or more, more up or down than across, from one of the
+    /// background page's rows, it scrolls them as far, the rows following the finger (100005-APP-0211); otherwise nothing.
     pub fn release(&mut self, x: usize, y: usize, config: &Config) -> Outcome {
         let Some((px, py)) = self.press.take() else { return Outcome::Stay };
         let (dx, dy) = (x as i64 - px as i64, y as i64 - py as i64);
@@ -1004,12 +1004,11 @@ impl Settings {
         }
     }
 
-    // A finger's vertical swipe that began at cell (x, y): on the background page's rows, `by` rows further down (up when
-    // negative), from the first to the last; nothing chosen or changed.
+    // A finger's vertical swipe that began at cell (x, y): begun on one of the background page's rows (not its title),
+    // `by` rows further down (up when negative), from the first to the last; nothing chosen or changed.
     fn scroll_rows(&mut self, x: usize, y: usize, by: i64, config: &Config) {
-        let layout = self.layout();
-        if self.page != 0 || self.browser.is_some() || !layout.page.contains(x, y) { return; }
-        let shown = layout.rows_shown();
+        let (page, shown) = (self.layout().page, self.layout().rows_shown());
+        if self.page != 0 || self.browser.is_some() || !page.contains(x, y) || !(1..=shown).contains(&(y - page.y)) { return; }
         let most = row_count(config).saturating_sub(shown.max(1)) as i64;
         self.scroll = Some((self.first_shown(config, shown) as i64 + by).clamp(0, most) as usize);
     }
