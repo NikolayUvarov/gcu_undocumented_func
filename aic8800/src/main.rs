@@ -156,7 +156,12 @@ fn setup(args: &str, length: usize) -> Result<Setup, &'static str> {
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
     mind::about!("aic8800 — driver of the Orange Pi 4 Pro's AIC8800D80 Wi-Fi on the A733's SDC1: identification, firmware load,\none passive scan (205-DRV-0141).\nUsage: started by init.");
-    let args = mind::process::args_str();
+    run(mind::process::args_str());
+    // It stays, whatever happened: a service that ends would count against a trial boot's health.
+    loop { let _ = mind::time::sleep(60_000); }
+}
+
+fn run(args: &str) {
     if cap_info(SLOT_DEV0).0 != CAP_KIND_MMIO { say(format_args!("NO REGISTERS IN SLOT_DEV0: NOT DRIVEN")); return; }
     let Ok(registers) = Mmio::map(SLOT_DEV0) else { say(format_args!("SDC1'S PAGE NOT MAPPED: NOT DRIVEN")); return };
     if registers.len() < host::SPAN { say(format_args!("SDC1'S PAGE IS {} BYTES: SHORT", registers.len())); return; }
@@ -213,7 +218,6 @@ fn main(_info: &'static BootInfo) {
         passive(&mut ctl, radio.vif, band, list);
     }
     say(format_args!("DONE: NOTHING JOINED, NO FRAME SENT; MESSAGES {}, READS {}, RECORDS {}, BAD {}", ctl.counts.sent, ctl.counts.reads, ctl.counts.records, ctl.counts.bad));
-    loop { let _ = mind::time::sleep(60_000); }
 }
 
 // One passive scan of `channels`, each network said once; its end is SCANU_START_CFM_ADDTIONAL.
