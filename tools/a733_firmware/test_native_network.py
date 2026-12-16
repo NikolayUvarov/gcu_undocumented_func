@@ -51,9 +51,13 @@ class LiveNetwork(unittest.TestCase):
             self.assertIn('server https://example.test:9443/effector/\n', saved)
             policy = b'effector-policy 1\nagent on\nlog ring\nlog boot\nscreen on\nreboot on\n'
             self.assertEqual(files['data/effector/policy'], policy)
-            self.assertEqual(network_files(config)['data/effector/policy'], policy)
+            only_agent = network_files(config)
+            self.assertEqual(only_agent['data/effector/policy'], policy)
+            grant = b'effector 192.0.2.21 tcp 9443 31536000 10000000000'
+            self.assertEqual(only_agent['netpolicy.txt'], grant + b'\n')
+            self.assertNotIn('data/effector/agent_id', only_agent)
             self.assertEqual(files['netpolicy.txt'].splitlines(), [
-                b'effector 192.0.2.21 tcp 9443 3600 67108864',
+                grant,
                 b'netbench 192.0.2.43 tcp 4321 3600 67108864',
                 b'netbench 192.0.2.43 udp 4321 3600 67108864'])
 
