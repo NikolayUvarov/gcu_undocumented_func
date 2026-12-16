@@ -32,7 +32,14 @@ fn check(ep: Endpoint) -> Option<&'static str> {
     params[..9].copy_from_slice(&a.weights);
     for (o, b) in a.bias.iter().enumerate() { params[9 + 4 * o..13 + 4 * o].copy_from_slice(&b.to_le_bytes()); }
     // The seventh board run's first call failed when the service began to serve: each call's error is logged.
-    let status = match npu::status(ep) { Ok(s) => s, Err(e) => { mind::println!("[NPU_CLIENT] STATUS CALL: {:?}", e); return None } };
+    // The eighth run's first call, queued from 6 s while the service ran its check, failed with Peer: wait until the
+    // check is surely over, then try up to five times a second apart, logging each error.
+    let _ = mind::time::sleep(8000);
+    let mut status = None;
+    for attempt in 1..=5 {
+        match npu::status(ep) { Ok(s) => { status = Some(s); break } Err(e) => { mind::println!("[NPU_CLIENT] STATUS CALL {}: {:?}", attempt, e); let _ = mind::time::sleep(1000); } }
+    }
+    let status = status?;
     mind::println!("[NPU_CLIENT] STATUS: MODEL {:#x} CUSTOMER {:#x}, LOADED {}, RUNS {}, RESETS {}, QUARANTINED {}, DEADLINE {} MS", status.model, status.customer, status.loaded, status.runs, status.resets, status.quarantined, status.deadline_ms);
     let loaded = npu::load(ep, &npu::Job { layers: List::from_slice(&[layer])?, parameters: List::from_slice(&params)? }).ok()?;
     mind::println!("[NPU_CLIENT] LOAD: {:?}", loaded);
