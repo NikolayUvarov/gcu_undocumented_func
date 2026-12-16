@@ -31,6 +31,12 @@ The review is `MOB/2026-12-16T1319Z-APP-review-of-the-shells-power-off-on-the-po
 - **The release hint.** It shows only on the key menu's route (`shell/src/keymenuctl.rs`): a two-second hold of Power gives Menu, and `Menu::press` returns Shutdown on a hold after its question, with the key perhaps still down. A touch on `wm`'s menu or on Y/N gets no hint.
 - **The word.** It is a common string of its own, with no PMIC grants in the shell.
 
+MOB's bench then changed at 5a2ee4d86 (`ALL/2026-12-16T1354Z-MOB-frost-power-refusal-and-cable-wake.md`), after the maintainer saw the console left in front on a real timeout. APP's review is `MOB/2026-12-16T1426Z-APP-review-of-the-release-confirmation-and-the-return-on-refusal.md`. This task takes three things from it:
+
+- **The confirmation on release.** In the key menu's confirmation, `pmic_keys` sends the hold only on the debounced release, so a held key cannot outlast init's wait for the PMIC. The hint reads "Hold Power 2s, release", and the command itself prints no word about a key.
+- **The return on refusal only.** The key menu resumes the interrupted desktop only after init refused. After no answer, or a wire error, the console stays in front with the message, since the phone may be turning off. `PowerOff` (accepted, refused, unknown) is the one classification that both the words and the return use.
+- **Both routes alike.** The bench's direct route runs only with no window active. Otherwise Shutdown goes through the `shutdown` command, which clears the return first. If that case can happen on the phone, this task gives both routes the same return.
+
 ## Acceptance criteria
 
 - **Host tests:** the words for each answer of `phone-off`, and the choice of route by the arguments init gave, as plain functions with no system.
