@@ -1,6 +1,6 @@
 # MIND Core's Effector agent contract 1.4
 
-**Status:** implementation contract, 2026-10-15; 1.1 and 1.2 on 2026-10-22, 1.3 on 2026-10-29, 1.4 on 2026-10-30; the server's native contract 1.6, its reboot, on 2026-12-16 (below). No real-machine compatibility is claimed.
+**Status:** implementation contract, 2026-10-15; 1.1 and 1.2 on 2026-10-22, 1.3 on 2026-10-29, 1.4 on 2026-10-30; the server's native contract 1.6, its reboot, and single-use LAN operations (direct_v1) on 2026-12-16 (below). No real-machine compatibility is claimed.
 **Task:** [750-EFF-0001](../../issues/750-EFF-0001-protocol-contract.md).
 Publishing this subset was approved by the maintainer on 2026-10-09
 ([owner decision](../../issues-human/README.md#7-an-effector-server-for-mind-core)).
@@ -336,6 +336,31 @@ The Effector server's task 114 (`server/agent_protocol.md`, "Перезагру�
     - A refused restart is sent as `{"status":"failed","error":"orderly restart refused: …"}`.
     - No `completed` follows. The server completes the operation when a running heartbeat of the same agent, or of its `expect_agent_id`, names a new boot ID.
 - **The older trigger stays:** `exec_v1` with the command `reboot`, under the same `reboot on`.
+
+### Single-use LAN operations (direct_v1, the server's task 115; 750-EFF-0046)
+
+The Effector server's `docs/direct-lan.md` and `build/direct_lan.py`: one admitted operation's bytes go directly between the executor and the agent over a private network, under the server's admission, reservation and audit. It is the same client as the Linux and Windows 11 agents use.
+
+- **The owner's setup.** All three are needed; without them the heartbeat has no `direct` and the regular path stays.
+  - `direct A.B.C.D:PORT` in `effector.conf`: a private IPv4 of this machine (10/8, 172.16/12, 192.168/16), and a port of 1024 or more;
+  - `direct on` in the policy (`effector.wit` 2.3's `direct-allowed`), with the `deliver` and `collect` roots and `max-bytes` that the files need (at most 1 GiB);
+  - `listen effector tcp PORT from EXECUTOR/32` in `netpolicy.txt`.
+- **The offer.** The heartbeat carries `direct: {address, port, certificate_sha256}`.
+  - It is sent only while the address is an up card's, and is looked at every 10 s.
+  - **The certificate** is the device certificate, which `tls`'s server role presents. Its key never leaves the key service.
+  - **The pin is stable across restarts,** unlike the Linux agent's. The owner reads it with `tls cert` (the SHA-256 of its DER).
+  - **The device key is Ed25519,** so the executor's TLS 1.3 client must offer Ed25519. Python's `ssl` on OpenSSL 1.1.1+ does.
+- **A `direct_v1` command** (`operation` `exec`, `collect_file` or `deliver_file`; `new_hostport`; `direct {peer, key_sha256, certificate_sha256}`) runs in this order:
+  1. **Checks:** the peer must be on the card's subnet and the pin ours. Then the server's authority is asked: `direct_check: true` on `/api/commands/ack`, answered `direct_active`. On a dropped kept connection it is asked once more on a new one.
+  2. **One listener** through `tls` (a client badged `BADGE_TLS_LISTEN`, 750-NET-0124), for the peer alone. A connection from any other address is closed.
+  3. **One `POST /direct/{id}`** whose `X-Effector-Local-Key` hashes to `key_sha256`. A wrong one is answered 403, and the listener waits on. After the right one, the listener closes, so a replay finds no one.
+  4. **The authority again** at the request, every 3 s while bytes move, and before a delivery is committed.
+  5. **The operation:**
+     - `exec` runs what the agent runs: `health`;
+     - `deliver_file` streams the body into the gateway's delivery;
+     - `collect_file` streams the gateway's file back with `Content-Length` and `X-Content-Sha256`, hashing it as it goes.
+  6. **The outcome is the command's answer,** sent by the usual ACK. A delivery's or collection's answer is `{"path","status":"completed","exit_code":0,"direct":true,"size","sha256"}`.
+- **The refusals** are the Linux agent's codes: `invalid_direct_request`, `direct_not_authorized`, `direct_bind_failed`, `direct_unreachable_or_firewall` (no valid request within 20 s), `direct_cancelled_or_expired` and `direct_source_changed`.
 
 ## Bounds and errors
 

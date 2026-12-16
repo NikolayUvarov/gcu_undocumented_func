@@ -16,6 +16,7 @@ use alloc::{boxed::Box, rc::Rc, string::String, vec::Vec};
 use core::cell::Cell;
 mod workers;
 mod beat;
+mod direct_op;
 use effector::session::{self, Accepted, Artifact, Outcome, RebootStep, Session, Time};
 use effector::{bench, config, incoming, journal, telemetry, trial_journal, update, wire};
 use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, SLOT_FILE, SLOT_LIFECYCLE, SLOT_NETWORK, SLOT_PARSE, SLOT_TLS, SLOT_VFS};
@@ -430,6 +431,9 @@ struct Agent {
     quiet_until: usize, // after that heartbeat no other goes, nor a poll, until the restart or this time
     boot_id: String, // this boot's ID for the native contract 1.6, empty when there is none (750-EFF-0044)
     reboot_after: Option<RebootAfter>, // a native reboot answered `accepted`: the gateway is asked once its ACK is taken
+    direct_look_at: usize, // when the offer of single-use LAN operations is looked at again (750-EFF-0046)
+    direct_cached: Option<direct_op::Offer>, // that offer as last looked at
+    direct_pending: Option<direct_op::Pending>, // a direct_v1 command's `direct` object, from its poll until it runs
 }
 
 /// A native `reboot` waiting for its answer's ACK, and what the gateway's origin names (750-EFF-0044).
@@ -612,6 +616,8 @@ impl Agent {
 
     #[inline(never)]
     fn heartbeat(&mut self, stopping: bool, waiting: Option<session::Id>) -> Outcome {
+        // The offer of single-use LAN operations, looked at before the heartbeat borrows the rest (750-EFF-0046).
+        let offer = if stopping { None } else { self.direct_offer().cloned() };
         // A benchmark under way, or an update waiting for its restart, holds the one slot as an answer waiting does.
         let own = self.running.as_ref().map(|r| (r.id.as_str(), r.action.as_str())).or(self.update.as_ref().map(|u| (u.pending.id.as_str(), u.pending.action.as_str())));
         let waiting = waiting.or_else(|| own.and_then(|(id, _)| session::Id::command(id).ok()));
@@ -634,7 +640,8 @@ impl Agent {
         let h = wire::Heartbeat { agent_id: &self.agent_id, hostname: &self.hostname, arch: wire::arch(), agent_version: env!("CARGO_PKG_VERSION"), stopping, agent_time, busy, load: self.load,
             update: wire::fallback(&self.fallback), volatile: self.volatile,
             native: wire::Native { boot_id: &self.boot_id, reboot_allowed: matches!(gateway::reboot_allowed(GATEWAY), Ok(true)),
-                                   trial_pending: self.update.is_some() || self.journal_gate.held() } };
+                                   trial_pending: self.update.is_some() || self.journal_gate.held() },
+            direct: offer.as_ref().map(|o| wire::DirectOffer { address: &o.address, port: o.port, certificate_sha256: &o.certificate }) };
         let Ok(body) = wire::heartbeat(&mut buf, &h) else { return Outcome::Permanent };
         let body: Vec<u8> = body.to_vec();
         let Some(status) = self.request(Method::Post, "/api/heartbeat", "", Some(&body)) else { return Outcome::Retry };
@@ -809,13 +816,19 @@ impl Agent {
         if let Some(l) = self.load { let _ = core::fmt::write(&mut query, format_args!("&load_percent={}.{:03}", l.percent / 1000, l.percent % 1000)); }
         let outcome = match self.request(Method::Get, "/api/commands/poll", &query, None) {
             None => Outcome::Retry,
-            Some(200) => match self.answer(|v| wire::commands(v).map(|c| (c.count, c.activation_required, c.list.map(|d| d.map(|d| (String::from(d.command.id), String::from(d.command.agent_id), String::from(d.command.action), String::from(d.command.program), String::from(d.command.payload), d.command.expires_unix, String::from(d.initiator), String::from(d.reason))))))) {
+            Some(200) => match self.answer(|v| wire::commands(v).map(|c| (c.count, c.activation_required, c.list.map(|d| d.map(|d| (String::from(d.command.id), String::from(d.command.agent_id), String::from(d.command.action), String::from(d.command.program), String::from(d.command.payload), d.command.expires_unix, String::from(d.initiator), String::from(d.reason),
+                    String::from(d.operation), d.direct.map(|x| (String::from(x.peer), String::from(x.key_sha256), String::from(x.certificate_sha256))))))))) {
                 Ok((count, activation, list)) => {
                     if activation && !self.activation_noted { mind::println!("EFFECTOR: THE SERVER WAITS FOR THE OWNER TO ACTIVATE THIS AGENT"); self.activation_noted = true; }
                     self.activated = !activation;
                     took_command = count > 0;
-                    for (id, agent_id, action, program, payload, expires_unix, initiator, reason) in list.iter().take(count).flatten() {
+                    for (id, agent_id, action, program, payload, expires_unix, initiator, reason, operation, direct) in list.iter().take(count).flatten() {
                         let command = session::Command { id, agent_id, action, program, payload, expires_unix: *expires_unix };
+                        // A direct_v1 command's `direct` object, for its run (750-EFF-0046).
+                        if action == "direct_v1" {
+                            self.direct_pending = direct.as_ref().map(|(peer, key, certificate)| direct_op::Pending { id: id.clone(), operation: operation.clone(),
+                                peer: peer.clone(), key_sha256: key.clone(), certificate_sha256: certificate.clone() });
+                        }
                         // With the journal not written, nothing is stored: each command is answered at once (801-EFF-0032).
                         if session.journal_failed() { self.unjournaled(id, action, payload, initiator, reason); continue; }
                         // An action the gateway serves runs once, for a new command in time whose answer the journal
@@ -848,7 +861,17 @@ impl Agent {
     #[inline(never)]
     fn unjournaled(&mut self, id: &str, action: &str, payload: &str, initiator: &str, reason: &str) {
         use session::{Failure, Final};
-        let reboot = action == "exec_v1" && self.parsed(payload.as_bytes(), |v| wire::exec_command(v).map(String::from)).ok().is_some_and(|c| c.trim() == "reboot");
+        let command = if action == "exec_v1" { self.parsed(payload.as_bytes(), |v| wire::exec_command(v).map(String::from)).ok() } else { None };
+        let reboot = command.as_deref().is_some_and(|c| c.trim() == "reboot");
+        // The health check reads and changes nothing, so it is answered too, unhealthy and naming the journal's failing
+        // step (never its contents): a bench tells a lost journal from a lost connection (801-EFF-0048).
+        let health = command.as_deref().is_some_and(|c| c.trim() == "health");
+        let mut text = [0u8; 1024];
+        let said = health.then(|| {
+            let state = health_line().map_or_else(|| String::from("no gateway"), |(_, l)| String::from(l.split_once(": ").map_or(l.as_str(), |(_, rest)| rest)));
+            let line = alloc::format!("unhealthy: {}; the agent's journal cannot be written ({}): commands but health and reboot are refused unjournaled", state, self.journal_problem);
+            wire::exec_result(&mut text, 1, &line, "journal").ok().and_then(|j| core::str::from_utf8(j).ok()).map(String::from)
+        }).flatten();
         let answer = if !reboot { Final::Failed(Failure::Journal) } else {
             match gateway::reboot(GATEWAY, &origin(id, initiator, reason, ACTION_S), REBOOT_DELAY_MS) {
                 Ok(Ok(())) => { self.restart_at = Some(now() + REBOOT_DELAY_MS as usize); Final::Completed }
@@ -857,12 +880,13 @@ impl Agent {
             }
         };
         let mut buf = [0u8; 1024];
-        let status = match wire::ack(&mut buf, id, answer.result_json()) {
+        let status = match wire::ack(&mut buf, id, said.as_deref().unwrap_or(answer.result_json())) {
             Ok(body) => { let body = body.to_vec(); self.request(Method::Post, "/api/commands/ack", "", Some(&body)) }
             Err(_) => None,
         };
         let taken = if status == Some(200) && self.answer(wire::ok_answer).is_ok() { "ACCEPTED" } else { "NOT ACCEPTED" };
         if reboot { mind::println!("EFFECTOR: THE JOURNAL CANNOT BE WRITTEN: reboot {} ANSWERED {} WITHOUT IT, {}", id, answer.status(), taken); }
+        else if said.is_some() { mind::println!("EFFECTOR: THE JOURNAL CANNOT BE WRITTEN: health {} ANSWERED UNHEALTHY WITHOUT IT, {}", id, taken); }
         else { mind::println!("EFFECTOR: {} {} REFUSED UNJOURNALED (journal), {}", id, action, taken); }
     }
 
@@ -984,7 +1008,9 @@ impl Agent {
         let busy = busy.map(|(command, action)| wire::Busy { since, command, action });
         let h = wire::Heartbeat { agent_id: &self.agent_id, hostname: &self.hostname, arch: wire::arch(), agent_version: env!("CARGO_PKG_VERSION"), stopping: false, agent_time: None,
             busy, load: self.load, update: wire::fallback(&self.fallback), volatile: self.volatile,
-            native: wire::Native { boot_id: &self.boot_id, reboot_allowed: false, trial_pending: self.update.is_some() || self.journal_gate.held() } };
+            native: wire::Native { boot_id: &self.boot_id, reboot_allowed: false, trial_pending: self.update.is_some() || self.journal_gate.held() },
+            // The offer stays in the worker's heartbeats too: a direct operation holds the session (750-EFF-0046).
+            direct: self.direct_cached.as_ref().map(|o| wire::DirectOffer { address: &o.address, port: o.port, certificate_sha256: &o.certificate }) };
         if let Ok(body) = wire::heartbeat(&mut buf, &h) { beat::session::body(body); }
     }
 
@@ -1022,6 +1048,7 @@ impl Agent {
             "deploy" => self.deploy(id, payload, &o),
             "update_agent" => self.update_agent(command, admitted, &o),
             "reboot" => self.native_reboot(id, program, initiator, reason),
+            "direct_v1" => self.direct_operation(id, payload, &o),
             "collect_logs" => self.collect_logs(id, payload, &o),
             "screenshot" => {
                 let opened = gateway::open_screen(GATEWAY, &o);
@@ -1117,14 +1144,7 @@ impl Agent {
     #[inline(never)]
     fn health(&mut self, id: &str) -> session::Final {
         use session::{Failure, Final};
-        let Ok(s) = gateway::status(GATEWAY) else { return Final::Failed(Failure::Unsupported) };
-        let services = s.services.as_slice();
-        let running = services.iter().filter(|v| v.state == gateway::ServiceState::Running).count();
-        let quarantined: Vec<&str> = services.iter().filter(|v| v.state == gateway::ServiceState::Quarantined).map(|v| v.name.as_str()).collect();
-        let healthy = s.policy && quarantined.is_empty();
-        let mut line = alloc::format!("{}: up {} s, {} services running", if healthy { "healthy" } else { "unhealthy" }, s.uptime_ms / 1000, running);
-        if !quarantined.is_empty() { line.push_str(&alloc::format!(", quarantined: {}", quarantined.join(" "))); }
-        if !s.policy { line.push_str(", no owner's policy loaded"); }
+        let Some((healthy, line)) = health_line() else { return Final::Failed(Failure::Unsupported) };
         let mut buf = [0u8; 1024];
         let kept = wire::exec_result(&mut buf, if healthy { 0 } else { 1 }, &line, "exit status 1").ok().is_some_and(|json| self.keep_result(id, json));
         mind::println!("EFFECTOR: {}: {}", id, line);
@@ -1587,6 +1607,20 @@ impl trial_journal::Files for JournalFiles<'_> {
     }
 }
 
+/// The health check's verdict and line (750-EFF-0022), from the gateway's status: healthy when the owner's policy is
+/// loaded and no boot service is quarantined. None without the gateway.
+fn health_line() -> Option<(bool, String)> {
+    let s = gateway::status(GATEWAY).ok()?;
+    let services = s.services.as_slice();
+    let running = services.iter().filter(|v| v.state == gateway::ServiceState::Running).count();
+    let quarantined: Vec<&str> = services.iter().filter(|v| v.state == gateway::ServiceState::Quarantined).map(|v| v.name.as_str()).collect();
+    let healthy = s.policy && quarantined.is_empty();
+    let mut line = alloc::format!("{}: up {} s, {} services running", if healthy { "healthy" } else { "unhealthy" }, s.uptime_ms / 1000, running);
+    if !quarantined.is_empty() { line.push_str(&alloc::format!(", quarantined: {}", quarantined.join(" "))); }
+    if !s.policy { line.push_str(", no owner's policy loaded"); }
+    Some((healthy, line))
+}
+
 /// The heartbeat worker (801-EFF-0039), with the connection's settings: the session's heartbeats go on while it is held.
 #[inline(never)]
 fn start_beat(agent: &mut Agent) {
@@ -1747,7 +1781,8 @@ fn start(trial: bool) -> (Box<Agent>, Box<Session>, Option<usize>) {
     let mut agent = Box::new(Agent { config, token: String::new(), agent_id: String::new(), own_hostname: hostname.clone(), hostname, dir, volatile, connection: None, reconnect_at: 0, reconnect_ms: 1000, body: Vec::new(), activation_noted: false, activated: false,
         telemetry_at: 0, last: None, telemetry_said: None, executed: 0, executed_total: 0, cpu_model: cpu_model(),
         load: None, load_at: 0, busy_since: None, held: None, running: None, update: None, restart_at: None, quiet_until: 0,
-        answered_at: now(), problem: String::from("NOT CONNECTED YET"), step: None, pool: Box::new(workers::Pool::new()), fallback: String::new(), journal_problem: String::new(), journal_gate: trial_journal::Gate::new(trial), vfs_pid: vfs_pid(), degraded: false, vfs_checked_at: 0, boot_id: String::new(), reboot_after: None });
+        answered_at: now(), problem: String::from("NOT CONNECTED YET"), step: None, pool: Box::new(workers::Pool::new()), fallback: String::new(), journal_problem: String::new(), journal_gate: trial_journal::Gate::new(trial), vfs_pid: vfs_pid(), degraded: false, vfs_checked_at: 0, boot_id: String::new(), reboot_after: None,
+        direct_look_at: 0, direct_cached: None, direct_pending: None });
     let kept = if service && !agent.config.no_token() { read_file(&agent.path("token"), config::TOKEN_MAX + 2) } else { None };
     match kept.as_deref().and_then(config::token).or_else(|| owner_token.as_deref().and_then(config::token)) {
         _ if agent.config.no_token() => mind::println!("EFFECTOR: NO AGENT TOKEN (token none): THE SERVER ASKS NONE"),

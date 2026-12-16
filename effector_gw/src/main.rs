@@ -745,6 +745,8 @@ fn main(_info: &'static BootInfo) {
             wit::Request::State => wit::reply_state(reply, &place),
             // The heartbeat's `reboot_allowed` (750-EFF-0044): the policy's word, with init's client to ask.
             wit::Request::RebootAllowed => wit::reply_reboot_allowed(reply, gw.reboot_allowed(badge) && present(SLOT_LIFECYCLE)),
+            // The heartbeat's offer of single-use LAN operations (750-EFF-0046): the policy's word.
+            wit::Request::DirectAllowed => wit::reply_direct_allowed(reply, gw.direct_allowed(badge)),
             wit::Request::ReloadPolicy => {
                 let summary = gw.reload_policy(m, badge).map(|(version, sha, rules, read_ms)| wit::PolicySummary { version, sha256: hex(&sha), rules, read_ms });
                 wit::reply_reload_policy(reply, summary.as_ref().map_err(|f| error(*f)))

@@ -225,7 +225,12 @@ mindlink --baud 921600 /dev/ttyUSB0 get 10M.bin /tmp/10M.back
 cmp /tmp/10M.bin /tmp/10M.back
 ```
 
-**What to expect,** an estimate rather than a measurement: a frame takes about 10 bits per byte on the line, so 921 600 baud carries at most about 90 KB/s. Each 1 KiB request waits for its answer, so the result is lower. The rates a real pair reaches are recorded in 800-LNK-0004 when measured.
+**What to expect.** A frame takes about 10 bits per byte on the line, so 921 600 baud carries at most about 90 KB/s. Each 1 KiB request waits for its answer, so the result is lower.
+
+What one pair of CH340 RS-485 converters reached on 2026-12-16 (the effector485 cable; [knowledge/20](../../knowledge/20-effector485-line-speed.md), 800-LNK-0060):
+- **At 460 800 bit/s:** 37 KB/s each way.
+- **At 921 600 bit/s and above:** no answer, because such converters damage the first byte after the line was idle.
+- **A bench build** that sends one 0xFF before each frame reached 61 KB/s at 921 600 and 80 KB/s at 1 500 000 (with `--timeout 30`). That build is not in `mindlink`.
 
 ## On a board's UART
 

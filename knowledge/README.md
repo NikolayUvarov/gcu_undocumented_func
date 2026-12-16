@@ -34,6 +34,7 @@ What the project has learned: verified findings about the code, the hardware and
 | [17-an-anemones-arm-in-character-cells.md](17-an-anemones-arm-in-character-cells.md) | An anemone's arm drawn in character cells: how ASCII Lab and the maintainer's prototype draw it, the beads `wm` drew up close, a smooth spine and a tube owned by the arm's nearest stretch, what it costs (000-APP-0207) |
 | [18-a-safe-rectangle-in-character-cells.md](18-a-safe-rectangle-in-character-cells.md) | A safe rectangle in character cells: a phone's notch and rounded corners on `wm`'s grid, the rows or columns each corner needs, the choice that keeps most cells, the POCO's figures in each turn and scale, what half the radius costs |
 | [19-the-gates-host-tests-group-and-a-silent-gate.md](19-the-gates-host-tests-group-and-a-silent-gate.md) | The gate's `host tests` group grew past its 3300 s limit with no test failing (r240 to r244b), and 000-KRN-0405's split; a gate silent after a container restart, its polls failing unsaid (r244), and 000-KRN-0402 |
+| [20-effector485-line-speed.md](20-effector485-line-speed.md) | The effector485 cable's speed on two CH340 RS-485 converters: the raw line per rate (the chip's gaps, the damaged first byte, the losses at 2 Mbit/s), MIND Link per rate × frame size × pause, the 4.3 ms per exchange, what a faster converter must be, proposals (a preamble byte, a window) |
 
 A new topic file takes the next number and gets a row here in the same commit.
 
