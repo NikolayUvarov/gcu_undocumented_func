@@ -1,4 +1,5 @@
-// A733 R_TWI2 v101 in DRV mode, one repeated-START HYM8563 snapshot (205-DRV-0143).
+// A733 TWI v101 in DRV mode: R_TWI2's HYM8563 snapshot (205-DRV-0143) and S_TWI0's AXP8191 rail reads (205-KRN-0389),
+// each one repeated-START register read.
 use crate::serve::Engine;
 use crate::sunxi_i2c_clients as clients;
 use crate::twi::{self, Fault, Regs};
@@ -74,7 +75,10 @@ impl<R: Regs> Controller<R> {
         })
     }
 
-    fn snapshot(&mut self) -> Result<[u8; clients::RTC_BYTES], Fault> {
+    // One register byte written, then `out.len()` bytes read after a repeated START (at most RTC_BYTES).
+    fn read_register(&mut self, address: u8, register: u8, out: &mut [u8]) -> Result<(), Fault> {
+        let n = out.len();
+        if n == 0 || n > clients::RTC_BYTES { return Err(Fault::Bus(n as u32)); }
         self.reset()?;
         self.0.write(BUS, CLOCK);
         self.0.write(DMA, 32 << 16); // Full RX threshold, both DMA requests disabled.
@@ -85,18 +89,19 @@ impl<R: Regs> Controller<R> {
             && r.read(BUS) & (0x3ff00 | LINES | 3) == CLOCK | LINES
             && r.read(EVENTS) & (DONE | ERROR) == 0))?;
         self.0.write(PACKETS, 1);
-        self.0.write(TARGET, (clients::HYM8563 as u32) << 9 | 1 << 8);
-        self.0.write(FORMAT, 1 << 16 | clients::RTC_BYTES as u32);
-        self.0.write(TX, 0);
+        self.0.write(TARGET, (address as u32) << 9 | 1 << 8);
+        self.0.write(FORMAT, 1 << 16 | n as u32);
+        self.0.write(TX, register as u32);
         self.0.write(CONTROL, ACTIVE | START);
         self.wait(|r| {
             let done = Self::check(r)? & DONE != 0;
             let count = (r.read(FIFO) >> 16) & 63;
-            if count > clients::RTC_BYTES as u32 { return Err(Fault::Bus(count)); }
-            Ok(done && count == clients::RTC_BYTES as u32)
+            if count > n as u32 { return Err(Fault::Bus(count)); }
+            Ok(done && count == n as u32)
         })?;
-        let mut data = [0; clients::RTC_BYTES];
-        for b in &mut data { *b = self.0.read(RX) as u8; }
+        // Kept apart until the bus is idle again: no partial or unconfirmed bytes reach the caller.
+        let mut data = [0u8; clients::RTC_BYTES];
+        for b in &mut data[..n] { *b = self.0.read(RX) as u8; }
         self.wait(|r| {
             let idle = r.read(CONTROL) & START == 0 && r.read(BUS) & LINES == LINES
                 && r.read(FIFO) & 0x3f003f == 0;
@@ -104,17 +109,18 @@ impl<R: Regs> Controller<R> {
             Ok(idle)
         })?;
         self.0.write(EVENTS, 15);
-        Ok(data)
+        out.copy_from_slice(&data[..n]);
+        Ok(())
     }
 }
 
 impl<R: Regs> Engine for Controller<R> {
     fn transfer(&mut self, address: u8, write: &[u8], read: &mut [u8]) -> Result<(), Fault> {
-        if address != clients::HYM8563 || !clients::snapshot(write, read.len()) {
-            return Err(Fault::Bus(0));
-        }
-        match self.snapshot() {
-            Ok(bytes) => { read.copy_from_slice(&bytes); Ok(()) }
+        let allowed = (address == clients::HYM8563 && clients::snapshot(write, read.len()))
+            || (address == clients::AXP8191 && clients::rails(write, read.len()));
+        if !allowed { return Err(Fault::Bus(0)); }
+        match self.read_register(address, write[0], read) {
+            Ok(()) => Ok(()),
             Err(e) => {
                 // Preserve the first fault before reset without touching the receive port.
                 let report = self.1.take().map(|log| {

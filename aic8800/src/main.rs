@@ -6,8 +6,10 @@
 // and started as aicbsp does; then the radio started and one passive scan whose networks are said. It sends no frame:
 // every channel is listen-only. Not yet served to `wlan`. SLOT_DEV0: SDC1's page; SLOT_VFS: a read-only scope of
 // data/firmware/aic8800d80 (205-KRN-0388). Arguments from init: the compatible string, `hz=` the card clock at
-// divider 0, `rails=`, `pins=sdc1`, `wlan=ready`, `reset=own`. Polled: no line.
-use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, CAP_KIND_MMIO, SLOT_DEV0, SLOT_VFS};
+// divider 0, `rails=pmic` (it reads BLDO5 and CLDO1 itself through SLOT_DEV1, a client of sunxi_i2c#1, before any
+// command: 205-KRN-0389), `pins=sdc1`, `wlan=ready`, `reset=own`. Polled: no line.
+use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, CAP_KIND_MMIO, SLOT_DEV0, SLOT_DEV1, SLOT_VFS};
+use mind::ipc::Endpoint;
 use mind::dev::{cap_info, Mmio};
 use mind::mem::Pages;
 
@@ -17,6 +19,9 @@ mod host;
 #[allow(dead_code)]
 #[path = "../../sunxi_mmc/src/sdio.rs"]
 mod sdio;
+#[allow(dead_code)]
+#[path = "../../common/a733_rails.rs"]
+mod a733_rails;
 #[allow(dead_code)]
 mod bus;
 #[allow(dead_code)]
@@ -133,13 +138,28 @@ fn word<'a>(args: &'a str, key: &str) -> Option<&'a str> {
     args.split_whitespace().find_map(|w| w.strip_prefix(key).and_then(|r| r.strip_prefix('=')))
 }
 
-fn setup(args: &str, length: usize) -> Result<Setup, &'static str> {
-    let rails = match word(args, "rails") {
-        Some("retained") => Rails::Retained,
-        Some(r) => {
-            let mut parts = r.split(',').map(|v| v.parse::<u32>().ok());
-            match (parts.next().flatten(), parts.next().flatten()) { (Some(b), Some(c)) => Rails::Read { bldo5_uv: b, cldo1_uv: c }, _ => return Err("rails=") }
+// BLDO5 and CLDO1 read by the driver itself through its client of sunxi_i2c#1 (SLOT_DEV1), before any command to the
+// card (205-KRN-0389): the three registers, each one byte.
+fn read_rails() -> Result<Rails, &'static str> {
+    if cap_info(SLOT_DEV1).0 != CAP_KIND_ENDPOINT { return Err("NO PMIC CLIENT IN SLOT_DEV1"); }
+    let mut bytes = [0u8; 3];
+    for (k, &register) in a733_rails::REGISTERS.iter().enumerate() {
+        let mut out = [0u8; 1];
+        match mind::idl::i2c::transfer(Endpoint(SLOT_DEV1), a733_rails::AXP8191, &[register], 1, &mut out) {
+            Ok(Ok(1)) => bytes[k] = out[0],
+            _ => return Err("AN AXP8191 RAIL REGISTER NOT READ"),
         }
+    }
+    let (bldo5_uv, cldo1_uv) = a733_rails::read(bytes[0], bytes[1], bytes[2]);
+    say(format_args!("RAILS READ: AXP8191 0x21 {:#04x}, BLDO5 {} UV, CLDO1 {} UV", bytes[0], bldo5_uv, cldo1_uv));
+    Ok(Rails::Read { bldo5_uv, cldo1_uv })
+}
+
+fn setup(args: &str, length: usize) -> Result<Setup, &'static str> {
+    // Since 205-KRN-0389 the rails are read, never taken on trust: `rails=pmic` alone is accepted.
+    let rails = match word(args, "rails") {
+        Some(r) if r.starts_with("pmic") => read_rails()?,
+        Some(_) => return Err("RAILS NOT READ BY MIND (rails=pmic EXPECTED)"),
         None => return Err("NO rails= ARGUMENT"),
     };
     let hz = word(args, "hz").and_then(|v| v.parse::<u64>().ok()).ok_or("NO hz= ARGUMENT")?;
@@ -166,7 +186,6 @@ fn run(args: &str) {
     if registers.len() < host::SPAN { say(format_args!("SDC1'S PAGE IS {} BYTES: SHORT", registers.len())); return; }
     let setup = match setup(args, registers.len()) { Ok(s) => s, Err(why) => { say(format_args!("{}: NOT DRIVEN", why)); return } };
     let clocks = match setup.clocks() { Ok(c) => c, Err(e) => { say(format_args!("SETUP REFUSED ({:?}) FOR {:?}", e, args)); return } };
-    if setup.rails == Rails::Retained { say(format_args!("RAILS BLDO5/CLDO1 LEFT BY THE PREVIOUS BOOT, NOT READ BY MIND (BENCH BUILD)")); }
     let mut regs = Regs(registers);
     if let Err(e) = discover::idle(&mut regs) { say(format_args!("SDC1 NOT IDLE OR NOT V5P3X ({:?}): NOT TOUCHED", e)); return; }
     let mut port = host::Host::new(regs, System, true);

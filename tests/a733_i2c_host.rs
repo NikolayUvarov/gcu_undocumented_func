@@ -30,6 +30,8 @@ struct Model {
     drv_error: Option<u32>,
     starts: u32,
     drained: usize,
+    // The packet expected: (TARGET, FORMAT, TX, the bytes) ; None is the HYM8563 snapshot.
+    packet: Option<(u32, u32, u32, &'static [u8])>,
 }
 
 impl twi::Regs for Model {
@@ -52,15 +54,15 @@ impl twi::Regs for Model {
                 self.flags
             }
             0x21c if self.flags & 1 != 0 && self.ns >= self.until + 3000 => {
-                let len = 9 + self.extra as usize - self.short as usize;
+                let len = self.data().len() + self.extra as usize - self.short as usize;
                 ((len - self.drained) as u32) << 16
             }
             0x21c => 0,
             0x304 => {
                 assert!(self.ns >= self.until + 3000);
-                let b = DATA[self.drained];
+                let b = self.data()[self.drained];
                 self.drained += 1;
-                if self.late && self.drained == 9 { self.flags |= 2; }
+                if self.late && self.drained == self.data().len() { self.flags |= 2; }
                 b as u32
             }
             _ => panic!("unexpected read at {offset:x}"),
@@ -77,8 +79,9 @@ impl twi::Regs for Model {
                     0 | 0xff01 => {}
                     0xff03 => { self.until = self.ns + 5000; }
                     0x8000_ff01 => {
-                        assert!(self.writes.ends_with(&[(0x204, 1), (0x208, 0xa300), (0x20c, 0x10009),
-                            (0x300, 0), (0x200, 0x8000_ff01)]));
+                        let (target, format, tx, _) = self.packet.unwrap_or((0xa300, 0x10009, 0, &DATA));
+                        assert!(self.writes.ends_with(&[(0x204, 1), (0x208, target), (0x20c, format),
+                            (0x300, tx), (0x200, 0x8000_ff01)]));
                         assert_eq!(self.divider, 0x20500);
                         assert_eq!(self.flags, 0);
                         self.until = self.ns + 300_000;
@@ -95,6 +98,10 @@ impl twi::Regs for Model {
             _ => panic!("unexpected write at {offset:x}"),
         }
     }
+}
+
+impl Model {
+    fn data(&self) -> &'static [u8] { self.packet.map_or(&DATA[..], |p| p.3) }
 }
 
 fn read(model: &mut a733::Controller<Model>, out: &mut [u8; 32]) -> Result<usize, Error> {
@@ -195,4 +202,48 @@ fn no_partial_or_unconfirmed_data_is_returned() {
         assert_eq!(c.0.starts, starts);
         assert!(c.0.ns < 11_000_000);
     }
+}
+
+// 205-KRN-0389: the AXP8191 on S_TWI0, one byte of 0x21, 0x2E or 0x2F at a time, and nothing else, with its own badge.
+#[test]
+fn the_pmic_badge_reads_only_its_three_registers_one_byte_each() {
+    use sunxi_i2c_clients::{A733_S_TWI0 as PMIC_BUS, BADGE_AXP8191 as PMIC};
+    for (register, value) in [(0x21u8, 0xbeu8), (0x2e, 0x0d), (0x2f, 0x0d)] {
+        let bytes: &'static [u8] = Box::leak(Box::new([value]));
+        let model = Model { packet: Some((0x36 << 9 | 1 << 8, 1 << 16 | 1, register as u32, bytes)), ..Model::default() };
+        let mut c = a733::Controller(model, None);
+        let mut out = [99; 32];
+        assert_eq!(serve::transfer(&mut c, PMIC_BUS, PMIC, 0x36, &[register], 1, &mut out), Ok(1));
+        assert_eq!(out[0], value);
+        assert_eq!(out[1..], [99; 31]);
+    }
+    let mut c = a733::Controller(Model::default(), None);
+    let mut out = [99; 32];
+    for (bus, badge, address, write, size) in [
+        (PMIC_BUS, PMIC, 0x36, &[0x20][..], 1), (PMIC_BUS, PMIC, 0x36, &[0x21], 2), (PMIC_BUS, PMIC, 0x36, &[0x21, 0x01], 1),
+        (PMIC_BUS, PMIC, 0x34, &[0x21], 1), (BUS, PMIC, 0x36, &[0x21], 1), (PMIC_BUS, BADGE, 0x36, &[0x21], 1),
+        (PMIC_BUS, PMIC, 0x36, &[], 1), (PMIC_BUS, PMIC, 0x36, &[0x2e], 0), (PMIC_BUS, 0, 0x36, &[0x21], 1),
+    ] {
+        assert_eq!(serve::transfer(&mut c, bus, badge, address, write, size, &mut out), Err(Error::Denied));
+    }
+    assert_eq!(c.0.writes, []);
+    assert_eq!(out, [99; 32]);
+}
+
+#[path = "../common/a733_rails.rs"]
+mod rails;
+
+// 205-KRN-0389: the radio's two supplies, as the board's Linux read them on 2026-12-16 (0x21 = 0xBE, 0x2E = 0x2F = 0x0D).
+#[test]
+fn the_radio_starts_only_on_both_rails_on_at_1_8_volts() {
+    assert!(rails::ready(0xbe, 0x0d, 0x0d));
+    assert_eq!(rails::read(0xbe, 0x0d, 0x0d), (1_800_000, 1_800_000));
+    assert!(!rails::ready(0xbe & !(1 << 2), 0x0d, 0x0d), "BLDO5 off");
+    assert!(!rails::ready(0xbe & !(1 << 3), 0x0d, 0x0d), "CLDO1 off");
+    assert!(!rails::ready(0xbe, 0x1c, 0x0d), "BLDO5 at 3.3 V");
+    assert!(!rails::ready(0xbe, 0x0d, 0x0c), "CLDO1 at 1.7 V");
+    assert_eq!(rails::microvolts(0x1d), Some(3_400_000));
+    assert_eq!(rails::microvolts(0x1e), None);
+    assert_eq!(rails::read(0x0c, 0x1f, 0x00), (0, 500_000));
+    assert_eq!(sunxi_i2c_clients::AXP8191_REGISTERS, rails::REGISTERS);
 }

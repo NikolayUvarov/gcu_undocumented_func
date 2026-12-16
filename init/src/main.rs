@@ -6,6 +6,8 @@ mod a733_mmc;
 mod a733_twi;
 #[path = "../../common/a733_sdio.rs"]
 mod a733_sdio;
+#[path = "../../common/a733_rails.rs"]
+mod a733_rails;
 #[path = "../../common/a733_gmac.rs"]
 mod a733_gmac;
 #[path = "../../common/a733_npu.rs"]
@@ -104,7 +106,7 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "the board's thermal sensor page (Zero 3 H616, H5 or A733), init having opened its clocks, reset and syscon bit; polled; on the A733 a restart-only lifecycle client",
     "the POCO C40's SPMI arbiter: its core, read-write channels and EE 0's observer channels; badged clients; polled",
     "a client of spmi_pmic badged for the PON block and GPIO 5, read only; input; polled",
-    "the A733's SDC1 registers (its radio, after init set its clock, pins and WLAN_REG_ON); a read-only scope of data/firmware/aic8800d80; polled",
+    "the A733's SDC1 registers (its radio, after init read its rails and set its clock, pins and WLAN_REG_ON); a read-only scope of data/firmware/aic8800d80; a client of sunxi_i2c#1 for the AXP8191's three rail registers, read only; polled",
     "screen; process control; input; the serial line"];
 const CLIENT: u8 = CAP_WRITE | CAP_GRANT;
 // DMA buffer sizes of the drivers; the regions are minted once and survive driver restarts.
@@ -902,6 +904,36 @@ impl Init {
         })
     }
 
+    // BLDO5 and CLDO1 as the AXP8191 reports them, through a client of sunxi_i2c#1 of init's own for this read alone
+    // (205-KRN-0389): both on at 1.8 V, or the radio is left off.
+    fn radio_rails(&mut self) -> Result<(u32, u32)> {
+        let unit = service_index("sunxi_i2c#1");
+        if !self.running(unit) { mind::println!("[INIT] aic8800 NOT STARTED: NO S_TWI0 SERVICE TO READ ITS RAILS"); return Err(Error::NotFound); }
+        let keeper = self.keeper("sunxi_i2c#1")?;
+        let client = ipc::mint_badged(keeper, CLIENT, sunxi_i2c_clients::BADGE_AXP8191)?;
+        let mut bytes = [0u8; 3];
+        let mut failed = None;
+        for (k, &register) in a733_rails::REGISTERS.iter().enumerate() {
+            let mut out = [0u8; 1];
+            match mind::idl::i2c::transfer(Endpoint(client), a733_rails::AXP8191, &[register], 1, &mut out) {
+                Ok(Ok(1)) => bytes[k] = out[0],
+                other => { failed = Some((register, other.map(|r| r.map(|_| ())))); break; }
+            }
+        }
+        let _ = ipc::drop_cap(client);
+        if let Some((register, why)) = failed {
+            mind::println!("[INIT] aic8800 NOT STARTED: AXP8191 +{:#X} NOT READ ({:?})", register, why);
+            return Err(Error::NotFound);
+        }
+        let (bldo5, cldo1) = a733_rails::read(bytes[0], bytes[1], bytes[2]);
+        mind::println!("[INIT] aic8800: AXP8191 SWITCHES {:#04X}, BLDO5 {} UV, CLDO1 {} UV", bytes[0], bldo5, cldo1);
+        if !a733_rails::ready(bytes[0], bytes[1], bytes[2]) {
+            mind::println!("[INIT] aic8800 NOT STARTED: THE RAILS ARE NOT BOTH ON AT 1.8 V");
+            return Err(Error::NotFound);
+        }
+        Ok((bldo5, cldo1))
+    }
+
     // SDC1 and the radio's enable as Linux leaves them (205-DRV-0141): each masked write read back, PM1 low then high.
     fn sdio_open(&self, b: &a733_sdio::Binding) -> Result<()> {
         let before = [node_update(b.ccu, a733_sdio::CLOCK, 0, 0)?, node_update(b.ccu, a733_sdio::GATE, 0, 0)?,
@@ -1542,6 +1574,18 @@ impl Init {
             // on its exact tuple (sunxi_twi_nodes); its clock, reset and pins read, and written by the kernel's masked writes
             // only where U-Boot left them otherwise; then its page alone. Polled: no line. Clients by badge
             // (common/sunxi_i2c_clients.rs).
+            // The A733's S_TWI0 (205-KRN-0389): the second instance, on the AXP8191's bus, for its rail reads alone.
+            "sunxi_i2c" if instance == 1 => {
+                let b = self.nodes.a733_pmic_twi.ok_or(Error::NotFound)?;
+                match b.open_pmic(node_update) {
+                    Ok(Ok(())) => {}
+                    Ok(Err(offset)) => { mind::println!("[INIT] A733 S_TWI0 CLOCK OR PIN CHECK FAILED AT +{:#X}", offset); return Err(Error::NotFound); }
+                    Err(e) => { mind::println!("[INIT] A733 S_TWI0 SETUP FAILED ({:?})", e); return Err(Error::NotFound); }
+                }
+                let _ = b.pmic_args(&mut args);
+                grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, b.bus, 0)?, 0);
+                grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL);
+            }
             "sunxi_i2c" => {
                 let bus = if let Some(b) = self.nodes.a733_twi {
                     match b.open(node_update) {
@@ -1689,17 +1733,20 @@ impl Init {
                 grants.add(SLOT_VFS, self.badged(&mut minted, "vfs_server", mind::fs::BADGE_READER)?, CLIENT);
                 let _ = core::fmt::Write::write_str(&mut args, core::str::from_utf8(hardware::SDIO_WIFI).unwrap_or(""));
             }
-            // The A733's AIC8800D80 on SDC1 (205-KRN-0388, for 205-DRV-0141): only with link.conf's `aic8800` until the
-            // rails are read (205-KRN-0389); SDC1's clock, reset and PG0..PG5 set as Linux leaves them, PM1 (WLAN_REG_ON)
-            // pulsed, then SDC1's page alone. Its firmware comes in a read-only scope of data/firmware/aic8800d80
+            // The A733's AIC8800D80 on SDC1 (205-KRN-0388, for 205-DRV-0141): only once init read BLDO5 and CLDO1 on at
+            // 1.8 V through sunxi_i2c#1 (205-KRN-0389); SDC1's clock, reset and PG0..PG5 set as Linux leaves them, PM1
+            // (WLAN_REG_ON) pulsed, then SDC1's page and the driver's own read-only client of the PMIC. Its firmware comes in a read-only scope of data/firmware/aic8800d80
             // (`scopes_of`). Polled: no line.
             "aic8800" => {
                 let b = self.nodes.a733_sdio.ok_or(Error::NotFound)?;
-                if !self.link_word("aic8800") { return Err(Error::NotFound); }
+                // Nothing drives the pins into a chip whose supplies MIND has not read on (205-KRN-0389).
+                let (bldo5, cldo1) = self.radio_rails()?;
                 // A setup that did not take leaves the radio off, never the boot unhealthy (a trial would restart).
                 if let Err(e) = self.sdio_open(&b) { mind::println!("[INIT] aic8800: SDC1 SETUP NOT DONE ({:?}): NOT STARTED", e); return Err(Error::NotFound); }
                 grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, b.sdc1, 0)?, 0);
-                let _ = core::fmt::Write::write_fmt(&mut args, format_args!("{} hz={} rails=retained pins=sdc1 wlan=ready reset=own", a733_mmc::COMPATIBLE, a733_sdio::CARD_HZ));
+                // Its own read of the same three registers before CMD5.
+                grants.add(SLOT_DEV1, self.badged(&mut minted, "sunxi_i2c#1", sunxi_i2c_clients::BADGE_AXP8191)?, CLIENT);
+                let _ = core::fmt::Write::write_fmt(&mut args, format_args!("{} hz={} rails=pmic,{},{} pins=sdc1 wlan=ready reset=own", a733_mmc::COMPATIBLE, a733_sdio::CARD_HZ, bldo5, cldo1));
             }
             // The H5's CIR receiver on the expansion board (100004-KRN-0317, for DRV's 100004-DRV-0124): its clocks and pin
             // opened, then its page lent whole with R_PIO's registers, which share it (MC-3.1's cost, the profile's);
@@ -3267,7 +3314,7 @@ fn read_policy_file(files: Endpoint, text: &mut [u8]) -> Option<Option<usize>> {
 }
 
 fn not_found(name: &str) -> &'static str {
-    match name { "timed" => "THE POLICY GIVES IT NO TIME SERVER", "httpd" | "sshd" => "THE POLICY GIVES IT NO LISTENING GRANT", "compositor" => "NO SCREEN", "aic8800" => "NO SDC1 RADIO, OR NO `aic8800` IN LINK.CONF (205-KRN-0388)",
+    match name { "timed" => "THE POLICY GIVES IT NO TIME SERVER", "httpd" | "sshd" => "THE POLICY GIVES IT NO LISTENING GRANT", "compositor" => "NO SCREEN", "aic8800" => "NO SDC1 RADIO, OR ITS RAILS NOT READ ON AT 1.8 V (205-KRN-0389)",
                  "ramdisk#2" => "NO BOOT VOLUME IN MEMORY: NOT A LIVE BOOT", _ => "NO DEVICE" }
 }
 

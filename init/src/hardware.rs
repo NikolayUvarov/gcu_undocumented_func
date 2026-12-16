@@ -232,6 +232,8 @@ pub struct Nodes {
     /// The board's I2C bus for sunxi_i2c, bound on its exact tuple (100004-KRN-0366).
     pub twi: Option<crate::sunxi_twi_nodes::Binding>,
     pub a733_twi: Option<crate::a733_twi::Binding>,
+    /// The A733's S_TWI0, the AXP8191's bus, for sunxi_i2c#1 (205-KRN-0389).
+    pub a733_pmic_twi: Option<crate::a733_twi::Binding>,
     /// The board's SPI bus for sunxi_spi, bound on its exact tuple (100004-KRN-0368).
     pub spi: Option<crate::sunxi_spi_nodes::Binding>,
     /// The board's thermal sensor for sunxi_ths, bound on its exact tuple (100004-KRN-0371).
@@ -349,6 +351,10 @@ pub fn platform_nodes(link: &[u8]) -> Nodes {
                 }
                 Ok(None) => None,
                 Err(reason) => { mind::println!("[INIT] A733 R_TWI2 BINDING REFUSED, {}", reason); None }
+            };
+            found.a733_pmic_twi = match crate::a733_twi::find_pmic(&t, table.1.as_slice()) {
+                Ok(binding) => binding,
+                Err(reason) => { mind::println!("[INIT] A733 S_TWI0 BINDING REFUSED, {}", reason); None }
             };
             found.spi = match crate::sunxi_spi_nodes::find(&t, table.1.as_slice()) {
                 Ok(binding) => binding,

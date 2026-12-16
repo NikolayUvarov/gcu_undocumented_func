@@ -146,8 +146,10 @@ fn the_boards_i2c_bus_and_its_pmic_start_after_sunxi_ir_and_can_be_turned_off() 
     // 100004-KRN-0366: sunxi_i2c, then axp_pmic, its client, after sunxi_ir. Turning the bus off turns the PMIC off.
     let units = units();
     assert_eq!(at(&units, "sunxi_i2c"), at(&units, "sunxi_ir") + 1);
-    assert_eq!(at(&units, "axp_pmic"), at(&units, "sunxi_i2c") + 1);
-    assert!(configurable("sunxi_i2c") && configurable("axp_pmic"));
+    // 205-KRN-0389: the second instance, the A733's S_TWI0, right after the first.
+    assert_eq!(at(&units, "sunxi_i2c#1"), at(&units, "sunxi_i2c") + 1);
+    assert_eq!(at(&units, "axp_pmic"), at(&units, "sunxi_i2c#1") + 1);
+    assert!(configurable("sunxi_i2c") && configurable("sunxi_i2c#1") && configurable("axp_pmic"));
     assert!(NEEDS.contains(&("axp_pmic", "sunxi_i2c")));
 }
 

@@ -35,11 +35,21 @@ const RTC: Grant = Grant { bus: A733_R_TWI2, first: HYM8563, last: HYM8563, acce
 
 pub fn snapshot(write: &[u8], read: usize) -> bool { write == [0] && read == RTC_BYTES }
 
+// The A733's AXP8191 on S_TWI0, read only, three registers (205-KRN-0389): the LDO switches, BLDO5's and CLDO1's voltages.
+pub const BADGE_AXP8191: u16 = 3;
+pub const A733_S_TWI0: u64 = 0x0708_3000;
+pub const AXP8191: u8 = 0x36;
+pub const AXP8191_REGISTERS: [u8; 3] = [0x21, 0x2E, 0x2F];
+const RAILS: Grant = Grant { bus: A733_S_TWI0, first: AXP8191, last: AXP8191, access: Access::Read };
+
+/// One of the three registers, one byte back.
+pub fn rails(write: &[u8], read: usize) -> bool { write.len() == 1 && AXP8191_REGISTERS.contains(&write[0]) && read == 1 }
+
 const AXP: Grant = Grant { bus: H616_R_I2C, first: AXP313A, last: AXP313A, access: Access::Read };
 
 /// The grant of `badge`; none for any badge not listed here, 0 among them.
 pub fn grant(badge: u16) -> Option<Grant> {
-    match badge { BADGE_AXP313A => Some(AXP), BADGE_HYM8563 => Some(RTC), _ => None }
+    match badge { BADGE_AXP313A => Some(AXP), BADGE_HYM8563 => Some(RTC), BADGE_AXP8191 => Some(RAILS), _ => None }
 }
 
 /// Whether an access allows `write` bytes then `read` bytes.
