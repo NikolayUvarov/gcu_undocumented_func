@@ -1,6 +1,6 @@
 # 100004-KRN-0380 — The compositor adds the remote marks' box to a frame only when a mark changes
 
-**Type:** `compositor` · **Owner:** `KRN` · **Priority:** P3 · **Status:** open · **Blocked by:** — · **Roadmap:** H / [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-5.5, MC-12.1
+**Type:** `compositor` · **Owner:** `KRN` · **Priority:** P3 · **Status:** in progress (2026-12-13: made on `claude/100004-KRN-0380-marks-damage-on-change`) · **Blocked by:** — · **Roadmap:** H / [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-5.5, MC-12.1
 
 ## Problem
 
@@ -23,6 +23,13 @@ The marks' box joins the damage only when a mark appears, changes or goes. A pas
 
 - [ ] A QEMU check: with a mark on and nothing moving, the compositor's minute shows frames and flips alike near zero; a mark's change still reaches the screen.
 - [ ] On the H5, the flips in a quiet minute follow the frames, recorded with the build ID (DRV's or MOB's run, MC-12.1).
+
+## Progress (KRN, 2026-12-13)
+
+- **`compositor/src/main.rs`:** the loop keeps the last pass's `Lits` (the dot, the camera, the remote marks with their states). It adds `marks_box` to the flip's damage only when they differ, that is when a mark comes, changes its state or goes.
+- `present` already draws the lit marks over every buffer it hands over, so a buffer drawn for a frame keeps them without the corner's damage.
+- The marks drawn straight onto the framebuffer when nothing flips are unchanged.
+- The compositor builds for x86_64 and aarch64. QEMU flips nothing, so no suite counts flips; the check is the H5's minute lines.
 
 ## Related
 
