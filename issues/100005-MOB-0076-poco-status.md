@@ -46,3 +46,29 @@ physical check. Its present radius of 40 is smaller than the vendor's.
 [safe areas](100005-APP-0198-the-screens-safe-areas.md),
 [power](100005-MOB-0072-poco-power-off.md),
 [battery](211-PRT-0008-the-battery-behind-the-embedded-controller.md).
+
+## Bench integration, 2026-12-16
+
+MOB integrated APP's safe rectangle in `2a55a0bb3` and the two status
+regions in `fa2280375` on `codex/100005-MOB-0076-poco-status`. Both went
+into fast-test through `fda2683c3`. The phone still has signed 28.
+
+- Leave `safe-area = on` and `safe-insets = auto` for the board values.
+  The strip requires one enrolled screen with known dimensions and one
+  80 px camera edge. Manual insets or disabling the safe area suppress it.
+  The normal controls use the inset exactly once. A missing reading after
+  a turn reserves both possible camera edges until the profile returns.
+- Time and USB or Wi-Fi share one side. CPU and charge share the other.
+  The sides become upright stacks in landscape. USB is the gadget link,
+  Wi-Fi is the joined state. Only the compositor draws the Effector mark.
+  The clock and CPU counters are shared with the wallpaper. New desktop
+  samples pause with the panel. Battery polls reject missing, invalid or
+  stale readings. The runtime gauge still depends on KRN and PRT.
+- The wm release built for AArch64 and x86-64. Host results on the MOB
+  branch were 7 POCO, 91 wm, 5 panel and 59 aquarium tests. The layout
+  check used four turns, scales 100, 150 and 200 percent and radii 40
+  and 68, including the maximum lengths for CPU, charge and both links.
+  A separate local redraw check used the desktop, launcher and keyboard
+  at all turns and scales, then removed the readings. No old text remained.
+  The sample percentages were synthetic. Physical readings, service grants,
+  display geometry and suspend/resume on the handset remain to be verified.
