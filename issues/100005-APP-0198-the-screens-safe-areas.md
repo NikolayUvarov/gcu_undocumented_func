@@ -46,6 +46,10 @@ On POCO release 21 (2026-12-16, [100005-MOB-0071](100005-MOB-0071-poco-screen-sl
   - `wm_keeps_its_bars_and_windows_inside_the_safe_area` checks the bars, a window, and a window on the whole screen inside the rectangle, with the margins drawn as the desk. It covers the change to 200 %, turning the area off and edges of zero, and a screen too small to shrink.
   - `the_safe_area_is_a_setting` covers parsing and writing the two keys, the errors for wrong values, the board's values against those given by hand, and the Settings row.
 - **The QEMU check** (`wm_suite`, x86): `wm` starts with `safe-insets = 64 0 32 0 24`. The check reads the log line, then reads off the screen four rows of plain desk above the top bar and two below the status line.
+  - It passed at 124db6630 in this session's container, QEMU (TCG) at 1280 × 800 with 4 CPUs. The `wm` suite passed its 22 checks (rc 0), among them the Settings row turned off and on.
+  - The `tablet` suite passed there too (2 checks, rc 0), with touch mode, the launcher and the shortcuts.
+  - The first run, at ebc668682, failed. The row's value was cut at the Settings window's edge, and the row's text was shortened in 81f505174.
+- **Recorded** in [knowledge/18](../knowledge/18-a-safe-rectangle-in-character-cells.md).
 - **Not yet:**
   - The board's insets from `display.wit` 1.8. MOB's bench feeds the POCO's values to `screens::inset` in `layout_of`; once 1.8 is on `main`, they go to `config.safe_edges(board)` and `Wm::set_safe` instead.
   - The shell's own screen (plan item 4).
