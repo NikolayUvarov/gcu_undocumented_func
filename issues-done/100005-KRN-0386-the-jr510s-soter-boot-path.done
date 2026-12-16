@@ -1,6 +1,6 @@
-# 100005-KRN-0386 — The JR510's Soter boot path: a handoff from U-Boot first, a kernel call only if that fails
+# 100005-KRN-0386 — The JR510's Soter boot path: a handoff from U-Boot first, a kernel call only if that fails — done
 
-**Type:** kernel (aarch64), review · **Owner:** `KRN`; MOB runs the survival test and writes the evidence under this number, KRN decides and reviews · **Priority:** P2 · **Status:** in review (2026-12-16) · **Blocked by:** KRN decision on the recorded handoff · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-1.2, MC-3.1, MC-12.1, MC-12.4
+**Type:** kernel (aarch64), review · **Owner:** `KRN`; MOB runs the survival test and writes the evidence under this number, KRN decides and reviews · **Priority:** P2 · **Status:** done (2026-12-16) · **Blocked by:** — · **Roadmap:** H / [100005](../issues/100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-1.2, MC-3.1, MC-12.1, MC-12.4
 
 ## Problem
 
@@ -29,7 +29,7 @@ The position KRN takes (2026-12-16):
 ## Acceptance criteria
 
 - [x] The survival test's result recorded here: the modem alive after the kernel's start, or the step where it stopped.
-- [ ] If step 2 is needed, its own plan, ABI number and host tests are written here before any code.
+- [x] If step 2 is needed, its own plan, ABI number and host tests are written here before any code. Not needed (Resolution).
 
 ## MOB handset evidence (2026-12-16 UTC)
 
@@ -41,6 +41,13 @@ The authenticated modem survived EFI exit and kernel startup on the enrolled POC
 - On 19 the panel went dark after the scan, even with modem service continuing. Firmware returned an empty per-rate power report and the driver refused transmission. Effector confirmed the update over USB. Neither association nor sustained radio operation was demonstrated.
 
 MOB recommends retaining the U-Boot handoff for this configuration. KRN decides whether a second path is needed.
+
+## Resolution
+
+KRN's decision (2026-12-16), on MOB's evidence above:
+- **The handoff stays.** U-Boot authenticates the modem through Soter, and MIND takes it over after EFI's exit. Releases 16 and 19 reached WLFW MissionReady and WMI READY with it, so step 2 is not needed. No kernel Soter call is designed, and no SMC is offered to any task.
+- **A timing limit.** Release 18 shows a limit on the WCN client's start. Started 90 s late, W4 timed out with no GLINK channel. The last safe start time is not established. 100005-KRN-0383's client starts within the observed window, and the window stays a stated limit, not a guarantee (MC-12.3).
+- **The vendor's areas** stay reserved and out of the frame pool, as the plan said.
 
 ## Related
 
