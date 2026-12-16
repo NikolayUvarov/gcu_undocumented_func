@@ -854,7 +854,7 @@ def cmd_gate(args):
 
 # --- Main and the answers ----------------------------------------------------------------------------------------
 
-TEXT_DIRS = ("issues/", "issues-done/", "issues-human/", "issues-critica/", "issues-critica-done/", "docs/", "constitution/")
+TEXT_DIRS = ("issues/", "issues-done/", "issues-human/", "issues-critica/", "issues-critica-done/", "docs/", "knowledge/", "constitution/")
 TEXT_FILES = {"AGENTS.md", "CONTRIBUTING.md", "TRACKS.md", "README.md", "ROADMAP.md", "ROADMAP_RU.md", "SECURITY.md", "CODE_OF_CONDUCT.md"}
 
 
