@@ -41,6 +41,7 @@ The maintainer sees overly bright patches on the seabed in MIND: the pools of li
   | 320 × 100 | travel | soft | 65 → 47 | 62 → 44 | −8% |
 
   With the water off (black) Showcase measures as with it on, to a level. The brightest is about a third lower everywhere but in fish-eye at 320 × 100, a fifth lower, where the wider pools of beams close together overlap more. These are the renderer's numbers on the host, not the board's screen (MC-12.1).
+- Tested in QEMU (TCG) on i9, 4 vCPUs: at b7c36c157, the wm suite on x86-64 (20 passed) and the reef suite's 3 minutes of Showcase at 20 frames a second on x86-64 (passed); the reef suite on aarch64 at 809eef903 (passed); and with 000-APP-0188's step 4 at dda179f47, the same suites on x86-64 and the tools and reef suites on aarch64 (passed). Left: the look on the board's HDMI, MOB's and the maintainer's.
 
 ## Related
 
