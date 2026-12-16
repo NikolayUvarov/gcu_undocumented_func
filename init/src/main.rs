@@ -38,6 +38,8 @@ mod sunxi_spi_nodes;
 mod sunxi_spi_clients;
 #[path = "../../common/sunxi_ths_nodes.rs"]
 mod sunxi_ths_nodes;
+#[path = "../../common/a733_cpu_clock.rs"]
+mod a733_cpu_clock;
 mod hardware;
 mod legacy;
 mod safe;
@@ -92,7 +94,7 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "a client of sunxi_i2c badged for the AXP313A at 0x36, read only; its endpoint for pmic.wit",
     "the Zero 3's SPI0 page, init having opened its clocks, reset and pins; badged clients; polled",
     "a client of sunxi_spi badged for the NOR flash on chip select 0, its reads only",
-    "the board's thermal sensor page (Zero 3 H616 or H5), init having opened its clocks, reset and syscon bit; polled",
+    "the board's thermal sensor page (Zero 3 H616, H5 or A733), init having opened its clocks, reset and syscon bit; polled; on the A733 a restart-only lifecycle client",
     "the POCO C40's SPMI arbiter: its core, read-write channels and EE 0's observer channels; badged clients; polled",
     "a client of spmi_pmic badged for the PON block and GPIO 5, read only; input; polled",
     "screen; process control; input; the serial line"];
@@ -184,6 +186,20 @@ const DISPLAY_THIRD_SCREEN: (usize, usize) = (0x240_0000, 0x140_0000);
 fn node_update(node: usize, offset: usize, mask: u32, value: u32) -> core::result::Result<u32, mind::sys::Error> {
     if hardware::never_lent(node) { mind::println!("[INIT] NODE {} IS NEVER WRITTEN: REFUSED", node); return Err(mind::sys::Error::Rights); }
     platform::node_update(node, offset, mask, value)
+}
+
+// The A733's CPU clocks as the firmware left them, one line from seven reads that write nothing (205-DRV-0153, asked of KRN).
+fn a733_cpu_clock_line(node: usize) {
+    use a733_cpu_clock as c;
+    let read = || -> core::result::Result<([(u32, u32); 3], u32), mind::sys::Error> {
+        let mut regs = [(0, 0); 3];
+        for (i, &(_, pll, cpu)) in c::CLUSTERS.iter().enumerate() { regs[i] = (node_update(node, pll, 0, 0)?, node_update(node, cpu, 0, 0)?); }
+        Ok((regs, node_update(node, c::PLL_BACK, 0, 0)?))
+    };
+    match read() {
+        Ok((regs, back)) => { let mut line = mind::util::FixedBuf::<400>::new(); let _ = c::line(&mut line, regs, back); mind::println!("[INIT] {}", line.as_str()); }
+        Err(e) => mind::println!("[INIT] THE A733'S CPU CLOCKS NOT READ ({:?})", e),
+    }
 }
 
 struct Minted { slots: [usize; SPAWN_GRANTS_MAX], count: usize }
@@ -1515,6 +1531,10 @@ impl Init {
                     Err(e) => { mind::println!("[INIT] sunxi_ths: SID CALIBRATION NOT READ ({:?}): UNCALIBRATED", e); None }
                 };
                 grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, b.ths, 0)?, 0);
+                // The A733 alone (205-DRV-0153, asked of KRN): a client badged to ask only an orderly restart, at a critical trip.
+                if b.profile.compatible == sunxi_ths_nodes::A733.compatible {
+                    grants.add(SLOT_LIFECYCLE, minted.badged(SLOT_SERVICE, CLIENT, mind::process::BADGE_REBOOT)?, CLIENT);
+                }
                 let _ = b.args(sid.as_ref(), &mut args);
             }
             // The POCO C40's PMIC arbiter (100005-KRN-0361, for MOB's 100005-MOB-0030): spmi_pmic alone holds it, bound on
@@ -3396,6 +3416,8 @@ fn boot(info: &'static BootInfo) {
     }
     // The devices outside PCI init may lend, by their compatible strings (100000-KRN-0171).
     init.nodes = hardware::platform_nodes();
+    // The A733's CPU clocks, read with mask 0 and written nowhere (205-DRV-0153).
+    if let Some(node) = init.nodes.a733_cpu_clock { a733_cpu_clock_line(node); }
     // The launch record, as the bootloader printed it on the serial line, into the system log (350-UPD-0004, MC-9.5).
     {
         let (launch, slot) = (&info.launch, &info.boot_slot);

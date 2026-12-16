@@ -139,3 +139,80 @@ fn the_sid_argument_is_from_pure_reads_of_the_calibration_words_alone() {
     b.args(Some(&sid), &mut args).unwrap();
     assert_eq!(args, "allwinner,sun50i-h5-ths offset=0x0 sid=f0071008");
 }
+
+// The A733 (205-DRV-0153): a synthetic tree shaped as the Orange Pi 4 Pro's vendor tree names its THS, CCU and SID, built
+// on the Zero 3's (no captured board tree enters the repository); the real board's tree was checked on LEG9 and bound.
+const A733_THS: &str = "ths@2522000";
+const A733_CCU: u32 = 0x7012;
+
+fn strings(list: &[&str]) -> Vec<u8> { list.iter().flat_map(|s| text(s)).collect() }
+
+fn a733_ths_props() -> Vec<(&'static str, Vec<u8>)> {
+    vec![("compatible", text("allwinner,sun60iw2p1-ths")), ("reg", cells(&[0x2522000, 0x500])), ("clocks", cells(&[A733_CCU, 0xBC, A733_CCU, 0xBA])),
+        ("clock-names", strings(&["bus", "gpadc"])), ("resets", cells(&[A733_CCU, 0x44])), ("#thermal-sensor-cells", cells(&[1]))]
+}
+
+fn a733(ths_props: Vec<(&'static str, Vec<u8>)>, sid_at: u32, more: Vec<Edit>) -> Vec<u8> {
+    let mut edits = vec![
+        Edit::Set("", "compatible", strings(&["xunlong,orangepi-4-pro", "arm,sun60iw2p1"])),
+        Edit::Child("soc", "ccu@2002000", vec![("compatible", text("allwinner,sun60iw2-ccu")), ("reg", cells(&[0x2002000, 0x2000])), ("phandle", cells(&[A733_CCU]))]),
+        Edit::Child("soc", "sid@3006000", vec![("compatible", text("allwinner,sunxi-sid")), ("reg", cells(&[sid_at, 0x1000]))]),
+        Edit::Child("soc", A733_THS, ths_props),
+    ];
+    edits.extend(more);
+    edit(ZERO3, &edits)
+}
+
+#[test]
+fn the_a733s_thermal_sensor_binds_on_its_tuple() {
+    let (b, t) = bind(&a733(a733_ths_props(), 0x3006000, vec![])).unwrap().unwrap();
+    assert_eq!(t.get(b.ths).unwrap().compatible(), b"allwinner,sun60iw2p1-ths");
+    assert_eq!(t.get(b.ccu).unwrap().compatible(), b"allwinner,sun60iw2-ccu");
+    assert_eq!(t.get(b.sid).unwrap().compatible(), b"allwinner,sunxi-sid");
+    assert_eq!((b.syscon, b.offset()), (None, 0));
+}
+
+#[test]
+fn the_a733s_fields_that_differ_are_refused() {
+    let with = |name: &'static str, value: Vec<u8>| a733_ths_props().into_iter().map(|(n, v)| if n == name { (n, value.clone()) } else { (n, v) }).collect::<Vec<_>>();
+    let cases: Vec<(Vec<u8>, &str)> = vec![
+        (a733(a733_ths_props().into_iter().chain([("status", text("disabled"))]).collect(), 0x3006000, vec![]), "THE THERMAL SENSOR IS NOT ENABLED IN THE TREE"),
+        (a733(with("clocks", cells(&[A733_CCU, 0xBC, A733_CCU, 0xBB])), 0x3006000, vec![]), "THE THERMAL SENSOR'S CLOCKS ARE NOT THE PROFILE'S"),
+        (a733(with("resets", cells(&[A733_CCU, 0x43])), 0x3006000, vec![]), "THE THERMAL SENSOR'S RESET IS NOT THE PROFILE'S"),
+        (a733(a733_ths_props(), 0x3007000, vec![]), "NO SINGLE SID AT THE PROFILE'S ADDRESS"),
+        (a733(a733_ths_props(), 0x3006000, vec![Edit::Child("soc", "gpadc@2522800", vec![("compatible", text("vendor,x")), ("reg", cells(&[0x2522800, 0x100]))])]), "ANOTHER NODE SHARES THE THERMAL SENSOR'S PAGE"),
+    ];
+    for (dtb, why) in cases { assert_eq!(bind(&dtb).err(), Some(why), "{why}"); }
+}
+
+#[test]
+fn the_a733s_masked_writes_open_its_gates_and_leave_other_bits() {
+    let (b, _) = bind(&a733(a733_ths_props(), 0x3006000, vec![])).unwrap().unwrap();
+    let mut regs: HashMap<(usize, usize), u32> = HashMap::from([((b.ccu, 0xFE4), 0x0000_0000), ((b.ccu, 0xFC0), 0x4300_001F)]);
+    let r = ths::open(&b, |node, off, mask, val| {
+        let x = regs.entry((node, off)).or_insert(0);
+        *x = *x & !mask | val & mask;
+        Ok::<u32, ()>(*x)
+    }, |_, _, _, _, _| {});
+    assert_eq!(r, Ok(Ok(2)));
+    assert_eq!(regs[&(b.ccu, 0xFE4)], 0x0001_0001, "THS0 bus gate on, reset deasserted");
+    assert_eq!(regs[&(b.ccu, 0xFC0)], 0xC000_0000, "GPADC0_24M gate on, sys24M, /1; bit 30 kept");
+    // Linux's state needs no write.
+    let mut writes = 0;
+    let r = ths::open(&b, |node, off, mask, _| { if mask != 0 { writes += 1; } Ok::<u32, ()>(regs[&(node, off)]) }, |_, _, _, _, _| {});
+    assert_eq!((r, writes), (Ok(Ok(0)), 0));
+}
+
+#[test]
+fn the_a733s_sid_argument_is_three_words_read_with_mask_0() {
+    let (b, _) = bind(&a733(a733_ths_props(), 0x3006000, vec![])).unwrap().unwrap();
+    let mut seen = vec![];
+    let sid = ths::read_sid(&b, |node, off, mask, val| {
+        seen.push((node, off, mask, val));
+        Ok::<u32, ()>(match off { 0x244 => 0x5A95_B0FE, 0x248 => 0x7965_95F9, 0x24C => 0x0000_0495, _ => panic!("unexpected SID read {off:#x}") })
+    }).unwrap();
+    assert_eq!(seen, vec![(b.sid, 0x244, 0, 0), (b.sid, 0x248, 0, 0), (b.sid, 0x24C, 0, 0)]);
+    let mut args = String::new();
+    b.args(Some(&sid), &mut args).unwrap();
+    assert_eq!(args, "allwinner,sun60iw2p1-ths offset=0x0 sid=feb0955af995657995040000");
+}

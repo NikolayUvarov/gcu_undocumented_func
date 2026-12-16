@@ -1,5 +1,5 @@
 // The Allwinner boards' thermal sensors init binds to sunxi_ths (100004-KRN-0371, made by MOB under KRN's number):
-// the Zero 3's H616 THS and the H5's THS. Each bound only on its exact tuple and only when no other enabled node shares
+// the Zero 3's H616 THS and the H5's THS; the Orange Pi 4 Pro's A733 THS (205-DRV-0153, asked of KRN). Each bound only on its exact tuple and only when no other enabled node shares
 // its page (refusing an enabled GPADC or LRADC on the Zero 3's page). Masked writes open its clocks, reset and (on the
 // H616) syscon +0x0 bit 16; calibration is read from the SID's calibration words alone with mask 0 (100004-KRN-0367).
 #![allow(dead_code)]
@@ -28,8 +28,8 @@ pub struct Profile {
     pub reset: u32,
     pub syscon: Option<(&'static str, u64, u64)>,
     pub sid: (&'static str, u64, u64),
-    /// The calibration nvmem-cell child's `(offset, length)` inside the SID node.
-    pub calib_cell: (u32, u32),
+    /// The calibration nvmem-cell child's `(offset, length)` inside the SID node; None: the tree names none (the A733's).
+    pub calib_cell: Option<(u32, u32)>,
     /// The SID register offsets (past +0x200) read with mask 0 for calibration, and no other.
     pub sid_words: &'static [usize],
     pub opens: &'static [Write],
@@ -45,7 +45,7 @@ pub const ZERO3: Profile = Profile {
     reset: 33,
     syscon: Some(("allwinner,sun50i-h616-system-control", 0x0300_0000, 0x1000)),
     sid: ("allwinner,sun50i-h616-sid", 0x0300_6000, 0x1000),
-    calib_cell: (0x14, 8),
+    calib_cell: Some((0x14, 8)),
     sid_words: &[0x214, 0x218],
     // CCU +0x9FC THS_BGR_REG: bus gate (bit 0) and reset deasserted (bit 16). Syscon +0x000 bit 16 cleared
     // (Linux sun8i_thermal.c); DE SRAM C is at +0x004 bit 24 and VE SRAM is at +0x000 bit 0 (sunxi_sram.c).
@@ -65,7 +65,7 @@ pub const H5: Profile = Profile {
     reset: 42,
     syscon: None,
     sid: ("allwinner,sun50i-h5-sid", 0x01C1_4000, 0x400),
-    calib_cell: (0x34, 4),
+    calib_cell: Some((0x34, 4)),
     sid_words: &[0x234],
     // CCU +0x068 bit 8 (bus gate), +0x074 THS_CLK_REG (gate on, OSC24M, /1), +0x2D0 bit 8 (reset deasserted).
     opens: &[
@@ -75,7 +75,28 @@ pub const H5: Profile = Profile {
     ],
 };
 
-pub const PROFILES: [&Profile; 2] = [&ZERO3, &H5];
+// The Orange Pi 4 Pro's A733 (205-DRV-0153): THS0's bus clock CLK_THS0 (188) and module clock CLK_GPADC0_24M (186),
+// reset RST_BUS_THS0 (68), by the vendor's 5.15 ccu-sun60iw2.c and its bindings; no nvmem cell, the SID's words fixed.
+pub const A733: Profile = Profile {
+    root: ["xunlong,orangepi-4-pro", "arm,sun60iw2p1"],
+    compatible: "allwinner,sun60iw2p1-ths",
+    base: 0x0252_2000,
+    size: 0x500,
+    ccu: ("allwinner,sun60iw2-ccu", 0x0200_2000, 0x2000),
+    clocks: &[188, 186],
+    reset: 68,
+    syscon: None,
+    sid: ("allwinner,sunxi-sid", 0x0300_6000, 0x1000),
+    calib_cell: None,
+    sid_words: &[0x244, 0x248, 0x24C],
+    // CCU +0xFE4 THS0 bus gate (bit 0) and reset deasserted (bit 16); +0xFC0 GPADC0_24M gate on, sys24M, /1 (Linux's state).
+    opens: &[
+        Write { block: Block::Ccu, offset: 0xFE4, mask: 0x0001_0001, value: 0x0001_0001 },
+        Write { block: Block::Ccu, offset: 0xFC0, mask: 0x8700_001F, value: 0x8000_0000 },
+    ],
+};
+
+pub const PROFILES: [&Profile; 3] = [&ZERO3, &H5, &A733];
 
 /// A thermal sensor bound: its profile and the table's records of THS, CCU, optional syscon and SID.
 #[derive(Clone, Copy)]
@@ -87,9 +108,9 @@ pub struct Binding {
     pub sid: usize,
 }
 
-/// Calibration bytes read from the SID (8 on the Zero 3, 4 on the H5), in memory order.
+/// Calibration bytes read from the SID (8 on the Zero 3, 4 on the H5, 12 on the A733), in memory order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Sid { pub bytes: [u8; 8], pub len: usize }
+pub struct Sid { pub bytes: [u8; 12], pub len: usize }
 
 impl Binding {
     pub fn node(&self, w: &Write) -> Option<usize> {
@@ -170,15 +191,21 @@ pub fn find(tree: &fdt::Tree, table: &[u8]) -> Result<Option<Binding>, &'static 
         }
         Some(record(table, sc_name, sc_base, sc_size, false).ok_or("THE KERNEL'S TABLE LACKS THE SYSTEM CONTROLLER")?)
     } else { None };
-    // Calibration cell (`nvmem-cells`) under the board's SID at its address.
-    let nvmem = ths.prop("nvmem-cells").filter(|v| v.len() == 4).ok_or("THE THERMAL SENSOR'S CALIBRATION CELL IS NOT NAMED")?;
-    let cell_node = tree.by_phandle(cell(nvmem, 0)).ok_or("THE THERMAL SENSOR'S CALIBRATION CELL IS NOT IN THE TREE")?;
-    let sid_node = cell_node.parent().ok_or("THE CALIBRATION CELL HAS NO SID PARENT")?;
-    if first_compatible(&sid_node) != Some(p.sid.0.as_bytes()) || sid_node.first_reg() != Some((p.sid.1, p.sid.2)) || !enabled(&sid_node) {
-        return Err("THE CALIBRATION CELL'S SID IS NOT THE PROFILE'S");
-    }
-    if sid_node.cells() != (1, 1) || cell_node.prop("reg").filter(|v| v.len() == 8).map(|v| (cell(v, 0), cell(v, 1))) != Some(p.calib_cell) {
-        return Err("THE CALIBRATION CELL'S RANGE IS NOT THE PROFILE'S");
+    if let Some(calib_cell) = p.calib_cell {
+        // Calibration cell (`nvmem-cells`) under the board's SID at its address.
+        let nvmem = ths.prop("nvmem-cells").filter(|v| v.len() == 4).ok_or("THE THERMAL SENSOR'S CALIBRATION CELL IS NOT NAMED")?;
+        let cell_node = tree.by_phandle(cell(nvmem, 0)).ok_or("THE THERMAL SENSOR'S CALIBRATION CELL IS NOT IN THE TREE")?;
+        let sid_node = cell_node.parent().ok_or("THE CALIBRATION CELL HAS NO SID PARENT")?;
+        if first_compatible(&sid_node) != Some(p.sid.0.as_bytes()) || sid_node.first_reg() != Some((p.sid.1, p.sid.2)) || !enabled(&sid_node) {
+            return Err("THE CALIBRATION CELL'S SID IS NOT THE PROFILE'S");
+        }
+        if sid_node.cells() != (1, 1) || cell_node.prop("reg").filter(|v| v.len() == 8).map(|v| (cell(v, 0), cell(v, 1))) != Some(calib_cell) {
+            return Err("THE CALIBRATION CELL'S RANGE IS NOT THE PROFILE'S");
+        }
+    } else {
+        // No cell in the tree (the A733's): the one enabled SID at the profile's address, its words fixed by the profile.
+        let sid_node = unique(tree, p.sid.0, p.sid.1, p.sid.2).ok_or("NO SINGLE SID AT THE PROFILE'S ADDRESS")?;
+        if !enabled(&sid_node) { return Err("THE SID IS NOT ENABLED IN THE TREE"); }
     }
     Ok(Some(Binding {
         profile: p,
@@ -211,7 +238,7 @@ pub fn open<E>(
 
 /// Reads only the profile's SID calibration words with mask 0 (writes nothing), returning their bytes in memory order.
 pub fn read_sid<E>(b: &Binding, mut update: impl FnMut(usize, usize, u32, u32) -> Result<u32, E>) -> Result<Sid, E> {
-    let mut sid = Sid { bytes: [0; 8], len: 0 };
+    let mut sid = Sid { bytes: [0; 12], len: 0 };
     for &offset in b.profile.sid_words {
         let word = update(b.sid, offset, 0, 0)?;
         sid.bytes[sid.len..sid.len + 4].copy_from_slice(&word.to_le_bytes());
