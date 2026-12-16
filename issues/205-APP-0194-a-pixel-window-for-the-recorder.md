@@ -57,7 +57,7 @@ An external team ports a video recorder to MIND Core for the Orange Pi 4 Pro. Th
 - **Returned from round 243** (`LANDING/2026-12-16T1226Z-KRN-round-70e9be57.md`), the branch at 9d86adeff.
   - **The failure.** The x86 wm suite failed twice on x32-2. The pixwin check's click left `wm`'s pointer at cell 6,5. Then `every_entry_reacts` read System>Restart's question in the shell's window under it as `RESTA?T THE MACHINE? (Y/N)`, until its 12 s ran out.
   - **Why it passed here.** Since 205-KRN-0394 the check changes the scale after its last click, and a scale's change forgets the pointer.
-  - **The fix,** at 7ffd0dc40, so the read does not hang on where the pointer is: the question and its `ASKED BY` line match with at most one cell read as `?` where the pointer covers a letter.
+  - **The fix,** at 7ffd0dc40, so the read does not hang on where the pointer is: the question and its `ASKED BY` line match with at most one cell read as `?` where the pointer covers a letter. The whole wm suite passed with it here, 22 checks (QEMU TCG x86-64, this session's container).
 
 Not yet: the `wm` suite on aarch64 with the check.
 

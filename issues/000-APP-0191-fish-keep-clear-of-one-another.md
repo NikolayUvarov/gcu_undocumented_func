@@ -72,7 +72,8 @@ The drawing's part, the near plane of 0.015 for all projected geometry, is MOB's
   | a step, most | 51.4 µs | 60.4 µs |
 
   The centres still come under 0.42 where small fish swim side by side, clear of each other.
-- **Not done yet:** the QEMU wm and reef suites on this change. The look on the board is MOB's and the maintainer's.
+- **QEMU, x86, this container (TCG, 4 CPUs):** the whole wm suite passed at 7ffd0dc40, 22 checks.
+- **Not done yet:** the reef suite on this change. The look on the board is MOB's and the maintainer's.
 
 ## Related
 
