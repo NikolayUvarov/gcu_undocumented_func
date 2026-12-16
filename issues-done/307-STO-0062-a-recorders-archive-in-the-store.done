@@ -1,6 +1,6 @@
-# 307-STO-0062 — A recorder's archive in the store: the contract, an example and its limits measured
+# 307-STO-0062 — A recorder's archive in the store: the contract, an example and its limits measured — done
 
-**Type:** storage (`libmind`, an example program, `docs/storage`) · **Owner:** `STO` · **Priority:** P1 · **Status:** open (2026-12-16) · **Blocked by:** — · **Main task:** [307](307-the-stores-own-partition.md) · **Roadmap:** B, H (the A733 recorder) · **Constitution:** MC-4.4, MC-4.8, MC-4.11, MC-12.1, MC-12.3
+**Type:** storage (`libmind`, an example program, `docs/storage`) · **Owner:** `STO` · **Priority:** P1 · **Status:** done (2026-12-16) · **Blocked by:** — · **Main task:** [307](../issues/307-the-stores-own-partition.md) · **Roadmap:** B, H (the A733 recorder) · **Constitution:** MC-4.4, MC-4.8, MC-4.11, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -19,7 +19,7 @@ MOB's request of 2026-12-14 (from `requests-STO.md`, "A733 durable recorder stor
   - wall-clock corrections that never overwrite an earlier segment;
   - the tested limits, the example and the exact grants returned.
 
-This task is the part that does not need the A733: the contract, the example, and its limits on the host and in QEMU. The board's part is [307-STO-0063](307-STO-0063-the-recorders-archive-on-the-a733.md).
+This task is the part that does not need the A733: the contract, the example, and its limits on the host and in QEMU. The board's part is [307-STO-0063](../issues/307-STO-0063-the-recorders-archive-on-the-a733.md).
 
 **What the store has, and what does not fit a recorder,** from the code at `main` cb6d49f0b. These are not measured yet; this task measures them.
 
@@ -38,7 +38,7 @@ This task is the part that does not need the A733: the contract, the example, an
 1. **The contract,** `docs/storage/recorder.md`:
    - where an archive may live, and how a program finds out: the store's `stat` (medium kind, size, free sectors, durability) and `usage`;
    - the grant: `REQUEST_BLOCKSTORE` through `run -d <domain>`, a domain made with a limit, which is the reserve. Not a disk, not `storefs`'s volume;
-   - settings in the program's own FAT directory (`REQUEST_OWN`), keys in its secrets (`keystore`), the archive in its domain. A program's own directory in the store is [311-KRN-0237](311-KRN-0237-a-programs-own-directory-in-the-store.md), KRN's, still open;
+   - settings in the program's own FAT directory (`REQUEST_OWN`), keys in its secrets (`keystore`), the archive in its domain. A program's own directory in the store is [311-KRN-0237](../issues/311-KRN-0237-a-programs-own-directory-in-the-store.md), KRN's, still open;
    - the FAT files of `vfs_server` are KRN's to describe for an archive; this contract names them as the other path.
 2. **The model, in `libmind`:**
    - **A segment** is an object built through `dag::Builder` as its bytes come.
@@ -77,7 +77,53 @@ This task is the part that does not need the A733: the contract, the example, an
 
 ## Related
 
-- [307-STO-0063](307-STO-0063-the-recorders-archive-on-the-a733.md): the same on the A733.
+- [307-STO-0063](../issues/307-STO-0063-the-recorders-archive-on-the-a733.md): the same on the A733.
 - The other parts of the A733 recorder: MOB's acceptance (`requests-MOB.md`), UPD's package and grants (`requests-UPD.md`), APP's integration (`requests-APP.md`), PRT's read-only handoff (`requests-PRT.md`).
-- [310](310-the-index-on-the-medium.md): a mount bounded by its tail, for a large archive.
-- [311-KRN-0237](311-KRN-0237-a-programs-own-directory-in-the-store.md): a program's own directory in the store.
+- [310](../issues/310-the-index-on-the-medium.md): a mount bounded by its tail, for a large archive.
+- [311-KRN-0237](../issues/311-KRN-0237-a-programs-own-directory-in-the-store.md): a program's own directory in the store.
+
+## Resolution
+
+Done on 2026-12-16, on `claude/relaxed-meitner-5bmhpz`.
+
+**The model changed from the plan's journal per camera.** Three findings, from reading the store's code before writing:
+- **A journal is not re-created on a removed name.** `check` asks a head at the version of its last entry and a first entry at sequence 1, and a removed name keeps its version.
+- **The service's 256 names would run out.** A removed name keeps its place, so a name per generation, never reused, leaks names.
+- **A publication walks its whole root,** so a journal that grows makes every commit slower.
+
+**What replaced it:** `mind::archive` (`libmind/src/archive.rs`).
+- **Names.** A camera has 16 slot names, `<prefix>/<camera>.<NN>`. Each holds one generation: a directory of segment entries and a `generation` file.
+- **Every begin and commit is one store commit.** It moves the changed generation to the lowest free slot and removes the old one. A generation therefore always has one version, which its quota counts once.
+- **A new generation is guarded.** It is published together with its predecessor republished as it is, so of two writers only one begins it.
+- **Rotation removes the oldest generation.** The writer collects only for room, as a collection holds every client of the store.
+- **A reader beside a writer** follows a generation moved under it and counts one removed.
+
+**The example:** `blocks archive` (`blocks/src/archive.rs`): `record` paced, `bench`, `list`, `check` and `find`.
+
+**The contract:** [docs/storage/recorder.md](../docs/storage/recorder.md), version 1. It gives where an archive lives, the grants, the model, the figures with their configuration, and what is not provided.
+
+**Acceptance criteria:**
+1. **Host:** `tests/archive_host.rs`, 11 tests, all passed:
+   - three writers and a reader, a reader beside a writer that moves or removes its generation;
+   - the medium stopped at each write, whole or torn: committed segments read back by SHA-256, the one in progress reported not committed, its orphans freed by a collection once their lease passed;
+   - low space and a domain's limit, read or unread, met by rotation;
+   - calendar times stepped back and forward, nothing renamed.
+
+   Faults put in by hand were caught: no move followed, no lease passed.
+2. **QEMU, x86 and aarch64:** `archive_disk_check` in the `store` suite. Three writers at 512 kbit/s in a domain limited to 16 MiB, on a disk the store owns, with a reader while they write. After a reboot every kept segment is listed with the SHA-256 the test computes and read back whole. A segment cut by the reboot is reported not committed, and a writer opened again goes on after it. The throughput is stated in recorder.md as QEMU's under TCG.
+3. **`docs/storage/recorder.md`** states the contract, the grants, the figures with their configuration, and what is not provided.
+
+**Runs**, all in this session's container, under QEMU 8.2.2 with TCG:
+- `archive_host`: 11 of 11 passed.
+- The whole `store` suite on the tree of 75f0798e1: 40 checks passed on x86_64 and 45 on aarch64, none failed.
+- `archive_disk_check` alone: on 75f0798e1 and on eb282ecc8, on both architectures, passed each time.
+
+The figures of all of them are in recorder.md.
+
+**From the plan, not done here:**
+- `storefs`'s append was not measured. recorder.md says so.
+- A mount's time against the archive's size was not measured again. recorder.md cites the earlier figures.
+
+**Found while measuring:** a collection at each rotation, as first written, held three unpaced writers' commits up to 2.6 s on x86. The writer now collects only for room. The slowest commit of the runs that followed was 389 ms on x86 and 174 ms on aarch64.
+
+**Left:** the board's part is [307-STO-0063](../issues/307-STO-0063-the-recorders-archive-on-the-a733.md). A put without its own flush is a task of its own once a board's figures show the flush bounds the rate.
