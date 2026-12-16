@@ -71,6 +71,8 @@ def main():
     parser.add_argument('--effector-config', type=Path, help='pinned endpoint for Live diagnostics and reboot')
     parser.add_argument('--bench-peer', type=bench_peer, metavar='IPv4:PORT', help='one TCP/UDP netbench peer')
     parser.add_argument('--link-only', action='store_true', help='cable console without maintenance or remote updates')
+    parser.add_argument('--trial', action='store_true',
+                        help='slot A on trial with one try: unless the Effector server accepts the agent, the kernel or init restarts the board')
     args = parser.parse_args()
     branch = subprocess.check_output(['git', 'branch', '--show-current'], cwd=ROOT, text=True).strip()
     if branch == 'fast-test':
@@ -83,6 +85,12 @@ def main():
     except ValueError as error:
         parser.error(str(error))
     payloads = make_usb_image.slots(make_usb_image.read_payloads(args.source, 'aarch64'), 'aarch64')
+    if args.trial:
+        if args.effector_config is None:
+            parser.error('--trial waits for the Effector server: it needs --effector-config')
+        import boot_slots
+        # One try and no fallback: the restart after a refused or unconfirmed trial leaves the one-shot spent (Ubuntu).
+        payloads['MIND/BOOT0'] = boot_slots.record(1, 'A', tries=1, confirmed=False)
     configs = {'data/wm.conf': args.wm_config.read_bytes()}
     if args.memory_config:
         configs['data/memory.conf'] = args.memory_config.read_bytes()
@@ -116,7 +124,7 @@ def main():
                                   ('kernel.elf', 'init.elf', 'usb_host.elf', 'link.elf', 'wm.elf', 'a733_gmac.elf',
                                    'netstack.elf', 'netpolicy.elf', 'effector.elf', 'effector_gw.elf')},
                 'config_sha256': {name: sha(value) for name, value in configs.items()},
-                'slots': 'Confirmed A', 'storage': 'read-only Live boot volume in RAM',
+                'slots': 'A on trial, one try' if args.trial else 'Confirmed A', 'storage': 'read-only Live boot volume in RAM',
                 'native_result': 'not tested by packaging'}
     loader = 'EFI/BOOT/BOOTAA64.EFI'
     manifest['binary_sha256'][loader] = sha(payloads[loader])
