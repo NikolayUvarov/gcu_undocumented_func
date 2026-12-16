@@ -254,6 +254,44 @@ Evidence for this board, this image and this boot only (MC-12.1).
   - the driver as a wlanfm service;
   - a channel's 0x004f records are MM_CHANNEL_SURVEY_IND, counted now and not read.
 
+## The join path: aic8800 as a wlanfm 1.1 radio, host-tested, 2026-12-16
+
+The firmware has no supplicant for the station's PMK, as the POCO's WCN3990 has none (100005-MOB-0057). So aic8800
+takes Codex's wlanfm 1.1 (950558ca5): the radio's host driver runs NET's `wpa` supplicant with the station's PMK.
+Branch `claude/205-DRV-0141-aic8800-wlanfm`.
+- **4221dd4f7** takes 950558ca5's contract files as they are, not merged.
+- **8dd46fe37** makes aic8800 a 1.1 server:
+  - `radio.rs`: scans, results, the join, its end, frames.
+  - `data.rs`: the host descriptor out; 802.11 MPDUs in, with the RX header and LLC/SNAP.
+  - `serve.rs`: wlanfm on SLOT_SERVICE when init gives an endpoint there.
+- **The join, all or nothing:**
+  1. SM_CONNECT_REQ with the host's control port, to a WPA2-PSK CCMP network (or an open one) the last scan heard.
+  2. The access point's EAPOL frames go to the supplicant.
+  3. Each answer is sent and its transmit confirm awaited before any key.
+  4. Both keys go in with MM_KEY_ADD_REQ, each confirmed; then ME_SET_CONTROL_PORT_REQ; only then link-up.
+- **Its end:** a leave, a refusal, a timeout, a deauthentication or a failed step takes the keys out
+  (MM_KEY_DEL_REQ), disassociates where associated, and wipes the PMK and the handshake. A cleanup the firmware does
+  not confirm leaves the radio refusing joins.
+- **Fixed on the way:** SM_CONNECT_REQ's control-port type now goes big-endian, as Linux copies cfg80211's `__be16`.
+- **Host tests:**
+  - the radio, 12: genuine EAPOL with `wpa`'s test authenticator, on the shared chip model `tests/aic8800_chip.rs`;
+  - the protocol, 32; aic8800_host, 8; `wpa`, 11; `dot11`, 38;
+  - the crate's aarch64 build.
+- **Not run on a board.** No credentials were read.
+- **Questions for NET** in `ALL/2026-12-16T1400Z-MOB-aic8800-needs-the-same-wlanfm-1-1-host-supplicant.md` on
+  internal-dev-messages:
+  - the answer-before-keys order;
+  - no group key counter in MM_KEY_ADD_REQ;
+  - deauthenticated or disassociated;
+  - a join to an unheard BSS;
+  - the TKIP group;
+  - where the PMK lives;
+  - roaming;
+  - the country.
+- **KRN:** init's wlanfm endpoint for aic8800, and wlan's client of it, on the A733.
+- **The maintainer's join** is `~/.local/share/mind-bench/a733-wifi-join.sh`, which reads his file. It is not run, and
+  it needs an image with KRN's part.
+
 ## Related
 
 - [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md): the board's baseline and its evidence.
