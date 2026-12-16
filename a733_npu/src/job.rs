@@ -298,8 +298,14 @@ pub const POOL_BYTES: usize = 0x5000;
 
 /// The job written into `pool` (device address `base`, zeroed): its command bytes.
 pub fn build(core: &Core, c: &Conv, base: u64, pool: &mut [u8]) -> Result<u32, Refused> {
+    if pool.len() < POOL_BYTES { return Err(Refused::Address); }
+    build_parts(core, c, base, pool)
+}
+
+/// The commands, descriptor and coefficients alone, into the pool's first INPUT_AT bytes (zeroed); the tensors' pages untouched.
+pub fn build_parts(core: &Core, c: &Conv, base: u64, pool: &mut [u8]) -> Result<u32, Refused> {
     c.check()?;
-    if pool.len() < POOL_BYTES || base % 0x1000 != 0 || base + POOL_BYTES as u64 > 1 << 32 { return Err(Refused::Address); }
+    if pool.len() < INPUT_AT || base % 0x1000 != 0 || base + POOL_BYTES as u64 > 1 << 32 { return Err(Refused::Address); }
     if c.tensor_bytes(c.in_ch) > OUTPUT_AT - INPUT_AT || c.tensor_bytes(c.out_ch) > POOL_BYTES - OUTPUT_AT || coefficient_room(core, c) > INPUT_AT - COEFFICIENTS_AT { return Err(Refused::Room); }
     let b = base as u32;
     let at = Addresses { descriptor: b + DESCRIPTOR_AT as u32, coefficients: b + COEFFICIENTS_AT as u32, input: b + INPUT_AT as u32, output: b + OUTPUT_AT as u32 };
