@@ -88,9 +88,18 @@ What stands in the way today (read in the tree on 2026-12-16):
   - `a_pixel_window_gets_a_whole_screen_only_after_the_users_yes_and_gives_it_back` covers 720 × 1650, 1650 × 720, 1280 × 800 and 1279 × 799, at 100, 150 and 200 %, with and without the POCO's safe area (80 px at the top, radius 40). It checks the refusals, a grant by the keys and by a finger, the whole raster's cells, the pointer and keys going to the program, five ends with a finger held, and the first tap after each.
   - `a_whole_screen_leaves_the_other_screen_to_the_desk` covers two screens, 1280 × 800 and 720 × 1600.
   - All 91 tests pass on this cloud container (x86-64 Linux host, `rustc --edition=2021 --test`).
+- **QEMU, x86-64, this container (TCG, 4 CPUs), at ab062838b:** the wm suite passed, 22 checks, rc 0. It exercises wm's windows closing through `Wm::remove`. No suite asks for a whole screen.
+
+2026-12-16: plan item 3's command line, in `panelgrid/src/commands.rs`. No crate builds it yet: the program waits for KRN's interface and for MOB's generator on main.
+- **The commands:** `list`, `start --screen NAME`, `show frames`, `show grid --step S [--offset O]`, `show checks --pitch P [--phase A|B]`, `phase A|B`, `hold`, `next`, `prev`, `play --interval-ms I [--passes N]`, `status` and `stop`.
+- **The checks.** A line holds at most 128 printable ASCII bytes. Each number is checked against its range: step 2 to 128, offset below the step, pitch 1 to 64, interval 500 to 60000 ms, passes 1 to 100. An option given twice or not the command's own is refused, and so is a screen name that is not one.
+- **Sessions.** `start` makes a session. Any command may name it with `--session N`, and one naming another session is refused as stale.
+- **Repeated deliveries.** `--seq N` numbers a delivery: the same number again gets the first answer and changes nothing, and an older one is refused. A stale session's number is not kept.
+- **Answers.** Each is one line, `OK …` with the session, the frame and the pattern, or `REFUSED: why`.
+- **Host tests** in `tests/panelgrid_host.rs`: `the_commands_and_their_ranges` and `a_session_its_stale_commands_and_a_repeated_delivery`. Both pass on this container.
 
 Not done:
 - **The raster's last partial cell.** The grant covers whole cells: at 720 × 1650 and 100 %, 103 rows of 16 px leave the last 2 px rows to `main.rs`, whose pixel copy must reach the screen's raster when the grant is wired.
-- **The interface and the program.** KRN's interface, the program `panelgrid`, its QEMU check and `docs/tools` wait for KRN's answer.
+- **The interface and the program.** KRN's interface, the program `panelgrid` around its command line, its QEMU check and `docs/tools` wait for KRN's answer.
 - **The phone's way out.** Its call from MOB's Power-key menu is `Wm::end_whole`, not wired yet.
 - **The owner's list.** The grant without a question (plan item 2) is not done. It needs the program's name from the kernel's process list, never from the window's title.
