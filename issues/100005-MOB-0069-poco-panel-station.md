@@ -80,3 +80,13 @@ Add a signed panel control check for the same enrolled loader with USB and no WC
 ## Related
 
 [Touch](100005-MOB-0043-poco-c40-wm-at-start-and-touch.md), [station service](100005-MOB-0065-poco-station-service.md), [WCN init](100005-KRN-0383-poco-wcn-init.md), [independent boot](../issues-done/100005-MOB-0063-poco-independent-boot.done).
+
+## Keep the base tree independent of the panel overlays (2026-12-17)
+
+The combined phone branch acquired the base tree from main alongside
+the existing Live and SD overlays. This defined SSI1, GPIO and DSI
+twice in Live and enabled DSI even where it was not selected. The Live
+build stopped on digest 3e238d33 instead of the pinned 27eb89d4. Restore
+the common base from 6744b8d42. Keep the panel nodes in the profile
+fragments and check their counts in each profile. Never replace a
+reference digest with the observed mismatch.
