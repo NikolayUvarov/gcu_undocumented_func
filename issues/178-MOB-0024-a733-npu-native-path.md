@@ -117,7 +117,22 @@ The vendor's NBG runtime is not used on MIND. Owners: DRV for [178-DRV-0154](178
 - **Possible descriptor differences.** This core has features the T527's lacks: `NN_CMD_SUPPORT_SLICE`, `MMU_PAGE_DESCRIPTOR` and a stream processor. Whether its NN descriptor differs from Mesa's v8 is not known.
 - **No FP16.** Mesa programs only 8-bit tensors: its NN descriptor knows UINT8 (2) and INT8 (0). The hardware advertises `NN_FP16_ALU` and `NN_FLOAT32_IO`, but no open source encodes them.
 
-**What changes in the first comparison.** The predeclared FP16 criterion stays as it is: 1024 points, FP16 I/O, float64 reference, error ≤ 0.01. The open path cannot meet it until FP16 is programmable. The first open job is therefore a separate, labelled test: the same affine transform as a 1x1 convolution over a planar 3x32x32 tensor, quantized to 8 bits per tensor. Its tolerance is derived before the run from the quantization steps: one output step plus the input steps carried through the weights. Passing it does not pass the FP16 criterion. The Ubuntu ACUITY/VIPLite run remains the private Linux reference for timings.
+**What changes in the first comparison.** The predeclared FP16 criterion stays as it is: 1024 points, FP16 I/O, float64 reference, error ≤ 0.01. The open path cannot meet it until FP16 is programmable. The first open job is therefore a separate, labelled test: the same affine transform as a 1x1 convolution over a planar 3x32x32 tensor, quantized to 8 bits per tensor. Passing it does not pass the FP16 criterion.
+
+**Its tolerance, derived before any run** on 2026-12-16 from the private 1024-point input of 2026-12-10. The input's SHA-256 is `points.npy` in `D:/MindCoreItems/aquarium-npu-20261210/1024/`.
+
+| Tensor | Step | Range |
+|---|---|---|
+| Input | 0.00640 | −1.1315 to 0.4992 |
+| Weights | 0.00545 | — |
+| Output | 0.02350 | 0 to 5.3185, as Mesa's ranges always include 0 |
+
+- **Simulated error.** Exact integer arithmetic with these steps and the bias as int32 gives a maximum absolute error of 0.0147 against the float64 reference. So 8 bits cannot meet 0.01 on this data.
+- **Three output tensors** (one per coordinate) give 0.0041, 0.0046 and 0.0126. They would not meet it either.
+- **The 8-bit test passes when:**
+  - every output is within one output step of that integer simulation;
+  - every output is within 0.039 of float64 (0.0147 plus one step);
+  - all outputs are finite. The Ubuntu ACUITY/VIPLite run remains the private Linux reference for timings.
 
 ### Linux identity reference, 2026-12-16
 

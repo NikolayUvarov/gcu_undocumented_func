@@ -22,7 +22,7 @@ Mesa's etnaviv ML code is MIT-licensed and gives the NN v8 descriptor (`etnaviv_
    - refusals for shapes, types and sizes out of range.
 4. **The first job's predeclared check** ([178-MOB-0024](178-MOB-0024-a733-npu-native-path.md)):
    - the affine transform of 1024 points as a 3x32x32 planar tensor;
-   - the tolerance derived from the quantization steps before the run;
+   - the tolerance derived before the run (178-MOB-0024): within one output step (0.0235) of the exact integer simulation, and within 0.039 of float64, where the simulated 8-bit error is 0.0147;
    - a float64 reference, all outputs finite;
    - graph, input and output hashes frozen.
 
