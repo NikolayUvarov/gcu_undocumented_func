@@ -22235,8 +22235,9 @@ AQUARIUM_KEYS = ("aquarium-motion = aquarium; aquarium-speed = 5; aquarium-fish 
                  "aquarium-showcase-travel = 45; aquarium-showcase-fish = 40; aquarium-showcase-blend = 5; aquarium-intelligence = off; "
                  "aquarium-brain = cpu; aquarium-brain-rate = 4; aquarium-brain-budget = 2000; aquarium-water = on; aquarium-sand = on; "
                  "aquarium-palette = bright; aquarium-fish-cap = auto; aquarium-beams = 100; aquarium-detail = normal")
-# The keys data/wm.conf's line ends with: the aquarium's, the desk's (177-APP-0094), then wm at each boot (000-APP-0178).
-LAST_KEYS = f"{AQUARIUM_KEYS}; desk = auto; desktop = off"
+# The keys data/wm.conf's line ends with: the aquarium's, the desk's (177-APP-0094), wm at each boot (000-APP-0178), then
+# touch mode (100005-APP-0197) and the desk's shortcuts (100005-APP-0203).
+LAST_KEYS = f"{AQUARIUM_KEYS}; desk = auto; desktop = off; touch = auto; shortcuts = none"
 
 
 def wm_suite(vm):
@@ -23189,11 +23190,20 @@ def wm_suite(vm):
         keys("down", text="SETTINGS=Screen:Colour")
         keys("down", text="SETTINGS=Screen:Mode")
         keys("down", text="SETTINGS=Screen:At boot")
-        keys("ret", text="; desk = auto; desktop = on; SAVED")
+        keys("ret", text="; desk = auto; desktop = on; touch = auto; shortcuts = none; SAVED")
         screen_has("At boot     [x]  wm, started by the shell after autorun.msh")
         keys("ret", text=f"; {LAST_KEYS}; SAVED")
+        # 100005-APP-0197: Touch, below At boot, goes on, off and back to auto, which is off on QEMU's landscape screen.
+        keys("down", text="SETTINGS=Screen:Touch")
+        screen_has("Touch       < auto > off")
+        keys("ret", text="; touch = on; shortcuts = none; SAVED")
+        until("[WM] TOUCH ON (ON, THE PANEL 1280X800)")
+        keys("ret", text="; touch = off; shortcuts = none; SAVED")
+        until("[WM] TOUCH OFF (OFF, THE PANEL 1280X800)")
+        keys("ret", text=f"; {LAST_KEYS}; SAVED")
         keys("esc", text="MODE=NORMAL")
-        print("PASS: wm settings: the screen page's At boot row turned desktop on in data/wm.conf and off again (000-APP-0178)", flush=True)
+        print("PASS: wm settings: the screen page's At boot row turned desktop on in data/wm.conf and off again (000-APP-0178); "
+              "its Touch row turned touch mode on and off, then auto, kept there (100005-APP-0197)", flush=True)
         print("PASS: wm pointer: Settings' screen page set it to 200% and yellow (108 yellow pixels on the screen, the arrow's "
               "fill at twice its size); moved out of Settings, the arrow whole at its new place and nothing left where it was; then none past "
               "800% (no arrow drawn, the mouse's moves taken), "
@@ -24155,6 +24165,55 @@ def usb_suite(vm):
           "driver restarts, a keyboard on a second xHCI", flush=True)
 
 
+def touch_mode(vm):
+    """wm's touch mode (100005-APP-0197, 100005-APP-0203), QEMU's VirtIO tablet standing in for a touch panel: it is no
+    phone (MC-12.1). At 100 % on 1280 x 800 a target is 9 x 5 cells (72 x 80 pixels). The icon opens the launcher, a tap
+    enters Files, holding fm pins it without starting it, the desk's shortcut starts fm; the next wm keeps it; holding it
+    offers to remove it, and Remove does."""
+    def touch_at(cx, cy, text, hold=0.0):
+        # A finger on the middle of cell (cx, cy) for `hold` seconds; the log once `text` came.
+        start = len(vm.log)
+        vm.tablet_at(cx * 8 + 4, cy * 16 + 8)
+        time.sleep(.1)
+        for down in (True, False):
+            vm.qmp("input-send-event", events=[{"type": "btn", "data": {"down": down, "button": "left"}}])
+            time.sleep(hold if down else .1)
+        return logged(vm, start, text, timeout=15)
+
+    def wm(text):
+        # wm started; once ready, the catalogue read (the launcher is not changed while it is open).
+        start = len(vm.log)
+        vm.send("wm\n")
+        out = logged(vm, start, text, timeout=180)
+        return logged(vm, start, "[WM] PROGRAMS: ", timeout=120) and out
+
+    vm.command("mkdir data")
+    require(vm.command("write data/wm.conf touch = on"), "WROTE")
+    require(wm("[WM] READY"), "[WM] TOUCH ON (ON, THE PANEL 1280X800)")
+    touch_at(4, 46, "LAUNCHER=top SCROLL=0")  # the icon: the bottom-left 9 x 5 cells of the desk
+    touch_at(25, 13, "LAUNCHER=Files SCROLL=0")  # Files, after the shell's window: rows 11 to 15 below the head's 5
+    out = touch_at(25, 8, "SHORTCUTS=fm", hold=.9)  # fm, Files' first: held, so pinned and not started
+    require(out, "[WM] SHORTCUTS fm: fm; SAVED")
+    assert "[WM] STARTED fm" not in out, "a hold started fm"
+    touch_at(10, 4, "[WM] STARTED fm")  # the shortcut's tile, at the desk's top-left
+    start = len(vm.log)
+    vm.hmp("sendkey alt-x"); vm.serial(enter=False)
+    require(logged(vm, start, "RESUMED.", timeout=12).replace("\n", ""), "CLOSE ALL: 1 WINDOWS")
+    time.sleep(1); vm.collect(); vm.output = ""
+    require(vm.command("cat data/wm.conf"), "shortcuts = fm: fm")
+    require(wm("[WM] READY"), "; touch = on; shortcuts = fm: fm")
+    require(touch_at(10, 4, "UNPIN=fm", hold=.9), "MODE=UNPIN")
+    touch_at(70, 26, "[WM] SHORTCUTS none; SAVED")  # Remove, in the offer at the desk's middle
+    start = len(vm.log)
+    vm.hmp("sendkey alt-q"); vm.serial(enter=False)
+    require(logged(vm, start, "RESUMED.", timeout=12).replace("\n", ""), "DETACHED: 0 WINDOWS KEPT")
+    time.sleep(1); vm.collect(); vm.output = ""
+    vm.command("rm data/wm.conf")
+    print("PASS: wm touch mode (100005-APP-0197, 100005-APP-0203) with QEMU's VirtIO tablet for a finger: data/wm.conf's touch = on, "
+          "the icon opened the launcher, a tap entered Files, holding fm pinned it without starting it, the desk's shortcut "
+          "started fm, the next wm kept it, holding it offered to remove it and Remove did", flush=True)
+
+
 def tablet_suite(vm, wav):
     """The VirtIO tablet (issue 161): the host's pointer as a position, so the system's pointer is where the host's is
     and reaches the edges of the screen — fm's key bar in the bottom right corner, wm's buttons at the right edge."""
@@ -24294,6 +24353,7 @@ def tablet_suite(vm, wav):
     require(logged(vm, start, "RESUMED.", timeout=12).replace("\n", ""), "CLOSE ALL: 4 WINDOWS")
     time.sleep(1); vm.collect(); vm.output = ""
     assert task_rows_reaped(vm) == {}, task_rows(vm)
+    touch_mode(vm)
     vm.close()
     import struct, wave
     with wave.open(str(wav)) as audio:

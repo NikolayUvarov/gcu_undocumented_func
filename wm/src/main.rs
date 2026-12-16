@@ -507,6 +507,14 @@ fn read_config() -> Config {
     }
 }
 
+// Touch mode as `touch` decides it on a native panel of `native` pixels, logged (100005-APP-0197).
+fn touch_line(config: &Config, native: (usize, usize)) -> bool {
+    let on = wm::launcher::touch_on(config.touch, native);
+    let how = wm::launcher::TOUCHES.iter().find(|t| t.1 == config.touch).map_or("auto", |t| t.0);
+    mind::println!("[WM] TOUCH {} ({}, THE PANEL {}X{})", if on { "ON" } else { "OFF" }, how.to_uppercase(), native.0, native.1);
+    on
+}
+
 // The background's configuration into data/wm.conf, for the next wm too (000-APP-0048).
 fn save(config: &Config) -> bool {
     let text = config.format();
@@ -1034,6 +1042,11 @@ fn main(info: &'static BootInfo) {
     manager.wm.desk.background = backdrop.shown();
     manager.wm.background = backdrop.config.clone();
     mind::println!("[WM] BACKGROUND {}", backdrop.config.format().lines().filter(|l| !l.starts_with('#')).collect::<Vec<_>>().join("; "));
+    // Touch mode from the screen's own panel, unturned (100005-APP-0197): BootInfo's even on a turned desk.
+    manager.wm.native = (info.width, info.height);
+    manager.wm.touch = touch_line(&backdrop.config, manager.wm.native);
+    // Whether the status line said that the shortcuts last for this session only (100005-APP-0203).
+    let mut pins_warned = false;
     // The Run window's lines from the last wm (000-APP-0154).
     if let Ok(file) = mind::fs::File::open(wm::desk::RUNS_FILE) {
         let mut text = vec![0u8; file.size().min(wm::desk::RUNS * 260 + 128)];
@@ -1196,6 +1209,9 @@ fn main(info: &'static BootInfo) {
             let front = if matches!(manager.wm.mode, Mode::Normal) { manager.wm.desk.focused().map_or(0, |w| w.owner) } else { 0 };
             if clip_front != Some(front) && mind::clipboard::front(clip, front).is_ok() { clip_front = Some(front); }
         }
+        // A finger held still in the launcher or on a shortcut becomes a hold (100005-APP-0197, 100005-APP-0203).
+        manager.wm.now = mind::time::uptime_ms();
+        if manager.wm.tick() { relayout = true; }
         let reading = mind::time::monotonic_ns();
         // Input read between the last frame's bands first, in its order, then what came since (205-APP-0193).
         let mut events = core::mem::take(&mut held.counted);
@@ -1418,6 +1434,13 @@ fn main(info: &'static BootInfo) {
                     manager.wm.notice = Some(text);
                     last_sync = 0;
                 }
+                Action::Pinned(config, line) => {
+                    // The desk's shortcuts (100005-APP-0203): kept with the owner's other settings, else for this session.
+                    let saved = run.is_none() && save(&config);
+                    backdrop.config.shortcuts = config.shortcuts.clone();
+                    mind::println!("[WM] SHORTCUTS {}{}", wm::shortcuts::format(&config.shortcuts), if saved { "; SAVED" } else { "; NOT SAVED" });
+                    manager.wm.notice = Some(wm::shortcuts::said(&line, saved, &mut pins_warned));
+                }
                 Action::Settings(config) => {
                     // Settings changed the background (000-APP-0048): used at once and kept in data/wm.conf; a run of
                     // `wm reef` writes nothing there (000-APP-0180).
@@ -1428,6 +1451,8 @@ fn main(info: &'static BootInfo) {
                     fish_lines(&mut backdrop, &mut manager.wm);
                     manager.wm.background = backdrop.config.clone();
                     manager.wm.desk.background = backdrop.shown();
+                    // Touch mode turned on or off by Settings' screen page (100005-APP-0197).
+                    if wm::launcher::touch_on(backdrop.config.touch, manager.wm.native) != manager.wm.touch { manager.wm.touch = touch_line(&backdrop.config, manager.wm.native); }
                     (next_pattern, next_info) = (0, 0);
                     mind::println!("[WM] SETTINGS {}{}", backdrop.config.format().lines().filter(|l| !l.starts_with('#')).collect::<Vec<_>>().join("; "), if saved { "; SAVED" } else { "; NOT SAVED" });
                     // A picture wm could not show, from the file's row: Settings, still open, offer the choice of another
@@ -1465,8 +1490,9 @@ fn main(info: &'static BootInfo) {
             }
             if log { mind::println!("[WM] {}", manager.wm.status()); }
         }
-        // The menu's programs, a few at a time while nothing else happens (the menu is not changed while it is open).
-        if !busy && !matches!(manager.wm.mode, Mode::Menu(_)) {
+        // The menu's programs, a few at a time while nothing else happens (the menu and the touch launcher are not
+        // changed while they are open, so that no entry moves under the pointer or the finger).
+        if !busy && !matches!(manager.wm.mode, Mode::Menu(_) | Mode::Launcher(_)) {
             if let Some(p) = programs.as_mut() {
                 if p.step(2) {
                     manager.wm.programs = menu::catalogue(&p.found);

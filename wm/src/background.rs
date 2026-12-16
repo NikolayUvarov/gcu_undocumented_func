@@ -90,13 +90,17 @@ pub struct Config {
     pub desk: Lend,
     /// wm started by the shell at each boot, after autorun.msh (000-APP-0178); the shell reads it, wm keeps it.
     pub desktop: bool,
+    /// Touch mode (100005-APP-0197): the launcher's icon and targets a finger hits.
+    pub touch: crate::launcher::Touch,
+    /// The programs pinned to the desk (100005-APP-0203).
+    pub shortcuts: Vec<crate::shortcuts::Shortcut>,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self { picture: Picture::Abstract, pattern: Pattern::Waves, speed: 1, contrast: 20, complexity: 2, info: 30, time: true, date: true, cpu: true, memory: true, net: false, place: Place::BottomRight,
                battery: false, seconds: true, time_size: 100, text_size: 100, face: Face::Digital, scale: None, pointer: None, pointer_colour: 0, frame_ms: None,
-               aquarium: aquarium::Settings::default(), desk: Lend::Auto, desktop: false }
+               aquarium: aquarium::Settings::default(), desk: Lend::Auto, desktop: false, touch: crate::launcher::Touch::Auto, shortcuts: Vec::new() }
     }
 }
 
@@ -117,7 +121,8 @@ impl Config {
     /// (µs a step, 000-APP-0174); `aquarium-water = on | off` and `aquarium-sand = on | off` (000-APP-0175);
     /// `aquarium-palette = bright | soft` (000-APP-0181, bright when not said); `aquarium-fish-cap = auto | 0..32`,
     /// `aquarium-beams = 0..100` (of each hundred) and `aquarium-detail = low | normal | high` (000-APP-0180); `desk = auto
-    /// | always | off` (177-APP-0094); `desktop = on | off` (000-APP-0178: the shell starts wm at each boot).
+    /// | always | off` (177-APP-0094); `desktop = on | off` (000-APP-0178: the shell starts wm at each boot); `touch = auto | on
+    /// | off` (100005-APP-0197) and `shortcuts = none | label: command, …` (100005-APP-0203).
     /// What is not said stays the default; each part not understood is named in the second value.
     pub fn parse(text: &str) -> (Self, Vec<String>) {
         let mut config = Self::default();
@@ -279,6 +284,14 @@ impl Config {
                         "off" => config.desktop = false,
                         _ => wrong("desktop is on or off"),
                     },
+                    "touch" => match crate::launcher::TOUCHES.iter().find(|t| t.0 == value) {
+                        Some(&(_, touch)) => config.touch = touch,
+                        None => wrong("touch is auto, on or off"),
+                    },
+                    "shortcuts" => match crate::shortcuts::parse(value) {
+                        Ok(list) => config.shortcuts = list,
+                        Err(why) => wrong(&why),
+                    },
                     "desk" => match LENDS.iter().find(|l| l.0 == value) {
                         Some(&(_, lend)) => config.desk = lend,
                         None => wrong("desk is auto, always or off"),
@@ -336,12 +349,14 @@ impl Config {
                  # aquarium-beams = 0..100 (of each hundred of the light's beams, each with its pool on the sand); aquarium-detail = low | normal | high (the fish's points)\n\
                  # desk = auto (with more than one screen, wm draws them all as one desk) | always (with one too) | off (the others show the first)\n\
                  # desktop = on (the shell starts wm at each boot, after autorun.msh) | off (the shell's prompt; wm when typed)\n\
+                 # touch = auto (on when the screen's own panel stands upright, as a phone's) | on | off: the launcher's icon, large targets\n\
+                 # shortcuts = none | label: command, ... (the programs pinned to the desk by holding them in the launcher)\n\
                  background = {}\npattern = {}\nspeed = {}\ncontrast = {}\ncomplexity = {}\ninfo = {}\nshow = {}\ntime-size = {}\ntext-size = {}\nface = {}\nplace = {}\nframe-ms = {}\nscale = {}\n\
                  pointer = {}\npointer-colour = {}\naquarium-motion = {}\naquarium-speed = {}\naquarium-fish = {}\naquarium-brightness = {}\naquarium-fps = {}\n\
                  aquarium-animation = {}\naquarium-seed = {}\naquarium-follow = {}\naquarium-showcase-anemone = {}\naquarium-showcase-travel = {}\n\
                  aquarium-showcase-fish = {}\naquarium-showcase-blend = {}\naquarium-intelligence = {}\naquarium-brain = {}\n\
                  aquarium-brain-rate = {}\naquarium-brain-budget = {}\naquarium-water = {}\naquarium-sand = {}\naquarium-palette = {}\naquarium-fish-cap = {}\naquarium-beams = {}\n\
-                 aquarium-detail = {}\ndesk = {}\ndesktop = {}\n",
+                 aquarium-detail = {}\ndesk = {}\ndesktop = {}\ntouch = {}\nshortcuts = {}\n",
                 picture, pattern, self.speed, self.contrast, self.complexity, self.info, if shown.is_empty() { String::from("none") } else { shown.join(", ") },
                 self.time_size, self.text_size, FACES.iter().find(|f| f.1 == self.face).map_or("digital", |f| f.0), place,
                 self.frame_ms.map_or(String::from("auto"), |ms| format!("{}", ms)), scale,
@@ -350,7 +365,8 @@ impl Config {
                 a.show.anemone, a.show.travel, a.show.fish, a.show.blend, if a.intelligence { "on" } else { "off" }, a.brain.name(), a.brain_rate, a.brain_budget,
                 if a.water { "on" } else { "off" }, if a.sand { "on" } else { "off" }, a.palette.name(),
                 a.fish_cap.map_or(String::from("auto"), |n| format!("{}", n)), a.beams, a.detail.name(), LENDS.iter().find(|l| l.1 == self.desk).map_or("auto", |l| l.0),
-                if self.desktop { "on" } else { "off" })
+                if self.desktop { "on" } else { "off" }, crate::launcher::TOUCHES.iter().find(|t| t.1 == self.touch).map_or("auto", |t| t.0),
+                crate::shortcuts::format(&self.shortcuts))
     }
 }
 
