@@ -4758,6 +4758,130 @@ def iso_suite(args):
             print("PASS: effector status on the live boot (750-APP-0187): STATE: VOLATILE IN ram:system/effector_gw (GONE AT THE NEXT BOOT)", flush=True)
         finally:
             vm.close()
+        # 205-EFF-0042: the Effector services on that live boot, against the fixture. The agent takes init's state= word,
+        # keeps its token, ID and journal in ram:system/effector and says the state is volatile, also in its heartbeat;
+        # an update is refused, as its answer would not outlive the restart; the gateway's audit is in
+        # ram:system/effector_gw. The shell sees neither directory.
+        sys.path.insert(0, str(ROOT / "tests"))
+        import effector_server  # noqa: E402
+        token = "mind-live-test-token"
+        server = effector_server.EffectorFixture(token=token).start()
+        payloads = slots(read_payloads(ROOT / IMAGE, args.arch), args.arch)
+        payloads["data/mode.conf"] = b"development\n"
+        payloads["netpolicy.txt"] = f"effector 10.0.2.2 tcp {server.port} 86400 1000000000\n".encode()
+        payloads["data/effector/effector.conf"] = (f"effector-config 1\nserver https://10.0.2.2:{server.port}/effector\n"
+                                                   f"pin leaf:{server.leaf_pin}\nhostname mind-live\n").encode()
+        payloads["data/effector/token"] = (token + "\n").encode()
+        payloads["data/effector/policy"] = b"effector-policy 1\nagent on\nlog ring\n"
+        make_iso.boot_volume(payloads, volume, when)
+        agent_iso = temp / "agent.iso"
+        make_iso.write_iso(volume, agent_iso, when, args.arch)
+        network = ["-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"]
+        cpu = [] if args.arch == "aarch64" else ["-cpu", "qemu64,+rdrand"]  # the agent's ID needs a random source
+        vm = VM(args, agent_iso.relative_to(ROOT).as_posix(), usb=True, extra=network + cpu)
+        try:
+            deadline = time.monotonic() + 180
+            while not any(b.get("state_persistence") == "volatile" for b in list(server.beats)) and time.monotonic() < deadline:
+                time.sleep(1)
+            beats = list(server.beats)
+            agent = vm.command("dmesg -s effector", raw=True)
+            assert any(b.get("state_persistence") == "volatile" for b in beats), (len(beats), agent[-2500:])
+            require(agent, "EFFECTOR: THE STATE IS VOLATILE IN ram:system/effector, GONE AT THE NEXT BOOT")
+            require(agent, "EFFECTOR: THE TOKEN IS KEPT IN ram:system/effector")
+            assert "CANNOT WRITE" not in agent and "UNKNOWN OPTION" not in agent, agent[-2500:]
+            agent_id = beats[-1]["agent_id"]
+            update = server.queue(agent_id, "update_agent", {"size": 1, "sha256": "00" * 32}, program="MIND Core")
+            deadline = time.monotonic() + 90
+            while not server.operation(update) and time.monotonic() < deadline:
+                time.sleep(1)
+            answer = server.operation(update)
+            assert answer and answer["status"] == "failed", answer
+            require(vm.command("dmesg -s effector", raw=True), f"EFFECTOR: {update}: NO UPDATE ON A LIVE BOOT: THE STATE IS VOLATILE")
+            gateway = vm.command("dmesg -s effector_gw", raw=True)
+            require(gateway, "[EFFECTOR_GW] THE AUDIT IS VOLATILE IN ram:system/effector_gw, GONE AT THE NEXT BOOT")
+            assert "THE AUDIT LINE WAS NOT WRITTEN" not in gateway and "THE AUDIT CANNOT BE WRITTEN" not in gateway, gateway[-2500:]
+            for service in ("effector", "effector_gw"):
+                require(vm.command(f"ls ram:system/{service}"), "DENIED")
+            require(vm.command("cat ram:system/effector/token"), "DENIED")
+            print("PASS: the Effector services on a live boot (205-EFF-0042): the agent kept its token and state in "
+                  "ram:system/effector, said they are volatile in its log and heartbeat, and refused an update; the gateway's "
+                  "audit volatile in ram:system/effector_gw; the shell sees neither", flush=True)
+        finally:
+            vm.close()
+            server.close()
+        # 205-EFF-0043: the same live boot on trial, slot A with one try, its volume seeded with the owner's agent_id as
+        # the A733's packaging does (--trial). The state is in ram:, which no fallback slot reads, so the agent keeps the
+        # owner's ID there, the server accepts its heartbeat and init confirms the trial.
+        owner = "mind_00000000a733f00d"
+        server = effector_server.EffectorFixture(token=token).start()
+        payloads = slots(read_payloads(ROOT / IMAGE, args.arch), args.arch)
+        payloads["data/mode.conf"] = b"development\n"
+        payloads["netpolicy.txt"] = f"effector 10.0.2.2 tcp {server.port} 86400 1000000000\n".encode()
+        payloads["data/effector/effector.conf"] = (f"effector-config 1\nserver https://10.0.2.2:{server.port}/effector\n"
+                                                   f"pin leaf:{server.leaf_pin}\nhostname mind-live\n").encode()
+        payloads["data/effector/token"] = (token + "\n").encode()
+        payloads["data/effector/agent_id"] = (owner + "\n").encode()
+        payloads["data/effector/policy"] = b"effector-policy 1\nagent on\nlog ring\n"
+        payloads["MIND/BOOT0"] = boot_slots.record(1, "A", tries=1, confirmed=False)
+        make_iso.boot_volume(payloads, volume, when)
+        trial_iso = temp / "trial.iso"
+        make_iso.write_iso(volume, trial_iso, when, args.arch)
+        vm = VM(args, trial_iso.relative_to(ROOT).as_posix(), usb=True, extra=network + cpu)
+        try:
+            deadline = time.monotonic() + 180
+            while not any(b.get("agent_id") == owner for b in list(server.beats)) and time.monotonic() < deadline:
+                time.sleep(1)
+            agent = vm.command("dmesg -s effector", raw=True)
+            assert any(b.get("agent_id") == owner and b.get("state_persistence") == "volatile" for b in list(server.beats)), agent[-2500:]
+            require(agent, "EFFECTOR: TRIAL ON A LIVE BOOT: THE IDENTITY GOES TO ram:system/effector, WHICH NO FALLBACK SLOT READS")
+            require(agent, f"EFFECTOR: AGENT ID {owner} FROM data/effector/agent_id, KEPT IN ram:system/effector")
+            assert "TRIAL IDENTITY REFUSED" not in agent, agent[-2500:]
+            said = "[INIT] TRIAL BOOT CONFIRMED: THE EFFECTOR SERVER ACCEPTED THE AGENT'S HEARTBEAT"
+            deadline = time.monotonic() + 60
+            while said not in (log := vm.command("dmesg -s init", raw=True)) and time.monotonic() < deadline:
+                time.sleep(2)
+            require(log, said)
+            print(f"PASS: a live boot on trial (205-EFF-0043): the agent kept the owner's agent_id {owner} in ram:system/effector, "
+                  "which no fallback slot reads, the server accepted its volatile heartbeat and init confirmed the trial", flush=True)
+        finally:
+            vm.close()
+            server.close()
+        # 750-EFF-0044: the server's native reboot on a live boot with the owner's `reboot on`. The agent answers accepted
+        # with this boot's ID, a random one in ram:; init restarts the machine once that answer is taken; the same agent
+        # (the owner's agent_id) comes back with a new boot ID, which completes the operation.
+        server = effector_server.EffectorFixture(token=token).start()
+        payloads = slots(read_payloads(ROOT / IMAGE, args.arch), args.arch)
+        payloads["data/mode.conf"] = b"development\n"
+        payloads["netpolicy.txt"] = f"effector 10.0.2.2 tcp {server.port} 86400 1000000000\n".encode()
+        payloads["data/effector/effector.conf"] = (f"effector-config 1\nserver https://10.0.2.2:{server.port}/effector\n"
+                                                   f"pin leaf:{server.leaf_pin}\nhostname mind-live\n").encode()
+        payloads["data/effector/token"] = (token + "\n").encode()
+        payloads["data/effector/agent_id"] = (owner + "\n").encode()
+        payloads["data/effector/policy"] = b"effector-policy 1\nagent on\nlog ring\nreboot on\n"
+        make_iso.boot_volume(payloads, volume, when)
+        reboot_iso = temp / "reboot.iso"
+        make_iso.write_iso(volume, reboot_iso, when, args.arch)
+        vm = VM(args, reboot_iso.relative_to(ROOT).as_posix(), usb=True, reboot=True, extra=network + cpu)
+        try:
+            deadline = time.monotonic() + 180
+            while not any(b.get("agent_id") == owner and b.get("reboot_allowed") for b in list(server.beats)) and time.monotonic() < deadline:
+                time.sleep(1)
+            first = [b for b in list(server.beats) if b.get("agent_id") == owner and b.get("reboot_allowed")]
+            assert first and first[-1].get("native_contract") == "1.6" and str(first[-1].get("boot_id", "")).startswith("mind-live-"), list(server.beats)[-1:]
+            old = first[-1]["boot_id"]
+            reboot_id = server.queue(owner, "reboot")
+            deadline = time.monotonic() + 240
+            while (server.operation(reboot_id) or {}).get("status") != "completed" and time.monotonic() < deadline:
+                time.sleep(2)
+            result = server.operation(reboot_id)
+            assert result and result["status"] == "completed" and result["result"]["old_boot_id"] == old and result["result"]["new_boot_id"] != old, result
+            new = result["result"]["new_boot_id"]
+            assert new.startswith("mind-live-"), result
+            print(f"PASS: the native reboot on a live boot (750-EFF-0044): accepted in boot {old}, the machine restarted once the "
+                  f"answer was taken, and the same agent {owner} came back in boot {new}, which completed the operation", flush=True)
+        finally:
+            vm.close()
+            server.close()
     print(f"PASS: the hybrid ISO ({digest[:16]}, {args.arch}) boots as a CD-ROM and as a USB disk through El Torito; its loader reads "
           f"and checks the kernel and the services, then the whole volume ({kb} KB) into memory, which ramdisk#2 serves "
           "read-only and vfs_server mounts as the boot volume; programs run from it, a write is refused, the store takes no disk, "
@@ -19964,6 +20088,23 @@ def effector_suite(args, disk):
         assert f"{collect_id}" in audit and f"{outside_id}" in audit, audit[-2000:]
         print(f"PASS: collect_file through the gateway: {len(report)} bytes under the policy's root uploaded with their SHA-256 "
               "and acknowledged completed; a file outside it refused (failed: denied) and not sent; both in the gateway's audit", flush=True)
+        # 750-EFF-0044: the native contract 1.6 in every heartbeat, this boot's ID when it has one, and a native reboot the
+        # owner's policy does not allow (no `reboot on`) answered denied, nothing restarted.
+        record = server.agents[agent]
+        assert record.get("native_contract") == "1.6" and record.get("reboot_allowed") is False and record.get("update_trial_pending") is False, record
+        out = session()
+        booted = re.search(r"EFFECTOR: BOOT ID (\S+) \(NATIVE CONTRACT 1\.6\)", out)
+        assert booted or "EFFECTOR: NO BOOT ID" in out, out[-2000:]
+        assert record.get("boot_id") == (booted[1] if booted else None), record
+        reboot_id = server.queue(agent, "reboot")
+        until(f"EFFECTOR: {reboot_id}: reboot DENIED")
+        deadline = time.monotonic() + 60
+        while not server.operation(reboot_id) and time.monotonic() < deadline:
+            time.sleep(1)
+        result = server.operation(reboot_id)
+        assert result and result["status"] == "denied" and result["result"]["error"] == "reboot not allowed by the owner", result
+        print(f"PASS: the native contract 1.6 (750-EFF-0044): every heartbeat says it, {('boot ' + booted[1]) if booted else 'no boot ID'}, "
+              "reboot not allowed; a native reboot without the owner's reboot on answered denied", flush=True)
         effector_actions_check(vm, server, agent, until, beats)
         effector_packages_check(vm, server, agent, until, args)
         # 801-EFF-0027: a command with a 10-minute term by the server's clock is run, not `command_expired`, though the
@@ -19994,13 +20135,14 @@ def effector_suite(args, disk):
         # Restarted: the journal read back, every answer already acknowledged; a redelivered command gets its saved
         # answer again, not a new one.
         require(vm.command("svc restart effector"), "effector")
-        until("(22 SAVED RESULTS, 0 TO ACKNOWLEDGE)", 60)
+        # 23 answers: the native reboot's denial counts too (750-EFF-0044).
+        until("(23 SAVED RESULTS, 0 TO ACKNOWLEDGE)", 60)
         server.redeliver(restart_id)
         out = until(f"EFFECTOR: REPEATED {restart_id}: THE SAVED ANSWER AGAIN", 60)
         # Not run again after the restart; the first run's line may have left the log's ring by now.
-        assert f"EFFECTOR: FAILED {restart_id}" not in out.rpartition("(22 SAVED RESULTS, 0 TO ACKNOWLEDGE)")[2], out[-3000:]
+        assert f"EFFECTOR: FAILED {restart_id}" not in out.rpartition("(23 SAVED RESULTS, 0 TO ACKNOWLEDGE)")[2], out[-3000:]
         until(f"EFFECTOR: ACK {restart_id} failed ACCEPTED", 30)
-        print("PASS: restarted by svc, the agent reads its journal back (22 saved results, none to acknowledge again) and "
+        print("PASS: restarted by svc, the agent reads its journal back (23 saved results, none to acknowledge again) and "
               "answers a redelivered command with the saved answer, journaled once", flush=True)
         # 750-EFF-0033 (the Effector project's 81-01): redelivered commands answered before. The last measured result is
         # kept and sent again the same, which the server takes; an older one's is not kept, so it is answered completed

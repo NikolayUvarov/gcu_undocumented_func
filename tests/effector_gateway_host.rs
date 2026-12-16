@@ -221,6 +221,20 @@ fn with_the_audit_unwritable_only_the_restart_goes_on() {
 }
 
 #[test]
+fn reboot_allowed_says_the_policys_word_to_the_session_alone() {
+    // 750-EFF-0044: the heartbeat's reboot_allowed, from the loaded policy; audits nothing and changes nothing.
+    let (mut g, mut m) = ready();
+    assert!(!g.reboot_allowed(Badge::Session), "no `reboot on`");
+    m.policy = Some(format!("{}reboot on\n", POLICY).into_bytes());
+    g.reload_policy(&mut m, Badge::Owner).unwrap();
+    let lines = m.audit.len();
+    assert!(g.reboot_allowed(Badge::Session));
+    assert!(!g.reboot_allowed(Badge::Other) && !g.reboot_allowed(Badge::Owner), "the session's word alone");
+    assert_eq!(m.audit.len(), lines, "nothing audited");
+    assert_eq!(m.reboots, 0, "nothing restarted");
+}
+
+#[test]
 fn a_file_leaves_in_pieces_with_its_hash() {
     let (mut g, mut m) = ready();
     let body: Vec<u8> = (0..70_000u32).map(|i| (i % 251) as u8).collect();
