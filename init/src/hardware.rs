@@ -332,6 +332,7 @@ pub fn platform_nodes(link: &[u8]) -> Nodes {
                 Ok(binding) => binding,
                 Err(reason) => { mind::println!("[INIT] A733 NPU BINDING REFUSED: {}", reason); None }
             };
+            if let Some(b) = found.a733_npu { for node in crate::a733_npu::kept_by_init(&b) { keep_for_init(node); } }
             found.a733_mmc = crate::a733_mmc::find(&t, table.1.as_slice());
             if let Some(binding) = found.a733_mmc { found.mmc = Some((binding.sd, crate::a733_mmc::COMPATIBLE)); }
             found.a733_sdio = crate::a733_sdio::find(&t, table.1.as_slice());
@@ -386,6 +387,13 @@ pub fn platform_nodes(link: &[u8]) -> Nodes {
 
 // The nodes init never lends nor writes, bit n for node n (100005-KRN-0361: the JR510's eMMC host, on any board).
 static NEVER_LENT: [core::sync::atomic::AtomicU64; 2] = [core::sync::atomic::AtomicU64::new(0), core::sync::atomic::AtomicU64::new(0)];
+
+static KEPT: [core::sync::atomic::AtomicU64; 2] = [core::sync::atomic::AtomicU64::new(0), core::sync::atomic::AtomicU64::new(0)];
+fn keep_for_init(node: usize) { if node < 128 { KEPT[node / 64].fetch_or(1 << (node % 64), core::sync::atomic::Ordering::Relaxed); } }
+/// Whether init writes node `node` itself and lends it to no service (178-KRN-0341: the A733 NPU's PCK-600 and R_CCU).
+pub fn kept_by_init(node: usize) -> bool {
+    node < 128 && KEPT[node / 64].load(core::sync::atomic::Ordering::Relaxed) & (1 << (node % 64)) != 0
+}
 
 /// Whether init may never lend or write node `node`.
 pub fn never_lent(node: usize) -> bool {

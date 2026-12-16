@@ -221,6 +221,11 @@ impl Minted {
             mind::println!("[INIT] NODE {} IS NEVER LENT: REFUSED", a);
             return Err(Error::Rights);
         }
+        // The A733 NPU's PCK-600 and R_CCU, which init writes and no service holds (178-KRN-0341).
+        if matches!(kind, PLATFORM_MMIO | PLATFORM_MMIO_WITH_SHARERS | PLATFORM_NODE_IRQ) && hardware::kept_by_init(a) {
+            mind::println!("[INIT] NODE {} IS KEPT BY INIT: NOT LENT", a);
+            return Err(Error::Rights);
+        }
         let slot = platform::cap(kind, a, b)?;
         self.slots[self.count] = slot; self.count += 1;
         Ok(slot)
@@ -947,7 +952,10 @@ impl Init {
         let before: [u32; 4] = [(a733_npu::Block::Pck, a733_npu::PWSR), (a733_npu::Block::Ccu, 0xb00), (a733_npu::Block::Ccu, 0xb04), (a733_npu::Block::RCcu, 0x1ac)]
             .map(|(block, offset)| io(a733_npu::read(block, offset)).unwrap_or(!0));
         mind::println!("[INIT] A733 NPU BEFORE: PCK STATUS {:#x}, CLOCK {:#010x}, BUS {:#010x}, R_PPU {:#x}", before[0], before[1], before[2], before[3]);
-        if let Err(why) = a733_npu::power_on(io, || { mind::time::sleep(1); }) { mind::println!("[INIT] A733 NPU NOT POWERED: {:?}", why); return; }
+        let restore = match a733_npu::power_on(io, || { mind::time::sleep(1); }) {
+            Ok(restore) => restore,
+            Err(why) => { mind::println!("[INIT] A733 NPU NOT POWERED: {:?}", why); return; }
+        };
         if hardware::never_lent(b.npu) { mind::println!("[INIT] A733 NPU NODE NEVER LENT"); }
         else {
             // The mapping ends before the temporary capability is dropped.
@@ -967,8 +975,8 @@ impl Init {
                 Err(e) => mind::println!("[INIT] A733 NPU PAGE NOT MAPPED: {:?}", e),
             }
         }
-        match a733_npu::power_off(io, || { mind::time::sleep(1); }) {
-            Ok(()) => mind::println!("[INIT] A733 NPU STOPPED: CLOCKS OFF, RESETS HELD, DOMAIN OFF"),
+        match a733_npu::power_off(io, || { mind::time::sleep(1); }, restore) {
+            Ok(()) => mind::println!("[INIT] A733 NPU STOPPED: CLOCKS OFF, RESETS HELD, DOMAIN OFF{}", if restore.r_ppu_off { ", R_PPU GATE OFF AGAIN" } else { "" }),
             Err(why) => mind::println!("[INIT] A733 NPU NOT STOPPED: {:?}", why),
         }
     }
