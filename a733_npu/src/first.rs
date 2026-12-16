@@ -40,8 +40,9 @@ pub struct Report {
     pub done: bool, pub npu_ns: u64, pub cpu_ns: u64, pub to_simulation: f64, pub to_float64: f64, pub finite: bool, pub passed: bool,
     pub hang_reset: bool, pub rerun_done: bool, pub rerun_identical: bool, pub fe_debug: [u32; 4],
     pub channel_error_steps: u32, pub probe_bias_steps: Option<u32>, pub probe_weight_steps: Option<u32>, pub four_channels_steps: Option<u32>,
-    /// Identity jobs whose first row sat where Mesa's reading of the fields puts it; those the third run's fit predicted.
-    pub as_mesa: u32, pub as_third: u32, pub experiments: u32,
+    /// Identity jobs whose first row sat where Mesa's reading of the fields puts it; those where the reading of the
+    /// fourth run (y strides are channel distances in bytes) puts it.
+    pub as_mesa: u32, pub as_bytes: u32, pub experiments: u32,
     /// Configurations whose planes did not overlap, and of those, the ones whose affine job passed the bounds.
     pub adaptable: u32, pub adapted_passed: u32,
     /// Jobs that wrote outside their output region (the guard to the pool's end, or the input).
@@ -80,17 +81,17 @@ impl Fields {
     }
 }
 
-/// Each experiment changes one field of the descriptor Mesa's code gives (the baseline) and nothing else.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Change { None, InX(u32), InY(u32), OutX(u32), OutY(u32), TileY(u32) }
-pub const EXPERIMENTS: [(&str, Change); 7] = [("BASELINE", Change::None), ("OUT Y STRIDE 64", Change::OutY(64)), ("OUT X STRIDE 64", Change::OutX(64)),
-    ("IN Y STRIDE 64", Change::InY(64)), ("IN X STRIDE 64", Change::InX(64)), ("TILE HEIGHT 2", Change::TileY(2)), ("TILE HEIGHT 1", Change::TileY(1))];
-pub fn apply(f: Fields, change: Change) -> Fields {
-    match change {
-        Change::None => f, Change::InX(v) => Fields { in_x_stride: v, ..f }, Change::InY(v) => Fields { in_y_stride: v, ..f },
-        Change::OutX(v) => Fields { out_x_stride: v, ..f }, Change::OutY(v) => Fields { out_y_stride: v, ..f }, Change::TileY(v) => Fields { tile_y: v, ..f },
-    }
-}
+/// The fifth run's configurations: Mesa's descriptor (the control), then y strides of whole planes, together, alone,
+/// with tile height 1, and of two planes. A plane of the 32x32 uint8 image is 1024 bytes.
+pub const PLANE: u32 = job::SIDE * job::SIDE;
+fn same(f: Fields) -> Fields { f }
+fn planar(f: Fields) -> Fields { Fields { in_y_stride: PLANE, out_y_stride: PLANE, ..f } }
+fn out_planar(f: Fields) -> Fields { Fields { out_y_stride: PLANE, ..f } }
+fn in_planar(f: Fields) -> Fields { Fields { in_y_stride: PLANE, ..f } }
+fn planar_tile_1(f: Fields) -> Fields { Fields { tile_y: 1, ..planar(f) } }
+fn two_planes(f: Fields) -> Fields { Fields { in_y_stride: 2 * PLANE, out_y_stride: 2 * PLANE, ..f } }
+pub const EXPERIMENTS: [(&str, fn(Fields) -> Fields); 6] = [("BASELINE", same), ("Y STRIDES 1024", planar), ("OUT Y STRIDE 1024", out_planar),
+    ("IN Y STRIDE 1024", in_planar), ("Y 1024, TILE HEIGHT 1", planar_tile_1), ("Y STRIDES 2048", two_planes)];
 
 /// Where channel `c` lies: its first output row and the step between rows, its input plane's first row and step, in bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,10 +101,9 @@ pub fn mesa(f: Fields, c: usize) -> Place {
     let (ox, oy, ix, iy) = (f.out_x_stride as usize, f.out_y_stride as usize, f.in_x_stride as usize, f.in_y_stride as usize);
     Place { out: c * ox * oy, out_step: ox, input: c * ix * iy, in_step: ix }
 }
-/// The third run's fit (2026-12-16): output planes one row apart; input planes 1 and 2 both a tile height of rows in.
-pub fn third(f: Fields, c: usize) -> Place {
-    let (ox, ix, t) = (f.out_x_stride as usize, f.in_x_stride as usize, f.tile_y as usize);
-    Place { out: c * ox, out_step: ox, input: if c == 0 { 0 } else { t * ix }, in_step: ix }
+/// The fourth run's reading (2026-12-16): rows `x stride` bytes apart, channels `y stride` bytes apart.
+pub fn bytes(f: Fields, c: usize) -> Place {
+    Place { out: c * f.out_y_stride as usize, out_step: f.out_x_stride as usize, input: c * f.in_y_stride as usize, in_step: f.in_x_stride as usize }
 }
 
 /// The identity jobs: output channel `c` is input plane `c` (zero points 0, weight 2 at scale 0.5), the other two channels
@@ -159,17 +159,6 @@ fn channels(pool: *mut u8, c: &job::Conv, input: &dyn Fn(usize) -> [u8; 4], name
         say(format_args!("{} CH {}: GOT {:?} SIM {:?}; MAX ERROR {} STEPS, MEAN {:.2}, AT 0: {}, AT 255: {}", name, ch, got8, sim8, max, sum as f64 / plane as f64, zeros, full));
     }
     worst
-}
-
-// The written part of the output region in hex, 64 bytes a line (a line of the log holds 200 bytes), at most `lines`.
-fn dump(pool: *mut u8, name: &str, lines: usize, say: &mut Say) {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let end = (0..OUTPUT_BYTES).rev().find(|&i| rd(pool, LAYOUT.output + i) != SENTINEL).map_or(0, |i| i + 1);
-    for line in 0..end.div_ceil(64).min(lines) {
-        let mut text = [0u8; 128];
-        for j in 0..64 { let b = rd(pool, LAYOUT.output + line * 64 + j); text[2 * j] = HEX[(b >> 4) as usize]; text[2 * j + 1] = HEX[(b & 15) as usize]; }
-        say(format_args!("{} OUT {:04x} {}", name, line * 64, core::str::from_utf8(&text).unwrap_or("?")));
-    }
 }
 
 // Bytes a job wrote outside its output region: the guard after it to the pool's end, and the input region against `input`.
@@ -401,7 +390,6 @@ pub fn run(dev: &mut impl Device, pool: *mut u8, len: usize, base: u64, mut say_
         fits[3] += (row(3) == sim_rows(0, y + 3, x) | sim_rows(1, y + 2, x) | sim_rows(2, y + 1, x)) as u32;
     } }
     say(format_args!("FIRST JOB IN 128-BYTE ROWS (THE THIRD RUN'S FIT): ROW 4B {}/256, 4B+1 {}/256, 4B+2 {}/256, 4B+3 (ALL THREE OR'D) {}/256", fits[0], fits[1], fits[2], fits[3]));
-    dump(pool, "FIRST JOB", 24, say);
     let mut first = [0u8; OUTPUT_BYTES];
     for (a, slot) in first.iter_mut().enumerate() { *slot = rd(pool, LAYOUT.output + a); }
 
@@ -427,7 +415,7 @@ pub fn run(dev: &mut impl Device, pool: *mut u8, len: usize, base: u64, mut say_
     // The layout experiments: per configuration, one identity job per channel, its rows against both predictions; when
     // the planes it shows do not overlap, the affine job with its inputs and outputs where they showed.
     for (name, change) in EXPERIMENTS {
-        let f = apply(baseline, change);
+        let f = change(baseline);
         let mut places = [None::<Place>; 3];
         let mut complete = true;
         for c in 0..3 {
@@ -435,17 +423,17 @@ pub fn run(dev: &mut impl Device, pool: *mut u8, len: usize, base: u64, mut say_
             let id = identity(c);
             let (outcome, ns) = job_run(dev, &mut e, pool, base, &id.conv(), Some(f));
             r.experiments += 1;
-            let (m, t) = (mesa(f, c), third(f, c));
+            let (m, t) = (mesa(f, c), bytes(f, c));
             if !matches!(outcome, fe::Outcome::Done(_)) { say(format_args!("{} CH {}: {:?} AFTER {} US", name, c, outcome, ns / 1000)); complete = false; continue; }
             let (n, got) = measured(pool);
             // The verdict looks at the first row's places; the steps between surviving rows show overwrites as well.
             let (is_m, is_t) = got.map_or((false, false), |p| ((p.out, p.input) == (m.out, m.input), (p.out, p.input) == (t.out, t.input)));
-            r.as_mesa += is_m as u32; r.as_third += is_t as u32;
-            let verdict = match (is_m, is_t) { (true, true) => "BOTH PREDICTED IT", (true, false) => "AS MESA", (false, true) => "AS THE THIRD RUN", _ => "NEITHER" };
+            r.as_mesa += is_m as u32; r.as_bytes += is_t as u32;
+            let verdict = match (is_m, is_t) { (true, true) => "BOTH PREDICTED IT", (true, false) => "AS MESA", (false, true) => "AS BYTES", _ => "NEITHER" };
             match got {
-                Some(p) => say(format_args!("{} CH {}: {} OWN ROWS, FIRST AT OUT +{:#x} STEP {:#x} FROM IN +{:#x} STEP {:#x}; MESA +{:#x}/+{:#x}, THIRD +{:#x}/+{:#x}: {}",
+                Some(p) => say(format_args!("{} CH {}: {} OWN ROWS, FIRST AT OUT +{:#x} STEP {:#x} FROM IN +{:#x} STEP {:#x}; MESA +{:#x}/+{:#x}, BYTES +{:#x}/+{:#x}: {}",
                     name, c, n, p.out, p.out_step, p.input, p.in_step, m.out, m.input, t.out, t.input, verdict)),
-                None => say(format_args!("{} CH {}: NO ROW OF ITS OWN; MESA +{:#x}/+{:#x}, THIRD +{:#x}/+{:#x}", name, c, m.out, m.input, t.out, t.input)),
+                None => say(format_args!("{} CH {}: NO ROW OF ITS OWN; MESA +{:#x}/+{:#x}, BYTES +{:#x}/+{:#x}", name, c, m.out, m.input, t.out, t.input)),
             }
             runs(pool, name, say);
             r.outside_writes += outside(pool, &granule_value, name, say) as u32;
@@ -476,8 +464,8 @@ pub fn run(dev: &mut impl Device, pool: *mut u8, len: usize, base: u64, mut say_
     r.rerun_done = matches!(outcome, fe::Outcome::Done(_));
     r.rerun_identical = r.rerun_done && (0..OUTPUT_BYTES).all(|a| rd(pool, LAYOUT.output + a) == first[a]);
     say(format_args!("AFTER THE RESET (INIT IDLE {:#010x}): {:?} IN {} US, OUTPUTS {}", idle, outcome, ns / 1000, if r.rerun_identical { "IDENTICAL" } else { "DIFFERENT OR MISSING" }));
-    say(format_args!("EXPERIMENTS {}: AS MESA {}, AS THE THIRD RUN {}; ADAPTABLE {}, ADAPTED AFFINE PASSED {}; JOBS WRITING OUTSIDE {}",
-        r.experiments, r.as_mesa, r.as_third, r.adaptable, r.adapted_passed, r.outside_writes));
+    say(format_args!("EXPERIMENTS {}: AS MESA {}, AS BYTES {}; ADAPTABLE {}, ADAPTED AFFINE PASSED {}; JOBS WRITING OUTSIDE {}",
+        r.experiments, r.as_mesa, r.as_bytes, r.adaptable, r.adapted_passed, r.outside_writes));
     let _ = e.reset(dev);
     r
 }
