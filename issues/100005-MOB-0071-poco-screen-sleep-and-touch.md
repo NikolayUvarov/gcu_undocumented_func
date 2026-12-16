@@ -1,6 +1,6 @@
 # 100005-MOB-0071 — POCO C40 display sleep and a touch desktop
 
-**Type:** phone integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-16) · **Blocked by:** [KRN](requests-KRN.md) and [APP](100005-APP-0205-the-aquarium-sleeps-while-the-screen-is-off.md) integration review, phone run after presentation · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1, MC-12.3, MC-12.4
+**Type:** phone integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-16) · **Blocked by:** [APP keyboard](requests-APP.md#a-keyboard-one-can-both-open-and-dismiss-by-touch-mob-2026-12-16), [KRN](requests-KRN.md) and [APP](100005-APP-0205-the-aquarium-sleeps-while-the-screen-is-off.md) integration review, phone run after presentation · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -14,6 +14,8 @@ On signed POCO release 21, a short Power press outside the menu sends DCS bright
 4. Check the installed improve client and the path to a new request without sending an actual ticket.
 
 ## Acceptance criteria
+
+- [ ] Touch only, no hardware keyboard. Open the keyboard explicitly, type into the focused field, hide it and reopen it without submitting, losing focus or changing the draft. Repeat in both orientations and in the improvement form. [APP request](requests-APP.md#a-keyboard-one-can-both-open-and-dismiss-by-touch-mob-2026-12-16), [100005-APP-0197](100005-APP-0197-wms-touch-mode.md) item 5.
 
 - [ ] Hold the picture off for 60 seconds. No simulation steps, decisions or reef renders in that interval. A short press and a hold wake the same reef without skipped scene time. Test a failed DSI command and lost notifications.
 - [ ] At 720×1650 and 1650×720 keep controls and their targets clear of the camera in all turns. Leave the wallpaper full bleed.
