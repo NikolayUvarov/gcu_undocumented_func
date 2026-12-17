@@ -340,3 +340,12 @@ Signed B48 (f623fe0f3, manifest prefix 58a25565fe44c375, BOOT1 sequence 122) con
 This is one independently received management frame on WLFW 0x342f0064 (chip 0x120, board 0xff). The two-series criterion is **not met**. No median comparison, no calibrated power, no station access. The submitted release and test labels must not be reused automatically. A further run needs the owner's decision.
 
 B48 did not record the event shape, so the precise failure is unknown. The host decoder supported 16 and 20 bytes. The [firmware definition](https://android.googlesource.com/kernel/msm-modules/wlan-fw-api/+/67eace76bc836e8c19e5cc87fc6d88ea1eb54cc5/fw/wmi_unified.h#7370) also defines a 40-byte body. The [TLV table](https://android.googlesource.com/kernel/msm-modules/wlan-fw-api/+/67eace76bc836e8c19e5cc87fc6d88ea1eb54cc5/fw/wmi_tlv_defs.h#4658) includes a trailing management header array. Permit the known extended length, empty optional metadata and at most one empty header array in its proper position. Unknown layouts, incorrect descriptors and nonzero completion statuses still abort the comparison. Record only protocol numbers, the reported descriptor and status or the stage that failed. These changes need a new hardware observation.
+
+### Separate extended-report trial (2026-12-17 UTC)
+
+After the incomplete B48 run the owner authorised further necessary tests
+on both devices. Pin the next comparison to B50 with fresh labels and
+the same two ceilings on UZ channel 8, 50 requests per ceiling at most.
+Use the extended-report decoder and record only completion metadata.
+Retain the ordinary USB control and stop on any failed completion.
+Old versions, non-trial boots and mismatched slot records remain refused.

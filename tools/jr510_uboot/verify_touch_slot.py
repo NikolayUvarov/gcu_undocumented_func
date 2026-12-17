@@ -72,7 +72,7 @@ def check(volume, revision, require_usb=False, sd_power=False, panel_only=False,
             build = revision[:12].encode()
             if build not in data or build + b"+CHANGES" in data or b"data/firmware/novatek" not in data:
                 raise ValueError("expected clean init for the selected touch build")
-            if compare != (b"WCN UZ COMPARISON B48" in data) or compare != (b"compare8-b48" in data):
+            if compare != (b"WCN UZ COMPARISON B50" in data) or compare != (b"compare8-b50" in data):
                 raise ValueError("wrong comparison init")
             if compare:
                 if b"usb-net" not in data or b"station24" in data or b"passive24" in data or b"WCN SD POWER PROBE" in data:
@@ -90,7 +90,7 @@ def check(volume, revision, require_usb=False, sd_power=False, panel_only=False,
                 raise ValueError("build with MIND_POCO_WCN_STATION=1 and no scan bench")
             if require_usb and b"usb-net" not in data:
                 raise ValueError("build with MIND_POCO_USB_NET=1")
-        if name == "wcn_wifi.elf" and compare != (b"W8: UZ B48 CAP" in data):
+        if name == "wcn_wifi.elf" and compare != (b"W8: UZ B50 CAP" in data):
             raise ValueError("wrong comparison driver")
         if name == "wcn_wifi.elf" and not panel_only and not sd_power and not compare:
             if b"W8: WLANFM 1.1 READY" not in data or b"W8: OFDM6" in data:
@@ -105,7 +105,7 @@ if __name__ == "__main__":
     parser.add_argument("--require-usb", action="store_true", help="also require the opt-in USB network")
     bench = parser.add_mutually_exclusive_group()
     bench.add_argument("--panel-only", action="store_true", help="require USB and no enrolled WCN opt-in")
-    bench.add_argument("--compare", action="store_true", help="require the separate USB B48 comparison pair")
+    bench.add_argument("--compare", action="store_true", help="require the separate USB B50 comparison pair")
     bench.add_argument("--sd-power", action="store_true", help="require the separate SD power query and USB")
     args = parser.parse_args()
     try:
