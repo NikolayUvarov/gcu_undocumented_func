@@ -597,12 +597,12 @@ pub enum Action {
 /// What wm tells a program about its ask for a whole screen (100005-APP-0213): the grant, a refusal, or the grant's
 /// end and why; the desk, the keys and the pointer are wm's again after a refusal or an end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WholeNews { Granted { id: u32, screen: usize }, Refused { id: u32 }, Ended { id: u32, why: &'static str } }
+pub enum WholeNews { Granted { id: u32, screen: usize, listed: bool }, Refused { id: u32 }, Ended { id: u32, why: &'static str } }
 
 impl core::fmt::Display for WholeNews {
     fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         match self {
-            WholeNews::Granted { id, screen } => write!(f, "WHOLE {} GRANTED, SCREEN {}", id, screen),
+            WholeNews::Granted { id, screen, listed } => write!(f, "WHOLE {} GRANTED, SCREEN {}{}", id, screen, if *listed { ", ON THE OWNER'S LIST" } else { "" }),
             WholeNews::Refused { id } => write!(f, "WHOLE {} REFUSED", id),
             WholeNews::Ended { id, why } => write!(f, "WHOLE {} ENDED: {}", id, why),
         }
@@ -903,33 +903,43 @@ impl Wm {
         if let Mode::Launcher(open) = &mut self.mode { open.cancel(); }
     }
 
-    /// Pixel window `id` asks for all of screen `screen` (100005-APP-0213): wm asks the user on that screen, unless the
-    /// ask cannot be granted now, and why.
-    pub fn ask_whole(&mut self, id: u32, screen: usize) -> Result<(), &'static str> {
+    /// Pixel window `id`, of the program whose task is named `program`, asks for all of screen `screen`
+    /// (100005-APP-0213): wm asks the user on that screen, or grants it at once to a program on the owner's list
+    /// (`whole-screen` in data/wm.conf, by the task's name, never the window's title). Whether it was granted at once (or
+    /// held already); why not, when the ask cannot be taken now.
+    pub fn ask_whole(&mut self, id: u32, screen: usize, program: Option<&str>) -> Result<bool, &'static str> {
         let Some(w) = self.desk.get(id) else { return Err("no such window") };
         if w.content != Content::Pixels { return Err("only a pixel window can have a whole screen") };
         if screen >= self.laid.screens.len() { return Err("no such screen") };
         match self.desk.whole {
-            Some((held, _)) if held == id && self.laid.screens[screen] == self.desk.content(id) => return Ok(()),
+            Some((held, _)) if held == id && self.laid.screens[screen] == self.desk.content(id) => return Ok(true),
             Some(_) => return Err("another window has a whole screen"),
             None => {}
         }
         if !matches!(self.mode, Mode::Normal) { return Err("wm is asking something else") }
+        if program.is_some_and(|name| self.background.whole_listed(name)) {
+            self.give_whole(id, screen, true);
+            return Ok(true);
+        }
         self.mode = Mode::Grant { id, screen, selected: 1 };
-        Ok(())
+        Ok(false)
+    }
+
+    // Screen `screen` given whole to window `id`, in front over all of it. Given without a question, a press or a drag
+    // under way is forgotten: it was not made on the window.
+    fn give_whole(&mut self, id: u32, screen: usize, listed: bool) {
+        let Some(&area) = self.laid.screens.get(screen) else { return };
+        self.desk.raise(id);
+        self.desk.whole = Some((id, area));
+        if listed { self.let_go(); }
+        self.whole_news.push(WholeNews::Granted { id, screen, listed });
     }
 
     // The user's answer to the question for a whole screen: Allow puts the window in front over all of the screen.
     fn grant(&mut self, allow: bool) -> Action {
         let Mode::Grant { id, screen, .. } = core::mem::replace(&mut self.mode, Mode::Normal) else { return Action::Redraw };
-        match self.laid.screens.get(screen).copied().filter(|_| allow && self.desk.get(id).is_some()) {
-            Some(area) => {
-                self.desk.raise(id);
-                self.desk.whole = Some((id, area));
-                self.whole_news.push(WholeNews::Granted { id, screen });
-            }
-            None => self.whole_news.push(WholeNews::Refused { id }),
-        }
+        if allow && screen < self.laid.screens.len() && self.desk.get(id).is_some() { self.give_whole(id, screen, false); }
+        else { self.whole_news.push(WholeNews::Refused { id }); }
         Action::Redraw
     }
 

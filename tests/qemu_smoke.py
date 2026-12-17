@@ -23584,7 +23584,7 @@ AQUARIUM_KEYS = ("aquarium-motion = aquarium; aquarium-speed = 5; aquarium-fish 
                  "aquarium-palette = bright; aquarium-fish-cap = auto; aquarium-beams = 100; aquarium-detail = normal; aquarium-steer = off; aquarium-horizon = screen")
 # The keys data/wm.conf's line ends with: the aquarium's, the desk's (177-APP-0094), wm at each boot (000-APP-0178), then
 # touch mode (100005-APP-0197) and the desk's shortcuts (100005-APP-0203).
-LAST_KEYS = f"{AQUARIUM_KEYS}; desk = auto; desktop = off; touch = auto; shortcuts = none; safe-area = on; safe-insets = auto"
+LAST_KEYS = f"{AQUARIUM_KEYS}; desk = auto; desktop = off; touch = auto; shortcuts = none; safe-area = on; safe-insets = auto; whole-screen = none"
 
 
 def wm_suite(vm):
@@ -24559,21 +24559,21 @@ def wm_suite(vm):
         keys("down", text="SETTINGS=Screen:Colour")
         keys("down", text="SETTINGS=Screen:Mode")
         keys("down", text="SETTINGS=Screen:At boot")
-        keys("ret", text="; desk = auto; desktop = on; touch = auto; shortcuts = none; safe-area = on; safe-insets = auto; SAVED")
+        keys("ret", text="; desk = auto; desktop = on; touch = auto; shortcuts = none; safe-area = on; safe-insets = auto; whole-screen = none; SAVED")
         screen_has("At boot     [x]  wm, started by the shell after autorun.msh")
         keys("ret", text=f"; {LAST_KEYS}; SAVED")
         # 100005-APP-0197: Touch, below At boot, goes on, off and back to auto, which is off on QEMU's landscape screen.
         keys("down", text="SETTINGS=Screen:Touch")
         screen_has("Touch       < auto > off")
-        keys("ret", text="; touch = on; shortcuts = none; safe-area = on; safe-insets = auto; SAVED")
+        keys("ret", text="; touch = on; shortcuts = none; safe-area = on; safe-insets = auto; whole-screen = none; SAVED")
         until("[WM] TOUCH ON (ON, THE PANEL 1280X800)")
-        keys("ret", text="; touch = off; shortcuts = none; safe-area = on; safe-insets = auto; SAVED")
+        keys("ret", text="; touch = off; shortcuts = none; safe-area = on; safe-insets = auto; whole-screen = none; SAVED")
         until("[WM] TOUCH OFF (OFF, THE PANEL 1280X800)")
         keys("ret", text=f"; {LAST_KEYS}; SAVED")
         # 100005-APP-0198: Safe area, below Touch, goes off and on again; QEMU's screen gives no insets, so nothing moves.
         keys("down", text="SETTINGS=Screen:Safe area")
         screen_has("Safe area   [x]  clear of the board's notch and corners")
-        keys("ret", text="; shortcuts = none; safe-area = off; safe-insets = auto; SAVED")
+        keys("ret", text="; shortcuts = none; safe-area = off; safe-insets = auto; whole-screen = none; SAVED")
         screen_has("Safe area   [ ]  the whole screen")
         keys("ret", text=f"; {LAST_KEYS}; SAVED")
         keys("esc", text="MODE=NORMAL")
@@ -25361,7 +25361,7 @@ def wm_suite(vm):
         # screen's corner pixels, the frames' lines at their insets) and each frame is acknowledged once wm counted it
         # handed on. Right shows the next; Esc stops the session and gives the desk back, whose next click is a click; a
         # key of wm (Alt+F) ends a second grant; Esc at the console ends panelgrid.
-        said = []
+        said = {}  # each panelgrid's log, by its PID: `logs` drains it
         dark = bytes.fromhex("081522")
 
         def logged(pid, text, timeout=20):
@@ -25369,10 +25369,10 @@ def wm_suite(vm):
             deadline = time.monotonic() + timeout
             while True:
                 vm.background(wm_pid)
-                said.append(vm.command(f"logs {pid}"))
+                said.setdefault(pid, []).append(vm.command(f"logs {pid}"))
                 vm.send(f"fg {wm_pid}\n")
                 vm.expect(f"FOREGROUND PID={wm_pid}")
-                log = to_ordinal("".join(said))
+                log = to_ordinal("".join(said[pid]))
                 if text in log:
                     return log
                 if time.monotonic() > deadline:
@@ -25468,13 +25468,89 @@ def wm_suite(vm):
         until(f"GONE {console}")
         while console in state()[2]:
             wait()
+
+        def acknowledged(pid, view, stop):
+            # Granted: the pattern on the raster, frame 0 acknowledged once; `stop` (a key in the pattern) gives the desk back.
+            screen(width, height, lambda px: all(px(x, y) == white for x, y in corners))
+            log = logged(pid, "[PANELGRID] SUBMITTED SESSION 1 FRAME 0 ")
+            assert re.search(rf"\[PANELGRID\] SUBMITTED SESSION 1 FRAME 0 GENERATION \d+ RASTER {width}x{height} TURNS 0 PATTERN frames AT", log), log[-2000:]
+            keys(stop)
+            until(f"GONE {view}")
+            while view in state()[2]:
+                wait()
+            until(f"[WM] WHOLE {view} ENDED")
+            screen(width, height, lambda px: px(0, 0) != white or px(width - 1, height - 1) != white)
+            mode, _, _ = mouse("mouse_button 1", "mouse_button 0", lines=2)
+            assert mode == "NORMAL", last_state()
+            log = logged(pid, "[PANELGRID] OK SESSION 1 STOPPED")
+            assert log.count("SUBMITTED SESSION 1 FRAME 0 ") == 1, log[-2000:]
+
+        def ended(console):
+            # Esc at the console's empty line ends panelgrid.
+            if state()[1] != console:
+                front(console)
+            keys("esc")
+            until(f"GONE {console}")
+            while console in state()[2]:
+                wait()
+
+        # From the launcher (Alt+P): Tests and performance, then panelgrid.
+        at = lambda: re.search(r"MENU=(.*)$", last_state())[1]
+        keys("alt-p", "down", text="MODE=MENU")
+        for _ in range(40):
+            if at() == "Tests and performance":
+                break
+            keys("down")
+        keys("right")
+        for _ in range(10):
+            if at() == "Tests and performance>panelgrid":
+                break
+            keys("down")
+        assert at() == "Tests and performance>panelgrid", at()
+        mark = len(seen)
+        keys("ret", text="STARTED panelgrid")
+        pid = re.findall(r"\[WM\] STARTED panelgrid PID (\d+)", "".join(seen[mark:]))[-1]
+        while not windows_of(pid):
+            wait("[WM] WINDOW", lines=0)
+        console = windows_of(pid)[0]
+        while state()[1] != console:
+            wait()
+        logged(pid, f"[PANELGRID] SCREENS: {name} {width}x{height}")
+        acknowledged(pid, granted(name, 1), "q")
+        ended(console)
+        # From the shell's window: its arguments are the first command, so the screen is asked for at once.
+        shell = open_shell()
+        known = {m[1] for m in windows_re.findall("".join(seen))}
+        mark = len(seen)
+        line = f"panelgrid start --screen {name}"
+        vm.send_bytes(line.encode() + b"\r")
+        wait(lines=len(line) + 1)
+        if "ASKED, SCREEN" not in "".join(seen[mark:]):
+            wait("ASKED, SCREEN", lines=0)
+        asked = re.search(r"\[WM\] WHOLE (\d+) ASKED, SCREEN 0", "".join(seen[mark:]))
+        assert asked, "".join(seen[mark:])[-2000:]
+        view = int(asked[1])
+        pid = next(m[1] for m in windows_re.findall("".join(seen)) if m[1] not in known)
+        console = windows_of(pid)[0]
+        while not last_state().startswith("MODE=GRANT"):
+            wait()
+        keys("left")
+        keys("ret", text=f"[WM] WHOLE {view} GRANTED, SCREEN 0")
+        acknowledged(pid, view, "esc")
+        ended(console)
+        if state()[1] != shell:
+            front(shell)
+        close_shell(shell)
         print(f"PASS: wm: panelgrid (100005-APP-0213) from the run line: its console named {name} {width} × {height}; `start` asked "
               f"for it whole and wm granted it after the user's yes; the frames and then the 16-pixel grid covered the raster at "
               f"1:1 (the white edge on its four corner pixels, lines at their insets), each frame SUBMITTED once wm counted it "
               f"handed on (generation {first[1]}); Esc stopped the session and gave the desk back, whose next click was a click; "
-              "Alt+F ended a second grant and the session with it; Esc at the console ended panelgrid", flush=True)
+              "Alt+F ended a second grant and the session with it; Esc at the console ended panelgrid. Started from the launcher "
+              "(Tests and performance) and from the shell's window (`panelgrid start --screen`), each frame 0 was SUBMITTED once; "
+              "q and Esc stopped them, and the next click was a click", flush=True)
+        return name, width, height
 
-    panelgrid_window()
+    panel_screen = panelgrid_window()
     # Settings (000-APP-0048): Alt+S opens them at the background's picture page (100005-APP-0214); the picture goes to an image (data/background.bmp
     # is not there: the pattern, and a notice), then to none, and the desktop's free cells are the ░ cells at once; the
     # choice is kept in data/wm.conf for the next wm (checked as it starts again below).
@@ -25545,6 +25621,45 @@ def wm_suite(vm):
           f"alone ({summary[1]} frames, {summary[2]} coded, 320x176) with REC on its frame; programs get only what wm holds; "
           "a program that ended at once with a failure leaves its message and status in its window until a key; "
           "leaving and a killed wm keep the programs and the next wm restores the places; close all ends them", flush=True)
+    # The owner's list (100005-APP-0213): data/wm.conf's whole-screen names panelgrid, so the screen it asks for is given
+    # without the question, by its task's name in the kernel's list; Esc gives it back.
+    name, width, height = panel_screen
+    require(vm.command("write data/wm.conf background = none; whole-screen = panelgrid"), "WROTE")
+    seen.clear()
+    read[0] = len(vm.log)
+    vm.send(f"wm panelgrid start --screen {name},\n")
+    out = wait("[WM] READY", lines=0)
+    listed_wm = int(re.search(r"STARTED PID=(\d+) NAME=wm FOREGROUND", out)[1])
+    deadline = time.monotonic() + 60  # panelgrid starts with wm, then waits for its screens
+    while "ON THE OWNER'S LIST" not in "".join(seen):
+        assert time.monotonic() < deadline, "".join(seen)[-2000:]
+        time.sleep(.2)
+        wait(lines=0)
+    text = "".join(seen)
+    view = int(re.search(r"\[WM\] WHOLE (\d+) GRANTED, SCREEN 0, ON THE OWNER'S LIST", text)[1])
+    assert "ASKED, SCREEN" not in text and "MODE=GRANT" not in text, text[-2000:]
+    pid = re.findall(r"\[WM\] STARTED panelgrid PID (\d+)", text)[-1]
+    said = []
+    for _ in range(40):
+        time.sleep(.5)
+        vm.background(listed_wm)
+        said.append(vm.command(f"logs {pid}"))
+        vm.send(f"fg {listed_wm}\n")
+        vm.expect(f"FOREGROUND PID={listed_wm}")
+        log = to_ordinal("".join(said))
+        if "[PANELGRID] SUBMITTED SESSION 1 FRAME 0 " in log:
+            break
+    else:
+        raise AssertionError(log[-2000:])
+    require(log, f"[PANELGRID] GRANTED {name} WHOLE: {width}x{height} IN GENERATION ")
+    keys("esc")
+    until(f"[WM] WHOLE {view} ENDED")
+    vm.hmp("sendkey alt-x"); vm.serial(enter=False)
+    require(wait("CLOSE ALL:", lines=0).replace("\n", ""), "CLOSE ALL: 1 WINDOWS")
+    time.sleep(1); vm.collect(); vm.output = ""
+    require(vm.command("write data/wm.conf background = none"), "WROTE")
+    print(f"PASS: wm: the owner's list (100005-APP-0213): with whole-screen = panelgrid in data/wm.conf, `wm panelgrid start "
+          f"--screen {name}` was given the screen whole without the question, by its task's name; frame 0 SUBMITTED; Esc gave it back", flush=True)
     # The shell killed while wm runs (ASR's request; the maintainer, 2026-10-22: "wm must not fall in such cases"): init
     # starts it again, and the new shell gives the wm still running the screen; wm's keys then work as before.
     seen.clear()
