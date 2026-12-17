@@ -110,6 +110,7 @@ pub struct Check {
     pub start_pdev: Option<u32>,
     pub tpc_services: Option<u8>,
     pub stats: PowerStats,
+    pub list_submitted: bool,
     pub ofdm6: RateReport,
     pub first_table: FirstTable,
     pub stats_len: usize,
@@ -439,6 +440,12 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
         fields[8] = 2 * cap;
         WmiWriter::new(&mut cmd, 0x4003).unwrap().tlv(82, &fields).unwrap();
         self.command(&cmd[..20])?;
+        if matches!(diagnostic, Some((_, true))) {
+            self.stage = "UZ PASSIVE LIST";
+            let n = wmi::passive_power_list(ch, cap, &mut cmd).map_err(|_| Error::Unsupported)?;
+            self.command(&cmd[..n])?;
+            self.check.list_submitted = true;
+        }
         self.channel = ch;
         self.stage = "TUNE";
         let n = wmi::station_start(ch, false, cap, &mut cmd).map_err(|_| Error::Unsupported)?;
