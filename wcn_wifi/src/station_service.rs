@@ -155,12 +155,20 @@ impl Service<'_> {
     }
 }
 
-pub fn run(startup: &mut Startup, ce: &mut CeDevice, store: &mut Storage, mut modem: impl FnMut() -> bool) {
+pub fn run(startup: &mut Startup, ce: &mut CeDevice, store: &mut Storage, paired: bool, mut modem: impl FnMut() -> bool) {
     let Ok((radio, mut dev)) = startup.station_parts(&mut ce.io, &mut ce.memory, uptime_ms) else {
         mind::println!("[WCN_WIFI] W8: INCOMPLETE TRANSPORT, NO STATION");
         return;
     };
     if radio.pop_event() != Some(RadioEvent::ScanDone) || !radio.can_rescan() { return; }
+    if let Some(pin) = option_env!("MIND_POCO_B54_UNIT") {
+        if !paired || !wcn_wifi::device::b54_unit(pin, radio.mac, mind::sha256::digest)
+            || dev.bind_b54(radio, |ms| { mind::time::sleep(ms); }).is_err() {
+            mind::println!("[WCN_WIFI] W8: B54 UNIT OR RADIO MISMATCH, NO STATION");
+            return;
+        }
+        mind::println!("[WCN_WIFI] W8: B54 PAIRED, UZ 2447 ONLY, WAITING FOR COUNTRY");
+    }
     let info = fm::Info { mac: radio.mac, bands: 1, supported: List::from_slice(JR510_SURVEY).unwrap(),
         channels: List::from_slice(dev.listening()).unwrap_or_default(), channel: 0 };
     let mut service = Service { info, store, waiters: [const { None }; WAITERS], pending: None, country: None, cause: Cause::Lost };
@@ -223,6 +231,11 @@ pub fn run(startup: &mut Startup, ce: &mut CeDevice, store: &mut Storage, mut mo
                         }
                     }
                 };
+                if option_env!("MIND_POCO_B54_UNIT").is_some() {
+                    let check = dev.check();
+                    mind::println!("[WCN_WIFI] W8: B54 JOIN TPC {:?} START {:?} VDEV {:?} STATS {:?}/{} STOP {}",
+                        check.tpc, check.start_max_dbm, check.vdev_limit_raw, check.stats, check.stats_len, check.stopped);
+                }
                 if let Some(e) = failure {
                     mind::println!("[WCN_WIFI] W8: JOIN FAILED {:?} MS {}", e, (uptime_ms() as u64).wrapping_sub(now));
                     if e == station::Error::Transport {

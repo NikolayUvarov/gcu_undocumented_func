@@ -49,26 +49,8 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
     }
 
     fn series(&mut self, own: &[u8; 6], cap: u8, sleep: fn(usize), sent: &mut u8, done: &mut u8) -> Result<(), Error> {
-        if self.check.start_pdev != Some(0) || self.check.start_mask != Some(1)
-            || self.check.start_max_dbm != Some(i32::from(cap)) || !self.check.list_submitted {
-            return Err(Error::Refused);
-        }
-        self.set_vdev_limit(cap)?;
-        // Management frames have a separate whole-dBm ceiling on this firmware.
-        let mut fields = [0; 12];
-        fields[4] = 0x65;
-        fields[8] = cap;
-        let mut cmd = [0; 20];
-        WmiWriter::new(&mut cmd, VDEV_SET_PARAM).unwrap().tlv(95, &fields).unwrap();
-        self.command(&cmd)?;
-        sleep(120);
+        self.report_limit(cap, sleep)?;
         let mut packet = [0; BUF];
-        let mut len = 0;
-        self.check.stats = self.sample_channel(&mut packet, &mut len);
-        self.check.stats_len = len;
-        if len != 240 || self.check.stats != PowerStats::HalfDbm(2 * u32::from(cap)) {
-            return Err(Error::Refused);
-        }
         // One descriptor at a time, cleared by its exact completion before DMA reuse.
         for ordinal in 0..COUNT {
             let id = if cap == 5 { ordinal } else { COUNT + ordinal };
