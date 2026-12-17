@@ -7711,6 +7711,8 @@ def services_suite(vm):
     pid = int(re.search(r"PID=(\d+) NAME=uptime BACKGROUND", vm.command("run uptime &"))[1])
     time.sleep(.5)
     assert pid not in task_rows(vm)
+    # A program in front that ends after it leaves it so: the last four ended programs' output is kept (205-KRN-0414).
+    require(vm.command("uptime"), "NAME=uptime FOREGROUND")
     require(vm.command(f"logs {pid}"), " tasks")
     assert "FAULT PID=" not in vm.command("faults")
     dmesg_check(vm)

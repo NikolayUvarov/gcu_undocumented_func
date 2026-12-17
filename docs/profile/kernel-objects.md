@@ -17,7 +17,7 @@
 | ITS tables (aarch64) | LPI configuration and pending tables, device and collection tables (64 KiB each), a 4 KiB command queue, an interrupt translation table for each of up to 16 devices with MSI-X | The first `PLATFORM_DEVICE_MSIX` (init) | Frame pool, for the platform's lifetime |
 | IRQ binding | Up to 4 endpoints per line 1–15 (not 2) and per MSI-X vector: shared PCI lines reach every bound driver, the line stays masked until all have acknowledged; a binder that ends is dropped. An MSI or MSI-X vector is not masked at delivery: when 1000 of its messages within 100 ms find the last one not yet taken, it is masked at the device until its driver takes that one (a storm, logged; `stat irqs` shows `MASKED=1`; 000-KRN-0077) | `IRQ_BIND` | Fixed table |
 | Input queue | 64 event words per task (key, modifiers, press/release, character, legacy byte), oldest dropped | `INPUT_EVENT` | Per task |
-| Log and console queues | 4096 bytes each per task, oldest dropped; the unread console output of the last focused or screenless task that exited is kept until the next such exit | `LOG` | Per task |
+| Log and console queues | 4096 bytes each per task, oldest dropped; the unread console output of the last four focused or screenless tasks that exited with some is kept, by PID, until four more did (205-KRN-0414) | `LOG` | Per task |
 | Fault records | 16, ring buffer | User exceptions | Global |
 | Notices for the focus owner | 8, further ones dropped | Focused task exits, attention key, a task started in front (`SPAWN_FOREGROUND`) | Global |
 
