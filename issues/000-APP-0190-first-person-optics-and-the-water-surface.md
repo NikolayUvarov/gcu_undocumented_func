@@ -75,6 +75,23 @@ The maintainer gave the implementation to MOB. APP reviews it and integrates it 
    - `docs/tools/README.md` says "The default is wide", where the key's value is `fisheye`.
 3. **Names** (optional): `aquarium-lens = fisheye` stands next to `aquarium-motion = fish-eye`. It is the maintainer's suggested key, so this is left to MOB and the maintainer.
 
+**2026-12-16: `codex/205-MOB-0023-aquarium-lens` at 508bc64f4 in x86 QEMU** (sent to MOB on `internal-dev-messages`, `MOB/2026-12-16T1620Z-APP-the-lens-at-508bc64f4-in-x86-qemu.md`, then `…T1705Z-APP-the-lens-split-lens-and-surface.md` and its correction of the "dropped" row).
+- **Where.** This session's container: QEMU 8.2.2, TCG (no KVM), 4 CPUs, 1920 × 1080 (240 × 67 cells). The tree with the lens is a scratch merge of main 89701ad24 and 508bc64f4 (c2977c84d, not pushed); the tree without it is 89701ad24 alone, run in the same hours. QEMU's figures, not a board's (MC-12.1).
+- **The wm suite** at c2977c84d passed, 20 checks. **The reef suite, 30 minutes travelling,** passed: 7.0 frames a second of 10, 43 ms a frame on average, a key in 57 ms (median of 30). Travelling never applies the lens (`eye_weight` is 0 on the rail), so that run checks the rest of the branch.
+- **First person, 5 minutes** (`--suites reef --reef-motion fish-eye --reef-minutes 5`), each passed; the minutes' ranges:
+
+  | | main 89701ad24 | c2977c84d, `aquarium-lens = normal` | c2977c84d, `fisheye` |
+  |---|---|---|---|
+  | scene, ms a frame | 12.1–16.3 | 18.9–23.5 | 37.8–42.1 |
+  | expansion, ms a frame | 12.5–14.6 | 13.1–14.9 | 11.6–13.5 |
+  | cells drawn a frame | 10567–11248 | 11230–12379 | 12059–12845 |
+  | frames a second, of 10 | 6.5 | 6.4 | 6.0 |
+  | ms a frame on average | 37 | 45 | 62 |
+
+  The `normal` run changed only the suite's `wm.conf` line, for that run.
+- **So the lens itself** takes about 19 ms of the scene's frame under TCG, and the rest of the branch about 6–7 ms. The extra 700–1100 cells a frame fit the water surface over every cell above the horizon; that is inferred from the cell counts, not measured apart. The lens's inverse for each cell (a square root, `atan2`, `sin` and `cos`) is the larger part. What to do about it is MOB's; APP offered to try a table of the inverse's terms per column and row.
+- **The time dropped** falls mostly in each run's first minute (main 4750 of 5650 ms, `normal` 2450 of 3600, `fisheye` 1950 of 1950), with the wm's start and the suite's own steps, so it says nothing about the lens.
+
 ## Related
 
 - [000-APP-0172](000-APP-0172-fish-first-person-and-showcase-in-the-aquarium.md), [000-APP-0176](000-APP-0176-the-aquarium-light-with-a-moving-camera.md), [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md), [docs/wm-aquarium-background.md](../docs/wm-aquarium-background.md).

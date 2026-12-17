@@ -770,7 +770,8 @@ pub fn pointer_across(event: usize) -> i32 {
 // An absolute pointer event (issue 161): a pointer event with POINTER_ABSOLUTE set carries a position instead of the
 // movement — x in bits 0-11 and y in bits 12-23 of the character field — and the wheel in bits 34-37 (signed). In the
 // kernel's input queues the position is a share of the screen, 0 to POINTER_SCALE - 1 from the left and top edges (a
-// tablet: the host's pointer in a virtual machine); in a window's queue it is a cell of the window's content (issue u001).
+// tablet: the host's pointer in a virtual machine); in a window's queue it is a cell of a text window's content (issue
+// u001) or a pixel of a pixel window's (window.wit 2.0, 205-KRN-0394).
 pub const POINTER_ABSOLUTE: usize = 1 << 33;
 pub const POINTER_SCALE: usize = 4096;
 pub fn pointer_absolute(buttons: u8, x: usize, y: usize, wheel: i32) -> usize {

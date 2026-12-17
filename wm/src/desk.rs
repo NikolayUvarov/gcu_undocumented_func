@@ -3,10 +3,13 @@
 //! halves, quarters and the whole screen; what each cell of the screen shows. No system calls: tests/wm_host.rs.
 use crate::keys::{Code, Key};
 use crate::background::{hours, Config, Power};
+use crate::keyboard::{self, Keyboard};
+use crate::launcher::{self, Launcher};
 use crate::menu::{self, Menu};
+use crate::shortcuts;
 use crate::screens::{self, Layout, Side};
 use crate::settings::{Outcome, Settings};
-use crate::tui::widgets::{message, Edit, History, InputLine};
+use crate::tui::widgets::{buttons_key, message, Edit, History, InputLine};
 use crate::tui::{Cell, Grid, Line, Rect, Style, Theme};
 use alloc::format;
 use alloc::string::String;
@@ -81,15 +84,24 @@ pub struct Desk {
     /// The screens the desk lies over (177-APP-0094), the first with the bars; one screen of `cols` × `rows` until
     /// the compositor offers a second.
     pub screens: Layout,
+    /// The rows at the foot of the first screen left to the on-screen keyboard (100005-APP-0197), its status line
+    /// included; 0 while it is hidden.
+    pub kept: usize,
+    // The frames the keyboard changed: the window, its frame before, and the one the keyboard gave it.
+    kept_from: Vec<(u32, Rect, Rect)>,
+    /// The pixel window granted a whole screen (100005-APP-0213) and that screen's cells, its safe area's margins
+    /// included: it covers them, over every frame, bar and key there.
+    pub whole: Option<(u32, Rect)>,
 }
 
 impl Desk {
-    pub fn new(cols: usize, rows: usize) -> Self { Self { cols, rows, windows: Vec::new(), changed: Vec::new(), background: false, held: None, screens: screens::layout((cols, rows), &[]) } }
+    pub fn new(cols: usize, rows: usize) -> Self { Self { cols, rows, windows: Vec::new(), changed: Vec::new(), background: false, held: None, screens: screens::layout((cols, rows), &[]), kept: 0, kept_from: Vec::new(), whole: None } }
 
     /// Where windows go on the first screen: below the top bar, above the status line.
     pub fn area(&self) -> Rect { self.screen_area(0) }
-    /// Where windows go on screen `s` (177-APP-0094): the first's area, or another screen whole.
-    pub fn screen_area(&self, s: usize) -> Rect { screens::area(&self.screens, s) }
+    /// Where windows go on screen `s` (177-APP-0094): the first's area, or another screen whole; the first's above the
+    /// on-screen keyboard while it shows.
+    pub fn screen_area(&self, s: usize) -> Rect { area_above(&self.screens, s, self.kept) }
     /// The screen a frame is on: the one under its middle, or the nearest.
     pub fn screen_of(&self, r: Rect) -> usize { self.screens.screen_of(r.x + r.w / 2, r.y + r.h / 2) }
     /// The area of the screen window `id` is on.
@@ -109,12 +121,39 @@ impl Desk {
             let s = old.screen_of(r.x + r.w / 2, r.y + r.h / 2);
             let to = if s < self.screens.screens.len() { s } else { 0 };
             let (from, dest) = (old.screens[s], self.screens.screens[to]);
-            let rect = if r == screens::area(&old, s) { self.screen_area(to) } else {
+            let rect = if r == area_above(&old, s, self.kept) { self.screen_area(to) } else {
                 let along = |at: usize, start: usize, len: usize, to_start: usize, to_len: usize| to_start + at.saturating_sub(start) * to_len / len.max(1);
                 Rect::new(along(r.x, from.x, from.w, dest.x, dest.w), along(r.y, from.y, from.h, dest.y, dest.h), (r.w * dest.w / from.w.max(1)).max(MIN.0), (r.h * dest.h / from.h.max(1)).max(MIN.1))
             };
             let rect = self.fit(rect);
             if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) { w.rect = rect; }
+            if !self.changed.contains(&id) { self.changed.push(id); }
+        }
+        // The frames before the keyboard were on the old screens: the keyboard hidden leaves each where it is now.
+        self.kept_from.clear();
+    }
+
+    /// The on-screen keyboard now keeps `rows` at the first screen's foot (100005-APP-0197), 0 when hidden. The
+    /// windows on the first screen keep above it: one that fills the area fills it still, another is moved up or made
+    /// shorter, and each gets its frame back when the keyboard hides, unless it was changed meanwhile.
+    pub fn keep(&mut self, rows: usize) {
+        if rows == self.kept { return; }
+        let old = self.area();
+        self.kept = rows;
+        let new = self.area();
+        let before = core::mem::take(&mut self.kept_from);
+        let frames: Vec<(u32, Rect)> = self.windows.iter().filter(|w| self.screen_of(w.rect) == 0).map(|w| (w.id, w.rect)).collect();
+        for (id, r) in frames {
+            let from = before.iter().find(|b| b.0 == id && b.2 == r).map(|b| b.1);
+            let rect = if r == old { new } else if rows == 0 { from.map_or(r, |f| self.fit(f)) } else { self.fit(r) };
+            if rect != r {
+                if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) { w.rect = rect; }
+                if !self.changed.contains(&id) { self.changed.push(id); }
+            }
+            if rows > 0 && (rect != r || from.is_some()) { self.kept_from.push((id, from.unwrap_or(r), rect)); }
+        }
+        // A full-screen window on the first screen keeps above the keyboard too.
+        if let Some(id) = self.full_screen().filter(|&id| self.get(id).is_some_and(|w| self.screen_of(w.rect) == 0)) {
             if !self.changed.contains(&id) { self.changed.push(id); }
         }
     }
@@ -127,7 +166,13 @@ impl Desk {
     pub fn full_screen(&self) -> Option<u32> { self.focused().filter(|w| w.full).map(|w| w.id) }
     /// Where a window's content is drawn: inside its frame, or the whole of its screen.
     pub fn content(&self, id: u32) -> Rect {
-        if self.full_screen() == Some(id) { return self.get(id).map_or(Rect::default(), |w| self.screens.screens[self.screen_of(w.rect)]); }
+        if let Some((_, r)) = self.whole.filter(|&(w, _)| w == id) { return r; }
+        if self.full_screen() == Some(id) {
+            let Some(w) = self.get(id) else { return Rect::default() };
+            let s = self.screen_of(w.rect);
+            let r = self.screens.screens[s];
+            return if s == 0 { Rect::new(r.x, r.y, r.w, r.h.saturating_sub(self.kept).max(1)) } else { r };
+        }
         self.get(id).map_or(Rect::default(), |w| w.rect.inner())
     }
 
@@ -144,6 +189,7 @@ impl Desk {
     pub fn covered(&self, index: usize) -> bool {
         let Some(w) = self.windows.get(index) else { return false };
         let above = &self.windows[index + 1..];
+        if self.whole.is_some_and(|(id, r)| id != w.id && r.contains(w.rect.x + w.rect.w / 2, w.rect.y + w.rect.h / 2)) { return true; }
         if above.iter().any(|a| a.full && a.id == self.focus().unwrap_or(u32::MAX) && self.screen_of(a.rect) == self.screen_of(w.rect)) { return true; }
         let r = w.rect;
         (r.y..r.bottom()).all(|y| (r.x..r.right()).all(|x| above.iter().any(|a| x >= a.rect.x && x < a.rect.right() && y >= a.rect.y && y < a.rect.bottom())))
@@ -231,7 +277,12 @@ impl Desk {
         if !self.changed.contains(&id) { self.changed.push(id); }
     }
 
-    pub fn remove(&mut self, id: u32) -> Option<Win> { let index = self.index(id)?; self.changed.retain(|&c| c != id); Some(self.windows.remove(index)) }
+    pub fn remove(&mut self, id: u32) -> Option<Win> {
+        let index = self.index(id)?;
+        self.changed.retain(|&c| c != id);
+        if self.whole.is_some_and(|(w, _)| w == id) { self.whole = None; }
+        Some(self.windows.remove(index))
+    }
 
     /// Puts a window in front with the focus.
     pub fn raise(&mut self, id: u32) { if let Some(index) = self.index(id) { let w = self.windows.remove(index); self.windows.push(w); } }
@@ -361,6 +412,7 @@ impl Desk {
 
     /// What is at cell (x, y): the front-most window there decides.
     pub fn hit(&self, x: usize, y: usize) -> Hit {
+        if let Some((id, _)) = self.whole.filter(|(_, r)| r.contains(x, y)) { return Hit::Content(id); }
         if let Some(id) = self.full_screen() {
             if self.content(id).contains(x, y) || self.screens.screens.len() == 1 { return Hit::Content(id); }
         }
@@ -383,11 +435,24 @@ impl Desk {
     /// column, row → character and colours); pixel content is drawn over the cells afterwards. Returns which window's
     /// content each cell shows (index + 1, 0: none), for the pixels.
     pub fn draw(&self, grid: &mut Grid, theme: &Theme, cell: &mut dyn FnMut(u32, usize, usize) -> Option<(char, u32, u32)>) -> Vec<u16> {
+        let mut owner = self.draw_windows(grid, theme, cell);
+        // A whole screen's window over all of its screen, without a frame (100005-APP-0213).
+        if let Some((id, r)) = self.whole { self.draw_full(id, r, grid, theme, cell, &mut owner); }
+        owner
+    }
+
+    fn draw_windows(&self, grid: &mut Grid, theme: &Theme, cell: &mut dyn FnMut(u32, usize, usize) -> Option<(char, u32, u32)>) -> Vec<u16> {
         let (cols, rows) = (self.cols.min(grid.cols), self.rows.min(grid.rows));
         let mut owner = alloc::vec![0u16; cols * rows];
         let full = self.full_screen();
-        // On one screen a full-screen window is all there is; on two, the other screen keeps the desk (177-APP-0094).
-        if let (Some(id), 1) = (full, self.screens.screens.len()) { self.draw_full(id, Rect::new(0, 0, cols, rows), grid, theme, cell, &mut owner); return owner; }
+        // What lies outside the screens, or in the margins the safe area leaves (100005-APP-0198): the wallpaper, or the
+        // plain desk.
+        if self.screens.screens.first().is_some_and(|&first| first != Rect::new(0, 0, cols, rows)) {
+            if self.background { grid.fill(Rect::new(0, 0, cols, rows), BACKGROUND.ch, BACKGROUND.style); } else { grid.fill(Rect::new(0, 0, cols, rows), '░', Style::new(0x30485C, 0x182430)); }
+        }
+        // On one screen a full-screen window is all there is, inside the safe area; on two, the other screen keeps the
+        // desk (177-APP-0094).
+        if let (Some(id), 1) = (full, self.screens.screens.len()) { self.draw_full(id, self.screens.screens[0], grid, theme, cell, &mut owner); return owner; }
         for s in 0..self.screens.screens.len() {
             let area = self.screen_area(s);
             if self.background { grid.fill(area, BACKGROUND.ch, BACKGROUND.style); } else { grid.fill(area, '░', Style::new(0x30485C, 0x182430)); }
@@ -459,9 +524,21 @@ impl Desk {
         let windows: Vec<String> = self.windows.iter().map(|w| format!("{}@{},{},{}x{}", w.id, w.rect.x, w.rect.y, w.rect.w, w.rect.h)).collect();
         let full = self.full_screen().map_or(String::new(), |id| format!(" FULL={}", id));
         let held = self.held.map_or(String::new(), |id| format!(" DRAG={}", id));
+        let full = format!("{}{}", full, self.whole.map_or(String::new(), |(id, _)| format!(" WHOLE={}", id)));
         let screens = if self.screens.screens.len() > 1 { format!(" SCREENS={}", self.screens.screens.len()) } else { String::new() };
         format!("FOCUS={} WINDOWS={}{}{}{}", self.focus().map_or(String::from("-"), |id| format!("{}", id)), windows.join(" "), full, held, screens)
     }
+}
+
+/// The pixel of a pixel window's content under pixel `at` of the grid (205-KRN-0394): the content has 8 × 16 pixels a
+/// cell of `inner`, each cell shown over `cell` pixels of the grid (wm's scale) as `blit` draws it; outside `inner`, its
+/// nearest pixel.
+pub fn content_pixel(at: (usize, usize), cell: (usize, usize), inner: Rect) -> (usize, usize) {
+    let (cw, ch) = (cell.0.max(1), cell.1.max(1));
+    let (left, top) = (inner.x * cw, inner.y * ch);
+    let x = at.0.clamp(left, left + (inner.w * cw).max(1) - 1) - left;
+    let y = at.1.clamp(top, top + (inner.h * ch).max(1) - 1) - top;
+    (x * 8 / cw, y * 16 / ch)
 }
 
 /// Half of area `a`: 0 left, 1 right, 2 top, 3 bottom.
@@ -498,6 +575,10 @@ pub enum Action {
     Pointer { id: u32, x: usize, y: usize, buttons: u8, wheel: i32, across: i32 },
     /// Settings changed the desktop background (000-APP-0048): use it and keep it.
     Settings(crate::background::Config),
+    /// A key of the on-screen keyboard (100005-APP-0197): its event word, to go where a keyboard's key would go.
+    Typed(usize),
+    /// The desk's shortcuts changed (100005-APP-0203): keep the configuration; the line for the status line.
+    Pinned(crate::background::Config, String),
     /// Settings asks for the clock to be set (000-APP-0055): through the shell, which asks the user in its window.
     SetClock { date: u32, seconds: u32 },
     /// The time zone through the shell (shell.wit 1.9, 000-APP-0099).
@@ -513,6 +594,34 @@ pub enum Action {
     Screen(String),
 }
 
+/// What wm tells a program about its ask for a whole screen (100005-APP-0213): the grant, a refusal, or the grant's
+/// end and why; the desk, the keys and the pointer are wm's again after a refusal or an end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WholeNews { Granted { id: u32, screen: usize, listed: bool }, Refused { id: u32 }, Ended { id: u32, why: &'static str } }
+
+impl core::fmt::Display for WholeNews {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        match self {
+            WholeNews::Granted { id, screen, listed } => write!(f, "WHOLE {} GRANTED, SCREEN {}{}", id, screen, if *listed { ", ON THE OWNER'S LIST" } else { "" }),
+            WholeNews::Refused { id } => write!(f, "WHOLE {} REFUSED", id),
+            WholeNews::Ended { id, why } => write!(f, "WHOLE {} ENDED: {}", id, why),
+        }
+    }
+}
+
+/// The question that grants a whole screen (100005-APP-0213): its width and height in cells, the most its lines take.
+const GRANT_SIZE: (usize, usize) = (42, 9);
+
+/// Where the question for a whole screen is on a screen of `w` × `h` cells: its frame, and its Allow and Refuse buttons
+/// on its last row.
+pub fn grant_rects(w: usize, h: usize) -> (Rect, Rect, Rect) {
+    let frame = Rect::new(0, 0, w, h).centered(GRANT_SIZE.0.min(w), GRANT_SIZE.1.min(h));
+    let inner = frame.inner();
+    let (y, both) = (inner.bottom().saturating_sub(1), "[ Allow ]".len() + 2 + "[ Refuse ]".len());
+    let x = inner.x + inner.w.saturating_sub(both) / 2;
+    (frame, Rect::new(x, y, 9, 1), Rect::new(x + 11, y, 10, 1))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Drag {
     /// The title held at (dx, dy) of the frame, pressed at `from` until the mouse first moves; a maximized or snapped
@@ -525,7 +634,17 @@ enum Drag {
 /// `Settings`: one window for what can be configured (000-APP-0048).
 pub enum Mode { Normal, Move { id: u32, before: Rect, restore: Option<Rect>, full: bool }, Run(InputLine), Help, Menu(Menu), List { id: Option<u32>, at: usize }, Settings(Settings),
     /// `more ▼`'s menu under the top bar (000-APP-0061): the items moved there, the chosen one, and its column.
-    More { items: Vec<Bar>, row: usize, at: usize } }
+    More { items: Vec<Bar>, row: usize, at: usize },
+    /// The touch launcher over the first screen (100005-APP-0197).
+    Launcher(Launcher),
+    /// The offer to remove shortcut `index` from the desk (100005-APP-0203), `selected` the button the keys chose.
+    Unpin { index: usize, selected: usize },
+    /// Window `id`'s ask for all of `screen` (100005-APP-0213), on that screen: `selected` 0 allows, 1 refuses.
+    Grant { id: u32, screen: usize, selected: usize } }
+
+/// A press on a shortcut of the desk (100005-APP-0203): which, where and when; whether it moved away or was held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Tap { index: usize, x: usize, y: usize, at: usize, moved: bool, held: bool }
 
 pub const HELP: [&str; 20] = [
     "Alt+Tab, Alt+Shift+Tab — the next window, the previous one",
@@ -640,8 +759,9 @@ pub struct Wm {
     pub lister: crate::settings::Lister,
     /// The battery as last read (211-APP-0070), None without one; its item shows the minutes in place of the charge.
     pub battery: Option<Power>,
-    /// The aquarium's fish followed and every live fish's number (000-APP-0172), for the Settings page.
-    pub fish: (Option<u32>, Vec<u32>),
+    /// The aquarium's fish followed and every live fish's number (000-APP-0172), and whether a tilt sensor spoke
+    /// (100005-APP-0206), for the Settings page.
+    pub fish: (Option<u32>, Vec<u32>), pub tilt: bool,
     pub battery_minutes: bool,
     /// MIND Hub's requests that wait for the user, as `improve` last saw them (100003-APP-0153): a mark left of the battery.
     pub hub: Vec<u64>,
@@ -656,17 +776,57 @@ pub struct Wm {
     pub scale: u16,
     /// The desk's screens by name and place in pixels, as last laid out (177-APP-0094), for the screen page's places.
     pub screens: Vec<crate::settings::DeskScreen>,
+    /// The screen's safe area in force (100005-APP-0198): the board's or data/wm.conf's, None when off or none given;
+    /// the first screen is laid out inside it (`screens::inset`).
+    pub safe: Option<screens::Edges>,
+    // The desk's screens as last laid out, before the safe area.
+    laid: Layout,
     /// The first screen's modes and the one at the next start (000-APP-0111), for Settings' screen page.
     pub modes: crate::settings::ScreenModes,
     // The last press on a title: the window, the cell and when.
     title_press: Option<(u32, usize, usize, usize)>,
     // The screen the desktop menu was opened on (177-APP-0094).
     menu_screen: usize,
+    /// Touch mode (100005-APP-0197), as `launcher::touch_on` decided it, and the screen's own panel it decided from.
+    pub touch: bool,
+    pub native: (usize, usize),
+    // A press on a shortcut of the desk.
+    tap: Option<Tap>,
+    /// The on-screen keyboard (100005-APP-0197), in touch mode; whether a field opened it (Run's line), to hide it
+    /// when the field goes.
+    pub keyboard: Keyboard,
+    keyboard_asked: bool,
+    /// The window in front whose field with a caret has the focus (window.wit 2.1, 100005-KRN-0412), as last told.
+    text_field: Option<u32>,
+    /// What the programs are to hear about their asks for a whole screen (100005-APP-0213), oldest first; the caller
+    /// takes them.
+    pub whole_news: Vec<WholeNews>,
 }
 
 /// Cell (x, y) of the desk within `r`; just past its far corner, where no dialog inside it is, when outside it
 /// (177-APP-0094).
 fn local(r: Rect, x: usize, y: usize) -> (usize, usize) { if r.contains(x, y) { (x - r.x, y - r.y) } else { (r.w, r.h) } }
+
+/// Where windows go on screen `s` of `layout` (`screens::area`), the first's above the `kept` rows at its foot.
+fn area_above(layout: &Layout, s: usize, kept: usize) -> Rect {
+    let r = screens::area(layout, s);
+    if s > 0 || kept == 0 { return r; }
+    let foot = layout.screens[0].bottom().saturating_sub(kept).clamp(r.y + 1, r.bottom().max(r.y + 1));
+    Rect::new(r.x, r.y, r.w, foot - r.y)
+}
+
+/// The Run dialog's size in cells: its prompt, the line typed, a blank row and its buttons, in a frame.
+const RUN_SIZE: (usize, usize) = (60, 6);
+
+/// Where the Run dialog is on a screen of `w` × `h` cells (100005-APP-0209): its frame, its Run and Cancel buttons on
+/// its last row, and its × on the frame's top right, three cells wide.
+pub fn run_rects(w: usize, h: usize) -> (Rect, Rect, Rect, Rect) {
+    let frame = Rect::new(0, 0, w, h).centered(RUN_SIZE.0, RUN_SIZE.1);
+    let inner = frame.inner();
+    let (y, both) = (inner.bottom().saturating_sub(1), "[ Run ]".len() + 2 + "[ Cancel ]".len());
+    let x = inner.x + inner.w.saturating_sub(both) / 2;
+    (frame, Rect::new(x, y, 7, 1), Rect::new(x + 9, y, 10, 1), Rect::new(frame.right().saturating_sub(5), frame.y, 3, 1))
+}
 
 /// `draw` in a grid of `r`'s cells, copied from `grid` and back: what is drawn there keeps within that screen.
 fn within<T>(grid: &mut Grid, r: Rect, draw: impl FnOnce(&mut Grid) -> T) -> T {
@@ -699,7 +859,7 @@ pub fn runs_read(text: &str, runs: &mut History<RUNS>) {
 }
 
 impl Wm {
-    pub fn new(cols: usize, rows: usize) -> Self { Self { desk: Desk::new(cols, rows), mode: Mode::Normal, notice: None, offer: None, drag: None, pointer: None, buttons: 0, grab: None, programs: Vec::new(), background: Config::default(), shell: false, lister: crate::settings::no_files, battery: None, fish: (None, Vec::new()), battery_minutes: false, hub: Vec::new(), runs: alloc::boxed::Box::new(History::new()), runs_changed: false, now: 0, pixels: (cols * 8, rows * 16), scale: 100, screens: Vec::new(), modes: crate::settings::ScreenModes::default(), title_press: None, menu_screen: 0 } }
+    pub fn new(cols: usize, rows: usize) -> Self { Self { desk: Desk::new(cols, rows), mode: Mode::Normal, notice: None, offer: None, drag: None, pointer: None, buttons: 0, grab: None, programs: Vec::new(), background: Config::default(), shell: false, lister: crate::settings::no_files, battery: None, fish: (None, Vec::new()), tilt: false, battery_minutes: false, hub: Vec::new(), runs: alloc::boxed::Box::new(History::new()), runs_changed: false, now: 0, pixels: (cols * 8, rows * 16), scale: 100, screens: Vec::new(), modes: crate::settings::ScreenModes::default(), title_press: None, menu_screen: 0, touch: false, native: (cols * 8, rows * 16), tap: None, keyboard: Keyboard::new(), keyboard_asked: false, text_field: None, safe: None, laid: screens::layout((cols, rows), &[]), whole_news: Vec::new() } }
 
     /// wm's scale became `scale`, its grid `cols` × `rows` (000-APP-0061): the frames follow, an open Settings
     /// window too; the pointer is placed again by the next mouse event.
@@ -708,11 +868,281 @@ impl Wm {
     /// The desk's screens laid out anew, in cells at wm's scale `scale` (177-APP-0094): the frames follow (`arrange`), and
     /// an open Settings window takes the first screen's size.
     pub fn relayout(&mut self, layout: Layout, scale: u16) {
+        // A whole screen, or the question for one, is for the screens as they were (100005-APP-0213).
+        self.end_whole("the screens changed");
+        if let Mode::Grant { id, .. } = self.mode { self.mode = Mode::Normal; self.whole_news.push(WholeNews::Refused { id }); }
+        self.laid = layout.clone();
+        let mut layout = layout;
+        if let Some(edges) = self.safe { screens::inset(&mut layout, crate::scale::cell(scale), edges); }
         self.desk.arrange(layout);
         self.scale = scale;
-        (self.pointer, self.drag) = (None, None);
+        (self.pointer, self.drag, self.tap) = (None, None, None);
         let first = self.first();
         if let Mode::Settings(settings) = &mut self.mode { settings.resize((first.w, first.h), scale); }
+        // A finger's press does not survive a turn of the screen (100005-APP-0203).
+        if let Mode::Launcher(open) = &mut self.mode { open.cancel(); }
+        self.keyboard.cancel();
+        self.sync_keyboard();
+        self.keep_chosen();
+    }
+
+    /// The safe area in force became `edges` (100005-APP-0198): the screens laid out again, the first inside it.
+    pub fn set_safe(&mut self, edges: Option<screens::Edges>) {
+        let edges = edges.filter(|e| e.iter().any(|&v| v > 0));
+        if edges == self.safe { return; }
+        self.safe = edges;
+        self.relayout(self.laid.clone(), self.scale);
+    }
+
+    /// The pointer's input went elsewhere for a while, its releases with it (MOB's full-screen panel check, started by
+    /// Run's button on its press, 100005-MOB-0077): the buttons held, a drag, a tap, a grab and a press on the keys or
+    /// in the launcher are forgotten, so that the next press is one (100005-APP-0209).
+    pub fn let_go(&mut self) {
+        (self.buttons, self.drag, self.tap, self.grab, self.desk.held) = (0, None, None, None, None);
+        self.keyboard.cancel();
+        if let Mode::Launcher(open) = &mut self.mode { open.cancel(); }
+    }
+
+    /// Pixel window `id`, of the program whose task is named `program`, asks for all of screen `screen`
+    /// (100005-APP-0213): wm asks the user on that screen, or grants it at once to a program on the owner's list
+    /// (`whole-screen` in data/wm.conf, by the task's name, never the window's title). Whether it was granted at once (or
+    /// held already); why not, when the ask cannot be taken now.
+    pub fn ask_whole(&mut self, id: u32, screen: usize, program: Option<&str>) -> Result<bool, &'static str> {
+        let Some(w) = self.desk.get(id) else { return Err("no such window") };
+        if w.content != Content::Pixels { return Err("only a pixel window can have a whole screen") };
+        if screen >= self.laid.screens.len() { return Err("no such screen") };
+        match self.desk.whole {
+            Some((held, _)) if held == id && self.laid.screens[screen] == self.desk.content(id) => return Ok(true),
+            Some(_) => return Err("another window has a whole screen"),
+            None => {}
+        }
+        if !matches!(self.mode, Mode::Normal) { return Err("wm is asking something else") }
+        if program.is_some_and(|name| self.background.whole_listed(name)) {
+            self.give_whole(id, screen, true);
+            return Ok(true);
+        }
+        self.mode = Mode::Grant { id, screen, selected: 1 };
+        Ok(false)
+    }
+
+    // Screen `screen` given whole to window `id`, in front over all of it. Given without a question, a press or a drag
+    // under way is forgotten: it was not made on the window.
+    fn give_whole(&mut self, id: u32, screen: usize, listed: bool) {
+        let Some(&area) = self.laid.screens.get(screen) else { return };
+        self.desk.raise(id);
+        self.desk.whole = Some((id, area));
+        if listed { self.let_go(); }
+        self.whole_news.push(WholeNews::Granted { id, screen, listed });
+    }
+
+    // The user's answer to the question for a whole screen: Allow puts the window in front over all of the screen.
+    fn grant(&mut self, allow: bool) -> Action {
+        let Mode::Grant { id, screen, .. } = core::mem::replace(&mut self.mode, Mode::Normal) else { return Action::Redraw };
+        if allow && screen < self.laid.screens.len() && self.desk.get(id).is_some() { self.give_whole(id, screen, false); }
+        else { self.whole_news.push(WholeNews::Refused { id }); }
+        Action::Redraw
+    }
+
+    /// The whole screen given back (100005-APP-0213), `why` for its program: the desk, the bars and the keys show again
+    /// and the pointer's next press is one. Whether one was granted.
+    pub fn end_whole(&mut self, why: &'static str) -> bool {
+        let Some((id, _)) = self.desk.whole.take() else { return false };
+        self.whole_news.push(WholeNews::Ended { id, why });
+        self.let_go();
+        self.sync_keyboard();
+        true
+    }
+
+    /// The window granted a whole screen and that screen's index (100005-APP-0213), from wm's own state.
+    pub fn whole(&self) -> Option<(u32, usize)> {
+        let (id, area) = self.desk.whole?;
+        self.laid.screens.iter().position(|&s| s == area).map(|screen| (id, screen))
+    }
+
+    /// Window `id`'s program ended its ask or its grant (window.wit 2.1): the question for it closes, the screen comes back.
+    pub fn drop_whole(&mut self, id: u32) {
+        if self.desk.whole.is_some_and(|(w, _)| w == id) { self.end_whole("the program ended it"); }
+        if matches!(self.mode, Mode::Grant { id: asked, .. } if asked == id) { self.mode = Mode::Normal; self.whole_news.push(WholeNews::Refused { id }); }
+    }
+
+    /// Window `id` gone with its program: a whole screen it had, or the question for one, ends with it.
+    pub fn remove(&mut self, id: u32) -> Option<Win> {
+        if self.desk.whole.is_some_and(|(w, _)| w == id) { self.end_whole("the window closed"); }
+        if matches!(self.mode, Mode::Grant { id: asked, .. } if asked == id) { self.mode = Mode::Normal; self.whole_news.push(WholeNews::Refused { id }); }
+        self.desk.remove(id)
+    }
+
+    // Whether a whole screen's window covers the first screen, its bars and its keys.
+    fn whole_first(&self) -> bool { self.desk.whole.is_some_and(|(_, r)| r.contains(self.first().x, self.first().y)) }
+
+    /// A cell's size in pixels at wm's scale.
+    pub fn cell(&self) -> (usize, usize) { crate::scale::cell(self.scale) }
+
+    /// The launcher's area within the first screen: between its bars (100005-APP-0197), or between the top bar and the
+    /// on-screen keyboard while it shows (100005-APP-0212).
+    pub fn launcher_area(&self) -> Rect {
+        let (view, first) = (self.dialog_view(), self.first());
+        Rect::new(0, 1, view.w, view.h.saturating_sub(if view.h < first.h { 1 } else { 2 }))
+    }
+
+    // The open launcher's parts, with the keyboard's button while the keyboard can show and is hidden.
+    fn launcher_layout(&self, open: &Launcher) -> launcher::Layout { open.layout_keys(self.launcher_area(), self.cell(), self.touch && !self.keyboard.open) }
+
+    // The entry the launcher's keys chose kept in sight after its list was laid out anew (100005-APP-0212).
+    fn keep_chosen(&mut self) {
+        let Mode::Launcher(open) = &self.mode else { return };
+        let layout = self.launcher_layout(open);
+        if let Mode::Launcher(open) = &mut self.mode { open.keep(&self.programs, &layout); }
+    }
+
+    /// The launcher's icon on the desk, in touch mode while the first screen shows its bars and the on-screen keyboard
+    /// is hidden (open, it leaves the line being edited clear).
+    pub fn icon(&self) -> Option<Rect> { (self.touch && !self.full_first() && !self.keyboard.open).then(|| launcher::icon(self.desk.area(), self.cell())) }
+
+    /// The on-screen keyboard's keys on the first screen, while it shows (100005-APP-0197).
+    pub fn keyboard_panel(&self) -> Option<Rect> { (self.touch && self.keyboard.open && !self.whole_first()).then(|| keyboard::panel(self.first(), self.cell())) }
+
+    /// The keyboard's icon right of the launcher's, while the keyboard is hidden.
+    pub fn keyboard_icon(&self) -> Option<Rect> { self.icon().map(|launcher| keyboard::icon(self.desk.area(), launcher)) }
+
+    /// The on-screen keyboard shown, by its icon or by a field that asks for text (`asked`): no window loses the focus
+    /// or its text, the windows of the first screen keep above it.
+    pub fn show_keyboard(&mut self, asked: bool) {
+        if !self.touch || self.keyboard.open { return; }
+        (self.keyboard.open, self.keyboard_asked) = (true, asked);
+        self.keyboard.cancel();
+        self.sync_keyboard();
+    }
+
+    /// Window `id` in front says a field of its own with a caret has the focus, or None that none has (window.wit 2.1,
+    /// 100005-KRN-0412): the keys open when the mark comes and hide when it goes, unless the user hid them for that field,
+    /// which keeps them hidden until the mark comes again. A window behind, or one under a dialog of wm, cannot open them.
+    /// Whether the window that wants text changed.
+    pub fn text_wanted(&mut self, id: Option<u32>) -> bool {
+        let id = id.filter(|&id| self.desk.focus() == Some(id) && matches!(self.mode, Mode::Normal));
+        if id == self.text_field { return false; }
+        self.text_field = id;
+        if id.is_some() { self.show_keyboard(true) } else { self.sync_keyboard() }
+        true
+    }
+
+    /// The on-screen keyboard hidden: by its ▼, or because its field went.
+    pub fn hide_keyboard(&mut self) {
+        (self.keyboard.open, self.keyboard_asked) = (false, false);
+        self.keyboard.cancel();
+        self.sync_keyboard();
+    }
+
+    /// The desk's rows kept for the on-screen keyboard brought to what it shows now; it hides with touch mode and with
+    /// the field that asked for it (a dismissal by its ▼ is the user's and stays while that field is edited).
+    pub fn sync_keyboard(&mut self) {
+        if self.keyboard.open && (!self.touch || (self.keyboard_asked && !matches!(self.mode, Mode::Run(_)) && self.text_field.is_none())) {
+            (self.keyboard.open, self.keyboard_asked) = (false, false);
+            self.keyboard.cancel();
+        }
+        let rows = self.keyboard_panel().map_or(0, |p| self.first().bottom().saturating_sub(p.y));
+        if rows == self.desk.kept { return; }
+        self.desk.keep(rows);
+        self.keep_chosen();
+    }
+
+    // Where the open dialog is drawn: Run, the menu, the launcher and its offer above the on-screen keyboard, so that
+    // Run's line and the item chosen stay in sight (100005-APP-0212).
+    fn dialog_view(&self) -> Rect {
+        let view = self.view();
+        let above = matches!(self.mode, Mode::Run(_) | Mode::Menu(_) | Mode::Launcher(_) | Mode::Unpin { .. } | Mode::Grant { .. });
+        match self.keyboard_panel() {
+            Some(p) if above && p.y > view.y && view.contains(p.x, p.y) => Rect::new(view.x, view.y, view.w, (p.y - view.y).min(view.h)),
+            _ => view,
+        }
+    }
+
+    // Whether the open menu covers cell (x, y).
+    fn menu_covers(&self, x: usize, y: usize) -> bool {
+        let Mode::Menu(open) = &self.mode else { return false };
+        let view = self.dialog_view();
+        let (lx, ly) = local(view, x, y);
+        view.contains(x, y) && open.rects(&self.programs, view.w, view.h).iter().any(|r| r.contains(lx, ly))
+    }
+
+    // A pointer event while the keyboard shows, over its keys or with a finger down on them: the keys take it, no
+    // window, dialog or bar sees it.
+    fn keyboard_pointer(&mut self, panel: Rect, x: usize, y: usize, buttons: u8, pressed: bool, released: bool) -> Action {
+        let now = self.now;
+        if pressed { self.keyboard.press(panel, x, y, now); return Action::Redraw; }
+        if released {
+            return match self.keyboard.release(panel, x, y, now) {
+                keyboard::Outcome::Stay => Action::Redraw,
+                keyboard::Outcome::Hide => { self.hide_keyboard(); Action::Redraw }
+                keyboard::Outcome::Type(word) => Action::Typed(word),
+            };
+        }
+        if buttons & 1 != 0 { self.keyboard.drag(panel, x, y); }
+        Action::Redraw
+    }
+
+    /// The shortcuts' tiles on the desk (100005-APP-0203), the first `n` of them where only `n` fit.
+    pub fn tiles(&self) -> Vec<Rect> {
+        let labels: Vec<&str> = self.background.shortcuts.iter().map(|s| s.label.as_str()).collect();
+        shortcuts::tiles(self.desk.area(), self.cell(), &labels)
+    }
+
+    /// The shortcut at cell (x, y) of the desk, where nothing covers it.
+    fn tile_at(&self, x: usize, y: usize) -> Option<usize> {
+        if self.desk.hit(x, y) != Hit::Desktop { return None; }
+        self.tiles().iter().position(|r| r.contains(x, y))
+    }
+
+    /// The touch launcher opened at the top of the catalogue, over the first screen: above the on-screen keyboard where
+    /// it shows (100005-APP-0212), which stays unless Run's line asked for it.
+    pub fn open_launcher(&mut self) { self.mode = Mode::Launcher(Launcher::new()); self.sync_keyboard(); }
+
+    /// Time passing (`now` ms set by the caller): a press held still on a program in the launcher or on a shortcut
+    /// becomes a hold. Whether that changed what is drawn.
+    pub fn tick(&mut self) -> bool {
+        let now = self.now;
+        if let Mode::Launcher(open) = &mut self.mode { return open.tick(&self.programs, now); }
+        match &mut self.tap {
+            Some(t) if !t.moved && !t.held && now.saturating_sub(t.at) >= launcher::HOLD_MS => { t.held = true; true }
+            _ => false,
+        }
+    }
+
+    // What the launcher's outcome does: a program pinned closes it, so that the desk shows the new shortcut.
+    fn launched(&mut self, outcome: launcher::Outcome) -> Action {
+        match outcome {
+            launcher::Outcome::Stay => Action::Redraw,
+            launcher::Outcome::Close => { self.mode = Mode::Normal; Action::Redraw }
+            launcher::Outcome::Run(command) => { self.mode = Mode::Normal; Action::Run(command) }
+            launcher::Outcome::Say(text) => { self.notice = Some(text); Action::Redraw }
+            launcher::Outcome::Keys => { self.show_keyboard(false); Action::Redraw }
+            launcher::Outcome::Pin(item) => {
+                let mut config = self.background.clone();
+                match shortcuts::pin(&mut config.shortcuts, &item) {
+                    Ok(()) => { self.mode = Mode::Normal; self.background = config.clone(); Action::Pinned(config, format!("{} is on the desk: a tap starts it, holding it offers to remove it", item.label)) }
+                    Err(why) => { self.notice = Some(why); Action::Redraw }
+                }
+            }
+        }
+    }
+
+    // Shortcut `index` started: the program as the catalogue has it now, or why it is not there.
+    fn start_shortcut(&mut self, index: usize) -> Action {
+        let Some(s) = self.background.shortcuts.get(index) else { return Action::Redraw };
+        match shortcuts::find(&self.programs, s).and_then(|item| item.command.clone()) {
+            Some(command) => Action::Run(command),
+            None => { self.notice = Some(format!("{} is not among the programs now: hold its shortcut to remove it", s.label)); Action::Redraw }
+        }
+    }
+
+    // The offer's answer: Remove takes shortcut `index` off the desk; anything else keeps it.
+    fn unpin(&mut self, index: usize, remove: bool) -> Action {
+        self.mode = Mode::Normal;
+        if !remove || index >= self.background.shortcuts.len() { return Action::Redraw; }
+        let mut config = self.background.clone();
+        let gone = config.shortcuts.remove(index);
+        self.background = config.clone();
+        Action::Pinned(config, format!("{} is off the desk", gone.label))
     }
 
     /// The desk's screens by name and place, the first first (177-APP-0094): an open screen page shows them.
@@ -727,28 +1157,32 @@ impl Wm {
 
     /// Where the open dialog or menu is: the desktop menu on the screen it was opened on, the rest on the first.
     pub fn view(&self) -> Rect {
-        match self.mode { Mode::Menu(_) => self.desk.screens.screens.get(self.menu_screen).copied().unwrap_or_else(|| self.first()), _ => self.first() }
+        match self.mode {
+            Mode::Menu(_) => self.desk.screens.screens.get(self.menu_screen).copied().unwrap_or_else(|| self.first()),
+            Mode::Grant { screen, .. } => self.desk.screens.screens.get(screen).copied().unwrap_or_else(|| self.first()),
+            _ => self.first(),
+        }
     }
 
     // A full-screen window on the first screen, which then has no bars.
-    fn full_first(&self) -> bool { self.desk.full_screen().and_then(|id| self.desk.get(id)).is_some_and(|w| self.desk.screen_of(w.rect) == 0) }
+    fn full_first(&self) -> bool { self.whole_first() || self.desk.full_screen().and_then(|id| self.desk.get(id)).is_some_and(|w| self.desk.screen_of(w.rect) == 0) }
 
     /// A key press (`wm` keys are Alt combinations; others go to the focused window).
     pub fn key(&mut self, key: Key) -> Action {
+        let action = self.key_event(key);
+        self.sync_keyboard();
+        action
+    }
+
+    fn key_event(&mut self, key: Key) -> Action {
+        let launcher_layout = if let Mode::Launcher(open) = &self.mode { Some(self.launcher_layout(open)) } else { None };
         match &mut self.mode {
             Mode::Help => { if matches!(key.code(), Code::Esc | Code::Enter | Code::F(1) | Code::F(10)) || key.alt() { self.mode = Mode::Normal; } return Action::Redraw; }
             Mode::Run(line) => {
                 // ↑ and ↓: the lines entered before, the one being typed kept (000-APP-0154).
                 if self.runs.key(key, line) { return Action::Redraw; }
                 return match line.key(key) {
-                    Edit::Submit => {
-                        let command = String::from(line.as_str().trim());
-                        self.mode = Mode::Normal;
-                        if command.is_empty() { return Action::Redraw; }
-                        if self.runs.get(0) != Some(command.as_str()) { self.runs.push(&command); self.runs_changed = true; }
-                        self.runs.reset();
-                        Action::Run(command)
-                    }
+                    Edit::Submit => self.run_line(),
                     Edit::Cancel => { self.mode = Mode::Normal; Action::Redraw }
                     _ => Action::Redraw,
                 };
@@ -796,6 +1230,15 @@ impl Wm {
                     _ => { self.mode = Mode::Normal; if !key.alt() { return Action::Redraw; } }
                 }
             }
+            Mode::Launcher(open) => {
+                let Some(layout) = launcher_layout else { return Action::Redraw };
+                let outcome = open.key(&self.programs, &layout, key);
+                return self.launched(outcome);
+            }
+            Mode::Unpin { index, selected } => {
+                let index = *index;
+                return match crate::tui::widgets::buttons_key(key, selected, 2) { Some(choice) => self.unpin(index, choice == Some(0)), None => Action::Redraw };
+            }
             Mode::Settings(settings) => {
                 return match settings.key(key, &self.background) {
                     Outcome::Stay => Action::Redraw,
@@ -812,8 +1255,19 @@ impl Wm {
                     Outcome::Run(command) => { self.mode = Mode::Normal; Action::Run(command) }
                 };
             }
+            Mode::Grant { selected, .. } => {
+                return match buttons_key(key, selected, 2) {
+                    Some(Some(0)) => self.grant(true),
+                    Some(_) => self.grant(false),
+                    None => Action::Redraw,
+                };
+            }
             Mode::Normal => {}
         }
+        // Any key of wm gives a whole screen back first (100005-APP-0213); Alt+F does nothing else. A device's menu key
+        // (a phone's Power held) is the way out a program never receives while it has the screen.
+        if key.alt() && self.end_whole("a key of wm") && key.letter() == Some('f') { return Action::Redraw; }
+        if key.code() == Code::Menu && self.end_whole("the menu key") { return Action::Redraw; }
         let focus = self.desk.focus();
         if !key.alt() {
             if focus.is_some() { return Action::Forward; }
@@ -897,6 +1351,7 @@ impl Wm {
     /// goes.
     pub fn pointer_scroll(&mut self, x: usize, y: usize, buttons: u8, wheel: i32, across: i32) -> Action {
         let action = self.pointer_event(x, y, buttons, wheel, across);
+        self.sync_keyboard();
         // The window the drag holds is marked while it lasts (211-APP-0037).
         self.desk.held = match self.drag { Some(Drag::Move { id, .. }) | Some(Drag::Resize { id }) => Some(id), None => None };
         action
@@ -913,8 +1368,16 @@ impl Wm {
             if buttons == 0 { self.grab = None; }
             return self.to_window(id, x, y, buttons, wheel, across).unwrap_or(Action::Redraw);
         }
-        // The bars are the first screen's, a dialog the screen it is on (177-APP-0094): the cell within each.
-        let (first, view) = (self.first(), self.view());
+        // The on-screen keyboard (100005-APP-0197) over everything: its keys take a press and the finger until it lifts;
+        // its icon opens it, over the desk or beside Run.
+        if let Some(panel) = self.keyboard_panel() {
+            if self.keyboard.pressing() || (panel.contains(x, y) && self.drag.is_none() && self.tap.is_none()) { return self.keyboard_pointer(panel, x, y, buttons, pressed, released); }
+        }
+        // In the menu too, where the menu leaves it uncovered (100005-APP-0212).
+        if pressed && matches!(self.mode, Mode::Normal | Mode::Run(_) | Mode::Menu(_)) && self.keyboard_icon().is_some_and(|r| r.contains(x, y)) && !self.menu_covers(x, y) { self.show_keyboard(false); return Action::Redraw; }
+        // The bars are the first screen's, a dialog the screen it is on (177-APP-0094): the cell within each, the
+        // dialog's above the on-screen keyboard.
+        let (first, view) = (self.first(), self.dialog_view());
         let ((bx, by), (lx, ly)) = (local(first, x, y), local(view, x, y));
         if pressed && by == 0 && !self.full_first() {
             // The battery's item: a click shows the minutes, or the charge again (211-APP-0070).
@@ -925,7 +1388,7 @@ impl Wm {
             if let Some(&(at, _, item)) = self.top_bar().0.iter().find(|&&(at, width, _)| bx >= at && bx < at + width) { return self.bar(item, at); }
         }
         // The status line's notice offers a command: a click on it runs that.
-        if pressed && by + 1 == first.h && matches!(self.mode, Mode::Normal) {
+        if pressed && by + 1 == first.h && matches!(self.mode, Mode::Normal) && !self.full_first() {
             if let Some((_, command)) = self.offer.take_if(|(text, _)| self.notice.as_deref() == Some(text.as_str())) { self.notice = None; return Action::Run(command); }
         }
         // `more ▼`'s menu: a click on an item does it, elsewhere closes the menu; the mouse over one chooses it.
@@ -942,10 +1405,12 @@ impl Wm {
         }
         // The keys' help closes on a click too.
         if pressed && matches!(self.mode, Mode::Help) { self.mode = Mode::Normal; return Action::Redraw; }
-        // Settings take the clicks while they are open (000-APP-0048).
+        // Settings take the clicks while they are open (000-APP-0048): from the press to the release, a click or a swipe
+        // along a row (100005-APP-0208).
         if let Mode::Settings(settings) = &mut self.mode {
-            if !pressed { return Action::Redraw; }
-            return match settings.click(lx, ly, &self.background) {
+            if pressed { settings.press(lx, ly); }
+            if !released { return Action::Redraw; }
+            return match settings.release(lx, ly, &self.background) {
                 Outcome::Stay => Action::Redraw,
                 Outcome::Close => { self.mode = Mode::Normal; Action::Redraw }
                 Outcome::Changed(config) => { self.background = config.clone(); Action::Settings(config) }
@@ -975,7 +1440,55 @@ impl Wm {
                 menu::Outcome::Say(text) => { self.mode = Mode::Normal; self.notice = Some(text); Action::Redraw }
             };
         }
+        // The touch launcher (100005-APP-0197): a press, the finger's moves, its lift and the wheel.
+        let (area, cell, now, keys) = (self.launcher_area(), self.cell(), self.now, self.touch && !self.keyboard.open);
+        if let Mode::Launcher(open) = &mut self.mode {
+            let layout = open.layout_keys(area, cell, keys);
+            let outcome = if pressed { open.press(&self.programs, &layout, lx, ly, now); launcher::Outcome::Stay }
+                else if released { open.release(&self.programs, &layout, lx, ly, now) }
+                else if buttons & 1 != 0 { open.drag(&self.programs, &layout, lx, ly); launcher::Outcome::Stay }
+                else if wheel != 0 { open.wheel(&self.programs, &layout, wheel); launcher::Outcome::Stay }
+                else { launcher::Outcome::Stay };
+            return self.launched(outcome);
+        }
+        // The offer to remove a shortcut (100005-APP-0203): Remove takes it off, a press anywhere else keeps it.
+        if let Mode::Unpin { index, .. } = self.mode {
+            if !pressed { return Action::Redraw; }
+            let (_, remove, _) = shortcuts::offer_rects(area, cell);
+            return self.unpin(index, remove.contains(lx, ly));
+        }
+        // The question for a whole screen (100005-APP-0213): Allow grants it; Refuse or a press elsewhere does not.
+        if let Mode::Grant { .. } = self.mode {
+            if !pressed { return Action::Redraw; }
+            let (_, allow, _) = grant_rects(view.w, view.h);
+            return self.grant(allow.contains(lx, ly));
+        }
+        // The Run dialog (100005-APP-0209): its Run button starts the line, Cancel, its × or a press outside it close
+        // it, as Esc does, so that a finger alone can leave it.
+        if let Mode::Run(_) = self.mode {
+            if !pressed { return Action::Redraw; }
+            let (frame, run, cancel, close) = run_rects(view.w, self.dialog_view().h);
+            if run.contains(lx, ly) { return self.run_line(); }
+            if cancel.contains(lx, ly) || close.contains(lx, ly) || !frame.contains(lx, ly) { self.mode = Mode::Normal; }
+            return Action::Redraw;
+        }
         if (pressed || other_pressed || wheel != 0 || across != 0) && !matches!(self.mode, Mode::Normal) { return Action::Redraw; }
+        // The launcher's icon (100005-APP-0197) and the desk's shortcuts (100005-APP-0203): a tap opens the launcher or
+        // starts the program, a hold offers to remove the shortcut, a move away lets it go.
+        if pressed && matches!(self.mode, Mode::Normal) {
+            if self.icon().is_some_and(|r| r.contains(x, y)) { self.open_launcher(); return Action::Redraw; }
+            if let Some(index) = self.tile_at(x, y) { self.tap = Some(Tap { index, x, y, at: now, moved: false, held: false }); return Action::Redraw; }
+        }
+        if let Some(mut t) = self.tap {
+            if x.abs_diff(t.x) * cell.0 > launcher::SLOP_PX || y.abs_diff(t.y) * cell.1 > launcher::SLOP_PX { (t.moved, t.held) = (true, false); }
+            if !t.moved && now.saturating_sub(t.at) >= launcher::HOLD_MS { t.held = true; }
+            self.tap = Some(t);
+            if buttons & 1 != 0 { return Action::Redraw; }
+            self.tap = None;
+            if t.held { self.mode = Mode::Unpin { index: t.index, selected: 1 }; return Action::Redraw; }
+            if !t.moved && self.tile_at(x, y) == Some(t.index) { return self.start_shortcut(t.index); }
+            return Action::Redraw;
+        }
         if pressed || (other_pressed && self.drag.is_none()) {
             return match self.desk.hit(x, y) {
                 Hit::Close(id) if pressed => Action::Close(id),
@@ -1035,6 +1548,7 @@ impl Wm {
     /// the programs item or help clicked again closes them.
     pub fn bar(&mut self, item: Bar, at: usize) -> Action {
         let before = core::mem::replace(&mut self.mode, Mode::Normal);
+        if let Mode::Grant { id, .. } = before { self.whole_news.push(WholeNews::Refused { id }); }
         match item {
             Bar::Programs => { if !matches!(before, Mode::Menu(_)) { self.menu_screen = 0; self.mode = Mode::Menu(Menu::new(at, 1)); } Action::Redraw }
             Bar::Next => { self.next(false); Action::Redraw }
@@ -1148,18 +1662,30 @@ impl Wm {
     }
 
     // Alt+R, Enter on the desk or the bar's item: the Run window, empty, its history from the newest again.
-    fn open_run(&mut self) -> Action { self.runs.reset(); self.mode = Mode::Run(InputLine::new()); Action::Redraw }
+    fn open_run(&mut self) -> Action { self.runs.reset(); self.mode = Mode::Run(InputLine::new()); self.show_keyboard(true); Action::Redraw }
 
-    fn mode_name(&self) -> &'static str { match self.mode { Mode::Normal => "NORMAL", Mode::Move { .. } => "MOVE", Mode::Run(_) => "RUN", Mode::Help => "HELP", Mode::Menu(_) => "MENU", Mode::List { .. } => "LIST", Mode::Settings(_) => "SETTINGS", Mode::More { .. } => "MORE" } }
+    // The Run dialog's line started in a window, kept first among the earlier ones (000-APP-0154); nothing typed: closed.
+    fn run_line(&mut self) -> Action {
+        let Mode::Run(line) = &self.mode else { return Action::Redraw };
+        let command = String::from(line.as_str().trim());
+        self.mode = Mode::Normal;
+        if command.is_empty() { return Action::Redraw; }
+        if self.runs.get(0) != Some(command.as_str()) { self.runs.push(&command); self.runs_changed = true; }
+        self.runs.reset();
+        Action::Run(command)
+    }
+
+    fn mode_name(&self) -> &'static str { match self.mode { Mode::Normal => "NORMAL", Mode::Move { .. } => "MOVE", Mode::Run(_) => "RUN", Mode::Help => "HELP", Mode::Menu(_) => "MENU", Mode::List { .. } => "LIST", Mode::Settings(_) => "SETTINGS", Mode::More { .. } => "MORE", Mode::Launcher(_) => "LAUNCHER", Mode::Unpin { .. } => "UNPIN", Mode::Grant { .. } => "GRANT" } }
 
     /// Settings (000-APP-0048), at the page of the background.
     pub fn open_settings(&mut self) {
         let first = self.first();
         let mut settings = Settings::new(&self.background, (first.w, first.h));
         (settings.shell, settings.lister) = (self.shell, self.lister);
-        (settings.pixels, settings.scale, settings.fish) = (self.pixels, self.scale, self.fish.clone());
+        (settings.pixels, settings.scale, settings.fish, settings.tilt) = (self.pixels, self.scale, self.fish.clone(), self.tilt);
         settings.set_desk(self.screens.clone());
         settings.modes = self.modes.clone();
+        settings.native = self.native;
         self.mode = Mode::Settings(settings);
     }
 
@@ -1172,10 +1698,15 @@ impl Wm {
         let mut owner = self.desk.draw(grid, theme, cell);
         self.desk.held = held;
         let cols = grid.cols;
-        let view = self.view();
-        // The dialog's cursor, within its screen, on the desk.
+        let view = self.dialog_view();
+        // The dialog's cursor, within its screen, on the desk; the on-screen keyboard over all (100005-APP-0197).
         let dialogs = |wm: &mut Self, grid: &mut Grid, shown: &mut Option<(usize, usize)>| {
             if let Some(at) = within(grid, view, |g| wm.dialogs(g, theme)) { *shown = at.map(|(x, y)| (view.x + x, view.y + y)); }
+            if let Some(panel) = wm.keyboard_panel() {
+                wm.keyboard.draw(grid, panel);
+                // With no status line under it, its row is the keyboard's too.
+                if wm.full_first() { grid.fill(Rect::new(panel.x, panel.bottom(), panel.w, 1), ' ', Style::new(0xE8EEF4, 0x101820)); }
+            }
         };
         if let Some(id) = self.desk.full_screen() {
             let inner = self.desk.content(id);
@@ -1190,11 +1721,12 @@ impl Wm {
                 return (owner, shown);
             }
             self.bars(grid);
+            self.draw_touch(grid);
             dialogs(self, grid, &mut shown);
             for (index, tag) in owner.iter_mut().enumerate() { if *tag != 0 && grid.get(index % cols, index / cols) != PIXELS { *tag = 0; } }
             return (owner, shown);
         }
-        self.bars(grid);
+        if !self.whole_first() { self.bars(grid); self.draw_touch(grid); }
         let mut shown = match self.desk.focused() { Some(w) if w.content == Content::Text => cursor.map(|(x, y)| (w.rect.x + 1 + x, w.rect.y + 1 + y)).filter(|&(x, y)| x + 1 < w.rect.right() && y + 1 < w.rect.bottom()), _ => None };
         dialogs(self, grid, &mut shown);
         // A dialog over a pixel window: its cells are no longer the window's.
@@ -1202,6 +1734,22 @@ impl Wm {
             if *tag != 0 && grid.get(index % cols, index / cols) != PIXELS { *tag = 0; }
         }
         (owner, shown)
+    }
+
+    // The shortcuts where the desk shows (100005-APP-0203), and the launcher's icon over the windows (100005-APP-0197).
+    fn draw_touch(&self, grid: &mut Grid) {
+        let lit = self.tap.filter(|t| !t.moved).map(|t| (t.index, t.held));
+        for (index, r) in self.tiles().into_iter().enumerate() {
+            let mut cells = alloc::vec![Cell::BLANK; r.w * r.h];
+            let mut tile = Grid::new(&mut cells, r.w, r.h);
+            shortcuts::draw(&mut tile, &self.programs, &self.background.shortcuts[index..=index], &[Rect::new(0, 0, r.w, r.h)], lit.filter(|l| l.0 == index).map(|l| (0, l.1)));
+            for (i, c) in cells.iter().enumerate() {
+                let (x, y) = (r.x + i % r.w, r.y + i / r.w);
+                if self.desk.hit(x, y) == Hit::Desktop { grid.put(x, y, c.ch, c.style); }
+            }
+        }
+        if let Some(r) = self.icon() { launcher::draw_icon(grid, r); }
+        if let Some(r) = self.keyboard_icon() { keyboard::draw_icon(grid, r); }
     }
 
     // The top bar and the status line, on the first screen (177-APP-0094).
@@ -1252,6 +1800,10 @@ impl Wm {
             (Mode::List { .. }, _) => String::from("WINDOWS: arrows and Enter or a click bring one to the front; Alt+W closes it; Esc: back"),
             (Mode::Settings(_), _) => String::from("SETTINGS: changes show at once and are kept in data/wm.conf; Esc or Alt+S: close"),
             (Mode::More { .. }, _) => String::from("MORE: what the top bar has no room for; a click or Enter does it, as its key does; Esc: close"),
+            (Mode::Launcher(_), Some(notice)) => notice.clone(),
+            (Mode::Launcher(_), _) => String::from("PROGRAMS: a tap opens a group or starts a program; hold one to pin it to the desk; drag to scroll; ×: close"),
+            (Mode::Unpin { .. }, _) => String::from("SHORTCUT: Remove takes it off the desk; Keep, Esc or a tap elsewhere leaves it"),
+            (Mode::Run(_), _) => String::from("RUN: Enter or Run starts the program in a window; Esc, Cancel, × or a tap elsewhere: close"),
             (_, Some(notice)) => notice.clone(),
             _ if self.desk.windows.is_empty() => String::from("No windows. Enter or Alt+R: run a program in a window; F1 or Alt+H: keys; Alt+Q: leave"),
             _ => format!("{} windows; keys go to \"{}\"", self.desk.windows.len(), self.desk.focused().map_or("", |w| w.title.as_str())),
@@ -1273,10 +1825,45 @@ impl Wm {
             grid.text(inner.x + 1, inner.bottom() - 1, "Enter: to the front · Alt+W: close · Esc: back", theme.dialog);
             return Some(None);
         }
+        let (launcher_layout, launcher_area) = (if let Mode::Launcher(open) = &self.mode { Some(self.launcher_layout(open)) } else { None }, self.launcher_area());
         match &mut self.mode {
             Mode::Help => { message(grid, "wm — keys", &HELP[..HELP.len() - 1], &["OK"], 0, theme); Some(None) }
-            Mode::Run(line) => Some(Some(crate::tui::widgets::input_dialog(grid, "Run in a window", if self.runs.is_empty() { "Program and arguments:" } else { "Program and arguments (↑ ↓: earlier ones):" }, line, 60, theme))),
+            Mode::Run(line) => {
+                // The prompt, the line typed, and its buttons and × for the mouse and a finger (100005-APP-0209).
+                let (frame, run, cancel, close) = run_rects(grid.cols, grid.rows);
+                let inner = crate::tui::widgets::dialog(grid, "Run in a window", frame.w, frame.h, theme);
+                grid.text(inner.x + 1, inner.y, if self.runs.is_empty() { "Program and arguments:" } else { "Program and arguments (↑ ↓: earlier ones):" }, theme.dialog);
+                let column = line.draw(grid, inner.x + 1, inner.y + 1, inner.w.saturating_sub(2), theme.input);
+                grid.text(run.x, run.y, "[ Run ]", theme.selected);
+                grid.text(cancel.x, cancel.y, "[ Cancel ]", theme.dialog);
+                grid.text(close.x, close.y, " × ", theme.dialog_frame);
+                Some(Some((column, inner.y + 1)))
+            }
             Mode::Menu(open) => { open.draw(&self.programs, grid, theme); Some(None) }
+            Mode::Launcher(open) => {
+                if let Some(layout) = launcher_layout { open.draw(&self.programs, &layout, grid); }
+                Some(None)
+            }
+            Mode::Unpin { index, selected } => {
+                let label = self.background.shortcuts.get(*index).map_or("", |s| s.label.as_str());
+                shortcuts::draw_offer(grid, launcher_area, crate::scale::cell(self.scale), label, *selected);
+                Some(None)
+            }
+            Mode::Grant { id, screen, selected } => {
+                let (frame, allow, refuse) = grant_rects(grid.cols, grid.rows);
+                let inner = crate::tui::widgets::dialog(grid, "Whole screen", frame.w, frame.h, theme);
+                let title: String = self.desk.get(*id).map_or(String::from("?"), |w| w.title.chars().take(16).collect());
+                let (name, size) = match self.screens.get(*screen) {
+                    Some(s) => (s.name.clone(), (s.width, s.height)),
+                    None => (format!("{}", *screen + 1), self.pixels),
+                };
+                let lines = [format!("\"{}\" asks for all", title), format!("of screen {}, {} × {} px:", name, size.0, size.1),
+                             String::from("no frame, bars or keys there."), String::from("Any Alt key or its end"), String::from("gives the desk back.")];
+                for (row, line) in lines.iter().enumerate() { grid.text_centered(inner, inner.y + row, line, theme.dialog); }
+                grid.text(allow.x, allow.y, "[ Allow ]", if *selected == 0 { theme.selected } else { theme.dialog });
+                grid.text(refuse.x, refuse.y, "[ Refuse ]", if *selected == 1 { theme.selected } else { theme.dialog });
+                Some(None)
+            }
             Mode::Settings(settings) => Some(settings.draw(grid, theme, &self.background)),
             Mode::More { .. } => {
                 let (Some(area), Mode::More { items, row, .. }) = (self.more_area(), &self.mode) else { return None };
@@ -1295,7 +1882,7 @@ impl Wm {
     /// Whether the pointer's move from cell `was` to where it is now changed nothing drawn but the pointer
     /// (215-PRT-0018): in no menu, dialog, drag or placement, and over no item of the top bar, which lights under it.
     pub fn moved_alone(&self, was: Option<(usize, usize)>) -> bool {
-        matches!(self.mode, Mode::Normal) && self.drag.is_none() && self.desk.held.is_none()
+        matches!(self.mode, Mode::Normal) && self.drag.is_none() && self.desk.held.is_none() && self.tap.is_none()
             && was.is_some_and(|(x, y)| local(self.first(), x, y).1 != 0) && self.pointer.is_some_and(|(x, y)| local(self.first(), x, y).1 != 0)
     }
 
@@ -1306,12 +1893,20 @@ impl Wm {
             Mode::Menu(open) => format!(" MENU={}", open.path(&self.programs)),
             Mode::List { .. } => format!(" LIST={}", self.list_selected().map_or(String::from("-"), |(_, id)| format!("{}", id))),
             Mode::More { items, row, .. } => format!(" MORE={}", items.get(*row).map_or("-", |&i| bar_label(i))),
+            Mode::Launcher(open) => format!(" LAUNCHER={}", open.status(&self.programs)),
+            Mode::Unpin { index, .. } => format!(" UNPIN={}", self.background.shortcuts.get(*index).map_or("-", |s| s.label.as_str())),
+            Mode::Grant { id, screen, .. } => format!(" GRANT={}@{}", id, screen),
             Mode::Settings(s) if s.browser.is_some() => { let b = s.browser.as_ref().unwrap(); format!(" SETTINGS=Background:Image file BROWSE={}:{}", b.dir, b.entries.get(b.selected).map_or("-", |e| e.0.as_str())) }
             Mode::Settings(s) => format!(" SETTINGS={}{}", crate::settings::PAGES[s.page], if s.on_pages { String::new() } else if s.page == crate::settings::DATE { format!(":{}", crate::settings::CLOCK_ROWS[s.clock_row]) } else if s.page == crate::settings::SCREEN { format!(":{}", s.screen_row_name()) } else if s.page == crate::settings::NETWORK { format!(":{}", crate::settings::NETWORK_ROWS.get(s.net_row).map_or("Name", |r| r.0)) } else if s.page == crate::settings::KEYBOARD { format!(":{}", crate::settings::KEYBOARD_ROWS[s.key_row]) } else if s.page == crate::settings::SOUND { format!(":{}", crate::settings::SOUND_ROWS[s.sound_row]) } else { format!(":{}", crate::settings::row_name(&self.background, s.row)) }),
             _ => String::new(),
         };
         let battery = self.chip().map_or(String::new(), |c| format!(" BATTERY={}", c.trim()));
         let hub = if self.hub.is_empty() { String::new() } else { format!(" HUB={}", self.hub.len()) };
-        format!("MODE={} {}{}{}{}{}", self.mode_name(), self.desk.status(), pointer, menu, battery, hub)
+        // Touch mode and the shortcuts, when there are (100005-APP-0197, 100005-APP-0203).
+        let touch = if self.touch { " TOUCH=ON" } else { "" };
+        let pinned = if self.background.shortcuts.is_empty() { String::new() } else { format!(" SHORTCUTS={}", self.background.shortcuts.iter().map(|s| s.label.as_str()).collect::<Vec<_>>().join(",")) };
+        // The on-screen keyboard's keys shown, while it shows (100005-APP-0197); never what was typed.
+        let keys = if self.keyboard_panel().is_some() { format!(" KEYBOARD={}", self.keyboard.name()) } else { String::new() };
+        format!("MODE={} {}{}{}{}{}{}{}{}", self.mode_name(), self.desk.status(), pointer, menu, battery, hub, touch, pinned, keys)
     }
 }
