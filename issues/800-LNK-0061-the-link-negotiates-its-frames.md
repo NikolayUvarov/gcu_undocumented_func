@@ -58,13 +58,19 @@ AGENTS.md, section 3, step 3: before the first release, no code keeps an older v
    - `docs/link/` (EN, RU) on protocol 3;
    - knowledge/20 updated with the new figures.
 
+### QEMU gate (2026-12-17, LEG9, `ci_local` groups at 343fe60e2)
+
+- x86: `link`, `linkupdate` (2 checks), `cable without words`, `refused cable` PASS. The build itself succeeded; the gate's clean-tree check after it failed because a text-only commit (ab4a37c71) moved HEAD while the build ran.
+- aarch64: build clean; the same five checks PASS.
+- Host tests (`scripts/host_tests.sh` through `ci_local`): PASS.
+
 ## Acceptance criteria
 
-- [ ] Protocol 3 in `linkproto`, `link`, `mindlink` and `effector485`, documented in `docs/link/protocol.md` and its Russian version.
-- [ ] Host tests pass: `linkproto`, `tools/mindlink` (the new ones among them).
-- [ ] The QEMU link suites pass on x86 and aarch64.
-- [ ] Bench: new↔new and new↔old put and get with equal hashes, per rate, with KB/s and the requests sent again.
-- [ ] knowledge/20 and the `docs/link` pages give the new figures and options.
+- [x] Protocol 3 in `linkproto`, `link`, `mindlink` and `effector485`, documented in `docs/link/protocol.md` and its Russian version.
+- [x] Host tests pass: `linkproto`, `tools/mindlink` (the new ones among them).
+- [x] The QEMU link suites pass on x86 and aarch64.
+- [x] Bench: new↔new and new↔old put and get with equal hashes, per rate, with KB/s and the requests sent again.
+- [x] knowledge/20 and the `docs/link` pages give the new figures and options.
 
 ## Progress (2026-12-17)
 
