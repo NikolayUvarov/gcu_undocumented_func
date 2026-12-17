@@ -84,7 +84,7 @@ if ((RADIO)); then
         UBOOT_SHA256="e053f4a9e6df38257bc5928cc01f45a859920aaa552b648cd2702352abdab806"
     fi
     if ((ACCEL)); then
-        UBOOT_SHA256="db86e9b013720f29ade2db8649a5ba38b00c3a5fbaa230884721bb04f141b7a3"
+        UBOOT_SHA256="05b979dcb02d8306cdf127e97ae5dd8d7114c10cdd8e3f4711a5c2cb0b3be880"
     fi
 elif [[ -n $PIN ]]; then
     echo "Only the --sd-wcn profiles can use --radio-pin" >&2
