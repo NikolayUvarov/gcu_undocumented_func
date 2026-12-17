@@ -107,6 +107,11 @@ public and suitable only for the development bench.
 Run this from the checkout. Set VERSION, BUNDLE, POCO_AGENT, ACTIVE_SLOT
 (A or B) and API_KEY_FILE (your private 0600 file outside the worktree).
 The default action checks the bundle locally. Only --apply requests an upgrade.
+Before uploading it compares the ZIP size with Effector's available_bytes.
+An unavailable counter or insufficient space stops the update before upload.
+The server may still refuse a concurrent write with HTTP 507. Inspect storage
+before retrying. This tool never deletes artifacts. Resuming a submitted
+operation needs no free space check and never uploads the bundle again.
 
 ```sh
 tool=tools/jr510_uboot/effector_update.py
