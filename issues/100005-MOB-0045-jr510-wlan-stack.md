@@ -389,6 +389,24 @@ do not establish radiated power or Wi-Fi connectivity. Both times the
 USB agent restored the non-radio desktop, first A41 and then A43.
 See [MOB-0057](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/9b8e1700dd15755862b3e6cae6af97cc1eac0ac4/issues/100005-MOB-0057-poco-station.md#vdev-unit-on-the-paired-handset-2026-12-17-utc).
 
+### One independent reception, incomplete measurement (2026-12-17 UTC)
+
+On the separate hardware branch B44 stopped before confirmation and B46
+missed the modem handshake after deferring GLINK. Neither submitted a
+test frame. On the same paired POCO, B48 started GLINK early and checked
+confirmation after its passive survey (11 BSS). The stationary Orange Pi
+4 Pro about 3 m away received the first management frame on UZ channel 8
+at -60 dBm with the phone set to a 5 dBm ceiling. The driver rejected
+the completion path with a transport error and STOP was acknowledged.
+Only one submission at 5 dBm, none at 2 dBm. No automatic retry.
+
+There is no pair of medians, station acceptance or wireless Effector
+result. The extended event decoder is host-tested only. See the
+[paired trial and review branch](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/e752d6a317906acbef15a3cf6d47cb0fc103fce4/issues/100005-MOB-0057-poco-station.md#first-independent-reception-and-incomplete-comparison-2026-12-17-utc).
+The wired agent restored the ordinary desktop after each trial. A49
+was confirmed on disk at sequence 125 and the external camera showed
+the desktop. The paired loader and USB route remained in service.
+
 ## Acceptance criteria
 
 - [ ] On the handset, confirm the chosen country and station, both key
