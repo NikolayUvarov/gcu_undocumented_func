@@ -67,7 +67,7 @@ fn rate_report(packet: &[u8]) -> RateReport {
     let Ok(Some((wmi::TAG_ARRAY_UINT32, words))) = iter.next_tlv() else { return RateReport::Malformed; };
     if header.len() != 4 || words.len() != 8 || iter.next_tlv() != Ok(None) { return RateReport::Malformed; }
     let id = word(header, 0);
-    if id != 0 { return RateReport::WrongPdev(id); }
+    if id != FIRST_PDEV { return RateReport::WrongPdev(id); }
     RateReport::Raw { maximum: word(words, 0), minimum: word(words, 4) }
 }
 
@@ -397,9 +397,10 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
     }
 
     fn sample_rate(&mut self, packet: &mut [u8; BUF]) -> RateReport {
-        // PDEV zero, one chain, 20 MHz, NSS index zero, OFDM, hardware rate 3 (6 Mbps).
+        // First physical PDEV, one chain, 20 MHz, NSS index zero, OFDM, hardware rate 3 (6 Mbps).
         let mut cmd = [0; 28];
         let mut fields = [0; 20];
+        fields[..4].copy_from_slice(&FIRST_PDEV.to_le_bytes());
         fields[4] = 1;
         fields[16] = 3;
         WmiWriter::new(&mut cmd, GET_RATE).unwrap().tlv(482, &fields).unwrap();
@@ -465,7 +466,7 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
                 && self.check.stats == PowerStats::HalfDbm(2 * u32::from(cap)) {
                 self.stage = "OFDM6";
                 self.check.ofdm6 = self.sample_rate(&mut packet);
-                if self.check.ofdm6 == RateReport::WrongPdev(FIRST_PDEV) {
+                if matches!(self.check.ofdm6, RateReport::Raw { .. }) {
                     self.stage = "PDEV1 TPC";
                     self.check.first_table = self.sample_first_table(&mut packet, ch, cap);
                 }
@@ -563,9 +564,14 @@ mod tests {
     fn a_single_rate_report_has_two_words_and_no_trailer() {
         let mut packet = [0; 28];
         let mut w = WmiWriter::new(&mut packet, RATE_EVENT).unwrap();
-        w.tlv(476, &[0; 4]).unwrap().tlv(16, &[10, 0, 0, 0, 2, 0, 0, 0]).unwrap();
+        w.tlv(476, &FIRST_PDEV.to_le_bytes()).unwrap().tlv(16, &[10, 0, 0, 0, 2, 0, 0, 0]).unwrap();
         let n = w.finish();
         assert_eq!(rate_report(&packet[..n]), RateReport::Raw { maximum: 10, minimum: 2 });
+        for id in [0u32, 2, u32::MAX] {
+            let mut other = packet;
+            other[8..12].copy_from_slice(&id.to_le_bytes());
+            assert_eq!(rate_report(&other[..n]), RateReport::WrongPdev(id));
+        }
         for len in 0..=packet.len() {
             if len != n { assert_eq!(rate_report(&packet[..len]), RateReport::Malformed); }
         }
