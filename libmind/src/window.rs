@@ -80,7 +80,7 @@ const O_WHOLE_ASKS: usize = 108; // u32, bumped by the program on each change of
 const O_GRANT: usize = 112; // u32, the screen's index + 1 the manager granted (0: none), a copy of the manager's
 const O_GRANT_RASTER: usize = 116; // width u16, height u16 of the granted screen's raster
 const O_GRANT_GENERATION: usize = 120; // u32, the desk's generation the grant was given in
-const O_HANDED: usize = 124; // u32, bumped by the manager for each frame of the granted surface handed on to the compositor
+const O_HANDED: usize = 124; // u32, the manager's: the changes (O_CHANGES) of the granted surface's frame last handed on
 const O_STATE: usize = 128;
 const O_EVENT_HEAD: usize = 192; // events the manager queued
 const O_EVENT_TAIL: usize = 256; // events the program took
@@ -187,7 +187,8 @@ impl Surface {
         let (width, height) = self.pair(O_GRANT_RASTER);
         (1..=SCREENS).contains(&screen).then(|| Grant { screen: screen - 1, width, height, generation: self.u32(O_GRANT_GENERATION).load(Ordering::Acquire) })
     }
-    /// Frames of the granted surface the manager handed on to the compositor, counted since the window was made.
+    /// The count of changes (`changes`) of the granted surface's frame the manager last handed on to the compositor; 0
+    /// before any. A frame drawn and published by `changed` went on once this reaches the count that followed it.
     pub fn handed(&self) -> u32 { self.u32(O_HANDED).load(Ordering::Acquire) }
     /// The screens the manager names, at most `SCREENS`, and the desk's generation; (0, 0) before it wrote them.
     pub fn screens(&self, out: &mut [Screen; SCREENS]) -> (usize, u32) {
@@ -286,8 +287,8 @@ impl Surface {
         self.u32(O_GRANT_GENERATION).store(g.map_or(0, |g| g.generation), Ordering::Release);
         self.u32(O_GRANT).store(g.map_or(0, |g| g.screen as u32 + 1), Ordering::Release);
     }
-    /// One more frame of the granted surface handed on to the compositor.
-    pub fn hand_on(&self) { self.u32(O_HANDED).fetch_add(1, Ordering::AcqRel); }
+    /// The granted surface's frame of `changes` (the count read before its pixels were taken) handed on to the compositor.
+    pub fn hand_on(&self, changes: u32) { self.u32(O_HANDED).store(changes, Ordering::Release); }
     /// Writes the screens a program may name (at most `SCREENS`) and the desk's generation.
     pub fn set_screens(&self, screens: &[Screen], generation: u32) {
         let count = screens.len().min(SCREENS);

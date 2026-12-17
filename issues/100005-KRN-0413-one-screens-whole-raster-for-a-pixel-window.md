@@ -67,7 +67,8 @@ KRN's decisions of 2026-12-16:
   - It writes the grant's copy on the user's yes and clears it on a refusal and on each end.
   - It keeps the grant in its own state (`Wm::whole`) and never reads one from a header.
   - The window is asked for the raster's size. It is copied at 1:1 over the screen's whole raster, the cells' rounding included, and the pointer's pixel is the raster's.
-  - Each frame of it is counted in the header after the frame is presented (`hand_on`).
+  - After a new frame of it is presented, `wm` writes at 124 the count of changes (at 16) it read for that frame (`hand_on(changes)`). A pass that presents the screen again for another reason, the pointer or another screen, writes nothing new.
+  - **For KRN's review, a change from plan item 2:** 124 holds the count of changes of the frame last handed on, not a count bumped per frame. With a bare count, `panelgrid` in QEMU acknowledged one frame twice: a frame drawn for the desk before the grant was counted after it. A bare count also cannot tell the frame it counts: `wm` may count the old frame between the program's read of the count and its `changed`. With the frame's own count of changes, a program knows which of its frames went on. 2.1 is not on `main`, so the field changed in place, with no new version.
   - A device's menu key (`KEY_MENU`, a phone's Power held) ends the grant and is not passed on, like Alt.
 - **Host tests:**
   - `tests/window_host.rs` (10 tests, all pass). `a_pixel_surface_is_bounded_by_its_area` takes 720 × 1650, 1650 × 720, 1200 × 1920, 1080 × 1920 and 4096 × 1, and refuses 4097 × 1, 1921 × 1201 and 2560 × 1440. `the_headers_fields_are_inside_it_and_clear_of_each_other` checks every field of the header, these at 100 to 124 and 1024. `a_programs_text_mark_its_ask_and_the_managers_grant` covers both sides of each field and the bounds on what a program wrote.

@@ -261,8 +261,9 @@ fn a_programs_text_mark_its_ask_and_the_managers_grant() {
     let grant = Grant { screen: 0, width: 720, height: 1650, generation: 8 };
     s.set_grant(Some(grant));
     assert_eq!(s.grant(), Some(grant));
-    s.hand_on(); s.hand_on();
-    assert_eq!(s.handed(), 2);
+    s.changed(None); s.changed(None);
+    s.hand_on(s.changes());
+    assert_eq!(s.handed(), 2, "the frame of the second change");
     s.set_grant(None);
     assert_eq!(s.grant(), None);
     assert_eq!(&raw(&mut memory)[112..124], &[0u8; 12], "cleared whole");

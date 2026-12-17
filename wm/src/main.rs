@@ -73,7 +73,8 @@ const FRESH_MS: usize = 120_000;
 
 // A window wm shows: its lease of the surface, the program's wake endpoint, what was last drawn; the count of its
 // asks for a whole screen and the version of the screens its header has, as wm last saw them (window.wit 2.1).
-struct Live { id: u32, _lease: Mapping, surface: Surface, waker: Option<usize>, changes: u32, asked: Option<(usize, usize)>, modifiers: u8, asks: u32, screens: u32 }
+// `handed`: the count of changes whose frame was last handed on whole (window.wit 2.1): a frame is counted once.
+struct Live { id: u32, _lease: Mapping, surface: Surface, waker: Option<usize>, changes: u32, asked: Option<(usize, usize)>, modifiers: u8, asks: u32, screens: u32, handed: u32 }
 
 impl Live {
     fn wake(&self) { if let Some(waker) = self.waker { let _ = Endpoint(waker).send_timeout(&Message::new(0, 0), 2); } }
@@ -113,7 +114,7 @@ fn adopt(id: u32) -> Option<Live> {
     let _ = ipc::drop_cap(RECEIVE); // the mapping keeps the memory
     let lease = lease?;
     let surface = unsafe { Surface::new(lease.as_ptr::<u8>(), lease.len()) };
-    Some(Live { id, _lease: lease, surface, waker: waker(id), changes: 0, asked: None, modifiers: 0, asks: 0, screens: 0 })
+    Some(Live { id, _lease: lease, surface, waker: waker(id), changes: 0, asked: None, modifiers: 0, asks: 0, screens: 0, handed: 0 })
 }
 
 fn waker(id: u32) -> Option<usize> {
@@ -440,7 +441,7 @@ impl Manager {
         for (id, ask) in asks {
             match ask {
                 Some(screen) => match self.wm.ask_whole(id, screen) {
-                    Ok(()) => mind::println!("[WM] WHOLE {} ASKED, SCREEN {}", id, screen),
+                    Ok(()) => { mind::println!("[WM] WHOLE {} ASKED, SCREEN {}", id, screen); mind::println!("[WM] {}", self.wm.status()); }
                     Err(why) => mind::println!("[WM] WHOLE {} NOT ASKED: {}", id, why),
                 },
                 None => self.wm.drop_whole(id),
@@ -1910,7 +1911,8 @@ fn main(info: &'static BootInfo) {
                 if let Some(r) = whole.filter(|w| w.0 == id).and_then(|(_, s)| raster_at(lent.as_ref(), (own.width, own.height), s)) {
                     blit_whole(&screen, r, &live.surface);
                     damage.add(r);
-                    if manager.raster(id).is_some() { handed = Some(id); }
+                    // Counted only for a frame not handed on yet: a redraw of the same frame (the pointer moved) is not one.
+                    if manager.raster(id).is_some() && live.changes != live.handed { handed = Some((id, live.changes)); }
                     continue;
                 }
                 let inner = manager.wm.desk.content(id);
@@ -1959,8 +1961,10 @@ fn main(info: &'static BootInfo) {
         }
         // What the frame changed, shown on its screens; a desk refused for good gives way to wm's own screen.
         present(&mut lent, &mut damage, &mut rebuild, &mut refused);
-        // A whole screen's new frame handed on to the compositor, counted in its header (window.wit 2.1).
-        if let Some(live) = handed.take().and_then(|id| manager.live(id)) { live.surface.hand_on(); }
+        // A whole screen's new frame handed on to the compositor: its count of changes, in its header (window.wit 2.1).
+        if let Some((id, changes)) = handed.take() {
+            if let Some(live) = manager.lives.iter_mut().find(|l| l.id == id) { live.surface.hand_on(changes); live.handed = changes; }
+        }
         spans.add(Phase::Expansion, expanded);
         spans.add(Phase::Composition, drawn.elapsed().saturating_sub(expanded));
         if let Some(line) = moves.line() { mind::println!("{line}"); }
