@@ -21143,7 +21143,8 @@ def effector_beat_stops_check(vm, server, agent, session, until):
     total, first = server.beats_total, workers()[-1]
     delivery("beat-killed")
     worker_sends("beat-killed", total)
-    vm.command(f"kill {first}", raw=True)
+    # Not raw: the harness turns the PID the log shows back into the guest's (to_real).
+    require(vm.command(f"kill {first}"), f"KILLED PID={first}")
     until("EFFECTOR: ACK beat-killed completed WITH ITS RESULT ACCEPTED", 120)
     assert server.operation("beat-killed")["result"]["stdout"] == f"delivered data/inbox/beat-killed.bin {len(slow)} {digest}", server.operation("beat-killed")
     deadline = time.monotonic() + 60
