@@ -21859,7 +21859,8 @@ def effector_beat_stops_check(vm, server, agent, session, until):
     total, first = server.beats_total, workers()[-1]
     delivery("beat-killed")
     worker_sends("beat-killed", total)
-    vm.command(f"kill {first}", raw=True)
+    # Not raw: the harness turns the PID the log shows back into the guest's (to_real).
+    require(vm.command(f"kill {first}"), f"KILLED PID={first}")
     until("EFFECTOR: ACK beat-killed completed WITH ITS RESULT ACCEPTED", 120)
     assert server.operation("beat-killed")["result"]["stdout"] == f"delivered data/inbox/beat-killed.bin {len(slow)} {digest}", server.operation("beat-killed")
     deadline = time.monotonic() + 60
@@ -21884,7 +21885,10 @@ def effector_beat_stops_check(vm, server, agent, session, until):
     time.sleep(3)
     stopped_beats = last_is_shutting_down(total)
     start()
-    stopped_answer = answered("beat-stopped")
+    # The gateway's transfer of the stopped session is dropped when its successor calls, so the delivery again is done.
+    assert answered("beat-stopped") == "completed", (server.operation("beat-stopped"), vm.command("dmesg -s effector_gw", raw=True)[-1500:])
+    require(vm.command("dmesg -s effector_gw", raw=True), "[EFFECTOR_GW] A TRANSFER WHOSE SESSION ENDED WAS DROPPED")
+    assert server.operation("beat-stopped")["result"]["stdout"] == f"delivered data/inbox/beat-stopped.bin {len(slow)} {digest}", server.operation("beat-stopped")
     # init's stop while the worker's new connection hangs before its handshake: the fixture drops one of the worker's
     # heartbeats, so it connects again 2 s later, and that connection waits 8 s. The session ends the worker before
     # its shutting_down, which goes within the notice; nothing of the worker's comes after the wait either.
@@ -21903,12 +21907,12 @@ def effector_beat_stops_check(vm, server, agent, session, until):
     time.sleep(10)  # the connection's wait is over: a worker left alive would send now
     hung_beats = last_is_shutting_down(total)
     start()
-    hung_answer = answered("beat-hung")
+    assert answered("beat-hung") == "completed", (server.operation("beat-hung"), vm.command("dmesg -s effector_gw", raw=True)[-1500:])
     print("PASS: the heartbeat worker's ends (801-EFF-0039): killed in a delivery, it was started again after 5 s and the "
           f"next delivery had {sent[-1]} of its heartbeats, one sender; init's stop while it sent ({stopped_beats} heartbeats), "
           f"and while its new connection hung before the handshake ({hung_beats}), ended within the notice with shutting_down "
-          f"last; the worker on the way was ended first; the deliveries cut short, delivered again, answered {stopped_answer} and "
-          f"{hung_answer}", flush=True)
+          "last; the worker on the way was ended first; each delivery cut short, delivered again, was done whole, the gateway "
+          "dropping the stopped session's transfer", flush=True)
 
 
 def effector_actions_check(vm, server, agent, until, beats):

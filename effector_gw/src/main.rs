@@ -646,6 +646,11 @@ fn main(_info: &'static BootInfo) {
             Err(e) => { mind::println!("[EFFECTOR_GW] A REQUEST NOT READ (BADGE {}): {:?}", request.badge, e); continue; }
         };
         let m: &mut dyn Machine = &mut host;
+        // A transfer a stopped session left open is dropped when its successor calls (801-EFF-0039).
+        if badge == Badge::Session {
+            gw.called_by(request.sender);
+            if gw.drop_abandoned(m, &|pid| mind::process::alive(pid)) { mind::println!("[EFFECTOR_GW] A TRANSFER WHOSE SESSION ENDED WAS DROPPED"); }
+        }
         let _ = match req {
             wit::Request::Status => {
                 let s = gw.status(m);
