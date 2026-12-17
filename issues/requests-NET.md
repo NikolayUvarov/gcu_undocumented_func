@@ -93,3 +93,11 @@ controls at 4b56c6351 and 0ac33f21e refresh the passive list and compare
 checked operating-channel evidence is suitable for this firmware? The
 driver still refuses transmission after an empty table. Neither the
 statistic nor USB reachability establishes a Wi-Fi link.
+
+Follow-up 2026-12-17 on the paired SD installation, MOB-0081 B34.
+At 2 dBm on the same UZ channel 8, START returned 2 and channel stats
+returned 4 half-dBm. Both TPC tables still contained zero rates and
+both single-rate values were zero. See [MOB-0045](100005-MOB-0045-jr510-wlan-stack.md).
+Please review the applicability of the separate HALPHY request and
+how to establish the rate index for this firmware. The existing PDEV
+hardware rate field alone is insufficient. Transmission remains blocked.

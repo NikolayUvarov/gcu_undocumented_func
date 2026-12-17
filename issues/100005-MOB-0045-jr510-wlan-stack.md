@@ -300,6 +300,32 @@ control A33, built from the same revision with the enrolled station
 disabled in init, the desktop stayed visible. This does not identify
 the failing power or display component.
 
+### Passive power comparison in B34 on 2026-12-17 UTC
+
+Via the [USB agent](100005-MOB-0081-poco-effector-update.md) the paired
+SD system ran the sd-power8 and ofdm6-low configuration at 3bdc2670a.
+The survey returned 11 BSS, 9 WPA2 CCMP candidates and no association.
+After UZ confirmation the driver submitted a passive list for 2447 MHz,
+asked for 2 dBm and waited 120 ms after START. START reported 2 dBm
+and channel statistics returned 4 half-dBm. In the earlier 5 dBm Live
+run the corresponding readings were 5 and 10. These observations use
+different builds. They neither measure radiated power nor validate a rate.
+
+Both table requests returned ZeroTail with zero rates. The PDEV 1
+OFDM6 maximum and minimum were both zero. STOP succeeded. The display
+went from a working desktop to dark between 09:21:41 and 09:21:49.
+The PMIC observations at 24 and 32 s had the same DSI power, mode,
+video and FIFO words. PHY changed from 0x1fbc to 0x1528 and was
+0x1fb8 at 65 s. No Power key event explained the change. In A35 the
+display stayed lit with the enrolled WCN launch disabled.
+
+Next check the [separate HALPHY query](https://android.googlesource.com/kernel/msm-modules/wlan-fw-api/+/67eace76bc836e8c19e5cc87fc6d88ea1eb54cc5/fw/wmi_unified.h#28953)
+for a request ID and a signed half-dBm reply. The rate index is distinct
+from the earlier PDEV hardware rate field. Verify the mapping and target
+support before using it. No response from this query has been observed.
+Keep the netstack route, WPA2, DHCP and a cable-free server heartbeat
+as independent acceptance checks.
+
 ## Acceptance criteria
 
 - [x] Each protocol layer has host tests against a model of its remote side (`tests/qcom_*_host.rs`, `tests/wcn_*_host.rs`), auto-run by `scripts/host_tests.sh`.
