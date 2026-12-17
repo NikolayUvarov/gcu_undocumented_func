@@ -1,6 +1,6 @@
 # 25 — A gate started again on the same candidate, with a lane's machine off
 
-**Revision:** 2026-12-17, `main` after round 249. **Track:** `KRN` (the landing queue's integrator). **Why:** round 249's second gate ran one group alone, after every lane had finished. This file records why, so that the next integrator neither waits on such a group blind nor takes it for a hang.
+**Revision:** 2026-12-17, `main` after round 250 (section 5 added). **Track:** `KRN` (the landing queue's integrator). **Why:** round 249's second gate ran one group alone, after every lane had finished. This file records why, so that the next integrator neither waits on such a group blind nor takes it for a hang.
 
 **Configuration:**
 - **Gates.** `scripts/land.py gate --preset pool --lanes acc1,acc2,pcu,x32,x32-2 --rerun-lane x32`, run from the integrator's cloud container through Effector.
@@ -30,9 +30,23 @@ From the two gates' logs (`r249.nohup`, `r249b.nohup` in the integrator's scratc
 
 ## 3. The fix
 
-000-KRN-0418: `Gate.pool` keeps from the record only the lanes of the gate it runs. The groups of a lane that is not in it go back to the queue. `tests/land_test.py` covers it.
+000-KRN-0418: `Gate.pool` keeps from the record only the lanes of the gate it runs. The groups of a lane that is not in it go back to the queue. `tests/land_test.py` covers it. It landed in round 250 (`main` 5b5eded3d18a).
 
 ## 4. For the integrator
 
 - A gate whose log has ended with the `lanes:` line and still runs is in its rerun step. Its operations show in Effector under the gate's tag. It is not a hang.
-- Before 000-KRN-0418 lands, a gate started again with a lane off: remove the record (`work/gate-<candidate>-taken.json`) first, or expect that lane's groups to run alone at the end.
+- Since round 250, a gate started again with a lane off gives that lane's groups to the others. Keep the record. Before that round, the record had to be removed first.
+
+## 5. The same gate across a container restart (round 250)
+
+**What happened** (gate r250, candidate c834288d7aab, from `r250-before-restart.nohup` and `r250.nohup`):
+- **12:50.** The integrator's container restarted. The gate's process had been started detached (`setsid`) and survived the restart.
+- **12:52 to 14:51.** The process kept the HTTPS proxy address it started with, but the restarted container's proxy listened on another port. Every poll of Effector failed with `Connection refused`, one line per operation every two minutes. For two hours the gate ran nothing.
+- **Meanwhile.** The machines finished the four operations in flight: `x86: USB image` on acc1, `x86: reproducible build` on acc2, `aarch64: 16 CPUs` on x32-2 and `models (TLC)` on x32. Their results waited in Effector.
+- **14:51.** The process was stopped by its process group. The gate was started again from a fresh shell, with the same tag (`r250`) on the same candidate. The record gave each lane its groups in the same order, so the operations' keys matched. Effector answered all 41 finished operations, the four from the outage included, within five seconds.
+- **14:58.** The 17 groups left ran in about seven minutes, and the gate was green.
+
+**For the integrator:**
+- After a container restart, read a running gate's log. `Connection refused` on every poll means the process lost its proxy. It is not a sign that the machines are off.
+- Stop that process and start the gate again **under the same tag**, from a new shell. Do not cancel its operations: their results are what the new run reads. A new tag makes new keys, and every group runs again.
+- A process started before the restart keeps the old proxy. So does a watcher that checks Effector.

@@ -110,6 +110,18 @@ pub enum FirstTable {
     Reply { id: Option<u32>, shape: Tpc, mhz: u32, limit: u32, rates: u32, bytes: usize },
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Completion {
+    #[default]
+    NotSent,
+    Command,
+    Wait,
+    Read,
+    Other(u32),
+    Shape { event: u32, packet: usize, tag: u16, length: u16 },
+    Report { event: u32, packet: usize, descriptor: u32, status: u32 },
+}
+
 /// Only the named scalar fields, table lengths and structural diagnostics may reach the log.
 #[derive(Clone, Copy, Default)]
 pub struct Check {
@@ -149,6 +161,7 @@ pub struct Check {
     pub ofdm6: RateReport,
     pub first_table: FirstTable,
     pub stats_len: usize,
+    pub completion: Completion,
     pub settling_ms: Option<usize>,
 }
 
