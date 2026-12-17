@@ -43,11 +43,20 @@ fn the_board_check_passes_on_a_core_whose_y_strides_are_bytes() {
     assert!(lines.iter().any(|l| l.starts_with("PER-CHANNEL 3X3 SAME 3>8") && l.ends_with(": PASS")), "{lines:?}");
     assert!(lines.iter().any(|l| l.starts_with("3X3 VALID 3>16 ROUNDING: ") && l.contains("HALF-EVEN 3136,")), "{lines:?}");
     assert!(has(&lines, "3X3 VALID 3>16 ROUNDING FIELD 0: DONE IN"), "{lines:?}");
-    assert_eq!(lines.iter().filter(|l| l.starts_with("INT16 ")).count(), 4);
+    assert_eq!(lines.iter().filter(|l| l.starts_with("INT16 ")).count(), 9);
+    // The thirteenth run's probes on a core that reads 16-bit weights low byte first with 48-bit biases.
+    assert!(has(&lines, "INT16 8-BIT STREAM, SIX-BYTE BIASES, KERNEL 4: Done") && lines.iter().any(|l| l.ends_with("SAME 256 256 OF 256")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.starts_with("INT16 W16 LOW: Done") && l.contains("CH0 LO 256 HI 0 PL 0 BY 0 LO32 256; CH1 LO 256 HI 0") && l.ends_with("WORDS 302 315 -59 -59")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.starts_with("INT16 W16 LOW, BIAS 32: Done") && l.contains("LO32 0; WORDS 302 315 32767 32767")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.starts_with("INT16 W16 LOW, NO BIT16: Done") && l.contains("CH0 LO 0 HI 0 PL 256 BY 256")), "{lines:?}");
+    assert_eq!(r.order16, Some(job::Order16::Low));
+    assert!(r.int16_affine8.unwrap() <= first::INT16_BOUND && r.int16_affine16.unwrap() <= 0.001, "{r:?}");
+    assert!(lines.iter().any(|l| l.starts_with("INT16 AFFINE, 8-BIT WEIGHTS: ") && l.contains("EXACT 3072/3072, MAX 0 STEPS, STRAY 0") && l.ends_with("PASS (BOUND 0.01)")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.starts_with("INT16 AFFINE, 16-BIT WEIGHTS, LOW BYTE FIRST: ") && l.ends_with("PASS (BOUND 0.01)")), "{lines:?}");
     assert!(lines.iter().any(|l| l.starts_with("FULLY CONNECTED 256>16: DONE") && l.contains("EXACT 16/16") && l.ends_with(": PASS")), "{lines:?}");
     assert!(lines.iter().any(|l| l.starts_with("BANDS 48X48X16") && l.contains("EXACT 36864/36864") && l.ends_with(": PASS")), "{lines:?}");
     assert!(has(&lines, "PROBE BIAS CH 1: GOT [59, 59"), "{lines:?}");
-    assert_eq!(e.starts, 1 + 3 + 10 + 3 + 1 + 1 + 6 + 4 + 1 + 1);
+    assert_eq!(e.starts, 1 + 3 + 10 + 3 + 1 + 1 + 6 + 7 + 4 + 4 + 1 + 1);
     assert!(lines[0].starts_with("IDENTITY MODEL 0x9000"));
     assert!(lines[1].starts_with("AT START: CLOCK 0x00070100, IDLE 0x7fffffff"));
     assert!(lines.iter().any(|l| l.contains("FORCED TIMEOUT: Reset")));
@@ -109,4 +118,20 @@ fn a_small_pool_gets_no_job() {
     let mut lines = Vec::new();
     let r = first::run(&mut e, pool.as_mut_ptr(), pool.len(), 0x4000_0000, |a| lines.push(a.to_string()));
     assert!(!r.done && e.starts == 0 && lines.iter().any(|l| l.contains("TOO SMALL")));
+}
+
+#[test]
+fn a_core_that_reads_16_bit_weights_high_byte_first_is_found_and_used() {
+    let (r, lines, _) = run(|e| e.known = known(first::Reading::High));
+    assert_eq!(r.order16, Some(job::Order16::High), "{lines:?}");
+    assert!(lines.iter().any(|l| l.starts_with("INT16 W16 HIGH: Done") && l.contains("CH0 LO 0 HI 256")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.starts_with("INT16 AFFINE, 16-BIT WEIGHTS, HIGH BYTE FIRST: ") && l.ends_with("PASS (BOUND 0.01)")), "{lines:?}");
+}
+
+#[test]
+fn a_core_that_reads_no_16_bit_order_runs_only_the_8_bit_affine() {
+    let (r, lines, _) = run(|e| e.known = known(first::Reading::Bytes));
+    assert_eq!(r.order16, None);
+    assert!(r.int16_affine8.is_some() && r.int16_affine16.is_none(), "{r:?}");
+    assert!(has(&lines, "INT16 AFFINE, 16-BIT WEIGHTS: NOT RUN, NO ORDER CAME BACK AS WRITTEN"), "{lines:?}");
 }

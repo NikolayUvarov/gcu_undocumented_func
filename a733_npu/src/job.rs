@@ -258,6 +258,104 @@ pub fn coefficients(core: &Core, c: &Conv, out: &mut [u8]) -> Result<usize, Refu
     Ok(HEADER_BYTES + at)
 }
 
+/// How a 16-bit weight's two bytes go into the stream when the header's `bit16` flag (Mesa's etna_nn_header_v8, never set
+/// by Mesa) is set: low byte first, high byte first, or a block's nine low bytes before its nine high bytes. Which one this
+/// core reads is the thirteenth board run's question (178-DRV-0154).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Order16 { Low, High, Planes }
+#[allow(dead_code)] // the host model's list
+pub const ORDERS16: [Order16; 3] = [Order16::Low, Order16::High, Order16::Planes];
+
+/// One block of nine 16-bit weights as the bytes `order` puts in the stream.
+pub fn block_bytes16(order: Order16, block: &[i16; 9]) -> [u8; 18] {
+    let mut out = [0u8; 18];
+    for (k, w) in block.iter().enumerate() {
+        let [lo, hi] = w.to_le_bytes();
+        match order {
+            Order16::Low => { out[2 * k] = lo; out[2 * k + 1] = hi; }
+            Order16::High => { out[2 * k] = hi; out[2 * k + 1] = lo; }
+            Order16::Planes => { out[k] = lo; out[9 + k] = hi; }
+        }
+    }
+    out
+}
+
+/// Bytes for a 16-bit stream: as Mesa reserves them, each weight two bytes and each bias six.
+pub fn coefficient_room16(core: &Core, c: &Conv) -> usize {
+    let cores = c.out_ch.min(core.nn_cores);
+    (64 + cores * align(div_up(c.out_ch, cores) * (2 * align(c.kernel_size(), 9) + 8), 64) * 2 + 64 + 6 * c.out_ch) as usize
+}
+
+/// A coefficient stream of 16-bit weights (`weights[oc * kernel_size + i]`, zero point 0) for the shape of `c` (not
+/// depthwise): the header's bit16 flag set, each core's kernels in Mesa's order and blocks of nine, each weight's bytes in
+/// `order` through the same Huffman coder, then each channel's bias plus the core's 128 x sum(w) correction as six bytes
+/// (48 bits, little-endian), the step the twelfth board run found. `out` zeroed; returns the bytes the SRAM cache takes.
+pub fn coefficients16(core: &Core, c: &Conv, weights: &[i16], bias: &[i64], order: Order16, out: &mut [u8]) -> Result<usize, Refused> {
+    let ks = c.kernel_size();
+    if c.depthwise || weights.len() != (c.out_ch * ks) as usize || bias.len() != c.out_ch as usize { return Err(Refused::Weights); }
+    if out.len() < coefficient_room16(core, c) { return Err(Refused::Room); }
+    let blocks = div_up(ks, 9);
+    let block = |oc: u32, b: u32| -> [i16; 9] { core::array::from_fn(|k| { let i = b * 9 + k as u32; if i < ks { weights[(oc * ks + i) as usize] } else { 0 } }) };
+    // Mesa's histogram of bit lengths, over the bytes the weights become.
+    let mut histogram = [0usize; 9];
+    for oc in 0..c.out_ch { for b in 0..blocks { for byte in block_bytes16(order, &block(oc, b)) {
+        let bits = if byte == 0 { 0 } else { let v = if byte >> 7 != 0 { byte ^ 0xff } else { byte }; log2(v as u32) as usize + 1 };
+        histogram[bits] += 1;
+    } } }
+    let mut symbols = [0u8, 1, 2, 3, 4, 5, 6, 7];
+    const NETWORK: [(usize, usize); 19] = [(0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7), (0, 1), (2, 3), (4, 5), (6, 7), (2, 4), (3, 5), (1, 4), (3, 6), (1, 2), (3, 4), (5, 6)];
+    for (a, b) in NETWORK { if histogram[symbols[a] as usize] < histogram[symbols[b] as usize] { symbols.swap(a, b); } }
+    let packed = symbols.iter().enumerate().fold(0u32, |acc, (i, &s)| acc | (s as u32) << (4 * i));
+    out[0] = 1 << 4 | 1 << 1; // version 1, bit16
+    out[20..24].copy_from_slice(&packed.to_le_bytes());
+    let (header, body) = out.split_at_mut(HEADER_BYTES);
+    let mut map = [255u8; 9];
+    for (i, &s) in symbols.iter().enumerate() { map[s as usize] = i as u8; }
+    let mut e = Encoder { map, code: [Code::default(); 6], read: 0, bits: Bits { out: body, word: 0, buffer: 0, held: 0 }, start: 0 };
+    let cores = c.out_ch.min(core.nn_cores);
+    let superblocks = tiling(core, c).2;
+    let full = div_up(c.out_ch, core.nn_cores * superblocks);
+    let mut first = [0u32; 64];
+    for (s, slot) in first.iter_mut().enumerate().take(superblocks as usize) { *slot = s as u32 * full * cores; }
+    for core_index in 0..cores {
+        let kernels = c.out_ch / cores + u32::from(core_index < c.out_ch % cores);
+        e.reset();
+        e.byte(kernels as u8)?; e.byte((kernels >> 8) as u8)?;
+        for s in 0..superblocks {
+            let in_block = if s == superblocks - 1 {
+                let remaining = c.out_ch - cores * (superblocks - 1) * full;
+                remaining / cores + u32::from(core_index < remaining % cores)
+            } else { full };
+            for b in 0..blocks { for kernel in 0..in_block {
+                for byte in block_bytes16(order, &block(first[s as usize] + kernel, b)) { e.byte(byte)?; }
+            } }
+            first[s as usize] += in_block;
+        }
+        let bits = e.flush()?;
+        header[28 + 4 * core_index as usize..32 + 4 * core_index as usize].copy_from_slice(&bits.to_le_bytes());
+    }
+    let mut at = e.bits.word * 4;
+    for oc in 0..c.out_ch {
+        let sum = (0..ks).fold(0i64, |acc, i| acc + weights[(oc * ks + i) as usize] as i64);
+        let b = bias[oc as usize] + 128 * sum;
+        e.bits.out.get_mut(at..at + 6).ok_or(Refused::Room)?.copy_from_slice(&b.to_le_bytes()[..6]);
+        at += 6;
+    }
+    Ok(HEADER_BYTES + at)
+}
+
+/// An 8-bit stream's biases (`coefficients`' last 4 x out_ch bytes before `end`) rewritten as the six-byte entries an
+/// int16 job reads (sign-extended); returns the new end.
+pub fn widen_biases(out: &mut [u8], end: usize, out_ch: u32) -> Result<usize, Refused> {
+    let n = out_ch as usize;
+    if end < HEADER_BYTES + 4 * n || out.len() < end + 2 * n { return Err(Refused::Room); }
+    let start = end - 4 * n;
+    let mut b = [0i32; 64];
+    for (i, slot) in b.iter_mut().enumerate().take(n) { *slot = i32::from_le_bytes(core::array::from_fn(|k| out[start + 4 * i + k])); }
+    for (i, &v) in b.iter().enumerate().take(n) { out[start + 6 * i..start + 6 * i + 6].copy_from_slice(&(v as i64).to_le_bytes()[..6]); }
+    Ok(end + 2 * n)
+}
+
 pub const DESCRIPTOR_WORDS: usize = 34;
 /// Device addresses of the job's buffers in the pool.
 #[derive(Clone, Copy, Debug)]
