@@ -1,6 +1,6 @@
 # 100005-MOB-0075 — POCO C40 built-in Bluetooth keyboard and mouse readiness
 
-**Type:** board integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-16) · **Blocked by:** BLT transport and KRN grants · **Roadmap:** H / 100005, 700 · **Constitution:** MC-3.1, MC-12.1, MC-12.3
+**Type:** board integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-16) · **Blocked by:** BLT transport and [100005-KRN-0407](100005-KRN-0407-the-pocos-bluetooth-uart-in-init.md) · **Roadmap:** H / 100005, 700 · **Constitution:** MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -22,7 +22,7 @@ A USB receiver that emits ordinary HID events cannot verify the built-in radio.
 
 ## Related
 
-[BLT request](requests-BLT.md#poco-c40-onboard-bluetooth-input), [KRN request](requests-KRN.md#poco-c40-bluetooth-transport), [700](700-bluetooth.md), [OTG](100005-MOB-0074-poco-otg.md).
+[BLT request](requests-BLT.md#poco-c40-onboard-bluetooth-input), [100005-KRN-0407](100005-KRN-0407-the-pocos-bluetooth-uart-in-init.md), [700](700-bluetooth.md), [OTG](100005-MOB-0074-poco-otg.md).
 
 ## Board evidence, 2026-12-16
 

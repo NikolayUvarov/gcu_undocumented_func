@@ -94,11 +94,13 @@ const fn channel(value: u32, mask: u32) -> u32 {
 // ABI 47: PLATFORM_CONSOLE takes an index, 1 the H5's UART1 as a second console channel the kernel opens and drives, and
 // CONSOLE_RATE sets its rate and reads its counts; CAP_INFO's arg2 is a console channel's index (100004-KRN-0378: the
 // AP6212A's Bluetooth); and KEY_MENU, a device's menu key (100005-KRN-0382).
+// ABI 48: a task that ends has its own memory revoked as CAP_REVOKE would: every capability to it goes from every task,
+// and every mapping of it elsewhere becomes the borrower's own zeroed pages (205-KRN-0396).
 // The kernel writes it into every task's BootInfo, and libmind refuses to run a program built for another one; the
 // bootloader writes the handoff version below instead (351-KRN-0166). ABI 11 preserves ABI 10's prefix and checks its
 // version before dereferencing the full record.
 // This transition does not promise detection of ABI 9 or older layouts.
-pub const ABI_VERSION: u32 = 47;
+pub const ABI_VERSION: u32 = 48;
 // The loader's handoff (351-KRN-0166): BootInfo's layout and meaning, and which boot image each index is, versioned apart
 // from the system calls. The loader writes BOOT_HANDOFF_VERSION where ABI 10 put the ABI; the kernel takes that version
 // alone, as no older one is read before the first release (AGENTS.md, section 3; 000-KRN-0175). A change to BootInfo or
