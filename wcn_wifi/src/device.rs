@@ -9,7 +9,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 mod policy;
 use policy::Policy;
-pub use policy::{Check, PowerStats, RateReport, Tpc};
+pub use policy::{Check, PowerStats, RateReport, Tpc, VdevPower};
 
 const WAIT: usize = 500;
 const BUFFERED: usize = 8;
@@ -264,6 +264,8 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
                 && id == policy::TPC { continue; }
             if !starting && self.stage == "TPC STOP" && self.check.ofdm6 == RateReport::Timeout
                 && id == policy::RATE_EVENT { continue; }
+            if !starting && self.stage == "TPC STOP" && self.check.vdev_power == VdevPower::Timeout
+                && id == policy::VDEV_POWER_EVENT { continue; }
             if iter.next_tlv() != Ok(None) { return Err(Error::Transport); }
             return match (starting, id, tag) {
                 (true, wmi::WMI_VDEV_START_RESP_EVENTID, 40)

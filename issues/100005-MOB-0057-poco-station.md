@@ -171,3 +171,24 @@ intersection and passive START in both runs. Look for 2 vs 5 in START
 and 4 vs 10 half-dBm in the channel statistic. Neither field measures
 radiated power. A stale response from either source must suppress
 the rate query. Empty tables must still stop the radio and block join.
+
+### Per-chain report on the passive W8 bench, 2026-12-17
+
+B34 returned 2 dBm at START and 4 half-dBm in the PDEV channel
+statistic. Both TPC tables remained empty and the OFDM6 words zero.
+The 5 dBm observation above used Live. These are separate configurations.
+
+Try one VDEV0 read on channel 8 after the UZ limit, passive list and
+receive-only START. The explicit sd-power8 profiles vdev2 and vdev5
+submit raw 4 or 10 to TX_PWRLIMIT only on a matching START. The setter
+has no acknowledgement or explicit unit in the public header. Record
+the raw input separately from the per-chain GET report in half-dBm.
+Use GET only for the exact zero-tail case with a matching channel statistic.
+Do not start a peer or enable hardware ACK, even on matching values.
+Finish with STOP. Test stale START and statistics, wrong interface, malformed
+replies, late events and missing STOP. The comparison does not authorize
+transmission. Independent receiver measurements requested by NET remain open.
+
+Wire reference for the command, parameter and event definitions is the
+[Qualcomm FW API](https://android.googlesource.com/kernel/msm-modules/wlan-fw-api/+/67eace76bc836e8c19e5cc87fc6d88ea1eb54cc5/fw/wmi_unified.h)
+and its [TLV table](https://android.googlesource.com/kernel/msm-modules/wlan-fw-api/+/67eace76bc836e8c19e5cc87fc6d88ea1eb54cc5/fw/wmi_tlv_defs.h).

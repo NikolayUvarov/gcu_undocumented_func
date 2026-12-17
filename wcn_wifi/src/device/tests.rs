@@ -93,7 +93,7 @@ impl Fabric {
     fn command(&mut self, addr: usize) {
         let command = self.ram.load(addr + 8);
         let cap = match self.fault {
-            "low" | "w8b-first-empty-low" | "w8b-low-stale" | "w8b-low-start" => 2u32,
+            "low" | "w8b-vdev-low" | "w8b-first-empty-low" | "w8b-low-stale" | "w8b-low-start" => 2u32,
             _ => 5,
         };
         self.sent.push(command);
@@ -138,6 +138,29 @@ impl Fabric {
                     (79 << 16) | 4, 1, (18 << 16) | 28, (80 << 16) | 24,
                     2447, 2447, 0, 0x281, (2 * expected) * 0x10100, expected << 8,
                 ]);
+            }
+            0x5008 => {
+                assert_eq!(self.sent, [0x3a001, 0x4003, 0x3003, 0x5003, 0x5008]);
+                assert_eq!(core::array::from_fn::<_, 4, _>(|i| self.ram.load(addr + 12 + 4 * i)),
+                    [(95 << 16) | 12, 0, 0x38, 2 * cap]);
+            }
+            0x501e => {
+                assert_eq!(self.sent, [0x3a001, 0x4003, 0x3003, 0x5003, 0x5008, 0x400c, 0x16001, 0x501e]);
+                assert_eq!(self.ram.load(addr + 12), (640 << 16) | 4);
+                assert_eq!(self.ram.load(addr + 16), 0);
+                let mut body = [0; 8];
+                body[..4].copy_from_slice(&(2 * cap).to_le_bytes());
+                match self.fault {
+                    "w8b-vdev-late" => return,
+                    "w8b-vdev-short" => self.report(0x500a, 641, &body[..4], None),
+                    "w8b-vdev-tag" => self.report(0x500a, 640, &body, None),
+                    "w8b-vdev-extra" => self.report(0x500a, 641, &body, Some((16, &[]))),
+                    _ => {
+                        if self.fault == "w8b-vdev-id" { body[4] = 1; }
+                        if self.fault == "w8b-vdev-high" { body[0] = 30; }
+                        self.report(0x500a, 641, &body, None);
+                    }
+                }
             }
             0x400c => {
                 assert_eq!(self.ram.load(addr + 12), (171 << 16) | 8);
@@ -285,6 +308,7 @@ impl Fabric {
                 for id in [7, 9] { self.queue(1, htc_packet(2, &[4, 0, id, 0])); }
             }
             0x5006 => {
+                if self.fault == "w8b-vdev-late" { self.report(0x500a, 641, &[0; 8], None); }
                 if self.fault == "w8b-first-late" { self.report(0x4001, 37, &[0; 100], Some((17, &[10; 12]))); }
                 if self.fault == "w8b-late" { self.report(0x400e, 476, &[0; 4], Some((16, &[0; 8]))); }
                 if self.fault != "w8b-no-stop" { self.queue(2, htc_packet(1, &[2, 0x50, 0, 0, 4, 0, 41, 0, 0, 0, 0, 0])); }
@@ -787,6 +811,53 @@ fn passive_lower_request_cross_checks_the_start_and_stats_before_sampling_a_rate
             assert_eq!(state.ofdm6, RateReport::Skipped);
             assert_eq!(dev.io.sent, [0x3a001, 0x4003, 0x3003, 0x5003, 0x400c, 0x16001, 0x5006]);
         }
+        assert!(!dev.bank && !dev.started && dev.ap.is_none() && dev.allowed().is_empty());
+        assert!(!dev.prepare(AP, 8));
+    }
+}
+
+#[test]
+fn passive_vdev_get_is_correlated_bounded_and_never_grants_transmit() {
+    use VdevPower::*;
+    for (fault, dbm, submitted, report) in [
+        ("w8b-vdev-low", 2, Some(4), HalfDbm(4)),
+        ("w8b-vdev", 5, Some(10), HalfDbm(10)),
+        ("w8b-vdev-high", 5, Some(10), HalfDbm(30)),
+        ("w8b-vdev-short", 5, Some(10), Malformed),
+        ("w8b-vdev-tag", 5, Some(10), Malformed),
+        ("w8b-vdev-extra", 5, Some(10), Malformed),
+        ("w8b-vdev-id", 5, Some(10), WrongVdev),
+        ("w8b-vdev-late", 5, Some(10), Timeout),
+        ("w8b-low-start", 2, None, Skipped),
+        ("w8b-no-mask", 5, None, Skipped),
+        ("w8b-pdev", 5, None, Skipped),
+        ("w8b-low-stale", 2, Some(4), Skipped),
+        ("w8b-no-stop", 5, Some(10), HalfDbm(10)),
+    ] {
+        let (mut io, mut dma) = Fabric::new();
+        let mut htc = endpoint();
+        let mut queue = Queue::new();
+        let mut radio = enabled(&dma);
+        let mut dev = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
+        dev.io.fault = fault;
+        assert_eq!(dev.check_vdev(&radio, settle), Err(Error::Refused));
+        dev.set_country(&mut radio, *b"UZ", &[(8, 3, false)]).unwrap();
+        assert_eq!(dev.check_vdev(&radio, settle), Err(Error::Refused));
+        assert_eq!(dev.io.sent, [0x3a001]);
+        dev.io.sent.clear();
+        dev.set_country(&mut radio, *b"UZ", &[(8, dbm, false)]).unwrap();
+        assert!(dev.check_vdev(&radio, settle).is_err());
+        let state = dev.check();
+        assert_eq!((state.vdev_limit_raw, state.vdev_power), (submitted, report), "{fault}");
+        assert_eq!(state.tpc, Tpc::ZeroTail);
+        assert_eq!(state.ofdm6, RateReport::Skipped);
+        assert_eq!(state.stopped, fault != "w8b-no-stop");
+        let mut expected = vec![0x3a001, 0x4003, 0x3003, 0x5003];
+        if submitted.is_some() { expected.push(0x5008); }
+        expected.extend([0x400c, 0x16001]);
+        if report != Skipped { expected.push(0x501e); }
+        expected.push(0x5006);
+        assert_eq!(dev.io.sent, expected, "{fault}");
         assert!(!dev.bank && !dev.started && dev.ap.is_none() && dev.allowed().is_empty());
         assert!(!dev.prepare(AP, 8));
     }

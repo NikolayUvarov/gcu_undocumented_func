@@ -4,6 +4,10 @@ use super::*;
 const COUNTRY: u32 = 0x3a001;
 pub(super) const TPC: u32 = 0x4001;
 const FIRST_PDEV: u32 = 1;
+const VDEV_SET_PARAM: u32 = 0x5008;
+const TX_PWRLIMIT: u32 = 0x38;
+const VDEV_GET_POWER: u32 = 0x501e;
+pub(super) const VDEV_POWER_EVENT: u32 = 0x500a;
 const GET_RATE: u32 = 0x401b;
 pub(super) const RATE_EVENT: u32 = 0x400e;
 const REQUEST_STATS: u32 = 0x16001;
@@ -47,6 +51,29 @@ pub enum PowerStats {
     Trailer,
     Empty,
     HalfDbm(u32),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Probe { Channel, Rate, Vdev }
+
+/// A VDEV_GET_TX_POWER reply reports one chain. It does not acknowledge SET_PARAM.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub enum VdevPower {
+    #[default]
+    Skipped,
+    Timeout,
+    Transport,
+    Malformed,
+    WrongVdev,
+    HalfDbm(u32),
+}
+
+fn vdev_power(packet: &[u8]) -> VdevPower {
+    let Ok((VDEV_POWER_EVENT, mut iter)) = WmiIter::parse(packet) else { return VdevPower::Malformed; };
+    let Ok(Some((641, body))) = iter.next_tlv() else { return VdevPower::Malformed; };
+    if body.len() != 8 || iter.next_tlv() != Ok(None) { return VdevPower::Malformed; }
+    if word(body, 4) != 0 { return VdevPower::WrongVdev; }
+    VdevPower::HalfDbm(word(body, 0))
 }
 
 /// Raw firmware words for one rate. No units or permission to transmit are inferred.
@@ -111,6 +138,8 @@ pub struct Check {
     pub tpc_services: Option<u8>,
     pub stats: PowerStats,
     pub list_submitted: bool,
+    pub vdev_limit_raw: Option<u8>,
+    pub vdev_power: VdevPower,
     pub ofdm6: RateReport,
     pub first_table: FirstTable,
     pub stats_len: usize,
@@ -365,22 +394,28 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
 
     /// Query only. The station repeats the check on join, even on the same channel.
     pub fn check_power(&mut self, radio: &wmi::WcnRadio, channel: u8, sleep: fn(usize)) -> Result<(), Error> {
-        self.probe_power(radio, channel, sleep, false)
+        self.probe_power(radio, channel, sleep, Probe::Channel)
     }
 
     // Only the explicitly selected passive channel-8 bench can ask for this additional report.
     pub fn check_rate(&mut self, radio: &wmi::WcnRadio, sleep: fn(usize)) -> Result<(), Error> {
-        self.probe_power(radio, 8, sleep, true)
+        self.probe_power(radio, 8, sleep, Probe::Rate)
     }
 
-    fn probe_power(&mut self, radio: &wmi::WcnRadio, channel: u8, sleep: fn(usize), rate: bool) -> Result<(), Error> {
+    /// One passive START and one per-chain read on the isolated POCO bench.
+    pub fn check_vdev(&mut self, radio: &wmi::WcnRadio, sleep: fn(usize)) -> Result<(), Error> {
+        self.probe_power(radio, 8, sleep, Probe::Vdev)
+    }
+
+    fn probe_power(&mut self, radio: &wmi::WcnRadio, channel: u8, sleep: fn(usize), probe: Probe) -> Result<(), Error> {
         if self.failed || !radio.station_pool(self.dma) || !radio.ready { return Err(Error::Transport); }
         if self.started || self.ap.is_some() || self.queue.count != 0 || radio.scanning
             || radio.joined_bssid != 0 { return Err(Error::Busy); }
         if radio.country != *b"UZ" { return Err(Error::Refused); }
         let cap = self.policy.cap(channel).ok_or(Error::Refused)?;
+        if probe == Probe::Vdev && !matches!(cap, 2 | 5) { return Err(Error::Refused); }
         self.check.tpc_services = radio.tpc_services;
-        let result = self.query_power(channel, cap, Some((sleep, rate)));
+        let result = self.query_power(channel, cap, Some((sleep, probe)));
         if result.is_err() { self.poison(); } else { self.stage = "TPC STOPPED"; }
         result
     }
@@ -394,6 +429,16 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
             Ok(n) => stats_reply(&packet[..n], &mut self.check.stats_len),
             Err(Error::Timeout) => PowerStats::Timeout,
             Err(_) => PowerStats::Transport,
+        }
+    }
+
+    fn sample_vdev(&mut self, packet: &mut [u8; BUF]) -> VdevPower {
+        let mut cmd = [0; 12];
+        WmiWriter::new(&mut cmd, VDEV_GET_POWER).unwrap().tlv(640, &[0; 4]).unwrap();
+        match self.command(&cmd).and_then(|_| self.response(VDEV_POWER_EVENT, packet)) {
+            Ok(n) => vdev_power(&packet[..n]),
+            Err(Error::Timeout) => VdevPower::Timeout,
+            Err(_) => VdevPower::Transport,
         }
     }
 
@@ -430,7 +475,7 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
     }
 
     // Configure half-dBm units and query the operational channel with hardware ACK still disabled.
-    fn query_power(&mut self, ch: u8, cap: u8, diagnostic: Option<(fn(usize), bool)>) -> Result<(), Error> {
+    fn query_power(&mut self, ch: u8, cap: u8, diagnostic: Option<(fn(usize), Probe)>) -> Result<(), Error> {
         self.check = Check { cap_dbm: cap, status: self.check.status, country_matches: self.check.country_matches,
             rules_2g: self.check.rules_2g, tpc_services: self.check.tpc_services, ..Check::default() };
         self.stage = "POWER";
@@ -440,7 +485,7 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
         fields[8] = 2 * cap;
         WmiWriter::new(&mut cmd, 0x4003).unwrap().tlv(82, &fields).unwrap();
         self.command(&cmd[..20])?;
-        if matches!(diagnostic, Some((_, true))) {
+        if matches!(diagnostic, Some((_, Probe::Rate | Probe::Vdev))) {
             self.stage = "UZ PASSIVE LIST";
             let n = wmi::passive_power_list(ch, cap, &mut cmd).map_err(|_| Error::Unsupported)?;
             self.command(&cmd[..n])?;
@@ -451,6 +496,21 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
         let n = wmi::station_start(ch, false, cap, &mut cmd).map_err(|_| Error::Unsupported)?;
         self.command(&cmd[..n])?;
         self.vdev_ack(true)?;
+        let vdev = matches!(diagnostic, Some((_, Probe::Vdev)));
+        let start_matches = self.check.start_pdev == Some(0) && self.check.start_mask == Some(1)
+            && self.check.start_max_dbm == Some(i32::from(cap));
+        if vdev && start_matches {
+            self.stage = "VDEV LIMIT";
+            // Submit the same raw candidate as PDEV. Only the GET reply has documented half-dBm units.
+            fields[4..8].copy_from_slice(&TX_PWRLIMIT.to_le_bytes());
+            WmiWriter::new(&mut cmd, VDEV_SET_PARAM).unwrap().tlv(95, &fields).unwrap();
+            if let Err(e) = self.command(&cmd[..20]) {
+                self.check.vdev_power = VdevPower::Transport;
+                self.stop_power_probe()?;
+                return Err(e);
+            }
+            self.check.vdev_limit_raw = Some(fields[8]);
+        }
         // Allow one beacon interval after START only on the passive SD probe (100005-MOB-0069).
         if let Some((sleep, _)) = diagnostic {
             let start = (self.now)();
@@ -467,10 +527,13 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
             self.stage = "PDEV STATS";
             self.check.stats = self.sample_channel(&mut packet);
             // Reproduce the observed JR510 zero tail only. Never use this in tune or change the rejection.
-            if matches!(diagnostic, Some((_, true))) && ch == 8 && self.check.tpc == Tpc::ZeroTail
-                && self.check.start_pdev == Some(0) && self.check.start_mask == Some(1)
-                && self.check.start_max_dbm == Some(i32::from(cap))
-                && self.check.stats == PowerStats::HalfDbm(2 * u32::from(cap)) {
+            let matched = ch == 8 && self.check.tpc == Tpc::ZeroTail && start_matches
+                && self.check.stats == PowerStats::HalfDbm(2 * u32::from(cap));
+            if matched && vdev && self.check.vdev_limit_raw == Some(2 * cap) {
+                self.stage = "VDEV POWER";
+                self.check.vdev_power = self.sample_vdev(&mut packet);
+            }
+            if matched && matches!(diagnostic, Some((_, Probe::Rate))) {
                 self.stage = "OFDM6";
                 self.check.ofdm6 = self.sample_rate(&mut packet);
                 if matches!(self.check.ofdm6, RateReport::Raw { .. }) {
@@ -479,6 +542,12 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
                 }
             }
         }
+        self.stop_power_probe()?;
+        result
+    }
+
+    fn stop_power_probe(&mut self) -> Result<(), Error> {
+        let mut cmd = [0; 12];
         let n = wmi::station_stop(&mut cmd).map_err(|_| Error::Transport)?;
         self.command(&cmd[..n])?;
         self.stage = "TPC STOP";
@@ -486,7 +555,7 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
         self.check.stopped = true;
         self.stage = "TPC";
         self.channel = 0;
-        result
+        Ok(())
     }
 
     pub(super) fn tune(&mut self, ch: u8, cap: u8) -> Result<(), Error> {
