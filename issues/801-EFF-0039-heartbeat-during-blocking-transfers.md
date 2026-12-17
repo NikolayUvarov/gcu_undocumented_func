@@ -1,6 +1,6 @@
 # 801-EFF-0039 — Keep the heartbeat independently scheduled during transfers
 
-Type: feature · Owner: EFF · Priority: P1 · Status: in progress (2026-12-17) · Blocked by: — (801-KRN-0333 and 801-NET-0110, its blockers, are done) · Roadmap: V / 801 S5 and S7; 750 independently scheduled heartbeat · Constitution: MC-11.5, MC-12.1, MC-12.3
+Type: feature · Owner: EFF · Priority: P1 · Status: in progress (2026-12-17) · Blocked by: — (801-KRN-0333 and 801-NET-0110, its blockers, are done; the worker's ends and the gateway's abandoned transfer in `main` 5b5eded3d, 2026-12-17) · Roadmap: V / 801 S5 and S7; 750 independently scheduled heartbeat · Constitution: MC-11.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -85,3 +85,6 @@ This replaces the 1 s wait and the "remaining bound" of 2026-12-16's stopping.
   - the POCO's numbers for the updater's wait (MOB);
   - hardware evidence of the stops.
 
+## Landed — 2026-12-17
+
+`claude/801-EFF-0039-stop-during-transfer` 382700071525 landed in `main` `5b5eded3d` (KRN's answer `LANDING/2026-12-17T1459Z-KRN-landed-c834288d.md`). The task stays open for what the 2026-12-17 progress lists as left. The test logs of that progress are kept on LEG9 in `~/.local/share/mind-eff/eff39-evidence/`.
