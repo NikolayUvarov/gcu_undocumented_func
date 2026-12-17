@@ -539,11 +539,14 @@ fn main(_info: &'static BootInfo) {
                                     let probe = option_env!("MIND_POCO_RATE_PROBE");
                                     let requested = if matches!(probe, Some("ofdm6-low" | "vdev2")) { 2 } else { 10 };
                                     let vdev = matches!(probe, Some("vdev2" | "vdev5"));
+                                    let step = probe == Some("pdev-step");
                                     let rate = matches!(probe, Some("ofdm6" | "ofdm6-low"));
                                     let result = device.set_country(radio, *b"UZ", &[(8, requested, false)])
                                         .and_then(|_| {
                                             let wait = |ms| { mind::time::sleep(ms); };
-                                            if vdev {
+                                            if step {
+                                                device.check_pdev_step(radio, wait)
+                                            } else if vdev {
                                                 device.check_vdev(radio, wait)
                                             } else if rate {
                                                 device.check_rate(radio, wait)
@@ -555,8 +558,12 @@ fn main(_info: &'static BootInfo) {
                                         state.tpc, state.start_tx_streams, state.start_rx_streams, state.start_mask,
                                         state.start_max_dbm, state.stats, state.stats_len, state.stopped, state.settling_ms);
                                     mind::println!("{} W8: START MAC/PDEV {:?} TPC PDEV {:?}", TAG, state.start_pdev, state.pdev);
-                                    if rate || vdev {
+                                    if rate || vdev || step {
                                         mind::println!("{} W8: PASSIVE LIST8 SUBMITTED {} CAP {}", TAG, state.list_submitted, state.cap_dbm);
+                                    }
+                                    if step {
+                                        mind::println!("{} W8: PDEV STEP 5 TO 2 BEFORE {:?}/{} AFTER {:?}/{} STOP {}", TAG,
+                                            state.stats, state.stats_len, state.lower_stats, state.lower_stats_len, state.stopped);
                                     }
                                     if vdev {
                                         mind::println!("{} W8: VDEV0 RAW LIMIT SUBMITTED {:?} GET {:?} STOP {}", TAG,
