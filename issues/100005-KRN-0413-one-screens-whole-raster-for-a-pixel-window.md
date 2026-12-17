@@ -51,3 +51,32 @@ KRN's decisions of 2026-12-16:
 ## Related
 
 - [100005-APP-0213](100005-APP-0213-panelgrid-on-one-screens-whole-raster.md), [100005-MOB-0078](100005-MOB-0078-panelgrid-tool.md), [100005-KRN-0412](100005-KRN-0412-a-window-that-says-it-wants-text.md), [205-KRN-0394](205-KRN-0394-a-pointers-pixel-in-a-pixel-window.md) (`window.wit` 2.0), [100005-KRN-0409](100005-KRN-0409-the-compositors-marks-clear-of-a-rounded-corner.md).
+
+## Progress
+
+2026-12-17, APP (on `claude/wizardly-franklin-kec1a9`, for KRN's review): `window.wit` 2.1, shared with [100005-KRN-0412](100005-KRN-0412-a-window-that-says-it-wants-text.md) as plan item 6 allows.
+- **The interface.** `idl/window.wit` 2.1.0 states the bound by area, the fields and the transition; `libmind/src/idl/window.rs` was regenerated with `scripts/mind_idl.py`. No call changed, so only the version and the comment moved. `docs/idl/README.md` and `docs/api/README.md` say the same.
+- **The bound.** `mind::window`'s `MAX_SIDE` (4096) and `MAX_AREA` (1920 × 1200) replace `MAX_PIXELS`. `pixels_fit` is the broker's check in `windows/` now, and `fit_pixels` gives `mind::windowed::pixels` its room for the screen: a screen larger than the area gets the largest room of its shape (2560 × 1440: 2024 × 1138).
+- **The fields** are at the offsets of plan item 2, listed with the others in `mind::window::FIELDS`.
+  - The program's side: `ask_whole`, `grant`, `screens`, `handed`.
+  - The manager's: `whole_ask`, `set_grant`, `set_screens`, `hand_on`.
+  - A value a program wrote is bounded where it is read: a count of screens above 4 is read as 4, a screen past the list as none.
+- **`wm`:**
+  - It writes the screens into every window's header: the lent desk's, else its own screen under the first's name. The rotation is 0, since `display.wit` does not yet say a screen's turn ([100005-KRN-0385](100005-KRN-0385-the-compositor-turns-the-screen.md)).
+  - It reads each window's ask every pass. A new ask opens the question of 100005-APP-0213 on that screen; an ask of 0 closes the question or gives the screen back.
+  - It writes the grant's copy on the user's yes and clears it on a refusal and on each end.
+  - It keeps the grant in its own state (`Wm::whole`) and never reads one from a header.
+  - The window is asked for the raster's size. It is copied at 1:1 over the screen's whole raster, the cells' rounding included, and the pointer's pixel is the raster's.
+  - After a new frame of it is presented, `wm` writes at 124 the count of changes (at 16) it read for that frame (`hand_on(changes)`). A pass that presents the screen again for another reason, the pointer or another screen, writes nothing new.
+  - **For KRN's review, a change from plan item 2:** 124 holds the count of changes of the frame last handed on, not a count bumped per frame. With a bare count, `panelgrid` in QEMU acknowledged one frame twice: a frame drawn for the desk before the grant was counted after it. A bare count also cannot tell the frame it counts: `wm` may count the old frame between the program's read of the count and its `changed`. With the frame's own count of changes, a program knows which of its frames went on. 2.1 is not on `main`, so the field changed in place, with no new version.
+  - A device's menu key (`KEY_MENU`, a phone's Power held) ends the grant and is not passed on, like Alt.
+- **Host tests:**
+  - `tests/window_host.rs` (10 tests, all pass). `a_pixel_surface_is_bounded_by_its_area` takes 720 × 1650, 1650 × 720, 1200 × 1920, 1080 × 1920 and 4096 × 1, and refuses 4097 × 1, 1921 × 1201 and 2560 × 1440. `the_headers_fields_are_inside_it_and_clear_of_each_other` checks every field of the header, these at 100 to 124 and 1024. `a_programs_text_mark_its_ask_and_the_managers_grant` covers both sides of each field and the bounds on what a program wrote.
+  - `tests/wm_host.rs` (93 tests, all pass). `a_whole_screen_comes_from_wms_own_state_and_ends_by_the_programs_end_and_the_menu_key` checks that a grant written into a header gives nothing, that the ask opens the question and only the yes grants, and the ends by the program's 0, the menu key and the window's end. The other ends (a key of `wm`, the screens changed) are in 100005-APP-0213's tests.
+  - `tests/idl_test.py`, `tests/idl_host.rs` and the IDL fuzzer `tests/idl_fuzz_host.rs` pass.
+  - All on this cloud container (x86-64 Linux host).
+- **Not done:**
+  - the QEMU check of acceptance criterion 3, which waits for 100005-APP-0213's `panelgrid`;
+  - the end on sleep: `wm` on `main` has no sleep of the screen, and MOB's panel sleep (`wm/src/panel_sleep.rs` on MOB's branch) is to call `Wm::end_whole`;
+  - the POCO.
+

@@ -53,6 +53,9 @@ mod screens;
 mod damage;
 #[path = "../common/font16.rs"]
 mod font16;
+#[allow(dead_code)]
+#[path = "../libmind/src/window.rs"]
+mod window;
 #[path = "../wm/src/aquarium/mod.rs"]
 mod aquarium;
 #[path = "../wm/src/reefrun.rs"]
@@ -653,11 +656,11 @@ fn the_programs_by_category() {
     assert_eq!(labels(&catalogue(&[])), ["No programs found"]);
     // The self-test and the benchmarks have a category of their own, each run in console (176-APP-0051).
     let mut with_tests = programs(true);
-    with_tests.extend([("memtest", Kind::Console), ("netbench", Kind::Console), ("check", Kind::Console), ("netcheck", Kind::Console)].iter().map(|&(n, k)| (n.to_string(), k)));
+    with_tests.extend([("memtest", Kind::Console), ("netbench", Kind::Console), ("check", Kind::Console), ("netcheck", Kind::Console), ("panelgrid", Kind::Window)].iter().map(|&(n, k)| (n.to_string(), k)));
     let menu = catalogue(&with_tests);
     assert_eq!(labels(&menu), ["Files", "System", "Clocks", "Network", "Tests and performance", "Other"]);
-    assert_eq!(labels(&menu[4].children), ["check", "netbench", "memtest"]);
-    assert_eq!(menu[4].children.iter().map(|i| i.command.as_deref().unwrap()).collect::<Vec<_>>(), ["console check", "console netbench", "console memtest"]);
+    assert_eq!(labels(&menu[4].children), ["check", "netbench", "memtest", "panelgrid"]);
+    assert_eq!(menu[4].children.iter().map(|i| i.command.as_deref().unwrap()).collect::<Vec<_>>(), ["console check", "console netbench", "console memtest", "panelgrid"]);
     // Where wm holds the shell's commands, the shell's window comes first (211-APP-0044); Enter on it runs `shell`.
     let menu = menu::with_shell(catalogue(&programs(true)));
     assert_eq!(labels(&menu), ["Shell", "Files", "System", "Clocks", "Other"]);
@@ -3650,7 +3653,10 @@ fn a_run_logs_every_ten_seconds_and_in_sum_and_is_done_at_its_end() {
 fn console_and_the_tests_start_in_wm_the_rest_of_the_network_in_the_shell() {
     assert!(menu::starts_itself("console"));
     for name in menu::TESTS { assert!(menu::starts_itself(name), "{}", name); }
-    assert!(menu::CATEGORIES.iter().any(|(label, names)| *label == "Tests and performance" && *names == menu::TESTS));
+    assert!(menu::CATEGORIES.iter().any(|(label, names)| *label == "Tests and performance" && names.starts_with(menu::TESTS)));
+    // panelgrid is listed among them, and is a program of its own windows (100005-APP-0213).
+    assert!(menu::CATEGORIES.iter().any(|(label, names)| *label == "Tests and performance" && names.contains(&"panelgrid")));
+    assert!(!menu::starts_itself("panelgrid"));
     for name in ["agent", "msg", "tgtxt", "mail", "www", "netcheck", "telnet"] { assert!(!menu::starts_itself(name), "{}", name); }
 }
 
@@ -5289,4 +5295,91 @@ fn a_whole_screen_leaves_the_other_screen_to_the_desk() {
     wm.relayout(screens::layout((160, 50), &[]), 100);
     assert_eq!(wm.whole_news.drain(..).collect::<Vec<_>>(), vec![Ended { id: 1, why: "the screens changed" }]);
     assert!(wm.desk.whole.is_none());
+}
+
+#[test]
+fn the_window_in_front_opens_the_keys_for_its_field_and_no_other_does() {
+    // window.wit 2.1's mark (100005-KRN-0412), as main.rs passes it: the window in front's, if it set it.
+    let mut wm = Wm::new(90, 103);
+    wm.touch = true;
+    wm.desk.add(text(1, "edit"));
+    wm.desk.add(text(2, "shell"));
+    assert!(!wm.keyboard.open);
+    assert!(!wm.text_wanted(Some(1)) && !wm.keyboard.open, "a window behind cannot open the keys");
+    assert!(wm.text_wanted(Some(2)) && wm.keyboard.open && wm.keyboard_panel().is_some(), "the window in front opens them");
+    assert!(!wm.text_wanted(Some(2)) && wm.keyboard.open, "the same mark again changes nothing");
+    assert!(wm.text_wanted(None) && !wm.keyboard.open, "its mark cleared hides them");
+    // The user hid them for the field: hidden while the mark stays, open when it comes again.
+    wm.text_wanted(Some(2));
+    wm.hide_keyboard();
+    assert!(!wm.text_wanted(Some(2)) && !wm.keyboard.open);
+    wm.text_wanted(None);
+    assert!(wm.text_wanted(Some(2)) && wm.keyboard.open);
+    // Another window brought in front without the mark: they hide.
+    wm.desk.raise(1);
+    assert!(wm.text_wanted(None) && !wm.keyboard.open);
+    // Keys the user opened by their icon stay when no field wants them.
+    wm.show_keyboard(false);
+    wm.desk.raise(2);
+    wm.text_wanted(Some(2));
+    wm.desk.raise(1);
+    wm.text_wanted(None);
+    assert!(wm.keyboard.open, "the user's own keys");
+    wm.hide_keyboard();
+    // Under a dialog of wm a program's mark opens nothing; out of touch mode there are no keys.
+    wm.key(alt_char('r'));
+    assert!(wm.status().starts_with("MODE=RUN"), "{}", wm.status());
+    wm.key(key(KEY_ESC));
+    let mut wm = Wm::new(90, 103);
+    wm.desk.add(text(1, "edit"));
+    wm.text_wanted(Some(1));
+    assert!(!wm.keyboard.open, "no touch mode");
+}
+
+#[test]
+fn a_whole_screen_comes_from_wms_own_state_and_ends_by_the_programs_end_and_the_menu_key() {
+    use desk::WholeNews::*;
+    use window::{bytes, Grant, Kind, Surface};
+    let layout = screens::from_pixels((720, 1650), &[screens::Placed { x: 0, y: 0, width: 720, height: 1650, first: true }], (8, 16));
+    let mut wm = Wm::new(layout.cols, layout.rows);
+    wm.touch = true;
+    wm.relayout(layout, 100);
+    wm.desk.add(pixels(1, "panelgrid", 320, 176));
+    // A program that writes a grant into its own header has none: wm reads no grant from a header (100005-KRN-0413).
+    #[repr(align(4096))]
+    struct Page([u8; 4096]);
+    let mut memory: Vec<Page> = (0..bytes(Kind::Pixels, 720, 1650).div_ceil(4096)).map(|_| Page([0; 4096])).collect();
+    let surface = unsafe { Surface::new(memory.as_mut_ptr().cast::<u8>(), memory.len() * 4096) };
+    surface.init(Kind::Pixels, 720, 1650, "panelgrid");
+    surface.set_grant(Some(Grant { screen: 0, width: 720, height: 1650, generation: 0 }));
+    assert_eq!(wm.whole(), None);
+    assert_ne!(wm.desk.content(1), Rect::new(0, 0, wm.desk.cols, wm.desk.rows), "its frame, not the screen");
+    // Its ask is a question; only the user's yes grants it.
+    surface.ask_whole(Some(0));
+    let (ask, _) = surface.whole_ask();
+    wm.ask_whole(1, ask.unwrap()).unwrap();
+    assert_eq!(wm.whole(), None, "asked, not granted");
+    wm.key(key(KEY_LEFT));
+    wm.key(key(KEY_ENTER));
+    assert_eq!(wm.whole(), Some((1, 0)));
+    assert_eq!(wm.whole_news.drain(..).collect::<Vec<_>>(), vec![Granted { id: 1, screen: 0 }]);
+    // Ends: the program's 0 in its ask, the menu key (a phone's Power held, never the program's), the program's end.
+    for (end, why) in [(0, "the program ended it"), (1, "the menu key"), (2, "the window closed")] {
+        if wm.whole().is_none() { wm.ask_whole(1, 0).unwrap(); wm.key(key(KEY_LEFT)); wm.key(key(KEY_ENTER)); wm.whole_news.clear(); }
+        assert_eq!(wm.whole(), Some((1, 0)));
+        match end {
+            0 => wm.drop_whole(1),
+            1 => assert_eq!(wm.key(key(KEY_MENU)), Action::Redraw, "not forwarded"),
+            _ => { wm.remove(1); }
+        }
+        assert_eq!(wm.whole_news.drain(..).collect::<Vec<_>>(), vec![Ended { id: 1, why }]);
+        assert_eq!(wm.whole(), None);
+    }
+    // The program's 0 while the question is open: it closes as a refusal; the menu key without a grant goes on as before.
+    wm.desk.add(pixels(1, "panelgrid", 320, 176));
+    wm.ask_whole(1, 0).unwrap();
+    wm.drop_whole(1);
+    assert_eq!(wm.whole_news.drain(..).collect::<Vec<_>>(), vec![Refused { id: 1 }]);
+    assert!(wm.status().starts_with("MODE=NORMAL"), "{}", wm.status());
+    assert_eq!(wm.key(key(KEY_MENU)), Action::Forward);
 }

@@ -57,7 +57,7 @@ The maintainer asked for two things.
   - Tab, the arrows, Enter, a click and a finger reach each row.
   - On the aquarium's Motion page, Steering and Horizon fit or scroll.
   - Tested beside the page and above it, from 40×20 to 206×45 (tests/wm_host.rs).
-- [ ] The QEMU wm suite walks the three pages' rows, and the other suites reach the system pages at their new places (tests/qemu_smoke.py).
+- [x] The QEMU wm suite walks the three pages' rows, and the other suites reach the system pages at their new places (tests/qemu_smoke.py). Local x86 QEMU (4 CPUs, OVMF), on an image built from c2d7ffb00's code: the wm suite 22 PASS, audio 3 PASS (the Sound page), net 29 PASS (the Network page).
 - [ ] On the POCO, a turned phone shows the water level with the ground. This needs MOB's reading in `wm` and the operator's look.
 
 ## Progress
@@ -65,6 +65,8 @@ The maintainer asked for two things.
 2026-12-16: implemented and host-tested on `claude/wizardly-franklin-kec1a9`.
 - The QEMU suites' navigation was updated for the new pages.
 - Nothing has been seen on a phone: no tilt reading reaches `wm` on `main` or `fast-test` yet. Until it does, `level` draws along the screen.
+- In `fast-test`, merged beside MOB's first-person lens (000-APP-0190, 205-MOB-0023). The fish's lens is worked out on the screen's own rows and width inside the wider frame, so a frame of the screen's size is as before. The Eye lens row is the Motion page's last while a fish's eye is looked out of.
+- Checked in a scratch merge of this branch with `codex/205-MOB-0023-aquarium-lens`, never pushed: tests/wm_host.rs 93 pass, with MOB's lens test and 100005-MOB-0073's finger test moved to the Motion page. tests/aquarium_host.rs: 71 of 72 pass. The one that fails is MOB's `close_shrimp_in_the_live_reef_is_visible_for_the_last_eight_steps_before_contact`, which follows seed 2026's path; it fails the same way in a scratch merge of the commit before this task (told to MOB).
 
 ## Related
 

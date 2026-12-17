@@ -796,6 +796,8 @@ pub struct Wm {
     /// when the field goes.
     pub keyboard: Keyboard,
     keyboard_asked: bool,
+    /// The window in front whose field with a caret has the focus (window.wit 2.1, 100005-KRN-0412), as last told.
+    text_field: Option<u32>,
     /// What the programs are to hear about their asks for a whole screen (100005-APP-0213), oldest first; the caller
     /// takes them.
     pub whole_news: Vec<WholeNews>,
@@ -857,7 +859,7 @@ pub fn runs_read(text: &str, runs: &mut History<RUNS>) {
 }
 
 impl Wm {
-    pub fn new(cols: usize, rows: usize) -> Self { Self { desk: Desk::new(cols, rows), mode: Mode::Normal, notice: None, offer: None, drag: None, pointer: None, buttons: 0, grab: None, programs: Vec::new(), background: Config::default(), shell: false, lister: crate::settings::no_files, battery: None, fish: (None, Vec::new()), tilt: false, battery_minutes: false, hub: Vec::new(), runs: alloc::boxed::Box::new(History::new()), runs_changed: false, now: 0, pixels: (cols * 8, rows * 16), scale: 100, screens: Vec::new(), modes: crate::settings::ScreenModes::default(), title_press: None, menu_screen: 0, touch: false, native: (cols * 8, rows * 16), tap: None, keyboard: Keyboard::new(), keyboard_asked: false, safe: None, laid: screens::layout((cols, rows), &[]), whole_news: Vec::new() } }
+    pub fn new(cols: usize, rows: usize) -> Self { Self { desk: Desk::new(cols, rows), mode: Mode::Normal, notice: None, offer: None, drag: None, pointer: None, buttons: 0, grab: None, programs: Vec::new(), background: Config::default(), shell: false, lister: crate::settings::no_files, battery: None, fish: (None, Vec::new()), tilt: false, battery_minutes: false, hub: Vec::new(), runs: alloc::boxed::Box::new(History::new()), runs_changed: false, now: 0, pixels: (cols * 8, rows * 16), scale: 100, screens: Vec::new(), modes: crate::settings::ScreenModes::default(), title_press: None, menu_screen: 0, touch: false, native: (cols * 8, rows * 16), tap: None, keyboard: Keyboard::new(), keyboard_asked: false, text_field: None, safe: None, laid: screens::layout((cols, rows), &[]), whole_news: Vec::new() } }
 
     /// wm's scale became `scale`, its grid `cols` × `rows` (000-APP-0061): the frames follow, an open Settings
     /// window too; the pointer is placed again by the next mouse event.
@@ -941,6 +943,18 @@ impl Wm {
         true
     }
 
+    /// The window granted a whole screen and that screen's index (100005-APP-0213), from wm's own state.
+    pub fn whole(&self) -> Option<(u32, usize)> {
+        let (id, area) = self.desk.whole?;
+        self.laid.screens.iter().position(|&s| s == area).map(|screen| (id, screen))
+    }
+
+    /// Window `id`'s program ended its ask or its grant (window.wit 2.1): the question for it closes, the screen comes back.
+    pub fn drop_whole(&mut self, id: u32) {
+        if self.desk.whole.is_some_and(|(w, _)| w == id) { self.end_whole("the program ended it"); }
+        if matches!(self.mode, Mode::Grant { id: asked, .. } if asked == id) { self.mode = Mode::Normal; self.whole_news.push(WholeNews::Refused { id }); }
+    }
+
     /// Window `id` gone with its program: a whole screen it had, or the question for one, ends with it.
     pub fn remove(&mut self, id: u32) -> Option<Win> {
         if self.desk.whole.is_some_and(|(w, _)| w == id) { self.end_whole("the window closed"); }
@@ -990,6 +1004,18 @@ impl Wm {
         self.sync_keyboard();
     }
 
+    /// Window `id` in front says a field of its own with a caret has the focus, or None that none has (window.wit 2.1,
+    /// 100005-KRN-0412): the keys open when the mark comes and hide when it goes, unless the user hid them for that field,
+    /// which keeps them hidden until the mark comes again. A window behind, or one under a dialog of wm, cannot open them.
+    /// Whether the window that wants text changed.
+    pub fn text_wanted(&mut self, id: Option<u32>) -> bool {
+        let id = id.filter(|&id| self.desk.focus() == Some(id) && matches!(self.mode, Mode::Normal));
+        if id == self.text_field { return false; }
+        self.text_field = id;
+        if id.is_some() { self.show_keyboard(true) } else { self.sync_keyboard() }
+        true
+    }
+
     /// The on-screen keyboard hidden: by its ▼, or because its field went.
     pub fn hide_keyboard(&mut self) {
         (self.keyboard.open, self.keyboard_asked) = (false, false);
@@ -1000,7 +1026,7 @@ impl Wm {
     /// The desk's rows kept for the on-screen keyboard brought to what it shows now; it hides with touch mode and with
     /// the field that asked for it (a dismissal by its ▼ is the user's and stays while that field is edited).
     pub fn sync_keyboard(&mut self) {
-        if self.keyboard.open && (!self.touch || (self.keyboard_asked && !matches!(self.mode, Mode::Run(_)))) {
+        if self.keyboard.open && (!self.touch || (self.keyboard_asked && !matches!(self.mode, Mode::Run(_)) && self.text_field.is_none())) {
             (self.keyboard.open, self.keyboard_asked) = (false, false);
             self.keyboard.cancel();
         }
@@ -1228,8 +1254,10 @@ impl Wm {
             }
             Mode::Normal => {}
         }
-        // Any key of wm gives a whole screen back first (100005-APP-0213); Alt+F does nothing else.
+        // Any key of wm gives a whole screen back first (100005-APP-0213); Alt+F does nothing else. A device's menu key
+        // (a phone's Power held) is the way out a program never receives while it has the screen.
         if key.alt() && self.end_whole("a key of wm") && key.letter() == Some('f') { return Action::Redraw; }
+        if key.code() == Code::Menu && self.end_whole("the menu key") { return Action::Redraw; }
         let focus = self.desk.focus();
         if !key.alt() {
             if focus.is_some() { return Action::Forward; }

@@ -1,6 +1,7 @@
 //! Host tests of window surfaces (libmind/src/window.rs, issue 157): the header the broker writes, what the manager
 //! accepts from a program it cannot trust, the input queue and the changed rectangle; a surface drawn as a frame for
-//! a recorder (issue u014).
+//! a recorder (issue u014); window.wit 2.1's bound by area and the header's fields for the keys and a whole screen
+//! (100005-KRN-0412, 100005-KRN-0413).
 #[allow(dead_code)]
 #[path = "../common/abi.rs"]
 mod abi;
@@ -130,8 +131,8 @@ fn pointer_events_of_a_window() {
     assert_eq!(window::pointer_position(word), Some((77, 21)));
     assert_eq!(pointer_absolute_fields(word), Some((POINTER_LEFT, 77, 21, -1)));
     assert_eq!(window::pointer_position(window::pointer_at(0, 300, 5000, 9, 0)), Some((300, POINTER_SCALE - 1)), "kept within the field");
-    let (w, h) = window::MAX_PIXELS;
-    assert_eq!(window::pointer_position(window::pointer_at(0, w - 1, h - 1, 0, 0)), Some((w - 1, h - 1)), "a pixel window's last pixel (205-KRN-0394)");
+    let side = window::MAX_SIDE;
+    assert_eq!(window::pointer_position(window::pointer_at(0, side - 1, side - 1, 0, 0)), Some((side - 1, side - 1)), "a pixel window's last pixel (205-KRN-0394, 100005-KRN-0413)");
     assert_eq!(pointer_absolute_fields(window::pointer_at(0, 1, 2, 9, 0)), Some((0, 1, 2, 7)), "the wheel too");
     assert_eq!(abi::pointer_across(window::pointer_at(0, 1, 2, 0, -3)), -3, "the horizontal steps too (211-APP-0090)");
     // The kernel's mouse events carry motion, not a position.
@@ -175,4 +176,98 @@ fn a_surface_drawn_as_a_frame() {
     assert!(t.draw(&mut small, 12, 20));
     assert_eq!(&small[..8], &frame[..8]);
     assert_eq!(small[19 * 12 + 11], frame[19 * w + 11]);
+}
+
+#[test]
+fn a_pixel_surface_is_bounded_by_its_area() {
+    use window::{fit_pixels, pixels_fit, MAX_AREA, MAX_BYTES};
+    // The POCO's portrait raster and other phones' fit; 1920 × 1200's memory is the most (100005-KRN-0413).
+    for (w, h) in [(720, 1650), (1650, 720), (1200, 1920), (1080, 1920), (1920, 1200), (4096, 1), (1, 4096), (1279, 799)] {
+        assert!(pixels_fit(w, h), "{w}x{h}");
+        assert!(bytes(Kind::Pixels, w, h) <= MAX_BYTES, "{w}x{h} in the memory of 1920x1200");
+    }
+    for (w, h) in [(4097, 1), (1, 4097), (1921, 1201), (2560, 1440), (0, 10), (10, 0)] { assert!(!pixels_fit(w, h), "{w}x{h}"); }
+    assert_eq!(MAX_AREA, 1920 * 1200);
+    // A size within the bound kept; a larger one shrunk alike on both sides, to the largest that fits.
+    assert_eq!(fit_pixels(720, 1650), (720, 1650));
+    assert_eq!(fit_pixels(0, 0), (1, 1));
+    for (w, h) in [(2560, 1440), (3840, 2160), (5000, 300), (4096, 4096), (9000, 9000)] {
+        let (a, b) = fit_pixels(w, h);
+        let (cw, ch) = (w.min(window::MAX_SIDE), h.min(window::MAX_SIDE));
+        assert!(pixels_fit(a, b), "{w}x{h} -> {a}x{b}");
+        assert!(a * b > MAX_AREA * 99 / 100 || (a, b) == (cw, ch), "{w}x{h} -> {a}x{b}: near the most");
+        assert!((a * ch).abs_diff(b * cw) <= cw + ch, "{w}x{h} -> {a}x{b}: the shape kept");
+    }
+    assert_eq!(fit_pixels(2560, 1440), (2024, 1138));
+}
+
+#[test]
+fn the_headers_fields_are_inside_it_and_clear_of_each_other() {
+    let fields = window::FIELDS;
+    for &(name, at, len) in &fields {
+        assert!(len > 0 && at + len <= window::HEADER, "{name} inside the header");
+        assert_eq!(at % 4, 0, "{name} aligned");
+    }
+    for (i, &(a, at, len)) in fields.iter().enumerate() {
+        for &(b, bt, blen) in &fields[i + 1..] { assert!(at + len <= bt || bt + blen <= at, "{a} and {b} overlap"); }
+    }
+    let at = |name: &str| fields.iter().find(|f| f.0 == name).map(|f| f.1).unwrap();
+    // window.wit 2.1's places (100005-KRN-0412, 100005-KRN-0413): after the cursor, before the state, the screens after the events.
+    assert_eq!([at("wants-text"), at("whole-ask"), at("whole-asks"), at("grant"), at("grant-raster"), at("grant-generation"), at("handed")], [100, 104, 108, 112, 116, 120, 124]);
+    assert_eq!((at("state"), at("screens")), (128, 1024));
+    assert_eq!(at("events") + window::EVENTS * 8, at("screens"));
+}
+
+#[test]
+fn a_programs_text_mark_its_ask_and_the_managers_grant() {
+    use window::{Grant, Screen, SCREENS};
+    let mut memory = region(bytes(Kind::Pixels, 720, 1650));
+    let s = surface(&mut memory);
+    s.init(Kind::Pixels, 720, 1650, "panelgrid");
+    // A fresh header is 2.0's behaviour: no mark, no ask, no grant, no screens.
+    assert!(!s.wants_text());
+    assert_eq!((s.whole_ask(), s.grant(), s.handed()), ((None, 0), None, 0));
+    let mut screens = [Screen::default(); SCREENS];
+    assert_eq!(s.screens(&mut screens), (0, 0));
+    // The program's mark for the keys (100005-KRN-0412): exactly 1 is yes.
+    s.set_wants_text(true);
+    assert!(s.wants_text());
+    s.set_wants_text(false);
+    assert!(!s.wants_text());
+    raw(&mut memory)[100..104].copy_from_slice(&7u32.to_le_bytes());
+    let s = surface(&mut memory);
+    assert!(!s.wants_text(), "another value is no");
+    // The ask and its count (100005-KRN-0413).
+    s.ask_whole(Some(1));
+    assert_eq!(s.whole_ask(), (Some(1), 1));
+    s.ask_whole(None);
+    assert_eq!(s.whole_ask(), (None, 2));
+    raw(&mut memory)[104..108].copy_from_slice(&9u32.to_le_bytes());
+    let s = surface(&mut memory);
+    assert_eq!(s.whole_ask().0, None, "a screen past the list is none");
+    // The manager's screens: names cut where a character ends within 20 bytes, at most four.
+    let list = [Screen::new("POCO-DSI", 720, 1650, 0), Screen::new("HDMI-A-1", 1920, 1080, 1), Screen::new("экран-длинное-имя", 1280, 800, 6)];
+    s.set_screens(&list, 7);
+    assert_eq!(s.screens(&mut screens), (3, 7));
+    assert_eq!((screens[0].name(), screens[0].width, screens[0].height, screens[0].turns), ("POCO-DSI", 720, 1650, 0));
+    assert_eq!((screens[1].name(), screens[1].turns), ("HDMI-A-1", 1));
+    assert_eq!((screens[2].name(), screens[2].turns), ("экран-длин", 2), "cut at 20 bytes where a character ends; turns of a quarter, modulo 4");
+    s.set_screens(&[list[0]; 6], 8);
+    assert_eq!(s.screens(&mut screens), (4, 8), "four at most");
+    raw(&mut memory)[1024..1028].copy_from_slice(&99u32.to_le_bytes());
+    let s = surface(&mut memory);
+    assert_eq!(s.screens(&mut screens).0, 4, "a count a program wrote is bounded");
+    // The grant's copy and the frames handed on.
+    let grant = Grant { screen: 0, width: 720, height: 1650, generation: 8 };
+    s.set_grant(Some(grant));
+    assert_eq!(s.grant(), Some(grant));
+    s.changed(None); s.changed(None);
+    s.hand_on(s.changes());
+    assert_eq!(s.handed(), 2, "the frame of the second change");
+    s.set_grant(None);
+    assert_eq!(s.grant(), None);
+    assert_eq!(&raw(&mut memory)[112..124], &[0u8; 12], "cleared whole");
+    // None of it touches the program's size, cursor, state or events.
+    let s = surface(&mut memory);
+    assert_eq!((s.check(), s.cursor(), s.state(), s.queued()), (Some((Kind::Pixels, 720, 1650)), None, 0, 0));
 }

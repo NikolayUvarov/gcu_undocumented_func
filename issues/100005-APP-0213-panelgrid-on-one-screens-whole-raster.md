@@ -1,6 +1,6 @@
 # 100005-APP-0213 — panelgrid on one screen's whole raster, started from the console and the launcher, and the desk given back
 
-**Type:** tools (`wm/`, a new program) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** open (2026-12-16) · **Blocked by:** KRN's answer to "One screen's whole raster for a pixel window" in [requests-KRN.md](requests-KRN.md) for the program's ask; `wm`'s side does not wait · **Asked by:** the mobile track (`MOB`) for the maintainer, 2026-12-16 ([requests-APP.md](requests-APP.md), "Standalone panelgrid and display handoff"; `ALL/2026-12-16T2009Z-MOB-panelgrid-standalone-bench-program.md` on `internal-dev-messages`) · **Roadmap:** H / 100005, G · **Constitution:** MC-3.11, MC-6.3, MC-12.1, MC-12.3, MC-12.4
+**Type:** tools (`wm/`, a new program) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** open (2026-12-16) · **Blocked by:** nothing for `wm` and the program (KRN's answer is 100005-KRN-0413, made on this branch for KRN's review); Effector's bench lines wait for `init`'s mintable `BADGE_BENCH` client (KRN) · **Asked by:** the mobile track (`MOB`) for the maintainer, 2026-12-16 ([requests-APP.md](requests-APP.md), "Standalone panelgrid and display handoff"; `ALL/2026-12-16T2009Z-MOB-panelgrid-standalone-bench-program.md` on `internal-dev-messages`) · **Roadmap:** H / 100005, G · **Constitution:** MC-3.11, MC-6.3, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -51,16 +51,16 @@ What stands in the way today (read in the tree on 2026-12-16):
 
 ## Acceptance criteria
 
-- [ ] KRN numbered the ask, or answered with another way that gives the same.
+- [x] KRN numbered the ask, or answered with another way that gives the same: [100005-KRN-0413](100005-KRN-0413-one-screens-whole-raster-for-a-pixel-window.md) and [100005-KRN-0412](100005-KRN-0412-a-window-that-says-it-wants-text.md), which KRN gave APP to make.
 - [ ] wm, host tests:
   - the grant is refused without the user's yes;
   - the whole raster is shown at 1:1 at 720 × 1650, 1650 × 720, 1280 × 800 and an odd 1279 × 799, at 100, 150 and 200 %;
   - with two screens, the other one keeps answering;
   - each end gives back the desk, the keys and the first tap: exit, crash, the way out, sleep and a new generation.
-- [ ] panelgrid, host tests: its command line, covering ranges, a stale session, a repeated command, an unknown screen and too long a line.
+- [x] panelgrid, host tests: its command line, covering ranges, a stale session, a repeated command, an unknown screen and too long a line.
 - [ ] QEMU x86-64: panelgrid is started from the shell and from the launcher on the 1280 × 800 desk, and its frame is acknowledged. `stop` gives back the desk, and the next tap works.
 - [ ] On the POCO and a second panel: MOB's and the maintainer's, by 100005-MOB-0078's criteria.
-- [ ] `docs/tools` describes the program and the grant.
+- [x] `docs/tools` describes the program and the grant ([panelgrid.md](../docs/tools/panelgrid.md)).
 
 ## Related
 
@@ -103,3 +103,38 @@ Not done:
 - **The interface and the program.** KRN's interface, the program `panelgrid` around its command line, its QEMU check and `docs/tools` wait for KRN's answer.
 - **The phone's way out.** Its call from MOB's Power-key menu is `Wm::end_whole`, not wired yet.
 - **The owner's list.** The grant without a question (plan item 2) is not done. It needs the program's name from the kernel's process list, never from the window's title.
+
+2026-12-17: the program and its grant through `window.wit` 2.1 (100005-KRN-0412 and 0413, which KRN gave APP to make, are on this branch for KRN's review).
+- **`panelgrid`** (`panelgrid/`, a window program; `02_build.sh` builds it):
+  - **Its console** is a text window of its own. A typed line, the program's arguments and the lines of its text input are commands (`commands.rs`), each answered in one line there and in its log. Esc on an empty line ends it.
+  - **The screens** come from its console window's header: `wm` writes them into every window's. Started outside `wm` it refuses.
+  - **`start --screen NAME`** opens a pixel window with room for that screen's raster and asks for the screen whole. A screen larger than a pixel window (1920 × 1200 in all) is refused by name, and `list` marks it `(too large)`.
+  - **The session ends** when `wm` clears the grant (its way out, a new layout), the window closes, no grant comes in 60 s, the screens' generation changes, or no command comes for 600 s. The console says `ENDED SESSION n: why`.
+  - **In the pattern:** a tap, Right, Enter or Space shows the next page, Left the one before, `h` holds, Esc or `q` stops.
+  - **The pages** (`pattern.rs`, APP's stand-in until MOB's generator is on `main`): frames at insets 0 to 80, grids, the lit field and RGB/CMY checkerboards in two phases. The edge is white on every page. `next`, `prev` and `play` step through ten of them. A label in the middle names the screen, the raster, the generation, the pattern, the session and the frame, left out below 320 px.
+  - **Acknowledgements.** `SUBMITTED SESSION s FRAME f GENERATION g RASTER wxh TURNS t PATTERN p AT ms MS`, once `wm` wrote that frame's count of changes as handed on. Only frames drawn under the grant at its raster count, one at a time, each waiting up to 2 s. There is no `SHOWN`, since no count of frames scanned out exists.
+- **`wm`:**
+  - the launcher lists panelgrid under Tests and performance (`wm/src/menu.rs`);
+  - it writes at 124 the count of changes of the frame it handed on, once per new frame (`Live::handed`);
+  - it prints its state line when an ask opens the question.
+- **Docs:** [docs/tools/panelgrid.md](../docs/tools/panelgrid.md) and its Russian version.
+- **Host tests**, all on this cloud container:
+  - `tests/panelgrid_host.rs`: 6 pass. They cover the command line, the ten pages and a play, each page's white edge and nothing past the raster at 720 × 1650, 1650 × 720, 1280 × 800, 1279 × 799 and 3 × 3, the frames' insets, the grid, the two phases and the label.
+  - `tests/wm_host.rs`: 93 pass. `tests/window_host.rs`: 10 pass.
+- **QEMU x86-64** (TCG, 4 CPUs, this container), `wm_suite`'s `panelgrid_window`. Started from the run line, panelgrid's console named `boot` at 1280 × 800. `start --screen boot` asked for it, and `wm` granted it after the user's Allow.
+  - The frames page covered the raster at 1:1. Its four corner pixels were white, with lines at insets 4, 8 and 12 and the field between.
+  - Frame 0 and, after Right, frame 1 (the 16-pixel grid, its lines at x 16 and 32) were each acknowledged once, in the same generation.
+  - Esc stopped the session: the window went, the desk came back, and the next click was a click.
+  - In a second session, Alt+F ended the grant, and panelgrid ended the session with it. Esc at the console ended panelgrid.
+  - The `wm` suite passed whole, 23 checks, rc 0.
+- **Found by that check, fixed:**
+  - With a bare count at 124, frame 0 was acknowledged twice. The frame drawn for the desk before the grant was counted after it, and acknowledged as the raster's. The field now names the frame (100005-KRN-0413's progress).
+  - `wm` printed no state line when an ask opened its question.
+
+Not done:
+- **QEMU from the shell's window and the launcher.** The check starts panelgrid from `wm`'s run line. The launcher's entry is covered by `tests/wm_host.rs` only.
+- **The phone's way out and the end on sleep.** MOB's Power-key menu and its panel sleep are to call `Wm::end_whole`.
+- **The owner's list:** the grant without a question.
+- **Effector's bench lines** (100005-EFF-0049, on `main`). They need a `BADGE_BENCH` client lent to panelgrid: `init`'s mintable client (KRN), then the shell's lending (APP).
+- **MOB's generator** in place of `pattern.rs`'s pages, once it is on `main`.
+- **The POCO and a second panel:** MOB's and the maintainer's.
