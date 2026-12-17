@@ -173,3 +173,44 @@ impl Policy {
         Action::Hold
     }
 }
+
+// Inputs from the board services, never raw register access by the role policy.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Port {
+    pub id_low_before: bool,
+    pub id_low_after: bool,
+    pub pmic_cable: bool,
+    pub part: [u8; 2],
+    pub control: u8,
+    pub timer: u8,
+    pub status: u8,
+    pub fault: u8,
+    pub vbus: u8,
+}
+
+impl Port {
+    // Only a complete, single transaction group bracketed by identical ID samples is usable.
+    pub fn sample(self) -> Option<Sample> {
+        if self.id_low_before != self.id_low_after || self.part != [2, 0xa2] { return None; }
+        let boost = self.control & 0x20 != 0;
+        let good = self.vbus & 0x80 != 0;
+        let cable = self.pmic_cable;
+        let supply = if self.fault != 0 || self.status & 3 != 0 {
+            Supply::Fault
+        } else if boost || self.status >> 5 == 7 {
+            // A sourced bus can itself set VBUS_GD. Never infer an incoming cable from that bit alone.
+            if boost && self.status == 0xe0 && !cable && self.timer & 0x30 == 0 {
+                Supply::Sourcing
+            } else {
+                Supply::Fault
+            }
+        } else if cable && good && self.status & 4 != 0 && matches!(self.status >> 5, 1 | 2) {
+            Supply::External
+        } else if !cable && !good && self.status == 0 && self.timer & 0x30 == 0 {
+            Supply::Absent
+        } else {
+            return None;
+        };
+        Some(Sample { grounded: self.id_low_before, supply })
+    }
+}

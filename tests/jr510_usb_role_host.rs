@@ -222,3 +222,63 @@ fn a_failed_gadget_start_cannot_bypass_power_or_exit_verification() {
         assert_eq!(steady(&mut p, 210, PC), Start(Gadget));
     }
 }
+
+const BATTERY: usb_role::Port = usb_role::Port {
+    id_low_before: true, id_low_after: true, pmic_cable: false, part: [2, 0xa2],
+    control: 0x1a, timer: 0x8f, status: 0, fault: 0, vbus: 0,
+};
+
+#[test]
+fn the_adapter_and_the_unlit_mouse_are_distinct_from_a_pc() {
+    let high = usb_role::Port { id_low_before: false, id_low_after: false, ..BATTERY };
+    assert_eq!(BATTERY.sample(), OTG);
+    assert_eq!(high.sample(), EMPTY);
+    for status in [0x24, 0x54] {
+        let pc = usb_role::Port { pmic_cable: true, status, vbus: 0x80, ..high };
+        assert_eq!(pc.sample(), PC);
+        assert_eq!(usb_role::Port { id_low_after: true, ..pc }.sample(), None);
+        assert_eq!(usb_role::Port { id_low_before: true, id_low_after: true, ..pc }.sample(), CONFLICT);
+    }
+    for status in [0x64, 0x84, 0xa4, 0xc4] {
+        let charge = usb_role::Port { pmic_cable: true, status, vbus: 0x80, ..high };
+        assert_eq!(charge.sample(), None);
+    }
+}
+
+#[test]
+fn no_inconsistent_status_or_single_fault_permits_starting_a_source() {
+    use usb_role::Port;
+    for status in 0..=255 {
+        for vbus in [0, 0x80] {
+            for pmic_cable in [false, true] {
+                let s = Port { status, vbus, pmic_cable, ..BATTERY }.sample();
+                assert_eq!(s == OTG, status == 0 && vbus == 0 && !pmic_cable);
+                assert_ne!(Port { control: 0x3a, status, vbus, pmic_cable, ..BATTERY }.sample(), OTG);
+            }
+        }
+    }
+    for bit in 0..8 {
+        assert_eq!(Port { fault: 1 << bit, ..BATTERY }.sample(), OVERCURRENT);
+    }
+    assert_eq!(Port { part: [2, 0xa1], ..BATTERY }.sample(), None);
+    assert_eq!(Port { timer: 0x9f, ..BATTERY }.sample(), None);
+    assert_eq!(Port { id_low_before: false, ..BATTERY }.sample(), None);
+}
+
+#[test]
+fn the_first_bad_sample_on_a_sourcing_port_requires_a_cut() {
+    use usb_role::Port;
+    let active = Port { control: 0x3a, status: 0xe0, ..BATTERY };
+    for vbus in [0, 0x80] {
+        assert_eq!(Port { vbus, ..active }.sample(), BOOST);
+    }
+    for damaged in [
+        Port { pmic_cable: true, ..active }, Port { status: 0xe4, ..active },
+        Port { status: 0, ..active }, Port { timer: 0xaf, ..active },
+        Port { control: 0x1a, ..active }, Port { id_low_after: false, ..active },
+        Port { fault: 0x40, ..active }, Port { part: [0xff; 2], ..active },
+    ] {
+        let mut p = Policy::boot(Host);
+        assert!(matches!(p.sample(1, damaged.sample()), CutPower(_)));
+    }
+}
