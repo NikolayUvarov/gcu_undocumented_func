@@ -25,7 +25,7 @@ The `tls` line reached the test's output only after 104000-PRX-0006 added `dmesg
 
 ## What to do in a check
 
-- **A check whose guest verifies certificates made at run time,** or compares its clock with the host's, starts its VM with `rtc="utc"`. On main at `d6e97ad46`, 52 `VM(…)` calls already do. `proxy_check` follows in 104000-PRX-0006, and KRN-0359's rewrite of it as well.
+- **A check whose guest verifies certificates made at run time,** or compares its clock with the host's, starts its VM with `rtc="utc"`. On main at `d6e97ad46`, 52 `VM(…)` calls already do. `proxy_check` does too since `6fea3f119` (104000-PRX-0006, landed with KRN-0359's rewrite of it, 2026-12-17).
 - **The other way out,** which KRN named and nobody has taken yet: start the test CA's certificates a day early. That would cover every user of the test CA at once. openssl 3.0's `x509 -req` has no start date, so it needs `openssl ca -startdate`.
 - **A failure that names only a 502 or a refused handshake** should be checked against `tls`'s log first. `NotValidYet` or `Expired` with times hours apart points to this.
 
