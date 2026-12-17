@@ -123,3 +123,47 @@ pin status through the existing GPIO mapping before and after the RPM
 votes and the camera transition. Do not change pin direction, output,
 backlight, clock or voltage. Record three masked bits per field at up
 to ten times through 45 s. A GPIO sample cannot measure rail voltage.
+
+### Handset observation in B38, 2026-12-17 UTC
+
+On fdc4f4423 the USB trial was confirmed at 7.540 s, ahead of W4 at
+9.249 s. WMI was ready at 15.488 s and the passive diagnostic stopped
+the VDEV at 16.931 s. The external camera still showed the desktop
+at 13:20:22 UTC and darkness at 13:20:26, persisting at 13:20:51.
+All ten samples between 2.239 and 45.000 s showed DIR 7, OUT 7,
+PIN 7. DSI power, mode, video, FIFO and PHY matched at 1.674,
+24.007 and 32.006 s. The phone remained reachable on USB.
+
+There is no sustained low on ENP, ENN or RESET in these samples. A
+short pulse, a lost panel rail, a stopped pixel clock or a stalled
+video source remain possible. The next isolation test should separate
+RPM startup from the later modem and WMI stages, preserving the paired
+USB control. Do not infer a working display from a confirmed boot.
+
+### Panel during the single-channel PDEV reduction, 2026-12-17 UTC
+
+On B40 (820944437), the camera saw the desktop at 13:44:53, a dark
+panel at 13:44:58 and still no picture at 13:45:23. All ten GPIO
+samples through 45.007 s read DIR 7, OUT 7, PIN 7. DSI POWER, MODE,
+VIDEO and FIFO were unchanged. The PHY value was 0x1528 at 1.562
+and 24.006 s, then 0x1fbc at 32.020 s. B34 and B36 also sampled
+both values. Neither an individual sample nor the USB confirmation
+establishes when scanout stopped. USB and the updater remained available.
+
+### B56 station display and RPM isolation (2026-12-17 UTC)
+
+The signed USB station trial 5a431ce24 confirmed slot B at BOOT1 sequence
+146. RPM acknowledged at 2.141 s, GLINK opened at 2.165 s, mission mode
+at 11.022 s and the paired station at 12.414 s. The camera saw the desktop
+at 18:12:46 and 18:12:54 UTC, then a dark panel at 18:13:01, 18:13:17
+and 18:14. The compositor and USB agent kept running. The driver accepted
+only listening, with no chosen country and no remembered network.
+
+For the B58 trial the signed SD power profile with USB and
+MIND_POCO_RATE_PROBE=panel-rpm-only must stop immediately after W4.
+Require the existing paired private input, a B trial and no other radio
+mode. Check that the binary has no W5 startup path, no survey, no station
+or comparison. Match the panel with the external camera after a minute.
+The same nine RPM votes are used. No change to DSI, rails or voltages.
+This separates W4 from later AP communication with the modem. It cannot
+identify a particular rail or rule out independent activity in the modem.
