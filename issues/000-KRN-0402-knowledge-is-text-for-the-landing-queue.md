@@ -24,6 +24,10 @@
 1. `tests/land_test.py` passes with the new cases, among them a poll that fails twice and is said twice, after which the operation is still followed to its end.
 2. The next round's `push` merges a knowledge commit on main as text.
 
+## Progress (2026-12-17)
+
+Landed in round 246 (`main` 898111e4f22d). Criterion 1 holds: `tests/land_test.py` passes in the gate's host tests (r246b). Criterion 2 waits: `main` did not move while r246b was gated, so its push was a fast-forward with nothing to merge. The next round whose `main` gains a `knowledge/` commit meanwhile shows it.
+
 ## Related
 
 AGENTS.md section 4; [knowledge/README.md](../knowledge/README.md); 000-KRN-0342.

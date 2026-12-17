@@ -59,6 +59,8 @@ Each of these services polls today.
   - criterion 3, MOB's A733 run.
 - **Not changed:** the console's channel compares the kernel's line with the board's SPI. A console UART above SPI 15 would need the same mapping; no board has one yet.
 
+**2026-12-17:** landed in round 246 (`main` 898111e4f22d), the kernel's budget raised to 9002 in a commit of its own. The gate's aarch64 groups passed (r246b), the board from a device tree under U-Boot among them. Criteria 1 and 2 hold. Left: criterion 3, MOB's A733 run.
+
 ## Related
 
 - [178-KRN-0341](178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md): part B's line.
