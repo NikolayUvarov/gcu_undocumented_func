@@ -9958,6 +9958,11 @@ def vfs_suite(args):
             mounted = vm.service_logs("vfs_server", "AS RAM:")  # reading drains the log: both lines at once
             require(mounted, f"[VFS] MOUNTED FAT16 FROM {BOOT_DRIVE} AT LBA 2048 (DEVICE WRITABLE)")
             require(mounted, "[VFS] MOUNTED FAT16 FROM RAM AS RAM: (")
+            if args.arch == "aarch64" and getattr(args, "disk", None) == "nvme":
+                # The loader stopped the controller AAVMF left running before boot services ended (205-PRT-0023).
+                stop = re.search(r"BOOT: NVME [0-9A-F]{2}:[0-9A-F]{2}\.[0-9A-F]: SHUT DOWN \(COMPLETE IN \d+ MS\) AND DISABLED IN \d+ MS BEFORE THE HANDOVER: CC 0x[0-9A-F]+, CSTS 0x[0-9A-F]+", vm.log)
+                assert stop, vm.log[-3000:]
+                print(f"PASS: the loader stopped the firmware's NVMe before the handover (205-PRT-0023): {stop.group(0)}", flush=True)
             for command, answer in [("mkdir data/sub", "OK"), ("write data/notes.txt line one", "WROTE 9 BYTES"), ("write data/sub/a.txt alpha", "WROTE 6 BYTES"),
                                     ("mv data/sub/a.txt data/b.txt", "OK"), ("rm data/sub", "OK"), ("write ram:temp.txt scratch", "WROTE 8 BYTES"), ("sync", "OK")]:
                 require(vm.command(command), answer)
