@@ -139,3 +139,13 @@ short pulse, a lost panel rail, a stopped pixel clock or a stalled
 video source remain possible. The next isolation test should separate
 RPM startup from the later modem and WMI stages, preserving the paired
 USB control. Do not infer a working display from a confirmed boot.
+
+### Panel during the single-channel PDEV reduction, 2026-12-17 UTC
+
+On B40 (820944437), the camera saw the desktop at 13:44:53, a dark
+panel at 13:44:58 and still no picture at 13:45:23. All ten GPIO
+samples through 45.007 s read DIR 7, OUT 7, PIN 7. DSI POWER, MODE,
+VIDEO and FIFO were unchanged. The PHY value was 0x1528 at 1.562
+and 24.006 s, then 0x1fbc at 32.020 s. B34 and B36 also sampled
+both values. Neither an individual sample nor the USB confirmation
+establishes when scanout stopped. USB and the updater remained available.

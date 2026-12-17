@@ -252,3 +252,22 @@ leaving the list and running channel untouched. After 120 ms read one
 more statistic, then require STOP. No VDEV parameter change or second
 START. Keep both reports separate. No value from this diagnostic
 can authorize a station or establish radiated power.
+
+### PDEV reduction on the running channel, 2026-12-17 UTC
+
+The paired POCO confirmed B40 at sequence 98, via USB only. Built from
+820944437 with handoff 56 (fast-test a857c6c26). The release branch
+passed 40 library, 54 WCN host, 20 touch and 11 GLINK tests. Both
+signed packages passed AAVMF trial, unconfirmed and altered init
+fallback, and filesystem checks on disposable volumes.
+
+The firmware 0x342f0064 survey heard 13 BSS, ten with WPA2 CCMP.
+On UZ 2447 MHz, single-chain START returned 5 dBm and the PDEV
+statistic was 10 half-dBm. The driver lowered just the PDEV request
+to 4 half-dBm. The second statistic was 4 half-dBm without another
+channel list, START or VDEV change. Both records contained 240 data
+bytes. The interface acknowledged STOP at 16.937 s. This isolates
+the firmware statistic's response to a lower PDEV request, even
+without advertised COEX_SAR. It does not measure radiated power.
+The rate table still returned ZeroTail, the VDEV report remains
+unverified and no association or transmission was requested.
