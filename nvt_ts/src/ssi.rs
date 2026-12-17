@@ -35,6 +35,8 @@ pub const fn gpio_span(n: u8) -> usize { gpio_ext(n) + 4 }
 /// Status polls for one byte before a transfer is given up.
 const POLLS: u32 = 200_000;
 
+pub const PANEL_TIMES: [usize; 10] = [0, 8_000, 10_000, 16_000, 20_000, 24_000, 27_000, 30_000, 33_000, 45_000];
+
 pub trait Bus {
     fn ssi_read(&mut self, offset: usize) -> u32;
     fn ssi_write(&mut self, offset: usize, value: u32);
@@ -103,6 +105,20 @@ impl<B: Bus> Ssi<B> {
 
     /// GPIO n's level (an input's line, read through the block's external port).
     pub fn line(&mut self, n: u8) -> bool { self.bus.gpio_read(gpio_ext(n)) & 1 << (n % 32) != 0 }
+
+    /// Frost LV panel only. Bits 0, 1 and 2 name ENP, ENN and RESET respectively.
+    pub fn panel_lines(&mut self, now: usize, step: &mut usize) -> Option<[u8; 3]> {
+        if now < *PANEL_TIMES.get(*step)? { return None; }
+        *step = PANEL_TIMES.partition_point(|&t| t <= now);
+        let mut words = [0; 3];
+        for (i, n) in [27, 68, 69].into_iter().enumerate() {
+            let bit = 1 << (n % 16);
+            words[0] |= u8::from(self.bus.gpio_read(gpio_ddr(n)) & bit != 0) << i;
+            words[1] |= u8::from(self.bus.gpio_read(gpio_dr(n)) & bit != 0) << i;
+            words[2] |= u8::from(self.line(n)) << i;
+        }
+        Some(words)
+    }
 
     /// Sends `tx` with the select held low; the bytes received at the same time fill `rx` as far as it goes.
     pub fn transfer(&mut self, tx: &[u8], rx: &mut [u8]) -> Result<(), Fault> {

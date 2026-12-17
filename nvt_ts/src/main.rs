@@ -106,6 +106,9 @@ fn main(_info: &'static BootInfo) {
     }
     if cap_info(SLOT_DEV0).0 != CAP_KIND_MMIO || cap_info(SLOT_DEV1).0 != CAP_KIND_MMIO { mind::println!("{} NO SPI CONTROLLER IN SLOT_DEV0 OR NO GPIO BLOCK IN SLOT_DEV1", TAG); return; }
     let (Ok(ssi_regs), Ok(gpio_regs)) = (Mmio::map(SLOT_DEV0), Mmio::map(SLOT_DEV1)) else { mind::println!("{} ITS REGISTERS NOT MAPPED", TAG); return };
+    let observe = option_env!("MIND_POCO_SCAN_BENCH") == Some("sd-power8")
+        && a.lv && a.cs == 65 && a.irq == 9 && gpio_regs.len() >= ssi::gpio_span(69);
+    let mut step = 0;
     let gpio_span = ssi::gpio_span(a.cs).max(ssi::gpio_span(a.irq));
     if ssi_regs.len() < ssi::SPAN || gpio_regs.len() < gpio_span { mind::println!("{} ITS PAGES ARE {} AND {} BYTES, FEWER THAN {} AND {}", TAG, ssi_regs.len(), gpio_regs.len(), ssi::SPAN, gpio_span); return; }
     let (clock_hz, whence) = match a.clock_hz { Some(hz) => (hz, "FROM ITS ARGUMENT"), None => (args::DEFAULT_CLOCK_HZ, "ASSUMED: NO ARGUMENT") };
@@ -151,6 +154,11 @@ fn main(_info: &'static BootInfo) {
     let (mut failed, mut bad, mut watchdog, mut touched, mut handshake) = (0u32, 0u32, 0u32, false, false);
     loop {
         mind::time::sleep(POLL_MS);
+        if observe && step < ssi::PANEL_TIMES.len() {
+            if let Some([dir, out, pin]) = nvt.spi.0.panel_lines(mind::time::uptime_ms(), &mut step) {
+                mind::println!("{} PANEL ENP ENN RESET (BITS 0..2) DIR {} OUT {} PIN {}", TAG, dir, out, pin);
+            }
+        }
         if let Err(e) = nvt.read_here(map.event_buf, &mut buffer) {
             failed += 1;
             if failed.is_power_of_two() { mind::println!("{} A REPORT NOT READ: {:?} ({} SO FAR)", TAG, e, failed); }
