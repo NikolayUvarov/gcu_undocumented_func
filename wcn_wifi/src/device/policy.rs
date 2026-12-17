@@ -54,7 +54,7 @@ pub enum PowerStats {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Probe { Channel, Rate, Vdev }
+enum Probe { Channel, Rate, Vdev, PdevStep }
 
 /// A VDEV_GET_TX_POWER reply reports one chain. It does not acknowledge SET_PARAM.
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
@@ -137,6 +137,8 @@ pub struct Check {
     pub start_pdev: Option<u32>,
     pub tpc_services: Option<u8>,
     pub stats: PowerStats,
+    pub lower_stats: PowerStats,
+    pub lower_stats_len: usize,
     pub list_submitted: bool,
     pub vdev_limit_raw: Option<u8>,
     pub vdev_power: VdevPower,
@@ -407,26 +409,37 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
         self.probe_power(radio, 8, sleep, Probe::Vdev)
     }
 
+    /// Hold the passive channel description fixed and lower only the PDEV request once.
+    pub fn check_pdev_step(&mut self, radio: &wmi::WcnRadio, sleep: fn(usize)) -> Result<(), Error> {
+        self.probe_power(radio, 8, sleep, Probe::PdevStep)
+    }
+
     fn probe_power(&mut self, radio: &wmi::WcnRadio, channel: u8, sleep: fn(usize), probe: Probe) -> Result<(), Error> {
         if self.failed || !radio.station_pool(self.dma) || !radio.ready { return Err(Error::Transport); }
         if self.started || self.ap.is_some() || self.queue.count != 0 || radio.scanning
             || radio.joined_bssid != 0 { return Err(Error::Busy); }
         if radio.country != *b"UZ" { return Err(Error::Refused); }
         let cap = self.policy.cap(channel).ok_or(Error::Refused)?;
+        if probe == Probe::PdevStep && cap != 5 { return Err(Error::Refused); }
         if probe == Probe::Vdev && !matches!(cap, 2 | 5) { return Err(Error::Refused); }
         self.check.tpc_services = radio.tpc_services;
         let result = self.query_power(channel, cap, Some((sleep, probe)));
+        // A diagnostic change during a tune never leaves a station available for a join.
+        if probe == Probe::PdevStep {
+            self.poison();
+            return result.and(Err(Error::Refused));
+        }
         if result.is_err() { self.poison(); } else { self.stage = "TPC STOPPED"; }
         result
     }
 
-    fn sample_channel(&mut self, packet: &mut [u8; BUF]) -> PowerStats {
+    fn sample_channel(&mut self, packet: &mut [u8; BUF], len: &mut usize) -> PowerStats {
         let mut cmd = [0; 28];
         let mut fields = [0; 20];
         fields[..4].copy_from_slice(&PDEV_ONLY.to_le_bytes());
         WmiWriter::new(&mut cmd, REQUEST_STATS).unwrap().tlv(143, &fields).unwrap();
         match self.command(&cmd).and_then(|_| self.response(wmi::WMI_UPDATE_STATS_EVENTID, packet)) {
-            Ok(n) => stats_reply(&packet[..n], &mut self.check.stats_len),
+            Ok(n) => stats_reply(&packet[..n], len),
             Err(Error::Timeout) => PowerStats::Timeout,
             Err(_) => PowerStats::Transport,
         }
@@ -485,7 +498,7 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
         fields[8] = 2 * cap;
         WmiWriter::new(&mut cmd, 0x4003).unwrap().tlv(82, &fields).unwrap();
         self.command(&cmd[..20])?;
-        if matches!(diagnostic, Some((_, Probe::Rate | Probe::Vdev))) {
+        if matches!(diagnostic, Some((_, Probe::Rate | Probe::Vdev | Probe::PdevStep))) {
             self.stage = "UZ PASSIVE LIST";
             let n = wmi::passive_power_list(ch, cap, &mut cmd).map_err(|_| Error::Unsupported)?;
             self.command(&cmd[..n])?;
@@ -525,10 +538,28 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
         // A passive probe may sample a second source after refusal, never in the join path.
         if diagnostic.is_some() && result.is_err() && self.check.empty_tpc(ch) {
             self.stage = "PDEV STATS";
-            self.check.stats = self.sample_channel(&mut packet);
+            let mut len = 0;
+            self.check.stats = self.sample_channel(&mut packet, &mut len);
+            self.check.stats_len = len;
             // Reproduce the observed JR510 zero tail only. Never use this in tune or change the rejection.
             let matched = ch == 8 && self.check.tpc == Tpc::ZeroTail && start_matches
                 && self.check.stats == PowerStats::HalfDbm(2 * u32::from(cap));
+            if let Some((sleep, Probe::PdevStep)) = diagnostic {
+                if matched && cap == 5 && self.check.list_submitted {
+                    self.stage = "PDEV STEP";
+                    fields[8] = 4; // 2 dBm in half-dBm units, below the confirmed channel ceiling.
+                    WmiWriter::new(&mut cmd, 0x4003).unwrap().tlv(82, &fields).unwrap();
+                    if let Err(e) = self.command(&cmd[..20]) {
+                        self.check.lower_stats = PowerStats::Transport;
+                        self.stop_power_probe()?;
+                        return Err(e);
+                    }
+                    sleep(120);
+                    let mut lower_len = 0;
+                    self.check.lower_stats = self.sample_channel(&mut packet, &mut lower_len);
+                    self.check.lower_stats_len = lower_len;
+                }
+            }
             if matched && vdev && self.check.vdev_limit_raw == Some(2 * cap) {
                 self.stage = "VDEV POWER";
                 self.check.vdev_power = self.sample_vdev(&mut packet);
