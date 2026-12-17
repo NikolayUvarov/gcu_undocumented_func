@@ -37,10 +37,16 @@ class LiveEffector(unittest.TestCase):
         self.assertEqual(self.files["data/effector/policy"],
                          b"effector-policy 1\nagent on\nlog ring\nupdate check\nmax-bytes 1048576\n")
 
+    def test_donor_direct_address_is_validated_but_not_copied(self):
+        self.endpoint.write_text(self.config + "direct 192.168.1.8:8080\n")
+        ramvol.live_effector(self.files, self.endpoint, self.work)
+        self.assertNotIn(b"direct ", self.files["data/effector/effector.conf"])
+        self.assertNotIn(b"192.168.1.8", self.files["netpolicy.txt"])
+
     def test_invalid_endpoints(self):
         for old, new in (("https:", "http:"), ("token none", ""), ("token none", "token bad"),
                          ("192.0.2.4", "127.0.0.1"), ("192.0.2.4", "224.0.0.1"), ("ab"*32, "00"*32),
-                         ("old-board", "bad\nagent on"), ("operator", "z"*2048)):
+                         ("old-board", "bad\nagent on"), ("old-board", "ok\ndirect 192.0.2.4:8080"), ("operator", "z"*2048)):
             self.endpoint.write_text(self.config.replace(old, new))
             with self.subTest(case=new[:24]), self.assertRaises(ValueError):
                 ramvol.live_effector(self.files, self.endpoint, self.work)
