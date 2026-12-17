@@ -63,6 +63,18 @@ and DMA retention paths, role logging and USB agent recovery in init.
 The sampling gap, stop timeout and electrical state still need
 verification on the phone. The boot-time USB choice remains unchanged.
 
+## KRN review follow-up (2026-12-17)
+
+In the host model a PC unplugged during a successful gadget start
+now follows stop, exit and reset. A start failure stays quarantined
+after cutting any possible source. If termination is requested, the
+model waits at most another 500 ms for exit, then blocks with the
+old owner retained. An explicit operator retry grants one new attempt
+at power verification, stop and exit. A second timeout blocks again.
+There is no automatic retry or implicit DMA release. The supervisor
+must record each returned cut and quarantine reason when wired into
+init. Neither the operator command nor runtime logging is live yet.
+
 ## Related
 
 - [100005-MOB-0074](100005-MOB-0074-poco-otg.md), [100005-DRV-0151](100005-DRV-0151-a-dwc2-host-driver-in-usb-host.md), DRV's request in `issues/requests-DRV.md` (POCO C40 OTG input).
