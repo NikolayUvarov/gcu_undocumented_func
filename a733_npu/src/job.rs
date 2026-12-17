@@ -145,7 +145,7 @@ impl Encoder<'_> {
         }
         Ok(())
     }
-    fn byte(&mut self, byte: u8) -> Result<(), Refused> {
+    fn code_of(&self, byte: u8) -> Code {
         let sign = byte >> 7;
         let mut value = if sign != 0 { byte ^ 0xff } else { byte };
         let msb = log2(value as u32) as u8;
@@ -154,26 +154,20 @@ impl Encoder<'_> {
         let mut sym = self.map[bits as usize];
         if bits == 0 { bits = 1; }
         if sym == 255 { sym = self.map[7]; value = byte; bits = 8; } else { value = (value << 1) | sign; }
-        self.code[self.read % 6] = huffman(sym, value as u16, bits);
+        huffman(sym, value as u16, bits)
+    }
+    fn push(&mut self, code: Code) -> Result<(), Refused> {
+        self.code[self.read % 6] = code;
         self.read += 1;
         if self.read & 1 == 0 { self.emit_pair()?; }
         Ok(())
     }
-    // One 16-bit value as the byte coder codes a byte: ones' complement magnitude (up to 15 bits, the leading 1 implied)
-    // and sign, its bit length's symbol from the map; no verbatim form.
-    fn value(&mut self, v: i16) -> Result<(), Refused> {
-        let sign = (v < 0) as u16;
-        let m = if v < 0 { !v as u16 } else { v as u16 };
-        let msb = log2(m as u32) as u8;
-        let mut bits = if m != 0 { msb + 1 } else { 0 };
-        let sym = self.map[bits as usize];
-        if sym == 255 { return Err(Refused::Weights); }
-        if bits == 0 { bits = 1; }
-        let payload = if m != 0 { m & !(1u16 << msb) } else { 0 };
-        self.code[self.read % 6] = huffman(sym, (payload << 1) | sign, bits);
-        self.read += 1;
-        if self.read & 1 == 0 { self.emit_pair()?; }
-        Ok(())
+    fn byte(&mut self, byte: u8) -> Result<(), Refused> { let c = self.code_of(byte); self.push(c) }
+    // A 16-bit value as ACUITY's int16 streams carry it (178-DRV-0154): its high byte coded as a byte, its low byte as 8 raw
+    // bits ahead of the high byte's own bits.
+    fn word(&mut self, v: i16) -> Result<(), Refused> {
+        let c = self.code_of((v >> 8) as u8);
+        self.push(Code { part2: (v as u8) as u16 | c.part2 << 8, len: c.len + 8, ..c })
     }
     fn reset(&mut self) { self.start = self.bits.word; self.bits.buffer = 0; self.bits.held = 0; self.read = 0; self.code = [Code::default(); 6]; }
     // Remaining pairs and bits out, padded to 512 bits; the stream's length in bits before the padding.
@@ -280,41 +274,34 @@ pub fn coefficient_room16(core: &Core, c: &Conv) -> usize {
     (64 + cores * align(div_up(c.out_ch, cores) * (2 * align(c.kernel_size(), 9) + 8), 64) * 2 + 64 + 6 * c.out_ch) as usize
 }
 
-fn length(v: i16) -> usize { let m = if v < 0 { !v as u16 } else { v as u16 }; if m == 0 { 0 } else { log2(m as u32) as usize + 1 } }
-
-/// A coefficient stream of 16-bit weights as the thirteenth board run left the guess (178-DRV-0154): the header's bit16
-/// flag (Mesa's etna_nn_header_v8 names it and never sets it) set and each weight one value of the byte coder's kind, its
-/// magnitude up to 15 bits, the map's 4-bit entries naming lengths up to 15 (two bytes a weight hung the core in every
-/// order). Weights `weights[oc * kernel_size + i]`, zero point 0, not depthwise. `count_one`: each core's kernel count as
-/// one value, not Mesa's two bytes. The biases with the core's 128 x sum(w) as six bytes (48 bits), the twelfth run's
-/// step. For weights under 128 and two-byte counts this is `coefficients`' stream with the flag. `out` zeroed; returns
-/// the bytes the SRAM cache takes.
-pub fn coefficients_wide(core: &Core, c: &Conv, weights: &[i16], bias: &[i64], count_one: bool, out: &mut [u8]) -> Result<usize, Refused> {
+/// A coefficient stream of 16-bit weights in the form ACUITY 6.30.22 writes for this core without zero-run coding (its
+/// header's run-length size 0), as read from its int16 compiles of 2026-12-17 (facts only, 178-DRV-0154): the header's
+/// bit16 flag set; each core's kernel count, then its weights in Mesa's order and blocks of nine, each value its low byte
+/// as 8 raw bits and then its high byte (v >> 8) as Mesa's byte coder codes a byte; the symbol map from the high bytes'
+/// bit lengths; each bias plus the core's 128 x sum(w) as six bytes. Weights `weights[oc * kernel_size + i]`, zero point
+/// 0, not depthwise. `out` zeroed; returns the bytes the SRAM cache takes.
+pub fn coefficients16(core: &Core, c: &Conv, weights: &[i16], bias: &[i64], out: &mut [u8]) -> Result<usize, Refused> {
     let ks = c.kernel_size();
     if c.depthwise || weights.len() != (c.out_ch * ks) as usize || bias.len() != c.out_ch as usize { return Err(Refused::Weights); }
     if out.len() < coefficient_room16(core, c) { return Err(Refused::Room); }
-    // Mesa's histogram of bit lengths over the weights; the map's eight entries are the lengths any value uses (the
-    // counts and padding too), then the shortest unused, sorted by Mesa's network.
-    let mut histogram = [0usize; 16];
-    let mut used = [false; 16];
-    for &w in weights { histogram[length(w)] += 1; used[length(w)] = true; }
-    used[0] = true;
-    let cores = c.out_ch.min(core.nn_cores);
-    for k in 0..cores { let n = c.out_ch / cores + u32::from(k < c.out_ch % cores); if count_one { used[length(n as i16)] = true; } else { used[length((n & 0xff) as u8 as i8 as i16)] = true; used[length((n >> 8) as u8 as i8 as i16)] = true; } }
-    let mut symbols = [0u8; 8];
-    let mut n = 0;
-    for (len, &u) in used.iter().enumerate() { if u { if n == 8 { return Err(Refused::Weights); } symbols[n] = len as u8; n += 1; } }
-    for (len, &u) in used.iter().enumerate() { if n < 8 && !u { symbols[n] = len as u8; n += 1; } }
-    symbols.sort_unstable();
+    // Mesa's histogram and sorting network, over the high bytes.
+    let mut histogram = [0usize; 9];
+    for &w in weights {
+        let hi = (w >> 8) as u8;
+        let v = if hi >> 7 != 0 { hi ^ 0xff } else { hi };
+        histogram[if v == 0 { 0 } else { log2(v as u32) as usize + 1 }] += 1;
+    }
+    let mut symbols = [0u8, 1, 2, 3, 4, 5, 6, 7];
     const NETWORK: [(usize, usize); 19] = [(0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7), (0, 1), (2, 3), (4, 5), (6, 7), (2, 4), (3, 5), (1, 4), (3, 6), (1, 2), (3, 4), (5, 6)];
     for (a, b) in NETWORK { if histogram[symbols[a] as usize] < histogram[symbols[b] as usize] { symbols.swap(a, b); } }
     let packed = symbols.iter().enumerate().fold(0u32, |acc, (i, &s)| acc | (s as u32) << (4 * i));
-    out[0] = 1 << 4 | 1 << 1; // version 1, bit16
+    out[0] = 1 << 4 | 1 << 1; // version 1, bit16; run-length size 0
     out[20..24].copy_from_slice(&packed.to_le_bytes());
     let (header, body) = out.split_at_mut(HEADER_BYTES);
     let mut map = [255u8; 16];
     for (i, &s) in symbols.iter().enumerate() { map[s as usize] = i as u8; }
     let mut e = Encoder { map, code: [Code::default(); 6], read: 0, bits: Bits { out: body, word: 0, buffer: 0, held: 0 }, start: 0 };
+    let cores = c.out_ch.min(core.nn_cores);
     let superblocks = tiling(core, c).2;
     let full = div_up(c.out_ch, core.nn_cores * superblocks);
     let mut first = [0u32; 64];
@@ -323,7 +310,7 @@ pub fn coefficients_wide(core: &Core, c: &Conv, weights: &[i16], bias: &[i64], c
     for core_index in 0..cores {
         let kernels = c.out_ch / cores + u32::from(core_index < c.out_ch % cores);
         e.reset();
-        if count_one { e.value(kernels as i16)?; } else { e.byte(kernels as u8)?; e.byte((kernels >> 8) as u8)?; }
+        e.word(kernels as i16)?;
         for s in 0..superblocks {
             let in_block = if s == superblocks - 1 {
                 let remaining = c.out_ch - cores * (superblocks - 1) * full;
@@ -331,7 +318,7 @@ pub fn coefficients_wide(core: &Core, c: &Conv, weights: &[i16], bias: &[i64], c
             } else { full };
             for b in 0..blocks { for kernel in 0..in_block {
                 let oc = first[s as usize] + kernel;
-                for k in 0..9 { let i = b * 9 + k; e.value(if i < ks { weights[(oc * ks + i) as usize] } else { 0 })?; }
+                for k in 0..9 { let i = b * 9 + k; e.word(if i < ks { weights[(oc * ks + i) as usize] } else { 0 })?; }
             } }
             first[s as usize] += in_block;
         }
