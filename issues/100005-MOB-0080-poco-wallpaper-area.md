@@ -56,6 +56,8 @@ The panel profile keeps the USB connection on a normal PC boot.
 On LEG9, 247 host checks passed on that revision, including the 170 above
 and 77 USB and JR510 checks. AAVMF on an emulated disk loaded 31 on trial,
 selected 30 after no confirmation, and selected 30 again after an altered
-usb_hid.elf in the trial slot. The disk passed fsck. Physical slots remain
-A28 and B30 as last observed. Before any write, check the [card recovery
-follow-up](100005-MOB-0079-poco-card-recovery.md) and the confirmed slot.
+usb_hid.elf in the trial slot. The disk passed fsck. At that time the phone still ran B30.
+
+On 2026-12-17 the [wired update](100005-MOB-0081-poco-effector-update.md)
+confirmed 31 in A. Later bench upgrades replaced that version. The
+wallpaper clearance still needs a visual check and APP review.

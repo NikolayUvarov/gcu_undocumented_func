@@ -97,6 +97,12 @@ class _Server(http.server.ThreadingHTTPServer):
 
     def process_request_thread(self, request, address):
         try:
+            # A connection that hangs before its TLS handshake, once (801-EFF-0039): counted as its wait starts.
+            with self.fixture.lock:
+                stall, self.fixture.stall_next = self.fixture.stall_next, 0.0
+                self.fixture.stalled += bool(stall)
+            if stall:
+                self.fixture.stopped.wait(stall)
             request.settimeout(5)
             with self.tls_context.wrap_socket(request, server_side=True) as secure:
                 super().process_request_thread(secure, address)
@@ -361,6 +367,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     return
                 fixture.agents[agent] = data
                 fixture.beats.append(data)
+                fixture.beats_total += 1
                 # The native reboot (contract 1.6, the server's task 114): an accepted reboot is completed by a running
                 # heartbeat of the same agent naming another boot ID.
                 boot = data.get("boot_id")
@@ -518,6 +525,8 @@ class EffectorFixture:
         self.deployment_results = []
         self.telemetry = collections.deque()
         self.beats = collections.deque(maxlen=MAX_REQUESTS)
+        self.beats_total = 0  # heartbeats in all, so a test finds the new ones however many the deque dropped
+        self.stall_next, self.stalled = 0.0, 0  # the next connection's wait before its handshake; such waits begun
         self.direct_checks, self.revoked = [], set()
         self.activated = True
         self.down_until = 0.0
@@ -631,6 +640,20 @@ class EffectorFixture:
             raise ValueError("fixture outage limit")
         with self.lock:
             self.down_until = time.monotonic() + seconds
+
+    def beats_since(self, total):
+        """The heartbeats after the first `total` (a `beats_total` read earlier), in order."""
+        with self.lock:
+            beats, new = list(self.beats), self.beats_total - total
+        return beats[max(0, len(beats) - new):] if new > 0 else []
+
+    def stall_handshake(self, seconds):
+        """The next new connection waits `seconds` before its TLS handshake, as a server that takes the connection and
+        then hangs (801-EFF-0039)."""
+        if not 0 < seconds <= 30:
+            raise ValueError("fixture stall limit")
+        with self.lock:
+            self.stall_next = float(seconds)
 
     def inject(self, route, kind, value=None):
         kinds = {"delay", "drop", "redirect", "ack_500", "unknown_fields", "cut_stream", "cut_download", "slow_download"}

@@ -3,6 +3,7 @@
 //! program to do (`Ask`), which `main.rs` does with the hub (tests/improve_host.rs).
 
 use crate::keys::{Code, Key};
+use crate::newform::{Edit, Form};
 use crate::tui::{Grid, Rect, Style, Theme};
 use alloc::format;
 use alloc::string::String;
@@ -66,22 +67,29 @@ impl Compose {
     }
 }
 
-/// What a key asks the program to do.
+/// What a key asks the program to do: a new request begun (`Begin`, a form with a fresh client's ID), kept as a draft
+/// when left (`Keep`), dropped with its draft (`Drop`), or sent (`Submit`).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Ask { Nothing, Quit, List, Open(u64), Send { id: u64, compose: Compose, text: String }, Accept { id: u64, proposal: u64 } }
+pub enum Ask { Nothing, Quit, List, Open(u64), Send { id: u64, compose: Compose, text: String }, Accept { id: u64, proposal: u64 }, Begin, Keep, Drop, Submit }
 
 /// Where the window is.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Mode { List, Request, Typing { compose: Compose, line: String } }
+pub enum Mode { List, Request, Typing { compose: Compose, line: String }, New }
 
-/// The window's state.
+/// The window's state; `form`, a new request being typed, kept while the window is open.
 #[derive(Clone, Debug)]
-pub struct Window { pub rows: Vec<Row>, pub selected: usize, pub request: Option<Request>, pub scroll: usize, pub mode: Mode, pub status: String, page: usize }
+pub struct Window { pub rows: Vec<Row>, pub selected: usize, pub request: Option<Request>, pub scroll: usize, pub mode: Mode, pub status: String, pub form: Option<Form>, page: usize }
 
 impl Default for Window { fn default() -> Self { Self::new() } }
 
 impl Window {
-    pub fn new() -> Self { Self { rows: Vec::new(), selected: 0, request: None, scroll: 0, mode: Mode::List, status: String::new(), page: 10 } }
+    pub fn new() -> Self { Self { rows: Vec::new(), selected: 0, request: None, scroll: 0, mode: Mode::List, status: String::new(), form: None, page: 10 } }
+
+    /// A new request's form shown: a fresh one, or a draft read back.
+    pub fn begin(&mut self, form: Form) {
+        self.form = Some(form);
+        self.mode = Mode::New;
+    }
 
     /// The list read again: the same request chosen, if it is still there.
     pub fn listed(&mut self, rows: Vec<Row>) {
@@ -113,9 +121,28 @@ impl Window {
                     Code::Enter => return self.rows.get(self.selected).map_or(Ask::Nothing, |r| Ask::Open(r.id)),
                     Code::Esc | Code::F(10) => return Ask::Quit,
                     Code::F(5) => return Ask::List,
-                    _ => match key.text() { Some('q') => return Ask::Quit, Some('g') => return Ask::List, _ => {} },
+                    _ => match key.text() {
+                        Some('q') => return Ask::Quit,
+                        Some('g') => return Ask::List,
+                        // A new request: the one being typed, as it was left, or a fresh form.
+                        Some('n') if self.form.is_some() => { self.mode = Mode::New; self.status = String::from("Your new request, as you left it"); }
+                        Some('n') => return Ask::Begin,
+                        _ => {}
+                    },
                 }
                 Ask::Nothing
+            }
+            Mode::New => {
+                let Some(form) = self.form.as_mut() else { self.mode = Mode::List; return Ask::Nothing };
+                match form.key(key) {
+                    Edit::Nothing => Ask::Nothing,
+                    Edit::Leave => { self.mode = Mode::List; Ask::Keep }
+                    Edit::Drop => { (self.form, self.mode) = (None, Mode::List); self.status = String::from("The new request dropped, and its draft"); Ask::Drop }
+                    Edit::Submit => match form.check() {
+                        Err((field, why)) => { form.field = field; self.status = why; Ask::Nothing }
+                        Ok(_) => { self.status = String::from("Sending the new request…"); Ask::Submit }
+                    },
+                }
             }
             Mode::Request => {
                 let Some(r) = self.request.as_ref() else { self.mode = Mode::List; return Ask::List };
@@ -184,14 +211,17 @@ impl Window {
         self.page = h.saturating_sub(4).max(1);
         let body = Rect::new(0, 1, w, h - 3);
         let head = match &self.request {
+            _ if self.mode == Mode::New => String::from(" MIND Hub: a new request"),
             Some(r) if !matches!(self.mode, Mode::List) => format!(" MIND Hub: #{} {}", r.id, r.title),
             _ => format!(" MIND Hub: your requests ({})", self.rows.len()),
         };
         grid.fill(Rect::new(0, 0, w, 1), ' ', theme.header);
         grid.text_max(0, 0, &head, w, theme.header);
-        match (&self.mode, &self.request) {
-            (Mode::List, _) | (_, None) => self.draw_list(grid, body, theme),
-            (_, Some(_)) => self.draw_request(grid, body, theme),
+        let mut form_cursor = None;
+        match (&self.mode, &self.request, &self.form) {
+            (Mode::New, _, Some(form)) => form_cursor = form.draw(grid, body, theme),
+            (Mode::List | Mode::New, _, _) | (_, None, _) => self.draw_list(grid, body, theme),
+            (_, Some(_), _) => self.draw_request(grid, body, theme),
         }
         // The status line, or the line being typed; the keys.
         grid.fill(Rect::new(0, h - 2, w, 1), ' ', theme.status);
@@ -205,7 +235,7 @@ impl Window {
             Some((x.min(w - 1), h - 2))
         } else {
             grid.text_max(0, h - 2, &format!(" {}", self.status), w, theme.status);
-            None
+            form_cursor
         };
         grid.fill(Rect::new(0, h - 1, w, 1), ' ', theme.fkey_label);
         grid.text_max(0, h - 1, &self.keys(), w, theme.fkey_label);
@@ -215,6 +245,7 @@ impl Window {
     /// The keys the bottom row names now.
     pub fn keys(&self) -> String {
         match (&self.mode, &self.request) {
+            (Mode::New, _) => String::from(self.form.as_ref().map_or("", |f| f.keys())),
             (Mode::Typing { .. }, _) => String::from(" Enter send  Esc drop  Backspace erase"),
             (Mode::Request, Some(r)) => {
                 let mut keys = String::from(" r comment");
@@ -223,13 +254,13 @@ impl Window {
                 if r.check { keys += "  1 works  2 partly  3 does not work"; }
                 keys + "  g read again  Esc back"
             }
-            _ => String::from(" ↑↓ choose  Enter open  g read again  Esc quit"),
+            _ => String::from(" ↑↓ choose  Enter open  n new  g read again  Esc quit"),
         }
     }
 
     fn draw_list(&mut self, grid: &mut Grid, body: Rect, theme: &Theme) {
         if self.rows.is_empty() {
-            grid.text_max(1, body.y, "No requests yet: improve new in the shell files one.", body.w.saturating_sub(1), theme.dim);
+            grid.text_max(1, body.y, "No requests yet: n files one.", body.w.saturating_sub(1), theme.dim);
             return;
         }
         let visible = body.h.max(1);
