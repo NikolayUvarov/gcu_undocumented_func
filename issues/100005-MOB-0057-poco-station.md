@@ -390,3 +390,52 @@ signal. Refuse missing quota, invalid or duplicate samples, socket loss
 or an incomplete series at the sender. Report the extra observations
 separately. Never combine runs. Keep the normal station descriptor bound
 at 50. This trial cannot make an association.
+
+### Independent receiver result on the paired POCO (2026-12-17 UTC)
+
+On the paired C40, signed B54 (890845c5994e, manifest prefix
+07b1898641d97474) confirmed BOOT1 sequence 140. WLFW chip 0x120,
+board 0xff, firmware 0x342f0064, UZ channel 8, 2447 MHz, 20 MHz.
+The passive survey heard 12 BSS including 10 WPA2 CCMP candidates.
+The stationary Orange Pi 4 Pro AIC8800 about 300 cm away accepted only
+labelled B54 probe requests. The source matched the paired station.
+The receiver returned to managed mode. Ethernet stayed the default.
+
+| Limit (dBm) | PDEV and statistic (half-dBm) | START and VDEV (dBm) | Completed | Received | First 50 median (dBm) | All median (dBm) |
+| --- | --- | --- | --- | --- | --- | --- |
+| 5 | 10 | 5 | 72 | 64 | -59 | -59 |
+| 2 | 4 | 2 | 72 | 61 | -63 | -63 |
+
+Both 240-byte channel statistics matched. All WMI completions matched
+in order, ending at descriptors 71 and 143 (event 0x7006, 48 bytes,
+status 0). Both STOPs were acknowledged. Of 125 delivered samples,
+none were invalid, duplicated or dropped at the socket. The first 50
+received ordinals at each setting ended at 57 and 58 respectively,
+counting from zero. No pooling across boots. The offline checker
+measured a 4 dB drop, inside NET c606e0dc4's 1.5 through 4.5 dB range.
+
+This observation is relative. It does not establish absolute power,
+a working association, keys, HTT data, DHCP or a wireless heartbeat.
+Keep the raw record and handset identity outside Git. Limit use of the
+record to the measured firmware, unit, channel, country and ceiling.
+
+### B54 station policy for the paired bench only
+
+The private station build must set MIND_POCO_WCN_STATION=1,
+MIND_POCO_USB_NET=1 and MIND_POCO_B54_UNIT to the locally verified
+B54 source binding. Never publish the binding. The record above has
+SHA-256 07ca3917698ce6015917ebc08c910366b85cddbe7cd1988bb690c0cced7dfed2.
+Only use the bench build after verifying this record with poco_power.py
+and matching its source to the paired station. No scan or power trial
+options may be set. Other builds keep the original per-rate requirement.
+
+Reject an unexpected unit, firmware tuple, TPC capability, transport or
+station service. Require country confirmation before channel selection.
+Retain passive surveys on the allowed subset. Only UZ channel 8 at the
+measured 5 dBm ceiling is eligible for this join. Check both passive
+and active START, VDEV, management limit and channel statistic anew.
+Require STOP acknowledgement between them. Accept only a valid rate
+table or the exact observed empty response as a diagnostic. No peer
+is created on a failed check. The active START can enable hardware
+acknowledgements after the passive checks and before its own reply.
+Station acceptance still requires real AP, keys, data and DHCP evidence.

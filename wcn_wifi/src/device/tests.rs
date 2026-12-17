@@ -93,6 +93,8 @@ impl Fabric {
     fn command(&mut self, addr: usize) {
         let command = self.ram.load(addr + 8);
         let compare = self.fault.starts_with("w8b-air");
+        let measured = self.fault.starts_with("w8b-join");
+        let active = measured && self.sent.contains(&0x5006);
         let cap = match self.fault {
             _ if compare && self.sent.contains(&0x5006) => 2u32,
             "low" | "w8b-vdev-low" | "w8b-first-empty-low" | "w8b-low-stale" | "w8b-low-start" => 2u32,
@@ -176,7 +178,7 @@ impl Fabric {
                 }
                 self.report(0x7006, 423, &reply, None);
             }
-            0x5008 if compare => {
+            0x5008 if compare || measured => {
                 let key = if self.sent.ends_with(&[0x5003, 0x5008]) { 0x38 } else { 0x65 };
                 assert_eq!(core::array::from_fn::<_, 4, _>(|i| self.ram.load(addr + 12 + 4 * i)),
                     [(95 << 16) | 12, 0, key, cap]);
@@ -246,7 +248,7 @@ impl Fabric {
                 match self.fault {
                     "gain" => head[20] = 3,
                     "over-limit" => head[24] = 11,
-                    "other-channel" => head[4] ^= 1,
+                    "other-channel" | "w8b-join-channel" => head[4] ^= 1,
                     "missing" => return,
                     _ => (),
                 }
@@ -283,7 +285,11 @@ impl Fabric {
                 let mut data = [0x5a; 256];
                 let second = self.sent.ends_with(&[0x16001, 0x4003, 0x16001]);
                 let vdev = self.sent.ends_with(&[0x5008, 0x16001]);
-                let reported = if compare {
+                let reported = if measured {
+                    if active && self.fault == "w8b-join-high" { 12 }
+                    else if !active && self.fault == "w8b-join-low" { 4 }
+                    else { 2 * cap }
+                } else if compare {
                     if self.fault == "w8b-air-stale" && cap == 2 { 10 } else { 2 * cap }
                 } else if vdev {
                     let first = self.sent.len() == 8;
@@ -304,7 +310,7 @@ impl Fabric {
                     _ => 2 * cap,
                 } };
                 data[24..28].copy_from_slice(&reported.to_le_bytes());
-                let mut size = if compare && self.fault != "w8b-air-size" { 240 } else { data.len() };
+                let mut size = if (compare || measured) && self.fault != "w8b-air-size" { 240 } else { data.len() };
                 match self.fault {
                     "w8b-vstep-short" if vdev => size = 24,
                     "w8b-vstep-changed" if vdev => size = 240,
@@ -358,6 +364,11 @@ impl Fabric {
                     if self.fault != "stats-empty" {
                         started[36] = if self.fault == "w8b-air-start" { 7 } else if self.fault == "w8b-low-start" { 5 } else { cap as u8 };
                     }
+                    if active && self.fault == "w8b-join-start" { started[36] = 6; }
+                    if active && self.fault == "w8b-join-short" {
+                        self.report(0x5001, 40, &started[..16], None);
+                        return;
+                    }
                     self.report(0x5001, 40, &started, None);
                     return;
                 }
@@ -383,7 +394,7 @@ impl Fabric {
                 if self.fault == "w8b-first-late" { self.report(0x4001, 37, &[0; 100], Some((17, &[10; 12]))); }
                 if self.fault == "w8b-late" { self.report(0x400e, 476, &[0; 4], Some((16, &[0; 8]))); }
                 if matches!(self.fault, "w8b-step-late" | "w8b-vstep-last" | "w8b-vstep-late") { self.report(0x1d004, 70, &[0; 56], None); }
-                if !matches!(self.fault, "w8b-no-stop" | "w8b-step-stop" | "w8b-air-stop") { self.queue(2, htc_packet(1, &[2, 0x50, 0, 0, 4, 0, 41, 0, 0, 0, 0, 0])); }
+                if !matches!(self.fault, "w8b-no-stop" | "w8b-step-stop" | "w8b-air-stop" | "w8b-join-stop") { self.queue(2, htc_packet(1, &[2, 0x50, 0, 0, 4, 0, 41, 0, 0, 0, 0, 0])); }
             }
             0x5005 | 0x5007 => {}
             _ => panic!("unexpected command"),
@@ -1067,5 +1078,64 @@ fn comparison_ids_do_not_extend_the_station_range() {
     for id in [0, 49, 50, 71, 72, 143, 144, u32::MAX] {
         assert_eq!(encode(&mut dma, id, &frame, 36, &mut cmd).is_ok(), id < 50);
         assert_eq!(encode_comparison(&mut dma, id, &frame, 36, &mut cmd).is_ok(), id < 144);
+    }
+}
+
+#[test]
+fn b54_identity_is_exact_and_station_ordered() {
+    fn digest(input: &[u8]) -> [u8; 32] {
+        assert_eq!(input, b"MIND-POCO-B54\0\x02\0\0\0\0\x01");
+        [0xb7; 32]
+    }
+    let pin = "b7".repeat(32);
+    assert!(b54_unit(&pin, 0x0200_0000_0001, digest));
+    for bad in ["", &pin[..62], &pin.to_uppercase(), &"b7".repeat(33), &"b8".repeat(32)] {
+        assert!(!b54_unit(bad, 0x0200_0000_0001, digest));
+    }
+    for mac in [0, 0x0100_0000_0001, 1 << 48] { assert!(!b54_unit(&pin, mac, digest)); }
+}
+
+#[test]
+fn b54_station_rechecks_both_starts_before_creating_a_peer() {
+    for fault in ["w8b-join", "w8b-join-low", "w8b-join-start", "w8b-join-high",
+                  "w8b-join-stop", "w8b-join-short", "w8b-join-channel"] {
+        let (mut io, mut dma) = Fabric::new();
+        io.fault = fault;
+        let mut htc = endpoint();
+        let mut queue = Queue::new();
+        let mut dev = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
+        let mut radio = enabled(dev.dma);
+        radio.station_services.management_wmi = true;
+        radio.station_services.peer_confirmation = true;
+        radio.htt_version = (3, 109);
+        assert!(dev.bind_b54(&radio, settle).is_err());
+        radio.tpc_services = Some(0);
+        dev.bind_b54(&radio, settle).unwrap();
+        assert!(dev.bind_b54(&radio, settle).is_err());
+        assert!(dev.allowed().is_empty());
+        dev.set_country(&mut radio, *b"UZ", &[(1, 10, false), (8, 4, false)]).unwrap();
+        assert!(dev.allowed().is_empty());
+        dev.set_country(&mut radio, *b"UZ", &[(1, 10, false), (8, 10, true)]).unwrap();
+        assert!(dev.allowed().is_empty());
+        dev.io.sent.clear();
+        dev.set_country(&mut radio, *b"UZ", &[(1, 10, false), (8, 10, false)]).unwrap();
+        assert_eq!(dev.allowed(), &[8]);
+        assert_eq!(dev.listening(), &[1, 8]);
+        let ok = dev.prepare(AP, 8);
+        assert_eq!(ok, fault == "w8b-join", "{fault}");
+        assert_eq!(dev.io.sent.contains(&0x6001), ok, "{fault}");
+        assert!(!dev.io.sent.contains(&wmi::WMI_MGMT_TX_SEND_CMDID));
+        if ok {
+            assert_eq!(dev.io.sent, [0x3a001, 0x4003, 0x3003, 0x5003, 0x5008, 0x5008, 0x16001,
+                0x400c, 0x5006, 0x5003, 0x5008, 0x5008, 0x16001, 0x6001]);
+            assert_eq!(dev.check().tpc, Tpc::ZeroTail);
+            assert_eq!(dev.check().stats, PowerStats::HalfDbm(10));
+            assert!(dev.clear());
+        } else {
+            assert!(dev.failed);
+            assert_eq!(dev.io.sent.last(), Some(&0x5006));
+            assert_eq!(dev.check().stopped, fault != "w8b-join-stop");
+            assert!(dev.allowed().is_empty());
+        }
     }
 }
