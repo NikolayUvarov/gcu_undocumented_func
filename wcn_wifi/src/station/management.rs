@@ -28,7 +28,11 @@ pub(crate) fn report(id: u32, mut iter: WmiIter<'_>) -> Result<(u32, u32), Error
     let mut next = || iter.next_tlv().map_err(|_| Error::Transport);
     let (tag, body) = next()?.ok_or(Error::Transport)?;
     match (id, tag) {
-        (TX_COMPLETE, TX_REPORT) if matches!(body.len(), 16 | 20) && next()?.is_none() => {
+        (TX_COMPLETE, TX_REPORT) if matches!(body.len(), 16 | 20 | 40) => {
+            // Extended reports append rate, PHY, retry count and TSF after the ACK RSSI.
+            if let Some(tail) = next()? {
+                if tail != (wmi::TAG_ARRAY_STRUCT, &[][..]) || next()?.is_some() { return Err(Error::Transport); }
+            }
             Ok((field(&body[..4])?, field(&body[4..8])?))
         }
         (TX_BUNDLE_COMPLETE, TX_BUNDLE) if field(body)? == 1 => {
@@ -36,8 +40,13 @@ pub(crate) fn report(id: u32, mut iter: WmiIter<'_>) -> Result<(u32, u32), Error
             let mut values = [0; 4];
             let mut count = 0;
             while let Some((tag, bytes)) = next()? {
-                if tag != wmi::TAG_ARRAY_UINT32 || count == values.len() { return Err(Error::Transport); }
-                values[count] = field(bytes)?;
+                if count == values.len() {
+                    if tag != wmi::TAG_ARRAY_STRUCT || !bytes.is_empty() || next()?.is_some() { return Err(Error::Transport); }
+                    break;
+                }
+                if tag != wmi::TAG_ARRAY_UINT32 { return Err(Error::Transport); }
+                // A disabled optional PPDU or ACK report may have an empty array.
+                if count < 2 || !bytes.is_empty() { values[count] = field(bytes)?; }
                 count += 1;
             }
             if count < 2 { return Err(Error::Transport); }

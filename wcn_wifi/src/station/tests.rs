@@ -694,3 +694,32 @@ fn only_completed_unique_rx_slots_reach_the_supplicant() {
         assert_eq!(sent.borrow().len(), if fault == "reused" { 3 } else { 2 });
     }
 }
+
+#[test]
+fn extended_completion_keeps_status_and_descriptor_and_refuses_ambiguous_tails() {
+    let parse = |pkt: &[u8]| {
+        let (event, fields) = wmi::WmiIter::parse(pkt).unwrap();
+        management::report(event, fields)
+    };
+    for len in (8..=44).step_by(4) {
+        let mut packet = completion(7, 3, false);
+        packet[4] = len;
+        packet.resize(8 + len as usize, 0x61);
+        let expected = if matches!(len, 16 | 20 | 40) { Ok((7, 3)) } else { Err(Error::Transport) };
+        assert_eq!(parse(&packet), expected);
+        packet.extend_from_slice(&[0, 0, 18, 0]);
+        assert_eq!(parse(&packet), expected);
+        packet.extend_from_slice(&[0, 0, 18, 0]);
+        assert_eq!(parse(&packet), Err(Error::Transport));
+    }
+    let mut bundle = completion(49, 1, true);
+    bundle.extend_from_slice(&[0, 0, 16, 0, 0, 0, 16, 0, 0, 0, 18, 0]);
+    assert_eq!(parse(&bundle), Ok((49, 1)));
+    bundle[28] = 4;
+    bundle.extend_from_slice(&[0; 4]);
+    assert_eq!(parse(&bundle), Err(Error::Transport));
+    let mut missing_status = completion(0, 0, true);
+    missing_status.truncate(20);
+    missing_status.extend_from_slice(&[0, 0, 16, 0]);
+    assert_eq!(parse(&missing_status), Err(Error::Transport));
+}

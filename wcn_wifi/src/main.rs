@@ -560,6 +560,7 @@ fn main(info: &'static BootInfo) {
                             let mut stopped = false;
                             let result = device.compare_uz(radio, |ms| { mind::time::sleep(ms); }, |cap, sent, done, check| {
                                 stopped = check.stopped;
+                                mind::println!("{} W8: COMPARISON COMPLETION {:?}", TAG, check.completion);
                                 mind::println!("{} W8: UZ B48 CAP {} START {:?} VDEV {:?} STAT {:?}/{} SENT {} DONE {} STOP {}", TAG,
                                     cap, check.start_max_dbm, check.vdev_limit_raw, check.stats, check.stats_len, sent, done, stopped);
                             });
