@@ -252,12 +252,31 @@ video and FIFO words. PHY changed from 0x1fbc to 0x1528 and was
 0x1fb8 at 65 s. No Power key event explained the change. In A35 the
 display stayed lit with the enrolled WCN launch disabled.
 
-Next check the [separate HALPHY query](https://android.googlesource.com/kernel/msm-modules/wlan-fw-api/+/67eace76bc836e8c19e5cc87fc6d88ea1eb54cc5/fw/wmi_unified.h#28953)
+One open question is the [separate HALPHY query](https://android.googlesource.com/kernel/msm-modules/wlan-fw-api/+/67eace76bc836e8c19e5cc87fc6d88ea1eb54cc5/fw/wmi_unified.h#28953)
 for a request ID and a signed half-dBm reply. The rate index is distinct
 from the earlier PDEV hardware rate field. Verify the mapping and target
 support before using it. No response from this query has been observed.
 Keep the netstack route, WPA2, DHCP and a cable-free server heartbeat
 as independent acceptance checks.
+
+### Operating channel evidence requested by NET, 2026-12-17
+
+NET replied in c606e0dc4. The alternative requires a country-confirmed
+cap at PDEV and VDEV, the corresponding START and channel reports,
+and an independent receiver at fixed distance on the actual board
+and firmware. The existing observations lack the VDEV check and
+receiver measurement. Neither the USB trial nor the channel statistic
+alone is sufficient. No driver permission changed.
+
+The [offline comparison](../tools/jr510_uboot/README.md#independent-poco-receiver-record)
+checks two complete series, the labels and the direction and size
+of the median difference. Its fixtures are synthetic. The separate
+adapter on the Orange Pi 4 Pro advertises monitor mode and 2447 MHz,
+but creating an additional temporary monitor interface returned busy.
+The managed interface stayed disconnected and Ethernet remained the
+default. No independent measurements have been collected. Before an
+on-air trial obtain the owner's explicit opt-in and verify the receiver
+and limit units. Record actual results with the driver in MOB-0057.
 
 ## Acceptance criteria
 
