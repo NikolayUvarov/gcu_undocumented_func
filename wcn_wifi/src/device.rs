@@ -259,7 +259,9 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
                 matches!(id, wmi::WMI_UPDATE_STATS_EVENTID | wmi::WMI_ROAM_SCAN_CHANNEL_LIST_EVENTID) {
                 continue;
             }
-            // A late rate reply is unrelated to STOP and is never a STOP acknowledgement.
+            // Late diagnostic responses cannot acknowledge STOP.
+            if !starting && self.stage == "TPC STOP" && self.check.first_table == policy::FirstTable::Timeout
+                && id == policy::TPC { continue; }
             if !starting && self.stage == "TPC STOP" && self.check.ofdm6 == RateReport::Timeout
                 && id == policy::RATE_EVENT { continue; }
             if iter.next_tlv() != Ok(None) { return Err(Error::Transport); }
