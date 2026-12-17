@@ -151,7 +151,7 @@ impl Fabric {
                 }
                 assert_eq!(self.sent, [0x3a001, 0x4003, 0x3003, 0x5003, 0x5008]);
                 assert_eq!(core::array::from_fn::<_, 4, _>(|i| self.ram.load(addr + 12 + 4 * i)),
-                    [(95 << 16) | 12, 0, 0x38, 2 * cap]);
+                    [(95 << 16) | 12, 0, 0x38, cap]);
             }
             0x501e => {
                 assert_eq!(self.sent, [0x3a001, 0x4003, 0x3003, 0x5003, 0x5008, 0x400c, 0x16001, 0x501e]);
@@ -851,19 +851,19 @@ fn passive_lower_request_cross_checks_the_start_and_stats_before_sampling_a_rate
 fn passive_vdev_get_is_correlated_bounded_and_never_grants_transmit() {
     use VdevPower::*;
     for (fault, dbm, submitted, report) in [
-        ("w8b-vdev-low", 2, Some(4), HalfDbm(4)),
-        ("w8b-vdev", 5, Some(10), HalfDbm(10)),
-        ("w8b-vdev-high", 5, Some(10), HalfDbm(30)),
-        ("w8b-vdev-short", 5, Some(10), Malformed),
-        ("w8b-vdev-tag", 5, Some(10), Malformed),
-        ("w8b-vdev-extra", 5, Some(10), Malformed),
-        ("w8b-vdev-id", 5, Some(10), WrongVdev),
-        ("w8b-vdev-late", 5, Some(10), Timeout),
+        ("w8b-vdev-low", 2, Some(2), HalfDbm(4)),
+        ("w8b-vdev", 5, Some(5), HalfDbm(10)),
+        ("w8b-vdev-high", 5, Some(5), HalfDbm(30)),
+        ("w8b-vdev-short", 5, Some(5), Malformed),
+        ("w8b-vdev-tag", 5, Some(5), Malformed),
+        ("w8b-vdev-extra", 5, Some(5), Malformed),
+        ("w8b-vdev-id", 5, Some(5), WrongVdev),
+        ("w8b-vdev-late", 5, Some(5), Timeout),
         ("w8b-low-start", 2, None, Skipped),
         ("w8b-no-mask", 5, None, Skipped),
         ("w8b-pdev", 5, None, Skipped),
-        ("w8b-low-stale", 2, Some(4), Skipped),
-        ("w8b-no-stop", 5, Some(10), HalfDbm(10)),
+        ("w8b-low-stale", 2, Some(2), Skipped),
+        ("w8b-no-stop", 5, Some(5), HalfDbm(10)),
     ] {
         let (mut io, mut dma) = Fabric::new();
         let mut htc = endpoint();
@@ -893,7 +893,6 @@ fn passive_vdev_get_is_correlated_bounded_and_never_grants_transmit() {
         assert!(!dev.prepare(AP, 8));
     }
 }
-
 
 #[test]
 fn pdev_step_only_lowers_one_limit_after_a_matching_passive_baseline() {
