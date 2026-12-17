@@ -1,6 +1,6 @@
 # 104000-KRN-0359 — `init` starts the proxy as a boot service, and says why `timed` waits in the proxy-only mode
 
-**Type:** `init` · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-12: made on `claude/104000-KRN-0359-unred-boot-service`; its check passes on x86_64 with PRX's change made locally, which waits in `requests-PRX.md`) · **Blocked by:** [requests-PRX.md](requests-PRX.md) (`unred` reading its file through `init`'s scope, 2026-12-12); [104000-NET-0121](../issues-done/104000-NET-0121-the-proxy-only-mode-in-netpolicy.done) (the line, in the landing queue) · **Roadmap:** [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md), D, G · **Constitution:** MC-3.4, MC-3.13, MC-11.3, MC-12.4
+**Type:** `init` · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-17: merged with main after round 246, which landed PRX-0005; landing requested) · **Blocked by:** — · **Roadmap:** [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md), D, G · **Constitution:** MC-3.4, MC-3.13, MC-11.3, MC-12.4
 
 **Asked by:** the maintainer, 2026-12-12, recorded by `EFF` in `requests-KRN.md` · **Recorded:** 2026-12-12, numbered by the kernel session
 
@@ -75,6 +75,36 @@ Made on `claude/104000-KRN-0359-unred-boot-service`, on `main` f8084ebd517a with
   - HTTPS listening on 8443;
   - `timed` held back once, then started at the next look after `netpolicy remove proxy-only unred tcp 7300`.
 - **The check's VM has a card:** `tls` listens only on a network the stack has.
+- **aarch64 (QEMU virt, the same container):**
+  - the build and the normal suite pass;
+  - `--suites proxyservice` passes, with the same local line in `unred`.
+
+## Progress (2026-12-16)
+
+- **Merged with `main`** (2b78740f5): `unred` is now handoff 52, after `nvt_ts` and last before the shell. That is 67 images and `BootInfo` 1624 bytes, numbered above 0366's, 0368's and 0361's handoffs, which landed first. The system-call ABI does not change.
+- **PRX's part is 104000-PRX-0005** (`claude/104000-PRX-0005-unred-boot-scope`, in round 245): `unred` reads its file through `init`'s scope of `data/unred/` when the named open fails, and says so once.
+- **`proxy_check` follows `unred` as a boot service.** PRX found that the `net` and `proxy` suites still ran `unred --check-config` and `run unred &`, which a boot image cannot answer (`KRN/2026-12-16T1631Z-PRX-…`). Now the check:
+  - waits for `init` to start `unred` from its file and its policy lines;
+  - reads its log by the `ps` table's pid, sent raw;
+  - expects the file read through the scope, and the HTTPS listener on 8443 that a boot service's TLS client may make. A program run from the shell was refused it.
+  - The rest of the check is unchanged: the forward and reverse proxy, the redirect, the https upstream, the retries, the reloads and the probes.
+- **Runs in QEMU x86_64, in the kernel session's container,** on this branch with PRX-0005's branch merged (not committed here):
+  - host tests `boot_abi`, `services` and `runtime` pass;
+  - `--suites proxy,proxyservice` pass;
+  - `--suites normal,net` pass, with `proxy_check` inside `net`;
+  - `--suites modes` passes, with `proxy_service_check` inside it.
+- **aarch64 (QEMU virt, the same container and tree):** the build passes, and `--suites proxy,proxyservice` pass.
+
+## Progress (2026-12-17)
+
+`main` 898111e4f22d (round 246, with PRX-0005: `unred` reads its file through `init`'s scope) merged into the branch without a conflict: handoff 52, 67 images, `unred` before the shell. `proxy_check`'s guest clock is in UTC (`rtc="utc"`), as PRX-0006 has it for a host west of UTC.
+
+Run in this session's container, x86 QEMU (TCG), on the merge:
+- host tests: `boot_abi` 9, `services` 25, `runtime` 48, all passed;
+- `--suites proxy,proxyservice` passed: the forward proxy, and the proxy as a boot service;
+- `--suites modes` passed, 10 PASS.
+
+The aarch64 `proxy,proxyservice` run passed on 2026-12-16 with PRX-0005 merged; the gate runs both architectures again.
 
 ## Related
 
