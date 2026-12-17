@@ -8480,10 +8480,11 @@ def modes_suite(args):
                     assert held and held[1] == "3" and servers.get(int(held[2])) == 1, shell
                     badged = [s for s, b, ep in re.findall(r"^SLOT=(\d+) GEN=\d+ KIND=1 .*BADGE=(\d+) EP=(\d+)", shell, re.M) if b == "3" and servers.get(int(ep)) == 1]
                     assert badged == ["36"], (badged, shell)
-                    # 801-KRN-0246: the shell alone holds the gateway's client badged BADGE_OWNER (2), in SLOT_EFFECTOR (45).
+                    # 801-KRN-0246: the shell alone holds the gateway's client badged BADGE_OWNER (2), in SLOT_EFFECTOR (45); its
+                    # bench client, badged BADGE_BENCH (3), is in SLOT_BENCH (48) (100005-KRN-0415).
                     gateway = [ep for ep, server in servers.items() if server == pids["effector_gw"]]
                     owner = [(s, b) for s, b, ep in re.findall(r"^SLOT=(\d+) GEN=\d+ KIND=1 .*BADGE=(\d+) EP=(\d+)", shell, re.M) if int(ep) in gateway]
-                    assert owner == [("45", "2")], (owner, shell)
+                    assert sorted(owner) == [("45", "2"), ("48", "3")], (owner, shell)
                     others = [name for name, pid in pids.items() if name not in ("init", "shell", "effector_gw")
                               and any(re.search(fr"BADGE=2 EP={ep}\b", vm.command(f"stat caps {pid}", raw=True)) for ep in gateway)]
                     assert not others, others

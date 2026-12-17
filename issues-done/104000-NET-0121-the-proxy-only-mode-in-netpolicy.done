@@ -46,7 +46,7 @@ The request's proposal, with the network track's decisions:
    - the stack's DHCP;
    - the cards;
    - MIND Link, which is no network.
-8. **`timed`** has only NTP lines, which the mode leaves out, so it gets no grant. `init` then does not start it ([104000-KRN-0359](../issues/104000-KRN-0359-the-proxy-as-a-boot-service.md)).
+8. **`timed`** has only NTP lines, which the mode leaves out, so it gets no grant. `init` then does not start it ([104000-KRN-0359](104000-KRN-0359-the-proxy-as-a-boot-service.done)).
 
 ## Acceptance criteria
 
@@ -106,7 +106,7 @@ In `main` since landing round 239 (9ad1f8c6662c, 2026-12-13), from `claude/10400
 - [104000](../issues/104000-unredirector-on-mind-core-and-the-proxy-only-mode.md), the main task.
 - [104000-NET-0122](../issues/104000-NET-0122-loopback-in-netstack.md), loopback, which the proxy listens on.
 - [104000-NET-0123](../issues/104000-NET-0123-clients-through-the-proxy.md), the clients.
-- [104000-KRN-0359](../issues/104000-KRN-0359-the-proxy-as-a-boot-service.md), `init`'s part.
+- [104000-KRN-0359](104000-KRN-0359-the-proxy-as-a-boot-service.done), `init`'s part.
 - [104000-UPD-0059](../issues/104000-UPD-0059-the-updaters-fetches-through-the-proxy.md), the updater's part.
 - [104000-EFF-0041](../issues/104000-EFF-0041-the-agent-stays-direct-in-the-proxy-only-mode.md), the exception.
 - [104000-PRX-0001](../issues/104000-PRX-0001-the-forward-proxy.md), the proxy.

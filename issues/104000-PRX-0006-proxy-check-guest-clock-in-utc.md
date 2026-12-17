@@ -26,4 +26,4 @@
 
 ## Related
 
-[104000-KRN-0359](104000-KRN-0359-the-proxy-as-a-boot-service.md), whose branch rewrites `proxy_check` for `unred` as a boot service and needs the same `rtc="utc"`.
+[104000-KRN-0359](../issues-done/104000-KRN-0359-the-proxy-as-a-boot-service.done), whose branch rewrites `proxy_check` for `unred` as a boot service and needs the same `rtc="utc"`.
