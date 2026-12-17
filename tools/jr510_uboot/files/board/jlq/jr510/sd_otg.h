@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-/* One explicit host boot on the enrolled BOE handset (100005-MOB-0074). */
+/* Automatic USB role selection on the enrolled BOE handset (100005-MOB-0074). */
 #ifndef FROST_SD_OTG_H
 #define FROST_SD_OTG_H
 
@@ -7,27 +7,36 @@
 #define OTG_DIR 0x3450d04cUL
 #define OTG_INPUT 0x3450d084UL
 
-static bool otg_armed, otg_changed;
-static unsigned int otg_held;
+static bool otg_changed;
 static int otg_current, otg_voltage;
+static const char *otg_stage;
 
-/* PM6125 GPIO5 is Volume Up. Do not reconfigure the PMIC. */
-static bool otg_requested(void)
+/* GPIO61 is pad 53, active low. An output, failed read or changed mux is not an adapter. */
+static int otg_id(void)
 {
-	return otg_pmic(0xc404) == 0x10 && otg_pmic(0xc405) == 0x10 &&
-	       otg_pmic(0xc440) == 0 && otg_pmic(0xc446) == 0x80 && otg_pmic(0xc410) == 0;
+	unsigned int pad = readl(OTG_PAD), dir = readl(OTG_DIR), input = readl(OTG_INPUT);
+
+	if ((pad & 0x303) != 0x100 || (dir & (1U << 13)) || input == ~0U)
+		return -1;
+	return (input >> 29) & 1;
 }
 
-/* GPIO61 is pad 53, active low, pulled up. Never take an output away from another owner. */
-static bool otg_adapter(void)
+static int otg_detect(void)
 {
 	unsigned int pad = readl(OTG_PAD);
+	int id, i;
 
 	if (pad == ~0U || (readl(OTG_DIR) & (1U << 13)))
-		return false;
+		return -1;
 	writel((pad & ~0x303U) | 0x100, OTG_PAD);
 	mdelay(20);
-	return (readl(OTG_PAD) & 0x303) == 0x100 && !(readl(OTG_INPUT) & (1U << 29));
+	id = otg_id();
+	for (i = 0; id >= 0 && i < 5; i++) {
+		mdelay(40);
+		if (otg_id() != id)
+			return -1;
+	}
+	return id;
 }
 
 static bool otg_chip(void)
@@ -47,14 +56,14 @@ static bool otg_idle(void)
 {
 	int rt = otg_pmic(0x810);
 
-	return rt >= 0 && !(rt & 7) && !(readl(OTG_INPUT) & (1U << 29)) &&
+	return rt >= 0 && !(rt & 7) && otg_id() == 0 &&
 	       otg_bits(1, 0x20, 0) && otg_bits(5, 0x30, 0) &&
 	       otg_bits(8, 0xff, 0) && otg_bits(10, 0x80, 0) && chg_read(9) == 0;
 }
 
 static bool otg_running(void)
 {
-	return !(readl(OTG_INPUT) & (1U << 29)) && mind_usb_host_ready() &&
+	return otg_id() == 0 && mind_usb_host_ready() &&
 	       otg_bits(1, 0x20, 0x20) && otg_bits(8, 0xe0, 0xe0) && chg_read(9) == 0;
 }
 
@@ -92,51 +101,61 @@ static bool otg_disconnect(void)
 
 static bool otg_start(void)
 {
-	if (!otg_armed || otg_changed)
-		return false;
-	otg_armed = false;
-	if (!otg_adapter() || !otg_chip() || !otg_idle())
+	otg_stage = "idle";
+	if (otg_changed || !otg_chip() || !otg_idle())
 		return false;
 	mdelay(30);
+	otg_stage = "PHY";
 	if (!otg_idle() || usb_phy(true) || !mind_usb_host_ready())
 		return false;
+	otg_stage = "supply";
 	otg_current = chg_read(2);
 	otg_voltage = chg_read(6);
 	if (otg_current < 0 || otg_voltage < 0 || !otg_idle())
 		return false;
+	otg_stage = "prepare";
 	otg_changed = true;
 	if (chg_update(2, 0x80, 0x80) || chg_update(6, 0x30, 0x20) ||
 	    !otg_bits(2, 0x80, 0x80) || !otg_bits(6, 0x30, 0x20) ||
 	    !otg_idle() || chg_update(1, 0x20, 0x20))
 		return false;
+	otg_stage = "boost";
 	mdelay(50);
 	return otg_running();
 }
 
-void mind_otg_sample(void)
+/* Keep the refusal visible on the panel after power has been verified off. */
+static int otg_refused(const char *stage)
 {
-	otg_held = otg_requested() ? otg_held + 1 : 0;
-	if (!otg_armed && otg_held == 4) {
-		otg_armed = true;
-		printf("MIND SD: OTG requested, release Volume Up\n");
+	bool safe = mind_otg_stop();
+
+	printf("MIND SD: OTG refused at %s, off %d\n", stage, safe);
+	printf("ID %d DIR %x PAD %x PON %d\n", otg_id(), readl(OTG_DIR), readl(OTG_PAD), otg_pmic(0x810));
+	if (safe && otg_chip()) {
+		printf("SD7601 01=%x 05=%x 08=%x 09=%x 0A=%x\n",
+		       chg_read(1), chg_read(5), chg_read(8), chg_read(9), chg_read(10));
+		mdelay(6000);
 	}
+	return -1;
 }
 
 /* Zero selects the normal gadget, one the host, a negative result a local boot only. */
 int mind_otg_boot(void)
 {
+	int id;
+
 	if (!otg_disconnect()) {
 		printf("MIND SD: USB power state unknown, no handoff\n");
 		return -1;
 	}
-	if (!otg_armed)
+	id = otg_detect();
+	if (id < 0)
+		return otg_refused("adapter");
+	if (id == 1)
 		return usb_phy(false) ? -1 : 0;
-	if (otg_start())
-		return 1;
-	printf("MIND SD: OTG refused, ID %u, PMIC %d\n",
-	       (readl(GPIO_IN) >> GPIO_ID_BIT) & 1, otg_pmic(0x810));
-	if (!mind_otg_stop())
-		printf("MIND SD: could not verify OTG power off\n");
-	return -1;
+	if (!otg_start())
+		return otg_refused(otg_stage);
+	printf("MIND SD: OTG adapter, boost verified\n");
+	return 1;
 }
 #endif

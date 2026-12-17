@@ -570,16 +570,16 @@ The battery symbol shows the gauge's percent. A question mark means no reading. 
 
 Use the paired build and recovery procedure above. Test with `python3 -m unittest discover -s tools/jr510_uboot` and `bash tools/jr510_uboot/check-sd-autoboot.sh WORK`. The model checks the observed starts, key timing, PS_HOLD errors, cable bounce, the gauge reads and pixel bounds. Check the actual display, input, power loss, recovery and gauge on the handset separately.
 
-## One OTG host boot on the enrolled POCO C40 (100005-MOB-0074)
+## Automatic OTG at boot on the enrolled POCO C40 (100005-MOB-0074)
 
 Only the paired BOE and SC7A20 profile has this experimental choice. The
 role stays fixed for the session. The usual PC cable boot selects the
 Ethernet gadget. Battery-only charging and Volume Down recovery come first.
 
 With the phone off, connect a passive OTG adapter and a keyboard or mouse.
-Start the phone. During the three-second MIND countdown hold Volume Up
-until the OTG request appears, then release. The loader checks the adapter
-ID, PMIC cable state, SD7601AD2 identity, power status and faults. It only
+Start the phone normally. No volume key is needed. The loader samples
+GPIO61 for 200 ms and checks the PMIC cable state, SD7601AD2 identity,
+power status and faults. A changing ID prevents a role grant. It only
 marks the host after verifying the PHY and boost. A refused request leaves
 USB unavailable for that boot. Look for the role in the MIND SD line.
 

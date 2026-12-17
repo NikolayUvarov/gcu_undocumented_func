@@ -629,7 +629,6 @@ U_BOOT_CMD(mind_trial, 1, 0, do_mind_trial, "verify the bench card's root loader
 #include "sd_tree.h"
 #ifdef CONFIG_MIND_SD_WCN_ACCEL
 #include "sd_host_tree.h"
-void mind_otg_sample(void);
 int mind_otg_boot(void);
 bool mind_otg_stop(void);
 #endif
@@ -1169,7 +1168,7 @@ static int do_mind_countdown(struct cmd_tbl *cmdtp, int flag, int argc, char *co
 	struct udevice *key = NULL;
 
 #ifdef CONFIG_MIND_SD_WCN_ACCEL
-	printf("MIND SD: hold Volume Up now for OTG, adapter attached\n");
+	printf("MIND SD: automatic USB role, connect OTG before boot\n");
 #endif
 	button_get_by_label("Volume Down", &key);
 	for (;;) {
@@ -1184,9 +1183,6 @@ static int do_mind_countdown(struct cmd_tbl *cmdtp, int flag, int argc, char *co
 			printf("MIND: Volume Down\n");
 			return 0;
 		}
-#ifdef CONFIG_MIND_SD_WCN_ACCEL
-		mind_otg_sample();
-#endif
 		mdelay(100);
 	}
 }
