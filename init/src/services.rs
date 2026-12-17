@@ -32,6 +32,17 @@ pub const WCN_STATION: bool = cfg!(target_arch = "aarch64") && matches!(option_e
 pub const WCN_SD_POWER: bool = cfg!(target_arch = "aarch64") && option_env!("MIND_POCO_WCN_STATION").is_none()
     && matches!(option_env!("MIND_POCO_SCAN_BENCH"), Some(s) if matches!(s.as_bytes(), b"sd-power8"));
 
+// Only the enrolled USB trial can request the updater's read-only client for this bench.
+pub const WCN_COMPARE: bool = cfg!(target_arch = "aarch64") && option_env!("MIND_POCO_WCN_STATION").is_none()
+    && option_env!("MIND_POCO_RATE_PROBE").is_none()
+    && matches!(option_env!("MIND_POCO_USB_NET"), Some(s) if matches!(s.as_bytes(), b"1"))
+    && matches!(option_env!("MIND_POCO_SCAN_BENCH"), Some(s) if matches!(s.as_bytes(), b"sd-compare8"))
+    && matches!(option_env!("MIND_POCO_UZ_TRIAL"), Some(s) if matches!(s.as_bytes(), b"B44"));
+
+pub fn comparison_trial(live: bool, enrolled: bool, trial: bool, slot_b: bool) -> bool {
+    !live && enrolled && trial && slot_b
+}
+
 pub fn wcn_allowed(live: bool, enrolled_slot: bool, station: bool, sd_power: bool) -> bool {
     if sd_power { return !live && enrolled_slot && !station; }
     live || (station && enrolled_slot)

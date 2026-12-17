@@ -312,3 +312,9 @@ on B42 either. STOP was acknowledged at 17.108 s. A43 restored the
 desktop with sequence 107 and the USB default route. Both signed
 trials passed the disposable AAVMF boot, rollback and fsck checks.
 The B42 branch passed 41 library, 54 WCN, 11 GLINK and 20 touch tests.
+
+## Independent comparison bench (2026-12-17)
+
+NET's c606e0dc4 asks for a separate receiver because the statistic alone cannot establish an on-air change. The owner opted in to just two series at about 3 m, first 5 dBm and then 2 dBm on UZ 2447 MHz. The isolated B44 image consumes the single WCN transport, requires the paired WLFW identity, confirmed trial status, UZ rule, single-chain START, whole-dBm VDEV and management limits and matching half-dBm PDEV statistics before each series. The only requests have fixed test labels and the DMS address. No peer, key, Ethernet path or station endpoint. At most 50 submissions per level, one completion at a time, no retry on timeout or error. STOP must complete before changing cap. Neither a successful descriptor nor a statistic is a receiver sample.
+
+The test endpoint and service are absent on subsequent boots. A fresh owner decision and a new pinned trial are required to repeat. The signed pair is checked separately from the passive, panel and station builds. Regular station policy still refuses the missing per-rate table. The comparison and networking remain open pending hardware results.

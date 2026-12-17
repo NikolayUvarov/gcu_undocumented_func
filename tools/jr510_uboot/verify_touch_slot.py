@@ -31,8 +31,8 @@ def profile(revision):
     return files
 
 
-def check(volume, revision, require_usb=False, sd_power=False, panel_only=False):
-    if sd_power and panel_only:
+def check(volume, revision, require_usb=False, sd_power=False, panel_only=False, compare=False):
+    if sum((sd_power, panel_only, compare)) > 1:
         raise ValueError("choose one enrolled diagnostic")
     files = profile(revision)
     keys, why = release.check_keys((volume / "KEYS").read_bytes())
@@ -72,7 +72,12 @@ def check(volume, revision, require_usb=False, sd_power=False, panel_only=False)
             build = revision[:12].encode()
             if build not in data or build + b"+CHANGES" in data or b"data/firmware/novatek" not in data:
                 raise ValueError("expected clean init for the selected touch build")
-            if panel_only:
+            if compare != (b"WCN UZ COMPARISON B44" in data) or compare != (b"compare8-b44" in data):
+                raise ValueError("wrong comparison init")
+            if compare:
+                if b"usb-net" not in data or b"station24" in data or b"passive24" in data or b"WCN SD POWER PROBE" in data:
+                    raise ValueError("expected the isolated USB comparison")
+            elif panel_only:
                 # The plain passive survey is Live-only. Enrolled slots must have neither WCN opt-in.
                 if (b"usb-net" not in data or b"passive24" not in data or b"passive24-" in data
                         or b"WCN SD POWER PROBE" in data or b"station24" in data):
@@ -85,7 +90,9 @@ def check(volume, revision, require_usb=False, sd_power=False, panel_only=False)
                 raise ValueError("build with MIND_POCO_WCN_STATION=1 and no scan bench")
             if require_usb and b"usb-net" not in data:
                 raise ValueError("build with MIND_POCO_USB_NET=1")
-        if name == "wcn_wifi.elf" and not panel_only and not sd_power:
+        if name == "wcn_wifi.elf" and compare != (b"W8: UZ B44 CAP" in data):
+            raise ValueError("wrong comparison driver")
+        if name == "wcn_wifi.elf" and not panel_only and not sd_power and not compare:
             if b"W8: WLANFM 1.1 READY" not in data or b"W8: OFDM6" in data:
                 raise ValueError("expected the station driver without a passive rate probe")
     return len(required) - 2
@@ -98,10 +105,11 @@ if __name__ == "__main__":
     parser.add_argument("--require-usb", action="store_true", help="also require the opt-in USB network")
     bench = parser.add_mutually_exclusive_group()
     bench.add_argument("--panel-only", action="store_true", help="require USB and no enrolled WCN opt-in")
+    bench.add_argument("--compare", action="store_true", help="require the separate USB B44 comparison pair")
     bench.add_argument("--sd-power", action="store_true", help="require the separate SD power query and USB")
     args = parser.parse_args()
     try:
-        present = check(args.volume, args.revision, args.require_usb, args.sd_power, args.panel_only)
+        present = check(args.volume, args.revision, args.require_usb, args.sd_power, args.panel_only, args.compare)
     except (OSError, ValueError, subprocess.CalledProcessError, release.ReleaseError) as e:
         parser.error(str(e))
     print(f"POCO release checked: 56/68 ABI 48, loader, kernel and {present} required aarch64 services")

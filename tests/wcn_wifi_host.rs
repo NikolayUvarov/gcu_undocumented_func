@@ -1761,3 +1761,11 @@ fn coex_sar_is_service_50_in_the_base_nibble_map_only() {
         assert!(!radio.ready && radio.joined_bssid == 0);
     }
 }
+
+#[test]
+fn comparison_never_shares_a_mode_with_a_survey_or_station() {
+    assert_eq!(startup::mode("qcom,icnss compare8-b44"), Some(startup::Mode::Compare));
+    for args in ["compare8", "compare8-b45", "compare8-b44 passive24", "station24 compare8-b44", "compare8-b44 compare8-b44"] {
+        assert_eq!(startup::mode(args), None);
+    }
+}
