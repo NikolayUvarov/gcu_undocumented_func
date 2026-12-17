@@ -219,6 +219,13 @@ def test_a_pool_gives_a_failed_builds_groups_to_another_lane():
         again.trees.update({"acc1", "pcu"})
         again.pool(["acc1", "pcu"], list(queue), part_of, {}, taken_path)
         assert [g for lane, g in again.effector.commands if lane == "acc1" and not g.startswith("=build")] == ["=" + g for g in taken["acc1"]]
+        # Started again with acc1 off: the groups acc1 took go back to the queue, and PCU and acc2 run them (r249b).
+        third = land.Gate("a" * 40, "t", Effector(wait=False), pathlib.Path(os.devnull), exact=True)
+        third.trees.update({"acc2", "pcu"})
+        third.pool(["acc2", "pcu"], list(queue), part_of, {}, taken_path)
+        passed = {r["group"] for r in third.results if r["state"] == "PASS" and not r["group"].startswith("build")}
+        assert passed == {g for _, g in queue}, third.results
+        assert "acc1" not in json.loads(taken_path.read_text()), taken_path.read_text()
 
 
 def test_two_lanes_of_one_machine_build_before_either_runs_a_suite():
