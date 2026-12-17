@@ -372,3 +372,21 @@ the delay between submissions to avoid sampling the same portion of
 periodic channel activity. Filter test frames in the receiver kernel and
 count socket drops. Keep each run independent and never fill gaps from
 another run. No credentials or station endpoint in the diagnostic.
+
+### Receiver loss and sampling rule before B54 (2026-12-17 UTC)
+
+In B52 (8d5018e75) both 50-frame series completed. UZ 2447 MHz,
+WLFW 0x342f0064, same board and placement. The kernel filter on the
+AIC8800 delivered 89 frames with zero socket drops, 44 and 45 distinct
+ordinals, medians -59 and -63 dBm. No invalid reading or duplicate.
+The incomplete record was refused. Socket statistics cannot exclude
+loss in the radio, the driver or the medium.
+
+For the new owner-approved B54 trial retain the requirement for 50 real
+readings at each ceiling. Send at most 72 unique probes at 5 dBm, then
+72 at 2 dBm with distinct echoed IDs and no retries. Select the first
+50 received ordinals in transmission order per level before inspecting
+signal. Refuse missing quota, invalid or duplicate samples, socket loss
+or an incomplete series at the sender. Report the extra observations
+separately. Never combine runs. Keep the normal station descriptor bound
+at 50. This trial cannot make an association.

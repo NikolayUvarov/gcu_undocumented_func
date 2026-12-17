@@ -57,7 +57,18 @@ pub(crate) fn report(id: u32, mut iter: WmiIter<'_>) -> Result<(u32, u32), Error
 }
 
 pub(crate) fn encode(dma: &mut dyn wmi::Pool, id: u32, frame: &[u8; 160], n: usize, command: &mut [u8; 40 + PREFIX]) -> Result<usize, Error> {
-    if id >= DESCRIPTORS || !(24..=frame.len()).contains(&n) { return Err(Error::Transport); }
+    if id >= DESCRIPTORS { return Err(Error::Transport); }
+    encode_one(dma, id, frame, n, command)
+}
+
+// Firmware echoes the host identifier. Both levels use the same single DMA buffer in strict sequence.
+pub(crate) fn encode_comparison(dma: &mut dyn wmi::Pool, id: u32, frame: &[u8; 160], n: usize, command: &mut [u8; 40 + PREFIX]) -> Result<usize, Error> {
+    if id >= 144 { return Err(Error::Transport); }
+    encode_one(dma, id, frame, n, command)
+}
+
+fn encode_one(dma: &mut dyn wmi::Pool, id: u32, frame: &[u8; 160], n: usize, command: &mut [u8; 40 + PREFIX]) -> Result<usize, Error> {
+    if !(24..=frame.len()).contains(&n) { return Err(Error::Transport); }
     let addr = dma.base() + OFFSET as u64;
     let prefix = n.next_multiple_of(4).min(PREFIX);
     let mut fixed = [0; 28];
