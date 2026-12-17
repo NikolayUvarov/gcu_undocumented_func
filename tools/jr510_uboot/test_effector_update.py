@@ -59,6 +59,47 @@ class Update(unittest.TestCase):
         with self.assertRaises(ValueError):
             ota.confirm(client, op, 31, "B", "a"*64, "1"*16, 4)
 
+    def test_wifi_route_needs_real_station_events_and_no_relay(self):
+        log = b"""[  0.125] usb_serial(9) [USB_NET] JR510 ACM ETHERNET V1
+[  0.300] usb_serial(9) [USB_NET] LINK false TX=0 RX=0 DROP=0
+[ 12.444] wcn_wifi(13) [WCN_WIFI] W8: PEER AND BOTH KEYS CONFIRMED
+[ 13.000] netstack(19) [NETSTACK] DHCP 192.0.2.2/24 GATEWAY 192.0.2.1 DNS 0.0.0.0 ON CARD 2
+[ 13.001] netstack(19) [NETSTACK] DEFAULT ROUTE: CARD 2
+[ 15.002] init(1) [INIT] TRIAL BOOT CONFIRMED: THE EFFECTOR SERVER ACCEPTED THE AGENT'S HEARTBEAT"""
+        ota.check_route(log, "wifi", trial=True)
+        lines = log.splitlines()
+        for i in range(len(lines)):
+            with self.assertRaises(ValueError):
+                ota.check_route(b"\n".join(lines[:i] + lines[i+1:]), "wifi", trial=True)
+        for bad in (log.replace(b"false", b"true"), log.replace(b"wcn_wifi(13)", b"shell(1)"),
+                    log.replace(b"GATEWAY 192.0.2.1", b"GATEWAY 0.0.0.0"),
+                    log.replace(b"CARD 2", b"CARD 0"), b"\n".join(lines[:3]+lines[4:]+lines[3:4]),
+                    log+b"\n[ 16.0] netstack(19) [NETSTACK] CARD 2 LINK DOWN: ADDRESS DROPPED",
+                    log+b"\n[ 16.0] netstack(19) [NETSTACK] DEFAULT ROUTE: NONE",
+                    lines[1].replace(b"false", b"true")+b"\n"+log):
+            with self.assertRaises(ValueError):
+                ota.check_route(bad, "wifi", trial=True)
+        with self.assertRaises(ValueError):
+            ota.check_route(log, "usb")
+
+    def test_relay_reopens_but_never_counts_as_wireless(self):
+        log = b"""[ 0.211] usb_serial(9) [USB_NET] JR510 ACM ETHERNET V1
+[ 2.803] usb_serial(9) [USB_NET] LINK true TX=0 RX=0 DROP=0
+[ 3.059] netstack(17) [NETSTACK] DEFAULT ROUTE: CARD 0
+[ 5.172] init(1) [INIT] TRIAL BOOT CONFIRMED: THE EFFECTOR SERVER ACCEPTED THE AGENT'S HEARTBEAT
+[ 336.627] usb_serial(9) [USB_NET] LINK false TX=1 RX=1 DROP=0
+[ 336.994] netstack(17) [NETSTACK] DEFAULT ROUTE: NONE"""
+        with self.assertRaises(ValueError):
+            ota.check_route(log, "usb", trial=True)
+        log += b"\n[ 340.025] usb_serial(9) [USB_NET] LINK true TX=1 RX=1 DROP=0"
+        log += b"\n[ 340.999] netstack(17) [NETSTACK] DEFAULT ROUTE: CARD 0"
+        ota.check_route(log, "usb", trial=True)
+        client = Mock()
+        client.ring.return_value = OLD+b"\n"+log
+        with self.assertRaises(ValueError):
+            ota.submit(client, b"test", 31, "B", "a"*64, "wifi")
+        client.call.assert_not_called()
+
     def test_no_redirect(self):
         with self.assertRaises(ValueError):
             ota.NoRedirect().redirect_request(None, None, 302, "", {}, "https://example.com/")
@@ -78,6 +119,8 @@ class Update(unittest.TestCase):
             r.bundle(root/"server", root/"bundle")
             raw = (root/"bundle").read_bytes()
             self.assertEqual(ota.verify(raw, 7), hashlib.sha256(text).hexdigest()[:16])
+            with self.assertRaises(ValueError):
+                ota.verify(raw, 7, "wifi")
             for content, version in ((raw, 8), (raw+b"extra", 7), (raw.replace(b"usb-net init", b"xsb-net init"), 7)):
                 with self.assertRaises((ValueError, ota.zipfile.BadZipFile)):
                     ota.verify(content, version)

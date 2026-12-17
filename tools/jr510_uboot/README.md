@@ -162,3 +162,24 @@ After disconnect the supervisor waits up to 120 seconds for a matching
 phone (145 with WSL reattachment), with at most five relay starts.
 After a long absence restart it, then resume the existing server
 operation if still pending. Only one relay should own the port.
+
+### Check which path carried the trial
+
+Add `--via usb` or `--via wifi` to the updater command and keep the same
+option when resuming. Without the option the command verifies the
+installation only. Selecting a path checks observations. It does not
+change the interface or choose a network. In normal use leave the
+USB relay connected.
+
+For an isolated wireless trial prepare the station and its saved network
+on the handset first. Check that the same endpoint answers without the
+cable, then leave the relay detached through confirmation. The Wi-Fi
+check rejects a panel-only or passive package. It requires the station's
+peer and key confirmations, a DHCP lease with a gateway, default card 2
+and an inactive USB link. A USB connection or other default card during
+the trial invalidates the wireless result. Both modes check the route
+before upload, at the trial heartbeat and at the end of the fresh ring.
+Resume cannot reconstruct the original pre-upload check. The log does
+not identify every individual packet. Missing evidence leaves the path
+unverified, even after a successful installation. Never submit again
+just to recover a missing observation.
