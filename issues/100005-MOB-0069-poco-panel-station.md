@@ -149,3 +149,21 @@ VIDEO and FIFO were unchanged. The PHY value was 0x1528 at 1.562
 and 24.006 s, then 0x1fbc at 32.020 s. B34 and B36 also sampled
 both values. Neither an individual sample nor the USB confirmation
 establishes when scanout stopped. USB and the updater remained available.
+
+### B56 station display and RPM isolation (2026-12-17 UTC)
+
+The signed USB station trial 5a431ce24 confirmed slot B at BOOT1 sequence
+146. RPM acknowledged at 2.141 s, GLINK opened at 2.165 s, mission mode
+at 11.022 s and the paired station at 12.414 s. The camera saw the desktop
+at 18:12:46 and 18:12:54 UTC, then a dark panel at 18:13:01, 18:13:17
+and 18:14. The compositor and USB agent kept running. The driver accepted
+only listening, with no chosen country and no remembered network.
+
+For the B58 trial the signed SD power profile with USB and
+MIND_POCO_RATE_PROBE=panel-rpm-only must stop immediately after W4.
+Require the existing paired private input, a B trial and no other radio
+mode. Check that the binary has no W5 startup path, no survey, no station
+or comparison. Match the panel with the external camera after a minute.
+The same nine RPM votes are used. No change to DSI, rails or voltages.
+This separates W4 from later AP communication with the modem. It cannot
+identify a particular rail or rule out independent activity in the modem.
