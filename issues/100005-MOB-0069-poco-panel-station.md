@@ -109,3 +109,17 @@ argument, an SD probe, a missing station marker or the OFDM rate
 experiment even when signed. Keep the panel control and SD power
 diagnostic separate. The signed-volume check alone cannot establish
 country persistence, Wi-Fi association, panel operation or connectivity.
+
+### Read the three panel lines during the WCN trial, 2026-12-17
+
+In B36 the camera still saw the desktop at 13:02:18 UTC and darkness by
+13:02:23. The USB network and updater stayed available. PHY status 0x1528
+appeared both at 1.668 s and 32.001 s. The touch handshake 0x77 also
+occurred in the working panel controls. Neither distinguishes the fault.
+
+The frost LV overlay gives ENP, ENN and RESET on GPIO 27, 68 and 69.
+On the sd-power8 build only, sample their direction, output latch and
+pin status through the existing GPIO mapping before and after the RPM
+votes and the camera transition. Do not change pin direction, output,
+backlight, clock or voltage. Record three masked bits per field at up
+to ten times through 45 s. A GPIO sample cannot measure rail voltage.
