@@ -99,3 +99,13 @@ and patches the device address at byte 28 of its HTC frame. Encode
 that survey explicitly with WmiWriter, checking the length and offset.
 The generated header matches 6744b8d42 byte for byte. Leave the
 station's stream negotiation and all loader digest pins unchanged.
+
+## Check the combined station and USB release, 2026-12-17
+
+The current kernel uses ABI 48 (205-KRN-0396). The offline check
+still required 47 even though the 56/68 image order is unchanged.
+Pin 48 and the existing table. Reject a station mixed with a survey
+argument, an SD probe, a missing station marker or the OFDM rate
+experiment even when signed. Keep the panel control and SD power
+diagnostic separate. The signed-volume check alone cannot establish
+country persistence, Wi-Fi association, panel operation or connectivity.

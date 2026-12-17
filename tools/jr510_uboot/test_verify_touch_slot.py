@@ -31,9 +31,11 @@ class TouchRelease(unittest.TestCase):
         arm = b"\x7fELF\x02\x01".ljust(18, b"\0") + b"\xb7\0"
         for name in (set(self.files) - trial.OMITTED) | {"kernel.elf"}:
             extra = self.commit[:12].encode() + b" data/firmware/novatek station24" if name == "init.elf" else b""
+            if name == "wcn_wifi.elf":
+                extra = b"W8: WLANFM 1.1 READY"
             (self.volume / name).write_bytes(arm + extra)
         self.sign()
-        abi = f"pub const BOOT_IMAGES: usize = 68;\npub const BOOT_HANDOFF_VERSION: u32 = 56;\npub const ABI_VERSION: u32 = 47;\npub const BOOT_FILES: [&str; 68] = {self.files};"
+        abi = f"pub const BOOT_IMAGES: usize = 68;\npub const BOOT_HANDOFF_VERSION: u32 = 56;\npub const ABI_VERSION: u32 = 48;\npub const BOOT_FILES: [&str; 68] = {self.files};"
         self.abi = abi.replace("'", '"')
 
     def sign(self):
@@ -42,6 +44,30 @@ class TouchRelease(unittest.TestCase):
     def check(self, **kwargs):
         with patch.object(trial.subprocess, "check_output", return_value=self.abi):
             return trial.check(self.volume, self.commit, **kwargs)
+
+    def test_only_abi_48_for_this_loader_table(self):
+        current = self.abi
+        for value in (47, 49):
+            self.abi = current.replace("ABI_VERSION: u32 = 48;", f"ABI_VERSION: u32 = {value};")
+            with self.assertRaisesRegex(ValueError, "expected ABI_VERSION 48"):
+                self.check()
+
+    def test_station_needs_matching_radio_and_no_bench(self):
+        init = self.volume / "init.elf"
+        radio = self.volume / "wcn_wifi.elf"
+        base = init.read_bytes()
+        for marker in (b"passive24", b"passive24-repeat", b"passive24-uz-power8", b"WCN SD POWER PROBE"):
+            init.write_bytes(base + b" " + marker)
+            self.sign()
+            with self.assertRaisesRegex(ValueError, "MIND_POCO_WCN_STATION"):
+                self.check()
+        init.write_bytes(base)
+        image = radio.read_bytes()
+        for other in (image.replace(b"WLANFM", b"XXXXXX"), image + b" W8: OFDM6"):
+            radio.write_bytes(other)
+            self.sign()
+            with self.assertRaisesRegex(ValueError, "station driver"):
+                self.check()
 
     def test_slot_and_usb(self):
         self.assertEqual(self.check(), 62)

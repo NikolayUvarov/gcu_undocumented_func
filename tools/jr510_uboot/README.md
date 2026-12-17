@@ -169,6 +169,15 @@ The helper neither starts MIND nor grants the driver hardware access. It never r
 The `wcn_wifi` service accepts one optional survey argument from init. These are service arguments, independent of U-Boot probe commands.
 `MIND_POCO_WCN_STATION=1` is reserved for the AArch64 station build (100005-MOB-0065). Set it only with the matched driver and private input. A scan diagnostic takes priority and has no station endpoint. The station integration is under test. Ordinary builds keep the passive path.
 
+For the station trial with a USB fallback, build with both `MIND_POCO_WCN_STATION=1` and `MIND_POCO_USB_NET=1`.
+Unset `MIND_POCO_SCAN_BENCH` and `MIND_POCO_RATE_PROBE`.
+Run `python3 tools/jr510_uboot/verify_touch_slot.py --require-usb VOLUME FULL_COMMIT`.
+The current check expects ABI 48 and the handoff 56 table of 68 images. Rebuild ABI 47 inputs.
+It checks the selected source, signed files and build markers. Confirm the actual service and link on the phone separately.
+A FullMAC boot without a saved country starts under `00`. At the Uzbekistan test site use `wifi country UZ`,
+then `wifi country` and `wifi channels UZ`. Check the applied country and radio answer again after restart.
+Do not copy another device's keys into the slot. Verify the cable route and Wi-Fi route separately before reporting remote access.
+
 For a panel control on an enrolled SD slot, unset both `MIND_POCO_WCN_STATION` and `MIND_POCO_SCAN_BENCH`, set `MIND_POCO_USB_NET=1` and verify the signed release with `verify_touch_slot.py --panel-only`. The paired loader and image table stay the same. The default passive survey is restricted to Live. On the enrolled boot check that init clears the private input, no W4 runs, the physical display remains visible and Effector returns via USB. This control is specific to the enrolled handset.
 
 For an enrolled A/B handset with a reviewed paired profile, `MIND_POCO_SCAN_BENCH=sd-power8` selects a single UZ channel 8 query. Check the first shell frame in the six seconds before W4, then compare physical output after W8. Only a confirmed vdev STOP enters modem-only service. No second radio launch or association follows, even on an empty power reply. Check for a modem error or exit before drawing conclusions from a dark panel. With DSI granted, compare the early and late `DSI POWER` samples with the external camera. The samples do not measure light. Compare `WAIT_MS` with the immediate release 14 measurement. The probe sleeps for 120 ms after the START reply and before the TPC request. Leave `MIND_POCO_WCN_STATION` unset and use `MIND_POCO_USB_NET=1` for results and recovery. Verify the signed release with `verify_touch_slot.py --sd-power`. Both slots must clear the reserved input. This path has no station endpoint and refuses Live.
