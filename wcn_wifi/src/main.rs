@@ -154,8 +154,9 @@ fn main(info: &'static BootInfo) {
         return;
     }
     let rpm_only = option_env!("MIND_POCO_RATE_PROBE") == Some("panel-rpm-only");
-    let before_wlfw = option_env!("MIND_POCO_RATE_PROBE") == Some("panel-before-wlfw");
-    let panel_trial = rpm_only || before_wlfw;
+    const BEFORE_WLFW: bool = matches!(option_env!("MIND_POCO_RATE_PROBE"),
+        Some(name) if matches!(name.as_bytes(), b"panel-before-wlfw"));
+    let panel_trial = rpm_only || BEFORE_WLFW;
     if panel_trial && (mode != startup::Mode::PowerCheck || option_env!("MIND_POCO_WCN_STATION").is_some()
         || option_env!("MIND_POCO_SCAN_BENCH") != Some("sd-power8")
         || option_env!("MIND_POCO_USB_NET") != Some("1") || info.boot_slot.slot != abi::BOOT_SLOT_B
@@ -397,7 +398,7 @@ fn main(info: &'static BootInfo) {
                 }
                 if svc.node != 0 || svc.port == 0 || svc.port >= qcom_ipc::qrtr::PORT_CTRL { return false; }
                 // End the paired panel observation before the first WLAN firmware request.
-                if before_wlfw {
+                if BEFORE_WLFW {
                     mind::println!("{} W5: PANEL WLFW DISCOVERED, NO WLFW REQUEST OR RADIO", TAG);
                     return false;
                 }
@@ -538,7 +539,7 @@ fn main(info: &'static BootInfo) {
     loop {
         let mut launch = None;
         if !modem(false, &mut launch) { return; }
-        if before_wlfw { continue; }
+        if BEFORE_WLFW { continue; }
         if launch.is_some() {
             if ce_device.is_some() { return; }
             ce_device = CeDevice::open().map(core::mem::ManuallyDrop::new);
