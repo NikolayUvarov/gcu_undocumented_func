@@ -719,3 +719,51 @@ The bounds were 0.0235 and 0.039, declared in 178-MOB-0024 before any run. The o
 - If that holds, a weight above 127 coded as one value with a length of 9–15 bits comes next.
 
 **Scope:** evidence for this board and configuration only (MC-12.1); tests against our own simulation (MC-12.2).
+
+## Fourteenth boot, 2026-12-17 09:15 UTC: the bit16 flag hangs over the 8-bit stream too
+
+**Under:** the coordinator's round of 2026-12-17. The single-field test was approved: the `bit16` flag set over the ordinary 8-bit stream. The one-value weight above 127 went in the same build.
+
+**Configuration:**
+
+- Orange Pi 4 Pro (A733), warm reboot, the firmware's clocks, not a trial, `npu-job`, polled, MMU off;
+- bench 9e14a1992 (this branch's 5bad9d39b);
+- seeded ISO `8c273cde…`;
+- log: MIND's ring through Effector's `collect_logs` (`ring-14.txt`, SHA-256 `409d530c3e6795b13e577536edb734a03f49fde26038e9518bcc98fe8d1a86cd`).
+- The effector485 cable is no longer on the board (its CH340 is gone from the board's USB, per the coordinator), so the board was returned with the MIND agent's `exec reboot`.
+
+**Lock and restore:**
+
+- The lock was held from 09:14:05 to 09:17:27 UTC.
+- After the run, the original p3 image, its tail, the GPT and the EFI files were verified. UOVNEXT.BIN was clear, and the four demo services were active.
+- `hwclock` read 12:17:18.15+03:00 against the system's 09:17:18.51 UTC.
+
+**Predictions** (from the thirteenth boot's guess, one value per weight):
+
+- The flag over the 8-bit stream (all weights under 128): exact under the guess; a hang if the flag means some other format.
+- One value a weight with 2 on the diagonal: exact if the kernel count is one value, a hang if it is two bytes.
+- 258 and −3: 302 315 −59 −59 with whichever count form the core reads.
+
+**Results** (for this board and configuration only):
+
+- **Unchanged:**
+  - first job PASS (0.01601);
+  - 13 of 13 shapes exact;
+  - the forced reset and the job after it identical;
+  - the client PASS;
+  - the 8-bit stream with six-byte biases and kernel type 4 exact;
+  - the int16 affine with 8-bit weights again 3072/3072 and 0.00250 from float64.
+- **The flag over the ordinary 8-bit stream hung,** with kernel type 4 and with 0. Channel 0's first words were 32767 and channel 1 was not written. So the guess fails: with the flag set, the core does not read one value of the byte coder's kind per weight.
+- **Every one-value stream hung as well:**
+  - 2 on the diagonal, count as one value: 32767 32767;
+  - 258 and −3, count as two bytes: 1720, 6481;
+  - 258 and −3, count as one value: 301, 314.
+  - In that last job, channel 0's first two words were within one step of the intended 302, 315. They equal 300 × 257/256 and 313 × 257/256 rounded. That is two words, not evidence.
+- **The 16-bit affine was not run.**
+
+**What is left for 16-bit weights.** Every stream with the flag hung, including the 8-bit stream unchanged.
+- So the flag changes more than how values are coded. Candidates: the code book, the pipelining, the block or flush layout, or header fields that only the flag reads (`precode`, the run-length table, `avg_bias`).
+- No open source we read describes that format. Finding it by probes alone would take many boots.
+- So int16 on the NN cores stands at int16 activations with 8-bit weights, which works: 0.00250 from float64 against the 0.01 bound.
+
+**Scope:** evidence for this board and configuration only (MC-12.1); tests against our own simulation (MC-12.2).
