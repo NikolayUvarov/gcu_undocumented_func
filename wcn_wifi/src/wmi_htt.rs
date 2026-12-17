@@ -351,6 +351,7 @@ pub struct StationServices {
     pub management_wmi: bool,
     pub peer_confirmation: bool,
     pub regulatory_db: bool,
+    pub coex_sar: bool,
 }
 
 fn service_ready(mut it: WmiIter<'_>) -> Result<(ServiceReady, bool, StationServices), Error> {
@@ -381,7 +382,7 @@ fn service_ready(mut it: WmiIter<'_>) -> Result<(ServiceReady, bool, StationServ
                 let has = |id: usize| id < body.len() && body[id / 4 * 4] & (1 << (id % 4)) != 0;
                 full_reorder = has(65);
                 services = StationServices {
-                    management_htt: has(75), management_wmi: has(76), peer_confirmation: has(79), regulatory_db: has(117),
+                    coex_sar: has(50), management_htt: has(75), management_wmi: has(76), peer_confirmation: has(79), regulatory_db: has(117),
                 };
                 bitmap = true;
             }
@@ -592,7 +593,7 @@ impl WcnRadio {
             available_reports: 0,
             tpc_services: None,
             full_reorder: false,
-            station_services: StationServices { management_htt: false, management_wmi: false, peer_confirmation: false, regulatory_db: false },
+            station_services: StationServices { coex_sar: false, management_htt: false, management_wmi: false, peer_confirmation: false, regulatory_db: false },
             station_pool: None,
             next_management: 0,
             posted_rx: rx_ring::SLOTS,
