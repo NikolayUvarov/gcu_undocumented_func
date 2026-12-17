@@ -2,8 +2,8 @@
 //! an interrupted put resumed; directories made, listed, moved and removed; the log from a cursor; console bytes;
 //! programs started, their output read from a cursor, stopped; input events posted on the slave's machine. `Client`
 //! is the master's side, `Files` and `FileService` the slave's. docs/link/protocol.md describes each payload.
-use crate::endpoint::{channel, code, kind, Error, Line, Master, Service};
-use crate::frame::MAX_PAYLOAD;
+use crate::endpoint::{channel, code, first_try_ms, kind, tries_for, v1_first_try_ms, Error, Line, Master, Service, DEFAULT_TRIES};
+use crate::frame::{MAX_PAYLOAD, V1_MAX_PAYLOAD};
 use crate::sha256::Sha256;
 
 pub const NAME_MAX: usize = 255;
@@ -39,6 +39,36 @@ pub struct RunOutput { pub state: u8, pub exit: u32, pub from: u64, pub len: usi
 pub struct Hello { pub version: u8, pub role: u8, pub max_payload: u16 }
 pub const ROLE_MASTER: u8 = 0;
 pub const ROLE_SLAVE: u8 = 1;
+
+/// The protocol this end speaks (800-LNK-0061): 3 negotiates its frames after the hello. An end of protocol 1 answers
+/// a hello with 1 and is spoken to as before.
+pub const PROTOCOL: u8 = 3;
+/// NEGOTIATE's flags: the preamble byte before each frame (A).
+pub const FLAG_PREAMBLE: u8 = 1;
+/// The frames one end may send before an answer (0060's proposal D): 1, stop and wait, in this version.
+pub const WINDOW: u8 = 1;
+
+/// What both ends use: the least of what each supports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Agreed { pub version: u8, pub max_payload: usize, pub preamble: bool, pub window: u8 }
+
+impl Agreed {
+    /// FALLBACK (800-LNK-0061): an end of protocol 1, frames up to `max_payload` (at most 1 KiB) and no preamble; it
+    /// goes once every machine runs a link of protocol 3.
+    pub const fn v1(max_payload: usize) -> Self { Agreed { version: crate::frame::VERSION, max_payload, preamble: false, window: 1 } }
+}
+
+/// NEGOTIATE's payload, each end's own: version, flags, the largest payload it takes, its window. A later version may
+/// add bytes, which this one leaves.
+fn offer(flags: u8, max_payload: usize) -> [u8; 5] { [PROTOCOL, flags, max_payload as u8, (max_payload >> 8) as u8, WINDOW] }
+
+/// The least of `ours` and the other end's NEGOTIATE payload `p`; None when `p` is short or below protocol 3.
+fn agree(flags: u8, ours: usize, p: &[u8]) -> Option<Agreed> {
+    let theirs = u16_at(p, 2)? as usize;
+    if p[0] < PROTOCOL { return None; }
+    Some(Agreed { version: p[0].min(PROTOCOL), max_payload: ours.min(theirs).clamp(MIN_PAYLOAD, MAX_PAYLOAD),
+                  preamble: flags & p[1] & FLAG_PREAMBLE != 0, window: (*p.get(4)?).clamp(1, WINDOW) })
+}
 /// What comes between the slave's name in its hello and a note for the master to show (the additions of 2026-12-11, 205-LNK-0058).
 pub const NOTE: &str = "; ";
 /// The note of a slave whose files are in memory: MIND Core's link on a live boot (205-KRN-0346).
@@ -53,30 +83,94 @@ fn u64_at(p: &[u8], at: usize) -> Option<u64> { Some(u64::from_le_bytes(p.get(at
 fn u32_at(p: &[u8], at: usize) -> Option<u32> { Some(u32::from_le_bytes(p.get(at..at + 4)?.try_into().ok()?)) }
 fn u16_at(p: &[u8], at: usize) -> Option<u16> { Some(u16::from_le_bytes(p.get(at..at + 2)?.try_into().ok()?)) }
 
+/// How a put or get sizes its chunks (C, 800-LNK-0061): the largest agreed at first, halved after an exchange that was
+/// sent again, doubled back after STEADY clean ones; never below 1 KiB's, or the largest agreed when that is smaller.
+struct Pace { chunk: usize, top: usize, floor: usize, clean: u32 }
+const STEADY: u32 = 16;
+
+impl Pace {
+    fn new(top: usize) -> Self { Pace { chunk: top, top, floor: top.min(V1_MAX_PAYLOAD - DATA_HEAD), clean: 0 } }
+
+    /// After an exchange, `again` when it was sent again: whether the chunk changed.
+    fn after(&mut self, again: bool) -> bool {
+        let was = self.chunk;
+        if again { (self.chunk, self.clean) = ((self.chunk / 2).max(self.floor), 0); return self.chunk != was; }
+        self.clean += 1;
+        if self.clean >= STEADY { (self.chunk, self.clean) = ((self.chunk * 2).min(self.top), 0); }
+        self.chunk != was
+    }
+}
+
 /// The master's requests. `max_payload` (MIN_PAYLOAD to MAX_PAYLOAD, set before `hello`) bounds the frames both ends
-/// send: smaller frames suit a line that loses bytes or a converter with a small buffer.
-pub struct Client<L: Line> { pub master: Master<L>, buf: [u8; MAX_PAYLOAD], pub chunk: usize, pub max_payload: usize }
+/// send: smaller frames suit a line that loses bytes or a converter with a small buffer. With `rate` (a serial line's
+/// bit/s, its waits not given by hand) the first try's wait follows the frames agreed (B), and with `auto_tries` the
+/// tries ride out PATIENCE_MS.
+pub struct Client<L: Line> {
+    pub master: Master<L>,
+    buf: [u8; MAX_PAYLOAD],
+    pub chunk: usize,
+    pub max_payload: usize,
+    /// This master offers the preamble, and sends it on its hello (an end of protocol 1 drops it as a damaged run).
+    pub preamble: bool,
+    pub rate: Option<u32>,
+    pub auto_tries: bool,
+    /// What the hello and its negotiation agreed.
+    pub agreed: Agreed,
+}
 
 impl<L: Line> Client<L> {
-    pub fn new(line: L) -> Self { Self { master: Master::new(line), buf: [0; MAX_PAYLOAD], chunk: MAX_PAYLOAD - DATA_HEAD, max_payload: MAX_PAYLOAD } }
+    pub fn new(line: L) -> Self {
+        Self { master: Master::new(line), buf: [0; MAX_PAYLOAD], chunk: V1_MAX_PAYLOAD - DATA_HEAD, max_payload: MAX_PAYLOAD, preamble: true, rate: None,
+               auto_tries: false, agreed: Agreed::v1(V1_MAX_PAYLOAD) }
+    }
 
-    /// Hello: the other end's, its name in `theirs` (the length returned), and the chunk both can carry.
+    /// Hello: the other end's, its name in `theirs` (the length returned), and the chunk both can carry. An end of
+    /// protocol 3 is then negotiated with (`agreed`); the waits follow what was agreed.
     pub fn hello(&mut self, name: &str, theirs: &mut [u8]) -> Result<(Hello, usize), Error> {
         let mut p = [0u8; 4 + NAME_MAX];
         let ours = self.max_payload.clamp(MIN_PAYLOAD, MAX_PAYLOAD);
-        p[..4].copy_from_slice(&[crate::frame::VERSION, ROLE_MASTER, ours as u8, (ours >> 8) as u8]);
+        // The hello's payload field keeps protocol 1's meaning, at most 1 KiB: NEGOTIATE carries more.
+        let said = ours.min(V1_MAX_PAYLOAD);
+        p[..4].copy_from_slice(&[PROTOCOL, ROLE_MASTER, said as u8, (said >> 8) as u8]);
         let n = name.len().min(NAME_MAX);
         p[4..4 + n].copy_from_slice(&name.as_bytes()[..n]);
-        let mut r = [0u8; MAX_PAYLOAD];
+        // The other end is not known yet: the hello goes with the preamble, which also brings it across a converter
+        // that damages a frame's first byte. Until it answers, protocol 1's frames.
+        self.master.preamble = self.preamble;
+        (self.agreed, self.chunk) = (Agreed::v1(V1_MAX_PAYLOAD), V1_MAX_PAYLOAD - DATA_HEAD);
+        let mut r = [0u8; V1_MAX_PAYLOAD];
         let len = self.master.call(channel::CONTROL, kind::HELLO, &p[..4 + n], &mut r)?;
         if len < 4 { return Err(Error::Protocol); }
         let hello = Hello { version: r[0], role: r[1], max_payload: u16::from_le_bytes([r[2], r[3]]) };
-        let max = (hello.max_payload as usize).min(ours);
+        let max = (hello.max_payload as usize).min(said);
         if max <= DATA_HEAD { return Err(Error::Protocol); }
-        self.chunk = max - DATA_HEAD;
+        self.agreed = Agreed::v1(max);
+        if hello.version >= PROTOCOL {
+            let flags = if self.preamble { FLAG_PREAMBLE } else { 0 };
+            let mut a = [0u8; 16];
+            let got = self.master.call(channel::CONTROL, kind::NEGOTIATE, &offer(flags, ours), &mut a)?;
+            self.agreed = agree(flags, ours, &a[..got]).ok_or(Error::Protocol)?;
+        }
+        // FALLBACK (800-LNK-0061): an end of protocol 1 gets no preamble after the hello; it goes once every machine runs a link of protocol 3.
+        self.master.preamble = self.agreed.preamble;
+        self.chunk = self.agreed.max_payload - DATA_HEAD;
+        self.pace();
         let n = (len - 4).min(theirs.len());
         theirs[..n].copy_from_slice(&r[4..4 + n]);
         Ok((hello, n))
+    }
+
+    /// The waits for frames of the largest size agreed (B).
+    pub fn pace(&mut self) { self.waits(self.agreed.max_payload); }
+
+    /// The first try's wait for frames of up to `payload` bytes, from the rate where it is set, and the tries.
+    fn waits(&mut self, payload: usize) {
+        let negotiated = self.agreed.version >= PROTOCOL;
+        if let Some(baud) = self.rate {
+            // FALLBACK (800-LNK-0061): protocol 1's wait for an end that did not negotiate; it goes once every machine runs a link of protocol 3.
+            self.master.timeout_ms = if negotiated { first_try_ms(baud, payload) } else { v1_first_try_ms(baud) };
+        }
+        if self.auto_tries { self.master.tries = if negotiated { tries_for(self.master.timeout_ms) } else { DEFAULT_TRIES }; }
     }
 
     /// A POLL: the slave's uptime in ms when it gives one (the additions of 2026-11-29), None from a slave from before,
@@ -98,28 +192,33 @@ impl<L: Line> Client<L> {
         let n = self.master.call(channel::FILES, kind::PUT_OPEN, &p[..8 + name.len()], &mut r)?;
         let resume = u64_at(&r[..n], 0).ok_or(Error::Protocol)?;
         if resume > size { return Err(Error::Protocol); }
-        let Self { master, buf, chunk, .. } = self;
         let mut sha = Sha256::new();
         let mut offset = 0u64;
         // What the slave holds already is only hashed here.
         while offset < resume {
-            let want = ((resume - offset) as usize).min(*chunk);
-            let n = read(offset, &mut buf[..want]).min(want);
+            let want = ((resume - offset) as usize).min(self.chunk);
+            let n = read(offset, &mut self.buf[..want]).min(want);
             if n == 0 { return Err(Error::Line); }
-            sha.update(&buf[..n]);
+            sha.update(&self.buf[..n]);
             offset += n as u64;
         }
+        let mut pace = Pace::new(self.chunk);
+        let mut sent = Ok(());
         while offset < size {
-            let want = ((size - offset) as usize).min(*chunk);
-            buf[..DATA_HEAD].copy_from_slice(&offset.to_le_bytes());
-            let n = read(offset, &mut buf[DATA_HEAD..DATA_HEAD + want]).min(want);
-            if n == 0 { return Err(Error::Line); }
-            sha.update(&buf[DATA_HEAD..DATA_HEAD + n]);
-            master.call(channel::FILES, kind::PUT_DATA, &buf[..DATA_HEAD + n], &mut r)?;
+            let want = ((size - offset) as usize).min(pace.chunk);
+            self.buf[..DATA_HEAD].copy_from_slice(&offset.to_le_bytes());
+            let n = read(offset, &mut self.buf[DATA_HEAD..DATA_HEAD + want]).min(want);
+            if n == 0 { sent = Err(Error::Line); break; }
+            sha.update(&self.buf[DATA_HEAD..DATA_HEAD + n]);
+            let before = self.master.stats.retries;
+            if let Err(e) = self.master.call(channel::FILES, kind::PUT_DATA, &self.buf[..DATA_HEAD + n], &mut r) { sent = Err(e); break; }
             offset += n as u64;
+            if pace.after(self.master.stats.retries != before) { self.waits(pace.chunk + DATA_HEAD); }
         }
+        self.pace();
+        sent?;
         let digest = sha.finish();
-        master.call(channel::FILES, kind::PUT_CLOSE, &digest, &mut r)?;
+        self.master.call(channel::FILES, kind::PUT_CLOSE, &digest, &mut r)?;
         Ok((digest, resume))
     }
 
@@ -142,17 +241,23 @@ impl<L: Line> Client<L> {
         let size = u64_at(&r[..n], 0).ok_or(Error::Protocol)?;
         let mut sha = Sha256::new();
         let mut offset = 0u64;
+        let mut pace = Pace::new(self.chunk);
+        let mut got = Ok(());
         while offset < size {
-            let want = ((size - offset) as usize).min(self.chunk) as u16;
+            let want = ((size - offset) as usize).min(pace.chunk) as u16;
             let mut q = [0u8; 10];
             q[..8].copy_from_slice(&offset.to_le_bytes());
             q[8..].copy_from_slice(&want.to_le_bytes());
-            let n = self.master.call(channel::FILES, kind::GET_DATA, &q, &mut r)?;
-            if n == 0 || n > want as usize { return Err(Error::Protocol); }
+            let before = self.master.stats.retries;
+            let n = match self.master.call(channel::FILES, kind::GET_DATA, &q, &mut r) { Ok(n) => n, Err(e) => { got = Err(e); break; } };
+            if n == 0 || n > want as usize { got = Err(Error::Protocol); break; }
             sha.update(&r[..n]);
-            if !write(offset, &r[..n]) { return Err(Error::Line); }
+            if !write(offset, &r[..n]) { got = Err(Error::Line); break; }
             offset += n as u64;
+            if pace.after(self.master.stats.retries != before) { self.waits(pace.chunk + DATA_HEAD); }
         }
+        self.pace();
+        got?;
         let n = self.master.call(channel::FILES, kind::GET_CLOSE, &[], &mut r)?;
         let digest = sha.finish();
         if n != 32 || r[..32] != digest { return Err(Error::Refused(code::MISMATCH)); }
@@ -398,15 +503,20 @@ pub struct FileService<F: Files> {
     pub files: F,
     writing: Option<Put>,
     reading: Option<(u64, u64, Sha256)>,
-    /// The largest answer: the master's `max_payload` from its hello.
-    limit: usize,
+    /// What the master's hello and negotiation agreed: the largest answer, the preamble.
+    pub agreed: Agreed,
+    /// What this end offers in a negotiation: the largest payload it takes, and the preamble.
+    pub max_payload: usize,
+    pub preamble: bool,
     /// The name this end gives in its hello.
     name: [u8; 64],
     name_len: usize,
 }
 
 impl<F: Files> FileService<F> {
-    pub fn new(files: F) -> Self { Self { files, writing: None, reading: None, limit: MAX_PAYLOAD, name: [0; 64], name_len: 0 } }
+    pub fn new(files: F) -> Self {
+        Self { files, writing: None, reading: None, agreed: Agreed::v1(V1_MAX_PAYLOAD), max_payload: MAX_PAYLOAD, preamble: true, name: [0; 64], name_len: 0 }
+    }
 
     pub fn set_name(&mut self, name: &str) {
         self.name_len = name.len().min(self.name.len());
@@ -426,8 +536,10 @@ impl<F: Files> FileService<F> {
 }
 
 impl<F: Files> Service for FileService<F> {
+    fn preamble(&self) -> bool { self.agreed.preamble }
+
     fn handle(&mut self, ch: u8, k: u8, p: &[u8], reply: &mut [u8]) -> Result<usize, u8> {
-        let limit = self.limit.min(reply.len());
+        let limit = self.agreed.max_payload.min(reply.len());
         let reply = &mut reply[..limit];
         match (ch, k) {
             // The slave's uptime, where it knows it; an empty answer as before where it does not (100004-LNK-0052).
@@ -437,11 +549,21 @@ impl<F: Files> Service for FileService<F> {
             },
             (channel::CONTROL, kind::REBOOT) => self.files.reboot().map(|_| 0),
             (channel::CONTROL, kind::HELLO) => {
-                let theirs = u16_at(p, 2).ok_or(code::BAD_REQUEST)? as usize;
-                self.limit = theirs.clamp(MIN_PAYLOAD, MAX_PAYLOAD);
-                reply[..4].copy_from_slice(&[crate::frame::VERSION, ROLE_SLAVE, MAX_PAYLOAD as u8, (MAX_PAYLOAD >> 8) as u8]);
+                let theirs = (u16_at(p, 2).ok_or(code::BAD_REQUEST)? as usize).clamp(MIN_PAYLOAD, V1_MAX_PAYLOAD);
+                // A master of protocol 3 gets the preamble from this answer on, and NEGOTIATE for larger frames.
+                // FALLBACK (800-LNK-0061): one of protocol 1 is answered as before; it goes once every machine runs a link of protocol 3.
+                let version = if p[0] >= PROTOCOL { PROTOCOL } else { crate::frame::VERSION };
+                self.agreed = Agreed { preamble: version >= PROTOCOL && self.preamble, version, ..Agreed::v1(theirs) };
+                reply[..4].copy_from_slice(&[version, ROLE_SLAVE, V1_MAX_PAYLOAD as u8, (V1_MAX_PAYLOAD >> 8) as u8]);
                 reply[4..4 + self.name_len].copy_from_slice(&self.name[..self.name_len]);
                 Ok(4 + self.name_len)
+            }
+            (channel::CONTROL, kind::NEGOTIATE) => {
+                let flags = if self.preamble { FLAG_PREAMBLE } else { 0 };
+                let ours = self.max_payload.clamp(MIN_PAYLOAD, MAX_PAYLOAD);
+                self.agreed = agree(flags, ours, p).ok_or(code::BAD_REQUEST)?;
+                reply[..5].copy_from_slice(&offer(flags, ours));
+                Ok(5)
             }
             (channel::FILES, kind::PUT_OPEN) => {
                 let size = u64_at(p, 0).ok_or(code::BAD_REQUEST)?;

@@ -57,7 +57,8 @@ fn a_batch_idempotency_cancel_and_a_restart() {
     let ok = |args: &[&str]| { let (code, out) = e485(&at, args); assert_eq!(code, 0, "{args:?}: {out}"); out };
 
     let said = ok(&["submit", "hello", "--key", "T-hello", "--reason", "test: hello", "--wait"]);
-    assert!(said.contains(", protocol 1, payload up to 1024; in memory\n"), "{said}");
+    // Both ends of protocol 3 (800-LNK-0061): 8 KiB frames with the preamble, and the waits from the rate that gives.
+    assert!(said.contains(", protocol 3, payload up to 8192, preamble, ") && said.contains(" ms a try, ") && said.contains(" tries; in memory\n"), "{said}");
 
     ok(&["submit", "put", &file("hello.sh"), "--key", "T-put", "--reason", "test: put", "--wait"]);
     assert!(d.join("srv/hello.sh").exists());
@@ -90,7 +91,7 @@ fn a_batch_idempotency_cancel_and_a_restart() {
     assert!(code == 1 && out.contains("tick") && out.contains(": cancelled"), "{code}: {out}");
     assert_eq!(ok(&["list", "--active"]), "");
     let endpoints = ok(&["endpoints"]);
-    assert!(endpoints.contains("\"online\":true") && endpoints.contains(", protocol 1; in memory\""), "{endpoints}");
+    assert!(endpoints.contains("\"online\":true") && endpoints.contains(", protocol 3, payload up to 8192, preamble; in memory\""), "{endpoints}");
 
     // A restarted daemon keeps the results and the keys.
     drop(daemon1);

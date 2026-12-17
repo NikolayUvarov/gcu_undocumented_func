@@ -2,7 +2,7 @@
 //! absolute offsets, each piece with the time it came; input with sequence numbers, a number already taken not written
 //! again (MC-7.5). docs/remote-serial.md, section 4.3, is the session an agent builds on it. A line no machine answers,
 //! such as U-Boot's prompt, takes its input as it is, a character every pace_ms (800-LNK-0043).
-use linkproto::frame::{Decoder, MAX_RUN, VERSION, VERSION_ADDRESSED};
+use linkproto::frame::{Decoder, MAX_RUN, PREAMBLE, VERSION, VERSION_ADDRESSED};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -108,16 +108,18 @@ impl Console {
 }
 
 /// The cable's bytes that are no frame: a boot's lines before `link` answers, or a console beside it. Each run of bytes
-/// between zeros that does not decode is one; so is a run longer than any frame, and one the line left idle. `run_at`:
-/// when the run's last byte came; `printed`: when the last byte of a run of text came (`text`).
+/// between zeros that does not decode is one; so is a run longer than any frame, and one the line left idle. A frame's
+/// preamble (800-LNK-0061) is none: a run of one byte before a zero, whole or damaged, and the 0xFF that ends a run.
+/// `run_at`: when the run's last byte came; `printed`: when the last byte of a run of text came (`text`).
 pub struct Stray { decoder: Decoder, run: Vec<u8>, long: bool, pub found: Vec<(u64, Vec<u8>)>, run_at: Option<Instant>, printed: Option<Instant> }
 
 impl Default for Stray { fn default() -> Self { Self::new() } }
 
 /// Whether a run that is no frame is text a console printed: not a frame damaged or cut short, whose version follows
-/// COBS's first byte, and with two characters or line ends at least, which noise on a line seldom makes (100004-LNK-0052).
+/// COBS's first byte (at the run's start, or after a damaged leading zero and its preamble), and with two characters or
+/// line ends at least, which noise on a line seldom makes (100004-LNK-0052).
 pub fn text(run: &[u8]) -> bool {
-    if run.len() >= 2 && run[0] >= 2 && matches!(run[1], VERSION | VERSION_ADDRESSED) { return false; }
+    if (0..3).any(|at| run.len() >= at + 2 && run[at] >= 2 && matches!(run[at + 1], VERSION | VERSION_ADDRESSED)) { return false; }
     run.iter().filter(|&&b| (0x20..0x7f).contains(&b) || b == b'\r' || b == b'\n').take(2).count() == 2
 }
 
@@ -145,7 +147,10 @@ impl Stray {
                 if self.run.len() > MAX_RUN { self.long = true; self.flush(); }
                 continue;
             }
-            if frame && !self.long { self.run.clear(); } else { self.flush(); }
+            if frame && !self.long || self.run.len() == 1 && !self.long { self.run.clear(); } else {
+                if self.run.last() == Some(&PREAMBLE) { self.run.pop(); }
+                self.flush();
+            }
             self.long = false;
         }
     }
@@ -240,7 +245,7 @@ mod tests {
     fn stray_lines_and_frames() {
         let mut wire = [0u8; linkproto::frame::MAX_WIRE];
         let h = linkproto::frame::Header { address: 0, channel: 0, kind: 1, flags: 0, seq: 7 };
-        let n = linkproto::frame::encode(&h, b"hi", &mut wire).unwrap();
+        let n = linkproto::frame::encode(&h, b"hi", false, &mut wire).unwrap();
         let mut s = Stray::new();
         s.feed(b"\0U-Boot 2025.10\r\n");
         s.feed(&wire[..n]);
@@ -261,7 +266,7 @@ mod tests {
     fn when_the_line_printed() {
         let mut wire = [0u8; linkproto::frame::MAX_WIRE];
         let h = linkproto::frame::Header { address: 0, channel: 0, kind: 1, flags: 0, seq: 7 };
-        let n = linkproto::frame::encode(&h, b"hi", &mut wire).unwrap();
+        let n = linkproto::frame::encode(&h, b"hi", false, &mut wire).unwrap();
         let mut s = Stray::new();
         s.feed(&wire[..n]);
         assert!(s.printed().is_none());
@@ -279,7 +284,7 @@ mod tests {
     fn text_damaged_frames_and_a_pause() {
         let mut wire = [0u8; linkproto::frame::MAX_WIRE];
         let h = linkproto::frame::Header { address: 0, channel: 3, kind: 0x9e, flags: 0, seq: 7 };
-        let n = linkproto::frame::encode(&h, b"\0\0\0\0\0\0\0\0 1.000 init: a line of the log\n", &mut wire).unwrap();
+        let n = linkproto::frame::encode(&h, b"\0\0\0\0\0\0\0\0 1.000 init: a line of the log\n", false, &mut wire).unwrap();
         let mut damaged = wire[..n].to_vec();
         let i = damaged.iter().rposition(|&b| b == b'g').unwrap();
         damaged[i] ^= 0x20;
@@ -304,6 +309,34 @@ mod tests {
         s.idle_text(Duration::from_millis(50));
         assert!(s.found.is_empty() && s.printed() == Some(at), "a frame's first bytes are not shown before their zero");
         assert!(text(b"\r\n") && !text(b"x") && !text(&[0x04, 0x01, 0x41, 0x42]));
+    }
+
+    // 800-LNK-0061: frames with the preamble, whole, damaged or lost, show nothing; a line before one is shown without it;
+    // a frame whose leading zero came damaged, after its preamble, is no printing.
+    #[test]
+    fn preambles_are_not_shown() {
+        let mut wire = [0u8; linkproto::frame::MAX_WIRE];
+        let h = linkproto::frame::Header { address: 0, channel: 3, kind: 0x9e, flags: 0, seq: 9 };
+        let n = linkproto::frame::encode(&h, b"\0\0\0\0\0\0\0\0 2.000 link: AGREED, a line of the log\n", true, &mut wire).unwrap();
+        assert_eq!(wire[..2], [PREAMBLE, 0]);
+        let mut s = Stray::new();
+        for first in [PREAMBLE, 0x80, 0xfe] {
+            s.feed(&[first]);
+            s.feed(&wire[1..n]);
+        }
+        s.feed(&wire[2..n]);
+        s.idle();
+        assert!(s.found.is_empty() && s.printed().is_none(), "{:?}", s.found);
+        s.feed(b"MIND CORE KERNEL: INIT STARTED\r\n");
+        s.feed(&wire[..n]);
+        assert_eq!(s.found.len(), 1);
+        assert_eq!(s.found[0].1, b"MIND CORE KERNEL: INIT STARTED\r\n");
+        let at = s.printed().unwrap();
+        let mut damaged = wire[..n].to_vec();
+        damaged[1] = 0x80;
+        s.feed(&damaged);
+        assert_eq!(s.found.len(), 2);
+        assert_eq!(s.printed(), Some(at), "a frame with its zero damaged is no printing");
     }
 
     #[test]

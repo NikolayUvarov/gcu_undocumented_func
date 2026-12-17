@@ -137,7 +137,7 @@ fn main() {
         let o = worker::Options {
             baud: num(&mut args, "--baud").unwrap_or(115_200) as u32,
             timeout: num(&mut args, "--timeout").map(|t| t as u32),
-            tries: num(&mut args, "--tries").unwrap_or(8).max(1) as u32,
+            tries: num(&mut args, "--tries").map(|t| t.max(1) as u32),
             payload: num(&mut args, "--payload").unwrap_or(linkproto::frame::MAX_PAYLOAD as u64) as usize,
         };
         let addresses = take(&mut args, "--addresses").map_or(vec![0], |list| addresses(&list).unwrap_or_else(|e| die(e)));

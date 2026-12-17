@@ -1,8 +1,19 @@
 # The effector485 cable's speed: two CH340 RS-485 converters, the raw line and MIND Link
 
-**Status:** measured once, 2026-12-16 19:52–20:57 UTC, on one cable and one pair of converters ([800-LNK-0060](../issues-done/800-LNK-0060-effector485-speed-and-frame-size.done)). Every figure below holds for that configuration only (MC-12.1). Test results are evidence, not proofs (MC-12.2). The proposals at the end are plans, not facts (MC-12.3).
+**Status:** measured on 2026-12-16 19:52–20:57 UTC, with today's protocol and a bench-only variant ([800-LNK-0060](../issues-done/800-LNK-0060-effector485-speed-and-frame-size.done)). Measured again on 2026-12-16 22:23–22:45 UTC (01:23–01:45 on 2026-12-17 at LEG9) with protocol 3, which made proposals A, B and C ([800-LNK-0061](../issues/800-LNK-0061-the-link-negotiates-its-frames.md), [the protocol 3 section](#protocol-3-800-lnk-0061-measured-2026-12-16)). Both runs used one cable and one pair of converters, and every figure below holds for that configuration only (MC-12.1). Test results are evidence, not proofs (MC-12.2). Proposal D is a plan, not a fact (MC-12.3).
 
 ## Short answer
+
+**With protocol 3 (800-LNK-0061),** on the same cable, 2026-12-16 22:23–22:45 UTC:
+- **921 600 bit/s:** 74–76 KB/s put and 77–80 KB/s get, 3 × 4 MiB each way, all hashes equal. That is 2.0–2.1 × today's 37.8 KB/s at 460 800, measured in the same session.
+- **1 500 000 bit/s:** 79–81 KB/s put and 86–90 KB/s get, 3 × 4 MiB each way, all hashes equal, with 58–97 requests sent again a transfer. That is 2.1 × (put) and 2.3–2.4 × (get).
+- **460 800 bit/s,** 8 KiB frames: 44.7 KB/s, 1.18 × the 1 KiB frames.
+- **An end of protocol 1** with an end of protocol 3 at 460 800 bit/s: 37.6–37.8 KB/s each way, as two ends of protocol 1, with nothing sent again.
+- **2 000 000 bit/s** still loses many frames: 23 and 36 KB/s for 1 MiB, but the transfers end with equal hashes.
+- **The settings:** no option; the rate alone (`--baud`, and `baud=` in a MIND Core machine's `link.conf`). Both ends negotiate the 0xFF preamble and 8 KiB frames, and the first try's wait follows the rate.
+- **Which rate:** 921 600 sent 0–11 requests again a transfer; 1 500 000 was 5–15 % faster and sent 58–97 again.
+
+**Before it** (800-LNK-0060, 2026-12-16):
 
 - **Today's software runs only at 460 800 bit/s on this pair:** 37.0 KB/s put and 36.8 KB/s get with 1 KiB frames, 80 % of the raw line (46.0 KB/s).
 - **Above 460 800 the stock protocol gets no answer at all,** at 921 600, 1 500 000 and 2 000 000 bit/s. The first byte after the line was idle arrives damaged, and that byte is the frame's leading zero. 800-LNK-0004 saw the same on another CH340 pair on 2026-10-20.
@@ -134,6 +145,68 @@ So **each request and answer costs about 4.3 ms besides its bytes,** at 460 800 
 | 1 500 000 | 8.5 ms | 12.8 ms | 34 % | 79 KB/s (measured 80.0 with a 30 ms first try) |
 | 2 000 000 | 6.9 ms | 11.2 ms | 38 % | 91 KB/s (measured 47.6: losses) |
 
+## Protocol 3 (800-LNK-0061), measured 2026-12-16
+
+**What changed in the software:**
+- **A:** the 0xFF preamble before each frame, negotiated;
+- **B:** the first try sized to the rate, two exchanges of the largest frame agreed and a margin. 256 ms at 921 600 and 169 ms at 1 500 000 with 8 KiB frames; a put or get resizes it with its frames;
+- **C:** frames up to 8 KiB. A put or get halves its frames after an exchange sent again and doubles them back after 16 clean ones (docs/link/protocol.md, section 3b).
+
+**The setup:**
+- **The cable and converters,** the drivers and the programs' roles: as 2026-12-16 above.
+- **The builds:**
+  - "new" is `mindlink` from branch `claude/800-LNK-0061-link-negotiates-frames` at 343fe60e2;
+  - "old" is `main` c2750834c, protocol 1;
+  - each built for `x86_64-pc-windows-gnu` and for `aarch64-unknown-linux-gnu` (static).
+- **The server:** `mindlink serve` on the board at `--turnaround 0`, as MIND Core's `link`; files in tmpfs.
+- **The master:** its defaults (no `--timeout`, `--tries` or `--payload`) unless a row names one.
+- **The files:** 1 MiB and 4 MiB of random data, SHA-256 `e367a8b6…` and `371b6a35…`, compared on both ends after each transfer.
+- **Different from 2026-12-16:**
+  - the board ran another project's video and text-animation programs all along, a load average of 5.3–5.6 on its 8 cores. Nothing of ours ran there besides the server;
+  - LEG9's load average was 1.2–2.0.
+
+**The baseline and an end of protocol 1** (460 800 bit/s, 1 MiB, one run each way):
+
+| Board's server | LEG9's master | Hello | Put KB/s (sent again) | Get KB/s (sent again) |
+|---|---|---|---|---|
+| old | old | protocol 1, 290 ms a try, 8 tries | 37.8 (0) | 37.7 (0) |
+| old | new | protocol 1: the new master falls back, 290 ms, 8 tries | 37.8 (0) | 37.6 (0) |
+| new | old | protocol 1: the new server answers as before | 37.8 (0) | 37.6 (0) |
+
+At 921 600 bit/s, a new master's hello to an old server was answered at its second try. Its preamble brought the request across, and one of the server's answers, sent without a preamble, came through. Nothing more was tried there. An old master got no answer from a new server in 8 tries (20 s): its frames carry no preamble, as on 2026-12-16.
+
+**New and new** (all hashes equal):
+
+| Rate (bit/s) | Agreed | First try | File × runs | Put KB/s (sent again) | Get KB/s (sent again) |
+|---|---|---|---|---|---|
+| 460 800 | 8 KiB, preamble | 482 ms, 8 tries | 4 MiB × 1 | 44.7 (0) | 44.6 (0) |
+| 921 600 | 8 KiB, preamble | 256 ms, 9 tries | 4 MiB × 3 | 73.9 (11), 76.1 (7), 75.0 (9) | 79.6 (0), 77.0 (6), 77.6 (5) |
+| 921 600 | 1 KiB (`--payload 1024`), preamble | 61 ms, 11 tries | 1 MiB × 1 | 60.8 (3) | 60.8 (1) |
+| 1 500 000 | 8 KiB, preamble | 169 ms, 9 tries | 4 MiB × 3 | 81.0 (80), 79.2 (95), 79.1 (97) | 86.4 (65), 86.6 (69), 90.1 (58) |
+| 1 500 000 | 1 KiB (`--payload 1024`), preamble | 49 ms, 11 tries | 1 MiB × 1 | 76.3 (16) | 76.4 (14) |
+| 2 000 000 | 8 KiB, preamble | 135 ms, 9 tries | 1 MiB × 1 | 22.9 (363) | 36.4 (259) |
+
+**effector485 of protocol 3** (`daemon COM17` on another port, 1 MiB each way, the operation's time from submit to completed):
+
+| Board's server | Rate (bit/s) | Endpoint's name | Put | Get |
+|---|---|---|---|---|
+| new | 921 600 | `mindlink serve on orangepi4pro, protocol 3, payload up to 8192, preamble` | 15.9 s, 66 KB/s, hash equal | 12.9 s, 81 KB/s, hash equal |
+| old | 460 800 | `mindlink serve on orangepi4pro, protocol 1` | 28.4 s, 37 KB/s, hash equal | 28.5 s, 37 KB/s, hash equal |
+
+**What these runs show:**
+- **A works without a bench build or an option:** every rate from 921 600 up carried frames with the defaults.
+- **B:** with 1 KiB frames and the default first try (49 ms), 1 500 000 gave 76.3 KB/s. On 2026-12-16 the old default (228 ms) gave 61–72 KB/s, and a hand-set 30 ms first try 79–80.
+- **C:**
+  - 8 KiB frames gave 1.18 × at 460 800, 1.22–1.31 × at 921 600 (against 60.8 KB/s with 1 KiB in the same session), and 1.04–1.18 × at 1 500 000;
+  - the fixed 4.3 ms per exchange is paid an eighth as often;
+  - at 921 600 the fit above predicts 79 KB/s for 8 KiB frames without losses (4.3 ms + 8 257 bytes × 11.96 µs per 8 184 bytes); 74–80 were measured.
+- **Put is slower than get at 1 500 000, and sends more again.** A put's large frames go from LEG9 to the board, the direction that lost 120–245 bytes per 2 MiB in the raw runs. A get's go the other way, which lost 10–17. Each frame lost makes the put's frames smaller for a while.
+- **The fallback costs nothing measurable:** an end of protocol 1 with a new one moved 1 MiB at the same 37.6–37.8 KB/s as two old ends.
+- **2 000 000 bit/s is still the slowest rate above 460 800,** but it no longer fails: the frames shrink and the tries ride out the losses.
+- **Not measured:**
+  - MIND Core's `link`. Its storage may answer more slowly than the board's tmpfs, which would show as exchanges sent again;
+  - the converters' own share of the per-exchange time with 8 KiB frames.
+
 ## What limits the speed, and what would help
 
 ### On these converters
@@ -142,19 +215,19 @@ So **each request and answer costs about 4.3 ms besides its bytes,** at 460 800 
 2. **Damage.** The line was clean at 460 800 in these runs. From 921 600 up, the first byte after the line was idle and bytes after the sender's gaps arrive damaged. At 2 000 000 the receivers lose about 1 byte in 4 000, which loses a quarter of the 1 KiB exchanges.
 3. **The best of them with 1 KiB frames and the preamble** is 1 500 000 bit/s with a 30 ms first try: about 80 KB/s, with about 1 % of exchanges repeated. 921 600 bit/s is slower (61 KB/s) but repeated almost nothing.
 
-### In the protocol (proposals; nothing was changed in this task)
+### In the protocol (A, B and C made in protocol 3, 800-LNK-0061; D still a proposal)
 
-- **A. A preamble byte. It is needed for anything above 460 800 bit/s on converters like these.**
+- **A. A preamble byte. It is needed for anything above 460 800 bit/s on converters like these.** Made in protocol 3, negotiated with the other end; measured above.
   - **The change:** `linkproto`'s `frame::encode` sends one 0xFF before the frame's leading zero. A late driver turn-on can then damage only the 0xFF: its start bit is its only low bit, and the line is idle for eight bit times before the zero.
   - **Measured** with the bench variant above: every rate then carried frames.
   - **Compatibility:** the wire stays compatible. A receiver without the change takes the lone 0xFF as a damaged frame and drops it. To send it, an end needs the new `linkproto`: `mindlink`, `effector485` and MIND Core's `link` all use it.
   - **Cost:** one byte a frame (0.1 %).
   - **Caveat:** on a board's console UART shared with a terminal (800-LNK-0039), the 0xFF shows as a character. It could be limited to RS-485 lines, like `--turnaround`.
-- **B. A first try sized to the rate.**
+- **B. A first try sized to the rate.** Made in protocol 3, with as many tries as ride out 20 s of silence; measured above.
   - **Today:** the first try waits 200 ms plus four largest frames' time, so a lost frame costs about 230 ms. At 1 500 000 that is 18 exchanges' worth.
   - **Measured:** a first try of about twice an exchange's time (30 ms at 1 500 000) raised that rate from 61–72 KB/s (default first try, any pause) to 79–80 KB/s.
   - `--timeout` does this today in `mindlink` and `effector485`. A default derived from the rate would need no option.
-- **C. Bigger frames.**
+- **C. Bigger frames.** Made in protocol 3: up to 8 KiB, chosen by each put and get, which shrinks them on a lossy line; measured above. Why 8 KiB: CRC-32C keeps the same guarantees from 1 KiB to well past 8 KiB (docs/link/protocol.md, section 3b), so the measured damage chose the limit. At 921 600 the fit predicts 81 KB/s for 16 KiB frames without losses, against 79 for 8 KiB: 3 % more, while a lost frame costs twice as much.
   - **The gain:** the 4.3 ms is paid once an exchange, so 4 KiB frames pay it a quarter as often. At 921 600 that would be about 4.3 ms + 4 132 × 11.96 µs = 53.7 ms per 4 088 bytes, 76 KB/s against 61 (an estimate, not measured).
   - **The cost:** `MAX_PAYLOAD` sizes fixed buffers on both ends, MIND Core's `link` too. On a lossy line a lost frame costs four times as much, so this helps on a clean line only.
   - **Compatibility:** the hello already agrees on the smaller of the two ends' payloads, so old and new ends still meet.
@@ -175,7 +248,7 @@ Each direction uses one converter's transmitter and the other's receiver, so bot
 
 ## Negative results and open questions
 
-- **The stock protocol above 460 800 bit/s:** no answer at 921 600, 1 500 000 and 2 000 000. 800-LNK-0004 saw the same on another CH340 pair on 2026-10-20: damaged frames at 576 000, no answer at 921 600. That record took it for the line's limit. These runs show that the line carries data at those rates and that the frames' first byte is what fails.
+- **The stock protocol above 460 800 bit/s** (protocol 1, still what an end not yet updated speaks): no answer at 921 600, 1 500 000 and 2 000 000. 800-LNK-0004 saw the same on another CH340 pair on 2026-10-20: damaged frames at 576 000, no answer at 921 600. That record took it for the line's limit. These runs show that the line carries data at those rates and that the frames' first byte is what fails.
 - **2 000 000 bit/s is slower than 921 600 even with the preamble:**
   - 10.5–12.8 KB/s with the default first try and 40.5–47.6 KB/s with a 25 ms one;
   - smaller frames did not rescue it: 12.0 and 11.6 KB/s at 256 bytes, against 11.0 and 10.5 at 1024.
@@ -187,6 +260,7 @@ Each direction uses one converter's transmitter and the other's receiver, so bot
 ## Sources
 
 - **The runs' logs, tools and the bench variant's patch** (`raw.log`, `proto.log`, `rawline.rs`, `raw.sh`, `proto.sh`, `cmpb.py`, `preamble-bench-variant.diff`). They are on LEG9 in `~/.local/share/mind-bench/lnk-speed/`, not in the repository.
+- **Protocol 3's runs** (`bench.log`, `bench.sh`, `proto.sh`, the test daemons' logs, the binaries' SHA-256): on LEG9 in `~/.local/share/mind-bench/lnk-speed/lnk0061/`.
 - **The random blocks' SHA-256:**
   - the raw 2 MiB `7585c40366ce73dc…`;
   - the 4 MiB `88b0eba4c13e58f5…`;
