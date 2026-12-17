@@ -248,16 +248,20 @@ fn associate(s: &mut Station<'_>) {
     other[8..12].copy_from_slice(&6u32.to_le_bytes());
     s.wmi_event(&other, 1).unwrap();
     assert_eq!(s.phase, Phase::Authentication);
+    assert_eq!(s.stage(), "AUTHENTICATION");
     s.wmi_event(&completion(0, 0, false), 1).unwrap();
     assert_eq!(s.phase, Phase::Authentication);
     s.wmi_event(&auth(), 2).unwrap();
     assert_eq!(s.phase, Phase::Association);
+    assert_eq!(s.stage(), "ASSOCIATION");
     s.wmi_event(&associated(8), 3).unwrap();
     assert_eq!(s.phase, Phase::Association);
     s.wmi_event(&completion(1, 0, true), 3).unwrap();
     assert_eq!(s.phase, Phase::Peer(8));
+    assert_eq!(s.stage(), "PEER CONFIRMATION");
     s.wmi_event(&peer_confirmation(), 3).unwrap();
     assert_eq!(s.phase, Phase::Keys);
+    assert_eq!(s.stage(), "WPA2 HANDSHAKE");
     assert!(!s.linked());
     assert_eq!(s.event(), None);
 }
@@ -343,6 +347,7 @@ fn handshake(fail: &'static str, bad_mic: bool) {
     let mut result = inject(&mut s, &third, 0, 6);
     if result.is_ok() {
         assert!(s.install.is_some() && !s.linked());
+        assert_eq!(s.stage(), "PAIRWISE INSTALL");
         s.eapol(8, &third, &[6; 32], 6).unwrap();
         s.wmi_event(&installed(true, 0), 6).unwrap();
         for offset in [8, 12, 20, 24] {
@@ -363,6 +368,7 @@ fn handshake(fail: &'static str, bad_mic: bool) {
             s.wmi_event(&installed(false, 0), 6).unwrap();
             assert_eq!(sent.borrow().len(), 3);
             assert!(s.install.is_some() && !s.linked());
+            assert_eq!(s.stage(), "GROUP INSTALL");
             result = s.wmi_event(&installed(true, u8::from(fail == "group_status")), 6);
         }
     }
@@ -378,6 +384,7 @@ fn handshake(fail: &'static str, bad_mic: bool) {
         return;
     }
     result.unwrap();
+    assert_eq!(s.stage(), "LINK UP");
     ap.confirmation(&sent.borrow()[3]).unwrap();
     assert_eq!(s.event(), Some(RadioEvent::LinkUp { bssid: BSSID, channel: 8 }));
     s.eapol(8, &third, &[6; 32], 7).unwrap();
@@ -455,6 +462,7 @@ fn timeout_rejoin_and_cleanup_failure() {
     let mut s = join(&mut r, &mut io);
     s.wmi_event(&completion(0, 0, false), 1).unwrap();
     assert_eq!(s.tick(JOIN_MS), Err(Error::Timeout));
+    assert_eq!(s.stage(), "LINK DOWN");
     assert_eq!(s.tick(JOIN_MS + 1), Err(Error::Left));
     drop(s);
     assert!(matches!(r.pop_event(), Some(RadioEvent::LinkDown { .. })));
