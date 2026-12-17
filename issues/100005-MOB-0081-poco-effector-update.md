@@ -19,7 +19,7 @@ alone does not show that an update survived a reboot.
 
 ## Acceptance criteria
 
-- [ ] Provide a repeatable command for a paired phone, including read-only
+- [x] Provide a repeatable command for a paired phone, including read-only
   preflight and recovery of an existing operation after a client interruption.
 - [x] Record a signed USB upgrade across a real reboot, server confirmation
   and an acknowledged log from the new slot without changing boot_a.
@@ -46,3 +46,34 @@ A confirmed with B fallback at 7.127 s. Neither FASTBOOT nor a local
 publication to data/link/rel was used. This was a warm restart. The relay
 needed a working PC and server connection. An interruption in heartbeat
 during staging did not end the operation. No wireless claim.
+
+## USB update and recovery on 2026-12-17 UTC
+
+On the same phone the server started release 32 from A31 at 08:46:20
+and returned exit 0 at 08:57:24. A fresh ring identified the signed
+9b47c7e72f137265 manifest on B, an accepted heartbeat at 9.725 s and
+BOOT1 sequence 74 at 11.881 s, B confirmed with A fallback.
+The station's first survey is recorded in [MOB-0045](100005-MOB-0045-jr510-wlan-stack.md).
+The display went dark but the USB channel remained usable for another update.
+
+The [operator command](../tools/jr510_uboot/README.md#keep-the-cable-connected-across-a-poco-update)
+sent 33 from B32 at 09:04:11. The API's last heartbeat stood at
+09:06:59, then the endpoint reported shutdown at 09:09:47. No second
+install was issued. The supervised relay saw the phone again at 09:11:01.
+The result at 09:11:34 was exit 0 and `updated 33, slot A confirmed`.
+Resuming the existing operation with --resume returned the same result
+and fetched a new ring. It names 45d2a44dbc3bcd8f, an accepted heartbeat
+at 5.527 s and BOOT0 sequence 77 at 7.104 s, A confirmed with B fallback.
+The desktop was visible again. The two bundles came from the 3bdc2670a
+hardware branch. Apart from signing metadata only init.elf changed.
+The workstation reattached the shared port automatically on both boots.
+The new helper also checks the Windows instance identity before attachment.
+Its new Windows selection logic was tested with simulated state and a
+read-only check on the attached port. The actual reboots above used
+the local supervisor and the same Linux serial and MIND product checks.
+
+On LEG9 the six updater and five relay tests passed. Checked all three
+signed bundles against their handset rings. AAVMF booted each trial,
+selected its predecessor after missing confirmation and after image
+modification, and passed fsck on the emulated disks. The tests used
+bench keys. Neither an offline update nor a Wi-Fi route was exercised.
