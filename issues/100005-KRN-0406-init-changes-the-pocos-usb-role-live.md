@@ -1,6 +1,6 @@
 # 100005-KRN-0406 — `init` changes the POCO C40's USB role while it runs
 
-**Type:** init (aarch64) · **Owner:** `KRN`; MOB makes it, delegated (2026-12-16) · **Priority:** P1 · **Status:** open (2026-12-16) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1, MC-12.3
+**Type:** init (aarch64) · **Owner:** `KRN`; MOB makes it, delegated (2026-12-16) · **Priority:** P1 · **Status:** in progress (2026-12-17, host model only) · **Blocked by:** [DRV stop and power inputs](requests-DRV.md#poco-c40-otg-input) · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -42,6 +42,38 @@ KRN's decisions of 2026-12-16:
    - a direct keyboard and mouse, and both through a hub, after each swap;
    - unknown inputs never turn on the boost.
 4. Nothing is claimed for the handset until it is seen there.
+
+## Host preparation (2026-12-17)
+
+The pure role policy in `init/src/usb_role.rs` is built by
+`tests/jr510_usb_role_host.rs` only. A fresh candidate needs 200 ms
+of consistent pairs, with observations at most 50 ms apart. Loss of a
+host, an uncertain reading on a sourcing port or a fault immediately
+requests power off. The outgoing driver gets 200 ms to stop, then the
+policy requests termination. The controller must be reset after exit
+before the next role can be selected. The policy never assumes that a
+stop request, reset request or power command succeeded. Failed
+verification blocks another start. Every transition discards stale
+observations and starts with a fresh sample series.
+
+Runtime work remains. DRV needs to supply the two driver stop
+confirmations and agree GPIO61 and charger status ownership. MOB
+will connect those inputs, bounded control completions, the reset
+and DMA retention paths, role logging and USB agent recovery in init.
+The sampling gap, stop timeout and electrical state still need
+verification on the phone. The boot-time USB choice remains unchanged.
+
+## KRN review follow-up (2026-12-17)
+
+In the host model a PC unplugged during a successful gadget start
+now follows stop, exit and reset. A start failure stays quarantined
+after cutting any possible source. If termination is requested, the
+model waits at most another 500 ms for exit, then blocks with the
+old owner retained. An explicit operator retry grants one new attempt
+at power verification, stop and exit. A second timeout blocks again.
+There is no automatic retry or implicit DMA release. The supervisor
+must record each returned cut and quarantine reason when wired into
+init. Neither the operator command nor runtime logging is live yet.
 
 ## Related
 
