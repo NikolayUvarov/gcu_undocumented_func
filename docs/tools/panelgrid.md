@@ -39,6 +39,7 @@ In the pattern itself: a tap, Right, Enter or Space shows the next page, Left th
 
 - **The ask.** `start` opens a pixel window with room for the screen's native raster and asks `wm` for that screen whole (`window.wit` 2.1: the program's ask at offset 104 of its surface).
 - **The grant.** `wm` asks the user on that screen, naming the window by its title, with Refuse chosen first. Only Allow grants it (MC-3.11). The program waits 60 s for the answer, then ends the session. `window.wit` 2.1 has no field for a refusal, so a refusal looks the same as no answer.
+- **The owner's list.** `whole-screen = panelgrid` in `data/wm.conf` (names split by commas, `none` by default) gives the screen at once, with no question, to a program of that name. `wm` logs `[WM] WHOLE n GRANTED, SCREEN s, ON THE OWNER'S LIST`. The name is the task's, from the kernel's task list through `sysmon`, never the window's title. Any program loaded under that name gets it, so list only programs you trust. The list is written in the file by hand: Settings keeps it and has no row for it. A program whose name `wm` cannot learn is asked about, as any other.
 - **The picture.** Granted, the window covers the screen's whole raster at 1:1 from its corner, with no frame, bars, keys or safe inset. The compositor's marks stay above it. The other screens keep the desk.
 - **The end.** The grant ends when:
   - the session stops, or the program ends or crashes (its window goes);
@@ -66,9 +67,8 @@ The line names the session, the frame, the desk's generation, the size the frame
 
 ## Not done
 
-- **Effector's bench lines.** 100005-EFF-0049 needs a `BADGE_BENCH` client lent to panelgrid: `init`'s mintable client (KRN), then the shell's lending (APP).
+- **Effector's bench lines.** 100005-EFF-0049 needs a `BADGE_BENCH` client lent to panelgrid: the shell's own, from `init` ([100005-KRN-0415](../../issues/100005-KRN-0415-the-shells-bench-client-of-the-effector-gateway.md), `SLOT_BENCH`, ABI 49), then the shell's lending of a copy when panelgrid's launch asks for it (APP).
 - **The phone's way out** from MOB's Power-key menu, and the end on sleep.
-- **The grant without a question** for a program the owner listed.
 
 ## Evidence
 

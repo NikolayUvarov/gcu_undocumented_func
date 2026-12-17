@@ -264,6 +264,10 @@ fn a_programs_text_mark_its_ask_and_the_managers_grant() {
     s.changed(None); s.changed(None);
     s.hand_on(s.changes());
     assert_eq!(s.handed(), 2, "the frame of the second change");
+    // A program's frame of count c went on once handed - c, wrapping and read as an i32, is at least 0.
+    let went_on = |handed: u32, c: u32| handed.wrapping_sub(c) as i32 >= 0;
+    assert!(went_on(s.handed(), 1) && went_on(s.handed(), 2) && !went_on(s.handed(), 3), "the second went on, the third not yet");
+    assert!(went_on(1, u32::MAX) && !went_on(u32::MAX, 1), "across the count's wrap");
     s.set_grant(None);
     assert_eq!(s.grant(), None);
     assert_eq!(&raw(&mut memory)[112..124], &[0u8; 12], "cleared whole");

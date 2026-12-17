@@ -1,6 +1,6 @@
 # 100005-APP-0213 — panelgrid on one screen's whole raster, started from the console and the launcher, and the desk given back
 
-**Type:** tools (`wm/`, a new program) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** open (2026-12-16) · **Blocked by:** nothing for `wm` and the program (KRN's answer is 100005-KRN-0413, made on this branch for KRN's review); Effector's bench lines wait for `init`'s mintable `BADGE_BENCH` client (KRN) · **Asked by:** the mobile track (`MOB`) for the maintainer, 2026-12-16 ([requests-APP.md](requests-APP.md), "Standalone panelgrid and display handoff"; `ALL/2026-12-16T2009Z-MOB-panelgrid-standalone-bench-program.md` on `internal-dev-messages`) · **Roadmap:** H / 100005, G · **Constitution:** MC-3.11, MC-6.3, MC-12.1, MC-12.3, MC-12.4
+**Type:** tools (`wm/`, a new program) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** open (2026-12-16) · **Blocked by:** nothing for `wm` and the program (KRN's answer is 100005-KRN-0413, made on this branch and accepted by KRN on 2026-12-17); Effector's bench lines wait for the shell's `BADGE_BENCH` client of `effector_gw`, [100005-KRN-0415](100005-KRN-0415-the-shells-bench-client-of-the-effector-gateway.md) · **Asked by:** the mobile track (`MOB`) for the maintainer, 2026-12-16 ([requests-APP.md](requests-APP.md), "Standalone panelgrid and display handoff"; `ALL/2026-12-16T2009Z-MOB-panelgrid-standalone-bench-program.md` on `internal-dev-messages`) · **Roadmap:** H / 100005, G · **Constitution:** MC-3.11, MC-6.3, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -135,6 +135,6 @@ Not done:
 - **QEMU from the shell's window and the launcher.** The check starts panelgrid from `wm`'s run line. The launcher's entry is covered by `tests/wm_host.rs` only.
 - **The phone's way out and the end on sleep.** MOB's Power-key menu and its panel sleep are to call `Wm::end_whole`.
 - **The owner's list:** the grant without a question.
-- **Effector's bench lines** (100005-EFF-0049, on `main`). They need a `BADGE_BENCH` client lent to panelgrid: `init`'s mintable client (KRN), then the shell's lending (APP).
+- **Effector's bench lines** (100005-EFF-0049, on `main`). They need a `BADGE_BENCH` client lent to panelgrid: the shell's own, from `init` (asked of KRN in [requests-KRN.md](requests-KRN.md), "The shell's `BADGE_BENCH` client of `effector_gw`", 2026-12-17), then the shell's lending (APP).
 - **MOB's generator** in place of `pattern.rs`'s pages, once it is on `main`.
 - **The POCO and a second panel:** MOB's and the maintainer's.

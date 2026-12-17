@@ -327,7 +327,7 @@ impl Manager {
     // is all it is: wm decides from its own state.
     fn tell(&self, news: WholeNews) {
         let (id, grant) = match news {
-            WholeNews::Granted { id, screen } => (id, self.screens.0.get(screen).map(|s| Grant { screen, width: s.width as usize, height: s.height as usize, generation: self.screens.1 })),
+            WholeNews::Granted { id, screen, .. } => (id, self.screens.0.get(screen).map(|s| Grant { screen, width: s.width as usize, height: s.height as usize, generation: self.screens.1 })),
             WholeNews::Refused { id } | WholeNews::Ended { id, .. } => (id, None),
         };
         if let Some(live) = self.live(id) { live.surface.set_grant(grant); live.wake(); }
@@ -448,13 +448,18 @@ impl Manager {
             self.saved.push((w.id, w.rect, z));
         }
         self.saved.retain(|&(id, ..)| self.lives.iter().any(|l| l.id == id));
-        // An ask asks the user on that screen; its end, or 0, closes the question or gives the screen back.
+        // An ask asks the user on that screen, or is granted at once to a program on the owner's list; its end, or 0, closes
+        // the question or gives the screen back.
         for (id, ask) in asks {
             match ask {
-                Some(screen) => match self.wm.ask_whole(id, screen) {
-                    Ok(()) => { mind::println!("[WM] WHOLE {} ASKED, SCREEN {}", id, screen); mind::println!("[WM] {}", self.wm.status()); }
-                    Err(why) => mind::println!("[WM] WHOLE {} NOT ASKED: {}", id, why),
-                },
+                Some(screen) => {
+                    let program = if self.wm.background.whole.is_empty() { None } else { self.wm.desk.get(id).and_then(|w| task_name(w.owner)) };
+                    match self.wm.ask_whole(id, screen, program.as_deref()) {
+                        Ok(false) => { mind::println!("[WM] WHOLE {} ASKED, SCREEN {}", id, screen); mind::println!("[WM] {}", self.wm.status()); }
+                        Ok(true) => {}
+                        Err(why) => mind::println!("[WM] WHOLE {} NOT ASKED: {}", id, why),
+                    }
+                }
                 None => self.wm.drop_whole(id),
             }
             dirty = true;
@@ -679,6 +684,19 @@ fn phone_link() -> Option<phone_status::Link> {
     let cable = holds(SLOT_NET).then(|| wire::with_timeout(20, || net::info(Endpoint(SLOT_NET)).ok()?.ok().map(|i| i.link))).flatten();
     let station = holds(SLOT_WIFI).then(|| wire::with_timeout(20, || wifi::status(Endpoint(SLOT_WIFI)).ok().map(|s| s.state == wifi::State::Joined))).flatten();
     phone_status::Link::read(cable, station)
+}
+
+// The name the kernel's task list gives task `pid`, through sysmon: the owner's list of programs given a whole screen
+// names them by it, never by a window's title (100005-APP-0213).
+fn task_name(pid: u64) -> Option<String> {
+    let mut start = 0;
+    loop {
+        let list = mind::idl::sysinfo::tasks(Endpoint::SYSINFO, start).ok()?.ok()?;
+        let tasks = list.as_slice();
+        if let Some(task) = tasks.iter().find(|t| t.pid == pid) { return Some(String::from(task.name.as_str())); }
+        if tasks.len() < 40 { return None; }
+        start += tasks.len() as u32;
+    }
 }
 
 fn cpu_times() -> Option<(u64, u64)> {
