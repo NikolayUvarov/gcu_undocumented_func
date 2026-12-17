@@ -287,7 +287,7 @@ separately. No station or slot update has been tested over Wi-Fi.
 
 ### Enrolled station on the POCO, 2026-12-17 UTC
 
-The [wired Effector trial](100005-MOB-0081-poco-effector-update.md)
+The [wired Effector trial](../issues-done/100005-MOB-0081-poco-effector-update.done)
 booted release 32 in B with station24 and the USB relay. The physical
 WCN3990 and the wlan service reached WLANFM 1.1. The first passive
 survey at 12.443 s reported 10 BSS, including 9 WPA2 CCMP candidates.
@@ -302,7 +302,7 @@ the failing power or display component.
 
 ### Passive power comparison in B34 on 2026-12-17 UTC
 
-Via the [USB agent](100005-MOB-0081-poco-effector-update.md) the paired
+Via the [USB agent](../issues-done/100005-MOB-0081-poco-effector-update.done) the paired
 SD system ran the sd-power8 and ofdm6-low configuration at 3bdc2670a.
 The survey returned 11 BSS, 9 WPA2 CCMP candidates and no association.
 After UZ confirmation the driver submitted a passive list for 2447 MHz,
@@ -345,7 +345,21 @@ default. No independent measurements have been collected. Before an
 on-air trial obtain the owner's explicit opt-in and verify the receiver
 and limit units. Record actual results with the driver in MOB-0057.
 
+### Cable and Wi-Fi acceptance, 2026-12-17
+
+The maintainer accepted [wired updates](../issues-done/100005-MOB-0081-poco-effector-update.done)
+as the completed remote update path. Keep the working cable slot during
+radio development. Wi-Fi and transport failover remain independent work.
+
 ## Acceptance criteria
+
+- [ ] On the handset, confirm the chosen country and station, both key
+  installations, a DHCP lease and a successful Effector heartbeat and
+  log request with the USB link absent.
+- [ ] Check that a cable has priority, disconnect and reconnect it, and
+  record the active route and fresh server command results on both paths.
+- [ ] Repeat a signed update over Wi-Fi only once standalone access works.
+  Verify the trial heartbeat and confirmed boot record independently.
 
 - [x] Each protocol layer has host tests against a model of its remote side (`tests/qcom_*_host.rs`, `tests/wcn_*_host.rs`), auto-run by `scripts/host_tests.sh`.
 - [x] `wcn_wifi` builds for aarch64, refuses to run unless lent the phone's exact regions, and touches nothing otherwise (refusal cases on the host, positive boot on the phone).

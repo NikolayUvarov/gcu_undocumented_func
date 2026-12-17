@@ -75,6 +75,13 @@ There is no automatic retry or implicit DMA release. The supervisor
 must record each returned cut and quarantine reason when wired into
 init. Neither the operator command nor runtime logging is live yet.
 
+## Landed (2026-12-17)
+
+The host model (`codex/100005-KRN-0406-poco-usb-policy` f2ba8d42c) is in `main` since round 249 (c4d949ec2b), after
+gate r249b on the candidate d16e3cadb3c1 passed every group on acc2, pcu, x32 and x32-2. It changes no running
+image: init does not call it yet. The live criteria (the role changed on the POCO, the cuts and quarantine in the
+log) stay open, as do DRV's stop and power inputs.
+
 ## Related
 
 - [100005-MOB-0074](100005-MOB-0074-poco-otg.md), [100005-DRV-0151](100005-DRV-0151-a-dwc2-host-driver-in-usb-host.md), DRV's request in `issues/requests-DRV.md` (POCO C40 OTG input).
