@@ -1,6 +1,6 @@
-# 750-NET-0124 — A `tls` client that may listen, but never offers the device certificate as a client
+# 750-NET-0124 — A `tls` client that may listen, but never offers the device certificate as a client — done
 
-**Type:** service (`tls`), init · **Owner:** `NET` (KRN for `init`'s line) · **Priority:** P1 · **Status:** in progress · **Blocked by:** — · **Roadmap:** stage V / 750 · **Constitution:** MC-2.3, MC-3.1, MC-11.9
+**Type:** service (`tls`), init · **Owner:** `NET` (KRN for `init`'s line) · **Priority:** P1 · **Status:** done (2026-12-17) · **Blocked by:** — · **Roadmap:** stage V / 750 · **Constitution:** MC-2.3, MC-3.1, MC-11.9
 
 ## Problem
 
@@ -54,3 +54,10 @@ On `claude/750-NET-0124-a-listening-tls-client`:
 - `tests/tls_badges_host.rs`: 3 tests, passed;
 - `tests/netpolicy_host.rs`: 6, passed;
 - `tls` and `init` build for x86_64.
+
+## Resolution
+
+Landed in round 246 (`main` 898111e4f22d, 2026-12-17), with 750-EFF-0046 in the same round.
+- **Criteria 1 and 2.** `tests/tls_badges_host.rs` and `services_host` pass in the gate's host tests (r246b, x32).
+- **Criterion 3.** The network and Effector groups passed on both architectures in r246b, EFF's direct_v1 check (750-EFF-0046) among them.
+- **The agent's `tls` client** is badged `BADGE_TLS_LISTEN`: it may listen, and never signs in as the device.

@@ -48,3 +48,9 @@ Tested in this session's container (4 CPUs):
 - **`scripts/ci_local.sh --list --only host`** names both groups.
 
 Criterion 2 waits for the next pool gate.
+
+## Progress (2026-12-17)
+
+Landed in round 246 (`main` 898111e4f22d). Criteria 1 and 3 hold: `tests/gate_test.py` and `tests/land_test.py` pass, and CI's step still runs `host_tests.sh` whole.
+- **Criterion 2 is not met.** On x32 "host tests, crates" took 125 s (r245c 126 s, r246b 125 s). "host tests" took 2038 s in r245c and 2041 s in r246b: still above 2000 s.
+- **Next.** The files part needs a further split, or its slowest suites measured first.

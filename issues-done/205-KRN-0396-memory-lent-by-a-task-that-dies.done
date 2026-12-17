@@ -1,10 +1,10 @@
-# 205-KRN-0396 — Memory lent by a task that dies: its leases are revoked, as `CAP_REVOKE` would
+# 205-KRN-0396 — Memory lent by a task that dies: its leases are revoked, as `CAP_REVOKE` would — done
 
-**Type:** kernel, ABI · **Owner:** `KRN` · **Priority:** P2 · **Status:** open · **Blocked by:** — · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-3.5, MC-3.6, MC-3.13, MC-12.3, MC-12.4
+**Type:** kernel, ABI · **Owner:** `KRN` · **Priority:** P2 · **Status:** done (2026-12-17) · **Blocked by:** — · **Roadmap:** H / [205](../issues/205-aarch64-boards.md) · **Constitution:** MC-3.5, MC-3.6, MC-3.13, MC-12.3, MC-12.4
 
 ## Problem
 
-APP's request (`issues/requests-KRN.md`, "Leases of a killed owner", 2026-12-16, for [205-APP-0195](205-APP-0195-the-native-recorders-integration-checks.md) step 2).
+APP's request (`issues/requests-KRN.md`, "Leases of a killed owner", 2026-12-16, for [205-APP-0195](../issues/205-APP-0195-the-native-recorders-integration-checks.md) step 2).
 - APP's example `lend` shares 64 KiB and lends a read-only child to a program it started. It takes the child back with `ipc::revoke`, after which the borrower reads zeros (ABI 17). Then it lends the pages again, and the owner is killed by the shell.
 - After the kill, the borrower gets `Peer` on its next call, but its slot still holds the lease and its mapping still reads the owner's last bytes. This was seen in QEMU (TCG), x86-64, 4 CPUs.
 - So a kill takes back nothing an owner lent. The owner cannot take its pages back itself either, since a kill gives it no notice.
@@ -36,7 +36,7 @@ Until it lands, today's behaviour stands as observed, not as a guarantee: APP's 
 
 ## Related
 
-[205-APP-0195](205-APP-0195-the-native-recorders-integration-checks.md), 000-KRN-0152 (ABI 17), 000-KRN-0104 (revocation in steps).
+[205-APP-0195](../issues/205-APP-0195-the-native-recorders-integration-checks.md), 000-KRN-0152 (ABI 17), 000-KRN-0104 (revocation in steps).
 
 ## Progress (2026-12-16, KRN)
 
@@ -71,3 +71,16 @@ Memory meant to outlive its lender already has its own call, `MEM_DETACH`, and a
   - `free` showed `OBJECTS=0` while the child still ran.
 - **The kernel** builds for x86_64, aarch64 and wasm64.
 - **Not run here:** the aarch64 suites and the rest of the x86 suites. The landing gate runs every group.
+
+## Resolution
+
+Landed in round 246 (`main` 898111e4f22d, 2026-12-17), ABI 48:
+- **What changed.** The reaper revokes every capability to an ended task's own memory and every mapping of it elsewhere, as `CAP_REVOKE` would (`revoke_lent` in `kernel/src/scheduler.rs`, `Heap::revoke_range` in `kernel/src/user_heap.rs`).
+- **What a borrower sees.** It keeps its range as zeroed pages of its own, with its slot emptied. The frames go back once no CPU can reach them.
+- **The kernel's budget** was raised from 8946 to 8970 in a commit of its own (MC-1.2).
+
+**The criteria.**
+- **The test.** Isolation case `L` (`tests/isolation_app.rs`, child mode 11): the borrower of an owner that ended reads zeros of its own, its slot is empty, and `free` shows no memory object held.
+- **The suites.** isolation, memory and services passed on 4 CPUs, and the one-CPU group passed: locally, and in the gate's groups r246b on x32, x32-2, acc1 and acc2 (green, 2026-12-17).
+
+APP's `lend_check` (205-APP-0195), which asserts the same through the shell, lands with APP's next request.
