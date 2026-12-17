@@ -515,6 +515,7 @@ fn main(_info: &'static BootInfo) {
                         let station = scratch.startup.radio.station_services;
                         mind::println!("{} W7: MGMT TX WMI {} HTT {} PEER CONF {} REGDB {}", TAG,
                             station.management_wmi, station.management_htt, station.peer_confirmation, station.regulatory_db);
+                        mind::println!("{} W7: COEX SAR SERVICE 50 {} (CAPABILITY ONLY)", TAG, station.coex_sar);
                         if survey {
                             if let Err(e) = scratch.startup.survey(&mut dev.io, &mut dev.memory, mind::time::uptime_ms()) {
                                 mind::println!("{} W7: SURVEY REFUSED {:?}, RESET REQUIRED", TAG, e);

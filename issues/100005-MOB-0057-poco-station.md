@@ -194,3 +194,26 @@ transmission. Independent receiver measurements requested by NET remain open.
 Wire reference for the command, parameter and event definitions is the
 [Qualcomm FW API](https://android.googlesource.com/kernel/msm-modules/wlan-fw-api/+/67eace76bc836e8c19e5cc87fc6d88ea1eb54cc5/fw/wmi_unified.h)
 and its [TLV table](https://android.googlesource.com/kernel/msm-modules/wlan-fw-api/+/67eace76bc836e8c19e5cc87fc6d88ea1eb54cc5/fw/wmi_tlv_defs.h).
+
+### VDEV result and scope of firmware reports, 2026-12-17 UTC
+
+Release 36 (028d1f1bd, handoff 56, slot B) ran on the POCO via the
+USB relay. Chip 0x120, board 0xff, FW 0x342f0064. The passive survey
+found 11 BSS and 9 WPA2 candidates. With UZ on 2447 MHz START reported
+2 dBm, the channel statistic 4 half-dBm and zero TPC rates. VDEV0
+SET_PARAM submitted raw 4. GET returned no event within 500 ms.
+STOP was acknowledged at 17.454 s. No association or RF transmission
+was requested. This result does not establish that the firmware ignores
+the limit or that a query on an associated VDEV would time out.
+
+The Qualcomm reference path takes a value named dbm in
+[wlan_hdd_power.c](https://android.googlesource.com/kernel/msm/+/e38998faf70429357419a02f5850ceefe9e887b6/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_power.c#2340),
+passes it through [SME](https://android.googlesource.com/kernel/msm/+/e38998faf70429357419a02f5850ceefe9e887b6/drivers/staging/qcacld-3.0/core/sme/src/common/sme_api.c#8266)
+and [WMA](https://android.googlesource.com/kernel/msm/+/e38998faf70429357419a02f5850ceefe9e887b6/drivers/staging/qcacld-3.0/core/wma/src/wma_power.c#448)
+on an UP interface. The GET unit alone cannot establish the SET unit.
+Do not carry the raw value into a transmitting path.
+
+Report [base service 50](https://android.googlesource.com/kernel/msm-modules/wlan-fw-api/+/67eace76bc836e8c19e5cc87fc6d88ea1eb54cc5/fw/wmi_services.h#97)
+on the next run. COEX_SAR indicates advertised PDEV limit support.
+It cannot replace independent receiver measurements, a valid TPC table
+or an explicit confirmation. B36 predates that diagnostic.

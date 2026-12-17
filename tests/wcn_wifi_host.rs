@@ -1743,3 +1743,21 @@ fn station_capabilities_come_from_the_first_valid_service_bitmap() {
         assert_eq!((s.management_htt, s.management_wmi, s.peer_confirmation), expected);
     }
 }
+
+#[test]
+fn coex_sar_is_service_50_in_the_base_nibble_map_only() {
+    // A service bit advertises support for a PDEV limit. It never confirms a specific value.
+    for (offset, bit, expected) in [
+        (232, 4, true), (232, 2, false), (232, 8, false), (233, 4, false),
+        (190, 4, false), (320, 4, false),
+    ] {
+        let mut packet = service();
+        packet[offset] = bit;
+        let mut radio = WcnRadio::new();
+        assert!(radio.on_wmi_event(&packet[..315]).is_err());
+        assert!(!radio.station_services.coex_sar);
+        radio.on_wmi_event(&packet).unwrap();
+        assert_eq!(radio.station_services.coex_sar, expected);
+        assert!(!radio.ready && radio.joined_bssid == 0);
+    }
+}
