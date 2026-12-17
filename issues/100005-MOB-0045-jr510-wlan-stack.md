@@ -1,6 +1,6 @@
 # 100005-MOB-0045 — The POCO C40's own Wi-Fi on MIND's side: RPM votes, SMEM/GLINK/SMP2P, QRTR, the modem's AP services, WLFW and the host driver's path (100005-MOB-0041 W4–W8), written ahead on the host
 
-**Type:** porting, driver · **Owner:** `MOB` (JR510 Wi-Fi, Antigravity and Codex) · **Priority:** P1 · **Status:** in progress (2026-12-17, W4–W7 seen on the paired Live handset, W8 station pending) · **Blocked by:** KRN integration review, [NET review](requests-NET.md#poco-c40-wcn3990-station-boundary-mob-2026-12-14) and usable power data for station evidence · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
+**Type:** porting, driver · **Owner:** `MOB` (JR510 Wi-Fi, Antigravity and Codex) · **Priority:** P1 · **Status:** in progress (2026-12-17, W8 listening on SD, association pending) · **Blocked by:** KRN integration review, [NET review](requests-NET.md#poco-c40-wcn3990-station-boundary-mob-2026-12-14) and usable power data for station evidence · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -211,12 +211,27 @@ with virtio-net and an ephemeral pinned HTTPS peer verified a heartbeat,
 a ring-log checksum and refusal of Live installation. QEMU has no JR510
 radio.
 
-A fresh ring log from the real phone still shows the confirmed B30
+The pre-upgrade ring from the phone showed the confirmed B30
 control, both wcn_wifi and wlan absent, with Effector over USB. A Live
 station test with no saved network should first verify that wlan sees
 the FullMAC driver and starts listen-only. Confirm an explicitly chosen
 country, AP handshake, IP lease and pinned heartbeat with USB absent
 separately. No station or slot update has been tested over Wi-Fi.
+
+### Enrolled station on the POCO, 2026-12-17 UTC
+
+The [wired Effector trial](100005-MOB-0081-poco-effector-update.md)
+booted release 32 in B with station24 and the USB relay. The physical
+WCN3990 and the wlan service reached WLANFM 1.1. The first passive
+survey at 12.443 s reported 10 BSS, including 9 WPA2 CCMP candidates.
+The station saw four receive channels, zero enabled for transmission,
+country 00 and no remembered network. The verified server connection
+was on USB. No association, Wi-Fi lease or wireless update was observed.
+
+The panel went dark while the agent stayed reachable. On the paired
+control A33, built from the same revision with the enrolled station
+disabled in init, the desktop stayed visible. This does not identify
+the failing power or display component.
 
 ## Acceptance criteria
 
