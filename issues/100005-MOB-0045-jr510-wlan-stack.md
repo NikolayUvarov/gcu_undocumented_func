@@ -227,6 +227,17 @@ reply and STOP, accepting only a log tied to the new volume. No new
 radio result, association, DHCP lease or wireless Effector session
 is claimed. This branch still needs review and integration.
 
+### Passive rate probe on the handset, 2026-12-17
+
+On 1d30202fc, the retained log after a timed return matched the Live
+volume hash and differed from the preceding log. WMI was ready and the
+device address matched. Six BSS and five WPA2 CCMP candidates were
+reported. The UZ channel 8 probe saw the same empty table on 2447 MHz,
+a 5 dBm START maximum, a HalfDbm(10) statistic and a nonzero identifier
+in the OFDM6 reply (WrongPdev). The exact identifier was not logged.
+STOP was acknowledged. Association, wireless DHCP and Effector over
+Wi-Fi remain unverified. The later Effector session used USB.
+
 ## Acceptance criteria
 
 - [x] Each protocol layer has host tests against a model of its remote side (`tests/qcom_*_host.rs`, `tests/wcn_*_host.rs`), auto-run by `scripts/host_tests.sh`.
