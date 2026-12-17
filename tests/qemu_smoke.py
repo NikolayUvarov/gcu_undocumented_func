@@ -19031,7 +19031,8 @@ def proxy_check(args, disk):
     forwarded, reverse, redirect = free_port(), free_port(), free_port()
     network = f"user,id=n0,hostfwd=tcp:127.0.0.1:{forwarded}-:3128,hostfwd=tcp:127.0.0.1:{reverse}-:8080,hostfwd=tcp:127.0.0.1:{redirect}-:8081"
     cpu = [] if args.arch == "aarch64" else ["-cpu", "qemu64,+rdrand"]  # tls needs entropy for the https upstream
-    vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-nic", "none", "-netdev", network, "-device", "virtio-net-pci,netdev=n0", *cpu])
+    # The guest's clock in UTC: the test CA's certificates start now, and a host west of UTC is behind them (104000-PRX-0006).
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), rtc="utc", extra=["-nic", "none", "-netdev", network, "-device", "virtio-net-pci,netdev=n0", *cpu])
 
     def ask(data, then=None, to=None):
         # One connection to the proxy: what it answers, then (for a tunnel) what comes back for `then`.
