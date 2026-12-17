@@ -2,14 +2,17 @@
 use super::*;
 use crate::station::{mac, management};
 
+// Collect 50 independent readings per level despite loss, with no retries or cross-run pooling.
+const COUNT: u8 = 72;
+
 // Keep the label on the air independent of the user's configured networks.
 fn request(own: &[u8; 6], cap: u8, ordinal: u8, frame: &mut [u8; 160]) -> Result<usize, Error> {
-    if !matches!(cap, 5 | 2) || ordinal >= 50 { return Err(Error::Refused); }
-    let mut label = *b"MIND-B52-UZ8-0-00";
+    if !matches!(cap, 5 | 2) || ordinal >= COUNT { return Err(Error::Refused); }
+    let mut label = *b"MIND-B54-UZ8-0-00";
     label[13] += cap;
     label[15] += ordinal / 10;
     label[16] += ordinal % 10;
-    let seq = u16::from(ordinal) + if cap == 5 { 0 } else { 50 };
+    let seq = u16::from(ordinal) + if cap == 5 { 0 } else { u16::from(COUNT) };
     dot11::frame::probe_request(frame, own, &label, 8, true, seq).map_err(|_| Error::Transport)
 }
 
@@ -18,7 +21,7 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
     pub fn compare_uz(mut self, radio: &mut wmi::WcnRadio, sleep: fn(usize),
                       mut record: impl FnMut(u8, u8, u8, Check)) -> Result<(), Error> {
         if !cfg!(test) && (option_env!("MIND_POCO_SCAN_BENCH") != Some("sd-compare8")
-            || option_env!("MIND_POCO_UZ_TRIAL") != Some("B52") || option_env!("MIND_POCO_USB_NET") != Some("1")
+            || option_env!("MIND_POCO_UZ_TRIAL") != Some("B54") || option_env!("MIND_POCO_USB_NET") != Some("1")
             || option_env!("MIND_POCO_WCN_STATION").is_some() || option_env!("MIND_POCO_RATE_PROBE").is_some()) {
             return Err(Error::Refused);
         }
@@ -67,11 +70,12 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
             return Err(Error::Refused);
         }
         // One descriptor at a time, cleared by its exact completion before DMA reuse.
-        for id in 0..50u8 {
+        for ordinal in 0..COUNT {
+            let id = if cap == 5 { ordinal } else { COUNT + ordinal };
             let mut frame = [0; 160];
-            let n = request(own, cap, id, &mut frame)?;
+            let n = request(own, cap, ordinal, &mut frame)?;
             let mut command = [0; 40 + management::PREFIX];
-            let size = management::encode(self.dma, u32::from(id), &frame, n, &mut command)?;
+            let size = management::encode_comparison(self.dma, u32::from(id), &frame, n, &mut command)?;
             self.check.completion = Completion::Command;
             *sent += 1;
             self.command(&command[..size])?;
@@ -101,4 +105,21 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
         }
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn comparison_request_has_disjoint_sequences_and_a_fixed_end() {
+    let mut frame = [0; 160];
+    let mac = [2, 0, 0, 0, 0, 1];
+    for cap in [5, 2] {
+        for index in 0..COUNT {
+            request(&mac, cap, index, &mut frame).unwrap();
+            let seq = u16::from_le_bytes([frame[22], frame[23]]) >> 4;
+            assert_eq!(seq, u16::from(index) + if cap == 5 { 0 } else { 72 });
+            assert_eq!(&frame[41..43], &[b'0' + index / 10, b'0' + index % 10]);
+        }
+        assert_eq!(request(&mac, cap, COUNT, &mut frame), Err(Error::Refused));
+    }
+    assert_eq!(request(&mac, 3, 0, &mut frame), Err(Error::Refused));
 }
