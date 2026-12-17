@@ -132,3 +132,33 @@ and requests a fresh ring log. It cannot install a second time. A missing
 boot record leaves verification incomplete. Inspect the journal before
 considering another update. The trial heartbeat deadline on the enrolled
 bench is 600 seconds.
+
+### Keep the cable connected across a POCO update
+
+On a Linux host with libslirp 4.7 and zlib development files, run this
+once in a private directory. Use an unprivileged account that can open
+the phone's ACM port. The serial file contains the paired USB serial on
+one line. Keep it outside the checkout.
+
+```sh
+src=tools/jr510_uboot
+cc -std=c11 -O2 "$src/usb-net.c" $(pkg-config --cflags --libs slirp zlib) -o "$PRIVATE/poco-net"
+python3 -B "$src/sd_relay.py" "$PRIVATE/poco-net" 0 < "$PRIVATE/serial"
+```
+
+On WSL, add `--wsl-busid "$BUSID"` to the Python command for the
+previously shared USB port. The helper uses `usbipd.exe state` and
+requests attachment only for the specified port and Windows device ID
+including the serial. It never shares a port or detaches another client.
+Before starting the relay it checks the exact Linux serial and the MIND
+product name as well as the vendor and product IDs. FASTBOOT may have
+the same numeric IDs. It is never used for the Ethernet relay.
+
+Leave this process in the foreground while running the updater in
+another terminal. The relay forwards DHCP, gateway ARP and HTTPS to the
+bench server's fixed address. TLS terminates on the phone. No API key
+is needed by the relay. A zero duration keeps the current session alive.
+After disconnect the supervisor waits up to 120 seconds for a matching
+phone (145 with WSL reattachment), with at most five relay starts.
+After a long absence restart it, then resume the existing server
+operation if still pending. Only one relay should own the port.
