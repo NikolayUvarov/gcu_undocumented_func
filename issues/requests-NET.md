@@ -101,3 +101,10 @@ both single-rate values were zero. See [MOB-0045](100005-MOB-0045-jr510-wlan-sta
 Please review the applicability of the separate HALPHY request and
 how to establish the rate index for this firmware. The existing PDEV
 hardware rate field alone is insufficient. Transmission remains blocked.
+
+On 2026-12-17, following c606e0dc4, B36 and B38 confirmed the START
+and PDEV reports for the two requested limits on the same channel.
+B36 received no matching VDEV0 power reply within 500 ms. The setter
+unit and its availability before association remain unresolved (question
+67a9e57bd). No independent receiver result is available yet. See
+[the paired observations](100005-MOB-0045-jr510-wlan-stack.md#matched-passive-runs-on-the-same-paired-handset-2026-12-17-utc).
