@@ -236,3 +236,17 @@ did not advertise COEX_SAR. This does not establish whether a PDEV
 limit acts on the air. All three STOPs were acknowledged. None of these
 builds requested RF transmission or tested association. Do not enter
 these statistics as receiver samples. Keep the station gate closed.
+
+### Isolate the PDEV request on a passive channel (2026-12-17 UTC)
+
+B34 and B38 changed the limit in three places at once. The PDEV
+parameter, passive channel list and START description all requested
+the same value. To distinguish their effects, select
+`MIND_POCO_RATE_PROBE=pdev-step` on the separate channel-8 power
+diagnostic. Require the confirmed UZ ceiling of 5 dBm, a matching
+single-chain START, the known empty TPC shape and the first channel
+report of 10 half-dBm. Only then resubmit the PDEV limit at 4 half-dBm,
+leaving the list and running channel untouched. After 120 ms read one
+more statistic, then require STOP. No VDEV parameter change or second
+START. Keep both reports separate. No value from this diagnostic
+can authorize a station or establish radiated power.
