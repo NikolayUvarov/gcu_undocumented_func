@@ -161,7 +161,7 @@ impl Fabric {
                 assert_eq!(&frame[10..16], &[2, 0, 0, 0, 0, 1]);
                 assert_eq!(&frame[16..22], &[255; 6]);
                 assert_eq!(&frame[24..26], &[0, 17]);
-                assert_eq!(&frame[26..43], std::format!("MIND-B50-UZ8-{cap}-{id:02}").as_bytes());
+                assert_eq!(&frame[26..43], std::format!("MIND-B52-UZ8-{cap}-{id:02}").as_bytes());
                 let mut reply = [0; 16];
                 reply[0] = id as u8;
                 if id == 1 {
@@ -1035,7 +1035,7 @@ fn isolated_comparison_requires_two_reports_and_never_retries_or_joins() {
         let dev = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
         let mut reports = vec![];
         let mut last = Completion::NotSent;
-        let result = dev.compare_uz(&mut radio, |ms| assert!(matches!(ms, 50 | 120)),
+        let result = dev.compare_uz(&mut radio, |ms| assert!(matches!(ms, 60..=96 | 120)),
             |cap, submitted, completed, status| {
                 last = status.completion;
                 reports.push((cap, submitted, completed, status.stopped));

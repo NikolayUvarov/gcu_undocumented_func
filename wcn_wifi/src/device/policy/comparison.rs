@@ -5,7 +5,7 @@ use crate::station::{mac, management};
 // Keep the label on the air independent of the user's configured networks.
 fn request(own: &[u8; 6], cap: u8, ordinal: u8, frame: &mut [u8; 160]) -> Result<usize, Error> {
     if !matches!(cap, 5 | 2) || ordinal >= 50 { return Err(Error::Refused); }
-    let mut label = *b"MIND-B50-UZ8-0-00";
+    let mut label = *b"MIND-B52-UZ8-0-00";
     label[13] += cap;
     label[15] += ordinal / 10;
     label[16] += ordinal % 10;
@@ -18,7 +18,7 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
     pub fn compare_uz(mut self, radio: &mut wmi::WcnRadio, sleep: fn(usize),
                       mut record: impl FnMut(u8, u8, u8, Check)) -> Result<(), Error> {
         if !cfg!(test) && (option_env!("MIND_POCO_SCAN_BENCH") != Some("sd-compare8")
-            || option_env!("MIND_POCO_UZ_TRIAL") != Some("B50") || option_env!("MIND_POCO_USB_NET") != Some("1")
+            || option_env!("MIND_POCO_UZ_TRIAL") != Some("B52") || option_env!("MIND_POCO_USB_NET") != Some("1")
             || option_env!("MIND_POCO_WCN_STATION").is_some() || option_env!("MIND_POCO_RATE_PROBE").is_some()) {
             return Err(Error::Refused);
         }
@@ -96,7 +96,8 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
                 }
             }
             *done += 1;
-            sleep(50);
+            // Vary the spacing across beacon intervals without changing the two sample counts.
+            sleep(60 + (usize::from(id) * 17 % 37));
         }
         Ok(())
     }
