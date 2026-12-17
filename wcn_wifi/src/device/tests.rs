@@ -1034,8 +1034,19 @@ fn isolated_comparison_requires_two_reports_and_never_retries_or_joins() {
         io.fault = fault;
         let dev = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
         let mut reports = vec![];
+        let mut last = Completion::NotSent;
         let result = dev.compare_uz(&mut radio, |ms| assert!(matches!(ms, 50 | 120)),
-            |cap, submitted, completed, status| reports.push((cap, submitted, completed, status.stopped)));
+            |cap, submitted, completed, status| {
+                last = status.completion;
+                reports.push((cap, submitted, completed, status.stopped));
+            });
+        match fault {
+            "w8b-air-timeout" => assert_eq!(last, Completion::Wait),
+            "w8b-air-error" => assert!(matches!(last, Completion::Report { descriptor: 1, status: 1, .. })),
+            "w8b-air-id" => assert!(matches!(last, Completion::Report { descriptor: 0, status: 0, .. })),
+            "w8b-air-size" | "w8b-air-start" => assert_eq!(last, Completion::NotSent),
+            _ => {}
+        }
         assert_eq!(result.is_ok(), fault == "w8b-air", "{fault}");
         assert_eq!(io.sent.iter().filter(|&&x| x == wmi::WMI_MGMT_TX_SEND_CMDID).count(), attempts, "{fault}");
         assert_eq!(reports.iter().map(|r| usize::from(r.2)).sum::<usize>(), done, "{fault}");

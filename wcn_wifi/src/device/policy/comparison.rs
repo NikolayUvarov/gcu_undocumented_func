@@ -72,20 +72,27 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
             let n = request(own, cap, id, &mut frame)?;
             let mut command = [0; 40 + management::PREFIX];
             let size = management::encode(self.dma, u32::from(id), &frame, n, &mut command)?;
+            self.check.completion = Completion::Command;
             *sent += 1;
             self.command(&command[..size])?;
             let start = (self.now)();
             loop {
+                self.check.completion = Completion::Wait;
                 self.wait(start)?;
+                self.check.completion = Completion::Read;
                 let Incoming::Wmi(n) = self.read(false, &mut packet)? else { continue; };
                 let (event, tlvs) = WmiIter::parse(&packet[..n]).map_err(|_| Error::Transport)?;
                 match event {
                     wmi::WMI_MGMT_RX_EVENTID | 0x401f | 0x4002 => continue,
                     management::TX_COMPLETE | management::TX_BUNDLE_COMPLETE => {
-                        if management::report(event, tlvs)? != (u32::from(id), 0) { return Err(Error::Transport); }
+                        let header = packet.get(4..n).and_then(|v| v.get(..4)).map_or(0, |v| word(v, 0));
+                        self.check.completion = Completion::Shape { event, packet: n, tag: (header >> 16) as u16, length: header as u16 };
+                        let (descriptor, status) = management::report(event, tlvs)?;
+                        self.check.completion = Completion::Report { event, packet: n, descriptor, status };
+                        if descriptor != u32::from(id) || status != 0 { return Err(Error::Transport); }
                         break;
                     }
-                    _ => return Err(Error::Transport),
+                    _ => { self.check.completion = Completion::Other(event); return Err(Error::Transport); }
                 }
             }
             *done += 1;
