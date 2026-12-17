@@ -119,6 +119,9 @@ const H616_SCREEN_BYTES: usize = 8 * 1024 * 1024; // sunxi_display on the Zero 3
 const SLOT_TCON_TOP: usize = 7;
 const SLOT_TCON_TV: usize = 8;
 const WIFI_DMA_BYTES: usize = 512 * 1024; // bcm_wifi: the 64-bit descriptor rings and their frame buffers (550-DRV-0025)
+// BENCH (100006-DRV-0159, not for main): the LPSS I2C function UN-F9B's ACPI tables put GDIX1002 on, and the driver's arguments.
+const BENCH_TOUCH_I2C: u32 = 0x54E8_8086;
+const BENCH_TOUCH_ARGS: &str = "addr=0x14,0x5d hid=0x1";
 const RTL8821CE_DMA_BYTES: usize = 1024 * 1024; // rtw88_wifi: rings and buffers, from the arena below 4 GiB for its 32-bit DMA (550-KRN-0172)
 // The Wi-Fi station's slots (550-KRN-0097): the radio's client and keystore's in wlan, wlan's client in netstack (its third card).
 const WIFI_RADIO: usize = 2;
@@ -2098,6 +2101,23 @@ impl Init {
             // and the `proxy-only` line's listening grant on loopback; a TLS client with the right to the device
             // certificate when tls runs, for its HTTPS front end and upstreams, as httpd's; a read-only scope of
             // data/unred/ (scopes_of). It writes nothing, so no private directory. Not started without its file or a flow.
+            // BENCH (100006-DRV-0159, not for main): UN-F9B's Goodix touch screen on the LPSS I2C function its ACPI tables
+            // name; BAR0 registers only (no DMA), the input privilege; the function's power state logged. KRN's task makes
+            // the real binding from the tables.
+            "i2c_hid" => {
+                let device = platform::find_device_id(0, 0, BENCH_TOUCH_I2C, 0)?;
+                self.devices[index] = Some(device);
+                let config = |offset: usize| mind::dev::device_config_at(SLOT_DEV0, device, offset).unwrap_or(u32::MAX);
+                let mut pm = None;
+                let mut at = (config(0x34) & 0xFC) as usize;
+                for _ in 0..48 { if at < 0x40 { break; } let word = config(at); if word & 0xFF == 1 { pm = Some(config(at + 4) & 3); break; } at = (word >> 8 & 0xFC) as usize; }
+                mind::println!("[INIT] i2c_hid: DEVICE {} ({:08X}): COMMAND {:04X}, POWER STATE {:?} (BENCH)", device, BENCH_TOUCH_I2C, config(4) & 0xFFFF, pm.map(|d| d as u8));
+                let registers = minted.mint(PLATFORM_DEVICE_BAR_IDLE, device, 0)?;
+                if cap_info(registers).0 != CAP_KIND_MMIO { return Err(Error::NotFound); }
+                grants.add(SLOT_DEV0, registers, 0);
+                grants.add(SLOT_PRIV, minted.privilege(CAP_KIND_INPUT)?, 0);
+                let _ = core::fmt::Write::write_fmt(&mut args, format_args!("{} {}", device, BENCH_TOUCH_ARGS));
+            }
             "unred" => {
                 if !self.user_file(UNRED_CONF) { self.waits_for = Some("NO data/unred/config.json"); return Err(Error::NotFound); }
                 let Some(flow) = self.flow(&mut minted, "unred") else { return Err(Error::NotFound) };
