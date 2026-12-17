@@ -154,7 +154,10 @@ fn main(info: &'static BootInfo) {
         return;
     }
     let rpm_only = option_env!("MIND_POCO_RATE_PROBE") == Some("panel-rpm-only");
-    if rpm_only && (mode != startup::Mode::PowerCheck || station_build
+    const BEFORE_WLFW: bool = matches!(option_env!("MIND_POCO_RATE_PROBE"),
+        Some(name) if matches!(name.as_bytes(), b"panel-before-wlfw"));
+    let panel_trial = rpm_only || BEFORE_WLFW;
+    if panel_trial && (mode != startup::Mode::PowerCheck || option_env!("MIND_POCO_WCN_STATION").is_some()
         || option_env!("MIND_POCO_SCAN_BENCH") != Some("sd-power8")
         || option_env!("MIND_POCO_USB_NET") != Some("1") || info.boot_slot.slot != abi::BOOT_SLOT_B
         || info.boot_slot.trial != 1 || option_env!("MIND_POCO_UZ_TRIAL").is_some()
@@ -271,7 +274,7 @@ fn main(info: &'static BootInfo) {
     let backing = storage.as_mut().map(|s| s as &mut dyn services::ModemStorage);
     let Ok(mut services) = services::Services::new(backing) else { return; };
     // MPSS needs the early GLINK exchange even when the updater is still retaining the release.
-    if (compare || rpm_only) && !private { return; }
+    if (compare || panel_trial) && !private { return; }
     if let Some(ms) = startup::panel_observation_ms(mode, private) {
         let start = mind::time::uptime_ms();
         mind::println!("{} W4: PANEL CHECK BEFORE RPM, WAIT {} MS", TAG, ms);
@@ -394,6 +397,11 @@ fn main(info: &'static BootInfo) {
                     return false;
                 }
                 if svc.node != 0 || svc.port == 0 || svc.port >= qcom_ipc::qrtr::PORT_CTRL { return false; }
+                // End the paired panel observation before the first WLAN firmware request.
+                if BEFORE_WLFW {
+                    mind::println!("{} W5: PANEL WLFW DISCOVERED, NO WLFW REQUEST OR RADIO", TAG);
+                    return false;
+                }
                 wlfw_peer = Some(svc);
                 if wlfw_client.needs_dms() || wlfw_client.stage == WlfwStage::WaitDms {
                     let server = services.router.lookup(wlfw::DMS_SERVICE_ID, Some(1), Some(0))
@@ -489,7 +497,7 @@ fn main(info: &'static BootInfo) {
                     } else if tftp_srv.has_session(dst_port) && has_firmware {
                         tftp_srv.handle_session(&mut store, dst_port, src_node, src_port, payload,
                             &mut scratch.tftp_buf, reply);
-                    } else if dst_port == dms_port && wlfw_len == 0
+                    } else if !BEFORE_WLFW && dst_port == dms_port && wlfw_len == 0
                         && dms_peer.is_some_and(|peer| (peer.node, peer.port) == (src_node, src_port))
                         && services.router.lookup(wlfw::DMS_SERVICE_ID, Some(1), Some(0)) == dms_peer {
                         if let Err(e) = wlfw_client.on_dms_rx(payload) {
@@ -497,7 +505,7 @@ fn main(info: &'static BootInfo) {
                             return false;
                         }
                         mind::println!("{} W6: DMS WLAN ADDRESS VALID", TAG);
-                    } else if dst_port == wlfw_port && wlfw_len == 0
+                    } else if !BEFORE_WLFW && dst_port == wlfw_port && wlfw_len == 0
                         && wlfw_peer.is_some_and(|peer| (peer.node, peer.port) == (src_node, src_port)) {
                         let prev = wlfw_client.stage;
                         match wlfw_client.on_rx(payload) {
@@ -531,6 +539,7 @@ fn main(info: &'static BootInfo) {
     loop {
         let mut launch = None;
         if !modem(false, &mut launch) { return; }
+        if BEFORE_WLFW { continue; }
         if launch.is_some() {
             if ce_device.is_some() { return; }
             ce_device = CeDevice::open().map(core::mem::ManuallyDrop::new);
