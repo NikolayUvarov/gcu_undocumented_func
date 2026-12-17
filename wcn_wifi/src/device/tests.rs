@@ -120,6 +120,23 @@ impl Fabric {
             }
             0x400c => {
                 assert_eq!(self.ram.load(addr + 12), (171 << 16) | 8);
+                if self.sent.ends_with(&[0x401b, 0x400c]) {
+                    assert!(self.fault.starts_with("w8b-first"));
+                    assert_eq!(self.ram.load(addr + 16), 1);
+                    assert_eq!(self.ram.load(addr + 20), 1);
+                    if self.fault == "w8b-first-late" { return; }
+                    let mut head = [0; 100];
+                    head[4..8].copy_from_slice(&2447u32.to_le_bytes());
+                    head[8] = 1;
+                    head[16] = 10;
+                    head[24] = 10;
+                    head[28] = 12;
+                    head[32] = 1;
+                    head[96] = u8::from(self.fault != "w8b-first-soc");
+                    let len = if self.fault == "w8b-first-no-id" { 96 } else { 100 };
+                    self.report(0x4001, 37, &head[..len], Some((17, &[10; 12])));
+                    return;
+                }
                 assert_eq!(self.ram.load(addr + 16), 0);
                 assert_eq!(self.ram.load(addr + 20), 1);
                 let mut head = [0; 100];
@@ -152,7 +169,8 @@ impl Fabric {
                 assert_eq!(self.ram.load(addr + 12), (482 << 16) | 20);
                 assert_eq!(core::array::from_fn::<_, 5, _>(|i| self.ram.load(addr + 16 + 4 * i)), [0, 1, 0, 0, 3]);
                 if self.fault == "w8b-late" { return; }
-                let id = u32::from(self.fault == "w8b-wrong-id");
+                let id = if self.fault == "w8b-wrong-id" { 2u32 }
+                    else { u32::from(self.fault.starts_with("w8b-first")) };
                 let numbers = [10, 0, 0, 0, 2, 0, 0, 0];
                 let size = if self.fault == "w8b-short" { 4 } else { 8 };
                 self.report(0x400e, 476, &id.to_le_bytes(), Some((16, &numbers[..size])));
@@ -237,6 +255,7 @@ impl Fabric {
                 for id in [7, 9] { self.queue(1, htc_packet(2, &[4, 0, id, 0])); }
             }
             0x5006 => {
+                if self.fault == "w8b-first-late" { self.report(0x4001, 37, &[0; 100], Some((17, &[10; 12]))); }
                 if self.fault == "w8b-late" { self.report(0x400e, 476, &[0; 4], Some((16, &[0; 8]))); }
                 if self.fault != "w8b-no-stop" { self.queue(2, htc_packet(1, &[2, 0x50, 0, 0, 4, 0, 41, 0, 0, 0, 0, 0])); }
             }
@@ -643,7 +662,9 @@ fn one_passive_rate_query_after_the_measured_zero_tail_cannot_unlock_transmissio
     use RateReport::*;
     let raw = Raw { maximum: 10, minimum: 2 };
     for (fault, expected) in [
-        ("w8b", raw), ("w8b-late", Timeout), ("w8b-short", Malformed), ("w8b-wrong-id", WrongPdev),
+        ("w8b", raw), ("w8b-late", Timeout), ("w8b-short", Malformed), ("w8b-wrong-id", WrongPdev(2)),
+        ("w8b-first", WrongPdev(1)), ("w8b-first-late", WrongPdev(1)),
+        ("w8b-first-soc", WrongPdev(1)), ("w8b-first-no-id", WrongPdev(1)),
         ("w8b-no-stop", raw), ("w8b-no-mask", Skipped), ("w8b-pdev", Skipped), ("w8b-timeout", Skipped),
     ] {
         let (mut io, mut dma) = Fabric::new();
@@ -662,8 +683,21 @@ fn one_passive_rate_query_after_the_measured_zero_tail_cannot_unlock_transmissio
         assert_eq!((state.tpc, state.ofdm6, state.stopped), (Tpc::ZeroTail, expected, stopped), "{fault}");
         assert!(!dev.bank && !dev.started && dev.ap.is_none() && dev.allowed().is_empty());
         assert!(!dev.prepare(AP, 8));
+        use policy::FirstTable;
+        let table = match fault {
+            "w8b-first-late" => FirstTable::Timeout,
+            "w8b-first" | "w8b-first-soc" | "w8b-first-no-id" => FirstTable::Reply {
+                id: match fault { "w8b-first" => Some(1), "w8b-first-soc" => Some(0), _ => None },
+                shape: if fault == "w8b-first" { Tpc::Confirmed } else { Tpc::WrongPdev },
+                mhz: 2447, limit: 10, rates: 12, bytes: 12,
+            },
+            _ => FirstTable::Skipped,
+        };
+        assert_eq!(state.first_table, table);
         if expected == Skipped {
             assert_eq!(dev.io.sent, [0x3a001, 0x4003, 0x5003, 0x400c, 0x16001, 0x5006]);
+        } else if expected == WrongPdev(1) {
+            assert_eq!(dev.io.sent, [0x3a001, 0x4003, 0x5003, 0x400c, 0x16001, 0x401b, 0x400c, 0x5006]);
         } else {
             assert_eq!(dev.io.sent, [0x3a001, 0x4003, 0x5003, 0x400c, 0x16001, 0x401b, 0x5006]);
         }

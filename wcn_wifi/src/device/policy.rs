@@ -2,7 +2,8 @@
 use super::*;
 
 const COUNTRY: u32 = 0x3a001;
-const TPC: u32 = 0x4001;
+pub(super) const TPC: u32 = 0x4001;
+const FIRST_PDEV: u32 = 1;
 const GET_RATE: u32 = 0x401b;
 pub(super) const RATE_EVENT: u32 = 0x400e;
 const REQUEST_STATS: u32 = 0x16001;
@@ -56,7 +57,7 @@ pub enum RateReport {
     Timeout,
     Transport,
     Malformed,
-    WrongPdev,
+    WrongPdev(u32),
     Raw { maximum: u32, minimum: u32 },
 }
 
@@ -65,8 +66,19 @@ fn rate_report(packet: &[u8]) -> RateReport {
     let Ok(Some((476, header))) = iter.next_tlv() else { return RateReport::Malformed; };
     let Ok(Some((wmi::TAG_ARRAY_UINT32, words))) = iter.next_tlv() else { return RateReport::Malformed; };
     if header.len() != 4 || words.len() != 8 || iter.next_tlv() != Ok(None) { return RateReport::Malformed; }
-    if word(header, 0) != 0 { return RateReport::WrongPdev; }
+    let id = word(header, 0);
+    if id != 0 { return RateReport::WrongPdev(id); }
     RateReport::Raw { maximum: word(words, 0), minimum: word(words, 4) }
+}
+
+// Separate from the station policy: a targeted report can never replace the failed initial check.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub enum FirstTable {
+    #[default]
+    Skipped,
+    Timeout,
+    Transport,
+    Reply { id: Option<u32>, shape: Tpc, mhz: u32, limit: u32, rates: u32, bytes: usize },
 }
 
 /// Only the named scalar fields, table lengths and structural diagnostics may reach the log.
@@ -99,6 +111,7 @@ pub struct Check {
     pub tpc_services: Option<u8>,
     pub stats: PowerStats,
     pub ofdm6: RateReport,
+    pub first_table: FirstTable,
     pub stats_len: usize,
     pub settling_ms: Option<usize>,
 }
@@ -225,6 +238,10 @@ impl Policy {
 }
 
 fn power_reply(packet: &[u8], channel: u8, dbm: u8, check: &mut Check) -> Result<(), Error> {
+    parse_table(packet, channel, dbm, check, 0)
+}
+
+fn parse_table(packet: &[u8], channel: u8, dbm: u8, check: &mut Check, target: u32) -> Result<(), Error> {
     check.tpc = Tpc::BadHeader;
     check.packet_bytes = packet.len();
     let Ok((TPC, mut iter)) = WmiIter::parse(packet) else { return Err(Error::Transport); };
@@ -261,7 +278,7 @@ fn power_reply(packet: &[u8], channel: u8, dbm: u8, check: &mut Check) -> Result
     };
     let limit = u32::from(dbm) * 2;
     check.tpc = if iter.next_tlv() != Ok(None) { Tpc::ExtraFields }
-        else if check.pdev.is_some_and(|id| id != 0) { Tpc::WrongPdev }
+        else if check.pdev.unwrap_or(0) != target { Tpc::WrongPdev }
         else if check.frequency != 2407 + 5 * u32::from(channel) { Tpc::WrongChannel }
         else if check.mode != 1 { Tpc::WrongMode }
         else if check.chains == 0 && check.limit == 0 && check.rates == 0 { Tpc::NoPowerData }
@@ -394,6 +411,22 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
         }
     }
 
+    fn sample_first_table(&mut self, packet: &mut [u8; BUF], ch: u8, cap: u8) -> FirstTable {
+        // WMI_PDEV_ID_SOC addresses all radios. WMI_PDEV_ID_1ST names the first one.
+        let mut cmd = [0; 16];
+        WmiWriter::new(&mut cmd, 0x400c).unwrap().tlv(171, &[1, 0, 0, 0, 1, 0, 0, 0]).unwrap();
+        if self.command(&cmd).is_err() { return FirstTable::Transport; }
+        let n = match self.response(TPC, packet) {
+            Ok(n) => n,
+            Err(Error::Timeout) => return FirstTable::Timeout,
+            Err(_) => return FirstTable::Transport,
+        };
+        let mut probe = Check::default();
+        let _ = parse_table(&packet[..n], ch, cap, &mut probe, FIRST_PDEV);
+        FirstTable::Reply { id: probe.pdev, shape: probe.tpc, mhz: probe.frequency,
+            limit: probe.limit, rates: probe.rates, bytes: probe.rate_bytes }
+    }
+
     // Configure half-dBm units and query the operational channel with hardware ACK still disabled.
     fn query_power(&mut self, ch: u8, cap: u8, diagnostic: Option<(fn(usize), bool)>) -> Result<(), Error> {
         self.check = Check { cap_dbm: cap, status: self.check.status, country_matches: self.check.country_matches,
@@ -432,6 +465,10 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
                 && self.check.stats == PowerStats::HalfDbm(2 * u32::from(cap)) {
                 self.stage = "OFDM6";
                 self.check.ofdm6 = self.sample_rate(&mut packet);
+                if self.check.ofdm6 == RateReport::WrongPdev(FIRST_PDEV) {
+                    self.stage = "PDEV1 TPC";
+                    self.check.first_table = self.sample_first_table(&mut packet, ch, cap);
+                }
             }
         }
         let n = wmi::station_stop(&mut cmd).map_err(|_| Error::Transport)?;

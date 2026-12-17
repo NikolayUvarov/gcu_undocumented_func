@@ -104,3 +104,21 @@ Wire references are Qualcomm's [PDEV GET TPC request and event](https://android.
 and [TLV definitions](https://android.googlesource.com/kernel/msm-modules/wlan-fw-api/+/67eace76bc836e8c19e5cc87fc6d88ea1eb54cc5/fw/wmi_tlv_defs.h#3862).
 Compare the log with the original ZeroTail and the matching statistics,
 then verify recovery on the ordinary enrolled slot.
+
+### Handset observation and follow-up, 2026-12-17
+
+On the paired POCO, 1d30202fc started in RAM. The retained log matched
+the staged volume and differed from its predecessor. The passive scan
+returned six BSS, five WPA2 CCMP candidates. START and TPC reported zero
+on 2447 MHz, one chain, maximum 5 dBm, a 112-byte ZeroTail and a
+HalfDbm(10) statistic. OFDM6 reported WrongPdev. This build did not
+record which nonzero ID came back. STOP succeeded. The ordinary B30
+slot subsequently connected to Effector over USB.
+
+The [Qualcomm identifier definitions](https://android.googlesource.com/kernel/msm-modules/wlan-fw-api/+/67eace76bc836e8c19e5cc87fc6d88ea1eb54cc5/fw/wmi_unified.h#2532)
+distinguish SoC 0 and first peripheral 1. The passive check now records
+an unexpected numeric identifier. Only a structurally complete OFDM6
+reply identifying the first peripheral after the exact measured refusal
+triggers one targeted table query. Its report is separate, requires an
+explicit matching ID to count as complete and cannot authorize a join.
+A late diagnostic reply cannot acknowledge STOP. No station path changed.
