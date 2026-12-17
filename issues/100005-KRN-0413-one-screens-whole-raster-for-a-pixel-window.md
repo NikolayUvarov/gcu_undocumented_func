@@ -27,7 +27,7 @@ KRN's decisions of 2026-12-16:
      - at 112, the screen's index + 1 (0: none);
      - at 116, the raster's width and height (u16 each);
      - at 120, the desk's generation it was given in.
-   - **Frames handed on,** written by the manager: at 124, a u32 bumped each time it hands a new frame of the granted surface to the compositor.
+   - **Frames handed on,** written by the manager: at 124, the count of changes (at 16) of the granted surface's frame it last handed on to the compositor. A program's frame of count `c` went on once `handed.wrapping_sub(c) as i32 >= 0`. (KRN's decision of 2026-12-17, in place of the first plan's count bumped per frame; see Progress.)
 3. **The manager decides from its own state, never from the header.**
    - The program can write every byte of its header, the grant included. So the grant there is the program's copy, and nothing more.
    - `wm` gives the grant only after the user's yes on that screen, or for a program the owner listed (MC-3.11). It keeps the grant itself.
@@ -69,6 +69,10 @@ KRN's decisions of 2026-12-16:
   - The window is asked for the raster's size. It is copied at 1:1 over the screen's whole raster, the cells' rounding included, and the pointer's pixel is the raster's.
   - After a new frame of it is presented, `wm` writes at 124 the count of changes (at 16) it read for that frame (`hand_on(changes)`). A pass that presents the screen again for another reason, the pointer or another screen, writes nothing new.
   - **For KRN's review, a change from plan item 2:** 124 holds the count of changes of the frame last handed on, not a count bumped per frame. With a bare count, `panelgrid` in QEMU acknowledged one frame twice: a frame drawn for the desk before the grant was counted after it. A bare count also cannot tell the frame it counts: `wm` may count the old frame between the program's read of the count and its `changed`. With the frame's own count of changes, a program knows which of its frames went on. 2.1 is not on `main`, so the field changed in place, with no new version.
+  - **KRN's decision, 2026-12-17** (`APP/2026-12-17T0716Z-KRN-offset-124-accepted-and-0415-numbered.md` on `internal-dev-messages`): the change is accepted in place, with no new version, as 2.1 is not on `main`. Its conditions, met on this branch:
+    - `wm` writes 124 only from its own state (`Live::handed`), never from the header's copy;
+    - `idl/window.wit`'s comment, `Surface::handed`'s and `tests/window_host.rs` state the comparison, the count's wrap included;
+    - this issue records it, in plan item 2 and here.
   - A device's menu key (`KEY_MENU`, a phone's Power held) ends the grant and is not passed on, like Alt.
 - **Host tests:**
   - `tests/window_host.rs` (10 tests, all pass). `a_pixel_surface_is_bounded_by_its_area` takes 720 × 1650, 1650 × 720, 1200 × 1920, 1080 × 1920 and 4096 × 1, and refuses 4097 × 1, 1921 × 1201 and 2560 × 1440. `the_headers_fields_are_inside_it_and_clear_of_each_other` checks every field of the header, these at 100 to 124 and 1024. `a_programs_text_mark_its_ask_and_the_managers_grant` covers both sides of each field and the bounds on what a program wrote.

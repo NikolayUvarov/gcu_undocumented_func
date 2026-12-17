@@ -18,7 +18,8 @@
 //! generation, then 32 bytes each: a name of up to 20 bytes, the native width and height, the rotation in quarter
 //! turns); at 112 to 123 a copy of its grant (the screen's index + 1, the raster's width and height, the generation),
 //! cleared when the grant ends; at 124 the count of changes (at 16) of the granted surface's frame it last handed on to
-//! the compositor, so a program knows which of its frames went on (0: none yet). A program
+//! the compositor, so a program knows which of its frames went on (0: none yet): its frame of count c went on once
+//! handed.wrapping_sub(c), read as an i32, is at least 0. A program
 //! can write every byte of its header, so the manager decides from its own state, and grants a whole screen only after
 //! the user's yes or for a program its owner listed; the compositor's marks stay above it. `mind::window` has the
 //! fields' accessors; no call changed.

@@ -188,7 +188,7 @@ impl Surface {
         (1..=SCREENS).contains(&screen).then(|| Grant { screen: screen - 1, width, height, generation: self.u32(O_GRANT_GENERATION).load(Ordering::Acquire) })
     }
     /// The count of changes (`changes`) of the granted surface's frame the manager last handed on to the compositor; 0
-    /// before any. A frame drawn and published by `changed` went on once this reaches the count that followed it.
+    /// before any. A frame published by `changed` with count `c` went on once `handed().wrapping_sub(c) as i32 >= 0`.
     pub fn handed(&self) -> u32 { self.u32(O_HANDED).load(Ordering::Acquire) }
     /// The screens the manager names, at most `SCREENS`, and the desk's generation; (0, 0) before it wrote them.
     pub fn screens(&self, out: &mut [Screen; SCREENS]) -> (usize, u32) {
