@@ -57,8 +57,9 @@ What stands in the way today (read in the tree on 2026-12-16):
   - the whole raster is shown at 1:1 at 720 × 1650, 1650 × 720, 1280 × 800 and an odd 1279 × 799, at 100, 150 and 200 %;
   - with two screens, the other one keeps answering;
   - each end gives back the desk, the keys and the first tap: exit, crash, the way out, sleep and a new generation.
+  - (2026-12-17: all of these pass but sleep, which `wm` on `main` does not have. MOB's panel sleep is to call `Wm::end_whole`, the end the tests cover.)
 - [x] panelgrid, host tests: its command line, covering ranges, a stale session, a repeated command, an unknown screen and too long a line.
-- [ ] QEMU x86-64: panelgrid is started from the shell and from the launcher on the 1280 × 800 desk, and its frame is acknowledged. `stop` gives back the desk, and the next tap works.
+- [x] QEMU x86-64: panelgrid is started from the shell and from the launcher on the 1280 × 800 desk, and its frame is acknowledged. `stop` gives back the desk, and the next tap works. (`wm_suite`, 2026-12-17, in Progress.)
 - [ ] On the POCO and a second panel: MOB's and the maintainer's, by 100005-MOB-0078's criteria.
 - [x] `docs/tools` describes the program and the grant ([panelgrid.md](../docs/tools/panelgrid.md)).
 
@@ -131,10 +132,34 @@ Not done:
   - With a bare count at 124, frame 0 was acknowledged twice. The frame drawn for the desk before the grant was counted after it, and acknowledged as the raster's. The field now names the frame (100005-KRN-0413's progress).
   - `wm` printed no state line when an ask opened its question.
 
-Not done:
-- **QEMU from the shell's window and the launcher.** The check starts panelgrid from `wm`'s run line. The launcher's entry is covered by `tests/wm_host.rs` only.
+Not done then (QEMU from the shell's window and the launcher, and the owner's list, were done later that day, below):
 - **The phone's way out and the end on sleep.** MOB's Power-key menu and its panel sleep are to call `Wm::end_whole`.
-- **The owner's list:** the grant without a question.
-- **Effector's bench lines** (100005-EFF-0049, on `main`). They need a `BADGE_BENCH` client lent to panelgrid: the shell's own, from `init` (asked of KRN in [requests-KRN.md](requests-KRN.md), "The shell's `BADGE_BENCH` client of `effector_gw`", 2026-12-17), then the shell's lending (APP).
+- **Effector's bench lines** (100005-EFF-0049, on `main`). They need a `BADGE_BENCH` client lent to panelgrid: the shell's own, from `init`, then the shell's lending (APP).
+- **MOB's generator** in place of `pattern.rs`'s pages, once it is on `main`.
+- **The POCO and a second panel:** MOB's and the maintainer's.
+
+2026-12-17, later: panelgrid from the launcher and the shell's window, and the owner's list.
+- **The owner's list** (plan item 2): `whole-screen = none | name, …` in `data/wm.conf`.
+  - A program named there gets the screen it asks for at once, with no question: `[WM] WHOLE n GRANTED, SCREEN s, ON THE OWNER'S LIST`. A press or a drag under way is forgotten (`let_go`).
+  - The name is the task's, from the kernel's task list through `sysmon` (`wm`'s `task_name`, `sysinfo.wit`'s `tasks`), never the window's title. A program whose name `wm` cannot learn is asked about.
+  - Names are 1 to 16 letters, digits, `-` or `_`. The list is written by hand: Settings keeps it and has no row for it.
+  - Any program loaded under a listed name gets it, so the docs say to list only programs one trusts.
+- **Host tests** (this cloud container): `tests/wm_host.rs` 94 pass. The new `a_program_on_the_owners_list_gets_a_whole_screen_without_the_question` covers the key's parsing (five wrong values refused), a listed program granted at once, an unlisted or unnamed one asked, the way out, and a listed ask while `wm` asks something else.
+- **QEMU x86-64** (TCG, 4 CPUs, this container), `wm_suite`:
+  - **From the launcher** (Alt+P, Tests and performance, panelgrid): its console named `boot` at 1280 × 800, `start --screen boot` asked, Allow granted it, frame 0 was `SUBMITTED` once, `q` in the pattern gave the `stop` command, the window went, the desk came back and the next click was a click.
+  - **From the shell's window** (`panelgrid start --screen boot` typed there): the same, `Esc` giving the `stop` command. Esc at each console ended the program.
+  - **The owner's list:** with `whole-screen = panelgrid` in `data/wm.conf`, `wm panelgrid start --screen boot,` was given the screen whole with no question and no `MODE=GRANT`, by its task's name; frame 0 was `SUBMITTED`; Esc gave it back.
+  - At 70c6b44c3 (this branch merged with `main` at 5864a65f0) the `wm` suite passed whole, 24 checks, rc 0. The first run of the new checks, before the merge, passed the launcher and the shell's window and failed in the scale check, a test fault fixed below.
+- **Found by these checks, fixed in the test:**
+  - The check kept all panelgrid programs' logs together, so the second program's wait matched the first one's lines. Each program's log is now kept apart by its PID.
+  - The scale check waited for the saved settings line ending at `safe-insets`, which now ends at `whole-screen`.
+- **KRN's answers** (`APP/2026-12-17T0716Z-KRN-offset-124-accepted-and-0415-numbered.md` on `internal-dev-messages`):
+  - offset 124 as changed here is KRN's decision of 2026-12-17 (100005-KRN-0413's progress);
+  - the shell's `BADGE_BENCH` client is [100005-KRN-0415](100005-KRN-0415-the-shells-bench-client-of-the-effector-gateway.md), which KRN makes (`SLOT_BENCH`, ABI 49). Its item 4, the shell lending a copy to panelgrid when its launch asks, is APP's, here.
+  - All 32 bits of a program's request word are taken (`REQUEST_UPDATE_READ` is bit 31), so no flag is free for that ask. APP asked KRN for a second word of requests, or another way (`KRN/2026-12-17T0729Z-APP-0415-the-request-word-is-full.md`).
+
+Not done:
+- **The phone's way out and the end on sleep.** MOB's Power-key menu and its panel sleep are to call `Wm::end_whole`. `wm` on `main` has no sleep of its own.
+- **Effector's bench lines** (100005-EFF-0049, on `main`): after 100005-KRN-0415 and KRN's answer on the request word, the shell lends panelgrid the copy, and panelgrid polls `bench-take` and answers with `bench-answer`.
 - **MOB's generator** in place of `pattern.rs`'s pages, once it is on `main`.
 - **The POCO and a second panel:** MOB's and the maintainer's.
