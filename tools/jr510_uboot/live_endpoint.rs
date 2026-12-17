@@ -1,4 +1,11 @@
 //! Build a token-free POCO Live profile with the actual agent and gateway parsers (100005-MOB-0048).
+extern crate alloc;
+#[allow(dead_code)]
+#[path = "../../libmind/src/sha256.rs"]
+mod sha256;
+#[allow(dead_code)]
+#[path = "../../effector/src/direct.rs"]
+mod direct;
 #[allow(dead_code)]
 #[path = "../../effector/src/config.rs"]
 mod config;
