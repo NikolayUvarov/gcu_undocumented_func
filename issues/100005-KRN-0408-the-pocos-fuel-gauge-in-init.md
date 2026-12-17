@@ -1,0 +1,34 @@
+# 100005-KRN-0408 — The POCO C40's fuel gauge in `init`
+
+**Type:** init (aarch64) · **Owner:** `KRN`; MOB makes it, delegated (2026-12-16) · **Priority:** P2 · **Status:** open (2026-12-16) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-3.3, MC-12.1, MC-12.3
+
+## Problem
+
+MOB's request in `issues/requests-KRN.md`, POCO C40 fuel gauge access (2026-12-16), for [100005-MOB-0076](100005-MOB-0076-poco-status.md).
+
+- The status beside the camera wants the battery's charge. Release 28 has no battery service.
+- The paired loader reads an SH366101 at 0x55 on the DesignWare I2C6 at 0x30706000, with SMBus Read Word of 0x04 and 0x1c. The charger on I2C4 is separate.
+
+## Plan
+
+KRN's decisions of 2026-12-16:
+
+1. **One board-only reader of I2C6.** `init` starts it on the JR510 alone, with I2C6's register page and its interrupt, and nothing else.
+2. **The clock through a narrow call.** I2C6's clock gate is shared, so the reader asks the clock's owner to enable that one gate, as agreed with MOB. It gets no clock register.
+3. **Only the reading leaves it.**
+   - Its clients get a read-only call: the charge, whether it is known, and its age. The interface is PRT's (requests-PRT.md, POCO C40 battery status).
+   - The shell and `wm` get that client, and no bus, address or register (MC-3.3).
+   - Reads are bounded in rate, no faster than once every few seconds, never once a frame.
+   - A reader that stops leaves no old charge behind: its clients get `unknown`, not the last value.
+4. **The gauge's address and words are fixed in the reader.** A client cannot name another address on the bus.
+
+## Acceptance criteria
+
+1. Host tests: the reader's SMBus words and their decoding, its rate bound, and `unknown` after a failed or stale read.
+2. QEMU: `init` builds for aarch64, and the aarch64 groups pass unchanged.
+3. On the POCO C40 (MC-12.1, MOB's bench): the charge read while charging and on battery, and gone from the status when the reader is stopped.
+
+## Related
+
+- [100005-MOB-0076](100005-MOB-0076-poco-status.md), PRT's and APP's requests (POCO C40 battery status; POCO status beside the camera).
+- [100005-KRN-0409](100005-KRN-0409-the-compositors-marks-clear-of-a-rounded-corner.md): the marks beside that status.

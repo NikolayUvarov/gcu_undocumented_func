@@ -231,6 +231,10 @@ The Linux reference had VIPcore bound to 0x03600000, the GPU at
 ALSA listed HDMI and I2S4 with ES8389 at I2C7 address 0x10.
 Enumeration alone does not qualify media or acceleration under MIND.
 
+### First native NVMe read, 2026-12-16
+
+MIND's loader shut the SSD down (CC.SHN, 26 ms) and disabled it (CC.EN, 8 ms) before the handover (205-PRT-0023). The kernel then found it idle, granted it, and took back the firmware's 72800 KiB of boot-services memory (205-KRN-0375). `nvme` started read-only by init's word (205-KRN-0350). It identified HYV128X3(XT), firmware VC400618, 250069680 sectors, and read sectors 0–2047 with SHA-256 `ac459828…`, equal to Linux's. Partition 1's first MiB was equal as well, apart from Linux's one-byte mounted flag. No write was sent. The run was one one-shot boot; the return went over the effector485 cable, and the original MIND image was restored. No SSD-removed boot and no NVMe restart were tested.
+
 ### Next native read
 
 Agree on the shutdown of enabled firmware queues with KRN and PRT before
@@ -1039,6 +1043,28 @@ This is the procedure the A733 sessions used on 2026-12-16, under the maintainer
    - unorangevideo, ConfigAgent, ascii-clownfish and ascii-aquarium-telnet, which must all be active.
 
    Then release the lock.
+
+### When the cable is silent (the NPU's twelfth boot, 2026-12-16)
+
+**What was seen.**
+- At 17:04:40 UTC an armed one-shot was started with `systemctl reboot`.
+- After that, the Ubuntu agent's last state on the Effector server was `shutting_down` (17:04:45).
+- The board's address answered ping (TTL 64), and every TCP port was refused (22, 23, 46171).
+- COM17 received nothing. The daemon's received-byte count rose by 1 between 17:02 and 18:15, through an Ubuntu cold start and two MIND boots, while its sent count kept rising.
+- systemd's forced reboot did not come within 35 minutes.
+
+**What it was.** The board had not hung in Ubuntu's shutdown.
+- MIND booted at about 17:05, and its own network answered the ping and refused the ports.
+- Its agent `mind_977ec0c936dff058` was online until 18:04:07.
+- The maintainer's power cycle at about 18:04 lost that boot's ring log. Ubuntu was back at 18:04:58.
+- After the cold start, Ubuntu's clock came up 3593 s behind and chrony stepped it at 18:04:50. `hwclock` read correct after the restore (18:15:24.81 against 18:15:24.49).
+
+**What to do when COM17 is silent:**
+1. Look at the MIND agent on the Effector server before reading anything into the Ubuntu agent's last state. The Ubuntu agent's state is not updated once that agent stops.
+2. Take MIND's ring log with `collect_logs name=ring`. The re-run did so at 18:11:32, 29 s after the agent came online.
+3. Return the board with the MIND agent's `exec` of `reboot` (run as `service`). The re-run's agent went down at 18:13:36, and Ubuntu was back at 18:15:10. The operation itself is not acknowledged.
+4. Ask for the maintainer's hands only when neither agent answers. A `systemctl reboot` from Ubuntu can still hang, and then hands are the last resort.
+5. Note the cable's state for the maintainer. The daemon's endpoint (`127.0.0.1:8485`) shows `online` and the byte counts.
 
 ### `--trial` and the timed returns, as seen on the board
 

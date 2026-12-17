@@ -33,7 +33,7 @@ use mind::idl::socket;
 use mind::idl::tls::{self as api, Error, Peer};
 use mind::idl::wire;
 use mind::ipc::{self, Endpoint};
-use mind::network::BADGE_TLS_NO_DEVICE;
+use mind::network::{tls_client_certificate, tls_listen};
 use pki_types::CertificateDer;
 use rustls::client::{UnbufferedClientConnection, WebPkiServerVerifier};
 use rustls::server::UnbufferedServerConnection;
@@ -644,8 +644,8 @@ fn main(_info: &'static BootInfo) {
             Err(reason) => wire::reject(reason),
             Ok((api::Request::Attach { flow }, call)) => api::reply_attach(call, service.attach(flow, pid)),
             Ok((api::Request::Start { session, name, address, port, client_certificate, timeout_ms }, call)) => {
-                // A client badged BADGE_TLS_NO_DEVICE may not present the device certificate (351-NET-0022).
-                let started = if client_certificate && badge & BADGE_TLS_NO_DEVICE != 0 {
+                // A client badged BADGE_TLS_NO_DEVICE or BADGE_TLS_LISTEN may not present the device certificate (351-NET-0022, 750-NET-0124).
+                let started = if client_certificate && !tls_client_certificate(badge) {
                     mind::println!("[TLS] PID {}: THE DEVICE CERTIFICATE REFUSED TO A CLIENT WITHOUT THE RIGHT TO IT", pid);
                     Err(Error::Denied)
                 } else { service.start(session, pid, name.as_str(), address, port, client_certificate, None, None, timeout_ms) };
@@ -693,8 +693,8 @@ fn main(_info: &'static BootInfo) {
             }
             Ok((api::Request::Close { session }, call)) => api::reply_close(call, service.close(session, pid)),
             Ok((api::Request::Listen { session, port, backlog }, call)) => {
-                // The server role presents the device: not for a client badged BADGE_TLS_NO_DEVICE (1.3).
-                let result = if badge & BADGE_TLS_NO_DEVICE != 0 {
+                // The server role presents the device: not for a client badged BADGE_TLS_NO_DEVICE (1.3); BADGE_TLS_LISTEN may (750-NET-0124).
+                let result = if !tls_listen(badge) {
                     mind::println!("[TLS] PID {}: THE SERVER ROLE REFUSED TO A CLIENT WITHOUT THE RIGHT TO THE DEVICE CERTIFICATE", pid);
                     Err(Error::Denied)
                 } else { service.listen(session, pid, port, backlog) };

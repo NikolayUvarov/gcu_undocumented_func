@@ -55,7 +55,7 @@ STUCK_AGAIN = 1  # s between the record's two readings of the tasks and the driv
 # System services (PID 1..N, started by init); ahci/usb_storage/virtio_blk/virtio_net/virtio_input exist only when their device is present.
 # Where a task's windows above its image start: IMAGE_MAX past the image's (kernel/src/paging.rs, 262-KRN-0292).
 ABOVE_IMAGE = 512 << 20
-SERVICES = ("init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "virtio_blk#1", "nvme#1", "virtio_blk#2", "nvme", "sunxi_mmc", "ramdisk", "ramdisk#1", "ramdisk#2", "vfs_server", "usb_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "virtio_net#1", "bt_hci", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "spmi_pmic", "pmic_keys", "nvt_ts", "shell")
+SERVICES = ("init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "virtio_blk#1", "nvme#1", "virtio_blk#2", "nvme", "sunxi_mmc", "ramdisk", "ramdisk#1", "ramdisk#2", "vfs_server", "usb_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "virtio_net#1", "bt_hci", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "spmi_pmic", "pmic_keys", "nvt_ts", "unred", "shell")
 # How long an idle x86 CPU is sampled for HLT=1: the compositor's copy of the last 1280x800 frame outlasted 200 ms on
 # acc-2 in round 65 and 2 s in round 70 (000-KRN-0201); an idle loop that spins never halts, however long.
 IDLE_HALT_SECONDS = 10
@@ -1383,6 +1383,9 @@ def normal_suite(vm):
     for name in ("bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "spmi_pmic", "pmic_keys", "nvt_ts"):
         assert name not in services, services
         require(log, f"[INIT] {name} NOT STARTED: NO DEVICE")
+    # 104000-KRN-0359: the proxy waits for its file, which the image does not have.
+    assert "unred" not in services, services
+    require(log, "[INIT] unred NOT STARTED: NO data/unred/config.json")
     # 750-KRN-0192: the kernel names whose screen is in front, as the compositor logs it: first the shell's, app2's (held
     # in front above), the shell's again.
     fronts = re.findall(r"\[COMPOSITOR\] SCREEN OF PID (\d+) IN FRONT", vm.command("dmesg -s compositor", raw=True))
@@ -4043,6 +4046,28 @@ def isolation_suite(vm):
     # owner's page (CAP_REVOKE waits for its CPU; 000-KRN-0152).
     pid, faults = family("x", 1, "LEASE REVOKED: THE CHILD READS ZEROS OF ITS OWN")
     assert f"FAULT PID={pid + 1} " not in faults, faults
+    # 205-KRN-0396: an owner that ends with its lease lent takes it back as CAP_REVOKE would: the child reading it reads
+    # zeros of its own, its slot is empty, and the memory goes back to the pool while the child still runs.
+    vm.send("run app2\n")
+    pid = int(re.search(r"STARTED PID=(\d+) NAME=app2", vm.expect("RING3 IOPL0 READY"))[1])
+    vm.send("L\n")
+    require(vm.expect(f"PID={pid} EXITED. SHELL RESUMED.", timeout=20), "THE OWNER ENDS WITH ITS LEASE LENT")
+    child = ""  # the child runs in the background: its line is in its log
+    for _ in range(80):
+        child += vm.command(f"logs {pid + 1}")
+        if "OWNER ENDED: ITS LEASE " in child:
+            break
+        time.sleep(.25)
+    require(child, "OWNER ENDED: ITS LEASE READS ZEROS OF ITS OWN, ITS SLOT EMPTY")
+    for _ in range(10):
+        if re.search(r"OBJECTS=0/", vm.command("free")):
+            break
+        time.sleep(.2)
+    else:
+        raise AssertionError("the ended owner's lent page is still held: " + vm.command("free"))
+    assert pid + 1 in task_rows(vm), "the child should still run while its memory is checked"
+    time.sleep(10.5); vm.collect(); vm.output = ""
+    assert pid + 1 not in task_rows(vm) and f"FAULT PID={pid + 1} " not in vm.command("faults")
     assert int(task_rows(vm)[1][-1]) > int(before[-1])
     # 000-KRN-0086: the compositor copies whole frames only. app2 numbers its frames in their colour and draws the bottom
     # half 3 ms before the top: a frame copied mid-drawing shows a bottom half newer than the top. The compositor's own
@@ -4736,6 +4761,130 @@ def iso_suite(args):
             print("PASS: effector status on the live boot (750-APP-0187): STATE: VOLATILE IN ram:system/effector_gw (GONE AT THE NEXT BOOT)", flush=True)
         finally:
             vm.close()
+        # 205-EFF-0042: the Effector services on that live boot, against the fixture. The agent takes init's state= word,
+        # keeps its token, ID and journal in ram:system/effector and says the state is volatile, also in its heartbeat;
+        # an update is refused, as its answer would not outlive the restart; the gateway's audit is in
+        # ram:system/effector_gw. The shell sees neither directory.
+        sys.path.insert(0, str(ROOT / "tests"))
+        import effector_server  # noqa: E402
+        token = "mind-live-test-token"
+        server = effector_server.EffectorFixture(token=token).start()
+        payloads = slots(read_payloads(ROOT / IMAGE, args.arch), args.arch)
+        payloads["data/mode.conf"] = b"development\n"
+        payloads["netpolicy.txt"] = f"effector 10.0.2.2 tcp {server.port} 86400 1000000000\n".encode()
+        payloads["data/effector/effector.conf"] = (f"effector-config 1\nserver https://10.0.2.2:{server.port}/effector\n"
+                                                   f"pin leaf:{server.leaf_pin}\nhostname mind-live\n").encode()
+        payloads["data/effector/token"] = (token + "\n").encode()
+        payloads["data/effector/policy"] = b"effector-policy 1\nagent on\nlog ring\n"
+        make_iso.boot_volume(payloads, volume, when)
+        agent_iso = temp / "agent.iso"
+        make_iso.write_iso(volume, agent_iso, when, args.arch)
+        network = ["-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"]
+        cpu = [] if args.arch == "aarch64" else ["-cpu", "qemu64,+rdrand"]  # the agent's ID needs a random source
+        vm = VM(args, agent_iso.relative_to(ROOT).as_posix(), usb=True, extra=network + cpu)
+        try:
+            deadline = time.monotonic() + 180
+            while not any(b.get("state_persistence") == "volatile" for b in list(server.beats)) and time.monotonic() < deadline:
+                time.sleep(1)
+            beats = list(server.beats)
+            agent = vm.command("dmesg -s effector", raw=True)
+            assert any(b.get("state_persistence") == "volatile" for b in beats), (len(beats), agent[-2500:])
+            require(agent, "EFFECTOR: THE STATE IS VOLATILE IN ram:system/effector, GONE AT THE NEXT BOOT")
+            require(agent, "EFFECTOR: THE TOKEN IS KEPT IN ram:system/effector")
+            assert "CANNOT WRITE" not in agent and "UNKNOWN OPTION" not in agent, agent[-2500:]
+            agent_id = beats[-1]["agent_id"]
+            update = server.queue(agent_id, "update_agent", {"size": 1, "sha256": "00" * 32}, program="MIND Core")
+            deadline = time.monotonic() + 90
+            while not server.operation(update) and time.monotonic() < deadline:
+                time.sleep(1)
+            answer = server.operation(update)
+            assert answer and answer["status"] == "failed", answer
+            require(vm.command("dmesg -s effector", raw=True), f"EFFECTOR: {update}: NO UPDATE ON A LIVE BOOT: THE STATE IS VOLATILE")
+            gateway = vm.command("dmesg -s effector_gw", raw=True)
+            require(gateway, "[EFFECTOR_GW] THE AUDIT IS VOLATILE IN ram:system/effector_gw, GONE AT THE NEXT BOOT")
+            assert "THE AUDIT LINE WAS NOT WRITTEN" not in gateway and "THE AUDIT CANNOT BE WRITTEN" not in gateway, gateway[-2500:]
+            for service in ("effector", "effector_gw"):
+                require(vm.command(f"ls ram:system/{service}"), "DENIED")
+            require(vm.command("cat ram:system/effector/token"), "DENIED")
+            print("PASS: the Effector services on a live boot (205-EFF-0042): the agent kept its token and state in "
+                  "ram:system/effector, said they are volatile in its log and heartbeat, and refused an update; the gateway's "
+                  "audit volatile in ram:system/effector_gw; the shell sees neither", flush=True)
+        finally:
+            vm.close()
+            server.close()
+        # 205-EFF-0043: the same live boot on trial, slot A with one try, its volume seeded with the owner's agent_id as
+        # the A733's packaging does (--trial). The state is in ram:, which no fallback slot reads, so the agent keeps the
+        # owner's ID there, the server accepts its heartbeat and init confirms the trial.
+        owner = "mind_00000000a733f00d"
+        server = effector_server.EffectorFixture(token=token).start()
+        payloads = slots(read_payloads(ROOT / IMAGE, args.arch), args.arch)
+        payloads["data/mode.conf"] = b"development\n"
+        payloads["netpolicy.txt"] = f"effector 10.0.2.2 tcp {server.port} 86400 1000000000\n".encode()
+        payloads["data/effector/effector.conf"] = (f"effector-config 1\nserver https://10.0.2.2:{server.port}/effector\n"
+                                                   f"pin leaf:{server.leaf_pin}\nhostname mind-live\n").encode()
+        payloads["data/effector/token"] = (token + "\n").encode()
+        payloads["data/effector/agent_id"] = (owner + "\n").encode()
+        payloads["data/effector/policy"] = b"effector-policy 1\nagent on\nlog ring\n"
+        payloads["MIND/BOOT0"] = boot_slots.record(1, "A", tries=1, confirmed=False)
+        make_iso.boot_volume(payloads, volume, when)
+        trial_iso = temp / "trial.iso"
+        make_iso.write_iso(volume, trial_iso, when, args.arch)
+        vm = VM(args, trial_iso.relative_to(ROOT).as_posix(), usb=True, extra=network + cpu)
+        try:
+            deadline = time.monotonic() + 180
+            while not any(b.get("agent_id") == owner for b in list(server.beats)) and time.monotonic() < deadline:
+                time.sleep(1)
+            agent = vm.command("dmesg -s effector", raw=True)
+            assert any(b.get("agent_id") == owner and b.get("state_persistence") == "volatile" for b in list(server.beats)), agent[-2500:]
+            require(agent, "EFFECTOR: TRIAL ON A LIVE BOOT: THE IDENTITY GOES TO ram:system/effector, WHICH NO FALLBACK SLOT READS")
+            require(agent, f"EFFECTOR: AGENT ID {owner} FROM data/effector/agent_id, KEPT IN ram:system/effector")
+            assert "TRIAL IDENTITY REFUSED" not in agent, agent[-2500:]
+            said = "[INIT] TRIAL BOOT CONFIRMED: THE EFFECTOR SERVER ACCEPTED THE AGENT'S HEARTBEAT"
+            deadline = time.monotonic() + 60
+            while said not in (log := vm.command("dmesg -s init", raw=True)) and time.monotonic() < deadline:
+                time.sleep(2)
+            require(log, said)
+            print(f"PASS: a live boot on trial (205-EFF-0043): the agent kept the owner's agent_id {owner} in ram:system/effector, "
+                  "which no fallback slot reads, the server accepted its volatile heartbeat and init confirmed the trial", flush=True)
+        finally:
+            vm.close()
+            server.close()
+        # 750-EFF-0044: the server's native reboot on a live boot with the owner's `reboot on`. The agent answers accepted
+        # with this boot's ID, a random one in ram:; init restarts the machine once that answer is taken; the same agent
+        # (the owner's agent_id) comes back with a new boot ID, which completes the operation.
+        server = effector_server.EffectorFixture(token=token).start()
+        payloads = slots(read_payloads(ROOT / IMAGE, args.arch), args.arch)
+        payloads["data/mode.conf"] = b"development\n"
+        payloads["netpolicy.txt"] = f"effector 10.0.2.2 tcp {server.port} 86400 1000000000\n".encode()
+        payloads["data/effector/effector.conf"] = (f"effector-config 1\nserver https://10.0.2.2:{server.port}/effector\n"
+                                                   f"pin leaf:{server.leaf_pin}\nhostname mind-live\n").encode()
+        payloads["data/effector/token"] = (token + "\n").encode()
+        payloads["data/effector/agent_id"] = (owner + "\n").encode()
+        payloads["data/effector/policy"] = b"effector-policy 1\nagent on\nlog ring\nreboot on\n"
+        make_iso.boot_volume(payloads, volume, when)
+        reboot_iso = temp / "reboot.iso"
+        make_iso.write_iso(volume, reboot_iso, when, args.arch)
+        vm = VM(args, reboot_iso.relative_to(ROOT).as_posix(), usb=True, reboot=True, extra=network + cpu)
+        try:
+            deadline = time.monotonic() + 180
+            while not any(b.get("agent_id") == owner and b.get("reboot_allowed") for b in list(server.beats)) and time.monotonic() < deadline:
+                time.sleep(1)
+            first = [b for b in list(server.beats) if b.get("agent_id") == owner and b.get("reboot_allowed")]
+            assert first and first[-1].get("native_contract") == "1.6" and str(first[-1].get("boot_id", "")).startswith("mind-live-"), list(server.beats)[-1:]
+            old = first[-1]["boot_id"]
+            reboot_id = server.queue(owner, "reboot")
+            deadline = time.monotonic() + 240
+            while (server.operation(reboot_id) or {}).get("status") != "completed" and time.monotonic() < deadline:
+                time.sleep(2)
+            result = server.operation(reboot_id)
+            assert result and result["status"] == "completed" and result["result"]["old_boot_id"] == old and result["result"]["new_boot_id"] != old, result
+            new = result["result"]["new_boot_id"]
+            assert new.startswith("mind-live-"), result
+            print(f"PASS: the native reboot on a live boot (750-EFF-0044): accepted in boot {old}, the machine restarted once the "
+                  f"answer was taken, and the same agent {owner} came back in boot {new}, which completed the operation", flush=True)
+        finally:
+            vm.close()
+            server.close()
     print(f"PASS: the hybrid ISO ({digest[:16]}, {args.arch}) boots as a CD-ROM and as a USB disk through El Torito; its loader reads "
           f"and checks the kernel and the services, then the whole volume ({kb} KB) into memory, which ramdisk#2 serves "
           "read-only and vfs_server mounts as the boot volume; programs run from it, a write is refused, the store takes no disk, "
@@ -5275,6 +5424,22 @@ def store_suite(vm):
     store_agent_check(vm)
     storefs_writers_check(vm)
     store_recovery_check(vm)
+    store_archive_ram_check(vm)
+
+
+def store_archive_ram_check(vm):
+    """307-STO-0062: a recorder's archive written unpaced on the RAM disk the store uses without a disk, each commit
+    volatile: no medium's flush, so beside archive_disk_check's figure on a VirtIO disk it shows what the disk's path
+    costs under TCG. 16 segments of 128 KiB, 4 a generation, 2 kept: the two oldest generations removed, the rest read
+    back whole."""
+    out = vm.command("blocks archive bench rec ram 128 16 4 2", raw=True, timeout=600)
+    found = re.search(r"RECORDED ram: 16 SEGMENTS, 2097152 BYTES IN (\d+) MS: (\d+) KBIT/S SUSTAINED, \d+ TICKS BEHIND, SLOWEST BEGIN (\d+) MS, SLOWEST COMMIT (\d+) MS, (\d+) GENERATIONS REMOVED", out)
+    assert found and int(found[5]) >= 2 and out.count("(VOLATILE)") == 16, out
+    checked = re.search(r"CHECKED ram: ([12]) GENERATIONS, (\d+) SEGMENTS COMMITTED, 0 BEGUN AND NOT COMMITTED, (\d+) BYTES: WHOLE", vm.command("blocks archive check rec ram", raw=True, timeout=240))
+    assert checked and int(checked[3]) == int(checked[2]) * 131072 and int(checked[2]) >= 4, vm.output
+    print(f"PASS: a recorder's archive on the RAM disk, unpaced, segments of 128 KiB, each commit volatile: {found[2]} kbit/s, "
+          f"slowest begin {found[3]} ms, slowest commit {found[4]} ms, {found[5]} generations removed and the {checked[2]} segments kept read back whole "
+          f"(307-STO-0062). QEMU under TCG, not a board's", flush=True)
 
 
 def run_tally(vm, args):
@@ -5802,6 +5967,165 @@ def agent_two_machines_check(args):
           f"while that instance waited in its turn, and the instance fenced at its save; "
           f"carried by the host to the second, imported and resumed there with the first machine's turn in its request, "
           f"saved at version {versions[0]}; the first, still running, refused it before and after (313-STO-0060)", flush=True)
+
+
+def peer_two_machines_check(args):
+    """315-STO-0061: a peer's names pulled from a copy, between two machines named alpha and beta, each with its own boot
+    image and its store on a disk of its own, one running at a time; the host carries each offer from one image to the
+    other. Alpha appends three notes to `diary`, publishes `notes`, offers both, appends a fourth and offers `diary`
+    again. Beta pulls the first offer: both kept under peer/alpha/, nothing of its own moved; with --adopt, `diary`
+    follows entry by entry to alpha's head and checks whole, its entries alpha's, and `notes` is published at alpha's
+    root. Beta appends its own fourth note and offers `diary`; alpha's second offer is a conflict there, both kept, and
+    the first again is refused as older. An offer is not imported, a plain copy is not pulled, a domain offers nothing,
+    and `peer forget` removes what alpha's names kept. Alpha, started again from its disk, pulls beta's offer with
+    --adopt: a conflict, its own diary as it was."""
+    if not raw_tools():
+        print("SKIP: the peers' two machines' check needs mkfs.fat and mtools", flush=True)
+        return
+    import copy
+    small = copy.copy(args)
+    small.cpus = 1  # as tally's check, beside another lane of the gate (313-STO-0054)
+    began = time.monotonic()
+    # RDRAND on x86 for the store's volume key and a domain's.
+    cpu = () if args.arch == "aarch64" else ("-cpu", "qemu64,+rdrand")
+
+    def run(vm, line, timeout=240):
+        vm.send(f"blocks {line}\n")
+        return vm.expect("MIND> ", timeout=timeout, after=f"blocks {line}\n")
+
+    def offered(vm, line, label, count):
+        out = run(vm, line)
+        done = re.search(rf"^OFFERED {count} NAMES AS {label}: (\d+) BLOCKS, (\d+) BYTES TO (\S+); SHA-256 ([0-9a-f]{{64}})\r?$", out, re.M)
+        assert done, out
+        return out, done[3], done[4]
+
+    def append(vm, note, seq):
+        out = run(vm, f"journal append diary note {note}")
+        entry = re.search(rf"^APPENDED diary SEQUENCE {seq} BOOT \d+ ENTRY (\S+) CONTENT {cid_raw(note.encode())} \(FLUSHED\)\r?$", out, re.M)
+        assert entry, out
+        return entry[1]
+
+    def entries(vm, count):
+        out = run(vm, "journal list diary")
+        require(out, f"{count} ENTRIES OF diary AT VERSION {count}, NEWEST FIRST")
+        return re.findall(r"^ENTRY \d+ (\S+) BOOT", out, re.M)
+
+    with tempfile.TemporaryDirectory(prefix="smoke-peer-", dir=ROOT / IMAGE) as temp:
+        temp = Path(temp)
+        machines = {}
+        for label in ("alpha", "beta"):
+            (temp / label).mkdir()
+            image, start, _ = raw_fat_image(temp / label, extra={"data/machine/name": f"{label}\n".encode()})
+            store = temp / label / "store.img"
+            with store.open("wb") as f:
+                f.truncate(8 << 20)  # blank: the store formats it at its first start
+            machines[label] = (image, f"{image}@@{start * 512}", store)
+
+        def boot(label, what):
+            image, _, store = machines[label]
+            extra = ("-drive", f"format=raw,file={store},if=none,id=store,snapshot=off", "-device", "virtio-blk-pci,drive=store", *cpu)
+            vm = VM(small, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, extra=extra)
+            require(vm.command("dmesg -s init", raw=True), f"THE BLOCK STORE'S DISK: virtio_blk")
+            require(vm.command("dmesg -s init", raw=True), f"({what})")
+            require(vm.service_logs("blockstore", "[BLOCKSTORE] READY"), "[BLOCKSTORE] READY")
+            return vm
+
+        def carry(source, path, digest, target):
+            # The file as the source's image holds it, once its bytes are those the offer wrote; then onto the target's.
+            copied = temp / Path(path).name
+            for _ in range(30):
+                subprocess.run(["mcopy", "-o", "-i", machines[source][1], f"::{path}", str(copied)], env=MTOOLS_ENV, capture_output=True)
+                if copied.exists() and hashlib.sha256(copied.read_bytes()).hexdigest() == digest:
+                    break
+                time.sleep(1)
+            assert copied.exists() and hashlib.sha256(copied.read_bytes()).hexdigest() == digest, f"{path} did not reach {source}'s image"
+            return lambda: subprocess.run(["mcopy", "-o", "-i", machines[target][1], str(copied), f"::{path}"], env=MTOOLS_ENV, check=True, capture_output=True)
+
+        vm = None
+        try:
+            # Alpha: three notes and an object, offered under the machine's name; a fourth note, and diary offered again.
+            vm = boot("alpha", "BLANK")
+            a = [append(vm, f"alpha note {k}", k) for k in (1, 2, 3)]
+            require(vm.command("write ram:notes.txt notes of alpha", raw=True), "WROTE 15 BYTES")
+            notes = cid_raw(b"notes of alpha\n")
+            require(run(vm, "put ram:notes.txt"), f"PUT {notes} SIZE 15")
+            require(run(vm, f"publish notes {notes}"), "PUBLISHED notes VERSION 1")
+            out, first, first_sha = offered(vm, "offer data/a1.car diary notes", "alpha", 2)
+            require_all(out, f"OFFER diary VERSION 3 ROOT {a[2]}", f"OFFER notes VERSION 1 ROOT {notes}")
+            a.append(append(vm, "alpha note 4", 4))
+            out, second, second_sha = offered(vm, "offer data/a2.car diary", "alpha", 1)
+            require(out, f"OFFER diary VERSION 4 ROOT {a[3]}")
+            put = [carry("alpha", first, first_sha, "beta"), carry("alpha", second, second_sha, "beta")]
+            vm.close()
+            vm = None
+            for p in put:
+                p()
+
+            # Beta: kept apart, then followed.
+            vm = boot("beta", "BLANK")
+            out = run(vm, "pull data/a1.car")
+            require_all(out, f"AHEAD diary: THERE VERSION 3 ROOT {a[2]}, HERE NO NAME; KEPT AS peer/alpha/diary VERSION 1",
+                        f"AHEAD notes: THERE VERSION 1 ROOT {notes}, HERE NO NAME; KEPT AS peer/alpha/notes VERSION 1")
+            assert re.search(rf"^PULLED data/a1\.car FROM alpha: 2 NAMES, \d+ BLOCKS \(\d+ STORED, 0 REPAIRED, \d+ HELD\), \d+ BYTES; SHA-256 {first_sha}; 0 CONFLICTS\r?$", out, re.M), out
+            require(run(vm, "resolve diary"), "blocks: resolve diary: NotFound")
+            out = run(vm, "pull --adopt data/a1.car")
+            require_all(out, f"FOLLOWED diary: THERE VERSION 3 ROOT {a[2]}, HERE NO NAME, NOW VERSION 3; KEPT AS peer/alpha/diary VERSION 2",
+                        f"FOLLOWED notes: THERE VERSION 1 ROOT {notes}, HERE NO NAME, NOW VERSION 1; KEPT AS peer/alpha/notes VERSION 2")
+            require(run(vm, "journal check diary"), "CHECKED diary: 3 ENTRIES, SEQUENCE 1 TO 3, AT VERSION 3: WHOLE")
+            assert entries(vm, 3) == a[2::-1], vm.output
+            require(run(vm, "resolve notes"), f"notes VERSION 1 ROOT {notes}")
+            # Pulled again: the same, nothing published.
+            require_all(run(vm, "pull --adopt data/a1.car"), f"SAME diary: THERE VERSION 3 ROOT {a[2]}, HERE VERSION 3 ROOT {a[2]}; KEPT AS peer/alpha/diary ALREADY",
+                        "; 0 CONFLICTS")
+            # Beta's own fourth note: alpha's fourth is a conflict, both kept, beta's diary as it is.
+            b4 = append(vm, "beta note 4", 4)
+            out = run(vm, "pull --adopt data/a2.car")
+            require_all(out, f"CONFLICT diary: THERE VERSION 4 ROOT {a[3]}, HERE VERSION 4 ROOT {b4}; BOTH KEPT; KEPT AS peer/alpha/diary VERSION 3",
+                        f"SHA-256 {second_sha}; 1 CONFLICTS")
+            require(run(vm, "resolve diary"), f"diary VERSION 4 ROOT {b4}")
+            require(run(vm, "journal check diary"), "CHECKED diary: 4 ENTRIES, SEQUENCE 1 TO 4, AT VERSION 4: WHOLE")
+            require(run(vm, "pull data/a1.car"), "REFUSED diary VERSION 3 FROM alpha: OLDER THAN VERSION 4 HELD IN peer/alpha/diary")
+            out = run(vm, "peer list alpha")
+            require_all(out, f"KEPT peer/alpha/diary VERSION 3: CONFLICT; STATED VERSION 4 ROOT {a[3]} AT ",
+                        f"THE SAME LAST AT THERE 3 HERE 3; COPY {second_sha}",
+                        f"KEPT peer/alpha/notes VERSION 2: FOLLOWED; STATED VERSION 1 ROOT {notes} AT ", "2 NAMES KEPT FROM alpha")
+            # An offer is not imported, a plain copy is not pulled, and a memory domain offers nothing.
+            require(run(vm, "import data/a2.car"), "an offer, whose roots are statements, is pulled: blocks pull")
+            require(run(vm, "export data/plain.car notes"), "EXPORTED 1 NAMES")
+            require(run(vm, "pull data/plain.car"), "blocks: pull: data/plain.car is not an offer: its roots are not one peer's statements of its names")
+            domain = re.search(r"DOMAIN (\d+) MADE", run(vm, "domain new"))
+            assert domain, vm.output
+            require(run(vm, f"-d {domain[1]} offer data/d.car diary"), "blocks: offer: a memory domain is not copied")
+            out, third, third_sha = offered(vm, "offer data/b1.car diary", "beta", 1)
+            require(out, f"OFFER diary VERSION 4 ROOT {b4}")
+            # Alpha forgotten: its names removed, beta's diary whole.
+            # Each removal one version past the record it removes.
+            require_all(run(vm, "peer forget alpha"), "REMOVED peer/alpha/diary AT VERSION 4", "REMOVED peer/alpha/notes AT VERSION 3",
+                        "FORGOT alpha: 2 NAMES REMOVED", "COLLECTED ")
+            require(run(vm, "peer list alpha"), "0 NAMES KEPT FROM alpha")
+            require(run(vm, "journal check diary"), "CHECKED diary: 4 ENTRIES, SEQUENCE 1 TO 4, AT VERSION 4: WHOLE")
+            put = carry("beta", third, third_sha, "alpha")
+            vm.close()
+            vm = None
+            put()
+
+            # Alpha again, its store from its disk: beta's diary a conflict, alpha's own as it was.
+            vm = boot("alpha", "THE STORE'S")
+            out = run(vm, "pull --adopt data/b1.car")
+            require_all(out, f"CONFLICT diary: THERE VERSION 4 ROOT {b4}, HERE VERSION 4 ROOT {a[3]}; BOTH KEPT; KEPT AS peer/beta/diary VERSION 1",
+                        f"PULLED data/b1.car FROM beta: 1 NAMES,", f"SHA-256 {third_sha}; 1 CONFLICTS")
+            require(run(vm, "resolve diary"), f"diary VERSION 4 ROOT {a[3]}")
+            require(run(vm, "journal check diary"), "CHECKED diary: 4 ENTRIES, SEQUENCE 1 TO 4, AT VERSION 4: WHOLE")
+            assert entries(vm, 4) == a[::-1], vm.output
+        finally:
+            if vm:
+                vm.close()
+    print(f"TIME: the peers' two machines' check took {time.monotonic() - began:.0f} s", flush=True)
+    print("PASS: a peer's names pulled from a copy between two machines: alpha's offer kept apart on beta, nothing moved; "
+          "with --adopt its journal followed entry by entry to alpha's head and checked whole, its object published; "
+          "after each appended its own, each pull a conflict with both kept and neither moved, an older statement refused, "
+          "an offer not imported, a plain copy not pulled, a domain offering nothing, and the forgotten peer's names removed "
+          "(315-STO-0061)", flush=True)
 
 
 def store_journal_check(vm):
@@ -7141,6 +7465,8 @@ def services_suite(vm):
     pid = int(re.search(r"PID=(\d+) NAME=uptime BACKGROUND", vm.command("run uptime &"))[1])
     time.sleep(.5)
     assert pid not in task_rows(vm)
+    # A program in front that ends after it leaves it so: the last four ended programs' output is kept (205-KRN-0414).
+    require(vm.command("uptime"), "NAME=uptime FOREGROUND")
     require(vm.command(f"logs {pid}"), " tasks")
     assert "FAULT PID=" not in vm.command("faults")
     dmesg_check(vm)
@@ -7976,6 +8302,7 @@ def modes_suite(args):
     remote_update_check(args)
     effector_policy_recovery_check(args)
     late_grant_check(args)
+    proxy_service_check(args)
     modes_lifecycle_check(args)
     installed_apps_check(args)
     if args.arch == "aarch64":  # x86 runs it in the tools suite, which aarch64 does not run (173-APP-0092)
@@ -8047,6 +8374,62 @@ def effector_policy_recovery_check(args):
             vm.close()
     print("PASS: effector policy recovery (801-APP-0140): an edit cut between its renames finished at the shell's start, "
           "the old file removed", flush=True)
+
+
+def proxy_service_check(args):
+    """104000-KRN-0359: with a `proxy-only` line and data/unred/config.json, init starts unred as a boot service: the line's
+    listening grant on loopback, its own `listen` line, its file read through its scope, and a TLS listen that only a boot
+    service's client may make. timed, whose time server line the mode leaves out, is not started, and init says why once.
+    The line removed, timed starts within init's next look (30 s)."""
+    if not raw_tools():
+        print("SKIP: proxy service check needs mkfs.fat and mtools", flush=True)
+        return
+    config = {"comment": "the modes suite's proxy", "forwardProxy": {"listen": ":7300", "allow": [], "deny": [], "connections": 3, "idleSeconds": 30},
+              "listen-https": ":8443", "rules": {"site.test/app": "!http://10.0.2.2:9"}}
+    mode_line = "proxy-only unred tcp 7300"
+    with tempfile.TemporaryDirectory(prefix="smoke-proxy-service-", dir=ROOT / IMAGE) as temp:
+        files = {"netpolicy.txt": f"{mode_line}\nlisten unred tcp 8443 from 10.0.2.0/24\ntimed 10.0.2.2 udp 123 600 100000\n".encode(),
+                 "data/unred/config.json": json.dumps(config).encode()}
+        image, _, _ = raw_fat_image(Path(temp), extra=files)
+        # A card: tls listens only on a network the stack has (NoNetwork without one).
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, extra=["-cpu", "max" if args.arch == "aarch64" else "qemu64,+rdrand",
+                                                                                         "-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"])
+
+        def init_log(lines, seconds=120):
+            deadline = time.monotonic() + seconds
+            while True:
+                log = vm.command("dmesg -s init", raw=True)
+                if all(re.search(line, log) for line in lines):
+                    return log
+                if time.monotonic() > deadline:
+                    raise AssertionError((lines, log[-2500:], vm.command("dmesg -s netpolicy", raw=True)[-1500:]))
+                time.sleep(2)
+        try:
+            held = re.escape("[INIT] timed NOT STARTED: THE PROXY-ONLY MODE")
+            init_log([held])
+            services = vm.services()
+            assert "unred" in services and "timed" not in services, (services, vm.command("dmesg -s init", raw=True)[-3000:], vm.command("dmesg -s unred", raw=True)[-2000:])
+            log = ""
+            for _ in range(30):  # the HTTPS listener waits for the card's address, tried again every 10 s
+                log += vm.service_logs("unred", "[UNRED] LISTENING ON TCP 8443")
+                if "[UNRED] LISTENING ON TCP 8443" in log:
+                    break
+                time.sleep(2)
+            require_all(log, "[UNRED] FORWARD PROXY: TCP 7300, 0 ALLOW AND 0 DENY PATTERNS", "[UNRED] LISTENING ON TCP 7300",
+                        "[UNRED] LISTENING ON TCP 8443 (HTTPS)")
+            policy = vm.command("dmesg -s netpolicy", raw=True)
+            assert re.search(r"\[NETPOLICY\] GRANT \d+ TO unred: LISTENS ON TCP 7300 FROM 127\.0\.0\.0/8", policy), policy[-2000:]
+            assert not re.search(r"\[NETPOLICY\] GRANT \d+ TO timed:", policy), policy[-2000:]
+            require(policy_answer(vm, f"netpolicy remove {mode_line}", "y"), "NETPOLICY: REMOVED 1 LINE(S)")
+            log = init_log([r"\[INIT\] timed STARTED PID=\d+: THE POLICY NAMES IT NOW"], 90)
+            assert len(re.findall(held, log)) == 1, log[-2500:]
+            assert "timed" in vm.services() and "unred" in vm.services(), vm.services()
+            assert "PANIC" not in vm.log, vm.log[-2000:]
+        finally:
+            vm.close()
+    print("PASS: the proxy as a boot service (104000-KRN-0359): with a proxy-only line and its file, init started unred with "
+          "its loopback listening grant on 7300 and an HTTPS listen on 8443, which only a boot service's TLS client may make, "
+          "and held timed back, saying so once; the line removed, timed started at init's next look", flush=True)
 
 
 def late_grant_check(args):
@@ -8730,7 +9113,8 @@ def effector_grants_check(vm):
     require(vm.command("dmesg -s vfs_server", raw=True), ":/inbox (WRITABLE)")  # vfs_server names the directory alone
     assert {2, 3, 4, 7, 11, 12, 18, 20, 28} == set(session), session
     assert session[11] == (7, "init"), session  # BADGE_NOTICE: init's client for its stop notice alone (750-KRN-0194)
-    assert session[2] == (1, "rtc") and session[4] == (1, "effector_gw") and session[20] == (1, "tls") and session[28][1] == "parse", session
+    # 750-NET-0124: the agent's tls client is badged BADGE_TLS_LISTEN (2): it may listen, and never signs in as the device.
+    assert session[2] == (1, "rtc") and session[4] == (1, "effector_gw") and session[20] == (2, "tls") and session[28][1] == "parse", session
     assert session[3] == (6, "vfs_server") and session[7][1] == "vfs_server" and session[7][0] > 7, session  # 7: a scope of data/effector/
     assert session[18][1] == "netstack", session
     require(vm.command("dmesg -s effector", raw=True), "EFFECTOR: THE TOKEN IS KEPT IN system/effector")
@@ -9054,6 +9438,11 @@ def vfs_suite(args):
             mounted = vm.service_logs("vfs_server", "AS RAM:")  # reading drains the log: both lines at once
             require(mounted, f"[VFS] MOUNTED FAT16 FROM {BOOT_DRIVE} AT LBA 2048 (DEVICE WRITABLE)")
             require(mounted, "[VFS] MOUNTED FAT16 FROM RAM AS RAM: (")
+            if args.arch == "aarch64" and getattr(args, "disk", None) == "nvme":
+                # The loader stopped the controller AAVMF left running before boot services ended (205-PRT-0023).
+                stop = re.search(r"BOOT: NVME [0-9A-F]{2}:[0-9A-F]{2}\.[0-9A-F]: SHUT DOWN \(COMPLETE IN \d+ MS\) AND DISABLED IN \d+ MS BEFORE THE HANDOVER: CC 0x[0-9A-F]+, CSTS 0x[0-9A-F]+", vm.log)
+                assert stop, vm.log[-3000:]
+                print(f"PASS: the loader stopped the firmware's NVMe before the handover (205-PRT-0023): {stop.group(0)}", flush=True)
             for command, answer in [("mkdir data/sub", "OK"), ("write data/notes.txt line one", "WROTE 9 BYTES"), ("write data/sub/a.txt alpha", "WROTE 6 BYTES"),
                                     ("mv data/sub/a.txt data/b.txt", "OK"), ("rm data/sub", "OK"), ("write ram:temp.txt scratch", "WROTE 8 BYTES"), ("sync", "OK")]:
                 require(vm.command(command), answer)
@@ -18921,8 +19310,8 @@ def listen_check(args, disk):
 
 
 def proxy_check(args, disk):
-    """104000-PRX-0001: unred, the forward proxy, started from the shell with its configuration in data/unred/config.json
-    and a listening grant; the host is its client through QEMU's forwarded port, and an HTTP server on the host (QEMU's
+    """104000-PRX-0001: unred, the forward proxy, started by init as a boot service (104000-KRN-0359) with its configuration
+    in data/unred/config.json and a listening grant; the host is its client through QEMU's forwarded port, and an HTTP server on the host (QEMU's
     10.0.2.2) its target. A plain request in absolute form is sent on with its head rewritten; CONNECT opens a tunnel; a
     port the rules do not allow, and an https URL without CONNECT, are refused with their status; each one logged."""
     seen = []
@@ -18971,7 +19360,9 @@ def proxy_check(args, disk):
     forwarded, reverse, redirect = free_port(), free_port(), free_port()
     network = f"user,id=n0,hostfwd=tcp:127.0.0.1:{forwarded}-:3128,hostfwd=tcp:127.0.0.1:{reverse}-:8080,hostfwd=tcp:127.0.0.1:{redirect}-:8081"
     cpu = [] if args.arch == "aarch64" else ["-cpu", "qemu64,+rdrand"]  # tls needs entropy for the https upstream
-    vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-nic", "none", "-netdev", network, "-device", "virtio-net-pci,netdev=n0", *cpu])
+    # The guest's clock in UTC, as the test CA's certificates start now: a host west of UTC (pcu) would put it before
+    # their notBefore, and tls would refuse the https upstream as not yet valid (104000-PRX-0006).
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), rtc="utc", extra=["-nic", "none", "-netdev", network, "-device", "virtio-net-pci,netdev=n0", *cpu])
 
     def ask(data, then=None, to=None):
         # One connection to the proxy: what it answers, then (for a tunnel) what comes back for `then`.
@@ -18994,17 +19385,36 @@ def proxy_check(args, disk):
 
     try:
         require(vm.service_logs("netstack", "[NETSTACK] DHCP"), "[NETSTACK] DHCP 10.0.2.15/24")
-        require(vm.command("unred --check-config", timeout=20), "[UNRED] THE CONFIGURATION IS GOOD")
-        started = re.search(r"STARTED PID=(\d+)", vm.command("run unred &", timeout=20))
-        assert started, "unred not started"
-        pid = int(started[1])
-        log = vm.program_logs(pid, "[UNRED] LISTENING ON TCP 8081")  # `logs` drains: what it gives is kept here
-        require(log, "[UNRED] LISTENING ON TCP 3128")
-        # listen-https: a program run from the shell holds a TLS client that may not present the device, so its
-        # listener is refused, said once, and skipped; init's boot service may (104000-KRN-0359). listen-http listens.
-        require(log, "[UNRED] NOT LISTENING ON TCP 8443: TLS LISTEN DENIED")
-        require(log, "[UNRED] LISTENING ON TCP 8081 (REDIRECT TO HTTPS)")
-        assert log.count("NOT LISTENING ON TCP 8443") == 1, log[-2000:]
+        # 104000-KRN-0359: unred is a boot service, not a program of the shell. init starts it once its file is on the
+        # boot volume and a policy line names it; it reads the file through its scope of data/unred/ (104000-PRX-0005).
+        for _ in range(60):
+            pid = vm.services().get("unred")
+            if pid is not None:
+                break
+            time.sleep(1)
+        assert pid is not None, ("unred not started by init", vm.command("dmesg -s init", raw=True)[-2500:])
+
+        def unred_logs(until, tries=80):
+            # What unred logged, until `until` is in it. Its pid is the ps table's own, so `logs` is sent raw.
+            text = ""
+            for _ in range(tries):
+                output = vm.command(f"logs {pid}", raw=True).replace("\r", "")
+                body = re.search(r"LOGS PID=\d+ \([^)]*\):\n(.*)\nEND LOGS", output, re.S)
+                text += body[1] if body else output
+                if until in text:
+                    break
+                time.sleep(.25)
+            return text
+        log = ""
+        for _ in range(30):  # the HTTPS listener waits for the card's address, tried again every 10 s
+            log += unred_logs("[UNRED] LISTENING ON TCP 8443", tries=8)  # `logs` drains: what it gives is kept
+            if "[UNRED] LISTENING ON TCP 8443" in log:
+                break
+        require_all(log, "[UNRED] data/unred/config.json READ THROUGH THE SCOPE OF data/unred/", "[UNRED] LISTENING ON TCP 3128",
+                    "[UNRED] LISTENING ON TCP 8081 (REDIRECT TO HTTPS)")
+        # listen-https: the boot service's TLS client may present the device, so its listener is not refused.
+        require(log, "[UNRED] LISTENING ON TCP 8443 (HTTPS)")
+        assert "TLS LISTEN DENIED" not in log, log[-2000:]
         # A plain request: rewritten to the origin form, its own Host, no proxy header, Connection: close.
         got = ask(f"GET http://10.0.2.2:{port}/plain?x=1 HTTP/1.1\r\nHost: other\r\nProxy-Authorization: Basic eA==\r\n\r\n".encode())
         assert got.startswith(b"HTTP/1.0 200") or got.startswith(b"HTTP/1.1 200"), got[:300]
@@ -19035,24 +19445,24 @@ def proxy_check(args, disk):
         assert got.startswith(b"HTTP/1.1 301 ") and b"\r\nLocation: https://site.test:8443/app/x?y=1\r\n" in got, got[:300]
         # An https upstream: TLS through tls, its certificate checked against the roots for 10.0.2.2.
         got = ask(b"GET /secure/s?x=1 HTTP/1.1\r\nHost: site.test\r\n\r\n", to=reverse)
-        assert b" 200 " in got.split(b"\r\n")[0] and got.endswith(b"hello from the host: /s?x=1 to nobody\n"), (got[-300:], vm.program_logs(pid, "/secure", tries=8)[-1500:])
+        assert b" 200 " in got.split(b"\r\n")[0] and got.endswith(b"hello from the host: /s?x=1 to nobody\n"), (got[-300:], unred_logs("/secure", tries=8)[-1500:], vm.command("dmesg -s tls", raw=True)[-1200:])
         # host-retry (3 by default): a pool whose one member refuses connections; each request with no body that
         # meets it is sent again to the other, and none fails.
         for n in range(2):
             got = ask(f"GET /retry/t{n} HTTP/1.1\r\nHost: site.test\r\n\r\n".encode(), to=reverse)
-            assert got.endswith(f"through the proxy: /t{n}".encode()), (got[-300:], vm.program_logs(pid, "/retry", tries=8)[-1500:])
-        log += vm.program_logs(pid, "404 no rule names this request")
+            assert got.endswith(f"through the proxy: /t{n}".encode()), (got[-300:], unred_logs("/retry", tries=8)[-1500:])
+        log += unred_logs("404 no rule names this request")
         assert re.search(r"\[UNRED\] ROUTE [^\n]*site\.test/retry/t\d[^\n]*: the host refused the connection, SENT AGAIN \(2 LEFT\)", log), log[-2000:]
         # 104000-PRX-0004: the file changed at the console is read again within seconds: the host no longer allowed is
         # refused; a file that does not parse leaves the last good one in force, and the reverse proxy still answers.
         changed = json.dumps({"forwardProxy": {"listen": ":3128", "allow": [], "deny": []}, "listen-proxy-http": ":8080",
                               "rules": {"site.test/app": "!http://pool"}, "balancer-weight": {"http://pool": pool}}, separators=(",", ":"))
         vm.command(f"write data/unred/config.json {changed}", timeout=20)
-        log += vm.program_logs(pid, "READ AGAIN")
+        log += unred_logs("READ AGAIN")
         require(log, "[UNRED] data/unred/config.json READ AGAIN: 0 ALLOW AND 0 DENY PATTERNS, 2 POOL MEMBERS")
         assert ask(f"GET http://10.0.2.2:{port}/plain HTTP/1.1\r\n\r\n".encode()).startswith(b"HTTP/1.1 403"), "no longer allowed"
         vm.command("write data/unred/config.json {not json", timeout=20)
-        log += vm.program_logs(pid, "THE LAST GOOD ONE STAYS")
+        log += unred_logs("THE LAST GOOD ONE STAYS")
         require(log, "REFUSED: THE FILE not JSON within the reader's bounds; THE LAST GOOD ONE STAYS")
         assert ask(b"GET /app/r9 HTTP/1.1\r\nHost: site.test\r\n\r\n", to=reverse).endswith(b"through the proxy: /r9"), "the last good one stays"
         # balancerHealth.active (104000-PRX-0002): probes of /health (the default) every 300 ms. The member whose port
@@ -19063,14 +19473,14 @@ def proxy_check(args, disk):
                              "balancerHealth": {"active": {"enabled": True, "intervalMs": 300}}}, separators=(",", ":"))
         assert len(f"write data/unred/config.json {probed}") < 256
         vm.command(f"write data/unred/config.json {probed}", timeout=20)
-        log += vm.program_logs(pid, "DOWN: THE PROBE")
+        log += unred_logs("DOWN: THE PROBE")
         require(log, f"[UNRED] http://10.0.2.2:{closed} DOWN: THE PROBE REFUSED")
         assert any(x[0] == "/health" and x[4] == port2 for x in seen), "the healthy member probed at /health"
         for n in range(3):
             got = ask(f"GET /p{n} HTTP/1.1\r\nHost: site.test\r\n\r\n".encode(), to=reverse)
-            assert got.endswith(f"through the proxy: /p{n}".encode()), (got[-300:], vm.program_logs(pid, f"/p{n}", tries=8)[-1500:])
+            assert got.endswith(f"through the proxy: /p{n}".encode()), (got[-300:], unred_logs(f"/p{n}", tries=8)[-1500:])
             assert [x[4] for x in seen if x[0] == f"/p{n}"] == [port2], seen[-5:]
-        log += vm.program_logs(pid, "site.test/p2")
+        log += unred_logs("site.test/p2")
         assert f"http://10.0.2.2:{port2} DOWN" not in log, log[-2000:]
         assert re.search(rf"\[UNRED\] HTTP 10\.0\.2\.2:\d+ -> 10\.0\.2\.2:{port} \(10\.0\.2\.2\): 200 done, UP \d+ DOWN \d+", log), log[-2000:]
         assert re.search(rf"\[UNRED\] TUNNEL 10\.0\.2\.2:\d+ -> 10\.0\.2\.2:{port} \(10\.0\.2\.2\): 200 done", log), log[-2000:]
@@ -19663,10 +20073,12 @@ def effector_suite(args, disk):
     watcher.start()
     # The broker grants a program the smallest term and volume of its lines, and init keeps that grant across restarts:
     # both lines alike, so the rogue's does not shrink the session's budget.
-    (disk / "netpolicy.txt").write_text(f"effector 10.0.2.2 tcp {server.port} 86400 1000000000\neffector 10.0.2.2 tcp {rogue.port} 86400 1000000000\n")
+    # 750-EFF-0046: the executor's listening line for single-use LAN operations, from QEMU's host alone.
+    (disk / "netpolicy.txt").write_text(f"effector 10.0.2.2 tcp {server.port} 86400 1000000000\neffector 10.0.2.2 tcp {rogue.port} 86400 1000000000\n"
+                                        "listen effector tcp 46171 from 10.0.2.2/32\n")
     (disk / "data" / "effector").mkdir(parents=True, exist_ok=True)
     (disk / "data" / "mode.conf").write_text("development\n")
-    conf = lambda port: f"effector-config 1\nserver https://10.0.2.2:{port}/effector\npin leaf:{server.leaf_pin}\nhostname mind-qemu\nrestart-after 40\n"
+    conf = lambda port: f"effector-config 1\nserver https://10.0.2.2:{port}/effector\npin leaf:{server.leaf_pin}\nhostname mind-qemu\nrestart-after 40\ndirect 10.0.2.15:46171\n"
     (disk / "data" / "effector" / "effector.conf").write_text(conf(server.port))
     (disk / "data" / "effector" / "token").write_text(token + "\n")
     # The owner's policy (750-EFF-0003, 0007): files under data/reports/ and the system log may leave the machine, and
@@ -19676,7 +20088,7 @@ def effector_suite(args, disk):
     package_key = sign_manifest.public_key(app_package.TEST_SEED).hex()
     (disk / "data" / "effector" / "policy").write_text("effector-policy 1\nagent on\ncollect data/reports/\nlog ring\nscreen on\n"
                                                        "deliver data/inbox/\nservice sysmon restart\nmax-bytes 1048576\n"
-                                                       f"packages on\npackage-key memtest {package_key}\n")
+                                                       f"packages on\npackage-key memtest {package_key}\ndirect on\n")
     (disk / "data" / "inbox").mkdir(parents=True, exist_ok=True)
     (disk / "data" / "machine").mkdir(parents=True, exist_ok=True)  # where the shell's `hostname` keeps the name
     report = bytes((i * 7 + 3) % 256 for i in range(50000))  # two of the gateway's 32 KiB pieces
@@ -19762,7 +20174,25 @@ def effector_suite(args, disk):
         assert f"{collect_id}" in audit and f"{outside_id}" in audit, audit[-2000:]
         print(f"PASS: collect_file through the gateway: {len(report)} bytes under the policy's root uploaded with their SHA-256 "
               "and acknowledged completed; a file outside it refused (failed: denied) and not sent; both in the gateway's audit", flush=True)
+        # 750-EFF-0044: the native contract 1.6 in every heartbeat, this boot's ID when it has one, and a native reboot the
+        # owner's policy does not allow (no `reboot on`) answered denied, nothing restarted.
+        record = server.agents[agent]
+        assert record.get("native_contract") == "1.6" and record.get("reboot_allowed") is False and record.get("update_trial_pending") is False, record
+        out = session()
+        booted = re.search(r"EFFECTOR: BOOT ID (\S+) \(NATIVE CONTRACT 1\.6\)", out)
+        assert booted or "EFFECTOR: NO BOOT ID" in out, out[-2000:]
+        assert record.get("boot_id") == (booted[1] if booted else None), record
+        reboot_id = server.queue(agent, "reboot")
+        until(f"EFFECTOR: {reboot_id}: reboot DENIED")
+        deadline = time.monotonic() + 60
+        while not server.operation(reboot_id) and time.monotonic() < deadline:
+            time.sleep(1)
+        result = server.operation(reboot_id)
+        assert result and result["status"] == "denied" and result["result"]["error"] == "reboot not allowed by the owner", result
+        print(f"PASS: the native contract 1.6 (750-EFF-0044): every heartbeat says it, {('boot ' + booted[1]) if booted else 'no boot ID'}, "
+              "reboot not allowed; a native reboot without the owner's reboot on answered denied", flush=True)
         effector_actions_check(vm, server, agent, until, beats)
+        effector_direct_check(vm, server, agent, until)
         effector_packages_check(vm, server, agent, until, args)
         # 801-EFF-0027: a command with a 10-minute term by the server's clock is run, not `command_expired`, though the
         # device's clock is 3 h past it; the log names the offset.
@@ -19792,13 +20222,15 @@ def effector_suite(args, disk):
         # Restarted: the journal read back, every answer already acknowledged; a redelivered command gets its saved
         # answer again, not a new one.
         require(vm.command("svc restart effector"), "effector")
-        until("(22 SAVED RESULTS, 0 TO ACKNOWLEDGE)", 60)
+        # 27 answers: the native reboot's denial (750-EFF-0044), the slow delivery (801-EFF-0039), the two direct_v1
+        # operations (750-EFF-0046) and a refused bench line (100005-EFF-0049) count too.
+        until("(27 SAVED RESULTS, 0 TO ACKNOWLEDGE)", 60)
         server.redeliver(restart_id)
         out = until(f"EFFECTOR: REPEATED {restart_id}: THE SAVED ANSWER AGAIN", 60)
         # Not run again after the restart; the first run's line may have left the log's ring by now.
-        assert f"EFFECTOR: FAILED {restart_id}" not in out.rpartition("(22 SAVED RESULTS, 0 TO ACKNOWLEDGE)")[2], out[-3000:]
+        assert f"EFFECTOR: FAILED {restart_id}" not in out.rpartition("(27 SAVED RESULTS, 0 TO ACKNOWLEDGE)")[2], out[-3000:]
         until(f"EFFECTOR: ACK {restart_id} failed ACCEPTED", 30)
-        print("PASS: restarted by svc, the agent reads its journal back (22 saved results, none to acknowledge again) and "
+        print("PASS: restarted by svc, the agent reads its journal back (27 saved results, none to acknowledge again) and "
               "answers a redelivered command with the saved answer, journaled once", flush=True)
         # 750-EFF-0033 (the Effector project's 81-01): redelivered commands answered before. The last measured result is
         # kept and sent again the same, which the server takes; an older one's is not kept, so it is answered completed
@@ -19984,6 +20416,14 @@ def effector_suite(args, disk):
             time.sleep(1)
         answer = server.operation(refused)
         assert answer and answer["status"] == "failed" and answer["result"].get("error") == "journal", (answer, server.operation(first))
+        # 801-EFF-0048: the health check is still answered, unhealthy and naming the journal's failing step.
+        sick = server.queue(agent, "exec_v1", {"command": "health", "run_as": "service", "session": "service", "timeout_seconds": 60})
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline and not (server.operation(sick) or {}).get("status"):
+            time.sleep(1)
+        answer = server.operation(sick)
+        said = (answer or {}).get("result", {}).get("stdout", "")
+        assert answer and said.startswith("unhealthy: ") and "the agent's journal cannot be written (" in said, answer
         beats_then = len(server.beats)
         time.sleep(6)
         assert len(server.beats) > beats_then, "the heartbeats go on with the disk gone"
@@ -20000,7 +20440,7 @@ def effector_suite(args, disk):
             vm.collect()
         restarted = vm.process.poll() is not None or vm.log.count("MIND CORE BOOT: STARTED") > boot_line
         print(f"PASS: the boot disk gone under the agent ({driver} stopped, vfs_server the same): heartbeats went on, a "
-              f"collect_logs was refused `journal` and not run, a reboot was answered completed; init "
+              f"collect_logs was refused `journal` and not run, health answered unhealthy naming the journal (801-EFF-0048), a reboot was answered completed; init "
               f"{'restarted the machine' if restarted else 'did not restart it (it reads the owner policy from the disk: asked of KRN)'}", flush=True)
     finally:
         stop_watch.set()
@@ -20544,6 +20984,184 @@ def refused_release(vm, server, agent, bundle, payload, logged):
           "record and nothing staged as before, and the agent's next heartbeat accepted", flush=True)
 
 
+def direct_request(port, pin, op_id, key, body=b"", timeout=120):
+    """One request of build/direct_lan.py's shape to the agent's LAN listener: TLS 1.3, the leaf's DER SHA-256 checked
+    against `pin` before anything is sent, `POST /direct/{id}` with the one-time key. Returns (status, headers, body)."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname, context.verify_mode, context.minimum_version = False, ssl.CERT_NONE, ssl.TLSVersion.TLSv1_3
+    with socket.create_connection(("127.0.0.1", port), timeout=timeout) as raw, context.wrap_socket(raw) as s:
+        der = s.getpeercert(binary_form=True)
+        assert hashlib.sha256(der).hexdigest() == pin, "the leaf is not the pinned one"
+        s.sendall(f"POST /direct/{op_id} HTTP/1.1\r\nHost: 10.0.2.15:46171\r\nX-Effector-Local-Key: {key.hex()}\r\n"
+                  f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode())
+        for at in range(0, len(body), 1 << 20):
+            s.sendall(body[at:at + (1 << 20)])
+        got = bytearray()
+        while True:
+            try:
+                chunk = s.recv(1 << 20)
+            except (ssl.SSLError, ConnectionError) as e:
+                print(f"NOTE: the direct client's read ended after {len(got)} bytes: {e!r}", flush=True)
+                break
+            if not chunk:
+                break
+            got += chunk
+    head, _, rest = bytes(got).partition(b"\r\n\r\n")
+    lines = head.decode("latin-1").split("\r\n")
+    status = int(lines[0].split(" ")[1]) if lines and lines[0].startswith("HTTP/") else 0
+    headers = {k.strip().lower(): v.strip() for k, _, v in (l.partition(":") for l in lines[1:])}
+    return status, headers, rest
+
+
+def effector_direct_suite(args, disk):
+    """750-EFF-0046: single-use LAN operations (direct_v1, the Effector server's task 115) end to end in QEMU, with the
+    client of build/direct_lan.py's shape on QEMU's host (10.0.2.2 to the guest). The owner's `direct 10.0.2.15:46171`,
+    `direct on`, deliver and collect roots, max-bytes 128 MiB and the listening line from 10.0.2.2/32. The agent's tls
+    client may listen (750-NET-0124). Checked: the offer with the device certificate's pin; exec of `health`; a 100 MiB
+    file put and got back with equal SHA-256; a wrong key refused 403 and the operation then expired unreached; the
+    listener gone after its one request (no replay); a revoked operation cancelled; none of the files' bytes on the
+    server, every outcome in the usual ACK."""
+    sys.path.insert(0, str(ROOT / "tests"))
+    import effector_server  # noqa: E402
+    agent, token = "mind-direct", "mind-effector-test-token"
+    server = effector_server.EffectorFixture(token=token).start()
+    (disk / "netpolicy.txt").write_text(f"effector 10.0.2.2 tcp {server.port} 86400 1000000000\nlisten effector tcp 46171 from 10.0.2.2/32\n")
+    for d in ("data/effector", "data/inbox"):
+        (disk / d).mkdir(parents=True, exist_ok=True)
+    (disk / "data" / "mode.conf").write_text("development\n")
+    (disk / "data" / "effector" / "effector.conf").write_text(
+        f"effector-config 1\nserver https://10.0.2.2:{server.port}/effector\npin leaf:{server.leaf_pin}\nhostname mind-qemu\ndirect 10.0.2.15:46171\n")
+    (disk / "data" / "effector" / "token").write_text(token + "\n")
+    (disk / "data" / "effector" / "agent_id").write_text(agent + "\n")
+    (disk / "data" / "effector" / "policy").write_text("effector-policy 1\nagent on\ncollect data/inbox/\ndeliver data/inbox/\nmax-bytes 134217728\ndirect on\n")
+    port = free_port()
+    network = ["-nic", "none", "-netdev", f"user,id=n0,hostfwd=tcp:127.0.0.1:{port}-:46171", "-device", "virtio-net-pci,netdev=n0"]
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=[*network, "-cpu", "max" if args.arch == "aarch64" else "qemu64,+rdrand"])
+
+    def log():
+        return vm.command("dmesg -s effector", raw=True)
+
+    def wait(line, seconds=120):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            out = log()
+            if line in out:
+                return out
+            time.sleep(1)
+        raise AssertionError((line, log()[-2500:], vm.command("dmesg -s tls", raw=True)[-1000:]))
+
+    def answered(command_id, seconds=600):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            r = server.operation(command_id)
+            if r:
+                return r
+            time.sleep(1)
+        raise AssertionError((command_id, log()[-2500:]))
+    try:
+        deadline = time.monotonic() + 120
+        while "direct" not in server.agents.get(agent, {}) and time.monotonic() < deadline:
+            time.sleep(1)
+        offer = server.agents.get(agent, {}).get("direct")
+        pem = re.search(r"-----BEGIN CERTIFICATE-----\r?\n.*?-----END CERTIFICATE-----", vm.command("tls cert"), re.S)[0].replace("\r", "")
+        pin = hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
+        assert offer == {"address": "10.0.2.15", "port": 46171, "certificate_sha256": pin}, (offer, log()[-1500:])
+
+        def operation(op, payload):
+            key = os.urandom(32)
+            direct = {"peer": "10.0.2.2", "key_sha256": hashlib.sha256(key).hexdigest(), "certificate_sha256": pin}
+            command_id = server.queue_direct(agent, op, payload, direct)
+            wait(f"EFFECTOR: {command_id}: LISTENING ON 10.0.2.15:46171 FOR 10.0.2.2 ALONE")
+            return command_id, key
+        # exec of what the agent runs: health.
+        exec_id, key = operation("exec", {"command": "health", "run_as": "service", "session": "service", "timeout_seconds": 60})
+        status, _, body = direct_request(port, pin, exec_id, key)
+        result = json.loads(body)
+        assert status == 200 and result["status"] == "completed" and result["stdout"].startswith("healthy: up "), (status, body[:300])
+        assert answered(exec_id)["result"]["stdout"] == result["stdout"]
+        # The listener is gone after its one request: a replay finds no one.
+        try:
+            direct_request(port, pin, exec_id, key, timeout=5)
+            replayed = True
+        except (OSError, ssl.SSLError, AssertionError, IndexError, ValueError):
+            replayed = False
+        assert not replayed, "a second request was served"
+        # 100 MiB put, then got back: equal SHA-256, and none of it through the server.
+        big = bytes((i * 31 + 7) & 0xFF for i in range(1 << 16)) * (16 * int(os.environ.get("MIND_DIRECT_MIB", "100")))  # 100 MiB
+        digest = hashlib.sha256(big).hexdigest()
+        put_id, key = operation("deliver_file", {"path": "data/inbox/big.bin", "size": len(big), "sha256": digest, "max_bytes": len(big), "overwrite": True, "timeout_seconds": 900})
+        begun = time.monotonic()
+        status, _, body = direct_request(port, pin, put_id, key, big, timeout=900)
+        put_s = time.monotonic() - begun
+        receipt = json.loads(body)
+        assert status == 200 and receipt["sha256"] == digest and receipt["size"] == len(big) and receipt["direct"] is True, (status, body[:300])
+        assert answered(put_id)["status"] == "completed"
+        get_id, key = operation("collect_file", {"path": "data/inbox/big.bin", "max_bytes": len(big), "timeout_seconds": 900})
+        begun = time.monotonic()
+        status, headers, body = direct_request(port, pin, get_id, key, timeout=900)
+        get_s = time.monotonic() - begun
+        assert status == 200 and headers.get("x-content-sha256") == digest and hashlib.sha256(body).hexdigest() == digest, (status, headers, len(body), log()[-2000:])
+        assert answered(get_id)["status"] == "completed"
+        assert put_id not in server.uploads and get_id not in server.uploads and not any(k.endswith(put_id) for k in server.files), "file bytes on the server"
+        # A wrong key: 403, the listener stays for the right one, and with none within 20 s the operation is unreached.
+        wrong_id, _ = operation("exec", {"command": "health", "run_as": "service", "session": "service", "timeout_seconds": 60})
+        status, _, _ = direct_request(port, pin, wrong_id, os.urandom(32))
+        assert status == 403, status
+        assert answered(wrong_id, 60)["result"]["error"] == "direct_unreachable_or_firewall", server.operation(wrong_id)
+        # Revoked by the server before the request: the agent's check every 3 s ends it.
+        gone_id, _ = operation("exec", {"command": "health", "run_as": "service", "session": "service", "timeout_seconds": 60})
+        server.revoke_direct(gone_id)
+        assert answered(gone_id, 30)["result"]["error"] == "direct_cancelled_or_expired", server.operation(gone_id)
+    finally:
+        (Path(tempfile.gettempdir()) / f"mind-core-effector-direct-{args.arch}.log").write_text(vm.log)
+        vm.close()
+        server.close()
+    mib = len(big) / (1 << 20)
+    print(f"PASS: single-use LAN operations end to end (750-EFF-0046): offered on 10.0.2.15:46171 with the device certificate's "
+          f"pin {pin[:16]}…; exec health served once and not again; {mib:.0f} MiB put in {put_s:.0f} s and got back in {get_s:.0f} s "
+          "with equal SHA-256, none of it through the server; a wrong key refused 403 and the operation expired unreached; a "
+          "revoked one cancelled; every outcome in the usual ACK", flush=True)
+
+
+def effector_direct_check(vm, server, agent, until):
+    """750-EFF-0046: single-use LAN operations. With the owner's `direct 10.0.2.15:46171`, `direct on` and the listening
+    line for QEMU's host, every heartbeat offers them with the device certificate's SHA-256, the pin `tls cert` gives.
+    A direct_v1 naming another pin is refused `direct_not_authorized` before any listener; one naming the device's asks
+    the server's authority (`direct_check`), then listens through tls's server role with the agent's client badged
+    BADGE_TLS_LISTEN (750-NET-0124); with no request within 20 s it is answered `direct_unreachable_or_firewall`. The
+    whole operation is the `effector-direct` suite's."""
+    deadline = time.monotonic() + 60
+    while "direct" not in server.agents[agent] and time.monotonic() < deadline:
+        time.sleep(1)
+    offer = server.agents[agent].get("direct")
+    assert offer and offer["address"] == "10.0.2.15" and offer["port"] == 46171, (server.agents[agent], vm.command("dmesg -s effector", raw=True)[-1500:])
+    pem = re.search(r"-----BEGIN CERTIFICATE-----\r?\n.*?-----END CERTIFICATE-----", vm.command("tls cert"), re.S)[0].replace("\r", "")
+    device = hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
+    assert offer["certificate_sha256"] == device, (offer, device)
+    key_sha = hashlib.sha256(os.urandom(32)).hexdigest()
+    payload = {"command": "health", "run_as": "service", "session": "service", "timeout_seconds": 30}
+
+    def outcome(command_id):
+        until(f"EFFECTOR: {command_id}: direct_v1 ", 90)
+        limit = time.monotonic() + 30
+        while not server.operation(command_id) and time.monotonic() < limit:
+            time.sleep(1)
+        return server.operation(command_id)
+    wrong = server.queue_direct(agent, "exec", payload, {"peer": "10.0.2.2", "key_sha256": key_sha, "certificate_sha256": "00" * 32})
+    result = outcome(wrong)
+    assert result and result["status"] == "failed" and result["result"]["error"] == "direct_not_authorized", result
+    assert wrong not in server.direct_checks, "refused before asking the server"
+    right = server.queue_direct(agent, "exec", payload, {"peer": "10.0.2.2", "key_sha256": key_sha, "certificate_sha256": device})
+    result = outcome(right)
+    assert right in server.direct_checks, server.direct_checks
+    out = vm.command("dmesg -s effector", raw=True)
+    assert result and result["status"] == "failed" and result["result"]["error"] == "direct_unreachable_or_firewall", (result, out[-1500:])
+    require(out, f"EFFECTOR: {right}: LISTENING ON 10.0.2.15:46171 FOR 10.0.2.2 ALONE, 20 S AT MOST")
+    print(f"PASS: single-use LAN operations offered (750-EFF-0046): 10.0.2.15:46171 with the device certificate's SHA-256 "
+          f"{device[:16]}…; another pin refused direct_not_authorized before any listener; the device's pin asked the "
+          "server's authority and listened for 10.0.2.2 alone, unreached after 20 s", flush=True)
+
+
 def effector_actions_check(vm, server, agent, until, beats):
     """750-EFF-0007, 0014: the gateway's other actions as the suite's policy allows them, and the agent's telemetry."""
     # The screen as a PNG, inline in the ACK as the server's other agents send it; the gateway audits the capture.
@@ -20591,6 +21209,26 @@ def effector_actions_check(vm, server, agent, until, beats):
     # The answer names the file as the gateway read it back under its name (750-EFF-0021).
     receipt = server.operation("deliver-1")["result"]["stdout"]
     assert receipt == f"delivered data/inbox/d.txt {len(delivery)} {hashlib.sha256(delivery).hexdigest()}", receipt
+    # 801-EFF-0039: a slow delivery (eight 64 KiB pieces, 1.5 s apart) holds the session about 10 s; the heartbeat worker
+    # sends meanwhile, every heartbeat period, naming the command busy, and stops once the session is free.
+    slow = bytes((i * 13 + 7) % 256 for i in range(512 * 1024))
+    published = server.publish(slow, command_id="deliver-slow")
+    server.inject("/api/commands/file", "slow_download", 1.5)
+    first = len(beats)
+    server.queue(agent, "deliver_file", {"path": "data/inbox/slow.bin", "max_bytes": 1048576, "timeout_seconds": 120, **published}, command_id="deliver-slow")
+    out = until("EFFECTOR: ACK deliver-slow completed WITH ITS RESULT ACCEPTED", 120)
+    sent = re.search(r"EFFECTOR: deliver-slow: (\d+) HEARTBEATS SENT BY THE WORKER MEANWHILE", out)
+    assert sent and int(sent[1]) >= 4, out[-2500:]
+    window = beats[first:]
+    gaps = [b - a for a, b in zip(window, window[1:])]
+    assert len(window) >= 6 and max(gaps) < 4.0, (len(window), max(gaps, default=None))
+    held = [b for b in list(server.beats) if b.get("busy") and b.get("executing_commands", [{}])[0].get("command_id") == "deliver-slow"]
+    # The worker's carry no agent_time (it would be stale); the session's own, once the answer waits, do.
+    assert any("agent_time" not in b for b in held), held[-2:]
+    assert server.operation("deliver-slow")["result"]["stdout"] == f"delivered data/inbox/slow.bin {len(slow)} {hashlib.sha256(slow).hexdigest()}", server.operation("deliver-slow")
+    print(f"PASS: heartbeats during a long action (801-EFF-0039): a {len(slow) // 1024} KiB delivery held the session ~10 s, "
+          f"the heartbeat worker sent {sent[1]} meanwhile naming the command busy, heartbeats at most {max(gaps):.1f} s apart; "
+          "the file whole by its SHA-256", flush=True)
     server.publish(b"x", command_id="deliver-2")
     server.queue(agent, "deliver_file", {"path": "data/elsewhere.txt", "max_bytes": 10, "size": 1, "sha256": hashlib.sha256(b"x").hexdigest()}, command_id="deliver-2")
     until("EFFECTOR: ACK deliver-2 failed ACCEPTED")
@@ -20601,6 +21239,12 @@ def effector_actions_check(vm, server, agent, until, beats):
     until(f"EFFECTOR: ACK {reboot_id} failed ACCEPTED")
     assert server.operation(reboot_id)["result"]["error"] == "denied", server.operation(reboot_id)
     require(vm.command("dmesg -s effector_gw", raw=True), f"{reboot_id} reboot?in?10000?ms denied refused")
+    # 100005-EFF-0049: panelgrid's controls ride `exec` as `panelgrid <line>`; without the owner's `bench on` the gateway
+    # refuses the line, audited, and no program is asked.
+    bench_id = server.queue(agent, "exec_v1", {"command": "panelgrid status --session 1 --seq 1", "run_as": "service", "session": "service", "timeout_seconds": 60})
+    until(f"EFFECTOR: ACK {bench_id} failed ACCEPTED")
+    assert server.operation(bench_id)["result"]["error"] == "denied", server.operation(bench_id)
+    require(vm.command("dmesg -s effector_gw", raw=True), f"{bench_id} bench?status?--session?1?--seq?1 denied refused")
     # The server's health check runs `exec` of the program's health command, `health` (750-EFF-0022).
     health_id = server.queue(agent, "exec_v1", {"command": "health", "run_as": "service", "session": "service", "timeout_seconds": 60})
     until(f"EFFECTOR: ACK {health_id} completed WITH ITS RESULT ACCEPTED")
@@ -25677,6 +26321,165 @@ def read_only_word_nvme_check(args):
           f"{len(io)} reads, Set Features {sorted(set(features))}, no write or flush; the image file's SHA-256 unchanged", flush=True)
 
 
+def archive_stream(at, size):
+    # `blocks archive record`'s stream from byte `at` of a run: byte i is (i * 31 + 7) mod 251, as `blocks pattern` writes.
+    return bytes((i * 31 + 7) % 251 for i in range(at, at + size))
+
+
+def archive_disk_check(args, disk):
+    """307-STO-0062: a recorder's archive (mind::archive) on a blank VirtIO disk the store owns, written by `blocks archive`
+    started by `run -d` in a memory domain with a limit, as a recorder is granted. Three writers record three cameras at
+    once at a stated rate, in segments of 2 s kept in generations, while a reader checks them; each segment a writer says
+    it committed is, after a reboot, listed with the SHA-256 of the bytes the test computes for it and read back whole. A
+    fourth writer cut by the reboot in its first segment leaves it reported begun and not committed, and a writer opened
+    again goes on after it. The rates are QEMU's under TCG on the machine that ran it, not a board's (MC-12.1)."""
+    arch = getattr(args, "arch", None) or "x86_64"
+    with tempfile.TemporaryDirectory(prefix="mind-archive-") as temp:
+        blank = Path(temp) / "store.img"
+        with blank.open("wb") as f:
+            f.truncate(64 << 20)
+        # RDRAND for the memory domain's key on x86 (308-STO-0023).
+        cpu = () if arch == "aarch64" else ("-cpu", "qemu64,+rdrand")
+        extra = ("-drive", f"format=raw,file={blank},if=none,id=store", "-device", "virtio-blk-pci,drive=store", *cpu)
+        vm = VM(args, disk.relative_to(ROOT).as_posix(), reboot=True, extra=extra)
+
+        def archive(command, timeout=240):
+            return vm.command(f"blocks -d {domain} archive {command}", raw=True, timeout=timeout)
+
+        def follow(writers, meanwhile=lambda logs: None):
+            # Each writer's log, read until it says RECORDED: drained as it comes, as a log holds 4 KiB.
+            logs, deadline = {name: "" for name in writers}, time.time() + 300
+            while any("RECORDED" not in log for log in logs.values()):
+                for name, pid in writers.items():
+                    if "RECORDED" in logs[name]:
+                        continue
+                    out = vm.command(f"logs {pid}").replace("\r", "")
+                    body = re.search(r"LOGS PID=\d+ \([^)]*\):\n(.*)\nEND LOGS", out, re.S)
+                    logs[name] += body[1] if body else ""
+                    assert "blocks: archive" not in logs[name] and "DROPPED" not in logs[name], logs[name]
+                meanwhile(logs)
+                assert time.time() < deadline, logs
+                time.sleep(.5)
+            return logs
+
+        def recorded(text):
+            # A writer's commits, by segment: bytes and the first 16 hex digits of the SHA-256; and its summary.
+            commits = {int(m[1]): (int(m[3]), m[4]) for m in re.finditer(r"^COMMITTED \S+ SEGMENT (\d+) GENERATION (\d+) BYTES (\d+) SHA256 ([0-9a-f]{16})\.\.\. COMMIT \d+ MS \(FLUSHED\)", text, re.M)}
+            summary = re.search(r"RECORDED \S+: (\d+) SEGMENTS, (\d+) BYTES IN (\d+) MS: (\d+) KBIT/S SUSTAINED, (\d+) TICKS BEHIND, SLOWEST BEGIN (\d+) MS, SLOWEST COMMIT (\d+) MS, (\d+) GENERATIONS REMOVED", text)
+            assert summary and sorted(commits) == list(range(1, int(summary[1]) + 1)) and sum(b for b, _ in commits.values()) == int(summary[2]), text
+            return commits, summary
+
+        def expected(commits):
+            # The full SHA-256 of each committed segment's bytes, from the stream: a run's segments follow one another.
+            at, digests = 0, {}
+            for n in sorted(commits):
+                size = commits[n][0]
+                digests[n] = hashlib.sha256(archive_stream(at, size)).hexdigest()
+                assert digests[n][:16] == commits[n][1], (n, digests[n], commits[n])
+                at += size
+            return digests
+        try:
+            require(vm.command("dmesg -s init", raw=True), "[INIT] THE BLOCK STORE'S DISK: virtio_blk (BLANK)")
+            domain = int(re.search(r"DOMAIN (\d+) MADE, RETAINING AT MOST 16384 KIB", vm.command("blocks domain new 16384", raw=True))[1])
+            # Three writers at once: 512 kbit/s each, segments of 2 s, 4 a generation, 3 generations kept. They end 4 s
+            # apart: of programs that ended, only the last keeps its unread log.
+            rate, length, per, kept = 512, 2, 4, 3
+            writers = {}
+            for k, cam in enumerate(("cam1", "cam2", "cam3")):
+                out = vm.command(f"run -d {domain} blocks archive record rec {cam} {rate} {length} {20 + 4 * k} {per} {kept} &")
+                writers[cam] = int(re.search(r"PID=(\d+) NAME=blocks BACKGROUND", out)[1])
+            reads = []
+
+            def read_while_written(logs):
+                # A reader while they write: each camera checked whole, its generations followed as their writer moves them.
+                if len(reads) < 3 and all("COMMITTED" in log for log in logs.values()):
+                    reads.append(archive(f"check rec cam{len(reads) + 1}"))
+                    assert re.search(r"CHECKED cam\d: [1-9]\d* GENERATIONS, [1-9]\d* SEGMENTS COMMITTED, [01] BEGUN AND NOT COMMITTED, \d+ BYTES: WHOLE", reads[-1]), reads[-1]
+            logs = follow(writers, read_while_written)
+            assert len(reads) == 3, reads
+            done = {cam: recorded(log) for cam, log in logs.items()}
+            digests = {cam: expected(commits) for cam, (commits, _) in done.items()}
+            # A fourth, cut by the reboot in its first segment (60 s long).
+            out = vm.command(f"run -d {domain} blocks archive record rec cut {rate} 60 600 {per} {kept} &")
+            cut = int(re.search(r"PID=(\d+) NAME=blocks BACKGROUND", out)[1])
+            require(vm.program_logs(cut, "OPENED cut"), "OPENED cut AT SEGMENT 1: 0 GENERATIONS")
+            time.sleep(3)
+            require(archive("list rec cut"), "  SEGMENT 1 BEGUN AND NOT COMMITTED")
+            vm.send("reboot\n")
+            vm.expect("MIND CORE KERNEL: INIT STARTED", timeout=90)
+            vm.expect("MIND>", timeout=60)
+            time.sleep(1); vm.collect(); vm.output = ""
+            require(vm.command("dmesg -s init", raw=True), "[INIT] THE BLOCK STORE'S DISK: virtio_blk (THE STORE'S)")
+            for cam, (commits, summary) in done.items():
+                listed = archive(f"list rec {cam}")
+                found = {int(m[1]): (int(m[2]), m[3]) for m in re.finditer(r"^  SEGMENT (\d+) BYTES (\d+) MS \d+ CALENDAR \d+ \w+ SHA256 ([0-9a-f]{64}) DATA ", listed, re.M)}
+                generations = len(re.findall(r"^GENERATION \d+ SLOT \d+ ", listed, re.M))
+                # The newest generations, whole: rotation removes the oldest generation, never part of one.
+                last = max(commits)
+                assert found and max(found) == last and sorted(found) == list(range(min(found), last + 1)), listed
+                assert (min(found) - 1) % per == 0 and generations <= kept and len(found) >= min(last, (kept - 1) * per), listed
+                require(listed, f"{generations} GENERATIONS OF {cam}: {len(found)} SEGMENTS COMMITTED, 0 BEGUN AND NOT COMMITTED")
+                for n, (size, sha) in found.items():
+                    assert size == commits[n][0] and sha == digests[cam][n], (cam, n, size, sha, commits[n], digests[cam][n])
+                bytes_kept = sum(size for size, _ in found.values())
+                require(archive(f"check rec {cam}"), f"CHECKED {cam}: {generations} GENERATIONS, {len(found)} SEGMENTS COMMITTED, 0 BEGUN AND NOT COMMITTED, {bytes_kept} BYTES: WHOLE; 0 REMOVED BY ITS WRITER WHILE READ")
+            # The cut segment: begun and not committed, and a writer opened again goes on after it.
+            require(archive("find rec cut 1"), "SEGMENT 1 OF cut WAS BEGUN AND NOT COMMITTED")
+            vm.send(f"run -d {domain} blocks archive record rec cut {rate} {length} 4 {per} {kept}\n")
+            again = vm.expect("MIND> ", timeout=120, after=f"run -d {domain} blocks archive record rec cut {rate} {length} 4 {per} {kept}\n")
+            require(again, "OPENED cut AT SEGMENT 2: 1 GENERATIONS; SEGMENT 1 WAS BEGUN AND NOT COMMITTED")
+            more = int(re.search(r"RECORDED cut: (\d+) SEGMENTS", again)[1])
+            require(archive("check rec cut"), f"CHECKED cut: 1 GENERATIONS, {more} SEGMENTS COMMITTED, 1 BEGUN AND NOT COMMITTED")
+            # One writer unpaced, as store_archive_ram_check writes on the RAM disk: 16 segments of 128 KiB as fast as the
+            # store takes them, 4 a generation, 2 kept.
+            bench = re.search(r"RECORDED bench: 16 SEGMENTS, 2097152 BYTES IN (\d+) MS: (\d+) KBIT/S SUSTAINED, \d+ TICKS BEHIND, SLOWEST BEGIN (\d+) MS, SLOWEST COMMIT (\d+) MS, 2 GENERATIONS REMOVED", archive("bench rec bench 128 16 4 2", timeout=600))
+            assert bench, vm.output
+            require(archive("check rec bench"), "CHECKED bench: 2 GENERATIONS, 8 SEGMENTS COMMITTED, 0 BEGUN AND NOT COMMITTED, 1048576 BYTES: WHOLE")
+            # Three unpaced at once, segments of 128 KiB: 16, 20 and 24 of them, 4 a generation, 2 kept. Each is checked
+            # from the store once all have ended, as a log may end with its task (r243d: race1's never came back on a
+            # loaded machine); their figures are those their logs gave.
+            racers, counts = {}, {"race1": 16, "race2": 20, "race3": 24}
+            for cam, count in counts.items():
+                out = vm.command(f"run -d {domain} blocks archive bench rec {cam} 128 {count} 4 2 &")
+                racers[cam] = int(re.search(r"PID=(\d+) NAME=blocks BACKGROUND", out)[1])
+            logs, deadline = {cam: "" for cam in racers}, time.time() + 600
+            while True:
+                for cam, pid in racers.items():
+                    out = vm.command(f"logs {pid}").replace("\r", "")
+                    body = re.search(r"LOGS PID=\d+ \([^)]*\):\n(.*)\nEND LOGS", out, re.S)
+                    logs[cam] += body[1] if body else ""
+                    assert "blocks: archive" not in logs[cam] and "DROPPED" not in logs[cam], logs[cam]
+                # ps's rows are real PIDs: ended when its row says EXITED or is gone.
+                states = {int(p): state for p, _, state in re.findall(r"^(\d+) ([\w#-]+) (\S+)", vm.command("ps", raw=True), re.M)}
+                if all(states.get(pid + BASE, "EXITED") == "EXITED" for pid in racers.values()):
+                    break
+                assert time.time() < deadline, ({cam: states.get(pid + BASE) for cam, pid in racers.items()}, logs)
+                time.sleep(1)
+            raced = {}
+            for cam, count in counts.items():
+                listed = archive(f"list rec {cam}")
+                found = {int(m[1]): (int(m[2]), m[3]) for m in re.finditer(r"^  SEGMENT (\d+) BYTES (\d+) MS \d+ CALENDAR \d+ \w+ SHA256 ([0-9a-f]{64}) DATA ", listed, re.M)}
+                # Its two newest generations: segments count - 7 to count, each 128 KiB of the stream at its place.
+                assert sorted(found) == list(range(count - 7, count + 1)), listed
+                for n, (size, sha) in found.items():
+                    assert size == 131072 and sha == hashlib.sha256(archive_stream((n - 1) * 131072, 131072)).hexdigest(), (cam, n, size, sha)
+                require(archive(f"check rec {cam}"), f"CHECKED {cam}: 2 GENERATIONS, 8 SEGMENTS COMMITTED, 0 BEGUN AND NOT COMMITTED, 1048576 BYTES: WHOLE")
+                if "RECORDED" in logs[cam]:
+                    raced[cam] = recorded(logs[cam])[1]
+                    assert int(raced[cam][1]) == count and int(raced[cam][2]) == count * 131072, raced[cam][0]
+        finally:
+            vm.close()
+    paced = "; ".join(f"{cam} {s[4]} kbit/s, {s[5]} ticks behind, slowest begin {s[6]} ms, slowest commit {s[7]} ms, {s[8]} generations removed" for cam, (_, s) in done.items())
+    unpaced = "; ".join(f"{cam} {raced[cam][4]} kbit/s, slowest begin {raced[cam][6]} ms, slowest commit {raced[cam][7]} ms" if cam in raced else f"{cam}: its log was not read" for cam in counts)
+    print(f"PASS: a recorder's archive on a disk the store owns, written from a memory domain with a limit of 16 MiB (307-STO-0062): "
+          f"three writers at {rate} kbit/s each at once ({paced}) and a reader checking each while they wrote; after a reboot "
+          f"every segment kept reads back whole, listed with the SHA-256 the test computed for its bytes; a segment cut by the "
+          f"reboot is reported begun and not committed, and a writer opened again goes on after it; one writer unpaced, "
+          f"16 segments of 128 KiB: {bench[2]} kbit/s, slowest begin {bench[3]} ms, slowest commit {bench[4]} ms; three unpaced at "
+          f"once, segments of 128 KiB, 2 generations kept, each read back whole from the store ({unpaced}). "
+          f"QEMU {arch} under TCG, not a board's", flush=True)
+
+
 def store_disk_check(args, disk):
     """300-KRN-0025: a blank VirtIO disk is the block store's own: the store formats it, vfs_server never gets it,
     and an object put there is found after a reboot (the snapshot overlay outlives the guest's reboot)."""
@@ -26880,6 +27683,9 @@ def main():
             if suite == "proxy":  # the net suite's forward proxy check alone (104000-PRX-0001)
                 proxy_check(args, disk)
                 continue
+            if suite == "proxyservice":  # the modes suite's check of unred as a boot service alone (104000-KRN-0359)
+                proxy_service_check(args)
+                continue
             if suite == "telnet":  # the tools suite's telnet check alone (265-APP-0168)
                 telnet_check(args, disk)
                 continue
@@ -26929,6 +27735,9 @@ def main():
             if suite == "effector":
                 effector_suite(args, disk)
                 continue
+            if suite == "effector-direct":
+                effector_direct_suite(args, disk)
+                continue
             if suite == "effector-live":
                 effector_live_suite(args, disk)
                 continue
@@ -26962,7 +27771,9 @@ def main():
                 store_partition_disk_check(args, disk)  # two more, the store on an NVMe and an AHCI partition (307-STO-0044)
                 tally_two_machines_check(args)  # two machines at once, a component moved from one to the other (313)
                 agent_two_machines_check(args)  # the same with the agent's session, through the stand-in provider (313-STO-0060)
+                peer_two_machines_check(args)  # a peer's names pulled from a copy, both ways, each store on its disk (315-STO-0061)
                 store_refused_flush_check(args, disk)  # a drive that refuses every flush (307-STO-0055)
+                archive_disk_check(args, disk)  # a recorder's archive: three writers, a reboot, digests (307-STO-0062)
                 sha_instructions_check(args)  # x86's SHA extensions hashing the store's blocks (310-STO-0058)
             wav = Path(tempfile.gettempdir()) / f"mind-core-{suite}.wav" if suite in ("audio", "tts", "tablet") else "none" if suite == "listen" else None
             # The tts suite's model disk (252-KRN-0230): its manifest alone, read-only, as models: holds it.

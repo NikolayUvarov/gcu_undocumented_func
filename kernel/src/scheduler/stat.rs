@@ -226,8 +226,9 @@ impl Scheduler {
                     });
                 }
             }
-            // PIC lines 1..15, then the MSI-X vectors handed out (lines 16..31).
-            STAT_IRQS => for line in (1..16u8).filter(|&l| l != 2).chain((0..MSI_VECTORS).filter(|&i| self.msi[i].is_some()).map(|i| (MSI_FIRST + i) as u8)) {
+            // PIC lines 1..15, then the MSI-X vectors handed out (lines 16..31), then the node lines lent past them (205-KRN-0398).
+            STAT_IRQS => for line in (1..16u8).filter(|&l| l != 2).chain((0..MSI_VECTORS).filter(|&i| self.msi[i].is_some()).map(|i| (MSI_FIRST + i) as u8))
+                .chain((MSI_FIRST + MSI_VECTORS..LINES).filter(|&l| self.tasks.iter().flatten().any(|t| t.cspace.contains(&Some(Capability::Interrupt(l as u8))))).map(|l| l as u8)) {
                 let (holder, holders) = holder(&|c| *c == Capability::Interrupt(line));
                 let mut endpoints = [0u32; IRQ_SHARERS];
                 for (out, b) in endpoints.iter_mut().zip(self.irq_bind[line as usize].iter().flatten()) { *out = b.ep as u32; }

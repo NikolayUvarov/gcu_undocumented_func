@@ -175,12 +175,24 @@ fn the_phones_pmic_service_and_keys_start_last_before_the_shell_and_can_be_turne
 
 #[test]
 fn the_phones_touch_panel_starts_last_before_the_shell_and_can_be_turned_off() {
-    // 100005-KRN-0361: nvt_ts after pmic_keys, long after vfs_server (its firmware) and the compositor; then the shell.
+    // 100005-KRN-0361: nvt_ts after pmic_keys, long after vfs_server (its firmware) and the compositor; then unred and the shell.
     let units = units();
     assert_eq!(at(&units, "nvt_ts"), at(&units, "pmic_keys") + 1);
-    assert_eq!(at(&units, "shell"), at(&units, "nvt_ts") + 1);
+    assert!(at(&units, "shell") > at(&units, "nvt_ts"));
     assert!(at(&units, "nvt_ts") > at(&units, "vfs_server") && at(&units, "nvt_ts") > at(&units, "compositor"));
     assert!(configurable("nvt_ts"));
+}
+
+#[test]
+fn the_proxy_starts_last_before_the_shell_after_its_broker_and_can_be_turned_off() {
+    // 104000-KRN-0359: unred after nvt_ts, the shell right after it; after netpolicy, whose flow it needs, and tls,
+    // whose client it holds when tls runs. Turning the broker off turns the proxy off.
+    let units = units();
+    assert_eq!(at(&units, "unred"), at(&units, "nvt_ts") + 1);
+    assert_eq!(at(&units, "shell"), at(&units, "unred") + 1);
+    assert!(at(&units, "unred") > at(&units, "netpolicy") && at(&units, "unred") > at(&units, "tls"));
+    assert!(configurable("unred"));
+    assert!(NEEDS.contains(&("unred", "netpolicy")));
 }
 
 #[test]

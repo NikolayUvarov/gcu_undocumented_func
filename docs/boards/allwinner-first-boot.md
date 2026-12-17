@@ -1,8 +1,8 @@
 # The first boot on an Allwinner board: the Orange Pi Zero Plus 2 H5 and the Orange Pi Zero 3
 
-**Version:** 0.6 (2026-12-02): a card written again keeps the board's agent, device key and settings, and takes the owner's Effector policy rules (100004-LNK-0057, section 2); 0.5 (2026-11-30): the H5's expansion board's codec and IR receiver in its tree (100004-MOB-0020, section 4); 0.4 (2026-11-30): the H5's USB host ports on its expansion board (100004-MOB-0019, sections 1 and 4); 0.3 (2026-11-30): section 10, the clock and the time servers (100004-MOB-0016); 0.2 (2026-11-30): the card that joins Effector (100004-LNK-0055, section 2); 0.1 (2026-11-26) · **Issue:** [100004-MOB-0012](../../issues/100004-MOB-0012-the-boards-first-boot-step-by-step-and-its-run-script.md) · **Main task:** [100004](../../issues/100004-two-allwinner-boards-before-the-phone.md) (stage 1: [100004-MOB-0002](../../issues-done/100004-MOB-0002-the-first-boot-on-the-h5.done), [100004-MOB-0003](../../issues/100004-MOB-0003-the-first-boot-on-the-h618.md)) · **Constitution:** MC-7.1, MC-12.1, MC-12.2, MC-12.3 · **Russian version:** [allwinner-first-boot_RU.md](allwinner-first-boot_RU.md) (shorter; this one is the reference)
+**Version:** 0.7 (2026-12-17): what later runs disproved is corrected: the banner, the Zero 3's screen, the H5's preboot and USB lines, sections 6, 9 and 10 (100004-MOB-0082); 0.6 (2026-12-02): a card written again keeps the board's agent, device key and settings, and takes the owner's Effector policy rules (100004-LNK-0057, section 2); 0.5 (2026-11-30): the H5's expansion board's codec and IR receiver in its tree (100004-MOB-0020, section 4); 0.4 (2026-11-30): the H5's USB host ports on its expansion board (100004-MOB-0019, sections 1 and 4); 0.3 (2026-11-30): section 10, the clock and the time servers (100004-MOB-0016); 0.2 (2026-11-30): the card that joins Effector (100004-LNK-0055, section 2); 0.1 (2026-11-26) · **Issue:** [100004-MOB-0012](../../issues/100004-MOB-0012-the-boards-first-boot-step-by-step-and-its-run-script.md) · **Main task:** [100004](../../issues/100004-two-allwinner-boards-before-the-phone.md) (stage 1: [100004-MOB-0002](../../issues-done/100004-MOB-0002-the-first-boot-on-the-h5.done), [100004-MOB-0003](../../issues/100004-MOB-0003-the-first-boot-on-the-h618.md)) · **Constitution:** MC-7.1, MC-12.1, MC-12.2, MC-12.3 · **Russian version:** [allwinner-first-boot_RU.md](allwinner-first-boot_RU.md) (shorter; this one is the reference)
 
-> **No board has booted MIND Core yet.** These are the steps for the first time, written before the boards are wired. What each step expects comes from the scripts, the code and the firmware's documentation, and from QEMU `virt` under U-Boot's UEFI ([section 8](#8-the-rehearsal-in-qemu)), which is evidence for QEMU only (MC-12.1). Where a step does not hold on the board, the board's issue records what was seen instead.
+> **Both boards have run MIND Core since 2026-11-29.** What each runs, with its evidence, is on its page: [the H5](orangepi-zero-plus2-h5.md), [the Zero 3](orangepi-zero3-h618.md). These are the steps for a first boot on a new card, written on 2026-11-26 before the boards were wired, from the scripts, the code, the firmware's documentation and QEMU `virt` under U-Boot's UEFI ([section 8](#8-the-rehearsal-in-qemu)). Where the boards showed something else, the step says so, or the board's page and issue record it (MC-12.1).
 
 The bench's own board (the maintainer, 2026-11-26: a development board with components added) is not named yet ([issues-human, section 14](../../issues-human/README.md#14-the-two-allwinner-boards-on-the-bench)). Until it is, this page covers the two boards this track has. A third board gets a section here once it has an entry in the catalog of devices, `scripts/boards.toml`.
 
@@ -58,16 +58,16 @@ From WSL on the maintainer's machine, as for a USB stick ([docs/write-disk.md](.
    - Linux: `picocom -b 115200 --logfile console.txt /dev/serial/by-id/usb-…`.
 2. **Insert the card, then power the board on.** On the Orange Pi Zero 3, the red power LED and the green status LED light
    as soon as the card's U-Boot runs (its preboot `gpio set PC12; gpio set PC13`, before its own `usb start`, 100004-MOB-0014): the sign, with no
-   console at hand, that the board took the card's firmware. Once MIND Core's kernel runs, the status LED blinks once a second with its tick (100004-PRT-0019): an LED that stays lit or dark means the tick stopped. Neither U-Boot nor MIND Core
-   drives the H618's HDMI, so the screen stays dark.
+   console at hand, that the board took the card's firmware. Once MIND Core's kernel runs, the status LED blinks once a second with its tick (100004-PRT-0019): an LED that stays lit or dark means the tick stopped. U-Boot has no video on the H618, so the
+   screen stays dark until MIND Core's `sunxi_display` lights it at 1920x1080 (100004-DRV-0122, 100004-KRN-0321; seen on `main` since 2026-12-07).
    On the Orange Pi Zero Plus 2 (H5) the colours are the other way round: the green LED is the power's (`PL10`) and the
    red one the status (`PA17`), and U-Boot lights both the same way. Its preboot then sets `PA9` high, the Wi-Fi
    module's WL_REG_ON (the tree's `wifi_pwrseq`, 100004-MOB-0017), so the AP6212 is powered before MIND Core starts its
    driver: `gpio set PL10; gpio set PA17; gpio set PA9; usb start`. Its console line should be
-   `gpio: pin PA9 (gpio 9) value is 1`, as the LEDs' are (not seen on the board yet); no LED shows the module powered.
+   `gpio: pin PA9 (gpio 9) value is 1`, as the LEDs' are (seen on 2026-12-13); no LED shows the module powered.
    With the expansion board on the 13-pin header, the card's tree has its two USB ports' controllers, HCI2 and HCI3, enabled
    (100004-MOB-0019), so the same `usb start` should name `Bus usb@1c1c000` and `Bus usb@1c1d000`, and their OHCIs
-   `usb@1c1c400` and `usb@1c1d400`, besides HCI0's `usb@1c1a000` (not seen on the board yet). A USB keyboard there should
+   `usb@1c1c400` and `usb@1c1d400`, besides HCI0's `usb@1c1a000` (seen on 2026-12-13, each with `1 USB Device(s) found`). A USB keyboard there should
    also be U-Boot's input (`In: serial,usbkbd`), so that `stop` typed on it stops the countdown, as on the console.
    The same tree has the expansion board's audio codec (`codec`) and IR receiver (`ir`, its pin PL11's group as its
    default pins) enabled for MIND Core's drivers (100004-MOB-0020). U-Boot has no driver for either, so its console
@@ -112,12 +112,12 @@ python3 scripts/board_stage1.py --tcp 127.0.0.1:4555 --type --save console.txt
 
 ## 6. As an agent does it
 
-Two ways reach the console from another machine. **Neither has been tried on a board or on a real cable with MIND Core:**
+Two ways reach the console from another machine. **The Effector server's serial ports have not been tried on a board; effector485's raw console was used on both boards on 2026-11-29** (100004-MOB-0004, 100004-LNK-0052):
 
 | Way | What exists today | What does not |
 |---|---|---|
 | **The Effector server's serial ports** (the Effector project's task 108; [docs/remote-serial.md](../remote-serial.md), section 4) | The server's `/api/v1/serial/*` (server 1.2.0.260 or later), the Linux agent 1.2.0.105 or later and the Windows agent 1.2.0.163 or later, `console` and `link` modes, tested by the Effector project on pseudo-terminals (its `docs/serial-ports.md`, read on 2026-11-26, sst-test-deploy 127cc30) | Its cable acceptance (its task 108-04); a host whose owner's `serial-policy.json` offers a board's port; `docs/effector.md`'s serial section (100000-EFF-0026) |
-| **effector485's raw console** (800-LNK-0043, API 1.2) | In `main`: a line that no `link` answers is a console that takes input, paced, with a break; tested on a pseudo-terminal with a fake U-Boot (`tools/mindlink/tests`) | A run on a board; it is local by design: another machine reaches it only through the Effector agent's link mode |
+| **effector485's raw console** (800-LNK-0043, API 1.2) | In `main`: a line that no `link` answers is a console that takes input, paced, with a break; tested on a pseudo-terminal with a fake U-Boot (`tools/mindlink/tests`); on both boards (2026-11-29, API 1.2 with 100004-LNK-0052's change), `stop` typed through it during the countdown gave U-Boot's prompt, and a reboot was noticed with nothing sent into the countdown | It is local by design: another machine reaches it only through the Effector agent's link mode |
 
 **Through the Effector server** (the host's owner first adds the port to `serial-policy.json` beside the agent, with `console_write: true` for typing; the server cannot change that file):
 
@@ -194,15 +194,15 @@ python3 scripts/board_stage1.py --tcp 127.0.0.1:4555 --type --save console.txt
 - **What this shows:** that the script reads such a console and decides each criterion, and that MIND Core's aarch64 image on this card's layout boots under U-Boot's UEFI at EL2 on four Cortex-A53 in QEMU `virt`. **It shows nothing of either board** (MC-12.1): `virt`'s PL011, GIC addresses, PSCI and memory are not a 16550's, the H5's or the H618's, and QEMU's U-Boot never runs the board's firmware at 8 KiB.
 - The recorded console is `tests/data/stage1/qemu-virt-uboot-a53-512m.txt`, the host tests' good one.
 
-## 9. What is known to be at risk on the boards
+## 9. What was at risk on the boards, and what they showed
 
-Each is read in the code or in a source, none seen on a board (MC-12.3):
-- **The shell's console on a 16550:** both boards' console is a DesignWare 16550, and the shell's line is the kernel's byte channel there (100000-KRN-0222). That channel ran in QEMU on a PL011 only; the 16550's code has host tests only (100000-PRT-0010).
-- **Entry at EL2:** U-Boot starts EFI applications at EL2 on these boards; the kernel goes on at EL1 (100004-PRT-0014, in QEMU with `virtualization=on`).
-- **No disk after the loader:** the Allwinner MMC controller's driver, `sunxi_mmc` (100004-MOB-0005), has run only in host tests. `init` starts it before `vfs_server` (100004-KRN-0299), read-only unless `link.conf` holds the word `mmc-write`, so on a first boot the card's volumes are mounted for reading and its log does not reach the card's `MIND LOG`.
-- **No device key:** a Cortex-A53 has no RNDR (100000-KRN-0279).
-- **The watchdog:** the A31's, armed by the kernel (100004-PRT-0015); a board that stops resets after 16 s.
-- **512 MiB on the H5:** in QEMU the system boots to the shell in 512 MiB (the CI group's memory); the board's map is smaller by what U-Boot and TF-A keep.
+Written on 2026-11-26 from the code and the sources; each item now says what the boards showed (the board pages have the runs):
+- **The shell's console on a 16550:** both boards' console is a DesignWare 16550, and the shell's line is the kernel's byte channel there (100000-KRN-0222), until then run in QEMU on a PL011 only. **Seen working on both boards** since 2026-11-29.
+- **Entry at EL2:** U-Boot starts EFI applications at EL2 on these boards; the kernel goes on at EL1 (100004-PRT-0014). **Seen on the H5** (`ENTERED AT EL2`, then `INIT STARTED`, 2026-12-13).
+- **No disk after the loader:** `sunxi_mmc` (100004-MOB-0005), started by `init` before `vfs_server` (100004-KRN-0299), read-only unless `link.conf` holds the word `mmc-write`, so on a first boot the card's volumes are mounted for reading and its log does not reach the card's `MIND LOG`. **Seen reading and, with `mmc-write`, writing** both boards' cards since 2026-11-29.
+- **No device key:** a Cortex-A53 has no RNDR (100000-KRN-0279). The loader's seed file gives the kernel's generator its seed; **seen on both boards**. The device key is kept on the card, not sealed, as neither board has a TPM.
+- **The watchdog:** the A31's, armed by the kernel (100004-PRT-0015). **Seen resetting both boards** 16.0 s after their CPUs stopped (2026-12-13, `main` 7ffb81e37 built with `watchdog-test`; the Zero 3's run is recorded on the unlanded branch `claude/100004-MOB-zero3-devices`).
+- **512 MiB on the H5:** **seen:** a 406 MiB frame pool, 295 MiB free with 41 tasks (2026-12-13).
 
 ## 10. The clock and the time servers
 
@@ -217,4 +217,4 @@ timed ptbtime2.ptb.de udp 123 4294967295
 timed time.cloudflare.com udp 123 4294967295
 ```
 
-What is made: `rtc` drives the H5's and the H616's RTC, and keeps a clock in memory with no device (host tests only). What is not: `init` starts no `rtc` on these boards yet, for the RTC's node or with no device (asked of `KRN`), and `timed` does not set a clock that reads none (asked of `NET`). Nothing of this has run on a board (MC-12.3).
+What is made: `rtc` drives the H5's and the H616's RTC, and keeps a clock in memory with no device; `init` starts it on the RTC's node (100004-KRN-0312), and `timed` sets a clock that reads none (100004-NET-0104), both in `main` since 2026-11-30. **Seen:** the first set after a power-on by two plain servers, then TLS, on the Zero 3 (2026-11-30); the time kept across a restart and set again by four servers on the H5 (2026-12-13, `main` 7ffb81e37); the H5's RTC runs on its 32768 Hz crystal, the Zero 3's on its RC calibrated against the 24 MHz crystal (100004-MOB-0021).

@@ -103,7 +103,7 @@ MOB asked these in `KRN/2026-12-13T0743Z-MOB-i2c-on-the-board-fast-test-and-the-
 - [100004-MOB-0006](100004-MOB-0006-i2c-and-the-h5s-sensors.md): the bus service and `idl/i2c.wit` 1.0. [100004-MOB-0007](100004-MOB-0007-the-axp313a-pmic.md): the AXP313A client.
 - [205-KRN-0360](205-KRN-0360-a733s-r-twi2-in-init.md): the A733's R_TWI2, on the same service.
 - [100005-KRN-0361](100005-KRN-0361-the-jr510s-devices-in-init.md) and 205-KRN-0360: the same kind of delegation.
-- [104000-KRN-0359](104000-KRN-0359-the-proxy-as-a-boot-service.md): the other boot image waiting for a handoff number.
+- [104000-KRN-0359](../issues-done/104000-KRN-0359-the-proxy-as-a-boot-service.done): the other boot image waiting for a handoff number.
 
 ## Progress (2026-12-13): made by MOB under this number, for KRN's review
 
