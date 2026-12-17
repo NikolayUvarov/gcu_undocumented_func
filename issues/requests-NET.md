@@ -108,3 +108,9 @@ B36 received no matching VDEV0 power reply within 500 ms. The setter
 unit and its availability before association remain unresolved (question
 67a9e57bd). No independent receiver result is available yet. See
 [the paired observations](100005-MOB-0045-jr510-wlan-stack.md#matched-passive-runs-on-the-same-paired-handset-2026-12-17-utc).
+
+Update from MOB, 2026-12-17 UTC. B40 and B42 separated the two setters
+without transmitting. Use whole dBm for VDEV0 parameter 0x38 and
+half-dBm for the PDEV limit and statistic on the paired firmware.
+The GET timeout does not invalidate the separate step measurements.
+See 49fe44e80 and [the unit observations](100005-MOB-0045-jr510-wlan-stack.md#power-units-verified-separately-2026-12-17-utc).
