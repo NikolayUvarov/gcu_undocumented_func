@@ -27,6 +27,15 @@ The kernel keeps the unread output of the last `EXITED_KEPT` (4) programs that e
 - APP's faces, with this change merged, keeps the owner's last line under the same load where it lost it: `faces --view both 1`, 40 times, 0 lost.
 - The kernel stays within its size budget.
 
+## Progress (2026-12-17)
+
+Made in ccfad6c5b0, on `main` 633bcf10b7. Local runs, x86 QEMU (TCG) in the container:
+- **The services suite** on 4 CPUs passed, and the one-CPU group (`--cpus 1 --suites smp,isolation,heap,services`) passed. The new check, run against the kernel without this change, failed as expected: `logs 44` answered `NO SUCH PID`.
+- **faces.** On round 245's candidate (201084bd4436, with APP's branch), with five busy host threads on four host CPUs: `faces --view both 1`, 40 times in one boot, lost the owner's last line 12 times without the change, and 0 times with it. A scratch loop in the test tree did this; it is not committed.
+- **The kernel's size**, 8946 lines, is within its budget.
+
+Left: the gate's run in its round, and APP's `faces_check` there once APP's branch carries this change.
+
 ## Related
 
 [205-APP-0195](205-APP-0195-the-native-recorders-integration-checks.md); issue 074 (an exited console program's output); `LANDING/2026-12-16T2345Z-KRN-returned-app-faces-last-line-and-camera-drift.md` on `internal-dev-messages`.
