@@ -535,10 +535,15 @@ fn main(_info: &'static BootInfo) {
                             // Passive radio query without an endpoint, peer, key material or data path.
                             let stopped = match scratch.startup.station_parts(&mut dev.io, &mut dev.memory, mind::time::uptime_ms) {
                                 Ok((radio, mut device)) if radio.can_rescan() => {
-                                    let result = device.set_country(radio, *b"UZ", &[(8, 10, false)])
+                                    let (rate, requested) = match option_env!("MIND_POCO_RATE_PROBE") {
+                                        Some("ofdm6-low") => (true, 2),
+                                        Some("ofdm6") => (true, 10),
+                                        _ => (false, 10),
+                                    };
+                                    let result = device.set_country(radio, *b"UZ", &[(8, requested, false)])
                                         .and_then(|_| {
                                             let wait = |ms| { mind::time::sleep(ms); };
-                                            if option_env!("MIND_POCO_RATE_PROBE") == Some("ofdm6") {
+                                            if rate {
                                                 device.check_rate(radio, wait)
                                             } else { device.check_power(radio, 8, wait) }
                                         });
@@ -548,7 +553,7 @@ fn main(_info: &'static BootInfo) {
                                         state.tpc, state.start_tx_streams, state.start_rx_streams, state.start_mask,
                                         state.start_max_dbm, state.stats, state.stats_len, state.stopped, state.settling_ms);
                                     mind::println!("{} W8: START MAC/PDEV {:?} TPC PDEV {:?}", TAG, state.start_pdev, state.pdev);
-                                    if option_env!("MIND_POCO_RATE_PROBE") == Some("ofdm6") {
+                                    if rate {
                                         mind::println!("{} W8: PASSIVE LIST8 SUBMITTED {} CAP {}", TAG, state.list_submitted, state.cap_dbm);
                                         mind::println!("{} W8: OFDM6 PDEV1 {:?} STOP {}", TAG, state.ofdm6, state.stopped);
                                         mind::println!("{} W8: PDEV1 TPC {:?} STOP {}", TAG, state.first_table, state.stopped);

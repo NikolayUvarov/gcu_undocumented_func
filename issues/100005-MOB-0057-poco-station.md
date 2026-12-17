@@ -163,3 +163,13 @@ refresh the list after country confirmation, with just channel 8 and
 the same bounded power fields as the receive-only START. Compare with
 8f73379bd. A submitted list is not a firmware acknowledgement. No change
 to a normal survey, join decision, passive flag or hardware ACK setting.
+
+### Channel power control experiment, 2026-12-17
+
+Use a separate power8 Live build with MIND_POCO_RATE_PROBE=ofdm6-low
+to lower the host request to 2 dBm. Compare with ofdm6 on the same
+channel and handset at the host ceiling of 5 dBm. Preserve the UZ
+intersection and passive START in both runs. Look for 2 vs 5 in START
+and 4 vs 10 half-dBm in the channel statistic. Neither field measures
+radiated power. A stale response from either source must suppress
+the rate query. Empty tables must still stop the radio and block join.
