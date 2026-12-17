@@ -29,6 +29,17 @@ APP's question of 2026-12-17 (`KRN/2026-12-17T0729Z-APP-0415-the-request-word-is
 - **`inspect-more-requests`** answers a program's second word: shown by the shell's side in APP's 0213, its first caller.
 - **With APP's 0213:** panelgrid holds the bench client and no other program does.
 
+## Progress (2026-12-17)
+
+Made on `claude/100005-KRN-0416-second-request-word`, on top of 0415's branch.
+- **Host tests:**
+  - `request_note_host`: 6 tests, covering the layout, both words, `More`, `MINDREQ1` refused by name, a short or other note, and the signing tools' magic;
+  - `idl_host` (11), `idl_fuzz_host` (3), `boot_abi_host` (9), `services_host` (25) and `tests/runtime.rs` (48) pass;
+  - `scripts/mind_idl.py --check` is up to date;
+  - `tests/manifest_test.py` reads the requests of a built `blocks.elf`. Its Ed25519 comparison with the `cryptography` library errors in this container (no `_cffi_backend`), as it does without this change.
+- **x86 QEMU** (local, the container's QEMU): `--suites modes,services`, 16 PASS. The installed applications check refuses `g` (`ASKS IN THE SECOND WORD, WHICH ITS MANIFEST CANNOT CARRY`) and `h` (`A MINDREQ1 NOTE: BUILT BEFORE MINDREQ2, BUILD IT AGAIN`), each in the loader's log. The first run found `h` refused at the shell's `inspect-requests` without a log line; the loader now logs it there too.
+- **aarch64:** not run locally; the gate runs it.
+
 ## Related
 
 [100005-KRN-0415](100005-KRN-0415-the-shells-bench-client-of-the-effector-gateway.md), [100005-EFF-0049](100005-EFF-0049-panelgrids-controls-through-effector.md), 100005-APP-0213, [000-KRN-0170](../issues-done/000-KRN-0170-a-programs-own-data-directory.done) (`REQUEST_OWN`, given by name by the loader).
