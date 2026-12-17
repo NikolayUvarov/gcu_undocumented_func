@@ -87,3 +87,48 @@ The phone has no serial line. Its stock tree reserves `ramoops` (0xE0000000, 4 M
 **The way back to Android:** write the stock `boot.img` and `vendor_boot.img` of MIUI V13.0.17.0.RGFRUXM (MD5-checked from Xiaomi's CDN) to `boot_a` and `vendor_boot_a`. Nothing else is changed.
 
 U-Boot is GPL-2.0: see THIRD_PARTY.md. Evidence holds per configuration (MC-12.1): a QEMU run says nothing about the phone's SPMI arbiter, SD host or bootloader.
+
+## Updating an enrolled POCO through Effector (100005-MOB-0081)
+
+Use this path for a phone that already has the paired SD loader, a confirmed
+MIND A/B slot, a working Effector connection and the owner's maintenance,
+remote-update, log ring and update apply permissions. The command operates
+only on the enrolled MIND endpoint. Neither entering FASTBOOT nor writing
+boot_a is part of a slot update. Initial enrollment and replacing U-Boot
+are separate procedures.
+
+Prepare the signed stable ARM64 ZIP with `scripts/release.py bundle` from
+the phone build, keeping USB networking in init. First check that exact
+build with its slot verifier and trial/fallback tests. A Wi-Fi build also
+needs the phone's existing private radio provisioning. Never send that
+provisioning or an agent configuration in the ZIP. The test root keys are
+public and suitable only for the development bench.
+
+Run this from the checkout. Set VERSION, BUNDLE, POCO_AGENT, ACTIVE_SLOT
+(A or B) and API_KEY_FILE (your private 0600 file outside the worktree).
+The default action checks the bundle locally. Only --apply requests an upgrade.
+
+```sh
+tool=tools/jr510_uboot/effector_update.py
+python3 -B "$tool" "$BUNDLE" --version "$VERSION"
+python3 -B "$tool" "$BUNDLE" --version "$VERSION" --agent "$POCO_AGENT" \
+  --key "$API_KEY_FILE" --from-slot "$ACTIVE_SLOT" --apply
+```
+
+For a wired trial keep the paired USB Ethernet relay supervised across
+disconnect and USB enumeration. On WSL reattach the selected port after
+the reboot and verify the MIND product and the enrolled serial before
+opening the new tty. The verified cable path still needs the PC's connection
+to the Effector server. For a wireless run first check that the same agent
+answers with the cable unplugged. The server's HTTPS label alone cannot
+identify the handset interface.
+
+The old agent can miss heartbeats while writing the inactive slot. Track
+the operation until its reply after reboot. If the operator client stops,
+use the same arguments, including the original slot, with
+`--resume OPERATION_ID` in place of `--apply`. If necessary recover
+the ID from the server's operation list. Resume reads the existing result
+and requests a fresh ring log. It cannot install a second time. A missing
+boot record leaves verification incomplete. Inspect the journal before
+considering another update. The trial heartbeat deadline on the enrolled
+bench is 600 seconds.

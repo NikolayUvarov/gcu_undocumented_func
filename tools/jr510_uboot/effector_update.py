@@ -1,0 +1,211 @@
+"""POCO C40 test bench: verify a signed slot bundle and follow one Effector operation across reboot."""
+import argparse
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+import tempfile
+import time
+import urllib.parse
+import urllib.request
+import uuid
+import zipfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import release
+
+MAX = 64 << 20
+API = "https://hesere.uz/effector/api/v1/"
+FINAL = {"completed", "failed", "expired", "cancelled", "canceled", "timeout", "timed_out", "denied"}
+
+
+def require(ok, why):
+    if not ok:
+        raise ValueError(why)
+
+
+def verify(raw, version):
+    require(0 < len(raw) <= MAX and version > 0, "invalid release size or version")
+    prefix = f"releases/{version}/aarch64/"
+    with tempfile.TemporaryDirectory() as temp, zipfile.ZipFile(io.BytesIO(raw)) as z:
+        root = Path(temp)
+        store = root / "store"
+        names = z.namelist()
+        require(len(set(names)) == len(names) <= 2048, "unexpected ZIP directory")
+        allowed = {"keys/current", "channels/stable", "timestamps/stable", prefix+"MANIFEST", prefix+"MANIFEST.SIG"}
+        for info in z.infolist():
+            name = info.filename
+            require(info.compress_type == zipfile.ZIP_STORED and info.file_size == info.compress_size
+                    and (name in allowed or re.fullmatch(r"keys/[1-9][0-9]*|blobs/[a-f0-9]{64}", name)),
+                    "unexpected entry in ARM64 bundle")
+            dest = store / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(z.read(info))
+        why = release.check(store)
+        require(not why, why)
+        manifest = (store / prefix / "MANIFEST").read_bytes()
+        require(release.sm.manifest_version(manifest) == version and release.manifest_commit(manifest),
+                "missing source or wrong signed version")
+        files = {name: digest for name, _, digest in release.manifest_files(manifest)}
+        required = {"EFI/BOOT/BOOTAA64.EFI", "kernel.elf", "init.elf", "updater.elf", "usb_serial.elf",
+                    "netstack.elf", "effector.elf", "effector_gw.elf"}
+        require(required <= files.keys(), "missing slot, USB or Effector service")
+        require(b"usb-net" in (store / "blobs" / files["init.elf"]).read_bytes(), "missing POCO USB networking")
+        canonical = root / "canonical.zip"
+        release.bundle(store, canonical, arches=["aarch64"])
+        require(canonical.read_bytes() == raw, "expected exactly scripts/release.py bundle for aarch64")
+        return hashlib.sha256(manifest).hexdigest()[:16]
+
+
+def check_boot(log, slot, version, digest, previous):
+    require(re.search(rb"\[INIT\] LAUNCH: MANIFEST "+digest.encode()+rb" .* VERIFIED, .*; SLOT "+slot.encode()+rb"\b", log),
+            "new boot manifest absent")
+    require(f"[UPDATER] SLOT {slot} ON TRIAL, VERSION {version};".encode() in log, "trial boot absent")
+    record = rb"\[UPDATER\] RECORD MIND/BOOT[01] SEQUENCE [0-9]+: SLOT " + slot.encode()
+    require(re.search(record + b", FALLBACK " + previous.encode() + b", 0 TRIES, CONFIRMED,", log),
+            "on-disk confirmation and fallback missing")
+    require(b"[INIT] TRIAL BOOT CONFIRMED: THE EFFECTOR SERVER ACCEPTED" in log, "heartbeat missing")
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        raise ValueError("refusing API redirect")
+
+
+class Client:
+    def __init__(self, key_file, agent):
+        with key_file.open("rb") as f:
+            meta = os.fstat(f.fileno())
+            require(stat.S_ISREG(meta.st_mode) and stat.S_IMODE(meta.st_mode) == 0o600
+                    and meta.st_uid == os.getuid(), "expected your private API key file (0600)")
+            self.key = f.read(1024).strip()
+        require(re.fullmatch(rb"[!-~]{16,512}", self.key), "invalid API key file")
+        self.agent = agent
+        self.open = urllib.request.build_opener(NoRedirect).open
+
+    def call(self, path, body=None, binary=False):
+        headers = {"X-API-Key": self.key}
+        if isinstance(body, dict):
+            headers["Content-Type"] = "application/json"
+            body = json.dumps(body).encode()
+        elif body is not None:
+            headers["Content-Type"] = "application/zip"
+        req = urllib.request.Request(API + path, data=body, headers=headers)
+        with self.open(req, timeout=180 if isinstance(body, bytes) and len(body) > 65536 else 20) as r:
+            data = r.read(MAX + 1)
+        require(len(data) <= MAX, "response too large")
+        return data if binary else json.loads(data)
+
+    def ready(self):
+        peers = [p for p in self.call("endpoints")["endpoints"] if p["id"] == self.agent]
+        require(len(peers) == 1 and peers[0]["platform"] == "mindcore"
+                and "poco" in peers[0]["hostname"].lower(), "expected one enrolled MIND POCO")
+        peer = peers[0]
+        require(peer["online"] and peer["operations_ready"] and not peer["busy"], "phone offline or busy")
+        query = urllib.parse.urlencode({"agent_id": self.agent, "status": "active"})
+        require(self.call("operations?" + query)["total"] == 0, "another operation is active")
+
+    def wait(self, op, kind, seconds):
+        require(op["agent_id"] == self.agent and op["kind"] == kind, "operation mismatch")
+        until = time.monotonic() + seconds
+        path = "operations?" + urllib.parse.urlencode({"id": op["id"]})
+        while time.monotonic() < until:
+            item = self.call(path)
+            require((item["id"], item["agent_id"], item["kind"]) == (op["id"], self.agent, kind), "poll mismatch")
+            if item["status"] in FINAL:
+                require(item["status"] == "completed", f"{kind} ended with {item['status']}")
+                return item
+            time.sleep(4)
+        raise TimeoutError(f"{kind} still pending")
+
+    def ring(self):
+        op = self.call("operations", dict(agent_id=self.agent, kind="collect_logs", name="ring",
+                       program_name="MIND Core", timeout_seconds=120, queue_ttl_seconds=60,
+                       reason="100005-MOB-0081 check POCO boot record", idempotency_key=uuid.uuid4().hex))
+        result = self.wait(op, "collect_logs", 200)["result"]
+        handle = result.get("artifact_id") or result["artifact"]["id"]
+        return self.call("artifacts/" + urllib.parse.quote(handle, safe=""), binary=True)
+
+
+def current(log, version):
+    require(b"[INIT] REMOTE UPDATE ON" in log and b"[INIT] JR510" in log, "need an enrolled JR510 with remote-update on")
+    match = re.search(rb"\[UPDATER\] SLOT ([AB])( ON TRIAL)?, VERSION ([0-9]+); THE NEWER RECORD: SLOT ([AB]) (NOT )?CONFIRMED,", log)
+    require(match and match[1] == match[4] and int(match[3]) < version, "wrong active slot or non-increasing version")
+    slot = match[1].decode()
+    if match[2] or match[5]:
+        require(f"[UPDATER] SLOT {slot} CONFIRMED ON THE DISK:".encode() in log, "running trial still undecided")
+    return slot
+
+
+def bind(op, agent, version, size, digest):
+    fields = op["parameters"]
+    require(op["agent_id"] == agent and op["kind"] == "update_agent" and
+            (fields["version"], fields["size"], fields["sha256"]) == (version, size, digest),
+            "operation for another target or bundle")
+
+
+def submit(client, raw, version, slot, digest):
+    client.ready()
+    require(current(client.ring(), version) == slot, "the phone no longer runs the expected slot")
+    query = urllib.parse.urlencode({"name": f"mind-poco-c40-{version}.zip", "sha256": digest})
+    art = client.call("files?" + query, raw)
+    require(art["size"] == len(raw) and art["sha256"] == digest and not art["metadata"]["truncated"],
+            "uploaded bytes differ")
+    client.ready()
+    job = dict(agent_id=client.agent, kind="update_agent", artifact_id=art["id"], version=version,
+               queue_ttl_seconds=90, timeout_seconds=2000, reason="100005-MOB-0081 POCO signed slot update",
+               idempotency_key="poco-" + hashlib.sha256((client.agent + ":" + digest).encode()).hexdigest())
+    return client.call("operations", job)
+
+
+def confirm(client, op, version, previous, digest, manifest, size):
+    slot = {"A": "B", "B": "A"}[previous]
+    bind(op, client.agent, version, size, digest)
+    print(f"Following {op['id']} (resume with --resume {op['id']})", flush=True)
+    done = client.wait(op, "update_agent", 2160)
+    bind(done, client.agent, version, size, digest)
+    result = done["result"]
+    require(result["exit_code"] == 0 and result["stdout"].strip() == f"updated {version}, slot {slot} confirmed",
+            "server did not acknowledge the requested slot")
+    check_boot(client.ring(), slot, version, manifest, previous)
+    print(f"Confirmed {version} in {slot}, fallback {previous}, manifest {manifest}")
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("bundle", type=Path)
+    p.add_argument("--version", required=True, type=int)
+    p.add_argument("--agent")
+    p.add_argument("--key", type=Path)
+    p.add_argument("--from-slot", choices=["A", "B"])
+    action = p.add_mutually_exclusive_group()
+    action.add_argument("--apply", action="store_true")
+    action.add_argument("--resume", metavar="OPERATION")
+    args = p.parse_args()
+    require(args.bundle.stat().st_size <= MAX, "bundle too large")
+    raw = args.bundle.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    manifest = verify(raw, args.version)
+    print(f"Checked {args.version} manifest {manifest}, bundle sha256 {digest}")
+    if not args.apply and args.resume is None:
+        return
+    if not (args.agent and args.key and args.from_slot):
+        p.error("supply --agent, --key and --from-slot")
+    client = Client(args.key, args.agent)
+    if args.apply:
+        op = submit(client, raw, args.version, args.from_slot, digest)
+    else:
+        op = client.call("operations?" + urllib.parse.urlencode({"id": args.resume}))
+        require(op["id"] == args.resume, "wrong operation")
+    confirm(client, op, args.version, args.from_slot, digest, manifest, len(raw))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, KeyError, TypeError, OSError, zipfile.BadZipFile, release.ReleaseError) as error:
+        sys.exit(f"POCO update stopped: {error}")
