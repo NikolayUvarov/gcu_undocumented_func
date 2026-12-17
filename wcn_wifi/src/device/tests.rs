@@ -150,8 +150,10 @@ impl Fabric {
                 assert!(compare);
                 let id = self.ram.load(addr + 20);
                 let total = self.sent.iter().filter(|&&x| x == wmi::WMI_MGMT_TX_SEND_CMDID).count();
-                assert_eq!(total, (if cap == 5 { 1 } else { 51 }) + id as usize);
-                assert!(id < 50);
+                assert_eq!(total, 1 + id as usize);
+                assert!(id < 144);
+                assert_eq!(cap, if id < 72 { 5 } else { 2 });
+                let ordinal = id % 72;
                 assert_eq!(self.ram.load(addr + 12), 422 << 16 | 28);
                 let offset = crate::station::management::OFFSET;
                 assert_eq!(self.ram.load(addr + 28), BASE + offset as u32);
@@ -161,7 +163,7 @@ impl Fabric {
                 assert_eq!(&frame[10..16], &[2, 0, 0, 0, 0, 1]);
                 assert_eq!(&frame[16..22], &[255; 6]);
                 assert_eq!(&frame[24..26], &[0, 17]);
-                assert_eq!(&frame[26..43], std::format!("MIND-B52-UZ8-{cap}-{id:02}").as_bytes());
+                assert_eq!(&frame[26..43], std::format!("MIND-B54-UZ8-{cap}-{ordinal:02}").as_bytes());
                 let mut reply = [0; 16];
                 reply[0] = id as u8;
                 if id == 1 {
@@ -1020,8 +1022,8 @@ fn vdev_step_never_raises_power_restarts_the_channel_or_enables_a_peer() {
 #[test]
 fn isolated_comparison_requires_two_reports_and_never_retries_or_joins() {
     for (fault, attempts, done) in [
-        ("w8b-air", 100, 100), ("w8b-air-id", 2, 1), ("w8b-air-error", 2, 1), ("w8b-air-timeout", 2, 1),
-        ("w8b-air-size", 0, 0), ("w8b-air-start", 0, 0), ("w8b-air-stale", 50, 50), ("w8b-air-stop", 50, 50),
+        ("w8b-air", 144, 144), ("w8b-air-id", 2, 1), ("w8b-air-error", 2, 1), ("w8b-air-timeout", 2, 1),
+        ("w8b-air-size", 0, 0), ("w8b-air-start", 0, 0), ("w8b-air-stale", 72, 72), ("w8b-air-stop", 72, 72),
         ("w8b-air-mac", 0, 0), ("w8b-air-htt", 0, 0), ("passive", 0, 0), ("low", 0, 0),
     ] {
         let (mut io, mut dma) = Fabric::new();
@@ -1050,8 +1052,20 @@ fn isolated_comparison_requires_two_reports_and_never_retries_or_joins() {
         assert_eq!(result.is_ok(), fault == "w8b-air", "{fault}");
         assert_eq!(io.sent.iter().filter(|&&x| x == wmi::WMI_MGMT_TX_SEND_CMDID).count(), attempts, "{fault}");
         assert_eq!(reports.iter().map(|r| usize::from(r.2)).sum::<usize>(), done, "{fault}");
-        if result.is_ok() { assert_eq!(reports, [(5, 50, 50, true), (2, 50, 50, true)]); }
+        if result.is_ok() { assert_eq!(reports, [(5, 72, 72, true), (2, 72, 72, true)]); }
         assert!(io.sent.iter().all(|id| matches!(id, 0x3a001 | 0x4003 | 0x3003 | 0x5003 | 0x5008 | 0x16001 | 0x7008 | 0x5006)));
         assert!(Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).is_err());
+    }
+}
+
+#[test]
+fn comparison_ids_do_not_extend_the_station_range() {
+    use crate::station::management::{encode, encode_comparison, PREFIX};
+    let (_, mut dma) = Fabric::new();
+    let frame = [0; 160];
+    let mut cmd = [0; 40 + PREFIX];
+    for id in [0, 49, 50, 71, 72, 143, 144, u32::MAX] {
+        assert_eq!(encode(&mut dma, id, &frame, 36, &mut cmd).is_ok(), id < 50);
+        assert_eq!(encode_comparison(&mut dma, id, &frame, 36, &mut cmd).is_ok(), id < 144);
     }
 }
