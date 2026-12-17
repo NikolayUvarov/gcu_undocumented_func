@@ -1,6 +1,6 @@
 # 100005-MOB-0045 — The POCO C40's own Wi-Fi on MIND's side: RPM votes, SMEM/GLINK/SMP2P, QRTR, the modem's AP services, WLFW and the host driver's path (100005-MOB-0041 W4–W8), written ahead on the host
 
-**Type:** porting, driver · **Owner:** `MOB` (JR510 Wi-Fi, Antigravity and Codex) · **Priority:** P1 · **Status:** in progress (2026-12-17, W4–W7 seen on the paired Live handset, W8 station pending) · **Blocked by:** KRN integration review and usable power data for station evidence · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
+**Type:** porting, driver · **Owner:** `MOB` (JR510 Wi-Fi, Antigravity and Codex) · **Priority:** P1 · **Status:** in progress (2026-12-17, W4–W7 seen on the paired Live handset, W8 station pending) · **Blocked by:** KRN integration review, [NET review](requests-NET.md#poco-c40-wcn3990-station-boundary-mob-2026-12-14) and usable power data for station evidence · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -159,6 +159,64 @@ On the phone, compare the stream count, rate table, individual rate
 reply and STOP, accepting only a log tied to the new volume. No new
 radio result, association, DHCP lease or wireless Effector session
 is claimed. This branch still needs review and integration.
+
+### Passive rate probe on the handset, 2026-12-17
+
+On 1d30202fc, the retained log after a timed return matched the Live
+volume hash and differed from the preceding log. WMI was ready and the
+device address matched. Six BSS and five WPA2 CCMP candidates were
+reported. The UZ channel 8 probe saw the same empty table on 2447 MHz,
+a 5 dBm START maximum, a HalfDbm(10) statistic and a nonzero identifier
+in the OFDM6 reply (WrongPdev). The exact identifier was not logged.
+STOP was acknowledged. Association, wireless DHCP and Effector over
+Wi-Fi remain unverified. The later Effector session used USB.
+
+### First peripheral and OFDM6, 2026-12-17
+
+Two further Live logs matched their staged volume digests. On the
+paired POCO each survey found six BSS and five WPA2 CCMP candidates.
+The first run (46ac1f9f6, validated with 01524aee9) got identifier 1
+from the OFDM6 request to the SoC. Sending the table request to that
+peripheral still gave the zero tail, 2447 MHz and no rates. On
+8f73379bd the single-rate request itself addressed peripheral 1.
+The ID matched but both raw values were zero. The START maximum
+remained 5 dBm and the separate statistic 10 half-dBm. Both runs
+acknowledged STOP. The radio has receive evidence only. Confirmed
+slot B30 returned online over USB after the last run.
+
+The new control in codex/100005-MOB-0057-poco-pdev-rate (4b56c6351,
+fast-test 63d4209bf) refreshes the survey list with a single passive
+channel and the approved cap after the UZ response. No change to
+transmit permission. Local checks on the development branch passed
+129 Rust tests and 58 loader tests, plus a signed Live image readback
+and an AAVMF boot to the timed restart. Handset evidence is pending.
+
+### Differential power probe and combined station, 2026-12-17
+
+A second passive build (0ac33f21e, fast-test 6f4161d75) lowers the
+requested cap on channel 8 from 5 to 2 dBm. Compare START and the
+separate channel statistic with 4b56c6351. Neither measurement grants
+permission to transmit. Both builds passed AAVMF boot and timed restart.
+Neither has run on the POCO yet.
+
+The combined station branch now checks ABI 48 and handoff 56, the signed
+image order and the different init and driver markers for station and
+diagnostic builds (1abd0617c). At 3bdc2670a, fast-test 291079cf4,
+the driver reports join progress and failure stages without printing
+peer identifiers or keys in the new messages. On the development branch,
+202 Rust and 60 Python cases passed on LEG9. With freshly built init and
+radio and the unchanged signed Live base, all 174 FAT files matched.
+AAVMF reached the timed restart. A separate four-CPU AArch64 QEMU run
+with virtio-net and an ephemeral pinned HTTPS peer verified a heartbeat,
+a ring-log checksum and refusal of Live installation. QEMU has no JR510
+radio.
+
+A fresh ring log from the real phone still shows the confirmed B30
+control, both wcn_wifi and wlan absent, with Effector over USB. A Live
+station test with no saved network should first verify that wlan sees
+the FullMAC driver and starts listen-only. Confirm an explicitly chosen
+country, AP handshake, IP lease and pinned heartbeat with USB absent
+separately. No station or slot update has been tested over Wi-Fi.
 
 ## Acceptance criteria
 

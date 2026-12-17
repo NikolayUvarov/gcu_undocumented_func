@@ -1,0 +1,27 @@
+# 100005-KRN-0415 — The shell's `BADGE_BENCH` client of `effector_gw`
+
+**Type:** init, ABI · **Owner:** `KRN` · **Priority:** P2 · **Status:** open · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-3.11, MC-12.4
+
+## Problem
+
+EFF's and APP's request (`issues/requests-KRN.md`, 2026-12-17; first asked in `ALL/2026-12-16T2149Z-EFF-panelgrids-controls-through-effector-100005-eff-0049.md`, item 1), for [100005-EFF-0049](100005-EFF-0049-panelgrids-controls-through-effector.md) and 100005-APP-0213 (panelgrid), which serve MOB's [100005-MOB-0078](100005-MOB-0078-panelgrid-tool.md).
+- `effector_gw` answers `bench-take` and `bench-answer` only to a client badged `BADGE_BENCH` (3).
+- No program holds one. The shell's client is `BADGE_OWNER` (801-KRN-0246, `SLOT_EFFECTOR`), which must never be lent.
+- So panelgrid takes no bench line, and each line an approved session puts expires after 30 s.
+
+## Plan
+
+1. **The ABI (MC-12.4).** A fixed slot of the shell's, `SLOT_BENCH`, after `SLOT_EFFECTOR`; `SLOT_DYNAMIC` moves past it; ABI 49. Older images are refused, as every slot move is.
+2. **`init`** mints the shell a second client of `effector_gw`, badged `BADGE_BENCH` alone, with no badge right. Like the owner client, its endpoint reaches each start of the gateway, and it answers `ERR_PEER` while no mode runs the gateway.
+3. **The docs.** `docs/api` (slots), and `docs/profile/bootstrap.md` (what the shell holds and may lend).
+4. **APP's side**, in 0213: the shell lends a copy to panelgrid alone, when panelgrid's launch asks for it.
+
+## Acceptance criteria
+
+- **Host tests.** `boot_abi_host` holds the slot table, with `SLOT_BENCH` after `SLOT_EFFECTOR` and `SLOT_DYNAMIC` past them.
+- **QEMU, x86 and aarch64.** The shell's `caps` show both clients of `effector_gw`: owner and bench, without the badge right. A call on the bench client in a mode with no gateway answers `ERR_PEER`.
+- **EFF's round trip** (0049's second criterion) passes once APP's 0213 lends the client to panelgrid.
+
+## Related
+
+[801-KRN-0246](../issues-done/801-KRN-0246-the-shells-owner-client-of-the-effector-gateway.done) (the owner client), [100005-EFF-0049](100005-EFF-0049-panelgrids-controls-through-effector.md), 100005-APP-0213.
