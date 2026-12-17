@@ -1,6 +1,6 @@
 # 100005-MOB-0069 — Keep POCO C40 touch input during the station trial
 
-**Type:** integration · **Owner:** MOB (delegated KRN blocker for review) · **Priority:** P1 · **Status:** in progress · **Blocked by:** 100005-MOB-0070 for visible output, 100005-MOB-0057 for transmission and KRN review · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.4
+**Type:** integration · **Owner:** MOB (delegated KRN blocker for review) · **Priority:** P1 · **Status:** in progress · **Blocked by:** 100005-MOB-0070 for visible output, 100005-MOB-0057 for transmission, KRN review and [DRV panel review](requests-DRV.md#poco-c40-display-during-modem-startup-mob-2026-12-17) · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.4
 
 ## Problem
 
@@ -190,3 +190,39 @@ sending its first request. Keep the same six-second observation delay,
 paired B trial guard and USB fallback. Treat modem timeout or an absent
 stop marker as inconclusive. Check independently that the image cannot
 launch the CE or station path.
+
+### W5 reproduced the blackout before the first WLFW request (2026-12-17 UTC)
+
+The USB update to B60 (a9537a48d on the paired SD tree, 5c2484f1a on
+the integration tree) confirmed BOOT1 sequence 158 at 7.276 s. The
+desktop started at 7.841 s. As in B58, W4 acknowledged all nine votes
+after the same delay, here at 9.163 s. GLINK opened at 9.169 s. QRTR
+reported the WLAN firmware service at 12.210 s. The WCN task exited
+normally at 12.236 s, without sending a WLFW request or launching CE,
+the passive survey or the station. The USB agent answered at 70.256 s.
+
+The camera showed the desktop at 18:45:17 and 18:45:28 UTC. It was
+dark by 18:45:39 and still dark at 18:46:22. The last visible frame
+was after the driver exited. B58 remained lit with the same power
+requests and B56 went dark with the full station running. Reproducing
+this symptom needs neither a join nor a WLAN firmware request. These
+observations do not distinguish an MPSS power transition from display
+clock, panel or regulator changes. W5 includes SMP2P, shared memory,
+GLINK, QRTR and the boot services. No individual operation is identified
+as the cause. No PS_HOLD, voltage, DSI or key policy changes were made.
+
+Eleven local board overlays with DSI supply fixups agree on L3A_LEVEL,
+L18A and L12A. The LV panel overlay has reset, ENP and ENN, without
+the separate enable-backlight GPIO of the other panel in overlay 640.
+Do not infer that GPIO for LV. Next separate link opening from serving
+modem boot requests, preserving the six-second delay. Compare timed
+read-only panel and clock observations across both profiles. Stop if
+the firmware fails to reach the selected milestone or the link stalls.
+
+The ordinary driver built for x86_64 and aarch64. The test binary was
+checked for the W5 stop and absence of WLFW request, mission, CE start,
+survey and station markers. On LEG9 each tree passed 143 Rust checks
+and 76 (integration) or 61 (paired SD) Python checks. AAVMF verified
+59 to 60 and 60 to 61 with unconfirmed and modified fallback and fsck.
+One firmware stall before the loader on the first series retried. No
+full landing gate or wireless update is claimed.
