@@ -1,6 +1,6 @@
 # 100005-KRN-0415 — The shell's `BADGE_BENCH` client of `effector_gw`
 
-**Type:** init, ABI · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (2026-12-17, made on `claude/100005-KRN-0415-shells-bench-client`) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-3.11, MC-12.4
+**Type:** init, ABI · **Owner:** `KRN` · **Priority:** P2 · **Status:** in progress (landed 2026-12-17, round 250; EFF's round trip open) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-3.11, MC-12.4
 
 ## Problem
 
@@ -35,6 +35,12 @@ Run in this session's container:
 - x86 QEMU (TCG) `--suites modes,services`: 16 PASS. The grant check found the owner's client in slot 45 (badge 2) and the bench's in slot 48 (badge 3).
 
 Left: the gate's aarch64 modes group, and EFF's round trip once APP's 0213 lends the client.
+
+**Landed** in round 250, `main` 5b5eded3d18a, from dd11bb051b. Gate r250 (candidate c834288d7aab) was green on Effector's machines:
+- `x86: services, storage, audio`, which runs `modes`, passed on acc2 (1428 s);
+- `aarch64: the updater and the modes` passed on x32 (1260 s).
+
+The QEMU criterion now holds on both architectures, through the modes suite's grant check. Left: EFF's round trip, once APP's 0213 lends the client to panelgrid. 100005-KRN-0416 (the program's request for that client) follows in the next round.
 
 ## Related
 
