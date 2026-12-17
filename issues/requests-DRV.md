@@ -382,3 +382,14 @@ writable card, log volume and store activity. Please reconcile the
 hardware status in [100005-DRV-0146](100005-DRV-0146-the-poco-c40s-microsd-host.md).
 The failure window spans several writers. A write surviving a cold boot
 after this repair has yet to be checked. MOB owns the card comparison.
+
+## POCO C40 display during modem startup (MOB, 2026-12-17)
+
+For [100005-MOB-0069](100005-MOB-0069-poco-panel-station.md#w5-reproduced-the-blackout-before-the-first-wlfw-request-2026-12-17-utc),
+please review read-only panel diagnostics with MOB. B58 stopped at RPM
+with a lit desktop. B60 went dark after QRTR discovery before the first
+WLFW request, with USB still up. Which existing PMIC or DSI observer
+readbacks distinguish loss of panel power from a stopped clock on
+the BOE LV panel? Please check the relevant PM6125 observer mapping
+and the samples in pmic_keys. No new client rights or rail writes
+requested. Keep the paired slot and USB recovery unchanged.
