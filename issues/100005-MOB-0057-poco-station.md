@@ -271,3 +271,23 @@ the firmware statistic's response to a lower PDEV request, even
 without advertised COEX_SAR. It does not measure radiated power.
 The rate table still returned ZeroTail, the VDEV report remains
 unverified and no association or transmission was requested.
+
+### VDEV-only control and receiver readiness, 2026-12-17
+
+The owner approved two series of 50 frames on UZ channel 8, 5 and
+2 dBm, with the Orange Pi 4 Pro approximately three metres away.
+No frames have been requested. The desktop was restored via A41
+(sequence 101). The disconnected AIC SDIO adapter can receive in
+monitor mode using a temporary type change, tuning the PHY directly
+on 2447 MHz, HT20. All 80 ambient radiotap headers in the check
+had the expected frequency and a signal field. This establishes
+receiver availability only. No frame contents were recorded. The
+adapter returned to managed mode, Ethernet remained the default.
+
+On the passive power diagnostic select `MIND_POCO_RATE_PROBE=vdev-step`.
+Repeat the B40 starting conditions, keeping PDEV fixed. Request raw
+VDEV0 limits 4 and 2, read one statistic after each, then STOP.
+These decrease under either candidate unit. Stop after the first
+malformed, missing or unexpected report. Look for the difference
+between 10/4/2, 10/8/4 and an unchanged 10/10/10 in half-dBm.
+Do not infer absolute power, enable hardware ACK or send anything.
