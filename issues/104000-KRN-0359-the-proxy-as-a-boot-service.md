@@ -1,6 +1,6 @@
 # 104000-KRN-0359 — `init` starts the proxy as a boot service, and says why `timed` waits in the proxy-only mode
 
-**Type:** `init` · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-16: merged with main as handoff 52; `proxy_check` follows `unred` as a boot service) · **Blocked by:** 104000-PRX-0005 (`unred` reads its file through `init`'s scope; in the landing queue) · **Roadmap:** [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md), D, G · **Constitution:** MC-3.4, MC-3.13, MC-11.3, MC-12.4
+**Type:** `init` · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-17: merged with main after round 246, which landed PRX-0005; landing requested) · **Blocked by:** — · **Roadmap:** [104000](104000-unredirector-on-mind-core-and-the-proxy-only-mode.md), D, G · **Constitution:** MC-3.4, MC-3.13, MC-11.3, MC-12.4
 
 **Asked by:** the maintainer, 2026-12-12, recorded by `EFF` in `requests-KRN.md` · **Recorded:** 2026-12-12, numbered by the kernel session
 
@@ -94,6 +94,17 @@ Made on `claude/104000-KRN-0359-unred-boot-service`, on `main` f8084ebd517a with
   - `--suites normal,net` pass, with `proxy_check` inside `net`;
   - `--suites modes` passes, with `proxy_service_check` inside it.
 - **aarch64 (QEMU virt, the same container and tree):** the build passes, and `--suites proxy,proxyservice` pass.
+
+## Progress (2026-12-17)
+
+`main` 898111e4f22d (round 246, with PRX-0005: `unred` reads its file through `init`'s scope) merged into the branch without a conflict: handoff 52, 67 images, `unred` before the shell. `proxy_check`'s guest clock is in UTC (`rtc="utc"`), as PRX-0006 has it for a host west of UTC.
+
+Run in this session's container, x86 QEMU (TCG), on the merge:
+- host tests: `boot_abi` 9, `services` 25, `runtime` 48, all passed;
+- `--suites proxy,proxyservice` passed: the forward proxy, and the proxy as a boot service;
+- `--suites modes` passed, 10 PASS.
+
+The aarch64 `proxy,proxyservice` run passed on 2026-12-16 with PRX-0005 merged; the gate runs both architectures again.
 
 ## Related
 
