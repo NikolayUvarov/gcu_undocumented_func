@@ -309,6 +309,19 @@ The camera showed the desktop. B38 remains a diagnostic fallback
 with the display issue. The four trials also ran under AAVMF with
 unconfirmed and modified-payload fallback checks before installation.
 
+## Power units verified separately (2026-12-17 UTC)
+
+B40 held the UZ channel list and START at 5 dBm. Lowering only the PDEV
+request from 10 to 4 changed the statistic from 10 to 4. On B42, with
+PDEV held at 10, VDEV0 parameter 0x38 set to 4 then 2 changed it from
+10 to 8 then 4. Both sets of 240-byte statistics ended in acknowledged
+STOP. The VDEV setter uses whole dBm on this firmware. The checker
+now accepts only `vdev_dbm` and explicitly refuses `vdev_half_dbm`.
+The PDEV setter and statistic remain in half-dBm. These passive checks
+do not establish radiated power or Wi-Fi connectivity. Both times the
+USB agent restored the non-radio desktop, first A41 and then A43.
+See [MOB-0057](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/9b8e1700dd15755862b3e6cae6af97cc1eac0ac4/issues/100005-MOB-0057-poco-station.md#vdev-unit-on-the-paired-handset-2026-12-17-utc).
+
 ## Acceptance criteria
 
 - [ ] On the handset, confirm the chosen country and station, both key

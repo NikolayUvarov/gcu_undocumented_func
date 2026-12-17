@@ -202,9 +202,11 @@ Keep the private JSON record outside the repository. Use these fields.
 | country, mhz | UZ and 2447 |
 | samples | Object keyed by the strings 5 and 2 for the two dBm caps |
 
-Each entry in samples contains `pdev_half_dbm`, `vdev_half_dbm`,
+Each entry in samples contains `pdev_half_dbm`, `vdev_dbm`,
 `start_dbm`, `stats_half_dbm` and `rssi_dbm`. Use observed values.
-The comparison expects exact cap tracking for both series. The RSSI
+Use whole dBm for the VDEV setter and START, half dBm for the PDEV setter
+and statistic. The old `vdev_half_dbm` record is refused. Take new readings
+using the actual command units. Both series must track their exact caps. The RSSI
 array contains one integer dBm value per distinct test frame, 50 per
 cap. Never pad an incomplete series. Use the same receiver and fixed
 antenna geometry throughout. Record no packet payloads or addresses.
