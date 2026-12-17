@@ -408,3 +408,10 @@ fn poco_private_input_is_single_use_and_erased_on_early_return() {
         assert_eq!((source.1.get(), source.2.get()), (copied, BYTES));
     }
 }
+
+#[test]
+fn comparison_requires_an_enrolled_nonlive_trial_on_b() {
+    for mask in 0..16 {
+        assert_eq!(comparison_trial(mask & 1 != 0, mask & 2 != 0, mask & 4 != 0, mask & 8 != 0), mask == 14);
+    }
+}

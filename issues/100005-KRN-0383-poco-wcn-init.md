@@ -35,3 +35,7 @@ The first two runs used a temporary handoff number 49. This also identifies a di
 The matching 53 loader and kernel at 4c2c55f466f0db39d6d82232b1bd893cc78fbc02 reached WMI READY at 8.028 s and completed one passive survey at 9.333 s with 11 BSS. MIND Link returned logs before and after the scan. Stock fastboot returned on the timer. The agent was on and reported NoNetwork. No network update on this handset.
 
 The same code revision built for both targets. The host suites for the boot ABI, service order, device binding, Qualcomm IPC and WCN passed (127 tests), as did the AArch64 U-Boot check. On this branch all 52 requested x86 and AArch64 groups passed through Effector on x32, acc1, acc2, rz and i9. The 63 successful executions include repeated builds on different machines. They cover single-CPU tests, networking, updates and rollback in the respective emulated configurations. The branch results do not cover the combined test image or a landing candidate. Sent to KRN for review in c2bb84aaf. The issue stays open pending KRN review.
+
+## POCO comparison trial (2026-12-17)
+
+For MOB-0057, only the separately compiled, enrolled USB trial B44 may receive the existing read-only updater badge, to check the version and disk confirmation before the two owner-authorised measurements. No new ABI, update operation or station endpoint. KRN notified in 82ea4daf6, review pending.

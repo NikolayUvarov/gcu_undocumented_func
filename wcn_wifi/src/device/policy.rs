@@ -1,6 +1,8 @@
 //! WCN regulatory offload on one 2.4 GHz PHY. Only the UZ station is eligible to transmit.
 use super::*;
 
+mod comparison;
+
 const COUNTRY: u32 = 0x3a001;
 pub(super) const TPC: u32 = 0x4001;
 const FIRST_PDEV: u32 = 1;
@@ -516,7 +518,7 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
     }
 
     // Set the half-dBm PDEV limit and query the operational channel with hardware ACK still disabled.
-    fn query_power(&mut self, ch: u8, cap: u8, diagnostic: Option<(fn(usize), Probe)>) -> Result<(), Error> {
+    fn tune_for_report(&mut self, ch: u8, cap: u8, replace_list: bool) -> Result<(), Error> {
         self.check = Check { cap_dbm: cap, status: self.check.status, country_matches: self.check.country_matches,
             rules_2g: self.check.rules_2g, tpc_services: self.check.tpc_services, ..Check::default() };
         self.stage = "POWER";
@@ -526,7 +528,7 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
         fields[8] = 2 * cap;
         WmiWriter::new(&mut cmd, 0x4003).unwrap().tlv(82, &fields).unwrap();
         self.command(&cmd[..20])?;
-        if matches!(diagnostic, Some((_, Probe::Rate | Probe::Vdev | Probe::PdevStep | Probe::VdevStep))) {
+        if replace_list {
             self.stage = "UZ PASSIVE LIST";
             let n = wmi::passive_power_list(ch, cap, &mut cmd).map_err(|_| Error::Unsupported)?;
             self.command(&cmd[..n])?;
@@ -537,6 +539,12 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
         let n = wmi::station_start(ch, false, cap, &mut cmd).map_err(|_| Error::Unsupported)?;
         self.command(&cmd[..n])?;
         self.vdev_ack(true)?;
+        Ok(())
+    }
+
+    fn query_power(&mut self, ch: u8, cap: u8, diagnostic: Option<(fn(usize), Probe)>) -> Result<(), Error> {
+        self.tune_for_report(ch, cap, matches!(diagnostic, Some((_, Probe::Rate | Probe::Vdev | Probe::PdevStep | Probe::VdevStep))))?;
+        let mut cmd = [0; 128];
         let vdev = matches!(diagnostic, Some((_, Probe::Vdev)));
         let start_matches = self.check.start_pdev == Some(0) && self.check.start_mask == Some(1)
             && self.check.start_max_dbm == Some(i32::from(cap));
@@ -571,6 +579,8 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
             if let Some((sleep, Probe::PdevStep)) = diagnostic {
                 if matched && cap == 5 && self.check.list_submitted {
                     self.stage = "PDEV STEP";
+                    let mut fields = [0; 12];
+                    fields[4] = 3;
                     fields[8] = 4; // 2 dBm in half-dBm units, below the confirmed channel ceiling.
                     WmiWriter::new(&mut cmd, 0x4003).unwrap().tlv(82, &fields).unwrap();
                     if let Err(e) = self.command(&cmd[..20]) {

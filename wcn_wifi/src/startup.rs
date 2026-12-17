@@ -24,6 +24,7 @@ pub enum Mode {
     Ready,
     Station,
     PowerCheck,
+    Compare,
     Survey,
     Repeat,
     Peer,
@@ -33,19 +34,20 @@ pub enum Mode {
 
 // Leave time to observe the first shell frame before the enrolled diagnostic.
 pub fn panel_observation_ms(mode: Mode, private: bool) -> Option<usize> {
-    (private && mode == Mode::PowerCheck).then_some(6_000)
+    (private && matches!(mode, Mode::PowerCheck | Mode::Compare)).then_some(6_000)
 }
 
 // Only service the modem transport once the private diagnostic has an acknowledged vdev stop.
 pub fn keep_modem(mode: Mode, private: bool, stopped: bool) -> bool {
-    mode == Mode::PowerCheck && private && stopped
+    matches!(mode, Mode::PowerCheck | Mode::Compare) && private && stopped
 }
 
 pub fn mode(args: &str) -> Option<Mode> {
     let mut selected = Mode::Ready;
-    for arg in args.split_whitespace().filter(|a| a.starts_with("passive24") || a.starts_with("station")) {
+    for arg in args.split_whitespace().filter(|a| a.starts_with("passive24") || a.starts_with("station") || a.starts_with("compare")) {
         if selected != Mode::Ready { return None; }
         selected = match arg {
+            "compare8-b44" => Mode::Compare,
             "station24" => Mode::Station,
             "passive24" => Mode::Survey,
             "passive24-repeat" => Mode::Repeat,

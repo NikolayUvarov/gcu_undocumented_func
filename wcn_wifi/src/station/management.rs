@@ -3,16 +3,16 @@ use super::{peer, Error, Phase, Station};
 use crate::wmi_htt::{self as wmi, WmiIter, WmiWriter, BUF, POOL_SIZE};
 use dot11::{frame, scan};
 
-const TX_COMMAND: u16 = 422;
-const TX_COMPLETE: u32 = 0x7006;
+pub(crate) const TX_COMMAND: u16 = 422;
+pub(crate) const TX_COMPLETE: u32 = 0x7006;
 const TX_REPORT: u16 = 423;
-const TX_BUNDLE_COMPLETE: u32 = 0x7007;
+pub(crate) const TX_BUNDLE_COMPLETE: u32 = 0x7007;
 const TX_BUNDLE: u16 = 552;
-const PREFIX: usize = 64;
-pub(super) const DESCRIPTORS: u32 = 50;
+pub(crate) const PREFIX: usize = 64;
+pub(crate) const DESCRIPTORS: u32 = 50;
 
 // Reserve the final CE buffer, above CE4 and below the HTT receive ring.
-pub(super) const OFFSET: usize = POOL_SIZE - BUF;
+pub(crate) const OFFSET: usize = POOL_SIZE - BUF;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Reply {
@@ -24,7 +24,7 @@ fn field(bytes: &[u8]) -> Result<u32, Error> {
     Ok(u32::from_le_bytes(bytes.try_into().map_err(|_| Error::Transport)?))
 }
 
-fn report(id: u32, mut iter: WmiIter<'_>) -> Result<(u32, u32), Error> {
+pub(crate) fn report(id: u32, mut iter: WmiIter<'_>) -> Result<(u32, u32), Error> {
     let mut next = || iter.next_tlv().map_err(|_| Error::Transport);
     let (tag, body) = next()?.ok_or(Error::Transport)?;
     match (id, tag) {
@@ -47,6 +47,27 @@ fn report(id: u32, mut iter: WmiIter<'_>) -> Result<(u32, u32), Error> {
     }
 }
 
+pub(crate) fn encode(dma: &mut dyn wmi::Pool, id: u32, frame: &[u8; 160], n: usize, command: &mut [u8; 40 + PREFIX]) -> Result<usize, Error> {
+    if id >= DESCRIPTORS || !(24..=frame.len()).contains(&n) { return Err(Error::Transport); }
+    let addr = dma.base() + OFFSET as u64;
+    let prefix = n.next_multiple_of(4).min(PREFIX);
+    let mut fixed = [0; 28];
+    // Vdev zero, already tuned. The command carries a padded prefix and firmware reads the full DMA frame.
+    fixed[4..8].copy_from_slice(&id.to_le_bytes());
+    fixed[12..20].copy_from_slice(&addr.to_le_bytes());
+    fixed[20..24].copy_from_slice(&(n as u32).to_le_bytes());
+    fixed[24..28].copy_from_slice(&(prefix as u32).to_le_bytes());
+    let encoded = WmiWriter::new(command, wmi::WMI_MGMT_TX_SEND_CMDID).and_then(|mut w| {
+        w.tlv(TX_COMMAND, &fixed)?.tlv(wmi::TAG_ARRAY_BYTE, &frame[..prefix])?;
+        Ok(w.finish())
+    });
+    for (i, bytes) in frame.chunks_exact(4).enumerate() {
+        dma.store(OFFSET + i * 4, u32::from_le_bytes(bytes.try_into().unwrap()));
+    }
+    dma.barrier();
+    encoded.map_err(|_| Error::Transport)
+}
+
 impl Station<'_> {
     pub(super) fn submit(&mut self) -> Result<(), Error> {
         let id = self.radio.next_management;
@@ -63,24 +84,8 @@ impl Station<'_> {
         let Ok(n) = length else { return self.end(Error::Unsupported, 0); };
         let dma = self.io.pool();
         if !self.radio.station_pool(dma) { return self.end(Error::Transport, 0); }
-        let addr = dma.base() + OFFSET as u64;
-        let prefix = n.next_multiple_of(4).min(PREFIX);
-        let mut fixed = [0; 28];
-        // Vdev zero, already tuned. The command carries a padded prefix and firmware reads the full DMA frame.
-        fixed[4..8].copy_from_slice(&id.to_le_bytes());
-        fixed[12..20].copy_from_slice(&addr.to_le_bytes());
-        fixed[20..24].copy_from_slice(&(n as u32).to_le_bytes());
-        fixed[24..28].copy_from_slice(&(prefix as u32).to_le_bytes());
         let mut command = [0; 40 + PREFIX];
-        let encoded = WmiWriter::new(&mut command, wmi::WMI_MGMT_TX_SEND_CMDID).and_then(|mut w| {
-            w.tlv(TX_COMMAND, &fixed)?.tlv(wmi::TAG_ARRAY_BYTE, &frame[..prefix])?;
-            Ok(w.finish())
-        });
-        let Ok(size) = encoded else { return self.end(Error::Transport, 0); };
-        for (i, bytes) in frame.chunks_exact(4).enumerate() {
-            dma.store(OFFSET + i * 4, u32::from_le_bytes(bytes.try_into().unwrap()));
-        }
-        dma.barrier();
+        let Ok(size) = encode(dma, id, &frame, n, &mut command) else { return self.end(Error::Transport, 0); };
         self.radio.next_management += 1;
         self.pending = Some(id);
         if !self.io.submit_wmi(&command[..size]) { return self.end(Error::Transport, 0); }
