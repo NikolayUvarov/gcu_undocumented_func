@@ -92,6 +92,10 @@ impl Fabric {
 
     fn command(&mut self, addr: usize) {
         let command = self.ram.load(addr + 8);
+        let cap = match self.fault {
+            "low" | "w8b-first-empty-low" | "w8b-low-stale" | "w8b-low-start" => 2u32,
+            _ => 5,
+        };
         self.sent.push(command);
         self.queue(2, CREDIT.to_vec());
         match command {
@@ -125,11 +129,11 @@ impl Fabric {
             0x4003 => {
                 assert_eq!(self.ram.load(addr + 12), (82 << 16) | 12);
                 assert_eq!(self.ram.load(addr + 20), 3);
-                assert_eq!(self.ram.load(addr + 24), if self.fault == "low" { 4 } else { 10 });
+                assert_eq!(self.ram.load(addr + 24), 2 * cap);
             }
             0x3003 => {
                 assert_eq!(self.sent, [0x3a001, 0x4003, 0x3003]);
-                let expected = if self.fault == "low" { 2 } else { 5 };
+                let expected = cap;
                 assert_eq!(core::array::from_fn::<_, 10, _>(|i| self.ram.load(addr + 12 + 4 * i)), [
                     (79 << 16) | 4, 1, (18 << 16) | 28, (80 << 16) | 24,
                     2447, 2447, 0, 0x281, (2 * expected) * 0x10100, expected << 8,
@@ -145,7 +149,7 @@ impl Fabric {
                     let mut head = [0; 100];
                     head[4..8].copy_from_slice(&2447u32.to_le_bytes());
                     head[8] = 1;
-                    if self.fault == "w8b-first-empty" {
+                    if matches!(self.fault, "w8b-first-empty" | "w8b-first-empty-low") {
                         head[96] = 1;
                         self.report(0x4001, 37, &head, Some((0, &[])));
                         return;
@@ -193,7 +197,7 @@ impl Fabric {
                 if self.fault == "w8b-late" { return; }
                 let id = if self.fault == "w8b-wrong-id" { 2u32 }
                     else { u32::from(self.fault != "w8b") };
-                let numbers = [10, 0, 0, 0, 2, 0, 0, 0];
+                let numbers = if self.fault == "w8b-first-empty-low" { [0; 8] } else { [10, 0, 0, 0, 2, 0, 0, 0] };
                 let size = if self.fault == "w8b-short" { 4 } else { 8 };
                 self.report(0x400e, 476, &id.to_le_bytes(), Some((16, &numbers[..size])));
             }
@@ -206,7 +210,8 @@ impl Fabric {
                 head[0] = 4;
                 head[4] = 1;
                 let mut data = [0x5a; 256];
-                data[24..28].copy_from_slice(&10u32.to_le_bytes());
+                let reported = if self.fault == "w8b-low-stale" { 10 } else { 2 * cap };
+                data[24..28].copy_from_slice(&reported.to_le_bytes());
                 let mut size = data.len();
                 match self.fault {
                     "stats-other" => head[0] = 8,
@@ -248,7 +253,7 @@ impl Fabric {
                     || self.sent.ends_with(&[0x4003, 0x3003, 0x5003]);
                 assert_eq!(self.ram.load(addr + 8 + 76), u32::from(checking));
                 assert_eq!(self.ram.load(addr + 8 + 96), if checking { 0x281 } else { 0x201 });
-                let half = if self.fault == "low" { 4 } else { 10 };
+                let half = 2 * cap;
                 assert_eq!(self.ram.load(addr + 108), half << 8 | half << 16);
                 assert_eq!(self.ram.load(addr + 112), (half / 2) << 8);
                 if self.fault.starts_with("stats-") || self.fault.starts_with("w8b") {
@@ -256,7 +261,9 @@ impl Fabric {
                     if self.fault.starts_with("w8b") && self.fault != "w8b-no-mask" { started[16] = 1; }
                     if self.fault == "w8b-pdev" { started[24..28].copy_from_slice(&1u32.to_le_bytes()); }
                     started[28] = u8::from(self.fault.starts_with("stats-"));
-                    if self.fault != "stats-empty" { started[36] = 5; }
+                    if self.fault != "stats-empty" {
+                        started[36] = if self.fault == "w8b-low-start" { 5 } else { cap as u8 };
+                    }
                     self.report(0x5001, 40, &started, None);
                     return;
                 }
@@ -753,4 +760,34 @@ fn refreshed_list_is_passive_and_uses_the_approved_cap_for_the_single_bench_chan
     assert!(wmi::passive_power_list(8, 1, &mut cmd[..43]).is_err());
     assert_eq!(wmi::passive_channels(&[8], &mut cmd), Ok(44));
     assert_eq!(cmd[36..], [0; 8]);
+}
+
+#[test]
+fn passive_lower_request_cross_checks_the_start_and_stats_before_sampling_a_rate() {
+    for (fault, start, stat) in [
+        ("w8b-first-empty-low", 2, 4), ("w8b-low-stale", 2, 10), ("w8b-low-start", 5, 4),
+    ] {
+        let (mut io, mut dma) = Fabric::new();
+        let mut htc = endpoint();
+        let mut queue = Queue::new();
+        let mut radio = enabled(&dma);
+        let mut dev = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
+        dev.io.fault = fault;
+        dev.set_country(&mut radio, *b"UZ", &[(8, 2, false)]).unwrap();
+        assert_eq!(dev.check_rate(&radio, settle), Err(Error::Transport));
+        let state = dev.check();
+        assert!(state.list_submitted && state.stopped);
+        assert_eq!((state.cap_dbm, state.start_max_dbm, state.stats), (2, Some(start), PowerStats::HalfDbm(stat)));
+        assert_eq!(state.tpc, Tpc::ZeroTail);
+        if start == 2 && stat == 4 {
+            assert_eq!(state.ofdm6, RateReport::Raw { maximum: 0, minimum: 0 });
+            assert!(matches!(state.first_table, policy::FirstTable::Reply { shape: Tpc::ZeroTail, .. }));
+            assert_eq!(dev.io.sent, [0x3a001, 0x4003, 0x3003, 0x5003, 0x400c, 0x16001, 0x401b, 0x400c, 0x5006]);
+        } else {
+            assert_eq!(state.ofdm6, RateReport::Skipped);
+            assert_eq!(dev.io.sent, [0x3a001, 0x4003, 0x3003, 0x5003, 0x400c, 0x16001, 0x5006]);
+        }
+        assert!(!dev.bank && !dev.started && dev.ap.is_none() && dev.allowed().is_empty());
+        assert!(!dev.prepare(AP, 8));
+    }
 }
