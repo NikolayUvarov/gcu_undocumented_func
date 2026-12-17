@@ -73,6 +73,13 @@ After the Live run a normal cable boot reported confirmed B30 and the
 agent returned the ring. This was a warm restart. Neither a cold cycle,
 a second card nor the step responsible for the earlier damage was tested.
 
+## Follow-up on 2026-12-17 UTC
+
+[Effector](100005-MOB-0081-poco-effector-update.md) confirmed the warm
+B30 to A31, A31 to B32 and B32 to A33 updates. Each returned the next
+boot record in a fresh ring. No physical FAT comparison or cold power
+cycle was done in those trials. The divergence investigation stays open.
+
 ## Related
 
 [JR510 SD host](100005-DRV-0146-the-poco-c40s-microsd-host.md),
