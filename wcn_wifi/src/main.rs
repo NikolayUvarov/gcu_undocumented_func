@@ -549,7 +549,7 @@ fn main(_info: &'static BootInfo) {
                                         state.start_max_dbm, state.stats, state.stats_len, state.stopped, state.settling_ms);
                                     mind::println!("{} W8: START MAC/PDEV {:?} TPC PDEV {:?}", TAG, state.start_pdev, state.pdev);
                                     if option_env!("MIND_POCO_RATE_PROBE") == Some("ofdm6") {
-                                        mind::println!("{} W8: OFDM6 {:?} STOP {}", TAG, state.ofdm6, state.stopped);
+                                        mind::println!("{} W8: OFDM6 PDEV1 {:?} STOP {}", TAG, state.ofdm6, state.stopped);
                                         mind::println!("{} W8: PDEV1 TPC {:?} STOP {}", TAG, state.first_table, state.stopped);
                                     }
                                     state.stopped

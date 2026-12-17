@@ -133,3 +133,19 @@ same process-wide tick counter. The host fixture now isolates the
 clock per test thread. A regression advances a second device 4096 ticks
 and checks that the first device advances one tick. Device deadlines
 and the real driver clock are unchanged.
+
+### First peripheral and empty table on the handset, 2026-12-17
+
+The second volume-matched passive run (46ac1f9f6 with Live validation
+at 01524aee9) saw six BSS and five WPA2 CCMP candidates. On UZ 2447 MHz
+the START maximum was 5 dBm, mask 1 and the separate statistic 10 half-dBm.
+GET_TPC addressed to the SoC reported PDEV 1. The follow-up table
+addressed to PDEV 1 echoed that ID but still returned ZeroTail, zero
+rates and zero bytes, like the original SoC query. STOP succeeded.
+Changing the table destination alone does not supply the missing data.
+
+Address the single OFDM6 query directly to PDEV 1 in the passive bench,
+require the same ID in the response and report both raw words. Keep the
+follow-up table strictly diagnostic. A missing or empty initial table
+still denies the station. The raw words have no assumed unit and grant
+no permission to transmit. No new commands in a normal join.
