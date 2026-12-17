@@ -171,7 +171,7 @@ The stream is the one `blocks pattern` writes: byte `i` of a run is `(i × 31 + 
 - after a reboot, every segment kept is listed with the SHA-256 the test computes for its bytes and read back whole;
 - a fourth writer, cut by the reboot in its first segment, leaves it reported begun and not committed, and a writer opened again goes on after it;
 - one writer unpaced, 16 segments of 128 KiB with 2 generations kept, then three unpaced at once: the throughput, and how long a begin and a commit take while others write;
-- once the three unpaced writers have ended, each one's two newest generations are listed from the store with the SHA-256 the test computes and checked whole. A writer's figures are reported only if its log was read, as only one ended program keeps its unread log.
+- once the three unpaced writers have ended, each one's two newest generations are listed from the store with the SHA-256 the test computes and checked whole. A writer's figures are reported only if its log was read, as the kernel keeps the unread logs of only the last few ended programs (one until 205-KRN-0414, four since, 2026-12-17).
 
 **QEMU:** `store_archive_ram_check`, in the same suite: the single unpaced writer's shape on the RAM disk, each commit reported `volatile`, and the segments kept read back whole.
 
