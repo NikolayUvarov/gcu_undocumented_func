@@ -439,6 +439,10 @@ fn passive_channel(channel: u8) -> [u8; 24] {
 
 /// Passive 2.4 GHz survey only. The station chooses a permitted set before calling.
 pub fn passive_channels(channels: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    channel_list(channels, 0, out)
+}
+
+fn channel_list(channels: &[u8], cap: u8, out: &mut [u8]) -> Result<usize, Error> {
     if channels.is_empty() || channels.len() > 13 { return Err(Error::InvalidFrame); }
     let mut entries = [0u8; 28 * 13];
     for (i, &channel) in channels.iter().enumerate() {
@@ -447,7 +451,9 @@ pub fn passive_channels(channels: &[u8], out: &mut [u8]) -> Result<usize, Error>
         }
         let entry = &mut entries[i * 28..][..28];
         entry[..4].copy_from_slice(&[24, 0, 80, 0]);
-        entry[4..].copy_from_slice(&passive_channel(channel));
+        let mut fields = passive_channel(channel);
+        channel_limits(&mut fields, cap);
+        entry[4..].copy_from_slice(&fields);
     }
     let mut cmd = WmiWriter::new(out, 0x3003)?;
     cmd.tlv(79, &(channels.len() as u32).to_le_bytes())?.tlv(TAG_ARRAY_STRUCT, &entries[..28 * channels.len()])?;
@@ -455,6 +461,18 @@ pub fn passive_channels(channels: &[u8], out: &mut [u8]) -> Result<usize, Error>
 }
 
 pub const JR510_SURVEY: &[u8] = &[1, 6, 8, 11];
+
+// The initial world survey stays at zero. This replaces its list on the UZ receive-only bench.
+pub(crate) fn passive_power_list(channel: u8, cap: u8, out: &mut [u8]) -> Result<usize, Error> {
+    if channel != 8 || !(1..=5).contains(&cap) { return Err(Error::InvalidFrame); }
+    channel_list(&[channel], cap, out)
+}
+
+fn channel_limits(fields: &mut [u8; 24], cap: u8) {
+    fields[17] = 2 * cap;
+    fields[18] = 2 * cap;
+    fields[21] = cap;
+}
 
 /// Create the station on vdev zero, using only the address confirmed by DMS and WMI.
 pub fn station_vdev(mac: [u8; 6], out: &mut [u8]) -> Result<usize, Error> {
@@ -498,9 +516,7 @@ pub(crate) fn station_start(channel: u8, active: bool, cap: u8, out: &mut [u8]) 
     let mut fields = passive_channel(channel);
     if cap > 5 || (active && cap == 0) { return Err(Error::InvalidFrame); }
     if active { fields[12] &= !0x80; }
-    fields[17] = 2 * cap;
-    fields[18] = 2 * cap;
-    fields[21] = cap;
+    channel_limits(&mut fields, cap);
     let mut cmd = WmiWriter::new(out, WMI_VDEV_START_REQUEST_CMDID)?;
     cmd.tlv(88, &fixed)?.tlv(80, &fields)?.tlv(TAG_ARRAY_STRUCT, &[])?;
     Ok(cmd.finish())

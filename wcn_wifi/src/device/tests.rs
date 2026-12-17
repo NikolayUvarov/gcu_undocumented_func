@@ -127,6 +127,14 @@ impl Fabric {
                 assert_eq!(self.ram.load(addr + 20), 3);
                 assert_eq!(self.ram.load(addr + 24), if self.fault == "low" { 4 } else { 10 });
             }
+            0x3003 => {
+                assert_eq!(self.sent, [0x3a001, 0x4003, 0x3003]);
+                let expected = if self.fault == "low" { 2 } else { 5 };
+                assert_eq!(core::array::from_fn::<_, 10, _>(|i| self.ram.load(addr + 12 + 4 * i)), [
+                    (79 << 16) | 4, 1, (18 << 16) | 28, (80 << 16) | 24,
+                    2447, 2447, 0, 0x281, (2 * expected) * 0x10100, expected << 8,
+                ]);
+            }
             0x400c => {
                 assert_eq!(self.ram.load(addr + 12), (171 << 16) | 8);
                 if self.sent.ends_with(&[0x401b, 0x400c]) {
@@ -694,6 +702,7 @@ fn one_passive_rate_query_after_the_measured_zero_tail_cannot_unlock_transmissio
         let stopped = fault != "w8b-no-stop";
         assert_eq!(result, Err(if stopped { Error::Transport } else { Error::Timeout }), "{fault}");
         let state = dev.check();
+        assert!(state.list_submitted);
         assert_eq!((state.tpc, state.ofdm6, state.stopped), (Tpc::ZeroTail, expected, stopped), "{fault}");
         assert!(!dev.bank && !dev.started && dev.ap.is_none() && dev.allowed().is_empty());
         assert!(!dev.prepare(AP, 8));
@@ -712,11 +721,35 @@ fn one_passive_rate_query_after_the_measured_zero_tail_cannot_unlock_transmissio
         };
         assert_eq!(state.first_table, table);
         if expected == Skipped {
-            assert_eq!(dev.io.sent, [0x3a001, 0x4003, 0x5003, 0x400c, 0x16001, 0x5006]);
+            assert_eq!(dev.io.sent, [0x3a001, 0x4003, 0x3003, 0x5003, 0x400c, 0x16001, 0x5006]);
         } else if expected == raw {
-            assert_eq!(dev.io.sent, [0x3a001, 0x4003, 0x5003, 0x400c, 0x16001, 0x401b, 0x400c, 0x5006]);
+            assert_eq!(dev.io.sent, [0x3a001, 0x4003, 0x3003, 0x5003, 0x400c, 0x16001, 0x401b, 0x400c, 0x5006]);
         } else {
-            assert_eq!(dev.io.sent, [0x3a001, 0x4003, 0x5003, 0x400c, 0x16001, 0x401b, 0x5006]);
+            assert_eq!(dev.io.sent, [0x3a001, 0x4003, 0x3003, 0x5003, 0x400c, 0x16001, 0x401b, 0x5006]);
         }
     }
+}
+
+#[test]
+fn refreshed_list_is_passive_and_uses_the_approved_cap_for_the_single_bench_channel() {
+    let mut cmd = [0xff; 44];
+    let mut start = [0xff; 112];
+    for cap in 0..=u8::MAX {
+        if !(1..=5).contains(&cap) {
+            assert!(wmi::passive_power_list(8, cap, &mut cmd).is_err());
+            continue;
+        }
+        assert_eq!(wmi::passive_power_list(8, cap, &mut cmd), Ok(44));
+        assert_eq!(wmi::station_start(8, false, cap, &mut start), Ok(112));
+        assert_eq!(&cmd[16..], &start[80..108]);
+        assert_eq!(&cmd[32..36], &0x281u32.to_le_bytes());
+        assert_eq!(&cmd[36..], &[0, 2 * cap, 2 * cap, 0, 0, cap, 0, 0]);
+        assert_eq!(&start[76..80], &1u32.to_le_bytes());
+    }
+    for ch in 0..=u8::MAX {
+        if ch != 8 { assert!(wmi::passive_power_list(ch, 1, &mut cmd).is_err()); }
+    }
+    assert!(wmi::passive_power_list(8, 1, &mut cmd[..43]).is_err());
+    assert_eq!(wmi::passive_channels(&[8], &mut cmd), Ok(44));
+    assert_eq!(cmd[36..], [0; 8]);
 }

@@ -149,3 +149,17 @@ require the same ID in the response and report both raw words. Keep the
 follow-up table strictly diagnostic. A missing or empty initial table
 still denies the station. The raw words have no assumed unit and grant
 no permission to transmit. No new commands in a normal join.
+
+### Direct rate result and passive list control, 2026-12-17
+
+The volume-matched 8f73379bd run returned PDEV 1 with both raw words
+zero. The targeted table again reported zero rates. START, channel
+statistics, six BSS, five WPA2 candidates and STOP matched the prior run.
+B30 reconnected to the pinned service over USB after restoration.
+
+The startup survey sends four passive channels with zero power. The
+country response arrives later. For the next passive OFDM6 experiment
+refresh the list after country confirmation, with just channel 8 and
+the same bounded power fields as the receive-only START. Compare with
+8f73379bd. A submitted list is not a firmware acknowledgement. No change
+to a normal survey, join decision, passive flag or hardware ACK setting.
