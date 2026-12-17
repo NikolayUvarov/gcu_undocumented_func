@@ -1,6 +1,6 @@
 # 100006-DRV-0159 — `i2c_hid`: UN-F9B's touch screen (Goodix GDIX1002, HID over I2C on Intel LPSS) as the pointer
 
-**Type:** driver · **Owner:** `DRV` (Claude session, for `MOB`'s 100006) · **Priority:** P1 · **Status:** open (2026-12-17: driver and host tests written, built for x86_64; not started by init on `main`; the machine not reached yet) · **Blocked by:** init's part and a boot image (KRN, [below](#what-init-must-lend)) · **Roadmap:** H / G / 100006 · **Constitution:** MC-1.3, MC-3.1, MC-12.1, MC-12.2, MC-12.3
+**Type:** driver · **Owner:** `DRV` (Claude session, for `MOB`'s 100006) · **Priority:** P1 · **Status:** open (2026-12-17: driver and host tests written, built for x86_64; not started by init on `main`; the machine not reached yet) · **Blocked by:** [100006-KRN-0417](100006-KRN-0417-i2c-hid-in-init-un-f9bs-touch-screen.md) (init's part and the boot image; KRN delegated it to DRV, branch `claude/100006-KRN-0417-i2c-hid-in-init`, in KRN's review) · **Roadmap:** H / G / 100006 · **Constitution:** MC-1.3, MC-3.1, MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -33,7 +33,7 @@ One ring-3 process, `i2c_hid/`, owns one LPSS I2C function and speaks HID over I
 
 ## What init must lend
 
-This is KRN's part (`init/src/main.rs`, `common/abi.rs`). The request is on `internal-dev-messages` (link below).
+This is KRN's part (`init/src/main.rs`, `common/abi.rs`): [100006-KRN-0417](100006-KRN-0417-i2c-hid-in-init-un-f9bs-touch-screen.md). It was asked on `internal-dev-messages` (`KRN/2026-12-17T0900Z-DRV-init-part-for-i2c-hid-un-f9b-touch.md`). KRN numbered it and delegated it to DRV (`DRV/2026-12-17T0926Z-KRN-100006-krn-0417-i2c-hid-in-init-delegated.md`). It is made on `claude/100006-KRN-0417-i2c-hid-in-init` and is in KRN's review. A bench branch for UN-F9B alone, `claude/100006-DRV-0159-bench` (marked BENCH, never for the queue), fixes the function in a constant instead of reading the tables.
 
 - A boot image `i2c_hid`, configurable, last before the shell. That is handoff 53.
 - On x86 only, when the machine's DSDT or SSDT names `GDIX1002` on an LPSS I2C controller: that function's BAR0 as `PLATFORM_DEVICE_BAR_IDLE` in `SLOT_DEV0`, and the input privilege in `SLOT_PRIV`.
@@ -61,7 +61,7 @@ The existing `hid`, `jr510_accel`, `magic_trackpad`, `lock_lights`, `trackpad_se
 - [ ] The ACPI facts read from this machine's tables: the bus, the address, the HID descriptor register, the interrupt pin, reset and power GPIOs, and FMCN.
 - [ ] On UN-F9B, a bench image: the controller starts, the HID descriptor and report descriptor are read and logged.
 - [ ] Taps at the four corners and a drag reach `wm` at the right places, with the log's coordinates.
-- [ ] `hwdocs/goodix-gdix1002.md` and `hwdocs/intel-lpss-i2c.md` hold the facts, with sources. The board doc's touch row states what runs.
+- [ ] `hwdocs/goodix-gdix1002.md` and `hwdocs/intel-lpss-i2c.md` (written; the machine's own facts still to add) hold the facts, with sources. The board doc's touch row states what runs.
 - [ ] KRN's init part on `main` (its own task), then this driver's `main` landing.
 
 ## Related
