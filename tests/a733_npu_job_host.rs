@@ -330,3 +330,48 @@ fn several_jobs_share_one_submit_and_the_stride_two_input_is_reshuffled() {
     } } }
     assert_eq!((low.out_width(), low.out_height()), (4, 4));
 }
+
+// The 16-bit stream (the thirteenth board run's probes, 2026-12-17): each order's bytes, and the same Huffman coder.
+#[test]
+fn a_16_bit_blocks_bytes_follow_its_order() {
+    let block: [i16; 9] = [258, -3, 0, 0, 0, 0, 0, 0, 0x7fff];
+    let low = job::block_bytes16(job::Order16::Low, &block);
+    assert_eq!(&low[..4], &[0x02, 0x01, 0xfd, 0xff]);
+    assert_eq!(&low[16..], &[0xff, 0x7f]);
+    assert_eq!(&job::block_bytes16(job::Order16::High, &block)[..4], &[0x01, 0x02, 0xff, 0xfd]);
+    let planes = job::block_bytes16(job::Order16::Planes, &block);
+    assert_eq!((&planes[..2], planes[8], &planes[9..11], planes[17]), (&[0x02u8, 0xfd][..], 0xff, &[0x01u8, 0xff][..], 0x7f));
+}
+
+#[test]
+fn a_16_bit_stream_low_byte_first_is_the_8_bit_coder_on_its_bytes() {
+    // One kernel a core: nine 16-bit weights (in_ch 9, 1x1) are the 8-bit stream of their 18 low-first bytes (in_ch 18),
+    // which golden bytes from Mesa check; the header's bit16 flag and the six-byte biases differ.
+    let w16: Vec<i16> = (0..27).map(|i| (i as i16 - 13) * 517).collect();
+    let bytes: Vec<u8> = w16.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let q = [Quant { scale: 1.0, zero: 0 }, Quant { scale: 1.0 / 4096.0, zero: 0 }, Quant { scale: 1.0, zero: 0 }];
+    let (z, b8) = ([0u8; 27], [0i32; 3]);
+    let c16 = Conv::pointwise(16, 16, 9, 3, q, &z, &b8);
+    let c8 = Conv::pointwise(16, 16, 18, 3, q, &bytes, &b8);
+    let bias = [5i64, -6, 1 << 40];
+    let mut s16 = vec![0u8; job::coefficient_room16(&A733, &c16)];
+    let n16 = job::coefficients16(&A733, &c16, &w16, &bias, job::Order16::Low, &mut s16).unwrap();
+    let mut s8 = vec![0u8; job::coefficient_room(&A733, &c8)];
+    let n8 = job::coefficients(&A733, &c8, &mut s8).unwrap();
+    assert_eq!((s16[0], s8[0]), (0x12, 0x10));
+    assert_eq!(&s16[1..n8 - 12], &s8[1..n8 - 12]);
+    assert_eq!(n16, n8 - 12 + 18);
+    for oc in 0..3 {
+        let want = bias[oc] + 128 * w16[9 * oc..9 * oc + 9].iter().map(|&w| w as i64).sum::<i64>();
+        let got = (0..6).fold(0i64, |acc, k| acc | (s16[n8 - 12 + 6 * oc + k] as i64) << (8 * k)) << 16 >> 16;
+        assert_eq!(got, want);
+    }
+}
+
+#[test]
+fn widened_biases_are_six_bytes_sign_extended() {
+    let mut out = vec![0u8; 64 + 12 + 6];
+    for (i, b) in [-384i32, 33024].iter().enumerate() { out[64 + 4 * i..68 + 4 * i].copy_from_slice(&b.to_le_bytes()); }
+    assert_eq!(job::widen_biases(&mut out, 72, 2), Ok(76));
+    assert_eq!(&out[64..76], &[0x80, 0xfe, 0xff, 0xff, 0xff, 0xff, 0x00, 0x81, 0, 0, 0, 0]);
+}
