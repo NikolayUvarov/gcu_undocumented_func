@@ -62,6 +62,17 @@ Neither a failed card nor a fault in a particular writer is established.
   end-to-end network update. A cold restart after confirmation and the
   cause of the damage remain open.
 
+## Read-only recheck on the paired phone, 2026-12-17
+
+Before the passive Wi-Fi run, both FATs compared equal with 42,558
+free clusters and no bad cluster marks. BOOT1, sequence 68, confirms
+B30 with A28 as fallback. BOOT0 is the older unconfirmed sequence 67.
+The channel metadata and signed manifests matched the retained releases.
+The kernel, init, wm, usb_host and usb_hid hashes matched in both slots.
+After the Live run a normal cable boot reported confirmed B30 and the
+agent returned the ring. This was a warm restart. Neither a cold cycle,
+a second card nor the step responsible for the earlier damage was tested.
+
 ## Related
 
 [JR510 SD host](100005-DRV-0146-the-poco-c40s-microsd-host.md),
