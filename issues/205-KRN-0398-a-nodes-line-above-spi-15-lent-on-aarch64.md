@@ -38,8 +38,40 @@ Each of these services polls today.
 - The H5's lines below 16 are lent as before (the devicetree suite).
 - On the A733, the NPU's SPI 65 is lent to `a733_npu`, which then waits instead of polling: MOB's board run, recorded with its build.
 
+## Progress
+
+**2026-12-16, on `claude/205-KRN-0398-node-lines-above-spi-15`** (98c1d6575):
+
+- **The table:** `NODE_SPI` in `kernel/src/arch/aarch64/interrupts.rs`, 16 entries, line `NODE_FIRST + k` past the 16 MSI lines.
+  - `platform::node_line` returns the line, or None past the distributor's lines, in GICv2m's frame or with every entry taken.
+  - `irq_masked`, `set_irq_masked` and `acknowledge` map lines and SPIs both ways. An SPI no line has is masked for good.
+  - `STAT_IRQS` lists the node lines lent.
+  - `NODE_LINES` is 0 on x86 and wasm, so their lines do not change.
+- **Not a host test but a test kernel:** the table reads the distributor, so plan item 5 became a QEMU check.
+  - `node-line-test`, built with `contained-read-test`: SPI 40 is lent as line 32 and again as 32, SPI 41 as 33, and SPI 2000 is refused. SPI 40, set pending at the distributor, is taken as line 32 and left masked.
+  - `tests/aarch64_smoke.py` checks it.
+- **Run in this session's container** (QEMU virt, GICv3, TCG):
+  - `tests/aarch64_smoke.py` passes with the new check;
+  - the devicetree suite passes, its console channel on a line below 16 among it;
+  - the kernel builds for x86_64, aarch64 and wasm64.
+- **Left:**
+  - the kernel budget's raise, in a commit of its own after round 243;
+  - criterion 3, MOB's A733 run.
+- **Not changed:** the console's channel compares the kernel's line with the board's SPI. A console UART above SPI 15 would need the same mapping; no board has one yet.
+
+**2026-12-17:** landed in round 246 (`main` 898111e4f22d), the kernel's budget raised to 9002 in a commit of its own. The gate's aarch64 groups passed (r246b), the board from a device tree under U-Boot among them. Criteria 1 and 2 hold. Left: criterion 3, MOB's A733 run.
+
 ## Related
 
 - [178-KRN-0341](178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md): part B's line.
 - [205-KRN-0388](205-KRN-0388-the-a733s-sdio-for-the-aic8800-in-init.md): no interrupt until this task.
 - 205-KRN-0352 (in `issues-done/`): the GMAC polls.
+
+**Tested again** at 3442690972, with main's round 243 merged and 205-KRN-0396 merged under it: this session's container, QEMU under TCG.
+- **The aarch64 build with fixtures:** done.
+- **`tests/aarch64_smoke.py`:** 22 checks passed, the test kernel's line among them: `NODE LINE TEST: SPI 40 AS LINE Some(32), AGAIN Some(32), SPI 41 AS Some(33), SPI 2000 AS None; RAISED AS LINE Some(32), MASKED AFTER: true`.
+- **The devicetree suite:** 6 checks passed.
+- **The kernel** builds for x86_64, aarch64 and wasm64.
+- **The budget** is 9002: 8970 after 205-KRN-0396, then this task's 32 lines in its own commit.
+
+**Criterion 3** is MOB's run on the A733: SPI 65 lent to `a733_npu`.

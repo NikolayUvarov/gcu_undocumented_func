@@ -147,10 +147,15 @@ impl Heap {
     // of the task's own, at each of its pages, so a late access reads zeros and writes there instead of faulting
     // (000-KRN-0152); with no room for that page, for a device or for a task that ended (no `sink`), the range is left
     // unmapped. Returns whether anything changed and how many such pages were put in.
-    pub fn revoke(&mut self, space: &mut Space, nodes: &[u64], reclaim: bool, sink: bool) -> (bool, usize) {
+    pub fn revoke(&mut self, space: &mut Space, nodes: &[u64], reclaim: bool, sink: bool) -> (bool, usize) { self.revoke_where(space, reclaim, sink, |b| nodes.contains(&b.node)) }
+    // The same for every foreign mapping of a physical range: memory lent by a task that ended (205-KRN-0396).
+    pub fn revoke_range(&mut self, space: &mut Space, physical: usize, size: usize, reclaim: bool, sink: bool) -> (bool, usize) {
+        self.revoke_where(space, reclaim, sink, |b| b.physical < physical + size && physical < b.physical + b.size)
+    }
+    fn revoke_where(&mut self, space: &mut Space, reclaim: bool, sink: bool, pick: impl Fn(&Block) -> bool) -> (bool, usize) {
         let (mut any, mut sinks) = (false, 0);
         for index in 0..self.blocks.len() {
-            let Some(block) = self.blocks[index].as_ref().filter(|b| b.memory.is_none() && nodes.contains(&b.node)) else { continue };
+            let Some(block) = self.blocks[index].as_ref().filter(|b| b.memory.is_none() && pick(b)) else { continue };
             let (address, size, writable, device) = (block.address, block.size, block.writable, block.device);
             space.unmap_leaves(address, size);
             self.shared -= size; self.blocks[index] = None; any = true;

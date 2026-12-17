@@ -28,7 +28,7 @@ const HOLD_NS: u64 = 1_000_000_000;
 // Interrupt lines: 1..15 on the PIC, then MSI-X vectors 0x40..0x4F as lines 16..31 (allocated by PLATFORM_DEVICE_MSIX).
 // Every task's log also goes to the kernel's console while no driver holds it (aarch64: until the shell takes the PL011).
 static MIRROR_LOGS: AtomicBool = AtomicBool::new(cfg!(any(target_arch = "aarch64", target_arch = "wasm64")));
-use context::{Event, MSI_FIRST}; const MSI_VECTORS: usize = 16; const LINES: usize = MSI_FIRST + MSI_VECTORS;
+use context::{Event, MSI_FIRST, NODE_LINES}; const MSI_VECTORS: usize = 16; const LINES: usize = MSI_FIRST + MSI_VECTORS + NODE_LINES;
 const MSI_WHOLE: u16 = u16::MAX; // in `msi`: a device's MSI, not an MSI-X entry
 // An MSI storm (000-KRN-0077): this many messages that found the last one not yet taken, within STORM_MS.
 const STORM_LOST: u32 = 1000; const STORM_MS: u64 = 100; const STORM_SAY_MS: u64 = 10_000;
@@ -782,6 +782,25 @@ impl Scheduler {
         true
     }
 
+    // Memory of a task that ended, lent to others (205-KRN-0396): every capability to it and every mapping of it goes, as
+    // CAP_REVOKE on each would (a lease's place becomes the borrower's own page); true while a CPU must switch away first.
+    unsafe fn revoke_lent(&mut self, physical: usize, size: usize) -> bool {
+        let (cpu, current, mut wait) = (cpu::id(), self.current, false);
+        let lent = |c: &Capability| matches!(*c, Capability::Memory(p, s, _) if p < physical + size && physical < p + s);
+        for slot in 1..self.tasks.len() {
+            let Some(held) = self.tasks[slot].as_ref().map(|t| t.cspace.len()) else { continue };
+            for index in 1..held { if self.tasks[slot].as_ref().unwrap().cspace[index].as_ref().is_some_and(lent) { self.remove(slot, index); } }
+            let task = self.tasks[slot].as_mut().unwrap();
+            if task.pending_cap.as_ref().is_some_and(|p| lent(&p.cap)) { let pending = task.pending_cap.take(); self.forget_send(pending); }
+            let task = self.tasks[slot].as_mut().unwrap();
+            let remote = task.cpu != cpu && current[task.cpu] == slot;
+            let (changed, made) = task.heap.revoke_range(&mut task.space, physical, size, !remote, task.state != State::Exited);
+            if changed && remote { self.flush[task.cpu] = true; wait = true; cpu::wake(task.cpu); }
+            if made > 0 { self.walk_payers(slot, |t| t.memory_tree += made * HEAP_PAGE_SIZE); }
+        }
+        wait
+    }
+
     // Frees exited tasks only after their CPU has switched to a different CR3.
     fn reap(&mut self) {
         let mut released: Vec<Region> = Vec::new();
@@ -795,7 +814,12 @@ impl Scheduler {
                 list.remove(at);
                 if list.is_empty() { *list = Vec::new(); } else if let Some(exact) = exact_copy(list) { *list = exact; }
             }
-            released.extend(task.heap.take_regions()); released.extend(task.screen.take());
+            // What it lent goes from its borrowers, as CAP_REVOKE would, and is kept while a CPU may still reach it (205-KRN-0396).
+            for region in task.heap.take_regions() {
+                let (at, length) = (region.ptr() as usize, region.len());
+                if self.referenced(at, length) && unsafe { self.revoke_lent(at, length) } { self.orphans.push(Orphan { region, owner: None }); reap_soon(); }
+            }
+            released.extend(task.screen.take());
         }
         self.tasks.shrink(); // empty chunks at the end of the table go back to the kernel heap
         // The IRQ binding is removed once nobody owns the line capability anymore.
@@ -1001,8 +1025,7 @@ impl Scheduler {
             }
             PLATFORM_NODES => Self::copy_out(crate::platform_nodes::table().as_bytes()),
             PLATFORM_NODE_IRQ => {
-                let line = crate::platform_nodes::table().line(a, b).ok_or(ERR_NOT_FOUND)?;
-                if !platform::node_line(line) { return Err(ERR_NOT_FOUND); }
+                let line = platform::node_line(crate::platform_nodes::table().line(a, b).ok_or(ERR_NOT_FOUND)?).ok_or(ERR_NOT_FOUND)?;
                 if self.console.is_some() && platform::console_line() == Some(line as usize) { return Err(ERR_BUSY); }
                 if self.second.is_some() && platform::second_line() == Some(line as usize) { return Err(ERR_BUSY); }
                 Ok(Capability::Interrupt(line as u8))
