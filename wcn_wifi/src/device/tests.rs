@@ -143,6 +143,12 @@ impl Fabric {
                 ]);
             }
             0x5008 => {
+                if self.sent.ends_with(&[0x16001, 0x5008]) {
+                    let raw = if self.sent.len() == 7 { 4 } else { 2 };
+                    assert_eq!(core::array::from_fn::<_, 4, _>(|i| self.ram.load(addr + 12 + 4 * i)),
+                        [(95 << 16) | 12, 0, 0x38, raw]);
+                    return;
+                }
                 assert_eq!(self.sent, [0x3a001, 0x4003, 0x3003, 0x5003, 0x5008]);
                 assert_eq!(core::array::from_fn::<_, 4, _>(|i| self.ram.load(addr + 12 + 4 * i)),
                     [(95 << 16) | 12, 0, 0x38, 2 * cap]);
@@ -237,16 +243,30 @@ impl Fabric {
                 head[4] = 1;
                 let mut data = [0x5a; 256];
                 let second = self.sent.ends_with(&[0x16001, 0x4003, 0x16001]);
-                let reported = match (self.fault, second) {
+                let vdev = self.sent.ends_with(&[0x5008, 0x16001]);
+                let reported = if vdev {
+                    let first = self.sent.len() == 8;
+                    match self.fault {
+                        "w8b-vstep-half" => if first { 4 } else { 2 },
+                        "w8b-vstep-dbm" => if first { 8 } else { 4 },
+                        "w8b-vstep-over" => 12,
+                        "w8b-vstep-gap" => 6,
+                        "w8b-vstep-late" => return,
+                        "w8b-vstep-last" if !first => return,
+                        _ => 10,
+                    }
+                } else { match (self.fault, second) {
                     ("w8b-step-late", true) => return,
                     ("w8b-step-first", false) | ("w8b-step", true) | ("w8b-step-stop", true) => 4,
                     ("w8b-step-high", true) => 12,
                     ("w8b-low-stale", _) => 10,
                     _ => 2 * cap,
-                };
+                } };
                 data[24..28].copy_from_slice(&reported.to_le_bytes());
                 let mut size = data.len();
                 match self.fault {
+                    "w8b-vstep-short" if vdev => size = 24,
+                    "w8b-vstep-changed" if vdev => size = 240,
                     "stats-other" => head[0] = 8,
                     "stats-pdev" => head[28] = 1,
                     "stats-short" => size = 24,
@@ -321,7 +341,7 @@ impl Fabric {
                 if self.fault == "w8b-vdev-late" { self.report(0x500a, 641, &[0; 8], None); }
                 if self.fault == "w8b-first-late" { self.report(0x4001, 37, &[0; 100], Some((17, &[10; 12]))); }
                 if self.fault == "w8b-late" { self.report(0x400e, 476, &[0; 4], Some((16, &[0; 8]))); }
-                if self.fault == "w8b-step-late" { self.report(0x1d004, 70, &[0; 56], None); }
+                if matches!(self.fault, "w8b-step-late" | "w8b-vstep-last" | "w8b-vstep-late") { self.report(0x1d004, 70, &[0; 56], None); }
                 if !matches!(self.fault, "w8b-no-stop" | "w8b-step-stop") { self.queue(2, htc_packet(1, &[2, 0x50, 0, 0, 4, 0, 41, 0, 0, 0, 0, 0])); }
             }
             0x5005 | 0x5007 => {}
@@ -909,6 +929,49 @@ fn pdev_step_only_lowers_one_limit_after_a_matching_passive_baseline() {
         assert_eq!(state.stopped, fault != "w8b-step-stop");
         let mut expected = vec![0x3a001, 0x4003, 0x3003, 0x5003, 0x400c, 0x16001];
         if after != Skipped { expected.extend([0x4003, 0x16001]); }
+        expected.push(0x5006);
+        assert_eq!(dev.io.sent, expected, "{fault}");
+        assert!(!dev.bank && !dev.started && dev.ap.is_none() && dev.allowed().is_empty());
+        assert!(!dev.prepare(AP, 8));
+    }
+}
+
+#[test]
+fn vdev_step_never_raises_power_restarts_the_channel_or_enables_a_peer() {
+    use PowerStats::*;
+    for (fault, first, last, raw) in [
+        ("w8b-vstep-half", HalfDbm(4), HalfDbm(2), Some(2)),
+        ("w8b-vstep-dbm", HalfDbm(8), HalfDbm(4), Some(2)),
+        ("w8b-vstep-same", HalfDbm(10), HalfDbm(10), Some(2)),
+        ("w8b-vstep-over", HalfDbm(12), Skipped, Some(4)),
+        ("w8b-vstep-gap", HalfDbm(6), Skipped, Some(4)),
+        ("w8b-vstep-changed", HalfDbm(10), Skipped, Some(4)),
+        ("w8b-vstep-short", BadReply, Skipped, Some(4)),
+        ("w8b-vstep-late", Timeout, Skipped, Some(4)),
+        ("w8b-vstep-last", HalfDbm(10), Timeout, Some(2)),
+        ("w8b-no-mask", Skipped, Skipped, None),
+        ("w8b-step-first", Skipped, Skipped, None),
+        ("w8b-no-stop", HalfDbm(10), HalfDbm(10), Some(2)),
+    ] {
+        let (mut io, mut dma) = Fabric::new();
+        let mut htc = endpoint();
+        let mut queue = Queue::new();
+        let mut radio = enabled(&dma);
+        let mut dev = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
+        dev.io.fault = fault;
+        assert_eq!(dev.check_vdev_step(&radio, settle), Err(Error::Refused));
+        dev.set_country(&mut radio, *b"UZ", &[(8, 2, false)]).unwrap();
+        assert_eq!(dev.check_vdev_step(&radio, settle), Err(Error::Refused));
+        assert_eq!(dev.io.sent, [0x3a001]);
+        dev.io.sent.clear();
+        dev.set_country(&mut radio, *b"UZ", &[(8, 5, false)]).unwrap();
+        assert!(dev.check_vdev_step(&radio, settle).is_err());
+        let state = dev.check();
+        assert_eq!((state.lower_stats, state.final_stats, state.vdev_limit_raw), (first, last, raw), "{fault}");
+        assert_eq!(state.stopped, fault != "w8b-no-stop");
+        let mut expected = vec![0x3a001, 0x4003, 0x3003, 0x5003, 0x400c, 0x16001];
+        if raw.is_some() { expected.extend([0x5008, 0x16001]); }
+        if raw == Some(2) { expected.extend([0x5008, 0x16001]); }
         expected.push(0x5006);
         assert_eq!(dev.io.sent, expected, "{fault}");
         assert!(!dev.bank && !dev.started && dev.ap.is_none() && dev.allowed().is_empty());
