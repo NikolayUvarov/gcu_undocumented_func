@@ -34,3 +34,20 @@ KRN's decisions of 2026-12-16:
 ## Related
 
 - [100005-APP-0197](100005-APP-0197-wms-touch-mode.md), [100003-APP-0202](100003-APP-0202-improve-on-a-phones-live-boot.md), [205-KRN-0394](205-KRN-0394-a-pointers-pixel-in-a-pixel-window.md) (`window.wit` 2.0).
+
+## Progress
+
+2026-12-17, APP (on `claude/wizardly-franklin-kec1a9`, for KRN's review): the field in `window.wit` 2.1, shared with [100005-KRN-0413](100005-KRN-0413-one-screens-whole-raster-for-a-pixel-window.md).
+- **The interface.** `idl/window.wit` 2.1.0 states the field at 100 and that its 0 is 2.0's behaviour; the IDL was regenerated.
+- **The accessors.** `mind::window::Surface::set_wants_text(bool)` for the program, `wants_text()` for the manager. Only exactly 1 is a yes.
+- **`wm`.** Each pass it passes the mark of the window in front, if that window set it, to `Wm::text_wanted`.
+  - The keys open when the mark comes and hide when it goes.
+  - The user's ▼ keeps them hidden until the mark comes again.
+  - A window behind, or one under a dialog of `wm`, opens nothing. Keys the user opened by their icon stay.
+  - It logs `[WM] TEXT WANTED BY <window>` and `[WM] TEXT WANTED BY NONE`.
+- **Host tests.** `tests/window_host.rs`: the offset at 100, clear of the cursor and the state, and `set_wants_text`. `tests/wm_host.rs`: `the_window_in_front_opens_the_keys_for_its_field_and_no_other_does`. Both pass on this cloud container.
+- **Not done:**
+  - the programs that set the mark: the shell's line, `edit`, `improve window`'s form;
+  - the QEMU check of acceptance criterion 3;
+  - the POCO.
+

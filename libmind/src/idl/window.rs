@@ -9,6 +9,18 @@
 //! 2.0 (205-KRN-0394): the manager queues a pointer's position in a window's surface as a cell of a text window's
 //! content and a pixel of a pixel window's; 1.0 gave a cell for both. A surface's header says its layout (2), and a
 //! manager refuses one of layout 1 by name.
+//! 2.1 (100005-KRN-0412, 100005-KRN-0413): a pixel surface is bounded by its area, up to 4096 pixels on either side and
+//! 1920 × 1200 in all (2.0: 1920 × 1200 on each side), so the memory of the largest is unchanged; and the header gains
+//! fields after the text cursor whose 0 is 2.0's behaviour, so the layout stays 2. The program's: at 100 a mark that a
+//! field with a caret has the focus, for the manager's on-screen keys while the window is in front; at 104 its ask for
+//! one screen's whole raster (the screen's index + 1, 0 none, which also ends an ask or a grant) and at 108 a count it
+//! bumps on each change. The manager's: at 1024 the screens a program may name (a count, at most 4, the desk's
+//! generation, then 32 bytes each: a name of up to 20 bytes, the native width and height, the rotation in quarter
+//! turns); at 112 to 123 a copy of its grant (the screen's index + 1, the raster's width and height, the generation),
+//! cleared when the grant ends; at 124 a count of the granted surface's frames handed on to the compositor. A program
+//! can write every byte of its header, so the manager decides from its own state, and grants a whole screen only after
+//! the user's yes or for a program its owner listed; the compositor's marks stay above it. `mind::window` has the
+//! fields' accessors; no call changed.
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -18,7 +30,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:window";
-pub const VERSION: (u8, u8, u8) = (2, 0, 0);
+pub const VERSION: (u8, u8, u8) = (2, 1, 0);
 const MAJOR: usize = 2;
 
 /// Why a request failed. `denied`: not the manager, or not the window's owner; `busy`: another manager is attached.
@@ -71,7 +83,7 @@ impl Wire for Info {
 }
 
 /// Program: a new window with a surface for `width` × `height` cells (text: up to 256 × 128) or pixels (up to
-/// 1920 × 1200); returns its id. The surface comes from `surface`.
+/// 4096 on either side, 1920 × 1200 in all); returns its id. The surface comes from `surface`.
 pub fn create(endpoint: Endpoint, kind: Kind, width: u16, height: u16) -> Result<core::result::Result<u32, Error>> {
     let words = [1 | MAJOR << 8 | ((kind) as usize) << 16 | ((width) as usize) << 24 | ((height) as usize) << 40, 0];
     let reply = wire::call(endpoint, words, None)?;
