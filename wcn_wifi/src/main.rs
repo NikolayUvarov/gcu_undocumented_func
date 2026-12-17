@@ -497,7 +497,7 @@ fn main(info: &'static BootInfo) {
                     } else if tftp_srv.has_session(dst_port) && has_firmware {
                         tftp_srv.handle_session(&mut store, dst_port, src_node, src_port, payload,
                             &mut scratch.tftp_buf, reply);
-                    } else if dst_port == dms_port && wlfw_len == 0
+                    } else if !BEFORE_WLFW && dst_port == dms_port && wlfw_len == 0
                         && dms_peer.is_some_and(|peer| (peer.node, peer.port) == (src_node, src_port))
                         && services.router.lookup(wlfw::DMS_SERVICE_ID, Some(1), Some(0)) == dms_peer {
                         if let Err(e) = wlfw_client.on_dms_rx(payload) {
@@ -505,7 +505,7 @@ fn main(info: &'static BootInfo) {
                             return false;
                         }
                         mind::println!("{} W6: DMS WLAN ADDRESS VALID", TAG);
-                    } else if dst_port == wlfw_port && wlfw_len == 0
+                    } else if !BEFORE_WLFW && dst_port == wlfw_port && wlfw_len == 0
                         && wlfw_peer.is_some_and(|peer| (peer.node, peer.port) == (src_node, src_port)) {
                         let prev = wlfw_client.stage;
                         match wlfw_client.on_rx(payload) {
