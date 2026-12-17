@@ -25353,6 +25353,128 @@ def wm_suite(vm):
               "ended it", flush=True)
 
     pixwin_window()
+
+    def panelgrid_window():
+        # 100005-APP-0213: panelgrid, one screen's whole raster for a camera (window.wit 2.1). Started from the run line, its
+        # console names the screens; `start` opens its pattern window and asks for the screen whole, which wm grants only
+        # after the user's yes. Granted, the pattern covers the raster at 1:1 from its corner (the white edge on the
+        # screen's corner pixels, the frames' lines at their insets) and each frame is acknowledged once wm counted it
+        # handed on. Right shows the next; Esc stops the session and gives the desk back, whose next click is a click; a
+        # key of wm (Alt+F) ends a second grant; Esc at the console ends panelgrid.
+        said = []
+        dark = bytes.fromhex("081522")
+
+        def logged(pid, text, timeout=20):
+            # panelgrid's log, until it has `text`, while wm waits in the background.
+            deadline = time.monotonic() + timeout
+            while True:
+                vm.background(wm_pid)
+                said.append(vm.command(f"logs {pid}"))
+                vm.send(f"fg {wm_pid}\n")
+                vm.expect(f"FOREGROUND PID={wm_pid}")
+                log = to_ordinal("".join(said))
+                if text in log:
+                    return log
+                if time.monotonic() > deadline:
+                    raise AssertionError((text, log[-3000:]))
+                time.sleep(.5)
+
+        def typed(line):
+            names = [{" ": "spc", "-": "minus", ".": "dot", "_": "shift-minus"}.get(c, f"shift-{c.lower()}" if c.isupper() else c) for c in line]
+            keys(*names, "ret")
+
+        def screen(width, height, settled):
+            # The screen's pixels as a function of (x, y), once `settled` holds of it.
+            for _ in range(30):
+                time.sleep(.3)
+                _, size, _, pixels = vm.screenshot().split(b"\n", 3)
+                vm.serial(enter=False)
+                assert tuple(map(int, size.split())) == (width, height), size
+                px = lambda x, y: pixels[(y * width + x) * 3:(y * width + x) * 3 + 3]
+                if settled(px):
+                    return px
+            raise AssertionError([px(x, y) for x, y in ((0, 0), (width - 1, height - 1), (4, height // 3))])
+
+        def granted(name, session):
+            mark = len(seen)
+            typed(f"start --screen {name}")
+            # This session's ask: an earlier session's WHOLE lines are in `seen` already.
+            if "ASKED, SCREEN" not in "".join(seen[mark:]):
+                wait("ASKED, SCREEN", lines=0)
+            asked = re.search(r"\[WM\] WHOLE (\d+) ASKED, SCREEN 0", "".join(seen[mark:]))
+            assert asked, "".join(seen[mark:])[-2000:]
+            view = int(asked[1])
+            while not last_state().startswith("MODE=GRANT"):
+                wait()
+            keys("left")  # Refuse is chosen first; Allow is left of it
+            keys("ret", text=f"[WM] WHOLE {view} GRANTED, SCREEN 0")
+            return view
+
+        mark = len(seen)
+        run_line("panelgrid", "STARTED panelgrid")
+        pid = re.findall(r"\[WM\] STARTED panelgrid PID (\d+)", "".join(seen[mark:]))[-1]
+        while not windows_of(pid):
+            wait("[WM] WINDOW", lines=0)
+        console = windows_of(pid)[0]
+        while state()[1] != console:
+            wait()
+        listed = re.search(r"\[PANELGRID\] SCREENS: (\S+) (\d+)x(\d+)", logged(pid, "[PANELGRID] SCREENS: "))
+        name, width, height = listed[1], int(listed[2]), int(listed[3])
+        view = granted(name, 1)
+        corners = ((0, 0), (width - 1, 0), (0, height - 1), (width - 1, height - 1))
+        white = b"\xff\xff\xff"
+        px = screen(width, height, lambda px: all(px(x, y) == white for x, y in corners))
+        # The frames at 1:1: a line at insets 4, 8 and 12 from the left edge, the field between.
+        y = height // 3
+        assert all(px(x, y) != dark for x in (4, 8, 12)) and all(px(x, y) == dark for x in (1, 5, 9, 13)), [px(x, y) for x in range(14)]
+        log = logged(pid, "[PANELGRID] SUBMITTED SESSION 1 FRAME 0 ")
+        require(log, f"[PANELGRID] GRANTED {name} WHOLE: {width}x{height} IN GENERATION ")
+        first = re.search(rf"\[PANELGRID\] SUBMITTED SESSION 1 FRAME 0 GENERATION (\d+) RASTER {width}x{height} TURNS 0 PATTERN frames AT (\d+) MS", log)
+        assert first, log[-2000:]
+        # Right: the next pattern, the 16-pixel grid from 0, acknowledged in the same generation.
+        keys("right")
+        log = logged(pid, "[PANELGRID] SUBMITTED SESSION 1 FRAME 1 ")
+        second = re.search(rf"\[PANELGRID\] SUBMITTED SESSION 1 FRAME 1 GENERATION {first[1]} RASTER {width}x{height} TURNS 0 PATTERN grid step 16 offset 0 AT (\d+) MS", log)
+        assert second and int(second[1]) > int(first[2]), log[-2000:]
+        y = 16 * 20 + 5
+        screen(width, height, lambda px: px(16, y) == white and px(32, y) == white and px(17, y) == dark and px(31, y) == dark)
+        # Esc in the pattern stops the session: its window goes, the screen back to the desk, and a click is a click.
+        keys("esc")
+        until(f"GONE {view}")
+        while view in state()[2]:
+            wait()
+        until(f"[WM] WHOLE {view} ENDED")
+        screen(width, height, lambda px: px(0, 0) != white or px(width - 1, height - 1) != white)
+        mode, _, _ = mouse("mouse_button 1", "mouse_button 0", lines=2)
+        assert mode == "NORMAL", last_state()
+        log = logged(pid, "[PANELGRID] OK SESSION 1 STOPPED")
+        require(log, "[PANELGRID] OK SESSION 1 STOPPED  <- stop")
+        # Each frame acknowledged once: the one drawn for the desk before the grant is not.
+        assert [log.count(f"SUBMITTED SESSION 1 FRAME {n} ") for n in (0, 1)] == [1, 1], log[-2000:]
+        # A second session: a key of wm ends its grant, and panelgrid ends the session with it.
+        if state()[1] != console:
+            front(console)
+        again = granted(name, 2)
+        screen(width, height, lambda px: all(px(x, y) == white for x, y in corners))
+        keys("alt-f", text=f"[WM] WHOLE {again} ENDED: a key of wm")
+        until(f"GONE {again}")
+        while again in state()[2]:
+            wait()
+        log = logged(pid, "[PANELGRID] ENDED SESSION 2: the window manager ended the grant")
+        # Esc at the console's empty line ends panelgrid.
+        if state()[1] != console:
+            front(console)
+        keys("esc")
+        until(f"GONE {console}")
+        while console in state()[2]:
+            wait()
+        print(f"PASS: wm: panelgrid (100005-APP-0213) from the run line: its console named {name} {width} × {height}; `start` asked "
+              f"for it whole and wm granted it after the user's yes; the frames and then the 16-pixel grid covered the raster at "
+              f"1:1 (the white edge on its four corner pixels, lines at their insets), each frame SUBMITTED once wm counted it "
+              f"handed on (generation {first[1]}); Esc stopped the session and gave the desk back, whose next click was a click; "
+              "Alt+F ended a second grant and the session with it; Esc at the console ended panelgrid", flush=True)
+
+    panelgrid_window()
     # Settings (000-APP-0048): Alt+S opens them at the background's picture page (100005-APP-0214); the picture goes to an image (data/background.bmp
     # is not there: the pattern, and a notice), then to none, and the desktop's free cells are the ░ cells at once; the
     # choice is kept in data/wm.conf for the next wm (checked as it starts again below).

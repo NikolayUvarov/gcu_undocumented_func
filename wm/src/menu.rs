@@ -43,14 +43,15 @@ pub fn with_shell(mut menu: Vec<Item>) -> Vec<Item> {
 }
 
 /// The categories, in this order; programs not named here go under "Other". "Tests and performance" (176-APP-0051)
-/// gathers the self-test and the benchmarks, console programs whose tables show in `console`'s window.
+/// gathers the self-test and the benchmarks, console programs whose tables show in `console`'s window, and panelgrid,
+/// a pattern on a screen's whole raster for a camera (100005-APP-0213).
 pub const CATEGORIES: [(&str, &[&str]); 6] = [
     ("Files", &["fm", "edit", "view", "find", "grep", "df", "fsck", "format"]),
     ("System", &["console", "top", "memmap", "load", "hw", "ipc", "caps", "dmesg", "svc", "keys", "keymap", "screenshot", "uptime", "pinmap"]),
     ("Clocks", &["clock", "dzen-clock"]),
     ("Sound and voice", &["beep", "say", "listen", "hear"]),
     ("Network", &["wifi", "netcheck"]),
-    ("Tests and performance", TESTS),
+    ("Tests and performance", &["check", "bench", "kbench", "netbench", "memtest", "panelgrid"]),
 ];
 /// The self-test and the benchmarks: they run in `console`, whose window shows their tables, even those that ask for the
 /// network, which `wm` starts in the shell's window otherwise (260-APP-0185).

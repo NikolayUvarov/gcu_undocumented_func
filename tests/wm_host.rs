@@ -652,11 +652,11 @@ fn the_programs_by_category() {
     assert_eq!(labels(&catalogue(&[])), ["No programs found"]);
     // The self-test and the benchmarks have a category of their own, each run in console (176-APP-0051).
     let mut with_tests = programs(true);
-    with_tests.extend([("memtest", Kind::Console), ("netbench", Kind::Console), ("check", Kind::Console), ("netcheck", Kind::Console)].iter().map(|&(n, k)| (n.to_string(), k)));
+    with_tests.extend([("memtest", Kind::Console), ("netbench", Kind::Console), ("check", Kind::Console), ("netcheck", Kind::Console), ("panelgrid", Kind::Window)].iter().map(|&(n, k)| (n.to_string(), k)));
     let menu = catalogue(&with_tests);
     assert_eq!(labels(&menu), ["Files", "System", "Clocks", "Network", "Tests and performance", "Other"]);
-    assert_eq!(labels(&menu[4].children), ["check", "netbench", "memtest"]);
-    assert_eq!(menu[4].children.iter().map(|i| i.command.as_deref().unwrap()).collect::<Vec<_>>(), ["console check", "console netbench", "console memtest"]);
+    assert_eq!(labels(&menu[4].children), ["check", "netbench", "memtest", "panelgrid"]);
+    assert_eq!(menu[4].children.iter().map(|i| i.command.as_deref().unwrap()).collect::<Vec<_>>(), ["console check", "console netbench", "console memtest", "panelgrid"]);
     // Where wm holds the shell's commands, the shell's window comes first (211-APP-0044); Enter on it runs `shell`.
     let menu = menu::with_shell(catalogue(&programs(true)));
     assert_eq!(labels(&menu), ["Shell", "Files", "System", "Clocks", "Other"]);
@@ -3585,7 +3585,10 @@ fn a_run_logs_every_ten_seconds_and_in_sum_and_is_done_at_its_end() {
 fn console_and_the_tests_start_in_wm_the_rest_of_the_network_in_the_shell() {
     assert!(menu::starts_itself("console"));
     for name in menu::TESTS { assert!(menu::starts_itself(name), "{}", name); }
-    assert!(menu::CATEGORIES.iter().any(|(label, names)| *label == "Tests and performance" && *names == menu::TESTS));
+    assert!(menu::CATEGORIES.iter().any(|(label, names)| *label == "Tests and performance" && names.starts_with(menu::TESTS)));
+    // panelgrid is listed among them, and is a program of its own windows (100005-APP-0213).
+    assert!(menu::CATEGORIES.iter().any(|(label, names)| *label == "Tests and performance" && names.contains(&"panelgrid")));
+    assert!(!menu::starts_itself("panelgrid"));
     for name in ["agent", "msg", "tgtxt", "mail", "www", "netcheck", "telnet"] { assert!(!menu::starts_itself(name), "{}", name); }
 }
 

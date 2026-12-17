@@ -20,9 +20,30 @@ pub const NAME_MAX: usize = 16;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase { A, B }
 
-/// What is shown: the numbered frames, a grid of lines `step` apart from `offset`, or a checkerboard of `pitch`.
+/// What is shown: the numbered frames, a grid of lines `step` apart from `offset`, a lit field, or a checkerboard of
+/// `pitch`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Pattern { Frames, Grid { step: u16, offset: u16 }, Checks { pitch: u16, phase: Phase } }
+pub enum Pattern { Frames, Grid { step: u16, offset: u16 }, Light, Checks { pitch: u16, phase: Phase } }
+
+/// What `next`, `prev` and `play` step through: 100005-MOB-0077's ten pages, each phase pair at the same pitch.
+pub const SEQUENCE: [Pattern; 10] = [
+    Pattern::Frames, Pattern::Grid { step: 16, offset: 0 }, Pattern::Grid { step: 8, offset: 4 }, Pattern::Light,
+    Pattern::Checks { pitch: 24, phase: Phase::A }, Pattern::Checks { pitch: 24, phase: Phase::B },
+    Pattern::Checks { pitch: 12, phase: Phase::A }, Pattern::Checks { pitch: 12, phase: Phase::B },
+    Pattern::Checks { pitch: 6, phase: Phase::A }, Pattern::Checks { pitch: 6, phase: Phase::B },
+];
+
+impl Pattern {
+    /// Its name as the answers and the picture give it.
+    pub fn name(&self) -> String {
+        match *self {
+            Pattern::Frames => String::from("frames"),
+            Pattern::Grid { step, offset } => format!("grid step {} offset {}", step, offset),
+            Pattern::Light => String::from("light"),
+            Pattern::Checks { pitch, phase } => format!("checks pitch {} phase {:?}", pitch, phase),
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -99,6 +120,7 @@ pub fn parse(line: &str) -> Result<Line, String> {
             args_at_most(1)?;
             match args.first().copied() {
                 Some("frames") => Command::Show(Pattern::Frames),
+                Some("light") => Command::Show(Pattern::Light),
                 Some("grid") => {
                     let step = number("step", option(&options, "step")?, STEP)?;
                     let offset = number("offset", option(&options, "offset")?.or(Some("0")), (0u16, step - 1))?;
@@ -108,8 +130,8 @@ pub fn parse(line: &str) -> Result<Line, String> {
                     let pitch = number("pitch", option(&options, "pitch")?, PITCH)?;
                     Command::Show(Pattern::Checks { pitch, phase: phase(option(&options, "phase")?.unwrap_or("A"))? })
                 }
-                Some(other) => return Err(format!("no pattern {}: frames, grid or checks", other)),
-                None => return Err(String::from("show what: frames, grid or checks")),
+                Some(other) => return Err(format!("no pattern {}: frames, grid, light or checks", other)),
+                None => return Err(String::from("show what: frames, grid, light or checks")),
             }
         }
         "phase" => { args_at_most(1)?; Command::Phase(phase(args.first().copied().ok_or_else(|| String::from("phase A or B"))?)?) }
@@ -127,9 +149,14 @@ pub fn parse(line: &str) -> Result<Line, String> {
     Ok(Line { command, session, seq })
 }
 
-/// A screen the program may name: its name and native size in pixels.
+/// A screen the program may name: its name, native size in pixels, and whether a pixel window can be that large
+/// (`mind::window::pixels_fit`).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Screen { pub name: String, pub width: u16, pub height: u16 }
+pub struct Screen { pub name: String, pub width: u16, pub height: u16, pub fits: bool }
+
+/// A play: its dwell, its passes over `SEQUENCE`, and the steps left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Play { pub interval_ms: u32, pub passes: u16, pub left: u32 }
 
 /// The bench's state: the screens, the session running (0: none), what it shows, and the last delivery's answer.
 pub struct Bench {
@@ -138,13 +165,39 @@ pub struct Bench {
     pub screen: Option<usize>,
     pub pattern: Pattern,
     pub frame: u32,
-    pub playing: Option<(u32, u16)>,
+    pub playing: Option<Play>,
     last: Option<(u32, u32, String)>,
     started: u32,
 }
 
 impl Bench {
     pub fn new(screens: Vec<Screen>) -> Self { Self { screens, session: 0, screen: None, pattern: Pattern::Frames, frame: 0, playing: None, last: None, started: 0 } }
+
+    /// The session ends without a command (the grant ended, it was not given, the program idled): the line to report.
+    pub fn end(&mut self, why: &str) -> String {
+        let s = self.session;
+        (self.session, self.screen, self.playing) = (0, None, None);
+        format!("ENDED SESSION {}: {}", s, why)
+    }
+
+    /// One step of a play when its dwell is over: the new state, or None when it is done (it holds the last pattern).
+    pub fn step(&mut self) -> Option<String> {
+        let play = self.playing.as_mut()?;
+        if play.left == 0 { self.playing = None; return None; }
+        play.left -= 1;
+        self.advance(1);
+        Some(self.state())
+    }
+
+    // The next (or previous) pattern of `SEQUENCE`, as a new frame; from a pattern not in it, its first.
+    fn advance(&mut self, by: isize) {
+        let n = SEQUENCE.len() as isize;
+        self.pattern = match SEQUENCE.iter().position(|p| *p == self.pattern) {
+            Some(i) => SEQUENCE[((i as isize + by) % n + n) as usize % SEQUENCE.len()],
+            None => SEQUENCE[0],
+        };
+        self.frame += 1;
+    }
 
     /// The answer to one line: `OK …` or `REFUSED: why`, never more than one line. A delivery repeated with the same
     /// `--seq` in the same session gets the first answer again and changes nothing.
@@ -170,10 +223,12 @@ impl Bench {
             _ => {}
         }
         match &line.command {
-            Command::List => Ok(self.screens.iter().map(|s| format!("{} {}x{}", s.name, s.width, s.height)).collect::<Vec<_>>().join(" ")),
+            Command::List => Ok(self.screens.iter().map(|s| format!("{} {}x{}{}", s.name, s.width, s.height, if s.fits { "" } else { " (too large)" })).collect::<Vec<_>>().join(" ")),
             Command::Start { screen } => {
                 if running { return Err(format!("session {} is running: stop it first", self.session)); }
                 let index = self.screens.iter().position(|s| s.name == *screen).ok_or_else(|| format!("no screen is named {}", screen))?;
+                let s = &self.screens[index];
+                if !s.fits { return Err(format!("{}'s raster {}x{} is larger than a pixel window (at most 1920 x 1200 in all)", s.name, s.width, s.height)); }
                 self.started += 1;
                 (self.session, self.screen, self.pattern, self.frame, self.playing) = (self.started, Some(index), Pattern::Frames, 0, None);
                 Ok(format!("SESSION {} SCREEN {}", self.session, screen))
@@ -184,22 +239,21 @@ impl Bench {
                 _ => Err(String::from("only checks have phases")),
             },
             Command::Hold => { self.playing = None; Ok(self.state()) }
-            Command::Next => { self.frame += 1; self.playing = None; Ok(self.state()) }
-            Command::Prev => { self.frame = self.frame.saturating_sub(1); self.playing = None; Ok(self.state()) }
-            Command::Play { interval_ms, passes } => { self.playing = Some((*interval_ms, *passes)); Ok(self.state()) }
+            Command::Next => { self.advance(1); self.playing = None; Ok(self.state()) }
+            Command::Prev => { self.advance(-1); self.playing = None; Ok(self.state()) }
+            // Each pass shows every pattern of `SEQUENCE` once, from the one after this.
+            Command::Play { interval_ms, passes } => {
+                self.playing = Some(Play { interval_ms: *interval_ms, passes: *passes, left: *passes as u32 * SEQUENCE.len() as u32 });
+                Ok(self.state())
+            }
             Command::Status => Ok(self.state()),
             Command::Stop => { let s = self.session; (self.session, self.screen, self.playing) = (0, None, None); Ok(format!("SESSION {} STOPPED", s)) }
         }
     }
 
-    // The session, the frame and the pattern, as each answer reports them.
-    fn state(&self) -> String {
-        let pattern = match self.pattern {
-            Pattern::Frames => String::from("frames"),
-            Pattern::Grid { step, offset } => format!("grid step {} offset {}", step, offset),
-            Pattern::Checks { pitch, phase } => format!("checks pitch {} phase {:?}", pitch, phase),
-        };
-        let play = self.playing.map_or(String::new(), |(ms, passes)| format!(" PLAY {} ms x {}", ms, passes));
-        format!("SESSION {} FRAME {} {}{}", self.session, self.frame, pattern, play)
+    /// The session, the frame and the pattern, as each answer reports them.
+    pub fn state(&self) -> String {
+        let play = self.playing.map_or(String::new(), |p| format!(" PLAY {} ms x {}, {} LEFT", p.interval_ms, p.passes, p.left));
+        format!("SESSION {} FRAME {} {}{}", self.session, self.frame, self.pattern.name(), play)
     }
 }
