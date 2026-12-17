@@ -21,7 +21,7 @@ def profile(revision):
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("expected a full commit hash")
     abi = subprocess.check_output(["git", "-C", ROOT, "show", revision + ":common/abi.rs"], text=True)
-    for name, value in (("BOOT_IMAGES", 68), ("BOOT_HANDOFF_VERSION", 56), ("ABI_VERSION", 47)):
+    for name, value in (("BOOT_IMAGES", 68), ("BOOT_HANDOFF_VERSION", 56), ("ABI_VERSION", 48)):
         if not re.search(rf"^pub const {name}: (?:usize|u32) = {value};$", abi, re.M):
             raise ValueError(f"expected {name} {value}")
     names = re.search(r"BOOT_FILES[^=]*=\s*\[(.*?)\];", abi, re.S)
@@ -81,10 +81,13 @@ def check(volume, revision, require_usb=False, sd_power=False, panel_only=False)
                 if (b"passive24-uz-power8" not in data or b"WCN SD POWER PROBE" not in data
                         or b"station24" in data or b"usb-net" not in data):
                     raise ValueError("build the standalone sd-power8 query with USB and no station")
-            elif b"station24" not in data or b"passive24-uz-power8" in data:
+            elif b"station24" not in data or b"passive24" in data or b"WCN SD POWER PROBE" in data:
                 raise ValueError("build with MIND_POCO_WCN_STATION=1 and no scan bench")
             if require_usb and b"usb-net" not in data:
                 raise ValueError("build with MIND_POCO_USB_NET=1")
+        if name == "wcn_wifi.elf" and not panel_only and not sd_power:
+            if b"W8: WLANFM 1.1 READY" not in data or b"W8: OFDM6" in data:
+                raise ValueError("expected the station driver without a passive rate probe")
     return len(required) - 2
 
 
@@ -101,4 +104,4 @@ if __name__ == "__main__":
         present = check(args.volume, args.revision, args.require_usb, args.sd_power, args.panel_only)
     except (OSError, ValueError, subprocess.CalledProcessError, release.ReleaseError) as e:
         parser.error(str(e))
-    print(f"POCO release checked: 56/68 ABI 47, loader, kernel and {present} required aarch64 services")
+    print(f"POCO release checked: 56/68 ABI 48, loader, kernel and {present} required aarch64 services")
