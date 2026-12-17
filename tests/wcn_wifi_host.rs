@@ -1764,14 +1764,14 @@ fn coex_sar_is_service_50_in_the_base_nibble_map_only() {
 
 #[test]
 fn comparison_never_shares_a_mode_with_a_survey_or_station() {
-    assert_eq!(startup::mode("qcom,icnss compare8-b46"), Some(startup::Mode::Compare));
-    for args in ["compare8", "compare8-b45", "compare8-b46 passive24", "station24 compare8-b46", "compare8-b46 compare8-b46"] {
+    assert_eq!(startup::mode("qcom,icnss compare8-b48"), Some(startup::Mode::Compare));
+    for args in ["compare8", "compare8-b45", "compare8-b48 passive24", "station24 compare8-b48", "compare8-b48 compare8-b48"] {
         assert_eq!(startup::mode(args), None);
     }
 }
 
 #[test]
-fn comparison_waits_only_for_disk_confirmation_before_launching_the_modem() {
+fn comparison_waits_only_for_disk_confirmation_after_survey() {
     use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
     static CLOCK: AtomicUsize = AtomicUsize::new(0);
     fn now() -> usize { CLOCK.load(Relaxed) }
@@ -1791,13 +1791,13 @@ fn only_an_old_cable_offer_after_confirmation_is_unrelated_to_the_trial() {
     use startup::comparison_record as check;
     let pair = (b'B', b'B');
     for (trial, slot, ver, staged, failure, expected) in [
-        (true, pair, 46, 0, "", Some(true)), (true, pair, 46, 0, "check: Older", Some(true)),
-        (true, pair, 46, 0, "confirm: Older", None), (true, pair, 46, 0, "check: Older!", None),
-        (false, pair, 46, 0, "", None), (true, (b'A', b'A'), 46, 0, "", None),
-        (true, (b'B', b'A'), 46, 0, "", None), (true, pair, 44, 0, "", None), (true, pair, 46, 47, "", None),
+        (true, pair, 48, 0, "", Some(true)), (true, pair, 48, 0, "check: Older", Some(true)),
+        (true, pair, 48, 0, "confirm: Older", None), (true, pair, 48, 0, "check: Older!", None),
+        (false, pair, 48, 0, "", None), (true, (b'A', b'A'), 48, 0, "", None),
+        (true, (b'B', b'A'), 48, 0, "", None), (true, pair, 46, 0, "", None), (true, pair, 48, 49, "", None),
     ] {
         assert_eq!(check(trial, slot.0, slot.1, ver, true, staged, failure), expected);
     }
-    assert_eq!(check(true, b'B', b'B', 46, false, 0, ""), Some(false));
-    assert_eq!(check(true, b'B', b'B', 46, false, 0, "check: Older"), None);
+    assert_eq!(check(true, b'B', b'B', 48, false, 0, ""), Some(false));
+    assert_eq!(check(true, b'B', b'B', 48, false, 0, "check: Older"), None);
 }

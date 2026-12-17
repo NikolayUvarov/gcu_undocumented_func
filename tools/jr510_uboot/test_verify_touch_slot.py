@@ -72,11 +72,11 @@ class TouchRelease(unittest.TestCase):
     def test_comparison_is_not_a_passive_or_station_image(self):
         init = self.volume / "init.elf"
         radio = self.volume / "wcn_wifi.elf"
-        init.write_bytes(init.read_bytes().replace(b"station24", b"compare8-b46 WCN UZ COMPARISON B46 usb-net"))
+        init.write_bytes(init.read_bytes().replace(b"station24", b"compare8-b48 WCN UZ COMPARISON B48 usb-net"))
         self.sign()
         with self.assertRaisesRegex(ValueError, "comparison driver"):
             self.check(compare=True)
-        radio.write_bytes(radio.read_bytes() + b" W8: UZ B46 CAP")
+        radio.write_bytes(radio.read_bytes() + b" W8: UZ B48 CAP")
         self.sign()
         self.assertEqual(self.check(compare=True), 62)
         for flags in ({}, {"panel_only": True}, {"sd_power": True}):
