@@ -1,6 +1,6 @@
 # 08 — QEMU under TCG as a bench for the store: what its figures mean and what breaks a check
 
-**Revision:** 2026-12-16, `main` 9d68be0fa. **Track:** `STO`. **Why:** the store's measured limits come from QEMU, without a board or KVM. Its checks also run on the gate's machines beside other suites. Tasks 307-STO-0062, 310-STO-0058 and 310-STO-0059 learned what such figures can and cannot say. A gate failure in round r243d showed how a check can fail under load. This file records both.
+**Revision:** 2026-12-16, `main` 9d68be0fa; corrected 2026-12-17 after 205-KRN-0414. **Track:** `STO`. **Why:** the store's measured limits come from QEMU, without a board or KVM. Its checks also run on the gate's machines beside other suites. Tasks 307-STO-0062, 310-STO-0058 and 310-STO-0059 learned what such figures can and cannot say. A gate failure in round r243d showed how a check can fail under load. This file records both.
 
 **Configuration:**
 - **Emulator:** QEMU 8.2.2 under TCG, in this track's cloud container, which has 4 CPUs and no KVM.
@@ -28,7 +28,9 @@ The figures themselves are in [docs/storage/recorder.md](../docs/storage/recorde
 - race1's log stayed empty for 300 s, and the check failed.
 
 **Why it is believed to have failed:**
-- **The kernel keeps the unread output of only one ended task:** the last focused or screenless task that exited, in a queue of 4096 bytes. `logs` for any other ended PID answers "not found" (`kernel/src/scheduler.rs`, lines 182, 642–656 and 1600).
+- **The kernel then kept the unread output of only one ended task:** the last focused or screenless task that exited, in a queue of 4096 bytes. `logs` for any other ended PID answered "not found" (`exited_console` in `kernel/src/scheduler.rs` at 9d68be0fa).
+  - **Corrected 2026-12-17.** Since 205-KRN-0414 (landed on 2026-12-17 with candidate e11b0a5db), the kernel keeps the output of the last four focused or screenless tasks that ended with output. Each is kept by PID, in a queue of 4096 bytes (`EXITED_KEPT` and `keep_console` in `kernel/src/scheduler.rs`).
+  - KRN found the same loss in round 245, in APP's `faces_check`. In its runs under host load, the owner's last line was lost in 12 of 40 runs without the change and in none of 40 with it (205-KRN-0414's landing request).
 - **The three writers take seconds each and end close together.**
 - **guess:** under load the first writer ended before the check first read its log, and a later writer's end replaced what it had kept.
 
@@ -40,4 +42,4 @@ The figures themselves are in [docs/storage/recorder.md](../docs/storage/recorde
 
 The logs give figures only where they were read. The changed check passed beside `wm` on x86 and aarch64, and on x86 with one writer's log dropped on purpose.
 
-**The lesson for QEMU checks:** verify a background program's work by what it left, such as the store, a file or `ps`, not by the log of a program that may already have ended. Only one ended program's log survives, and on a loaded machine any program may end before its log is first read.
+**The lesson for QEMU checks:** verify a background program's work by what it left, such as the store, a file or `ps`, not by the log of a program that may already have ended. Only the last few ended programs' logs survive (four since 205-KRN-0414), and on a loaded machine any program may end before its log is first read.
