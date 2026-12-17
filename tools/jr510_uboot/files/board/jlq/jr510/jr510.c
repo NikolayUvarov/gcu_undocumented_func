@@ -631,6 +631,8 @@ U_BOOT_CMD(mind_trial, 1, 0, do_mind_trial, "verify the bench card's root loader
 #include "sd_host_tree.h"
 int mind_otg_boot(void);
 bool mind_otg_stop(void);
+static bool mind_log_range(u64 *base, u64 *size);
+static void mind_log_keep(ulong at);
 #endif
 #ifdef CONFIG_MIND_SD_WCN
 #include "sd_radio.h"
@@ -791,6 +793,7 @@ int ft_board_setup(void *blob, struct bd_info *bd)
 #ifdef CONFIG_MIND_SD_AUTOBOOT
 	if (sd_handoff) {
 #ifdef CONFIG_MIND_SD_WCN_ACCEL
+		u64 log_base, log_size;
 		int role = -1;
 		bool ready = false;
 #else
@@ -844,6 +847,9 @@ int ft_board_setup(void *blob, struct bd_info *bd)
 #ifdef CONFIG_MIND_SD_WCN_ACCEL
 		if (ret && !mind_otg_stop())
 			printf("MIND SD: OTG shutdown failed\n");
+		/* Capture the USB decision made after the pre-EFI log snapshot. */
+		if (from_dtb && !kept_bad && !reservation_error && mind_log_range(&log_base, &log_size))
+			mind_log_keep(log_base + log_size - MLOG_UBOOT_SIZE);
 #endif
 #ifdef CONFIG_MIND_SD_WCN
 		if (ret)

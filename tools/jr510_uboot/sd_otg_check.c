@@ -152,6 +152,7 @@ int main(void)
 	reset();
 	fault = 0x40;
 	assert(mind_otg_boot() < 0 && boosts == 1 && !(reg[1] & 0x20));
+	assert(otg_failed_reg == 9 && otg_failed_value == 0x40);
 	reset();
 	disconnect = 300;
 	assert(mind_otg_boot() < 0 && boosts == 1 && !(reg[1] & 0x20));

@@ -10,6 +10,7 @@
 static bool otg_changed;
 static int otg_current, otg_voltage;
 static const char *otg_stage;
+static int otg_failed_reg, otg_failed_value;
 
 /* GPIO61 is pad 53, active low. An output, failed read or changed mux is not an adapter. */
 static int otg_id(void)
@@ -48,7 +49,14 @@ static bool otg_bits(int reg, int mask, int expected)
 {
 	int v = chg_read(reg);
 
-	return v >= 0 && (v & mask) == expected;
+	if (v >= 0 && (v & mask) == expected)
+		return true;
+	/* Record the first mismatch before cleanup or a second fault read. */
+	if (!otg_failed_reg) {
+		otg_failed_reg = reg;
+		otg_failed_value = v;
+	}
+	return false;
 }
 
 /* Refuse CBLPWR, VBUS, an active charger or boost, watchdog and faults. */
@@ -58,13 +66,13 @@ static bool otg_idle(void)
 
 	return rt >= 0 && !(rt & 7) && otg_id() == 0 &&
 	       otg_bits(1, 0x20, 0) && otg_bits(5, 0x30, 0) &&
-	       otg_bits(8, 0xff, 0) && otg_bits(10, 0x80, 0) && chg_read(9) == 0;
+	       otg_bits(8, 0xff, 0) && otg_bits(10, 0x80, 0) && otg_bits(9, 0xff, 0);
 }
 
 static bool otg_running(void)
 {
 	return otg_id() == 0 && mind_usb_host_ready() &&
-	       otg_bits(1, 0x20, 0x20) && otg_bits(8, 0xe0, 0xe0) && chg_read(9) == 0;
+	       otg_bits(1, 0x20, 0x20) && otg_bits(8, 0xe0, 0xe0) && otg_bits(9, 0xff, 0);
 }
 
 /* Keep ownership on a bus error so the recovery path can try again. */
@@ -101,6 +109,7 @@ static bool otg_disconnect(void)
 
 static bool otg_start(void)
 {
+	otg_failed_reg = 0;
 	otg_stage = "idle";
 	if (otg_changed || !otg_chip() || !otg_idle())
 		return false;
@@ -127,7 +136,11 @@ static bool otg_start(void)
 /* Keep the refusal visible on the panel after power has been verified off. */
 static int otg_refused(const char *stage)
 {
+	int reg = otg_failed_reg, value = otg_failed_value;
 	bool safe = mind_otg_stop();
+
+	if (reg)
+		printf("MIND SD: first SD7601 reg %x read %x\n", reg, value);
 
 	printf("MIND SD: OTG refused at %s, off %d\n", stage, safe);
 	printf("ID %d DIR %x PAD %x PON %d\n", otg_id(), readl(OTG_DIR), readl(OTG_PAD), otg_pmic(0x810));
@@ -144,6 +157,7 @@ int mind_otg_boot(void)
 {
 	int id;
 
+	otg_failed_reg = 0;
 	if (!otg_disconnect()) {
 		printf("MIND SD: USB power state unknown, no handoff\n");
 		return -1;
