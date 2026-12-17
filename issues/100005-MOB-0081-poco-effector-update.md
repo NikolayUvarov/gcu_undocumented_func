@@ -77,3 +77,24 @@ signed bundles against their handset rings. AAVMF booted each trial,
 selected its predecessor after missing confirmation and after image
 modification, and passed fsck on the emulated disks. The tests used
 bench keys. Neither an offline update nor a Wi-Fi route was exercised.
+
+## Wired diagnostic round trip on 2026-12-17 UTC
+
+Both runs used the same SD loader, signed source 3bdc2670a, the bench
+server and the supervisor on LEG9. The operator client submitted one
+update per release. No interaction with the phone was needed.
+
+| Trial | Server start to completion | Accepted heartbeat | Confirmed record | Manifest |
+| --- | --- | --- | --- | --- |
+| A33 to B34, passive SD query | 09:17:01 to 09:21:55 | 5.790 s | BOOT1 sequence 80 at 7.256 s, fallback A | 595c77877349ae33 |
+| B34 to A35, panel control | 09:22:40 to 09:27:20 | 5.172 s | BOOT0 sequence 83 at 6.716 s, fallback B | 15601d0611c2215a |
+
+Both server results had exit 0. Fresh rings matched the requested
+versions, slot manifests and confirmed records with zero tries left.
+The helper reacquired the phone after 32 seconds in each case. AAVMF
+also exercised each trial, unconfirmed fallback, modified init fallback
+and fsck. The physical phone did not fall back. B34 is a diagnostic
+fallback that can lose the display. A35 restores the same payloads as
+A33. Its desktop and the USB connection were observed after reboot.
+For further radio trials use the cable path and retain a known good
+panel slot. The test installation needs a PC relay and a reachable server.
