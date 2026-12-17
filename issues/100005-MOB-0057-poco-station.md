@@ -124,3 +124,12 @@ reply identifying the first peripheral after the exact measured refusal
 triggers one targeted table query. Its report is separate, requires an
 explicit matching ID to count as complete and cannot authorize a join.
 A late diagnostic reply cannot acknowledge STOP. No station path changed.
+
+### Host test scheduling, 2026-12-17
+
+The association refusal test intermittently timed out in set_country
+while another simulated radio consumed its own timeout. Both used the
+same process-wide tick counter. The host fixture now isolates the
+clock per test thread. A regression advances a second device 4096 ticks
+and checks that the first device advances one tick. Device deadlines
+and the real driver clock are unchanged.
