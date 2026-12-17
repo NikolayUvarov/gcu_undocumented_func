@@ -284,6 +284,31 @@ The maintainer accepted [wired updates](../issues-done/100005-MOB-0081-poco-effe
 as the completed remote update path. Keep the working cable slot during
 radio development. Wi-Fi and transport failover remain independent work.
 
+### Matched passive runs on the same paired handset, 2026-12-17 UTC
+
+On UZ channel 8, B36 requested 2 dBm. START reported 2 dBm and the
+channel statistic was 4 half-dBm. The VDEV0 command was submitted with
+raw value 4, but no matching reply arrived in 500 ms. Neither the unit
+of that setter nor the applied VDEV limit was established. B38 requested
+5 dBm and reported 5 and 10 respectively. It heard nine BSS, seven with
+WPA2. Both rate tables were empty, the two OFDM6 words were zero and
+service 50 (COEX_SAR) was absent from the advertised bitmap. Both
+passive runs stopped the interface with confirmation. See the
+[station measurements](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/5df2eb575d04f787a2396fe0f9a1a98f11196c23/issues/100005-MOB-0057-poco-station.md)
+on the separate hardware branch. Neither run requested transmission.
+NET's independent receiver check and association are still pending.
+
+The display darkened during radio diagnostics while USB remained
+available. All ten B38 samples of ENP, ENN and RESET were high. This
+does not rule out a transient or establish the supply voltage. See
+[panel observations](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/5df2eb575d04f787a2396fe0f9a1a98f11196c23/issues/100005-MOB-0069-poco-panel-station.md).
+After B36 and B38, the same wired update path restored the desktop
+with A37 and A39 respectively. At 13:26 UTC A39 was confirmed on
+disk at sequence 95. A fresh ring showed USB as the default route.
+The camera showed the desktop. B38 remains a diagnostic fallback
+with the display issue. The four trials also ran under AAVMF with
+unconfirmed and modified-payload fallback checks before installation.
+
 ## Acceptance criteria
 
 - [ ] On the handset, confirm the chosen country and station, both key
