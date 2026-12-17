@@ -79,3 +79,20 @@ init. Neither the operator command nor runtime logging is live yet.
 
 - [100005-MOB-0074](100005-MOB-0074-poco-otg.md), [100005-DRV-0151](100005-DRV-0151-a-dwc2-host-driver-in-usb-host.md), DRV's request in `issues/requests-DRV.md` (POCO C40 OTG input).
 - [100005-KRN-0407](100005-KRN-0407-the-pocos-bluetooth-uart-in-init.md): Bluetooth input without the USB host.
+
+## Input decoding before service integration, 2026-12-17
+
+The first automatic boot experiment with a passive mouse attached showed
+ID high. The loader selected the gadget. A high ID alone cannot establish
+a PC connection. The role model now decodes a complete sample with two
+matching ID reads, the PMIC cable flag and the paired charger status.
+The input service must deliver no sample if any read, identity or pad
+check fails. A low ID is eligible to start the host only on an idle,
+fault-free, watchdog-free charger with no incoming supply. A source
+cannot be mistaken for a PC, even if VBUS_GD is set. Test both values
+of this bit, including a fault while sourcing.
+
+These are host fixtures. The active PMIC cable indication while sourcing,
+the possible PC port classes, the actual ID change and the first status
+from charger faults still need observation on the board. The service
+providers and the driver's stop sequence are not yet wired to the model.
