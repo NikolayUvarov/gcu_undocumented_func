@@ -55,7 +55,7 @@ STUCK_AGAIN = 1  # s between the record's two readings of the tasks and the driv
 # System services (PID 1..N, started by init); ahci/usb_storage/virtio_blk/virtio_net/virtio_input exist only when their device is present.
 # Where a task's windows above its image start: IMAGE_MAX past the image's (kernel/src/paging.rs, 262-KRN-0292).
 ABOVE_IMAGE = 512 << 20
-SERVICES = ("init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "virtio_blk#1", "nvme#1", "virtio_blk#2", "nvme", "sunxi_mmc", "ramdisk", "ramdisk#1", "ramdisk#2", "vfs_server", "usb_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "virtio_net#1", "bt_hci", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "spmi_pmic", "pmic_keys", "nvt_ts", "jr510_accel", "wcn_wifi", "shell")
+SERVICES = ("init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "virtio_blk#1", "nvme#1", "virtio_blk#2", "nvme", "sunxi_mmc", "ramdisk", "ramdisk#1", "ramdisk#2", "vfs_server", "usb_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "virtio_net#1", "bt_hci", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "spmi_pmic", "pmic_keys", "nvt_ts", "jr510_accel", "unred", "wcn_wifi", "shell")
 # How long an idle x86 CPU is sampled for HLT=1: the compositor's copy of the last 1280x800 frame outlasted 200 ms on
 # acc-2 in round 65 and 2 s in round 70 (000-KRN-0201); an idle loop that spins never halts, however long.
 IDLE_HALT_SECONDS = 10
@@ -1423,6 +1423,9 @@ def normal_suite(vm):
     for name in ("bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "spmi_pmic", "pmic_keys", "nvt_ts", "jr510_accel", "wcn_wifi"):
         assert name not in services, services
         require(log, f"[INIT] {name} NOT STARTED: NO DEVICE")
+    # 104000-KRN-0359: the proxy waits for its file, which the image does not have.
+    assert "unred" not in services, services
+    require(log, "[INIT] unred NOT STARTED: NO data/unred/config.json")
     # 750-KRN-0192: the kernel names whose screen is in front, as the compositor logs it: first the shell's, app2's (held
     # in front above), the shell's again.
     fronts = re.findall(r"\[COMPOSITOR\] SCREEN OF PID (\d+) IN FRONT", vm.command("dmesg -s compositor", raw=True))
@@ -7686,6 +7689,8 @@ def services_suite(vm):
     pid = int(re.search(r"PID=(\d+) NAME=uptime BACKGROUND", vm.command("run uptime &"))[1])
     time.sleep(.5)
     assert pid not in task_rows(vm)
+    # A program in front that ends after it leaves it so: the last four ended programs' output is kept (205-KRN-0414).
+    require(vm.command("uptime"), "NAME=uptime FOREGROUND")
     require(vm.command(f"logs {pid}"), " tasks")
     assert "FAULT PID=" not in vm.command("faults")
     dmesg_check(vm)
@@ -8521,6 +8526,7 @@ def modes_suite(args):
     remote_update_check(args)
     effector_policy_recovery_check(args)
     late_grant_check(args)
+    proxy_service_check(args)
     modes_lifecycle_check(args)
     installed_apps_check(args)
     if args.arch == "aarch64":  # x86 runs it in the tools suite, which aarch64 does not run (173-APP-0092)
@@ -8592,6 +8598,62 @@ def effector_policy_recovery_check(args):
             vm.close()
     print("PASS: effector policy recovery (801-APP-0140): an edit cut between its renames finished at the shell's start, "
           "the old file removed", flush=True)
+
+
+def proxy_service_check(args):
+    """104000-KRN-0359: with a `proxy-only` line and data/unred/config.json, init starts unred as a boot service: the line's
+    listening grant on loopback, its own `listen` line, its file read through its scope, and a TLS listen that only a boot
+    service's client may make. timed, whose time server line the mode leaves out, is not started, and init says why once.
+    The line removed, timed starts within init's next look (30 s)."""
+    if not raw_tools():
+        print("SKIP: proxy service check needs mkfs.fat and mtools", flush=True)
+        return
+    config = {"comment": "the modes suite's proxy", "forwardProxy": {"listen": ":7300", "allow": [], "deny": [], "connections": 3, "idleSeconds": 30},
+              "listen-https": ":8443", "rules": {"site.test/app": "!http://10.0.2.2:9"}}
+    mode_line = "proxy-only unred tcp 7300"
+    with tempfile.TemporaryDirectory(prefix="smoke-proxy-service-", dir=ROOT / IMAGE) as temp:
+        files = {"netpolicy.txt": f"{mode_line}\nlisten unred tcp 8443 from 10.0.2.0/24\ntimed 10.0.2.2 udp 123 600 100000\n".encode(),
+                 "data/unred/config.json": json.dumps(config).encode()}
+        image, _, _ = raw_fat_image(Path(temp), extra=files)
+        # A card: tls listens only on a network the stack has (NoNetwork without one).
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, extra=["-cpu", "max" if args.arch == "aarch64" else "qemu64,+rdrand",
+                                                                                         "-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"])
+
+        def init_log(lines, seconds=120):
+            deadline = time.monotonic() + seconds
+            while True:
+                log = vm.command("dmesg -s init", raw=True)
+                if all(re.search(line, log) for line in lines):
+                    return log
+                if time.monotonic() > deadline:
+                    raise AssertionError((lines, log[-2500:], vm.command("dmesg -s netpolicy", raw=True)[-1500:]))
+                time.sleep(2)
+        try:
+            held = re.escape("[INIT] timed NOT STARTED: THE PROXY-ONLY MODE")
+            init_log([held])
+            services = vm.services()
+            assert "unred" in services and "timed" not in services, (services, vm.command("dmesg -s init", raw=True)[-3000:], vm.command("dmesg -s unred", raw=True)[-2000:])
+            log = ""
+            for _ in range(30):  # the HTTPS listener waits for the card's address, tried again every 10 s
+                log += vm.service_logs("unred", "[UNRED] LISTENING ON TCP 8443")
+                if "[UNRED] LISTENING ON TCP 8443" in log:
+                    break
+                time.sleep(2)
+            require_all(log, "[UNRED] FORWARD PROXY: TCP 7300, 0 ALLOW AND 0 DENY PATTERNS", "[UNRED] LISTENING ON TCP 7300",
+                        "[UNRED] LISTENING ON TCP 8443 (HTTPS)")
+            policy = vm.command("dmesg -s netpolicy", raw=True)
+            assert re.search(r"\[NETPOLICY\] GRANT \d+ TO unred: LISTENS ON TCP 7300 FROM 127\.0\.0\.0/8", policy), policy[-2000:]
+            assert not re.search(r"\[NETPOLICY\] GRANT \d+ TO timed:", policy), policy[-2000:]
+            require(policy_answer(vm, f"netpolicy remove {mode_line}", "y"), "NETPOLICY: REMOVED 1 LINE(S)")
+            log = init_log([r"\[INIT\] timed STARTED PID=\d+: THE POLICY NAMES IT NOW"], 90)
+            assert len(re.findall(held, log)) == 1, log[-2500:]
+            assert "timed" in vm.services() and "unred" in vm.services(), vm.services()
+            assert "PANIC" not in vm.log, vm.log[-2000:]
+        finally:
+            vm.close()
+    print("PASS: the proxy as a boot service (104000-KRN-0359): with a proxy-only line and its file, init started unred with "
+          "its loopback listening grant on 7300 and an HTTPS listen on 8443, which only a boot service's TLS client may make, "
+          "and held timed back, saying so once; the line removed, timed started at init's next look", flush=True)
 
 
 def late_grant_check(args):
@@ -19872,8 +19934,8 @@ def listen_check(args, disk):
 
 
 def proxy_check(args, disk):
-    """104000-PRX-0001: unred, the forward proxy, started from the shell with its configuration in data/unred/config.json
-    and a listening grant; the host is its client through QEMU's forwarded port, and an HTTP server on the host (QEMU's
+    """104000-PRX-0001: unred, the forward proxy, started by init as a boot service (104000-KRN-0359) with its configuration
+    in data/unred/config.json and a listening grant; the host is its client through QEMU's forwarded port, and an HTTP server on the host (QEMU's
     10.0.2.2) its target. A plain request in absolute form is sent on with its head rewritten; CONNECT opens a tunnel; a
     port the rules do not allow, and an https URL without CONNECT, are refused with their status; each one logged."""
     seen = []
@@ -19922,7 +19984,9 @@ def proxy_check(args, disk):
     forwarded, reverse, redirect = free_port(), free_port(), free_port()
     network = f"user,id=n0,hostfwd=tcp:127.0.0.1:{forwarded}-:3128,hostfwd=tcp:127.0.0.1:{reverse}-:8080,hostfwd=tcp:127.0.0.1:{redirect}-:8081"
     cpu = [] if args.arch == "aarch64" else ["-cpu", "qemu64,+rdrand"]  # tls needs entropy for the https upstream
-    vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-nic", "none", "-netdev", network, "-device", "virtio-net-pci,netdev=n0", *cpu])
+    # The guest's clock in UTC, as the test CA's certificates start now: a host west of UTC (pcu) would put it before
+    # their notBefore, and tls would refuse the https upstream as not yet valid (104000-PRX-0006).
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), rtc="utc", extra=["-nic", "none", "-netdev", network, "-device", "virtio-net-pci,netdev=n0", *cpu])
 
     def ask(data, then=None, to=None):
         # One connection to the proxy: what it answers, then (for a tunnel) what comes back for `then`.
@@ -19945,17 +20009,36 @@ def proxy_check(args, disk):
 
     try:
         require(vm.service_logs("netstack", "[NETSTACK] DHCP"), "[NETSTACK] DHCP 10.0.2.15/24")
-        require(vm.command("unred --check-config", timeout=20), "[UNRED] THE CONFIGURATION IS GOOD")
-        started = re.search(r"STARTED PID=(\d+)", vm.command("run unred &", timeout=20))
-        assert started, "unred not started"
-        pid = int(started[1])
-        log = vm.program_logs(pid, "[UNRED] LISTENING ON TCP 8081")  # `logs` drains: what it gives is kept here
-        require(log, "[UNRED] LISTENING ON TCP 3128")
-        # listen-https: a program run from the shell holds a TLS client that may not present the device, so its
-        # listener is refused, said once, and skipped; init's boot service may (104000-KRN-0359). listen-http listens.
-        require(log, "[UNRED] NOT LISTENING ON TCP 8443: TLS LISTEN DENIED")
-        require(log, "[UNRED] LISTENING ON TCP 8081 (REDIRECT TO HTTPS)")
-        assert log.count("NOT LISTENING ON TCP 8443") == 1, log[-2000:]
+        # 104000-KRN-0359: unred is a boot service, not a program of the shell. init starts it once its file is on the
+        # boot volume and a policy line names it; it reads the file through its scope of data/unred/ (104000-PRX-0005).
+        for _ in range(60):
+            pid = vm.services().get("unred")
+            if pid is not None:
+                break
+            time.sleep(1)
+        assert pid is not None, ("unred not started by init", vm.command("dmesg -s init", raw=True)[-2500:])
+
+        def unred_logs(until, tries=80):
+            # What unred logged, until `until` is in it. Its pid is the ps table's own, so `logs` is sent raw.
+            text = ""
+            for _ in range(tries):
+                output = vm.command(f"logs {pid}", raw=True).replace("\r", "")
+                body = re.search(r"LOGS PID=\d+ \([^)]*\):\n(.*)\nEND LOGS", output, re.S)
+                text += body[1] if body else output
+                if until in text:
+                    break
+                time.sleep(.25)
+            return text
+        log = ""
+        for _ in range(30):  # the HTTPS listener waits for the card's address, tried again every 10 s
+            log += unred_logs("[UNRED] LISTENING ON TCP 8443", tries=8)  # `logs` drains: what it gives is kept
+            if "[UNRED] LISTENING ON TCP 8443" in log:
+                break
+        require_all(log, "[UNRED] data/unred/config.json READ THROUGH THE SCOPE OF data/unred/", "[UNRED] LISTENING ON TCP 3128",
+                    "[UNRED] LISTENING ON TCP 8081 (REDIRECT TO HTTPS)")
+        # listen-https: the boot service's TLS client may present the device, so its listener is not refused.
+        require(log, "[UNRED] LISTENING ON TCP 8443 (HTTPS)")
+        assert "TLS LISTEN DENIED" not in log, log[-2000:]
         # A plain request: rewritten to the origin form, its own Host, no proxy header, Connection: close.
         got = ask(f"GET http://10.0.2.2:{port}/plain?x=1 HTTP/1.1\r\nHost: other\r\nProxy-Authorization: Basic eA==\r\n\r\n".encode())
         assert got.startswith(b"HTTP/1.0 200") or got.startswith(b"HTTP/1.1 200"), got[:300]
@@ -19986,24 +20069,24 @@ def proxy_check(args, disk):
         assert got.startswith(b"HTTP/1.1 301 ") and b"\r\nLocation: https://site.test:8443/app/x?y=1\r\n" in got, got[:300]
         # An https upstream: TLS through tls, its certificate checked against the roots for 10.0.2.2.
         got = ask(b"GET /secure/s?x=1 HTTP/1.1\r\nHost: site.test\r\n\r\n", to=reverse)
-        assert b" 200 " in got.split(b"\r\n")[0] and got.endswith(b"hello from the host: /s?x=1 to nobody\n"), (got[-300:], vm.program_logs(pid, "/secure", tries=8)[-1500:])
+        assert b" 200 " in got.split(b"\r\n")[0] and got.endswith(b"hello from the host: /s?x=1 to nobody\n"), (got[-300:], unred_logs("/secure", tries=8)[-1500:], vm.command("dmesg -s tls", raw=True)[-1200:])
         # host-retry (3 by default): a pool whose one member refuses connections; each request with no body that
         # meets it is sent again to the other, and none fails.
         for n in range(2):
             got = ask(f"GET /retry/t{n} HTTP/1.1\r\nHost: site.test\r\n\r\n".encode(), to=reverse)
-            assert got.endswith(f"through the proxy: /t{n}".encode()), (got[-300:], vm.program_logs(pid, "/retry", tries=8)[-1500:])
-        log += vm.program_logs(pid, "404 no rule names this request")
+            assert got.endswith(f"through the proxy: /t{n}".encode()), (got[-300:], unred_logs("/retry", tries=8)[-1500:])
+        log += unred_logs("404 no rule names this request")
         assert re.search(r"\[UNRED\] ROUTE [^\n]*site\.test/retry/t\d[^\n]*: the host refused the connection, SENT AGAIN \(2 LEFT\)", log), log[-2000:]
         # 104000-PRX-0004: the file changed at the console is read again within seconds: the host no longer allowed is
         # refused; a file that does not parse leaves the last good one in force, and the reverse proxy still answers.
         changed = json.dumps({"forwardProxy": {"listen": ":3128", "allow": [], "deny": []}, "listen-proxy-http": ":8080",
                               "rules": {"site.test/app": "!http://pool"}, "balancer-weight": {"http://pool": pool}}, separators=(",", ":"))
         vm.command(f"write data/unred/config.json {changed}", timeout=20)
-        log += vm.program_logs(pid, "READ AGAIN")
+        log += unred_logs("READ AGAIN")
         require(log, "[UNRED] data/unred/config.json READ AGAIN: 0 ALLOW AND 0 DENY PATTERNS, 2 POOL MEMBERS")
         assert ask(f"GET http://10.0.2.2:{port}/plain HTTP/1.1\r\n\r\n".encode()).startswith(b"HTTP/1.1 403"), "no longer allowed"
         vm.command("write data/unred/config.json {not json", timeout=20)
-        log += vm.program_logs(pid, "THE LAST GOOD ONE STAYS")
+        log += unred_logs("THE LAST GOOD ONE STAYS")
         require(log, "REFUSED: THE FILE not JSON within the reader's bounds; THE LAST GOOD ONE STAYS")
         assert ask(b"GET /app/r9 HTTP/1.1\r\nHost: site.test\r\n\r\n", to=reverse).endswith(b"through the proxy: /r9"), "the last good one stays"
         # balancerHealth.active (104000-PRX-0002): probes of /health (the default) every 300 ms. The member whose port
@@ -20014,14 +20097,14 @@ def proxy_check(args, disk):
                              "balancerHealth": {"active": {"enabled": True, "intervalMs": 300}}}, separators=(",", ":"))
         assert len(f"write data/unred/config.json {probed}") < 256
         vm.command(f"write data/unred/config.json {probed}", timeout=20)
-        log += vm.program_logs(pid, "DOWN: THE PROBE")
+        log += unred_logs("DOWN: THE PROBE")
         require(log, f"[UNRED] http://10.0.2.2:{closed} DOWN: THE PROBE REFUSED")
         assert any(x[0] == "/health" and x[4] == port2 for x in seen), "the healthy member probed at /health"
         for n in range(3):
             got = ask(f"GET /p{n} HTTP/1.1\r\nHost: site.test\r\n\r\n".encode(), to=reverse)
-            assert got.endswith(f"through the proxy: /p{n}".encode()), (got[-300:], vm.program_logs(pid, f"/p{n}", tries=8)[-1500:])
+            assert got.endswith(f"through the proxy: /p{n}".encode()), (got[-300:], unred_logs(f"/p{n}", tries=8)[-1500:])
             assert [x[4] for x in seen if x[0] == f"/p{n}"] == [port2], seen[-5:]
-        log += vm.program_logs(pid, "site.test/p2")
+        log += unred_logs("site.test/p2")
         assert f"http://10.0.2.2:{port2} DOWN" not in log, log[-2000:]
         assert re.search(rf"\[UNRED\] HTTP 10\.0\.2\.2:\d+ -> 10\.0\.2\.2:{port} \(10\.0\.2\.2\): 200 done, UP \d+ DOWN \d+", log), log[-2000:]
         assert re.search(rf"\[UNRED\] TUNNEL 10\.0\.2\.2:\d+ -> 10\.0\.2\.2:{port} \(10\.0\.2\.2\): 200 done", log), log[-2000:]
@@ -28692,6 +28775,9 @@ def main():
                 continue
             if suite == "proxy":  # the net suite's forward proxy check alone (104000-PRX-0001)
                 proxy_check(args, disk)
+                continue
+            if suite == "proxyservice":  # the modes suite's check of unred as a boot service alone (104000-KRN-0359)
+                proxy_service_check(args)
                 continue
             if suite == "telnet":  # the tools suite's telnet check alone (265-APP-0168)
                 telnet_check(args, disk)

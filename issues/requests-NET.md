@@ -82,3 +82,14 @@ For [100005-MOB-0045](https://github.com/NikolayUvarov/gcu_undocumented_func/blo
 Please confirm the station interface for a radio with WMI scan and key installation but host-managed authentication and EAPOL. Can the driver run the existing WPA2 state machine with the station's PMK behind `wlanfm`, or does NET require a different versioned interface? Keep country, network choice and credentials in the station. Report link up only after successful pairwise and group key installation. Cover failed handshakes, disconnect, key cleanup and rejoin.
 
 Update 2026-12-15, [100005-MOB-0057](100005-MOB-0057-poco-station.md). On the POCO, mob57-w7-live01 (abe575cf1) confirmed management TX over WMI, no management TX over HTT, peer confirmation and 9 passive BSS including 8 WPA2 CCMP candidates. The delegated wlanfm 1.1 path uses a host supplicant and waits for WMI peer and key events. Please review the station boundary and the rule that EAPOL stays in the radio, with ordinary Ethernet unavailable until both key confirmations and final reply completion. The handset run was passive only.
+
+Update 2026-12-17, 100005-MOB-0045 and 0057. Please review the power
+evidence for the JR510 station. With country UZ confirmed on 2447 MHz,
+the single-chain START reports 5 dBm, the channel statistic 10 half-dBm,
+both TPC tables have zero rates, and the first peripheral returns zeros
+for OFDM6. Enhanced TPC and TPC stats are not advertised. The opt-in
+controls at 4b56c6351 and 0ac33f21e refresh the passive list and compare
+5 and 2 dBm requests. What documented per-rate source or independently
+checked operating-channel evidence is suitable for this firmware? The
+driver still refuses transmission after an empty table. Neither the
+statistic nor USB reachability establishes a Wi-Fi link.

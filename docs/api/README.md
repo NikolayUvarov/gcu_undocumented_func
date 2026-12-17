@@ -140,7 +140,7 @@ On the POCO C40 (100005-MOB-0062), holding Power for two seconds sends attention
 | 35 | `TASK_KILL` | `arg1` = PID [process control, or an ancestor of the task: its spawner or a live task above it (issue 170)] |
 | 36 | `FOCUS` | `arg1` = PID (0: caller), `arg2` = 1 to keep buffered output → PID [process control] |
 | 37 | `TASK_LOGS` | `arg1` = PID, `msg[0]` = buffer, `msg[1]` = length → bytes drained [process control] |
-| 38 | `CONSOLE_READ` | as `TASK_LOGS`, the console copy; after the last focused or screenless program exited, both drain its unread console output [process control] |
+| 38 | `CONSOLE_READ` | as `TASK_LOGS`, the console copy; after one of the last four focused or screenless programs that exited with unread console output ended, both drain that output (205-KRN-0414) [process control] |
 | 58 | `EXIT_STATUS` | `arg1` = PID of one of the last `EXIT_STATUSES` (16) tasks that ended → how it ended: `EXIT_NORMAL` \| code << 8, `EXIT_KILLED`, `EXIT_FAULT` \| vector << 8; `ERR_NOT_FOUND` for another PID (issue 166) [process control] |
 | 39 | `NOTICE` | → 0, or PID \| `NOTICE_EXITED` / PID \| `NOTICE_FRONT` (started in front by the task in front, issue 160) / PID sent to the background [process control] |
 | 43 | `HALT` | stops all CPUs: the others first, then COM1 and the screen say `MIND CORE: THE SYSTEM IS STOPPED`; the run's mark is cleared, as at a `REBOOT` (000-KRN-0110) [process control] |
@@ -254,6 +254,8 @@ Handoff 49 adds `sunxi_i2c` and `axp_pmic`, the Allwinner boards' I2C bus servic
 Handoff 50 adds `sunxi_spi` and `spi_nor`, the Allwinner boards' SPI bus service and the Zero 3's NOR flash read on it, after `axp_pmic` (100004-KRN-0368): 65 images, `BootInfo` 1592 bytes. `sunxi_spi` serves `spi.wit` 1.0 (100004-MOB-0035).
 
 Handoff 51 adds `nvt_ts`, the POCO C40's touch panel, after `pmic_keys` and last before the shell (100005-KRN-0361, for 100005-MOB-0043; first written as handoff 49, renumbered above 0366's and 0368's by KRN's order of landing): 66 images, `BootInfo` 1608 bytes. The first layout used syscall ABI 46. The SD trial keeps ABI 47 and the same ordered boot image list. Its events are `pointer_absolute`, as a tablet's.
+
+Handoff 52 adds `unred`, the proxy of the proxy-only mode, after `nvt_ts` and last before the shell (104000-KRN-0359; first written as handoff 49, renumbered above 0366's, 0368's and 0361's, which landed first): 67 images, `BootInfo` 1624 bytes (`tests/boot_abi_host.rs`). The syscall ABI does not change. The kernel refuses a loader of another handoff and names it (351-KRN-0166).
 
 `boot_flags` (173-KRN-0036) holds `BOOT_SAFE` when Esc or S was pressed at the loader, before or within the second it waits
 after `ESC OR S WITHIN 1 S`. init then ignores `data/services.txt`. The kernel sets three more in each task's copy, each a freeze's evidence for init's safe start: `BOOT_WATCHDOG_RESTARTED` (the platform's watchdog restarted the last run, 000-KRN-0217), `BOOT_LAST_RUN_FAULTED` (the kernel recorded a fault of its own as the last run of this slot stopped, 801-KRN-0261) and `BOOT_LAST_END_HARDWARE` (ABI 45: the AMD FCH's S5 reset status names a thermal trip, a CPU shutdown, a sync flood, a parity error, the failed-boot timer or the watchdog, 213-KRN-0329). On an AMD FCH the kernel says the record's every bit at boot (`MIND CORE KERNEL: THE LAST END: AMD FCH S5 RESET STATUS 0x…: …`) and writes it back to clear it, as Linux does; another system run in between may have cleared it first.

@@ -39,6 +39,10 @@ mod sunxi_i2c_clients;
 mod sunxi_spi_nodes;
 #[path = "../../common/sunxi_spi_clients.rs"]
 mod sunxi_spi_clients;
+// The broker's own reading of a `proxy-only` line (104000-NET-0121), so that init needs no second parser.
+#[path = "../../netpolicy/src/mode.rs"]
+#[allow(dead_code)]
+mod proxy_mode;
 mod hardware;
 mod radio_input;
 type RadioInput = radio_input::Input<mind::dev::Mmio>;
@@ -105,6 +109,7 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "a client of spmi_pmic badged for the PON block and GPIO 5, read only; input; the DSI host's page for the backlight and a report-only display client; polled",
     "the POCO C40's ssi1 page and GPIO block page (U-Boot opened ssi1's clocks and pins); data/firmware/novatek/ read-only; input; optional orientation reader; polled",
     "POCO SC7A20: the I2C5 page prepared by U-Boot and the sensor-only display endpoint",
+    "the flow of program unred (its lines and a proxy-only line's loopback listening grant); a TLS client with the right to the device certificate when tls runs; a read-only scope of data/unred/",
     "POCO WCN: private radio input, passive Live survey or opt-in station endpoint on verified Live and enrolled slots",
     "screen; process control; input; the serial line"];
 const CLIENT: u8 = CAP_WRITE | CAP_GRANT;
@@ -167,6 +172,7 @@ const REPLACE_MAX: usize = 16 << 20; // the largest image a service may be repla
 const MODE_FILE: &str = "data/mode.conf"; // the machine's modes, kept across restarts (750-KRN-0143)
 const MODE_SERVICES: [&str; 2] = ["effector_gw", "effector"]; // run only in a mode (750-EFF-0013), the gateway first
 const EFFECTOR_CONF: &str = "data/effector/effector.conf"; // the owner's server for the agent (801-KRN-0242)
+const UNRED_CONF: &str = "data/unred/config.json"; // the proxy's configuration (104000-KRN-0359)
 // The services that need the device key, and the store's file face after the store: where keystore holds the key sealed
 // under the owner's passphrase (308-NET-0055), they are prepared at boot and started once it is typed (308-KRN-0205).
 const KEYED: [&str; 5] = ["blockstore", "storefs", "wlan", "tls", "ssh"];
@@ -177,7 +183,7 @@ const NN_MODELS_DIR: &str = "data/models"; // the owner's models on the boot vol
 const NND_TASKS: u16 = 32;
 // The units that start only with a flow the policy names (801-KRN-0250), how often init looks whether a line names one
 // it did not start, and how many pages of 16 lines it reads at most.
-const FLOW_ONLY: [&str; 3] = ["timed", "httpd", "sshd"];
+const FLOW_ONLY: [&str; 4] = ["timed", "httpd", "sshd", "unred"];
 const FLOW_LOOK_MS: usize = 30_000;
 const POLICY_PAGES_MAX: usize = 64;
 const POLICY_LOOK_MS: u32 = 1000;
@@ -310,6 +316,10 @@ struct Init { plans: [Option<Plan>; UNITS], pids: [u64; UNITS], dma: [Option<usi
               safe: bool,
               // When init last looked for a policy line naming a unit it did not start for want of one (801-KRN-0250).
               flow_looked: usize,
+              // Whether the policy read last had a `proxy-only` line (104000-KRN-0359).
+              proxy_only: bool,
+              // Why the unit planned last was not started, when that may change while the system runs (104000-KRN-0359).
+              waits_for: Option<&'static str>,
               // The owner's Effector policy last read whole and parsed, and when: it decides the gateway's lifecycle
               // requests and reboot while the file cannot be read (801-KRN-0251).
               owner_kept: Option<(Policy, usize)>,
@@ -405,12 +415,18 @@ impl Init {
     fn policy_names<const N: usize>(&mut self, programs: [&str; N]) -> Option<[bool; N]> {
         if !self.running(service_index("netpolicy")) { return None; }
         let client = self.keeper("netpolicy").ok().and_then(|keeper| ipc::mint_badged(keeper, CLIENT, 0).ok())?;
-        let (mut start, mut named, mut answered) = (0, [false; N], false);
+        let (mut start, mut named, mut answered, mut mode) = (0, [false; N], false, false);
         for _ in 0..POLICY_PAGES_MAX {
             let Ok(page) = wire::with_timeout(POLICY_LOOK_MS, || netpolicy::lines(Endpoint(client), start)) else { break };
             answered = true;
             for line in page.as_slice() {
                 let line = line.as_str().split('#').next().unwrap_or("").trim();
+                // A `proxy-only` line turns the mode on and names its proxy, whose listening grant it is (104000-NET-0121).
+                if let Some((proxy, _)) = proxy_mode::proxy_only_line(line) {
+                    mode = true;
+                    for (i, program) in programs.iter().enumerate() { named[i] |= proxy.eq_ignore_ascii_case(program); }
+                    continue;
+                }
                 let owner = mind::network::browse_line(line).map(|l| l.0).or_else(|| mind::network::listen_line(line).map(|l| l.0));
                 let Some(owner) = owner.or_else(|| line.split_ascii_whitespace().next()) else { continue };
                 for (i, program) in programs.iter().enumerate() { named[i] |= owner.eq_ignore_ascii_case(program); }
@@ -419,8 +435,11 @@ impl Init {
             start += page.len() as u32;
         }
         let _ = ipc::drop_cap(client);
+        if answered { self.proxy_only = mode; }
         answered.then_some(named)
     }
+    // Whether the policy in force has a `proxy-only` line, as the broker reads it (104000-KRN-0359).
+    fn proxy_only_mode(&mut self) -> bool { self.policy_names::<0>([]).is_some() && self.proxy_only }
     // A unit that takes a flow when the policy names one and started without (the effector agent, the updater): at each
     // later start a line added since gets it its grant, kept from then on as one given at the first (801-KRN-0250).
     fn late_flow(&mut self, index: usize, plan: &mut Plan) {
@@ -454,6 +473,8 @@ impl Init {
                     (self.missing[index], self.placed[index].off) = (false, Off::No);
                     mind::println!("[INIT] {} STARTED PID={}: THE POLICY NAMES IT NOW", name, pid);
                 }
+                // Still waiting, for the reason given once at boot: the mode, or the proxy's file (104000-KRN-0359).
+                Err(Error::NotFound) if self.waits_for.take().is_some() => {}
                 Err(error) => {
                     self.placed[index].off = Off::Failed;
                     mind::println!("[INIT] {} NOT STARTED THOUGH THE POLICY NAMES IT NOW: {:?}", name, error);
@@ -1211,6 +1232,7 @@ impl Init {
     // The capabilities boot service `index` starts with, and what was minted for them; Err(NotFound) if its hardware is
     // absent.
     fn plan(&mut self, index: usize) -> Result<(Plan, Minted)> {
+        self.waits_for = None;
         let name = unit_name(index);
         let (image, instance) = unit_image(index);
         let mut minted = Minted::new();
@@ -2166,7 +2188,9 @@ impl Init {
             // the clock with the setting badge; and its private directory, system/timed, for the floor. For NTS-KE
             // (111-NET-0075), its TCP rules' servers, a TLS client without the right to the device certificate, when tls
             // runs (it starts right after tls). Nothing else. Not started when the policy gives it no flow.
+            // In the proxy-only mode it is not started: NTP cannot go through the proxy (104000-KRN-0359).
             "timed" => {
+                if self.proxy_only_mode() { self.waits_for = Some("THE PROXY-ONLY MODE"); return Err(Error::NotFound); }
                 let Some(flow) = self.flow(&mut minted, "timed") else { return Err(Error::NotFound) };
                 grants.add(SLOT_NETWORK, flow, CLIENT);
                 if self.present("tls") { grants.add(SLOT_TLS, self.badged(&mut minted, "tls", mind::network::BADGE_TLS_NO_DEVICE)?, CLIENT); }
@@ -2189,6 +2213,16 @@ impl Init {
                 self.lend(&mut grants, SLOT_TLS, "tls")?;
                 self.lend(&mut grants, SLOT_PARSE, "parse")?;
                 self.lend(&mut grants, SLOT_RTC, "rtc")?;
+            }
+            // The proxy of the proxy-only mode (104000-KRN-0359): the flow the policy gives program `unred`, its own lines
+            // and the `proxy-only` line's listening grant on loopback; a TLS client with the right to the device
+            // certificate when tls runs, for its HTTPS front end and upstreams, as httpd's; a read-only scope of
+            // data/unred/ (scopes_of). It writes nothing, so no private directory. Not started without its file or a flow.
+            "unred" => {
+                if !self.user_file(UNRED_CONF) { self.waits_for = Some("NO data/unred/config.json"); return Err(Error::NotFound); }
+                let Some(flow) = self.flow(&mut minted, "unred") else { return Err(Error::NotFound) };
+                grants.add(SLOT_NETWORK, flow, CLIENT);
+                if self.present("tls") { self.lend(&mut grants, SLOT_TLS, "tls")?; }
             }
             // The SSH server (112-NET-0072): the flow the policy gives program `sshd`, whose listening grant names its port;
             // keystore's client for `ssh-host` alone (the device key signs each key exchange and stays in keystore); a writable
@@ -2888,6 +2922,18 @@ impl Init {
         }
     }
 
+    // Whether the owner's file `path` is on the boot volume, through a user client of init's own (104000-KRN-0359).
+    fn user_file(&mut self, path: &str) -> bool {
+        let Ok(client) = self.user_files() else { return false };
+        let files = Endpoint(client);
+        let mut present = false;
+        if let Ok(Ok(root)) = vfs::root(files, "") {
+            if let Ok(Ok(file)) = vfs::open(files, root, path, 0) { present = true; let _ = vfs::close(files, file); }
+            let _ = vfs::close(files, root);
+        }
+        let _ = ipc::drop_cap(client);
+        present
+    }
     // Whether the Effector agent runs with a server configured (801-KRN-0242): a mode on, the agent in this build and
     // the owner's data/effector/effector.conf on the disk, whatever this release makes of it.
     fn agent_configured(&mut self) -> bool {
@@ -3098,7 +3144,7 @@ impl Init {
                 (Ok(()), _) => mind::println!("[INIT] {} OFF BY {}: PREPARED, `svc start {}` STARTS IT", name, services::FILE, name),
                 (Err(Error::NotFound), _) => {
                     self.missing[index] = true; self.stopped[index] = true; self.placed[index].off = Off::NoDevice;
-                    mind::println!("[INIT] {} NOT STARTED: {}", name, not_found(name));
+                    mind::println!("[INIT] {} NOT STARTED: {}", name, self.waits_for.take().unwrap_or(not_found(name)));
                 }
                 (Err(error), Off::Safe) => { self.stopped[index] = true; mind::println!("[INIT] {} LEFT OUT BY THE SAFE START, NOT PREPARED: {:?}", name, error) }
                 (Err(error), Off::Passphrase) => { self.stopped[index] = true; mind::println!("[INIT] {} WAITS FOR keystore'S PASSPHRASE, NOT PREPARED: {:?}", name, error) }
@@ -3114,7 +3160,10 @@ impl Init {
                 kernel_lines();
             }
             Ok(_) => {}
-            Err(Error::NotFound) => { self.missing[index] = true; self.placed[index].off = Off::NoDevice; mind::println!("[INIT] {} NOT STARTED: {}", name, not_found(name)); }
+            Err(Error::NotFound) => {
+                self.missing[index] = true; self.placed[index].off = Off::NoDevice;
+                mind::println!("[INIT] {} NOT STARTED: {}", name, self.waits_for.take().unwrap_or(not_found(name)));
+            }
             Err(error) => { self.placed[index].off = Off::Failed; mind::println!("[INIT] {} FAILED: {:?}", name, error); return false; }
         }
         true
@@ -3396,6 +3445,7 @@ fn read_policy_file(files: Endpoint, text: &mut [u8]) -> Option<Option<usize>> {
 
 fn not_found(name: &str) -> &'static str {
     match name { "timed" => "THE POLICY GIVES IT NO TIME SERVER", "httpd" | "sshd" => "THE POLICY GIVES IT NO LISTENING GRANT", "compositor" => "NO SCREEN",
+                 "unred" => "NO LINE OF THE POLICY NAMES IT",
                  "ramdisk#2" => "NO BOOT VOLUME IN MEMORY: NOT A LIVE BOOT", _ => "NO DEVICE" }
 }
 
@@ -3420,6 +3470,8 @@ fn scopes_of(name: &str) -> &'static [(usize, u16, &'static str, bool, bool)] {
         "tts" => &[(SLOT_FILE, mind::fs::BADGE_USER, "models:", false, false)],
         // The releases httpd serves (110-NET-0070), read-only and never made: a boot writes nothing for it.
         "httpd" => &[(SLOT_VFS, mind::fs::BADGE_USER, "data/releases", false, false)],
+        // The proxy's configuration (104000-KRN-0359), read-only and never made: it reads the file again every 2 s.
+        "unred" => &[(SLOT_VFS, mind::fs::BADGE_USER, "data/unred", false, false)],
         // The SSH server's files and its keys (112-NET-0072): data/, writable; sshd itself keeps SFTP off data/ssh/.
         "sshd" => &[(SLOT_VFS, mind::fs::BADGE_USER, "data", true, false)],
         // Bluetooth's devices and link keys (700-KRN-0280, for 700-BLT-0006): data/bluetooth/ alone, writable, made at start.
@@ -3656,7 +3708,7 @@ fn boot(info: &'static BootInfo) {
                          link: (info.link_present != 0).then_some(info.link_words),
                          boot: idl_init::Boot { slot: info.boot_slot.slot as u8, trial: info.boot_slot.trial != 0, ..Default::default() },
                          modes: idl_init::ModeState::default(), link_console: false, replaced: [None; UNITS], placed: [Placed::default(); UNITS],
-                         configuration: idl_init::Configuration::Absent, shell_nn: None, shell_clipboard: None, test_key: info.launch.test_key != 0, safe: false, flow_looked: 0, owner_kept: None, notices: [const { None }; UNITS],
+                         configuration: idl_init::Configuration::Absent, shell_nn: None, shell_clipboard: None, test_key: info.launch.test_key != 0, safe: false, flow_looked: 0, proxy_only: false, waits_for: None, owner_kept: None, notices: [const { None }; UNITS],
                          power: hardware::power_policy(), nodes: hardware::Nodes::default(), radio_input: None, trial: Trial::default(),
                          run_mark: None, mark: safe::Mark::default(), settling: [None; SAFE_LEFT_OUT.len()], left_out: 0, returning: 0, ready: None, settled_said: false, fault: None, unfinished: None, second_console: None };
     // Where this build came from, so that logs of different builds are told apart (211-KRN-0044; 02_build.sh sets it).

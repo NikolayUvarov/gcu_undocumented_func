@@ -1,6 +1,6 @@
 # 100005-MOB-0045 — The POCO C40's own Wi-Fi on MIND's side: RPM votes, SMEM/GLINK/SMP2P, QRTR, the modem's AP services, WLFW and the host driver's path (100005-MOB-0041 W4–W8), written ahead on the host
 
-**Type:** porting, driver · **Owner:** `MOB` (JR510 Wi-Fi, Antigravity and Codex) · **Priority:** P1 · **Status:** in progress (2026-12-17: Live W4–W7 on the POCO, KRN integration under review, station waiting for usable power data) · **Blocked by:** 100005-KRN-0383 (delegated init integration under review), NET (WPA2 boundary in [requests-NET](requests-NET.md#poco-c40-wcn3990-station-boundary-mob-2026-12-14)) · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
+**Type:** porting, driver · **Owner:** `MOB` (JR510 Wi-Fi, Antigravity and Codex) · **Priority:** P1 · **Status:** in progress (2026-12-17: Live W4–W7 on the POCO, KRN integration under review, station waiting for usable power data) · **Blocked by:** 100005-KRN-0383 (delegated init integration under review), NET (power evidence and WPA2 boundary in [requests-NET](requests-NET.md#poco-c40-wcn3990-station-boundary-mob-2026-12-14)) · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -257,6 +257,33 @@ channel and the approved cap after the UZ response. No change to
 transmit permission. Local checks on the development branch passed
 129 Rust tests and 58 loader tests, plus a signed Live image readback
 and an AAVMF boot to the timed restart. Handset evidence is pending.
+
+### Differential power probe and combined station, 2026-12-17
+
+A second passive build (0ac33f21e, fast-test 6f4161d75) lowers the
+requested cap on channel 8 from 5 to 2 dBm. Compare START and the
+separate channel statistic with 4b56c6351. Neither measurement grants
+permission to transmit. Both builds passed AAVMF boot and timed restart.
+Neither has run on the POCO yet.
+
+The combined station branch now checks ABI 48 and handoff 56, the signed
+image order and the different init and driver markers for station and
+diagnostic builds (1abd0617c). At 3bdc2670a, fast-test 291079cf4,
+the driver reports join progress and failure stages without printing
+peer identifiers or keys in the new messages. On the development branch,
+202 Rust and 60 Python cases passed on LEG9. With freshly built init and
+radio and the unchanged signed Live base, all 174 FAT files matched.
+AAVMF reached the timed restart. A separate four-CPU AArch64 QEMU run
+with virtio-net and an ephemeral pinned HTTPS peer verified a heartbeat,
+a ring-log checksum and refusal of Live installation. QEMU has no JR510
+radio.
+
+A fresh ring log from the real phone still shows the confirmed B30
+control, both wcn_wifi and wlan absent, with Effector over USB. A Live
+station test with no saved network should first verify that wlan sees
+the FullMAC driver and starts listen-only. Confirm an explicitly chosen
+country, AP handshake, IP lease and pinned heartbeat with USB absent
+separately. No station or slot update has been tested over Wi-Fi.
 
 ## Acceptance criteria
 
