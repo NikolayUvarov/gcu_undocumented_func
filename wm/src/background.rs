@@ -90,13 +90,27 @@ pub struct Config {
     pub desk: Lend,
     /// wm started by the shell at each boot, after autorun.msh (000-APP-0178); the shell reads it, wm keeps it.
     pub desktop: bool,
+    /// Touch mode (100005-APP-0197): the launcher's icon and targets a finger hits.
+    pub touch: crate::launcher::Touch,
+    /// The programs pinned to the desk (100005-APP-0203).
+    pub shortcuts: Vec<crate::shortcuts::Shortcut>,
+    /// wm's bars, windows and controls kept clear of the notch and the rounded corners (100005-APP-0198): on by default,
+    /// with the board's safe area or `safe_insets`.
+    pub safe_area: bool,
+    /// The safe area given by hand, in pixels as the screen stands: the top, right, bottom and left insets and the
+    /// corners' radius; None: the board's.
+    pub safe_insets: Option<crate::screens::Edges>,
+    /// The programs given a whole screen they ask for without wm's question (100005-APP-0213), by the name the kernel's
+    /// task list gives them; the owner's, written in data/wm.conf by hand alone.
+    pub whole: Vec<String>,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self { picture: Picture::Abstract, pattern: Pattern::Waves, speed: 1, contrast: 20, complexity: 2, info: 30, time: true, date: true, cpu: true, memory: true, net: false, place: Place::BottomRight,
                battery: false, seconds: true, time_size: 100, text_size: 100, face: Face::Digital, scale: None, pointer: None, pointer_colour: 0, frame_ms: None,
-               aquarium: aquarium::Settings::default(), desk: Lend::Auto, desktop: false }
+               aquarium: aquarium::Settings::default(), desk: Lend::Auto, desktop: false, touch: crate::launcher::Touch::Auto, shortcuts: Vec::new(),
+               safe_area: true, safe_insets: None, whole: Vec::new() }
     }
 }
 
@@ -116,8 +130,12 @@ impl Config {
     /// cpu | npu`, `aquarium-brain-rate = 1..10` (each fish's decisions a second) and `aquarium-brain-budget = 250..5000`
     /// (µs a step, 000-APP-0174); `aquarium-water = on | off` and `aquarium-sand = on | off` (000-APP-0175);
     /// `aquarium-palette = bright | soft` (000-APP-0181, bright when not said); `aquarium-fish-cap = auto | 0..32`,
-    /// `aquarium-beams = 0..100` (of each hundred) and `aquarium-detail = low | normal | high` (000-APP-0180); `desk = auto
-    /// | always | off` (177-APP-0094); `desktop = on | off` (000-APP-0178: the shell starts wm at each boot).
+    /// `aquarium-beams = 0..100` (of each hundred) and `aquarium-detail = low | normal | high` (000-APP-0180);
+    /// `aquarium-steer = off | tilt-forward | tilt-back` (100005-APP-0206); `aquarium-horizon = screen | level`
+    /// (100005-APP-0214); `desk = auto | always | off` (177-APP-0094); `desktop = on | off` (000-APP-0178: the shell starts wm at each boot); `touch = auto | on
+    /// | off` (100005-APP-0197) and `shortcuts = none | label: command, …` (100005-APP-0203); `safe-area = on | off` and
+    /// `safe-insets = auto | top right bottom left radius` (pixels, 100005-APP-0198); `whole-screen = none | name, …`
+    /// (100005-APP-0213: the programs given a whole screen without wm's question).
     /// What is not said stays the default; each part not understood is named in the second value.
     pub fn parse(text: &str) -> (Self, Vec<String>) {
         let mut config = Self::default();
@@ -254,6 +272,14 @@ impl Config {
                         Some(detail) => config.aquarium.detail = detail,
                         None => wrong("aquarium-detail is low, normal or high"),
                     },
+                    "aquarium-steer" => match aquarium::Steering::parse(value) {
+                        Some(steer) => config.aquarium.steer = steer,
+                        None => wrong("aquarium-steer is off, tilt-forward or tilt-back"),
+                    },
+                    "aquarium-horizon" => match aquarium::Horizon::parse(value) {
+                        Some(horizon) => config.aquarium.horizon = horizon,
+                        None => wrong("aquarium-horizon is screen or level"),
+                    },
                     "aquarium-intelligence" => match value {
                         "off" => config.aquarium.intelligence = false,
                         "on" => config.aquarium.intelligence = true,
@@ -278,6 +304,27 @@ impl Config {
                         "on" => config.desktop = true,
                         "off" => config.desktop = false,
                         _ => wrong("desktop is on or off"),
+                    },
+                    "touch" => match crate::launcher::TOUCHES.iter().find(|t| t.0 == value) {
+                        Some(&(_, touch)) => config.touch = touch,
+                        None => wrong("touch is auto, on or off"),
+                    },
+                    "safe-area" => match value {
+                        "on" => config.safe_area = true,
+                        "off" => config.safe_area = false,
+                        _ => wrong("safe-area is on or off"),
+                    },
+                    "safe-insets" => match insets(value) {
+                        Some(edges) => config.safe_insets = edges,
+                        None => wrong("safe-insets is auto or five numbers of pixels: top right bottom left radius"),
+                    },
+                    "shortcuts" => match crate::shortcuts::parse(value) {
+                        Ok(list) => config.shortcuts = list,
+                        Err(why) => wrong(&why),
+                    },
+                    "whole-screen" => match whole_list(value) {
+                        Some(list) => config.whole = list,
+                        None => wrong("whole-screen is none or programs' names (1 to 16 letters, digits, - or _), split by commas"),
                     },
                     "desk" => match LENDS.iter().find(|l| l.0 == value) {
                         Some(&(_, lend)) => config.desk = lend,
@@ -334,14 +381,22 @@ impl Config {
                  # aquarium-palette = bright (deeper water between the beams) | soft (brighter light over all the water)\n\
                  # aquarium-fish-cap = auto (as many as aquarium-fish brings) | 0..32 (at most that many fish)\n\
                  # aquarium-beams = 0..100 (of each hundred of the light's beams, each with its pool on the sand); aquarium-detail = low | normal | high (the fish's points)\n\
+                 # aquarium-steer = off | tilt-forward (the phone held 45 degrees forward, sitting) | tilt-back (45 degrees back, lying):\n\
+                 #   its tilt steers the fish in fish-eye and the camera in travel, and the shrimp they eat are counted\n\
+                 # aquarium-horizon = screen (along the screen) | level (level with the ground as the phone turns, by its tilt sensor)\n\
                  # desk = auto (with more than one screen, wm draws them all as one desk) | always (with one too) | off (the others show the first)\n\
                  # desktop = on (the shell starts wm at each boot, after autorun.msh) | off (the shell's prompt; wm when typed)\n\
+                 # touch = auto (on when the screen's own panel stands upright, as a phone's) | on | off: the launcher's icon, large targets\n\
+                 # shortcuts = none | label: command, ... (the programs pinned to the desk by holding them in the launcher)\n\
+                 # safe-area = on (wm's bars, windows and controls clear of the notch and the rounded corners) | off (the whole screen)\n\
+                 # safe-insets = auto (the board's) | top right bottom left radius (pixels as the screen stands, given by hand)\n\
+                 # whole-screen = none | name, ... (programs given a whole screen they ask for without wm's question, by their task's name; set here alone)\n\
                  background = {}\npattern = {}\nspeed = {}\ncontrast = {}\ncomplexity = {}\ninfo = {}\nshow = {}\ntime-size = {}\ntext-size = {}\nface = {}\nplace = {}\nframe-ms = {}\nscale = {}\n\
                  pointer = {}\npointer-colour = {}\naquarium-motion = {}\naquarium-speed = {}\naquarium-fish = {}\naquarium-brightness = {}\naquarium-fps = {}\n\
                  aquarium-animation = {}\naquarium-seed = {}\naquarium-follow = {}\naquarium-showcase-anemone = {}\naquarium-showcase-travel = {}\n\
                  aquarium-showcase-fish = {}\naquarium-showcase-blend = {}\naquarium-intelligence = {}\naquarium-brain = {}\n\
                  aquarium-brain-rate = {}\naquarium-brain-budget = {}\naquarium-water = {}\naquarium-sand = {}\naquarium-palette = {}\naquarium-fish-cap = {}\naquarium-beams = {}\n\
-                 aquarium-detail = {}\ndesk = {}\ndesktop = {}\n",
+                 aquarium-detail = {}\naquarium-steer = {}\naquarium-horizon = {}\ndesk = {}\ndesktop = {}\ntouch = {}\nshortcuts = {}\nsafe-area = {}\nsafe-insets = {}\nwhole-screen = {}\n",
                 picture, pattern, self.speed, self.contrast, self.complexity, self.info, if shown.is_empty() { String::from("none") } else { shown.join(", ") },
                 self.time_size, self.text_size, FACES.iter().find(|f| f.1 == self.face).map_or("digital", |f| f.0), place,
                 self.frame_ms.map_or(String::from("auto"), |ms| format!("{}", ms)), scale,
@@ -349,9 +404,34 @@ impl Config {
                 a.seed.map_or(String::from("random"), |s| format!("{}", s)), match a.follow { aquarium::Follow::Auto => String::from("auto"), aquarium::Follow::Number(n) => format!("{}", n) },
                 a.show.anemone, a.show.travel, a.show.fish, a.show.blend, if a.intelligence { "on" } else { "off" }, a.brain.name(), a.brain_rate, a.brain_budget,
                 if a.water { "on" } else { "off" }, if a.sand { "on" } else { "off" }, a.palette.name(),
-                a.fish_cap.map_or(String::from("auto"), |n| format!("{}", n)), a.beams, a.detail.name(), LENDS.iter().find(|l| l.1 == self.desk).map_or("auto", |l| l.0),
-                if self.desktop { "on" } else { "off" })
+                a.fish_cap.map_or(String::from("auto"), |n| format!("{}", n)), a.beams, a.detail.name(), a.steer.name(), a.horizon.name(), LENDS.iter().find(|l| l.1 == self.desk).map_or("auto", |l| l.0),
+                if self.desktop { "on" } else { "off" }, crate::launcher::TOUCHES.iter().find(|t| t.1 == self.touch).map_or("auto", |t| t.0),
+                crate::shortcuts::format(&self.shortcuts), if self.safe_area { "on" } else { "off" },
+                self.safe_insets.map_or(String::from("auto"), |e| format!("{} {} {} {} {}", e[0], e[1], e[2], e[3], e[4])),
+                if self.whole.is_empty() { String::from("none") } else { self.whole.join(", ") })
     }
+
+    /// Whether program `name` (its task's name) gets a whole screen without wm's question (100005-APP-0213).
+    pub fn whole_listed(&self, name: &str) -> bool { self.whole.iter().any(|w| w == name) }
+
+    /// The safe area in force (100005-APP-0198): None when off; else the one given by hand, or the board's.
+    pub fn safe_edges(&self, board: Option<crate::screens::Edges>) -> Option<crate::screens::Edges> {
+        if self.safe_area { self.safe_insets.or(board) } else { None }
+    }
+}
+
+// `whole-screen`'s value: none, or names as the kernel gives tasks (at most 16 bytes, abi's NAME_MAX), split by commas.
+fn whole_list(value: &str) -> Option<Vec<String>> {
+    if value == "none" { return Some(Vec::new()); }
+    value.split(',').map(str::trim).map(|n| (!n.is_empty() && n.len() <= 16 && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')).then(|| String::from(n))).collect()
+}
+
+// `safe-insets`' value: auto (None) or five numbers of pixels.
+fn insets(value: &str) -> Option<Option<crate::screens::Edges>> {
+    if value == "auto" { return Some(None); }
+    let numbers: Vec<u16> = value.split_whitespace().map(|n| n.parse().ok()).collect::<Option<Vec<u16>>>()?;
+    let edges: crate::screens::Edges = numbers.try_into().ok()?;
+    Some(Some(edges))
 }
 
 /// The pattern's darkest and lightest colours at the default contrast: the desktop's own blue, little apart.
@@ -1170,20 +1250,35 @@ impl Backdrop {
     // the information to be drawn on them: the reef shows through around it. Without a reef, the frame dark and still.
     fn reef(&mut self) {
         self.spot = None;
-        let Some(scene) = self.scene.as_mut() else { self.frame.fill(DARK); return };
-        scene.render();
-        let Some(((x, y, w, h), _, edge)) = layout_in(&self.config, self.info_area(), self.unit, self.zoom) else { return };
         let Cells { origin, size: (cw, ch), cols, rows } = self.cells;
-        if cw == 0 || ch == 0 { return; }
         let unit = self.unit.max(1);
-        let (x, y, right, bottom) = (x.saturating_sub(edge) * unit, y.saturating_sub(edge) * unit, (x + w + edge) * unit, (y + h + edge) * unit);
-        let spot = (x.saturating_sub(origin.0) / cw, y.saturating_sub(origin.1) / ch,
-                    right.saturating_sub(origin.0).div_ceil(cw).min(cols), bottom.saturating_sub(origin.1).div_ceil(ch).min(rows));
+        let spot = layout_in(&self.config, self.info_area(), self.unit, self.zoom).filter(|_| cw > 0 && ch > 0).map(|((x, y, w, h), _, edge)| {
+            let (x, y, right, bottom) = (x.saturating_sub(edge) * unit, y.saturating_sub(edge) * unit, (x + w + edge) * unit, (y + h + edge) * unit);
+            (x.saturating_sub(origin.0) / cw, y.saturating_sub(origin.1) / ch, right.saturating_sub(origin.0).div_ceil(cw).min(cols), bottom.saturating_sub(origin.1).div_ceil(ch).min(rows))
+        });
+        let corner = self.corner(spot);
+        let Some(scene) = self.scene.as_mut() else { self.frame.fill(DARK); return };
+        scene.corner = corner;
+        scene.render();
+        let Some(spot) = spot else { return };
         let (x0, x1) = ((origin.0 + spot.0 * cw) / unit, (origin.0 + spot.2 * cw).div_ceil(unit).min(self.width));
         for fy in (origin.1 + spot.1 * ch) / unit..(origin.1 + spot.3 * ch).div_ceil(unit).min(self.height) {
             if x0 < x1 { self.frame[fy * self.width + x0..fy * self.width + x1].fill(CLEAR); }
         }
         self.spot = Some(spot);
+    }
+
+    // Where the aquarium counts the shrimp its tilt's fish or camera ate (100005-APP-0206): at the first screen's top
+    // right, the row under the top bar and a column in from the edge, or under the information when it stands there.
+    fn corner(&self, spot: Option<(usize, usize, usize, usize)>) -> Option<(usize, usize)> {
+        let Cells { origin, size: (cw, ch), cols, rows } = self.cells;
+        if cw == 0 || ch == 0 { return None; }
+        let (x, y, w, _) = self.info_area();
+        let unit = self.unit.max(1);
+        let end = (((x + w) * unit).saturating_sub(origin.0) / cw).min(cols).checked_sub(1)?;
+        let mut row = (y * unit).saturating_sub(origin.1).div_ceil(ch) + 1;
+        if let Some((_, top, right, bottom)) = spot { if top <= row && row < bottom && right + 1 >= end { row = bottom; } }
+        (row < rows).then_some((end, row))
     }
 
     /// The colour of the screen's pixel (x, y).
@@ -1222,7 +1317,7 @@ impl Backdrop {
 
     /// The pattern moves (a picture alone does not): `abstract`, `combined`, or a picture that could not be read.
     pub fn moving(&self) -> bool {
-        if self.config.picture == Picture::Aquarium { return self.scene.as_ref().is_some_and(|s| !s.settings.paused); }
+        if self.config.picture == Picture::Aquarium { return self.scene.as_ref().is_some_and(|s| !s.settings.paused || s.turning()); }
         self.shown() && (self.base.is_none() || matches!(self.config.picture, Picture::Combined(_)))
     }
 }

@@ -160,6 +160,31 @@ class EffectorServerTests(unittest.TestCase):
             self.poll()
         self.assertEqual(self.poll()["commands"], [])
 
+    def test_a_stalled_handshake_holds_one_connection_and_beats_are_counted(self):
+        # 801-EFF-0039: the next connection waits before its handshake; others are served meanwhile, and each
+        # heartbeat counts, so a test finds the new ones however many the history dropped.
+        self.heartbeat()
+        total = self.fixture.beats_total
+        self.fixture.stall_handshake(0.6)
+        held = self.connection()
+        begun = time.monotonic()
+        stalled = threading.Thread(target=held.connect)
+        stalled.start()
+        deadline = time.monotonic() + 2
+        while self.fixture.stalled == 0:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.005)
+        self.heartbeat(busy=True)
+        self.assertTrue(stalled.is_alive(), "the stall was not on the first connection")
+        stalled.join(timeout=3)
+        self.assertGreaterEqual(time.monotonic() - begun, 0.5)
+        held.close()
+        self.heartbeat()
+        self.assertEqual(self.fixture.stalled, 1)
+        self.assertEqual([b["busy"] for b in self.fixture.beats_since(total)], [True, False])
+        with self.assertRaises(ValueError):
+            self.fixture.stall_handshake(31)
+
     def test_delivery_integrity_scope_and_cut_download(self):
         self.heartbeat()
         data = b"a diagnostic script\n" * 100

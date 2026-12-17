@@ -1,6 +1,6 @@
 # 801-EFF-0039 — Keep the heartbeat independently scheduled during transfers
 
-Type: feature · Owner: EFF · Priority: P1 · Status: in progress (2026-12-16) · Blocked by: — (801-KRN-0333 and 801-NET-0110, its blockers, are done) · Roadmap: V / 801 S5 and S7; 750 independently scheduled heartbeat · Constitution: MC-11.5, MC-12.1, MC-12.3
+Type: feature · Owner: EFF · Priority: P1 · Status: in progress (2026-12-17) · Blocked by: — (801-KRN-0333 and 801-NET-0110, its blockers, are done; the worker's ends and the gateway's abandoned transfer in `main` 5b5eded3d, 2026-12-17) · Roadmap: V / 801 S5 and S7; 750 independently scheduled heartbeat · Constitution: MC-11.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -18,10 +18,10 @@ The current session performs download, gateway writes and TLS reconnects synchro
 
 ## Acceptance criteria
 
-- [ ] During a fixture download lasting more than two configured heartbeat periods, every period has a heartbeat and the correct busy command; the final file still has its original size and digest.
+- [x] During a fixture download lasting more than two configured heartbeat periods, every period has a heartbeat and the correct busy command; the final file still has its original size and digest.
 - [ ] Delayed gateway writes and a separately stalled TLS connect do not silently suspend the promised heartbeat schedule; any bounded service limitation is explicit in the interface/profile and tested.
-- [ ] One CPU retains both heartbeat progress and the independent stop notice without privilege or task-quota bypass.
-- [ ] Stop during transfer, handshake and worker failure sends no regular heartbeat after shutting_down and preserves the existing shutdown bound.
+- [x] One CPU retains both heartbeat progress and the independent stop notice without privilege or task-quota bypass.
+- [x] Stop during transfer, handshake and worker failure sends no regular heartbeat after shutting_down and preserves the existing shutdown bound.
 - [ ] Trial journal holds, command idempotence and saved answers are unchanged; native x86/aarch64 and affected host checks pass on the stated configuration.
 
 ## Progress
@@ -61,3 +61,30 @@ Taken again by the standing owner's session for MOB's POCO reports, which asked 
   - `--suites effector,effector-update` on x86_64 and aarch64;
   - `effector` on one x86 CPU, where the slow delivery saw 8 worker heartbeats, at most 1.6 s apart;
   - the POCO itself (MOB).
+
+## Progress — 2026-12-17, the worker's ends
+
+This replaces the 1 s wait and the "remaining bound" of 2026-12-16's stopping.
+
+- **The stop no longer waits for the worker.** The session's stop word (or its quiet word before a restart it knows of) and the worker's on-the-way word are fenced on both sides, so the worker starts no request after the stop, or the session sees its request on the way. A request already on the way is ended with the worker (`Pool::end_beat`, `mind::control::kill` of the session's own descendant, no control privilege) before the session's `shutting_down`. Log: `THE HEARTBEAT WORKER'S REQUEST WAS ON THE WAY: THE WORKER ENDED FIRST`.
+- **Residual, not tested:** bytes of a worker's heartbeat already handed to TCP before the kill could in principle arrive after the session's `shutting_down`, which goes on another connection, if TCP has to retransmit them.
+- **A worker that ends otherwise** (killed, or a fault) is started again 5 s later, from the session's loop once the action is over. The pause doubles to 10 minutes while it keeps ending, and goes back to 5 s after a worker that ran 10 minutes. Within the action it ended in, there are no more heartbeats (the stated bound, [docs/effector/protocol.md](../docs/effector/protocol.md)).
+- **Found by the new stop in a delivery: the gateway kept a stopped session's transfer.** Every later transfer was then refused `busy` until the gateway restarted, after any agent restart in a transfer, not only since this task. The gateway now remembers the PID that opened a transfer. When another session calls and the opener no longer runs, it drops the transfer, discards its temporary file and audits it `abandoned` (`drop_abandoned`; host test in `tests/effector_gateway_host.rs`).
+- **The fixture:** `stall_handshake` (one connection waits before its TLS handshake), `beats_total` and `beats_since`, with their own test in `tests/effector_server_test.py`.
+- **QEMU, the `effector` suite's `effector_beat_stops_check`:**
+  - the worker killed from the shell in a slow delivery: the delivery whole, the worker started again after 5 s, the next delivery with 7–8 of its heartbeats and no second sender;
+  - `init`'s stop while the worker sends: `ENDED WITHIN THE NOTICE`, `shutting_down` the last heartbeat;
+  - `init`'s stop while the worker's new connection waits 8 s before its handshake: the worker ended first, the session's `shutting_down` sent on its own new connection within the notice, nothing after the wait. So `tls` served another session's handshake while one hung (801-NET-0110);
+  - each delivery the stops cut short, delivered again, is done whole.
+- **Passed (LEG9, QEMU, 2026-12-17, branch `claude/801-EFF-0039-stop-during-transfer`):**
+  - `--suites effector` on x86_64 and aarch64, with 4 CPUs and with 1 CPU each;
+  - `--suites effector-update,iso` on x86_64 and aarch64;
+  - the fixture's tests and `effector_gateway_host`.
+- **Left:**
+  - a gateway write delayed by injection, in QEMU. The worker sends during gateway calls (the updater's state, deliveries' writes), but no delay was injected;
+  - the POCO's numbers for the updater's wait (MOB);
+  - hardware evidence of the stops.
+
+## Landed — 2026-12-17
+
+`claude/801-EFF-0039-stop-during-transfer` 382700071525 landed in `main` `5b5eded3d` (KRN's answer `LANDING/2026-12-17T1459Z-KRN-landed-c834288d.md`). The task stays open for what the 2026-12-17 progress lists as left. The test logs of that progress are kept on LEG9 in `~/.local/share/mind-eff/eff39-evidence/`.

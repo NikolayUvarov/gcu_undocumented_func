@@ -32,6 +32,17 @@ Without a writable `data/`, its key would be new at each boot, so the hub would 
 - A QEMU check of the form against a local hub (`tools/mindhub`) at 720 × 1650 and 1650 × 720: a request sent and its number shown; with the hub stopped, the draft kept and not called sent. No request reaches a real hub.
 - The phone: MOB's run once its network is up, recorded apart.
 
+## Progress
+
+- **2026-12-16: item 5, a new request from the window,** in `improve/app/src/newform.rs`, `window.rs` and `main.rs` ([docs/hub/improve.md](../docs/hub/improve.md), section 5, version 6).
+  - `n` in the list opens a form: the kind and the visibility chosen by ←→ or Space, the title and the text typed (Enter ends a line in the text), Tab, Shift+Tab and ↑↓ between the fields. Typing stops at the title's 120 characters and the text's 8 KiB.
+  - It is sent only by Enter on `[ Submit ]`, after improve/proto's `form::Request::check`, the check `improve new`'s form takes, within the bounds every band shares; a refusal names the field and chooses it. A band's own bounds the hub checks.
+  - Filed: `Filed as request #N`, the request opened. Refused by the hub: `Not sent:` and why, the form kept.
+  - The hub not reached, or its answer not read: kept as a draft (`improve draft 1`, with its client's ID, so that a send again files it once) in `improve`'s own directory, and said not sent. Esc keeps it the same way; `[ Drop ]` drops it. Where the directory cannot be written, the form lasts in the window only, and the status line says so (MC-12.3). The window opened again says a draft waits.
+  - The form lays its labels above their values under 40 columns.
+  - Not done: taps on its rows (item 3, with [100005-APP-0197](100005-APP-0197-wms-touch-mode.md)'s gestures) and the on-screen keyboard (0197, item 5); the QEMU check at 720 x 1650 and 1650 x 720 (waits for a phone-sized mode in QEMU, [100005-APP-0204](100005-APP-0204-wms-scale-on-a-phone.md)).
+  - Evidence: QEMU (TCG, x86-64, in this session's container), 2026-12-16, the `hub` suite's new check (also `--suites hubwindow`), at QEMU's 1280 x 800 with a local `tools/mindhub` on the host: a request typed in `improve window` in `wm` and filed by Submit, `Filed as request #1` shown and its title at the hub; a second refused by band 0's one request a day, the form kept and not called sent; with the hub stopped, kept as a draft and said not sent; the window opened again read the draft back, and Drop dropped it; one request at the hub. Host tests: `tests/improve_host.rs`, 12 tests, pass (`new_request_tests`: a request typed, checked and submitted; each field checked as `improve new` checks it; a draft kept, read back, left and dropped; the form on a phone's grid in both turns). Not tested yet: phone sizes in QEMU.
+
 ## Related
 
 - [100003](100003-mind-hub-requests-conversation-check-and-updates.md), [100003-APP-0151](../issues-done/100003-APP-0151-improve-on-mind-core.done), [100003-APP-0163](../issues-done/100003-APP-0163-improve-in-a-window-of-its-own.done), [100003-APP-0153](100003-APP-0153-the-shells-notice-and-wms-mark.md).
