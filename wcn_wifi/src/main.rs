@@ -135,12 +135,18 @@ fn read_firmware(path: &str, out: &mut [u8]) -> Result<(), firmware::Error> {
 }
 
 mind::entry!(main);
-fn main(_info: &'static BootInfo) {
+fn main(info: &'static BootInfo) {
     mind::about!("wcn_wifi — POCO C40 (JR510) integrated WCN3990 Wi-Fi service (W4-W7: RPM, SMEM/GLINK/SMP2P, QRTR, ServLoc, TFTP, DMS, WLFW, HTC and WMI READY).\nRefuses to run unless lent the exact JR510 regions.");
     let Some(mode) = startup::mode(mind::process::args_str()) else {
         mind::println!("{} INVALID SURVEY MODE", TAG);
         return;
     };
+    let compare = mode == startup::Mode::Compare;
+    let selected = option_env!("MIND_POCO_SCAN_BENCH") == Some("sd-compare8")
+        && option_env!("MIND_POCO_UZ_TRIAL") == Some("B44") && option_env!("MIND_POCO_USB_NET") == Some("1")
+        && option_env!("MIND_POCO_WCN_STATION").is_none() && option_env!("MIND_POCO_RATE_PROBE").is_none();
+    if compare != selected || compare && (info.boot_slot.slot != abi::BOOT_SLOT_B || info.boot_slot.trial != 1
+        || cap_info(abi::SLOT_UPDATE_READ).0 != CAP_KIND_ENDPOINT) { return; }
     let station = mode == startup::Mode::Station;
     if station != (cap_info(abi::SLOT_SERVICE).0 == CAP_KIND_ENDPOINT) {
         mind::println!("{} STATION ENDPOINT AND MODE DIFFER", TAG);
@@ -321,6 +327,7 @@ fn main(_info: &'static BootInfo) {
     let mut boot = wlfw::BootTimer::new(mind::time::uptime_ms());
 
     mind::println!("{} W5/W6: POLLING MPSS GLINK, QRTR, SERVLOC, TFTP AND WLFW", TAG);
+    let paired = core::cell::Cell::new(false);
     let mut modem = |running: bool, launch: &mut Option<[u8; 6]>| -> bool {
         smp.poll(&mut mpss_link.shm, &mut []);
         if smp.jr510_fatal() {
@@ -474,6 +481,8 @@ fn main(_info: &'static BootInfo) {
                                     mind::println!("{} W6: WCN3990 MISSION MODE READY (chip={:#x} board={:#x} fw={:#x})",
                                         TAG, wlfw_client.cap.chip_id, wlfw_client.cap.board_id, wlfw_client.cap.fw_version);
                                     if running { return false; }
+                                    let cap = wlfw_client.cap;
+                                    paired.set((cap.chip_id, cap.board_id, cap.fw_version) == (0x120, 0xff, 0x342f0064));
                                     *launch = wlfw_client.mission_address();
                                     if launch.is_none() { return false; }
                                 }
@@ -528,6 +537,28 @@ fn main(_info: &'static BootInfo) {
                             TAG, scratch.startup.radio.heard().len(), completed);
                         let candidates = scratch.startup.radio.heard().iter().filter(|b| wcn_wifi::station::supported(b)).count();
                         mind::println!("{} W7: {} WPA2 CCMP CANDIDATES, PASSIVE ONLY", TAG, candidates);
+                        if compare {
+                            if !paired.get() || !private || scratch.startup.radio.pop_event() != Some(wmi_htt::RadioEvent::ScanDone) { return; }
+                            let read = mind::ipc::Endpoint(abi::SLOT_UPDATE_READ);
+                            let state = mind::idl::wire::with_timeout(2000, || mind::idl::update::status(read));
+                            if !matches!(state, Ok(s) if s.trial && s.slot == b'B' && s.recorded == s.slot && s.confirmed
+                                && s.running == 44 && s.failure.as_str().is_empty()) {
+                                mind::println!("{} W8: B44 TRIAL NOT CONFIRMED, NO COMPARISON", TAG);
+                                return;
+                            }
+                            let Ok((radio, device)) = scratch.startup.station_parts(&mut dev.io, &mut dev.memory, mind::time::uptime_ms) else { return; };
+                            let mut stopped = false;
+                            let result = device.compare_uz(radio, |ms| { mind::time::sleep(ms); }, |cap, sent, done, check| {
+                                stopped = check.stopped;
+                                mind::println!("{} W8: UZ B44 CAP {} START {:?} VDEV {:?} STAT {:?}/{} SENT {} DONE {} STOP {}", TAG,
+                                    cap, check.start_max_dbm, check.vdev_limit_raw, check.stats, check.stats_len, sent, done, stopped);
+                            });
+                            mind::println!("{} W8: UZ B44 RESULT {:?}", TAG, result);
+                            if startup::keep_modem(mode, private, stopped) {
+                                while modem(true, &mut None) { mind::time::sleep(2); }
+                            }
+                            return;
+                        }
                         if mode == startup::Mode::PowerCheck {
                             if scratch.startup.radio.pop_event() != Some(wmi_htt::RadioEvent::ScanDone) {
                                 mind::println!("{} W8: NO SURVEY EVENT", TAG);

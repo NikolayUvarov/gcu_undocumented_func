@@ -4,7 +4,7 @@ use dot11::{frame::{self, Mac}, scan::{self, Security}};
 use wpa::handshake::{Supplicant, REPLY_MAX};
 use zeroize::{Zeroize, Zeroizing};
 
-mod management;
+pub(crate) mod management;
 mod peer;
 mod receive;
 use management::Reply;
@@ -31,7 +31,7 @@ pub trait PeerIo {
     fn clear(&mut self) -> bool;
 }
 
-fn mac(v: u64) -> Option<Mac> {
+pub(crate) fn mac(v: u64) -> Option<Mac> {
     let m: Mac = v.to_be_bytes()[2..].try_into().ok()?;
     (v >> 48 == 0 && v != 0 && !frame::group(&m)).then_some(m)
 }

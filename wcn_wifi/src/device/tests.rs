@@ -92,7 +92,9 @@ impl Fabric {
 
     fn command(&mut self, addr: usize) {
         let command = self.ram.load(addr + 8);
+        let compare = self.fault.starts_with("w8b-air");
         let cap = match self.fault {
+            _ if compare && self.sent.contains(&0x5006) => 2u32,
             "low" | "w8b-vdev-low" | "w8b-first-empty-low" | "w8b-low-stale" | "w8b-low-start" => 2u32,
             _ => 5,
         };
@@ -135,12 +137,47 @@ impl Fabric {
                 assert_eq!(self.ram.load(addr + 24), if lower { 4 } else { 2 * cap });
             }
             0x3003 => {
-                assert_eq!(self.sent, [0x3a001, 0x4003, 0x3003]);
+                if compare && cap == 2 {
+                    assert!(self.sent.ends_with(&[0x5006, 0x4003, 0x3003]));
+                } else { assert_eq!(self.sent, [0x3a001, 0x4003, 0x3003]); }
                 let expected = cap;
                 assert_eq!(core::array::from_fn::<_, 10, _>(|i| self.ram.load(addr + 12 + 4 * i)), [
                     (79 << 16) | 4, 1, (18 << 16) | 28, (80 << 16) | 24,
                     2447, 2447, 0, 0x281, (2 * expected) * 0x10100, expected << 8,
                 ]);
+            }
+            wmi::WMI_MGMT_TX_SEND_CMDID => {
+                assert!(compare);
+                let id = self.ram.load(addr + 20);
+                let total = self.sent.iter().filter(|&&x| x == wmi::WMI_MGMT_TX_SEND_CMDID).count();
+                assert_eq!(total, (if cap == 5 { 1 } else { 51 }) + id as usize);
+                assert!(id < 50);
+                assert_eq!(self.ram.load(addr + 12), 422 << 16 | 28);
+                let offset = crate::station::management::OFFSET;
+                assert_eq!(self.ram.load(addr + 28), BASE + offset as u32);
+                let frame: Vec<u8> = (0..64).step_by(4).flat_map(|i| self.ram.load(offset+i).to_le_bytes()).collect();
+                assert_eq!(&frame[..2], &[0x40, 0]);
+                assert_eq!(&frame[4..10], &[255; 6]);
+                assert_eq!(&frame[10..16], &[2, 0, 0, 0, 0, 1]);
+                assert_eq!(&frame[16..22], &[255; 6]);
+                assert_eq!(&frame[24..26], &[0, 17]);
+                assert_eq!(&frame[26..43], std::format!("MIND-B44-UZ8-{cap}-{id:02}").as_bytes());
+                let mut reply = [0; 16];
+                reply[0] = id as u8;
+                if id == 1 {
+                    match self.fault {
+                        "w8b-air-timeout" => return,
+                        "w8b-air-id" => reply[0] = 0,
+                        "w8b-air-error" => reply[4] = 1,
+                        _ => {}
+                    }
+                }
+                self.report(0x7006, 423, &reply, None);
+            }
+            0x5008 if compare => {
+                let key = if self.sent.ends_with(&[0x5003, 0x5008]) { 0x38 } else { 0x65 };
+                assert_eq!(core::array::from_fn::<_, 4, _>(|i| self.ram.load(addr + 12 + 4 * i)),
+                    [(95 << 16) | 12, 0, key, cap]);
             }
             0x5008 => {
                 if self.sent.ends_with(&[0x16001, 0x5008]) {
@@ -244,7 +281,9 @@ impl Fabric {
                 let mut data = [0x5a; 256];
                 let second = self.sent.ends_with(&[0x16001, 0x4003, 0x16001]);
                 let vdev = self.sent.ends_with(&[0x5008, 0x16001]);
-                let reported = if vdev {
+                let reported = if compare {
+                    if self.fault == "w8b-air-stale" && cap == 2 { 10 } else { 2 * cap }
+                } else if vdev {
                     let first = self.sent.len() == 8;
                     match self.fault {
                         "w8b-vstep-half" => if first { 4 } else { 2 },
@@ -263,7 +302,7 @@ impl Fabric {
                     _ => 2 * cap,
                 } };
                 data[24..28].copy_from_slice(&reported.to_le_bytes());
-                let mut size = data.len();
+                let mut size = if compare && self.fault != "w8b-air-size" { 240 } else { data.len() };
                 match self.fault {
                     "w8b-vstep-short" if vdev => size = 24,
                     "w8b-vstep-changed" if vdev => size = 240,
@@ -315,7 +354,7 @@ impl Fabric {
                     if self.fault == "w8b-pdev" { started[24..28].copy_from_slice(&1u32.to_le_bytes()); }
                     started[28] = u8::from(self.fault.starts_with("stats-"));
                     if self.fault != "stats-empty" {
-                        started[36] = if self.fault == "w8b-low-start" { 5 } else { cap as u8 };
+                        started[36] = if self.fault == "w8b-air-start" { 7 } else if self.fault == "w8b-low-start" { 5 } else { cap as u8 };
                     }
                     self.report(0x5001, 40, &started, None);
                     return;
@@ -342,7 +381,7 @@ impl Fabric {
                 if self.fault == "w8b-first-late" { self.report(0x4001, 37, &[0; 100], Some((17, &[10; 12]))); }
                 if self.fault == "w8b-late" { self.report(0x400e, 476, &[0; 4], Some((16, &[0; 8]))); }
                 if matches!(self.fault, "w8b-step-late" | "w8b-vstep-last" | "w8b-vstep-late") { self.report(0x1d004, 70, &[0; 56], None); }
-                if !matches!(self.fault, "w8b-no-stop" | "w8b-step-stop") { self.queue(2, htc_packet(1, &[2, 0x50, 0, 0, 4, 0, 41, 0, 0, 0, 0, 0])); }
+                if !matches!(self.fault, "w8b-no-stop" | "w8b-step-stop" | "w8b-air-stop") { self.queue(2, htc_packet(1, &[2, 0x50, 0, 0, 4, 0, 41, 0, 0, 0, 0, 0])); }
             }
             0x5005 | 0x5007 => {}
             _ => panic!("unexpected command"),
@@ -975,5 +1014,33 @@ fn vdev_step_never_raises_power_restarts_the_channel_or_enables_a_peer() {
         assert_eq!(dev.io.sent, expected, "{fault}");
         assert!(!dev.bank && !dev.started && dev.ap.is_none() && dev.allowed().is_empty());
         assert!(!dev.prepare(AP, 8));
+    }
+}
+
+#[test]
+fn isolated_comparison_requires_two_reports_and_never_retries_or_joins() {
+    for (fault, attempts, done) in [
+        ("w8b-air", 100, 100), ("w8b-air-id", 2, 1), ("w8b-air-error", 2, 1), ("w8b-air-timeout", 2, 1),
+        ("w8b-air-size", 0, 0), ("w8b-air-start", 0, 0), ("w8b-air-stale", 50, 50), ("w8b-air-stop", 50, 50),
+        ("w8b-air-mac", 0, 0), ("w8b-air-htt", 0, 0), ("passive", 0, 0), ("low", 0, 0),
+    ] {
+        let (mut io, mut dma) = Fabric::new();
+        let mut htc = endpoint();
+        let mut queue = Queue::new();
+        let mut radio = enabled(&dma);
+        radio.station_services.management_wmi = true;
+        if fault != "w8b-air-mac" { radio.mac = 0x0200_0000_0001; }
+        if fault != "w8b-air-htt" { radio.htt_version = (3, 109); }
+        io.fault = fault;
+        let dev = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
+        let mut reports = vec![];
+        let result = dev.compare_uz(&mut radio, |ms| assert!(matches!(ms, 50 | 120)),
+            |cap, submitted, completed, status| reports.push((cap, submitted, completed, status.stopped)));
+        assert_eq!(result.is_ok(), fault == "w8b-air", "{fault}");
+        assert_eq!(io.sent.iter().filter(|&&x| x == wmi::WMI_MGMT_TX_SEND_CMDID).count(), attempts, "{fault}");
+        assert_eq!(reports.iter().map(|r| usize::from(r.2)).sum::<usize>(), done, "{fault}");
+        if result.is_ok() { assert_eq!(reports, [(5, 50, 50, true), (2, 50, 50, true)]); }
+        assert!(io.sent.iter().all(|id| matches!(id, 0x3a001 | 0x4003 | 0x3003 | 0x5003 | 0x5008 | 0x16001 | 0x7008 | 0x5006)));
+        assert!(Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).is_err());
     }
 }
