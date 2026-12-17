@@ -147,6 +147,12 @@ fn main(info: &'static BootInfo) {
         mind::println!("{} INVALID SURVEY MODE", TAG);
         return;
     };
+    let station_build = option_env!("MIND_POCO_WCN_STATION") == Some("1");
+    if station_build && (mode != startup::Mode::Station || option_env!("MIND_POCO_RATE_PROBE").is_some()
+        || option_env!("MIND_POCO_SCAN_BENCH").is_some() || option_env!("MIND_POCO_UZ_TRIAL").is_some()) {
+        mind::println!("{} STATION BUILD REFUSES BENCH MODES", TAG);
+        return;
+    }
     let compare = mode == startup::Mode::Compare;
     let selected = option_env!("MIND_POCO_SCAN_BENCH") == Some("sd-compare8")
         && option_env!("MIND_POCO_UZ_TRIAL") == Some("B54") && option_env!("MIND_POCO_USB_NET") == Some("1")
@@ -570,7 +576,7 @@ fn main(info: &'static BootInfo) {
                             }
                             return;
                         }
-                        if mode == startup::Mode::PowerCheck {
+                        if !station_build && mode == startup::Mode::PowerCheck {
                             if scratch.startup.radio.pop_event() != Some(wmi_htt::RadioEvent::ScanDone) {
                                 mind::println!("{} W8: NO SURVEY EVENT", TAG);
                                 return;
