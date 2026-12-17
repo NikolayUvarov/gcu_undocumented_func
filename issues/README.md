@@ -20,6 +20,7 @@ Tracks work in parallel; open tracks can be taken now. Their codes, ranges, owne
 
 | № | Task | Type / owner | Priority | Blocked by | Roadmap |
 |---|---|---|---|---|---|
+| [100006](100006-un-f9b-intel-n95-touch-pc.md) | UN-F9B, an Intel N95 touch PC: touch (Goodix over I2C-HID), Ethernet, battery, buttons, orientation, SD, MIND beside Windows (main task) | `MOB` with `DRV` | P1 | the children's blockers | H / G |
 | [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md) | Orange Pi 4 Pro A733: 3440x1440, USB/HID, checked xHCI Live transfer, wm/aquarium, worker recovery, read-only SD, HYM8563 seed and wired Live agent control. Trial 15 verified the long grant, health and ring. Ubuntu returned, reboot result timed out. NVMe ownership pending | `MOB` / Codex | P1 | PRT-0021/0023, KRN-0340, MOB-0025/0028, DRV-0140, EHCI serial, DRV-0143, LNK shell responsiveness, APP lens and surface | H / 205 |
 | [178-MOB-0024](178-MOB-0024-a733-npu-native-path.md) | A733 NPU: path decided (open stack, no NBG); Linux identity reference read; native first contact built, board run pending | `MOB` with `DRV`, `KRN`, `NRL` | P1 | board window; KRN-0341; DRV-0154, 0155; NRL | A, G, H / 178 |
 | [205-MOB-0025](205-MOB-0025-a733-mmc-v5p3x.md) | A733 microSD v5p3x, native reads match Linux twice, guarded writes tested on a host model | `MOB` / Codex | P1 | separate test card, flush and interruption recovery | H / 205 |
