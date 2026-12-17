@@ -161,7 +161,7 @@ impl Fabric {
                 assert_eq!(&frame[10..16], &[2, 0, 0, 0, 0, 1]);
                 assert_eq!(&frame[16..22], &[255; 6]);
                 assert_eq!(&frame[24..26], &[0, 17]);
-                assert_eq!(&frame[26..43], std::format!("MIND-B48-UZ8-{cap}-{id:02}").as_bytes());
+                assert_eq!(&frame[26..43], std::format!("MIND-B50-UZ8-{cap}-{id:02}").as_bytes());
                 let mut reply = [0; 16];
                 reply[0] = id as u8;
                 if id == 1 {
