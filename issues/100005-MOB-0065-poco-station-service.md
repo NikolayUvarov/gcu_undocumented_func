@@ -27,3 +27,14 @@ Changing country during a session now releases the peer first. The driver handle
 ## Related
 
 [WCN boot](100005-KRN-0383-poco-wcn-init.md), [station](100005-MOB-0057-poco-station.md), [independent boot](../issues-done/100005-MOB-0063-poco-independent-boot.done), [Effector](100005-MOB-0048-poco-effector.md).
+
+## Live station diagnostics, 2026-12-17
+
+At the maintainer's request focus on Wi-Fi for remote diagnostics.
+Report each transition from authentication through association, peer
+confirmation, WPA2 and the two key confirmations. Log the last stage
+on failure, the duration of a rescan and the power check on transport
+failure. Never log a peer address, network name or key in these records.
+A working radio link is distinct from DHCP and an Effector heartbeat.
+The combined station and USB image must be tested with the cable route
+absent before calling a heartbeat wireless.

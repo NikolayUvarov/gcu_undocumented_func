@@ -89,6 +89,19 @@ impl<'a> Station<'a> {
         Ok(station)
     }
 
+    /// Report only the current step, never peer identifiers, frames or key material.
+    pub fn stage(&self) -> &'static str {
+        if let Some(install) = &self.install { return install.stage(); }
+        match self.phase {
+            Phase::Authentication => "AUTHENTICATION",
+            Phase::Association => "ASSOCIATION",
+            Phase::Peer(_) => "PEER CONFIRMATION",
+            Phase::Keys => "WPA2 HANDSHAKE",
+            Phase::Up => "LINK UP",
+            Phase::Down => "LINK DOWN",
+        }
+    }
+
     pub fn linked(&self) -> bool { self.phase == Phase::Up }
 
     pub fn tick(&mut self, now: u64) -> Result<(), Error> {

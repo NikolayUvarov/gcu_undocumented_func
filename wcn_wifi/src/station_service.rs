@@ -106,10 +106,18 @@ impl Service<'_> {
 
     fn connected(&mut self, session: &mut Station, modem: &mut impl FnMut() -> bool) -> bool {
         self.cause = Cause::Lost;
+        let mut stage = session.stage();
+        mind::println!("[WCN_WIFI] W8: {}", stage);
         loop {
-            if !modem() { return false; }
+            if !modem() {
+                mind::println!("[WCN_WIFI] W8: MODEM ENDED DURING {}", stage);
+                return false;
+            }
             let mut random = Zeroizing::new([0u8; 32]);
-            if !mind::random::fill(&mut *random) { return false; }
+            if !mind::random::fill(&mut *random) {
+                mind::println!("[WCN_WIFI] W8: NO RANDOM INPUT DURING {}", stage);
+                return false;
+            }
             if let Err(e) = session.pump(&random, uptime_ms() as u64) {
                 self.cause = match e {
                     station::Error::Timeout => Cause::Timeout,
@@ -117,8 +125,12 @@ impl Service<'_> {
                     station::Error::Refused => Cause::Refused,
                     _ => Cause::Lost,
                 };
-                mind::println!("[WCN_WIFI] W8: SESSION STOPPED {:?}", e);
+                mind::println!("[WCN_WIFI] W8: SESSION STOPPED DURING {} {:?}", stage, e);
                 return true;
+            }
+            if stage != session.stage() {
+                stage = session.stage();
+                mind::println!("[WCN_WIFI] W8: {}", stage);
             }
             if self.pending.is_none() {
                 if let Some(e) = session.event() {
@@ -184,10 +196,12 @@ pub fn run(startup: &mut Startup, ce: &mut CeDevice, store: &mut Storage, mut mo
             }
             Request::Scan { channels } if service.pending.is_none() => {
                 service.store.cache.clear();
+                let began = uptime_ms();
                 let result = dev.rescan(radio, channels.as_slice()).map_err(fault).and_then(|_| {
                     let selected = if channels.as_slice().is_empty() { dev.listening() } else { channels.as_slice() };
                     service.store.cache.record(radio.heard(), selected, uptime_ms() as u64)
                 });
+                mind::println!("[WCN_WIFI] W8: RESCAN OK {} MS {}", result.is_ok(), uptime_ms().wrapping_sub(began));
                 let _ = fm::reply_scan(call, result);
                 if !radio.ready { return; }
             }
@@ -197,17 +211,25 @@ pub fn run(startup: &mut Startup, ce: &mut CeDevice, store: &mut Storage, mut mo
                 let now = uptime_ms() as u64;
                 let selected = service.store.cache.select(ssid.as_slice(), bssid, channel, dev.allowed(), now, station::supported);
                 let target = match selected { Ok(b) => b, Err(e) => { let _ = fm::reply_join(call, Err(e)); continue; } };
+                let mut failure = None;
                 let returning = {
                     let session = Station::join(radio, &mut dev, &[channel], ssid.as_slice(), target, channel, key, now);
                     buf.zeroize();
                     match session {
-                        Err(e) => { let _ = fm::reply_join(call, Err(fault(e))); true }
+                        Err(e) => { failure = Some(e); let _ = fm::reply_join(call, Err(fault(e))); true }
                         Ok(mut session) => {
                             if fm::reply_join(call, Ok(())).is_err() { let _ = session.leave(); true }
                             else { service.connected(&mut session, &mut modem) }
                         }
                     }
                 };
+                if let Some(e) = failure {
+                    mind::println!("[WCN_WIFI] W8: JOIN FAILED {:?} MS {}", e, (uptime_ms() as u64).wrapping_sub(now));
+                    if e == station::Error::Transport {
+                        let check = dev.check();
+                        mind::println!("[WCN_WIFI] W8: DEVICE {} TPC {:?} CAP {} STOP {}", dev.stage(), check.tpc, check.cap_dbm, check.stopped);
+                    }
+                }
                 service.info.channel = 0;
                 if !returning { return; }
                 if !radio.ready {

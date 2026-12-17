@@ -80,6 +80,10 @@ pub(super) struct Install {
 }
 
 impl Install {
+    pub(super) fn stage(&self) -> &'static str {
+        match self.waiting { Key::Pairwise => "PAIRWISE INSTALL", Key::Group(_) => "GROUP INSTALL" }
+    }
+
     pub fn expired(&self, now: u64) -> bool { now.wrapping_sub(self.started) >= INSTALL_MS }
 }
 
