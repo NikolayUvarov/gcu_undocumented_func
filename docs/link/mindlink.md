@@ -104,6 +104,14 @@ The cable is physical access to the machine (801-LNK-0044, the maintainer's deci
   - the address, `address=<n>` (below).
 
   The words `run` and `dev` mean nothing to `link` any more.
+
+  Some words are read by `init`, not by `link`. On the Orange Pi 4 Pro (A733), `npu-identity` makes `init` read the NPU's identity at boot:
+
+  1. it powers the NPU, releases its resets and starts its clocks;
+  2. it reads and logs the model, revision, customer, product and ECO words;
+  3. it stops the NPU again (178-KRN-0341).
+
+  Without the word, no boot touches the NPU. That read was seen once on that board, after a warm reboot with the firmware's clocks.
 - **What it does is what `init` grants it** (MC-2.3):
   - always files in `data/link/`, the log, and programs, from `data/link/` and built-in ones by name. On a live boot, whose boot volume is read-only, `init` places that directory in `ram:link/` and says so with the word `files=ram:link` (205-KRN-0346). `link` then serves and starts programs from there, and says the files are gone at the next boot: in its log, `[LINK] SERVING ram:link/ (IN MEMORY: GONE AT THE NEXT BOOT) …`, and in its hello's note (205-LNK-0058);
   - the shell's lines with the shell's client;

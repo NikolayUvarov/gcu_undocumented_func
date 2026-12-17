@@ -2,6 +2,7 @@
 """Host test of the landing queue (scripts/land.py, AGENTS.md section 4): requests and answers, the gate's plan over
 every group of scripts/ci_local.sh, its verdict, and a candidate built, pushed to `main` and announced on throwaway
 repositories (no network, no Effector)."""
+import contextlib
 import importlib.util, json, os, pathlib, subprocess, sys, tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -32,10 +33,41 @@ def test_requests_and_answers():
     assert [r[0] for r in requests] == ["2026-10-21T1200Z-LNK-ready-link-again.md", "2026-10-21T1510Z-STO-ready-tally.md"], requests
 
 
+def test_a_failed_poll_is_said_and_the_operation_followed():
+    # 000-KRN-0402: round 244's gate went silent when its polls failed after a container restart.
+    import contextlib, io, tempfile
+    with tempfile.NamedTemporaryFile("w") as key:
+        os.environ["EFFECTOR_KEY_FILE"] = key.name
+        effector = land.Effector()
+    replies = iter([{"id": "op1", "status": "queued"}, OSError("proxy gone"), SystemExit("Effector GET: HTTP 401"),
+                    {"id": "op1", "status": "completed", "result": {"exit_code": 0, "stdout": "ok"}}])
+    def call(method, path, body=None):
+        reply = next(replies)
+        if isinstance(reply, BaseException):
+            raise reply
+        return reply
+    effector.call = call
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), unittest_sleep():
+        status, code, text = effector.run({"agent": "a", "run_as": None}, "true", 60, "landing gate t: a group", "k")
+    assert (status, code, text) == ("completed", 0, "ok"), (status, code, text)
+    lines = out.getvalue().splitlines()
+    assert len(lines) == 2 and "proxy gone" in lines[0] and "HTTP 401" in lines[1], lines
+
+
+@contextlib.contextmanager
+def unittest_sleep():
+    real, land.time.sleep = land.time.sleep, lambda seconds: None
+    try:
+        yield
+    finally:
+        land.time.sleep = real
+
+
 def test_text_only():
-    for path in ("AGENTS.md", "issues/README.md", "issues-done/x.done.md", "issues-done/307-STO-0019-x.done", "docs/effector.md", "issues-audit/a.md"):
+    for path in ("AGENTS.md", "issues/README.md", "issues-done/x.done.md", "issues-done/307-STO-0019-x.done", "docs/effector.md", "issues-audit/a.md", "knowledge/10-gate-suites-beside-builds.md"):
         assert land.text_only(path), path
-    for path in ("scripts/land.py", "issues-audit/repro/x.md", "issues-audit/repro/x.done", "THIRD_PARTY.md", "kernel/src/main.rs", "docs/figure.png", "LICENSE-MIT"):
+    for path in ("scripts/land.py", "issues-audit/repro/x.md", "issues-audit/repro/x.done", "THIRD_PARTY.md", "kernel/src/main.rs", "docs/figure.png", "LICENSE-MIT", "knowledge/figure.png"):
         assert not land.text_only(path), path
 
 

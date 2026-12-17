@@ -9,6 +9,8 @@ pub const SIZE: usize = 832; // 37 words (304 bytes, 16-byte aligned), then 32 V
 pub fn size() -> usize { SIZE }
 const X0: usize = 0; const SP_EL0: usize = 31; const ELR: usize = 32; const SPSR: usize = 33; const ESR: usize = 34; const FAR: usize = 35; const KIND: usize = 36;
 pub const MSI_FIRST: usize = 16;
+// Node SPIs above 15 lent as lines past the MSI lines, one each (205-KRN-0398).
+pub const NODE_LINES: usize = 16;
 // Vector kinds (the pushed KIND word).
 const SYNC_KERNEL: u64 = 0; const IRQ_KERNEL: u64 = 1; const SYNC_TASK: u64 = 2; const IRQ_TASK: u64 = 3;
 
