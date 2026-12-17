@@ -134,6 +134,12 @@ fn read_firmware(path: &str, out: &mut [u8]) -> Result<(), firmware::Error> {
     })
 }
 
+fn comparison_status(timeout: u32) -> Option<bool> {
+    let read = mind::ipc::Endpoint(abi::SLOT_UPDATE_READ);
+    let s = mind::idl::wire::with_timeout(timeout, || mind::idl::update::status(read)).ok()?;
+    startup::comparison_record(s.trial, s.slot, s.recorded, s.running, s.confirmed, s.staged, s.failure.as_str())
+}
+
 mind::entry!(main);
 fn main(info: &'static BootInfo) {
     mind::about!("wcn_wifi — POCO C40 (JR510) integrated WCN3990 Wi-Fi service (W4-W7: RPM, SMEM/GLINK/SMP2P, QRTR, ServLoc, TFTP, DMS, WLFW, HTC and WMI READY).\nRefuses to run unless lent the exact JR510 regions.");
@@ -143,7 +149,7 @@ fn main(info: &'static BootInfo) {
     };
     let compare = mode == startup::Mode::Compare;
     let selected = option_env!("MIND_POCO_SCAN_BENCH") == Some("sd-compare8")
-        && option_env!("MIND_POCO_UZ_TRIAL") == Some("B44") && option_env!("MIND_POCO_USB_NET") == Some("1")
+        && option_env!("MIND_POCO_UZ_TRIAL") == Some("B46") && option_env!("MIND_POCO_USB_NET") == Some("1")
         && option_env!("MIND_POCO_WCN_STATION").is_none() && option_env!("MIND_POCO_RATE_PROBE").is_none();
     if compare != selected || compare && (info.boot_slot.slot != abi::BOOT_SLOT_B || info.boot_slot.trial != 1
         || cap_info(abi::SLOT_UPDATE_READ).0 != CAP_KIND_ENDPOINT) { return; }
@@ -252,6 +258,13 @@ fn main(info: &'static BootInfo) {
     } else { None };
     let backing = storage.as_mut().map(|s| s as &mut dyn services::ModemStorage);
     let Ok(mut services) = services::Services::new(backing) else { return; };
+    if compare {
+        if !private || !startup::confirmed_trial(comparison_status, mind::time::uptime_ms, |ms| { mind::time::sleep(ms); }) {
+            mind::println!("{} W8: B46 TRIAL NOT CONFIRMED, NO RADIO", TAG);
+            return;
+        }
+        mind::println!("{} W8: B46 TRIAL CONFIRMED BEFORE RADIO", TAG);
+    }
     if let Some(ms) = startup::panel_observation_ms(mode, private) {
         let start = mind::time::uptime_ms();
         mind::println!("{} W4: PANEL CHECK BEFORE RPM, WAIT {} MS", TAG, ms);
@@ -539,21 +552,18 @@ fn main(info: &'static BootInfo) {
                         mind::println!("{} W7: {} WPA2 CCMP CANDIDATES, PASSIVE ONLY", TAG, candidates);
                         if compare {
                             if !paired.get() || !private || scratch.startup.radio.pop_event() != Some(wmi_htt::RadioEvent::ScanDone) { return; }
-                            let read = mind::ipc::Endpoint(abi::SLOT_UPDATE_READ);
-                            let state = mind::idl::wire::with_timeout(2000, || mind::idl::update::status(read));
-                            if !matches!(state, Ok(s) if s.trial && s.slot == b'B' && s.recorded == s.slot && s.confirmed
-                                && s.running == 44 && s.failure.as_str().is_empty()) {
-                                mind::println!("{} W8: B44 TRIAL NOT CONFIRMED, NO COMPARISON", TAG);
+                            if !matches!(comparison_status(2000), Some(true)) {
+                                mind::println!("{} W8: B46 CONFIRMATION LOST, NO COMPARISON", TAG);
                                 return;
                             }
                             let Ok((radio, device)) = scratch.startup.station_parts(&mut dev.io, &mut dev.memory, mind::time::uptime_ms) else { return; };
                             let mut stopped = false;
                             let result = device.compare_uz(radio, |ms| { mind::time::sleep(ms); }, |cap, sent, done, check| {
                                 stopped = check.stopped;
-                                mind::println!("{} W8: UZ B44 CAP {} START {:?} VDEV {:?} STAT {:?}/{} SENT {} DONE {} STOP {}", TAG,
+                                mind::println!("{} W8: UZ B46 CAP {} START {:?} VDEV {:?} STAT {:?}/{} SENT {} DONE {} STOP {}", TAG,
                                     cap, check.start_max_dbm, check.vdev_limit_raw, check.stats, check.stats_len, sent, done, stopped);
                             });
-                            mind::println!("{} W8: UZ B44 RESULT {:?}", TAG, result);
+                            mind::println!("{} W8: UZ B46 RESULT {:?}", TAG, result);
                             if startup::keep_modem(mode, private, stopped) {
                                 while modem(true, &mut None) { mind::time::sleep(2); }
                             }

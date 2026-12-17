@@ -42,12 +42,36 @@ pub fn keep_modem(mode: Mode, private: bool, stopped: bool) -> bool {
     matches!(mode, Mode::PowerCheck | Mode::Compare) && private && stopped
 }
 
+// A stale cable offer after disk confirmation cannot replace the running release.
+pub fn comparison_record(trial: bool, slot: u8, recorded: u8, version: u64, confirmed: bool, staged: u64, failure: &str) -> Option<bool> {
+    (trial && slot == b'B' && recorded == slot && version == 46 && staged == 0
+        && (failure.is_empty() || confirmed && failure == "check: Older")).then_some(confirmed)
+}
+
+// Wait only for the same trial's disk record, never for a replacement image or another boot.
+pub fn confirmed_trial(mut status: impl FnMut(u32) -> Option<bool>, now: fn() -> usize, sleep: fn(usize)) -> bool {
+    let start = now();
+    let left = || 50_000usize.saturating_sub(now().wrapping_sub(start));
+    for _ in 0..100 {
+        let remaining = left();
+        if remaining == 0 { return false; }
+        let state = status(remaining as u32);
+        if left() == 0 { return false; }
+        match state {
+            Some(true) => return true,
+            Some(false) => sleep(500.min(left())),
+            None => return false,
+        }
+    }
+    false
+}
+
 pub fn mode(args: &str) -> Option<Mode> {
     let mut selected = Mode::Ready;
     for arg in args.split_whitespace().filter(|a| a.starts_with("passive24") || a.starts_with("station") || a.starts_with("compare")) {
         if selected != Mode::Ready { return None; }
         selected = match arg {
-            "compare8-b44" => Mode::Compare,
+            "compare8-b46" => Mode::Compare,
             "station24" => Mode::Station,
             "passive24" => Mode::Survey,
             "passive24-repeat" => Mode::Repeat,
