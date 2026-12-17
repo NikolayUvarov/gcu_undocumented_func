@@ -39,6 +39,10 @@ Made on `claude/100005-KRN-0416-second-request-word`, on top of 0415's branch.
   - `tests/manifest_test.py` reads the requests of a built `blocks.elf`. Its Ed25519 comparison with the `cryptography` library errors in this container (no `_cffi_backend`), as it does without this change.
 - **x86 QEMU** (local, the container's QEMU): `--suites modes,services`, 16 PASS. The installed applications check refuses `g` (`ASKS IN THE SECOND WORD, WHICH ITS MANIFEST CANNOT CARRY`) and `h` (`A MINDREQ1 NOTE: BUILT BEFORE MINDREQ2, BUILD IT AGAIN`), each in the loader's log. The first run found `h` refused at the shell's `inspect-requests` without a log line; the loader now logs it there too.
 - **aarch64:** not run locally; the gate runs it.
+- **After round 250** (`main` 5b5eded3d18a, with 0415, merged as 5ce4377b29):
+  - `request_note_host` 6, `boot_abi_host` 9, `services_host` 25, `runtime` 48 and `land_test` pass;
+  - `mind_idl.py --check` and the kernel budget (9002 of 9002) are clean;
+  - the x86 build passed, and `--suites modes,services` gave 16 PASS again (the same refusals of `g` and `h`).
 
 ## Related
 
