@@ -167,3 +167,26 @@ or comparison. Match the panel with the external camera after a minute.
 The same nine RPM votes are used. No change to DSI, rails or voltages.
 This separates W4 from later AP communication with the modem. It cannot
 identify a particular rail or rule out independent activity in the modem.
+
+### W4 alone did not reproduce the dark panel (2026-12-17 UTC)
+
+The signed B58 SD trial (1fb169c97, paired loader handoff 56) confirmed
+BOOT1 sequence 152 at 7.467 s. The compositor lent the desktop at 8.001 s.
+All nine RPM acknowledgements arrived by 9.156 s. The service exited at
+9.189 s before any W5 access. The camera showed a desktop at 18:29:22,
+18:29:33, 18:29:55, 18:30:16 and 18:30:25, with a changing clock and CPU
+reading. WCN never reached GLINK, mission mode, survey or station service.
+B38 had comparable W4 timing (9.249 s) and did go dark with later stages.
+The observation narrows the search. It does not exclude a later vote
+change, timing effects or modem activity independent of the AP.
+
+The stock overlay at offset 640 lists L3A_LEVEL, L18A and L12A as the
+three DSI supplies. W4 requests LDOA 8, 16, 17 and 23, two power domains
+and three clock votes. The overlay is a wiring lead, not a measurement
+of panel voltage on this unit. Do not change those rails on this evidence.
+
+Next, stop when the remote WLAN firmware service appears on QRTR, before
+sending its first request. Keep the same six-second observation delay,
+paired B trial guard and USB fallback. Treat modem timeout or an absent
+stop marker as inconclusive. Check independently that the image cannot
+launch the CE or station path.
