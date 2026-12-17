@@ -289,3 +289,26 @@ These decrease under either candidate unit. Stop after the first
 malformed, missing or unexpected report. Look for the difference
 between 10/4/2, 10/8/4 and an unchanged 10/10/10 in half-dBm.
 Do not infer absolute power, enable hardware ACK or send anything.
+
+### VDEV unit on the paired handset, 2026-12-17 UTC
+
+B42 (7658b6383, fast-test 5b735a942, sequence 104) heard ten BSS,
+eight with WPA2 CCMP. Firmware 0x342f0064 reported the following
+at 2447 MHz. START returned 5 dBm and mask 1 throughout this tune.
+
+| VDEV0 parameter 0x38 | PDEV request in half-dBm | Channel statistic in half-dBm | Data bytes |
+| --- | ---: | ---: | ---: |
+| Before SET | 10 | 10 | 240 |
+| 4 | 10 | 8 | 240 |
+| 2 | 10 | 4 | 240 |
+
+The channel statistic thus followed the VDEV request in whole dBm.
+The command's input and the channel report use different units on
+this firmware. Fix the passive GET diagnostic to send 2 and 5, instead
+of 4 and 10, and check the exact command fields on the host. B36 had
+a lower independent PDEV ceiling and never requested transmission.
+The empty rate table remains a refusal. No frames were requested
+on B42 either. STOP was acknowledged at 17.108 s. A43 restored the
+desktop with sequence 107 and the USB default route. Both signed
+trials passed the disposable AAVMF boot, rollback and fsck checks.
+The B42 branch passed 41 library, 54 WCN, 11 GLINK and 20 touch tests.

@@ -494,22 +494,28 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
             limit: probe.limit, rates: probe.rates, bytes: probe.rate_bytes }
     }
 
-    // The two raw VDEV values are no higher than the initial cap in either candidate unit.
-    fn lower_vdev(&mut self, raw: u8, packet: &mut [u8; BUF], sleep: fn(usize)) -> (PowerStats, usize) {
+    // JR510 B42: VDEV uses whole dBm, PDEV and the channel statistic use half-dBm.
+    fn set_vdev_limit(&mut self, dbm: u8) -> Result<(), Error> {
+        if dbm == 0 || dbm > self.check.cap_dbm || dbm > HOST_DBM { return Err(Error::Refused); }
         let mut fields = [0; 12];
         fields[4..8].copy_from_slice(&TX_PWRLIMIT.to_le_bytes());
-        fields[8] = raw;
+        fields[8] = dbm;
         let mut cmd = [0; 20];
         WmiWriter::new(&mut cmd, VDEV_SET_PARAM).unwrap().tlv(95, &fields).unwrap();
-        if self.command(&cmd).is_err() { return (PowerStats::Transport, 0); }
-        self.check.vdev_limit_raw = Some(raw);
+        self.command(&cmd)?;
+        self.check.vdev_limit_raw = Some(dbm);
+        Ok(())
+    }
+
+    fn lower_vdev(&mut self, dbm: u8, packet: &mut [u8; BUF], sleep: fn(usize)) -> (PowerStats, usize) {
+        if self.set_vdev_limit(dbm).is_err() { return (PowerStats::Transport, 0); }
         sleep(120);
         let mut len = 0;
         let value = self.sample_channel(packet, &mut len);
         (value, len)
     }
 
-    // Configure half-dBm units and query the operational channel with hardware ACK still disabled.
+    // Set the half-dBm PDEV limit and query the operational channel with hardware ACK still disabled.
     fn query_power(&mut self, ch: u8, cap: u8, diagnostic: Option<(fn(usize), Probe)>) -> Result<(), Error> {
         self.check = Check { cap_dbm: cap, status: self.check.status, country_matches: self.check.country_matches,
             rules_2g: self.check.rules_2g, tpc_services: self.check.tpc_services, ..Check::default() };
@@ -536,15 +542,11 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
             && self.check.start_max_dbm == Some(i32::from(cap));
         if vdev && start_matches {
             self.stage = "VDEV LIMIT";
-            // Submit the same raw candidate as PDEV. Only the GET reply has documented half-dBm units.
-            fields[4..8].copy_from_slice(&TX_PWRLIMIT.to_le_bytes());
-            WmiWriter::new(&mut cmd, VDEV_SET_PARAM).unwrap().tlv(95, &fields).unwrap();
-            if let Err(e) = self.command(&cmd[..20]) {
+            if let Err(e) = self.set_vdev_limit(cap) {
                 self.check.vdev_power = VdevPower::Transport;
                 self.stop_power_probe()?;
                 return Err(e);
             }
-            self.check.vdev_limit_raw = Some(fields[8]);
         }
         // Allow one beacon interval after START only on the passive SD probe (100005-MOB-0069).
         if let Some((sleep, _)) = diagnostic {
@@ -592,7 +594,7 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
                     }
                 }
             }
-            if matched && vdev && self.check.vdev_limit_raw == Some(2 * cap) {
+            if matched && vdev && self.check.vdev_limit_raw == Some(cap) {
                 self.stage = "VDEV POWER";
                 self.check.vdev_power = self.sample_vdev(&mut packet);
             }
