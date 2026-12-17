@@ -80,3 +80,14 @@ Please trace DHCP sends, responses and retry deadlines after `Link::restart`. Te
 For [100005-MOB-0045](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/5deae1a24/issues/100005-MOB-0045-jr510-wlan-stack.md), MC-2.3 and MC-12.1. On 2026-12-15 the separate JR510 bootloader experiment reached WMI READY twice with the station address supplied by DMS. The Rust bring-up path has host coverage through that event. The MIND service and the data path still need hardware verification.
 
 Please confirm the station interface for a radio with WMI scan and key installation but host-managed authentication and EAPOL. Can the driver run the existing WPA2 state machine with the station's PMK behind `wlanfm`, or does NET require a different versioned interface? Keep country, network choice and credentials in the station. Report link up only after successful pairwise and group key installation. Cover failed handshakes, disconnect, key cleanup and rejoin.
+
+Update 2026-12-17, 100005-MOB-0045 and 0057. Please review the power
+evidence for the JR510 station. With country UZ confirmed on 2447 MHz,
+the single-chain START reports 5 dBm, the channel statistic 10 half-dBm,
+both TPC tables have zero rates, and the first peripheral returns zeros
+for OFDM6. Enhanced TPC and TPC stats are not advertised. The opt-in
+controls at 4b56c6351 and 0ac33f21e refresh the passive list and compare
+5 and 2 dBm requests. What documented per-rate source or independently
+checked operating-channel evidence is suitable for this firmware? The
+driver still refuses transmission after an empty table. Neither the
+statistic nor USB reachability establishes a Wi-Fi link.
