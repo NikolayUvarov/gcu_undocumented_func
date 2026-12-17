@@ -20232,6 +20232,7 @@ def effector_suite(args, disk):
             until("EFFECTOR: CONNECTED TO 10.0.2.2 (PINNED)", 60)
             print("PASS: stopped by init while a poll hung past the notice, the agent heard the stop notice on its worker, cut "
                   "the poll short, sent shutting_down and ended within the notice; started again, it is back", flush=True)
+            effector_beat_stops_check(vm, server, agent, session, until)
         # 801-EFF-0032: vfs_server restarted under the agent and the gateway, whose file clients of the old instance answer
         # no more. A journal or audit line not written ends the service, init starts it again with new clients, and the
         # commands after it are done; the agent never stays busy for good (the MacBook Pro, 2026-11-14).
@@ -21077,6 +21078,121 @@ def effector_direct_check(vm, server, agent, until):
     print(f"PASS: single-use LAN operations offered (750-EFF-0046): 10.0.2.15:46171 with the device certificate's SHA-256 "
           f"{device[:16]}…; another pin refused direct_not_authorized before any listener; the device's pin asked the "
           "server's authority and listened for 10.0.2.2 alone, unreached after 20 s", flush=True)
+
+
+def effector_beat_stops_check(vm, server, agent, session, until):
+    """801-EFF-0039's ends: the heartbeat worker killed from the shell in a slow delivery is started again after its
+    pause, and the next long action has heartbeats again, one worker's; init's stop in a slow delivery while the worker
+    sends, and in one whose worker's new connection hangs before its TLS handshake, sends shutting_down within the
+    notice and no heartbeat after it."""
+    slow = bytes((i * 29 + 11) % 256 for i in range(512 * 1024))
+    digest = hashlib.sha256(slow).hexdigest()
+    workers = lambda: [int(p) for p in re.findall(r"EFFECTOR: HEARTBEATS GO ON DURING LONG ACTIONS \(WORKER PID=(\d+)\)", session())]
+
+    def delivery(command_id, pause=1.5):
+        published = server.publish(slow, command_id=command_id)
+        server.inject("/api/commands/file", "slow_download", pause)
+        server.queue(agent, "deliver_file", {"path": f"data/inbox/{command_id}.bin", "max_bytes": 1048576, "timeout_seconds": 120, **published}, command_id=command_id)
+
+    def worker_beats(command_id, total):
+        return [b for b in server.beats_since(total) if b.get("agent_id") == agent and b.get("busy") and "agent_time" not in b
+                and (b.get("executing_commands") or [{}])[0].get("command_id") == command_id]
+
+    def worker_sends(command_id, total, seconds=60):
+        deadline = time.monotonic() + seconds
+        while not worker_beats(command_id, total):
+            assert time.monotonic() < deadline, ("no worker heartbeat", command_id, session()[-2500:])
+            time.sleep(0.2)
+
+    def stop():
+        # init's lines after this stop's notice alone; then the agent's heartbeats since `total` end with shutting_down.
+        pid = vm.services()["effector"]
+        require(vm.command("svc stop effector"), "effector")
+        notice, after = f"[INIT] STOP NOTICE TO effector (PID {pid})", ""
+        deadline = time.monotonic() + 30
+        while not re.search(r"\[INIT\] effector (ENDED WITHIN|KILLED AFTER) THE NOTICE", after) and time.monotonic() < deadline:
+            time.sleep(0.5)
+            after = vm.command("dmesg -s init", raw=True).rpartition(notice)[2]
+        assert "[INIT] effector ENDED WITHIN THE NOTICE" in after and "KILLED AFTER THE NOTICE" not in after, (notice, after[-2000:], session()[-2500:])
+
+    def last_is_shutting_down(total):
+        states = [b.get("system_state") for b in server.beats_since(total) if b.get("agent_id") == agent]
+        assert states and states[-1] == "shutting_down" and states.count("shutting_down") == 1, states[-8:]
+        return len(states)
+
+    def start():
+        starts, known = session().count(f"EFFECTOR: AGENT {agent} TO 10.0.2.2/effector"), len(workers())
+        require(vm.command("svc start effector"), "effector")
+        deadline = time.monotonic() + 90
+        while len(workers()) == known and time.monotonic() < deadline:
+            time.sleep(1)
+        assert session().count(f"EFFECTOR: AGENT {agent} TO 10.0.2.2/effector") > starts and len(workers()) > known, session()[-2500:]
+        until("EFFECTOR: CONNECTED TO 10.0.2.2 (PINNED)", 60)
+
+    def answered(command_id):
+        # The delivery the stop cut short, delivered again: answered once, before the next one's slow download is set.
+        server.redeliver(command_id)
+        deadline = time.monotonic() + 120
+        while not (server.operation(command_id) or {}).get("status"):
+            assert time.monotonic() < deadline, ("no answer", command_id, session()[-2500:])
+            time.sleep(1)
+        return server.operation(command_id)["status"]
+
+    # The worker killed in a delivery: the delivery ends whole, the session sees the worker's end once the action is
+    # over, and starts another after 5 s; the next delivery's heartbeats come from it.
+    total, first = server.beats_total, workers()[-1]
+    delivery("beat-killed")
+    worker_sends("beat-killed", total)
+    vm.command(f"kill {first}", raw=True)
+    until("EFFECTOR: ACK beat-killed completed WITH ITS RESULT ACCEPTED", 120)
+    assert server.operation("beat-killed")["result"]["stdout"] == f"delivered data/inbox/beat-killed.bin {len(slow)} {digest}", server.operation("beat-killed")
+    deadline = time.monotonic() + 60
+    while workers()[-1] == first and time.monotonic() < deadline:
+        time.sleep(1)
+    out = session()
+    assert workers()[-1] != first, out[-2500:]
+    assert re.search(r"EFFECTOR: THE HEARTBEAT WORKER ENDED \(REASON 0x[0-9A-F]+\)", out) and "EFFECTOR: THE HEARTBEAT WORKER STARTS AGAIN IN 5 S" in out, out[-2500:]
+    total = server.beats_total
+    delivery("beat-again")
+    out = until("EFFECTOR: ACK beat-again completed WITH ITS RESULT ACCEPTED", 120)
+    sent = re.findall(r"EFFECTOR: beat-again: (\d+) HEARTBEATS SENT BY THE WORKER MEANWHILE", out)
+    held = worker_beats("beat-again", total)
+    assert sent and int(sent[-1]) >= 4 and len(held) >= 4, (sent, len(held), out[-2000:])
+    # One sender: the worker's heartbeats in the delivery come a heartbeat period apart, not two at a time.
+    assert len(held) <= int(sent[-1]) + 1, (len(held), sent)
+    # init's stop while the worker sends in a delivery: shutting_down within the notice, nothing after it.
+    total = server.beats_total
+    delivery("beat-stopped")
+    worker_sends("beat-stopped", total)
+    stop()
+    time.sleep(3)
+    stopped_beats = last_is_shutting_down(total)
+    start()
+    stopped_answer = answered("beat-stopped")
+    # init's stop while the worker's new connection hangs before its handshake: the fixture drops one of the worker's
+    # heartbeats, so it connects again 2 s later, and that connection waits 8 s. The session ends the worker before
+    # its shutting_down, which goes within the notice; nothing of the worker's comes after the wait either.
+    total, stalled = server.beats_total, server.stalled
+    delivery("beat-hung", 2.0)
+    worker_sends("beat-hung", total)
+    server.stall_handshake(8)
+    server.inject("/api/heartbeat", "drop")
+    deadline = time.monotonic() + 15
+    while server.stalled == stalled:
+        assert time.monotonic() < deadline, ("the worker opened no new connection", session()[-2500:])
+        time.sleep(0.1)
+    time.sleep(0.5)
+    stop()
+    require(session(), "EFFECTOR: THE HEARTBEAT WORKER'S REQUEST WAS ON THE WAY: THE WORKER ENDED FIRST")
+    time.sleep(10)  # the connection's wait is over: a worker left alive would send now
+    hung_beats = last_is_shutting_down(total)
+    start()
+    hung_answer = answered("beat-hung")
+    print("PASS: the heartbeat worker's ends (801-EFF-0039): killed in a delivery, it was started again after 5 s and the "
+          f"next delivery had {sent[-1]} of its heartbeats, one sender; init's stop while it sent ({stopped_beats} heartbeats), "
+          f"and while its new connection hung before the handshake ({hung_beats}), ended within the notice with shutting_down "
+          f"last; the worker on the way was ended first; the deliveries cut short, delivered again, answered {stopped_answer} and "
+          f"{hung_answer}", flush=True)
 
 
 def effector_actions_check(vm, server, agent, until, beats):

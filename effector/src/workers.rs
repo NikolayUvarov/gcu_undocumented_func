@@ -6,7 +6,8 @@
 //!   last heartbeat and ends within the notice (750-EFF-0006). It marks the notice's reason on a page the session
 //!   shares first, which the session's waits for the network read, so a request that hangs never holds it (801-EFF-0036).
 //! - `BEAT`: sends the session's heartbeats while it is held in a long action (`crate::beat`, 801-EFF-0039), with copies
-//!   of the session's flow, `tls` and `parse` clients and nothing else.
+//!   of the session's flow, `tls` and `parse` clients and nothing else. One that ends is started again after a pause
+//!   that doubles while it keeps ending; the session ends it when it stops with a request of its on the way.
 //!
 //! Each worker's end arrives on the session's one endpoint as an exit notice, and the stop notice as a message on it.
 use alloc::vec::Vec;
@@ -27,6 +28,9 @@ const REFUSED_TAG: usize = 0x5245_4655; // init's refusal of the notice's call (
 const MAX: usize = 32; // workers, at most: init's task quota for `effector`
 const GO: usize = 0; // the page's words: the start, the deadline in monotonic ns, then a count and a state each
 const DEADLINE: usize = 1;
+const BEAT_AGAIN_MS: usize = 5000; // the heartbeat worker's first pause before it is started again
+const BEAT_AGAIN_MAX_MS: usize = 600_000; // its longest
+const BEAT_STEADY_MS: usize = 600_000; // one that ran this long before it ended starts again after the first pause
 
 /// In a worker: its work, then it ends.
 pub fn run(index: u64, argument: u64) {
@@ -93,6 +97,8 @@ pub fn stop_marked() -> Option<mind::idl::init::StopReason> {
 /// The session's side: its endpoint, the benchmark's page and workers, and the notice worker with its page.
 pub struct Pool { endpoint: Option<Endpoint>, page: Option<Pages>, bench: Vec<u64>, ended: usize, notice: Option<u64>, mark: Option<Pages>, said: bool,
     beat: Option<u64>, beat_page: Option<Pages>,
+    // The heartbeat worker's settings, kept to start it again; when that is due; the next pause; when it last started.
+    beat_conf: Vec<u8>, beat_again_at: Option<usize>, beat_pause: usize, beat_since: usize,
     /// The online CPUs, from the gateway's last sample.
     pub cpus: u16 }
 
@@ -100,7 +106,8 @@ pub struct Pool { endpoint: Option<Endpoint>, page: Option<Pages>, bench: Vec<u6
 pub enum Event { Stop(mind::idl::init::StopReason), None }
 
 impl Pool {
-    pub fn new() -> Self { Pool { endpoint: None, page: None, bench: Vec::new(), ended: 0, notice: None, mark: None, said: false, beat: None, beat_page: None, cpus: 1 } }
+    pub fn new() -> Self { Pool { endpoint: None, page: None, bench: Vec::new(), ended: 0, notice: None, mark: None, said: false, beat: None, beat_page: None,
+        beat_conf: Vec::new(), beat_again_at: None, beat_pause: BEAT_AGAIN_MS, beat_since: 0, cpus: 1 } }
 
     // The one endpoint `init` lets the session make (750-KRN-0159), made once.
     fn endpoint(&mut self) -> Option<Endpoint> {
@@ -141,6 +148,7 @@ impl Pool {
     pub fn start_beat(&mut self, settings: &[u8]) {
         use mind::abi::CAP_KIND_ENDPOINT;
         if self.beat.is_some() { return; }
+        if self.beat_conf.as_slice() != settings { self.beat_conf = settings.to_vec(); }
         for slot in [SLOT_NETWORK, SLOT_TLS, SLOT_PARSE] {
             if mind::dev::cap_info(slot).0 != CAP_KIND_ENDPOINT { mind::println!("EFFECTOR: NO HEARTBEAT WORKER: NO CLIENT IN SLOT {}", slot); return; }
         }
@@ -158,10 +166,39 @@ impl Pool {
                 crate::beat::session::started(page.address());
                 self.beat_page = Some(page);
                 self.beat = Some(pid);
+                self.beat_since = crate::now();
                 mind::println!("EFFECTOR: HEARTBEATS GO ON DURING LONG ACTIONS (WORKER PID={})", pid);
             }
             Err(e) => mind::println!("EFFECTOR: NO HEARTBEAT WORKER: {:?}", e),
         }
+    }
+
+    /// Ends the heartbeat worker at once (801-EFF-0039): the session stops, or restarts the machine, while a request of
+    /// the worker's is on the way, and none of its may follow the session's `shutting_down`. The worker descends from the
+    /// session, so this needs no control privilege. Whether it ended; it is started again after the first pause.
+    pub fn end_beat(&mut self) -> bool {
+        let Some(pid) = self.beat else { return false };
+        if mind::control::kill(pid).is_err() { return false; }
+        self.beat = None;
+        self.beat_again_at = Some(crate::now() + BEAT_AGAIN_MS);
+        true
+    }
+
+    // A heartbeat worker that ended: started again when its pause is over, the pause doubling while it keeps ending.
+    fn tend_beat(&mut self) {
+        if self.beat.is_some() || !self.beat_again_at.is_some_and(|at| crate::now() >= at) { return; }
+        self.beat_again_at = None;
+        let conf = self.beat_conf.clone();
+        self.start_beat(&conf);
+        if self.beat.is_none() { self.beat_ended(); }
+    }
+
+    // The heartbeat worker is gone, or did not start: when to try again.
+    fn beat_ended(&mut self) {
+        let pause = self.beat_pause;
+        self.beat_pause = (pause * 2).min(BEAT_AGAIN_MAX_MS);
+        self.beat_again_at = Some(crate::now() + pause);
+        mind::println!("EFFECTOR: THE HEARTBEAT WORKER STARTS AGAIN IN {} S", pause / 1000);
     }
 
     /// What arrived since the last look: workers' ends are counted; a stop notice is returned.
@@ -170,7 +207,12 @@ impl Pool {
         while let Ok(received) = endpoint.recv_timeout(0, 1) {
             if let Some(exit) = received.exit {
                 if self.notice == Some(exit.pid) { self.notice = None; mind::println!("EFFECTOR: THE STOP NOTICE'S WORKER ENDED"); }
-                else if self.beat == Some(exit.pid) { self.beat = None; mind::println!("EFFECTOR: THE HEARTBEAT WORKER ENDED"); }
+                else if self.beat == Some(exit.pid) {
+                    self.beat = None;
+                    mind::println!("EFFECTOR: THE HEARTBEAT WORKER ENDED (REASON {:#X})", exit.reason);
+                    if crate::now().saturating_sub(self.beat_since) >= BEAT_STEADY_MS { self.beat_pause = BEAT_AGAIN_MS; }
+                    self.beat_ended();
+                }
                 else if self.bench.contains(&exit.pid) { self.ended += 1; }
                 continue;
             }
@@ -184,6 +226,7 @@ impl Pool {
                 }
             }
         }
+        self.tend_beat();
         Event::None
     }
 }
