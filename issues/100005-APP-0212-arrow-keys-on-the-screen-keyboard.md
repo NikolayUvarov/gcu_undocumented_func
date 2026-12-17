@@ -73,4 +73,6 @@ Host tests in `tests/wm_host.rs`: `the_on_screen_keyboards_arrows` and `the_on_s
 
 Docs: `docs/tools/README.md` and `README_RU.md`, the on-screen keyboard.
 
-No QEMU suite taps the on-screen keyboard. The look and the reach on the phone are MOB's and the maintainer's.
+QEMU, x86-64, this cloud container (TCG, 4 CPUs), at 2e2186be6: the wm suite passed, 22 checks. The tablet suite failed. It taps the keys by position (100005-APP-0197 item 5), and its ↵ at the old bottom row's half keys 16 to 19 now hits →, so Run never started clock. The suite now taps ↵ at half keys 18 to 20 and ▼ at 20 to 22. At 0b03f1af7 the tablet suite passed, 2 checks, among them ▼ hiding the keys and clock typed on them and started by ↵.
+
+The look and the reach on the phone are MOB's and the maintainer's.

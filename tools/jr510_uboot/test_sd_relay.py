@@ -61,3 +61,46 @@ class Relay(unittest.TestCase):
         self.assertEqual(check(lambda *_: "ttyACM2"), 1)
         self.assertEqual(len(calls), 5)
         self.assertEqual(check(lambda *_: None), 1)
+
+    def test_reattach_only_original_shared_device(self):
+        from unittest.mock import Mock
+        import json
+        import subprocess
+        device = dict(BusId="1-2", InstanceId=r"USB\VID_31EF&PID_4EE0\AB12",
+                      PersistedGuid="bound", ClientIPAddress=None, StubInstanceId=None)
+
+        def state(devices):
+            return Mock(return_value=SimpleNamespace(stdout=json.dumps({"Devices": devices}).encode()))
+
+        run = state([device])
+        self.assertTrue(sd_relay.reattach("1-2", "ab12", run))
+        self.assertEqual(run.call_args.args[0], ["usbipd.exe", "attach", "--wsl", "--busid", "1-2"])
+        for devices in ([], [device, device], [dict(device, BusId="3-4")], [dict(device, InstanceId="other")],
+                        [dict(device, PersistedGuid=None)], [dict(device, ClientIPAddress="other")],
+                        [dict(device, StubInstanceId="attached")], [{}]):
+            run = state(devices)
+            self.assertFalse(sd_relay.reattach("1-2", "ab12", run))
+            self.assertEqual(run.call_count, 1)
+        with self.assertRaises(ValueError):
+            sd_relay.reattach("all", "ab12", state([device]))
+        self.assertFalse(sd_relay.reattach("1-2", "ab12", Mock(side_effect=subprocess.TimeoutExpired("test", 1))))
+
+    def test_reboot_longer_than_fifteen_seconds(self):
+        from unittest.mock import patch
+        elapsed = [0]
+        opened = []
+        def probe(root, serial):
+            return {0: "ttyACM0", 55: "ttyACM1"}.get(elapsed[0])
+        def run(cmd, timeout):
+            opened.append(cmd[-1])
+            return SimpleNamespace(returncode=0)
+        with patch.object(sd_relay, "reattach", return_value=False) as attach:
+            result = sd_relay.supervise("ab12", "relay", 240, busid="1-2", probe=probe, run=run,
+                                        sleep=lambda t: elapsed.__setitem__(0, elapsed[0] + t), clock=lambda: elapsed[0])
+            attach.assert_called_with("1-2", "ab12")
+        self.assertEqual(result, 0)
+        self.assertEqual(opened, ["/dev/ttyACM0", "/dev/ttyACM1"])
+
+
+if __name__ == "__main__":
+    unittest.main()

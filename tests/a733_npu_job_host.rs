@@ -330,3 +330,85 @@ fn several_jobs_share_one_submit_and_the_stride_two_input_is_reshuffled() {
     } } }
     assert_eq!((low.out_width(), low.out_height()), (4, 4));
 }
+
+// The stream of one value a 16-bit weight (the fourteenth board run's probes, 2026-12-17).
+#[test]
+fn a_wide_stream_of_small_weights_is_the_8_bit_stream_with_the_flag() {
+    // Weights under 128 with the kernel count as two bytes: the stream `coefficients` writes (Mesa's golden bytes check
+    // it), but for the header's bit16 flag and the six-byte biases.
+    let w: Vec<i16> = (0..27).map(|i| ((i * 37) % 255) as i16 - 127).collect();
+    let bytes: Vec<u8> = w.iter().map(|&v| v as i8 as u8).collect();
+    let q = [Quant { scale: 1.0, zero: 0 }, Quant { scale: 1.0 / 64.0, zero: 0 }, Quant { scale: 1.0, zero: 0 }];
+    let (z, b8) = ([0u8; 27], [0i32; 3]);
+    let c16 = Conv::pointwise(16, 16, 9, 3, q, &z, &b8);
+    let c8 = Conv::pointwise(16, 16, 9, 3, q, &bytes, &b8);
+    let mut s16 = vec![0u8; job::coefficient_room16(&A733, &c16)];
+    let n16 = job::coefficients_wide(&A733, &c16, &w, &[0, 0, 0], false, &mut s16).unwrap();
+    let mut s8 = vec![0u8; job::coefficient_room(&A733, &c8)];
+    let n8 = job::coefficients(&A733, &c8, &mut s8).unwrap();
+    assert_eq!((s16[0], s8[0]), (0x12, 0x10));
+    assert_eq!(&s16[1..n8 - 12], &s8[1..n8 - 12]);
+    assert_eq!(n16, n8 + 6);
+}
+
+// The v8 decoder as Mesa's comment describes it: pairs of 3-bit codes, then the 2-bit codes of the pair before, then the
+// values of the pair before that; a symbol's map entry is its value's bit length.
+fn decode(stream: &[u8], map: [u8; 8], count: usize) -> Vec<i32> {
+    let mut at = 0usize;
+    let mut take = |n: u32| -> u32 { let mut v = 0; for k in 0..n { v |= ((stream[at / 8] >> (at % 8)) as u32 & 1) << k; at += 1; } v };
+    let (mut p0, mut p1) = (Vec::new(), Vec::new());
+    let mut out = Vec::new();
+    let mut pair = 0;
+    while out.len() < count {
+        p0.push(take(3)); p0.push(take(3));
+        if pair >= 1 { for k in [2 * pair - 2, 2 * pair - 1] { p1.push(if p0[k] == 2 { take(2) } else { 0 }); } }
+        if pair >= 2 { for k in [2 * pair - 4, 2 * pair - 3] {
+            let (a, b) = (p0[k], p1[k]);
+            let (sym, free) = match (a & 3, a, b) {
+                (0, _, _) => (0, Some(a >> 2)), (1, _, _) => (1, Some(a >> 2)), (_, 7, _) => (2, None), (_, 3, _) => (3, None), (_, 6, _) => (4, None),
+                (_, 2, b) if b & 1 == 1 => (5, Some(b >> 1)), (_, 2, 2) => (6, None), _ => (7, None),
+            };
+            let len = map[sym] as u32;
+            let n = len.max(1);
+            let (sign, payload) = match free { Some(s) => (s, take(n - 1)), None => { let v = take(n); (v & 1, v >> 1) } };
+            let m = if len == 0 { 0 } else { (1 << (len - 1)) | payload };
+            out.push(if sign == 1 { !(m as i32) } else { m as i32 });
+        } }
+        pair += 1;
+    }
+    out.truncate(count);
+    out
+}
+
+#[test]
+fn a_wide_stream_decodes_to_its_weights() {
+    // Each core's stream: the count, then nine values a kernel; weights past 127 take lengths 9 to 15 from the map.
+    let w: [i16; 9] = [22216, -2278, 5078, 0, 32767, 2701, -8619, -5875, 13093];
+    let q = [Quant { scale: 1.0, zero: 0 }, Quant { scale: 1.0 / 32768.0, zero: 0 }, Quant { scale: 1.0, zero: 0 }];
+    let z = [0u8; 9];
+    let c = Conv::pointwise(16, 16, 3, 3, q, &z, &[0, 0, 0]);
+    for count_one in [false, true] {
+        let mut s = vec![0u8; job::coefficient_room16(&A733, &c)];
+        job::coefficients_wide(&A733, &c, &w, &[0, 0, 0], count_one, &mut s).unwrap();
+        let packed = u32::from_le_bytes(s[20..24].try_into().unwrap());
+        let map: [u8; 8] = std::array::from_fn(|i| ((packed >> (4 * i)) & 15) as u8);
+        assert_eq!(s[0], 0x12);
+        let mut at = 64;
+        for core in 0..3 {
+            let bits = u32::from_le_bytes(s[28 + 4 * core..32 + 4 * core].try_into().unwrap()) as usize;
+            let head = if count_one { 1 } else { 2 };
+            let got = decode(&s[at..], map, head + 9);
+            let want: Vec<i32> = if count_one { vec![1] } else { vec![1, 0] }.into_iter().chain(w[3 * core..3 * core + 3].iter().map(|&v| v as i32)).chain([0; 6]).collect();
+            assert_eq!(got, want, "core {core}, count one value {count_one}");
+            at += bits.div_ceil(512) * 64;
+        }
+    }
+}
+
+#[test]
+fn widened_biases_are_six_bytes_sign_extended() {
+    let mut out = vec![0u8; 64 + 12 + 6];
+    for (i, b) in [-384i32, 33024].iter().enumerate() { out[64 + 4 * i..68 + 4 * i].copy_from_slice(&b.to_le_bytes()); }
+    assert_eq!(job::widen_biases(&mut out, 72, 2), Ok(76));
+    assert_eq!(&out[64..76], &[0x80, 0xfe, 0xff, 0xff, 0xff, 0xff, 0x00, 0x81, 0, 0, 0, 0]);
+}

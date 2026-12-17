@@ -92,10 +92,10 @@ fn the_first_frames_place_in_the_sound_and_the_drift() {
     assert_eq!(sound::drift_us(96_000, 48_000, 2_050_000_000), -50_000);
     assert_eq!(sound::drift_us(96_000, 48_000, 2_000_000_000), 0);
     assert_eq!((sound::ms(-50_000), sound::ms(1_234), sound::ms(0)), ("-50.0".into(), "1.2".into(), "0.0".into()));
-    let line = sound::Summary { written: 96_000, short: 0, lost: 0, rate: 48_000, chunks: 20, overflows: 0, capture_after_frame_us: -12_300, drift_us: -50_000 }.line();
-    assert_eq!(line, "SOUND 96000 SAMPLES AT 48000 HZ (2000.0 MS) IN 20 CHUNKS, 0 OVERFLOWS, THE MICROPHONE FROM -12.3 MS (THE FIRST FRAME AT 0), DRIFT -50.0 MS");
-    let line = sound::Summary { written: 95_000, short: 1_000, lost: 4_800, rate: 48_000, chunks: 20, overflows: 1, capture_after_frame_us: 4_000, drift_us: -80_000 }.line();
-    assert_eq!(line, "SOUND 95000 SAMPLES AT 48000 HZ (1979.1 MS), SHORT BY 1000 SAMPLES IN 20 CHUNKS, 1 OVERFLOWS (100.0 MS LOST, SILENCE IN THEIR PLACE), THE MICROPHONE FROM 4.0 MS (THE FIRST FRAME AT 0), DRIFT -80.0 MS");
+    let line = sound::Summary { written: 96_000, short: 0, lost: 0, rate: 48_000, chunks: 20, overflows: 0, capture_after_frame_us: -12_300, drift_us: -50_000, over_us: 2_050_000 }.line();
+    assert_eq!(line, "SOUND 96000 SAMPLES AT 48000 HZ (2000.0 MS) IN 20 CHUNKS, 0 OVERFLOWS, THE MICROPHONE FROM -12.3 MS (THE FIRST FRAME AT 0), DRIFT -50.0 MS OVER 2050.0 MS");
+    let line = sound::Summary { written: 95_000, short: 1_000, lost: 4_800, rate: 48_000, chunks: 20, overflows: 1, capture_after_frame_us: 4_000, drift_us: -80_000, over_us: 2_059_100 }.line();
+    assert_eq!(line, "SOUND 95000 SAMPLES AT 48000 HZ (1979.1 MS), SHORT BY 1000 SAMPLES IN 20 CHUNKS, 1 OVERFLOWS (100.0 MS LOST, SILENCE IN THEIR PLACE), THE MICROPHONE FROM 4.0 MS (THE FIRST FRAME AT 0), DRIFT -80.0 MS OVER 2059.1 MS");
 }
 
 #[test]

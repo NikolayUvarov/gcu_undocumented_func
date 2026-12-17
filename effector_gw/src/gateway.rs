@@ -147,6 +147,8 @@ pub struct Gateway {
     connection: Option<(bool, bool, u64)>, // the session's last report: connected, activated, when (uptime ms)
     bench: Option<Bench>,
     next_bench: u32,
+    caller: u64, // the PID the request in hand comes from (`called_by`)
+    owner: u64, // the PID that opened the open transfer
 }
 
 /// A line the session handed a bench program (100005-EFF-0049): its number, text, whether the program took it, its
@@ -185,7 +187,7 @@ fn unhex(s: &str) -> Option<[u8; 32]> {
 
 impl Gateway {
     pub fn new() -> Self {
-        Self { policy: None, policy_sha256: [0; 32], policy_read_ms: 0, out: None, inc: None, next_handle: 1, kept: VecDeque::new(), connection: None, bench: None, next_bench: 1 }
+        Self { policy: None, policy_sha256: [0; 32], policy_read_ms: 0, out: None, inc: None, next_handle: 1, kept: VecDeque::new(), connection: None, bench: None, next_bench: 1, caller: 0, owner: 0 }
     }
 
     pub fn policy_loaded(&self) -> bool { self.policy.is_some() }
@@ -220,7 +222,7 @@ impl Gateway {
         refusal.map_or(Ok(()), Err)
     }
 
-    fn handle(&mut self) -> u32 { let h = self.next_handle; self.next_handle = self.next_handle.wrapping_add(1).max(1); h }
+    fn handle(&mut self) -> u32 { self.owner = self.caller; let h = self.next_handle; self.next_handle = self.next_handle.wrapping_add(1).max(1); h }
 
     pub fn status(&mut self, m: &mut dyn Machine) -> Status {
         let (used, total) = m.memory();
@@ -415,6 +417,29 @@ impl Gateway {
                 Ok(n)
             }
         }
+    }
+
+    /// The PID the next request comes from: a transfer keeps the PID that opened it (801-EFF-0039).
+    pub fn called_by(&mut self, pid: u64) { self.caller = pid; }
+
+    /// A transfer whose session has ended (init stopped or restarted it mid-transfer) is dropped when another session
+    /// calls: its temporary file discarded, the drop audited. Kept, it would leave every later transfer `busy` until the
+    /// gateway itself restarted (801-EFF-0039). Whether one was dropped.
+    pub fn drop_abandoned(&mut self, m: &mut dyn Machine, alive: &dyn Fn(u64) -> bool) -> bool {
+        if self.out.is_none() && self.inc.is_none() { return false; }
+        if self.owner == 0 || self.owner == self.caller || alive(self.owner) { return false; }
+        let command = match (&self.out, &self.inc) { (Some(t), _) => t.command.clone(), (_, Some(i)) => i.command.clone(), _ => String::new() };
+        self.out = None;
+        match self.inc.take().map(|i| i.sink) {
+            Some(Sink::File { path, .. }) => m.discard_temporary(&path),
+            Some(Sink::Package { .. }) => m.package_discard(),
+            _ => {}
+        }
+        let request = alloc::format!("transfer of pid {}", self.owner);
+        let o = Origin { command: &command, initiator: "", reason: "", truncated: false, deadline_ms: u64::MAX };
+        let _ = self.audited(m, Some(&o), &request, "allow", "abandoned");
+        self.owner = 0;
+        true
     }
 
     pub fn close(&mut self, m: &mut dyn Machine, badge: Badge, handle: u32) -> Result<(), Fail> {

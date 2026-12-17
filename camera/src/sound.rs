@@ -72,15 +72,16 @@ pub fn drift_us(blocks: u64, rate: u32, elapsed_ns: u64) -> i64 { (blocks * 1_00
 /// Milliseconds with their sign, from microseconds: `-12.3`.
 pub fn ms(us: i64) -> String { format!("{}{}.{}", if us < 0 { "-" } else { "" }, us.unsigned_abs() / 1000, us.unsigned_abs() % 1000 / 100) }
 
-/// The recording's sound in its summary: what was written, and its time against the frames' and the monotonic clock's.
-pub struct Summary { pub written: u64, pub short: u64, pub lost: u64, pub rate: u32, pub chunks: usize, pub overflows: u32, pub capture_after_frame_us: i64, pub drift_us: i64 }
+/// The recording's sound in its summary: what was written, and its time against the frames' and the monotonic clock's,
+/// the drift measured over `over_us` of the monotonic clock (a device's clock running fast or slow grows with it).
+pub struct Summary { pub written: u64, pub short: u64, pub lost: u64, pub rate: u32, pub chunks: usize, pub overflows: u32, pub capture_after_frame_us: i64, pub drift_us: i64, pub over_us: u64 }
 
 impl Summary {
     pub fn line(&self) -> String {
         let short = if self.short > 0 { format!(", SHORT BY {} SAMPLES", self.short) } else { String::new() };
         let lost = if self.lost > 0 { format!(" ({} MS LOST, SILENCE IN THEIR PLACE)", ms((self.lost * 1_000_000 / self.rate.max(1) as u64) as i64)) } else { String::new() };
-        format!("SOUND {} SAMPLES AT {} HZ ({} MS){} IN {} CHUNKS, {} OVERFLOWS{}, THE MICROPHONE FROM {} MS (THE FIRST FRAME AT 0), DRIFT {} MS",
+        format!("SOUND {} SAMPLES AT {} HZ ({} MS){} IN {} CHUNKS, {} OVERFLOWS{}, THE MICROPHONE FROM {} MS (THE FIRST FRAME AT 0), DRIFT {} MS OVER {} MS",
                 self.written, self.rate, ms((self.written * 1_000_000 / self.rate.max(1) as u64) as i64), short, self.chunks, self.overflows, lost,
-                ms(self.capture_after_frame_us), ms(self.drift_us))
+                ms(self.capture_after_frame_us), ms(self.drift_us), ms(self.over_us as i64))
     }
 }

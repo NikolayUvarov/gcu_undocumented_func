@@ -38,6 +38,7 @@ The maintainer reported on 2026-12-16:
 - **Host tests:** the criteria's cases in `tests/wm_host.rs`; all 80 pass. `the_mouse_goes_to_the_programs` now expects a press outside the line to close the window.
 - **QEMU, x86, this container (TCG, 4 CPUs), at c5984ecd0:** the whole wm suite passed, 22 checks. Its new check opens Run with Alt+R, clicks Cancel and finds the desk back in its normal mode.
 - **Left:** the look on the phone with a finger, which is the maintainer's.
+- **2026-12-16, after MOB's review request for 100005-MOB-0077:** Run acts on the press. When the program it starts takes the pointer's input itself (MOB's full-screen panel check in wm's loop), wm never sees the release and still holds the button, so the next press is not a press: a tap on Cancel does nothing. `Wm::let_go()` forgets the buttons, a drag, a tap, a grab and a press on the keys or in the launcher. A caller that takes the input calls it when it gives the input back (`MOB/2026-12-16T1959Z-APP-review-of-0077-panel-grid-in-wm.md` on `internal-dev-messages`). The host test `the_run_dialog_closes_by_its_buttons_its_cross_and_a_press_outside_it` shows the lost press and `let_go` restoring it; all 89 host tests pass.
 
 ## Related
 

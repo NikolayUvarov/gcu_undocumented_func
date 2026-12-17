@@ -596,3 +596,127 @@ pending agent update in host mode.
 Run `python3 -B test_sd_paired.py` for the power model and
 `check-sd-autoboot.sh WORK` for the compiled tree and MIND parser.
 A passing host model cannot establish electrical behaviour on the phone.
+
+## Updating an enrolled POCO through Effector (100005-MOB-0081)
+
+Use this path for a phone that already has the paired SD loader, a confirmed
+MIND A/B slot, a working Effector connection and the owner's maintenance,
+remote-update, log ring and update apply permissions. The command operates
+only on the enrolled MIND endpoint. Neither entering FASTBOOT nor writing
+boot_a is part of a slot update. Initial enrollment and replacing U-Boot
+are separate procedures.
+
+Prepare the signed stable ARM64 ZIP with `scripts/release.py bundle` from
+the phone build, keeping USB networking in init. First check that exact
+build with its slot verifier and trial/fallback tests. A Wi-Fi build also
+needs the phone's existing private radio provisioning. Never send that
+provisioning or an agent configuration in the ZIP. The test root keys are
+public and suitable only for the development bench.
+
+Run this from the checkout. Set VERSION, BUNDLE, POCO_AGENT, ACTIVE_SLOT
+(A or B) and API_KEY_FILE (your private 0600 file outside the worktree).
+The default action checks the bundle locally. Only --apply requests an upgrade.
+
+```sh
+tool=tools/jr510_uboot/effector_update.py
+python3 -B "$tool" "$BUNDLE" --version "$VERSION"
+python3 -B "$tool" "$BUNDLE" --version "$VERSION" --agent "$POCO_AGENT" \
+  --key "$API_KEY_FILE" --from-slot "$ACTIVE_SLOT" --apply
+```
+
+For a wired trial keep the paired USB Ethernet relay supervised across
+disconnect and USB enumeration. On WSL reattach the selected port after
+the reboot and verify the MIND product and the enrolled serial before
+opening the new tty. The verified cable path still needs the PC's connection
+to the Effector server. For a wireless run first check that the same agent
+answers with the cable unplugged. The server's HTTPS label alone cannot
+identify the handset interface.
+
+The old agent can miss heartbeats while writing the inactive slot. Track
+the operation until its reply after reboot. If the operator client stops,
+use the same arguments, including the original slot, with
+`--resume OPERATION_ID` in place of `--apply`. If necessary recover
+the ID from the server's operation list. Resume reads the existing result
+and requests a fresh ring log. It cannot install a second time. A missing
+boot record leaves verification incomplete. Inspect the journal before
+considering another update. The trial heartbeat deadline on the enrolled
+bench is 600 seconds.
+
+### Keep the cable connected across a POCO update
+
+On a Linux host with libslirp 4.7 and zlib development files, run this
+once in a private directory. Use an unprivileged account that can open
+the phone's ACM port. The serial file contains the paired USB serial on
+one line. Keep it outside the checkout.
+
+```sh
+src=tools/jr510_uboot
+cc -std=c11 -O2 "$src/usb-net.c" $(pkg-config --cflags --libs slirp zlib) -o "$PRIVATE/poco-net"
+python3 -B "$src/sd_relay.py" "$PRIVATE/poco-net" 0 < "$PRIVATE/serial"
+```
+
+On WSL, add `--wsl-busid "$BUSID"` to the Python command for the
+previously shared USB port. The helper uses `usbipd.exe state` and
+requests attachment only for the specified port and Windows device ID
+including the serial. It never shares a port or detaches another client.
+Before starting the relay it checks the exact Linux serial and the MIND
+product name as well as the vendor and product IDs. FASTBOOT may have
+the same numeric IDs. It is never used for the Ethernet relay.
+
+Leave this process in the foreground while running the updater in
+another terminal. The relay forwards DHCP, gateway ARP and HTTPS to the
+bench server's fixed address. TLS terminates on the phone. No API key
+is needed by the relay. A zero duration keeps the current session alive.
+After disconnect the supervisor waits up to 120 seconds for a matching
+phone (145 with WSL reattachment), with at most five relay starts.
+After a long absence restart it, then resume the existing server
+operation if still pending. Only one relay should own the port.
+
+### Check which path carried the trial
+
+Add `--via usb` or `--via wifi` to the updater command and keep the same
+option when resuming. Without the option the command verifies the
+installation only. Selecting a path checks observations. It does not
+change the interface or choose a network. In normal use leave the
+USB relay connected.
+
+For an isolated wireless trial prepare the station and its saved network
+on the handset first. Check that the same endpoint answers without the
+cable, then leave the relay detached through confirmation. The Wi-Fi
+check rejects a panel-only or passive package. It requires the station's
+peer and key confirmations, a DHCP lease with a gateway, default card 2
+and an inactive USB link. A USB connection or other default card during
+the trial invalidates the wireless result. Both modes check the route
+before upload, at the trial heartbeat and at the end of the fresh ring.
+Resume cannot reconstruct the original pre-upload check. The log does
+not identify every individual packet. Missing evidence leaves the path
+unverified, even after a successful installation. Never submit again
+just to recover a missing observation.
+
+### Independent POCO receiver record
+
+Use `python3 -B tools/jr510_uboot/poco_power.py RECORD --firmware BUILD --board UNIT`
+to check an offline observation from one board and firmware build. The
+tool has no radio access. It cannot validate the source of readings,
+authorise sending, install a record, or open the driver's transmit path.
+Use only with explicit owner approval for the separate physical trial.
+
+Keep the private JSON record outside the repository. Use these fields.
+
+| Key | Value |
+| --- | --- |
+| date | Measurement day as YYYY-MM-DD |
+| firmware, board, receiver | Local labels, no user or radio addresses |
+| distance_cm | Positive integer, fixed placement for the whole measurement |
+| country, mhz | UZ and 2447 |
+| samples | Object keyed by the strings 5 and 2 for the two dBm caps |
+
+Each entry in samples contains `pdev_half_dbm`, `vdev_half_dbm`,
+`start_dbm`, `stats_half_dbm` and `rssi_dbm`. Use observed values.
+The comparison expects exact cap tracking for both series. The RSSI
+array contains one integer dBm value per distinct test frame, 50 per
+cap. Never pad an incomplete series. Use the same receiver and fixed
+antenna geometry throughout. Record no packet payloads or addresses.
+A drop of 1.5 through 4.5 dB in the median at the lower cap returns 0,
+an out-of-tolerance difference 1 and invalid input 2. An RSSI difference
+does not establish the absolute radiated power.

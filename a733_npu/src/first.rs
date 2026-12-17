@@ -42,6 +42,11 @@ pub struct Report {
     pub shapes: u32, pub shapes_passed: u32, pub shapes_exact: u32,
     /// Jobs that wrote outside their output region (the guard to the pool's end, or the input).
     pub outside_writes: u32,
+    /// Whether a stream of one value per 16-bit weight came back as written, and with which kernel count: Some(true)
+    /// one value, Some(false) Mesa's two bytes (the fourteenth run's probes).
+    pub wide16: Option<bool>,
+    /// The int16 affine jobs' largest distance from float64: with 8-bit weights, and with 16-bit ones as `wide16` says.
+    pub int16_affine8: Option<f64>, pub int16_affine16: Option<f64>,
 }
 
 fn rd(pool: *mut u8, at: usize) -> u8 { unsafe { core::ptr::read_volatile(pool.add(at)) } }
@@ -306,32 +311,145 @@ fn probe_submit(dev: &mut impl Device, e: &mut fe::Engine, base: u64, bytes: u32
     (outcome, ns)
 }
 
-/// The int16 probes, second round (the coordinator's word of 2026-12-16): type 4 in and out, strides in bytes, as the
-/// eighth run found exact for channel 0 and channel 1 its input minus 128. The zero-point guess tested directly: the
-/// bias words (the stream's last two; as built 256 each, the 8-bit correction 128 x 2) changed one at a time.
-/// The eleventh run's int16 probes: channel 1's bias (read at +8, the tenth run found) at small values, to measure its
-/// scale; then the kernel type 4 with 8-bit weights 1, 2 and 0 on the diagonal, to see how it reads them. Name, the
-/// words from channel 0's on (+0, +4, +8, +12), the kernel type, the diagonal weight.
-pub const INT16_BIASES: [(&str, [i32; 4], u32, u8); 6] = [("CH1 +8 = 1", [256, 0, 1, 0], 0, 2), ("CH1 +8 = 16", [256, 0, 16, 0], 0, 2),
-    ("CH1 +8 = 128", [256, 0, 128, 0], 0, 2), ("KERNEL 4, W 1", [256, 256, 0, 0], 4, 1), ("KERNEL 4, W 2", [256, 256, 0, 0], 4, 2), ("KERNEL 4, W 0", [256, 256, 0, 0], 4, 0)];
-fn int16_probe(dev: &mut impl Device, e: &mut fe::Engine, pool: *mut u8, base: u64, say: &mut Say) {
-    let v = |c: usize, i: usize| if c == 0 { (300 + 13 * i) as i32 } else { (5000 + 7 * i) as i32 };
-    let q = [job::Quant { scale: 1.0, zero: 0 }, job::Quant { scale: 0.5, zero: 0 }, job::Quant { scale: 1.0, zero: 0 }];
-    for (name, biases, kernel, diagonal) in INT16_BIASES {
-        let w = [diagonal, 0, 0, diagonal];
-        let c = job::Conv::pointwise(16, 16, 2, 2, q, &w, &[0, 0]);
-        let mut scratch = [0u8; 512];
-        let Ok(cache) = job::coefficients(&job::A733, &c, &mut scratch[..job::coefficient_room(&job::A733, &c)]) else { say(format_args!("INT16 PROBE: NO STREAM")); return };
-        let p: [Patch; 10] = [(1, 0, 2, kernel & 3), (15, 19, 1, kernel >> 2), (1, 2, 2, 0), (15, 20, 1, 1), (1, 4, 2, 0), (15, 21, 1, 1), (16, 0, 16, 32), (16, 16, 16, 512), (17, 0, 16, 32), (8, 16, 16, 512)];
-        let Some(bytes) = probe_job_with(pool, base, &c, &p) else { say(format_args!("INT16 PROBE: NOT BUILT")); return };
-        for (k, b) in biases.iter().enumerate() { for (j, byte) in b.to_le_bytes().into_iter().enumerate() { wr(pool, SHAPE_COEFFICIENTS[0] + cache - 8 + 4 * k + j, byte); } }
-        for ch in 0..2 { for i in 0..256 { for (k, byte) in (v(ch, i) as u16).to_le_bytes().into_iter().enumerate() { wr(pool, SHAPE_INPUT + 512 * ch + 2 * i + k, byte); } } }
+/// An int16 job (data types 4 in and out, strides in bytes) of `c`'s shape at the probes' layout, kernel type `kernel`: its
+/// stream `c`'s 8-bit one with six-byte biases (with the header's bit16 flag if `flag`), or 16-bit weights `w16` (zero
+/// point 0) with `bias`, one value a weight (`job::coefficients_wide`). Returns the command bytes.
+pub enum Stream16<'a> { Bits8 { flag: bool }, Wide { weights: &'a [i16], bias: &'a [i64], count_one: bool } }
+fn int16_job(pool: *mut u8, base: u64, c: &job::Conv, s: &Stream16, kernel: u32) -> Option<u32> {
+    let (w, h, ow, oh) = (c.width, c.height, c.out_width(), c.out_height());
+    let p: [Patch; 10] = [(1, 0, 2, kernel & 3), (15, 19, 1, kernel >> 2), (1, 2, 2, 0), (15, 20, 1, 1), (1, 4, 2, 0), (15, 21, 1, 1),
+        (16, 0, 16, 2 * w), (16, 16, 16, 2 * w * h), (17, 0, 16, 2 * ow), (8, 16, 16, 2 * ow * oh)];
+    let bytes = probe_job_with(pool, base, c, &p)?;
+    let at = SHAPE_COEFFICIENTS[0];
+    let mut scratch = [0u8; 2048];
+    let end = match *s {
+        Stream16::Bits8 { flag } => {
+            let room = job::coefficient_room(&job::A733, c);
+            let end = job::coefficients(&job::A733, c, scratch.get_mut(..room)?).ok()?;
+            if flag { scratch[0] |= 2; }
+            job::widen_biases(&mut scratch, end, c.out_ch).ok()?
+        }
+        Stream16::Wide { weights, bias, count_one } => {
+            let room = job::coefficient_room16(&job::A733, c);
+            job::coefficients_wide(&job::A733, c, weights, bias, count_one, scratch.get_mut(..room)?).ok()?
+        }
+    };
+    fill(pool, at, SHAPE_COEFFICIENTS[1], 0);
+    for (i, &v) in scratch[..end].iter().enumerate() { wr(pool, at + i, v); }
+    // The kernel cache's end for this stream, as `job::descriptor` places it.
+    let kernel_end = ((0x800 + end as u32).div_ceil(128) * 128).min(job::A733.sram).max(0xa00);
+    patch(pool, SHAPE_DESCRIPTORS[0], &[(12, 0, 32, kernel_end)]);
+    Some(bytes)
+}
+fn i16_at(pool: *mut u8, at: usize) -> i32 { i16::from_le_bytes([rd(pool, at), rd(pool, at + 1)]) as i32 }
+fn put_i16(pool: *mut u8, at: usize, v: i16) { for (k, b) in v.to_le_bytes().into_iter().enumerate() { wr(pool, at + k, b); } }
+fn clamp16(v: f64) -> i32 { v.clamp(-32768.0, 32767.0) as i32 }
+
+/// The fourteenth run's int16 probes (2026-12-17). The thirteenth: with the header's bit16 flag set, two bytes a weight hung
+/// the core in every order. The guess: one value a weight. Two 16x16 int16 channels (300 + 13i and 5000 + 7i), data types
+/// 4. First the 8-bit stream (weights 2 on the diagonal at scale 0.5, six-byte biases) as before, then with only the flag
+/// set (kernel type 4, then 0); then one value a weight: the same weights with the kernel count as one value, and
+/// channel 0's (258, 0) and channel 1's (0, -3) at scale 1/256 with the count as two bytes, then as one. Each job is
+/// counted against its weights as written; a hang is the deadline's reset.
+pub const FLAG_PROBES: [(&str, bool, u32); 3] = [("8-BIT STREAM, KERNEL 4", false, 4), ("8-BIT STREAM WITH BIT16, KERNEL 4", true, 4), ("8-BIT STREAM WITH BIT16, KERNEL 0", true, 0)];
+pub const W16: [i16; 4] = [258, 0, 0, -3];
+pub const WIDE_PROBES: [(&str, [i16; 4], f32, bool); 3] = [("ONE VALUE A WEIGHT, 2 ON THE DIAGONAL, COUNT ONE VALUE", [2, 0, 0, 2], 0.5, true),
+    ("ONE VALUE A WEIGHT, 258 AND -3, COUNT TWO BYTES", W16, 1.0 / 256.0, false), ("ONE VALUE A WEIGHT, 258 AND -3, COUNT ONE VALUE", W16, 1.0 / 256.0, true)];
+pub fn int16_value(ch: usize, i: usize) -> i32 { if ch == 0 { (300 + 13 * i) as i32 } else { (5000 + 7 * i) as i32 } }
+/// What channel `ch` of a probe should hold at `i` for kernels `w` (row per output channel) at `scale`.
+pub fn int16_expected(w: &[i16; 4], scale: f64, ch: usize, i: usize) -> i32 {
+    let acc = w[2 * ch] as i64 * int16_value(0, i) as i64 + w[2 * ch + 1] as i64 * int16_value(1, i) as i64;
+    clamp16(job::round_half_even(acc as f64 * scale))
+}
+fn int16_probe(dev: &mut impl Device, e: &mut fe::Engine, pool: *mut u8, base: u64, r: &mut Report, say: &mut Say) {
+    let in_at = |ch: usize, i: usize| SHAPE_INPUT + 512 * ch + 2 * i;
+    let out_at = |ch: usize, i: usize| SHAPE_OUTPUTS[0] + 512 * ch + 2 * i;
+    let q = |ws: f32| [job::Quant { scale: 1.0, zero: 0 }, job::Quant { scale: ws, zero: 0 }, job::Quant { scale: 1.0, zero: 0 }];
+    let mut run = |name: &str, c: &job::Conv, s: &Stream16, kernel: u32, w: &[i16; 4]| -> Option<[usize; 2]> {
+        let Some(bytes) = int16_job(pool, base, c, s, kernel) else { say(format_args!("INT16 {}: NOT BUILT", name)); return None };
+        let scale = job::descriptor_scale(&descriptor_words(pool));
+        for ch in 0..2 { for i in 0..256 { put_i16(pool, in_at(ch, i), int16_value(ch, i) as i16); } }
         let (outcome, ns) = probe_submit(dev, e, base, bytes);
-        let word = |at: usize| u16::from_le_bytes([rd(pool, SHAPE_OUTPUTS[0] + at), rd(pool, SHAPE_OUTPUTS[0] + at + 1)]) as i32;
-        let count = |ch: usize, d: i32| (0..256).filter(|&i| word(512 * ch + 2 * i) == v(ch, i) + d).count();
-        say(format_args!("INT16 {}: {:?} {} US; CH0 SAME {} -128 {}; CH1 SAME {} -128 {}; WORDS {} {} {} {} (IN 300 313 5000 5007)",
-            name, outcome, ns / 1000, count(0, 0), count(0, -128), count(1, 0), count(1, -128), word(0), word(2), word(512), word(514)));
+        let n: [usize; 2] = core::array::from_fn(|ch| (0..256).filter(|&i| i16_at(pool, out_at(ch, i)) == int16_expected(w, scale, ch, i)).count());
+        say(format_args!("INT16 {}: {:?} {} US; AS WRITTEN {} {} OF 256; WORDS {} {} {} {}", name, outcome, ns / 1000, n[0], n[1],
+            i16_at(pool, out_at(0, 0)), i16_at(pool, out_at(0, 1)), i16_at(pool, out_at(1, 0)), i16_at(pool, out_at(1, 1))));
+        Some(n)
+    };
+    let w8 = [2u8, 0, 0, 2];
+    let c8 = job::Conv::pointwise(16, 16, 2, 2, q(0.5), &w8, &[0, 0]);
+    for (name, flag, kernel) in FLAG_PROBES { run(name, &c8, &Stream16::Bits8 { flag }, kernel, &[2, 0, 0, 2]); }
+    let zeros = [0u8; 4];
+    for (name, w, ws, count_one) in WIDE_PROBES {
+        let c = job::Conv::pointwise(16, 16, 2, 2, q(ws), &zeros, &[0, 0]);
+        let n = run(name, &c, &Stream16::Wide { weights: &w, bias: &[0, 0], count_one }, 4, &w);
+        if w == W16 && r.wide16.is_none() && n == Some([256, 256]) { r.wide16 = Some(count_one); }
     }
+}
+
+/// The int16 affine (178-MOB-0024's transform on its 1024 points, as four 16x16 jobs of three channels): int16 inputs and
+/// outputs, symmetric, over the 12-10 ranges; weights 8-bit as the first job's, or 16-bit symmetric in `order`. Returns
+/// (largest |NPU - float64|, outputs equal to the CPU's simulation, largest steps from it, slowest job in us, stray bytes).
+pub const INT16_BOUND: f64 = 0.01;
+pub fn int16_scales() -> (f32, f32) {
+    let m = |r: (f64, f64)| r.0.abs().max(r.1.abs()) as f32 / 32767.0;
+    (m(job::INPUT_RANGE), m(job::OUTPUT_RANGE))
+}
+pub fn affine16() -> ([i16; 9], [i64; 3], f32) {
+    let wmax = job::MATRIX.iter().flatten().fold(0.0f64, |a, &v| a.max(v.abs()));
+    let sw = (wmax / 32767.0) as f32;
+    let (si, _) = int16_scales();
+    let w = core::array::from_fn(|i| job::libm_round(job::MATRIX[i / 3][i % 3] / sw as f64) as i16);
+    let b = core::array::from_fn(|r| job::libm_round(job::BIAS[r] / (si as f64 * sw as f64)) as i64);
+    (w, b, sw)
+}
+fn int16_affine(dev: &mut impl Device, e: &mut fe::Engine, pool: *mut u8, base: u64, wide: Option<bool>) -> Option<(f64, u32, u32, u64, usize)> {
+    let a = job::affine();
+    let (si, so) = int16_scales();
+    let (w16, b16, sw16) = affine16();
+    let b8: [i32; 3] = core::array::from_fn(|r| job::libm_round(job::BIAS[r] / (si as f64 * a.weight.scale as f64)) as i32);
+    let qi = job::Quant { scale: si, zero: 0 };
+    let qo = job::Quant { scale: so, zero: 0 };
+    let zeros = [0u8; 9];
+    let c = match wide {
+        None => job::Conv::pointwise(16, 16, 3, 3, [qi, a.weight, qo], &a.weights, &b8),
+        Some(_) => job::Conv::pointwise(16, 16, 3, 3, [qi, job::Quant { scale: sw16, zero: 0 }, qo], &zeros, &[0, 0, 0]),
+    };
+    let s = match wide { None => Stream16::Bits8 { flag: false }, Some(count_one) => Stream16::Wide { weights: &w16, bias: &b16, count_one } };
+    let kernel = if wide.is_some() { 4 } else { 0 };
+    let (mut worst, mut exact, mut steps, mut slowest, mut stray) = (0.0f64, 0u32, 0u32, 0u64, 0usize);
+    let mut it = job::points();
+    for _ in 0..4 {
+        let bytes = int16_job(pool, base, &c, &s, kernel)?;
+        let scale = job::descriptor_scale(&descriptor_words(pool));
+        let mut pts = [[0.0f64; 3]; 256];
+        for (i, slot) in pts.iter_mut().enumerate() {
+            *slot = it.next()?;
+            for k in 0..3 { put_i16(pool, SHAPE_INPUT + 512 * k + 2 * i, clamp16(job::libm_round(slot[k] / si as f64)) as i16); }
+        }
+        let (outcome, ns) = probe_submit(dev, e, base, bytes);
+        if !matches!(outcome, fe::Outcome::Done(_)) { return None; }
+        slowest = slowest.max(ns / 1000);
+        stray += (SHAPE_OUTPUTS[0] + 3 * 512..POOL_NEEDED).filter(|&at| rd(pool, at) != SENTINEL).count();
+        for (i, p) in pts.iter().enumerate() {
+            let x: [i64; 3] = core::array::from_fn(|k| i16_at(pool, SHAPE_INPUT + 512 * k + 2 * i) as i64);
+            let f = job::reference(*p);
+            for oc in 0..3 {
+                let acc: i64 = match wide {
+                    None => b8[oc] as i64 + (0..3).map(|k| (a.weights[3 * oc + k] as i64 - a.weight.zero as i64) * x[k]).sum::<i64>(),
+                    Some(_) => b16[oc] + (0..3).map(|k| w16[3 * oc + k] as i64 * x[k]).sum::<i64>(),
+                };
+                let sim = clamp16(job::round_half_even(acc as f64 * scale));
+                let got = i16_at(pool, SHAPE_OUTPUTS[0] + 512 * oc + 2 * i);
+                exact += (got == sim) as u32;
+                steps = steps.max((got - sim).unsigned_abs());
+                worst = worst.max((got as f64 * so as f64 - f[oc]).abs());
+            }
+        }
+    }
+    Some((worst, exact, steps, slowest, stray))
+}
+fn descriptor_words(pool: *mut u8) -> [u32; job::DESCRIPTOR_WORDS] {
+    core::array::from_fn(|i| u32::from_le_bytes(core::array::from_fn(|b| rd(pool, SHAPE_DESCRIPTORS[0] + 4 * i + b))))
 }
 
 /// A fully connected layer (178-DRV-0155): 256 inputs to 16 outputs, Mesa's lowering, against the simulation.
@@ -624,7 +742,19 @@ pub fn run(dev: &mut impl Device, pool: *mut u8, len: usize, base: u64, mut say_
     add_run(dev, &mut e, pool, base, &mut r, say);
     fc_run(dev, &mut e, pool, base, &mut r, say);
     band_run(dev, &mut e, pool, base, &mut r, say);
-    int16_probe(dev, &mut e, pool, base, say);
+    int16_probe(dev, &mut e, pool, base, &mut r, say);
+    for (n, wide) in [None, r.wide16].into_iter().enumerate() {
+        if n == 1 && wide.is_none() { say(format_args!("INT16 AFFINE, 16-BIT WEIGHTS: NOT RUN, NO ONE-VALUE STREAM CAME BACK AS WRITTEN")); break; }
+        let what = match wide { None => "8-BIT WEIGHTS", Some(true) => "16-BIT WEIGHTS, COUNT ONE VALUE", Some(false) => "16-BIT WEIGHTS, COUNT TWO BYTES" };
+        match int16_affine(dev, &mut e, pool, base, wide) {
+            Some((worst, exact, steps, slowest, stray)) => {
+                if wide.is_some() { r.int16_affine16 = Some(worst); } else { r.int16_affine8 = Some(worst); }
+                say(format_args!("INT16 AFFINE, {}: SLOWEST {} US; EXACT {}/3072, MAX {} STEPS, STRAY {}; MAX |NPU-FLOAT64| {:.5}: {} (BOUND {})", what, slowest, exact, steps, stray,
+                    worst, if worst <= INT16_BOUND && stray == 0 { "PASS" } else { "FAIL" }, INT16_BOUND));
+            }
+            None => say(format_args!("INT16 AFFINE, {}: NOT BUILT OR NOT DONE", what)),
+        }
+    }
 
     // A stream that never ends: the deadline resets the core, and nothing late is taken as a result.
     let h = fe::hang((base + (job::COMMANDS_AT + HANG_AT) as u64) as u32);

@@ -315,6 +315,33 @@ fn a_delivered_file_is_checked_before_it_is_published() {
 }
 
 #[test]
+fn a_transfer_whose_session_ended_is_dropped_when_another_calls() {
+    // 801-EFF-0039: init stopped the session mid-delivery; its successor's transfers are not `busy` for good.
+    let (mut g, mut m) = ready();
+    let sha = hex(&sha256::digest(b"abcd"));
+    g.called_by(10);
+    let h = g.deliver_begin(&mut m, Badge::Session, &origin("c1"), "data/inbox/a.bin", 4, &sha, false).unwrap();
+    g.write(&mut m, Badge::Session, h, 0, b"ab").unwrap();
+    // The same session, or another while the first lives: nothing dropped, the next transfer busy.
+    assert!(!g.drop_abandoned(&mut m, &|_| false));
+    g.called_by(11);
+    assert!(!g.drop_abandoned(&mut m, &|pid| pid == 10));
+    assert_eq!(g.deliver_begin(&mut m, Badge::Session, &origin("c2"), "data/inbox/b.bin", 4, &sha, false).err(), Some(Fail::Busy));
+    // The first gone: its transfer dropped, its bytes discarded, the drop audited; the successor's goes through.
+    assert!(g.drop_abandoned(&mut m, &|_| false));
+    assert!(m.temporary.is_empty(), "{:?}", m.temporary.keys());
+    assert!(m.audit.iter().any(|l| l.contains(" c1 transfer?of?pid?10 allow abandoned ")), "{:?}", m.audit);
+    assert_eq!(g.write(&mut m, Badge::Session, h, 2, b"cd").err(), Some(Fail::NotFound));
+    let h = g.deliver_begin(&mut m, Badge::Session, &origin("c3"), "data/inbox/b.bin", 4, &sha, false).unwrap();
+    g.write(&mut m, Badge::Session, h, 0, b"abcd").unwrap();
+    g.deliver_commit(&mut m, Badge::Session, h).unwrap();
+    assert_eq!(m.files["data/inbox/b.bin"], b"abcd");
+    // With no transfer open there is nothing to drop.
+    g.called_by(12);
+    assert!(!g.drop_abandoned(&mut m, &|_| false));
+}
+
+#[test]
 fn a_delivered_file_that_reads_back_otherwise_is_a_digest_failure() {
     let (mut g, mut m) = ready();
     m.published_differs = true;

@@ -19,7 +19,7 @@ pub mod world;
 pub use brain::{Backend, Refusal};
 pub use draw::{Cell, Grid, Palette, Tint};
 pub use fish::Detail;
-pub use tilt::{Reading, Steering, Stick, Turn};
+pub use tilt::{Horizon, Reading, Steering, Stick, Turn};
 pub use world::{Follow, Motion, Phase, Showtimes, BLEND_S, PHASE_S, SHOWTIMES};
 
 use alloc::boxed::Box;
@@ -46,16 +46,17 @@ pub const BEAMS: (u8, u8) = (0, 100);
 /// the light's look, `bright` unless the owner chose `soft` (000-APP-0181). The workload's (000-APP-0180), each apart
 /// from the others and from the intelligence: `fish_cap` the most fish (None: the density's number), `beams` of each
 /// hundred of the light's beams standing, each with its pool on the sand, and `detail` how finely the fish are drawn.
-/// `steer` what the phone's tilt steers from, off by default (100005-APP-0206).
+/// `steer` what the phone's tilt steers from, off by default (100005-APP-0206). `horizon` along the screen by default, or
+/// level with the ground as the tilt says (100005-APP-0214).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings { pub motion: Motion, pub speed: u8, pub density: u8, pub brightness: u8, pub fps: u8, pub paused: bool, pub seed: Option<u32>, pub follow: Follow, pub show: Showtimes,
                       pub intelligence: bool, pub brain: Backend, pub brain_rate: u8, pub brain_budget: u16, pub water: bool, pub sand: bool,
-                      pub palette: Palette, pub fish_cap: Option<u8>, pub beams: u8, pub detail: Detail, pub steer: Steering }
+                      pub palette: Palette, pub fish_cap: Option<u8>, pub beams: u8, pub detail: Detail, pub steer: Steering, pub horizon: Horizon }
 
 impl Default for Settings {
     fn default() -> Self { Self { motion: Motion::Aquarium, speed: 5, density: 3, brightness: 90, fps: 10, paused: false, seed: None, follow: Follow::Auto, show: SHOWTIMES, intelligence: false, brain: Backend::Cpu,
                                 brain_rate: brain::RATE, brain_budget: brain::BUDGET_US, water: true, sand: true, palette: Palette::Bright, fish_cap: None, beams: BEAMS.1,
-                                detail: Detail::Normal, steer: Steering::Off } }
+                                detail: Detail::Normal, steer: Steering::Off, horizon: Horizon::Screen } }
 }
 
 /// Showcase's times within their bounds.
@@ -76,10 +77,11 @@ pub const BUDGET: usize = 16 << 20;
 /// if one is in, and the clock that times its decisions (µs; `still`, none: only their count bounds a step). `drawn`:
 /// the points and rays the last frame's fish took (000-APP-0180). The tilt's (100005-APP-0206): its last reading and
 /// the desk's turn then, the ms since (None: no sensor has spoken), and where the shrimp eaten are counted on the
-/// grid: the cell after the count's last and its row.
+/// grid: the cell after the count's last and its row. The horizon's turn on the screen, and the grid a turned picture
+/// is drawn on before the screen's cells are taken from it (100005-APP-0214; None until a turn needs it).
 pub struct Aquarium { pub settings: Settings, pub seed: u32, world: World, grid: Grid, carry: u64, pub dropped_ms: u64, pub frames: u64, pub refused: Option<u32>, told: (u64, Option<(Phase, i64)>),
                       pub brain: Brain, model: Option<Box<dyn Steer>>, pub clock: fn() -> u64, told_mind: Option<(Mind, u8, u16)>, budget: usize, pub drawn: usize,
-                      tilt: Option<(Reading, Turn, u64)>, pub corner: Option<(usize, usize)>, told_tilt: (TiltState, u64) }
+                      tilt: Option<(Reading, Turn, u64)>, pub corner: Option<(usize, usize)>, told_tilt: (TiltState, u64), pub level: tilt::Level, wide: Option<Grid> }
 
 /// The tilt as wm says it (100005-APP-0206): not asked, asked with no sensor that spoke, steering, or level after a
 /// second with no reading.
@@ -102,7 +104,7 @@ impl Aquarium {
         if world.bytes() > budget { return None; }
         let grid = Grid::new(cols, rows)?;
         let mut a = Aquarium { settings, seed, world, grid, carry: 0, dropped_ms: 0, frames: 0, refused: None, told: (0, None), brain: Brain::default(), model: None, clock: still,
-                               told_mind: None, budget, drawn: 0, tilt: None, corner: None, told_tilt: (TiltState::Off, 0) };
+                               told_mind: None, budget, drawn: 0, tilt: None, corner: None, told_tilt: (TiltState::Off, 0), level: tilt::Level::default(), wide: None };
         a.world.times = bounded(settings.show);
         a.world.set_cap(settings.fish_cap);
         a.refused = a.world.set_follow(settings.follow).err();
@@ -127,6 +129,7 @@ impl Aquarium {
     /// Another grid size (the screen, the font or wm's scale changed); false, the old one kept, when refused.
     pub fn resize(&mut self, cols: usize, rows: usize) -> bool {
         if (cols, rows) == (self.grid.cols, self.grid.rows) { return true; }
+        self.wide = None;
         self.grid = Grid { cols: 0, rows: 0, cells: alloc::vec::Vec::new(), depth: alloc::vec::Vec::new(), owner: alloc::vec::Vec::new() };
         match Grid::new(cols, rows) { Some(g) => { self.grid = g; true } None => false }
     }
@@ -218,6 +221,18 @@ impl Aquarium {
         }
     }
 
+    // The horizon's turn the tilt asks for (100005-APP-0214): none along the screen or a second after the last reading;
+    // the desk's turn as a wheel, or the last one asked while the face lies nearly flat.
+    fn horizon_want(&self) -> F {
+        match self.tilt {
+            Some((reading, turn, since)) if self.settings.horizon == Horizon::Level && since <= tilt::STALE_MS => tilt::roll(reading, turn).unwrap_or(self.level.want),
+            _ => 0,
+        }
+    }
+
+    /// The horizon is turning on the screen still: the picture changes though the scene may be paused (100005-APP-0214).
+    pub fn turning(&self) -> bool { self.level.now != self.level.want }
+
     /// The shrimp the tilt's fish or camera ate since it was last switched on.
     pub fn caught(&self) -> u64 { self.world.caught }
 
@@ -232,13 +247,16 @@ impl Aquarium {
         news
     }
 
-    /// `ms` milliseconds on, in whole steps of 50 ms, at most `CATCH_UP` of them; paused, none. The steps taken.
+    /// `ms` milliseconds on, in whole steps of 50 ms, at most `CATCH_UP` of them; paused, none. The steps taken. The
+    /// horizon eases towards the tilt's turn either way (100005-APP-0214).
     pub fn advance(&mut self, ms: u64) -> u64 {
         if let Some((_, _, since)) = self.tilt.as_mut() {
             *since = since.saturating_add(ms);
             let want = self.want();
             self.world.steer(want);
         }
+        self.level.want = self.horizon_want();
+        self.level.ease(ms);
         if self.settings.paused { self.carry = 0; return 0; }
         let total = self.carry + ms;
         let mut n = total / STEP_MS;
@@ -256,10 +274,21 @@ impl Aquarium {
         n
     }
 
-    /// The grid drawn at the scene's present step.
+    /// The grid drawn at the scene's present step: turned against the desk's turn while the horizon is level (100005-APP-0214).
     pub fn render(&mut self) -> &Grid {
         let s = self.settings;
-        self.drawn = self.world.draw(&mut self.grid, Tint { water: s.water, sand: s.sand, palette: s.palette }, s.beams.min(BEAMS.1), s.detail);
+        let (tint, beams) = (Tint { water: s.water, sand: s.sand, palette: s.palette }, s.beams.min(BEAMS.1));
+        let turned = self.turned_grid().map(|g| (g, draw::turned_frame(self.grid.cols, self.grid.rows, self.level.now)));
+        self.drawn = match turned {
+            Some((mut wide, frame)) if frame.cols * frame.rows <= wide.cells.len() => {
+                (wide.cols, wide.rows) = (frame.cols, frame.rows);
+                let drawn = self.world.draw_in(&mut wide, frame, tint, beams, s.detail);
+                draw::sample(&mut self.grid, &wide, &frame, self.level.now);
+                self.wide = Some(wide);
+                drawn
+            }
+            other => { self.wide = other.map(|(g, _)| g); self.world.draw(&mut self.grid, tint, beams, s.detail) }
+        };
         let k = (self.settings.brightness.clamp(BRIGHTNESS.0, BRIGHTNESS.1) as F * math::ONE) / 100;
         if k < math::ONE { let (c, r) = (self.grid.cols, self.grid.rows); self.grid.dim(0..c, 0..r, k); }
         if let Some(corner) = self.corner.filter(|_| s.steer != Steering::Off && self.world.caught > 0) { self.count(corner); }
@@ -280,8 +309,21 @@ impl Aquarium {
 
     pub fn grid(&self) -> &Grid { &self.grid }
 
+    // The grid a turned picture is drawn on, while the horizon is turned: made once for every turn of this screen, within
+    // the budget; None at no turn or when its memory is refused (the picture then along the screen).
+    fn turned_grid(&mut self) -> Option<Grid> {
+        if self.level.now == 0 { return None; }
+        if let Some(wide) = self.wide.take() { return Some(wide); }
+        let most = draw::widest_frame(self.grid.cols, self.grid.rows);
+        let need = most.cols * most.rows * (core::mem::size_of::<Cell>() + 5);
+        if self.workspace() + need > self.budget { return None; }
+        Grid::new(most.cols, most.rows).filter(|g| g.cells.len() >= most.cols * most.rows)
+    }
+
     /// The bytes the scene holds, its grid and steering model included.
-    pub fn workspace(&self) -> usize { core::mem::size_of::<Self>() + self.world.bytes() + self.grid.bytes() + self.model.as_ref().map_or(0, |m| m.bytes()) }
+    pub fn workspace(&self) -> usize {
+        core::mem::size_of::<Self>() + self.world.bytes() + self.grid.bytes() + self.model.as_ref().map_or(0, |m| m.bytes()) + self.wide.as_ref().map_or(0, |g| g.bytes())
+    }
 
     pub fn check(&self) -> Result<(), &'static str> { self.world.check() }
     pub fn digest(&self) -> u64 { self.world.digest() }

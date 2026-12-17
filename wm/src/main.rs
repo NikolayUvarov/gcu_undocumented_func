@@ -32,10 +32,10 @@ use mind::ipc::{self, Endpoint, Message};
 use mind::keys::Key;
 use mind::mem::{Mapping, Pages};
 use mind::tui::{Rect, Terminal, DARK};
-use mind::window::{Kind, Surface, LAYOUT, STATE_CLOSE, TITLE};
+use mind::window::{Grant, Kind, Surface, LAYOUT, STATE_CLOSE, TITLE};
 use wm::background::{self, Backdrop, Cells, Config, Info, Power, CLEAR};
 use wm::damage::{Damage, Px};
-use wm::desk::{Action, Content, Mode, Win, Wm, BACKGROUND};
+use wm::desk::{Action, Content, Mode, WholeNews, Win, Wm, BACKGROUND};
 use wm::menu::{self, Kind as ProgramKind};
 use wm::cellpaint::Pixels;
 use wm::phases::{Drawn, Phase, Phases, Spans};
@@ -82,8 +82,10 @@ const HUB_MS: usize = 5000;
 // How long after the shell set the clock the background reads the RTC each second (000-APP-0055).
 const FRESH_MS: usize = 120_000;
 
-// A window wm shows: its lease of the surface, the program's wake endpoint, what was last drawn.
-struct Live { id: u32, _lease: Mapping, surface: Surface, waker: Option<usize>, changes: u32, asked: Option<(usize, usize)>, modifiers: u8 }
+// A window wm shows: its lease of the surface, the program's wake endpoint, what was last drawn; the count of its
+// asks for a whole screen and the version of the screens its header has, as wm last saw them (window.wit 2.1).
+// `handed`: the count of changes whose frame was last handed on whole (window.wit 2.1): a frame is counted once.
+struct Live { id: u32, _lease: Mapping, surface: Surface, waker: Option<usize>, changes: u32, asked: Option<(usize, usize)>, modifiers: u8, asks: u32, screens: u32, handed: u32 }
 
 impl Live {
     fn wake(&self) { if let Some(waker) = self.waker { let _ = Endpoint(waker).send_timeout(&Message::new(0, 0), 2); } }
@@ -123,7 +125,7 @@ fn adopt(id: u32) -> Option<Live> {
     let _ = ipc::drop_cap(RECEIVE); // the mapping keeps the memory
     let lease = lease?;
     let surface = unsafe { Surface::new(lease.as_ptr::<u8>(), lease.len()) };
-    Some(Live { id, _lease: lease, surface, waker: waker(id), changes: 0, asked: None, modifiers: 0 })
+    Some(Live { id, _lease: lease, surface, waker: waker(id), changes: 0, asked: None, modifiers: 0, asks: 0, screens: 0, handed: 0 })
 }
 
 fn waker(id: u32) -> Option<usize> {
@@ -307,11 +309,35 @@ fn recording_ms(command: &str) -> usize {
     (seconds + 3) * 1000
 }
 
-// `recordings`: windows lent to a recorder — window, the recorder's process, until when (uptime ms).
-struct Manager { wm: Wm, lives: Vec<Live>, generation: u64, saved: Vec<(u32, Rect, usize)>, recordings: Vec<(u32, u64, usize)> }
+// `recordings`: windows lent to a recorder — window, the recorder's process, until when (uptime ms). `screens`: the
+// screens a program may name, the desk's generation and their version, written into each window's header (window.wit
+// 2.1, 100005-KRN-0413).
+struct Manager { wm: Wm, lives: Vec<Live>, generation: u64, saved: Vec<(u32, Rect, usize)>, recordings: Vec<(u32, u64, usize)>, screens: (Vec<mind::window::Screen>, u32, u32) }
 
 impl Manager {
     fn live(&self, id: u32) -> Option<&Live> { self.lives.iter().find(|l| l.id == id) }
+
+    // The desk's screens as wm laid them out, the first first, and the desk's generation: every header gets them anew.
+    fn set_desk(&mut self, screens: Vec<mind::window::Screen>, generation: u32) {
+        if screens == self.screens.0 && generation == self.screens.1 { return; }
+        self.screens = (screens, generation, self.screens.2.wrapping_add(1).max(1));
+    }
+
+    // What wm answered a program's ask for a whole screen (100005-APP-0213), put in its header's copy of the grant, which
+    // is all it is: wm decides from its own state.
+    fn tell(&self, news: WholeNews) {
+        let (id, grant) = match news {
+            WholeNews::Granted { id, screen, .. } => (id, self.screens.0.get(screen).map(|s| Grant { screen, width: s.width as usize, height: s.height as usize, generation: self.screens.1 })),
+            WholeNews::Refused { id } | WholeNews::Ended { id, .. } => (id, None),
+        };
+        if let Some(live) = self.live(id) { live.surface.set_grant(grant); live.wake(); }
+    }
+
+    // The raster of the screen whose whole a window has, in pixels.
+    fn raster(&self, id: u32) -> Option<(usize, usize)> {
+        let (_, screen) = self.wm.whole().filter(|w| w.0 == id)?;
+        self.screens.0.get(screen).map(|s| (s.width as usize, s.height as usize))
+    }
 
     // The windows the broker has now: new ones are adopted (at their saved place, or a new one), gone ones dropped.
     fn sync(&mut self) -> bool {
@@ -330,7 +356,7 @@ impl Manager {
         let gone: Vec<u32> = self.lives.iter().map(|l| l.id).filter(|id| !infos.iter().any(|i| i.id == *id)).collect();
         for id in gone {
             mind::println!("[WM] GONE {}", id);
-            self.wm.desk.remove(id);
+            self.wm.remove(id);
             self.lives.retain(|l| l.id != id);
         }
         infos.sort_by_key(|i| i.place.z);
@@ -373,7 +399,13 @@ impl Manager {
         }
         let mut pixels = Vec::new();
         let (full, screen) = (self.wm.desk.full_screen(), Rect::new(0, 0, self.wm.desk.cols, self.wm.desk.rows));
+        let whole = self.wm.whole().and_then(|(id, s)| self.screens.0.get(s).map(|s| (id, (s.width as usize, s.height as usize))));
+        let mut asks = Vec::new();
         for live in self.lives.iter_mut() {
+            // The screens a program may name, and its ask for one's whole raster (window.wit 2.1, 100005-KRN-0413).
+            if live.screens != self.screens.2 { live.surface.set_screens(&self.screens.0, self.screens.1); live.screens = self.screens.2; }
+            let (ask, count) = live.surface.whole_ask();
+            if count != live.asks { live.asks = count; asks.push((live.id, ask)); }
             let changes = live.surface.changes();
             let Some(index) = self.wm.desk.index(live.id) else { continue };
             let win = &mut self.wm.desk.windows[index];
@@ -393,9 +425,14 @@ impl Manager {
                 if win.title.is_empty() { mind::println!("[WM] TITLE {} \"{}\"", live.id, name); }
                 win.title = name; dirty = true;
             }
-            // A window draws at the size of its frame's inside (issue u009), or of the screen when full (211-APP-0014).
+            // A window draws at the size of its frame's inside (issue u009), or of the screen when full (211-APP-0014), or
+            // at its whole screen's raster (100005-APP-0213).
             let inner = if full == Some(live.id) { screen } else { win.rect.inner() };
-            let wanted = match win.content { Content::Text => (inner.w, inner.h), Content::Pixels => (inner.w * 8, inner.h * 16) };
+            let wanted = match (whole.filter(|w| w.0 == live.id), win.content) {
+                (Some((_, raster)), _) => raster,
+                (None, Content::Text) => (inner.w, inner.h),
+                (None, Content::Pixels) => (inner.w * 8, inner.h * 16),
+            };
             if wanted != live.surface.size() && live.asked != Some(wanted) && inner.w > 0 && inner.h > 0 {
                 live.surface.ask_size(wanted.0, wanted.1);
                 live.asked = Some(wanted);
@@ -411,6 +448,28 @@ impl Manager {
             self.saved.push((w.id, w.rect, z));
         }
         self.saved.retain(|&(id, ..)| self.lives.iter().any(|l| l.id == id));
+        // An ask asks the user on that screen, or is granted at once to a program on the owner's list; its end, or 0, closes
+        // the question or gives the screen back.
+        for (id, ask) in asks {
+            match ask {
+                Some(screen) => {
+                    let program = if self.wm.background.whole.is_empty() { None } else { self.wm.desk.get(id).and_then(|w| task_name(w.owner)) };
+                    match self.wm.ask_whole(id, screen, program.as_deref()) {
+                        Ok(false) => { mind::println!("[WM] WHOLE {} ASKED, SCREEN {}", id, screen); mind::println!("[WM] {}", self.wm.status()); }
+                        Ok(true) => {}
+                        Err(why) => mind::println!("[WM] WHOLE {} NOT ASKED: {}", id, why),
+                    }
+                }
+                None => self.wm.drop_whole(id),
+            }
+            dirty = true;
+        }
+        // The keys for a field of the window in front (window.wit 2.1, 100005-KRN-0412).
+        let front = self.wm.desk.focus().filter(|&id| self.live(id).is_some_and(|l| l.surface.wants_text()));
+        if self.wm.text_wanted(front) {
+            mind::println!("[WM] TEXT {}", front.map_or(String::from("WANTED BY NONE"), |id| format!("WANTED BY {}", id)));
+            dirty = true;
+        }
         (dirty, pixels)
     }
 
@@ -457,6 +516,38 @@ impl Manager {
         let start = mind::time::uptime_ms();
         while mind::time::uptime_ms() - start < 3000 && !self.lives.is_empty() { mind::time::sleep(100); self.sync(); }
         for live in &self.lives { mind::println!("[WM] STILL RUNNING: WINDOW {} PID {}", live.id, self.wm.desk.get(live.id).map_or(0, |w| w.owner)); }
+    }
+}
+
+// Copies a pixel window at 1:1 over all of its whole screen's raster `r` (100005-APP-0213), the cells' rounding left
+// out: the content's top left at the raster's, black where the content is smaller.
+fn blit_whole(screen: &Screen, r: Px, surface: &Surface) {
+    let Some((Kind::Pixels, width, height)) = surface.check() else { return };
+    let pixels = surface.content() as *const u32;
+    let (x0, y0, w, h) = r;
+    for y in 0..h {
+        for x in 0..w {
+            // Inside the size the header had when it was checked: within the surface's memory.
+            let color = if x < width && y < height { unsafe { core::ptr::read_volatile(pixels.add(y * width + x)) } } else { 0 };
+            screen.pixel(x0 + x, y0 + y, color);
+        }
+    }
+}
+
+// Screen `s`'s raster in the pixels wm draws: its place on a lent desk, else wm's own screen, the first alone.
+fn raster_at(lent: Option<&Lent>, own: (usize, usize), s: usize) -> Option<Px> {
+    match lent { Some(l) => l.screens.get(s).copied(), None => (s == 0).then_some((0, 0, own.0, own.1)) }
+}
+
+// The screens a program may name (window.wit 2.1), the first first: a lent desk's, else wm's own screen under the
+// first's name; no rotation until display.wit says a screen's (100005-KRN-0385).
+fn named_screens(lent: Option<&Lent>, seen: Option<&display::Desk>, own: (usize, usize)) -> Vec<mind::window::Screen> {
+    match lent {
+        Some(l) => l.names.iter().zip(&l.screens).map(|(name, &(_, _, w, h))| mind::window::Screen::new(name, w, h, 0)).collect(),
+        None => {
+            let name = seen.and_then(|d| d.screens.as_slice().iter().find(|s| s.first)).map_or("screen", |s| s.name.as_str());
+            vec![mind::window::Screen::new(name, own.0, own.1, 0)]
+        }
     }
 }
 
@@ -593,6 +684,19 @@ fn phone_link() -> Option<phone_status::Link> {
     let cable = holds(SLOT_NET).then(|| wire::with_timeout(20, || net::info(Endpoint(SLOT_NET)).ok()?.ok().map(|i| i.link))).flatten();
     let station = holds(SLOT_WIFI).then(|| wire::with_timeout(20, || wifi::status(Endpoint(SLOT_WIFI)).ok().map(|s| s.state == wifi::State::Joined))).flatten();
     phone_status::Link::read(cable, station)
+}
+
+// The name the kernel's task list gives task `pid`, through sysmon: the owner's list of programs given a whole screen
+// names them by it, never by a window's title (100005-APP-0213).
+fn task_name(pid: u64) -> Option<String> {
+    let mut start = 0;
+    loop {
+        let list = mind::idl::sysinfo::tasks(Endpoint::SYSINFO, start).ok()?.ok()?;
+        let tasks = list.as_slice();
+        if let Some(task) = tasks.iter().find(|t| t.pid == pid) { return Some(String::from(task.name.as_str())); }
+        if tasks.len() < 40 { return None; }
+        start += tasks.len() as u32;
+    }
 }
 
 fn cpu_times() -> Option<(u64, u64)> {
@@ -1116,13 +1220,14 @@ fn main(info: &'static BootInfo) {
     // The aquarium's seed when wm.conf says `random`: a new reef at each start, logged (000-APP-0171).
     backdrop.seed = mind::random::u64().unwrap_or_else(|| mind::time::uptime_ms() as u64) as u32;
     let problem = place_reef(&mut backdrop, &term, cell).or(problem);
-    let mut manager = Manager { wm: Wm::new(term.cols(), term.rows()), lives: Vec::new(), generation: u64::MAX, saved: Vec::new(), recordings: Vec::new() };
+    let mut manager = Manager { wm: Wm::new(term.cols(), term.rows()), lives: Vec::new(), generation: u64::MAX, saved: Vec::new(), recordings: Vec::new(), screens: (Vec::new(), 0, 0) };
     fish_lines(&mut backdrop, &mut manager.wm);
     manager.wm.modes = screen_modes(info);
     // Apply the configured or rotated board margins once, in Wm::relayout (100005-APP-0198).
     manager.wm.safe = backdrop.config.safe_edges(board);
     if let Some([t, r, b, l, radius]) = manager.wm.safe { mind::println!("[WM] SAFE AREA {} {} {} {} PX, CORNERS {} PX", t, r, b, l, radius); }
     manager.wm.relayout(layout_of(lent.as_ref(), &term, cell, (x0, y0)), scale);
+    manager.set_desk(named_screens(lent.as_ref(), seen.as_ref(), (own.width, own.height)), seen.as_ref().map_or(0, |d| d.generation));
     (manager.wm.pixels, manager.wm.scale, backdrop.zoom) = (pixels, scale, scale as usize);
     mind::println!("[WM] SCALE {}%{}: CELLS OF {}X{} PIXELS ON {}X{}", scale, if backdrop.config.scale.is_none() { " (AUTO)" } else { "" }, cell.0, cell.1, pixels.0, pixels.1);
     mind::println!("{}", pointer_line(&backdrop.config, scale));
@@ -1255,6 +1360,8 @@ fn main(info: &'static BootInfo) {
     loop {
         let mut relayout = first;
         let mut busy = false;
+        // A whole screen's window whose new frame this pass hands on (window.wit 2.1).
+        let mut handed = None;
         first = false;
         // The screens laid out anew, or wm's scale changed (177-APP-0094): a desk of the new generation (or none, or the
         // same at another scale), the grid, the windows and the background over it, everything drawn again.
@@ -1287,6 +1394,7 @@ fn main(info: &'static BootInfo) {
                 manager.wm.safe = backdrop.config.safe_edges(phone_status::margins(phone, pixels, board));
                 manager.wm.relayout(layout_of(lent.as_ref(), &term, cell, (x0, y0)), scale);
                 manager.wm.set_screens(lent.as_ref().map_or_else(Vec::new, Lent::named));
+                manager.set_desk(named_screens(lent.as_ref(), seen.as_ref(), (own.width, own.height)), seen.as_ref().map_or(0, |d| d.generation));
                 manager.wm.pixels = pixels;
                 // The background over the new desk, or at the new scale.
                 if (screen.width, screen.height) != size {
@@ -1677,7 +1785,13 @@ fn main(info: &'static BootInfo) {
                     // A pixel window gets the pixel of its content under the pointer, a text window the cell (205-KRN-0394).
                     let pixels = manager.wm.desk.get(id).is_some_and(|w| w.content == Content::Pixels);
                     let at = (px.saturating_sub(x0), py.saturating_sub(y0));
-                    let (x, y) = if pixels { wm::desk::content_pixel(at, cell, manager.wm.desk.content(id)) } else { (x, y) };
+                    // On a whole screen, the pixel of its raster at 1:1 (100005-APP-0213).
+                    let whole = manager.wm.whole().filter(|w| w.0 == id).and_then(|(_, s)| raster_at(lent.as_ref(), (own.width, own.height), s));
+                    let (x, y) = match whole {
+                        Some((rx, ry, rw, rh)) => (px.clamp(rx, rx + rw.max(1) - 1) - rx, py.clamp(ry, ry + rh.max(1) - 1) - ry),
+                        None if pixels => wm::desk::content_pixel(at, cell, manager.wm.desk.content(id)),
+                        None => (x, y),
+                    };
                     manager.pointer(id, mind::window::pointer_at(buttons, x, y, wheel, across));
                     let pixel = if pixels { format!(" PIXEL, THE POINTER AT {},{} OF THE GRID", at.0, at.1) } else { String::new() };
                     if log { mind::println!("[WM] POINTER {} AT {},{}{} BUTTONS={} WHEEL={} ACROSS={}", id, x, y, pixel, buttons, wheel, across); }
@@ -1741,6 +1855,8 @@ fn main(info: &'static BootInfo) {
             mind::println!("[WM] {}", manager.wm.status());
         }
         let (changed, mut pixels) = manager.follow();
+        // What wm answered a program's ask for a whole screen (100005-APP-0213), in its header's copy of the grant.
+        for news in core::mem::take(&mut manager.wm.whole_news) { mind::println!("[WM] {}", news); manager.tell(news); }
         if !manager.wm.desk.take_changed().is_empty() { relayout = true; }
         // The battery for the top bar and the background (211-APP-0070).
         if has_battery && now >= next_battery && !(phone && sleep.held()) {
@@ -2040,8 +2156,16 @@ fn main(info: &'static BootInfo) {
             } else { frame_began = None; }
             shown_background = cells;
             if relayout { pixels = manager.wm.desk.windows.iter().filter(|w| w.content == Content::Pixels).map(|w| w.id).collect(); }
+            let whole = manager.wm.whole();
             for id in pixels {
                 let (Some(index), Some(live)) = (manager.wm.desk.index(id), manager.live(id)) else { continue };
+                if let Some(r) = whole.filter(|w| w.0 == id).and_then(|(_, s)| raster_at(lent.as_ref(), (own.width, own.height), s)) {
+                    blit_whole(&screen, r, &live.surface);
+                    damage.add(r);
+                    // Counted only for a frame not handed on yet: a redraw of the same frame (the pointer moved) is not one.
+                    if manager.raster(id).is_some() && live.changes != live.handed { handed = Some((id, live.changes)); }
+                    continue;
+                }
                 let inner = manager.wm.desk.content(id);
                 blit(&screen, (x0, y0), cell, &owner, cols, index, inner, &live.surface);
                 damage.add((x0 + inner.x * cell.0, y0 + inner.y * cell.1, inner.w * cell.0, inner.h * cell.1));
@@ -2088,6 +2212,10 @@ fn main(info: &'static BootInfo) {
         }
         // What the frame changed, shown on its screens; a desk refused for good gives way to wm's own screen.
         present(&mut lent, &mut damage, &mut rebuild, &mut refused);
+        // A whole screen's new frame handed on to the compositor: its count of changes, in its header (window.wit 2.1).
+        if let Some((id, changes)) = handed.take() {
+            if let Some(live) = manager.lives.iter_mut().find(|l| l.id == id) { live.surface.hand_on(changes); live.handed = changes; }
+        }
         spans.add(Phase::Expansion, expanded);
         spans.add(Phase::Composition, drawn.elapsed().saturating_sub(expanded));
         if let Some(line) = moves.line() { mind::println!("{line}"); }

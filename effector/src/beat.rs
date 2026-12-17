@@ -2,11 +2,12 @@
 //! the session's flow sends the session's last heartbeat body every `HEARTBEAT_MS`, so a download, a gateway write or
 //! an update's staging never silences the agent. It sends only while the session says it is in such an action and its
 //! progress is fresh (`STALL_MS`), so a hung session is not shown alive; never after the session's stop; and it holds no
-//! journal, gateway, update or file client.
+//! journal, gateway, update or file client. A request of its still on the way when the session stops is ended with the
+//! worker (`workers::Pool::end_beat`), so none follows the session's `shutting_down`.
 //!
 //! The session and the worker share `PAGE_BYTES`: words at the start, then the connection's settings, then the body.
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use core::sync::atomic::{fence, AtomicUsize, Ordering::{Relaxed, SeqCst}};
 use mind::mem::Mapping;
 
 pub const PAGE_BYTES: usize = 8192;
@@ -14,8 +15,6 @@ pub const PAGE_BYTES: usize = 8192;
 pub const PAGE_SLOT: usize = 11;
 /// With no progress for this long the session is taken as held, and the worker sends no more.
 pub const STALL_MS: u64 = 60_000;
-/// The session's wait for a worker's request on the way before its own last heartbeat.
-pub const FLIGHT_WAIT_MS: usize = 1000;
 
 const ACTIVE: usize = 0; // 1 while the session is in a long action
 const STOP: usize = 1; // 1 once the session stops: the worker sends nothing more and ends
@@ -83,24 +82,23 @@ pub mod session {
     /// The session moved: bytes came or went, or a gateway call answered.
     pub fn progress() { if let Some(b) = base() { write(b, PROGRESS, crate::now() as u64); } }
 
-    /// The session's `shutting_down` before a restart it knows of: the worker sends no more in this action, and one on
-    /// the way is waited for up to `FLIGHT_WAIT_MS`. Whether none was left on the way.
+    /// The session's `shutting_down` before a restart it knows of: the worker starts no request in this action.
+    /// Whether none is on the way; if one is, the caller ends the worker before its own heartbeat.
     pub fn quiet() -> bool {
         let Some(b) = base() else { return true };
         write(b, ACTIVE, 0);
-        let until = crate::now() + FLIGHT_WAIT_MS;
-        while read(b, FLIGHT) != 0 && crate::now() < until { mind::time::sleep(5); }
+        // Paired with the worker's: either it sees the word, or this sees its request on the way.
+        fence(SeqCst);
         read(b, FLIGHT) == 0
     }
 
-    /// The session stops: no heartbeat of the worker's after this; waits up to `FLIGHT_WAIT_MS` for one on the way.
-    /// Whether none was left on the way.
+    /// The session stops: the worker starts no request after this. Whether none is on the way; if one is, the caller
+    /// ends the worker before its own last heartbeat.
     pub fn stop() -> bool {
         let Some(b) = base() else { return true };
         write(b, STOP, 1);
         write(b, ACTIVE, 0);
-        let until = crate::now() + FLIGHT_WAIT_MS;
-        while read(b, FLIGHT) != 0 && crate::now() < until { mind::time::sleep(5); }
+        fence(SeqCst);
         read(b, FLIGHT) == 0
     }
 
@@ -124,9 +122,11 @@ pub fn worker() {
         let held = read(b, ACTIVE) != 0 && now.saturating_sub(read(b, PROGRESS)) < STALL_MS;
         if !held { link = None; mind::time::sleep(200); continue; }
         if now.saturating_sub(read(b, SENT)) < effector::session::HEARTBEAT_MS || now < retry_at { mind::time::sleep(50); continue; }
-        // On the way from here: the session's stop waits for this word, so no heartbeat follows its last.
+        // On the way from here: the session's stop reads this word and ends the worker, so none follows its last.
         write(b, FLIGHT, 1);
+        fence(SeqCst);
         if read(b, STOP) != 0 { write(b, FLIGHT, 0); return; }
+        if read(b, ACTIVE) == 0 { write(b, FLIGHT, 0); continue; }
         let Some(body) = copy_body(b) else { write(b, FLIGHT, 0); mind::time::sleep(20); continue; };
         write(b, SENT, now);
         let status = crate::beat_link::send(&mut link, &settings, &body);

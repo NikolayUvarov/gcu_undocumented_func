@@ -100,6 +100,9 @@ pub struct Config {
     /// The safe area given by hand, in pixels as the screen stands: the top, right, bottom and left insets and the
     /// corners' radius; None: the board's.
     pub safe_insets: Option<crate::screens::Edges>,
+    /// The programs given a whole screen they ask for without wm's question (100005-APP-0213), by the name the kernel's
+    /// task list gives them; the owner's, written in data/wm.conf by hand alone.
+    pub whole: Vec<String>,
 }
 
 impl Default for Config {
@@ -107,7 +110,7 @@ impl Default for Config {
         Self { picture: Picture::Abstract, pattern: Pattern::Waves, speed: 1, contrast: 20, complexity: 2, info: 30, time: true, date: true, cpu: true, memory: true, net: false, place: Place::BottomRight,
                battery: false, seconds: true, time_size: 100, text_size: 100, face: Face::Digital, scale: None, pointer: None, pointer_colour: 0, frame_ms: None,
                aquarium: aquarium::Settings::default(), desk: Lend::Auto, desktop: false, touch: crate::launcher::Touch::Auto, shortcuts: Vec::new(),
-               safe_area: true, safe_insets: None }
+               safe_area: true, safe_insets: None, whole: Vec::new() }
     }
 }
 
@@ -138,10 +141,11 @@ impl Config {
     /// (µs a step, 000-APP-0174); `aquarium-water = on | off` and `aquarium-sand = on | off` (000-APP-0175);
     /// `aquarium-palette = bright | soft` (000-APP-0181, bright when not said); `aquarium-fish-cap = auto | 0..32`,
     /// `aquarium-beams = 0..100` (of each hundred) and `aquarium-detail = low | normal | high` (000-APP-0180);
-    /// `aquarium-steer = off | tilt-forward | tilt-back` (100005-APP-0206); `desk = auto
-    /// | always | off` (177-APP-0094); `desktop = on | off` (000-APP-0178: the shell starts wm at each boot); `touch = auto | on
+    /// `aquarium-steer = off | tilt-forward | tilt-back` (100005-APP-0206); `aquarium-horizon = screen | level`
+    /// (100005-APP-0214); `desk = auto | always | off` (177-APP-0094); `desktop = on | off` (000-APP-0178: the shell starts wm at each boot); `touch = auto | on
     /// | off` (100005-APP-0197) and `shortcuts = none | label: command, …` (100005-APP-0203); `safe-area = on | off` and
-    /// `safe-insets = auto | top right bottom left radius` (pixels, 100005-APP-0198).
+    /// `safe-insets = auto | top right bottom left radius` (pixels, 100005-APP-0198); `whole-screen = none | name, …`
+    /// (100005-APP-0213: the programs given a whole screen without wm's question).
     /// What is not said stays the default; each part not understood is named in the second value.
     pub fn parse(text: &str) -> (Self, Vec<String>) {
         let mut config = Self::default();
@@ -282,6 +286,10 @@ impl Config {
                         Some(steer) => config.aquarium.steer = steer,
                         None => wrong("aquarium-steer is off, tilt-forward or tilt-back"),
                     },
+                    "aquarium-horizon" => match aquarium::Horizon::parse(value) {
+                        Some(horizon) => config.aquarium.horizon = horizon,
+                        None => wrong("aquarium-horizon is screen or level"),
+                    },
                     "aquarium-intelligence" => match value {
                         "off" => config.aquarium.intelligence = false,
                         "on" => config.aquarium.intelligence = true,
@@ -323,6 +331,10 @@ impl Config {
                     "shortcuts" => match crate::shortcuts::parse(value) {
                         Ok(list) => config.shortcuts = list,
                         Err(why) => wrong(&why),
+                    },
+                    "whole-screen" => match whole_list(value) {
+                        Some(list) => config.whole = list,
+                        None => wrong("whole-screen is none or programs' names (1 to 16 letters, digits, - or _), split by commas"),
                     },
                     "desk" => match LENDS.iter().find(|l| l.0 == value) {
                         Some(&(_, lend)) => config.desk = lend,
@@ -381,18 +393,20 @@ impl Config {
                  # aquarium-beams = 0..100 (of each hundred of the light's beams, each with its pool on the sand); aquarium-detail = low | normal | high (the fish's points)\n\
                  # aquarium-steer = off | tilt-forward (the phone held 45 degrees forward, sitting) | tilt-back (45 degrees back, lying):\n\
                  #   its tilt steers the fish in fish-eye and the camera in travel, and the shrimp they eat are counted\n\
+                 # aquarium-horizon = screen (along the screen) | level (level with the ground as the phone turns, by its tilt sensor)\n\
                  # desk = auto (with more than one screen, wm draws them all as one desk) | always (with one too) | off (the others show the first)\n\
                  # desktop = on (the shell starts wm at each boot, after autorun.msh) | off (the shell's prompt; wm when typed)\n\
                  # touch = auto (on when the screen's own panel stands upright, as a phone's) | on | off: the launcher's icon, large targets\n\
                  # shortcuts = none | label: command, ... (the programs pinned to the desk by holding them in the launcher)\n\
                  # safe-area = on (wm's bars, windows and controls clear of the notch and the rounded corners) | off (the whole screen)\n\
                  # safe-insets = auto (the board's) | top right bottom left radius (pixels as the screen stands, given by hand)\n\
+                 # whole-screen = none | name, ... (programs given a whole screen they ask for without wm's question, by their task's name; set here alone)\n\
                  background = {}\npattern = {}\nspeed = {}\ncontrast = {}\ncomplexity = {}\ninfo = {}\nshow = {}\ntime-size = {}\ntext-size = {}\nface = {}\nplace = {}\nframe-ms = {}\nscale = {}\n\
                  pointer = {}\npointer-colour = {}\naquarium-motion = {}\naquarium-speed = {}\naquarium-fish = {}\naquarium-brightness = {}\naquarium-fps = {}\n\
                  aquarium-animation = {}\naquarium-seed = {}\naquarium-follow = {}\naquarium-showcase-anemone = {}\naquarium-showcase-travel = {}\n\
                  aquarium-showcase-fish = {}\naquarium-showcase-blend = {}\naquarium-intelligence = {}\naquarium-brain = {}\n\
                  aquarium-brain-rate = {}\naquarium-brain-budget = {}\naquarium-water = {}\naquarium-sand = {}\naquarium-palette = {}\naquarium-fish-cap = {}\naquarium-beams = {}\n\
-                 aquarium-detail = {}\naquarium-steer = {}\ndesk = {}\ndesktop = {}\ntouch = {}\nshortcuts = {}\nsafe-area = {}\nsafe-insets = {}\n",
+                 aquarium-detail = {}\naquarium-steer = {}\naquarium-horizon = {}\ndesk = {}\ndesktop = {}\ntouch = {}\nshortcuts = {}\nsafe-area = {}\nsafe-insets = {}\nwhole-screen = {}\n",
                 picture, pattern, self.speed, self.contrast, self.complexity, self.info, if shown.is_empty() { String::from("none") } else { shown.join(", ") },
                 self.time_size, self.text_size, FACES.iter().find(|f| f.1 == self.face).map_or("digital", |f| f.0), place,
                 self.frame_ms.map_or(String::from("auto"), |ms| format!("{}", ms)), scale,
@@ -400,16 +414,26 @@ impl Config {
                 a.seed.map_or(String::from("random"), |s| format!("{}", s)), match a.follow { aquarium::Follow::Auto => String::from("auto"), aquarium::Follow::Number(n) => format!("{}", n) },
                 a.show.anemone, a.show.travel, a.show.fish, a.show.blend, if a.intelligence { "on" } else { "off" }, a.brain.name(), a.brain_rate, a.brain_budget,
                 if a.water { "on" } else { "off" }, if a.sand { "on" } else { "off" }, a.palette.name(),
-                a.fish_cap.map_or(String::from("auto"), |n| format!("{}", n)), a.beams, a.detail.name(), a.steer.name(), LENDS.iter().find(|l| l.1 == self.desk).map_or("auto", |l| l.0),
+                a.fish_cap.map_or(String::from("auto"), |n| format!("{}", n)), a.beams, a.detail.name(), a.steer.name(), a.horizon.name(), LENDS.iter().find(|l| l.1 == self.desk).map_or("auto", |l| l.0),
                 if self.desktop { "on" } else { "off" }, crate::launcher::TOUCHES.iter().find(|t| t.1 == self.touch).map_or("auto", |t| t.0),
                 crate::shortcuts::format(&self.shortcuts), if self.safe_area { "on" } else { "off" },
-                self.safe_insets.map_or(String::from("auto"), |e| format!("{} {} {} {} {}", e[0], e[1], e[2], e[3], e[4])))
+                self.safe_insets.map_or(String::from("auto"), |e| format!("{} {} {} {} {}", e[0], e[1], e[2], e[3], e[4])),
+                if self.whole.is_empty() { String::from("none") } else { self.whole.join(", ") })
     }
+
+    /// Whether program `name` (its task's name) gets a whole screen without wm's question (100005-APP-0213).
+    pub fn whole_listed(&self, name: &str) -> bool { self.whole.iter().any(|w| w == name) }
 
     /// The safe area in force (100005-APP-0198): None when off; else the one given by hand, or the board's.
     pub fn safe_edges(&self, board: Option<crate::screens::Edges>) -> Option<crate::screens::Edges> {
         if self.safe_area { self.safe_insets.or(board) } else { None }
     }
+}
+
+// `whole-screen`'s value: none, or names as the kernel gives tasks (at most 16 bytes, abi's NAME_MAX), split by commas.
+fn whole_list(value: &str) -> Option<Vec<String>> {
+    if value == "none" { return Some(Vec::new()); }
+    value.split(',').map(str::trim).map(|n| (!n.is_empty() && n.len() <= 16 && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')).then(|| String::from(n))).collect()
 }
 
 // `safe-insets`' value: auto (None) or five numbers of pixels.
@@ -1315,7 +1339,7 @@ impl Backdrop {
 
     /// The pattern moves (a picture alone does not): `abstract`, `combined`, or a picture that could not be read.
     pub fn moving(&self) -> bool {
-        if self.config.picture == Picture::Aquarium { return self.scene.as_ref().is_some_and(|s| !s.settings.paused); }
+        if self.config.picture == Picture::Aquarium { return self.scene.as_ref().is_some_and(|s| !s.settings.paused || s.turning()); }
         self.shown() && (self.base.is_none() || matches!(self.config.picture, Picture::Combined(_)))
     }
 }

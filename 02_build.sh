@@ -190,6 +190,7 @@ USER_CRATES=(
     "recovery:recovery:recovery.elf"
     "camera:camera:camera.elf"
     "pixwin:pixwin:pixwin.elf"
+    "panelgrid:panelgrid:panelgrid.elf"
     "skeleton:skeleton:skeleton.elf"
     "lend:lend:lend.elf"
     "faces:faces:faces.elf"

@@ -490,7 +490,8 @@ impl Capture {
 
     fn summary(&self) -> sound::Summary {
         sound::Summary { written: self.blocks.written, short: self.blocks.short(), lost: self.blocks.lost, rate: self.rate, chunks: self.chunks, overflows: self.overflows,
-                         capture_after_frame_us: self.after_us.unwrap_or(0), drift_us: sound::drift_us(self.blocks.read + self.blocks.lost, self.rate, self.last_ns - self.began_ns) }
+                         capture_after_frame_us: self.after_us.unwrap_or(0), drift_us: sound::drift_us(self.blocks.read + self.blocks.lost, self.rate, self.last_ns - self.began_ns),
+                         over_us: (self.last_ns - self.began_ns) / 1000 }
     }
 }
 

@@ -4,7 +4,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-/// The largest view: a pixel window's surface holds at most this (`mind::window::MAX_PIXELS`).
+/// The largest view, within a pixel window's bound (`mind::window::pixels_fit`, at most 1920 × 1200 in all).
 pub const MAX_SIZE: (usize, usize) = (1920, 1200);
 pub const MIN_SIZE: usize = 16;
 /// An arrow moves the marker this many pixels.

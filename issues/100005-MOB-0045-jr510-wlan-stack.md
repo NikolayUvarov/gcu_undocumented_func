@@ -1,6 +1,6 @@
 # 100005-MOB-0045 — The POCO C40's own Wi-Fi on MIND's side: RPM votes, SMEM/GLINK/SMP2P, QRTR, the modem's AP services, WLFW and the host driver's path (100005-MOB-0041 W4–W8), written ahead on the host
 
-**Type:** porting, driver · **Owner:** `MOB` (JR510 Wi-Fi, Antigravity and Codex) · **Priority:** P1 · **Status:** in progress (2026-12-17: Live W4–W7 on the POCO, KRN integration under review, station waiting for usable power data) · **Blocked by:** 100005-KRN-0383 (delegated init integration under review), NET (power evidence and WPA2 boundary in [requests-NET](requests-NET.md#poco-c40-wcn3990-station-boundary-mob-2026-12-14)) · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
+**Type:** porting, driver · **Owner:** `MOB` (JR510 Wi-Fi, Antigravity and Codex) · **Priority:** P1 · **Status:** in progress (2026-12-17: Live W4–W7 and SD W8 listen-only on the POCO, KRN integration under review, station waiting for usable power data) · **Blocked by:** 100005-KRN-0383 (delegated init integration under review), NET (power evidence and WPA2 boundary in [requests-NET](requests-NET.md#poco-c40-wcn3990-station-boundary-mob-2026-12-14)) · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -278,12 +278,72 @@ with virtio-net and an ephemeral pinned HTTPS peer verified a heartbeat,
 a ring-log checksum and refusal of Live installation. QEMU has no JR510
 radio.
 
-A fresh ring log from the real phone still shows the confirmed B30
+The pre-upgrade ring from the phone showed the confirmed B30
 control, both wcn_wifi and wlan absent, with Effector over USB. A Live
 station test with no saved network should first verify that wlan sees
 the FullMAC driver and starts listen-only. Confirm an explicitly chosen
 country, AP handshake, IP lease and pinned heartbeat with USB absent
 separately. No station or slot update has been tested over Wi-Fi.
+
+### Enrolled station on the POCO, 2026-12-17 UTC
+
+The [wired Effector trial](100005-MOB-0081-poco-effector-update.md)
+booted release 32 in B with station24 and the USB relay. The physical
+WCN3990 and the wlan service reached WLANFM 1.1. The first passive
+survey at 12.443 s reported 10 BSS, including 9 WPA2 CCMP candidates.
+The station saw four receive channels, zero enabled for transmission,
+country 00 and no remembered network. The verified server connection
+was on USB. No association, Wi-Fi lease or wireless update was observed.
+
+The panel went dark while the agent stayed reachable. On the paired
+control A33, built from the same revision with the enrolled station
+disabled in init, the desktop stayed visible. This does not identify
+the failing power or display component.
+
+### Passive power comparison in B34 on 2026-12-17 UTC
+
+Via the [USB agent](100005-MOB-0081-poco-effector-update.md) the paired
+SD system ran the sd-power8 and ofdm6-low configuration at 3bdc2670a.
+The survey returned 11 BSS, 9 WPA2 CCMP candidates and no association.
+After UZ confirmation the driver submitted a passive list for 2447 MHz,
+asked for 2 dBm and waited 120 ms after START. START reported 2 dBm
+and channel statistics returned 4 half-dBm. In the earlier 5 dBm Live
+run the corresponding readings were 5 and 10. These observations use
+different builds. They neither measure radiated power nor validate a rate.
+
+Both table requests returned ZeroTail with zero rates. The PDEV 1
+OFDM6 maximum and minimum were both zero. STOP succeeded. The display
+went from a working desktop to dark between 09:21:41 and 09:21:49.
+The PMIC observations at 24 and 32 s had the same DSI power, mode,
+video and FIFO words. PHY changed from 0x1fbc to 0x1528 and was
+0x1fb8 at 65 s. No Power key event explained the change. In A35 the
+display stayed lit with the enrolled WCN launch disabled.
+
+One open question is the [separate HALPHY query](https://android.googlesource.com/kernel/msm-modules/wlan-fw-api/+/67eace76bc836e8c19e5cc87fc6d88ea1eb54cc5/fw/wmi_unified.h#28953)
+for a request ID and a signed half-dBm reply. The rate index is distinct
+from the earlier PDEV hardware rate field. Verify the mapping and target
+support before using it. No response from this query has been observed.
+Keep the netstack route, WPA2, DHCP and a cable-free server heartbeat
+as independent acceptance checks.
+
+### Operating channel evidence requested by NET, 2026-12-17
+
+NET replied in c606e0dc4. The alternative requires a country-confirmed
+cap at PDEV and VDEV, the corresponding START and channel reports,
+and an independent receiver at fixed distance on the actual board
+and firmware. The existing observations lack the VDEV check and
+receiver measurement. Neither the USB trial nor the channel statistic
+alone is sufficient. No driver permission changed.
+
+The [offline comparison](../tools/jr510_uboot/README.md#independent-poco-receiver-record)
+checks two complete series, the labels and the direction and size
+of the median difference. Its fixtures are synthetic. The separate
+adapter on the Orange Pi 4 Pro advertises monitor mode and 2447 MHz,
+but creating an additional temporary monitor interface returned busy.
+The managed interface stayed disconnected and Ethernet remained the
+default. No independent measurements have been collected. Before an
+on-air trial obtain the owner's explicit opt-in and verify the receiver
+and limit units. Record actual results with the driver in MOB-0057.
 
 ## Acceptance criteria
 
