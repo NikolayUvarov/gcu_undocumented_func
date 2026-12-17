@@ -171,6 +171,26 @@ in the OFDM6 reply (WrongPdev). The exact identifier was not logged.
 STOP was acknowledged. Association, wireless DHCP and Effector over
 Wi-Fi remain unverified. The later Effector session used USB.
 
+### First peripheral and OFDM6, 2026-12-17
+
+Two further Live logs matched their staged volume digests. On the
+paired POCO each survey found six BSS and five WPA2 CCMP candidates.
+The first run (46ac1f9f6, validated with 01524aee9) got identifier 1
+from the OFDM6 request to the SoC. Sending the table request to that
+peripheral still gave the zero tail, 2447 MHz and no rates. On
+8f73379bd the single-rate request itself addressed peripheral 1.
+The ID matched but both raw values were zero. The START maximum
+remained 5 dBm and the separate statistic 10 half-dBm. Both runs
+acknowledged STOP. The radio has receive evidence only. Confirmed
+slot B30 returned online over USB after the last run.
+
+The new control in codex/100005-MOB-0057-poco-pdev-rate (4b56c6351,
+fast-test 63d4209bf) refreshes the survey list with a single passive
+channel and the approved cap after the UZ response. No change to
+transmit permission. Local checks on the development branch passed
+129 Rust tests and 58 loader tests, plus a signed Live image readback
+and an AAVMF boot to the timed restart. Handset evidence is pending.
+
 ## Acceptance criteria
 
 - [x] Each protocol layer has host tests against a model of its remote side (`tests/qcom_*_host.rs`, `tests/wcn_*_host.rs`), auto-run by `scripts/host_tests.sh`.
