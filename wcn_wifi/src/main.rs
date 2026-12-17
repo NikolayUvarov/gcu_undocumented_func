@@ -153,6 +153,12 @@ fn main(info: &'static BootInfo) {
         mind::println!("{} STATION BUILD REFUSES BENCH MODES", TAG);
         return;
     }
+    let rpm_only = option_env!("MIND_POCO_RATE_PROBE") == Some("panel-rpm-only");
+    if rpm_only && (mode != startup::Mode::PowerCheck || station_build
+        || option_env!("MIND_POCO_SCAN_BENCH") != Some("sd-power8")
+        || option_env!("MIND_POCO_USB_NET") != Some("1") || info.boot_slot.slot != abi::BOOT_SLOT_B
+        || info.boot_slot.trial != 1 || option_env!("MIND_POCO_UZ_TRIAL").is_some()
+        || option_env!("MIND_POCO_B54_UNIT").is_some()) { return; }
     let compare = mode == startup::Mode::Compare;
     let selected = option_env!("MIND_POCO_SCAN_BENCH") == Some("sd-compare8")
         && option_env!("MIND_POCO_UZ_TRIAL") == Some("B54") && option_env!("MIND_POCO_USB_NET") == Some("1")
@@ -265,7 +271,7 @@ fn main(info: &'static BootInfo) {
     let backing = storage.as_mut().map(|s| s as &mut dyn services::ModemStorage);
     let Ok(mut services) = services::Services::new(backing) else { return; };
     // MPSS needs the early GLINK exchange even when the updater is still retaining the release.
-    if compare && !private { return; }
+    if (compare || rpm_only) && !private { return; }
     if let Some(ms) = startup::panel_observation_ms(mode, private) {
         let start = mind::time::uptime_ms();
         mind::println!("{} W4: PANEL CHECK BEFORE RPM, WAIT {} MS", TAG, ms);
@@ -281,6 +287,12 @@ fn main(info: &'static BootInfo) {
             mind::println!("{} W4: RPM STOPPED {:?}, RESET REQUIRED", TAG, e);
             return;
         }
+    }
+
+    // An isolated trial stops at the acknowledged power votes. No access to modem GLINK or the CE.
+    if rpm_only {
+        mind::println!("{} W4: PANEL RPM ONLY, NO W5 OR RADIO", TAG);
+        return;
     }
 
     // W5: SMEM v12, SMP2P (in=435, out=428), GLINK-SMEM (478/479/480), QRTR + ServLoc + TFTP.
