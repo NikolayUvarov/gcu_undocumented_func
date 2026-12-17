@@ -1,10 +1,10 @@
-# 205-KRN-0414 — An ended program's last output kept among the last four, so another's exit does not take it
+# 205-KRN-0414 — An ended program's last output kept among the last four, so another's exit does not take it — done
 
-**Type:** kernel · **Owner:** `KRN` · **Priority:** P1 · **Status:** open · **Blocked by:** — · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-6.1, MC-12.3
+**Type:** kernel · **Owner:** `KRN` · **Priority:** P1 · **Status:** done (2026-12-17) · **Blocked by:** — · **Roadmap:** H / [205](../issues/205-aarch64-boards.md) · **Constitution:** MC-6.1, MC-12.3
 
 ## Problem
 
-Round 245's gate (r245c, candidate 201084bd4436) failed APP's `faces_check` ([205-APP-0195](205-APP-0195-the-native-recorders-integration-checks.md)) three times in four runs, on x86 and aarch64, on x32 and x32-2.
+Round 245's gate (r245c, candidate 201084bd4436) failed APP's `faces_check` ([205-APP-0195](../issues/205-APP-0195-the-native-recorders-integration-checks.md)) three times in four runs, on x86 and aarch64, on x32 and x32-2.
 - **What was seen.** The shell ran `faces --view both --auto 8` in front. Its output stopped after `[FACES] THE TEXT FACE SHOWS STATE 2`, and the prompt came back without the owner's last line, `[FACES] ENDED AFTER 8 S …`. `logs <owner>` answered `NO SUCH PID`.
 - **Why.** The kernel kept the unread console output of one ended program only (`exited_console`).
   - A program in front, or a console program (no screen), leaves its unread lines there when it ends. Its launcher drains them after the exit (`CONSOLE_READ`, `TASK_LOGS`).
@@ -38,4 +38,15 @@ Left: the gate's run in its round, and APP's `faces_check` there once APP's bran
 
 ## Related
 
-[205-APP-0195](205-APP-0195-the-native-recorders-integration-checks.md); issue 074 (an exited console program's output); `LANDING/2026-12-16T2345Z-KRN-returned-app-faces-last-line-and-camera-drift.md` on `internal-dev-messages`.
+[205-APP-0195](../issues/205-APP-0195-the-native-recorders-integration-checks.md); issue 074 (an exited console program's output); `LANDING/2026-12-16T2345Z-KRN-returned-app-faces-last-line-and-camera-drift.md` on `internal-dev-messages`.
+
+## Resolution
+
+Landed in round 248 (`main` 6fea3f1197, 2026-12-17). The kernel keeps the unread console output of the last four programs that ended with some, by PID (`exited`, `keep_console` in `kernel/src/scheduler.rs`), reserved at boot. The kernel's line count is unchanged.
+
+**The criteria.**
+- The services suite passed in r248, on 4 CPUs in "x86: services, storage, audio" and in "x86: one CPU". Its new check reads a background `uptime` after one in front ended; it fails on the kernel without the change.
+- faces under load: 0 of 40 lost with the change, against 12 of 40 without (2026-12-17, recorded above).
+- The kernel stays within its budget (9002).
+
+APP's `faces_check` runs in the gate with APP's next request.

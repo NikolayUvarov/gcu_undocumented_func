@@ -2,7 +2,7 @@
 
 **Type:** service · **Owner:** `PRX` · **Priority:** P1 · **Status:** done (2026-12-17) · **Blocked by:** — · **Main task:** [104000](../issues/104000-unredirector-on-mind-core-and-the-proxy-only-mode.md), [104000-PRX-0004](../issues/104000-PRX-0004-configuration-files-and-the-boot-service.md) · **Constitution:** MC-3.4, MC-11.4
 
-**Asked by:** `KRN`, 2026-12-12 (`issues/requests-PRX.md` on `claude/104000-KRN-0359-unred-boot-service`; message `PRX/2026-12-12T2311Z-KRN-unred-as-a-boot-service-needs-use-scope.md`) · **For:** [104000-KRN-0359](../issues/104000-KRN-0359-the-proxy-as-a-boot-service.md), which is blocked by it
+**Asked by:** `KRN`, 2026-12-12 (`issues/requests-PRX.md` on `claude/104000-KRN-0359-unred-boot-service`; message `PRX/2026-12-12T2311Z-KRN-unred-as-a-boot-service-needs-use-scope.md`) · **For:** [104000-KRN-0359](104000-KRN-0359-the-proxy-as-a-boot-service.done), which is blocked by it
 
 ## Problem
 
@@ -37,4 +37,4 @@
 
 ## Related
 
-[104000-KRN-0359](../issues/104000-KRN-0359-the-proxy-as-a-boot-service.md), [104000-PRX-0004](../issues/104000-PRX-0004-configuration-files-and-the-boot-service.md), [104000-PRX-0002](../issues/104000-PRX-0002-the-reverse-proxy.md) (the HTTPS frontend this lets serve).
+[104000-KRN-0359](104000-KRN-0359-the-proxy-as-a-boot-service.done), [104000-PRX-0004](../issues/104000-PRX-0004-configuration-files-and-the-boot-service.md), [104000-PRX-0002](../issues/104000-PRX-0002-the-reverse-proxy.md) (the HTTPS frontend this lets serve).
