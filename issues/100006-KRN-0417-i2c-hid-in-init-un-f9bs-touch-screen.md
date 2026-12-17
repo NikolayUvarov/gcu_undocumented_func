@@ -1,6 +1,6 @@
 # 100006-KRN-0417 — `i2c_hid` in init: UN-F9B's touch screen, found in the ACPI tables
 
-**Type:** `init`, `common/` · **Owner:** `KRN`; DRV may make it on its own branch under this number (delegated 2026-12-17) · **Priority:** P2 · **Status:** open · **Blocked by:** — (the machine's ACPI facts, DRV's second message) · **Roadmap:** H / [100006](100006-un-f9b-intel-n95-touch-pc.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-12.1, MC-12.3
+**Type:** `init`, `common/` · **Owner:** `KRN`; DRV may make it on its own branch under this number (delegated 2026-12-17) · **Priority:** P2 · **Status:** in progress (2026-12-17: made by DRV on `claude/100006-KRN-0417-i2c-hid-in-init`; host and QEMU tests pass; not yet run against UN-F9B's own tables) · **Blocked by:** — (the machine's ACPI facts, DRV's second message) · **Roadmap:** H / [100006](100006-un-f9b-intel-n95-touch-pc.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -27,6 +27,27 @@ DRV's request of 2026-12-17 (`KRN/2026-12-17T0900Z-DRV-init-part-for-i2c-hid-un-
 - **Host tests** (`boot_abi_host`, `services_host`): the image's place and grants.
 - **QEMU x86:** with an SSDT given through `-acpitable` naming `GDIX1002` on a controller that is not there, init says so in the log and does not start `i2c_hid`; without it, nothing is said and nothing starts. aarch64 never starts it.
 - **UN-F9B:** a touch moves the pointer (DRV's and MOB's run, recorded with the boot in 100006).
+
+## Progress (2026-12-17, DRV under KRN's delegation)
+
+Branch `claude/100006-KRN-0417-i2c-hid-in-init`, built on `claude/100006-DRV-0159-un-f9b-touch` (the driver), with `main` merged.
+
+- **The scan** is `mind::acpi_i2c` (`libmind/src/acpi_i2c.rs`). It reads bytes and runs no AML.
+  - `device()`: the innermost Device whose own body holds the string `GDIX1002`. That covers `Name (_HID, …)` and a `_HID` method's `Return`. The first I2cSerialBus descriptor in that body gives the speed, the address and the controller (the resource source's last segment). The HID descriptor register is the constant the `_DSM` returns after the HID-over-I2C UUID and `If (Arg2 == One)`.
+  - `address()`: the controller's `_ADR`, from a `Name`.
+  - `counts()`: FMCN or SSCN as a package of three constants, in the controller's Device or a Scope of its name.
+  - Only constants are taken. An address of 0 (filled by `_INI`), a name (NVS) or a method gives none. `report_function()` finds a PCI function by its location in the kernel's hardware report, since ring 3 has no other way to learn a location.
+- **init** (`init/src/hardware.rs`: `i2c_place`, `function_at`; `init/src/main.rs`: the `i2c_hid` plan).
+  - On x86 only. When the function at the controller's `_ADR` on bus 0 reads `8086:54E8` to `54EB`, init grants `SLOT_DEV0` (BAR0, `PLATFORM_DEVICE_BAR_IDLE`) and `SLOT_PRIV` (input), and passes the index and the constants (`addr=`, `hid=`, `hz=`, `fmcn=` or `sscn=`).
+  - Otherwise it logs `[INIT] i2c_hid: THE ACPI TABLES PUT GDIX1002 ON <controller> (_ADR …), WHERE NO INTEL LPSS I2C FUNCTION IS (…)`, and `i2c_hid NOT STARTED: ITS CONTROLLER IS NO LPSS I2C FUNCTION`.
+  - Without the device it logs `NOT STARTED: NO GDIX1002 ON AN I2C BUS IN THE ACPI TABLES`.
+- **The boot image** comes after `unred`, last before the shell: handoff 53, 68 images, `BootInfo` 1640 bytes, configurable. `i2c_hid` builds for aarch64 too, where init never starts it.
+- **Tests** (LEG9, 2026-12-17):
+  - `acpi_i2c_host` (10), `boot_abi_host` and `services_host` pass.
+  - The QEMU x86 `normal` suite passes: not started, with its reason.
+  - The new `i2chid` suite passes. Its SSDT is built in the test, and `iasl` 20230628 disassembles it as an `I2cSerialBusV2 (0x0014, …, 0x00061A80, …, "\\_SB.I2C0")`. It puts GDIX1002 on 00:00.0, QEMU's host bridge 8086:1237, which is logged and not started. The suite is in `ci_local.sh`'s x86 boot group.
+  - aarch64's QEMU suites were not run here; `init` and `i2c_hid` were only compiled for `aarch64-unknown-none-softfloat`.
+- **Left:** run against UN-F9B's own tables (they are on its MIND disk's log volume; its Windows agent has been offline since 05:01 UTC), and KRN's review.
 
 ## Related
 
