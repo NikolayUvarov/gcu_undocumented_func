@@ -4,7 +4,7 @@
 //! them, see `inspect`), then commits. A client badged `BADGE_HELPERS_ONLY` (`mind::process`, 1.10) may only list,
 //! inspect and start helpers: every call that starts a program or opens a session is refused with `rights`. A caller
 //! may end the programs the loader started for it and learn how they ended (1.11). `list-after` lists every program, a page
-//! at a time (1.12).
+//! at a time (1.12). `inspect-more-requests` gives the second word of a program's requests (1.13, 100005-KRN-0416).
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -14,7 +14,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:loader";
-pub const VERSION: (u8, u8, u8) = (1, 12, 0);
+pub const VERSION: (u8, u8, u8) = (1, 13, 0);
 const MAJOR: usize = 1;
 
 /// Why a launch session failed; `unreadable` (1.7): the program's file could not be read, its drive does not answer.
@@ -259,6 +259,22 @@ pub fn list_after(endpoint: Endpoint, name: &str, size: u64) -> Result<List<Prog
     Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <List<Program, 64> as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? })
 }
 
+/// The second word of `name`'s requests (`mind::process::more`, a `MINDREQ2` note); `invalid` for a program whose note
+/// is older or other (1.13, 100005-KRN-0416).
+pub fn inspect_more_requests(endpoint: Endpoint, name: &str) -> Result<core::result::Result<u32, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        codec::encode_str::<64>(name, &mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 17 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 4, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <u32 as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+}
+
 /// A request to the `loader` interface that passed the receiver's schema check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
@@ -278,6 +294,7 @@ pub enum Request {
     Watch { session: u32, notices: usize },
     Stop { pid: u64 },
     ListAfter { name: Text<16>, size: u64 },
+    InspectMoreRequests { name: Text<64> },
 }
 
 /// Checks a received message against the schema (MC-2.4): method, major version, unused bits, capability kind, and
@@ -378,6 +395,14 @@ pub fn decode(request: &Received, cap: usize) -> core::result::Result<(Request, 
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::ListAfter { name, size }, call))
         }
+        17 => {
+            let mut copy = [0u8; 66];
+            let (call, length) = wire::take_buffer(request, cap, 4, &mut copy)?;
+            let mut r = Reader::new(&copy[..length]);
+            let name = <Text<64> as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::InspectMoreRequests { name }, call))
+        }
         _ => { wire::discard(request, cap); Err(Reject::Invalid) }
     }
 }
@@ -444,4 +469,8 @@ pub fn reply_stop(call: Call, value: core::result::Result<(), Error>) -> Result<
 }
 pub fn reply_list_after(call: Call, value: &[Program]) -> Result<()> {
     wire::reply_buffer(call, |w| codec::encode_slice::<Program, 64>(value, w))
+}
+pub fn reply_inspect_more_requests(call: Call, value: core::result::Result<u32, Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| value.encode(w))
 }

@@ -49,30 +49,31 @@ fn task_name(path: &[u8]) -> FixedBuf<NAME_MAX> {
     name
 }
 
-// What the program asks for: the `.mind_request` section (`mind::request!`): magic, version, flags. It grants nothing.
-fn request_flags(read: &mut dyn FnMut(usize, &mut [u8]) -> usize) -> (u32, u32) {
+// What the program asks for: the `.mind_request` section (`mind::request!`): flags, memory and the second word (MINDREQ2,
+// 100005-KRN-0416); none without the section; an older or other note is refused, named. It grants nothing.
+fn request_flags(read: &mut dyn FnMut(usize, &mut [u8]) -> usize) -> Result<(u32, u32, u32), &'static str> {
     let mut header = [0u8; 64];
-    if read(0, &mut header) < 64 || &header[..4] != b"\x7fELF" { return (0, 0); }
+    if read(0, &mut header) < 64 || &header[..4] != b"\x7fELF" { return Ok((0, 0, 0)); }
     let u16_at = |b: &[u8], at: usize| u16::from_le_bytes([b[at], b[at + 1]]) as usize;
     let u64_at = |b: &[u8], at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap()) as usize;
     let (shoff, shentsize, shnum, shstrndx) = (u64_at(&header, 0x28), u16_at(&header, 0x3A), u16_at(&header, 0x3C), u16_at(&header, 0x3E));
-    if shentsize != 64 || shnum == 0 || shnum > 64 || shstrndx >= shnum { return (0, 0); }
+    if shentsize != 64 || shnum == 0 || shnum > 64 || shstrndx >= shnum { return Ok((0, 0, 0)); }
     let mut sections = [0u8; 64 * 64];
-    if read(shoff, &mut sections[..shnum * 64]) < shnum * 64 { return (0, 0); }
+    if read(shoff, &mut sections[..shnum * 64]) < shnum * 64 { return Ok((0, 0, 0)); }
     let strtab = &sections[shstrndx * 64..shstrndx * 64 + 64];
     let (str_offset, str_size) = (u64_at(strtab, 0x18), u64_at(strtab, 0x20).min(4096));
     let mut names = [0u8; 4096];
-    if read(str_offset, &mut names[..str_size]) < str_size { return (0, 0); }
+    if read(str_offset, &mut names[..str_size]) < str_size { return Ok((0, 0, 0)); }
     for index in 0..shnum {
         let section = &sections[index * 64..index * 64 + 64];
         let name = u32::from_le_bytes(section[..4].try_into().unwrap()) as usize;
         if name >= str_size || !names[name..str_size].starts_with(b".mind_request\0") { continue; }
-        let mut note = [0u8; 16];
-        if u64_at(section, 0x20) < 16 || read(u64_at(section, 0x18), &mut note) < 16 { return (0, 0); }
-        let word = |at: usize| u32::from_le_bytes(note[at..at + 4].try_into().unwrap());
-        return if &note[..8] == mind::process::REQUEST_MAGIC { (word(8), word(12)) } else { (0, 0) };
+        let mut note = [0u8; mind::process::REQUEST_NOTE];
+        let size = (u64_at(section, 0x20) as usize).min(note.len());
+        let got = read(u64_at(section, 0x18), &mut note[..size]);
+        return mind::process::read_request_note(&note[..got.min(size)]);
     }
-    (0, 0)
+    Ok((0, 0, 0))
 }
 
 // Whether debug mode is on, asked at every launch; the log says when it changes.
@@ -140,7 +141,7 @@ fn read_whole(path: &str, max: usize, before: &[u8]) -> Option<(Pages, usize)> {
 
 // The check before an installed program runs: its MANIFEST signed by a key the owner's policy trusts for its name, of
 // this architecture and the current version, the program as its file line lists it, and no more asked than the line says.
-fn check_installed(path: &str, app: &Installed, image: &[u8], flags: u32, memory: u32) -> Result<(), Error> {
+fn check_installed(path: &str, app: &Installed, image: &[u8], flags: u32, memory: u32, more: u32) -> Result<(), Error> {
     let at = |name: &str| { let mut p = FixedBuf::<64>::new(); let _ = write!(p, "{}{}", app.dir.as_str(), name); p };
     let mut signature = [0u8; 64];
     let signed_ok = File::open(at("MANIFEST.SIG").as_str()).ok().filter(|f| f.size() == 64).and_then(|f| f.read_at(0, &mut signature).ok()) == Some(64);
@@ -162,6 +163,8 @@ fn check_installed(path: &str, app: &Installed, image: &[u8], flags: u32, memory
     let line = manifest.files().find(|f| f.path == app.file.as_str()).ok_or_else(|| refused(path, "NOT IN ITS MANIFEST"))?;
     if !line.matches(image) { return Err(refused(path, "NOT AS ITS MANIFEST LISTS IT")); }
     if flags & !line.requests != 0 || memory as u64 > line.memory { return Err(refused(path, "ASKS FOR MORE THAN ITS MANIFEST LINE")); }
+    // A manifest line carries the first word alone, so an application asks nothing of the second (100005-KRN-0416).
+    if more != 0 { return Err(refused(path, "ASKS IN THE SECOND WORD, WHICH ITS MANIFEST CANNOT CARRY")); }
     Ok(())
 }
 
@@ -188,8 +191,10 @@ fn open(name: &[u8]) -> Result<(File, FixedBuf<NAME_MAX>, Option<Installed>), Er
 fn load(name: &[u8], args: &[u8], extra: &[(u8, usize)], front: Option<u64>, fed: bool) -> Result<(u64, usize), Error> {
     let (file, task, app) = open(name)?;
     let (image, size) = read_image(&file)?;
-    let (flags, memory) = { let bytes = &image.as_slice()[..size]; request_flags(&mut |at, out: &mut [u8]| { let n = out.len().min(bytes.len().saturating_sub(at)); out[..n].copy_from_slice(&bytes[at..at + n]); n }) };
-    if let Some(app) = &app { check_installed(core::str::from_utf8(name).unwrap_or("?"), app, &image.as_slice()[..size], flags, memory)?; }
+    let shown = core::str::from_utf8(name).unwrap_or("?");
+    let note = { let bytes = &image.as_slice()[..size]; request_flags(&mut |at, out: &mut [u8]| { let n = out.len().min(bytes.len().saturating_sub(at)); out[..n].copy_from_slice(&bytes[at..at + n]); n }) };
+    let (flags, memory, more) = note.map_err(|why| refused(shown, why))?;
+    if let Some(app) = &app { check_installed(shown, app, &image.as_slice()[..size], flags, memory, more)?; }
     // A program that asks for it (REQUEST_OWN), run by its name (the booted slot's or the root's) or installed in
     // data/apps/, owns system/own/<name>/; one run by any other path has no identity to own one by (000-KRN-0170).
     let asks = flags & mind::process::REQUEST_OWN != 0;
@@ -486,11 +491,15 @@ impl Launcher {
     }
 }
 
-// The raw request flags of program `name` (REQUEST_*).
-fn requests(name: &str) -> Result<u32, loader::Error> {
+// The raw request words of program `name`: REQUEST_* and the second word (mind::process::more, 1.13).
+fn request_words(name: &str) -> Result<(u32, u32), loader::Error> {
     let (file, _, _) = open(name.as_bytes()).map_err(|error| match error { Error::NotFound => loader::Error::NotFound, Error::Other(ERR_IO) => loader::Error::Unreadable, _ => loader::Error::Invalid })?;
-    Ok(request_flags(&mut |at, out: &mut [u8]| file.read_at(at, out).unwrap_or(0)).0)
+    let note = request_flags(&mut |at, out: &mut [u8]| file.read_at(at, out).unwrap_or(0));
+    let (flags, _, more) = note.map_err(|why| { refused(name, why); loader::Error::Invalid })?;
+    Ok((flags, more))
 }
+
+fn requests(name: &str) -> Result<u32, loader::Error> { request_words(name).map(|words| words.0) }
 
 fn inspect(name: &str) -> Result<loader::Needs, loader::Error> {
     let flags = requests(name)?;
@@ -604,6 +613,7 @@ fn main(info: &'static BootInfo) {
             Ok((loader::Request::Stop { pid }, call)) => loader::reply_stop(call, launcher.stop(owner, pid)),
             Ok((loader::Request::Inspect { name }, call)) => loader::reply_inspect(call, inspect(name.as_str()).as_ref().map_err(|e| *e)),
             Ok((loader::Request::InspectRequests { name }, call)) => loader::reply_inspect_requests(call, requests(name.as_str())),
+            Ok((loader::Request::InspectMoreRequests { name }, call)) => loader::reply_inspect_more_requests(call, request_words(name.as_str()).map(|words| words.1)),
             Ok((loader::Request::Helper { which, .. }, call)) => {
                 let started = launcher.helper(owner, which);
                 if started.is_err() { let _ = ipc::drop_cap(RECEIVED_CAP); } // not moved into a helper

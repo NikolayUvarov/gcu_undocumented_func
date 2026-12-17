@@ -146,7 +146,7 @@ unsafe fn print_number(mb: *mut SyscallMailbox, mut value: usize) {
 // and the shell's lifecycle client (REQUEST_LIFECYCLE), which may not restart the machine (351-KRN-0022).
 #[used]
 #[link_section = ".mind_request"]
-static MIND_REQUEST: [u8; 16] = [b'M', b'I', b'N', b'D', b'R', b'E', b'Q', b'1', 8, 0x80, 0, 0, 0, 0, 0, 0];
+static MIND_REQUEST: [u8; 20] = [b'M', b'I', b'N', b'D', b'R', b'E', b'Q', b'2', 8, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
 #[no_mangle]
 #[link_section = ".text._start"]
