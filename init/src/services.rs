@@ -38,7 +38,7 @@ pub const WCN_COMPARE: bool = cfg!(target_arch = "aarch64") && option_env!("MIND
     && option_env!("MIND_POCO_RATE_PROBE").is_none()
     && matches!(option_env!("MIND_POCO_USB_NET"), Some(s) if matches!(s.as_bytes(), b"1"))
     && matches!(option_env!("MIND_POCO_SCAN_BENCH"), Some(s) if matches!(s.as_bytes(), b"sd-compare8"))
-    && matches!(option_env!("MIND_POCO_UZ_TRIAL"), Some(s) if matches!(s.as_bytes(), b"B46"));
+    && matches!(option_env!("MIND_POCO_UZ_TRIAL"), Some(s) if matches!(s.as_bytes(), b"B48"));
 
 pub fn comparison_trial(live: bool, enrolled: bool, trial: bool, slot_b: bool) -> bool {
     !live && enrolled && trial && slot_b

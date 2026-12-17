@@ -326,3 +326,9 @@ The test endpoint and service are absent on subsequent boots. A fresh owner deci
 B44 saw ten BSS and nine WPA2 CCMP candidates. At 16.817 s the disk confirmation was still missing. WCN exited before entering the comparison. Effector accepted the heartbeat at 21.319 s and BOOT1 was confirmed at 23.059 s, sequence 110. The second receiver matched zero test labels. No series began. Repeating a boot cannot spend the opt-in.
 
 Move the wait before modem power-up in B46. Before the initial desktop delay, wait at most 50 s for that same trial to become confirmed. The updater may block during store retention (27.483 s in B42). Its later refusal of the older cable offer is separate from a disk confirmation failure. Permit this exact diagnostic only on the matching confirmed record with no staged update. Wrong metadata and failed reads abort immediately. Read the status again after survey, immediately before the comparison. No change to the two original caps or frame budget. No user credentials or station profile on this integration branch.
+
+### B46, delay only the comparison (2026-12-17 UTC)
+
+B46 confirmed on disk at 7.548 s (BOOT1 sequence 116), but the updater was retaining the release and replied at 35.512 s. All nine RPM votes succeeded. Starting MPSS polling at 41.528 s left GLINK and QRTR closed and WLFW in Init until timeout at 76.529 s. B44 had opened IPCRTR at 9.129 s. This is consistent with a missed early handshake, without identifying which side timed out. No survey or transfer in B46. No matching frames at the receiver. The two-series budget remains unused.
+
+Keep early GLINK polling and the passive survey independent of confirmation. Wait only after acquiring the completed survey transport. Check that the modem still responds and the running trial is still confirmed before any comparison. This does not enable normal station traffic.
