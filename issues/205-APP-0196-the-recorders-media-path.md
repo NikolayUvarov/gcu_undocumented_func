@@ -62,6 +62,14 @@ A native recorder cannot assume a Linux FFmpeg process. It needs to know, format
   QEMU's figures, not a board's (MC-12.1). The overflows are TCG's slow encoder against the gateway's capture of about 340 ms ([requests-DRV.md](requests-DRV.md), "A longer capture buffer for a recorder").
 - Not yet: a request and a mark for the microphone as the camera has; step 3's check on a Linux host with the drift between sound and picture; aarch64 (the suite's sound is x86's HD Audio).
 
+**2026-12-17, the drift KRN's gate returned** (round 245: +1163.0 ms on a loaded x32, over the check's 500 ms):
+- **Reproduced** in this session's container with two busy loops beside the `cameras` suite: +1149.8 ms, 0 overflows.
+- **Not the cause, a negative result:** a late answer to `record_start`. `camera` took its start from its first read of all the gateway held, and the drift stayed at +1149.8 ms. The change was taken out.
+- **The cause: QEMU's microphone, not `camera`.** QEMU 8.2.2's HD Audio codec moves its capture's clock 4 ms earlier each time its back end leaves its buffer more than three quarters full. ALSA's `file` plugin over a `null` device, the suite's test tone, always has more, so the guest's microphone runs up to 1.4 times as fast as real time. The source and the measure are in [knowledge/13](../knowledge/13-checking-recordings-in-qemu.md), section 2a.
+- **The check measures the device.** `camera`'s summary now says the time its drift was measured over (`DRIFT … MS OVER … MS`, `camera/src/sound.rs`). The suite keeps what ALSA gave QEMU and measures its pace on the host's clock (`device_pace`). `camera_sound_check` asks that the drift be `(pace - 1)` times that time, within the same 500 ms. With `-audiodev none` the pace is 1, which is the old check.
+- **Host tests:** `tests/camera_host.rs`, 12 of 12 pass.
+- **QEMU** (TCG, x86-64, 4 CPUs, this container, two busy loops beside it): the `cameras` suite passed. The host measured the tone at 1.437 of real time. `camera` said +1179.5 ms over 3044.4 ms, where 1330.4 ms was expected. These are QEMU's figures (MC-12.1).
+
 ## Related
 
 - [205-APP-0194](205-APP-0194-a-pixel-window-for-the-recorder.md) and [205-APP-0195](205-APP-0195-the-native-recorders-integration-checks.md).

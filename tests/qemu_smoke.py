@@ -9490,9 +9490,10 @@ print(frames.raw.hex())"""
 
 
 def tone_microphone(args, folder):
-    """QEMU's arguments and ALSA configuration for an HD Audio microphone that hears a test tone: ALSA's file plugin
-    gives a capture a raw file's samples (60 s of TONE_HZ at TONE_RATE) in place of a null device's silence, as QEMU
-    takes them. None where this host's QEMU has no ALSA audio or its ALSA cannot read the file."""
+    """QEMU's arguments and ALSA configuration for an HD Audio microphone that hears a test tone, and the file where ALSA
+    keeps what QEMU read of it: ALSA's file plugin gives a capture a raw file's samples (60 s of TONE_HZ at TONE_RATE)
+    in place of a null device's silence, as QEMU takes them, and writes them out again as it gives them. None where
+    this host's QEMU has no ALSA audio or its ALSA cannot read the file."""
     try:
         drivers = subprocess.run([args.qemu, "-audiodev", "help"], capture_output=True, text=True, timeout=30).stdout.split()
     except (OSError, subprocess.SubprocessError):
@@ -9501,9 +9502,9 @@ def tone_microphone(args, folder):
         return None
     period = TONE_RATE // math.gcd(*TONE_HZ)  # a whole cycle of both channels: 96 frames
     cycle = b"".join(struct.pack("<hh", *(round(8000 * math.sin(2 * math.pi * hz * i / TONE_RATE)) for hz in TONE_HZ)) for i in range(period))
-    raw, conf = folder / "tone.raw", folder / "tone.conf"
+    raw, conf, heard = folder / "tone.raw", folder / "tone.conf", folder / "heard.raw"
     raw.write_bytes(cycle * (60 * TONE_RATE // period))
-    conf.write_text(f'pcm.tone {{ type file slave.pcm {{ type null }} file "/dev/null" infile "{raw}" format "raw" }}\npcm.quiet {{ type null }}\n')
+    conf.write_text(f'pcm.tone {{ type file slave.pcm {{ type null }} file "{heard}" infile "{raw}" format "raw" }}\npcm.quiet {{ type null }}\n')
     try:
         probe = subprocess.run([sys.executable, "-I", "-c", TONE_PROBE, str(TONE_RATE)], capture_output=True, text=True, timeout=30,
                                env={**os.environ, "ALSA_CONFIG_PATH": str(conf)})
@@ -9513,7 +9514,32 @@ def tone_microphone(args, folder):
         return None
     # No polling: a null device's descriptor is always ready, and QEMU's timer paces the reads as the guest takes them.
     device = f"alsa,id=snd0,in.dev=tone,out.dev=quiet,in.try-poll=off,out.try-poll=off,in.frequency={TONE_RATE},in.channels=2,in.format=s16"
-    return ["-audiodev", device, "-device", "intel-hda", "-device", "hda-duplex,audiodev=snd0"], str(conf)
+    return ["-audiodev", device, "-device", "intel-hda", "-device", "hda-duplex,audiodev=snd0"], str(conf), heard
+
+
+def device_pace(heard, run):
+    """How fast QEMU read the tone microphone while `run()` ran, from the file ALSA keeps of what it gave (polled every
+    10 ms on the host's clock): the device's seconds per real second between the file's first and last growth. QEMU's
+    HD Audio codec hurries its capture up to 4 ms a tick to drain a back end that always has more, as a null device
+    does (knowledge/13). Returns run()'s result and the pace, None where the file grew fewer than twice."""
+    times, stop = [], threading.Event()
+
+    def poll():
+        while not stop.is_set():
+            times.append((time.monotonic(), heard.stat().st_size if heard.exists() else 0))
+            time.sleep(.01)
+
+    poller = threading.Thread(target=poll, daemon=True)
+    poller.start()
+    try:
+        result = run()
+    finally:
+        stop.set()
+        poller.join()
+    grew = [(t, size) for (t, size), (_, before) in zip(times[1:], times) if size != before]
+    if len(grew) < 2 or grew[-1][0] - grew[0][0] < .5:
+        return result, None
+    return result, (grew[-1][1] - grew[0][1]) / (4 * TONE_RATE) / (grew[-1][0] - grew[0][0])
 
 
 def tone_heard(pcm, rate):
@@ -9534,23 +9560,27 @@ def tone_heard(pcm, rate):
     return sum(quiet), len(heard) / rate, hz
 
 
-def camera_sound_check(vm):
+def camera_sound_check(vm, heard=None):
     """205-APP-0196: `camera -a` records the microphone's sound beside the frames (QEMU's HD Audio hears a test tone,
     or silence at its rate where the host cannot give one): 3 s of frames and as much sound, lined up with the first frame, its drift said; `camera
     -f` leaves a whole file as it is; a recording killed before its end is given its index again up to its last whole
-    chunk. Returns the two files' names and what the summary says of them."""
+    chunk. The drift is the device's: with the tone (`heard`, what QEMU read of it) the host measures how fast the
+    device went, and the drift must be what that pace gives over the time camera measured it, within 500 ms. Returns
+    what the summary says of the two files and the device's pace."""
     if "[-a]" not in vm.command("camera --help", timeout=30):
         print("SKIP: camera's sound: this tree's camera records no sound (205-APP-0196)", flush=True)
         return None
-    out = vm.command("camera -c 0 -r 10 -t 3 -a data/sound.avi", timeout=120).replace("\r", "")
+    record = lambda: vm.command("camera -c 0 -r 10 -t 3 -a data/sound.avi", timeout=120).replace("\r", "")
+    out, pace = device_pace(heard, record) if heard else (record(), 1.0)
     got = re.search(r"\[CAMERA\] VIDEO data/sound.avi: 30 FRAMES \((\d+) PICTURES\) 320X240 AT 10/S, SEQUENCE \d+\.\.\d+, TIMESTAMPS (?:ON|OFF) THE RATE, (\d+) BYTES; "
                     r"SOUND (\d+) SAMPLES AT (\d+) HZ \(3000\.0 MS\) IN (\d+) CHUNKS, (\d+) OVERFLOWS(?: \((\d+\.\d) MS LOST, SILENCE IN THEIR PLACE\))?, "
-                    r"THE MICROPHONE FROM (-?\d+\.\d) MS \(THE FIRST FRAME AT 0\), DRIFT (-?\d+\.\d) MS\n", out)
-    assert got, (out[-2000:], vm.service_logs("audio_gw")[-1500:])
+                    r"THE MICROPHONE FROM (-?\d+\.\d) MS \(THE FIRST FRAME AT 0\), DRIFT (-?\d+\.\d) MS OVER (\d+\.\d) MS\n", out)
+    assert got and pace, (out[-2000:], vm.service_logs("audio_gw")[-1500:], pace)
     pictures, size, samples, rate, chunks, overflows = int(got[1]), int(got[2]), int(got[3]), int(got[4]), int(got[5]), int(got[6])
-    lost, began, drift = float(got[7] or 0), float(got[8]), float(got[9])
-    # The sound as long as the frames, whatever the gateway dropped while the slow TCG encoder ran (silence in its place).
-    assert samples == 3 * rate and chunks >= 3 and abs(began) < 1000 and abs(drift) < 500 and (lost > 0) == (overflows > 0), got.groups()
+    lost, began, drift, over = float(got[7] or 0), float(got[8]), float(got[9]), float(got[10])
+    # The sound as long as the frames, whatever the gateway dropped while the slow TCG encoder ran (silence in its place),
+    # and its drift the device's: none from silence at its rate, the tone's hurried pace over the time measured.
+    assert samples == 3 * rate and chunks >= 3 and abs(began) < 1000 and abs(drift - (pace - 1) * over) < 500 and (lost > 0) == (overflows > 0), (got.groups(), pace)
     require(vm.service_logs("audio_gw", "CAPTURE STOPPED"), "[AUDIO] CAPTURE STARTED FOR PID")
     whole = vm.command("camera -f data/sound.avi", timeout=60)
     require(whole, f"[CAMERA] WHOLE data/sound.avi: 30 FRAMES ({pictures} PICTURES), {chunks} SOUND BLOCKS ({samples} SAMPLES AT {rate} HZ), {size} BYTES; NOTHING TO REPAIR")
@@ -9572,7 +9602,7 @@ def camera_sound_check(vm):
     require(vm.command("camera -f data/cut.avi", timeout=60),
             f"[CAMERA] WHOLE data/cut.avi: {cut[1]} FRAMES ({cut[2]} PICTURES), {cut[3]} SOUND BLOCKS ({cut[4]} SAMPLES AT {rate} HZ), {cut[8]} BYTES; NOTHING TO REPAIR")
     require(vm.command("camera -s data/none.bmp -a", timeout=30), "camera: -a: sound only beside a recording (-t seconds video.avi)")
-    return (rate, samples, chunks, overflows, began, drift, int(cut[1]), int(cut[4]), lost)
+    return (rate, samples, chunks, overflows, began, drift, int(cut[1]), int(cut[4]), lost, over, pace)
 
 
 def camera_segments_check(vm):
@@ -9587,7 +9617,7 @@ def camera_segments_check(vm):
     out = vm.command("camera -c 0 -r 10 -g 1 -t 3 -a data/seg.lst", timeout=120).replace("\r", "")
     got = re.search(r"\[CAMERA\] VIDEO data/seg.lst: 30 FRAMES \((\d+) PICTURES\) 320X240 AT 10/S, SEQUENCE \d+\.\.\d+, TIMESTAMPS (?:ON|OFF) THE RATE, (\d+) BYTES IN 3 SEGMENTS OF 10 FRAMES; "
                     r"SOUND (\d+) SAMPLES AT (\d+) HZ \(3000\.0 MS\) IN (\d+) CHUNKS, (\d+) OVERFLOWS(?: \((\d+\.\d) MS LOST, SILENCE IN THEIR PLACE\))?, "
-                    r"THE MICROPHONE FROM (-?\d+\.\d) MS \(THE FIRST FRAME AT 0\), DRIFT (-?\d+\.\d) MS\n", out)
+                    r"THE MICROPHONE FROM (-?\d+\.\d) MS \(THE FIRST FRAME AT 0\), DRIFT (-?\d+\.\d) MS OVER \d+\.\d MS\n", out)
     assert got and int(got[3]) == 3 * int(got[4]), (out[-2000:], got and got.groups())
     require(vm.command("camera -f data/seg.lst", timeout=60), "[CAMERA] WHOLE data/seg.lst: 3 SEGMENTS, 30 FRAMES; NOTHING TO REPAIR")
     shown = vm.command("camera -p data/seg.lst 1500 data/at.bmp", timeout=60).replace("\r", "")
@@ -9696,7 +9726,7 @@ def camera_sound_files(mtype, sound, tone=False):
     the Motion JPEG frames and the PCM stream of each, the sound as long as the frames. With QEMU's test tone, what
     ffmpeg decodes is the tone where it was heard, each channel at its own frequency (a wrong rate or channel order
     moves them), and no silence beyond what camera's summary gave back for samples lost and a late microphone."""
-    rate, samples, _, overflows, began, _, frames, cut_samples, lost = sound
+    rate, samples, _, overflows, began, _, frames, cut_samples, lost, *_ = sound
     heard = []
     for name, count, pcm in (("data/sound.avi", 30, samples), ("data/cut.avi", frames, cut_samples)):
         avi = mtype(name)
@@ -9786,7 +9816,7 @@ def cameras_suite(args):
             assert len(closed) == 2 and max(closed) >= 142, (closed, log)
             stepped = cameras_modes_check(vm)
             programs = cameras_programs_check(vm)
-            sound = camera_sound_check(vm) if sound_card else None
+            sound = camera_sound_check(vm, tone[2] if tone else None) if sound_card else None
             segmented = camera_segments_check(vm) if sound else None
             require(vm.command("sync"), "OK")
         finally:
@@ -9801,7 +9831,7 @@ def cameras_suite(args):
           f"each its own pattern; the camera a program holds is busy for another, a third camera not found{programs} (158-DRV-0082); "
           f"a pattern's 3 modes listed and each opened in turn ({stepped}), `opened` naming the mode (158-DRV-0083)"
           + (f"; camera -a recorded 3 s with {sound[1]} samples at {sound[0]} Hz in {sound[2]} chunks ({sound[3]} overflows, {sound[8]} ms lost and filled with silence), the microphone from "
-             f"{sound[4]} ms of the first frame, drift {sound[5]} ms; a recording killed repaired by camera -f to {sound[6]} frames, a whole one left (205-APP-0196)" if sound else ""), flush=True)
+             f"{sound[4]} ms of the first frame, drift {sound[5]} ms over {sound[9]} ms, the device at {sound[10]:.3f} of real time on the host's clock; a recording killed repaired by camera -f to {sound[6]} frames, a whole one left (205-APP-0196)" if sound else ""), flush=True)
 
 
 def cameras_modes_check(vm):
@@ -9843,10 +9873,11 @@ def cameras_programs_check(vm):
         if re.search(r"PID \d+ OPENED test pattern 320x240 AT 10/S", log):
             break
         time.sleep(.25)
-    taken = vm.command("camera -c 1 -s data/second.bmp", timeout=30)
-    assert re.search(r"\[CAMERA\] STILL data/second.bmp: 320X240, FRAME \d+, \d+ BYTES", taken), taken
+    # The busy camera first, while the recording has most of its 8 s left: a still on a loaded machine takes long.
     busy = vm.command("camera -c 0 -s data/third.bmp", timeout=30)
     assert "STILL" not in busy and re.search(r"(?i)busy|in use|another program", busy), busy
+    taken = vm.command("camera -c 1 -s data/second.bmp", timeout=30)
+    assert re.search(r"\[CAMERA\] STILL data/second.bmp: 320X240, FRAME \d+, \d+ BYTES", taken), taken
     # The recording ends by itself: the gateway's count of what its stream gave (camera's own last line goes with it).
     for _ in range(80):
         log += vm.service_logs("video_gw")
