@@ -111,17 +111,17 @@ impl Bits<'_> {
 }
 
 #[derive(Clone, Copy, Default)]
-struct Code { part0: u8, part1: u8, part2: u8, len: u8 }
+struct Code { part0: u8, part1: u8, part2: u16, len: u8 }
 
-fn huffman(sym: u8, value: u8, bits: u8) -> Code {
+fn huffman(sym: u8, value: u16, bits: u8) -> Code {
     let c = |part0, part1, part2, len| Code { part0, part1, part2, len };
     match sym {
-        0 => c((value & 1) << 2, 0, value >> 1, bits.wrapping_sub(1)),
-        1 => c(1 | ((value & 1) << 2), 0, value >> 1, bits.wrapping_sub(1)),
+        0 => c(((value & 1) << 2) as u8, 0, value >> 1, bits.wrapping_sub(1)),
+        1 => c(1 | ((value & 1) << 2) as u8, 0, value >> 1, bits.wrapping_sub(1)),
         2 => c(7, 0, value, bits),
         3 => c(3, 0, value, bits),
         4 => c(6, 0, value, bits),
-        5 => c(2, 1 | ((value & 1) << 1), value >> 1, bits.wrapping_sub(1)),
+        5 => c(2, 1 | ((value & 1) << 1) as u8, value >> 1, bits.wrapping_sub(1)),
         6 => c(2, 2, value, bits),
         7 => c(2, 0, value, bits),
         _ => Code::default(),
@@ -129,7 +129,7 @@ fn huffman(sym: u8, value: u8, bits: u8) -> Code {
 }
 
 // The v8 Huffman encoder in Mesa's non-ZRL mode (this core is not customer 0x99).
-struct Encoder<'a> { map: [u8; 9], code: [Code; 6], read: usize, bits: Bits<'a>, start: usize }
+struct Encoder<'a> { map: [u8; 16], code: [Code; 6], read: usize, bits: Bits<'a>, start: usize }
 impl Encoder<'_> {
     fn emit_pair(&mut self) -> Result<(), Refused> {
         let i = (self.read - 2) % 6;
@@ -154,7 +154,23 @@ impl Encoder<'_> {
         let mut sym = self.map[bits as usize];
         if bits == 0 { bits = 1; }
         if sym == 255 { sym = self.map[7]; value = byte; bits = 8; } else { value = (value << 1) | sign; }
-        self.code[self.read % 6] = huffman(sym, value, bits);
+        self.code[self.read % 6] = huffman(sym, value as u16, bits);
+        self.read += 1;
+        if self.read & 1 == 0 { self.emit_pair()?; }
+        Ok(())
+    }
+    // One 16-bit value as the byte coder codes a byte: ones' complement magnitude (up to 15 bits, the leading 1 implied)
+    // and sign, its bit length's symbol from the map; no verbatim form.
+    fn value(&mut self, v: i16) -> Result<(), Refused> {
+        let sign = (v < 0) as u16;
+        let m = if v < 0 { !v as u16 } else { v as u16 };
+        let msb = log2(m as u32) as u8;
+        let mut bits = if m != 0 { msb + 1 } else { 0 };
+        let sym = self.map[bits as usize];
+        if sym == 255 { return Err(Refused::Weights); }
+        if bits == 0 { bits = 1; }
+        let payload = if m != 0 { m & !(1u16 << msb) } else { 0 };
+        self.code[self.read % 6] = huffman(sym, (payload << 1) | sign, bits);
         self.read += 1;
         if self.read & 1 == 0 { self.emit_pair()?; }
         Ok(())
@@ -203,7 +219,7 @@ pub fn coefficients(core: &Core, c: &Conv, out: &mut [u8]) -> Result<usize, Refu
     out[0] = 1 << 4; // version 1
     out[20..24].copy_from_slice(&packed.to_le_bytes());
     let (header, body) = out.split_at_mut(HEADER_BYTES);
-    let mut map = [255u8; 9];
+    let mut map = [255u8; 16];
     for (i, &s) in symbols.iter().enumerate() { map[s as usize] = i as u8; }
     let mut e = Encoder { map, code: [Code::default(); 6], read: 0, bits: Bits { out: body, word: 0, buffer: 0, held: 0 }, start: 0 };
     let cores = c.out_ch.min(core.nn_cores);
@@ -258,76 +274,64 @@ pub fn coefficients(core: &Core, c: &Conv, out: &mut [u8]) -> Result<usize, Refu
     Ok(HEADER_BYTES + at)
 }
 
-/// How a 16-bit weight's two bytes go into the stream when the header's `bit16` flag (Mesa's etna_nn_header_v8, never set
-/// by Mesa) is set: low byte first, high byte first, or a block's nine low bytes before its nine high bytes. Which one this
-/// core reads is the thirteenth board run's question (178-DRV-0154).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Order16 { Low, High, Planes }
-#[allow(dead_code)] // the host model's list
-pub const ORDERS16: [Order16; 3] = [Order16::Low, Order16::High, Order16::Planes];
-
-/// One block of nine 16-bit weights as the bytes `order` puts in the stream.
-pub fn block_bytes16(order: Order16, block: &[i16; 9]) -> [u8; 18] {
-    let mut out = [0u8; 18];
-    for (k, w) in block.iter().enumerate() {
-        let [lo, hi] = w.to_le_bytes();
-        match order {
-            Order16::Low => { out[2 * k] = lo; out[2 * k + 1] = hi; }
-            Order16::High => { out[2 * k] = hi; out[2 * k + 1] = lo; }
-            Order16::Planes => { out[k] = lo; out[9 + k] = hi; }
-        }
-    }
-    out
-}
-
-/// Bytes for a 16-bit stream: as Mesa reserves them, each weight two bytes and each bias six.
+/// Bytes Mesa would reserve for a stream of 16-bit weights: two a weight, six a bias.
 pub fn coefficient_room16(core: &Core, c: &Conv) -> usize {
     let cores = c.out_ch.min(core.nn_cores);
     (64 + cores * align(div_up(c.out_ch, cores) * (2 * align(c.kernel_size(), 9) + 8), 64) * 2 + 64 + 6 * c.out_ch) as usize
 }
 
-/// A coefficient stream of 16-bit weights (`weights[oc * kernel_size + i]`, zero point 0) for the shape of `c` (not
-/// depthwise): the header's bit16 flag set, each core's kernels in Mesa's order and blocks of nine, each weight's bytes in
-/// `order` through the same Huffman coder, then each channel's bias plus the core's 128 x sum(w) correction as six bytes
-/// (48 bits, little-endian), the step the twelfth board run found. `out` zeroed; returns the bytes the SRAM cache takes.
-pub fn coefficients16(core: &Core, c: &Conv, weights: &[i16], bias: &[i64], order: Order16, out: &mut [u8]) -> Result<usize, Refused> {
+fn length(v: i16) -> usize { let m = if v < 0 { !v as u16 } else { v as u16 }; if m == 0 { 0 } else { log2(m as u32) as usize + 1 } }
+
+/// A coefficient stream of 16-bit weights as the thirteenth board run left the guess (178-DRV-0154): the header's bit16
+/// flag (Mesa's etna_nn_header_v8 names it and never sets it) set and each weight one value of the byte coder's kind, its
+/// magnitude up to 15 bits, the map's 4-bit entries naming lengths up to 15 (two bytes a weight hung the core in every
+/// order). Weights `weights[oc * kernel_size + i]`, zero point 0, not depthwise. `count_one`: each core's kernel count as
+/// one value, not Mesa's two bytes. The biases with the core's 128 x sum(w) as six bytes (48 bits), the twelfth run's
+/// step. For weights under 128 and two-byte counts this is `coefficients`' stream with the flag. `out` zeroed; returns
+/// the bytes the SRAM cache takes.
+pub fn coefficients_wide(core: &Core, c: &Conv, weights: &[i16], bias: &[i64], count_one: bool, out: &mut [u8]) -> Result<usize, Refused> {
     let ks = c.kernel_size();
     if c.depthwise || weights.len() != (c.out_ch * ks) as usize || bias.len() != c.out_ch as usize { return Err(Refused::Weights); }
     if out.len() < coefficient_room16(core, c) { return Err(Refused::Room); }
-    let blocks = div_up(ks, 9);
-    let block = |oc: u32, b: u32| -> [i16; 9] { core::array::from_fn(|k| { let i = b * 9 + k as u32; if i < ks { weights[(oc * ks + i) as usize] } else { 0 } }) };
-    // Mesa's histogram of bit lengths, over the bytes the weights become.
-    let mut histogram = [0usize; 9];
-    for oc in 0..c.out_ch { for b in 0..blocks { for byte in block_bytes16(order, &block(oc, b)) {
-        let bits = if byte == 0 { 0 } else { let v = if byte >> 7 != 0 { byte ^ 0xff } else { byte }; log2(v as u32) as usize + 1 };
-        histogram[bits] += 1;
-    } } }
-    let mut symbols = [0u8, 1, 2, 3, 4, 5, 6, 7];
+    // Mesa's histogram of bit lengths over the weights; the map's eight entries are the lengths any value uses (the
+    // counts and padding too), then the shortest unused, sorted by Mesa's network.
+    let mut histogram = [0usize; 16];
+    let mut used = [false; 16];
+    for &w in weights { histogram[length(w)] += 1; used[length(w)] = true; }
+    used[0] = true;
+    let cores = c.out_ch.min(core.nn_cores);
+    for k in 0..cores { let n = c.out_ch / cores + u32::from(k < c.out_ch % cores); if count_one { used[length(n as i16)] = true; } else { used[length((n & 0xff) as u8 as i8 as i16)] = true; used[length((n >> 8) as u8 as i8 as i16)] = true; } }
+    let mut symbols = [0u8; 8];
+    let mut n = 0;
+    for (len, &u) in used.iter().enumerate() { if u { if n == 8 { return Err(Refused::Weights); } symbols[n] = len as u8; n += 1; } }
+    for (len, &u) in used.iter().enumerate() { if n < 8 && !u { symbols[n] = len as u8; n += 1; } }
+    symbols.sort_unstable();
     const NETWORK: [(usize, usize); 19] = [(0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7), (0, 1), (2, 3), (4, 5), (6, 7), (2, 4), (3, 5), (1, 4), (3, 6), (1, 2), (3, 4), (5, 6)];
     for (a, b) in NETWORK { if histogram[symbols[a] as usize] < histogram[symbols[b] as usize] { symbols.swap(a, b); } }
     let packed = symbols.iter().enumerate().fold(0u32, |acc, (i, &s)| acc | (s as u32) << (4 * i));
     out[0] = 1 << 4 | 1 << 1; // version 1, bit16
     out[20..24].copy_from_slice(&packed.to_le_bytes());
     let (header, body) = out.split_at_mut(HEADER_BYTES);
-    let mut map = [255u8; 9];
+    let mut map = [255u8; 16];
     for (i, &s) in symbols.iter().enumerate() { map[s as usize] = i as u8; }
     let mut e = Encoder { map, code: [Code::default(); 6], read: 0, bits: Bits { out: body, word: 0, buffer: 0, held: 0 }, start: 0 };
-    let cores = c.out_ch.min(core.nn_cores);
     let superblocks = tiling(core, c).2;
     let full = div_up(c.out_ch, core.nn_cores * superblocks);
     let mut first = [0u32; 64];
     for (s, slot) in first.iter_mut().enumerate().take(superblocks as usize) { *slot = s as u32 * full * cores; }
+    let blocks = div_up(ks, 9);
     for core_index in 0..cores {
         let kernels = c.out_ch / cores + u32::from(core_index < c.out_ch % cores);
         e.reset();
-        e.byte(kernels as u8)?; e.byte((kernels >> 8) as u8)?;
+        if count_one { e.value(kernels as i16)?; } else { e.byte(kernels as u8)?; e.byte((kernels >> 8) as u8)?; }
         for s in 0..superblocks {
             let in_block = if s == superblocks - 1 {
                 let remaining = c.out_ch - cores * (superblocks - 1) * full;
                 remaining / cores + u32::from(core_index < remaining % cores)
             } else { full };
             for b in 0..blocks { for kernel in 0..in_block {
-                for byte in block_bytes16(order, &block(first[s as usize] + kernel, b)) { e.byte(byte)?; }
+                let oc = first[s as usize] + kernel;
+                for k in 0..9 { let i = b * 9 + k; e.value(if i < ks { weights[(oc * ks + i) as usize] } else { 0 })?; }
             } }
             first[s as usize] += in_block;
         }
