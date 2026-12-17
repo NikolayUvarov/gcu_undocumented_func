@@ -637,7 +637,8 @@ fn main(info: &'static BootInfo) {
                             return;
                         }
                         if mode == startup::Mode::Station {
-                            station_service::run(&mut scratch.startup, dev, &mut scratch.station, || modem(true, &mut None));
+                            station_service::run(&mut scratch.startup, dev, &mut scratch.station,
+                                private && paired.get(), || modem(true, &mut None));
                             return;
                         }
                         if mode == startup::Mode::Peer {

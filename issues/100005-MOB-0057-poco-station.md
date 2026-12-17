@@ -416,3 +416,24 @@ This observation is relative. It does not establish absolute power,
 a working association, keys, HTT data, DHCP or a wireless heartbeat.
 Keep the raw record and handset identity outside Git. Limit use of the
 record to the measured firmware, unit, channel, country and ceiling.
+
+### B54 station policy for the paired bench only
+
+The private station build must set MIND_POCO_WCN_STATION=1,
+MIND_POCO_USB_NET=1 and MIND_POCO_B54_UNIT to the locally verified
+B54 source binding. Never publish the binding. The record above has
+SHA-256 07ca3917698ce6015917ebc08c910366b85cddbe7cd1988bb690c0cced7dfed2.
+Only use the bench build after verifying this record with poco_power.py
+and matching its source to the paired station. No scan or power trial
+options may be set. Other builds keep the original per-rate requirement.
+
+Reject an unexpected unit, firmware tuple, TPC capability, transport or
+station service. Require country confirmation before channel selection.
+Retain passive surveys on the allowed subset. Only UZ channel 8 at the
+measured 5 dBm ceiling is eligible for this join. Check both passive
+and active START, VDEV, management limit and channel statistic anew.
+Require STOP acknowledgement between them. Accept only a valid rate
+table or the exact observed empty response as a diagnostic. No peer
+is created on a failed check. The active START can enable hardware
+acknowledgements after the passive checks and before its own reply.
+Station acceptance still requires real AP, keys, data and DHCP evidence.

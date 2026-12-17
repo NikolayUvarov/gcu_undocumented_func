@@ -2,6 +2,8 @@
 use super::*;
 
 mod comparison;
+mod measured;
+pub use measured::b54_unit;
 
 const COUNTRY: u32 = 0x3a001;
 pub(super) const TPC: u32 = 0x4001;
@@ -406,6 +408,11 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
             }
         };
         self.policy.confirm(&packet[..n], limits, &mut self.check)?;
+        if self.measured.is_some() {
+            let recorded = self.policy.cap(8) == Some(5);
+            self.policy.tx_len = usize::from(recorded);
+            if recorded { self.policy.tx[0] = 8; self.policy.dbm[0] = 5; }
+        }
         radio.country = code;
         self.stage = "UZ";
         Ok(())
@@ -519,6 +526,31 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
         WmiWriter::new(&mut cmd, VDEV_SET_PARAM).unwrap().tlv(95, &fields).unwrap();
         self.command(&cmd)?;
         self.check.vdev_limit_raw = Some(dbm);
+        Ok(())
+    }
+
+    // Both the receiver trial and a measured join require the same START, VDEV and statistics.
+    fn report_limit(&mut self, cap: u8, sleep: fn(usize)) -> Result<(), Error> {
+        if self.check.start_pdev != Some(0) || self.check.start_mask != Some(1)
+            || self.check.start_max_dbm != Some(i32::from(cap)) || !self.check.list_submitted {
+            return Err(Error::Refused);
+        }
+        self.set_vdev_limit(cap)?;
+        // Management frames have a separate whole-dBm ceiling on this firmware.
+        let mut fields = [0; 12];
+        fields[4] = 0x65;
+        fields[8] = cap;
+        let mut cmd = [0; 20];
+        WmiWriter::new(&mut cmd, VDEV_SET_PARAM).unwrap().tlv(95, &fields).unwrap();
+        self.command(&cmd)?;
+        sleep(120);
+        let mut packet = [0; BUF];
+        let mut len = 0;
+        self.check.stats = self.sample_channel(&mut packet, &mut len);
+        self.check.stats_len = len;
+        if len != 240 || self.check.stats != PowerStats::HalfDbm(2 * u32::from(cap)) {
+            return Err(Error::Refused);
+        }
         Ok(())
     }
 
@@ -647,6 +679,7 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
     }
 
     pub(super) fn tune(&mut self, ch: u8, cap: u8) -> Result<(), Error> {
+        if let Some(sleep) = self.measured { return self.tune_measured(ch, cap, sleep); }
         self.query_power(ch, cap, None)?;
         let mut cmd = [0; 128];
         self.channel = ch;
