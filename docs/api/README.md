@@ -138,7 +138,7 @@ Senders wait on an endpoint in the order they sent, each until a receiver takes 
 | 35 | `TASK_KILL` | `arg1` = PID [process control, or an ancestor of the task: its spawner or a live task above it (issue 170)] |
 | 36 | `FOCUS` | `arg1` = PID (0: caller), `arg2` = 1 to keep buffered output → PID [process control] |
 | 37 | `TASK_LOGS` | `arg1` = PID, `msg[0]` = buffer, `msg[1]` = length → bytes drained [process control] |
-| 38 | `CONSOLE_READ` | as `TASK_LOGS`, the console copy; after the last focused or screenless program exited, both drain its unread console output [process control] |
+| 38 | `CONSOLE_READ` | as `TASK_LOGS`, the console copy; after one of the last four focused or screenless programs that exited with unread console output ended, both drain that output (205-KRN-0414) [process control] |
 | 58 | `EXIT_STATUS` | `arg1` = PID of one of the last `EXIT_STATUSES` (16) tasks that ended → how it ended: `EXIT_NORMAL` \| code << 8, `EXIT_KILLED`, `EXIT_FAULT` \| vector << 8; `ERR_NOT_FOUND` for another PID (issue 166) [process control] |
 | 39 | `NOTICE` | → 0, or PID \| `NOTICE_EXITED` / PID \| `NOTICE_FRONT` (started in front by the task in front, issue 160) / PID sent to the background [process control] |
 | 43 | `HALT` | stops all CPUs: the others first, then COM1 and the screen say `MIND CORE: THE SYSTEM IS STOPPED`; the run's mark is cleared, as at a `REBOOT` (000-KRN-0110) [process control] |
