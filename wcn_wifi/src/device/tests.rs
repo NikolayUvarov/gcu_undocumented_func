@@ -7,10 +7,19 @@ use std::{cell::RefCell, collections::{BTreeMap, VecDeque}, rc::Rc, vec, vec::Ve
 const BASE: u32 = 0xb700_0000;
 const AP: [u8; 6] = [2, 0, 0, 0, 0, 2];
 const CREDIT: [u8; 16] = [0, 2, 8, 0, 8, 0, 0, 0, 1, 4, 0, 0, 1, 1, 0, 0];
+// A timeout in one synthetic device must not advance another test's clock.
 fn now() -> usize {
-    use core::sync::atomic::{AtomicUsize, Ordering};
-    static COUNTER: AtomicUsize = AtomicUsize::new(0);
-    COUNTER.fetch_add(1, Ordering::Relaxed)
+    std::thread_local! { static TICK: core::cell::Cell<usize> = const { core::cell::Cell::new(0) }; }
+    TICK.with(|tick| tick.replace(tick.get().wrapping_add(1)))
+}
+
+#[test]
+fn concurrent_devices_do_not_share_ticks() {
+    let start = now();
+    std::thread::spawn(|| {
+        for expected in 0..4096 { assert_eq!(now(), expected); }
+    }).join().unwrap();
+    assert_eq!(now(), start.wrapping_add(1));
 }
 
 fn settle(ms: usize) { assert_eq!(ms, 120); }
