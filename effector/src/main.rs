@@ -571,10 +571,17 @@ impl Agent {
         LAST_UNTIL.store(now() + LAST_MS, Relaxed);
         LAST.store(true, Relaxed);
         // No heartbeat of the worker's after this one (801-EFF-0039).
-        if !beat::session::stop() { mind::println!("EFFECTOR: THE HEARTBEAT WORKER'S REQUEST WAS STILL ON THE WAY"); }
+        if !beat::session::stop() { self.end_beat_on_the_way(); }
         let outcome = self.heartbeat(true, None);
         mind::println!("EFFECTOR: init STOPS IT ({:?}): SHUTTING_DOWN SENT ({:?}), ENDING", reason, outcome);
         mind::process::exit_with(0)
+    }
+
+    // A request of the heartbeat worker's is on the way as the session's `shutting_down` goes: the worker ends first, so
+    // that none of its follows (801-EFF-0039).
+    fn end_beat_on_the_way(&mut self) {
+        if self.pool.end_beat() { mind::println!("EFFECTOR: THE HEARTBEAT WORKER'S REQUEST WAS ON THE WAY: THE WORKER ENDED FIRST"); }
+        else { mind::println!("EFFECTOR: THE HEARTBEAT WORKER'S REQUEST WAS ON THE WAY AND THE WORKER COULD NOT BE ENDED"); }
     }
 
     /// The body as `parse.json` reads it, checked by `check`.
@@ -1415,7 +1422,7 @@ impl Agent {
     fn last_heartbeat(&mut self) {
         // The connection may have closed while the agent worked (an update's staging takes minutes on a slow machine):
         // a failed try drops it, and the next opens a new one.
-        if !beat::session::quiet() { mind::println!("EFFECTOR: THE HEARTBEAT WORKER'S REQUEST WAS STILL ON THE WAY"); }
+        if !beat::session::quiet() { self.end_beat_on_the_way(); }
         let mut outcome = Outcome::Retry;
         for _ in 0..3 {
             outcome = self.heartbeat(true, None);
