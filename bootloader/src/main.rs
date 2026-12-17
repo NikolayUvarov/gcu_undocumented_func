@@ -30,6 +30,28 @@ const WATCHDOG_CODE: u64 = 0x4D49_4E44; // "MIND"; the firmware keeps the codes 
 // may be RAM or nothing on another board (QEMU `virt`'s PL011 at 0x0900_0000 was written on every board before).
 #[cfg(target_arch = "aarch64")]
 #[path = "../../common/fdt.rs"] mod fdt;
+#[cfg(target_arch = "aarch64")] mod nvme_stop;
+
+// The head of EFI_PCI_IO_PROTOCOL, as far as stopping an NVMe controller uses it (UEFI 2.10, 14.4).
+#[cfg(target_arch = "aarch64")]
+mod pci_io {
+    use core::ffi::c_void;
+    use uefi::{proto::unsafe_protocol, Status};
+    type Access = unsafe extern "efiapi" fn(*mut PciIo, u32, u8, u64, usize, *mut c_void) -> Status;
+    type Config = unsafe extern "efiapi" fn(*mut PciIo, u32, u32, usize, *mut c_void) -> Status;
+    type Location = unsafe extern "efiapi" fn(*mut PciIo, *mut usize, *mut usize, *mut usize, *mut usize) -> Status;
+    pub const WIDTH_32: u32 = 2;
+    #[repr(C)]
+    #[unsafe_protocol("4cf5b200-68b8-4ca5-9eec-b23e3f50029a")]
+    pub struct PciIo {
+        poll_mem: usize, poll_io: usize,
+        pub mem_read: Access, pub mem_write: Access,
+        io_read: usize, io_write: usize,
+        pub pci_read: Config, pci_write: usize,
+        copy_mem: usize, map: usize, unmap: usize, allocate_buffer: usize, free_buffer: usize, flush: usize,
+        pub location: Location,
+    }
+}
 #[path = "../../common/seed.rs"] #[allow(dead_code)] mod seed;
 #[cfg(target_arch = "aarch64")]
 mod line {
@@ -1016,6 +1038,8 @@ fn main(image: Handle, mut system_table: SystemTable<Boot>) -> Status {
         system_table.boot_services().stall(pause_s as usize * 1_000_000);
     }
     mark(system_table.boot_services(), image, mark::Stage::Handover);
+    // After the last read of the disk: an NVMe controller the firmware left running is stopped (205-PRT-0023).
+    #[cfg(target_arch = "aarch64")] stop_nvme(&system_table, image);
     say(&system_table, format_args!("{} CPUS; EXITING BOOT SERVICES", cpu_count));
     keep_said(&system_table);
     BOOT_TABLE.store(core::ptr::null_mut(), Relaxed);
@@ -1033,6 +1057,47 @@ fn main(image: Handle, mut system_table: SystemTable<Boot>) -> Status {
     #[cfg(target_arch = "aarch64")]
     unsafe { core::arch::asm!("msr daifset, #0xf", "mov sp, x1", "mov x29, xzr", "mov x30, xzr", "br x2", in("x0") boot_info, in("x1") kernel_stack, in("x2") kernel_entry, options(noreturn)); }
 }
+// Each NVMe function (class 01:08:02) the firmware left enabled: a normal shutdown, then disabled, so that no queue of
+// the firmware's lives on in memory the kernel takes back (205-PRT-0023, KRN's answer of 2026-12-16). One line each.
+#[cfg(target_arch = "aarch64")]
+fn stop_nvme(system_table: &SystemTable<Boot>, image: Handle) {
+    struct Bar<'a>(*mut pci_io::PciIo, &'a BootServices);
+    impl nvme_stop::Regs for Bar<'_> {
+        fn read(&mut self, offset: u32) -> Option<u32> {
+            let mut value = 0u32;
+            unsafe { ((*self.0).mem_read)(self.0, pci_io::WIDTH_32, 0, offset as u64, 1, &mut value as *mut u32 as *mut c_void) }.is_success().then_some(value)
+        }
+        fn write(&mut self, offset: u32, value: u32) -> Option<()> {
+            let mut value = value;
+            unsafe { ((*self.0).mem_write)(self.0, pci_io::WIDTH_32, 0, offset as u64, 1, &mut value as *mut u32 as *mut c_void) }.is_success().then_some(())
+        }
+        fn pause(&mut self, us: u32) { self.1.stall(us as usize); }
+    }
+    let services = system_table.boot_services();
+    let Ok(handles) = services.locate_handle_buffer(SearchType::ByProtocol(&<pci_io::PciIo as uefi::Identify>::GUID)) else { return };
+    for handle in handles.iter().copied() {
+        let params = OpenProtocolParams { handle, agent: image, controller: None };
+        let Ok(mut opened) = (unsafe { services.open_protocol::<pci_io::PciIo>(params, OpenProtocolAttributes::GetProtocol) }) else { continue };
+        let pci: *mut pci_io::PciIo = &mut *opened;
+        let mut class = 0u32;
+        if unsafe { ((*pci).pci_read)(pci, pci_io::WIDTH_32, 8, 1, &mut class as *mut u32 as *mut c_void) }.is_error() || class >> 8 != 0x01_0802 { continue; }
+        let (mut segment, mut bus, mut device, mut function) = (0usize, 0usize, 0usize, 0usize);
+        let _ = unsafe { ((*pci).location)(pci, &mut segment, &mut bus, &mut device, &mut function) };
+        let mut line = Said([0; 256], 0);
+        let _ = match nvme_stop::stop(&mut Bar(pci, services)) {
+            nvme_stop::Outcome::Idle { cc, csts } => write!(line, "LEFT DISABLED BY THE FIRMWARE (CC {:#X}, CSTS {:#X}): NOTHING WRITTEN", cc, csts),
+            nvme_stop::Outcome::Refused { cc, csts } => write!(line, "UNREADABLE OR IN A FATAL STATE (CC {:#X}, CSTS {:#X}): NOT TOUCHED", cc, csts),
+            nvme_stop::Outcome::Failed { at } => write!(line, "A REGISTER ACCESS AT +{:#X} FAILED DURING THE STOP", at),
+            nvme_stop::Outcome::Stopped { shutdown_confirmed, shutdown_ms, disable_ms, cc, csts } => write!(line, "SHUT DOWN ({} IN {} MS) AND DISABLED IN {} MS BEFORE THE HANDOVER: CC {:#X}, CSTS {:#X}",
+                if shutdown_confirmed { "COMPLETE" } else { "NOT CONFIRMED" }, shutdown_ms, disable_ms, cc, csts),
+            nvme_stop::Outcome::StillReady { cc, csts } => write!(line, "STILL READY AT CAP.TO AFTER CC.EN WAS CLEARED (CC {:#X}, CSTS {:#X})", cc, csts),
+        };
+        let text = core::str::from_utf8(&line.0[..line.1]).unwrap_or("?");
+        say(system_table, format_args!("NVME {:02X}:{:02X}.{:X}: {}", bus, device, function, text));
+        let _ = writeln!(Serial, "BOOT: NVME {:02X}:{:02X}.{:X}: {}\r", bus, device, function, text);
+    }
+}
+
 #[panic_handler] fn panic(info: &PanicInfo) -> ! {
     let _ = writeln!(Serial, "\r\nBOOT PANIC: {}\r", info);
     // Taken once: a panic inside the console's own write ends on the serial line.

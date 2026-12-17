@@ -1,6 +1,6 @@
 # 100005-MOB-0045 — The POCO C40's own Wi-Fi on MIND's side: RPM votes, SMEM/GLINK/SMP2P, QRTR, the modem's AP services, WLFW and the host driver's path (100005-MOB-0041 W4–W8), written ahead on the host
 
-**Type:** porting, driver · **Owner:** `MOB` (JR510 Wi-Fi, Antigravity and Codex) · **Priority:** P1 · **Status:** in progress (2026-12-15: Live W4–W7 on the POCO, KRN integration under review) · **Blocked by:** 100005-KRN-0383 (delegated init integration under review), NET (WPA2 boundary in [requests-NET](requests-NET.md#poco-c40-wcn3990-station-boundary-mob-2026-12-14)) · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
+**Type:** porting, driver · **Owner:** `MOB` (JR510 Wi-Fi, Antigravity and Codex) · **Priority:** P1 · **Status:** in progress (2026-12-17: Live W4–W7 on the POCO, KRN integration under review, station waiting for usable power data) · **Blocked by:** 100005-KRN-0383 (delegated init integration under review), NET (WPA2 boundary in [requests-NET](requests-NET.md#poco-c40-wcn3990-station-boundary-mob-2026-12-14)) · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -206,6 +206,26 @@ Only the driver belongs in the production branch. The adapter, its firmware inpu
 The delegated KRN-0383 branch used the same handheld unit and a separately staged, read-only input. The first two runs used 0f875c64d with the temporary handoff 49, now withdrawn. Run krn383-03 used 4c2c55f46, handoff 53. At 2.655 s the service checked its grants without a VFS client. Nine RPM votes were acknowledged at 2.669 s and IPCRTR opened at 2.675 s. WLFW reached mission mode at 8.005 s. WMI READY matched the station address from DMS at 8.028 s. At 9.333 s the passive survey completed with 11 distinct BSS. MIND Link on USB returned 242 lines before the survey ended and 262 afterwards. Stock fastboot returned on the timer. The first two boots reported 14 and 12 BSS.
 
 Independent of the adapter measurements above. No association, station client, IP lease or remote operation. Keep this issue open for integration review. The remaining network work belongs to the parent issue and the NET request.
+
+## POCO C40 Live observations and next check (2026-12-17)
+
+The USB log from 2026-12-15 19:50 UTC matched that Live volume.
+The service received all nine RPM acknowledgements. GLINK IPCRTR
+opened, WLFW reached mission mode, WMI reported ready and the passive
+survey saw ten BSS, eight advertising WPA2 CCMP. There was no
+association. The power reply on 2447 MHz did not supply usable rates.
+On enrolled slot A19 the later decoder reported ZeroTail, PDEV 0,
+HalfDbm(10) from statistics and a confirmed stop. The two runs used
+different builds.
+
+The bench branch codex/100005-MOB-0074-poco-combined at 1d30202fc
+includes 100005-MOB-0057's optional passive OFDM6 check. The signed
+Live payload started init and the timed return script in AArch64 QEMU.
+All 172 files matched on readback. No radio was present in QEMU.
+On the phone, compare the stream count, rate table, individual rate
+reply and STOP, accepting only a log tied to the new volume. No new
+radio result, association, DHCP lease or wireless Effector session
+is claimed. This branch still needs review and integration.
 
 ## Acceptance criteria
 

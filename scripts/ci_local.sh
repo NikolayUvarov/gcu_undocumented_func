@@ -71,7 +71,8 @@ python3 -c 'import tomllib' 2>/dev/null || [[ ! -x /opt/mind-python3.11/bin/pyth
 HOST_GROUPS=(
     "build (x86)|build_clean ./02_build.sh"
     "network driver without legacy|(cd virtio_net && cargo build --release --no-default-features --target-dir $TMP/virtio-net-modern-only)"
-    "host tests|scripts/host_tests.sh"
+    "host tests|scripts/host_tests.sh --part files"
+    "host tests, crates|scripts/host_tests.sh --part crates"
     "models (TLC)|scripts/model_check.sh"
     "NRL checks|bash nrl/tools/check.sh"
 )
@@ -242,7 +243,7 @@ run_part() {
         echo "....  $name"
         rm -f "$TMP"/mind-core-*.log
         start=$(date +%s)
-        if [[ $name == "host tests" ]]; then (PATH=$HOST_TESTS_PATH; eval "$cmd") >"$log" 2>&1; else eval "$cmd" >"$log" 2>&1; fi; status=$?
+        if [[ $name == "host tests"* ]]; then (PATH=$HOST_TESTS_PATH; eval "$cmd") >"$log" 2>&1; else eval "$cmd" >"$log" 2>&1; fi; status=$?
         TIMES+=("$(( $(date +%s) - start ))s")
         if [[ $status == 0 ]]; then
             RESULTS+=(PASS); echo "PASS  $name"

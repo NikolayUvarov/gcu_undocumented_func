@@ -228,6 +228,20 @@ fn with_the_audit_unwritable_only_the_restart_goes_on() {
 }
 
 #[test]
+fn reboot_allowed_says_the_policys_word_to_the_session_alone() {
+    // 750-EFF-0044: the heartbeat's reboot_allowed, from the loaded policy; audits nothing and changes nothing.
+    let (mut g, mut m) = ready();
+    assert!(!g.reboot_allowed(Badge::Session), "no `reboot on`");
+    m.policy = Some(format!("{}reboot on\n", POLICY).into_bytes());
+    g.reload_policy(&mut m, Badge::Owner).unwrap();
+    let lines = m.audit.len();
+    assert!(g.reboot_allowed(Badge::Session));
+    assert!(!g.reboot_allowed(Badge::Other) && !g.reboot_allowed(Badge::Owner), "the session's word alone");
+    assert_eq!(m.audit.len(), lines, "nothing audited");
+    assert_eq!(m.reboots, 0, "nothing restarted");
+}
+
+#[test]
 fn a_file_leaves_in_pieces_with_its_hash() {
     let (mut g, mut m) = ready();
     let body: Vec<u8> = (0..70_000u32).map(|i| (i % 251) as u8).collect();
@@ -602,4 +616,52 @@ fn a_package_is_received_under_packages_on_checked_by_its_digest_then_run_and_au
     assert_eq!(g.package_begin(&mut m, Badge::Session, &o, Operation::Install, package::ARCHIVE_MAX + 1, &sha), Err(Fail::Unsupported));
     // Only the session's client.
     assert_eq!(g.package_begin(&mut m, Badge::Owner, &o, Operation::Install, 10, &sha), Err(Fail::Denied));
+}
+
+#[test]
+fn direct_allowed_says_the_policys_word_to_the_session_alone() {
+    // 750-EFF-0046: the heartbeat's offer, from the loaded policy; nothing audited.
+    let (mut g, mut m) = ready();
+    assert!(!g.direct_allowed(Badge::Session), "no `direct on`");
+    m.policy = Some(format!("{}direct on\n", POLICY).into_bytes());
+    g.reload_policy(&mut m, Badge::Owner).unwrap();
+    let lines = m.audit.len();
+    assert!(g.direct_allowed(Badge::Session));
+    assert!(!g.direct_allowed(Badge::Other) && !g.direct_allowed(Badge::Owner));
+    assert_eq!(m.audit.len(), lines, "nothing audited");
+}
+
+#[test]
+fn a_bench_line_goes_to_the_bench_program_and_its_answer_back() {
+    // 100005-EFF-0049: under `bench on`, the session puts one line; a BADGE_BENCH client takes it once and answers; the
+    // session gets the answer once. Audited; another line waits; unanswered lines expire.
+    let (mut g, mut m) = ready();
+    assert_eq!(g.bench_put(&mut m, Badge::Session, &origin("c1"), "status"), Err(Fail::Denied), "no `bench on`");
+    m.policy = Some(format!("{}bench on\n", POLICY).into_bytes());
+    g.reload_policy(&mut m, Badge::Owner).unwrap();
+    assert_eq!(g.bench_take(&mut m, Badge::Bench), Err(Fail::NotFound), "nothing waits");
+    let id = g.bench_put(&mut m, Badge::Session, &origin("c2"), "show grid --step 8 --session 1 --seq 4").unwrap();
+    assert!(m.audit.iter().any(|l| l.contains("bench?show?grid?--step?8")), "audited: {:?}", m.audit);
+    assert_eq!(g.bench_put(&mut m, Badge::Session, &origin("c3"), "status"), Err(Fail::Busy), "one at a time");
+    assert_eq!(g.bench_take(&mut m, Badge::Other), Err(Fail::Denied));
+    assert_eq!(g.bench_take(&mut m, Badge::Session), Err(Fail::Denied), "the session does not take its own");
+    assert_eq!(g.bench_result(&mut m, Badge::Session, id), Err(Fail::Busy));
+    assert_eq!(g.bench_take(&mut m, Badge::Bench), Ok((id, "show grid --step 8 --session 1 --seq 4".to_string())));
+    assert_eq!(g.bench_take(&mut m, Badge::Bench), Err(Fail::NotFound), "taken once");
+    assert_eq!(g.bench_answer(&mut m, Badge::Bench, id + 1, "OK"), Err(Fail::NotFound));
+    assert_eq!(g.bench_answer(&mut m, Badge::Bench, id, "OK\nSESSION"), Err(Fail::Malformed), "one printable line");
+    assert_eq!(g.bench_answer(&mut m, Badge::Bench, id, "OK SESSION 1 FRAME 7 grid 8/0"), Ok(()));
+    assert_eq!(g.bench_answer(&mut m, Badge::Bench, id, "OK again"), Err(Fail::NotFound), "answered once");
+    assert_eq!(g.bench_result(&mut m, Badge::Bench, id), Err(Fail::Denied), "the session's to read");
+    assert_eq!(g.bench_result(&mut m, Badge::Session, id), Ok("OK SESSION 1 FRAME 7 grid 8/0".to_string()));
+    assert_eq!(g.bench_result(&mut m, Badge::Session, id), Err(Fail::NotFound), "read once");
+    // Bounds, and a line nobody answers.
+    assert_eq!(g.bench_put(&mut m, Badge::Session, &origin("c4"), &"x".repeat(129)), Err(Fail::Malformed));
+    assert_eq!(g.bench_put(&mut m, Badge::Session, &origin("c5"), "status\x01"), Err(Fail::Malformed));
+    let late = g.bench_put(&mut m, Badge::Session, &origin("c6"), "status").unwrap();
+    m.now += 30_001;
+    assert_eq!(g.bench_take(&mut m, Badge::Bench), Err(Fail::NotFound), "expired before it was taken");
+    assert_eq!(g.bench_result(&mut m, Badge::Session, late), Err(Fail::Expired));
+    let later = Origin { deadline_ms: m.now + 10_000, ..origin("c7") };
+    assert!(g.bench_put(&mut m, Badge::Session, &later, "status").is_ok(), "the expired line no longer blocks");
 }

@@ -138,6 +138,8 @@ did not occur on Ryzen.
 
 ## Live reboot result after a ring transfer (MOB, 2026-12-13)
 
+**EFF, 2026-12-16:** the server's typed `reboot` with a verified return (its task 114) is [750-EFF-0044](750-EFF-0044-the-native-reboot-of-contract-1-6.md): the old boot ID is acknowledged before the restart, and the operation completes on a new one.
+
 For [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md),
 [750-EFF-0010](750-EFF-0010-reboot.md) and 205-EFF-0042, MC-6.7,
 MC-12.1 and MC-12.3. The existing allowed exec command `reboot`
@@ -168,11 +170,15 @@ from command delivery. No second request was sent.
 
 ## POCO C40 check-only update discovery (MOB, 2026-12-15)
 
+**Taken by EFF, 2026-12-16:** [750-EFF-0045](750-EFF-0045-check-only-update-discovery.md), whose work is MOB's own 100005-MOB-0055 (12-15), reviewed by EFF.
+
 For [750-EFF-0009](750-EFF-0009-system-update.md), [750-UPD-0020](750-UPD-0020-the-gateways-client-of-the-updater.md) and MOB-0048 on the POCO C40, MC-7.5 and MC-12.3. At 91ebb8029 the gateway's `Request::UpdateCheck` calls `not_yet` even with `update check`. The session's signed `update_agent` bundle path is separate. The POCO Live bench starts both services, and the token-free QEMU peer received a heartbeat and ring log. These do not show update discovery.
 
 Please cover a check-only request through the gateway and agree the trigger and report with UPD and APP. Use the installed owner's channel and keys. No version, channel or signing root supplied by the peer may replace them. Distinguish an absent channel, an unreachable channel, no newer version and a verified offer. Show the list locally. Neither a check, a timeout nor a server request authorizes download or installation. Both need the user's explicit local confirmation for that release. Test no payload transfer on check, denial and restart, and no activation in Live. Please point MOB to the owner and regression suite.
 
 ## POCO C40 update heartbeat while receiving and staging (MOB, 2026-12-15)
+
+**EFF, 2026-12-16:** owned by [801-EFF-0039](801-EFF-0039-heartbeat-during-blocking-transfers.md), whose blockers 801-KRN-0333 and 801-NET-0110 are done; EFF takes it after 750-EFF-0044. The startup lookup before the first heartbeat (12-16) is measured there.
 
 For 100005-MOB-0048 and the removable trial 100005-MOB-0061, see also
 [750-EFF-0009](750-EFF-0009-system-update.md). A physical AArch64 handset
@@ -208,6 +214,8 @@ pending trial or fallback report.
 
 ## Single-use LAN operations on the network Effector agent (2026-12-16)
 
+**Taken by EFF, 2026-12-16:** [750-EFF-0046](750-EFF-0046-single-use-lan-operations.md); the grants it needs are asked of `NET` (and `KRN` for `init`), and the wire was answered in `HUMAN/` on `internal-dev-messages`.
+
 Requested by the maintainer through the Effector server project, following
 MOB's `EFF/2026-12-16T1528Z-MOB-direct-v1-in-minds-effector-agent.md`.
 Please assign an EFF task under [750](750-effector-agent.md) and coordinate
@@ -235,6 +243,8 @@ native MIND. The serial link remains independent.
 
 ## Panelgrid bench controls
 
+**Taken by EFF, 2026-12-17:** [100005-EFF-0049](100005-EFF-0049-panelgrids-controls-through-effector.md): the server's `exec_v1` of `panelgrid <line>`, handed through `effector.wit` 2.4's bench lines under `bench on`.
+
 For [100005-MOB-0078](100005-MOB-0078-panelgrid-tool.md), requested by the maintainer on 2026-12-16.
 Please identify a suitable existing authorised operation or number the
 work for a bounded panelgrid session. Limit control to selecting an output,
@@ -244,6 +254,8 @@ idempotent retries. No arbitrary shell commands, photo transfer or persistent
 settings changes. MOB supplies local commands and measurement checks.
 
 ## POCO operation journal after cable staging
+
+**Taken by EFF, 2026-12-16:** [801-EFF-0048](801-EFF-0048-health-says-the-journal-cannot-be-written.md): the health check answered in that mode too, naming the failing step.
 
 For [100005-MOB-0077](100005-MOB-0077-panel-grid.md), 2026-12-16.
 See [801-EFF-0032](801-EFF-0032-a-failed-journal-or-audit-write-never-stops-the-command-path.md).
