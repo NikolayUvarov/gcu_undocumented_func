@@ -1703,8 +1703,8 @@ impl Init {
                     }
                     Some("sd-compare8") if services::WCN_COMPARE => {
                         grants.add(SLOT_UPDATE_READ, self.badged(&mut minted, "updater", mind::process::BADGE_UPDATE_READ)?, CLIENT);
-                        mind::println!("[INIT] WCN UZ COMPARISON B48, NO STATION");
-                        "compare8-b48"
+                        mind::println!("[INIT] WCN UZ COMPARISON B50, NO STATION");
+                        "compare8-b50"
                     }
                     Some("sd-power8" | "sd-compare8") => return Err(Error::Invalid),
                     _ => "passive24",
