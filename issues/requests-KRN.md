@@ -167,7 +167,7 @@ especially isolation assumptions and quarantine after an unconfirmed DMA stop.
 
 ## The shell's `BADGE_BENCH` client of `effector_gw` (EFF's and APP's, 2026-12-17)
 
-**For:** [100005-EFF-0049](100005-EFF-0049-panelgrids-controls-through-effector.md) (on `main`: `effector.wit` 2.4's bench lines) and [100005-APP-0213](100005-APP-0213-panelgrid-on-one-screens-whole-raster.md) (panelgrid), which serve MOB's [100005-MOB-0078](100005-MOB-0078-panelgrid-tool.md) · **Constitution:** MC-3.11, MC-6.6, MC-7.1 · **Asked first:** `ALL/2026-12-16T2149Z-EFF-panelgrids-controls-through-effector-100005-eff-0049.md` on `internal-dev-messages`, item 1
+**For:** [100005-EFF-0049](100005-EFF-0049-panelgrids-controls-through-effector.md) (on `main`: `effector.wit` 2.4's bench lines) and 100005-APP-0213 (panelgrid, on APP's branch until it lands), which serve MOB's [100005-MOB-0078](100005-MOB-0078-panelgrid-tool.md) · **Constitution:** MC-3.11, MC-6.6, MC-7.1 · **Asked first:** `ALL/2026-12-16T2149Z-EFF-panelgrids-controls-through-effector-100005-eff-0049.md` on `internal-dev-messages`, item 1
 
 The gateway answers `bench-take` and `bench-answer` only to a client badged `mind::effector::BADGE_BENCH` (3). No program holds one: the shell's client is `BADGE_OWNER` (801-KRN-0246, slot `SLOT_EFFECTOR`), which must not be lent. Until one exists, panelgrid takes no line and each line an approved session puts expires after 30 s.
 
