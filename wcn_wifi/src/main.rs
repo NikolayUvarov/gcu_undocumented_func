@@ -149,7 +149,7 @@ fn main(info: &'static BootInfo) {
     };
     let compare = mode == startup::Mode::Compare;
     let selected = option_env!("MIND_POCO_SCAN_BENCH") == Some("sd-compare8")
-        && option_env!("MIND_POCO_UZ_TRIAL") == Some("B50") && option_env!("MIND_POCO_USB_NET") == Some("1")
+        && option_env!("MIND_POCO_UZ_TRIAL") == Some("B52") && option_env!("MIND_POCO_USB_NET") == Some("1")
         && option_env!("MIND_POCO_WCN_STATION").is_none() && option_env!("MIND_POCO_RATE_PROBE").is_none();
     if compare != selected || compare && (info.boot_slot.slot != abi::BOOT_SLOT_B || info.boot_slot.trial != 1
         || cap_info(abi::SLOT_UPDATE_READ).0 != CAP_KIND_ENDPOINT) { return; }
@@ -548,23 +548,23 @@ fn main(info: &'static BootInfo) {
                         if compare {
                             if !paired.get() || !private || scratch.startup.radio.pop_event() != Some(wmi_htt::RadioEvent::ScanDone) { return; }
                             let Ok((radio, device)) = scratch.startup.station_parts(&mut dev.io, &mut dev.memory, mind::time::uptime_ms) else {
-                                mind::println!("{} W8: B50 TRANSPORT REFUSED", TAG);
+                                mind::println!("{} W8: B52 TRANSPORT REFUSED", TAG);
                                 return;
                             };
                             if !startup::confirmed_trial(comparison_status, mind::time::uptime_ms, |ms| { mind::time::sleep(ms); })
                                 || !modem(true, &mut None) || !matches!(comparison_status(2000), Some(true)) {
-                                mind::println!("{} W8: B50 NO CONFIRMED TRANSPORT, NO COMPARISON", TAG);
+                                mind::println!("{} W8: B52 NO CONFIRMED TRANSPORT, NO COMPARISON", TAG);
                                 return;
                             }
-                            mind::println!("{} W8: B50 TRIAL CONFIRMED AFTER SURVEY", TAG);
+                            mind::println!("{} W8: B52 TRIAL CONFIRMED AFTER SURVEY", TAG);
                             let mut stopped = false;
                             let result = device.compare_uz(radio, |ms| { mind::time::sleep(ms); }, |cap, sent, done, check| {
                                 stopped = check.stopped;
                                 mind::println!("{} W8: COMPARISON COMPLETION {:?}", TAG, check.completion);
-                                mind::println!("{} W8: UZ B50 CAP {} START {:?} VDEV {:?} STAT {:?}/{} SENT {} DONE {} STOP {}", TAG,
+                                mind::println!("{} W8: UZ B52 CAP {} START {:?} VDEV {:?} STAT {:?}/{} SENT {} DONE {} STOP {}", TAG,
                                     cap, check.start_max_dbm, check.vdev_limit_raw, check.stats, check.stats_len, sent, done, stopped);
                             });
-                            mind::println!("{} W8: UZ B50 RESULT {:?}", TAG, result);
+                            mind::println!("{} W8: UZ B52 RESULT {:?}", TAG, result);
                             if startup::keep_modem(mode, private, stopped) {
                                 while modem(true, &mut None) { mind::time::sleep(2); }
                             }

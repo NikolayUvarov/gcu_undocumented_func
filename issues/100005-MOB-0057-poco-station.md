@@ -349,3 +349,26 @@ the same two ceilings on UZ channel 8, 50 requests per ceiling at most.
 Use the extended-report decoder and record only completion metadata.
 Retain the ordinary USB control and stop on any failed completion.
 Old versions, non-trial boots and mismatched slot records remain refused.
+
+### B50 confirmed completions and partial samples (2026-12-17 UTC)
+
+The paired B50 build 5dec7627a on the enrolled C40 confirmed BOOT1
+sequence 128. Firmware 0x342f0064, chip 0x120, board 0xff. The passive
+survey heard 11 BSS and identified 9 WPA2 CCMP candidates. On UZ channel 8
+each series completed 50 submissions, with matching descriptors and zero
+status. The last report in each was WMI 0x7006 with 48 bytes, descriptor 49.
+Both STOPs completed. This establishes the extended decoder works on B50.
+The event format on B48 was not recorded.
+
+At the 5 and 2 dBm ceilings the VDEV readings submitted were 5 and 2,
+START reported 5 and 2 dBm and the 240-byte statistics reported 10
+and 4 half-dBm respectively. The stationary AIC8800 on the Orange Pi
+4 Pro about 300 cm away recorded 44 and 46 distinct frames with medians
+of -60 and -62 dBm. No duplicates or invalid readings. Incomplete at
+both levels, so the checker rejected this run and no station is enabled.
+
+For B52 use a fresh trial, the same limits and 50 requests each. Vary
+the delay between submissions to avoid sampling the same portion of
+periodic channel activity. Filter test frames in the receiver kernel and
+count socket drops. Keep each run independent and never fill gaps from
+another run. No credentials or station endpoint in the diagnostic.

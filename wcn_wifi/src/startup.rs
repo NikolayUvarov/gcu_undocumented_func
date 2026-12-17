@@ -44,7 +44,7 @@ pub fn keep_modem(mode: Mode, private: bool, stopped: bool) -> bool {
 
 // A stale cable offer after disk confirmation cannot replace the running release.
 pub fn comparison_record(trial: bool, slot: u8, recorded: u8, version: u64, confirmed: bool, staged: u64, failure: &str) -> Option<bool> {
-    (trial && slot == b'B' && recorded == slot && version == 50 && staged == 0
+    (trial && slot == b'B' && recorded == slot && version == 52 && staged == 0
         && (failure.is_empty() || confirmed && failure == "check: Older")).then_some(confirmed)
 }
 
@@ -71,7 +71,7 @@ pub fn mode(args: &str) -> Option<Mode> {
     for arg in args.split_whitespace().filter(|a| a.starts_with("passive24") || a.starts_with("station") || a.starts_with("compare")) {
         if selected != Mode::Ready { return None; }
         selected = match arg {
-            "compare8-b50" => Mode::Compare,
+            "compare8-b52" => Mode::Compare,
             "station24" => Mode::Station,
             "passive24" => Mode::Survey,
             "passive24-repeat" => Mode::Repeat,
