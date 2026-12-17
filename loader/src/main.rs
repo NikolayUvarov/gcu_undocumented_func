@@ -494,7 +494,8 @@ impl Launcher {
 // The raw request words of program `name`: REQUEST_* and the second word (mind::process::more, 1.13).
 fn request_words(name: &str) -> Result<(u32, u32), loader::Error> {
     let (file, _, _) = open(name.as_bytes()).map_err(|error| match error { Error::NotFound => loader::Error::NotFound, Error::Other(ERR_IO) => loader::Error::Unreadable, _ => loader::Error::Invalid })?;
-    let (flags, _, more) = request_flags(&mut |at, out: &mut [u8]| file.read_at(at, out).unwrap_or(0)).map_err(|_| loader::Error::Invalid)?;
+    let note = request_flags(&mut |at, out: &mut [u8]| file.read_at(at, out).unwrap_or(0));
+    let (flags, _, more) = note.map_err(|why| { refused(name, why); loader::Error::Invalid })?;
     Ok((flags, more))
 }
 
