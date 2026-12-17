@@ -217,3 +217,24 @@ Report [base service 50](https://android.googlesource.com/kernel/msm-modules/wla
 on the next run. COEX_SAR indicates advertised PDEV limit support.
 It cannot replace independent receiver measurements, a valid TPC table
 or an explicit confirmation. B36 predates that diagnostic.
+
+### Same handset and SD, two passive caps, 2026-12-17 UTC
+
+B38 confirmed at sequence 92. The signed handoff 56 build used fdc4f4423
+(fast-test 8ef9426dc). Twenty touch tests, 54 WCN transport tests,
+11 GLINK tests and 39 station library tests passed on the release branch.
+AAVMF booted the trial and fell back on both an unconfirmed boot and
+a modified payload. The paired handset returned the following on UZ
+channel 8 with chip 0x120, board 0xff and firmware 0x342f0064.
+
+| SD release | Host dBm | START dBm | PDEV statistic in half-dBm | Other observations |
+| --- | ---: | ---: | ---: | --- |
+| B34 | 2 | 2 | 4 | OFDM6 words 0 and 0, two empty tables |
+| B36 | 2 | 2 | 4 | VDEV0 query timed out, no rate query |
+| B38 | 5 | 5 | 10 | OFDM6 words 0 and 0, two empty tables |
+
+B38 heard nine BSS including seven WPA2 candidates. The service map
+did not advertise COEX_SAR. This does not establish whether a PDEV
+limit acts on the air. All three STOPs were acknowledged. None of these
+builds requested RF transmission or tested association. Do not enter
+these statistics as receiver samples. Keep the station gate closed.

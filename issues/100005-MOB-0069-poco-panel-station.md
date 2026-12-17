@@ -123,3 +123,19 @@ pin status through the existing GPIO mapping before and after the RPM
 votes and the camera transition. Do not change pin direction, output,
 backlight, clock or voltage. Record three masked bits per field at up
 to ten times through 45 s. A GPIO sample cannot measure rail voltage.
+
+### Handset observation in B38, 2026-12-17 UTC
+
+On fdc4f4423 the USB trial was confirmed at 7.540 s, ahead of W4 at
+9.249 s. WMI was ready at 15.488 s and the passive diagnostic stopped
+the VDEV at 16.931 s. The external camera still showed the desktop
+at 13:20:22 UTC and darkness at 13:20:26, persisting at 13:20:51.
+All ten samples between 2.239 and 45.000 s showed DIR 7, OUT 7,
+PIN 7. DSI power, mode, video, FIFO and PHY matched at 1.674,
+24.007 and 32.006 s. The phone remained reachable on USB.
+
+There is no sustained low on ENP, ENN or RESET in these samples. A
+short pulse, a lost panel rail, a stopped pixel clock or a stalled
+video source remain possible. The next isolation test should separate
+RPM startup from the later modem and WMI stages, preserving the paired
+USB control. Do not infer a working display from a confirmed boot.
