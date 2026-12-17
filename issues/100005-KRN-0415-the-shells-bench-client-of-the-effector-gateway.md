@@ -22,6 +22,20 @@ EFF's and APP's request (`issues/requests-KRN.md`, 2026-12-17; first asked in `A
 - **QEMU, x86 and aarch64.** The modes suite's grant check finds the shell holding both clients of `effector_gw`: the owner's in slot 45 (badge 2) and the bench's in slot 48 (badge 3), and no other task holding the owner's.
 - **EFF's round trip** (0049's second criterion) passes once APP's 0213 lends the client to panelgrid.
 
+## Progress (2026-12-17)
+
+Made on `claude/100005-KRN-0415-shells-bench-client` (07a6b15adb), on `main` 063bc1b992:
+- `common/abi.rs`: `SLOT_BENCH` 48 in `LAUNCH_SLOTS`, `SLOT_DYNAMIC` 49, `CAP_SLOTS` 113, ABI 49 with its note; a64's stand-in at 49.
+- `init`: the shell's grant of `effector_gw` badged `BADGE_BENCH` in `SLOT_BENCH`, minted as the owner's client is.
+- `tests/runtime.rs` holds the slot table; the modes suite's grant check wants both clients in the shell.
+- `docs/api` and `docs/profile/bootstrap.md` say what the shell holds and lends.
+
+Run in this session's container:
+- host tests: `runtime` 48, `boot_abi` 9, `services` 25, `a64` `layout`, all passed;
+- x86 QEMU (TCG) `--suites modes,services`: 16 PASS. The grant check found the owner's client in slot 45 (badge 2) and the bench's in slot 48 (badge 3).
+
+Left: the gate's aarch64 modes group, and EFF's round trip once APP's 0213 lends the client.
+
 ## Related
 
 [801-KRN-0246](../issues-done/801-KRN-0246-the-shells-owner-client-of-the-effector-gateway.done) (the owner client), [100005-EFF-0049](100005-EFF-0049-panelgrids-controls-through-effector.md), 100005-APP-0213.
