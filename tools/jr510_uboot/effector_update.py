@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import io
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -28,7 +29,7 @@ def require(ok, why):
         raise ValueError(why)
 
 
-def verify(raw, version):
+def verify(raw, version, via=None):
     require(0 < len(raw) <= MAX and version > 0, "invalid release size or version")
     prefix = f"releases/{version}/aarch64/"
     with tempfile.TemporaryDirectory() as temp, zipfile.ZipFile(io.BytesIO(raw)) as z:
@@ -54,7 +55,14 @@ def verify(raw, version):
         required = {"EFI/BOOT/BOOTAA64.EFI", "kernel.elf", "init.elf", "updater.elf", "usb_serial.elf",
                     "netstack.elf", "effector.elf", "effector_gw.elf"}
         require(required <= files.keys(), "missing slot, USB or Effector service")
-        require(b"usb-net" in (store / "blobs" / files["init.elf"]).read_bytes(), "missing POCO USB networking")
+        init = (store / "blobs" / files["init.elf"]).read_bytes()
+        require(b"usb-net" in init, "missing POCO USB networking")
+        if via == "wifi":
+            require({"wlan.elf", "wcn_wifi.elf"} <= files.keys() and b"station24" in init and b"passive24" not in init,
+                    "wireless trial requires the station profile and USB recovery")
+            radio = (store / "blobs" / files["wcn_wifi.elf"]).read_bytes()
+            require(b"W8: PEER AND BOTH KEYS CONFIRMED" in radio and b"W8: OFDM6" not in radio,
+                    "wireless trial requires a station driver without the power probe")
         canonical = root / "canonical.zip"
         release.bundle(store, canonical, arches=["aarch64"])
         require(canonical.read_bytes() == raw, "expected exactly scripts/release.py bundle for aarch64")
@@ -69,6 +77,53 @@ def check_boot(log, slot, version, digest, previous):
     require(re.search(record + b", FALLBACK " + previous.encode() + b", 0 TRIES, CONFIRMED,", log),
             "on-disk confirmation and fallback missing")
     require(b"[INIT] TRIAL BOOT CONFIRMED: THE EFFECTOR SERVER ACCEPTED" in log, "heartbeat missing")
+
+
+def check_route(log, via, trial=False):
+    if via is None:
+        return
+    require(via in ("usb", "wifi"), "unknown POCO route")
+    expected = b"CARD 2" if via == "wifi" else b"CARD 0"
+    route = usb = None
+    radio = leased = wired = accepted = False
+
+    def selected():
+        if not wired or route != expected:
+            return False
+        return usb == b"true" if via == "usb" else usb == b"false" and radio and leased
+
+    owners = {b"USB_NET": b"usb_serial", b"NETSTACK": b"netstack", b"WCN_WIFI": b"wcn_wifi", b"INIT": b"init"}
+    for line in log.splitlines():
+        msg = re.fullmatch(rb"\[ *[0-9]+\.[0-9]+\] ([a-z_]+)\([0-9]+\) \[([A-Z_]+)\] (.*)", line)
+        if not msg or owners.get(msg[2]) != msg[1]:
+            continue
+        source, event = msg[2], msg[3]
+        if source == b"USB_NET":
+            if event == b"JR510 ACM ETHERNET V1":
+                wired, usb = True, None
+            elif event.startswith(b"LINK "):
+                usb = event[5:].partition(b" ")[0]
+        elif source == b"NETSTACK":
+            if event.startswith(b"DEFAULT ROUTE: "):
+                route = event.split(b": ", 1)[1]
+            elif event.startswith(b"CARD 2 LINK DOWN"):
+                radio = leased = False
+            elif event.startswith(b"DHCP ") and event.endswith(b" ON CARD 2"):
+                lease = re.fullmatch(rb"DHCP ([0-9.]+/[0-9]+) GATEWAY ([0-9.]+) DNS [0-9.]+ ON CARD 2", event)
+                leased = bool(radio and lease and int(ipaddress.IPv4Interface(lease[1].decode()).ip)
+                              and int(ipaddress.IPv4Address(lease[2].decode())))
+        elif source == b"WCN_WIFI":
+            if event == b"W8: PEER AND BOTH KEYS CONFIRMED":
+                radio, leased = True, False
+            elif event.startswith((b"W8: JOIN FAILED", b"W8: WLANFM ")):
+                radio = leased = False
+        elif trial and event.startswith(b"TRIAL BOOT CONFIRMED: THE EFFECTOR SERVER ACCEPTED"):
+            require(selected(), "requested route missing at trial heartbeat")
+            accepted = True
+        if trial and via == "wifi":
+            require(usb != b"true" and route in (None, b"NONE", expected), "mixed paths in wireless trial")
+    require(not trial or accepted, "no trial heartbeat")
+    require(selected(), f"missing or stale {via} link, lease or route evidence")
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -148,9 +203,11 @@ def bind(op, agent, version, size, digest):
             "operation for another target or bundle")
 
 
-def submit(client, raw, version, slot, digest):
+def submit(client, raw, version, slot, digest, via=None):
     client.ready()
-    require(current(client.ring(), version) == slot, "the phone no longer runs the expected slot")
+    before = client.ring()
+    check_route(before, via)
+    require(current(before, version) == slot, "the phone no longer runs the expected slot")
     query = urllib.parse.urlencode({"name": f"mind-poco-c40-{version}.zip", "sha256": digest})
     art = client.call("files?" + query, raw)
     require(art["size"] == len(raw) and art["sha256"] == digest and not art["metadata"]["truncated"],
@@ -162,7 +219,7 @@ def submit(client, raw, version, slot, digest):
     return client.call("operations", job)
 
 
-def confirm(client, op, version, previous, digest, manifest, size):
+def confirm(client, op, version, previous, digest, manifest, size, via=None):
     slot = {"A": "B", "B": "A"}[previous]
     bind(op, client.agent, version, size, digest)
     print(f"Following {op['id']} (resume with --resume {op['id']})", flush=True)
@@ -171,7 +228,9 @@ def confirm(client, op, version, previous, digest, manifest, size):
     result = done["result"]
     require(result["exit_code"] == 0 and result["stdout"].strip() == f"updated {version}, slot {slot} confirmed",
             "server did not acknowledge the requested slot")
-    check_boot(client.ring(), slot, version, manifest, previous)
+    after = client.ring()
+    check_boot(after, slot, version, manifest, previous)
+    check_route(after, via, trial=True)
     print(f"Confirmed {version} in {slot}, fallback {previous}, manifest {manifest}")
 
 
@@ -182,6 +241,7 @@ def main():
     p.add_argument("--agent")
     p.add_argument("--key", type=Path)
     p.add_argument("--from-slot", choices=["A", "B"])
+    p.add_argument("--via", choices=["usb", "wifi"], help="also require the selected path in the handset log")
     action = p.add_mutually_exclusive_group()
     action.add_argument("--apply", action="store_true")
     action.add_argument("--resume", metavar="OPERATION")
@@ -189,7 +249,7 @@ def main():
     require(args.bundle.stat().st_size <= MAX, "bundle too large")
     raw = args.bundle.read_bytes()
     digest = hashlib.sha256(raw).hexdigest()
-    manifest = verify(raw, args.version)
+    manifest = verify(raw, args.version, args.via)
     print(f"Checked {args.version} manifest {manifest}, bundle sha256 {digest}")
     if not args.apply and args.resume is None:
         return
@@ -197,11 +257,11 @@ def main():
         p.error("supply --agent, --key and --from-slot")
     client = Client(args.key, args.agent)
     if args.apply:
-        op = submit(client, raw, args.version, args.from_slot, digest)
+        op = submit(client, raw, args.version, args.from_slot, digest, args.via)
     else:
         op = client.call("operations?" + urllib.parse.urlencode({"id": args.resume}))
         require(op["id"] == args.resume, "wrong operation")
-    confirm(client, op, args.version, args.from_slot, digest, manifest, len(raw))
+    confirm(client, op, args.version, args.from_slot, digest, manifest, len(raw), args.via)
 
 
 if __name__ == "__main__":

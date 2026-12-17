@@ -98,3 +98,18 @@ fallback that can lose the display. A35 restores the same payloads as
 A33. Its desktop and the USB connection were observed after reboot.
 For further radio trials use the cable path and retain a known good
 panel slot. The test installation needs a PC relay and a reachable server.
+
+## Reconnecting the released host helper on 2026-12-17 UTC
+
+On confirmed A35 the operator replaced the local supervisor with the
+repository helper and relay, then detached only the WSL mapping of the
+paired phone. The helper reattached that shared Windows instance and
+reopened the MIND port unattended. The new 33,079-byte ring showed the
+default route lost at 336.994 s and restored on card 0 at 340.999 s
+within the same boot. The agent returned a command result. The physical
+cable stayed plugged in. This was a USB interruption without Wi-Fi.
+
+The optional --via check separates current route and trial evidence from
+installation status. The wireless mode requires an enrolled station
+package that also preserves the USB recovery path. A wireless outcome
+still requires an actual unplugged run.
