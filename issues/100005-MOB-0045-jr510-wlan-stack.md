@@ -1,6 +1,6 @@
 # 100005-MOB-0045 — The POCO C40's own Wi-Fi on MIND's side: RPM votes, SMEM/GLINK/SMP2P, QRTR, the modem's AP services, WLFW and the host driver's path (100005-MOB-0041 W4–W8), written ahead on the host
 
-**Type:** porting, driver · **Owner:** `MOB` (JR510 Wi-Fi, Antigravity and Codex) · **Priority:** P1 · **Status:** in progress (2026-12-17: Live W4–W7 and SD W8 listen-only on the POCO, KRN integration under review, station waiting for usable power data) · **Blocked by:** 100005-KRN-0383 (delegated init integration under review), NET (power evidence and WPA2 boundary in [requests-NET](requests-NET.md#poco-c40-wcn3990-station-boundary-mob-2026-12-14)) · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
+**Type:** porting, driver · **Owner:** `MOB` (JR510 Wi-Fi, Antigravity and Codex) · **Priority:** P1 · **Status:** in progress (2026-12-17, W8 power comparison accepted on UZ channel 8, association pending) · **Blocked by:** KRN integration review, [NET review](requests-NET.md#poco-c40-wcn3990-station-boundary-mob-2026-12-14) and a live station exchange · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -331,7 +331,7 @@ as independent acceptance checks.
 NET replied in c606e0dc4. The alternative requires a country-confirmed
 cap at PDEV and VDEV, the corresponding START and channel reports,
 and an independent receiver at fixed distance on the actual board
-and firmware. The existing observations lack the VDEV check and
+and firmware. The initial observations lacked the VDEV check and
 receiver measurement. Neither the USB trial nor the channel statistic
 alone is sufficient. No driver permission changed.
 
@@ -341,9 +341,8 @@ of the median difference. Its fixtures are synthetic. The separate
 adapter on the Orange Pi 4 Pro advertises monitor mode and 2447 MHz,
 but creating an additional temporary monitor interface returned busy.
 The managed interface stayed disconnected and Ethernet remained the
-default. No independent measurements have been collected. Before an
-on-air trial obtain the owner's explicit opt-in and verify the receiver
-and limit units. Record actual results with the driver in MOB-0057.
+default. This initial receiver check preceded the owner-approved on-air
+trials below. See MOB-0057 for the measurements and their limits.
 
 ### Cable and Wi-Fi acceptance, 2026-12-17
 
@@ -400,12 +399,46 @@ at -60 dBm with the phone set to a 5 dBm ceiling. The driver rejected
 the completion path with a transport error and STOP was acknowledged.
 Only one submission at 5 dBm, none at 2 dBm. No automatic retry.
 
-There is no pair of medians, station acceptance or wireless Effector
-result. The extended event decoder is host-tested only. See the
+B48 yielded no pair of medians, station acceptance or wireless Effector
+result. At B48 the extended event decoder was host-tested only. See the
 [paired trial and review branch](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/e752d6a317906acbef15a3cf6d47cb0fc103fce4/issues/100005-MOB-0057-poco-station.md#first-independent-reception-and-incomplete-comparison-2026-12-17-utc).
 The wired agent restored the ordinary desktop after each trial. A49
 was confirmed on disk at sequence 125 and the external camera showed
 the desktop. The paired loader and USB route remained in service.
+
+### Paired receiver comparison on UZ channel 8 (2026-12-17 UTC)
+
+The phone confirmed the extended WMI completion in B50 and B52.
+The receiver recorded 44/46 and 44/45 distinct frames respectively
+out of 50 per setting. Neither run had both quotas. No pooling.
+For B54 the sampling rule was fixed before the run. At 2447 MHz
+the paired phone completed 72 distinct probes at each ceiling, with
+START and VDEV 5 then 2 dBm, PDEV and the 240-byte reports 10 then 4
+half-dBm. Both STOPs succeeded. The stationary Orange Pi 4 Pro AIC8800
+about 3 m away received 64 and 61 frames, with zero duplicates, invalid
+samples or socket drops. The first 50 received ordinals at each setting
+gave medians of -59 and -63 dBm. Using all readings gave the same result.
+
+The 4 dB difference meets NET's 1.5 to 4.5 dB criterion for this board
+and firmware only. It does not establish absolute radiated power.
+[Receiver record and integration scope](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/0ed2ef1e1e8cc35113b3320c64065b6c8940f111/issues/100005-MOB-0057-poco-station.md#independent-receiver-result-on-the-paired-poco-2026-12-17-utc).
+The cable restored the desktop at A55, BOOT0 sequence 143. Keep
+association, key confirmation, DHCP and wireless Effector open.
+
+### Paired station startup on B56 (2026-12-17 UTC)
+
+B56 (5a431ce24, SD handoff 56) confirmed at BOOT1 sequence 146. W7 saw
+10 BSS and 8 WPA2 CCMP candidates. At 12.414 s W8 matched the paired
+measurement on 2447 MHz. With country 00 and no saved network it stayed
+in listen mode (four receive channels, zero transmit). WLAN separately
+printed four channels to send on. Reconcile that report before exposing
+the station to the user. No keys, DHCP lease or wireless agent observed.
+
+The display turned dark while the USB agent and compositor continued.
+A57 restored the desktop by USB, confirmed at BOOT0 sequence 149.
+[Station integration for review](https://github.com/NikolayUvarov/gcu_undocumented_func/commit/68932ef69)
+and [panel isolation](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/65aded51b/issues/100005-MOB-0069-poco-panel-station.md) remain
+separate from the offline checker.
 
 ## Acceptance criteria
 
