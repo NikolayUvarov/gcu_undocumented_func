@@ -15,15 +15,18 @@ APP's question of 2026-12-17 (`KRN/2026-12-17T0729Z-APP-0415-the-request-word-is
    - `mind::request!` takes `more:` beside `memory:`; the second word's flags live in `mind::process::more`, apart from the first word's, so that one word's flag cannot be written into the other.
    - The first is `more::BENCH` (bit 0): a copy of the shell's `SLOT_BENCH` client, in the program's `SLOT_BENCH`.
 2. **The loader.** It reads `MINDREQ2`. A program with a `MINDREQ1` note is refused with a message naming `MINDREQ1` (the rule before the first release; every program in the image is built again with the new note).
+   - **Signed applications** (`data/apps/`, 750-KRN-0169): a manifest line carries the first word alone, so an application that asks anything in the second word is refused (`ASKS IN THE SECOND WORD, WHICH ITS MANIFEST CANNOT CARRY`). A manifest format with the second word waits for an application that needs one.
+   - The boot manifest's file lines (`sign_manifest.py`, `mbuildd`) keep the first word and the memory; the file's digest covers the note whole.
 3. **`loader.wit` 1.13 (MC-12.7).** `inspect-more-requests: func(name) -> result<u32, error>`, the second word, beside `inspect-requests`, which is unchanged. Generated with `scripts/mind_idl.py`. The callers of `inspect-requests` (`wm`, `fm`, the shell, `console`, `link`) are not touched.
-4. **`mbuildd`'s release signing** (`tools/mbuildd/src/release_sign.rs`, UPD) reads the new note.
+4. **The signing tools** read the new note: `scripts/sign_manifest.py` and `mbuildd`'s release signing (`tools/mbuildd/src/release_sign.rs`), both UPD's.
 5. **The docs.** `docs/api` (the note, `loader.wit` 1.13, `more::BENCH`).
 6. **APP's side**, in 0213: the shell asks `inspect-more-requests` and lends a copy of `SLOT_BENCH` to a program that has `more::BENCH`, without asking the user (the bench lines are the owner's own rule in Effector); `granted("bench")`.
 
 ## Acceptance criteria
 
-- **Host tests.** The note's layout and both words; the loader's reading refuses `MINDREQ1` and a short note; `loader.wit`'s generated code is the committed one.
-- **QEMU, x86 and aarch64.** Every program starts with the new note (the usual suites); a program asking `more::BENCH` shows its second word through `inspect-more-requests` (a shell or test check).
+- **Host tests.** The note's layout and both words; reading refuses `MINDREQ1`, a short note and another magic; the signing tools read `MINDREQ2`; `loader.wit`'s generated code is the committed one.
+- **QEMU, x86 and aarch64.** Every program starts with the new note (the usual suites). The installed applications check (`modes`) refuses an application asking `more::BENCH` and one with a `MINDREQ1` note, the loader's log naming why.
+- **`inspect-more-requests`** answers a program's second word: shown by the shell's side in APP's 0213, its first caller.
 - **With APP's 0213:** panelgrid holds the bench client and no other program does.
 
 ## Related
