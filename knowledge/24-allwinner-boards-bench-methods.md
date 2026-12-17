@@ -1,6 +1,6 @@
 # 24. Working the two Allwinner boards from an agent: the cable, the cards, releases, logs, a Wi-Fi join no agent reads
 
-**Scope:** the maintainer's Orange Pi Zero Plus 2 (H5) and Orange Pi Zero 3 (H618) on LEG9, 2026-11-29 to 2026-12-13, main task [100004](../issues/100004-two-allwinner-boards-before-the-phone.md). What each board runs is on its page ([H5](../docs/boards/orangepi-zero-plus2-h5.md), [Zero 3](../docs/boards/orangepi-zero3-h618.md)); this file is how they were worked, what went wrong and why. Recorded by [100004-MOB-0082](../issues/100004-MOB-0082-the-boards-knowledge.md).
+**Scope:** the maintainer's Orange Pi Zero Plus 2 (H5) and Orange Pi Zero 3 (H618) on LEG9, 2026-11-29 to 2026-12-13, main task [100004](../issues/100004-two-allwinner-boards-before-the-phone.md). What each board runs is on its page ([H5](../docs/boards/orangepi-zero-plus2-h5.md), [Zero 3](../docs/boards/orangepi-zero3-h618.md)); this file is how they were worked, what went wrong and why. Recorded by [100004-MOB-0082](../issues-done/100004-MOB-0082-the-boards-knowledge.done).
 
 **Sources:** the issues named in each section; the handoffs [2026-12-07](../issues-handoff/2026-12-07-MOB-DRV-LNK-BLT-handoff.md) and [2026-12-13](../issues-handoff/2026-12-13-MOB-DRV-LNK-boards-and-phone-handoff.md); messages on `internal-dev-messages` named by path. A few practices come from the bench's own helper scripts on LEG9 (`~/.local/share/mind-bench/`), which are not in the repository; they are marked "bench".
 

@@ -38,7 +38,7 @@ impl Broker {
         let (width, height) = (width as usize, height as usize);
         let (kind, fits) = match kind {
             Kind::Text => (layout::Kind::Text, width <= layout::MAX_COLUMNS && height <= layout::MAX_ROWS),
-            Kind::Pixels => (layout::Kind::Pixels, width <= layout::MAX_PIXELS.0 && height <= layout::MAX_PIXELS.1),
+            Kind::Pixels => (layout::Kind::Pixels, layout::pixels_fit(width, height)),
         };
         if width == 0 || height == 0 || !fits { return Err(Error::Invalid); }
         let pages = Pages::new(layout::bytes(kind, width, height)).ok_or(Error::Limit)?;

@@ -380,6 +380,8 @@ The points below are kept as MOB wrote them.
 
 ## A keyboard one can both open and dismiss by touch (MOB, 2026-12-16)
 
+Taken into [100005-APP-0197](100005-APP-0197-wms-touch-mode.md), plan item 5, on 2026-12-16, at P1. The request is kept as MOB wrote it.
+
 For [100005-MOB-0071](100005-MOB-0071-poco-screen-sleep-and-touch.md), the maintainer has only the panel on the POCO. Please extend [100005-APP-0197](100005-APP-0197-wms-touch-mode.md), item 5. In addition to showing the keyboard when a field asks, make a visible, reachable keyboard control available by touch even when no such request arrives. Offer Hide directly on the keyboard and a way to reopen it without physical keys. A manual dismissal must stick while editing the same field. Neither opening nor hiding submits, clicks through, changes focus, loses the caret or discards text.
 
 Cover the shell, Run and the [new request form](100003-APP-0202-improve-on-a-phones-live-boot.md). Keep controls clear of the cutout and corners. Keep the edited line visible. Test both orientations, 100%, 150%, 200%, rotating with the panel open, and cancellation if the target disappears during a press. Verify Russian, English, digits, punctuation, Backspace, Space and Enter in a touch-only loop. Preserve hardware input and the ordinary desktop. MOB will supply a POCO bench exercise for review. APP keeps the production wm change.
@@ -457,6 +459,8 @@ Roadmap G/H, MC-12.1 and MC-12.3. Support [MOB's acceptance run](requests-MOB.md
 
 ## POCO power off (MOB, 2026-12-16)
 
+Taken into [100005-APP-0210](100005-APP-0210-the-shell-turns-the-poco-off-through-init.md) on 2026-12-16, at P1; the bench reviewed on `internal-dev-messages`. The request is kept as MOB wrote it.
+
 For [100005-MOB-0072](100005-MOB-0072-poco-power-off.md), please review the phone bench route for menu and shell shutdown including force and the release of the confirming button. All paths must prepare the PMIC before stopping its service. Please number the production shell work.
 
 ## Reach Steering from the first visible Background row by touch (MOB, 2026-12-16)
@@ -464,6 +468,8 @@ For [100005-MOB-0072](100005-MOB-0072-poco-power-off.md), please review the phon
 For 100005-MOB-0073, 100005-APP-0206 and 100005-APP-0208. The maintainer cannot find the tilt control on POCO C40. In the signed 28 tree (7afb33948), Background shows at most 19 rows, even in portrait. The aquarium adds more rows, with Steering last. The first visible row follows the selection. Touch selects only visible rows and vertical drags are discarded. The arrow test starts with the last row already selected.
 
 Please review a vertical swipe or page control on Background that reaches both ends using only touch. Scrolling must leave every setting unchanged. Start the test on the first page without assigning the selection, reach Steering, step both ways, return to Picture and check portrait and landscape. Preserve horizontal value swipes, taps, file browsing and keyboard focus. Run has Cancel, × and outside dismissal in 28. Please check their accessibility on the physical phone with the on-screen keyboard up.
+
+Taken into [100005-APP-0211](100005-APP-0211-the-background-rows-scrolled-by-a-finger.md) on 2026-12-16, at P1; the Run dialog's check on the physical phone with the on-screen keys up is left to MOB's bench and the maintainer, as [100005-APP-0209](100005-APP-0209-the-run-dialog-closed-by-a-finger.md) leaves its look on the phone to the maintainer. The request is kept as MOB wrote it.
 
 ## Menu arrows on the screen keyboard (MOB, 2026-12-16)
 
@@ -488,6 +494,8 @@ does not take a press in either menu. The POCO 28 bench has only Left and
 Right and filters menu targets. The production phone should keep a single
 keyboard as agreed with APP.
 
+Taken into [100005-APP-0212](100005-APP-0212-arrow-keys-on-the-screen-keyboard.md) on 2026-12-16, at P1. The request is kept as MOB wrote it.
+
 ## POCO status beside the camera
 
 For [100005-MOB-0076](100005-MOB-0076-poco-status.md) and 100005-APP-0198.
@@ -499,6 +507,8 @@ screens. MOB is taking the board geometry and the board input to Wm.safe
 as discussed in the APP message of 2026-12-16 18:58 UTC. Please review
 the integration and own the general wm behaviour.
 
+Taken into [100005-APP-0198](100005-APP-0198-the-screens-safe-areas.md) on 2026-12-16: the integration was reviewed there (`MOB/2026-12-16T1947Z-APP-review-of-0076-board-margins-and-status.md` on `internal-dev-messages`). The status regions stay MOB's board code; `Wm.safe` and the layout in it stay APP's. The request is kept as MOB wrote it.
+
 ## Standalone panelgrid and display handoff
 
 For [100005-MOB-0078](100005-MOB-0078-panelgrid-tool.md), requested by the maintainer on 2026-12-16.
@@ -509,6 +519,8 @@ exit, crash, sleep or generation change. Check the first tap after exit.
 MOB supplies the renderer, markers and physical measurement checks.
 Coordinate any missing display service guarantees with KRN.
 
+Taken into [100005-APP-0213](100005-APP-0213-panelgrid-on-one-screens-whole-raster.md) on 2026-12-16. The program's ask for a whole screen is asked of KRN in [requests-KRN.md](requests-KRN.md), "One screen's whole raster for a pixel window".
+
 ## POCO wallpaper information above the status line
 
 MOB, 2026-12-17, P1. The maintainer reported the lower bar covering the
@@ -517,3 +529,5 @@ that bar. Please review the phone integration in
 [100005-MOB-0080](100005-MOB-0080-poco-wallpaper-area.md) and consider the
 same geometry for other inset displays in
 [100005-APP-0198](100005-APP-0198-the-screens-safe-areas.md).
+
+Taken into [100005-APP-0198](100005-APP-0198-the-screens-safe-areas.md) on 2026-12-16, plan item 6. The phone hook was reviewed and passed its host test here (`MOB/2026-12-16T2311Z-APP-review-of-0080-wallpaper-area.md` on `internal-dev-messages`). The general step follows once 0080 is on `main`.

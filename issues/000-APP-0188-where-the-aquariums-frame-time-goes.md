@@ -94,4 +94,5 @@ The hold is asked of the kernel track (`requests-KRN.md`, 2026-12-13). The scene
 
 ## Related
 
+- [knowledge/14](../knowledge/14-wm-frame-and-input-timing.md): what this task learned, in the knowledge base.
 - [000-APP-0171](000-APP-0171-a-native-ascii-aquarium-in-wm.md), [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md), [000-APP-0180](../issues-done/000-APP-0180-the-aquariums-workload-controls.done) (`wm reef`), [docs/wm-aquarium-background.md](../docs/wm-aquarium-background.md).

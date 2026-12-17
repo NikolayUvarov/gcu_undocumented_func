@@ -707,6 +707,8 @@ class Gate:
         `taken_path`, so a gate started again on the same candidate gives each lane the same groups first, in the same
         order: their operations' keys match, and Effector answers with the results it holds."""
         taken = json.loads(taken_path.read_text()) if taken_path.exists() else {}
+        # A lane of an earlier gate that is not in this one (its machine off) gives its groups back (000-KRN-0418, r249b).
+        taken = {lane: groups for lane, groups in taken.items() if lane in lanes}
         queue = [e for e in queue if not any(e[1] in groups for groups in taken.values())]
         for machine in {lane.split("-")[0] for lane in lanes}:
             shared = [lane for lane in lanes if lane.split("-")[0] == machine]

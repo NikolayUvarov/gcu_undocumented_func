@@ -12,7 +12,7 @@ use crate::ipc::Endpoint;
 use crate::mem::{Mapping, Pages};
 use crate::tui::ended::{self, Tail};
 use crate::tui::{Cell, Grid, DARK};
-use crate::window::{Kind, Surface, MAX_PIXELS, STATE_CLOSE};
+use crate::window::{fit_pixels, Kind, Surface, STATE_CLOSE};
 use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, AtomicUsize, Ordering};
 
@@ -84,8 +84,10 @@ pub fn open(kind: Kind, capacity: (usize, usize), size: (usize, usize), title: &
 /// manager may give it another size: the program takes it with `pixels_resized` in its loop (while a size it was
 /// asked for is not taken, its waits end at once, as a text program's do until it draws).
 pub fn pixels(info: &'static BootInfo, width: usize, height: usize, title: &str) -> &'static BootInfo {
-    let (width, height) = (width.clamp(1, MAX_PIXELS.0), height.clamp(1, MAX_PIXELS.1));
-    let room = (info.width.clamp(width, MAX_PIXELS.0), info.height.clamp(height, MAX_PIXELS.1));
+    let (width, height) = fit_pixels(width, height);
+    // Room for the screen within the bound (window.wit 2.1), or for the size asked when the screen's shape is not it.
+    let room = fit_pixels(info.width.max(width), info.height.max(height));
+    let room = if room.0 >= width && room.1 >= height { room } else { (width, height) };
     let Some((surface, room)) = open_pixels(room, (width, height), title) else { return info };
     ROOM.store((room.0 | room.1 << 16) as u32, Ordering::Release);
     let mut copy = *info;
