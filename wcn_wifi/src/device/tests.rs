@@ -244,7 +244,8 @@ impl Fabric {
                 }
             }
             0x5003 => {
-                let checking = self.sent[self.sent.len() - 2] == 0x4003;
+                let checking = self.sent.ends_with(&[0x4003, 0x5003])
+                    || self.sent.ends_with(&[0x4003, 0x3003, 0x5003]);
                 assert_eq!(self.ram.load(addr + 8 + 76), u32::from(checking));
                 assert_eq!(self.ram.load(addr + 8 + 96), if checking { 0x281 } else { 0x201 });
                 let half = if self.fault == "low" { 4 } else { 10 };
