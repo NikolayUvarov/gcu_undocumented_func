@@ -655,3 +655,67 @@ The bounds were 0.0235 and 0.039, declared in 178-MOB-0024 before any run. The o
 - **Not done:** the coefficient stream's encoding of 16-bit weight values (above 255, or signed) was not built or run. Every type-4 job so far carried the 8-bit stream, whose weights the core read as they are.
 
 **Scope:** evidence for this board and configuration only (MC-12.1); tests against our own simulation (MC-12.2).
+
+## Thirteenth boot, 2026-12-17 08:54 UTC: the bit16 flag hangs the core; the int16 affine passes with 8-bit weights
+
+**Under:** the coordinator's round of 2026-12-17 (real int16 on the NN cores, 16-bit weights; one build, one boot).
+
+**Configuration:**
+
+- Orange Pi 4 Pro (A733), warm reboot, the firmware's clocks, not a trial, `npu-job`, polled, MMU off;
+- bench 966931acc (this branch's 6a0dd8a3c);
+- seeded ISO `88fd5e17…`;
+- log: MIND's ring through Effector's `collect_logs` (`ring-13.txt`, SHA-256 `695d9c2b288fc0d9046baddffe5838e87c4596cd083b5ca02ff0ff63e2fa7bca`).
+- The effector485 cable still received nothing (0 bytes, `hello` unanswered), so the board was returned with the MIND agent's `exec reboot`.
+
+**Lock and restore:**
+
+- The lock was held from 08:53:03 to 08:58:23 UTC.
+- After the run, the original p3 image, its tail, the GPT and the EFI files were verified. UOVNEXT.BIN was clear, and the four demo services were active.
+- `hwclock` read 11:58:13.83+03:00 against the system's 08:58:13.50 UTC. Ubuntu now shows local time as +03:00.
+
+**Offline first (before the build).**
+
+- Mesa's v8 header names a `bit16` flag (byte 0, bit 1) beside `fp16`. Mesa never sets it.
+- Mesa's coder works on bytes: a fixed 8-entry code book, and a symbol-to-bit-length map packed as 4 bits per entry.
+- So the probes kept the byte coder and asked how a 16-bit weight's two bytes are laid out. The candidates were low byte first, high byte first, and each block's nine low bytes before its nine high bytes ("planes").
+- They used a weight above 255 and a negative one: channel 0's kernel (258, 0), channel 1's (0, −3), weight scale 1/256, int16 inputs 300 + 13i and 5000 + 7i.
+- The predicted first words of each channel at i = 0 and 1, given the core subtracts 128 from each input and the biases carry 128 × Σw:
+
+  | Stream as written | read low first | read high first | read as planes | each byte an 8-bit weight |
+  |---|---|---|---|---|
+  | low first | 302 315 −59 −59 | 474 500 −9765 −9779 | 149 150 −2 −2 | 149 150 −2 −2 |
+  | high first | 474 500 −9765 −9779 | 302 315 −59 −59 | 168 168 −2 −2 | 168 168 −2 −2 |
+  | planes | 130 130 −518 −556 | 473 499 168 181 | 302 315 −59 −59 | 130 130 −59 −59 |
+
+- One probe per field change: the order; the biases' upper 16 bits cleared (a 48-bit field predicts channel 1 at 32767, a 32-bit field predicts −59); the flag cleared; kernel type 0.
+
+**Results** (for this board and configuration only):
+
+- **Unchanged:** first job PASS (0.01601 from float64), 13 of 13 shapes exact, the forced reset and the job after it identical, the client PASS.
+- **Six-byte biases written by the builder** (`job::widen_biases`) on the 8-bit stream with kernel type 4: both channels exact (256/256).
+- **Every job with the `bit16` flag set hung** until the 100 ms deadline reset the core:
+  - in all three byte orders;
+  - with the biases' upper bits cleared;
+  - with kernel type 0 instead of 4.
+  - Channel 0 held two words of no reading (low first: −3271, 15761; high first: −21287, 16756; planes: 9873, 9887; kernel 0: 129, 129). Channel 1 was not written.
+  - So with the flag set, the stream is not "two bytes per weight through the 8-bit coder" in any of these orders. The flag changes the stream's format itself.
+- **With the flag cleared** (the low-first bytes, kernel type 4), the job ended.
+  - Channel 0 read the bytes as 8-bit weights: 149, 150 = weights (2, 1), all 256 outputs.
+  - Channel 1 matched no reading (−12406, 6402). Not understood.
+- **So the 48-bit bias guess was not tested:** the probe that would test it hung with the rest.
+- **The int16 affine with 8-bit weights passed** — int16 activations and outputs on the NN cores:
+  - 178-MOB-0024's transform on its 1024 points, as four 16×16 jobs of three channels;
+  - int16 symmetric over the 12-10 ranges; the first job's 8-bit weights; six-byte biases; data types 4 and kernel type 0;
+  - 3072/3072 equal to the CPU's simulation, 0 bytes outside the outputs;
+  - **0.00250 from float64** against the declared bound of 0.01 (the 8-bit job: 0.01601); 1016 µs per job.
+- The 16-bit affine was not run: no order came back as written.
+
+**Next (not run; a second boot needs the coordinator's word):**
+- Guess: with the flag set, each weight is one variable-length value of up to 16 bits, with the map's 4-bit entries naming lengths past 8, rather than two byte symbols.
+- One field to test it: the 8-bit stream (one symbol per weight, all weights under 128) with the flag set.
+  - Predicted under the guess: exact, as with the flag clear.
+  - Predicted under "the flag doubles the symbols": a hang.
+- If that holds, a weight above 127 coded as one value with a length of 9–15 bits comes next.
+
+**Scope:** evidence for this board and configuration only (MC-12.1); tests against our own simulation (MC-12.2).
