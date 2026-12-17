@@ -78,7 +78,7 @@ HOST_GROUPS=(
 )
 X86_GROUPS=(
     "build (x86 test programs)|scripts/x86_fixtures.sh"
-    "x86: boot, display, shell, memory, clock|$X86 --suites boot,display,normal,memory,dzen,power"
+    "x86: boot, display, shell, memory, clock|$X86 --suites boot,display,normal,memory,dzen,power,i2chid"
     "x86: network, TLS and Effector|$X86 --suites net,tls,effector,hub,hubupdate"
     # The communication clients, `ask` and `agent` against their stubs on the host (000-KRN-0364, for COM and AGT).
     "x86: the communication clients and the agents|$X86 --suites msg,mail,tgtxt,www,mast,ask,agent"

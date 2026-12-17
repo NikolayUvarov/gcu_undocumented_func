@@ -124,6 +124,42 @@ pub fn battery_place() -> Option<(u16, u16, u8, Option<(u8, u8)>)> {
     Some((command, data, base?, ac))
 }
 
+/// Where the ACPI tables put an I2C HID device (100006-KRN-0417, for DRV's i2c_hid): the device, its controller's `_ADR`
+/// and counts (FMCN, or SSCN on a 100 kHz bus), each a constant of the DSDT or an SSDT, or none.
+pub struct I2cPlace { pub device: mind::acpi_i2c::Device, pub adr: Option<u32>, pub counts: Option<(u16, u16, u16)> }
+
+/// The I2C device whose `_HID` is `hid` in the DSDT or an SSDT, with its controller's `_ADR` and counts from any of them;
+/// None where no table names it on an I2C bus.
+pub fn i2c_place(hid: &[u8]) -> Option<I2cPlace> {
+    let each = |f: &mut dyn FnMut(&[u8])| for index in 0..256 {
+        let Some(table) = object(PLATFORM_ACPI_TABLE, index) else { break };
+        let bytes = table.1.as_slice();
+        let length = bytes.get(4..8).map_or(0, |l| u32::from_le_bytes(l.try_into().unwrap()) as usize).min(bytes.len());
+        if (bytes.starts_with(b"DSDT") || bytes.starts_with(b"SSDT")) && length > 36 { f(&bytes[36..length]); }
+        done(table);
+    };
+    let mut device = None;
+    each(&mut |aml| if device.is_none() { device = mind::acpi_i2c::device(aml, hid); });
+    let device = device?;
+    let method = if device.speed == Some(100_000) { *b"SSCN" } else { *b"FMCN" };
+    let (mut adr, mut counts) = (None, None);
+    each(&mut |aml| {
+        adr = adr.or_else(|| mind::acpi_i2c::address(aml, device.controller));
+        counts = counts.or_else(|| mind::acpi_i2c::counts(aml, device.controller, method));
+    });
+    Some(I2cPlace { device, adr, counts })
+}
+
+/// The PCI function at bus 0, `device`.`function`, as the kernel's hardware report lists it: its index and ID.
+pub fn function_at(device: u8, function: u8) -> Option<(usize, u32)> {
+    let report = object(PLATFORM_REPORT, 0)?;
+    let bytes = report.1.as_slice();
+    let text = core::str::from_utf8(&bytes[..bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len())]).ok();
+    let found = text.and_then(|text| mind::acpi_i2c::report_function(text, 0, device, function));
+    done(report);
+    found
+}
+
 /// The first ACPI table with `signature`, as a read-only copy init may grant, and its length by its header
 /// (213-KRN-0271: the VFCT's VBIOS image for display); None where the tables have none.
 pub fn acpi_table(signature: &[u8; 4]) -> Option<(usize, usize)> {

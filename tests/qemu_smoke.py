@@ -55,7 +55,7 @@ STUCK_AGAIN = 1  # s between the record's two readings of the tasks and the driv
 # System services (PID 1..N, started by init); ahci/usb_storage/virtio_blk/virtio_net/virtio_input exist only when their device is present.
 # Where a task's windows above its image start: IMAGE_MAX past the image's (kernel/src/paging.rs, 262-KRN-0292).
 ABOVE_IMAGE = 512 << 20
-SERVICES = ("init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "virtio_blk#1", "nvme#1", "virtio_blk#2", "nvme", "sunxi_mmc", "ramdisk", "ramdisk#1", "ramdisk#2", "vfs_server", "usb_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "virtio_net#1", "bt_hci", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "spmi_pmic", "pmic_keys", "nvt_ts", "unred", "shell")
+SERVICES = ("init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "virtio_blk#1", "nvme#1", "virtio_blk#2", "nvme", "sunxi_mmc", "ramdisk", "ramdisk#1", "ramdisk#2", "vfs_server", "usb_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "virtio_net#1", "bt_hci", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "spmi_pmic", "pmic_keys", "nvt_ts", "unred", "i2c_hid", "shell")
 # How long an idle x86 CPU is sampled for HLT=1: the compositor's copy of the last 1280x800 frame outlasted 200 ms on
 # acc-2 in round 65 and 2 s in round 70 (000-KRN-0201); an idle loop that spins never halts, however long.
 IDLE_HALT_SECONDS = 10
@@ -1386,6 +1386,9 @@ def normal_suite(vm):
     # 104000-KRN-0359: the proxy waits for its file, which the image does not have.
     assert "unred" not in services, services
     require(log, "[INIT] unred NOT STARTED: NO data/unred/config.json")
+    # 100006-KRN-0417: no table names GDIX1002 (aarch64 never looks), so i2c_hid is not started.
+    assert "i2c_hid" not in services, services
+    require(log, "[INIT] i2c_hid NOT STARTED: NO GDIX1002 ON AN I2C BUS IN THE ACPI TABLES")
     # 750-KRN-0192: the kernel names whose screen is in front, as the compositor logs it: first the shell's, app2's (held
     # in front above), the shell's again.
     fronts = re.findall(r"\[COMPOSITOR\] SCREEN OF PID (\d+) IN FRONT", vm.command("dmesg -s compositor", raw=True))
@@ -25302,6 +25305,52 @@ def clock_suite(args, disk):
     print(f"PASS: the TSC measured 9% high at boot is measured again on the PM timer ({was} -> {measured} MHz); "
           f"over 30 s the guest's clock kept the host's ({ratio:.3f})", flush=True)
 
+def gdix_ssdt():
+    """An SSDT that puts GDIX1002 at 0x14 on controller \\_SB.I2C0, whose _ADR is 00:00.0 (QEMU's host bridge, no LPSS I2C
+    function), with FMCN (100006-KRN-0417). Hand-made AML: no machine's own tables."""
+    def pkg(body):
+        n = len(body) + 1
+        if n < 64:
+            return bytes([n]) + body
+        n = len(body) + 2
+        return bytes([0x40 | (n & 0xF), n >> 4]) + body
+    def device(name, body): return b"\x5B\x82" + pkg(name + body)
+    def method(name, body): return b"\x14" + pkg(name + b"\x00" + body)
+    def name(n, value): return b"\x08" + n + value
+    def buffer(data): return b"\x11" + pkg(bytes([0x0A, len(data)]) + data)
+    source = b"\\_SB.I2C0\x00"
+    i2c = bytes([0x8E]) + (12 + 6 + len(source) - 3).to_bytes(2, "little") + bytes([2, 0, 1, 2, 0, 0, 1, 6, 0]) + (400000).to_bytes(4, "little") + (0x14).to_bytes(2, "little") + source + b"\x79\x00"
+    uuid = bytes.fromhex("f7f6df3c67425545ad05b30a3d8938de")
+    dsm = method(b"_DSM", b"\xA0" + pkg(b"\x93\x68" + buffer(uuid) + b"\xA0" + pkg(b"\x93\x6A\x01\xA4\x01")))
+    fmcn = method(b"FMCN", b"\xA4\x12" + pkg(b"\x03\x0B\x64\x00\x0B\xC8\x00\x0A\x06"))
+    body = b"\x10" + pkg(b"\\_SB_" + device(b"I2C0", name(b"_ADR", b"\x00") + fmcn) + device(b"TPL1", name(b"_HID", b"\x0DGDIX1002\x00") + name(b"_CRS", buffer(i2c)) + dsm))
+    header = bytearray(b"SSDT" + (36 + len(body)).to_bytes(4, "little") + b"\x02\x00" + b"MINDCR" + b"GDIXTEST" + (1).to_bytes(4, "little") + b"MIND" + (1).to_bytes(4, "little"))
+    table = header + body
+    table[9] = (-sum(table)) & 0xFF
+    return bytes(table)
+
+
+def i2c_hid_tables_check(args, disk):
+    """100006-KRN-0417 (x86): with an SSDT that puts GDIX1002 on a controller whose _ADR is no Intel LPSS I2C function,
+    init names what the tables say and the function it found there, and does not start i2c_hid; the normal suite shows
+    the machine without such a table."""
+    if args.arch != "x86_64":
+        print("SKIP: i2c_hid's tables: x86 only", flush=True)
+        return
+    with tempfile.TemporaryDirectory() as work:
+        ssdt = Path(work) / "gdix.aml"
+        ssdt.write_bytes(gdix_ssdt())
+        vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=("-acpitable", f"file={ssdt}"))
+        try:
+            log = vm.command("dmesg -s init", raw=True, timeout=30)
+            require(log, "[INIT] i2c_hid: THE ACPI TABLES PUT GDIX1002 ON I2C0 (_ADR Some(0)), WHERE NO INTEL LPSS I2C FUNCTION IS (Some(12378086))")
+            require(log, "[INIT] i2c_hid NOT STARTED: ITS CONTROLLER IS NO LPSS I2C FUNCTION")
+            assert "i2c_hid" not in vm.services(), vm.services()
+            print("PASS: i2c_hid: an SSDT puts GDIX1002 on 00:00.0, QEMU's host bridge 8086:1237, no LPSS I2C function: named in the log, not started (100006-KRN-0417)", flush=True)
+        finally:
+            vm.close()
+
+
 def power_button_check(args, disk):
     """000-KRN-0216 (x86): QEMU's power button (`system_powerdown`, the chipset's fixed-feature event) shuts the machine
     down as asked, on pc (PIIX4's PM) and q35 (ICH9's): init stops the services, writes the volumes and turns it off (S5),
@@ -27343,7 +27392,7 @@ def main():
     parser.add_argument("--previous-tree", help="a built tree of the release before, for the previous suite (scripts/previous_release.sh, 801-UPD-0038)")
     parser.add_argument("--bar-kernel", help="test-only kernel built with --features bar-move-test (boot suite, 211-KRN-0021)")
     parser.add_argument("--kernel", help="run the suites with this kernel, in a copy of the image directory (e.g. --features x2apic-test)")
-    parser.add_argument("--suites", help="comma-separated subset: boot,display,net,download,tls,sshd (112-NET-0072, also in tls),effector,effector-update (751-EFF-0023, its own group),hub (100003-APP-0151, in the network group),rollback (801-UPD-0041, its own group),netbench,devicetree (aarch64),efivar,windows,wm,tablet,usb,normal,memory,dzen,services,store,storefaults,ahci,audio,tts,listen,keys,shell,tools,vfs,edit,disk,busy,smp,isolation,heap,block,updater,updatestore (351-UPD-0033; also in updater),hda,ehci,stack,workers,bigmem,fill,power (000-KRN-0216, x86),mrnpilot,ask,reef (000-APP-0171: wm's aquarium for --reef-minutes, at 1920x1080 on x86)")
+    parser.add_argument("--suites", help="comma-separated subset: boot,display,net,download,tls,sshd (112-NET-0072, also in tls),effector,effector-update (751-EFF-0023, its own group),hub (100003-APP-0151, in the network group),rollback (801-UPD-0041, its own group),netbench,devicetree (aarch64),efivar,windows,wm,tablet,usb,normal,memory,dzen,services,store,storefaults,ahci,audio,tts,listen,keys,shell,tools,vfs,edit,disk,busy,smp,isolation,heap,block,updater,updatestore (351-UPD-0033; also in updater),hda,ehci,stack,workers,bigmem,fill,power (000-KRN-0216, x86),i2chid (100006-KRN-0417, x86),mrnpilot,ask,reef (000-APP-0171: wm's aquarium for --reef-minutes, at 1920x1080 on x86)")
     parser.add_argument("--bench-mib", type=int, default=4, help="MiB moved each way by the netbench suite")
     parser.add_argument("--bench-runs", type=int, default=1, help="netbench runs per offload setting")
     parser.add_argument("--reef-minutes", type=float, default=30, help="how long the reef suite runs wm's aquarium (000-APP-0171)")
@@ -27676,6 +27725,9 @@ def main():
                 continue
             if suite == "power":  # its own machine, booted three times (000-KRN-0216)
                 power_button_check(args, disk)
+                continue
+            if suite == "i2chid":  # an SSDT naming GDIX1002 on a controller that is no LPSS I2C function (100006-KRN-0417)
+                i2c_hid_tables_check(args, disk)
                 continue
             if suite == "net":
                 net_suite(args, disk)
