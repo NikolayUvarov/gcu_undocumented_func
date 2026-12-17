@@ -3,14 +3,14 @@
 //! controller's input clock in Hz), `fmcn=` or `sscn=` (ACPI's SCL high and low counts and SDA hold, which win over
 //! counts computed from the clock), `hz=` (100000 or 400000), `poll-ms=`, `swap=`, `flip-x=` and `flip-y=` (how the
 //! panel's axes lie on the screen) and `mode=` (whether the Device Mode feature is set to multi-touch). Each is UN-F9B's
-//! when absent or out of range: the Goodix GDIX1002's two strap addresses, register 1, 100 MHz (assumed), 400 kHz.
+//! when absent or out of range: the Goodix GDIX1002's two strap addresses, register 1, 133 MHz (assumed), 400 kHz.
 //! No `mind` here: tests/i2c_hid_host.rs.
 #![allow(dead_code)]
 
 pub const ADDRESSES: usize = 4;
-/// The LPSS I2C input clock Linux's intel-lpss-pci gives Alder Lake-N's functions (54E8-54EB): an assumption until a
-/// table or a measurement says otherwise.
-pub const DEFAULT_CLOCK_HZ: u32 = 100_000_000;
+/// The LPSS I2C input clock Linux's intel-lpss-pci gives Alder Lake-N's functions 54E8-54EB (`bxt_i2c_info`, v6.12):
+/// an assumption until a table or a measurement says otherwise.
+pub const DEFAULT_CLOCK_HZ: u32 = 133_000_000;
 pub const DEFAULT_POLL_MS: u32 = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

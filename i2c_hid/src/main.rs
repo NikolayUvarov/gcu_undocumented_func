@@ -29,8 +29,9 @@ const REPORT_DESCRIPTOR_MAX: usize = 4096;
 const INPUT_MAX: usize = 1024;
 /// A held contact with no report for this long is let go.
 const QUIET_MS: usize = 250;
-/// Reads of the input register after a reset, at most, waiting for its empty answer.
-const RESET_READS: u32 = 20;
+/// How long a reset's empty answer is waited for, and the wait after SET_POWER ON (Linux's i2c-hid, v6.12).
+const RESET_MS: usize = 1000;
+const POWER_ON_MS: usize = 60;
 /// Touches whose start and end are logged.
 const LOGGED_TOUCHES: u32 = 16;
 
@@ -62,7 +63,10 @@ fn find(bus: &mut Bus, addresses: &[u8], register: u16) -> Option<Descriptor> {
     for &address in addresses {
         bus.address = address;
         let mut raw = [0u8; proto::DESCRIPTOR_BYTES];
-        match bus.transfer(&proto::register(register), &mut raw) {
+        // A device asleep may miss its first address (Linux's i2c-hid probes twice, 400 us apart).
+        let first = bus.transfer(&proto::register(register), &mut raw);
+        let read = if matches!(first, Err(Fault::AddressNack(_))) { mind::time::sleep(1); bus.transfer(&proto::register(register), &mut raw) } else { first };
+        match read {
             Err(Fault::AddressNack(_)) => { mind::println!("{} NO DEVICE AT {:#04x}", TAG, address); continue }
             Err(e) => { mind::println!("{} {:#04x}: THE HID DESCRIPTOR NOT READ: {:?}", TAG, address, e); continue }
             Ok(()) => {}
@@ -79,26 +83,28 @@ fn find(bus: &mut Bus, addresses: &[u8], register: u16) -> Option<Descriptor> {
     None
 }
 
-// SET_POWER ON (once more after 1 ms, for a device that wakes on the first), RESET, then reads until its empty answer.
+// As Linux's i2c-hid does: SET_POWER ON and 60 ms (Goodix's Windows driver waits that long), RESET, reads of the
+// input register until its empty answer (1 s at most), then SET_POWER ON and 60 ms again.
 fn power_and_reset(bus: &mut Bus, d: &Descriptor, input: &mut [u8]) {
     let on = proto::set_power(d, proto::POWER_ON);
-    if let Err(e) = bus.transfer(&on, &mut []) {
-        mind::time::sleep(1);
-        if let Err(again) = bus.transfer(&on, &mut []) { mind::println!("{} SET_POWER ON REFUSED: {:?}, THEN {:?}", TAG, e, again); }
-    }
+    if let Err(e) = bus.transfer(&on, &mut []) { mind::println!("{} SET_POWER ON REFUSED: {:?}", TAG, e); }
+    mind::time::sleep(POWER_ON_MS);
     if let Err(e) = bus.transfer(&proto::reset(d), &mut []) { mind::println!("{} RESET REFUSED: {:?}", TAG, e); return; }
     let begun = mind::time::uptime_ms();
-    mind::time::sleep(100);
-    for n in 1..=RESET_READS {
-        match bus.transfer(&[], input).map(|_| proto::input(input)) {
-            Ok(Input::Empty) => { mind::println!("{} RESET ANSWERED (LENGTH 0) AT READ {} AFTER {} MS", TAG, n, mind::time::uptime_ms() - begun); return }
-            Ok(Input::Report(r)) => mind::println!("{} READ {} AFTER THE RESET: A REPORT OF {} BYTES, DROPPED", TAG, n, r.len()),
-            Ok(Input::Bad(len)) => mind::println!("{} READ {} AFTER THE RESET: LENGTH {:#06x}", TAG, n, len),
-            Err(e) => mind::println!("{} READ {} AFTER THE RESET FAILED: {:?}", TAG, n, e),
-        }
+    let mut answered = false;
+    for n in 1.. {
         mind::time::sleep(10);
+        match bus.transfer(&[], input).map(|_| proto::input(input)) {
+            Ok(Input::Empty) => { mind::println!("{} RESET ANSWERED (LENGTH 0) AT READ {} AFTER {} MS", TAG, n, mind::time::uptime_ms() - begun); answered = true; break }
+            Ok(Input::Report(r)) => mind::println!("{} READ {} AFTER THE RESET: A REPORT OF {} BYTES, DROPPED", TAG, n, r.len()),
+            Ok(Input::Bad(len)) => if n <= 4 { mind::println!("{} READ {} AFTER THE RESET: LENGTH {:#06x}", TAG, n, len) },
+            Err(e) => if n <= 4 { mind::println!("{} READ {} AFTER THE RESET FAILED: {:?}", TAG, n, e) },
+        }
+        if mind::time::uptime_ms() - begun > RESET_MS { break; }
     }
-    mind::println!("{} NO EMPTY ANSWER TO THE RESET IN {} READS: GOING ON", TAG, RESET_READS);
+    if !answered { mind::println!("{} NO EMPTY ANSWER TO THE RESET IN {} MS: GOING ON", TAG, RESET_MS); }
+    if let Err(e) = bus.transfer(&on, &mut []) { mind::println!("{} SET_POWER ON AFTER THE RESET REFUSED: {:?}", TAG, e); }
+    mind::time::sleep(POWER_ON_MS);
 }
 
 mind::entry!(main);
@@ -125,6 +131,7 @@ fn main(_info: &'static BootInfo) {
     };
     let timing = match a.counts {
         Some((hcnt, lcnt, sda_hold)) => { let t = Timing { speed: i2c.timing.speed, hcnt, lcnt, sda_hold }; xfer::load_timing(&mut i2c.bus, t); i2c.timing = t; "ACPI'S COUNTS" }
+        None if a.bus_hz == 400_000 => { let t = xfer::fast_counts(clock_hz); xfer::load_timing(&mut i2c.bus, t); i2c.timing = t; "COMPUTED AS LINUX DOES FOR THIS LPSS" }
         None => "COMPUTED FROM THE CLOCK",
     };
     let depths = xfer::depths(RegBus::read(&mut i2c.bus, dw_i2c::IC_COMP_PARAM_1));

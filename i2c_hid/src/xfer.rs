@@ -31,6 +31,16 @@ pub fn load_timing(bus: &mut impl RegBus, timing: Timing) {
     bus.write(IC_SDA_HOLD, timing.sda_hold as u32);
 }
 
+/// Fast mode's counts as Linux's i2c-designware computes them for Broxton-class LPSS functions (v6.12: tHIGH 600 ns
+/// plus SDA's fall of 171 ns, less 3; tLOW 1300 ns plus SCL's fall of 208 ns, less 1; SDA hold 42 ns, rounded up).
+pub fn fast_counts(clock_hz: u32) -> Timing {
+    let counts = |ns: u64| (clock_hz as u64 * ns + 500_000_000) / 1_000_000_000;
+    let hcnt = counts(600 + 171).saturating_sub(3).clamp(6, 0xFFFF) as u16;
+    let lcnt = counts(1300 + 208).saturating_sub(1).clamp(8, 0xFFFF) as u16;
+    let sda_hold = ((clock_hz as u64 * 42).div_ceil(1_000_000_000)).clamp(1, 0xFFFF) as u16;
+    Timing { speed: Speed::Fast400k, hcnt, lcnt, sda_hold }
+}
+
 fn abort(source: u32) -> Fault {
     if source & ABRT_ARB_LOST != 0 { Fault::ArbitrationLost(source) }
     else if source & ABRT_7B_ADDR_NOACK != 0 { Fault::AddressNack(source) }

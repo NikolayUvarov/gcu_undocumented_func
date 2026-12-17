@@ -15,11 +15,12 @@ Pending: the Windows agent was offline when this was written (last seen 2026-12-
 One ring-3 process, `i2c_hid/`, owns one LPSS I2C function and speaks HID over I2C to the one device on it. It does not serve `idl/i2c.wit`: that interface carries 32 bytes a transfer, and a HID report descriptor is hundreds. When a second device on these buses is driven (the MXC6655 accelerometer, 100006's step 5), the controller becomes a bus service, with a new version of `i2c.wit` for long transfers.
 
 - **The LPSS function** (`i2c_hid/src/lpss.rs`). Its registers come from init as BAR0, registers only, with no DMA (`PLATFORM_DEVICE_BAR_IDLE`). The DesignWare block is at +0 and the private registers at +0x200. All ones means the function is not in D0 or does not decode: the driver says so and stops, since only the kernel writes configuration space. Otherwise the resets word is written with 0 and then 7 (the function and its DMA out of reset), as Linux's `intel-lpss` does. The capabilities word (+0x2FC) must name an I2C function.
-- **The DesignWare master.** Identity, IC_CON and the computed counts come from `jr510_accel`'s `dw_i2c.rs` (100005-MOB-0046), which is included, not copied. ACPI's FMCN counts (HCNT, LCNT, SDA hold) replace the computed ones when init passes them. The clock is assumed to be 100 MHz (Linux's `intel-lpss-pci` for 54E8–54EB) until a table or a measurement says otherwise, and the log says it was assumed. `i2c_hid/src/xfer.rs` adds transfers of any length. Commands are queued ahead of the bytes coming back, up to the FIFO depths from IC_COMP_PARAM_1, so the master never runs its FIFO dry in the middle of a message. `jr510_accel`'s one-byte-at-a-time transfer relies on IC_EMPTYFIFO_HOLD_MASTER_EN, which no register shows. A model test shows its FIFO running empty mid-message.
+- **The DesignWare master.** Identity, IC_CON and the computed counts come from `jr510_accel`'s `dw_i2c.rs` (100005-MOB-0046), which is included, not copied. ACPI's FMCN counts (HCNT, LCNT, SDA hold) are used when init passes them. Otherwise the fast-mode counts are computed as Linux's `i2c-designware` computes them for this LPSS: tHIGH 600 ns + SDA fall 171 ns, tLOW 1300 ns + SCL fall 208 ns, SDA hold 42 ns. The input clock is assumed to be 133 MHz, Linux's `bxt_i2c_info` for 54E8–54EB in `intel-lpss-pci` v6.12, until a table or a measurement says otherwise; the log says it was assumed. That gives HCNT 100, LCNT 200, hold 6. `i2c_hid/src/xfer.rs` adds transfers of any length. Commands are queued ahead of the bytes coming back, up to the FIFO depths from IC_COMP_PARAM_1, so the master never runs its FIFO dry in the middle of a message. `jr510_accel`'s one-byte-at-a-time transfer relies on IC_EMPTYFIFO_HOLD_MASTER_EN, which no register shows. A model test shows its FIFO running empty mid-message.
 - **HID over I2C** (`i2c_hid/src/proto.rs`, Microsoft's specification 1.0):
   1. Find the device: the first address of `addr=` (Goodix's two strap addresses 0x14, 0x5D by default) that answers with a valid 30-byte HID descriptor at `hid=` (register 1 by default).
-  2. SET_POWER ON, sent again after 1 ms if refused.
-  3. RESET, then reads of the input register until its empty answer.
+     The descriptor read is tried again after 1 ms on a NACK, for a device waking from sleep.
+  2. SET_POWER ON, then 60 ms. Linux's `i2c-hid` notes that Goodix's Windows driver waits that long.
+  3. RESET, then reads of the input register every 10 ms until its empty answer, for 1 s at most. Then SET_POWER ON and 60 ms again, as Linux does.
   4. Read the report descriptor whole, and log it in hex with its SHA-256.
   5. SET_REPORT of the Device Mode feature to 2 (multi-touch), as Linux's `hid-multitouch` does.
   6. Poll the input register every `poll-ms` (10 ms by default), reading `wMaxInputLength` bytes.
@@ -41,13 +42,13 @@ This is KRN's part (`init/src/main.rs`, `common/abi.rs`). The request is on `int
 
 ## Host tests
 
-`tests/i2c_hid_host.rs` (19 tests), run with every `tests/*_host.rs`:
+`tests/i2c_hid_host.rs` (20 tests), run with every `tests/*_host.rs`:
 
 - A register model of the DesignWare block: FIFO depths, a bus four register reads slower than the CPU, and a master that sends STOP when its FIFO runs dry mid-message. A device model speaks HID over I2C (descriptor, report descriptor, input register, SET_POWER, RESET, GET/SET_REPORT).
 - A synthesised Windows touch screen report descriptor: five fingers, the contact count, Device Mode in a configuration collection, and a mouse.
 - The LPSS reset order, and nothing written to a function that does not decode.
 - A 700-byte read in one message, and FIFOs of two.
-- An address NACK and the bus afterwards. ACPI counts loaded.
+- An address NACK and the bus afterwards. ACPI counts loaded. Linux's fast-mode counts at 133 and 100 MHz.
 - Descriptor checks, command encodings (IDs under and from 15), input framing.
 - Contacts read. The corners of the 800×1280 panel, and swap and flips. Down, move, a second finger, a hybrid report, lift and release.
 - The driver's whole sequence against the device model. The arguments.

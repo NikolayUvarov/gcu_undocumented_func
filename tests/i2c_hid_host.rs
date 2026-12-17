@@ -382,6 +382,16 @@ fn bad_addresses_and_empty_transfers() {
 }
 
 #[test]
+fn fast_counts_as_linux_computes_them() {
+    // 133 MHz (Alder Lake-N's LPSS in Linux's intel-lpss-pci): round(133 * 0.771) - 3, round(133 * 1.508) - 1, 42 ns up.
+    assert_eq!(xfer::fast_counts(133_000_000), Timing { speed: Speed::Fast400k, hcnt: 100, lcnt: 200, sda_hold: 6 });
+    assert_eq!(xfer::fast_counts(100_000_000), Timing { speed: Speed::Fast400k, hcnt: 74, lcnt: 150, sda_hold: 5 });
+    // About 400 kHz or under at 133 MHz with the counts' fixed overheads (HCNT + 8, LCNT + 1).
+    let t = xfer::fast_counts(133_000_000);
+    assert!(133_000_000 / (t.hcnt as u32 + 8 + t.lcnt as u32 + 1) <= 434_000);
+}
+
+#[test]
 fn acpi_counts_replace_computed_ones() {
     let mut m = started(Device::new(vec![]));
     xfer::load_timing(&mut m, Timing { speed: Speed::Fast400k, hcnt: 0xB4, lcnt: 0x12C, sda_hold: 0x1E });
