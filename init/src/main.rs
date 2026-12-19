@@ -101,6 +101,7 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "the POCO C40's ssi1 page and GPIO block page (U-Boot opened ssi1's clocks and pins); data/firmware/novatek/ read-only; input; polled",
     "the flow of program unred (its lines and a proxy-only line's loopback listening grant); a TLS client with the right to the device certificate when tls runs; a read-only scope of data/unred/",
     "with npu-job only: the A733 NPU's page after init powered, reset and clocked it; its line, SPI 65; a 64 KiB pool below 4 GiB; its own endpoint for npu.wit",
+    "a733_npu's endpoint, badged: a test client of idl/npu.wit 1.0 (bench only)",
     "screen; process control; input; the serial line"];
 const CLIENT: u8 = CAP_WRITE | CAP_GRANT;
 // Whether the A733's R_PPU gate was off before init powered the NPU, to put it back so at the stop (178-KRN-0341).
@@ -2149,7 +2150,13 @@ impl Init {
                 grants.copy(SLOT_MEM, pool, 0);
                 let server = match self.server(&mut minted, name) { Ok(s) => s, Err(e) => { let _ = self.npu_power(false); return Err(e); } };
                 grants.add(SLOT_SERVICE, server, ALL);
-                let _ = core::fmt::Write::write_str(&mut args, "vip9000nanodi pid=0x1000003b");
+                // Bench only: the board check, then serving the bench client's badge.
+                let _ = core::fmt::Write::write_str(&mut args, "vip9000nanodi pid=0x1000003b test client=1");
+            }
+            // A test client of idl/npu.wit 1.0 (178-DRV-0154, bench only): a733_npu's endpoint, badged, in its SLOT_DEV0.
+            "npu_client" => {
+                if !self.link_word("npu-job") || !self.present("a733_npu") { return Err(Error::NotFound); }
+                grants.add(SLOT_DEV0, self.badged(&mut minted, "a733_npu", 1)?, CLIENT);
             }
             // The SSH server (112-NET-0072): the flow the policy gives program `sshd`, whose listening grant names its port;
             // keystore's client for `ssh-host` alone (the device key signs each key exchange and stays in keystore); a writable
