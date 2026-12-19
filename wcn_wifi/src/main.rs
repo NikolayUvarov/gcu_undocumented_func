@@ -161,7 +161,8 @@ fn main(info: &'static BootInfo) {
     const ONE_OPEN: bool = AFTER_OPEN || matches!(PANEL, startup::PanelStop::StorageOpen);
     const AFTER_LOCATOR: bool = ONE_OPEN || matches!(PANEL, startup::PanelStop::AfterLocator | startup::PanelStop::StoragePause);
     const ONE_LOCATOR: bool = AFTER_LOCATOR || matches!(PANEL, startup::PanelStop::Locator);
-    const BEFORE_TFTP: bool = matches!(PANEL, startup::PanelStop::BeforeTftp);
+    const BEFORE_IO: bool = matches!(PANEL, startup::PanelStop::BeforeIo);
+    const BEFORE_TFTP: bool = BEFORE_IO || matches!(PANEL, startup::PanelStop::BeforeTftp);
     const TRACE_SERVICES: bool = BEFORE_TFTP || matches!(PANEL, startup::PanelStop::Discovery);
     const BEFORE_WLFW: bool = ONE_LOCATOR || BEFORE_QRTR || HELLO_ONLY || ANNOUNCE_ONLY || TRACE_SERVICES;
     let rpm_only = matches!(PANEL, startup::PanelStop::Power);
@@ -461,7 +462,7 @@ fn main(info: &'static BootInfo) {
                 if svc.node != 0 || svc.port == 0 || svc.port >= qcom_ipc::qrtr::PORT_CTRL { return false; }
                 // End the paired panel observation before the first WLAN firmware request.
                 if BEFORE_TFTP {
-                    mind::println!("{} W5: PANEL WLFW BEFORE TFTP, INCONCLUSIVE", TAG);
+                    mind::println!("{} W5: PANEL WLFW BEFORE {}, INCONCLUSIVE", TAG, if BEFORE_IO { "IO" } else { "TFTP" });
                     return false;
                 }
                 if BEFORE_WLFW {
@@ -620,10 +621,17 @@ fn main(info: &'static BootInfo) {
                     return false;
                 }
                 if BEFORE_TFTP {
-                    match services.before_tftp(&scratch.rx_copy[..len]) {
+                    let frame = &scratch.rx_copy[..len];
+                    let stop = if BEFORE_IO { services.before_io(frame) } else { services.before_tftp(frame) };
+                    match stop {
                         Ok(false) => {}
                         result => {
-                            if result == Ok(true) {
+                            if BEFORE_IO && result == Ok(true) {
+                                mind::println!("{} W5: PANEL FIRST IO, NO DISPATCH, QUEUED={} BUSY={}", TAG,
+                                    scratch.replies.front().is_some(), mpss_glink.tx_busy());
+                            } else if BEFORE_IO {
+                                mind::println!("{} W5: PANEL IO CHECK INCONCLUSIVE", TAG);
+                            } else if result == Ok(true) {
                                 mind::println!("{} W5: PANEL FIRST TFTP, NO DISPATCH, QUEUED={} BUSY={}", TAG,
                                     scratch.replies.front().is_some(), mpss_glink.tx_busy());
                             } else {

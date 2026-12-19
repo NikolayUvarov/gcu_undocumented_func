@@ -996,3 +996,64 @@ fn panel_before_tftp_rejects_bad_routing_and_incomplete_requests() {
     }
     assert!(svc.router.next_ctrl(&mut packet).is_none());
 }
+
+#[test]
+fn panel_io_stop_preserves_prior_replies_and_never_queues_resume() {
+    struct Trap;
+    impl services::ModemStorage for Trap {
+        fn respond(&mut self, _: u32, _: u32, _: &[u8], _: &mut [u8]) -> Option<usize> { panic!() }
+    }
+    let mut trap = Trap;
+    let mut svc = services::Services::new(Some(&mut trap)).unwrap();
+    let mut q = replies::Replies::EMPTY;
+    let mut packet = [0; 256];
+    let router = qrtr::Router::new(0);
+    let req = io(1, 0, &[[0, BASE, 1]]);
+    assert_eq!(svc.before_io(&modem_packet(42, &req)), Err(()));
+    assert!(storage_hello(&mut svc, &mut q));
+    q.push(14, 0, 42, b"earlier").unwrap();
+    let old = q.front().unwrap().to_vec();
+    for id in [1, 2, 4] {
+        assert_eq!(svc.before_io(&modem_packet(42, &request(id, &[]))), Ok(false));
+    }
+    let n = router.encode_data(42, qrtr::LOCAL_NODE_AP, 64, true, b"locator", &mut packet).unwrap();
+    assert_eq!(svc.before_io(&packet[..n]), Ok(false));
+    for dir in [0, 1] {
+        let msg = io(1, dir, &[[0, BASE, 1]]);
+        let n = router.encode_data(42, qrtr::LOCAL_NODE_AP, 14, true, &msg, &mut packet).unwrap();
+        assert_eq!(svc.before_io(&packet[..n]), Ok(true));
+        assert_eq!(svc.before_io(&packet[..n-4]), Err(()));
+        assert!(svc.router.next_ctrl(&mut packet).is_none());
+        assert_eq!(q.front(), Some(old.as_slice()));
+    }
+}
+
+#[test]
+fn panel_io_stop_rejects_other_endpoints_early_files_and_bad_envelopes() {
+    struct Trap;
+    impl services::ModemStorage for Trap {
+        fn respond(&mut self, _: u32, _: u32, _: &[u8], _: &mut [u8]) -> Option<usize> { panic!() }
+    }
+    let mut trap = Trap;
+    let mut svc = services::Services::new(Some(&mut trap)).unwrap();
+    let mut q = replies::Replies::EMPTY;
+    assert!(storage_hello(&mut svc, &mut q));
+    let mut packet = [0; 256];
+    let n = qrtr::Router::new(0).encode_data(42, qrtr::LOCAL_NODE_AP, 4096, true,
+        &build_rrq("sample", "octet", &[]), &mut packet).unwrap();
+    assert_eq!(svc.before_io(&packet[..n]), Err(()));
+    let mut trailing = request(3, &[]);
+    trailing.push(0);
+    let mut wrong = request(3, &[]);
+    wrong[0] = MsgType::Response as u8;
+    for body in [vec![], vec![1,2], request(5, &[]), trailing, wrong] {
+        assert_eq!(svc.before_io(&modem_packet(42, &body)), Err(()));
+    }
+    let mut msg = modem_packet(42, &request(3, &[]));
+    msg[8] = 1;
+    assert_eq!(svc.before_io(&msg), Err(()));
+    let mut absent = services::Services::new(None).unwrap();
+    assert!(!storage_hello(&mut absent, &mut q));
+    assert_eq!(absent.before_io(&modem_packet(42, &request(3, &[]))), Err(()));
+    assert!(q.front().is_none());
+}
