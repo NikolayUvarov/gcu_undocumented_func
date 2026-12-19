@@ -1,6 +1,6 @@
-# 000-KRN-0419 — The gate under reservations, PCU without aarch64 builds, and its stop at a confirmed failure
+# 000-KRN-0419 — The gate under reservations, PCU without aarch64 builds, and its stop at a confirmed failure — done
 
-**Type:** tooling (`scripts/land.py`) · **Owner:** `KRN` · **Priority:** P1 · **Status:** in progress (2026-12-19) · **Blocked by:** — · **Roadmap:** the landing queue (AGENTS.md, section 4) · **Constitution:** MC-12.1, MC-12.2
+**Type:** tooling (`scripts/land.py`) · **Owner:** `KRN` · **Priority:** P1 · **Status:** done (2026-12-19) · **Blocked by:** — · **Roadmap:** the landing queue (AGENTS.md, section 4) · **Constitution:** MC-12.1, MC-12.2
 
 ## Problem
 
@@ -50,6 +50,31 @@ The maintainer's review of the gates (2026-12-19), from the records of rounds 22
   - the reservation list was empty after the release.
 - The rules are in `AGENTS.md` section 4 and in `docs/effector.md` (rule 3, section 4) and its Russian version.
 
+## Resolution
+
+Landed in round 251 (`main` ffb2d11175ec). The first two gates with it were r251 (candidate 953d14cbd370) and r251b (candidate f415885bcc9a), on the lanes acc1, acc2, pcu, x32 and x32-2. The rules are in AGENTS.md, section 4, and in `docs/effector.md`, rule 3 and section 4.
+
+**Reservations.**
+- Each lane ran its work under a reservation of its own queue. The PINs stayed in the gate's leases file (mode 0600) and were never printed.
+- One example is r251b's run alone of "aarch64: network, TLS and Effector" on x32 (operation `20261219181436.217745202_000076`). Effector showed it with `timeout_mode: reservation` and an `execution_deadline` of 20:39:08 UTC: the lease's end plus the hour of `timeout_seconds`. It ended at 18:48 after 2010 s.
+- In the same gate, host tests ran 3689 s on x32, past the old 3300 s limit. That limit is now only a guard against a hang, at 10800 s (`GROUP_LIMIT`).
+
+**PCU.**
+- Its estimated lists in both gates held x86 groups only, and it built no aarch64 image.
+- Its x86 build failed at once in both gates, because its preflight found no Java ([issues-human](../issues-human/README.md), section 25). That build ran again alone on x32 and passed, and PCU then took no group (0 minutes). It stays idle until the package is installed.
+
+**The stop at a confirmed failure.**
+- **r251** stopped red after 71 minutes (15:22 to 16:33 UTC). Host tests failed at 15:58 and again alone at 16:33. The cause was DEV's `ZLIB_VERSION` under CMake 3.22, and its request was returned. 47 groups were not run, against about 142 minutes estimated for the whole pool.
+- **r251b** went green after 4 h 26 min (16:39 to 21:05 UTC). Three groups failed once and passed alone, and each time the pool went on:
+  - PCU's x86 build (no Java);
+  - two races in PRX's `proxy_check`, recorded in `issues/requests-PRX.md`.
+- **The hold's cost.** While a failed group waits, no group starts. The group running then finishes first, and then the failed group runs alone.
+  - From 17:24 to 18:48 the pool waited for host tests to end (18:14) and then for the run alone (33 min).
+  - From 19:55 to 20:25 it waited for two groups (20:11) and then for a run alone of 14 min.
+  - Lane minutes: acc1 174, acc2 181, PCU 0, x32 232, x32-2 143.
+
+**Tests.** `tests/land_test.py` passes, 17 tests: the quick checks first, PCU's x86 groups and its cap, a failure passed alone, a failure twice that stops the gate, and a lane's reservation taken, renewed from the file and released.
+
 ## Related
 
-[000-KRN-0210](../issues-done/000-KRN-0210-the-updater-group-ran-past-its-limit-once.done) (the group's own limit), [000-KRN-0331](../issues-done/000-KRN-0331-the-links-aarch64-update-kept-off-pcu.done), [000-KRN-0397](000-KRN-0397-the-lanes-of-one-machine-build-before-their-suites.md), [000-KRN-0418](000-KRN-0418-a-gate-started-again-gives-back-an-off-lanes-groups.md).
+[000-KRN-0210](../issues-done/000-KRN-0210-the-updater-group-ran-past-its-limit-once.done) (the group's own limit), [000-KRN-0331](../issues-done/000-KRN-0331-the-links-aarch64-update-kept-off-pcu.done), [000-KRN-0397](../issues/000-KRN-0397-the-lanes-of-one-machine-build-before-their-suites.md), [000-KRN-0418](../issues/000-KRN-0418-a-gate-started-again-gives-back-an-off-lanes-groups.md).

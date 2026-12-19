@@ -50,4 +50,4 @@ Run again alone on the same tree, the group passed (20:25 UTC). The log is under
 
 ### Related
 
-[104000-PRX-0002](104000-PRX-0002-the-reverse-proxy.md) (the reverse proxy and its listeners), [000-KRN-0419](000-KRN-0419-the-gate-under-reservations-and-its-stop-at-a-confirmed-failure.md) (the run alone that confirmed the failure was not the tree's).
+[104000-PRX-0002](104000-PRX-0002-the-reverse-proxy.md) (the reverse proxy and its listeners), [000-KRN-0419](../issues-done/000-KRN-0419-the-gate-under-reservations-and-its-stop-at-a-confirmed-failure.done) (the run alone that confirmed the failure was not the tree's).
