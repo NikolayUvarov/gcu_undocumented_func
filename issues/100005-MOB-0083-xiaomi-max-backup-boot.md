@@ -241,6 +241,13 @@ Timing fits an unconfirmed stop or restoration of CLOCK_CONTROL.
 Separate the stop and restore cases before allowing card output.
 All prior files matched and 15 additions were archived separately.
 
+### Stop readback (2026-12-19 UTC)
+
+[Boot 22](../docs/boards/xiaomi-mi-max3.md) fits a second stop
+reading only the read-only stable flag, then exact restoration.
+All 1,985 paths and hashes matched. Check both stops and the
+active internal clock independently with output disabled.
+
 ## Related
 
 - [Mobile test stand](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md)

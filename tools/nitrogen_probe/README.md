@@ -441,3 +441,24 @@ A recovery error takes priority over the initial result. Codes 174
 and 180 alone cannot say whether a start was attempted. The model
 uses a low synthetic counter frequency to force immediate timeouts
 and a separate 19.2 MHz case for late stable transitions.
+
+### Separate the stable indication at each stop
+
+The --sdc2-cycle diagnostic preserves both waits and writes only
+the same halfwords. At a stop it also records a readback of exactly
+0x0002 at the wait limit if a second halfword read agrees. Bit 1 is
+the [stable indication](https://github.com/torvalds/linux/blob/v6.12/drivers/mmc/host/sdhci.h#L117-L127)
+(Linux v6.12, GPL-2.0-only). Bit 0 enables the internal clock.
+Require exactly 0x0003 when enabled, check the host and inputs
+again, and require the original word on restore. Failure codes
+retain their meanings. Success times identify the two stop readings.
+
+| Seconds | First stop | Second stop |
+|---|---|---|
+| 162 | 0 | 0 |
+| 198 | 2 twice | 0 |
+| 204 | 0 | 2 twice |
+| 210 | 2 twice | 2 twice |
+
+A status that remains set cannot establish an actual clock edge.
+No clock to the card or requests to the card in this mode.

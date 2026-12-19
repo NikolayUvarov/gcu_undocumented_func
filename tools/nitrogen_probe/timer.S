@@ -316,7 +316,7 @@ check_source:
     b.ne    restore_pad
     .ifdef SDC2_INTERNAL
     /* Halfword writes to CLOCK_CONTROL only. Never set the card clock or write the read-only stable bit. */
-    .macro core_clk val, expected, fail
+    .macro core_clk val, expected, fail, stop_bit=0
     strh    \val, [x25, #0x2c]
     dsb     sy
     .ifdef SDC2_SETTLE
@@ -336,10 +336,24 @@ check_source:
     mrs     x19, cntvct_el0
     sub     x19, x19, x17
     cmp     x19, x20
-    b.hs    \fail
+    b.hs    3f
     .endif
     subs    w16, w16, #1
     b.ne    1b
+3:
+    .ifdef SDC2_CYCLE
+    .if \stop_bit
+    /* Only bit 1 may remain after the entire wait. Check again without writing it. */
+    cmp     w13, #2
+    b.ne    \fail
+    dsb     sy
+    ldrh    w13, [x25, #0x2c]
+    cmp     w13, #2
+    b.ne    \fail
+    orr     w15, w15, #\stop_bit
+    b       2f
+    .endif
+    .endif
     b       \fail
 2:  dsb     sy
     .endm
@@ -350,7 +364,10 @@ check_source:
     udiv    x20, x20, x17
     .endif
     mov     w21, #138
-    core_clk wzr, wzr, restore_internal
+    .ifdef SDC2_CYCLE
+    mov     w15, wzr
+    .endif
+    core_clk wzr, wzr, restore_internal, 1
     mov     w21, #150
     mov     w6, #1
     mov     w7, #3
@@ -369,13 +386,21 @@ check_source:
     mov     w21, #162
 restore_internal:
     .ifdef SDC2_SETTLE
-    core_clk wzr, wzr, stop_unconfirmed
+    core_clk wzr, wzr, stop_unconfirmed, 2
     .else
     core_clk wzr, wzr, restore_internal_failed
     .endif
 restore_fields:
     bic     w6, w3, #2
     core_clk w6, w3, restore_internal_failed
+    .ifdef SDC2_CYCLE
+    cmp     w21, #162
+    b.ne    restore_pad
+    cbz     w15, restore_pad
+    mov     w21, #192
+    mov     w16, #6
+    madd    w21, w15, w16, w21
+    .endif
     b       restore_pad
 restore_internal_failed:
     .ifdef SDC2_SETTLE
