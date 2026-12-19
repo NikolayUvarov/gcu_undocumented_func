@@ -157,9 +157,16 @@ def test_a_pool_takes_the_longest_first():
     queue = [("x86", "a"), ("aarch64", "b"), ("host", "c")]
     assert land.pick(queue, "acc1", {"x86"}, {"a": 100, "b": 400, "c": 900}) == ("aarch64", "b")  # the host part: un-rizen
     assert land.pick(queue, "rz-3", {"x86"}, {"a": 100, "b": 400, "c": 900}) == ("host", "c")
-    assert land.pick(queue, "pcu", set(), {"a": 900, "b": 1}) == ("aarch64", "b")  # PCU gates aarch64 alone
-    # PCU takes the 16-CPU group too since the idle check measures a thread (000-KRN-0197).
-    assert land.pick([("aarch64", "aarch64: 16 CPUs"), ("aarch64", "b")], "pcu", set(), {"aarch64: 16 CPUs": 900, "b": 1}) == ("aarch64", "aarch64: 16 CPUs")
+    # 000-KRN-0419: PCU builds no aarch64 image; it takes x86 groups it ends within SLOW_CAP at its factor, and no 16-CPU guest.
+    assert land.pick(queue, "pcu", set(), {"a": 700, "b": 1}) == ("x86", "a")
+    assert land.pick(queue, "pcu", set(), {"a": 900, "b": 1}) is None  # 1350 s at PCU's pace: a faster lane takes it
+    assert land.pick([("x86", "x86: 16 CPUs"), ("x86", "b")], "pcu", set(), {"x86: 16 CPUs": 100, "b": 1}) == ("x86", "b")
+    # 000-KRN-0419: the quick checks before the longest, where a lane can run them.
+    quick = [("host", "host tests"), ("host", "NRL checks"), ("host", "models (TLC)"), ("x86", "x86: a")]
+    times = {"host tests": 1500, "NRL checks": 52, "models (TLC)": 201, "x86: a": 900}
+    assert land.pick(quick, "x32", {"x86"}, times) == ("host", "NRL checks")
+    assert land.pick(quick[2:], "x32", {"x86"}, times) == ("host", "models (TLC)")
+    assert land.pick(quick, "acc1", {"x86"}, times) == ("x86", "x86: a")  # no host part there
     assert land.pick(queue, "acc2", set(), {"a": 900, "b": 1}, broken={"x86"}) == ("aarch64", "b")
     # 000-KRN-0227: a group kept off a machine goes to another lane, whichever is longest there.
     kept = [("x86", "x86: network, TLS and Effector"), ("x86", "short")]
@@ -170,10 +177,10 @@ def test_a_pool_takes_the_longest_first():
     assert land.pick(kept, "i9", {"x86"}, times) == ("x86", "short")
     assert land.pick([("x86", "x86: TSC measured again"), ("x86", "short")], "i9", {"x86"}, {"x86: TSC measured again": 60, "short": 10}) == ("x86", "short")
     assert land.pick(queue, "i9", set(), {}, broken={"x86"}) is None
-    # 000-KRN-0331: PCU no longer takes the aarch64 groups that put through the link, which outran their limit there; another lane does.
+    # 000-KRN-0331, then 000-KRN-0419: PCU takes no aarch64 group at all; another lane does.
     for name in ("aarch64: an update through the link", "aarch64: the cable with no words"):
         link = [("aarch64", name), ("aarch64", "b")]
-        assert land.pick(link, "pcu", {"aarch64"}, {name: 1800, "b": 1}) == ("aarch64", "b")
+        assert land.pick(link, "pcu", {"aarch64"}, {name: 1800, "b": 1}) is None
         assert land.pick(link, "x32-2", {"aarch64"}, {name: 1800, "b": 1}) == ("aarch64", name)
     # A machine Effector lists as off gives no lane (round 47).
     endpoints = [{"id": land.MACHINES["rz"]["agent"], "online": True}, {"id": land.MACHINES["acc1"]["agent"], "online": False, "last_seen": "20:07"}]
@@ -197,21 +204,24 @@ def test_a_pool_gives_a_failed_builds_groups_to_another_lane():
             if lane == "acc1":  # acc1 holds one group while PCU takes the other and fails its build, whatever the threads' order
                 assert self.pcu_failed.wait(30), "PCU never failed its build"
             with self.lock: self.commands.append((lane, group))
-            failed = group == "=build (aarch64)" and lane == "pcu"
+            failed = group == "=build (x86)" and lane == "pcu"
             if failed: self.pcu_failed.set()
             return "completed", 0, f"{'FAIL' if failed else 'PASS'}   5s       {group[1:]}\n"
     part_of = {"build (x86)": "host", "build (x86 test programs)": "x86", "build (aarch64)": "aarch64",
                "x86: a": "x86", "x86: b": "x86", "aarch64: c": "aarch64", "aarch64: d": "aarch64"}
     queue = [(p, g) for g, p in part_of.items() if not g.startswith("build")]
-    with tempfile.TemporaryDirectory() as temp:
+    times = {"aarch64: c": 900, "aarch64: d": 800, "x86: a": 50, "x86: b": 40}
+    with tempfile.TemporaryDirectory() as temp, contextlib.redirect_stdout(open(os.devnull, "w")):
         taken_path = pathlib.Path(temp) / "taken.json"
         gate = land.Gate("a" * 40, "t", Effector(), pathlib.Path(os.devnull), exact=True)
         gate.trees.update({"acc1", "pcu"})
-        gate.pool(["acc1", "pcu"], list(queue), part_of, {"aarch64: c": 900, "aarch64: d": 800, "x86: a": 50, "x86: b": 40}, taken_path)
+        gate.pool(["acc1", "pcu"], list(queue), part_of, times, taken_path)
         passed = {r["group"] for r in gate.results if r["state"] == "PASS" and not r["group"].startswith("build")}
-        assert passed == {g for _, g in queue}, gate.results
+        assert passed == {g for _, g in queue} and gate.red is None, gate.results
         ran = [(lane, g) for lane, g in gate.effector.commands]
-        assert ("pcu", "=build (aarch64)") in ran and not any(lane == "pcu" and not g.startswith("=build") for lane, g in ran), ran
+        assert ("pcu", "=build (x86)") in ran and not any(lane == "pcu" and not g.startswith("=build") for lane, g in ran), ran
+        # 000-KRN-0419: the failed build ran again alone on the other lane, and passed there.
+        assert [r["state"] for r in gate.results if r["group"] == "build (x86)" and r["lane"] == "acc1"][-1] == "PASS", gate.results
         taken = json.loads(taken_path.read_text())
         assert sorted(taken["acc1"]) == sorted(g for _, g in queue) and not taken.get("pcu"), taken
         # Started again on the same candidate, each lane first takes what it took before, in order: the same keys.
@@ -226,6 +236,78 @@ def test_a_pool_gives_a_failed_builds_groups_to_another_lane():
         passed = {r["group"] for r in third.results if r["state"] == "PASS" and not r["group"].startswith("build")}
         assert passed == {g for _, g in queue}, third.results
         assert "acc1" not in json.loads(taken_path.read_text()), taken_path.read_text()
+
+
+def test_a_failed_group_runs_again_alone_and_a_second_failure_stops_the_gate():
+    # 000-KRN-0419 (the maintainer, 2026-12-19): no group starts while a failed one waits for its run alone; a second
+    # failure ends the gate red at once, with the rest unrun.
+    threading = __import__("threading")
+    class Effector:
+        def __init__(self, fails):
+            self.fails, self.commands, self.lock, self.running, self.alone = fails, [], threading.Lock(), 0, []
+        def run(self, machine, command, timeout, reason, key, queue_ttl=None):
+            group = command.split('--group "')[1].split('"')[0][1:]
+            lane = reason.split(" on ")[-1]
+            with self.lock:
+                self.running += 1; self.commands.append((lane, group))
+                runs = sum(1 for _, g in self.commands if g == group)
+                if group == "x86: bad" and runs > 1: self.alone.append(self.running)
+            __import__("time").sleep(0.05)
+            with self.lock: self.running -= 1
+            failed = group == "x86: bad" and runs <= self.fails
+            return "completed", 0, f"{'FAIL' if failed else 'PASS'}   5s       {group}\n"
+    part_of = {"build (x86)": "host", "build (x86 test programs)": "x86", **{f"x86: {c}": "x86" for c in "abcdefgh"}, "x86: bad": "x86"}
+    queue = [(p, g) for g, p in part_of.items() if not g.startswith("build")]
+    times = {"x86: bad": 999, **{f"x86: {c}": 10 for c in "abcdefgh"}}
+    expected = [g for _, g in queue]
+    with tempfile.TemporaryDirectory() as temp, contextlib.redirect_stdout(open(os.devnull, "w")):
+        for fails, red in ((1, None), (9, "x86: bad")):
+            gate = land.Gate("a" * 40, "t", Effector(fails), pathlib.Path(os.devnull), exact=True)
+            gate.trees.update({"acc1", "acc2"}); gate.rerun_lane = "acc2"
+            gate.pool(["acc1", "acc2"], list(queue), part_of, times, pathlib.Path(temp) / f"taken-{fails}.json")
+            assert gate.red == red, (fails, gate.red, gate.results)
+            states = [r["state"] for r in gate.results if r["group"] == "x86: bad"]
+            assert states == (["FAIL", "PASS"] if red is None else ["FAIL", "FAIL"]), states
+            assert gate.effector.alone and set(gate.effector.alone) == {1}, gate.effector.alone  # nothing beside it
+            assert ("acc2", "x86: bad") in gate.effector.commands[1:], gate.effector.commands
+            green, problems = land.verdict(expected, gate.results)
+            if red is None:
+                assert green, problems
+            else:
+                assert not green and any("not run" in p for p in problems), problems
+
+
+def test_a_lane_sends_its_work_under_a_reservation_it_renews_and_releases():
+    # 000-KRN-0419: one queue's lease per lane, its session and PIN with each operation, kept in a 0600 file for a gate
+    # started again, renewed rather than taken anew, released when the lane is done; the PIN is never printed.
+    class Effector:
+        def __init__(self, kept=None):
+            self.kept, self.calls, self.leases = kept, [], []
+        def reserve(self, machine):
+            self.calls.append(("reserve", machine["agent"])); return ("R-NEW", "PIN-NEW-SECRET")
+        def renew(self, machine, lease):
+            self.calls.append(("renew", lease[0])); return lease[0] == self.kept
+        def release(self, machine, lease):
+            self.calls.append(("release", lease[0]))
+        def run(self, machine, command, timeout, reason, key, queue_ttl=None, lease=None):
+            group = command.split('--group "')[1].split('"')[0][1:]
+            self.leases.append((group, lease, timeout))
+            return "completed", 0, f"PASS   5s       {group}\n"
+    part_of = {"build (x86)": "host", "build (x86 test programs)": "x86", "x86: a": "x86"}
+    out = __import__("io").StringIO()
+    with tempfile.TemporaryDirectory() as temp, contextlib.redirect_stdout(out):
+        for kept, session in ((None, "R-NEW"), ("R-OLD", "R-OLD")):
+            gate = land.Gate("a" * 40, "t", Effector(kept), pathlib.Path(os.devnull), exact=True)
+            gate.trees.add("acc1")
+            gate.leases_path = pathlib.Path(temp) / "leases.json"
+            if kept:
+                gate.leases = {"acc1": [kept, "PIN-OLD-SECRET"]}
+            gate.pool(["acc1"], [("x86", "x86: a")], part_of, {}, pathlib.Path(temp) / "taken.json")
+            assert gate.effector.leases and all(lease and lease[0] == session and timeout == land.GRACE for _, lease, timeout in gate.effector.leases), gate.effector.leases
+            assert ("release", session) in gate.effector.calls, gate.effector.calls
+            assert ("reserve", land.MACHINES["acc1"]["agent"]) in gate.effector.calls if not kept else ("renew", kept) in gate.effector.calls
+            assert json.loads(gate.leases_path.read_text()) == {} and gate.leases_path.stat().st_mode & 0o777 == 0o600
+    assert "SECRET" not in out.getvalue(), out.getvalue()
 
 
 def test_two_lanes_of_one_machine_build_before_either_runs_a_suite():
