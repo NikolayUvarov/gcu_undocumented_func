@@ -1,6 +1,6 @@
 # 100005-MOB-0083 — Preserve the Xiaomi Mi Max 3 installation and assess removable boot
 
-**Type:** hardware research · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-19) · **Blocked by:** a nitrogen-specific temporary stage and boot validation · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
+**Type:** hardware research · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-19) · **Blocked by:** hardware validation of the RAM stage and removable boot · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
 
 ## Problem
 
@@ -48,6 +48,14 @@ path through a USB 2.0 hub the same host read all 60 repeated values
 successfully. Product and unlocked state match Android. The queried
 interface did not provide removable media access or an anti-rollback
 level. Verify a RAM boot before considering a selector.
+
+### Temporary stage
+
+The global Android 10 package for the observed MIUI version identifies
+the nitrogen tree and the stock header layout. The [RAM timer](../tools/nitrogen_probe/README.md)
+is a pair of one-time reset experiments with no peripheral access.
+Neither a boot of this stage nor a return from it to Android has been
+observed on hardware. Keep Android intact and do not install the timer.
 
 ## Related
 

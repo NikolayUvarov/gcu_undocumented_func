@@ -120,6 +120,41 @@ Android 10 hardware handoff independently before using these values.
   Neither the wiring nor Android's card mount demonstrates boot ROM
   or ABL support for removable media.
 
+## Android 10 boot format and RAM trial
+
+Only two entries of the manufacturer's
+[global recovery package](https://cdnorg.d.miui.com/V12.0.1.0.QEDMIXM/miui_MIMAX3Global_V12.0.1.0.QEDMIXM_83ae0d72cd_10.0.zip)
+were read by HTTPS byte range on 2026-12-19. Metadata reported nitrogen,
+V12.0.1.0.QEDMIXM, 2020-08-01. Both ZIP CRCs matched. The package's
+boot.img was 35517770 bytes, SHA-256
+`12430f5771edfc9c9bc89ee84e53db6ff1cd56fac7f6be8c782e996d37430f14`.
+The complete OTA signature and the installed boot partition were not
+verified. Only measured layout facts from the vendor package are used.
+
+- Reading the first 48 bytes as `<8s10I` gives ANDROID!, kernel
+  34697686 at 0x8000, ramdisk 809630 at 0x1000000, second size 0,
+  second address 0xf00000, tags 0x100, page 4096, v0, OS word 0x14000148.
+  These are header fields. The physical load address is unknown.
+- Decompressing the first gzip member inside the kernel section yields
+  an arm64 Image, text offset 0x80000, image size 51621888, flags 10.
+  Walking the gzip remainder by big-endian FDT totalsize gives 60 trees
+  and no trailing bytes. Only index 56 (zero-based) has board ID 32,0.
+  Its length is 355482 and SHA-256 is
+  `549885ab06856cd63c4717b85f77bf08eab1544f6898924a158905ebd273a9ad`.
+- `fdtget -t x` on that tree gives MSM ID 0x159,0 and the same two
+  PMIC tuples as the Android P board above. PSCI 1.0 uses smc, the timer
+  reports 19200000 Hz. The memory node is a placeholder of four zeros.
+  The display reservation at 0x9d400000 has length 0x23ff000. Do not infer
+  a live plane, format or pitch from it. The removable controller node is
+  /soc/sdhci@c084000 with width four and status ok.
+
+The [RAM timer](../../tools/nitrogen_probe/README.md) uses the
+[arm64 entry protocol](https://docs.kernel.org/arch/arm64/booting.html),
+[Android boot header](https://source.android.com/docs/core/architecture/bootloader/boot-image-header)
+and [Arm PSCI](https://developer.arm.com/documentation/den0022/latest/).
+The minimal tree is independently written. Loader edits to this tree and
+execution of the temporary image on this phone remain unverified.
+
 ## Boot options and evidence
 
 - [Xiaomi's product sheet](https://www.mi.com/global/max3/specs/) lists
