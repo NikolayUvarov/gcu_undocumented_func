@@ -55,6 +55,10 @@ map_ready:
     udf     #0
     .endif
     .ifdef SDC2_SOURCE
+    .ifdef SDC2_LINES
+    b       read_supplies
+check_source:
+    .endif
     /* Check the two SDCC2 branches and their RCG2 on nitrogen. */
     movz    x5, #0x4000
     movk    x5, #0x11, lsl #16
@@ -222,6 +226,25 @@ map_ready:
     b.eq    drop_core
     cmn     w28, #1
     b.eq    drop_core
+    .ifdef SDC2_LINES
+    /* Require the complete inherited clock word and both clear power indications before interpreting the pins. */
+    mov     w21, #60
+    tbnz    w27, #0, drop_core
+    tst     w28, #15
+    b.ne    drop_core
+    mov     w21, #66
+    cmp     w26, #3
+    b.ne    drop_core
+    mov     w21, #72
+    tbz     w24, #24, drop_core
+    mov     w21, #78
+    tbz     w24, #20, drop_core
+    mov     w21, #102
+    ubfx    w13, w24, #20, #4
+    cmp     w13, #15
+    b.ne    drop_core
+    mov     w21, #108
+    .else
     /* Encode the full clock nibble separately from pending power transitions or an active power request. */
     mov     w21, #102
     tbnz    w27, #0, drop_core
@@ -236,6 +259,7 @@ map_ready:
 encode_clock:
     mov     w16, #6
     madd    w21, w13, w16, w21
+    .endif
 drop_core:
     transition 4, w22, 0, reset
 drop_bus:
@@ -299,7 +323,9 @@ compare_mnd:
     csel    w2, w14, w2, eq
     b       delay
     .endif
-    .else
+    .endif
+    .ifdef SDC2_MAP
+read_supplies:
     /* Only the v3 observer image can submit peripheral reads. */
     movz    x5, #0xf000
     movk    x5, #0x800, lsl #16
@@ -473,6 +499,13 @@ map_next:
     mov     w12, w6
     setting x15
     mov     w2, #36
+    .ifdef SDC2_LINES
+    cmp     w12, #2960
+    b.ne    delay
+    cmp     w6, #2960
+    b.ne    delay
+    b       check_source
+    .else
     .ifdef SDC2_BAND
     cmp     w6, #2700
     b.lo    delay
@@ -505,6 +538,7 @@ map_next:
     cmp     w12, #2952
     b.eq    delay
     mov     w2, #54
+    .endif
     .endif
     .else
     mov     w2, #24
