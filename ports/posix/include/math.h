@@ -22,6 +22,19 @@
 #define isinf(x)    __builtin_isinf(x)
 #define isfinite(x) __builtin_isfinite(x)
 #define signbit(x)  __builtin_signbit(x)
+#else
+constexpr bool isnan(float x) noexcept { return __builtin_isnan(x); }
+constexpr bool isnan(double x) noexcept { return __builtin_isnan(x); }
+constexpr bool isnan(long double x) noexcept { return __builtin_isnan(x); }
+constexpr bool isinf(float x) noexcept { return __builtin_isinf(x); }
+constexpr bool isinf(double x) noexcept { return __builtin_isinf(x); }
+constexpr bool isinf(long double x) noexcept { return __builtin_isinf(x); }
+constexpr bool isfinite(float x) noexcept { return __builtin_isfinite(x); }
+constexpr bool isfinite(double x) noexcept { return __builtin_isfinite(x); }
+constexpr bool isfinite(long double x) noexcept { return __builtin_isfinite(x); }
+constexpr bool signbit(float x) noexcept { return __builtin_signbit(x) != 0; }
+constexpr bool signbit(double x) noexcept { return __builtin_signbit(x) != 0; }
+constexpr bool signbit(long double x) noexcept { return __builtin_signbit(x) != 0; }
 #endif
 
 #ifdef __cplusplus

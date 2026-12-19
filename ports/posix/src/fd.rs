@@ -1382,6 +1382,14 @@ pub unsafe extern "C" fn closedir(dirp: *mut DirStream) -> c_int {
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn dirfd(dirp: *mut DirStream) -> c_int {
+    if dirp.is_null() {
+        return fail_i32(EINVAL);
+    }
+    (*dirp).fd
+}
+
+#[no_mangle]
 pub extern "C" fn getpid() -> c_int {
     1
 }
@@ -1414,12 +1422,15 @@ pub extern "C" fn getegid() -> c_uint {
 pub const _SC_PAGESIZE: c_int = 30;
 pub const _SC_OPEN_MAX: c_int = 4;
 pub const _SC_NPROCESSORS_ONLN: c_int = 84;
+pub const _SC_PHYS_PAGES: c_int = 85;
+pub const _SC_AVPHYS_PAGES: c_int = 86;
 
 #[no_mangle]
 pub extern "C" fn sysconf(name: c_int) -> c_long {
     match name {
         _SC_PAGESIZE => PAGE_SIZE as c_long,
         _SC_OPEN_MAX => MAX_FDS as c_long,
+        _SC_PHYS_PAGES | _SC_AVPHYS_PAGES => 32768,
         _SC_NPROCESSORS_ONLN => {
             let info_addr = mind::sys::info_address();
             if info_addr != 0 {

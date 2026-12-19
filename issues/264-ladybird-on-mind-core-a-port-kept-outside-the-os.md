@@ -1,6 +1,6 @@
 # 264 — Ladybird on MIND Core: a port kept outside the OS's own code
 
-**Type:** main task · **Owner:** the track `LBD` (opened 2026-11-27, **later**: no session yet; written by `APP`) · **Priority:** the maintainer's to set · **Status:** later (2026-11-27): it starts when the prerequisites below are in `main` · **Blocked by:** `KRN` (images over 8 MiB, asked; TLS, threads and an application's own helpers, to be asked), `NET` (a grant for browsing, to be asked), `DEV` ([650](650-building-on-the-target.md) stages 2 and 3: a C/C++ cross toolchain and a POSIX layer in Rust; the track is open, with no owner), `UPD` (a package of this size, to be checked) · **Roadmap:** track G · **Constitution:** MC-3.1, MC-3.3, MC-11.1, MC-11.8, MC-12.1, MC-12.3
+**Type:** main task · **Owner:** the track `LBD` / Antigravity (activated 2026-12-19 at the maintainer's instruction; opened 2026-11-27 by `APP`) · **Priority:** P1 (maintainer, 2026-12-19) · **Status:** in progress (2026-12-19): Milestone 5.1 ([264-LBD-0001](../issues-done/264-LBD-0001-ladybird-foundation-and-js-shell.done), `js.elf` and `test262-runner.elf`) done and verified in QEMU on `x86_64` and `aarch64` on `agy/264-LBD-0001-ladybird-foundation`; multi-process Milestones 5.2–5.4 await `KRN`, `NET` and `UPD` prerequisites in `main` · **Blocked by:** `KRN` (`650-KRN-0354/0355`, `264-KRN-0357/0358` for Milestones 5.2–5.3), `NET` (`264-NET-0117/0118` for Milestone 5.4), `UPD` (`264-UPD-0058` for full package install) · **Roadmap:** track G · **Constitution:** MC-3.1, MC-3.3, MC-11.1, MC-11.8, MC-12.1, MC-12.3
 
 **Recorded by:** the tools track, 2026-11-27, at the maintainer's question «можно ли портировать https://github.com/ladybirdbrowser/ladybird в нашу ОС», and his words on how: «создай план портирования в наиболее коротком и простом виде так, чтобы не загрязнять основную ОС другими языками». Our own browser stays a development of its own ([256](256-graphical-web-browser-current-standards-only.md), [255](255-text-web-browser.md)). The maintainer then: «хорошо создай план. Порт ladybird выделим в отдельный трек и начнем, когда вся подготовительная работа в других треках это позволит начать».
 
@@ -109,6 +109,10 @@ Nothing is asked of `APP`: `wm` already shows a window of a program's pixels at 
 - **The OS's own directories hold no C or C++:** a check of the tree outside `ports/`.
 - **The package** is installed and removed as any application.
 - **Ladybird and every library** are in THIRD_PARTY.md, with their licences.
+
+## Progress
+
+- **2026-12-19 ([264-LBD-0001](../issues-done/264-LBD-0001-ladybird-foundation-and-js-shell.done) — done):** At the maintainer's instruction to start the browser port in parallel with the `KRN`, `NET` and `UPD` prerequisite tasks, `LBD` opened `ports/ladybird/` and `docs/ports/ladybird/` (enforced by `tests/ports_boundary_host.rs`, keeping zero C/C++ in OS directories and `02_build.sh` untouched), pinned upstream Ladybird commit `f6c1af9e2bcf3bbc215c1cf9f3d61661f6b286ca` (SHA-256 `6c9809766cb480cae4b72b5ac40ea17897ad3c1c86e3b995c5a774fa20cfcac4`), ported `AK`, `LibCore` (`Core::System`), `LibThreading`, `LibGC` (`libgc_rust`, 32 MiB compressed-pointer region + 16 MiB `PrimitiveStorage` cage), the 94-symbol `ports/icu`-backed `LibUnicode` C bridge, freestanding Itanium C++ ABI RTTI, `LibMain`, and `LibJS` (`libjs_rust` `flapc` ahead-of-time interpreter), and verified Milestone 5.1 `js.elf` and `test262-runner.elf` in `tests/ladybird_port_host.rs` and QEMU `--suites ladybird` on both `x86_64` and `aarch64` with zero faults and full heap reclamation.
 
 ## Related
 

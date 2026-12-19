@@ -43,9 +43,11 @@ struct tm *gmtime_r(const time_t *timep, struct tm *result);
 struct tm *localtime(const time_t *timep);
 struct tm *localtime_r(const time_t *timep, struct tm *result);
 time_t mktime(struct tm *tm);
+time_t timegm(struct tm *tm);
 double difftime(time_t time1, time_t time0);
 size_t strftime(char *s, size_t max, const char *format, const struct tm *tm);
 void tzset(void);
+extern char *tzname[2];
 
 #ifdef __cplusplus
 }

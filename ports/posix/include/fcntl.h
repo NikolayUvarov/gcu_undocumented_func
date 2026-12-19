@@ -13,6 +13,7 @@
 #define O_APPEND    0x00400
 #define O_NONBLOCK  0x00800
 #define O_DIRECTORY 0x10000
+#define O_NOFOLLOW  0x20000
 #define O_CLOEXEC   0x80000
 
 #define AT_FDCWD            (-100)

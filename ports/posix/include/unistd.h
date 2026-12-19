@@ -23,6 +23,8 @@
 #define _SC_PAGESIZE         30
 #define _SC_PAGE_SIZE        30
 #define _SC_NPROCESSORS_ONLN 84
+#define _SC_PHYS_PAGES       85
+#define _SC_AVPHYS_PAGES     86
 
 #ifdef __cplusplus
 extern "C" {
@@ -58,6 +60,7 @@ int chdir(const char *path);
 char *getcwd(char *buf, size_t size);
 
 int isatty(int fd);
+unsigned int alarm(unsigned int seconds);
 unsigned int sleep(unsigned int seconds);
 int usleep(useconds_t usec);
 
@@ -76,6 +79,7 @@ ssize_t readlink(const char *pathname, char *buf, size_t bufsiz);
 int symlink(const char *target, const char *linkpath);
 int link(const char *oldpath, const char *newpath);
 int chown(const char *pathname, uid_t owner, gid_t group);
+int lchown(const char *pathname, uid_t owner, gid_t group);
 int fchown(int fd, uid_t owner, gid_t group);
 void _exit(int status) __attribute__((__noreturn__));
 

@@ -313,12 +313,36 @@ pub unsafe extern "C" fn pthread_rwlock_rdlock(rw: *mut PthreadRwLock) -> c_int 
 }
 
 #[cfg_attr(target_os = "none", no_mangle)]
+pub unsafe extern "C" fn pthread_rwlock_tryrdlock(rw: *mut PthreadRwLock) -> c_int {
+    if rw.is_null() {
+        return EINVAL;
+    }
+    if (*rw).state < 0 {
+        return EBUSY;
+    }
+    (*rw).state += 1;
+    0
+}
+
+#[cfg_attr(target_os = "none", no_mangle)]
 pub unsafe extern "C" fn pthread_rwlock_wrlock(rw: *mut PthreadRwLock) -> c_int {
     if rw.is_null() {
         return EINVAL;
     }
     if (*rw).state != 0 {
         return EDEADLK;
+    }
+    (*rw).state = -1;
+    0
+}
+
+#[cfg_attr(target_os = "none", no_mangle)]
+pub unsafe extern "C" fn pthread_rwlock_trywrlock(rw: *mut PthreadRwLock) -> c_int {
+    if rw.is_null() {
+        return EINVAL;
+    }
+    if (*rw).state != 0 {
+        return EBUSY;
     }
     (*rw).state = -1;
     0

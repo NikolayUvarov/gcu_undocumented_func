@@ -32,6 +32,7 @@ CURL_DIR="${PORTS_DIR}/curl"
 SKIA_DIR="${PORTS_DIR}/skia"
 
 ARCHS=()
+POSIX_ONLY=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         x86_64|aarch64)
@@ -42,8 +43,12 @@ while [[ $# -gt 0 ]]; do
             ARCHS=("x86_64" "aarch64")
             shift
             ;;
+        --posix-only)
+            POSIX_ONLY=1
+            shift
+            ;;
         *)
-            echo "usage: $0 [x86_64|aarch64|--all]" >&2
+            echo "usage: $0 [--posix-only] [x86_64|aarch64|--all]" >&2
             exit 2
             ;;
     esac
@@ -84,6 +89,9 @@ for arch in "${ARCHS[@]}"; do
 
     posix_target_root="${CARGO_TARGET_DIR:-${POSIX_DIR}/target}"
     cp "${posix_target_root}/${arch}-unknown-mind/release/libmind_posix.a" "${sysroot}/lib/libmind_posix.a"
+    if [[ ${POSIX_ONLY} -eq 1 ]]; then
+        continue
+    fi
 
     # Build first-party safe-Rust `libz.a` (`ports/zlib/`) and weaken duplicate compiler shims.
     build_sysroot_staticlib "${arch}" "${ZLIB_DIR}/Cargo.toml" "${sysroot}/lib/libz.a"

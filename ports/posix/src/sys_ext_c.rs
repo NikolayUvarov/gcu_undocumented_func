@@ -210,6 +210,22 @@ pub unsafe extern "C" fn utimensat(dirfd: c_int, pathname: *const c_char, _times
 pub extern "C" fn tzset() {}
 
 #[no_mangle]
+pub extern "C" fn alarm(_seconds: c_uint) -> c_uint {
+    0
+}
+
+#[no_mangle]
+pub extern "C" fn setpwent() {}
+
+#[no_mangle]
+pub extern "C" fn endpwent() {}
+
+#[no_mangle]
+pub extern "C" fn getpwent() -> *mut Passwd {
+    ptr::null_mut()
+}
+
+#[no_mangle]
 pub extern "C" fn sched_yield() -> c_int {
     mind::time::sleep(0);
     0
@@ -362,6 +378,11 @@ pub unsafe extern "C" fn link(_oldpath: *const c_char, _newpath: *const c_char) 
 pub unsafe extern "C" fn chown(pathname: *const c_char, _owner: c_uint, _group: c_uint) -> c_int {
     let mut st = Stat::default();
     stat(pathname, &mut st)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn lchown(pathname: *const c_char, owner: c_uint, group: c_uint) -> c_int {
+    chown(pathname, owner, group)
 }
 
 #[no_mangle]

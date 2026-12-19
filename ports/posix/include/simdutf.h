@@ -387,7 +387,8 @@ constexpr result convert_utf8_to_utf16_with_errors(const char *buf, size_t len, 
     return { SUCCESS, o };
 }
 
-constexpr size_t utf16_length_from_utf8_with_replacement(const char *buf, size_t len) noexcept {
+constexpr result utf16_length_from_utf8_with_replacement(const char *buf, size_t len) noexcept {
+    bool replaced = false;
     size_t i = 0, o = 0;
     while (i < len) {
         uint8_t b0 = static_cast<uint8_t>(buf[i]);
@@ -401,13 +402,13 @@ constexpr size_t utf16_length_from_utf8_with_replacement(const char *buf, size_t
                 uint8_t b2 = static_cast<uint8_t>(buf[i + 2]);
                 bool ok1 = (b1 & 0xC0u) == 0x80u && !(b0 == 0xE0u && b1 < 0xA0u) && !(b0 == 0xEDu && b1 >= 0xA0u);
                 if (ok1 && (b2 & 0xC0u) == 0x80u) { ++o; i += 3; continue; }
-                if (ok1) { ++o; i += 2; continue; }
+                if (ok1) { replaced = true; ++o; i += 2; continue; }
             } else if (i + 1 < len) {
                 uint8_t b1 = static_cast<uint8_t>(buf[i + 1]);
                 bool ok1 = (b1 & 0xC0u) == 0x80u && !(b0 == 0xE0u && b1 < 0xA0u) && !(b0 == 0xEDu && b1 >= 0xA0u);
-                if (ok1) { ++o; i += 2; continue; }
+                if (ok1) { replaced = true; ++o; i += 2; continue; }
             }
-            ++o; ++i;
+            replaced = true; ++o; ++i;
         } else if ((b0 & 0xF8u) == 0xF0u && b0 <= 0xF4u) {
             bool ok1 = i + 1 < len && (static_cast<uint8_t>(buf[i + 1]) & 0xC0u) == 0x80u
                 && !(b0 == 0xF0u && static_cast<uint8_t>(buf[i + 1]) < 0x90u)
@@ -415,14 +416,14 @@ constexpr size_t utf16_length_from_utf8_with_replacement(const char *buf, size_t
             bool ok2 = ok1 && i + 2 < len && (static_cast<uint8_t>(buf[i + 2]) & 0xC0u) == 0x80u;
             bool ok3 = ok2 && i + 3 < len && (static_cast<uint8_t>(buf[i + 3]) & 0xC0u) == 0x80u;
             if (ok3) { o += 2; i += 4; }
-            else if (ok2) { ++o; i += 3; }
-            else if (ok1) { ++o; i += 2; }
-            else { ++o; ++i; }
+            else if (ok2) { replaced = true; ++o; i += 3; }
+            else if (ok1) { replaced = true; ++o; i += 2; }
+            else { replaced = true; ++o; ++i; }
         } else {
-            ++o; ++i;
+            replaced = true; ++o; ++i;
         }
     }
-    return o;
+    return { replaced ? OTHER : SUCCESS, o };
 }
 
 constexpr size_t convert_utf8_to_utf16_with_replacement(const char *buf, size_t len, char16_t *utf16_output) noexcept {
@@ -474,6 +475,15 @@ constexpr size_t convert_utf8_to_utf16_with_replacement(const char *buf, size_t 
         }
     }
     return o;
+}
+
+constexpr size_t convert_utf8_to_utf16_with_replacement(
+    const char *buf,
+    size_t len,
+    char16_t *utf16_output,
+    result
+) noexcept {
+    return convert_utf8_to_utf16_with_replacement(buf, len, utf16_output);
 }
 
 template <typename CharT>

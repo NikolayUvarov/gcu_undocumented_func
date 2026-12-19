@@ -1,0 +1,46 @@
+# 264-LBD-0001 — Ladybird foundation and Milestone 5.1 (`js` and `test262-runner`) — done
+
+**Type:** task · **Owner:** `LBD` / Antigravity · **Priority:** P1 · **Status:** done (2026-12-19) · **Blocked by:** — · **Roadmap:** track G / [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md) · **Constitution:** MC-3.1, MC-3.3, MC-11.1, MC-11.8, MC-12.1, MC-12.3
+
+## Problem
+
+At the maintainer's instruction (2026-12-19), the `LBD` track begins porting Ladybird strictly outside MIND Core's own OS tree (`ports/ladybird/`, `docs/ports/ladybird/`). Milestone 5.1 of [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md) requires pinning an upstream Ladybird snapshot with SHA-256 verification (copying zero upstream C/C++/Rust source files into git), porting Ladybird's base runtime layers (`AK`, `LibCore` `Core::System` for MIND, `LibThreading`, `LibGC` + `libgc_rust`, `LibUnicode` C exports over `ports/icu`, `LibMain`, and `LibJS` `libjs_rust` with its `flapc`-assembled native bytecode interpreter) for `x86_64-unknown-mind` and `aarch64-unknown-mind`, and running standalone `js` and `test262-runner` as a QEMU suite on MIND Core while keeping every OS directory 100% pure Rust.
+
+## Plan
+
+1. **Tree isolation & licence record:**
+   - Update `tests/ports_boundary_host.rs` so Ladybird port files are permitted only inside `ports/ladybird/` and `docs/ports/ladybird/`, while every OS directory remains free of C/C++ and `02_build.sh` / `scripts/build_aarch64.sh` never reference `ports/`.
+   - Record pinned upstream Ladybird (`f6c1af9e2bcf3bbc215c1cf9f3d61661f6b286ca`, SHA-256 `6c9809766cb480cae4b72b5ac40ea17897ad3c1c86e3b995c5a774fa20cfcac4`, BSD-2-Clause) and its Cargo crates in `THIRD_PARTY.md` and `LICENSES/BSD-2-Clause-ladybird.txt`.
+2. **Fetch & patch pipeline (`ports/ladybird/fetch.py`, `ports/ladybird/patches/{0001-mind-platform-and-memory-bounds.patch,0002-gcc13-deducing-this-compat.patch}`):**
+   - Fetch/cache the pinned archive outside git (`${MIND_LADYBIRD_CACHE:-$HOME/.cache/mind-ladybird}`), verify SHA-256 strictly (refusing tampered archives), unpack into gitignored `ports/target/ladybird-src/`, and apply `0001-mind-platform-and-memory-bounds.patch` (`AK_OS_MIND`, `Core::System` memory/path support, `32 MiB` `LibGC` heap region + `16 MiB` `PrimitiveStorage` cage + `4 MiB` `AK::Region`/`Zone`/`Column` bounds, base `x86_64` scalar lexer fallback without assuming SSE4.1 on `qemu64`, `target_os = "mind"` support in `ak`, `libgc_rust`, and `libjs_rust`, `-i`/`--input-list` batch runner option, and `MIND_REQUEST(MIND_REQUEST_CONSOLE | MIND_REQUEST_FILES, 192)` on `Utilities/js.cpp` and `Utilities/test262-runner.cpp`) plus `0002-gcc13-deducing-this-compat.patch`.
+3. **Unicode & RTTI bridges and cross-build (`ports/ladybird/{mind_unicode_bridge.cpp,mind_cxxabi_rtti.cpp,build.sh}`):**
+   - Implement `LibUnicode`'s 94 `extern "C" unicode_*` exports over MIND's `#![no_std]` Rust ICU 75.1 (`ports/icu/`) and a freestanding Itanium C++ ABI RTTI runtime (`typeid`, `__dynamic_cast`).
+   - Build `libgc_rust` and `libjs_rust` (`--no-default-features`, ahead-of-time `flapc` interpreter without runtime `PROT_EXEC` JIT pages) via `mind-cargo std-staticlib`, compile `AK`/`LibCore`/`LibThreading`/`LibGC`/`LibMain`, link `js.elf` and `test262-runner.elf` for `x86_64` and `aarch64`, and validate both with `ports/toolchain/check_elf.py`.
+4. **Verification & documentation:**
+   - Add `tests/ladybird_port_host.rs` and `tests/qemu_smoke.py --suites ladybird` exercising ES2024 features, `LibGC` churn, `ports/icu`-backed Unicode/RegExp/`Intl`, and `test262-runner` batch execution on MIND Core in QEMU (`x86_64` and `aarch64`).
+   - Document verified scope and remaining prerequisites for Milestones 5.2–5.4 in `docs/ports/ladybird/README.md` (`MC-12.1`, `MC-12.3`).
+
+## Acceptance criteria
+
+- `tests/ports_boundary_host.rs` passes: zero C/C++ files outside allowed `ports/`/`tools/`/`tests/`/`devices/`/`nrl/` paths, and `02_build.sh` / `scripts/build_aarch64.sh` remain pure Rust.
+- `ports/ladybird/fetch.py` verifies SHA-256 `6c9809766cb480cae4b72b5ac40ea17897ad3c1c86e3b995c5a774fa20cfcac4` and refuses tampered archives (`tests/ladybird_port_host.rs`).
+- `ports/ladybird/build.sh` cross-compiles `js.elf` and `test262-runner.elf` passing `ports/toolchain/check_elf.py` for `x86_64` and `aarch64`.
+- `python3 tests/qemu_smoke.py --suites ladybird` passes on `x86_64` and `aarch64` with zero user faults and full kernel heap reclamation.
+- `THIRD_PARTY.md`, `LICENSES/BSD-2-Clause-ladybird.txt`, and `docs/ports/ladybird/README.md` record provenance, licences, and honest scope (`MC-12.1`, `MC-12.3`).
+
+## Resolution
+
+- **Tree boundary & provenance:** Updated `tests/ports_boundary_host.rs` to permit `ports/ladybird/` and `docs/ports/ladybird/` while enforcing zero C/C++ in OS directories and zero `ports/` references in `02_build.sh` and `scripts/build_aarch64.sh`. Added `LICENSES/BSD-2-Clause-ladybird.txt`, `THIRD_PARTY.md` entries, and `docs/ports/ladybird/README.md`.
+- **Fetch, patches, bridges & cross-build (`ports/ladybird/`):**
+  - `ports/ladybird/fetch.py`: SHA-256-verified fetch/cache/unpack + `.mind_patch_stamp` patch applier for pinned upstream Ladybird commit `f6c1af9e2bcf3bbc215c1cf9f3d61661f6b286ca` (`6c9809766cb480cae4b72b5ac40ea17897ad3c1c86e3b995c5a774fa20cfcac4`).
+  - `ports/ladybird/patches/0001-mind-platform-and-memory-bounds.patch` & `0002-gcc13-deducing-this-compat.patch`: `AK_OS_MIND` / `target_os = "mind"` platform support, `32 MiB` `LibGC` compressed-pointer heap region + `16 MiB` `PrimitiveStorage` cage + `4 MiB` `AK::Region`/`Zone`/`Column` bounds, portable base `x86_64` lexer fallback (`unit.rs`), `-i`/`--input-list` on `test262-runner`, `MIND_REQUEST(MIND_REQUEST_CONSOLE | MIND_REQUEST_FILES, 192)`, and GCC 13 / Clang 14+ CRTP compatibility.
+  - `ports/ladybird/mind_unicode_bridge.cpp` & `ports/ladybird/mind_cxxabi_rtti.cpp`: all 94 `LibUnicode` C exports over `ports/icu/` (`libicuuc.a`/`libicui18n.a`) and freestanding Itanium C++ ABI RTTI (`typeid`, `__dynamic_cast`).
+  - `ports/posix/` & `ports/toolchain/`: over-aligned (> 4 KiB) `posix_memalign`/`aligned_alloc` support in `stdlib_c.rs`, LWG 2770 `std::tuple_size<const T>` SFINAE, `numeric_limits<long double>`, `-U__linux__` + `-mno-outline-atomics` on `mind-cc`/`mind-cxx`, `--posix-only` fast `libmind_posix.a` refresh, and POSIX headers/functions (`dirfd`, `lchown`, `timegm`, `tzname`, `secure_getenv`/`putenv`/`clearenv`, `pthread_rwlock_try*`, `O_NOFOLLOW`, `EAI_SYSTEM`, `simdutf` replacement helpers).
+  - `ports/ladybird/build.sh`: deterministic cross-build of `libgc_rust.a`, `libjs_rust.a` (`flapc` AOT `interpreter.S`), `libladybird_mind_base.a`, `js.elf`, and `test262-runner.elf` for `x86_64` and `aarch64`, validated by `ports/toolchain/check_elf.py`.
+- **Verification:**
+  - `tests/ports_boundary_host.rs`, `tests/posix_host.rs`, `tests/ladybird_port_host.rs`, and full `scripts/host_tests.sh` (all 684 CI checks): passed.
+  - QEMU `x86_64` (`python3 tests/qemu_smoke.py --qemu qemu-system-x86_64 --suites posix,ladybird`) and QEMU `aarch64` (`python3 tests/qemu_smoke.py --arch aarch64 --qemu qemu-system-aarch64 --suites posix,ladybird`): both passed with ES2024 features, `LibGC` 32 MiB churn, 16 MiB `PrimitiveStorage` TypedArrays, `ports/icu` Unicode/RegExp/`Intl`, and `test262-runner` batch harness (`DONE 3`), zero faults, and full kernel heap reclamation.
+
+## Related
+
+[264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md), [650](../issues/650-building-on-the-target.md), [650-DEV-0017](650-DEV-0017-sysroot-skia-cpu-and-rust-build-std.done).

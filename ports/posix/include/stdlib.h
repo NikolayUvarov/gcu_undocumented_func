@@ -25,8 +25,11 @@ void _Exit(int status) __attribute__((__noreturn__));
 int atexit(void (*func)(void));
 
 char *getenv(const char *name);
+char *secure_getenv(const char *name);
 int setenv(const char *name, const char *value, int overwrite);
 int unsetenv(const char *name);
+int putenv(char *string);
+int clearenv(void);
 
 int atoi(const char *nptr);
 long atol(const char *nptr);

@@ -38,3 +38,20 @@ mind_sysroot_needs_rebuild() {
     fi
     return 1
 }
+
+mind_posix_needs_refresh() {
+    if [[ "${_MIND_IN_BUILD_SYSROOT:-0}" == "1" ]]; then
+        return 1
+    fi
+    local staticlib="$1"
+    if [[ ! -f "${staticlib}" ]]; then
+        return 0
+    fi
+    local rs
+    for rs in "${_MIND_REPO_ROOT}"/ports/posix/src/*.rs; do
+        if [[ -f "${rs}" && "${rs}" -nt "${staticlib}" ]]; then
+            return 0
+        fi
+    done
+    return 1
+}

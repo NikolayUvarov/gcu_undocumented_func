@@ -1,0 +1,452 @@
+--- a/AK/Iterator.h
++++ b/AK/Iterator.h
+@@ -8,6 +8,7 @@
+ #pragma once
+ 
+ #include <AK/Forward.h>
++#include <compare>
+ #include <iterator>
+ 
+ namespace AK {
+@@ -42,12 +43,6 @@
+     }
+ 
+     constexpr ValueType& operator[](ptrdiff_t delta) const
+-    requires(!IsConst<ValueType>)
+-    {
+-        return (*m_container)[m_index + delta];
+-    }
+-    constexpr ValueType const& operator[](ptrdiff_t delta) const
+-    requires(IsConst<ValueType>)
+     {
+         return (*m_container)[m_index + delta];
+     }
+@@ -76,24 +71,12 @@
+         return SimpleIterator { *m_container, m_index + 1 };
+     }
+ 
+-    [[nodiscard]] ALWAYS_INLINE constexpr ValueType const& operator*() const
+-    requires(IsConst<ValueType>)
+-    {
+-        return (*m_container)[m_index];
+-    }
+     [[nodiscard]] ALWAYS_INLINE constexpr ValueType& operator*() const
+-    requires(!IsConst<ValueType>)
+     {
+         return (*m_container)[m_index];
+     }
+ 
+-    ALWAYS_INLINE constexpr ValueType const* operator->() const
+-    requires(IsConst<ValueType>)
+-    {
+-        return &(*m_container)[m_index];
+-    }
+     ALWAYS_INLINE constexpr ValueType* operator->() const
+-    requires(!IsConst<ValueType>)
+     {
+         return &(*m_container)[m_index];
+     }
+--- a/AK/Optional.h
++++ b/AK/Optional.h
+@@ -64,93 +64,171 @@
+     explicit constexpr OptionalNone() = default;
+ };
+ 
+-template<typename T>
++template<typename T, typename Derived = Optional<T>>
+ requires(!IsLvalueReference<T>)
+ class [[nodiscard]] OptionalBase {
++private:
++    ALWAYS_INLINE constexpr Derived& self_ref() & { return static_cast<Derived&>(*this); }
++    ALWAYS_INLINE constexpr Derived const& self_ref() const& { return static_cast<Derived const&>(*this); }
++    ALWAYS_INLINE constexpr Derived&& self_rval() { return static_cast<Derived&&>(*this); }
++
+ public:
+     using ValueType = T;
+ 
+-    template<typename Self, SameAs<OptionalNone> V>
+-    ALWAYS_INLINE constexpr Self& operator=(this Self& self, V)
+-    {
+-        self.clear();
+-        return self;
+-    }
+-
+-    template<typename Self>
+-    [[nodiscard]] ALWAYS_INLINE constexpr AddConstIfNeeded<Self, T>* ptr(this Self& self)
+-    {
+-        return self.has_value() ? &self.value() : nullptr;
+-    }
+-
+-    template<typename O = T, typename Fallback = O, typename Self>
+-    [[nodiscard]] ALWAYS_INLINE constexpr O value_or(this Self&& self, Fallback&& fallback)
+-    {
+-        if (self.has_value())
+-            return forward<Self>(self).value();
++    template<SameAs<OptionalNone> V>
++    ALWAYS_INLINE constexpr Derived& operator=(V)
++    {
++        self_ref().clear();
++        return self_ref();
++    }
++
++    [[nodiscard]] ALWAYS_INLINE constexpr RemoveConst<T>* ptr() &
++    requires(!IsConst<T>)
++    {
++        return self_ref().has_value() ? &self_ref().value() : nullptr;
++    }
++    [[nodiscard]] ALWAYS_INLINE constexpr AddConst<T>* ptr() const&
++    {
++        return self_ref().has_value() ? &self_ref().value() : nullptr;
++    }
++
++    template<typename O = T, typename Fallback = O>
++    [[nodiscard]] ALWAYS_INLINE constexpr O value_or(Fallback&& fallback) const&
++    {
++        if (self_ref().has_value())
++            return self_ref().value();
+         return forward<Fallback>(fallback);
+     }
+-
+-    template<typename Callback, typename O = T, typename Self>
+-    [[nodiscard]] ALWAYS_INLINE constexpr O value_or_lazy_evaluated(this Self&& self, Callback callback)
+-    {
+-        if (self.has_value())
+-            return forward<Self>(self).value();
++    template<typename O = T, typename Fallback = O>
++    [[nodiscard]] ALWAYS_INLINE constexpr O value_or(Fallback&& fallback) &&
++    {
++        if (self_ref().has_value())
++            return self_rval().value();
++        return forward<Fallback>(fallback);
++    }
++
++    template<typename Callback, typename O = T>
++    [[nodiscard]] ALWAYS_INLINE constexpr O value_or_lazy_evaluated(Callback callback) const&
++    {
++        if (self_ref().has_value())
++            return self_ref().value();
+         return callback();
+     }
+-
+-    template<typename Callback, typename O = T, typename Self>
+-    [[nodiscard]] ALWAYS_INLINE constexpr Optional<O> value_or_lazy_evaluated_optional(this Self&& self, Callback callback)
+-    {
+-        if (self.has_value())
+-            return forward<Self>(self);
++    template<typename Callback, typename O = T>
++    [[nodiscard]] ALWAYS_INLINE constexpr O value_or_lazy_evaluated(Callback callback) &&
++    {
++        if (self_ref().has_value())
++            return self_rval().value();
+         return callback();
+     }
+ 
+-    template<typename Callback, typename O = T, typename Self>
+-    [[nodiscard]] ALWAYS_INLINE constexpr ErrorOr<O> try_value_or_lazy_evaluated(this Self&& self, Callback callback)
+-    {
+-        if (self.has_value())
+-            return forward<Self>(self).value();
++    template<typename Callback, typename O = T>
++    [[nodiscard]] ALWAYS_INLINE constexpr Optional<O> value_or_lazy_evaluated_optional(Callback callback) const&
++    {
++        if (self_ref().has_value())
++            return self_ref();
++        return callback();
++    }
++    template<typename Callback, typename O = T>
++    [[nodiscard]] ALWAYS_INLINE constexpr Optional<O> value_or_lazy_evaluated_optional(Callback callback) &&
++    {
++        if (self_ref().has_value())
++            return self_rval();
++        return callback();
++    }
++
++    template<typename Callback, typename O = T>
++    [[nodiscard]] ALWAYS_INLINE constexpr ErrorOr<O> try_value_or_lazy_evaluated(Callback callback) const&
++    {
++        if (self_ref().has_value())
++            return self_ref().value();
+         return TRY(callback());
+     }
+-
+-    template<typename Callback, typename O = T, typename Self>
+-    [[nodiscard]] ALWAYS_INLINE constexpr ErrorOr<Optional<O>> try_value_or_lazy_evaluated_optional(this Self&& self, Callback callback)
+-    {
+-        if (self.has_value())
+-            return forward<Self>(self);
++    template<typename Callback, typename O = T>
++    [[nodiscard]] ALWAYS_INLINE constexpr ErrorOr<O> try_value_or_lazy_evaluated(Callback callback) &&
++    {
++        if (self_ref().has_value())
++            return self_rval().value();
+         return TRY(callback());
+     }
+ 
+-    template<typename Callable, typename Self>
+-    [[nodiscard]] ALWAYS_INLINE constexpr T& ensure(this Self& self, Callable callable)
+-    {
+-        if (!self.has_value())
+-            self = callable();
+-        return self.value();
+-    }
+-
+-    template<typename Self>
+-    [[nodiscard]] ALWAYS_INLINE constexpr auto operator*(this Self&& self) -> decltype(forward<Self>(self).value()) { return forward<Self>(self).value(); }
+-    template<typename Self>
+-    [[nodiscard]] ALWAYS_INLINE constexpr AddConstIfNeeded<Self, T>* operator->(this Self&& self) { return &self.value(); }
++    template<typename Callback, typename O = T>
++    [[nodiscard]] ALWAYS_INLINE constexpr ErrorOr<Optional<O>> try_value_or_lazy_evaluated_optional(Callback callback) const&
++    {
++        if (self_ref().has_value())
++            return self_ref();
++        return TRY(callback());
++    }
++    template<typename Callback, typename O = T>
++    [[nodiscard]] ALWAYS_INLINE constexpr ErrorOr<Optional<O>> try_value_or_lazy_evaluated_optional(Callback callback) &&
++    {
++        if (self_ref().has_value())
++            return self_rval();
++        return TRY(callback());
++    }
++
++    template<typename Callable>
++    [[nodiscard]] ALWAYS_INLINE constexpr auto& ensure(Callable callable) &
++    {
++        if (!self_ref().has_value())
++            self_ref() = callable();
++        return self_ref().value();
++    }
++
++    [[nodiscard]] ALWAYS_INLINE constexpr auto& operator*() & { return self_ref().value(); }
++    [[nodiscard]] ALWAYS_INLINE constexpr auto const& operator*() const& { return self_ref().value(); }
++    [[nodiscard]] ALWAYS_INLINE constexpr T operator*() && { return self_rval().value(); }
++
++    [[nodiscard]] ALWAYS_INLINE constexpr auto* operator->() & { return &self_ref().value(); }
++    [[nodiscard]] ALWAYS_INLINE constexpr auto const* operator->() const& { return &self_ref().value(); }
+ 
+     template<typename F,
+         typename MappedType = decltype(declval<F>()(declval<T&>())),
+         auto IsErrorOr = IsSpecializationOf<MappedType, ErrorOr>,
+-        typename OptionalType = Optional<ConditionallyResultType<IsErrorOr, MappedType>>,
+-        typename Self>
+-    ALWAYS_INLINE constexpr Conditional<IsErrorOr, ErrorOr<OptionalType>, OptionalType> map(this Self&& self, F&& mapper)
++        typename OptionalType = Optional<ConditionallyResultType<IsErrorOr, MappedType>>>
++    ALWAYS_INLINE constexpr Conditional<IsErrorOr, ErrorOr<OptionalType>, OptionalType> map(F&& mapper) &
+     {
+         if constexpr (IsErrorOr) {
+-            if (self.has_value())
+-                return OptionalType { TRY(mapper(forward<Self>(self).value())) };
++            if (self_ref().has_value())
++                return OptionalType { TRY(mapper(self_ref().value())) };
+             return OptionalType {};
+         } else {
+-            if (self.has_value())
+-                return OptionalType { mapper(forward<Self>(self).value()) };
+-
++            if (self_ref().has_value())
++                return OptionalType { mapper(self_ref().value()) };
++            return OptionalType {};
++        }
++    }
++
++    template<typename F,
++        typename MappedType = decltype(declval<F>()(declval<T const&>())),
++        auto IsErrorOr = IsSpecializationOf<MappedType, ErrorOr>,
++        typename OptionalType = Optional<ConditionallyResultType<IsErrorOr, MappedType>>>
++    ALWAYS_INLINE constexpr Conditional<IsErrorOr, ErrorOr<OptionalType>, OptionalType> map(F&& mapper) const&
++    {
++        if constexpr (IsErrorOr) {
++            if (self_ref().has_value())
++                return OptionalType { TRY(mapper(self_ref().value())) };
++            return OptionalType {};
++        } else {
++            if (self_ref().has_value())
++                return OptionalType { mapper(self_ref().value()) };
++            return OptionalType {};
++        }
++    }
++
++    template<typename F,
++        typename MappedType = decltype(declval<F>()(declval<T&&>())),
++        auto IsErrorOr = IsSpecializationOf<MappedType, ErrorOr>,
++        typename OptionalType = Optional<ConditionallyResultType<IsErrorOr, MappedType>>>
++    ALWAYS_INLINE constexpr Conditional<IsErrorOr, ErrorOr<OptionalType>, OptionalType> map(F&& mapper) &&
++    {
++        if constexpr (IsErrorOr) {
++            if (self_ref().has_value())
++                return OptionalType { TRY(mapper(self_rval().value())) };
++            return OptionalType {};
++        } else {
++            if (self_ref().has_value())
++                return OptionalType { mapper(self_rval().value()) };
+             return OptionalType {};
+         }
+     }
+@@ -355,11 +433,15 @@
+ 
+     [[nodiscard]] ALWAYS_INLINE constexpr bool has_value() const { return m_has_value; }
+ 
+-    template<typename Self>
+-    [[nodiscard]] ALWAYS_INLINE constexpr auto& value(this Self& self)
+-    {
+-        VERIFY(self.m_has_value);
+-        return self.m_storage;
++    [[nodiscard]] ALWAYS_INLINE constexpr T& value() &
++    {
++        VERIFY(m_has_value);
++        return m_storage;
++    }
++    [[nodiscard]] ALWAYS_INLINE constexpr T const& value() const&
++    {
++        VERIFY(m_has_value);
++        return m_storage;
+     }
+ 
+     [[nodiscard]] ALWAYS_INLINE constexpr T value() &&
+@@ -376,11 +458,15 @@
+         return released_value;
+     }
+ 
+-    template<typename Self>
+-    [[nodiscard]] ALWAYS_INLINE constexpr auto& unchecked_value(this Self& self)
+-    {
+-        ASSERT(self.m_has_value);
+-        return self.m_storage;
++    [[nodiscard]] ALWAYS_INLINE constexpr T& unchecked_value() &
++    {
++        ASSERT(m_has_value);
++        return m_storage;
++    }
++    [[nodiscard]] ALWAYS_INLINE constexpr T const& unchecked_value() const&
++    {
++        ASSERT(m_has_value);
++        return m_storage;
+     }
+ 
+ private:
+@@ -629,17 +715,30 @@
+         return *m_pointer;
+     }
+ 
+-    template<typename Self, typename F, typename MappedType = decltype(declval<F>()(declval<T&>())), auto IsErrorOr = IsSpecializationOf<MappedType, ErrorOr>, typename OptionalType = Optional<ConditionallyResultType<IsErrorOr, MappedType>>>
+-    ALWAYS_INLINE constexpr Conditional<IsErrorOr, ErrorOr<OptionalType>, OptionalType> map(this Self&& self, F&& mapper)
++    template<typename F, typename MappedType = decltype(declval<F>()(declval<T&>())), auto IsErrorOr = IsSpecializationOf<MappedType, ErrorOr>, typename OptionalType = Optional<ConditionallyResultType<IsErrorOr, MappedType>>>
++    ALWAYS_INLINE constexpr Conditional<IsErrorOr, ErrorOr<OptionalType>, OptionalType> map(F&& mapper)
+     {
+         if constexpr (IsErrorOr) {
+-            if (self.m_pointer != nullptr)
+-                return OptionalType { TRY(mapper(forward<Self>(self).value())) };
++            if (m_pointer != nullptr)
++                return OptionalType { TRY(mapper(value())) };
+             return OptionalType {};
+         } else {
+-            if (self.m_pointer != nullptr)
+-                return OptionalType { mapper(forward<Self>(self).value()) };
+-
++            if (m_pointer != nullptr)
++                return OptionalType { mapper(value()) };
++            return OptionalType {};
++        }
++    }
++
++    template<typename F, typename MappedType = decltype(declval<F>()(declval<AddConstToReferencedType<T>>())), auto IsErrorOr = IsSpecializationOf<MappedType, ErrorOr>, typename OptionalType = Optional<ConditionallyResultType<IsErrorOr, MappedType>>>
++    ALWAYS_INLINE constexpr Conditional<IsErrorOr, ErrorOr<OptionalType>, OptionalType> map(F&& mapper) const
++    {
++        if constexpr (IsErrorOr) {
++            if (m_pointer != nullptr)
++                return OptionalType { TRY(mapper(value())) };
++            return OptionalType {};
++        } else {
++            if (m_pointer != nullptr)
++                return OptionalType { mapper(value()) };
+             return OptionalType {};
+         }
+     }
+@@ -683,7 +782,7 @@
+ struct SentinelOptionalTraits;
+ 
+ template<typename T, typename Traits = SentinelOptionalTraits<T>>
+-class SentinelOptional : public OptionalBase<T> {
++class SentinelOptional : public OptionalBase<T, SentinelOptional<T, Traits>> {
+     AK_MAKE_DEFAULT_MOVABLE(SentinelOptional);
+     AK_MAKE_DEFAULT_COPYABLE(SentinelOptional);
+ 
+@@ -720,11 +819,15 @@
+         return !Traits::is_sentinel(m_value);
+     }
+ 
+-    template<typename Self>
+-    [[nodiscard]] constexpr auto& value(this Self& self)
+-    {
+-        VERIFY(self.has_value());
+-        return self.m_value;
++    [[nodiscard]] constexpr T& value() &
++    {
++        VERIFY(has_value());
++        return m_value;
++    }
++    [[nodiscard]] constexpr T const& value() const&
++    {
++        VERIFY(has_value());
++        return m_value;
+     }
+ 
+     [[nodiscard]] constexpr T value() &&
+@@ -732,11 +835,15 @@
+         return release_value();
+     }
+ 
+-    template<typename Self>
+-    [[nodiscard]] constexpr auto& unchecked_value(this Self& self)
+-    {
+-        ASSERT(self.has_value());
+-        return self.m_value;
++    [[nodiscard]] constexpr T& unchecked_value() &
++    {
++        ASSERT(has_value());
++        return m_value;
++    }
++    [[nodiscard]] constexpr T const& unchecked_value() const&
++    {
++        ASSERT(has_value());
++        return m_value;
+     }
+ 
+     [[nodiscard]] constexpr T release_value()
+--- a/AK/Queue.h
++++ b/AK/Queue.h
+@@ -65,18 +65,26 @@
+         return value;
+     }
+ 
+-    template<typename Self>
+-    auto&& head(this Self&& self)
++    T& head()
+     {
+-        VERIFY(!self.is_empty());
+-        return self.m_segments.first()->data[self.m_index_into_first];
++        VERIFY(!is_empty());
++        return m_segments.first()->data[m_index_into_first];
++    }
++    T const& head() const
++    {
++        VERIFY(!is_empty());
++        return m_segments.first()->data[m_index_into_first];
+     }
+ 
+-    template<typename Self>
+-    auto&& tail(this Self&& self)
++    T& tail()
+     {
+-        VERIFY(!self.is_empty());
+-        return self.m_segments.last()->data.last();
++        VERIFY(!is_empty());
++        return m_segments.last()->data.last();
++    }
++    T const& tail() const
++    {
++        VERIFY(!is_empty());
++        return m_segments.last()->data.last();
+     }
+ 
+     template<typename F>

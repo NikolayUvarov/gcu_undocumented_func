@@ -18345,6 +18345,193 @@ def posix_check(args, disk):
         (Path(tempfile.gettempdir()) / f"mind-core-posix-{args.cpus}cpu.log").write_text(vm.log)
 
 
+def ladybird_check(args, disk):
+    """264-LBD-0001 (Milestone 5.1 of issue 264): Ladybird base layers (AK, LibCore Core::System for MIND,
+    LibThreading, LibGC + libgc_rust, LibUnicode bridge over ports/icu, LibMain, LibJS libjs_rust ahead-of-time
+    flapc interpreter) cross-compiled strictly outside 02_build.sh into standalone `js.elf` and
+    `test262-runner.elf`, running ES2024 + LibGC + Unicode/Intl + Test262 suites on MIND Core."""
+    lbd_out = ROOT / "ports/target/ladybird" / args.arch
+    js_bin = lbd_out / "js.elf"
+    t262_bin = lbd_out / "test262-runner.elf"
+    if not (js_bin.is_file() and t262_bin.is_file()):
+        subprocess.run([str(ROOT / "ports/ladybird/build.sh"), args.arch], check=True)
+    shutil.copy2(js_bin, disk / "js.elf")
+    shutil.copy2(t262_bin, disk / "t262run.elf")
+
+    lbd_dir = disk / "data/lbd"
+    t262_harness = lbd_dir / "t262/harness"
+    t262_tests = lbd_dir / "t262/test"
+    t262_harness.mkdir(parents=True, exist_ok=True)
+    t262_tests.mkdir(parents=True, exist_ok=True)
+
+    (lbd_dir / "suite.js").write_text(
+        """function must(cond, label) {
+    if (!cond) throw new Error("FAIL: " + label);
+}
+
+// 1. Classes, private fields, closures, generators
+class CounterBox {
+    #value;
+    constructor(seed) { this.#value = seed; }
+    add(delta) { this.#value += delta; return this.#value; }
+    get current() { return this.#value; }
+}
+const box = new CounterBox(10);
+must(box.add(32) === 42 && box.current === 42, "private-fields");
+
+function* fib(n) {
+    let a = 0n, b = 1n;
+    for (let i = 0; i < n; ++i) {
+        yield a;
+        [a, b] = [b, a + b];
+    }
+}
+const fibs = Array.from(fib(12));
+must(fibs[11] === 89n, "generator-bigint");
+must(((1n << 100n) + 7n) - (1n << 100n) === 7n, "bigint-100bit");
+
+// 2. TypedArrays & DataView in LibGC 16 MiB PrimitiveStorage cage
+const ab = new ArrayBuffer(64);
+const dv = new DataView(ab);
+dv.setFloat64(8, Math.PI, true);
+const f64 = new Float64Array(ab);
+must(Math.abs(f64[1] - Math.PI) < 1e-12, "typedarray-cage");
+
+// 3. Map, Set, Proxy, JSON
+const mp = new Map([["os", "mind"], ["engine", "libjs"]]);
+const px = new Proxy({ hits: 0 }, {
+    get(t, k) { t.hits += 1; return t[k]; }
+});
+void px.hits;
+must(mp.get("os") === "mind" && px.hits === 2, "map-proxy");
+must(JSON.parse(JSON.stringify({ ok: [1, 2, 3] })).ok[2] === 3, "json");
+
+// 4. Unicode case, NFC/NFD normalization, RegExp Unicode properties, Intl over ports/icu
+must("e\\u0301".normalize("NFC") === "\\u00e9", "nfc");
+must("\\u00e9".normalize("NFD") === "e\\u0301", "nfd");
+must("stra\\u00dfe".toUpperCase() === "STRASSE", "case-eszett");
+must(/^\\p{Script=Greek}+$/u.test("\\u03bb\\u03bc\\u03bd"), "regexp-greek");
+must(/^\\p{Alpha}+$/u.test("MindCore"), "regexp-alpha");
+
+const formattedUsd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(1234.5);
+must(formattedUsd.includes("1,234.5"), "intl-number:" + formattedUsd);
+const listed = new Intl.ListFormat("en-US", { type: "conjunction" }).format(["AK", "LibGC", "LibJS"]);
+must(listed === "AK, LibGC, and LibJS", "intl-list:" + listed);
+const segs = Array.from(new Intl.Segmenter("en-US", { granularity: "word" }).segment("MIND Core JS"))
+    .filter(s => s.isWordLike).map(s => s.segment);
+must(segs.join("|") === "MIND|Core|JS", "intl-segmenter:" + segs.join("|"));
+
+// 5. LibGC 32 MiB compressed-pointer heap churn
+let retained = [];
+for (let i = 0; i < 12000; ++i) {
+    const node = { idx: i, tag: "n" + (i & 15), nested: { v: i * 3 } };
+    if ((i & 255) === 0) retained.push(node);
+}
+if (typeof gc === "function") gc();
+must(retained.length === 47 && retained[10].nested.v === 2560 * 3, "libgc-churn");
+
+// 6. Promise microtask & async/await
+let asyncResult = 0;
+(async () => {
+    const a = await Promise.resolve(19);
+    const b = await new Promise(r => r(23));
+    asyncResult = a + b;
+    console.log("LADYBIRD_JS_ASYNC=" + asyncResult);
+    console.log("LADYBIRD_JS_SUITE PASS");
+})();
+""",
+        encoding="utf-8",
+    )
+
+    (t262_harness / "sta.js").write_text(
+        "function Test262Error(message) { this.message = message || ''; }\n"
+        "Test262Error.prototype.toString = function () { return 'Test262Error: ' + this.message; };\n"
+        "function $DONOTEVALUATE() { throw 'Test262: This statement should not be evaluated.'; }\n",
+        encoding="utf-8",
+    )
+    (t262_harness / "assert.js").write_text(
+        "function assert(mustBeTrue, message) {\n"
+        "  if (mustBeTrue === true) return;\n"
+        "  throw new Test262Error(message || 'Expected true');\n"
+        "}\n"
+        "assert.sameValue = function (actual, expected, message) {\n"
+        "  if (Object.is(actual, expected)) return;\n"
+        "  throw new Test262Error((message || '') + ' (' + actual + ' vs ' + expected + ')');\n"
+        "};\n",
+        encoding="utf-8",
+    )
+    (t262_harness / "doneprintHandle.js").write_text(
+        "function __consolePrintHandle__(msg) { print(msg); }\n"
+        "function $DONE(error) {\n"
+        "  if (error) {\n"
+        "    if (typeof error === 'object' && error !== null && 'name' in error) {\n"
+        "      __consolePrintHandle__('Test262:AsyncTestFailure:' + error.name + ': ' + error.message);\n"
+        "    } else {\n"
+        "      __consolePrintHandle__('Test262:AsyncTestFailure:Test262Error: ' + String(error));\n"
+        "    }\n"
+        "  } else {\n"
+        "    __consolePrintHandle__('Test262:AsyncTestComplete');\n"
+        "  }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (t262_tests / "t1_closures.js").write_text(
+        "/*---\ndescription: lexical closure and arrow capture\n---*/\n"
+        "const make = (x) => (y) => x * y + 1;\n"
+        "assert.sameValue(make(6)(7), 43);\n",
+        encoding="utf-8",
+    )
+    (t262_tests / "t2_async.js").write_text(
+        "/*---\ndescription: async test262 completion via $DONE\nflags: [async]\n---*/\n"
+        "Promise.resolve(21).then(v => v * 2).then(v => {\n"
+        "  assert.sameValue(v, 42);\n"
+        "  $DONE();\n"
+        "}, $DONE);\n",
+        encoding="utf-8",
+    )
+    (t262_tests / "t3_neg_parse.js").write_text(
+        "/*---\ndescription: negative early SyntaxError check\nnegative:\n  phase: parse\n  type: SyntaxError\n---*/\n"
+        "$DONOTEVALUATE();\n"
+        "const const = 1;\n",
+        encoding="utf-8",
+    )
+    (lbd_dir / "t262/list.txt").write_text(
+        "/data/lbd/t262/test/t1_closures.js\n"
+        "/data/lbd/t262/test/t2_async.js\n"
+        "/data/lbd/t262/test/t3_neg_parse.js\n",
+        encoding="utf-8",
+    )
+
+    sign_manifest.sign_volume(disk)
+    cpu = ["-cpu", "qemu64,+rdrand"] if args.arch == "x86_64" else []
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), ahci=args.arch == "x86_64", rtc="utc", extra=cpu)
+    try:
+        baseline = heap_used(vm)
+        require(vm.command("help js"), "Ladybird LibJS standalone JavaScript shell (Milestone 5.1)")
+        require(vm.command("help t262run"), "Ladybird LibJS test262 runner (Milestone 5.1)")
+
+        js_out = vm.command("js /data/lbd/suite.js", timeout=60)
+        require(js_out, "LADYBIRD_JS_ASYNC=42")
+        require(js_out, "LADYBIRD_JS_SUITE PASS")
+
+        t262_out = vm.command("t262run -l /data/lbd/t262/harness -i /data/lbd/t262/list.txt", timeout=60)
+        require(t262_out, '"test":"/data/lbd/t262/test/t1_closures.js"')
+        require(t262_out, '"test":"/data/lbd/t262/test/t2_async.js"')
+        require(t262_out, '"test":"/data/lbd/t262/test/t3_neg_parse.js"')
+        assert t262_out.count('"result":"passed"') == 3, t262_out
+        require(t262_out, "DONE 3")
+
+        assert "FAULT PID=" not in vm.command("faults")
+        assert heap_used(vm) == baseline
+        print(f"PASS: ladybird (264-LBD-0001, arch={args.arch}): Milestone 5.1 `js.elf` and `test262-runner.elf` "
+              f"cross-compiled outside `02_build.sh` ran ES2024, LibGC 32 MiB region, 16 MiB PrimitiveStorage cage, "
+              f"Unicode/Intl over `ports/icu`, and Test262 batch harness with zero faults and full heap reclamation",
+              flush=True)
+    finally:
+        vm.close()
+        (Path(tempfile.gettempdir()) / f"mind-core-ladybird-{args.cpus}cpu.log").write_text(vm.log)
+
+
 def download_runs(vm, release, port, big, small, cut, rules):
     url = f"http://10.0.2.2:{port}"
     size = len(big)
@@ -29554,6 +29741,9 @@ def main():
                 continue
             if suite == "posix":  # 650-DEV-0002 & 650-DEV-0003: C11 and C++23 over ports/posix/ libmind_posix.a
                 posix_check(args, disk)
+                continue
+            if suite == "ladybird":  # 264-LBD-0001: Ladybird Milestone 5.1 js.elf and test262-runner.elf
+                ladybird_check(args, disk)
                 continue
             if suite == "netbench":
                 netbench_suite(args, disk)

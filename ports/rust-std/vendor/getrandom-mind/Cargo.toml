@@ -8,5 +8,8 @@ description = "MIND Core ports getrandom 0.4 adapter over libmind_posix getentro
 [features]
 default = []
 std = []
+sys_rng = []
+unstable = []
+linux_disable_fallback = []
 wasm_js = []
 rustc-dep-of-std = []

@@ -19,7 +19,7 @@ import shutil
 import subprocess
 import sys
 
-SCRIPT_Version = "650-DEV-0017-v7"
+SCRIPT_Version = "650-DEV-0017-v8"
 
 MIND_LIBC_RS = r'''//! MIND Core user-space `libc` declarations matching `ports/posix/` (`libmind_posix.a`, 650-DEV-0017).
 #![allow(non_camel_case_types, non_upper_case_globals, non_snake_case, dead_code)]
@@ -315,6 +315,7 @@ extern "C" {
     pub fn clock_gettime(clk_id: clockid_t, tp: *mut timespec) -> c_int;
     pub fn clock_getres(clk_id: clockid_t, tp: *mut timespec) -> c_int;
     pub fn tzset();
+    pub fn alarm(seconds: c_uint) -> c_uint;
     pub fn usleep(secs: c_uint) -> c_int;
 
     pub fn getentropy(buf: *mut core::ffi::c_void, buflen: size_t) -> c_int;

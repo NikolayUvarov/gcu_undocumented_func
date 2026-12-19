@@ -62,11 +62,13 @@ fn scan_dir(root: &Path, dir: &Path, violations: &mut Vec<String>) {
                 .unwrap_or(&path)
                 .to_string_lossy()
                 .replace('\\', "/");
-            // Issue 264: nothing of Ladybird enters `ports/` or `docs/` until all prerequisite rows are in `main`.
+            // Issue 264: Ladybird port files in `ports/` and `docs/` stay strictly inside `ports/ladybird/` and `docs/ports/ladybird/`.
             if (rel.starts_with("ports/") || rel.starts_with("docs/"))
                 && rel.to_ascii_lowercase().contains("ladybird")
+                && !rel.starts_with("ports/ladybird/")
+                && !rel.starts_with("docs/ports/ladybird/")
             {
-                violations.push(format!("forbidden premature ladybird path (issue 264): {rel}"));
+                violations.push(format!("ladybird file outside ports/ladybird/ or docs/ports/ladybird/ (issue 264): {rel}"));
                 continue;
             }
             let Some(ext) = path.extension().and_then(|s| s.to_str()) else {

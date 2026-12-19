@@ -72,6 +72,19 @@ template <> struct numeric_limits<double> {
     static constexpr double quiet_NaN() noexcept { return __builtin_nan(""); }
 };
 
+template <> struct numeric_limits<long double> {
+    static constexpr bool is_specialized = true;
+    static constexpr bool is_signed = true;
+    static constexpr bool is_integer = false;
+    static constexpr int digits = __LDBL_MANT_DIG__;
+    static constexpr long double min() noexcept { return __LDBL_MIN__; }
+    static constexpr long double max() noexcept { return __LDBL_MAX__; }
+    static constexpr long double lowest() noexcept { return -__LDBL_MAX__; }
+    static constexpr long double epsilon() noexcept { return __LDBL_EPSILON__; }
+    static constexpr long double infinity() noexcept { return __builtin_huge_vall(); }
+    static constexpr long double quiet_NaN() noexcept { return __builtin_nanl(""); }
+};
+
 } // namespace std
 
 #endif

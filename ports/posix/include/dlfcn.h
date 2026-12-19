@@ -10,11 +10,19 @@
 extern "C" {
 #endif
 
+typedef struct {
+    const char *dli_fname;
+    void       *dli_fbase;
+    const char *dli_sname;
+    void       *dli_saddr;
+} Dl_info;
+
 /* Returns NULL and populates dlerror() on static-PIE MIND Core (MC-12.3). */
 void *dlopen(const char *filename, int flags);
 void *dlsym(void *handle, const char *symbol);
 int dlclose(void *handle);
 char *dlerror(void);
+static inline int dladdr(const void *addr, Dl_info *info) { (void)addr; (void)info; return 0; }
 
 #ifdef __cplusplus
 }

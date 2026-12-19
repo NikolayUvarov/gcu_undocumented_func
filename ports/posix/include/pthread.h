@@ -1,6 +1,7 @@
 #ifndef _MIND_POSIX_PTHREAD_H
 #define _MIND_POSIX_PTHREAD_H
 
+#include <sched.h>
 #include <stdint.h>
 #include <sys/types.h>
 #include <time.h>
@@ -35,13 +36,44 @@ typedef struct {
     int32_t state;
 } pthread_rwlock_t;
 
-typedef void pthread_attr_t;
-typedef void pthread_condattr_t;
-typedef void pthread_rwlockattr_t;
+typedef struct {
+    unsigned long stacksize;
+    int detachstate;
+} pthread_attr_t;
+typedef struct {
+    int clock_id;
+} pthread_condattr_t;
+typedef struct {
+    int pshared;
+} pthread_rwlockattr_t;
+
+#define PTHREAD_CREATE_JOINABLE 0
+#define PTHREAD_CREATE_DETACHED 1
+#define PTHREAD_PROCESS_PRIVATE 0
+#define PTHREAD_PROCESS_SHARED  1
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+static inline int pthread_attr_init(pthread_attr_t *attr) { if (attr) { attr->stacksize = 0; attr->detachstate = 0; } return 0; }
+static inline int pthread_attr_destroy(pthread_attr_t *attr) { (void)attr; return 0; }
+static inline int pthread_attr_setstacksize(pthread_attr_t *attr, unsigned long sz) { if (attr) attr->stacksize = sz; return 0; }
+static inline int pthread_attr_getstacksize(const pthread_attr_t *attr, unsigned long *sz) { if (sz) *sz = attr ? attr->stacksize : (8UL << 20); return 0; }
+static inline int pthread_attr_setdetachstate(pthread_attr_t *attr, int st) { if (attr) attr->detachstate = st; return 0; }
+
+static inline int pthread_condattr_init(pthread_condattr_t *attr) { if (attr) attr->clock_id = 0; return 0; }
+static inline int pthread_condattr_destroy(pthread_condattr_t *attr) { (void)attr; return 0; }
+static inline int pthread_condattr_setclock(pthread_condattr_t *attr, clockid_t clk) { if (attr) attr->clock_id = (int)clk; return 0; }
+
+static inline int pthread_rwlockattr_init(pthread_rwlockattr_t *attr) { if (attr) attr->pshared = 0; return 0; }
+static inline int pthread_rwlockattr_destroy(pthread_rwlockattr_t *attr) { (void)attr; return 0; }
+static inline int pthread_rwlockattr_setpshared(pthread_rwlockattr_t *attr, int p) { if (attr) attr->pshared = p; return 0; }
+
+static inline int pthread_setname_np(pthread_t thread, const char *name) { (void)thread; (void)name; return 0; }
+static inline int pthread_getname_np(pthread_t thread, char *buf, unsigned long len) { (void)thread; if (buf && len) buf[0] = '\0'; return 0; }
+static inline int pthread_setschedparam(pthread_t thread, int policy, const struct sched_param *param) { (void)thread; (void)policy; (void)param; return 0; }
+static inline int pthread_mutexattr_setpshared(pthread_mutexattr_t *attr, int pshared) { (void)attr; (void)pshared; return 0; }
 
 pthread_t pthread_self(void);
 int pthread_equal(pthread_t t1, pthread_t t2);
@@ -67,7 +99,9 @@ int pthread_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex, const s
 int pthread_rwlock_init(pthread_rwlock_t *rwlock, const pthread_rwlockattr_t *attr);
 int pthread_rwlock_destroy(pthread_rwlock_t *rwlock);
 int pthread_rwlock_rdlock(pthread_rwlock_t *rwlock);
+int pthread_rwlock_tryrdlock(pthread_rwlock_t *rwlock);
 int pthread_rwlock_wrlock(pthread_rwlock_t *rwlock);
+int pthread_rwlock_trywrlock(pthread_rwlock_t *rwlock);
 int pthread_rwlock_unlock(pthread_rwlock_t *rwlock);
 
 int pthread_key_create(pthread_key_t *key, void (*destructor)(void *));

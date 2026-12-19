@@ -78,7 +78,7 @@ case "${ARCH}" in
     aarch64)
         CLANG_TRIPLE="aarch64-unknown-none-elf"
         GXX_FALLBACK="aarch64-linux-gnu-g++"
-        ARCH_CXXFLAGS=()
+        ARCH_CXXFLAGS=("-mno-outline-atomics")
         ;;
     *)
         echo "mind-cxx: unsupported architecture '${ARCH}' (expected x86_64 or aarch64)" >&2
@@ -137,6 +137,8 @@ TARGET_ROOT="${CARGO_TARGET_DIR:-${POSIX_DIR}/target}"
 STATICLIB="${TARGET_ROOT}/${ARCH}-unknown-mind/release/libmind_posix.a"
 if mind_sysroot_needs_rebuild "${STATICLIB}" "${SYSROOT_DIR}"; then
     "${SCRIPT_DIR}/build_sysroot.sh" "${ARCH}" >&2
+elif mind_posix_needs_refresh "${STATICLIB}"; then
+    "${SCRIPT_DIR}/build_sysroot.sh" --posix-only "${ARCH}" >&2
 fi
 
 # Hosted C++ mode (-fno-builtin without -ffreestanding) keeps int main(...) unmangled under Clang.
@@ -160,6 +162,9 @@ COMMON_CXXFLAGS=(
     "-fno-asynchronous-unwind-tables"
     "-ffunction-sections"
     "-fdata-sections"
+    "-U__linux__"
+    "-Ulinux"
+    "-U__gnu_linux__"
     "-D__MIND__=1"
     "${CLANG_EXTRA_FLAGS[@]}"
     "${ARCH_CXXFLAGS[@]}"

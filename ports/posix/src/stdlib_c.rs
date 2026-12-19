@@ -51,7 +51,8 @@ struct AllocHeader {
     magic: usize,
     raw_base: usize,
     total_bytes: usize,
-    total_align: usize,
+    heap_align: usize,
+    user_align: usize,
     user_bytes: usize,
 }
 
@@ -63,12 +64,22 @@ unsafe fn alloc_with_align(size: usize, align: usize, zeroed: bool) -> *mut c_vo
         return ptr::null_mut();
     }
     let header_size = core::mem::size_of::<AllocHeader>();
-    let pad = header_size.next_multiple_of(real_align);
-    let Some(total) = pad.checked_add(real_size) else {
-        set_errno(ENOMEM);
-        return ptr::null_mut();
+    let heap_align = real_align.min(mind::heap::PAGE);
+    let total = if real_align <= mind::heap::PAGE {
+        let pad = header_size.next_multiple_of(real_align);
+        let Some(t) = pad.checked_add(real_size) else {
+            set_errno(ENOMEM);
+            return ptr::null_mut();
+        };
+        t
+    } else {
+        let Some(t) = real_size.checked_add(real_align).and_then(|n| n.checked_add(header_size)) else {
+            set_errno(ENOMEM);
+            return ptr::null_mut();
+        };
+        t
     };
-    let Ok(layout) = Layout::from_size_align(total, real_align) else {
+    let Ok(layout) = Layout::from_size_align(total, heap_align) else {
         set_errno(ENOMEM);
         return ptr::null_mut();
     };
@@ -77,13 +88,18 @@ unsafe fn alloc_with_align(size: usize, align: usize, zeroed: bool) -> *mut c_vo
         set_errno(ENOMEM);
         return ptr::null_mut();
     }
-    let user_ptr = base.add(pad);
+    let user_ptr = if real_align <= mind::heap::PAGE {
+        base.add(header_size.next_multiple_of(real_align))
+    } else {
+        ((base as usize) + header_size).next_multiple_of(real_align) as *mut u8
+    };
     let hdr_ptr = (user_ptr as *mut AllocHeader).sub(1);
     hdr_ptr.write(AllocHeader {
         magic: HEADER_MAGIC,
         raw_base: base as usize,
         total_bytes: total,
-        total_align: real_align,
+        heap_align,
+        user_align: real_align,
         user_bytes: size,
     });
     user_ptr as *mut c_void
@@ -113,8 +129,8 @@ pub unsafe extern "C" fn free(p: *mut c_void) {
     if hdr.magic != HEADER_MAGIC {
         return;
     }
-    hdr_ptr.write(AllocHeader { magic: 0, raw_base: 0, total_bytes: 0, total_align: 0, user_bytes: 0 });
-    if let Ok(layout) = Layout::from_size_align(hdr.total_bytes, hdr.total_align) {
+    hdr_ptr.write(AllocHeader { magic: 0, raw_base: 0, total_bytes: 0, heap_align: 0, user_align: 0, user_bytes: 0 });
+    if let Ok(layout) = Layout::from_size_align(hdr.total_bytes, hdr.heap_align) {
         raw_heap_dealloc(hdr.raw_base as *mut u8, layout);
     }
 }
@@ -133,7 +149,7 @@ pub unsafe extern "C" fn realloc(p: *mut c_void, new_size: usize) -> *mut c_void
         set_errno(EINVAL);
         return ptr::null_mut();
     }
-    let next = alloc_with_align(new_size, hdr.total_align, false);
+    let next = alloc_with_align(new_size, hdr.user_align, false);
     if next.is_null() {
         return ptr::null_mut();
     }
@@ -190,6 +206,9 @@ pub unsafe extern "C" fn __mind_posix_rust_alloc(size: usize, align: usize) -> *
     if size == 0 {
         return align as *mut u8;
     }
+    if align > mind::heap::PAGE {
+        return alloc_with_align(size, align, false) as *mut u8;
+    }
     raw_heap_alloc(layout)
 }
 
@@ -201,12 +220,19 @@ pub unsafe extern "C" fn __mind_posix_rust_alloc_zeroed(size: usize, align: usiz
     if size == 0 {
         return align as *mut u8;
     }
+    if align > mind::heap::PAGE {
+        return alloc_with_align(size, align, true) as *mut u8;
+    }
     raw_heap_alloc_zeroed(layout)
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn __mind_posix_rust_dealloc(p: *mut u8, size: usize, align: usize) {
     if p.is_null() || size == 0 {
+        return;
+    }
+    if align > mind::heap::PAGE {
+        free(p as *mut c_void);
         return;
     }
     if let Ok(layout) = Layout::from_size_align(size, align) {
@@ -227,6 +253,14 @@ pub unsafe extern "C" fn __mind_posix_rust_realloc(
     }
     if p.is_null() || old_size == 0 {
         return __mind_posix_rust_alloc(new_size, align);
+    }
+    if align > mind::heap::PAGE {
+        let next = alloc_with_align(new_size, align, false) as *mut u8;
+        if !next.is_null() {
+            ptr::copy_nonoverlapping(p, next, old_size.min(new_size));
+            free(p as *mut c_void);
+        }
+        return next;
     }
     let Ok(old_layout) = Layout::from_size_align(old_size, align) else {
         return ptr::null_mut();

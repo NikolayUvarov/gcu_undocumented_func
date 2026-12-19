@@ -11,6 +11,7 @@
 #define EAI_SOCKTYPE (-7)
 #define EAI_SERVICE  (-8)
 #define EAI_MEMORY   (-10)
+#define EAI_SYSTEM   (-11)
 
 struct addrinfo {
     int ai_flags;

@@ -247,6 +247,23 @@ pub unsafe extern "C" fn mktime(tm: *mut Tm) -> i64 {
     secs
 }
 
+#[cfg_attr(target_os = "none", no_mangle)]
+pub unsafe extern "C" fn timegm(tm: *mut Tm) -> i64 {
+    mktime(tm)
+}
+
+#[repr(C)]
+pub struct TzName([*mut c_char; 2]);
+unsafe impl Sync for TzName {}
+
+static mut UTC_NAME_BUF: [u8; 4] = *b"UTC\0";
+
+#[no_mangle]
+pub static mut tzname: [*mut c_char; 2] = [
+    &raw mut UTC_NAME_BUF as *mut c_char,
+    &raw mut UTC_NAME_BUF as *mut c_char,
+];
+
 fn push_dec2(out: &mut Vec<u8>, v: i32, pad: u8) {
     let n = v.clamp(0, 99) as u8;
     if n < 10 {

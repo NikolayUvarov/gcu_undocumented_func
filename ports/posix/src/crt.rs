@@ -343,3 +343,35 @@ pub unsafe extern "C" fn unsetenv(name: *const c_char) -> c_int {
     rt.rebuild_env_ptrs();
     0
 }
+
+#[no_mangle]
+pub unsafe extern "C" fn secure_getenv(name: *const c_char) -> *mut c_char {
+    getenv(name)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn putenv(string: *mut c_char) -> c_int {
+    let Some(s) = c_str_slice(string as *const c_char) else {
+        return fail_i32(EINVAL);
+    };
+    let Some(eq) = s.find('=') else {
+        let Ok(k_cs) = CString::new(s) else {
+            return fail_i32(ENOMEM);
+        };
+        return unsetenv(k_cs.as_ptr());
+    };
+    let k = &s[..eq];
+    let v = &s[eq + 1..];
+    let (Ok(k_cs), Ok(v_cs)) = (CString::new(k), CString::new(v)) else {
+        return fail_i32(ENOMEM);
+    };
+    setenv(k_cs.as_ptr(), v_cs.as_ptr(), 1)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn clearenv() -> c_int {
+    let rt = &mut *RT.0.get();
+    rt.env_strings.clear();
+    rt.rebuild_env_ptrs();
+    0
+}
