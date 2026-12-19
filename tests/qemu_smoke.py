@@ -2514,8 +2514,10 @@ def tool_log(vm, output, tool):
     """The path of the full log the tool named on its last line, and the log's text."""
     path = re.search(rf"full log: ((?:log:{tool}\d{{4}}(?:-\d)?|ram:{tool}-\d{{3}})\.txt)", output)
     assert path, output[-2000:]
-    vm.send(f"cat {path[1]}\n")
-    return path[1], vm.expect("MIND> ", timeout=60, after=f"cat {path[1]}\n")
+    # Pipe through `grep ^` so shell's `cat` uses its 1 MiB pipe capture rather than its 16 KiB screen cap (check's log > 24 KiB).
+    cmd = f"cat {path[1]} | grep ^"
+    vm.send(f"{cmd}\n")
+    return path[1], vm.expect("MIND> ", timeout=60, after=f"{cmd}\n")
 
 
 def kbench_check(vm):
