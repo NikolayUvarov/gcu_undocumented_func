@@ -158,3 +158,25 @@ restart. Use the same camera controls.
 | 30 / 36 / 42 | Both candidate IDs, v2 / v3 / v5 layout |
 
 Presence in this map grants no access and conveys no regulator state.
+
+## SDCC2 candidate ownership
+
+Use `--sdc2-owners` for a separate v3-only image. It checks every
+map word twice and requires exactly one entry for each candidate and
+neither in reserved channel 511. It then samples the two ownership
+words twice each. No observer command, peripheral transaction or card
+access. Use the same reset and camera precautions as for the map.
+
+| Seconds | Observation |
+|---|---|
+| 0 | Entry check or synchronous exception |
+| 6 | Unsupported layout |
+| 12 | Unstable or all-ones sample |
+| 18 | Missing, ambiguous or reserved entry |
+| 24 | Neither ownership field reports EE 0 |
+| 30 | L2 candidate alone reports EE 0 |
+| 36 | L5 candidate alone reports EE 0 |
+| 42 | Both report EE 0 |
+
+These fields describe ownership only. See the [board record](../../docs/boards/xiaomi-mi-max3.md)
+for their precise scope and sources.
