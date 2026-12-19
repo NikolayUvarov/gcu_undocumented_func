@@ -79,6 +79,9 @@ pad_level:
     add     w2, w2, #6
     b       delay
     .else
+    .ifdef SDC2_POWER
+    .set    SDC2_HOST, 1
+    .endif
     .ifdef SDC2_HOST
     /* Only the two GCC branch enable bits are writable. Leave active or ambiguous branches alone. */
     mov     w2, #6
@@ -120,17 +123,29 @@ pad_level:
     mov     w2, #12
     gate    8, w6, release_ahb
     gate    4, w7, release_apps
-    /* Take two snapshots, excluding command, transfer and interrupt registers. */
+    /* Read no command, data, response or interrupt acknowledgement registers. */
     mov     w2, #18
     movz    x13, #0x4000
     movk    x13, #0xc08, lsl #16
     ldr     w14, [x13, #0x40]
     ldr     w15, [x13, #0x24]
     ldrb    w16, [x13, #0x29]
+    .ifdef SDC2_POWER
+    movz    x17, #0xb000
+    movk    x17, #0x399, lsl #16
+    ldr     w3, [x13, #0x240]
+    ldr     w4, [x13, #0x20c]
+    ldr     w0, [x17]
+    .endif
     dsb     sy
     ldr     w8, [x13, #0x40]
     ldr     w9, [x13, #0x24]
     ldrb    w12, [x13, #0x29]
+    .ifdef SDC2_POWER
+    ldr     w19, [x13, #0x240]
+    ldr     w20, [x13, #0x20c]
+    ldr     w17, [x17]
+    .endif
     dsb     sy
     cmp     w14, w8
     b.ne    release_apps
@@ -145,9 +160,35 @@ pad_level:
     b.ne    release_apps
     cmp     w16, #255
     b.eq    release_apps
+    .ifdef SDC2_POWER
+    cmp     w3, w19
+    b.ne    release_apps
+    cmp     w4, w20
+    b.ne    release_apps
+    cmp     w0, w17
+    b.ne    release_apps
+    cmn     w3, #1
+    b.eq    release_apps
+    cmn     w4, #1
+    b.eq    release_apps
+    cmn     w0, #1
+    b.eq    release_apps
+    mov     w2, #24
+    tbnz    w16, #0, release_apps
+    tst     w3, #15
+    b.ne    release_apps
+    mov     w2, #30
+    tbnz    w4, #15, release_apps
+    mov     w2, #36
+    mov     w8, #0xdfff
+    tst     w0, w8
+    b.eq    release_apps
+    mov     w2, #42
+    .else
     mov     w2, #24
     tbz     w16, #0, release_apps
     mov     w2, #30
+    .endif
 
     /* Release only the gates acquired here, in reverse order. */
     .macro release off, saved

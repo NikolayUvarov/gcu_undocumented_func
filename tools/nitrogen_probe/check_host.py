@@ -83,19 +83,28 @@ class PadTest(RegisterModel):
             self.assertEqual(self.probe(**{name: 0xffffffff}), 0)
 
 
+STATUS, VENDOR, PADS = SD + 0x240, SD + 0x20c, 0x0399b000
+
+
 class RegisterTest(RegisterModel):
+    extra = False
+
     @classmethod
     def setUpClass(cls):
-        cls.image = build.host_image()
+        cls.image = build.power_image() if cls.extra else build.host_image()
         offset = cls.locate()
         cls.start = offset(r"mov\s+w2, #0x6\b")
 
-    def probe(self, initial=(OFF, OFF), power=0, caps=0x07600000, present=0, stuck=0, drift=0, release_fault=False):
+    def probe(self, initial=(OFF, OFF), power=0, caps=0x07600000, present=0, stuck=0, drift=0,
+              release_fault=False, status=0, vendor=0xa9c, pads=0):
         vm = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
         for base in (CODE, GCC, SD):
             vm.mem_map(base, 4096)
         vm.mem_write(CODE, self.image)
         regs = {AHB: initial[0], APPS: initial[1], POWER: power, CAP: caps, PRESENT: present}
+        if self.extra:
+            vm.mem_map(PADS, 4096)
+            regs.update({STATUS: status, VENDOR: vendor, PADS: pads})
         widths = {k: 1 if k == POWER else 4 for k in regs}
         writes, reads = [], []
 
@@ -112,7 +121,7 @@ class RegisterTest(RegisterModel):
                 elif not release_fault or addr != APPS:
                     regs[addr] = value | OFF
                 return
-            if addr >= SD:
+            if addr not in (AHB, APPS):
                 self.assertEqual([regs[r] & (OFF | 1) for r in (AHB, APPS)], [1, 1])
             if addr == drift and addr in reads:
                 regs[addr] ^= 1
@@ -124,7 +133,7 @@ class RegisterTest(RegisterModel):
         vm.emu_start(self.start, self.end, count=150000)
         pc = vm.reg_read(UC_ARM64_REG_PC)
         self.assertIn(pc, (self.end, self.reset))
-        return vm.reg_read(UC_ARM64_REG_W2), writes, [k for k in reads if k >= SD]
+        return vm.reg_read(UC_ARM64_REG_W2), writes, [k for k in reads if k not in (AHB, APPS)]
 
     def test_untouched(self):
         for state in [(1, OFF), (OFF, 1), (0, 0), (1, 1), (OFF, OFF | 1)]:
@@ -135,14 +144,34 @@ class RegisterTest(RegisterModel):
         self.assertEqual(self.probe(stuck=AHB), (12, [(AHB, 1), (AHB, 0)], []))
         self.assertEqual(self.probe(stuck=APPS), (12, [(AHB, 1), (APPS, 1), (APPS, 0), (AHB, 0)], []))
 
-    def test_read_and_release(self):
-        for params, result in [({}, 24), (dict(power=15), 30), (dict(power=255), 18),
-                               (dict(caps=0), 18), (dict(caps=0xffffffff), 18), (dict(drift=POWER), 18),
-                               (dict(present=3), 18), (dict(drift=PRESENT), 18), (dict(drift=CAP), 18),
-                               (dict(initial=(OFF | 0x100, OFF | 0x200)), 24), (dict(release_fault=True), 0)]:
+    def assert_samples(self, cases, sample):
+        for params, result in cases:
             with self.subTest(params=params):
                 self.assertEqual(self.probe(**params), (result, [(AHB, 1), (APPS, 1), (APPS, 0), (AHB, 0)],
-                                                         [CAP, PRESENT, POWER] * 2))
+                                                         sample * 2))
+
+    def test_read_and_release(self):
+        cases = [({}, 24), (dict(power=15), 30), (dict(power=255), 18),
+                               (dict(caps=0), 18), (dict(caps=0xffffffff), 18), (dict(drift=POWER), 18),
+                               (dict(present=3), 18), (dict(drift=PRESENT), 18), (dict(drift=CAP), 18),
+                               (dict(initial=(OFF | 0x100, OFF | 0x200)), 24), (dict(release_fault=True), 0)]
+        self.assert_samples(cases, [CAP, PRESENT, POWER])
+
+
+class PowerTest(RegisterTest):
+    extra = True
+
+    def test_read_and_release(self):
+        cases = [({}, 36), (dict(pads=0x2000), 36), (dict(pads=0x1fe4), 42),
+                 (dict(status=16, vendor=1 << 16, pads=1), 42),
+                 (dict(power=1), 24), (dict(vendor=1 << 15), 30),
+                 (dict(status=4, vendor=1 << 15), 24), (dict(power=255), 18),
+                 (dict(caps=0), 18), (dict(present=1), 18), (dict(release_fault=True), 0)]
+        cases.extend((dict(status=1 << bit), 24) for bit in range(4))
+        cases.extend(({key: 0xffffffff}, 18) for key in ("status", "vendor", "pads"))
+        sample = [CAP, PRESENT, POWER, STATUS, VENDOR, PADS]
+        cases.extend((dict(drift=reg), 18) for reg in sample)
+        self.assert_samples(cases, sample)
 
 
 if __name__ == "__main__":
