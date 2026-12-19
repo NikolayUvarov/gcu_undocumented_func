@@ -27,5 +27,5 @@ MOB's message of 2026-11-29 (`KRN/2026-11-29T1003Z-MOB-the-orange-pi-zero-3s-fir
 
 ## Related
 
-- [100004-PRT-0019](100004-PRT-0019-the-status-led-blinks-with-the-tick.md) (the same message's other ask).
+- [100004-PRT-0019](../issues-done/100004-PRT-0019-the-status-led-blinks-with-the-tick.done) (the same message's other ask).
 - [100000-PRT-0009](../issues-done/100000-PRT-0009-the-board-from-the-device-tree.done) (starting without a screen).

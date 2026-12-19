@@ -58,6 +58,6 @@ and 77 USB and JR510 checks. AAVMF on an emulated disk loaded 31 on trial,
 selected 30 after no confirmation, and selected 30 again after an altered
 usb_hid.elf in the trial slot. The disk passed fsck. At that time the phone still ran B30.
 
-On 2026-12-17 the [wired update](100005-MOB-0081-poco-effector-update.md)
+On 2026-12-17 the [wired update](../issues-done/100005-MOB-0081-poco-effector-update.done)
 confirmed 31 in A. Later bench upgrades replaced that version. The
 wallpaper clearance still needs a visual check and APP review.

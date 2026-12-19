@@ -1,0 +1,106 @@
+//! Host tests of flow grants in `netstack/src/policy.rs` (264-NET-0117): name resolution under a `browse` grant through
+//! the configured resolver without opening raw UDP, private-address refusal (MC-11.6), and binding a package helper's
+//! grant to its task PID (MC-3.1, MC-3.8).
+#![allow(dead_code)]
+extern crate alloc;
+
+#[path = "../libmind/src/network.rs"]
+pub mod network_impl;
+#[path = "../libmind/src/idl/codec.rs"]
+pub mod codec_impl;
+
+pub mod mind {
+    #[macro_export]
+    macro_rules! host_println { ($($t:tt)*) => {{ let _ = format_args!($($t)*); }} }
+    pub use crate::host_println as println;
+    pub use crate::network_impl as network;
+    pub mod idl {
+        pub use crate::codec_impl as codec;
+        pub mod socket {
+            use super::codec::Text;
+            #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+            pub enum Error { NoNetwork, NoSocket, Closed, Again, Refused, Timeout, Invalid, Limit, Unreachable, NotFound, Denied }
+            #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+            pub enum Protocol { Tcp, Udp, Icmp }
+            #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+            pub struct Rule { pub address: u32, pub port: u16, pub protocol: Protocol }
+            #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+            pub struct Usage { pub sent: u64, pub received: u64, pub sockets: u32, pub left_ms: u32 }
+            #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+            pub struct ListenRule { pub port: u16, pub network: u32, pub prefix: u8 }
+            #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+            pub struct Named { pub address: u32, pub name: Text<253> }
+            #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+            pub struct Proxy { pub address: u32, pub port: u16 }
+        }
+    }
+}
+
+#[path = "../netstack/src/policy.rs"]
+mod policy;
+
+use mind::idl::socket::{Error, Protocol, Rule};
+use policy::Policy;
+
+fn ip(a: u8, b: u8, c: u8, d: u8) -> u32 { u32::from_be_bytes([a, b, c, d]) }
+
+#[test]
+fn browse_grant_resolves_only_at_configured_resolver_and_refuses_raw_udp_and_private_tcp() {
+    let mut p = Policy::default();
+    let rules = [Rule { address: 0, port: 80, protocol: Protocol::Tcp }, Rule { address: 0, port: 443, protocol: Protocol::Tcp }];
+    p.set(7, &rules, 600, 1_000_000, 1000).unwrap();
+
+    let resolver = (ip(10, 0, 2, 3), 5353);
+    // Default resolver (0, 0) and exact configured resolver succeed.
+    assert_eq!(p.allows_resolve(7, 0, 0, resolver, 1500), Ok(()));
+    assert_eq!(p.allows_resolve(7, 0, 5353, resolver, 1500), Ok(()));
+    assert_eq!(p.allows_resolve(7, ip(10, 0, 2, 3), 0, resolver, 1500), Ok(()));
+    assert_eq!(p.allows_resolve(7, ip(10, 0, 2, 3), 5353, resolver, 1500), Ok(()));
+    // Another DNS server or another port is refused (Denied).
+    assert_eq!(p.allows_resolve(7, ip(8, 8, 8, 8), 53, resolver, 1500), Err(Error::Denied));
+    assert_eq!(p.allows_resolve(7, ip(10, 0, 2, 3), 53, resolver, 1500), Err(Error::Denied));
+    assert_eq!(p.allows_resolve(7, 0, 53, resolver, 1500), Err(Error::Denied));
+
+    // Raw UdpOpen and UdpSend (even to the configured resolver) stay Denied.
+    assert_eq!(p.allows(7, Protocol::Udp, 0, 0, 1500), Err(Error::Denied));
+    assert_eq!(p.allows(7, Protocol::Udp, ip(10, 0, 2, 3), 5353, 1500), Err(Error::Denied));
+
+    // Public TCP on granted ports succeeds; ungranted port and private/loopback addresses are Denied (MC-11.6).
+    assert_eq!(p.allows(7, Protocol::Tcp, ip(93, 184, 216, 34), 443, 1500), Ok(()));
+    assert_eq!(p.allows(7, Protocol::Tcp, ip(93, 184, 216, 34), 8080, 1500), Err(Error::Denied));
+    for private in [ip(10, 0, 2, 2), ip(127, 0, 0, 1), ip(192, 168, 1, 1), ip(172, 16, 0, 1), ip(169, 254, 1, 1)] {
+        assert_eq!(p.allows(7, Protocol::Tcp, private, 80, 1500), Err(Error::Denied));
+    }
+
+    // A grant without `browse` or `dns` cannot resolve.
+    p.set(8, &[Rule { address: ip(93, 184, 216, 34), port: 443, protocol: Protocol::Tcp }], 600, 1_000_000, 1000).unwrap();
+    assert_eq!(p.allows_resolve(8, 0, 0, resolver, 1500), Err(Error::Denied));
+}
+
+#[test]
+fn package_helper_grant_binds_to_its_task_and_refuses_sibling_tasks() {
+    let mut p = Policy::default();
+    p.set(3, &[Rule { address: 0, port: 80, protocol: Protocol::Tcp }], 600, 1_000_000, 0).unwrap();
+    // Prepared for <package>/<helper>: `bind(3, 0)` arms first-caller latching until `bind(3, pid)` arrives.
+    assert_eq!(p.bind(3, 0), Ok(None));
+    assert_eq!(p.owner(3, 10), Ok(0));
+
+    // Helper PID 42 arrives first (as on SMP before the launcher's `bind` completes): latched to 42; sibling PID 43 is Denied.
+    assert_eq!(p.check_caller(3, 42, true, 10), Ok(()));
+    assert_eq!(p.owner(3, 10), Ok(42));
+    assert_eq!(p.check_caller(3, 43, true, 10), Err(Error::Denied));
+    assert_eq!(p. bind(3, 42), Ok(None));
+    assert_eq!(p.check_caller(3, 42, true, 20), Ok(()));
+    assert_eq!(p.check_caller(3, 43, true, 20), Err(Error::Denied));
+    // Non-direct service calls (`tls` after checking `owner == 42`) remain permitted on the live grant.
+    assert_eq!(p.check_caller(3, 19, false, 20), Ok(()));
+
+    // If an unwanted PID latched before `bind(4, 50)`, `bind` displaces it and returns the displaced PID for cleanup.
+    p.set(4, &[Rule { address: 0, port: 443, protocol: Protocol::Tcp }], 600, 1_000_000, 0).unwrap();
+    assert_eq!(p.bind(4, 0), Ok(None));
+    assert_eq!(p.check_caller(4, 99, true, 10), Ok(()));
+    assert_eq!(p.bind(4, 50), Ok(Some(99)));
+    assert_eq!(p.owner(4, 15), Ok(50));
+    assert_eq!(p.check_caller(4, 99, true, 15), Err(Error::Denied));
+    assert_eq!(p.check_caller(4, 50, true, 15), Ok(()));
+}

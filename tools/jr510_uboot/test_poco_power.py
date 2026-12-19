@@ -9,7 +9,7 @@ import poco_power as power
 def record():
     samples = {}
     for cap in (2, 5):
-        samples[str(cap)] = dict(pdev_half_dbm=2*cap, vdev_half_dbm=2*cap,
+        samples[str(cap)] = dict(pdev_half_dbm=2*cap, vdev_dbm=cap,
                                  start_dbm=cap, stats_half_dbm=2*cap, rssi_dbm=[-55 + cap]*50)
     return dict(date="2026-12-17", firmware="sample", board="unit", receiver="other",
                 distance_cm=100, country="UZ", mhz=2447, samples=samples)
@@ -38,12 +38,22 @@ class Power(unittest.TestCase):
                 compare(dict(record(), **{field: value}))
 
     def test_incomplete_stale_or_unusable_measurements(self):
-        for key, value in (("vdev_half_dbm", 10), ("pdev_half_dbm", 10), ("stats_half_dbm", 10),
+        for key, value in (("vdev_dbm", 4), ("vdev_dbm", 5), ("pdev_half_dbm", 10), ("stats_half_dbm", 10),
                            ("start_dbm", 5), ("rssi_dbm", [-55]*49), ("rssi_dbm", [-55]*51),
                            ("rssi_dbm", [0]*50), ("rssi_dbm", [-127]*50), ("rssi_dbm", [False]*50)):
             data = record()
             data["samples"]["2"][key] = value
             with self.assertRaises(ValueError):
+                compare(data)
+
+    def test_refuse_the_old_unit_or_mixed_units(self):
+        for mixed in (False, True):
+            data = record()
+            item = data["samples"]["5"]
+            item["vdev_half_dbm"] = 10
+            if not mixed:
+                del item["vdev_dbm"]
+            with self.assertRaisesRegex(ValueError, "obsolete vdev_half_dbm"):
                 compare(data)
 
     def test_duplicate_missing_and_private_fields(self):

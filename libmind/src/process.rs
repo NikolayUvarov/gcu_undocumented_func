@@ -266,13 +266,7 @@ pub const BADGE_HELPERS_ONLY: u16 = 1;
 pub fn console_run(requests: u32, args: &str) -> bool {
     requests & REQUEST_CONSOLE != 0 || (requests & REQUEST_LINE != 0 && args.split_whitespace().any(|word| word == "--line"))
 }
-pub const REQUEST_MAGIC: &[u8; 8] = b"MINDREQ1";
-
-/// Contents of the `.mind_request` section: magic, flags, reserved.
-pub const fn request_note(flags: u32, memory_mib: u32) -> [u8; 16] {
-    let (f, m) = (flags.to_le_bytes(), memory_mib.to_le_bytes());
-    [b'M', b'I', b'N', b'D', b'R', b'E', b'Q', b'1', f[0], f[1], f[2], f[3], m[0], m[1], m[2], m[3]]
-}
+pub use crate::request_note::{more, read_request_note, request_note, More, REQUEST_MAGIC, REQUEST_MAGIC_OLD, REQUEST_NOTE};
 
 /// Contents of the `.mind_about` section (`about!`): the text, UTF-8.
 pub const fn about_note<const N: usize>(text: &str) -> [u8; N] {
@@ -329,14 +323,17 @@ pub fn section(read: &mut dyn FnMut(usize, &mut [u8]) -> usize, name: &str) -> O
 }
 
 /// Declares what the program asks its launcher for, e.g. `mind::request!(REQUEST_CONSOLE | REQUEST_SYSINFO);`, and
-/// optionally a memory quota beyond the default 16 MiB: `mind::request!(REQUEST_CONSOLE, memory: 160);` (MiB). The
-/// program's linker script keeps the `.mind_request` section (`KEEP`).
+/// optionally a memory quota beyond the default 16 MiB: `mind::request!(REQUEST_CONSOLE, memory: 160);` (MiB), and
+/// flags of the second word: `mind::request!(REQUEST_WINDOW, more: more::BENCH);` (100005-KRN-0416). The program's
+/// linker script keeps the `.mind_request` section (`KEEP`).
 #[macro_export]
 macro_rules! request {
-    ($flags:expr) => { $crate::request!($flags, memory: 0); };
-    ($flags:expr, memory: $mib:expr) => {
+    ($flags:expr) => { $crate::request!($flags, memory: 0, more: $crate::process::More::NONE); };
+    ($flags:expr, memory: $mib:expr) => { $crate::request!($flags, memory: $mib, more: $crate::process::More::NONE); };
+    ($flags:expr, more: $more:expr) => { $crate::request!($flags, memory: 0, more: $more); };
+    ($flags:expr, memory: $mib:expr, more: $more:expr) => {
         #[used]
         #[link_section = ".mind_request"]
-        static MIND_REQUEST: [u8; 16] = { use $crate::process::*; $crate::process::request_note($flags, $mib) };
+        static MIND_REQUEST: [u8; $crate::process::REQUEST_NOTE] = { use $crate::process::*; $crate::process::request_note($flags, $mib, $more) };
     };
 }

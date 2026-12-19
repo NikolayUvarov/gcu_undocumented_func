@@ -1,6 +1,7 @@
 /// Network stack (`netstack`): IPv4 over the network card driver, with DHCP, ICMP echo, a DNS resolver, UDP and TCP.
 /// Addresses are IPv4 in a u32 (a.b.c.d is a << 24 | b << 16 | c << 8 | d). A socket handle belongs to the client that
-/// opened it (PID and endpoint badge); a client has at most 8 sockets, the stack 32, each with bounded buffers.
+/// opened it (PID and endpoint badge); an application client has at most 24 sockets (32 for a boot service or the
+/// operator), the stack 64 with 16 reserved for boot services and the operator (264-NET-0118, MC-5.2), each with bounded buffers.
 /// Calls that wait for the network (`ping`, `resolve`, `tcp-connect`) are answered later, when the answer arrives or
 /// the timeout passes; the other calls never block (error `again`: try later).
 ///
@@ -66,7 +67,12 @@
 /// the grant reads it (`grant-proxy`), so a client sends its requests through the proxy and no other file names it. A
 /// grant outside the mode, the proxy's own and the Effector agent's have none. The grant still reaches only what its
 /// rules name: in the mode, the proxy on loopback.
-package mind:socket@2.15.0;
+/// 2.16 (264-NET-0117): name resolution under a browsing grant, and a grant bound to its task. A grant with a browsing
+/// rule (address 0, TCP) may call `resolve` through the stack's configured resolver (`policy-resolver` from the policy's
+/// `resolver` line, else the default card's DNS server on 53), while raw UDP (`udp-open`, `udp-send`) stays `denied`
+/// unless granted by its own rule. The broker ties a grant to its task (`policy-bind`, 0 while a package helper's grant
+/// waits for its PID), and a service taking a lent flow (`tls`) checks its owner (`grant-owner`).
+package mind:socket@2.16.0;
 
 interface socket {
     /// Why a request failed.
@@ -134,8 +140,8 @@ interface socket {
     interfaces: func() -> result<list<interface, 4>, error>;
     /// Turns transmit checksum offload on or off (operator only, 2.2); returns the cards that use it now (bit n: card n).
     offload: func(enable: bool) -> result<u32, error>;
-    /// The open sockets from the stack's table index `start`, in its order (2.4): every one for the operator, its own
-    /// for a grant; `denied` for the policy badge. A socket a client closed is gone from the list.
+    /// The open sockets after skipping `start` matching entries, in table order (2.4): every one for the operator, its
+    /// own for a grant; `denied` for the policy badge. A socket a client closed is gone from the list.
     sockets: func(start: u32) -> result<list<socket-info, 32>, error>;
 
     /// What a card is (2.5): wired (a card driver's) or wireless (the Wi-Fi station's).
@@ -178,11 +184,11 @@ interface socket {
     policy-listen: func(badge: u16, rules: list<listen-rule, 16>) -> result<_, error>;
     /// A listening TCP socket on `port`, on the default card, holding up to `backlog` connections (1 to 16) set up and
     /// not yet accepted (2.9). `denied`: no listening rule names the port; `refused`: another socket listens on it;
-    /// `invalid`: port 0 or a backlog out of range; `limit`: the client holds 8 sockets, or the stack's listening
-    /// sockets would pass 32; `no-network`: no card.
+    /// `invalid`: port 0 or a backlog out of range; `limit`: the client or pool is at its socket bound, or the stack's
+    /// listening sockets would pass 32; `no-network`: no card.
     tcp-listen: func(port: u16, backlog: u8) -> result<u32, error>;
     /// The oldest connection listening socket `listener` holds, as a connected socket (2.9). `again`: none yet;
-    /// `limit`: the client holds 8 sockets (the connection waits).
+    /// `limit`: the client or pool is at its socket bound (the connection waits).
     tcp-accept: func(listener: u32) -> result<accepted, error>;
     /// The rules of the caller's own grant (2.10, 111-NET-0057): the destinations the broker registered and the user's
     /// answers added, so that a service the policy gives its servers learns them here. `denied`: not a live grant's badge.
@@ -217,4 +223,14 @@ interface socket {
     policy-proxy: func(badge: u16, proxy: proxy) -> result<_, error>;
     /// Where the caller's own grant's proxy listens (2.15); both 0 when it has none. `denied`: not a live grant's badge.
     grant-proxy: func() -> result<proxy, error>;
+    /// Registers the policy's DNS resolver for `resolve` with `server` 0 (`address` 0 and `port` 0: none, the default
+    /// card's DNS server on 53; policy badge, 2.16). `invalid`: `address` 0 with a non-zero `port`, `port` 0 with a
+    /// non-zero `address`, or an address in 127.0.0.0/8.
+    policy-resolver: func(address: u32, port: u16) -> result<_, error>;
+    /// Ties grant `badge` to task `pid` (`0`: a package helper's grant waiting for its task, refused until bound;
+    /// policy badge, 2.16). `not-found`: no grant with that badge.
+    policy-bind: func(badge: u16, pid: u64) -> result<_, error>;
+    /// The PID the caller's grant is bound to (`0`: unbound; `u64::MAX`: waiting for its task; 2.16), so a service
+    /// taking a lent flow (`tls`) checks who owns it. `denied`: not a live grant's badge.
+    grant-owner: func() -> result<u64, error>;
 }

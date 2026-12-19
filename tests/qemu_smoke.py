@@ -55,7 +55,7 @@ STUCK_AGAIN = 1  # s between the record's two readings of the tasks and the driv
 # System services (PID 1..N, started by init); ahci/usb_storage/virtio_blk/virtio_net/virtio_input exist only when their device is present.
 # Where a task's windows above its image start: IMAGE_MAX past the image's (kernel/src/paging.rs, 262-KRN-0292).
 ABOVE_IMAGE = 512 << 20
-SERVICES = ("init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "virtio_blk#1", "nvme#1", "virtio_blk#2", "nvme", "sunxi_mmc", "ramdisk", "ramdisk#1", "ramdisk#2", "vfs_server", "usb_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "virtio_net#1", "bt_hci", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "spmi_pmic", "pmic_keys", "nvt_ts", "unred", "shell")
+SERVICES = ("init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "virtio_blk#1", "nvme#1", "virtio_blk#2", "nvme", "sunxi_mmc", "ramdisk", "ramdisk#1", "ramdisk#2", "vfs_server", "usb_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "virtio_net#1", "bt_hci", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts", "unred", "shell")
 # How long an idle x86 CPU is sampled for HLT=1: the compositor's copy of the last 1280x800 frame outlasted 200 ms on
 # acc-2 in round 65 and 2 s in round 70 (000-KRN-0201); an idle loop that spins never halts, however long.
 IDLE_HALT_SECONDS = 10
@@ -1418,9 +1418,9 @@ def normal_suite(vm):
     require(log, "[INIT] sunxi_mmc NOT STARTED: NO DEVICE")
     # 100004-KRN-0306: nor the H5's mmc1, so bcm_fmac is not started either; 100004-KRN-0305: nor the H616's EMAC;
     # 100004-KRN-0315: nor a board's display engine or the H5's CIR; 100005-KRN-0361: nor the POCO C40's PMIC arbiter;
-    # 100004-KRN-0366: nor a board's I2C bus and its PMIC; 100004-KRN-0368: nor its SPI bus and NOR flash; 100005-KRN-0361:
-    # nor the POCO C40's touch panel's ssi1.
-    for name in ("bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "spmi_pmic", "pmic_keys", "nvt_ts"):
+    # 100004-KRN-0366: nor a board's I2C bus and its PMIC; 100004-KRN-0368: nor its SPI bus and NOR flash; 100004-KRN-0371:
+    # nor its thermal sensor; 100005-KRN-0361: nor the POCO C40's touch panel's ssi1.
+    for name in ("bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts"):
         assert name not in services, services
         require(log, f"[INIT] {name} NOT STARTED: NO DEVICE")
     # 104000-KRN-0359: the proxy waits for its file, which the image does not have.
@@ -2514,8 +2514,10 @@ def tool_log(vm, output, tool):
     """The path of the full log the tool named on its last line, and the log's text."""
     path = re.search(rf"full log: ((?:log:{tool}\d{{4}}(?:-\d)?|ram:{tool}-\d{{3}})\.txt)", output)
     assert path, output[-2000:]
-    vm.send(f"cat {path[1]}\n")
-    return path[1], vm.expect("MIND> ", timeout=60, after=f"cat {path[1]}\n")
+    # Pipe through `grep ^` so shell's `cat` uses its 1 MiB pipe capture rather than its 16 KiB screen cap (check's log > 24 KiB).
+    cmd = f"cat {path[1]} | grep ^"
+    vm.send(f"{cmd}\n")
+    return path[1], vm.expect("MIND> ", timeout=60, after=f"{cmd}\n")
 
 
 def kbench_check(vm):
@@ -9017,21 +9019,30 @@ def installed_apps_check(args):
     the owner's policy trusting that key for some names. The version `current` names runs, by its short path and its
     versioned one; the loader refuses, logging why, a program with one byte changed, a MANIFEST changed after it was
     signed, a name the policy has no key line for, one whose line names another application, a program that asks for
-    more than its file line says, and a version `current` does not name. The names are one letter and the program `m`;
+    more than its file line says, one that asks in the second word, which a file line cannot carry, one with the older
+    `MINDREQ1` note (100005-KRN-0416), and a version `current` does not name. The names are one letter and the program `m`;
     `memtest`'s runs by paths longer than a program's name, which the shell's `run` takes up to 63 bytes (750-APP-0109),
     and a longer one the shell refuses. Not shown: an install by the gateway."""
     import app_package
     arch = "aarch64" if args.arch == "aarch64" else "x86_64"
     program = (ROOT / IMAGE / "memtest.elf").read_bytes()
     public = sign_manifest.public_key(app_package.TEST_SEED)
-    # a: trusted, two versions; b: one byte changed; c: MANIFEST changed; d: no key line; e: the line names z; f: more requests.
-    lines = "".join(f"package-key {n} {public.hex()}\n" for n in ("a", "b", "c", "f", "z", "memtest"))
+    # a: trusted, two versions; b: one byte changed; c: MANIFEST changed; d: no key line; e: the line names z; f: more requests;
+    # g: a flag of the second word (more::BENCH); h: the older note, MINDREQ1 (100005-KRN-0416).
+    lines = "".join(f"package-key {n} {public.hex()}\n" for n in ("a", "b", "c", "f", "g", "h", "z", "memtest"))
     extra = {"data/effector/policy": f"effector-policy 1\nagent off\n{lines}".encode()}
     with tempfile.TemporaryDirectory(prefix="smoke-apps-", dir=ROOT / IMAGE) as temp:
         def package(name, version, change=None):
             where = Path(temp) / "packages" / name / str(version)
             where.mkdir(parents=True)
-            (where / "m").write_bytes(program)
+            data = bytearray(program)
+            if change in ("more", "old"):
+                at = data.index(b"MINDREQ2")
+                if change == "more":
+                    data[at + 16:at + 20] = (1).to_bytes(4, "little")  # more::BENCH
+                else:
+                    data[at:at + 8] = b"MINDREQ1"
+            (where / "m").write_bytes(bytes(data))
             text = app_package.manifest(where, name, version, arch, 0, public)
             if change == "requests":  # one request fewer on its line than the program makes, signed so
                 flags, memory = sign_manifest.requests(program)
@@ -9049,7 +9060,7 @@ def installed_apps_check(args):
                 extra[f"data/apps/{name}/{version}/{path.name}"] = path.read_bytes()
             extra[f"data/apps/{name}/current"] = f"{version}\n".encode()
         package("a", 1); package("a", 2); package("memtest", 1)
-        for name, change in (("b", "byte"), ("c", "manifest"), ("d", None), ("e", None), ("f", "requests")):
+        for name, change in (("b", "byte"), ("c", "manifest"), ("d", None), ("e", None), ("f", "requests"), ("g", "more"), ("h", "old")):
             package(name, 1, change)
         image, _, _ = raw_fat_image(Path(temp), extra=extra)
         vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
@@ -9060,7 +9071,9 @@ def installed_apps_check(args):
                 require(vm.program_logs(int(started[1]), "NAPS", tries=60), "[MEMTEST] NAPS")
             refusals = {"data/apps/a/1/m": "NOT THE CURRENT VERSION", "data/apps/b/m": "NOT AS ITS MANIFEST LISTS IT",
                         "data/apps/c/m": "MANIFEST REFUSED (Signature)", "data/apps/d/m": "MANIFEST REFUSED (Untrusted)",
-                        "data/apps/e/m": "MANIFEST REFUSED (Untrusted)", "data/apps/f/m": "ASKS FOR MORE THAN ITS MANIFEST LINE"}
+                        "data/apps/e/m": "MANIFEST REFUSED (Untrusted)", "data/apps/f/m": "ASKS FOR MORE THAN ITS MANIFEST LINE",
+                        "data/apps/g/m": "ASKS IN THE SECOND WORD, WHICH ITS MANIFEST CANNOT CARRY",
+                        "data/apps/h/m": "A MINDREQ1 NOTE: BUILT BEFORE MINDREQ2, BUILD IT AGAIN"}
             for path in refusals:
                 output = vm.command(f"run {path} naps 300 &")
                 assert "STARTED PID=" not in output, (path, output)
@@ -9076,8 +9089,8 @@ def installed_apps_check(args):
             (Path(tempfile.gettempdir()) / f"mind-core-apps-{args.cpus}cpu.log").write_text(vm.log)
     print("PASS: installed applications (750-KRN-0169): the version data/apps/<name>/current names runs under a key the "
           "owner's policy trusts for its name; one byte of the program changed, its MANIFEST changed after signing, no key "
-          "line for the name, a line naming another application, more requests than its file line, another version: not "
-          "run, the loader's log saying why; the shell's `run` takes an installed application's path up to 63 bytes (750-APP-0109)", flush=True)
+          "line for the name, a line naming another application, more requests than its file line, a flag of the second "
+          "word or the older MINDREQ1 note (100005-KRN-0416), another version: not run, the loader's log saying why; the shell's `run` takes an installed application's path up to 63 bytes (750-APP-0109)", flush=True)
 
 
 def services_config_check(args):
@@ -14271,12 +14284,32 @@ def www_check(args, disk):
         second_reqs = json.loads(second_state_path.read_text())["requests"]
         assert second_reqs and not any(r["has_auth"] for r in second_reqs), second_reqs
 
-        # 10. Binary download (`-o ram:dl.bin`) verified bit-for-bit by SHA-256.
+        # 10. Binary download (`-o ram:dl.bin`) verified bit-for-bit by SHA-256, plus `--info` TLS 1.3 & isolated
+        #     `parse --session` helper check (MC-11.11), `multipart/form-data` file upload, `file:` VFS scope, and `mailto:`.
         require(
             vm.command(f"www -o ram:dl.bin https://10.0.2.2:{https_port}/download.bin", timeout=60),
             "www: saved 512 bytes to ram:dl.bin",
         )
         require(vm.command("sha256 ram:dl.bin", timeout=30), dl_sha)
+
+        info_out = vm.command(f"www --dump --info https://10.0.2.2:{https_port}/", timeout=60)
+        require_all(info_out, "Security:     TLS 1.3 (TLS_", "Parser:       isolated parse --session helper (PID ")
+
+        mp_out = vm.command(
+            f"www --dump --form 1 --field note=bundle42 --field doc=ram:dl.bin https://10.0.2.2:{https_port}/upload-form",
+            timeout=60,
+        )
+        require_all(mp_out, "MultipartNote: True", "MultipartFileExact: True")
+
+        mailto_out = vm.command("www --dump mailto:ops@example.org", timeout=30)
+        require(mailto_out, "mailto address (shown, not followed): mailto:ops@example.org")
+
+        code, out = run_status("--dump file:/etc/passwd")
+        assert code == 4 and "restricted to 'ram:' and 'data/'" in out, (code, out)
+
+        # 10c. >8 KiB HTTP response head (10 KiB Content-Security-Policy, parse.wit 5.2 32 KiB head bound).
+        large_head_out = vm.command(f"www --dump https://10.0.2.2:{https_port}/large-head", timeout=60)
+        require_all(large_head_out, "Title: Large CSP Head", "LargeHeadOK")
 
         # 11. Interactive TUI without wm detects STATE_HIDDEN and exits cleanly without leaving an unseen window.
         code, out = run_status(f"https://10.0.2.2:{https_port}/")
@@ -14368,6 +14401,7 @@ def www_check(args, disk):
         vm.output = ""
 
         require(vm.command("cat ram:page.html", timeout=30), "Query matched: tuiweb")
+        require(vm.command("www --dump file:ram:page.html", timeout=30), "Query matched: tuiweb")
         assert "PANIC" not in vm.log, vm.log[-2000:]
 
         # 13. Zero automatic subresource fetches (images, external CSS, scripts) even though canary_port was granted.
@@ -19268,7 +19302,7 @@ def net_suite(args, disk):
         shutil.copyfile(disk / "netcheck.elf", disk / f"{copy}.elf")
     # 000-NET-0015: a copy of netcheck that also asks for a card's read-only client (REQUEST_NET_COUNTERS, in SLOT_NET).
     elf = bytearray((disk / "netcheck.elf").read_bytes())
-    note = elf.index(b"MINDREQ1") + 8
+    note = elf.index(b"MINDREQ2") + 8
     elf[note:note + 4] = (int.from_bytes(elf[note:note + 4], "little") | 0x800000).to_bytes(4, "little")
     (disk / "cardcheck.elf").write_bytes(elf)
     # 550-NET-0058: another that also asks for the station's client (REQUEST_WIFI, in SLOT_WIFI), to take its reading one.
@@ -19279,7 +19313,7 @@ def net_suite(args, disk):
     # REQUEST_WIFI 1 << 22), and for both, which the shell answers with the changing one.
     for copy, clear, add in (("wifiro", 0x400000, 0x10000000), ("wifiboth", 0, 0x10000000)):
         elf = bytearray((disk / "wifi.elf").read_bytes())
-        at = elf.index(b"MINDREQ1") + 8
+        at = elf.index(b"MINDREQ2") + 8
         elf[at:at + 4] = ((int.from_bytes(elf[at:at + 4], "little") & ~clear) | add).to_bytes(4, "little")
         (disk / f"{copy}.elf").write_bytes(elf)
     if args.wlansim_elf:
@@ -19617,6 +19651,7 @@ def net_suite(args, disk):
     world_country_check(args)
     fresh_radio_check(args)
     browse_check(args)
+    browse_package_helper_check(args)
     print("PASS: VirtIO network card and network stack in ring 3: DHCP, ping, DNS, TCP/HTTP, refused connection, "
           "flow grants of the policy broker (allowed, denied, no policy, dropped at exit, revoked, a host name resolved at the grant), two cards on two networks "
           "(a driver instance and an interface each, routes by network, one driver restarted with its own card), "
@@ -20285,6 +20320,103 @@ def browse_check(args):
           "by the stack, and was refused another port and two private addresses; a question at run time, put to the user "
           "by the shell (000-APP-0120), was taken down when its program ended, refused by N, allowed for one connection by O, "
           "for the rest of the run by S and as a line of the policy by A, and refused when no one answered it in 60 s", flush=True)
+
+
+def browse_package_helper_check(args):
+    """264-NET-0117: a `browse <package>/<helper> public tcp 80` grant resolves names through the configured resolver and
+    connects to public hosts without a `dns` line; raw `UdpOpen`, raw UDP to the resolver, `resolve` at another server,
+    and TCP to a resolved private address are refused (`Denied`); a second program in the same signed package (`bpkg/other`)
+    and a bare boot-disk program (`helper`) without the line get no grant and are refused both resolution and connection."""
+    if not raw_tools():
+        print("SKIP: the package helper browsing grant check needs mtools", flush=True)
+        return
+    import app_package
+    arch = "aarch64" if args.arch == "aarch64" else "x86_64"
+    program = (ROOT / IMAGE / "netcheck.elf").read_bytes()
+    public = sign_manifest.public_key(app_package.TEST_SEED)
+
+    # Host DNS responder reachable at 11.0.2.2 on the 11.0.2.0/24 user network: `pub.mind.test` -> 11.0.2.80 (public),
+    # `priv.mind.test` -> 10.0.2.2 (private, refused by browse TCP under MC-11.6).
+    dns = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    dns.bind(("127.0.0.1", 0))
+    dns_port = dns.getsockname()[1]
+
+    def serve_dns():
+        while True:
+            try:
+                data, peer = dns.recvfrom(512)
+            except OSError:
+                return
+            end = 12
+            while end < len(data) and data[end] != 0:
+                end += data[end] + 1
+            end += 5
+            qname = data[12:end - 5]
+            ip_bytes = (bytes([11, 0, 2, 80]) if qname == b"\x03pub\x04mind\x04test"
+                        else bytes([10, 0, 2, 2]) if qname == b"\x04priv\x04mind\x04test" else None)
+            ans = data[:2] + bytes([0x81, 0x80 if ip_bytes else 0x83]) + data[4:6] + (b"\x00\x01" if ip_bytes else b"\x00\x00") + b"\x00" * 4 + data[12:end]
+            if ip_bytes:
+                ans += b"\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04" + ip_bytes
+            dns.sendto(ans, peer)
+    threading.Thread(target=serve_dns, daemon=True).start()
+
+    policy = f"resolver 11.0.2.2:{dns_port}\nbrowse bpkg/helper public tcp 80 600 1000000\n".encode()
+    network = "user,id=n0,net=11.0.2.0/24,guestfwd=tcp:11.0.2.80:80-cmd:cat"
+    try:
+        with tempfile.TemporaryDirectory(prefix="smoke-browse-pkg-", dir=ROOT / IMAGE) as temp:
+            where = Path(temp) / "packages" / "bpkg" / "1"
+            where.mkdir(parents=True)
+            (where / "helper.elf").write_bytes(program)
+            (where / "other.elf").write_bytes(program)
+            manifest = app_package.manifest(where, "bpkg", 1, arch, 0, public)
+            (where / "MANIFEST").write_bytes(manifest)
+            (where / "MANIFEST.SIG").write_bytes(sign_manifest.sign(app_package.TEST_SEED, app_package.PREFIX + manifest))
+            extra = {
+                "netpolicy.txt": policy,
+                "helper.elf": program,
+                "data/effector/policy": f"effector-policy 1\nagent off\npackage-key bpkg {public.hex()}\n".encode(),
+                "data/apps/bpkg/current": b"1\n",
+            }
+            for path in where.iterdir():
+                extra[f"data/apps/bpkg/1/{path.name}"] = path.read_bytes()
+            image, _, _ = raw_fat_image(Path(temp), extra=extra)
+            vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, extra=["-nic", "none", "-netdev", network, "-device", "virtio-net-pci,netdev=n0"])
+            try:
+                require(vm.service_logs("netstack", "[NETSTACK] DHCP"), "[NETSTACK] DHCP 11.0.2.15/24")
+                # 1. bpkg/helper resolves pub.mind.test and connects over TCP 80; private resolved address, UdpOpen, raw UDP, and unconfigured DNS server are Denied.
+                out = vm.command(
+                    f"run data/apps/bpkg/helper.elf resolve-tcp:pub.mind.test:80 resolve-tcp:priv.mind.test:80 "
+                    f"udp-open:0 udp:11.0.2.2:{dns_port} dns-at:pub.mind.test:11.0.2.80:53",
+                    timeout=60,
+                )
+                require_all(
+                    out,
+                    "NETCHECK resolve-tcp:pub.mind.test:80 OK",
+                    "NETCHECK resolve-tcp:priv.mind.test:80 Denied",
+                    "NETCHECK udp-open:0 Denied",
+                    f"NETCHECK udp:11.0.2.2:{dns_port} Denied",
+                    "NETCHECK dns-at:pub.mind.test:11.0.2.80:53 Denied",
+                )
+                require(vm.service_logs("netstack", "11.0.2.80:80"), "BROWSES A NEW PUBLIC HOST 11.0.2.80:80 (1 SO FAR)")
+                require(vm.service_logs("netpolicy", "TO bpkg/helper"), "TO bpkg/helper: 1 RULES, BROWSING ANY PUBLIC ADDRESS, 600 S, 1000000 BYTES")
+                # 2. Second program of the same package without the browse line is refused both resolution and connection.
+                out_other = vm.command("run data/apps/bpkg/other.elf dns:pub.mind.test tcp:11.0.2.80:80 udp-open:0", timeout=30)
+                require_all(
+                    out_other,
+                    "NETWORK FOR bpkg/other: NoPolicy",
+                    "NETCHECK dns:pub.mind.test NO GRANT",
+                    "NETCHECK tcp:11.0.2.80:80 NO GRANT",
+                    "NETCHECK udp-open:0 NO GRANT",
+                )
+                # 3. A boot-disk program of the same stem (`helper.elf`) cannot claim `bpkg/helper`'s grant either.
+                out_bare = vm.command("helper dns:pub.mind.test tcp:11.0.2.80:80", timeout=30)
+                require_all(out_bare, "NETWORK FOR helper: NoPolicy", "NETCHECK dns:pub.mind.test NO GRANT", "NETCHECK tcp:11.0.2.80:80 NO GRANT")
+            finally:
+                vm.close()
+    finally:
+        dns.close()
+    print("PASS: package helper browsing grant (264-NET-0117): bpkg/helper resolved pub.mind.test and connected without a dns line, "
+          "refused UdpOpen, raw UDP, another resolver and a private resolved host, while sibling bpkg/other and bare helper were refused both", flush=True)
 
 
 def late_attach_check(args):
@@ -22111,7 +22243,7 @@ def tls_suite(args, disk):
     # Copies of clock that also ask for the network, the TLS client (351-APP-0017) and the SSH service's (351-APP-0084):
     # tlsclock has a rule in the policy, tlsnone none; scripts that declare only `network`, or one client, start tlsclock too.
     elf = bytearray((disk / "clock.elf").read_bytes())
-    note = elf.index(b"MINDREQ1") + 8
+    note = elf.index(b"MINDREQ2") + 8
     elf[note:note + 4] = (int.from_bytes(elf[note:note + 4], "little") | 64 | 131072 | 16777216).to_bytes(4, "little")
     for name in ("tlsclock", "tlsnone"):
         (disk / f"{name}.elf").write_bytes(elf)
@@ -22271,6 +22403,7 @@ def tls_suite(args, disk):
     recovery_key_check(args, with_entropy)
     # Before httpd_check, which removes the certificates' directory when it ends.
     nts_check(args, disk, with_entropy, certificates)
+    socket_and_tls_reserve_check(args, disk, with_entropy, certificates)
     httpd_check(args, disk, with_entropy, certificates)
     sshd_check(args, disk, with_entropy)
 
@@ -22586,6 +22719,151 @@ def nts_check(args, disk, cpu, certificates):
           "named mind.test, NTS-KE through tls (ntske/1, the certificate checked for the policy's name, the keys from the exporter), "
           "a forged answer refused as not authentic and another request's answer as not ours, the cookies back to 8; a server "
           "agreeing on no protocol and one no root vouches for refused at NTS-KE", flush=True)
+
+
+def socket_and_tls_reserve_check(args, disk, cpu, certificates):
+    """264-NET-0118 (MC-5.2): applications open sockets and TLS 1.3 sessions until refused at both their per-client bounds
+    (24 sockets, 20 TLS sessions) and the shared non-boot application pool bounds (48 of 64 sockets, 36 of 48 TLS sessions),
+    leaving 16 sockets and 12 TLS sessions reserved for boot services. While all 48 application sockets and 36 application
+    TLS sessions stay held open, `timed` (NTS-KE over TLS + NTP over UDP) and `effector` (HTTPS heartbeat over TLS) start
+    and connect through the boot-service reserves."""
+    if not raw_tools():
+        print("SKIP: the socket and TLS reserve check needs mtools", flush=True)
+        return
+    import ssl
+    import effector_server
+    _nts_certificate(certificates)
+    dns = _dns_server()
+    nts_servers = [_Nts(certificates, "nts", shift=8.0), _Nts(certificates, "nts", shift=8.1)]
+    token = "mind-reserve-test-token"
+    eff_server = effector_server.EffectorFixture(token=token).start()
+
+    # Plain TCP sink and TLS 1.3 sink on the host that accept and hold connections open until closed.
+    tcp_sink = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    tcp_sink.bind(("127.0.0.1", 0))
+    tcp_sink.listen(128)
+    tcp_port = tcp_sink.getsockname()[1]
+
+    tls_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls_ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    tls_ctx.load_cert_chain(str(certificates / "server.pem"), str(certificates / "server.key"))
+    tls_raw = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    tls_raw.bind(("127.0.0.1", 0))
+    tls_raw.listen(128)
+    tls_port = tls_raw.getsockname()[1]
+    held_host = []
+
+    def accept_tcp():
+        while True:
+            try:
+                conn, _ = tcp_sink.accept()
+                held_host.append(conn)
+            except OSError:
+                return
+
+    def accept_tls():
+        while True:
+            try:
+                conn, _ = tls_raw.accept()
+            except OSError:
+                return
+
+            def shake(c):
+                try:
+                    wrapped = tls_ctx.wrap_socket(c, server_side=True)
+                    held_host.append(wrapped)
+                except OSError:
+                    try:
+                        c.close()
+                    except OSError:
+                        pass
+            threading.Thread(target=shake, args=(conn,), daemon=True).start()
+
+    threading.Thread(target=accept_tcp, daemon=True).start()
+    threading.Thread(target=accept_tls, daemon=True).start()
+
+    policy = (
+        f"resolver 10.0.2.2:{dns.getsockname()[1]}\n"
+        f"netcheck 10.0.2.2 tcp {tcp_port} 3600 10000000\n"
+        f"netcheck2 10.0.2.2 tcp {tcp_port} 3600 10000000\n"
+        f"webcheck 10.0.2.2 tcp {tls_port} 3600 10000000\n"
+        f"webcheck2 10.0.2.2 tcp {tls_port} 3600 10000000\n"
+        f"effector 10.0.2.2 tcp {eff_server.port} 86400 1000000000\n"
+        + "".join(f"timed mind.test tcp {s.ke_port} {2**32 - 1}\ntimed mind.test udp {s.ntp_port} {2**32 - 1}\n" for s in nts_servers)
+    ).encode()
+    card = ["-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0", "-cpu", cpu]
+    try:
+        with tempfile.TemporaryDirectory(prefix="smoke-reserve-", dir=ROOT / IMAGE) as temp:
+            roots_bytes = (ROOT / "third_party/roots/cacert.pem").read_bytes() + b"\n" + (certificates / "ca.pem").read_bytes()
+            extra = {
+                "netpolicy.txt": policy,
+                "tlsroots.pem": roots_bytes,
+                "netcheck2.elf": (ROOT / IMAGE / "netcheck.elf").read_bytes(),
+                "webcheck2.elf": (ROOT / IMAGE / "webcheck.elf").read_bytes(),
+                "data/effector/effector.conf": f"effector-config 1\nserver https://10.0.2.2:{eff_server.port}/effector\npin leaf:{eff_server.leaf_pin}\nhostname mind-reserve\n".encode(),
+                "data/effector/token": f"{token}\n".encode(),
+                "data/effector/agent_id": b"mind-reserve\n",
+                "data/effector/policy": b"effector-policy 1\nagent on\n",
+            }
+            image, _, _ = raw_fat_image(Path(temp), extra=extra)
+            vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, rtc="utc", extra=card)
+            try:
+                # Stop timed before saturating the pools so it restarts cleanly into 100% full application pools.
+                vm.command("svc stop timed")
+                # 1. Single client hits its 24-socket per-client bound and closes cleanly.
+                single = vm.command(f"netcheck fill-tcp:10.0.2.2:{tcp_port}:0", timeout=60)
+                require_all(single, "NETCHECK FILL-TCP OPENED 24 REFUSED Limit", "NETCHECK fill-tcp:10.0.2.2:")
+                require(vm.command("dmesg -s netstack", raw=True), "CLIENT AT ITS 24-SOCKET BOUND (MC-5.2)")
+
+                # 2. Hold all 36 application TLS sessions (20 + 16) and all 48 application TCP sockets (20 + 16 + 12) open!
+                w1 = re.search(r"PID=(\d+)", vm.command(f"run webcheck fill:10.0.2.2:{tls_port}:mind.test:120 &"))[1]
+                require(vm.program_logs(w1, "WEBCHECK FILL OPENED", tries=240), "WEBCHECK FILL OPENED 20 REFUSED Limit")
+                w2 = re.search(r"PID=(\d+)", vm.command(f"run webcheck2 fill:10.0.2.2:{tls_port}:mind.test:120 &"))[1]
+                require(vm.program_logs(w2, "WEBCHECK FILL OPENED", tries=240), "WEBCHECK FILL OPENED 16 REFUSED Limit")
+                n1 = re.search(r"PID=(\d+)", vm.command(f"run netcheck fill-tcp:10.0.2.2:{tcp_port}:120 &"))[1]
+                require(vm.program_logs(n1, "NETCHECK FILL-TCP OPENED", tries=160), "NETCHECK FILL-TCP OPENED 12 REFUSED Limit")
+
+                # A third application cannot open even 1 TCP socket or 1 TLS session now.
+                require(vm.command(f"netcheck2 tcp:10.0.2.2:{tcp_port}", timeout=30), f"NETCHECK tcp:10.0.2.2:{tcp_port} Limit")
+                require(vm.command("dmesg -s tls", raw=True), "APPLICATION POOL AT 36 SESSIONS (12 RESERVED FOR BOOT SERVICES, MC-5.2)")
+                require(vm.command("dmesg -s netstack", raw=True), "APPLICATION POOL AT 48 SOCKETS (16 RESERVED FOR BOOT SERVICES, MC-5.2)")
+
+                # 3. With both non-boot pools 100% full, `timed` (NTS-KE TLS + NTP UDP) and `effector` (HTTPS TLS) connect!
+                before_kes = sum(s.kes for s in nts_servers)
+                require(vm.command("svc start timed"), "timed started: PID")
+                deadline = time.monotonic() + 120
+                while sum(s.kes for s in nts_servers) < before_kes + 2 and time.monotonic() < deadline:
+                    time.sleep(2)
+                timed_log = _timed_lines(vm, "2 OF 2 SERVERS AGREED, 2 BY NTS", timeout=90)
+                require(timed_log, "2 OF 2 SERVERS AGREED, 2 BY NTS")
+                assert sum(s.kes for s in nts_servers) >= before_kes + 2, [(s.kes, s.asked) for s in nts_servers]
+
+                vm.send("mode development on reserve check\n")
+                require(vm.expect("(Y/N)", timeout=15), "TURN THE DEVELOPMENT MODE ON?")
+                vm.send_bytes(b"y")
+                require(vm.expect("MIND> ", timeout=30), "MODE: DEVELOPMENT")
+                deadline = time.monotonic() + 120
+                while not list(eff_server.beats) and time.monotonic() < deadline:
+                    time.sleep(1)
+                assert list(eff_server.beats), vm.command("dmesg -s effector", raw=True)[-2500:]
+                assert "FAULT PID=" not in vm.command("faults")
+            finally:
+                vm.close()
+    finally:
+        for c in held_host:
+            try:
+                c.close()
+            except OSError:
+                pass
+        tcp_sink.close()
+        tls_raw.close()
+        for s in nts_servers:
+            s.close()
+        dns.close()
+        eff_server.close()
+    print("PASS: socket and TLS session bounds with a boot-service reserve (264-NET-0118): applications reached 24 sockets and "
+          "20 TLS sessions per client and stopped at 48/64 sockets and 36/48 TLS sessions with plain Limit refusals (MC-5.2), "
+          "while timed (NTS-KE + NTP) and effector (TLS heartbeat) connected through the reserves", flush=True)
 
 
 def httpd_check(args, disk, cpu, certificates):
@@ -29047,12 +29325,12 @@ def main():
             if suite == "store":
                 # blocksro: blocks asking only to read (REQUEST_BLOCKSTORE_READ 32768 for REQUEST_BLOCKSTORE 16384).
                 elf = bytearray((disk / "blocks.elf").read_bytes())
-                note = elf.index(b"MINDREQ1") + 8
+                note = elf.index(b"MINDREQ2") + 8
                 elf[note:note + 4] = (int.from_bytes(elf[note:note + 4], "little") & ~16384 | 32768).to_bytes(4, "little")
                 (disk / "blocksro.elf").write_bytes(elf)
                 # tallynf: tally asking for no files (REQUEST_FILES 32), for its needs rebound (313-STO-0053).
                 elf = bytearray((disk / "tally.elf").read_bytes())
-                note = elf.index(b"MINDREQ1") + 8
+                note = elf.index(b"MINDREQ2") + 8
                 elf[note:note + 4] = (int.from_bytes(elf[note:note + 4], "little") & ~32).to_bytes(4, "little")
                 (disk / "tallynf.elf").write_bytes(elf)
             if suite == "tools" and args.clip_elf:
@@ -29060,7 +29338,7 @@ def main():
                 # (REQUEST_CLIPBOARD 524288), as blocksro is made below.
                 elf = bytearray(Path(args.clip_elf).read_bytes())
                 shutil.copyfile(args.clip_elf, disk / "clipstub.elf")
-                note = elf.index(b"MINDREQ1") + 8
+                note = elf.index(b"MINDREQ2") + 8
                 elf[note:note + 4] = (int.from_bytes(elf[note:note + 4], "little") & ~524288).to_bytes(4, "little")
                 (disk / "clipnone.elf").write_bytes(elf)
             if suite == "tools":
@@ -29082,7 +29360,7 @@ def main():
                 (disk / "speak-damaged.dic").write_bytes(damaged)
                 # caps without REQUEST_AUTHORITY (mind::process, 128): the request note patched in a copy.
                 elf = bytearray((disk / "caps.elf").read_bytes())
-                note = elf.index(b"MINDREQ1") + 8
+                note = elf.index(b"MINDREQ2") + 8
                 elf[note:note + 4] = (int.from_bytes(elf[note:note + 4], "little") & ~128).to_bytes(4, "little")
                 (disk / "capsobs.elf").write_bytes(elf)
                 (disk / "docs").mkdir()
@@ -29204,6 +29482,17 @@ def main():
                 _certificates(certificates)
                 _roots_with_test_ca(certificates, disk)
                 nts_check(args, disk, "max" if args.arch == "aarch64" else "qemu64,+rdrand", certificates)
+                continue
+            if suite == "browse-pkg":  # 264-NET-0117: package helper browse grant + DNS resolution alone
+                browse_package_helper_check(args)
+                continue
+            if suite == "reserve":  # 264-NET-0118: socket & TLS bounds with boot-service reserve alone
+                certificates = Path(tempfile.mkdtemp(prefix="mind-tls-"))
+                try:
+                    _certificates(certificates)
+                    socket_and_tls_reserve_check(args, disk, "max" if args.arch == "aarch64" else "qemu64,+rdrand", certificates)
+                finally:
+                    shutil.rmtree(certificates, ignore_errors=True)
                 continue
             if suite == "effector":
                 effector_suite(args, disk)

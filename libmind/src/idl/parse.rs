@@ -10,7 +10,9 @@
 //! that sign the next one; 3.x's key file of four roles is gone. 4.1 (351-UPD-0028): `timestamp`, a channel's timestamp file.
 //! 4.2 (351-UPD-0030): `order`, a recovery order. 5.0 (801-NET-0080): `http-response` also gives the server's `Date`;
 //! 4.x's response without it is gone. 5.1 (100003-NET-0100): a JSON string longer than 512 bytes no longer refuses `json`,
-//! which gives its first piece; `json-text` gives a string's pieces and its whole length.
+//! which gives its first piece; `json-text` gives a string's pieces and its whole length. 5.2 (261-NET-0119, 255-COM-0008):
+//! `http-response-extra` extracts `Content-Type` charset and `Set-Cookie` lines, and `html` / `html-load` run the WHATWG
+//! HTML5 tokenizer and tree builder in `parse` so `www` holds cookies without parsing raw HTML in its own process (MC-11.11).
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -20,7 +22,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:parse";
-pub const VERSION: (u8, u8, u8) = (5, 1, 0);
+pub const VERSION: (u8, u8, u8) = (5, 2, 0);
 const MAJOR: usize = 5;
 
 /// Why a request failed: `malformed`, the bytes are not of the form asked for.
@@ -285,6 +287,89 @@ impl Wire for HttpRequest {
     fn decode(r: &mut Reader) -> Option<Self> { Some(Self { refusal: Wire::decode(r)?, method: Wire::decode(r)?, target: Wire::decode(r)?, http11: Wire::decode(r)?, keep_alive: Wire::decode(r)?, range: Wire::decode(r)?, if_none_match: Wire::decode(r)?, body: Wire::decode(r)? }) }
 }
 
+/// 5.2 (261-NET-0119, 255-COM-0008): typed HTTP response head up to 32 KiB (covering multi-kilobyte `Content-Security-Policy`
+/// headers on public sites) together with its `Content-Type` charset (lower case, empty when absent) and `Set-Cookie`
+/// line `index` (`0..cookies`, capped at 16; `cookie` is empty when `index >= cookies`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HttpHeadExtra { pub response: HttpResponse, pub cookies: u16, pub charset: Text<40>, pub cookie: Text<2048> }
+impl Wire for HttpHeadExtra {
+    const MAX: usize = <HttpResponse as Wire>::MAX + <u16 as Wire>::MAX + <Text<40> as Wire>::MAX + <Text<2048> as Wire>::MAX;
+    fn encode(&self, w: &mut Writer) -> Option<()> { self.response.encode(w)?; self.cookies.encode(w)?; self.charset.encode(w)?; self.cookie.encode(w)?; Some(()) }
+    fn decode(r: &mut Reader) -> Option<Self> { Some(Self { response: Wire::decode(r)?, cookies: Wire::decode(r)?, charset: Wire::decode(r)?, cookie: Wire::decode(r)? }) }
+}
+
+/// 5.2 (261-NET-0119, 255-COM-0008): WHATWG HTML5 DOM tree constructed inside `parse` (MC-11.11). Nodes are numbered
+/// in pre-order document traversal (`parent` is 65535 for the root). `flags`: bit 0 hidden (`hidden`,
+/// `aria-hidden="true"`, `display:none` or `visibility:hidden`), bit 1 doctype force-quirks. For `doctype`, `tag`
+/// holds the doctype name and `text` holds `public_id\nsystem_id` when either is present. For `text` and `comment`,
+/// `text` holds the first UTF-8 piece (at most 192 bytes, cut at a character boundary) and `text-len` the whole
+/// decoded byte length (`html-piece` / `html-session-piece` reads past 192 bytes).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum HtmlKind { #[default] Document = 0, Doctype = 1, Element = 2, Text = 3, Comment = 4, Fragment = 5 }
+impl HtmlKind {
+    /// The case with wire code `code`; None for a code the interface does not define.
+    pub fn from_code(code: usize) -> Option<Self> { match code { 0 => Some(Self::Document), 1 => Some(Self::Doctype), 2 => Some(Self::Element), 3 => Some(Self::Text), 4 => Some(Self::Comment), 5 => Some(Self::Fragment), _ => None } }
+}
+impl Wire for HtmlKind {
+    const MAX: usize = 1;
+    fn encode(&self, w: &mut Writer) -> Option<()> { (*self as u8).encode(w) }
+    fn decode(r: &mut Reader) -> Option<Self> { Self::from_code(u8::decode(r)? as usize) }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum HtmlNs { #[default] Html = 0, Svg = 1, Mathml = 2 }
+impl HtmlNs {
+    /// The case with wire code `code`; None for a code the interface does not define.
+    pub fn from_code(code: usize) -> Option<Self> { match code { 0 => Some(Self::Html), 1 => Some(Self::Svg), 2 => Some(Self::Mathml), _ => None } }
+}
+impl Wire for HtmlNs {
+    const MAX: usize = 1;
+    fn encode(&self, w: &mut Writer) -> Option<()> { (*self as u8).encode(w) }
+    fn decode(r: &mut Reader) -> Option<Self> { Self::from_code(u8::decode(r)? as usize) }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HtmlNode { pub kind: HtmlKind, pub ns: HtmlNs, pub flags: u8, pub parent: u16, pub tag: Text<64>, pub attr_count: u16, pub first_attr: u16, pub text_len: u32, pub text: Text<192> }
+impl Wire for HtmlNode {
+    const MAX: usize = <HtmlKind as Wire>::MAX + <HtmlNs as Wire>::MAX + <u8 as Wire>::MAX + <u16 as Wire>::MAX + <Text<64> as Wire>::MAX + <u16 as Wire>::MAX + <u16 as Wire>::MAX + <u32 as Wire>::MAX + <Text<192> as Wire>::MAX;
+    fn encode(&self, w: &mut Writer) -> Option<()> { self.kind.encode(w)?; self.ns.encode(w)?; self.flags.encode(w)?; self.parent.encode(w)?; self.tag.encode(w)?; self.attr_count.encode(w)?; self.first_attr.encode(w)?; self.text_len.encode(w)?; self.text.encode(w)?; Some(()) }
+    fn decode(r: &mut Reader) -> Option<Self> { Some(Self { kind: Wire::decode(r)?, ns: Wire::decode(r)?, flags: Wire::decode(r)?, parent: Wire::decode(r)?, tag: Wire::decode(r)?, attr_count: Wire::decode(r)?, first_attr: Wire::decode(r)?, text_len: Wire::decode(r)?, text: Wire::decode(r)? }) }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HtmlPage { pub nodes: u32, pub attrs: u32, pub truncated: bool, pub page: List<HtmlNode, 32> }
+impl Wire for HtmlPage {
+    const MAX: usize = <u32 as Wire>::MAX + <u32 as Wire>::MAX + <bool as Wire>::MAX + <List<HtmlNode, 32> as Wire>::MAX;
+    fn encode(&self, w: &mut Writer) -> Option<()> { self.nodes.encode(w)?; self.attrs.encode(w)?; self.truncated.encode(w)?; self.page.encode(w)?; Some(()) }
+    fn decode(r: &mut Reader) -> Option<Self> { Some(Self { nodes: Wire::decode(r)?, attrs: Wire::decode(r)?, truncated: Wire::decode(r)?, page: Wire::decode(r)? }) }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HtmlAttr { pub node: u16, pub name: Text<64>, pub value_len: u32, pub value: Text<192> }
+impl Wire for HtmlAttr {
+    const MAX: usize = <u16 as Wire>::MAX + <Text<64> as Wire>::MAX + <u32 as Wire>::MAX + <Text<192> as Wire>::MAX;
+    fn encode(&self, w: &mut Writer) -> Option<()> { self.node.encode(w)?; self.name.encode(w)?; self.value_len.encode(w)?; self.value.encode(w)?; Some(()) }
+    fn decode(r: &mut Reader) -> Option<Self> { Some(Self { node: Wire::decode(r)?, name: Wire::decode(r)?, value_len: Wire::decode(r)?, value: Wire::decode(r)? }) }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HtmlAttrPage { pub attrs: u32, pub page: List<HtmlAttr, 32> }
+impl Wire for HtmlAttrPage {
+    const MAX: usize = <u32 as Wire>::MAX + <List<HtmlAttr, 32> as Wire>::MAX;
+    fn encode(&self, w: &mut Writer) -> Option<()> { self.attrs.encode(w)?; self.page.encode(w)?; Some(()) }
+    fn decode(r: &mut Reader) -> Option<Self> { Some(Self { attrs: Wire::decode(r)?, page: Wire::decode(r)? }) }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HtmlPiece { pub length: u32, pub piece: Text<1024> }
+impl Wire for HtmlPiece {
+    const MAX: usize = <u32 as Wire>::MAX + <Text<1024> as Wire>::MAX;
+    fn encode(&self, w: &mut Writer) -> Option<()> { self.length.encode(w)?; self.piece.encode(w)?; Some(()) }
+    fn decode(r: &mut Reader) -> Option<Self> { Some(Self { length: Wire::decode(r)?, piece: Wire::decode(r)? }) }
+}
+
 /// A channel file (1.1; 3.0: its signatures with their keys, up to 2560 bytes).
 pub fn channel(endpoint: Endpoint, file: &[u8]) -> Result<core::result::Result<Channel, Error>> {
     let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
@@ -439,8 +524,139 @@ pub fn http_request(endpoint: Endpoint, head: &[u8]) -> Result<core::result::Res
     Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <HttpRequest as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
 }
 
+pub fn http_response_extra(endpoint: Endpoint, head: &[u8], index: u16) -> Result<core::result::Result<HttpHeadExtra, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(36864).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        codec::encode_bytes::<32768>(head, &mut w).ok_or(SysError::Invalid)?;
+        index.encode(&mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 11 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 3244, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <HttpHeadExtra as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+}
+
+/// Stateless WHATWG HTML5 DOM tree of `page` (up to 60 000 bytes): 32 nodes from `start`.
+pub fn html(endpoint: Endpoint, page: &[u8], start: u32) -> Result<core::result::Result<HtmlPage, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(61440).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        codec::encode_bytes::<60000>(page, &mut w).ok_or(SysError::Invalid)?;
+        start.encode(&mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 12 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 8747, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <HtmlPage as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+}
+
+/// Stateless WHATWG HTML5 attributes of `page`: 32 attributes from `start`.
+pub fn html_attrs(endpoint: Endpoint, page: &[u8], start: u32) -> Result<core::result::Result<HtmlAttrPage, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(61440).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        codec::encode_bytes::<60000>(page, &mut w).ok_or(SysError::Invalid)?;
+        start.encode(&mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 13 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 8518, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <HtmlAttrPage as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+}
+
+/// Stateless UTF-8 piece from byte `offset` of node `index` (`is-attr` false) or attribute `index` (`is-attr` true).
+pub fn html_piece(endpoint: Endpoint, page: &[u8], is_attr: bool, index: u32, offset: u32) -> Result<core::result::Result<HtmlPiece, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(61440).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        codec::encode_bytes::<60000>(page, &mut w).ok_or(SysError::Invalid)?;
+        is_attr.encode(&mut w).ok_or(SysError::Invalid)?;
+        index.encode(&mut w).ok_or(SysError::Invalid)?;
+        offset.encode(&mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 14 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 1030, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <HtmlPiece as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+}
+
+/// Dedicated `--session` parser only (refused on the shared service, which keeps no state across clients): feeds a
+/// chunk of an HTML document into the streaming WHATWG HTML5 tokenizer and tree builder (`clear` starts a new
+/// document; `more` false finishes at EOF and returns the total node count).
+pub fn html_load(endpoint: Endpoint, clear: bool, more: bool, chunk: &[u8]) -> Result<core::result::Result<u32, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(61440).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        clear.encode(&mut w).ok_or(SysError::Invalid)?;
+        more.encode(&mut w).ok_or(SysError::Invalid)?;
+        codec::encode_bytes::<60000>(chunk, &mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 15 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 4, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <u32 as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+}
+
+/// 32 nodes from `start` of the tree built by `html-load` (`--session` only).
+pub fn html_session(endpoint: Endpoint, start: u32) -> Result<core::result::Result<HtmlPage, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(12288).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        start.encode(&mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 16 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 8747, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <HtmlPage as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+}
+
+/// 32 attributes from `start` of the tree built by `html-load` (`--session` only).
+pub fn html_session_attrs(endpoint: Endpoint, start: u32) -> Result<core::result::Result<HtmlAttrPage, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(12288).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        start.encode(&mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 17 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 8518, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <HtmlAttrPage as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+}
+
+/// UTF-8 piece from byte `offset` of node or attribute `index` of the tree built by `html-load` (`--session` only).
+pub fn html_session_piece(endpoint: Endpoint, is_attr: bool, index: u32, offset: u32) -> Result<core::result::Result<HtmlPiece, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        is_attr.encode(&mut w).ok_or(SysError::Invalid)?;
+        index.encode(&mut w).ok_or(SysError::Invalid)?;
+        offset.encode(&mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 18 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 1030, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <HtmlPiece as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+}
+
 /// Size of the scratch buffer `decode` copies a request into (the largest request).
-pub const REQUEST_MAX: usize = 60010;
+pub const REQUEST_MAX: usize = 60011;
 
 /// A request to the `parse` interface that passed the receiver's schema check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -455,6 +671,14 @@ pub enum Request<'a> {
     Json { text: &'a [u8], start: u32 },
     JsonText { text: &'a [u8], index: u32, offset: u32 },
     HttpRequest { head: &'a [u8] },
+    HttpResponseExtra { head: &'a [u8], index: u16 },
+    Html { page: &'a [u8], start: u32 },
+    HtmlAttrs { page: &'a [u8], start: u32 },
+    HtmlPiece { page: &'a [u8], is_attr: bool, index: u32, offset: u32 },
+    HtmlLoad { clear: bool, more: bool, chunk: &'a [u8] },
+    HtmlSession { start: u32 },
+    HtmlSessionAttrs { start: u32 },
+    HtmlSessionPiece { is_attr: bool, index: u32, offset: u32 },
 }
 
 /// Checks a received message against the schema (MC-2.4): method, major version, unused bits, capability kind, and
@@ -551,6 +775,80 @@ pub fn decode<'a>(request: &Received, cap: usize, scratch: &'a mut [u8; REQUEST_
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::HttpRequest { head }, call))
         }
+        11 => {
+            let (call, length) = wire::take_buffer(request, cap, 3244, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            let head = codec::decode_bytes::<32768>(&mut r).ok_or(Reject::Invalid)?;
+            let index = <u16 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::HttpResponseExtra { head, index }, call))
+        }
+        12 => {
+            let (call, length) = wire::take_buffer(request, cap, 8747, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            let page = codec::decode_bytes::<60000>(&mut r).ok_or(Reject::Invalid)?;
+            let start = <u32 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::Html { page, start }, call))
+        }
+        13 => {
+            let (call, length) = wire::take_buffer(request, cap, 8518, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            let page = codec::decode_bytes::<60000>(&mut r).ok_or(Reject::Invalid)?;
+            let start = <u32 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::HtmlAttrs { page, start }, call))
+        }
+        14 => {
+            let (call, length) = wire::take_buffer(request, cap, 1030, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            let page = codec::decode_bytes::<60000>(&mut r).ok_or(Reject::Invalid)?;
+            let is_attr = <bool as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            let index = <u32 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            let offset = <u32 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::HtmlPiece { page, is_attr, index, offset }, call))
+        }
+        15 => {
+            let (call, length) = wire::take_buffer(request, cap, 4, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            let clear = <bool as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            let more = <bool as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            let chunk = codec::decode_bytes::<60000>(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::HtmlLoad { clear, more, chunk }, call))
+        }
+        16 => {
+            let (call, length) = wire::take_buffer(request, cap, 8747, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            let start = <u32 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::HtmlSession { start }, call))
+        }
+        17 => {
+            let (call, length) = wire::take_buffer(request, cap, 8518, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            let start = <u32 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::HtmlSessionAttrs { start }, call))
+        }
+        18 => {
+            let (call, length) = wire::take_buffer(request, cap, 1030, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            let is_attr = <bool as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            let index = <u32 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            let offset = <u32 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::HtmlSessionPiece { is_attr, index, offset }, call))
+        }
         _ => { wire::discard(request, cap); Err(Reject::Invalid) }
     }
 }
@@ -592,6 +890,38 @@ pub fn reply_json_text(call: Call, value: core::result::Result<&JsonText, Error>
     wire::reply_buffer(call, |w| value.encode(w))
 }
 pub fn reply_http_request(call: Call, value: core::result::Result<&HttpRequest, Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| value.encode(w))
+}
+pub fn reply_http_response_extra(call: Call, value: core::result::Result<&HttpHeadExtra, Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| value.encode(w))
+}
+pub fn reply_html(call: Call, value: core::result::Result<&HtmlPage, Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| value.encode(w))
+}
+pub fn reply_html_attrs(call: Call, value: core::result::Result<&HtmlAttrPage, Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| value.encode(w))
+}
+pub fn reply_html_piece(call: Call, value: core::result::Result<&HtmlPiece, Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| value.encode(w))
+}
+pub fn reply_html_load(call: Call, value: core::result::Result<u32, Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| value.encode(w))
+}
+pub fn reply_html_session(call: Call, value: core::result::Result<&HtmlPage, Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| value.encode(w))
+}
+pub fn reply_html_session_attrs(call: Call, value: core::result::Result<&HtmlAttrPage, Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| value.encode(w))
+}
+pub fn reply_html_session_piece(call: Call, value: core::result::Result<&HtmlPiece, Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
     wire::reply_buffer(call, |w| value.encode(w))
 }

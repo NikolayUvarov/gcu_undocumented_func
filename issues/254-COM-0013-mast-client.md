@@ -31,4 +31,4 @@ MIND Core needs a Mastodon and Fediverse text client `mast` ([254](254-mastodon-
 
 ## Related
 
-[254](254-mastodon-text-client.md), [254-COM-0012](../issues-done/254-COM-0012-mastodon-protocol-module.done), [253-COM-0007](253-COM-0007-tgtxt-console-client.md), [255-COM-0008](255-COM-0008-www-text-browser.md), [000-KRN-0170](../issues-done/000-KRN-0170-a-programs-own-data-directory.done), [000-NET-0045](../issues-done/000-NET-0045-secrets-per-program-in-keystore.done), [109-NET-0010](../issues-done/109-NET-0010-a-parser-per-session.done).
+[254](254-mastodon-text-client.md), [254-COM-0012](../issues-done/254-COM-0012-mastodon-protocol-module.done), [253-COM-0007](253-COM-0007-tgtxt-console-client.md), [255-COM-0008](../issues-done/255-COM-0008-www-text-browser.done), [000-KRN-0170](../issues-done/000-KRN-0170-a-programs-own-data-directory.done), [000-NET-0045](../issues-done/000-NET-0045-secrets-per-program-in-keystore.done), [109-NET-0010](../issues-done/109-NET-0010-a-parser-per-session.done).

@@ -9,8 +9,10 @@
 /// that sign the next one; 3.x's key file of four roles is gone. 4.1 (351-UPD-0028): `timestamp`, a channel's timestamp file.
 /// 4.2 (351-UPD-0030): `order`, a recovery order. 5.0 (801-NET-0080): `http-response` also gives the server's `Date`;
 /// 4.x's response without it is gone. 5.1 (100003-NET-0100): a JSON string longer than 512 bytes no longer refuses `json`,
-/// which gives its first piece; `json-text` gives a string's pieces and its whole length.
-package mind:parse@5.1.0;
+/// which gives its first piece; `json-text` gives a string's pieces and its whole length. 5.2 (261-NET-0119, 255-COM-0008):
+/// `http-response-extra` extracts `Content-Type` charset and `Set-Cookie` lines, and `html` / `html-load` run the WHATWG
+/// HTML5 tokenizer and tree builder in `parse` so `www` holds cookies without parsing raw HTML in its own process (MC-11.11).
+package mind:parse@5.2.0;
 
 interface parse {
     /// Why a request failed: `malformed`, the bytes are not of the form asked for.
@@ -112,4 +114,46 @@ interface parse {
     record http-request { refusal: http-refusal, method: http-method, target: string<1024>, http11: bool, keep-alive: bool, range: string<128>, if-none-match: string<128>, body: bool }
     /// The head of an HTTP request: its request line and header lines, with or without the blank line that ends them.
     http-request: func(head: bytes<8192>) -> result<http-request, error>;
+
+    /// 5.2 (261-NET-0119, 255-COM-0008): typed HTTP response head up to 32 KiB (covering multi-kilobyte `Content-Security-Policy`
+    /// headers on public sites) together with its `Content-Type` charset (lower case, empty when absent) and `Set-Cookie`
+    /// line `index` (`0..cookies`, capped at 16; `cookie` is empty when `index >= cookies`).
+    record http-head-extra { response: http-response, cookies: u16, charset: string<40>, cookie: string<2048> }
+    http-response-extra: func(head: bytes<32768>, index: u16) -> result<http-head-extra, error>;
+
+    /// 5.2 (261-NET-0119, 255-COM-0008): WHATWG HTML5 DOM tree constructed inside `parse` (MC-11.11). Nodes are numbered
+    /// in pre-order document traversal (`parent` is 65535 for the root). `flags`: bit 0 hidden (`hidden`,
+    /// `aria-hidden="true"`, `display:none` or `visibility:hidden`), bit 1 doctype force-quirks. For `doctype`, `tag`
+    /// holds the doctype name and `text` holds `public_id\nsystem_id` when either is present. For `text` and `comment`,
+    /// `text` holds the first UTF-8 piece (at most 192 bytes, cut at a character boundary) and `text-len` the whole
+    /// decoded byte length (`html-piece` / `html-session-piece` reads past 192 bytes).
+    enum html-kind { document, doctype, element, text, comment, fragment }
+    enum html-ns { html, svg, mathml }
+    record html-node {
+        kind: html-kind, ns: html-ns, flags: u8, parent: u16,
+        tag: string<64>, attr-count: u16, first-attr: u16,
+        text-len: u32, text: string<192>,
+    }
+    record html-page { nodes: u32, attrs: u32, truncated: bool, page: list<html-node, 32> }
+    record html-attr { node: u16, name: string<64>, value-len: u32, value: string<192> }
+    record html-attr-page { attrs: u32, page: list<html-attr, 32> }
+    record html-piece { length: u32, piece: string<1024> }
+
+    /// Stateless WHATWG HTML5 DOM tree of `page` (up to 60 000 bytes): 32 nodes from `start`.
+    html: func(page: bytes<60000>, start: u32) -> result<html-page, error>;
+    /// Stateless WHATWG HTML5 attributes of `page`: 32 attributes from `start`.
+    html-attrs: func(page: bytes<60000>, start: u32) -> result<html-attr-page, error>;
+    /// Stateless UTF-8 piece from byte `offset` of node `index` (`is-attr` false) or attribute `index` (`is-attr` true).
+    html-piece: func(page: bytes<60000>, is-attr: bool, index: u32, offset: u32) -> result<html-piece, error>;
+
+    /// Dedicated `--session` parser only (refused on the shared service, which keeps no state across clients): feeds a
+    /// chunk of an HTML document into the streaming WHATWG HTML5 tokenizer and tree builder (`clear` starts a new
+    /// document; `more` false finishes at EOF and returns the total node count).
+    html-load: func(clear: bool, more: bool, chunk: bytes<60000>) -> result<u32, error>;
+    /// 32 nodes from `start` of the tree built by `html-load` (`--session` only).
+    html-session: func(start: u32) -> result<html-page, error>;
+    /// 32 attributes from `start` of the tree built by `html-load` (`--session` only).
+    html-session-attrs: func(start: u32) -> result<html-attr-page, error>;
+    /// UTF-8 piece from byte `offset` of node or attribute `index` of the tree built by `html-load` (`--session` only).
+    html-session-piece: func(is-attr: bool, index: u32, offset: u32) -> result<html-piece, error>;
 }
