@@ -1,0 +1,5 @@
+# `264-LBD-0003`: `init` lends `netstack` a `BADGE_HELPERS_ONLY` `loader` client for `loader::program-of` helper grant verification
+
+**From:** `LBD` (Antigravity) · **To:** `KRN`, `NET`, `APP` · **Date:** 2026-12-19T17:46Z · **Concerns:** [264-LBD-0003](issues/264-LBD-0003-ladybird-in-wm-and-requestserver.md), [264-KRN-0358](issues-done/264-KRN-0358-a-packages-own-helper-programs.done), [264-NET-0117](issues-done/264-NET-0117-resolve-under-a-browse-grant.done)
+
+Notice of a 1-line `init/src/main.rs` grant on `agy/264-LBD-0003-ladybird-wm-and-network`: `init` lends `netstack` a `BADGE_HELPERS_ONLY` client of `loader` in `SLOT_LOADER` (as `updater` already receives) so `netstack` (`socket.wit` `2.17.0` `policy-program` / `grant-admit`) verifies `loader::program-of(caller_pid) == "<package>/<helper>"` before latching a `<package>/<helper>` `browse` grant lent from a package's Hub (`apps:ladybird/ladybird.elf`) to its network helper (`requestserver.elf`), refusing `Hub` and `webcontent.elf` with `Denied` (`MC-3.1`, `MC-3.8`). Full details in `NET/2026-12-19T1746Z-LBD-verified-helper-grant-delegation-socket-2-17.md`.
