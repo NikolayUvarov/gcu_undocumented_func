@@ -16,7 +16,7 @@ extern crate alloc;
 // `memtest load <path> [workers]` reads a file into a block of its own in one `fill` call (262-KRN-0162), times it beside
 // read's 16 KiB calls over its first 64 MiB, then maps the block again through a read-only child of its capability and
 // prints its SHA-256 from there; its workers map read-only children: all but the last hash it, the last writes and faults.
-use mind::abi::{BootInfo, CAP_READ};
+use mind::abi::{BootInfo, CAP_GRANT, CAP_READ, CAP_WRITE, SLOT_FIRMWARE, SLOT_INIT, SLOT_TPM};
 use mind::idl::loader;
 use mind::ipc::{self, Endpoint, Message};
 use mind::mem::{Mapping, Pages};
@@ -684,6 +684,99 @@ fn ro_write_fault() {
     mind::println!("[MEMTEST] RO-WRITE-FAULT SURVIVED");
 }
 
+// 264-KRN-0358: a boot-disk (non-package) program calling `loader::begin_helper` is refused with `Rights`.
+fn pkg_nonpkg() {
+    let res = loader::begin_helper(Endpoint::LOADER, "worker.elf", "", 0);
+    mind::println!("[MEMTEST] PKG-NONPKG REFUSED={}", res == Ok(Err(loader::Error::Rights)));
+}
+
+// 264-KRN-0358: helper inside a signed package — receives NO ambient capabilities (only SLOT_INIT endpoint and slot 14
+// read-only memory lent by `pkg-hub`), allocates `alloc_mib` MiB within its sub-quota (refused past it), reports to
+// `pkg-hub` over SLOT_INIT, and exits with `code`.
+fn pkg_worker(alloc_mib: usize, code: u32) {
+    let mut ambient = 0u32;
+    for (i, slot) in [2usize, 3, 4, 5, 6, 7, 12, 39, 40].into_iter().enumerate() {
+        if mind::dev::cap_info(slot).0 != 0 { ambient |= 1 << i; }
+    }
+    let mem_ok = Mapping::new(14).ok().is_some_and(|m| m.len() >= 8 && u64::from_le_bytes(m.as_slice()[..8].try_into().unwrap()) == 0x0358_CAFE_BABE_1234);
+    let mut held = Pages::new(alloc_mib * MIB);
+    if let Some(ref mut pages) = held {
+        for off in (0..pages.len()).step_by(4096) { pages.as_mut_slice()[off] = 0x5A; }
+    }
+    let over_sub = Pages::new(alloc_mib * MIB).is_none();
+    let flags = ((held.is_some() as usize) << 32) | ((over_sub as usize) << 33) | ((mem_ok as usize) << 34);
+    let _ = Endpoint::INIT.call(&Message::new(0x0358_A110 | flags, ambient as usize), 0);
+    mind::process::exit_with(code);
+}
+
+// 264-KRN-0358: main program of signed package `pkghelp` — exercises unlisted/invalid helper refusals, over-quota
+// refusal, unheld capability refusals, `limit_cpu`, endpoint + read-only memory grant, `program_of`, caller memory
+// quota charging while helper runs and reclamation after exit, and `watch` exit code delivery without `SLOT_CONTROL`.
+fn pkg_hub(hold: bool) {
+    let unlisted = loader::begin_helper(Endpoint::LOADER, "unlisted.elf", "", 0) == Ok(Err(loader::Error::Rights));
+    let self_refused = loader::begin_helper(Endpoint::LOADER, "hub.elf", "", 0) == Ok(Err(loader::Error::Rights));
+    let missing = loader::begin_helper(Endpoint::LOADER, "missing.elf", "", 0) == Ok(Err(loader::Error::Rights));
+    let traversal = loader::begin_helper(Endpoint::LOADER, "../hub.elf", "", 0) == Ok(Err(loader::Error::Invalid));
+    let over_quota = match loader::begin_helper(Endpoint::LOADER, "worker.elf", "pkg-worker 1 0", 200) {
+        Ok(Ok(s)) => loader::commit(Endpoint::LOADER, s) == Ok(Err(loader::Error::Limit)),
+        _ => false,
+    };
+    let (Ok(channel), Ok(notices), Some(mut shared)) = (Endpoint::create(), Endpoint::create(), Pages::new(4096)) else {
+        mind::println!("[MEMTEST] PKG-HUB SETUP FAILED");
+        return;
+    };
+    shared.as_mut_slice()[..8].copy_from_slice(&0x0358_CAFE_BABE_1234u64.to_le_bytes());
+    let (Ok(mem_cap), Ok(client_ep), Ok(write_only)) = (
+        shared.share().and_then(|c| { let ro = ipc::mint(c, CAP_READ | CAP_GRANT, 0, 0); let _ = ipc::drop_cap(c); ro }),
+        ipc::mint(channel.0, CAP_WRITE | CAP_GRANT, 0, 0),
+        ipc::mint(notices.0, CAP_WRITE, 0, 0),
+    ) else {
+        mind::println!("[MEMTEST] PKG-HUB MINT FAILED");
+        return;
+    };
+    let Ok(Ok(session)) = loader::begin_helper(Endpoint::LOADER, "worker", "pkg-worker 32 42", 48) else {
+        mind::println!("[MEMTEST] PKG-HUB BEGIN FAILED");
+        return;
+    };
+    let cpu_ok = loader::limit_cpu(Endpoint::LOADER, session, 50_000, 100_000) == Ok(Ok(()));
+    let unheld_ep = loader::grant(Endpoint::LOADER, session, 7, SLOT_TPM).is_err();
+    let unheld_fw = loader::grant_firmware(Endpoint::LOADER, session, SLOT_FIRMWARE).is_err();
+    let bad_watch = loader::watch(Endpoint::LOADER, session, write_only) == Ok(Err(loader::Error::Rights));
+    let _ = ipc::drop_cap(write_only);
+    let granted = loader::grant(Endpoint::LOADER, session, SLOT_INIT as u8, client_ep) == Ok(Ok(()))
+        && loader::grant_memory(Endpoint::LOADER, session, 14, mem_cap) == Ok(Ok(()))
+        && loader::watch(Endpoint::LOADER, session, notices.0) == Ok(Ok(()));
+    let _ = ipc::drop_cap(client_ep);
+    let _ = ipc::drop_cap(mem_cap);
+    let front_refused = loader::commit_in_front(Endpoint::LOADER, session) == Ok(Err(loader::Error::Rights));
+    let Ok(Ok(pid)) = loader::commit(Endpoint::LOADER, session) else {
+        mind::println!("[MEMTEST] PKG-HUB COMMIT FAILED");
+        return;
+    };
+    let id_ok = loader::program_of(Endpoint::LOADER, pid).ok().and_then(|r| r.ok()).is_some_and(|t| t.as_str() == "pkghelp/worker");
+    let Ok(req) = channel.recv(0) else {
+        mind::println!("[MEMTEST] PKG-HUB RECV FAILED");
+        return;
+    };
+    let worker_ok = req.is_call && req.sender == pid && (req.data[0] & 0xFFFF_FFFF) == 0x0358_A110 && (req.data[0] >> 32) == 0b111 && req.data[1] == 0;
+    if hold {
+        mind::println!("[MEMTEST] PKG-HUB HOLDING HELPER={} WORKER_OK={} ID_OK={}", pid, worker_ok, id_ok);
+        loop { mind::time::sleep(1000); }
+    }
+    // Helper holds 32 MiB charged to our 160 MiB quota: 136 MiB is refused while 96 MiB fits.
+    let blocked_by_helper = Pages::new(136 * MIB).is_none();
+    let fits_beside_helper = Pages::new(96 * MIB).is_some();
+    let _ = ipc::reply(&Message::new(0x0358_ACCE, 0));
+    let exit_ok = notices.recv(0).ok().and_then(|m| m.exit).is_some_and(|e| e.pid == pid && mind::process::Exit::from_reason(e.reason) == mind::process::Exit::Code(42));
+    // Once the helper exited, its 32+ MiB is returned to our quota so 136 MiB succeeds.
+    let reclaimed = Pages::new(136 * MIB).is_some();
+    mind::println!(
+        "[MEMTEST] PKG-HUB UNLISTED={} SELF={} MISSING={} TRAV={} OVER={} CPU={} UNHELD={}/{} WATCH_RO={} GRANTED={} FRONT={} ID={} WORKER={} QUOTA={}/{}/{} EXIT={}",
+        unlisted, self_refused, missing, traversal, over_quota, cpu_ok, unheld_ep, unheld_fw, bad_watch, granted, front_refused, id_ok, worker_ok,
+        blocked_by_helper, fits_beside_helper, reclaimed, exit_ok
+    );
+}
+
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
     if let Some((index, argument)) = mind::process::worker() { return work(index, argument); }
@@ -708,6 +801,9 @@ fn main(_info: &'static BootInfo) {
         "segmented" => segmented_check(mib),
         "ro-hold" => ro_hold(mib as u64),
         "ro-write-fault" => ro_write_fault(),
+        "pkg-nonpkg" => pkg_nonpkg(),
+        "pkg-worker" => pkg_worker(mib, words.next().and_then(|s| s.parse().ok()).unwrap_or(0)),
+        "pkg-hub" => pkg_hub(mind::process::args_str().split_whitespace().nth(1) == Some("hold")),
         "load" => { let path = mind::process::args_str().split_whitespace().nth(1).unwrap_or(""); load(path, words.next().and_then(|s| s.parse().ok()).unwrap_or(0).min(7)) }
         _ => mind::println!("USAGE: MEMTEST ALLOC <MiB> | MEMTEST HOLD <MiB> | MEMTEST SHARE <MiB> | MEMTEST FILL | MEMTEST ENDPOINTS | MEMTEST WORKERS <n> [HOLD|FAULT] | MEMTEST BIG <MiB> | MEMTEST LOAD <PATH> [WORKERS] | MEMTEST NAPS <MS>"),
     }

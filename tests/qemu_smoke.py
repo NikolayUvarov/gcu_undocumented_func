@@ -4828,10 +4828,61 @@ def shared_and_segmented_images_check(vm):
     print("PASS: shared RO segments + RO write fault + >64-section PT_NOTE request + malformed note refusal + 48 MiB segmented launch in fragmented pool (262-KRN-0356)", flush=True)
 
 
+def package_helpers_check(vm):
+    """264-KRN-0358: (1) a non-package boot-disk program calling `loader::begin_helper` is refused with `Rights`; (2) a
+    signed `MIND-APP-MANIFEST 2` package (`pkghelp`) starts its named helper (`worker.elf`), passes an endpoint and
+    read-only memory lease, is refused unlisted/traversal helpers and capabilities it does not hold, charges the
+    helper's memory and CPU budget to the caller's own quota, and receives its exit code (42) on a watched endpoint
+    without `SLOT_CONTROL`; (3) killing the caller automatically terminates its live charged helper and returns all
+    kernel heap and frame-pool bytes."""
+    base_heap = heap_used(vm)
+    base_frames = frames_free(vm)
+
+    vm.send("memtest pkg-nonpkg\n")
+    out = vm.expect("MIND> ", timeout=60, after="memtest pkg-nonpkg\n")
+    require(out, "[MEMTEST] PKG-NONPKG REFUSED=true")
+
+    started = re.search(r"STARTED PID=(\d+)", vm.command("run data/apps/pkghelp/hub.elf pkg-hub &"))
+    assert started, vm.command("dmesg -s loader", raw=True)[-1500:]
+    hub_pid = int(started[1])
+    logs = vm.program_logs(hub_pid, "[MEMTEST] PKG-HUB ", tries=80)
+    require(logs, "[MEMTEST] PKG-HUB UNLISTED=true SELF=true MISSING=true TRAV=true OVER=true CPU=true UNHELD=true/true WATCH_RO=true GRANTED=true FRONT=true ID=true WORKER=true QUOTA=true/true/true EXIT=true")
+    for _ in range(30):
+        if hub_pid not in task_rows(vm):
+            break
+        time.sleep(0.1)
+    assert hub_pid not in task_rows(vm), task_rows(vm)
+
+    # Verify live stat accounting (`MEMORY=`, `BUDGET=`) and automatic helper termination when the caller is killed.
+    started2 = re.search(r"STARTED PID=(\d+)", vm.command("run data/apps/pkghelp/hub.elf pkg-hub hold &"))
+    assert started2, vm.command("dmesg -s loader", raw=True)[-1500:]
+    hub2 = int(started2[1])
+    hold_log = vm.program_logs(hub2, "[MEMTEST] PKG-HUB HOLDING HELPER=", tries=80)
+    m_helper = re.search(r"HELPER=(\d+) WORKER_OK=true ID_OK=true", hold_log)
+    assert m_helper, hold_log
+    worker2 = int(m_helper[1])
+    hub_stat = vm.command(f"stat {hub2}")
+    worker_stat = vm.command(f"stat {worker2}", raw=True)
+    m_hub_mem = re.search(r"MEMORY=(\d+)/(\d+)", hub_stat)
+    m_worker_mem = re.search(r"MEMORY=(\d+)/(\d+)", worker_stat)
+    assert m_hub_mem and m_worker_mem, (hub_stat, worker_stat)
+    assert int(m_worker_mem[2]) == 48 << 20 and int(m_worker_mem[1]) >= 32 << 20, worker_stat
+    assert int(m_hub_mem[2]) == 160 << 20 and int(m_hub_mem[1]) > int(m_worker_mem[1]), (hub_stat, worker_stat)
+    require(hub_stat, "ENDPOINTS=2/32")
+    require(worker_stat, "CAPS=2/4095")
+    require(worker_stat, "BAND=1 BUDGET_US=50000 PERIOD_US=100000")
+    require(vm.command(f"kill {hub2}"), f"KILLED PID={hub2}")
+    task_rows_reaped(vm)
+    assert "ERROR: NO SUCH PID" in vm.command(f"stat {worker2}", raw=True), vm.command("ps")
+    assert heap_used(vm) == base_heap and frames_free(vm) == base_frames, (heap_used(vm), base_heap, frames_free(vm), base_frames)
+    print("PASS: signed package starts its named helper with lent capabilities, caller-charged memory/CPU quota, exit notice without SLOT_CONTROL, unlisted/unheld refusals, and teardown on caller exit (264-KRN-0358)", flush=True)
+
+
 def ladybird_kernel_suite(vm):
     tls_and_threads_check(vm)
     mappings_check(vm)
     shared_and_segmented_images_check(vm)
+    package_helpers_check(vm)
 
 
 def dzen_suite(vm):
@@ -29459,6 +29510,17 @@ def main():
                 elf_with_extra_sections(disk / "memtest.elf", disk / "sec80.elf", 80, 192)
                 (disk / "extra").mkdir(exist_ok=True)
                 elf_with_malformed_note(disk / "memtest.elf", disk / "extra/badnote.elf")
+                import app_package
+                pkg_arch = "aarch64" if args.arch == "aarch64" else "x86_64"
+                pkg_pub = sign_manifest.public_key(app_package.TEST_SEED)
+                (disk / "data" / "effector").mkdir(parents=True, exist_ok=True)
+                (disk / "data" / "effector" / "policy").write_text(f"effector-policy 1\nagent off\npackage-key pkghelp {pkg_pub.hex()}\n")
+                pkg_dir = disk / "data" / "apps" / "pkghelp" / "1"
+                pkg_dir.mkdir(parents=True, exist_ok=True)
+                for fname in ("hub.elf", "worker.elf", "unlisted.elf"):
+                    shutil.copyfile(disk / "memtest.elf", pkg_dir / fname)
+                app_package.build(pkg_dir, "pkghelp", 1, pkg_arch, 0, seed=app_package.TEST_SEED, helpers=("worker.elf",))
+                (disk / "data" / "apps" / "pkghelp" / "current").write_text("1\n")
             sign_manifest.sign_volume(disk)
             if suite == "boot":
                 boot_suite(args, disk)

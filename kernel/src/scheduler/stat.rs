@@ -113,7 +113,7 @@ impl Scheduler {
                         image_bytes: (rw_image_bytes(task) + task.ro_charged) as u64, stack_bytes: task._stack.len() as u64, screen_bytes: task.screen.as_ref().map_or(0, |s| s.len() as u64),
                         quota_tasks: task.quota_tasks as u16, used_tasks: if alive { tasks_used[index] as u16 } else { 0 },
                         quota_endpoints: task.quota_endpoints as u16, used_endpoints: if alive { endpoints_used[index] as u16 } else { 0 },
-                        band: task.band, throttled: (task.budget_ns != 0 && task.consumed >= task.budget_ns) as u8, focus: (index == self.foreground) as u8, reserved: 0,
+                        band: task.band, throttled: (!self.has_budget(index, 0)) as u8, focus: (index == self.foreground) as u8, reserved: 0,
                         budget_ns: task.budget_ns, period_ns: task.period_ns,
                         kernel_bytes: kbytes as u64,
                         memory_quota: task.memory_quota as u64, memory_used: task.memory_tree as u64,

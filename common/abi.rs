@@ -109,11 +109,13 @@ const fn channel(value: u32, mask: u32) -> u32 {
 // ABI 53: ELF segments backed by non-contiguous frame runs/pages, read-only segments shared across live instances by
 // content SHA-256 hash (charged to the first live holder and transferred on exit, counted once in StatMemory.images), and .mind_request carried
 // in an ELF64 PT_NOTE program header (owner "MIND\0", type 1, 16-byte MINDREQ1 descriptor; 262-KRN-0356).
+// ABI 54: SPAWN_CHARGED (32) in SPAWN charges the child's image, stack, kernel structures, private memory tree and CPU
+// budget use to a live descendant task named by PID in msg[1] >> 32, ending charged children with that task (264-KRN-0358).
 // The kernel writes it into every task's BootInfo, and libmind refuses to run a program built for another one; the
 // bootloader writes the handoff version below instead (351-KRN-0166). ABI 11 preserves ABI 10's prefix and checks its
 // version before dereferencing the full record.
 // This transition does not promise detection of ABI 9 or older layouts.
-pub const ABI_VERSION: u32 = 53;
+pub const ABI_VERSION: u32 = 54;
 // The loader's handoff (351-KRN-0166): BootInfo's layout and meaning, and which boot image each index is, versioned apart
 // from the system calls. The loader writes BOOT_HANDOFF_VERSION where ABI 10 put the ABI; the kernel takes that version
 // alone, as no older one is read before the first release (AGENTS.md, section 3; 000-KRN-0175). A change to BootInfo or
@@ -645,6 +647,10 @@ pub const SPAWN_TEXT: usize = 8;
 // The kernel keeps the task's program (its ELF, or its boot image's index), charged with its image, so that the task may
 // start workers of it (WORKER_START, 262-KRN-0163, ABI 18). Without the flag WORKER_START answers ERR_RIGHTS.
 pub const SPAWN_WORKERS: usize = 16;
+// Charges the child's image, stack, kernel structures, private memory tree and CPU budget use to the live descendant of
+// the spawner named by PID in msg[1] >> 32, bounded by that task's memory quota, and ends the child when that task ends
+// (264-KRN-0358, ABI 54, MC-3.13). Mutually exclusive with SPAWN_FOREGROUND and SPAWN_SERVICE.
+pub const SPAWN_CHARGED: usize = 32;
 pub const SPAWN_GRANTS_MAX: usize = SLOT_DYNAMIC; // one for each fixed slot since ABI 27: the shell's grew past 32 (311-KRN-0190)
 // Program arguments: the SPAWN name buffer may be `name\0arguments`; the kernel copies the arguments into the child's
 // read-only info page at ARGS_OFFSET as a u16 length followed by the bytes.

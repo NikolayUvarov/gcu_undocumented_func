@@ -349,13 +349,31 @@ impl Scheduler {
         }
         any
     }
+    // Whether `leader` and every live payer above it have CPU budget left at `now` (0: without refilling expired periods).
+    fn has_budget(&self, leader: usize, now: u64) -> bool {
+        let (mut at, mut depth) = (Some(leader), 0);
+        while let Some(s) = at.filter(|_| depth < 8) {
+            let lt = self.tasks[s].as_ref().unwrap();
+            if lt.budget_ns != 0 && lt.consumed >= lt.budget_ns && now < lt.period_start + lt.period_ns { return false; }
+            at = self.payer_of(s); depth += 1;
+        }
+        true
+    }
+    fn refill_payers(&mut self, slot: usize, now: u64) {
+        let (mut at, mut depth) = (Some(self.leader(slot)), 0);
+        while let Some(s) = at.filter(|_| depth < 8) {
+            let lt = self.tasks[s].as_mut().unwrap();
+            if lt.budget_ns != 0 && now >= lt.period_start + lt.period_ns { lt.period_start = now - (now - lt.period_start) % lt.period_ns; lt.consumed = 0; }
+            at = self.payer_of(s); depth += 1;
+        }
+    }
     // Ready tasks of one band on `cpu` that have budget left; the idle slot takes part only in the application band, so
     // a CPU still passes through idle (and CPU 0 through reaping) when only applications run.
     fn ready(&self, slot: usize, cpu: usize, band: u8) -> bool {
         if slot == 0 { return band == BAND_APPLICATION as u8; }
         let leader = self.leader(slot);
         let Some(lt) = self.tasks[leader].as_ref() else { return false };
-        self.tasks[slot].as_ref().is_some_and(|t| !t.thread_exited && t.cpu == cpu && lt.band == band && (lt.budget_ns == 0 || lt.consumed < lt.budget_ns) && t.state == State::Ready
+        self.tasks[slot].as_ref().is_some_and(|t| !t.thread_exited && t.cpu == cpu && lt.band == band && self.has_budget(leader, 0) && t.state == State::Ready
             && !self.held.is_some_and(|(held, pid, _, _)| held == leader && pid == lt.pid))
     }
     // The task held for the compositor's copy may run again: its CPU is looked at by the next wake_idle (000-KRN-0086).
@@ -391,7 +409,7 @@ impl Scheduler {
             let task = self.tasks[current].as_mut().unwrap();
             task.ran_out = !task.thread_exited && task.state == State::Ready; task.run_ns += elapsed; task.calls += fast; task.tls = unsafe { cpu::read_tls() };
             unsafe { context::save(sp, task.context.ptr() as usize); }
-            self.tasks[current_leader].as_mut().unwrap().consumed += elapsed;
+            self.walk_payers(current_leader, |t| t.consumed += elapsed);
         }
         // An application that ran on an idle CPU after a wait goes back to its own as it waits again (000-KRN-0231).
         if let Some(home) = self.tasks[current].as_ref().filter(|t| current != 0 && t.cpu != t.home && (t.thread_exited || !matches!(t.state, State::Ready | State::Exited))).map(|t| t.home) {
@@ -400,12 +418,8 @@ impl Scheduler {
         // Only this CPU's tasks: three passes over every task of every CPU held the lock long with many (171-KRN-0009).
         let mut mine = core::mem::take(&mut self.on_cpu[cpu]);
         mine.retain(|&slot| slot < self.tasks.len() && self.tasks[slot].as_ref().is_some_and(|t| t.cpu == cpu));
-        // A budget is refilled at the start of each of its periods.
-        for &slot in &mine {
-            let l = self.leader(slot);
-            let lt = self.tasks[l].as_mut().unwrap();
-            if lt.budget_ns != 0 && now >= lt.period_start + lt.period_ns { lt.period_start = now - (now - lt.period_start) % lt.period_ns; lt.consumed = 0; }
-        }
+        // A budget is refilled at the start of each of its periods, along each task's payer chain (264-KRN-0358).
+        for &slot in &mine { self.refill_payers(slot, now); }
         let [system, application] = self.cursor[cpu];
         let next = match task_state::next_in(&mine, system, |i| self.ready(i, cpu, BAND_SYSTEM as u8)) {
             0 => { let next = task_state::next_in(&mine, application, |i| self.ready(i, cpu, BAND_APPLICATION as u8)); self.cursor[cpu][1] = next; next }
@@ -503,8 +517,7 @@ impl Scheduler {
             let now = crate::clock::now_ns();
             for s in 1..self.tasks.len() {
                 let Some(t) = self.tasks[s].as_ref() else { continue };
-                let lt = self.tasks[self.leader(s)].as_ref().unwrap();
-                if !t.thread_exited && t.state == State::Ready && t.cpu < count && (lt.budget_ns == 0 || lt.consumed < lt.budget_ns || now >= lt.period_start + lt.period_ns) { ready.mark(t.cpu); }
+                if !t.thread_exited && t.state == State::Ready && t.cpu < count && self.has_budget(self.leader(s), now) { ready.mark(t.cpu); }
             }
         }
         if ready.is_empty() { return; }
@@ -778,16 +791,19 @@ impl Scheduler {
             (task.payer, (own, task.shared_image))
         };
         if let Some(up) = self.payer_of(slot) { self.uncharge(up, shared_key.0); }
-        for child in self.tasks.iter_mut().flatten() { if child.payer == Some((slot, pid)) { child.payer = payer; } }
         let task = self.tasks[slot].as_mut().unwrap(); task.payer = None; task.memory_tree = 0; task.ro_charged = 0;
-        if let Some(key) = shared_key.1 { self.rebalance_shared(key); }
-        // Its workers end with it, and a CPU running one stops it before its next tick (262-KRN-0163).
+        // Its workers and charged helpers end with it, and a CPU running one stops it before its next tick (262-KRN-0163, 264-KRN-0358).
         for other in 1..self.tasks.len() {
-            if !self.tasks[other].as_ref().is_some_and(|t| t.worker_of == Some((slot, pid)) && t.state != State::Exited) { continue; }
+            let end_with = self.tasks[other].as_ref().is_some_and(|t| t.state != State::Exited
+                && (t.worker_of == Some((slot, pid)) || (t.payer == Some((slot, pid)) && t.parent != Some((slot, pid)))));
+            if !end_with { continue; }
+            if self.tasks[other].as_ref().unwrap().payer == Some((slot, pid)) { self.tasks[other].as_mut().unwrap().payer = payer; }
             self.terminate(other, false, EXIT_KILLED);
             let at = self.tasks[other].as_ref().unwrap().cpu;
             if at != cpu::id() && self.current[at] == other { unsafe { cpu::wake(at); } }
         }
+        for child in self.tasks.iter_mut().flatten() { if child.payer == Some((slot, pid)) { child.payer = payer; } }
+        if let Some(key) = shared_key.1 { self.rebalance_shared(key); }
     }
     // Uptime at which an IPC with this handle word times out (0: never), up to a millisecond early: drivers poll with it
     // (usb_hid's 10 ms), unlike SYSCALL_WAIT (000-KRN-0065).
@@ -1288,7 +1304,7 @@ impl Scheduler {
     }
 
     // New task from an ELF with the given capabilities; flags are SPAWN_SERVICE / SPAWN_SCREEN.
-    fn spawn_internal(&mut self, source: Source, name: Name, args: &[u8], flags: usize, caps: [Option<Capability>; SLOT_DYNAMIC], nodes: [Node; SLOT_DYNAMIC], parent: Option<(usize, u64)>, quotas: (usize, usize, usize), worker: Option<Worker>) -> Result<u64, &'static str> {
+    fn spawn_internal(&mut self, source: Source, name: Name, args: &[u8], flags: usize, caps: [Option<Capability>; SLOT_DYNAMIC], nodes: [Node; SLOT_DYNAMIC], parent: Option<(usize, u64)>, charged: Option<(usize, u64)>, quotas: (usize, usize, usize), worker: Option<Worker>) -> Result<u64, &'static str> {
         let (service, has_screen) = (flags & SPAWN_SERVICE != 0, flags & SPAWN_SCREEN != 0);
         // A free slot, or a new chunk of the table (issue 171): the kernel heap is the only limit beyond the quotas.
         let slot = match (1..self.tasks.len()).find(|&i| self.tasks[i].is_none()) { Some(slot) => slot, None => { let len = self.tasks.len(); if !self.tasks.grow() { return Err("OUT OF MEMORY: TASK TABLE"); } len } };
@@ -1392,12 +1408,13 @@ impl Scheduler {
         cspace.extend_from_slice(&caps); cspace.resize(CAP_SLOTS, None); generations.resize(CAP_SLOTS, 1); table.extend_from_slice(&nodes); table.resize(CAP_SLOTS, Node::default());
         let nodes = table;
         let shared_image = (ro_total != 0).then_some(key);
-        let mut task = alloc::boxed::Box::try_new_in(Task { pid, name, service, state: State::Ready, sp, cpu, space, heap: crate::user_heap::Heap::with_limit(quotas.2), context, _exit: exit, runs: 0, ticks: 0, due_ms: 0, found_ms: 0, calls: 0, run_ns: 0, sends: 0, receives: 0, started_ns: crate::clock::now_ns(), _image: image, shared_image, ro_charged: 0, _stack: stack, screen, abi, input: Events::new(), pointer: false, log: Queue::new(), console: Queue::new(), console_read_ns: if service { 0 } else { crate::clock::now_ns() }, console_reader: (0, 0, 0), text, cspace, generations, nodes, pending_cap: None, pending_call: false, pending_badge: 0, send_seq: 0, reply_to: None, call_seq: 0, deadline: 0, watch: None, band: if service { BAND_SYSTEM as u8 } else { BAND_APPLICATION as u8 }, budget_ns: 0, period_ns: 0, period_start: 0, consumed: 0, parent, quota_tasks: quotas.0, quota_endpoints: quotas.1, memory_quota: quotas.2, memory_tree: 0, payer: parent, exit_reason: 0, handed_by: None, program, worker_of: worker.map(|w| w.creator), tls: 0, thread_of: None, thread_index: 0, thread_exited: false, clear_tid: 0, futex: ((0, 0), 0, 0), kernel: 0, ran_out: true, home: cpu }, Frames).map_err(|_| "OUT OF MEMORY: TASK")?;
-        // Image (RW frames + shared RO frames on the first live holder, transferred on exit), stack, screen and kernel structures go to the spawner (MC-3.13, 262-KRN-0356).
+        let payer = charged.or(parent);
+        let mut task = alloc::boxed::Box::try_new_in(Task { pid, name, service, state: State::Ready, sp, cpu, space, heap: crate::user_heap::Heap::with_limit(quotas.2), context, _exit: exit, runs: 0, ticks: 0, due_ms: 0, found_ms: 0, calls: 0, run_ns: 0, sends: 0, receives: 0, started_ns: crate::clock::now_ns(), _image: image, shared_image, ro_charged: 0, _stack: stack, screen, abi, input: Events::new(), pointer: false, log: Queue::new(), console: Queue::new(), console_read_ns: if service { 0 } else { crate::clock::now_ns() }, console_reader: (0, 0, 0), text, cspace, generations, nodes, pending_cap: None, pending_call: false, pending_badge: 0, send_seq: 0, reply_to: None, call_seq: 0, deadline: 0, watch: None, band: if service { BAND_SYSTEM as u8 } else { BAND_APPLICATION as u8 }, budget_ns: 0, period_ns: 0, period_start: 0, consumed: 0, parent, quota_tasks: quotas.0, quota_endpoints: quotas.1, memory_quota: quotas.2, memory_tree: 0, payer, exit_reason: 0, handed_by: None, program, worker_of: worker.map(|w| w.creator), tls: 0, thread_of: None, thread_index: 0, thread_exited: false, clear_tid: 0, futex: ((0, 0), 0, 0), kernel: 0, ran_out: true, home: cpu }, Frames).map_err(|_| "OUT OF MEMORY: TASK")?;
+        // Image (RW frames + shared RO frames on the first live holder, transferred on exit), stack, screen and kernel structures go to the payer (MC-3.13, 262-KRN-0356, 264-KRN-0358).
         task.kernel = kernel_bytes(&task);
         let ro_charge = if ro_total == 0 || self.tasks.iter().flatten().any(|t| t.state != State::Exited && t.shared_image == Some(key)) { 0 } else { ro_total };
         let fixed = rw_image_bytes(&task) + ro_charge + task._stack.len() + task.screen.as_ref().map_or(0, Region::len) + program_bytes(&task) + task.kernel;
-        if let Some((spawner, _)) = parent { if !self.charge(spawner, fixed) { return Err("OVER MEMORY QUOTA"); } }
+        if let Some((account, _)) = payer { if !self.charge(account, fixed) { return Err("OVER MEMORY QUOTA"); } }
         task.ro_charged = ro_charge;
         if let Some(img) = new_shared { self.shared_images.push(img); }
         self.tasks[slot] = Some(task);
@@ -1731,7 +1748,7 @@ impl Scheduler {
         let index = (1..=online.max(2)).find(|&index| !taken(index)).ok_or(ERR_LIMIT)?;
         let (caps, nodes, moves, sent) = self.grants(slot, request.msg[2], request.msg[3], false)?;
         let worker = Worker { creator, index, argument: request.arg1 as u64, stack };
-        let pid = self.spawn_internal(source, name, &[], if service { SPAWN_SERVICE } else { 0 }, caps, nodes, Some(creator), (0, 0, memory), Some(worker)).map_err(spawn_error)?;
+        let pid = self.spawn_internal(source, name, &[], if service { SPAWN_SERVICE } else { 0 }, caps, nodes, Some(creator), None, (0, 0, memory), Some(worker)).map_err(spawn_error)?;
         for index in moves.into_iter().flatten() { Self::clear(self.tasks[slot].as_mut().unwrap(), index); }
         self.granted(pid, &sent);
         Ok(pid as usize)
@@ -1744,17 +1761,24 @@ impl Scheduler {
         if !self.holds(slot, Capability::Spawn) { return Err(ERR_RIGHTS); }
         // Boot images and services: the platform privilege, or the narrower restart privilege init keeps after boot.
         let platform = self.holds(slot, Capability::Platform) || self.holds(slot, Capability::Restart);
-        let task = self.tasks[slot].as_ref().unwrap();
         let length = request.arg2; let (count, flags) = (request.msg[3] & 0xFF, (request.msg[3] >> 8) & 0xFF);
-        let spawner = self.tasks[slot].as_ref().unwrap();
-        // The child's memory quota is at most the spawner's: the subtree's memory is charged to both (MC-3.13).
-        let memory = match request.msg[3] >> 48 { 0 => HEAP_MAX_BYTES.min(spawner.memory_quota), SPAWN_MEMORY_ALL => spawner.memory_quota, mib => mib << 20 };
-        let quotas = ((request.msg[3] >> 16) & 0xFFFF, (request.msg[3] >> 32) & 0xFFFF, memory);
-        if self.used_tasks(slot) + 1 + quotas.0 > spawner.quota_tasks || self.used_endpoints(slot) + quotas.1 > spawner.quota_endpoints || memory > spawner.memory_quota { return Err(ERR_LIMIT); }
-        let parent = Some((slot, spawner.pid));
-        if length == 0 || length > NAME_MAX + 1 + ARGS_MAX || count > SPAWN_GRANTS_MAX || !task.space.validate_read(request.arg1, length) { return Err(ERR_INVALID); }
         if flags & SPAWN_SERVICE != 0 && !platform { return Err(ERR_RIGHTS); }
         let service = flags & SPAWN_SERVICE != 0;
+        let charged = if flags & SPAWN_CHARGED != 0 {
+            if flags & (SPAWN_FOREGROUND | SPAWN_SERVICE) != 0 { return Err(ERR_INVALID); }
+            let pid = (request.msg[1] >> 32) as u64;
+            let payer = self.find(pid).filter(|&s| self.live(s) && self.descends_from(s, slot)).ok_or(ERR_NOT_FOUND)?;
+            Some((payer, pid))
+        } else { None };
+        let spawner = self.tasks[slot].as_ref().unwrap();
+        // The child's memory quota is at most its payer's and the spawner's: the subtree's memory is charged to all (MC-3.13, 264-KRN-0358).
+        let max_memory = charged.map_or(spawner.memory_quota, |(s, _)| self.tasks[s].as_ref().unwrap().memory_quota.min(spawner.memory_quota));
+        let memory = match request.msg[3] >> 48 { 0 => HEAP_MAX_BYTES.min(max_memory), SPAWN_MEMORY_ALL => max_memory, mib => mib << 20 };
+        let quotas = ((request.msg[3] >> 16) & 0xFFFF, (request.msg[3] >> 32) & 0xFFFF, memory);
+        if self.used_tasks(slot) + 1 + quotas.0 > spawner.quota_tasks || self.used_endpoints(slot) + quotas.1 > spawner.quota_endpoints || memory > max_memory { return Err(ERR_LIMIT); }
+        let parent = Some((slot, spawner.pid));
+        let task = self.tasks[slot].as_ref().unwrap();
+        if length == 0 || length > NAME_MAX + 1 + ARGS_MAX || count > SPAWN_GRANTS_MAX || !task.space.validate_read(request.arg1, length) { return Err(ERR_INVALID); }
         // In front only for a task with a screen, and only from the task that has the focus now (issue 160).
         let front = if flags & SPAWN_FOREGROUND != 0 {
             if flags & SPAWN_SCREEN == 0 { return Err(ERR_INVALID); }
@@ -1781,7 +1805,7 @@ impl Scheduler {
         };
         // A text input's writer needs a slot in the spawner's table (000-KRN-0094).
         if flags & SPAWN_TEXT != 0 && Self::room(self.tasks[slot].as_mut().unwrap()).is_none() { return Err(ERR_NO_SLOT); }
-        let pid = self.spawn_internal(source, Name::new(&text[..name_len]), args, flags, caps, nodes, parent, quotas, None).map_err(spawn_error)?;
+        let pid = self.spawn_internal(source, Name::new(&text[..name_len]), args, flags, caps, nodes, parent, charged, quotas, None).map_err(spawn_error)?;
         // Moved capabilities leave the spawner only once the child exists.
         for index in moves.into_iter().flatten() { Self::clear(self.tasks[slot].as_mut().unwrap(), index); }
         self.granted(pid, &sent);
@@ -2623,7 +2647,7 @@ pub fn spawn_init() -> Result<u64, &'static str> {
         // init holds the root quota: as many tasks and endpoints as a quota can say (16 bits in SPAWN; issue 171),
         // and all task memory: the frame pool (issue 150).
         let memory = if crate::frames::ready() { crate::frames::stats().0 } else { s.boot.heap_len };
-        let pid = s.spawn_internal(Source::Boot(0), Name::new(BOOT_SERVICES[0].as_bytes()), &[], SPAWN_SERVICE, caps, nodes, None, (QUOTA_MAX, QUOTA_MAX, memory), None)?;
+        let pid = s.spawn_internal(Source::Boot(0), Name::new(BOOT_SERVICES[0].as_bytes()), &[], SPAWN_SERVICE, caps, nodes, None, None, (QUOTA_MAX, QUOTA_MAX, memory), None)?;
         s.endpoint_owner[ep] = (1..s.tasks.len()).find(|&i| s.tasks[i].as_ref().is_some_and(|t| t.pid == pid)).map(|i| (i, pid));
         Ok(pid)
     })

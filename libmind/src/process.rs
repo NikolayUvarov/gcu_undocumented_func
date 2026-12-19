@@ -163,6 +163,21 @@ pub fn spawn_fed(name: &[u8], image: Image, grants: &[Grant], flags: usize, quot
     check(raw.result).map(|pid| (pid as u64, raw.arg2))
 }
 
+/// `spawn_raw` charged to `payer` (a live descendant of the spawner, SPAWN_CHARGED, 264-KRN-0358): the child's image,
+/// stack, kernel structures, private memory tree and CPU budget use are bounded by and charged to `payer`, and the child
+/// ends when `payer` ends.
+pub fn spawn_charged(name: &[u8], image: Image, grants: &[Grant], flags: usize, quota: Quota, payer: u64) -> Result<u64> {
+    if payer == 0 || payer >> 32 != 0 { return Err(crate::sys::Error::NotFound); }
+    spawn_packed(name, image, grants, flags | SPAWN_CHARGED, quota, payer)
+}
+
+/// `spawn_charged` with a text input (SPAWN_TEXT | SPAWN_CHARGED, 264-KRN-0358): returns the PID and the input writer's handle.
+pub fn spawn_charged_fed(name: &[u8], image: Image, grants: &[Grant], flags: usize, quota: Quota, payer: u64) -> Result<(u64, usize)> {
+    if payer == 0 || payer >> 32 != 0 { return Err(crate::sys::Error::NotFound); }
+    let raw = spawn_call(name, image, grants, flags | SPAWN_CHARGED | SPAWN_TEXT, quota, payer);
+    check(raw.result).map(|pid| (pid as u64, raw.arg2))
+}
+
 fn spawn_packed(name: &[u8], image: Image, grants: &[Grant], flags: usize, quota: Quota, front: u64) -> Result<u64> {
     check(spawn_call(name, image, grants, flags, quota, front).result).map(|pid| pid as u64)
 }
