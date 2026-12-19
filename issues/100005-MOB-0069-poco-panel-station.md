@@ -253,3 +253,39 @@ queues local service announcements on a HELLO. Stop before dispatching
 that packet in the diagnostic. Require the modem's control packet and
 the local HELLO to have left the GLINK transmit queue, in either order.
 A different packet, timeout or failed USB recovery is inconclusive.
+
+### Both QRTR HELLO directions with a lit display (2026-12-19 UTC)
+
+After B62, A63 restored the USB and panel control at BOOT0 sequence
+167. B64 (e751ef0a6, integration 9c6c35508) then confirmed BOOT1
+sequence 170 at 7.599 s. The desktop started at 8.184 s. After the same
+six-second delay, all nine RPM votes were acknowledged at 9.223 s.
+IPCRTR opened at 9.228 s. By 9.282 s a valid modem HELLO had arrived
+and the local HELLO had cleared the GLINK send queue. WCN stopped at
+9.307 s before service dispatch. The camera saw the desktop at 09:37:12,
+09:37:32 and 09:38:30. USB remained available. This does not establish
+that the modem consumed the local packet.
+
+The normal router queues local server announcements on the incoming
+HELLO. The next comparison should separate those announcements from
+servicing the first modem request. Record the service class and the
+order of events without recording payloads, firmware or identities.
+The dark B60 run still permits a timing effect or an independent modem
+power transition. No change to clocks, regulators or the USB handoff.
+
+The ordinary driver built on x86_64 and AArch64. The private AArch64
+driver and init were checked for the HELLO boundary without storage
+replies, WLAN requests, CE start, surveys or the station. Each tree
+passed 169 Rust checks including QRTR, GLINK and service models and
+the new negative HELLO cases. The loader suites passed 76 integration
+and 61 paired checks. AAVMF covered unconfirmed and modified fallback
+and fsck at each step from 61 through 65. See the
+[board logs and camera fingerprints](../docs/boards/poco-c40-wifi.md)
+and [W5 protocol notes](../hwdocs/jr510-wcn3990.md). Physical station
+association, DHCP, cable-free contact and the full gate remain open.
+
+A65 returned to the USB and panel control. The default route was card 0
+at 5.087 s, the server heartbeat was accepted by 5.420 s and the updater
+confirmed BOOT0 sequence 173 at 6.997 s. The camera showed a desktop
+more than a minute after attachment. The host restarted the relay after
+the fifth attachment. No loader flash or additional FASTBOOT was needed.

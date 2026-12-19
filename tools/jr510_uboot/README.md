@@ -180,7 +180,24 @@ Do not copy another device's keys into the slot. Verify the cable route and Wi-F
 
 For a panel control on an enrolled SD slot, unset both `MIND_POCO_WCN_STATION` and `MIND_POCO_SCAN_BENCH`, set `MIND_POCO_USB_NET=1` and verify the signed release with `verify_touch_slot.py --panel-only`. The paired loader and image table stay the same. The default passive survey is restricted to Live. On the enrolled boot check that init clears the private input, no W4 runs, the physical display remains visible and Effector returns via USB. This control is specific to the enrolled handset.
 
-For an enrolled A/B handset with a reviewed paired profile, `MIND_POCO_SCAN_BENCH=sd-power8` selects a single UZ channel 8 query. Check the first shell frame in the six seconds before W4, then compare physical output after W8. Only a confirmed vdev STOP enters modem-only service. No second radio launch or association follows, even on an empty power reply. Check for a modem error or exit before drawing conclusions from a dark panel. With DSI granted, compare the early and late `DSI POWER` samples with the external camera. The samples do not measure light. Compare `WAIT_MS` with the immediate release 14 measurement. The probe sleeps for 120 ms after the START reply and before the TPC request. Leave `MIND_POCO_WCN_STATION` unset and use `MIND_POCO_USB_NET=1` for results and recovery. Verify the signed release with `verify_touch_slot.py --sd-power`. Both slots must clear the reserved input. This path has no station endpoint and refuses Live.
+For an enrolled A/B handset with a reviewed paired profile, `MIND_POCO_SCAN_BENCH=sd-power8` without a panel stop selects a single UZ channel 8 query. Check the first shell frame in the six seconds before W4, then compare physical output after W8. Only a confirmed vdev STOP enters modem-only service. No second radio launch or association follows, even on an empty power reply. Check for a modem error or exit before drawing conclusions from a dark panel. With DSI granted, compare the early and late `DSI POWER` samples with the external camera. The samples do not measure light. Compare `WAIT_MS` with the immediate release 14 measurement. The probe sleeps for 120 ms after the START reply and before the TPC request. Leave `MIND_POCO_WCN_STATION` unset and use `MIND_POCO_USB_NET=1` for results and recovery. Verify the signed release with `verify_touch_slot.py --sd-power`. Both slots must clear the reserved input. This path has no station endpoint and refuses Live.
+
+To isolate loss of the physical display use the private B trial with
+`MIND_POCO_SCAN_BENCH=sd-power8`, `MIND_POCO_USB_NET=1` and exactly one
+of these `MIND_POCO_RATE_PROBE` values. Leave station, UZ comparison and
+unit binding unset. The diagnostic stops before radio startup.
+
+| Selector | Last required event |
+|---|---|
+| `panel-rpm-only` | Nine RPM acknowledgements |
+| `panel-before-qrtr` | GLINK IPCRTR open on both ends, before receive intents |
+| `panel-qrtr-hello` | Local HELLO sent and modem HELLO received, before service announcements |
+| `panel-before-wlfw` | WLFW server discovered before its first request |
+
+Check the exact stop marker, physical screen and USB recovery separately.
+Do not count a timeout, a missing marker or a rejected profile as
+evidence for a boundary. Use a fresh boot for each run. The modem must
+reset before reuse. See the [paired POCO record](../../docs/boards/poco-c40-wifi.md).
 
 `passive24` runs one survey. `passive24-repeat` requests three on one station. `passive24-tune=N` requests a single passive survey followed by
 a firmware station start and stop on channel N. N must be 1, 6, 8 or 11 and a result must have been heard there in this run.
