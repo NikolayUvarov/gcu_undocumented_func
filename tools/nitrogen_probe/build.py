@@ -66,6 +66,10 @@ def band_image():
                     "SDC2_SETPOINT=1", "SDC2_BAND=1")
 
 
+def source_image():
+    return assemble("SDC2_SOURCE=1")
+
+
 def power_image():
     return assemble("SDC2_POWER=1")
 
@@ -110,8 +114,11 @@ def main():
     probes.add_argument("--sdc2-host", action="store_true", help="sample SDHCI with temporary SDCC2 gates")
     probes.add_argument("--sdc2-clocks", action="store_true", help="build only the nitrogen GCC reader")
     probes.add_argument("--sdc2-band", action="store_true", help="compare enabled L2 and L5 settings")
+    probes.add_argument("--sdc2-source", action="store_true", help="inspect the SDCC2 APPS source clock without enabling it")
     args = parser.parse_args()
-    if args.sdc2_band:
+    if args.sdc2_source:
+        images = {"nitrogen-sdc2-source.img": wrap(source_image())}
+    elif args.sdc2_band:
         images = {"nitrogen-sdc2-band.img": wrap(band_image())}
     elif args.sdc2_setpoint:
         images = {"nitrogen-sdc2-setpoint.img": wrap(setpoint_image())}

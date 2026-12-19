@@ -35,6 +35,54 @@ class RegisterModel(unittest.TestCase):
         return offset
 
 
+class SourceTest(RegisterModel):
+    build_image = staticmethod(build.source_image)
+
+    @classmethod
+    def setUpClass(cls):
+        cls.image = cls.build_image()
+        cls.start = cls.locate()(r"mov\s+x5, #0x4000\b")
+
+    def check(self, regs, delay, drift=None):
+        cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
+        cpu.mem_map(CODE, 4096)
+        cpu.mem_write(CODE, self.image)
+        cpu.mem_map(GCC, 4096)
+        seen = []
+
+        def observe(vm, op, addr, width, value, _):
+            self.assertNotEqual(op, UC_MEM_WRITE)
+            self.assertEqual(width, 4)
+            key = addr - GCC
+            val = regs[key] ^ int(key == drift and key in seen)
+            seen.append(key)
+            vm.mem_write(addr, val.to_bytes(4, 'little'))
+
+        cpu.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, observe)
+        cpu.emu_start(self.start, self.end, count=170)
+        self.assertEqual(cpu.reg_read(UC_ARM64_REG_PC), self.end)
+        self.assertEqual(cpu.reg_read(UC_ARM64_REG_W2), delay)
+        if delay != 6:
+            self.assertEqual(seen, list(regs) + list(reversed(regs)))
+
+    def test_source_profiles(self):
+        for cfg, m, n, d, delay in [(0, 0, 0, 0, 24), (1, 1, 1, 1, 24),
+                                   (0x2017, 1, 252, 251, 48), (0x201f, 3, 233, 230, 42),
+                                   (0x2017, 1, 252, 0, 36), (0x2117, 1, 252, 251, 30),
+                                   (0x102017, 1, 252, 251, 30)]:
+            self.check({4: OFF, 8: OFF, 16: OFF, 20: cfg, 24: m, 28: n, 32: d}, delay)
+
+    def test_source_refusals(self):
+        regs = {4: OFF, 8: OFF, 16: OFF, 20: 0x2017, 24: 1, 28: 252, 32: 251}
+        for key in regs:
+            self.check(regs, 6, key)
+            self.check(regs | {key: 0xffffffff}, 6)
+        for key in (4, 8):
+            self.check(regs | {key: 1}, 12)
+        for cmd in (0, OFF | 1, OFF | 16):
+            self.check(regs | {16: cmd}, 18)
+
+
 class SpmiModel(RegisterModel):
     @classmethod
     def setUpClass(cls):

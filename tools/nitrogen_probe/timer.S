@@ -31,7 +31,13 @@ entry:
 
     mrs     x1, cntfrq_el0
     cbz     w1, reset
+    .ifdef SDC2_SOURCE
+    .set SDC2_VECTORS, 1
+    .endif
     .ifdef SDC2_MAP
+    .set SDC2_VECTORS, 1
+    .endif
+    .ifdef SDC2_VECTORS
     /* A synchronous abort in this RAM-only reader must reset instead of falling into stale vectors. */
     adr     x3, map_vectors
     mrs     x4, CurrentEL
@@ -48,6 +54,80 @@ map_ready:
     .ifdef MAP_FAULT_TEST
     udf     #0
     .endif
+    .ifdef SDC2_SOURCE
+    /* Read only the two SDCC2 branches and their RCG2 on nitrogen. */
+    movz    x5, #0x4000
+    movk    x5, #0x11, lsl #16
+    mov     w2, #6
+    .macro stable off, saved
+    ldr     \saved, [x5, #\off]
+    dsb     sy
+    cmn     \saved, #1
+    b.eq    delay
+    .endm
+    .macro verify off, saved
+    ldr     w13, [x5, #\off]
+    dsb     sy
+    cmp     w13, \saved
+    b.ne    delay
+    .endm
+    stable  4, w6
+    stable  8, w7
+    stable  16, w8
+    stable  20, w9
+    stable  24, w10
+    stable  28, w11
+    stable  32, w12
+    verify  32, w12
+    verify  28, w11
+    verify  24, w10
+    verify  20, w9
+    verify  16, w8
+    verify  8, w7
+    verify  4, w6
+    mov     w2, #12
+    mov     w13, #0x80000001
+    and     w6, w6, w13
+    and     w7, w7, w13
+    mov     w14, #0x80000000
+    cmp     w6, w14
+    b.ne    delay
+    cmp     w7, w14
+    b.ne    delay
+    mov     w2, #18
+    cmp     w8, w14
+    b.ne    delay
+    mov     w2, #24
+    mov     w13, #0x371f
+    orr     w13, w13, #0x100000
+    and     w9, w9, w13
+    cbz     w9, delay
+    cmp     w9, #1
+    b.eq    delay
+    mov     w2, #30
+    mov     w13, #0x2017
+    cmp     w9, w13
+    b.eq    source_400
+    mov     w13, #0x201f
+    cmp     w9, w13
+    b.ne    delay
+    mov     w13, #0xe903
+    movk    w13, #0xe6, lsl #16
+    mov     w14, #42
+    b       compare_mnd
+source_400:
+    mov     w13, #0xfc01
+    movk    w13, #0xfb, lsl #16
+    mov     w14, #48
+compare_mnd:
+    mov     w2, #36
+    and     w10, w10, #255
+    bfi     w10, w11, #8, #8
+    bfi     w10, w12, #16, #8
+    cmp     w10, w13
+    csel    w2, w14, w2, eq
+    b       delay
+    .else
     /* Only the v3 observer image can submit peripheral reads. */
     movz    x5, #0xf000
     movk    x5, #0x800, lsl #16
@@ -294,6 +374,7 @@ owner_l5:
     mov     w2, w11
     .endif
     b       delay
+    .endif
     .else
     .ifdef SDC2_PADS
     /* Nitrogen TLMM NORTH only. No pad, gate or controller writes. */
@@ -534,7 +615,7 @@ reset:
 halt:
     wfe
     b       halt
-    .ifdef SDC2_MAP
+    .ifdef SDC2_VECTORS
     .balign 2048, 0
 map_vectors:
     .rept 16
