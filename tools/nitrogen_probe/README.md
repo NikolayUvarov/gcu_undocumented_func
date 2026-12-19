@@ -485,20 +485,27 @@ restoration errors. For this image alone the delays are shorter.
 |---|---|
 | 6 | Earlier guard or clock, pad or GCC recovery failed |
 | 12 / 18 / 24 | Incompatible host, dirty status or interrupt setup failed |
-| 30 | No matching clock, power or line readback before CMD0 |
+| 30 | Clock wait failed or only one final clean sample before CMD0 |
 | 36 / 42 / 48 | CMD0 argument or poll failure, controller timeout, other error |
 | 54 | Status or line check failed before CMD8 |
 | 60 / 66 / 72 | CMD8 argument or poll failure, controller timeout, other error |
 | 78 / 84 | Wrong R7 echo or final host check failed |
 | 90 | R7 word 0x1aa and all final checks passed |
 | 102 | Host restoration unconfirmed |
-| 114–174 | Corresponding 30–90 result plus 84, output stop unconfirmed |
+| 108 / 114 | Output enable absent or clock word differs from 0x0007 |
+| 120 / 126 | SDHCI power or MSM power status changed |
+| 132 / 138 / 144 | Transfer active, CMD low or any DATA input low |
+| 150 / 156 | Other PRESENT_STATE bit changed or interrupt status changed |
+| 192–318 | Corresponding 30–156 result plus 162, output stop unconfirmed |
 
 After boot 24, the single-read 96 s result is retired. Wait for two
 consecutive 0x0003 reads after disabling output. Limit the wait to
 150 ms or 1,048,576 iterations. A timeout preserves the stage by
-adding 84 seconds. A later configuration restore failure still
-overrides both. No timeout counts as success.
+adding 162 seconds from boot 26 onward (84 for boot 25). A later
+configuration restore failure still overrides both. No timeout counts
+as success. Boot 26 requires two consecutive complete matching samples
+at each stage, one millisecond apart, with a limit of twelve samples.
+Codes 108–156 describe only the final rejected sample before CMD0.
 
 Register and protocol facts from Linux v6.12 (GPL-2.0 family):
 [command fields](https://github.com/torvalds/linux/blob/v6.12/drivers/mmc/host/sdhci.h#L34-L63),

@@ -52,23 +52,59 @@
 2:
     .endm
 
-    .macro ready_for_cmd
+    .macro classify stage, reason
+    .if \stage == 234
+    mov     w21, #\reason
+    .endif
+    .endm
+    .macro ready_for_cmd stage
+    /* Sample twice, one millisecond apart. A transient mismatch restarts the pair. */
+    mov     w2, #12
+    mov     w15, wzr
+6:  mov     w21, #\stage
+    pause_ms
+    classify \stage, 312
     ldrh    w13, [x25, #0x2c]
+    tbz     w13, #2, 7f
+    classify \stage, 318
     cmp     w13, #7
-    b.ne    ident_stop
+    b.ne    7f
+    classify \stage, 324
     ldrb    w13, [x25, #0x29]
     cmp     w13, w4
-    b.ne    ident_stop
+    b.ne    7f
+    classify \stage, 330
     ldr     w13, [x25, #0x240]
     cmp     w13, w8
-    b.ne    ident_stop
+    b.ne    7f
+    classify \stage, 336
     ldr     w13, [x25, #0x24]
+    mov     w6, #0x307
+    tst     w13, w6
+    b.ne    7f
+    classify \stage, 342
+    tbz     w13, #24, 7f
+    classify \stage, 348
+    ubfx    w6, w13, #20, #4
+    cmp     w6, #15
+    b.ne    7f
+    classify \stage, 354
     orr     w6, w0, #0x1f00000
     cmp     w13, w6
-    b.ne    ident_stop
+    b.ne    7f
+    classify \stage, 360
     ldr     w13, [x25, #0x30]
     cmp     w13, w24
-    b.ne    ident_stop
+    b.ne    7f
+    cbnz    w15, 9f
+    mov     w15, #1
+    mov     w21, #\stage
+    b       8f
+7:  mov     w15, wzr
+8:  subs    w2, w2, #1
+    b.ne    6b
+    b       ident_stop
+9:
     .endm
 
     .macro issue arg, cmd, code
@@ -110,20 +146,15 @@
     mov     w6, #5
     strh    w6, [x25, #0x2c]
     dsb     sy
-    pause_ms
-    ready_for_cmd
+    ready_for_cmd 234
     issue   0, 0, 240
-    mov     w21, #258
-    pause_ms
-    ready_for_cmd
+    ready_for_cmd 258
     issue   0x1aa, 0x81a, 264
     mov     w21, #282
     ldr     w13, [x25, #0x10]
     cmp     w13, #0x1aa
     b.ne    ident_stop
-    mov     w21, #288
-    pause_ms
-    ready_for_cmd
+    ready_for_cmd 288
     mov     w21, #294
 ident_stop:
     mov     w6, #1
@@ -147,7 +178,7 @@ ident_stop:
     b.hs    5f
     subs    w16, w16, #1
     b.ne    3b
-5:  add     w21, w21, #84
+5:  add     w21, w21, #162
 1:  ldr     w13, [x25, #0x30]
     and     w13, w13, w7
     cbz     w13, 2f

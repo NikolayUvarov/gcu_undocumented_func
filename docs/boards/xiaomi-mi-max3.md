@@ -1038,3 +1038,19 @@ a single read after output disable that differed from 0x0003.
 It hides the command result. It does not establish that either
 command reached a card. At 22:59:27 all 1,985 paths and hashes
 matched. Require a bounded stop poll and a distinct command result.
+
+### Twenty-fifth RAM boot, output preflight (2026-12-19 UTC)
+
+The new delayed-read test first exhausted the deliberately short
+timeout, then exceeded the emulator instruction limit at 19.2 MHz.
+Model the counter in fixed 1 ms steps. On LEG9 0b53d1165 passed
+49 register tests, six on the unpacked executable, and seven
+wrapper/QEMU tests. Temporary image SHA-256
+`3c722bd11bc3b0a8f0b08ff24c37dae69ee9b85ea545d4e5938cadd75dc3791c`.
+The guest requested boot at 23:03:29.383 and got OKAY at 23:03:29.525.
+Android mounted the card by 23:04:41. Seven samples gave 34.226 s
+(34.220 to 34.243). This fits 30 s, before CMD0. The output clock,
+power, lines or status did not meet preflight or the initial pause
+failed. The output stop and host restoration checks passed on that
+path. All 1,985 paths and hashes matched at 23:05:33. Split the
+preflight checks before drawing a conclusion about the card.
