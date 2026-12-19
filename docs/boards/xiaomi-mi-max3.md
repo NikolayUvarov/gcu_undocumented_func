@@ -52,6 +52,21 @@ Validate every entry against a device-side SHA-256 and re-read restored
 files. Some Android filenames contain colons and are archive-only on
 Windows.
 
+### Independent card check on 2026-12-19
+
+With the portable card in a PC reader, match its exFAT volume ID, size,
+sector size and partition offset before reading. Traverse the root and
+descendants in a read-only capture. Include contiguous exFAT streams and
+honour valid data length. On this unit every shared Android card file
+matched by path, length and SHA-256. The only extra file was in Windows
+volume metadata. Some clusters set in the allocation bitmap were outside
+the active directory tree and filesystem metadata. Their origin is
+unknown. A clean result from exfatprogs 1.2.2 `fsck.exfat -n` on a sparse
+view with all live extents did not resolve that difference. Neither
+that check nor the file digests test the whole medium. The partial device
+capture was discarded at the owner's request. All file archives passed
+a fresh SHA-256 read. No raw backup or recovery of deleted data is claimed.
+
 ## Bootloader transport on 2026-12-19
 
 Windows saw the bootloader as 18d1:d00d with CM_PROB_FAILED_INSTALL.
@@ -97,7 +112,7 @@ the host port and does not isolate a cause in either component.
 | `max-fetch-size`, sizes of sdcard and external_sd | Unknown variables. No raw SD access established through this interface. |
 
 Never treat the transport's reported byte limits as a partition table.
-No image was sent and no fastboot boot attempt was made.
+These initial transport checks ended before the separate RAM trials below.
 
 ## Board description for a temporary first stage
 
@@ -120,6 +135,291 @@ Android 10 hardware handoff independently before using these values.
   Neither the wiring nor Android's card mount demonstrates boot ROM
   or ABL support for removable media.
 
+## Android 10 boot format and RAM trial
+
+Only two entries of the manufacturer's
+[global recovery package](https://cdnorg.d.miui.com/V12.0.1.0.QEDMIXM/miui_MIMAX3Global_V12.0.1.0.QEDMIXM_83ae0d72cd_10.0.zip)
+were read by HTTPS byte range on 2026-12-19. Metadata reported nitrogen,
+V12.0.1.0.QEDMIXM, 2020-08-01. Both ZIP CRCs matched. The package's
+boot.img was 35517770 bytes, SHA-256
+`12430f5771edfc9c9bc89ee84e53db6ff1cd56fac7f6be8c782e996d37430f14`.
+The complete OTA signature and the installed boot partition were not
+verified. Only measured layout facts from the vendor package are used.
+
+- Reading the first 48 bytes as `<8s10I` gives ANDROID!, kernel
+  34697686 at 0x8000, ramdisk 809630 at 0x1000000, second size 0,
+  second address 0xf00000, tags 0x100, page 4096, v0, OS word 0x14000148.
+  These are header fields. The physical load address is unknown.
+- Decompressing the first gzip member inside the kernel section yields
+  an arm64 Image, text offset 0x80000, image size 51621888, flags 10.
+  Walking the gzip remainder by big-endian FDT totalsize gives 60 trees
+  and no trailing bytes. Only index 56 (zero-based) has board ID 32,0.
+  Its length is 355482 and SHA-256 is
+  `549885ab06856cd63c4717b85f77bf08eab1544f6898924a158905ebd273a9ad`.
+- `fdtget -t x` on that tree gives MSM ID 0x159,0 and the same two
+  PMIC tuples as the Android P board above. PSCI 1.0 uses smc, the timer
+  reports 19200000 Hz. The memory node is a placeholder of four zeros.
+  The display reservation at 0x9d400000 has length 0x23ff000. Do not infer
+  a live plane, format or pitch from it. The removable controller node is
+  /soc/sdhci@c084000 with width four and status ok.
+
+The [RAM timer](../../tools/nitrogen_probe/README.md) uses the
+[arm64 entry protocol](https://docs.kernel.org/arch/arm64/booting.html),
+[Android boot header](https://source.android.com/docs/core/architecture/bootloader/boot-image-header)
+and [Arm PSCI](https://developer.arm.com/documentation/den0022/latest/).
+The minimal tree is independently written. Loader changes to it have
+not been inspected.
+
+### One-time RAM entry, 2026-12-19
+
+The tests at 3af04bce6 passed the wrapper and device tree checks. QEMU
+8.2.2 virt, Cortex-A53, virtualization on, TCG and 256 MiB reported
+guest-reset after 3.001 s and 9.001 s. On the actual unlocked handset,
+the removable card was absent and Android was the default. The exact
+serial, product and unlocked state were checked before each
+`fastboot -s SERIAL boot IMAGE` over the USB 2.0 hub. The host sent each
+12288-byte image to RAM. Times below are UTC. The camera filenames
+record start of capture to the second, with gaps between frames.
+
+| Timer | Image SHA-256 | Host start / boot OKAY | Last dark / first Mi frame |
+|---|---|---|---|
+| 3 s | `f0c3082d24bd9cc510c3c6560ff35e8e33335057f4b145498e4499d50effaf9e` | 12:49:37.983 / 12:49:38.125 | 12:49:43 / 12:49:44 |
+| 9 s | `9dc159a64b60e671d43c8b4f13982f600e8c7a59692b108caaacc3819124ee5a` | 12:51:01.268 / 12:51:01.411 | 12:51:12 / 12:51:14 |
+
+After **each** trial ADB on the same handset reported
+`sys.boot_completed=1`, `ro.boot.flash.locked=0` and V12.0.1.0.QEDMIXM.
+The second trial used `adb -s SERIAL reboot bootloader` from the first
+successful return. The camera delay changed by roughly the programmed
+six seconds. Together the two runs support temporary arm64 execution
+and return to stock. A boot OKAY alone would be insufficient. Boot
+reason strings differed (shutdown,userrequested and bootloader).
+The host released the temporary Fastboot binding. No flash, erase,
+partition selection or unlock command was issued.
+
+### Storage identity after returning to Android
+
+On the same unit after the second timer, Android 10 with
+`sys.boot_completed=1` reported the following via ADB.
+
+| Command | Result |
+|---|---|
+| `readlink -f /sys/class/mmc_host/mmc0/device` | /sys/devices/soc/c0c4000.sdhci |
+| `readlink -f /sys/class/mmc_host/mmc1/device` | /sys/devices/soc/c084000.sdhci |
+| `getprop ro.boot.bootdevice` | c0c4000.sdhci |
+
+The boot device matches SDC1. Limit a removable-media experiment to
+SDC2 at 0x0c084000. These paths do not establish that ABL leaves its
+clocks, pads or regulators enabled. No preparation of the card is needed
+for the RAM timer or for comparing a future sector read with a known
+partition table. Keep fingerprints for that comparison private.
+
+### Portable card reinserted and SDC2 clock check (2026-12-19)
+
+After reinsertion, Android listed `disk:179,64` and mounted
+`public:179,65` as exFAT. The path
+`/sys/class/mmc_host/mmc1/mmc1:*/block/mmcblk1` was present.
+`ro.boot.bootdevice` still reported c0c4000.sdhci. The mounted volume
+identity and size matched the PC reader. A new on-device SHA-256 pass
+matched every archived card file. The extra Windows metadata entry
+was now visible. ADB shell could read the mounted tree but lacked
+read access to /dev/block/mmcblk1 and mmcblk1p1.
+
+The Android 10 FDT above names iface_clk and core_clk at SDC2, with
+the same clock controller phandle. Its region begins at 0x00100000.
+[Linux v6.12 GCC SDM660](https://github.com/torvalds/linux/blob/v6.12/drivers/clk/qcom/gcc-sdm660.c#L1927-L1954)
+and the [branch definitions](https://github.com/torvalds/linux/blob/v6.12/drivers/clk/qcom/clk-branch.h#L58-L69)
+(GPL-2.0, register facts) identify AHB at offset 0x14008 and APPS
+at 0x14004. Bit 0 is enable and bit 31 is clock off. The
+[RAM clock reader](../../tools/nitrogen_probe/README.md) accepts only
+stable complementary bits. This conservative sample does not implement
+the kernel's full clock state machine. The timer experiments do not
+issue any SD card command.
+
+The third one-time boot used the USB 2.0 hub, the inserted card and
+the 12288-byte `--sdc2-clocks` image built at c30ff6f06 (SHA-256
+`878641d8dd9971fdde5e599c0c5acf1cd84230c19dc8e3fd399d6e531e1ab73e`).
+All five host tests passed. QEMU 8.2.2 virt with synthetic register
+words reset at 3.000, 9.001, 15.001 and 21.001 s for the four stable
+cases and skipped the wait on rejected input. This checks the timing
+code only.
+
+On the handset, `fastboot -s SERIAL boot IMAGE` started at 13:41:50.686
+UTC and reported boot OKAY at 13:41:50.834. The frame at 13:41:54
+was dark and the one at 13:41:56 showed the Mi logo. This is closest
+to the earlier 3 s control, consistent with both AHB and APPS clocks
+disabled at handoff. The camera samples are about two seconds apart.
+There is no register dump or zero-delay control to rule out an early
+reset. Treat this as a hypothesis when preparing SDC2 initialization.
+
+ADB returned `sys.boot_completed=1`, V12.0.1.0.QEDMIXM,
+`ro.boot.bootdevice=c0c4000.sdhci` and `public:179,65 mounted`.
+SHA-256 checks against the archive before and after this boot found
+no changed or missing files and the same extra Windows metadata.
+The host released the temporary Fastboot binding. Neither a sector
+read by the RAM stage nor a MIND boot from the card has been observed.
+
+### SDCC2 host probe inputs
+
+In the same Android 10 OTA, `fdtget -t x` on the selected FDT under
+`/soc/sdhci@c084000` returns `c084000 1000` for reg, `7d 36 0` for
+cd-gpios (GPIO 54), `4e` for vdd-supply and `4f` for vdd-io-supply.
+Following the two phandles gives pm660l_l5 and pm660l_l2 respectively.
+The listed supply levels are 2950000 microvolts for VDD and
+1800000 to 2950000 for VDD IO. These are configuration values.
+The probe does not program the PMIC or infer card presence from SDHCI.
+
+The [SDCC2 gate definitions](https://github.com/torvalds/linux/blob/v6.12/drivers/clk/qcom/gcc-sdm660.c#L1927-L1954),
+[branch halt logic](https://github.com/torvalds/linux/blob/v6.12/drivers/clk/qcom/clk-branch.c#L45-L113)
+and [SDHCI registers](https://github.com/torvalds/linux/blob/v6.12/drivers/mmc/host/sdhci.h#L65-L104)
+in Linux v6.12 are hardware references (GPL-2.0 family). The
+[temporary host probe](../../tools/nitrogen_probe/README.md) requires
+bit 31 clear and bit 0 set on both branches before host reads. It
+uses a bounded poll and does not implement the Linux clock framework.
+
+### SDCC2 pads and card detect
+
+For the same stock tree (index 56), `fdtget -t x` returned e5 e6 e7 e8
+for pinctrl-0 and e9 ea eb ec for pinctrl-1. The nodes live under
+/soc/pinctrl@03000000. For each corresponding *_on and *_off config,
+`fdtget -t i` on drive-strength and `fdtget -p` for bias properties gave
+the following requests. These values are not live pad measurements.
+
+| Group | Active, mA | Sleep, mA | Active bias | Sleep bias |
+|---|---:|---:|---|---|
+| sdc2_clk | 16 | 2 | disabled | disabled |
+| sdc2_cmd | 10 | 2 | pull-up | pull-up |
+| sdc2_data | 10 | 2 | pull-up | pull-up |
+| cd (gpio54) | 2 | 2 | pull-up | disabled |
+
+The downstream reg range is 0x03000000 plus 0xc00000. The Linux
+v6.12 [SDM636](https://github.com/torvalds/linux/blob/v6.12/arch/arm64/boot/dts/qcom/sdm636.dtsi)
+includes [SDM660](https://github.com/torvalds/linux/blob/v6.12/arch/arm64/boot/dts/qcom/sdm660.dtsi),
+which inherits the [three tile addresses](https://github.com/torvalds/linux/blob/v6.12/arch/arm64/boot/dts/qcom/sdm630.dtsi#L718-L723)
+from SDM630. The [pinctrl driver](https://github.com/torvalds/linux/blob/v6.12/drivers/pinctrl/qcom/pinctrl-sdm660.c#L1333-L1398)
+uses NORTH for both GPIO54 and SDC2. Its offsets are relative to
+0x03900000. This gives candidate GPIO54 input at 0x03936004,
+bit 0, and SDCC2 pad configuration at 0x0399b000. The fifth RAM trial sampled
+these addresses. Do not use the downstream range start as the
+NORTH tile base. Linux driver licence GPL-2.0, tree
+sources per their SPDX headers.
+
+During the 2026-12-19 return, an ordinary Android shell could list
+the regulator class and mmc1 directory but did not yield readable
+supply measurements or /sys/kernel/debug/mmc1/ios. No Android root
+or changes to permissions were used.
+
+### Read-only pad comparison
+
+The [SDM660 groups](https://github.com/torvalds/linux/blob/v6.12/drivers/pinctrl/qcom/pinctrl-sdm660.c#L1385-L1387)
+put CLK, CMD and DATA bias at shifts 14, 11 and 9 and drive at 6, 3
+and 0. The [pin configuration](https://github.com/torvalds/linux/blob/v6.12/drivers/pinctrl/qcom/pinctrl-msm.c#L283-L316)
+uses 3 for pull-up with keeper support and 0 for no pull. The
+[drive code](https://github.com/torvalds/linux/blob/v6.12/drivers/pinctrl/qcom/pinctrl-msm.c#L424-L460)
+is half the mA setting minus one. These Linux v6.12 GPL-2.0 references
+give mask 0xdfff, active 0x1fe4 and sleep 0x1e00 from the stock
+requests above. Ignore bit 13. The [GPIO group](https://github.com/torvalds/linux/blob/v6.12/drivers/pinctrl/qcom/pinctrl-sdm660.c#L35-L54)
+puts GPIO54 control at 0x03936000. Check mux bits 5:2 and output
+enable bit 9 before interpreting input bit 0 in the next word.
+
+The [pad reader](../../tools/nitrogen_probe/README.md) samples these
+three words only. A match cannot establish which component configured
+the pads or the voltage at the card.
+
+### Fourth RAM boot with the card present (2026-12-19)
+
+The `--sdc2-host` image at 1c30de674 (unchanged at 25f1c99b2) had
+SHA-256 `f7d94ef42e96afc0ed2d1548c794286aae939cdbb249f3b274c05c57bb74b6d5`.
+The hardware checks used the same phone, camera and USB 2.0 hub.
+The host recorded `fastboot -s SERIAL boot IMAGE` at 14:14:31.042 UTC,
+boot OKAY at 14:14:31.236. Camera frames show the backlight on at
+14:14:53, dark at 14:14:55, Mi logo at 14:14:57 and 14:14:59.
+The timing fits the 24 s branch. That path requires initially halted
+AHB and APPS, both temporarily enabled, nonzero and non-all-ones
+capabilities, stable samples and both inhibit bits clear. The host
+power request was clear. The delay follows a check for both clocks
+returning to their initial disabled state. This is indirect evidence
+from one run. There is no capture of the register words, physical
+rail measurement or transaction on the card.
+
+Android reported boot complete, V12.0.1.0.QEDMIXM, c0c4000.sdhci,
+lock state 0 and the original public volume mounted after checking.
+Every archived file still matched by SHA-256. The only extra entry
+was the same Windows metadata. Check the two rails and pad ownership
+before attempting the first SD command. No eMMC controller access
+or PMIC change is implemented by the probe.
+
+On LEG9, five wrapper and QEMU tests and three Unicorn register tests
+passed. The first fault-injection run hit an unmodelled PSCI call on
+release failure. The corrected test stops at the reset entry, checks the
+zero delay and both release attempts. No change to the payload was needed.
+
+### Pad reader model checks (2026-12-19)
+
+The 12,288-byte `--sdc2-pads` image from f5d549dac has SHA-256
+`d5dcbfe708f2e32d900215618f58d23744dafc0920da8b80902fffa262ba4906`.
+On acc-1 through Effector, `python3 -B tools/nitrogen_probe/test_timer.py`
+passed five wrapper, timer and clock model tests. The QEMU delays in
+that suite exercise the timer and clock paths only.
+
+On LEG9 the register tests in `tools/nitrogen_probe/check_host.py`
+used the uncompressed payloads from this image and the host image above
+after checking both hashes. Two pad tests and three host and clock tests
+passed under Unicorn. The model saw two rounds of three 32-bit reads
+and no writes from the pad routine. It exercised both input levels,
+other mux and output settings, changed samples and all-ones reads.
+The handset measurements below are separate from these model tests.
+
+### Fifth RAM boot with the card present (2026-12-19)
+
+With the same USB 2.0 hub and card, FASTBOOT identified nitrogen and
+accepted the 12 KiB pad image above. The host timed
+`fastboot -s SERIAL boot IMAGE` from 15:40:01.407 to 15:40:01.551 UTC (Booting OKAY).
+The camera still saw the backlight at 15:40:41, a dark screen at
+15:40:43 and the Xiaomi boot logo at 15:40:45 and 15:40:47.
+SHA-256 of the local 28-frame checksum list was
+`500959cb3a43a7319bfb2de87b746443932944b037c680a0194c43f795d4c0d9`.
+
+The timing fits the 42 s branch in [timer.S](../../tools/nitrogen_probe/timer.S).
+That branch requires repeated stable samples, GPIO54 in input mode
+with bit 0 high, and an SDCC2 word masked by 0xdfff matching neither
+0x1e00 nor 0x1fe4. The word could still be zero. There is no raw
+register capture or empty-socket comparison. This result cannot
+establish card-detect polarity, electrical pad state or supply voltage.
+Avoid using the input level alone to decide whether to power a card.
+Check both supplies and preserve the observed pad configuration before
+trying to take ownership. The pad reader issues no SD commands.
+
+The temporary FASTBOOT share was removed automatically. At 15:41:26
+UTC Android reported boot complete and the same public volume mounted.
+At 15:42:17 UTC the device-side SHA-256 inventory matched all 1,969
+archived files with none missing. All 1,970 file hashes, including
+the extra Windows metadata, also matched the snapshot taken before
+the fourth trial. Android still boots from c0c4000.sdhci.
+
+## Android confirmation on the bench (2026-12-19)
+
+The [Android helper](../../tools/nitrogen_probe/once/README.md)
+at 55fd465da uses the ADB shell for the host side. It has no
+persistent boot flag. With JDK 21 and SDK 34 on LEG9, `build.sh`
+produced a signed APK with SHA-256
+`4d0ef6e52423c0268d473894edfe7a15e288c257476f53275f58f4c405f717e1`.
+All four host tests in `test_confirm.py` passed. On a disposable
+Android 14 x86_64 emulator, the activity and `confirm.py --mode preview`
+completed a round trip. Additional ADB shell checks rejected reuse,
+a mismatched ID, a concurrent request and confirmation from an old
+dialog after replacement. Dismissal left the request unapproved.
+Process termination and a 61 s wait each cleared a pending request.
+
+On nitrogen with V12.0.1.0.QEDMIXM (API 29) `adb install` succeeded.
+The installed base APK matched the host hash. Activity Manager accepted
+the launch while the lock screen was showing. The shell provider
+returned armed, absent for a different ID, waiting, cancelled, then
+absent for the original ID. No reboot was requested. Physical touch
+approval and handoff to FASTBOOT from this app remain unverified.
+Only the previous direct PC tests have booted a payload here. The
+helper currently covers preview and the read-only pad test only.
+An autonomous request with no PC still needs an early boot consumer.
+
 ## Boot options and evidence
 
 - [Xiaomi's product sheet](https://www.mi.com/global/max3/specs/) lists
@@ -136,19 +436,11 @@ Android 10 hardware handoff independently before using these values.
   (BSD-3-Clause) builds Nokia B2N and Xiaomi lavender device trees.
   Neither tree targets nitrogen. No source or firmware was imported.
 
-[Mi Max 3 users](https://www.miuios.cz/twrp-problem-27223) reported
-a recovery running temporarily via `fastboot boot`. Treat that as an
-indication for a future test. It does not establish support on this
-ABL revision or demonstrate SD boot.
-
-Keep the tested USB hub path. Identify exact stock recovery materials
-and a way back to Android. If ABL supports one-time USB download to
-RAM, test a nitrogen-specific, write-free first stage. Check reserved
-RAM, interrupt controller, timer and display before handing off to
-MIND. Validate SD host power, pin configuration and read-only block
-access with a separate expendable card. Check the loader handoff
-including the expected EFI environment or implement a board adapter.
-The paired POCO image is board-specific.
+Keep the tested USB hub path. Check the actual DT handoff, reserved
+RAM, interrupt controller and display before handing off to MIND.
+Validate SDC2 power, pin configuration and read-only block access with
+backed-up media. Check the expected EFI environment or implement a
+board adapter. The paired POCO image is board-specific.
 
 An OTG flash drive additionally requires host role selection, VBUS,
 mass storage and a boot reader. Android mounting a card and USB

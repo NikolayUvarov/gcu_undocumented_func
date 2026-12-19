@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Build the Mi Max 3 RAM timer. No phone access."""
+
+import argparse
+import gzip
+import hashlib
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+PAGE = 4096
+OS_VERSION = (10 << 25) | (20 << 4) | 8
+
+
+def pad(data, alignment):
+    return data + bytes(-len(data) % alignment)
+
+
+def assemble(symbol):
+    with tempfile.TemporaryDirectory() as tmp:
+        obj = Path(tmp) / "timer.o"
+        out = Path(tmp) / "Image"
+        subprocess.run(["aarch64-linux-gnu-as", "--defsym", symbol,
+                        "-o", obj, HERE / "timer.S"], check=True)
+        elf = Path(tmp) / "timer.elf"
+        subprocess.run(["aarch64-linux-gnu-ld", "-Ttext=0", "-o", elf, obj], check=True)
+        subprocess.run(["aarch64-linux-gnu-objcopy", "-O", "binary", "-j", ".text", elf, out], check=True)
+        return out.read_bytes()
+
+
+def timer(seconds):
+    if seconds not in (3, 9):
+        raise ValueError("select the 3 or 9 second trial")
+    return assemble(f"WAIT_SECONDS={seconds}")
+
+
+def clock_image():
+    return assemble("SDC2_GCC=0x114000")
+
+
+def pad_image():
+    return assemble("SDC2_PADS=1")
+
+
+def host_image():
+    return assemble("SDC2_HOST=1")
+
+
+def wrap(image):
+    tree = subprocess.check_output(["dtc", "-I", "dts", "-O", "dtb", "-Wno-unit_address_vs_reg",
+                                    HERE / "nitrogen.dts"])
+    kernel = gzip.compress(image, mtime=0) + tree
+    # An empty newc archive, with no executable or filesystem payload.
+    fields = (0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 11, 0)
+    trailer = b"070701" + b"".join(b"%08x" % n for n in fields) + b"TRAILER!!!\0"
+    ramdisk = gzip.compress(pad(trailer, 512), mtime=0)
+    # The v0 identifier covers each section followed by its unpadded size.
+    ident = hashlib.sha1(usedforsecurity=False)
+    for section in (kernel, ramdisk, b""):
+        ident.update(section)
+        ident.update(struct.pack("<I", len(section)))
+    header = struct.pack("<8s10I16s512s32s1024s", b"ANDROID!", len(kernel), 0x8000,
+                         len(ramdisk), 0x1000000, 0, 0xf00000, 0x100, PAGE, 0, OS_VERSION,
+                         b"", b"androidboot.hardware=qcom", ident.digest(), b"")
+    return pad(header, PAGE) + pad(kernel, PAGE) + pad(ramdisk, PAGE)
+
+
+def boot_image(seconds):
+    return wrap(timer(seconds))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path, required=True, help="new output directory")
+    probes = parser.add_mutually_exclusive_group()
+    probes.add_argument("--sdc2-pads", action="store_true", help="read TLMM card detect and SDCC2 pads only")
+    probes.add_argument("--sdc2-host", action="store_true", help="sample SDHCI with temporary SDCC2 gates")
+    probes.add_argument("--sdc2-clocks", action="store_true", help="build only the nitrogen GCC reader")
+    args = parser.parse_args()
+    if args.sdc2_pads:
+        images = {"nitrogen-sdc2-pads.img": wrap(pad_image())}
+    elif args.sdc2_host:
+        images = {"nitrogen-sdc2-host.img": wrap(host_image())}
+    elif args.sdc2_clocks:
+        images = {"nitrogen-sdc2-clocks.img": wrap(clock_image())}
+    else:
+        images = {f"nitrogen-ram-{n}s.img": boot_image(n) for n in (3, 9)}
+    args.out.mkdir(parents=True, exist_ok=False)
+    for name, image in images.items():
+        path = args.out / name
+        path.write_bytes(image)
+        print(hashlib.sha256(image).hexdigest(), path.name)
+
+
+if __name__ == "__main__":
+    main()
