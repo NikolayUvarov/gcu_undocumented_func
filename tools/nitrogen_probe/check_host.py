@@ -162,7 +162,7 @@ class RunningModel(RegisterModel):
         host = {PRESENT: (4, 0x10000), SD + 0x2c: (2, 0), POWER: (1, 0), SD + 0x240: (4, 0)}
         cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
         for page in (CODE, GCC, SD):
-            cpu.mem_map(page, 4096)
+            cpu.mem_map(page, len(self.image) if page == CODE else 4096)
         cpu.mem_write(CODE, self.image)
         seen, writes = [], []
         waiting = []
@@ -361,7 +361,7 @@ class ReaderModel(SpmiModel):
         core = 0x0800f000
         if host is None:
             cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
-            cpu.mem_map(CODE, 4096)
+            cpu.mem_map(CODE, len(self.image))
             cpu.mem_write(CODE, self.image)
         else:
             cpu = host

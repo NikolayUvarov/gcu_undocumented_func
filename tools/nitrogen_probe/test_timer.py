@@ -93,6 +93,20 @@ class TimerTest(unittest.TestCase):
                     data = subprocess.check_output(["fdtget", "-t", fmt, dtb, node, prop], text=True)
                     self.assertEqual(data.strip(), value)
 
+    def test_combined_layout(self):
+        image = build.lines_image()
+        self.assertEqual(len(image), 8192)
+        self.assertEqual(struct.unpack_from("<Q", image, 16)[0], len(image))
+        for addr in range(4096, 6144, 128):
+            branch, = struct.unpack_from("<I", image, addr)
+            self.assertEqual(branch >> 26, 5)
+            target = addr + ((branch & 0x03ffffff) - (1 << 26)) * 4
+            self.assertTrue(64 <= target < 4096)
+            self.assertEqual(struct.unpack_from("<I", image, target)[0], 0x52800120)
+        package = build.wrap(image)
+        size, = struct.unpack_from("<I", package, 8)
+        self.assertEqual(zlib.decompress(package[4096:4096+size], 31), image)
+
     def test_map_abort(self):
         for image in (build.assemble("SDC2_MAP=1", "MAP_FAULT_TEST=1"), build.map_image(), build.owner_image()):
             self.assertEqual(len(image), 4096)
