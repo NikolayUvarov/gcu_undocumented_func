@@ -527,7 +527,7 @@ fn jr510_power_refuses_redirected_duplicate_and_stale_rpm_fifos_before_writing()
         let mut mem = build_jr510_rpm_ram();
         mem.write32(if off < 32 { 0x6f00 + off } else { off }, value);
         let before = mem.0.borrow().clone();
-        assert!(power::start(mem.clone_handle(), Bell::new(), || panic!("no polling")).is_err());
+        assert!(power::start(mem.clone_handle(), Bell::new(), false, || panic!("no polling")).is_err());
         assert_eq!(*mem.0.borrow(), before);
     }
     for id in [glink_rpm::ID_AP2R, glink_rpm::ID_R2AP] {
@@ -536,7 +536,7 @@ fn jr510_power_refuses_redirected_duplicate_and_stale_rpm_fifos_before_writing()
         mem.write32(0x6f20, id);
         mem.write32(0x6f24, if id == glink_rpm::ID_AP2R { 0x200 } else { 0x900 });
         mem.write32(0x6f28, 0x6f8);
-        assert_eq!(power::start(mem, Bell::new(), || panic!("no polling")), Err(power::Error::Layout));
+        assert_eq!(power::start(mem, Bell::new(), false, || panic!("no polling")), Err(power::Error::Layout));
     }
 }
 
@@ -548,10 +548,12 @@ fn jr510_active_sequence_requires_an_exact_positive_response_to_every_request() 
         (RES_CLK1, 1, KEY_KHZ, 200000), (RES_CLK1, 0, KEY_KHZ, 75000),
         (rpm::RES_IPA, 0, KEY_KHZ, 150000), (RES_LDOA, 8, KEY_UV, 640000),
         (RES_LDOA, 16, KEY_UV, 1800000), (RES_LDOA, 17, KEY_UV, 1304000), (RES_LDOA, 23, KEY_UV, 3000000),
+        (RES_LDOA, 12, KEY_SWEN, 1),
     ];
     for (fault, result) in [
         (0, Ok(9)), (1, Err(Error::Refused(5))), (2, Err(Error::UnexpectedReply(5))),
         (3, Err(Error::Timeout(5))), (4, Err(Error::UnexpectedReply(5))), (5, Err(Error::OpenTimeout)),
+        (6, Ok(10)), (7, Err(Error::Refused(10))), (8, Err(Error::Timeout(10))),
     ] {
         let mem = build_jr510_rpm_ram();
         let f = glink_rpm::parse_toc(&mem).unwrap();
@@ -560,7 +562,7 @@ fn jr510_active_sequence_requires_an_exact_positive_response_to_every_request() 
         model.start(&mut peer).unwrap();
         let mut count = 0;
         let mut ticks = 0;
-        let got = power::start(mem, Bell::new(), || {
+        let got = power::start(mem, Bell::new(), fault >= 6, || {
             ticks += 1;
             assert!(ticks <= 6500);
             if fault == 5 { return; }
@@ -575,10 +577,15 @@ fn jr510_active_sequence_requires_an_exact_positive_response_to_every_request() 
                     count += 1;
                     let id = count as u32;
                     assert_eq!((word(8), word(12), word(16), word(20)), (id, SET_ACTIVE, kind, index));
-                    assert_eq!(len, if key == KEY_KHZ { 40 } else { 52 });
+                    assert_eq!(len, if key == KEY_KHZ || key == KEY_SWEN { 40 } else { 52 });
                     if len == 52 { assert_eq!((word(28), word(32), word(36)), (KEY_SWEN, 4, 1)); }
                     assert_eq!((word(len - 12), word(len - 8), word(len - 4)), (key, 4, value));
-                    let bad = if id == 5 { fault } else { 0 };
+                    let bad = match (id, fault) {
+                        (5, 1..=4) => fault,
+                        (10, 7) => 1,
+                        (10, 8) => 3,
+                        _ => 0,
+                    };
                     if bad == 3 { return; }
                     let mut buf = [0; 64];
                     let n = rpm::encode_response(if bad == 2 { 4 } else { id },
@@ -589,7 +596,7 @@ fn jr510_active_sequence_requires_an_exact_positive_response_to_every_request() 
             }
         });
         assert_eq!(got, result);
-        assert_eq!(count, match fault { 0 => 9, 5 => 0, _ => 5 });
+        assert_eq!(count, match fault { 0 => 9, 5 => 0, 6..=8 => 10, _ => 5 });
     }
 }
 
