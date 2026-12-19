@@ -157,7 +157,8 @@ fn main(info: &'static BootInfo) {
     const BEFORE_QRTR: bool = matches!(PANEL, startup::PanelStop::Link);
     const HELLO_ONLY: bool = matches!(PANEL, startup::PanelStop::Hello);
     const ANNOUNCE_ONLY: bool = matches!(PANEL, startup::PanelStop::Announce);
-    const ONE_OPEN: bool = matches!(PANEL, startup::PanelStop::StorageOpen);
+    const AFTER_OPEN: bool = matches!(PANEL, startup::PanelStop::AfterOpen);
+    const ONE_OPEN: bool = AFTER_OPEN || matches!(PANEL, startup::PanelStop::StorageOpen);
     const AFTER_LOCATOR: bool = ONE_OPEN || matches!(PANEL, startup::PanelStop::AfterLocator | startup::PanelStop::StoragePause);
     const ONE_LOCATOR: bool = AFTER_LOCATOR || matches!(PANEL, startup::PanelStop::Locator);
     const BEFORE_WLFW: bool = ONE_LOCATOR || BEFORE_QRTR || HELLO_ONLY || ANNOUNCE_ONLY || matches!(PANEL, startup::PanelStop::Discovery);
@@ -396,7 +397,7 @@ fn main(info: &'static BootInfo) {
                 services.router.remote_node() == Some(0), wlfw_client.stage);
             return false;
         }
-        if ONE_OPEN && open_sent && !mpss_glink.tx_busy() {
+        if ONE_OPEN && !AFTER_OPEN && open_sent && !mpss_glink.tx_busy() {
             mind::println!("{} W5: PANEL STORAGE OPEN SENT, NO ALLOC OR IO", TAG);
             return false;
         }
@@ -435,6 +436,7 @@ fn main(info: &'static BootInfo) {
                         if ONE_LOCATOR {
                             if ONE_OPEN && locator_sent {
                                 open_sent = true;
+                                if AFTER_OPEN { mind::println!("{} W5: PANEL OPEN SUBMITTED, WAIT FOR NEXT", TAG); }
                                 return true;
                             }
                             locator_sent = true;
@@ -546,6 +548,14 @@ fn main(info: &'static BootInfo) {
                 if ONE_LOCATOR {
                     let packet = &scratch.rx_copy[..len];
                     if AFTER_LOCATOR && locator_sent {
+                        if AFTER_OPEN && open_sent {
+                            match services.after_open(packet, mpss_glink.tx_busy(), &scratch.replies) {
+                                Ok(None) => return true,
+                                Ok(Some(kind)) => mind::println!("{} W5: PANEL AFTER OPEN {:?}, NO DISPATCH", TAG, kind),
+                                Err(()) => mind::println!("{} W5: PANEL AFTER OPEN INCONCLUSIVE", TAG),
+                            }
+                            return false;
+                        }
                         if ONE_OPEN {
                             match services.one_storage_open(packet, mpss_glink.tx_busy(), &mut scratch.replies) {
                                 Ok(false) => return true,

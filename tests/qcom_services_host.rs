@@ -830,3 +830,38 @@ fn panel_storage_open_refuses_unexpected_fields_busy_or_non_open_before_dispatch
     q.push(64, 0, 23, &[7]).unwrap();
     assert_eq!(svc.one_storage_open(&modem_packet(23, &open), false, &mut q), Err(()));
 }
+
+#[test]
+fn panel_after_open_classifies_one_request_without_dispatch_or_resume() {
+    use services::NextRequest::*;
+    struct Once(bool);
+    impl services::ModemStorage for Once {
+        fn respond(&mut self, node: u32, port: u32, data: &[u8], out: &mut [u8]) -> Option<usize> {
+            assert_eq!((node, port, self.0), (0, 23, false));
+            self.0 = true;
+            assert_eq!(data, request(1, &[(1, b"/boot/modem_fs1")]));
+            let mut w = TlvWriter::new(out, MsgType::Response, 42, 1).unwrap();
+            w.result(QmiResult::SUCCESS).unwrap().u32(16, 1).unwrap();
+            w.finish().ok()
+        }
+    }
+    for (port, id, expected) in [(14, 1, Open), (14, 2, Close), (14, 3, Io), (14, 4, Allocate),
+                                 (14, 99, OtherStorage), (4096, 1, Tftp), (64, 1, Locator)] {
+        let mut once = Once(false);
+        let mut svc = services::Services::new(Some(&mut once)).unwrap();
+        let mut q = replies::Replies::EMPTY;
+        assert!(storage_hello(&mut svc, &mut q));
+        let mut wire = [0; 128];
+        let len = qrtr::Router::new(0).encode_data(25, qrtr::LOCAL_NODE_AP, port, true, &request(id, &[]), &mut wire).unwrap();
+        let packet = &wire[..len];
+        assert_eq!(svc.after_open(packet, false, &q), Err(()));
+        let open = modem_packet(23, &request(1, &[(1, b"/boot/modem_fs1")]));
+        assert_eq!(svc.one_storage_open(&open, false, &mut q), Ok(true));
+        assert_eq!(svc.after_open(packet, false, &q), Err(()));
+        q.sent();
+        assert_eq!(svc.after_open(packet, true, &q), Err(()));
+        assert_eq!(svc.after_open(packet, false, &q), Ok(Some(expected)));
+        assert_eq!(svc.after_open(packet, false, &q), Err(()));
+        assert!(q.front().is_none() && svc.router.next_ctrl(&mut wire).is_none());
+    }
+}

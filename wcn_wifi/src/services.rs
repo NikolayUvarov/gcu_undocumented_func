@@ -18,10 +18,14 @@ impl<W: rmtfs::Window> ModemStorage for rmtfs::Storage<'_, W> {
 pub struct Services<'a> {
     pub router: Router,
     storage: Option<&'a mut dyn ModemStorage>,
+    open_replied: bool,
 }
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum FirstRequest { Locator, Tftp, Storage }
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum NextRequest { Locator, Tftp, Open, Close, Io, Allocate, OtherStorage }
 
 impl<'a> Services<'a> {
     pub fn new(storage: Option<&'a mut dyn ModemStorage>) -> Result<Self, qrtr::Error> {
@@ -33,11 +37,15 @@ impl<'a> Services<'a> {
         if storage.is_some() {
             router.register_server(rmtfs::SERVICE_ID, rmtfs::INSTANCE, STORAGE_PORT)?;
         }
-        Ok(Self { router, storage })
+        Ok(Self { router, storage, open_replied: false })
     }
 
     // Announce the local services but never pass a diagnostic data packet to a responder.
     pub fn first_request(&mut self, wire: &[u8]) -> Result<Option<FirstRequest>, ()> {
+        self.classify(wire, self.storage.is_some())
+    }
+
+    fn classify(&mut self, wire: &[u8], storage_port: bool) -> Result<Option<FirstRequest>, ()> {
         let (hdr, body) = qrtr::decode_packet(wire).map_err(|_| ())?;
         let end = qrtr::HEADER_SIZE + body.len();
         if hdr.src_node != 0 || (wire.len() != end && wire.len() != ((end + 3) & !3)) { return Err(()); }
@@ -47,7 +55,7 @@ impl<'a> Services<'a> {
             return match hdr.dst_port {
                 servloc::DEFAULT_PORT => Ok(Some(FirstRequest::Locator)),
                 tftp::DEFAULT_PORT => Ok(Some(FirstRequest::Tftp)),
-                STORAGE_PORT if self.storage.is_some() => Ok(Some(FirstRequest::Storage)),
+                STORAGE_PORT if storage_port => Ok(Some(FirstRequest::Storage)),
                 _ => Err(()),
             };
         }
@@ -63,28 +71,54 @@ impl<'a> Services<'a> {
 
     // Observe one further destination without serving or acknowledging another data packet.
     pub fn after_locator(&mut self, wire: &[u8], tx_busy: bool) -> Result<Option<FirstRequest>, ()> {
+        self.next_packet(wire, tx_busy, self.storage.is_some())
+    }
+
+    fn next_packet(&mut self, wire: &[u8], tx_busy: bool, storage_port: bool) -> Result<Option<FirstRequest>, ()> {
         let (hdr, _) = qrtr::decode_packet(wire).map_err(|_| ())?;
         if hdr.pkt_type == qrtr::PKT_HELLO || (hdr.pkt_type == qrtr::PKT_DATA &&
             (tx_busy || hdr.src_port == 0 || hdr.src_port >= qrtr::PORT_CTRL || hdr.confirm_rx > 1)) {
             return Err(());
         }
-        self.first_request(wire)
+        self.classify(wire, storage_port)
+    }
+
+    // The storage capability has already been consumed. Record only the next request class.
+    pub fn after_open(&mut self, wire: &[u8], tx_busy: bool, replies: &Replies) -> Result<Option<NextRequest>, ()> {
+        if !self.open_replied || self.storage.is_some() || tx_busy || replies.front().is_some() { return Err(()); }
+        let Some(port) = self.next_packet(wire, false, true)? else { return Ok(None); };
+        self.open_replied = false;
+        Ok(Some(match port {
+            FirstRequest::Locator => NextRequest::Locator,
+            FirstRequest::Tftp => NextRequest::Tftp,
+            FirstRequest::Storage => match Self::operation(wire)? {
+                1 => NextRequest::Open,
+                2 => NextRequest::Close,
+                3 => NextRequest::Io,
+                4 => NextRequest::Allocate,
+                _ => NextRequest::OtherStorage,
+            }
+        }))
     }
 
     // Inspect only the storage request envelope. The probe must never call respond or queue RESUME_TX.
     pub fn storage_envelope(&mut self, wire: &[u8], tx_busy: bool) -> Result<Option<u16>, ()> {
-        use crate::qcom_ipc::qmi;
         match self.after_locator(wire, tx_busy)? {
             None => return Ok(None),
             Some(FirstRequest::Storage) => {}
             _ => return Err(()),
         }
+        Self::operation(wire).map(Some)
+    }
+
+    fn operation(wire: &[u8]) -> Result<u16, ()> {
+        use crate::qcom_ipc::qmi;
         let (_, body) = qrtr::decode_packet(wire).map_err(|_| ())?;
         let (header, _) = qmi::TlvReader::parse(body).map_err(|_| ())?;
         if header.msg_type != qmi::MsgType::Request || qmi::HEADER_SIZE + header.len as usize != body.len() {
             return Err(());
         }
-        Ok(Some(header.msg_id))
+        Ok(header.msg_id)
     }
 
     // Consume the RAM service once, before any allocation or data operation.
@@ -115,6 +149,7 @@ impl<'a> Services<'a> {
         }
         self.router.on_rx(wire).map_err(|_| ())?;
         replies.push(STORAGE_PORT, hdr.src_node, hdr.src_port, data).map_err(|_| ())?;
+        self.open_replied = true;
         Ok(true)
     }
 
