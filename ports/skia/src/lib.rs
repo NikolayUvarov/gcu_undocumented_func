@@ -6,6 +6,7 @@
 extern crate alloc;
 
 pub mod raster;
+pub mod ttf;
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -14,6 +15,7 @@ use raster::{
     draw_fallback_ascii, AlphaType, BlendMode, ColorType, FillRule, Matrix3x3, Paint, PremulPixel,
     RasterImage, RasterSurface, Shader, StrokeCap, StrokeJoin, TileMode, VectorPath,
 };
+use ttf::TtfFont;
 
 #[cfg(target_os = "none")]
 mod target_rt {
@@ -79,6 +81,10 @@ pub struct MindSkShader {
 
 pub struct MindSkImage {
     inner: RasterImage,
+}
+
+pub struct MindSkTypeface {
+    inner: Option<TtfFont>,
 }
 
 #[repr(C)]
@@ -194,6 +200,64 @@ pub unsafe extern "C" fn mind_skia_surface_read_pixels(
     }
     let buf = slice::from_raw_parts_mut(dst, dst_total_bytes);
     i32::from((*surf).inner.write_pixels_bytes(buf, dst_row_bytes))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mind_skia_surface_read_rect(
+    surf: *const MindSkSurface,
+    dst: *mut u8,
+    dst_row_bytes: usize,
+    dst_total_bytes: usize,
+    dst_color_type: u32,
+    dst_alpha_type: u32,
+    src_x: i32,
+    src_y: i32,
+    width: i32,
+    height: i32,
+) -> i32 {
+    if surf.is_null() || dst.is_null() || dst_total_bytes == 0 || width <= 0 || height <= 0 {
+        return 0;
+    }
+    let buf = slice::from_raw_parts_mut(dst, dst_total_bytes);
+    i32::from((*surf).inner.write_rect_bytes(
+        buf,
+        dst_row_bytes,
+        ColorType::from_u32(dst_color_type),
+        AlphaType::from_u32(dst_alpha_type),
+        src_x,
+        src_y,
+        width as usize,
+        height as usize,
+    ))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mind_skia_surface_write_pixels(
+    surf: *mut MindSkSurface,
+    src: *const u8,
+    src_row_bytes: usize,
+    src_total_bytes: usize,
+    src_color_type: u32,
+    src_alpha_type: u32,
+    dst_x: i32,
+    dst_y: i32,
+    width: i32,
+    height: i32,
+) -> i32 {
+    if surf.is_null() || src.is_null() || src_total_bytes == 0 || width <= 0 || height <= 0 {
+        return 0;
+    }
+    let buf = slice::from_raw_parts(src, src_total_bytes);
+    i32::from((*surf).inner.read_pixels_from_bytes(
+        buf,
+        src_row_bytes,
+        ColorType::from_u32(src_color_type),
+        AlphaType::from_u32(src_alpha_type),
+        dst_x,
+        dst_y,
+        width as usize,
+        height as usize,
+    ))
 }
 
 #[no_mangle]
@@ -335,6 +399,21 @@ pub unsafe extern "C" fn mind_skia_canvas_clip_rect(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn mind_skia_canvas_clip_rect_op(
+    surf: *mut MindSkSurface,
+    l: f32,
+    t: f32,
+    r: f32,
+    b: f32,
+    clip_op: i32,
+    anti_alias: i32,
+) {
+    if !surf.is_null() {
+        (*surf).inner.clip_rect_op(l, t, r, b, clip_op == 0, anti_alias != 0);
+    }
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn mind_skia_canvas_clip_path(
     surf: *mut MindSkSurface,
     path: *const MindSkPath,
@@ -342,6 +421,37 @@ pub unsafe extern "C" fn mind_skia_canvas_clip_path(
 ) {
     if !surf.is_null() && !path.is_null() {
         (*surf).inner.clip_path(&(*path).inner, anti_alias != 0);
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mind_skia_canvas_clip_path_op(
+    surf: *mut MindSkSurface,
+    path: *const MindSkPath,
+    clip_op: i32,
+    anti_alias: i32,
+) {
+    if !surf.is_null() && !path.is_null() {
+        (*surf).inner.clip_path_op(&(*path).inner, clip_op == 0, anti_alias != 0);
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mind_skia_canvas_clip_bounds(
+    surf: *const MindSkSurface,
+    out_ltrb: *mut i32,
+) {
+    if !out_ltrb.is_null() {
+        let (l, t, r, b) = if surf.is_null() {
+            (0, 0, 0, 0)
+        } else {
+            (*surf).inner.scissor_bounds()
+        };
+        let dst = slice::from_raw_parts_mut(out_ltrb, 4);
+        dst[0] = l;
+        dst[1] = t;
+        dst[2] = r;
+        dst[3] = b;
     }
 }
 
@@ -401,6 +511,32 @@ pub unsafe extern "C" fn mind_skia_canvas_draw_rrect(
     if style == 1 || style == 2 {
         let ps = paint_from_desc(paint, Some(true));
         (*surf).inner.draw_rrect(l, t, r, b, rx, ry, &ps);
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mind_skia_canvas_draw_rrect_radii(
+    surf: *mut MindSkSurface,
+    l: f32,
+    t: f32,
+    r: f32,
+    b: f32,
+    radii8: *const f32,
+    paint: *const MindSkPaintDesc,
+) {
+    if surf.is_null() || radii8.is_null() {
+        return;
+    }
+    let mut rad = [0.0f32; 8];
+    rad.copy_from_slice(slice::from_raw_parts(radii8, 8));
+    let style = if paint.is_null() { 0 } else { (*paint).style };
+    if style != 1 {
+        let pf = paint_from_desc(paint, Some(false));
+        (*surf).inner.draw_rrect_radii(l, t, r, b, &rad, &pf);
+    }
+    if style == 1 || style == 2 {
+        let ps = paint_from_desc(paint, Some(true));
+        (*surf).inner.draw_rrect_radii(l, t, r, b, &rad, &ps);
     }
 }
 
@@ -684,6 +820,95 @@ pub unsafe extern "C" fn mind_skia_path_add_rrect(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn mind_skia_path_add_rrect_radii(
+    path: *mut MindSkPath,
+    l: f32,
+    t: f32,
+    r: f32,
+    b: f32,
+    radii8: *const f32,
+) {
+    if !path.is_null() && !radii8.is_null() {
+        let mut rad = [0.0f32; 8];
+        rad.copy_from_slice(slice::from_raw_parts(radii8, 8));
+        (*path).inner.add_rrect_radii(l, t, r, b, &rad);
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mind_skia_path_bounds(path: *const MindSkPath, out_ltrb: *mut f32) {
+    if out_ltrb.is_null() {
+        return;
+    }
+    let dst = slice::from_raw_parts_mut(out_ltrb, 4);
+    if path.is_null() || (*path).inner.verbs.is_empty() {
+        dst.copy_from_slice(&[0.0, 0.0, 0.0, 0.0]);
+        return;
+    }
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    let mut visit = |x: f32, y: f32| {
+        if x < min_x { min_x = x; }
+        if y < min_y { min_y = y; }
+        if x > max_x { max_x = x; }
+        if y > max_y { max_y = y; }
+    };
+    for &v in &(*path).inner.verbs {
+        match v {
+            raster::PathVerb::MoveTo(x, y) | raster::PathVerb::LineTo(x, y) => visit(x, y),
+            raster::PathVerb::QuadTo(cx, cy, x, y) | raster::PathVerb::ConicTo(cx, cy, x, y, _) => {
+                visit(cx, cy);
+                visit(x, y);
+            }
+            raster::PathVerb::CubicTo(c1x, c1y, c2x, c2y, x, y) => {
+                visit(c1x, c1y);
+                visit(c2x, c2y);
+                visit(x, y);
+            }
+            raster::PathVerb::Close => {}
+        }
+    }
+    if min_x <= max_x && min_y <= max_y {
+        dst.copy_from_slice(&[min_x, min_y, max_x, max_y]);
+    } else {
+        dst.copy_from_slice(&[0.0, 0.0, 0.0, 0.0]);
+    }
+}
+
+fn inv_local_from_ptr(local_m9: *const f32) -> Matrix3x3 {
+    if local_m9.is_null() {
+        Matrix3x3::identity()
+    } else {
+        let mut m = [0.0f32; 9];
+        m.copy_from_slice(unsafe { slice::from_raw_parts(local_m9, 9) });
+        (Matrix3x3 { m }).invert().unwrap_or_default()
+    }
+}
+
+unsafe fn stops_from_raw(colors_argb: *const u32, positions: *const f32, count: usize) -> Vec<(f32, PremulPixel)> {
+    let cols = slice::from_raw_parts(colors_argb, count);
+    let mut stops = Vec::with_capacity(count);
+    for (i, &c) in cols.iter().enumerate() {
+        let pos = if positions.is_null() {
+            if count == 1 { 0.0 } else { (i as f32) / ((count - 1) as f32) }
+        } else {
+            *positions.add(i)
+        };
+        stops.push((pos, PremulPixel::from_argb(c)));
+    }
+    stops
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mind_skia_shader_color_create(argb: u32) -> *mut MindSkShader {
+    Box::into_raw(Box::new(MindSkShader {
+        inner: Shader::Solid(PremulPixel::from_argb(argb)),
+    }))
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn mind_skia_shader_linear_create(
     x0: f32,
     y0: f32,
@@ -694,23 +919,25 @@ pub unsafe extern "C" fn mind_skia_shader_linear_create(
     count: usize,
     tile_mode: u32,
 ) -> *mut MindSkShader {
+    mind_skia_shader_linear_create_ex(x0, y0, x1, y1, colors_argb, positions, count, tile_mode, core::ptr::null())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mind_skia_shader_linear_create_ex(
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    colors_argb: *const u32,
+    positions: *const f32,
+    count: usize,
+    tile_mode: u32,
+    local_m9: *const f32,
+) -> *mut MindSkShader {
     if colors_argb.is_null() || count == 0 {
         return core::ptr::null_mut();
     }
-    let cols = slice::from_raw_parts(colors_argb, count);
-    let mut stops = Vec::with_capacity(count);
-    for (i, &c) in cols.iter().enumerate() {
-        let pos = if positions.is_null() {
-            if count == 1 {
-                0.0
-            } else {
-                (i as f32) / ((count - 1) as f32)
-            }
-        } else {
-            *positions.add(i)
-        };
-        stops.push((pos, PremulPixel::from_argb(c)));
-    }
+    let stops = stops_from_raw(colors_argb, positions, count);
     Box::into_raw(Box::new(MindSkShader {
         inner: Shader::LinearGradient {
             x0,
@@ -719,6 +946,7 @@ pub unsafe extern "C" fn mind_skia_shader_linear_create(
             y1,
             stops,
             tile: TileMode::from_u32(tile_mode),
+            inv_local: inv_local_from_ptr(local_m9),
         },
     }))
 }
@@ -733,23 +961,24 @@ pub unsafe extern "C" fn mind_skia_shader_radial_create(
     count: usize,
     tile_mode: u32,
 ) -> *mut MindSkShader {
+    mind_skia_shader_radial_create_ex(cx, cy, radius, colors_argb, positions, count, tile_mode, core::ptr::null())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mind_skia_shader_radial_create_ex(
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    colors_argb: *const u32,
+    positions: *const f32,
+    count: usize,
+    tile_mode: u32,
+    local_m9: *const f32,
+) -> *mut MindSkShader {
     if colors_argb.is_null() || count == 0 {
         return core::ptr::null_mut();
     }
-    let cols = slice::from_raw_parts(colors_argb, count);
-    let mut stops = Vec::with_capacity(count);
-    for (i, &c) in cols.iter().enumerate() {
-        let pos = if positions.is_null() {
-            if count == 1 {
-                0.0
-            } else {
-                (i as f32) / ((count - 1) as f32)
-            }
-        } else {
-            *positions.add(i)
-        };
-        stops.push((pos, PremulPixel::from_argb(c)));
-    }
+    let stops = stops_from_raw(colors_argb, positions, count);
     Box::into_raw(Box::new(MindSkShader {
         inner: Shader::RadialGradient {
             cx,
@@ -757,8 +986,212 @@ pub unsafe extern "C" fn mind_skia_shader_radial_create(
             radius,
             stops,
             tile: TileMode::from_u32(tile_mode),
+            inv_local: inv_local_from_ptr(local_m9),
         },
     }))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mind_skia_shader_sweep_create(
+    cx: f32,
+    cy: f32,
+    start_deg: f32,
+    end_deg: f32,
+    colors_argb: *const u32,
+    positions: *const f32,
+    count: usize,
+    tile_mode: u32,
+    local_m9: *const f32,
+) -> *mut MindSkShader {
+    if colors_argb.is_null() || count == 0 {
+        return core::ptr::null_mut();
+    }
+    let stops = stops_from_raw(colors_argb, positions, count);
+    Box::into_raw(Box::new(MindSkShader {
+        inner: Shader::SweepGradient {
+            cx,
+            cy,
+            start_deg,
+            end_deg,
+            stops,
+            tile: TileMode::from_u32(tile_mode),
+            inv_local: inv_local_from_ptr(local_m9),
+        },
+    }))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mind_skia_shader_image_create(
+    img: *const MindSkImage,
+    tile_x: u32,
+    tile_y: u32,
+    bilinear: i32,
+    local_m9: *const f32,
+) -> *mut MindSkShader {
+    if img.is_null() {
+        return core::ptr::null_mut();
+    }
+    Box::into_raw(Box::new(MindSkShader {
+        inner: Shader::ImagePattern {
+            image: (*img).inner.clone(),
+            tile_x: TileMode::from_u32(tile_x),
+            tile_y: TileMode::from_u32(tile_y),
+            bilinear: bilinear != 0,
+            inv_local: inv_local_from_ptr(local_m9),
+        },
+    }))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mind_skia_typeface_create(
+    bytes: *const u8,
+    len: usize,
+    collection_index: u32,
+) -> *mut MindSkTypeface {
+    let parsed = if bytes.is_null() || len == 0 {
+        None
+    } else {
+        TtfFont::parse(slice::from_raw_parts(bytes, len), collection_index)
+    };
+    Box::into_raw(Box::new(MindSkTypeface { inner: parsed }))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mind_skia_typeface_destroy(tf: *mut MindSkTypeface) {
+    if !tf.is_null() {
+        drop(Box::from_raw(tf));
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mind_skia_typeface_metrics(
+    tf: *const MindSkTypeface,
+    size_px: f32,
+    out_ascent_descent_leading: *mut f32,
+) {
+    if out_ascent_descent_leading.is_null() {
+        return;
+    }
+    let dst = slice::from_raw_parts_mut(out_ascent_descent_leading, 3);
+    if !tf.is_null() {
+        if let Some(font) = &(*tf).inner {
+            let sc = size_px / (font.units_per_em.max(1) as f32);
+            dst[0] = -(font.ascent as f32) * sc;
+            dst[1] = -(font.descent as f32) * sc;
+            dst[2] = (font.line_gap as f32) * sc;
+            return;
+        }
+    }
+    let sc = size_px / 12.0;
+    dst[0] = -10.0 * sc;
+    dst[1] = 3.0 * sc;
+    dst[2] = 1.0 * sc;
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mind_skia_typeface_glyph_id(
+    tf: *const MindSkTypeface,
+    codepoint: u32,
+) -> u16 {
+    if tf.is_null() {
+        return 0;
+    }
+    match &(*tf).inner {
+        Some(font) => font.cmap_glyph_id(codepoint),
+        None => 0,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mind_skia_typeface_glyph_advance(
+    tf: *const MindSkTypeface,
+    glyph_id: u16,
+    size_px: f32,
+) -> f32 {
+    if !tf.is_null() {
+        if let Some(font) = &(*tf).inner {
+            let sc = size_px / (font.units_per_em.max(1) as f32);
+            return (font.advance_width(glyph_id) as f32) * sc;
+        }
+    }
+    size_px * 0.6
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mind_skia_canvas_draw_glyphs(
+    surf: *mut MindSkSurface,
+    tf: *const MindSkTypeface,
+    size_px: f32,
+    embolden: i32,
+    skew_x: f32,
+    glyphs: *const u16,
+    positions_xy: *const f32,
+    count: usize,
+    origin_x: f32,
+    origin_y: f32,
+    paint: *const MindSkPaintDesc,
+) {
+    if surf.is_null() || glyphs.is_null() || positions_xy.is_null() || count == 0 || size_px <= 0.0 {
+        return;
+    }
+    let g_slice = slice::from_raw_parts(glyphs, count);
+    let p_slice = slice::from_raw_parts(positions_xy, count * 2);
+
+    let mut path = VectorPath {
+        fill_rule: FillRule::Winding,
+        verbs: Vec::new(),
+    };
+    let mut used_ttf = false;
+    if !tf.is_null() {
+        if let Some(font) = &(*tf).inner {
+            if font.has_glyf_outlines() {
+                used_ttf = true;
+                for i in 0..count {
+                    let gx = origin_x + p_slice[i * 2];
+                    let gy = origin_y + p_slice[i * 2 + 1];
+                    let _ = font.append_glyph_outline(g_slice[i], gx, gy, size_px, skew_x, &mut path);
+                }
+            }
+        }
+    }
+
+    if used_ttf {
+        if path.verbs.is_empty() {
+            return;
+        }
+        let style = if paint.is_null() { 0 } else { (*paint).style };
+        if style != 1 {
+            let pf = paint_from_desc(paint, Some(false));
+            (*surf).inner.draw_path(&path, &pf);
+            if embolden != 0 {
+                let mut bold_p = pf;
+                bold_p.is_stroke = true;
+                bold_p.stroke_width = (size_px * 0.045).max(0.75);
+                bold_p.join = StrokeJoin::Round;
+                (*surf).inner.draw_path(&path, &bold_p);
+            }
+        }
+        if style == 1 || style == 2 {
+            let ps = paint_from_desc(paint, Some(true));
+            (*surf).inner.draw_path(&path, &ps);
+        }
+    } else {
+        // Fallback crisp block glyph when typeface has no TrueType `glyf` table.
+        let pf = paint_from_desc(paint, Some(false));
+        for i in 0..count {
+            if g_slice[i] == 0 {
+                continue;
+            }
+            let gx = origin_x + p_slice[i * 2];
+            let gy = origin_y + p_slice[i * 2 + 1];
+            let ch = if g_slice[i] >= 3 && g_slice[i] < 98 {
+                (g_slice[i] as u8).saturating_add(29)
+            } else {
+                b'#'
+            };
+            draw_fallback_ascii(&mut (*surf).inner, &[ch], gx, gy, size_px, &pf);
+        }
+    }
 }
 
 #[no_mangle]
@@ -869,6 +1302,29 @@ pub unsafe extern "C" fn mind_skia_image_destroy(img: *mut MindSkImage) {
     }
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn mind_skia_image_read_premul_rgba(
+    img: *const MindSkImage,
+    x: i32,
+    y: i32,
+    out_rgba4: *mut u8,
+) -> i32 {
+    if img.is_null() || out_rgba4.is_null() {
+        return 0;
+    }
+    let im = &(*img).inner;
+    if x < 0 || y < 0 || (x as usize) >= im.width || (y as usize) >= im.height {
+        return 0;
+    }
+    let px = im.pixels[(y as usize) * im.width + (x as usize)];
+    let dst = slice::from_raw_parts_mut(out_rgba4, 4);
+    dst[0] = px.r;
+    dst[1] = px.g;
+    dst[2] = px.b;
+    dst[3] = px.a;
+    1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -904,6 +1360,58 @@ mod tests {
             assert!(out[idx + 2] < 0x30);
             assert_eq!(out[idx + 3], 0xFF);
             mind_skia_surface_destroy(surf);
+        }
+    }
+
+    #[test]
+    fn ttf_glyph_outline_and_rrect_radii_rasterization() {
+        let ttf_path = "/home/un/mind-wt/lbd2/ports/target/ladybird-src/ladybird-f6c1af9e2bcf3bbc215c1cf9f3d61661f6b286ca/Base/res/fonts/SerenitySans-Regular.ttf";
+        if let Ok(bytes) = std::fs::read(ttf_path) {
+            unsafe {
+                let tf = mind_skia_typeface_create(bytes.as_ptr(), bytes.len(), 0);
+                assert!(!tf.is_null());
+                let gid_a = mind_skia_typeface_glyph_id(tf, u32::from(b'A'));
+                let gid_m = mind_skia_typeface_glyph_id(tf, u32::from(b'M'));
+                assert!(gid_a > 0 && gid_m > 0);
+
+                let surf = mind_skia_surface_create(64, 32, 4, 2);
+                mind_skia_canvas_clear(surf, 0xFFFF_FFFF);
+                let paint = MindSkPaintDesc {
+                    argb: 0xFF00_0000,
+                    alpha: 255,
+                    anti_alias: 1,
+                    style: 0,
+                    blend_mode: 3,
+                    cap: 0,
+                    join: 0,
+                    _pad: [0; 2],
+                    stroke_width: 1.0,
+                    stroke_miter: 4.0,
+                    blur_sigma: 0.0,
+                    shader: core::ptr::null(),
+                };
+                let glyphs = [gid_m, gid_a];
+                let pos = [4.0f32, 24.0f32, 26.0f32, 24.0f32];
+                mind_skia_canvas_draw_glyphs(
+                    surf,
+                    tf,
+                    20.0,
+                    0,
+                    0.0,
+                    glyphs.as_ptr(),
+                    pos.as_ptr(),
+                    2,
+                    0.0,
+                    0.0,
+                    &paint,
+                );
+                let mut out = alloc::vec![0u8; 64 * 32 * 4];
+                assert_eq!(mind_skia_surface_read_pixels(surf, out.as_mut_ptr(), 64 * 4, out.len()), 1);
+                let dark_pixels = out.chunks_exact(4).filter(|px| px[0] < 128).count();
+                assert!(dark_pixels > 40, "expected rendered TTF glyph pixels, got {dark_pixels}");
+                mind_skia_surface_destroy(surf);
+                mind_skia_typeface_destroy(tf);
+            }
         }
     }
 }

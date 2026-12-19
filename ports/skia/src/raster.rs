@@ -193,6 +193,28 @@ pub fn libm_sin_cos(rad: f32) -> (f32, f32) {
     (s, c)
 }
 
+#[inline]
+pub fn libm_atan2(y: f32, x: f32) -> f32 {
+    const PI: f32 = core::f32::consts::PI;
+    const HALF_PI: f32 = 0.5 * PI;
+    if libm_abs(x) < 1e-12 && libm_abs(y) < 1e-12 {
+        return 0.0;
+    }
+    let ay = libm_abs(y);
+    let ax = libm_abs(x);
+    let swap = ay > ax;
+    let r = if swap { ax / ay } else { ay / ax };
+    let r2 = r * r;
+    let mut a = r * (0.999_866 + r2 * (-0.330_299_5 + r2 * (0.180_141 - r2 * (0.085_133 - r2 * 0.020_835_1))));
+    if swap {
+        a = HALF_PI - a;
+    }
+    if x < 0.0 {
+        a = PI - a;
+    }
+    if y < 0.0 { -a } else { a }
+}
+
 /// Premultiplied RGBA pixel (`[r, g, b, a]` in `0..=255`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PremulPixel {
@@ -426,6 +448,7 @@ pub enum Shader {
         y1: f32,
         stops: Vec<(f32, PremulPixel)>,
         tile: TileMode,
+        inv_local: Matrix3x3,
     },
     RadialGradient {
         cx: f32,
@@ -433,6 +456,23 @@ pub enum Shader {
         radius: f32,
         stops: Vec<(f32, PremulPixel)>,
         tile: TileMode,
+        inv_local: Matrix3x3,
+    },
+    SweepGradient {
+        cx: f32,
+        cy: f32,
+        start_deg: f32,
+        end_deg: f32,
+        stops: Vec<(f32, PremulPixel)>,
+        tile: TileMode,
+        inv_local: Matrix3x3,
+    },
+    ImagePattern {
+        image: RasterImage,
+        tile_x: TileMode,
+        tile_y: TileMode,
+        bilinear: bool,
+        inv_local: Matrix3x3,
     },
 }
 
@@ -440,20 +480,48 @@ impl Shader {
     pub fn sample(&self, x: f32, y: f32, inv_ctm: &Matrix3x3, paint_alpha: u8) -> PremulPixel {
         let base = match self {
             Self::Solid(c) => *c,
-            Self::LinearGradient { x0, y0, x1, y1, stops, tile } => {
-                let (lx, ly) = inv_ctm.map_point(x, y);
+            Self::LinearGradient { x0, y0, x1, y1, stops, tile, inv_local } => {
+                let (cx0, cy0) = inv_ctm.map_point(x, y);
+                let (lx, ly) = inv_local.map_point(cx0, cy0);
                 let dx = *x1 - *x0;
                 let dy = *y1 - *y0;
                 let len2 = dx * dx + dy * dy;
                 let raw_t = if len2 > 1e-8 { ((lx - *x0) * dx + (ly - *y0) * dy) / len2 } else { 0.0 };
                 sample_stops(stops, tile.apply(raw_t))
             }
-            Self::RadialGradient { cx, cy, radius, stops, tile } => {
-                let (lx, ly) = inv_ctm.map_point(x, y);
+            Self::RadialGradient { cx, cy, radius, stops, tile, inv_local } => {
+                let (cx0, cy0) = inv_ctm.map_point(x, y);
+                let (lx, ly) = inv_local.map_point(cx0, cy0);
                 let dx = lx - *cx;
                 let dy = ly - *cy;
                 let raw_t = if *radius > 1e-6 { libm_sqrt(dx * dx + dy * dy) / *radius } else { 0.0 };
                 sample_stops(stops, tile.apply(raw_t))
+            }
+            Self::SweepGradient { cx, cy, start_deg, end_deg, stops, tile, inv_local } => {
+                let (cx0, cy0) = inv_ctm.map_point(x, y);
+                let (lx, ly) = inv_local.map_point(cx0, cy0);
+                let mut deg = libm_atan2(ly - *cy, lx - *cx) * (180.0 / core::f32::consts::PI);
+                if deg < 0.0 {
+                    deg += 360.0;
+                }
+                let span = *end_deg - *start_deg;
+                let raw_t = if libm_abs(span) > 1e-6 { (deg - *start_deg) / span } else { 0.0 };
+                sample_stops(stops, tile.apply(raw_t))
+            }
+            Self::ImagePattern { image, tile_x, tile_y, bilinear, inv_local } => {
+                if image.width == 0 || image.height == 0 {
+                    PremulPixel::TRANSPARENT
+                } else {
+                    let (cx0, cy0) = inv_ctm.map_point(x, y);
+                    let (lx, ly) = inv_local.map_point(cx0, cy0);
+                    let u = tile_x.apply(lx / (image.width as f32)) * (image.width as f32);
+                    let v = tile_y.apply(ly / (image.height as f32)) * (image.height as f32);
+                    if *bilinear {
+                        sample_image_bilinear(image, u, v)
+                    } else {
+                        sample_image_nearest(image, u, v)
+                    }
+                }
             }
         };
         base.scale_coverage(paint_alpha)
@@ -605,22 +673,78 @@ impl VectorPath {
     }
 
     pub fn add_rrect(&mut self, l: f32, t: f32, r: f32, b: f32, rx_in: f32, ry_in: f32) {
-        let rx = rx_in.clamp(0.0, 0.5 * libm_abs(r - l));
-        let ry = ry_in.clamp(0.0, 0.5 * libm_abs(b - t));
-        if rx <= 1e-4 || ry <= 1e-4 {
-            self.add_rect(l, t, r, b);
+        self.add_rrect_radii(
+            l,
+            t,
+            r,
+            b,
+            &[rx_in, ry_in, rx_in, ry_in, rx_in, ry_in, rx_in, ry_in],
+        );
+    }
+
+    pub fn add_rrect_radii(&mut self, l: f32, t: f32, r: f32, b: f32, radii: &[f32; 8]) {
+        let w = libm_abs(r - l);
+        let h = libm_abs(b - t);
+        if w <= 1e-5 || h <= 1e-5 {
             return;
         }
+        let x0 = l.min(r);
+        let y0 = t.min(b);
+        let x1 = l.max(r);
+        let y1 = t.max(b);
+        let (mut tlx, mut tly) = (radii[0].max(0.0), radii[1].max(0.0));
+        let (mut trx, mut try_) = (radii[2].max(0.0), radii[3].max(0.0));
+        let (mut brx, mut bry) = (radii[4].max(0.0), radii[5].max(0.0));
+        let (mut blx, mut bly) = (radii[6].max(0.0), radii[7].max(0.0));
+
+        if tlx <= 1e-4 && trx <= 1e-4 && brx <= 1e-4 && blx <= 1e-4 {
+            self.add_rect(x0, y0, x1, y1);
+            return;
+        }
+        let mut scale = 1.0f32;
+        if tlx + trx > w {
+            scale = scale.min(w / (tlx + trx));
+        }
+        if blx + brx > w {
+            scale = scale.min(w / (blx + brx));
+        }
+        if tly + bly > h {
+            scale = scale.min(h / (tly + bly));
+        }
+        if try_ + bry > h {
+            scale = scale.min(h / (try_ + bry));
+        }
+        tlx *= scale; tly *= scale;
+        trx *= scale; try_ *= scale;
+        brx *= scale; bry *= scale;
+        blx *= scale; bly *= scale;
+
         const K: f32 = 0.552_284_8;
-        self.move_to(l + rx, t);
-        self.line_to(r - rx, t);
-        self.cubic_to(r - rx + K * rx, t, r, t + ry - K * ry, r, t + ry);
-        self.line_to(r, b - ry);
-        self.cubic_to(r, b - ry + K * ry, r - rx + K * rx, b, r - rx, b);
-        self.line_to(l + rx, b);
-        self.cubic_to(l + rx - K * rx, b, l, b - ry + K * ry, l, b - ry);
-        self.line_to(l, t + ry);
-        self.cubic_to(l, t + ry - K * ry, l + rx - K * rx, t, l + rx, t);
+        self.move_to(x0 + tlx, y0);
+        self.line_to(x1 - trx, y0);
+        if trx > 1e-4 && try_ > 1e-4 {
+            self.cubic_to(x1 - trx + K * trx, y0, x1, y0 + try_ - K * try_, x1, y0 + try_);
+        } else {
+            self.line_to(x1, y0);
+        }
+        self.line_to(x1, y1 - bry);
+        if brx > 1e-4 && bry > 1e-4 {
+            self.cubic_to(x1, y1 - bry + K * bry, x1 - brx + K * brx, y1, x1 - brx, y1);
+        } else {
+            self.line_to(x1, y1);
+        }
+        self.line_to(x0 + blx, y1);
+        if blx > 1e-4 && bly > 1e-4 {
+            self.cubic_to(x0 + blx - K * blx, y1, x0, y1 - bly + K * bly, x0, y1 - bly);
+        } else {
+            self.line_to(x0, y1);
+        }
+        self.line_to(x0, y0 + tly);
+        if tlx > 1e-4 && tly > 1e-4 {
+            self.cubic_to(x0, y0 + tly - K * tly, x0 + tlx - K * tlx, y0, x0 + tlx, y0);
+        } else {
+            self.line_to(x0, y0);
+        }
         self.close();
     }
 
@@ -772,7 +896,7 @@ struct LayerEntry {
     blur_sigma: f32,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct RasterImage {
     pub width: usize,
     pub height: usize,
@@ -895,11 +1019,15 @@ impl RasterSurface {
     }
 
     pub fn clip_rect(&mut self, l: f32, t: f32, r: f32, b: f32, anti_alias: bool) {
+        self.clip_rect_op(l, t, r, b, false, anti_alias);
+    }
+
+    pub fn clip_rect_op(&mut self, l: f32, t: f32, r: f32, b: f32, difference: bool, anti_alias: bool) {
         let is_axis_aligned = libm_abs(self.ctm.m[1]) < 1e-5
             && libm_abs(self.ctm.m[3]) < 1e-5
             && libm_abs(self.ctm.m[6]) < 1e-6
             && libm_abs(self.ctm.m[7]) < 1e-6;
-        if is_axis_aligned && !anti_alias {
+        if !difference && is_axis_aligned && !anti_alias {
             let (p0x, p0y) = self.ctm.map_point(l, t);
             let (p1x, p1y) = self.ctm.map_point(r, b);
             let nl = (p0x.min(p1x) + 0.5) as i32;
@@ -913,12 +1041,21 @@ impl RasterSurface {
         } else {
             let mut p = VectorPath::default();
             p.add_rect(l, t, r, b);
-            self.clip_path(&p, anti_alias);
+            self.clip_path_op(&p, difference, anti_alias);
         }
     }
 
     pub fn clip_path(&mut self, path: &VectorPath, anti_alias: bool) {
-        let mask = self.rasterize_coverage(path, anti_alias);
+        self.clip_path_op(path, false, anti_alias);
+    }
+
+    pub fn clip_path_op(&mut self, path: &VectorPath, difference: bool, anti_alias: bool) {
+        let mut mask = self.rasterize_coverage(path, anti_alias);
+        if difference {
+            for v in &mut mask {
+                *v = 255 - *v;
+            }
+        }
         match &mut self.clip_mask {
             Some(existing) => {
                 for (dst, &m) in existing.iter_mut().zip(mask.iter()) {
@@ -927,6 +1064,10 @@ impl RasterSurface {
             }
             None => self.clip_mask = Some(mask),
         }
+    }
+
+    pub fn scissor_bounds(&self) -> (i32, i32, i32, i32) {
+        self.scissor
     }
 
     pub fn draw_paint(&mut self, paint: &Paint) {
@@ -958,6 +1099,12 @@ impl RasterSurface {
     pub fn draw_rrect(&mut self, l: f32, t: f32, r: f32, b: f32, rx: f32, ry: f32, paint: &Paint) {
         let mut p = VectorPath::default();
         p.add_rrect(l, t, r, b, rx, ry);
+        self.draw_path(&p, paint);
+    }
+
+    pub fn draw_rrect_radii(&mut self, l: f32, t: f32, r: f32, b: f32, radii: &[f32; 8], paint: &Paint) {
+        let mut p = VectorPath::default();
+        p.add_rrect_radii(l, t, r, b, radii);
         self.draw_path(&p, paint);
     }
 
@@ -1150,6 +1297,115 @@ impl RasterSurface {
                 self.pixels[idx] = blend_pixel(src, self.pixels[idx], paint.blend_mode);
             }
         }
+    }
+
+    pub fn read_pixels_from_bytes(
+        &mut self,
+        src: &[u8],
+        src_row_bytes: usize,
+        src_ct: ColorType,
+        src_at: AlphaType,
+        dst_x: i32,
+        dst_y: i32,
+        w: usize,
+        h: usize,
+    ) -> bool {
+        if w == 0 || h == 0 {
+            return false;
+        }
+        let bpp = if matches!(src_ct, ColorType::Alpha8) { 1 } else { 4 };
+        if src_row_bytes < w * bpp || src.len() < (h - 1) * src_row_bytes + w * bpp {
+            return false;
+        }
+        for sy in 0..h {
+            let dy = dst_y + sy as i32;
+            if dy < 0 || dy >= self.height as i32 {
+                continue;
+            }
+            let row = &src[sy * src_row_bytes..sy * src_row_bytes + w * bpp];
+            for sx in 0..w {
+                let dx = dst_x + sx as i32;
+                if dx < 0 || dx >= self.width as i32 {
+                    continue;
+                }
+                let px = match src_ct {
+                    ColorType::Alpha8 => PremulPixel { r: 0, g: 0, b: 0, a: row[sx] },
+                    ColorType::RGBA8888 => {
+                        let (r, g, b, a) = (row[sx * 4], row[sx * 4 + 1], row[sx * 4 + 2], row[sx * 4 + 3]);
+                        match src_at {
+                            AlphaType::Unpremul => PremulPixel::from_argb(
+                                (u32::from(a) << 24) | (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b),
+                            ),
+                            AlphaType::Opaque => PremulPixel { r, g, b, a: 255 },
+                            _ => PremulPixel { r, g, b, a },
+                        }
+                    }
+                    ColorType::BGRA8888 | ColorType::Unknown => {
+                        let (b, g, r, a) = (row[sx * 4], row[sx * 4 + 1], row[sx * 4 + 2], row[sx * 4 + 3]);
+                        match src_at {
+                            AlphaType::Unpremul => PremulPixel::from_argb(
+                                (u32::from(a) << 24) | (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b),
+                            ),
+                            AlphaType::Opaque => PremulPixel { r, g, b, a: 255 },
+                            _ => PremulPixel { r, g, b, a },
+                        }
+                    }
+                };
+                self.pixels[(dy as usize) * self.width + (dx as usize)] = px;
+            }
+        }
+        true
+    }
+
+    pub fn write_rect_bytes(
+        &self,
+        dst: &mut [u8],
+        dst_row_bytes: usize,
+        dst_ct: ColorType,
+        dst_at: AlphaType,
+        src_x: i32,
+        src_y: i32,
+        w: usize,
+        h: usize,
+    ) -> bool {
+        if w == 0 || h == 0 {
+            return false;
+        }
+        let bpp = if matches!(dst_ct, ColorType::Alpha8) { 1 } else { 4 };
+        let min_row = w * bpp;
+        if dst_row_bytes < min_row || dst.len() < (h - 1) * dst_row_bytes + min_row {
+            return false;
+        }
+        for y in 0..h {
+            let row = &mut dst[y * dst_row_bytes..y * dst_row_bytes + min_row];
+            let sy = src_y + y as i32;
+            for x in 0..w {
+                let sx = src_x + x as i32;
+                let p = if sx >= 0 && sx < self.width as i32 && sy >= 0 && sy < self.height as i32 {
+                    self.pixels[(sy as usize) * self.width + (sx as usize)]
+                } else {
+                    PremulPixel::TRANSPARENT
+                };
+                match dst_ct {
+                    ColorType::Alpha8 => row[x] = p.a,
+                    ColorType::RGBA8888 => {
+                        let (r, g, b, a) = unpack_pixel(p, dst_at);
+                        row[x * 4] = r;
+                        row[x * 4 + 1] = g;
+                        row[x * 4 + 2] = b;
+                        row[x * 4 + 3] = a;
+                    }
+                    ColorType::BGRA8888 | ColorType::Unknown => {
+                        let (r, g, b, a) = unpack_pixel(p, dst_at);
+                        row[x * 4] = b;
+                        row[x * 4 + 1] = g;
+                        row[x * 4 + 2] = r;
+                        row[x * 4 + 3] = a;
+                    }
+                }
+            }
+        }
+        true
     }
 
     pub fn write_pixels_bytes(&self, dst: &mut [u8], dst_row_bytes: usize) -> bool {

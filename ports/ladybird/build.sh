@@ -1,20 +1,56 @@
 #!/usr/bin/env bash
-# Cross-compile Ladybird's base layers (AK, LibCore, LibThreading, LibGC + libgc_rust,
-# LibUnicode bridge over ports/icu, LibMain, LibJS/Rust libjs_rust) and Milestone 5.1
-# standalone tools (`js.elf` and `test262-runner.elf`) for MIND Core (`264-LBD-0001`).
+# Cross-compile Ladybird's Foundation + Rendering stack (`AK`, `LibCore`, `LibIPC`, `LibGfx`,
+# `LibImageDecoders`, `LibURL`, `LibHTTP`, `LibCrypto`, `LibWasm`, `LibJS`, `LibCSS`/`LibWeb`,
+# `Services/Compositor`, `MindWebEngine` C embedding ABI, and `headless-browser.elf` + `js.elf` +
+# `test262-runner.elf`) for MIND Core (`264-LBD-0001`, `264-LBD-0002`).
 #
 # Kept strictly outside `02_build.sh` and `scripts/build_aarch64.sh` per issue 264.
 #
 # Usage:
-#   ports/ladybird/build.sh              # builds both x86_64 and aarch64
-#   ports/ladybird/build.sh x86_64       # builds x86_64 only
-#   ports/ladybird/build.sh aarch64      # builds aarch64 only
+#   ports/ladybird/build.sh                                   # builds both x86_64 and aarch64
+#   ports/ladybird/build.sh x86_64                            # builds x86_64 only
+#   ports/ladybird/build.sh aarch64                           # builds aarch64 only
+#   ports/ladybird/build.sh --print-engine-ldflags <arch>     # prints ldflags for MindWebEngine
+#   ports/ladybird/build.sh --print-imagedecoder-ldflags <arch>
 set -euo pipefail
 
 PORT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PORTS_DIR="$(cd "${PORT_DIR}/.." && pwd)"
 REPO_ROOT="$(cd "${PORTS_DIR}/.." && pwd)"
 TOOLCHAIN_DIR="${PORTS_DIR}/toolchain"
+
+engine_ldflags_for_arch() {
+    local arch="$1"
+    local out_dir="${PORTS_DIR}/target/ladybird/${arch}"
+    local posix_lib="${MIND_SYSROOT_ROOT:-${PORTS_DIR}/target/sysroot}/${arch}/lib/libmind_posix.a"
+    echo "-Wl,--strip-debug -Wl,--allow-multiple-definition -Wl,-u,__mind_tdata_align_anchor -Wl,--wrap=truncf -Wl,--wrap=floorf -Wl,--wrap=ceilf -Wl,--wrap=roundf -Wl,--wrap=rintf -Wl,--wrap=nearbyintf ${out_dir}/libladybird_mind_engine.a -Wl,--whole-archive ${posix_lib} -Wl,--no-whole-archive ${out_dir}/libladybird_mind_engine_rust.a -lskia -lpng16 -ljpeg -lwebp -lwoff2dec -lwoff2common -lbrotlidec -lbrotlicommon -lharfbuzz -lfreetype -lsqlite3 -lexpat -licui18n -licuuc -licudata -lssl -lcrypto -lz"
+}
+
+imagedecoder_ldflags_for_arch() {
+    local arch="$1"
+    local out_dir="${PORTS_DIR}/target/ladybird/${arch}"
+    local posix_lib="${MIND_SYSROOT_ROOT:-${PORTS_DIR}/target/sysroot}/${arch}/lib/libmind_posix.a"
+    echo "-Wl,--strip-debug -Wl,--allow-multiple-definition -Wl,-u,__mind_tdata_align_anchor -Wl,--wrap=truncf -Wl,--wrap=floorf -Wl,--wrap=ceilf -Wl,--wrap=roundf -Wl,--wrap=rintf -Wl,--wrap=nearbyintf ${out_dir}/libladybird_mind_imagedecoder.a -Wl,--whole-archive ${posix_lib} -Wl,--no-whole-archive ${out_dir}/libladybird_mind_imagedecoder_rust.a -lpng16 -ljpeg -lwebp -lwoff2dec -lwoff2common -lbrotlidec -lbrotlicommon -lharfbuzz -lfreetype -licui18n -licuuc -licudata -lssl -lcrypto -lz"
+}
+
+if [[ $# -ge 1 && "$1" == "--print-engine-ldflags" ]]; then
+    if [[ $# -ne 2 ]]; then
+        echo "usage: $0 --print-engine-ldflags <x86_64|aarch64>" >&2
+        exit 2
+    fi
+    engine_ldflags_for_arch "$2"
+    exit 0
+fi
+
+if [[ $# -ge 1 && "$1" == "--print-imagedecoder-ldflags" ]]; then
+    if [[ $# -ne 2 ]]; then
+        echo "usage: $0 --print-imagedecoder-ldflags <x86_64|aarch64>" >&2
+        exit 2
+    fi
+    imagedecoder_ldflags_for_arch "$2"
+    exit 0
+fi
+
 # shellcheck source=../toolchain/_rust_env.sh
 source "${TOOLCHAIN_DIR}/_rust_env.sh"
 
@@ -24,152 +60,156 @@ else
     ARCHS=("$@")
 fi
 
-JOBS="${MIND_BUILD_JOBS:-${CARGO_BUILD_JOBS:-4}}"
+JOBS="${MIND_BUILD_JOBS:-${CARGO_BUILD_JOBS:-6}}"
+if [[ "${JOBS}" -gt 6 ]]; then
+    JOBS=6
+fi
 export CARGO_BUILD_JOBS="${JOBS}"
 export MIND_BUILD_JOBS="${JOBS}"
 
 SRC_ROOT="$(python3 -B "${PORT_DIR}/fetch.py" --print-src-dir)"
 STD_SRC_ROOT="$(python3 -B "${TOOLCHAIN_DIR}/prepare_rust_std.py" --print-root)"
+CODEGEN_DIR="${PORTS_DIR}/target/ladybird/codegen"
 
-AK_SOURCES=(
-    AK/Assertions.cpp
-    AK/Base64.cpp
-    AK/ByteString.cpp
-    AK/ByteStringImpl.cpp
-    AK/CircularBuffer.cpp
-    AK/ConditionVariablePOSIX.cpp
-    AK/CountingStream.cpp
-    AK/Demangle.cpp
-    AK/Error.cpp
-    AK/FFIHelpers.cpp
-    AK/FlyString.cpp
-    AK/Format.cpp
-    AK/GenericLexer.cpp
-    AK/Hex.cpp
-    AK/JsonArray.cpp
-    AK/JsonObject.cpp
-    AK/JsonParser.cpp
-    AK/JsonValue.cpp
-    AK/LexicalPath.cpp
-    AK/MathFunctions.cpp
-    AK/MemoryStream.cpp
-    AK/MutexPOSIX.cpp
-    AK/NumberFormat.cpp
-    AK/OptionParser.cpp
-    AK/RWLockPOSIX.cpp
-    AK/Random.cpp
-    AK/StackInfo.cpp
-    AK/Stream.cpp
-    AK/String.cpp
-    AK/StringBase.cpp
-    AK/StringBuilder.cpp
-    AK/StringConversions.cpp
-    AK/StringUtils.cpp
-    AK/StringView.cpp
-    AK/ThreadID.cpp
-    AK/Time.cpp
-    AK/Utf16FlyString.cpp
-    AK/Utf16String.cpp
-    AK/Utf16StringBuilder.cpp
-    AK/Utf16StringData.cpp
-    AK/Utf16View.cpp
-    AK/Utf8View.cpp
-    AK/kmalloc.cpp
-)
+echo "[ladybird] generating WebIDL/CSS/HTML/IPC/TIFF/Font sources into ${CODEGEN_DIR}..." >&2
+python3 -B "${PORT_DIR}/codegen.py" --src-dir "${SRC_ROOT}" --out-dir "${CODEGEN_DIR}"
 
-LIBCORE_SOURCES=(
-    Libraries/LibCore/AddressInfoVector.cpp
-    Libraries/LibCore/AnonymousBuffer.cpp
-    Libraries/LibCore/DirIterator.cpp
-    Libraries/LibCore/Directory.cpp
-    Libraries/LibCore/DirectoryEntry.cpp
-    Libraries/LibCore/ElapsedTimer.cpp
-    Libraries/LibCore/Environment.cpp
-    Libraries/LibCore/EventLoop.cpp
-    Libraries/LibCore/EventLoopImplementation.cpp
-    Libraries/LibCore/EventLoopImplementationUnix.cpp
-    Libraries/LibCore/EventReceiver.cpp
-    Libraries/LibCore/File.cpp
-    Libraries/LibCore/FilePosix.cpp
-    Libraries/LibCore/Notifier.cpp
-    Libraries/LibCore/StandardPaths.cpp
-    Libraries/LibCore/StatsLog.cpp
-    Libraries/LibCore/System.cpp
-    Libraries/LibCore/ThreadEventQueue.cpp
-    Libraries/LibCore/TimeZone.cpp
-    Libraries/LibCore/Timer.cpp
-    Libraries/LibCore/Version.cpp
-)
+write_if_changed() {
+    local dst="$1"
+    local tmp="${dst}.tmp.$$"
+    cat > "${tmp}"
+    if [[ -f "${dst}" ]] && cmp -s "${tmp}" "${dst}"; then
+        rm -f "${tmp}"
+    else
+        mv -f "${tmp}" "${dst}"
+    fi
+}
 
-LIBTHREADING_SOURCES=(
-    Libraries/LibThreading/Thread.cpp
-    Libraries/LibThreading/ThreadPool.cpp
-)
+write_umbrella_crates() {
+    local umb_root="$1"
+    local engine_crate="${umb_root}/engine"
+    local imgdec_crate="${umb_root}/imgdec"
+    mkdir -p "${engine_crate}/src" "${imgdec_crate}/src"
 
-LIBGC_SOURCES=(
-    Libraries/LibGC/BlockAllocator.cpp
-    Libraries/LibGC/CAPI.cpp
-    Libraries/LibGC/Cell.cpp
-    Libraries/LibGC/CellAllocator.cpp
-    Libraries/LibGC/CrossHeapMember.cpp
-    Libraries/LibGC/Heap.cpp
-    Libraries/LibGC/HeapBlock.cpp
-    Libraries/LibGC/HeapGroup.cpp
-    Libraries/LibGC/PrimitiveStorage.cpp
-    Libraries/LibGC/Root.cpp
-    Libraries/LibGC/RootHashMap.cpp
-    Libraries/LibGC/RootHashTable.cpp
-    Libraries/LibGC/RootVector.cpp
-    Libraries/LibGC/Rootable.cpp
-    Libraries/LibGC/Timer.cpp
-    Libraries/LibGC/WeakBlock.cpp
-    Libraries/LibGC/WeakContainer.cpp
-)
+    if [[ ! -f "${SRC_ROOT}/Cargo.lock.upstream" ]]; then
+        cp "${SRC_ROOT}/Cargo.lock" "${SRC_ROOT}/Cargo.lock.upstream"
+    fi
 
-EXTRA_SOURCES=(
-    Libraries/LibMain/Main.cpp
-    Libraries/LibJS/ToolEntryPoints.cpp
-)
+    write_if_changed "${engine_crate}/Cargo.toml" <<EOF
+[package]
+name = "mind_ladybird_engine_rust"
+version = "0.1.0"
+edition = "2024"
 
-generate_headers() {
-    local gen_inc="$1"
-    mkdir -p "${gen_inc}/AK" "${gen_inc}/LibCore" "${gen_inc}/LibGC" "${gen_inc}/LibJS"
+[workspace]
 
-    python3 -B - "${SRC_ROOT}/AK/Debug.h.in" "${gen_inc}/AK/Debug.h" <<'PY'
-import pathlib, re, sys
-src = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
-out = re.sub(r"#\s*cmakedefine01\s+([A-Za-z0-9_]+)", r"#    define \1 0", src)
-pathlib.Path(sys.argv[2]).write_text(out, encoding="utf-8")
-PY
+[lib]
+crate-type = ["staticlib"]
 
-    cat > "${gen_inc}/AK/Backtrace.h" <<'EOF'
-#pragma once
+[dependencies]
+ak = { path = "${SRC_ROOT}/AK/Rust" }
+ladybird_allocator = { path = "${SRC_ROOT}/Libraries/RustAllocator" }
+libcompositing_rust = { path = "${SRC_ROOT}/Libraries/LibCompositing/Rust", default-features = false }
+libcompress_rust = { path = "${SRC_ROOT}/Libraries/LibCompress/Rust" }
+libcrypto_rust = { path = "${SRC_ROOT}/Libraries/LibCrypto/Rust", default-features = false }
+libdns_rust = { path = "${SRC_ROOT}/Libraries/LibDNS/Rust", default-features = false }
+libgc_rust = { path = "${SRC_ROOT}/Libraries/LibGC/Rust", default-features = false }
+libgfx_rust = { path = "${SRC_ROOT}/Libraries/LibGfx/Rust", default-features = false }
+libhttp_rust = { path = "${SRC_ROOT}/Libraries/LibHTTP/Rust" }
+libimagedecoders_rust = { path = "${SRC_ROOT}/Libraries/LibImageDecoders/Rust", default-features = false }
+libipc_rust = { path = "${SRC_ROOT}/Libraries/LibIPC/Rust", default-features = false, features = ["cpp_transport"] }
+libjs_embedding_headers = { path = "${SRC_ROOT}/Libraries/LibJS/Rust/embedding_headers" }
+libjs_rust = { path = "${SRC_ROOT}/Libraries/LibJS/Rust", default-features = false }
+libregex_rust = { path = "${SRC_ROOT}/Libraries/LibRegex/Rust", default-features = false }
+libtextcodec_rust = { path = "${SRC_ROOT}/Libraries/LibTextCodec/Rust", default-features = false }
+libunicode_rust = { path = "${SRC_ROOT}/Libraries/LibUnicode/Rust", default-features = false, features = ["idna"] }
+liburl_rust = { path = "${SRC_ROOT}/Libraries/LibURL/Rust", default-features = false }
+libwasm_engine = { path = "${SRC_ROOT}/Libraries/LibWasm/Engine", default-features = false, features = ["capi"] }
+libwebcommon_rust = { path = "${SRC_ROOT}/Libraries/LibWebCommon/Rust", default-features = false }
+libweb_html_tokenizer = { path = "${SRC_ROOT}/Libraries/LibWeb/HTML/Parser/Rust" }
+libweb_rust = { path = "${SRC_ROOT}/Libraries/LibWeb/Rust", default-features = false }
+libweb_bindings_rust = { path = "${SRC_ROOT}/Libraries/LibWeb/Bindings/Rust", default-features = false }
+libweb_content_blocker_rust = { path = "${SRC_ROOT}/Libraries/LibWeb/ContentBlocker/Rust", default-features = false }
+libxml_rust = { path = "${SRC_ROOT}/Libraries/LibXML/Rust", default-features = false }
+compositor_core = { path = "${SRC_ROOT}/Services/Compositor/Rust", default-features = false }
+
+[patch.crates-io]
+libc = { path = "${STD_SRC_ROOT}/libc-patch" }
+getrandom = { path = "${PORTS_DIR}/rust-std/vendor/getrandom-mind" }
 EOF
 
-    cat > "${gen_inc}/LibCore/Export.h" <<'EOF'
-#pragma once
-#define CORE_API
+    write_if_changed "${engine_crate}/src/lib.rs" <<'EOF'
+extern crate ak;
+extern crate compositor_core;
+extern crate ladybird_allocator;
+extern crate libcompositing_rust;
+extern crate libcompress_rust;
+extern crate libcrypto_rust;
+extern crate libdns_rust;
+extern crate libgc_rust;
+extern crate libgfx_rust;
+extern crate libhttp_rust;
+extern crate libimagedecoders_rust;
+extern crate libipc_rust;
+extern crate libjs_embedding_headers;
+extern crate libjs_rust;
+extern crate libregex_rust;
+extern crate libtextcodec_rust;
+extern crate libunicode_rust;
+extern crate liburl_rust;
+extern crate libwasm_engine;
+extern crate libweb_bindings_rust;
+extern crate libweb_content_blocker_rust;
+extern crate libweb_html_tokenizer;
+extern crate libweb_rust;
+extern crate libwebcommon_rust;
+extern crate libxml_rust;
+EOF
+    if [[ ! -f "${engine_crate}/Cargo.lock" ]]; then
+        cp "${SRC_ROOT}/Cargo.lock.upstream" "${engine_crate}/Cargo.lock"
+    fi
+
+    write_if_changed "${imgdec_crate}/Cargo.toml" <<EOF
+[package]
+name = "mind_ladybird_imgdec_rust"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+ak = { path = "${SRC_ROOT}/AK/Rust" }
+ladybird_allocator = { path = "${SRC_ROOT}/Libraries/RustAllocator" }
+libcompress_rust = { path = "${SRC_ROOT}/Libraries/LibCompress/Rust" }
+libgfx_rust = { path = "${SRC_ROOT}/Libraries/LibGfx/Rust", default-features = false }
+libimagedecoders_rust = { path = "${SRC_ROOT}/Libraries/LibImageDecoders/Rust", default-features = false }
+libipc_rust = { path = "${SRC_ROOT}/Libraries/LibIPC/Rust", default-features = false, features = ["cpp_transport"] }
+libunicode_rust = { path = "${SRC_ROOT}/Libraries/LibUnicode/Rust", default-features = false, features = ["idna"] }
+liburl_rust = { path = "${SRC_ROOT}/Libraries/LibURL/Rust", default-features = false }
+libtextcodec_rust = { path = "${SRC_ROOT}/Libraries/LibTextCodec/Rust", default-features = false }
+
+[patch.crates-io]
+libc = { path = "${STD_SRC_ROOT}/libc-patch" }
+getrandom = { path = "${PORTS_DIR}/rust-std/vendor/getrandom-mind" }
 EOF
 
-    cat > "${gen_inc}/LibCore/BrowserVersion.h" <<'EOF'
-#pragma once
-#define BROWSER_VERSION "0.1.0-mind"
-#define BROWSER_BUILD_CONFIGURATION "Release"
-#define BROWSER_PRODUCT_NAME "Ladybird"
-#define BROWSER_RELEASE_STAGE ""
-#define BROWSER_IS_RELEASE_BUILD true
-#define BROWSER_IS_FINAL_RELEASE false
+    write_if_changed "${imgdec_crate}/src/lib.rs" <<'EOF'
+extern crate ak;
+extern crate ladybird_allocator;
+extern crate libcompress_rust;
+extern crate libgfx_rust;
+extern crate libimagedecoders_rust;
+extern crate libipc_rust;
+extern crate libtextcodec_rust;
+extern crate libunicode_rust;
+extern crate liburl_rust;
 EOF
-
-    cat > "${gen_inc}/LibGC/Export.h" <<'EOF'
-#pragma once
-#define GC_API
-EOF
-
-    cat > "${gen_inc}/LibJS/Export.h" <<'EOF'
-#pragma once
-#define JS_API
-EOF
+    if [[ ! -f "${imgdec_crate}/Cargo.lock" ]]; then
+        cp "${SRC_ROOT}/Cargo.lock.upstream" "${imgdec_crate}/Cargo.lock"
+    fi
 }
 
 build_arch() {
@@ -193,16 +233,35 @@ build_arch() {
     local out_dir="${PORTS_DIR}/target/ladybird/${arch}"
     local cargo_out="${out_dir}/cargo"
     local obj_dir="${out_dir}/obj"
-    local gen_inc="${out_dir}/gen-include"
-    mkdir -p "${out_dir}" "${cargo_out}" "${obj_dir}"
-    generate_headers "${gen_inc}"
+    local umb_dir="${out_dir}/umbrella"
+    mkdir -p "${out_dir}" "${cargo_out}" "${obj_dir}" "${umb_dir}"
+    write_umbrella_crates "${umb_dir}"
 
-    echo "[ladybird:${arch}] building Rust crates libgc_rust and libjs_rust (-Z build-std)..." >&2
-    if [[ ! -f "${SRC_ROOT}/Cargo.lock.upstream" ]]; then
-        cp "${SRC_ROOT}/Cargo.lock" "${SRC_ROOT}/Cargo.lock.upstream"
-    fi
-    cp "${SRC_ROOT}/Cargo.lock.upstream" "${SRC_ROOT}/Cargo.lock"
     local arch_env_key="${arch}_unknown_mind_std"
+    local bindings_rs="${CODEGEN_DIR}/Libraries/LibWeb/Bindings/RustBindings.rs"
+
+    echo "[ladybird:${arch}] building unified Ladybird engine & imagedecoder Rust staticlibs (-Z build-std, jobs=${JOBS})..." >&2
+    env \
+        "LADYBIRD_LINKS_AK=1" \
+        "LIBWEB_RUST_BINDINGS=${bindings_rs}" \
+        "CC_${arch_env_key}=${TOOLCHAIN_DIR}/mind-cc" \
+        "CFLAGS_${arch_env_key}=--target=${arch}-unknown-mind" \
+        "CXX_${arch_env_key}=${TOOLCHAIN_DIR}/mind-cxx" \
+        "CXXFLAGS_${arch_env_key}=--target=${arch}-unknown-mind" \
+        "AR_${arch_env_key}=${TOOLCHAIN_DIR}/mind-ar" \
+        "${TOOLCHAIN_DIR}/mind-cargo" std-staticlib \
+            --arch "${arch}" \
+            --unlocked \
+            --target-dir "${cargo_out}" \
+            --manifest-path "${umb_dir}/engine/Cargo.toml" \
+            -o "${out_dir}/libladybird_mind_engine_rust.a"
+
+    python3 -B "${PORT_DIR}/codegen.py" \
+        --src-dir "${SRC_ROOT}" \
+        --out-dir "${CODEGEN_DIR}" \
+        --sync-ffi "${cargo_out}/${arch}-unknown-mind-std/release/build" \
+        --strict-ffi
+
     env \
         "LADYBIRD_LINKS_AK=1" \
         "CC_${arch_env_key}=${TOOLCHAIN_DIR}/mind-cc" \
@@ -213,129 +272,72 @@ build_arch() {
         "${TOOLCHAIN_DIR}/mind-cargo" std-staticlib \
             --arch "${arch}" \
             --unlocked \
-            --no-default-features \
-            --config "patch.crates-io.libc.path=\"${STD_SRC_ROOT}/libc-patch\"" \
-            --config "patch.crates-io.getrandom.path=\"${PORTS_DIR}/rust-std/vendor/getrandom-mind\"" \
             --target-dir "${cargo_out}" \
-            --manifest-path "${SRC_ROOT}/Libraries/LibGC/Rust/Cargo.toml" \
-            -o "${out_dir}/libgc_rust.a"
+            --manifest-path "${umb_dir}/imgdec/Cargo.toml" \
+            -o "${out_dir}/libladybird_mind_imagedecoder_rust.a"
 
-    local ffi_hdr
-    ffi_hdr="$(find "${cargo_out}/${arch}-unknown-mind-std/release/build" -path '*/libgc_rust*/*' -name 'RustFFI.h' | head -n 1)"
-    if [[ -z "${ffi_hdr}" || ! -f "${ffi_hdr}" ]]; then
-        echo "ladybird build.sh: RustFFI.h was not generated by libgc_rust build.rs" >&2
-        exit 1
-    fi
-    if [[ ! -f "${gen_inc}/LibGC/RustFFI.h" ]] || ! cmp -s "${ffi_hdr}" "${gen_inc}/LibGC/RustFFI.h"; then
-        cp "${ffi_hdr}" "${gen_inc}/LibGC/RustFFI.h"
-    fi
+    echo "[ladybird:${arch}] compiling C++23 archives (base, imagedecoder, engine)..." >&2
+    python3 -B "${PORT_DIR}/compile_cpp.py" \
+        --arch "${arch}" \
+        --src-root "${SRC_ROOT}" \
+        --codegen-dir "${CODEGEN_DIR}" \
+        --port-dir "${PORT_DIR}" \
+        --toolchain-dir "${TOOLCHAIN_DIR}" \
+        --obj-dir "${obj_dir}" \
+        --out-dir "${out_dir}" \
+        --jobs "${JOBS}"
 
-    cp "${SRC_ROOT}/Cargo.lock.upstream" "${SRC_ROOT}/Cargo.lock"
-    env \
-        "LADYBIRD_LINKS_AK=1" \
-        "CC_${arch_env_key}=${TOOLCHAIN_DIR}/mind-cc" \
-        "CFLAGS_${arch_env_key}=--target=${arch}-unknown-mind" \
-        "CXX_${arch_env_key}=${TOOLCHAIN_DIR}/mind-cxx" \
-        "CXXFLAGS_${arch_env_key}=--target=${arch}-unknown-mind" \
-        "AR_${arch_env_key}=${TOOLCHAIN_DIR}/mind-ar" \
-        "${TOOLCHAIN_DIR}/mind-cargo" std-staticlib \
-            --arch "${arch}" \
-            --unlocked \
-            --no-default-features \
-            --config "patch.crates-io.libc.path=\"${STD_SRC_ROOT}/libc-patch\"" \
-            --config "patch.crates-io.getrandom.path=\"${PORTS_DIR}/rust-std/vendor/getrandom-mind\"" \
-            --target-dir "${cargo_out}" \
-            --manifest-path "${SRC_ROOT}/Libraries/LibJS/Rust/Cargo.toml" \
-            -o "${out_dir}/libjs_rust.a"
-
-    echo "[ladybird:${arch}] compiling AK, LibCore, LibThreading, LibGC, LibMain, and Unicode bridge (jobs=${JOBS})..." >&2
-    local cxx_flags=(
+    local tool_cxx_flags=(
         "--target=${arch}-unknown-mind"
         "-O2"
         "-frtti"
         "-fvisibility=default"
         "-DUSING_AK_GLOBALLY=1"
-        "-Dthread_local="
-        "-Wno-deprecated-declarations"
-        "-Wno-unused-function"
-        "-I${gen_inc}"
-        "-I${gen_inc}/LibGC"
+        "-DLIBJS_STATIC_DEFINE=1"
+        "-include"
+        "${PORT_DIR}/mind_math_compat.h"
+        "-I${CODEGEN_DIR}"
+        "-I${CODEGEN_DIR}/Libraries"
+        "-I${CODEGEN_DIR}/Libraries/LibGC"
         "-I${SRC_ROOT}"
         "-I${SRC_ROOT}/Libraries"
+        "-I${PORT_DIR}"
     )
-
-    local all_rel_sources=(
-        "${AK_SOURCES[@]}"
-        "${LIBCORE_SOURCES[@]}"
-        "${LIBTHREADING_SOURCES[@]}"
-        "${LIBGC_SOURCES[@]}"
-        "${EXTRA_SOURCES[@]}"
-    )
-
-    local all_objs=()
-    local pids=()
-    local running=0
-
-    compile_one() {
-        local src_file="$1"
-        local obj_file="$2"
-        if [[ -f "${obj_file}" && "${obj_file}" -nt "${src_file}" && "${obj_file}" -nt "${gen_inc}/LibGC/RustFFI.h" && "${obj_file}" -nt "${TOOLCHAIN_DIR}/mind-cxx" ]]; then
-            return 0
-        fi
-        mkdir -p "$(dirname "${obj_file}")"
-        "${TOOLCHAIN_DIR}/mind-cxx" "${cxx_flags[@]}" -c "${src_file}" -o "${obj_file}"
-    }
-
-    for rel in "${all_rel_sources[@]}"; do
-        local src_file="${SRC_ROOT}/${rel}"
-        local obj_file="${obj_dir}/${rel}.o"
-        all_objs+=("${obj_file}")
-        compile_one "${src_file}" "${obj_file}" &
-        pids+=("$!")
-        running=$((running + 1))
-        if [[ ${running} -ge ${JOBS} ]]; then
-            wait "${pids[0]}"
-            pids=("${pids[@]:1}")
-            running=$((running - 1))
-        fi
-    done
-
-    for port_cpp in "mind_unicode_bridge.cpp" "mind_cxxabi_rtti.cpp"; do
-        local src_file="${PORT_DIR}/${port_cpp}"
-        local obj_file="${obj_dir}/port_${port_cpp}.o"
-        all_objs+=("${obj_file}")
-        compile_one "${src_file}" "${obj_file}" &
-        pids+=("$!")
-    done
-
-    for pid in "${pids[@]}"; do
-        wait "${pid}"
-    done
-
-    local support_lib="${out_dir}/libladybird_mind_base.a"
-    rm -f "${support_lib}"
-    "${TOOLCHAIN_DIR}/mind-ar" rcs "${support_lib}" "${all_objs[@]}"
 
     echo "[ladybird:${arch}] linking js.elf and test262-runner.elf..." >&2
     for tool_pair in "Utilities/js.cpp:js.elf" "Utilities/test262-runner.cpp:test262-runner.elf"; do
         local tool_src="${SRC_ROOT}/${tool_pair%%:*}"
         local tool_bin="${out_dir}/${tool_pair##*:}"
-        local tool_obj="${obj_dir}/${tool_pair%%:*}.o"
-        mkdir -p "$(dirname "${tool_obj}")"
-        "${TOOLCHAIN_DIR}/mind-cxx" "${cxx_flags[@]}" -c "${tool_src}" -o "${tool_obj}"
+        local tool_obj="${obj_dir}/tool_${tool_pair##*:}.o"
+        "${TOOLCHAIN_DIR}/mind-cxx" "${tool_cxx_flags[@]}" -c "${tool_src}" -o "${tool_obj}"
         "${TOOLCHAIN_DIR}/mind-cxx" \
             --target="${arch}-unknown-mind" \
+            -Wl,--strip-debug \
             -Wl,--allow-multiple-definition \
+            -Wl,-u,__mind_tdata_align_anchor \
+            -Wl,--wrap=truncf -Wl,--wrap=floorf -Wl,--wrap=ceilf -Wl,--wrap=roundf -Wl,--wrap=rintf -Wl,--wrap=nearbyintf \
             "${tool_obj}" \
-            "${support_lib}" \
-            "${out_dir}/libjs_rust.a" \
-            "${out_dir}/libgc_rust.a" \
-            -licui18n -licuuc -licudata -lz \
+            "${out_dir}/libladybird_mind_base.a" \
+            -Wl,--whole-archive "${sysroot_dir}/lib/libmind_posix.a" -Wl,--no-whole-archive \
+            "${out_dir}/libladybird_mind_engine_rust.a" \
+            -licui18n -licuuc -licudata -lssl -lcrypto -lz \
             -o "${tool_bin}"
         python3 -B "${TOOLCHAIN_DIR}/check_elf.py" --arch "${arch}" "${tool_bin}"
     done
 
-    echo "[ladybird:${arch}] OK -> ${out_dir}/js.elf and ${out_dir}/test262-runner.elf" >&2
+    echo "[ladybird:${arch}] linking headless-browser.elf..." >&2
+    local headless_obj="${obj_dir}/tool_headless_main.o"
+    local headless_bin="${out_dir}/headless-browser.elf"
+    "${TOOLCHAIN_DIR}/mind-cxx" "${tool_cxx_flags[@]}" -c "${PORT_DIR}/mind_headless_main.cpp" -o "${headless_obj}"
+    # shellcheck disable=SC2046
+    "${TOOLCHAIN_DIR}/mind-cxx" \
+        --target="${arch}-unknown-mind" \
+        "${headless_obj}" \
+        $(engine_ldflags_for_arch "${arch}") \
+        -o "${headless_bin}"
+    python3 -B "${TOOLCHAIN_DIR}/check_elf.py" --arch "${arch}" "${headless_bin}"
+
+    echo "[ladybird:${arch}] OK -> js.elf, test262-runner.elf, headless-browser.elf, libladybird_mind_engine.a, libladybird_mind_imagedecoder.a" >&2
 }
 
 for arch in "${ARCHS[@]}"; do

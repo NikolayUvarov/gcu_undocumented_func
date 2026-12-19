@@ -18676,18 +18676,122 @@ def posix_check(args, disk):
         (Path(tempfile.gettempdir()) / f"mind-core-posix-{args.cpus}cpu.log").write_text(vm.log)
 
 
-def ladybird_check(args, disk):
-    """264-LBD-0001 (Milestone 5.1 of issue 264): Ladybird base layers (AK, LibCore Core::System for MIND,
-    LibThreading, LibGC + libgc_rust, LibUnicode bridge over ports/icu, LibMain, LibJS libjs_rust ahead-of-time
-    flapc interpreter) cross-compiled strictly outside 02_build.sh into standalone `js.elf` and
-    `test262-runner.elf`, running ES2024 + LibGC + Unicode/Intl + Test262 suites on MIND Core."""
+def _decode_and_verify_png_rgba(png_bytes, expected_w, expected_h):
+    """Verify PNG magic, IHDR/IDAT/IEND chunk structure and CRC-32s, inflate IDAT, and unfilter RGBA8888 pixels."""
+    assert png_bytes[:8] == b"\x89PNG\r\n\x1a\n", f"invalid PNG magic: {png_bytes[:8]!r}"
+    pos = 8
+    seen_ihdr = False
+    seen_iend = False
+    width = height = color_type = 0
+    idat_parts = []
+    while pos < len(png_bytes):
+        assert pos + 12 <= len(png_bytes), "truncated PNG chunk header"
+        length, ctype = struct.unpack_from(">I4s", png_bytes, pos)
+        pos += 8
+        assert pos + length + 4 <= len(png_bytes), f"truncated PNG chunk {ctype!r}"
+        payload = png_bytes[pos : pos + length]
+        (crc_expect,) = struct.unpack_from(">I", png_bytes, pos + length)
+        pos += length + 4
+        crc_actual = zlib.crc32(ctype + payload) & 0xFFFFFFFF
+        assert crc_actual == crc_expect, f"PNG CRC mismatch in {ctype!r}: {crc_actual:#x} != {crc_expect:#x}"
+        if ctype == b"IHDR":
+            assert not seen_ihdr and length == 13, "malformed PNG IHDR"
+            width, height, bit_depth, color_type, comp, filt_method, interlace = struct.unpack(">IIBBBBB", payload)
+            assert (width, height) == (expected_w, expected_h), f"PNG size {width}x{height} != {expected_w}x{expected_h}"
+            assert bit_depth == 8 and color_type in (2, 6), f"unexpected PNG depth/color: {bit_depth}/{color_type}"
+            assert comp == 0 and filt_method == 0 and interlace == 0, "unexpected PNG compression/filter/interlace"
+            seen_ihdr = True
+        elif ctype == b"IDAT":
+            assert seen_ihdr, "IDAT before IHDR"
+            idat_parts.append(payload)
+        elif ctype == b"IEND":
+            assert seen_ihdr and idat_parts and length == 0, "invalid PNG IEND"
+            seen_iend = True
+            break
+    assert seen_iend and pos == len(png_bytes), "missing or trailing data after PNG IEND"
+
+    bpp = 4 if color_type == 6 else 3
+    stride = width * bpp
+    raw = zlib.decompress(b"".join(idat_parts))
+    assert len(raw) == height * (1 + stride), f"inflated PNG size {len(raw)} != {height * (1 + stride)}"
+
+    def paeth(a, b, c):
+        p = a + b - c
+        pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+        if pa <= pb and pa <= pc:
+            return a
+        return b if pb <= pc else c
+
+    rgba = bytearray(width * height * 4)
+    prev = bytearray(stride)
+    off = 0
+    for y in range(height):
+        ftype = raw[off]
+        line = raw[off + 1 : off + 1 + stride]
+        off += 1 + stride
+        cur = bytearray(stride)
+        for i in range(stride):
+            left = cur[i - bpp] if i >= bpp else 0
+            up = prev[i]
+            up_left = prev[i - bpp] if i >= bpp else 0
+            if ftype == 0:
+                cur[i] = line[i]
+            elif ftype == 1:
+                cur[i] = (line[i] + left) & 0xFF
+            elif ftype == 2:
+                cur[i] = (line[i] + up) & 0xFF
+            elif ftype == 3:
+                cur[i] = (line[i] + ((left + up) >> 1)) & 0xFF
+            elif ftype == 4:
+                cur[i] = (line[i] + paeth(left, up, up_left)) & 0xFF
+            else:
+                raise AssertionError(f"unsupported PNG scanline filter {ftype}")
+        for x in range(width):
+            src_i = x * bpp
+            dst_i = (y * width + x) * 4
+            rgba[dst_i] = cur[src_i]
+            rgba[dst_i + 1] = cur[src_i + 1]
+            rgba[dst_i + 2] = cur[src_i + 2]
+            rgba[dst_i + 3] = cur[src_i + 3] if bpp == 4 else 255
+        prev = cur
+
+    def pixel(x, y):
+        idx = (y * width + x) * 4
+        return (rgba[idx], rgba[idx + 1], rgba[idx + 2], rgba[idx + 3])
+
+    return rgba, pixel
+
+
+def _extract_guest_png(serial_out, guest_path):
+    pattern = re.compile(
+        rf"PNG_BASE64_BEGIN {re.escape(guest_path)} (\d+)\r?\n(.*?)\r?\nPNG_BASE64_END {re.escape(guest_path)}",
+        re.S,
+    )
+    m = pattern.search(serial_out)
+    assert m is not None, f"missing PNG_BASE64 block for {guest_path} in output:\n{serial_out}"
+    expected_len = int(m.group(1))
+    b64_clean = "".join(m.group(2).split())
+    data = base64.b64decode(b64_clean)
+    assert len(data) == expected_len, f"decoded PNG length {len(data)} != {expected_len} for {guest_path}"
+    return data
+
+
+def ladybird_check(args, disk, headless_only=False):
+    """264-LBD-0001 & 264-LBD-0002 (Milestones 5.1 & 5.2 of issue 264):
+    1. Milestone 5.1: `js.elf` and `test262-runner.elf` running ES2024 + LibGC + Unicode/Intl + Test262 suites.
+    2. Milestone 5.2: `headless-browser.elf` (`hlweb.elf`) painting HTML + CSS (flexbox/grid/colors/rounded borders/
+       SerenitySans text/inline SVG/2D canvas) + DOM JavaScript mutations over CPU Skia (`ports/skia`) + in-process
+       Services/Compositor to verified `.png` files on MIND Core."""
     lbd_out = ROOT / "ports/target/ladybird" / args.arch
     js_bin = lbd_out / "js.elf"
     t262_bin = lbd_out / "test262-runner.elf"
-    if not (js_bin.is_file() and t262_bin.is_file()):
+    hlweb_bin = lbd_out / "headless-browser.elf"
+    if not (js_bin.is_file() and t262_bin.is_file() and hlweb_bin.is_file()):
         subprocess.run([str(ROOT / "ports/ladybird/build.sh"), args.arch], check=True)
-    shutil.copy2(js_bin, disk / "js.elf")
-    shutil.copy2(t262_bin, disk / "t262run.elf")
+    if not headless_only:
+        shutil.copy2(js_bin, disk / "js.elf")
+        shutil.copy2(t262_bin, disk / "t262run.elf")
+    shutil.copy2(hlweb_bin, disk / "hlweb.elf")
 
     lbd_dir = disk / "data/lbd"
     t262_harness = lbd_dir / "t262/harness"
@@ -18833,34 +18937,211 @@ let asyncResult = 0;
         encoding="utf-8",
     )
 
+    (lbd_dir / "page.html").write_text(
+        """<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>MindLadybird52</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body {
+    width: 320px;
+    height: 240px;
+    background: #0f172a;
+    font-family: SerenitySans, sans-serif;
+    overflow: hidden;
+}
+.topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 320px;
+    height: 48px;
+    padding: 0 12px;
+    background: #1e293b;
+    border-bottom: 4px solid #38bdf8;
+}
+#hdr {
+    color: #ffffff;
+    font-size: 20px;
+    line-height: 24px;
+}
+.grid {
+    display: grid;
+    grid-template-columns: 92px 92px 92px;
+    column-gap: 12px;
+    margin: 8px 10px 0 10px;
+    height: 90px;
+}
+.card {
+    height: 90px;
+    border-radius: 12px;
+}
+#box-red {
+    background: #e11d48;
+    border: 3px solid #fda4af;
+}
+#box-green {
+    background: #16a34a;
+}
+#box-dyn {
+    background: #2563eb;
+}
+.bottom {
+    display: flex;
+    gap: 16px;
+    margin: 10px 10px 0 10px;
+    height: 70px;
+}
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <h1 id="hdr">MIND LADYBIRD 5.2</h1>
+  </header>
+  <section class="grid">
+    <div id="box-red" class="card"></div>
+    <div id="box-green" class="card"></div>
+    <div id="box-dyn" class="card"></div>
+  </section>
+  <section class="bottom">
+    <svg width="136" height="70" viewBox="0 0 136 70" xmlns="http://www.w3.org/2000/svg">
+      <rect x="0" y="0" width="136" height="70" fill="#312e81"/>
+      <circle cx="68" cy="35" r="24" fill="#facc15"/>
+    </svg>
+    <canvas id="cv" width="148" height="70"></canvas>
+  </section>
+  <script>
+    const cv = document.getElementById("cv");
+    const ctx = cv.getContext("2d");
+    ctx.fillStyle = "#064e3b";
+    ctx.fillRect(0, 0, 148, 70);
+    ctx.fillStyle = "#f97316";
+    ctx.fillRect(34, 15, 80, 40);
+  </script>
+</body>
+</html>
+""",
+        encoding="utf-8",
+    )
+
+    (lbd_dir / "mutate.js").write_text(
+        """document.getElementById("box-dyn").style.backgroundColor = "#f59e0b";
+document.getElementById("hdr").textContent = "DOM MUTATED OK";
+const mctx = document.getElementById("cv").getContext("2d");
+mctx.fillStyle = "#a855f7";
+mctx.fillRect(34, 15, 80, 40);
+document.title = "MutatedTitle";
+"MUTATION_OK:" + document.getElementById("hdr").textContent;
+""",
+        encoding="utf-8",
+    )
+
     sign_manifest.sign_volume(disk)
     cpu = ["-cpu", "qemu64,+rdrand"] if args.arch == "x86_64" else []
-    vm = VM(args, disk.relative_to(ROOT).as_posix(), ahci=args.arch == "x86_64", rtc="utc", extra=cpu)
+    prev_mem = getattr(args, "memory", None)
+    if not prev_mem or int(str(prev_mem).rstrip("MmGg")) < 1024:
+        args.memory = "1024"
+    vm = None
     try:
+        vm = VM(args, disk.relative_to(ROOT).as_posix(), ahci=args.arch == "x86_64", rtc="utc", extra=cpu)
         baseline = heap_used(vm)
-        require(vm.command("help js"), "Ladybird LibJS standalone JavaScript shell (Milestone 5.1)")
-        require(vm.command("help t262run"), "Ladybird LibJS test262 runner (Milestone 5.1)")
+        require(vm.command("help hlweb"), "Ladybird HeadlessWebView HTML/CSS/JS renderer (Milestone 5.2)")
+        if not headless_only:
+            require(vm.command("help js"), "Ladybird LibJS standalone JavaScript shell (Milestone 5.1)")
+            require(vm.command("help t262run"), "Ladybird LibJS test262 runner (Milestone 5.1)")
 
-        js_out = vm.command("js /data/lbd/suite.js", timeout=60)
-        require(js_out, "LADYBIRD_JS_ASYNC=42")
-        require(js_out, "LADYBIRD_JS_SUITE PASS")
+            js_out = vm.command("js /data/lbd/suite.js", timeout=60)
+            require(js_out, "LADYBIRD_JS_ASYNC=42")
+            require(js_out, "LADYBIRD_JS_SUITE PASS")
 
-        t262_out = vm.command("t262run -l /data/lbd/t262/harness -i /data/lbd/t262/list.txt", timeout=60)
-        require(t262_out, '"test":"/data/lbd/t262/test/t1_closures.js"')
-        require(t262_out, '"test":"/data/lbd/t262/test/t2_async.js"')
-        require(t262_out, '"test":"/data/lbd/t262/test/t3_neg_parse.js"')
-        assert t262_out.count('"result":"passed"') == 3, t262_out
-        require(t262_out, "DONE 3")
+            t262_out = vm.command("t262run -l /data/lbd/t262/harness -i /data/lbd/t262/list.txt", timeout=60)
+            require(t262_out, '"test":"/data/lbd/t262/test/t1_closures.js"')
+            require(t262_out, '"test":"/data/lbd/t262/test/t2_async.js"')
+            require(t262_out, '"test":"/data/lbd/t262/test/t3_neg_parse.js"')
+            assert t262_out.count('"result":"passed"') == 3, t262_out
+            require(t262_out, "DONE 3")
+
+        hl_cmd = (
+            "hlweb --viewport 320x240 --dump-png-base64 "
+            "-o /data/lbd/before.png "
+            "--eval-js-file /data/lbd/mutate.js "
+            "-o /data/lbd/after.png "
+            "/data/lbd/page.html"
+        )
+        hl_out = vm.command(hl_cmd, timeout=180)
+        require(hl_out, "LOADED url=file:///data/lbd/page.html title=MindLadybird52 viewport=320x240")
+        require(hl_out, "SCREENSHOT=/data/lbd/before.png")
+        require(hl_out, "EVAL_JS=MUTATION_OK:DOM MUTATED OK")
+        require(hl_out, "SCREENSHOT=/data/lbd/after.png")
+
+        before_png = _extract_guest_png(hl_out, "/data/lbd/before.png")
+        after_png = _extract_guest_png(hl_out, "/data/lbd/after.png")
+        before_rgba, px_before = _decode_and_verify_png_rgba(before_png, 320, 240)
+        after_rgba, px_after = _decode_and_verify_png_rgba(after_png, 320, 240)
+
+        # 1. CSS Grid distinct panel colors & rounded border clipping
+        r0, g0, b0, _ = px_before(56, 101)
+        assert r0 > 200 and g0 < 60 and b0 < 100, f"expected #e11d48 crimson panel at (56,101), got {(r0, g0, b0)}"
+        rc, gc, bc, _ = px_before(10, 56)
+        assert rc < 60 and gc < 60 and bc < 80, f"expected rounded-border outer corner #0f172a at (10,56), got {(rc, gc, bc)}"
+        r1, g1, b1, _ = px_before(160, 101)
+        assert r1 < 55 and g1 > 140 and b1 < 105, f"expected #16a34a green panel at (160,101), got {(r1, g1, b1)}"
+        r2, g2, b2, _ = px_before(264, 101)
+        assert r2 < 70 and g2 < 130 and b2 > 200, f"expected #2563eb blue panel at (264,101) before JS, got {(r2, g2, b2)}"
+
+        # 2. Flexbox bottom border (#38bdf8) & SerenitySans glyph pixels in topbar (x=12..250, y=8..38)
+        rb, gb, bb, _ = px_before(160, 46)
+        assert rb < 90 and gb > 160 and bb > 220, f"expected #38bdf8 topbar border at (160,46), got {(rb, gb, bb)}"
+        glyph_bright_before = 0
+        bg_dark_before = 0
+        hdr_diff_pixels = 0
+        for ty in range(8, 38):
+            for tx in range(12, 250):
+                tr, tg, tb, _ = px_before(tx, ty)
+                ar, ag, ab, _ = px_after(tx, ty)
+                if tr > 170 and tg > 170 and tb > 170:
+                    glyph_bright_before += 1
+                elif tr < 50 and tg < 60 and tb < 80:
+                    bg_dark_before += 1
+                if (tr, tg, tb) != (ar, ag, ab):
+                    hdr_diff_pixels += 1
+        assert glyph_bright_before >= 60 and bg_dark_before >= 400, (
+            f"expected shaped SerenitySans glyphs over #1e293b header, got bright={glyph_bright_before} dark={bg_dark_before}"
+        )
+
+        # 3. Inline SVG circle (#facc15 over #312e81) & 2D <canvas> rect (#f97316 over #064e3b)
+        rs_bg, gs_bg, bs_bg, _ = px_before(18, 164)
+        assert rs_bg < 80 and gs_bg < 80 and bs_bg > 100, f"expected SVG #312e81 bg at (18,164), got {(rs_bg, gs_bg, bs_bg)}"
+        rs_c, gs_c, bs_c, _ = px_before(78, 191)
+        assert rs_c > 220 and gs_c > 180 and bs_c < 60, f"expected SVG #facc15 circle at (78,191), got {(rs_c, gs_c, bs_c)}"
+        rcv_bg, gcv_bg, bcv_bg, _ = px_before(170, 164)
+        assert rcv_bg < 40 and gcv_bg > 55 and bcv_bg < 90, f"expected canvas #064e3b bg at (170,164), got {(rcv_bg, gcv_bg, bcv_bg)}"
+        rcv, gcv, bcv, _ = px_before(236, 191)
+        assert rcv > 220 and 90 < gcv < 150 and bcv < 55, f"expected canvas #f97316 rect at (236,191), got {(rcv, gcv, bcv)}"
+
+        # 4. DOM & 2D <canvas> JavaScript mutation assertions in after.png
+        r2a, g2a, b2a, _ = px_after(264, 101)
+        assert r2a > 220 and g2a > 130 and b2a < 45, f"expected mutated #f59e0b amber panel at (264,101), got {(r2a, g2a, b2a)}"
+        rcva, gcva, bcva, _ = px_after(236, 191)
+        assert 140 < rcva < 200 and gcva < 115 and bcva > 215, (
+            f"expected mutated canvas #a855f7 purple rect at (236,191), got {(rcva, gcva, bcva)}"
+        )
+        assert hdr_diff_pixels >= 40, f"expected header text pixels to change after DOM textContent mutation, diff={hdr_diff_pixels}"
+        assert before_rgba != after_rgba
 
         assert "FAULT PID=" not in vm.command("faults")
         assert heap_used(vm) == baseline
-        print(f"PASS: ladybird (264-LBD-0001, arch={args.arch}): Milestone 5.1 `js.elf` and `test262-runner.elf` "
-              f"cross-compiled outside `02_build.sh` ran ES2024, LibGC 32 MiB region, 16 MiB PrimitiveStorage cage, "
-              f"Unicode/Intl over `ports/icu`, and Test262 batch harness with zero faults and full heap reclamation",
+        print(f"PASS: ladybird (264-LBD-0001 + 264-LBD-0002, arch={args.arch}): `js.elf`, `test262-runner.elf`, and "
+              f"`headless-browser.elf` rendered 320x240 HTML/CSS (flexbox, grid, rounded borders, SerenitySans text, "
+              f"inline SVG, 2D canvas) + DOM JS mutations to CRC-verified PNGs with zero faults and full heap reclamation",
               flush=True)
     finally:
-        vm.close()
-        (Path(tempfile.gettempdir()) / f"mind-core-ladybird-{args.cpus}cpu.log").write_text(vm.log)
+        args.memory = prev_mem
+        if vm is not None:
+            vm.close()
+            (Path(tempfile.gettempdir()) / f"mind-core-ladybird-{args.cpus}cpu.log").write_text(vm.log)
 
 
 def download_runs(vm, release, port, big, small, cut, rules):
@@ -30493,8 +30774,8 @@ def main():
             if suite == "posix":  # 650-DEV-0002 & 650-DEV-0003: C11 and C++23 over ports/posix/ libmind_posix.a
                 posix_check(args, disk)
                 continue
-            if suite == "ladybird":  # 264-LBD-0001: Ladybird Milestone 5.1 js.elf and test262-runner.elf
-                ladybird_check(args, disk)
+            if suite in ("ladybird", "ladybird_headless"):  # 264-LBD-0001 & 264-LBD-0002: LibJS + HeadlessWebView PNG renderer
+                ladybird_check(args, disk, headless_only=(suite == "ladybird_headless"))
                 continue
             if suite == "netbench":
                 netbench_suite(args, disk)
