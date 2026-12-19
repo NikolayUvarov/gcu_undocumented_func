@@ -18,13 +18,11 @@ def pad(data, alignment):
     return data + bytes(-len(data) % alignment)
 
 
-def timer(seconds):
-    if seconds not in (3, 9):
-        raise ValueError("select the 3 or 9 second trial")
+def assemble(symbol):
     with tempfile.TemporaryDirectory() as tmp:
         obj = Path(tmp) / "timer.o"
         out = Path(tmp) / "Image"
-        subprocess.run(["aarch64-linux-gnu-as", "--defsym", f"WAIT_SECONDS={seconds}",
+        subprocess.run(["aarch64-linux-gnu-as", "--defsym", symbol,
                         "-o", obj, HERE / "timer.S"], check=True)
         elf = Path(tmp) / "timer.elf"
         subprocess.run(["aarch64-linux-gnu-ld", "-Ttext=0", "-o", elf, obj], check=True)
@@ -32,10 +30,20 @@ def timer(seconds):
         return out.read_bytes()
 
 
-def boot_image(seconds):
+def timer(seconds):
+    if seconds not in (3, 9):
+        raise ValueError("select the 3 or 9 second trial")
+    return assemble(f"WAIT_SECONDS={seconds}")
+
+
+def clock_image():
+    return assemble("SDC2_GCC=0x114000")
+
+
+def wrap(image):
     tree = subprocess.check_output(["dtc", "-I", "dts", "-O", "dtb", "-Wno-unit_address_vs_reg",
                                     HERE / "nitrogen.dts"])
-    kernel = gzip.compress(timer(seconds), mtime=0) + tree
+    kernel = gzip.compress(image, mtime=0) + tree
     # An empty newc archive, with no executable or filesystem payload.
     fields = (0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 11, 0)
     trailer = b"070701" + b"".join(b"%08x" % n for n in fields) + b"TRAILER!!!\0"
@@ -51,14 +59,22 @@ def boot_image(seconds):
     return pad(header, PAGE) + pad(kernel, PAGE) + pad(ramdisk, PAGE)
 
 
+def boot_image(seconds):
+    return wrap(timer(seconds))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True, help="new output directory")
+    parser.add_argument("--sdc2-clocks", action="store_true", help="build only the nitrogen GCC reader")
     args = parser.parse_args()
-    images = {n: boot_image(n) for n in (3, 9)}
+    if args.sdc2_clocks:
+        images = {"nitrogen-sdc2-clocks.img": wrap(clock_image())}
+    else:
+        images = {f"nitrogen-ram-{n}s.img": boot_image(n) for n in (3, 9)}
     args.out.mkdir(parents=True, exist_ok=False)
-    for seconds, image in images.items():
-        path = args.out / f"nitrogen-ram-{seconds}s.img"
+    for name, image in images.items():
+        path = args.out / name
         path.write_bytes(image)
         print(hashlib.sha256(image).hexdigest(), path.name)
 

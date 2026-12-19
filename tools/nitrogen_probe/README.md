@@ -32,3 +32,28 @@ hub path, USB disconnect, camera timestamps, subsequent Android boot
 and any refusal for each one-time RAM trial. A reproducible six-second
 difference is evidence for the timer path. A reset on its own is ambiguous.
 Test removable storage separately after establishing a return path.
+
+## Optional SDC2 clock observation
+
+`python3 tools/nitrogen_probe/build.py --sdc2-clocks --out /tmp/nitrogen-clock`
+builds a separate Mi Max 3 image. Use only on the identified handset by
+temporary RAM download, with the owner's backup checked. There is no
+flash step. This image reads the two SDCC2 clock branch registers on
+the GCC twice. It makes no clock writes and touches neither SD host.
+A synchronous fault or a stopped timer could still require manual reset.
+
+| Stable AHB enable, off | Stable APPS enable, off | Programmed wait |
+|---|---|---|
+| 0, 1 | 0, 1 | 3 s |
+| 1, 0 | 0, 1 | 9 s |
+| 0, 1 | 1, 0 | 15 s |
+| 1, 0 | 1, 0 | 21 s |
+
+Any change between the two snapshots, or any other enable/off pair,
+requests reset without the programmed wait. The same is true for the
+timer's early rejection paths. A delay includes bootloader overhead.
+Compare camera timestamps to the two constant probes on the same
+device and USB path. A missing, ambiguous or intermediate sample is
+inconclusive. Even both branches active would not establish card power,
+SDHCI state or an actual sector read. The QEMU cases use synthetic
+register words in guest RAM. They exercise delay selection only.

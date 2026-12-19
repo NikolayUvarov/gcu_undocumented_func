@@ -213,6 +213,28 @@ clocks, pads or regulators enabled. No preparation of the card is needed
 for the RAM timer or for comparing a future sector read with a known
 partition table. Keep fingerprints for that comparison private.
 
+### Portable card reinserted and SDC2 clock check (2026-12-19)
+
+After reinsertion, Android listed `disk:179,64` and mounted
+`public:179,65` as exFAT. The path
+`/sys/class/mmc_host/mmc1/mmc1:*/block/mmcblk1` was present.
+`ro.boot.bootdevice` still reported c0c4000.sdhci. The mounted volume
+identity and size matched the PC reader. A new on-device SHA-256 pass
+matched every archived card file. The extra Windows metadata entry
+was now visible. ADB shell could read the mounted tree but lacked
+read access to /dev/block/mmcblk1 and mmcblk1p1.
+
+The Android 10 FDT above names iface_clk and core_clk at SDC2, with
+the same clock controller phandle. Its region begins at 0x00100000.
+[Linux v6.12 GCC SDM660](https://github.com/torvalds/linux/blob/v6.12/drivers/clk/qcom/gcc-sdm660.c#L1927-L1954)
+and the [branch definitions](https://github.com/torvalds/linux/blob/v6.12/drivers/clk/qcom/clk-branch.h#L58-L69)
+(GPL-2.0, register facts) identify AHB at offset 0x14008 and APPS
+at 0x14004. Bit 0 is enable and bit 31 is clock off. The
+[RAM clock reader](../../tools/nitrogen_probe/README.md) accepts only
+stable complementary bits. This conservative sample does not implement
+the kernel's full clock state machine. The timer experiments do not
+issue any SD card command.
+
 ## Boot options and evidence
 
 - [Xiaomi's product sheet](https://www.mi.com/global/max3/specs/) lists
