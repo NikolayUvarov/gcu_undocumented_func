@@ -445,3 +445,33 @@ fn init_refuses_before_any_stop_and_never_retries_prepare() {
         assert_eq!(result, if reply == Some(true) { Ok(()) } else { Err(Refusal::Prepare) });
     }
 }
+
+#[path = "../spmi_pmic/src/pll.rs"]
+mod pll;
+
+#[test]
+fn pll_observations_are_bounded_and_skip_missed_deadlines() {
+    let mut p = pll::Probe::new();
+    assert_eq!(p.sample(1999, |_| panic!()), None);
+    let mut seen = Vec::new();
+    let sample = p.sample(12000, |a| {
+        seen.push(a);
+        Some(match a as u8 { 4 => 4, 5 => 0x47, 0x46 => 128, 8 => 129, _ => panic!() })
+    });
+    assert_eq!(sample, Some(Ok([0x04478081; 3])));
+    assert_eq!(seen, [0x4b04,0x4b05,0x4b46,0x4b08,0x4104,0x4105,0x4146,0x4108,0x4204,0x4205,0x4246,0x4208]);
+    assert_eq!(p.sample(15999, |_| panic!()), None);
+    assert_eq!(p.sample(45000, |_| Some(0x21)), Some(Ok([0x21212121; 3])));
+    assert!(!p.active());
+    assert_eq!(p.sample(60000, |_| panic!()), None);
+}
+
+#[test]
+fn unknown_regulator_or_read_failure_retires_the_probe() {
+    for value in [Some(0), Some(0xff), None] {
+        let mut p = pll::Probe::new();
+        assert_eq!(p.sample(2000, |a| if a < 0x4200 || a >= 0x4b00 { Some(4) } else { value }), Some(Err(0x4204)));
+        assert!(!p.active());
+        assert_eq!(p.sample(28000, |_| panic!()), None);
+    }
+}
