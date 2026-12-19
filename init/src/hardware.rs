@@ -194,6 +194,8 @@ pub struct Nodes {
     pub mmc: Option<(usize, &'static str)>,
     pub a733_mmc: Option<crate::a733_mmc::Binding>,
     pub a733_gmac: Option<crate::a733_gmac::Binding>,
+    /// The A733's NPU and the CCU, R_CCU and PCK-600 nodes of its power, reset and clock steps (178-KRN-0341).
+    pub a733_npu: Option<crate::a733_npu::Binding>,
     /// The H5's second `-h5-mmc`, mmc1, the Wi-Fi module's SDIO (100004-KRN-0306): its child, `brcm,bcm4329-fmac`, is on
     /// no bus the CPU reaches, so the table does not list it; the second node is the rule MOB's 100004-MOB-0015 gives.
     pub sdio: Option<usize>,
@@ -313,6 +315,11 @@ pub fn platform_nodes() -> Nodes {
                 Ok(binding) => binding,
                 Err(reason) => { mind::println!("[INIT] A733 GMAC BINDING REFUSED: {}", reason); None }
             };
+            found.a733_npu = match crate::a733_npu::find(&t, table.1.as_slice()) {
+                Ok(binding) => binding,
+                Err(reason) => { mind::println!("[INIT] A733 NPU BINDING REFUSED: {}", reason); None }
+            };
+            if let Some(b) = found.a733_npu { for node in crate::a733_npu::kept_by_init(&b) { keep_for_init(node); } }
             found.a733_mmc = crate::a733_mmc::find(&t, table.1.as_slice());
             if let Some(binding) = found.a733_mmc { found.mmc = Some((binding.sd, crate::a733_mmc::COMPATIBLE)); }
             found.jr510 = crate::jr510_nodes::find(&t, table.1.as_slice());
@@ -347,8 +354,9 @@ pub fn platform_nodes() -> Nodes {
     mind::println!("[INIT] PLATFORM NODES: {}{}; CONSOLE {}, RTC {}, PL061 {}, BCM2711 GPIO {}, TPM {}, MMC {}, EHCI{}, SDIO {}, EMAC {}, CCU {}, CODEC {}, IR {}, DE2 {}, H616 DISPLAY {} OF {} (-1: NONE)", header.count, if header.left_out > 0 { " AND MORE LEFT OUT" } else { "" },
         at(found.console), at(found.rtc.map(|(node, _, _)| node)), at(found.pl061), at(found.bcm2711), at(found.tpm), at(found.mmc.map(|(node, _)| node)), ehci, at(found.sdio), at(found.emac), at(found.ccu), at(found.codec.map(|(node, _)| node)), at(found.ir.map(|(node, _)| node)), at(found.de2_mixer), found.h616_display.iter().flatten().count(), found.h616_display.len());
     let j = found.jr510;
-    if j.sd_host.is_some() || j.dwc2.is_some() || j.spmi.is_some() || j.refused_count > 0 {
-        mind::println!("[INIT] JR510 NODES: SD HOST {}, DWC2 {}, SPMI {}; {} REFUSED (-1: NONE)", at(j.sd_host), at(j.dwc2), at(j.spmi), j.refused_count);
+    if j.sd_host.is_some() || j.dwc2.is_some() || j.spmi.is_some() || j.ssi1.is_some() || j.gpio.is_some() || j.dsi.is_some() || j.refused_count > 0 {
+        mind::println!("[INIT] JR510 NODES: SD HOST {}, DWC2 {}{}, SPMI {}, SSI1 {}, GPIO {}, DSI {}; {} REFUSED (-1: NONE)", at(j.sd_host), at(j.dwc2),
+            if j.dwc2_host_ready { " (SET UP FOR THE HOST BY U-BOOT)" } else { "" }, at(j.spmi), at(j.ssi1), at(j.gpio), at(j.dsi), j.refused_count);
     }
     if !other_console.as_str().is_empty() { mind::println!("[INIT] THE CONSOLE ({}) STAYS THE KERNEL'S: THE SHELL'S SERIAL CONSOLE DRIVES A PL011 ONLY", other_console.as_str()); }
     found
@@ -356,6 +364,13 @@ pub fn platform_nodes() -> Nodes {
 
 // The nodes init never lends nor writes, bit n for node n (100005-KRN-0361: the JR510's eMMC host, on any board).
 static NEVER_LENT: [core::sync::atomic::AtomicU64; 2] = [core::sync::atomic::AtomicU64::new(0), core::sync::atomic::AtomicU64::new(0)];
+
+static KEPT: [core::sync::atomic::AtomicU64; 2] = [core::sync::atomic::AtomicU64::new(0), core::sync::atomic::AtomicU64::new(0)];
+fn keep_for_init(node: usize) { if node < 128 { KEPT[node / 64].fetch_or(1 << (node % 64), core::sync::atomic::Ordering::Relaxed); } }
+/// Whether init writes node `node` itself and lends it to no service (178-KRN-0341: the A733 NPU's PCK-600 and R_CCU).
+pub fn kept_by_init(node: usize) -> bool {
+    node < 128 && KEPT[node / 64].load(core::sync::atomic::Ordering::Relaxed) & (1 << (node % 64)) != 0
+}
 
 /// Whether init may never lend or write node `node`.
 pub fn never_lent(node: usize) -> bool {
@@ -411,6 +426,15 @@ pub fn halt_a733_gmac(slot: usize) -> bool {
     Mapping::new(slot).is_ok_and(|map| crate::a733_gmac::halt(&mut UsbRegisters(map)))
 }
 
+/// The POCO C40's DWC2 halted by its core soft reset (100005-DRV-0151): before it is lent, and when usb_host stops.
+pub fn halt_dwc2(slot: usize) -> bool {
+    use crate::dwc3_platform::Registers;
+    let Ok(map) = Mapping::new(slot) else { return false };
+    let io = core::cell::RefCell::new(UsbRegisters(map));
+    crate::jr510_nodes::halt_dwc2(|at| io.borrow_mut().read(at), |at, v| io.borrow_mut().write(at, v), || { mind::time::sleep(1); })
+}
+
+/// Whether a DMA region lies wholly below 4 GiB, as a 32-bit controller reaches it (the A733's USB, the DWC2).
 pub fn a733_usb_dma_fits(dma: usize, bytes: usize) -> bool {
     mind::mem::dma_physical(dma).is_ok_and(|base| crate::dwc3_platform::dma_fits(base, bytes, false))
 }

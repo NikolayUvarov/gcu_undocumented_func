@@ -50,7 +50,7 @@ def local_group(name):
 
 def run(command, stubs, fail, out):
     (stubs / "count").write_text("0")
-    env = {**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}", "STUB_DIR": str(stubs), "STUB_FAIL": str(fail), "MIND_TEST_OUT": str(out)}
+    env = {**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}", "STUB_DIR": str(stubs), "STUB_FAIL": str(fail), "MIND_TEST_OUT": str(out), "MIND_HOST_JOBS": "1"}  # one compile at a time, so the stand-ins count in order
     result = subprocess.run(["bash", "-e", "-c", command], cwd=ROOT, env=env, capture_output=True, text=True)
     return result.returncode, int((stubs / "count").read_text())
 
@@ -65,7 +65,14 @@ def main():
             (stubs / tool).chmod(0o755)
         (stubs / "step").write_text(STEP)
         (stubs / "step").chmod(0o755)
-        entries = [("CI: Host tests", github_step("Host tests")), ("ci_local: host tests", local_group("host tests")),
+        # The gate's two host groups run host_tests.sh's two parts (000-KRN-0405): each passes, and together they make
+        # CI's calls, none lost or twice; failing each call in turn is CI's step's check, which runs both parts.
+        parts = [run(local_group(name), stubs, 0, out) for name in ("host tests", "host tests, crates")]
+        whole = run(github_step("Host tests"), stubs, 0, out)
+        if any(status != 0 for status, _ in parts + [whole]) or min(calls for _, calls in parts) < 10 or sum(calls for _, calls in parts) != whole[1]:
+            failures.append(f"ci_local's host groups: {parts} against CI's {whole}")
+        print(f"{'FAIL' if failures else 'PASS'}: ci_local's two host groups make CI's {whole[1]} calls between them")
+        entries = [("CI: Host tests", github_step("Host tests")),
                    ("CI: Test programs", github_step("Test programs")),
                    ("ci_local: build (x86 test programs)", local_group("build (x86 test programs)"))]
         for label, command in entries:

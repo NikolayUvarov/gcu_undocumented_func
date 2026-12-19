@@ -1,7 +1,8 @@
-// The Allwinner boards' thermal sensors init binds to sunxi_ths (100004-KRN-0371, made by MOB under KRN's number):
-// the Zero 3's H616 THS and the H5's THS; the Orange Pi 4 Pro's A733 THS (205-DRV-0153, asked of KRN). Each bound only on its exact tuple and only when no other enabled node shares
-// its page (refusing an enabled GPADC or LRADC on the Zero 3's page). Masked writes open its clocks, reset and (on the
-// H616) syscon +0x0 bit 16; calibration is read from the SID's calibration words alone with mask 0 (100004-KRN-0367).
+// The Allwinner boards' thermal sensors init binds to sunxi_ths (100004-KRN-0371, made by MOB under KRN's number;
+// 205-DRV-0153, approved by KRN in ALL/0b33a9706): the Zero 3's H616 THS and the Orange Pi 4 Pro's A733 THS (the H5
+// stays unbound while sunxi_ths does not drive the H5). Each bound only on its exact tuple and only when no other enabled
+// node shares its page (refusing an enabled GPADC or LRADC on the Zero 3's page). Masked writes open its clocks, reset and
+// (on the H616) syscon +0x0 bit 16; calibration is read from the SID's calibration words alone with mask 0 (100004-KRN-0367).
 #![allow(dead_code)]
 use crate::{abi::NODE_MORE, fdt, nodes};
 
@@ -55,26 +56,6 @@ pub const ZERO3: Profile = Profile {
     ],
 };
 
-pub const H5: Profile = Profile {
-    root: ["xunlong,orangepi-zero-plus2", "allwinner,sun50i-h5"],
-    compatible: "allwinner,sun50i-h5-ths",
-    base: 0x01C2_5000,
-    size: 0x400,
-    ccu: ("allwinner,sun50i-h5-ccu", 0x01C2_0000, 0x400),
-    clocks: &[55, 69],
-    reset: 42,
-    syscon: None,
-    sid: ("allwinner,sun50i-h5-sid", 0x01C1_4000, 0x400),
-    calib_cell: Some((0x34, 4)),
-    sid_words: &[0x234],
-    // CCU +0x068 bit 8 (bus gate), +0x074 THS_CLK_REG (gate on, OSC24M, /1), +0x2D0 bit 8 (reset deasserted).
-    opens: &[
-        Write { block: Block::Ccu, offset: 0x068, mask: 1 << 8, value: 1 << 8 },
-        Write { block: Block::Ccu, offset: 0x074, mask: 0x8300_0003, value: 0x8000_0000 },
-        Write { block: Block::Ccu, offset: 0x2D0, mask: 1 << 8, value: 1 << 8 },
-    ],
-};
-
 // The Orange Pi 4 Pro's A733 (205-DRV-0153): THS0's bus clock CLK_THS0 (188) and module clock CLK_GPADC0_24M (186),
 // reset RST_BUS_THS0 (68), by the vendor's 5.15 ccu-sun60iw2.c and its bindings; no nvmem cell, the SID's words fixed.
 pub const A733: Profile = Profile {
@@ -96,7 +77,7 @@ pub const A733: Profile = Profile {
     ],
 };
 
-pub const PROFILES: [&Profile; 3] = [&ZERO3, &H5, &A733];
+pub const PROFILES: [&Profile; 2] = [&ZERO3, &A733];
 
 /// A thermal sensor bound: its profile and the table's records of THS, CCU, optional syscon and SID.
 #[derive(Clone, Copy)]
@@ -108,7 +89,7 @@ pub struct Binding {
     pub sid: usize,
 }
 
-/// Calibration bytes read from the SID (8 on the Zero 3, 4 on the H5, 12 on the A733), in memory order.
+/// Calibration bytes read from the SID (8 on the Zero 3, 12 on the A733), in memory order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Sid { pub bytes: [u8; 12], pub len: usize }
 

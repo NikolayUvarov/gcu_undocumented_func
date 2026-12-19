@@ -13,10 +13,13 @@ extern crate alloc;
 // improve writes the file; the shell's line and wm's mark are theirs.
 #[allow(dead_code)]
 mod waiting;
+mod newform;
 mod window;
 mod words;
 
-// window.rs draws with `tui` and takes `keys`, as crate paths, so the host tests give it theirs.
+// window.rs draws with `tui` and takes `keys`, as crate paths, so the host tests give it theirs; newform.rs checks with
+// improve/proto's `form` and `trust` the same way.
+use improve_proto::{form, trust};
 use mind::{keys, tui};
 
 use alloc::format;
@@ -43,6 +46,8 @@ const PARSER: Endpoint = Endpoint(SLOT_PARSE);
 const SECRETS: Endpoint = Endpoint(SLOT_SECRETS);
 const KEY_SECRET: &str = "hub-key";
 const CONFIG: &str = "hub.conf";
+/// A new request typed in the window and not sent: kept in improve's own directory (100003-APP-0202).
+const DRAFT: &str = "draft";
 const IDLE_MS: usize = 15_000;
 const CONNECT_MS: u32 = 10_000;
 const ANSWER_MS: usize = 90_000;
@@ -445,7 +450,7 @@ fn run(args: &[String]) -> Result<(), String> {
             let kind = Kind::from_name(word(1, "the kind")?).ok_or("a kind is fault, improvement or capability")?;
             let security = has("--security");
             let form = Request {
-                client_id: { let mut b = [0u8; 12]; mind::random::fill(&mut b); hex(&b) },
+                client_id: client_id(),
                 kind, title: String::from(word(2, "the title")?), text: String::from(word(3, "the text")?),
                 visibility: if has("--private") || security { Visibility::Private } else { Visibility::Public },
                 security, named: has("--named"), attachments: Vec::new(),
@@ -756,9 +761,24 @@ fn window_ask(hub: &mut Hub, w: &mut window::Window, ask: window::Ask) -> Result
     let (id, sent) = match ask {
         window::Ask::Nothing => return Ok(true),
         window::Ask::Quit => return Ok(false),
-        window::Ask::List => { w.listed(window_rows(hub)?); mind::println!("[IMPROVE] WINDOW: {} REQUESTS", w.rows.len()); return Ok(true) }
+        window::Ask::List => {
+            w.listed(window_rows(hub)?);
+            mind::println!("[IMPROVE] WINDOW: {} REQUESTS", w.rows.len());
+            if w.status.starts_with("Reading") { w.status = String::from(if w.form.is_some() { "A new request waits as a draft, not sent: n opens it" } else { "" }); }
+            return Ok(true)
+        }
         window::Ask::Open(id) => { w.opened(window_request(hub, id)?); mind::println!("[IMPROVE] WINDOW: REQUEST #{id}"); return Ok(true) }
         window::Ask::Accept { id, proposal } => (id, window_send(hub, id, message(MessageKind::Answer, String::new(), Some(proposal), Some(Consent::Accept)))?),
+        window::Ask::Begin => { w.begin(newform::Form::new(client_id())); return Ok(true) }
+        window::Ask::Keep => {
+            let Some(form) = w.form.as_ref() else { return Ok(true) };
+            let kept = keep_draft(form);
+            mind::println!("[IMPROVE] WINDOW: LEFT THE NEW REQUEST; {}", if kept { "ITS DRAFT KEPT" } else { "NOT KEPT: improve's directory cannot be written" });
+            w.status = String::from(if kept { "Not sent: kept as a draft on this device; n opens it again" } else { "Not sent, and kept in this window only: improve's directory cannot be written; n opens it again" });
+            return Ok(true)
+        }
+        window::Ask::Drop => { let _ = mind::fs::own::remove(DRAFT); mind::println!("[IMPROVE] WINDOW: THE NEW REQUEST DROPPED"); return Ok(true) }
+        window::Ask::Submit => return window_submit(hub, w),
         window::Ask::Send { id, compose, text } => {
             let m = match compose {
                 window::Compose::Comment => message(MessageKind::Comment, text, None, None),
@@ -781,6 +801,52 @@ fn window_ask(hub: &mut Hub, w: &mut window::Window, ask: window::Ask) -> Result
     Ok(true)
 }
 
+/// A fresh client's ID for a new request: 24 hex digits.
+fn client_id() -> String { let mut b = [0u8; 12]; mind::random::fill(&mut b); hex(&b) }
+
+/// The new request's draft written to improve's own directory; false where it cannot be (a live boot's read-only data).
+fn keep_draft(form: &newform::Form) -> bool { mind::fs::own::given() && mind::fs::own::write(DRAFT, form.draft().as_bytes()).is_ok() }
+
+/// The draft a window left, if any, read back; one that cannot be read is said and left where it is.
+fn read_draft() -> Option<newform::Form> {
+    let mut buffer = alloc::vec![0u8; form::TEXT_MAX + 1024];
+    let n = mind::fs::own::read(DRAFT, &mut buffer).ok()?;
+    match core::str::from_utf8(&buffer[..n]).map_err(|_| String::from("not UTF-8")).and_then(newform::Form::from_draft) {
+        Ok(form) => Some(form),
+        Err(why) => { mind::println!("[IMPROVE] WINDOW: THE DRAFT IS NOT READ: {why}"); None }
+    }
+}
+
+/// The new request sent by Submit. Filed: its number shown and its draft removed. Refused by the hub: why, the form kept.
+/// The hub not reached, or its answer not read: kept as a draft with its client's ID, so that a send again files it once.
+fn window_submit(hub: &mut Hub, w: &mut window::Window) -> Result<bool, String> {
+    let Some(form) = w.form.clone() else { return Ok(true) };
+    let request = form.check().map_err(|(_, why)| why)?;
+    match hub.call(Method::Post, "/hub/v1/requests", wire::encode_request(&request).as_bytes()) {
+        Ok(a) if matches!(a.status, 200 | 201) => {
+            let id = n(&a.body, "id").max(0) as u64;
+            w.form = None;
+            let _ = mind::fs::own::remove(DRAFT);
+            mind::println!("[IMPROVE] WINDOW: FILED AS #{id}: {}", s(&a.body, "state"));
+            w.status = format!("Filed as request #{id}: {}", s(&a.body, "state"));
+            w.listed(window_rows(hub)?);
+            w.opened(window_request(hub, id)?);
+        }
+        Ok(a) => {
+            let why = refusal(&a);
+            mind::println!("[IMPROVE] WINDOW: NOT FILED: {why}");
+            w.status = format!("Not sent: {why}");
+        }
+        Err(why) => {
+            let kept = keep_draft(&form);
+            mind::println!("[IMPROVE] WINDOW: NOT SENT ({why}); {}", if kept { "KEPT AS A DRAFT" } else { "NOT KEPT: improve's directory cannot be written" });
+            w.status = if kept { format!("Not sent, kept as a draft on this device: {why}. Submit again files it once") }
+                       else { format!("Not sent, and kept in this window only (improve's directory cannot be written): {why}") };
+        }
+    }
+    Ok(true)
+}
+
 /// `improve window` (100003-APP-0163): the user's requests in a text window, in wm or on the console's screen.
 fn show_window(info: &'static BootInfo) -> Result<(), String> {
     // A console program has no screen: its window is one the window broker gives, which only a window manager shows.
@@ -796,6 +862,7 @@ fn show_window(info: &'static BootInfo) -> Result<(), String> {
     }
     let mut hub = Hub::open()?;
     let mut w = window::Window::new();
+    w.form = read_draft();
     let draw = |term: &mut tui::Terminal, w: &mut window::Window| {
         let cursor = { let mut grid = term.grid(); w.draw(&mut grid, &tui::CLASSIC) };
         term.set_cursor(cursor);

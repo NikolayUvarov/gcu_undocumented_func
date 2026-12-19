@@ -22,6 +22,7 @@ use mind::idl::wire;
 use mind::ipc::Endpoint;
 use mind::mem::{Mapping, Pages};
 
+mod compare;
 mod desk;
 mod flip;
 mod second;
@@ -312,7 +313,7 @@ impl Flip {
     }
 }
 // The marks lit now: the capture dot, the camera, the remote marks with their states.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default, PartialEq)]
 struct Lits { dot: bool, camera: bool, remotes: [Option<RemoteState>; 2] }
 impl Lits {
     fn draw(&self, info: &BootInfo, target: *mut u32, shadow: *const u32, valid: bool) {
@@ -609,7 +610,7 @@ fn main(info: &'static BootInfo) {
     // The region init lends for a flipping driver's buffers (1.6, 100004-KRN-0323), and the flip once it offers them.
     let region = if mind::dev::cap_info(SLOT_FLIP).0 == CAP_KIND_DMA { Mapping::new(SLOT_FLIP).ok() } else { None };
     let mut flip: Option<Flip> = None;
-    let (marks_box, mut marks_were, mut flip_lines) = (corner(info), false, Budget::new());
+    let (marks_box, mut lits_were, mut flip_lines) = (corner(info), Lits::default(), Budget::new());
     let format = match info.pixel_format { PIXEL_BGR => "BGR", PIXEL_RGB => "RGB", PIXEL_BITMASK => "BIT MASKS", _ => "UNKNOWN" };
     say(&mut watch.lines, format_args!("[COMPOSITOR] SCREEN {}X{}, STRIDE {}, FORMAT {}", info.width, info.height, info.stride, format));
     loop {
@@ -650,19 +651,12 @@ fn main(info: &'static BootInfo) {
             let screen = screen.as_ptr::<u32>();
             let (start, mut written) = (mind::time::monotonic_ns(), 0usize);
             // The visible width of each row only: the stride may be far wider (4096 for 2880 on the MacBook Pro). Pixels
-            // are compared one by one, as a slice comparison is a byte-wise memcmp here (000-KRN-0081).
+            // are compared a u64 at a time (000-KRN-0381), not by a slice comparison, a byte-wise memcmp here (000-KRN-0081).
             // While the task is held its changes go to the shadow only; the framebuffer, far slower to write, is
             // written after the release, so the hold never ends mid-copy (000-KRN-0186).
             for y in 0..info.height {
                 let row = y * info.stride;
-                let mut span = [info.width as u32, 0];
-                for x in 0..info.width {
-                    let pixel = unsafe { core::ptr::read_volatile(screen.add(row + x)) };
-                    if !valid || pixel != unsafe { core::ptr::read(shadow.add(row + x)) } {
-                        unsafe { core::ptr::write(shadow.add(row + x), pixel); }
-                        span = [span[0].min(x as u32), x as u32];
-                    }
-                }
+                let span = unsafe { compare::copy_row(screen.add(row), shadow.add(row), info.width, valid) };
                 unsafe { core::ptr::write(spans.add(y), span); }
             }
             let held_ms = if held { (mind::time::monotonic_ns() - start) / 1_000_000 } else { 0 };
@@ -700,7 +694,6 @@ fn main(info: &'static BootInfo) {
             watch.second = now; watch.frames = 0; watch.longest = 0; watch.held = 0; watch.written = 0;
         }
         // The capture dot: drawn over every frame while captures come, then the screen under it put back once.
-        let marks_on = captured.is_some() || filmed.is_some() || remotes.iter().any(Option::is_some);
         if let Some(at) = captured {
             let capturing = mind::time::uptime_ms() - at < DOT_MS;
             if flip.is_none() { mark(info, gop, shadow, valid, capturing, dot(info.width, info.height)); }
@@ -721,11 +714,12 @@ fn main(info: &'static BootInfo) {
                 if !shown { remotes[slot] = None; tell(&mut remote_lines, format_args!("[COMPOSITOR] REMOTE MARK {:?}: OFF", which)); }
             }
         }
-        // Flipping (1.6): the marks' corner put back in each buffer while marks come and go; the driver's end gives the
-        // framebuffer back; a waiting driver gets the next frame.
+        // Flipping (1.6): the marks' corner put back in each buffer when a mark comes, changes or goes, not every pass
+        // while one shows (100004-KRN-0380: 56 flips a second for 2 frames on the H5); `present` draws the lit marks over
+        // every buffer it hands over. The driver's end gives the framebuffer back; a waiting driver gets the next frame.
         let lits = Lits { dot: captured.is_some(), camera: filmed.is_some(), remotes: [remotes[0].map(|(_, s)| s), remotes[1].map(|(_, s)| s)] };
-        if let Some(f) = flip.as_mut() { if marks_on || marks_were { let table = f.table(); f.book.add_box(table, marks_box); } }
-        marks_were = marks_on;
+        if let Some(f) = flip.as_mut() { if lits != lits_were { let table = f.table(); f.book.add_box(table, marks_box); } }
+        lits_were = lits;
         if flip.as_ref().is_some_and(|f| !mind::process::alive(f.pid)) { unflip(info, &mut flip, gop, shadow, valid, lits, "THE DRIVER ENDED", &mut flip_lines); }
         if lent.as_ref().is_some_and(|l| !mind::process::alive(l.pid)) {
             let l = lent.take().unwrap_or_else(|| unreachable!());

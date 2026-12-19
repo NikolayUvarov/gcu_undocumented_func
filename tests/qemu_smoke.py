@@ -55,7 +55,7 @@ STUCK_AGAIN = 1  # s between the record's two readings of the tasks and the driv
 # System services (PID 1..N, started by init); ahci/usb_storage/virtio_blk/virtio_net/virtio_input exist only when their device is present.
 # Where a task's windows above its image start: IMAGE_MAX past the image's (kernel/src/paging.rs, 262-KRN-0292).
 ABOVE_IMAGE = 512 << 20
-SERVICES = ("init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "virtio_blk#1", "nvme#1", "virtio_blk#2", "nvme", "sunxi_mmc", "ramdisk", "ramdisk#1", "ramdisk#2", "vfs_server", "usb_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "virtio_net#1", "bt_hci", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "shell")
+SERVICES = ("init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "virtio_blk#1", "nvme#1", "virtio_blk#2", "nvme", "sunxi_mmc", "ramdisk", "ramdisk#1", "ramdisk#2", "vfs_server", "usb_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "virtio_net#1", "bt_hci", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts", "unred", "shell")
 # How long an idle x86 CPU is sampled for HLT=1: the compositor's copy of the last 1280x800 frame outlasted 200 ms on
 # acc-2 in round 65 and 2 s in round 70 (000-KRN-0201); an idle loop that spins never halts, however long.
 IDLE_HALT_SECONDS = 10
@@ -518,7 +518,9 @@ def canon(text):
 
 def screen_text(vm, cell=(8, 16)):
     """Reads the screen as text: every 8x16 cell with at most two colours is matched against the font's glyphs. A larger
-    `cell` (wm's scale, 000-APP-0061) is read at the first screen pixel each font pixel was stretched to."""
+    `cell` (wm's scale, 000-APP-0061) is read at the first screen pixel each font pixel was stretched to; at 12 × 24 that
+    pixel lies wholly inside its font pixel, so glyph_cell's mix by coverage leaves it one of the two colours
+    (100005-KRN-0391, tests/glyph_scale_host.rs)."""
     lookup = glyph_lookup()
     _, size, _, pixels = vm.screenshot().split(b"\n", 3)
     width, height = map(int, size.split())
@@ -542,6 +544,46 @@ def screen_text(vm, cell=(8, 16)):
             line.append(found)
         lines.append("".join(line))
     return lines
+
+
+def stroke_weights(vm, cell=(12, 24), lines=None):
+    """Every one-pixel stroke of the text on the screen at `cell` (in the text rows `lines`, or all), as (its font column, its weight across its width in
+    screen pixels): a lit font pixel with no lit neighbour in its row, weighed in a screen row wholly inside its font row
+    by each pixel's share between the cell's two colours (100005-KRN-0391's coverage; nearest-pixel stretching to
+    12 × 24 gave 2 at even columns and 1 at odd ones)."""
+    lookup = glyph_lookup()
+    _, size, _, pixels = vm.screenshot().split(b"\n", 3)
+    width, height = map(int, size.split())
+    cw, ch = cell
+    x0, y0 = width % cw // 2, height % ch // 2
+    xs, ys = [(c * cw + 7) // 8 for c in range(8)], [(r * ch + 15) // 16 for r in range(16)]
+    at = lambda x, y: pixels[(y * width + x) * 3:(y * width + x) * 3 + 3]
+    found = []
+    for cy in range(height // ch) if lines is None else lines:
+        for cx in range(width // cw):
+            left, top = x0 + cx * cw, y0 + cy * ch
+            rows = [[at(left + xs[c], top + ys[r]) for c in range(8)] for r in range(16)]
+            colours = {p for row in rows for p in row}
+            if len(colours) != 2:
+                continue
+            for fg in colours:
+                bits = tuple(sum(0x80 >> c for c in range(8) if row[c] == fg) for row in rows)
+                if lookup.get(bits) is not None:
+                    break
+            else:
+                continue
+            bg = (colours - {fg}).pop()
+            k = max(range(3), key=lambda i: abs(fg[i] - bg[i]))
+            if abs(fg[k] - bg[k]) < 64:
+                continue
+            for r, row in enumerate(bits):
+                for c in range(8):
+                    lit = lambda n: 0 <= n < 8 and row & (0x80 >> n)
+                    if not lit(c) or lit(c - 1) or lit(c + 1):
+                        continue
+                    span = range(c * cw // 8, -(-(c + 1) * cw // 8))
+                    found.append((c, sum((at(left + x, top + ys[r])[k] - bg[k]) / (fg[k] - bg[k]) for x in span)))
+    return found
 
 
 def check_text16(vm, x, y, text, color, background):
@@ -1376,10 +1418,14 @@ def normal_suite(vm):
     require(log, "[INIT] sunxi_mmc NOT STARTED: NO DEVICE")
     # 100004-KRN-0306: nor the H5's mmc1, so bcm_fmac is not started either; 100004-KRN-0305: nor the H616's EMAC;
     # 100004-KRN-0315: nor a board's display engine or the H5's CIR; 100005-KRN-0361: nor the POCO C40's PMIC arbiter;
-    # 100004-KRN-0366: nor a board's I2C bus and its PMIC; 100004-KRN-0368: nor its SPI bus and NOR flash; 100004-KRN-0371: nor its thermal sensor.
-    for name in ("bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys"):
+    # 100004-KRN-0366: nor a board's I2C bus and its PMIC; 100004-KRN-0368: nor its SPI bus and NOR flash; 100004-KRN-0371:
+    # nor its thermal sensor; 100005-KRN-0361: nor the POCO C40's touch panel's ssi1.
+    for name in ("bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts"):
         assert name not in services, services
         require(log, f"[INIT] {name} NOT STARTED: NO DEVICE")
+    # 104000-KRN-0359: the proxy waits for its file, which the image does not have.
+    assert "unred" not in services, services
+    require(log, "[INIT] unred NOT STARTED: NO data/unred/config.json")
     # 750-KRN-0192: the kernel names whose screen is in front, as the compositor logs it: first the shell's, app2's (held
     # in front above), the shell's again.
     fronts = re.findall(r"\[COMPOSITOR\] SCREEN OF PID (\d+) IN FRONT", vm.command("dmesg -s compositor", raw=True))
@@ -1682,6 +1728,9 @@ def shell_suite(vm):
     vm.serial()
     print("PASS: shell line editing (Home/End/Left/Delete), history, Esc, Tab completion, Cyrillic input and display, PS/2 history, scrollback", flush=True)
     msh_check(vm)
+    skeleton_check(vm)
+    lend_check(vm)
+    faces_check(vm)
     line_faces_check(vm)
     # pins (issue u015): no pin controller on QEMU (issue 206), so no gpio client to show; it says so and ends with 1.
     require(vm.command("pins"), "pins: no client of the gpio service")
@@ -1970,6 +2019,11 @@ requires: network
 ping 10.0.2.2 or { print("ping failed: {error}") }
 print("network allowed")
 """,
+    "skeleton.msh": """#!msh
+requires: log
+# skeleton (205-APP-0195) from a script that declared only the log: none of the grants it asks for is lent.
+skeleton 1
+""",
     "check.msh": """#!msh
 fn twice(x) { return x * 2 }
 print(twice(nope(1)))
@@ -1979,6 +2033,182 @@ let x = 1
 let = 2
 """,
 }
+
+
+def logs_until(vm, pid, until, timeout=30):
+    """A background program's log, drained by `logs` until it holds `until`."""
+    text, end = "", time.time() + timeout
+    while until not in text:
+        assert time.time() < end, f"no {until!r} in pid {pid}'s log: {text[-2000:]}"
+        text += vm.command(f"logs {pid}")
+        if until not in text:
+            time.sleep(.5)
+    return text
+
+
+def skeleton_check(vm):
+    """skeleton (205-APP-0195), a native program's skeleton for a port: its clocks and its lines; the system information
+    lent and the network refused by the policy broker when the user starts it; nothing it asked for lent from a script
+    that declared only the log; a run stopped by Ctrl+C in the console and one stopped by `kill`, with no notice to it;
+    with --pass, a second skeleton it starts as a recorder starts a worker, given copies of what it was lent."""
+    out = vm.command("skeleton 2", timeout=30)
+    clock = re.search(r"SKELETON: MONOTONIC CLOCK (\d+) MS SINCE BOOT, RESOLUTION (\d+) NS, FROM (THE TSC AT \d+ HZ|THE TICK)", out)
+    assert clock and int(clock[1]) > 0, out
+    require(out, "SKELETON: WALL CLOCK 20")
+    require(out, "SKELETON: SYSINFO LENT")
+    require(out, "SKELETON: SYSINFO ANSWERED: UP ")
+    require(out, "NETWORK FOR skeleton: NoPolicy")  # the shell says why, the program only that it has none
+    require(out, "SKELETON: NETWORK NOT LENT (REFUSED, OR NO SUCH SERVICE)")
+    require(out, "SKELETON: CAMERA LENT")  # the shell holds the camera service, which answers with or without a camera
+    require(out, "SKELETON: CAMERA ANSWERED: 0 CAMERAS")  # this suite's disk has no synthetic camera
+    ticks = [int(ms) for ms in re.findall(r"SKELETON: TICK \d+ OF 2 AT (\d+) MS", out)]
+    ended = re.search(r"SKELETON: ENDED AFTER (\d+) MS", out)
+    assert len(ticks) == 2 and ended and 1000 <= ticks[0] < ticks[1] and 2000 <= int(ended[1]) < 4000, out
+    # From a script that declared only the log: the launcher lends none of them, and the shell asks the broker nothing.
+    out = vm.command("msh data/skeleton.msh", timeout=30)
+    require(out, "SKELETON: SYSINFO NOT LENT")
+    require(out, "SKELETON: NETWORK NOT LENT")
+    assert "NETWORK FOR skeleton" not in out and "SYSINFO ANSWERED" not in out, out
+    require(out, "SKELETON: ENDED AFTER ")
+    # Ctrl+C in the console kills it between two lines: it says no more, and ps no longer lists it.
+    vm.send("skeleton 60\n")
+    vm.expect("SKELETON: TICK 1 OF 60", timeout=20)
+    vm.send_bytes(b"\x03")
+    out = vm.expect("MIND> ", timeout=10)
+    assert "^C" in out and "SKELETON: ENDED" not in out and "TICK 3 OF 60" not in out, out
+    assert " skeleton" not in vm.command("ps"), "skeleton still listed after Ctrl+C"
+    # Started in the background, `kill` ends it; its lines until then are in its log.
+    started = re.search(r"PID=(\d+) NAME=skeleton BACKGROUND", vm.command("run skeleton 60 &"))
+    assert started, "skeleton did not start in the background"
+    pid = started[1]
+    time.sleep(1.5)
+    require(vm.command(f"logs {pid}"), "SKELETON: TICK 1 OF 60")
+    require(vm.command(f"kill {pid}"), f"KILLED PID={pid}")
+    time.sleep(.3)
+    assert " skeleton" not in vm.command("ps"), "skeleton still listed after kill"
+    # --pass (step 4): the first passes copies of what it holds of the three to a second it starts through the loader;
+    # the network was refused it, so it has none to pass. The second's log says what it got and that both services answer.
+    started = re.search(r"PID=(\d+) NAME=skeleton BACKGROUND", vm.command("run skeleton --pass 60 &"))
+    assert started, "skeleton --pass did not start in the background"
+    first = started[1]
+    said = logs_until(vm, first, "TO A SECOND PROGRAM, PID")
+    passed = re.search(r"SKELETON: PASSED (.+) TO A SECOND PROGRAM, PID (\d+)", said)
+    assert passed and passed[1] == "SYSINFO, CAMERA", said
+    second = passed[2]
+    got = logs_until(vm, second, "SKELETON: TICK 1 OF 60")
+    for line in ["SKELETON: STARTED BY ANOTHER PROGRAM, WITH THE GRANTS IT PASSED", "SKELETON: SYSINFO LENT",
+                 "SKELETON: SYSINFO ANSWERED: UP ", "SKELETON: NETWORK NOT LENT", "SKELETON: CAMERA LENT",
+                 "SKELETON: CAMERA ANSWERED: 0 CAMERAS"]:
+        require(got, line)
+    # The second is a program of its own: the first's end does not end it, and it keeps its copies.
+    require(vm.command(f"kill {first}"), f"KILLED PID={first}")
+    time.sleep(2.5)
+    after = vm.command(f"logs {second}")
+    later = re.findall(r"SKELETON: TICK (\d+) OF 60", after)
+    assert later, f"the second skeleton said no tick after the first was killed: {after}"
+    require(vm.command(f"kill {second}"), f"KILLED PID={second}")
+    time.sleep(.3)
+    assert " skeleton" not in vm.command("ps"), "a skeleton still listed after both were killed"
+    print("PASS: skeleton (205-APP-0195): the monotonic and wall clocks, the system information lent and the network refused "
+          "by the policy, nothing lent from a script that declared only the log, Ctrl+C and kill end it at once with no "
+          "notice to it; --pass gave a second program copies of the system information and the camera, both answering "
+          f"there, and the second kept running after the first was killed (tick {later[-1]})", flush=True)
+
+
+def lend_check(vm):
+    """lend (205-APP-0195), memory lent between two programs: the owner starts its borrower and lends it pages
+    read-only; the borrower reads the pattern and sees the owner's later write in the same pages; the lease taken back
+    leaves the borrower's slot empty and its range reading zeros; lent again, the owner is killed, and the kernel takes
+    the lease back as revoke did (ABI 48, 205-KRN-0396): the slot empty, the range zeros."""
+    def drained(pid, until, timeout=30):
+        return logs_until(vm, pid, until, timeout)
+    started = re.search(r"PID=(\d+) NAME=lend BACKGROUND", vm.command("run lend --hold 600 &"))
+    assert started, "lend did not start in the background"
+    owner = started[1]
+    said = drained(owner, "HELD BY THE BORROWER")
+    borrower = re.search(r"\[LEND\] OWNER: 65536 BYTES SHARED; BORROWER PID (\d+) STARTED", said)
+    assert borrower, said
+    borrower = borrower[1]
+    require(said, f"[LEND] OWNER: LEASE 1 LENT READ-ONLY TO PID {borrower}")
+    require(said, "[LEND] OWNER: THE BORROWER READ COUNTER 1, THE PATTERN INTACT; COUNTER 2 WRITTEN")
+    require(said, "[LEND] OWNER: THE BORROWER SAW COUNTER 2; LEASE 1 TAKEN BACK: Ok(")
+    require(said, f"[LEND] OWNER: LEASE 2 LENT READ-ONLY TO PID {borrower}")
+    read = drained(borrower, "LEASE 2 MAPPED")
+    require(read, "[LEND] BORROWER: LEASE 1 MAPPED, 65536 BYTES READ-ONLY; COUNTER 1, THE PATTERN INTACT")
+    require(read, "[LEND] BORROWER: THE OWNER WROTE COUNTER 2; READ HERE AS 2: THE SAME PAGES, NOT A COPY")
+    require(read, "[LEND] BORROWER: LEASE 1 TAKEN BACK: SLOT 21 EMPTY; THE RANGE READS ZEROS")
+    require(read, "[LEND] BORROWER: LEASE 2 MAPPED; COUNTER 2, THE RANGE READS THE OWNER'S BYTES")
+    # The owner killed while its pages are lent: the borrower outlives it and says what it has left.
+    require(vm.command(f"kill {owner}"), f"KILLED PID={owner}")
+    after = drained(borrower, "ENDING IN 60 S", timeout=20)
+    ended = re.search(r"\[LEND\] BORROWER: THE OWNER ENDED \((.+?)\) AFTER (\d+) MS; SLOT 21 (EMPTY|STILL HOLDS THE LEASE); THE RANGE READS (ZEROS|THE OWNER'S BYTES|OTHER BYTES)", after)
+    assert ended, after
+    # A dead owner's leases are revoked (205-KRN-0396): nothing of its pages is left to the borrower.
+    assert (ended[3], ended[4]) == ("EMPTY", "ZEROS"), after
+    require(vm.command(f"kill {borrower}"), f"KILLED PID={borrower}")
+    print(f"PASS: lend (205-APP-0195): pages lent read-only to a program the owner started, its write seen in the same "
+          f"pages, the lease taken back (slot empty, the range zeros), lent again; the owner killed: the borrower saw it "
+          f"end ({ended[1]}) after {ended[2]} ms, its lease revoked: slot 21 empty, the range reading zeros", flush=True)
+
+
+def faces_check(vm):
+    """faces (205-APP-0195), one state shown by two faces: the owner starts a text face and a window face, each a
+    program of its own with a badged copy of the owner's endpoint and, for the window, the window broker's client; each
+    changes the state once by itself (--auto) and shows the other's change; the owner's end ends them. With no --view
+    the view comes from data/faces.conf; --view none starts no face. No window manager runs here: the windows are
+    the broker's, and what they show is the wm suite's to look at."""
+    out = vm.command("faces --view both --auto 8", timeout=40)
+    require(out, "[FACES] VIEW BOTH (FROM THE ARGUMENT)")
+    pids = dict(re.findall(r"\[FACES\] (TEXT|WINDOW) FACE STARTED, PID (\d+), IN A WINDOW", out))
+    assert set(pids) == {"TEXT", "WINDOW"}, out
+    # Each face's change, then the other face showing it; the text face changes it at 2 s, the window face at 4 s.
+    first = out.find("[FACES] STATE 1: RECORDING, FRAME 0 BY THE TEXT FACE")
+    second = re.search(r"\[FACES\] STATE 2: STOPPED, FRAME (\d+) BY THE WINDOW FACE", out)
+    assert first >= 0 and second and second.start() > first, out
+    assert 10 <= int(second[1]) <= 30, out  # about 2 s of recording at 10 frames a second
+    assert out.find("[FACES] THE WINDOW FACE SHOWS STATE 1") > first, out
+    assert out.find("[FACES] THE TEXT FACE SHOWS STATE 2") > second.start(), out
+    ended = re.search(r"\[FACES\] ENDED AFTER 8 S: STATE 2: STOPPED, FRAME (\d+)", out)
+    if not ended:  # the prompt came back before the owner's end (seen once on the i9): what the owner said after it
+        started = re.search(r"STARTED PID=(\d+) NAME=faces FOREGROUND", out)
+        time.sleep(5)
+        raise AssertionError(("the prompt before the owner's end", out, vm.command(f"logs {started[1]}") if started else "", vm.command("ps")))
+    assert ended[1] == second[1], out
+    # The faces end when they find the owner gone: `ps` lists none of them a moment later. `ps`' rows give real PIDs,
+    # which the harness does not count from its base as it does "PID n".
+    time.sleep(2.5)
+    rows = vm.command("ps")
+    real = lambda ordinals: {str(int(pid) + BASE) for pid in ordinals}
+    left = set(re.findall(r"^[ \t]*(\d+)[ \t]", rows, re.M)) & real(pids.values())
+    assert not left, (pids, BASE, sorted(left), rows)
+    # The owner hears each face end, through the loader's watch (loader 1.11): a killed face is named, and with none
+    # left the owner ends.
+    started = re.search(r"PID=(\d+) NAME=faces BACKGROUND", vm.command("run faces --view both 60 &"))
+    assert started, "faces did not start in the background"
+    owner = started[1]
+    text = logs_until(vm, owner, "[FACES] WINDOW FACE STARTED")
+    faces = dict(re.findall(r"\[FACES\] (TEXT|WINDOW) FACE STARTED, PID (\d+), IN A WINDOW", text))
+    assert set(faces) == {"TEXT", "WINDOW"}, text
+    require(vm.command(f"kill {faces['TEXT']}"), f"KILLED PID={faces['TEXT']}")
+    logs_until(vm, owner, "[FACES] THE TEXT FACE ENDED")
+    require(vm.command(f"kill {faces['WINDOW']}"), f"KILLED PID={faces['WINDOW']}")
+    logs_until(vm, owner, "[FACES] NO FACE LEFT, STATE 0: STOPPED, FRAME 0; ENDING")
+    time.sleep(1)
+    rows = vm.command("ps")
+    left = set(re.findall(r"^[ \t]*(\d+)[ \t]", rows, re.M)) & real({owner, *faces.values()})
+    assert not left, (owner, faces, BASE, sorted(left), rows)
+    # No --view: data/faces.conf names it; none starts no face and says the state each second.
+    vm.command("write data/faces.conf view = none")
+    out = vm.command("faces 3", timeout=30)
+    require(out, "[FACES] VIEW NONE (FROM data/faces.conf)")
+    assert "FACE STARTED" not in out and len(re.findall(r"\[FACES\] STATE 0: STOPPED, FRAME 0", out)) >= 2, out
+    require(out, "[FACES] ENDED AFTER 3 S: STATE 0: STOPPED, FRAME 0")
+    vm.command("rm data/faces.conf")
+    print(f"PASS: faces (205-APP-0195): one state, two faces: the text face (PID {pids['TEXT']}) and the window face (PID "
+          f"{pids['WINDOW']}) started by the owner, each a client of its endpoint; each changed the state once and showed "
+          f"the other's change; {second[1]} frames counted while it recorded; the faces ended with the owner; each face "
+          "killed was named by the owner, which ended with none left; the view taken from data/faces.conf when not given",
+          flush=True)
 
 
 def msh_check(vm):
@@ -4040,6 +4270,28 @@ def isolation_suite(vm):
     # owner's page (CAP_REVOKE waits for its CPU; 000-KRN-0152).
     pid, faults = family("x", 1, "LEASE REVOKED: THE CHILD READS ZEROS OF ITS OWN")
     assert f"FAULT PID={pid + 1} " not in faults, faults
+    # 205-KRN-0396: an owner that ends with its lease lent takes it back as CAP_REVOKE would: the child reading it reads
+    # zeros of its own, its slot is empty, and the memory goes back to the pool while the child still runs.
+    vm.send("run app2\n")
+    pid = int(re.search(r"STARTED PID=(\d+) NAME=app2", vm.expect("RING3 IOPL0 READY"))[1])
+    vm.send("L\n")
+    require(vm.expect(f"PID={pid} EXITED. SHELL RESUMED.", timeout=20), "THE OWNER ENDS WITH ITS LEASE LENT")
+    child = ""  # the child runs in the background: its line is in its log
+    for _ in range(80):
+        child += vm.command(f"logs {pid + 1}")
+        if "OWNER ENDED: ITS LEASE " in child:
+            break
+        time.sleep(.25)
+    require(child, "OWNER ENDED: ITS LEASE READS ZEROS OF ITS OWN, ITS SLOT EMPTY")
+    for _ in range(10):
+        if re.search(r"OBJECTS=0/", vm.command("free")):
+            break
+        time.sleep(.2)
+    else:
+        raise AssertionError("the ended owner's lent page is still held: " + vm.command("free"))
+    assert pid + 1 in task_rows(vm), "the child should still run while its memory is checked"
+    time.sleep(10.5); vm.collect(); vm.output = ""
+    assert pid + 1 not in task_rows(vm) and f"FAULT PID={pid + 1} " not in vm.command("faults")
     assert int(task_rows(vm)[1][-1]) > int(before[-1])
     # 000-KRN-0086: the compositor copies whole frames only. app2 numbers its frames in their colour and draws the bottom
     # half 3 ms before the top: a frame copied mid-drawing shows a bottom half newer than the top. The compositor's own
@@ -4733,6 +4985,130 @@ def iso_suite(args):
             print("PASS: effector status on the live boot (750-APP-0187): STATE: VOLATILE IN ram:system/effector_gw (GONE AT THE NEXT BOOT)", flush=True)
         finally:
             vm.close()
+        # 205-EFF-0042: the Effector services on that live boot, against the fixture. The agent takes init's state= word,
+        # keeps its token, ID and journal in ram:system/effector and says the state is volatile, also in its heartbeat;
+        # an update is refused, as its answer would not outlive the restart; the gateway's audit is in
+        # ram:system/effector_gw. The shell sees neither directory.
+        sys.path.insert(0, str(ROOT / "tests"))
+        import effector_server  # noqa: E402
+        token = "mind-live-test-token"
+        server = effector_server.EffectorFixture(token=token).start()
+        payloads = slots(read_payloads(ROOT / IMAGE, args.arch), args.arch)
+        payloads["data/mode.conf"] = b"development\n"
+        payloads["netpolicy.txt"] = f"effector 10.0.2.2 tcp {server.port} 86400 1000000000\n".encode()
+        payloads["data/effector/effector.conf"] = (f"effector-config 1\nserver https://10.0.2.2:{server.port}/effector\n"
+                                                   f"pin leaf:{server.leaf_pin}\nhostname mind-live\n").encode()
+        payloads["data/effector/token"] = (token + "\n").encode()
+        payloads["data/effector/policy"] = b"effector-policy 1\nagent on\nlog ring\n"
+        make_iso.boot_volume(payloads, volume, when)
+        agent_iso = temp / "agent.iso"
+        make_iso.write_iso(volume, agent_iso, when, args.arch)
+        network = ["-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"]
+        cpu = [] if args.arch == "aarch64" else ["-cpu", "qemu64,+rdrand"]  # the agent's ID needs a random source
+        vm = VM(args, agent_iso.relative_to(ROOT).as_posix(), usb=True, extra=network + cpu)
+        try:
+            deadline = time.monotonic() + 180
+            while not any(b.get("state_persistence") == "volatile" for b in list(server.beats)) and time.monotonic() < deadline:
+                time.sleep(1)
+            beats = list(server.beats)
+            agent = vm.command("dmesg -s effector", raw=True)
+            assert any(b.get("state_persistence") == "volatile" for b in beats), (len(beats), agent[-2500:])
+            require(agent, "EFFECTOR: THE STATE IS VOLATILE IN ram:system/effector, GONE AT THE NEXT BOOT")
+            require(agent, "EFFECTOR: THE TOKEN IS KEPT IN ram:system/effector")
+            assert "CANNOT WRITE" not in agent and "UNKNOWN OPTION" not in agent, agent[-2500:]
+            agent_id = beats[-1]["agent_id"]
+            update = server.queue(agent_id, "update_agent", {"size": 1, "sha256": "00" * 32}, program="MIND Core")
+            deadline = time.monotonic() + 90
+            while not server.operation(update) and time.monotonic() < deadline:
+                time.sleep(1)
+            answer = server.operation(update)
+            assert answer and answer["status"] == "failed", answer
+            require(vm.command("dmesg -s effector", raw=True), f"EFFECTOR: {update}: NO UPDATE ON A LIVE BOOT: THE STATE IS VOLATILE")
+            gateway = vm.command("dmesg -s effector_gw", raw=True)
+            require(gateway, "[EFFECTOR_GW] THE AUDIT IS VOLATILE IN ram:system/effector_gw, GONE AT THE NEXT BOOT")
+            assert "THE AUDIT LINE WAS NOT WRITTEN" not in gateway and "THE AUDIT CANNOT BE WRITTEN" not in gateway, gateway[-2500:]
+            for service in ("effector", "effector_gw"):
+                require(vm.command(f"ls ram:system/{service}"), "DENIED")
+            require(vm.command("cat ram:system/effector/token"), "DENIED")
+            print("PASS: the Effector services on a live boot (205-EFF-0042): the agent kept its token and state in "
+                  "ram:system/effector, said they are volatile in its log and heartbeat, and refused an update; the gateway's "
+                  "audit volatile in ram:system/effector_gw; the shell sees neither", flush=True)
+        finally:
+            vm.close()
+            server.close()
+        # 205-EFF-0043: the same live boot on trial, slot A with one try, its volume seeded with the owner's agent_id as
+        # the A733's packaging does (--trial). The state is in ram:, which no fallback slot reads, so the agent keeps the
+        # owner's ID there, the server accepts its heartbeat and init confirms the trial.
+        owner = "mind_00000000a733f00d"
+        server = effector_server.EffectorFixture(token=token).start()
+        payloads = slots(read_payloads(ROOT / IMAGE, args.arch), args.arch)
+        payloads["data/mode.conf"] = b"development\n"
+        payloads["netpolicy.txt"] = f"effector 10.0.2.2 tcp {server.port} 86400 1000000000\n".encode()
+        payloads["data/effector/effector.conf"] = (f"effector-config 1\nserver https://10.0.2.2:{server.port}/effector\n"
+                                                   f"pin leaf:{server.leaf_pin}\nhostname mind-live\n").encode()
+        payloads["data/effector/token"] = (token + "\n").encode()
+        payloads["data/effector/agent_id"] = (owner + "\n").encode()
+        payloads["data/effector/policy"] = b"effector-policy 1\nagent on\nlog ring\n"
+        payloads["MIND/BOOT0"] = boot_slots.record(1, "A", tries=1, confirmed=False)
+        make_iso.boot_volume(payloads, volume, when)
+        trial_iso = temp / "trial.iso"
+        make_iso.write_iso(volume, trial_iso, when, args.arch)
+        vm = VM(args, trial_iso.relative_to(ROOT).as_posix(), usb=True, extra=network + cpu)
+        try:
+            deadline = time.monotonic() + 180
+            while not any(b.get("agent_id") == owner for b in list(server.beats)) and time.monotonic() < deadline:
+                time.sleep(1)
+            agent = vm.command("dmesg -s effector", raw=True)
+            assert any(b.get("agent_id") == owner and b.get("state_persistence") == "volatile" for b in list(server.beats)), agent[-2500:]
+            require(agent, "EFFECTOR: TRIAL ON A LIVE BOOT: THE IDENTITY GOES TO ram:system/effector, WHICH NO FALLBACK SLOT READS")
+            require(agent, f"EFFECTOR: AGENT ID {owner} FROM data/effector/agent_id, KEPT IN ram:system/effector")
+            assert "TRIAL IDENTITY REFUSED" not in agent, agent[-2500:]
+            said = "[INIT] TRIAL BOOT CONFIRMED: THE EFFECTOR SERVER ACCEPTED THE AGENT'S HEARTBEAT"
+            deadline = time.monotonic() + 60
+            while said not in (log := vm.command("dmesg -s init", raw=True)) and time.monotonic() < deadline:
+                time.sleep(2)
+            require(log, said)
+            print(f"PASS: a live boot on trial (205-EFF-0043): the agent kept the owner's agent_id {owner} in ram:system/effector, "
+                  "which no fallback slot reads, the server accepted its volatile heartbeat and init confirmed the trial", flush=True)
+        finally:
+            vm.close()
+            server.close()
+        # 750-EFF-0044: the server's native reboot on a live boot with the owner's `reboot on`. The agent answers accepted
+        # with this boot's ID, a random one in ram:; init restarts the machine once that answer is taken; the same agent
+        # (the owner's agent_id) comes back with a new boot ID, which completes the operation.
+        server = effector_server.EffectorFixture(token=token).start()
+        payloads = slots(read_payloads(ROOT / IMAGE, args.arch), args.arch)
+        payloads["data/mode.conf"] = b"development\n"
+        payloads["netpolicy.txt"] = f"effector 10.0.2.2 tcp {server.port} 86400 1000000000\n".encode()
+        payloads["data/effector/effector.conf"] = (f"effector-config 1\nserver https://10.0.2.2:{server.port}/effector\n"
+                                                   f"pin leaf:{server.leaf_pin}\nhostname mind-live\n").encode()
+        payloads["data/effector/token"] = (token + "\n").encode()
+        payloads["data/effector/agent_id"] = (owner + "\n").encode()
+        payloads["data/effector/policy"] = b"effector-policy 1\nagent on\nlog ring\nreboot on\n"
+        make_iso.boot_volume(payloads, volume, when)
+        reboot_iso = temp / "reboot.iso"
+        make_iso.write_iso(volume, reboot_iso, when, args.arch)
+        vm = VM(args, reboot_iso.relative_to(ROOT).as_posix(), usb=True, reboot=True, extra=network + cpu)
+        try:
+            deadline = time.monotonic() + 180
+            while not any(b.get("agent_id") == owner and b.get("reboot_allowed") for b in list(server.beats)) and time.monotonic() < deadline:
+                time.sleep(1)
+            first = [b for b in list(server.beats) if b.get("agent_id") == owner and b.get("reboot_allowed")]
+            assert first and first[-1].get("native_contract") == "1.6" and str(first[-1].get("boot_id", "")).startswith("mind-live-"), list(server.beats)[-1:]
+            old = first[-1]["boot_id"]
+            reboot_id = server.queue(owner, "reboot")
+            deadline = time.monotonic() + 240
+            while (server.operation(reboot_id) or {}).get("status") != "completed" and time.monotonic() < deadline:
+                time.sleep(2)
+            result = server.operation(reboot_id)
+            assert result and result["status"] == "completed" and result["result"]["old_boot_id"] == old and result["result"]["new_boot_id"] != old, result
+            new = result["result"]["new_boot_id"]
+            assert new.startswith("mind-live-"), result
+            print(f"PASS: the native reboot on a live boot (750-EFF-0044): accepted in boot {old}, the machine restarted once the "
+                  f"answer was taken, and the same agent {owner} came back in boot {new}, which completed the operation", flush=True)
+        finally:
+            vm.close()
+            server.close()
     print(f"PASS: the hybrid ISO ({digest[:16]}, {args.arch}) boots as a CD-ROM and as a USB disk through El Torito; its loader reads "
           f"and checks the kernel and the services, then the whole volume ({kb} KB) into memory, which ramdisk#2 serves "
           "read-only and vfs_server mounts as the boot volume; programs run from it, a write is refused, the store takes no disk, "
@@ -5272,6 +5648,22 @@ def store_suite(vm):
     store_agent_check(vm)
     storefs_writers_check(vm)
     store_recovery_check(vm)
+    store_archive_ram_check(vm)
+
+
+def store_archive_ram_check(vm):
+    """307-STO-0062: a recorder's archive written unpaced on the RAM disk the store uses without a disk, each commit
+    volatile: no medium's flush, so beside archive_disk_check's figure on a VirtIO disk it shows what the disk's path
+    costs under TCG. 16 segments of 128 KiB, 4 a generation, 2 kept: the two oldest generations removed, the rest read
+    back whole."""
+    out = vm.command("blocks archive bench rec ram 128 16 4 2", raw=True, timeout=600)
+    found = re.search(r"RECORDED ram: 16 SEGMENTS, 2097152 BYTES IN (\d+) MS: (\d+) KBIT/S SUSTAINED, \d+ TICKS BEHIND, SLOWEST BEGIN (\d+) MS, SLOWEST COMMIT (\d+) MS, (\d+) GENERATIONS REMOVED", out)
+    assert found and int(found[5]) >= 2 and out.count("(VOLATILE)") == 16, out
+    checked = re.search(r"CHECKED ram: ([12]) GENERATIONS, (\d+) SEGMENTS COMMITTED, 0 BEGUN AND NOT COMMITTED, (\d+) BYTES: WHOLE", vm.command("blocks archive check rec ram", raw=True, timeout=240))
+    assert checked and int(checked[3]) == int(checked[2]) * 131072 and int(checked[2]) >= 4, vm.output
+    print(f"PASS: a recorder's archive on the RAM disk, unpaced, segments of 128 KiB, each commit volatile: {found[2]} kbit/s, "
+          f"slowest begin {found[3]} ms, slowest commit {found[4]} ms, {found[5]} generations removed and the {checked[2]} segments kept read back whole "
+          f"(307-STO-0062). QEMU under TCG, not a board's", flush=True)
 
 
 def run_tally(vm, args):
@@ -5656,7 +6048,7 @@ def tally_two_machines_check(args):
             # The copy as the first machine's image holds it, once its bytes are those tally wrote.
             copied = temp / "tally-m.car"
             for _ in range(30):
-                subprocess.run(["mcopy", "-o", "-i", a_part, "::data/tally-m.car", str(copied)], env=MTOOLS_ENV, capture_output=True)
+                subprocess.run(["mcopy", "-n", "-o", "-i", a_part, "::data/tally-m.car", str(copied)], env=MTOOLS_ENV, capture_output=True)
                 if copied.exists() and hashlib.sha256(copied.read_bytes()).hexdigest() == moved[2]:
                     break
                 time.sleep(1)
@@ -5762,7 +6154,7 @@ def agent_two_machines_check(args):
             # The copy as the first machine's image holds it, once its bytes are those the agent wrote.
             copied = temp / f"{sid}.car"
             for _ in range(30):
-                subprocess.run(["mcopy", "-o", "-i", a_part, f"::data/{sid}.car", str(copied)], env=MTOOLS_ENV, capture_output=True)
+                subprocess.run(["mcopy", "-n", "-o", "-i", a_part, f"::data/{sid}.car", str(copied)], env=MTOOLS_ENV, capture_output=True)
                 if copied.exists() and hashlib.sha256(copied.read_bytes()).hexdigest() == moved[4]:
                     break
                 time.sleep(1)
@@ -5799,6 +6191,165 @@ def agent_two_machines_check(args):
           f"while that instance waited in its turn, and the instance fenced at its save; "
           f"carried by the host to the second, imported and resumed there with the first machine's turn in its request, "
           f"saved at version {versions[0]}; the first, still running, refused it before and after (313-STO-0060)", flush=True)
+
+
+def peer_two_machines_check(args):
+    """315-STO-0061: a peer's names pulled from a copy, between two machines named alpha and beta, each with its own boot
+    image and its store on a disk of its own, one running at a time; the host carries each offer from one image to the
+    other. Alpha appends three notes to `diary`, publishes `notes`, offers both, appends a fourth and offers `diary`
+    again. Beta pulls the first offer: both kept under peer/alpha/, nothing of its own moved; with --adopt, `diary`
+    follows entry by entry to alpha's head and checks whole, its entries alpha's, and `notes` is published at alpha's
+    root. Beta appends its own fourth note and offers `diary`; alpha's second offer is a conflict there, both kept, and
+    the first again is refused as older. An offer is not imported, a plain copy is not pulled, a domain offers nothing,
+    and `peer forget` removes what alpha's names kept. Alpha, started again from its disk, pulls beta's offer with
+    --adopt: a conflict, its own diary as it was."""
+    if not raw_tools():
+        print("SKIP: the peers' two machines' check needs mkfs.fat and mtools", flush=True)
+        return
+    import copy
+    small = copy.copy(args)
+    small.cpus = 1  # as tally's check, beside another lane of the gate (313-STO-0054)
+    began = time.monotonic()
+    # RDRAND on x86 for the store's volume key and a domain's.
+    cpu = () if args.arch == "aarch64" else ("-cpu", "qemu64,+rdrand")
+
+    def run(vm, line, timeout=240):
+        vm.send(f"blocks {line}\n")
+        return vm.expect("MIND> ", timeout=timeout, after=f"blocks {line}\n")
+
+    def offered(vm, line, label, count):
+        out = run(vm, line)
+        done = re.search(rf"^OFFERED {count} NAMES AS {label}: (\d+) BLOCKS, (\d+) BYTES TO (\S+); SHA-256 ([0-9a-f]{{64}})\r?$", out, re.M)
+        assert done, out
+        return out, done[3], done[4]
+
+    def append(vm, note, seq):
+        out = run(vm, f"journal append diary note {note}")
+        entry = re.search(rf"^APPENDED diary SEQUENCE {seq} BOOT \d+ ENTRY (\S+) CONTENT {cid_raw(note.encode())} \(FLUSHED\)\r?$", out, re.M)
+        assert entry, out
+        return entry[1]
+
+    def entries(vm, count):
+        out = run(vm, "journal list diary")
+        require(out, f"{count} ENTRIES OF diary AT VERSION {count}, NEWEST FIRST")
+        return re.findall(r"^ENTRY \d+ (\S+) BOOT", out, re.M)
+
+    with tempfile.TemporaryDirectory(prefix="smoke-peer-", dir=ROOT / IMAGE) as temp:
+        temp = Path(temp)
+        machines = {}
+        for label in ("alpha", "beta"):
+            (temp / label).mkdir()
+            image, start, _ = raw_fat_image(temp / label, extra={"data/machine/name": f"{label}\n".encode()})
+            store = temp / label / "store.img"
+            with store.open("wb") as f:
+                f.truncate(8 << 20)  # blank: the store formats it at its first start
+            machines[label] = (image, f"{image}@@{start * 512}", store)
+
+        def boot(label, what):
+            image, _, store = machines[label]
+            extra = ("-drive", f"format=raw,file={store},if=none,id=store,snapshot=off", "-device", "virtio-blk-pci,drive=store", *cpu)
+            vm = VM(small, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, extra=extra)
+            require(vm.command("dmesg -s init", raw=True), f"THE BLOCK STORE'S DISK: virtio_blk")
+            require(vm.command("dmesg -s init", raw=True), f"({what})")
+            require(vm.service_logs("blockstore", "[BLOCKSTORE] READY"), "[BLOCKSTORE] READY")
+            return vm
+
+        def carry(source, path, digest, target):
+            # The file as the source's image holds it, once its bytes are those the offer wrote; then onto the target's.
+            copied = temp / Path(path).name
+            for _ in range(30):
+                subprocess.run(["mcopy", "-o", "-i", machines[source][1], f"::{path}", str(copied)], env=MTOOLS_ENV, capture_output=True)
+                if copied.exists() and hashlib.sha256(copied.read_bytes()).hexdigest() == digest:
+                    break
+                time.sleep(1)
+            assert copied.exists() and hashlib.sha256(copied.read_bytes()).hexdigest() == digest, f"{path} did not reach {source}'s image"
+            return lambda: subprocess.run(["mcopy", "-o", "-i", machines[target][1], str(copied), f"::{path}"], env=MTOOLS_ENV, check=True, capture_output=True)
+
+        vm = None
+        try:
+            # Alpha: three notes and an object, offered under the machine's name; a fourth note, and diary offered again.
+            vm = boot("alpha", "BLANK")
+            a = [append(vm, f"alpha note {k}", k) for k in (1, 2, 3)]
+            require(vm.command("write ram:notes.txt notes of alpha", raw=True), "WROTE 15 BYTES")
+            notes = cid_raw(b"notes of alpha\n")
+            require(run(vm, "put ram:notes.txt"), f"PUT {notes} SIZE 15")
+            require(run(vm, f"publish notes {notes}"), "PUBLISHED notes VERSION 1")
+            out, first, first_sha = offered(vm, "offer data/a1.car diary notes", "alpha", 2)
+            require_all(out, f"OFFER diary VERSION 3 ROOT {a[2]}", f"OFFER notes VERSION 1 ROOT {notes}")
+            a.append(append(vm, "alpha note 4", 4))
+            out, second, second_sha = offered(vm, "offer data/a2.car diary", "alpha", 1)
+            require(out, f"OFFER diary VERSION 4 ROOT {a[3]}")
+            put = [carry("alpha", first, first_sha, "beta"), carry("alpha", second, second_sha, "beta")]
+            vm.close()
+            vm = None
+            for p in put:
+                p()
+
+            # Beta: kept apart, then followed.
+            vm = boot("beta", "BLANK")
+            out = run(vm, "pull data/a1.car")
+            require_all(out, f"AHEAD diary: THERE VERSION 3 ROOT {a[2]}, HERE NO NAME; KEPT AS peer/alpha/diary VERSION 1",
+                        f"AHEAD notes: THERE VERSION 1 ROOT {notes}, HERE NO NAME; KEPT AS peer/alpha/notes VERSION 1")
+            assert re.search(rf"^PULLED data/a1\.car FROM alpha: 2 NAMES, \d+ BLOCKS \(\d+ STORED, 0 REPAIRED, \d+ HELD\), \d+ BYTES; SHA-256 {first_sha}; 0 CONFLICTS\r?$", out, re.M), out
+            require(run(vm, "resolve diary"), "blocks: resolve diary: NotFound")
+            out = run(vm, "pull --adopt data/a1.car")
+            require_all(out, f"FOLLOWED diary: THERE VERSION 3 ROOT {a[2]}, HERE NO NAME, NOW VERSION 3; KEPT AS peer/alpha/diary VERSION 2",
+                        f"FOLLOWED notes: THERE VERSION 1 ROOT {notes}, HERE NO NAME, NOW VERSION 1; KEPT AS peer/alpha/notes VERSION 2")
+            require(run(vm, "journal check diary"), "CHECKED diary: 3 ENTRIES, SEQUENCE 1 TO 3, AT VERSION 3: WHOLE")
+            assert entries(vm, 3) == a[2::-1], vm.output
+            require(run(vm, "resolve notes"), f"notes VERSION 1 ROOT {notes}")
+            # Pulled again: the same, nothing published.
+            require_all(run(vm, "pull --adopt data/a1.car"), f"SAME diary: THERE VERSION 3 ROOT {a[2]}, HERE VERSION 3 ROOT {a[2]}; KEPT AS peer/alpha/diary ALREADY",
+                        "; 0 CONFLICTS")
+            # Beta's own fourth note: alpha's fourth is a conflict, both kept, beta's diary as it is.
+            b4 = append(vm, "beta note 4", 4)
+            out = run(vm, "pull --adopt data/a2.car")
+            require_all(out, f"CONFLICT diary: THERE VERSION 4 ROOT {a[3]}, HERE VERSION 4 ROOT {b4}; BOTH KEPT; KEPT AS peer/alpha/diary VERSION 3",
+                        f"SHA-256 {second_sha}; 1 CONFLICTS")
+            require(run(vm, "resolve diary"), f"diary VERSION 4 ROOT {b4}")
+            require(run(vm, "journal check diary"), "CHECKED diary: 4 ENTRIES, SEQUENCE 1 TO 4, AT VERSION 4: WHOLE")
+            require(run(vm, "pull data/a1.car"), "REFUSED diary VERSION 3 FROM alpha: OLDER THAN VERSION 4 HELD IN peer/alpha/diary")
+            out = run(vm, "peer list alpha")
+            require_all(out, f"KEPT peer/alpha/diary VERSION 3: CONFLICT; STATED VERSION 4 ROOT {a[3]} AT ",
+                        f"THE SAME LAST AT THERE 3 HERE 3; COPY {second_sha}",
+                        f"KEPT peer/alpha/notes VERSION 2: FOLLOWED; STATED VERSION 1 ROOT {notes} AT ", "2 NAMES KEPT FROM alpha")
+            # An offer is not imported, a plain copy is not pulled, and a memory domain offers nothing.
+            require(run(vm, "import data/a2.car"), "an offer, whose roots are statements, is pulled: blocks pull")
+            require(run(vm, "export data/plain.car notes"), "EXPORTED 1 NAMES")
+            require(run(vm, "pull data/plain.car"), "blocks: pull: data/plain.car is not an offer: its roots are not one peer's statements of its names")
+            domain = re.search(r"DOMAIN (\d+) MADE", run(vm, "domain new"))
+            assert domain, vm.output
+            require(run(vm, f"-d {domain[1]} offer data/d.car diary"), "blocks: offer: a memory domain is not copied")
+            out, third, third_sha = offered(vm, "offer data/b1.car diary", "beta", 1)
+            require(out, f"OFFER diary VERSION 4 ROOT {b4}")
+            # Alpha forgotten: its names removed, beta's diary whole.
+            # Each removal one version past the record it removes.
+            require_all(run(vm, "peer forget alpha"), "REMOVED peer/alpha/diary AT VERSION 4", "REMOVED peer/alpha/notes AT VERSION 3",
+                        "FORGOT alpha: 2 NAMES REMOVED", "COLLECTED ")
+            require(run(vm, "peer list alpha"), "0 NAMES KEPT FROM alpha")
+            require(run(vm, "journal check diary"), "CHECKED diary: 4 ENTRIES, SEQUENCE 1 TO 4, AT VERSION 4: WHOLE")
+            put = carry("beta", third, third_sha, "alpha")
+            vm.close()
+            vm = None
+            put()
+
+            # Alpha again, its store from its disk: beta's diary a conflict, alpha's own as it was.
+            vm = boot("alpha", "THE STORE'S")
+            out = run(vm, "pull --adopt data/b1.car")
+            require_all(out, f"CONFLICT diary: THERE VERSION 4 ROOT {b4}, HERE VERSION 4 ROOT {a[3]}; BOTH KEPT; KEPT AS peer/beta/diary VERSION 1",
+                        f"PULLED data/b1.car FROM beta: 1 NAMES,", f"SHA-256 {third_sha}; 1 CONFLICTS")
+            require(run(vm, "resolve diary"), f"diary VERSION 4 ROOT {a[3]}")
+            require(run(vm, "journal check diary"), "CHECKED diary: 4 ENTRIES, SEQUENCE 1 TO 4, AT VERSION 4: WHOLE")
+            assert entries(vm, 4) == a[::-1], vm.output
+        finally:
+            if vm:
+                vm.close()
+    print(f"TIME: the peers' two machines' check took {time.monotonic() - began:.0f} s", flush=True)
+    print("PASS: a peer's names pulled from a copy between two machines: alpha's offer kept apart on beta, nothing moved; "
+          "with --adopt its journal followed entry by entry to alpha's head and checked whole, its object published; "
+          "after each appended its own, each pull a conflict with both kept and neither moved, an older statement refused, "
+          "an offer not imported, a plain copy not pulled, a domain offering nothing, and the forgotten peer's names removed "
+          "(315-STO-0061)", flush=True)
 
 
 def store_journal_check(vm):
@@ -7138,6 +7689,8 @@ def services_suite(vm):
     pid = int(re.search(r"PID=(\d+) NAME=uptime BACKGROUND", vm.command("run uptime &"))[1])
     time.sleep(.5)
     assert pid not in task_rows(vm)
+    # A program in front that ends after it leaves it so: the last four ended programs' output is kept (205-KRN-0414).
+    require(vm.command("uptime"), "NAME=uptime FOREGROUND")
     require(vm.command(f"logs {pid}"), " tasks")
     assert "FAULT PID=" not in vm.command("faults")
     dmesg_check(vm)
@@ -7905,10 +8458,11 @@ def modes_suite(args):
                     assert held and held[1] == "3" and servers.get(int(held[2])) == 1, shell
                     badged = [s for s, b, ep in re.findall(r"^SLOT=(\d+) GEN=\d+ KIND=1 .*BADGE=(\d+) EP=(\d+)", shell, re.M) if b == "3" and servers.get(int(ep)) == 1]
                     assert badged == ["36"], (badged, shell)
-                    # 801-KRN-0246: the shell alone holds the gateway's client badged BADGE_OWNER (2), in SLOT_EFFECTOR (45).
+                    # 801-KRN-0246: the shell alone holds the gateway's client badged BADGE_OWNER (2), in SLOT_EFFECTOR (45); its
+                    # bench client, badged BADGE_BENCH (3), is in SLOT_BENCH (48) (100005-KRN-0415).
                     gateway = [ep for ep, server in servers.items() if server == pids["effector_gw"]]
                     owner = [(s, b) for s, b, ep in re.findall(r"^SLOT=(\d+) GEN=\d+ KIND=1 .*BADGE=(\d+) EP=(\d+)", shell, re.M) if int(ep) in gateway]
-                    assert owner == [("45", "2")], (owner, shell)
+                    assert sorted(owner) == [("45", "2"), ("48", "3")], (owner, shell)
                     others = [name for name, pid in pids.items() if name not in ("init", "shell", "effector_gw")
                               and any(re.search(fr"BADGE=2 EP={ep}\b", vm.command(f"stat caps {pid}", raw=True)) for ep in gateway)]
                     assert not others, others
@@ -7973,6 +8527,7 @@ def modes_suite(args):
     remote_update_check(args)
     effector_policy_recovery_check(args)
     late_grant_check(args)
+    proxy_service_check(args)
     modes_lifecycle_check(args)
     installed_apps_check(args)
     if args.arch == "aarch64":  # x86 runs it in the tools suite, which aarch64 does not run (173-APP-0092)
@@ -8044,6 +8599,62 @@ def effector_policy_recovery_check(args):
             vm.close()
     print("PASS: effector policy recovery (801-APP-0140): an edit cut between its renames finished at the shell's start, "
           "the old file removed", flush=True)
+
+
+def proxy_service_check(args):
+    """104000-KRN-0359: with a `proxy-only` line and data/unred/config.json, init starts unred as a boot service: the line's
+    listening grant on loopback, its own `listen` line, its file read through its scope, and a TLS listen that only a boot
+    service's client may make. timed, whose time server line the mode leaves out, is not started, and init says why once.
+    The line removed, timed starts within init's next look (30 s)."""
+    if not raw_tools():
+        print("SKIP: proxy service check needs mkfs.fat and mtools", flush=True)
+        return
+    config = {"comment": "the modes suite's proxy", "forwardProxy": {"listen": ":7300", "allow": [], "deny": [], "connections": 3, "idleSeconds": 30},
+              "listen-https": ":8443", "rules": {"site.test/app": "!http://10.0.2.2:9"}}
+    mode_line = "proxy-only unred tcp 7300"
+    with tempfile.TemporaryDirectory(prefix="smoke-proxy-service-", dir=ROOT / IMAGE) as temp:
+        files = {"netpolicy.txt": f"{mode_line}\nlisten unred tcp 8443 from 10.0.2.0/24\ntimed 10.0.2.2 udp 123 600 100000\n".encode(),
+                 "data/unred/config.json": json.dumps(config).encode()}
+        image, _, _ = raw_fat_image(Path(temp), extra=files)
+        # A card: tls listens only on a network the stack has (NoNetwork without one).
+        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, extra=["-cpu", "max" if args.arch == "aarch64" else "qemu64,+rdrand",
+                                                                                         "-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"])
+
+        def init_log(lines, seconds=120):
+            deadline = time.monotonic() + seconds
+            while True:
+                log = vm.command("dmesg -s init", raw=True)
+                if all(re.search(line, log) for line in lines):
+                    return log
+                if time.monotonic() > deadline:
+                    raise AssertionError((lines, log[-2500:], vm.command("dmesg -s netpolicy", raw=True)[-1500:]))
+                time.sleep(2)
+        try:
+            held = re.escape("[INIT] timed NOT STARTED: THE PROXY-ONLY MODE")
+            init_log([held])
+            services = vm.services()
+            assert "unred" in services and "timed" not in services, (services, vm.command("dmesg -s init", raw=True)[-3000:], vm.command("dmesg -s unred", raw=True)[-2000:])
+            log = ""
+            for _ in range(30):  # the HTTPS listener waits for the card's address, tried again every 10 s
+                log += vm.service_logs("unred", "[UNRED] LISTENING ON TCP 8443")
+                if "[UNRED] LISTENING ON TCP 8443" in log:
+                    break
+                time.sleep(2)
+            require_all(log, "[UNRED] FORWARD PROXY: TCP 7300, 0 ALLOW AND 0 DENY PATTERNS", "[UNRED] LISTENING ON TCP 7300",
+                        "[UNRED] LISTENING ON TCP 8443 (HTTPS)")
+            policy = vm.command("dmesg -s netpolicy", raw=True)
+            assert re.search(r"\[NETPOLICY\] GRANT \d+ TO unred: LISTENS ON TCP 7300 FROM 127\.0\.0\.0/8", policy), policy[-2000:]
+            assert not re.search(r"\[NETPOLICY\] GRANT \d+ TO timed:", policy), policy[-2000:]
+            require(policy_answer(vm, f"netpolicy remove {mode_line}", "y"), "NETPOLICY: REMOVED 1 LINE(S)")
+            log = init_log([r"\[INIT\] timed STARTED PID=\d+: THE POLICY NAMES IT NOW"], 90)
+            assert len(re.findall(held, log)) == 1, log[-2500:]
+            assert "timed" in vm.services() and "unred" in vm.services(), vm.services()
+            assert "PANIC" not in vm.log, vm.log[-2000:]
+        finally:
+            vm.close()
+    print("PASS: the proxy as a boot service (104000-KRN-0359): with a proxy-only line and its file, init started unred with "
+          "its loopback listening grant on 7300 and an HTTPS listen on 8443, which only a boot service's TLS client may make, "
+          "and held timed back, saying so once; the line removed, timed started at init's next look", flush=True)
 
 
 def late_grant_check(args):
@@ -8727,7 +9338,8 @@ def effector_grants_check(vm):
     require(vm.command("dmesg -s vfs_server", raw=True), ":/inbox (WRITABLE)")  # vfs_server names the directory alone
     assert {2, 3, 4, 7, 11, 12, 18, 20, 28} == set(session), session
     assert session[11] == (7, "init"), session  # BADGE_NOTICE: init's client for its stop notice alone (750-KRN-0194)
-    assert session[2] == (1, "rtc") and session[4] == (1, "effector_gw") and session[20] == (1, "tls") and session[28][1] == "parse", session
+    # 750-NET-0124: the agent's tls client is badged BADGE_TLS_LISTEN (2): it may listen, and never signs in as the device.
+    assert session[2] == (1, "rtc") and session[4] == (1, "effector_gw") and session[20] == (2, "tls") and session[28][1] == "parse", session
     assert session[3] == (6, "vfs_server") and session[7][1] == "vfs_server" and session[7][0] > 7, session  # 7: a scope of data/effector/
     assert session[18][1] == "netstack", session
     require(vm.command("dmesg -s effector", raw=True), "EFFECTOR: THE TOKEN IS KEPT IN system/effector")
@@ -8928,6 +9540,284 @@ def sysmon_name_check(vm):
           "the directory removed ends the scope until sysmon starts again with a new one", flush=True)
 
 
+# QEMU's microphone as a test tone (205-APP-0196): 500 Hz on the left, 1000 Hz on the right, at 48 kHz.
+TONE_HZ, TONE_RATE = (500, 1000), 48000
+
+# Reads the first 96 frames ALSA's `tone` device captures, as hex; the configuration comes from ALSA_CONFIG_PATH.
+TONE_PROBE = """import ctypes, sys
+alsa, pcm, frames = ctypes.CDLL("libasound.so.2"), ctypes.c_void_p(), ctypes.create_string_buffer(96 * 4)
+assert alsa.snd_pcm_open(ctypes.byref(pcm), b"tone", 1, 0) == 0
+assert alsa.snd_pcm_set_params(pcm, 2, 3, 2, int(sys.argv[1]), 1, 100000) == 0
+assert alsa.snd_pcm_readi(pcm, frames, 96) == 96
+print(frames.raw.hex())"""
+
+
+def tone_microphone(args, folder):
+    """QEMU's arguments and ALSA configuration for an HD Audio microphone that hears a test tone, and the file where ALSA
+    keeps what QEMU read of it: ALSA's file plugin gives a capture a raw file's samples (60 s of TONE_HZ at TONE_RATE)
+    in place of a null device's silence, as QEMU takes them, and writes them out again as it gives them. None where
+    this host's QEMU has no ALSA audio or its ALSA cannot read the file."""
+    try:
+        drivers = subprocess.run([args.qemu, "-audiodev", "help"], capture_output=True, text=True, timeout=30).stdout.split()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if "alsa" not in drivers:
+        return None
+    period = TONE_RATE // math.gcd(*TONE_HZ)  # a whole cycle of both channels: 96 frames
+    cycle = b"".join(struct.pack("<hh", *(round(8000 * math.sin(2 * math.pi * hz * i / TONE_RATE)) for hz in TONE_HZ)) for i in range(period))
+    raw, conf, heard = folder / "tone.raw", folder / "tone.conf", folder / "heard.raw"
+    raw.write_bytes(cycle * (60 * TONE_RATE // period))
+    conf.write_text(f'pcm.tone {{ type file slave.pcm {{ type null }} file "{heard}" infile "{raw}" format "raw" }}\npcm.quiet {{ type null }}\n')
+    try:
+        probe = subprocess.run([sys.executable, "-I", "-c", TONE_PROBE, str(TONE_RATE)], capture_output=True, text=True, timeout=30,
+                               env={**os.environ, "ALSA_CONFIG_PATH": str(conf)})
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if probe.stdout.strip() != cycle.hex():
+        return None
+    # No polling: a null device's descriptor is always ready, and QEMU's timer paces the reads as the guest takes them.
+    device = f"alsa,id=snd0,in.dev=tone,out.dev=quiet,in.try-poll=off,out.try-poll=off,in.frequency={TONE_RATE},in.channels=2,in.format=s16"
+    return ["-audiodev", device, "-device", "intel-hda", "-device", "hda-duplex,audiodev=snd0"], str(conf), heard
+
+
+def device_pace(heard, run):
+    """How fast QEMU read the tone microphone while `run()` ran, from the file ALSA keeps of what it gave (polled every
+    10 ms on the host's clock): the device's seconds per real second between the file's first and last growth. QEMU's
+    HD Audio codec hurries its capture up to 4 ms a tick to drain a back end that always has more, as a null device
+    does (knowledge/13). Returns run()'s result and the pace, None where the file grew fewer than twice."""
+    times, stop = [], threading.Event()
+
+    def poll():
+        while not stop.is_set():
+            times.append((time.monotonic(), heard.stat().st_size if heard.exists() else 0))
+            time.sleep(.01)
+
+    poller = threading.Thread(target=poll, daemon=True)
+    poller.start()
+    try:
+        result = run()
+    finally:
+        stop.set()
+        poller.join()
+    grew = [(t, size) for (t, size), (_, before) in zip(times[1:], times) if size != before]
+    if len(grew) < 2 or grew[-1][0] - grew[0][0] < .5:
+        return result, None
+    return result, (grew[-1][1] - grew[0][1]) / (4 * TONE_RATE) / (grew[-1][0] - grew[0][0])
+
+
+def tone_heard(pcm, rate):
+    """The test tone in 16-bit stereo `pcm`: the frames in runs of silence (8 or more frames of zeros in both channels,
+    which the tone never gives), the time heard between them, and each channel's frequency from its sign changes there."""
+    samples = struct.unpack(f"<{len(pcm) // 2}h", pcm[:len(pcm) // 4 * 4])
+    left, right = samples[0::2], samples[1::2]
+    quiet, run = bytearray(len(left)), 0
+    for i in range(len(left) + 1):
+        if i < len(left) and left[i] == 0 and right[i] == 0:
+            run += 1
+            continue
+        if run >= 8:
+            quiet[i - run:i] = b"\x01" * run
+        run = 0
+    heard = [i for i in range(len(left) - 1) if not quiet[i] and not quiet[i + 1]]
+    hz = [sum((channel[i] < 0) != (channel[i + 1] < 0) for i in heard) / 2 / (len(heard) / rate) if heard else 0.0 for channel in (left, right)]
+    return sum(quiet), len(heard) / rate, hz
+
+
+def camera_sound_check(vm, heard=None):
+    """205-APP-0196: `camera -a` records the microphone's sound beside the frames (QEMU's HD Audio hears a test tone,
+    or silence at its rate where the host cannot give one): 3 s of frames and as much sound, lined up with the first frame, its drift said; `camera
+    -f` leaves a whole file as it is; a recording killed before its end is given its index again up to its last whole
+    chunk. The drift is the device's: with the tone (`heard`, what QEMU read of it) the host measures how fast the
+    device went, and the drift must be what that pace gives over the time camera measured it, within 500 ms. Returns
+    what the summary says of the two files and the device's pace."""
+    if "[-a]" not in vm.command("camera --help", timeout=30):
+        print("SKIP: camera's sound: this tree's camera records no sound (205-APP-0196)", flush=True)
+        return None
+    record = lambda: vm.command("camera -c 0 -r 10 -t 3 -a data/sound.avi", timeout=120).replace("\r", "")
+    out, pace = device_pace(heard, record) if heard else (record(), 1.0)
+    got = re.search(r"\[CAMERA\] VIDEO data/sound.avi: 30 FRAMES \((\d+) PICTURES\) 320X240 AT 10/S, SEQUENCE \d+\.\.\d+, TIMESTAMPS (?:ON|OFF) THE RATE, (\d+) BYTES; "
+                    r"SOUND (\d+) SAMPLES AT (\d+) HZ \(3000\.0 MS\) IN (\d+) CHUNKS, (\d+) OVERFLOWS(?: \((\d+\.\d) MS LOST, SILENCE IN THEIR PLACE\))?, "
+                    r"THE MICROPHONE FROM (-?\d+\.\d) MS \(THE FIRST FRAME AT 0\), DRIFT (-?\d+\.\d) MS OVER (\d+\.\d) MS\n", out)
+    assert got and pace, (out[-2000:], vm.service_logs("audio_gw")[-1500:], pace)
+    pictures, size, samples, rate, chunks, overflows = int(got[1]), int(got[2]), int(got[3]), int(got[4]), int(got[5]), int(got[6])
+    lost, began, drift, over = float(got[7] or 0), float(got[8]), float(got[9]), float(got[10])
+    # The sound as long as the frames, whatever the gateway dropped while the slow TCG encoder ran (silence in its place),
+    # and its drift the device's: none from silence at its rate, the tone's hurried pace over the time measured.
+    assert samples == 3 * rate and chunks >= 3 and abs(began) < 1000 and abs(drift - (pace - 1) * over) < 500 and (lost > 0) == (overflows > 0), (got.groups(), pace)
+    require(vm.service_logs("audio_gw", "CAPTURE STOPPED"), "[AUDIO] CAPTURE STARTED FOR PID")
+    whole = vm.command("camera -f data/sound.avi", timeout=60)
+    require(whole, f"[CAMERA] WHOLE data/sound.avi: 30 FRAMES ({pictures} PICTURES), {chunks} SOUND BLOCKS ({samples} SAMPLES AT {rate} HZ), {size} BYTES; NOTHING TO REPAIR")
+    # Killed while it records: its chunks are on the disk, its index and its header's counts are not.
+    started = re.search(r"PID=(\d+) NAME=camera BACKGROUND", vm.command("run camera -c 0 -r 10 -t 60 -a data/cut.avi &"))
+    assert started, vm.log[-1500:]
+    log = ""
+    for _ in range(80):
+        log += vm.service_logs("audio_gw")
+        if f"CAPTURE STARTED FOR PID {started[1]}" in log:
+            break
+        time.sleep(.25)
+    require(log, f"[AUDIO] CAPTURE STARTED FOR PID {started[1]}")
+    time.sleep(4)
+    require(vm.command(f"kill {started[1]}"), f"KILLED PID={started[1]}")
+    repaired = vm.command("camera -f data/cut.avi", timeout=60).replace("\r", "")
+    cut = re.search(r"\[CAMERA\] REPAIRED data/cut.avi: (\d+) FRAMES \((\d+) PICTURES\), (\d+) SOUND BLOCKS \((\d+) SAMPLES AT (\d+) HZ\), THE CHUNKS WHOLE IN (\d+) OF (\d+) BYTES; (\d+) BYTES WITH THE INDEX", repaired)
+    assert cut and int(cut[1]) >= 5 and int(cut[3]) >= 1 and int(cut[5]) == rate and int(cut[6]) <= int(cut[7]), (repaired, cut and cut.groups())
+    require(vm.command("camera -f data/cut.avi", timeout=60),
+            f"[CAMERA] WHOLE data/cut.avi: {cut[1]} FRAMES ({cut[2]} PICTURES), {cut[3]} SOUND BLOCKS ({cut[4]} SAMPLES AT {rate} HZ), {cut[8]} BYTES; NOTHING TO REPAIR")
+    require(vm.command("camera -s data/none.bmp -a", timeout=30), "camera: -a: sound only beside a recording (-t seconds video.avi)")
+    return (rate, samples, chunks, overflows, began, drift, int(cut[1]), int(cut[4]), lost, over, pace)
+
+
+def camera_segments_check(vm):
+    """205-APP-0196 step 2: `camera -g 1` records 3 s with sound in three segments of 10 frames named by a list, a line
+    added as each is whole; `-f` finds the list whole; `-p` writes the picture shown at 1.5 s, found through the list and
+    the segment's index; `-x` copies the whole segments from 1.2 s to 2.1 s under a list of their own; a time past the end
+    is refused. A segmented recording killed while it runs has its list repaired: the segments after its last line given
+    their index and listed. Returns what the host checks of the files."""
+    if "-g seconds" not in vm.command("camera --help", timeout=30):
+        print("SKIP: camera's segments: this tree's camera records no segments (205-APP-0196)", flush=True)
+        return None
+    out = vm.command("camera -c 0 -r 10 -g 1 -t 3 -a data/seg.lst", timeout=120).replace("\r", "")
+    got = re.search(r"\[CAMERA\] VIDEO data/seg.lst: 30 FRAMES \((\d+) PICTURES\) 320X240 AT 10/S, SEQUENCE \d+\.\.\d+, TIMESTAMPS (?:ON|OFF) THE RATE, (\d+) BYTES IN 3 SEGMENTS OF 10 FRAMES; "
+                    r"SOUND (\d+) SAMPLES AT (\d+) HZ \(3000\.0 MS\) IN (\d+) CHUNKS, (\d+) OVERFLOWS(?: \((\d+\.\d) MS LOST, SILENCE IN THEIR PLACE\))?, "
+                    r"THE MICROPHONE FROM (-?\d+\.\d) MS \(THE FIRST FRAME AT 0\), DRIFT (-?\d+\.\d) MS OVER \d+\.\d MS\n", out)
+    assert got and int(got[3]) == 3 * int(got[4]), (out[-2000:], got and got.groups())
+    require(vm.command("camera -f data/seg.lst", timeout=60), "[CAMERA] WHOLE data/seg.lst: 3 SEGMENTS, 30 FRAMES; NOTHING TO REPAIR")
+    shown = vm.command("camera -p data/seg.lst 1500 data/at.bmp", timeout=60).replace("\r", "")
+    picture = re.search(r"\[CAMERA\] PICTURE data/seg.lst AT 1500 MS, FRAME 15: THE PICTURE OF FRAME (\d+) \((seg-00[01].avi) FRAME (\d+)\), 320X240, (\d+) JPEG BYTES; data/at.bmp 230454 BYTES\n", shown)
+    assert picture and int(picture[1]) == 10 * int(picture[2][6]) + int(picture[3]) <= 15, shown
+    exported = vm.command("camera -x data/seg.lst 1200 2100 data/part.lst", timeout=60).replace("\r", "")
+    copied = re.search(r"\[CAMERA\] EXPORTED data/seg.lst FROM 1200 MS TO 2100 MS: 2 SEGMENTS \(seg-001.avi TO seg-002.avi\), FRAMES 10 TO 29 \(1000 MS TO 3000 MS, WHOLE SEGMENTS\), (\d+) BYTES; LISTED IN data/part.lst\n", exported)
+    assert copied, exported
+    require(vm.command("camera -p data/seg.lst 3000 data/none.bmp", timeout=30), "camera: data/seg.lst: 3000 MS IS PAST ITS END (30 FRAMES AT 10/S)")
+    # Killed while it records: the segments listed stay whole; the ones under way are repaired and listed.
+    started = re.search(r"PID=(\d+) NAME=camera BACKGROUND", vm.command("run camera -c 0 -r 10 -g 1 -t 60 -a data/cutg.lst &"))
+    assert started, vm.log[-1500:]
+    log = ""
+    for _ in range(80):
+        log += vm.service_logs("audio_gw")
+        if f"CAPTURE STARTED FOR PID {started[1]}" in log:
+            break
+        time.sleep(.25)
+    require(log, f"[AUDIO] CAPTURE STARTED FOR PID {started[1]}")
+    time.sleep(4)
+    require(vm.command(f"kill {started[1]}"), f"KILLED PID={started[1]}")
+    fixed = vm.command("camera -f data/cutg.lst", timeout=60).replace("\r", "")
+    cut = re.search(r"\[CAMERA\] (?:REPAIRED data/cutg.lst: (\d+) SEGMENTS LISTED, (\d+) ADDED \((\d+) OF THEM REPAIRED\)(?:, A LINE CUT SHORT DROPPED \(\d+ BYTES\))?, (\d+) FRAMES"
+                    r"|WHOLE data/cutg.lst: (\d+) SEGMENTS, (\d+) FRAMES; NOTHING TO REPAIR)(; [^\n]*)?\n", fixed)
+    assert cut and int(cut[4] or cut[6]) >= 5, fixed
+    segments = int(cut[1]) + int(cut[2]) if cut[1] else int(cut[5])
+    require(vm.command("camera -f data/cutg.lst", timeout=60), f"[CAMERA] WHOLE data/cutg.lst: {segments} SEGMENTS, {cut[4] or cut[6]} FRAMES; NOTHING TO REPAIR")
+    return {"samples": int(got[3]), "rate": int(got[4]), "overflows": int(got[6]), "lost": float(got[7] or 0), "began": float(got[8]),
+            "picture": (int(picture[1]), picture[2], int(picture[3])), "cut": (segments, int(cut[4] or cut[6])), "said": (got[0].strip(), picture[0].strip(), copied[0].strip(), cut[0].strip())}
+
+
+def avi_chunks(avi, fourcc):
+    """The data of an AVI's chunks named `fourcc` in the `movi` list, in their order (the files camera writes)."""
+    at, chunks = avi.index(b"movi") + 4, []
+    while at + 8 <= len(avi) and avi[at:at + 4] in (b"00dc", b"01wb"):
+        size = struct.unpack_from("<I", avi, at + 4)[0]
+        if avi[at:at + 4] == fourcc:
+            chunks.append(avi[at + 8:at + 8 + size])
+        at += 8 + size + (size & 1)
+    return chunks
+
+
+def camera_segments_files(mtype, segmented, tone=False):
+    """The segmented recording read on the host. Its list names three segments of 10 frames and 48 000 samples each.
+    ffprobe (a checker, not part of MIND Core) reads each one's Motion JPEG frames and PCM. The tone, where QEMU gave it,
+    is heard in each. The BMP `-p` wrote is the segment's JPEG for that frame as ffmpeg decodes it, within the decoders'
+    rounding. The export's files are the segments' own bytes, listed from frame 0."""
+    rate = segmented["rate"]
+    text = mtype("data/seg.lst").decode()
+    lines = text.splitlines()
+    assert lines[0] == f"MIND RECORDING 1 320X240 10/S SOUND {rate} 2" and len(lines) == 4, text
+    files, quiet, heard = {}, 0, 0.0
+    for n, line in enumerate(lines[1:]):
+        name, first_frame, frames, first_sample, samples, size = line.split(" ")
+        assert (name, int(first_frame), int(frames), int(first_sample), int(samples)) == (f"seg-{n:03}.avi", 10 * n, 10, rate * n, rate), text
+        avi = files[name] = mtype(f"data/{name}")
+        assert len(avi) == int(size) and avi[:4] == b"RIFF", (name, len(avi), size)
+        if shutil.which("ffprobe") and shutil.which("ffmpeg"):
+            probe = Path(tempfile.gettempdir()) / "mind-core-segment.avi"
+            probe.write_bytes(avi)
+            video = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,width,height,nb_frames", "-of", "csv=p=0", str(probe)],
+                                   capture_output=True, text=True).stdout.strip()
+            decoded = subprocess.run(["ffmpeg", "-v", "error", "-i", str(probe), "-map", "0:a", "-f", "s16le", "-"], capture_output=True).stdout
+            assert video == "mjpeg,320,240,10" and len(decoded) == rate * 4, (name, video, len(decoded))
+            if tone:
+                # A segment mostly lost to the gateway's overflows has too little heard to measure.
+                silent, seconds, hz = tone_heard(decoded, rate)
+                quiet, heard = quiet + silent, heard + seconds
+                assert seconds < 0.1 or all(abs(got - want) <= want * 0.03 for got, want in zip(hz, TONE_HZ)), (name, silent, seconds, hz)
+    if tone and shutil.which("ffmpeg"):
+        # The segments' sound together: silence only where the summary says, as in the single file.
+        most = (segmented["lost"] + max(segmented["began"], 0)) * rate / 1000 + rate / 1000 + 2 * (segmented["overflows"] + 3)
+        assert heard > 0.5 and quiet <= most, (heard, quiet, most, segmented)
+    # The picture at 1.5 s: the segment's own JPEG for that frame (an empty frame repeats the one before it).
+    whole, name, frame = segmented["picture"]
+    pictures = avi_chunks(files[name], b"00dc")
+    every = avi_chunks(files["seg-000.avi"], b"00dc") + avi_chunks(files["seg-001.avi"], b"00dc")
+    assert pictures[frame] == every[whole] and every[whole] and not any(every[whole + 1:16]), (whole, name, frame, [len(p) for p in every])
+    bmp, apart = mtype("data/at.bmp"), None
+    assert bmp[:2] == b"BM" and struct.unpack_from("<iiH", bmp, 18) == (320, 240, 1), bmp[:54]
+    if shutil.which("ffmpeg"):
+        rgb = subprocess.run(["ffmpeg", "-v", "error", "-f", "mjpeg", "-i", "-", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], input=pictures[frame], capture_output=True).stdout
+        assert len(rgb) == 320 * 240 * 3, len(rgb)
+        mine = b"".join(bytes(v for i in range(0, 960, 3) for v in (row[i + 2], row[i + 1], row[i])) for row in (bmp[54 + y * 960:54 + (y + 1) * 960] for y in range(239, -1, -1)))
+        apart = sum(abs(a - b) for a, b in zip(mine, rgb)) / len(rgb)
+        # The two decoders round apart; another frame of the moving bars, or channels swapped, is far more.
+        assert apart < 8, apart
+    # The export: the segments' own bytes under new names, listed from frame 0.
+    part = mtype("data/part.lst").decode().splitlines()
+    assert part[0] == lines[0] and [line.split(" ")[:5] for line in part[1:]] == [["part-000.avi", "0", "10", "0", str(rate)], ["part-001.avi", "10", "10", str(rate), str(rate)]], part
+    assert mtype("data/part-000.avi") == files["seg-001.avi"] and mtype("data/part-001.avi") == files["seg-002.avi"]
+    # The list repaired after the kill names segments that are whole.
+    cut = mtype("data/cutg.lst").decode().splitlines()
+    assert len(cut) == segmented["cut"][0] + 1 and sum(int(line.split(" ")[2]) for line in cut[1:]) == segmented["cut"][1], cut
+    for line in cut[1:]:
+        avi = mtype(f"data/{line.split(' ')[0]}")
+        assert len(avi) == int(line.split(" ")[5]) and len(avi_chunks(avi, b"00dc")) == int(line.split(" ")[2]), line
+    print(f"PASS: camera's segments: {segmented['said'][0]}; {segmented['said'][1]}; {segmented['said'][2]}; after a kill {segmented['said'][3]}; on the host the list's "
+          f"3 segments of 10 frames and {rate} samples each, the picture at 1.5 s the segment's JPEG"
+          f"{f' as ffmpeg decodes it (mean difference {apart:.2f} of 255)' if apart is not None else ''}, the export the segments' own bytes"
+          f"{f', the tone heard for {heard:.2f} s across the segments, {quiet * 1000 / rate:.1f} ms silent' if tone and shutil.which('ffmpeg') and shutil.which('ffprobe') else ', the tone not measured (no ffmpeg on this host)' if tone else ''}", flush=True)
+
+
+def camera_sound_files(mtype, sound, tone=False):
+    """The two recordings with sound read on the host: ffprobe (a checker on this side, not part of MIND Core) finds
+    the Motion JPEG frames and the PCM stream of each, the sound as long as the frames. With QEMU's test tone, what
+    ffmpeg decodes is the tone where it was heard, each channel at its own frequency (a wrong rate or channel order
+    moves them), and no silence beyond what camera's summary gave back for samples lost and a late microphone."""
+    rate, samples, _, overflows, began, _, frames, cut_samples, lost, *_ = sound
+    heard = []
+    for name, count, pcm in (("data/sound.avi", 30, samples), ("data/cut.avi", frames, cut_samples)):
+        avi = mtype(name)
+        assert avi[:4] == b"RIFF" and avi[8:12] == b"AVI " and struct.unpack_from("<I", avi, 4)[0] == len(avi) - 8, (name, avi[:64])
+        if shutil.which("ffprobe") and shutil.which("ffmpeg"):
+            probe = Path(tempfile.gettempdir()) / "mind-core-sound.avi"
+            probe.write_bytes(avi)
+            def probed(stream, entries):
+                return subprocess.run(["ffprobe", "-v", "error", "-select_streams", stream, "-show_entries", f"stream={entries}", "-of", "csv=p=0", str(probe)],
+                                      capture_output=True, text=True).stdout.strip()
+            video, audio = probed("v:0", "codec_name,width,height,r_frame_rate,nb_frames"), probed("a:0", "codec_name,sample_rate,channels")
+            assert (video, audio) == (f"mjpeg,320,240,10/1,{count}", f"pcm_s16le,{rate},2"), (name, video, audio)
+            decoded = subprocess.run(["ffmpeg", "-v", "error", "-i", str(probe), "-map", "0:a", "-f", "s16le", "-"], capture_output=True).stdout
+            assert len(decoded) == pcm * 4, (name, len(decoded), pcm)
+            if tone:
+                silent, seconds, hz = tone_heard(decoded, rate)
+                assert seconds > 0.5 and all(abs(got - want) <= want * 0.03 for got, want in zip(hz, TONE_HZ)), (name, silent, seconds, hz)
+                if name == "data/sound.avi":
+                    # Silence only where the summary says: lost samples given back and a microphone that began late, to
+                    # within 1 ms and the run edges' frames (the tone is zero in both channels at every 48th frame).
+                    most = (lost + max(began, 0)) * rate / 1000 + rate / 1000 + 2 * (overflows + 1)
+                    assert silent <= most, (name, silent, most, lost, began, overflows)
+                heard.append(f"{name}: {hz[0]:.1f} Hz and {hz[1]:.1f} Hz over {seconds:.2f} s, {silent * 1000 / rate:.1f} ms silent")
+    tone_said = f"; QEMU's test tone heard ({TONE_HZ[0]} Hz left, {TONE_HZ[1]} Hz right): {'; '.join(heard)} (summary: {lost:.1f} ms lost)" if heard else ""
+    print(f"PASS: camera's sound files: ffprobe reads 30 Motion JPEG frames and {samples} PCM samples at {rate} Hz in the recording, "
+          f"{frames} frames and {cut_samples} samples in the one repaired after its kill{tone_said}", flush=True)
+
+
 def cameras_suite(args):
     """158-DRV-0082: the video gateway holds a stream for each camera. With two test patterns (video/synthetic begins
     with "2"), tests/video_stub reads the first for 15 s while another reads the second for 3 s, each its own pattern (its
@@ -8939,9 +9829,24 @@ def cameras_suite(args):
         return
     assert args.video_elf, "the cameras suite needs tests/video_stub's build (scripts/x86_fixtures.sh)"
     with tempfile.TemporaryDirectory(prefix="smoke-cameras-", dir=ROOT / IMAGE) as temp:
-        image, _, _ = raw_fat_image(Path(temp), extra={"video/synthetic": b"2 test patterns stand in for two cameras\n",
-                                                        "videostub.elf": Path(args.video_elf).read_bytes()})
-        vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
+        image, start, _ = raw_fat_image(Path(temp), extra={"video/synthetic": b"2 test patterns stand in for two cameras\n",
+                                                            "videostub.elf": Path(args.video_elf).read_bytes()})
+        # QEMU's HD Audio: the microphone camera -a records hears a test tone where this host's QEMU and ALSA can give
+        # one, silence at its rate otherwise (205-APP-0196). QEMU's ALSA reads its configuration from its environment.
+        tone = tone_microphone(args, Path(temp)) if args.arch == "x86_64" else None
+        sound_card = {"extra": tone[0]} if tone else {"audio": "none", "audio_card": "HDA"} if args.arch == "x86_64" else {}
+        if args.arch == "x86_64" and not tone:
+            print("NOTE: cameras: QEMU's microphone gives silence: this host's QEMU or ALSA cannot give it a test tone", flush=True)
+        before = os.environ.get("ALSA_CONFIG_PATH")
+        try:
+            if tone:
+                os.environ["ALSA_CONFIG_PATH"] = tone[1]
+            vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False, **sound_card)
+        finally:
+            if before is None:
+                os.environ.pop("ALSA_CONFIG_PATH", None)
+            else:
+                os.environ["ALSA_CONFIG_PATH"] = before
         try:
             require(vm.service_logs("video_gw", "SYNTHETIC SOURCE"), "[VIDEO] SYNTHETIC SOURCE: video/synthetic on the boot disk, TWO PATTERNS")
             require(vm.command("videostub 2 1", timeout=30), "VIDEO STUB: OPEN CAMERA 2 320X240 AT 10/S: NotFound (2 CAMERAS LISTED)")
@@ -8974,11 +9879,22 @@ def cameras_suite(args):
             assert len(closed) == 2 and max(closed) >= 142, (closed, log)
             stepped = cameras_modes_check(vm)
             programs = cameras_programs_check(vm)
+            sound = camera_sound_check(vm, tone[2] if tone else None) if sound_card else None
+            segmented = camera_segments_check(vm) if sound else None
+            require(vm.command("sync"), "OK")
         finally:
             vm.close()
+        if sound:
+            part = f"{image}@@{start * 512}"
+            from_disk = lambda name: subprocess.run(["mtype", "-i", part, f"::/{name}"], env=MTOOLS_ENV, capture_output=True).stdout
+            camera_sound_files(from_disk, sound, bool(tone))
+            if segmented:
+                camera_segments_files(from_disk, segmented, bool(tone))
     print(f"PASS: cameras: two test patterns listed; one read for 15 s ({got[1]} frames) while the other was read for 3 s ({read[1]} frames), "
           f"each its own pattern; the camera a program holds is busy for another, a third camera not found{programs} (158-DRV-0082); "
-          f"a pattern's 3 modes listed and each opened in turn ({stepped}), `opened` naming the mode (158-DRV-0083)", flush=True)
+          f"a pattern's 3 modes listed and each opened in turn ({stepped}), `opened` naming the mode (158-DRV-0083)"
+          + (f"; camera -a recorded 3 s with {sound[1]} samples at {sound[0]} Hz in {sound[2]} chunks ({sound[3]} overflows, {sound[8]} ms lost and filled with silence), the microphone from "
+             f"{sound[4]} ms of the first frame, drift {sound[5]} ms over {sound[9]} ms, the device at {sound[10]:.3f} of real time on the host's clock; a recording killed repaired by camera -f to {sound[6]} frames, a whole one left (205-APP-0196)" if sound else ""), flush=True)
 
 
 def cameras_modes_check(vm):
@@ -9020,10 +9936,11 @@ def cameras_programs_check(vm):
         if re.search(r"PID \d+ OPENED test pattern 320x240 AT 10/S", log):
             break
         time.sleep(.25)
-    taken = vm.command("camera -c 1 -s data/second.bmp", timeout=30)
-    assert re.search(r"\[CAMERA\] STILL data/second.bmp: 320X240, FRAME \d+, \d+ BYTES", taken), taken
+    # The busy camera first, while the recording has most of its 8 s left: a still on a loaded machine takes long.
     busy = vm.command("camera -c 0 -s data/third.bmp", timeout=30)
     assert "STILL" not in busy and re.search(r"(?i)busy|in use|another program", busy), busy
+    taken = vm.command("camera -c 1 -s data/second.bmp", timeout=30)
+    assert re.search(r"\[CAMERA\] STILL data/second.bmp: 320X240, FRAME \d+, \d+ BYTES", taken), taken
     # The recording ends by itself: the gateway's count of what its stream gave (camera's own last line goes with it).
     for _ in range(80):
         log += vm.service_logs("video_gw")
@@ -9051,6 +9968,11 @@ def vfs_suite(args):
             mounted = vm.service_logs("vfs_server", "AS RAM:")  # reading drains the log: both lines at once
             require(mounted, f"[VFS] MOUNTED FAT16 FROM {BOOT_DRIVE} AT LBA 2048 (DEVICE WRITABLE)")
             require(mounted, "[VFS] MOUNTED FAT16 FROM RAM AS RAM: (")
+            if args.arch == "aarch64" and getattr(args, "disk", None) == "nvme":
+                # The loader stopped the controller AAVMF left running before boot services ended (205-PRT-0023).
+                stop = re.search(r"BOOT: NVME [0-9A-F]{2}:[0-9A-F]{2}\.[0-9A-F]: SHUT DOWN \(COMPLETE IN \d+ MS\) AND DISABLED IN \d+ MS BEFORE THE HANDOVER: CC 0x[0-9A-F]+, CSTS 0x[0-9A-F]+", vm.log)
+                assert stop, vm.log[-3000:]
+                print(f"PASS: the loader stopped the firmware's NVMe before the handover (205-PRT-0023): {stop.group(0)}", flush=True)
             for command, answer in [("mkdir data/sub", "OK"), ("write data/notes.txt line one", "WROTE 9 BYTES"), ("write data/sub/a.txt alpha", "WROTE 6 BYTES"),
                                     ("mv data/sub/a.txt data/b.txt", "OK"), ("rm data/sub", "OK"), ("write ram:temp.txt scratch", "WROTE 8 BYTES"), ("sync", "OK")]:
                 require(vm.command(command), answer)
@@ -11563,14 +12485,10 @@ def hub_update_suite(args):
         shutil.rmtree(temp, ignore_errors=True)
 
 
-def hub_check(args, disk):
-    """100003-APP-0151: `improve` on MIND Core against `tools/mindhub` on the host, over TLS 1.3 to the hub's pinned key
-    (QEMU gives the host as 10.0.2.2): set up, registered and approved by the admin, a request filed, the agents'
-    question answered in its thread; the release that carries it not on the machine yet, then on it, and the user's
-    verdict (6.3); a wrong pin refused; a thread with a text past 512 bytes read whole (parse.wit 5.1); `improve version`
-    from a boot of the volume's root naming why the updater gives no release (100003-APP-0151). The requests that wait for the user (100003-APP-0153): the shell says them above its
-    first prompt and when improve saw them change, and wm marks them in its top bar."""
-    work = Path(tempfile.mkdtemp(prefix="mind-hub-"))
+def _mindhub(work):
+    """tools/mindhub built and set up in `work` for a check: its port and pin, `serve()` that starts it there (again on the
+    same data, so a check can stop it and start it again), and `call(key, method, path, body)` as admin, intake, track or
+    lander."""
     target = Path(tempfile.gettempdir()) / "mind-mindhub-target"
     subprocess.run(["cargo", "build", "--quiet", "--release", "--manifest-path", str(ROOT / "tools/mindhub/Cargo.toml"), "--target-dir", str(target)], check=True)
     mindhub = str(target / "release" / "mindhub")
@@ -11585,20 +12503,37 @@ def hub_check(args, disk):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    hub = subprocess.Popen([mindhub, "serve", str(data), "--listen", f"127.0.0.1:{port}", "--cert", str(work / "server.pem"), "--key", str(work / "server.key")],
-                           stderr=subprocess.PIPE, text=True)
-    started = ""
-    while "MINDHUB: SERVING" not in started:
-        line = hub.stderr.readline()
-        assert line, f"mindhub did not start: {started}"
-        started += line
-    assert pin in started, (pin, started)
+
+    def serve():
+        hub = subprocess.Popen([mindhub, "serve", str(data), "--listen", f"127.0.0.1:{port}", "--cert", str(work / "server.pem"), "--key", str(work / "server.key")],
+                               stderr=subprocess.PIPE, text=True)
+        started = ""
+        while "MINDHUB: SERVING" not in started:
+            line = hub.stderr.readline()
+            assert line, f"mindhub did not start: {started}"
+            started += line
+        assert pin in started, (pin, started)
+        return hub
 
     def call(key, method, path, body=None):
         out = subprocess.run([mindhub, "call", "--key", str(keys[key]), "--hub", f"https://127.0.0.1:{port}", "--pin", pin, method, path, *([body] if body else [])],
                              capture_output=True, text=True, timeout=60)
         assert out.returncode == 0, (method, path, out.stdout, out.stderr)
         return out.stdout
+
+    return port, pin, serve, call
+
+
+def hub_check(args, disk):
+    """100003-APP-0151: `improve` on MIND Core against `tools/mindhub` on the host, over TLS 1.3 to the hub's pinned key
+    (QEMU gives the host as 10.0.2.2): set up, registered and approved by the admin, a request filed, the agents'
+    question answered in its thread; the release that carries it not on the machine yet, then on it, and the user's
+    verdict (6.3); a wrong pin refused; a thread with a text past 512 bytes read whole (parse.wit 5.1); `improve version`
+    from a boot of the volume's root naming why the updater gives no release (100003-APP-0151). The requests that wait for the user (100003-APP-0153): the shell says them above its
+    first prompt and when improve saw them change, and wm marks them in its top bar."""
+    work = Path(tempfile.mkdtemp(prefix="mind-hub-"))
+    port, pin, serve, call = _mindhub(work)
+    hub = serve()
 
     # improve may reach the hub alone, for ten minutes and 1 MiB (MC-11.6); two files to attach, in the user's files.
     (disk / "netpolicy.txt").write_text(f"# improve reaches the test's hub on the host\nimprove 10.0.2.2 tcp {port} 600 {1 << 20}\n")
@@ -11772,6 +12707,119 @@ def hub_check(args, disk):
           "then on it, and the user's verdict on it; what waits for "
           "the user said by the shell above its first prompt and when it changed, and marked by wm (100003-APP-0153); a wrong pin refused; a text past 512 bytes read whole; "
           "`improve version` from a root boot naming why the updater gives no release (100003-APP-0151, 0153, 0155)", flush=True)
+
+
+def hub_window_check(args, disk):
+    """100003-APP-0202, item 5: a new request typed in `improve window` in wm, against `tools/mindhub` on the host. Filed
+    by Submit, its number shown; a second refused by the user's band and kept on the form; with the hub stopped, kept as
+    a draft and not called sent; the window opened again reads the draft back, and Drop drops it. QEMU's 1280 x 800
+    screen (the phone's sizes are the host tests'); no request reaches a real hub."""
+    work = Path(tempfile.mkdtemp(prefix="mind-hub-window-"))
+    port, pin, serve, call = _mindhub(work)
+    hub = serve()
+    (disk / "netpolicy.txt").write_text(f"# improve reaches the test's hub on the host\nimprove 10.0.2.2 tcp {port} 1800 {1 << 20}\n")
+    cpu = ["-cpu", "qemu64,+rdrand"] if args.arch == "x86_64" else []
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), ahci=args.arch == "x86_64", rtc="utc",
+            extra=[*cpu, "-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"])
+    try:
+        out = vm.command(f"improve setup mind.test 10.0.2.2 {port} {pin}", timeout=60)
+        device_key = re.search(r"this device's key ([0-9a-f]{64})", out)[1]
+        require(vm.command('improve register "Window tester" --name qemu', timeout=120), ": pending (the admin decides")
+        device = hashlib.sha256(bytes.fromhex(device_key)).hexdigest()
+        call("admin", "POST", f"/hub/admin/v1/devices/{device}/decision", '{"api":"hub-api 3","decision":"approve","text":"Welcome"}')
+
+        def on_screen(*texts, timeout=90):
+            deadline = time.monotonic() + timeout
+            while True:
+                rows = screen_text(vm)
+                vm.serial(enter=False)
+                if all(any(canon(t) in row for row in rows) for t in texts):
+                    return rows
+                assert time.monotonic() < deadline, (texts, rows)
+                time.sleep(1)
+
+        def keys(*names):
+            for name in names:
+                vm.hmp(f"sendkey {name}")
+                time.sleep(.15)
+            vm.serial(enter=False)
+
+        def window():
+            since = len(vm.log)
+            vm.send_bytes(b"improve window\r")
+            vm.logged('"improve" AT ', since, timeout=120)
+
+        since = len(vm.log)
+        vm.send("wm\n")
+        vm.expect("[WM] READY", timeout=180)
+        keys("ctrl-alt-f5")
+        vm.logged('"shell"', since, timeout=30)
+        time.sleep(1)
+        window()
+        on_screen("MIND Hub: your requests (0)", "No requests yet: n files one.", "n new")
+        # A new request: an improvement, its title and text typed, Submit chosen by Tab; filed, its number shown.
+        vm.send_bytes(b"n")
+        on_screen("MIND Hub: a new request", "< fault >")
+        keys("right", "ret")
+        vm.send_bytes(b"Typed in the window")
+        keys("tab")
+        vm.send_bytes(b"A request from improve's form")
+        keys("tab", "tab")
+        on_screen("[ Submit ]", "Enter send it")
+        keys("ret")
+        rows = on_screen("Filed as request #1: ")
+        assert any(canon("MIND Hub: #1 Typed in the window") in r for r in rows), rows
+        filed = call("admin", "GET", "/hub/admin/v1/requests/1")
+        assert "Typed in the window" in filed and '"kind":"improvement"' in filed.replace(" ", ""), filed
+        # A second: band 0 takes one request a day, so the hub refuses it; the form stays, not called sent.
+        keys("esc")
+        on_screen("MIND Hub: your requests (1)")
+        vm.send_bytes(b"n")
+        on_screen("MIND Hub: a new request", "< fault >")
+        keys("ret")
+        vm.send_bytes(b"Second from the window")
+        keys("tab")
+        vm.send_bytes(b"Past the band's bound")
+        keys("tab", "tab", "ret")
+        on_screen("Not sent: refused (429 requests)", "MIND Hub: a new request", "Second from the window")
+        # The hub stopped: Submit keeps it as a draft on the device, and says it is not sent.
+        hub.terminate()
+        hub.wait(timeout=10)
+        keys("ret")
+        on_screen("Not sent, kept as a draft on this device", timeout=120)
+        keys("esc")
+        on_screen("Not sent: kept as a draft on this device; n opens it again")
+        keys("esc")
+        time.sleep(2)
+        # The hub back; the window opened again reads the draft, as typed; Drop drops it.
+        hub = serve()
+        window()
+        on_screen("MIND Hub: your requests (1)", "A new request waits as a draft, not sent: n opens it")
+        vm.send_bytes(b"n")
+        on_screen("Your new request, as you left it", "Second from the window", "Past the band's bound")
+        keys("shift-tab")
+        on_screen("Enter drop it")
+        keys("ret")
+        on_screen("The new request dropped, and its draft")
+        keys("esc")
+        time.sleep(2)
+        window()
+        rows = on_screen("MIND Hub: your requests (1)")
+        assert not any(canon("draft") in r for r in rows), rows
+        keys("esc")
+        listed = call("admin", "GET", "/hub/admin/v1/requests")
+        assert listed.count('"title"') == 1 and "Second from the window" not in listed, listed
+        assert "PANIC" not in vm.log, vm.log[-2000:]
+    finally:
+        vm.close()
+        (Path(tempfile.gettempdir()) / "mind-core-hub-window.log").write_text(vm.log)
+        hub.terminate()
+        hub.wait(timeout=10)
+        shutil.rmtree(work, ignore_errors=True)
+    print("PASS: hub window (100003-APP-0202, item 5): a new request typed in improve window in wm and filed by Submit, its number "
+          "shown and its text at the hub; a second refused by band 0's one request a day, the form kept and not called sent; "
+          "with the hub stopped, kept as a draft and said not sent; the window opened again read the draft back, and Drop "
+          "dropped it; one request at the hub (QEMU's 1280 x 800, a local tools/mindhub)", flush=True)
 
 
 def msg_check(args, disk):
@@ -13682,6 +14730,225 @@ def mast_check(args, disk):
           flush=True)
 
 
+def mindvm_check(args, disk):
+    """105000-MVM-0001..0004: MindVM portable capability-sandboxed `.mapp` v1 runtime across host (`tools/mindvm`) and
+    MIND Core (`mindvm.elf` on x86_64 and aarch64): builds a signed `#![no_std]` Rust guest `.mapp` offline, runs Turn 1
+    on the host and exports its `MIND-CKP` format-4 state as CAR v1, copies that exact `.mapp` and `.car` onto the MIND
+    Core volume, verifies `MV-N01..N12` negative vectors, `MC-12.4` version refusal, Ed25519 signature verification,
+    default-deny launch refusal (`MC-3.1`), `mindvm bench`, CAR import into live `SLOT_BLOCKSTORE`, seamless Turn 2
+    continuation (`EPOCH=2`, 160x96 PPM + TUI canvas, `:rw` output, `:ro` and `..` refusals), and Turn 2 CAR export
+    checked by `blocks import --check`."""
+    work = Path(tempfile.mkdtemp(prefix="mind-mvm-qemu-"))
+    try:
+        target_dir = Path(
+            os.environ.get("CARGO_TARGET_DIR")
+            or (Path(os.environ["MIND_TEST_OUT"]) / "mindvm-target" if "MIND_TEST_OUT" in os.environ else work / "target")
+        )
+        subprocess.run(
+            [
+                "cargo", "build", "--quiet", "--offline", "--release",
+                "--manifest-path", str(ROOT / "tools/mindvm/Cargo.toml"),
+                "--target-dir", str(target_dir),
+            ],
+            check=True,
+        )
+        host_bin = target_dir / "release" / ("mindvm.exe" if os.name == "nt" else "mindvm")
+        assert host_bin.exists(), host_bin
+
+        asset_file = work / "banner.txt"
+        asset_file.write_bytes(b"MINDVM-CROSS-OS-ASSET")
+        host_docs = work / "docs"
+        host_out = work / "out"
+        host_docs.mkdir()
+        host_out.mkdir()
+        (host_docs / "guide.txt").write_bytes(b"PORTABLE-BYTECODE-V1\n")
+        (work / "secret.txt").write_bytes(b"OUTSIDE-SANDBOX\n")
+
+        guest_rs = work / "guest_cross.rs"
+        guest_rs.write_text(
+            "#![no_std]\n"
+            "extern crate mind_app_sdk;\n"
+            "use mind_app_sdk::{mind_app_entry, AppCaps, ERR_DENIED, ERR_PATH_TRAVERSAL, ERR_READ_ONLY};\n"
+            "\n"
+            "fn app_main(caps: AppCaps) -> Result<i32, i32> {\n"
+            "    let mut buf = [0u8; 64];\n"
+            "    if caps.read_asset(\"assets/banner.txt\", &mut buf)? != b\"MINDVM-CROSS-OS-ASSET\" {\n"
+            "        return Err(81);\n"
+            "    }\n"
+            "    if caps.fs_read(\"ungranted\").err() != Some(ERR_DENIED) {\n"
+            "        return Err(80);\n"
+            "    }\n"
+            "    let docs = caps.fs_read(\"docs\")?;\n"
+            "    if docs.read(\"guide.txt\", &mut buf)? != b\"PORTABLE-BYTECODE-V1\\n\" {\n"
+            "        return Err(82);\n"
+            "    }\n"
+            "    if docs.try_raw_write(\"tamper.txt\", b\"no\") != ERR_READ_ONLY {\n"
+            "        return Err(83);\n"
+            "    }\n"
+            "    if docs.read(\"../secret.txt\", &mut buf) != Err(ERR_PATH_TRAVERSAL) {\n"
+            "        return Err(84);\n"
+            "    }\n"
+            "    if (0.0f64 / 0.0f64).to_bits() != 0x7ff8_0000_0000_0000u64 {\n"
+            "        return Err(85);\n"
+            "    }\n"
+            "    let bar_w = (3.25f64 * 16.0f64) as i32;\n"
+            "    let store = caps.open_store()?;\n"
+            "    let mut sbuf = [0u8; 16];\n"
+            "    let prev: u32 = match store.load(&mut sbuf)? {\n"
+            "        Some(b) if b.len() >= 4 => u32::from_le_bytes([b[0], b[1], b[2], b[3]]),\n"
+            "        _ => 0,\n"
+            "    };\n"
+            "    let turn = prev + 1;\n"
+            "    store.save(&turn.to_le_bytes())?;\n"
+            "    let win = caps.open_window(\"Cross-OS App\", 160, 96)?;\n"
+            "    win.clear(0x0f172a);\n"
+            "    win.fill_rect(8, 10, bar_w * (turn as i32), 20, 0x38bdf8);\n"
+            "    win.draw_text(8, 42, \"MINDVM TURN OK\", 0xf8fafc);\n"
+            "    win.present();\n"
+            "    let out = caps.fs_write(\"out\")?;\n"
+            "    let digit = b'0' + ((turn % 10) as u8);\n"
+            "    let line = [b'S', b'D', b'K', b'_', b'T', b'U', b'R', b'N', b'=', digit, b'\\n'];\n"
+            "    out.write(\"sdk_turn.txt\", &line)?;\n"
+            "    let msg = [b'C', b'R', b'O', b'S', b'S', b'_', b'O', b'S', b'_', b'T', b'U', b'R', b'N', b'=', digit];\n"
+            "    if let Ok(s) = core::str::from_utf8(&msg) { let _ = caps.log_str(s); }\n"
+            "    Ok(turn as i32)\n"
+            "}\n"
+            "\n"
+            "mind_app_entry!(app_main);\n"
+        )
+
+        seed_hex = "42" * 32
+        wrong_pk = "99" * 32
+        mapp_path = work / "portable.mapp"
+        subprocess.run(
+            [
+                str(host_bin), "build-rust", str(guest_rs), "-o", str(mapp_path),
+                "--sdk", str(ROOT / "mindvm/sdk/mind_app_sdk.rs"),
+                "--app-id", "mind.cross.portable",
+                "--title", "Cross-OS Portable App",
+                "--state-schema", "1:mapp1:cross_os_v1",
+                "--asset", f"assets/banner.txt={asset_file}",
+                "--need", "docs:mind:fs@1:docs:refuse",
+                "--need", "out:mind:fs@1:out:refuse",
+                "--need", "store:mind:store@1:state:refuse",
+                "--sign-seed", seed_hex,
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        info_txt = subprocess.run(
+            [str(host_bin), "info", str(mapp_path)],
+            check=True, capture_output=True, text=True,
+        ).stdout
+        m_pk = re.search(r"SIGNATURE=ED25519:([0-9a-f]{64})", info_txt)
+        assert m_pk, info_txt
+        pubkey_hex = m_pk.group(1)
+
+        # Turn 1 on the host (`tools/mindvm run`) -> export `MIND-CKP` v4 state to `turn1.car`!
+        host_ckp = work / "host1.ckp"
+        host_ppm = work / "host1.ppm"
+        turn1_car = work / "turn1.car"
+        r1 = subprocess.run(
+            [
+                str(host_bin), "run", str(mapp_path),
+                "--pubkey", pubkey_hex,
+                "--dir", f"docs={host_docs}:ro",
+                "--dir", f"out={host_out}:rw",
+                "--store", str(host_ckp),
+                "--ui", f"ppm={host_ppm}",
+            ],
+            check=True, capture_output=True, text=True,
+        ).stdout
+        assert "CROSS_OS_TURN=1" in r1 and "MINDVM EXIT=1 " in r1 and "EPOCH=1" in r1, r1
+        assert (host_out / "sdk_turn.txt").read_bytes() == b"SDK_TURN=1\n"
+        ppm1 = host_ppm.read_bytes()
+        assert ppm1.startswith(b"P6\n160 96\n255\n") and len(ppm1) == 46094, len(ppm1)
+        subprocess.run(
+            [str(host_bin), "export-car", str(host_ckp), str(turn1_car)],
+            check=True, capture_output=True, text=True,
+        )
+
+        # Stage the exact same `.mapp` binary, `turn1.car`, `docs/guide.txt`, and an invalid `2.0` `.mapp` (`MC-12.4`) onto `disk`.
+        mapp_bytes = mapp_path.read_bytes()
+        bad_v2 = bytearray(mapp_bytes)
+        bad_v2[9:11] = (2).to_bytes(2, "little")
+        bad_v2[11:13] = (0).to_bytes(2, "little")
+
+        guest_mvm_dir = disk / "data/mvm"
+        (guest_mvm_dir / "docs").mkdir(parents=True, exist_ok=True)
+        (guest_mvm_dir / "portable.mapp").write_bytes(mapp_bytes)
+        (guest_mvm_dir / "bad_v2.mapp").write_bytes(bytes(bad_v2))
+        (guest_mvm_dir / "turn1.car").write_bytes(turn1_car.read_bytes())
+        (guest_mvm_dir / "docs/guide.txt").write_bytes(b"PORTABLE-BYTECODE-V1\n")
+        (guest_mvm_dir / "secret.txt").write_bytes(b"OUTSIDE-SANDBOX\n")
+        sign_manifest.sign_volume(disk)
+
+        cpu = ["-cpu", "qemu64,+rdrand"] if args.arch == "x86_64" else []
+        vm = VM(args, disk.relative_to(ROOT).as_posix(), ahci=args.arch == "x86_64", rtc="utc", extra=cpu)
+        try:
+            require_all(vm.command("mindvm", timeout=30), "mindvm 1.0", "Usage: mindvm info | verify | run")
+            require_all(vm.command("help mindvm", timeout=30), "mindvm", ".mapp v1", "RFC 002")
+
+            chk_out = vm.command("mindvm check", timeout=90)
+            for idx in range(1, 13):
+                require(chk_out, f"[PASS] MV-N{idx:02d}:")
+            require(chk_out, "MINDVM CHECK: ALL 12 NEGATIVE VECTORS + APP-FP V1.1 + MARAIN V1.0 PASSED")
+
+            bench_out = vm.command("mindvm bench", timeout=90)
+            require(bench_out, "MINDVM BENCH: SIZE=538B")
+            m_bench = re.search(r"(MINDVM BENCH: [^\r\n]+)", bench_out)
+            assert m_bench, bench_out
+            bench_line = m_bench.group(1)
+
+            v2_out = vm.command('msh -c "mindvm verify data/mvm/bad_v2.mapp or { print(error) }"', timeout=30)
+            require_all(v2_out, "2.0 is unsupported; expected 1.0 (MC-12.4)", "mindvm exited with 1")
+
+            pk_out = vm.command(f'msh -c "mindvm verify data/mvm/portable.mapp --pubkey {wrong_pk} or {{ print(error) }}"', timeout=30)
+            require(pk_out, "mindvm exited with 1")
+
+            deny_out = vm.command('msh -c "mindvm run data/mvm/portable.mapp or { print(error) }"', timeout=30)
+            require_all(deny_out, "MC-3.1", "mindvm exited with 1")
+
+            ver_out = vm.command(f"mindvm verify data/mvm/portable.mapp --pubkey {pubkey_hex}", timeout=30)
+            require_all(ver_out, "VERIFIED data/mvm/portable.mapp", "COMPONENTS=1 ASSETS=1")
+
+            imp_out = vm.command("mindvm import-car data/mvm/turn1.car guest_state", timeout=60)
+            require_all(imp_out, "IMPORTED CAR FROM=data/mvm/turn1.car STORE=guest_state VERSION=1 BLOCKS=2")
+
+            run2_out = vm.command(
+                f"mindvm run data/mvm/portable.mapp --pubkey {pubkey_hex} "
+                "--dir docs=data/mvm/docs:ro --dir out=ram:mvm_out:rw "
+                "--store guest_state --ppm ram:turn2.ppm --tui",
+                timeout=90,
+            )
+            require_all(
+                run2_out,
+                "CROSS_OS_TURN=2",
+                "Cross-OS App",
+                "MINDVM PPM=ram:turn2.ppm 160x96 (46094 BYTES)",
+                "MINDVM EXIT=2 ",
+                "EPOCH=2",
+            )
+            require(vm.command("cat ram:mvm_out/sdk_turn.txt", timeout=30), "SDK_TURN=2")
+
+            exp_out = vm.command("mindvm export-car guest_state ram:turn2.car", timeout=60)
+            require(exp_out, "EXPORTED CAR STORE=guest_state TO=ram:turn2.car")
+            require(
+                vm.command("blocks import --check ram:turn2.car", timeout=60),
+                "CHECKED ram:turn2.car: 2 NAMES, 2 BLOCKS",
+            )
+            assert "PANIC" not in vm.log, vm.log[-2000:]
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / f"mind-core-mindvm-{args.arch}.log").write_text(vm.log)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    print(f"PASS: mindvm ({args.arch}): identical {len(mapp_bytes)}-byte signed .mapp v1 ran Turn 1 on host -> CAR v1 -> "
+          f"Turn 2 on MIND Core (MV-N01..N12, MC-12.4, app-fp v1.1 + Marain v1.0, EPOCH=2, 160x96 PPM + TUI, "
+          f"{bench_line}) (105000-MVM-0001..0004)", flush=True)
+
+
 def tone_power(samples, rate, start, hz, seconds=0.04):
     """How much of `hz` the `seconds` (40 ms) of `samples` from `start` hold."""
     window = samples[start:start + int(rate * seconds)]
@@ -13764,7 +15031,7 @@ def sound_meter_check(vm):
     since = len(vm.log)
     vm.hmp("sendkey alt-s")
     time.sleep(.3)
-    for key in ["down"] * 4:  # to the sound page (settings::SOUND): it shows while the pages' list is in front
+    for key in ["down"] * 6:  # to the sound page (settings::SOUND): it shows while the pages' list is in front
         vm.hmp(f"sendkey {key}")
         time.sleep(.1)
     vm.serial(enter=False)
@@ -13862,7 +15129,7 @@ def audio_suite(vm, wav):
     since = len(vm.log)
     vm.hmp("sendkey alt-s")
     time.sleep(.3)
-    for key in ["down"] * 4 + ["ret"]:  # to the sound page (settings::SOUND), and into it
+    for key in ["down"] * 6 + ["ret"]:  # to the sound page (settings::SOUND), and into it
         vm.hmp(f"sendkey {key}")
         time.sleep(.1)
     vm.serial(enter=False)
@@ -17590,7 +18857,7 @@ def wifi_join_check(vm):
     since = len(vm.log)
     vm.hmp("sendkey alt-s")
     time.sleep(.3)
-    for _ in range(3):  # to the network page (settings::NETWORK)
+    for _ in range(5):  # to the network page (settings::NETWORK)
         vm.hmp("sendkey down")
         time.sleep(.1)
     vm.serial(enter=False)
@@ -18615,7 +19882,7 @@ def proxy_mode_said_check(args, disk):
         since = len(vm.log)
         vm.hmp("sendkey alt-s")
         time.sleep(.3)
-        for _ in range(3):  # to the network page (settings::NETWORK)
+        for _ in range(5):  # to the network page (settings::NETWORK)
             vm.hmp("sendkey down")
             time.sleep(.1)
         vm.serial(enter=False)
@@ -18699,8 +19966,8 @@ def listen_check(args, disk):
 
 
 def proxy_check(args, disk):
-    """104000-PRX-0001: unred, the forward proxy, started from the shell with its configuration in data/unred/config.json
-    and a listening grant; the host is its client through QEMU's forwarded port, and an HTTP server on the host (QEMU's
+    """104000-PRX-0001: unred, the forward proxy, started by init as a boot service (104000-KRN-0359) with its configuration
+    in data/unred/config.json and a listening grant; the host is its client through QEMU's forwarded port, and an HTTP server on the host (QEMU's
     10.0.2.2) its target. A plain request in absolute form is sent on with its head rewritten; CONNECT opens a tunnel; a
     port the rules do not allow, and an https URL without CONNECT, are refused with their status; each one logged."""
     seen = []
@@ -18749,7 +20016,9 @@ def proxy_check(args, disk):
     forwarded, reverse, redirect = free_port(), free_port(), free_port()
     network = f"user,id=n0,hostfwd=tcp:127.0.0.1:{forwarded}-:3128,hostfwd=tcp:127.0.0.1:{reverse}-:8080,hostfwd=tcp:127.0.0.1:{redirect}-:8081"
     cpu = [] if args.arch == "aarch64" else ["-cpu", "qemu64,+rdrand"]  # tls needs entropy for the https upstream
-    vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=["-nic", "none", "-netdev", network, "-device", "virtio-net-pci,netdev=n0", *cpu])
+    # The guest's clock in UTC, as the test CA's certificates start now: a host west of UTC (pcu) would put it before
+    # their notBefore, and tls would refuse the https upstream as not yet valid (104000-PRX-0006).
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), rtc="utc", extra=["-nic", "none", "-netdev", network, "-device", "virtio-net-pci,netdev=n0", *cpu])
 
     def ask(data, then=None, to=None):
         # One connection to the proxy: what it answers, then (for a tunnel) what comes back for `then`.
@@ -18772,17 +20041,36 @@ def proxy_check(args, disk):
 
     try:
         require(vm.service_logs("netstack", "[NETSTACK] DHCP"), "[NETSTACK] DHCP 10.0.2.15/24")
-        require(vm.command("unred --check-config", timeout=20), "[UNRED] THE CONFIGURATION IS GOOD")
-        started = re.search(r"STARTED PID=(\d+)", vm.command("run unred &", timeout=20))
-        assert started, "unred not started"
-        pid = int(started[1])
-        log = vm.program_logs(pid, "[UNRED] LISTENING ON TCP 8081")  # `logs` drains: what it gives is kept here
-        require(log, "[UNRED] LISTENING ON TCP 3128")
-        # listen-https: a program run from the shell holds a TLS client that may not present the device, so its
-        # listener is refused, said once, and skipped; init's boot service may (104000-KRN-0359). listen-http listens.
-        require(log, "[UNRED] NOT LISTENING ON TCP 8443: TLS LISTEN DENIED")
-        require(log, "[UNRED] LISTENING ON TCP 8081 (REDIRECT TO HTTPS)")
-        assert log.count("NOT LISTENING ON TCP 8443") == 1, log[-2000:]
+        # 104000-KRN-0359: unred is a boot service, not a program of the shell. init starts it once its file is on the
+        # boot volume and a policy line names it; it reads the file through its scope of data/unred/ (104000-PRX-0005).
+        for _ in range(60):
+            pid = vm.services().get("unred")
+            if pid is not None:
+                break
+            time.sleep(1)
+        assert pid is not None, ("unred not started by init", vm.command("dmesg -s init", raw=True)[-2500:])
+
+        def unred_logs(until, tries=80):
+            # What unred logged, until `until` is in it. Its pid is the ps table's own, so `logs` is sent raw.
+            text = ""
+            for _ in range(tries):
+                output = vm.command(f"logs {pid}", raw=True).replace("\r", "")
+                body = re.search(r"LOGS PID=\d+ \([^)]*\):\n(.*)\nEND LOGS", output, re.S)
+                text += body[1] if body else output
+                if until in text:
+                    break
+                time.sleep(.25)
+            return text
+        log = ""
+        for _ in range(30):  # the HTTPS listener waits for the card's address, tried again every 10 s
+            log += unred_logs("[UNRED] LISTENING ON TCP 8443", tries=8)  # `logs` drains: what it gives is kept
+            if "[UNRED] LISTENING ON TCP 8443" in log:
+                break
+        require_all(log, "[UNRED] data/unred/config.json READ THROUGH THE SCOPE OF data/unred/", "[UNRED] LISTENING ON TCP 3128",
+                    "[UNRED] LISTENING ON TCP 8081 (REDIRECT TO HTTPS)")
+        # listen-https: the boot service's TLS client may present the device, so its listener is not refused.
+        require(log, "[UNRED] LISTENING ON TCP 8443 (HTTPS)")
+        assert "TLS LISTEN DENIED" not in log, log[-2000:]
         # A plain request: rewritten to the origin form, its own Host, no proxy header, Connection: close.
         got = ask(f"GET http://10.0.2.2:{port}/plain?x=1 HTTP/1.1\r\nHost: other\r\nProxy-Authorization: Basic eA==\r\n\r\n".encode())
         assert got.startswith(b"HTTP/1.0 200") or got.startswith(b"HTTP/1.1 200"), got[:300]
@@ -18813,24 +20101,24 @@ def proxy_check(args, disk):
         assert got.startswith(b"HTTP/1.1 301 ") and b"\r\nLocation: https://site.test:8443/app/x?y=1\r\n" in got, got[:300]
         # An https upstream: TLS through tls, its certificate checked against the roots for 10.0.2.2.
         got = ask(b"GET /secure/s?x=1 HTTP/1.1\r\nHost: site.test\r\n\r\n", to=reverse)
-        assert b" 200 " in got.split(b"\r\n")[0] and got.endswith(b"hello from the host: /s?x=1 to nobody\n"), (got[-300:], vm.program_logs(pid, "/secure", tries=8)[-1500:])
+        assert b" 200 " in got.split(b"\r\n")[0] and got.endswith(b"hello from the host: /s?x=1 to nobody\n"), (got[-300:], unred_logs("/secure", tries=8)[-1500:], vm.command("dmesg -s tls", raw=True)[-1200:])
         # host-retry (3 by default): a pool whose one member refuses connections; each request with no body that
         # meets it is sent again to the other, and none fails.
         for n in range(2):
             got = ask(f"GET /retry/t{n} HTTP/1.1\r\nHost: site.test\r\n\r\n".encode(), to=reverse)
-            assert got.endswith(f"through the proxy: /t{n}".encode()), (got[-300:], vm.program_logs(pid, "/retry", tries=8)[-1500:])
-        log += vm.program_logs(pid, "404 no rule names this request")
+            assert got.endswith(f"through the proxy: /t{n}".encode()), (got[-300:], unred_logs("/retry", tries=8)[-1500:])
+        log += unred_logs("404 no rule names this request")
         assert re.search(r"\[UNRED\] ROUTE [^\n]*site\.test/retry/t\d[^\n]*: the host refused the connection, SENT AGAIN \(2 LEFT\)", log), log[-2000:]
         # 104000-PRX-0004: the file changed at the console is read again within seconds: the host no longer allowed is
         # refused; a file that does not parse leaves the last good one in force, and the reverse proxy still answers.
         changed = json.dumps({"forwardProxy": {"listen": ":3128", "allow": [], "deny": []}, "listen-proxy-http": ":8080",
                               "rules": {"site.test/app": "!http://pool"}, "balancer-weight": {"http://pool": pool}}, separators=(",", ":"))
         vm.command(f"write data/unred/config.json {changed}", timeout=20)
-        log += vm.program_logs(pid, "READ AGAIN")
+        log += unred_logs("READ AGAIN")
         require(log, "[UNRED] data/unred/config.json READ AGAIN: 0 ALLOW AND 0 DENY PATTERNS, 2 POOL MEMBERS")
         assert ask(f"GET http://10.0.2.2:{port}/plain HTTP/1.1\r\n\r\n".encode()).startswith(b"HTTP/1.1 403"), "no longer allowed"
         vm.command("write data/unred/config.json {not json", timeout=20)
-        log += vm.program_logs(pid, "THE LAST GOOD ONE STAYS")
+        log += unred_logs("THE LAST GOOD ONE STAYS")
         require(log, "REFUSED: THE FILE not JSON within the reader's bounds; THE LAST GOOD ONE STAYS")
         assert ask(b"GET /app/r9 HTTP/1.1\r\nHost: site.test\r\n\r\n", to=reverse).endswith(b"through the proxy: /r9"), "the last good one stays"
         # balancerHealth.active (104000-PRX-0002): probes of /health (the default) every 300 ms. The member whose port
@@ -18841,14 +20129,14 @@ def proxy_check(args, disk):
                              "balancerHealth": {"active": {"enabled": True, "intervalMs": 300}}}, separators=(",", ":"))
         assert len(f"write data/unred/config.json {probed}") < 256
         vm.command(f"write data/unred/config.json {probed}", timeout=20)
-        log += vm.program_logs(pid, "DOWN: THE PROBE")
+        log += unred_logs("DOWN: THE PROBE")
         require(log, f"[UNRED] http://10.0.2.2:{closed} DOWN: THE PROBE REFUSED")
         assert any(x[0] == "/health" and x[4] == port2 for x in seen), "the healthy member probed at /health"
         for n in range(3):
             got = ask(f"GET /p{n} HTTP/1.1\r\nHost: site.test\r\n\r\n".encode(), to=reverse)
-            assert got.endswith(f"through the proxy: /p{n}".encode()), (got[-300:], vm.program_logs(pid, f"/p{n}", tries=8)[-1500:])
+            assert got.endswith(f"through the proxy: /p{n}".encode()), (got[-300:], unred_logs(f"/p{n}", tries=8)[-1500:])
             assert [x[4] for x in seen if x[0] == f"/p{n}"] == [port2], seen[-5:]
-        log += vm.program_logs(pid, "site.test/p2")
+        log += unred_logs("site.test/p2")
         assert f"http://10.0.2.2:{port2} DOWN" not in log, log[-2000:]
         assert re.search(rf"\[UNRED\] HTTP 10\.0\.2\.2:\d+ -> 10\.0\.2\.2:{port} \(10\.0\.2\.2\): 200 done, UP \d+ DOWN \d+", log), log[-2000:]
         assert re.search(rf"\[UNRED\] TUNNEL 10\.0\.2\.2:\d+ -> 10\.0\.2\.2:{port} \(10\.0\.2\.2\): 200 done", log), log[-2000:]
@@ -19441,10 +20729,12 @@ def effector_suite(args, disk):
     watcher.start()
     # The broker grants a program the smallest term and volume of its lines, and init keeps that grant across restarts:
     # both lines alike, so the rogue's does not shrink the session's budget.
-    (disk / "netpolicy.txt").write_text(f"effector 10.0.2.2 tcp {server.port} 86400 1000000000\neffector 10.0.2.2 tcp {rogue.port} 86400 1000000000\n")
+    # 750-EFF-0046: the executor's listening line for single-use LAN operations, from QEMU's host alone.
+    (disk / "netpolicy.txt").write_text(f"effector 10.0.2.2 tcp {server.port} 86400 1000000000\neffector 10.0.2.2 tcp {rogue.port} 86400 1000000000\n"
+                                        "listen effector tcp 46171 from 10.0.2.2/32\n")
     (disk / "data" / "effector").mkdir(parents=True, exist_ok=True)
     (disk / "data" / "mode.conf").write_text("development\n")
-    conf = lambda port: f"effector-config 1\nserver https://10.0.2.2:{port}/effector\npin leaf:{server.leaf_pin}\nhostname mind-qemu\nrestart-after 40\n"
+    conf = lambda port: f"effector-config 1\nserver https://10.0.2.2:{port}/effector\npin leaf:{server.leaf_pin}\nhostname mind-qemu\nrestart-after 40\ndirect 10.0.2.15:46171\n"
     (disk / "data" / "effector" / "effector.conf").write_text(conf(server.port))
     (disk / "data" / "effector" / "token").write_text(token + "\n")
     # The owner's policy (750-EFF-0003, 0007): files under data/reports/ and the system log may leave the machine, and
@@ -19454,7 +20744,7 @@ def effector_suite(args, disk):
     package_key = sign_manifest.public_key(app_package.TEST_SEED).hex()
     (disk / "data" / "effector" / "policy").write_text("effector-policy 1\nagent on\ncollect data/reports/\nlog ring\nscreen on\n"
                                                        "deliver data/inbox/\nservice sysmon restart\nmax-bytes 1048576\n"
-                                                       f"packages on\npackage-key memtest {package_key}\n")
+                                                       f"packages on\npackage-key memtest {package_key}\ndirect on\n")
     (disk / "data" / "inbox").mkdir(parents=True, exist_ok=True)
     (disk / "data" / "machine").mkdir(parents=True, exist_ok=True)  # where the shell's `hostname` keeps the name
     report = bytes((i * 7 + 3) % 256 for i in range(50000))  # two of the gateway's 32 KiB pieces
@@ -19540,7 +20830,25 @@ def effector_suite(args, disk):
         assert f"{collect_id}" in audit and f"{outside_id}" in audit, audit[-2000:]
         print(f"PASS: collect_file through the gateway: {len(report)} bytes under the policy's root uploaded with their SHA-256 "
               "and acknowledged completed; a file outside it refused (failed: denied) and not sent; both in the gateway's audit", flush=True)
+        # 750-EFF-0044: the native contract 1.6 in every heartbeat, this boot's ID when it has one, and a native reboot the
+        # owner's policy does not allow (no `reboot on`) answered denied, nothing restarted.
+        record = server.agents[agent]
+        assert record.get("native_contract") == "1.6" and record.get("reboot_allowed") is False and record.get("update_trial_pending") is False, record
+        out = session()
+        booted = re.search(r"EFFECTOR: BOOT ID (\S+) \(NATIVE CONTRACT 1\.6\)", out)
+        assert booted or "EFFECTOR: NO BOOT ID" in out, out[-2000:]
+        assert record.get("boot_id") == (booted[1] if booted else None), record
+        reboot_id = server.queue(agent, "reboot")
+        until(f"EFFECTOR: {reboot_id}: reboot DENIED")
+        deadline = time.monotonic() + 60
+        while not server.operation(reboot_id) and time.monotonic() < deadline:
+            time.sleep(1)
+        result = server.operation(reboot_id)
+        assert result and result["status"] == "denied" and result["result"]["error"] == "reboot not allowed by the owner", result
+        print(f"PASS: the native contract 1.6 (750-EFF-0044): every heartbeat says it, {('boot ' + booted[1]) if booted else 'no boot ID'}, "
+              "reboot not allowed; a native reboot without the owner's reboot on answered denied", flush=True)
         effector_actions_check(vm, server, agent, until, beats)
+        effector_direct_check(vm, server, agent, until)
         effector_packages_check(vm, server, agent, until, args)
         # 801-EFF-0027: a command with a 10-minute term by the server's clock is run, not `command_expired`, though the
         # device's clock is 3 h past it; the log names the offset.
@@ -19570,13 +20878,15 @@ def effector_suite(args, disk):
         # Restarted: the journal read back, every answer already acknowledged; a redelivered command gets its saved
         # answer again, not a new one.
         require(vm.command("svc restart effector"), "effector")
-        until("(22 SAVED RESULTS, 0 TO ACKNOWLEDGE)", 60)
+        # 27 answers: the native reboot's denial (750-EFF-0044), the slow delivery (801-EFF-0039), the two direct_v1
+        # operations (750-EFF-0046) and a refused bench line (100005-EFF-0049) count too.
+        until("(27 SAVED RESULTS, 0 TO ACKNOWLEDGE)", 60)
         server.redeliver(restart_id)
         out = until(f"EFFECTOR: REPEATED {restart_id}: THE SAVED ANSWER AGAIN", 60)
         # Not run again after the restart; the first run's line may have left the log's ring by now.
-        assert f"EFFECTOR: FAILED {restart_id}" not in out.rpartition("(22 SAVED RESULTS, 0 TO ACKNOWLEDGE)")[2], out[-3000:]
+        assert f"EFFECTOR: FAILED {restart_id}" not in out.rpartition("(27 SAVED RESULTS, 0 TO ACKNOWLEDGE)")[2], out[-3000:]
         until(f"EFFECTOR: ACK {restart_id} failed ACCEPTED", 30)
-        print("PASS: restarted by svc, the agent reads its journal back (22 saved results, none to acknowledge again) and "
+        print("PASS: restarted by svc, the agent reads its journal back (27 saved results, none to acknowledge again) and "
               "answers a redelivered command with the saved answer, journaled once", flush=True)
         # 750-EFF-0033 (the Effector project's 81-01): redelivered commands answered before. The last measured result is
         # kept and sent again the same, which the server takes; an older one's is not kept, so it is answered completed
@@ -19661,6 +20971,7 @@ def effector_suite(args, disk):
             until("EFFECTOR: CONNECTED TO 10.0.2.2 (PINNED)", 60)
             print("PASS: stopped by init while a poll hung past the notice, the agent heard the stop notice on its worker, cut "
                   "the poll short, sent shutting_down and ended within the notice; started again, it is back", flush=True)
+            effector_beat_stops_check(vm, server, agent, session, until)
         # 801-EFF-0032: vfs_server restarted under the agent and the gateway, whose file clients of the old instance answer
         # no more. A journal or audit line not written ends the service, init starts it again with new clients, and the
         # commands after it are done; the agent never stays busy for good (the MacBook Pro, 2026-11-14).
@@ -19762,6 +21073,14 @@ def effector_suite(args, disk):
             time.sleep(1)
         answer = server.operation(refused)
         assert answer and answer["status"] == "failed" and answer["result"].get("error") == "journal", (answer, server.operation(first))
+        # 801-EFF-0048: the health check is still answered, unhealthy and naming the journal's failing step.
+        sick = server.queue(agent, "exec_v1", {"command": "health", "run_as": "service", "session": "service", "timeout_seconds": 60})
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline and not (server.operation(sick) or {}).get("status"):
+            time.sleep(1)
+        answer = server.operation(sick)
+        said = (answer or {}).get("result", {}).get("stdout", "")
+        assert answer and said.startswith("unhealthy: ") and "the agent's journal cannot be written (" in said, answer
         beats_then = len(server.beats)
         time.sleep(6)
         assert len(server.beats) > beats_then, "the heartbeats go on with the disk gone"
@@ -19778,7 +21097,7 @@ def effector_suite(args, disk):
             vm.collect()
         restarted = vm.process.poll() is not None or vm.log.count("MIND CORE BOOT: STARTED") > boot_line
         print(f"PASS: the boot disk gone under the agent ({driver} stopped, vfs_server the same): heartbeats went on, a "
-              f"collect_logs was refused `journal` and not run, a reboot was answered completed; init "
+              f"collect_logs was refused `journal` and not run, health answered unhealthy naming the journal (801-EFF-0048), a reboot was answered completed; init "
               f"{'restarted the machine' if restarted else 'did not restart it (it reads the owner policy from the disk: asked of KRN)'}", flush=True)
     finally:
         stop_watch.set()
@@ -20322,6 +21641,303 @@ def refused_release(vm, server, agent, bundle, payload, logged):
           "record and nothing staged as before, and the agent's next heartbeat accepted", flush=True)
 
 
+def direct_request(port, pin, op_id, key, body=b"", timeout=120):
+    """One request of build/direct_lan.py's shape to the agent's LAN listener: TLS 1.3, the leaf's DER SHA-256 checked
+    against `pin` before anything is sent, `POST /direct/{id}` with the one-time key. Returns (status, headers, body)."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname, context.verify_mode, context.minimum_version = False, ssl.CERT_NONE, ssl.TLSVersion.TLSv1_3
+    with socket.create_connection(("127.0.0.1", port), timeout=timeout) as raw, context.wrap_socket(raw) as s:
+        der = s.getpeercert(binary_form=True)
+        assert hashlib.sha256(der).hexdigest() == pin, "the leaf is not the pinned one"
+        s.sendall(f"POST /direct/{op_id} HTTP/1.1\r\nHost: 10.0.2.15:46171\r\nX-Effector-Local-Key: {key.hex()}\r\n"
+                  f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode())
+        for at in range(0, len(body), 1 << 20):
+            s.sendall(body[at:at + (1 << 20)])
+        got = bytearray()
+        while True:
+            try:
+                chunk = s.recv(1 << 20)
+            except (ssl.SSLError, ConnectionError) as e:
+                print(f"NOTE: the direct client's read ended after {len(got)} bytes: {e!r}", flush=True)
+                break
+            if not chunk:
+                break
+            got += chunk
+    head, _, rest = bytes(got).partition(b"\r\n\r\n")
+    lines = head.decode("latin-1").split("\r\n")
+    status = int(lines[0].split(" ")[1]) if lines and lines[0].startswith("HTTP/") else 0
+    headers = {k.strip().lower(): v.strip() for k, _, v in (l.partition(":") for l in lines[1:])}
+    return status, headers, rest
+
+
+def effector_direct_suite(args, disk):
+    """750-EFF-0046: single-use LAN operations (direct_v1, the Effector server's task 115) end to end in QEMU, with the
+    client of build/direct_lan.py's shape on QEMU's host (10.0.2.2 to the guest). The owner's `direct 10.0.2.15:46171`,
+    `direct on`, deliver and collect roots, max-bytes 128 MiB and the listening line from 10.0.2.2/32. The agent's tls
+    client may listen (750-NET-0124). Checked: the offer with the device certificate's pin; exec of `health`; a 100 MiB
+    file put and got back with equal SHA-256; a wrong key refused 403 and the operation then expired unreached; the
+    listener gone after its one request (no replay); a revoked operation cancelled; none of the files' bytes on the
+    server, every outcome in the usual ACK."""
+    sys.path.insert(0, str(ROOT / "tests"))
+    import effector_server  # noqa: E402
+    agent, token = "mind-direct", "mind-effector-test-token"
+    server = effector_server.EffectorFixture(token=token).start()
+    (disk / "netpolicy.txt").write_text(f"effector 10.0.2.2 tcp {server.port} 86400 1000000000\nlisten effector tcp 46171 from 10.0.2.2/32\n")
+    for d in ("data/effector", "data/inbox"):
+        (disk / d).mkdir(parents=True, exist_ok=True)
+    (disk / "data" / "mode.conf").write_text("development\n")
+    (disk / "data" / "effector" / "effector.conf").write_text(
+        f"effector-config 1\nserver https://10.0.2.2:{server.port}/effector\npin leaf:{server.leaf_pin}\nhostname mind-qemu\ndirect 10.0.2.15:46171\n")
+    (disk / "data" / "effector" / "token").write_text(token + "\n")
+    (disk / "data" / "effector" / "agent_id").write_text(agent + "\n")
+    (disk / "data" / "effector" / "policy").write_text("effector-policy 1\nagent on\ncollect data/inbox/\ndeliver data/inbox/\nmax-bytes 134217728\ndirect on\n")
+    port = free_port()
+    network = ["-nic", "none", "-netdev", f"user,id=n0,hostfwd=tcp:127.0.0.1:{port}-:46171", "-device", "virtio-net-pci,netdev=n0"]
+    vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=[*network, "-cpu", "max" if args.arch == "aarch64" else "qemu64,+rdrand"])
+
+    def log():
+        return vm.command("dmesg -s effector", raw=True)
+
+    def wait(line, seconds=120):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            out = log()
+            if line in out:
+                return out
+            time.sleep(1)
+        raise AssertionError((line, log()[-2500:], vm.command("dmesg -s tls", raw=True)[-1000:]))
+
+    def answered(command_id, seconds=600):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            r = server.operation(command_id)
+            if r:
+                return r
+            time.sleep(1)
+        raise AssertionError((command_id, log()[-2500:]))
+    try:
+        deadline = time.monotonic() + 120
+        while "direct" not in server.agents.get(agent, {}) and time.monotonic() < deadline:
+            time.sleep(1)
+        offer = server.agents.get(agent, {}).get("direct")
+        pem = re.search(r"-----BEGIN CERTIFICATE-----\r?\n.*?-----END CERTIFICATE-----", vm.command("tls cert"), re.S)[0].replace("\r", "")
+        pin = hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
+        assert offer == {"address": "10.0.2.15", "port": 46171, "certificate_sha256": pin}, (offer, log()[-1500:])
+
+        def operation(op, payload):
+            key = os.urandom(32)
+            direct = {"peer": "10.0.2.2", "key_sha256": hashlib.sha256(key).hexdigest(), "certificate_sha256": pin}
+            command_id = server.queue_direct(agent, op, payload, direct)
+            wait(f"EFFECTOR: {command_id}: LISTENING ON 10.0.2.15:46171 FOR 10.0.2.2 ALONE")
+            return command_id, key
+        # exec of what the agent runs: health.
+        exec_id, key = operation("exec", {"command": "health", "run_as": "service", "session": "service", "timeout_seconds": 60})
+        status, _, body = direct_request(port, pin, exec_id, key)
+        result = json.loads(body)
+        assert status == 200 and result["status"] == "completed" and result["stdout"].startswith("healthy: up "), (status, body[:300])
+        assert answered(exec_id)["result"]["stdout"] == result["stdout"]
+        # The listener is gone after its one request: a replay finds no one.
+        try:
+            direct_request(port, pin, exec_id, key, timeout=5)
+            replayed = True
+        except (OSError, ssl.SSLError, AssertionError, IndexError, ValueError):
+            replayed = False
+        assert not replayed, "a second request was served"
+        # 100 MiB put, then got back: equal SHA-256, and none of it through the server.
+        big = bytes((i * 31 + 7) & 0xFF for i in range(1 << 16)) * (16 * int(os.environ.get("MIND_DIRECT_MIB", "100")))  # 100 MiB
+        digest = hashlib.sha256(big).hexdigest()
+        put_id, key = operation("deliver_file", {"path": "data/inbox/big.bin", "size": len(big), "sha256": digest, "max_bytes": len(big), "overwrite": True, "timeout_seconds": 900})
+        begun = time.monotonic()
+        status, _, body = direct_request(port, pin, put_id, key, big, timeout=900)
+        put_s = time.monotonic() - begun
+        receipt = json.loads(body)
+        assert status == 200 and receipt["sha256"] == digest and receipt["size"] == len(big) and receipt["direct"] is True, (status, body[:300])
+        assert answered(put_id)["status"] == "completed"
+        get_id, key = operation("collect_file", {"path": "data/inbox/big.bin", "max_bytes": len(big), "timeout_seconds": 900})
+        begun = time.monotonic()
+        status, headers, body = direct_request(port, pin, get_id, key, timeout=900)
+        get_s = time.monotonic() - begun
+        assert status == 200 and headers.get("x-content-sha256") == digest and hashlib.sha256(body).hexdigest() == digest, (status, headers, len(body), log()[-2000:])
+        assert answered(get_id)["status"] == "completed"
+        assert put_id not in server.uploads and get_id not in server.uploads and not any(k.endswith(put_id) for k in server.files), "file bytes on the server"
+        # A wrong key: 403, the listener stays for the right one, and with none within 20 s the operation is unreached.
+        wrong_id, _ = operation("exec", {"command": "health", "run_as": "service", "session": "service", "timeout_seconds": 60})
+        status, _, _ = direct_request(port, pin, wrong_id, os.urandom(32))
+        assert status == 403, status
+        assert answered(wrong_id, 60)["result"]["error"] == "direct_unreachable_or_firewall", server.operation(wrong_id)
+        # Revoked by the server before the request: the agent's check every 3 s ends it.
+        gone_id, _ = operation("exec", {"command": "health", "run_as": "service", "session": "service", "timeout_seconds": 60})
+        server.revoke_direct(gone_id)
+        assert answered(gone_id, 30)["result"]["error"] == "direct_cancelled_or_expired", server.operation(gone_id)
+    finally:
+        (Path(tempfile.gettempdir()) / f"mind-core-effector-direct-{args.arch}.log").write_text(vm.log)
+        vm.close()
+        server.close()
+    mib = len(big) / (1 << 20)
+    print(f"PASS: single-use LAN operations end to end (750-EFF-0046): offered on 10.0.2.15:46171 with the device certificate's "
+          f"pin {pin[:16]}…; exec health served once and not again; {mib:.0f} MiB put in {put_s:.0f} s and got back in {get_s:.0f} s "
+          "with equal SHA-256, none of it through the server; a wrong key refused 403 and the operation expired unreached; a "
+          "revoked one cancelled; every outcome in the usual ACK", flush=True)
+
+
+def effector_direct_check(vm, server, agent, until):
+    """750-EFF-0046: single-use LAN operations. With the owner's `direct 10.0.2.15:46171`, `direct on` and the listening
+    line for QEMU's host, every heartbeat offers them with the device certificate's SHA-256, the pin `tls cert` gives.
+    A direct_v1 naming another pin is refused `direct_not_authorized` before any listener; one naming the device's asks
+    the server's authority (`direct_check`), then listens through tls's server role with the agent's client badged
+    BADGE_TLS_LISTEN (750-NET-0124); with no request within 20 s it is answered `direct_unreachable_or_firewall`. The
+    whole operation is the `effector-direct` suite's."""
+    deadline = time.monotonic() + 60
+    while "direct" not in server.agents[agent] and time.monotonic() < deadline:
+        time.sleep(1)
+    offer = server.agents[agent].get("direct")
+    assert offer and offer["address"] == "10.0.2.15" and offer["port"] == 46171, (server.agents[agent], vm.command("dmesg -s effector", raw=True)[-1500:])
+    pem = re.search(r"-----BEGIN CERTIFICATE-----\r?\n.*?-----END CERTIFICATE-----", vm.command("tls cert"), re.S)[0].replace("\r", "")
+    device = hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
+    assert offer["certificate_sha256"] == device, (offer, device)
+    key_sha = hashlib.sha256(os.urandom(32)).hexdigest()
+    payload = {"command": "health", "run_as": "service", "session": "service", "timeout_seconds": 30}
+
+    def outcome(command_id):
+        until(f"EFFECTOR: {command_id}: direct_v1 ", 90)
+        limit = time.monotonic() + 30
+        while not server.operation(command_id) and time.monotonic() < limit:
+            time.sleep(1)
+        return server.operation(command_id)
+    wrong = server.queue_direct(agent, "exec", payload, {"peer": "10.0.2.2", "key_sha256": key_sha, "certificate_sha256": "00" * 32})
+    result = outcome(wrong)
+    assert result and result["status"] == "failed" and result["result"]["error"] == "direct_not_authorized", result
+    assert wrong not in server.direct_checks, "refused before asking the server"
+    right = server.queue_direct(agent, "exec", payload, {"peer": "10.0.2.2", "key_sha256": key_sha, "certificate_sha256": device})
+    result = outcome(right)
+    assert right in server.direct_checks, server.direct_checks
+    out = vm.command("dmesg -s effector", raw=True)
+    assert result and result["status"] == "failed" and result["result"]["error"] == "direct_unreachable_or_firewall", (result, out[-1500:])
+    require(out, f"EFFECTOR: {right}: LISTENING ON 10.0.2.15:46171 FOR 10.0.2.2 ALONE, 20 S AT MOST")
+    print(f"PASS: single-use LAN operations offered (750-EFF-0046): 10.0.2.15:46171 with the device certificate's SHA-256 "
+          f"{device[:16]}…; another pin refused direct_not_authorized before any listener; the device's pin asked the "
+          "server's authority and listened for 10.0.2.2 alone, unreached after 20 s", flush=True)
+
+
+def effector_beat_stops_check(vm, server, agent, session, until):
+    """801-EFF-0039's ends: the heartbeat worker killed from the shell in a slow delivery is started again after its
+    pause, and the next long action has heartbeats again, one worker's; init's stop in a slow delivery while the worker
+    sends, and in one whose worker's new connection hangs before its TLS handshake, sends shutting_down within the
+    notice and no heartbeat after it."""
+    slow = bytes((i * 29 + 11) % 256 for i in range(512 * 1024))
+    digest = hashlib.sha256(slow).hexdigest()
+    workers = lambda: [int(p) for p in re.findall(r"EFFECTOR: HEARTBEATS GO ON DURING LONG ACTIONS \(WORKER PID=(\d+)\)", session())]
+
+    def delivery(command_id, pause=1.5):
+        published = server.publish(slow, command_id=command_id)
+        server.inject("/api/commands/file", "slow_download", pause)
+        server.queue(agent, "deliver_file", {"path": f"data/inbox/{command_id}.bin", "max_bytes": 1048576, "timeout_seconds": 120, **published}, command_id=command_id)
+
+    def worker_beats(command_id, total):
+        return [b for b in server.beats_since(total) if b.get("agent_id") == agent and b.get("busy") and "agent_time" not in b
+                and (b.get("executing_commands") or [{}])[0].get("command_id") == command_id]
+
+    def worker_sends(command_id, total, seconds=60):
+        deadline = time.monotonic() + seconds
+        while not worker_beats(command_id, total):
+            assert time.monotonic() < deadline, ("no worker heartbeat", command_id, session()[-2500:])
+            time.sleep(0.2)
+
+    def stop():
+        # init's lines after this stop's notice alone; then the agent's heartbeats since `total` end with shutting_down.
+        pid = vm.services()["effector"]
+        require(vm.command("svc stop effector"), "effector")
+        notice, after = f"[INIT] STOP NOTICE TO effector (PID {pid})", ""
+        deadline = time.monotonic() + 30
+        while not re.search(r"\[INIT\] effector (ENDED WITHIN|KILLED AFTER) THE NOTICE", after) and time.monotonic() < deadline:
+            time.sleep(0.5)
+            after = vm.command("dmesg -s init", raw=True).rpartition(notice)[2]
+        assert "[INIT] effector ENDED WITHIN THE NOTICE" in after and "KILLED AFTER THE NOTICE" not in after, (notice, after[-2000:], session()[-2500:])
+
+    def last_is_shutting_down(total):
+        states = [b.get("system_state") for b in server.beats_since(total) if b.get("agent_id") == agent]
+        assert states and states[-1] == "shutting_down" and states.count("shutting_down") == 1, states[-8:]
+        return len(states)
+
+    def start():
+        starts, known = session().count(f"EFFECTOR: AGENT {agent} TO 10.0.2.2/effector"), len(workers())
+        require(vm.command("svc start effector"), "effector")
+        deadline = time.monotonic() + 90
+        while len(workers()) == known and time.monotonic() < deadline:
+            time.sleep(1)
+        assert session().count(f"EFFECTOR: AGENT {agent} TO 10.0.2.2/effector") > starts and len(workers()) > known, session()[-2500:]
+        until("EFFECTOR: CONNECTED TO 10.0.2.2 (PINNED)", 60)
+
+    def answered(command_id):
+        # The delivery the stop cut short, delivered again: answered once, before the next one's slow download is set.
+        server.redeliver(command_id)
+        deadline = time.monotonic() + 120
+        while not (server.operation(command_id) or {}).get("status"):
+            assert time.monotonic() < deadline, ("no answer", command_id, session()[-2500:])
+            time.sleep(1)
+        return server.operation(command_id)["status"]
+
+    # The worker killed in a delivery: the delivery ends whole, the session sees the worker's end once the action is
+    # over, and starts another after 5 s; the next delivery's heartbeats come from it.
+    total, first = server.beats_total, workers()[-1]
+    delivery("beat-killed")
+    worker_sends("beat-killed", total)
+    # Not raw: the harness turns the PID the log shows back into the guest's (to_real).
+    require(vm.command(f"kill {first}"), f"KILLED PID={first}")
+    until("EFFECTOR: ACK beat-killed completed WITH ITS RESULT ACCEPTED", 120)
+    assert server.operation("beat-killed")["result"]["stdout"] == f"delivered data/inbox/beat-killed.bin {len(slow)} {digest}", server.operation("beat-killed")
+    deadline = time.monotonic() + 60
+    while workers()[-1] == first and time.monotonic() < deadline:
+        time.sleep(1)
+    out = session()
+    assert workers()[-1] != first, out[-2500:]
+    assert re.search(r"EFFECTOR: THE HEARTBEAT WORKER ENDED \(REASON 0x[0-9A-F]+\)", out) and "EFFECTOR: THE HEARTBEAT WORKER STARTS AGAIN IN 5 S" in out, out[-2500:]
+    total = server.beats_total
+    delivery("beat-again")
+    out = until("EFFECTOR: ACK beat-again completed WITH ITS RESULT ACCEPTED", 120)
+    sent = re.findall(r"EFFECTOR: beat-again: (\d+) HEARTBEATS SENT BY THE WORKER MEANWHILE", out)
+    held = worker_beats("beat-again", total)
+    assert sent and int(sent[-1]) >= 4 and len(held) >= 4, (sent, len(held), out[-2000:])
+    # One sender: the worker's heartbeats in the delivery come a heartbeat period apart, not two at a time.
+    assert len(held) <= int(sent[-1]) + 1, (len(held), sent)
+    # init's stop while the worker sends in a delivery: shutting_down within the notice, nothing after it.
+    total = server.beats_total
+    delivery("beat-stopped")
+    worker_sends("beat-stopped", total)
+    stop()
+    time.sleep(3)
+    stopped_beats = last_is_shutting_down(total)
+    start()
+    # The gateway's transfer of the stopped session is dropped when its successor calls, so the delivery again is done.
+    assert answered("beat-stopped") == "completed", (server.operation("beat-stopped"), vm.command("dmesg -s effector_gw", raw=True)[-1500:])
+    require(vm.command("dmesg -s effector_gw", raw=True), "[EFFECTOR_GW] A TRANSFER WHOSE SESSION ENDED WAS DROPPED")
+    assert server.operation("beat-stopped")["result"]["stdout"] == f"delivered data/inbox/beat-stopped.bin {len(slow)} {digest}", server.operation("beat-stopped")
+    # init's stop while the worker's new connection hangs before its handshake: the fixture drops one of the worker's
+    # heartbeats, so it connects again 2 s later, and that connection waits 8 s. The session ends the worker before
+    # its shutting_down, which goes within the notice; nothing of the worker's comes after the wait either.
+    total, stalled = server.beats_total, server.stalled
+    delivery("beat-hung", 2.0)
+    worker_sends("beat-hung", total)
+    server.stall_handshake(8)
+    server.inject("/api/heartbeat", "drop")
+    deadline = time.monotonic() + 15
+    while server.stalled == stalled:
+        assert time.monotonic() < deadline, ("the worker opened no new connection", session()[-2500:])
+        time.sleep(0.1)
+    time.sleep(0.5)
+    stop()
+    require(session(), "EFFECTOR: THE HEARTBEAT WORKER'S REQUEST WAS ON THE WAY: THE WORKER ENDED FIRST")
+    time.sleep(10)  # the connection's wait is over: a worker left alive would send now
+    hung_beats = last_is_shutting_down(total)
+    start()
+    assert answered("beat-hung") == "completed", (server.operation("beat-hung"), vm.command("dmesg -s effector_gw", raw=True)[-1500:])
+    print("PASS: the heartbeat worker's ends (801-EFF-0039): killed in a delivery, it was started again after 5 s and the "
+          f"next delivery had {sent[-1]} of its heartbeats, one sender; init's stop while it sent ({stopped_beats} heartbeats), "
+          f"and while its new connection hung before the handshake ({hung_beats}), ended within the notice with shutting_down "
+          "last; the worker on the way was ended first; each delivery cut short, delivered again, was done whole, the gateway "
+          "dropping the stopped session's transfer", flush=True)
+
+
 def effector_actions_check(vm, server, agent, until, beats):
     """750-EFF-0007, 0014: the gateway's other actions as the suite's policy allows them, and the agent's telemetry."""
     # The screen as a PNG, inline in the ACK as the server's other agents send it; the gateway audits the capture.
@@ -20369,6 +21985,26 @@ def effector_actions_check(vm, server, agent, until, beats):
     # The answer names the file as the gateway read it back under its name (750-EFF-0021).
     receipt = server.operation("deliver-1")["result"]["stdout"]
     assert receipt == f"delivered data/inbox/d.txt {len(delivery)} {hashlib.sha256(delivery).hexdigest()}", receipt
+    # 801-EFF-0039: a slow delivery (eight 64 KiB pieces, 1.5 s apart) holds the session about 10 s; the heartbeat worker
+    # sends meanwhile, every heartbeat period, naming the command busy, and stops once the session is free.
+    slow = bytes((i * 13 + 7) % 256 for i in range(512 * 1024))
+    published = server.publish(slow, command_id="deliver-slow")
+    server.inject("/api/commands/file", "slow_download", 1.5)
+    first = len(beats)
+    server.queue(agent, "deliver_file", {"path": "data/inbox/slow.bin", "max_bytes": 1048576, "timeout_seconds": 120, **published}, command_id="deliver-slow")
+    out = until("EFFECTOR: ACK deliver-slow completed WITH ITS RESULT ACCEPTED", 120)
+    sent = re.search(r"EFFECTOR: deliver-slow: (\d+) HEARTBEATS SENT BY THE WORKER MEANWHILE", out)
+    assert sent and int(sent[1]) >= 4, out[-2500:]
+    window = beats[first:]
+    gaps = [b - a for a, b in zip(window, window[1:])]
+    assert len(window) >= 6 and max(gaps) < 4.0, (len(window), max(gaps, default=None))
+    held = [b for b in list(server.beats) if b.get("busy") and b.get("executing_commands", [{}])[0].get("command_id") == "deliver-slow"]
+    # The worker's carry no agent_time (it would be stale); the session's own, once the answer waits, do.
+    assert any("agent_time" not in b for b in held), held[-2:]
+    assert server.operation("deliver-slow")["result"]["stdout"] == f"delivered data/inbox/slow.bin {len(slow)} {hashlib.sha256(slow).hexdigest()}", server.operation("deliver-slow")
+    print(f"PASS: heartbeats during a long action (801-EFF-0039): a {len(slow) // 1024} KiB delivery held the session ~10 s, "
+          f"the heartbeat worker sent {sent[1]} meanwhile naming the command busy, heartbeats at most {max(gaps):.1f} s apart; "
+          "the file whole by its SHA-256", flush=True)
     server.publish(b"x", command_id="deliver-2")
     server.queue(agent, "deliver_file", {"path": "data/elsewhere.txt", "max_bytes": 10, "size": 1, "sha256": hashlib.sha256(b"x").hexdigest()}, command_id="deliver-2")
     until("EFFECTOR: ACK deliver-2 failed ACCEPTED")
@@ -20379,6 +22015,12 @@ def effector_actions_check(vm, server, agent, until, beats):
     until(f"EFFECTOR: ACK {reboot_id} failed ACCEPTED")
     assert server.operation(reboot_id)["result"]["error"] == "denied", server.operation(reboot_id)
     require(vm.command("dmesg -s effector_gw", raw=True), f"{reboot_id} reboot?in?10000?ms denied refused")
+    # 100005-EFF-0049: panelgrid's controls ride `exec` as `panelgrid <line>`; without the owner's `bench on` the gateway
+    # refuses the line, audited, and no program is asked.
+    bench_id = server.queue(agent, "exec_v1", {"command": "panelgrid status --session 1 --seq 1", "run_as": "service", "session": "service", "timeout_seconds": 60})
+    until(f"EFFECTOR: ACK {bench_id} failed ACCEPTED")
+    assert server.operation(bench_id)["result"]["error"] == "denied", server.operation(bench_id)
+    require(vm.command("dmesg -s effector_gw", raw=True), f"{bench_id} bench?status?--session?1?--seq?1 denied refused")
     # The server's health check runs `exec` of the program's health command, `health` (750-EFF-0022).
     health_id = server.queue(agent, "exec_v1", {"command": "health", "run_as": "service", "session": "service", "timeout_seconds": 60})
     until(f"EFFECTOR: ACK {health_id} completed WITH ITS RESULT ACCEPTED")
@@ -21351,7 +22993,7 @@ def seed_check(args):
 
         def held():
             out = Path(temp) / "RANDOM.out"
-            subprocess.run(["mcopy", "-o", "-i", part, "::MIND/RANDOM", str(out)], env=MTOOLS_ENV, check=True, capture_output=True)
+            subprocess.run(["mcopy", "-n", "-o", "-i", part, "::MIND/RANDOM", str(out)], env=MTOOLS_ENV, check=True, capture_output=True)
             return out.read_bytes()
 
         def boot(renewed, first=False):
@@ -22137,14 +23779,16 @@ def netbench_suite(args, disk):
 
 
 # The aquarium's keys at their defaults: data/wm.conf's line ends with them, after the pointer's (000-APP-0171), its
-# intelligence's (000-APP-0174), then its colours' (000-APP-0175), its palette (000-APP-0181) and its workload's (000-APP-0180).
+# intelligence's (000-APP-0174), then its colours' (000-APP-0175), its palette (000-APP-0181), its workload's (000-APP-0180)
+# and the tilt's steering (100005-APP-0206).
 AQUARIUM_KEYS = ("aquarium-motion = aquarium; aquarium-speed = 5; aquarium-fish = 3; aquarium-brightness = 90; aquarium-fps = 10; "
                  "aquarium-animation = on; aquarium-seed = random; aquarium-follow = auto; aquarium-showcase-anemone = 30; "
                  "aquarium-showcase-travel = 45; aquarium-showcase-fish = 40; aquarium-showcase-blend = 5; aquarium-intelligence = off; "
                  "aquarium-brain = cpu; aquarium-brain-rate = 4; aquarium-brain-budget = 2000; aquarium-water = on; aquarium-sand = on; "
-                 "aquarium-palette = bright; aquarium-fish-cap = auto; aquarium-beams = 100; aquarium-detail = normal")
-# The keys data/wm.conf's line ends with: the aquarium's, the desk's (177-APP-0094), then wm at each boot (000-APP-0178).
-LAST_KEYS = f"{AQUARIUM_KEYS}; desk = auto; desktop = off"
+                 "aquarium-palette = bright; aquarium-fish-cap = auto; aquarium-beams = 100; aquarium-detail = normal; aquarium-steer = off; aquarium-horizon = screen")
+# The keys data/wm.conf's line ends with: the aquarium's, the desk's (177-APP-0094), wm at each boot (000-APP-0178), then
+# touch mode (100005-APP-0197) and the desk's shortcuts (100005-APP-0203).
+LAST_KEYS = f"{AQUARIUM_KEYS}; desk = auto; desktop = off; touch = auto; shortcuts = none; safe-area = on; safe-insets = auto; whole-screen = none"
 
 
 def wm_suite(vm):
@@ -22511,6 +24155,13 @@ def wm_suite(vm):
     out, screen, colour = desktop_alone("background = none")
     require(out, "[WM] BACKGROUND background = none;")
     assert all(screen[row].count(canon("░")) > 150 for row in (5, 25, 45)), screen[5]
+    # The safe area given by hand (100005-APP-0198): the top bar below the screen's top 64 px, the status line above its
+    # foot's 32 px, the margins the plain desk.
+    out, screen, colour = desktop_alone("background = none; safe-insets = 64 0 32 0 24")
+    require(out, "[WM] SAFE AREA 64 0 32 0 PX, CORNERS 24 PX")
+    require(out, "; safe-area = on; safe-insets = 64 0 32 0 24")
+    assert all(screen[row] == canon("░") * len(screen[row]) for row in (0, 1, 2, 3, -2, -1)), screen[:5] + screen[-3:]
+    assert screen[4].startswith(canon(" wm │")) and not screen[-3].startswith(canon("░")), (screen[4], screen[-3])
     near = lambda got, want: max(abs(a - b) for a, b in zip(got, want)) <= 2
     for picture in ("sky.bmp", "sky.png", "sky.jpg"):
         out, screen, colour = desktop_alone(f"background = image data/{picture}")
@@ -22658,7 +24309,8 @@ def wm_suite(vm):
           f"({lit} points of 7040 changed), let go at Alt+Q; desk = auto with one screen lends nothing", flush=True)
     require(vm.command("rm data/wm.conf"), "OK")
     require(vm.command('write ram:fmrun.msh print("FM RAN IT")'), "WROTE")  # for fm's Enter on a script (000-APP-0067)
-    print("PASS: wm background: data/wm.conf's none keeps the desktop's ░ cells; a BMP, a PNG and a JPEG cover the "
+    print("PASS: wm background: data/wm.conf's none keeps the desktop's ░ cells; with safe-insets 64 0 32 0 24 the top bar "
+          "under four rows of them and the status line over two (100005-APP-0198); a BMP, a PNG and a JPEG cover the "
           f"desktop; the aurora pattern at speed 20 moves fast, its first frame drawn in {frame[1]} ms; combined, the "
           f"picture keeps its colours under the moving light ({kept} of {len(points)} points), its frame in {both[1]} ms; "
           f"the aquarium's reef of seed 7 on {reef[1]}x{reef[2]} cells in {reef[3]} KiB, {glyphs} glyphs read off the screen, "
@@ -22811,9 +24463,16 @@ def wm_suite(vm):
         return state()
 
     def point(x, y):
-        # From the cell the last state line names; its pixel within the cell stays the same.
-        px, py = map(int, re.findall(r"POINTER=(\d+),(\d+)", "".join(seen))[-1])
-        for move in mouse_moves((x - px) * 8, (y - py) * 16):
+        # From the cell the last state line names, its pixel within the cell kept. When it names none, the pointer is
+        # where wm last put it (a scale's change puts it in the screen's middle): from the grid's corner, where it stops.
+        last = re.findall(r"\[WM\] MODE=.*$", "".join(seen), re.M)[-1]
+        named = re.search(r"POINTER=(\d+),(\d+)", last)
+        if named:
+            px, py = map(int, named.groups())
+            moves = mouse_moves((x - px) * 8, (y - py) * 16)
+        else:
+            moves = mouse_moves(-2000, -1200) + mouse_moves(x * 8 + 4, y * 16 + 8)
+        for move in moves:
             vm.hmp(move)
             time.sleep(.05)
 
@@ -22986,7 +24645,7 @@ def wm_suite(vm):
         assert mode == "SETTINGS", mode
         print("PASS: wm top bar: with a window in front, the items before Settings are in more ▼'s menu, opened by a click; "
               "Settings stay on the bar right of it, and a click opens them", flush=True)
-        keys(*["down"] * 5, text="SETTINGS=Screen")
+        keys(*["down"] * 7, text="SETTINGS=Screen")
         keys("ret", text="SETTINGS=Screen:Scale")
         screen_has("Scale       < auto (100%) >")
         keys("right", text=f"; scale = 100; pointer = auto; pointer-colour = white; {LAST_KEYS}; SAVED")
@@ -23009,12 +24668,19 @@ def wm_suite(vm):
         else:
             raise AssertionError(rows)
         assert len(rows) == 33 and len(rows[0]) == 106, (len(rows), len(rows[0]))
+        # 100005-KRN-0391 seen in wm: in the top bar and Settings' Scale row, a one-pixel stroke weighs 1.5 screen
+        # pixels across, at an even font column and an odd one alike (nearest-pixel stretching gave 2 and 1).
+        weights = stroke_weights(vm, (12, 24), [0] + [i for i, row in enumerate(rows) if canon("Scale       < 150% >") in row])
+        even, odd = [w for c, w in weights if c % 2 == 0], [w for c, w in weights if c % 2]
+        uneven = [(c, round(w, 2)) for c, w in weights if abs(w - 1.5) > .12]
+        assert len(even) >= 20 and len(odd) >= 20 and not uneven, (len(even), len(odd), uneven[:20])
         keys("left", text="[WM] SCALE 100%: CELLS OF 8X16 PIXELS, 160X50 OF THEM")
         keys("left", text=f"; scale = auto; pointer = auto; pointer-colour = white; {LAST_KEYS}; SAVED")
         screen_has("Scale       < auto (100%) >")
         print("PASS: wm scale: auto gives 100% on 1280 × 800; Settings' screen page set 150% (12 × 24 cells, 106 × 33 of "
               "them, the frames in the same share of the screen, the text read at that cell, kept in data/wm.conf), then "
-              "100% and auto again", flush=True)
+              f"100% and auto again; at 150% {len(even)} one-pixel strokes at even font columns and {len(odd)} at odd ones "
+              f"each weigh 1.5 pixels across ({min(even + odd):.2f} to {max(even + odd):.2f}, 100005-KRN-0391)", flush=True)
         # The pointer's rows: 200% and yellow, drawn so where the mouse moved it; then auto and white again.
         require("".join(seen), "[WM] POINTER SIZE 100% (AUTO): 8X12 PIXELS, WHITE")
         keys("down", text="SETTINGS=Screen:Pointer")
@@ -23065,7 +24731,7 @@ def wm_suite(vm):
         assert (max(mx) - min(mx) + 1, max(my) - min(my) + 1) == (12, 18), (min(mx), max(mx), min(my), max(my))
         # pointer = none past the largest size: no arrow drawn, before or after the mouse moves, its moves still taken.
         keys("alt-s", text="MODE=SETTINGS")
-        keys(*["down"] * 5, text="SETTINGS=Screen")
+        keys(*["down"] * 7, text="SETTINGS=Screen")
         keys("ret", text="SETTINGS=Screen:Scale")
         keys("down", text="SETTINGS=Screen:Pointer")
         for size in ["250", "300", "400", "500", "600", "800"]:
@@ -23097,11 +24763,27 @@ def wm_suite(vm):
         keys("down", text="SETTINGS=Screen:Colour")
         keys("down", text="SETTINGS=Screen:Mode")
         keys("down", text="SETTINGS=Screen:At boot")
-        keys("ret", text="; desk = auto; desktop = on; SAVED")
+        keys("ret", text="; desk = auto; desktop = on; touch = auto; shortcuts = none; safe-area = on; safe-insets = auto; whole-screen = none; SAVED")
         screen_has("At boot     [x]  wm, started by the shell after autorun.msh")
         keys("ret", text=f"; {LAST_KEYS}; SAVED")
+        # 100005-APP-0197: Touch, below At boot, goes on, off and back to auto, which is off on QEMU's landscape screen.
+        keys("down", text="SETTINGS=Screen:Touch")
+        screen_has("Touch       < auto > off")
+        keys("ret", text="; touch = on; shortcuts = none; safe-area = on; safe-insets = auto; whole-screen = none; SAVED")
+        until("[WM] TOUCH ON (ON, THE PANEL 1280X800)")
+        keys("ret", text="; touch = off; shortcuts = none; safe-area = on; safe-insets = auto; whole-screen = none; SAVED")
+        until("[WM] TOUCH OFF (OFF, THE PANEL 1280X800)")
+        keys("ret", text=f"; {LAST_KEYS}; SAVED")
+        # 100005-APP-0198: Safe area, below Touch, goes off and on again; QEMU's screen gives no insets, so nothing moves.
+        keys("down", text="SETTINGS=Screen:Safe area")
+        screen_has("Safe area   [x]  clear of the board's notch and corners")
+        keys("ret", text="; shortcuts = none; safe-area = off; safe-insets = auto; whole-screen = none; SAVED")
+        screen_has("Safe area   [ ]  the whole screen")
+        keys("ret", text=f"; {LAST_KEYS}; SAVED")
         keys("esc", text="MODE=NORMAL")
-        print("PASS: wm settings: the screen page's At boot row turned desktop on in data/wm.conf and off again (000-APP-0178)", flush=True)
+        print("PASS: wm settings: the screen page's At boot row turned desktop on in data/wm.conf and off again (000-APP-0178); "
+              "its Touch row turned touch mode on and off, then auto, kept there (100005-APP-0197); its Safe area row turned the safe area "
+              "off and on (100005-APP-0198)", flush=True)
         print("PASS: wm pointer: Settings' screen page set it to 200% and yellow (108 yellow pixels on the screen, the arrow's "
               "fill at twice its size); moved out of Settings, the arrow whole at its new place and nothing left where it was; then none past "
               "800% (no arrow drawn, the mouse's moves taken), "
@@ -23121,7 +24803,7 @@ def wm_suite(vm):
         # The keyboard page (000-APP-0048, shell.wit 1.10): the layout read from the shell, → Russian set at once through
         # it (no question, no window of the shell's), ← US again; the page stays open.
         keys("alt-s", text="MODE=SETTINGS")
-        keys("down", "ret", text="SETTINGS=Keyboard:Layout")
+        keys(*["down"] * 3, "ret", text="SETTINGS=Keyboard:Layout")
         screen_has("Layout      < US (QWERTY) >")
         keys("right", text="[WM] SET KEYBOARD Russian")
         until("THE SHELL SET THE KEYBOARD: Ru, CtrlOrAltShift AT ONCE")
@@ -23134,12 +24816,55 @@ def wm_suite(vm):
         print("PASS: wm settings: the keyboard page read the layout from the shell, set Russian and US again at once through "
               "it, with no question and no window of the shell's", flush=True)
 
+    def values_and_run_by_the_mouse():
+        # 100005-APP-0208: a click on a Settings value's < steps it down and on its > up; a drag along its row, as a
+        # finger's swipe, steps it when the button comes up. 100005-APP-0209: the Run window's Cancel closes it, as a
+        # finger on a phone without Esc does.
+        def logged_after(mark, text):
+            while text not in "".join(seen)[mark:]:
+                wait(text, lines=0)
+
+        keys("alt-s", text="MODE=SETTINGS")
+        keys("ret")
+        time.sleep(.3)
+        screen = screen_text(vm)
+        vm.serial(enter=False)
+        row = canon("Contrast    < 20% >")
+        y = next(i for i, line in enumerate(screen) if row in line)
+        x = screen[y].index(row) + 12  # the value's <
+        steps = []
+        for at, want in ((x, 15), (x + 6, 20)):
+            mark = len("".join(seen))
+            point(at, y)
+            mouse("mouse_button 1", "mouse_button 0", lines=2)
+            logged_after(mark, f"; contrast = {want}; ")
+            steps.append(want)
+        for cells, want in ((4, 25), (-4, 20)):
+            mark = len("".join(seen))
+            point(x + 10, y)
+            mouse("mouse_button 1", *mouse_moves(cells * 8, 0), "mouse_button 0", lines=2)
+            logged_after(mark, f"; contrast = {want}; ")
+            steps.append(want)
+        assert last_state().startswith("MODE=SETTINGS"), last_state()
+        keys("esc", text="MODE=NORMAL")
+        keys("alt-r", text="MODE=RUN")
+        time.sleep(.3)
+        screen = screen_text(vm)
+        vm.serial(enter=False)
+        y = next(i for i, line in enumerate(screen) if canon("[ Run ]  [ Cancel ]") in line)
+        x = screen[y].index(canon("[ Cancel ]"))
+        point(x + 4, y)
+        mode, _, _ = mouse("mouse_button 1", "mouse_button 0", lines=2)
+        assert mode == "NORMAL", last_state()
+        print(f"PASS: wm settings by the mouse (100005-APP-0208): Contrast's < and > clicked, then dragged 4 cells right and "
+              f"left along its row: {' → '.join(map(str, [20] + steps))} %; the Run window closed by its Cancel (100005-APP-0209)", flush=True)
+
     def clock_from_settings():
         # The date and time page (000-APP-0055): the year one on, set by the shell at once for wm (000-APP-0060: no
         # question and no window of the shell's), shown on the page, which stays open; then back.
         def page():
             keys("alt-s", text="MODE=SETTINGS")
-            keys("down", "down", "ret", text="SETTINGS=Date and time:Year")
+            keys(*["down"] * 4, "ret", text="SETTINGS=Date and time:Year")
             return shown_year()
 
         def shown_year(want=None):
@@ -23269,16 +24994,22 @@ def wm_suite(vm):
                 vm.hmp("sendkey ret")
                 vm.serial(enter=False)
                 command, question = POWER[name.split(">")[-1]]
+
+                def shows(text):
+                    # `text` on a row, one cell of it perhaps under wm's pointer, which reads as "?" (round 243's gate)
+                    t = canon(text)
+                    return any(sum(a != b and b != "?" for a, b in zip(t, row[i:i + len(t)])) == 0 and sum(a != b for a, b in zip(t, row[i:i + len(t)])) <= 1
+                               for row in screen for i in range(len(row) - len(t) + 1))
                 screen = []
                 for _ in range(40):
                     time.sleep(.3)
                     screen = screen_text(vm)
                     vm.serial(enter=False)
-                    if any(canon(question) in row for row in screen):
+                    if shows(question):
                         break
                 else:
                     raise AssertionError((name, screen))
-                assert any(canon(f"{command}    (ASKED BY PID") in row for row in screen), screen
+                assert shows(f"{command}    (ASKED BY PID"), screen
                 vm.hmp("sendkey n")
                 vm.serial(enter=False)
                 until(f'THE SHELL RAN "{command}"')
@@ -23335,47 +25066,52 @@ def wm_suite(vm):
               f"each in a window (closed again){'; ' + '; '.join(said) if said else ''}", flush=True)
 
     def settings_react():
-        # 000-APP-0056: each row of Settings' background page changes and is changed back (Left steps back, Enter ticks a
+        # 000-APP-0056: each row of Settings' background pages changes and is changed back (Left steps back, Enter ticks a
         # box again), and the image's file with nothing typed says what to do; each page to read says so on Enter; Enter
-        # on a field of the date page sets the clock at once.
+        # on a field of the date page sets the clock at once. The background's rows on its three pages (100005-APP-0214).
         kept = re.findall(r"\[WM\] SETTINGS ([^\n]*); SAVED", "".join(seen))[-1]
-        rows = ["Picture", "Image file", "Pattern", "Speed", "Contrast", "Complexity", "Brightness", "Time", "Seconds", "Time size", "Date", "CPU load",
-                "Free memory", "Battery", "Network", "Text size", "Place", "Face", "Frames"]
+        pages = [("Picture", ["Picture", "Image file", "Pattern", "Contrast", "Complexity"]),
+                 ("Time and CPU", ["Brightness", "Time", "Seconds", "Time size", "Date", "CPU load", "Free memory", "Battery", "Network", "Text size", "Place", "Face"]),
+                 ("Motion", ["Speed", "Frames"])]
         keys("alt-s", text="MODE=SETTINGS")
-        keys("ret", text="SETTINGS=Background:Picture")
         changed = 0
-        for index, row in enumerate(rows):
-            if index:
-                keys("down", text=f"SETTINGS=Background:{row}")
-            if row == "Image file":
-                # Enter with nothing typed browses data/ for the picture (000-APP-0072); Esc goes back, Enter on a
-                # picture sets it; the picture row puts none back, through combined.
-                keys("ret", text="BROWSE=data:..")
-                screen_has("Choose the picture (BMP, PNG, JPEG): data")
-                keys("esc", text="SETTINGS=Background:Image file")
-                keys("f3", text="BROWSE=data:..")
-                # Directories come first: data/media/ when a screenshot or a recording made it before (000-APP-0089).
-                keys("down", text="BROWSE=data:")
-                if last_state().endswith("BROWSE=data:media"):
-                    keys("down", text="BROWSE=data:sky.bmp")
-                assert last_state().endswith("BROWSE=data:sky.bmp"), last_state()
-                keys("down", text="BROWSE=data:sky.jpg")
-                keys("ret", text="[WM] SETTINGS background = image data/sky.jpg;")
-                assert last_state().endswith("SETTINGS=Background:Image file"), last_state()
-                keys("up", text="SETTINGS=Background:Picture")
-                keys("right", text="[WM] SETTINGS background = combined data/sky.jpg;")  # under the pattern (000-APP-0100)
-                keys("right", text="[WM] SETTINGS background = aquarium;")  # the reef (000-APP-0171)
-                require("".join(seen), "[WM] AQUARIUM SEED ")
-                keys("right", text="[WM] SETTINGS ")
+        for at, (page, rows) in enumerate(pages):
+            if at:
+                keys("tab", text=f"SETTINGS={pages[at - 1][0]}")
+                keys("down", text=f"SETTINGS={page}")
+            keys("ret", text=f"SETTINGS={page}:{rows[0]}")
+            for index, row in enumerate(rows):
+                if index:
+                    keys("down", text=f"SETTINGS={page}:{row}")
+                if row == "Image file":
+                    # Enter with nothing typed browses data/ for the picture (000-APP-0072); Esc goes back, Enter on a
+                    # picture sets it; the picture row puts none back, through combined.
+                    keys("ret", text="BROWSE=data:..")
+                    screen_has("Choose the picture (BMP, PNG, JPEG): data")
+                    keys("esc", text="SETTINGS=Picture:Image file")
+                    keys("f3", text="BROWSE=data:..")
+                    # Directories come first: data/media/ when a screenshot or a recording made it before (000-APP-0089).
+                    keys("down", text="BROWSE=data:")
+                    if last_state().endswith("BROWSE=data:media"):
+                        keys("down", text="BROWSE=data:sky.bmp")
+                    assert last_state().endswith("BROWSE=data:sky.bmp"), last_state()
+                    keys("down", text="BROWSE=data:sky.jpg")
+                    keys("ret", text="[WM] SETTINGS background = image data/sky.jpg;")
+                    assert last_state().endswith("SETTINGS=Picture:Image file"), last_state()
+                    keys("up", text="SETTINGS=Picture:Picture")
+                    keys("right", text="[WM] SETTINGS background = combined data/sky.jpg;")  # under the pattern (000-APP-0100)
+                    keys("right", text="[WM] SETTINGS background = aquarium;")  # the reef (000-APP-0171)
+                    require("".join(seen), "[WM] AQUARIUM SEED ")
+                    keys("right", text="[WM] SETTINGS ")
+                    assert re.findall(r"\[WM\] SETTINGS ([^\n]*); SAVED", seen[-1])[-1] == kept, (row, seen[-1])
+                    keys("down", text="SETTINGS=Picture:Image file")
+                    continue
+                keys("ret", text="[WM] SETTINGS ")
+                assert re.findall(r"\[WM\] SETTINGS ([^\n]*); SAVED", seen[-1])[-1] != kept, (row, seen[-1])
+                keys("ret" if row in ("Time", "Seconds", "Date", "CPU load", "Free memory", "Battery", "Network") else "left", text="[WM] SETTINGS ")
                 assert re.findall(r"\[WM\] SETTINGS ([^\n]*); SAVED", seen[-1])[-1] == kept, (row, seen[-1])
-                keys("down", text="SETTINGS=Background:Image file")
-                continue
-            keys("ret", text="[WM] SETTINGS ")
-            assert re.findall(r"\[WM\] SETTINGS ([^\n]*); SAVED", seen[-1])[-1] != kept, (row, seen[-1])
-            keys("ret" if row in ("Time", "Seconds", "Date", "CPU load", "Free memory", "Battery", "Network") else "left", text="[WM] SETTINGS ")
-            assert re.findall(r"\[WM\] SETTINGS ([^\n]*); SAVED", seen[-1])[-1] == kept, (row, seen[-1])
-            changed += 1
-        keys("tab", text="SETTINGS=Background")
+                changed += 1
+        keys("tab", text="SETTINGS=Motion")
         # The keyboard page is entered (000-APP-0048, keyboard_from_settings); the sound page too (000-APP-0076): with no
         # sound card here, it shows the shell's line saying so (the audio suite sets a level from it; the screen page
         # sets the scale, 000-APP-0061, scale_from_settings).
@@ -23424,7 +25160,7 @@ def wm_suite(vm):
         while wifi in state()[2]:
             wait()
         keys("alt-s", text="MODE=SETTINGS")
-        keys("down", "down", text="SETTINGS=Date and time")
+        keys(*["down"] * 4, text="SETTINGS=Date and time")
         keys("ret", text="SETTINGS=Date and time:Year")
         # Enter on each field sets the clock to the fields too, at once (000-APP-0060): the fields show the clock, so it
         # stays as it was; no window of the shell's opens, and Settings stay open on the field.
@@ -23444,7 +25180,7 @@ def wm_suite(vm):
             assert last_state().startswith(f"MODE=SETTINGS") and last_state().split("SETTINGS=", 2)[-1].startswith(f"Date and time:{field}"), (field, last_state())
         assert not [m for m in windows_re.findall("".join(seen)) if m[0] not in known], "no window opened"
         keys("esc", text="MODE=NORMAL")
-        print(f"PASS: wm settings: each of the {changed} rows of the background page changed and changed back, the image's "
+        print(f"PASS: wm settings: each of the {changed} rows of the background's three pages changed and changed back, the image's "
               "file with nothing typed says what to do, each page to read says so, the network page's Wi-Fi row starts wifi, and Enter on each of the date page's "
               "six fields set the clock at once, with no window of the shell's", flush=True)
 
@@ -23651,11 +25387,379 @@ def wm_suite(vm):
     until(f"GONE {ended}")
     while ended in state()[2]:
         wait()
-    # Settings (000-APP-0048): Alt+S opens them at the background's page; the picture goes to an image (data/background.bmp
+
+    def pixwin_window():
+        # 205-APP-0194: pixwin, the example of a pixel window, on its own synthetic source (-s: no camera needed), at
+        # most 5 refreshes a second, a closed view opening again after 12 s. Resized twice; arrows and a click reach it
+        # (the marker white where the click was); paused, its picture stays as it was and it is not drawn again; closed,
+        # its surface is given back while the source goes on; opened again with the source further on; Esc ends it.
+        bars = [bytes.fromhex(c) for c in ("e04040", "40c040", "4060e0", "e0c040")]
+
+        def showing(window):
+            for _ in range(20):
+                time.sleep(.3)
+                counts = colours(window, bars)
+                if all(n > 100 for n in counts.values()):
+                    return counts
+            raise AssertionError(counts)
+
+        def content(window):
+            # The window's content as rows of RGB bytes, from a screenshot.
+            _, size, _, pixels = vm.screenshot().split(b"\n", 3)
+            vm.serial(enter=False)
+            width = int(size.split()[0])
+            x, y, w, h = state()[2][window]
+            return [pixels[(py * width + (x + 1) * 8) * 3:(py * width + (x + w - 1) * 8) * 3] for py in range((y + 1) * 16, (y + h - 1) * 16)]
+
+        said = []  # what pixwin logged, as `logs` hands it over
+
+        def asked(pid):
+            # pixwin's log since the last look and what `stat` says of it, while wm waits in the background.
+            vm.background(wm_pid)
+            said.append(vm.command(f"logs {pid}"))
+            stat = vm.command(f"stat {pid}")
+            vm.send(f"fg {wm_pid}\n")
+            vm.expect(f"FOREGROUND PID={wm_pid}")
+            mapped = re.search(r"MAPPED=(\d+)", stat)
+            assert mapped, stat
+            return int(mapped[1])
+
+        mark = len(seen)
+        run_line("pixwin -s -r 5 -o 12", "STARTED pixwin")
+        pid = re.findall(r"\[WM\] STARTED pixwin PID (\d+)", "".join(seen[mark:]))[-1]
+        while not any(m[1] == pid for m in windows_re.findall("".join(seen[mark:]))):
+            wait("[WM] WINDOW", lines=0)
+        view = next(int(m[0]) for m in windows_re.findall("".join(seen[mark:])) if m[1] == pid)
+        while state()[1] != view:
+            wait()
+        assert state()[2][view][2:] == (42, 17), state()  # 320 × 240 in its frame
+        showing(view)
+        # Resized twice: the left half, then Alt+0 back to its own 320 × 240.
+        keys("alt-left")
+        until(f"[WM] PIXELS {view} 624X736")
+        larger = showing(view)
+        at = len("".join(seen))
+        keys("alt-0")
+        while f"[WM] PIXELS {view} 320X240" not in "".join(seen)[at:]:
+            wait(f"[WM] PIXELS {view} 320X240", lines=0)
+        def tap(cell):
+            # 205-KRN-0394, window.wit 2.0: a click on the grid's cell over the content's cell 5,3, at wm's cell of `cell`
+            # screen pixels. wm names the content's pixel under the pointer and the pointer's pixel of the grid; the
+            # content's pixel is in cell 5,3 and pixwin's marker goes there. With the pointer moved off, the screen shows
+            # the marker's white at the grid's pixel of the click, which shows that pixel of the content at this scale.
+            cw, ch = cell
+            x, y, _, _ = state()[2][view]
+            # from the grid's corner, where the pointer stops, to the middle of the cell: a scale's change puts the
+            # pointer in the screen's middle, and a move alone prints no state line to read it from
+            for move in mouse_moves(-2000, -1200) + mouse_moves((x + 1 + 5) * cw + cw // 2, (y + 1 + 3) * ch + ch // 2):
+                vm.hmp(move)
+                time.sleep(.05)
+            mark = len("".join(seen))
+            mouse("mouse_button 1", "mouse_button 0", lines=2)
+            pressed = re.compile(rf"\[WM\] POINTER {view} AT (\d+),(\d+) PIXEL, THE POINTER AT (\d+),(\d+) OF THE GRID BUTTONS=1 ")
+            while not pressed.search("".join(seen)[mark:]):
+                wait(f"[WM] POINTER {view} AT ", lines=0)
+            px, py, gx, gy = map(int, pressed.search("".join(seen)[mark:]).groups())
+            assert (gx // cw, gy // ch) == (x + 1 + 5, y + 1 + 3) and (px // 8, py // 16) == (5, 3), (px, py, gx, gy, x, y)
+            for move in mouse_moves(12 * cw, 4 * ch):
+                vm.hmp(move)
+                time.sleep(.05)
+            for _ in range(20):
+                time.sleep(.3)
+                _, size, _, pixels = vm.screenshot().split(b"\n", 3)
+                vm.serial(enter=False)
+                width, height = map(int, size.split())
+                sx, sy = width % cw // 2 + gx, height % ch // 2 + gy  # mind::tui centres the grid
+                if pixels[(sy * width + sx) * 3:(sy * width + sx) * 3 + 3] == b"\xff\xff\xff":
+                    return px, py, gx, gy
+            raise AssertionError(f"no marker at the click's pixel {gx},{gy} of the grid (content {px},{py})")
+
+        # Arrows move the marker from the middle; a click puts it on the content's pixel under the pointer.
+        keys("right", "right", "down")
+        tapped = [tap((8, 16))]
+        # At 150 % (12 × 24 cells) the click's pixel is the content's pixel under it too; then auto (100 %) again, and
+        # Alt+0 gives the window back its 320 × 240.
+        keys("alt-s", text="MODE=SETTINGS")
+        keys(*["down"] * 7, text="SETTINGS=Screen")
+        keys("ret", text="SETTINGS=Screen:Scale")
+        keys("right", text="; scale = 100; ")
+        keys("right", text="[WM] SCALE 150%: CELLS OF 12X24 PIXELS, 106X33 OF THEM")
+        keys("esc", text="MODE=NORMAL")
+        while state()[1] != view:
+            wait()
+        tapped.append(tap((12, 24)))
+        keys("alt-s", text="MODE=SETTINGS")
+        keys(*["down"] * 7, text="SETTINGS=Screen")
+        keys("ret", text="SETTINGS=Screen:Scale")
+        keys("left", text="[WM] SCALE 100%: CELLS OF 8X16 PIXELS, 160X50 OF THEM")
+        keys("left", text="; scale = auto; ")
+        keys("esc", text="MODE=NORMAL")
+        while state()[1] != view:
+            wait()
+        if state()[2][view][2:] != (42, 17):
+            at = len("".join(seen))
+            keys("alt-0")
+            while f"[WM] PIXELS {view} 320X240" not in "".join(seen)[at:]:
+                wait(f"[WM] PIXELS {view} 320X240", lines=0)
+        # The bars move; paused (Enter) the picture stays as it was for 3 s; Enter again resumes it.
+        moving = content(view)
+        time.sleep(.6)
+        assert content(view) != moving, "the picture moves"
+        keys("ret")
+        time.sleep(.5)
+        still = content(view)
+        time.sleep(3)
+        assert content(view) == still, "paused, the view is not drawn again"
+        keys("ret")
+        time.sleep(.5)
+        mapped_open = asked(pid)
+        # Closed: its surface is unmapped and the source goes on; 12 s later a new view of the same source opens.
+        keys("alt-w", text=f"CLOSE {view}")
+        until(f"GONE {view}")
+        while view in state()[2]:
+            wait()
+        mapped_closed = asked(pid)
+        assert mapped_open - mapped_closed >= 1280 * 800 * 4, (mapped_open, mapped_closed)
+        while sum(m[1] == pid for m in windows_re.findall("".join(seen[mark:]))) < 2:
+            wait("[WM] WINDOW", lines=0, timeout=30)
+        again = [int(m[0]) for m in windows_re.findall("".join(seen[mark:])) if m[1] == pid][-1]
+        while state()[1] != again:
+            wait()
+        showing(again)
+        mapped_again = asked(pid)
+        assert abs(mapped_again - mapped_open) <= 65536, (mapped_open, mapped_again)
+        log = to_ordinal("".join(said))
+        opened = re.findall(r"\[PIXWIN\] VIEW (\d) OPENED: WINDOW \d+, 320X240 WITH ROOM FOR 1280X800; THE SOURCE AT FRAME (\d+)", log)
+        assert [n for n, _ in opened] == ["1", "2"], log
+        for line in ("[PIXWIN] SOURCE synthetic 320X240 AT 25/S; AT MOST 5 REFRESHES A SECOND; A CLOSED VIEW OPENS AGAIN AFTER 12 S",
+                     "[PIXWIN] VIEW 1 SIZE 624X736", "[PIXWIN] VIEW 1 SIZE 320X240", "[PIXWIN] KEY RIGHT: MARKER 168,120",
+                     "[PIXWIN] KEY RIGHT: MARKER 176,120", "[PIXWIN] KEY DOWN: MARKER 176,128"):
+            require(log, line)
+        for px, py, _, _ in tapped:
+            require(log, f"[PIXWIN] CLICK AT PIXEL {px},{py}: MARKER {px},{py}")
+        paused = re.search(r"\[PIXWIN\] RESUMED AFTER (\d+) MS: (\d+) REFRESHES WHILE PAUSED, THE SOURCE FROM FRAME (\d+) TO (\d+)", log)
+        assert paused and int(paused[2]) == 0 and int(paused[1]) >= 3000, log
+        assert int(paused[4]) - int(paused[3]) >= 25 * (int(paused[1]) - 500) // 1000, paused[0]
+        closed = re.search(r"\[PIXWIN\] VIEW 1 CLOSED AFTER (\d+) MS: (\d+) REFRESHES, ITS SURFACE GIVEN BACK; THE SOURCE AT FRAME (\d+), GOING ON", log)
+        assert closed and 0 < int(closed[2]) <= 5 * int(closed[1]) // 1000 + 1, log
+        assert int(opened[1][1]) - int(closed[3]) >= 25 * 11, (closed[0], opened[1])
+        keys("esc")
+        until(f"GONE {again}")
+        while again in state()[2]:
+            wait()
+        print(f"PASS: wm: pixwin (205-APP-0194), a pixel window on its synthetic source: resized to 624 × 736 ({sum(larger.values())} of "
+              f"its bars' points) and back to 320 × 240, arrows and a click moved its marker (205-KRN-0394: a click at 100 % on the "
+              f"grid's pixel {tapped[0][2]},{tapped[0][3]} named the content's pixel {tapped[0][0]},{tapped[0][1]}, at 150 % "
+              f"{tapped[1][2]},{tapped[1][3]} named {tapped[1][0]},{tapped[1][1]}, each white there on the screen), "
+              f"{closed[2]} refreshes in {closed[1]} ms at most 5 a second, paused {paused[1]} ms with the picture unchanged and "
+              f"0 refreshes while the source went from frame {paused[3]} to {paused[4]}, closed with {(mapped_open - mapped_closed) // 1024} "
+              f"KiB of its surface unmapped while the source went on, opened again 12 s later at frame {opened[1][1]}, and Esc "
+              "ended it", flush=True)
+
+    pixwin_window()
+
+    def panelgrid_window():
+        # 100005-APP-0213: panelgrid, one screen's whole raster for a camera (window.wit 2.1). Started from the run line, its
+        # console names the screens; `start` opens its pattern window and asks for the screen whole, which wm grants only
+        # after the user's yes. Granted, the pattern covers the raster at 1:1 from its corner (the white edge on the
+        # screen's corner pixels, the frames' lines at their insets) and each frame is acknowledged once wm counted it
+        # handed on. Right shows the next; Esc stops the session and gives the desk back, whose next click is a click; a
+        # key of wm (Alt+F) ends a second grant; Esc at the console ends panelgrid.
+        said = {}  # each panelgrid's log, by its PID: `logs` drains it
+        dark = bytes.fromhex("081522")
+
+        def logged(pid, text, timeout=20):
+            # panelgrid's log, until it has `text`, while wm waits in the background.
+            deadline = time.monotonic() + timeout
+            while True:
+                vm.background(wm_pid)
+                said.setdefault(pid, []).append(vm.command(f"logs {pid}"))
+                vm.send(f"fg {wm_pid}\n")
+                vm.expect(f"FOREGROUND PID={wm_pid}")
+                log = to_ordinal("".join(said[pid]))
+                if text in log:
+                    return log
+                if time.monotonic() > deadline:
+                    raise AssertionError((text, log[-3000:]))
+                time.sleep(.5)
+
+        def typed(line):
+            names = [{" ": "spc", "-": "minus", ".": "dot", "_": "shift-minus"}.get(c, f"shift-{c.lower()}" if c.isupper() else c) for c in line]
+            keys(*names, "ret")
+
+        def screen(width, height, settled):
+            # The screen's pixels as a function of (x, y), once `settled` holds of it.
+            for _ in range(30):
+                time.sleep(.3)
+                _, size, _, pixels = vm.screenshot().split(b"\n", 3)
+                vm.serial(enter=False)
+                assert tuple(map(int, size.split())) == (width, height), size
+                px = lambda x, y: pixels[(y * width + x) * 3:(y * width + x) * 3 + 3]
+                if settled(px):
+                    return px
+            raise AssertionError([px(x, y) for x, y in ((0, 0), (width - 1, height - 1), (4, height // 3))])
+
+        def granted(name, session):
+            mark = len(seen)
+            typed(f"start --screen {name}")
+            # This session's ask: an earlier session's WHOLE lines are in `seen` already.
+            if "ASKED, SCREEN" not in "".join(seen[mark:]):
+                wait("ASKED, SCREEN", lines=0)
+            asked = re.search(r"\[WM\] WHOLE (\d+) ASKED, SCREEN 0", "".join(seen[mark:]))
+            assert asked, "".join(seen[mark:])[-2000:]
+            view = int(asked[1])
+            while not last_state().startswith("MODE=GRANT"):
+                wait()
+            keys("left")  # Refuse is chosen first; Allow is left of it
+            keys("ret", text=f"[WM] WHOLE {view} GRANTED, SCREEN 0")
+            return view
+
+        mark = len(seen)
+        run_line("panelgrid", "STARTED panelgrid")
+        pid = re.findall(r"\[WM\] STARTED panelgrid PID (\d+)", "".join(seen[mark:]))[-1]
+        while not windows_of(pid):
+            wait("[WM] WINDOW", lines=0)
+        console = windows_of(pid)[0]
+        while state()[1] != console:
+            wait()
+        listed = re.search(r"\[PANELGRID\] SCREENS: (\S+) (\d+)x(\d+)", logged(pid, "[PANELGRID] SCREENS: "))
+        name, width, height = listed[1], int(listed[2]), int(listed[3])
+        view = granted(name, 1)
+        corners = ((0, 0), (width - 1, 0), (0, height - 1), (width - 1, height - 1))
+        white = b"\xff\xff\xff"
+        px = screen(width, height, lambda px: all(px(x, y) == white for x, y in corners))
+        # The frames at 1:1: a line at insets 4, 8 and 12 from the left edge, the field between.
+        y = height // 3
+        assert all(px(x, y) != dark for x in (4, 8, 12)) and all(px(x, y) == dark for x in (1, 5, 9, 13)), [px(x, y) for x in range(14)]
+        log = logged(pid, "[PANELGRID] SUBMITTED SESSION 1 FRAME 0 ")
+        require(log, f"[PANELGRID] GRANTED {name} WHOLE: {width}x{height} IN GENERATION ")
+        first = re.search(rf"\[PANELGRID\] SUBMITTED SESSION 1 FRAME 0 GENERATION (\d+) RASTER {width}x{height} TURNS 0 PATTERN frames AT (\d+) MS", log)
+        assert first, log[-2000:]
+        # Right: the next pattern, the 16-pixel grid from 0, acknowledged in the same generation.
+        keys("right")
+        log = logged(pid, "[PANELGRID] SUBMITTED SESSION 1 FRAME 1 ")
+        second = re.search(rf"\[PANELGRID\] SUBMITTED SESSION 1 FRAME 1 GENERATION {first[1]} RASTER {width}x{height} TURNS 0 PATTERN grid step 16 offset 0 AT (\d+) MS", log)
+        assert second and int(second[1]) > int(first[2]), log[-2000:]
+        y = 16 * 20 + 5
+        screen(width, height, lambda px: px(16, y) == white and px(32, y) == white and px(17, y) == dark and px(31, y) == dark)
+        # Esc in the pattern stops the session: its window goes, the screen back to the desk, and a click is a click.
+        keys("esc")
+        until(f"GONE {view}")
+        while view in state()[2]:
+            wait()
+        until(f"[WM] WHOLE {view} ENDED")
+        screen(width, height, lambda px: px(0, 0) != white or px(width - 1, height - 1) != white)
+        mode, _, _ = mouse("mouse_button 1", "mouse_button 0", lines=2)
+        assert mode == "NORMAL", last_state()
+        log = logged(pid, "[PANELGRID] OK SESSION 1 STOPPED")
+        require(log, "[PANELGRID] OK SESSION 1 STOPPED  <- stop")
+        # Each frame acknowledged once: the one drawn for the desk before the grant is not.
+        assert [log.count(f"SUBMITTED SESSION 1 FRAME {n} ") for n in (0, 1)] == [1, 1], log[-2000:]
+        # A second session: a key of wm ends its grant, and panelgrid ends the session with it.
+        if state()[1] != console:
+            front(console)
+        again = granted(name, 2)
+        screen(width, height, lambda px: all(px(x, y) == white for x, y in corners))
+        keys("alt-f", text=f"[WM] WHOLE {again} ENDED: a key of wm")
+        until(f"GONE {again}")
+        while again in state()[2]:
+            wait()
+        log = logged(pid, "[PANELGRID] ENDED SESSION 2: the window manager ended the grant")
+        # Esc at the console's empty line ends panelgrid.
+        if state()[1] != console:
+            front(console)
+        keys("esc")
+        until(f"GONE {console}")
+        while console in state()[2]:
+            wait()
+
+        def acknowledged(pid, view, stop):
+            # Granted: the pattern on the raster, frame 0 acknowledged once; `stop` (a key in the pattern) gives the desk back.
+            screen(width, height, lambda px: all(px(x, y) == white for x, y in corners))
+            log = logged(pid, "[PANELGRID] SUBMITTED SESSION 1 FRAME 0 ")
+            assert re.search(rf"\[PANELGRID\] SUBMITTED SESSION 1 FRAME 0 GENERATION \d+ RASTER {width}x{height} TURNS 0 PATTERN frames AT", log), log[-2000:]
+            keys(stop)
+            until(f"GONE {view}")
+            while view in state()[2]:
+                wait()
+            until(f"[WM] WHOLE {view} ENDED")
+            screen(width, height, lambda px: px(0, 0) != white or px(width - 1, height - 1) != white)
+            mode, _, _ = mouse("mouse_button 1", "mouse_button 0", lines=2)
+            assert mode == "NORMAL", last_state()
+            log = logged(pid, "[PANELGRID] OK SESSION 1 STOPPED")
+            assert log.count("SUBMITTED SESSION 1 FRAME 0 ") == 1, log[-2000:]
+
+        def ended(console):
+            # Esc at the console's empty line ends panelgrid.
+            if state()[1] != console:
+                front(console)
+            keys("esc")
+            until(f"GONE {console}")
+            while console in state()[2]:
+                wait()
+
+        # From the launcher (Alt+P): Tests and performance, then panelgrid.
+        at = lambda: re.search(r"MENU=(.*)$", last_state())[1]
+        keys("alt-p", "down", text="MODE=MENU")
+        for _ in range(40):
+            if at() == "Tests and performance":
+                break
+            keys("down")
+        keys("right")
+        for _ in range(10):
+            if at() == "Tests and performance>panelgrid":
+                break
+            keys("down")
+        assert at() == "Tests and performance>panelgrid", at()
+        mark = len(seen)
+        keys("ret", text="STARTED panelgrid")
+        pid = re.findall(r"\[WM\] STARTED panelgrid PID (\d+)", "".join(seen[mark:]))[-1]
+        while not windows_of(pid):
+            wait("[WM] WINDOW", lines=0)
+        console = windows_of(pid)[0]
+        while state()[1] != console:
+            wait()
+        logged(pid, f"[PANELGRID] SCREENS: {name} {width}x{height}")
+        acknowledged(pid, granted(name, 1), "q")
+        ended(console)
+        # From the shell's window: its arguments are the first command, so the screen is asked for at once.
+        shell = open_shell()
+        known = {m[1] for m in windows_re.findall("".join(seen))}
+        mark = len(seen)
+        line = f"panelgrid start --screen {name}"
+        vm.send_bytes(line.encode() + b"\r")
+        wait(lines=len(line) + 1)
+        if "ASKED, SCREEN" not in "".join(seen[mark:]):
+            wait("ASKED, SCREEN", lines=0)
+        asked = re.search(r"\[WM\] WHOLE (\d+) ASKED, SCREEN 0", "".join(seen[mark:]))
+        assert asked, "".join(seen[mark:])[-2000:]
+        view = int(asked[1])
+        pid = next(m[1] for m in windows_re.findall("".join(seen)) if m[1] not in known)
+        console = windows_of(pid)[0]
+        while not last_state().startswith("MODE=GRANT"):
+            wait()
+        keys("left")
+        keys("ret", text=f"[WM] WHOLE {view} GRANTED, SCREEN 0")
+        acknowledged(pid, view, "esc")
+        ended(console)
+        if state()[1] != shell:
+            front(shell)
+        close_shell(shell)
+        print(f"PASS: wm: panelgrid (100005-APP-0213) from the run line: its console named {name} {width} × {height}; `start` asked "
+              f"for it whole and wm granted it after the user's yes; the frames and then the 16-pixel grid covered the raster at "
+              f"1:1 (the white edge on its four corner pixels, lines at their insets), each frame SUBMITTED once wm counted it "
+              f"handed on (generation {first[1]}); Esc stopped the session and gave the desk back, whose next click was a click; "
+              "Alt+F ended a second grant and the session with it; Esc at the console ended panelgrid. Started from the launcher "
+              "(Tests and performance) and from the shell's window (`panelgrid start --screen`), each frame 0 was SUBMITTED once; "
+              "q and Esc stopped them, and the next click was a click", flush=True)
+        return name, width, height
+
+    panel_screen = panelgrid_window()
+    # Settings (000-APP-0048): Alt+S opens them at the background's picture page (100005-APP-0214); the picture goes to an image (data/background.bmp
     # is not there: the pattern, and a notice), then to none, and the desktop's free cells are the ░ cells at once; the
     # choice is kept in data/wm.conf for the next wm (checked as it starts again below).
     keys("alt-s", text="MODE=SETTINGS")
-    assert last_state().endswith("SETTINGS=Background"), last_state()
+    assert last_state().endswith("SETTINGS=Picture"), last_state()
     keys("ret")
     keys("right", text="[WM] SETTINGS background = image data/background.bmp")
     keys("right", text="[WM] SETTINGS background = combined data/background.bmp")  # the image under the pattern (000-APP-0100)
@@ -23673,6 +25777,7 @@ def wm_suite(vm):
           "the desktop follows at once, and data/wm.conf keeps it", flush=True)
     clock_from_settings()
     keyboard_from_settings()
+    values_and_run_by_the_mouse()
     every_entry_reacts()
     settings_react()
     full_screen_and_list(fm, clock, top)
@@ -23720,6 +25825,45 @@ def wm_suite(vm):
           f"alone ({summary[1]} frames, {summary[2]} coded, 320x176) with REC on its frame; programs get only what wm holds; "
           "a program that ended at once with a failure leaves its message and status in its window until a key; "
           "leaving and a killed wm keep the programs and the next wm restores the places; close all ends them", flush=True)
+    # The owner's list (100005-APP-0213): data/wm.conf's whole-screen names panelgrid, so the screen it asks for is given
+    # without the question, by its task's name in the kernel's list; Esc gives it back.
+    name, width, height = panel_screen
+    require(vm.command("write data/wm.conf background = none; whole-screen = panelgrid"), "WROTE")
+    seen.clear()
+    read[0] = len(vm.log)
+    vm.send(f"wm panelgrid start --screen {name},\n")
+    out = wait("[WM] READY", lines=0)
+    listed_wm = int(re.search(r"STARTED PID=(\d+) NAME=wm FOREGROUND", out)[1])
+    deadline = time.monotonic() + 60  # panelgrid starts with wm, then waits for its screens
+    while "ON THE OWNER'S LIST" not in "".join(seen):
+        assert time.monotonic() < deadline, "".join(seen)[-2000:]
+        time.sleep(.2)
+        wait(lines=0)
+    text = "".join(seen)
+    view = int(re.search(r"\[WM\] WHOLE (\d+) GRANTED, SCREEN 0, ON THE OWNER'S LIST", text)[1])
+    assert "ASKED, SCREEN" not in text and "MODE=GRANT" not in text, text[-2000:]
+    pid = re.findall(r"\[WM\] STARTED panelgrid PID (\d+)", text)[-1]
+    said = []
+    for _ in range(40):
+        time.sleep(.5)
+        vm.background(listed_wm)
+        said.append(vm.command(f"logs {pid}"))
+        vm.send(f"fg {listed_wm}\n")
+        vm.expect(f"FOREGROUND PID={listed_wm}")
+        log = to_ordinal("".join(said))
+        if "[PANELGRID] SUBMITTED SESSION 1 FRAME 0 " in log:
+            break
+    else:
+        raise AssertionError(log[-2000:])
+    require(log, f"[PANELGRID] GRANTED {name} WHOLE: {width}x{height} IN GENERATION ")
+    keys("esc")
+    until(f"[WM] WHOLE {view} ENDED")
+    vm.hmp("sendkey alt-x"); vm.serial(enter=False)
+    require(wait("CLOSE ALL:", lines=0).replace("\n", ""), "CLOSE ALL: 1 WINDOWS")
+    time.sleep(1); vm.collect(); vm.output = ""
+    require(vm.command("write data/wm.conf background = none"), "WROTE")
+    print(f"PASS: wm: the owner's list (100005-APP-0213): with whole-screen = panelgrid in data/wm.conf, `wm panelgrid start "
+          f"--screen {name}` was given the screen whole without the question, by its task's name; frame 0 SUBMITTED; Esc gave it back", flush=True)
     # The shell killed while wm runs (ASR's request; the maintainer, 2026-10-22: "wm must not fall in such cases"): init
     # starts it again, and the new shell gives the wm still running the screen; wm's keys then work as before.
     seen.clear()
@@ -23944,6 +26088,85 @@ def usb_suite(vm):
           "driver restarts, a keyboard on a second xHCI", flush=True)
 
 
+def touch_mode(vm):
+    """wm's touch mode (100005-APP-0197, 100005-APP-0203), QEMU's VirtIO tablet standing in for a touch panel: it is no
+    phone (MC-12.1). At 100 % on 1280 x 800 a target is 9 x 5 cells (72 x 80 pixels). The icon opens the launcher, a tap
+    enters Files, holding fm pins it without starting it, the desk's shortcut starts fm; the on-screen keyboard's icon shows
+    its keys and ▼ hides them, Run shows them and a word typed on them starts a program; the next wm keeps the shortcut;
+    holding it offers to remove it, and Remove does."""
+    def touch_at(cx, cy, text, hold=0.0):
+        # A finger on the middle of cell (cx, cy) for `hold` seconds; the log once `text` came.
+        start = len(vm.log)
+        vm.tablet_at(cx * 8 + 4, cy * 16 + 8)
+        time.sleep(.1)
+        for down in (True, False):
+            vm.qmp("input-send-event", events=[{"type": "btn", "data": {"down": down, "button": "left"}}])
+            time.sleep(hold if down else .1)
+        return logged(vm, start, text, timeout=15)
+
+    def wm(text):
+        # wm started; once ready, the catalogue read (the launcher is not changed while it is open).
+        start = len(vm.log)
+        vm.send("wm\n")
+        out = logged(vm, start, text, timeout=180)
+        return logged(vm, start, "[WM] PROGRAMS: ", timeout=120) and out
+
+    vm.command("mkdir data")
+    require(vm.command("write data/wm.conf touch = on"), "WROTE")
+    require(wm("[WM] READY"), "[WM] TOUCH ON (ON, THE PANEL 1280X800)")
+    touch_at(4, 46, "LAUNCHER=top SCROLL=0")  # the icon: the bottom-left 9 x 5 cells of the desk
+    touch_at(25, 13, "LAUNCHER=Files SCROLL=0")  # Files, after the shell's window: rows 11 to 15 below the head's 5
+    out = touch_at(25, 8, "SHORTCUTS=fm", hold=.9)  # fm, Files' first: held, so pinned and not started
+    require(out, "[WM] SHORTCUTS fm: fm; SAVED")
+    assert "[WM] STARTED fm" not in out, "a hold started fm"
+    touch_at(10, 4, "[WM] STARTED fm")  # the shortcut's tile, at the desk's top-left
+
+    # The on-screen keyboard (100005-APP-0197 item 5): at 1280 x 800 and 100 % its four rows of 5 cells lie on rows 29
+    # to 48, above the status line, 22 half keys across the 160 cells.
+    def key(row, start, width):
+        x0, x1 = 160 * start // 22, 160 * (start + width) // 22
+        return (x0 + x1 - 1) // 2, 29 + 5 * row + 1
+
+    def state(start):
+        # The state wm logged last since `start`, once the finger's lift came too.
+        time.sleep(.5); vm.collect()
+        return [l for l in to_ordinal(ANSI.sub("", vm.log[start:]).replace("\r", "")).splitlines() if "[WM] MODE=" in l][-1]
+
+    start = len(vm.log)
+    touch_at(14, 46, "KEYBOARD=EN")  # its icon, right of the launcher's
+    assert "MODE=NORMAL" in state(start) and "KEYBOARD=EN" in state(start), state(start)
+    start = len(vm.log)
+    touch_at(*key(3, 20, 2), "TOUCH=ON")  # ▼, at the bottom row's right (its last 2 half keys, 100005-APP-0212)
+    assert "KEYBOARD" not in state(start), state(start)
+    # Run asks for text: the keys show with it; "clock" and ↵ typed on them start clock, and the keys go with Run.
+    start = len(vm.log)
+    vm.hmp("sendkey alt-r"); vm.serial(enter=False)
+    logged(vm, start, "KEYBOARD=EN", timeout=12)
+    assert "MODE=RUN" in state(start), state(start)
+    for at in (key(2, 8, 2), key(1, 18, 2), key(0, 17, 2), key(2, 8, 2), key(1, 16, 2)):  # c l o c k
+        touch_at(*at, "MODE=RUN")
+    start = len(vm.log)
+    touch_at(*key(3, 18, 2), "[WM] STARTED clock")  # ↵, left of ▼ (the arrows ← ↑ ↓ → before it, 100005-APP-0212)
+    assert "MODE=NORMAL" in state(start) and "KEYBOARD" not in state(start), state(start)
+    start = len(vm.log)
+    vm.hmp("sendkey alt-x"); vm.serial(enter=False)
+    require(logged(vm, start, "RESUMED.", timeout=12).replace("\n", ""), "CLOSE ALL: 2 WINDOWS")
+    time.sleep(1); vm.collect(); vm.output = ""
+    require(vm.command("cat data/wm.conf"), "shortcuts = fm: fm")
+    require(wm("[WM] READY"), "; touch = on; shortcuts = fm: fm")
+    require(touch_at(10, 4, "UNPIN=fm", hold=.9), "MODE=UNPIN")
+    touch_at(70, 26, "[WM] SHORTCUTS none; SAVED")  # Remove, in the offer at the desk's middle
+    start = len(vm.log)
+    vm.hmp("sendkey alt-q"); vm.serial(enter=False)
+    require(logged(vm, start, "RESUMED.", timeout=12).replace("\n", ""), "DETACHED: 0 WINDOWS KEPT")
+    time.sleep(1); vm.collect(); vm.output = ""
+    vm.command("rm data/wm.conf")
+    print("PASS: wm touch mode (100005-APP-0197, 100005-APP-0203) with QEMU's VirtIO tablet for a finger: data/wm.conf's touch = on, "
+          "the icon opened the launcher, a tap entered Files, holding fm pinned it without starting it, the desk's shortcut "
+          "started fm, the keyboard's icon showed its keys and ▼ hid them, Run showed them and clock typed on them with ↵ "
+          "started clock, the next wm kept the shortcut, holding it offered to remove it and Remove did", flush=True)
+
+
 def tablet_suite(vm, wav):
     """The VirtIO tablet (issue 161): the host's pointer as a position, so the system's pointer is where the host's is
     and reaches the edges of the screen — fm's key bar in the bottom right corner, wm's buttons at the right edge."""
@@ -24083,6 +26306,7 @@ def tablet_suite(vm, wav):
     require(logged(vm, start, "RESUMED.", timeout=12).replace("\n", ""), "CLOSE ALL: 4 WINDOWS")
     time.sleep(1); vm.collect(); vm.output = ""
     assert task_rows_reaped(vm) == {}, task_rows(vm)
+    touch_mode(vm)
     vm.close()
     import struct, wave
     with wave.open(str(wav)) as audio:
@@ -24308,6 +26532,106 @@ def reef_check(args, disk):
           f"first minute and {scene[-1][7]} MiB at the end; {rate:.1f} frames a second of {args.reef_fps}, {drawn:.0f} ms each on average; a key to wm's state line in {latencies[len(latencies) // 2]:.0f} ms "
           f"(median of {len(latencies)}), {latencies[-1]:.0f} ms at most, through QEMU's monitor", flush=True)
 
+
+
+# 205-APP-0193: the stages of `[WM] INPUT TO PRESENT`, each as p50/p95/worst in ms.
+INPUT_TO_PRESENT = (r"\[WM\] INPUT TO PRESENT: (\d+) PASSES WITH (\d+) EVENTS, AT MOST (\d+) IN ONE, IN (\d+\.\d) S; MS AS P50/P95/WORST: "
+                    r"WAITING AT MOST ([\d./]+), TO ITS FRAME ([\d./]+), ITS FRAME ([\d./]+), IN ALL ([\d./]+); "
+                    r"(?:NONE WITH A BACKGROUND FRAME IN OR JUST BEFORE THEM|(\d+) WITH A BACKGROUND FRAME IN OR JUST BEFORE THEM, IN ALL ([\d./]+)); "
+                    r"(?:NO SLEEP ENDED OVER (\d+) MS LATE|(\d+) SLEEPS? ENDED OVER (\d+) MS LATE, AT MOST ([\d.]+) MS)")
+
+
+def latency_check(args, disk):
+    """205-APP-0193: where a pointer move's time goes in wm, at the screen size --latency-mode (3440x1440, 430 x 90 cells,
+    as the A733's monitor) on x86. Three cases, each wm on its own: a static desktop (no background), Showcase at 20
+    frames a second (`wm reef`), and a moving preview (camera's window on the synthetic source, started from wm's run
+    line, at 10 frames a second). In each, after wm is ready, QEMU's mouse moves 8 pixels every 20 ms round a square for
+    --latency-seconds; wm's minute line gives each stage's p50, p95 and worst, and the shell's `stat` wm's CPU time over
+    the moves; then `ps`'s CPUs of wm, the compositor and the camera's tasks, and the kernel's late timed waits
+    (000-KRN-0276), which tell a wake that came late from wm's own time. The numbers are this host's and this QEMU's,
+    printed as such (MC-12.1); the checks hold that every move was read, a move was drawn before its frame (the 95th
+    percentile), none waited without bound, and the line came."""
+    width, height = (int(v) for v in args.latency_mode.split("x"))
+    extra = ["-vga", "none", "-device", f"VGA,xres={width},yres={height},vgamem_mb=64"]
+    cases = (("static desktop", "wm\n", None), ("Showcase at 20 frames a second", f"wm reef {int(args.latency_seconds) + 30} aquarium-motion=showcase aquarium-fps=20\n", None),
+             ("a moving preview", "wm\n", "camera"))
+    results = []
+    for name, command, start in cases:
+        slug = re.sub(r"\W+", "-", name.lower())
+        vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=extra)
+        try:
+            screen = re.search(r"\[COMPOSITOR\] SCREEN (\d+X\d+), STRIDE", vm.command("dmesg -s compositor", raw=True))
+            assert screen, vm.log[-2000:]
+            mark = len(vm.log)
+            vm.send(command)
+            out = vm.expect("[WM] READY", timeout=180)
+            pid = int(re.search(r"STARTED PID=(\d+) NAME=wm FOREGROUND", out)[1])
+            if start:  # typed in wm's run line, as a user starts it
+                begun = len(vm.log)
+                for key in ("alt-r", *start, "ret"):
+                    vm.hmp(f"sendkey {key}")
+                vm.serial(enter=False)
+                vm.logged('PIXELS 320X240 "camera 1/1: test pattern, 320x240 at 10/s', begun, timeout=120)  # its lines go to its window
+            time.sleep(3)
+            def cpu(after=False):
+                vm.background(pid)
+                said = vm.command(f"stat {pid}")
+                times = re.search(r"RUN_MS=(\d+) AGE_MS=(\d+)", said)
+                assert times, said
+                run, age = int(times[1]), int(times[2])
+                # After the moves: the CPU each busy task is on, and the kernel's late timed waits (000-KRN-0276) of the
+                # minutes reported so far, to tell wm's own time from a wake it waited for; as the guest wrote them.
+                seen = None
+                if after:
+                    at = len(vm.log)
+                    vm.command("ps")
+                    vm.command("dmesg -s kernel", raw=True)
+                    seen = ANSI.sub("", vm.log[at:]).replace("\r", "")
+                vm.send(f"fg {pid}\n")
+                vm.expect(f"FOREGROUND PID={pid}")
+                time.sleep(1)
+                return run, age, seen
+            run0, age0, _ = cpu()
+            since = len(vm.log)
+            square, sent, begun = [(8, 0)] * 25 + [(0, 8)] * 25 + [(-8, 0)] * 25 + [(0, -8)] * 25, 0, time.monotonic()
+            while time.monotonic() - begun < args.latency_seconds:
+                dx, dy = square[sent % len(square)]
+                vm.qmp("input-send-event", events=[{"type": "rel", "data": {"axis": "x", "value": dx}}, {"type": "rel", "data": {"axis": "y", "value": dy}}])
+                sent += 1
+                time.sleep(max(0, begun + sent * .02 - time.monotonic()))
+            run1, age1, seen = cpu(after=True)
+            places = ", ".join(f"{t[1]} (PID {t[0]}) on CPU {t[2]}" for t in re.findall(r"^(\d+) (\S+) \S+ (?:FG|BG) (\d+) ", seen, re.M)
+                               if t[1] in ("wm", "compositor", "camera", "video_gw"))
+            # A kernel line the console wrapped is joined again: each piece after the first starts with its stamp.
+            kernel = re.sub(r"\n\[ *\d+\.\d+\] kernel\(\d+\) (?!MIND CORE KERNEL)", "", seen)
+            late = re.findall(r"MIND CORE KERNEL: (TIMED WAITS IN MINUTE \d+: .*?WITHOUT A SELECT)", kernel)
+            vm.logged("[WM] INPUT TO PRESENT: ", since, timeout=90)
+            log = to_ordinal(ANSI.sub("", vm.log[mark:]).replace("\r", ""))
+            lines = re.findall(INPUT_TO_PRESENT, log)
+            assert lines, log[-3000:]
+            cells = re.search(r"\[WM\] READY (\d+X\d+) WINDOWS", log)
+            vm.keep(f"latency-{slug}", vm.screenshot())
+        finally:
+            vm.close()
+            (Path(tempfile.gettempdir()) / f"mind-core-latency-{slug}.log").write_text(vm.log)  # wm's phases beside its trace
+        line = max(lines, key=lambda l: int(l[0]))  # the minute with the moves
+        results.append((name, screen[1], cells[1] if cells else "?", sent, line, (run1 - run0) / max(age1 - age0, 1), places, late))
+    print(f"LATENCY: QEMU for {args.arch}, {args.cpus} CPUs, on {platform.node()}, {platform.processor() or platform.machine()}; "
+          "a move every 20 ms; ms as p50/p95/worst", flush=True)
+    print("LATENCY: case                            screen     cells   moves  passes  events  most  waiting at most  to its frame  its frame        in all           with a background frame  wm CPU  sleeps ended late", flush=True)
+    for name, size, cells, sent, l, share, _, _ in results:
+        background = f"{l[8]}: {l[9]}" if l[8] else "none"
+        late = f"{l[11]}, at most {l[13]} ms" if l[11] else "none"
+        print(f"LATENCY: {name:30}  {size:9}  {cells:6}  {sent:5}  {l[0]:6}  {l[1]:6}  {l[2]:4}  {l[4]:15}  {l[5]:12}  {l[6]:15}  {l[7]:15}  {background:23}  {share:5.0%}  {late}", flush=True)
+    for name, *_, places, late in results:
+        print(f"LATENCY: {name}: {places}; the kernel's late timed waits by minute since boot: {' | '.join(late) if late else 'none reported yet'}", flush=True)
+    # Every move read; a move drawn at once or between the background's bands, not after its frame (step 4: Showcase's 95th
+    # percentile to its frame was 110 ms before it, 0 after); and none kept without bound. Under TCG the kernel woke wm up
+    # to 0.7 s late in a minute (its line above) and a pass took up to 1.7 s, so the bound is a hang's. After the table.
+    for name, _, _, _, line, *_ in results:
+        waiting, to_frame = ([float(v) for v in line[k].split("/")] for k in (4, 5))
+        assert int(line[1]) > 0 and to_frame[1] < 20 and waiting[2] < 5000, (name, line)
+    print(f"PASS: wm's input to present (205-APP-0193) at {results[0][1]}: " + "; ".join(f"{n}, {l[7]} ms in all (p50/p95/worst), wm {share:.0%} of a CPU" for n, _, _, _, l, share, _, _ in results), flush=True)
 
 def display_suite(args, disk):
     # Colours are right on every QEMU display adapter: the compositor converts to the framebuffer's pixel format.
@@ -25455,6 +27779,165 @@ def read_only_word_nvme_check(args):
           f"{len(io)} reads, Set Features {sorted(set(features))}, no write or flush; the image file's SHA-256 unchanged", flush=True)
 
 
+def archive_stream(at, size):
+    # `blocks archive record`'s stream from byte `at` of a run: byte i is (i * 31 + 7) mod 251, as `blocks pattern` writes.
+    return bytes((i * 31 + 7) % 251 for i in range(at, at + size))
+
+
+def archive_disk_check(args, disk):
+    """307-STO-0062: a recorder's archive (mind::archive) on a blank VirtIO disk the store owns, written by `blocks archive`
+    started by `run -d` in a memory domain with a limit, as a recorder is granted. Three writers record three cameras at
+    once at a stated rate, in segments of 2 s kept in generations, while a reader checks them; each segment a writer says
+    it committed is, after a reboot, listed with the SHA-256 of the bytes the test computes for it and read back whole. A
+    fourth writer cut by the reboot in its first segment leaves it reported begun and not committed, and a writer opened
+    again goes on after it. The rates are QEMU's under TCG on the machine that ran it, not a board's (MC-12.1)."""
+    arch = getattr(args, "arch", None) or "x86_64"
+    with tempfile.TemporaryDirectory(prefix="mind-archive-") as temp:
+        blank = Path(temp) / "store.img"
+        with blank.open("wb") as f:
+            f.truncate(64 << 20)
+        # RDRAND for the memory domain's key on x86 (308-STO-0023).
+        cpu = () if arch == "aarch64" else ("-cpu", "qemu64,+rdrand")
+        extra = ("-drive", f"format=raw,file={blank},if=none,id=store", "-device", "virtio-blk-pci,drive=store", *cpu)
+        vm = VM(args, disk.relative_to(ROOT).as_posix(), reboot=True, extra=extra)
+
+        def archive(command, timeout=240):
+            return vm.command(f"blocks -d {domain} archive {command}", raw=True, timeout=timeout)
+
+        def follow(writers, meanwhile=lambda logs: None):
+            # Each writer's log, read until it says RECORDED: drained as it comes, as a log holds 4 KiB.
+            logs, deadline = {name: "" for name in writers}, time.time() + 300
+            while any("RECORDED" not in log for log in logs.values()):
+                for name, pid in writers.items():
+                    if "RECORDED" in logs[name]:
+                        continue
+                    out = vm.command(f"logs {pid}").replace("\r", "")
+                    body = re.search(r"LOGS PID=\d+ \([^)]*\):\n(.*)\nEND LOGS", out, re.S)
+                    logs[name] += body[1] if body else ""
+                    assert "blocks: archive" not in logs[name] and "DROPPED" not in logs[name], logs[name]
+                meanwhile(logs)
+                assert time.time() < deadline, logs
+                time.sleep(.5)
+            return logs
+
+        def recorded(text):
+            # A writer's commits, by segment: bytes and the first 16 hex digits of the SHA-256; and its summary.
+            commits = {int(m[1]): (int(m[3]), m[4]) for m in re.finditer(r"^COMMITTED \S+ SEGMENT (\d+) GENERATION (\d+) BYTES (\d+) SHA256 ([0-9a-f]{16})\.\.\. COMMIT \d+ MS \(FLUSHED\)", text, re.M)}
+            summary = re.search(r"RECORDED \S+: (\d+) SEGMENTS, (\d+) BYTES IN (\d+) MS: (\d+) KBIT/S SUSTAINED, (\d+) TICKS BEHIND, SLOWEST BEGIN (\d+) MS, SLOWEST COMMIT (\d+) MS, (\d+) GENERATIONS REMOVED", text)
+            assert summary and sorted(commits) == list(range(1, int(summary[1]) + 1)) and sum(b for b, _ in commits.values()) == int(summary[2]), text
+            return commits, summary
+
+        def expected(commits):
+            # The full SHA-256 of each committed segment's bytes, from the stream: a run's segments follow one another.
+            at, digests = 0, {}
+            for n in sorted(commits):
+                size = commits[n][0]
+                digests[n] = hashlib.sha256(archive_stream(at, size)).hexdigest()
+                assert digests[n][:16] == commits[n][1], (n, digests[n], commits[n])
+                at += size
+            return digests
+        try:
+            require(vm.command("dmesg -s init", raw=True), "[INIT] THE BLOCK STORE'S DISK: virtio_blk (BLANK)")
+            domain = int(re.search(r"DOMAIN (\d+) MADE, RETAINING AT MOST 16384 KIB", vm.command("blocks domain new 16384", raw=True))[1])
+            # Three writers at once: 512 kbit/s each, segments of 2 s, 4 a generation, 3 generations kept. They end 4 s
+            # apart: of programs that ended, only the last keeps its unread log.
+            rate, length, per, kept = 512, 2, 4, 3
+            writers = {}
+            for k, cam in enumerate(("cam1", "cam2", "cam3")):
+                out = vm.command(f"run -d {domain} blocks archive record rec {cam} {rate} {length} {20 + 4 * k} {per} {kept} &")
+                writers[cam] = int(re.search(r"PID=(\d+) NAME=blocks BACKGROUND", out)[1])
+            reads = []
+
+            def read_while_written(logs):
+                # A reader while they write: each camera checked whole, its generations followed as their writer moves them.
+                if len(reads) < 3 and all("COMMITTED" in log for log in logs.values()):
+                    reads.append(archive(f"check rec cam{len(reads) + 1}"))
+                    assert re.search(r"CHECKED cam\d: [1-9]\d* GENERATIONS, [1-9]\d* SEGMENTS COMMITTED, [01] BEGUN AND NOT COMMITTED, \d+ BYTES: WHOLE", reads[-1]), reads[-1]
+            logs = follow(writers, read_while_written)
+            assert len(reads) == 3, reads
+            done = {cam: recorded(log) for cam, log in logs.items()}
+            digests = {cam: expected(commits) for cam, (commits, _) in done.items()}
+            # A fourth, cut by the reboot in its first segment (60 s long).
+            out = vm.command(f"run -d {domain} blocks archive record rec cut {rate} 60 600 {per} {kept} &")
+            cut = int(re.search(r"PID=(\d+) NAME=blocks BACKGROUND", out)[1])
+            require(vm.program_logs(cut, "OPENED cut"), "OPENED cut AT SEGMENT 1: 0 GENERATIONS")
+            time.sleep(3)
+            require(archive("list rec cut"), "  SEGMENT 1 BEGUN AND NOT COMMITTED")
+            vm.send("reboot\n")
+            vm.expect("MIND CORE KERNEL: INIT STARTED", timeout=90)
+            vm.expect("MIND>", timeout=60)
+            time.sleep(1); vm.collect(); vm.output = ""
+            require(vm.command("dmesg -s init", raw=True), "[INIT] THE BLOCK STORE'S DISK: virtio_blk (THE STORE'S)")
+            for cam, (commits, summary) in done.items():
+                listed = archive(f"list rec {cam}")
+                found = {int(m[1]): (int(m[2]), m[3]) for m in re.finditer(r"^  SEGMENT (\d+) BYTES (\d+) MS \d+ CALENDAR \d+ \w+ SHA256 ([0-9a-f]{64}) DATA ", listed, re.M)}
+                generations = len(re.findall(r"^GENERATION \d+ SLOT \d+ ", listed, re.M))
+                # The newest generations, whole: rotation removes the oldest generation, never part of one.
+                last = max(commits)
+                assert found and max(found) == last and sorted(found) == list(range(min(found), last + 1)), listed
+                assert (min(found) - 1) % per == 0 and generations <= kept and len(found) >= min(last, (kept - 1) * per), listed
+                require(listed, f"{generations} GENERATIONS OF {cam}: {len(found)} SEGMENTS COMMITTED, 0 BEGUN AND NOT COMMITTED")
+                for n, (size, sha) in found.items():
+                    assert size == commits[n][0] and sha == digests[cam][n], (cam, n, size, sha, commits[n], digests[cam][n])
+                bytes_kept = sum(size for size, _ in found.values())
+                require(archive(f"check rec {cam}"), f"CHECKED {cam}: {generations} GENERATIONS, {len(found)} SEGMENTS COMMITTED, 0 BEGUN AND NOT COMMITTED, {bytes_kept} BYTES: WHOLE; 0 REMOVED BY ITS WRITER WHILE READ")
+            # The cut segment: begun and not committed, and a writer opened again goes on after it.
+            require(archive("find rec cut 1"), "SEGMENT 1 OF cut WAS BEGUN AND NOT COMMITTED")
+            vm.send(f"run -d {domain} blocks archive record rec cut {rate} {length} 4 {per} {kept}\n")
+            again = vm.expect("MIND> ", timeout=120, after=f"run -d {domain} blocks archive record rec cut {rate} {length} 4 {per} {kept}\n")
+            require(again, "OPENED cut AT SEGMENT 2: 1 GENERATIONS; SEGMENT 1 WAS BEGUN AND NOT COMMITTED")
+            more = int(re.search(r"RECORDED cut: (\d+) SEGMENTS", again)[1])
+            require(archive("check rec cut"), f"CHECKED cut: 1 GENERATIONS, {more} SEGMENTS COMMITTED, 1 BEGUN AND NOT COMMITTED")
+            # One writer unpaced, as store_archive_ram_check writes on the RAM disk: 16 segments of 128 KiB as fast as the
+            # store takes them, 4 a generation, 2 kept.
+            bench = re.search(r"RECORDED bench: 16 SEGMENTS, 2097152 BYTES IN (\d+) MS: (\d+) KBIT/S SUSTAINED, \d+ TICKS BEHIND, SLOWEST BEGIN (\d+) MS, SLOWEST COMMIT (\d+) MS, 2 GENERATIONS REMOVED", archive("bench rec bench 128 16 4 2", timeout=600))
+            assert bench, vm.output
+            require(archive("check rec bench"), "CHECKED bench: 2 GENERATIONS, 8 SEGMENTS COMMITTED, 0 BEGUN AND NOT COMMITTED, 1048576 BYTES: WHOLE")
+            # Three unpaced at once, segments of 128 KiB: 16, 20 and 24 of them, 4 a generation, 2 kept. Each is checked
+            # from the store once all have ended, as a log may end with its task (r243d: race1's never came back on a
+            # loaded machine); their figures are those their logs gave.
+            racers, counts = {}, {"race1": 16, "race2": 20, "race3": 24}
+            for cam, count in counts.items():
+                out = vm.command(f"run -d {domain} blocks archive bench rec {cam} 128 {count} 4 2 &")
+                racers[cam] = int(re.search(r"PID=(\d+) NAME=blocks BACKGROUND", out)[1])
+            logs, deadline = {cam: "" for cam in racers}, time.time() + 600
+            while True:
+                for cam, pid in racers.items():
+                    out = vm.command(f"logs {pid}").replace("\r", "")
+                    body = re.search(r"LOGS PID=\d+ \([^)]*\):\n(.*)\nEND LOGS", out, re.S)
+                    logs[cam] += body[1] if body else ""
+                    assert "blocks: archive" not in logs[cam] and "DROPPED" not in logs[cam], logs[cam]
+                # ps's rows are real PIDs: ended when its row says EXITED or is gone.
+                states = {int(p): state for p, _, state in re.findall(r"^(\d+) ([\w#-]+) (\S+)", vm.command("ps", raw=True), re.M)}
+                if all(states.get(pid + BASE, "EXITED") == "EXITED" for pid in racers.values()):
+                    break
+                assert time.time() < deadline, ({cam: states.get(pid + BASE) for cam, pid in racers.items()}, logs)
+                time.sleep(1)
+            raced = {}
+            for cam, count in counts.items():
+                listed = archive(f"list rec {cam}")
+                found = {int(m[1]): (int(m[2]), m[3]) for m in re.finditer(r"^  SEGMENT (\d+) BYTES (\d+) MS \d+ CALENDAR \d+ \w+ SHA256 ([0-9a-f]{64}) DATA ", listed, re.M)}
+                # Its two newest generations: segments count - 7 to count, each 128 KiB of the stream at its place.
+                assert sorted(found) == list(range(count - 7, count + 1)), listed
+                for n, (size, sha) in found.items():
+                    assert size == 131072 and sha == hashlib.sha256(archive_stream((n - 1) * 131072, 131072)).hexdigest(), (cam, n, size, sha)
+                require(archive(f"check rec {cam}"), f"CHECKED {cam}: 2 GENERATIONS, 8 SEGMENTS COMMITTED, 0 BEGUN AND NOT COMMITTED, 1048576 BYTES: WHOLE")
+                if "RECORDED" in logs[cam]:
+                    raced[cam] = recorded(logs[cam])[1]
+                    assert int(raced[cam][1]) == count and int(raced[cam][2]) == count * 131072, raced[cam][0]
+        finally:
+            vm.close()
+    paced = "; ".join(f"{cam} {s[4]} kbit/s, {s[5]} ticks behind, slowest begin {s[6]} ms, slowest commit {s[7]} ms, {s[8]} generations removed" for cam, (_, s) in done.items())
+    unpaced = "; ".join(f"{cam} {raced[cam][4]} kbit/s, slowest begin {raced[cam][6]} ms, slowest commit {raced[cam][7]} ms" if cam in raced else f"{cam}: its log was not read" for cam in counts)
+    print(f"PASS: a recorder's archive on a disk the store owns, written from a memory domain with a limit of 16 MiB (307-STO-0062): "
+          f"three writers at {rate} kbit/s each at once ({paced}) and a reader checking each while they wrote; after a reboot "
+          f"every segment kept reads back whole, listed with the SHA-256 the test computed for its bytes; a segment cut by the "
+          f"reboot is reported begun and not committed, and a writer opened again goes on after it; one writer unpaced, "
+          f"16 segments of 128 KiB: {bench[2]} kbit/s, slowest begin {bench[3]} ms, slowest commit {bench[4]} ms; three unpaced at "
+          f"once, segments of 128 KiB, 2 generations kept, each read back whole from the store ({unpaced}). "
+          f"QEMU {arch} under TCG, not a board's", flush=True)
+
+
 def store_disk_check(args, disk):
     """300-KRN-0025: a blank VirtIO disk is the block store's own: the store formats it, vfs_server never gets it,
     and an object put there is found after a reboot (the snapshot overlay outlives the guest's reboot)."""
@@ -25710,6 +28193,9 @@ def console_channel_check(args, disk, machine):
             # The kernel's log no longer goes to the console once the channel stands: init's line is read from the log.
             require(vm.service_logs("init", "SERIAL LINE"), "SERIAL LINE: THE CONSOLE AS THE KERNEL'S BYTE CHANNEL, ITS PAGE LENT TO NONE")
             assert len(re.findall(r"ONLINE=true", online)) == vm.cpus, online
+            # No second 16550 in the console's page here, as on every board but the H5: index 1 is refused (100004-KRN-0378).
+            # From the system log: init says it early in its boot, and the read of its own log above drained it (round 243).
+            require(vm.command("dmesg -s init", raw=True), "[INIT] SECOND CONSOLE CHANNEL: NONE (NotFound)")
             # More than a ring's worth back through the channel: 25 times a line of 201 bytes the shell prints to its serial line.
             require(vm.command("write ram:long.txt " + "0123456789" * 20, timeout=30), "WROTE 201 BYTES")
             for _ in range(25):
@@ -26315,13 +28801,15 @@ def main():
     parser.add_argument("--previous-tree", help="a built tree of the release before, for the previous suite (scripts/previous_release.sh, 801-UPD-0038)")
     parser.add_argument("--bar-kernel", help="test-only kernel built with --features bar-move-test (boot suite, 211-KRN-0021)")
     parser.add_argument("--kernel", help="run the suites with this kernel, in a copy of the image directory (e.g. --features x2apic-test)")
-    parser.add_argument("--suites", help="comma-separated subset: boot,display,net,download,tls,sshd (112-NET-0072, also in tls),effector,effector-update (751-EFF-0023, its own group),hub (100003-APP-0151, in the network group),rollback (801-UPD-0041, its own group),netbench,devicetree (aarch64),efivar,windows,wm,tablet,usb,normal,memory,dzen,services,store,storefaults,ahci,audio,tts,listen,keys,shell,tools,vfs,edit,disk,busy,smp,isolation,heap,block,updater,updatestore (351-UPD-0033; also in updater),hda,ehci,stack,workers,bigmem,fill,power (000-KRN-0216, x86),mrnpilot,ask,reef (000-APP-0171: wm's aquarium for --reef-minutes, at 1920x1080 on x86)")
+    parser.add_argument("--suites", help="comma-separated subset: boot,display,net,download,tls,sshd (112-NET-0072, also in tls),effector,effector-update (751-EFF-0023, its own group),hub (100003-APP-0151, in the network group),rollback (801-UPD-0041, its own group),netbench,devicetree (aarch64),efivar,windows,wm,tablet,usb,normal,memory,dzen,services,store,storefaults,ahci,audio,tts,listen,keys,shell,tools,vfs,edit,disk,busy,smp,isolation,heap,block,updater,updatestore (351-UPD-0033; also in updater),hda,ehci,stack,workers,bigmem,fill,power (000-KRN-0216, x86),mrnpilot,ask,reef (000-APP-0171: wm's aquarium for --reef-minutes, at 1920x1080 on x86),latency (205-APP-0193: wm's input to present at --latency-mode, x86)")
     parser.add_argument("--bench-mib", type=int, default=4, help="MiB moved each way by the netbench suite")
     parser.add_argument("--bench-runs", type=int, default=1, help="netbench runs per offload setting")
     parser.add_argument("--reef-minutes", type=float, default=30, help="how long the reef suite runs wm's aquarium (000-APP-0171)")
     parser.add_argument("--reef-intelligence", choices=("off", "on"), default="off", help="the reef suite's fish steered by their rules or by steering-v1 (000-APP-0174)")
     parser.add_argument("--reef-motion", choices=("travel", "fish-eye", "showcase"), default="travel", help="the reef suite's camera: travelling, a fish's first person or Showcase (000-APP-0172)")
     parser.add_argument("--reef-fps", type=int, default=10, help="the frames a second the reef suite asks of wm's aquarium (000-APP-0188)")
+    parser.add_argument("--latency-mode", default="3440x1440", help="the screen the latency suite asks of the loader, WIDTHxHEIGHT (205-APP-0193)")
+    parser.add_argument("--latency-seconds", type=float, default=62, help="how long the latency suite moves the mouse in each case (205-APP-0193)")
     parser.add_argument("--tap", help="netbench suite over this tap interface (host address 10.0.2.2/24) instead of user networking")
     parser.add_argument("--tts-models-disk", help="a model disk holding tts-ru-vosk-0.7/voice.bin and russian.dic in its MANIFEST.json, for the ttsneural suite (252-APP-0128)")
     parser.add_argument("--asr-model", help="optional Vosk model directory (Russian) to check that tts speech is recognizable")
@@ -26534,6 +29022,12 @@ def main():
             if suite == "bench":
                 (disk / "video").mkdir()  # the video gateway's test pattern stands in for a camera (issue 158)
                 (disk / "video/synthetic").write_bytes(b"the video gateway's test pattern stands in for a camera\n")
+            if suite == "latency":  # the screen asked of the loader, no background but the reef runs' (205-APP-0193)
+                (disk / "data").mkdir(exist_ok=True)
+                (disk / "video").mkdir(exist_ok=True)  # the moving preview's source: the video gateway's test pattern
+                (disk / "video/synthetic").write_text("the video gateway's test pattern stands in for a camera\n")
+                (disk / "data/displays.txt").write_text(f"mode first {args.latency_mode}\n")
+                (disk / "data/wm.conf").write_text("background = none; scale = 100; aquarium-seed = 2026" + REEF_SHOWCASE)
             if suite == "reef":  # the screen and the reef it measures (000-APP-0171), the fish's intelligence as asked (000-APP-0174)
                 (disk / "data").mkdir(exist_ok=True)
                 (disk / "data/displays.txt").write_text("mode first 1920x1080\n")
@@ -26655,6 +29149,9 @@ def main():
             if suite == "proxy":  # the net suite's forward proxy check alone (104000-PRX-0001)
                 proxy_check(args, disk)
                 continue
+            if suite == "proxyservice":  # the modes suite's check of unred as a boot service alone (104000-KRN-0359)
+                proxy_service_check(args)
+                continue
             if suite == "telnet":  # the tools suite's telnet check alone (265-APP-0168)
                 telnet_check(args, disk)
                 continue
@@ -26664,11 +29161,18 @@ def main():
             if suite == "reef":  # wm's aquarium for --reef-minutes at 1920 x 1080 (000-APP-0171)
                 reef_check(args, disk)
                 continue
+            if suite == "latency":  # wm's input to present at --latency-mode (205-APP-0193)
+                latency_check(args, disk)
+                continue
             if suite == "download":  # net's downloads, `get` and the API clients' checks alone (000-NET-0047)
                 download_check(args, disk)
                 continue
-            if suite == "hub":  # improve on MIND Core against tools/mindhub on the host (100003-APP-0151)
+            if suite == "hub":  # improve on MIND Core against tools/mindhub on the host (100003-APP-0151, 0202)
                 hub_check(args, disk)
+                hub_window_check(args, disk)
+                continue
+            if suite == "hubwindow":  # the hub suite's new request in improve's window alone (100003-APP-0202)
+                hub_window_check(args, disk)
                 continue
             if suite == "msg":  # msg on MIND Core against tools/msgd on the host (950-COM-0003)
                 msg_check(args, disk)
@@ -26685,6 +29189,9 @@ def main():
             if suite == "mast":  # mast on MIND Core against tests/mastodon_stub.py on the host (254-COM-0013)
                 mast_check(args, disk)
                 continue
+            if suite == "mindvm":  # MindVM + .mapp v1 cross-OS bytecode & CAR checkpoint migration (105000-MVM-0001..0004)
+                mindvm_check(args, disk)
+                continue
             if suite == "sshd":
                 # The SSH server's check alone (112-NET-0072), which the tls suite runs at its end.
                 sshd_check(args, disk, "max" if args.arch == "aarch64" else "qemu64,+rdrand")
@@ -26700,6 +29207,9 @@ def main():
                 continue
             if suite == "effector":
                 effector_suite(args, disk)
+                continue
+            if suite == "effector-direct":
+                effector_direct_suite(args, disk)
                 continue
             if suite == "effector-live":
                 effector_live_suite(args, disk)
@@ -26734,7 +29244,9 @@ def main():
                 store_partition_disk_check(args, disk)  # two more, the store on an NVMe and an AHCI partition (307-STO-0044)
                 tally_two_machines_check(args)  # two machines at once, a component moved from one to the other (313)
                 agent_two_machines_check(args)  # the same with the agent's session, through the stand-in provider (313-STO-0060)
+                peer_two_machines_check(args)  # a peer's names pulled from a copy, both ways, each store on its disk (315-STO-0061)
                 store_refused_flush_check(args, disk)  # a drive that refuses every flush (307-STO-0055)
+                archive_disk_check(args, disk)  # a recorder's archive: three writers, a reboot, digests (307-STO-0062)
                 sha_instructions_check(args)  # x86's SHA extensions hashing the store's blocks (310-STO-0058)
             wav = Path(tempfile.gettempdir()) / f"mind-core-{suite}.wav" if suite in ("audio", "tts", "tablet") else "none" if suite == "listen" else None
             # The tts suite's model disk (252-KRN-0230): its manifest alone, read-only, as models: holds it.

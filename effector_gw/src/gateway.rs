@@ -17,7 +17,7 @@ pub const SCREEN_MAX: u64 = 2 << 20;
 /// Who asks: the session (`mind::effector::BADGE_SESSION`), the shell for the owner (`BADGE_OWNER`), or a client with
 /// any other badge, which every request refuses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Badge { Session, Owner, Other }
+pub enum Badge { Session, Owner, Bench, Other }
 
 /// Why a request was not done; the IDL's `error`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,7 +143,24 @@ pub struct Gateway {
     next_handle: u32,
     kept: VecDeque<String>,
     connection: Option<(bool, bool, u64)>, // the session's last report: connected, activated, when (uptime ms)
+    bench: Option<Bench>,
+    next_bench: u32,
+    caller: u64, // the PID the request in hand comes from (`called_by`)
+    owner: u64, // the PID that opened the open transfer
 }
+
+/// A line the session handed a bench program (100005-EFF-0049): its number, text, whether the program took it, its
+/// answer once given, and when it is dropped unanswered (uptime ms).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Bench { id: u32, line: String, taken: bool, answer: Option<String>, until_ms: u64 }
+
+/// How long a bench line waits for its answer.
+pub const BENCH_MS: u64 = 30_000;
+/// The longest bench line and answer.
+pub const BENCH_LINE_MAX: usize = 128;
+pub const BENCH_ANSWER_MAX: usize = 256;
+
+fn printable(text: &str) -> bool { text.bytes().all(|b| (0x20..0x7f).contains(&b)) }
 
 impl Default for Gateway { fn default() -> Self { Self::new() } }
 
@@ -168,7 +185,7 @@ fn unhex(s: &str) -> Option<[u8; 32]> {
 
 impl Gateway {
     pub fn new() -> Self {
-        Self { policy: None, policy_sha256: [0; 32], policy_read_ms: 0, out: None, inc: None, next_handle: 1, kept: VecDeque::new(), connection: None }
+        Self { policy: None, policy_sha256: [0; 32], policy_read_ms: 0, out: None, inc: None, next_handle: 1, kept: VecDeque::new(), connection: None, bench: None, next_bench: 1, caller: 0, owner: 0 }
     }
 
     pub fn policy_loaded(&self) -> bool { self.policy.is_some() }
@@ -203,7 +220,7 @@ impl Gateway {
         refusal.map_or(Ok(()), Err)
     }
 
-    fn handle(&mut self) -> u32 { let h = self.next_handle; self.next_handle = self.next_handle.wrapping_add(1).max(1); h }
+    fn handle(&mut self) -> u32 { self.owner = self.caller; let h = self.next_handle; self.next_handle = self.next_handle.wrapping_add(1).max(1); h }
 
     pub fn status(&mut self, m: &mut dyn Machine) -> Status {
         let (used, total) = m.memory();
@@ -317,6 +334,62 @@ impl Gateway {
         }
     }
 
+    /// Whether `reboot` would be admitted now by the policy (`reboot on`), for the session's heartbeat (750-EFF-0044):
+    /// audits nothing, changes nothing. `init`'s lifecycle client is the caller's to check.
+    pub fn reboot_allowed(&self, badge: Badge) -> bool {
+        badge == Badge::Session && self.policy.as_ref().is_some_and(|p| p.decide(Ask::Reboot).is_ok())
+    }
+
+    /// Whether the policy says `direct on` (750-EFF-0046), for the session's offer: audits nothing, changes nothing.
+    pub fn direct_allowed(&self, badge: Badge) -> bool {
+        badge == Badge::Session && self.policy.as_ref().is_some_and(|p| p.decide(Ask::Direct).is_ok())
+    }
+
+    /// The session hands the bench program a line (100005-EFF-0049) under `bench on`, audited; `busy` while another
+    /// waits. Its number.
+    pub fn bench_put(&mut self, m: &mut dyn Machine, badge: Badge, o: &Origin<'_>, line: &str) -> Result<u32, Fail> {
+        if line.is_empty() || line.len() > BENCH_LINE_MAX || !printable(line) { let _ = self.audited(m, Some(o), "bench", "malformed", "refused"); return Err(Fail::Malformed); }
+        let now = m.uptime_ms();
+        if self.bench.as_ref().is_some_and(|b| now < b.until_ms) { let _ = self.audited(m, Some(o), "bench", "busy", "refused"); return Err(Fail::Busy); }
+        self.admit(m, badge, o, &alloc::format!("bench {}", line), Some(Ask::Bench))?;
+        let id = self.next_bench;
+        self.next_bench = self.next_bench.wrapping_add(1).max(1);
+        self.bench = Some(Bench { id, line: String::from(line), taken: false, answer: None, until_ms: now + BENCH_MS });
+        Ok(id)
+    }
+
+    /// The session asks for line `id`'s answer: given (the line then done), `busy` while it waits, `expired` once its
+    /// time passed (the line then dropped), `not-found` for no such line.
+    pub fn bench_result(&mut self, m: &mut dyn Machine, badge: Badge, id: u32) -> Result<String, Fail> {
+        if badge != Badge::Session { return Err(Fail::Denied); }
+        let now = m.uptime_ms();
+        let Some(b) = self.bench.as_mut().filter(|b| b.id == id) else { return Err(Fail::NotFound) };
+        if let Some(answer) = b.answer.take() { self.bench = None; return Ok(answer); }
+        if now >= b.until_ms { self.bench = None; return Err(Fail::Expired); }
+        Err(Fail::Busy)
+    }
+
+    /// A bench program takes the line waiting for it, once.
+    pub fn bench_take(&mut self, m: &mut dyn Machine, badge: Badge) -> Result<(u32, String), Fail> {
+        if badge != Badge::Bench { return Err(Fail::Denied); }
+        let now = m.uptime_ms();
+        match self.bench.as_mut() {
+            Some(b) if !b.taken && now < b.until_ms => { b.taken = true; Ok((b.id, b.line.clone())) }
+            _ => Err(Fail::NotFound),
+        }
+    }
+
+    /// A bench program answers the line it took.
+    pub fn bench_answer(&mut self, m: &mut dyn Machine, badge: Badge, id: u32, answer: &str) -> Result<(), Fail> {
+        if badge != Badge::Bench { return Err(Fail::Denied); }
+        if answer.len() > BENCH_ANSWER_MAX || !printable(answer) { return Err(Fail::Malformed); }
+        let now = m.uptime_ms();
+        match self.bench.as_mut() {
+            Some(b) if b.id == id && b.taken && b.answer.is_none() && now < b.until_ms => { b.answer = Some(String::from(answer)); Ok(()) }
+            _ => Err(Fail::NotFound),
+        }
+    }
+
     /// The restart `reboot` admitted: `init` checks the owner's policy again and restarts the machine, or refuses.
     pub fn restart(&mut self, m: &mut dyn Machine, command: &str) -> Result<(), Fail> {
         let result = m.reboot();
@@ -342,6 +415,29 @@ impl Gateway {
                 Ok(n)
             }
         }
+    }
+
+    /// The PID the next request comes from: a transfer keeps the PID that opened it (801-EFF-0039).
+    pub fn called_by(&mut self, pid: u64) { self.caller = pid; }
+
+    /// A transfer whose session has ended (init stopped or restarted it mid-transfer) is dropped when another session
+    /// calls: its temporary file discarded, the drop audited. Kept, it would leave every later transfer `busy` until the
+    /// gateway itself restarted (801-EFF-0039). Whether one was dropped.
+    pub fn drop_abandoned(&mut self, m: &mut dyn Machine, alive: &dyn Fn(u64) -> bool) -> bool {
+        if self.out.is_none() && self.inc.is_none() { return false; }
+        if self.owner == 0 || self.owner == self.caller || alive(self.owner) { return false; }
+        let command = match (&self.out, &self.inc) { (Some(t), _) => t.command.clone(), (_, Some(i)) => i.command.clone(), _ => String::new() };
+        self.out = None;
+        match self.inc.take().map(|i| i.sink) {
+            Some(Sink::File { path, .. }) => m.discard_temporary(&path),
+            Some(Sink::Package { .. }) => m.package_discard(),
+            _ => {}
+        }
+        let request = alloc::format!("transfer of pid {}", self.owner);
+        let o = Origin { command: &command, initiator: "", reason: "", truncated: false, deadline_ms: u64::MAX };
+        let _ = self.audited(m, Some(&o), &request, "allow", "abandoned");
+        self.owner = 0;
+        true
     }
 
     pub fn close(&mut self, m: &mut dyn Machine, badge: Badge, handle: u32) -> Result<(), Fail> {

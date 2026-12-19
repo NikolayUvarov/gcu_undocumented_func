@@ -15,7 +15,9 @@ extern crate alloc;
 use alloc::{boxed::Box, rc::Rc, string::String, vec::Vec};
 use core::cell::Cell;
 mod workers;
-use effector::session::{self, Accepted, Artifact, Outcome, Session, Time};
+mod beat;
+mod direct_op;
+use effector::session::{self, Accepted, Artifact, Outcome, RebootStep, Session, Time};
 use effector::{bench, config, incoming, journal, telemetry, trial_journal, update, wire};
 use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, SLOT_FILE, SLOT_LIFECYCLE, SLOT_NETWORK, SLOT_PARSE, SLOT_TLS, SLOT_VFS};
 use mind::effector::{LIVE_SESSION_DIR, OWNER_DIR, SESSION_DIR, SLOT_GATEWAY};
@@ -36,6 +38,7 @@ const ACTION_S: u64 = 120; // a gateway request's budget when the command names 
 const LOAD_MS: usize = 10_000; // the load is read this often for the heartbeat and the poll
 const BENCH_SLICE_MS: u64 = 200; // performance_measure runs this long between heartbeats
 const REBOOT_DELAY_MS: u32 = 10_000; // the gateway asks init to restart this long after it answers: time to keep and send the result
+const NATIVE_REBOOT_DELAY_MS: u32 = 2000; // a native reboot's, whose answer was taken before the gateway is asked (750-EFF-0044)
 const QUIET_MS: usize = 40_000; // after the last heartbeat, how long the agent waits for the restart before it goes on
 const UPDATE_S: u64 = 1800; // an update's budget when the command names none: the download, the staging and the apply
 const PACKAGE_S: u64 = 600; // a package's fixed budget: the download, the checks and the install (contract 1.5)
@@ -117,6 +120,7 @@ impl Transport for Link {
             let n = match tls::send(TLS, self.session, &data[sent..end]) {
                 Ok(Ok(n)) => n as usize, Ok(Err(tls::Error::Again)) => 0, _ => return Err(http::Error::Transport),
             };
+            if n > 0 { beat::session::progress(); }
             if now() as u64 >= deadline || cut_short() { return Err(http::Error::Transport); }
             if n == 0 { mind::time::sleep(2); }
             sent += n;
@@ -131,6 +135,7 @@ impl Transport for Link {
             match tls::receive(TLS, self.session, length as u32, &mut buffer[..length]) {
                 Ok(Ok(n)) if n > 0 => {
                     self.progress.set(now());
+                    beat::session::progress();
                     if now() as u64 >= deadline || cut_short() { return Err(http::Error::Transport); }
                     return Ok(n as usize);
                 }
@@ -144,6 +149,54 @@ impl Transport for Link {
     }
 }
 impl Drop for Link { fn drop(&mut self) { let _ = tls::close(TLS, self.session); } }
+
+/// The heartbeat worker's connection (801-EFF-0039): its own TLS session on the copy of the flow lent to it, pinned as
+/// the session's is, and its own requests; nothing else of the session's.
+mod beat_link {
+    use super::*;
+    pub type Open = Box<Connection<Link>>;
+
+    fn connect(s: &beat::Settings) -> Option<Open> {
+        let session = match tls::attach(TLS, SLOT_NETWORK) { Ok(Ok(x)) => x, _ => return None };
+        let mut pins = mind::idl::codec::List::<tls::Pin, 2>::default();
+        for (kind, digest) in &s.pins {
+            let mut d = mind::idl::codec::List::default();
+            for b in digest { d.push(*b); }
+            pins.push(tls::Pin { kind: if *kind == 1 { tls::PinKind::Spki } else { tls::PinKind::Leaf }, digest: d });
+        }
+        match tls::connect_pins(TLS, session, &s.tls_name, s.address, s.port, pins.as_slice(), CONNECT_MS) {
+            Ok(Ok(_)) => Some(Box::new(Connection::new(Link { session, limits: Rc::new(Cell::new(incoming::Limits::REQUEST)), progress: Rc::new(Cell::new(0)) }))),
+            _ => { let _ = tls::close(TLS, session); None }
+        }
+    }
+
+    /// One heartbeat with `body`; its HTTP status, None without an answer (the connection is then dropped).
+    pub fn send(open: &mut Option<Open>, s: &beat::Settings, body: &[u8]) -> Option<u16> {
+        if open.is_none() { *open = connect(s); }
+        let url = Url::parse(&s.url).ok()?;
+        let mut authorization = String::from("Bearer ");
+        authorization.push_str(&s.token);
+        let all = [("Content-Type", "application/json"), ("X-Effector-Agent-ID", s.agent_id.as_str()), ("Authorization", authorization.as_str())];
+        let headers = if s.token.is_empty() { &all[..2] } else { &all[..] };
+        let mut parser = mind::parse::Service(PARSER);
+        let mut source = body;
+        let status = {
+            let connection = open.as_deref_mut()?;
+            let mut response = connection.request(Method::Post, &url, headers, Some((body.len() as u64, &mut source as &mut dyn http::Source)), &mut parser, false).ok();
+            match response.as_mut() {
+                Some(r) => {
+                    let mut chunk = [0u8; 1024];
+                    let mut whole = true;
+                    loop { match r.read(&mut chunk) { Ok(0) => break, Ok(_) => {} Err(_) => { whole = false; break } } }
+                    whole.then_some(r.status)
+                }
+                None => None,
+            }
+        };
+        if status.is_none() || open.as_ref().is_some_and(|c| !c.open()) { *open = None; }
+        status
+    }
+}
 
 struct DownloadClock;
 impl incoming::Clock for DownloadClock {
@@ -376,7 +429,15 @@ struct Agent {
     vfs_checked_at: usize, // when vfs_server's PID is asked again, while the journal cannot be written
     problem: String, // why it did not since, for the log
     quiet_until: usize, // after that heartbeat no other goes, nor a poll, until the restart or this time
+    boot_id: String, // this boot's ID for the native contract 1.6, empty when there is none (750-EFF-0044)
+    reboot_after: Option<RebootAfter>, // a native reboot answered `accepted`: the gateway is asked once its ACK is taken
+    direct_look_at: usize, // when the offer of single-use LAN operations is looked at again (750-EFF-0046)
+    direct_cached: Option<direct_op::Offer>, // that offer as last looked at
+    direct_pending: Option<direct_op::Pending>, // a direct_v1 command's `direct` object, from its poll until it runs
 }
+
+/// A native `reboot` waiting for its answer's ACK, and what the gateway's origin names (750-EFF-0044).
+struct RebootAfter { id: String, initiator: String, reason: String }
 
 impl Agent {
     #[inline(never)]
@@ -509,9 +570,18 @@ impl Agent {
         let reason = reason.or(workers::stop_marked());
         LAST_UNTIL.store(now() + LAST_MS, Relaxed);
         LAST.store(true, Relaxed);
+        // No heartbeat of the worker's after this one (801-EFF-0039).
+        if !beat::session::stop() { self.end_beat_on_the_way(); }
         let outcome = self.heartbeat(true, None);
         mind::println!("EFFECTOR: init STOPS IT ({:?}): SHUTTING_DOWN SENT ({:?}), ENDING", reason, outcome);
         mind::process::exit_with(0)
+    }
+
+    // A request of the heartbeat worker's is on the way as the session's `shutting_down` goes: the worker ends first, so
+    // that none of its follows (801-EFF-0039).
+    fn end_beat_on_the_way(&mut self) {
+        if self.pool.end_beat() { mind::println!("EFFECTOR: THE HEARTBEAT WORKER'S REQUEST WAS ON THE WAY: THE WORKER ENDED FIRST"); }
+        else { mind::println!("EFFECTOR: THE HEARTBEAT WORKER'S REQUEST WAS ON THE WAY AND THE WORKER COULD NOT BE ENDED"); }
     }
 
     /// The body as `parse.json` reads it, checked by `check`.
@@ -553,6 +623,8 @@ impl Agent {
 
     #[inline(never)]
     fn heartbeat(&mut self, stopping: bool, waiting: Option<session::Id>) -> Outcome {
+        // The offer of single-use LAN operations, looked at before the heartbeat borrows the rest (750-EFF-0046).
+        let offer = if stopping { None } else { self.direct_offer().cloned() };
         // A benchmark under way, or an update waiting for its restart, holds the one slot as an answer waiting does.
         let own = self.running.as_ref().map(|r| (r.id.as_str(), r.action.as_str())).or(self.update.as_ref().map(|u| (u.pending.id.as_str(), u.pending.action.as_str())));
         let waiting = waiting.or_else(|| own.and_then(|(id, _)| session::Id::command(id).ok()));
@@ -573,7 +645,10 @@ impl Agent {
         };
         let busy = waiting.as_ref().zip(self.busy_since.as_deref()).map(|(w, since)| wire::Busy { since, command: w.as_str(), action });
         let h = wire::Heartbeat { agent_id: &self.agent_id, hostname: &self.hostname, arch: wire::arch(), agent_version: env!("CARGO_PKG_VERSION"), stopping, agent_time, busy, load: self.load,
-            update: wire::fallback(&self.fallback), volatile: self.volatile };
+            update: wire::fallback(&self.fallback), volatile: self.volatile,
+            native: wire::Native { boot_id: &self.boot_id, reboot_allowed: matches!(gateway::reboot_allowed(GATEWAY), Ok(true)),
+                                   trial_pending: self.update.is_some() || self.journal_gate.held() },
+            direct: offer.as_ref().map(|o| wire::DirectOffer { address: &o.address, port: o.port, certificate_sha256: &o.certificate }) };
         let Ok(body) = wire::heartbeat(&mut buf, &h) else { return Outcome::Permanent };
         let body: Vec<u8> = body.to_vec();
         let Some(status) = self.request(Method::Post, "/api/heartbeat", "", Some(&body)) else { return Outcome::Retry };
@@ -582,6 +657,24 @@ impl Agent {
         // The server's word on this boot (801-EFF-0031): `accepted` confirms a trial, any other the reason it is refused.
         if ok { self.tell_init(init::AgentStep::Accepted, ""); } else { self.tell_init(init::AgentStep::Refused, &alloc::format!("HTTP {}", status)); }
         session::outcome(status, ok)
+    }
+
+    fn ack_step(&mut self, session: &mut Session) {
+        match session.next_ack(time()) {
+            Ok(Some(ack)) => {
+                let outcome = self.ack(&ack, session.answered(ack.record.id));
+                let _ = session.ack_done(ack, outcome, now() as u64, jitter());
+                // A native reboot's `accepted` is taken: only now is the gateway asked (contract 1.6, 750-EFF-0044).
+                if let Some(r) = self.reboot_after.take_if(|r| r.id == ack.record.id.as_str()) {
+                    match outcome { Outcome::Accepted => self.native_restart(r), Outcome::Retry => self.reboot_after = Some(r), _ => mind::println!("EFFECTOR: {}: reboot's ACK REFUSED: NO RESTART", r.id) }
+                }
+                if outcome != Outcome::Retry { self.finished(&ack.record); }
+                // The agent is free again: ask for the next command at once.
+                if outcome == Outcome::Accepted && !session.busy() { session.wake(now() as u64); }
+            }
+            Ok(None) => {}
+            Err(e) => mind::println!("EFFECTOR: ACK SCHEDULE: {:?}", e),
+        }
     }
 
     // `answered`: the command was answered before for good, and this is a redelivery of it (750-EFF-0033).
@@ -730,26 +823,34 @@ impl Agent {
         if let Some(l) = self.load { let _ = core::fmt::write(&mut query, format_args!("&load_percent={}.{:03}", l.percent / 1000, l.percent % 1000)); }
         let outcome = match self.request(Method::Get, "/api/commands/poll", &query, None) {
             None => Outcome::Retry,
-            Some(200) => match self.answer(|v| wire::commands(v).map(|c| (c.count, c.activation_required, c.list.map(|d| d.map(|d| (String::from(d.command.id), String::from(d.command.agent_id), String::from(d.command.action), String::from(d.command.program), String::from(d.command.payload), d.command.expires_unix, String::from(d.initiator), String::from(d.reason))))))) {
+            Some(200) => match self.answer(|v| wire::commands(v).map(|c| (c.count, c.activation_required, c.list.map(|d| d.map(|d| (String::from(d.command.id), String::from(d.command.agent_id), String::from(d.command.action), String::from(d.command.program), String::from(d.command.payload), d.command.expires_unix, String::from(d.initiator), String::from(d.reason),
+                    String::from(d.operation), d.direct.map(|x| (String::from(x.peer), String::from(x.key_sha256), String::from(x.certificate_sha256))))))))) {
                 Ok((count, activation, list)) => {
                     if activation && !self.activation_noted { mind::println!("EFFECTOR: THE SERVER WAITS FOR THE OWNER TO ACTIVATE THIS AGENT"); self.activation_noted = true; }
                     self.activated = !activation;
                     took_command = count > 0;
-                    for (id, agent_id, action, program, payload, expires_unix, initiator, reason) in list.iter().take(count).flatten() {
+                    for (id, agent_id, action, program, payload, expires_unix, initiator, reason, operation, direct) in list.iter().take(count).flatten() {
                         let command = session::Command { id, agent_id, action, program, payload, expires_unix: *expires_unix };
+                        // A direct_v1 command's `direct` object, for its run (750-EFF-0046).
+                        if action == "direct_v1" {
+                            self.direct_pending = direct.as_ref().map(|(peer, key, certificate)| direct_op::Pending { id: id.clone(), operation: operation.clone(),
+                                peer: peer.clone(), key_sha256: key.clone(), certificate_sha256: certificate.clone() });
+                        }
                         // With the journal not written, nothing is stored: each command is answered at once (801-EFF-0032).
                         if session.journal_failed() { self.unjournaled(id, action, payload, initiator, reason); continue; }
                         // An action the gateway serves runs once, for a new command in time whose answer the journal
                         // has room for; any other is denied.
                         let gateway_ok = mind::dev::cap_info(SLOT_GATEWAY).0 == CAP_KIND_ENDPOINT;
+                        let admitted = time();
                         // The benchmark runs a slice at a time between heartbeats; its answer is kept when it ends.
-                        if action == "performance_measure" && self.running.is_none() && session.runnable(&command, time()) {
-                            self.start_bench(id, agent_id, action, program, payload, *expires_unix);
+                        if action == "performance_measure" && self.running.is_none() && session.runnable(&command, admitted) {
+                            self.start_bench(command, admitted);
                             continue;
                         }
                         if self.running.as_ref().is_some_and(|r| &r.id == id) || self.update.as_ref().is_some_and(|u| &u.pending.id == id) { continue; }
-                        let done = if gateway_ok && session.runnable(&command, time()) { self.act(id, action, program, payload, *expires_unix, initiator, reason) } else { None };
-                        let received = match done { Some(done) => session.receive_with(command, time(), done), None => session.receive(command, time()) };
+                        let received = if gateway_ok {
+                            session.dispatch(command, admitted, |at| self.act_held(command, at, initiator, reason))
+                        } else { session.receive(command, admitted) };
                         self.keep_answer(session, received, id, action);
                     }
                     Outcome::Accepted
@@ -767,7 +868,17 @@ impl Agent {
     #[inline(never)]
     fn unjournaled(&mut self, id: &str, action: &str, payload: &str, initiator: &str, reason: &str) {
         use session::{Failure, Final};
-        let reboot = action == "exec_v1" && self.parsed(payload.as_bytes(), |v| wire::exec_command(v).map(String::from)).ok().is_some_and(|c| c.trim() == "reboot");
+        let command = if action == "exec_v1" { self.parsed(payload.as_bytes(), |v| wire::exec_command(v).map(String::from)).ok() } else { None };
+        let reboot = command.as_deref().is_some_and(|c| c.trim() == "reboot");
+        // The health check reads and changes nothing, so it is answered too, unhealthy and naming the journal's failing
+        // step (never its contents): a bench tells a lost journal from a lost connection (801-EFF-0048).
+        let health = command.as_deref().is_some_and(|c| c.trim() == "health");
+        let mut text = [0u8; 1024];
+        let said = health.then(|| {
+            let state = health_line().map_or_else(|| String::from("no gateway"), |(_, l)| String::from(l.split_once(": ").map_or(l.as_str(), |(_, rest)| rest)));
+            let line = alloc::format!("unhealthy: {}; the agent's journal cannot be written ({}): commands but health and reboot are refused unjournaled", state, self.journal_problem);
+            wire::exec_result(&mut text, 1, &line, "journal").ok().and_then(|j| core::str::from_utf8(j).ok()).map(String::from)
+        }).flatten();
         let answer = if !reboot { Final::Failed(Failure::Journal) } else {
             match gateway::reboot(GATEWAY, &origin(id, initiator, reason, ACTION_S), REBOOT_DELAY_MS) {
                 Ok(Ok(())) => { self.restart_at = Some(now() + REBOOT_DELAY_MS as usize); Final::Completed }
@@ -776,12 +887,13 @@ impl Agent {
             }
         };
         let mut buf = [0u8; 1024];
-        let status = match wire::ack(&mut buf, id, answer.result_json()) {
+        let status = match wire::ack(&mut buf, id, said.as_deref().unwrap_or(answer.result_json())) {
             Ok(body) => { let body = body.to_vec(); self.request(Method::Post, "/api/commands/ack", "", Some(&body)) }
             Err(_) => None,
         };
         let taken = if status == Some(200) && self.answer(wire::ok_answer).is_ok() { "ACCEPTED" } else { "NOT ACCEPTED" };
         if reboot { mind::println!("EFFECTOR: THE JOURNAL CANNOT BE WRITTEN: reboot {} ANSWERED {} WITHOUT IT, {}", id, answer.status(), taken); }
+        else if said.is_some() { mind::println!("EFFECTOR: THE JOURNAL CANNOT BE WRITTEN: health {} ANSWERED UNHEALTHY WITHOUT IT, {}", id, taken); }
         else { mind::println!("EFFECTOR: {} {} REFUSED UNJOURNALED (journal), {}", id, action, taken); }
     }
 
@@ -831,13 +943,14 @@ impl Agent {
     }
 
     /// `performance_measure` begun (750-EFF-0016): the server's `duration_seconds`, else 60.
-    fn start_bench(&mut self, id: &str, agent_id: &str, action: &str, program: &str, payload: &str, expires_unix: Option<u64>) {
+    fn start_bench(&mut self, command: session::Command<'_>, received: Time) {
+        let session::Command { id, agent_id, action, program, payload, expires_unix } = command;
         let duration = self.parsed(payload.as_bytes(), wire::duration_seconds).ok().flatten().unwrap_or(60);
         self.pool.cpus = self.last.as_ref().map_or(1, |c| c.cpus);
         let file = File::open_mode(&self.path("bench"), MODE_WRITE | MODE_CREATE | fs::MODE_TRUNCATE).ok();
         self.running = Some(Box::new(Running {
             id: String::from(id), agent_id: String::from(agent_id), action: String::from(action), program: String::from(program),
-            payload: String::from(payload), expires_unix, received: time(), bench: Box::new(bench::Bench::new(duration)), file,
+            payload: String::from(payload), expires_unix, received, bench: Box::new(bench::Bench::new(duration)), file,
             conditions: bench::Conditions::default(), baseline_until: now() + 1000, sample_at: 0,
         }));
         // A baseline second first: what the machine did before the run (the server's cpu_before_percent).
@@ -879,8 +992,53 @@ impl Agent {
 
     /// The action of a command the gateway serves, or `None` for one it does not (answered `denied`).
     #[inline(never)]
-    fn act(&mut self, id: &str, action: &str, program: &str, payload: &str, expires_unix: Option<u64>, initiator: &str, reason: &str) -> Option<session::Final> {
+    /// `act` with the heartbeat worker sending meanwhile (801-EFF-0039): the session's body with this command busy, the
+    /// worker told the session is held until `act` returns. The worker stops on its own if no progress comes.
+    fn act_held(&mut self, command: session::Command<'_>, admitted: Time, initiator: &str, reason: &str) -> Option<session::Final> {
+        self.beat_body(Some((command.id, command.action)));
+        let before = beat::session::report().accepted;
+        let _ = beat::session::active(true);
+        let done = self.act(command, admitted, initiator, reason);
+        let _ = beat::session::active(false);
+        let r = beat::session::report();
+        if r.accepted > before { mind::println!("EFFECTOR: {}: {} HEARTBEATS SENT BY THE WORKER MEANWHILE", command.id, r.accepted - before); }
+        done
+    }
+
+    /// The body the heartbeat worker sends while the session is held: this heartbeat's, with `busy` naming the command
+    /// in hand and without the agent's time, which would be stale.
+    #[inline(never)]
+    fn beat_body(&self, busy: Option<(&str, &str)>) {
+        let mut buf = [0u8; 2048];
+        let mut since = [0u8; 20];
+        let since = server_unix().map_or("1970-01-01T00:00:00Z", |t| wire::rfc3339_utc(t, &mut since));
+        let busy = busy.map(|(command, action)| wire::Busy { since, command, action });
+        let h = wire::Heartbeat { agent_id: &self.agent_id, hostname: &self.hostname, arch: wire::arch(), agent_version: env!("CARGO_PKG_VERSION"), stopping: false, agent_time: None,
+            busy, load: self.load, update: wire::fallback(&self.fallback), volatile: self.volatile,
+            native: wire::Native { boot_id: &self.boot_id, reboot_allowed: false, trial_pending: self.update.is_some() || self.journal_gate.held() },
+            // The offer stays in the worker's heartbeats too: a direct operation holds the session (750-EFF-0046).
+            direct: self.direct_cached.as_ref().map(|o| wire::DirectOffer { address: &o.address, port: o.port, certificate_sha256: &o.certificate }) };
+        if let Ok(body) = wire::heartbeat(&mut buf, &h) { beat::session::body(body); }
+    }
+
+    /// The updater's state through the gateway, with the heartbeat worker sending meanwhile (801-EFF-0039): a busy
+    /// updater (keeping a release in the store after a restart, MOB's POCO) answers late, and the session's loop waits.
+    /// A wait over 2 s is logged, beside the gateway's own measure.
+    #[inline(never)]
+    fn updater_state(&self) -> Option<gateway::UpdateState> {
+        let was = beat::session::active(true);
+        if !was { self.beat_body(None); }
+        let (begun, sent) = (now(), beat::session::report().accepted);
+        let answer = gateway::update_state(GATEWAY).ok();
+        if !was { let _ = beat::session::active(false); }
+        let took = now() - begun;
+        if took >= 2000 { mind::println!("EFFECTOR: THE UPDATER'S STATE TOOK {} MS; THE HEARTBEAT WORKER SENT {} MEANWHILE", took, beat::session::report().accepted - sent); }
+        answer
+    }
+
+    fn act(&mut self, command: session::Command<'_>, admitted: Time, initiator: &str, reason: &str) -> Option<session::Final> {
         use session::{Failure, Final};
+        let session::Command { id, action, program, payload, .. } = command;
         // The command's own budget, else the server's default for its kind (services 180 s, screenshots 30 s).
         // `deploy` in its MIND form: a fixed 600 s (contract 1.5, `mind-package-1`).
         let default = match action { "start_service" | "stop_service" | "restart_service" => 180, "screenshot" => 30, "update_agent" => UPDATE_S, "deploy" => PACKAGE_S, _ => ACTION_S };
@@ -895,7 +1053,9 @@ impl Agent {
             "collect_file" => self.collect_file(id, payload, &o),
             "deliver_file" => self.deliver_file(id, payload, &o),
             "deploy" => self.deploy(id, payload, &o),
-            "update_agent" => self.update_agent(id, program, payload, expires_unix, &o),
+            "update_agent" => self.update_agent(command, admitted, &o),
+            "reboot" => self.native_reboot(id, program, initiator, reason),
+            "direct_v1" => self.direct_operation(id, payload, &o),
             "collect_logs" => self.collect_logs(id, payload, &o),
             "screenshot" => {
                 let opened = gateway::open_screen(GATEWAY, &o);
@@ -906,6 +1066,8 @@ impl Agent {
                 let command = self.parsed(payload.as_bytes(), |v| wire::exec_command(v).map(String::from)).ok()?;
                 // The server's health check runs its program's health command, `health` for MIND (750-EFF-0022).
                 if command.trim() == "health" { return Some(self.health(id)); }
+                // panelgrid's controls (100005-EFF-0049, for 100005-MOB-0078): one line handed to the bench program.
+                if let Some(line) = command.trim().strip_prefix("panelgrid ") { return Some(self.bench(id, line.trim(), &o)); }
                 if command.trim() != "reboot" { return None; }
                 match gateway::reboot(GATEWAY, &o, REBOOT_DELAY_MS) {
                     Ok(Ok(())) => {
@@ -924,19 +1086,90 @@ impl Agent {
         })
     }
 
+    /// The server's native `reboot` (contract 1.6, 750-EFF-0044). Refused unless the program field is empty, this boot
+    /// has an ID and the owner's policy allows a restart now; else answered `accepted` with this boot's ID, and the
+    /// gateway is asked only once that answer's ACK is taken (`ack_step`). No `completed` follows: the server completes
+    /// the operation when this agent's heartbeat names a new boot ID.
+    #[inline(never)]
+    fn native_reboot(&mut self, id: &str, program: &str, initiator: &str, reason: &str) -> session::Final {
+        use session::{Failure, Final};
+        let allowed = program.is_empty() && wire::boot_id_valid(&self.boot_id) && matches!(gateway::reboot_allowed(GATEWAY), Ok(true));
+        let mut buf = [0u8; 256];
+        let json = if allowed { wire::reboot_result(&mut buf, "accepted", &self.boot_id, "") } else { wire::reboot_result(&mut buf, "denied", "", "reboot not allowed by the owner") };
+        let Ok(json) = json else { return Final::Failed(Failure::Io) };
+        if !self.keep_result(id, json) { return Final::Failed(Failure::Io); }
+        if allowed {
+            mind::println!("EFFECTOR: {}: reboot ACCEPTED IN BOOT {}: THE RESTART WAITS FOR THIS ANSWER'S ACK", id, self.boot_id);
+            self.reboot_after = Some(RebootAfter { id: String::from(id), initiator: String::from(initiator), reason: String::from(reason) });
+        } else {
+            mind::println!("EFFECTOR: {}: reboot DENIED: {}", id, if self.boot_id.is_empty() { "NO BOOT ID" } else { "NOT ALLOWED BY THE OWNER'S POLICY" });
+        }
+        Final::Reported
+    }
+
+    /// The restart of a native `reboot` whose `accepted` the server took: the gateway admits it again under the policy
+    /// and asks init; a refusal is sent as the command's `failed` answer, outside the journal, which already holds it done.
+    #[inline(never)]
+    fn native_restart(&mut self, r: RebootAfter) {
+        let o = origin(&r.id, &r.initiator, &r.reason, ACTION_S);
+        let why = match gateway::reboot(GATEWAY, &o, NATIVE_REBOOT_DELAY_MS) {
+            Ok(Ok(())) => {
+                mind::println!("EFFECTOR: {}: THE MACHINE RESTARTS IN {} S (BOOT {})", r.id, NATIVE_REBOOT_DELAY_MS / 1000, self.boot_id);
+                self.restart_at = Some(now() + NATIVE_REBOOT_DELAY_MS as usize);
+                return;
+            }
+            Ok(Err(e)) => alloc::format!("orderly restart refused: {:?}", e),
+            Err(_) => String::from("orderly restart refused: no gateway"),
+        };
+        let mut result = [0u8; 256];
+        let mut body = [0u8; 512];
+        let Ok(result) = wire::reboot_result(&mut result, "failed", "", &why) else { return };
+        let Ok(result) = core::str::from_utf8(result) else { return };
+        let Ok(body) = wire::ack(&mut body, &r.id, result) else { return };
+        let body = body.to_vec();
+        let taken = self.request(Method::Post, "/api/commands/ack", "", Some(&body)) == Some(200) && self.answer(wire::ok_answer).is_ok();
+        mind::println!("EFFECTOR: {}: reboot FAILED ({}), {}", r.id, why, if taken { "ANSWERED" } else { "NOT ANSWERED" });
+    }
+
+    /// A bench line (100005-EFF-0049): the server's `exec` of `panelgrid <line>` handed through the gateway, under the
+    /// owner's `bench on`, to the bench program (panelgrid), and its one-line answer back: exit 0 for `OK …`, 1 for a
+    /// refusal. The program's `--session` and `--seq` make a repeated line safe; a redelivered command gets this saved
+    /// answer, the line not handed again.
+    #[inline(never)]
+    fn bench(&mut self, id: &str, line: &str, o: &gateway::Origin) -> session::Final {
+        use session::{Failure, Final};
+        let put = match gateway::bench_put(GATEWAY, o, line) {
+            Ok(Ok(n)) => n,
+            Ok(Err(e)) => return Final::Failed(failure(e)),
+            Err(_) => return Final::Failed(Failure::Unsupported),
+        };
+        let until = now() + 35_000;
+        let answer = loop {
+            match gateway::bench_result(GATEWAY, put) {
+                Ok(Ok(a)) => break Ok(String::from(a.as_str())),
+                Ok(Err(gateway::Error::Busy)) if now() < until => { mind::time::sleep(50); }
+                Ok(Err(e)) => break Err(e),
+                Err(_) => break Err(gateway::Error::Io),
+            }
+        };
+        let answer = match answer {
+            Ok(a) => a,
+            Err(gateway::Error::Expired) => { mind::println!("EFFECTOR: {}: panelgrid DID NOT ANSWER IN 30 S", id); return Final::Failed(Failure::Expired); }
+            Err(e) => return Final::Failed(failure(e)),
+        };
+        let ok = answer.starts_with("OK");
+        let mut buf = [0u8; 1024];
+        let kept = wire::exec_result(&mut buf, if ok { 0 } else { 1 }, &answer, if ok { "" } else { "refused by panelgrid" }).ok().is_some_and(|json| self.keep_result(id, json));
+        mind::println!("EFFECTOR: {}: panelgrid {}", id, answer);
+        if kept { Final::Reported } else { Final::Failed(Failure::Io) }
+    }
+
     /// The health check (750-EFF-0022), from the gateway's status: healthy when the owner's policy is loaded and no boot
     /// service is quarantined; otherwise `failed`, exit status 1, naming why. Kept until the server takes it.
     #[inline(never)]
     fn health(&mut self, id: &str) -> session::Final {
         use session::{Failure, Final};
-        let Ok(s) = gateway::status(GATEWAY) else { return Final::Failed(Failure::Unsupported) };
-        let services = s.services.as_slice();
-        let running = services.iter().filter(|v| v.state == gateway::ServiceState::Running).count();
-        let quarantined: Vec<&str> = services.iter().filter(|v| v.state == gateway::ServiceState::Quarantined).map(|v| v.name.as_str()).collect();
-        let healthy = s.policy && quarantined.is_empty();
-        let mut line = alloc::format!("{}: up {} s, {} services running", if healthy { "healthy" } else { "unhealthy" }, s.uptime_ms / 1000, running);
-        if !quarantined.is_empty() { line.push_str(&alloc::format!(", quarantined: {}", quarantined.join(" "))); }
-        if !s.policy { line.push_str(", no owner's policy loaded"); }
+        let Some((healthy, line)) = health_line() else { return Final::Failed(Failure::Unsupported) };
         let mut buf = [0u8; 1024];
         let kept = wire::exec_result(&mut buf, if healthy { 0 } else { 1 }, &line, "exit status 1").ok().is_some_and(|json| self.keep_result(id, json));
         mind::println!("EFFECTOR: {}: {}", id, line);
@@ -1105,8 +1338,9 @@ impl Agent {
     /// before a byte is downloaded. Once staged, the command is kept in the private `update` file and the release applied:
     /// the machine restarts, and `update_step` answers after it. Only what ends before the restart is answered here.
     #[inline(never)]
-    fn update_agent(&mut self, id: &str, program: &str, payload: &str, expires_unix: Option<u64>, o: &gateway::Origin) -> session::Final {
+    fn update_agent(&mut self, command: session::Command<'_>, admitted: Time, o: &gateway::Origin) -> session::Final {
         use session::{Failure, Final};
+        let session::Command { id, payload, .. } = command;
         // A live boot keeps nothing across the restart an update asks for: its answer would be lost (205-EFF-0042).
         if self.volatile {
             mind::println!("EFFECTOR: {}: NO UPDATE ON A LIVE BOOT: THE STATE IS VOLATILE, AND THE ANSWER WOULD NOT OUTLIVE THE RESTART", id);
@@ -1130,12 +1364,9 @@ impl Agent {
         if version.is_some_and(|v| v != staged) {
             return self.update_answer(id, 1, &alloc::format!("staged version {}, not the {} the command names: not applied", staged, version.unwrap_or(0)), "version");
         }
-        let running = gateway::update_state(GATEWAY).map_or(0, |s| s.running);
+        let running = self.updater_state().map_or(0, |s| s.running);
         let boot_unix = mind::rtc::unix_time().map(|t| t.saturating_sub(now() as u64 / 1000));
-        let pending = update::Pending {
-            id: String::from(id), agent_id: self.agent_id.clone(), action: String::from("update_agent"), program: String::from(program), payload: String::from(payload),
-            expires_unix, received_unix: server_unix(), at_ms: now() as u64, boot_unix, running, staged,
-        };
+        let pending = update::Pending::new(command, admitted, now() as u64, boot_unix, running, staged);
         // Kept and flushed before the apply: the restart leaves no time after it.
         let kept = update::write(&pending).is_some_and(|text| {
             File::open_mode(&self.path("update"), MODE_WRITE | MODE_CREATE | fs::MODE_TRUNCATE).and_then(|mut f| { f.write_at(0, text.as_bytes())?; f.flush() }).is_ok()
@@ -1160,7 +1391,7 @@ impl Agent {
     /// `update`, until the updater confirms a trial and forgets it.
     fn look_at_updates(&mut self) {
         if mind::dev::cap_info(SLOT_GATEWAY).0 != CAP_KIND_ENDPOINT { return; }
-        let Ok(u) = gateway::update_state(GATEWAY) else { return };
+        let Some(u) = self.updater_state() else { return };
         let failure = u.failure.as_str();
         let line = if wire::fallback(failure).is_some() { String::from(failure) } else { String::new() };
         if line != self.fallback {
@@ -1191,6 +1422,7 @@ impl Agent {
     fn last_heartbeat(&mut self) {
         // The connection may have closed while the agent worked (an update's staging takes minutes on a slow machine):
         // a failed try drops it, and the next opens a new one.
+        if !beat::session::quiet() { self.end_beat_on_the_way(); }
         let mut outcome = Outcome::Retry;
         for _ in 0..3 {
             outcome = self.heartbeat(true, None);
@@ -1213,10 +1445,13 @@ impl Agent {
     #[inline(never)]
     fn update_step(&mut self, session: &mut Session) {
         if self.journal_gate.held() { return; }
+        {
+            let Some(u) = self.update.as_mut() else { return };
+            if now() < u.look_at || session.busy() { return; }
+            u.look_at = now() + UPDATE_LOOK_MS;
+        }
+        let state = self.updater_state();
         let Some(u) = self.update.as_mut() else { return };
-        if now() < u.look_at || session.busy() { return; }
-        u.look_at = now() + UPDATE_LOOK_MS;
-        let state = gateway::update_state(GATEWAY).ok();
         let view = state.as_ref().filter(|s| s.slot != 0 || s.running != 0).map(|s| update::View {
             slot: s.slot, trial: s.trial, running: s.running, recorded: s.recorded, confirmed: s.confirmed, staged: s.staged, failure: s.failure.as_str(),
         });
@@ -1397,6 +1632,53 @@ impl trial_journal::Files for JournalFiles<'_> {
     }
 }
 
+/// The health check's verdict and line (750-EFF-0022), from the gateway's status: healthy when the owner's policy is
+/// loaded and no boot service is quarantined. None without the gateway.
+fn health_line() -> Option<(bool, String)> {
+    let s = gateway::status(GATEWAY).ok()?;
+    let services = s.services.as_slice();
+    let running = services.iter().filter(|v| v.state == gateway::ServiceState::Running).count();
+    let quarantined: Vec<&str> = services.iter().filter(|v| v.state == gateway::ServiceState::Quarantined).map(|v| v.name.as_str()).collect();
+    let healthy = s.policy && quarantined.is_empty();
+    let mut line = alloc::format!("{}: up {} s, {} services running", if healthy { "healthy" } else { "unhealthy" }, s.uptime_ms / 1000, running);
+    if !quarantined.is_empty() { line.push_str(&alloc::format!(", quarantined: {}", quarantined.join(" "))); }
+    if !s.policy { line.push_str(", no owner's policy loaded"); }
+    Some((healthy, line))
+}
+
+/// The heartbeat worker (801-EFF-0039), with the connection's settings: the session's heartbeats go on while it is held.
+#[inline(never)]
+fn start_beat(agent: &mut Agent) {
+    let c = &agent.config;
+    let mut url = String::from("https://");
+    url.push_str(c.host());
+    if c.port() != 443 { let _ = core::fmt::write(&mut url, format_args!(":{}", c.port())); }
+    url.push_str(c.base_path()); url.push_str("/api/heartbeat");
+    let pins = c.pins().map(|p| (match p.kind { config::PinKind::Leaf => 0u8, config::PinKind::Spki => 1 }, p.digest)).collect();
+    let settings = beat::Settings { url, tls_name: String::from(c.tls_name()), address: c.address().unwrap_or(0), port: c.port(), pins,
+                                    token: agent.token.clone(), agent_id: agent.agent_id.clone() };
+    match settings.encode() { Some(bytes) => agent.pool.start_beat(&bytes), None => mind::println!("EFFECTOR: NO HEARTBEAT WORKER: THE SETTINGS DO NOT FIT ITS PAGE") }
+}
+
+/// This boot's ID for the native contract 1.6 (750-EFF-0044), the same across the agent's restarts and new at each
+/// boot. On a Live boot, a random one kept in the private directory on the RAM disk, gone at the next boot; elsewhere
+/// `mind-boot-N`, after init's number of this boot's log (`log:bootN.log`). None without either.
+#[inline(never)]
+fn boot_id(agent: &Agent) -> String {
+    if agent.volatile {
+        let path = agent.path("boot_id");
+        if let Some(kept) = read_file(&path, 130).and_then(|b| String::from_utf8(b).ok()) {
+            if wire::boot_id_valid(kept.trim()) { return String::from(kept.trim()); }
+        }
+        let Some(random) = mind::random::u64() else { return String::new() };
+        let id = alloc::format!("mind-live-{:016x}", random);
+        let written = File::open_mode(&path, MODE_WRITE | MODE_CREATE | fs::MODE_TRUNCATE).and_then(|mut f| { f.write_at(0, id.as_bytes())?; f.flush() });
+        return if written.is_ok() { id } else { String::new() };
+    }
+    if mind::dev::cap_info(SLOT_LIFECYCLE).0 != CAP_KIND_ENDPOINT { return String::new(); }
+    match init::boot(Endpoint(SLOT_LIFECYCLE)) { Ok(Ok(b)) if b.log != 0 => alloc::format!("mind-boot-{}", b.log), _ => String::new() }
+}
+
 /// The machine record beside the kept identity (750-EFF-0017): an identity recorded on another machine was copied here
 /// with the disk's settings, so its agent ID, journal and count are set aside and the record is this machine's. The
 /// configuration's hostname, written for that machine, gives way to one of this machine's own until the owner names it.
@@ -1516,11 +1798,16 @@ fn start(trial: bool) -> (Box<Agent>, Box<Session>, Option<usize>) {
     if volatile {
         mind::println!("EFFECTOR: THE STATE IS VOLATILE IN {}, GONE AT THE NEXT BOOT: NO ANSWER REPLAYED, NO UPDATE KEPT AND NO IDENTITY ACROSS BOOTS", place);
     }
+    // On trial, the kept identity is not written where the fallback slot reads it (801-EFF-0038). A volatile state is
+    // in ram:, which no slot reads, so a Live boot on trial may keep the owner's or a new identity there (205-EFF-0043).
+    let guarded = trial && !volatile;
+    if trial && volatile { mind::println!("EFFECTOR: TRIAL ON A LIVE BOOT: THE IDENTITY GOES TO {}, WHICH NO FALLBACK SLOT READS", place); }
     let hostname = String::from(config.hostname());
     let mut agent = Box::new(Agent { config, token: String::new(), agent_id: String::new(), own_hostname: hostname.clone(), hostname, dir, volatile, connection: None, reconnect_at: 0, reconnect_ms: 1000, body: Vec::new(), activation_noted: false, activated: false,
         telemetry_at: 0, last: None, telemetry_said: None, executed: 0, executed_total: 0, cpu_model: cpu_model(),
         load: None, load_at: 0, busy_since: None, held: None, running: None, update: None, restart_at: None, quiet_until: 0,
-        answered_at: now(), problem: String::from("NOT CONNECTED YET"), step: None, pool: Box::new(workers::Pool::new()), fallback: String::new(), journal_problem: String::new(), journal_gate: trial_journal::Gate::new(trial), vfs_pid: vfs_pid(), degraded: false, vfs_checked_at: 0 });
+        answered_at: now(), problem: String::from("NOT CONNECTED YET"), step: None, pool: Box::new(workers::Pool::new()), fallback: String::new(), journal_problem: String::new(), journal_gate: trial_journal::Gate::new(trial), vfs_pid: vfs_pid(), degraded: false, vfs_checked_at: 0, boot_id: String::new(), reboot_after: None,
+        direct_look_at: 0, direct_cached: None, direct_pending: None });
     let kept = if service && !agent.config.no_token() { read_file(&agent.path("token"), config::TOKEN_MAX + 2) } else { None };
     match kept.as_deref().and_then(config::token).or_else(|| owner_token.as_deref().and_then(config::token)) {
         _ if agent.config.no_token() => mind::println!("EFFECTOR: NO AGENT TOKEN (token none): THE SERVER ASKS NONE"),
@@ -1528,7 +1815,7 @@ fn start(trial: bool) -> (Box<Agent>, Box<Session>, Option<usize>) {
         None => fail(format_args!("NO VALID TOKEN FILE BESIDE THE CONFIGURATION")),
     }
     if service && !agent.config.no_token() && kept.as_deref().and_then(config::token).is_none() {
-        if trial { fail(format_args!("TRIAL IDENTITY REFUSED: NO KEPT PRIVATE TOKEN; FALLBACK FILES NOT CHANGED")); }
+        if guarded { fail(format_args!("TRIAL IDENTITY REFUSED: NO KEPT PRIVATE TOKEN; FALLBACK FILES NOT CHANGED")); }
         let written = File::open_mode(&agent.path("token"), MODE_WRITE | MODE_CREATE | fs::MODE_TRUNCATE).and_then(|mut f| { f.write_at(0, agent.token.as_bytes())?; f.write_at(agent.token.len(), b"\n")?; f.flush() });
         if written.is_err() { fail(format_args!("CANNOT KEEP THE TOKEN IN {}", place)); }
         mind::println!("EFFECTOR: THE TOKEN IS KEPT IN {}; THE OWNER MAY REMOVE {}/token", place, OWNER_DIR);
@@ -1540,7 +1827,7 @@ fn start(trial: bool) -> (Box<Agent>, Box<Session>, Option<usize>) {
     match read_file(&id_path, 80) {
         Some(bytes) => match config::agent_id(&bytes) { Some(id) => agent.agent_id = String::from(id), None => fail(format_args!("agent_id IS MALFORMED")) },
         None if service && owner_id.is_some() => {
-            if trial { fail(format_args!("TRIAL IDENTITY REFUSED: NO KEPT AGENT ID; FALLBACK FILES NOT CHANGED")); }
+            if guarded { fail(format_args!("TRIAL IDENTITY REFUSED: NO KEPT AGENT ID; FALLBACK FILES NOT CHANGED")); }
             let Some(id) = owner_id.as_deref().and_then(config::agent_id) else { fail(format_args!("{}/agent_id IS MALFORMED", OWNER_DIR)) };
             let written = File::open_mode(&id_path, MODE_WRITE | MODE_CREATE).and_then(|mut f| { f.write_at(0, id.as_bytes())?; f.write_at(id.len(), b"\n")?; f.flush() });
             if written.is_err() { fail(format_args!("CANNOT WRITE {}", id_path)); }
@@ -1548,7 +1835,7 @@ fn start(trial: bool) -> (Box<Agent>, Box<Session>, Option<usize>) {
             mind::println!("EFFECTOR: AGENT ID {} FROM {}/agent_id, KEPT IN {}", id, OWNER_DIR, place);
         }
         None => {
-            if trial { fail(format_args!("TRIAL IDENTITY REFUSED: NO KEPT AGENT ID; FALLBACK FILES NOT CHANGED")); }
+            if guarded { fail(format_args!("TRIAL IDENTITY REFUSED: NO KEPT AGENT ID; FALLBACK FILES NOT CHANGED")); }
             let Some(random) = mind::random::u64() else { fail(format_args!("NO RANDOM SOURCE FOR THE AGENT ID")) };
             let mut out = [0u8; 21];
             let id = config::new_agent_id(random, &mut out);
@@ -1558,6 +1845,12 @@ fn start(trial: bool) -> (Box<Agent>, Box<Session>, Option<usize>) {
             mind::println!("EFFECTOR: NEW AGENT ID {}", id);
         }
     }
+    if service {
+        agent.boot_id = boot_id(&agent);
+        if agent.boot_id.is_empty() { mind::println!("EFFECTOR: NO BOOT ID (NO BOOT LOG, NOT A LIVE BOOT): THE SERVER SENDS NO NATIVE reboot"); }
+        else { mind::println!("EFFECTOR: BOOT ID {} (NATIVE CONTRACT {})", agent.boot_id, wire::NATIVE_CONTRACT); }
+    }
+    if service { start_beat(&mut agent); }
     let session = recover(&mut agent);
     let count = session.record_count();
     agent.executed_total = read_file(&agent.path("executed"), 24).and_then(|b| core::str::from_utf8(&b).ok().and_then(|t| t.trim().parse().ok())).unwrap_or(0);
@@ -1620,8 +1913,16 @@ fn main(info: &'static BootInfo) {
                     agent.journal_problem, pid);
             }
         }
-        // A restart the gateway admitted: once no answer waits, the last heartbeat, then quiet until it comes (750-EFF-0006).
-        if agent.restart_at.is_some() && session.waiting().is_none() { agent.restart_at = None; agent.last_heartbeat(); }
+        // Only the saved answer may use the reboot delay. Stop notices above still take priority.
+        match session.reboot_step(agent.restart_at, now()) {
+            RebootStep::AckOnly => {
+                agent.ack_step(&mut session);
+                mind::time::sleep(20);
+                continue;
+            }
+            RebootStep::Shutdown => { agent.restart_at = None; agent.last_heartbeat(); }
+            RebootStep::Normal => agent.restart_at = None,
+        }
         let quiet = now() < agent.quiet_until;
         // No answer from the server for `restart-after`: the agent ends itself, and init starts it again with new clients
         // of tls and parse and a new connection, so a restarted service never loses the server. The flow grant stays
@@ -1645,19 +1946,9 @@ fn main(info: &'static BootInfo) {
             Err(e) => fail(format_args!("HEARTBEAT SCHEDULE: {:?}", e)),
         }
         agent.trial_journal_step(&mut session);
-        match session.next_ack(time()) {
-            Ok(Some(ack)) => {
-                let outcome = agent.ack(&ack, session.answered(ack.record.id));
-                let _ = session.ack_done(ack, outcome, now() as u64, jitter());
-                if outcome != Outcome::Retry { agent.finished(&ack.record); }
-                // The agent is free again: ask for the next command at once.
-                if outcome == Outcome::Accepted && !session.busy() { session.wake(now() as u64); }
-            }
-            Ok(None) => {}
-            Err(e) => mind::println!("EFFECTOR: ACK SCHEDULE: {:?}", e),
-        }
+        agent.ack_step(&mut session);
         // The load every 10 s, for the heartbeat and the poll; the cores from the last telemetry sample.
-        if now() >= agent.load_at && mind::dev::cap_info(SLOT_GATEWAY).0 == CAP_KIND_ENDPOINT {
+        if !quiet && now() >= agent.load_at && mind::dev::cap_info(SLOT_GATEWAY).0 == CAP_KIND_ENDPOINT {
             let cores = agent.last.as_ref().map_or(0, |c| c.cpus);
             agent.load = gateway::load(GATEWAY).ok().and_then(|l| wire::Load::new(l, cores));
             agent.load_at = now() + LOAD_MS;

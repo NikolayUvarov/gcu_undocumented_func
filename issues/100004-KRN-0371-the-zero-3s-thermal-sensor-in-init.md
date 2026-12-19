@@ -74,6 +74,11 @@ Implemented on `agy/100004-KRN-0371-ths-in-init` (stacked on `claude/100004-MOB-
   ```
   `sunxi_display` still lit 1920x1080 at 148.5 MHz (PHY locked in 203 us), alongside `sunxi_i2c` + `axp_pmic` (AXP313A 0x4b, all 5 rails), `sunxi_spi` + `spi_nor` (ZBIT 16 MiB), Ethernet and Effector; slot A confirmed 16 s after `READY`. Comparison with Linux on the same board and the H5 board run remain open.
 
+## Progress — 2026-12-19 (MOB)
+
+- Merged `origin/main` (`ab0686a8e`), renumbering `sunxi_ths` to handoff 53 (`BOOT_IMAGES` 68, `BootInfo` 1640 bytes, above `main`'s handoff 52 and ABI 49).
+- Per KRN's review condition (`ALL/2026-12-16T0801Z-KRN-the-thermal-stack-zero3-devices-0371-drv-0153.md`, `0b33a9706`), removed the H5 profile from `common/sunxi_ths_nodes.rs` (`PROFILES` binds the Zero 3's H616 THS alone here; `tests/sunxi_ths_nodes_host.rs` verifies the H5 tree stays unbound until `sunxi_ths` drives the H5). Landing together with `zero3-devices` and `205-DRV-0153` on `agy/205-DRV-0153-thermal-stack`.
+
 ## Related
 
 - [100004-KRN-0372](100004-KRN-0372-the-zero-3s-cpu-clock-read-at-boot.md) and [100004-KRN-0373](100004-KRN-0373-the-zero-3s-first-screen-in-the-asked-mode.md): the other two requests of the same message.

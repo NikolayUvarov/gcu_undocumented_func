@@ -1,6 +1,7 @@
 //! Host tests of `record`'s formats (issue 093): the JPEG encoder (libmind/src/jpeg.rs), read back by a small baseline
 //! decoder here — the markers and tables it writes, then the pixels within an error bound of the original — and the
-//! AVI writer (libmind/src/avi.rs): the header's sizes and counts, the chunks and the index.
+//! AVI writer (libmind/src/avi.rs): the header's sizes and counts, the chunks and the index, a sound stream beside the
+//! frames and a cut file read again (205-APP-0196).
 extern crate alloc;
 #[path = "../libmind/src/jpeg.rs"]
 mod jpeg;
@@ -255,6 +256,92 @@ fn avi_header_chunks_and_index() {
     assert_eq!(&idx1[8..12], b"00dc");
     assert_eq!((u32::from_le_bytes(idx1[12..16].try_into().unwrap()), u32::from_le_bytes(idx1[28..32].try_into().unwrap())), (0x10, 0), "a repeated frame is not a key frame");
     assert_eq!(avi::header(1280, 800, 10, &index, false)[44], 0, "no AVIF_HASINDEX before the index is written");
+}
+
+// A whole file as a writer makes it: the header, the frames (`Some(len)`) and the sound (`None`, `block` bytes) in
+// order, each chunk's bytes its number, and the index.
+fn avi_file(sound: Option<avi::Sound>, chunks: &[Option<u32>], block: u32) -> (Vec<u8>, avi::Index) {
+    let mut index = sound.map_or_else(avi::Index::default, avi::Index::with_sound);
+    let mut file = vec![0u8; avi::header_len(sound)];
+    for (k, chunk) in chunks.iter().enumerate() {
+        let (len, (at, head)) = match chunk { Some(len) => (*len, index.add(*len)), None => (block, index.add_sound(block)) };
+        assert_eq!(at, file.len());
+        file.extend_from_slice(&head);
+        file.extend(std::iter::repeat(k as u8 + 1).take(len as usize + (len & 1) as usize));
+    }
+    assert_eq!(index.end(), file.len());
+    file.extend_from_slice(&index.index());
+    let header = avi::header(320, 240, 25, &index, true);
+    file[..header.len()].copy_from_slice(&header);
+    (file, index)
+}
+
+#[test]
+fn avi_with_a_sound_stream() {
+    let sound = avi::Sound { rate: 48_000, channels: 2 };
+    assert_eq!((sound.block(), sound.bytes_per_second(), avi::header_len(Some(sound)), avi::header_len(None)), (4, 192_000, avi::HEADER + 100, avi::HEADER));
+    let (file, index) = avi_file(Some(sound), &[Some(1001), None, Some(0), None, Some(500)], 7680);
+    let start = avi::header_len(Some(sound));
+    assert_eq!(index.frames, [(4, 1001), (4 + 1010 + 7688, 0), (4 + 1010 + 7688 + 8 + 7688, 500)]);
+    assert_eq!(index.blocks, [(4 + 1010, 7680), (4 + 1010 + 7688 + 8, 7680)]);
+    assert_eq!((index.samples(), index.largest, index.largest_block), (3840, 1001, 7680));
+    let word = |at: usize| u32::from_le_bytes(file[at..at + 4].try_into().unwrap());
+    let half = |at: usize| u16::from_le_bytes(file[at..at + 2].try_into().unwrap());
+    assert_eq!(word(4) as usize, file.len() - 8, "the RIFF size");
+    assert_eq!(word(16), 292, "the hdrl list holds both streams");
+    assert_eq!((word(36), word(48), word(56), word(60)), (25 * 1001 + 192_000, 3, 2, 7680), "avih: bytes a second, frames, streams, buffer");
+    assert_eq!((&file[96..112], word(132), word(140)), (&b"strlstrh\x38\0\0\0vids"[..], 25, 3), "the frames' stream is as before");
+    let at = avi::HEADER - 12;
+    assert_eq!((&file[at..at + 4], word(at + 4), &file[at + 8..at + 24]), (&b"LIST"[..], 92, &b"strlstrh\x38\0\0\0auds"[..]));
+    assert_eq!((word(at + 40), word(at + 44), word(at + 52), word(at + 56), word(at + 64)), (4, 192_000, 3840, 7680, 4), "scale, rate, length, buffer, sample size");
+    assert_eq!(&file[at + 76..at + 84], b"strf\x10\0\0\0");
+    assert_eq!((half(at + 84), half(at + 86), word(at + 88), word(at + 92), half(at + 96), half(at + 98)), (1, 2, 48_000, 192_000, 4, 16), "PCMWAVEFORMAT");
+    assert_eq!((&file[start - 12..start - 8], word(start - 8) as usize, &file[start - 4..start]), (&b"LIST"[..], 4 + index.movi as usize, &b"movi"[..]));
+    assert_eq!(&file[start..start + 4], b"00dc");
+    assert_eq!(&file[start + 8 + 1002..start + 8 + 1002 + 4], b"01wb");
+    let idx1 = index.index();
+    let entries: Vec<(&[u8], u32, u32, u32)> = idx1[8..].chunks(16).map(|e| (&e[..4], u32::from_le_bytes(e[4..8].try_into().unwrap()), u32::from_le_bytes(e[8..12].try_into().unwrap()), u32::from_le_bytes(e[12..].try_into().unwrap()))).collect();
+    assert_eq!(entries, [(&b"00dc"[..], 0x10, 4, 1001), (b"01wb", 0x10, 1014, 7680), (b"00dc", 0, 8702, 0), (b"01wb", 0x10, 8710, 7680), (b"00dc", 0x10, 16398, 500)], "in the file's order");
+    assert_eq!(avi::shape(&file), Some(avi::Shape { width: 320, height: 240, fps: 25, sound: Some(sound) }));
+    let (plain, _) = avi_file(None, &[Some(10)], 0);
+    assert_eq!(avi::shape(&plain), Some(avi::Shape { width: 320, height: 240, fps: 25, sound: None }));
+    assert_eq!(avi::shape(&plain[..100]), None, "a header cut short");
+    let mut other = file.clone();
+    other[at + 98] = 8;
+    assert_eq!(avi::shape(&other), None, "8-bit sound is not this writer's");
+}
+
+#[test]
+fn a_cut_avi_is_read_again_from_its_chunks() {
+    // The power goes or the program is killed before the index and the final header are written: what is on the disk is
+    // the header with the counts of its last rewrite (or of none) and the chunks, the last one perhaps cut.
+    for sound in [None, Some(avi::Sound { rate: 16_000, channels: 1 })] {
+        let chunks: Vec<Option<u32>> = if sound.is_some() { vec![Some(901), None, Some(0), None, Some(64), None] } else { vec![Some(901), Some(0), Some(64)] };
+        let (file, whole) = avi_file(sound, &chunks, 640);
+        let shape = avi::shape(&file).unwrap();
+        let start = avi::header_len(sound);
+        let mut read = |at: usize, out: &mut [u8]| { let n = out.len().min(file.len().saturating_sub(at)); out[..n].copy_from_slice(&file[at..at + n]); n };
+        assert_eq!(avi::scan(&shape, file.len(), &mut read), whole, "a whole file: every chunk, the index not taken for one");
+        for len in start..whole.end() {
+            let found = avi::scan(&shape, len, &mut read);
+            let kept = |list: &[(u32, u32)]| list.iter().copied().filter(|&(at, size)| start + at as usize + 4 + size as usize <= len).collect::<Vec<_>>();
+            assert_eq!((&found.frames, &found.blocks), (&kept(&whole.frames), &kept(&whole.blocks)), "cut at {}", len);
+            assert!(found.end() <= len + 1, "past the cut by at most the pad byte of a whole chunk");
+        }
+        // Zeros after the last chunk (space the file system gave and nothing wrote) end it as well.
+        let mut zeroed = file[..whole.end()].to_vec();
+        zeroed.extend_from_slice(&[0; 64]);
+        let mut read = |at: usize, out: &mut [u8]| { let n = out.len().min(zeroed.len().saturating_sub(at)); out[..n].copy_from_slice(&zeroed[at..at + n]); n };
+        assert_eq!(avi::scan(&shape, zeroed.len(), &mut read), whole);
+        // The rebuilt index gives the same header and index as the writer's.
+        assert_eq!(avi::header(320, 240, 25, &whole, true), file[..start]);
+    }
+    // A sound chunk of part of a sample is not this writer's: the scan stops before it.
+    let sound = avi::Sound { rate: 16_000, channels: 2 };
+    let (file, whole) = avi_file(Some(sound), &[Some(10), None], 6);
+    let mut read = |at: usize, out: &mut [u8]| { let n = out.len().min(file.len().saturating_sub(at)); out[..n].copy_from_slice(&file[at..at + n]); n };
+    let found = avi::scan(&avi::shape(&file).unwrap(), file.len(), &mut read);
+    assert_eq!((found.frames.len(), found.blocks.len(), whole.blocks.len()), (1, 0, 1));
 }
 
 #[test]
