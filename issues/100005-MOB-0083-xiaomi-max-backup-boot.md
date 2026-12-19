@@ -166,6 +166,14 @@ paths in an instruction model. Require a normal Android return and
 unchanged card inventory on the physical test. A valid software
 enable sample alone cannot establish rail voltage or card access.
 
+### Ninth temporary boot (2026-12-19)
+
+The [reset interval](../docs/boards/xiaomi-mi-max3.md#ninth-ram-boot-ldo-software-enable-2026-12-19)
+fits successful observer reads and both software enables set. The
+phone returned to Android and the 1,969 archived files matched.
+Check the programmed voltage on known LDO subtypes before attempting
+SD signalling. No native sector read or MIND boot yet.
+
 ## Related
 
 - [Mobile test stand](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md)
