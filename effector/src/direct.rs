@@ -109,6 +109,8 @@ pub fn failure(buf: &mut [u8], code: &str) -> Option<usize> {
 pub const SESSION_MINUTES_DEFAULT: u64 = 180;
 /// The server's authority over a session is asked again this often.
 pub const SESSION_RECHECK_MS: u64 = 30_000;
+/// Without an answer from the server this long, a session ends; a refusal ends it at once (the server's task 121).
+pub const SESSION_SILENCE_MS: u64 = 90_000;
 /// The operations done in a session are reported at most this often.
 pub const EVENTS_MS: u64 = 5000;
 /// At most this many operations in one report; the rest wait for the next.

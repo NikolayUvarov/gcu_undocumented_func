@@ -1,6 +1,6 @@
 # 750-EFF-0050 — A LAN session admitted once for N minutes (direct_session_v1)
 
-**Type:** session, gateway, IDL (`effector.wit` 2.5) · **Owner:** `EFF` · **Priority:** P1 · **Status:** in progress (2026-12-19) · **Blocked by:** — (the server's side: its inbox `20261219T134430.491749597Z-fd1cd920cecf7110`) · **Main task:** [750](750-effector-agent.md) · **Constitution:** MC-3.11, MC-6.7, MC-7.1, MC-10.3, MC-11.6, MC-12.1, MC-12.3
+**Type:** session, gateway, IDL (`effector.wit` 2.5) · **Owner:** `EFF` · **Priority:** P1 · **Status:** in progress (2026-12-19) · **Blocked by:** — (the server's side is its task 121, live on hesere 1.2.0.282 since 2026-12-19) · **Main task:** [750](750-effector-agent.md) · **Constitution:** MC-3.11, MC-6.7, MC-7.1, MC-10.3, MC-11.6, MC-12.1, MC-12.3
 
 **Asked by:** the maintainer, 2026-12-19. Admitting every single-use LAN operation through the server costs too much for bench work. Open a slot for local operations for N minutes, 180 by default, instead.
 
@@ -58,7 +58,7 @@ The contract, as filed with the server (`direct_session_v1`, an extension of its
   - without the word the session is refused;
   - the heartbeat names the session `busy`.
 - [ ] **Hardware (UN-F9B or the A733's MIND boot):** the same, reported apart (MC-12.1).
-- [ ] **The server's side** accepts the contract (its inbox item above), or the agent follows what it settles.
+- [x] **The server's side** took the contract as its task 121, `1cee6127e7d2`, hesere 1.2.0.282. It added the acceptance ACK and the 90 s silence rule, which the agent follows since 2026-12-19.
 
 ## Related
 

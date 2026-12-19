@@ -405,6 +405,9 @@ fn a_lan_session_in_the_poll_the_offer_and_the_events() {
         DirectEvent { seq: 1, op: "exec", subject: "health", size: 0, sha256: "", status: "completed", exit_code: 0, error: "", at: "2026-12-19T12:00:00Z" },
         DirectEvent { seq: 2, op: "put", subject: "data/inbox/a.bin", size: 5, sha256: &key, status: "failed", exit_code: 1, error: "denied", at: "2026-12-19T12:00:01Z" },
     ];
+    let mut acc = [0u8; 256];
+    assert_eq!(core::str::from_utf8(direct_session_accepted(&mut acc, "s-1", "2026-12-19T15:00:00Z").unwrap()).unwrap(),
+               r#"{"command_id":"s-1","status":"accepted","direct_session":{"expires_at":"2026-12-19T15:00:00Z"}}"#);
     let mut out = [0u8; 1024];
     assert_eq!(core::str::from_utf8(direct_events(&mut out, "s-1", &events).unwrap()).unwrap(), format!(
         r#"{{"command_id":"s-1","direct_events":[{{"seq":1,"op":"exec","command":"health","status":"completed","exit_code":0,"at":"2026-12-19T12:00:00Z"}},{{"seq":2,"op":"put","path":"data/inbox/a.bin","size":5,"sha256":"{key}","status":"failed","exit_code":1,"error":"denied","at":"2026-12-19T12:00:01Z"}}]}}"#));

@@ -104,6 +104,18 @@ pub fn direct_events<'b>(buf: &'b mut [u8], command: &str, events: &[DirectEvent
     Ok(w.finish()?)
 }
 
+/// A LAN session's acceptance (750-EFF-0050, the server's task 121): `{"command_id": ID, "status": "accepted",
+/// "direct_session": {"expires_at": T}}` on `/api/commands/ack`, sent once it listens; the operation stays running.
+pub fn direct_session_accepted<'b>(buf: &'b mut [u8], command: &str, expires_at: &str) -> Result<&'b [u8], Error> {
+    let mut w = Writer::new(buf);
+    w.object()?;
+    w.field_str("command_id", command)?;
+    w.field_str("status", "accepted")?;
+    w.key("direct_session")?; w.object()?; w.field_str("expires_at", expires_at)?; w.end()?;
+    w.end()?;
+    Ok(w.finish()?)
+}
+
 /// Whether the answer to `direct_check` names `command` active.
 pub fn direct_active(values: &[Value<'_>], command: &str) -> Result<bool, Error> {
     root(values)?;

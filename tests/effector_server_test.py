@@ -197,6 +197,9 @@ class EffectorServerTests(unittest.TestCase):
         status, _, _ = self.request("POST", "/api/commands/ack", {"command_id": sid, "direct_events": [event]})
         self.assertEqual((status, self.fixture.direct_events[sid], self.fixture.operation(sid)), (200, [event], None))
         self.assertEqual(self.request("POST", "/api/commands/ack", {"command_id": "nope", "direct_events": [event]})[0], 400)
+        accepted = {"command_id": sid, "status": "accepted", "direct_session": {"expires_at": "2026-12-19T15:00:00Z"}}
+        self.assertEqual(self.request("POST", "/api/commands/ack", accepted)[0], 200)
+        self.assertEqual((self.fixture.sessions_accepted[sid], self.fixture.operation(sid)), ("2026-12-19T15:00:00Z", None))
         self.fixture.revoke_direct(sid)
         self.assertEqual(check(), "")
 

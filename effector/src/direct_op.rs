@@ -60,15 +60,18 @@ impl Agent {
     }
 
     /// The server's authority over the operation now: `direct_check`, answered `direct_active` equal to `id`.
-    fn direct_check(&mut self, id: &str) -> bool {
+    fn direct_check(&mut self, id: &str) -> bool { self.direct_authority(id) == Some(true) }
+
+    /// The same, telling no answer (None) from an answer (whether it is active): a session outlives a short silence.
+    fn direct_authority(&mut self, id: &str) -> Option<bool> {
         let mut buf = [0u8; 256];
-        let Ok(body) = wire::direct_check(&mut buf, id) else { return false };
+        let Ok(body) = wire::direct_check(&mut buf, id) else { return Some(false) };
         let body = body.to_vec();
         let mut status = self.request(Method::Post, "/api/commands/ack", "", Some(&body));
         // A kept connection the server had closed meanwhile answers nothing: once more, on a new one.
         if status.is_none() { status = self.request(Method::Post, "/api/commands/ack", "", Some(&body)); }
-        let active = status == Some(200) && self.answer(|v| wire::direct_active(v, id)).unwrap_or(false);
-        if !active { mind::println!("EFFECTOR: {}: direct_check ANSWERED {:?}, {} BYTES: NOT ACTIVE", id, status, self.body.len()); }
+        let active = match status { None => None, Some(200) => Some(self.answer(|v| wire::direct_active(v, id)).unwrap_or(false)), Some(_) if status >= Some(500) => None, Some(_) => Some(false) };
+        if active != Some(true) { mind::println!("EFFECTOR: {}: direct_check ANSWERED {:?}, {} BYTES: {}", id, status, self.body.len(), if active.is_none() { "NO ANSWER" } else { "NOT ACTIVE" }); }
         active
     }
 
@@ -356,6 +359,15 @@ impl Agent {
         mind::println!("EFFECTOR: {}: LAN SESSION ON {}:{} FOR {} ALONE, {} MIN, {}", id, offer.address, offer.port, p.peer, minutes, ops.join(","));
         let begun = now() as u64;
         let end_at = begun + minutes * 60_000;
+        // Accepted, with the session's end by the server's clock; the operation stays running (the server's task 121).
+        let mut at = [0u8; 20];
+        let expires = String::from(server_unix().map_or("1970-01-01T00:00:00Z", |t| wire::rfc3339_utc(t + minutes * 60, &mut at)));
+        let mut buf = [0u8; 256];
+        if let Ok(body) = wire::direct_session_accepted(&mut buf, id, &expires).map(|b| b.to_vec()) {
+            let status = self.request(Method::Post, "/api/commands/ack", "", Some(&body));
+            if status != Some(200) { mind::println!("EFFECTOR: {}: THE SESSION'S ACCEPTANCE ANSWERED {:?}", id, status); }
+        }
+        let mut last_contact = begun;
         let (mut next_check, mut next_report) = (begun + direct::SESSION_RECHECK_MS, begun + direct::EVENTS_MS);
         let (mut last_seq, mut served, mut failed, mut refused) = (0u64, 0u64, 0u64, 0u64);
         let mut events: Vec<Done> = Vec::new();
@@ -363,7 +375,15 @@ impl Agent {
             let t = now() as u64;
             if workers::stop_marked().is_some() { break "stopped"; }
             if t >= end_at { break "expired"; }
-            if t >= next_check { next_check = t + direct::SESSION_RECHECK_MS; if !self.direct_check(id) { break "revoked"; } }
+            if t >= next_check {
+                next_check = t + direct::SESSION_RECHECK_MS;
+                match self.direct_authority(id) {
+                    Some(true) => last_contact = t,
+                    Some(false) => break "revoked",
+                    None if t.saturating_sub(last_contact) >= direct::SESSION_SILENCE_MS => break "no_server_contact",
+                    None => {}
+                }
+            }
             // The session's loop runs: the heartbeat worker may show it busy, however long no request comes.
             beat::session::progress();
             if !events.is_empty() && t >= next_report { next_report = t + direct::EVENTS_MS; self.report_events(id, &mut events); }
