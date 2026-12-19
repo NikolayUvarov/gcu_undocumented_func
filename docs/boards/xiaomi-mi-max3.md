@@ -876,3 +876,20 @@ different from 3. Boot 16 classified only the low nibble on a
 different startup. No line result follows from either test.
 Android boot and mount checked at 21:38:01. At 21:38:51 all
 archived hashes and the complete inventory matched boot 16.
+
+### Eighteenth RAM boot, divider class and line status (2026-12-19 UTC)
+
+Image 46a0bfb15, SHA-256
+`e330fc78ace78c78438f806a0f82863216df758f381c8bd5dcf2b8e66fcc27a6`,
+passed 30 model cases, two on the extracted payload and seven
+wrapper/QEMU checks on LEG9. FASTBOOT ran from 21:46:01.872 to
+21:46:02.012. After Android mounted the volume at 21:49:14, seven
+uptime samples gave a median 153.631 s (153.625 to 153.648).
+This fits the 150 s branch requiring both programmed supplies at
+2960 mV, internal clock stable and enabled, card output disabled,
+no power request, divider class other than 0x0003 or 0x0103 and
+CMD reported low. The result does not identify the divider or
+the DATA levels. The host may not report pad voltage when its
+power request is clear. Do not infer a shorted line. All archived
+files and the complete inventory matched at 21:50:05. No controller
+write or card command was attempted.

@@ -78,9 +78,13 @@ def running_image():
     return assemble("SDC2_SOURCE=1", "SDC2_GATED=1", "SDC2_RUNNING=1")
 
 
-def lines_image():
-    return assemble("SDC2_SOURCE=1", "SDC2_GATED=1", "SDC2_RUNNING=1", "SDC2_LINES=1",
+def lines_image(*extra):
+    return assemble(*extra, "SDC2_SOURCE=1", "SDC2_GATED=1", "SDC2_RUNNING=1", "SDC2_LINES=1",
                     "SDC2_MAP=1", "SDC2_OWNERS=1", "SDC2_OBSERVER=1", "SDC2_SETPOINT=1")
+
+
+def bias_image():
+    return lines_image("SDC2_BIAS=1")
 
 
 def power_image():
@@ -131,8 +135,11 @@ def main():
     probes.add_argument("--sdc2-gated", action="store_true", help="temporarily select 400 kHz with both branches halted")
     probes.add_argument("--sdc2-running", action="store_true", help="check SDCC2 with temporary 400 kHz source and gates")
     probes.add_argument("--sdc2-lines", action="store_true", help="check paired supplies, clock and SDCC2 line levels")
+    probes.add_argument("--sdc2-bias", action="store_true", help="read TLMM pulls together with host line state")
     args = parser.parse_args()
-    if args.sdc2_lines:
+    if args.sdc2_bias:
+        images = {"nitrogen-sdc2-bias.img": wrap(bias_image())}
+    elif args.sdc2_lines:
         images = {"nitrogen-sdc2-lines.img": wrap(lines_image())}
     elif args.sdc2_running:
         images = {"nitrogen-sdc2-running.img": wrap(running_image())}
