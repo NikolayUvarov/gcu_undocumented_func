@@ -1105,3 +1105,21 @@ declined because the rails remained enabled. The host request,
 mask, pulls and clocks passed restoration checks on this path.
 No card output or command. It remains to test the command path
 during that request.
+
+### Twenty-ninth RAM boot, interface condition (2026-12-19 UTC)
+
+The first model run injected inhibit immediately after CMD0 instead
+of after CMD8. It correctly stopped before CMD8 (120 s). After
+separating the two injections, 19e3415d9 passed 61 model cases on
+LEG9, four repeated on the unpacked program and seven wrapper/QEMU
+tests. Temporary --sdc2-powered image SHA-256
+`31c50ef94219c55a4eb55c8edb7afe9aad7bc0e4558ff7f660673829a5988c72`.
+The 23:39:52.581 request got OKAY at 23:39:52.714. Android mounted
+the card by 23:41:59. All 1,985 paths and hashes matched at 23:42:51.
+
+Seven estimates gave 88.393 s (88.384 to 88.402). This fits 84 s.
+That path requires bus on acknowledgement, completed CMD0 and CMD8,
+the exact 0x1aa echo, a clean final preflight and host cleanup.
+This is indirect timing evidence of card response on the actual
+backed-up configuration. Compare boot 27 with the host request off.
+No data transfer was attempted in this image.

@@ -123,6 +123,19 @@
 bus_after_cmd:
     mov     w26, w18
     mov     w28, w8
+    .ifdef SDC2_SECTOR
+    mov     w6, w21
+    mov     w21, #294
+    cmp     w6, #600
+    b.lo    bus_disable
+    mov     w21, #288
+    cmp     w6, #810
+    b.eq    bus_disable
+    mov     w21, #300
+    cmp     w6, #816
+    b.eq    bus_disable
+    sub     w21, w6, #288
+    .else
     /* Keep command results separate from bus errors and shorten long inhibit indications. */
     cmp     w21, #294
     b.ne    1f
@@ -141,6 +154,7 @@ bus_after_cmd:
     mov     w21, #294
     b       bus_disable
 4:  add     w21, w21, #150
+    .endif
     .else
     mov     w21, #264
     .endif
