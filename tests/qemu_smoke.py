@@ -14282,12 +14282,32 @@ def www_check(args, disk):
         second_reqs = json.loads(second_state_path.read_text())["requests"]
         assert second_reqs and not any(r["has_auth"] for r in second_reqs), second_reqs
 
-        # 10. Binary download (`-o ram:dl.bin`) verified bit-for-bit by SHA-256.
+        # 10. Binary download (`-o ram:dl.bin`) verified bit-for-bit by SHA-256, plus `--info` TLS 1.3 & isolated
+        #     `parse --session` helper check (MC-11.11), `multipart/form-data` file upload, `file:` VFS scope, and `mailto:`.
         require(
             vm.command(f"www -o ram:dl.bin https://10.0.2.2:{https_port}/download.bin", timeout=60),
             "www: saved 512 bytes to ram:dl.bin",
         )
         require(vm.command("sha256 ram:dl.bin", timeout=30), dl_sha)
+
+        info_out = vm.command(f"www --dump --info https://10.0.2.2:{https_port}/", timeout=60)
+        require_all(info_out, "Security:     TLS 1.3 (TLS_", "Parser:       isolated parse --session helper (PID ")
+
+        mp_out = vm.command(
+            f"www --dump --form 1 --field note=bundle42 --field doc=ram:dl.bin https://10.0.2.2:{https_port}/upload-form",
+            timeout=60,
+        )
+        require_all(mp_out, "MultipartNote: True", "MultipartFileExact: True")
+
+        mailto_out = vm.command("www --dump mailto:ops@example.org", timeout=30)
+        require(mailto_out, "mailto address (shown, not followed): mailto:ops@example.org")
+
+        code, out = run_status("--dump file:/etc/passwd")
+        assert code == 4 and "restricted to 'ram:' and 'data/'" in out, (code, out)
+
+        # 10c. >8 KiB HTTP response head (10 KiB Content-Security-Policy, parse.wit 5.2 32 KiB head bound).
+        large_head_out = vm.command(f"www --dump https://10.0.2.2:{https_port}/large-head", timeout=60)
+        require_all(large_head_out, "Title: Large CSP Head", "LargeHeadOK")
 
         # 11. Interactive TUI without wm detects STATE_HIDDEN and exits cleanly without leaving an unseen window.
         code, out = run_status(f"https://10.0.2.2:{https_port}/")
@@ -14379,6 +14399,7 @@ def www_check(args, disk):
         vm.output = ""
 
         require(vm.command("cat ram:page.html", timeout=30), "Query matched: tuiweb")
+        require(vm.command("www --dump file:ram:page.html", timeout=30), "Query matched: tuiweb")
         assert "PANIC" not in vm.log, vm.log[-2000:]
 
         # 13. Zero automatic subresource fetches (images, external CSS, scripts) even though canary_port was granted.
