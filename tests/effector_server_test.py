@@ -185,6 +185,21 @@ class EffectorServerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.fixture.stall_handshake(31)
 
+    def test_a_lan_sessions_authority_and_events(self):
+        # 750-EFF-0050: active while sent and offered, ended by revocation; events kept under the session, not an ACK.
+        self.heartbeat(direct={"address": "192.168.2.31", "port": 46171, "certificate_sha256": "cd" * 32, "session": True})
+        sid = self.fixture.queue_session("mind-test", {"peer": "192.168.2.17", "key_sha256": "ab" * 32, "certificate_sha256": "cd" * 32, "minutes": 30, "ops": ["exec"]})
+        command = self.poll()["commands"][0]
+        self.assertEqual((command["action"], command["direct"]["minutes"]), ("direct_session_v1", 30))
+        check = lambda: json.loads(self.request("POST", "/api/commands/ack", {"command_id": sid, "direct_check": True})[1])["direct_active"]
+        self.assertEqual(check(), sid)
+        event = {"seq": 1, "op": "exec", "command": "health", "status": "completed", "exit_code": 0, "at": "2026-12-19T12:00:00Z"}
+        status, _, _ = self.request("POST", "/api/commands/ack", {"command_id": sid, "direct_events": [event]})
+        self.assertEqual((status, self.fixture.direct_events[sid], self.fixture.operation(sid)), (200, [event], None))
+        self.assertEqual(self.request("POST", "/api/commands/ack", {"command_id": "nope", "direct_events": [event]})[0], 400)
+        self.fixture.revoke_direct(sid)
+        self.assertEqual(check(), "")
+
     def test_delivery_integrity_scope_and_cut_download(self):
         self.heartbeat()
         data = b"a diagnostic script\n" * 100

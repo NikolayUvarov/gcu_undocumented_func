@@ -1,0 +1,65 @@
+# 750-EFF-0050 — A LAN session admitted once for N minutes (direct_session_v1)
+
+**Type:** session, gateway, IDL (`effector.wit` 2.5) · **Owner:** `EFF` · **Priority:** P1 · **Status:** in progress (2026-12-19) · **Blocked by:** — (the server's side: its inbox `20261219T134430.491749597Z-fd1cd920cecf7110`) · **Main task:** [750](750-effector-agent.md) · **Constitution:** MC-3.11, MC-6.7, MC-7.1, MC-10.3, MC-11.6, MC-12.1, MC-12.3
+
+**Asked by:** the maintainer, 2026-12-19. Admitting every single-use LAN operation through the server costs too much for bench work. Open a slot for local operations for N minutes, 180 by default, instead.
+
+## Problem
+
+- [750-EFF-0046](750-EFF-0046-single-use-lan-operations.md)'s direct_v1 takes one admitted server operation per local `exec`, `put` or `get`. That is a round trip through the server, its admission and the owner's approval each time.
+- The bench's work on our LAN runs many of them in a row.
+
+## Plan
+
+The contract, as filed with the server (`direct_session_v1`, an extension of its `docs/direct-lan.md`):
+
+1. **The opening.** The server admits one operation, action `direct_session_v1`. Its `direct` object holds:
+   - `peer`, `certificate_sha256`, and `key_sha256` (the SHA-256 of the session's 32-byte key);
+   - `minutes` (default 180);
+   - `ops`, a subset of `exec`, `put` and `get`.
+2. **The owner's word.** `direct-session N` in the policy: sessions of at most N minutes (1 to 720), beside `direct on`.
+   - The gateway says N to the session (`effector.wit` 2.5's `direct-session-minutes`; 0 means none).
+   - The session's length is the smaller of the server's `minutes` and N.
+   - Without the word the operation is refused `direct_not_authorized`.
+3. **The session is the agent's operation while it lasts.**
+   - The heartbeat worker shows it `busy`. Other commands wait, or the executor closes it early.
+   - The listener on the owner's address and port takes the peer alone, one connection per request.
+4. **A request:** `POST /direct/{session}/{seq}` with:
+   - the session key (`X-Effector-Local-Key`);
+   - `X-Effector-Direct-Op: exec | put | get`;
+   - the operation's own headers: `X-Effector-Command` for `exec`; `X-Effector-Path` for `put` and `get`, with `X-Effector-Sha256` and `X-Effector-Overwrite` for `put`.
+
+   `seq` rises strictly within a session. Each operation goes through the gateway and the owner's policy as an ordinary one does, audited under the session's command.
+5. **The server's authority** is asked every 30 s (`direct_check`), and before a delivery is committed. A refusal, init's stop or the end of the minutes closes the session.
+6. **Events.** At most every 5 s the agent reports the operations done since the last report: `direct_events` on `/api/commands/ack`, best effort. The report has no file bytes.
+7. **The final answer:** the counts and the reason the session ended, acknowledged as usual.
+8. **The heartbeat's offer** says `session: true` when the owner allows sessions.
+
+## Acceptance criteria
+
+- [ ] **Host tests:**
+  - the policy's word;
+  - the request head of a session (key, `seq`, the operation and its headers, refusals);
+  - the minutes' bound;
+  - the poll's `minutes` and `ops`;
+  - the events' JSON;
+  - the gateway's answer to the session alone.
+- [ ] **QEMU, x86_64 and aarch64, against the fixture:** one session, opened once, serves the following without another server operation:
+  - `exec health`;
+  - a 1 MiB put and its get, SHA-256 equal;
+  - a wrong key refused 403, with the session going on;
+  - a replayed `seq` refused;
+  - a path outside the roots refused and audited.
+
+  Also checked:
+  - the events reach the fixture without file bytes;
+  - a revocation ends the session within 30 s, with its final ACK;
+  - minutes above the owner's word are cut to it;
+  - without the word the session is refused;
+  - the heartbeat names the session `busy`.
+- [ ] **Hardware (UN-F9B or the A733's MIND boot):** the same, reported apart (MC-12.1).
+- [ ] **The server's side** accepts the contract (its inbox item above), or the agent follows what it settles.
+
+## Related
+
+[750-EFF-0046](750-EFF-0046-single-use-lan-operations.md) (direct_v1), [knowledge/16](../knowledge/16-effector-direct-lan.md), [docs/effector/protocol.md](../docs/effector/protocol.md).

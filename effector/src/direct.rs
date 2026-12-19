@@ -102,3 +102,107 @@ pub fn failure(buf: &mut [u8], code: &str) -> Option<usize> {
     buf.get_mut(..n)?.copy_from_slice(text.as_bytes());
     Some(n)
 }
+
+// LAN sessions (direct_session_v1, 750-EFF-0050): one admitted operation, then any number of requests for N minutes.
+
+/// A session's minutes when the server names none.
+pub const SESSION_MINUTES_DEFAULT: u64 = 180;
+/// The server's authority over a session is asked again this often.
+pub const SESSION_RECHECK_MS: u64 = 30_000;
+/// The operations done in a session are reported at most this often.
+pub const EVENTS_MS: u64 = 5000;
+/// At most this many operations in one report; the rest wait for the next.
+pub const EVENTS_MAX: usize = 16;
+/// The operations a session may carry, as bits.
+pub const OP_EXEC: u8 = 1;
+pub const OP_PUT: u8 = 2;
+pub const OP_GET: u8 = 4;
+
+/// An operation's name as its bit.
+pub fn op_bit(name: &str) -> Option<u8> { match name { "exec" => Some(OP_EXEC), "put" => Some(OP_PUT), "get" => Some(OP_GET), _ => None } }
+
+/// A session's length: the server's `minutes` (180 if it names none), cut to the owner's `direct-session`. None when
+/// the owner allows none, or the server asked for none.
+pub fn session_minutes(asked: Option<u64>, owner: u16) -> Option<u64> {
+    let asked = asked.unwrap_or(SESSION_MINUTES_DEFAULT);
+    if owner == 0 || asked == 0 { return None; }
+    Some(asked.min(owner as u64))
+}
+
+/// What one request of a session asks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionOp {
+    Exec { command: alloc::string::String },
+    Put { path: alloc::string::String, sha256: [u8; 32], overwrite: bool },
+    Get { path: alloc::string::String },
+}
+
+impl SessionOp {
+    pub fn bit(&self) -> u8 { match self { SessionOp::Exec { .. } => OP_EXEC, SessionOp::Put { .. } => OP_PUT, SessionOp::Get { .. } => OP_GET } }
+    pub fn name(&self) -> &'static str { match self { SessionOp::Exec { .. } => "exec", SessionOp::Put { .. } => "put", SessionOp::Get { .. } => "get" } }
+}
+
+/// A session request's head: the key, the body's length, its number in the session, and what it asks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionHead { pub key: [u8; 32], pub length: u64, pub seq: u64, pub op: SessionOp }
+
+/// The longest command or path a session request names.
+pub const SESSION_TEXT_MAX: usize = 255;
+
+// A named header, once.
+fn set_once<'a>(slot: &mut Option<&'a str>, value: &'a str) -> Result<(), Bad> { if slot.replace(value).is_some() { Err(Bad::Malformed) } else { Ok(()) } }
+
+// Printable ASCII, not empty, within the bound.
+fn printable(text: &str) -> bool { !text.is_empty() && text.len() <= SESSION_TEXT_MAX && text.bytes().all(|b| (0x20..0x7f).contains(&b)) }
+
+/// The head of `POST /direct/{session}/{seq}`: `X-Effector-Local-Key` (64 lowercase hex), `Content-Length`,
+/// `X-Effector-Direct-Op` (`exec`, `put` or `get`) and the operation's own headers: `X-Effector-Command` for `exec`;
+/// `X-Effector-Path` for `put` and `get`, with `X-Effector-Sha256` and `X-Effector-Overwrite` (`0` or `1`) for `put`.
+/// `seq` is a decimal from 1, no leading zero. Only a `put` has a body.
+pub fn parse_session_head(head: &[u8], session: &str) -> Result<SessionHead, Bad> {
+    let text = core::str::from_utf8(head).map_err(|_| Bad::Malformed)?;
+    let mut lines = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l));
+    let first = lines.next().ok_or(Bad::Malformed)?;
+    let mut parts = first.split(' ');
+    let (Some(method), Some(target), Some(version), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else { return Err(Bad::Malformed) };
+    if version != "HTTP/1.1" && version != "HTTP/1.0" { return Err(Bad::Malformed); }
+    let rest = target.strip_prefix("/direct/").and_then(|t| t.strip_prefix(session)).and_then(|t| t.strip_prefix('/'));
+    let Some(seq) = rest.filter(|_| method == "POST" && !session.is_empty()) else { return Err(Bad::NotThis) };
+    if seq.is_empty() || seq.len() > 19 || seq.starts_with('0') || !seq.bytes().all(|c| c.is_ascii_digit()) { return Err(Bad::Malformed); }
+    let seq = seq.parse::<u64>().map_err(|_| Bad::Malformed)?;
+    let (mut key, mut length, mut op, mut command, mut path, mut sha, mut overwrite, mut count) = (None, None, None, None, None, None, None, 0);
+    for line in lines {
+        if line.is_empty() { break; }
+        if line.starts_with(' ') || line.starts_with('\t') { return Err(Bad::Malformed); }
+        count += 1;
+        if count > 64 { return Err(Bad::Malformed); }
+        let (name, value) = line.split_once(':').ok_or(Bad::Malformed)?;
+        let value = value.trim_matches(|c| c == ' ' || c == '\t');
+        let is = |n: &str| name.eq_ignore_ascii_case(n);
+        if is("transfer-encoding") { return Err(Bad::Coded); }
+        if is("x-effector-local-key") { if key.is_some() { return Err(Bad::Malformed); } key = Some(hex32(value).ok_or(Bad::NoKey)?); }
+        if is("content-length") {
+            if length.is_some() || value.is_empty() || value.len() > 19 || !value.bytes().all(|c| c.is_ascii_digit()) { return Err(Bad::Malformed); }
+            length = Some(value.parse::<u64>().map_err(|_| Bad::Malformed)?);
+        }
+        if is("x-effector-direct-op") { set_once(&mut op, value)?; }
+        if is("x-effector-command") { set_once(&mut command, value)?; }
+        if is("x-effector-path") { set_once(&mut path, value)?; }
+        if is("x-effector-sha256") { set_once(&mut sha, value)?; }
+        if is("x-effector-overwrite") { set_once(&mut overwrite, value)?; }
+    }
+    let key = key.ok_or(Bad::NoKey)?;
+    let length = length.ok_or(Bad::NoLength)?;
+    let text = |v: Option<&str>| v.filter(|t| printable(t)).map(alloc::string::String::from).ok_or(Bad::Malformed);
+    let op = match op.ok_or(Bad::Malformed)? {
+        "exec" if length == 0 && path.is_none() && sha.is_none() && overwrite.is_none() => SessionOp::Exec { command: text(command)? },
+        "get" if length == 0 && command.is_none() && sha.is_none() && overwrite.is_none() => SessionOp::Get { path: text(path)? },
+        "put" if command.is_none() => SessionOp::Put {
+            path: text(path)?,
+            sha256: hex32(sha.ok_or(Bad::Malformed)?).ok_or(Bad::Malformed)?,
+            overwrite: match overwrite { None | Some("0") => false, Some("1") => true, _ => return Err(Bad::Malformed) },
+        },
+        _ => return Err(Bad::Malformed),
+    };
+    Ok(SessionHead { key, length, seq, op })
+}
