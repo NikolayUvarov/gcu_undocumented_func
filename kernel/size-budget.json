@@ -1,5 +1,5 @@
 {
-  "budget": 9568,
+  "budget": 9689,
   "unit": "lines of Rust in kernel/src, without blank lines and comments, every architecture (scripts/kernel_budget.py)",
   "measured": {
     "date": "2026-10-21",
@@ -135,6 +135,11 @@
       "date": "2026-12-19",
       "to": 9568,
       "why": "264-KRN-0357 (284 lines, common: paging.rs's set_page and protect_none with 2 MiB/1 GiB block splitting and unit test, 85; user_heap.rs's frame-pool Vec<Block, Frames> up to HEAP_MAX_BLOCKS = 4096, MEM_MAP_PRIVATE copy-on-write page copying and revocation, MEM_PROTECT under W^X and unit test, 159; scheduler.rs's MEM_MAP_PRIVATE, MEM_PROTECT with I-cache coherency and cross-CPU TLB shootdown, CoW write-fault handler and quota accounting of heap.table_bytes(), 40): per-task mapping tables charged to the task's quota (MC-3.13), copy-on-write page fault handling on MEM_MAP_PRIVATE mappings, and hardware page-table permission transitions (PROT_NONE, PROT_READ, PROT_WRITE, PROT_EXEC) enforcing W^X (MC-3.3) with large-page splitting and TLB/I-cache invalidation operate directly on supervisor page tables and page-fault traps, so they cannot live in user space (MC-1.2). 9568 lines after it, no spare room added."
+    },
+    {
+      "date": "2026-12-19",
+      "to": 9689,
+      "why": "262-KRN-0356 (121 lines, common: elf.rs's page_segments, copy_segment, relocate, W^X and disjoint-page checks, 23; main.rs's sha256 module, 3; scheduler.rs's non-contiguous piece allocation down to 4 KiB pages, SHA-256 content-hashed read-only segment cache SharedImage, quota transfer on holder exit and reap cleanup, 94; scheduler/stat.rs's StatMemory.images and StatTask.image_bytes, 1): allocating physical frame runs for spawned ELF segments, mapping read-only physical frames across tasks' page tables under W^X (MC-3.3), accounting their frame-pool memory across spawners' quotas (MC-3.13) and reclaiming them only after every CPU has switched away from exited tasks' page tables are kernel spawn, MMU and frame-pool mechanisms that cannot live in user space (MC-1.2). 9689 lines after it, no spare room added."
     }
   ]
 }
