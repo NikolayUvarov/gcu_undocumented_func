@@ -82,6 +82,13 @@ Check the exact RAM image in the register model, including rejection
 of unstable samples. Leave PMIC, pads, clocks and both hosts untouched.
 Do not infer rail voltage or SD readiness from the delay.
 
+On f5d549dac the five wrapper and QEMU tests passed on acc-1 via
+Effector. On LEG9 the two pad cases and three host cases passed in
+Unicorn using the payloads extracted from the packaged images. See
+the board note for image hashes and coverage. The new pad reader
+still needs a handset run. The FASTBOOT share was removed after the
+host trial and Android has the card mounted.
+
 ## Related
 
 - [Mobile test stand](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md)
