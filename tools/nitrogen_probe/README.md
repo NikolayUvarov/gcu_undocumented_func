@@ -416,3 +416,28 @@ in Linux v6.12 (GPL-2.0-only) supply the register facts.
 The earlier gate and supply restrictions still apply. Any error on
 the restoration path requires a fresh boot and verification of the
 Android mount and inventory before further work.
+
+### Internal clock recovery timing
+
+For --sdc2-settle use the same entry conditions and disabled output
+as --sdc2-internal. Check the virtual counter on a readback mismatch
+and bound each wait by 150 ms or 1,048,576 reads, whichever comes
+first. Linux v6.12 [sdhci_enable_clk](https://github.com/torvalds/linux/blob/v6.12/drivers/mmc/host/sdhci.c#L1981-L2001)
+(GPL-2.0-only) uses a 150 ms stability deadline on start. The stop
+deadline and read cap here are local diagnostic limits. A second
+stop with an enable or mode bit still asserted prohibits programming
+the divider. Never echo bit 1 in a write.
+
+| Seconds | Result, subject to the existing pad and GCC restore checks |
+|---|---|
+| 138, 150, 156, 162 | As for the internal test if restoration completes |
+| 168 | Second stop still has active control bits, no divider write |
+| 174 | Divider bits remain after stop, initial word subsequently restored |
+| 180 | Only stable remains after stop, initial word subsequently restored |
+| 186 | Restore differs in a field other than stable |
+| 192 | Restore differs only in stable |
+
+A recovery error takes priority over the initial result. Codes 174
+and 180 alone cannot say whether a start was attempted. The model
+uses a low synthetic counter frequency to force immediate timeouts
+and a separate 19.2 MHz case for late stable transitions.
