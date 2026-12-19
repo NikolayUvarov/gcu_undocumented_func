@@ -343,3 +343,6 @@ Process QRTR control, then report only the next local destination and
 stop before dispatch. Reject a new handshake, pending transmit fragment
 at data arrival, malformed packet or unrecognised port. A missing second
 request is inconclusive. No file service, WLFW request or station start.
+
+The panel-after-locator trial carries the isolated driver from d56025e22
+to the enrolled SD56 profile. The boot ABI and the loader remain fixed.
