@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_MEM_WRITE
+from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_MEM_WRITE
 from unicorn.arm64_const import UC_ARM64_REG_W2, UC_ARM64_REG_PC
 
 import build
@@ -64,6 +64,7 @@ class RegisterTest(unittest.TestCase):
             cpu.mem_write(addr, regs[addr].to_bytes(size, "little"))
 
         vm.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, access)
+        vm.hook_add(UC_HOOK_CODE, lambda cpu, *_: cpu.emu_stop(), begin=self.reset, end=self.reset)
         vm.emu_start(self.start, self.end, count=150000)
         pc = vm.reg_read(UC_ARM64_REG_PC)
         self.assertIn(pc, (self.end, self.reset))
