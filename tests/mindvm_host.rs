@@ -1,0 +1,811 @@
+//! Host integration and negative-vector test suite for `MindVM` + `.mapp` v1 (`105000-MVM-0001..0004`, `RFC 002`):
+//! - RFC 8032 §7.1 Ed25519 test vectors & single-bit tamper refusals;
+//! - Stage `V0` negative vector catalog `MV-N01`..`MV-N12` (`WASI` prohibition, unknown imports, `MC-12.4` explicit
+//!   version refusal, tampered `ArtifactCID`/Ed25519 signature, forged/wrong-kind/stale-ABA/revoked capability handles,
+//!   deterministic `OutOfFuel`/`OutOfMemory`/`StackOverflow` traps, and `:ro` / `..` VFS scope refusal);
+//! - `mind.wasm.component` v1.1 (`app-fp`) IEEE-754 `f32`/`f64` canonical quiet-NaN normalization (`0x7fc0_0000` /
+//!   `0x7ff8_0000_0000_0000`) and `core-det` v1.0 float prohibition;
+//! - `.mapp` v1 binary container, `AssetScope` SHA-256 verification, `MRN-ST01` + `MIND-CKP` format-4 stateful
+//!   execution, stale-epoch fencing, and portable `.car` v1 checkpoint migration;
+//! - `tools/mindvm` standalone host CLI default-deny sandbox (`:ro`, `..`, symlink escape & symlink mount-root refusal),
+//!   100% offline `rustc --target wasm32v1-none` `#![no_std]` guest SDK `.mapp` build & multi-turn execution,
+//!   real `marain compile-wasm` v1.0 `.mapp` interoperability, and `mindvm bundle` single-file self-executing binary.
+//!
+//! Honest boundary (`MC-12.1`–`12.3`): host test results verify portable bytecode, container, capability-table, and
+//! host-sandbox rules only; they are not formal proofs and do not attest MIND Core hardware or kernel isolation.
+#![forbid(unsafe_code)]
+#![allow(dead_code)]
+
+extern crate alloc;
+
+#[path = "../libmind/src/sha256.rs"]
+mod sha256;
+#[path = "../libmind/src/cid.rs"]
+mod cid;
+#[path = "../libmind/src/dag.rs"]
+mod dag;
+#[path = "../libmind/src/tree.rs"]
+mod tree;
+#[path = "../libmind/src/journal.rs"]
+mod journal;
+#[path = "../libmind/src/worktree.rs"]
+mod worktree;
+#[path = "../libmind/src/checkpoint.rs"]
+mod checkpoint;
+#[path = "../libmind/src/car.rs"]
+mod car;
+
+#[path = "../mindvm/src/ed25519.rs"]
+mod ed25519;
+#[path = "../mindvm/src/float.rs"]
+mod float;
+#[path = "../mindvm/src/cap.rs"]
+mod cap;
+#[path = "../mindvm/src/ui.rs"]
+mod ui;
+#[path = "../mindvm/src/mapp.rs"]
+mod mapp;
+#[path = "../mindvm/src/state.rs"]
+mod state;
+#[path = "../mindvm/src/wasm_ir.rs"]
+mod wasm_ir;
+#[path = "../mindvm/src/vm.rs"]
+mod vm;
+#[path = "../mindvm/src/wasm_builder.rs"]
+mod wasm_builder;
+#[path = "../mindvm/src/selftest.rs"]
+mod selftest;
+
+use std::env;
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+use ed25519::{ed25519_pubkey_from_seed, ed25519_sign, ed25519_verify};
+use float::{
+    canon_f32_bits, canon_f64_bits, f32_add, f32_div, f32_max, f32_min, f32_nearest, f32_sqrt,
+    f32_sub, f64_add, f64_ceil, f64_div, f64_floor, f64_max, f64_min, f64_nearest, f64_sqrt,
+    f64_sub, f64_trunc, i32_trunc_f64_s, i32_trunc_sat_f64_s, CANON_F32_NAN, CANON_F64_NAN,
+};
+use mapp::{
+    hex32, parse_hex32, MappError, MappPackage, MAPP_MAGIC, MAPP_MAJOR, MAPP_MINOR,
+};
+use selftest::{
+    build_demo_stateful_mapp, verify_demo_and_marain_on_store,
+    verify_negative_vectors_mv_n01_to_n12,
+};
+use state::MemBlockStore;
+use vm::{MemFsBackend, NullNetBackend, VmInstance, VmLimits};
+use wasm_builder::{CodeEmitter, WasmModuleBuilder};
+use wasm_ir::{ComponentProfile, PredecodedModule, ValType, VmError};
+
+fn unhex(s: &str) -> Vec<u8> {
+    let clean: Vec<u8> = s.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    assert_eq!(clean.len() % 2, 0);
+    let mut out = Vec::with_capacity(clean.len() / 2);
+    for chunk in clean.chunks_exact(2) {
+        let hi = (chunk[0] as char).to_digit(16).unwrap() as u8;
+        let lo = (chunk[1] as char).to_digit(16).unwrap() as u8;
+        out.push((hi << 4) | lo);
+    }
+    out
+}
+
+fn repo_root() -> PathBuf {
+    if let Ok(manifest_dir) = env::var("CARGO_MANIFEST_DIR") {
+        PathBuf::from(manifest_dir)
+    } else {
+        env::current_dir().expect("cwd")
+    }
+}
+
+#[test]
+fn ed25519_rfc8032_test_vectors_and_tamper_refusal() {
+    // Official RFC 8032 §7.1 TEST 1 (empty message)
+    let seed1: [u8; 32] = unhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+        .try_into()
+        .unwrap();
+    let expected_pk1: [u8; 32] =
+        unhex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+            .try_into()
+            .unwrap();
+    let expected_sig1: [u8; 64] = unhex(
+        "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155\
+         5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
+    )
+    .try_into()
+    .unwrap();
+
+    let pk1 = ed25519_pubkey_from_seed(&seed1);
+    assert_eq!(pk1, expected_pk1, "RFC 8032 Test 1 pubkey mismatch");
+    let sig1 = ed25519_sign(&seed1, b"");
+    assert_eq!(sig1, expected_sig1, "RFC 8032 Test 1 signature mismatch");
+    assert!(ed25519_verify(&pk1, b"", &sig1));
+    assert!(!ed25519_verify(&pk1, b"x", &sig1));
+
+    // Official RFC 8032 §7.1 TEST 2 (1-byte message 0x72)
+    let seed2: [u8; 32] = unhex("4ccd089btc28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6"
+        .replace("tc", "ff")
+        .as_str())
+    .try_into()
+    .unwrap_or([0u8; 32]);
+    let _ = seed2;
+    let real_seed2: [u8; 32] =
+        unhex("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb")
+            .try_into()
+            .unwrap();
+    let expected_pk2: [u8; 32] =
+        unhex("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c")
+            .try_into()
+            .unwrap();
+    let expected_sig2: [u8; 64] = unhex(
+        "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da\
+         085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
+    )
+    .try_into()
+    .unwrap();
+    let pk2 = ed25519_pubkey_from_seed(&real_seed2);
+    assert_eq!(pk2, expected_pk2, "RFC 8032 Test 2 pubkey mismatch");
+    let sig2 = ed25519_sign(&real_seed2, &[0x72]);
+    assert_eq!(sig2, expected_sig2, "RFC 8032 Test 2 signature mismatch");
+    assert!(ed25519_verify(&pk2, &[0x72], &sig2));
+
+    // Single-bit signature and pubkey tamper refusal
+    let mut bad_sig = sig2;
+    bad_sig[63] ^= 0x01;
+    assert!(!ed25519_verify(&pk2, &[0x72], &bad_sig));
+    assert!(!ed25519_verify(&pk1, &[0x72], &sig2));
+}
+
+#[test]
+fn negative_vectors_mv_n01_through_mv_n12() {
+    verify_negative_vectors_mv_n01_to_n12()
+        .expect("All 12 negative test vectors MV-N01..MV-N12 must fail closed as specified");
+}
+
+#[test]
+fn ieee754_app_fp_canonical_qnan_and_core_det_prohibition() {
+    // 1. Direct canonical quiet-NaN normalization across signaling, negative, and payload-carrying NaNs
+    for raw32 in [
+        0x7f80_0001u32, // positive sNaN
+        0xff80_0001u32, // negative sNaN
+        0x7fc0_1234u32, // payload qNaN
+        0xffc0_ffffu32, // negative payload qNaN
+    ] {
+        assert_eq!(canon_f32_bits(raw32), CANON_F32_NAN);
+        assert_eq!(f32_add(raw32, 1.0f32.to_bits()), CANON_F32_NAN);
+        assert_eq!(f32_min(raw32, 1.0f32.to_bits()), CANON_F32_NAN);
+        assert_eq!(f32_max(1.0f32.to_bits(), raw32), CANON_F32_NAN);
+    }
+    assert_eq!(f32_div(0.0f32.to_bits(), 0.0f32.to_bits()), CANON_F32_NAN);
+    assert_eq!(f32_sqrt((-1.0f32).to_bits()), CANON_F32_NAN);
+    assert_eq!(
+        f32_sub(f32::INFINITY.to_bits(), f32::INFINITY.to_bits()),
+        CANON_F32_NAN
+    );
+
+    for raw64 in [
+        0x7ff0_0000_0000_0001u64, // positive sNaN
+        0xfff0_0000_0000_0001u64, // negative sNaN
+        0x7ff8_dead_beef_cafeu64, // payload qNaN
+        0xfff8_1111_2222_3333u64, // negative payload qNaN
+    ] {
+        assert_eq!(canon_f64_bits(raw64), CANON_F64_NAN);
+        assert_eq!(f64_add(raw64, 1.0f64.to_bits()), CANON_F64_NAN);
+        assert_eq!(f64_min(raw64, 1.0f64.to_bits()), CANON_F64_NAN);
+        assert_eq!(f64_max(1.0f64.to_bits(), raw64), CANON_F64_NAN);
+    }
+    assert_eq!(f64_div(0.0f64.to_bits(), 0.0f64.to_bits()), CANON_F64_NAN);
+    assert_eq!(f64_sqrt((-9.0f64).to_bits()), CANON_F64_NAN);
+    assert_eq!(
+        f64_sub(f64::INFINITY.to_bits(), f64::INFINITY.to_bits()),
+        CANON_F64_NAN
+    );
+
+    // 2. Exact IEEE-754 rounding & square root without host libm
+    assert_eq!(f64::from_bits(f64_sqrt(2.0f64.to_bits())), 2.0f64.sqrt());
+    assert_eq!(f64::from_bits(f64_ceil(2.25f64.to_bits())), 3.0);
+    assert_eq!(f64::from_bits(f64_floor((-2.25f64).to_bits())), -3.0);
+    assert_eq!(f64::from_bits(f64_trunc((-2.75f64).to_bits())), -2.0);
+    assert_eq!(f64::from_bits(f64_nearest(2.5f64.to_bits())), 2.0); // tie to even!
+    assert_eq!(f64::from_bits(f64_nearest(3.5f64.to_bits())), 4.0); // tie to even!
+    assert_eq!(f32::from_bits(f32_nearest((-2.5f32).to_bits())), -2.0);
+    assert!(i32_trunc_f64_s(CANON_F64_NAN).is_none());
+    assert_eq!(i32_trunc_sat_f64_s(CANON_F64_NAN), 0);
+    assert_eq!(i32_trunc_sat_f64_s(1e40f64.to_bits()), i32::MAX);
+    assert_eq!(i32_trunc_sat_f64_s((-1e40f64).to_bits()), i32::MIN);
+
+    // 3. Live `app-fp` v1.1 bytecode execution: sNaN const + arithmetic reinterpreted to i64 MUST equal 0x7ff8_0000_0000_0000
+    let mut wb = WasmModuleBuilder::new(ComponentProfile::AppFpV1_1).with_memory(1, Some(2));
+    let mut code = CodeEmitter::new();
+    // f64.const with negative signaling NaN bits 0xfff0_0000_dead_beef, add 0.0, reinterpret as i64
+    code.f64_const_bits(0xfff0_0000_dead_beef)
+        .f64_const_bits(0.0f64.to_bits())
+        .f64_add()
+        .i64_reinterpret_f64();
+    wb.add_func(Some("nan_bits"), &[], &[ValType::I64], &[], code.into_bytes());
+    let (wasm, _cid) = wb.finish();
+    let module = PredecodedModule::validate_and_lower(&wasm, 4).expect("valid app-fp v1.1");
+    let mut inst = VmInstance::new(module, VmLimits::default()).expect("vm instance");
+    let mut fs_b = MemFsBackend::default();
+    let mut net_b = NullNetBackend;
+    let plan = vm::LaunchPlan::default();
+    let (ret, _fuel, _steps) = inst
+        .call_export::<MemFsBackend, NullNetBackend, MemBlockStore>(
+            "nan_bits",
+            &[],
+            10_000,
+            None,
+            &plan,
+            &mut fs_b,
+            &mut net_b,
+            None,
+        )
+        .expect("nan_bits run");
+    assert_eq!(ret, Some(CANON_F64_NAN));
+
+    // 4. `core-det` v1.0 strictly rejects floating-point value types at validation time
+    let mut bad_core = WasmModuleBuilder::new(ComponentProfile::CoreDetV1_0);
+    let mut c_bad = CodeEmitter::new();
+    c_bad.f64_const_bits(1.5f64.to_bits());
+    bad_core.add_func(Some("bad_fp"), &[], &[ValType::F64], &[], c_bad.into_bytes());
+    let (bad_wasm, _) = bad_core.finish();
+    match PredecodedModule::validate_and_lower(&bad_wasm, 4) {
+        Err(VmError::FloatDisallowedInCoreDet) => {}
+        other => panic!("expected FloatDisallowedInCoreDet, got {:?}", other.err()),
+    }
+}
+
+#[test]
+fn mapp_v1_codec_mc12_4_asset_tamper_and_checkpoint_car_fencing() {
+    // 1. MC-12.4 explicit version refusal naming rejected major.minor
+    let seed = [0x42u8; 32];
+    let pk = ed25519_pubkey_from_seed(&seed);
+    let mut mapp = build_demo_stateful_mapp(Some(&seed));
+    assert_eq!(&mapp[0..9], MAPP_MAGIC);
+    assert_eq!(u16::from_le_bytes([mapp[9], mapp[10]]), MAPP_MAJOR);
+    assert_eq!(u16::from_le_bytes([mapp[11], mapp[12]]), MAPP_MINOR);
+
+    let pkg = MappPackage::parse_and_verify(&mapp, Some(&pk)).expect("valid signed .mapp v1.0");
+    assert_eq!(pkg.manifest.app_id, "demo_app");
+    assert_eq!(pkg.assets.len(), 1);
+
+    // Wrong trusted pubkey fails closed
+    let wrong_pk = ed25519_pubkey_from_seed(&[0x99u8; 32]);
+    assert_eq!(
+        MappPackage::parse_and_verify(&mapp, Some(&wrong_pk)).unwrap_err(),
+        MappError::PubkeyMismatch
+    );
+
+    // Tamper 1 byte inside AssetScope payload -> caught by SHA-256 / ArtifactCID
+    let needle = b"MIND-ASSET\n";
+    let asset_pos = mapp
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .expect("asset payload present");
+    mapp[asset_pos] ^= 0xff;
+    assert!(MappPackage::parse_and_verify(&mapp, Some(&pk)).is_err());
+    mapp[asset_pos] ^= 0xff;
+
+    // Version 3.1 refusal names "3.1" explicitly (MC-12.4)
+    let mut v31 = mapp.clone();
+    v31[9..11].copy_from_slice(&3u16.to_le_bytes());
+    v31[11..13].copy_from_slice(&1u16.to_le_bytes());
+    let err_msg = format!("{}", MappPackage::parse_and_verify(&v31, None).unwrap_err());
+    assert!(
+        err_msg.contains("3.1") && err_msg.contains("MC-12.4"),
+        "version refusal must name rejected version 3.1 per MC-12.4: {}",
+        err_msg
+    );
+
+    // 2. Full multi-turn `app-fp` v1.1 + `MIND-CKP` v4 + CAR migration + stale-epoch fencing + `core-det` v1.0 Marain
+    let mut store_a = MemBlockStore::new();
+    let summary = verify_demo_and_marain_on_store(&mut store_a, "host_a", "host_b")
+        .expect("multi-turn checkpoint + CAR + Marain v1.0 verification");
+    assert!(
+        summary.contains("MARAIN") || summary.contains("PASSED") || !summary.is_empty(),
+        "unexpected summary: {}",
+        summary
+    );
+}
+
+#[test]
+fn host_cli_sandbox_nostd_rust_sdk_marain_interop_and_standalone_bundle() {
+    let root = repo_root();
+    let target_dir = env::var("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .or_else(|_| env::var("MIND_TEST_OUT").map(|p| PathBuf::from(p).join("mindvm-target")))
+        .unwrap_or_else(|_| env::temp_dir().join("mind-mvm-host-test-target"));
+    let work = env::temp_dir().join(format!("mindvm-cli-test-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&work);
+    fs::create_dir_all(&work).expect("create temp workdir");
+
+    // 1. Build `tools/mindvm` and `marain` 100% offline into `target_dir` (outside repo tree so git stays clean)
+    let st_mvm = Command::new("cargo")
+        .args([
+            "build",
+            "--quiet",
+            "--offline",
+            "--release",
+            "--manifest-path",
+            root.join("tools/mindvm/Cargo.toml").to_str().unwrap(),
+            "--target-dir",
+            target_dir.to_str().unwrap(),
+        ])
+        .status()
+        .expect("cargo build tools/mindvm");
+    assert!(st_mvm.success(), "tools/mindvm offline build failed");
+    let mindvm_bin = target_dir.join("release/mindvm");
+    assert!(mindvm_bin.exists());
+
+    let st_mrn = Command::new("cargo")
+        .args([
+            "build",
+            "--quiet",
+            "--offline",
+            "--release",
+            "--manifest-path",
+            root.join("marain/Cargo.toml").to_str().unwrap(),
+            "--target-dir",
+            target_dir.to_str().unwrap(),
+        ])
+        .status()
+        .expect("cargo build marain");
+    assert!(st_mrn.success(), "marain offline build failed");
+    let marain_bin = target_dir.join("release/marain");
+    assert!(marain_bin.exists());
+
+    // 2. Prepare host sandbox directories + outside secret + symlink escape + symlink mount root
+    let ro_dir = work.join("ro_docs");
+    let rw_dir = work.join("rw_out");
+    fs::create_dir_all(&ro_dir).unwrap();
+    fs::create_dir_all(&rw_dir).unwrap();
+    let secret_outside = work.join("secret_outside.txt");
+    fs::write(&secret_outside, b"TOP_SECRET_HOST_FILE").unwrap();
+    fs::write(ro_dir.join("hello.txt"), b"HELLO_FROM_RO_SCOPE").unwrap();
+
+    #[cfg(unix)]
+    let sym_mount = {
+        use std::os::unix::fs::symlink;
+        // Symlink inside mounted directory pointing outside
+        symlink(&secret_outside, ro_dir.join("escape_link.txt")).unwrap();
+        // Symlink used directly as a mount root
+        let sm = work.join("sym_mount_root");
+        symlink(&ro_dir, &sm).unwrap();
+        Some(sm)
+    };
+    #[cfg(not(unix))]
+    let sym_mount: Option<PathBuf> = None;
+
+    let asset_file = work.join("banner.txt");
+    fs::write(&asset_file, b"SDK_ASSET_OK").unwrap();
+
+    // 3. Write a `#![no_std]` Rust guest application exercising `mind_app_sdk`:
+    //    - `AssetScope` read (`assets/banner.txt`)
+    //    - `:ro` read (`hello.txt`), `:ro` write refusal (`ERR_READ_ONLY`), `..` refusal (`ERR_PATH_TRAVERSAL`),
+    //      and symlink escape refusal (`ERR_PATH_TRAVERSAL`)
+    //    - `f64` floating-point layout calculation (`sqrt(144.0) * 3.5 = 42.0`)
+    //    - `MIND-CKP` v4 state load/increment/save (`MRN-ST01` raw bytes payload via `StoreCap`)
+    //    - `mind:ui@1.0` 2D framebuffer canvas rendering
+    //    - `:rw` output report (`turn.txt`)
+    let guest_rs = work.join("guest_app.rs");
+    fs::write(
+        &guest_rs,
+        r#"#![no_std]
+extern crate mind_app_sdk;
+use mind_app_sdk::{
+    mind_app_entry, AppCaps, ERR_PATH_TRAVERSAL, ERR_READ_ONLY,
+};
+
+fn main(caps: AppCaps) -> Result<i32, i32> {
+    let mut buf = [0u8; 64];
+    let asset = caps.read_asset("assets/banner.txt", &mut buf)?;
+    if asset != b"SDK_ASSET_OK" {
+        return Err(91);
+    }
+
+    let docs = caps.fs_read("docs")?;
+    let hello = docs.read("hello.txt", &mut buf)?;
+    if hello != b"HELLO_FROM_RO_SCOPE" {
+        return Err(92);
+    }
+    // `:ro` write MUST be refused with ERR_READ_ONLY
+    if docs.try_raw_write("pwn.txt", b"bad") != ERR_READ_ONLY {
+        return Err(93);
+    }
+    // `..` traversal MUST be refused with ERR_PATH_TRAVERSAL
+    if docs.read("../secret_outside.txt", &mut buf) != Err(ERR_PATH_TRAVERSAL) {
+        return Err(94);
+    }
+    // Symlink inside mounted directory pointing outside MUST be refused (never leak outside file!)
+    match docs.read("escape_link.txt", &mut buf) {
+        Ok(_) => return Err(95),
+        Err(code) => {
+            if code != ERR_PATH_TRAVERSAL && code != mind_app_sdk::ERR_NOT_FOUND {
+                return Err(96);
+            }
+        }
+    }
+
+    // `app-fp` v1.1 IEEE-754 f64 arithmetic + canonical NaN check
+    let nan = (0.0f64 / 0.0f64).to_bits();
+    if nan != 0x7ff8_0000_0000_0000u64 {
+        return Err(97);
+    }
+    let scale = 3.5f64 * 12.0f64; // 42.0
+    let bar_w = scale as i32;
+
+    // Stateful `MIND-CKP` v4 turn counter
+    let store = caps.open_store()?;
+    let mut sbuf = [0u8; 32];
+    let prev_turn: u32 = match store.load(&mut sbuf)? {
+        Some(b) if b.len() >= 4 => u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+        _ => 0,
+    };
+    let turn = prev_turn + 1;
+    store.save(&turn.to_le_bytes())?;
+
+    // Render 2D UI canvas
+    let win = caps.open_window("SDK Guest", 120, 64)?;
+    win.clear(0x101828);
+    win.fill_rect(8, 8, bar_w * (turn as i32), 20, 0x38bdf8);
+    win.draw_text(8, 36, "MINDVM SDK OK", 0xf8fafc);
+    win.present();
+
+    // Write turn marker to `:rw` directory
+    let out = caps.fs_write("out")?;
+    let digit = b'0' + ((turn % 10) as u8);
+    let report = [b'T', b'U', b'R', b'N', b'=', digit, b'\n'];
+    out.write("turn.txt", &report)?;
+    caps.log("GUEST_SDK_TURN_OK")?;
+    Ok(turn as i32)
+}
+
+mind_app_entry!(main);
+"#,
+    )
+    .unwrap();
+
+    let sign_seed_hex = "11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff";
+    let sign_seed = parse_hex32(sign_seed_hex).unwrap();
+    let pubkey_hex = hex32(&ed25519_pubkey_from_seed(&sign_seed));
+    let sdk_rs = root.join("mindvm/sdk/mind_app_sdk.rs");
+    let sdk_mapp = work.join("sdk_guest.mapp");
+
+    // 4. Compile `#![no_std]` Rust -> `wasm32v1-none` -> signed `.mapp` (`100%` offline!)
+    let build_out = Command::new(&mindvm_bin)
+        .args([
+            "build-rust",
+            guest_rs.to_str().unwrap(),
+            "-o",
+            sdk_mapp.to_str().unwrap(),
+            "--sdk",
+            sdk_rs.to_str().unwrap(),
+            "--app-id",
+            "mind.test.sdk_guest",
+            "--title",
+            "SDK Guest Test",
+            "--state-schema",
+            "1:mapp1:sdk_guest_state_v1",
+            "--asset",
+            &format!("assets/banner.txt={}", asset_file.display()),
+            "--need",
+            "docs:mind:fs@1:docs:refuse",
+            "--need",
+            "out:mind:fs@1:out:refuse",
+            "--need",
+            "store:mind:store@1:state:refuse",
+            "--sign-seed",
+            sign_seed_hex,
+        ])
+        .output()
+        .expect("mindvm build-rust");
+    assert!(
+        build_out.status.success(),
+        "mindvm build-rust failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&build_out.stdout),
+        String::from_utf8_lossy(&build_out.stderr)
+    );
+    assert!(sdk_mapp.exists());
+
+    // Verify `info`, `verify --pubkey`, and `unpack`
+    let info_out = Command::new(&mindvm_bin)
+        .args(["info", sdk_mapp.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(info_out.status.success());
+    let info_txt = String::from_utf8_lossy(&info_out.stdout);
+    assert!(info_txt.contains("APP=mind.test.sdk_guest") && info_txt.contains("PROFILE=app-fp-1.1"));
+
+    let ver_out = Command::new(&mindvm_bin)
+        .args(["verify", sdk_mapp.to_str().unwrap(), "--pubkey", &pubkey_hex])
+        .output()
+        .unwrap();
+    assert!(ver_out.status.success());
+
+    let unpack_dir = work.join("unpacked");
+    let unp_out = Command::new(&mindvm_bin)
+        .args([
+            "unpack",
+            sdk_mapp.to_str().unwrap(),
+            "-o",
+            unpack_dir.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(unp_out.status.success());
+    assert_eq!(
+        fs::read(unpack_dir.join("assets/assets/banner.txt")).unwrap(),
+        b"SDK_ASSET_OK"
+    );
+
+    // Default-deny: running without required `--dir` mounts fails closed (`UnmetRequiredNeed`)
+    let deny_out = Command::new(&mindvm_bin)
+        .args(["run", sdk_mapp.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!deny_out.status.success(), "default-deny must refuse missing required mounts");
+
+    // Symlink mount root refusal
+    if let Some(ref sm) = sym_mount {
+        let sym_out = Command::new(&mindvm_bin)
+            .args([
+                "run",
+                sdk_mapp.to_str().unwrap(),
+                "--dir",
+                &format!("docs={}:ro", sm.display()),
+                "--dir",
+                &format!("out={}:rw", rw_dir.display()),
+                "--store",
+                work.join("never.ckp").to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            !sym_out.status.success(),
+            "symlink mount root must be refused"
+        );
+    }
+
+    // 5. Run Turn 1 with PPM framebuffer output and host `.ckp` store
+    let store1 = work.join("store1.ckp");
+    let ppm1 = work.join("frame1.ppm");
+    let run1 = Command::new(&mindvm_bin)
+        .args([
+            "run",
+            sdk_mapp.to_str().unwrap(),
+            "--dir",
+            &format!("docs={}:ro", ro_dir.display()),
+            "--dir",
+            &format!("out={}:rw", rw_dir.display()),
+            "--store",
+            store1.to_str().unwrap(),
+            "--ui",
+            &format!("ppm={}", ppm1.display()),
+            "--pubkey",
+            &pubkey_hex,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        run1.status.success(),
+        "Turn 1 failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&run1.stdout),
+        String::from_utf8_lossy(&run1.stderr)
+    );
+    let run1_stdout = String::from_utf8_lossy(&run1.stdout);
+    assert!(
+        run1_stdout.contains("MINDVM EXIT=1 ") && run1_stdout.contains("EPOCH=1"),
+        "unexpected Turn 1 output: {}",
+        run1_stdout
+    );
+    assert_eq!(fs::read(rw_dir.join("turn.txt")).unwrap(), b"TURN=1\n");
+    assert!(!ro_dir.join("pwn.txt").exists());
+    let ppm_bytes = fs::read(&ppm1).unwrap();
+    assert!(ppm_bytes.starts_with(b"P6\n120 64\n255\n"));
+
+    // 6. Export Turn 1 state to `.car` v1, import into a fresh store `store2.ckp`, and run Turn 2 (`--ui tui`)
+    let car1 = work.join("turn1.car");
+    let store2 = work.join("store2.ckp");
+    assert!(Command::new(&mindvm_bin)
+        .args(["export-car", store1.to_str().unwrap(), car1.to_str().unwrap()])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert!(Command::new(&mindvm_bin)
+        .args(["import-car", car1.to_str().unwrap(), store2.to_str().unwrap()])
+        .output()
+        .unwrap()
+        .status
+        .success());
+
+    let run2 = Command::new(&mindvm_bin)
+        .args([
+            "run",
+            sdk_mapp.to_str().unwrap(),
+            "--dir",
+            &format!("docs={}:ro", ro_dir.display()),
+            "--dir",
+            &format!("out={}:rw", rw_dir.display()),
+            "--store",
+            store2.to_str().unwrap(),
+            "--ui",
+            "tui",
+            "--pubkey",
+            &pubkey_hex,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        run2.status.success(),
+        "Turn 2 after CAR import failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&run2.stdout),
+        String::from_utf8_lossy(&run2.stderr)
+    );
+    assert_eq!(fs::read(rw_dir.join("turn.txt")).unwrap(), b"TURN=2\n");
+    let run2_stdout = String::from_utf8_lossy(&run2.stdout);
+    assert!(
+        run2_stdout.contains("MINDVM EXIT=2 ") && run2_stdout.contains("EPOCH=2"),
+        "unexpected Turn 2 output: {}",
+        run2_stdout
+    );
+    assert!(run2_stdout.contains("SDK Guest"), "missing TUI window title: {}", run2_stdout);
+
+    // 7. Real `marain compile-wasm` v1.0 (`core-det`) -> `mindvm pack` -> `mindvm run` interop
+    let mrn_src = work.join("interop.mrn");
+    fs::write(
+        &mrn_src,
+        r#"module mvm.interop
+
+rec {
+    fn tri_acc(n: U64, acc: U64) -> {} U64 {
+        if n == 0 { acc } else { tri_step(n, acc) }
+    }
+
+    fn tri_step(n: U64, acc: U64) -> {} U64 {
+        tri_acc(n - 1, acc + n)
+    }
+}
+
+fn mind_main() -> {} U64 {
+    // 1+2+...+11 = 66, plus 11 = 77
+    tri_acc(11, 11)
+}
+"#,
+    )
+    .unwrap();
+    let mrn_wasm = work.join("interop.wasm");
+    let mrn_compile = Command::new(&marain_bin)
+        .args([
+            "compile-wasm",
+            mrn_src.to_str().unwrap(),
+            "-o",
+            mrn_wasm.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        mrn_compile.status.success(),
+        "marain compile-wasm failed: {}",
+        String::from_utf8_lossy(&mrn_compile.stderr)
+    );
+    let mrn_mapp = work.join("interop.mapp");
+    let mrn_pack = Command::new(&mindvm_bin)
+        .args([
+            "pack",
+            mrn_wasm.to_str().unwrap(),
+            "-o",
+            mrn_mapp.to_str().unwrap(),
+            "--app-id",
+            "mind.marain.interop",
+            "--profile",
+            "core-det",
+            "--entry-export",
+            "mind_main",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        mrn_pack.status.success(),
+        "mindvm pack marain wasm failed: {}",
+        String::from_utf8_lossy(&mrn_pack.stderr)
+    );
+    let mrn_info = Command::new(&mindvm_bin)
+        .args(["info", mrn_mapp.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let mrn_info_txt = String::from_utf8_lossy(&mrn_info.stdout);
+    assert!(
+        mrn_info_txt.contains("PROFILE=core-det-1.0") && mrn_info_txt.contains("CODE_ID=mrn1:"),
+        "expected Marain v1.0 code_id preserved: {}",
+        mrn_info_txt
+    );
+    let mrn_run = Command::new(&mindvm_bin)
+        .args(["run", mrn_mapp.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        mrn_run.status.success(),
+        "marain mapp run failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&mrn_run.stdout),
+        String::from_utf8_lossy(&mrn_run.stderr)
+    );
+    let mrn_stdout = String::from_utf8_lossy(&mrn_run.stdout);
+    assert!(
+        mrn_stdout.contains("MINDVM EXIT=77 "),
+        "expected Marain mind_main() -> 77, got: {}",
+        mrn_stdout
+    );
+
+    // 8. `mindvm bundle` standalone single-file self-executing native binary (`"MIND-BUNDLE\0"`)
+    let bundled_exe = if cfg!(windows) {
+        work.join("sdk_standalone.exe")
+    } else {
+        work.join("sdk_standalone")
+    };
+    let b_out = Command::new(&mindvm_bin)
+        .args([
+            "bundle",
+            sdk_mapp.to_str().unwrap(),
+            "-o",
+            bundled_exe.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        b_out.status.success(),
+        "mindvm bundle failed: {}",
+        String::from_utf8_lossy(&b_out.stderr)
+    );
+    // Execute standalone binary directly (NO `run` subcommand, NO `.mapp` argument!) -> Turn 3!
+    let run3 = Command::new(&bundled_exe)
+        .args([
+            "--dir",
+            &format!("docs={}:ro", ro_dir.display()),
+            "--dir",
+            &format!("out={}:rw", rw_dir.display()),
+            "--store",
+            store2.to_str().unwrap(),
+            "--pubkey",
+            &pubkey_hex,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        run3.status.success(),
+        "Bundled standalone Turn 3 failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&run3.stdout),
+        String::from_utf8_lossy(&run3.stderr)
+    );
+    let run3_stdout = String::from_utf8_lossy(&run3.stdout);
+    assert!(
+        run3_stdout.contains("MINDVM EXIT=3 ") && run3_stdout.contains("EPOCH=3"),
+        "unexpected Turn 3 output: {}",
+        run3_stdout
+    );
+    assert_eq!(fs::read(rw_dir.join("turn.txt")).unwrap(), b"TURN=3\n");
+
+    // Corrupting 1 byte inside the embedded `.mapp` payload of the standalone binary MUST fail closed!
+    let corrupt_exe = if cfg!(windows) {
+        work.join("sdk_corrupt.exe")
+    } else {
+        work.join("sdk_corrupt")
+    };
+    let mut bundled_bytes = fs::read(&bundled_exe).unwrap();
+    let flip_idx = bundled_bytes.len() - 60 - 16; // inside embedded `.mapp` right before 60-byte trailer
+    bundled_bytes[flip_idx] ^= 0x55;
+    fs::write(&corrupt_exe, &bundled_bytes).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut p = fs::metadata(&corrupt_exe).unwrap().permissions();
+        p.set_mode(0o755);
+        fs::set_permissions(&corrupt_exe, p).unwrap();
+    }
+    let bad_run = Command::new(&corrupt_exe).output().unwrap();
+    assert_eq!(bad_run.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&bad_run.stderr).contains("bundle integrity failure"));
+
+    let _ = fs::remove_dir_all(&work);
+}

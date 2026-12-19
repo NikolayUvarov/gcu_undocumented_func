@@ -1,0 +1,17 @@
+[package]
+name = "mindvm-host"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/NikolayUvarov/gcu_undocumented_func"
+
+[[bin]]
+name = "mindvm"
+path = "src/main.rs"
+
+[dependencies]
+mindvm = { path = "../../mindvm", default-features = false }
+
+[profile.release]
+panic = "abort"
+opt-level = 3

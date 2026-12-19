@@ -44,6 +44,17 @@
 //! 2.1 (205-EFF-0042, for 205-KRN-0353): `state` says where the gateway keeps its private state and whether it is
 //! volatile: on a live boot `init` puts it on the RAM disk (`ram:system/effector_gw`), gone at the next boot. Any
 //! client may ask; a 2.0 client never calls it.
+//!
+//! 2.2 (750-EFF-0044, the Effector server's native contract 1.6): `reboot-allowed` says whether the owner's policy allows
+//! a restart and `init` lent the gateway its lifecycle client, for the heartbeat's `reboot_allowed`. The session only;
+//! a 2.1 client never calls it.
+//!
+//! 2.3 (750-EFF-0046, the server's direct_v1): `direct-allowed` says whether the owner's policy says `direct on`, for
+//! the heartbeat's offer of single-use LAN operations. The session only; a 2.2 client never calls it.
+//!
+//! 2.4 (100005-EFF-0049, for 100005-MOB-0078): bench lines. The session hands a bench program (panelgrid) one command
+//! line at a time under the owner's `bench on` and asks for its answer; the program, through a client badged
+//! `BADGE_BENCH` that the shell lends it, takes the line and answers. A 2.3 client never calls them.
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -53,7 +64,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:effector";
-pub const VERSION: (u8, u8, u8) = (2, 1, 0);
+pub const VERSION: (u8, u8, u8) = (2, 4, 0);
 const MAJOR: usize = 2;
 
 /// Why a request was not done. `denied`: the policy does not name it, or the client's badge may not ask it;
@@ -261,6 +272,15 @@ impl Wire for StatePlace {
     const MAX: usize = <bool as Wire>::MAX + <Text<64> as Wire>::MAX;
     fn encode(&self, w: &mut Writer) -> Option<()> { self.volatile.encode(w)?; self.directory.encode(w)?; Some(()) }
     fn decode(r: &mut Reader) -> Option<Self> { Some(Self { volatile: Wire::decode(r)?, directory: Wire::decode(r)? }) }
+}
+
+/// A line handed to a bench program (2.4): its number and its text, printable ASCII.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BenchLine { pub id: u32, pub line: Text<128> }
+impl Wire for BenchLine {
+    const MAX: usize = <u32 as Wire>::MAX + <Text<128> as Wire>::MAX;
+    fn encode(&self, w: &mut Writer) -> Option<()> { self.id.encode(w)?; self.line.encode(w)?; Some(()) }
+    fn decode(r: &mut Reader) -> Option<Self> { Some(Self { id: Wire::decode(r)?, line: Wire::decode(r)? }) }
 }
 
 /// The machine's state for the heartbeat. Allowed to both clients; changes nothing.
@@ -646,6 +666,87 @@ pub fn state(endpoint: Endpoint) -> Result<StatePlace> {
     Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <StatePlace as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? })
 }
 
+/// Whether a `reboot` would be admitted now: the owner's policy says `reboot on` and `init` lent the gateway its
+/// lifecycle client (2.2). The session alone gets a true answer; it audits nothing and changes nothing.
+pub fn reboot_allowed(endpoint: Endpoint) -> Result<bool> {
+    let words = [27 | MAJOR << 8, 0];
+    let reply = wire::call(endpoint, words, None)?;
+    let _ = wire::check_reply(&reply, [0x10000, 0x0], false)?;
+    Ok(wire::field(&reply, 0, 16, 1) != 0)
+}
+
+/// Whether the owner's policy says `direct on` (2.3): single-use LAN operations may be offered. The files and
+/// commands they carry are still asked one by one. The session alone gets a true answer; it changes nothing.
+pub fn direct_allowed(endpoint: Endpoint) -> Result<bool> {
+    let words = [28 | MAJOR << 8, 0];
+    let reply = wire::call(endpoint, words, None)?;
+    let _ = wire::check_reply(&reply, [0x10000, 0x0], false)?;
+    Ok(wire::field(&reply, 0, 16, 1) != 0)
+}
+
+/// The session: hands the bench program one line, under `bench on`, audited. `busy` while another waits for its
+/// answer; `malformed` for a line that is not printable ASCII. Returns its number.
+pub fn bench_put(endpoint: Endpoint, origin: &Origin, line: &str) -> Result<core::result::Result<u32, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        origin.encode(&mut w).ok_or(SysError::Invalid)?;
+        codec::encode_str::<128>(line, &mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 29 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 4, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <u32 as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+}
+
+/// The session: the answer to line `id`, once given (the line then done); `busy` while it waits; `expired` 30 s after
+/// it was put with no answer (the line then dropped); `not-found` for no such line.
+pub fn bench_result(endpoint: Endpoint, id: u32) -> Result<core::result::Result<Text<256>, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        id.encode(&mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 30 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 258, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <Text<256> as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+}
+
+/// A bench program (`BADGE_BENCH`): the line waiting for it, once; `not-found` when none waits.
+pub fn bench_take(endpoint: Endpoint) -> Result<core::result::Result<BenchLine, Error>> {
+    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 31 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 134, false, false)?;
+    let length = length.ok_or(SysError::Invalid)?;
+    Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <BenchLine as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
+}
+
+/// A bench program: its answer to the line it took, printable ASCII; `not-found` for a line it did not take.
+pub fn bench_answer(endpoint: Endpoint, id: u32, answer: &str) -> Result<core::result::Result<(), Error>> {
+    let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
+    let length = {
+        let mut w = Writer::new(buffer.as_mut_slice());
+        id.encode(&mut w).ok_or(SysError::Invalid)?;
+        codec::encode_str::<256>(answer, &mut w).ok_or(SysError::Invalid)?;
+        w.len()
+    };
+    let reply = wire::call_buffer(endpoint, 32 | MAJOR << 8, &buffer, length)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let length = wire::buffer_reply(&reply, 0, false, false)?;
+    if length != Some(0) { return Err(SysError::Invalid); }
+    Ok(Ok(()))
+}
+
 /// Size of the scratch buffer `decode` copies a request into (the largest request).
 pub const REQUEST_MAX: usize = 32782;
 
@@ -678,6 +779,12 @@ pub enum Request<'a> {
     UpdateApply { origin: Origin, tries: u8 },
     UpdateState,
     State,
+    RebootAllowed,
+    DirectAllowed,
+    BenchPut { origin: Origin, line: Text<128> },
+    BenchResult { id: u32 },
+    BenchTake,
+    BenchAnswer { id: u32, answer: Text<256> },
 }
 
 /// Checks a received message against the schema (MC-2.4): method, major version, unused bits, capability kind, and
@@ -896,6 +1003,47 @@ pub fn decode<'a>(request: &Received, cap: usize, scratch: &'a mut [u8; REQUEST_
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::State, call))
         }
+        27 => {
+            wire::body(request, cap, [0x0, 0x0], CAP_KIND_NONE, false)?;
+            Ok((Request::RebootAllowed, Call::words(request, cap)))
+        }
+        28 => {
+            wire::body(request, cap, [0x0, 0x0], CAP_KIND_NONE, false)?;
+            Ok((Request::DirectAllowed, Call::words(request, cap)))
+        }
+        29 => {
+            let (call, length) = wire::take_buffer(request, cap, 4, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            let origin = <Origin as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            let line = <Text<128> as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::BenchPut { origin, line }, call))
+        }
+        30 => {
+            let (call, length) = wire::take_buffer(request, cap, 258, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            let id = <u32 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::BenchResult { id }, call))
+        }
+        31 => {
+            let (call, length) = wire::take_buffer(request, cap, 134, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::BenchTake, call))
+        }
+        32 => {
+            let (call, length) = wire::take_buffer(request, cap, 0, &mut *scratch)?;
+            let copy: &'a [u8; REQUEST_MAX] = scratch;
+            let mut r = Reader::new(&copy[..length]);
+            let id = <u32 as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            let answer = <Text<256> as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            if !r.done() { return Err(Reject::Invalid); }
+            Ok((Request::BenchAnswer { id, answer }, call))
+        }
         _ => { wire::discard(request, cap); Err(Reject::Invalid) }
     }
 }
@@ -997,4 +1145,26 @@ pub fn reply_update_state(call: Call, value: &UpdateState) -> Result<()> {
 }
 pub fn reply_state(call: Call, value: &StatePlace) -> Result<()> {
     wire::reply_buffer(call, |w| value.encode(w))
+}
+pub fn reply_reboot_allowed(call: Call, value: bool) -> Result<()> {
+    wire::finish(call, [((value) as usize) << 16, 0])
+}
+pub fn reply_direct_allowed(call: Call, value: bool) -> Result<()> {
+    wire::finish(call, [((value) as usize) << 16, 0])
+}
+pub fn reply_bench_put(call: Call, value: core::result::Result<u32, Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| value.encode(w))
+}
+pub fn reply_bench_result(call: Call, value: core::result::Result<&str, Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| codec::encode_str::<256>(value, w))
+}
+pub fn reply_bench_take(call: Call, value: core::result::Result<&BenchLine, Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |w| value.encode(w))
+}
+pub fn reply_bench_answer(call: Call, value: core::result::Result<(), Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::reply_buffer(call, |_| Some(()))
 }

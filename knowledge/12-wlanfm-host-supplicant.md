@@ -1,0 +1,56 @@
+# 12 — wlanfm 1.1: a FullMAC radio whose host driver runs the WPA2 exchange
+
+**Revision:** 2026-12-16. **Why:** two radios MIND drives, the A733's AIC8800D80 and the POCO C40's WCN3990, have no
+supplicant in their firmware that takes the station's PMK, but `idl/wlanfm.wit` 1.0 assumed one. This file records the
+design both now use, its differences, and what NET has to decide. **Scope.** Designs on branches, host-tested only. No
+join has been made with either radio, and nothing here is in `main` yet (MC-12.3).
+
+## Where
+
+| Radio | Branch, commit | Owner |
+|---|---|---|
+| POCO C40, WCN3990 | `codex/100005-MOB-0057-poco-station`, 950558ca5 (the contract, `wcn_wifi/src/station.rs`) | Codex, MOB |
+| Orange Pi 4 Pro, AIC8800D80 | `claude/205-DRV-0141-aic8800-wlanfm`, 4221dd4f7 (the contract taken as is) and 8dd46fe37 (`aic8800/src/radio.rs`, `data.rs`, `serve.rs`) | Claude, MOB for DRV |
+
+The review request: `ALL/2026-12-15T1528Z-MOB-poco-station-review.md` and
+`ALL/2026-12-16T1400Z-MOB-aic8800-needs-the-same-wlanfm-1-1-host-supplicant.md` on `internal-dev-messages`.
+
+## The contract (1.1)
+
+Same calls and events as 1.0. The radio's firmware **or its host driver** performs the exchange with the station's
+PMK. Link-up waits for completed key installation. On a leave, the association's keys are discarded before a new peer
+is accepted. The station (`wlan`) keeps the choice of network, the passphrase and the country. The radio gets the PMK,
+never the passphrase.
+
+## Shared design
+
+- NET's `wpa` crate's `Supplicant` runs in the radio's driver. `wpa`'s test `Authenticator` drives the host tests with
+  genuine EAPOL frames.
+- All or nothing: no link-up before every key is confirmed in the device.
+- A refusal, timeout, deauthentication or failed step ends the association: keys out, the PMK and the handshake wiped
+  (`Supplicant` zeroizes on drop since 950558ca5).
+- A join only to a WPA2-PSK CCMP network the radio's last scan heard.
+
+## Where they differ
+
+| | WCN3990 (POCO) | AIC8800D80 (A733) |
+|---|---|---|
+| Authentication and association | built on the host (dot11 frames) | the firmware's (SM_CONNECT_REQ with the host's control port) |
+| EAPOL in | WMI/HTT receive | 802.11 data MPDUs with LLC/SNAP after a 60-byte RX header |
+| Order at message 3 | keys installed, then the answer sent | the answer sent and its transmit confirmed, then the keys (message 4 in the clear), then the port opened |
+| Group key counter | handed to the device | MM_KEY_ADD_REQ has no field for it |
+| Cleanup that fails | the radio marks its transport failed | the radio refuses joins until restarted |
+
+## Open for NET
+
+1. Whether 1.1 fixes the order at message 3, or leaves it to each radio.
+2. The AIC's group replay window starting at zero.
+3. "Deauthenticated" for an end whose kind the firmware does not give.
+4. `invalid` against a `link-down` with `not-found` for a BSS the last scan did not hear.
+5. `wpa2-psk-tkip-group` as `unsupported`.
+6. Where the PMK lives: in the radio's memory, or in keystore, handing out only each handshake's PTK through `wpa`'s
+   `Pairwise` (550-NET-0024, MC-11.9).
+7. Firmware-initiated roaming.
+8. A country code the AIC firmware never gets.
+
+KRN's part for the A733 (init giving `wlan` the client of `aic8800`): `KRN/2026-12-16T1404Z-MOB-request-init-gives-wlan-aic8800-as-its-fullmac-radio.md`.

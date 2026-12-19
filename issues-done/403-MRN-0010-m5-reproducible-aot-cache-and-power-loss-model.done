@@ -1,0 +1,32 @@
+# 403-MRN-0010 — Marain M5 reproducible `BuildKey` AOT recipe cache, CLI verification and power-loss fault sweep — done
+
+**Type:** Marain reproducible AOT cache & fault model (M5) · **Owner:** `MRN` track (`agy/403-404-MRN-m5-state-and-m6-pilot`) · **Priority:** P3 · **Status:** done (2026-12-13) · **Blocked by:** — ([403-MRN-0009](403-MRN-0009-m5-checkpoint-rebind-and-schema-migration.done) done) · **Main task:** [403](403-marain-m5-state-checkpoint-and-aot-cache.done) · **Roadmap:** track E "M5: state and update" · **Constitution:** RFC 001 Marain v0.4 §§10, 15 (M5), 15.1; MC-6.10, MC-6.11, MC-6.12, MC-12.2, MC-12.3
+
+## Problem
+
+RFC 001 Marain v0.4 §10 and §15.1 (`Identity/AOT`, `Storage`, `Restore/update`) require that compiled target artifacts be content-addressed and keyed by a reproducible `BuildKey` covering source `CodeID`, transitive dependency `CodeID`s, compiler/ABI/IDL versions, target architecture, and optimization profile, that artifact substitution or missing dependencies be refused, and that checkpoint persistence survive power-loss fault injection at every step of block write, `Head` compare-and-swap, retention GC, and pending-effect recording.
+
+## Plan
+
+- Implement [`marain/src/aot_cache.rs`](../marain/src/aot_cache.rs) and wire `marain build-aot <file.mrn> [--target <triple>]` and `marain verify-aot <file.mrn> <artifact.wasm> [--target <triple>]` into [`marain/src/main.rs`](../marain/src/main.rs):
+  - compute `BuildKey = mrn1:<sha256("marain.build\0" || CodeID || sorted_deps || compiler_ver || abi_ver || idl_ver || target_triple || opt_profile)>`;
+  - refuse missing or mismatched transitive dependency `CodeID`s (`AotError::IncompleteDependency`);
+  - verify cached `.wasm` bytes by SHA-256 `ArtifactCID` + structural/ABI decoder (`AotError::ArtifactTampered`).
+- Author [`marain/tests/m5_state_migration_and_aot.rs`](../marain/tests/m5_state_migration_and_aot.rs) covering power-loss fault sweeps, stale-writer CAS fencing, retention GC safety, pending-effect reconciliation, verified schema migration + incompatible refusal, `BuildKey` target/runtime/dependency sensitivity, artifact-tamper detection, and `ReplayLog` gap refusal.
+
+## Acceptance criteria
+
+- Changing target triple (`x86_64-unknown-none` vs `aarch64-unknown-none-softfloat`), compiler version, ABI/IDL version, optimization profile, or any dependency `CodeID` yields a distinct `BuildKey`.
+- Mutating even 1 byte of a cached `.wasm` artifact under an existing `BuildKey` is refused with `AotError::ArtifactTampered`, both in library calls and via `marain verify-aot`.
+- Power-loss fault injection across every atomic step of state put, manifest put, two-name `Head` CAS commit, and retention GC produces `0` torn checkpoints, preserves pre-crash revocations after restore, fences stale writers, and never blindly repeats `Pending` effects.
+
+## Related
+
+[403](403-marain-m5-state-checkpoint-and-aot-cache.done), [403-MRN-0009](403-MRN-0009-m5-checkpoint-rebind-and-schema-migration.done), [404](404-marain-m6-cognitive-plane-pilot-and-evaluation.done), [`constitution/EN/RFC_001_Marain_v0.4.md`](../constitution/EN/RFC_001_Marain_v0.4.md).
+
+## Resolution
+
+Done on 2026-12-13 on `agy/403-404-MRN-m5-state-and-m6-pilot`:
+
+- Implemented [`marain/src/aot_cache.rs`](../marain/src/aot_cache.rs) and CLI commands `marain build-aot` / `marain verify-aot` in [`marain/src/main.rs`](../marain/src/main.rs), documented in [`marain/spec/m5-state-and-aot-cache.md`](../marain/spec/m5-state-and-aot-cache.md) §6.
+- Added [`marain/tests/m5_state_migration_and_aot.rs`](../marain/tests/m5_state_migration_and_aot.rs) (`power_loss_fault_sweep_fencing_retention_gc_and_pending_effect_reconciliation`, `verified_schema_id_v1_to_v2_migration_incompatible_refusal_and_incomplete_dependency`, `build_key_target_runtime_dependency_sensitivity_and_aot_tamper_refusal`, `nondeterminism_replay_log_prevents_repeated_physical_actions_and_refuses_gaps`), all passing in `scripts/host_tests.sh`.

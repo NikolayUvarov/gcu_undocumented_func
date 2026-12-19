@@ -1,0 +1,87 @@
+# 100005-MOB-0079 — Find when the POCO C40 boot volume loses its FAT16 chains
+
+**Type:** hardware investigation · **Owner:** MOB · **Priority:** P1 · **Status:** reproduced once, recovered on the bench (2026-12-17) · **Blocked by:** second-card comparison and [DRV review](requests-DRV.md#poco-c40-boot-volume-after-staging) · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+
+## Problem
+
+On a personalised 15,000 MiB test microSD, confirmed release 28 in A
+started the desktop after a local USB delivery of 30. Two attempts to
+collect the ring returned `journal`. The next maintenance session found
+22,918 unequal 16-bit entries across the two FATs. Repeated reads were
+consistent. Neither copy led to the complete active slot. Boot records
+still selected A, sequence 65. The signed EFI root loader's data matched
+its reference at its original location, but a file read through U-Boot
+failed. This affects the ability to reboot or roll back.
+
+Before staging, the copies compared equal. The release payloads were read
+back before publishing the last timestamp. There is no mirror comparison
+between that last write, the next startup and the attempts to update.
+Neither a failed card nor a fault in a particular writer is established.
+
+## Plan
+
+1. Use a disposable test volume and an independently checked second card.
+   At each step record only counts, affected ranges and digests of public
+   payloads. Keep private files and device identities on the handset.
+2. Compare both FATs and validate all chains before and after staging,
+   final timestamp publication, controller reset, seed rotation, MIND
+   mount, inactive slot writes, sync and a clean reboot. Separate the
+   U-Boot path and the MIND path. Stop on the first divergence.
+3. Check that inconsistent mirrors prevent publication or activation.
+   Keep the confirmed version accessible. Exercise interrupted writes
+   on a disposable fixture before a further handset trial.
+
+## Acceptance criteria
+
+- [ ] Locate the first inconsistent step or isolate the faulty medium
+  with repeatable results on both cards.
+- [ ] Test the fix or rejection path, including a damaged first copy,
+  a damaged second copy and two inconsistent copies.
+- [ ] On the selected healthy medium, show a durable update, an unconfirmed
+  trial returning to a working fallback and an acknowledged log request
+  surviving a cold start. No reset of the Effector operation journal.
+
+## Recovery on 2026-12-17 (Moscow)
+
+- Matched the root loader and all five touch and radio files against
+  known payloads. Reassembled the five audit clusters in the sole order
+  consistent with 221 complete lines. Checked 64 journal results and their
+  matching acknowledgements. Preserved the existing seed, keys, enrollment,
+  settings, log partition and store partition in place.
+- Rebuilt directory links and both allocation tables. The sparse host
+  layout passed read-only fsck with 550 entries and 21,915 allocated
+  clusters. Installed signed 28 (A), 30 (B) and the local 30 release
+  source in a verified empty area. Reread all 455 files and checked
+  both mirrors after rescan. Read both manifests, signatures, channels,
+  loaders and selected executables through U-Boot.
+- Set one trial of B with A as fallback. Restored the paired loader.
+  MIND on `f100bab14` reported the JR510 host, writable boot volume,
+  separate log volume and retained versions 30 and 28 in the store.
+  The updater confirmed B on disk at sequence 68. Two USB-backed Effector
+  ring requests succeeded. This was local recovery, not a successful
+  end-to-end network update. A cold restart after confirmation and the
+  cause of the damage remain open.
+
+## Read-only recheck on the paired phone, 2026-12-17
+
+Before the passive Wi-Fi run, both FATs compared equal with 42,558
+free clusters and no bad cluster marks. BOOT1, sequence 68, confirms
+B30 with A28 as fallback. BOOT0 is the older unconfirmed sequence 67.
+The channel metadata and signed manifests matched the retained releases.
+The kernel, init, wm, usb_host and usb_hid hashes matched in both slots.
+After the Live run a normal cable boot reported confirmed B30 and the
+agent returned the ring. This was a warm restart. Neither a cold cycle,
+a second card nor the step responsible for the earlier damage was tested.
+
+## Follow-up on 2026-12-17 UTC
+
+[Effector](100005-MOB-0081-poco-effector-update.md) confirmed the warm
+B30 to A31, A31 to B32 and B32 to A33 updates. Each returned the next
+boot record in a fresh ring. No physical FAT comparison or cold power
+cycle was done in those trials. The divergence investigation stays open.
+
+## Related
+
+[JR510 SD host](100005-DRV-0146-the-poco-c40s-microsd-host.md),
+[panel check](100005-MOB-0077-panel-grid.md),
+[Effector journal report](requests-EFF.md#poco-operation-journal-after-cable-staging).

@@ -27,7 +27,118 @@ MOB's request of 2026-12-09, for [178-MOB-0024](178-MOB-0024-a733-npu-native-pat
 - [ ] The NPU's driver receives only its registers, its interrupt and its pool; a test shows a grant outside them refused.
 - [ ] The pool is reclaimed when the driver ends (a test on the board).
 
+## Progress
+
+**2026-12-16, MOB's board runs** (`KRN/2026-12-16T1108Z-MOB-…` and `KRN/2026-12-16T1145Z-MOB-…`):
+
+- **Part A**, init's power-on list with `npu-identity` (b36eef0a4), on the window image d21bbb077, 10:37–10:49 UTC:
+  - every masked write read back as listed;
+  - the identity read was model 0x9000, revision 0x9202, customer 0x1000003b, product 0x05090009, the same as Linux's;
+  - init then stopped the NPU.
+  - The record, with the cable log's SHA-256, is on `claude/178-DRV-0154-a733-npu-first-job` (a55242c9d).
+- **Part B**, init's grants to `a733_npu` with `npu-job`, on the bench branch at 1b82ded1d, de68d0af5 and 823e40e05.
+  - **Reviewed by KRN and accepted in shape. Delegated to MOB**, as 205-KRN-0352 was; MOB makes it and lands it with the service.
+  - **Its DMA contract is (b) of the plan:** a bounded pool of 20 KiB below 4 GiB that the kernel owns. The NPU runs with its MMU off, so the addresses in its command stream are physical, and `a733_npu` can make the NPU reach any memory. With `npu-job`, `a733_npu` is therefore in the TCB for memory, and `docs/profile` says so in the same commit; no isolation is claimed.
+  - **SPI 65 cannot be lent yet:** a node's line above SPI 15 is [205-KRN-0398](205-KRN-0398-a-nodes-line-above-spi-15-lent-on-aarch64.md). Until then the service polls, and init lends no line.
+- **The first job** ran on the board, polled, at 11:41 UTC on 823e40e05:
+  - it reached its event within 2.4 ms;
+  - a command stream that does not end was reset at its 20 ms deadline;
+  - its outputs fail the 8-bit bounds (178-DRV-0154).
+
 ## Related
 
 - [178-MOB-0024](178-MOB-0024-a733-npu-native-path.md), [205-KRN-0340](205-KRN-0340-a733s-device-tree-in-the-kernel.md).
 - [550-KRN-0070](../issues-done/550-KRN-0070-bus-mastering-off-until-a-driver-has-the-device.done): bus mastering off until a driver has the device (x86's PCI).
+
+## Progress, 2026-12-16: init's power, resets and clocks, and the identity read
+
+MOB/DRV made this under the delegation of `MOB/2026-12-09T1801Z-KRN-PRT-…` and asked KRN to confirm it (`KRN/2026-12-16T0422Z-MOB-a733-npu-power-clocks-resets-and-identity-in-init.md`). The branch is `claude/178-KRN-0341-a733-npu-identity`.
+
+**The binding.** `common/a733_npu.rs` binds the exact tuple: `allwinner,npu` at 0x03600000/0x1000 with SPI 65, the CCU's five clocks and three resets by index, PCK-600 domain 4, and its R_CCU clock.
+
+**init's steps,** each a masked NODE_UPDATE with its readback checked:
+
+1. R_CCU +0x1ac bit 0 (R_PPU gate).
+2. The PPU's delays at PCK +0x4170, +0x4174, +0x4c00, +0x4c04 and +0x4c10.
+3. Policy at PCK +0x4000 to 0x8, then status at +0x4008 polled up to 10 times 1 ms.
+4. CCU +0xb04: bits 18, 17 and 16, in that order (resets AHB, AXI and core released).
+5. CCU +0xb00: mux 3 (pll-peri0-480m), M 3, gate off.
+6. CCU +0xb04 bit 0 (bus gate).
+7. CCU +0xb00 bit 31 (module gate).
+
+Before any write, PLL-PERI0 (+0xa0) must show enable, lock and outputs. The NPU's AHB (+0x5c0 bit 6) and MBUS (+0x5e0 bit 18) gates must already be on: they are keyed and init does not write them. A failed step undoes everything: clocks off, resets held, domain off.
+
+**The identity read.** Through the page, held for that moment, init reads model, revision, customer, product and ECO, compares them with the Linux reference in 178-MOB-0024, logs them, and then stops the NPU. It runs only with `npu-identity` in `link.conf`.
+
+**Evidence so far.** Host tests on a register model, and the binding checked offline against the board's two private trees. No board run yet.
+
+**What the grants will be** (plan item 2, unchanged): the 0x1000 page as device memory, SPI 65 as the node's line, and a bounded pool for the ring, the MMU tables, descriptors and tensors.
+
+## On the board, 2026-12-16: init's steps and the identity read
+
+This run was made under the maintainer's word to MOB of 2026-12-16 («устройство твоё, работай с ним полностью»), in the shared window from 10:37 to 10:49 UTC.
+
+**Configuration:**
+
+- MIND on the Orange Pi 4 Pro (A733), after a warm reboot from Ubuntu (SPI → NVMe), with the firmware's clocks;
+- the window's image from `claude/205-MOB-0023-a733-window-1216` (d21bbb077), which contains b36eef0a4;
+- `npu-identity` in `link.conf`;
+- manifest `ac423f8f71251655` (test key), slot A on trial;
+- the log taken over the effector485 cable, `~/.local/share/mind-bench/a733-window/cable-log-1.txt`, SHA-256 `fa93a47c730dc193bc7b26e4bc6ed82eeac4e54979d71e2f05d600e7700d679f`.
+
+**What init found before its steps (5.338 s):**
+
+- PCK domain 4 status 0x8 (on);
+- CCU +0xb00 0x00000000;
+- CCU +0xb04 0x00080000 (bit 19 only);
+- R_PPU 0x1.
+
+**What the kernel's NODE_UPDATE lines show:**
+
+- The R_PPU gate and the PPU's five delays already held the vendor's values.
+- The policy was already 0x8.
+- +0xb04 went 0x00080000 → 0x000c0000 → 0x000e0000 → 0x000f0000 → 0x000f0001.
+- +0xb00 went 0x00000000 → 0x03000003 → 0x83000003.
+- Every readback matched.
+
+**The identity (5.456–5.457 s):** read through the NPU's page:
+
+| Register | Value |
+|---|---|
+| Model | 0x00009000 |
+| Revision | 0x00009202 |
+| Customer | 0x1000003b |
+| Product | 0x05090009 |
+| ECO | 0x08000000 |
+| Date | 0x20230518 |
+| Time | 0x18222200 |
+| Clock control | 0x00070100 |
+| Idle | 0x7fffffff |
+
+Init logged `IDENTITY MATCHES VIP9000NANODI PID 0x1000003B`. These equal Linux's reference of the same day (178-MOB-0024). The clock control and idle words are the reset state; Linux, with its demo running, showed 0x00040100 and 0x7fffbff6.
+
+**The stop (5.484 s):** +0xb00 0x03000003, +0xb04 0x00080000, policy 0. The domain's status reaching off was polled and logged as stopped.
+
+**What this run does not show:**
+
+- a cold start;
+- MIND's own clock tree for the NPU, or the NPU's supply;
+- any grant or DMA.
+
+It is evidence for this board and this build only (MC-12.1).
+
+## KRN's review of 2026-12-16 (MOB/2026-12-16T0801Z-KRN-…): conditions met on the branch
+
+**The delegation** of init's part to this session is confirmed.
+
+**Conditions met:**
+
+- **The R_PPU gate.** `power_on` reads it before writing and returns a `Restore`. `power_off` turns the gate off again, after the domain is off, when it was off before. A failed start does the same. On the board it was found on (0x1), so it stays on.
+- **Never lent.** `kept_by_init` names the PCK-600 and the R_CCU. Init marks them at discovery, and `Minted::mint` refuses them to any service while init's own NODE_UPDATE still reaches them.
+- **Documented.** `npu-identity` is described in `docs/link/mindlink.md` and its Russian version, with the board read of the same day.
+
+**Tests:** `tests/a733_npu_host.rs` (8 tests).
+
+**Still to do:** the merge of main after round 243, and the landing request posted again then.
+
+**Part B** is agreed in shape: SLOT_DEV0 only after part A's steps, SPI 65 through `PLATFORM_NODE_IRQ`, an uncached pool below 4 GiB never reused before the DMA is shown stopped, and variant (b). It waits for the service to be numbered. The bench branch shows it with a 20 KiB pool.

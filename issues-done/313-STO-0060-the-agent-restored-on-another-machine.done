@@ -38,7 +38,7 @@ Part of [313](313-persistent-actors.done): its last criterion. Everything here i
 
 **Done** on `claude/relaxed-meitner-5bmhpz` (2026-12-12).
 
-- **`agent_two_machines_check`** in `tests/qemu_smoke.py`. The `store` suite runs it after `tally_two_machines_check`, so both store groups of the gate run it. The agent's own suite (`--suites agent`) is in no gate group.
+- **`agent_two_machines_check`** in `tests/qemu_smoke.py`. The `store` suite runs it after `tally_two_machines_check`, so both store groups of the gate run it. The agent's own suite (`--suites agent`) is in no gate group. (Since round 241, 2026-12-13, it is in both communication groups: [000-KRN-0364](000-KRN-0364-the-communication-clients-in-the-gate.done).)
   - **Two machines at once,** one CPU each. Each has its own raw boot image and its own store, and both reach `tests/llm_stub.py` through QEMU's user network. The stub's test CA is added to `tlsroots.pem`.
   - **On the first machine:**
     - a turn makes the session;

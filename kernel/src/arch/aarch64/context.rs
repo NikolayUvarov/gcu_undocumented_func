@@ -9,6 +9,8 @@ pub const SIZE: usize = 832; // 37 words (304 bytes, 16-byte aligned), then 32 V
 pub fn size() -> usize { SIZE }
 const X0: usize = 0; const SP_EL0: usize = 31; const ELR: usize = 32; const SPSR: usize = 33; const ESR: usize = 34; const FAR: usize = 35; const KIND: usize = 36;
 pub const MSI_FIRST: usize = 16;
+// Node SPIs above 15 lent as lines past the MSI lines, one each (205-KRN-0398).
+pub const NODE_LINES: usize = 16;
 // Vector kinds (the pushed KIND word).
 const SYNC_KERNEL: u64 = 0; const IRQ_KERNEL: u64 = 1; const SYNC_TASK: u64 = 2; const IRQ_TASK: u64 = 3;
 
@@ -215,7 +217,8 @@ pub unsafe fn prepare_stack(_stack: usize, size: usize) -> usize { crate::paging
 
 // `destination` is a task's context record.
 /// Never needed on aarch64: no checked read faults (arch/aarch64/report.rs).
-pub unsafe fn resume_at(_sp: usize, _pc: u64) {}
+// A kernel fault resumed at `pc`, with its syndrome in x2 for the contained read (205-KRN-0376).
+pub unsafe fn resume_at(sp: usize, pc: u64) { let f = frame(sp); f[ELR] = pc; f[X0 + 2] = f[ESR]; }
 pub unsafe fn save(sp: usize, destination: usize) { core::ptr::copy(sp as *const u8, destination as *mut u8, SIZE); }
 
 pub unsafe fn initial(saved: usize, entry: usize, stack_top: usize) {

@@ -7,8 +7,9 @@
 pub const SCALES: [u16; 8] = [100, 150, 200, 250, 300, 400, 500, 600];
 /// What `auto` leaves of the screen at most scaled: pixels at 100%, as a 1280 × 720 screen shows.
 pub const AUTO_ROOM: (usize, usize) = (1280, 720);
-/// The fewest cells a chosen scale must leave: Settings' window (84 × 17) and the top bar and status line around it.
-pub const FEWEST: (usize, usize) = (84, 26);
+/// The fewest cells a chosen scale must leave: the least Settings reflows into (40 × 17, its pages above the page on a
+/// narrow screen, 100005-APP-0204) and the top bar and status line around it.
+pub const FEWEST: (usize, usize) = (40, 20);
 
 /// A cell's size in pixels at `scale` percent.
 pub fn cell(scale: u16) -> (usize, usize) { (8 * scale as usize / 100, 16 * scale as usize / 100) }
@@ -24,6 +25,17 @@ pub fn fits(scale: u16, screen: (usize, usize)) -> bool {
 
 /// The scales a user may choose on a screen of `screen` pixels.
 pub fn offered(screen: (usize, usize)) -> impl Iterator<Item = u16> { SCALES.into_iter().filter(move |&s| fits(s, screen)) }
+
+/// The scales left out on a screen of `screen` pixels, each with the cells it would leave.
+pub fn left_out(screen: (usize, usize)) -> impl Iterator<Item = (u16, (usize, usize))> { SCALES.into_iter().filter(move |&s| !fits(s, screen)).map(move |s| (s, cells(s, screen))) }
+
+/// Why the scales left out are (100005-APP-0204): the first, whose cells are the most of them, and what it lacks.
+pub fn left_out_text(screen: (usize, usize)) -> alloc::string::String {
+    match left_out(screen).next() {
+        None => alloc::format!("Every scale fits: each leaves {} × {} cells or more.", FEWEST.0, FEWEST.1),
+        Some((scale, (cols, rows))) => alloc::format!("From {}%: {} × {} cells, short of the {} × {} Settings needs.", scale, cols, rows, FEWEST.0, FEWEST.1),
+    }
+}
 
 /// `auto` on a screen of `screen` pixels: the largest scale that leaves `AUTO_ROOM`, or 100%. A 1920 × 1080 screen
 /// gets 150%, a MacBook Pro's 2880 × 1800 200%, a 3840 × 2160 one 300%.
