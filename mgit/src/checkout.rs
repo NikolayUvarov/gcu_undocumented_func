@@ -363,7 +363,10 @@ pub fn checkout_commit<F: CheckoutFs>(
     fs.mkdir(".mgit/objects").map_err(Error::Fs)?;
     let mut created_buckets: BTreeSet<String> = BTreeSet::new();
     for (&oid, obj) in store.iter() {
-        if matches!(obj.kind, ObjectKind::Commit | ObjectKind::Tree | ObjectKind::Tag) {
+        // Persist commits, trees, tags, and small blobs (<= 256 KiB) for offline unified diffs in `mbuild` (650-DEV-0014).
+        if matches!(obj.kind, ObjectKind::Commit | ObjectKind::Tree | ObjectKind::Tag)
+            || (obj.kind == ObjectKind::Blob && obj.data.len() <= 256 * 1024)
+        {
             let rel = loose_rel_path(oid);
             if let Some((bucket_dir, _)) = rel.rsplit_once('/') {
                 if created_buckets.insert(String::from(bucket_dir)) {

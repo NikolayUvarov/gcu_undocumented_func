@@ -5,8 +5,8 @@ use core::fmt::Write;
 
 macro_rules! read { ($name:literal) => {{ let value: u64; unsafe { core::arch::asm!(concat!("mrs {}, ", $name), out(reg) value, options(nomem, nostack)); } value }}; }
 
-/// No probing read can fault on aarch64.
-pub fn resume_after_fault(_pc: u64) -> Option<u64> { None }
+/// Where a kernel fault at `pc` resumes: only the contained read's (205-KRN-0376).
+pub fn resume_after_fault(pc: u64) -> Option<u64> { super::platform::contained_resume(pc) }
 
 fn field(value: u64, shift: u32) -> u64 { (value >> shift) & 0xF }
 

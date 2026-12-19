@@ -81,6 +81,21 @@ unsafe fn child(mb: *mut SyscallMailbox) {
             let refused = ipc(mb, abi::SYSCALL_CAP_MINT, abi::SLOT_INIT, abi::CAP_WRITE as usize, [0, 0, 0x44, 0]) == abi::ERR_INVALID;
             if ipc(mb, abi::SYSCALL_IPC_SEND, abi::SLOT_INIT, 0, [0, 0, if refused { 8 } else { 9 }, 0]) != 0 { fail(); }
         }
+        // Mode 11 (205-KRN-0396): reads a lease until its owner ends, then reads zeros of its own and finds its slot empty;
+        // it says so in its log, the owner being gone, and stays 10 s so that the memory is seen back while it lives.
+        11 => {
+            let address = call(mb, abi::SYSCALL_MEM_MAP, 2, 0);
+            if got_cap != 1 || address >= abi::ERR_FIRST || core::ptr::read_volatile(address as *const usize) != 0x5A5A { fail(); }
+            if ipc(mb, abi::SYSCALL_IPC_SEND, abi::SLOT_INIT, 0, [0, 0, 6, 0]) != 0 { fail(); }
+            let start = call(mb, abi::SYSCALL_UPTIME, 0, 0);
+            while core::ptr::read_volatile(address as *const usize) != 0 {
+                if call(mb, abi::SYSCALL_UPTIME, 0, 0) - start > 10_000 { print(mb, b"OWNER ENDED: ITS LEASE STILL READS ITS PAGE\r\n"); return; }
+                call(mb, abi::SYSCALL_WAIT, 10, 0);
+            }
+            let empty = call(mb, abi::SYSCALL_MEM_MAP, 2, 0) >= abi::ERR_FIRST;
+            print(mb, if empty { b"OWNER ENDED: ITS LEASE READS ZEROS OF ITS OWN, ITS SLOT EMPTY\r\n" as &[u8] } else { b"OWNER ENDED: ITS LEASE READS ZEROS, ITS SLOT STILL HELD\r\n" });
+            sleep(mb, 10_000);
+        }
         // Mode 20 (000-KRN-0104): mints from the endpoint it got, dropping each, until its owner's revocation removes it;
         // then sends how many it made and how many were refused while the revocation ran.
         20 => {
@@ -591,6 +606,18 @@ pub extern "sysv64" fn _start(info: &abi::BootInfo, mb: *mut SyscallMailbox) {
                 let (made, refused) = ((*mb).msg[3] >> 32, (*mb).msg[3] & 0xFFFF_FFFF);
                 print(mb, b"REVOKED "); print_number(mb, removed); print(mb, b" IN "); print_number(mb, steps); print(mb, b" STEPS; THE CHILD MADE ");
                 print_number(mb, made); print(mb, b" MINTS AND WAS REFUSED "); print_number(mb, refused); print(mb, b" WHILE THE WALK RAN\r\n");
+                return;
+            }
+            b'L' => {
+                // The owner ends with its lease lent (205-KRN-0396): the child that reads it reads zeros of its own next.
+                let block = call(mb, abi::SYSCALL_ALLOC, 4096, 0);
+                core::ptr::write_volatile(block as *mut usize, 0x5A5A);
+                let memory = call(mb, abi::SYSCALL_MEM_SHARE, block, 0);
+                let endpoint = call(mb, abi::SYSCALL_ENDPOINT_CREATE, 0, 0);
+                spawn_child(mb, endpoint);
+                greet(mb, endpoint, 11, memory, 0);
+                if ipc(mb, abi::SYSCALL_IPC_RECV, endpoint, 3 * SECONDS, [0; 4]) != 0 || (*mb).msg[2] != 6 { fail(); }
+                print(mb, b"THE OWNER ENDS WITH ITS LEASE LENT\r\n");
                 return;
             }
             b'x' => {

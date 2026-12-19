@@ -103,3 +103,10 @@ Written, tested on the models and built; branch `claude/100005-DRV-0144-poco-c40
 - [100005-DRV-0144](100005-DRV-0144-poco-c40-keys.md): the keys.
 - 100005-MOB-0027: MIND on the phone; its U-Boot and tree.
 - `usb_hid` (`libmind/src/hid.rs`) and `virtio_input`: absolute pointers the same way.
+
+## Progress (2026-12-13): started by init on the phone; the firmware through SLOT_FILE
+
+Made by MOB for 100005-MOB-0043 (init's part under 100005-KRN-0361).
+- **The bus is U-Boot's to open**, not init's writes: `mind_touch` (U-Boot, `tools/jr510_uboot/files/board/jlq/jr510/mind_touch.c`) opens ssi1's clocks and pins and checks them, then marks ssi1 (with `clock-frequency`) and the GPIO block `okay` in the OS's tree; init lends the two pages and writes nothing. The table "Init's writes before the start" above is replaced by that.
+- **Read over the bus from U-Boot on the phone** (2026-12-13 13:47 and 14:44 UTC): trim ID `0b 00 00 25 65 03` (the NT36672A's map in `nvt.rs`'s table), the interrupt line low, 100 reads of 14 bytes in 3.5 ms (the bus at 10 MHz, its input 80 MHz).
+- **A slot clash fixed:** `SLOT_VFS` is `SLOT_DEV1` (3), so the reader init lent there replaced the GPIO page, and the driver said `NO SPI CONTROLLER IN SLOT_DEV0 OR NO GPIO BLOCK IN SLOT_DEV1` (run mob43-touch4, 14:55 UTC). The firmware now comes through `SLOT_FILE`: a read-only scope of `data/firmware/novatek/` alone (`scopes_of`), which the driver uses with `mind::fs::use_scope`.

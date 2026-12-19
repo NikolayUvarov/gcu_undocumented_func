@@ -28,7 +28,7 @@ The parts, by track. Each track numbers its own; this task gathers them.
    - [104000-NET-0121](../issues-done/104000-NET-0121-the-proxy-only-mode-in-netpolicy.done): `netpolicy`'s proxy-only mode, the line `proxy-only PROGRAM tcp PORT`, `socket.wit` 2.14 `grant-proxy`;
    - [104000-NET-0122](104000-NET-0122-loopback-in-netstack.md): loopback in `netstack`, TCP between programs, under grants;
    - [104000-NET-0123](104000-NET-0123-clients-through-the-proxy.md): the clients (`tls`, `download`, `libmind` `http`) going through the proxy when the mode is on.
-3. **`KRN`:** [104000-KRN-0359](104000-KRN-0359-the-proxy-as-a-boot-service.md). `init` starts the proxy as a flow-only boot service, with its file scopes and its grant, and says why `timed` waits in the mode. It waits for PRX-0004 and NET-0121.
+3. **`KRN`:** [104000-KRN-0359](../issues-done/104000-KRN-0359-the-proxy-as-a-boot-service.done). `init` starts the proxy as a flow-only boot service, with its file scopes and its grant, and says why `timed` waits in the mode. It waits for PRX-0004 and NET-0121.
 4. **`UPD`:** [104000-UPD-0059](104000-UPD-0059-the-updaters-fetches-through-the-proxy.md), the updater's fetches through the proxy in the mode; after NET-0123.
 5. **`EFF`**: [104000-EFF-0041](104000-EFF-0041-the-agent-stays-direct-in-the-proxy-only-mode.md). The agent and its server stay direct in the mode, the one exception, and the `effector` suite shows it.
 6. **`APP`** (asked in [requests-APP.md](requests-APP.md)): the shell shows the mode, and its tools that fetch keep working through the proxy.

@@ -50,3 +50,52 @@ Please correlate wall-time charged to the card with `wlan`'s FullMAC pump/receiv
 Please prevent consuming the next FullMAC data frame when the station has no capacity, or provide an equivalently bounded retention mechanism. Preserve event/control/timer/client progress and verify upstream firmware behavior under backpressure. Add bounded minute deltas for the existing station `received/dropped`, queue high-water and full-queue stops; the H5 shell's `net` currently has no card client, and the stack's exposed counters do not reveal these drops. Regression: 32 station frames held, producer continues, consumer temporarily paused by budget; no next data frame is consumed and discarded before room exists, other work progresses, draining resumes after the consumer frees space.
 
 Actual H5 WLAN overflow is still unmeasured. The next loaded sample recorded 892 BCM queue pauses, largest poll gap13.230 ms and no BCM drop/gap/credit/flow/error; netstack recorded a 7,778 ms receive stall, 1,887 skipped visits and seven TX refusals/unanswered. A second20-ping interval all answered (mean142.267 ms, maximum338.137 ms). The later full update completed with slot A release202612080506 confirmed; neither that completion nor40/40 pings in two short windows proves stable continuous transport.
+
+## First echo on Ryzen (MOB, 2026-12-14)
+
+For [550-NET-0099](550-NET-0099-the-stack-answers-echo-requests.md), MC-12.1 and MC-12.3. [Boots 150 and 152](../issues-audit/2026-12-14-ryzen-hardware-audit.md#boot-152-and-the-first-ping) each missed only the first inbound echo over Wi-Fi. Subsequent series on each boot had no losses. Wired link down throughout.
+
+Please track the cold neighbor case separately. In an isolated smoltcp 0.14.0 Ethernet device with the same features as netstack and a 1514-byte MTU, give the host an IPv4 /24 and start with an empty neighbor table. Submit one valid unicast echo from a local peer that knows the destination MAC. Only ARP comes out. Answer that request after 5 ms. No echo reply comes by 500 ms, and echo 2 is answered at 1000 ms. A peer ARP before echo 1 makes that first echo work. Calling `update_ip_addrs` again with the same prefix reproduces the miss. The host tests do not identify the cause on hardware.
+
+Please add regression coverage for first delivery after neighbor resolution, unchanged DHCP renewal and a real address or link change. Preserve route isolation and bounded memory. Measure both directions on wired and wireless before closing the hardware item.
+
+**Additional observations.** [Boot 153](../issues-audit/2026-12-14-ryzen-hardware-audit.md#wireless-performance-remains-open) missed four inbound probes of 102. The first of 12 was lost with a Windows ARP entry present, and three later probes also timed out. Keep these cases distinct. A separate in-memory experiment deferred one small answer per interface until matching ARP resolution for less than 250 ms. The prototype used 120 extra bytes per interface on x86_64. It needs NET review, link and policy invalidation and an upstream decision before any integration.
+
+## A733 recorder LAN and IP cameras (2026-12-14)
+
+Roadmap D/H, MC-12.1 and MC-12.3. Coordinate with [205-DRV-0140](205-DRV-0140-the-a733s-gmac-for-native-effector.md), [205-DRV-0141](205-DRV-0141-the-a733s-aic8800-wi-fi.md) and 205-MOB-0028. Start on an isolated test network. The hardware demo is reserved.
+
+1. Provide an example with minimal network grants for a LAN HTTP listener, simultaneous control requests, a long-lived MJPEG stream and WebSocket upgrade for telemetry and PCM. Verify bind/listen/accept, LAN reconnect after address renewal, backpressure from a slow reader and bounded cleanup. A DHCP lease alone does not demonstrate inbound service. Document the policy and any missing SDK facilities.
+2. Check a manually configured test RTSP endpoint over TCP first. Then verify UDP multicast send/receive and interface choice for ONVIF WS-Discovery on a controlled LAN. Exercise an authenticated test stream, wrong credentials, reconnect and cancellation without disclosing secrets. The recorder implements ONVIF, Hikvision channel mapping, RTSP, authentication handling and stream admission. Return an explicit unsupported result for unavailable multicast.
+3. Document Ethernet DHCP/static IP, gateway, prefix, DNS, safe apply/revert and Wi-Fi scan/join. Qualify a protected access point with DHCP and optional uplink sharing separately from station mode. Identify which AP features require wireless driver work. Check offline operation and recovery after an invalid edit. Keep the existing access policy and obtain the appropriate grants for any network change.
+
+## Ryzen DHCP after the access point moves (MOB, 2026-12-14)
+
+For [801-NET-0089](801-NET-0089-a-card-back-within-seconds-keeps-its-lease-and-connections.md), MC-9.3 and MC-12.1. [Boot 154](../issues-audit/2026-12-14-ryzen-hardware-audit.md#boot-154-on-5-ghz) measured both outcomes. When the AP moved from 40 to 44, the 30 s hold had 19.738 s left at link up. DHCP reconfirmed the same address after 30.067 s and one connection had already been aborted. A separate same-channel control kept the connection after 9.099 s.
+
+Please trace DHCP sends, responses and retry deadlines after `Link::restart`. Test whether bounded retries during reconfirmation can fit inside the existing hold when early replies are lost. Cover same lease, changed gateway or address and no reply. Preserve the deadline, route isolation and refusal to keep connections on another network.
+
+## POCO C40 WCN3990 station boundary (MOB, 2026-12-14)
+
+For [100005-MOB-0045](https://github.com/NikolayUvarov/gcu_undocumented_func/blob/5deae1a24/issues/100005-MOB-0045-jr510-wlan-stack.md), MC-2.3 and MC-12.1. On 2026-12-15 the separate JR510 bootloader experiment reached WMI READY twice with the station address supplied by DMS. The Rust bring-up path has host coverage through that event. The MIND service and the data path still need hardware verification.
+
+Please confirm the station interface for a radio with WMI scan and key installation but host-managed authentication and EAPOL. Can the driver run the existing WPA2 state machine with the station's PMK behind `wlanfm`, or does NET require a different versioned interface? Keep country, network choice and credentials in the station. Report link up only after successful pairwise and group key installation. Cover failed handshakes, disconnect, key cleanup and rejoin.
+
+Update 2026-12-17, 100005-MOB-0045 and 0057. Please review the power
+evidence for the JR510 station. With country UZ confirmed on 2447 MHz,
+the single-chain START reports 5 dBm, the channel statistic 10 half-dBm,
+both TPC tables have zero rates, and the first peripheral returns zeros
+for OFDM6. Enhanced TPC and TPC stats are not advertised. The opt-in
+controls at 4b56c6351 and 0ac33f21e refresh the passive list and compare
+5 and 2 dBm requests. What documented per-rate source or independently
+checked operating-channel evidence is suitable for this firmware? The
+driver still refuses transmission after an empty table. Neither the
+statistic nor USB reachability establishes a Wi-Fi link.
+
+Follow-up 2026-12-17 on the paired SD installation, MOB-0081 B34.
+At 2 dBm on the same UZ channel 8, START returned 2 and channel stats
+returned 4 half-dBm. Both TPC tables still contained zero rates and
+both single-rate values were zero. See [MOB-0045](100005-MOB-0045-jr510-wlan-stack.md).
+Please review the applicability of the separate HALPHY request and
+how to establish the rate index for this firmware. The existing PDEV
+hardware rate field alone is insufficient. Transmission remains blocked.

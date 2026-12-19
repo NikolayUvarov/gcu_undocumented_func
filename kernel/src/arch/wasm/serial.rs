@@ -39,3 +39,11 @@ pub unsafe fn console_interrupts(rx: bool, _tx: bool) {
     RX.store(rx, Ordering::Relaxed);
     if rx && HEAD.load(Ordering::Relaxed) != TAIL.load(Ordering::Relaxed) { super::interrupts::raise(LINE); }
 }
+
+// No second console channel (100004-KRN-0378).
+pub unsafe fn second_open() -> bool { false }
+pub unsafe fn second_rate(_rate: u32) -> bool { false }
+pub unsafe fn second_take(_out: &mut [u8]) -> (usize, u64) { (0, 0) }
+pub unsafe fn second_room() -> bool { false }
+pub unsafe fn second_send(_byte: u8) {}
+pub unsafe fn second_interrupts(_rx: bool, _tx: bool) {}

@@ -97,6 +97,12 @@ class _Server(http.server.ThreadingHTTPServer):
 
     def process_request_thread(self, request, address):
         try:
+            # A connection that hangs before its TLS handshake, once (801-EFF-0039): counted as its wait starts.
+            with self.fixture.lock:
+                stall, self.fixture.stall_next = self.fixture.stall_next, 0.0
+                self.fixture.stalled += bool(stall)
+            if stall:
+                self.fixture.stopped.wait(stall)
             request.settimeout(5)
             with self.tls_context.wrap_socket(request, server_side=True) as secure:
                 super().process_request_thread(secure, address)
@@ -291,13 +297,16 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 if not command or command["agent_id"] != agent or command["action"] not in ("deliver_file", "update_agent") or command["status"] != "sent":
                     self._error(409, "no sent delivery")
                     return
-                self._download(fixture.files.get("command:" + command_id), fault)
+                data = fixture.files.get("command:" + command_id)
+            # Streamed outside the lock, as a server serves other requests meanwhile (801-EFF-0039's heartbeats).
+            self._download(data, fault)
         elif self.route.startswith("/api/deployment/download/"):
             package = self.route.rsplit("/", 1)[1]
             if not package_identifier(package):
                 raise ValueError("invalid package id")
             with fixture.lock:
-                self._download(fixture.files.get("package:" + package), fault)
+                data = fixture.files.get("package:" + package)
+            self._download(data, fault)
         else:
             self._error(404, "unknown route")
 
@@ -339,7 +348,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             end = start + max(0, min(len(data) - start - 1, int(fault.value or (len(data) - start) // 2)))
             self.close_connection = True
         for at in range(start, end, 65536):
+            if at > start and fault and fault.kind == "slow_download":
+                time.sleep(float(fault.value))  # a slow link: each 64 KiB piece after the first waits (801-EFF-0039)
             self.wfile.write(data[at:min(at + 65536, end)])
+            self.wfile.flush()
         self.wfile.flush()
 
     def _post(self):
@@ -355,16 +367,51 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     return
                 fixture.agents[agent] = data
                 fixture.beats.append(data)
+                fixture.beats_total += 1
+                # The native reboot (contract 1.6, the server's task 114): an accepted reboot is completed by a running
+                # heartbeat of the same agent naming another boot ID.
+                boot = data.get("boot_id")
+                for command in fixture.commands.values():
+                    held = fixture.results.get(command["id"])
+                    if (command["action"] == "reboot" and command["agent_id"] == agent and command["status"] == "accepted" and held
+                            and isinstance(boot, str) and boot and boot != held["result"].get("boot_id") and data.get("system_state") == "running"):
+                        old = held["result"].get("boot_id")
+                        result = {"status": "completed", "message": f"rebooted, boot {old} -> {boot}", "old_boot_id": old, "new_boot_id": boot}
+                        fixture.results[command["id"]] = {"status": "completed", "result": result, "raw": held["raw"]}
+                        command["status"] = "completed"
                 fixture.changed.notify_all()
                 self._reply(200, {"status": "ok"})
             elif self.route == "/api/commands/ack":
                 command_id, raw = data.get("command_id"), data.get("result")
+                # direct_v1's authority (750-EFF-0046, the server's task 115): active while the command is sent and its
+                # agent still offers direct; `revoke_direct` ends it.
+                if data.get("direct_check") is True:
+                    command = fixture.commands.get(command_id) if identifier(command_id) else None
+                    fixture.direct_checks.append(command_id)
+                    offered = command is not None and "direct" in fixture.agents.get(command["agent_id"], {})
+                    active = command is not None and command["action"] == "direct_v1" and command["status"] == "sent" and offered and command_id not in fixture.revoked
+                    self._reply(200, {"status": "ok", "direct_active": command_id if active else ""})
+                    return
                 if not identifier(command_id) or not isinstance(raw, str):
                     raise ValueError("command_id and string result required")
                 command = fixture.commands.get(command_id)
                 if not command:
                     self._error(404, "unknown command")
                     return
+                result = decoded(raw.encode())
+                # A native reboot's `accepted` (contract 1.6) must name the boot it leaves; a later `failed` may follow it.
+                if command["action"] == "reboot" and result.get("status") == "accepted":
+                    if command["status"] != "sent" or not isinstance(result.get("boot_id"), str) or not result["boot_id"]:
+                        self._error(409, "reboot acceptance refused")
+                        return
+                    fixture.results[command_id] = {"status": "accepted", "result": result, "raw": raw}
+                    command["status"] = "accepted"
+                    fixture.changed.notify_all()
+                    self._reply(200, {"status": "ok"})
+                    return
+                if command["action"] == "reboot" and command["status"] == "accepted":
+                    fixture.results.pop(command_id, None)
+                    command["status"] = "sent"
                 if command_id in fixture.results:
                     if fixture.results[command_id]["raw"] != raw:
                         self._error(409, "conflicting repeated ACK")
@@ -372,7 +419,6 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 elif command["status"] != "sent":
                     self._error(409, "command not sent")
                     return
-                result = decoded(raw.encode())
                 status = result.get("status", "failed")
                 if status not in FINAL_STATES or (status == "completed" and result.get("exit_code", 0) != 0):
                     status = "failed"
@@ -479,6 +525,9 @@ class EffectorFixture:
         self.deployment_results = []
         self.telemetry = collections.deque()
         self.beats = collections.deque(maxlen=MAX_REQUESTS)
+        self.beats_total = 0  # heartbeats in all, so a test finds the new ones however many the deque dropped
+        self.stall_next, self.stalled = 0.0, 0  # the next connection's wait before its handshake; such waits begun
+        self.direct_checks, self.revoked = [], set()
         self.activated = True
         self.down_until = 0.0
         self.delayed = 0  # requests a `delay` fault has held, counted as each one starts its wait
@@ -532,6 +581,18 @@ class EffectorFixture:
     def __exit__(self, *_):
         self.close()
 
+    def queue_direct(self, agent, operation, payload, direct, command_id=None):
+        """A direct_v1 command (750-EFF-0046): the admitted `operation`, its parameters and the `direct` object."""
+        command_id = self.queue(agent, "direct_v1", payload, command_id=command_id)
+        with self.changed:
+            self.commands[command_id]["operation"] = operation
+            self.commands[command_id]["direct"] = dict(direct)
+        return command_id
+
+    def revoke_direct(self, command_id):
+        with self.lock:
+            self.revoked.add(command_id)
+
     def queue(self, agent, action, payload="", program="", command_id=None, expires_in=None):
         with self.changed:
             if len(self.commands) >= MAX_COMMANDS:
@@ -580,12 +641,28 @@ class EffectorFixture:
         with self.lock:
             self.down_until = time.monotonic() + seconds
 
+    def beats_since(self, total):
+        """The heartbeats after the first `total` (a `beats_total` read earlier), in order."""
+        with self.lock:
+            beats, new = list(self.beats), self.beats_total - total
+        return beats[max(0, len(beats) - new):] if new > 0 else []
+
+    def stall_handshake(self, seconds):
+        """The next new connection waits `seconds` before its TLS handshake, as a server that takes the connection and
+        then hangs (801-EFF-0039)."""
+        if not 0 < seconds <= 30:
+            raise ValueError("fixture stall limit")
+        with self.lock:
+            self.stall_next = float(seconds)
+
     def inject(self, route, kind, value=None):
-        kinds = {"delay", "drop", "redirect", "ack_500", "unknown_fields", "cut_stream", "cut_download"}
+        kinds = {"delay", "drop", "redirect", "ack_500", "unknown_fields", "cut_stream", "cut_download", "slow_download"}
         if kind not in kinds or not route.startswith("/api/"):
             raise ValueError("unknown fault")
         if kind == "delay" and not 0 <= float(value) <= 5:
             raise ValueError("fixture delay limit")
+        if kind == "slow_download" and not 0 < float(value) <= 2:
+            raise ValueError("fixture slow download limit")
         with self.lock:
             if len(self.faults) >= 16 and route not in self.faults:
                 raise ValueError("fixture fault route limit")

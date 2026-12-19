@@ -34,6 +34,8 @@ The policy says what the Effector server may make this machine do. The owner wri
 | `update off` \| `check` \| `fetch` \| `apply` | The furthest step the updater may take; each includes the ones before | once |
 | `reboot on` \| `off` | Restarting the machine | once |
 | `screen on` \| `off` | Capturing the screen | once |
+| `direct on` \| `off` | Offering single-use LAN operations (direct_v1, 750-EFF-0046); the files and commands they carry are still asked one by one | once |
+| `bench on` \| `off` | Handing a bench program (panelgrid) the server's `panelgrid <line>` command lines (100005-EFF-0049) | once |
 | `test <grant>[,<grant>…]` \| `test none` | Running `msh` test scripts in the test account (501) with at most those `requires:` grants | once; never `firmware`, `authority`, `tls`, `ssh` |
 | `max-bytes <n>` | The largest file, log, screen or package to move, in bytes | once; 1 to 1073741824; default 16777216 |
 
