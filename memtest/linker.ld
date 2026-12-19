@@ -4,6 +4,7 @@ PHDRS {
     rodata PT_LOAD FLAGS(4);
     data PT_LOAD FLAGS(6);
     dynamic PT_DYNAMIC FLAGS(6);
+    tls PT_TLS FLAGS(4);
 }
 SECTIONS {
     . = 0;
@@ -17,6 +18,8 @@ SECTIONS {
     .hash : { *(.hash) } :rodata
     .dynstr : { *(.dynstr) } :rodata
     .rela.dyn : { *(.rela.dyn) } :rodata
+    .tdata : { *(.tdata .tdata.*) } :rodata :tls
+    .tbss (NOLOAD) : { *(.tbss .tbss.*) } :tls
     . = ALIGN(4096);
     .data : { *(.data .data.*) *(.got .got.*) } :data
     .dynamic : { *(.dynamic) } :data :dynamic

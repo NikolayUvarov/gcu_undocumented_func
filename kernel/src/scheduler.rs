@@ -130,6 +130,7 @@ struct Task {
     handed_by: Option<(usize, u64)>, // the task in front that started it with SPAWN_FOREGROUND: the focus returns there (issue 160)
     program: Option<Program>, // its program, kept for its workers (SPAWN_WORKERS)
     worker_of: Option<(usize, u64)>, // the task this one is a worker of (WORKER_START): it ends with it
+    tls: u64, // user thread pointer (FS.base on x86_64, TPIDR_EL0 on aarch64; 650-KRN-0354)
 }
 // What a task's kernel structures take of the frame pool: the task itself, its context, exit and info pages, its page
 // tables and its capability table (171-KRN-0032).
@@ -321,7 +322,7 @@ impl Scheduler {
             self.release_held(); self.wake_idle(cpu, false);
         }
         let fast = FAST_CALLS[cpu].swap(0, Ordering::Relaxed); self.accounting.interrupts[cpu] += fast;
-        if current == 0 { self.idle_sp[cpu] = sp; } else { let task = self.tasks[current].as_mut().unwrap(); task.ran_out = task.state == State::Ready; task.run_ns += elapsed; task.consumed += elapsed; task.calls += fast; unsafe { context::save(sp, task.context.ptr() as usize); } }
+        if current == 0 { self.idle_sp[cpu] = sp; } else { let task = self.tasks[current].as_mut().unwrap(); task.ran_out = task.state == State::Ready; task.run_ns += elapsed; task.consumed += elapsed; task.calls += fast; task.tls = unsafe { cpu::read_tls() }; unsafe { context::save(sp, task.context.ptr() as usize); } }
         // An application that ran on an idle CPU after a wait goes back to its own as it waits again (000-KRN-0231).
         if let Some(home) = self.tasks[current].as_ref().filter(|t| current != 0 && t.cpu != t.home && !matches!(t.state, State::Ready | State::Exited)).map(|t| t.home) {
             self.relist(current, cpu, home);
@@ -347,7 +348,7 @@ impl Scheduler {
         for (word, value) in cpu::RUNNING[cpu].iter().zip([pid, u64::from_le_bytes(name[..8].try_into().unwrap()), u64::from_le_bytes(name[8..].try_into().unwrap())]) { word.store(value, Ordering::Relaxed); }
         if next != current { self.accounting.switches[cpu] += 1; }
         MAILBOX[cpu].store(if next == 0 { 0 } else { self.mailbox(next) as usize }, Ordering::Release);
-        if next == 0 { unsafe { paging::activate(paging::kernel_root()); } self.idle_sp[cpu] } else { let task = self.tasks[next].as_mut().unwrap(); task.runs += 1; unsafe { paging::activate(task.space.root()); } task.sp }
+        if next == 0 { unsafe { cpu::write_tls(0); paging::activate(paging::kernel_root()); } self.idle_sp[cpu] } else { let task = self.tasks[next].as_mut().unwrap(); task.runs += 1; unsafe { cpu::write_tls(task.tls); paging::activate(task.space.root()); } task.sp }
     }
     // A task whose timed wait ended runs now: how late, and where the time went (000-KRN-0276). `before` ran on this CPU
     // (0: it was idle) and `woken` says a wake IPI was pending for it.
@@ -1175,6 +1176,7 @@ impl Scheduler {
         let args = &args[..args.len().min(ARGS_MAX)];
         unsafe { let page = core::slice::from_raw_parts_mut(abi.ptr().add(ARGS_OFFSET), 2 + ARGS_MAX); page[..2].copy_from_slice(&(args.len() as u16).to_le_bytes()); page[2..2 + args.len()].copy_from_slice(args); }
         if let Some(w) = worker { unsafe { let at = abi.ptr().add(WORKER_OFFSET) as *mut u64; at.write(w.index); at.add(1).write(w.argument); } }
+        unsafe { (abi.ptr().add(TLS_OFFSET) as *mut TlsTemplate).write(elf.tls(paging::USER_IMAGE)); }
         let exit = Region::task(4096, 4096)?; let stub = context::exit_stub(paging::USER_MAILBOX as u64); unsafe { core::ptr::copy_nonoverlapping(stub.as_ptr(), exit.ptr(), stub.len()); } cpu::code_written(); let user_sp = unsafe { context::prepare_stack(stack.ptr() as usize, stack.len()) };
         space.map(paging::USER_STACK, stack.ptr() as usize, stack.len(), true, false)?;
         if let Some(screen) = &screen { space.map(paging::USER_SCREEN, screen.ptr() as usize, screen.len(), true, false)?; }
@@ -1193,7 +1195,7 @@ impl Scheduler {
         if cspace.try_reserve_exact(CAP_SLOTS).is_err() || generations.try_reserve_exact(CAP_SLOTS).is_err() || table.try_reserve_exact(CAP_SLOTS).is_err() { return Err("OUT OF MEMORY: CAPABILITY TABLE"); }
         cspace.extend_from_slice(&caps); cspace.resize(CAP_SLOTS, None); generations.resize(CAP_SLOTS, 1); table.extend_from_slice(&nodes); table.resize(CAP_SLOTS, Node::default());
         let nodes = table;
-        let mut task = alloc::boxed::Box::try_new_in(Task { pid, name, service, state: State::Ready, sp, cpu, space, heap: crate::user_heap::Heap::with_limit(quotas.2), context, _exit: exit, runs: 0, ticks: 0, due_ms: 0, found_ms: 0, calls: 0, run_ns: 0, sends: 0, receives: 0, started_ns: crate::clock::now_ns(), _image: image, _stack: stack, screen, abi, input: Events::new(), pointer: false, log: Queue::new(), console: Queue::new(), console_read_ns: if service { 0 } else { crate::clock::now_ns() }, console_reader: (0, 0, 0), text, cspace, generations, nodes, pending_cap: None, pending_call: false, pending_badge: 0, send_seq: 0, reply_to: None, call_seq: 0, deadline: 0, watch: None, band: if service { BAND_SYSTEM as u8 } else { BAND_APPLICATION as u8 }, budget_ns: 0, period_ns: 0, period_start: 0, consumed: 0, parent, quota_tasks: quotas.0, quota_endpoints: quotas.1, memory_quota: quotas.2, memory_tree: 0, payer: parent, exit_reason: 0, handed_by: None, program, worker_of: worker.map(|w| w.creator), kernel: 0, ran_out: true, home: cpu }, Frames).map_err(|_| "OUT OF MEMORY: TASK")?;
+        let mut task = alloc::boxed::Box::try_new_in(Task { pid, name, service, state: State::Ready, sp, cpu, space, heap: crate::user_heap::Heap::with_limit(quotas.2), context, _exit: exit, runs: 0, ticks: 0, due_ms: 0, found_ms: 0, calls: 0, run_ns: 0, sends: 0, receives: 0, started_ns: crate::clock::now_ns(), _image: image, _stack: stack, screen, abi, input: Events::new(), pointer: false, log: Queue::new(), console: Queue::new(), console_read_ns: if service { 0 } else { crate::clock::now_ns() }, console_reader: (0, 0, 0), text, cspace, generations, nodes, pending_cap: None, pending_call: false, pending_badge: 0, send_seq: 0, reply_to: None, call_seq: 0, deadline: 0, watch: None, band: if service { BAND_SYSTEM as u8 } else { BAND_APPLICATION as u8 }, budget_ns: 0, period_ns: 0, period_start: 0, consumed: 0, parent, quota_tasks: quotas.0, quota_endpoints: quotas.1, memory_quota: quotas.2, memory_tree: 0, payer: parent, exit_reason: 0, handed_by: None, program, worker_of: worker.map(|w| w.creator), tls: 0, kernel: 0, ran_out: true, home: cpu }, Frames).map_err(|_| "OUT OF MEMORY: TASK")?;
         // Image, stack, screen and the task's kernel structures are charged to the spawner and every payer above it,
         // after the last fallible step (issue 168, 171-KRN-0032).
         task.kernel = kernel_bytes(&task);
@@ -1729,6 +1731,11 @@ impl Scheduler {
         let result: Result<usize, usize> = match request.syscall_num {
             SYSCALL_RDTSC | SYSCALL_UPTIME | SYSCALL_CLOCK => Ok(clock_syscall(request.syscall_num, ptr).unwrap()),
             SYSCALL_RANDOM => Ok(random_syscall(ptr)),
+            SYSCALL_THREAD_POINTER => match request.arg2 {
+                TLS_SET if cpu::valid_tls(request.arg1 as u64) => { task.tls = request.arg1 as u64; cpu::write_tls(task.tls); Ok(request.arg1) }
+                TLS_GET if request.arg1 == 0 => { task.tls = cpu::read_tls(); Ok(task.tls as usize) }
+                _ => Err(ERR_INVALID),
+            },
             SYSCALL_CONSOLE_RATE => match self.cap(slot, request.arg1) {
                 // A console channel's rate (the second's alone) and its counts (100004-KRN-0378).
                 Some(Capability::Console(index)) if self.channel(index).is_some() => {

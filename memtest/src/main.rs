@@ -1,5 +1,6 @@
 #![no_std]
 #![no_main]
+#![feature(thread_local)]
 // memtest: test program of task memory beyond the kernel arena (issue 150).
 // `memtest alloc <MiB>` takes MiB of heap in 16 MiB blocks, writes and checks every word, tries one block beyond its
 // quota, and frees everything; `memtest hold <MiB>` keeps them until killed. `memtest share <MiB>` fills a block, seals it (a read-only memory object), maps it and
@@ -262,6 +263,92 @@ fn work(index: u64, argument: u64) {
     while mode == 1 || n < COUNT { n += 1; unsafe { words.add(index as usize).write_volatile(n); } }
 }
 
+#[repr(align(64))]
+struct AlignedTls([u64; 4]);
+
+#[thread_local]
+static mut TLS_INIT: AlignedTls = AlignedTls([0x6500_0354_1122_3344, 0xA5A5_5A5A_F0F0_0F0F, 7, 9]);
+
+#[thread_local]
+static mut TLS_BSS: [u64; 4] = [0; 4];
+
+fn tls_check() {
+    let tmpl = mind::thread_local::template();
+    let base_tp = mind::thread_local::thread_pointer();
+    let tag: u64 = 0x1111_0000_0001;
+    let init_ok = unsafe {
+        core::ptr::read_volatile(&raw const TLS_INIT.0[0]) == 0x6500_0354_1122_3344
+            && core::ptr::read_volatile(&raw const TLS_INIT.0[1]) == 0xA5A5_5A5A_F0F0_0F0F
+            && core::ptr::read_volatile(&raw const TLS_BSS[0]) == 0
+            && core::ptr::read_volatile(&raw const TLS_BSS[3]) == 0
+            && (&raw const TLS_INIT as usize) % 64 == 0
+    };
+    unsafe {
+        core::ptr::write_volatile(&raw mut TLS_INIT.0[0], tag);
+        core::ptr::write_volatile(&raw mut TLS_BSS[2], tag ^ 0xDEAD_BEEF);
+    }
+    let Ok(ep) = Endpoint::create() else { mind::println!("[MEMTEST] TLS: ENDPOINT FAILED"); return };
+    let Ok(s) = loader::begin(Endpoint::LOADER, "memtest", "tls-peer-ipc").ok().and_then(Result::ok).ok_or(()) else {
+        mind::println!("[MEMTEST] TLS: BEGIN IPC FAILED"); return;
+    };
+    let _ = loader::grant(Endpoint::LOADER, s, mind::abi::SLOT_INIT as u8, ep.0);
+    let Ok(Ok(_pid)) = loader::commit(Endpoint::LOADER, s) else { mind::println!("[MEMTEST] TLS: COMMIT FAILED"); return };
+    let mut kept = init_ok && tmpl.memsz >= 64 && tmpl.filesz >= 32 && tmpl.align == 64 && base_tp != 0;
+    for _ in 0..16 {
+        mind::time::sleep(2);
+        kept &= mind::thread_local::thread_pointer() == base_tp;
+        kept &= unsafe {
+            core::ptr::read_volatile(&raw const TLS_INIT.0[0]) == tag
+                && core::ptr::read_volatile(&raw const TLS_BSS[2]) == (tag ^ 0xDEAD_BEEF)
+        };
+    }
+    let Ok(msg) = ep.recv_timeout(0, 30_000) else { mind::println!("[MEMTEST] TLS: PEER TIMEOUT"); return };
+    let (peer_tp, peer_ok) = (msg.data[0], msg.data[1] == 1);
+    #[cfg(target_arch = "x86_64")]
+    let bad_refused = mind::thread_local::set_thread_pointer(1usize << 48).is_err();
+    #[cfg(not(target_arch = "x86_64"))]
+    let bad_refused = true;
+    mind::println!("[MEMTEST] TLS TEMPLATE={}..{} ALIGN={} INIT={} ISOLATED={} PEER={} REFUSED_BAD={}",
+        tmpl.filesz, tmpl.memsz, tmpl.align, init_ok, kept && peer_tp != 0, peer_ok, bad_refused);
+}
+
+fn tls_peer_ipc() {
+    let base_tp = mind::thread_local::thread_pointer();
+    let tag: u64 = 0x2222_0000_0002;
+    let init_ok = unsafe {
+        core::ptr::read_volatile(&raw const TLS_INIT.0[0]) == 0x6500_0354_1122_3344
+            && core::ptr::read_volatile(&raw const TLS_BSS[2]) == 0
+    };
+    unsafe {
+        core::ptr::write_volatile(&raw mut TLS_INIT.0[0], tag);
+        core::ptr::write_volatile(&raw mut TLS_BSS[2], tag ^ 0xCAFE_BABE);
+    }
+    let mut kept = init_ok && base_tp != 0;
+    for step in 0..16u64 {
+        #[cfg(target_arch = "aarch64")]
+        unsafe {
+            let probe = 0x55AA_0000_0000u64 | step;
+            core::arch::asm!("msr tpidr_el0, {}", in(reg) probe, options(nomem, nostack));
+            mind::time::sleep(2);
+            let after: u64;
+            core::arch::asm!("mrs {}, tpidr_el0", out(reg) after, options(nomem, nostack));
+            kept &= after == probe && mind::thread_local::thread_pointer() == probe as usize;
+            core::arch::asm!("msr tpidr_el0, {}", in(reg) base_tp as u64, options(nomem, nostack));
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            let _ = step;
+            mind::time::sleep(2);
+            kept &= mind::thread_local::thread_pointer() == base_tp;
+        }
+        kept &= unsafe {
+            core::ptr::read_volatile(&raw const TLS_INIT.0[0]) == tag
+                && core::ptr::read_volatile(&raw const TLS_BSS[2]) == (tag ^ 0xCAFE_BABE)
+        };
+    }
+    let _ = Endpoint(mind::abi::SLOT_INIT).send(&Message::new(base_tp, kept as usize));
+}
+
 // Sleeps of 10 ms for `ms` (0: until killed), and the longest so far once a second: while another CPU zeroes a large
 // block, the boot CPU's tick still ends them (262-KRN-0165).
 fn naps(ms: u64) {
@@ -293,6 +380,8 @@ fn main(_info: &'static BootInfo) {
         "child" => child(),
         "workers" => workers(mib.min(7), words.next().unwrap_or("")),
         "naps" => naps(mib as u64),
+        "tls" => tls_check(),
+        "tls-peer-ipc" => tls_peer_ipc(),
         "load" => { let path = mind::process::args_str().split_whitespace().nth(1).unwrap_or(""); load(path, words.next().and_then(|s| s.parse().ok()).unwrap_or(0).min(7)) }
         _ => mind::println!("USAGE: MEMTEST ALLOC <MiB> | MEMTEST HOLD <MiB> | MEMTEST SHARE <MiB> | MEMTEST FILL | MEMTEST ENDPOINTS | MEMTEST WORKERS <n> [HOLD|FAULT] | MEMTEST BIG <MiB> | MEMTEST LOAD <PATH> [WORKERS] | MEMTEST NAPS <MS>"),
     }

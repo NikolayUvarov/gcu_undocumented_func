@@ -83,6 +83,7 @@ pub mod rtc;
 pub mod sha256; // the portable sha256.rs and the processor's instructions (310-STO-0058, 0059)
 pub mod stat;
 pub mod sys;
+pub mod thread_local;
 pub mod time;
 pub mod tls; // the TLS service's client, connects waited for on the program's side (801-NET-0110)
 pub mod wallclock;
@@ -189,6 +190,7 @@ macro_rules! entry {
         pub extern "C" fn _start(info: &'static $crate::abi::BootInfo, mailbox: *mut $crate::abi::SyscallMailbox) -> ! {
             unsafe { $crate::sys::init(mailbox) };
             $crate::process::check_abi(info);
+            let _tls = $crate::thread_local::init_main();
             $crate::sha256::tell(info.cpu_features & $crate::abi::FEATURE_SHA2 != 0); // aarch64's SHA2 (310-STO-0059)
             $crate::log::prepare();
             $crate::output::prepare();

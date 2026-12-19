@@ -291,6 +291,57 @@ fn rejects_corrupt_headers_segments_and_entries_without_panicking() {
 }
 
 #[test]
+fn pt_tls_accepts_one_aligned_segment_and_refuses_second_or_misaligned() {
+    // 650-KRN-0354: one PT_TLS segment gives TlsTemplate; a second, bad alignment or unloaded template is refused.
+    let data = std::fs::read("usb_root/app.elf").unwrap();
+    let base_img = elf::Image::parse(&data).unwrap();
+    assert_eq!(base_img.tls(paging::USER_IMAGE), abi::TlsTemplate::default());
+    let add_phdrs = |extra: &[[u8; 56]]| {
+        let mut out = data.clone();
+        let phoff = u64::from_le_bytes(out[32..40].try_into().unwrap()) as usize;
+        let count = u16::from_le_bytes([out[56], out[57]]) as usize;
+        let new_off = out.len().next_multiple_of(8);
+        out.resize(new_off, 0);
+        out.extend_from_slice(&data[phoff..phoff + count * 56]);
+        for p in extra { out.extend_from_slice(p); }
+        out[32..40].copy_from_slice(&(new_off as u64).to_le_bytes());
+        out[56..58].copy_from_slice(&((count + extra.len()) as u16).to_le_bytes());
+        out
+    };
+    let phoff = u64::from_le_bytes(data[32..40].try_into().unwrap()) as usize;
+    let count = u16::from_le_bytes([data[56], data[57]]) as usize;
+    let load = (0..count).map(|i| &data[phoff + i * 56..phoff + (i + 1) * 56])
+        .find(|p| u32::from_le_bytes(p[0..4].try_into().unwrap()) == 1 && u64::from_le_bytes(p[32..40].try_into().unwrap()) >= 64).unwrap();
+    let (l_off, l_vaddr) = (u64::from_le_bytes(load[8..16].try_into().unwrap()), u64::from_le_bytes(load[16..24].try_into().unwrap()));
+    let mk_tls = |off: u64, vaddr: u64, filesz: u64, memsz: u64, align: u64| {
+        let mut p = [0u8; 56];
+        p[0..4].copy_from_slice(&7u32.to_le_bytes());
+        p[4..8].copy_from_slice(&4u32.to_le_bytes());
+        p[8..16].copy_from_slice(&off.to_le_bytes());
+        p[16..24].copy_from_slice(&vaddr.to_le_bytes());
+        p[32..40].copy_from_slice(&filesz.to_le_bytes());
+        p[40..48].copy_from_slice(&memsz.to_le_bytes());
+        p[48..56].copy_from_slice(&align.to_le_bytes());
+        p
+    };
+    let one = add_phdrs(&[mk_tls(l_off, l_vaddr, 32, 96, 64)]);
+    let parsed = elf::Image::parse(&one).unwrap();
+    let tmpl = parsed.tls(paging::USER_IMAGE);
+    assert_eq!((tmpl.filesz, tmpl.memsz, tmpl.align), (32, 96, 64));
+    assert!(tmpl.vaddr >= paging::USER_IMAGE as u64);
+    assert_eq!(elf::Image::parse(&add_phdrs(&[mk_tls(l_off, l_vaddr, 16, 32, 8), mk_tls(l_off, l_vaddr, 16, 32, 8)])).err(),
+        Some("MULTIPLE ELF PT_TLS SEGMENTS"));
+    for bad_align in [0u64, 3, 6, 8192] {
+        assert_eq!(elf::Image::parse(&add_phdrs(&[mk_tls(l_off, l_vaddr, 16, 32, bad_align)])).err(),
+            Some("INVALID ELF PT_TLS ALIGNMENT"));
+    }
+    assert_eq!(elf::Image::parse(&add_phdrs(&[mk_tls(l_off, l_vaddr + 3, 16, 32, 16)])).err(),
+        Some("INVALID ELF PT_TLS SEGMENT"));
+    assert_eq!(elf::Image::parse(&add_phdrs(&[mk_tls(l_off, 0x3FFF_0000, 16, 32, 16)])).err(),
+        Some("ELF PT_TLS TEMPLATE NOT IN LOADED SEGMENT"));
+}
+
+#[test]
 fn the_stack_is_what_pt_gnu_stack_asks_within_its_bounds() {
     // 262-KRN-0164: no PT_GNU_STACK gives the least; memstack asks 4 MiB; whole pages; more than the most is refused.
     assert_eq!(elf::Image::parse(&std::fs::read("usb_root/app.elf").unwrap()).unwrap().stack, abi::STACK_MIN_BYTES);
@@ -437,7 +488,7 @@ fn application_slots_are_distinct_fixed_and_launchers_reach_the_new_ones() {
     assert_eq!(seen.len(), SLOT_DYNAMIC - 1, "every fixed application slot has one name");
     assert_eq!([SLOT_SHELL, SLOT_CLIPBOARD, SLOT_BATTERY, SLOT_WIFI, SLOT_SSH, SLOT_UPDATE, SLOT_MODE, SLOT_COMMANDS, SLOT_APPS, SLOT_OWN, SLOT_SECRETS, SLOT_NN, SLOT_STOREFS, SLOT_RECOVER, SLOT_PASSPHRASE, SLOT_EFFECTOR, SLOT_INSTALL, SLOT_UPDATE_READ, SLOT_BENCH],
         [30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48]);
-    assert_eq!((SLOT_DYNAMIC, ABI_VERSION), (49, 49));
+    assert_eq!((SLOT_DYNAMIC, ABI_VERSION), (49, 50));
     // 262-KRN-0178: the shell lends nnd's client, badged for each start, to a program's SLOT_NN.
     for slot in [SLOT_SHELL, SLOT_CLIPBOARD, SLOT_PARSE, SLOT_CAMERA, SLOT_WINDOW, SLOT_BATTERY, SLOT_WIFI, SLOT_NET, SLOT_SSH, SLOT_NN, SLOT_STOREFS, SLOT_RECOVER, SLOT_UPDATE_READ, SLOT_BENCH] { assert!(LAUNCH_SLOTS.contains(&slot), "a launcher may fill {}", slot); }
     assert!(!LAUNCH_SLOTS.contains(&SLOT_UPDATE), "the updater's client is the shell's alone; programs get the reading one (100003-KRN-0291)");

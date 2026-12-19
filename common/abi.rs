@@ -98,11 +98,14 @@ const fn channel(value: u32, mask: u32) -> u32 {
 // and every mapping of it elsewhere becomes the borrower's own zeroed pages (205-KRN-0396).
 // ABI 49 moves SLOT_DYNAMIC to 49 for SLOT_BENCH, the shell's client of the Effector gateway badged BADGE_BENCH, which a
 // launcher may fill (100005-KRN-0415).
+// ABI 50: the ELF loader accepts one PT_TLS segment (alignment a power of two up to a page), places TlsTemplate at
+// TLS_OFFSET in the task's info page, and saves/restores the user thread pointer (FS.base on x86_64, TPIDR_EL0 on
+// aarch64), read or set by SYSCALL_THREAD_POINTER (650-KRN-0354).
 // The kernel writes it into every task's BootInfo, and libmind refuses to run a program built for another one; the
 // bootloader writes the handoff version below instead (351-KRN-0166). ABI 11 preserves ABI 10's prefix and checks its
 // version before dereferencing the full record.
 // This transition does not promise detection of ABI 9 or older layouts.
-pub const ABI_VERSION: u32 = 49;
+pub const ABI_VERSION: u32 = 50;
 // The loader's handoff (351-KRN-0166): BootInfo's layout and meaning, and which boot image each index is, versioned apart
 // from the system calls. The loader writes BOOT_HANDOFF_VERSION where ABI 10 put the ABI; the kernel takes that version
 // alone, as no older one is read before the first release (AGENTS.md, section 3; 000-KRN-0175). A change to BootInfo or
@@ -900,9 +903,19 @@ pub const SYSCALL_NODE_UPDATE: usize = 66;
 // within 2 % (ERR_INVALID otherwise) and leaves 8N1; ERR_IO when the UART stays busy. The console (index 0) takes 0 alone.
 // Either way the reply's arg2 holds the overruns of its line and msg[2] the bytes lost past its receive ring since it opened.
 pub const SYSCALL_CONSOLE_RATE: usize = 67;
+// THREAD_POINTER (ABI 50, 650-KRN-0354): arg2 = TLS_SET sets the calling context's user thread pointer to arg1
+// (FS.base on x86_64, where arg1 >= 1 << 47 answers ERR_INVALID; TPIDR_EL0 on aarch64) and returns arg1;
+// arg2 = TLS_GET (with arg1 = 0) reads and returns the current thread pointer. Saved and restored on every switch.
+pub const SYSCALL_THREAD_POINTER: usize = 68;
+pub const TLS_SET: usize = 0;
+pub const TLS_GET: usize = 1;
 // A worker's info page holds at WORKER_OFFSET its index (1, 2, ...; 0 in a task that is no worker), then its argument
 // word, a u64 each.
 pub const WORKER_OFFSET: usize = 3584;
+// A task's info page holds at TLS_OFFSET its ELF PT_TLS template (ABI 50, 650-KRN-0354); memsz is 0 without PT_TLS.
+pub const TLS_OFFSET: usize = 3600;
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)] #[repr(C)]
+pub struct TlsTemplate { pub vaddr: u64, pub filesz: u64, pub memsz: u64, pub align: u64 }
 pub const TEXT_CLOSE: usize = 1;
 pub const TEXT_QUEUE: usize = 4096;
 pub const TEXT_WAIT_MS: u64 = 1000;

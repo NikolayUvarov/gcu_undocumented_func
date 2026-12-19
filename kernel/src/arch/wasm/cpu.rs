@@ -36,3 +36,6 @@ pub unsafe fn halt_here() -> ! { super::host::stop(2) }
 pub fn code_written() {}
 /// RNDR comes from the page's random source.
 pub fn features() -> u64 { crate::abi::FEATURE_ENTROPY }
+pub fn valid_tls(_pointer: u64) -> bool { true }
+pub unsafe fn read_tls() -> u64 { super::run::read_tls() }
+pub unsafe fn write_tls(pointer: u64) { super::run::write_tls(pointer); }
