@@ -846,7 +846,7 @@ class PoweredTest(BusModel):
 
 class SectorTest(BusModel):
     build_image = staticmethod(build.sector_image)
-    sequence = [0, 8, 55, 41, 2, 3, 7, 17]
+    sequence = [0, 8, 55, 41, 2, 3, 7, 13, 17]
 
     def handles(self, off):
         return off in (4, 6, 12, 0x20, 0x28, 0x2e)
@@ -876,7 +876,8 @@ class SectorTest(BusModel):
         cmd = val >> 8
         self.assertEqual((val, regs[8]), {
             0: (0, 0), 8: (0x81a, 0x1aa), 55: (0x371a, 0), 41: (0x2902, 0x40020000),
-            2: (0x209, 0), 3: (0x31a, 0), 7: (0x71a, 0xabcd0000), 17: (0x113a, 0)
+            2: (0x209, 0), 3: (0x31a, 0), 7: (0x71a, 0xabcd0000), 13: (0xd1a, 0xabcd0000),
+            17: (0x113a, 0)
         }[cmd])
         if cmd == 17:
             self.assertEqual([regs[i] for i in (4, 6, 12, 0x2e)], [512, 1, 16, 14])
@@ -891,16 +892,16 @@ class SectorTest(BusModel):
             return 0x20000
         return self.answers[cmd]
 
-    def sector(self, code, count=8, words=0, busy=0, data=0x21, finish=2, initial=None,
+    def sector(self, code, count=9, words=0, busy=0, data=0x21, finish=2, initial=None, inhibit=False,
                answers=None, signature=0xaa55, lba=2048):
         self.mbr = bytearray(512)
         self.mbr[454:458] = lba.to_bytes(4, 'little')
         self.mbr[510:] = signature.to_bytes(2, 'little')
-        self.answers = {8: 0x1aa, 55: 32, 41: 0xc0ff8000, 3: 0xabcd0000, 7: 0x700, 17: 0x900}
+        self.answers = {8: 0x1aa, 55: 32, 41: 0xc0ff8000, 3: 0xabcd0000, 7: 0x700, 13: 0x900, 17: 0x900}
         self.answers.update(answers or {})
         self.words, self.busy, self.data, self.finish = 0, busy, data, finish
         commands = self.sequence[:2] + [55, 41] * busy + self.sequence[2:count]
-        self.bus(code, commands=commands, sector=self, initial=initial)
+        self.bus(code, commands=commands, sector=self, initial=initial, inhibit=inhibit)
         self.assertEqual(self.words, words)
 
     def test_read_one_sector(self):
@@ -919,6 +920,11 @@ class SectorTest(BusModel):
                                         (162, 4, 41, 0xc1020000), (174, 4, 41, 0x80020000),
                                         (222, 6, 3, 1), (246, 7, 7, 0x400000)]:
             self.sector(code, count=count, answers={cmd: value})
+
+    def test_status_and_cleanup(self):
+        self.sector(354, count=3, inhibit=3)
+        self.sector(360, count=7, inhibit=7)
+        self.sector(348, count=8, answers={13: 0x700})
 
     def test_data_error_timeout_and_crc(self):
         self.sector(264, data=0x18000)

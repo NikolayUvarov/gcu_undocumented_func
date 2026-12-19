@@ -600,9 +600,17 @@ and [host voltages](https://github.com/torvalds/linux/blob/v6.12/include/linux/m
 
 Bus failure codes remain as for --sdc2-powered. 84 requires both
 MBR checks, transfer completion and restoration. 66 lacks the off
-event. 90 groups earlier command or cleanup failures, 96 means an
-unconfirmed transfer field restore. For 108–312 add 492 to find
+event. 90 groups early command failures, 102 groups early status or cleanup failures, 96 means an
+unconfirmed transfer field restore. For 108–312 and 330–348 add 492 to find
 the stage in sector.inc. At each issue macro add six for timeout
 status or twelve for other command error status to the base code.
 306 and 312 mean the block arrived but the signature or offset
 differed. Elapsed boot time is indirect evidence only.
+
+Allow up to 25 one-millisecond waits for selection. CMD13 must
+report ready for data in the transfer state before CMD17. On a
+cleanup inhibit, 354 means before select, 360 at select or status,
+366 before the FIFO completes, 372 after the FIFO or during field
+restoration, and 378 after both MBR comparisons. Add 30 seconds if
+a mask, argument or interrupt status check instead failed at the
+cleanup deadline. None of these cases is a clean result.

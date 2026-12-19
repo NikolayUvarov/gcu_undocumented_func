@@ -254,6 +254,33 @@ ident_retry_wait:
     subs    w16, w16, #1
     b.ne    ident_retry
 ident_diagnose:
+    .ifdef SDC2_SECTOR
+    /* Preserve phase even when more than one status fails. */
+    cmp     w15, #600
+    b.lo    ident_signal
+    mov     w6, #852
+    cmp     w15, #720
+    b.lo    sector_diagnosed
+    mov     w6, #858
+    cmp     w15, #750
+    b.lo    sector_diagnosed
+    cmp     w15, #822
+    b.hs    sector_diagnosed
+    mov     w6, #864
+    cmp     w15, #786
+    b.lo    sector_diagnosed
+    mov     w6, #870
+    cmp     w15, #810
+    b.ne    sector_diagnosed
+    mov     w6, #876
+sector_diagnosed:
+    cmp     w21, #378
+    b.eq    sector_inhibit
+    add     w6, w6, #30
+sector_inhibit:
+    mov     w21, w6
+    b       ident_signal
+    .endif
     /* A stop timeout and a second failure are distinct from an isolated inhibit. */
     cmp     w15, #396
     b.hs    ident_signal

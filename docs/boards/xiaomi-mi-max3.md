@@ -1123,3 +1123,17 @@ the exact 0x1aa echo, a clean final preflight and host cleanup.
 This is indirect timing evidence of card response on the actual
 backed-up configuration. Compare boot 27 with the host request off.
 No data transfer was attempted in this image.
+
+### Thirtieth RAM boot, first sector attempt (2026-12-19 UTC)
+
+The model first rejected the new HOST_CONTROL2 read. After including
+this read in its allowlist, 72e9102c7 passed 65 register cases, four
+on the unpacked executable and seven wrapper/QEMU tests on LEG9.
+Temporary --sdc2-sector image SHA-256
+`95aa15a8432d16a5bd05545138328ac2210ff68677b113b3cc1614bd5f3e3561`.
+The request at 23:49:20.450 got OKAY at 23:49:20.582. Android mounted
+the card by 23:51:32. All 1,985 paths and hashes matched at 23:52:23.
+Seven estimates gave 95.025 s (95.015 to 95.038). Closest is the
+90 s group. It combines early commands and restoration failures.
+This gives no evidence of a successful sector comparison. Preserve
+the command phase when a cleanup check fails.

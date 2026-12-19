@@ -82,7 +82,25 @@ sector_capacity:
     issue   w15, 0x71a, 720
     mov     w21, #738
     check_r1 ident_stop
+    /* Poll the selected card in transfer state before configuring a read. */
+    mov     w2, #25
+sector_select:
     pause_ms
+    ldr     w13, [x25, #0x24]
+    orr     w6, w0, #0x1f00000
+    cmp     w13, w6
+    b.eq    sector_selected
+    subs    w2, w2, #1
+    b.ne    sector_select
+    b       ident_stop
+sector_selected:
+    card_idle ident_stop
+    issue   w15, 0xd1a, 822
+    mov     w21, #840
+    check_r1 ident_stop
+    and     w13, w13, #0x1f00
+    cmp     w13, #0x900
+    b.ne    ident_stop
     card_idle ident_stop
 
     /* Save block configuration, transfer mode and data timeout before enabling PIO. */
@@ -161,6 +179,16 @@ sector_fifo:
     lsr     w2, w13, #16
     data_event 1
     mov     w21, #792
+    mov     w16, #4096
+sector_settle:
+    ldr     w13, [x25, #0x24]
+    orr     w6, w0, #0x1f00000
+    cmp     w13, w6
+    b.eq    sector_end
+    subs    w16, w16, #1
+    b.ne    sector_settle
+    b       sector_restore
+sector_end:
     card_idle sector_restore
     mov     w21, #798
     mov     w6, #0xaa55
