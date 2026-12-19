@@ -15,6 +15,33 @@ impl<W: rmtfs::Window> ModemStorage for rmtfs::Storage<'_, W> {
     }
 }
 
+// The panel trial permits one outstanding RAM reply and counts only local submissions.
+pub struct PanelIo {
+    limit: u8,
+    sent: u8,
+    pending: Option<bool>,
+    writes: u8,
+}
+
+impl PanelIo {
+    pub const fn new(limit: u8) -> Self {
+        Self { limit, sent: 0, pending: None, writes: 0 }
+    }
+
+    pub fn pending(&self) -> bool { self.pending.is_some() }
+
+    pub fn submitted(&mut self) {
+        if let Some(write) = self.pending.take() {
+            self.writes |= (write as u8) << self.sent;
+            self.sent += 1;
+        }
+    }
+
+    pub fn result(&self) -> Option<u8> {
+        (self.limit != 0 && self.sent == self.limit).then_some(self.writes)
+    }
+}
+
 pub struct Services<'a> {
     pub router: Router,
     storage: Option<&'a mut dyn ModemStorage>,
@@ -172,10 +199,11 @@ impl<'a> Services<'a> {
         }
     }
 
-    // Consume the RAM responder at the first transfer. Report direction only after a matching success.
-    pub fn one_storage_io(&mut self, wire: &[u8], tx_busy: bool, replies: &mut Replies) -> Result<bool, ()> {
+    // Keep the responder only for verified intermediate replies. Drop it at the configured limit.
+    pub fn panel_io(&mut self, trial: &mut PanelIo, wire: &[u8], tx_busy: bool, replies: &mut Replies) -> Result<bool, ()> {
         use crate::qcom_ipc::qmi;
-        if tx_busy || replies.front().is_some() || !self.before_io(wire)? { return Err(()); }
+        if !(1..=5).contains(&trial.limit) || trial.pending() || trial.sent >= trial.limit
+            || tx_busy || replies.front().is_some() || !self.before_io(wire)? { return Err(()); }
         let (hdr, body) = qrtr::decode_packet(wire).map_err(|_| ())?;
         let (req, fields) = qmi::TlvReader::parse(body).map_err(|_| ())?;
         let write = match fields.find(2) {
@@ -184,7 +212,8 @@ impl<'a> Services<'a> {
             _ => return Err(()),
         };
         let mut out = [0; RESPONSE];
-        let n = self.storage.take().ok_or(())?.respond(hdr.src_node, hdr.src_port, body, &mut out).ok_or(())?;
+        let storage = self.storage.take().ok_or(())?;
+        let n = storage.respond(hdr.src_node, hdr.src_port, body, &mut out).ok_or(())?;
         let data = out.get(..n).ok_or(())?;
         let (ack, result) = qmi::TlvReader::parse(data).map_err(|_| ())?;
         if ack.msg_type != qmi::MsgType::Response || ack.msg_id != req.msg_id || ack.txn_id != req.txn_id
@@ -194,6 +223,8 @@ impl<'a> Services<'a> {
         }
         self.router.on_rx(wire).map_err(|_| ())?;
         replies.push(STORAGE_PORT, hdr.src_node, hdr.src_port, data).map_err(|_| ())?;
+        trial.pending = Some(write);
+        if trial.sent + 1 < trial.limit { self.storage = Some(storage); }
         Ok(write)
     }
 

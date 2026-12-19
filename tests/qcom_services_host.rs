@@ -1067,22 +1067,23 @@ fn panel_one_io_consumes_ram_responder_and_only_queues_one_success() {
         let window = std::rc::Rc::new(std::cell::RefCell::new(vec![0x71; BYTES]));
         let mut fs = prepared(&snapshot, &mut scratch, SharedWindow(window.clone()));
         let mut svc = services::Services::new(Some(&mut fs)).unwrap();
+        let mut trial = services::PanelIo::new(1);
         let mut q = replies::Replies::EMPTY;
         assert!(storage_hello(&mut svc, &mut q));
         let msg = io(1, dir, &[[0, BASE, 1]]);
         let mut buf = [0; 192];
         let n = qrtr::Router::new(0).encode_data(55, qrtr::LOCAL_NODE_AP, 14, true, &msg, &mut buf).unwrap();
         let wire = &buf[..n];
-        assert_eq!(svc.one_storage_io(wire, true, &mut q), Err(()));
+        assert_eq!(svc.panel_io(&mut trial, wire, true, &mut q), Err(()));
         q.push(64, 0, 77, b"prior").unwrap();
         let old = q.front().unwrap().to_vec();
-        assert_eq!(svc.one_storage_io(wire, false, &mut q), Err(()));
+        assert_eq!(svc.panel_io(&mut trial, wire, false, &mut q), Err(()));
         assert_eq!(q.front(), Some(old.as_slice()));
         q.sent();
         assert_eq!(window.borrow()[0], 0x71);
         let mut ctrl = [0; 96];
         assert!(svc.router.next_ctrl(&mut ctrl).is_none());
-        assert_eq!(svc.one_storage_io(wire, false, &mut q), Ok(dir == 1));
+        assert_eq!(svc.panel_io(&mut trial, wire, false, &mut q), Ok(dir == 1));
         let (h, data) = qrtr::decode_packet(q.front().unwrap()).unwrap();
         assert_eq!((h.src_port, h.dst_node, h.dst_port), (14, 0, 55));
         let (ack, result) = TlvReader::parse(data).unwrap();
@@ -1090,7 +1091,10 @@ fn panel_one_io_consumes_ram_responder_and_only_queues_one_success() {
         assert_eq!(result.find_result(), Some(QmiResult::SUCCESS));
         assert!(svc.router.next_ctrl(&mut ctrl).unwrap().is_ok());
         q.sent();
-        assert_eq!(svc.one_storage_io(wire, false, &mut q), Err(()));
+        assert_eq!(trial.result(), None);
+        trial.submitted();
+        assert_eq!(trial.result(), Some(dir));
+        assert_eq!(svc.panel_io(&mut trial, wire, false, &mut q), Err(()));
         assert_eq!(svc.receive(&modem_packet(55, &io(1, 0, &[[1, BASE, 1]])), &mut q), Ok(None));
         assert!(q.front().is_none());
         assert_eq!(window.borrow()[0], if dir == 1 { 0x71 } else { 0x53 });
@@ -1118,11 +1122,71 @@ fn panel_one_io_refuses_unsuccessful_or_unrelated_replies() {
         reply[1] = txn;
         let mut bad = Bad(reply);
         let mut svc = services::Services::new(Some(&mut bad)).unwrap();
+        let mut trial = services::PanelIo::new(1);
         let mut q = replies::Replies::EMPTY;
         assert!(storage_hello(&mut svc, &mut q));
         for msg in [request(4, &[]), io(1, 2, &[[0, BASE, 1]]), io(1, 0, &[[0, BASE, 1]])] {
-            assert_eq!(svc.one_storage_io(&modem_packet(55, &msg), false, &mut q), Err(()));
+            assert_eq!(svc.panel_io(&mut trial, &modem_packet(55, &msg), false, &mut q), Err(()));
             assert!(q.front().is_none());
         }
+    }
+}
+
+#[test]
+fn panel_io_stops_at_each_limit_and_tracks_only_submitted_directions() {
+    use rmtfs::BYTES;
+    for limit in 1..=5 {
+        let snapshot = vec![0x53; 2 * BYTES];
+        let mut scratch = vec![0; 2 * BYTES];
+        let window = std::rc::Rc::new(std::cell::RefCell::new(vec![0x71; BYTES]));
+        let mut fs = prepared(&snapshot, &mut scratch, SharedWindow(window.clone()));
+        let mut svc = services::Services::new(Some(&mut fs)).unwrap();
+        let mut q = replies::Replies::EMPTY;
+        assert!(storage_hello(&mut svc, &mut q));
+        let mut trial = services::PanelIo::new(limit);
+        let mut mask = 0;
+        for i in 0..limit {
+            let dir = i % 2;
+            let packet = modem_packet(55, &io(1, dir, &[[i as u32, BASE, 1]]));
+            assert_eq!(svc.panel_io(&mut trial, &packet, false, &mut q), Ok(dir != 0));
+            assert!(q.front().is_some());
+            assert!(trial.pending());
+            q.sent();
+            assert_eq!(svc.panel_io(&mut trial, &packet, false, &mut q), Err(()));
+            assert_eq!(trial.result(), None);
+            trial.submitted();
+            trial.submitted();
+            mask |= dir << i;
+            assert!(!trial.pending());
+            assert_eq!(trial.result(), (i + 1 == limit).then_some(mask));
+        }
+        window.borrow_mut().fill(0x11);
+        let extra = modem_packet(55, &io(1, 0, &[[0, BASE, 1]]));
+        assert_eq!(svc.panel_io(&mut trial, &extra, false, &mut q), Err(()));
+        assert_eq!(svc.receive(&extra, &mut q), Ok(None));
+        assert!(q.front().is_none());
+        assert_eq!(window.borrow()[0], 0x11);
+    }
+}
+
+#[test]
+fn panel_io_rejects_out_of_range_limits_before_touching_the_window() {
+    use rmtfs::BYTES;
+    let snapshot = vec![0x52; 2 * BYTES];
+    let mut scratch = vec![0; 2 * BYTES];
+    let window = std::rc::Rc::new(std::cell::RefCell::new(vec![0x77; BYTES]));
+    let mut fs = prepared(&snapshot, &mut scratch, SharedWindow(window.clone()));
+    let mut svc = services::Services::new(Some(&mut fs)).unwrap();
+    let mut q = replies::Replies::EMPTY;
+    assert!(storage_hello(&mut svc, &mut q));
+    for n in [0, 6, 255] {
+        let mut trial = services::PanelIo::new(n);
+        let msg = modem_packet(55, &io(1, 0, &[[0, BASE, 1]]));
+        assert_eq!(svc.panel_io(&mut trial, &msg, false, &mut q), Err(()));
+        trial.submitted();
+        assert_eq!(trial.result(), None);
+        assert!(!trial.pending());
+        assert!(q.front().is_none());
+        assert_eq!(window.borrow()[0], 0x77);
     }
 }

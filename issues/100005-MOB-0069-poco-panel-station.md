@@ -551,3 +551,11 @@ Both trees passed 188 Rust tests each and the loader suites passed
 confirmation and payload modification, and fsck. All 30 trial rings
 from B56 through A85 passed the USB route check and failed the Wi-Fi
 check. Keep open for subsequent RAM transfers and wireless association.
+
+### Isolate the remaining RAM transfers
+
+Bisect the interval between B84 and B80 with a three-reply cutoff
+on the paired USB trial. Keep one outstanding RAM response at most,
+consume the responder at the limit and record the direction of each
+accepted transfer. Compare the external display and the service trace
+before assigning a cause. Keep both radio and file dispatch disabled.

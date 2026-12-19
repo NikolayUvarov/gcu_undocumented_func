@@ -161,8 +161,8 @@ fn main(info: &'static BootInfo) {
     const ONE_OPEN: bool = AFTER_OPEN || matches!(PANEL, startup::PanelStop::StorageOpen);
     const AFTER_LOCATOR: bool = ONE_OPEN || matches!(PANEL, startup::PanelStop::AfterLocator | startup::PanelStop::StoragePause);
     const ONE_LOCATOR: bool = AFTER_LOCATOR || matches!(PANEL, startup::PanelStop::Locator);
-    const ONE_IO: bool = matches!(PANEL, startup::PanelStop::OneIo);
-    const BEFORE_IO: bool = ONE_IO || matches!(PANEL, startup::PanelStop::BeforeIo);
+    const IO_LIMIT: u8 = match PANEL { startup::PanelStop::Io(n) => n, _ => 0 };
+    const BEFORE_IO: bool = IO_LIMIT != 0 || matches!(PANEL, startup::PanelStop::BeforeIo);
     const BEFORE_TFTP: bool = BEFORE_IO || matches!(PANEL, startup::PanelStop::BeforeTftp);
     const TRACE_SERVICES: bool = BEFORE_TFTP || matches!(PANEL, startup::PanelStop::Discovery);
     const BEFORE_WLFW: bool = ONE_LOCATOR || BEFORE_QRTR || HELLO_ONLY || ANNOUNCE_ONLY || TRACE_SERVICES;
@@ -368,8 +368,7 @@ fn main(info: &'static BootInfo) {
     let mut locator_sent = false;
     let mut locator_ack = false;
     let mut trace = services::DiscoveryTrace::default();
-    let mut first_io_write = None;
-    let mut first_io_sent = false;
+    let mut io_trial = services::PanelIo::new(IO_LIMIT);
     let mut ipcrtr_ch: Option<u16> = None;
     let mut mac_rx = 0u32;
     let mut mac_wlfw = 0u32;
@@ -404,15 +403,17 @@ fn main(info: &'static BootInfo) {
                 services.router.remote_node() == Some(0), wlfw_client.stage);
             return false;
         }
-        if ONE_IO && first_io_sent {
+        if let Some(writes) = if IO_LIMIT != 0 { io_trial.result() } else { None } {
             // Drain the accepted reply without polling another receive packet.
             match mpss_glink.flush_tx(&mut mpss_link) {
                 Ok(false) => { mind::time::sleep(1); return true; }
                 Err(_) => { mind::println!("{} W5: PANEL IO DRAIN FAILED", TAG); return false; }
                 Ok(true) => {}
             }
-            if let Some(write) = first_io_write {
-                mind::println!("{} W5: PANEL ONE IO SENT, RAM WRITE={}, NO FURTHER DISPATCH", TAG, write);
+            if IO_LIMIT == 1 {
+                mind::println!("{} W5: PANEL ONE IO SENT, RAM WRITE={}, NO FURTHER DISPATCH", TAG, writes != 0);
+            } else {
+                mind::println!("{} W5: PANEL IO SENT={}, RAM WRITE MASK={}, NO FURTHER DISPATCH", TAG, IO_LIMIT, writes);
             }
             return false;
         }
@@ -453,8 +454,8 @@ fn main(info: &'static BootInfo) {
                     Ok(()) => {
                         if TRACE_SERVICES { trace.submitted(packet); }
                         scratch.replies.sent();
-                        if ONE_IO && first_io_write.is_some() {
-                            first_io_sent = true;
+                        if IO_LIMIT != 0 && io_trial.pending() {
+                            io_trial.submitted();
                             return true;
                         }
                         if ONE_LOCATOR {
@@ -565,7 +566,7 @@ fn main(info: &'static BootInfo) {
                 if wlfw_client.stage == WlfwStage::WaitMac { mac_rx = mac_rx.saturating_add(1); }
                 if len > scratch.rx_copy.len() { mind::println!("{} W5: IPCRTR PACKET TOO LARGE", TAG); return false; }
                 scratch.rx_copy[..len].copy_from_slice(&mpss_glink.last_rx()[..len]);
-                if ONE_IO && first_io_write.is_some() {
+                if IO_LIMIT != 0 && io_trial.pending() {
                     mind::println!("{} W5: PANEL DATA BEFORE IO SUBMISSION, INCONCLUSIVE", TAG);
                     return false;
                 }
@@ -648,9 +649,9 @@ fn main(info: &'static BootInfo) {
                     let stop = if BEFORE_IO { services.before_io(frame) } else { services.before_tftp(frame) };
                     match stop {
                         Ok(false) => {}
-                        Ok(true) if ONE_IO => {
-                            match services.one_storage_io(frame, mpss_glink.tx_busy(), &mut scratch.replies) {
-                                Ok(write) => { first_io_write = Some(write); return true; }
+                        Ok(true) if IO_LIMIT != 0 => {
+                            match services.panel_io(&mut io_trial, frame, mpss_glink.tx_busy(), &mut scratch.replies) {
+                                Ok(_) => return true,
                                 Err(()) => {
                                     mind::println!("{} W5: PANEL IO REFUSED, INCONCLUSIVE", TAG);
                                     return false;
