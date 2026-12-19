@@ -366,3 +366,27 @@ No pad setting, host control or power setting is changed.
 | Yes | No | 120 | 126 |
 | No | Yes | 132 | 138 |
 | Yes | Yes | 144 | 150 |
+
+### Temporary pull-up comparison
+
+Only --sdc2-pull may change TLMM. On this nitrogen configuration
+repeat the bias checks and require CMD low, nonzero drive fields
+and neither pull-up selected. Use the stock CMD and DATA pull-up
+encoding in mask 0x1e00. Recheck the pad twice. After two matching
+host samples restore only that mask from the saved word and compare
+the full word. No CLK, drive strength, SDHCI, PMIC or media write.
+On an exception the vector goes to system reset and restoration
+before reset cannot be assumed.
+
+| Seconds | Result |
+|---|---|
+| 108 | Unexpected baseline, no pad change |
+| 114 | Temporary readback mismatch |
+| 120 | Inconsistent host readings after temporary change |
+| 126 | CMD still low |
+| 132 | CMD high but not all data lines high |
+| 138 | CMD and four data lines high |
+| 144 | Full pad word after restoration differs from baseline |
+
+This comparison cannot establish card presence. Do not enable the
+output clock or issue card commands in response to these codes.

@@ -893,3 +893,16 @@ the DATA levels. The host may not report pad voltage when its
 power request is clear. Do not infer a shorted line. All archived
 files and the complete inventory matched at 21:50:05. No controller
 write or card command was attempted.
+
+### Nineteenth RAM boot, CMD and pull fields (2026-12-19 UTC)
+
+The b84f31c48 bias probe passed 32 model cases, two repeated on the
+extracted binary and seven wrapper/QEMU checks on LEG9. SHA-256
+`e2ce041775ebd9096fdc9a1e592a6674cac209250b67bca8c887ad464f8b3326`.
+The guest requested the trial at 21:53:30.699 and returned success
+at 21:53:30.839. At 21:56:00 Android had booted and mounted the
+volume. The median estimate of 112.385 s (112.369 to 112.403)
+fits code 108, CMD low and neither pull field set to 3. The field
+interpretation follows the [pad comparison](#read-only-pad-comparison).
+This does not identify either raw field or causality. At 21:56:51
+the full inventory matched boot 18, including all archived hashes.

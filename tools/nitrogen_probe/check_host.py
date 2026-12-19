@@ -156,7 +156,7 @@ class RunningModel(RegisterModel):
         cls.image = cls.build_image()
         cls.start = cls.locate()(r"mov\s+x5, #0x4000\b")
 
-    def sample(self, delay, overrides=None, changed=None, stuck=None, settle=None, observer=None, pads=None):
+    def sample(self, delay, overrides=None, changed=None, stuck=None, settle=None, observer=None, pads=None, pull=None):
         regs = {4: OFF | 0x20, 8: OFF | 0x100, 16: OFF, 20: 1, 24: 3, 28: 4, 32: 5}
         before = regs.copy()
         host = {PRESENT: (4, 0x10000), SD + 0x2c: (2, 0), POWER: (1, 0), SD + 0x240: (4, 0)}
@@ -169,14 +169,21 @@ class RunningModel(RegisterModel):
         if observer is not None:
             observer(cpu)
         pad = 0x0399b000
-        pad_reads = []
+        pad_reads, pad_writes = [], []
         if pads is not None:
             cpu.mem_map(pad, 4096)
 
         def observe(vm, op, address, width, value, _):
             if pads is not None and address == pad:
-                self.assertNotEqual(op, UC_MEM_WRITE)
-                self.assertEqual((width, seen), (4, list(host) * 2))
+                self.assertEqual(width, 4)
+                if op == UC_MEM_WRITE:
+                    self.assertIsNotNone(pull)
+                    self.assertEqual(len(writes), 7)
+                    self.assertGreaterEqual(len(seen), 3 * len(host))
+                    pad_writes.append(value)
+                    return
+                if len(pad_reads) < 2:
+                    self.assertEqual(seen, list(host) * 2)
                 word = pads[len(pad_reads)]
                 pad_reads.append(word)
                 vm.mem_write(address, word.to_bytes(4, "little"))
@@ -191,6 +198,8 @@ class RunningModel(RegisterModel):
                 size, initial = host[address]
                 self.assertEqual(width, size)
                 word = (overrides or {}).get(address, initial)
+                if pull is not None and pad_writes and address == PRESENT:
+                    word = pull[seen.count(PRESENT) - 3]
                 if address == changed and address in seen:
                     word ^= 1
                 vm.mem_write(address, word.to_bytes(width, "little"))
@@ -226,7 +235,12 @@ class RunningModel(RegisterModel):
             self.assertTrue(waiting)
         if pads is not None:
             self.assertEqual(pad_reads, pads)
-        rounds = 3 if pads and len(pads) == 2 and pads[0] == pads[1] else 2
+        rounds = 3 if pads and len(pads) >= 2 and pads[0] == pads[1] else 2
+        if pull is not None:
+            self.assertEqual(pad_writes, [pads[0] | 0x1e00, (pads[-2] & ~0x1e00) | (pads[0] & 0x1e00)])
+            rounds += len(pull)
+        else:
+            self.assertEqual(pad_writes, [])
         self.assertEqual(seen, [] if delay == 48 else list(host) * rounds)
         phases = [(24, 1), (28, 252), (32, 251), (20, 0x2017), (16, 1), (8, before[8] | 1)]
         if stuck != (8, 1):
@@ -493,6 +507,36 @@ class BiasTest(ReaderModel, RunningModel):
 
     def test_no_tlmm_on_supply_failure(self):
         self.exercise([4, 0x47, 4, 0x49, 128, 128, 2960, 2960, 128, 128, 2952, 2952], 36)
+
+
+class PullTest(ReaderModel, RunningModel):
+    build_image = staticmethod(build.pull_image)
+    offsets = SetpointTest.offsets
+
+    def connect(self, cpu):
+        self.exercise([4, 0x47, 4, 0x49, 128, 128, 2960, 2960, 128, 128, 2960, 2960], None, host=cpu)
+
+    def test_pull_and_restore(self):
+        base = {SD + 0x2c: 0x203, PRESENT: 0}
+        old = 0x2304
+        want = old | 0x1e00
+        for code, values in [(126, [0, 0]), (132, [0x1100000] * 2), (138, [0x1f00000] * 2),
+                             (120, [1]), (120, [0, 0x1f00000])]:
+            self.sample(code, base, observer=self.connect, pads=[old, old, want, want, want, old], pull=values)
+        self.sample(114, base, observer=self.connect, pads=[old, old, old, old, old], pull=[])
+        self.sample(114, base, observer=self.connect, pads=[old, old, want, old, old, old], pull=[])
+        self.sample(144, base, observer=self.connect, pads=[old, old, want, want, want, want], pull=[0, 0])
+        self.sample(144, base, observer=self.connect, pads=[old, old, want, want, want ^ 4, old ^ 4], pull=[0, 0])
+
+    def test_refuse_unexpected_state(self):
+        base = {SD + 0x2c: 0x203, PRESENT: 0}
+        for old in (0, 0x1fe4, 0x1801, 0x601):
+            self.sample(108, base, observer=self.connect, pads=[old, old])
+        self.sample(108, base | {PRESENT: 0x1000000}, observer=self.connect, pads=[1, 1])
+        self.sample(102, base, observer=self.connect, pads=[1, 2])
+        self.sample(60, base | {POWER: 1}, observer=self.connect, pads=[])
+        self.sample(66, base | {SD + 0x2c: 7}, observer=self.connect, pads=[])
+        self.exercise([4, 0x47, 4, 0x49, 128, 128, 1800, 1800, 128, 128, 2960, 2960], 36)
 
 
 class BandTest(ReaderModel):
