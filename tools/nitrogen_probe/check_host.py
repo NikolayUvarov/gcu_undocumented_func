@@ -721,13 +721,26 @@ class IdentifyTest(ReaderModel, RunningModel):
         for off, word in [(0x24, 0xf00000), (0x29, 1), (0x240, 1)]:
             self.identify(30, [], initial={off: word})
 
+    def test_delayed_output_stop_requires_two_confirmations(self):
+        samples = []
+
+        def delayed(n, i, value):
+            if n != 4:
+                return value
+            samples.append(i)
+            return 7 if i in (1, 3) else value
+
+        self.identify(90, [0, 8], clock_model=delayed)
+        self.assertEqual(samples, [1, 2, 3, 4, 5])
+
     def test_command_failures(self):
         for i, result in enumerate([0, 0x18000, 0x28000]):
             self.identify(36 + 6 * i, [0], completion=(result,))
             self.identify(60 + 6 * i, [0, 8], completion=(1, result))
 
     def test_restore_error_wins(self):
-        self.identify(96, [0, 8], clock_model=lambda n, i, v: 7 if n == 4 else v)
+        self.identify(174, [0, 8], clock_model=lambda n, i, v: 7 if n == 4 else v)
+        self.identify(150, [0, 8], completion=(1, 0x18000), clock_model=lambda n, i, v: 1 if n == 4 else v)
         self.identify(6, [0, 8], clock_model=lambda n, i, v: 3 if n == 6 else v)
 
 

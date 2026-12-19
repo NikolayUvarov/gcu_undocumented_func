@@ -491,7 +491,14 @@ restoration errors. For this image alone the delays are shorter.
 | 60 / 66 / 72 | CMD8 argument or poll failure, controller timeout, other error |
 | 78 / 84 | Wrong R7 echo or final host check failed |
 | 90 | R7 word 0x1aa and all final checks passed |
-| 96 / 102 | Output stop or host restoration unconfirmed |
+| 102 | Host restoration unconfirmed |
+| 114–174 | Corresponding 30–90 result plus 84, output stop unconfirmed |
+
+After boot 24, the single-read 96 s result is retired. Wait for two
+consecutive 0x0003 reads after disabling output. Limit the wait to
+150 ms or 1,048,576 iterations. A timeout preserves the stage by
+adding 84 seconds. A later configuration restore failure still
+overrides both. No timeout counts as success.
 
 Register and protocol facts from Linux v6.12 (GPL-2.0 family):
 [command fields](https://github.com/torvalds/linux/blob/v6.12/drivers/mmc/host/sdhci.h#L34-L63),
