@@ -23,9 +23,11 @@ pub const HWQ_VO: u8 = 3;
 /// A transmit confirm's status bits (union rwnx_hw_txstatus).
 pub const TX_DONE: u32 = 1 << 0;
 pub const ACKNOWLEDGED: u32 = 1 << 3;
-/// hw_rxhdr's words: the status word of its RX vector (decryption in bits 2..4) and its flags word.
-pub const RX_STATUS_AT: usize = 40;
-pub const RX_FLAGS_AT: usize = 52;
+/// hw_rxhdr's words: the status word of its RX vector (decryption in bits 2..4) and its flags word. The A733 board's
+/// records put the PHY channel word (band 1, 5220 MHz on channel 44) at 40, so hw_vect is 40 bytes and phy_info 8: the
+/// status at 36, the flags at 48 (205-KRN-0400's trial of 2026-12-19; 40 and 52 had been read from the header file).
+pub const RX_STATUS_AT: usize = 36;
+pub const RX_FLAGS_AT: usize = 48;
 pub const RX_FLAG_80211_MPDU: u32 = 1 << 1;
 pub const RX_FLAG_UPLOAD: u32 = 1 << 6;
 /// The decryption the RX vector reports (RWNX_RX_HD_DECR_*): the security header's length it leaves in the frame.

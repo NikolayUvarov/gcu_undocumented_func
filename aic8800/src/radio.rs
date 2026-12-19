@@ -30,6 +30,11 @@ pub const CONFIRM_NS: u64 = 1_000_000_000;
 /// 802.11 reason 3: the station leaves.
 pub const REASON_LEAVING: u16 = 3;
 const EAPOL: [u8; 2] = [0x88, 0x8E];
+/// The lines a join may say of its records and steps (205-KRN-0400's board trial): no key, PMK or MIC, only kinds,
+/// lengths, flags and statuses.
+pub const TRACE_MAX: u16 = 96;
+/// Where those lines go: the driver's log on the board, nowhere in the host tests.
+pub type Note = fn(core::fmt::Arguments);
 
 /// Why a request was refused (wlanfm's error).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,9 +91,16 @@ struct State {
     left: Option<u16>,
     confirmed: Option<(u32, u32)>,
     scan_end: bool,
+    note: Note,
+    traced: u16,
 }
 
 impl State {
+    // One line of the join's trace, up to TRACE_MAX a join.
+    fn trace(&mut self, args: core::fmt::Arguments) {
+        if self.traced < TRACE_MAX { self.traced += 1; (self.note)(args); }
+    }
+
     fn push(&mut self, h: Happening) {
         if let Some(slot) = self.events.iter_mut().find(|e| e.is_none()) { *slot = Some(h); }
         else { self.events.rotate_left(1); self.events[EVENTS_MAX - 1] = Some(h); }
@@ -98,9 +110,11 @@ impl State {
 
     // One record from the chip.
     fn take(&mut self, record: Record<'_>) {
+        let joining = matches!(self.link, Link::Joining { .. } | Link::Keys { .. });
         match record {
             Record::Message(bytes) => {
                 let Ok(m) = msg::message(bytes) else { return };
+                if joining { self.trace(format_args!("JOIN TRACE: MESSAGE {:#06x}, {} BYTES", m.id, m.param.len())); }
                 match m.id {
                     msg::SCANU_RESULT_IND if self.scanning.is_some() => { if let Ok(h) = scan::result(m.param) { self.heard(&h); } }
                     msg::SCANU_START_CFM if self.scanning.is_some() => self.scan_end = true,
@@ -109,12 +123,28 @@ impl State {
                     _ => {}
                 }
             }
-            Record::DataConfirm(body) => self.confirmed = data::confirm(body).ok(),
+            Record::DataConfirm(body) => {
+                self.confirmed = data::confirm(body).ok();
+                if joining { let c = self.confirmed; self.trace(format_args!("JOIN TRACE: TRANSMIT CONFIRM {:x?}", c)); }
+            }
             Record::Data(bytes) => {
+                if joining {
+                    let word = |at: usize| bytes.get(at..at + 4).map_or(0, |w| u32::from_le_bytes(w.try_into().unwrap()));
+                    let fc = bytes.get(bus::RX_HW_HEADER..bus::RX_HW_HEADER + 2).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
+                    let parsed = data::receive(bytes);
+                    let what = match &parsed { Ok(Some(rx)) => (1u8, rx.ethertype, rx.payload.len(), rx.transmitter == rx.src), Ok(None) => (0, [0; 2], 0, false), Err(_) => (2, [0; 2], 0, false) };
+                    // The first records' RX headers whole: PHY metadata, no payload.
+                    if self.traced < 24 { let n = bytes.len().min(bus::RX_HW_HEADER); self.trace(format_args!("JOIN TRACE: RX HEADER {:02x?}", &bytes[..n])); }
+                    self.trace(format_args!("JOIN TRACE: DATA {} BYTES, LENGTH {}, FLAGS {:#010x}, STATUS {:#010x}, FC {:#06x}: {} TYPE {:02x}{:02x}, {} BYTES, FROM THE AP {}",
+                        bytes.len(), word(0) & 0xFFFF, word(data::RX_FLAGS_AT), word(data::RX_STATUS_AT), fc, ["NOT TAKEN", "TAKEN", "REFUSED"][what.0 as usize], what.1[0], what.1[1], what.2, what.3));
+                }
                 let Ok(Some(rx)) = data::receive(bytes) else { return };
                 let (ap, up) = match self.link { Link::Keys { ap, .. } => (ap, false), Link::Up { ap, .. } => (ap, true), _ => return };
                 if rx.transmitter != ap { return; }
                 if rx.ethertype == EAPOL {
+                    // An EAPOL-Key's key information word, no key material.
+                    let info = rx.payload.get(5..7).map_or(0, |b| u16::from_be_bytes([b[0], b[1]]));
+                    self.trace(format_args!("JOIN TRACE: EAPOL FROM {:02x?} TO {:02x?}, {} BYTES, KEY INFORMATION {:#06x}", rx.src, rx.dst, rx.payload.len(), info));
                     // Only the access point's own exchange with this station reaches the supplicant.
                     if rx.src != ap || rx.dst != self.mac || rx.payload.len() > EAPOL_MAX { return; }
                     self.eapol[..rx.payload.len()].copy_from_slice(rx.payload);
@@ -132,6 +162,8 @@ impl State {
     // The join's outcome: associated, the exchange starts (WPA2) or the link is up (open), at once, so that the access
     // point's first EAPOL frame in the same read is taken; a refusal waits for `settle`, which cleans up.
     fn connect_ind(&mut self, c: msg::Connected) {
+        self.trace(format_args!("JOIN TRACE: SM_CONNECT_IND STATUS {}, BSSID {:02x?}, VIF {}, STA {}, CH {}, QOS {}, AID {}, BAND {}, FREQ {}, WIDTH {}",
+            c.status, c.bssid, c.vif, c.ap, c.ch, c.qos, c.aid, c.band, c.freq, c.width));
         let Link::Joining { bssid, channel, wpa, since } = self.link else { return };
         let ap = if c.bssid == [0; 6] { bssid } else { c.bssid };
         if c.status != 0 { self.connected = Some(c); }
@@ -188,14 +220,14 @@ pub struct Radio<S: Sdio> {
 impl<S: Sdio> Radio<S> {
     /// `mac` and `vif` from the radio's start; `channels` those it may use (each 2.4 GHz channel 1-14 or a 5 GHz one);
     /// `random` fills a fresh value for each handshake's SNonce, or says it cannot.
-    pub fn new(ctl: Control<S>, vif: u8, mac: [u8; 6], five: bool, channels: &[u8], random: fn(&mut [u8; 32]) -> bool) -> Self {
+    pub fn new(ctl: Control<S>, vif: u8, mac: [u8; 6], five: bool, channels: &[u8], random: fn(&mut [u8; 32]) -> bool, note: Note) -> Self {
         let mut supported = [0u8; CHANNELS_MAX];
         let n = channels.len().min(CHANNELS_MAX);
         supported[..n].copy_from_slice(&channels[..n]);
         let st = State {
             mac, heard: [NO_BSS; HEARD_MAX], heard_len: 0, scanning: None, link: Link::Idle, events: [None; EVENTS_MAX],
             frames: [[0; data::FRAME_MAX]; FRAMES_MAX], frame_len: [0; FRAMES_MAX], frame_head: 0, frame_count: 0, dropped: 0,
-            eapol: [0; EAPOL_MAX], eapol_len: 0, connected: None, left: None, confirmed: None, scan_end: false,
+            eapol: [0; EAPOL_MAX], eapol_len: 0, connected: None, left: None, confirmed: None, scan_end: false, note, traced: 0,
         };
         Radio { ctl, st, vif, five, channels: supported, channels_len: n, supported, supported_len: n, handshake: None,
                 pmk: Zeroizing::new([0; 32]), keys: [None; 5], broken: false, random, next_id: 1, tx: [0; 2048] }
@@ -278,8 +310,12 @@ impl<S: Sdio> Radio<S> {
         self.handshake = handshake;
         if wpa { *self.pmk = *pmk; }
         self.st.link = Link::Joining { bssid: b.bssid, channel: b.channel, wpa, since: self.ctl.sdio.now_ns() };
+        self.st.traced = 0;
+        self.st.trace(format_args!("JOIN TRACE: SM_CONNECT_REQ TO {:02x?} AT {} MHZ, WPA2 {}, {} PARAMETER BYTES", b.bssid, freq, wpa, param.len()));
         let mut cfm = [0u8; 4];
-        match self.ask(msg::SM_CONNECT_REQ, &param, &mut cfm) {
+        let asked = self.ask(msg::SM_CONNECT_REQ, &param, &mut cfm);
+        self.st.trace(format_args!("JOIN TRACE: SM_CONNECT_CFM {:?} {:02x?}", asked.as_ref().map(|n| *n).map_err(|_| ()), cfm));
+        match asked {
             Ok(n) if n >= 1 && cfm[0] == 0 => Ok(()),
             _ => {
                 (self.st.link, self.st.connected) = (Link::Idle, None);
@@ -407,9 +443,10 @@ impl<S: Sdio> Radio<S> {
         let mut reply = Zeroizing::new([0u8; REPLY_MAX]);
         let mut step = match handshake.receive(&frame[..len], &random, &mut *self.pmk, &mut reply) {
             Ok(step) => step,
-            Err(wpa::Error::Unexpected | wpa::Error::Replay | wpa::Error::Malformed) => return,
-            Err(_) => return self.end(Cause::Handshake, 0, true),
+            Err(e @ (wpa::Error::Unexpected | wpa::Error::Replay | wpa::Error::Malformed)) => { self.st.trace(format_args!("JOIN TRACE: THE SUPPLICANT PASSED OVER A FRAME: {:?}", e)); return }
+            Err(e) => { self.st.trace(format_args!("JOIN TRACE: THE SUPPLICANT FAILED: {:?}", e)); return self.end(Cause::Handshake, 0, true) }
         };
+        self.st.trace(format_args!("JOIN TRACE: THE SUPPLICANT ANSWERS {} BYTES, PAIRWISE KEY {}, GROUP KEY {}", step.reply, step.pairwise.is_some(), step.group.is_some()));
         let initial = first && step.pairwise.is_some() && step.group.is_some();
         // The answer goes out before any key, so message 4 leaves in the clear.
         let mut done = step.reply == 0 || self.send_eapol(ap, &reply[..step.reply]);
@@ -422,10 +459,12 @@ impl<S: Sdio> Radio<S> {
             gtk.key.zeroize();
             rsc.zeroize();
         }
-        if !done { return self.end(Cause::Handshake, 0, true); }
+        if !done { self.st.trace(format_args!("JOIN TRACE: THE ANSWER OR A KEY NOT DONE")); return self.end(Cause::Handshake, 0, true); }
         if initial {
             let mut cfm = [0u8; 4];
-            if self.ask(msg::ME_SET_CONTROL_PORT_REQ, &msg::control_port(sta, true), &mut cfm).is_err() { return self.end(Cause::Handshake, 0, true); }
+            let opened = self.ask(msg::ME_SET_CONTROL_PORT_REQ, &msg::control_port(sta, true), &mut cfm);
+            self.st.trace(format_args!("JOIN TRACE: ME_SET_CONTROL_PORT {:?} {:02x?}", opened.as_ref().map(|n| *n).map_err(|_| ()), cfm));
+            if opened.is_err() { return self.end(Cause::Handshake, 0, true); }
             self.up(ap, channel, sta);
         }
     }
@@ -444,13 +483,14 @@ impl<S: Sdio> Radio<S> {
         self.st.confirmed = None;
         let sent = bus::send_data(&mut self.ctl.sdio, &mut self.tx, n).is_ok();
         self.tx.zeroize();
+        self.st.trace(format_args!("JOIN TRACE: EAPOL ANSWER OF {} BYTES TO STA {}, ID {}: {} RECORD BYTES, SENT {}", body.len(), sta, id, n, sent));
         if !sent { return false; }
         let start = self.ctl.sdio.now_ns();
         loop {
             if let Some((status, index)) = self.st.confirmed.take() {
-                if index & !data::NEED_CONFIRM == id { return status & data::TX_DONE != 0; }
+                if index & !data::NEED_CONFIRM == id { self.st.trace(format_args!("JOIN TRACE: ITS CONFIRM {:#010x}", status)); return status & data::TX_DONE != 0; }
             }
-            if self.ctl.sdio.now_ns().saturating_sub(start) >= CONFIRM_NS { return false; }
+            if self.ctl.sdio.now_ns().saturating_sub(start) >= CONFIRM_NS { self.st.trace(format_args!("JOIN TRACE: NO CONFIRM IN 1 S")); return false; }
             let st = &mut self.st;
             match self.ctl.poll(&mut |r| st.take(r)) {
                 Ok(true) => {}
@@ -466,7 +506,9 @@ impl<S: Sdio> Radio<S> {
         let mut cfm = [0u8; 4];
         let answered = self.ask(msg::MM_KEY_ADD_REQ, &param, &mut cfm);
         param.zeroize();
-        match answered.ok().and_then(|n| msg::key_add_cfm(&cfm[..n.min(4)]).ok()) {
+        let got = answered.ok().and_then(|n| msg::key_add_cfm(&cfm[..n.min(4)]).ok());
+        self.st.trace(format_args!("JOIN TRACE: MM_KEY_ADD PAIRWISE {} INDEX {}: {:?}", pairwise, index, got));
+        match got {
             Some((0, hw)) => {
                 if !self.keys.contains(&Some(hw)) { if let Some(slot) = self.keys.iter_mut().find(|k| k.is_none()) { *slot = Some(hw); } }
                 true
@@ -483,6 +525,7 @@ impl<S: Sdio> Radio<S> {
             Link::Joining { bssid, channel, .. } => (bssid, channel),
             Link::Keys { ap, channel, .. } | Link::Up { ap, channel, .. } => (ap, channel),
         };
+        self.st.trace(format_args!("JOIN TRACE: THE ASSOCIATION ENDS: {:?}, REASON {}, DISASSOCIATE {}", cause, reason, disassociate));
         self.st.link = Link::Idle;
         let mut clean = true;
         for k in 0..self.keys.len() {

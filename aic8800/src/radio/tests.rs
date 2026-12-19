@@ -26,7 +26,7 @@ fn random(out: &mut [u8; 32]) -> bool { out.fill(0x5A); true }
 
 fn radio() -> (Radio<Direct>, Rc<RefCell<Fw>>) {
     let (ctl, fw) = control();
-    (Radio::new(ctl, 0, OWN, true, &CHANNELS, random), fw)
+    (Radio::new(ctl, 0, OWN, true, &CHANNELS, random, quiet), fw)
 }
 
 // SCANU_RESULT_IND's parameters for a beacon of `bssid`.
@@ -129,6 +129,8 @@ fn up(r: &mut Radio<Direct>, fw: &Rc<RefCell<Fw>>) -> Authenticator {
     ap.confirmation(&m4).unwrap();
     ap
 }
+
+fn quiet(_: core::fmt::Arguments) {}
 
 #[test]
 fn a_scan_is_passive_and_keeps_each_bssid_once_at_its_strongest() {

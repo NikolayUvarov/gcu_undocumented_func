@@ -377,7 +377,7 @@ fn run(args: &str) {
         let n = fw::CHANNELS_2G4.len();
         channels[..n].copy_from_slice(&fw::CHANNELS_2G4);
         let m = if radio.five_ghz { channels[n..].copy_from_slice(&fw::CHANNELS_5G); channels.len() } else { n };
-        serve::run(radio::Radio::new(ctl, radio.vif, radio.mac, radio.five_ghz, &channels[..m], random));
+        serve::run(radio::Radio::new(ctl, radio.vif, radio.mac, radio.five_ghz, &channels[..m], random, say));
     }
     for (band, list) in [("2.4 GHZ", &two[..n2]), ("5 GHZ", &five[..n5])] {
         if band == "5 GHZ" && !radio.five_ghz { continue; }
