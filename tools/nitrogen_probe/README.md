@@ -572,3 +572,37 @@ Keep the bus codes through 54, and 72/78 for cleanup failures.
 timed out. For 102–156 subtract 66 for the command phase with a
 persistent inhibit. For 162–234 subtract 150 for the corresponding
 plain command result. All timing observations are indirect.
+
+### Single removable sector, no writes
+
+`--sdc2-sector` is limited to the backed-up high-capacity SD card
+on nitrogen. Keep the same verified bus handshake, echo, idle lines
+and power guards. Refuse wide bus, host v4 block counting, DMA or
+a nonempty receive buffer. Poll CMD55 and ACMD41 at most 160 times
+after a 10 ms pause per pair. Request only the matching 2.9–3.0 V
+window with high capacity support. Reject low voltage signalling
+and byte addressing. CMD2, CMD3 and CMD7 address and select the
+card. No CID or RCA is reported. The only data command is CMD17
+at argument zero with single-block 512-byte PIO read mode. Consume
+128 words and require the transfer complete event without errors.
+Compare only the 0xaa55 signature and the unaligned first partition
+LBA against the PC reader's one MiB offset. No internal disk access,
+card writes or data capture. Restore block fields, mode and timeout
+before command and bus cleanup. This is a disposable RAM diagnostic,
+not a filesystem, a loader or a check of every MBR byte.
+
+Hardware facts also from Linux v6.12
+[SD operations](https://github.com/torvalds/linux/blob/v6.12/drivers/mmc/core/sd_ops.c),
+[SD definitions](https://github.com/torvalds/linux/blob/v6.12/include/linux/mmc/sd.h),
+[MMC definitions](https://github.com/torvalds/linux/blob/v6.12/include/linux/mmc/mmc.h)
+and [host voltages](https://github.com/torvalds/linux/blob/v6.12/include/linux/mmc/host.h)
+(GPL-2.0 family). No reference implementation is embedded.
+
+Bus failure codes remain as for --sdc2-powered. 84 requires both
+MBR checks, transfer completion and restoration. 66 lacks the off
+event. 90 groups earlier command or cleanup failures, 96 means an
+unconfirmed transfer field restore. For 108–312 add 492 to find
+the stage in sector.inc. At each issue macro add six for timeout
+status or twelve for other command error status to the base code.
+306 and 312 mean the block arrived but the signature or offset
+differed. Elapsed boot time is indirect evidence only.

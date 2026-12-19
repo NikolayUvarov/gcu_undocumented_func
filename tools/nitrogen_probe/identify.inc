@@ -17,13 +17,18 @@
     cmp     w13, #0
     end_ident b.ne
     mov     w21, #222
+    .ifdef SDC2_SECTOR
+    mov     w7, #0x23
+    movk    w7, #0x7f, lsl #16
+    .else
     mov     w7, #1
     movk    w7, #15, lsl #16
+    .endif
     ldr     w24, [x25, #0x30]
     lsr     w13, w24, #15
     cmp     w13, #0
     end_ident b.ne
-    tst     w24, #1
+    tst     w24, w7
     end_ident b.ne
     ldr     w26, [x25, #0x34]
     ldr     w27, [x25, #0x38]
@@ -122,14 +127,18 @@
 9:
     .endm
 
-    .macro issue arg, cmd, code
+    .macro issue arg, cmd, code, failed=ident_stop
     mov     w21, #\code
+    .ifc \arg,w15
+    mov     w6, w15
+    .else
     mov     w6, #\arg
+    .endif
     str     w6, [x25, #8]
     dsb     sy
     ldr     w13, [x25, #8]
     cmp     w13, w6
-    b.ne    ident_stop
+    b.ne    \failed
     mov     w6, #\cmd
     strh    w6, [x25, #0xe]
     dsb     sy
@@ -144,14 +153,14 @@
     mrs     x19, cntvct_el0
     sub     x19, x19, x17
     cmp     x19, x20
-    b.hs    ident_stop
+    b.hs    \failed
     subs    w16, w16, #1
     b.ne    1b
-    b       ident_stop
+    b       \failed
 2:  add     w21, w21, #6
-    tbnz    w13, #16, ident_stop
+    tbnz    w13, #16, \failed
     add     w21, w21, #6
-    b       ident_stop
+    b       \failed
 3:  mov     w6, #1
     str     w6, [x25, #0x30]
     dsb     sy
@@ -170,7 +179,11 @@
     cmp     w13, #0x1aa
     b.ne    ident_stop
     ready_for_cmd 288
+    .ifdef SDC2_SECTOR
+    .include "sector.inc"
+    .else
     mov     w21, #294
+    .endif
 ident_stop:
     mov     w6, #1
     strh    w6, [x25, #0x2c]
@@ -193,7 +206,12 @@ ident_stop:
     b.hs    5f
     subs    w16, w16, #1
     b.ne    3b
-5:  add     w21, w21, #162
+5:
+    .ifdef SDC2_SECTOR
+    mov     w21, #396
+    .else
+    add     w21, w21, #162
+    .endif
 1:  ldr     w13, [x25, #0x30]
     and     w13, w13, w7
     cbz     w13, 2f

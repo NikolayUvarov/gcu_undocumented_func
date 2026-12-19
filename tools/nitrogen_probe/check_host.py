@@ -689,7 +689,7 @@ class BusModel(ReaderModel, RunningModel):
     offsets = SetpointTest.offsets
 
     def bus(self, code, on=2, off=1, acks=(5, 10), initial=None, lost=0, request=True, fault=None,
-            commands=None, completion=(1, 1), output=True, inhibit=False):
+            commands=None, completion=(1, 1), output=True, inhibit=False, sector=None):
         high = 0x1f00000
         regs = {0x20c: 0, 0x3e: 0, 0x2f: 0, 0x24: high, 0x29: 0, 0x240: 0, 0x244: 6}
         regs.update(initial or {})
@@ -703,21 +703,39 @@ class BusModel(ReaderModel, RunningModel):
             regs.update(initial or {})
             before = regs.copy()
 
+        mask = 0xf0001
+        if sector is not None:
+            mask = 0x7f0023
+            regs.update({4: 128, 6: 7, 12: 0, 0x28: 0, 0x2e: 8})
+            regs.update(initial or {})
+            before = regs.copy()
+
         def access(offset, width, val, clock):
+            if sector is not None and sector.handles(offset):
+                self.assertEqual((clock, requests, replies), (5, [13], [5]))
+                return sector.access(offset, width, val, regs, issued)
             self.assertEqual(width, {0x3e: 2, 0x2f: 1, 0x29: 1, 14: 2}.get(offset, 4))
             if commands is not None and offset in (8, 14, 0x10, 0x30, 0x34, 0x38):
                 self.assertEqual((requests, replies, regs[0x29], regs[0x240]), ([13], [5], 13, 0))
                 if val is None:
                     if offset == 0x10:
+                        if sector is not None:
+                            return sector.response(issued[-1])
                         self.assertEqual(issued, [0, 8])
                     return regs[offset]
                 if offset == 14:
-                    self.assertEqual((clock, regs[0x34], regs[0x38], regs[0x30]), (5, 0xf0021, 0, 0x40))
-                    self.assertEqual((val, regs[8]), [(0, 0), (0x81a, 0x1aa)][len(issued)])
-                    regs[0x30] |= completion[len(issued)]
+                    self.assertEqual((clock, regs[0x34], regs[0x38], regs[0x30]), (5, mask | 0x20, 0, 0x40))
+                    if sector is not None:
+                        regs[0x30] |= sector.command(val, regs)
+                    else:
+                        self.assertEqual((val, regs[8]), [(0, 0), (0x81a, 0x1aa)][len(issued)])
+                        regs[0x30] |= completion[len(issued)]
                     issued.append(val >> 8)
                 elif offset == 0x30:
-                    self.assertEqual(val, regs[offset] & 0xf0001)
+                    if sector is None:
+                        self.assertEqual(val, regs[offset] & mask)
+                    else:
+                        self.assertTrue(val and val == (val & regs[offset] & mask))
                     regs[offset] &= ~val
                     if not regs[offset] & 0xffff0000:
                         regs[offset] &= ~0x8000
@@ -824,6 +842,89 @@ class PoweredTest(BusModel):
         self.bus(66, commands=[0, 8], off=0, acks=(5,))
         self.bus(72, commands=[0, 8], off=2)
         self.bus(78, commands=[0, 8], fault='mask')
+
+
+class SectorTest(BusModel):
+    build_image = staticmethod(build.sector_image)
+    sequence = [0, 8, 55, 41, 2, 3, 7, 17]
+
+    def handles(self, off):
+        return off in (4, 6, 12, 0x20, 0x28, 0x2e)
+
+    def access(self, off, width, val, regs, issued):
+        if off == 0x20:
+            self.assertEqual((width, val, issued[-1]), (4, None, 17))
+            self.assertTrue(regs[0x24] & 0x800)
+            self.assertLess(self.words, 128)
+            self.words += 1
+            if self.words == 128:
+                regs[0x24] &= ~0x800
+                regs[0x30] |= self.finish
+            return int.from_bytes(self.mbr[4 * self.words - 4:4 * self.words], 'little')
+        if off == 4 and width == 4:
+            self.assertIsNone(val)
+            return regs[4] | (regs[6] << 16)
+        self.assertEqual(width, 1 if off in (0x28, 0x2e) else 2)
+        if val is None:
+            return regs[off]
+        self.assertIn(off, (4, 6, 12, 0x2e))
+        if off == 12:
+            self.assertIn(val, (0, 16))
+        regs[off] = val
+
+    def command(self, val, regs):
+        cmd = val >> 8
+        self.assertEqual((val, regs[8]), {
+            0: (0, 0), 8: (0x81a, 0x1aa), 55: (0x371a, 0), 41: (0x2902, 0x40020000),
+            2: (0x209, 0), 3: (0x31a, 0), 7: (0x71a, 0xabcd0000), 17: (0x113a, 0)
+        }[cmd])
+        if cmd == 17:
+            self.assertEqual([regs[i] for i in (4, 6, 12, 0x2e)], [512, 1, 16, 14])
+            if self.data == 0x21:
+                regs[0x24] |= 0x800
+            return self.data
+        return 1
+
+    def response(self, cmd):
+        if cmd == 41 and self.busy:
+            self.busy -= 1
+            return 0x20000
+        return self.answers[cmd]
+
+    def sector(self, code, count=8, words=0, busy=0, data=0x21, finish=2, initial=None,
+               answers=None, signature=0xaa55, lba=2048):
+        self.mbr = bytearray(512)
+        self.mbr[454:458] = lba.to_bytes(4, 'little')
+        self.mbr[510:] = signature.to_bytes(2, 'little')
+        self.answers = {8: 0x1aa, 55: 32, 41: 0xc0ff8000, 3: 0xabcd0000, 7: 0x700, 17: 0x900}
+        self.answers.update(answers or {})
+        self.words, self.busy, self.data, self.finish = 0, busy, data, finish
+        commands = self.sequence[:2] + [55, 41] * busy + self.sequence[2:count]
+        self.bus(code, commands=commands, sector=self, initial=initial)
+        self.assertEqual(self.words, words)
+
+    def test_read_one_sector(self):
+        self.sector(84, words=128)
+        self.sector(84, busy=3, words=128)
+
+    def test_signature_and_partition(self):
+        self.sector(306, words=128, signature=0x55aa)
+        self.sector(312, words=128, lba=0x10800)
+        self.sector(312, words=128, lba=0)
+
+    def test_command_and_voltage_refusals(self):
+        for off, value in [(0x28, 2), (0x28, 32), (12, 1), (0x3e, 0x1000)]:
+            self.sector(108, count=2, initial={off: value})
+        for code, count, cmd, value in [(90, 2, 8, 0), (138, 3, 55, 0), (162, 4, 41, 0xc1000000),
+                                        (162, 4, 41, 0xc1020000), (174, 4, 41, 0x80020000),
+                                        (222, 6, 3, 1), (246, 7, 7, 0x400000)]:
+            self.sector(code, count=count, answers={cmd: value})
+
+    def test_data_error_timeout_and_crc(self):
+        self.sector(264, data=0x18000)
+        self.sector(282, data=1)
+        self.sector(294, words=128, finish=0)
+        self.sector(294, words=128, finish=0x208000)
 
 
 class IdentifyTest(ReaderModel, RunningModel):
