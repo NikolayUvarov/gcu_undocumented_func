@@ -488,3 +488,16 @@ TFTP dispatch or WLFW. Check malformed packets, pending traffic,
 the exact marker and the USB recovery path separately. The handset
 screen is an independent observation. The host checks alone do not
 establish a change on the panel.
+
+### B80 first file request and A81 USB recovery (2026-12-19 UTC)
+
+The [board log](../docs/boards/poco-c40-wifi.md) and
+[service counts](../hwdocs/jr510-wcn3990.md) record the new stop.
+B80 went dark after a visible desktop despite zero TFTP replies.
+The USB channel remained usable. A81 restored the WCN-off profile
+with no local input. Two camera frames 67 s apart show the
+desktop. Neither build demonstrated a wireless route.
+Each source tree passed 184 Rust tests, the loader suites passed
+76 and 61 tests, and AAVMF exercised both upgrades, unconfirmed
+and modified fallback images and fsck. Keep the issue open.
+Stop before the first storage I/O for the next comparison.
