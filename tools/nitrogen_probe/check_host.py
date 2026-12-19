@@ -666,17 +666,22 @@ class IdentifyTest(ReaderModel, RunningModel):
     build_image = staticmethod(build.identify_image)
     offsets = SetpointTest.offsets
 
-    def identify(self, code, commands, initial=None, completion=(1, 1), clock_model=None, output=True, counter_hz=19200000):
+    def identify(self, code, commands, initial=None, completion=(1, 1), clock_model=None, output=True, counter_hz=19200000, fault=None):
         high = 0x1f00000
         regs = {0x3e: 0, 0x2f: 0, 0x30: 0x40, 0x34: 0x20, 0x38: 0x10, 8: 0x88,
                 0x24: high, 0x29: 0, 0x240: 0, 0x10: 0x1aa}
         regs.update(initial or {})
         before = regs.copy()
         issued = []
+        restored = []
 
         def access(off, size, val, clock):
             self.assertEqual(size, {0x3e: 2, 0x2f: 1, 0x29: 1, 14: 2}.get(off, 4))
             if val is None:
+                if fault and clock == 1 and issued and off == fault[0]:
+                    restored.append(off)
+                    if len(restored) <= fault[1]:
+                        return regs[off] ^ 1
                 if off == 0x10:
                     self.assertEqual(issued, [0, 8])
                 return regs[off]
@@ -732,7 +737,7 @@ class IdentifyTest(ReaderModel, RunningModel):
     def test_no_command_without_matching_status(self):
         self.identify(108, [], clock_model=lambda n, i, v: 3 if n == 3 else v)
         self.identify(114, [], clock_model=lambda n, i, v: 5 if n == 3 else v)
-        self.identify(102, [], initial={0x24: 0x1f00001})
+        self.identify(174, [], initial={0x24: 0x1f00001})
         for off, word, code in [(0x24, 0xf00000, 138), (0x29, 1, 120), (0x240, 1, 126),
                                 (0x24, 0x1f00100, 132), (0x24, 0x1000000, 144), (0x24, 0x1f10000, 150)]:
             self.identify(code, [], initial={off: word})
@@ -760,6 +765,14 @@ class IdentifyTest(ReaderModel, RunningModel):
         for i, result in enumerate([0, 0x18000, 0x28000]):
             self.identify(36 + 6 * i, [0], completion=(result,))
             self.identify(60 + 6 * i, [0, 8], completion=(1, result))
+
+    def test_host_restoration_survives_posted_writes(self):
+        for off, code in [(0x34, 102), (8, 162), (0x30, 168), (0x24, 378), (0x38, 180)]:
+            if off != 0x38:
+                self.identify(90, [0, 8], fault=(off, 3))
+            self.identify(code, [0, 8], fault=(off, 1000))
+        self.identify(324, [0], completion=(0,), fault=(0x24, 1000))
+        self.identify(354, [0, 8], completion=(1, 0x18000), fault=(0x24, 1000))
 
     def test_restore_error_wins(self):
         self.identify(252, [0, 8], clock_model=lambda n, i, v: 7 if n == 4 else v)

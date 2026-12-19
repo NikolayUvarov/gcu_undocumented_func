@@ -1054,3 +1054,16 @@ power, lines or status did not meet preflight or the initial pause
 failed. The output stop and host restoration checks passed on that
 path. All 1,985 paths and hashes matched at 23:05:33. Split the
 preflight checks before drawing a conclusion about the card.
+
+### Twenty-sixth RAM boot, command preflight and cleanup (2026-12-19 UTC)
+
+LEG9 558dabb3a passed 50 model tests, seven after unpacking and
+seven wrapper/QEMU checks. Temporary image SHA-256
+`d3cbb34f5a80499f462645ce716464d2c9fb841a15a5c80fda93bc21c1243043`.
+The guest sent the request at 23:08:30.509 and got OKAY at
+23:08:30.654. Android mounted the card by 23:10:55. The median
+of seven samples was 106.887 s (106.864 to 106.900). This fits
+102 s, an unconfirmed host restore or busy indication at cleanup.
+That result can hide a preceding command result. All 1,985 paths
+and hashes matched at 23:11:46. Separate the restoration checks
+and allow time for the host to settle before interpreting a failure.
