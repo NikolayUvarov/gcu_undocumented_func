@@ -629,6 +629,29 @@ class SettleTest(ReaderModel, RunningModel):
         self.run_clock(180, [0, 0, 0x201], lambda n, i, val: 2 if n < 3 else val, False)
 
 
+class CycleTest(ReaderModel, RunningModel):
+    build_image = staticmethod(build.cycle_image)
+    offsets = SetpointTest.offsets
+    run_clock = SettleTest.run_clock
+
+    def test_stable_during_either_stop(self):
+        for flags, code in [(0, 162), (1, 198), (2, 204), (3, 210)]:
+            def model(stage, count, word):
+                asserted = (stage == 1 and flags & 1) or (stage == 3 and flags & 2)
+                return 2 if asserted else word
+
+            self.run_clock(code, [0, 1, 0, 0x201], model)
+
+    def test_disabled_status_must_repeat(self):
+        self.run_clock(138, [0, 0, 0x201], lambda n, i, v: (2 if i == 1 else 3) if n == 1 else v, False)
+        self.run_clock(168, [0, 1, 0], lambda n, i, v: 3 if n == 3 else v)
+        self.run_clock(174, [0, 1, 0, 0x201], lambda n, i, v: 0x202 if n == 3 else v)
+
+    def test_stable_at_stop_cannot_mask_a_bad_start_or_restore(self):
+        self.run_clock(150, [0, 1, 0, 0x201], lambda n, i, v: 2 if n in (1, 3) else v & ~2 if n == 2 else v, False)
+        self.run_clock(192, [0, 1, 0, 0x201], lambda n, i, v: 2 if n in (1, 3) else v & ~2 if n == 4 else v)
+
+
 class BandTest(ReaderModel):
     build_image = staticmethod(build.band_image)
     offsets = SetpointTest.offsets

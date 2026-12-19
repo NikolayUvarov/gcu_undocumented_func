@@ -982,3 +982,24 @@ every hash against the source at 22:19:49. Binary reads through this
 Windows ADB shell translated line endings. Base64 before transport,
 strict decoding on the host and a digest comparison avoided that
 conversion. Preserve the initial archive and check additions separately.
+
+### Twenty-second RAM boot, stop status (2026-12-19 UTC)
+
+On LEG9 28faa7d55 passed 40 Unicorn cases, four on the unpacked
+executable and seven wrapper/QEMU tests. Temporary image SHA-256
+`19b23799e7ca782055f467e0e6ce7f13518744be34cd1a3da11b3a71752fdcf9`.
+The guest sent the boot request at 22:26:04.750 and got OKAY at
+22:26:04.891. Android completed boot with the card mounted at
+22:29:48. Seven samples gave 184.471 s (184.460 to 184.484).
+This fits 180 s. The second stop read 0x0002 at the polling limit,
+with internal enable, output enable and divider fields all zero.
+Restoration read the exact inherited clock word. This branch cannot
+show whether the first stop succeeded. Test the two stops separately
+from the active state. The stable flag is read-only. An asserted
+stable flag alone cannot demonstrate clock activity at the pin.
+
+At 22:30:39 all 1,985 paths and hashes matched boot 21. The comparison
+of the entire JSON failed because the array of additions came from
+an unordered set. Separately checking the complete path-to-hash map,
+sorted additions, empty change list and empty missing list succeeded.
+Do not compare serializations of unordered lists as evidence of loss.
