@@ -2302,6 +2302,9 @@ impl Init {
             // The endpoint of nnd's probe for workers; its memory and workers come with its line of data/memory.conf.
             "nnd" => Quota { endpoints: 1, ..Quota::default() },
             "clipboard" => Quota { endpoints: 1, ..Quota::default() },
+            // The endpoint a733_npu binds its line to, apart from its service endpoint (178-KRN-0341 part B; the sixteenth
+            // A733 board run found its line unbound without it).
+            "a733_npu" => Quota { endpoints: 1, ..Quota::default() },
             // The endpoint where the programs link starts send their output (800-LNK-0009, 800-KRN-0137).
             "link" => Quota { endpoints: 1, ..Quota::default() },
             // The windows' memory is the broker's: a pixel window has room for the screen (up to 1920 × 1200, 9 MiB)
