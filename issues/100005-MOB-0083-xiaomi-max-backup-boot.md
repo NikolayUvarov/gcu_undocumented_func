@@ -197,6 +197,14 @@ divide by one. A gate alone is insufficient. Next exercise a bounded
 including an update timeout, before attempting any card command.
 Android and the complete card inventory returned unchanged.
 
+### Temporary 400 kHz source selection (2026-12-19)
+
+The [thirteenth RAM boot](../docs/boards/xiaomi-mi-max3.md) fits
+target and restored clock readbacks with both branches halted.
+Android returned with all archived files matching. Indirect timing
+only. Still open for host power sequencing, initial clocks, card
+initialization, read-only sector comparison and MIND boot.
+
 ## Related
 
 - [Mobile test stand](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md)

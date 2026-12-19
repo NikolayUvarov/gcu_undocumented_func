@@ -769,3 +769,34 @@ setting would not select the 400 kHz entry.
 Android reported boot complete at 20:40:51 with the same mounted card.
 At 20:41:42 the 1,969 archived file hashes matched and the entire
 inventory matched boot 11 byte for byte. The FASTBOOT binding was idle.
+
+### Thirteenth RAM boot, temporary 400 kHz selection (2026-12-19 UTC)
+
+The [update protocol](https://github.com/torvalds/linux/blob/v6.12/drivers/clk/qcom/clk-rcg2.c#L103-L126)
+sets CMD bit 0 and polls until clear (Linux v6.12, GPL-2.0).
+[The gated probe](../../tools/nitrogen_probe/README.md) only touches
+SDCC2 clock registers. It checks that APPS and AHB stay halted at
+each readback and restores the saved fields after the requested
+setting. It does not test a running clock. On LEG9 at 4355a6fd7,
+23 register model tests, two tests on the extracted image and six
+wrapper/QEMU checks passed. The model includes a stuck update, a bad
+target readback and failed restoration. Image SHA-256
+`12d3e74dfc1f2374d12834f3ecd8c47993e7f5fd555ca97b2db65dd8b6503442`.
+
+Windows no longer enumerated the second USB camera and the first
+attempt stopped before an ADB reboot. For indirect timing use host
+time at the midpoint of an ADB `cat /proc/uptime` call minus Linux
+uptime minus the guest send time. Use seven samples after one boot.
+The preceding 24 s camera observation gave a median 28.143 s from
+guest send to kernel start (range 28.136 to 28.148). On the gated
+image, the guest started at 20:53:50.183 and finished at 20:53:50.321.
+Median 52.191 s (range 52.187 to 52.202). The difference of 24.048 s
+fits the 48 s branch, where target and original values both matched.
+This inference assumes comparable Android boot overhead. No camera
+or raw register trace confirms this run. Do not infer a bus frequency
+or a successful card command.
+
+Android reported boot complete and a mounted card at 20:55:17.
+The 20:56:10 verification matched all 1,969 archived hashes. The
+full 1,970-entry inventory was byte-identical to boot 12. No eMMC
+access, SD command or change to the Android boot target was requested.
