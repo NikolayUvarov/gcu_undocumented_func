@@ -155,7 +155,8 @@ fn main(info: &'static BootInfo) {
     }
     const PANEL: startup::PanelStop = startup::panel_stop(option_env!("MIND_POCO_RATE_PROBE"));
     const BEFORE_QRTR: bool = matches!(PANEL, startup::PanelStop::Link);
-    const BEFORE_WLFW: bool = BEFORE_QRTR || matches!(PANEL, startup::PanelStop::Discovery);
+    const HELLO_ONLY: bool = matches!(PANEL, startup::PanelStop::Hello);
+    const BEFORE_WLFW: bool = BEFORE_QRTR || HELLO_ONLY || matches!(PANEL, startup::PanelStop::Discovery);
     let rpm_only = matches!(PANEL, startup::PanelStop::Power);
     let panel_trial = rpm_only || BEFORE_WLFW;
     if matches!(PANEL, startup::PanelStop::Invalid) || panel_trial && !startup::panel_allowed(
@@ -352,12 +353,15 @@ fn main(info: &'static BootInfo) {
     let mut wlfw_peer = None;
     let mut control = [0u8; 64];
     let mut control_len = 0;
+    let mut hello = startup::PanelHello::default();
     let mut ipcrtr_ch: Option<u16> = None;
     let mut mac_rx = 0u32;
     let mut mac_wlfw = 0u32;
     let mut boot = wlfw::BootTimer::new(mind::time::uptime_ms());
 
-    if BEFORE_QRTR {
+    if HELLO_ONLY {
+        mind::println!("{} W5: PANEL WAITING FOR QRTR HELLO ONLY", TAG);
+    } else if BEFORE_QRTR {
         mind::println!("{} W5: PANEL WAITING FOR GLINK ONLY", TAG);
     } else {
         mind::println!("{} W5/W6: POLLING MPSS GLINK, QRTR, SERVLOC, TFTP AND WLFW", TAG);
@@ -380,6 +384,10 @@ fn main(info: &'static BootInfo) {
                 services.router.remote_node() == Some(0), wlfw_client.stage);
             return false;
         }
+        if HELLO_ONLY && hello.complete(mpss_glink.tx_busy()) {
+            mind::println!("{} W5: PANEL QRTR HELLO BOTH WAYS, NO SERVICES OR RADIO", TAG);
+            return false;
+        }
         if let Some(ch) = ipcrtr_ch.filter(|&c| !BEFORE_QRTR && mpss_glink.is_channel_open(c) && !mpss_glink.tx_busy()) {
             // A missing GLINK intent leaves the exact packet queued until the modem grants space.
             if control_len == 0 {
@@ -387,10 +395,15 @@ fn main(info: &'static BootInfo) {
             }
             if control_len != 0 {
                 match mpss_glink.send(&mut mpss_link, ch, &control[..control_len]) {
-                    Ok(()) => control_len = 0,
+                    Ok(()) => {
+                        if HELLO_ONLY { hello.sent(); }
+                        control_len = 0;
+                    }
                     Err(GlinkError::NoRemoteIntent | GlinkError::TxBusy) => {}
                     Err(e) => { mind::println!("{} W5: QRTR CONTROL FAILED {:?}", TAG, e); return false; }
                 }
+            } else if HELLO_ONLY {
+                // Only the initial HELLO can enter this queue before service dispatch.
             } else if let Some(packet) = scratch.replies.front() {
                 match mpss_glink.send(&mut mpss_link, ch, packet) {
                     Ok(()) => scratch.replies.sent(),
@@ -485,6 +498,14 @@ fn main(info: &'static BootInfo) {
                 if wlfw_client.stage == WlfwStage::WaitMac { mac_rx = mac_rx.saturating_add(1); }
                 if len > scratch.rx_copy.len() { mind::println!("{} W5: IPCRTR PACKET TOO LARGE", TAG); return false; }
                 scratch.rx_copy[..len].copy_from_slice(&mpss_glink.last_rx()[..len]);
+                if HELLO_ONLY {
+                    // Router::on_rx would immediately announce every registered service.
+                    if !hello.receive(&scratch.rx_copy[..len]) {
+                        mind::println!("{} W5: PANEL EXPECTED MODEM QRTR HELLO, STOPPING", TAG);
+                        return false;
+                    }
+                    return true;
+                }
                 let incoming = services.receive(&scratch.rx_copy[..len], &mut scratch.replies);
                 if let Err(e) = incoming {
                     mind::println!("{} W5: QRTR STORAGE STOPPED {:?}", TAG, e);

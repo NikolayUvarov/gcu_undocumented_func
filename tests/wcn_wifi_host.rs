@@ -8,13 +8,49 @@ fn panel_stops_are_exact_and_a_typo_never_requests_a_radio_probe() {
     use startup::{panel_stop, PanelStop};
     assert_eq!(panel_stop(Some("panel-rpm-only")), PanelStop::Power);
     assert_eq!(panel_stop(Some("panel-before-qrtr")), PanelStop::Link);
+    assert_eq!(panel_stop(Some("panel-qrtr-hello")), PanelStop::Hello);
     assert_eq!(panel_stop(Some("panel-before-wlfw")), PanelStop::Discovery);
-    for bad in ["panel", "panel-before-qrtr ", "panel-rpm", "panel-before-wl"] {
+    for bad in ["panel", "panel-before-qrtr ", "panel-qrtr-hello!", "panel-rpm", "panel-before-wl"] {
         assert_eq!(panel_stop(Some(bad)), PanelStop::Invalid);
     }
     for other in [None, Some("vdev2"), Some("vdev-step")] {
         assert_eq!(panel_stop(other), PanelStop::None);
     }
+}
+
+#[test]
+fn panel_hello_needs_both_directions_and_a_drained_glink_fifo() {
+    use qrtr::*;
+    for dest in [LOCAL_NODE_AP, NODE_BCAST] {
+        let mut wire = [0; HEADER_SIZE + CTRL_SIZE];
+        encode_ctrl(&CtrlMsg::Hello, 0, dest, &mut wire).unwrap();
+        for peer_first in [false, true] {
+            let mut check = startup::PanelHello::default();
+            assert!(!check.complete(false));
+            if peer_first { assert!(check.receive(&wire)); } else { check.sent(); }
+            assert!(!check.complete(false));
+            if peer_first { check.sent(); } else { assert!(check.receive(&wire)); }
+            assert!(!check.complete(true));
+            assert!(check.complete(false));
+        }
+    }
+}
+
+#[test]
+fn panel_hello_rejects_other_peers_ports_commands_and_lengths() {
+    use qrtr::*;
+    let mut packet = [0; HEADER_SIZE + CTRL_SIZE + 1];
+    let n = encode_ctrl(&CtrlMsg::Hello, 0, LOCAL_NODE_AP, &mut packet).unwrap();
+    let mut check = startup::PanelHello::default();
+    check.sent();
+    for len in (0..n).chain([n+1]) { assert!(!check.receive(&packet[..len])); }
+    for (offset, word) in [(0, 9), (4, PKT_DATA), (8, 1), (12, 4), (20, 19),
+        (24, 3), (28, 14), (HEADER_SIZE, PKT_BYE)] {
+        let mut bad = packet;
+        bad[offset..offset+4].copy_from_slice(&word.to_le_bytes());
+        assert!(!check.receive(&bad[..n]));
+    }
+    assert!(!check.complete(false));
 }
 
 #[test]
