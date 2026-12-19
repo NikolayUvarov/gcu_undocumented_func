@@ -124,6 +124,7 @@ COMMON_CFLAGS=(
     "-isystem" "${SYSROOT_DIR}/include"
     "-fPIE"
     "-fno-plt"
+    "-ftls-model=local-exec"
     "-fno-omit-frame-pointer"
     "-fvisibility=hidden"
     "-fno-stack-protector"

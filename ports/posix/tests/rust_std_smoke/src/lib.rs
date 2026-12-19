@@ -9,7 +9,7 @@ use mind_std::io::{self, BufReader, BufWriter, ErrorKind, Read, Seek, SeekFrom, 
 use mind_std::net::TcpStream;
 use mind_std::prelude::*;
 use mind_std::process::Command;
-use mind_std::sync::{Arc, Mutex, OnceLock, RwLock};
+use mind_std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 use mind_std::thread;
 use mind_std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -79,10 +79,24 @@ fn check_env_collections_sync_time() -> Result<(), String> {
         return Err(String::from("available_parallelism failed"));
     }
 
-    // Honest ENOSYS -> ErrorKind::Unsupported on Phase B thread/process spawn (MC-12.3).
-    match thread::try_spawn(|| 1u32) {
-        Err(e) if e.kind() == ErrorKind::Unsupported => {}
-        other => return Err(mind_std::format!("expected Unsupported from try_spawn, got {:?}", other.err())),
+    // Preemptive ABI-54 `mind_std::thread::spawn` + `Mutex` + `Condvar`, while ambient `Command::spawn` remains Unsupported (MC-12.3).
+    let pair = Arc::new((Mutex::new(0u32), Condvar::new()));
+    let mut handles = Vec::new();
+    for i in 1..=4u32 {
+        let p = Arc::clone(&pair);
+        handles.push(thread::try_spawn(move || {
+            let mut g = p.0.lock().unwrap();
+            *g += i * 10;
+            p.1.notify_all();
+            i
+        }).map_err(|e| mind_std::format!("try_spawn failed: {}", e))?);
+    }
+    let mut joined_sum = 0u32;
+    for h in handles {
+        joined_sum += h.join().map_err(|e| mind_std::format!("join failed: {}", e))?;
+    }
+    if joined_sum != 10 || *pair.0.lock().unwrap() != 100 {
+        return Err(String::from("mind_std multithread sum mismatch"));
     }
     match Command::new("helper").arg("--check").spawn() {
         Err(e) if e.kind() == ErrorKind::Unsupported => {}

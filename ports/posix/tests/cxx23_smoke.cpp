@@ -10,15 +10,19 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <condition_variable>
 #include <deque>
 #include <functional>
 #include <map>
+#include <mutex>
 #include <new>
 #include <queue>
 #include <set>
+#include <shared_mutex>
 #include <stack>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -85,6 +89,96 @@ int local_static_counter() noexcept {
     static int counter = 40;
     counter += 1;
     return counter;
+}
+
+int g_tls_dtor_count = 0;
+int g_static_init_runs = 0;
+
+struct ThreadLocalTracker {
+    int seed = 0x1234;
+    int touches = 0;
+    ~ThreadLocalTracker() {
+        __atomic_fetch_add(&g_tls_dtor_count, 1, __ATOMIC_SEQ_CST);
+    }
+};
+
+thread_local ThreadLocalTracker t_tracker;
+
+struct GuardedSingleton {
+    int value;
+    GuardedSingleton() noexcept : value(9001) {
+        __atomic_fetch_add(&g_static_init_runs, 1, __ATOMIC_SEQ_CST);
+    }
+};
+
+int query_threadsafe_local_static() {
+    static GuardedSingleton s_instance;
+    return s_instance.value;
+}
+
+int check_cxx23_threads_and_tls() {
+    std::mutex mtx;
+    std::condition_variable cv;
+    std::shared_mutex rw;
+    int ready = 0;
+    bool start = false;
+    int shared_total = 0;
+
+    std::vector<std::thread> pool;
+    pool.reserve(4);
+    for (int id = 1; id <= 4; ++id) {
+        pool.emplace_back([&, id] {
+            if (t_tracker.seed != 0x1234 || t_tracker.touches != 0) {
+                std::abort();
+            }
+            t_tracker.touches = id * 10;
+            if (query_threadsafe_local_static() != 9001) {
+                std::abort();
+            }
+            {
+                std::unique_lock<std::mutex> lk(mtx);
+                ready += 1;
+                cv.notify_all();
+                cv.wait(lk, [&] { return start; });
+            }
+            int snap = 0;
+            {
+                std::shared_lock<std::shared_mutex> rlk(rw);
+                snap = t_tracker.touches;
+            }
+            {
+                std::unique_lock<std::shared_mutex> wlk(rw);
+                shared_total += snap;
+            }
+        });
+    }
+    {
+        std::unique_lock<std::mutex> lk(mtx);
+        cv.wait(lk, [&] { return ready == 4; });
+        start = true;
+    }
+    cv.notify_all();
+    for (auto &t : pool) {
+        t.join();
+    }
+
+    int jthread_ran = 0;
+    {
+        std::jthread jt([&] {
+            t_tracker.touches = 77;
+            jthread_ran = 1;
+        });
+    }
+
+    int dtors = __atomic_load_n(&g_tls_dtor_count, __ATOMIC_SEQ_CST);
+    int inits = __atomic_load_n(&g_static_init_runs, __ATOMIC_SEQ_CST);
+    if (shared_total != 100 || jthread_ran != 1 || dtors != 5 || inits != 1 || t_tracker.touches != 0) {
+        std::fprintf(stderr, "C++23 threads/TLS failed: total=%d jthread=%d dtors=%d inits=%d main_touches=%d\n",
+                     shared_total, jthread_ran, dtors, inits, t_tracker.touches);
+        return 1;
+    }
+    std::printf("CXX23_THREADS_TLS PASS\n");
+    return 0;
 }
 
 int check_stl_containers_tuple_bit_charconv() {
@@ -382,6 +476,9 @@ int main(int argc, char **argv, char **) {
     std::remove("/ram/cxx23_note.txt");
 
     if (check_stl_containers_tuple_bit_charconv() != 0) {
+        return 1;
+    }
+    if (check_cxx23_threads_and_tls() != 0) {
         return 1;
     }
 

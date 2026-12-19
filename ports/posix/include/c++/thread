@@ -1,0 +1,184 @@
+#ifndef _MIND_POSIX_CXX_THREAD
+#define _MIND_POSIX_CXX_THREAD
+
+#include <chrono>
+#include <compare>
+#include <cstdlib>
+#include <functional>
+#include <memory>
+#include <pthread.h>
+#include <sched.h>
+#include <time.h>
+#include <tuple>
+#include <type_traits>
+#include <unistd.h>
+#include <utility>
+
+namespace std {
+
+class thread {
+public:
+    using native_handle_type = pthread_t;
+
+    class id {
+    public:
+        constexpr id() noexcept : _id(0) {}
+        explicit constexpr id(pthread_t t) noexcept : _id(t) {}
+        friend constexpr bool operator==(id a, id b) noexcept { return a._id == b._id; }
+        friend constexpr auto operator<=>(id a, id b) noexcept { return a._id <=> b._id; }
+    private:
+        pthread_t _id;
+        friend class thread;
+    };
+
+    thread() noexcept : _id() {}
+
+    template <class F, class... Args>
+        requires (!is_same_v<remove_cvref_t<F>, thread>)
+    explicit thread(F&& f, Args&&... args) : _id() {
+        using Tuple = tuple<decay_t<F>, decay_t<Args>...>;
+        auto* payload = new Tuple(std::forward<F>(f), std::forward<Args>(args)...);
+        pthread_t tid = 0;
+        int rc = pthread_create(&tid, nullptr, &thread::_start_trampoline<Tuple>, payload);
+        if (rc != 0) {
+            delete payload;
+            std::abort();
+        }
+        _id = id(tid);
+    }
+
+    ~thread() {
+        if (joinable()) {
+            std::abort();
+        }
+    }
+
+    thread(const thread&) = delete;
+    thread& operator=(const thread&) = delete;
+
+    thread(thread&& other) noexcept : _id(other._id) {
+        other._id = id();
+    }
+
+    thread& operator=(thread&& other) noexcept {
+        if (joinable()) {
+            std::abort();
+        }
+        _id = other._id;
+        other._id = id();
+        return *this;
+    }
+
+    bool joinable() const noexcept { return _id != id(); }
+    id get_id() const noexcept { return _id; }
+    native_handle_type native_handle() noexcept { return _id._id; }
+
+    void join() {
+        if (!joinable()) std::abort();
+        if (pthread_join(_id._id, nullptr) != 0) std::abort();
+        _id = id();
+    }
+
+    void detach() {
+        if (!joinable()) std::abort();
+        if (pthread_detach(_id._id) != 0) std::abort();
+        _id = id();
+    }
+
+    void swap(thread& other) noexcept {
+        std::swap(_id, other._id);
+    }
+
+    static unsigned int hardware_concurrency() noexcept {
+        long n = ::sysconf(_SC_NPROCESSORS_ONLN);
+        return n > 0 ? static_cast<unsigned int>(n) : 1U;
+    }
+
+private:
+    template <class Tuple, size_t... Indices>
+    static void _invoke_tuple(Tuple& t, index_sequence<Indices...>) {
+        std::invoke(std::move(std::get<Indices>(t))...);
+    }
+
+    template <class Tuple>
+    static void* _start_trampoline(void* raw) {
+        std::unique_ptr<Tuple> holder(static_cast<Tuple*>(raw));
+        _invoke_tuple(*holder, make_index_sequence<tuple_size_v<Tuple>>{});
+        return nullptr;
+    }
+
+    id _id;
+};
+
+class jthread {
+public:
+    using id = thread::id;
+    using native_handle_type = thread::native_handle_type;
+
+    jthread() noexcept = default;
+
+    template <class F, class... Args>
+        requires (!is_same_v<remove_cvref_t<F>, jthread>)
+    explicit jthread(F&& f, Args&&... args)
+        : _thr(std::forward<F>(f), std::forward<Args>(args)...) {}
+
+    ~jthread() {
+        if (_thr.joinable()) {
+            _thr.join();
+        }
+    }
+
+    jthread(const jthread&) = delete;
+    jthread& operator=(const jthread&) = delete;
+    jthread(jthread&&) noexcept = default;
+    jthread& operator=(jthread&& other) noexcept {
+        if (this != &other) {
+            if (_thr.joinable()) _thr.join();
+            _thr = std::move(other._thr);
+        }
+        return *this;
+    }
+
+    bool joinable() const noexcept { return _thr.joinable(); }
+    void join() { _thr.join(); }
+    void detach() { _thr.detach(); }
+    id get_id() const noexcept { return _thr.get_id(); }
+    static unsigned int hardware_concurrency() noexcept { return thread::hardware_concurrency(); }
+
+private:
+    thread _thr;
+};
+
+namespace this_thread {
+
+inline thread::id get_id() noexcept {
+    return thread::id(pthread_self());
+}
+
+inline void yield() noexcept {
+    ::sched_yield();
+}
+
+template <class Rep, class Period>
+inline void sleep_for(const chrono::duration<Rep, Period>& sleep_duration) {
+    auto ns = chrono::duration_cast<chrono::nanoseconds>(sleep_duration).count();
+    if (ns <= 0) return;
+    struct timespec req{};
+    req.tv_sec = static_cast<time_t>(ns / 1000000000LL);
+    req.tv_nsec = static_cast<long>(ns % 1000000000LL);
+    ::nanosleep(&req, nullptr);
+}
+
+template <class Clock, class Duration>
+inline void sleep_until(const chrono::time_point<Clock, Duration>& sleep_time) {
+    auto now = Clock::now();
+    if (sleep_time > now) {
+        sleep_for(sleep_time - now);
+    }
+}
+
+} // namespace this_thread
+
+} // namespace std
+
+#endif /* _MIND_POSIX_CXX_THREAD */

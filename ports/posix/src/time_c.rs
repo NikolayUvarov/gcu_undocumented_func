@@ -5,12 +5,13 @@ use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::ffi::{c_char, c_int, c_long, c_uint, c_void};
 use core::ptr;
-use mind::abi::{SLOT_RTC, SYSCALL_CLOCK};
+use mind::abi::{CAP_KIND_ENDPOINT, SLOT_RTC, SYSCALL_CLOCK};
 use mind::idl::rtc;
 use mind::ipc::Endpoint;
 use mind::sys::syscall;
 use mind::wallclock::WallClock;
 use crate::errno_c::{fail, fail_i32, EINVAL, EIO};
+use crate::sync_lock::PosixMutex;
 
 pub const CLOCK_REALTIME: c_int = 0;
 pub const CLOCK_MONOTONIC: c_int = 1;
@@ -55,9 +56,8 @@ struct WallState {
     cached_days: u32,
 }
 
-struct GlobalWall(UnsafeCell<WallState>);
-unsafe impl Sync for GlobalWall {}
-static WALL: GlobalWall = GlobalWall(UnsafeCell::new(WallState { clock: WallClock::new(), cached_days: 0 }));
+static WALL: PosixMutex<WallState> =
+    PosixMutex::new(WallState { clock: WallClock::new(), cached_days: 0 });
 
 pub fn monotonic_ns_and_res() -> (u64, u64) {
     let raw = syscall(SYSCALL_CLOCK, 0, 0, [0; 4]);
@@ -66,7 +66,13 @@ pub fn monotonic_ns_and_res() -> (u64, u64) {
 
 pub fn realtime_timespec() -> Timespec {
     let (now_ns, _) = monotonic_ns_and_res();
-    let state = unsafe { &mut *WALL.0.get() };
+    if mind::dev::cap_info(SLOT_RTC).0 != CAP_KIND_ENDPOINT {
+        return Timespec {
+            tv_sec: UNIX_2000_OFFSET_SECS + (now_ns / 1_000_000_000) as i64,
+            tv_nsec: (now_ns % 1_000_000_000) as c_long,
+        };
+    }
+    let mut state = WALL.lock();
     let rtc_ep = Endpoint(SLOT_RTC);
     let secs_in_day = state.clock.seconds(now_ns, || rtc::now(rtc_ep).ok().flatten().map(|s| s as usize));
     if state.clock.date_due() {

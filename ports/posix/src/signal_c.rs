@@ -2,10 +2,10 @@
 //! Synchronous in-process signals (`raise`, `abort` -> `SIGABRT`, `kill(getpid(), sig)`) invoke registered handlers;
 //! cross-process asynchronous signalling returns `ENOSYS` honestly on static-PIE Phase A MIND Core (MC-12.3).
 
-use core::cell::UnsafeCell;
 use core::ffi::c_int;
-use crate::errno_c::{fail_i32, EINVAL, ENOSYS};
+use crate::errno_c::{fail_i32, EINVAL, ENOSYS, ESRCH};
 use crate::fd::getpid;
+use crate::sync_lock::PosixMutex;
 
 pub const SIGHUP: c_int = 1;
 pub const SIGINT: c_int = 2;
@@ -70,9 +70,7 @@ impl SignalTable {
     }
 }
 
-struct GlobalSignals(UnsafeCell<SignalTable>);
-unsafe impl Sync for GlobalSignals {}
-static SIGNALS: GlobalSignals = GlobalSignals(UnsafeCell::new(SignalTable::new()));
+static SIGNALS: PosixMutex<SignalTable> = PosixMutex::new(SignalTable::new());
 
 fn valid_signum(sig: c_int) -> bool {
     sig > 0 && (sig as usize) < NSIG
@@ -83,14 +81,12 @@ fn uncatchable(sig: c_int) -> bool {
 }
 
 pub fn current_sigmask() -> u64 {
-    unsafe { (*SIGNALS.0.get()).blocked }
+    SIGNALS.lock().blocked
 }
 
 pub fn set_sigmask(mask: u64) {
     let unstoppable = (1u64 << SIGKILL) | (1u64 << SIGSTOP);
-    unsafe {
-        (*SIGNALS.0.get()).blocked = mask & !unstoppable;
-    }
+    SIGNALS.lock().blocked = mask & !unstoppable;
 }
 
 #[cfg_attr(target_os = "none", no_mangle)]
@@ -161,7 +157,7 @@ pub unsafe extern "C" fn sigaction(signum: c_int, act: *const Sigaction, oldact:
     if !valid_signum(signum) || (!act.is_null() && uncatchable(signum)) {
         return fail_i32(EINVAL);
     }
-    let tbl = &mut *SIGNALS.0.get();
+    let mut tbl = SIGNALS.lock();
     let idx = signum as usize;
     if !oldact.is_null() {
         *oldact = tbl.actions[idx];
@@ -178,7 +174,7 @@ pub unsafe extern "C" fn signal(signum: c_int, handler: usize) -> usize {
         let _ = fail_i32(EINVAL);
         return SIG_ERR;
     }
-    let tbl = &mut *SIGNALS.0.get();
+    let mut tbl = SIGNALS.lock();
     let prev = tbl.actions[signum as usize].sa_handler;
     tbl.actions[signum as usize] = Sigaction { sa_handler: handler, sa_mask: 0, sa_flags: SA_RESTART };
     prev
@@ -186,13 +182,20 @@ pub unsafe extern "C" fn signal(signum: c_int, handler: usize) -> usize {
 
 /// Invoked by `abort()`: dispatches a custom `SIGABRT` handler if installed (even if returns; `siglongjmp` may jump out).
 pub unsafe fn dispatch_sigabrt_on_abort() {
-    let tbl = &mut *SIGNALS.0.get();
-    let act = tbl.actions[SIGABRT as usize];
-    if act.sa_handler != SIG_DFL && act.sa_handler != SIG_IGN && act.sa_handler != SIG_ERR {
-        if (act.sa_flags & SA_RESETHAND) != 0 {
-            tbl.actions[SIGABRT as usize].sa_handler = SIG_DFL;
+    let handler_opt = {
+        let mut tbl = SIGNALS.lock();
+        let act = tbl.actions[SIGABRT as usize];
+        if act.sa_handler != SIG_DFL && act.sa_handler != SIG_IGN && act.sa_handler != SIG_ERR {
+            if (act.sa_flags & SA_RESETHAND) != 0 {
+                tbl.actions[SIGABRT as usize].sa_handler = SIG_DFL;
+            }
+            Some(act.sa_handler)
+        } else {
+            None
         }
-        let fn_ptr: unsafe extern "C" fn(c_int) = core::mem::transmute(act.sa_handler);
+    };
+    if let Some(h) = handler_opt {
+        let fn_ptr: unsafe extern "C" fn(c_int) = core::mem::transmute(h);
         fn_ptr(SIGABRT);
     }
 }
@@ -203,29 +206,33 @@ pub unsafe extern "C" fn raise(sig: c_int) -> c_int {
         return fail_i32(EINVAL);
     }
     let bit = 1u64 << (sig as u32);
-    let tbl = &mut *SIGNALS.0.get();
-    if (tbl.blocked & bit) != 0 && !uncatchable(sig) {
-        return 0;
-    }
-    let act = tbl.actions[sig as usize];
-    match act.sa_handler {
-        SIG_IGN => 0,
-        SIG_DFL => {
-            match sig {
-                SIGCHLD | SIGCONT => 0,
-                _ => {
-                    crate::stdio_c::flush_all_streams();
-                    mind::process::exit_with((128 + (sig as u32)) & 0xFF)
-                }
-            }
+    let unstoppable = (1u64 << SIGKILL) | (1u64 << SIGSTOP);
+    let (act, saved_mask) = {
+        let mut tbl = SIGNALS.lock();
+        if (tbl.blocked & bit) != 0 && !uncatchable(sig) {
+            return 0;
         }
-        fn_addr => {
+        let act = tbl.actions[sig as usize];
+        let saved = tbl.blocked;
+        if act.sa_handler != SIG_DFL && act.sa_handler != SIG_IGN {
             if (act.sa_flags & SA_RESETHAND) != 0 {
                 tbl.actions[sig as usize].sa_handler = SIG_DFL;
             }
-            let saved_mask = tbl.blocked;
             let block_self = if (act.sa_flags & SA_NODEFER) != 0 { 0 } else { bit };
-            set_sigmask(saved_mask | act.sa_mask | block_self);
+            tbl.blocked = (saved | act.sa_mask | block_self) & !unstoppable;
+        }
+        (act, saved)
+    };
+    match act.sa_handler {
+        SIG_IGN => 0,
+        SIG_DFL => match sig {
+            SIGCHLD | SIGCONT => 0,
+            _ => {
+                crate::stdio_c::flush_all_streams();
+                mind::process::exit_with((128 + (sig as u32)) & 0xFF)
+            }
+        },
+        fn_addr => {
             let handler: unsafe extern "C" fn(c_int) = core::mem::transmute(fn_addr);
             handler(sig);
             set_sigmask(saved_mask);
@@ -241,6 +248,14 @@ pub unsafe extern "C" fn kill(pid: c_int, sig: c_int) -> c_int {
     }
     if pid == 0 || pid == getpid() {
         if sig == 0 { 0 } else { raise(sig) }
+    } else if pid > 1 {
+        if sig == 0 {
+            if mind::process::alive(pid as u64) { 0 } else { fail_i32(ESRCH) }
+        } else if sig == SIGKILL || sig == SIGTERM {
+            crate::helper_c::mind_stop_helper(pid as u64)
+        } else {
+            fail_i32(ENOSYS)
+        }
     } else {
         fail_i32(ENOSYS)
     }

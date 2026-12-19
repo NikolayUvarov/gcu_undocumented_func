@@ -1,27 +1,33 @@
-//! File descriptor table (`0/1/2` console, `VfsFile`, `VfsDir`, `Pipe`, `NetSocket`), filesystem calls over `mind::fs`
-//! and process identity queries (650-DEV-0002 Phase A).
+//! Thread-safe file descriptor table (`0/1/2` console, `VfsFile`, `VfsDir`, futex-backed `Pipe` & `UnixPair` with
+//! `SCM_RIGHTS` ancillary FD queue, `CAP_KIND_MEMORY`-backed `Shm`, and cross-process `CrossIpc`), filesystem calls
+//! over `mind::fs`, and process identity queries (`650-DEV-0002`, `650-DEV-0018`).
 
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
-use alloc::rc::Rc;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::cell::{RefCell, UnsafeCell};
 use core::ffi::{c_char, c_int, c_long, c_uint, c_void};
 use core::ptr;
-use mind::abi::{SLOT_NETWORK, SYSCALL_READ_INPUT};
+use core::sync::atomic::{AtomicU32, Ordering};
+use mind::abi::{
+    CAP_GRANT, CAP_KIND_MEMORY, CAP_READ, CAP_WRITE, HEAP_PAGE_SIZE, SLOT_NETWORK, SYSCALL_READ_INPUT,
+};
 use mind::fs::{self, Dir, File, MODE_CREATE, MODE_NEW, MODE_TRUNCATE, MODE_WRITE};
 use mind::idl::socket;
 use mind::ipc::Endpoint;
-use mind::mem::Pages;
+use mind::mem::{Mapping, Pages};
+use mind::thread::{futex_wait, futex_wake};
 use crate::arena::PAGE_SIZE;
 use crate::errno_c::{
     fail, fail_i32, set_errno, EACCES, EAGAIN, EBADF, EEXIST, EFAULT, EFBIG, EINVAL, EIO, EISDIR, EMFILE, ENAMETOOLONG,
     ENOENT, ENOMEM, ENOSPC, ENOSYS, ENOTDIR, ENOTEMPTY, ENOTTY, EPIPE, EROFS, ESPIPE, EXDEV,
 };
+use crate::helper_c::CrossIpcEnd;
 use crate::path_util::{resolve_path, to_posix_display};
 use crate::pipe_buf::{PipeBuffer, PipeOutcome};
 use crate::string_c::c_str_slice;
+use crate::sync_lock::PosixMutex;
 
 pub const MAX_FDS: usize = 256;
 
@@ -118,8 +124,15 @@ pub struct OpenVfsFile {
     pub path: String,
     pub flags: c_int,
     pub offset: usize,
-    pub file: File,
+    pub file: core::mem::ManuallyDrop<File>,
     pub locks: Vec<(u64, u64, i16)>,
+}
+
+impl Drop for OpenVfsFile {
+    fn drop(&mut self) {
+        let _vfs = VFS_LOCK.lock();
+        unsafe { core::mem::ManuallyDrop::drop(&mut self.file) };
+    }
 }
 
 #[derive(Clone)]
@@ -147,7 +160,7 @@ pub struct NetSocketState {
     pub handle: Option<u32>,
     pub flags: c_int,
     pub local_port: u16,
-    pub peer: Option<(u32, u16)>, // host-order IPv4, host-order port
+    pub peer: Option<(u32, u16)>,
     pub listening: bool,
     pub connecting: bool,
     pub eof: bool,
@@ -156,16 +169,186 @@ pub struct NetSocketState {
     pub recv_timeout_ms: Option<u32>,
 }
 
+/// Thread-safe in-process byte + `SCM_RIGHTS` FD channel with futex wakeup (`pipe`, `pipe2`, `socketpair`).
+pub struct PipeChannel {
+    pub inner: PosixMutex<(PipeBuffer, VecDeque<Vec<FdEntry>>)>,
+    pub wake_seq: AtomicU32,
+}
+
+impl PipeChannel {
+    pub fn new() -> Self {
+        Self {
+            inner: PosixMutex::new((PipeBuffer::new(), VecDeque::new())),
+            wake_seq: AtomicU32::new(0),
+        }
+    }
+
+    #[inline]
+    pub fn notify_all(&self) {
+        self.wake_seq.fetch_add(1, Ordering::Release);
+        let _ = futex_wake(&self.wake_seq, usize::MAX);
+    }
+}
+
+/// Kernel `CAP_KIND_MEMORY`-backed shared-memory object (`shm_open`, `mind_shm_create`, `mind_shm_adopt`).
+pub struct ShmObject {
+    backing: Option<Pages>,
+    adopted_view: Option<Mapping>,
+    cap: Option<usize>,
+    cap_bytes: usize,
+    pub visible_size: usize,
+    pub writable: bool,
+    pub offset: usize,
+}
+
+impl ShmObject {
+    pub fn new_empty(writable: bool) -> Self {
+        Self {
+            backing: None,
+            adopted_view: None,
+            cap: None,
+            cap_bytes: 0,
+            visible_size: 0,
+            writable,
+            offset: 0,
+        }
+    }
+
+    pub fn from_adopted_cap(cap: usize, cap_bytes: usize, visible_size: usize, writable: bool) -> Self {
+        Self {
+            backing: None,
+            adopted_view: None,
+            cap: Some(cap),
+            cap_bytes,
+            visible_size: visible_size.min(cap_bytes),
+            writable,
+            offset: 0,
+        }
+    }
+
+    pub fn cap(&self) -> Option<usize> {
+        self.cap
+    }
+
+    pub fn cap_bytes(&self) -> usize {
+        self.cap_bytes
+    }
+
+    pub fn resize(&mut self, new_len: usize) -> Result<(), c_int> {
+        if !self.writable {
+            return Err(EACCES);
+        }
+        if new_len == 0 {
+            let vis = self.visible_size;
+            if let Some(ref mut pages) = self.backing {
+                let plen = pages.len();
+                pages.as_mut_slice()[..vis.min(plen)].fill(0);
+            }
+            self.visible_size = 0;
+            if self.offset > 0 {
+                self.offset = 0;
+            }
+            return Ok(());
+        }
+        let Some(aligned) = new_len.checked_next_multiple_of(HEAP_PAGE_SIZE) else {
+            return Err(ENOMEM);
+        };
+        if aligned <= self.cap_bytes && self.cap.is_some() {
+            let old_vis = self.visible_size;
+            if new_len < old_vis {
+                if let Some(slice) = self.as_mut_slice_full() {
+                    slice[new_len..old_vis].fill(0);
+                }
+            }
+            self.visible_size = new_len;
+            self.offset = self.offset.min(new_len);
+            return Ok(());
+        }
+        let Some(mut fresh) = Pages::new(aligned) else {
+            return Err(ENOMEM);
+        };
+        let copy_len = self.visible_size.min(new_len);
+        if copy_len > 0 {
+            if let Some(old_slice) = self.as_slice_full() {
+                fresh.as_mut_slice()[..copy_len].copy_from_slice(&old_slice[..copy_len]);
+            }
+        }
+        let Ok(new_cap) = fresh.share() else {
+            return Err(ENOMEM);
+        };
+        if let Some(old_cap) = self.cap.take() {
+            let _ = mind::ipc::drop_cap(old_cap);
+        }
+        self.adopted_view = None;
+        self.backing = Some(fresh);
+        self.cap = Some(new_cap);
+        self.cap_bytes = aligned;
+        self.visible_size = new_len;
+        self.offset = self.offset.min(new_len);
+        Ok(())
+    }
+
+    fn ensure_adopted_view(&mut self) -> bool {
+        if self.backing.is_some() || self.adopted_view.is_some() {
+            return true;
+        }
+        let Some(cap) = self.cap else {
+            return false;
+        };
+        if let Ok(m) = Mapping::new(cap) {
+            self.adopted_view = Some(m);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn as_slice_full(&mut self) -> Option<&[u8]> {
+        if let Some(ref p) = self.backing {
+            return Some(p.as_slice());
+        }
+        if self.ensure_adopted_view() {
+            return self.adopted_view.as_ref().map(|m| m.as_slice());
+        }
+        None
+    }
+
+    pub fn as_mut_slice_full(&mut self) -> Option<&mut [u8]> {
+        if !self.writable {
+            return None;
+        }
+        if let Some(ref mut p) = self.backing {
+            return Some(p.as_mut_slice());
+        }
+        if self.ensure_adopted_view() {
+            return self.adopted_view.as_mut().map(|m| m.as_mut_slice());
+        }
+        None
+    }
+}
+
+impl Drop for ShmObject {
+    fn drop(&mut self) {
+        self.adopted_view = None;
+        if let Some(c) = self.cap.take() {
+            let _ = mind::ipc::drop_cap(c);
+        }
+        self.backing = None;
+    }
+}
+
 #[derive(Clone)]
 pub enum DescKind {
     ConsoleIn,
     ConsoleOut,
-    File(Rc<RefCell<OpenVfsFile>>),
-    Dir(Rc<RefCell<OpenVfsDir>>),
-    PipeRead { pipe: Rc<RefCell<PipeBuffer>>, flags: c_int },
-    PipeWrite { pipe: Rc<RefCell<PipeBuffer>>, flags: c_int },
-    UnixPair { rx: Rc<RefCell<PipeBuffer>>, tx: Rc<RefCell<PipeBuffer>>, flags: c_int },
-    Socket(Rc<RefCell<NetSocketState>>),
+    File(Arc<PosixMutex<OpenVfsFile>>),
+    Dir(Arc<PosixMutex<OpenVfsDir>>),
+    PipeRead { pipe: Arc<PipeChannel>, flags: c_int },
+    PipeWrite { pipe: Arc<PipeChannel>, flags: c_int },
+    UnixPair { rx: Arc<PipeChannel>, tx: Arc<PipeChannel>, flags: c_int },
+    Shm(Arc<PosixMutex<ShmObject>>),
+    CrossIpc(Arc<CrossIpcEnd>),
+    Socket(Arc<PosixMutex<NetSocketState>>),
 }
 
 #[derive(Clone)]
@@ -207,46 +390,60 @@ impl PosixIoState {
         self.fds.get(fd as usize)?.as_ref()
     }
 
-    pub fn close_slot(&mut self, fd: c_int) -> Result<(), c_int> {
+    pub fn take_slot(&mut self, fd: c_int) -> Result<FdEntry, c_int> {
         if fd < 0 || (fd as usize) >= MAX_FDS {
             return Err(EBADF);
         }
-        let Some(entry) = self.fds[fd as usize].take() else {
-            return Err(EBADF);
-        };
-        on_drop_entry(entry);
-        Ok(())
+        self.fds[fd as usize].take().ok_or(EBADF)
     }
 }
 
-fn on_drop_entry(entry: FdEntry) {
+pub fn drop_fd_entry(entry: FdEntry) {
     match entry.kind {
         DescKind::PipeRead { pipe, .. } => {
-            if Rc::strong_count(&pipe) >= 1 {
-                let mut p = pipe.borrow_mut();
-                p.readers = p.readers.saturating_sub(1);
+            let mut inner = pipe.inner.lock();
+            inner.0.readers = inner.0.readers.saturating_sub(1);
+            let drain: Vec<Vec<FdEntry>> =
+                if inner.0.readers == 0 { inner.1.drain(..).collect() } else { Vec::new() };
+            drop(inner);
+            pipe.notify_all();
+            for batch in drain {
+                for sub in batch {
+                    drop_fd_entry(sub);
+                }
             }
         }
         DescKind::PipeWrite { pipe, .. } => {
-            if Rc::strong_count(&pipe) >= 1 {
-                let mut p = pipe.borrow_mut();
-                p.writers = p.writers.saturating_sub(1);
+            {
+                let mut inner = pipe.inner.lock();
+                inner.0.writers = inner.0.writers.saturating_sub(1);
             }
+            pipe.notify_all();
         }
         DescKind::UnixPair { rx, tx, .. } => {
-            if Rc::strong_count(&rx) >= 1 {
-                let mut p = rx.borrow_mut();
-                p.readers = p.readers.saturating_sub(1);
+            let drain: Vec<Vec<FdEntry>> = {
+                let mut r = rx.inner.lock();
+                r.0.readers = r.0.readers.saturating_sub(1);
+                if r.0.readers == 0 { r.1.drain(..).collect() } else { Vec::new() }
+            };
+            rx.notify_all();
+            {
+                let mut w = tx.inner.lock();
+                w.0.writers = w.0.writers.saturating_sub(1);
             }
-            if Rc::strong_count(&tx) >= 1 {
-                let mut p = tx.borrow_mut();
-                p.writers = p.writers.saturating_sub(1);
+            tx.notify_all();
+            for batch in drain {
+                for sub in batch {
+                    drop_fd_entry(sub);
+                }
             }
         }
+        DescKind::CrossIpc(end) => {
+            end.on_fd_close();
+        }
         DescKind::Socket(sock) => {
-            // Close underlying netstack handle only when this was the last FD referencing it.
-            if Rc::strong_count(&sock) == 1 {
-                if let Some(h) = sock.borrow_mut().handle.take() {
+            if Arc::strong_count(&sock) == 1 {
+                if let Some(h) = sock.lock().handle.take() {
                     let _ = socket::close(Endpoint(SLOT_NETWORK), h);
                 }
             }
@@ -255,18 +452,165 @@ fn on_drop_entry(entry: FdEntry) {
     }
 }
 
-struct GlobalIo(UnsafeCell<Option<PosixIoState>>);
-unsafe impl Sync for GlobalIo {}
-static IO: GlobalIo = GlobalIo(UnsafeCell::new(None));
-
-pub fn io_state() -> &'static mut PosixIoState {
-    unsafe {
-        let slot = &mut *IO.0.get();
-        if slot.is_none() {
-            *slot = Some(PosixIoState::new());
+pub fn clone_entry_bump_refs(entry: &FdEntry, cloexec: bool) -> FdEntry {
+    match &entry.kind {
+        DescKind::PipeRead { pipe, .. } => pipe.inner.lock().0.readers += 1,
+        DescKind::PipeWrite { pipe, .. } => pipe.inner.lock().0.writers += 1,
+        DescKind::UnixPair { rx, tx, .. } => {
+            rx.inner.lock().0.readers += 1;
+            tx.inner.lock().0.writers += 1;
         }
-        slot.as_mut().unwrap()
+        DescKind::CrossIpc(end) => end.on_fd_dup(),
+        _ => {}
     }
+    FdEntry { kind: entry.kind.clone(), cloexec }
+}
+
+static IO: PosixMutex<Option<PosixIoState>> = PosixMutex::new(None);
+/// Serializes calls into `libmind::fs` and `libmind::process::log`, whose internal caches assume single-caller access.
+static VFS_LOCK: PosixMutex<()> = PosixMutex::new(());
+static CONSOLE_LOCK: PosixMutex<()> = PosixMutex::new(());
+static SHM_REGISTRY: PosixMutex<Vec<(String, Arc<PosixMutex<ShmObject>>)>> = PosixMutex::new(Vec::new());
+
+pub fn with_io<R>(f: impl FnOnce(&mut PosixIoState) -> R) -> R {
+    let mut guard = IO.lock();
+    if guard.is_none() {
+        *guard = Some(PosixIoState::new());
+    }
+    f(guard.as_mut().unwrap())
+}
+
+pub fn clone_fd_entry(fd: c_int) -> Option<FdEntry> {
+    with_io(|st| st.get(fd).cloned())
+}
+
+pub fn clone_fd_kind(fd: c_int) -> Option<DescKind> {
+    with_io(|st| st.get(fd).map(|e| e.kind.clone()))
+}
+
+pub fn install_fd_entry(min_fd: usize, entry: FdEntry) -> Result<c_int, c_int> {
+    with_io(|st| st.alloc_fd(min_fd, entry))
+}
+
+fn normalize_shm_name(raw: &str) -> Result<String, c_int> {
+    let trimmed = raw.trim_start_matches('/');
+    if trimmed.is_empty() || trimmed.len() > 255 || trimmed.contains('/') {
+        return Err(EINVAL);
+    }
+    Ok(String::from(trimmed))
+}
+
+pub unsafe fn shm_open_impl(name: *const c_char, oflag: c_int, _mode: u32) -> c_int {
+    let Some(raw) = c_str_slice(name) else {
+        return fail_i32(EFAULT);
+    };
+    let key = match normalize_shm_name(raw) {
+        Ok(k) => k,
+        Err(e) => return fail_i32(e),
+    };
+    let acc = oflag & O_ACCMODE;
+    if acc != O_RDONLY && acc != O_RDWR && acc != O_WRONLY {
+        return fail_i32(EINVAL);
+    }
+    let writable = acc != O_RDONLY;
+    let cloexec = (oflag & O_CLOEXEC) != 0;
+
+    let obj_arc = {
+        let mut reg = SHM_REGISTRY.lock();
+        if let Some((_, found)) = reg.iter().find(|(k, _)| k == &key) {
+            if (oflag & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL) {
+                return fail_i32(EEXIST);
+            }
+            let arc = Arc::clone(found);
+            if (oflag & O_TRUNC) != 0 && writable {
+                let _ = arc.lock().resize(0);
+            }
+            arc
+        } else {
+            if (oflag & O_CREAT) == 0 {
+                return fail_i32(ENOENT);
+            }
+            let arc = Arc::new(PosixMutex::new(ShmObject::new_empty(true)));
+            reg.push((key, Arc::clone(&arc)));
+            arc
+        }
+    };
+
+    let entry_obj = if writable {
+        obj_arc
+    } else {
+        // Read-only view referencing a `CAP_READ`-minted capability of the same memory object if already sized.
+        let mut src = obj_arc.lock();
+        if let Some(c) = src.cap() {
+            match mind::ipc::mint(c, CAP_READ, 0, 0) {
+                Ok(ro_cap) => Arc::new(PosixMutex::new(ShmObject::from_adopted_cap(
+                    ro_cap,
+                    src.cap_bytes(),
+                    src.visible_size,
+                    false,
+                ))),
+                Err(_) => return fail_i32(ENOMEM),
+            }
+        } else {
+            let _ = &mut *src;
+            Arc::new(PosixMutex::new(ShmObject::new_empty(false)))
+        }
+    };
+
+    match install_fd_entry(3, FdEntry { kind: DescKind::Shm(entry_obj), cloexec }) {
+        Ok(fd) => fd,
+        Err(e) => fail_i32(e),
+    }
+}
+
+pub unsafe fn shm_unlink_impl(name: *const c_char) -> c_int {
+    let Some(raw) = c_str_slice(name) else {
+        return fail_i32(EFAULT);
+    };
+    let key = match normalize_shm_name(raw) {
+        Ok(k) => k,
+        Err(e) => return fail_i32(e),
+    };
+    let removed = {
+        let mut reg = SHM_REGISTRY.lock();
+        reg.iter().position(|(k, _)| k == &key).map(|pos| reg.swap_remove(pos))
+    };
+    if removed.is_some() {
+        0
+    } else {
+        fail_i32(ENOENT)
+    }
+}
+
+pub fn create_anonymous_shm_fd(size: usize, flags: c_int) -> Result<c_int, c_int> {
+    let mut obj = ShmObject::new_empty(true);
+    if size > 0 {
+        obj.resize(size)?;
+    }
+    let cloexec = (flags & O_CLOEXEC) != 0;
+    install_fd_entry(3, FdEntry { kind: DescKind::Shm(Arc::new(PosixMutex::new(obj))), cloexec })
+}
+
+pub fn adopt_shm_slot_fd(slot: u8, visible_size: usize, flags: c_int) -> Result<c_int, c_int> {
+    let info = mind::dev::cap_info(slot as usize);
+    if info.0 != CAP_KIND_MEMORY {
+        return Err(EBADF);
+    }
+    let cap_bytes = mind::mem::size(slot as usize).unwrap_or(0);
+    if cap_bytes == 0 {
+        return Err(EINVAL);
+    }
+    let writable = (info.1 & (CAP_WRITE as usize)) != 0;
+    let rights = if writable {
+        CAP_READ | CAP_WRITE | if (info.1 & (CAP_GRANT as usize)) != 0 { CAP_GRANT } else { 0 }
+    } else {
+        CAP_READ
+    };
+    let dup_cap = mind::ipc::mint(slot as usize, rights, 0, 0).map_err(|_| ENOMEM)?;
+    let vis = if visible_size == 0 { cap_bytes } else { visible_size.min(cap_bytes) };
+    let obj = ShmObject::from_adopted_cap(dup_cap, cap_bytes, vis, writable);
+    let cloexec = (flags & O_CLOEXEC) != 0;
+    install_fd_entry(3, FdEntry { kind: DescKind::Shm(Arc::new(PosixMutex::new(obj))), cloexec })
 }
 
 pub fn map_fs_err(e: fs::Error) -> c_int {
@@ -333,6 +677,7 @@ fn fnv1a(text: &str) -> u64 {
 }
 
 fn open_dir_state(resolved: &str) -> Result<OpenVfsDir, c_int> {
+    let _vfs = VFS_LOCK.lock();
     let dir = Dir::open(resolved).map_err(map_fs_err)?;
     let mut items = Vec::new();
     items.push(DirItem { name: String::from("."), is_dir: true, ino: fnv1a(resolved) });
@@ -352,50 +697,120 @@ fn open_dir_state(resolved: &str) -> Result<OpenVfsDir, c_int> {
 }
 
 fn base_for_at(dirfd: c_int) -> Result<String, c_int> {
-    let st = io_state();
     if dirfd == AT_FDCWD {
-        return Ok(st.cwd.clone());
+        return Ok(with_io(|st| st.cwd.clone()));
     }
-    match st.get(dirfd) {
-        Some(FdEntry { kind: DescKind::Dir(d), .. }) => Ok(d.borrow().path.clone()),
+    match clone_fd_kind(dirfd) {
+        Some(DescKind::Dir(d)) => Ok(d.lock().path.clone()),
         Some(_) => Err(ENOTDIR),
         None => Err(EBADF),
     }
 }
 
 pub fn fd_is_readable_file(fd: c_int) -> bool {
-    match io_state().get(fd) {
-        Some(FdEntry { kind: DescKind::File(f), .. }) => (f.borrow().flags & O_ACCMODE) != O_WRONLY,
+    match clone_fd_kind(fd) {
+        Some(DescKind::File(f)) => (f.lock().flags & O_ACCMODE) != O_WRONLY,
         _ => false,
     }
 }
 
-pub fn fd_fill_or_read(fd: c_int, offset: usize, pages: &mut Pages, want_len: usize) -> Result<(), ()> {
-    let file_rc = match io_state().get(fd) {
-        Some(FdEntry { kind: DescKind::File(f), .. }) => f.clone(),
+/// Reads `[offset, offset + want_len)` of a VFS file into a sealed read-only `CAP_KIND_MEMORY` capability of
+/// `byte_len` bytes (`File::read_sealed` with `read_at` fallback; `264-KRN-0357`).
+pub fn fd_read_sealed_file(fd: c_int, offset: usize, byte_len: usize, want_len: usize) -> Result<usize, ()> {
+    let file_arc = match clone_fd_kind(fd) {
+        Some(DescKind::File(f)) => f,
         _ => return Err(()),
     };
-    let borrowed = file_rc.borrow();
-    if let Ok(share_cap) = pages.share() {
-        let filled = borrowed.file.fill(offset as u64, share_cap);
-        let _ = mind::ipc::drop_cap(share_cap);
-        if filled.is_ok() {
-            return Ok(());
+    let _vfs = VFS_LOCK.lock();
+    let f = file_arc.lock();
+    if want_len >= byte_len {
+        if let Ok(sealed) = f.file.read_sealed(offset as u64, byte_len) {
+            return Ok(sealed);
         }
     }
-    let cap_len = want_len.min(pages.len());
-    let slice = &mut pages.as_mut_slice()[..cap_len];
-    borrowed.file.read_at(offset, slice).map(drop).map_err(|_| ())
+    let mut temp_pages = Pages::new(byte_len).ok_or(())?;
+    let cap_len = want_len.min(temp_pages.len());
+    if let Ok(share_cap) = temp_pages.share() {
+        let filled = f.file.fill(offset as u64, share_cap);
+        let _ = mind::ipc::revoke(share_cap);
+        let _ = mind::ipc::drop_cap(share_cap);
+        if filled.is_ok() {
+            if cap_len < temp_pages.len() {
+                temp_pages.as_mut_slice()[cap_len..].fill(0);
+            }
+            let obj = temp_pages.detach().map_err(|_| ())?;
+            let ro = mind::ipc::mint(obj, CAP_READ, 0, 0).map_err(|_| ());
+            let _ = mind::ipc::drop_cap(obj);
+            return ro;
+        }
+    }
+    f.file.read_at(offset, &mut temp_pages.as_mut_slice()[..cap_len]).map_err(|_| ())?;
+    let obj = temp_pages.detach().map_err(|_| ())?;
+    let ro = mind::ipc::mint(obj, CAP_READ, 0, 0).map_err(|_| ());
+    let _ = mind::ipc::drop_cap(obj);
+    ro
 }
 
-pub fn fd_pread_exact(fd: c_int, offset: usize, dst: &mut [u8]) -> Result<usize, ()> {
-    let file_rc = match io_state().get(fd) {
-        Some(FdEntry { kind: DescKind::File(f), .. }) => f.clone(),
-        _ => return Err(()),
-    };
-    let borrowed = file_rc.borrow();
-    dst.fill(0);
-    borrowed.file.read_at(offset, dst).map_err(|_| ())
+pub fn pipe_channel_read(chan: &PipeChannel, dst: &mut [u8], nonblock: bool) -> Result<usize, c_int> {
+    if dst.is_empty() {
+        return Ok(0);
+    }
+    loop {
+        let seq = chan.wake_seq.load(Ordering::Acquire);
+        {
+            let mut inner = chan.inner.lock();
+            match inner.0.read(dst) {
+                PipeOutcome::Bytes(n) => {
+                    drop(inner);
+                    chan.notify_all();
+                    return Ok(n);
+                }
+                PipeOutcome::Eof | PipeOutcome::BrokenPipe => return Ok(0),
+                PipeOutcome::WouldBlock => {
+                    if nonblock {
+                        return Err(EAGAIN);
+                    }
+                }
+            }
+        }
+        let _ = futex_wait(&chan.wake_seq, seq, 25_000_000);
+    }
+}
+
+pub fn pipe_channel_write(chan: &PipeChannel, src: &[u8], nonblock: bool) -> Result<usize, c_int> {
+    if src.is_empty() {
+        if chan.inner.lock().0.readers == 0 {
+            return Err(EPIPE);
+        }
+        return Ok(0);
+    }
+    let mut done = 0usize;
+    loop {
+        let seq = chan.wake_seq.load(Ordering::Acquire);
+        {
+            let mut inner = chan.inner.lock();
+            match inner.0.write(&src[done..]) {
+                PipeOutcome::Bytes(n) => {
+                    done += n;
+                    drop(inner);
+                    chan.notify_all();
+                    if done >= src.len() || nonblock {
+                        return Ok(done);
+                    }
+                    continue;
+                }
+                PipeOutcome::BrokenPipe | PipeOutcome::Eof => {
+                    return if done > 0 { Ok(done) } else { Err(EPIPE) };
+                }
+                PipeOutcome::WouldBlock => {
+                    if nonblock {
+                        return if done > 0 { Ok(done) } else { Err(EAGAIN) };
+                    }
+                }
+            }
+        }
+        let _ = futex_wait(&chan.wake_seq, seq, 25_000_000);
+    }
 }
 
 pub unsafe fn openat_mode(dirfd: c_int, pathname: *const c_char, flags: c_int, _mode: u32) -> c_int {
@@ -415,7 +830,7 @@ pub unsafe fn openat_mode(dirfd: c_int, pathname: *const c_char, flags: c_int, _
             return fail_i32(EISDIR);
         }
         return match open_dir_state(&resolved) {
-            Ok(d) => match io_state().alloc_fd(3, FdEntry { kind: DescKind::Dir(Rc::new(RefCell::new(d))), cloexec }) {
+            Ok(d) => match install_fd_entry(3, FdEntry { kind: DescKind::Dir(Arc::new(PosixMutex::new(d))), cloexec }) {
                 Ok(fd) => fd,
                 Err(e) => fail_i32(e),
             },
@@ -441,26 +856,30 @@ pub unsafe fn openat_mode(dirfd: c_int, pathname: *const c_char, flags: c_int, _
         mode_bits |= MODE_NEW;
     }
 
-    match File::open_mode(&resolved, mode_bits) {
+    let opened = {
+        let _vfs = VFS_LOCK.lock();
+        File::open_mode(&resolved, mode_bits)
+    };
+    match opened {
         Ok(file) => {
             let offset = if (flags & O_APPEND) != 0 { file.size() } else { 0 };
             let entry = FdEntry {
-                kind: DescKind::File(Rc::new(RefCell::new(OpenVfsFile {
+                kind: DescKind::File(Arc::new(PosixMutex::new(OpenVfsFile {
                     path: resolved,
                     flags,
                     offset,
-                    file,
+                    file: core::mem::ManuallyDrop::new(file),
                     locks: Vec::new(),
                 }))),
                 cloexec,
             };
-            match io_state().alloc_fd(3, entry) {
+            match install_fd_entry(3, entry) {
                 Ok(fd) => fd,
                 Err(e) => fail_i32(e),
             }
         }
         Err(fs::Error::IsDirectory) if acc == O_RDONLY && (flags & (O_CREAT | O_TRUNC)) == 0 => match open_dir_state(&resolved) {
-            Ok(d) => match io_state().alloc_fd(3, FdEntry { kind: DescKind::Dir(Rc::new(RefCell::new(d))), cloexec }) {
+            Ok(d) => match install_fd_entry(3, FdEntry { kind: DescKind::Dir(Arc::new(PosixMutex::new(d))), cloexec }) {
                 Ok(fd) => fd,
                 Err(e) => fail_i32(e),
             },
@@ -493,8 +912,11 @@ pub unsafe extern "C" fn creat(pathname: *const c_char, mode: u32) -> c_int {
 
 #[no_mangle]
 pub extern "C" fn close(fd: c_int) -> c_int {
-    match io_state().close_slot(fd) {
-        Ok(()) => 0,
+    match with_io(|st| st.take_slot(fd)) {
+        Ok(entry) => {
+            drop_fd_entry(entry);
+            0
+        }
         Err(e) => fail_i32(e),
     }
 }
@@ -504,9 +926,8 @@ pub unsafe extern "C" fn read(fd: c_int, buf: *mut c_void, count: usize) -> isiz
     if buf.is_null() && count > 0 {
         return fail(EFAULT);
     }
-    let kind = match io_state().get(fd) {
-        Some(e) => e.kind.clone(),
-        None => return fail(EBADF),
+    let Some(kind) = clone_fd_kind(fd) else {
+        return fail(EBADF);
     };
     let dst = if count == 0 { &mut [][..] } else { core::slice::from_raw_parts_mut(buf as *mut u8, count) };
     match kind {
@@ -525,7 +946,8 @@ pub unsafe extern "C" fn read(fd: c_int, buf: *mut c_void, count: usize) -> isiz
         DescKind::ConsoleOut => fail(EBADF),
         DescKind::Dir(_) => fail(EISDIR),
         DescKind::File(f) => {
-            let mut f = f.borrow_mut();
+            let _vfs = VFS_LOCK.lock();
+            let mut f = f.lock();
             if (f.flags & O_ACCMODE) == O_WRONLY {
                 return fail(EBADF);
             }
@@ -537,25 +959,33 @@ pub unsafe extern "C" fn read(fd: c_int, buf: *mut c_void, count: usize) -> isiz
                 Err(e) => fail(map_fs_err(e)),
             }
         }
-        DescKind::PipeRead { pipe, flags } => match pipe.borrow_mut().read(dst) {
-            PipeOutcome::Bytes(n) => n as isize,
-            PipeOutcome::Eof => 0,
-            PipeOutcome::WouldBlock => {
-                if (flags & O_NONBLOCK) != 0 {
-                    fail(EAGAIN)
-                } else {
-                    // Single-threaded Phase A: an empty pipe with an open in-process writer cannot gain bytes while
-                    // blocked here, so return EAGAIN instead of deadlocking forever.
-                    fail(EAGAIN)
-                }
+        DescKind::Shm(s) => {
+            let mut s = s.lock();
+            let vis = s.visible_size;
+            let off = s.offset;
+            if off >= vis || dst.is_empty() {
+                return 0;
             }
-            PipeOutcome::BrokenPipe => 0,
+            let take = dst.len().min(vis - off);
+            let Some(full) = s.as_slice_full() else {
+                return fail(EIO);
+            };
+            dst[..take].copy_from_slice(&full[off..off + take]);
+            s.offset = off + take;
+            take as isize
+        }
+        DescKind::PipeRead { pipe, flags } => match pipe_channel_read(&pipe, dst, (flags & O_NONBLOCK) != 0) {
+            Ok(n) => n as isize,
+            Err(e) => fail(e),
         },
         DescKind::PipeWrite { .. } => fail(EBADF),
-        DescKind::UnixPair { rx, .. } => match rx.borrow_mut().read(dst) {
-            PipeOutcome::Bytes(n) => n as isize,
-            PipeOutcome::Eof | PipeOutcome::BrokenPipe => 0,
-            PipeOutcome::WouldBlock => fail(EAGAIN),
+        DescKind::UnixPair { rx, flags, .. } => match pipe_channel_read(&rx, dst, (flags & O_NONBLOCK) != 0) {
+            Ok(n) => n as isize,
+            Err(e) => fail(e),
+        },
+        DescKind::CrossIpc(end) => match end.read_bytes(dst, end.is_nonblocking()) {
+            Ok(n) => n as isize,
+            Err(e) => fail(e),
         },
         DescKind::Socket(_) => crate::net_c::recv(fd, buf, count, 0),
     }
@@ -566,14 +996,14 @@ pub unsafe extern "C" fn write(fd: c_int, buf: *const c_void, count: usize) -> i
     if buf.is_null() && count > 0 {
         return fail(EFAULT);
     }
-    let kind = match io_state().get(fd) {
-        Some(e) => e.kind.clone(),
-        None => return fail(EBADF),
+    let Some(kind) = clone_fd_kind(fd) else {
+        return fail(EBADF);
     };
     let src = if count == 0 { &[][..] } else { core::slice::from_raw_parts(buf as *const u8, count) };
     match kind {
         DescKind::ConsoleOut => {
             if !src.is_empty() {
+                let _g = CONSOLE_LOCK.lock();
                 mind::process::log(src);
             }
             src.len() as isize
@@ -581,7 +1011,8 @@ pub unsafe extern "C" fn write(fd: c_int, buf: *const c_void, count: usize) -> i
         DescKind::ConsoleIn => fail(EBADF),
         DescKind::Dir(_) => fail(EISDIR),
         DescKind::File(f) => {
-            let mut f = f.borrow_mut();
+            let _vfs = VFS_LOCK.lock();
+            let mut f = f.lock();
             if (f.flags & O_ACCMODE) == O_RDONLY {
                 return fail(EBADF);
             }
@@ -597,16 +1028,42 @@ pub unsafe extern "C" fn write(fd: c_int, buf: *const c_void, count: usize) -> i
                 Err(e) => fail(map_fs_err(e)),
             }
         }
+        DescKind::Shm(s) => {
+            let mut s = s.lock();
+            if !s.writable {
+                return fail(EBADF);
+            }
+            if src.is_empty() {
+                return 0;
+            }
+            let off = s.offset;
+            let Some(end) = off.checked_add(src.len()) else {
+                return fail(EFBIG);
+            };
+            if end > s.visible_size {
+                if let Err(e) = s.resize(end) {
+                    return fail(e);
+                }
+            }
+            let Some(full) = s.as_mut_slice_full() else {
+                return fail(EIO);
+            };
+            full[off..end].copy_from_slice(src);
+            s.offset = end;
+            src.len() as isize
+        }
         DescKind::PipeRead { .. } => fail(EBADF),
-        DescKind::PipeWrite { pipe, .. } => match pipe.borrow_mut().write(src) {
-            PipeOutcome::Bytes(n) => n as isize,
-            PipeOutcome::WouldBlock => fail(EAGAIN),
-            PipeOutcome::BrokenPipe | PipeOutcome::Eof => fail(EPIPE),
+        DescKind::PipeWrite { pipe, flags } => match pipe_channel_write(&pipe, src, (flags & O_NONBLOCK) != 0) {
+            Ok(n) => n as isize,
+            Err(e) => fail(e),
         },
-        DescKind::UnixPair { tx, .. } => match tx.borrow_mut().write(src) {
-            PipeOutcome::Bytes(n) => n as isize,
-            PipeOutcome::WouldBlock => fail(EAGAIN),
-            PipeOutcome::BrokenPipe | PipeOutcome::Eof => fail(EPIPE),
+        DescKind::UnixPair { tx, flags, .. } => match pipe_channel_write(&tx, src, (flags & O_NONBLOCK) != 0) {
+            Ok(n) => n as isize,
+            Err(e) => fail(e),
+        },
+        DescKind::CrossIpc(end) => match end.write_bytes(src, end.is_nonblocking()) {
+            Ok(n) => n as isize,
+            Err(e) => fail(e),
         },
         DescKind::Socket(_) => crate::net_c::send(fd, buf, count, 0),
     }
@@ -620,21 +1077,41 @@ pub unsafe extern "C" fn pread(fd: c_int, buf: *mut c_void, count: usize, offset
     if buf.is_null() && count > 0 {
         return fail(EFAULT);
     }
-    let file_rc = match io_state().get(fd) {
-        Some(FdEntry { kind: DescKind::File(f), .. }) => f.clone(),
-        Some(FdEntry { kind: DescKind::PipeRead { .. } | DescKind::PipeWrite { .. } | DescKind::Socket(_), .. }) => {
-            return fail(ESPIPE)
-        }
-        _ => return fail(EBADF),
-    };
-    let f = file_rc.borrow();
-    if (f.flags & O_ACCMODE) == O_WRONLY {
-        return fail(EBADF);
-    }
     let dst = if count == 0 { &mut [][..] } else { core::slice::from_raw_parts_mut(buf as *mut u8, count) };
-    match f.file.read_at(offset as usize, dst) {
-        Ok(n) => n as isize,
-        Err(e) => fail(map_fs_err(e)),
+    match clone_fd_kind(fd) {
+        Some(DescKind::File(file_arc)) => {
+            let _vfs = VFS_LOCK.lock();
+            let f = file_arc.lock();
+            if (f.flags & O_ACCMODE) == O_WRONLY {
+                return fail(EBADF);
+            }
+            match f.file.read_at(offset as usize, dst) {
+                Ok(n) => n as isize,
+                Err(e) => fail(map_fs_err(e)),
+            }
+        }
+        Some(DescKind::Shm(shm_arc)) => {
+            let mut s = shm_arc.lock();
+            let off = offset as usize;
+            let vis = s.visible_size;
+            if off >= vis || dst.is_empty() {
+                return 0;
+            }
+            let take = dst.len().min(vis - off);
+            let Some(full) = s.as_slice_full() else {
+                return fail(EIO);
+            };
+            dst[..take].copy_from_slice(&full[off..off + take]);
+            take as isize
+        }
+        Some(
+            DescKind::PipeRead { .. }
+            | DescKind::PipeWrite { .. }
+            | DescKind::UnixPair { .. }
+            | DescKind::CrossIpc(_)
+            | DescKind::Socket(_),
+        ) => fail(ESPIPE),
+        _ => fail(EBADF),
     }
 }
 
@@ -646,21 +1123,50 @@ pub unsafe extern "C" fn pwrite(fd: c_int, buf: *const c_void, count: usize, off
     if buf.is_null() && count > 0 {
         return fail(EFAULT);
     }
-    let file_rc = match io_state().get(fd) {
-        Some(FdEntry { kind: DescKind::File(f), .. }) => f.clone(),
-        Some(FdEntry { kind: DescKind::PipeRead { .. } | DescKind::PipeWrite { .. } | DescKind::Socket(_), .. }) => {
-            return fail(ESPIPE)
-        }
-        _ => return fail(EBADF),
-    };
-    let mut f = file_rc.borrow_mut();
-    if (f.flags & O_ACCMODE) == O_RDONLY {
-        return fail(EBADF);
-    }
     let src = if count == 0 { &[][..] } else { core::slice::from_raw_parts(buf as *const u8, count) };
-    match f.file.write_at(offset as usize, src) {
-        Ok(n) => n as isize,
-        Err(e) => fail(map_fs_err(e)),
+    match clone_fd_kind(fd) {
+        Some(DescKind::File(file_arc)) => {
+            let _vfs = VFS_LOCK.lock();
+            let mut f = file_arc.lock();
+            if (f.flags & O_ACCMODE) == O_RDONLY {
+                return fail(EBADF);
+            }
+            match f.file.write_at(offset as usize, src) {
+                Ok(n) => n as isize,
+                Err(e) => fail(map_fs_err(e)),
+            }
+        }
+        Some(DescKind::Shm(shm_arc)) => {
+            let mut s = shm_arc.lock();
+            if !s.writable {
+                return fail(EBADF);
+            }
+            if src.is_empty() {
+                return 0;
+            }
+            let off = offset as usize;
+            let Some(end) = off.checked_add(src.len()) else {
+                return fail(EFBIG);
+            };
+            if end > s.visible_size {
+                if let Err(e) = s.resize(end) {
+                    return fail(e);
+                }
+            }
+            let Some(full) = s.as_mut_slice_full() else {
+                return fail(EIO);
+            };
+            full[off..end].copy_from_slice(src);
+            src.len() as isize
+        }
+        Some(
+            DescKind::PipeRead { .. }
+            | DescKind::PipeWrite { .. }
+            | DescKind::UnixPair { .. }
+            | DescKind::CrossIpc(_)
+            | DescKind::Socket(_),
+        ) => fail(ESPIPE),
+        _ => fail(EBADF),
     }
 }
 
@@ -712,69 +1218,65 @@ pub unsafe extern "C" fn writev(fd: c_int, iov: *const Iovec, iovcnt: c_int) -> 
 
 #[no_mangle]
 pub extern "C" fn lseek(fd: c_int, offset: i64, whence: c_int) -> i64 {
-    let file_rc = match io_state().get(fd) {
-        Some(FdEntry { kind: DescKind::File(f), .. }) => f.clone(),
+    match clone_fd_kind(fd) {
+        Some(DescKind::File(file_arc)) => {
+            let mut f = file_arc.lock();
+            let base: i64 = match whence {
+                SEEK_SET => 0,
+                SEEK_CUR => f.offset as i64,
+                SEEK_END => f.file.size() as i64,
+                _ => {
+                    set_errno(EINVAL);
+                    return -1;
+                }
+            };
+            let Some(next) = base.checked_add(offset).filter(|&p| p >= 0) else {
+                set_errno(EINVAL);
+                return -1;
+            };
+            f.offset = next as usize;
+            next
+        }
+        Some(DescKind::Shm(shm_arc)) => {
+            let mut s = shm_arc.lock();
+            let base: i64 = match whence {
+                SEEK_SET => 0,
+                SEEK_CUR => s.offset as i64,
+                SEEK_END => s.visible_size as i64,
+                _ => {
+                    set_errno(EINVAL);
+                    return -1;
+                }
+            };
+            let Some(next) = base.checked_add(offset).filter(|&p| p >= 0) else {
+                set_errno(EINVAL);
+                return -1;
+            };
+            s.offset = next as usize;
+            next
+        }
         Some(_) => {
             set_errno(ESPIPE);
-            return -1;
+            -1
         }
         None => {
             set_errno(EBADF);
-            return -1;
+            -1
         }
-    };
-    let mut f = file_rc.borrow_mut();
-    let base: i64 = match whence {
-        SEEK_SET => 0,
-        SEEK_CUR => f.offset as i64,
-        SEEK_END => f.file.size() as i64,
-        _ => {
-            set_errno(EINVAL);
-            return -1;
-        }
-    };
-    let Some(next) = base.checked_add(offset).filter(|&p| p >= 0) else {
-        set_errno(EINVAL);
-        return -1;
-    };
-    f.offset = next as usize;
-    next
-}
-
-fn clone_entry_bump_refs(entry: &FdEntry, cloexec: bool) -> FdEntry {
-    match &entry.kind {
-        DescKind::PipeRead { pipe, .. } => pipe.borrow_mut().readers += 1,
-        DescKind::PipeWrite { pipe, .. } => pipe.borrow_mut().writers += 1,
-        DescKind::UnixPair { rx, tx, .. } => {
-            rx.borrow_mut().readers += 1;
-            tx.borrow_mut().writers += 1;
-        }
-        _ => {}
     }
-    FdEntry { kind: entry.kind.clone(), cloexec }
 }
 
 #[no_mangle]
 pub extern "C" fn dup(oldfd: c_int) -> c_int {
-    let st = io_state();
-    let Some(existing) = st.get(oldfd).cloned() else {
+    let Some(existing) = clone_fd_entry(oldfd) else {
         return fail_i32(EBADF);
     };
     let next = clone_entry_bump_refs(&existing, false);
-    match st.alloc_fd(0, next) {
+    match install_fd_entry(0, next) {
         Ok(fd) => fd,
         Err(e) => {
-            // Undo ref bump if table was full.
-            if let Some(slot) = st.get(oldfd) {
-                match &slot.kind {
-                    DescKind::PipeRead { pipe, .. } => pipe.borrow_mut().readers -= 1,
-                    DescKind::PipeWrite { pipe, .. } => pipe.borrow_mut().writers -= 1,
-                    DescKind::UnixPair { rx, tx, .. } => {
-                        rx.borrow_mut().readers -= 1;
-                        tx.borrow_mut().writers -= 1;
-                    }
-                    _ => {}
-                }
+            if let Some(again) = clone_fd_entry(oldfd) {
+                drop_fd_entry(FdEntry { kind: again.kind, cloexec: false });
             }
             fail_i32(e)
         }
@@ -786,15 +1288,17 @@ pub extern "C" fn dup2(oldfd: c_int, newfd: c_int) -> c_int {
     if newfd < 0 || (newfd as usize) >= MAX_FDS {
         return fail_i32(EBADF);
     }
-    let st = io_state();
-    let Some(existing) = st.get(oldfd).cloned() else {
+    let Some(existing) = clone_fd_entry(oldfd) else {
         return fail_i32(EBADF);
     };
     if oldfd == newfd {
         return newfd;
     }
-    let _ = st.close_slot(newfd);
-    st.fds[newfd as usize] = Some(clone_entry_bump_refs(&existing, false));
+    let bumped = clone_entry_bump_refs(&existing, false);
+    let old_in_dst = with_io(|st| st.fds[newfd as usize].replace(bumped));
+    if let Some(prev) = old_in_dst {
+        drop_fd_entry(prev);
+    }
     newfd
 }
 
@@ -805,8 +1309,7 @@ pub unsafe extern "C" fn fcntl(fd: c_int, cmd: c_int, mut args: ...) -> c_int {
         F_GETLK | F_SETLK | F_SETLKW => args.next_arg::<*mut Flock>() as usize,
         _ => 0,
     };
-    let st = io_state();
-    let Some(existing) = st.get(fd).cloned() else {
+    let Some(existing) = clone_fd_entry(fd) else {
         return fail_i32(EBADF);
     };
     match cmd {
@@ -815,45 +1318,59 @@ pub unsafe extern "C" fn fcntl(fd: c_int, cmd: c_int, mut args: ...) -> c_int {
                 return fail_i32(EINVAL);
             }
             let next = clone_entry_bump_refs(&existing, cmd == F_DUPFD_CLOEXEC);
-            match st.alloc_fd(arg, next) {
+            match install_fd_entry(arg, next) {
                 Ok(nfd) => nfd,
-                Err(e) => fail_i32(e),
+                Err(e) => {
+                    drop_fd_entry(FdEntry { kind: existing.kind, cloexec: false });
+                    fail_i32(e)
+                }
             }
         }
         F_GETFD => c_int::from(existing.cloexec) * FD_CLOEXEC,
         F_SETFD => {
-            if let Some(slot) = st.fds[fd as usize].as_mut() {
-                slot.cloexec = (arg as c_int & FD_CLOEXEC) != 0;
-            }
+            with_io(|st| {
+                if let Some(slot) = st.fds[fd as usize].as_mut() {
+                    slot.cloexec = (arg as c_int & FD_CLOEXEC) != 0;
+                }
+            });
             0
         }
         F_GETFL => match &existing.kind {
-            DescKind::File(f) => f.borrow().flags,
+            DescKind::File(f) => f.lock().flags,
             DescKind::PipeRead { flags, .. } | DescKind::PipeWrite { flags, .. } | DescKind::UnixPair { flags, .. } => *flags,
-            DescKind::Socket(s) => s.borrow().flags,
+            DescKind::CrossIpc(end) => end.get_flags(),
+            DescKind::Shm(s) => {
+                if s.lock().writable { O_RDWR } else { O_RDONLY }
+            }
+            DescKind::Socket(s) => s.lock().flags,
             DescKind::ConsoleIn | DescKind::Dir(_) => O_RDONLY,
             DescKind::ConsoleOut => O_WRONLY,
         },
         F_SETFL => {
             let nb = (arg as c_int) & O_NONBLOCK;
-            if let Some(slot) = st.fds[fd as usize].as_mut() {
-                match &mut slot.kind {
-                    DescKind::File(f) => {
-                        let mut b = f.borrow_mut();
-                        b.flags = (b.flags & !O_NONBLOCK) | nb;
+            with_io(|st| {
+                if let Some(slot) = st.fds[fd as usize].as_mut() {
+                    match &mut slot.kind {
+                        DescKind::File(f) => {
+                            let mut b = f.lock();
+                            b.flags = (b.flags & !O_NONBLOCK) | nb;
+                        }
+                        DescKind::PipeRead { flags, .. }
+                        | DescKind::PipeWrite { flags, .. }
+                        | DescKind::UnixPair { flags, .. } => {
+                            *flags = (*flags & !O_NONBLOCK) | nb;
+                        }
+                        DescKind::CrossIpc(end) => {
+                            end.set_nonblocking(nb != 0);
+                        }
+                        DescKind::Socket(s) => {
+                            let mut b = s.lock();
+                            b.flags = (b.flags & !O_NONBLOCK) | nb;
+                        }
+                        _ => {}
                     }
-                    DescKind::PipeRead { flags, .. }
-                    | DescKind::PipeWrite { flags, .. }
-                    | DescKind::UnixPair { flags, .. } => {
-                        *flags = (*flags & !O_NONBLOCK) | nb;
-                    }
-                    DescKind::Socket(s) => {
-                        let mut b = s.borrow_mut();
-                        b.flags = (b.flags & !O_NONBLOCK) | nb;
-                    }
-                    _ => {}
                 }
-            }
+            });
             0
         }
         F_GETLK | F_SETLK | F_SETLKW => {
@@ -861,11 +1378,12 @@ pub unsafe extern "C" fn fcntl(fd: c_int, cmd: c_int, mut args: ...) -> c_int {
             if fl_ptr.is_null() {
                 return fail_i32(EFAULT);
             }
-            let DescKind::File(file_rc) = &existing.kind else {
+            let DescKind::File(file_arc) = &existing.kind else {
                 return fail_i32(EBADF);
             };
-            let mut b = file_rc.borrow_mut();
-            let fl = unsafe { &mut *fl_ptr };
+            let _vfs = VFS_LOCK.lock();
+            let mut b = file_arc.lock();
+            let fl = &mut *fl_ptr;
             let base: i64 = match c_int::from(fl.l_whence) {
                 SEEK_SET => 0,
                 SEEK_CUR => b.offset as i64,
@@ -900,7 +1418,6 @@ pub unsafe extern "C" fn fcntl(fd: c_int, cmd: c_int, mut args: ...) -> c_int {
                 if !matches!(fl.l_type, F_RDLCK | F_WRLCK) {
                     return fail_i32(EINVAL);
                 }
-                // Single-process POSIX advisory lock table: locks held by this same process never block itself.
                 fl.l_type = F_UNLCK;
                 return 0;
             }
@@ -954,16 +1471,15 @@ pub unsafe extern "C" fn pipe2(pipefd: *mut c_int, flags: c_int) -> c_int {
     }
     let cloexec = (flags & O_CLOEXEC) != 0;
     let fl = flags & O_NONBLOCK;
-    let buf = Rc::new(RefCell::new(PipeBuffer::new()));
-    let st = io_state();
-    let rfd = match st.alloc_fd(3, FdEntry { kind: DescKind::PipeRead { pipe: buf.clone(), flags: O_RDONLY | fl }, cloexec }) {
+    let chan = Arc::new(PipeChannel::new());
+    let rfd = match install_fd_entry(3, FdEntry { kind: DescKind::PipeRead { pipe: Arc::clone(&chan), flags: O_RDONLY | fl }, cloexec }) {
         Ok(fd) => fd,
         Err(e) => return fail_i32(e),
     };
-    let wfd = match st.alloc_fd(3, FdEntry { kind: DescKind::PipeWrite { pipe: buf, flags: O_WRONLY | fl }, cloexec }) {
+    let wfd = match install_fd_entry(3, FdEntry { kind: DescKind::PipeWrite { pipe: chan, flags: O_WRONLY | fl }, cloexec }) {
         Ok(fd) => fd,
         Err(e) => {
-            let _ = st.close_slot(rfd);
+            let _ = close(rfd);
             return fail_i32(e);
         }
     };
@@ -985,10 +1501,15 @@ pub unsafe extern "C" fn stat(pathname: *const c_char, statbuf: *mut Stat) -> c_
     let Some(raw) = c_str_slice(pathname) else {
         return fail_i32(EFAULT);
     };
-    let Ok(resolved) = resolve_path(&io_state().cwd, raw) else {
+    let cwd = with_io(|st| st.cwd.clone());
+    let Ok(resolved) = resolve_path(&cwd, raw) else {
         return fail_i32(EINVAL);
     };
-    match fs::metadata(&resolved) {
+    let res = {
+        let _vfs = VFS_LOCK.lock();
+        fs::metadata(&resolved)
+    };
+    match res {
         Ok(meta) => {
             *statbuf = metadata_to_stat(meta, fnv1a(&resolved));
             0
@@ -999,7 +1520,6 @@ pub unsafe extern "C" fn stat(pathname: *const c_char, statbuf: *mut Stat) -> c_
 
 #[no_mangle]
 pub unsafe extern "C" fn lstat(pathname: *const c_char, statbuf: *mut Stat) -> c_int {
-    // FAT and MIND Core VFS have no symbolic links.
     stat(pathname, statbuf)
 }
 
@@ -1008,16 +1528,17 @@ pub unsafe extern "C" fn fstat(fd: c_int, statbuf: *mut Stat) -> c_int {
     if statbuf.is_null() {
         return fail_i32(EFAULT);
     }
-    let Some(entry) = io_state().get(fd).cloned() else {
+    let Some(kind) = clone_fd_kind(fd) else {
         return fail_i32(EBADF);
     };
-    match entry.kind {
+    match kind {
         DescKind::ConsoleIn | DescKind::ConsoleOut => {
             *statbuf = Stat { st_dev: 1, st_ino: (fd as u64) + 1, st_mode: S_IFCHR | 0o666, st_nlink: 1, st_blksize: 4096, ..Stat::default() };
             0
         }
         DescKind::File(f) => {
-            let b = f.borrow();
+            let _vfs = VFS_LOCK.lock();
+            let b = f.lock();
             match b.file.metadata() {
                 Ok(meta) => {
                     *statbuf = metadata_to_stat(meta, fnv1a(&b.path));
@@ -1026,30 +1547,59 @@ pub unsafe extern "C" fn fstat(fd: c_int, statbuf: *mut Stat) -> c_int {
                 Err(e) => fail_i32(map_fs_err(e)),
             }
         }
+        DescKind::Shm(s) => {
+            let b = s.lock();
+            let sz = b.visible_size as i64;
+            *statbuf = Stat {
+                st_dev: 2,
+                st_ino: Arc::as_ptr(&s) as u64,
+                st_mode: S_IFREG | if b.writable { 0o600 } else { 0o400 },
+                st_nlink: 1,
+                st_size: sz,
+                st_blksize: 4096,
+                st_blocks: (sz + 511) / 512,
+                ..Stat::default()
+            };
+            0
+        }
         DescKind::Dir(d) => {
-            let b = d.borrow();
+            let b = d.lock();
             *statbuf = Stat { st_dev: 1, st_ino: fnv1a(&b.path).max(1), st_mode: S_IFDIR | 0o755, st_nlink: 2, st_blksize: 4096, ..Stat::default() };
             0
         }
         DescKind::PipeRead { pipe, .. } | DescKind::PipeWrite { pipe, .. } => {
+            let avail = pipe.inner.lock().0.readable_bytes() as i64;
             *statbuf = Stat {
                 st_dev: 1,
-                st_ino: Rc::as_ptr(&pipe) as u64,
+                st_ino: Arc::as_ptr(&pipe) as u64,
                 st_mode: S_IFIFO | 0o600,
                 st_nlink: 1,
-                st_size: pipe.borrow().readable_bytes() as i64,
+                st_size: avail,
                 st_blksize: 4096,
                 ..Stat::default()
             };
             0
         }
         DescKind::UnixPair { rx, .. } => {
+            let avail = rx.inner.lock().0.readable_bytes() as i64;
             *statbuf = Stat {
                 st_dev: 1,
-                st_ino: Rc::as_ptr(&rx) as u64,
+                st_ino: Arc::as_ptr(&rx) as u64,
                 st_mode: S_IFSOCK | 0o600,
                 st_nlink: 1,
-                st_size: rx.borrow().readable_bytes() as i64,
+                st_size: avail,
+                st_blksize: 4096,
+                ..Stat::default()
+            };
+            0
+        }
+        DescKind::CrossIpc(end) => {
+            *statbuf = Stat {
+                st_dev: 1,
+                st_ino: Arc::as_ptr(&end) as u64,
+                st_mode: S_IFSOCK | 0o600,
+                st_nlink: 1,
+                st_size: end.readable_bytes() as i64,
                 st_blksize: 4096,
                 ..Stat::default()
             };
@@ -1058,7 +1608,7 @@ pub unsafe extern "C" fn fstat(fd: c_int, statbuf: *mut Stat) -> c_int {
         DescKind::Socket(s) => {
             *statbuf = Stat {
                 st_dev: 1,
-                st_ino: Rc::as_ptr(&s) as u64,
+                st_ino: Arc::as_ptr(&s) as u64,
                 st_mode: S_IFSOCK | 0o600,
                 st_nlink: 1,
                 st_blksize: 4096,
@@ -1077,22 +1627,28 @@ pub extern "C" fn ftruncate(fd: c_int, length: i64) -> c_int {
     if length > i64::from(u32::MAX) {
         return fail_i32(EFBIG);
     }
-    let file_rc = match io_state().get(fd) {
-        Some(FdEntry { kind: DescKind::File(f), .. }) => f.clone(),
-        _ => return fail_i32(EBADF),
-    };
-    let mut b = file_rc.borrow_mut();
-    if (b.flags & O_ACCMODE) == O_RDONLY {
-        return fail_i32(EINVAL);
-    }
-    match b.file.truncate(length as usize) {
-        Ok(()) => {
-            if b.offset > (length as usize) {
-                b.offset = length as usize;
+    match clone_fd_kind(fd) {
+        Some(DescKind::File(file_arc)) => {
+            let _vfs = VFS_LOCK.lock();
+            let mut b = file_arc.lock();
+            if (b.flags & O_ACCMODE) == O_RDONLY {
+                return fail_i32(EINVAL);
             }
-            0
+            match b.file.truncate(length as usize) {
+                Ok(()) => {
+                    if b.offset > (length as usize) {
+                        b.offset = length as usize;
+                    }
+                    0
+                }
+                Err(e) => fail_i32(map_fs_err(e)),
+            }
         }
-        Err(e) => fail_i32(map_fs_err(e)),
+        Some(DescKind::Shm(shm_arc)) => match shm_arc.lock().resize(length as usize) {
+            Ok(()) => 0,
+            Err(e) => fail_i32(e),
+        },
+        _ => fail_i32(EBADF),
     }
 }
 
@@ -1117,13 +1673,18 @@ pub unsafe extern "C" fn access(pathname: *const c_char, _mode: c_int) -> c_int 
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn mkdir(pathname: *const c_char, _mode: u32) -> c_int {
+pub unsafe extern "C" fn mkdirat(dirfd: c_int, pathname: *const c_char, _mode: u32) -> c_int {
     let Some(raw) = c_str_slice(pathname) else {
         return fail_i32(EFAULT);
     };
-    let Ok(resolved) = resolve_path(&io_state().cwd, raw) else {
+    let base = match base_for_at(dirfd) {
+        Ok(b) => b,
+        Err(e) => return fail_i32(e),
+    };
+    let Ok(resolved) = resolve_path(&base, raw) else {
         return fail_i32(EINVAL);
     };
+    let _vfs = VFS_LOCK.lock();
     if fs::metadata(&resolved).is_ok() {
         return fail_i32(EEXIST);
     }
@@ -1134,13 +1695,20 @@ pub unsafe extern "C" fn mkdir(pathname: *const c_char, _mode: u32) -> c_int {
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn mkdir(pathname: *const c_char, mode: u32) -> c_int {
+    mkdirat(AT_FDCWD, pathname, mode)
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn unlink(pathname: *const c_char) -> c_int {
     let Some(raw) = c_str_slice(pathname) else {
         return fail_i32(EFAULT);
     };
-    let Ok(resolved) = resolve_path(&io_state().cwd, raw) else {
+    let cwd = with_io(|st| st.cwd.clone());
+    let Ok(resolved) = resolve_path(&cwd, raw) else {
         return fail_i32(EINVAL);
     };
+    let _vfs = VFS_LOCK.lock();
     if let Ok(meta) = fs::metadata(&resolved) {
         if meta.is_dir {
             return fail_i32(EISDIR);
@@ -1157,9 +1725,11 @@ pub unsafe extern "C" fn rmdir(pathname: *const c_char) -> c_int {
     let Some(raw) = c_str_slice(pathname) else {
         return fail_i32(EFAULT);
     };
-    let Ok(resolved) = resolve_path(&io_state().cwd, raw) else {
+    let cwd = with_io(|st| st.cwd.clone());
+    let Ok(resolved) = resolve_path(&cwd, raw) else {
         return fail_i32(EINVAL);
     };
+    let _vfs = VFS_LOCK.lock();
     match fs::metadata(&resolved) {
         Ok(meta) if !meta.is_dir => return fail_i32(ENOTDIR),
         Err(e) => return fail_i32(map_fs_err(e)),
@@ -1176,7 +1746,7 @@ pub unsafe extern "C" fn rename(oldpath: *const c_char, newpath: *const c_char) 
     let (Some(old_raw), Some(new_raw)) = (c_str_slice(oldpath), c_str_slice(newpath)) else {
         return fail_i32(EFAULT);
     };
-    let cwd = io_state().cwd.clone();
+    let cwd = with_io(|st| st.cwd.clone());
     let (Ok(old_res), Ok(new_res)) = (resolve_path(&cwd, old_raw), resolve_path(&cwd, new_raw)) else {
         return fail_i32(EINVAL);
     };
@@ -1185,7 +1755,7 @@ pub unsafe extern "C" fn rename(oldpath: *const c_char, newpath: *const c_char) 
     if !v1.eq_ignore_ascii_case(v2) {
         return fail_i32(EXDEV);
     }
-    // POSIX `rename` atomically replaces an existing destination file if present.
+    let _vfs = VFS_LOCK.lock();
     if let Ok(meta) = fs::metadata(&new_res) {
         if !meta.is_dir {
             let _ = fs::remove(&new_res);
@@ -1199,16 +1769,23 @@ pub unsafe extern "C" fn rename(oldpath: *const c_char, newpath: *const c_char) 
 
 #[no_mangle]
 pub extern "C" fn fsync(fd: c_int) -> c_int {
-    match io_state().get(fd).cloned().map(|e| e.kind) {
-        Some(DescKind::File(f)) => match f.borrow().file.flush() {
-            Ok(()) => 0,
-            Err(e) => fail_i32(map_fs_err(e)),
-        },
-        Some(DescKind::Dir(d)) => match Dir::open(&d.borrow().path).and_then(|dir| dir.flush()) {
-            Ok(()) => 0,
-            Err(e) => fail_i32(map_fs_err(e)),
-        },
-        Some(DescKind::ConsoleIn | DescKind::ConsoleOut) => 0,
+    match clone_fd_kind(fd) {
+        Some(DescKind::File(f)) => {
+            let _vfs = VFS_LOCK.lock();
+            match f.lock().file.flush() {
+                Ok(()) => 0,
+                Err(e) => fail_i32(map_fs_err(e)),
+            }
+        }
+        Some(DescKind::Dir(d)) => {
+            let path = d.lock().path.clone();
+            let _vfs = VFS_LOCK.lock();
+            match Dir::open(&path).and_then(|dir| dir.flush()) {
+                Ok(()) => 0,
+                Err(e) => fail_i32(map_fs_err(e)),
+            }
+        }
+        Some(DescKind::ConsoleIn | DescKind::ConsoleOut | DescKind::Shm(_)) => 0,
         Some(_) => fail_i32(EINVAL),
         None => fail_i32(EBADF),
     }
@@ -1221,24 +1798,23 @@ pub extern "C" fn fdatasync(fd: c_int) -> c_int {
 
 #[no_mangle]
 pub extern "C" fn umask(mask: u32) -> u32 {
-    let st = io_state();
-    let prev = st.umask_bits;
-    st.umask_bits = mask & 0o777;
-    prev
+    with_io(|st| {
+        let prev = st.umask_bits;
+        st.umask_bits = mask & 0o777;
+        prev
+    })
 }
 
-/// FAT/VFS-honest `chmod`: verifies `pathname` exists within the granted VFS scope (FAT stores no POSIX mode bits).
 #[no_mangle]
 pub unsafe extern "C" fn chmod(pathname: *const c_char, _mode: u32) -> c_int {
     let mut st = Stat::default();
     stat(pathname, &mut st)
 }
 
-/// FAT/VFS-honest `fchmod`: verifies `fd` refers to a valid open file or directory.
 #[no_mangle]
 pub extern "C" fn fchmod(fd: c_int, _mode: u32) -> c_int {
-    match io_state().get(fd).map(|e| &e.kind) {
-        Some(DescKind::File(_) | DescKind::Dir(_)) => 0,
+    match clone_fd_kind(fd) {
+        Some(DescKind::File(_) | DescKind::Dir(_) | DescKind::Shm(_)) => 0,
         Some(_) => fail_i32(EINVAL),
         None => fail_i32(EBADF),
     }
@@ -1249,13 +1825,17 @@ pub unsafe extern "C" fn chdir(path: *const c_char) -> c_int {
     let Some(raw) = c_str_slice(path) else {
         return fail_i32(EFAULT);
     };
-    let st = io_state();
-    let Ok(resolved) = resolve_path(&st.cwd, raw) else {
+    let cwd = with_io(|st| st.cwd.clone());
+    let Ok(resolved) = resolve_path(&cwd, raw) else {
         return fail_i32(EINVAL);
     };
-    match fs::metadata(&resolved) {
-        Ok(meta) if meta.is_dir => {
-            st.cwd = resolved;
+    let meta = {
+        let _vfs = VFS_LOCK.lock();
+        fs::metadata(&resolved)
+    };
+    match meta {
+        Ok(m) if m.is_dir => {
+            with_io(|st| st.cwd = resolved);
             0
         }
         Ok(_) => fail_i32(ENOTDIR),
@@ -1265,7 +1845,8 @@ pub unsafe extern "C" fn chdir(path: *const c_char) -> c_int {
 
 #[no_mangle]
 pub unsafe extern "C" fn getcwd(buf: *mut c_char, size: usize) -> *mut c_char {
-    let disp = to_posix_display(&io_state().cwd);
+    let cwd = with_io(|st| st.cwd.clone());
+    let disp = to_posix_display(&cwd);
     let need = disp.len() + 1;
     if !buf.is_null() {
         if size < need {
@@ -1293,7 +1874,7 @@ pub unsafe extern "C" fn getcwd(buf: *mut c_char, size: usize) -> *mut c_char {
 
 #[no_mangle]
 pub extern "C" fn isatty(fd: c_int) -> c_int {
-    match io_state().get(fd).map(|e| &e.kind) {
+    match clone_fd_kind(fd) {
         Some(DescKind::ConsoleIn | DescKind::ConsoleOut) => 1,
         Some(_) => {
             set_errno(ENOTTY);
@@ -1306,7 +1887,6 @@ pub extern "C" fn isatty(fd: c_int) -> c_int {
     }
 }
 
-/// `DIR` handle returned by `opendir`.
 pub struct DirStream {
     fd: c_int,
 }
@@ -1322,8 +1902,8 @@ pub unsafe extern "C" fn opendir(name: *const c_char) -> *mut DirStream {
 
 #[no_mangle]
 pub unsafe extern "C" fn fdopendir(fd: c_int) -> *mut DirStream {
-    match io_state().get(fd) {
-        Some(FdEntry { kind: DescKind::Dir(_), .. }) => Box::into_raw(Box::new(DirStream { fd })),
+    match clone_fd_kind(fd) {
+        Some(DescKind::Dir(_)) => Box::into_raw(Box::new(DirStream { fd })),
         Some(_) => {
             set_errno(ENOTDIR);
             ptr::null_mut()
@@ -1341,14 +1921,14 @@ pub unsafe extern "C" fn readdir(dirp: *mut DirStream) -> *mut Dirent {
         set_errno(EBADF);
         return ptr::null_mut();
     }
-    let dir_rc = match io_state().get((*dirp).fd) {
-        Some(FdEntry { kind: DescKind::Dir(d), .. }) => d.clone(),
+    let dir_arc = match clone_fd_kind((*dirp).fd) {
+        Some(DescKind::Dir(d)) => d,
         _ => {
             set_errno(EBADF);
             return ptr::null_mut();
         }
     };
-    let mut d = dir_rc.borrow_mut();
+    let mut d = dir_arc.lock();
     if d.index >= d.items.len() {
         return ptr::null_mut();
     }
@@ -1367,8 +1947,8 @@ pub unsafe extern "C" fn rewinddir(dirp: *mut DirStream) {
     if dirp.is_null() {
         return;
     }
-    if let Some(FdEntry { kind: DescKind::Dir(d), .. }) = io_state().get((*dirp).fd) {
-        d.borrow_mut().index = 0;
+    if let Some(DescKind::Dir(d)) = clone_fd_kind((*dirp).fd) {
+        d.lock().index = 0;
     }
 }
 
@@ -1447,7 +2027,7 @@ pub extern "C" fn sysconf(name: c_int) -> c_long {
     }
 }
 
-/// Honest `ENOSYS` stubs for process creation until `KRN` adds package-scoped helper spawning (MC-12.3).
+/// Arbitrary POSIX `fork` does not exist on MIND Core (`MC-12.3`); package helpers spawn via `<sys/mind_helper.h>`.
 #[no_mangle]
 pub extern "C" fn fork() -> c_int {
     fail_i32(ENOSYS)

@@ -259,6 +259,25 @@ fn test_math_accuracy() {
         assert!((math_c::cos(angle) - angle.cos()).abs() < 1e-8);
     }
     assert!((math_c::atan2(1.0, 1.0) - std::f64::consts::FRAC_PI_4).abs() < 1e-8);
+    assert_eq!(math_c::lround(2.5), 3);
+    assert_eq!(math_c::lround(-2.5), -3);
+    assert_eq!(math_c::llroundf(3.5f32), 4);
+    assert_eq!(math_c::lrint(2.5), 2);
+    assert_eq!(math_c::llrint(3.5), 4);
+    let mut ip = 0.0f64;
+    let fp = unsafe { math_c::modf(-3.25, &mut ip) };
+    assert_eq!(ip, -3.0);
+    assert!((fp - (-0.25)).abs() < eps);
+    let mut ipf = 0.0f32;
+    let fpf = unsafe { math_c::modff(7.5f32, &mut ipf) };
+    assert_eq!(ipf, 7.0f32);
+    assert!((fpf - 0.5f32).abs() < 1e-6);
+    assert_eq!(math_c::fdim(5.0, 2.0), 3.0);
+    assert_eq!(math_c::fdim(2.0, 5.0), 0.0);
+    assert!((math_c::remainder(5.0, 2.0) - 1.0).abs() < eps);
+    assert!((math_c::remainder(7.0, 2.0) - (-1.0)).abs() < eps);
+    assert!(math_c::nextafter(1.0, 2.0) > 1.0);
+    assert!(math_c::nextafterf(1.0f32, 0.0f32) < 1.0f32);
 }
 
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
@@ -1921,6 +1940,152 @@ fn test_cross_toolchain_c11_and_cxx23_elfs() {
             .expect("invoke check_elf.py on stripped cmkguest.elf");
         assert!(cmk_check.success(), "check_elf.py failed on stripped CMake ELF for {arch}");
 
+        // Cross-compile `<sys/mind_helper.h>` package Hub & zero-ambient-slot Helper (`650-DEV-0018`, `264-KRN-0358`).
+        let hub_src = root.join("ports/posix/tests/pkg_hub_smoke.c");
+        let helper_src = root.join("ports/posix/tests/pkg_helper_smoke.c");
+        let hub_out = base_out.join(format!("pkghub_{arch}.elf"));
+        let helper_out = base_out.join(format!("phelper_{arch}.elf"));
+        for (src, dst) in [(&hub_src, &hub_out), (&helper_src, &helper_out)] {
+            let st = Command::new(&mind_cc)
+                .arg("--arch")
+                .arg(arch)
+                .arg("-O2")
+                .arg(src)
+                .arg("-o")
+                .arg(dst)
+                .status()
+                .expect("invoke mind-cc on package helper test");
+            assert!(st.success(), "mind-cc failed on {} for {arch}", src.display());
+            let chk = Command::new("python3")
+                .arg("-B")
+                .arg(&check_elf)
+                .arg("--arch")
+                .arg(arch)
+                .arg(dst)
+                .status()
+                .expect("check_elf.py on package helper ELF");
+            assert!(chk.success(), "check_elf.py failed on {} for {arch}", dst.display());
+        }
+
+        // Verify ABI-54 ELF64 `PT_TLS` (`p_type == 7`) and 36-byte `PT_NOTE` (`p_type == 4`, `"MIND\0"`, `MINDREQ1`)
+        // on C11 (`psmoke`), C++23 (`cxx23`), and `-Z build-std` Rust (`bstdsmk`), plus explicit refusal of legacy
+        // un-headered 16-byte `.mind_request` (`262-KRN-0356`, `650-KRN-0354`, `MC-12.4`).
+        for (label, elf_path) in [("c11", &c_out), ("cxx23", &cxx_out), ("build-std", &bstd_out)] {
+            let bytes = fs::read(elf_path).expect("read cross ELF");
+            let e_phoff = u64::from_le_bytes(bytes[32..40].try_into().unwrap()) as usize;
+            let e_phentsize = u16::from_le_bytes(bytes[54..56].try_into().unwrap()) as usize;
+            let e_phnum = u16::from_le_bytes(bytes[56..58].try_into().unwrap()) as usize;
+            let mut saw_tls = false;
+            let mut note_range = None;
+            for idx in 0..e_phnum {
+                let ph = &bytes[e_phoff + idx * e_phentsize..e_phoff + (idx + 1) * e_phentsize];
+                let p_type = u32::from_le_bytes(ph[0..4].try_into().unwrap());
+                let p_offset = u64::from_le_bytes(ph[8..16].try_into().unwrap()) as usize;
+                let p_filesz = u64::from_le_bytes(ph[32..40].try_into().unwrap()) as usize;
+                let p_memsz = u64::from_le_bytes(ph[40..48].try_into().unwrap()) as usize;
+                if p_type == 7 && p_memsz > 0 {
+                    saw_tls = true;
+                } else if p_type == 4 && p_filesz >= 36 {
+                    let note = &bytes[p_offset..p_offset + 36];
+                    if &note[0..12] == &[5, 0, 0, 0, 16, 0, 0, 0, 1, 0, 0, 0]
+                        && &note[12..17] == b"MIND\0"
+                        && &note[20..28] == b"MINDREQ1"
+                    {
+                        note_range = Some((e_phoff + idx * e_phentsize, p_offset));
+                    }
+                }
+            }
+            assert!(saw_tls, "expected PT_TLS segment in {label} ELF for {arch}");
+            assert!(note_range.is_some(), "expected 36-byte PT_NOTE MINDREQ1 in {label} ELF for {arch}");
+
+            if label == "c11" {
+                let (ph_pos, note_off) = note_range.unwrap();
+                let mut legacy_bytes = bytes.clone();
+                legacy_bytes[note_off..note_off + 16].copy_from_slice(b"MINDREQ1\x01\x00\x00\x00\x10\x00\x00\x00");
+                legacy_bytes[ph_pos + 32..ph_pos + 40].copy_from_slice(&16u64.to_le_bytes());
+                legacy_bytes[ph_pos + 40..ph_pos + 48].copy_from_slice(&16u64.to_le_bytes());
+                let legacy_path = base_out.join(format!("legacy_req_{arch}.elf"));
+                fs::write(&legacy_path, &legacy_bytes).expect("write legacy_req ELF");
+                let legacy_chk = Command::new("python3")
+                    .arg("-B")
+                    .arg(&check_elf)
+                    .arg("--arch")
+                    .arg(arch)
+                    .arg(&legacy_path)
+                    .output()
+                    .expect("run check_elf.py on legacy un-headered request ELF");
+                let _ = fs::remove_file(&legacy_path);
+                assert!(
+                    !legacy_chk.status.success(),
+                    "check_elf.py must refuse legacy un-headered 16-byte .mind_request ({arch})"
+                );
+            }
+        }
+
+        // Cross-compile a > 12 MiB C++23 ELF with > 70 sections (`262-KRN-0356`, `650-DEV-0018`).
+        let big_cpp = base_out.join(format!("big_cxx23_{arch}.cpp"));
+        let big_blob = base_out.join("big_rodata_12m5.bin");
+        if !big_blob.is_file() {
+            let mut blob = vec![0x5Au8; 12 * 1024 * 1024 + 512 * 1024];
+            blob[0..8].copy_from_slice(b"BIG12M5!");
+            let end = blob.len();
+            blob[end - 8..end].copy_from_slice(b"!END12M5");
+            fs::write(&big_blob, &blob).expect("write 12.5 MiB rodata blob");
+        }
+        let mut src_text = String::from(
+            "#include <cstdint>\n#include <cstdio>\n#include <mind/request.h>\n\
+             MIND_REQUEST(MIND_REQUEST_CONSOLE, 48);\n\
+             thread_local std::uint64_t g_big_tls = 0xB16C0DEULL;\n",
+        );
+        for sec_i in 0..72u32 {
+            src_text.push_str(&format!(
+                "__asm__(\".section .mind_meta_{sec_i:02},\\\"\\\",@progbits\\n.quad {sec_i}\\n.previous\\n\");\n\
+                 __attribute__((section(\".rodata.mind_sec_{sec_i:02}\"), used)) \
+                 static const std::uint64_t kSec{sec_i} = {sec_i}ULL + 0x1000ULL;\n"
+            ));
+        }
+        src_text.push_str(&format!(
+            "extern \"C\" __attribute__((visibility(\"hidden\"))) const unsigned char kBigBlobStart[];\n\
+             extern \"C\" __attribute__((visibility(\"hidden\"))) const unsigned char kBigBlobEnd[];\n\
+             __asm__(\".section .rodata.bigblob,\\\"a\\\",@progbits\\n\"\n\
+             \".global kBigBlobStart\\n.hidden kBigBlobStart\\nkBigBlobStart:\\n\"\n\
+             \".incbin \\\"{}\\\"\\n\"\n\
+             \".global kBigBlobEnd\\n.hidden kBigBlobEnd\\nkBigBlobEnd:\\n\"\n\
+             \".previous\\n\");\n\
+             int main() {{\n\
+                 std::uint64_t acc = g_big_tls + static_cast<std::uint64_t>(kBigBlobEnd - kBigBlobStart) + kBigBlobStart[0] + kBigBlobEnd[-1];\n",
+            big_blob.display()
+        ));
+        for sec_i in 0..72u32 {
+            src_text.push_str(&format!("    acc += kSec{sec_i};\n"));
+        }
+        src_text.push_str("    std::printf(\"BIG=%llu\\n\", static_cast<unsigned long long>(acc));\n    return 0;\n}\n");
+        fs::write(&big_cpp, &src_text).expect("write big_cxx23.cpp");
+        let big_elf = base_out.join(format!("big_cxx23_{arch}.elf"));
+        let big_st = Command::new(&mind_cxx)
+            .arg("--arch")
+            .arg(arch)
+            .arg("-O1")
+            .arg("-ffunction-sections")
+            .arg("-fdata-sections")
+            .arg("-Wl,--no-gc-sections")
+            .arg(&big_cpp)
+            .arg("-o")
+            .arg(&big_elf)
+            .status()
+            .expect("invoke mind-cxx on >12 MiB >70-section C++23 ELF");
+        assert!(big_st.success(), "mind-cxx >12 MiB C++23 link failed for {arch}");
+        let big_meta = fs::metadata(&big_elf).expect("stat big_cxx23.elf");
+        assert!(big_meta.len() > 12 * 1024 * 1024, "expected >12 MiB ELF, got {} bytes", big_meta.len());
+        let big_hdr = fs::read(&big_elf).expect("read big_cxx23.elf");
+        let big_shnum = u16::from_le_bytes(big_hdr[60..62].try_into().unwrap());
+        assert!(big_shnum > 64, "expected >64 section headers in big_cxx23.elf, got {big_shnum}");
+
+        let _ = fs::remove_file(&hub_out);
+        let _ = fs::remove_file(&helper_out);
+        let _ = fs::remove_file(&big_cpp);
+        let _ = fs::remove_file(&big_elf);
+        let _ = fs::remove_file(&big_blob);
         let _ = fs::remove_file(&c_out);
         let _ = fs::remove_file(&cxx_out);
         let _ = fs::remove_file(&guest_a);
