@@ -383,10 +383,14 @@ check_source:
     orr     w13, w0, #0x1f00000
     cmp     w24, w13
     b.ne    restore_internal
+    .ifdef SDC2_BUS
+    .include "bus.inc"
+    .else
     .ifdef SDC2_IDENT
     .include "identify.inc"
     .else
     mov     w21, #162
+    .endif
     .endif
 restore_internal:
     .ifdef SDC2_SETTLE
@@ -1032,7 +1036,13 @@ apps:
     .endif
     .endif
 delay:
+    .ifdef SDC2_BUS
+    .set SHORT_DELAY, 1
+    .endif
     .ifdef SDC2_IDENT
+    .set SHORT_DELAY, 1
+    .endif
+    .ifdef SHORT_DELAY
     /* Collapse inherited refusals into a short wait, keeping command stages distinct. */
     cmp     w2, #216
     b.hs    1f

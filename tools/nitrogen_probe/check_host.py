@@ -174,7 +174,10 @@ class RunningModel(RegisterModel):
         if pads is not None:
             cpu.mem_map(pad, 4096)
 
+        extra_access = False
+
         def observe(vm, op, address, width, value, _):
+            nonlocal extra_access
             if pads is not None and address == pad:
                 self.assertEqual(width, 4)
                 if op == UC_MEM_WRITE:
@@ -190,7 +193,8 @@ class RunningModel(RegisterModel):
                 vm.mem_write(address, word.to_bytes(4, "little"))
                 return
             if ident is not None and SD <= address < SD + 4096 and (address not in host or
-                    (address in (PRESENT, POWER, SD + 0x240) and len(clock_writes) >= 3)):
+                    (address in (PRESENT, POWER, SD + 0x240) and extra_access)):
+                extra_access = True
                 self.assertEqual((len(writes), len(pad_writes)), (7, 1))
                 data = ident(address - SD, width, value if op == UC_MEM_WRITE else None, clock_writes[-1])
                 if op != UC_MEM_WRITE:
@@ -662,6 +666,102 @@ class CycleTest(ReaderModel, RunningModel):
         self.run_clock(192, [0, 1, 0, 0x201], lambda n, i, v: 2 if n in (1, 3) else v & ~2 if n == 4 else v)
 
 
+def scripted_counter(self, cpu, counter_hz):
+    InternalTest.connect(self, cpu)
+    cpu.reg_write(UC_ARM64_REG_W1, counter_hz)
+    # Model CNTVCT at one millisecond per read, independent of emulator and host speed.
+    ticks = 0
+
+    def tick(vm, address, size, reg):
+        nonlocal ticks
+        ticks += counter_hz // 1000
+        vm.reg_write(reg, ticks)
+        vm.reg_write(UC_ARM64_REG_PC, address + size)
+
+    for off in range(64, self.end - CODE, 4):
+        word = int.from_bytes(self.image[off:off + 4], 'little')
+        if word in (0xd53be051, 0xd53be053):
+            reg = UC_ARM64_REG_X17 if word == 0xd53be051 else UC_ARM64_REG_X19
+            cpu.hook_add(UC_HOOK_CODE, tick, reg, begin=CODE + off, end=CODE + off)
+
+class BusTest(ReaderModel, RunningModel):
+    build_image = staticmethod(build.bus_image)
+    offsets = SetpointTest.offsets
+
+    def bus(self, code, on=2, off=1, acks=(5, 10), initial=None, lost=0, request=True, fault=None):
+        high = 0x1f00000
+        regs = {0x20c: 0, 0x3e: 0, 0x2f: 0, 0x24: high, 0x29: 0, 0x240: 0, 0x244: 6}
+        regs.update(initial or {})
+        before = regs.copy()
+        requests, replies, pulses = [], [], []
+
+        def access(offset, width, val, clock):
+            self.assertEqual(clock, 1)
+            self.assertEqual(width, {0x3e: 2, 0x2f: 1, 0x29: 1}.get(offset, 4))
+            if val is None:
+                if offset == fault and requests == [13]:
+                    return regs[offset] ^ 1
+                if fault == 'mask' and offset == 0x244 and len(requests) == 2:
+                    return 0
+                return regs[offset]
+            self.assertIn(offset, (0x29, 0x244, 0x248, 0x24c))
+            if offset == 0x29:
+                self.assertEqual(regs[0x244], 15)
+                self.assertEqual(val, [13, 0][len(requests)])
+                requests.append(val)
+                regs[offset] = val
+                regs[0x240] |= on if val else off
+            elif offset == 0x244:
+                self.assertIn(val, (15, before[offset]))
+                regs[offset] = val
+            elif offset == 0x248:
+                self.assertEqual(val, regs[0x240])
+                self.assertTrue(0 < val < 16)
+                pulses.append(val)
+                if len(pulses) > lost:
+                    regs[0x240] &= ~val
+            else:
+                self.assertEqual(regs[0x240], 0)
+                replies.append(val)
+
+        self.sample(code, {SD + 0x2c: 0x203, PRESENT: 0},
+                    observer=lambda cpu: scripted_counter(self, cpu, 19200000),
+                    pads=[1, 1, 0x1e01, 0x1e01, 0x1e01, 1], pull=[high] * 3,
+                    clock=([0, 1, 0, 0x201], None), ident=access)
+        self.assertEqual(requests, [13, 0] if request else [])
+        self.assertEqual(replies, list(acks))
+        self.assertEqual(regs, before)
+        return pulses
+
+    def test_bus_only_and_combined(self):
+        self.bus(60)
+        self.bus(60, on=10, off=5)
+
+    def test_no_event(self):
+        self.bus(36, on=0, off=0, acks=())
+        self.bus(66, off=0, acks=(5,))
+
+    def test_guards(self):
+        for offset, value, code in [(0x3e, 8, 12), (0x2f, 1, 12), (0x20c, 0x8000, 18),
+                                    (0x244, 0xffffffff, 18), (0x240, 1, 24), (0x29, 1, 24)]:
+            self.bus(code, initial={offset: value}, request=False, acks=())
+
+    def test_unexpected_events_declined(self):
+        self.bus(42, on=6, acks=(10, 10))
+        self.bus(42, on=4, acks=(8, 10))
+        self.bus(72, off=2)
+
+    def test_changed_state(self):
+        self.bus(48, fault=0x20c, acks=(10, 10))
+        self.bus(54, fault=0x29)
+        self.bus(54, fault=0x24)
+        self.bus(78, fault='mask')
+
+    def test_bounded_clear(self):
+        self.assertEqual(self.bus(60, lost=10), [2] * 11 + [1])
+        self.assertEqual(self.bus(72, lost=11, off=0, acks=(10,)), [2] * 12)
+
+
 class IdentifyTest(ReaderModel, RunningModel):
     build_image = staticmethod(build.identify_image)
     offsets = SetpointTest.offsets
@@ -704,22 +804,7 @@ class IdentifyTest(ReaderModel, RunningModel):
                 regs[off] = val
 
         def connect(cpu):
-            InternalTest.connect(self, cpu)
-            cpu.reg_write(UC_ARM64_REG_W1, counter_hz)
-            # Model CNTVCT at one millisecond per read, independent of emulator and host speed.
-            ticks = 0
-
-            def tick(vm, address, size, reg):
-                nonlocal ticks
-                ticks += counter_hz // 1000
-                vm.reg_write(reg, ticks)
-                vm.reg_write(UC_ARM64_REG_PC, address + size)
-
-            for off in range(64, self.end - CODE, 4):
-                word = int.from_bytes(self.image[off:off + 4], 'little')
-                if word in (0xd53be051, 0xd53be053):
-                    reg = UC_ARM64_REG_X17 if word == 0xd53be051 else UC_ARM64_REG_X19
-                    cpu.hook_add(UC_HOOK_CODE, tick, reg, begin=CODE + off, end=CODE + off)
+            scripted_counter(self, cpu, counter_hz)
 
         seq = [0, 1] + ([5, 1] if output else []) + [0, 0x201]
         self.sample(code, {SD + 0x2c: 0x203, PRESENT: 0}, observer=connect,
