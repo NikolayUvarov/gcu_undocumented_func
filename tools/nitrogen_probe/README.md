@@ -521,3 +521,38 @@ Subtract 288 for the original stage (36–90). Code 174 also covers a
 persistent inhibit when output stop failed or no command was attempted.
 An unconfirmed signal mask takes priority over the other statuses.
 The virtual counter in IdentifyTest advances by 1 ms on each read.
+
+### SDCC2 power event probe, RAM boot only
+
+Build with `--sdc2-bus` for nitrogen. This is independent of the
+command probe. Keep card clock output disabled. No SD command, data
+transfer, regulator change, voltage switch or eMMC access. Refuse
+unless both PLDO enable bits and repeated 2960 mV settings, idle
+high lines, inactive transfers, internal clock and initial power
+state agree. These are settings, not measurements.
+
+Register facts from Linux v6.12 (GPL-2.0-only),
+[sdhci-msm.c](https://github.com/torvalds/linux/blob/v6.12/drivers/mmc/host/sdhci-msm.c)
+(v5 offsets, handling power events, single write and set_power hook),
+[sdhci.c](https://github.com/torvalds/linux/blob/v6.12/drivers/mmc/host/sdhci.c)
+(sdhci_set_power_noreg) and
+[sdhci.h](https://github.com/torvalds/linux/blob/v6.12/drivers/mmc/host/sdhci.h).
+Temporarily enable the four MSM event bits with CPU interrupts masked.
+Request the matching SDHCI 3 V class plus bus on in one byte (0x0d).
+Poll at most 150 ms or 1,048,576 iterations per event. Clear only the
+observed bits with up to ten retries. Accept BUS_ON with optional
+IO_HIGH only if pad mode remains compatible. Remove the host request
+and decline rail removal because the inherited supplies remain enabled.
+Check host state and restore the event mask, clock, pulls and GCC.
+This does not test power cycling or prove voltage at the card.
+
+| Seconds | Result before reset |
+|---|---|
+| 6 | Earlier guard or clock, pad or GCC cleanup failure |
+| 12, 18, 24 | Refuse initial state, vendor/mask or armed state |
+| 30, 36 | On event did not clear or did not arrive |
+| 42, 48 | Unexpected event or pad/IO state changed |
+| 54 | Bus, status or line check failed after acknowledgement |
+| 60 | Bus on acknowledged, off request seen and declined, host fields restored |
+| 66 | Same on checks, no off event seen |
+| 72, 78 | Event/host cleanup or mask restoration failed |
