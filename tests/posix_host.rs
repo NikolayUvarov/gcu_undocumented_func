@@ -1690,8 +1690,27 @@ fn test_fontconfig_unwind_ogg_and_vorbis_host() {
     }
 }
 
+fn pinned_rust_toolchain(root: &Path) -> String {
+    let toml = fs::read_to_string(root.join("rust-toolchain.toml"))
+        .expect("read rust-toolchain.toml");
+    for line in toml.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("channel") {
+            let rest = rest.trim_start();
+            if let Some(rest) = rest.strip_prefix('=') {
+                let val = rest.trim().trim_matches('"');
+                if !val.is_empty() {
+                    return val.to_owned();
+                }
+            }
+        }
+    }
+    panic!("channel not found in rust-toolchain.toml");
+}
+
 fn test_cross_toolchain_c11_and_cxx23_elfs() {
     let root = repo_root();
+    let pinned_tc = pinned_rust_toolchain(&root);
     let base_out = env::var_os("MIND_TEST_OUT")
         .map(PathBuf::from)
         .unwrap_or_else(env::temp_dir)
@@ -1822,6 +1841,7 @@ fn test_cross_toolchain_c11_and_cxx23_elfs() {
         let _ = fs::remove_dir_all(&cmake_build);
         let toolchain_file = root.join(format!("ports/toolchain/cmake/{arch}-unknown-mind.cmake"));
         let cfg_status = Command::new("cmake")
+            .env("RUSTUP_TOOLCHAIN", &pinned_tc)
             .arg("-G")
             .arg("Ninja")
             .arg("-S")
@@ -1835,10 +1855,11 @@ fn test_cross_toolchain_c11_and_cxx23_elfs() {
         assert!(cfg_status.success(), "cmake -G Ninja configure failed for {arch}");
 
         let bld_status = Command::new("cmake")
+            .env("RUSTUP_TOOLCHAIN", &pinned_tc)
             .arg("--build")
             .arg(&cmake_build)
             .arg("--parallel")
-            .arg("6")
+            .arg("4")
             .status()
             .expect("invoke cmake --build");
         assert!(bld_status.success(), "cmake --build failed for {arch}");
@@ -1992,7 +2013,7 @@ fi
             .arg("--build")
             .arg(&c14_cmake)
             .arg("--parallel")
-            .arg("6")
+            .arg("4")
             .status()
             .expect("invoke cmake build with fake Clang 14");
         assert!(c14_bld.success(), "CMake build with fake Clang 14 failed");
@@ -2001,6 +2022,72 @@ fi
         let _ = fs::remove_file(&c14_elf);
         let _ = fs::remove_file(&fake_clang14);
         let _ = fs::remove_dir_all(&c14_cmake);
+    }
+
+    // Regression test for Round 243 gate host `x32` (no default rustup toolchain configured, CMake invoked out-of-tree
+    // in `/tmp/...` with `RUSTUP_TOOLCHAIN` unset): `ports/toolchain/{cmake,mind-cc,mind-cxx,mind-strip}` must resolve
+    // `channel` from the repository's `rust-toolchain.toml` by themselves.
+    {
+        use std::os::unix::fs::symlink;
+
+        let real_rustup_home = env::var_os("RUSTUP_HOME")
+            .map(PathBuf::from)
+            .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".rustup")));
+        if let Some(real_rh) = real_rustup_home.filter(|p| p.join("toolchains").is_dir()) {
+            let sandbox_home = base_out.join("no_default_rustup_home");
+            let _ = fs::remove_dir_all(&sandbox_home);
+            let sandbox_rh = sandbox_home.join(".rustup");
+            fs::create_dir_all(&sandbox_rh).expect("create sandbox .rustup");
+            fs::write(sandbox_rh.join("settings.toml"), "version = \"12\"\n")
+                .expect("write default-free rustup settings.toml");
+            symlink(real_rh.join("toolchains"), sandbox_rh.join("toolchains"))
+                .expect("symlink rustup toolchains");
+
+            let nd_cmake = base_out.join("cmake_no_default_tc_x86_64");
+            let _ = fs::remove_dir_all(&nd_cmake);
+            fs::create_dir_all(&nd_cmake).expect("create out-of-tree cmake build dir");
+            let toolchain_file = root.join("ports/toolchain/cmake/x86_64-unknown-mind.cmake");
+
+            let nd_cfg = Command::new("cmake")
+                .current_dir(&nd_cmake)
+                .env_remove("RUSTUP_TOOLCHAIN")
+                .env("HOME", &sandbox_home)
+                .env("RUSTUP_HOME", &sandbox_rh)
+                .arg("-G")
+                .arg("Ninja")
+                .arg("-S")
+                .arg(&cmake_guest_dir)
+                .arg("-B")
+                .arg(&nd_cmake)
+                .arg(format!("-DCMAKE_TOOLCHAIN_FILE={}", toolchain_file.display()))
+                .arg("-DCMAKE_BUILD_TYPE=Release")
+                .status()
+                .expect("invoke out-of-tree cmake configure with no default rustup toolchain");
+            assert!(
+                nd_cfg.success(),
+                "out-of-tree CMake configure failed when no default rustup toolchain is configured"
+            );
+
+            let nd_bld = Command::new("cmake")
+                .current_dir(&nd_cmake)
+                .env_remove("RUSTUP_TOOLCHAIN")
+                .env("HOME", &sandbox_home)
+                .env("RUSTUP_HOME", &sandbox_rh)
+                .arg("--build")
+                .arg(&nd_cmake)
+                .arg("--parallel")
+                .arg("4")
+                .status()
+                .expect("invoke out-of-tree cmake build with no default rustup toolchain");
+            assert!(
+                nd_bld.success(),
+                "out-of-tree CMake build failed when no default rustup toolchain is configured"
+            );
+            assert!(nd_cmake.join("cmkguest.elf").is_file());
+
+            let _ = fs::remove_dir_all(&nd_cmake);
+            let _ = fs::remove_dir_all(&sandbox_home);
+        }
     }
 }
 

@@ -7,6 +7,9 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export _MIND_IN_BUILD_SYSROOT=1
+# shellcheck source=_rust_env.sh
+source "${SCRIPT_DIR}/_rust_env.sh"
 PORTS_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 POSIX_DIR="${PORTS_DIR}/posix"
 ZLIB_DIR="${PORTS_DIR}/zlib"
@@ -957,4 +960,5 @@ EOF
 exec "${SCRIPT_DIR}/mind-pkg-config" --arch "${arch}" "\$@"
 EOF
     chmod +x "${sysroot}/bin/pkg-config"
+    printf '%s\n' "${MIND_REPO_ABI_VERSION}" > "${sysroot}/.abi_version"
 done

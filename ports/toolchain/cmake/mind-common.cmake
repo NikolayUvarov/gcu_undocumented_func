@@ -8,6 +8,18 @@ endif()
 get_filename_component(_MIND_CMAKE_DIR "${CMAKE_CURRENT_LIST_DIR}" REALPATH)
 get_filename_component(_MIND_TOOLCHAIN_DIR "${_MIND_CMAKE_DIR}/.." REALPATH)
 get_filename_component(_MIND_PORTS_DIR "${_MIND_TOOLCHAIN_DIR}/.." REALPATH)
+get_filename_component(_MIND_REPO_ROOT "${_MIND_PORTS_DIR}/.." REALPATH)
+
+if((NOT DEFINED ENV{RUSTUP_TOOLCHAIN} OR "$ENV{RUSTUP_TOOLCHAIN}" STREQUAL "") AND EXISTS "${_MIND_REPO_ROOT}/rust-toolchain.toml")
+    file(STRINGS "${_MIND_REPO_ROOT}/rust-toolchain.toml" _mind_tc_lines REGEX "^[ \t]*channel[ \t]*=[ \t]*\"[^\"]+\"")
+    if(_mind_tc_lines)
+        list(GET _mind_tc_lines 0 _mind_tc_line)
+        string(REGEX REPLACE "^[ \t]*channel[ \t]*=[ \t]*\"([^\"]+)\".*$" "\\1" _mind_tc_channel "${_mind_tc_line}")
+        if(_mind_tc_channel)
+            set(ENV{RUSTUP_TOOLCHAIN} "${_mind_tc_channel}")
+        endif()
+    endif()
+endif()
 
 set(CMAKE_SYSTEM_NAME Generic)
 set(CMAKE_SYSTEM_VERSION 1)
@@ -18,8 +30,27 @@ set(MIND_POSIX_INCLUDE_DIR "${_MIND_PORTS_DIR}/posix/include")
 set(MIND_SYSROOT_DIR "${_MIND_PORTS_DIR}/target/sysroot/${MIND_TARGET_ARCH}")
 set(MIND_CHECK_ELF "${_MIND_TOOLCHAIN_DIR}/check_elf.py")
 
+set(_mind_abi_mismatch FALSE)
+if(EXISTS "${_MIND_REPO_ROOT}/common/abi.rs")
+    file(STRINGS "${_MIND_REPO_ROOT}/common/abi.rs" _mind_abi_lines REGEX "^[ \t]*pub const ABI_VERSION:[ \t]*u32[ \t]*=")
+    if(_mind_abi_lines)
+        list(GET _mind_abi_lines 0 _mind_abi_line)
+        string(REGEX REPLACE "^.*=[ \t]*([0-9]+);.*$" "\\1" _mind_repo_abi "${_mind_abi_line}")
+        if(NOT EXISTS "${MIND_SYSROOT_DIR}/.abi_version")
+            set(_mind_abi_mismatch TRUE)
+        else()
+            file(READ "${MIND_SYSROOT_DIR}/.abi_version" _mind_sysroot_abi)
+            string(STRIP "${_mind_sysroot_abi}" _mind_sysroot_abi)
+            if(NOT "${_mind_sysroot_abi}" STREQUAL "${_mind_repo_abi}")
+                set(_mind_abi_mismatch TRUE)
+            endif()
+        endif()
+    endif()
+endif()
+
 get_property(_mind_in_try_compile GLOBAL PROPERTY IN_TRY_COMPILE)
 if(NOT _mind_in_try_compile AND (
+    _mind_abi_mismatch OR
     NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libz.a" OR
     NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libpng16.a" OR
     NOT EXISTS "${MIND_SYSROOT_DIR}/lib/libsqlite3.a" OR

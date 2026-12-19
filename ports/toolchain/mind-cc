@@ -5,6 +5,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=_rust_env.sh
+source "${SCRIPT_DIR}/_rust_env.sh"
 PORTS_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 POSIX_DIR="${PORTS_DIR}/posix"
 INCLUDE_DIR="${POSIX_DIR}/include"
@@ -108,7 +110,7 @@ fi
 SYSROOT_DIR="${MIND_SYSROOT_ROOT:-${PORTS_DIR}/target/sysroot}/${ARCH}"
 TARGET_ROOT="${CARGO_TARGET_DIR:-${POSIX_DIR}/target}"
 STATICLIB="${TARGET_ROOT}/${ARCH}-unknown-mind/release/libmind_posix.a"
-if [[ ! -f "${STATICLIB}" || ! -d "${SYSROOT_DIR}/include" ]]; then
+if mind_sysroot_needs_rebuild "${STATICLIB}" "${SYSROOT_DIR}"; then
     "${SCRIPT_DIR}/build_sysroot.sh" "${ARCH}" >&2
 fi
 

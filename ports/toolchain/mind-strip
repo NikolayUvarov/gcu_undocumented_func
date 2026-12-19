@@ -3,6 +3,10 @@
 # Strips debug/unneeded symbols while preserving section headers (`.mind_request` / `.mind_about` require 1..=64 shdrs).
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=_rust_env.sh
+source "${SCRIPT_DIR}/_rust_env.sh"
+
 ARCH="${MIND_ARCH:-x86_64}"
 ARGS=()
 while [[ $# -gt 0 ]]; do

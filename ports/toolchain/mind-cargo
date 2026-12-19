@@ -9,6 +9,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=_rust_env.sh
+source "${SCRIPT_DIR}/_rust_env.sh"
 PORTS_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 POSIX_DIR="${PORTS_DIR}/posix"
 LINKER_SCRIPT="${SCRIPT_DIR}/linker.ld"
@@ -182,7 +184,8 @@ fi
 # MODE == "elf": link standalone mind_std staticlib against libmind_posix.a -> static-PIE MIND Core ELF!
 POSIX_TARGET_ROOT="${POSIX_DIR}/target"
 POSIX_STATICLIB="${POSIX_TARGET_ROOT}/${ARCH}-unknown-mind/release/libmind_posix.a"
-if [[ ! -f "${POSIX_STATICLIB}" ]]; then
+SYSROOT_DIR="${MIND_SYSROOT_ROOT:-${PORTS_DIR}/target/sysroot}/${ARCH}"
+if mind_sysroot_needs_rebuild "${POSIX_STATICLIB}" "${SYSROOT_DIR}"; then
     "${SCRIPT_DIR}/build_sysroot.sh" "${ARCH}"
 fi
 
