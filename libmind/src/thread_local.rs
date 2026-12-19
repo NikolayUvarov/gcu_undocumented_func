@@ -19,6 +19,37 @@ pub fn thread_pointer() -> usize {
     call(SYSCALL_THREAD_POINTER, 0, TLS_GET)
 }
 
+#[repr(C, align(64))]
+struct MainTls([u8; 256]);
+static mut MAIN_TLS: MainTls = MainTls([0; 256]);
+
+fn layout(t: TlsTemplate) -> Option<(usize, usize, usize)> {
+    let memsz = t.memsz as usize;
+    #[cfg(target_arch = "x86_64")]
+    {
+        let align = (t.align as usize).max(8);
+        let span = memsz.checked_next_multiple_of(align)?;
+        Some((span.checked_add(8)?, 0usize, span))
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let align = (t.align as usize).max(16);
+        Some((align.checked_add(memsz)?, align, 0usize))
+    }
+}
+
+unsafe fn populate(buf: &mut [u8], base: usize, t: TlsTemplate, data_off: usize, tp_off: usize) -> usize {
+    let (vaddr, filesz) = (t.vaddr as usize, t.filesz as usize);
+    if filesz > 0 {
+        let src = core::slice::from_raw_parts(vaddr as *const u8, filesz);
+        buf[data_off..data_off + filesz].copy_from_slice(src);
+    }
+    let tp = base + tp_off;
+    #[cfg(target_arch = "x86_64")]
+    (tp as *mut usize).write(tp);
+    tp
+}
+
 /// An allocated thread-local storage block initialized from the ELF `PT_TLS` template.
 /// Variant II on x86_64 (`[data][self_ptr]` with `tp` at `self_ptr`); Variant I on aarch64 (`[16B TCB][aligned data]`).
 pub struct Area {
@@ -30,34 +61,31 @@ impl Area {
     pub fn allocate() -> Option<Self> {
         let t = template();
         if t.memsz == 0 { return None; }
-        let (vaddr, filesz, memsz) = (t.vaddr as usize, t.filesz as usize, t.memsz as usize);
-        #[cfg(target_arch = "x86_64")]
-        let (total, data_off, tp_off) = {
-            let align = (t.align as usize).max(8);
-            let span = memsz.checked_next_multiple_of(align)?;
-            (span.checked_add(8)?, 0usize, span)
-        };
-        #[cfg(not(target_arch = "x86_64"))]
-        let (total, data_off, tp_off) = {
-            let align = (t.align as usize).max(16);
-            (align.checked_add(memsz)?, align, 0usize)
-        };
+        let (total, data_off, tp_off) = layout(t)?;
         let mut pages = Pages::new(total)?;
-        if filesz > 0 {
-            let src = unsafe { core::slice::from_raw_parts(vaddr as *const u8, filesz) };
-            pages.as_mut_slice()[data_off..data_off + filesz].copy_from_slice(src);
-        }
-        let tp = pages.address() + tp_off;
-        #[cfg(target_arch = "x86_64")]
-        unsafe { (tp as *mut usize).write(tp); }
+        let addr = pages.address();
+        let tp = unsafe { populate(pages.as_mut_slice(), addr, t, data_off, tp_off) };
         Some(Self { _pages: pages, tp })
     }
 
     pub fn pointer(&self) -> usize { self.tp }
 }
 
-/// Allocates and activates the initial thread's TLS block when the program has a `PT_TLS` segment.
+/// Activates the initial thread's TLS block when the program has a `PT_TLS` segment (in `.bss` up to 256 B, else heap).
 pub fn init_main() -> Option<Area> {
+    let t = template();
+    if t.memsz == 0 { return None; }
+    let (total, data_off, tp_off) = layout(t)?;
+    if total <= 256 && t.align <= 64 {
+        let tp = unsafe {
+            let slot = &mut *core::ptr::addr_of_mut!(MAIN_TLS);
+            slot.0[..total].fill(0);
+            let base = slot.0.as_ptr() as usize;
+            populate(&mut slot.0[..total], base, t, data_off, tp_off)
+        };
+        set_thread_pointer(tp).ok()?;
+        return None;
+    }
     let area = Area::allocate()?;
     set_thread_pointer(area.pointer()).ok()?;
     Some(area)

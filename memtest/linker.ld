@@ -24,6 +24,6 @@ SECTIONS {
     . = ALIGN(4096);
     .data : { *(.data .data.*) *(.got .got.*) } :data
     .dynamic : { *(.dynamic) } :data :dynamic
-    .bss (NOLOAD) : { *(.bss .bss.*) } :data
+    .bss (NOLOAD) : { *(.bss .bss.*) . = ALIGN(4096); __bss_tail = .; } :data
     /DISCARD/ : { *(.eh_frame) }
 }

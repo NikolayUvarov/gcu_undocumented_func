@@ -104,20 +104,23 @@ pub fn section(read: &mut dyn FnMut(usize, &mut [u8]) -> usize, name: &str) -> O
     let mut strtab = [0u8; 64];
     if read(shoff.checked_add(names_index * 64)?, &mut strtab) < 64 { return None; }
     let (str_off, str_size) = (u64_at(&strtab, 0x18), u64_at(&strtab, 0x20));
-    let mut win = [0u8; 512];
-    let (mut win_at, mut win_len) = (0usize, 0usize);
-    let mut batch = [0u8; 16 * 64];
+    if str_size == 0 { return None; }
+    let mut win = [0u8; 4096];
+    let mut win_at = 0usize;
+    let mut win_len = str_size.min(win.len());
+    if read(str_off, &mut win[..win_len]) < win_len { return None; }
+    let mut batch = [0u8; 64 * 64];
     let mut base = 0usize;
     while base < count {
-        let n = (count - base).min(16);
+        let n = (count - base).min(64);
         if read(shoff.checked_add(base * 64)?, &mut batch[..n * 64]) < n * 64 { return None; }
         for i in 0..n {
             let s = &batch[i * 64..(i + 1) * 64];
             let at = u32_at(s, 0);
             if at.checked_add(want.len() + 1).is_none_or(|end| end > str_size) { continue; }
             if !(at >= win_at && at + want.len() + 1 <= win_at + win_len) {
-                win_at = at;
-                win_len = (str_size - at).min(win.len());
+                win_at = at & !2047;
+                win_len = (str_size - win_at).min(win.len());
                 if read(str_off.checked_add(win_at)?, &mut win[..win_len]) < win_len { return None; }
             }
             let rel = at - win_at;

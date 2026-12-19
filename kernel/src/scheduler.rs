@@ -1324,7 +1324,8 @@ impl Scheduler {
             elf.copy_segment(seg_off, seg_len, |at, bytes| write_pieces(&mut image[from..], at, bytes));
         }
         let entry = {
-            let ro_ref = cached.map(|i| &self.shared_images[i]).or(new_shared.as_ref());
+            let (old_ro, new_ro) = (cached.map(|i| &self.shared_images[i]), new_shared.as_ref());
+            let ro_ref = old_ro.or(new_ro);
             elf.relocate(
                 paging::USER_IMAGE,
                 |off| {
@@ -1336,9 +1337,16 @@ impl Scheduler {
                     Some(u64::from_le_bytes(b))
                 },
                 |off, val| {
-                    let mut ptrs = [core::ptr::null_mut(); 8];
-                    for (i, out) in ptrs.iter_mut().enumerate() { let Some(p) = piece_byte(&image, off + i) else { return false }; *out = p; }
-                    for (p, b) in ptrs.into_iter().zip(val.to_le_bytes()) { unsafe { *p = b; } }
+                    let bytes = val.to_le_bytes();
+                    let mut acts = [(core::ptr::null_mut(), false); 8];
+                    for i in 0..8 {
+                        if let Some(p) = piece_byte(&image, off + i).or_else(|| new_ro.and_then(|s| s.segments.iter().filter(|(ex, _)| !*ex).find_map(|(_, ps)| piece_byte(ps, off + i)))) { acts[i] = (p, true); }
+                        else if let Some(p) = old_ro.and_then(|s| s.segments.iter().filter(|(ex, _)| !*ex).find_map(|(_, ps)| piece_byte(ps, off + i))) {
+                            if unsafe { *p } != bytes[i] { return false; }
+                            acts[i] = (p, false);
+                        } else { return false; }
+                    }
+                    for ((p, wr), b) in acts.into_iter().zip(bytes) { if wr { unsafe { *p = b; } } }
                     true
                 },
             )?

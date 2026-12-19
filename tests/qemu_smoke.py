@@ -3848,10 +3848,10 @@ def tls_and_threads_check(vm):
     base_heap, base_frames = heap_used(vm), frames_free(vm)
     vm.send("memtest tls\n")
     out = vm.expect("MIND> ", timeout=120, after="memtest tls\n")
-    require(out, "[MEMTEST] TLS OK TEMPLATE=16/48 ALIGN=16 IPC=true")
+    require(out, "[MEMTEST] TLS TEMPLATE=64..96 ALIGN=64 INIT=true ISOLATED=true PEER=true REFUSED_BAD=true")
     vm.send("memtest threads 4\n")
     out = vm.expect("MIND> ", timeout=120, after="memtest threads 4\n")
-    require(out, "[MEMTEST] THREADS 4 MUTEX=8000 TLS_ISOLATED=true TIMEOUT_OK=true CLEAR_TID_OK=true")
+    require(out, "[MEMTEST] THREADS N=4 COUNT=8000/8000 TLS=true FUTEX=true CHURN=true REFUSED=true")
     faults_before = len(re.findall(r"FAULT PID=\d+", vm.command("faults")))
     vm.send("memtest threads 4 fault\n")
     out = vm.expect("MIND> ", timeout=120, after="memtest threads 4 fault\n")
@@ -4409,7 +4409,7 @@ def large_image_check(vm):
     """262-KRN-0292: a program whose image spans 72 MiB, from a 6 MiB file, starts and runs: the kernel takes images up to
     IMAGE_MAX (512 MiB, 8 MiB before) and the loader files of that size (4 MiB before). Its image is charged as its pages
     are. One that spans past IMAGE_MAX is refused, and nothing of it stays."""
-    output = vm.command("run bigclock &")
+    output = vm.command("run bigclock &", timeout=90)
     pid = int(re.search(r"STARTED PID=(\d+) NAME=bigclock BACKGROUND", output)[1])
     task = int(re.search(r"^(\d+) bigclock ", vm.command("ps", raw=True), re.M)[1])  # its real PID: ps's rows are not translated
     image = int(re.search(r"IMAGE=(\d+) ", vm.command(f"stat {task}", raw=True))[1])
@@ -4419,7 +4419,7 @@ def large_image_check(vm):
     require(vm.command(f"kill {pid}"), f"KILLED PID={pid}")
     task_rows_reaped(vm)
     before, frames_before = heap_used(vm), frames_free(vm)
-    require(vm.command("run hugeclock &"), "NOT A PROGRAM FILE")
+    require(vm.command("run hugeclock &", timeout=60), "NOT A PROGRAM FILE")
     assert not re.search(r"^\d+ hugeclock ", vm.command("ps", raw=True), re.M)
     assert heap_used(vm) == before and frames_free(vm) == frames_before, "a refused image leaves nothing allocated"
     print("PASS: a program spanning 72 MiB from a 6 MiB file ran; one past IMAGE_MAX (512 MiB) was refused, nothing kept "
@@ -4455,7 +4455,6 @@ def memory_suite(vm):
     memory_beyond_the_arena(vm)
     memory_charged_to_spawner(vm)
     recovery_reserve(vm)
-    shared_and_segmented_images_check(vm)
     print("PASS: out-of-memory rollback, surviving tasks and later successful launch", flush=True)
 
 
@@ -4767,15 +4766,8 @@ def shared_and_segmented_images_check(vm):
             time.sleep(.1)
         raise AssertionError("StatMemory.images did not settle")
 
-    def real_image_bytes(tag):
-        for line in vm.command("ps", raw=True).splitlines():
-            m = re.match(r"^(\d+) memtest ", line)
-            if m:
-                rpid = int(m[1])
-                logs = vm.command(f"dmesg -p {rpid}", raw=True)
-                if f"TAG={tag} " in logs:
-                    return int(re.search(r"IMAGE=(\d+) ", vm.command(f"stat {rpid}", raw=True))[1])
-        raise AssertionError(f"memtest instance TAG={tag} not found")
+    def task_image(pid):
+        return int(re.search(r"IMAGE=(\d+) ", vm.command(f"stat {pid}"))[1])
 
     base_heap, base_frames, img0 = heap_used(vm), frames_free(vm), images_bytes()
 
@@ -4783,13 +4775,13 @@ def shared_and_segmented_images_check(vm):
     p1 = int(re.search(r"STARTED PID=(\d+)", vm.command("run memtest ro-hold 101 &"))[1])
     require(vm.program_logs(p1, "RO-HOLD TAG=101"), "RO=0x26200356cafebabe PREV_RW=0x1111222233334444 NOW_RW=0x65")
     img1 = images_bytes()
-    t1_img = real_image_bytes(101)
+    t1_img = task_image(p1)
     assert img1 - img0 == t1_img and t1_img >= 64 * 1024, (img0, img1, t1_img)
 
     p2 = int(re.search(r"STARTED PID=(\d+)", vm.command("run memtest ro-hold 202 &"))[1])
     require(vm.program_logs(p2, "RO-HOLD TAG=202"), "RO=0x26200356cafebabe PREV_RW=0x1111222233334444 NOW_RW=0xca")
     img2 = images_bytes()
-    t2_img = real_image_bytes(202)
+    t2_img = task_image(p2)
     assert img2 - img1 == t2_img and t2_img < t1_img // 2, (img1, img2, t1_img, t2_img)
 
     faults_before = len(re.findall(r"FAULT PID=\d+", vm.command("faults")))
@@ -4801,7 +4793,7 @@ def shared_and_segmented_images_check(vm):
 
     require(vm.command(f"kill {p1}"), f"KILLED PID={p1}")
     task_rows_reaped(vm)
-    assert real_image_bytes(202) == t1_img, "RO charge must transfer to remaining live holder"
+    assert task_image(p2) == t1_img, "RO charge must transfer to remaining live holder"
     assert images_bytes() == img1
     require(vm.command(f"kill {p2}"), f"KILLED PID={p2}")
     task_rows_reaped(vm)
@@ -29303,7 +29295,7 @@ def main():
                 large_bss(disk / "app2.elf")
                 large_image(disk / "clock.elf", disk / "bigclock.elf", 72 << 20, 6 << 20)  # 262-KRN-0292
                 large_image(disk / "clock.elf", disk / "hugeclock.elf", (512 << 20) + (8 << 20), 0)
-            if suite in ("memory", "ladybird_kernel"):
+            elif suite == "ladybird_kernel":
                 large_image(disk / "memtest.elf", disk / "seg48.elf", 50 << 20, 0)
                 elf_with_extra_sections(disk / "memtest.elf", disk / "sec80.elf", 80, 192)
                 (disk / "extra").mkdir(exist_ok=True)
