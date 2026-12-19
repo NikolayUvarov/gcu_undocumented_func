@@ -585,3 +585,21 @@ and fsck. All 36 saved rings matched USB only. No cable-free trial yet.
 Compare the local PLL supply readings before and after the fifth reply
 and repeat the four-reply control if needed. Treat the fifth reply as
 a comparison point only. Retain independent recovery via USB.
+
+### PM6125 supply comparison (2026-12-19 UTC)
+
+B92 showed the software enable for L12 clearing after the fifth
+reply. B94 with a dedicated active enable kept L12 enabled through
+ten samples, but the screen still went dark and L18 lost enable.
+See [JR510 observations](../hwdocs/jr510-wcn3990.md) and [boot
+records](../docs/boards/poco-c40-wifi.md). Both A93 and A95
+recovered over USB. All 40 saved trial rings matched USB only.
+
+B92 passed 209 Rust checks. The first B94 model build exposed
+outdated GLINK callers. After fixing them and testing negative
+replies, 210 passed. Each profile passed 61 loader tests. The
+first A93 packaging job was interrupted after verifying the bundle.
+After rechecking its digest the independent emulator run passed.
+All four completed transitions passed trial, unconfirmed and
+modified fallback, and fsck. Next compare both active enables
+during the private station launch without changing the B54 policy.
