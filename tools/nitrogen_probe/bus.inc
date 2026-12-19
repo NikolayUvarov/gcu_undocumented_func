@@ -126,9 +126,16 @@ bus_after_cmd:
     .ifdef SDC2_SECTOR
     mov     w6, w21
     mov     w21, #294
+    cmp     w6, #306
+    b.lo    bus_disable
+    mov     w21, #306
     cmp     w6, #600
     b.lo    bus_disable
-    mov     w21, #288
+    cmp     w6, #852
+    b.lo    1f
+    sub     w21, w6, #294
+    b       bus_disable
+1:  mov     w21, #288
     cmp     w6, #810
     b.eq    bus_disable
     mov     w21, #300
