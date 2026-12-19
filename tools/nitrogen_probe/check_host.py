@@ -260,7 +260,7 @@ class RunningModel(RegisterModel):
         self.assertEqual(cpu.reg_read(UC_ARM64_REG_PC), self.end if delay else self.reset)
         if delay:
             self.assertEqual(cpu.reg_read(UC_ARM64_REG_W2), delay)
-            if delay not in (84, 90, 96):
+            if ident is not None or delay not in (84, 90, 96):
                 self.assertEqual(regs, before)
         if settle:
             self.assertTrue(waiting)
@@ -274,13 +274,13 @@ class RunningModel(RegisterModel):
             rounds += len(pull)
         else:
             self.assertEqual(pad_writes, [])
-        self.assertEqual(seen, [] if delay == 48 else list(host) * rounds)
+        self.assertEqual(seen, [] if ident is None and delay == 48 else list(host) * rounds)
         phases = [(24, 1), (28, 252), (32, 251), (20, 0x2017), (16, 1), (8, before[8] | 1)]
         if stuck != (8, 1):
             phases += [(4, before[4] | 1), (4, before[4])]
         if stuck != (4, 0):
             phases += [(8, before[8])]
-        if delay and delay not in (84, 90, 96):
+        if delay and (ident is not None or delay not in (84, 90, 96)):
             phases += [(24, 3), (28, 4), (32, 5), (20, 1), (16, 1)]
         self.assertEqual(writes, phases)
 
@@ -717,7 +717,8 @@ class IdentifyTest(ReaderModel, RunningModel):
 
     def test_no_command_without_matching_status(self):
         self.identify(30, [], clock_model=lambda n, i, v: 3 if n == 3 else v)
-        for off, word in [(0x24, 0x1f00001), (0x24, 0xf00000), (0x29, 1), (0x240, 1)]:
+        self.identify(102, [], initial={0x24: 0x1f00001})
+        for off, word in [(0x24, 0xf00000), (0x29, 1), (0x240, 1)]:
             self.identify(30, [], initial={off: word})
 
     def test_command_failures(self):
