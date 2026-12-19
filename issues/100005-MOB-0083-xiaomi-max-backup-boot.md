@@ -85,9 +85,16 @@ Do not infer rail voltage or SD readiness from the delay.
 On f5d549dac the five wrapper and QEMU tests passed on acc-1 via
 Effector. On LEG9 the two pad cases and three host cases passed in
 Unicorn using the payloads extracted from the packaged images. See
-the board note for image hashes and coverage. The new pad reader
-still needs a handset run. The FASTBOOT share was removed after the
-host trial and Android has the card mounted.
+the board note for image hashes and coverage.
+
+The fifth RAM boot with the card inserted used the checked pad image.
+The observed 42 s path is consistent with a high GPIO54 input and
+pad fields outside the two stock profiles. No raw register value,
+card-detect polarity or rail voltage was measured. The host removed
+the temporary FASTBOOT share. Android returned and mounted the card.
+All 1,969 archived files and the existing extra metadata matched.
+The next step is to check both supplies and the actual pad settings
+before attempting a read-only sector comparison. No MIND boot yet.
 
 ## Related
 
