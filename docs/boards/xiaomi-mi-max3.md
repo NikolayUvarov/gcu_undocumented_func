@@ -114,6 +114,28 @@ the host port and does not isolate a cause in either component.
 Never treat the transport's reported byte limits as a partition table.
 These initial transport checks ended before the separate RAM trials below.
 
+### Reusing the FASTBOOT share on the test hub
+
+The first seven RAM tests used temporary shares. Releasing a share
+on return to Android forced a new elevated `usbipd bind` on the next
+trial. The [WSL USB guide](https://learn.microsoft.com/en-us/windows/wsl/connect-usb)
+documents that a binding persists across reboots and ordinary
+`usbipd attach --wsl` uses an existing binding without elevation.
+The host firewall rule can expose shared devices to the local subnet.
+Check the owner-approved scope before keeping any device shared.
+
+On this bench, match the FASTBOOT instance with the enrolled USB
+serial, check the hub path and reject an existing client. Keep Android
+on the Windows ADB driver. For a timed share, verify the next run of
+a one-shot Windows task that invokes the installed usbipd executable
+with `unbind --guid` for that particular binding, including a valid
+[end boundary for missed starts](https://learn.microsoft.com/en-us/windows/win32/taskschd/tasksettings-startwhenavailable).
+On re-entry, compare the binding GUID and serial before attaching,
+then verify `getvar product` again. Recheck boot completion and the
+card on return. Keep serials and device GUIDs off the public record.
+A dry run configured a seven-day trigger. The first live prompt
+timed out after two minutes and the phone remained unshared.
+
 ## Board description for a temporary first stage
 
 These are source observations from Xiaomi's Android P release, GPL-2.0-only,
@@ -486,6 +508,31 @@ The revised map image installs a local 2 KiB vector table in the
 second half of its first page. All entries branch to PSCI reset.
 Only the map image uses these vectors. A synchronous fault has no
 coded delay. No inference about a rail follows from this case.
+
+### Seventh RAM boot, SPMI map (2026-12-19)
+
+At 5ca4dcf76, ten host tests with Unicorn and six packaging and
+QEMU tests passed on LEG9. The same unpacked map image reset on
+the absent controller in QEMU 8.2.2 on PCU via Effector in under
+1 ms. The image sent with `fastboot boot` had SHA-256
+`0d15ece8bb21309fa3c6dfbdd50aea7c731b5e4329289c1dcf3c086b8e5d29f8`.
+
+With the card present the host timed the transfer from 17:48:00.729
+to 17:48:00.876 UTC. The last lit FASTBOOT sample was at 17:48:35,
+the screen was dark at 17:48:37 and the Mi logo visible at 17:48:39.
+SHA-256 of the 28-frame checksum list was
+`9737fa7963a290cbb1b12403d369fe99239dcd38819b59eec10a85f7b62bb7ce`.
+The best fit in the [delay table](../../tools/nitrogen_probe/README.md)
+is 36 seconds, matching paired reads of each v3 map word with both candidate
+IDs. This timing inference yields no raw register values. The probe
+issued no PMIC commands and no card commands.
+
+Android V12.0.1.0.QEDMIXM reported boot complete with the same card
+mounted at 17:49:17 UTC. At 17:50:09 all 1,969 archived files matched.
+The additional file seen on earlier returns was still present.
+Before reading regulator status, establish the observer channel mapping,
+access permissions and rail identity. Neither the rail voltages nor a
+native sector read have been verified.
 
 ## Android confirmation on the bench (2026-12-19)
 
