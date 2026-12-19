@@ -221,6 +221,29 @@ map_next:
     mov     w12, w6
     setting x15
     mov     w2, #36
+    .ifdef SDC2_BAND
+    cmp     w6, #2700
+    b.lo    delay
+    mov     w2, #42
+    cmp     w12, #1800
+    b.eq    delay
+    mov     w2, #48
+    cmp     w12, #2700
+    b.lo    delay
+    mov     w2, #54
+    cmp     w12, w6
+    b.ne    delay
+    mov     w2, #60
+    cmp     w6, #2800
+    b.eq    delay
+    mov     w2, #66
+    cmp     w6, #2960
+    b.eq    delay
+    mov     w2, #72
+    cmp     w6, #3000
+    b.eq    delay
+    mov     w2, #78
+    .else
     cmp     w6, #2952
     b.ne    delay
     mov     w2, #42
@@ -230,6 +253,7 @@ map_next:
     cmp     w12, #2952
     b.eq    delay
     mov     w2, #54
+    .endif
     .else
     mov     w2, #24
     check_type x14

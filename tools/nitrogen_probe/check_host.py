@@ -205,6 +205,24 @@ class SetpointTest(ReaderModel):
         self.exercise([], 18, words={0: 0x34100, 511: 0x34400})
 
 
+class BandTest(ReaderModel):
+    build_image = staticmethod(build.band_image)
+    offsets = SetpointTest.offsets
+
+    def test_comparison(self):
+        pairs = [(1800, 2696, 36), (1800, 2704, 42), (2696, 3544, 48),
+                 (2704, 2800, 54), (2800, 2800, 60), (2960, 2960, 66),
+                 (3000, 3000, 72), (2952, 2952, 78), (3544, 3544, 78)]
+        for io, card, delay in pairs:
+            self.exercise([4, 0x47, 4, 0x49, 128, 128, io, io, 128, 128, card, card], delay, (510, 0))
+
+    def test_refusal(self):
+        self.exercise([4, 0x46, 4, 0x71], 24)
+        prefix = [4, 0x46, 4, 0x49, 128, 128, 2800, 2800, 128, 128]
+        for pair in [[2800, 2952], [3552, 3552], [(5, 1)]]:
+            self.exercise(prefix + pair, 30)
+
+
 class ObserverTest(ReaderModel):
     build_image = staticmethod(build.observer_image)
 

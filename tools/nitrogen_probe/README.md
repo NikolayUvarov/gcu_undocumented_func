@@ -222,3 +222,21 @@ register pair twice. Refuse changes and values off the 8 mV grid.
 
 Do not equate a register setting with measured voltage. The probe
 does not touch TLMM, host power, clocks, or the cards.
+
+## SDCC2 rail comparison
+
+The separate `--sdc2-band` RAM probe repeats the setpoint checks,
+including the same refusal codes through 30 s. Its remaining delays
+distinguish the following register values in mV, in order.
+
+| Seconds | Observation |
+|---|---|
+| 36 | L5 below 2700 |
+| 42 | L5 at least 2700, L2 at 1800 |
+| 48 | L5 at least 2700, L2 below 2700 and different from 1800 |
+| 54 | Both at least 2700 and different |
+| 60 / 66 / 72 | Both at 2800 / 2960 / 3000 respectively |
+| 78 | Another equal pair at or above 2700 |
+
+These are diagnostic bins. No value here permits driving pins or
+switching a regulator. Only observer reads are issued.
