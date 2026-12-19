@@ -417,3 +417,10 @@ unconfirmed and modified fallback, and filesystem checks. See the
 [board log](../docs/boards/poco-c40-wifi.md) for evidence and limits.
 Next distinguish subsequent request types before allowing more RAM
 service traffic. No wireless lease or server connection yet.
+
+### First data packet after the single OPEN
+
+Preserve the same private trial. Once OPEN has left the GLINK TX
+queue, classify the next application packet. Validate QMI storage
+envelopes, report only an operation class and stop without dispatch
+or acknowledgement of this packet. Keep the pre-existing USB recovery.

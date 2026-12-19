@@ -13,10 +13,11 @@ fn panel_stops_are_exact_and_a_typo_never_requests_a_radio_probe() {
     assert_eq!(panel_stop(Some("panel-one-locator")), PanelStop::Locator);
     assert_eq!(panel_stop(Some("panel-after-locator")), PanelStop::AfterLocator);
     assert_eq!(panel_stop(Some("panel-after-locator ")), PanelStop::Invalid);
+    assert_eq!(panel_stop(Some("panel-after-open")), PanelStop::AfterOpen);
     assert_eq!(panel_stop(Some("panel-storage-open")), PanelStop::StorageOpen);
     assert_eq!(panel_stop(Some("panel-storage-pause")), PanelStop::StoragePause);
     assert_eq!(panel_stop(Some("panel-before-wlfw")), PanelStop::Discovery);
-    for bad in ["panel", "panel-before-qrtr ", "panel-qrtr-hello!", "panel-rpm", "panel-before-wl", "panel-storage-pause ", "panel-storage-open!"] {
+    for bad in ["panel", "panel-before-qrtr ", "panel-qrtr-hello!", "panel-rpm", "panel-before-wl", "panel-storage-pause ", "panel-storage-open!", "panel-after-open?"] {
         assert_eq!(panel_stop(Some(bad)), PanelStop::Invalid);
     }
     for other in [None, Some("vdev2"), Some("vdev-step")] {
@@ -1879,7 +1880,7 @@ fn only_an_old_cable_offer_after_confirmation_is_unrelated_to_the_trial() {
 fn storage_delay_only_applies_to_the_explicit_pause_trial() {
     use startup::{storage_pause_ms, PanelStop::*};
     assert_eq!(storage_pause_ms(StoragePause), Some(4000));
-    for stop in [None, Power, Link, Hello, Announce, Locator, AfterLocator, StorageOpen, Discovery, Invalid] {
+    for stop in [None, Power, Link, Hello, Announce, Locator, AfterLocator, StorageOpen, AfterOpen, Discovery, Invalid] {
         assert!(storage_pause_ms(stop).is_none());
     }
 }
