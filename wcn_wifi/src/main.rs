@@ -157,7 +157,8 @@ fn main(info: &'static BootInfo) {
     const BEFORE_QRTR: bool = matches!(PANEL, startup::PanelStop::Link);
     const HELLO_ONLY: bool = matches!(PANEL, startup::PanelStop::Hello);
     const ANNOUNCE_ONLY: bool = matches!(PANEL, startup::PanelStop::Announce);
-    const AFTER_LOCATOR: bool = matches!(PANEL, startup::PanelStop::AfterLocator | startup::PanelStop::StoragePause);
+    const ONE_OPEN: bool = matches!(PANEL, startup::PanelStop::StorageOpen);
+    const AFTER_LOCATOR: bool = ONE_OPEN || matches!(PANEL, startup::PanelStop::AfterLocator | startup::PanelStop::StoragePause);
     const ONE_LOCATOR: bool = AFTER_LOCATOR || matches!(PANEL, startup::PanelStop::Locator);
     const BEFORE_WLFW: bool = ONE_LOCATOR || BEFORE_QRTR || HELLO_ONLY || ANNOUNCE_ONLY || matches!(PANEL, startup::PanelStop::Discovery);
     let rpm_only = matches!(PANEL, startup::PanelStop::Power);
@@ -358,6 +359,7 @@ fn main(info: &'static BootInfo) {
     let mut control_len = 0;
     let mut hello = startup::PanelHello::default();
     let mut announced = 0u32;
+    let mut open_sent = false;
     let mut locator_sent = false;
     let mut locator_ack = false;
     let mut ipcrtr_ch: Option<u16> = None;
@@ -394,6 +396,10 @@ fn main(info: &'static BootInfo) {
                 services.router.remote_node() == Some(0), wlfw_client.stage);
             return false;
         }
+        if ONE_OPEN && open_sent && !mpss_glink.tx_busy() {
+            mind::println!("{} W5: PANEL STORAGE OPEN SENT, NO ALLOC OR IO", TAG);
+            return false;
+        }
         if ONE_LOCATOR && !AFTER_LOCATOR && locator_sent && !mpss_glink.tx_busy() {
             mind::println!("{} W5: PANEL ONE LOCATOR REPLY QUEUED, RESUME {}, NO FILES", TAG, locator_ack);
             return false;
@@ -427,6 +433,10 @@ fn main(info: &'static BootInfo) {
                     Ok(()) => {
                         scratch.replies.sent();
                         if ONE_LOCATOR {
+                            if ONE_OPEN && locator_sent {
+                                open_sent = true;
+                                return true;
+                            }
                             locator_sent = true;
                             if AFTER_LOCATOR { mind::println!("{} W5: PANEL LOCATOR SENT, RESUME {}, WAIT FOR NEXT", TAG, locator_ack); }
                             return true;
@@ -536,6 +546,17 @@ fn main(info: &'static BootInfo) {
                 if ONE_LOCATOR {
                     let packet = &scratch.rx_copy[..len];
                     if AFTER_LOCATOR && locator_sent {
+                        if ONE_OPEN {
+                            match services.one_storage_open(packet, mpss_glink.tx_busy(), &mut scratch.replies) {
+                                Ok(false) => return true,
+                                Ok(true) => {
+                                    mind::println!("{} W5: PANEL STORAGE OPEN QUEUED", TAG);
+                                    return true;
+                                }
+                                Err(()) => mind::println!("{} W5: PANEL STORAGE OPEN INCONCLUSIVE", TAG),
+                            }
+                            return false;
+                        }
                         if let Some(ms) = startup::storage_pause_ms(PANEL) {
                             match services.storage_envelope(packet, mpss_glink.tx_busy()) {
                                 Ok(None) => return true,

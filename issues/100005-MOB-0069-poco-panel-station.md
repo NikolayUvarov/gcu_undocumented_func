@@ -398,3 +398,11 @@ A73 confirmed BOOT0 sequence 197 with WCN off. Effector resumed
 over USB after each trial. The B56 through A73 route checks all
 accepted USB and rejected Wi-Fi. Wireless association, a cable-free
 heartbeat and the cause of the earlier blackout remain open.
+
+### Single OPEN on the private snapshot
+
+Test the first metadata reply separately from the 4 s pause control.
+Only the two snapshot paths are eligible. Consume the storage service
+on that request, validate the response and stop at an empty GLINK TX
+queue. Exclude allocation, transfer and radio requests. Verify USB
+confirmation, the physical screen and the return to the control slot.

@@ -87,7 +87,38 @@ impl<'a> Services<'a> {
         Ok(Some(header.msg_id))
     }
 
-    // Only the first locator request may add a reply on the private display probe.
+    // Consume the RAM service once, before any allocation or data operation.
+    pub fn one_storage_open(&mut self, wire: &[u8], tx_busy: bool, replies: &mut Replies) -> Result<bool, ()> {
+        use crate::qcom_ipc::qmi;
+        match self.storage_envelope(wire, tx_busy)? {
+            None => return Ok(false),
+            Some(1) if replies.front().is_none() => {}
+            _ => return Err(()),
+        }
+        let (hdr, body) = qrtr::decode_packet(wire).map_err(|_| ())?;
+        let (req, fields) = qmi::TlvReader::parse(body).map_err(|_| ())?;
+        let mut args = fields.iter();
+        let caller = match args.next() {
+            Some((1, b"/boot/modem_fs1")) => 1,
+            Some((1, b"/boot/modem_fs2")) => 2,
+            _ => return Err(()),
+        };
+        if args.next().is_some() { return Err(()); }
+        let mut out = [0; RESPONSE];
+        let n = self.storage.take().ok_or(())?.respond(hdr.src_node, hdr.src_port, body, &mut out).ok_or(())?;
+        let data = out.get(..n).ok_or(())?;
+        let (ack, result) = qmi::TlvReader::parse(data).map_err(|_| ())?;
+        if ack.msg_type != qmi::MsgType::Response || ack.msg_id != req.msg_id || ack.txn_id != req.txn_id
+            || n != qmi::HEADER_SIZE + ack.len as usize || n != 21
+            || result.find_result() != Some(qmi::QmiResult::SUCCESS) || result.find_u32(16) != Some(caller) {
+            return Err(());
+        }
+        self.router.on_rx(wire).map_err(|_| ())?;
+        replies.push(STORAGE_PORT, hdr.src_node, hdr.src_port, data).map_err(|_| ())?;
+        Ok(true)
+    }
+
+    // Admit one locator response on the private display probe.
     pub fn one_locator(&mut self, wire: &[u8], replies: &mut Replies, out: &mut [u8]) -> Result<bool, ()> {
         use crate::qcom_ipc::qmi;
         if self.first_request(wire)? != Some(FirstRequest::Locator) || replies.front().is_some() { return Err(()); }
