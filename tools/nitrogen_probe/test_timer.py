@@ -14,12 +14,16 @@ import zlib
 import build
 
 
-def qemu_reset(path):
+def qemu_reset(path, clocks=None):
     with tempfile.TemporaryDirectory() as tmp:
         monitor = str(Path(tmp) / "monitor")
         command = ["qemu-system-aarch64", "-machine", "virt,virtualization=on", "-cpu", "cortex-a53",
                    "-accel", "tcg", "-m", "256M", "-display", "none", "-serial", "none",
                    "-no-reboot", "-S", "-qmp", f"unix:{monitor},server=on,wait=off", "-kernel", path]
+        if clocks is not None:
+            registers = Path(tmp) / "clocks"
+            registers.write_bytes(struct.pack("<III", 0, clocks[1], clocks[0]))
+            command += ["-device", f"loader,file={registers},addr=0x44000000,force-raw=on"]
         with subprocess.Popen(command) as vm, socket.socket(socket.AF_UNIX) as channel:
             try:
                 deadline = time.monotonic() + 5
@@ -31,7 +35,7 @@ def qemu_reset(path):
                         if vm.poll() is not None or time.monotonic() > deadline:
                             raise
                         time.sleep(.02)
-                channel.settimeout(18)
+                channel.settimeout(28)
                 with channel.makefile("rb") as stream:
                     if "QMP" not in json.loads(stream.readline()):
                         raise RuntimeError("missing monitor greeting")
@@ -88,6 +92,37 @@ class TimerTest(unittest.TestCase):
                         ("/psci", "method", "s", "smc"), ("/memory", "reg", "x", "0 0 0 0")]:
                     data = subprocess.check_output(["fdtget", "-t", fmt, dtb, node, prop], text=True)
                     self.assertEqual(data.strip(), value)
+
+    def test_clock_image(self):
+        raw = build.clock_image()
+        self.assertEqual(raw[56:60], b"ARM\x64")
+        img = build.wrap(raw)
+        size = struct.unpack_from("<I", img, 8)[0]
+        self.assertEqual(zlib.decompress(img[4096:4096+size], 31), raw)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Image"
+            path.write_bytes(raw)
+            disassembly = subprocess.check_output(
+                ["aarch64-linux-gnu-objdump", "-D", "-b", "binary", "-m", "aarch64",
+                 "--start-address=64", path], text=True)
+            self.assertRegex(disassembly, r"mov\s+x5, #0x4000")
+            self.assertRegex(disassembly, r"movk\s+x5, #0x11, lsl #16")
+            self.assertNotRegex(disassembly, r"\s(st\w+|cas\w*|swp\w*)\s")
+            self.assertEqual(disassembly.count("[x5,"), 4)
+
+    def test_sdc2_clocks(self):
+        off, on = 0x80000000, 1
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Image"
+            path.write_bytes(build.assemble("SDC2_GCC=0x44000000"))
+            for ahb, apps, expected in [(0, off, 0), (on, on | off, 0), (off, off, 3),
+                                        (on, off, 9), (off, on, 15), (on, on, 21)]:
+                with self.subTest(ahb=ahb, apps=apps):
+                    reason, elapsed = qemu_reset(path, (ahb, apps))
+                    print(f"SDC2 model: {expected}s, {reason} after {elapsed:.3f}s", flush=True)
+                    self.assertEqual(reason, "guest-reset")
+                    self.assertGreaterEqual(elapsed, expected - .2)
+                    self.assertLess(elapsed, expected + (1.5 if not expected else 4))
 
     def test_psci_reset(self):
         with tempfile.TemporaryDirectory() as tmp:

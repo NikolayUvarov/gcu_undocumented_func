@@ -60,6 +60,13 @@ The [board note](../docs/boards/xiaomi-mi-max3.md) records hashes and
 observations. The original boot path is intact. No MIND kernel, card
 read or independent USB storage boot has been demonstrated yet.
 
+### Inserted portable card
+
+Android mounted the original exFAT card on mmc1. A second file hash
+pass after reinsertion matched all archived card files. The timer
+tool now has a separate read-only branch-clock experiment for the
+handoff. It cannot determine card power or read a sector.
+
 ## Related
 
 - [Mobile test stand](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md)
