@@ -20,6 +20,8 @@ the boot record sequence and the signed channel timestamp version.
 | Dec 19 | A63 | BOOT0 sequence 167. WCN stayed off. USB and the physical display recovered. |
 | Dec 19 | B64 | QRTR HELLO transmitted and received at the diagnostic boundary by 9.282 s. Driver exit 9.307 s. Desktop visible at 09:37:12 and 09:38:30. |
 | Dec 19 | A65 | BOOT0 sequence 173 confirmed at 6.997 s. WCN stayed off. Desktop at 7.567 s and still visible on camera over a minute after USB returned. |
+| Dec 19 | B66 | USB confirmed BOOT1 sequence 176. First modem data packet to the locator after five announcements at 9.206 s. No reply. Driver exit at 9.238 s. Desktop visible at 10:28:34 and 10:29:52. |
+| Dec 19 | A67 | USB route at 4.101 s. Server accepted the heartbeat by 5.215 s. BOOT0 sequence 179 at 6.865 s. Desktop at 7.440 s and still visible on camera over a minute after attachment. |
 
 The raw logs stay local because they include unit identifiers. Uptime in
 the log and UTC from the external camera are separate clocks. Two
@@ -48,7 +50,7 @@ camera frames bound an observed change but cannot date a register write.
    replacement. B62 through A65 carry timestamp versions 48 through 51.
 4. Exercise the new trial, unconfirmed fallback, modified payload
    fallback and filesystem check on a disposable AAVMF volume. Each
-   transition from 61 through 65 passed. These checks cover the loader and
+   transition from 61 through 67 passed. These checks cover the loader and
    slots on the emulator. Confirm each physical install independently
    with [the USB updater](../../tools/jr510_uboot/effector_update.py),
    the matching manifest, slot record and completed operation.
@@ -82,8 +84,8 @@ heartbeat, and the log must show no intervening wired link or loss of
 the lease. See the [route validator](../../tools/jr510_uboot/effector_update.py)
 and [station checks](../../issues/100005-MOB-0065-poco-station-service.md).
 On Dec 19, replaying the original rings from B56, B58, B60, A61, B62,
-A63, B64 and A65 through `check_route` in c4a02eab5 with `trial=True`
-accepted USB and rejected Wi-Fi in all eight cases. The panel
+A63, B64, A65, B66 and A67 through `check_route` in c4a02eab5 with `trial=True`
+accepted USB and rejected Wi-Fi in all ten cases. The panel
 diagnostics themselves do not expose a station.
 
 ## Evidence fingerprints
@@ -129,3 +131,8 @@ photos give UTC hour, minute and second. See the table above for dates.
 | poco-hello64-093732.jpg | `6da1f3e24e2fef7eabcd41a86e9b807cacd6c6d1e6888294c5e5a07d98f38408` |
 | poco-hello64-093830.jpg | `42701e58075b20636bc2ecec82a9711e20ae78b238d14eb4431c5e556c1209e2` |
 | poco-a65-verified.jpg | `9f4080d4c433cf8246c8e50268883658db56b1092930d63459b8cfcf9a03fb1f` |
+| B66 USB ring | `77b1f2889dff3ef1d241eb73b2b70be3fd36c86f46407a7cdcf91e4528facb33` |
+| B66 camera 102834 | `5cf8c5283f71c3af7432b36542f1ad246a65a4b1d9425b30c5c109e4c886de7d` |
+| B66 camera 102952 | `9f27e8817d208a336df4d616548bc39b64a0b35755caba14360203fa660da984` |
+| A67 USB ring | `7091f45adecb8ae939edccd70d0473e10e6267048a1c8fc60dc1c4da22b8b7bf` |
+| A67 camera | `9ada4bcac2a3c50032d47d0433ce7b5a10a4b098c53ce5d68320be29e743311c` |

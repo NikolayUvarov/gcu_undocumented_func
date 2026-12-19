@@ -1,6 +1,6 @@
 # 100005-MOB-0069 — Keep POCO C40 touch input during the station trial
 
-**Type:** integration · **Owner:** MOB (delegated KRN blocker for review) · **Priority:** P1 · **Status:** in progress · **Blocked by:** 100005-MOB-0070 for visible output, 100005-MOB-0057 for transmission, KRN review and [DRV panel review](requests-DRV.md#poco-c40-display-during-modem-startup-mob-2026-12-17) · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.4
+**Type:** integration · **Owner:** MOB (delegated KRN blocker for review) · **Priority:** P1 · **Status:** in progress · **Blocked by:** 100005-MOB-0070 for visible output, 100005-MOB-0057 for transmission, KRN review and further physical display isolation · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.4
 
 ## Problem
 
@@ -309,3 +309,18 @@ The driver stopped at 9.238 s. A camera still showed a lit desktop at
 the transaction and transport acknowledgement. End the private trial
 before TFTP, storage or any client request to WLFW. A queue handoff
 does not establish remote receipt.
+
+### Observer review and B66 recovery (2026-12-19 UTC)
+
+MOB took the limited DRV review in message 3963513fc. The existing
+key client cannot read display regulators. The DSI sampler does not
+measure scanout frequency. See the [review](../hwdocs/jr510-wcn3990.md#review-of-the-existing-observer-on-2026-12-19).
+A67 restored the USB and panel control. Fingerprints, camera times
+and boot records are in the [board log](../docs/boards/poco-c40-wifi.md).
+This leaves the cause of the B60 blackout open.
+
+The first one-reply executable retained the WLFW discovery path, so
+packaging stopped before any handset update. The diagnostic now waits
+only for the locator even if WLFW advertises itself first. The ordinary
+and isolated driver builds were checked separately. The two revisions
+passed 173 Rust tests each and 61 paired / 76 integration loader tests.

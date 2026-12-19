@@ -192,6 +192,8 @@ unit binding unset. The diagnostic stops before radio startup.
 | `panel-rpm-only` | Nine RPM acknowledgements |
 | `panel-before-qrtr` | GLINK IPCRTR open on both ends, before receive intents |
 | `panel-qrtr-hello` | Local HELLO sent and modem HELLO received, before service announcements |
+| `panel-first-request` | First recognized modem request, no service reply |
+| `panel-one-locator` | One locator reply handed to GLINK, before any file or storage service |
 | `panel-before-wlfw` | WLFW server discovered before its first request |
 
 Check the exact stop marker, physical screen and USB recovery separately.
