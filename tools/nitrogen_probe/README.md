@@ -329,11 +329,21 @@ enable, SD command, acknowledgement or regulator write is issued.
 | Seconds | First matching condition after stable host samples |
 |---|---|
 | 60 | Power requested or power event pending |
-| 66 | Full clock control differs from 3, including any divider |
-| 72 | Command line low |
-| 78 | Command high but DAT0 low |
-| 102 | Command and DAT0 high but one of DAT1–3 low |
-| 108 | Command and DAT0–3 high at both samples |
+| 66 | Low nibble differs from 3 |
+| 72 | Bit 4 set |
+| 78 | Programmable clock mode set |
+
+With these conditions clear, the following table classifies the
+[divider fields](https://github.com/torvalds/linux/blob/v6.12/drivers/mmc/host/sdhci.h#L117-L127)
+and line samples in seconds. Only 120 indicates the full expected
+clock word and high lines together. Other codes never authorize an
+output. The earlier f241d6632 probe returned 66 for any word except 3.
+
+| Clock control | CMD low | CMD high, DAT0 low | CMD and DAT0 high, other data low | All high |
+|---|---|---|---|---|
+| 0x0003 | 102 | 108 | 114 | 120 |
+| 0x0103 | 126 | 132 | 138 | 144 |
+| Other divider | 150 | 156 | 162 | 168 |
 
 Use the [PRESENT_STATE fields](https://github.com/torvalds/linux/blob/v6.12/drivers/mmc/host/sdhci.h#L65-L81)
 from Linux v6.12 (GPL-2.0 family). A high input can be a pull-up.
