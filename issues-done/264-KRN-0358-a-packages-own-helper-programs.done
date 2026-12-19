@@ -1,0 +1,41 @@
+# 264-KRN-0358 — A package starts the helper programs it names, with part of its own authority, and learns how they ended — done
+
+**Type:** loader, kernel, ABI · **Owner:** `KRN` · **Priority:** P2 · **Status:** done (2026-12-19) · **Blocked by:** [264-UPD-0058](../issues/264-UPD-0058-large-application-packages.md) (the manifest's helper lines) · **Roadmap:** [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md), [650](../issues/650-building-on-the-target.md) stages 3–4 · **Constitution:** MC-3.1, MC-3.4, MC-3.11, MC-3.13, MC-12.4
+
+**Asked by:** DEV, 2026-12-11, part 4; APP's part 2 of 2026-11-27 asked the same · **Recorded:** 2026-12-12, numbered by the kernel session from `issues/requests-KRN.md`
+
+## Problem
+
+- Only `init` and `loader` hold `CAP_KIND_SPAWN`, and `loader::run` passes no endpoint to the child.
+- A program made of several processes cannot start its helpers with part of its own authority. Examples are Ladybird's `Hub`, which starts `WebContent`, `RequestServer` and `ImageDecoder`, and a build driver.
+- Nor can it learn how a helper ended, unless it holds `SLOT_CONTROL`.
+
+## Plan
+
+1. **Only helpers the package names.** A signed package names its helper programs in its manifest (264-UPD-0058). The loader starts only those, from the package's own directory, for that package's running program alone.
+2. **Never more authority than the caller's.** The caller gives a helper a subset of its own capabilities and of its memory and CPU quota (MC-3.4, MC-3.13). The manifest describes the helpers and grants nothing (MC-3.11).
+3. **How a helper ended.** The caller gets each helper's exit or fault notice, for its own helpers alone, without `SLOT_CONTROL`.
+4. **Versions go up:** `loader.wit` and, if a kernel call changes, the ABI (MC-12.4).
+
+## Acceptance criteria
+
+- [x] A QEMU test package whose program:
+  - starts its named helper and passes it an endpoint;
+  - receives its exit code;
+  - is refused a helper that the manifest does not name;
+  - is refused a capability that it does not hold.
+- [x] A helper's memory is charged to the caller's quota.
+
+## Resolution
+
+- **Kernel payer-charged spawn and CPU/memory accounting (`common/abi.rs`, `kernel/src/scheduler.rs`, `kernel/src/scheduler/stat.rs`, `libmind/src/process.rs`, ABI 54, `kernel/size-budget.json` `9720`):** Added `SPAWN_CHARGED` (`32`, mutually exclusive with `SPAWN_FOREGROUND` and `SPAWN_SERVICE`), which verifies that the PID in `msg[1] >> 32` is a live descendant of the spawner (`loader`), bounds the child's `memory_quota` by that descendant's `memory_quota` (`ERR_LIMIT` if larger), charges the child's image, stack, kernel structures, and private memory tree directly to that descendant (and every payer above it, `MC-3.13`), charges and throttles CPU budget consumption along the `payer_of` chain (`select`, `ready`, `wake_idle`, `StatTask.throttled`), and terminates charged children automatically when their payer ends (`MC-6.1`).
+- **Package helper launch sessions and verified identities (`idl/loader.wit` 1.13.0, `libmind/src/idl/loader.rs`, `loader/src/main.rs`):** Added `begin-helper(helper, args, memory-mib)`, `limit-cpu(session, budget-us, period-us)` and `program-of(pid)`. `loader` records live launched tasks' package context and `<package>/<helper>` lowercased identities (matching `264-NET-0117`). `begin-helper` refuses non-package callers and files not listed as `helper <path>` lines in the caller package's policy-verified signed `MIND-APP-MANIFEST 2` (`MC-3.11`), grants **zero** ambient capabilities (no standard clients `2..=6`, screen, debug log, `SLOT_OWN` or `SLOT_SECRETS` — strictly what the caller lends via `grant` / `grant-memory` / `grant-firmware`, `MC-3.4`), applies optional `limit-cpu` via `SYSCALL_SCHED_SET`, spawns via `SPAWN_CHARGED`, and delivers exit notices through `loader::watch` (`SYSCALL_TASK_WATCH`) without `SLOT_CONTROL`. Installed packages whose verified manifest names helpers receive `PKG_ENDPOINTS = 32` endpoints while all other programs keep `APP_ENDPOINTS = 4`.
+- **Documentation:** Updated [docs/api/README.md](../docs/api/README.md), [docs/idl/README.md](../docs/idl/README.md), and [docs/profile/bootstrap.md](../docs/profile/bootstrap.md).
+- **Evidence (executed host and QEMU configurations only; not a formal proof, `MC-12.1`, `MC-12.2`):**
+  - Host tests: `python3 scripts/kernel_budget.py` (`9720 / 9720`), `python3 scripts/mind_idl.py --check`, `scripts/host_tests.sh --part crates` (including `a64/tests/layout.rs` and `ssh` `openssh`), `scripts/host_tests.sh --part files` (`tests/runtime.rs`, `tests/idl_host.rs` `loader_1_13_*`, `tests/idl_fuzz_host.rs` `loader`, `tests/gate_test.py`, `tests/land_test.py`).
+  - QEMU `x86_64` (`--cpus 4`: `ladybird_kernel`, `busy,smp,isolation,heap`, `normal,memory,shell,services,modes`; `--cpus 1`: `ladybird_kernel`, `smp,isolation,heap,services`; `--cpus 16`: `normal`) and `aarch64` (`tests/aarch64_smoke.py`; `--cpus 4`: `ladybird_kernel`, `normal,shell,smp,busy`, `modes`; `--cpus 1`: `ladybird_kernel`; `--cpus 16`: `normal`): `package_helpers_check` verified boot-disk non-package refusal, signed `pkghelp` starting `worker.elf` with lent endpoint + read-only memory (`CAPS=2/4095`, zero ambient slots), `program-of` (`"pkghelp/worker"`), `limit-cpu` (`50000/100000 us`), 32 MiB helper heap blocking a 136 MiB caller allocation within 160 MiB quota until helper exit (`Exit::Code(42)` received on `watch` without `SLOT_CONTROL`) and reclaiming afterward, unlisted/self/missing/traversal and unheld-capability refusals, and automatic helper termination with full frame-pool and kernel-heap reclamation when `hub` is killed.
+
+## Related
+
+- [264-UPD-0058](../issues/264-UPD-0058-large-application-packages.md): the manifest's helper lines.
+- 750-KRN-0169: the loader checks an installed package.

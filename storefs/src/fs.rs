@@ -52,7 +52,7 @@ pub const VOLUME_MAX: usize = 16;
 /// The volumes vfs_server holds, never storefs's: a files client asks vfs_server first, and storefs for a volume
 /// vfs_server answers `not-found` (the kernel track's way (b), 2026-10-30). So these, and the boot disk's empty name, are
 /// NotFound here.
-pub const VFS_VOLUMES: [&str; 3] = ["ram", "log", "models"];
+pub const VFS_VOLUMES: [&str; 4] = ["ram", "log", "models", "apps"];
 /// `open`'s mode bits, as `vfs.wit` has them: write, create, truncate, refuse an existing file.
 pub const WRITE: u8 = 1;
 pub const CREATE: u8 = 2;

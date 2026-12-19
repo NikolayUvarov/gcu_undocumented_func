@@ -163,6 +163,21 @@ pub fn spawn_fed(name: &[u8], image: Image, grants: &[Grant], flags: usize, quot
     check(raw.result).map(|pid| (pid as u64, raw.arg2))
 }
 
+/// `spawn_raw` charged to `payer` (a live descendant of the spawner, SPAWN_CHARGED, 264-KRN-0358): the child's image,
+/// stack, kernel structures, private memory tree and CPU budget use are bounded by and charged to `payer`, and the child
+/// ends when `payer` ends.
+pub fn spawn_charged(name: &[u8], image: Image, grants: &[Grant], flags: usize, quota: Quota, payer: u64) -> Result<u64> {
+    if payer == 0 || payer >> 32 != 0 { return Err(crate::sys::Error::NotFound); }
+    spawn_packed(name, image, grants, flags | SPAWN_CHARGED, quota, payer)
+}
+
+/// `spawn_charged` with a text input (SPAWN_TEXT | SPAWN_CHARGED, 264-KRN-0358): returns the PID and the input writer's handle.
+pub fn spawn_charged_fed(name: &[u8], image: Image, grants: &[Grant], flags: usize, quota: Quota, payer: u64) -> Result<(u64, usize)> {
+    if payer == 0 || payer >> 32 != 0 { return Err(crate::sys::Error::NotFound); }
+    let raw = spawn_call(name, image, grants, flags | SPAWN_CHARGED | SPAWN_TEXT, quota, payer);
+    check(raw.result).map(|pid| (pid as u64, raw.arg2))
+}
+
 fn spawn_packed(name: &[u8], image: Image, grants: &[Grant], flags: usize, quota: Quota, front: u64) -> Result<u64> {
     check(spawn_call(name, image, grants, flags, quota, front).result).map(|pid| pid as u64)
 }
@@ -266,13 +281,9 @@ pub const BADGE_HELPERS_ONLY: u16 = 1;
 pub fn console_run(requests: u32, args: &str) -> bool {
     requests & REQUEST_CONSOLE != 0 || (requests & REQUEST_LINE != 0 && args.split_whitespace().any(|word| word == "--line"))
 }
-pub const REQUEST_MAGIC: &[u8; 8] = b"MINDREQ1";
-
-/// Contents of the `.mind_request` section: magic, flags, reserved.
-pub const fn request_note(flags: u32, memory_mib: u32) -> [u8; 16] {
-    let (f, m) = (flags.to_le_bytes(), memory_mib.to_le_bytes());
-    [b'M', b'I', b'N', b'D', b'R', b'E', b'Q', b'1', f[0], f[1], f[2], f[3], m[0], m[1], m[2], m[3]]
-}
+#[path = "elf_note.rs"]
+mod elf_note;
+pub use elf_note::*;
 
 /// Contents of the `.mind_about` section (`about!`): the text, UTF-8.
 pub const fn about_note<const N: usize>(text: &str) -> [u8; N] {
@@ -306,37 +317,15 @@ macro_rules! about {
     }};
 }
 
-/// Where the section `name` (e.g. `.mind_about`) is in an ELF64 file read through `read(offset, buffer) -> bytes
-/// read`: its offset and size. At most 64 sections and 4 KiB of section names, as the loader reads them.
-pub fn section(read: &mut dyn FnMut(usize, &mut [u8]) -> usize, name: &str) -> Option<(usize, usize)> {
-    let mut header = [0u8; 64];
-    if read(0, &mut header) < 64 || &header[..4] != b"\x7fELF" { return None; }
-    let u16_at = |b: &[u8], at: usize| u16::from_le_bytes([b[at], b[at + 1]]) as usize;
-    let u64_at = |b: &[u8], at: usize| u64::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3], b[at + 4], b[at + 5], b[at + 6], b[at + 7]]) as usize;
-    let (offset, entry, count, names_index) = (u64_at(&header, 0x28), u16_at(&header, 0x3A), u16_at(&header, 0x3C), u16_at(&header, 0x3E));
-    if entry != 64 || count == 0 || count > 64 || names_index >= count { return None; }
-    let mut sections = [0u8; 64 * 64];
-    if read(offset, &mut sections[..count * 64]) < count * 64 { return None; }
-    let table = &sections[names_index * 64..names_index * 64 + 64];
-    let size = u64_at(table, 0x20).min(4096);
-    let mut names = [0u8; 4096];
-    if read(u64_at(table, 0x18), &mut names[..size]) < size { return None; }
-    (0..count).map(|index| &sections[index * 64..index * 64 + 64]).find_map(|section| {
-        let at = u32::from_le_bytes([section[0], section[1], section[2], section[3]]) as usize;
-        let wanted = names.get(at..size)?.strip_prefix(name.as_bytes())?.first() == Some(&0);
-        wanted.then(|| (u64_at(section, 0x18), u64_at(section, 0x20)))
-    })
-}
-
 /// Declares what the program asks its launcher for, e.g. `mind::request!(REQUEST_CONSOLE | REQUEST_SYSINFO);`, and
-/// optionally a memory quota beyond the default 16 MiB: `mind::request!(REQUEST_CONSOLE, memory: 160);` (MiB). The
-/// program's linker script keeps the `.mind_request` section (`KEEP`).
+/// optionally a memory quota beyond the default 16 MiB: `mind::request!(REQUEST_CONSOLE, memory: 160);` (MiB).
+/// Emits an ELF64 `PT_NOTE` record in `.note.mind.request` (`262-KRN-0356`, ABI 53).
 #[macro_export]
 macro_rules! request {
     ($flags:expr) => { $crate::request!($flags, memory: 0); };
     ($flags:expr, memory: $mib:expr) => {
         #[used]
-        #[link_section = ".mind_request"]
-        static MIND_REQUEST: [u8; 16] = { use $crate::process::*; $crate::process::request_note($flags, $mib) };
+        #[link_section = ".note.mind.request"]
+        static MIND_REQUEST: $crate::process::RequestNote = { use $crate::process::*; $crate::process::request_note($flags, $mib) };
     };
 }

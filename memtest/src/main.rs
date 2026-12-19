@@ -1,5 +1,7 @@
 #![no_std]
 #![no_main]
+#![feature(thread_local)]
+extern crate alloc;
 // memtest: test program of task memory beyond the kernel arena (issue 150).
 // `memtest alloc <MiB>` takes MiB of heap in 16 MiB blocks, writes and checks every word, tries one block beyond its
 // quota, and frees everything; `memtest hold <MiB>` keeps them until killed. `memtest share <MiB>` fills a block, seals it (a read-only memory object), maps it and
@@ -14,7 +16,7 @@
 // `memtest load <path> [workers]` reads a file into a block of its own in one `fill` call (262-KRN-0162), times it beside
 // read's 16 KiB calls over its first 64 MiB, then maps the block again through a read-only child of its capability and
 // prints its SHA-256 from there; its workers map read-only children: all but the last hash it, the last writes and faults.
-use mind::abi::{BootInfo, CAP_READ};
+use mind::abi::{BootInfo, CAP_GRANT, CAP_READ, CAP_WRITE, SLOT_FIRMWARE, SLOT_INIT, SLOT_TPM};
 use mind::idl::loader;
 use mind::ipc::{self, Endpoint, Message};
 use mind::mem::{Mapping, Pages};
@@ -262,6 +264,340 @@ fn work(index: u64, argument: u64) {
     while mode == 1 || n < COUNT { n += 1; unsafe { words.add(index as usize).write_volatile(n); } }
 }
 
+#[repr(align(64))]
+struct AlignedTls([u64; 4]);
+
+#[thread_local]
+static mut TLS_INIT: AlignedTls = AlignedTls([0x6500_0354_1122_3344, 0xA5A5_5A5A_F0F0_0F0F, 7, 9]);
+
+#[thread_local]
+static mut TLS_BSS: [u64; 4] = [0; 4];
+
+fn tls_check() {
+    let tmpl = mind::thread_local::template();
+    let base_tp = mind::thread_local::thread_pointer();
+    let tag: u64 = 0x1111_0000_0001;
+    let init_ok = unsafe {
+        core::ptr::read_volatile(&raw const TLS_INIT.0[0]) == 0x6500_0354_1122_3344
+            && core::ptr::read_volatile(&raw const TLS_INIT.0[1]) == 0xA5A5_5A5A_F0F0_0F0F
+            && core::ptr::read_volatile(&raw const TLS_BSS[0]) == 0
+            && core::ptr::read_volatile(&raw const TLS_BSS[3]) == 0
+            && (&raw const TLS_INIT as usize) % 64 == 0
+    };
+    unsafe {
+        core::ptr::write_volatile(&raw mut TLS_INIT.0[0], tag);
+        core::ptr::write_volatile(&raw mut TLS_BSS[2], tag ^ 0xDEAD_BEEF);
+    }
+    let Ok(ep) = Endpoint::create() else { mind::println!("[MEMTEST] TLS: ENDPOINT FAILED"); return };
+    let Ok(s) = loader::begin(Endpoint::LOADER, "memtest", "tls-peer-ipc").ok().and_then(Result::ok).ok_or(()) else {
+        mind::println!("[MEMTEST] TLS: BEGIN IPC FAILED"); return;
+    };
+    let _ = loader::grant(Endpoint::LOADER, s, mind::abi::SLOT_INIT as u8, ep.0);
+    let Ok(Ok(_pid)) = loader::commit(Endpoint::LOADER, s) else { mind::println!("[MEMTEST] TLS: COMMIT FAILED"); return };
+    let mut kept = init_ok && tmpl.memsz >= 64 && tmpl.filesz >= 32 && tmpl.align == 64 && base_tp != 0;
+    for _ in 0..16 {
+        mind::time::sleep(2);
+        kept &= mind::thread_local::thread_pointer() == base_tp;
+        kept &= unsafe {
+            core::ptr::read_volatile(&raw const TLS_INIT.0[0]) == tag
+                && core::ptr::read_volatile(&raw const TLS_BSS[2]) == (tag ^ 0xDEAD_BEEF)
+        };
+    }
+    let Ok(msg) = ep.recv_timeout(0, 30_000) else { mind::println!("[MEMTEST] TLS: PEER TIMEOUT"); return };
+    let (peer_tp, peer_ok) = (msg.data[0], msg.data[1] == 1);
+    #[cfg(target_arch = "x86_64")]
+    let bad_refused = mind::thread_local::set_thread_pointer(1usize << 48).is_err();
+    #[cfg(not(target_arch = "x86_64"))]
+    let bad_refused = true;
+    mind::println!("[MEMTEST] TLS TEMPLATE={}..{} ALIGN={} INIT={} ISOLATED={} PEER={} REFUSED_BAD={}",
+        tmpl.filesz, tmpl.memsz, tmpl.align, init_ok, kept && peer_tp != 0, peer_ok, bad_refused);
+}
+
+fn tls_peer_ipc() {
+    let base_tp = mind::thread_local::thread_pointer();
+    let tag: u64 = 0x2222_0000_0002;
+    let init_ok = unsafe {
+        core::ptr::read_volatile(&raw const TLS_INIT.0[0]) == 0x6500_0354_1122_3344
+            && core::ptr::read_volatile(&raw const TLS_BSS[2]) == 0
+    };
+    unsafe {
+        core::ptr::write_volatile(&raw mut TLS_INIT.0[0], tag);
+        core::ptr::write_volatile(&raw mut TLS_BSS[2], tag ^ 0xCAFE_BABE);
+    }
+    let mut kept = init_ok && base_tp != 0;
+    for step in 0..16u64 {
+        #[cfg(target_arch = "aarch64")]
+        unsafe {
+            let probe = 0x55AA_0000_0000u64 | step;
+            core::arch::asm!("msr tpidr_el0, {}", in(reg) probe, options(nomem, nostack));
+            mind::time::sleep(2);
+            let after: u64;
+            core::arch::asm!("mrs {}, tpidr_el0", out(reg) after, options(nomem, nostack));
+            kept &= after == probe && mind::thread_local::thread_pointer() == probe as usize;
+            core::arch::asm!("msr tpidr_el0, {}", in(reg) base_tp as u64, options(nomem, nostack));
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            let _ = step;
+            mind::time::sleep(2);
+            kept &= mind::thread_local::thread_pointer() == base_tp;
+        }
+        kept &= unsafe {
+            core::ptr::read_volatile(&raw const TLS_INIT.0[0]) == tag
+                && core::ptr::read_volatile(&raw const TLS_BSS[2]) == (tag ^ 0xCAFE_BABE)
+        };
+    }
+    let _ = Endpoint(mind::abi::SLOT_INIT).send(&Message::new(base_tp, kept as usize));
+}
+
+fn threads_check(count: usize, mode: &str) {
+    use alloc::sync::Arc;
+    use alloc::vec::Vec;
+    use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+    use mind::abi::{ERR_BUSY, ERR_INVALID, ERR_TIMEOUT, SYSCALL_FUTEX_WAIT, SYSCALL_THREAD_START};
+
+    let n = count.clamp(2, 16);
+    if mode == "fault" {
+        let hold = Arc::new(AtomicU32::new(1));
+        for i in 0..n {
+            let h = Arc::clone(&hold);
+            let _ = mind::thread::spawn(move || {
+                if i + 1 == n {
+                    mind::time::sleep(10);
+                    unsafe { core::ptr::read_volatile(0x1000 as *const u64) }
+                } else {
+                    let _ = mind::thread::futex_wait(&h, 1, 0);
+                    0
+                }
+            });
+        }
+        let _ = mind::thread::futex_wait(&hold, 1, 0);
+        return;
+    }
+
+    // 1. Immediate ERR_BUSY on mismatched word, ERR_TIMEOUT on timed wait, ERR_INVALID on bad address/stack.
+    let probe = AtomicU32::new(7);
+    let busy_ok = mind::thread::futex_wait(&probe, 6, 0) == Err(mind::Error::Other(ERR_BUSY));
+    let timeout_ok = mind::thread::futex_wait(&probe, 7, 15_000_000) == Err(mind::Error::Other(ERR_TIMEOUT));
+    let bad_futex = mind::sys::call(SYSCALL_FUTEX_WAIT, 3, 0) == ERR_INVALID;
+    let bad_start = mind::sys::call(SYSCALL_THREAD_START, 0, 8) == ERR_INVALID;
+
+    // 2. Main thread TLS sentinel preserved while N sibling threads mutate their own #[thread_local] state,
+    // contend on a futex Mutex + GlobalAlloc, and read a dynamically mapped heap block published by thread 0.
+    let main_tp = mind::thread_local::thread_pointer();
+    unsafe {
+        core::ptr::write_volatile(&raw mut TLS_INIT.0[0], 0xABCD_0000_9999);
+        core::ptr::write_volatile(&raw mut TLS_BSS[1], 0x1234_5678_9ABC_DEF0);
+    }
+
+    const ITERS: u64 = 2_000;
+    let counter = Arc::new(mind::thread::Mutex::new(0u64));
+    let published_addr = Arc::new(AtomicUsize::new(0));
+    let published_ready = Arc::new(AtomicU32::new(0));
+    let readers_done = Arc::new(AtomicU32::new(0));
+    let done_gate = Arc::new(AtomicU32::new(0));
+
+    let mut handles = Vec::with_capacity(n);
+    for idx in 0..n {
+        let counter = Arc::clone(&counter);
+        let published_addr = Arc::clone(&published_addr);
+        let published_ready = Arc::clone(&published_ready);
+        let readers_done = Arc::clone(&readers_done);
+        let done_gate = Arc::clone(&done_gate);
+        let h = mind::thread::spawn(move || {
+            let my_tp = mind::thread_local::thread_pointer();
+            let my_tag = 0x7700_0000_0000u64 | ((idx as u64 + 1) * 0x101);
+            let mut tls_ok = my_tp != 0 && my_tp != main_tp && unsafe {
+                core::ptr::read_volatile(&raw const TLS_INIT.0[0]) == 0x6500_0354_1122_3344
+                    && core::ptr::read_volatile(&raw const TLS_BSS[1]) == 0
+            };
+            unsafe {
+                core::ptr::write_volatile(&raw mut TLS_INIT.0[0], my_tag);
+                core::ptr::write_volatile(&raw mut TLS_BSS[1], my_tag ^ 0x55AA_AA55);
+            }
+
+            let mut map_ok = true;
+            if idx == 0 {
+                let mut dyn_pages = Pages::new(16 * 1024).unwrap();
+                fill(dyn_pages.as_mut_slice(), 42);
+                published_addr.store(dyn_pages.address(), Ordering::Release);
+                published_ready.store(1, Ordering::Release);
+                let _ = mind::thread::futex_wake(&published_ready, n);
+                while readers_done.load(Ordering::Acquire) < (n - 1) as u32 {
+                    let cur = readers_done.load(Ordering::Acquire);
+                    if cur >= (n - 1) as u32 { break; }
+                    let _ = mind::thread::futex_wait(&readers_done, cur, 50_000_000);
+                }
+                drop(dyn_pages);
+                done_gate.store(1, Ordering::Release);
+                let _ = mind::thread::futex_wake(&done_gate, n);
+            } else {
+                while published_ready.load(Ordering::Acquire) == 0 {
+                    let _ = mind::thread::futex_wait(&published_ready, 0, 50_000_000);
+                }
+                let addr = published_addr.load(Ordering::Acquire);
+                let slice = unsafe { core::slice::from_raw_parts(addr as *const u8, 16 * 1024) };
+                map_ok &= intact(slice, 42);
+                readers_done.fetch_add(1, Ordering::AcqRel);
+                let _ = mind::thread::futex_wake(&readers_done, 1);
+                while done_gate.load(Ordering::Acquire) == 0 {
+                    let _ = mind::thread::futex_wait(&done_gate, 0, 50_000_000);
+                }
+            }
+
+            for step in 0..ITERS {
+                if step % 256 == 0 {
+                    let mut scratch = Vec::with_capacity(8);
+                    for k in 0..8usize { scratch.push(k ^ idx); }
+                    tls_ok &= scratch[3] == (3 ^ idx);
+                }
+                let mut guard = counter.lock();
+                *guard += 1;
+            }
+            tls_ok &= mind::thread_local::thread_pointer() == my_tp && unsafe {
+                core::ptr::read_volatile(&raw const TLS_INIT.0[0]) == my_tag
+                    && core::ptr::read_volatile(&raw const TLS_BSS[1]) == (my_tag ^ 0x55AA_AA55)
+            };
+            tls_ok && map_ok
+        }).expect("thread spawn");
+        handles.push(h);
+    }
+
+    let mut all_threads_ok = true;
+    for h in handles {
+        all_threads_ok &= h.join();
+    }
+
+    // 3. Spawn & join past THREADS_MAX sequentially to verify slot/mailbox/quota reclamation.
+    let mut churn_sum = 0usize;
+    for i in 0..72usize {
+        match mind::thread::spawn(move || i + 1) {
+            Ok(h) => churn_sum += h.join(),
+            Err(_) => { all_threads_ok = false; break; }
+        }
+    }
+    let churn_ok = churn_sum == 72 * 73 / 2;
+
+    let main_tls_ok = mind::thread_local::thread_pointer() == main_tp && unsafe {
+        core::ptr::read_volatile(&raw const TLS_INIT.0[0]) == 0xABCD_0000_9999
+            && core::ptr::read_volatile(&raw const TLS_BSS[1]) == 0x1234_5678_9ABC_DEF0
+    };
+    let final_count = *counter.lock();
+    let expected_count = (n as u64) * ITERS;
+    mind::println!(
+        "[MEMTEST] THREADS N={} COUNT={}/{} TLS={} FUTEX={} CHURN={} REFUSED={}",
+        n,
+        final_count,
+        expected_count,
+        all_threads_ok && main_tls_ok,
+        busy_ok && timeout_ok,
+        churn_ok,
+        bad_futex && bad_start
+    );
+}
+
+fn mappings_check(mode: &str) {
+    use alloc::vec::Vec;
+    use mind::abi::{PROT_EXEC, PROT_NONE, PROT_READ, PROT_WRITE};
+
+    if mode == "guard-fault" {
+        let block = Pages::new_small(3 * 4096).expect("guard pages");
+        mind::mem::protect(block.address() + 4096, 4096, PROT_NONE).expect("guard protect");
+        let _ = unsafe { core::ptr::read_volatile((block.address() + 4096) as *const u64) };
+        return;
+    }
+
+    // 1. Map 512 distinct regions simultaneously (well above old HEAP_MAX_BLOCKS = 64).
+    const MANY: usize = 512;
+    let mut regions = Vec::with_capacity(MANY);
+    for i in 0..MANY {
+        let Some(mut p) = Pages::new_small(4096) else {
+            mind::println!("[MEMTEST] MAPPINGS: STOPPED AT {}", i);
+            return;
+        };
+        p.as_mut_slice()[0..8].copy_from_slice(&word(i).to_le_bytes());
+        regions.push(p);
+    }
+    let many_ok = regions.iter().enumerate().all(|(i, p)| {
+        u64::from_le_bytes(p.as_slice()[0..8].try_into().unwrap()) == word(i)
+    });
+    drop(regions);
+
+    // 2. Private copy-on-write file mapping: write private copy of a file's page while file & shared RO view stay unchanged.
+    mind::fs::use_endpoint(Endpoint(mind::abi::SLOT_FILE));
+    let path = "ram:cow_0357.bin";
+    let mut pattern = [0u8; 3 * 4096];
+    fill(&mut pattern, 700);
+    {
+        let Ok(mut f) = mind::fs::File::create(path) else {
+            mind::println!("[MEMTEST] MAPPINGS: CREATE FAILED");
+            return;
+        };
+        if f.write_at(0, &pattern) != Ok(pattern.len()) {
+            mind::println!("[MEMTEST] MAPPINGS: WRITE FAILED");
+            return;
+        }
+    }
+    let Ok(f) = mind::fs::File::open(path) else {
+        mind::println!("[MEMTEST] MAPPINGS: OPEN FAILED");
+        return;
+    };
+    let Ok(sealed) = f.read_sealed(0, pattern.len()) else {
+        mind::println!("[MEMTEST] MAPPINGS: READ_SEALED FAILED");
+        return;
+    };
+    let mut cow_ok = mind::mem::sealed(sealed);
+    let ro_view = Mapping::new(sealed).expect("ro view");
+    let mut priv_view = Mapping::new_private(sealed).expect("priv view");
+    let mut file_priv = f.map_private(0, pattern.len()).expect("file map_private");
+    cow_ok &= mind::mem::sealed(sealed);
+    priv_view.as_mut_slice()[4096..4104].copy_from_slice(&0xDEAD_BEEF_CAFE_0357u64.to_le_bytes());
+    file_priv.as_mut_slice()[0..8].copy_from_slice(&0x1122_3344_5566_7788u64.to_le_bytes());
+    cow_ok &= u64::from_le_bytes(priv_view.as_slice()[4096..4104].try_into().unwrap()) == 0xDEAD_BEEF_CAFE_0357;
+    cow_ok &= intact(&priv_view.as_slice()[..4096], 700);
+    cow_ok &= intact(&priv_view.as_slice()[8192..], 700 + 8192 / 8);
+    cow_ok &= intact(ro_view.as_slice(), 700);
+    cow_ok &= u64::from_le_bytes(file_priv.as_slice()[0..8].try_into().unwrap()) == 0x1122_3344_5566_7788;
+    cow_ok &= intact(&file_priv.as_slice()[4096..], 700 + 4096 / 8);
+    let mut reread = [0u8; 3 * 4096];
+    cow_ok &= f.read_at(0, &mut reread) == Ok(reread.len()) && intact(&reread, 700);
+
+    // 3. W^X and protection transitions: W+X refused, shared RO -> RW refused, RW -> RX executes code, PROT_NONE -> RW restores.
+    let mut code_pages = Pages::new_small(2 * 4096).expect("code pages");
+    let wx_refused = mind::mem::protect(code_pages.address(), 4096, PROT_READ | PROT_WRITE | PROT_EXEC) == Err(mind::Error::Rights)
+        && mind::mem::protect(code_pages.address(), 4096, PROT_WRITE | PROT_EXEC) == Err(mind::Error::Rights)
+        && mind::mem::protect(ro_view.address(), 4096, PROT_READ | PROT_WRITE) == Err(mind::Error::Rights);
+
+    #[cfg(target_arch = "x86_64")]
+    let stub: &[u8] = &[0x48, 0x8d, 0x47, 0x2a, 0xc3]; // lea 42(%rdi), %rax; ret
+    #[cfg(target_arch = "aarch64")]
+    let stub: &[u8] = &[0x00, 0xa8, 0x00, 0x91, 0xc0, 0x03, 0x5f, 0xd6]; // add x0, x0, #42; ret
+
+    code_pages.as_mut_slice()[..stub.len()].copy_from_slice(stub);
+    let mut prot_ok = mind::mem::protect(code_pages.address(), 4096, PROT_READ | PROT_EXEC).is_ok();
+    if prot_ok {
+        let func: extern "C" fn(u64) -> u64 = unsafe { core::mem::transmute(code_pages.address()) };
+        prot_ok &= func(100) == 142;
+    }
+    prot_ok &= mind::mem::protect(code_pages.address(), 4096, PROT_READ | PROT_WRITE).is_ok();
+    prot_ok &= mind::mem::protect(code_pages.address() + 4096, 4096, PROT_NONE).is_ok();
+    prot_ok &= mind::mem::protect(code_pages.address() + 4096, 4096, PROT_READ | PROT_WRITE).is_ok();
+    code_pages.as_mut_slice()[4096] = 0x7E;
+    prot_ok &= code_pages.as_slice()[4096] == 0x7E;
+
+    drop(file_priv);
+    drop(priv_view);
+    drop(ro_view);
+    let _ = ipc::drop_cap(sealed);
+    mind::println!(
+        "[MEMTEST] MAPPINGS MANY={} COW_FILE={} WX_REFUSED={} PROTECT_EXEC={}",
+        many_ok,
+        cow_ok,
+        wx_refused,
+        prot_ok
+    );
+}
+
 // Sleeps of 10 ms for `ms` (0: until killed), and the longest so far once a second: while another CPU zeroes a large
 // block, the boot CPU's tick still ends them (262-KRN-0165).
 fn naps(ms: u64) {
@@ -275,6 +611,170 @@ fn naps(ms: u64) {
         if now - shown >= 1_000_000_000 { shown = now; mind::println!("[MEMTEST] NAPS {} LONGEST {} MS", count, longest / 1_000_000); }
     }
     mind::println!("[MEMTEST] NAPS {} LONGEST {} MS", count, longest / 1_000_000);
+}
+
+static RO_CANARY: u64 = 0x2620_0356_CAFE_BABE;
+static mut RW_INSTANCE: u64 = 0x1111_2222_3333_4444;
+static mut FRAG_SLOTS: [Option<Pages>; 2048] = [const { None }; 2048];
+
+// Fragments the frame pool by filling up to `mib` MiB with 128 KiB blocks and freeing every second block (262-KRN-0356).
+fn fragment_hold(mib: usize) {
+    const CHUNK: usize = 128 * 1024;
+    let max_chunks = ((mib * MIB) / CHUNK).min(2048);
+    let mut taken = 0usize;
+    unsafe {
+        let slots = &mut *core::ptr::addr_of_mut!(FRAG_SLOTS);
+        while taken < max_chunks {
+            let Some(mut p) = Pages::new_small(CHUNK) else { break };
+            p.as_mut_slice()[0] = 0xA5;
+            slots[taken] = Some(p);
+            taken += 1;
+        }
+        let mut released = 0usize;
+        for i in (1..taken).step_by(2) {
+            slots[i] = None;
+            released += 1;
+        }
+        mind::println!("[MEMTEST] FRAGMENT KEPT={} KiB HOLES={} KiB", (taken - released) * 128, released * 128);
+    }
+    loop { mind::time::sleep(1000); }
+}
+
+// Verifies a grown segmented `.bss` tail of `mib` MiB and confirms whether a contiguous `mib` MiB heap block is refused (262-KRN-0356).
+fn segmented_check(mib: usize) {
+    extern "C" { static mut __bss_tail: u8; }
+    let contiguous = Pages::new(mib * MIB).is_some();
+    let base = core::ptr::addr_of_mut!(__bss_tail);
+    let pages = (mib * MIB) / 4096;
+    let mut zeroed = true;
+    let mut rw_ok = true;
+    for p in 0..pages {
+        unsafe {
+            let w = base.add(p * 4096) as *mut u64;
+            zeroed &= w.read_volatile() == 0;
+            let expect = word(0x0356_0000 + p);
+            w.write_volatile(expect);
+        }
+    }
+    for p in 0..pages {
+        unsafe {
+            let w = base.add(p * 4096) as *const u64;
+            rw_ok &= w.read_volatile() == word(0x0356_0000 + p);
+        }
+    }
+    mind::println!("[MEMTEST] SEGMENTED MIB={} CONTIGUOUS={} ZEROED={} RW={}", mib, contiguous, zeroed, rw_ok);
+}
+
+fn ro_hold(tag: u64) {
+    let ro = unsafe { core::ptr::read_volatile(&RO_CANARY) };
+    let prev_rw = unsafe {
+        let p = core::ptr::addr_of_mut!(RW_INSTANCE);
+        let old = p.read_volatile();
+        p.write_volatile(tag);
+        (old, p.read_volatile())
+    };
+    mind::println!("[MEMTEST] RO-HOLD TAG={} RO={:#x} PREV_RW={:#x} NOW_RW={:#x}", tag, ro, prev_rw.0, prev_rw.1);
+    loop { mind::time::sleep(1000); }
+}
+
+fn ro_write_fault() {
+    let addr = core::hint::black_box(ro_write_fault as *const () as usize);
+    mind::println!("[MEMTEST] RO-WRITE-FAULT AT {:#x}", addr);
+    unsafe { core::ptr::write_volatile(addr as *mut u32, 0); }
+    mind::println!("[MEMTEST] RO-WRITE-FAULT SURVIVED");
+}
+
+// 264-KRN-0358: a boot-disk (non-package) program calling `loader::begin_helper` is refused with `Rights`.
+fn pkg_nonpkg() {
+    let res = loader::begin_helper(Endpoint::LOADER, "worker.elf", "", 0);
+    mind::println!("[MEMTEST] PKG-NONPKG REFUSED={}", res == Ok(Err(loader::Error::Rights)));
+}
+
+// 264-KRN-0358: helper inside a signed package — receives NO ambient capabilities (only SLOT_INIT endpoint and slot 14
+// read-only memory lent by `pkg-hub`), allocates `alloc_mib` MiB within its sub-quota (refused past it), reports to
+// `pkg-hub` over SLOT_INIT, and exits with `code`.
+fn pkg_worker(alloc_mib: usize, code: u32) {
+    let mut ambient = 0u32;
+    for (i, slot) in [2usize, 3, 4, 5, 6, 7, 12, 39, 40].into_iter().enumerate() {
+        if mind::dev::cap_info(slot).0 != 0 { ambient |= 1 << i; }
+    }
+    let mem_ok = Mapping::new(14).ok().is_some_and(|m| m.len() >= 8 && u64::from_le_bytes(m.as_slice()[..8].try_into().unwrap()) == 0x0358_CAFE_BABE_1234);
+    let mut held = Pages::new(alloc_mib * MIB);
+    if let Some(ref mut pages) = held {
+        for off in (0..pages.len()).step_by(4096) { pages.as_mut_slice()[off] = 0x5A; }
+    }
+    let over_sub = Pages::new(alloc_mib * MIB).is_none();
+    let flags = ((held.is_some() as usize) << 32) | ((over_sub as usize) << 33) | ((mem_ok as usize) << 34);
+    let _ = Endpoint::INIT.call(&Message::new(0x0358_A110 | flags, ambient as usize), 0);
+    mind::process::exit_with(code);
+}
+
+// 264-KRN-0358: main program of signed package `pkghelp` — exercises unlisted/invalid helper refusals, over-quota
+// refusal, unheld capability refusals, `limit_cpu`, endpoint + read-only memory grant, `program_of`, caller memory
+// quota charging while helper runs and reclamation after exit, and `watch` exit code delivery without `SLOT_CONTROL`.
+fn pkg_hub(hold: bool) {
+    let unlisted = loader::begin_helper(Endpoint::LOADER, "unlisted.elf", "", 0) == Ok(Err(loader::Error::Rights));
+    let self_refused = loader::begin_helper(Endpoint::LOADER, "hub.elf", "", 0) == Ok(Err(loader::Error::Rights));
+    let missing = loader::begin_helper(Endpoint::LOADER, "missing.elf", "", 0) == Ok(Err(loader::Error::Rights));
+    let traversal = loader::begin_helper(Endpoint::LOADER, "../hub.elf", "", 0) == Ok(Err(loader::Error::Invalid));
+    let over_quota = match loader::begin_helper(Endpoint::LOADER, "worker.elf", "pkg-worker 1 0", 200) {
+        Ok(Ok(s)) => loader::commit(Endpoint::LOADER, s) == Ok(Err(loader::Error::Limit)),
+        _ => false,
+    };
+    let (Ok(channel), Ok(notices), Some(mut shared)) = (Endpoint::create(), Endpoint::create(), Pages::new(4096)) else {
+        mind::println!("[MEMTEST] PKG-HUB SETUP FAILED");
+        return;
+    };
+    shared.as_mut_slice()[..8].copy_from_slice(&0x0358_CAFE_BABE_1234u64.to_le_bytes());
+    let (Ok(mem_cap), Ok(client_ep), Ok(write_only)) = (
+        shared.share().and_then(|c| { let ro = ipc::mint(c, CAP_READ | CAP_GRANT, 0, 0); let _ = ipc::drop_cap(c); ro }),
+        ipc::mint(channel.0, CAP_WRITE | CAP_GRANT, 0, 0),
+        ipc::mint(notices.0, CAP_WRITE, 0, 0),
+    ) else {
+        mind::println!("[MEMTEST] PKG-HUB MINT FAILED");
+        return;
+    };
+    let Ok(Ok(session)) = loader::begin_helper(Endpoint::LOADER, "worker", "pkg-worker 32 42", 48) else {
+        mind::println!("[MEMTEST] PKG-HUB BEGIN FAILED");
+        return;
+    };
+    let cpu_ok = loader::limit_cpu(Endpoint::LOADER, session, 50_000, 100_000) == Ok(Ok(()));
+    let unheld_ep = loader::grant(Endpoint::LOADER, session, 7, SLOT_TPM).is_err();
+    let unheld_fw = loader::grant_firmware(Endpoint::LOADER, session, SLOT_FIRMWARE).is_err();
+    let bad_watch = loader::watch(Endpoint::LOADER, session, write_only) == Ok(Err(loader::Error::Rights));
+    let _ = ipc::drop_cap(write_only);
+    let granted = loader::grant(Endpoint::LOADER, session, SLOT_INIT as u8, client_ep) == Ok(Ok(()))
+        && loader::grant_memory(Endpoint::LOADER, session, 14, mem_cap) == Ok(Ok(()))
+        && loader::watch(Endpoint::LOADER, session, notices.0) == Ok(Ok(()));
+    let _ = ipc::drop_cap(client_ep);
+    let _ = ipc::drop_cap(mem_cap);
+    let front_refused = loader::commit_in_front(Endpoint::LOADER, session) == Ok(Err(loader::Error::Rights));
+    let Ok(Ok(pid)) = loader::commit(Endpoint::LOADER, session) else {
+        mind::println!("[MEMTEST] PKG-HUB COMMIT FAILED");
+        return;
+    };
+    let id_ok = loader::program_of(Endpoint::LOADER, pid).ok().and_then(|r| r.ok()).is_some_and(|t| t.as_str() == "pkghelp/worker");
+    let Ok(req) = channel.recv(0) else {
+        mind::println!("[MEMTEST] PKG-HUB RECV FAILED");
+        return;
+    };
+    let worker_ok = req.is_call && req.sender == pid && (req.data[0] & 0xFFFF_FFFF) == 0x0358_A110 && (req.data[0] >> 32) == 0b111 && req.data[1] == 0;
+    if hold {
+        mind::println!("[MEMTEST] PKG-HUB HOLDING HELPER={} WORKER_OK={} ID_OK={}", pid, worker_ok, id_ok);
+        loop { mind::time::sleep(1000); }
+    }
+    // Helper holds 32 MiB charged to our 160 MiB quota: 136 MiB is refused while 96 MiB fits.
+    let blocked_by_helper = Pages::new(136 * MIB).is_none();
+    let fits_beside_helper = Pages::new(96 * MIB).is_some();
+    let _ = ipc::reply(&Message::new(0x0358_ACCE, 0));
+    let exit_ok = notices.recv(0).ok().and_then(|m| m.exit).is_some_and(|e| e.pid == pid && mind::process::Exit::from_reason(e.reason) == mind::process::Exit::Code(42));
+    // Once the helper exited, its 32+ MiB is returned to our quota so 136 MiB succeeds.
+    let reclaimed = Pages::new(136 * MIB).is_some();
+    mind::println!(
+        "[MEMTEST] PKG-HUB UNLISTED={} SELF={} MISSING={} TRAV={} OVER={} CPU={} UNHELD={}/{} WATCH_RO={} GRANTED={} FRONT={} ID={} WORKER={} QUOTA={}/{}/{} EXIT={}",
+        unlisted, self_refused, missing, traversal, over_quota, cpu_ok, unheld_ep, unheld_fw, bad_watch, granted, front_refused, id_ok, worker_ok,
+        blocked_by_helper, fits_beside_helper, reclaimed, exit_ok
+    );
 }
 
 mind::entry!(main);
@@ -293,6 +793,17 @@ fn main(_info: &'static BootInfo) {
         "child" => child(),
         "workers" => workers(mib.min(7), words.next().unwrap_or("")),
         "naps" => naps(mib as u64),
+        "tls" => tls_check(),
+        "tls-peer-ipc" => tls_peer_ipc(),
+        "threads" => threads_check(mib, words.next().unwrap_or("")),
+        "mappings" => mappings_check(mind::process::args_str().split_whitespace().nth(1).unwrap_or("")),
+        "fragment" => fragment_hold(mib),
+        "segmented" => segmented_check(mib),
+        "ro-hold" => ro_hold(mib as u64),
+        "ro-write-fault" => ro_write_fault(),
+        "pkg-nonpkg" => pkg_nonpkg(),
+        "pkg-worker" => pkg_worker(mib, words.next().and_then(|s| s.parse().ok()).unwrap_or(0)),
+        "pkg-hub" => pkg_hub(mind::process::args_str().split_whitespace().nth(1) == Some("hold")),
         "load" => { let path = mind::process::args_str().split_whitespace().nth(1).unwrap_or(""); load(path, words.next().and_then(|s| s.parse().ok()).unwrap_or(0).min(7)) }
         _ => mind::println!("USAGE: MEMTEST ALLOC <MiB> | MEMTEST HOLD <MiB> | MEMTEST SHARE <MiB> | MEMTEST FILL | MEMTEST ENDPOINTS | MEMTEST WORKERS <n> [HOLD|FAULT] | MEMTEST BIG <MiB> | MEMTEST LOAD <PATH> [WORKERS] | MEMTEST NAPS <MS>"),
     }

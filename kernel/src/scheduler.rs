@@ -102,12 +102,45 @@ impl Capability {
 
 // A task and its kernel structures live in the frame pool, charged to its payers (171-KRN-0032).
 type TaskBox = alloc::boxed::Box<Task, Frames>;
+type Pieces = Vec<(usize, Region), Frames>;
+// Read-only ELF segments shared by content SHA-256 across live instances (262-KRN-0356).
+struct SharedImage { key: ([u8; 32], usize), segments: Vec<(bool, Vec<(usize, Region)>)>, bytes: usize }
+
+fn alloc_pieces(out: &mut Pieces, off: usize, total: usize) -> Result<(), &'static str> {
+    let mut done = 0;
+    while done < total {
+        let mut step = total - done;
+        let reg = loop {
+            match Region::task(step, 4096) {
+                Ok(r) => break r,
+                Err(_) if step > 4096 => step = (step / 2).max(4096) & !4095,
+                Err(e) => return Err(e),
+            }
+        };
+        if out.len() == out.capacity() && out.try_reserve(1).is_err() { return Err("OUT OF MEMORY: IMAGE PIECES"); }
+        out.push((off + done, reg)); done += step;
+    }
+    Ok(())
+}
+fn write_pieces(pieces: &mut [(usize, Region)], mut at: usize, mut src: &[u8]) {
+    for (off, reg) in pieces.iter_mut() {
+        if src.is_empty() { break; }
+        if at >= *off && at < *off + reg.len() {
+            let n = src.len().min(*off + reg.len() - at);
+            reg.bytes_mut()[at - *off..at - *off + n].copy_from_slice(&src[..n]);
+            at += n; src = &src[n..];
+        }
+    }
+}
+fn piece_byte(pieces: &[(usize, Region)], at: usize) -> Option<*mut u8> {
+    pieces.iter().find(|(off, r)| at >= *off && at < *off + r.len()).map(|(off, r)| unsafe { r.ptr().add(at - *off) })
+}
 
 struct Task {
     pid: u64, name: Name, service: bool, state: State, sp: usize, cpu: usize,
     space: paging::Space, heap: crate::user_heap::Heap, context: Region, _exit: Region,
     // due_ms: the end of a timed wait that ended and has not run since; found_ms: when the tick saw it (000-KRN-0276).
-    runs: u64, ticks: u64, due_ms: u64, found_ms: u64, calls: u64, run_ns: u64, sends: u64, receives: u64, started_ns: u64, _image: Region, _stack: Region, screen: Option<Region>, abi: Region,
+    runs: u64, ticks: u64, due_ms: u64, found_ms: u64, calls: u64, run_ns: u64, sends: u64, receives: u64, started_ns: u64, _image: Pieces, shared_image: Option<([u8; 32], usize)>, ro_charged: usize, _stack: Region, screen: Option<Region>, abi: Region,
     input: Events<INPUT_QUEUE>, pointer: bool, log: Queue<4096>, console: Queue<4096>, console_read_ns: u64, console_reader: (usize, u64, u64),
     text: Option<alloc::boxed::Box<Text, Frames>>, // its text input, if it was started with one (SPAWN_TEXT)
     // Capability table, grown on demand up to CAP_SLOTS_MAX (issue 171); the generation of each kernel-allocated slot.
@@ -130,6 +163,12 @@ struct Task {
     handed_by: Option<(usize, u64)>, // the task in front that started it with SPAWN_FOREGROUND: the focus returns there (issue 160)
     program: Option<Program>, // its program, kept for its workers (SPAWN_WORKERS)
     worker_of: Option<(usize, u64)>, // the task this one is a worker of (WORKER_START): it ends with it
+    tls: u64, // user thread pointer (FS.base on x86_64, TPIDR_EL0 on aarch64; 650-KRN-0354)
+    thread_of: Option<(usize, u64)>, // owning task (leader slot, leader PID) for a sibling thread (650-KRN-0355)
+    thread_index: u8, // 0 for the leader, 1..THREADS_MAX for sibling threads (selects its mailbox page)
+    thread_exited: bool, // leader called THREAD_EXIT while sibling threads still run
+    clear_tid: usize, // user u32 cleared and woken on THREAD_EXIT (0: none)
+    futex: ((u64, usize), u64, u64), // (key, sequence, deadline_ns) while in BlockedFutex
 }
 // What a task's kernel structures take of the frame pool: the task itself, its context, exit and info pages, its page
 // tables and its capability table (171-KRN-0032).
@@ -137,8 +176,10 @@ struct Task {
 fn worker_index(task: &Task) -> u64 { if task.worker_of.is_none() { 0 } else { unsafe { (task.abi.ptr().add(WORKER_OFFSET) as *const u64).read() } } }
 // What a kept program takes of the frame pool, charged with the image (262-KRN-0163).
 fn program_bytes(task: &Task) -> usize { match &task.program { Some(Program::File(copy, _)) => copy.len(), _ => 0 } }
+fn rw_image_bytes(task: &Task) -> usize { task._image.iter().map(|(_, r)| r.len()).sum() }
 fn kernel_bytes(task: &Task) -> usize {
-    core::mem::size_of::<Task>() + task.context.len() + task._exit.len() + task.abi.len() + task.space.table_count() * paging::PAGE
+    core::mem::size_of::<Task>() + task.context.len() + task._exit.len() + task.abi.len() + task.space.table_count() * paging::PAGE + task.heap.table_bytes()
+        + task._image.capacity() * core::mem::size_of::<(usize, Region)>()
         + task.cspace.capacity() * core::mem::size_of::<Option<Capability>>() + task.generations.capacity() * core::mem::size_of::<u32>()
         + task.nodes.capacity() * core::mem::size_of::<Node>() + task.text.as_ref().map_or(0, |_| core::mem::size_of::<Text>())
 }
@@ -208,6 +249,8 @@ struct Scheduler {
     console: Option<Console>, // the console as a byte channel (100000-KRN-0222)
     second: Option<Console>, // the second console channel, the H5's UART1 (100004-KRN-0378)
     states_second: u64, // the second STATES was last written in
+    futex_seq: u64, // FIFO arrival counter for FUTEX_WAIT
+    shared_images: Vec<SharedImage>, // read-only ELF segments shared by content SHA-256 (262-KRN-0356)
 }
 
 static mut SCHEDULER: Option<Scheduler> = None;
@@ -281,7 +324,7 @@ pub fn init(info: &BootInfo) -> Result<(), &'static str> {
     let devices = unsafe { pci::enumerate() };
     let mut endpoints = alloc::vec![false; ENDPOINTS]; endpoints[..FIRST_ENDPOINT].fill(true);
     let mut boot = *info; (boot.random_source, boot.random_seed) = (0, [0; 32]); // the generator holds it (100000-KRN-0279)
-    unsafe { *core::ptr::addr_of_mut!(SCHEDULER) = Some(Scheduler { boot, tasks: Table::new(), current: [0; cpu::MAX], idle_sp: [0; cpu::MAX], faults: [None; 16], fault_cursor: 0, next_pid: 1, foreground: 0, focus_owner: 0, listeners: [None; INPUT_LISTENERS], notices: [0; 8], notice_count: 0, exited: Vec::with_capacity(EXITED_KEPT), ended: [(0, 0, 0); EXIT_STATUSES], ended_next: 0, dirty: true, endpoints, endpoint_owner: alloc::vec![None; ENDPOINTS], irq_bind: [[None; IRQ_SHARERS]; LINES], irq_pending: [false; LINES], msi: [None; MSI_VECTORS], send_seq: 0, flush: [false; cpu::MAX], woken: [false; cpu::MAX], woken_at: [0; cpu::MAX], late: Lateness::NONE, lines: [StatLine { seq: 0, len: 0, reserved: 0, text: [0; STAT_LINE_BYTES] }; STAT_LINES], lines_next: 0, readied: Cpus::NONE, on_cpu: [const { Vec::new() }; cpu::MAX], accounting: Accounting::new(), cursor: [[0; 2]; cpu::MAX], orphans: Vec::new(), exits: Vec::new(), exits_lost: 0, tree: tree::Tree::new(), revoking: Vec::new(), revocation: [const { None }; cpu::MAX], devices, dma: Vec::new(), lent_whole: Vec::new(), made_screen: false, lent: Vec::new(), reserve: 0, composited: 0, next_node: 1, next_wake: u64::MAX, next_expiry: u64::MAX, held: None, wanted: None, zeroing: [const { None }; cpu::MAX], storms: [Storm::NONE; MSI_VECTORS], console: None, second: None, states_second: 0 }); }
+    unsafe { *core::ptr::addr_of_mut!(SCHEDULER) = Some(Scheduler { boot, tasks: Table::new(), current: [0; cpu::MAX], idle_sp: [0; cpu::MAX], faults: [None; 16], fault_cursor: 0, next_pid: 1, foreground: 0, focus_owner: 0, listeners: [None; INPUT_LISTENERS], notices: [0; 8], notice_count: 0, exited: Vec::with_capacity(EXITED_KEPT), ended: [(0, 0, 0); EXIT_STATUSES], ended_next: 0, dirty: true, endpoints, endpoint_owner: alloc::vec![None; ENDPOINTS], irq_bind: [[None; IRQ_SHARERS]; LINES], irq_pending: [false; LINES], msi: [None; MSI_VECTORS], send_seq: 0, flush: [false; cpu::MAX], woken: [false; cpu::MAX], woken_at: [0; cpu::MAX], late: Lateness::NONE, lines: [StatLine { seq: 0, len: 0, reserved: 0, text: [0; STAT_LINE_BYTES] }; STAT_LINES], lines_next: 0, readied: Cpus::NONE, on_cpu: [const { Vec::new() }; cpu::MAX], accounting: Accounting::new(), cursor: [[0; 2]; cpu::MAX], orphans: Vec::new(), exits: Vec::new(), exits_lost: 0, tree: tree::Tree::new(), revoking: Vec::new(), revocation: [const { None }; cpu::MAX], devices, dma: Vec::new(), lent_whole: Vec::new(), made_screen: false, lent: Vec::new(), reserve: 0, composited: 0, next_node: 1, next_wake: u64::MAX, next_expiry: u64::MAX, held: None, wanted: None, zeroing: [const { None }; cpu::MAX], storms: [Storm::NONE; MSI_VECTORS], console: None, second: None, states_second: 0, futex_seq: 0, shared_images: Vec::new() }); }
     crate::serial_only(&alloc::format!("MIND CORE KERNEL: TASK STATES AT {:#X}, {} BYTES, EACH SECOND\n", core::ptr::addr_of!(STATES) as usize, STATES_BYTES));
     #[cfg(feature = "bar-move-test")]
     unsafe { (*core::ptr::addr_of_mut!(SCHEDULER)).as_mut().unwrap().bar_move_test(); }
@@ -289,17 +332,57 @@ pub fn init(info: &BootInfo) -> Result<(), &'static str> {
 }
 
 impl Scheduler {
+    pub(super) fn leader(&self, slot: usize) -> usize {
+        if slot < self.tasks.len() { self.tasks[slot].as_ref().and_then(|t| t.thread_of).map_or(slot, |(l, _)| l) } else { slot }
+    }
+    pub(super) fn active_elsewhere(&self, leader: usize, cpu: usize) -> Cpus {
+        let mut cpus = Cpus::NONE;
+        for other in 0..cpu::COUNT.load(Ordering::Acquire) {
+            if other != cpu && self.current[other] != 0 && self.leader(self.current[other]) == leader { cpus.mark(other); }
+        }
+        cpus
+    }
+    pub(super) unsafe fn mark_flush(&mut self, cpus: Cpus) -> bool {
+        let mut any = false;
+        for other in 0..cpu::COUNT.load(Ordering::Acquire) {
+            if cpus.has(other) { self.flush[other] = true; any = true; cpu::wake(other); }
+        }
+        any
+    }
+    // Whether `leader` and every live payer above it have CPU budget left at `now` (0: without refilling expired periods).
+    fn has_budget(&self, leader: usize, now: u64) -> bool {
+        let (mut at, mut depth) = (Some(leader), 0);
+        while let Some(s) = at.filter(|_| depth < 8) {
+            let lt = self.tasks[s].as_ref().unwrap();
+            if lt.budget_ns != 0 && lt.consumed >= lt.budget_ns && now < lt.period_start + lt.period_ns { return false; }
+            at = self.payer_of(s); depth += 1;
+        }
+        true
+    }
+    fn refill_payers(&mut self, slot: usize, now: u64) {
+        let (mut at, mut depth) = (Some(self.leader(slot)), 0);
+        while let Some(s) = at.filter(|_| depth < 8) {
+            let lt = self.tasks[s].as_mut().unwrap();
+            if lt.budget_ns != 0 && now >= lt.period_start + lt.period_ns { lt.period_start = now - (now - lt.period_start) % lt.period_ns; lt.consumed = 0; }
+            at = self.payer_of(s); depth += 1;
+        }
+    }
     // Ready tasks of one band on `cpu` that have budget left; the idle slot takes part only in the application band, so
     // a CPU still passes through idle (and CPU 0 through reaping) when only applications run.
     fn ready(&self, slot: usize, cpu: usize, band: u8) -> bool {
         if slot == 0 { return band == BAND_APPLICATION as u8; }
-        self.tasks[slot].as_ref().is_some_and(|t| t.cpu == cpu && t.band == band && (t.budget_ns == 0 || t.consumed < t.budget_ns) && t.state == State::Ready
-            && !self.held.is_some_and(|(held, pid, _, _)| held == slot && pid == t.pid))
+        let leader = self.leader(slot);
+        let Some(lt) = self.tasks[leader].as_ref() else { return false };
+        self.tasks[slot].as_ref().is_some_and(|t| !t.thread_exited && t.cpu == cpu && lt.band == band && self.has_budget(leader, 0) && t.state == State::Ready
+            && !self.held.is_some_and(|(held, pid, _, _)| held == leader && pid == lt.pid))
     }
     // The task held for the compositor's copy may run again: its CPU is looked at by the next wake_idle (000-KRN-0086).
     fn release_held(&mut self) {
         let Some((slot, pid, _, _)) = self.held.take() else { return };
-        if let Some(t) = self.tasks[slot].as_ref().filter(|t| t.pid == pid && t.state == State::Ready) { self.readied.mark(t.cpu); }
+        if !self.tasks[slot].as_ref().is_some_and(|t| t.pid == pid) { return; }
+        for s in 1..self.tasks.len() {
+            if let Some(t) = self.tasks[s].as_ref().filter(|t| self.leader(s) == slot && !t.thread_exited && t.state == State::Ready) { self.readied.mark(t.cpu); }
+        }
     }
     fn select(&mut self, sp: usize, cpu: usize) -> usize {
         let current = self.current[cpu]; let woken = core::mem::replace(&mut self.woken[cpu], false);
@@ -313,27 +396,30 @@ impl Scheduler {
         if current == 0 { self.accounting.idle_ns[cpu] += elapsed; } else { self.accounting.busy_ns[cpu] += elapsed; }
         // The task the compositor found drawing is held as it starts to sleep or to wait for a message, where its frame
         // ends; not at a call's reply, mid-frame, which a program that writes or reads as it draws makes often (000-KRN-0186).
-        if let Some((slot, pid, holder)) = self.wanted.filter(|&(slot, pid, _)| slot == current && self.tasks[slot].as_ref().is_some_and(|t| t.pid == pid && matches!(t.state, State::Sleeping(_) | State::BlockedRecv(_)))) {
+        let current_leader = if current == 0 { 0 } else { self.leader(current) };
+        if let Some((slot, pid, holder)) = self.wanted.filter(|&(slot, pid, _)| slot == current_leader && self.tasks[slot].as_ref().is_some_and(|t| t.pid == pid) && self.tasks[current].as_ref().is_some_and(|t| matches!(t.state, State::Sleeping(_) | State::BlockedRecv(_)))) {
             self.wanted = None; self.held = Some((slot, pid, now, holder));
         }
         // The compositor waits or ends only after its copy: its hold ends then if it was not released.
-        if current != 0 && self.held.is_some_and(|(_, _, _, holder)| holder == current) && self.tasks[current].as_ref().is_none_or(|t| t.state != State::Ready) {
+        if current != 0 && self.held.is_some_and(|(_, _, _, holder)| holder == current_leader) && self.tasks[current].as_ref().is_none_or(|t| t.thread_exited || t.state != State::Ready) {
             self.release_held(); self.wake_idle(cpu, false);
         }
         let fast = FAST_CALLS[cpu].swap(0, Ordering::Relaxed); self.accounting.interrupts[cpu] += fast;
-        if current == 0 { self.idle_sp[cpu] = sp; } else { let task = self.tasks[current].as_mut().unwrap(); task.ran_out = task.state == State::Ready; task.run_ns += elapsed; task.consumed += elapsed; task.calls += fast; unsafe { context::save(sp, task.context.ptr() as usize); } }
+        if current == 0 { self.idle_sp[cpu] = sp; } else {
+            let task = self.tasks[current].as_mut().unwrap();
+            task.ran_out = !task.thread_exited && task.state == State::Ready; task.run_ns += elapsed; task.calls += fast; task.tls = unsafe { cpu::read_tls() };
+            unsafe { context::save(sp, task.context.ptr() as usize); }
+            self.walk_payers(current_leader, |t| t.consumed += elapsed);
+        }
         // An application that ran on an idle CPU after a wait goes back to its own as it waits again (000-KRN-0231).
-        if let Some(home) = self.tasks[current].as_ref().filter(|t| current != 0 && t.cpu != t.home && !matches!(t.state, State::Ready | State::Exited)).map(|t| t.home) {
+        if let Some(home) = self.tasks[current].as_ref().filter(|t| current != 0 && t.cpu != t.home && (t.thread_exited || !matches!(t.state, State::Ready | State::Exited))).map(|t| t.home) {
             self.relist(current, cpu, home);
         }
         // Only this CPU's tasks: three passes over every task of every CPU held the lock long with many (171-KRN-0009).
         let mut mine = core::mem::take(&mut self.on_cpu[cpu]);
         mine.retain(|&slot| slot < self.tasks.len() && self.tasks[slot].as_ref().is_some_and(|t| t.cpu == cpu));
-        // A budget is refilled at the start of each of its periods.
-        for &slot in &mine {
-            let task = self.tasks[slot].as_mut().unwrap();
-            if task.budget_ns != 0 && now >= task.period_start + task.period_ns { task.period_start = now - (now - task.period_start) % task.period_ns; task.consumed = 0; }
-        }
+        // A budget is refilled at the start of each of its periods, along each task's payer chain (264-KRN-0358).
+        for &slot in &mine { self.refill_payers(slot, now); }
         let [system, application] = self.cursor[cpu];
         let next = match task_state::next_in(&mine, system, |i| self.ready(i, cpu, BAND_SYSTEM as u8)) {
             0 => { let next = task_state::next_in(&mine, application, |i| self.ready(i, cpu, BAND_APPLICATION as u8)); self.cursor[cpu][1] = next; next }
@@ -341,13 +427,14 @@ impl Scheduler {
         };
         self.on_cpu[cpu] = mine;
         self.current[cpu] = next;
+        let next_leader = if next == 0 { 0 } else { self.leader(next) };
         if next != 0 { self.note_late(next, cpu, current, woken); }
-        if next != 0 && self.tasks[next].as_ref().is_some_and(|t| t.band == BAND_SYSTEM as u8) { self.readied.mark(cpu); }
-        let (pid, name) = if next == 0 { (0, [0u8; 16]) } else { let task = self.tasks[next].as_ref().unwrap(); let mut name = [0u8; 16]; name[..task.name.len as usize].copy_from_slice(&task.name.bytes[..task.name.len as usize]); (task.pid, name) };
+        if next != 0 && self.tasks[next_leader].as_ref().is_some_and(|t| t.band == BAND_SYSTEM as u8) { self.readied.mark(cpu); }
+        let (pid, name) = if next == 0 { (0, [0u8; 16]) } else { let task = self.tasks[next_leader].as_ref().unwrap(); let mut name = [0u8; 16]; name[..task.name.len as usize].copy_from_slice(&task.name.bytes[..task.name.len as usize]); (task.pid, name) };
         for (word, value) in cpu::RUNNING[cpu].iter().zip([pid, u64::from_le_bytes(name[..8].try_into().unwrap()), u64::from_le_bytes(name[8..].try_into().unwrap())]) { word.store(value, Ordering::Relaxed); }
         if next != current { self.accounting.switches[cpu] += 1; }
         MAILBOX[cpu].store(if next == 0 { 0 } else { self.mailbox(next) as usize }, Ordering::Release);
-        if next == 0 { unsafe { paging::activate(paging::kernel_root()); } self.idle_sp[cpu] } else { let task = self.tasks[next].as_mut().unwrap(); task.runs += 1; unsafe { paging::activate(task.space.root()); } task.sp }
+        if next == 0 { unsafe { cpu::write_tls(0); paging::activate(paging::kernel_root()); } self.idle_sp[cpu] } else { let root = self.tasks[next_leader].as_ref().unwrap().space.root(); let task = self.tasks[next].as_mut().unwrap(); task.runs += 1; unsafe { cpu::write_tls(task.tls); paging::activate(root); } task.sp }
     }
     // A task whose timed wait ended runs now: how late, and where the time went (000-KRN-0276). `before` ran on this CPU
     // (0: it was idle) and `woken` says a wake IPI was pending for it.
@@ -428,8 +515,10 @@ impl Scheduler {
         if every {
             // A task out of budget counts once its period ends: select refills it, and an idle CPU has no tick to.
             let now = crate::clock::now_ns();
-            let runnable = |t: &&TaskBox| t.state == State::Ready && t.cpu < count && (t.budget_ns == 0 || t.consumed < t.budget_ns || now >= t.period_start + t.period_ns);
-            for t in self.tasks.iter().flatten().filter(runnable) { ready.mark(t.cpu); }
+            for s in 1..self.tasks.len() {
+                let Some(t) = self.tasks[s].as_ref() else { continue };
+                if !t.thread_exited && t.state == State::Ready && t.cpu < count && self.has_budget(self.leader(s), now) { ready.mark(t.cpu); }
+            }
         }
         if ready.is_empty() { return; }
         self.move_waiting(&mut ready, count);
@@ -452,7 +541,7 @@ impl Scheduler {
     fn move_waiting(&mut self, ready: &mut Cpus, count: usize) {
         for from in 0..count {
             let (running, block) = (self.current[from], ZEROING[from].load(Ordering::Relaxed) != 0);
-            if !ready.has(from) || !block && self.tasks[running].as_ref().is_none_or(|t| running == 0 || t.band != BAND_SYSTEM as u8) { continue; }
+            if !ready.has(from) || !block && (running == 0 || self.tasks[self.leader(running)].as_ref().is_none_or(|t| t.band != BAND_SYSTEM as u8)) { continue; }
             let mut i = 0;
             while i < self.on_cpu[from].len() {
                 let slot = self.on_cpu[from][i];
@@ -485,11 +574,24 @@ impl Scheduler {
         let (now, ns) = (interrupts::milliseconds(), crate::clock::now_ns());
         if ns >= self.next_wake {
             self.next_wake = u64::MAX;
-            for task in self.tasks.iter_mut().flatten() {
-                let State::Sleeping(deadline) = task.state else { continue };
-                task.state.wake(ns);
-                // due_ms: the end in milliseconds' terms, now less how far past it the clock is (000-KRN-0276).
-                if task.state == State::Ready { self.readied.mark(task.cpu); task.due_ms = now.saturating_sub(ns.saturating_sub(deadline) / 1_000_000).max(1); task.found_ms = now; } else { self.next_wake = self.next_wake.min(deadline); }
+            for slot in 1..self.tasks.len() {
+                let Some(task) = self.tasks[slot].as_mut() else { continue };
+                match task.state {
+                    State::Sleeping(deadline) => {
+                        task.state.wake(ns);
+                        // due_ms: the end in milliseconds' terms, now less how far past it the clock is (000-KRN-0276).
+                        if task.state == State::Ready { self.readied.mark(task.cpu); task.due_ms = now.saturating_sub(ns.saturating_sub(deadline) / 1_000_000).max(1); task.found_ms = now; } else { self.next_wake = self.next_wake.min(deadline); }
+                    }
+                    State::BlockedFutex if task.futex.2 != 0 => {
+                        let deadline = task.futex.2;
+                        if ns >= deadline {
+                            task.state = State::Ready; task.futex.2 = 0; self.readied.mark(task.cpu);
+                            task.due_ms = now.saturating_sub(ns.saturating_sub(deadline) / 1_000_000).max(1); task.found_ms = now;
+                            unsafe { core::ptr::write_volatile(core::ptr::addr_of_mut!((*self.mailbox(slot)).result), ERR_TIMEOUT); }
+                        } else { self.next_wake = self.next_wake.min(deadline); }
+                    }
+                    _ => {}
+                }
             }
         }
         if now >= self.next_expiry { self.expire(now); }
@@ -617,12 +719,29 @@ impl Scheduler {
         if matches!(task.state, State::Sleeping(_)) { task.state = State::Ready; self.readied.mark(task.cpu); }
     }
 
-    fn mailbox(&self, slot: usize) -> *mut SyscallMailbox { unsafe { self.tasks[slot].as_ref().unwrap().abi.ptr().add(4096).cast() } }
+    fn mailbox(&self, slot: usize) -> *mut SyscallMailbox {
+        let t = self.tasks[slot].as_ref().unwrap();
+        unsafe { t.abi.ptr().add(if t.thread_of.is_some() { 0 } else { 4096 }).cast() }
+    }
 
-    // Common exit path (exit, kill, exception): wakes clients waiting for a reply from the task.
+    // Common exit path (exit, kill, exception): ends every sibling thread and wakes clients waiting for a reply.
     fn terminate(&mut self, slot: usize, notify: bool, reason: usize) {
-        let task = self.tasks[slot].as_mut().unwrap(); let pid = task.pid; task.state = State::Exited; let send = task.pending_cap.take(); task.exit_reason = reason;
+        let slot = self.leader(slot);
+        let task = self.tasks[slot].as_mut().unwrap();
+        if task.state == State::Exited { return; }
+        let (pid, lcpu) = (task.pid, task.cpu); task.state = State::Exited; let send = task.pending_cap.take(); task.exit_reason = reason; task.futex.2 = 0;
         reap_soon();
+        if lcpu != cpu::id() && self.current[lcpu] == slot { unsafe { cpu::wake(lcpu); } }
+        for other in 1..self.tasks.len() {
+            if !self.tasks[other].as_ref().is_some_and(|t| t.thread_of == Some((slot, pid))) { continue; }
+            let th = self.tasks[other].as_mut().unwrap();
+            let (k, tsend, treply, at, alive) = (core::mem::take(&mut th.kernel), th.pending_cap.take(), th.reply_to.take(), th.cpu, th.state != State::Exited);
+            th.state = State::Exited; th.futex.2 = 0; th.thread_index = 0;
+            if k != 0 { self.uncharge(slot, k); }
+            self.forget_send(tsend);
+            if let Some((caller, cpid, cseq)) = treply { if self.awaits_reply(caller, cpid, cseq, slot) { self.fail_reply(caller); } }
+            if alive && at != cpu::id() && self.current[at] == other { unsafe { cpu::wake(at); } }
+        }
         // The console's channel ends with the last live task that holds it: the kernel's line and log are its own again.
         let holds = |t: &Task, index: u8| t.state != State::Exited && (t.cspace.contains(&Some(Capability::Console(index))) || t.pending_cap.as_ref().is_some_and(|p| p.cap == Capability::Console(index)));
         if self.console.is_some() && !self.tasks.iter().flatten().any(|t| holds(t, 0)) {
@@ -666,18 +785,25 @@ impl Scheduler {
         for listener in self.listeners.iter_mut() { if listener.is_some_and(|l| l.slot == slot) { *listener = None; } }
         // The task's own memory, image, stack, screen and kernel structures included, leaves its payers' accounts (what it keeps referenced is bounded by DETACHED_MAX_BYTES);
         // its children's memory is paid from now on by its payer, which already counts it.
-        let task = self.tasks[slot].as_ref().unwrap(); let payer = task.payer;
-        let own = task.heap.bytes() + task.heap.retained + task._image.len() + task._stack.len() + task.screen.as_ref().map_or(0, Region::len) + program_bytes(task) + task.kernel;
-        if let Some(up) = self.payer_of(slot) { self.uncharge(up, own); }
-        for child in self.tasks.iter_mut().flatten() { if child.payer == Some((slot, pid)) { child.payer = payer; } }
-        let task = self.tasks[slot].as_mut().unwrap(); task.payer = None; task.memory_tree = 0;
-        // Its workers end with it, and a CPU running one stops it before its next tick (262-KRN-0163).
+        let (payer, shared_key) = {
+            let task = self.tasks[slot].as_ref().unwrap();
+            let own = task.heap.bytes() + task.heap.retained + rw_image_bytes(task) + task.ro_charged + task._stack.len() + task.screen.as_ref().map_or(0, Region::len) + program_bytes(task) + task.kernel;
+            (task.payer, (own, task.shared_image))
+        };
+        if let Some(up) = self.payer_of(slot) { self.uncharge(up, shared_key.0); }
+        let task = self.tasks[slot].as_mut().unwrap(); task.payer = None; task.memory_tree = 0; task.ro_charged = 0;
+        // Its workers and charged helpers end with it, and a CPU running one stops it before its next tick (262-KRN-0163, 264-KRN-0358).
         for other in 1..self.tasks.len() {
-            if !self.tasks[other].as_ref().is_some_and(|t| t.worker_of == Some((slot, pid)) && t.state != State::Exited) { continue; }
+            let end_with = self.tasks[other].as_ref().is_some_and(|t| t.state != State::Exited
+                && (t.worker_of == Some((slot, pid)) || (t.payer == Some((slot, pid)) && t.parent != Some((slot, pid)))));
+            if !end_with { continue; }
+            if self.tasks[other].as_ref().unwrap().payer == Some((slot, pid)) { self.tasks[other].as_mut().unwrap().payer = payer; }
             self.terminate(other, false, EXIT_KILLED);
             let at = self.tasks[other].as_ref().unwrap().cpu;
             if at != cpu::id() && self.current[at] == other { unsafe { cpu::wake(at); } }
         }
+        for child in self.tasks.iter_mut().flatten() { if child.payer == Some((slot, pid)) { child.payer = payer; } }
+        if let Some(key) = shared_key.1 { self.rebalance_shared(key); }
     }
     // Uptime at which an IPC with this handle word times out (0: never), up to a millisecond early: drivers poll with it
     // (usb_hid's 10 ms), unlike SYSCALL_WAIT (000-KRN-0065).
@@ -713,7 +839,7 @@ impl Scheduler {
     }
     // An ended task's unread console output, kept among the last EXITED_KEPT, so others' exits leave it (205-KRN-0414).
     fn keep_console(&mut self, slot: usize, pid: u64) { let console = core::mem::replace(&mut self.tasks[slot].as_mut().unwrap().console, Queue::new()); if console.is_empty() { return; } if self.exited.len() >= EXITED_KEPT { self.exited.remove(0); } self.exited.push((pid, console)); }
-    fn find(&self, pid: u64) -> Option<usize> { (1..self.tasks.len()).find(|&i| { self.tasks[i].as_ref().is_some_and(|t| t.pid == pid && t.state != State::Exited) }) }
+    fn find(&self, pid: u64) -> Option<usize> { (1..self.tasks.len()).find(|&i| { self.tasks[i].as_ref().is_some_and(|t| t.thread_of.is_none() && t.pid == pid && t.state != State::Exited) }) }
     // A free endpoint index; the tables double when full (issue 171), unless the kernel heap cannot grow them.
     fn new_endpoint(&mut self) -> Option<usize> {
         if let Some(ep) = (FIRST_ENDPOINT..self.endpoints.len()).find(|&e| !self.endpoints[e]) { return Some(ep); }
@@ -726,6 +852,7 @@ impl Scheduler {
     fn free_slot(cspace: &[Option<Capability>]) -> Option<usize> { (SLOT_DYNAMIC..cspace.len()).find(|&i| cspace[i].is_none()).or((cspace.len() < CAP_SLOTS_MAX).then_some(cspace.len())) }
     // Handle -> slot index (MC-3.2): fixed slots take generation 0, kernel-allocated ones their current generation.
     fn index(&self, slot: usize, handle: usize) -> Option<usize> {
+        let slot = self.leader(slot);
         let (index, generation) = (handle & HANDLE_SLOT_MASK, handle >> HANDLE_GENERATION_SHIFT);
         if index == 0 || index >= self.tasks[slot].as_ref().unwrap().cspace.len() { return None; }
         let expected = if index < SLOT_DYNAMIC { 0 } else { self.tasks[slot].as_ref().unwrap().generations[index] as usize };
@@ -759,6 +886,7 @@ impl Scheduler {
 
     // Removes a capability from a table (drop, overwrite, exit); its descendants stay revocable through a ghost node.
     fn remove(&mut self, slot: usize, index: usize) {
+        let slot = self.leader(slot);
         let task = self.tasks[slot].as_mut().unwrap();
         if task.cspace[index].is_none() { return; }
         let node = task.nodes[index]; Self::clear(task, index);
@@ -793,20 +921,44 @@ impl Scheduler {
             for index in 1..held { if self.tasks[slot].as_ref().unwrap().cspace[index].as_ref().is_some_and(lent) { self.remove(slot, index); } }
             let task = self.tasks[slot].as_mut().unwrap();
             if task.pending_cap.as_ref().is_some_and(|p| lent(&p.cap)) { let pending = task.pending_cap.take(); self.forget_send(pending); }
+            let where_active = self.active_elsewhere(slot, cpu);
+            let remote = !where_active.is_empty();
             let task = self.tasks[slot].as_mut().unwrap();
-            let remote = task.cpu != cpu && current[task.cpu] == slot;
             let (changed, made) = task.heap.revoke_range(&mut task.space, physical, size, !remote, task.state != State::Exited);
-            if changed && remote { self.flush[task.cpu] = true; wait = true; cpu::wake(task.cpu); }
+            if changed && self.mark_flush(where_active) { wait = true; }
             if made > 0 { self.walk_payers(slot, |t| t.memory_tree += made * HEAP_PAGE_SIZE); }
         }
+        let _ = current;
         wait
+    }
+
+    // Reclaims exited sibling threads once their CPU has switched away, folding their counters into the owning task.
+    fn reap_threads(&mut self) {
+        for slot in 1..self.tasks.len() {
+            if self.current.contains(&slot) || !self.tasks[slot].as_ref().is_some_and(|t| t.thread_of.is_some() && t.state == State::Exited) { continue; }
+            let mut th = self.tasks[slot].take().unwrap();
+            let list = &mut self.on_cpu[th.cpu];
+            if let Ok(at) = list.binary_search(&slot) {
+                list.remove(at);
+                if list.is_empty() { *list = Vec::new(); } else if let Some(exact) = exact_copy(list) { *list = exact; }
+            }
+            if let Some((l, _)) = th.thread_of.filter(|&(l, lpid)| l < self.tasks.len() && self.tasks[l].as_ref().is_some_and(|t| t.pid == lpid)) {
+                let lt = self.tasks[l].as_mut().unwrap();
+                lt.run_ns += th.run_ns; lt.runs += th.runs; lt.ticks += th.ticks; lt.calls += th.calls; lt.sends += th.sends; lt.receives += th.receives;
+                let k = core::mem::take(&mut th.kernel);
+                if k != 0 && lt.state != State::Exited { self.uncharge(l, k); }
+            }
+        }
     }
 
     // Frees exited tasks only after their CPU has switched to a different CR3.
     fn reap(&mut self) {
+        self.reap_threads();
         let mut released: Vec<Region> = Vec::new();
         for slot in 1..self.tasks.len() {
             if self.current.contains(&slot) || !self.tasks[slot].as_ref().is_some_and(|t| t.state == State::Exited) { continue; }
+            let pid = self.tasks[slot].as_ref().unwrap().pid;
+            if self.tasks[slot].as_ref().unwrap().thread_of.is_some() || self.tasks.iter().flatten().any(|t| t.thread_of == Some((slot, pid))) { reap_soon(); continue; }
             for index in 1..self.tasks[slot].as_ref().unwrap().cspace.len() { self.remove(slot, index); }
             let mut task = self.tasks[slot].take().unwrap();
             // Its CPU's list loses the slot and keeps room for exactly the rest: the kernel heap returns as tasks end.
@@ -823,6 +975,9 @@ impl Scheduler {
             released.extend(task.screen.take());
         }
         self.tasks.shrink(); // empty chunks at the end of the table go back to the kernel heap
+        let kept_images = self.shared_images.len();
+        self.shared_images.retain(|img| self.tasks.iter().flatten().any(|t| t.shared_image == Some(img.key)));
+        if self.shared_images.len() < kept_images { self.shared_images.shrink_to_fit(); }
         // The IRQ binding is removed once nobody owns the line capability anymore.
         for irq in 0..LINES {
             // A binder that ended no longer holds the line back.
@@ -1141,25 +1296,82 @@ impl Scheduler {
         }
     }
 
+    fn rebalance_shared(&mut self, key: ([u8; 32], usize)) {
+        let Some(bytes) = self.shared_images.iter().find(|i| i.key == key).map(|i| i.bytes) else { return };
+        let Some(first) = (1..self.tasks.len()).find(|&s| self.tasks[s].as_ref().is_some_and(|t| t.state != State::Exited && t.shared_image == Some(key))) else { return };
+        let had = core::mem::replace(&mut self.tasks[first].as_mut().unwrap().ro_charged, bytes);
+        if bytes > had { if let Some(up) = self.payer_of(first) { self.walk_payers(up, |t| t.memory_tree += bytes - had); } }
+    }
+
     // New task from an ELF with the given capabilities; flags are SPAWN_SERVICE / SPAWN_SCREEN.
-    fn spawn_internal(&mut self, source: Source, name: Name, args: &[u8], flags: usize, caps: [Option<Capability>; SLOT_DYNAMIC], nodes: [Node; SLOT_DYNAMIC], parent: Option<(usize, u64)>, quotas: (usize, usize, usize), worker: Option<Worker>) -> Result<u64, &'static str> {
+    fn spawn_internal(&mut self, source: Source, name: Name, args: &[u8], flags: usize, caps: [Option<Capability>; SLOT_DYNAMIC], nodes: [Node; SLOT_DYNAMIC], parent: Option<(usize, u64)>, charged: Option<(usize, u64)>, quotas: (usize, usize, usize), worker: Option<Worker>) -> Result<u64, &'static str> {
         let (service, has_screen) = (flags & SPAWN_SERVICE != 0, flags & SPAWN_SCREEN != 0);
         // A free slot, or a new chunk of the table (issue 171): the kernel heap is the only limit beyond the quotas.
         let slot = match (1..self.tasks.len()).find(|&i| self.tasks[i].is_none()) { Some(slot) => slot, None => { let len = self.tasks.len(); if !self.tasks.grow() { return Err("OUT OF MEMORY: TASK TABLE"); } len } };
         let pid = self.next_pid; let next_pid = pid.checked_add(1).ok_or("PID SPACE EXHAUSTED")?;
         let file = match source { Source::Boot(index) => { let image = self.boot.image(index).ok_or("UNKNOWN PROGRAM")?; if image.len == 0 { return Err("UNKNOWN PROGRAM"); } unsafe { core::slice::from_raw_parts(image.data, image.len) } } Source::Image(bytes) => bytes };
         let elf = elf::Image::parse(file)?;
+        let (ro_total, rw_total, ro_count) = elf.page_segments().fold((0usize, 0usize, 0usize), |(ro, rw, rc), (_, sz, f)| if f & 2 == 0 { (ro + sz, rw, rc + 1) } else { (ro, rw + sz, rc) });
+        let key = (crate::sha256::digest(file), file.len());
+        let cached = (ro_total != 0).then(|| self.shared_images.iter().position(|i| i.key == key)).flatten();
         let screen_bytes = if has_screen { frame_bytes(&self.boot) } else { 0 };
         let stack_bytes = worker.map_or(elf.stack, |w| if w.stack == 0 { elf.stack } else { w.stack });
         let kept = match source { Source::Image(bytes) if flags & SPAWN_WORKERS != 0 => bytes.len().div_ceil(4096) * 4096, _ => 0 };
-        if !self.leaves_reserve(!service, elf.size.div_ceil(4096) * 4096 + stack_bytes + kept + screen_bytes + core::mem::size_of::<Task>() + 3 * 4096 + context::size()) { return Err("OUT OF MEMORY: RECOVERY RESERVE"); }
+        let ro_alloc = if cached.is_some() { 0 } else { ro_total };
+        if !self.leaves_reserve(!service, ro_alloc + rw_total + stack_bytes + kept + screen_bytes + core::mem::size_of::<Task>() + 3 * 4096 + context::size()) { return Err("OUT OF MEMORY: RECOVERY RESERVE"); }
         let program = if flags & SPAWN_WORKERS == 0 { None } else { Some(match source {
             Source::Boot(index) => Program::Boot(index),
             Source::Image(bytes) => { let mut copy = Region::task(kept, 4096)?; copy.bytes_mut()[..bytes.len()].copy_from_slice(bytes); Program::File(copy, bytes.len()) }
         }) };
-        let mut image = Region::task(elf.size.div_ceil(4096) * 4096, 4096)?; let entry = elf.load(image.bytes_mut(), paging::USER_IMAGE)?;
+        let new_shared = if ro_total != 0 && cached.is_none() {
+            let mut segs = Vec::new(); segs.try_reserve_exact(ro_count).map_err(|_| "OUT OF MEMORY: SHARED IMAGE")?;
+            for (seg_off, seg_len, f) in elf.page_segments().filter(|&(_, _, f)| f & 2 == 0) {
+                let mut p = Vec::new_in(Frames); alloc_pieces(&mut p, seg_off, seg_len)?;
+                elf.copy_segment(seg_off, seg_len, |at, bytes| write_pieces(&mut p, at, bytes));
+                let mut v = Vec::new(); v.try_reserve_exact(p.len()).map_err(|_| "OUT OF MEMORY: SHARED IMAGE")?;
+                while let Some(x) = p.pop() { v.push(x); }
+                v.reverse(); segs.push((f & 1 != 0, v));
+            }
+            Some(SharedImage { key, segments: segs, bytes: ro_total })
+        } else { None };
+        let mut image = Vec::new_in(Frames);
+        for (seg_off, seg_len, _) in elf.page_segments().filter(|&(_, _, f)| f & 2 != 0) {
+            let from = image.len(); alloc_pieces(&mut image, seg_off, seg_len)?;
+            elf.copy_segment(seg_off, seg_len, |at, bytes| write_pieces(&mut image[from..], at, bytes));
+        }
+        let entry = {
+            let (old_ro, new_ro) = (cached.map(|i| &self.shared_images[i]), new_shared.as_ref());
+            let ro_ref = old_ro.or(new_ro);
+            elf.relocate(
+                paging::USER_IMAGE,
+                |off| {
+                    let mut b = [0u8; 8];
+                    for (i, out) in b.iter_mut().enumerate() {
+                        let ptr = piece_byte(&image, off + i).or_else(|| ro_ref.and_then(|s| s.segments.iter().find_map(|(_, ps)| piece_byte(ps, off + i))))?;
+                        *out = unsafe { *ptr };
+                    }
+                    Some(u64::from_le_bytes(b))
+                },
+                |off, val| {
+                    let bytes = val.to_le_bytes();
+                    let mut acts = [(core::ptr::null_mut(), false); 8];
+                    for i in 0..8 {
+                        if let Some(p) = piece_byte(&image, off + i).or_else(|| new_ro.and_then(|s| s.segments.iter().filter(|(ex, _)| !*ex).find_map(|(_, ps)| piece_byte(ps, off + i)))) { acts[i] = (p, true); }
+                        else if let Some(p) = old_ro.and_then(|s| s.segments.iter().filter(|(ex, _)| !*ex).find_map(|(_, ps)| piece_byte(ps, off + i))) {
+                            if unsafe { *p } != bytes[i] { return false; }
+                            acts[i] = (p, false);
+                        } else { return false; }
+                    }
+                    for ((p, wr), b) in acts.into_iter().zip(bytes) { if wr { unsafe { *p = b; } } }
+                    true
+                },
+            )?
+        };
         let mut space = paging::Space::new()?;
-        for (offset, size, flags) in elf.segments() { space.map(paging::USER_IMAGE + offset, image.ptr() as usize + offset, size, flags & 2 != 0, flags & 1 != 0)?; }
+        if let Some(ro) = cached.map(|i| &self.shared_images[i]).or(new_shared.as_ref()) {
+            for (exec, ps) in &ro.segments { for (off, reg) in ps { space.map(paging::USER_IMAGE + *off, reg.ptr() as usize, reg.len(), false, *exec)?; } }
+        }
+        for (off, reg) in &image { space.map(paging::USER_IMAGE + *off, reg.ptr() as usize, reg.len(), true, false)?; }
         let stack = Region::task(stack_bytes, 4096)?; let abi = Region::task(8192, 4096)?;
         let text = if flags & SPAWN_TEXT != 0 { Some(alloc::boxed::Box::try_new_in(Text::new(), Frames).map_err(|_| "OUT OF MEMORY: TEXT")?) } else { None };
         let screen = if has_screen { Some(Region::task(screen_bytes, 4096)?) } else { None };
@@ -1175,6 +1387,7 @@ impl Scheduler {
         let args = &args[..args.len().min(ARGS_MAX)];
         unsafe { let page = core::slice::from_raw_parts_mut(abi.ptr().add(ARGS_OFFSET), 2 + ARGS_MAX); page[..2].copy_from_slice(&(args.len() as u16).to_le_bytes()); page[2..2 + args.len()].copy_from_slice(args); }
         if let Some(w) = worker { unsafe { let at = abi.ptr().add(WORKER_OFFSET) as *mut u64; at.write(w.index); at.add(1).write(w.argument); } }
+        unsafe { (abi.ptr().add(TLS_OFFSET) as *mut TlsTemplate).write(elf.tls(paging::USER_IMAGE)); }
         let exit = Region::task(4096, 4096)?; let stub = context::exit_stub(paging::USER_MAILBOX as u64); unsafe { core::ptr::copy_nonoverlapping(stub.as_ptr(), exit.ptr(), stub.len()); } cpu::code_written(); let user_sp = unsafe { context::prepare_stack(stack.ptr() as usize, stack.len()) };
         space.map(paging::USER_STACK, stack.ptr() as usize, stack.len(), true, false)?;
         if let Some(screen) = &screen { space.map(paging::USER_SCREEN, screen.ptr() as usize, screen.len(), true, false)?; }
@@ -1189,26 +1402,32 @@ impl Scheduler {
         }).unwrap_or(0);
         // The fixed slots from the grants, then free kernel-allocated ones; the table grows later as needed (issue 171).
         if self.on_cpu[cpu].try_reserve_exact(1).is_err() { return Err("OUT OF MEMORY: TASK LIST"); }
+        if new_shared.is_some() && self.shared_images.len() == self.shared_images.capacity() && self.shared_images.try_reserve_exact(1).is_err() { return Err("OUT OF MEMORY: SHARED IMAGE"); }
         let (mut cspace, mut generations, mut table) = (Vec::new_in(Frames), Vec::new_in(Frames), Vec::new_in(Frames));
         if cspace.try_reserve_exact(CAP_SLOTS).is_err() || generations.try_reserve_exact(CAP_SLOTS).is_err() || table.try_reserve_exact(CAP_SLOTS).is_err() { return Err("OUT OF MEMORY: CAPABILITY TABLE"); }
         cspace.extend_from_slice(&caps); cspace.resize(CAP_SLOTS, None); generations.resize(CAP_SLOTS, 1); table.extend_from_slice(&nodes); table.resize(CAP_SLOTS, Node::default());
         let nodes = table;
-        let mut task = alloc::boxed::Box::try_new_in(Task { pid, name, service, state: State::Ready, sp, cpu, space, heap: crate::user_heap::Heap::with_limit(quotas.2), context, _exit: exit, runs: 0, ticks: 0, due_ms: 0, found_ms: 0, calls: 0, run_ns: 0, sends: 0, receives: 0, started_ns: crate::clock::now_ns(), _image: image, _stack: stack, screen, abi, input: Events::new(), pointer: false, log: Queue::new(), console: Queue::new(), console_read_ns: if service { 0 } else { crate::clock::now_ns() }, console_reader: (0, 0, 0), text, cspace, generations, nodes, pending_cap: None, pending_call: false, pending_badge: 0, send_seq: 0, reply_to: None, call_seq: 0, deadline: 0, watch: None, band: if service { BAND_SYSTEM as u8 } else { BAND_APPLICATION as u8 }, budget_ns: 0, period_ns: 0, period_start: 0, consumed: 0, parent, quota_tasks: quotas.0, quota_endpoints: quotas.1, memory_quota: quotas.2, memory_tree: 0, payer: parent, exit_reason: 0, handed_by: None, program, worker_of: worker.map(|w| w.creator), kernel: 0, ran_out: true, home: cpu }, Frames).map_err(|_| "OUT OF MEMORY: TASK")?;
-        // Image, stack, screen and the task's kernel structures are charged to the spawner and every payer above it,
-        // after the last fallible step (issue 168, 171-KRN-0032).
+        let shared_image = (ro_total != 0).then_some(key);
+        let payer = charged.or(parent);
+        let mut task = alloc::boxed::Box::try_new_in(Task { pid, name, service, state: State::Ready, sp, cpu, space, heap: crate::user_heap::Heap::with_limit(quotas.2), context, _exit: exit, runs: 0, ticks: 0, due_ms: 0, found_ms: 0, calls: 0, run_ns: 0, sends: 0, receives: 0, started_ns: crate::clock::now_ns(), _image: image, shared_image, ro_charged: 0, _stack: stack, screen, abi, input: Events::new(), pointer: false, log: Queue::new(), console: Queue::new(), console_read_ns: if service { 0 } else { crate::clock::now_ns() }, console_reader: (0, 0, 0), text, cspace, generations, nodes, pending_cap: None, pending_call: false, pending_badge: 0, send_seq: 0, reply_to: None, call_seq: 0, deadline: 0, watch: None, band: if service { BAND_SYSTEM as u8 } else { BAND_APPLICATION as u8 }, budget_ns: 0, period_ns: 0, period_start: 0, consumed: 0, parent, quota_tasks: quotas.0, quota_endpoints: quotas.1, memory_quota: quotas.2, memory_tree: 0, payer, exit_reason: 0, handed_by: None, program, worker_of: worker.map(|w| w.creator), tls: 0, thread_of: None, thread_index: 0, thread_exited: false, clear_tid: 0, futex: ((0, 0), 0, 0), kernel: 0, ran_out: true, home: cpu }, Frames).map_err(|_| "OUT OF MEMORY: TASK")?;
+        // Image (RW frames + shared RO frames on the first live holder, transferred on exit), stack, screen and kernel structures go to the payer (MC-3.13, 262-KRN-0356, 264-KRN-0358).
         task.kernel = kernel_bytes(&task);
-        let fixed = task._image.len() + task._stack.len() + task.screen.as_ref().map_or(0, Region::len) + program_bytes(&task) + task.kernel;
-        if let Some((spawner, _)) = parent { if !self.charge(spawner, fixed) { return Err("OVER MEMORY QUOTA"); } }
+        let ro_charge = if ro_total == 0 || self.tasks.iter().flatten().any(|t| t.state != State::Exited && t.shared_image == Some(key)) { 0 } else { ro_total };
+        let fixed = rw_image_bytes(&task) + ro_charge + task._stack.len() + task.screen.as_ref().map_or(0, Region::len) + program_bytes(&task) + task.kernel;
+        if let Some((account, _)) = payer { if !self.charge(account, fixed) { return Err("OVER MEMORY QUOTA"); } }
+        task.ro_charged = ro_charge;
+        if let Some(img) = new_shared { self.shared_images.push(img); }
         self.tasks[slot] = Some(task);
         if let Err(at) = self.on_cpu[cpu].binary_search(&slot) { self.on_cpu[cpu].insert(at, slot); }
         self.readied.mark(cpu); self.next_pid = next_pid; Ok(pid)
     }
 
-    fn cap(&self, slot: usize, handle: usize) -> Option<Capability> { self.index(slot, handle).and_then(|index| self.tasks[slot].as_ref().unwrap().cspace[index]) }
+    fn cap(&self, slot: usize, handle: usize) -> Option<Capability> { let slot = self.leader(slot); self.index(slot, handle).and_then(|index| self.tasks[slot].as_ref().unwrap().cspace[index]) }
     // Copy of a capability for transfer; IPC endpoint rights are narrowed by the sender's mask.
     // Capability to hand over: a copy (child node, rights narrowed by the mask) or, with CAP_TRANSFER_MOVE, the same
     // node; reply caps are one-shot and not transferable.
     fn transfer(&mut self, slot: usize, handle: usize, mask: usize) -> Option<Pending> {
+        let slot = self.leader(slot);
         if handle == 0 { return None; }
         let index = self.index(slot, handle)?;
         let pid = self.tasks[slot].as_ref().unwrap().pid;
@@ -1222,6 +1441,7 @@ impl Scheduler {
     }
     // A copy, mint or transfer of `handle` refused while a revocation covers it, or a copy too deep (000-KRN-0104).
     fn transfer_refused(&mut self, slot: usize, handle: usize, mask: usize) -> Option<usize> {
+        let slot = self.leader(slot);
         let index = self.index(slot, handle).filter(|_| handle != 0)?;
         let copy = mask & CAP_TRANSFER_MOVE == 0;
         if let Some(error) = self.derive_refused(self.tasks[slot].as_ref().unwrap().nodes[index].id, copy) { return Some(error); }
@@ -1236,6 +1456,7 @@ impl Scheduler {
     }
     // Places a transferred capability in a fixed slot of `to`; a move empties the sender's slot if it still holds it.
     fn place(&mut self, from: usize, to: usize, receive: usize, pending: Pending) {
+        let (from, to) = (self.leader(from), self.leader(to));
         if let Some(index) = pending.moved_from {
             let sender = self.tasks[from].as_mut().unwrap();
             if sender.nodes[index].id != pending.node.id || sender.cspace[index].is_none() { return; } // revoked meanwhile
@@ -1286,9 +1507,10 @@ impl Scheduler {
 
     // Delivers the message of a blocked or current sender to the receiver.
     unsafe fn deliver(&mut self, from: usize, to: usize) {
-        let (from_mb, to_mb) = (self.mailbox(from), self.mailbox(to));
-        let sender = self.tasks[from].as_mut().unwrap(); let (pid, call, cap, badge) = (sender.pid, sender.pending_call, sender.pending_cap.take(), sender.pending_badge);
-        (*to_mb).msg[2] = (*from_mb).msg[2]; (*to_mb).msg[3] = (*from_mb).msg[3]; (*to_mb).arg1 = pid as usize; (*to_mb).msg[1] = if call { MSG_FLAG_CALL } else { 0 };
+        let (from_mb, to_mb, to_leader) = (self.mailbox(from), self.mailbox(to), self.leader(to));
+        let from_pid = self.tasks[self.leader(from)].as_ref().unwrap().pid;
+        let sender = self.tasks[from].as_mut().unwrap(); let (caller_pid, call, cap, badge) = (sender.pid, sender.pending_call, sender.pending_cap.take(), sender.pending_badge);
+        (*to_mb).msg[2] = (*from_mb).msg[2]; (*to_mb).msg[3] = (*from_mb).msg[3]; (*to_mb).arg1 = from_pid as usize; (*to_mb).msg[1] = if call { MSG_FLAG_CALL } else { 0 };
         let receive = (*to_mb).arg2 & RECEIVE_MASK; let delivered = cap.is_some() && (1..SLOT_DYNAMIC).contains(&receive); // fixed slots only
         (*to_mb).arg2 = badge as usize; // the badge of the capability the sender used
         if let (true, Some(pending)) = (delivered, cap) { self.place(from, to, receive, pending); } else { self.forget_send(cap); }
@@ -1296,10 +1518,10 @@ impl Scheduler {
         (*to_mb).msg[0] = delivered as usize; (*to_mb).result = 0; receiver.state = State::Ready; receiver.receives += 1; self.readied.mark(receiver.cpu);
         let seq = if call { let sender = self.tasks[from].as_mut().unwrap(); sender.call_seq += 1; sender.call_seq } else { 0 };
         let receiver = self.tasks[to].as_mut().unwrap();
-        let previous = if call { receiver.reply_to.replace((from, pid, seq)) } else { None };
-        if let Some((old, old_pid, old_seq)) = previous { if self.awaits_reply(old, old_pid, old_seq, to) { self.fail_reply(old); } }
+        let previous = if call { receiver.reply_to.replace((from, caller_pid, seq)) } else { None };
+        if let Some((old, old_pid, old_seq)) = previous { if self.awaits_reply(old, old_pid, old_seq, to_leader) { self.fail_reply(old); } }
         let sender = self.tasks[from].as_mut().unwrap();
-        if call { sender.state = State::BlockedReply(to); } else { (*from_mb).result = 0; sender.state = State::Ready; self.readied.mark(sender.cpu); }
+        if call { sender.state = State::BlockedReply(to_leader); } else { (*from_mb).result = 0; sender.state = State::Ready; self.readied.mark(sender.cpu); }
     }
     // Exit notice for a lifecycle owner: delivered to a waiting receiver at once, otherwise kept (bounded).
     fn post_exit(&mut self, ep: usize, pid: u64, reason: usize) {
@@ -1435,18 +1657,19 @@ impl Scheduler {
     }
     // Reply to the last client or to the client from a saved reply capability (arg1 is its slot).
     unsafe fn ipc_reply(&mut self, slot: usize, request: &SyscallMailbox) -> Result<usize, usize> {
+        let server_leader = self.leader(slot);
         let target = if request.arg1 == 0 { self.tasks[slot].as_mut().unwrap().reply_to.take() } else {
-            match (self.cap(slot, request.arg1), self.index(slot, request.arg1)) { (Some(Capability::Reply(caller, pid, seq)), Some(index)) => { Self::clear(self.tasks[slot].as_mut().unwrap(), index); Some((caller, pid, seq)) } _ => None }
+            match (self.cap(server_leader, request.arg1), self.index(server_leader, request.arg1)) { (Some(Capability::Reply(caller, pid, seq)), Some(index)) => { Self::clear(self.tasks[server_leader].as_mut().unwrap(), index); Some((caller, pid, seq)) } _ => None }
         };
         let Some((caller, pid, seq)) = target else { return Err(ERR_INVALID); };
-        if !self.awaits_reply(caller, pid, seq, slot) { return Err(ERR_PEER); }
-        if self.copy_refused(slot, request.msg[0], request.msg[1]) { return Err(ERR_RIGHTS); }
-        if let Some(error) = self.transfer_refused(slot, request.msg[0], request.msg[1]) { return Err(error); }
-        let cap = self.transfer(slot, request.msg[0], request.msg[1]); let mb = self.mailbox(caller);
-        (*mb).msg[2] = request.msg[2]; (*mb).msg[3] = request.msg[3]; (*mb).arg1 = self.tasks[slot].as_ref().unwrap().pid as usize;
+        if !self.awaits_reply(caller, pid, seq, server_leader) { return Err(ERR_PEER); }
+        if self.copy_refused(server_leader, request.msg[0], request.msg[1]) { return Err(ERR_RIGHTS); }
+        if let Some(error) = self.transfer_refused(server_leader, request.msg[0], request.msg[1]) { return Err(error); }
+        let cap = self.transfer(server_leader, request.msg[0], request.msg[1]); let mb = self.mailbox(caller);
+        (*mb).msg[2] = request.msg[2]; (*mb).msg[3] = request.msg[3]; (*mb).arg1 = self.tasks[server_leader].as_ref().unwrap().pid as usize;
         let receive = (*mb).arg2 & RECEIVE_MASK; let delivered = cap.is_some() && (1..SLOT_DYNAMIC).contains(&receive); // fixed slots only
         (*mb).arg2 = 0; // replies carry no badge
-        if let (true, Some(pending)) = (delivered, cap) { self.place(slot, caller, receive, pending); }
+        if let (true, Some(pending)) = (delivered, cap) { self.place(server_leader, caller, receive, pending); }
         let task = self.tasks[caller].as_mut().unwrap();
         (*mb).msg[0] = delivered as usize; (*mb).msg[1] = 0; (*mb).result = 0; task.state = State::Ready; self.readied.mark(task.cpu);
         Ok(0)
@@ -1454,7 +1677,7 @@ impl Scheduler {
     fn ports(&self, slot: usize, index: usize, port: usize, width: usize) -> bool {
         matches!(self.cap(slot, index), Some(Capability::IoPorts(base, count)) if port >= base as usize && port + width <= base as usize + count as usize)
     }
-    fn holds(&self, slot: usize, cap: Capability) -> bool { self.tasks[slot].as_ref().unwrap().cspace.contains(&Some(cap)) }
+    fn holds(&self, slot: usize, cap: Capability) -> bool { self.tasks[self.leader(slot)].as_ref().unwrap().cspace.contains(&Some(cap)) }
     // A live task holds the writer of `slot`'s text input, or carries it in a message not yet received (000-KRN-0094).
     fn fed(&self, slot: usize, pid: u64) -> bool {
         let writer = Capability::Text(slot, pid);
@@ -1465,6 +1688,7 @@ impl Scheduler {
     // moving one of its capabilities into a fixed slot of the child; the child's table and nodes, and the caller's slots
     // a move empties once the child exists. An escrowed privilege becomes the privilege only in a service (issue 170).
     unsafe fn grants(&mut self, slot: usize, address: usize, count: usize, service: bool) -> Result<([Option<Capability>; SLOT_DYNAMIC], [Node; SLOT_DYNAMIC], [Option<usize>; SPAWN_GRANTS_MAX], [Option<Pending>; SLOT_DYNAMIC]), usize> {
+        let slot = self.leader(slot);
         let grant_bytes = count * GRANT_BYTES; // 16 bytes: own handle u64, child u8, rights u8, flags u16 (issue 172)
         let task = self.tasks[slot].as_ref().unwrap();
         if count > SPAWN_GRANTS_MAX || (count > 0 && !task.space.validate_read(address, grant_bytes)) { return Err(ERR_INVALID); }
@@ -1492,9 +1716,10 @@ impl Scheduler {
         let Zeroing { slot, pid, memory, small } = job;
         let size = memory.len();
         if !self.tasks[slot].as_ref().is_some_and(|t| t.pid == pid && t.state != State::Exited) { return; } // its bytes left with it
-        let task = self.tasks[slot].as_mut().unwrap();
+        let leader = self.leader(slot);
+        let task = self.tasks[leader].as_mut().unwrap();
         let address = task.heap.place(&mut task.space, memory, small);
-        if address.is_none() { task.heap.unreserve(size); self.uncharge(slot, size); }
+        if address.is_none() { task.heap.unreserve(size); self.uncharge(leader, size); }
         core::ptr::write_volatile(core::ptr::addr_of_mut!((*self.mailbox(slot)).result), address.unwrap_or(0));
     }
 
@@ -1507,6 +1732,7 @@ impl Scheduler {
     // WORKER_START: a copy of the caller's own program on another CPU, with exactly the granted capabilities and no
     // privilege; at most one live worker per online CPU and two on one, each counted in the caller's task quota (262-KRN-0163, 801-KRN-0333).
     unsafe fn worker_start(&mut self, slot: usize, request: &SyscallMailbox) -> Result<usize, usize> {
+        let slot = self.leader(slot);
         let task = self.tasks[slot].as_ref().unwrap();
         // The kept program lives in the caller's task, which stays while the worker is made.
         let source = match &task.program {
@@ -1522,7 +1748,7 @@ impl Scheduler {
         let index = (1..=online.max(2)).find(|&index| !taken(index)).ok_or(ERR_LIMIT)?;
         let (caps, nodes, moves, sent) = self.grants(slot, request.msg[2], request.msg[3], false)?;
         let worker = Worker { creator, index, argument: request.arg1 as u64, stack };
-        let pid = self.spawn_internal(source, name, &[], if service { SPAWN_SERVICE } else { 0 }, caps, nodes, Some(creator), (0, 0, memory), Some(worker)).map_err(spawn_error)?;
+        let pid = self.spawn_internal(source, name, &[], if service { SPAWN_SERVICE } else { 0 }, caps, nodes, Some(creator), None, (0, 0, memory), Some(worker)).map_err(spawn_error)?;
         for index in moves.into_iter().flatten() { Self::clear(self.tasks[slot].as_mut().unwrap(), index); }
         self.granted(pid, &sent);
         Ok(pid as usize)
@@ -1531,20 +1757,28 @@ impl Scheduler {
     // SPAWN: the image comes from a memory capability or (platform only) a boot image; the child's capabilities are
     // exactly the grant list.
     unsafe fn spawn(&mut self, slot: usize, request: &SyscallMailbox, ptr: *mut SyscallMailbox) -> Result<usize, usize> {
+        let slot = self.leader(slot);
         if !self.holds(slot, Capability::Spawn) { return Err(ERR_RIGHTS); }
         // Boot images and services: the platform privilege, or the narrower restart privilege init keeps after boot.
         let platform = self.holds(slot, Capability::Platform) || self.holds(slot, Capability::Restart);
-        let task = self.tasks[slot].as_ref().unwrap();
         let length = request.arg2; let (count, flags) = (request.msg[3] & 0xFF, (request.msg[3] >> 8) & 0xFF);
-        let spawner = self.tasks[slot].as_ref().unwrap();
-        // The child's memory quota is at most the spawner's: the subtree's memory is charged to both (MC-3.13).
-        let memory = match request.msg[3] >> 48 { 0 => HEAP_MAX_BYTES.min(spawner.memory_quota), SPAWN_MEMORY_ALL => spawner.memory_quota, mib => mib << 20 };
-        let quotas = ((request.msg[3] >> 16) & 0xFFFF, (request.msg[3] >> 32) & 0xFFFF, memory);
-        if self.used_tasks(slot) + 1 + quotas.0 > spawner.quota_tasks || self.used_endpoints(slot) + quotas.1 > spawner.quota_endpoints || memory > spawner.memory_quota { return Err(ERR_LIMIT); }
-        let parent = Some((slot, spawner.pid));
-        if length == 0 || length > NAME_MAX + 1 + ARGS_MAX || count > SPAWN_GRANTS_MAX || !task.space.validate_read(request.arg1, length) { return Err(ERR_INVALID); }
         if flags & SPAWN_SERVICE != 0 && !platform { return Err(ERR_RIGHTS); }
         let service = flags & SPAWN_SERVICE != 0;
+        let charged = if flags & SPAWN_CHARGED != 0 {
+            if flags & (SPAWN_FOREGROUND | SPAWN_SERVICE) != 0 { return Err(ERR_INVALID); }
+            let pid = (request.msg[1] >> 32) as u64;
+            let payer = self.find(pid).filter(|&s| self.live(s) && self.descends_from(s, slot)).ok_or(ERR_NOT_FOUND)?;
+            Some((payer, pid))
+        } else { None };
+        let spawner = self.tasks[slot].as_ref().unwrap();
+        // The child's memory quota is at most its payer's and the spawner's: the subtree's memory is charged to all (MC-3.13, 264-KRN-0358).
+        let max_memory = charged.map_or(spawner.memory_quota, |(s, _)| self.tasks[s].as_ref().unwrap().memory_quota.min(spawner.memory_quota));
+        let memory = match request.msg[3] >> 48 { 0 => HEAP_MAX_BYTES.min(max_memory), SPAWN_MEMORY_ALL => max_memory, mib => mib << 20 };
+        let quotas = ((request.msg[3] >> 16) & 0xFFFF, (request.msg[3] >> 32) & 0xFFFF, memory);
+        if self.used_tasks(slot) + 1 + quotas.0 > spawner.quota_tasks || self.used_endpoints(slot) + quotas.1 > spawner.quota_endpoints || memory > max_memory { return Err(ERR_LIMIT); }
+        let parent = Some((slot, spawner.pid));
+        let task = self.tasks[slot].as_ref().unwrap();
+        if length == 0 || length > NAME_MAX + 1 + ARGS_MAX || count > SPAWN_GRANTS_MAX || !task.space.validate_read(request.arg1, length) { return Err(ERR_INVALID); }
         // In front only for a task with a screen, and only from the task that has the focus now (issue 160).
         let front = if flags & SPAWN_FOREGROUND != 0 {
             if flags & SPAWN_SCREEN == 0 { return Err(ERR_INVALID); }
@@ -1571,7 +1805,7 @@ impl Scheduler {
         };
         // A text input's writer needs a slot in the spawner's table (000-KRN-0094).
         if flags & SPAWN_TEXT != 0 && Self::room(self.tasks[slot].as_mut().unwrap()).is_none() { return Err(ERR_NO_SLOT); }
-        let pid = self.spawn_internal(source, Name::new(&text[..name_len]), args, flags, caps, nodes, parent, quotas, None).map_err(spawn_error)?;
+        let pid = self.spawn_internal(source, Name::new(&text[..name_len]), args, flags, caps, nodes, parent, charged, quotas, None).map_err(spawn_error)?;
         // Moved capabilities leave the spawner only once the child exists.
         for index in moves.into_iter().flatten() { Self::clear(self.tasks[slot].as_mut().unwrap(), index); }
         self.granted(pid, &sent);
@@ -1613,12 +1847,12 @@ impl Scheduler {
             SYSCALL_TASK_LIST => {
                 let mut count = 0;
                 for (index, task) in self.tasks.iter().enumerate().skip(1) {
-                    let Some(task) = task else { continue };
+                    let Some(task) = task.as_ref().filter(|t| t.thread_of.is_none()) else { continue };
                     if count >= request.arg2 { break; }
                     let mut info = TaskInfo { pid: task.pid, name: [0; NAME_MAX], state: [b' '; 8], cpu: task.home as u32, focus: (self.foreground == index) as u8, service: task.service as u8, screen: task.screen.is_some() as u8, reserved: 0, runs: task.runs, ticks: task.ticks, calls: task.calls, quota_tasks: task.quota_tasks as u16, used_tasks: 0, quota_endpoints: task.quota_endpoints as u16, used_endpoints: 0 };
                     if task.state != State::Exited { info.used_tasks = self.used_tasks(index) as u16; info.used_endpoints = self.used_endpoints(index) as u16; }
                     info.name[..task.name.len as usize].copy_from_slice(&task.name.bytes[..task.name.len as usize]);
-                    let label = if self.current.contains(&index) { "RUNNING" } else { task.state.label() }; info.state[..label.len()].copy_from_slice(label.as_bytes());
+                    let label = if self.current.iter().any(|&c| c != 0 && self.leader(c) == index) { "RUNNING" } else { task.state.label() }; info.state[..label.len()].copy_from_slice(label.as_bytes());
                     let bytes = core::slice::from_raw_parts((&info as *const TaskInfo).cast::<u8>(), core::mem::size_of::<TaskInfo>());
                     if !copy_out(&self.tasks[slot].as_ref().unwrap().space, request.arg1 + count * bytes.len(), bytes) { return Err(ERR_INVALID); }
                     count += 1;
@@ -1627,8 +1861,6 @@ impl Scheduler {
             }
             SYSCALL_TASK_KILL => {
                 let target = self.find(request.arg1 as u64).ok_or(ERR_NOT_FOUND)?; self.terminate(target, false, EXIT_KILLED);
-                let other = self.tasks[target].as_ref().unwrap().cpu;
-                if other != cpu::id() && self.current[other] == target { cpu::wake(other); } // stops it before the next tick
                 Ok(0)
             }
             SYSCALL_FOCUS => {
@@ -1719,16 +1951,169 @@ impl Scheduler {
         Ok(now as usize)
     }
 
+    fn futex_key(task: &Task, address: usize, phys: usize) -> (u64, usize) {
+        if address >= paging::USER_HEAP && task.heap.kind_at(address) == Some((false, false)) { (0, phys) } else { (task.pid, address) }
+    }
+    fn futex_wake_key(&mut self, key: (u64, usize), count: usize) -> usize {
+        let mut woken = 0;
+        while woken < count {
+            let next = (1..self.tasks.len()).filter(|&i| self.tasks[i].as_ref().is_some_and(|t| t.state == State::BlockedFutex && t.futex.0 == key))
+                .min_by_key(|&i| self.tasks[i].as_ref().unwrap().futex.1);
+            let Some(slot) = next else { break };
+            let task = self.tasks[slot].as_mut().unwrap();
+            task.state = State::Ready; task.futex.2 = 0; self.readied.mark(task.cpu); woken += 1;
+        }
+        woken
+    }
+    unsafe fn futex_wait(&mut self, slot: usize, sp: usize, cpu: usize, request: &SyscallMailbox, ptr: *mut SyscallMailbox) -> Result<Option<usize>, usize> {
+        let leader = self.leader(slot);
+        let (addr, expected, timeout_ns) = (request.arg1, request.arg2, request.msg[0] as u64);
+        if addr % 4 != 0 || expected > u32::MAX as usize { return Err(ERR_INVALID); }
+        let lt = self.tasks[leader].as_ref().unwrap();
+        let phys = lt.space.readable(addr).ok_or(ERR_INVALID)?;
+        if core::ptr::read_volatile(phys as *const u32) != expected as u32 { return Err(ERR_BUSY); }
+        let key = Self::futex_key(lt, addr, phys);
+        self.futex_seq += 1;
+        let deadline = if timeout_ns == 0 { 0 } else {
+            let d = crate::clock::now_ns().saturating_add(timeout_ns).saturating_add(crate::clock::resolution_ns()).max(1);
+            self.next_wake = self.next_wake.min(d);
+            d
+        };
+        core::ptr::write_volatile(core::ptr::addr_of_mut!((*ptr).result), 0);
+        let caller = self.tasks[slot].as_mut().unwrap();
+        caller.futex = (key, self.futex_seq, deadline); caller.state = State::BlockedFutex;
+        Ok(Some(self.select(sp, cpu)))
+    }
+    fn futex_wake(&mut self, leader: usize, request: &SyscallMailbox) -> Result<usize, usize> {
+        let addr = request.arg1;
+        if addr % 4 != 0 { return Err(ERR_INVALID); }
+        let lt = self.tasks[leader].as_ref().unwrap();
+        let phys = lt.space.readable(addr).ok_or(ERR_INVALID)?;
+        let key = Self::futex_key(lt, addr, phys);
+        Ok(self.futex_wake_key(key, request.arg2))
+    }
+    unsafe fn thread_start(&mut self, slot: usize, request: &SyscallMailbox, ptr: *mut SyscallMailbox) -> Result<usize, usize> {
+        self.reap_threads();
+        let leader = self.leader(slot);
+        let (entry, stack_top, arg, tls, clear_tid) = (request.arg1, request.arg2, request.msg[0], request.msg[1] as u64, request.msg[2]);
+        if request.msg[3] != 0 || !(paging::USER_IMAGE..paging::USER_END).contains(&entry) || stack_top % 16 != 0
+            || !(paging::USER_IMAGE + 16..=paging::USER_END).contains(&stack_top) || !cpu::valid_tls(tls)
+            || (clear_tid != 0 && (clear_tid % 4 != 0 || !(paging::USER_IMAGE..paging::USER_END).contains(&clear_tid))) { return Err(ERR_INVALID); }
+        let lt = self.tasks[leader].as_ref().unwrap();
+        if lt.space.writable(stack_top - 8).is_none() { return Err(ERR_INVALID); }
+        let (leader_pid, name, service, band) = (lt.pid, lt.name, lt.service, lt.band);
+        let live_children = self.tasks.iter().flatten().filter(|t| t.thread_of == Some((leader, leader_pid)) && t.state != State::Exited).count();
+        if (!lt.thread_exited as usize) + live_children >= THREADS_MAX { return Err(ERR_LIMIT); }
+        let idx = (1..THREADS_MAX as u8).find(|&i| !self.tasks.iter().flatten().any(|t| t.thread_of == Some((leader, leader_pid)) && t.thread_index == i)).ok_or(ERR_LIMIT)?;
+        let child_slot = match (1..self.tasks.len()).find(|&i| self.tasks[i].is_none()) { Some(s) => s, None => { let len = self.tasks.len(); if !self.tasks.grow() { return Err(ERR_NO_MEMORY); } len } };
+        let tid = self.next_pid; let next_pid = tid.checked_add(1).ok_or(ERR_LIMIT)?;
+        let kbytes = core::mem::size_of::<Task>() + 4096 + context::size();
+        if !self.leaves_reserve(!service, kbytes) { return Err(ERR_NO_MEMORY); }
+        let abi = Region::task(4096, 4096).map_err(|_| ERR_NO_MEMORY)?;
+        let context = Region::task(context::size(), 64).map_err(|_| ERR_NO_MEMORY)?;
+        let target_cpu = (0..cpu::COUNT.load(Ordering::Acquire)).filter(|&i| cpu::ONLINE[i].load(Ordering::Acquire)).min_by_key(|&i| {
+            let here = || (1..self.tasks.len()).filter_map(|s| self.tasks[s].as_ref().map(|t| (s, t))).filter(move |&(_, t)| t.home == i && !t.thread_exited && t.state != State::Exited);
+            (here().filter(|&(s, _)| self.leader(s) == leader).count(), here().filter(|&(_, t)| t.service == service).count())
+        }).unwrap_or(0);
+        if self.on_cpu[target_cpu].try_reserve_exact(1).is_err() { return Err(ERR_NO_MEMORY); }
+        if !self.charge(leader, kbytes) { return Err(ERR_LIMIT); }
+        let mb_va = paging::USER_MAILBOX + (idx as usize) * 4096;
+        if self.tasks[leader].as_mut().unwrap().space.map(mb_va, abi.ptr() as usize, 4096, true, false).is_err() {
+            self.uncharge(leader, kbytes); return Err(ERR_NO_MEMORY);
+        }
+        #[cfg(target_arch = "x86_64")]
+        let user_sp = { (self.tasks[leader].as_ref().unwrap().space.writable(stack_top - 8).unwrap() as *mut u64).write(0); stack_top - 8 };
+        #[cfg(not(target_arch = "x86_64"))]
+        let user_sp = stack_top;
+        let sp = context.ptr() as usize; context::initial_thread(sp, entry, user_sp, arg, mb_va);
+        let Ok(th) = alloc::boxed::Box::try_new_in(Task {
+            pid: tid, name, service, state: State::Ready, sp, cpu: target_cpu, space: paging::Space::empty(),
+            heap: crate::user_heap::Heap::with_limit(0), context, _exit: Region::empty(),
+            runs: 0, ticks: 0, due_ms: 0, found_ms: 0, calls: 0, run_ns: 0, sends: 0, receives: 0, started_ns: crate::clock::now_ns(),
+            _image: Vec::new_in(Frames), shared_image: None, ro_charged: 0, _stack: Region::empty(), screen: None, abi,
+            input: Events::new(), pointer: false, log: Queue::new(), console: Queue::new(), console_read_ns: 0, console_reader: (0, 0, 0), text: None,
+            cspace: Vec::new_in(Frames), generations: Vec::new_in(Frames), nodes: Vec::new_in(Frames),
+            kernel: kbytes, ran_out: true, home: target_cpu, pending_cap: None, pending_call: false, pending_badge: 0, send_seq: 0,
+            reply_to: None, call_seq: 0, deadline: 0, watch: None, band, budget_ns: 0, period_ns: 0, period_start: 0, consumed: 0,
+            parent: None, quota_tasks: 0, quota_endpoints: 0, memory_quota: 0, memory_tree: 0, payer: None, exit_reason: 0, handed_by: None,
+            program: None, worker_of: None, tls, thread_of: Some((leader, leader_pid)), thread_index: idx, thread_exited: false, clear_tid, futex: ((0, 0), 0, 0),
+        }, Frames) else {
+            let where_active = self.active_elsewhere(leader, cpu::id());
+            if where_active.is_empty() { self.tasks[leader].as_mut().unwrap().space.unmap(mb_va, 4096); } else { self.tasks[leader].as_mut().unwrap().space.unmap_leaves(mb_va, 4096); self.mark_flush(where_active); }
+            self.uncharge(leader, kbytes); return Err(ERR_NO_MEMORY);
+        };
+        self.tasks[child_slot] = Some(th);
+        if let Err(at) = self.on_cpu[target_cpu].binary_search(&child_slot) { self.on_cpu[target_cpu].insert(at, child_slot); }
+        self.readied.mark(target_cpu); self.next_pid = next_pid;
+        core::ptr::write_volatile(core::ptr::addr_of_mut!((*ptr).arg2), mb_va);
+        Ok(tid as usize)
+    }
+    unsafe fn thread_exit(&mut self, slot: usize, sp: usize, cpu: usize) -> usize {
+        let leader = self.leader(slot);
+        let leader_pid = self.tasks[leader].as_ref().unwrap().pid;
+        let others = (slot != leader && !self.tasks[leader].as_ref().unwrap().thread_exited)
+            || (1..self.tasks.len()).any(|i| i != slot && self.tasks[i].as_ref().is_some_and(|t| t.thread_of == Some((leader, leader_pid)) && t.state != State::Exited));
+        if !others { self.terminate(leader, true, EXIT_NORMAL); return self.select(sp, cpu); }
+        let (clear, idx, send, reply) = {
+            let t = self.tasks[slot].as_mut().unwrap();
+            (core::mem::take(&mut t.clear_tid), core::mem::take(&mut t.thread_index), t.pending_cap.take(), t.reply_to.take())
+        };
+        self.forget_send(send);
+        if let Some((caller, cpid, cseq)) = reply { if self.awaits_reply(caller, cpid, cseq, leader) { self.fail_reply(caller); } }
+        if clear != 0 {
+            let key = {
+                let lt = self.tasks[leader].as_ref().unwrap();
+                copy_out(&lt.space, clear, &0u32.to_le_bytes()).then(|| lt.space.readable(clear).map(|p| Self::futex_key(lt, clear, p))).flatten()
+            };
+            if let Some(key) = key { self.futex_wake_key(key, usize::MAX); }
+        }
+        if slot == leader {
+            self.tasks[leader].as_mut().unwrap().thread_exited = true;
+        } else {
+            let where_active = self.active_elsewhere(leader, cpu);
+            let mb_va = paging::USER_MAILBOX + (idx as usize) * 4096;
+            if where_active.is_empty() { self.tasks[leader].as_mut().unwrap().space.unmap(mb_va, 4096); } else { self.tasks[leader].as_mut().unwrap().space.unmap_leaves(mb_va, 4096); self.mark_flush(where_active); }
+            self.tasks[slot].as_mut().unwrap().state = State::Exited;
+            reap_soon();
+        }
+        self.select(sp, cpu)
+    }
+
+    fn try_cow(&mut self, leader: usize, address: usize, cpu: usize) -> bool {
+        let app = self.tasks[leader].as_ref().unwrap().band == BAND_APPLICATION as u8;
+        if !self.leaves_reserve(app, HEAP_PAGE_SIZE) || !self.charge(leader, HEAP_PAGE_SIZE) { return false; }
+        let lt = self.tasks[leader].as_mut().unwrap();
+        match lt.heap.cow_fault(&mut lt.space, address) {
+            Ok(true) => { let other = self.active_elsewhere(leader, cpu); unsafe { self.mark_flush(other); } true }
+            _ => { self.uncharge(leader, HEAP_PAGE_SIZE); false }
+        }
+    }
+
     unsafe fn syscall(&mut self, slot: usize, sp: usize, cpu: usize) -> usize {
+        let leader = self.leader(slot);
         let ptr = self.mailbox(slot); let request = core::ptr::read_volatile(ptr);
-        self.settle_kernel(slot);
-        let tasks: *mut Table<TaskBox> = &mut self.tasks; let task = (*(*tasks).ptr(slot)).as_mut().unwrap(); task.calls += 1;
+        self.settle_kernel(leader);
+        let tasks: *mut Table<TaskBox> = &mut self.tasks;
+        (*(*tasks).ptr(slot)).as_mut().unwrap().calls += 1;
+        let task = (*(*tasks).ptr(leader)).as_mut().unwrap();
         // The test kernel: at the first log of a boot after no fault record; 20 s past the next boot's start (the tick's).
         #[cfg(feature = "panic-test")] if request.syscall_num == SYSCALL_LOG && crate::firmware::PANIC_STAGE.load(Ordering::Relaxed) == 0 { panic!("panic test"); }
         #[cfg(all(feature = "protection-test", target_arch = "x86_64"))] if request.syscall_num == SYSCALL_LOG { crate::arch::report::probe::run(); }
         let result: Result<usize, usize> = match request.syscall_num {
             SYSCALL_RDTSC | SYSCALL_UPTIME | SYSCALL_CLOCK => Ok(clock_syscall(request.syscall_num, ptr).unwrap()),
             SYSCALL_RANDOM => Ok(random_syscall(ptr)),
+            SYSCALL_THREAD_POINTER => {
+                let caller = (*(*tasks).ptr(slot)).as_mut().unwrap();
+                match request.arg2 {
+                    TLS_SET if cpu::valid_tls(request.arg1 as u64) => { caller.tls = request.arg1 as u64; cpu::write_tls(caller.tls); Ok(request.arg1) }
+                    TLS_GET if request.arg1 == 0 => { caller.tls = cpu::read_tls(); Ok(caller.tls as usize) }
+                    _ => Err(ERR_INVALID),
+                }
+            }
+            SYSCALL_THREAD_START => self.thread_start(slot, &request, ptr),
+            SYSCALL_THREAD_EXIT => if request.arg1 != 0 { Err(ERR_INVALID) } else { return self.thread_exit(slot, sp, cpu); },
+            SYSCALL_FUTEX_WAIT => match self.futex_wait(slot, sp, cpu, &request, ptr) { Ok(Some(next)) => return next, Ok(None) => Ok(0), Err(e) => Err(e) },
+            SYSCALL_FUTEX_WAKE => self.futex_wake(leader, &request),
             SYSCALL_CONSOLE_RATE => match self.cap(slot, request.arg1) {
                 // A console channel's rate (the second's alone) and its counts (100004-KRN-0378).
                 Some(Capability::Console(index)) if self.channel(index).is_some() => {
@@ -1783,7 +2168,14 @@ impl Scheduler {
                                 let taken = text.push(&buffer[..length]);
                                 if request.arg2 & TEXT_CLOSE != 0 && taken == length { text.closed = true; }
                                 // A reader waiting in TEXT_READ goes on.
-                                if text.waiting && (taken > 0 || text.closed) && matches!(reader.state, State::Sleeping(_)) { text.waiting = false; reader.state = State::Ready; self.readied.mark(reader.cpu); }
+                                if text.waiting && (taken > 0 || text.closed) {
+                                    text.waiting = false;
+                                    for s in 1..self.tasks.len() {
+                                        if self.leader(s) == target {
+                                            if let Some(r) = self.tasks[s].as_mut().filter(|r| !r.thread_exited && matches!(r.state, State::Sleeping(_))) { r.state = State::Ready; self.readied.mark(r.cpu); }
+                                        }
+                                    }
+                                }
                                 Ok(taken)
                             }
                             _ => Err(ERR_INVALID),
@@ -1803,20 +2195,20 @@ impl Scheduler {
                 Some(Capability::Console(_)) => Err(ERR_PEER),
                 _ => Err(ERR_RIGHTS),
             },
-            SYSCALL_TEXT_READ if request.msg[0] != 0 => match self.cap(slot, request.msg[0]) {
+            SYSCALL_TEXT_READ if request.msg[0] != 0 => match self.cap(leader, request.msg[0]) {
                 Some(Capability::Console(index)) if self.channel(index).is_some() => {
-                    let (pid, capacity) = (task.pid, request.arg2.min(TEXT_QUEUE));
+                    let (caller_pid, capacity) = ((*(*tasks).ptr(slot)).as_ref().unwrap().pid, request.arg2.min(TEXT_QUEUE));
                     let console = self.channel(index).unwrap();
                     if capacity == 0 { Err(ERR_INVALID) }
                     else if console.rx.len > 0 { let mut buffer = [0u8; TEXT_QUEUE]; let n = console.rx.pop(&mut buffer[..capacity]); if copy_out(&task.space, request.arg1, &buffer[..n]) { Ok(n) } else { Err(ERR_INVALID) } }
                     else if request.msg[1] & TEXT_NOWAIT != 0 { Err(ERR_BUSY) }
                     else {
                         // Nothing yet: wait for bytes at most TEXT_WAIT_MS, as for a text input; asked again then.
-                        console.reader = Some((slot, pid));
+                        console.reader = Some((slot, caller_pid));
                         core::ptr::write_volatile(core::ptr::addr_of_mut!((*ptr).result), ERR_BUSY);
                         let deadline = crate::clock::now_ns() + TEXT_WAIT_MS * 1_000_000;
-                        let task = (*(*tasks).ptr(slot)).as_mut().unwrap();
-                        task.state = State::Sleeping(deadline); self.next_wake = self.next_wake.min(deadline); return self.select(sp, cpu);
+                        (*(*tasks).ptr(slot)).as_mut().unwrap().state = State::Sleeping(deadline);
+                        self.next_wake = self.next_wake.min(deadline); return self.select(sp, cpu);
                     }
                 }
                 Some(Capability::Console(_)) => Err(ERR_PEER),
@@ -1824,8 +2216,8 @@ impl Scheduler {
             },
             SYSCALL_TEXT_READ => {
                 let (pid, capacity) = (task.pid, request.arg2.min(TEXT_QUEUE));
-                let ended = task.text.as_ref().is_some_and(|text| text.len == 0 && !text.closed) && !self.fed(slot, pid);
-                let task = (*(*tasks).ptr(slot)).as_mut().unwrap();
+                let ended = task.text.as_ref().is_some_and(|text| text.len == 0 && !text.closed) && !self.fed(leader, pid);
+                let task = (*(*tasks).ptr(leader)).as_mut().unwrap();
                 match task.text.as_mut() {
                     None => Err(ERR_NOT_FOUND),
                     _ if capacity == 0 => Err(ERR_INVALID),
@@ -1840,59 +2232,69 @@ impl Scheduler {
                         text.waiting = true;
                         core::ptr::write_volatile(core::ptr::addr_of_mut!((*ptr).result), ERR_BUSY);
                         let deadline = crate::clock::now_ns() + TEXT_WAIT_MS * 1_000_000;
-                        task.state = State::Sleeping(deadline); self.next_wake = self.next_wake.min(deadline); return self.select(sp, cpu);
+                        (*(*tasks).ptr(slot)).as_mut().unwrap().state = State::Sleeping(deadline);
+                        self.next_wake = self.next_wake.min(deadline); return self.select(sp, cpu);
                     }
                 }
             }
             SYSCALL_ALLOC if request.arg2 & !ALLOC_SMALL_PAGES != 0 => Ok(0),
             SYSCALL_ALLOC => match request.arg1.checked_add(HEAP_PAGE_SIZE - 1).map(|n| n & !(HEAP_PAGE_SIZE - 1)).filter(|&n| n > 0) {
                 // A large block is zeroed outside the lock (its result is written then, by `place_zeroed`).
-                Some(size) if size > ZERO_APART => if !self.leaves_reserve(task.band == BAND_APPLICATION as u8, size) || !self.charge(slot, size) { Ok(0) } else {
-                    let task = (*(*tasks).ptr(slot)).as_mut().unwrap();
+                Some(size) if size > ZERO_APART => if !self.leaves_reserve(task.band == BAND_APPLICATION as u8, size) || !self.charge(leader, size) { Ok(0) } else {
+                    let caller_pid = (*(*tasks).ptr(slot)).as_ref().unwrap().pid;
+                    let task = (*(*tasks).ptr(leader)).as_mut().unwrap();
                     match task.heap.reserve(size).map(|size| (size, crate::user_heap::Heap::frames_unzeroed(size))) {
-                        Some((_, Some(memory))) => { self.zeroing[cpu] = Some(Zeroing { slot, pid: task.pid, memory, small: request.arg2 & ALLOC_SMALL_PAGES != 0 }); Ok(0) }
-                        Some((reserved, None)) => { task.heap.unreserve(reserved); self.uncharge(slot, size); Ok(0) }
-                        None => { self.uncharge(slot, size); Ok(0) }
+                        Some((_, Some(memory))) => { self.zeroing[cpu] = Some(Zeroing { slot, pid: caller_pid, memory, small: request.arg2 & ALLOC_SMALL_PAGES != 0 }); Ok(0) }
+                        Some((reserved, None)) => { task.heap.unreserve(reserved); self.uncharge(leader, size); Ok(0) }
+                        None => { self.uncharge(leader, size); Ok(0) }
                     }
                 },
-                Some(size) if self.leaves_reserve(task.band == BAND_APPLICATION as u8, size) && self.charge(slot, size) => {
-                    let task = (*(*tasks).ptr(slot)).as_mut().unwrap();
-                    match task.heap.allocate(&mut task.space, size, request.arg2 & ALLOC_SMALL_PAGES != 0) { Some(address) => Ok(address), None => { self.uncharge(slot, size); Ok(0) } }
+                Some(size) if self.leaves_reserve(task.band == BAND_APPLICATION as u8, size) && self.charge(leader, size) => {
+                    let task = (*(*tasks).ptr(leader)).as_mut().unwrap();
+                    match task.heap.allocate(&mut task.space, size, request.arg2 & ALLOC_SMALL_PAGES != 0) { Some(address) => Ok(address), None => { self.uncharge(leader, size); Ok(0) } }
                 }
                 _ => Ok(0),
             },
-            SYSCALL_FREE => match task.heap.free(&mut task.space, request.arg1) {
-                None => Err(ERR_INVALID),
-                Some(region) => {
-                    // Memory others still map stays charged to the task until they let go.
-                    if let Some(region) = region { let (owner, size) = (Some((slot, task.pid)), region.len()); if !self.retire(region, owner) { self.uncharge(slot, size); } }
-                    Ok(0)
+            SYSCALL_FREE => {
+                let where_active = self.active_elsewhere(leader, cpu);
+                match task.heap.free_with(&mut task.space, request.arg1, where_active.is_empty()) {
+                    None => Err(ERR_INVALID),
+                    Some(regions) => {
+                        // Memory others still map stays charged to the task until they let go.
+                        for region in regions { let (owner, size) = (Some((leader, task.pid)), region.len()); if !self.retire(region, owner) { self.uncharge(leader, size); } }
+                        if self.mark_flush(where_active) && self.flush.iter().any(|&f| f) {
+                            core::ptr::write_volatile(core::ptr::addr_of_mut!((*ptr).result), 0);
+                            self.tasks[slot].as_mut().unwrap().state = State::BlockedFlush;
+                            return self.select(sp, cpu);
+                        }
+                        Ok(0)
+                    }
                 }
-            },
+            }
             SYSCALL_WAIT => {
                 // The deadline in monotonic nanoseconds plus the clock's resolution (a tick where it counts ticks): never
                 // shorter than asked, woken on the first tick after it, a millisecond at most (000-KRN-0065, 000-KRN-0083).
                 let now = interrupts::milliseconds(); let duration = request.arg1.clamp(1, 60_000) as u64 * 1_000_000;
                 core::ptr::write_volatile(core::ptr::addr_of_mut!((*ptr).result), now as usize);
                 let deadline = crate::clock::now_ns() + duration + crate::clock::resolution_ns();
-                task.state = if task.input.is_empty() { State::Sleeping(deadline) } else { State::Ready };
+                (*(*tasks).ptr(slot)).as_mut().unwrap().state = if task.input.is_empty() { State::Sleeping(deadline) } else { State::Ready };
                 self.next_wake = self.next_wake.min(deadline); return self.select(sp, cpu);
             }
-            SYSCALL_EXIT => { self.terminate(slot, true, EXIT_NORMAL | (request.arg1 & 0xFF_FFFF) << 8); return self.select(sp, cpu); }
+            SYSCALL_EXIT => { self.terminate(leader, true, EXIT_NORMAL | (request.arg1 & 0xFF_FFFF) << 8); return self.select(sp, cpu); }
             SYSCALL_ENDPOINT_CREATE => match (self.new_endpoint(), Self::room(task)) {
-                _ if self.used_endpoints(slot) >= task.quota_endpoints => Err(ERR_LIMIT),
-                (Some(ep), Some(_)) => { self.endpoints[ep] = true; self.endpoint_owner[ep] = Some((slot, task.pid)); let node = self.root(); Ok(Self::insert(task, Capability::Endpoint(ep, ENDPOINT_ALL, 0), node).unwrap()) }
+                _ if self.used_endpoints(leader) >= task.quota_endpoints => Err(ERR_LIMIT),
+                (Some(ep), Some(_)) => { self.endpoints[ep] = true; self.endpoint_owner[ep] = Some((leader, task.pid)); let node = self.root(); Ok(Self::insert(task, Capability::Endpoint(ep, ENDPOINT_ALL, 0), node).unwrap()) }
                 _ => Err(ERR_NO_SLOT),
             },
-            SYSCALL_CAP_MINT => match (self.cap(slot, request.arg1), self.index(slot, request.arg1), Self::room(task)) {
+            SYSCALL_CAP_MINT => match (self.cap(leader, request.arg1), self.index(leader, request.arg1), Self::room(task)) {
                 (Some(cap), Some(index), Some(_)) => match (Self::mint(cap, request.arg2, request.msg[0], request.msg[1], request.msg[2]), self.derive_refused(task.nodes[index].id, true)) {
                     (_, Some(error)) => Err(error),
                     (Some(_), None) if !self.tree_room(1) => Err(ERR_NO_MEMORY),
                     (Some(child), None) => {
                         let (source, pid) = (task.nodes[index], task.pid); let node = Node { id: self.fresh(), parent: source.id };
                         let handle = Self::insert(task, child, node).unwrap();
-                        self.enter_source(source, At::Slot { task: slot, pid, index });
-                        self.enter(node, At::Slot { task: slot, pid, index: handle & HANDLE_SLOT_MASK });
+                        self.enter_source(source, At::Slot { task: leader, pid, index });
+                        self.enter(node, At::Slot { task: leader, pid, index: handle & HANDLE_SLOT_MASK });
                         Ok(handle)
                     }
                     (None, None) => Err(ERR_INVALID),
@@ -1914,17 +2316,17 @@ impl Scheduler {
             SYSCALL_SPAWN => self.spawn(slot, &request, ptr),
             SYSCALL_WORKER_START => self.worker_start(slot, &request),
             SYSCALL_PLATFORM_CAP => {
-                if !self.holds(slot, Capability::Platform) { Err(ERR_RIGHTS) } else {
+                if !self.holds(leader, Capability::Platform) { Err(ERR_RIGHTS) } else {
                     match (Self::room(task), self.platform_cap(request.arg1, request.arg2, request.msg[0])) {
-                        (Some(_), Ok(cap)) => { let node = self.root(); Ok(Self::insert((*(*tasks).ptr(slot)).as_mut().unwrap(), cap, node).unwrap()) }
+                        (Some(_), Ok(cap)) => { let node = self.root(); Ok(Self::insert((*(*tasks).ptr(leader)).as_mut().unwrap(), cap, node).unwrap()) }
                         (None, Ok(_)) => Err(ERR_NO_SLOT),
                         (_, Err(error)) => Err(error),
                     }
                 }
             }
-            SYSCALL_NODE_UPDATE => if !self.holds(slot, Capability::Platform) { Err(ERR_RIGHTS) } else { self.node_update(request.arg1, request.arg2, request.msg[0] as u32, request.msg[1] as u32) },
-            SYSCALL_BOOT_CONFIRM => if self.holds(slot, Capability::Platform) { Ok(crate::trial::confirm() as usize) } else { Err(ERR_RIGHTS) },
-            SYSCALL_FIRMWARE_VARIABLE => if !matches!(self.cap(slot, request.arg1), Some(Capability::Firmware)) { Err(ERR_RIGHTS) } else { self.firmware_variable(slot, ptr, &request) },
+            SYSCALL_NODE_UPDATE => if !self.holds(leader, Capability::Platform) { Err(ERR_RIGHTS) } else { self.node_update(request.arg1, request.arg2, request.msg[0] as u32, request.msg[1] as u32) },
+            SYSCALL_BOOT_CONFIRM => if self.holds(leader, Capability::Platform) { Ok(crate::trial::confirm() as usize) } else { Err(ERR_RIGHTS) },
+            SYSCALL_FIRMWARE_VARIABLE => if !matches!(self.cap(leader, request.arg1), Some(Capability::Firmware)) { Err(ERR_RIGHTS) } else { self.firmware_variable(leader, ptr, &request) },
             SYSCALL_MEMORY_RESERVE => {
                 let bytes = request.arg1.checked_next_multiple_of(4096);
                 if !self.holds(slot, Capability::Platform) { Err(ERR_RIGHTS) }
@@ -1961,31 +2363,35 @@ impl Scheduler {
                 None => Err(ERR_NOT_FOUND),
                 Some(target) => {
                     let (budget_us, period_us, band) = (request.arg2 as u64, request.msg[0] as u64, request.msg[1]);
-                    let owner = self.tasks[target].as_ref().unwrap().parent == Some((slot, task.pid));
-                    let control = self.holds(slot, Capability::Control);
-                    let banding = control || self.holds(slot, Capability::Platform) || self.holds(slot, Capability::Restart);
+                    let owner = self.tasks[target].as_ref().unwrap().parent == Some((leader, task.pid));
+                    let control = self.holds(leader, Capability::Control);
+                    let banding = control || self.holds(leader, Capability::Platform) || self.holds(leader, Capability::Restart);
                     if !(owner || control) || (band != BAND_KEEP && !banding) { Err(ERR_RIGHTS) }
                     else if (budget_us != 0 && (period_us < 10_000 || budget_us > period_us)) || !matches!(band, BAND_SYSTEM | BAND_APPLICATION | BAND_KEEP) { Err(ERR_INVALID) }
                     else {
+                        let tpid = self.tasks[target].as_ref().unwrap().pid;
                         let t = self.tasks[target].as_mut().unwrap();
                         t.budget_ns = budget_us * 1000; t.period_ns = period_us * 1000; t.period_start = crate::clock::now_ns(); t.consumed = 0;
-                        if band != BAND_KEEP { t.band = band as u8; }
+                        if band != BAND_KEEP {
+                            t.band = band as u8;
+                            for th in self.tasks.iter_mut().flatten().filter(|th| th.thread_of == Some((target, tpid))) { th.band = band as u8; }
+                        }
                         Ok(0)
                     }
                 }
             },
             // A child that already ended gets its exit notice at once: a service that dies before its owner watches it is
             // not lost (issue 201), nor a program that ends and is reclaimed before its launcher watches it (800-KRN-0138).
-            SYSCALL_TASK_WATCH if self.find(request.arg1 as u64).is_none() && self.ended_child(slot, task.pid, request.arg1 as u64).is_some() => {
-                let reason = self.ended_child(slot, task.pid, request.arg1 as u64).unwrap();
-                match self.cap(slot, request.arg2) {
+            SYSCALL_TASK_WATCH if self.find(request.arg1 as u64).is_none() && self.ended_child(leader, task.pid, request.arg1 as u64).is_some() => {
+                let reason = self.ended_child(leader, task.pid, request.arg1 as u64).unwrap();
+                match self.cap(leader, request.arg2) {
                     Some(Capability::Endpoint(ep, rights, _)) if rights & CAP_READ != 0 => { self.post_exit(ep, request.arg1 as u64, reason); Ok(0) }
                     _ => Err(ERR_RIGHTS),
                 }
             }
-            SYSCALL_TASK_WATCH => match (self.find(request.arg1 as u64), self.cap(slot, request.arg2)) {
+            SYSCALL_TASK_WATCH => match (self.find(request.arg1 as u64), self.cap(leader, request.arg2)) {
                 // Only the lifecycle owner (the spawner) chooses where the exit notice goes.
-                (Some(target), Some(Capability::Endpoint(ep, rights, _))) if rights & CAP_READ != 0 && self.tasks[target].as_ref().unwrap().parent == Some((slot, task.pid)) => { self.tasks[target].as_mut().unwrap().watch = Some(ep); Ok(0) }
+                (Some(target), Some(Capability::Endpoint(ep, rights, _))) if rights & CAP_READ != 0 && self.tasks[target].as_ref().unwrap().parent == Some((leader, task.pid)) => { self.tasks[target].as_mut().unwrap().watch = Some(ep); Ok(0) }
                 (None, _) => Err(ERR_NOT_FOUND),
                 _ => Err(ERR_RIGHTS),
             },
@@ -1996,9 +2402,16 @@ impl Scheduler {
                 Some((_, size)) if self.orphans.iter().map(|o| o.region.len()).sum::<usize>() + size > DETACHED_MAX_BYTES => Err(ERR_NO_MEMORY),
                 Some((physical, size)) => {
                     // The detaching task keeps paying for the object while it lives (heap quota).
-                    let region = task.heap.detach(&mut task.space, request.arg1).unwrap(); task.heap.retained += size;
-                    self.orphans.push(Orphan { region, owner: Some((slot, task.pid)) }); reap_soon();
-                    let node = self.root(); Ok(Self::insert(task, Capability::Memory(physical, size, CAP_READ | CAP_WRITE), node).unwrap())
+                    let where_active = self.active_elsewhere(leader, cpu);
+                    let region = task.heap.detach_with(&mut task.space, request.arg1, where_active.is_empty()).unwrap(); task.heap.retained += size;
+                    self.orphans.push(Orphan { region, owner: Some((leader, task.pid)) }); reap_soon();
+                    let node = self.root(); let handle = Self::insert(task, Capability::Memory(physical, size, CAP_READ | CAP_WRITE), node).unwrap();
+                    if self.mark_flush(where_active) && self.flush.iter().any(|&f| f) {
+                        core::ptr::write_volatile(core::ptr::addr_of_mut!((*ptr).result), handle);
+                        self.tasks[slot].as_mut().unwrap().state = State::BlockedFlush;
+                        return self.select(sp, cpu);
+                    }
+                    Ok(handle)
                 }
             },
             SYSCALL_MEM_SHARE => match (task.heap.shareable(request.arg1, request.arg2), Self::room(task)) {
@@ -2006,30 +2419,57 @@ impl Scheduler {
                 (None, _) => Err(ERR_INVALID),
                 _ => Err(ERR_NO_SLOT),
             },
-            SYSCALL_MEM_MAP => {
+            SYSCALL_MEM_MAP => if request.arg2 & !MEM_MAP_PRIVATE != 0 { Err(ERR_INVALID) } else {
                 // The mapping remembers the capability's node: revoking that capability unmaps it.
-                let (cap, node) = (self.cap(slot, request.arg1), self.index(slot, request.arg1).map_or(0, |i| task.nodes[i].id));
-                let through = self.index(slot, request.arg1).map(|i| (task.nodes[i], At::Slot { task: slot, pid: task.pid, index: i }));
+                let private = request.arg2 & MEM_MAP_PRIVATE != 0;
+                let (cap, node) = (self.cap(leader, request.arg1), self.index(leader, request.arg1).map_or(0, |i| task.nodes[i].id));
+                let through = self.index(leader, request.arg1).map(|i| (task.nodes[i], At::Slot { task: leader, pid: task.pid, index: i }));
                 // The boot framebuffer, or a part of it, is mapped write-combining (000-KRN-0081).
                 let (fb, fb_bytes) = (self.boot.fb_ptr as usize, frame_bytes(&self.boot));
                 let screen = |physical: usize, size: usize| fb != 0 && physical >= fb && physical.saturating_add(size) <= fb + fb_bytes;
                 let (physical, size, writable, caching) = match cap {
                     Some(Capability::Memory(physical, size, rights)) if rights & CAP_READ != 0 =>
                         (physical, size, rights & CAP_WRITE != 0, if screen(physical, size) { paging::Caching::WriteCombining } else { paging::Caching::Memory }),
-                    Some(Capability::Dma(physical, size)) => (physical, size, true, if platform::dma_coherent() { paging::Caching::Memory } else { paging::Caching::Uncached }),
-                    Some(Capability::Mmio(physical, size)) => (physical, size, true, if self.in_screens_bar(physical, size) { paging::Caching::WriteCombining } else { paging::Caching::Device }),
+                    Some(Capability::Dma(physical, size)) if !private => (physical, size, true, if platform::dma_coherent() { paging::Caching::Memory } else { paging::Caching::Uncached }),
+                    Some(Capability::Mmio(physical, size)) if !private => (physical, size, true, if self.in_screens_bar(physical, size) { paging::Caching::WriteCombining } else { paging::Caching::Device }),
+                    Some(Capability::Dma(..)) | Some(Capability::Mmio(..)) => return { core::ptr::write_volatile(core::ptr::addr_of_mut!((*ptr).result), ERR_INVALID); sp },
                     _ => (0, 0, false, paging::Caching::Memory),
                 };
                 let device = caching == paging::Caching::Device;
                 // Registers that start inside a page: the page is mapped, the address of the first register returned.
                 let within = if device { physical % 4096 } else { 0 };
-                if size == 0 { Err(ERR_RIGHTS) } else {
+                if size == 0 { Err(ERR_RIGHTS) }
+                else if private && caching != paging::Caching::Memory { Err(ERR_INVALID) }
+                else {
                     core::ptr::write_volatile(core::ptr::addr_of_mut!((*ptr).arg2), size); // mapping size for the client
-                    let mapped = task.heap.map_shared(&mut task.space, physical - within, size + within, caching, writable, node).map(|address| address + within).ok_or(ERR_NO_MEMORY);
-                    if let (Ok(_), Some((source, at))) = (mapped, through) { self.mapped(source, at, slot, task.pid); }
+                    let mapped = if private {
+                        task.heap.map_private(&mut task.space, physical, size, node).ok_or(ERR_NO_MEMORY)
+                    } else {
+                        task.heap.map_shared(&mut task.space, physical - within, size + within, caching, writable, node).map(|address| address + within).ok_or(ERR_NO_MEMORY)
+                    };
+                    if let (Ok(_), Some((source, at))) = (mapped, through) { self.mapped(source, at, leader, task.pid); }
                     mapped
                 }
-            }
+            },
+            SYSCALL_MEM_PROTECT => match task.heap.protect(&mut task.space, request.arg1, request.arg2, request.msg[0]) {
+                Err(e) => Err(e),
+                Ok(exec) => {
+                    if exec {
+                        #[cfg(target_arch = "aarch64")]
+                        for p in (request.arg1..request.arg1 + request.arg2).step_by(4096) {
+                            if let Some(phys) = task.space.readable(p) { cpu::write_back(phys, 4096); }
+                        }
+                        cpu::code_written();
+                    }
+                    let where_active = self.active_elsewhere(leader, cpu);
+                    if self.mark_flush(where_active) && self.flush.iter().any(|&f| f) {
+                        core::ptr::write_volatile(core::ptr::addr_of_mut!((*ptr).result), 0);
+                        self.tasks[slot].as_mut().unwrap().state = State::BlockedFlush;
+                        return self.select(sp, cpu);
+                    }
+                    Ok(0)
+                }
+            },
             SYSCALL_MEM_PHYS => match self.cap(slot, request.arg1) { Some(Capability::Dma(physical, _)) => Ok(physical), _ => Err(ERR_RIGHTS) },
             SYSCALL_PORT_IN => {
                 let (port, width) = (request.arg2, request.msg[1].max(1));
@@ -2057,23 +2497,23 @@ impl Scheduler {
                     Ok(words)
                 }
             }
-            SYSCALL_IRQ_WAIT => match self.cap(slot, request.arg1) {
+            SYSCALL_IRQ_WAIT => match self.cap(leader, request.arg1) {
                 Some(Capability::Interrupt(irq)) if self.irq_bind[irq as usize].iter().all(Option::is_none) => {
                     interrupts::set_irq_masked(irq, false); self.calm(irq as usize);
                     if core::mem::take(&mut self.irq_pending[irq as usize]) { Ok(0) } else {
                         core::ptr::write_volatile(core::ptr::addr_of_mut!((*ptr).result), 0);
-                        task.state = State::BlockedIrq(irq); return self.select(sp, cpu);
+                        (*(*tasks).ptr(slot)).as_mut().unwrap().state = State::BlockedIrq(irq); return self.select(sp, cpu);
                     }
                 }
                 _ => Err(ERR_RIGHTS),
             },
-            SYSCALL_IRQ_BIND => match (self.cap(slot, request.arg1), self.cap(slot, request.arg2)) {
+            SYSCALL_IRQ_BIND => match (self.cap(leader, request.arg1), self.cap(leader, request.arg2)) {
                 (Some(Capability::Interrupt(irq)), Some(Capability::Endpoint(ep, rights, _))) if rights & CAP_READ != 0 => {
                     // A binder binds again in place (a restart reuses its slot); up to IRQ_SHARERS drivers share a line.
                     let line = &mut self.irq_bind[irq as usize]; let pid = task.pid;
-                    match line.iter().position(|b| b.is_some_and(|b| b.slot == slot && b.pid == pid)).or_else(|| line.iter().position(Option::is_none)) {
+                    match line.iter().position(|b| b.is_some_and(|b| b.slot == leader && b.pid == pid)).or_else(|| line.iter().position(Option::is_none)) {
                         Some(i) => {
-                            line[i] = Some(IrqBinding { ep, slot, pid, pending: false, unacked: false });
+                            line[i] = Some(IrqBinding { ep, slot: leader, pid, pending: false, unacked: false });
                             if line.iter().flatten().all(|b| !b.unacked) { interrupts::set_irq_masked(irq, false); }
                             self.calm(irq as usize);
                             Ok(0)
@@ -2083,10 +2523,10 @@ impl Scheduler {
                 }
                 _ => Err(ERR_RIGHTS),
             },
-            SYSCALL_IRQ_ACK => match self.cap(slot, request.arg1) {
+            SYSCALL_IRQ_ACK => match self.cap(leader, request.arg1) {
                 Some(Capability::Interrupt(irq)) => {
                     let pid = task.pid;
-                    for b in self.irq_bind[irq as usize].iter_mut().flatten() { if b.slot == slot && b.pid == pid { b.unacked = false; } }
+                    for b in self.irq_bind[irq as usize].iter_mut().flatten() { if b.slot == leader && b.pid == pid { b.unacked = false; } }
                     if self.irq_bind[irq as usize].iter().flatten().all(|b| !b.unacked) { interrupts::set_irq_masked(irq, false); }
                     Ok(0)
                 }
@@ -2094,15 +2534,16 @@ impl Scheduler {
             },
             SYSCALL_INPUT_EVENT => {
                 // Only a holder of the input capability (keyboard driver, shell for the UART) may inject input.
-                if !self.holds(slot, Capability::Input) { Err(ERR_RIGHTS) } else {
+                if !self.holds(leader, Capability::Input) { Err(ERR_RIGHTS) } else {
                     let word = |full: usize, byte: usize| if full != 0 { full } else if byte as u8 != 0 { input_event(byte as u8, 0, 0, true, 0) } else { 0 };
                     self.route_key(word(request.msg[1], request.arg1), word(request.msg[2], request.arg2), request.msg[0] != 0); Ok(0)
                 }
             }
             SYSCALL_COMPOSITOR_PULL => {
-                if !self.holds(slot, Capability::Display) || !(1..SLOT_DYNAMIC).contains(&request.arg1) { Err(ERR_RIGHTS) }
+                if !self.holds(leader, Capability::Display) || !(1..SLOT_DYNAMIC).contains(&request.arg1) { Err(ERR_RIGHTS) }
                 else if request.arg2 == COMPOSITOR_RELEASE { self.release_held(); self.wake_idle(cpu, false); Ok(0) } else {
                     let focused = self.foreground;
+                    let any_ready = focused != 0 && (1..(*tasks).len()).any(|s| self.leader(s) == focused && (*(*tasks).ptr(s)).as_ref().is_some_and(|th| !th.thread_exited && th.state == State::Ready));
                     let front = (*(*tasks).ptr(focused)).as_mut().filter(|_| focused != 0).filter(|t| t.screen.is_some());
                     // Whose screen is in front, on every pull: its address alone may outlive its task (750-KRN-0192).
                     core::ptr::write_volatile(core::ptr::addr_of_mut!((*ptr).arg2), front.as_ref().map_or(0, |t| t.pid as usize));
@@ -2112,7 +2553,7 @@ impl Scheduler {
                             // A task that runs may be mid-frame: in frame mode its screen is copied once it waits, and it
                             // is held until the copy is done (000-KRN-0086).
                             let held = self.held.is_some_and(|(held, pid, _, _)| held == focused && pid == t.pid);
-                            let drawing = request.arg2 == COMPOSITOR_FRAME && t.state == State::Ready && !held;
+                            let drawing = request.arg2 == COMPOSITOR_FRAME && any_ready && !held;
                             let source = t.screen.as_ref().unwrap().ptr() as usize;
                             // New capability only on screen change: the compositor keeps the mapping across frames.
                             // The compositor's first frame covers the whole screen: the kernel's boot lines and logs stop
@@ -2120,16 +2561,16 @@ impl Scheduler {
                             // A screen is written since its last copy unless it is kept read-only and untouched (000-KRN-0233):
                             // it is kept at a copy while its task does not run, and its first write marks it again.
                             if source != self.composited {
-                                self.dirty = false; if t.state != State::Ready || held { t.space.keep(paging::USER_SCREEN, frame_bytes(&self.boot)); }
-                                crate::screen::take(); self.composited = source; self.remove(slot, request.arg1); let task = (*(*tasks).ptr(slot)).as_mut().unwrap(); task.cspace[request.arg1] = Some(Capability::Memory(source, frame_bytes(&self.boot), CAP_READ)); task.nodes[request.arg1] = self.root(); Ok(2)
+                                self.dirty = false; if !any_ready || held { t.space.keep(paging::USER_SCREEN, frame_bytes(&self.boot)); }
+                                crate::screen::take(); self.composited = source; self.remove(leader, request.arg1); let task = (*(*tasks).ptr(leader)).as_mut().unwrap(); task.cspace[request.arg1] = Some(Capability::Memory(source, frame_bytes(&self.boot), CAP_READ)); task.nodes[request.arg1] = self.root(); Ok(2)
                             } else if drawing {
                                 // Held at its next wait, where a frame ends, and copied at the next pull (000-KRN-0186).
-                                if !t.space.unwritten() || self.dirty { self.wanted = Some((focused, t.pid, slot)); Ok(COMPOSITOR_BUSY) } else { Ok(0) }
+                                if !t.space.unwritten() || self.dirty { self.wanted = Some((focused, t.pid, leader)); Ok(COMPOSITOR_BUSY) } else { Ok(0) }
                             } else {
                                 let dirty = !t.space.unwritten() | core::mem::take(&mut self.dirty);
-                                if dirty && (t.state != State::Ready || held) { t.space.keep(paging::USER_SCREEN, frame_bytes(&self.boot)); }
+                                if dirty && (!any_ready || held) { t.space.keep(paging::USER_SCREEN, frame_bytes(&self.boot)); }
                                 self.wanted = None;
-                                if dirty && request.arg2 == COMPOSITOR_FRAME && !held { self.held = Some((focused, t.pid, crate::clock::now_ns(), slot)); }
+                                if dirty && request.arg2 == COMPOSITOR_FRAME && !held { self.held = Some((focused, t.pid, crate::clock::now_ns(), leader)); }
                                 if !dirty && held { self.release_held(); self.wake_idle(cpu, false); }
                                 Ok(dirty as usize)
                             }
@@ -2171,14 +2612,14 @@ impl Scheduler {
                 match outcome { Ok(Some(next)) => return next, Ok(None) => Ok(0), Err(error) => Err(error) }
             }
             SYSCALL_IPC_REPLY => self.ipc_reply(slot, &request),
-            SYSCALL_IPC_SAVE_REPLY => match (task.reply_to, Self::room(task)) {
+            SYSCALL_IPC_SAVE_REPLY => match ((*(*tasks).ptr(slot)).as_ref().unwrap().reply_to, Self::room(task)) {
                 // Deferred reply: the server accepts further requests and replies to this client later.
-                (Some((caller, pid, seq)), Some(_)) => { task.reply_to = None; let node = self.root(); Ok(Self::insert(task, Capability::Reply(caller, pid, seq), node).unwrap()) }
+                (Some((caller, pid, seq)), Some(_)) => { (*(*tasks).ptr(slot)).as_mut().unwrap().reply_to = None; let node = self.root(); Ok(Self::insert(task, Capability::Reply(caller, pid, seq), node).unwrap()) }
                 (None, _) => Err(ERR_INVALID),
                 _ => Err(ERR_NO_SLOT),
             },
             SYSCALL_TASK_LIST | SYSCALL_TASK_KILL | SYSCALL_FOCUS | SYSCALL_INPUT_LISTEN | SYSCALL_TASK_LOGS | SYSCALL_CONSOLE_READ | SYSCALL_NOTICE | SYSCALL_FAULTS | SYSCALL_CPU_INFO | SYSCALL_KERNEL_HEAP | SYSCALL_HALT | SYSCALL_REBOOT | SYSCALL_STAT | SYSCALL_EXIT_STATUS => {
-                let result = self.control(slot, ptr, &request);
+                let result = self.control(leader, ptr, &request);
                 // KILL of the caller itself or of the task it waits on is handled like an exit.
                 if self.tasks[slot].as_ref().unwrap().state == State::Exited { return self.select(sp, cpu); }
                 result
@@ -2186,7 +2627,9 @@ impl Scheduler {
             _ => Err(ERR_INVALID),
         };
         let (Ok(value) | Err(value)) = result;
-        core::ptr::write_volatile(core::ptr::addr_of_mut!((*ptr).result), value); sp
+        core::ptr::write_volatile(core::ptr::addr_of_mut!((*ptr).result), value);
+        if self.flush[cpu] { return self.select(sp, cpu); }
+        sp
     }
 }
 
@@ -2204,7 +2647,7 @@ pub fn spawn_init() -> Result<u64, &'static str> {
         // init holds the root quota: as many tasks and endpoints as a quota can say (16 bits in SPAWN; issue 171),
         // and all task memory: the frame pool (issue 150).
         let memory = if crate::frames::ready() { crate::frames::stats().0 } else { s.boot.heap_len };
-        let pid = s.spawn_internal(Source::Boot(0), Name::new(BOOT_SERVICES[0].as_bytes()), &[], SPAWN_SERVICE, caps, nodes, None, (QUOTA_MAX, QUOTA_MAX, memory), None)?;
+        let pid = s.spawn_internal(Source::Boot(0), Name::new(BOOT_SERVICES[0].as_bytes()), &[], SPAWN_SERVICE, caps, nodes, None, None, (QUOTA_MAX, QUOTA_MAX, memory), None)?;
         s.endpoint_owner[ep] = (1..s.tasks.len()).find(|&i| s.tasks[i].as_ref().is_some_and(|t| t.pid == pid)).map(|i| (i, pid));
         Ok(pid)
     })
@@ -2238,20 +2681,24 @@ pub extern "C" fn interrupt(sp: usize) -> usize {
                 }
                 Event::Wake => if slot == 0 || s.flush[cpu] || s.tasks[slot].as_ref().is_some_and(|t| t.state == State::Exited) { s.select(sp, cpu) } else { sp },
                 Event::Fault { code, error, pc, address } => {
-                    // A write to a screen kept read-only since its copy (000-KRN-0233), or a page made writable meanwhile.
+                    let leader = s.leader(slot);
+                    // A write to a screen kept read-only since its copy (000-KRN-0233), a private CoW page (264-KRN-0357), or a page made writable meanwhile.
                     if context::write_protected(code, error) {
-                        let space = &mut s.tasks[slot].as_mut().unwrap().space;
-                        if space.written(address as usize) || space.writable(address as usize).is_some() { space.forget_cached(); return sp; }
+                        {
+                            let space = &mut s.tasks[leader].as_mut().unwrap().space;
+                            if space.written(address as usize) || space.writable(address as usize).is_some() { space.forget_cached(); return sp; }
+                        }
+                        if s.try_cow(leader, address as usize, cpu) { return sp; }
                     }
                     // A page replaced while this CPU reached it (a revoked lease, 000-KRN-0152): mapped by now, so retried.
                     if let Some(write) = context::missing_page(code, error) {
-                        let space = &s.tasks[slot].as_ref().unwrap().space;
+                        let space = &s.tasks[leader].as_ref().unwrap().space;
                         let mapped = if write { space.writable(address as usize) } else { space.readable(address as usize) };
                         if mapped.is_some() { space.forget_cached(); return sp; }
                     }
-                    let pid = s.tasks[slot].as_ref().unwrap().pid; let at = s.fault_cursor % s.faults.len();
+                    let pid = s.tasks[leader].as_ref().unwrap().pid; let at = s.fault_cursor % s.faults.len();
                     s.faults[at] = Some(FaultInfo { pid, cpu: cpu as u64, vector: code, error, rip: pc, address });
-                    s.fault_cursor += 1; s.terminate(slot, true, EXIT_FAULT | (code as usize) << 8); s.select(sp, cpu)
+                    s.fault_cursor += 1; s.terminate(leader, true, EXIT_FAULT | (code as usize) << 8); s.select(sp, cpu)
                 }
                 _ => {
                     if slot == 0 { return s.select(sp, cpu); }

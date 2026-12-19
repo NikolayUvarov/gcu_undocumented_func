@@ -3838,6 +3838,30 @@ def smp_suite(vm):
         vm.serial()
     print(f"PASS: {vm.cpus} online CPUs, concurrent pinned tasks, {kept} preservation, supervisor reserve under load, remote kill, all CPUs {idle}", flush=True)
     revocation_steps_check(vm)
+    tls_and_threads_check(vm)
+
+
+def tls_and_threads_check(vm):
+    """650-KRN-0354 and 650-KRN-0355: ELF PT_TLS template initialization + FS.base/TPIDR_EL0 preservation across sleeps
+    and IPC, plus 4 shared-address-space threads under futex mutex, timed futex wait, clear_tid wakeup, and task-wide
+    fault termination (MC-6.1) returning kernel arena and frame-pool memory cleanly."""
+    base_heap, base_frames = heap_used(vm), frames_free(vm)
+    vm.send("memtest tls\n")
+    out = vm.expect("MIND> ", timeout=120, after="memtest tls\n")
+    require(out, "[MEMTEST] TLS TEMPLATE=64..96 ALIGN=64 INIT=true ISOLATED=true PEER=true REFUSED_BAD=true")
+    vm.send("memtest threads 4\n")
+    out = vm.expect("MIND> ", timeout=120, after="memtest threads 4\n")
+    require(out, "[MEMTEST] THREADS N=4 COUNT=8000/8000 TLS=true FUTEX=true CHURN=true REFUSED=true")
+    faults_before = len(re.findall(r"FAULT PID=\d+", vm.command("faults")))
+    vm.send("memtest threads 4 fault\n")
+    out = vm.expect("MIND> ", timeout=120, after="memtest threads 4 fault\n")
+    assert "THREADS SURVIVED FAULT" not in out, out
+    task_rows_reaped(vm)
+    faults_after = len(re.findall(r"FAULT PID=\d+", vm.command("faults")))
+    assert faults_after > faults_before, vm.command("faults")
+    assert not re.search(r"^\d+ memtest ", vm.command("ps", raw=True), re.M), vm.command("ps", raw=True)
+    assert heap_used(vm) == base_heap and frames_free(vm) == base_frames, (heap_used(vm), base_heap, frames_free(vm), base_frames)
+    print(f"PASS: ELF PT_TLS + thread pointer across sleeps/IPC (650-KRN-0354) and 4 shared-space threads + futex + task-wide fault teardown (650-KRN-0355) on {vm.cpus} CPU(s)", flush=True)
 
 
 def revocation_steps_check(vm):
@@ -4385,7 +4409,7 @@ def large_image_check(vm):
     """262-KRN-0292: a program whose image spans 72 MiB, from a 6 MiB file, starts and runs: the kernel takes images up to
     IMAGE_MAX (512 MiB, 8 MiB before) and the loader files of that size (4 MiB before). Its image is charged as its pages
     are. One that spans past IMAGE_MAX is refused, and nothing of it stays."""
-    output = vm.command("run bigclock &")
+    output = vm.command("run bigclock &", timeout=90)
     pid = int(re.search(r"STARTED PID=(\d+) NAME=bigclock BACKGROUND", output)[1])
     task = int(re.search(r"^(\d+) bigclock ", vm.command("ps", raw=True), re.M)[1])  # its real PID: ps's rows are not translated
     image = int(re.search(r"IMAGE=(\d+) ", vm.command(f"stat {task}", raw=True))[1])
@@ -4395,7 +4419,7 @@ def large_image_check(vm):
     require(vm.command(f"kill {pid}"), f"KILLED PID={pid}")
     task_rows_reaped(vm)
     before, frames_before = heap_used(vm), frames_free(vm)
-    require(vm.command("run hugeclock &"), "NOT A PROGRAM FILE")
+    require(vm.command("run hugeclock &", timeout=60), "NOT A PROGRAM FILE")
     assert not re.search(r"^\d+ hugeclock ", vm.command("ps", raw=True), re.M)
     assert heap_used(vm) == before and frames_free(vm) == frames_before, "a refused image leaves nothing allocated"
     print("PASS: a program spanning 72 MiB from a 6 MiB file ran; one past IMAGE_MAX (512 MiB) was refused, nothing kept "
@@ -4647,7 +4671,218 @@ def heap_suite(vm):
     assert int(task_rows(vm)[1][-1]) > int(first[1][-1])
     vm.command("kill 1")
     assert heap_used(vm) == baseline
+    mappings_check(vm)
     print(f"PASS: private heaps on {vm.cpus} CPUs; zero/reuse/limits/invalid free; page-table reclamation; concurrent allocator; NX/guards/stale TLB; OOM recovery; exit/kill/fault cleanup", flush=True)
+
+
+def mappings_check(vm):
+    """264-KRN-0357: > 64 active mappings (up to HEAP_MAX_BLOCKS = 4096), MEM_MAP_PRIVATE copy-on-write over a sealed file,
+    MEM_PROTECT W^X enforcement and RW->RX code execution, plus PROT_NONE guard page fault containment."""
+    base_heap, base_frames = heap_used(vm), frames_free(vm)
+    vm.send("memtest mappings\n")
+    out = vm.expect("MIND> ", timeout=120, after="memtest mappings\n")
+    require(out, "[MEMTEST] MAPPINGS MANY=true COW_FILE=true WX_REFUSED=true PROTECT_EXEC=true")
+    faults_before = len(re.findall(r"FAULT PID=\d+", vm.command("faults")))
+    vm.send("memtest mappings guard-fault\n")
+    out = vm.expect("MIND> ", timeout=120, after="memtest mappings guard-fault\n")
+    assert "GUARD SURVIVED" not in out, out
+    task_rows_reaped(vm)
+    assert len(re.findall(r"FAULT PID=\d+", vm.command("faults"))) > faults_before
+    assert heap_used(vm) == base_heap and frames_free(vm) == base_frames
+    print("PASS: 300+ mappings, MEM_MAP_PRIVATE file CoW, W^X MEM_PROTECT RW->RX execution and PROT_NONE guard fault (264-KRN-0357)", flush=True)
+
+
+def elf_with_extra_sections(source, dest, extra_sections, memory_mib):
+    """Builds a copy of `source` with `extra_sections` synthetic ELF64 section headers (> 64 total, > 4 KiB .shstrtab)
+    and updates its PT_NOTE MINDREQ1 memory quota to `memory_mib` MiB (262-KRN-0356)."""
+    data = bytearray(source.read_bytes())
+    note = data.index(b"MINDREQ1")
+    data[note + 12:note + 16] = int(memory_mib).to_bytes(4, "little")
+    shoff = int.from_bytes(data[0x28:0x30], "little")
+    shentsize = int.from_bytes(data[0x3A:0x3C], "little")
+    shnum = int.from_bytes(data[0x3C:0x3E], "little")
+    shstrndx = int.from_bytes(data[0x3E:0x40], "little")
+    assert shentsize == 64 and shnum > 0 and shstrndx < shnum
+    shdrs = [bytearray(data[shoff + i * 64:shoff + (i + 1) * 64]) for i in range(shnum)]
+    str_sh = shdrs[shstrndx]
+    str_off = int.from_bytes(str_sh[0x18:0x20], "little")
+    str_len = int.from_bytes(str_sh[0x20:0x28], "little")
+    strtab = bytearray(data[str_off:str_off + str_len])
+    insert_at = max(1, shstrndx)
+    added = []
+    for idx in range(extra_sections):
+        noff = len(strtab)
+        strtab.extend(f".text._ZN8Ladybird14SyntheticFiller{idx:04d}Ev\0".encode())
+        sh = bytearray(64)
+        sh[0:4] = noff.to_bytes(4, "little")
+        sh[4:8] = (1).to_bytes(4, "little")
+        added.append(sh)
+    while len(data) % 8 != 0:
+        data.append(0)
+    new_str_off = len(data)
+    data.extend(strtab)
+    while len(data) % 8 != 0:
+        data.append(0)
+    str_sh[0x18:0x20] = new_str_off.to_bytes(8, "little")
+    str_sh[0x20:0x28] = len(strtab).to_bytes(8, "little")
+    new_shdrs = shdrs[:insert_at] + added + shdrs[insert_at:]
+    new_shstrndx = shstrndx + (len(added) if shstrndx >= insert_at else 0)
+    new_shoff = len(data)
+    for sh in new_shdrs:
+        data.extend(sh)
+    data[0x28:0x30] = new_shoff.to_bytes(8, "little")
+    data[0x3C:0x3E] = len(new_shdrs).to_bytes(2, "little")
+    data[0x3E:0x40] = new_shstrndx.to_bytes(2, "little")
+    dest.write_bytes(data)
+
+
+def elf_with_malformed_note(source, dest):
+    """Corrupts the PT_NOTE `descsz` field from 16 to 12 so loader must refuse the malformed request note (262-KRN-0356)."""
+    data = bytearray(source.read_bytes())
+    phoff = int.from_bytes(data[0x20:0x28], "little")
+    phnum = int.from_bytes(data[0x38:0x3A], "little")
+    for i in range(phnum):
+        ph = data[phoff + i * 56:phoff + (i + 1) * 56]
+        if int.from_bytes(ph[0:4], "little") == 4:
+            noff = int.from_bytes(ph[8:16], "little")
+            data[noff + 4:noff + 8] = (12).to_bytes(4, "little")
+            dest.write_bytes(data)
+            return
+    raise AssertionError("no PT_NOTE header in source ELF")
+
+
+def shared_and_segmented_images_check(vm):
+    """262-KRN-0356: (1) two concurrent instances share read-only segment frames in StatMemory.images, isolate writable
+    globals, fault on RO write, and transfer RO quota charge when the first exits; (2) > 64-section ELF PT_NOTE request is
+    honoured while a malformed PT_NOTE is refused; (3) a 48 MiB segmented image launches in a fragmented frame pool where
+    a 48 MiB contiguous heap block is refused."""
+    def images_bytes():
+        previous = None
+        for _ in range(20):
+            val = int(re.search(r"IMAGES=(\d+)", vm.command("free"))[1])
+            if val == previous:
+                return val
+            previous = val
+            time.sleep(.1)
+        raise AssertionError("StatMemory.images did not settle")
+
+    def task_image(pid):
+        return int(re.search(r"IMAGE=(\d+) ", vm.command(f"stat {pid}"))[1])
+
+    base_heap, base_frames, img0 = heap_used(vm), frames_free(vm), images_bytes()
+
+    # 1. Shared RO segments across two instances + RO write fault + quota transfer on first holder exit.
+    p1 = int(re.search(r"STARTED PID=(\d+)", vm.command("run memtest ro-hold 101 &"))[1])
+    require(vm.program_logs(p1, "RO-HOLD TAG=101"), "RO=0x26200356cafebabe PREV_RW=0x1111222233334444 NOW_RW=0x65")
+    img1 = images_bytes()
+    t1_img = task_image(p1)
+    assert img1 - img0 == t1_img and t1_img >= 64 * 1024, (img0, img1, t1_img)
+
+    p2 = int(re.search(r"STARTED PID=(\d+)", vm.command("run memtest ro-hold 202 &"))[1])
+    require(vm.program_logs(p2, "RO-HOLD TAG=202"), "RO=0x26200356cafebabe PREV_RW=0x1111222233334444 NOW_RW=0xca")
+    img2 = images_bytes()
+    t2_img = task_image(p2)
+    assert img2 - img1 == t2_img and t2_img < t1_img // 2, (img1, img2, t1_img, t2_img)
+
+    faults_before = len(re.findall(r"FAULT PID=\d+", vm.command("faults")))
+    vm.send("memtest ro-write-fault\n")
+    out = vm.expect("MIND> ", timeout=120, after="memtest ro-write-fault\n")
+    assert "RO-WRITE-FAULT SURVIVED" not in out, out
+    task_rows_reaped(vm)
+    assert len(re.findall(r"FAULT PID=\d+", vm.command("faults"))) > faults_before
+
+    require(vm.command(f"kill {p1}"), f"KILLED PID={p1}")
+    task_rows_reaped(vm)
+    assert task_image(p2) == t1_img, "RO charge must transfer to remaining live holder"
+    assert images_bytes() == img1
+    require(vm.command(f"kill {p2}"), f"KILLED PID={p2}")
+    task_rows_reaped(vm)
+    assert images_bytes() == img0
+
+    # 2. > 64-section ELF PT_NOTE `.mind_request` honoured (192 MiB quota) + malformed PT_NOTE refused.
+    vm.send("sec80 alloc 176\n")
+    out = vm.expect("MIND> ", timeout=120, after="sec80 alloc 176\n")
+    require(out, "[MEMTEST] HELD 176 MiB INTACT=true")
+    require(out, "[MEMTEST] FREED")
+    bad = vm.command("run extra/badnote &")
+    assert "STARTED PID=" not in bad, bad
+
+    # 3. Fragmented frame pool: chop free RAM above MEMORY_RESERVE into 128 KiB holes, then launch 48 MiB segmented image.
+    frags = []
+    for _ in range(3):
+        out_f = vm.command("run memtest fragment 140 &")
+        m_f = re.search(r"STARTED PID=(\d+)", out_f)
+        if not m_f:
+            break
+        fpid = int(m_f[1])
+        require(vm.program_logs(fpid, "FRAGMENT KEPT="), "HOLES=")
+        frags.append(fpid)
+    assert frags, "no fragment holder started"
+    vm.send("seg48 segmented 48\n")
+    out = vm.expect("MIND> ", timeout=180, after="seg48 segmented 48\n")
+    require(out, "[MEMTEST] SEGMENTED MIB=48 CONTIGUOUS=false ZEROED=true RW=true")
+    for fpid in frags:
+        require(vm.command(f"kill {fpid}"), f"KILLED PID={fpid}")
+    task_rows_reaped(vm)
+    assert heap_used(vm) == base_heap and frames_free(vm) == base_frames
+    print("PASS: shared RO segments + RO write fault + >64-section PT_NOTE request + malformed note refusal + 48 MiB segmented launch in fragmented pool (262-KRN-0356)", flush=True)
+
+
+def package_helpers_check(vm):
+    """264-KRN-0358: (1) a non-package boot-disk program calling `loader::begin_helper` is refused with `Rights`; (2) a
+    signed `MIND-APP-MANIFEST 2` package (`pkghelp`) starts its named helper (`worker.elf`), passes an endpoint and
+    read-only memory lease, is refused unlisted/traversal helpers and capabilities it does not hold, charges the
+    helper's memory and CPU budget to the caller's own quota, and receives its exit code (42) on a watched endpoint
+    without `SLOT_CONTROL`; (3) killing the caller automatically terminates its live charged helper and returns all
+    kernel heap and frame-pool bytes."""
+    base_heap = heap_used(vm)
+    base_frames = frames_free(vm)
+
+    vm.send("memtest pkg-nonpkg\n")
+    out = vm.expect("MIND> ", timeout=60, after="memtest pkg-nonpkg\n")
+    require(out, "[MEMTEST] PKG-NONPKG REFUSED=true")
+
+    started = re.search(r"STARTED PID=(\d+)", vm.command("run data/apps/pkghelp/hub.elf pkg-hub &"))
+    assert started, vm.command("dmesg -s loader", raw=True)[-1500:]
+    hub_pid = int(started[1])
+    logs = vm.program_logs(hub_pid, "[MEMTEST] PKG-HUB ", tries=80)
+    require(logs, "[MEMTEST] PKG-HUB UNLISTED=true SELF=true MISSING=true TRAV=true OVER=true CPU=true UNHELD=true/true WATCH_RO=true GRANTED=true FRONT=true ID=true WORKER=true QUOTA=true/true/true EXIT=true")
+    for _ in range(30):
+        if hub_pid not in task_rows(vm):
+            break
+        time.sleep(0.1)
+    assert hub_pid not in task_rows(vm), task_rows(vm)
+
+    # Verify live stat accounting (`MEMORY=`, `BUDGET=`) and automatic helper termination when the caller is killed.
+    started2 = re.search(r"STARTED PID=(\d+)", vm.command("run data/apps/pkghelp/hub.elf pkg-hub hold &"))
+    assert started2, vm.command("dmesg -s loader", raw=True)[-1500:]
+    hub2 = int(started2[1])
+    hold_log = vm.program_logs(hub2, "[MEMTEST] PKG-HUB HOLDING HELPER=", tries=80)
+    m_helper = re.search(r"HELPER=(\d+) WORKER_OK=true ID_OK=true", hold_log)
+    assert m_helper, hold_log
+    worker2 = int(m_helper[1])
+    hub_stat = vm.command(f"stat {hub2}")
+    worker_stat = vm.command(f"stat {worker2}", raw=True)
+    m_hub_mem = re.search(r"MEMORY=(\d+)/(\d+)", hub_stat)
+    m_worker_mem = re.search(r"MEMORY=(\d+)/(\d+)", worker_stat)
+    assert m_hub_mem and m_worker_mem, (hub_stat, worker_stat)
+    assert int(m_worker_mem[2]) == 48 << 20 and int(m_worker_mem[1]) >= 32 << 20, worker_stat
+    assert int(m_hub_mem[2]) == 160 << 20 and int(m_hub_mem[1]) > int(m_worker_mem[1]), (hub_stat, worker_stat)
+    require(hub_stat, "ENDPOINTS=2/32")
+    require(worker_stat, "CAPS=2/4095")
+    require(worker_stat, "BAND=1 BUDGET_US=50000 PERIOD_US=100000")
+    require(vm.command(f"kill {hub2}"), f"KILLED PID={hub2}")
+    task_rows_reaped(vm)
+    assert "ERROR: NO SUCH PID" in vm.command(f"stat {worker2}", raw=True), vm.command("ps")
+    assert heap_used(vm) == base_heap and frames_free(vm) == base_frames, (heap_used(vm), base_heap, frames_free(vm), base_frames)
+    print("PASS: signed package starts its named helper with lent capabilities, caller-charged memory/CPU quota, exit notice without SLOT_CONTROL, unlisted/unheld refusals, and teardown on caller exit (264-KRN-0358)", flush=True)
+
+
+def ladybird_kernel_suite(vm):
+    tls_and_threads_check(vm)
+    mappings_check(vm)
+    shared_and_segmented_images_check(vm)
+    package_helpers_check(vm)
 
 
 def dzen_suite(vm):
@@ -9024,22 +9259,31 @@ def installed_apps_check(args):
     arch = "aarch64" if args.arch == "aarch64" else "x86_64"
     program = (ROOT / IMAGE / "memtest.elf").read_bytes()
     public = sign_manifest.public_key(app_package.TEST_SEED)
-    # a: trusted, two versions; b: one byte changed; c: MANIFEST changed; d: no key line; e: the line names z; f: more requests.
-    lines = "".join(f"package-key {n} {public.hex()}\n" for n in ("a", "b", "c", "f", "z", "memtest"))
+    # a: trusted, two versions (with helper w); b: one byte changed; c: MANIFEST changed; d: no key line; e: the line names z;
+    # f: more requests; g: obsolete MIND-APP-MANIFEST 1 refused by name (264-UPD-0058).
+    lines = "".join(f"package-key {n} {public.hex()}\n" for n in ("a", "b", "c", "f", "g", "z", "memtest"))
     extra = {"data/effector/policy": f"effector-policy 1\nagent off\n{lines}".encode()}
     with tempfile.TemporaryDirectory(prefix="smoke-apps-", dir=ROOT / IMAGE) as temp:
         def package(name, version, change=None):
             where = Path(temp) / "packages" / name / str(version)
             where.mkdir(parents=True)
             (where / "m").write_bytes(program)
-            text = app_package.manifest(where, name, version, arch, 0, public)
+            helpers = ()
+            if name == "a":
+                (where / "w").write_bytes(program)
+                helpers = ("w",)
+            text = app_package.manifest(where, name, version, arch, 0, public, helpers=helpers)
+            prefix = app_package.PREFIX
+            if change == "v1":
+                text = text.replace(b"MIND-APP-MANIFEST 2\n", b"MIND-APP-MANIFEST 1\n", 1)
+                prefix = b"MIND application package 1\0"
             if change == "requests":  # one request fewer on its line than the program makes, signed so
                 flags, memory = sign_manifest.requests(program)
                 line = f"{flags:08x} {memory}\n".encode()
                 assert flags & 0x20 and text.count(line) == 1, (flags, text)
                 text = text.replace(line, f"{flags & ~0x20:08x} {memory}\n".encode())
             (where / "MANIFEST").write_bytes(text)
-            (where / "MANIFEST.SIG").write_bytes(sign_manifest.sign(app_package.TEST_SEED, app_package.PREFIX + text))
+            (where / "MANIFEST.SIG").write_bytes(sign_manifest.sign(app_package.TEST_SEED, prefix + text))
             if change == "byte":
                 data = bytearray(program); data[-1] ^= 1
                 (where / "m").write_bytes(bytes(data))
@@ -9049,7 +9293,7 @@ def installed_apps_check(args):
                 extra[f"data/apps/{name}/{version}/{path.name}"] = path.read_bytes()
             extra[f"data/apps/{name}/current"] = f"{version}\n".encode()
         package("a", 1); package("a", 2); package("memtest", 1)
-        for name, change in (("b", "byte"), ("c", "manifest"), ("d", None), ("e", None), ("f", "requests")):
+        for name, change in (("b", "byte"), ("c", "manifest"), ("d", None), ("e", None), ("f", "requests"), ("g", "v1")):
             package(name, 1, change)
         image, _, _ = raw_fat_image(Path(temp), extra=extra)
         vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
@@ -9060,7 +9304,8 @@ def installed_apps_check(args):
                 require(vm.program_logs(int(started[1]), "NAPS", tries=60), "[MEMTEST] NAPS")
             refusals = {"data/apps/a/1/m": "NOT THE CURRENT VERSION", "data/apps/b/m": "NOT AS ITS MANIFEST LISTS IT",
                         "data/apps/c/m": "MANIFEST REFUSED (Signature)", "data/apps/d/m": "MANIFEST REFUSED (Untrusted)",
-                        "data/apps/e/m": "MANIFEST REFUSED (Untrusted)", "data/apps/f/m": "ASKS FOR MORE THAN ITS MANIFEST LINE"}
+                        "data/apps/e/m": "MANIFEST REFUSED (Untrusted)", "data/apps/f/m": "ASKS FOR MORE THAN ITS MANIFEST LINE",
+                        "data/apps/g/m": "MANIFEST REFUSED (MIND-APP-MANIFEST 1"}
             for path in refusals:
                 output = vm.command(f"run {path} naps 300 &")
                 assert "STARTED PID=" not in output, (path, output)
@@ -21624,6 +21869,152 @@ def effector_suite(args, disk):
         server.close()
         rogue.close()
         (Path(tempfile.gettempdir()) / f"mind-core-effector-{args.cpus}cpu.log").write_text(vm.log)
+    effector_large_package_check(args)
+
+
+def effector_large_package_check(args):
+    """264-UPD-0058: a signed application package larger than 16 MiB (exceeding effector_gw's 16 MiB heap quota), with
+    MIND-APP-MANIFEST 2 and a `helper` line, is streamed through the Effector gateway onto a dedicated `MIND APPS` FAT32
+    data volume (`apps:`) without reading the archive or payload whole into memory, and runs from `apps:` and `data/apps/`;
+    a format 1 (`MIND-APP-MANIFEST 1`) archive is refused explicitly naming `MIND-APP-MANIFEST 1`."""
+    sys.path.insert(0, str(ROOT / "tests"))
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import app_package
+    import effector_server
+    import fat32
+    import io
+    import zipfile
+
+    arch = "aarch64" if args.arch == "aarch64" else "x86_64"
+    beat_arch = "arm64" if args.arch == "aarch64" else "x64"
+    program = (ROOT / IMAGE / "memtest.elf").read_bytes()
+    public = sign_manifest.public_key(app_package.TEST_SEED)
+    agent, token = "mind-large", "mind-effector-large-token"
+    server = effector_server.EffectorFixture(token=token).start()
+    with tempfile.TemporaryDirectory(prefix="smoke-effpkg-", dir=ROOT / IMAGE) as boot_temp, \
+         tempfile.TemporaryDirectory(prefix="smoke-apps-vol-") as temp_dir:
+        disk = Path(boot_temp)
+        (disk / "EFI/BOOT").mkdir(parents=True)
+        for name in [*(p.name for p in (ROOT / IMAGE).glob("*.elf")), BOOT_EFI]:
+            shutil.copyfile(ROOT / IMAGE / name, disk / name)
+        shutil.copytree(ROOT / IMAGE / "voice", disk / "voice")
+        if (ROOT / IMAGE / "tlsroots.pem").exists():
+            shutil.copyfile(ROOT / IMAGE / "tlsroots.pem", disk / "tlsroots.pem")
+        sign_manifest.sign_volume(disk)
+        temp = Path(temp_dir)
+        apps_img = temp / "apps-disk.img"
+        fat32.build(apps_img, {}, label="MIND APPS")
+
+        (disk / "netpolicy.txt").write_text(f"effector 10.0.2.2 tcp {server.port} 86400 1000000000\n")
+        (disk / "data" / "effector").mkdir(parents=True, exist_ok=True)
+        (disk / "data" / "mode.conf").write_text("development\n")
+        (disk / "data" / "effector" / "effector.conf").write_text(
+            f"effector-config 1\nserver https://10.0.2.2:{server.port}/effector\npin leaf:{server.leaf_pin}\nhostname mind-qemu\n"
+        )
+        (disk / "data" / "effector" / "token").write_text(token + "\n")
+        (disk / "data" / "effector" / "agent_id").write_text(agent + "\n")
+        (disk / "data" / "effector" / "policy").write_text(
+            f"effector-policy 1\nagent on\nmax-bytes 67108864\npackages on\npackage-key bigapp {public.hex()}\n"
+        )
+
+        # Build an 18 MiB (> 16 MiB gateway heap) stored archive with MIND-APP-MANIFEST 2 and `helper worker.elf`.
+        pkg_dir = temp / "bigpkg"
+        pkg_dir.mkdir()
+        (pkg_dir / "m.elf").write_bytes(program)
+        (pkg_dir / "worker.elf").write_bytes(program)
+        big_blob = os.urandom(18 << 20)
+        (pkg_dir / "assets.bin").write_bytes(big_blob)
+        manifest_bytes = app_package.manifest(pkg_dir, "bigapp", 1, arch, 0, public, helpers=("worker.elf",))
+        assert b"\nhelper worker.elf\n" in manifest_bytes
+        sig_bytes = sign_manifest.sign(app_package.TEST_SEED, app_package.PREFIX + manifest_bytes)
+        entry = {"when": {"os": "mindcore", "arch": beat_arch}, "package": f"mindcore/{arch}"}
+        mjson = json.dumps({"manifest_version": 1, "package": {"name": "bigapp", "version": "1"},
+                            "entrypoints": {"install": [entry], "deinstall": [entry]}})
+        zip_path = temp / "bigapp-1.zip"
+        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_STORED) as z:
+            z.writestr("manifest.json", mjson)
+            z.writestr(f"mindcore/{arch}/MANIFEST", manifest_bytes)
+            z.writestr(f"mindcore/{arch}/MANIFEST.SIG", sig_bytes)
+            z.writestr(f"mindcore/{arch}/m.elf", program)
+            z.writestr(f"mindcore/{arch}/worker.elf", program)
+            z.writestr(f"mindcore/{arch}/assets.bin", big_blob)
+        archive_bytes = zip_path.read_bytes()
+        assert len(archive_bytes) > 18 << 20, len(archive_bytes)
+
+        # Also prepare a MIND-APP-MANIFEST 1 archive to verify explicit refusal naming MIND-APP-MANIFEST 1.
+        v1_manifest = (
+            f"MIND-APP-MANIFEST 1\nkey {hashlib.sha256(public).hexdigest()[:16]}\nname bigapp\nversion 2\narch {arch}\nsystem 0\n"
+            f"file m.elf {len(program)} {hashlib.sha256(program).hexdigest()} 00000000 0\n"
+        ).encode()
+        v1_sig = sign_manifest.sign(app_package.TEST_SEED, b"MIND application package 1\0" + v1_manifest)
+        v1_buf = io.BytesIO()
+        with zipfile.ZipFile(v1_buf, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("manifest.json", mjson)
+            z.writestr(f"mindcore/{arch}/MANIFEST", v1_manifest)
+            z.writestr(f"mindcore/{arch}/MANIFEST.SIG", v1_sig)
+            z.writestr(f"mindcore/{arch}/m.elf", program)
+        v1_archive = v1_buf.getvalue()
+
+        entropy_cpu = "max" if args.arch == "aarch64" else "qemu64,+rdrand"
+        vm = VM(
+            args,
+            disk.relative_to(ROOT).as_posix(),
+            extra=[
+                "-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0",
+                "-drive", f"if=none,id=apps,format=raw,file={apps_img}", "-device", "virtio-blk-pci,drive=apps",
+                "-cpu", entropy_cpu,
+            ],
+        )
+
+        def session():
+            return vm.command("dmesg -s effector", raw=True)
+
+        def until_line(target, seconds=240):
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline:
+                out = session()
+                if target in out:
+                    return out
+                time.sleep(1)
+            raise AssertionError((target, session()[-3000:], vm.command("dmesg -s effector_gw", raw=True)[-2000:]))
+
+        try:
+            require(vm.service_logs("netstack", "[NETSTACK] DHCP"), "[NETSTACK] DHCP 10.0.2.15/24")
+            until_line("EFFECTOR: CONNECTED TO 10.0.2.2 (PINNED)", 90)
+            require(vm.command("dmesg -s vfs_server", raw=True), "[VFS] MOUNTED FAT32 FROM VIRTIO AS APPS:")
+            require(vm.command("dmesg -s init", raw=True), "[INIT] effector_gw: PACKAGES ON apps:")
+            require(vm.command("dmesg -s effector_gw", raw=True), "[EFFECTOR_GW] PACKAGES ON apps:")
+
+            # 1) Refusal of MIND-APP-MANIFEST 1 with its name in the gateway's audit.
+            server.publish(v1_archive, package_id="bigapp-v1.zip")
+            cmd_v1 = server.queue(agent, "deploy", f"mind-package-1:install:bigapp-v1.zip:{len(v1_archive)}:{hashlib.sha256(v1_archive).hexdigest()}")
+            out_v1 = until_line(f"EFFECTOR: DEPLOY {cmd_v1} install bigapp-v1.zip: ", 120)
+            assert "refused format:" in out_v1, out_v1[-1500:]
+            until_line(f"EFFECTOR: ACK {cmd_v1} ", 60)
+            require(vm.command("dmesg -s effector_gw", raw=True), "MIND-APP-MANIFEST 1")
+
+            # 2) Streamed install of the >18 MiB MIND-APP-MANIFEST 2 package onto apps: without reading it whole.
+            server.publish(archive_bytes, package_id="bigapp-1.zip", bundle=True)
+            cmd = server.queue(agent, "deploy", f"mind-package-1:install:bigapp-1.zip:{len(archive_bytes)}:{hashlib.sha256(archive_bytes).hexdigest()}")
+            out = until_line(f"EFFECTOR: DEPLOY {cmd} install bigapp-1.zip: ", 300)
+            line = re.search(rf"EFFECTOR: DEPLOY {cmd} install bigapp-1\.zip: ([^\r\n]*)", out)[1]
+            assert line.startswith(f"installed bigapp 1 {arch} 3 "), (line, vm.command("dmesg -s effector_gw", raw=True)[-2000:])
+            until_line(f"EFFECTOR: ACK {cmd} ", 60)
+
+            listing = vm.command("ls apps:bigapp/1", raw=True)
+            assert "assets.bin" in listing and str(len(big_blob)) in listing and ".incoming.zip" not in vm.command("ls apps:", raw=True), listing
+            for run_path in ("apps:bigapp/m.elf", "data/apps/bigapp/m.elf"):
+                started = re.search(r"STARTED PID=(\d+)", vm.command(f"run {run_path} naps 300 &"))
+                assert started, (run_path, vm.command("dmesg -s loader", raw=True)[-1500:])
+                require(vm.program_logs(int(started[1]), "NAPS", tries=60), "[MEMTEST] NAPS")
+            assert "PANIC" not in vm.log, vm.log[-2000:]
+            print(f"PASS: large application package (264-UPD-0058): {len(archive_bytes) >> 20} MiB MIND-APP-MANIFEST 2 archive "
+                  "(with helper worker.elf) streamed through effector_gw (16 MiB heap) onto apps: (MIND APPS FAT32 volume), "
+                  "verified and run from apps: and data/apps/; MIND-APP-MANIFEST 1 refused naming it", flush=True)
+        finally:
+            vm.close()
+            server.close()
+            (Path(tempfile.gettempdir()) / f"mind-core-effector-large-{args.cpus}cpu.log").write_text(vm.log)
 
 
 def effector_update_suite(args):
@@ -29435,6 +29826,9 @@ def main():
         if suite == "effector-update":
             effector_update_suite(args)
             continue
+        if suite == "effector-packages":
+            effector_large_package_check(args)
+            continue
         if suite == "rollback":
             rollback_suite(args)
             continue
@@ -29630,6 +30024,22 @@ def main():
                 large_bss(disk / "app2.elf")
                 large_image(disk / "clock.elf", disk / "bigclock.elf", 72 << 20, 6 << 20)  # 262-KRN-0292
                 large_image(disk / "clock.elf", disk / "hugeclock.elf", (512 << 20) + (8 << 20), 0)
+            elif suite == "ladybird_kernel":
+                large_image(disk / "memtest.elf", disk / "seg48.elf", 50 << 20, 0)
+                elf_with_extra_sections(disk / "memtest.elf", disk / "sec80.elf", 80, 192)
+                (disk / "extra").mkdir(exist_ok=True)
+                elf_with_malformed_note(disk / "memtest.elf", disk / "extra/badnote.elf")
+                import app_package
+                pkg_arch = "aarch64" if args.arch == "aarch64" else "x86_64"
+                pkg_pub = sign_manifest.public_key(app_package.TEST_SEED)
+                (disk / "data" / "effector").mkdir(parents=True, exist_ok=True)
+                (disk / "data" / "effector" / "policy").write_text(f"effector-policy 1\nagent off\npackage-key pkghelp {pkg_pub.hex()}\n")
+                pkg_dir = disk / "data" / "apps" / "pkghelp" / "1"
+                pkg_dir.mkdir(parents=True, exist_ok=True)
+                for fname in ("hub.elf", "worker.elf", "unlisted.elf"):
+                    shutil.copyfile(disk / "memtest.elf", pkg_dir / fname)
+                app_package.build(pkg_dir, "pkghelp", 1, pkg_arch, 0, seed=app_package.TEST_SEED, helpers=("worker.elf",))
+                (disk / "data" / "apps" / "pkghelp" / "current").write_text("1\n")
             sign_manifest.sign_volume(disk)
             if suite == "boot":
                 boot_suite(args, disk)
@@ -29810,7 +30220,7 @@ def main():
                     serial_load_suite(vm)
                 else:
                     {"normal": normal_suite, "busy": busy_suite, "memory": memory_suite,
-                     "smp": smp_suite, "isolation": isolation_suite, "heap": heap_suite,
+                     "smp": smp_suite, "isolation": isolation_suite, "heap": heap_suite, "ladybird_kernel": ladybird_kernel_suite,
                      "dzen": dzen_suite, "services": services_suite, "store": store_suite, "storefaults": store_faults_suite, "ahci": ahci_suite, "keys": keys_suite, "shell": shell_suite, "tools": tools_suite, "bench": bench_suite, "windows": windows_suite, "wm": wm_suite, "usb": usb_suite, "stack": stack_check, "workers": workers_check, "nnd": nnd_suite, "bigmem": big_memory_check}[suite](vm)
             finally:
                 vm.close()

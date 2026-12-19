@@ -18,6 +18,7 @@ use mind::util::FixedBuf;
 
 const RECEIVED_CAP: usize = 9;
 const APP_ENDPOINTS: u16 = 4; // endpoints an application may create: loader's policy for each program
+const PKG_ENDPOINTS: u16 = 32; // endpoints an installed package whose manifest names helpers may create (264-KRN-0358)
 const APP_MEMORY_MAX: u32 = 1024; // MiB of private memory a program may ask for (the frame pool limits it further)
 const WORKERS_QUOTA: u16 = 255; // the task quota of a program named there: the kernel allows one worker per online CPU, two on one
 // Loader's own slots (granted by init): its endpoint, client endpoints passed on to applications, spawn privilege.
@@ -29,8 +30,12 @@ const OWN_SECRETS: usize = 8; // keystore's client badged BADGE_KEY_LOADER: it a
 const HELPER_MEMORY_MIB: u16 = 2;
 const HELPERS_EACH: usize = 4; // live helpers a caller may have at once
 const HELPERS: usize = 32;
+// Package helpers (1.13, 264-KRN-0358): programs inside a caller's own signed package, charged to that caller.
+const PKG_HELPERS_EACH: usize = 16;
+const PKG_HELPERS: usize = 64;
 // Programs the loader started, by caller, that the caller may end (1.11, 800-KRN-0138): the last STARTED that live.
 const STARTED: usize = 64;
+const RUNNING: usize = 128;
 
 // Program name -> file: "clock" -> clock.elf; a path with a dot or directory is used as is.
 fn path_for(name: &[u8], path: &mut FixedBuf<64>) -> Result<(), Error> {
@@ -49,30 +54,9 @@ fn task_name(path: &[u8]) -> FixedBuf<NAME_MAX> {
     name
 }
 
-// What the program asks for: the `.mind_request` section (`mind::request!`): magic, version, flags. It grants nothing.
-fn request_flags(read: &mut dyn FnMut(usize, &mut [u8]) -> usize) -> (u32, u32) {
-    let mut header = [0u8; 64];
-    if read(0, &mut header) < 64 || &header[..4] != b"\x7fELF" { return (0, 0); }
-    let u16_at = |b: &[u8], at: usize| u16::from_le_bytes([b[at], b[at + 1]]) as usize;
-    let u64_at = |b: &[u8], at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap()) as usize;
-    let (shoff, shentsize, shnum, shstrndx) = (u64_at(&header, 0x28), u16_at(&header, 0x3A), u16_at(&header, 0x3C), u16_at(&header, 0x3E));
-    if shentsize != 64 || shnum == 0 || shnum > 64 || shstrndx >= shnum { return (0, 0); }
-    let mut sections = [0u8; 64 * 64];
-    if read(shoff, &mut sections[..shnum * 64]) < shnum * 64 { return (0, 0); }
-    let strtab = &sections[shstrndx * 64..shstrndx * 64 + 64];
-    let (str_offset, str_size) = (u64_at(strtab, 0x18), u64_at(strtab, 0x20).min(4096));
-    let mut names = [0u8; 4096];
-    if read(str_offset, &mut names[..str_size]) < str_size { return (0, 0); }
-    for index in 0..shnum {
-        let section = &sections[index * 64..index * 64 + 64];
-        let name = u32::from_le_bytes(section[..4].try_into().unwrap()) as usize;
-        if name >= str_size || !names[name..str_size].starts_with(b".mind_request\0") { continue; }
-        let mut note = [0u8; 16];
-        if u64_at(section, 0x20) < 16 || read(u64_at(section, 0x18), &mut note) < 16 { return (0, 0); }
-        let word = |at: usize| u32::from_le_bytes(note[at..at + 4].try_into().unwrap());
-        return if &note[..8] == mind::process::REQUEST_MAGIC { (word(8), word(12)) } else { (0, 0) };
-    }
-    (0, 0)
+// What the program asks for: its ELF64 PT_NOTE (`mind::request!`, 262-KRN-0356); malformed or legacy notes are refused.
+fn request_flags(read: &mut dyn FnMut(usize, &mut [u8]) -> usize) -> core::result::Result<(u32, u32), &'static str> {
+    mind::process::elf_requests(read)
 }
 
 // Whether debug mode is on, asked at every launch; the log says when it changes.
@@ -101,13 +85,32 @@ const _: () = assert!(APPS.len() == mind::effector::APPS_DIR.len() + 1);
 const APP_KEYS: usize = 16; // trusted keys taken for one name
 
 // An installed program: its application's name, its file in the package, and the version's directory.
-struct Installed { name: FixedBuf<32>, file: FixedBuf<64>, dir: FixedBuf<64>, version: u64 }
+#[derive(Clone, Copy)]
+struct Installed { name: FixedBuf<32>, file: FixedBuf<128>, dir: FixedBuf<64>, version: u64 }
+
+fn identity_for(task: &str, app: Option<&Installed>) -> FixedBuf<64> {
+    let mut out = FixedBuf::new();
+    if let Some(app) = app {
+        let file = app.file.as_str();
+        let stem = if file.len() > 4 && file.as_bytes()[file.len() - 4..].eq_ignore_ascii_case(b".elf") { &file[..file.len() - 4] } else { file };
+        let _ = write!(out, "{}/", app.name.as_str());
+        for b in stem.bytes() { let _ = out.write_char(b.to_ascii_lowercase() as char); }
+    } else {
+        let _ = write!(out, "{}", task);
+    }
+    out
+}
 
 fn refused(path: &str, why: &str) -> Error { mind::println!("[LOADER] {}: NOT RUN: {}", path, why); Error::Rights }
 
-// What a path under data/apps/ stands for: `<name>/<file>` is the current version's, `<name>/<version>/<file>` must be it.
+// What a path under apps: (264-UPD-0058) or data/apps/ stands for: `<name>/<file>` is the current version's,
+// `<name>/<version>/<file>` must be it. When `apps:` (MIND APPS) is mounted, installed packages live on `apps:` alone.
 fn installed(path: &str) -> Result<Option<Installed>, Error> {
-    let Some(rest) = path.strip_prefix(APPS) else { return Ok(None) };
+    let from_apps_vol = path.starts_with("apps:");
+    let Some(rest) = path.strip_prefix("apps:").or_else(|| path.strip_prefix(APPS)) else { return Ok(None) };
+    let on_apps = fs::Dir::root("apps").is_ok();
+    if from_apps_vol && !on_apps { return Err(refused(path, "NO apps: VOLUME")); }
+    let base = if on_apps { "apps:" } else { APPS };
     let (name, rest) = rest.split_once('/').ok_or_else(|| refused(path, "NOT data/apps/<name>/<file>"))?;
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     let (version, file) = match rest.split_once('/') { Some((v, f)) if digits(v) => (Some(v), f), _ => (None, rest) };
@@ -116,15 +119,15 @@ fn installed(path: &str) -> Result<Option<Installed>, Error> {
         return Err(refused(path, "NOT data/apps/<name>/<file>"));
     }
     let mut current_path = FixedBuf::<64>::new();
-    let _ = write!(current_path, "{}{}/current", APPS, name);
+    let _ = write!(current_path, "{}{}/current", base, name);
     let mut text = [0u8; 24];
     let read = File::open(current_path.as_str()).ok().and_then(|f| f.read_at(0, &mut text).ok()).unwrap_or(0);
     let current = core::str::from_utf8(&text[..read]).unwrap_or("").trim();
     let number = current.parse::<u64>().ok().filter(|_| digits(current)).ok_or_else(|| refused(path, "NO current VERSION"))?;
     if version.is_some_and(|v| v != current) { return Err(refused(path, "NOT THE CURRENT VERSION")); }
-    if APPS.len() + name.len() + current.len() + file.len() + 2 > 63 { return Err(refused(path, "PATH TOO LONG")); }
+    if base.len() + name.len() + current.len() + file.len() + 2 > 63 { return Err(refused(path, "PATH TOO LONG")); }
     let mut app = Installed { name: FixedBuf::new(), file: FixedBuf::new(), dir: FixedBuf::new(), version: number };
-    let _ = (write!(app.name, "{}", name), write!(app.file, "{}", file), write!(app.dir, "{}{}/{}/", APPS, name, current));
+    let _ = (write!(app.name, "{}", name), write!(app.file, "{}", file), write!(app.dir, "{}{}/{}/", base, name, current));
     Ok(Some(app))
 }
 
@@ -138,10 +141,18 @@ fn read_whole(path: &str, max: usize, before: &[u8]) -> Option<(Pages, usize)> {
     (file.read_at(0, &mut pages.as_mut_slice()[before.len()..before.len() + size]).ok()? == size).then_some((pages, before.len() + size))
 }
 
-// The check before an installed program runs: its MANIFEST signed by a key the owner's policy trusts for its name, of
-// this architecture and the current version, the program as its file line lists it, and no more asked than the line says.
-fn check_installed(path: &str, app: &Installed, image: &[u8], flags: u32, memory: u32) -> Result<(), Error> {
-    let at = |name: &str| { let mut p = FixedBuf::<64>::new(); let _ = write!(p, "{}{}", app.dir.as_str(), name); p };
+// Verifies an installed package's MANIFEST and MANIFEST.SIG against the owner's policy and its `current` version.
+fn with_manifest<R>(path: &str, app: &Installed, f: impl FnOnce(&apppkg::Manifest<'_>) -> Result<R, Error>) -> Result<R, Error> {
+    let base = if app.dir.as_str().starts_with("apps:") { "apps:" } else { APPS };
+    let mut current_path = FixedBuf::<64>::new();
+    let _ = write!(current_path, "{}{}/current", base, app.name.as_str());
+    let mut text = [0u8; 24];
+    let read = File::open(current_path.as_str()).ok().and_then(|f| f.read_at(0, &mut text).ok()).unwrap_or(0);
+    let current = core::str::from_utf8(&text[..read]).unwrap_or("").trim();
+    if current.is_empty() || !current.bytes().all(|b| b.is_ascii_digit()) || current.parse::<u64>().ok() != Some(app.version) {
+        return Err(refused(path, "NOT THE CURRENT VERSION"));
+    }
+    let at = |name: &str| { let mut p = FixedBuf::<96>::new(); let _ = write!(p, "{}{}", app.dir.as_str(), name); p };
     let mut signature = [0u8; 64];
     let signed_ok = File::open(at("MANIFEST.SIG").as_str()).ok().filter(|f| f.size() == 64).and_then(|f| f.read_at(0, &mut signature).ok()) == Some(64);
     if !signed_ok { return Err(refused(path, "NO MANIFEST.SIG OF 64 BYTES")); }
@@ -154,15 +165,57 @@ fn check_installed(path: &str, app: &Installed, image: &[u8], flags: u32, memory
     let mut count = 0;
     for key in policy.keys_for(app.name.as_str()).take(APP_KEYS) { trusted[count].key = *key; count += 1; }
     let manifest = apppkg::verify_prefixed(&signed.as_slice()[..length], &signature, &trusted[..count], APP_ARCH, u64::MAX, None, false).map_err(|e| {
-        let mut why = FixedBuf::<48>::new();
-        let _ = write!(why, "MANIFEST REFUSED ({:?})", e);
+        let mut why = FixedBuf::<96>::new();
+        match e {
+            apppkg::Error::Version1 => { let _ = write!(why, "MANIFEST REFUSED ({})", e); }
+            other => { let _ = write!(why, "MANIFEST REFUSED ({:?})", other); }
+        }
         refused(path, why.as_str())
     })?;
     if manifest.name != app.name.as_str() || manifest.version != app.version { return Err(refused(path, "MANIFEST OF ANOTHER NAME OR VERSION")); }
-    let line = manifest.files().find(|f| f.path == app.file.as_str()).ok_or_else(|| refused(path, "NOT IN ITS MANIFEST"))?;
-    if !line.matches(image) { return Err(refused(path, "NOT AS ITS MANIFEST LISTS IT")); }
-    if flags & !line.requests != 0 || memory as u64 > line.memory { return Err(refused(path, "ASKS FOR MORE THAN ITS MANIFEST LINE")); }
-    Ok(())
+    f(&manifest)
+}
+
+// The check before an installed program runs: its MANIFEST signed by a key the owner's policy trusts for its name, of
+// this architecture and the current version, the program as its file line lists it, and no more asked than the line says.
+// Returns whether the package's manifest names any helper programs (264-KRN-0358).
+fn check_installed(path: &str, app: &Installed, image: &[u8], flags: u32, memory: u32) -> Result<bool, Error> {
+    with_manifest(path, app, |manifest| {
+        let line = manifest.files().find(|f| f.path == app.file.as_str()).ok_or_else(|| refused(path, "NOT IN ITS MANIFEST"))?;
+        if !line.matches(image) { return Err(refused(path, "NOT AS ITS MANIFEST LISTS IT")); }
+        if flags & !line.requests != 0 || memory as u64 > line.memory { return Err(refused(path, "ASKS FOR MORE THAN ITS MANIFEST LINE")); }
+        Ok(manifest.helper_count() > 0)
+    })
+}
+
+#[derive(Clone, Copy)]
+struct CallerPkg { name: FixedBuf<32>, dir: FixedBuf<64>, version: u64 }
+
+// Resolves `helper` inside `caller`'s package against its signed MANIFEST's `helper` lines (264-KRN-0358, MC-3.11).
+fn resolve_installed_helper(caller: &CallerPkg, helper: &str) -> Result<Installed, loader::Error> {
+    if helper.is_empty() || helper.len() > apppkg::PATH_MAX || !helper.bytes().all(|b| b.is_ascii_graphic()) || helper.contains(':') || helper.starts_with('/')
+        || helper.split('/').any(|part| part.is_empty() || part == "." || part == "..") {
+        return Err(loader::Error::Invalid);
+    }
+    let mut lower = FixedBuf::<128>::new();
+    for b in helper.bytes() { let _ = lower.write_char(b.to_ascii_lowercase() as char); }
+    let mut shown = FixedBuf::<192>::new();
+    let _ = write!(shown, "{}{}", caller.dir.as_str(), lower.as_str());
+    let as_app = Installed { name: caller.name, file: FixedBuf::new(), dir: caller.dir, version: caller.version };
+    with_manifest(shown.as_str(), &as_app, |manifest| {
+        let mut with_elf = FixedBuf::<128>::new();
+        let chosen = if manifest.has_helper(lower.as_str()) {
+            lower.as_str()
+        } else if !lower.as_str().rsplit('/').next().unwrap_or("").contains('.') && lower.as_bytes().len() + 4 <= apppkg::PATH_MAX {
+            let _ = write!(with_elf, "{}.elf", lower.as_str());
+            if manifest.has_helper(with_elf.as_str()) { with_elf.as_str() } else { return Err(refused(shown.as_str(), "NOT NAMED AS A HELPER IN ITS MANIFEST")); }
+        } else {
+            return Err(refused(shown.as_str(), "NOT NAMED AS A HELPER IN ITS MANIFEST"));
+        };
+        let mut file = FixedBuf::<128>::new();
+        let _ = write!(file, "{}", chosen);
+        Ok(Installed { name: caller.name, file, dir: caller.dir, version: caller.version })
+    }).map_err(|error| if error == Error::Rights { loader::Error::Rights } else { loader::Error::Invalid })
 }
 
 // The program file of `name` and its task name; boot services and the kernel are not applications. A bare name is the
@@ -170,7 +223,7 @@ fn check_installed(path: &str, app: &Installed, image: &[u8], flags: u32, memory
 // application's (data/apps/) the current version's.
 fn open(name: &[u8]) -> Result<(File, FixedBuf<NAME_MAX>, Option<Installed>), Error> {
     let mut path = FixedBuf::<64>::new();
-    if !name.contains(&b'/') { let _ = write!(path, "{}", apps_dir()); }
+    if !name.contains(&b'/') && !name.contains(&b':') { let _ = write!(path, "{}", apps_dir()); }
     path_for(name, &mut path)?;
     let app = installed(path.as_str())?;
     if let Some(app) = &app { path = FixedBuf::new(); let _ = write!(path, "{}{}", app.dir.as_str(), app.file.as_str()); }
@@ -185,11 +238,24 @@ fn open(name: &[u8]) -> Result<(File, FixedBuf<NAME_MAX>, Option<Installed>), Er
 // (a broker client in SLOT_WINDOW, issue 088): it draws into the window's surface; a window manager keeps its screen.
 // With `front`, a program with a screen starts in front for that task, which must have the focus (issue 160). With `fed`,
 // it gets a text input whose writer's handle comes back beside its PID (1.9, 000-KRN-0094), else 0.
-fn load(name: &[u8], args: &[u8], extra: &[(u8, usize)], front: Option<u64>, fed: bool) -> Result<(u64, usize), Error> {
+fn load(name: &[u8], args: &[u8], extra: &[(u8, usize)], front: Option<u64>, fed: bool) -> Result<(u64, usize, Option<Installed>, FixedBuf<64>), Error> {
     let (file, task, app) = open(name)?;
     let (image, size) = read_image(&file)?;
-    let (flags, memory) = { let bytes = &image.as_slice()[..size]; request_flags(&mut |at, out: &mut [u8]| { let n = out.len().min(bytes.len().saturating_sub(at)); out[..n].copy_from_slice(&bytes[at..at + n]); n }) };
-    if let Some(app) = &app { check_installed(core::str::from_utf8(name).unwrap_or("?"), app, &image.as_slice()[..size], flags, memory)?; }
+    let (flags, memory) = {
+        let bytes = &image.as_slice()[..size];
+        request_flags(&mut |at, out: &mut [u8]| {
+            let n = out.len().min(bytes.len().saturating_sub(at));
+            out[..n].copy_from_slice(&bytes[at..at + n]);
+            n
+        }).map_err(|why| {
+            mind::println!("[LOADER] {}: NOT RUN: {}", core::str::from_utf8(name).unwrap_or("?"), why);
+            Error::Invalid
+        })?
+    };
+    let has_helpers = match &app {
+        Some(app) => check_installed(core::str::from_utf8(name).unwrap_or("?"), app, &image.as_slice()[..size], flags, memory)?,
+        None => false,
+    };
     // A program that asks for it (REQUEST_OWN), run by its name (the booted slot's or the root's) or installed in
     // data/apps/, owns system/own/<name>/; one run by any other path has no identity to own one by (000-KRN-0170).
     let asks = flags & mind::process::REQUEST_OWN != 0;
@@ -225,9 +291,10 @@ fn load(name: &[u8], args: &[u8], extra: &[(u8, usize)], front: Option<u64>, fed
     let named = owners_memory(task.as_bytes());
     let memory_mib = named.unwrap_or(memory.min(APP_MEMORY_MAX) as u16);
     let (tasks, workers) = if named.is_some() { (WORKERS_QUOTA, SPAWN_WORKERS) } else { (0, 0) };
+    let endpoints = if has_helpers { PKG_ENDPOINTS } else { APP_ENDPOINTS };
     let image = Image::Memory { cap, len: size };
     let spawn = |memory_mib: u16| {
-        let quota = Quota { tasks, endpoints: APP_ENDPOINTS, memory_mib };
+        let quota = Quota { tasks, endpoints, memory_mib };
         match (front.filter(|_| screen != 0), fed) {
             (front, true) => mind::process::spawn_fed(&text[..len], image, &grants[..count], (if front.is_some() { 0 } else { screen }) | workers, quota, front.unwrap_or(0)),
             (Some(owner), false) => mind::process::spawn_in_front_with(&text[..len], image, &grants[..count], workers, quota, owner).map(|pid| (pid, 0)),
@@ -258,7 +325,61 @@ fn load(name: &[u8], args: &[u8], extra: &[(u8, usize)], front: Option<u64>, fed
             Err(_) => { let _ = ipc::drop_cap(handle); }
         }
     }
-    result
+    let identity = identity_for(task.as_str(), app.as_ref());
+    result.map(|(pid, writer)| (pid, writer, app, identity))
+}
+
+// Starts a package helper `app` for `owner` (264-KRN-0358): no standard clients, no screen, no log, no own dir or
+// secrets — only `extra`, the capabilities `owner` lent on the session (MC-3.4) — charged to `owner`'s memory and CPU
+// quotas through SPAWN_CHARGED (MC-3.13).
+fn load_package_helper(owner: u64, cfg: &HelperLaunch, args: &[u8], extra: &[(u8, usize)], fed: bool) -> Result<(u64, usize, FixedBuf<64>), Error> {
+    let mut full = FixedBuf::<192>::new();
+    let _ = write!(full, "{}{}", cfg.app.dir.as_str(), cfg.app.file.as_str());
+    let task = task_name(cfg.app.file.as_bytes());
+    if task.as_bytes() == b"kernel" || BOOT_SERVICES.iter().any(|s| s.as_bytes() == task.as_bytes()) { return Err(Error::Rights); }
+    let file = File::open(full.as_str()).map_err(file_error)?;
+    let (image, size) = read_image(&file)?;
+    let (flags, elf_memory) = {
+        let bytes = &image.as_slice()[..size];
+        request_flags(&mut |at, out: &mut [u8]| {
+            let n = out.len().min(bytes.len().saturating_sub(at));
+            out[..n].copy_from_slice(&bytes[at..at + n]);
+            n
+        }).map_err(|why| {
+            mind::println!("[LOADER] {}: NOT RUN: {}", full.as_str(), why);
+            Error::Invalid
+        })?
+    };
+    with_manifest(full.as_str(), &cfg.app, |manifest| {
+        if !manifest.has_helper(cfg.app.file.as_str()) { return Err(refused(full.as_str(), "NOT NAMED AS A HELPER IN ITS MANIFEST")); }
+        let line = manifest.files().find(|f| f.path == cfg.app.file.as_str()).ok_or_else(|| refused(full.as_str(), "NOT IN ITS MANIFEST"))?;
+        if !line.matches(&image.as_slice()[..size]) { return Err(refused(full.as_str(), "NOT AS ITS MANIFEST LISTS IT")); }
+        if flags & !line.requests != 0 || elf_memory as u64 > line.memory { return Err(refused(full.as_str(), "ASKS FOR MORE THAN ITS MANIFEST LINE")); }
+        Ok(())
+    })?;
+    let cap = image.share()?;
+    let mut grants = [Grant::default(); SPAWN_GRANTS_MAX];
+    let mut count = 0;
+    for &(child, handle) in extra { grants[count] = grant_moved(child as usize, handle, u8::MAX); count += 1; }
+    let mut text = [0u8; NAME_MAX + 1 + ARGS_MAX];
+    let args = &args[..args.len().min(ARGS_MAX)];
+    text[..task.as_bytes().len()].copy_from_slice(task.as_bytes());
+    let mut len = task.as_bytes().len();
+    if !args.is_empty() { text[len + 1..len + 1 + args.len()].copy_from_slice(args); len += 1 + args.len(); }
+    let memory_mib = if cfg.memory_mib != 0 { cfg.memory_mib } else { elf_memory.min(APP_MEMORY_MAX) as u16 };
+    let quota = Quota { tasks: 0, endpoints: APP_ENDPOINTS, memory_mib };
+    let image = Image::Memory { cap, len: size };
+    let result = if fed {
+        mind::process::spawn_charged_fed(&text[..len], image, &grants[..count], 0, quota, owner)
+    } else {
+        mind::process::spawn_charged(&text[..len], image, &grants[..count], 0, quota, owner).map(|pid| (pid, 0))
+    };
+    let _ = ipc::drop_cap(cap);
+    if let (Ok((pid, _)), Some((budget_us, period_us))) = (result, cfg.budget.filter(|&(b, _)| b != 0)) {
+        let _ = mind::control::sched_set(pid, budget_us as u64, period_us as u64, BAND_KEEP);
+    }
+    let identity = identity_for(task.as_str(), Some(&cfg.app));
+    result.map(|(pid, writer)| (pid, writer, identity))
 }
 
 // A client of keystore for program `task`'s secrets, named for it, and its badge; None (logged) when keystore refuses.
@@ -343,9 +464,15 @@ fn spawn_helper(name: &str) -> Result<u64, Error> {
     result
 }
 
+#[derive(Clone, Copy)]
+struct HelperLaunch { app: Installed, memory_mib: u16, budget: Option<(u32, u32)> }
+
+#[derive(Clone, Copy)]
+struct RunningTask { pid: u64, pkg: Option<CallerPkg>, identity: FixedBuf<64> }
+
 // A launch in progress (idl/loader.wit): who started it, what to run, the capabilities lent for the program's slots,
-// and where its exit notice goes (`watch`, 1.11).
-struct Session { id: u32, owner: u64, name: [u8; 64], name_len: usize, args: [u8; ARGS_MAX], args_len: usize, grants: [(u8, usize); SESSION_GRANTS], count: usize, notices: Option<usize> }
+// and where its exit notice goes (`watch`, 1.11); `helper` is set on a `begin-helper` session (1.13, 264-KRN-0358).
+struct Session { id: u32, owner: u64, name: [u8; 64], name_len: usize, helper: Option<HelperLaunch>, args: [u8; ARGS_MAX], args_len: usize, grants: [(u8, usize); SESSION_GRANTS], count: usize, notices: Option<usize> }
 
 // Every launch slot and SLOT_FIRMWARE at once (000-KRN-0101): with the standard five and the debug log, 24 of SPAWN's 32.
 const SESSION_GRANTS: usize = LAUNCH_SLOTS.len() + 1;
@@ -361,33 +488,86 @@ impl Session {
 
 const SESSIONS: usize = 4;
 
-struct Launcher { sessions: [Option<Session>; SESSIONS], next: u32, helpers: [Option<(u64, u64)>; HELPERS], started: [Option<(u64, u64)>; STARTED], oldest: usize }
+struct Launcher {
+    sessions: [Option<Session>; SESSIONS], next: u32,
+    helpers: [Option<(u64, u64)>; HELPERS],
+    pkg_helpers: [Option<(u64, u64)>; PKG_HELPERS],
+    started: [Option<(u64, u64)>; STARTED], oldest: usize,
+    running: [Option<RunningTask>; RUNNING], oldest_running: usize,
+}
 
 impl Launcher {
     fn find(&mut self, id: u32, owner: u64) -> Option<usize> { self.sessions.iter().position(|s| s.as_ref().is_some_and(|s| s.id == id && s.owner == owner)) }
 
-    fn begin(&mut self, owner: u64, name: &str, args: &str) -> Result<u32, loader::Error> {
-        if name.is_empty() || args.len() > ARGS_MAX { return Err(loader::Error::Invalid); }
-        // Sessions of clients that died meanwhile are dropped when the table is full.
+    fn open_session(&mut self, owner: u64, args: &str) -> Result<usize, loader::Error> {
+        if args.len() > ARGS_MAX { return Err(loader::Error::Invalid); }
         if self.sessions.iter().all(Option::is_some) {
             for slot in self.sessions.iter_mut() { if slot.as_ref().is_some_and(|s| !mind::process::alive(s.owner)) { if let Some(mut s) = slot.take() { s.drop_grants(); } } }
         }
         let index = self.sessions.iter().position(Option::is_none).ok_or(loader::Error::Sessions)?;
         self.next = self.next.wrapping_add(1).max(1);
-        let mut session = Session { id: self.next, owner, name: [0; 64], name_len: name.len(), args: [0; ARGS_MAX], args_len: args.len(), grants: [(0, 0); SESSION_GRANTS], count: 0, notices: None };
-        session.name[..name.len()].copy_from_slice(name.as_bytes()); session.args[..args.len()].copy_from_slice(args.as_bytes());
+        let mut session = Session { id: self.next, owner, name: [0; 64], name_len: 0, helper: None, args: [0; ARGS_MAX], args_len: args.len(), grants: [(0, 0); SESSION_GRANTS], count: 0, notices: None };
+        session.args[..args.len()].copy_from_slice(args.as_bytes());
         self.sessions[index] = Some(session);
-        Ok(self.next)
+        Ok(index)
+    }
+
+    fn begin(&mut self, owner: u64, name: &str, args: &str) -> Result<u32, loader::Error> {
+        if name.is_empty() || name.len() > 64 { return Err(loader::Error::Invalid); }
+        let index = self.open_session(owner, args)?;
+        let session = self.sessions[index].as_mut().unwrap();
+        session.name_len = name.len();
+        session.name[..name.len()].copy_from_slice(name.as_bytes());
+        Ok(session.id)
+    }
+
+    fn begin_helper(&mut self, owner: u64, helper: &str, args: &str, memory_mib: u16) -> Result<u32, loader::Error> {
+        if args.len() > ARGS_MAX { return Err(loader::Error::Invalid); }
+        let Some(caller) = self.caller_package(owner) else {
+            mind::println!("[LOADER] PID {}: begin-helper {}: REFUSED: CALLER IS NOT AN INSTALLED PACKAGE", owner, helper);
+            return Err(loader::Error::Rights);
+        };
+        let app = resolve_installed_helper(&caller, helper)?;
+        let index = self.open_session(owner, args)?;
+        let session = self.sessions[index].as_mut().unwrap();
+        session.helper = Some(HelperLaunch { app, memory_mib, budget: None });
+        Ok(session.id)
+    }
+
+    fn limit_cpu(&mut self, owner: u64, id: u32, budget_us: u32, period_us: u32) -> Result<(), loader::Error> {
+        let index = self.find(id, owner).ok_or(loader::Error::NotFound)?;
+        let Some(cfg) = self.sessions[index].as_mut().unwrap().helper.as_mut() else { return Err(loader::Error::Invalid) };
+        if budget_us != 0 && (period_us < 10_000 || budget_us > period_us) { return Err(loader::Error::Invalid); }
+        cfg.budget = (budget_us != 0).then_some((budget_us, period_us));
+        Ok(())
+    }
+
+    fn caller_package(&self, pid: u64) -> Option<CallerPkg> {
+        if pid == 0 || !mind::process::alive(pid) { return None; }
+        self.running.iter().flatten().find(|r| r.pid == pid).and_then(|r| r.pkg)
+    }
+
+    fn program_of(&self, pid: u64) -> Result<&str, loader::Error> {
+        if pid == 0 || !mind::process::alive(pid) { return Err(loader::Error::NotFound); }
+        self.running.iter().flatten().find(|r| r.pid == pid).map(|r| r.identity.as_str()).ok_or(loader::Error::NotFound)
+    }
+
+    fn note_running(&mut self, pid: u64, app: Option<Installed>, identity: FixedBuf<64>) {
+        let pkg = app.map(|a| CallerPkg { name: a.name, dir: a.dir, version: a.version });
+        if let Some(existing) = self.running.iter_mut().flatten().find(|r| r.pid == pid) {
+            *existing = RunningTask { pid, pkg, identity };
+            return;
+        }
+        let index = self.running.iter().position(|e| e.is_none_or(|r| !mind::process::alive(r.pid)))
+            .unwrap_or_else(|| { let at = self.oldest_running; self.oldest_running = (at + 1) % RUNNING; at });
+        self.running[index] = Some(RunningTask { pid, pkg, identity });
     }
 
     fn grant(&mut self, owner: u64, id: u32, slot: u8) -> Result<(), loader::Error> {
-        // The fixed slots a launcher may fill: an endpoint for the program's INIT slot (a ping/pong pair), its file
-        // client, its window broker client, where its output goes (issue 162), sysinfo, lifecycle control, the system log,
-        // a flow grant, the compositor's client (what is on the screen, issue 165) or, by `grant-memory`, the read-only
-        // surface of one window (issue u014), the pin controller's client (issue 207), the video gateway's (issue 158) or the
-        // TLS service's (351-KRN-0034), the shell's command endpoint or the clipboard's (211-KRN-0058).
-        // The standard grants (2..6) cannot be replaced.
-        if !LAUNCH_SLOTS.contains(&(slot as usize)) { return Err(loader::Error::Invalid); }
+        let index = self.find(id, owner).ok_or(loader::Error::NotFound)?;
+        let is_helper = self.sessions[index].as_ref().unwrap().helper.is_some();
+        let slot_ok = if is_helper { (1..SLOT_DYNAMIC).contains(&(slot as usize)) && slot as usize != SLOT_FIRMWARE } else { LAUNCH_SLOTS.contains(&(slot as usize)) };
+        if !slot_ok { return Err(loader::Error::Invalid); }
         self.keep(owner, id, slot)
     }
 
@@ -402,12 +582,17 @@ impl Launcher {
         Ok(())
     }
 
-    // A read-only memory capability (1.3): only in SLOT_DISPLAY, where a window manager lends the surface of the window
-    // a program records (issue u014). A writable one would let the program change another's window.
+    // A memory capability: on a `begin` session, read-only in SLOT_DISPLAY alone (1.3, issue u014); on a `begin-helper`
+    // session, any memory lease the caller holds in any fixed slot 1..SLOT_DYNAMIC except SLOT_FIRMWARE (1.13, 264-KRN-0358).
     fn grant_memory(&mut self, owner: u64, id: u32, slot: u8) -> Result<(), loader::Error> {
+        let index = self.find(id, owner).ok_or(loader::Error::NotFound)?;
+        if self.sessions[index].as_ref().unwrap().helper.is_some() {
+            if !(1..SLOT_DYNAMIC).contains(&(slot as usize)) || slot as usize == SLOT_FIRMWARE { return Err(loader::Error::Invalid); }
+            return self.keep(owner, id, slot);
+        }
         if slot as usize != SLOT_DISPLAY { return Err(loader::Error::Invalid); }
         if mind::dev::cap_info(RECEIVED_CAP).1 & CAP_WRITE as usize != 0 { return Err(loader::Error::Rights); }
-        self.grant(owner, id, slot)
+        self.keep(owner, id, slot)
     }
 
     // The firmware variable privilege (1.6): only in SLOT_FIRMWARE; the IDL has checked its kind (351-KRN-0027).
@@ -430,8 +615,9 @@ impl Launcher {
 
     // `run` (no session): the program gets only the standard grants.
     fn run(&mut self, owner: u64, name: &str, args: &str) -> Result<u64, Error> {
-        let (pid, _) = load(name.as_bytes(), args.as_bytes(), &[], None, false)?;
+        let (pid, _, app, identity) = load(name.as_bytes(), args.as_bytes(), &[], None, false)?;
         self.record(owner, pid);
+        self.note_running(pid, app, identity);
         Ok(pid)
     }
 
@@ -439,6 +625,7 @@ impl Launcher {
     fn stop(&mut self, owner: u64, pid: u64) -> Result<(), loader::Error> {
         let index = self.started.iter().position(|&e| e == Some((owner, pid))).ok_or(loader::Error::NotFound)?;
         self.started[index] = None;
+        for entry in self.pkg_helpers.iter_mut() { if *entry == Some((owner, pid)) { *entry = None; } }
         mind::control::kill(pid).map_err(|error| if error == Error::NotFound { loader::Error::NotFound } else { loader::Error::Invalid })
     }
 
@@ -446,22 +633,41 @@ impl Launcher {
     // `fed`: with a text input (commit-with-input); the PID and the writer's handle.
     fn commit(&mut self, owner: u64, id: u32, front: bool, fed: bool) -> Result<(u64, usize), loader::Error> {
         let index = self.find(id, owner).ok_or(loader::Error::NotFound)?;
+        if front && self.sessions[index].as_ref().unwrap().helper.is_some() { return Err(loader::Error::Rights); }
         let mut session = self.sessions[index].take().unwrap();
-        let result = load(&session.name[..session.name_len], &session.args[..session.args_len], &session.grants[..session.count], front.then_some(owner), fed);
+        let result = if let Some(cfg) = session.helper {
+            for entry in self.pkg_helpers.iter_mut() { if entry.is_some_and(|(_, pid)| !mind::process::alive(pid)) { *entry = None; } }
+            if self.pkg_helpers.iter().flatten().filter(|&&(o, _)| o == owner).count() >= PKG_HELPERS_EACH || !self.pkg_helpers.iter().any(Option::is_none) {
+                Err(Error::Other(ERR_LIMIT))
+            } else {
+                load_package_helper(owner, &cfg, &session.args[..session.args_len], &session.grants[..session.count], fed)
+                    .map(|(pid, writer, identity)| (pid, writer, Some(cfg.app), identity, true))
+            }
+        } else {
+            load(&session.name[..session.name_len], &session.args[..session.args_len], &session.grants[..session.count], front.then_some(owner), fed)
+                .map(|(pid, writer, app, identity)| (pid, writer, app, identity, false))
+        };
         if let Err(Error::Other(ERR_FOCUS)) = result { self.sessions[index] = Some(session); return Err(loader::Error::Rights); }
         match result {
-            Ok((pid, _)) => {
+            Ok((pid, writer, app, identity, is_pkg_helper)) => {
+                if is_pkg_helper {
+                    if let Some(free) = self.pkg_helpers.iter().position(Option::is_none) { self.pkg_helpers[free] = Some((owner, pid)); }
+                }
                 self.record(owner, pid);
+                self.note_running(pid, app, identity);
                 // Set at once: the kernel keeps a notice for a child that ended before it is watched (800-KRN-0138).
                 if let Some(handle) = session.notices.take() { let _ = mind::process::watch(pid, Endpoint(handle)); let _ = ipc::drop_cap(handle); }
+                Ok((pid, writer))
             }
-            Err(_) => session.drop_grants(),
+            Err(error) => {
+                session.drop_grants();
+                Err(match error {
+                    Error::NotFound => loader::Error::NotFound, Error::NoMemory => loader::Error::NoMemory, Error::Rights => loader::Error::Rights,
+                    Error::Other(ERR_LIMIT) => loader::Error::Limit, Error::Other(ERR_BUSY) => loader::Error::Busy, Error::Other(ERR_IO) => loader::Error::Unreadable,
+                    _ => loader::Error::Invalid,
+                })
+            }
         }
-        result.map_err(|error| match error {
-            Error::NotFound => loader::Error::NotFound, Error::NoMemory => loader::Error::NoMemory, Error::Rights => loader::Error::Rights,
-            Error::Other(ERR_LIMIT) => loader::Error::Limit, Error::Other(ERR_BUSY) => loader::Error::Busy, Error::Other(ERR_IO) => loader::Error::Unreadable,
-            _ => loader::Error::Invalid,
-        })
     }
 
     // A helper for `owner` (1.8): the endpoint it serves must carry the right to receive; at most HELPERS_EACH live at once.
@@ -489,7 +695,7 @@ impl Launcher {
 // The raw request flags of program `name` (REQUEST_*).
 fn requests(name: &str) -> Result<u32, loader::Error> {
     let (file, _, _) = open(name.as_bytes()).map_err(|error| match error { Error::NotFound => loader::Error::NotFound, Error::Other(ERR_IO) => loader::Error::Unreadable, _ => loader::Error::Invalid })?;
-    Ok(request_flags(&mut |at, out: &mut [u8]| file.read_at(at, out).unwrap_or(0)).0)
+    request_flags(&mut |at, out: &mut [u8]| file.read_at(at, out).unwrap_or(0)).map(|(f, _)| f).map_err(|_| loader::Error::Invalid)
 }
 
 fn inspect(name: &str) -> Result<loader::Needs, loader::Error> {
@@ -559,11 +765,17 @@ fn find_slot_apps() {
 }
 
 fn main(info: &'static BootInfo) {
+    static mut LAUNCHER: Launcher = Launcher {
+        sessions: [const { None }; SESSIONS], next: 0,
+        helpers: [None; HELPERS], pkg_helpers: [None; PKG_HELPERS],
+        started: [None; STARTED], oldest: 0,
+        running: [const { None }; RUNNING], oldest_running: 0,
+    };
     BOOT_SLOT.store(info.boot_slot.slot, core::sync::atomic::Ordering::Relaxed);
     let _ = fs::prepare();
     find_slot_apps();
     mind::println!("[LOADER] READY");
-    let mut launcher = Launcher { sessions: [const { None }; SESSIONS], next: 0, helpers: [None; HELPERS], started: [None; STARTED], oldest: 0 };
+    let launcher = unsafe { &mut *core::ptr::addr_of_mut!(LAUNCHER) };
     loop {
         let Ok(request) = Endpoint::SERVICE.recv(RECEIVED_CAP) else { continue };
         let owner = request.sender;
@@ -574,6 +786,8 @@ fn main(info: &'static BootInfo) {
         let _ = match loader::decode(&request, RECEIVED_CAP) {
             Ok((loader::Request::Run { .. }, call)) if refuse => loader::reply_run(call, Err(Error::Rights)),
             Ok((loader::Request::Begin { .. }, call)) if refuse => loader::reply_begin(call, Err(denied)),
+            Ok((loader::Request::BeginHelper { .. }, call)) if refuse => loader::reply_begin_helper(call, Err(denied)),
+            Ok((loader::Request::LimitCpu { .. }, call)) if refuse => loader::reply_limit_cpu(call, Err(denied)),
             Ok((loader::Request::Grant { .. }, call)) if refuse => { let _ = ipc::drop_cap(RECEIVED_CAP); loader::reply_grant(call, Err(denied)) }
             Ok((loader::Request::GrantMemory { .. }, call)) if refuse => { let _ = ipc::drop_cap(RECEIVED_CAP); loader::reply_grant_memory(call, Err(denied)) }
             Ok((loader::Request::GrantFirmware { .. }, call)) if refuse => { let _ = ipc::drop_cap(RECEIVED_CAP); loader::reply_grant_firmware(call, Err(denied)) }
@@ -587,6 +801,9 @@ fn main(info: &'static BootInfo) {
             Ok((loader::Request::ListAfter { name, size }, call)) => loader::reply_list_after(call, programs_after(name.as_str(), size).as_slice()),
             Ok((loader::Request::Run { name, args }, call)) => loader::reply_run(call, launcher.run(owner, name.as_str(), args.as_str())),
             Ok((loader::Request::Begin { name, args }, call)) => loader::reply_begin(call, launcher.begin(owner, name.as_str(), args.as_str())),
+            Ok((loader::Request::BeginHelper { helper, args, memory_mib }, call)) => loader::reply_begin_helper(call, launcher.begin_helper(owner, helper.as_str(), args.as_str(), memory_mib)),
+            Ok((loader::Request::LimitCpu { session, budget_us, period_us }, call)) => loader::reply_limit_cpu(call, launcher.limit_cpu(owner, session, budget_us, period_us)),
+            Ok((loader::Request::ProgramOf { pid }, call)) => loader::reply_program_of(call, launcher.program_of(pid)),
             Ok((loader::Request::Grant { session, slot, .. }, call)) => loader::reply_grant(call, launcher.grant(owner, session, slot)),
             Ok((loader::Request::GrantMemory { session, slot, .. }, call)) => loader::reply_grant_memory(call, launcher.grant_memory(owner, session, slot)),
             Ok((loader::Request::GrantFirmware { session, .. }, call)) => loader::reply_grant_firmware(call, launcher.grant_firmware(owner, session)),
