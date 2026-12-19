@@ -194,6 +194,7 @@ unit binding unset. The diagnostic stops before radio startup.
 | `panel-qrtr-hello` | Local HELLO sent and modem HELLO received, before service announcements |
 | `panel-first-request` | First recognized modem request, no service reply |
 | `panel-one-locator` | One locator reply handed to GLINK, before any file or storage service |
+| `panel-after-locator` | Classify the next modem destination after one locator reply, without a second data reply |
 | `panel-before-wlfw` | WLFW server discovered before its first request |
 
 Check the exact stop marker, physical screen and USB recovery separately.

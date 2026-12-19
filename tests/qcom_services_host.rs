@@ -714,3 +714,33 @@ fn panel_one_locator_rejects_other_services_and_malformed_data_without_reply() {
         assert!(svc.router.next_ctrl(&mut packet).is_none());
     }
 }
+
+#[test]
+fn panel_after_locator_never_dispatches_or_acknowledges_the_next_data_packet() {
+    struct Trap;
+    impl services::ModemStorage for Trap {
+        fn respond(&mut self, _: u32, _: u32, _: &[u8], _: &mut [u8]) -> Option<usize> {
+            panic!("probe reached storage");
+        }
+    }
+    let mut trap = Trap;
+    let mut svc = services::Services::new(Some(&mut trap)).unwrap();
+    let mut packet = [0; 256];
+    let n = qrtr::encode_ctrl(&qrtr::CtrlMsg::Hello, 0, qrtr::NODE_BCAST, &mut packet).unwrap();
+    assert_eq!(svc.first_request(&packet[..n]), Ok(None));
+    assert_eq!(svc.after_locator(&packet[..n], false), Err(()));
+    while let Some(n) = svc.router.next_ctrl(&mut packet) { n.unwrap(); }
+    for (port, expected) in [(14, services::FirstRequest::Storage), (64, services::FirstRequest::Locator),
+        (4096, services::FirstRequest::Tftp)] {
+        let n = qrtr::Router::new(0).encode_data(23, qrtr::LOCAL_NODE_AP, port, true, b"next", &mut packet).unwrap();
+        assert_eq!(svc.after_locator(&packet[..n], true), Err(()));
+        assert_eq!(svc.after_locator(&packet[..n - 1], false), Err(()));
+        for (at, word) in [(8, 1u32), (12, 0), (12, qrtr::PORT_CTRL), (16, 2), (24, qrtr::NODE_BCAST), (28, 23)] {
+            let mut bad = packet;
+            bad[at..at + 4].copy_from_slice(&word.to_le_bytes());
+            assert_eq!(svc.after_locator(&bad[..n], false), Err(()));
+        }
+        assert_eq!(svc.after_locator(&packet[..n], false), Ok(Some(expected)));
+        assert!(svc.router.next_ctrl(&mut packet).is_none());
+    }
+}

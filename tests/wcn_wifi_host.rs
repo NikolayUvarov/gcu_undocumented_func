@@ -11,6 +11,8 @@ fn panel_stops_are_exact_and_a_typo_never_requests_a_radio_probe() {
     assert_eq!(panel_stop(Some("panel-qrtr-hello")), PanelStop::Hello);
     assert_eq!(panel_stop(Some("panel-first-request")), PanelStop::Announce);
     assert_eq!(panel_stop(Some("panel-one-locator")), PanelStop::Locator);
+    assert_eq!(panel_stop(Some("panel-after-locator")), PanelStop::AfterLocator);
+    assert_eq!(panel_stop(Some("panel-after-locator ")), PanelStop::Invalid);
     assert_eq!(panel_stop(Some("panel-before-wlfw")), PanelStop::Discovery);
     for bad in ["panel", "panel-before-qrtr ", "panel-qrtr-hello!", "panel-rpm", "panel-before-wl"] {
         assert_eq!(panel_stop(Some(bad)), PanelStop::Invalid);

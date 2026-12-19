@@ -61,6 +61,16 @@ impl<'a> Services<'a> {
         }
     }
 
+    // Observe one further destination without serving or acknowledging another data packet.
+    pub fn after_locator(&mut self, wire: &[u8], tx_busy: bool) -> Result<Option<FirstRequest>, ()> {
+        let (hdr, _) = qrtr::decode_packet(wire).map_err(|_| ())?;
+        if hdr.pkt_type == qrtr::PKT_HELLO || (hdr.pkt_type == qrtr::PKT_DATA &&
+            (tx_busy || hdr.src_port == 0 || hdr.src_port >= qrtr::PORT_CTRL || hdr.confirm_rx > 1)) {
+            return Err(());
+        }
+        self.first_request(wire)
+    }
+
     // Only the first locator request may add a reply on the private display probe.
     pub fn one_locator(&mut self, wire: &[u8], replies: &mut Replies, out: &mut [u8]) -> Result<bool, ()> {
         use crate::qcom_ipc::qmi;
