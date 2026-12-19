@@ -5,6 +5,8 @@ use mind::idl::{codec::List, wlanfm::{self as fm, Error}};
 #[cfg(test)]
 use crate::{codec::List, wlanfm::{self as fm, Error}};
 
+const FRESH_MS: u64 = 15_000;
+
 pub struct Survey {
     heard: [HeardBss; MAX_HEARD],
     count: usize,
@@ -47,10 +49,32 @@ impl Survey {
         page
     }
 
+    // A slow password entry may outlive the survey. Never join on stale evidence or switch peers.
+    pub fn for_join(&mut self, ssid: &[u8], bssid: u64, channel: u8, allowed: &[u8],
+                    supported: impl Fn(&HeardBss) -> bool, now: impl Fn() -> u64,
+                    refresh: impl FnOnce(&mut Self) -> Result<(), Error>) -> Result<u64, Error> {
+        let at = now();
+        let Some(completed) = self.completed else { return Err(Error::Invalid); };
+        if at.checked_sub(completed).ok_or(Error::Invalid)? <= FRESH_MS {
+            return self.select(ssid, bssid, channel, allowed, at, supported);
+        }
+        if bssid == 0 { return Err(Error::Invalid); }
+        self.candidate(ssid, bssid, channel, allowed, &supported)?;
+        self.clear();
+        if let Err(e) = refresh(self) { self.clear(); return Err(e); }
+        if !self.completed.is_some_and(|t| t >= at) { self.clear(); return Err(Error::Invalid); }
+        self.select(ssid, bssid, channel, allowed, now(), supported)
+    }
+
     pub fn select(&self, ssid: &[u8], bssid: u64, channel: u8, allowed: &[u8], now: u64,
                   supported: impl Fn(&HeardBss) -> bool) -> Result<u64, Error> {
-        if ssid.is_empty() || ssid.len() > 32 || !allowed.contains(&channel)
-            || !self.completed.is_some_and(|t| now.wrapping_sub(t) <= 15_000) { return Err(Error::Invalid); }
+        if !self.completed.is_some_and(|t| now.checked_sub(t).is_some_and(|age| age <= FRESH_MS)) { return Err(Error::Invalid); }
+        self.candidate(ssid, bssid, channel, allowed, supported)
+    }
+
+    fn candidate(&self, ssid: &[u8], bssid: u64, channel: u8, allowed: &[u8],
+                 supported: impl Fn(&HeardBss) -> bool) -> Result<u64, Error> {
+        if ssid.is_empty() || ssid.len() > 32 || !allowed.contains(&channel) { return Err(Error::Invalid); }
         self.heard[..self.count].iter().filter(|b| b.channel == channel && (bssid == 0 || bssid == b.bssid)
             && &b.ssid[..b.ssid_len] == ssid && supported(b))
             .min_by_key(|b| if b.signal == 0 { 256 } else { u16::from(b.signal) }).map(|b| b.bssid).ok_or(Error::Unsupported)

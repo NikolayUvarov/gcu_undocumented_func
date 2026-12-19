@@ -224,3 +224,66 @@ fn station_country_rejects_duplicates_and_never_converts_listen_to_send() {
     assert!(survey::limits(b"00", &limits, &mut out).is_ok());
     assert!(out[..3].iter().all(|l| l.2));
 }
+
+fn local_cell() -> wmi_htt::HeardBss {
+    let mut cell = wmi_htt::HeardBss::EMPTY;
+    cell.channel = 8;
+    cell.ssid[..3].copy_from_slice(b"lab");
+    cell.ssid_len = 3;
+    cell.bssid = 2;
+    cell
+}
+
+#[test]
+fn slow_entry_refreshes_only_the_selected_peer() {
+    let mut cache = survey::Survey::new();
+    let old = local_cell();
+    cache.record(&[old], &[8], 100).unwrap();
+    assert_eq!(cache.for_join(b"lab", 2, 8, &[8], |_| true, || 15_100, |_| panic!()), Ok(2));
+    assert_eq!(cache.for_join(b"lab", 2, 8, &[8], |_| true, || 15_101, |cache| {
+        assert!(cache.page(0).as_slice().is_empty());
+        cache.record(&[old], &[8], 15_101)
+    }), Ok(2));
+    for (i, mut other) in [old; 4].into_iter().enumerate() {
+        match i {
+            0 => other.bssid = 4,
+            1 => other.channel = 6,
+            2 => other.ssid[1] = b'o',
+            _ => other.wpa_len = 1,
+        }
+        cache.record(&[old], &[8], 0).unwrap();
+        assert!(cache.for_join(b"lab", 2, 8, &[8], |b| b.wpa_len == 0, || 50_000,
+            |c| c.record(&[other], &[8], 50_000)).is_err());
+    }
+}
+
+#[test]
+fn stale_join_never_probes_for_unknown_or_disallowed_peers() {
+    let mut cache = survey::Survey::new();
+    cache.record(&[local_cell()], &[8], 100).unwrap();
+    for (bssid, channel, now) in [(0, 8, 25_000), (4, 8, 25_000), (2, 6, 25_000), (2, 8, 99)] {
+        assert!(cache.for_join(b"lab", bssid, channel, &[8], |_| true, || now, |_| panic!()).is_err());
+    }
+    assert!(cache.for_join(b"lab", 2, 8, &[], |_| true, || 25_000, |_| panic!()).is_err());
+    assert!(cache.for_join(b"lab", 2, 8, &[8], |_| false, || 25_000, |_| panic!()).is_err());
+    cache.clear();
+    assert!(cache.for_join(b"lab", 2, 8, &[8], |_| true, || 25_000, |_| panic!()).is_err());
+}
+
+#[test]
+fn stale_join_failed_or_unconfirmed_refresh_has_no_fallback() {
+    for mode in 0..4 {
+        let mut cache = survey::Survey::new();
+        cache.record(&[local_cell()], &[8], 100).unwrap();
+        assert!(cache.for_join(b"lab", 2, 8, &[8], |_| true, || 25_000, |c| match mode {
+            0 => Err(wlanfm::Error::Failed),
+            1 => Ok(()),
+            2 => c.record(&[local_cell()], &[8], 24_999),
+            _ => {
+                c.record(&[local_cell()], &[8], 25_000)?;
+                Err(wlanfm::Error::Busy)
+            }
+        }).is_err());
+        assert!(cache.page(0).as_slice().is_empty());
+    }
+}

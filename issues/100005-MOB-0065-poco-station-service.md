@@ -38,3 +38,14 @@ failure. Never log a peer address, network name or key in these records.
 A working radio link is distinct from DHCP and an Effector heartbeat.
 The combined station and USB image must be tested with the cable route
 absent before calling a heartbeat wireless.
+
+## Slow local input after a survey (2026-12-19 UTC)
+
+The station UI can submit a join long after its last scan. The WCN
+cache rejected the same peer after 15 seconds even if the operator
+was still entering the passphrase. Keep the freshness requirement.
+On an expired exact selection, perform at most one passive rescan of
+the selected channel and require the same SSID, BSSID, supported
+security and current permission before starting a session. Consume
+only the private scan completion. Do not reuse stale data on failure.
+This path still requires a physical join and a cable-free heartbeat.
