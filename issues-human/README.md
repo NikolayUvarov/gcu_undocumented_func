@@ -1,12 +1,50 @@
 # issues-human/ — tasks only a person can do
 
+**Last changed:** 2026-12-19 15:37 UTC (sections 22 to 25 added and every section checked on 2026-12-19).
+
 Things the agents working on this repository cannot do: repository settings on GitHub (agents have no admin access), legal decisions, and coordination between agent sessions. Mark an item done by ticking it and noting the date; delete the file section when it no longer matters.
+
+## The state on 2026-12-19, and the order to take them in
+
+The kernel session checked every section against the repository, GitHub and Effector on 2026-12-19. The sections keep their numbers, because issues cite them.
+
+**Now: what unblocks agents' work.**
+
+1. **[§22](#22-two-more-gate-machines): two more gate machines.** Ubuntu Server 24.04 LTS, then the steps there.
+2. **[§23](#23-is-i9_f7bb-the-i9-gate-machine): is the new agent `I9_f7bb…` the i9?** One answer, and the gate gets its lane back.
+3. **[§25](#25-pcu-the-packages-its-x86-builds-need): one command on PCU** (Java and the other packages), so that PCU builds x86 for the gate.
+3a. **[§24](#24-un-f9bs-effector-agent-offline-since-2026-12-17): UN-F9B's agent, offline since 2026-12-17.** DRV's touch-screen run (100006-KRN-0417) waits for it.
+4. **[§20](#20-mind-core-in-a-tab-on-github-pages): the WebAssembly page.** Either the Pages switch, or your own server, which takes the same files (the section's last paragraph). The track is `PRT`, task 215.
+5. **[§21](#21-orange-pi-4-pro-early-boot-observation): a UART adapter on the Orange Pi 4 Pro**, if its early boot trace is wanted now.
+
+**Decisions** (no hardware):
+
+6. [§17](#17-the-ijgs-terms-for-the-jpeg-codes-two-rewrites-a-legal-question): the IJG's terms.
+7. [§11](#11-iain-m-bankss-names-in-the-projects-identity): the Culture's names.
+8. [§9](#9-the-constitution-and-rfc-001-changes-the-critique-proposes): the Constitution's editorial changes.
+9. [§19](#19-the-ryzens-mind-core-boot-drive-refused-writes-twice-a-medium-error-replace-it): close it, or replace the drive.
+10. [§12](#12-a-pinephone-to-test-on): is the PinePhone still wanted?
+11. [§2](#2-repository-description-and-topics): the topics.
+
+**When hardware is at hand:**
+- §4: a Mac.
+- §5: the Intel PC and its SSD.
+- §8: the RP2040 board.
+- §10: the test rig.
+- §13: network boot off.
+- §14: the bench's power device.
+- §15: the release server.
+- §16: the block store on the sticks.
+- §18: the Hub.
+- §7: Effector's test server.
+
+**Done:** §1 (seen on 2026-12-19) and §6. §3 is advised against for now.
 
 ## 1. Enable private vulnerability reporting
 
 `SECURITY.md` tells reporters to use **Security → Report a vulnerability**; that button exists only when the feature is on.
 
-- [ ] Repository → **Settings** → **Security** (Code security) → **Private vulnerability reporting** → **Enable**.
+- [x] Repository → **Settings** → **Security** (Code security) → **Private vulnerability reporting** → **Enable**. On, as GitHub's API showed on 2026-12-19.
 
 ## 2. Repository description and topics
 
@@ -19,6 +57,8 @@ Makes the project findable on GitHub.
 
 The repository keeps its name (`gcu_undocumented_func`); the `repository` field of every `Cargo.toml` already points to it.
 
+**2026-12-19:** the description is now yours, "Base core for mind substrate". The topics are still empty: add them if you want the project found by them.
+
 ## 3. Optional: protect `main`
 
 CI (`.github/workflows/ci.yml`) runs on every push. To stop a red build from reaching `main`:
@@ -26,6 +66,11 @@ CI (`.github/workflows/ci.yml`) runs on every push. To stop a red build from rea
 - [ ] **Settings** → **Rules** → **Rulesets** → new branch ruleset for `main`: require status checks `build` and the `QEMU (...)` jobs; block force pushes.
 
 Note: agents currently update `main` by fast-forward pushes after CI is green on their branch; with required checks they keep working the same way, because the checked commit is the one pushed.
+
+**Advised against for now (2026-12-19).**
+- **Why.** Since 2026-12-09 the gate of record runs on Effector's machines (AGENTS.md, section 4), not on GitHub. GitHub's CI on `main` has not finished a run since 2026-11-04: each push's run waits for runners and is cancelled by the next push. Some branch runs finish part of their jobs.
+- **What would happen.** A ruleset that required its checks would stop every push to `main`, the integrator's included.
+- **What still holds.** Blocking force pushes alone is safe.
 
 ## 4. A Mac with Apple Silicon to test on
 
@@ -42,6 +87,8 @@ Main task [211](../issues/211-intel-pc-from-a-sata-ssd.md): the maintainer has a
 - [ ] After the first boot works: try Secure Boot with the project's own keys, as [docs/update/secure-boot.md](../docs/update/secure-boot.md) describes (on a machine you can restore: it removes the vendor's keys). Send back the firmware's menus, whether the signed disk boots and the unsigned one is refused, and what had to differ from the steps (task [351-UPD-0012](../issues/351-UPD-0012-secure-boot-with-our-own-keys.md)).
 
 ## 6. The training data behind the English dictation model
+
+**Done (2026-10-08).** Every decision below is taken; the section stays for its record.
 
 Main task [250](../issues/250-voice-dictation.md) (voice V3) chose models measured on the same sentences:
 
@@ -63,6 +110,12 @@ Main task [750](../issues/750-effector-agent.md): MIND Core gets an agent for th
 - [x] Decide whether the subset of the Effector agent protocol that MIND Core implements may be published in this public repository, as task [750-EFF-0001](../issues/750-EFF-0001-protocol-contract.md) proposes. The subset is the routes, fields and actions the agent uses, without the server's internal weaknesses. **Decided by the maintainer, 2026-10-09:** yes, it may be published; supporting MIND Core is a requirement on the server.
 - [ ] For task [750-EFF-0012](../issues/750-EFF-0012-run-against-the-effector-server.md), provide a test Effector server the QEMU host can reach. Name its exact build and the contract reviewed against it; the run needs the deployed platform boundary from external task 81 and the signed-package metadata/non-shell entry points of 81-02 for its package checks. Task 81-01 records the remaining release and live-agent acceptance. Give the session its HTTPS address, its certificate pin verified through the owner's trust channel, a native AgentToken for the test machines and an operator account. Keep credentials out of the repository; an operator API key cannot replace AgentToken.
 - [ ] Say whether MIND Core endpoints may be registered on that server, and under which tag, so that they do not mix with the production terminals.
+
+**2026-12-19.** MIND Core machines already work on your production Effector server:
+- the `mind_…` agents in its endpoint list;
+- the Ryzen's and the boards' Effector agents.
+
+If that is the place you meant, say so and the second item is done. The first item, a test server for 750-EFF-0012's checks with its AgentToken, is still open.
 
 ## 8. A boot and health indicator on an RP2040 board
 
@@ -194,6 +247,13 @@ The phone track `MOB` ([TRACKS.md](../TRACKS.md), main task [100000](../issues/1
 
 Done when the phone answers on the serial console at 115200 with Tow-Boot's prompt, and the machine and the port are recorded in 100000.
 
+**2026-12-19.** The phone track went on without a PinePhone:
+- on the Allwinner boards (§14);
+- on the POCO C40, Effector reaching it by cable;
+- on the A733 board.
+
+- [ ] Say whether a PinePhone is still wanted, or drop this section.
+
 ## 13. Network boot off in the firmware of the machines that boot MIND Core
 
 Task [351-KRN-0195](../issues-done/351-KRN-0195-no-firmware-network-boot-before-the-loader.done): the firmware's own network boot (PXE, HTTP boot) runs before our bootloader and outside every guarantee ([threat model](../docs/profile/threat-model.md)). `efivar` refuses to put such an entry first or next, but only the firmware's setup turns it off. The agents cannot reach the firmware's setup screens.
@@ -223,6 +283,10 @@ Main task [100004](../issues/100004-two-allwinner-boards-before-the-phone.md): t
 - [ ] **Writing the card** with the image of [100004-MOB-0001](../issues/100004-MOB-0001-the-boards-sd-card.md), when it is ready. Writing a card stays the maintainer's act.
 
 Done when each board's U-Boot banner is read over its adapter by an agent, and the adapters, hosts and ports are recorded in 100004.
+
+**2026-12-19.**
+- **Largely done.** Both boards boot MIND Core and run Effector ([100004](../issues/100004-two-allwinner-boards-before-the-phone.md), 2026-12-11). MOB reads them through their adapters and records it in its board pages ([docs/boards/](../docs/boards/)).
+- **Left:** the bench's power device that agents may switch ([100004-MOB-0009](../issues/100004-MOB-0009-the-benchs-power-switched-by-agents.md), open), and writing cards when MOB asks.
 
 ## 15. The release server on the maintainer's server
 
@@ -328,6 +392,13 @@ The USB stick the Ryzen starts MIND Core from reported a write fault on 2026-11-
 
 **What this changes for you:** the SSD need not be replaced for what was seen. Writing the same drive again would not change the bridge. Once 0115 is on the machine, its log says how often a write needs a second try. If that is often, the adapter is the part to change.
 
+**2026-12-19.**
+- DRV's retry ([000-DRV-0115](../issues-done/000-DRV-0115-usb-storage-tries-a-refused-command-again-as-linux-does.done)) is in `main` since 2026-11-27.
+- On 2026-12-14 the Ryzen booted this drive once more, with your approval: Wi-Fi and Effector485 worked ([docs/effector.md](../docs/effector.md), section 6).
+- No new refusal has been reported.
+
+- [ ] Close this section, or replace the drive or its adapter anyway.
+
 ## 20. MIND Core in a tab on GitHub Pages
 
 `.github/workflows/pages.yml` (215-PRT-0018) builds the site on every push to `main` and boots it in Node to `wm`'s desktop. It publishes the site only where you turn Pages on, as only a repository's admin can. That one switch is all: the workflow asks GitHub whether Pages is on (000-KRN-0298), so no variable is needed.
@@ -343,6 +414,20 @@ The USB stick the Ryzen starts MIND Core from reported a write fault on 2026-11-
 **What it costs:** a visit downloads about 12 MB (the packed volume and the kernel). GitHub's soft limit for Pages is 100 GB a month, about 8,000 visits.
 
 **Another host later** takes the same site: `scripts/build_wasm.sh`, then `scripts/pages_site.sh OUT`, and any static server for `OUT`. A server that sends the volume with `Content-Encoding: gzip` works too.
+
+**2026-12-19.** Pages is still off: GitHub's API says `has_pages: false`.
+
+**Your own server** (you are preparing one) is the other way, and it needs no GitHub setting. The track is `PRT` (the kernel session), task 215, step 2: [215-PRT-0018](../issues/215-PRT-0018-mind-core-in-a-tab-on-github-pages.md).
+
+What the server needs:
+- **Static files only:**
+  - `index.html`, `page.js`, `worker.js`, `mind.js`, `fat.js` and `keys.js`;
+  - `build/kernel.wasm` and `build/volume.img.gz`;
+  - about 12 MB in all.
+- **No special headers.** The page uses no `SharedArrayBuffer`, so it needs no COOP or COEP. Serving `.wasm` as `application/wasm` is good practice.
+- **HTTPS**, as for any page today.
+
+Tell the kernel session the server's name, and how it may put files there (an Effector agent on it, or a directory you copy from). It then builds the site from `main` and publishes it there after each landing.
 
 ## 21. Orange Pi 4 Pro: early boot observation
 
@@ -365,6 +450,68 @@ Ubuntu remains the default; software preparation continues independently.
   Capture at 115200 baud, 8N1, from reset through the kernel's first line,
   recording the exact firmware and image IDs with the log.
 - [x] On 2026-12-10 at 17:32 UTC, the maintainer observed `MIND>` on HDMI.
+- **2026-12-19.** The board is now also reached through Effector's USB cable once MIND Core runs (205-KRN-0343). The UART adapter is still the only way to see the firmware and the boot before that: [205-PRT-0021](../issues/205-PRT-0021-orange-pi-4-pro-the-boot-contract.md)'s UART-trace criterion stays open.
   While no DEBUG adapter is connected, observe the HDMI screen during an agreed
   trial and report its last visible line. This can guide diagnosis, but does
   not replace PRT-0021's UART-trace acceptance criterion.
+
+## 22. Two more gate machines
+
+The maintainer is preparing two machines for the landing gate (2026-12-19). The gate's lanes today are acc-1, acc-2, PCU and two on x32-128 ([docs/effector.md](../docs/effector.md), section 1).
+
+- [ ] **The system: Ubuntu Server 24.04 LTS, x86-64, on the machine itself.** Not WSL2, and not a virtual machine without nested KVM. Why:
+  - It is the system of CI's runners (`runs-on: ubuntu-24.04`).
+  - Its own QEMU 8.2.2, OVMF and AAVMF 2024.02, swtpm, Python 3.12 and clang 18 are what the suites expect. So `scripts/setup_build_env.sh` builds nothing from source there. On 22.04 it builds QEMU into `/opt` and makes a Python 3.11 venv.
+  - 22.04's clang 14 refused DEV's C++23 on x32-128 (round 232).
+  - Under WSL2 the guest's clock is not the host's (000-KRN-0296), so the clock groups cannot run there.
+- [ ] **The machine:**
+  - virtualization on in the firmware (VT-x or AMD-V), so that `/dev/kvm` exists;
+  - 8 threads or more, 16 or more better: the 16-CPU groups take 16;
+  - 32 GB of RAM or more;
+  - 200 GB or more free on an SSD under `/home`;
+  - a wired network;
+  - network boot off in the firmware (§13).
+- [ ] **Its setup,** as root:
+  1. create a user `un`;
+  2. `git clone https://github.com/NikolayUvarov/gcu_undocumented_func /home/un/setup-clone`;
+  3. `/home/un/setup-clone/scripts/setup_build_env.sh un /home/un/setup-clone`. It installs the packages, including `openssh-server` for the SSH client's host tests, KVM access for `un`, rustup and the pinned toolchain. It is idempotent and reboots nothing.
+- [ ] **Effector's agent:**
+  - it works as `un`;
+  - a version that reports `renewable_execution_timeout: true` (1.2.0.112 or later, as on acc-1), since the gate's lanes run under reservations;
+  - on the Agents page, `parallel_limit` 2 for 8 threads, 4 for 16 or more.
+- [ ] **Tell the kernel session** each machine's agent ID, its CPU, threads and RAM. It then:
+  - measures one build and one group on each;
+  - adds their lanes to the pool (`scripts/land.py`'s `MACHINES` and `POOLS`);
+  - adds them to [docs/effector.md](../docs/effector.md), section 1.
+
+Done when a gate runs groups on them.
+
+## 23. Is `I9_f7bb…` the i9 gate machine?
+
+- **What Effector shows** (2026-12-19):
+  - the i9's agent `i9_4e6882212251` has been offline since 2026-12-18 14:25 UTC;
+  - a new agent `I9_f7bb580b2add46db82b40403576cc` is online, version 1.2.0.169, one queue.
+- **Why it matters.** The gate's lane `i9` is bound to the old ID, so the gate has run without it since then.
+
+- [ ] Say whether the new agent is the same machine, with the same WSL2, clone and user.
+  - **If yes:** the kernel session moves the lane to the new ID, and asks you for `parallel_limit` 2 or more, so that the i9 can hold a gate lane beside other work.
+  - **If no:** say what it is for.
+
+## 24. UN-F9B's Effector agent, offline since 2026-12-17
+
+UN-F9B's Windows agent (`UN-F9B_cf9474974384484d84e72cd10`) was last seen on 2026-12-17 at 05:01 UTC.
+- **What waits.** DRV's touch-screen task reads the machine's own ACPI tables through it: 100006-DRV-0159 with [100006-KRN-0417](../issues/100006-KRN-0417-i2c-hid-in-init-un-f9bs-touch-screen.md), whose code is reviewed and ready.
+
+- [ ] Bring the agent back online (start the machine, or its agent's service), or say when it will be.
+
+## 25. PCU: the packages its x86 builds need
+
+Since 000-KRN-0419 PCU builds x86 rather than aarch64 (the maintainer, 2026-12-19). Its first try, in gate r251 at 15:22 UTC, stopped at once:
+- `scripts/ci_local.sh` refused the build with `Missing: java`;
+- the x86 build belongs to the host part, whose check of its tools wants the Java runtime for the models (TLA+).
+- **What it cost.** Nothing broke: another lane built x86, and PCU stayed idle for the round.
+
+- [ ] On PCU, as root: `/home/un/mind-core/KRN/gcu_undocumented_func/scripts/setup_build_env.sh --only packages un`. It installs `default-jre-headless` with the rest of CI's packages, and changes nothing that is there already. Agents may not install packages themselves (docs/effector.md, rule 8).
+
+Done when PCU builds x86 in a gate.
+
