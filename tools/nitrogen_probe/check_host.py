@@ -674,11 +674,15 @@ class IdentifyTest(ReaderModel, RunningModel):
         before = regs.copy()
         issued = []
         restored = []
+        restoring = False
 
         def access(off, size, val, clock):
+            nonlocal restoring
+            if off == 0x34 and val == before[off]:
+                restoring = True
             self.assertEqual(size, {0x3e: 2, 0x2f: 1, 0x29: 1, 14: 2}.get(off, 4))
             if val is None:
-                if fault and clock == 1 and issued and off == fault[0]:
+                if fault and restoring and clock == 1 and issued and off == fault[0]:
                     restored.append(off)
                     if len(restored) <= fault[1]:
                         return regs[off] ^ 1
