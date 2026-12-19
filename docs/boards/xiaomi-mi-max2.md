@@ -1,18 +1,11 @@
 # Xiaomi Mi Max 2 (oxygen)
 
-[100005-MOB-0083](../../issues/100005-MOB-0083-mi-max2-oxygen.md) tracks
-data preservation and the first removable boot. No MIND image has been
-validated on this model.
+[100005-MOB-0083](../../issues/100005-MOB-0083-xiaomi-max-backup-boot.md) initially named
+this model. The attached phone identified itself as [Mi Max 3, nitrogen](xiaomi-mi-max3.md).
+The oxygen research below is for a different device. No MIND image has
+been validated on oxygen.
 
-## Host observations on 2026-12-19
-
-Windows platform tools returned zero rows in `fastboot devices` and zero
-devices in `adb devices -l`. In the same session `usbipd list` showed the
-existing POCO link, with no second phone or portable media device. The
-WSL USB device tree had just the two root hubs and the POCO. This
-leaves the second handset's model, lock state, Android build, panel,
-partitions and storage encryption unknown. A host with free disk space
-and no source device has no backup.
+## Model identification
 
 Verify the product before targeting a handset. For data access use
 unlocked Android with [file transfer](https://support.google.com/android/answer/9064445)
