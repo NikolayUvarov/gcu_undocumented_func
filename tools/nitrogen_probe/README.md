@@ -260,3 +260,23 @@ Use the same exception vectors as the mapping observer.
 
 No gate or clock write is issued. A match says nothing about the
 frequency on a pin. No access to the SD host, PMIC, TLMM or card.
+
+## Temporary SDCC2 source selection with the branches halted
+
+Use `--sdc2-gated` only on the observed nitrogen hardware. Same
+preconditions through 18 s as the source reader. Refuse any inherited
+setting except its 24 s case, then write only GCC SDCC2 M, N, D, CFG
+and the command update bit. No host or card register is accessed.
+
+| Seconds | Meaning |
+|---|---|
+| 24 | Unexpected inherited source, no update |
+| 30 | First update timed out, root state changed or branch not halted |
+| 36 | Setting readback differed, original values restored and read back |
+| 42 | Original setting could not be confirmed after the second update |
+| 48 | Both updates, readbacks and branch checks succeeded |
+
+When an update remains pending after 4096 polls, never overwrite the
+pending request. Stop with the output gates untouched and use the
+bounded reset path. Confirm the return to Android and card inventory
+after every run. Neither a readback nor the delay measures a clock.

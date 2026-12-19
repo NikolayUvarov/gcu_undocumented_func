@@ -83,6 +83,71 @@ class SourceTest(RegisterModel):
             self.check(regs | {16: cmd}, 18)
 
 
+class GatedTest(RegisterModel):
+    build_image = staticmethod(build.gated_image)
+
+    @classmethod
+    def setUpClass(cls):
+        cls.image = cls.build_image()
+        cls.start = cls.locate()(r"mov\s+x5, #0x4000\b")
+
+    def run_case(self, delay, changes=None, busy=0, mismatch=0):
+        regs = {4: OFF, 8: OFF, 16: OFF, 20: 0x800001, 24: 0x1255, 28: 0xcc, 32: 0x77}
+        regs.update(changes or {})
+        start = regs.copy()
+        vm = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
+        vm.mem_map(CODE, 4096)
+        vm.mem_write(CODE, self.image)
+        vm.mem_map(GCC, 4096)
+        writes = []
+        loads = []
+
+        def observe(cpu, op, addr, width, value, _):
+            off = addr - GCC
+            self.assertEqual(width, 4)
+            self.assertIn(off, regs)
+            if op == UC_MEM_WRITE:
+                self.assertIn(off, (16, 20, 24, 28, 32))
+                writes.append((off, value))
+                regs[off] = value if off != 16 else OFF
+                return
+            phase = len(writes) // 5
+            word = regs[off]
+            if phase and busy == phase and off == 16:
+                word |= 1
+            if phase and mismatch == phase and off == 24:
+                word ^= 1
+            loads.append(off)
+            cpu.mem_write(addr, word.to_bytes(4, 'little'))
+
+        vm.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, observe)
+        vm.emu_start(self.start, self.end, count=30000)
+        self.assertEqual(vm.reg_read(UC_ARM64_REG_PC), self.end)
+        self.assertEqual(vm.reg_read(UC_ARM64_REG_W2), delay)
+        requested = [(24, 0x1201), (28, 252), (32, 251), (20, 0x802017), (16, 1)]
+        restore = [(i, start[i]) for i in (24, 28, 32, 20)] + [(16, 1)]
+        expected = [] if delay <= 24 else requested if busy == 1 else requested + restore
+        self.assertEqual(writes, expected)
+        if delay in (36, 48):
+            self.assertEqual(regs, start)
+        if busy:
+            self.assertEqual(loads.count(16), 2 + busy - 1 + 4096)
+
+    def test_source_program_and_restore(self):
+        self.run_case(48)
+        self.run_case(48, {20: 0x800000})
+        self.run_case(36, mismatch=1)
+        self.run_case(42, mismatch=2)
+
+    def test_source_gates_busy_or_unsuitable(self):
+        self.run_case(12, {4: 1})
+        self.run_case(12, {8: 1})
+        self.run_case(18, {16: OFF | 1})
+        self.run_case(24, {20: 0x2017})
+        self.run_case(30, busy=1)
+        self.run_case(42, busy=2)
+
+
 class SpmiModel(RegisterModel):
     @classmethod
     def setUpClass(cls):
