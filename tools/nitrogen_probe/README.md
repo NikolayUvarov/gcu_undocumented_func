@@ -202,3 +202,23 @@ Never use a write channel or change a supply setting on refusal.
 
 These bits cannot establish output voltage, pin control, SD signalling
 or card presence. A timeout is not permission to modify the arbiter.
+
+## SDCC2 setpoint check
+
+The separate `--sdc2-setpoint` RAM image uses the same observer and
+map checks. Only L660 P50, P150 or P600 types qualify. Each supply
+must have a stable software enable bit set. Read the millivolt
+register pair twice. Refuse changes and values off the 8 mV grid.
+
+| Seconds | Observation |
+|---|---|
+| 0 / 6 / 12 / 18 | Entry, version, map or channel refusal as above |
+| 24 | Type or subtype unavailable or outside the L660 PLDO list |
+| 30 | Enable or setting unavailable, unstable, disabled or out of range |
+| 36 | L5 setting differs from 2952 mV |
+| 42 | L5 at 2952 mV, L2 at 1800 mV |
+| 48 | L5 and L2 at 2952 mV |
+| 54 | L5 at 2952 mV and another valid L2 setting |
+
+Do not equate a register setting with measured voltage. The probe
+does not touch TLMM, host power, clocks, or the cards.

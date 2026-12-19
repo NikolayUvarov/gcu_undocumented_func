@@ -174,6 +174,12 @@ phone returned to Android and the 1,969 archived files matched.
 Check the programmed voltage on known LDO subtypes before attempting
 SD signalling. No native sector read or MIND boot yet.
 
+### Voltage request check
+
+Check the subtype before reading a voltage pair via the EE 0 observer.
+Keep the physical test separate from the enable probe. Preserve both
+boot media and repeat the Android file inventory after reset.
+
 ## Related
 
 - [Mobile test stand](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md)

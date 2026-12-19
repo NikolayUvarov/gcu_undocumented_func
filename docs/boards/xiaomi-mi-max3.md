@@ -694,3 +694,14 @@ Keep stock Android the default. Verify a temporary MIND boot followed
 by stock cold boots with and without media before proposing a
 persistent selector. A shared-storage backup cannot recover a broken
 boot partition.
+
+### SDCC2 setpoint inputs
+
+For the matching L660 PLDOs only, Linux v6.12
+[selects the FTSMPS426 operations](https://github.com/torvalds/linux/blob/v6.12/drivers/regulator/qcom_spmi-regulator.c#L1624-L1629)
+for [subtypes 0x46, 0x47 and 0x49](https://github.com/torvalds/linux/blob/v6.12/drivers/regulator/qcom_spmi-regulator.c#L149-L151).
+The [read path](https://github.com/torvalds/linux/blob/v6.12/drivers/regulator/qcom_spmi-regulator.c#L932-L943)
+uses a little-endian millivolt pair at +0x40, with
+[1504 to 3544 mV in steps of 8](https://github.com/torvalds/linux/blob/v6.12/drivers/regulator/qcom_spmi-regulator.c#L563-L565)
+(GPL-2.0-only). The first grid point at or above the tree's
+2950 mV request is 2952 mV. Treat this as a comparison target only.

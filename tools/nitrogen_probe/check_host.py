@@ -136,8 +136,8 @@ class OwnerTest(SpmiModel):
         self.assertEqual(self.probe(0x30000000, [a, b], drift=0xffc, owners=[]), 12)
 
 
-class ObserverTest(SpmiModel):
-    build_image = staticmethod(build.observer_image)
+class ReaderModel(SpmiModel):
+    offsets = [(0, 4), (1, 4), (0, 70), (0, 70), (1, 70), (1, 70)]
 
     def exercise(self, responses, delay, apids=(0, 510), words=None, version=0x30000000):
         cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
@@ -154,9 +154,10 @@ class ObserverTest(SpmiModel):
         for addr in (l2, l5):
             cpu.mem_map(addr, 4096)
         expected = []
-        sequence = [(l2, 4), (l5, 4), (l2, 70), (l2, 70), (l5, 70), (l5, 70)]
-        for (addr, offset), reply in zip(sequence, responses):
-            expected.append((True, addr, 0x08000000 | (offset << 4)))
+        self.assertLessEqual(len(responses), len(self.offsets))
+        for (index, offset), reply in zip(self.offsets, responses):
+            addr = (l2, l5)[index]
+            expected.append((True, addr, 0x08000000 | (offset << 4) | int(offset == 0x40)))
             if isinstance(reply, tuple):
                 status, count = reply
                 expected.extend([(False, addr + 8, status)] * count)
@@ -181,6 +182,31 @@ class ObserverTest(SpmiModel):
         self.assertEqual(cpu.reg_read(UC_ARM64_REG_PC), self.end)
         self.assertIsNone(next(events, None))
         self.assertEqual(cpu.reg_read(UC_ARM64_REG_W2), delay)
+
+
+class SetpointTest(ReaderModel):
+    build_image = staticmethod(build.setpoint_image)
+    offsets = [(0, 4), (0, 5), (1, 4), (1, 5)] + [
+        (channel, offset) for channel in (0, 1) for offset in (70, 70, 64, 64)
+    ]
+
+    def test_voltage_pair(self):
+        for io, card, delay in [(2952, 2952, 48), (1800, 2952, 42), (2800, 2952, 54), (2952, 2800, 36)]:
+            self.exercise([4, 0x47, 4, 0x49, 128, 128, io, io, 128, 128, card, card], delay, (510, 0))
+
+    def test_incompatible_disabled_or_inconsistent(self):
+        types = [4, 0x46, 4, 0x49]
+        self.exercise([4, 0x4d], 24)
+        self.exercise([4, 0x47, 4, 0x71], 24)
+        self.exercise(types + [0, 0], 30)
+        for a, b in [(1800, 2952), (0, 0), (2950, 2950), (3552, 3552)]:
+            self.exercise(types + [128, 128, a, b], 30)
+        self.exercise(types + [128, 128, 1800, 1800, 128, 128, (5, 1)], 30)
+        self.exercise([], 18, words={0: 0x34100, 511: 0x34400})
+
+
+class ObserverTest(ReaderModel):
+    build_image = staticmethod(build.observer_image)
 
     def test_type_and_enable_reads(self):
         for first, second in [(0, 510), (228, 103)]:
