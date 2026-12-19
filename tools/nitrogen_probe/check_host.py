@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_MEM_WRITE
-from unicorn.arm64_const import UC_ARM64_REG_W2, UC_ARM64_REG_PC
+from unicorn.arm64_const import UC_ARM64_REG_W1, UC_ARM64_REG_W2, UC_ARM64_REG_PC
 
 import build
 
@@ -168,6 +168,7 @@ class RunningModel(RegisterModel):
         waiting = []
         if observer is not None:
             observer(cpu)
+        clock_reads = []
         pad = 0x0399b000
         pad_reads, pad_writes, clock_writes = [], [], []
         if pads is not None:
@@ -198,12 +199,16 @@ class RunningModel(RegisterModel):
                     if op == UC_MEM_WRITE:
                         self.assertGreaterEqual(len(seen), len(host) * 5)
                         self.assertFalse(value & 0x3e)
+                        clock_reads.append(0)
                         clock_writes.append(value)
                         return
                     word = clock_writes[-1]
                     if word & 1:
                         word |= 2
-                    if len(clock_writes) == clock[1]:
+                    clock_reads[-1] += 1
+                    if callable(clock[1]):
+                        word = clock[1](len(clock_writes), clock_reads[-1], word)
+                    elif len(clock_writes) == clock[1]:
                         word ^= 2
                     vm.mem_write(address, word.to_bytes(2, "little"))
                     if seen[-1] == PRESENT:
@@ -581,6 +586,47 @@ class InternalTest(ReaderModel, RunningModel):
                     pull=[0x1000000] * 2, clock=([], 0))
         self.sample(66, base | {SD + 0x2c: 7}, observer=self.connect, pads=[], clock=([], 0))
         self.sample(60, base | {POWER: 1}, observer=self.connect, pads=[], clock=([], 0))
+
+
+class SettleTest(ReaderModel, RunningModel):
+    build_image = staticmethod(build.settle_image)
+    offsets = SetpointTest.offsets
+
+    def run_clock(self, code, sequence, model, ready=True, rate=1):
+        good = 0x1f00000
+
+        def connect(cpu):
+            InternalTest.connect(self, cpu)
+            cpu.reg_write(UC_ARM64_REG_W1, rate)
+
+        self.sample(code, {SD + 0x2c: 0x203, PRESENT: 0}, observer=connect,
+                    pads=[1, 1, 0x1e01, 0x1e01, 0x1e01, 1],
+                    pull=[good, good] + ([good] if ready else []), clock=(sequence, model))
+
+    def test_slow_stable(self):
+        seen = []
+
+        def deferred(stage, count, word):
+            if stage in (2, 4) and count <= 12:
+                seen.append(stage)
+                return word ^ 2
+            return word
+
+        self.run_clock(162, [0, 1, 0, 0x201], deferred, rate=19200000)
+        self.assertEqual(seen, [2] * 12 + [4] * 12)
+
+    def test_stop_classification(self):
+        for word, code, restore in [(1, 168, []), (7, 168, []), (0x202, 174, [0x201]), (2, 180, [0x201])]:
+            self.run_clock(code, [0, 1, 0] + restore, lambda n, i, val: word if n == 3 else val)
+
+    def test_restore_classification(self):
+        for value, code in [(3, 186), (0x201, 192)]:
+            self.run_clock(code, [0, 1, 0, 0x201], lambda n, i, val: value if n == 4 else val)
+
+    def test_initial_stop_and_start(self):
+        self.run_clock(138, [0, 0, 0x201], 1, False)
+        self.run_clock(150, [0, 1, 0, 0x201], 2, False)
+        self.run_clock(180, [0, 0, 0x201], lambda n, i, val: 2 if n < 3 else val, False)
 
 
 class BandTest(ReaderModel):

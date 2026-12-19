@@ -319,16 +319,36 @@ check_source:
     .macro core_clk val, expected, fail
     strh    \val, [x25, #0x2c]
     dsb     sy
+    .ifdef SDC2_SETTLE
+    /* 150 ms by counter, plus a separate bound if that counter stalls. */
+    mov     w16, #0x100000
+    isb
+    mrs     x17, cntvct_el0
+    .else
     mov     w16, #4096
+    .endif
 1:  ldrh    w13, [x25, #0x2c]
     tbnz    w13, #2, \fail
     cmp     w13, \expected
     b.eq    2f
+    .ifdef SDC2_SETTLE
+    isb
+    mrs     x19, cntvct_el0
+    sub     x19, x19, x17
+    cmp     x19, x20
+    b.hs    \fail
+    .endif
     subs    w16, w16, #1
     b.ne    1b
     b       \fail
 2:  dsb     sy
     .endm
+    .ifdef SDC2_SETTLE
+    mov     w20, #3
+    umull   x20, w1, w20
+    mov     w17, #20
+    udiv    x20, x20, x17
+    .endif
     mov     w21, #138
     core_clk wzr, wzr, restore_internal
     mov     w21, #150
@@ -348,12 +368,37 @@ check_source:
     b.ne    restore_internal
     mov     w21, #162
 restore_internal:
+    .ifdef SDC2_SETTLE
+    core_clk wzr, wzr, stop_unconfirmed
+    .else
     core_clk wzr, wzr, restore_internal_failed
+    .endif
+restore_fields:
     bic     w6, w3, #2
     core_clk w6, w3, restore_internal_failed
     b       restore_pad
 restore_internal_failed:
+    .ifdef SDC2_SETTLE
+    mov     w21, #186
+    eor     w13, w13, w3
+    cmp     w13, #2
+    b.ne    restore_pad
+    mov     w21, #192
+    b       restore_pad
+stop_unconfirmed:
+    /* Restore only from a disabled clock. Report an asserted stable flag separately. */
     mov     w21, #168
+    mov     w16, #0x3d
+    tst     w13, w16
+    b.ne    restore_pad
+    mov     w21, #174
+    cmp     w13, #2
+    b.ne    restore_fields
+    mov     w21, #180
+    b       restore_fields
+    .else
+    mov     w21, #168
+    .endif
     .else
     mov     w21, #138
     .endif
