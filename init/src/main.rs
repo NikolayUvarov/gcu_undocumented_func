@@ -108,7 +108,7 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "the board's thermal sensor page (Zero 3 H616, H5 or A733), init having opened its clocks, reset and syscon bit; polled; on the A733 a restart-only lifecycle client",
     "the POCO C40's SPMI arbiter: its core, read-write channels and EE 0's observer channels; badged clients; polled",
     "a client of spmi_pmic badged for the PON block and GPIO 5, read only; input; polled",
-    "the A733's SDC1 registers (its radio, after init read its rails and set its clock, pins and WLAN_REG_ON); a read-only scope of data/firmware/aic8800d80; a client of sunxi_i2c#1 for the AXP8191's three rail registers, read only; polled",
+    "its wlanfm 1.1 endpoint, for wlan; the A733's SDC1 registers (its radio, after init read its rails and set its clock, pins and WLAN_REG_ON); a read-only scope of data/firmware/aic8800d80; a client of sunxi_i2c#1 for the AXP8191's three rail registers, read only; polled",
     "screen; process control; input; the serial line"];
 const CLIENT: u8 = CAP_WRITE | CAP_GRANT;
 // DMA buffer sizes of the drivers; the regions are minted once and survive driver restarts.
@@ -135,10 +135,10 @@ const WIFI_KEYS: usize = 3;
 const WIFI_CARD: usize = 4;
 // The radios wlan may drive: over idl/wlanhw.wit the MacBook Pro's bcm_wifi (550-DRV-0027), the DEXP's rtw88_wifi
 // (550-KRN-0172), the Ryzen's rtw89_wifi (213-KRN-0123), else QEMU's stand-in; over idl/wlanfm.wit the H5's bcm_fmac
-// (100004-KRN-0318); the first that runs.
-const RADIOS: [&str; 5] = ["bcm_wifi", "bcm_fmac", "rtw88_wifi", "rtw89_wifi", "wlansim"];
+// (100004-KRN-0318) and the A733's aic8800 (205-KRN-0400); the first that runs.
+const RADIOS: [&str; 6] = ["bcm_wifi", "bcm_fmac", "rtw88_wifi", "rtw89_wifi", "aic8800", "wlansim"];
 // The FullMAC radios, whose firmware joins: wlan is told with its argument `fullmac` (100004-NET-0103).
-const FULLMAC_RADIOS: [&str; 1] = ["bcm_fmac"];
+const FULLMAC_RADIOS: [&str; 2] = ["bcm_fmac", "aic8800"];
 const INPUT_DMA_BYTES: usize = 24 * 1024; // per device 12 KiB: the event queue (two pages), then up to 64 events of 8 bytes
 const SLOT_INPUT_IRQ1: usize = 7; // virtio_input: the second device's interrupt
 const SLOT_AUDIO_IRQ1: usize = 7; // audio_gw: the second HD Audio function's interrupt
@@ -1746,6 +1746,8 @@ impl Init {
                 let (bldo5, cldo1) = self.radio_rails()?;
                 // A setup that did not take leaves the radio off, never the boot unhealthy (a trial would restart).
                 if let Err(e) = self.sdio_open(&b) { mind::println!("[INIT] aic8800: SDC1 SETUP NOT DONE ({:?}): NOT STARTED", e); return Err(Error::NotFound); }
+                // A wlanfm 1.1 server for wlan, as bcm_fmac's (205-KRN-0400); without it the driver keeps its bench scans.
+                grants.add(SLOT_SERVICE, self.server(&mut minted, "aic8800")?, ALL);
                 grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, b.sdc1, 0)?, 0);
                 // Its own read of the same three registers before CMD5.
                 grants.add(a733_rails::PMIC_SLOT, self.badged(&mut minted, "sunxi_i2c#1", sunxi_i2c_clients::BADGE_AXP8191)?, CLIENT);
@@ -3396,16 +3398,19 @@ fn log_table(name: &str, table: &partition::Table) {
     }
 }
 
-// services::MOVED (blockstore after keystore, sunxi_mmc after nvme); further instances of an image follow its first one.
+// services::MOVED (blockstore after keystore, sunxi_mmc after nvme, aic8800 after sunxi_i2c#1); further instances of an
+// image follow its first one. Positions over BOOT_SERVICES then SERVICE_INSTANCES are init's unit indices.
 fn boot_order() -> impl Iterator<Item = usize> {
-    services::start_images(&BOOT_SERVICES).flat_map(|image| core::iter::once(image).chain((BOOT_IMAGES..UNITS).filter(move |&u| unit_image(u).0 == image)))
+    services::Order::<UNITS>::of(&BOOT_SERVICES, &SERVICE_INSTANCES).into_iter()
 }
 
 
 // What a safe start may leave out (000-KRN-0076): the drivers and gateways of radios, cameras and sound, which a frozen
 // run was most likely in; only those a run of this slot was starting when it ended (000-KRN-0217). Their plans are
 // prepared and their devices stopped, so `svc start` starts them (000-KRN-0131), and so do they by themselves later.
-const SAFE_LEFT_OUT: [&str; 10] = ["bcm_wifi", "bcm_fmac", "aic8800", "video_gw", "audio_gw", "tts", "rtw89_wifi", "rtw88_wifi", "bt_hci", "display"];
+// aic8800 stands past the mask's eight bits, as display does, so no recorded bit moves: a safe start does not leave it
+// out until KRN widens the mask, a change of the recorded mark (205-KRN-0400).
+const SAFE_LEFT_OUT: [&str; 10] = ["bcm_wifi", "bcm_fmac", "video_gw", "audio_gw", "tts", "rtw89_wifi", "rtw88_wifi", "bt_hci", "display", "aic8800"];
 // The run's mark is cleared this long after READY: a run that got that far ended well enough.
 const MARK_CLEAR_MS: usize = 60_000;
 

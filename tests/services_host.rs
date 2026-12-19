@@ -13,13 +13,24 @@ const N: usize = BOOT_IMAGES + SERVICE_INSTANCES.len();
 // instances.
 fn units() -> [&'static str; N] {
     let mut units = ["init"; N];
-    let mut p = 1;
-    for image in start_images(&BOOT_SERVICES).map(|i| BOOT_SERVICES[i]) {
-        units[p] = image; p += 1;
-        for instance in SERVICE_INSTANCES.iter().filter(|i| base(i) == image) { units[p] = instance; p += 1; }
-    }
-    assert_eq!(p, N);
+    let order = Order::<N>::of(&BOOT_SERVICES, &SERVICE_INSTANCES);
+    assert_eq!(order.len, N - 1);
+    for (p, u) in order.into_iter().enumerate() { units[p + 1] = if u < BOOT_IMAGES { BOOT_SERVICES[u] } else { SERVICE_INSTANCES[u - BOOT_IMAGES] }; }
     units
+}
+
+// The order before 205-KRN-0400, images alone moved: each image in BOOT_SERVICES' order from 1, those MOVED names just
+// after the one they follow, then each its further instances.
+fn image_order() -> Vec<&'static str> {
+    let image_moved = |n: &str| MOVED.iter().any(|(m, _)| *m == n) && !n.contains('#');
+    let mut out = Vec::new();
+    for image in BOOT_SERVICES.iter().skip(1).filter(|i| !image_moved(i)) {
+        for name in std::iter::once(*image).chain(MOVED.iter().filter(|(m, a)| a == image && !m.contains('#') && *m != "aic8800").map(|(m, _)| *m)) {
+            out.push(name);
+            out.extend(SERVICE_INSTANCES.iter().filter(|i| base(i) == name));
+        }
+    }
+    out
 }
 
 fn at(units: &[&str; N], name: &str) -> usize { units.iter().position(|u| *u == name).unwrap_or_else(|| panic!("{name}")) }
@@ -146,9 +157,8 @@ fn the_boards_i2c_bus_and_its_pmic_start_after_sunxi_ir_and_can_be_turned_off() 
     // 100004-KRN-0366: sunxi_i2c, then axp_pmic, its client, after sunxi_ir. Turning the bus off turns the PMIC off.
     let units = units();
     assert_eq!(at(&units, "sunxi_i2c"), at(&units, "sunxi_ir") + 1);
-    // 205-KRN-0389: the second instance, the A733's S_TWI0, right after the first.
-    assert_eq!(at(&units, "sunxi_i2c#1"), at(&units, "sunxi_i2c") + 1);
-    assert_eq!(at(&units, "axp_pmic"), at(&units, "sunxi_i2c#1") + 1);
+    // 205-KRN-0389: the second instance, the A733's S_TWI0; moved before wlan with aic8800, its client (205-KRN-0400).
+    assert_eq!(at(&units, "axp_pmic"), at(&units, "sunxi_i2c") + 1);
     assert!(configurable("sunxi_i2c") && configurable("sunxi_i2c#1") && configurable("axp_pmic"));
     assert!(NEEDS.contains(&("axp_pmic", "sunxi_i2c")));
 }
@@ -178,9 +188,8 @@ fn the_phones_pmic_service_and_keys_start_last_before_the_shell_and_can_be_turne
     let units = units();
     assert_eq!(at(&units, "spmi_pmic"), at(&units, "sunxi_ths") + 1);
     assert_eq!(at(&units, "pmic_keys"), at(&units, "spmi_pmic") + 1);
-    // 205-DRV-0141's bench branch: aic8800, the A733's Wi-Fi, between them and the shell.
-    assert_eq!(at(&units, "aic8800"), at(&units, "pmic_keys") + 1);
-    assert_eq!(at(&units, "shell"), at(&units, "aic8800") + 1);
+    // aic8800, last in BOOT_SERVICES before the shell, starts before wlan (205-KRN-0400).
+    assert_eq!(at(&units, "shell"), at(&units, "pmic_keys") + 1);
     assert!(configurable("spmi_pmic") && configurable("pmic_keys") && configurable("aic8800"));
     assert!(NEEDS.contains(&("pmic_keys", "spmi_pmic")));
 }
@@ -322,4 +331,34 @@ fn a733_gmac_is_configurable_and_started_before_the_network_stack(){
     assert!(configurable("a733_gmac"));
     let (plan,refused)=parsed("disable a733_gmac\n");assert!(refused.is_empty());
     assert!(plan.off[at(&u,"a733_gmac")]);assert!(!plan.off[at(&u,"netstack")]);
+}
+
+#[test]
+fn the_a733s_radio_and_its_pmic_bus_start_after_vfs_server_and_before_wlan() {
+    // 205-KRN-0400: aic8800 reads its firmware through vfs_server and its rails through sunxi_i2c#1, and wlan takes it as
+    // its FullMAC radio: S_TWI0's instance right after vfs_server's followers, aic8800 right after it, both before wlan.
+    let units = units();
+    assert!(at(&units, "sunxi_i2c#1") > at(&units, "vfs_server"));
+    assert_eq!(at(&units, "sunxi_i2c#1"), at(&units, "usb_hid") + 1);
+    assert_eq!(at(&units, "aic8800"), at(&units, "sunxi_i2c#1") + 1);
+    assert!(at(&units, "aic8800") < at(&units, "wlan"));
+    assert!(BEFORE.contains(&("wlan", "aic8800")));
+    // Nothing else moves: the other units keep the order they had with images alone moved.
+    let others: Vec<_> = units[1..].iter().copied().filter(|u| !matches!(*u, "sunxi_i2c#1" | "aic8800")).collect();
+    let before: Vec<_> = image_order().into_iter().filter(|u| !matches!(*u, "sunxi_i2c#1" | "aic8800")).collect();
+    assert_eq!(others, before);
+    // A file may still order or turn it off; wlan after it is init's own rule.
+    let (plan, refused) = parsed("disable aic8800\n");
+    assert!(refused.is_empty() && plan.off[at(&units, "aic8800")]);
+}
+
+#[test]
+fn a_moved_unit_may_follow_an_instance_or_a_moved_one() {
+    // Each unit once, init first, every instance after its image's first one unless MOVED places it.
+    let units = units();
+    assert_eq!(units.iter().collect::<std::collections::HashSet<_>>().len(), N);
+    for instance in SERVICE_INSTANCES.iter().filter(|i| !MOVED.iter().any(|(m, _)| m == *i)) {
+        assert!(at(&units, base(instance)) < at(&units, instance), "{instance}");
+    }
+    for (m, after) in MOVED { assert!(at(&units, after) < at(&units, m), "{m} after {after}"); }
 }
