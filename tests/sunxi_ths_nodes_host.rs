@@ -185,3 +185,62 @@ fn the_a733s_sid_argument_is_three_words_read_with_mask_0() {
     b.args(Some(&sid), &mut args).unwrap();
     assert_eq!(args, "allwinner,sun60iw2p1-ths offset=0x0 sid=feb0955af995657995040000");
 }
+
+#[test]
+fn the_sids_node_is_kept_by_init_and_never_minted_for_sunxi_ths() {
+    // KRN review condition 1 (ALL/0b33a9706): the SID's node is kept by init and never minted for sunxi_ths on any profile.
+    let a733_dtb = a733(a733_ths_props(), 0x3006000, vec![]);
+    for blob in [ZERO3, a733_dtb.as_slice()] {
+        let (b, _) = bind(blob).unwrap().unwrap();
+        assert_eq!(ths::kept_by_init(&b), [b.sid]);
+        assert!(!ths::kept_by_init(&b).contains(&b.ths));
+        let mut mmio_nodes = vec![];
+        ths::grant_to(
+            &b,
+            |g| match g {
+                ths::Grant::Mmio(node) => {
+                    if ths::kept_by_init(&b).contains(&node) || node == b.sid || node == b.ccu || Some(node) == b.syscon {
+                        return Err("SID, CCU or syscon node minted");
+                    }
+                    mmio_nodes.push(node);
+                    Ok(node)
+                }
+                ths::Grant::RebootClient => Ok(usize::MAX),
+            },
+            |_, _, _| {},
+        ).unwrap();
+        assert_eq!(mmio_nodes, vec![b.ths]);
+        assert!(!mmio_nodes.contains(&b.sid));
+    }
+}
+
+#[test]
+fn the_restart_only_lifecycle_client_is_minted_only_for_the_a733_profile() {
+    // KRN review condition 2 (ALL/0b33a9706): the BADGE_REBOOT lifecycle client is minted only for the A733's profile.
+    assert!(!ths::ZERO3.reboot_on_critical);
+    assert!(ths::A733.reboot_on_critical);
+    assert_eq!(ths::PROFILES.iter().filter(|p| p.reboot_on_critical).map(|p| p.compatible).collect::<Vec<_>>(), vec!["allwinner,sun60iw2p1-ths"]);
+
+    let run = |blob: &[u8]| {
+        let (b, _) = bind(blob).unwrap().unwrap();
+        let (mut reboots, mut slots) = (0usize, vec![]);
+        ths::grant_to(
+            &b,
+            |g| match g {
+                ths::Grant::Mmio(node) => Ok::<usize, ()>(100 + node),
+                ths::Grant::RebootClient => { reboots += 1; Ok(999) }
+            },
+            |slot, cap, client| slots.push((slot, cap, client)),
+        ).unwrap();
+        (b, reboots, slots)
+    };
+
+    let (z3, z3_reboots, z3_slots) = run(ZERO3);
+    assert_eq!(z3_reboots, 0, "Zero 3 never gets a lifecycle client");
+    assert_eq!(z3_slots, vec![(abi::SLOT_DEV0, 100 + z3.ths, false)]);
+
+    let a733_dtb = a733(a733_ths_props(), 0x3006000, vec![]);
+    let (a7, a7_reboots, a7_slots) = run(&a733_dtb);
+    assert_eq!(a7_reboots, 1, "A733 gets one BADGE_REBOOT lifecycle client");
+    assert_eq!(a7_slots, vec![(abi::SLOT_DEV0, 100 + a7.ths, false), (abi::SLOT_LIFECYCLE, 999, true)]);
+}

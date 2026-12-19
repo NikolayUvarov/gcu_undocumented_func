@@ -34,6 +34,8 @@ pub struct Profile {
     /// The SID register offsets (past +0x200) read with mask 0 for calibration, and no other.
     pub sid_words: &'static [usize],
     pub opens: &'static [Write],
+    /// Whether init mints a `BADGE_REBOOT` lifecycle client (`SLOT_LIFECYCLE`) for critical trips: the A733 alone (ALL/0b33a9706).
+    pub reboot_on_critical: bool,
 }
 
 pub const ZERO3: Profile = Profile {
@@ -54,6 +56,7 @@ pub const ZERO3: Profile = Profile {
         Write { block: Block::Ccu, offset: 0x9FC, mask: 0x0001_0001, value: 0x0001_0001 },
         Write { block: Block::Syscon, offset: 0x000, mask: 0x0001_0000, value: 0 },
     ],
+    reboot_on_critical: false,
 };
 
 // The Orange Pi 4 Pro's A733 (205-DRV-0153): THS0's bus clock CLK_THS0 (188) and module clock CLK_GPADC0_24M (186),
@@ -75,6 +78,7 @@ pub const A733: Profile = Profile {
         Write { block: Block::Ccu, offset: 0xFE4, mask: 0x0001_0001, value: 0x0001_0001 },
         Write { block: Block::Ccu, offset: 0xFC0, mask: 0x8700_001F, value: 0x8000_0000 },
     ],
+    reboot_on_critical: true,
 };
 
 pub const PROFILES: [&Profile; 2] = [&ZERO3, &A733];
@@ -226,4 +230,31 @@ pub fn read_sid<E>(b: &Binding, mut update: impl FnMut(usize, usize, u32, u32) -
         sid.len += 4;
     }
     Ok(sid)
+}
+
+/// The SID node init reads by mask-0 `NODE_UPDATE` and never mints for any service (ALL/0b33a9706).
+pub fn kept_by_init(b: &Binding) -> [usize; 1] { [b.sid] }
+
+/// A capability `init` mints for `sunxi_ths` (ALL/0b33a9706).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Grant {
+    /// `PLATFORM_MMIO` of `node` (`b.ths` alone, never `b.sid`, `b.ccu` or `b.syscon`).
+    Mmio(usize),
+    /// A client of `init` badged `BADGE_REBOOT` (the A733 profile alone).
+    RebootClient,
+}
+
+/// Mints `sunxi_ths`'s capabilities (ALL/0b33a9706): its THS page (`SLOT_DEV0`) alone, never the SID, CCU or syscon,
+/// and on the A733 profile alone a restart-only lifecycle client (`SLOT_LIFECYCLE`, `BADGE_REBOOT`).
+pub fn grant_to<S, E>(
+    b: &Binding,
+    mut mint: impl FnMut(Grant) -> Result<S, E>,
+    mut put: impl FnMut(usize, S, bool),
+) -> Result<(), E> {
+    assert!(b.ths != b.sid && !kept_by_init(b).contains(&b.ths), "the SID node is never minted for sunxi_ths");
+    put(crate::abi::SLOT_DEV0, mint(Grant::Mmio(b.ths))?, false);
+    if b.profile.reboot_on_critical {
+        put(crate::abi::SLOT_LIFECYCLE, mint(Grant::RebootClient)?, true);
+    }
+    Ok(())
 }

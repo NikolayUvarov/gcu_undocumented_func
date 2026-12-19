@@ -1,6 +1,6 @@
 # 205-DRV-0153 — The A733's thermal sensors in `sunxi_ths`: calibration, the tree's trips, and a restart at a critical trip
 
-**Type:** driver (`sunxi_ths`), with init's part asked of KRN · **Owner:** `DRV` (the A733's Claude session) · **Priority:** P1 · **Status:** in progress (2026-12-16: trial 17 and the shared window read five calibrated sensors on the board; KRN review of init's part and a passive-trip limit pending) · **Blocked by:** KRN's review of init's part (the binding on 100004-KRN-0371's table, the restart-only lifecycle client, the CPU clock line) · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** H / 205 · **Constitution:** MC-3.1, MC-5.1, MC-6.4, MC-12.1, MC-12.3
+**Type:** driver (`sunxi_ths`), with init's part approved by KRN (`ALL/0b33a9706`) · **Owner:** `DRV` (the A733's Claude session; landing completed by MOB on `agy/205-DRV-0153-thermal-stack`) · **Priority:** P1 · **Status:** in progress (2026-12-19: trial 17 and the shared window read five calibrated sensors on the board; init's part approved with conditions met; passive-trip load limit tracked in 205-KRN-0392) · **Blocked by:** 205-KRN-0392 for the passive-trip application-band budget · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** H / 205 · **Constitution:** MC-3.1, MC-3.7, MC-3.12, MC-5.1, MC-6.4, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -45,8 +45,8 @@ Ubuntu on NVMe, Linux 5.15.147-sun60iw2, the recorder demo running (load average
 - [x] Host tests: `tests/sunxi_ths_host.rs` (8 A733 cases: Linux's setup, the board's conversion and calibration vectors, unknown and out-of-range values, trips with hysteresis, one restart after three critical polls, stale counts), `tests/sunxi_ths_nodes_host.rs` (4 A733 cases on a synthetic vendor-shaped tree), `tests/a733_cpu_clock_host.rs` (3 cases). The captured board tree (not in the repository) bound THS 20, CCU 10, SID 18 and the CPU PLL block 9 with 85 nodes and none left out.
 - [x] `sunxi_ths` and `init` build for aarch64.
 - [x] On the A733, with the build and firmware named: init's writes and `sid=`, the calibration words equal to Linux's, five temperatures beside an Ubuntu reading taken before and after, and the CPU clock line (trial 17, below).
-- [ ] KRN's review of init's part, and its landing.
-- [ ] A passive-trip load limit, from KRN's answer.
+- [x] KRN's review of init's part (`ALL/2026-12-16T0801Z-KRN-the-thermal-stack-zero3-devices-0371-drv-0153.md`, `0b33a9706`): approved with conditions implemented on `agy/205-DRV-0153-thermal-stack` (`the_sids_node_is_kept_by_init_and_never_minted_for_sunxi_ths` and `the_restart_only_lifecycle_client_is_minted_only_for_the_a733_profile` in `tests/sunxi_ths_nodes_host.rs`, H5 binding omitted until `sunxi_ths` drives the H5, and `sunxi_ths` listed among reboot-right holders in `docs/profile/aarch64/tcb.md`, `docs/profile/aarch64/README.md` and `docs/profile/bootstrap.md` under MC-3.7, MC-3.12); landing queued.
+- [ ] A passive-trip load limit (numbered `205-KRN-0392` by KRN in `ALL/0b33a9706`).
 
 Host tests are not evidence of the board (MC-12.1), and readings are the controller's, not a thermometer's.
 

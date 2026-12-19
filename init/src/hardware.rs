@@ -335,6 +335,7 @@ pub fn platform_nodes() -> Nodes {
                 Ok(binding) => binding,
                 Err(reason) => { mind::println!("[INIT] THERMAL SENSOR BINDING REFUSED: {}", reason); None }
             };
+            if let Some(b) = found.ths { for node in crate::sunxi_ths_nodes::kept_by_init(&b) { keep_for_init(node); } }
             found.a733_cpu_clock = match crate::a733_cpu_clock::find(&t, table.1.as_slice()) {
                 Ok(node) => Some(node),
                 Err(crate::a733_cpu_clock::Refusal::Board) => None,

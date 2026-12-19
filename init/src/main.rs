@@ -1636,11 +1636,14 @@ impl Init {
                     Ok(sid) => Some(sid),
                     Err(e) => { mind::println!("[INIT] sunxi_ths: SID CALIBRATION NOT READ ({:?}): UNCALIBRATED", e); None }
                 };
-                grants.add(SLOT_DEV0, minted.mint(PLATFORM_MMIO, b.ths, 0)?, 0);
-                // The A733 alone (205-DRV-0153, asked of KRN): a client badged to ask only an orderly restart, at a critical trip.
-                if b.profile.compatible == sunxi_ths_nodes::A733.compatible {
-                    grants.add(SLOT_LIFECYCLE, minted.badged(SLOT_SERVICE, CLIENT, mind::process::BADGE_REBOOT)?, CLIENT);
-                }
+                sunxi_ths_nodes::grant_to(
+                    &b,
+                    |g| match g {
+                        sunxi_ths_nodes::Grant::Mmio(node) => minted.mint(PLATFORM_MMIO, node, 0),
+                        sunxi_ths_nodes::Grant::RebootClient => minted.badged(SLOT_SERVICE, CLIENT, mind::process::BADGE_REBOOT),
+                    },
+                    |slot, cap, client| grants.add(slot, cap, if client { CLIENT } else { 0 }),
+                )?;
                 let _ = b.args(sid.as_ref(), &mut args);
             }
             // The POCO C40's PMIC arbiter (100005-KRN-0361, for MOB's 100005-MOB-0030): spmi_pmic alone holds it, bound on
