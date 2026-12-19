@@ -309,3 +309,6 @@ The driver stopped at 9.238 s. A camera still showed a lit desktop at
 the transaction and transport acknowledgement. End the private trial
 before TFTP, storage or any client request to WLFW. A queue handoff
 does not establish remote receipt.
+
+The panel-after-locator trial carries the isolated driver from d56025e22
+to the enrolled SD56 profile. The boot ABI and the loader remain fixed.
