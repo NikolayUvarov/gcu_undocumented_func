@@ -1,5 +1,7 @@
 # issues-human/ — tasks only a person can do
 
+**Last changed:** 2026-12-19 15:37 UTC (sections 22 to 25 added and every section checked on 2026-12-19).
+
 Things the agents working on this repository cannot do: repository settings on GitHub (agents have no admin access), legal decisions, and coordination between agent sessions. Mark an item done by ticking it and noting the date; delete the file section when it no longer matters.
 
 ## The state on 2026-12-19, and the order to take them in
@@ -10,7 +12,8 @@ The kernel session checked every section against the repository, GitHub and Effe
 
 1. **[§22](#22-two-more-gate-machines): two more gate machines.** Ubuntu Server 24.04 LTS, then the steps there.
 2. **[§23](#23-is-i9_f7bb-the-i9-gate-machine): is the new agent `I9_f7bb…` the i9?** One answer, and the gate gets its lane back.
-3. **[§24](#24-un-f9bs-effector-agent-offline-since-2026-12-17): UN-F9B's agent, offline since 2026-12-17.** DRV's touch-screen run (100006-KRN-0417) waits for it.
+3. **[§25](#25-pcu-the-packages-its-x86-builds-need): one command on PCU** (Java and the other packages), so that PCU builds x86 for the gate.
+3a. **[§24](#24-un-f9bs-effector-agent-offline-since-2026-12-17): UN-F9B's agent, offline since 2026-12-17.** DRV's touch-screen run (100006-KRN-0417) waits for it.
 4. **[§20](#20-mind-core-in-a-tab-on-github-pages): the WebAssembly page.** Either the Pages switch, or your own server, which takes the same files (the section's last paragraph). The track is `PRT`, task 215.
 5. **[§21](#21-orange-pi-4-pro-early-boot-observation): a UART adapter on the Orange Pi 4 Pro**, if its early boot trace is wanted now.
 
@@ -500,4 +503,15 @@ UN-F9B's Windows agent (`UN-F9B_cf9474974384484d84e72cd10`) was last seen on 202
 - **What waits.** DRV's touch-screen task reads the machine's own ACPI tables through it: 100006-DRV-0159 with [100006-KRN-0417](../issues/100006-KRN-0417-i2c-hid-in-init-un-f9bs-touch-screen.md), whose code is reviewed and ready.
 
 - [ ] Bring the agent back online (start the machine, or its agent's service), or say when it will be.
+
+## 25. PCU: the packages its x86 builds need
+
+Since 000-KRN-0419 PCU builds x86 rather than aarch64 (the maintainer, 2026-12-19). Its first try, in gate r251 at 15:22 UTC, stopped at once:
+- `scripts/ci_local.sh` refused the build with `Missing: java`;
+- the x86 build belongs to the host part, whose check of its tools wants the Java runtime for the models (TLA+).
+- **What it cost.** Nothing broke: another lane built x86, and PCU stayed idle for the round.
+
+- [ ] On PCU, as root: `/home/un/mind-core/KRN/gcu_undocumented_func/scripts/setup_build_env.sh --only packages un`. It installs `default-jre-headless` with the rest of CI's packages, and changes nothing that is there already. Agents may not install packages themselves (docs/effector.md, rule 8).
+
+Done when PCU builds x86 in a gate.
 
