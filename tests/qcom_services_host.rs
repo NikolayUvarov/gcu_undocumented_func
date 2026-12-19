@@ -608,3 +608,52 @@ fn jr510_routes_each_request_to_its_own_port_on_the_modem_node() {
     assert!(q.front().is_none());
     assert_eq!(window.borrow()[0], 22);
 }
+
+#[test]
+fn panel_announces_without_answering_or_touching_storage() {
+    struct NoAccess;
+    impl services::ModemStorage for NoAccess {
+        fn respond(&mut self, _: u32, _: u32, _: &[u8], _: &mut [u8]) -> Option<usize> {
+            panic!("panel probe reached the storage handler");
+        }
+    }
+    let mut storage = NoAccess;
+    let mut svc = services::Services::new(Some(&mut storage)).unwrap();
+    let mut packet = [0; 96];
+    let request = modem_packet(42, b"test");
+    assert_eq!(svc.first_request(&request), Err(()));
+    let n = qrtr::encode_ctrl(&qrtr::CtrlMsg::Hello, 0, qrtr::NODE_BCAST, &mut packet).unwrap();
+    assert_eq!(svc.first_request(&packet[..n]), Ok(None));
+    let mut announced = Vec::new();
+    while let Some(n) = svc.router.next_ctrl(&mut packet) {
+        let (h, body) = qrtr::decode_packet(&packet[..n.unwrap()]).unwrap();
+        if let qrtr::CtrlMsg::NewServer(e) = qrtr::decode_ctrl(h.pkt_type, body).unwrap() {
+            announced.push(e.port);
+        }
+    }
+    assert_eq!(announced, [64, 4096, 4096, 4096, 14]);
+    for (port, kind) in [(14, services::FirstRequest::Storage), (64, services::FirstRequest::Locator),
+        (4096, services::FirstRequest::Tftp)] {
+        let n = qrtr::Router::new(0).encode_data(23, qrtr::LOCAL_NODE_AP, port, true, b"x", &mut packet).unwrap();
+        assert_eq!(svc.first_request(&packet[..n]), Ok(Some(kind)));
+        assert!(svc.router.next_ctrl(&mut packet).is_none());
+    }
+}
+
+#[test]
+fn panel_rejects_unknown_or_malformed_requests_and_closed_peers() {
+    let mut svc = services::Services::new(None).unwrap();
+    let mut packet = [0; 96];
+    let n = qrtr::encode_ctrl(&qrtr::CtrlMsg::Hello, 0, qrtr::LOCAL_NODE_AP, &mut packet).unwrap();
+    assert_eq!(svc.first_request(&packet[..n]), Ok(None));
+    assert_eq!(svc.first_request(&modem_packet(42, b"test")), Err(()));
+    let n = qrtr::Router::new(0).encode_data(23, qrtr::LOCAL_NODE_AP, 64, false, b"test", &mut packet).unwrap();
+    for len in (0..n).chain([n + 1]) { assert_eq!(svc.first_request(&packet[..len]), Err(())); }
+    for (at, word) in [(8, 1), (12, qrtr::PORT_CTRL), (24, qrtr::NODE_BCAST), (28, 81)] {
+        let mut bad = packet;
+        bad[at..at+4].copy_from_slice(&word.to_le_bytes());
+        assert_eq!(svc.first_request(&bad[..n]), Err(()));
+    }
+    let n = qrtr::encode_ctrl(&qrtr::CtrlMsg::Bye, 0, qrtr::LOCAL_NODE_AP, &mut packet).unwrap();
+    assert_eq!(svc.first_request(&packet[..n]), Err(()));
+}

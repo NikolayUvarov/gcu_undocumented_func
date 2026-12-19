@@ -20,6 +20,9 @@ pub struct Services<'a> {
     storage: Option<&'a mut dyn ModemStorage>,
 }
 
+#[derive(Debug, Eq, PartialEq)]
+pub enum FirstRequest { Locator, Tftp, Storage }
+
 impl<'a> Services<'a> {
     pub fn new(storage: Option<&'a mut dyn ModemStorage>) -> Result<Self, qrtr::Error> {
         let mut router = Router::new(LOCAL_NODE_AP);
@@ -31,6 +34,31 @@ impl<'a> Services<'a> {
             router.register_server(rmtfs::SERVICE_ID, rmtfs::INSTANCE, STORAGE_PORT)?;
         }
         Ok(Self { router, storage })
+    }
+
+    // Announce the local services but never pass a diagnostic data packet to a responder.
+    pub fn first_request(&mut self, wire: &[u8]) -> Result<Option<FirstRequest>, ()> {
+        let (hdr, body) = qrtr::decode_packet(wire).map_err(|_| ())?;
+        let end = qrtr::HEADER_SIZE + body.len();
+        if hdr.src_node != 0 || (wire.len() != end && wire.len() != ((end + 3) & !3)) { return Err(()); }
+        if hdr.pkt_type == qrtr::PKT_DATA {
+            if self.router.remote_node() != Some(0) || hdr.dst_node != LOCAL_NODE_AP || body.is_empty()
+                || hdr.src_port == qrtr::PORT_CTRL { return Err(()); }
+            return match hdr.dst_port {
+                servloc::DEFAULT_PORT => Ok(Some(FirstRequest::Locator)),
+                tftp::DEFAULT_PORT => Ok(Some(FirstRequest::Tftp)),
+                STORAGE_PORT if self.storage.is_some() => Ok(Some(FirstRequest::Storage)),
+                _ => Err(()),
+            };
+        }
+        if !matches!(hdr.dst_node, LOCAL_NODE_AP | qrtr::NODE_BCAST) || hdr.src_port != qrtr::PORT_CTRL
+            || hdr.dst_port != qrtr::PORT_CTRL { return Err(()); }
+        let event = self.router.on_rx(wire).map_err(|_| ())?;
+        match event {
+            RxEvent::Control(qrtr::CtrlMsg::Bye | qrtr::CtrlMsg::Exit) => Err(()),
+            RxEvent::Control(_) => Ok(None),
+            _ => Err(()),
+        }
     }
 
     /// Consume storage requests here and leave the other application endpoints to their own state machines.
