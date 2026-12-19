@@ -1067,3 +1067,25 @@ of seven samples was 106.887 s (106.864 to 106.900). This fits
 That result can hide a preceding command result. All 1,985 paths
 and hashes matched at 23:11:46. Separate the restoration checks
 and allow time for the host to settle before interpreting a failure.
+
+### Twenty-seventh RAM boot, command phase and inhibit (2026-12-19 UTC)
+
+On LEG9 the model initially injected status before the restore write.
+After fixing the injection point, 50eab5ee5 passed 51 register cases,
+eight repeated on the unpacked executable, and seven wrapper/QEMU
+checks. Temporary `--sdc2-identify` image SHA-256
+`4acda63f63a725026b156f35064cbca3173e811057971da932c0070515345a23`.
+The guest requested boot at 23:15:30.374 and got OKAY at 23:15:30.513.
+Android was up with the card mounted by 23:21:35. All 1,985 paths
+and hashes matched at 23:22:29.
+
+Seven guest-to-kernel estimates from ADB uptime midpoints gave a
+median of 328.540 s (328.495 to 328.557). With the calibrated boot
+overhead this fits 324 s (36 + 288) in `identify.inc`. Two output
+preflight samples passed. The CMD0 phase either failed argument
+readback or saw no completion before its deadline. A command or
+data inhibit persisted through the cleanup poll. This timing cannot
+show whether CMD0 reached the card. CMD8 was not attempted on that
+path. No data phase, eMMC access or power changes in this probe.
+Check the host bus power request separately from the inherited PMIC
+settings before another command attempt.

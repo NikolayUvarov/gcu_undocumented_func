@@ -255,6 +255,14 @@ at both stop limits and 0x0003 when enabled. All saved fields were
 checked on that path. All 1,985 paths and hashes matched. The next
 step is to check the card clock and status before a command.
 
+### First command and recovery (2026-12-19 UTC)
+
+[Boots 24–27](../docs/boards/xiaomi-mi-max3.md) returned to Android.
+The last timing fits the CMD0 phase without confirmed completion and
+a persistent inhibit at cleanup. No CMD8 response or native read yet.
+All 1,985 card paths and hashes matched. Investigate the SDCC2 power
+request with output disabled.
+
 ## Related
 
 - [Mobile test stand](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md)
