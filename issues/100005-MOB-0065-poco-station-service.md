@@ -49,3 +49,10 @@ the selected channel and require the same SSID, BSSID, supported
 security and current permission before starting a session. Consume
 only the private scan completion. Do not reuse stale data on failure.
 This path still requires a physical join and a cable-free heartbeat.
+
+[Physical A98](../docs/boards/poco-c40-wifi.md) is confirmed with
+fallback B96 on the cable. The host cases cover delayed input,
+replaced peers, unsupported security, changed channels and failed
+refresh. The handset completed a passive survey. Local network
+selection, the refresh under manual input, association and the
+wireless route remain to be checked on hardware.

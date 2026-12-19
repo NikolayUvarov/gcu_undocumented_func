@@ -51,6 +51,7 @@ the boot record sequence and the signed channel timestamp version.
 | Dec 19 | B94 | USB default at 3.128 s, heartbeat at 5.886 s. BOOT1 sequence 260 confirmed at 7.146 s. RAM reply 5 at 9.911 s, write mask 24, WCN exit at 9.936 s. L12 enable acknowledged. Desktop visible at 20:55:43, dark at 20:55:47 and 20:56:57. |
 | Dec 19 | A95 | USB default at 3.077 s, heartbeat at 5.202 s. BOOT0 sequence 263 confirmed at 6.696 s. WCN off. Desktop visible at 21:01:22 and 21:02:30. |
 | Dec 19 | B96 | USB default at 3.479 s, touch polling at 4.824 s, heartbeat at 9.096 s. BOOT1 sequence 266 confirmed at 11.539 s. Both DSI enables acknowledged. At 12.517 s the survey reported 13 BSS and 11 WPA2 CCMP candidates. No saved network. Desktop visible at 21:10:21 and 21:12:02. |
+| Dec 19 | A98 | USB default at 3.379 s, touch polling at 4.705 s, heartbeat at 8.950 s. BOOT0 sequence 269 confirmed at 11.520 s. Survey at 12.303 s reported 12 BSS and 11 WPA2 CCMP candidates. No saved network. |
 
 The raw logs stay local because they include unit identifiers. Uptime in
 the log and UTC from the external camera are separate clocks. Two
@@ -115,7 +116,7 @@ stay disconnected, the route must be card 2 when Effector accepts the
 heartbeat, and the log must show no intervening wired link or loss of
 the lease. See the [route validator](../../tools/jr510_uboot/effector_update.py)
 and [station checks](../../issues/100005-MOB-0065-poco-station-service.md).
-On Dec 19, replaying the forty-one original rings from B56 to B96
+On Dec 19, replaying the 42 original rings from B56 through B96 and A98
 through `check_route` in c4a02eab5 with `trial=True` accepted USB
 and rejected Wi-Fi for every boot. The panel
 diagnostics themselves do not expose a station.
@@ -323,3 +324,19 @@ channel, wildcard, lost cache or unknown peer cannot trigger a refresh.
 On hardware wait at least 16 seconds before submitting a local selection.
 Check W8 JOIN RESCAN, the association and the IP route separately. Do
 not record the network name, passphrase or peer address in test reports.
+
+On LEG9 cecba8185 built for x86-64 and AArch64. The four host
+suites passed 7 station, 63 WCN, 13 FullMAC and 47 library cases.
+The pinned handset revision e69c9fce9 passed 213 Rust checks and
+61 loader tests. AAVMF exercised 96 to 98, unconfirmed and modified
+fallback to 96 and fsck. A97 was an emulator-only recovery package.
+
+The physical B96 to A98 USB update completed at 22:44:25 UTC.
+The BOOT0 record confirmed slot A with B as fallback. The new
+station remained at 00 with RX 4 and TX 0. A single 0x77 touch
+firmware event at 5.455 s did not recur through 102.167 s. No
+physical touch response or manual join is established by that log.
+SHA-256 of the signed package and the first returned ring, respectively:
+
+- `e7c1f38b1c008a3ac66584204de2dbe81ece285a220488484d6d515073f09ea0`
+- `959a4fff8eaf54f13ffc4cd0561ea2606589f91a4f8b03e5f2c974368f0baaec`
