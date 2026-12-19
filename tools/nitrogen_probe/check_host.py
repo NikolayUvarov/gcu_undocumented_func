@@ -730,10 +730,19 @@ class IdentifyTest(ReaderModel, RunningModel):
             self.identify(code, [], initial={off: word}, output=False)
 
     def test_no_command_without_matching_status(self):
-        self.identify(30, [], clock_model=lambda n, i, v: 3 if n == 3 else v)
+        self.identify(108, [], clock_model=lambda n, i, v: 3 if n == 3 else v)
+        self.identify(114, [], clock_model=lambda n, i, v: 5 if n == 3 else v)
         self.identify(102, [], initial={0x24: 0x1f00001})
-        for off, word in [(0x24, 0xf00000), (0x29, 1), (0x240, 1)]:
-            self.identify(30, [], initial={off: word})
+        for off, word, code in [(0x24, 0xf00000, 138), (0x29, 1, 120), (0x240, 1, 126),
+                                (0x24, 0x1f00100, 132), (0x24, 0x1000000, 144), (0x24, 0x1f10000, 150)]:
+            self.identify(code, [], initial={off: word})
+
+    def test_clock_must_be_ready_twice_in_a_row(self):
+        self.identify(90, [0, 8], clock_model=lambda n, i, v: 3 if n == 3 and i in (1, 3) else v)
+        self.identify(108, [], clock_model=lambda n, i, v: 3 if n == 3 and i % 2 == 0 else v)
+        self.identify(30, [], clock_model=lambda n, i, v: 3 if n == 3 and i % 2 else v)
+        self.identify(54, [0], clock_model=lambda n, i, v: 3 if n == 3 and i > 2 else v)
+        self.identify(84, [0, 8], clock_model=lambda n, i, v: 3 if n == 3 and i > 4 else v)
 
     def test_delayed_output_stop_requires_two_confirmations(self):
         samples = []
@@ -753,8 +762,8 @@ class IdentifyTest(ReaderModel, RunningModel):
             self.identify(60 + 6 * i, [0, 8], completion=(1, result))
 
     def test_restore_error_wins(self):
-        self.identify(174, [0, 8], clock_model=lambda n, i, v: 7 if n == 4 else v)
-        self.identify(150, [0, 8], completion=(1, 0x18000), clock_model=lambda n, i, v: 1 if n == 4 else v)
+        self.identify(252, [0, 8], clock_model=lambda n, i, v: 7 if n == 4 else v)
+        self.identify(228, [0, 8], completion=(1, 0x18000), clock_model=lambda n, i, v: 1 if n == 4 else v)
         self.identify(6, [0, 8], clock_model=lambda n, i, v: 3 if n == 6 else v)
 
 
