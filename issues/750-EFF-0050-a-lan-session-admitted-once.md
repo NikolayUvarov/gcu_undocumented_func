@@ -37,14 +37,14 @@ The contract, as filed with the server (`direct_session_v1`, an extension of its
 
 ## Acceptance criteria
 
-- [ ] **Host tests:**
+- [x] **Host tests:**
   - the policy's word;
   - the request head of a session (key, `seq`, the operation and its headers, refusals);
   - the minutes' bound;
   - the poll's `minutes` and `ops`;
   - the events' JSON;
   - the gateway's answer to the session alone.
-- [ ] **QEMU, x86_64 and aarch64, against the fixture:** one session, opened once, serves the following without another server operation:
+- [x] **QEMU, x86_64 and aarch64, against the fixture:** one session, opened once, serves the following without another server operation:
   - `exec health`;
   - a 1 MiB put and its get, SHA-256 equal;
   - a wrong key refused 403, with the session going on;
@@ -63,3 +63,22 @@ The contract, as filed with the server (`direct_session_v1`, an extension of its
 ## Related
 
 [750-EFF-0046](750-EFF-0046-single-use-lan-operations.md) (direct_v1), [knowledge/16](../knowledge/16-effector-direct-lan.md), [docs/effector/protocol.md](../docs/effector/protocol.md).
+
+## Progress — 2026-12-19
+
+Made on `claude/750-EFF-0050-direct-session`.
+
+- **Policy:** `direct-session N`.
+- **IDL:** `effector.wit` 2.5, `direct-session-minutes`.
+- **The agent:**
+  - serves the session (`direct_op.rs`), sharing direct_v1's delivery and collection;
+  - the heartbeat offers `session: true`;
+  - sends the acceptance with its end, and the events;
+  - ends the session on a refusal, or after 90 s without an answer.
+- **Tests:**
+  - **Host:** `effector_policy`, `effector_gateway`, `effector_direct`, `effector_wire` and the fixture's own.
+  - **QEMU** (`--suites effector-direct`, LEG9, e9687fa48): passed on x86_64 and aarch64, with everything the criterion names, plus the acceptance 30 minutes on and a 45 s outage the session outlived.
+  - **`--suites effector`** passed on x86_64 and aarch64 at 1433b0b81.
+- **Found on the way:** sharing the delivery added a frame. A `direct_check` that connected again mid-delivery then faulted at the 64 KiB stack's guard (vector 14), and the 100 MiB direct_v1 put hung. The receive buffer is now on the heap (1433b0b81).
+- **Left:** hardware; the agent's release on a MIND machine with the owner's words.
+
