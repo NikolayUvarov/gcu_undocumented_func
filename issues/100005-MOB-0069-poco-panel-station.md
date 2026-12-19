@@ -532,3 +532,19 @@ drain local TX without dispatching any more requests. Record only
 the transfer direction and the existing counters. Reject early file
 traffic or unverified responses. Compare the panel with B82 and B80
 and return to the WCN-off slot over USB.
+
+### B84 first RAM read and A85 recovery (2026-12-19 UTC)
+
+The [service sequence](../hwdocs/jr510-wcn3990.md) reached one read
+reply and stopped. The [board record](../docs/boards/poco-c40-wifi.md)
+shows the desktop 91 seconds apart in B84 and 91 seconds apart
+after USB recovery to A85 with WCN off. The first upload of A85
+failed the server space check. Removing 16 obsolete POCO packages
+after matching completed operations and hashes freed 678,497,200
+bytes. The retry completed. Versions 83 to 85 were retained.
+
+Both trees passed 188 Rust tests each and the loader suites passed
+76 and 61 tests. AAVMF passed both transitions, fallback after missing
+confirmation and payload modification, and fsck. All 30 trial rings
+from B56 through A85 passed the USB route check and failed the Wi-Fi
+check. Keep open for subsequent RAM transfers and wireless association.
