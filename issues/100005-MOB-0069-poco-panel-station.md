@@ -507,3 +507,18 @@ Leave metadata and locator requests enabled. Treat an earlier TFTP
 request, malformed header or missing marker as inconclusive. Test
 both directions, preservation of pending replies, zero I/O and TFTP
 submissions and panel visibility after a fresh boot.
+
+### B82 before the first RAM I/O and A83 USB recovery (2026-12-19 UTC)
+
+The [board log](../docs/boards/poco-c40-wifi.md) shows a visible
+desktop in samples 85 seconds apart after the B82 stop. See the
+[service sequence](../hwdocs/jr510-wcn3990.md) for the contrast
+with B80. Do not infer an I/O direction or root cause from the stop.
+A83 returned to the WCN-off desktop in slot A over USB, with two
+camera samples 85 seconds apart. All 28 trial rings from B56
+through A83 passed the USB check and failed the Wi-Fi check.
+The development and paired trees each passed 186 Rust tests. The
+loader suites passed 76 and 61 tests respectively. AAVMF passed
+both updates, missing confirmation, modified payload fallback and
+fsck. Keep the issue open. Next allow one I/O reply, then stop
+before servicing another request.
