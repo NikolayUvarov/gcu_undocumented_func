@@ -1,6 +1,6 @@
 # 100005-MOB-0083 — Preserve the Xiaomi Mi Max 3 installation and assess removable boot
 
-**Type:** hardware research · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-19) · **Blocked by:** Fastboot transport, a nitrogen-specific temporary stage and boot validation · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
+**Type:** hardware research · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-19) · **Blocked by:** a nitrogen-specific temporary stage and boot validation · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
 
 ## Problem
 
@@ -43,8 +43,11 @@ independent return to Android after MIND are outstanding.
 The bootloader enumerated on the host, but the first product read
 disconnected it on the original port. A direct read attempt reproduced
 the disconnect. The [board record](../docs/boards/xiaomi-mi-max3.md)
-identifies the separate SDC2 path from Xiaomi's source tree. Compare
-a second USB path, then verify a RAM boot before considering a selector.
+identifies the separate SDC2 path from Xiaomi's source tree. On a second
+path through a USB 2.0 hub the same host read all 60 repeated values
+successfully. Product and unlocked state match Android. The queried
+interface did not provide removable media access or an anti-rollback
+level. Verify a RAM boot before considering a selector.
 
 ## Related
 

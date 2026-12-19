@@ -71,8 +71,33 @@ interface 0 and OUT endpoint 1, then failed with errno 62. The USB
 device disappeared and the camera showed the small line in the corner.
 No command payload was downloaded for execution. No flash or erase
 command was issued. Enumeration alone does not demonstrate a working
-command channel. Compare a separate USB 2.0 path before drawing any
-conclusion about the handset's boot support.
+command channel.
+
+### Working command path
+
+The operator then connected the same phone through a USB 2.0 hub on
+a different host path. The descriptors still indicated 480 Mbit/s.
+With the same WSL client and the same serial, the queries now worked.
+Between 12:23:30 and 12:24:13 UTC the client repeated four getvar
+queries fifteen times. Product, unlock state and both boot and recovery
+sizes matched all 60 times. The camera showed FASTBOOT after the first
+successful series. Use this hub for further work. The change also moved
+the host port and does not isolate a cause in either component.
+
+| Read-only probe | Observation |
+|---|---|
+| `getvar product`, `getvar variant` | nitrogen, SDM EMMC |
+| `getvar unlocked`, `getvar secure` | yes, yes |
+| `oem device-info` | Device and critical unlock flags true, charger screen enabled |
+| `getvar max-download-size` | 805306368 bytes, a transfer limit only |
+| `getvar partition-type:boot`, `partition-type:recovery` | Both raw |
+| `getvar partition-size:NAME` | boot and recovery each 0x3ffc000, dtbo 0x7fc000, vbmeta 0x1c000, abl 0x1fc000 |
+| `getvar anti`, `version-bootloader` | Unknown variable for anti and empty version. The anti-rollback level is unknown. |
+| `slot-count`, `current-slot`, `has-slot:boot`, sizes of boot_a and boot_b | Unknown variables. Use the observed unsuffixed partition names. |
+| `max-fetch-size`, sizes of sdcard and external_sd | Unknown variables. No raw SD access established through this interface. |
+
+Never treat the transport's reported byte limits as a partition table.
+No image was sent and no fastboot boot attempt was made.
 
 ## Board description for a temporary first stage
 
@@ -116,8 +141,7 @@ a recovery running temporarily via `fastboot boot`. Treat that as an
 indication for a future test. It does not establish support on this
 ABL revision or demonstrate SD boot.
 
-First establish a working Fastboot command channel and read product
-and boot state from this unit. Identify exact stock recovery materials
+Keep the tested USB hub path. Identify exact stock recovery materials
 and a way back to Android. If ABL supports one-time USB download to
 RAM, test a nitrogen-specific, write-free first stage. Check reserved
 RAM, interrupt controller, timer and display before handing off to
