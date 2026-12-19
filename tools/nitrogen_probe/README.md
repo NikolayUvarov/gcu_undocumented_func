@@ -462,3 +462,39 @@ retain their meanings. Success times identify the two stop readings.
 
 A status that remains set cannot establish an actual clock edge.
 No clock to the card or requests to the card in this mode.
+
+### SD interface condition, RAM boot only
+
+The explicit --sdc2-identify image is for the backed-up removable
+SD card on nitrogen. Unlike the clock-only images it requests card
+clock output and can send CMD0 and SD CMD8 with the 0x1aa argument.
+Neither has a data phase. No data port, eMMC, block count, transfer
+mode, regulator, DMA or power control write. Reject active transfer,
+1.8 V, reset, pending command or error indications. Leave the MSM
+power handshake untouched. A card may be unreachable with the host
+power request clear even with both supply setpoints present.
+
+Use status polling with interrupt signalling masked. Acknowledge
+only the command bits observed. Restore the argument, enables,
+clock, pad and GCC configuration on the normal path. Any exception
+goes directly to reset. Elapsed times remain indirect evidence.
+The first result overrides include previous safety checks and
+restoration errors. For this image alone the delays are shorter.
+
+| Seconds | Meaning |
+|---|---|
+| 6 | Earlier guard or clock, pad or GCC recovery failed |
+| 12 / 18 / 24 | Incompatible host, dirty status or interrupt setup failed |
+| 30 | No matching clock, power or line readback before CMD0 |
+| 36 / 42 / 48 | CMD0 argument or poll failure, controller timeout, other error |
+| 54 | Status or line check failed before CMD8 |
+| 60 / 66 / 72 | CMD8 argument or poll failure, controller timeout, other error |
+| 78 / 84 | Wrong R7 echo or final host check failed |
+| 90 | R7 word 0x1aa and all final checks passed |
+| 96 / 102 | Output stop or host restoration unconfirmed |
+
+Register and protocol facts from Linux v6.12 (GPL-2.0 family):
+[command fields](https://github.com/torvalds/linux/blob/v6.12/drivers/mmc/host/sdhci.h#L34-L63),
+[status](https://github.com/torvalds/linux/blob/v6.12/drivers/mmc/host/sdhci.h#L136-L168),
+[initialization order](https://github.com/torvalds/linux/blob/v6.12/drivers/mmc/core/core.c#L2055-L2085)
+and [SD interface condition](https://github.com/torvalds/linux/blob/v6.12/drivers/mmc/core/sd_ops.c#L191-L221).

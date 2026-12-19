@@ -383,7 +383,11 @@ check_source:
     orr     w13, w0, #0x1f00000
     cmp     w24, w13
     b.ne    restore_internal
+    .ifdef SDC2_IDENT
+    .include "identify.inc"
+    .else
     mov     w21, #162
+    .endif
 restore_internal:
     .ifdef SDC2_SETTLE
     core_clk wzr, wzr, stop_unconfirmed, 2
@@ -1028,6 +1032,15 @@ apps:
     .endif
     .endif
 delay:
+    .ifdef SDC2_IDENT
+    /* Collapse inherited refusals into a short wait, keeping command stages distinct. */
+    cmp     w2, #216
+    b.hs    1f
+    mov     w2, #6
+    b       2f
+1:  sub     w2, w2, #204
+2:
+    .endif
     umull   x2, w1, w2
     isb
     mrs     x3, cntvct_el0
