@@ -478,3 +478,13 @@ through A79 accepted USB only. Both source trees passed 182 Rust
 checks, the loader suites passed 76 and 61 tests, and AAVMF passed
 both transitions, unconfirmed and modified fallback and fsck.
 See the [board record](../docs/boards/poco-c40-wifi.md).
+
+### Stop before the first modem file transfer
+
+Use the same private B-slot guard and local submission counts as B78.
+Keep the normal locator and RAM storage path until a modem TFTP
+request reaches the listener. Stop before QRTR acknowledgement,
+TFTP dispatch or WLFW. Check malformed packets, pending traffic,
+the exact marker and the USB recovery path separately. The handset
+screen is an independent observation. The host checks alone do not
+establish a change on the panel.

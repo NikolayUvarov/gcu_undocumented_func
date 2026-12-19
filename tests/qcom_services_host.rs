@@ -938,3 +938,61 @@ fn discovery_trace_keeps_a_fixed_prefix_and_saturates_counts() {
     for _ in 0..=u16::MAX { trace.submitted(&read); }
     assert_eq!(trace.to_string(), "runs=D L0 O0 C0 I0 A0 F0 D65535 R0 E0 partial=true");
 }
+
+#[test]
+fn panel_before_tftp_observes_only_the_first_file_envelope_without_resume() {
+    struct Trap;
+    impl services::ModemStorage for Trap {
+        fn respond(&mut self, _: u32, _: u32, _: &[u8], _: &mut [u8]) -> Option<usize> { panic!() }
+    }
+    let mut trap = Trap;
+    let mut svc = services::Services::new(Some(&mut trap)).unwrap();
+    let mut q = replies::Replies::EMPTY;
+    let mut packet = [0; 256];
+    let mut req = build_rrq("sample", "OcTeT", &[("blksize", "512")]);
+    let router = qrtr::Router::new(0);
+    let n = router.encode_data(23, qrtr::LOCAL_NODE_AP, 4096, true, &req, &mut packet).unwrap();
+    assert_eq!(svc.before_tftp(&packet[..n]), Err(()));
+    assert!(storage_hello(&mut svc, &mut q));
+    for port in [64, 14, 4096] {
+        for op in [OP_RRQ, OP_WRQ] {
+            req[..2].copy_from_slice(&op.to_be_bytes());
+            let n = router.encode_data(23, qrtr::LOCAL_NODE_AP, port, true, &req, &mut packet).unwrap();
+            assert_eq!(svc.before_tftp(&packet[..n]), Ok(port == 4096));
+            assert_eq!(svc.before_tftp(&packet[..qrtr::HEADER_SIZE + req.len()]), Ok(port == 4096));
+        }
+    }
+    assert!(svc.router.next_ctrl(&mut packet).is_none());
+    assert!(q.front().is_none());
+}
+
+#[test]
+fn panel_before_tftp_rejects_bad_routing_and_incomplete_requests() {
+    let mut svc = services::Services::new(None).unwrap();
+    let mut q = replies::Replies::EMPTY;
+    let mut packet = [0; 256];
+    let n = qrtr::encode_ctrl(&qrtr::CtrlMsg::Hello, 0, qrtr::NODE_BCAST, &mut packet).unwrap();
+    assert_eq!(svc.before_tftp(&packet[..n]), Ok(false));
+    assert_eq!(svc.router.remote_node(), None);
+    assert!(!storage_hello(&mut svc, &mut q));
+    let router = qrtr::Router::new(0);
+    let req = build_rrq("x", "octet", &[]);
+    let n = router.encode_data(23, qrtr::LOCAL_NODE_AP, 4096, false, &req, &mut packet).unwrap();
+    assert_eq!(svc.before_tftp(&packet[..n]), Ok(true));
+    for (at, word) in [(0, 3u32), (8, 1), (12, 0), (12, qrtr::PORT_CTRL), (16, 2),
+        (24, qrtr::NODE_BCAST), (28, 14), (28, 23)] {
+        let mut bad = packet;
+        bad[at..at+4].copy_from_slice(&word.to_le_bytes());
+        assert_eq!(svc.before_tftp(&bad[..n]), Err(()));
+    }
+    assert_eq!(svc.before_tftp(&packet[..n+1]), Err(()));
+    for end in 0..qrtr::HEADER_SIZE + req.len() {
+        assert_eq!(svc.before_tftp(&packet[..end]), Err(()));
+    }
+    for body in [b"".as_slice(), b"\0", b"\0\x03x\0octet\0", b"\0\x01\0octet\0",
+        b"\0\x01x\0text\0", b"\0\x01x\0octet", b"\0\x01x\0octet\0opt\0"] {
+        let n = router.encode_data(23, qrtr::LOCAL_NODE_AP, 4096, true, body, &mut packet).unwrap();
+        assert_eq!(svc.before_tftp(&packet[..n]), Err(()));
+    }
+    assert!(svc.router.next_ctrl(&mut packet).is_none());
+}
