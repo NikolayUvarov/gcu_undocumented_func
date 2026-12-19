@@ -143,12 +143,14 @@ Build separately with `--sdc2-map`. This nitrogen-only RAM image
 samples version and mapping words twice inside the SPMI core page.
 It never sends a PMIC command, enables a clock or accesses storage.
 See the [board record](../../docs/boards/xiaomi-mi-max3.md) for
-the candidate PM660L IDs, reference offsets and risks. A bus fault
-could require a manual restart. Use the same camera controls.
+the candidate PM660L IDs, reference offsets and risks. The image
+installs reset vectors at EL1 or EL2 before accessing the page.
+An interconnect stall or failure of PSCI can still require a manual
+restart. Use the same camera controls.
 
 | Seconds | Observation |
 |---|---|
-| 0 | FDT or timer check failed |
+| 0 | FDT or timer check failed, unsupported entry level or synchronous exception |
 | 6 | Version outside supported ranges |
 | 12 | Unstable or all-ones word, or invalid or oversized v5 table |
 | 18 | Neither candidate ID |

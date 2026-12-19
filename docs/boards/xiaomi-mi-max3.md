@@ -477,6 +477,16 @@ or trusting a partial table. Compare bits 19:8 and count distinct
 matches. No ownership, observer or channel registers are accessed.
 The map cannot establish whether an RPM vote enables a rail.
 
+In the first model run, PCU via Effector (QEMU 8.2.2 virt, EL2)
+timed out waiting for the cb41c693b map image to reset. On LEG9
+`-d int,in_asm` showed a data abort at 0x0800f000 (ESR 0x96000010)
+then undefined instructions at 0x200. The virt machine has no
+nitrogen SPMI controller. This image was never sent to the phone.
+The revised map image installs a local 2 KiB vector table in the
+second half of its first page. All entries branch to PSCI reset.
+Only the map image uses these vectors. A synchronous fault has no
+coded delay. No inference about a rail follows from this case.
+
 ## Android confirmation on the bench (2026-12-19)
 
 The [Android helper](../../tools/nitrogen_probe/once/README.md)
