@@ -62,10 +62,13 @@ read or independent USB storage boot has been demonstrated yet.
 
 ### Inserted portable card
 
-Android mounted the original exFAT card on mmc1. A second file hash
-pass after reinsertion matched all archived card files. The timer
-tool now has a separate read-only branch-clock experiment for the
-handoff. It cannot determine card power or read a sector.
+Android mounted the original exFAT card on mmc1. With the card in
+place the RAM clock probe returned to stock Android. All archived
+card files matched before and after the trial. The return time is
+consistent with both SDC2 clocks disabled at handoff, but cannot
+exclude early reset. See the board note for the timing and limits.
+Confirm clock and power state and compare a read-only sector sample
+with the reference before attempting a removable MIND boot.
 
 ## Related
 
