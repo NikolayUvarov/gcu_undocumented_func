@@ -20,7 +20,7 @@ KRN's review of 1c2014038 (2026-12-16). MOB makes it under this number on its br
    - PM1 low 20 ms, then high 100 ms before the driver's first command. PM0 and PM2 are kept.
 3. **Grants to `aic8800`.**
    - SLOT_DEV0: SDC1's page alone.
-   - No interrupt until the A733's wakeup path for SPI 162 is supported: the driver polls.
+   - No interrupt until the A733's wakeup path for SPI 162 is supported: the driver polls. (2026-12-19: both halves are in `main`. `common/fdt.rs` reads the `allwinner,sunxi-wakeupgen` bridge, and the kernel lends lines above SPI 15 since round 246, [205-KRN-0398](../issues-done/205-KRN-0398-a-nodes-line-above-spi-15-lent-on-aarch64.done). Init may lend SPI 162; it is not yet shown on the board.)
    - No block endpoint.
    - **Firmware:** a read-only scope of `data/firmware/aic8800d80/` made with init's `scope()` (750-KRN-0120) and adopted at the start (000-KRN-0287), not a whole-disk `BADGE_READER`.
 4. **The rails.** Until 205-KRN-0389 lets the driver read BLDO5 and CLDO1, nothing on a board drives the pins into a chip whose supply MIND has not seen. So `aic8800` starts only with an opt-in word in `link.conf` (`aic8800`), which the bench sets after Ubuntu left the rails on. Its arguments say `rails=retained`, and its log and the profile say the rails are not read (MC-12.3). Once 0389 lands, the driver refuses before its first command unless both rails read enabled at 1.8 V, and the opt-in word goes.

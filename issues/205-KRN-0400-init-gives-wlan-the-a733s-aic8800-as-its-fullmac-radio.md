@@ -49,5 +49,5 @@ KRN's decisions of 2026-12-16:
 - 100004-KRN-0318 (the same for `bcm_fmac`).
 - 205-DRV-0141.
 - 205-KRN-0388 and 205-KRN-0389 (the radio's other grants).
-- 205-KRN-0398 (the A733's interrupt lines above SPI 15; `aic8800` polls until then).
+- [205-KRN-0398](../issues-done/205-KRN-0398-a-nodes-line-above-spi-15-lent-on-aarch64.done) (the A733's interrupt lines above SPI 15, in `main` since round 246; SDC1's SPI 162 may be lent to `aic8800` through `PLATFORM_NODE_IRQ`, not yet shown on the board).
 - NET's wlanfm 1.1 review: `ALL/2026-12-16T1400Z-MOB-aic8800-needs-the-same-wlanfm-1-1-host-supplicant.md`.
