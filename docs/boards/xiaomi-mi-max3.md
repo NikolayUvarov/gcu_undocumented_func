@@ -818,3 +818,20 @@ not evidence for any particular host state. At 21:19:40 all
 1,969 archived files matched and the full inventory remained
 byte-identical to boot 13. The next trial separates mismatches
 after both gates report halted, without relaxing the restore guard.
+
+### Fifteenth RAM boot, restored readbacks (2026-12-19 UTC)
+
+Image 26f612b46, SHA-256
+`92ce400cae14f0e9102b6d116892aaaa274e5516177e0ac243487177d2da6951`,
+passed 27 model checks, four on the extracted image and six wrapper
+and QEMU tests on LEG9. FASTBOOT started at 21:22:25.240 and reported
+success at 21:22:25.384. The seven uptime estimates after Android
+mounted the volume had median 64.044 s, range 64.022 to 64.054.
+This fits the 60 s path of **that image**. It requires matching
+samples with no inhibit, at least one low clock bit set, stopped
+branches and matching source readback after restoration. The code
+exits before classifying power on this path. The time cannot
+identify a clock bit or explain the previous immediate reset.
+Android reported boot complete and the volume mounted at 21:24:06.
+All archived hashes and the full inventory matched at 21:24:58.
+The next image checks power first and separates the 16 clock codes.

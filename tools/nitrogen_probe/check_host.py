@@ -204,7 +204,7 @@ class RunningTest(RegisterModel):
         self.assertEqual(cpu.reg_read(UC_ARM64_REG_PC), self.end if delay else self.reset)
         if delay:
             self.assertEqual(cpu.reg_read(UC_ARM64_REG_W2), delay)
-            if delay < 84:
+            if delay not in (84, 90, 96):
                 self.assertEqual(regs, before)
         if settle:
             self.assertTrue(waiting)
@@ -214,17 +214,21 @@ class RunningTest(RegisterModel):
             phases += [(4, before[4] | 1), (4, before[4])]
         if stuck != (4, 0):
             phases += [(8, before[8])]
-        if 0 < delay < 84:
+        if delay and delay not in (84, 90, 96):
             phases += [(24, 3), (28, 4), (32, 5), (20, 1), (16, 1)]
         self.assertEqual(writes, phases)
 
     def test_running_host(self):
-        self.sample(78)
-        self.sample(78, {SD + 0x2c: 0x100, POWER: 14, SD + 0x240: 0x20})
+        self.sample(60)
+        self.sample(60, {SD + 0x2c: 0x100, POWER: 14, SD + 0x240: 0x20})
         for bit in (1, 2, 4, 8):
-            self.sample(60, {SD + 0x2c: bit})
-            self.sample(72, {SD + 0x240: bit})
-        self.sample(66, {POWER: 15})
+            self.sample(108, {SD + 0x240: bit, SD + 0x2c: 7})
+        self.sample(102, {POWER: 15, SD + 0x240: 8, SD + 0x2c: 3})
+
+    def test_distinct_host_clock_codes(self):
+        delays = [60, 66, 72, 78, 114, 120, 126, 132, 138, 144, 150, 156, 162, 168, 174, 180]
+        for mask, seconds in enumerate(delays):
+            self.sample(seconds, {SD + 0x2c: mask | 0x100})
 
     def test_refuse_unstable_or_occupied_host(self):
         for reg, value in [(PRESENT, 1), (PRESENT, 2), (SD + 0x2c, 65535), (POWER, 255), (SD + 0x240, 0xffffffff)]:
@@ -233,7 +237,7 @@ class RunningTest(RegisterModel):
 
     def test_only_restore_an_idle_root(self):
         for off, delay, delta in [(4, 84, 0x40), (8, 90, 0x40), (16, 96, OFF)]:
-            self.sample(78, settle=(off, 40, delta))
+            self.sample(60, settle=(off, 40, delta))
             self.sample(delay, settle=(off, 5000, delta))
         self.sample(0, settle=(16, 1, 1))
 

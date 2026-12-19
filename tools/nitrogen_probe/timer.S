@@ -222,15 +222,20 @@ map_ready:
     b.eq    drop_core
     cmn     w28, #1
     b.eq    drop_core
-    mov     w21, #60
-    tst     w26, #15
-    b.ne    drop_core
-    mov     w21, #66
+    /* Encode the full clock nibble separately from pending power transitions or an active power request. */
+    mov     w21, #102
     tbnz    w27, #0, drop_core
-    mov     w21, #72
+    mov     w21, #108
     tst     w28, #15
     b.ne    drop_core
-    mov     w21, #78
+    and     w13, w26, #15
+    mov     w21, #60
+    cmp     w13, #4
+    b.lo    encode_clock
+    mov     w21, #90
+encode_clock:
+    mov     w16, #6
+    madd    w21, w13, w16, w21
 drop_core:
     transition 4, w22, 0, reset
 drop_bus:
