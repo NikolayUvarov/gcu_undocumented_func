@@ -335,3 +335,11 @@ B68 did not attempt an association. A69 restored the USB control at
 BOOT0 sequence 185. Effector accepted both slot updates and the
 route validator identified USB on both boots. The [record](../docs/boards/poco-c40-wifi.md)
 contains log and photograph hashes. Keep the station issue open.
+
+### Observe the next packet after the locator (2026-12-19 UTC)
+
+Use a paired trial with the same guards as B68. Send one locator reply.
+Process QRTR control, then report only the next local destination and
+stop before dispatch. Reject a new handshake, pending transmit fragment
+at data arrival, malformed packet or unrecognised port. A missing second
+request is inconclusive. No file service, WLFW request or station start.

@@ -157,7 +157,8 @@ fn main(info: &'static BootInfo) {
     const BEFORE_QRTR: bool = matches!(PANEL, startup::PanelStop::Link);
     const HELLO_ONLY: bool = matches!(PANEL, startup::PanelStop::Hello);
     const ANNOUNCE_ONLY: bool = matches!(PANEL, startup::PanelStop::Announce);
-    const ONE_LOCATOR: bool = matches!(PANEL, startup::PanelStop::Locator);
+    const AFTER_LOCATOR: bool = matches!(PANEL, startup::PanelStop::AfterLocator);
+    const ONE_LOCATOR: bool = AFTER_LOCATOR || matches!(PANEL, startup::PanelStop::Locator);
     const BEFORE_WLFW: bool = ONE_LOCATOR || BEFORE_QRTR || HELLO_ONLY || ANNOUNCE_ONLY || matches!(PANEL, startup::PanelStop::Discovery);
     let rpm_only = matches!(PANEL, startup::PanelStop::Power);
     let panel_trial = rpm_only || BEFORE_WLFW;
@@ -393,7 +394,7 @@ fn main(info: &'static BootInfo) {
                 services.router.remote_node() == Some(0), wlfw_client.stage);
             return false;
         }
-        if ONE_LOCATOR && locator_sent && !mpss_glink.tx_busy() {
+        if ONE_LOCATOR && !AFTER_LOCATOR && locator_sent && !mpss_glink.tx_busy() {
             mind::println!("{} W5: PANEL ONE LOCATOR REPLY QUEUED, RESUME {}, NO FILES", TAG, locator_ack);
             return false;
         }
@@ -425,7 +426,11 @@ fn main(info: &'static BootInfo) {
                 match mpss_glink.send(&mut mpss_link, ch, packet) {
                     Ok(()) => {
                         scratch.replies.sent();
-                        if ONE_LOCATOR { locator_sent = true; return true; }
+                        if ONE_LOCATOR {
+                            locator_sent = true;
+                            if AFTER_LOCATOR { mind::println!("{} W5: PANEL LOCATOR SENT, RESUME {}, WAIT FOR NEXT", TAG, locator_ack); }
+                            return true;
+                        }
                     }
                     Err(GlinkError::NoRemoteIntent | GlinkError::TxBusy) => {}
                     Err(e) => { mind::println!("{} W5: QRTR REPLY FAILED {:?}", TAG, e); return false; }
@@ -530,6 +535,14 @@ fn main(info: &'static BootInfo) {
                 }
                 if ONE_LOCATOR {
                     let packet = &scratch.rx_copy[..len];
+                    if AFTER_LOCATOR && locator_sent {
+                        match services.after_locator(packet, mpss_glink.tx_busy()) {
+                            Ok(None) => return true,
+                            Ok(Some(kind)) => mind::println!("{} W5: PANEL AFTER LOCATOR {:?}, NO SECOND REPLY", TAG, kind),
+                            Err(()) => mind::println!("{} W5: PANEL AFTER LOCATOR INCONCLUSIVE", TAG),
+                        }
+                        return false;
+                    }
                     let Ok((hdr, _)) = qcom_ipc::qrtr::decode_packet(packet) else { return false; };
                     if hdr.pkt_type != qcom_ipc::qrtr::PKT_DATA {
                         return matches!(services.first_request(packet), Ok(None));
