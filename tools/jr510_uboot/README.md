@@ -199,6 +199,7 @@ unit binding unset. The diagnostic stops before radio startup.
 | `panel-storage-open` | After one locator reply, accept a single validated modem OPEN against the RAM snapshot and stop after its reply leaves GLINK TX. No allocation, file I/O or WLAN request |
 | `panel-after-open` | Classify the first data request after the OPEN reply. No subsequent dispatch, data reply, allocation or I/O |
 | `panel-before-io` | Keep locator and RAM storage metadata active. Stop before the first storage I/O envelope reaches the responder |
+| `panel-one-io` | Stop after submitting one successful RAM I/O reply and draining local GLINK TX |
 | `panel-before-tftp` | Keep locator and RAM storage active. Stop at the first TFTP request header before dispatch or acknowledgement |
 | `panel-before-wlfw` | WLFW server discovered before its first request |
 
@@ -206,12 +207,20 @@ For `panel-before-io`, require `PANEL FIRST IO, NO DISPATCH` with
 zero I/O and TFTP submissions. An earlier file request is inconclusive.
 The stop uses the QMI envelope only, without decoding the I/O vectors.
 
+For `panel-one-io`, require `PANEL ONE IO SENT`, one successful I/O
+submission, no file replies, errors or clipping, and the WCN exit.
+RAM WRITE=true means the modem provided data to the disposable
+snapshot. False means the RAM service copied data to the shared
+window. A drained local queue cannot establish delivery. An earlier
+file request, a busy transmitter at dispatch or another data packet
+before submission is inconclusive.
+
 For `panel-before-tftp`, require `PANEL FIRST TFTP, NO DISPATCH`.
 The flags report pending replies and GLINK transmit state. Reject a
 malformed request or earlier WLFW discovery as inconclusive. The
 request header alone does not establish that a file exists.
 
-Each of these last three profiles prints a final `PANEL SERVICE TX` line on modem
+Each of these last four profiles prints a final `PANEL SERVICE TX` line on modem
 loop exit. Count only local service replies submitted to GLINK. The
 line can also appear after an error. Require the separate stop marker. `runs` retains the first 32 changes of class, including the
 initial class. Totals count individual replies, including repeated

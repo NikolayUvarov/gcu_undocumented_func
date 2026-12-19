@@ -1057,3 +1057,72 @@ fn panel_io_stop_rejects_other_endpoints_early_files_and_bad_envelopes() {
     assert_eq!(absent.before_io(&modem_packet(42, &request(3, &[]))), Err(()));
     assert!(q.front().is_none());
 }
+
+#[test]
+fn panel_one_io_consumes_ram_responder_and_only_queues_one_success() {
+    use rmtfs::BYTES;
+    for dir in [0, 1] {
+        let snapshot = vec![0x53; 2 * BYTES];
+        let mut scratch = vec![0; 2 * BYTES];
+        let window = std::rc::Rc::new(std::cell::RefCell::new(vec![0x71; BYTES]));
+        let mut fs = prepared(&snapshot, &mut scratch, SharedWindow(window.clone()));
+        let mut svc = services::Services::new(Some(&mut fs)).unwrap();
+        let mut q = replies::Replies::EMPTY;
+        assert!(storage_hello(&mut svc, &mut q));
+        let msg = io(1, dir, &[[0, BASE, 1]]);
+        let mut buf = [0; 192];
+        let n = qrtr::Router::new(0).encode_data(55, qrtr::LOCAL_NODE_AP, 14, true, &msg, &mut buf).unwrap();
+        let wire = &buf[..n];
+        assert_eq!(svc.one_storage_io(wire, true, &mut q), Err(()));
+        q.push(64, 0, 77, b"prior").unwrap();
+        let old = q.front().unwrap().to_vec();
+        assert_eq!(svc.one_storage_io(wire, false, &mut q), Err(()));
+        assert_eq!(q.front(), Some(old.as_slice()));
+        q.sent();
+        assert_eq!(window.borrow()[0], 0x71);
+        let mut ctrl = [0; 96];
+        assert!(svc.router.next_ctrl(&mut ctrl).is_none());
+        assert_eq!(svc.one_storage_io(wire, false, &mut q), Ok(dir == 1));
+        let (h, data) = qrtr::decode_packet(q.front().unwrap()).unwrap();
+        assert_eq!((h.src_port, h.dst_node, h.dst_port), (14, 0, 55));
+        let (ack, result) = TlvReader::parse(data).unwrap();
+        assert_eq!((ack.msg_type, ack.txn_id, ack.msg_id), (MsgType::Response, 42, 3));
+        assert_eq!(result.find_result(), Some(QmiResult::SUCCESS));
+        assert!(svc.router.next_ctrl(&mut ctrl).unwrap().is_ok());
+        q.sent();
+        assert_eq!(svc.one_storage_io(wire, false, &mut q), Err(()));
+        assert_eq!(svc.receive(&modem_packet(55, &io(1, 0, &[[1, BASE, 1]])), &mut q), Ok(None));
+        assert!(q.front().is_none());
+        assert_eq!(window.borrow()[0], if dir == 1 { 0x71 } else { 0x53 });
+        assert_eq!(window.borrow()[512], 0x71);
+        if dir == 1 {
+            window.borrow_mut()[0] = 0;
+            assert!(handle(&mut fs, &io(1, 0, &[[0, BASE, 1]])).0);
+            assert_eq!(window.borrow()[0], 0x71);
+        }
+    }
+}
+
+#[test]
+fn panel_one_io_refuses_unsuccessful_or_unrelated_replies() {
+    struct Bad(Vec<u8>);
+    impl services::ModemStorage for Bad {
+        fn respond(&mut self, _: u32, _: u32, _: &[u8], out: &mut [u8]) -> Option<usize> {
+            out[..self.0.len()].copy_from_slice(&self.0);
+            Some(self.0.len())
+        }
+    }
+    for (method, txn, result) in [(3, 88, QmiResult::SUCCESS), (1, 42, QmiResult::SUCCESS),
+                                  (3, 42, QmiResult::failure(3))] {
+        let mut reply = trace_result(method, result);
+        reply[1] = txn;
+        let mut bad = Bad(reply);
+        let mut svc = services::Services::new(Some(&mut bad)).unwrap();
+        let mut q = replies::Replies::EMPTY;
+        assert!(storage_hello(&mut svc, &mut q));
+        for msg in [request(4, &[]), io(1, 2, &[[0, BASE, 1]]), io(1, 0, &[[0, BASE, 1]])] {
+            assert_eq!(svc.one_storage_io(&modem_packet(55, &msg), false, &mut q), Err(()));
+            assert!(q.front().is_none());
+        }
+    }
+}

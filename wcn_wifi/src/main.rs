@@ -161,7 +161,8 @@ fn main(info: &'static BootInfo) {
     const ONE_OPEN: bool = AFTER_OPEN || matches!(PANEL, startup::PanelStop::StorageOpen);
     const AFTER_LOCATOR: bool = ONE_OPEN || matches!(PANEL, startup::PanelStop::AfterLocator | startup::PanelStop::StoragePause);
     const ONE_LOCATOR: bool = AFTER_LOCATOR || matches!(PANEL, startup::PanelStop::Locator);
-    const BEFORE_IO: bool = matches!(PANEL, startup::PanelStop::BeforeIo);
+    const ONE_IO: bool = matches!(PANEL, startup::PanelStop::OneIo);
+    const BEFORE_IO: bool = ONE_IO || matches!(PANEL, startup::PanelStop::BeforeIo);
     const BEFORE_TFTP: bool = BEFORE_IO || matches!(PANEL, startup::PanelStop::BeforeTftp);
     const TRACE_SERVICES: bool = BEFORE_TFTP || matches!(PANEL, startup::PanelStop::Discovery);
     const BEFORE_WLFW: bool = ONE_LOCATOR || BEFORE_QRTR || HELLO_ONLY || ANNOUNCE_ONLY || TRACE_SERVICES;
@@ -367,6 +368,8 @@ fn main(info: &'static BootInfo) {
     let mut locator_sent = false;
     let mut locator_ack = false;
     let mut trace = services::DiscoveryTrace::default();
+    let mut first_io_write = None;
+    let mut first_io_sent = false;
     let mut ipcrtr_ch: Option<u16> = None;
     let mut mac_rx = 0u32;
     let mut mac_wlfw = 0u32;
@@ -399,6 +402,18 @@ fn main(info: &'static BootInfo) {
             mind::println!("{} W5/W6: MODEM START TIMEOUT (GLINK={} QRTR={} WLFW={:?}), RESET REQUIRED",
                 TAG, ipcrtr_ch.is_some_and(|ch| mpss_glink.is_channel_open(ch)),
                 services.router.remote_node() == Some(0), wlfw_client.stage);
+            return false;
+        }
+        if ONE_IO && first_io_sent {
+            // Drain the accepted reply without polling another receive packet.
+            match mpss_glink.flush_tx(&mut mpss_link) {
+                Ok(false) => { mind::time::sleep(1); return true; }
+                Err(_) => { mind::println!("{} W5: PANEL IO DRAIN FAILED", TAG); return false; }
+                Ok(true) => {}
+            }
+            if let Some(write) = first_io_write {
+                mind::println!("{} W5: PANEL ONE IO SENT, RAM WRITE={}, NO FURTHER DISPATCH", TAG, write);
+            }
             return false;
         }
         if ONE_OPEN && !AFTER_OPEN && open_sent && !mpss_glink.tx_busy() {
@@ -438,6 +453,10 @@ fn main(info: &'static BootInfo) {
                     Ok(()) => {
                         if TRACE_SERVICES { trace.submitted(packet); }
                         scratch.replies.sent();
+                        if ONE_IO && first_io_write.is_some() {
+                            first_io_sent = true;
+                            return true;
+                        }
                         if ONE_LOCATOR {
                             if ONE_OPEN && locator_sent {
                                 open_sent = true;
@@ -546,6 +565,10 @@ fn main(info: &'static BootInfo) {
                 if wlfw_client.stage == WlfwStage::WaitMac { mac_rx = mac_rx.saturating_add(1); }
                 if len > scratch.rx_copy.len() { mind::println!("{} W5: IPCRTR PACKET TOO LARGE", TAG); return false; }
                 scratch.rx_copy[..len].copy_from_slice(&mpss_glink.last_rx()[..len]);
+                if ONE_IO && first_io_write.is_some() {
+                    mind::println!("{} W5: PANEL DATA BEFORE IO SUBMISSION, INCONCLUSIVE", TAG);
+                    return false;
+                }
                 if HELLO_ONLY {
                     // Router::on_rx would immediately announce every registered service.
                     if !hello.receive(&scratch.rx_copy[..len]) {
@@ -625,6 +648,15 @@ fn main(info: &'static BootInfo) {
                     let stop = if BEFORE_IO { services.before_io(frame) } else { services.before_tftp(frame) };
                     match stop {
                         Ok(false) => {}
+                        Ok(true) if ONE_IO => {
+                            match services.one_storage_io(frame, mpss_glink.tx_busy(), &mut scratch.replies) {
+                                Ok(write) => { first_io_write = Some(write); return true; }
+                                Err(()) => {
+                                    mind::println!("{} W5: PANEL IO REFUSED, INCONCLUSIVE", TAG);
+                                    return false;
+                                }
+                            }
+                        }
                         result => {
                             if BEFORE_IO && result == Ok(true) {
                                 mind::println!("{} W5: PANEL FIRST IO, NO DISPATCH, QUEUED={} BUSY={}", TAG,
