@@ -45,6 +45,7 @@ pub(super) fn wait_of(state: State, running: bool, tasks: &Table<TaskBox>) -> (u
         State::Sleeping(_) => (WAIT_SLEEP, 0),
         State::BlockedIrq(irq) => (WAIT_IRQ, irq as u32),
         State::BlockedFlush => (WAIT_FLUSH, 0),
+        State::BlockedFutex => (WAIT_FUTEX, 0),
         State::Exited => (WAIT_EXITED, 0),
         State::Ready | State::Empty => (WAIT_NONE, 0),
     }
@@ -62,7 +63,7 @@ impl Scheduler {
         };
         if request.msg[0] < HEADER { return Err(ERR_INVALID); }
         let mut out = Out { space: &self.tasks[slot].as_ref().unwrap().space, base: request.arg2, capacity: request.msg[0], size, count: 0, total: 0, skip: request.msg[2], fault: false };
-        let pid_of = |index: usize| self.tasks[index].as_ref().map_or(0, |t| t.pid);
+        let pid_of = |index: usize| if index == 0 { 0 } else { self.tasks[self.leader(index)].as_ref().map_or(0, |t| t.pid) };
         // The task that uses a capability: the holder of its most recently derived copy (init keeps the copies it granted,
         // to restart a driver; the driver's copy derives from it), and how many live tasks hold a copy.
         let holder = |test: &dyn Fn(&Capability) -> bool| {
@@ -94,13 +95,19 @@ impl Scheduler {
                     if let Some(creator) = self.endpoint_owner[ep].and_then(owner) { endpoints_used[creator] += 1; }
                 }
                 for (index, task) in self.tasks.iter().enumerate().skip(1) {
-                    let Some(task) = task else { continue };
-                    let (wait, wait_on) = wait_of(task.state, self.current.contains(&index), &self.tasks);
+                    let Some(task) = task.as_ref().filter(|t| t.thread_of.is_none()) else { continue };
+                    let running = self.current.iter().any(|&c| c != 0 && self.leader(c) == index);
+                    let (wait, wait_on) = wait_of(task.state, running, &self.tasks);
                     let mut name = [0u8; NAME_MAX]; name[..task.name.len as usize].copy_from_slice(&task.name.bytes[..task.name.len as usize]);
                     let alive = task.state != State::Exited;
+                    let (mut run_ns, mut runs, mut ticks, mut calls, mut sends, mut receives, mut kbytes) =
+                        (task.run_ns, task.runs, task.ticks, task.calls, task.sends, task.receives, kernel_bytes(task));
+                    for th in self.tasks.iter().flatten().filter(|t| t.thread_of == Some((index, task.pid)) && t.state != State::Exited) {
+                        run_ns += th.run_ns; runs += th.runs; ticks += th.ticks; calls += th.calls; sends += th.sends; receives += th.receives; kbytes += kernel_bytes(th);
+                    }
                     out.push(StatTask {
                         pid: task.pid, parent: task.parent.map_or(0, |p| p.1), name, wait, cpu: task.home as u8, service: task.service as u8, screen: task.screen.is_some() as u8, wait_on,
-                        run_ns: task.run_ns, runs: task.runs, ticks: task.ticks, calls: task.calls, sends: task.sends, receives: task.receives, started_ns: task.started_ns,
+                        run_ns, runs, ticks, calls, sends, receives, started_ns: task.started_ns,
                         heap_bytes: task.heap.bytes() as u64, heap_blocks: task.heap.block_count() as u32, caps: task.cspace.iter().flatten().count() as u32,
                         shared_bytes: task.heap.shared_bytes() as u64, retained_bytes: task.heap.retained as u64,
                         image_bytes: task._image.len() as u64, stack_bytes: task._stack.len() as u64, screen_bytes: task.screen.as_ref().map_or(0, |s| s.len() as u64),
@@ -108,7 +115,7 @@ impl Scheduler {
                         quota_endpoints: task.quota_endpoints as u16, used_endpoints: if alive { endpoints_used[index] as u16 } else { 0 },
                         band: task.band, throttled: (task.budget_ns != 0 && task.consumed >= task.budget_ns) as u8, focus: (index == self.foreground) as u8, reserved: 0,
                         budget_ns: task.budget_ns, period_ns: task.period_ns,
-                        kernel_bytes: kernel_bytes(task) as u64,
+                        kernel_bytes: kbytes as u64,
                         memory_quota: task.memory_quota as u64, memory_used: task.memory_tree as u64,
                     });
                 }
@@ -128,7 +135,7 @@ impl Scheduler {
                 for task in self.tasks.iter().flatten() {
                     m.images += task._image.len() as u64; m.stacks += task._stack.len() as u64;
                     m.task_pages += (task.context.len() + task._exit.len() + task.abi.len()) as u64;
-                    m.screens += task.screen.as_ref().map_or(0, |s| s.len() as u64); m.heaps += task.heap.bytes() as u64; m.tasks += 1;
+                    m.screens += task.screen.as_ref().map_or(0, |s| s.len() as u64); m.heaps += task.heap.bytes() as u64; if task.thread_of.is_none() { m.tasks += 1; }
                     m.page_tables += (task.space.table_count() * 4096) as u64; m.shared += task.heap.shared_bytes() as u64;
                 }
                 m.objects = self.orphans.iter().map(|o| o.region.len() as u64).sum();

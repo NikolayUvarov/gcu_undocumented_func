@@ -189,10 +189,12 @@ impl Heap {
     }
 
     // Takes an own block out of the address space and hands its memory to the caller (MEM_DETACH).
-    pub fn detach(&mut self, space: &mut Space, address: usize) -> Option<Region> {
+    #[cfg(test)]
+    pub fn detach(&mut self, space: &mut Space, address: usize) -> Option<Region> { self.detach_with(space, address, true) }
+    pub fn detach_with(&mut self, space: &mut Space, address: usize, reclaim: bool) -> Option<Region> {
         let index = self.blocks.iter().position(|b| b.as_ref().is_some_and(|b| b.address == address && b.memory.is_some() && !b.sink))?;
         let block = self.blocks[index].take().unwrap();
-        space.unmap(block.address, block.size);
+        if reclaim { space.unmap(block.address, block.size); } else { space.unmap_leaves(block.address, block.size); }
         self.bytes -= block.size;
         block.memory
     }
@@ -203,11 +205,13 @@ impl Heap {
     }
 
     // Returns the freed region to the caller: if others still use it, the kernel holds on to it.
-    pub fn free(&mut self, space: &mut Space, address: usize) -> Option<Option<Region>> {
+    #[cfg(test)]
+    pub fn free(&mut self, space: &mut Space, address: usize) -> Option<Option<Region>> { self.free_with(space, address, true) }
+    pub fn free_with(&mut self, space: &mut Space, address: usize, reclaim: bool) -> Option<Option<Region>> {
         // A device mapping may be named by the address of registers inside its first page (MEM_MAP, 211-KRN-0021).
         let slot = self.blocks.iter().position(|b| b.as_ref().is_some_and(|b| b.address == address || (b.device && b.address == address & !(PAGE - 1))))?;
         let block = self.blocks[slot].take().unwrap();
-        space.unmap(block.address, block.size);
+        if reclaim { space.unmap(block.address, block.size); } else { space.unmap_leaves(block.address, block.size); }
         if block.memory.is_some() { self.bytes -= block.owned(); } else { self.shared -= block.size; }
         Some(block.memory)
     }

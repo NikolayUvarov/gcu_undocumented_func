@@ -1,6 +1,7 @@
 #![no_std]
 #![no_main]
 #![feature(thread_local)]
+extern crate alloc;
 // memtest: test program of task memory beyond the kernel arena (issue 150).
 // `memtest alloc <MiB>` takes MiB of heap in 16 MiB blocks, writes and checks every word, tries one block beyond its
 // quota, and frees everything; `memtest hold <MiB>` keeps them until killed. `memtest share <MiB>` fills a block, seals it (a read-only memory object), maps it and
@@ -349,6 +350,152 @@ fn tls_peer_ipc() {
     let _ = Endpoint(mind::abi::SLOT_INIT).send(&Message::new(base_tp, kept as usize));
 }
 
+fn threads_check(count: usize, mode: &str) {
+    use alloc::sync::Arc;
+    use alloc::vec::Vec;
+    use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+    use mind::abi::{ERR_BUSY, ERR_INVALID, ERR_TIMEOUT, SYSCALL_FUTEX_WAIT, SYSCALL_THREAD_START};
+
+    let n = count.clamp(2, 16);
+    if mode == "fault" {
+        let hold = Arc::new(AtomicU32::new(1));
+        for i in 0..n {
+            let h = Arc::clone(&hold);
+            let _ = mind::thread::spawn(move || {
+                if i + 1 == n {
+                    mind::time::sleep(10);
+                    unsafe { core::ptr::read_volatile(0x1000 as *const u64) }
+                } else {
+                    let _ = mind::thread::futex_wait(&h, 1, 0);
+                    0
+                }
+            });
+        }
+        let _ = mind::thread::futex_wait(&hold, 1, 0);
+        return;
+    }
+
+    // 1. Immediate ERR_BUSY on mismatched word, ERR_TIMEOUT on timed wait, ERR_INVALID on bad address/stack.
+    let probe = AtomicU32::new(7);
+    let busy_ok = mind::thread::futex_wait(&probe, 6, 0) == Err(mind::Error::Other(ERR_BUSY));
+    let timeout_ok = mind::thread::futex_wait(&probe, 7, 15_000_000) == Err(mind::Error::Other(ERR_TIMEOUT));
+    let bad_futex = mind::sys::call(SYSCALL_FUTEX_WAIT, 3, 0) == ERR_INVALID;
+    let bad_start = mind::sys::call(SYSCALL_THREAD_START, 0, 8) == ERR_INVALID;
+
+    // 2. Main thread TLS sentinel preserved while N sibling threads mutate their own #[thread_local] state,
+    // contend on a futex Mutex + GlobalAlloc, and read a dynamically mapped heap block published by thread 0.
+    let main_tp = mind::thread_local::thread_pointer();
+    unsafe {
+        core::ptr::write_volatile(&raw mut TLS_INIT.0[0], 0xABCD_0000_9999);
+        core::ptr::write_volatile(&raw mut TLS_BSS[1], 0x1234_5678_9ABC_DEF0);
+    }
+
+    const ITERS: u64 = 2_000;
+    let counter = Arc::new(mind::thread::Mutex::new(0u64));
+    let published_addr = Arc::new(AtomicUsize::new(0));
+    let published_ready = Arc::new(AtomicU32::new(0));
+    let readers_done = Arc::new(AtomicU32::new(0));
+    let done_gate = Arc::new(AtomicU32::new(0));
+
+    let mut handles = Vec::with_capacity(n);
+    for idx in 0..n {
+        let counter = Arc::clone(&counter);
+        let published_addr = Arc::clone(&published_addr);
+        let published_ready = Arc::clone(&published_ready);
+        let readers_done = Arc::clone(&readers_done);
+        let done_gate = Arc::clone(&done_gate);
+        let h = mind::thread::spawn(move || {
+            let my_tp = mind::thread_local::thread_pointer();
+            let my_tag = 0x7700_0000_0000u64 | ((idx as u64 + 1) * 0x101);
+            let mut tls_ok = my_tp != 0 && my_tp != main_tp && unsafe {
+                core::ptr::read_volatile(&raw const TLS_INIT.0[0]) == 0x6500_0354_1122_3344
+                    && core::ptr::read_volatile(&raw const TLS_BSS[1]) == 0
+            };
+            unsafe {
+                core::ptr::write_volatile(&raw mut TLS_INIT.0[0], my_tag);
+                core::ptr::write_volatile(&raw mut TLS_BSS[1], my_tag ^ 0x55AA_AA55);
+            }
+
+            let mut map_ok = true;
+            if idx == 0 {
+                let mut dyn_pages = Pages::new(16 * 1024).unwrap();
+                fill(dyn_pages.as_mut_slice(), 42);
+                published_addr.store(dyn_pages.address(), Ordering::Release);
+                published_ready.store(1, Ordering::Release);
+                let _ = mind::thread::futex_wake(&published_ready, n);
+                while readers_done.load(Ordering::Acquire) < (n - 1) as u32 {
+                    let cur = readers_done.load(Ordering::Acquire);
+                    if cur >= (n - 1) as u32 { break; }
+                    let _ = mind::thread::futex_wait(&readers_done, cur, 50_000_000);
+                }
+                drop(dyn_pages);
+                done_gate.store(1, Ordering::Release);
+                let _ = mind::thread::futex_wake(&done_gate, n);
+            } else {
+                while published_ready.load(Ordering::Acquire) == 0 {
+                    let _ = mind::thread::futex_wait(&published_ready, 0, 50_000_000);
+                }
+                let addr = published_addr.load(Ordering::Acquire);
+                let slice = unsafe { core::slice::from_raw_parts(addr as *const u8, 16 * 1024) };
+                map_ok &= intact(slice, 42);
+                readers_done.fetch_add(1, Ordering::AcqRel);
+                let _ = mind::thread::futex_wake(&readers_done, 1);
+                while done_gate.load(Ordering::Acquire) == 0 {
+                    let _ = mind::thread::futex_wait(&done_gate, 0, 50_000_000);
+                }
+            }
+
+            for step in 0..ITERS {
+                if step % 256 == 0 {
+                    let mut scratch = Vec::with_capacity(8);
+                    for k in 0..8usize { scratch.push(k ^ idx); }
+                    tls_ok &= scratch[3] == (3 ^ idx);
+                }
+                let mut guard = counter.lock();
+                *guard += 1;
+            }
+            tls_ok &= mind::thread_local::thread_pointer() == my_tp && unsafe {
+                core::ptr::read_volatile(&raw const TLS_INIT.0[0]) == my_tag
+                    && core::ptr::read_volatile(&raw const TLS_BSS[1]) == (my_tag ^ 0x55AA_AA55)
+            };
+            tls_ok && map_ok
+        }).expect("thread spawn");
+        handles.push(h);
+    }
+
+    let mut all_threads_ok = true;
+    for h in handles {
+        all_threads_ok &= h.join();
+    }
+
+    // 3. Spawn & join past THREADS_MAX sequentially to verify slot/mailbox/quota reclamation.
+    let mut churn_sum = 0usize;
+    for i in 0..72usize {
+        match mind::thread::spawn(move || i + 1) {
+            Ok(h) => churn_sum += h.join(),
+            Err(_) => { all_threads_ok = false; break; }
+        }
+    }
+    let churn_ok = churn_sum == 72 * 73 / 2;
+
+    let main_tls_ok = mind::thread_local::thread_pointer() == main_tp && unsafe {
+        core::ptr::read_volatile(&raw const TLS_INIT.0[0]) == 0xABCD_0000_9999
+            && core::ptr::read_volatile(&raw const TLS_BSS[1]) == 0x1234_5678_9ABC_DEF0
+    };
+    let final_count = *counter.lock();
+    let expected_count = (n as u64) * ITERS;
+    mind::println!(
+        "[MEMTEST] THREADS N={} COUNT={}/{} TLS={} FUTEX={} CHURN={} REFUSED={}",
+        n,
+        final_count,
+        expected_count,
+        all_threads_ok && main_tls_ok,
+        busy_ok && timeout_ok,
+        churn_ok,
+        bad_futex && bad_start
+    );
+}
+
 // Sleeps of 10 ms for `ms` (0: until killed), and the longest so far once a second: while another CPU zeroes a large
 // block, the boot CPU's tick still ends them (262-KRN-0165).
 fn naps(ms: u64) {
@@ -382,6 +529,7 @@ fn main(_info: &'static BootInfo) {
         "naps" => naps(mib as u64),
         "tls" => tls_check(),
         "tls-peer-ipc" => tls_peer_ipc(),
+        "threads" => threads_check(mib, words.next().unwrap_or("")),
         "load" => { let path = mind::process::args_str().split_whitespace().nth(1).unwrap_or(""); load(path, words.next().and_then(|s| s.parse().ok()).unwrap_or(0).min(7)) }
         _ => mind::println!("USAGE: MEMTEST ALLOC <MiB> | MEMTEST HOLD <MiB> | MEMTEST SHARE <MiB> | MEMTEST FILL | MEMTEST ENDPOINTS | MEMTEST WORKERS <n> [HOLD|FAULT] | MEMTEST BIG <MiB> | MEMTEST LOAD <PATH> [WORKERS] | MEMTEST NAPS <MS>"),
     }

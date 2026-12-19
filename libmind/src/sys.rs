@@ -1,12 +1,70 @@
 //! The only caller of the system-call instruction (`arch::trap`): everything else in libmind is built on `syscall`.
 use crate::abi::*;
-use core::sync::atomic::{AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 
 static MAILBOX: AtomicPtr<SyscallMailbox> = AtomicPtr::new(core::ptr::null_mut());
+static MULTI: AtomicBool = AtomicBool::new(false);
+static HOOK: AtomicUsize = AtomicUsize::new(0);
+
+struct StackSlot {
+    low: AtomicUsize,
+    high: AtomicUsize,
+    mb: AtomicUsize,
+}
+impl StackSlot {
+    const NONE: Self = Self { low: AtomicUsize::new(0), high: AtomicUsize::new(0), mb: AtomicUsize::new(0) };
+}
+static STACKS: [StackSlot; THREADS_MAX] = [StackSlot::NONE; THREADS_MAX];
 
 /// # Safety
 /// `mailbox` is this process's mailbox, handed over by the kernel in `_start` (done by `entry!`).
 pub unsafe fn init(mailbox: *mut SyscallMailbox) { MAILBOX.store(mailbox, Ordering::Relaxed); }
+
+/// Installs a per-thread mailbox lookup hook (used by `mind_posix` once multiple threads run).
+pub fn set_mailbox_hook(hook: fn() -> *mut SyscallMailbox) {
+    HOOK.store(hook as usize, Ordering::Release);
+    MULTI.store(true, Ordering::Release);
+}
+
+pub(crate) fn enable_multithread() { MULTI.store(true, Ordering::Release); }
+
+pub(crate) fn register_stack(low: usize, high: usize, mb: *mut SyscallMailbox) -> Option<usize> {
+    MULTI.store(true, Ordering::Release);
+    for (i, slot) in STACKS.iter().enumerate() {
+        if slot.mb.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Relaxed).is_ok() {
+            slot.low.store(low, Ordering::Relaxed);
+            slot.high.store(high, Ordering::Relaxed);
+            slot.mb.store(mb as usize, Ordering::Release);
+            return Some(i);
+        }
+    }
+    None
+}
+
+pub(crate) fn unregister_stack(index: usize) {
+    if index < STACKS.len() { STACKS[index].mb.store(0, Ordering::Release); }
+}
+
+/// Returns the calling thread's kernel mailbox pointer.
+#[inline]
+pub fn current_mailbox() -> *mut SyscallMailbox {
+    if !MULTI.load(Ordering::Acquire) { return MAILBOX.load(Ordering::Relaxed); }
+    let hook = HOOK.load(Ordering::Acquire);
+    if hook != 0 {
+        let f: fn() -> *mut SyscallMailbox = unsafe { core::mem::transmute(hook) };
+        let mb = f();
+        if !mb.is_null() { return mb; }
+    }
+    let here = 0usize;
+    let sp = core::ptr::addr_of!(here) as usize;
+    for slot in &STACKS {
+        let mb = slot.mb.load(Ordering::Acquire);
+        if mb > 1 && sp >= slot.low.load(Ordering::Relaxed) && sp < slot.high.load(Ordering::Relaxed) {
+            return mb as *mut SyscallMailbox;
+        }
+    }
+    MAILBOX.load(Ordering::Relaxed)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error { Invalid, NoSlot, Rights, NotFound, Peer, NoMemory, Other(usize) }
@@ -32,17 +90,19 @@ pub fn check(value: usize) -> Result<usize> {
 #[derive(Clone, Copy, Debug)]
 pub struct Raw { pub result: usize, pub arg1: usize, pub arg2: usize, pub msg: [usize; 4] }
 
-pub fn syscall(number: usize, arg1: usize, arg2: usize, msg: [usize; 4]) -> Raw {
-    let mb = MAILBOX.load(Ordering::Relaxed);
-    if mb.is_null() { loop { core::hint::spin_loop(); } } // without entry! there is no way to call the kernel
-    unsafe {
-        core::ptr::write_volatile(mb, SyscallMailbox { syscall_num: number, arg1, arg2, result: 0, msg });
-        crate::arch::trap();
-        let out = core::ptr::read_volatile(mb);
-        Raw { result: out.result, arg1: out.arg1, arg2: out.arg2, msg: out.msg }
-    }
+pub(crate) unsafe fn call_on(mb: *mut SyscallMailbox, number: usize, arg1: usize, arg2: usize, msg: [usize; 4]) -> Raw {
+    core::ptr::write_volatile(mb, SyscallMailbox { syscall_num: number, arg1, arg2, result: 0, msg });
+    crate::arch::trap();
+    let out = core::ptr::read_volatile(mb);
+    Raw { result: out.result, arg1: out.arg1, arg2: out.arg2, msg: out.msg }
 }
-/// Address of the read-only info page (BootInfo, arguments): the page just below the mailbox.
+
+pub fn syscall(number: usize, arg1: usize, arg2: usize, msg: [usize; 4]) -> Raw {
+    let mb = current_mailbox();
+    if mb.is_null() { loop { core::hint::spin_loop(); } } // without entry! there is no way to call the kernel
+    unsafe { call_on(mb, number, arg1, arg2, msg) }
+}
+/// Address of the read-only info page (BootInfo, arguments): the page just below the initial mailbox.
 pub fn info_address() -> usize { MAILBOX.load(Ordering::Relaxed) as usize - 4096 }
 
 pub fn call(number: usize, arg1: usize, arg2: usize) -> usize { syscall(number, arg1, arg2, [0; 4]).result }

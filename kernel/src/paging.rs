@@ -163,6 +163,9 @@ mod tests {
 }
 
 impl Space {
+    pub fn empty() -> Self {
+        Self { tables: alloc::vec::Vec::new_in(Frames), kept: None, touched: core::cell::Cell::new(false) }
+    }
     pub fn new() -> Result<Self, &'static str> {
         let mut space = Self { tables: alloc::vec::Vec::new_in(Frames), kept: None, touched: core::cell::Cell::new(false) };
         let root = space.table()?;

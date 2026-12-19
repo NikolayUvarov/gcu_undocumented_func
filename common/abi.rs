@@ -101,11 +101,14 @@ const fn channel(value: u32, mask: u32) -> u32 {
 // ABI 50: the ELF loader accepts one PT_TLS segment (alignment a power of two up to a page), places TlsTemplate at
 // TLS_OFFSET in the task's info page, and saves/restores the user thread pointer (FS.base on x86_64, TPIDR_EL0 on
 // aarch64), read or set by SYSCALL_THREAD_POINTER (650-KRN-0354).
+// ABI 51: threads sharing a task's address space, capability table and quotas (SYSCALL_THREAD_START, SYSCALL_THREAD_EXIT,
+// THREADS_MAX), with per-thread mailboxes above USER_MAILBOX, cross-CPU TLB shootdown across threads, whole-task fault
+// termination, and futex wait/wake on a 32-bit word (SYSCALL_FUTEX_WAIT, SYSCALL_FUTEX_WAKE, WAIT_FUTEX; 650-KRN-0355).
 // The kernel writes it into every task's BootInfo, and libmind refuses to run a program built for another one; the
 // bootloader writes the handoff version below instead (351-KRN-0166). ABI 11 preserves ABI 10's prefix and checks its
 // version before dereferencing the full record.
 // This transition does not promise detection of ABI 9 or older layouts.
-pub const ABI_VERSION: u32 = 50;
+pub const ABI_VERSION: u32 = 51;
 // The loader's handoff (351-KRN-0166): BootInfo's layout and meaning, and which boot image each index is, versioned apart
 // from the system calls. The loader writes BOOT_HANDOFF_VERSION where ABI 10 put the ABI; the kernel takes that version
 // alone, as no older one is read before the first release (AGENTS.md, section 3; 000-KRN-0175). A change to BootInfo or
@@ -909,6 +912,20 @@ pub const SYSCALL_CONSOLE_RATE: usize = 67;
 pub const SYSCALL_THREAD_POINTER: usize = 68;
 pub const TLS_SET: usize = 0;
 pub const TLS_GET: usize = 1;
+// THREAD_START (ABI 51, 650-KRN-0355): arg1 = entry, arg2 = 16-byte aligned user stack top, msg[0] = argument (passed in
+// rdi/x0; the thread's own mailbox address USER_MAILBOX + index * 4096 is passed in rsi/x1 and returned in arg2),
+// msg[1] = initial thread pointer, msg[2] = 0 or 4-byte aligned clear_tid u32 address (zeroed and woken on THREAD_EXIT),
+// msg[3] = 0 -> thread ID. Shares the task's address space, capabilities and memory/CPU quotas; up to THREADS_MAX live
+// threads per task (initial thread included). A fault in any thread terminates the whole task (MC-6.1).
+pub const SYSCALL_THREAD_START: usize = 69;
+// THREAD_EXIT (ABI 51, 650-KRN-0355): arg1 = 0 -> ends the calling thread (or the task if it is the last live thread).
+pub const SYSCALL_THREAD_EXIT: usize = 70;
+// FUTEX_WAIT (ABI 51, 650-KRN-0355): arg1 = 4-byte aligned readable user u32 address, arg2 = expected u32,
+// msg[0] = timeout in nanoseconds (0: none) -> 0 when woken, ERR_BUSY if *arg1 != expected, ERR_TIMEOUT on expiry.
+pub const SYSCALL_FUTEX_WAIT: usize = 71;
+// FUTEX_WAKE (ABI 51, 650-KRN-0355): arg1 = 4-byte aligned readable user u32 address, arg2 = max waiters -> woken count.
+pub const SYSCALL_FUTEX_WAKE: usize = 72;
+pub const THREADS_MAX: usize = 64;
 // A worker's info page holds at WORKER_OFFSET its index (1, 2, ...; 0 in a task that is no worker), then its argument
 // word, a u64 each.
 pub const WORKER_OFFSET: usize = 3584;
@@ -941,7 +958,7 @@ pub const STAT_LINE_BYTES: usize = 496;
 #[derive(Clone, Copy, Default, Debug)] #[repr(C)] pub struct StatHeader { pub version: u32, pub record_size: u32, pub count: u32, pub total: u32 }
 // What a task waits for (StatTask.wait); wait_on is the endpoint index, IRQ line or the server's PID.
 pub const WAIT_NONE: u8 = 0; pub const WAIT_SEND: u8 = 1; pub const WAIT_RECEIVE: u8 = 2; pub const WAIT_REPLY: u8 = 3;
-pub const WAIT_SLEEP: u8 = 4; pub const WAIT_IRQ: u8 = 5; pub const WAIT_FLUSH: u8 = 6; pub const WAIT_EXITED: u8 = 7; pub const WAIT_RUNNING: u8 = 8;
+pub const WAIT_SLEEP: u8 = 4; pub const WAIT_IRQ: u8 = 5; pub const WAIT_FLUSH: u8 = 6; pub const WAIT_EXITED: u8 = 7; pub const WAIT_RUNNING: u8 = 8; pub const WAIT_FUTEX: u8 = 9;
 #[derive(Clone, Copy, Default, Debug)] #[repr(C)] pub struct StatTask {
     pub pid: u64, pub parent: u64, pub name: [u8; NAME_MAX], pub wait: u8, pub cpu: u8, pub service: u8, pub screen: u8, pub wait_on: u32,
     pub run_ns: u64, pub runs: u64, pub ticks: u64, pub calls: u64, pub sends: u64, pub receives: u64, pub started_ns: u64,
