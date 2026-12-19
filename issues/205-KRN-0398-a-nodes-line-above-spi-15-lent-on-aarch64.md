@@ -74,4 +74,8 @@ Each of these services polls today.
 - **The kernel** builds for x86_64, aarch64 and wasm64.
 - **The budget** is 9002: 8970 after 205-KRN-0396, then this task's 32 lines in its own commit.
 
-**Criterion 3** is MOB's run on the A733: SPI 65 lent to `a733_npu`.
+**Criterion 3** is MOB's run on the A733: SPI 65 lent to `a733_npu`. It moved to 178-KRN-0341.
+
+- **Met on 2026-12-19**, A733 boot 17: bench 110382b03, part B at 997d6b738, ring SHA-256 `3048c6d785963017f4608bdfffc33b53d7b3b619436e041b6a5b97b92e1b9c3e`.
+- init lent SPI 65, `a733_npu` logged `LINE BOUND`, and its job ends woke it through the line: median 186 µs submit to event, against 1014 µs polled.
+- The record is in [178-KRN-0341](178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md#progress).

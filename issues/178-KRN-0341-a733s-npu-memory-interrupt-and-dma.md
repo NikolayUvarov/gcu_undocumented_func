@@ -26,8 +26,30 @@ MOB's request of 2026-12-09, for [178-MOB-0024](178-MOB-0024-a733-npu-native-pat
 - [ ] The DMA contract is decided and written in `docs/profile`, with the TCB it adds; no isolation is claimed without a test on the board.
 - [ ] The NPU's driver receives only its registers, its interrupt and its pool; a test shows a grant outside them refused.
 - [ ] The pool is reclaimed when the driver ends (a test on the board).
+- [x] On the A733, the NPU's SPI 65 is lent to `a733_npu`, which then waits instead of polling: MOB's board run, recorded with its build (moved here from 205-KRN-0398's third criterion; met 2026-12-19, below).
 
 ## Progress
+
+**2026-12-19, the board runs on the A733** (Orange Pi 4 Pro, warm reboot from Ubuntu, the firmware's clocks; logs: MIND's ring through Effector's `collect_logs`, the effector485 cable being off the board):
+
+- **Boot 17, criterion met:**
+  - bench `claude/205-MOB-0023-a733-npu-bench-1219` 110382b03: this branch at 997d6b738, the service branch at 8f69102f0, and bench-only lines (`test client=1`, the test client, the window's packager);
+  - ISO `dfe226f2…`;
+  - ring SHA-256 `3048c6d785963017f4608bdfffc33b53d7b3b619436e041b6a5b97b92e1b9c3e`;
+  - lock held 17:38:16–17:42:16 UTC.
+  - With `npu-job`, init powered the NPU and lent `a733_npu` its page, its pool and **SPI 65**. The service logged `LINE BOUND`.
+  - The job's end woke the service through the line. The same job, 20 times each way, submit to event: **with the line, least 41 µs, median 186 µs, most 2535 µs; polled 1 ms, least 1013 µs, median 1014 µs, most 2439 µs.**
+  - The 16-bit probe ended in 38 µs, and the test client's job through `mind:npu 1.0` in 511 µs.
+  - The forced 20 ms deadline still reset the core (21 ms), and the job after it was identical.
+  - Results unchanged: first job PASS; 13 of 13 shapes exact; int16 affine 0.00250 (8-bit weights) and 0.00010 (16-bit) from float64; client PASS.
+- **Boot 16, two attempts:**
+  - **15:14 UTC** (main's packager: `agent off`, no time servers): MIND's agent never connected, and the board needed a power cycle.
+  - **17:32 UTC** (the window's live policy and time servers, bench only; ring `d833fb30…`):
+    - init lent the line, but the service logged `POLLED: NO LINE`;
+    - its `Endpoint::create`, for the endpoint it binds the line to, was refused, because a service's quota holds no endpoint by default;
+    - 997d6b738 gives `a733_npu` one endpoint.
+- **Restore:** after each boot, the original p3 image, its tail, the GPT and the EFI files were verified, UOVNEXT was clear, and the four demo services were active.
+- **Scope:** these are tests on one board and configuration (MC-12.1, 12.2), not proofs.
 
 **2026-12-16, MOB's board runs** (`KRN/2026-12-16T1108Z-MOB-…` and `KRN/2026-12-16T1145Z-MOB-…`):
 
