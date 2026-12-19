@@ -297,6 +297,24 @@ power switching. Neither reports voltage. The probe never changes
 these words, TLMM, PMIC, or SDHCI power. Its only writes are the
 same bounded temporary gate changes as for the host probe.
 
+The power probe at ceb9d3c07 produced a 12,288-byte RAM image,
+SHA-256 `18b1955f1a23080de25ff2e2d8c64f1ab9b085094002522ded6a5b4efb9c6b61`.
+On LEG9, `python3 test_timer.py` passed five wrapper, timer and
+clock tests and `python3 check_host.py` passed eight register
+model tests. Repeating the three PowerTest cases on the payload
+extracted from the hash-checked package gave the same results.
+On LEG9 and on PCU via Effector (QEMU 8.2.2 on PCU), calling
+`test_timer.qemu_reset` on that decompressed payload with the
+default virt map reported guest-reset at 6.001 s on both hosts.
+This tests early refusal of the model's unsuitable clock state.
+It says nothing about real rail voltage or card access on nitrogen.
+
+At 17:22:14 UTC before a possible sixth trial, the Android mount
+still matched the archived volume. On-device SHA-256 matched all
+1,969 backed-up files. The 1,970-entry set including the Windows
+metadata matched the inventory after the fifth trial. No sixth
+hardware result is attributed to the emulator.
+
 ### SDCC2 pads and card detect
 
 For the same stock tree (index 56), `fdtget -t x` returned e5 e6 e7 e8
