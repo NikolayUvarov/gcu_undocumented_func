@@ -276,6 +276,38 @@ in Linux v6.12 are hardware references (GPL-2.0 family). The
 bit 31 clear and bit 0 set on both branches before host reads. It
 uses a bounded poll and does not implement the Linux clock framework.
 
+### SDCC2 pads and card detect
+
+For the same stock tree (index 56), `fdtget -t x` returned e5 e6 e7 e8
+for pinctrl-0 and e9 ea eb ec for pinctrl-1. The nodes live under
+/soc/pinctrl@03000000. For each corresponding *_on and *_off config,
+`fdtget -t i` on drive-strength and `fdtget -p` for bias properties gave
+the following requests. These values are not live pad measurements.
+
+| Group | Active, mA | Sleep, mA | Active bias | Sleep bias |
+|---|---:|---:|---|---|
+| sdc2_clk | 16 | 2 | disabled | disabled |
+| sdc2_cmd | 10 | 2 | pull-up | pull-up |
+| sdc2_data | 10 | 2 | pull-up | pull-up |
+| cd (gpio54) | 2 | 2 | pull-up | disabled |
+
+The downstream reg range is 0x03000000 plus 0xc00000. The Linux
+v6.12 [SDM636](https://github.com/torvalds/linux/blob/v6.12/arch/arm64/boot/dts/qcom/sdm636.dtsi)
+includes [SDM660](https://github.com/torvalds/linux/blob/v6.12/arch/arm64/boot/dts/qcom/sdm660.dtsi),
+which inherits the [three tile addresses](https://github.com/torvalds/linux/blob/v6.12/arch/arm64/boot/dts/qcom/sdm630.dtsi#L718-L723)
+from SDM630. The [pinctrl driver](https://github.com/torvalds/linux/blob/v6.12/drivers/pinctrl/qcom/pinctrl-sdm660.c#L1333-L1398)
+uses NORTH for both GPIO54 and SDC2. Its offsets are relative to
+0x03900000. This gives candidate GPIO54 input at 0x03936004,
+bit 0, and SDCC2 pad configuration at 0x0399b000. Neither address
+has been read in the RAM stage. Do not use the downstream range
+start as the NORTH tile base. Linux driver licence GPL-2.0, tree
+sources per their SPDX headers.
+
+During the 2026-12-19 return, an ordinary Android shell could list
+the regulator class and mmc1 directory but did not yield readable
+supply measurements or /sys/kernel/debug/mmc1/ios. No Android root
+or changes to permissions were used.
+
 ### Fourth RAM boot with the card present (2026-12-19)
 
 The `--sdc2-host` image at 1c30de674 (unchanged at 25f1c99b2) had
