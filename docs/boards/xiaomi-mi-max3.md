@@ -298,9 +298,9 @@ which inherits the [three tile addresses](https://github.com/torvalds/linux/blob
 from SDM630. The [pinctrl driver](https://github.com/torvalds/linux/blob/v6.12/drivers/pinctrl/qcom/pinctrl-sdm660.c#L1333-L1398)
 uses NORTH for both GPIO54 and SDC2. Its offsets are relative to
 0x03900000. This gives candidate GPIO54 input at 0x03936004,
-bit 0, and SDCC2 pad configuration at 0x0399b000. Neither address
-has been read in the RAM stage. Do not use the downstream range
-start as the NORTH tile base. Linux driver licence GPL-2.0, tree
+bit 0, and SDCC2 pad configuration at 0x0399b000. The fifth RAM trial sampled
+these addresses. Do not use the downstream range start as the
+NORTH tile base. Linux driver licence GPL-2.0, tree
 sources per their SPDX headers.
 
 During the 2026-12-19 return, an ordinary Android shell could list
@@ -367,9 +367,34 @@ after checking both hashes. Two pad tests and three host and clock tests
 passed under Unicorn. The model saw two rounds of three 32-bit reads
 and no writes from the pad routine. It exercised both input levels,
 other mux and output settings, changed samples and all-ones reads.
-This image has not run on the handset. After the fourth RAM boot the
-Windows FASTBOOT share was removed. Android remained available over
-ADB with the public volume mounted.
+The handset measurements below are separate from these model tests.
+
+### Fifth RAM boot with the card present (2026-12-19)
+
+With the same USB 2.0 hub and card, FASTBOOT identified nitrogen and
+accepted the 12 KiB pad image above. The host timed
+`fastboot -s SERIAL boot IMAGE` from 15:40:01.407 to 15:40:01.551 UTC (Booting OKAY).
+The camera still saw the backlight at 15:40:41, a dark screen at
+15:40:43 and the Xiaomi boot logo at 15:40:45 and 15:40:47.
+SHA-256 of the local 28-frame checksum list was
+`500959cb3a43a7319bfb2de87b746443932944b037c680a0194c43f795d4c0d9`.
+
+The timing fits the 42 s branch in [timer.S](../../tools/nitrogen_probe/timer.S).
+That branch requires repeated stable samples, GPIO54 in input mode
+with bit 0 high, and an SDCC2 word masked by 0xdfff matching neither
+0x1e00 nor 0x1fe4. The word could still be zero. There is no raw
+register capture or empty-socket comparison. This result cannot
+establish card-detect polarity, electrical pad state or supply voltage.
+Avoid using the input level alone to decide whether to power a card.
+Check both supplies and preserve the observed pad configuration before
+trying to take ownership. The pad reader issues no SD commands.
+
+The temporary FASTBOOT share was removed automatically. At 15:41:26
+UTC Android reported boot complete and the same public volume mounted.
+At 15:42:17 UTC the device-side SHA-256 inventory matched all 1,969
+archived files with none missing. All 1,970 file hashes, including
+the extra Windows metadata, also matched the snapshot taken before
+the fourth trial. Android still boots from c0c4000.sdhci.
 
 ## Boot options and evidence
 
