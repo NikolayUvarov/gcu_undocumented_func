@@ -224,14 +224,14 @@ pub struct Nodes {
     /// The H616's display blocks in mind::nodes::H616_DISPLAY's order, nodes the kernel adds for the Zero 3
     /// (100004-KRN-0320, for DRV's 100004-DRV-0122).
     pub h616_display: [Option<usize>; mind::nodes::H616_DISPLAY.len()],
+    /// The Zero 3's CCU and SID, for the CPUs' clock read at boot (100004-KRN-0372).
+    pub cpu_clock: Option<crate::sunxi_cpu_clock::Binding>,
     /// The POCO C40's microSD host, DWC2 and PMIC arbiter; its eMMC host is refused (100005-MOB-0029).
     pub jr510: crate::jr510_nodes::Nodes,
     /// The board's I2C bus for sunxi_i2c, bound on its exact tuple (100004-KRN-0366).
     pub twi: Option<crate::sunxi_twi_nodes::Binding>,
     /// The board's SPI bus for sunxi_spi, bound on its exact tuple (100004-KRN-0368).
     pub spi: Option<crate::sunxi_spi_nodes::Binding>,
-    /// The Zero 3's CCU and SID, for the CPUs' clock read at boot (100004-KRN-0372).
-    pub cpu_clock: Option<crate::sunxi_cpu_clock::Binding>,
 }
 
 // The EHCI nodes found, each after a space, or ` -1` when none was (100004-KRN-0314).
@@ -308,6 +308,11 @@ pub fn platform_nodes() -> Nodes {
     if let Some(tree) = object(PLATFORM_DEVICE_TREE, 0) {
         if let Some(t) = crate::fdt::Tree::open(tree.1.as_slice()) {
             found.dwc3 = crate::dwc3_platform::find(&t, table.1.as_slice());
+            found.cpu_clock = match crate::sunxi_cpu_clock::find(&t, table.1.as_slice()) {
+                Ok(binding) => Some(binding),
+                Err(crate::sunxi_cpu_clock::Refusal::Board) => None,
+                Err(why) => { mind::println!("[INIT] THE CPUS' CLOCK NOT READ: THE {:?} IS NOT IN THE TABLE WITH ITS RANGE", why); None }
+            };
             found.a733_ehci = crate::a733_usb::find(&t, table.1.as_slice());
             found.a733_gmac = match crate::a733_gmac::find(&t, table.1.as_slice()) {
                 Ok(binding) => binding,
@@ -330,11 +335,6 @@ pub fn platform_nodes() -> Nodes {
                 Err(reason) => { mind::println!("[INIT] SPI BUS BINDING REFUSED: {}", reason); None }
             };
             jr510_refusals(&found.jr510, table.1.as_slice());
-            found.cpu_clock = match crate::sunxi_cpu_clock::find(&t, table.1.as_slice()) {
-                Ok(binding) => Some(binding),
-                Err(crate::sunxi_cpu_clock::Refusal::Board) => None,
-                Err(why) => { mind::println!("[INIT] THE CPUS' CLOCK NOT READ: THE {:?} IS NOT IN THE TABLE WITH ITS RANGE", why); None }
-            };
             for node in found.a733_ehci.into_iter().flatten() {
                 if let Some(free) = found.ehci.iter_mut().find(|e| e.is_none()) { *free = Some((node, true)); }
             }

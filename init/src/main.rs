@@ -19,6 +19,8 @@ mod sunxi_codec_setup;
 mod cir;
 #[path = "../../sunxi_display/src/ccu.rs"]
 mod display_ccu;
+#[path = "../../common/sunxi_cpu_clock.rs"]
+mod sunxi_cpu_clock;
 #[path = "../../common/fdt.rs"]
 #[allow(dead_code)]
 mod fdt;
@@ -38,8 +40,6 @@ mod sunxi_i2c_clients;
 mod sunxi_spi_nodes;
 #[path = "../../common/sunxi_spi_clients.rs"]
 mod sunxi_spi_clients;
-#[path = "../../common/sunxi_cpu_clock.rs"]
-mod sunxi_cpu_clock;
 // The broker's own reading of a `proxy-only` line (104000-NET-0121), so that init needs no second parser.
 #[path = "../../netpolicy/src/mode.rs"]
 #[allow(dead_code)]
@@ -192,18 +192,6 @@ const DISPLAY_THIRD_SCREEN: (usize, usize) = (0x240_0000, 0x140_0000);
 fn node_update(node: usize, offset: usize, mask: u32, value: u32) -> core::result::Result<u32, mind::sys::Error> {
     if hardware::never_lent(node) { mind::println!("[INIT] NODE {} IS NEVER WRITTEN: REFUSED", node); return Err(mind::sys::Error::Rights); }
     platform::node_update(node, offset, mask, value)
-}
-
-// The Zero 3's CPUs' clock, its source and the SID's speed grade in one line, from three reads that write nothing (100004-KRN-0372).
-fn cpu_clock_line(b: sunxi_cpu_clock::Binding) {
-    use sunxi_cpu_clock as c;
-    let read = || -> core::result::Result<(u32, u32, u32), mind::sys::Error> {
-        Ok((node_update(b.ccu, c::PLL_CPUX_CTRL, 0, 0)?, node_update(b.ccu, c::CPU_AXI_CFG, 0, 0)?, node_update(b.sid, c::SPEED_GRADE, 0, 0)? & c::SPEED_GRADE_MASK))
-    };
-    match read() {
-        Ok((pll, axi, grade)) => { let mut line = mind::util::FixedBuf::<320>::new(); let _ = c::line(&mut line, pll, axi, grade); mind::println!("[INIT] {}", line.as_str()); }
-        Err(e) => mind::println!("[INIT] THE CPUS' CLOCK NOT READ ({:?})", e),
-    }
 }
 
 struct Minted { slots: [usize; SPAWN_GRANTS_MAX], count: usize }
@@ -3527,6 +3515,18 @@ fn framebuffer_at() -> u64 {
     at
 }
 
+// The Zero 3's CPUs' clock, its source and the SID's speed grade in one line, from three reads that write nothing (100004-KRN-0372).
+fn cpu_clock_line(b: sunxi_cpu_clock::Binding) {
+    use sunxi_cpu_clock as c;
+    let read = || -> core::result::Result<(u32, u32, u32), mind::sys::Error> {
+        Ok((node_update(b.ccu, c::PLL_CPUX_CTRL, 0, 0)?, node_update(b.ccu, c::CPU_AXI_CFG, 0, 0)?, node_update(b.sid, c::SPEED_GRADE, 0, 0)? & c::SPEED_GRADE_MASK))
+    };
+    match read() {
+        Ok((pll, axi, grade)) => { let mut line = mind::util::FixedBuf::<320>::new(); let _ = c::line(&mut line, pll, axi, grade); mind::println!("[INIT] {}", line.as_str()); }
+        Err(e) => mind::println!("[INIT] THE CPUS' CLOCK NOT READ ({:?})", e),
+    }
+}
+
 fn boot(info: &'static BootInfo) {
     let screen_mib = (info.stride * info.height * 4).div_ceil(1 << 20) as u16;
     let mut init = Init { plans: [None; UNITS], pids: [0; UNITS], dma: [None; UNITS], devices: [None; UNITS], others: [None; UNITS], keepers: [None; UNITS], restarts: [[0; RESTART_BUDGET]; UNITS], quarantined: [false; UNITS], cool: [(0, 0); UNITS], starts: [0; UNITS], stopped: [false; UNITS], missing: [false; UNITS], screen_mib, fb: (framebuffer_at(), info.stride * info.height * 4, info.width, info.height), store: None, store_part: None,
@@ -3547,8 +3547,6 @@ fn boot(info: &'static BootInfo) {
     }
     // The devices outside PCI init may lend, by their compatible strings (100000-KRN-0171).
     init.nodes = hardware::platform_nodes();
-    // The Zero 3's CPU clock, read with mask 0 and written nowhere (100004-KRN-0372, for MOB's 100004-MOB-0032).
-    if let Some(binding) = init.nodes.cpu_clock { cpu_clock_line(binding); }
     // The second console channel (100004-KRN-0378): the kernel opens the H5's UART1 for it; no other board has one.
     if cfg!(target_arch = "aarch64") {
         match platform::cap(PLATFORM_CONSOLE, 1, 0) {
@@ -3556,6 +3554,8 @@ fn boot(info: &'static BootInfo) {
             Err(error) => mind::println!("[INIT] SECOND CONSOLE CHANNEL: NONE ({:?})", error),
         }
     }
+    // The Zero 3's CPU clock, read with mask 0 and written nowhere (100004-KRN-0372, for MOB's 100004-MOB-0032).
+    if let Some(binding) = init.nodes.cpu_clock { cpu_clock_line(binding); }
     // The launch record, as the bootloader printed it on the serial line, into the system log (350-UPD-0004, MC-9.5).
     {
         let (launch, slot) = (&info.launch, &info.boot_slot);
