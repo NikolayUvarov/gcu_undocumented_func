@@ -737,3 +737,35 @@ and the card mounted. At 20:20:39 and 20:30:24 respectively all 1,969
 archived files matched SHA-256. Both complete inventories had identical
 1,970 entries including the same extra metadata. The one-week FASTBOOT
 binding remained registered but inactive in Android.
+
+### Twelfth RAM boot, SDCC2 source selection (2026-12-19 UTC)
+
+The [SDM660 source table](https://github.com/torvalds/linux/blob/v6.12/drivers/clk/qcom/gcc-sdm660.c#L728-L750)
+places the SDCC2 APPS RCG at GCC+0x14010. The XO selector is
+[zero](https://github.com/torvalds/linux/blob/v6.12/drivers/clk/qcom/gcc-sdm660.c#L239-L244).
+Use the [divider encoding](https://github.com/torvalds/linux/blob/v6.12/drivers/clk/qcom/clk-rcg.h#L9)
+and [RCG2 fields](https://github.com/torvalds/linux/blob/v6.12/drivers/clk/qcom/clk-rcg2.c#L22-L46)
+with [M/N/D programming](https://github.com/torvalds/linux/blob/v6.12/drivers/clk/qcom/clk-rcg2.c#L383-L418)
+(Linux v6.12, GPL-2.0, register facts). For 400 kHz the masked CFG is
+0x2017 and the low bytes are 01 fc fb. For 144 kHz these are 0x201f
+and 03 e9 e6. The [source probe](../../tools/nitrogen_probe/README.md)
+only compares the current state to those values.
+
+On LEG9, 228ef9295 passed 21 model tests, two on the decompressed
+payload and six wrapper/QEMU tests. Temporary image SHA-256
+`214e7f6e6c50e846acae278899b1ec95728cf23a425450b0caa53d55d29a8d7a`.
+The isolated guest started the RAM boot at 20:39:44.371 and returned
+OKAY at 20:39:44.509. Camera samples show light at 20:40:07, dark at
+20:40:09 and Mi at 20:40:11. SHA-256 of the 54 frame list
+`67a0c338570a17f09026c9044011ee8112a7518c24b2f07f34be3705c8e743b9`.
+
+The elapsed time fits 24 seconds. That path requires both branches
+disabled and halted, CMD equal to root off, stable fields, XO selected
+and CFG divider encoding 0 or 1 without fractional or hardware mode.
+The boot did not establish an identification clock or send SD commands.
+No pin rate was measured. Simply enabling APPS with this inherited
+setting would not select the 400 kHz entry.
+
+Android reported boot complete at 20:40:51 with the same mounted card.
+At 20:41:42 the 1,969 archived file hashes matched and the entire
+inventory matched boot 11 byte for byte. The FASTBOOT binding was idle.
