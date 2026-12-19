@@ -55,7 +55,7 @@ map_ready:
     udf     #0
     .endif
     .ifdef SDC2_SOURCE
-    /* Read only the two SDCC2 branches and their RCG2 on nitrogen. */
+    /* Check the two SDCC2 branches and their RCG2 on nitrogen. */
     movz    x5, #0x4000
     movk    x5, #0x11, lsl #16
     mov     w2, #6
@@ -100,6 +100,77 @@ map_ready:
     mov     w2, #24
     mov     w13, #0x371f
     orr     w13, w13, #0x100000
+    .ifdef SDC2_GATED
+    /* Only replace the observed XO setting, preserving every unrelated bit. */
+    and     w15, w9, w13
+    cmp     w15, #1
+    b.hi    delay
+    bic     w15, w9, w13
+    mov     w16, #0x2017
+    orr     w15, w15, w16
+    .macro field reg, saved, low
+    bic     \reg, \saved, #255
+    mov     w16, #\low
+    orr     \reg, \reg, w16
+    .endm
+    field   w17, w10, 1
+    field   w19, w11, 252
+    field   w20, w12, 251
+    .macro update cfg, m, n, d
+    str     \m, [x5, #24]
+    str     \n, [x5, #28]
+    str     \d, [x5, #32]
+    str     \cfg, [x5, #20]
+    dsb     sy
+    mov     w16, #1
+    str     w16, [x5, #16]
+    dsb     sy
+    mov     w16, #4096
+1:  ldr     w13, [x5, #16]
+    tbz     w13, #0, 2f
+    subs    w16, w16, #1
+    b.ne    1b
+    b       delay
+2:  dsb     sy
+    cmp     w13, w14
+    b.ne    delay
+    .endm
+    .macro compare off, reg, fail
+    ldr     w13, [x5, #\off]
+    dsb     sy
+    cmp     w13, \reg
+    b.ne    \fail
+    .endm
+    .macro halted
+    ldr     w13, [x5, #4]
+    and     w13, w13, #0x80000001
+    cmp     w13, w14
+    b.ne    delay
+    ldr     w13, [x5, #8]
+    and     w13, w13, #0x80000001
+    cmp     w13, w14
+    b.ne    delay
+    .endm
+    mov     w2, #30
+    update  w15, w17, w19, w20
+    halted
+    mov     w21, #36
+    compare 20, w15, restore_source
+    compare 24, w17, restore_source
+    compare 28, w19, restore_source
+    compare 32, w20, restore_source
+    mov     w21, #48
+restore_source:
+    mov     w2, #42
+    update  w9, w10, w11, w12
+    halted
+    compare 20, w9, delay
+    compare 24, w10, delay
+    compare 28, w11, delay
+    compare 32, w12, delay
+    mov     w2, w21
+    b       delay
+    .else
     and     w9, w9, w13
     cbz     w9, delay
     cmp     w9, #1
@@ -127,6 +198,7 @@ compare_mnd:
     cmp     w10, w13
     csel    w2, w14, w2, eq
     b       delay
+    .endif
     .else
     /* Only the v3 observer image can submit peripheral reads. */
     movz    x5, #0xf000
