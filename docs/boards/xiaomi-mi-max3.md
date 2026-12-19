@@ -1003,3 +1003,20 @@ of the entire JSON failed because the array of additions came from
 an unordered set. Separately checking the complete path-to-hash map,
 sorted additions, empty change list and empty missing list succeeded.
 Do not compare serializations of unordered lists as evidence of loss.
+
+### Twenty-third RAM boot, two independent stops (2026-12-19 UTC)
+
+On LEG9 12d713a52 passed 43 Unicorn tests, three on the unpacked
+executable, and seven wrapper/QEMU tests. Image SHA-256
+`97c04bb393e6274f9ff34da5a253c0c63ec2c89624e607fde68b18c108a95638`.
+The guest sent the request at 22:35:00.951 and returned OKAY at
+22:35:01.092. The Android mount was back by 22:39:13. The median
+of seven samples was 214.561 s (214.548 to 214.573). This fits
+210 s. That path reads exactly 2 twice at each stop limit, exactly
+3 on internal enable without a divider, unchanged power and five
+high inputs. The saved full clock, pad and GCC words match after
+restoration. The result suggests that waiting for 0 at stop was a
+bad criterion on this board. It remains indirect. No clock edge,
+card response, SD sector or MIND handoff has been demonstrated.
+At 22:40:05 the complete 1,985-entry path and digest map matched
+boot 22, as did sorted additions, missing and changed sets.
