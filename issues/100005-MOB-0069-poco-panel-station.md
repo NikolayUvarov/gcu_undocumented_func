@@ -559,3 +559,18 @@ on the paired USB trial. Keep one outstanding RAM response at most,
 consume the responder at the limit and record the direction of each
 accepted transfer. Compare the external display and the service trace
 before assigning a cause. Keep both radio and file dispatch disabled.
+
+### B86 and A87 (2026-12-19)
+
+The [three-reply run](../hwdocs/jr510-wcn3990.md) logged three RAM
+reads and no writes. The desktop was visible in three samples over
+168 s. The [board log](../docs/boards/poco-c40-wifi.md) records a
+host-side USB close stall, recovery through the Windows serial port,
+and the subsequent successful USB update to A87 with WCN disabled.
+
+Both trees passed 190 Rust tests each, with 76 and 61 loader tests.
+AAVMF covered both forward transitions and fallback on a missing
+confirmation or modified payload, followed by fsck. All 32 saved
+trial rings passed the USB route check and failed the wireless one.
+Keep open for the remaining replies, station association and a
+verified wireless Effector heartbeat.

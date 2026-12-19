@@ -40,6 +40,8 @@ the boot record sequence and the signed channel timestamp version.
 | Dec 19 | A83 | USB default at 3.044 s, heartbeat accepted at 5.088 s. BOOT0 sequence 227 confirmed at 6.606 s with WCN off. Desktop visible at 17:24:32 and 17:25:57. |
 | Dec 19 | B84 | USB heartbeat at 5.803 s, BOOT1 sequence 230 confirmed at 7.519 s. First RAM read reply at 9.226 s, no further dispatch, WCN exit at 9.258 s. Desktop visible at 17:51:19, 17:51:43 and 17:52:50. |
 | Dec 19 | A85 | USB default at 4.135 s, heartbeat accepted at 5.114 s. BOOT0 sequence 233 confirmed at 6.619 s with WCN off. Desktop visible at 18:01:39 and 18:03:10. |
+| Dec 19 | B86 | USB heartbeat at 189.389 s, BOOT1 sequence 236 confirmed at 189.643 s. Third RAM read reply at 9.244 s, no further dispatch, WCN exit at 9.275 s. Desktop visible at 18:40:09, 18:41:05 and 18:42:57. |
+| Dec 19 | A87 | USB default at 4.084 s, heartbeat accepted at 5.130 s. BOOT0 sequence 239 confirmed at 6.663 s with WCN off. Desktop visible at 18:48:41 and 18:50:17. |
 
 The raw logs stay local because they include unit identifiers. Uptime in
 the log and UTC from the external camera are separate clocks. Two
@@ -70,7 +72,7 @@ camera frames bound an observed change but cannot date a register write.
    replacement. B62 through A65 carry timestamp versions 48 through 51.
 4. Exercise the new trial, unconfirmed fallback, modified payload
    fallback and filesystem check on a disposable AAVMF volume. Each
-   transition from 61 through 85 passed. These checks cover the loader and
+   transition from 61 through 87 passed. These checks cover the loader and
    slots on the emulator. Confirm each physical install independently
    with [the USB updater](../../tools/jr510_uboot/effector_update.py),
    the matching manifest, slot record and completed operation.
@@ -103,10 +105,28 @@ stay disconnected, the route must be card 2 when Effector accepts the
 heartbeat, and the log must show no intervening wired link or loss of
 the lease. See the [route validator](../../tools/jr510_uboot/effector_update.py)
 and [station checks](../../issues/100005-MOB-0065-poco-station-service.md).
-On Dec 19, replaying the thirty original rings from B56 to A85
+On Dec 19, replaying the thirty-two original rings from B56 to A87
 through `check_route` in c4a02eab5 with `trial=True` accepted USB
 and rejected Wi-Fi for every boot. The panel
 diagnostics themselves do not expose a station.
+
+## Cable recovery on the B86 to A87 transition
+
+On Dec 19 the WSL 6.6.87.2 host logged `vhci_hcd: the urb (seqnum
+549344) was already given back`, then a closed connection and
+`acm_start_wb - usb_submit_urb(write bulk) failed: -19`. The relay
+was in state D. Its kernel stack showed `usb_poison_urb`, `cdc_acm`,
+`tty_port_shutdown` and `tty_release` during close. The virtual port
+table reported empty sockets while the old device remained in sysfs.
+Windows still saw the phone on a serial port with no USB/IP client.
+
+After stopping automatic reattachment for this unit, a local bench
+adapter matched the enrolled serial and Windows USB instance before
+opening the serial port. It passed the byte stream to the wired
+relay with the same framing and Effector destination filter. B86
+then received its first USB route at 162.383 s. The same adapter
+carried the A87 update and reconnected without handset input.
+This adapter is local to the bench. The WSL driver is still blocked.
 
 ## Evidence fingerprints
 
@@ -227,3 +247,12 @@ photos give UTC hour, minute and second. See the table above for dates.
 | A85 USB ring | `491a7d67ce1c51f3d6f505ec1834c2f6178b9af7e87e6e7c55aa76393eee43c2` |
 | poco-85frame-180110-180139.jpg | `a46af542ed1cd1726abbe0aac25570e1567898709a7d7d5258ae989ca292cd2a` |
 | poco-85frame-180305-180310.jpg | `b06513cecf1cf0f4a296f6291c675bcebcd11d5fbb8be6807ef5358a5757d43b` |
+| B86 USB ring | `98e87eaa8aba6cd6e948eb35be581e7f9a6da0093ab24c2e92360288c9bc2a2e` |
+| 85 to 86 AAVMF | `687dcb5638a7dbc2c7eca2ce8c2d2f93af640e442f327f8b3c9b51af494ba9a0` |
+| 86 to 87 AAVMF | `50818fc4d49bbae33188db46b69ad13248128bf3380fbf933eb8fc4b15da0133` |
+| poco-86frame-183958-184009.jpg | `c081ffc2b4a3e9e8bfc253fabba1ed0debd0d88fb4f8636fe8257b37aa5dfa1f` |
+| poco-86frame-183958-184105.jpg | `343781e3d73fe6bccdbab5e472ec02d8ee2b104358568c92b78cda8896a63955` |
+| poco-86frame-184250-184257.jpg | `2e66d46f75e0a5c4a414467111794d87e3439bcea52668122e0ad4327b825280` |
+| A87 USB ring | `12b87b707aed8e78f7628ed713610fe4cc6f94745de6db8a67d2fc99ec810477` |
+| poco-87frame-184815-184841.jpg | `9028c84ed0817761ccc5c13443d09c8d067200491048517aa18c4ecaf09cf279` |
+| poco-87frame-185011-185017.jpg | `a279eee77594a4c3dc299dc787a567cef377927df3011af84c345cafdf14e8d1` |
