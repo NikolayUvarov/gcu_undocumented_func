@@ -406,3 +406,14 @@ Only the two snapshot paths are eligible. Consume the storage service
 on that request, validate the response and stop at an empty GLINK TX
 queue. Exclude allocation, transfer and radio requests. Verify USB
 confirmation, the physical screen and the return to the control slot.
+
+B74 (7481ffbd0, paired 7bf99c75a) confirmed BOOT1 sequence 200.
+The validated OPEN reply drained from GLINK TX 5 ms after the
+locator reply. The desktop remained visible in two camera samples
+92 s apart. A75 restored BOOT0 sequence 203 and the WCN-off control
+through USB. Both sets of 178 Rust checks passed, alongside 76 and
+61 loader tests respectively. AAVMF verified both transitions,
+unconfirmed and modified fallback, and filesystem checks. See the
+[board log](../docs/boards/poco-c40-wifi.md) for evidence and limits.
+Next distinguish subsequent request types before allowing more RAM
+service traffic. No wireless lease or server connection yet.
