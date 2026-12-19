@@ -1,6 +1,6 @@
-# 100004-NET-0107 — `timed` sets the clock every 6 hours, not every minute, and leaves an offset under half a second
+# 100004-NET-0107 — `timed` sets the clock every 6 hours, not every minute, and leaves an offset under half a second — done
 
-**Type:** `timed` · **Owner:** `NET` · **Priority:** P2 · **Status:** in progress (2026-12-03: in `main` since round 202, 0a15309711ae; MOB's run on the board waits) · **Blocked by:** — · **Main task:** [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-12.3
+**Type:** `timed` · **Owner:** `NET` · **Priority:** P2 · **Status:** done (2026-12-13) · **Blocked by:** — · **Main task:** [100004](../issues/100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-12.3
 
 ## Problem
 
@@ -24,7 +24,7 @@ That is about 1,440 writes to the card and 1,440 to the RTC a day.
 
 - [x] `timed` builds for x86 and aarch64 with no warning.
 - [x] The QEMU `net` suite's `timed_check` passes on both architectures (round 202's gate, green on 0a15309711ae). Its RTC starts two years behind, so the first set is still made.
-- [ ] On the Zero 3: one set at boot, then none within the next hour; the floor is stored once (MOB's run). Not claimed until seen.
+- [x] On the Zero 3: one set at boot, then none within the next hour; the floor is stored once (MOB's run, 2026-12-13). Not claimed until seen.
 
 ## Progress
 
@@ -33,7 +33,15 @@ That is about 1,440 writes to the card and 1,440 to the RTC a day.
 - `docs/profile/clocks.md`'s "When" line names the minute's limit and the offset left alone.
 - **Run here, x86 QEMU, `--suites net`:** 26 checks passed, `timed_check` among them. Its first set took the clock from 2024 to the host's time, 0.6 s apart. A sleep across the step lasted 25 002 ms. The wlansim fixtures' checks were skipped, as `scripts/x86_fixtures.sh` was not run here.
 
+## Progress — 2026-12-13: the Zero 3's hour (MOB)
+
+On release 202612130807, exact `main` 7ffb81e37 (booted 08:12:23 UTC; boot log collected by Effector at 09:16, 75287 bytes, SHA-256 `25300864fe1886fa583909a036e2140c7d75742c9e129560f58b24f94fe0fa48`): `[TIMED] SET 2026-12-13 08:12:47 (… -535 MS), 3 OF 4 SERVERS AGREED` at 26.762 s and `THE FLOOR IS NOW 2026-12-13 08:12:47, STORED IN system/timed/floor` at 26.866 s; then no other `SET` and no other floor line through 3780 s. One set at boot, none within the hour, the floor stored once: the board's criterion is met for this board and build (MC-12.1).
+
 ## Related
 
 - 100004-NET-0105: the grant that no longer ends after an hour, which MOB's run showed.
 - Other services' long sleeps were looked at. Each is an idle loop or a wait under a minute, so no other service waits on a long one.
+
+## Resolution
+
+The board's criterion met on the Zero 3 with exact `main` 7ffb81e37 (release 202612130807, 2026-12-13): one set at boot, none within the next 63 minutes, the floor stored once (Progress).

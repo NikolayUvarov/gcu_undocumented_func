@@ -139,11 +139,13 @@ pub const MSM_CKO_SEL_FB_CLK: u16 = 3 << 1;
 /// The PHY's settings for pixel clocks up to `max_khz` at 8 bits a colour.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PhySetting { pub max_khz: u32, pub cpce: u16, pub gmp: u16, pub curr: u16, pub symbol: u16, pub term: u16, pub vlev: u16 }
-/// The H616's, up to 148.5 MHz: the TMDS rates phase 1 drives (the tables go on to 594 MHz).
-pub const H616_PHY: [PhySetting; 3] = [
+/// The H616's, up to 148.5 MHz as phase 1 drove them, then to 297 MHz (a 2560x1440 monitor's 241.5 MHz) from Linux
+/// v6.12's sun50i_h6 tables in sun8i_hdmi_phy.c (100004-DRV-0148).
+pub const H616_PHY: [PhySetting; 4] = [
     PhySetting { max_khz: 27_000, cpce: 0x00B3, gmp: 0x0003, curr: 0x0012, symbol: 0x8009, term: 0x0007, vlev: 0x02B0 },
     PhySetting { max_khz: 74_250, cpce: 0x0072, gmp: 0x0003, curr: 0x0013, symbol: 0x8019, term: 0x0004, vlev: 0x0290 },
     PhySetting { max_khz: 148_500, cpce: 0x0051, gmp: 0x0003, curr: 0x0019, symbol: 0x8019, term: 0x0004, vlev: 0x0290 },
+    PhySetting { max_khz: 297_000, cpce: 0x0040, gmp: 0x0003, curr: 0x0019, symbol: 0x8039, term: 0x0005, vlev: 0x01AB },
 ];
 /// The setting for a pixel clock: the first whose bound it is within, as Linux matches them.
 pub fn phy_setting(pixel_khz: u32) -> Option<PhySetting> { H616_PHY.into_iter().find(|s| pixel_khz <= s.max_khz) }

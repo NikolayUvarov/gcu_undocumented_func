@@ -1,12 +1,13 @@
 //! bt_hci's driver logic apart from its I/O (700-BLT-0005), so that the whole start and loop run on the host against a
-//! scripted controller before hardware sees them: the bring-up (reset, version, a Realtek patch, the address), then
-//! one of two paths.
+//! scripted controller before hardware sees them: the bring-up (reset, version, a Realtek patch or a Broadcom's name,
+//! the address; over USB or a UART, uart.rs), then one of two paths.
 //! - **Quiet** (no device listed, no listening asked): the two commands main's bt_hci sent last (the event mask and the
 //!   inquiry mode), then nothing more: no polling of usb_host at all, as main's bt_hci did for weeks on the DEXP and
 //!   the Ryzen.
 //! - **Active**: the host stack. The event endpoint is polled every 20 ms (2 ms while a link is up), the bulk IN endpoint
 //!   only while a link is up; every command is answered or given up after its time, none is retried.
 use crate::acl;
+use crate::bcm;
 use crate::buf::{Addr, LINE};
 use crate::hci;
 use crate::rtl;
@@ -132,6 +133,22 @@ impl Bring {
         Ok(())
     }
 
+    /// A Broadcom controller (100004-BLT-0016): its chip and firmware named, its name asked (a controller that does not
+    /// answer it is still brought up). Its patchram and a faster rate are not done yet (bcm.rs, the issue's plan).
+    fn broadcom(&mut self, port: &mut dyn Port, v: &hci::Version) -> Result<(), Fail> {
+        let (major, minor, build, rev) = bcm::firmware(v.lmp_subver, v.hci_rev);
+        port.say(format_args!("BROADCOM {} ({:03}.{:03}.{:03}) BUILD {:04}: ITS ROM'S FIRMWARE, NO PATCHRAM LOADED", bcm::chip(v.lmp_subver).unwrap_or("CHIP NOT KNOWN"), major, minor, build, rev));
+        match self.command(port, hci::READ_LOCAL_NAME, &[]) {
+            Ok(ret) => match hci::local_name(ret) {
+                Some(name) => port.say(format_args!("LOCAL NAME \"{}\"", core::str::from_utf8(name).unwrap_or("(NOT UTF-8)"))),
+                None => port.say(format_args!("LOCAL NAME: A SHORT ANSWER")),
+            },
+            Err(Fail::Port(e)) => return Err(Fail::Port(e)),
+            Err(e) => port.say(format_args!("LOCAL NAME NOT READ: {:?}", e)),
+        }
+        Ok(())
+    }
+
     /// The controller brought up as main's bt_hci did: the first poll, a reset, its version, the patch for an
     /// unpatched RTL8821C or RTL8852B, its address (as HCI carries it, least significant byte first).
     pub fn up(&mut self, port: &mut dyn Port, scratch: &mut [u8]) -> Result<Addr, Fail> {
@@ -139,12 +156,15 @@ impl Bring {
         port.events(&mut |_| {}).map_err(Fail::Port)?;
         self.command(port, hci::RESET, &[])?;
         let v = self.version(port)?;
-        port.say(format_args!("VERSION: HCI {} REVISION {:04X}, LMP {} SUBVERSION {:04X}, MANUFACTURER {:04X}", v.hci, v.hci_rev, v.lmp, v.lmp_subver, v.manufacturer));
+        port.say(format_args!("VERSION: HCI {} REVISION {:04X}, LMP {} SUBVERSION {:04X}, MANUFACTURER {:04X} (CORE {}, {})", v.hci, v.hci_rev, v.lmp, v.lmp_subver, v.manufacturer,
+            hci::core_version(v.hci), hci::manufacturer(v.manufacturer)));
         let unpatched = [rtl::RTL8821C, rtl::RTL8852B].into_iter().find(|c| (v.manufacturer, v.lmp_subver, v.hci_rev) == (rtl::MANUFACTURER, c.lmp_subver, c.hci_rev));
         if let Some(c) = unpatched {
             self.patch(port, &c, scratch)?;
             let v = self.version(port)?;
             port.say(format_args!("{} PATCHED: LMP SUBVERSION {:04X}, HCI REVISION {:04X}", c.name, v.lmp_subver, v.hci_rev));
+        } else if v.manufacturer == bcm::MANUFACTURER {
+            self.broadcom(port, &v)?;
         } else {
             port.say(format_args!("NOT AN UNPATCHED RTL8821C OR RTL8852B: NO PATCH"));
         }

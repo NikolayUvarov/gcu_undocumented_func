@@ -270,6 +270,8 @@ Handoff 50 adds `sunxi_spi` and `spi_nor`, the Allwinner boards' SPI bus service
 
 Handoff 51 adds `nvt_ts`, the POCO C40's touch panel, after `pmic_keys` and last before the shell (100005-KRN-0361, for 100005-MOB-0043; first written as handoff 49, renumbered above 0366's and 0368's by KRN's order of landing): 66 images, `BootInfo` 1608 bytes. The first layout used syscall ABI 46. The SD trial keeps ABI 47 and the same ordered boot image list. Its events are `pointer_absolute`, as a tablet's.
 
+Handoff 53 adds `sunxi_ths`, the Allwinner boards' thermal sensor driver, after `spi_nor` (100004-KRN-0371; first written as handoff 51, renumbered above 0361's and 0359's): 68 images, `BootInfo` 1640 bytes.
+
 `boot_flags` (173-KRN-0036) holds `BOOT_SAFE` when Esc or S was pressed at the loader, before or within the second it waits
 after `ESC OR S WITHIN 1 S`. init then ignores `data/services.txt`. The kernel sets three more in each task's copy, each a freeze's evidence for init's safe start: `BOOT_WATCHDOG_RESTARTED` (the platform's watchdog restarted the last run, 000-KRN-0217), `BOOT_LAST_RUN_FAULTED` (the kernel recorded a fault of its own as the last run of this slot stopped, 801-KRN-0261) and `BOOT_LAST_END_HARDWARE` (ABI 45: the AMD FCH's S5 reset status names a thermal trip, a CPU shutdown, a sync flood, a parity error, the failed-boot timer or the watchdog, 213-KRN-0329). On an AMD FCH the kernel says the record's every bit at boot (`MIND CORE KERNEL: THE LAST END: AMD FCH S5 RESET STATUS 0x…: …`) and writes it back to clear it, as Linux does; another system run in between may have cleared it first.
 

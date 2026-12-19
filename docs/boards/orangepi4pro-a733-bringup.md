@@ -215,6 +215,22 @@ The SD boot script still selected Ubuntu except for the one-shot.
   on all three ports. On the Ubuntu NVMe root the application files
   and startup units were checked offline only.
 
+### Thermal sensors and CPU clocks under MIND, trials 16 and 17 (2026-12-16)
+
+[205-DRV-0153](../../issues/205-DRV-0153-the-a733s-thermal-sensors-in-sunxi-ths.md) has the hashes and lines. The board is now cardless: SPI U-Boot starts Ubuntu from NVMe, and `UOVNEXT.BIN` on the EFI partition requests one MIND boot. Radiators and a fan were fitted on 2026-12-15.
+
+- `sunxi_ths` wrote the SID's calibration. The words were 0x07ee07ef 0x07f907f3 0x000007eb, exactly Linux's.
+- It read five sensors: big CPUs, DDR, NPU, little CPUs and GPU. Over six minutes of the Live desktop the readings fell from 35.5–37.5 °C to 31.6–33.6 °C, and every sensor kept sampling. Ubuntu under the recorder's load read 43–56 °C. The two runs are not a matched load.
+- The firmware leaves both CPU clusters at 1014 MHz (PLL N 39 from the 26 MHz crystal) and the DSU at 780 MHz. MIND changes neither. Linux runs them at 1794 and 2002 MHz.
+- Trial 16 found two faults. +0x20 is a write-to-clear status, which the driver had read back as an enable; this is now fixed. The HYM8563 had its low-voltage flag set with no time server, so TLS failed and the Live agent never connected.
+- For trials:
+  - write Ubuntu's synchronised clock to /dev/rtc0 (`hwclock -w`) before arming;
+  - package with `--time-server` so that timed can set the clock;
+  - keep the effector485 cable (COM17) as the return path. The Effector server has no reboot operation for this agent.
+- No thermal protection beyond logging was exercised: no trip was reached. The passive-trip load limit waits for KRN.
+- **No RTC backup cell.** The maintainer's word to MOB, 2026-12-16, about 07:00 UTC, was «Батарейки нет». A cold power-off loses the HYM8563's time, so MIND needs timed's NTP servers after a cold start.
+- The shared window at 10:37 UTC repeated the readings. A `--trial` image keeps the Live agent from connecting (`TRIAL IDENTITY REFUSED: NO KEPT AGENT ID`). init then restarted the board into Ubuntu 10.5 min after READY, by itself.
+
 ### Linux peripheral reference after trial 14
 
 On this uncooled board, Ubuntu 5.15.147 exposed two cpufreq-dt

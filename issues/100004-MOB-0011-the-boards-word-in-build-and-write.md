@@ -36,4 +36,4 @@
 
 ## Related
 
-[100004-MOB-0001](100004-MOB-0001-the-boards-sd-card.md), [100004-MOB-0002](../issues-done/100004-MOB-0002-the-first-boot-on-the-h5.done), [100004-MOB-0003](100004-MOB-0003-the-first-boot-on-the-h618.md), [100004-MOB-0004](100004-MOB-0004-effector-to-the-boards-over-their-uart.md) (`uart` in the card's `link.conf`), [docs/write-disk.md](../docs/write-disk.md).
+[100004-MOB-0001](100004-MOB-0001-the-boards-sd-card.md), [100004-MOB-0002](../issues-done/100004-MOB-0002-the-first-boot-on-the-h5.done), [100004-MOB-0003](../issues-done/100004-MOB-0003-the-first-boot-on-the-h618.done), [100004-MOB-0004](100004-MOB-0004-effector-to-the-boards-over-their-uart.md) (`uart` in the card's `link.conf`), [docs/write-disk.md](../docs/write-disk.md).

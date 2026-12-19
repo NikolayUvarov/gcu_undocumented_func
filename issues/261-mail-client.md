@@ -90,4 +90,4 @@
 
 ## Related
 
-[253](253-telegram-and-whatsapp-text-client.md) (secrets, media), [254](254-mastodon-text-client.md) and [255](255-text-web-browser.md) (HTML reduced to text), [257](257-full-text-editor.md) (composing).
+[253](253-telegram-and-whatsapp-text-client.md) (secrets, media), [254](254-mastodon-text-client.md) and [255](../issues-done/255-text-web-browser.done) (HTML reduced to text), [257](257-full-text-editor.md) (composing).
