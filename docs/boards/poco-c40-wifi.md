@@ -306,3 +306,20 @@ photos give UTC hour, minute and second. See the table above for dates.
 | 96 to 97 AAVMF | `d4951d89e00671dc0e011add64a521a823681c0cf2fe520acd3ed196a5b646a8` |
 | poco-96frame-210933-211021.jpg | `be8a80e394b82e79fe6507ea66dfecba5c2b67913716165c68dcf767235e1982` |
 | poco-96frame-211157-211202.jpg | `ce17c8108889c31aff111a565fa9851cb2bf0c81be4460fffb669b70ab726603` |
+
+## Manual entry longer than a survey lifetime (2026-12-19 UTC)
+
+The [join view](../../wifi/src/view.rs) can spend more than 15 seconds
+accepting input between a scan and a join. The old [survey
+code](../../wcn_wifi/src/survey.rs) at a5a135678 rejects even an
+otherwise matching BSS after that interval. B96 reported no remembered
+network. Its log does not demonstrate a slow manual join failure.
+
+The new driver checks the expired selection and repeats a passive scan
+on that channel only. A new complete survey must confirm the original
+peer before starting authentication. The join timer begins after the
+refresh. An unexpected scan completion stops the transport. A denied
+channel, wildcard, lost cache or unknown peer cannot trigger a refresh.
+On hardware wait at least 16 seconds before submitting a local selection.
+Check W8 JOIN RESCAN, the association and the IP route separately. Do
+not record the network name, passphrase or peer address in test reports.
