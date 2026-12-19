@@ -162,7 +162,8 @@ impl Agent {
             _ => { respond(conn, 409, "text/plain", b"refused\n", &[]); return Err("direct_not_authorized"); }
         };
         let (mut offset, mut piece, mut next_check) = (0u64, rest, now() as u64 + recheck_ms);
-        let mut chunk = [0u8; 4096];
+        // On the heap: a recheck that connects again (TLS, parse) runs below this frame, and the stack is 64 KiB.
+        let mut chunk = alloc::vec![0u8; 4096];
         let moved = loop {
             while piece.len() >= 32768 || (offset + piece.len() as u64 == size && !piece.is_empty()) {
                 let n = piece.len().min(32768);
@@ -404,7 +405,7 @@ impl Agent {
         match head.op.clone() {
             direct::SessionOp::Exec { command } => {
                 let (exit, out) = session_exec(command.trim(), o);
-                let mut buf = [0u8; 1024];
+                let mut buf = alloc::vec![0u8; 1024];
                 let json = wire::exec_result(&mut buf, exit as u64, &out, if exit == 0 { "" } else { "exit status 1" }).map(|j| String::from(core::str::from_utf8(j).unwrap_or(""))).unwrap_or_default();
                 respond(conn, 200, "application/json", json.as_bytes(), &[]);
                 self.session_done(&head, if exit == 0 { "completed" } else { "failed" }, exit as u64, if exit == 0 { "" } else { "exit_status" }, 0, String::new())
