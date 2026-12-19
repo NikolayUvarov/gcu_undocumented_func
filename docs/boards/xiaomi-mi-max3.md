@@ -353,6 +353,24 @@ passed. The first fault-injection run hit an unmodelled PSCI call on
 release failure. The corrected test stops at the reset entry, checks the
 zero delay and both release attempts. No change to the payload was needed.
 
+### Pad reader model checks (2026-12-19)
+
+The 12,288-byte `--sdc2-pads` image from f5d549dac has SHA-256
+`d5dcbfe708f2e32d900215618f58d23744dafc0920da8b80902fffa262ba4906`.
+On acc-1 through Effector, `python3 -B tools/nitrogen_probe/test_timer.py`
+passed five wrapper, timer and clock model tests. The QEMU delays in
+that suite exercise the timer and clock paths only.
+
+On LEG9 the register tests in `tools/nitrogen_probe/check_host.py`
+used the uncompressed payloads from this image and the host image above
+after checking both hashes. Two pad tests and three host and clock tests
+passed under Unicorn. The model saw two rounds of three 32-bit reads
+and no writes from the pad routine. It exercised both input levels,
+other mux and output settings, changed samples and all-ones reads.
+This image has not run on the handset. After the fourth RAM boot the
+Windows FASTBOOT share was removed. Android remained available over
+ADB with the public volume mounted.
+
 ## Boot options and evidence
 
 - [Xiaomi's product sheet](https://www.mi.com/global/max3/specs/) lists
