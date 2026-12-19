@@ -33,7 +33,7 @@ pub enum Mode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PanelStop { None, Power, Link, Hello, Announce, Locator, AfterLocator, StoragePause, StorageOpen, Discovery, Invalid }
+pub enum PanelStop { None, Power, Link, Hello, Announce, Locator, AfterLocator, StoragePause, StorageOpen, AfterOpen, Discovery, Invalid }
 
 // Reject misspelled panel trials before they can fall through to an ordinary radio probe.
 pub const fn panel_stop(probe: Option<&str>) -> PanelStop {
@@ -47,6 +47,7 @@ pub const fn panel_stop(probe: Option<&str>) -> PanelStop {
         b"panel-after-locator" => PanelStop::AfterLocator,
         b"panel-storage-pause" => PanelStop::StoragePause,
         b"panel-storage-open" => PanelStop::StorageOpen,
+        b"panel-after-open" => PanelStop::AfterOpen,
         b"panel-before-wlfw" => PanelStop::Discovery,
         [b'p', b'a', b'n', b'e', b'l', ..] => PanelStop::Invalid,
         _ => PanelStop::None,
