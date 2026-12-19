@@ -35,13 +35,13 @@ use smoltcp::socket::{dhcpv4, icmp, tcp, udp};
 use smoltcp::time::Instant;
 use smoltcp::wire::{EthernetAddress, HardwareAddress, IpAddress, IpCidr, IpEndpoint, Ipv4Address, Ipv4Cidr};
 use policy::{Access, Policy};
-use mind::network::BADGE_OPERATOR;
+use mind::network::{boot_badge, BoundRefusal, BADGE_OPERATOR, SOCKETS_TOTAL, SOCKET_BOUNDS};
 use socket::{Error, Protocol};
 
 const RECEIVED: usize = 9;
 const FRAME_MAX: usize = 1514;
-const SOCKETS: usize = 32; // all clients together
-const PER_CLIENT: usize = 8;
+const SOCKETS: usize = SOCKETS_TOTAL; // all clients together, with SOCKETS_BOOT_RESERVE kept for boot services (264-NET-0118)
+const CLOSING_MAX: usize = 16; // closing TCP sockets kept before the oldest is aborted, staying inside the 16 MiB quota
 const TCP_BUFFER: usize = 8192;
 // A connection a client opens receives into 128 KiB, a window scaled past 64 KiB: 8 KiB a round trip held the DEXP's downloads
 // to about 54 KB/s (801-NET-0088), and the Ryzen's sender waited on a 19 to 65 KB window a third of the time (801-NET-0092).
@@ -384,6 +384,8 @@ struct Stack {
     listeners: [Option<Listener>; SOCKETS],
     // The machine's name, sent in DHCP (000-NET-0050).
     name: name::Name,
+    // The policy's DNS resolver (`resolver A.B.C.D[:PORT]`, socket.wit 2.16); None uses the default card's DNS on 53.
+    resolver: Option<(u32, u16)>,
     lo: Lo,
 }
 
@@ -472,7 +474,7 @@ impl Link {
 impl Stack {
     fn new() -> Self {
         Self { links: [const { None }; CARDS], tried: [0; CARDS], turn: turn::Turn::new(), minute: 0, counted: [[0; 5]; CARDS], slots: [None; SOCKETS], generations: [0; SOCKETS], waiting: Vec::new(), closing: Vec::new(),
-               sequence: 0, next_port: EPHEMERAL, default: None, off: 0, preferred: None, listeners: [const { None }; SOCKETS], name: name::Name::new(), lo: Lo::new() }
+               sequence: 0, next_port: EPHEMERAL, default: None, off: 0, preferred: None, listeners: [const { None }; SOCKETS], name: name::Name::new(), resolver: None, lo: Lo::new() }
     }
 
     fn link(&mut self, index: usize) -> &mut Link { self.links[index].as_mut().expect("sockets live only on present links") }
@@ -756,42 +758,83 @@ impl Stack {
             _ => Err(Error::NoSocket),
         }
     }
+    fn admit(&self, owner: (u64, u16)) -> Result<(), BoundRefusal> {
+        let boot = boot_badge(owner.1);
+        let total_used = self.slots.iter().flatten().count();
+        let app_used = self.slots.iter().flatten().filter(|s| !boot_badge(s.owner.1)).count();
+        let client_used = self.slots.iter().flatten().filter(|s| s.owner == owner).count();
+        SOCKET_BOUNDS.admit(boot, total_used, app_used, client_used)
+    }
+    fn log_bound(owner: (u64, u16), why: BoundRefusal) {
+        match why {
+            BoundRefusal::ClientMax(max) =>
+                mind::println!("[NETSTACK] SOCKET REFUSED FOR PID {} (BADGE {}): CLIENT AT ITS {}-SOCKET BOUND (MC-5.2)", owner.0, owner.1, max),
+            BoundRefusal::BootReserve { app_max, reserve } =>
+                mind::println!("[NETSTACK] SOCKET REFUSED FOR PID {} (BADGE {}): APPLICATION POOL AT {} SOCKETS ({} RESERVED FOR BOOT SERVICES, MC-5.2)", owner.0, owner.1, app_max, reserve),
+            BoundRefusal::PoolMax(total) =>
+                mind::println!("[NETSTACK] SOCKET REFUSED FOR PID {} (BADGE {}): POOL AT {} SOCKETS (MC-5.2)", owner.0, owner.1, total),
+        }
+    }
     fn take(&mut self, owner: (u64, u16), kind: Kind, link: usize, handle: SocketHandle) -> Result<usize, Error> {
-        let full = self.slots.iter().flatten().filter(|s| s.owner == owner).count() >= PER_CLIENT;
-        let free = self.slots.iter().position(Option::is_none);
-        let (false, Some(index)) = (full, free) else { self.sockets(link).remove(handle); return Err(Error::Limit) };
+        if let Err(why) = self.admit(owner) {
+            Self::log_bound(owner, why);
+            self.sockets(link).remove(handle);
+            return Err(Error::Limit);
+        }
+        let Some(index) = self.slots.iter().position(Option::is_none) else {
+            Self::log_bound(owner, BoundRefusal::PoolMax(SOCKETS));
+            self.sockets(link).remove(handle);
+            return Err(Error::Limit);
+        };
         self.generations[index] = (self.generations[index] + 1) & 0xFF_FFFF;
         self.slots[index] = Some(Slot { owner, kind, link, handle, generation: self.generations[index], sent: 0, received: 0, got: 0, waiting: 0, stalled: false,
                                        opened: now_ms(), reads: 0, full: 0, acked: 0, acked_ms: 0, quiet: false, since: [0; 3] });
         Ok(index)
     }
+    fn retire_tcp(&mut self, link: usize, handle: SocketHandle, now: u64) {
+        if self.closing.len() >= CLOSING_MAX {
+            let (old_link, old_handle, _) = self.closing.remove(0);
+            if let Some(old_sockets) = sockets_in(&mut self.links, &mut self.lo, old_link) {
+                if old_sockets.iter().any(|(h, _)| h == old_handle) {
+                    old_sockets.get_mut::<tcp::Socket>(old_handle).abort();
+                    old_sockets.remove(old_handle);
+                }
+            }
+        }
+        self.closing.push((link, handle, now));
+    }
     fn free(&mut self, index: usize) {
         let Some(slot) = self.slots[index].take() else { return };
-        let Some(sockets) = sockets_in(&mut self.links, &mut self.lo, slot.link) else { return };
+        let now = now_ms();
         match slot.kind {
-            Kind::Udp => { sockets.remove(slot.handle); }
+            Kind::Udp => { if let Some(sockets) = sockets_in(&mut self.links, &mut self.lo, slot.link) { sockets.remove(slot.handle); } }
             Kind::Tcp => {
                 // A download's summary: a queue often full means its client read slower than the network brought it.
                 if slot.received >= SUMMED {
-                    let ms = now_ms().saturating_sub(slot.opened).max(1);
+                    let ms = now.saturating_sub(slot.opened).max(1);
                     mind::println!("[NETSTACK] TCP SOCKET {} CLOSED: {} KIB IN {} MS, {} KIB/S; ITS QUEUE FULL AT {} OF {} READS", index + 1, slot.received >> 10, ms,
                                    slot.received * 1000 / ms >> 10, slot.full, slot.reads);
                 }
-                sockets.get_mut::<tcp::Socket>(slot.handle).close();
-                self.closing.push((slot.link, slot.handle, now_ms()));
+                if let Some(sockets) = sockets_in(&mut self.links, &mut self.lo, slot.link) {
+                    sockets.get_mut::<tcp::Socket>(slot.handle).close();
+                }
+                self.retire_tcp(slot.link, slot.handle, now);
             }
             Kind::Listen => {
                 let Some(listener) = self.listeners[index].take() else { return };
-                for handle in listener.listening { sockets.remove(handle); }
+                if let Some(sockets) = sockets_in(&mut self.links, &mut self.lo, slot.link) {
+                    for handle in listener.listening { sockets.remove(handle); }
+                    for (handle, ..) in &listener.ready { sockets.get_mut::<tcp::Socket>(*handle).abort(); }
+                }
                 // Connections set up and never accepted are reset.
-                for (handle, ..) in listener.ready { sockets.get_mut::<tcp::Socket>(handle).abort(); self.closing.push((slot.link, handle, now_ms())); }
+                for (handle, ..) in listener.ready { self.retire_tcp(slot.link, handle, now); }
                 mind::println!("[NETSTACK] PORT {} NO LONGER LISTENS", listener.port);
             }
         }
     }
     // Whether `owner` may hold one more socket and the table has a free slot.
-    fn room(&self, owner: (u64, u16)) -> bool {
-        self.slots.iter().flatten().filter(|s| s.owner == owner).count() < PER_CLIENT && self.slots.iter().any(Option::is_none)
+    fn check_room(&self, owner: (u64, u16)) -> Result<(), Error> {
+        self.admit(owner).map_err(|why| { Self::log_bound(owner, why); Error::Limit })
     }
     // socket.wit 2.9 `tcp-listen`, once the grant may: on loopback if `local` (2.14), else on the default card.
     fn listen(&mut self, owner: (u64, u16), port: u16, backlog: u8, local: bool) -> Result<u32, Error> {
@@ -802,7 +845,7 @@ impl Stack {
             listen::Refusal::Taken => Error::Refused,
             listen::Refusal::Limit => Error::Limit,
         })?;
-        if !self.room(owner) { return Err(Error::Limit); }
+        self.check_room(owner)?;
         let listener = Listener::new(self.sockets(link), port, backlog, TCP_BUFFER).ok_or(Error::Invalid)?;
         // take() drops the first handle if it fails; the others go with it.
         let index = match self.take(owner, Kind::Listen, link, listener.listening[0]) {
@@ -817,7 +860,7 @@ impl Stack {
         let (index, slot) = self.slot(id, owner, Kind::Listen)?;
         let listener = self.listeners[index].as_ref().ok_or(Error::NoSocket)?;
         let Some(&(handle, address, port)) = listener.ready.first() else { return Err(Error::Again) };
-        if !self.room(owner) { return Err(Error::Limit); }
+        self.check_room(owner)?;
         let listening_port = listener.port;
         self.listeners[index].as_mut().map(|l| l.ready.remove(0));
         let socket = self.take(owner, Kind::Tcp, slot.link, handle)?;
@@ -844,14 +887,16 @@ impl Stack {
             }
         }
     }
-    // The open sockets from table index `start` that a client may see (`only` its badge's, None every one), for
+    // The open sockets after skipping `start` matching entries (`only` its badge's, None every one), for
     // socket.wit 2.4 `sockets`.
     fn list(&self, start: u32, only: Option<u16>) -> List<socket::SocketInfo, 32> {
         let mut list = List::default();
-        for index in (start as usize).min(SOCKETS)..SOCKETS {
+        let mut skipped = 0usize;
+        for index in 0..SOCKETS {
             let Some(slot) = self.slots[index] else { continue };
             if only.is_some_and(|badge| badge != slot.owner.1) { continue; }
             let Some(sockets) = self.sockets_ref(slot.link) else { continue };
+            if skipped < start as usize { skipped += 1; continue; }
             let (protocol, local_port, remote, state) = match slot.kind {
                 Kind::Udp => (Protocol::Udp, sockets.get::<udp::Socket>(slot.handle).endpoint().port, None, socket::TcpState::None),
                 Kind::Tcp => {
@@ -979,9 +1024,24 @@ impl Stack {
         Ok((link, handle, ident, sequence, now_ms() + timeout.clamp(100, 30_000) as u64))
     }
 
+    fn set_resolver(&mut self, address: u32, port: u16) -> Result<(), Error> {
+        if address == 0 && port == 0 { self.resolver = None; return Ok(()); }
+        if address == 0 || port == 0 || loopback(address) { return Err(Error::Invalid); }
+        self.resolver = Some((address, port));
+        Ok(())
+    }
+
+    fn configured_resolver(&self) -> (u32, u16) { self.resolver.unwrap_or((self.dns(), 53)) }
+
     fn resolve(&mut self, name: &str, server: u32, port: u16, timeout: u32) -> Result<(usize, SocketHandle, u16, u64), Error> {
         let primary = self.route(0).ok_or(Error::NoNetwork)?;
-        let server = if server != 0 { server } else { u32::from(self.link(primary).dns.ok_or(Error::NoNetwork)?) };
+        let (server, port) = if server != 0 {
+            (server, if port == 0 { 53 } else { port })
+        } else if let Some((addr, cfg_port)) = self.resolver {
+            (addr, if port == 0 { cfg_port } else { port })
+        } else {
+            (u32::from(self.link(primary).dns.ok_or(Error::NoNetwork)?), if port == 0 { 53 } else { port })
+        };
         if loopback(server) { return Err(Error::Unreachable); }
         let link = self.route(server).ok_or(Error::NoNetwork)?;
         let id = mind::time::rdtsc() as u16;
@@ -990,7 +1050,7 @@ impl Stack {
         let mut socket = Self::udp_socket();
         let local = self.port();
         socket.bind(local).map_err(|_| Error::Limit)?;
-        socket.send_slice(&query[..len], IpEndpoint::new(ip(server), if port == 0 { 53 } else { port })).map_err(|_| Error::Again)?;
+        socket.send_slice(&query[..len], IpEndpoint::new(ip(server), port)).map_err(|_| Error::Again)?;
         Ok((link, self.sockets(link).add(socket), id, now_ms() + timeout.clamp(100, 30_000) as u64))
     }
 
@@ -1162,6 +1222,9 @@ impl Stack {
         for index in 0..SOCKETS { if self.slots[index].is_some_and(|s| s.owner.1 == badge) { self.free(index); closed += 1; } }
         closed
     }
+    fn close_owner(&mut self, owner: (u64, u16)) {
+        for index in 0..SOCKETS { if self.slots[index].is_some_and(|s| s.owner == owner) { self.free(index); } }
+    }
     fn sockets_of(&self, badge: u16) -> u32 { self.slots.iter().flatten().filter(|s| s.owner.1 == badge).count() as u32 }
 
     // Parks a call that waits for the network; it is answered from `poll`.
@@ -1256,7 +1319,8 @@ fn main(_info: &'static BootInfo) {
             // A grant's question and its answer (socket.wit 2.8): asked by the grant, read and answered by the broker.
             socket::Request::Ask { host, port, why } => {
                 let result = match policy::access(badge) {
-                    Access::Grant(grant) => policy.alive(grant, now).and_then(|()| questions.ask(grant, host.as_str(), port, why.as_str()).map_err(refusal)),
+                    Access::Grant(grant) => policy.check_caller(grant, owner.0, true, now)
+                        .and_then(|()| questions.ask(grant, host.as_str(), port, why.as_str()).map_err(refusal)),
                     _ => Err(Error::Denied),
                 };
                 let _ = socket::reply_ask(call, result); continue;
@@ -1267,7 +1331,10 @@ fn main(_info: &'static BootInfo) {
                     questions::State::Allowed(address) => socket::Ruling { state: socket::QuestionState::Allowed, address },
                     questions::State::Refused => socket::Ruling { state: socket::QuestionState::Refused, address: 0 },
                 };
-                let result = match policy::access(badge) { Access::Grant(grant) => questions.asked(grant, id).map(ruling).map_err(refusal), _ => Err(Error::NotFound) };
+                let result = match policy::access(badge) {
+                    Access::Grant(grant) => policy.check_caller(grant, owner.0, true, now).and_then(|()| questions.asked(grant, id).map(ruling).map_err(refusal)),
+                    _ => Err(Error::NotFound),
+                };
                 let _ = socket::reply_asked(call, result.as_ref().map_err(|e| *e)); continue;
             }
             socket::Request::Questions => {
@@ -1282,7 +1349,10 @@ fn main(_info: &'static BootInfo) {
             }
             // A grant's own rules (socket.wit 2.10): a service the policy gives its servers learns them (111-NET-0057).
             socket::Request::GrantRules => {
-                let result = match policy::access(badge) { Access::Grant(grant) => policy.rules(grant, now), _ => Err(Error::Denied) };
+                let result = match policy::access(badge) {
+                    Access::Grant(grant) => policy.check_caller(grant, owner.0, true, now).and_then(|()| policy.rules(grant, now)),
+                    _ => Err(Error::Denied),
+                };
                 let _ = socket::reply_grant_rules(call, result); continue;
             }
             // A grant's host names (socket.wit 2.12): set by the broker, read by the grant (111-NET-0074).
@@ -1295,7 +1365,10 @@ fn main(_info: &'static BootInfo) {
                 let _ = socket::reply_policy_add(call, result); continue;
             }
             socket::Request::GrantNames => {
-                let result = match policy::access(badge) { Access::Grant(grant) => policy.names(grant, now), _ => Err(Error::Denied) };
+                let result = match policy::access(badge) {
+                    Access::Grant(grant) => policy.check_caller(grant, owner.0, true, now).and_then(|()| policy.names(grant, now)),
+                    _ => Err(Error::Denied),
+                };
                 let _ = socket::reply_grant_names(call, result); continue;
             }
             // Where a grant's proxy listens (socket.wit 2.15): set by the broker in the proxy-only mode, read by the grant (104000-NET-0121).
@@ -1304,8 +1377,26 @@ fn main(_info: &'static BootInfo) {
                 let _ = socket::reply_policy_proxy(call, result); continue;
             }
             socket::Request::GrantProxy => {
-                let result = match policy::access(badge) { Access::Grant(grant) => policy.proxy(grant, now), _ => Err(Error::Denied) };
+                let result = match policy::access(badge) {
+                    Access::Grant(grant) => policy.check_caller(grant, owner.0, true, now).and_then(|()| policy.proxy(grant, now)),
+                    _ => Err(Error::Denied),
+                };
                 let _ = socket::reply_grant_proxy(call, result.as_ref().map_err(|e| *e)); continue;
+            }
+            // The policy's resolver and a grant's task binding (socket.wit 2.16, 264-NET-0117).
+            socket::Request::PolicyResolver { address, port } => {
+                let result = if matches!(policy::access(badge), Access::Policy) { stack.set_resolver(address, port) } else { Err(Error::Denied) };
+                let _ = socket::reply_policy_resolver(call, result); continue;
+            }
+            socket::Request::PolicyBind { badge: grant, pid } => {
+                let result = if matches!(policy::access(badge), Access::Policy) {
+                    policy.bind(grant, pid).map(|displaced| if let Some(old) = displaced { stack.close_owner((old, grant)); })
+                } else { Err(Error::Denied) };
+                let _ = socket::reply_policy_bind(call, result); continue;
+            }
+            socket::Request::GrantOwner => {
+                let result = match policy::access(badge) { Access::Grant(grant) => policy.owner(grant, now), _ => Err(Error::Denied) };
+                let _ = socket::reply_grant_owner(call, result); continue;
             }
             socket::Request::Decide { id, address, allowed, once } => {
                 let result = if !matches!(policy::access(badge), Access::Policy) { Err(Error::Denied) } else {
@@ -1321,7 +1412,9 @@ fn main(_info: &'static BootInfo) {
             _ => {}
         }
         // Flow requests: the operator may do anything, a grant what its rules name, nobody else anything.
-        let dns = stack.dns();
+        let configured = stack.configured_resolver();
+        let direct = !matches!(decoded, socket::Request::TcpOpen { .. } | socket::Request::TcpOpened { .. } | socket::Request::TcpSend { .. }
+                               | socket::Request::TcpReceive { .. } | socket::Request::TcpListen { .. } | socket::Request::TcpAccept { .. } | socket::Request::Close { .. });
         let allowed = match policy::access(badge) {
             Access::Operator => Ok(()),
             // The broker reads the DNS server and looks up the host names of the policy (socket.wit 2.3).
@@ -1329,21 +1422,19 @@ fn main(_info: &'static BootInfo) {
             // And it takes the cards its `card N off` lines name out of use (socket.wit 2.11).
             Access::Policy => if matches!(decoded, socket::Request::Config | socket::Request::Resolve { .. } | socket::Request::Prefer { .. } | socket::Request::Cards
                                           | socket::Request::Withdraw { .. } | socket::Request::Withdrawn) { Ok(()) } else { Err(Error::Denied) },
-            Access::Grant(_) if matches!(decoded, socket::Request::Interfaces | socket::Request::Cards | socket::Request::Withdrawn) => Ok(()),
-            Access::Grant(_) if matches!(decoded, socket::Request::Prefer { .. } | socket::Request::Withdraw { .. }) => Err(Error::Denied),
-            Access::Grant(_) if matches!(decoded, socket::Request::Offload { .. }) => Err(Error::Denied),
+            Access::Grant(_) if matches!(decoded, socket::Request::Prefer { .. } | socket::Request::Withdraw { .. } | socket::Request::Offload { .. }) => Err(Error::Denied),
             Access::Nothing => Err(Error::Denied),
-            Access::Grant(grant) => match &decoded {
-                socket::Request::Config => Ok(()),
+            Access::Grant(grant) => policy.check_caller(grant, owner.0, direct, now).and_then(|()| match &decoded {
+                socket::Request::Config | socket::Request::Interfaces | socket::Request::Cards | socket::Request::Withdrawn => Ok(()),
                 socket::Request::Ping { address, .. } | socket::Request::PingWith { address, .. } => policy.allows(grant, Protocol::Icmp, *address, 0, now),
-                socket::Request::Resolve { server, port, .. } => policy.allows(grant, Protocol::Udp, if *server != 0 { *server } else { dns }, if *port != 0 { *port } else { 53 }, now),
+                socket::Request::Resolve { server, port, .. } => policy.allows_resolve(grant, *server, *port, configured, now),
                 socket::Request::UdpOpen { .. } => policy.allows(grant, Protocol::Udp, 0, 0, now),
                 socket::Request::UdpSend { address, port, .. } => policy.allows(grant, Protocol::Udp, *address, *port, now),
                 socket::Request::TcpConnect { address, port, .. } | socket::Request::TcpOpen { address, port } => policy.allows(grant, Protocol::Tcp, *address, *port, now),
                 socket::Request::TcpListen { port, .. } => policy.may_listen(grant, *port, now),
                 socket::Request::Close { .. } => Ok(()),
                 _ => policy.alive(grant, now),
-            },
+            }),
         };
         match allowed {
             Err(error) => {
@@ -1403,6 +1494,9 @@ fn refuse(request: socket::Request, call: wire::Call, error: Error) -> mind::sys
         socket::Request::TcpOpened { .. } => socket::reply_tcp_opened(call, Err(error)),
         socket::Request::PolicyProxy { .. } => socket::reply_policy_proxy(call, Err(error)),
         socket::Request::GrantProxy => socket::reply_grant_proxy(call, Err(error)),
+        socket::Request::PolicyResolver { .. } => socket::reply_policy_resolver(call, Err(error)),
+        socket::Request::PolicyBind { .. } => socket::reply_policy_bind(call, Err(error)),
+        socket::Request::GrantOwner => socket::reply_grant_owner(call, Err(error)),
     }
 }
 

@@ -19649,6 +19649,7 @@ def net_suite(args, disk):
     world_country_check(args)
     fresh_radio_check(args)
     browse_check(args)
+    browse_package_helper_check(args)
     print("PASS: VirtIO network card and network stack in ring 3: DHCP, ping, DNS, TCP/HTTP, refused connection, "
           "flow grants of the policy broker (allowed, denied, no policy, dropped at exit, revoked, a host name resolved at the grant), two cards on two networks "
           "(a driver instance and an interface each, routes by network, one driver restarted with its own card), "
@@ -20317,6 +20318,103 @@ def browse_check(args):
           "by the stack, and was refused another port and two private addresses; a question at run time, put to the user "
           "by the shell (000-APP-0120), was taken down when its program ended, refused by N, allowed for one connection by O, "
           "for the rest of the run by S and as a line of the policy by A, and refused when no one answered it in 60 s", flush=True)
+
+
+def browse_package_helper_check(args):
+    """264-NET-0117: a `browse <package>/<helper> public tcp 80` grant resolves names through the configured resolver and
+    connects to public hosts without a `dns` line; raw `UdpOpen`, raw UDP to the resolver, `resolve` at another server,
+    and TCP to a resolved private address are refused (`Denied`); a second program in the same signed package (`bpkg/other`)
+    and a bare boot-disk program (`helper`) without the line get no grant and are refused both resolution and connection."""
+    if not raw_tools():
+        print("SKIP: the package helper browsing grant check needs mtools", flush=True)
+        return
+    import app_package
+    arch = "aarch64" if args.arch == "aarch64" else "x86_64"
+    program = (ROOT / IMAGE / "netcheck.elf").read_bytes()
+    public = sign_manifest.public_key(app_package.TEST_SEED)
+
+    # Host DNS responder reachable at 11.0.2.2 on the 11.0.2.0/24 user network: `pub.mind.test` -> 11.0.2.80 (public),
+    # `priv.mind.test` -> 10.0.2.2 (private, refused by browse TCP under MC-11.6).
+    dns = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    dns.bind(("127.0.0.1", 0))
+    dns_port = dns.getsockname()[1]
+
+    def serve_dns():
+        while True:
+            try:
+                data, peer = dns.recvfrom(512)
+            except OSError:
+                return
+            end = 12
+            while end < len(data) and data[end] != 0:
+                end += data[end] + 1
+            end += 5
+            qname = data[12:end - 5]
+            ip_bytes = (bytes([11, 0, 2, 80]) if qname == b"\x03pub\x04mind\x04test"
+                        else bytes([10, 0, 2, 2]) if qname == b"\x04priv\x04mind\x04test" else None)
+            ans = data[:2] + bytes([0x81, 0x80 if ip_bytes else 0x83]) + data[4:6] + (b"\x00\x01" if ip_bytes else b"\x00\x00") + b"\x00" * 4 + data[12:end]
+            if ip_bytes:
+                ans += b"\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04" + ip_bytes
+            dns.sendto(ans, peer)
+    threading.Thread(target=serve_dns, daemon=True).start()
+
+    policy = f"resolver 11.0.2.2:{dns_port}\nbrowse bpkg/helper public tcp 80 600 1000000\n".encode()
+    network = "user,id=n0,net=11.0.2.0/24,guestfwd=tcp:11.0.2.80:80-cmd:cat"
+    try:
+        with tempfile.TemporaryDirectory(prefix="smoke-browse-pkg-", dir=ROOT / IMAGE) as temp:
+            where = Path(temp) / "packages" / "bpkg" / "1"
+            where.mkdir(parents=True)
+            (where / "helper.elf").write_bytes(program)
+            (where / "other.elf").write_bytes(program)
+            manifest = app_package.manifest(where, "bpkg", 1, arch, 0, public)
+            (where / "MANIFEST").write_bytes(manifest)
+            (where / "MANIFEST.SIG").write_bytes(sign_manifest.sign(app_package.TEST_SEED, app_package.PREFIX + manifest))
+            extra = {
+                "netpolicy.txt": policy,
+                "helper.elf": program,
+                "data/effector/policy": f"effector-policy 1\nagent off\npackage-key bpkg {public.hex()}\n".encode(),
+                "data/apps/bpkg/current": b"1\n",
+            }
+            for path in where.iterdir():
+                extra[f"data/apps/bpkg/1/{path.name}"] = path.read_bytes()
+            image, _, _ = raw_fat_image(Path(temp), extra=extra)
+            vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, extra=["-nic", "none", "-netdev", network, "-device", "virtio-net-pci,netdev=n0"])
+            try:
+                require(vm.service_logs("netstack", "[NETSTACK] DHCP"), "[NETSTACK] DHCP 11.0.2.15/24")
+                # 1. bpkg/helper resolves pub.mind.test and connects over TCP 80; private resolved address, UdpOpen, raw UDP, and unconfigured DNS server are Denied.
+                out = vm.command(
+                    f"run data/apps/bpkg/helper.elf resolve-tcp:pub.mind.test:80 resolve-tcp:priv.mind.test:80 "
+                    f"udp-open:0 udp:11.0.2.2:{dns_port} dns-at:pub.mind.test:11.0.2.80:53",
+                    timeout=60,
+                )
+                require_all(
+                    out,
+                    "NETCHECK resolve-tcp:pub.mind.test:80 OK",
+                    "NETCHECK resolve-tcp:priv.mind.test:80 Denied",
+                    "NETCHECK udp-open:0 Denied",
+                    f"NETCHECK udp:11.0.2.2:{dns_port} Denied",
+                    "NETCHECK dns-at:pub.mind.test:11.0.2.80:53 Denied",
+                )
+                require(vm.service_logs("netstack", "11.0.2.80:80"), "BROWSES A NEW PUBLIC HOST 11.0.2.80:80 (1 SO FAR)")
+                require(vm.service_logs("netpolicy", "TO bpkg/helper"), "TO bpkg/helper: 1 RULES, BROWSING ANY PUBLIC ADDRESS, 600 S, 1000000 BYTES")
+                # 2. Second program of the same package without the browse line is refused both resolution and connection.
+                out_other = vm.command("run data/apps/bpkg/other.elf dns:pub.mind.test tcp:11.0.2.80:80 udp-open:0", timeout=30)
+                require_all(
+                    out_other,
+                    "NETWORK FOR bpkg/other: NoPolicy",
+                    "NETCHECK dns:pub.mind.test NO GRANT",
+                    "NETCHECK tcp:11.0.2.80:80 NO GRANT",
+                    "NETCHECK udp-open:0 NO GRANT",
+                )
+                # 3. A boot-disk program of the same stem (`helper.elf`) cannot claim `bpkg/helper`'s grant either.
+                out_bare = vm.command("helper dns:pub.mind.test tcp:11.0.2.80:80", timeout=30)
+                require_all(out_bare, "NETWORK FOR helper: NoPolicy", "NETCHECK dns:pub.mind.test NO GRANT", "NETCHECK tcp:11.0.2.80:80 NO GRANT")
+            finally:
+                vm.close()
+    finally:
+        dns.close()
+    print("PASS: package helper browsing grant (264-NET-0117): bpkg/helper resolved pub.mind.test and connected without a dns line, "
+          "refused UdpOpen, raw UDP, another resolver and a private resolved host, while sibling bpkg/other and bare helper were refused both", flush=True)
 
 
 def late_attach_check(args):
@@ -22303,6 +22401,7 @@ def tls_suite(args, disk):
     recovery_key_check(args, with_entropy)
     # Before httpd_check, which removes the certificates' directory when it ends.
     nts_check(args, disk, with_entropy, certificates)
+    socket_and_tls_reserve_check(args, disk, with_entropy, certificates)
     httpd_check(args, disk, with_entropy, certificates)
     sshd_check(args, disk, with_entropy)
 
@@ -22618,6 +22717,151 @@ def nts_check(args, disk, cpu, certificates):
           "named mind.test, NTS-KE through tls (ntske/1, the certificate checked for the policy's name, the keys from the exporter), "
           "a forged answer refused as not authentic and another request's answer as not ours, the cookies back to 8; a server "
           "agreeing on no protocol and one no root vouches for refused at NTS-KE", flush=True)
+
+
+def socket_and_tls_reserve_check(args, disk, cpu, certificates):
+    """264-NET-0118 (MC-5.2): applications open sockets and TLS 1.3 sessions until refused at both their per-client bounds
+    (24 sockets, 20 TLS sessions) and the shared non-boot application pool bounds (48 of 64 sockets, 36 of 48 TLS sessions),
+    leaving 16 sockets and 12 TLS sessions reserved for boot services. While all 48 application sockets and 36 application
+    TLS sessions stay held open, `timed` (NTS-KE over TLS + NTP over UDP) and `effector` (HTTPS heartbeat over TLS) start
+    and connect through the boot-service reserves."""
+    if not raw_tools():
+        print("SKIP: the socket and TLS reserve check needs mtools", flush=True)
+        return
+    import ssl
+    import effector_server
+    _nts_certificate(certificates)
+    dns = _dns_server()
+    nts_servers = [_Nts(certificates, "nts", shift=8.0), _Nts(certificates, "nts", shift=8.1)]
+    token = "mind-reserve-test-token"
+    eff_server = effector_server.EffectorFixture(token=token).start()
+
+    # Plain TCP sink and TLS 1.3 sink on the host that accept and hold connections open until closed.
+    tcp_sink = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    tcp_sink.bind(("127.0.0.1", 0))
+    tcp_sink.listen(128)
+    tcp_port = tcp_sink.getsockname()[1]
+
+    tls_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls_ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    tls_ctx.load_cert_chain(str(certificates / "server.pem"), str(certificates / "server.key"))
+    tls_raw = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    tls_raw.bind(("127.0.0.1", 0))
+    tls_raw.listen(128)
+    tls_port = tls_raw.getsockname()[1]
+    held_host = []
+
+    def accept_tcp():
+        while True:
+            try:
+                conn, _ = tcp_sink.accept()
+                held_host.append(conn)
+            except OSError:
+                return
+
+    def accept_tls():
+        while True:
+            try:
+                conn, _ = tls_raw.accept()
+            except OSError:
+                return
+
+            def shake(c):
+                try:
+                    wrapped = tls_ctx.wrap_socket(c, server_side=True)
+                    held_host.append(wrapped)
+                except OSError:
+                    try:
+                        c.close()
+                    except OSError:
+                        pass
+            threading.Thread(target=shake, args=(conn,), daemon=True).start()
+
+    threading.Thread(target=accept_tcp, daemon=True).start()
+    threading.Thread(target=accept_tls, daemon=True).start()
+
+    policy = (
+        f"resolver 10.0.2.2:{dns.getsockname()[1]}\n"
+        f"netcheck 10.0.2.2 tcp {tcp_port} 3600 10000000\n"
+        f"netcheck2 10.0.2.2 tcp {tcp_port} 3600 10000000\n"
+        f"webcheck 10.0.2.2 tcp {tls_port} 3600 10000000\n"
+        f"webcheck2 10.0.2.2 tcp {tls_port} 3600 10000000\n"
+        f"effector 10.0.2.2 tcp {eff_server.port} 86400 1000000000\n"
+        + "".join(f"timed mind.test tcp {s.ke_port} {2**32 - 1}\ntimed mind.test udp {s.ntp_port} {2**32 - 1}\n" for s in nts_servers)
+    ).encode()
+    card = ["-nic", "none", "-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0", "-cpu", cpu]
+    try:
+        with tempfile.TemporaryDirectory(prefix="smoke-reserve-", dir=ROOT / IMAGE) as temp:
+            roots_bytes = (ROOT / "third_party/roots/cacert.pem").read_bytes() + b"\n" + (certificates / "ca.pem").read_bytes()
+            extra = {
+                "netpolicy.txt": policy,
+                "tlsroots.pem": roots_bytes,
+                "netcheck2.elf": (ROOT / IMAGE / "netcheck.elf").read_bytes(),
+                "webcheck2.elf": (ROOT / IMAGE / "webcheck.elf").read_bytes(),
+                "data/effector/effector.conf": f"effector-config 1\nserver https://10.0.2.2:{eff_server.port}/effector\npin leaf:{eff_server.leaf_pin}\nhostname mind-reserve\n".encode(),
+                "data/effector/token": f"{token}\n".encode(),
+                "data/effector/agent_id": b"mind-reserve\n",
+                "data/effector/policy": b"effector-policy 1\nagent on\n",
+            }
+            image, _, _ = raw_fat_image(Path(temp), extra=extra)
+            vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, rtc="utc", extra=card)
+            try:
+                # Stop timed before saturating the pools so it restarts cleanly into 100% full application pools.
+                vm.command("svc stop timed")
+                # 1. Single client hits its 24-socket per-client bound and closes cleanly.
+                single = vm.command(f"netcheck fill-tcp:10.0.2.2:{tcp_port}:0", timeout=60)
+                require_all(single, "NETCHECK FILL-TCP OPENED 24 REFUSED Limit", "NETCHECK fill-tcp:10.0.2.2:")
+                require(vm.command("dmesg -s netstack", raw=True), "CLIENT AT ITS 24-SOCKET BOUND (MC-5.2)")
+
+                # 2. Hold all 36 application TLS sessions (20 + 16) and all 48 application TCP sockets (20 + 16 + 12) open!
+                w1 = re.search(r"PID=(\d+)", vm.command(f"run webcheck fill:10.0.2.2:{tls_port}:mind.test:120 &"))[1]
+                require(vm.program_logs(w1, "WEBCHECK FILL OPENED", tries=240), "WEBCHECK FILL OPENED 20 REFUSED Limit")
+                w2 = re.search(r"PID=(\d+)", vm.command(f"run webcheck2 fill:10.0.2.2:{tls_port}:mind.test:120 &"))[1]
+                require(vm.program_logs(w2, "WEBCHECK FILL OPENED", tries=240), "WEBCHECK FILL OPENED 16 REFUSED Limit")
+                n1 = re.search(r"PID=(\d+)", vm.command(f"run netcheck fill-tcp:10.0.2.2:{tcp_port}:120 &"))[1]
+                require(vm.program_logs(n1, "NETCHECK FILL-TCP OPENED", tries=160), "NETCHECK FILL-TCP OPENED 12 REFUSED Limit")
+
+                # A third application cannot open even 1 TCP socket or 1 TLS session now.
+                require(vm.command(f"netcheck2 tcp:10.0.2.2:{tcp_port}", timeout=30), f"NETCHECK tcp:10.0.2.2:{tcp_port} Limit")
+                require(vm.command("dmesg -s tls", raw=True), "APPLICATION POOL AT 36 SESSIONS (12 RESERVED FOR BOOT SERVICES, MC-5.2)")
+                require(vm.command("dmesg -s netstack", raw=True), "APPLICATION POOL AT 48 SOCKETS (16 RESERVED FOR BOOT SERVICES, MC-5.2)")
+
+                # 3. With both non-boot pools 100% full, `timed` (NTS-KE TLS + NTP UDP) and `effector` (HTTPS TLS) connect!
+                before_kes = sum(s.kes for s in nts_servers)
+                require(vm.command("svc start timed"), "timed started: PID")
+                deadline = time.monotonic() + 120
+                while sum(s.kes for s in nts_servers) < before_kes + 2 and time.monotonic() < deadline:
+                    time.sleep(2)
+                timed_log = _timed_lines(vm, "2 OF 2 SERVERS AGREED, 2 BY NTS", timeout=90)
+                require(timed_log, "2 OF 2 SERVERS AGREED, 2 BY NTS")
+                assert sum(s.kes for s in nts_servers) >= before_kes + 2, [(s.kes, s.asked) for s in nts_servers]
+
+                vm.send("mode development on reserve check\n")
+                require(vm.expect("(Y/N)", timeout=15), "TURN THE DEVELOPMENT MODE ON?")
+                vm.send_bytes(b"y")
+                require(vm.expect("MIND> ", timeout=30), "MODE: DEVELOPMENT")
+                deadline = time.monotonic() + 120
+                while not list(eff_server.beats) and time.monotonic() < deadline:
+                    time.sleep(1)
+                assert list(eff_server.beats), vm.command("dmesg -s effector", raw=True)[-2500:]
+                assert "FAULT PID=" not in vm.command("faults")
+            finally:
+                vm.close()
+    finally:
+        for c in held_host:
+            try:
+                c.close()
+            except OSError:
+                pass
+        tcp_sink.close()
+        tls_raw.close()
+        for s in nts_servers:
+            s.close()
+        dns.close()
+        eff_server.close()
+    print("PASS: socket and TLS session bounds with a boot-service reserve (264-NET-0118): applications reached 24 sockets and "
+          "20 TLS sessions per client and stopped at 48/64 sockets and 36/48 TLS sessions with plain Limit refusals (MC-5.2), "
+          "while timed (NTS-KE + NTP) and effector (TLS heartbeat) connected through the reserves", flush=True)
 
 
 def httpd_check(args, disk, cpu, certificates):
@@ -29236,6 +29480,17 @@ def main():
                 _certificates(certificates)
                 _roots_with_test_ca(certificates, disk)
                 nts_check(args, disk, "max" if args.arch == "aarch64" else "qemu64,+rdrand", certificates)
+                continue
+            if suite == "browse-pkg":  # 264-NET-0117: package helper browse grant + DNS resolution alone
+                browse_package_helper_check(args)
+                continue
+            if suite == "reserve":  # 264-NET-0118: socket & TLS bounds with boot-service reserve alone
+                certificates = Path(tempfile.mkdtemp(prefix="mind-tls-"))
+                try:
+                    _certificates(certificates)
+                    socket_and_tls_reserve_check(args, disk, "max" if args.arch == "aarch64" else "qemu64,+rdrand", certificates)
+                finally:
+                    shutil.rmtree(certificates, ignore_errors=True)
                 continue
             if suite == "effector":
                 effector_suite(args, disk)
