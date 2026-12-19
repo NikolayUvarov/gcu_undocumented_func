@@ -265,6 +265,69 @@ check_source:
     b.ne    drop_core
     cmp     w8, w28
     b.ne    drop_core
+    .ifdef SDC2_PULL
+    /* Only reproduce the low CMD and absent pull-ups of boot 19. No change to drive strength or CLK. */
+    mov     w21, #108
+    tbnz    w24, #24, drop_core
+    tst     w30, #0x1ff
+    b.eq    drop_core
+    ubfx    w13, w30, #11, #2
+    cmp     w13, #3
+    b.eq    drop_core
+    ubfx    w13, w30, #9, #2
+    cmp     w13, #3
+    b.eq    drop_core
+    mov     w21, #114
+    orr     w6, w30, #0x1e00
+    str     w6, [x29]
+    dsb     sy
+    ldr     w13, [x29]
+    cmp     w13, w6
+    b.ne    restore_pad
+    mov     w16, #8192
+1:  subs    w16, w16, #1
+    b.ne    1b
+    ldr     w13, [x29]
+    cmp     w13, w6
+    b.ne    restore_pad
+    mov     w21, #120
+    .macro pad_snapshot
+    snapshot
+    eor     w13, w24, w0
+    bic     w13, w13, #0x1f00000
+    cbnz    w13, restore_pad
+    cmp     w3, w26
+    b.ne    restore_pad
+    cmp     w4, w27
+    b.ne    restore_pad
+    cmp     w8, w28
+    b.ne    restore_pad
+    .endm
+    pad_snapshot
+    mov     w7, w24
+    pad_snapshot
+    cmp     w7, w24
+    b.ne    restore_pad
+    mov     w21, #126
+    tbz     w24, #24, restore_pad
+    mov     w21, #132
+    ubfx    w13, w24, #20, #4
+    cmp     w13, #15
+    b.ne    restore_pad
+    mov     w21, #138
+restore_pad:
+    ldr     w13, [x29]
+    bic     w13, w13, #0x1e00
+    and     w16, w30, #0x1e00
+    orr     w13, w13, w16
+    str     w13, [x29]
+    dsb     sy
+    ldr     w13, [x29]
+    cmp     w13, w30
+    b.eq    drop_core
+    mov     w21, #144
+    b       drop_core
+    .else
     mov     w21, #108
     ubfx    w13, w30, #11, #2
     cmp     w13, #3
@@ -278,6 +341,7 @@ pad_data:
 pad_cmd:
     tbz     w24, #24, drop_core
     add     w21, w21, #6
+    .endif
     .else
     mov     w21, #102
     lsr     w13, w26, #6
