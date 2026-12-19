@@ -299,3 +299,13 @@ dispatch to storage, service locator or firmware transfer. A malformed
 packet, unknown port, missing announcement, pending transmit fragment,
 timeout or lost USB makes the test inconclusive. Compare external frames
 for over a minute with B64 and B60.
+
+### First modem request and one-reply probe (2026-12-19 UTC)
+
+B66 reached the first QRTR data packet addressed to the locator at
+9.206 s, after five announcements. It did not dispatch that packet.
+The driver stopped at 9.238 s. A camera still showed a lit desktop at
+10:29:52 UTC. Isolate one well-framed locator exchange next. Preserve
+the transaction and transport acknowledgement. End the private trial
+before TFTP, storage or any client request to WLFW. A queue handoff
+does not establish remote receipt.
