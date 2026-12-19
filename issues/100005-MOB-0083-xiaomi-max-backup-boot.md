@@ -1,6 +1,6 @@
 # 100005-MOB-0083 — Preserve the Xiaomi Mi Max 3 installation and assess removable boot
 
-**Type:** hardware research · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-19) · **Blocked by:** a nitrogen-specific temporary stage and boot validation · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
+**Type:** hardware research · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-19) · **Blocked by:** SDC2 read test, MIND handoff and removable boot · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
 
 ## Problem
 
@@ -35,8 +35,7 @@ the archived bytes, including fixed-length checks for growing logs.
 Private application state and raw boot partitions are excluded.
 The board note records the observations and the limits of USB and
 microSD boot. No partition, boot slot or lock state was changed.
-Android remains the normal boot path. Temporary execution and an
-independent return to Android after MIND are outstanding.
+Android remains the normal boot path. Returning to Android after a full MIND boot is outstanding.
 
 ### USB and card investigation
 
@@ -47,7 +46,72 @@ identifies the separate SDC2 path from Xiaomi's source tree. On a second
 path through a USB 2.0 hub the same host read all 60 repeated values
 successfully. Product and unlocked state match Android. The queried
 interface did not provide removable media access or an anti-rollback
-level. Verify a RAM boot before considering a selector.
+level.
+
+### Temporary stage
+
+The global Android 10 package for the observed MIUI version identifies
+the nitrogen tree and the stock header layout. The [RAM timer](../tools/nitrogen_probe/README.md)
+is a pair of one-time reset experiments with no peripheral access.
+The emulator reported guest-reset for both delays. With the card out,
+the unlocked handset accepted both 12 KiB images into RAM, showed the
+expected relative delay and returned to the installed Android twice.
+The [board note](../docs/boards/xiaomi-mi-max3.md) records hashes and
+observations. The original boot path is intact. No MIND kernel, card
+read or independent USB storage boot has been demonstrated yet.
+
+### Inserted portable card
+
+Android mounted the original exFAT card on mmc1. With the card in
+place the RAM clock probe returned to stock Android. All archived
+card files matched before and after the trial. The return time is
+consistent with both SDC2 clocks disabled at handoff, but cannot
+exclude early reset. See the board note for the timing and limits.
+The next RAM trial (25f1c99b2) returned at the delay for both gates
+temporarily enabled and restored, stable idle SDHCI samples, and a
+clear host power request. Android remounted the volume and archive
+hashes still matched. This is timing evidence only. Verify actual
+supply and pad state, then compare a sector against the reference.
+The RAM stage still issues no SD command.
+
+### Observe pad state before any card command
+
+Compare stable TLMM reads to the requested SDCC2 drive and bias
+settings. Distinguish GPIO54 input from a multiplexed pin or output.
+Check the exact RAM image in the register model, including rejection
+of unstable samples. Leave PMIC, pads, clocks and both hosts untouched.
+Do not infer rail voltage or SD readiness from the delay.
+
+On f5d549dac the five wrapper and QEMU tests passed on acc-1 via
+Effector. On LEG9 the two pad cases and three host cases passed in
+Unicorn using the payloads extracted from the packaged images. See
+the board note for image hashes and coverage.
+
+The fifth RAM boot with the card inserted used the checked pad image.
+The observed 42 s path is consistent with a high GPIO54 input and
+pad fields outside the two stock profiles. No raw register value,
+card-detect polarity or rail voltage was measured. The host removed
+the temporary FASTBOOT share. Android returned and mounted the card.
+All 1,969 archived files and the existing extra metadata matched.
+The next step is to check both supplies and the actual pad settings
+before attempting a read-only sector comparison. No MIND boot yet.
+
+### Interim Android launch request
+
+The owner accepts one boot initiated in Android before a boot menu
+is available. Start with a PC-assisted RAM trial. Keep the selected
+operation visible and require a new on-screen confirmation for each
+attempt. Refuse stale approvals, other models and unexpected states.
+Test the preview separately from the real pad trial. The eventual
+MIND target requires a verified image, a MIND start and a stock return.
+Keep Android the default. No permanent boot flag or slot changes.
+
+The lab APK at 55fd465da is installed on nitrogen. The installed
+hash and the phone's ADB preview cancellation were verified. Four
+host checks and the Android 14 emulator confirmation passed. See
+the [board observations](../docs/boards/xiaomi-mi-max3.md) for
+the device-specific limits. A physical tap and an app-initiated RAM
+trial remain open. This is not an independent MIND boot.
 
 ## Related
 

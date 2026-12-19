@@ -18,6 +18,10 @@
 //! name. The broker names the program and its PID from its grants and gives the question to the shell (`questions`),
 //! which puts it to the user on the program's console and gives the answer (`answer`). A question no one answers within
 //! 60 s is refused, and one whose program ended leaves the list. A launcher's client is refused both (`denied`).
+//!
+//! 1.4 (264-NET-0117): `program` is `string<64>`, so a `browse` line and its grant may name a helper inside an
+//! installed package (`<package>/<helper>`, up to 63 bytes) and bind to that helper alone, beside a boot-disk program
+//! (1 to 16 bytes).
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -27,7 +31,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:netpolicy";
-pub const VERSION: (u8, u8, u8) = (1, 3, 0);
+pub const VERSION: (u8, u8, u8) = (1, 4, 0);
 const MAJOR: usize = 1;
 
 /// `unwritable` (1.1): the change could not be stored, so it was not made. `denied` (1.2): a launcher's client asked
@@ -47,9 +51,9 @@ impl Wire for Error {
 
 /// A live grant: its badge, the program it was made for, rules, milliseconds left, bytes used.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Grant { pub badge: u16, pub program: Text<16>, pub rules: u8, pub left_ms: u32, pub used: u64 }
+pub struct Grant { pub badge: u16, pub program: Text<64>, pub rules: u8, pub left_ms: u32, pub used: u64 }
 impl Wire for Grant {
-    const MAX: usize = <u16 as Wire>::MAX + <Text<16> as Wire>::MAX + <u8 as Wire>::MAX + <u32 as Wire>::MAX + <u64 as Wire>::MAX;
+    const MAX: usize = <u16 as Wire>::MAX + <Text<64> as Wire>::MAX + <u8 as Wire>::MAX + <u32 as Wire>::MAX + <u64 as Wire>::MAX;
     fn encode(&self, w: &mut Writer) -> Option<()> { self.badge.encode(w)?; self.program.encode(w)?; self.rules.encode(w)?; self.left_ms.encode(w)?; self.used.encode(w)?; Some(()) }
     fn decode(r: &mut Reader) -> Option<Self> { Some(Self { badge: Wire::decode(r)?, program: Wire::decode(r)?, rules: Wire::decode(r)?, left_ms: Wire::decode(r)?, used: Wire::decode(r)? }) }
 }
@@ -57,9 +61,9 @@ impl Wire for Grant {
 /// A program's question (1.3): its id, the program's PID and the name its grant was made for, the host and the
 /// TCP port it asks for, and its reason in its own words.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Question { pub id: u32, pub pid: u64, pub program: Text<16>, pub host: Text<253>, pub port: u16, pub why: Text<80> }
+pub struct Question { pub id: u32, pub pid: u64, pub program: Text<64>, pub host: Text<253>, pub port: u16, pub why: Text<80> }
 impl Wire for Question {
-    const MAX: usize = <u32 as Wire>::MAX + <u64 as Wire>::MAX + <Text<16> as Wire>::MAX + <Text<253> as Wire>::MAX + <u16 as Wire>::MAX + <Text<80> as Wire>::MAX;
+    const MAX: usize = <u32 as Wire>::MAX + <u64 as Wire>::MAX + <Text<64> as Wire>::MAX + <Text<253> as Wire>::MAX + <u16 as Wire>::MAX + <Text<80> as Wire>::MAX;
     fn encode(&self, w: &mut Writer) -> Option<()> { self.id.encode(w)?; self.pid.encode(w)?; self.program.encode(w)?; self.host.encode(w)?; self.port.encode(w)?; self.why.encode(w)?; Some(()) }
     fn decode(r: &mut Reader) -> Option<Self> { Some(Self { id: Wire::decode(r)?, pid: Wire::decode(r)?, program: Wire::decode(r)?, host: Wire::decode(r)?, port: Wire::decode(r)?, why: Wire::decode(r)? }) }
 }
@@ -84,7 +88,7 @@ pub fn prepare(endpoint: Endpoint, program: &str) -> Result<core::result::Result
     let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
-        codec::encode_str::<16>(program, &mut w).ok_or(SysError::Invalid)?;
+        codec::encode_str::<64>(program, &mut w).ok_or(SysError::Invalid)?;
         w.len()
     };
     let reply = wire::call_buffer(endpoint, 1 | MAJOR << 8, &buffer, length)?;
@@ -118,7 +122,7 @@ pub fn revoke(endpoint: Endpoint, program: &str) -> Result<core::result::Result<
     let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
     let length = {
         let mut w = Writer::new(buffer.as_mut_slice());
-        codec::encode_str::<16>(program, &mut w).ok_or(SysError::Invalid)?;
+        codec::encode_str::<64>(program, &mut w).ok_or(SysError::Invalid)?;
         w.len()
     };
     let reply = wire::call_buffer(endpoint, 4 | MAJOR << 8, &buffer, length)?;
@@ -136,7 +140,7 @@ pub fn list(endpoint: Endpoint) -> Result<List<Grant, 32>> {
         w.len()
     };
     let reply = wire::call_buffer(endpoint, 5 | MAJOR << 8, &buffer, length)?;
-    let length = wire::buffer_reply(&reply, 1058, false, false)?;
+    let length = wire::buffer_reply(&reply, 2594, false, false)?;
     let length = length.ok_or(SysError::Invalid)?;
     Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <List<Grant, 32> as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? })
 }
@@ -195,7 +199,7 @@ pub fn questions(endpoint: Endpoint) -> Result<core::result::Result<List<Questio
     };
     let reply = wire::call_buffer(endpoint, 9 | MAJOR << 8, &buffer, length)?;
     if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
-    let length = wire::buffer_reply(&reply, 2954, false, false)?;
+    let length = wire::buffer_reply(&reply, 3338, false, false)?;
     let length = length.ok_or(SysError::Invalid)?;
     Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <List<Question, 8> as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
 }
@@ -214,10 +218,10 @@ pub fn answer(endpoint: Endpoint, id: u32, choice: Choice) -> Result<core::resul
 /// A request to the `netpolicy` interface that passed the receiver's schema check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
-    Prepare { program: Text<16> },
+    Prepare { program: Text<64> },
     Take { badge: u16 },
     Bind { badge: u16, pid: u64 },
-    Revoke { program: Text<16> },
+    Revoke { program: Text<64> },
     List,
     Lines { start: u32 },
     Add { line: Text<160> },
@@ -234,10 +238,10 @@ pub fn decode(request: &Received, cap: usize) -> core::result::Result<(Request, 
     wire::header(request, cap, MAJOR)?;
     match words[0] & 0xFF {
         1 => {
-            let mut copy = [0u8; 18];
+            let mut copy = [0u8; 66];
             let (call, length) = wire::take_buffer(request, cap, 2, &mut copy)?;
             let mut r = Reader::new(&copy[..length]);
-            let program = <Text<16> as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            let program = <Text<64> as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::Prepare { program }, call))
         }
@@ -250,16 +254,16 @@ pub fn decode(request: &Received, cap: usize) -> core::result::Result<(Request, 
             Ok((Request::Bind { badge: wire::field(&words, 0, 16, 16) as u16, pid: wire::field(&words, 1, 0, 64) as u64 }, Call::words(request, cap)))
         }
         4 => {
-            let mut copy = [0u8; 18];
+            let mut copy = [0u8; 66];
             let (call, length) = wire::take_buffer(request, cap, 4, &mut copy)?;
             let mut r = Reader::new(&copy[..length]);
-            let program = <Text<16> as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
+            let program = <Text<64> as Wire>::decode(&mut r).ok_or(Reject::Invalid)?;
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::Revoke { program }, call))
         }
         5 => {
             let mut copy = [0u8; 1];
-            let (call, length) = wire::take_buffer(request, cap, 1058, &mut copy)?;
+            let (call, length) = wire::take_buffer(request, cap, 2594, &mut copy)?;
             let mut r = Reader::new(&copy[..length]);
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::List, call))
@@ -290,7 +294,7 @@ pub fn decode(request: &Received, cap: usize) -> core::result::Result<(Request, 
         }
         9 => {
             let mut copy = [0u8; 1];
-            let (call, length) = wire::take_buffer(request, cap, 2954, &mut copy)?;
+            let (call, length) = wire::take_buffer(request, cap, 3338, &mut copy)?;
             let mut r = Reader::new(&copy[..length]);
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::Questions, call))
