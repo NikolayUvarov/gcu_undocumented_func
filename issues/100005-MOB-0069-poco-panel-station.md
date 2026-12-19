@@ -1,6 +1,6 @@
 # 100005-MOB-0069 — Keep POCO C40 touch input during the station trial
 
-**Type:** integration · **Owner:** MOB (delegated KRN blocker for review) · **Priority:** P1 · **Status:** in progress · **Blocked by:** 100005-MOB-0070 for visible output, 100005-MOB-0057 for transmission, KRN review and further physical display isolation · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.4
+**Type:** integration · **Owner:** MOB (delegated KRN blocker for review) · **Priority:** P1 · **Status:** in progress · **Blocked by:** local UZ network selection, association and KRN review · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.4
 
 ## Problem
 
@@ -603,3 +603,21 @@ After rechecking its digest the independent emulator run passed.
 All four completed transitions passed trial, unconfirmed and
 modified fallback, and fsck. Next compare both active enables
 during the private station launch without changing the B54 policy.
+
+### Paired station and visible desktop (2026-12-19 UTC)
+
+On [B96](../docs/boards/poco-c40-wifi.md) the display stayed visible
+after the survey. Touch polling started. The driver reported B54
+paired, UZ 2447 MHz only, with the country still at 00. Listen
+accepted four RX channels and no TX. No network was remembered.
+The confirmed server heartbeat used USB. All 41 saved trial logs
+passed the USB route check and failed its Wi-Fi counterpart.
+
+B96 passed 210 host cases and 61 loader checks. One emulator
+attempt timed out before boot. The repeat and the A97 recovery
+check passed, including both fallback cases and fsck. A97 was
+not sent to the handset. The main merge d078fc8c3 retains both
+sunxi_ths and the JR510 units with handoff 58. Default init built
+for x86-64 and AArch64 and station init for AArch64. Seven host
+suites passed 159 cases. That tree has separate evidence from B96.
+Next check local input, association, DHCP and a cable-free heartbeat.
