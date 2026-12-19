@@ -74,6 +74,10 @@ def gated_image():
     return assemble("SDC2_SOURCE=1", "SDC2_GATED=1")
 
 
+def running_image():
+    return assemble("SDC2_SOURCE=1", "SDC2_GATED=1", "SDC2_RUNNING=1")
+
+
 def power_image():
     return assemble("SDC2_POWER=1")
 
@@ -120,8 +124,11 @@ def main():
     probes.add_argument("--sdc2-band", action="store_true", help="compare enabled L2 and L5 settings")
     probes.add_argument("--sdc2-source", action="store_true", help="inspect the SDCC2 APPS source clock without enabling it")
     probes.add_argument("--sdc2-gated", action="store_true", help="temporarily select 400 kHz with both branches halted")
+    probes.add_argument("--sdc2-running", action="store_true", help="check SDCC2 with temporary 400 kHz source and gates")
     args = parser.parse_args()
-    if args.sdc2_gated:
+    if args.sdc2_running:
+        images = {"nitrogen-sdc2-running.img": wrap(running_image())}
+    elif args.sdc2_gated:
         images = {"nitrogen-sdc2-gated.img": wrap(gated_image())}
     elif args.sdc2_source:
         images = {"nitrogen-sdc2-source.img": wrap(source_image())}

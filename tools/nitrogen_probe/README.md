@@ -280,3 +280,26 @@ When an update remains pending after 4096 polls, never overwrite the
 pending request. Stop with the output gates untouched and use the
 bounded reset path. Confirm the return to Android and card inventory
 after every run. Neither a readback nor the delay measures a clock.
+
+### Running the SDCC2 branches at the identification setting
+
+Use --sdc2-running only after a successful gated test on nitrogen.
+The same initial and restore checks apply through 42 seconds. After
+the target readback, enable AHB then APPS, sample PRESENT_STATE,
+CLOCK_CONTROL, POWER_CONTROL and the v5 power events twice. Disable
+APPS then AHB before restoring the saved RCG. A release timeout
+goes directly to reset without touching the live clock source.
+The only writes target GCC. This probe issues no card commands.
+
+| Seconds | Observed condition, after successful restoration |
+|---|---|
+| 48 | Gate enable timed out, no host read |
+| 54 | Unstable, invalid or inhibited sample |
+| 60 | At least one of the four low host clock bits is set |
+| 66 | Host power request bit set with clocks clear |
+| 72 | Pending power event, no host power request |
+| 78 | Both reads agree, inhibit, clock, power and event bits clear |
+
+The clock bits are defined in the [SDHCI host header](https://github.com/torvalds/linux/blob/v6.12/drivers/mmc/host/sdhci.h#L117-L127)
+(Linux v6.12, GPL-2.0 family). This checks programmed state only.
+Confirm Android and the full file inventory on return.

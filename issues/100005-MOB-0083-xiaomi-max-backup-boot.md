@@ -205,6 +205,14 @@ Android returned with all archived files matching. Indirect timing
 only. Still open for host power sequencing, initial clocks, card
 initialization, read-only sector comparison and MIND boot.
 
+### Running SDCC2 branches
+
+After the gated update check, bring up both branches with the same
+temporary source. Record stable host clock, inhibit, power and event
+bits before any controller write. Exercise gate timeouts, interrupted
+restoration and unexpected reads in the model. Require return to
+Android and a fresh file verification after the RAM trial.
+
 ## Related
 
 - [Mobile test stand](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md)

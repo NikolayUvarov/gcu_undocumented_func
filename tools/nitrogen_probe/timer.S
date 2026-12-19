@@ -85,6 +85,10 @@ map_ready:
     verify  16, w8
     verify  8, w7
     verify  4, w6
+    .ifdef SDC2_RUNNING
+    mov     w22, w6
+    mov     w23, w7
+    .endif
     mov     w2, #12
     mov     w13, #0x80000001
     and     w6, w6, w13
@@ -160,6 +164,82 @@ map_ready:
     compare 28, w19, restore_source
     compare 32, w20, restore_source
     mov     w21, #48
+    .ifdef SDC2_RUNNING
+    /* Acquire AHB then APPS. Preserve non-gate fields and unwind even a timed-out enable. */
+    .macro transition off, saved, enable, failure
+    .if \enable
+    orr     w13, \saved, #1
+    mov     w24, #1
+    .else
+    mov     w13, \saved
+    mov     w24, w14
+    .endif
+    str     w13, [x5, #\off]
+    dsb     sy
+    mov     w16, #4096
+1:  ldr     w13, [x5, #\off]
+    and     w13, w13, #0x80000001
+    cmp     w13, w24
+    b.eq    2f
+    subs    w16, w16, #1
+    b.ne    1b
+    b       \failure
+2:  dsb     sy
+    .endm
+    transition 8, w23, 1, drop_bus
+    transition 4, w22, 1, drop_core
+    mov     w21, #54
+    movz    x25, #0x4000
+    movk    x25, #0xc08, lsl #16
+    /* SDHCI controls are read-only here, including on an unexpected state. */
+    .macro snapshot
+    ldr     w24, [x25, #0x24]
+    ldrh    w26, [x25, #0x2c]
+    ldrb    w27, [x25, #0x29]
+    ldr     w28, [x25, #0x240]
+    dsb     sy
+    .endm
+    snapshot
+    mov     w0, w24
+    mov     w3, w26
+    mov     w4, w27
+    mov     w8, w28
+    snapshot
+    cmp     w0, w24
+    b.ne    drop_core
+    cmp     w3, w26
+    b.ne    drop_core
+    cmp     w4, w27
+    b.ne    drop_core
+    cmp     w8, w28
+    b.ne    drop_core
+    tst     w24, #3
+    b.ne    drop_core
+    mov     w13, #0xffff
+    cmp     w26, w13
+    b.eq    drop_core
+    cmp     w27, #255
+    b.eq    drop_core
+    cmn     w28, #1
+    b.eq    drop_core
+    mov     w21, #60
+    tst     w26, #15
+    b.ne    drop_core
+    mov     w21, #66
+    tbnz    w27, #0, drop_core
+    mov     w21, #72
+    tst     w28, #15
+    b.ne    drop_core
+    mov     w21, #78
+drop_core:
+    transition 4, w22, 0, reset
+drop_bus:
+    transition 8, w23, 0, reset
+    halted
+    compare 4, w22, reset
+    compare 8, w23, reset
+    compare 16, w14, reset
+    .endif
 restore_source:
     mov     w2, #42
     update  w9, w10, w11, w12
