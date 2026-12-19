@@ -613,6 +613,77 @@ fn naps(ms: u64) {
     mind::println!("[MEMTEST] NAPS {} LONGEST {} MS", count, longest / 1_000_000);
 }
 
+static RO_CANARY: u64 = 0x2620_0356_CAFE_BABE;
+static mut RW_INSTANCE: u64 = 0x1111_2222_3333_4444;
+static mut FRAG_SLOTS: [Option<Pages>; 2048] = [const { None }; 2048];
+
+// Fragments the frame pool by filling up to `mib` MiB with 128 KiB blocks and freeing every second block (262-KRN-0356).
+fn fragment_hold(mib: usize) {
+    const CHUNK: usize = 128 * 1024;
+    let max_chunks = ((mib * MIB) / CHUNK).min(2048);
+    let mut taken = 0usize;
+    unsafe {
+        let slots = &mut *core::ptr::addr_of_mut!(FRAG_SLOTS);
+        while taken < max_chunks {
+            let Some(mut p) = Pages::new_small(CHUNK) else { break };
+            p.as_mut_slice()[0] = 0xA5;
+            slots[taken] = Some(p);
+            taken += 1;
+        }
+        let mut released = 0usize;
+        for i in (1..taken).step_by(2) {
+            slots[i] = None;
+            released += 1;
+        }
+        mind::println!("[MEMTEST] FRAGMENT KEPT={} KiB HOLES={} KiB", (taken - released) * 128, released * 128);
+    }
+    loop { mind::time::sleep(1000); }
+}
+
+// Verifies a grown segmented `.bss` tail of `mib` MiB and confirms whether a contiguous `mib` MiB heap block is refused (262-KRN-0356).
+fn segmented_check(mib: usize) {
+    extern "C" { static mut __bss_tail: u8; }
+    let contiguous = Pages::new(mib * MIB).is_some();
+    let base = core::ptr::addr_of_mut!(__bss_tail);
+    let pages = (mib * MIB) / 4096;
+    let mut zeroed = true;
+    let mut rw_ok = true;
+    for p in 0..pages {
+        unsafe {
+            let w = base.add(p * 4096) as *mut u64;
+            zeroed &= w.read_volatile() == 0;
+            let expect = word(0x0356_0000 + p);
+            w.write_volatile(expect);
+        }
+    }
+    for p in 0..pages {
+        unsafe {
+            let w = base.add(p * 4096) as *const u64;
+            rw_ok &= w.read_volatile() == word(0x0356_0000 + p);
+        }
+    }
+    mind::println!("[MEMTEST] SEGMENTED MIB={} CONTIGUOUS={} ZEROED={} RW={}", mib, contiguous, zeroed, rw_ok);
+}
+
+fn ro_hold(tag: u64) {
+    let ro = unsafe { core::ptr::read_volatile(&RO_CANARY) };
+    let prev_rw = unsafe {
+        let p = core::ptr::addr_of_mut!(RW_INSTANCE);
+        let old = p.read_volatile();
+        p.write_volatile(tag);
+        (old, p.read_volatile())
+    };
+    mind::println!("[MEMTEST] RO-HOLD TAG={} RO={:#x} PREV_RW={:#x} NOW_RW={:#x}", tag, ro, prev_rw.0, prev_rw.1);
+    loop { mind::time::sleep(1000); }
+}
+
+fn ro_write_fault() {
+    let addr = core::hint::black_box(ro_write_fault as *const () as usize);
+    mind::println!("[MEMTEST] RO-WRITE-FAULT AT {:#x}", addr);
+    unsafe { core::ptr::write_volatile(addr as *mut u32, 0); }
+    mind::println!("[MEMTEST] RO-WRITE-FAULT SURVIVED");
+}
+
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
     if let Some((index, argument)) = mind::process::worker() { return work(index, argument); }
@@ -633,6 +704,10 @@ fn main(_info: &'static BootInfo) {
         "tls-peer-ipc" => tls_peer_ipc(),
         "threads" => threads_check(mib, words.next().unwrap_or("")),
         "mappings" => mappings_check(mind::process::args_str().split_whitespace().nth(1).unwrap_or("")),
+        "fragment" => fragment_hold(mib),
+        "segmented" => segmented_check(mib),
+        "ro-hold" => ro_hold(mib as u64),
+        "ro-write-fault" => ro_write_fault(),
         "load" => { let path = mind::process::args_str().split_whitespace().nth(1).unwrap_or(""); load(path, words.next().and_then(|s| s.parse().ok()).unwrap_or(0).min(7)) }
         _ => mind::println!("USAGE: MEMTEST ALLOC <MiB> | MEMTEST HOLD <MiB> | MEMTEST SHARE <MiB> | MEMTEST FILL | MEMTEST ENDPOINTS | MEMTEST WORKERS <n> [HOLD|FAULT] | MEMTEST BIG <MiB> | MEMTEST LOAD <PATH> [WORKERS] | MEMTEST NAPS <MS>"),
     }

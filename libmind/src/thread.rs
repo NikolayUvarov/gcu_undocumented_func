@@ -3,7 +3,7 @@ use crate::abi::{
     SyscallMailbox, ERR_BUSY, SYSCALL_FUTEX_WAIT, SYSCALL_FUTEX_WAKE, SYSCALL_THREAD_EXIT,
     SYSCALL_THREAD_START,
 };
-use crate::sys::{call, call_on, check, current_mailbox, syscall, Error, Result};
+use crate::sys::{call, call_on, check, current_mailbox, syscall, Result};
 use core::cell::UnsafeCell;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicU32, Ordering};
@@ -141,6 +141,7 @@ impl<T> Drop for MutexGuard<'_, T> {
 mod managed {
     use super::*;
     use crate::mem::Pages;
+    use crate::sys::Error;
     use crate::thread_local::{self, Area};
     use alloc::sync::Arc;
 

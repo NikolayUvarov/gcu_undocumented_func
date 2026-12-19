@@ -28,6 +28,7 @@ pub fn set_mailbox_hook(hook: fn() -> *mut SyscallMailbox) {
 
 pub(crate) fn enable_multithread() { MULTI.store(true, Ordering::Release); }
 
+#[cfg(feature = "alloc")]
 pub(crate) fn register_stack(low: usize, high: usize, mb: *mut SyscallMailbox) -> Option<usize> {
     MULTI.store(true, Ordering::Release);
     for (i, slot) in STACKS.iter().enumerate() {
@@ -41,6 +42,7 @@ pub(crate) fn register_stack(low: usize, high: usize, mb: *mut SyscallMailbox) -
     None
 }
 
+#[cfg(feature = "alloc")]
 pub(crate) fn unregister_stack(index: usize) {
     if index < STACKS.len() { STACKS[index].mb.store(0, Ordering::Release); }
 }

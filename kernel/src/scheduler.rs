@@ -102,12 +102,45 @@ impl Capability {
 
 // A task and its kernel structures live in the frame pool, charged to its payers (171-KRN-0032).
 type TaskBox = alloc::boxed::Box<Task, Frames>;
+type Pieces = Vec<(usize, Region), Frames>;
+// Read-only ELF segments shared by content SHA-256 across live instances (262-KRN-0356).
+struct SharedImage { key: ([u8; 32], usize), segments: Vec<(bool, Vec<(usize, Region)>)>, bytes: usize }
+
+fn alloc_pieces(out: &mut Pieces, off: usize, total: usize) -> Result<(), &'static str> {
+    let mut done = 0;
+    while done < total {
+        let mut step = total - done;
+        let reg = loop {
+            match Region::task(step, 4096) {
+                Ok(r) => break r,
+                Err(_) if step > 4096 => step = (step / 2).max(4096) & !4095,
+                Err(e) => return Err(e),
+            }
+        };
+        if out.len() == out.capacity() && out.try_reserve(1).is_err() { return Err("OUT OF MEMORY: IMAGE PIECES"); }
+        out.push((off + done, reg)); done += step;
+    }
+    Ok(())
+}
+fn write_pieces(pieces: &mut [(usize, Region)], mut at: usize, mut src: &[u8]) {
+    for (off, reg) in pieces.iter_mut() {
+        if src.is_empty() { break; }
+        if at >= *off && at < *off + reg.len() {
+            let n = src.len().min(*off + reg.len() - at);
+            reg.bytes_mut()[at - *off..at - *off + n].copy_from_slice(&src[..n]);
+            at += n; src = &src[n..];
+        }
+    }
+}
+fn piece_byte(pieces: &[(usize, Region)], at: usize) -> Option<*mut u8> {
+    pieces.iter().find(|(off, r)| at >= *off && at < *off + r.len()).map(|(off, r)| unsafe { r.ptr().add(at - *off) })
+}
 
 struct Task {
     pid: u64, name: Name, service: bool, state: State, sp: usize, cpu: usize,
     space: paging::Space, heap: crate::user_heap::Heap, context: Region, _exit: Region,
     // due_ms: the end of a timed wait that ended and has not run since; found_ms: when the tick saw it (000-KRN-0276).
-    runs: u64, ticks: u64, due_ms: u64, found_ms: u64, calls: u64, run_ns: u64, sends: u64, receives: u64, started_ns: u64, _image: Region, _stack: Region, screen: Option<Region>, abi: Region,
+    runs: u64, ticks: u64, due_ms: u64, found_ms: u64, calls: u64, run_ns: u64, sends: u64, receives: u64, started_ns: u64, _image: Pieces, shared_image: Option<([u8; 32], usize)>, ro_charged: usize, _stack: Region, screen: Option<Region>, abi: Region,
     input: Events<INPUT_QUEUE>, pointer: bool, log: Queue<4096>, console: Queue<4096>, console_read_ns: u64, console_reader: (usize, u64, u64),
     text: Option<alloc::boxed::Box<Text, Frames>>, // its text input, if it was started with one (SPAWN_TEXT)
     // Capability table, grown on demand up to CAP_SLOTS_MAX (issue 171); the generation of each kernel-allocated slot.
@@ -143,8 +176,10 @@ struct Task {
 fn worker_index(task: &Task) -> u64 { if task.worker_of.is_none() { 0 } else { unsafe { (task.abi.ptr().add(WORKER_OFFSET) as *const u64).read() } } }
 // What a kept program takes of the frame pool, charged with the image (262-KRN-0163).
 fn program_bytes(task: &Task) -> usize { match &task.program { Some(Program::File(copy, _)) => copy.len(), _ => 0 } }
+fn rw_image_bytes(task: &Task) -> usize { task._image.iter().map(|(_, r)| r.len()).sum() }
 fn kernel_bytes(task: &Task) -> usize {
     core::mem::size_of::<Task>() + task.context.len() + task._exit.len() + task.abi.len() + task.space.table_count() * paging::PAGE + task.heap.table_bytes()
+        + task._image.capacity() * core::mem::size_of::<(usize, Region)>()
         + task.cspace.capacity() * core::mem::size_of::<Option<Capability>>() + task.generations.capacity() * core::mem::size_of::<u32>()
         + task.nodes.capacity() * core::mem::size_of::<Node>() + task.text.as_ref().map_or(0, |_| core::mem::size_of::<Text>())
 }
@@ -215,6 +250,7 @@ struct Scheduler {
     second: Option<Console>, // the second console channel, the H5's UART1 (100004-KRN-0378)
     states_second: u64, // the second STATES was last written in
     futex_seq: u64, // FIFO arrival counter for FUTEX_WAIT
+    shared_images: Vec<SharedImage>, // read-only ELF segments shared by content SHA-256 (262-KRN-0356)
 }
 
 static mut SCHEDULER: Option<Scheduler> = None;
@@ -288,7 +324,7 @@ pub fn init(info: &BootInfo) -> Result<(), &'static str> {
     let devices = unsafe { pci::enumerate() };
     let mut endpoints = alloc::vec![false; ENDPOINTS]; endpoints[..FIRST_ENDPOINT].fill(true);
     let mut boot = *info; (boot.random_source, boot.random_seed) = (0, [0; 32]); // the generator holds it (100000-KRN-0279)
-    unsafe { *core::ptr::addr_of_mut!(SCHEDULER) = Some(Scheduler { boot, tasks: Table::new(), current: [0; cpu::MAX], idle_sp: [0; cpu::MAX], faults: [None; 16], fault_cursor: 0, next_pid: 1, foreground: 0, focus_owner: 0, listeners: [None; INPUT_LISTENERS], notices: [0; 8], notice_count: 0, exited: Vec::with_capacity(EXITED_KEPT), ended: [(0, 0, 0); EXIT_STATUSES], ended_next: 0, dirty: true, endpoints, endpoint_owner: alloc::vec![None; ENDPOINTS], irq_bind: [[None; IRQ_SHARERS]; LINES], irq_pending: [false; LINES], msi: [None; MSI_VECTORS], send_seq: 0, flush: [false; cpu::MAX], woken: [false; cpu::MAX], woken_at: [0; cpu::MAX], late: Lateness::NONE, lines: [StatLine { seq: 0, len: 0, reserved: 0, text: [0; STAT_LINE_BYTES] }; STAT_LINES], lines_next: 0, readied: Cpus::NONE, on_cpu: [const { Vec::new() }; cpu::MAX], accounting: Accounting::new(), cursor: [[0; 2]; cpu::MAX], orphans: Vec::new(), exits: Vec::new(), exits_lost: 0, tree: tree::Tree::new(), revoking: Vec::new(), revocation: [const { None }; cpu::MAX], devices, dma: Vec::new(), lent_whole: Vec::new(), made_screen: false, lent: Vec::new(), reserve: 0, composited: 0, next_node: 1, next_wake: u64::MAX, next_expiry: u64::MAX, held: None, wanted: None, zeroing: [const { None }; cpu::MAX], storms: [Storm::NONE; MSI_VECTORS], console: None, second: None, states_second: 0, futex_seq: 0 }); }
+    unsafe { *core::ptr::addr_of_mut!(SCHEDULER) = Some(Scheduler { boot, tasks: Table::new(), current: [0; cpu::MAX], idle_sp: [0; cpu::MAX], faults: [None; 16], fault_cursor: 0, next_pid: 1, foreground: 0, focus_owner: 0, listeners: [None; INPUT_LISTENERS], notices: [0; 8], notice_count: 0, exited: Vec::with_capacity(EXITED_KEPT), ended: [(0, 0, 0); EXIT_STATUSES], ended_next: 0, dirty: true, endpoints, endpoint_owner: alloc::vec![None; ENDPOINTS], irq_bind: [[None; IRQ_SHARERS]; LINES], irq_pending: [false; LINES], msi: [None; MSI_VECTORS], send_seq: 0, flush: [false; cpu::MAX], woken: [false; cpu::MAX], woken_at: [0; cpu::MAX], late: Lateness::NONE, lines: [StatLine { seq: 0, len: 0, reserved: 0, text: [0; STAT_LINE_BYTES] }; STAT_LINES], lines_next: 0, readied: Cpus::NONE, on_cpu: [const { Vec::new() }; cpu::MAX], accounting: Accounting::new(), cursor: [[0; 2]; cpu::MAX], orphans: Vec::new(), exits: Vec::new(), exits_lost: 0, tree: tree::Tree::new(), revoking: Vec::new(), revocation: [const { None }; cpu::MAX], devices, dma: Vec::new(), lent_whole: Vec::new(), made_screen: false, lent: Vec::new(), reserve: 0, composited: 0, next_node: 1, next_wake: u64::MAX, next_expiry: u64::MAX, held: None, wanted: None, zeroing: [const { None }; cpu::MAX], storms: [Storm::NONE; MSI_VECTORS], console: None, second: None, states_second: 0, futex_seq: 0, shared_images: Vec::new() }); }
     crate::serial_only(&alloc::format!("MIND CORE KERNEL: TASK STATES AT {:#X}, {} BYTES, EACH SECOND\n", core::ptr::addr_of!(STATES) as usize, STATES_BYTES));
     #[cfg(feature = "bar-move-test")]
     unsafe { (*core::ptr::addr_of_mut!(SCHEDULER)).as_mut().unwrap().bar_move_test(); }
@@ -736,11 +772,15 @@ impl Scheduler {
         for listener in self.listeners.iter_mut() { if listener.is_some_and(|l| l.slot == slot) { *listener = None; } }
         // The task's own memory, image, stack, screen and kernel structures included, leaves its payers' accounts (what it keeps referenced is bounded by DETACHED_MAX_BYTES);
         // its children's memory is paid from now on by its payer, which already counts it.
-        let task = self.tasks[slot].as_ref().unwrap(); let payer = task.payer;
-        let own = task.heap.bytes() + task.heap.retained + task._image.len() + task._stack.len() + task.screen.as_ref().map_or(0, Region::len) + program_bytes(task) + task.kernel;
-        if let Some(up) = self.payer_of(slot) { self.uncharge(up, own); }
+        let (payer, shared_key) = {
+            let task = self.tasks[slot].as_ref().unwrap();
+            let own = task.heap.bytes() + task.heap.retained + rw_image_bytes(task) + task.ro_charged + task._stack.len() + task.screen.as_ref().map_or(0, Region::len) + program_bytes(task) + task.kernel;
+            (task.payer, (own, task.shared_image))
+        };
+        if let Some(up) = self.payer_of(slot) { self.uncharge(up, shared_key.0); }
         for child in self.tasks.iter_mut().flatten() { if child.payer == Some((slot, pid)) { child.payer = payer; } }
-        let task = self.tasks[slot].as_mut().unwrap(); task.payer = None; task.memory_tree = 0;
+        let task = self.tasks[slot].as_mut().unwrap(); task.payer = None; task.memory_tree = 0; task.ro_charged = 0;
+        if let Some(key) = shared_key.1 { self.rebalance_shared(key); }
         // Its workers end with it, and a CPU running one stops it before its next tick (262-KRN-0163).
         for other in 1..self.tasks.len() {
             if !self.tasks[other].as_ref().is_some_and(|t| t.worker_of == Some((slot, pid)) && t.state != State::Exited) { continue; }
@@ -919,6 +959,9 @@ impl Scheduler {
             released.extend(task.screen.take());
         }
         self.tasks.shrink(); // empty chunks at the end of the table go back to the kernel heap
+        let kept_images = self.shared_images.len();
+        self.shared_images.retain(|img| self.tasks.iter().flatten().any(|t| t.shared_image == Some(img.key)));
+        if self.shared_images.len() < kept_images { self.shared_images.shrink_to_fit(); }
         // The IRQ binding is removed once nobody owns the line capability anymore.
         for irq in 0..LINES {
             // A binder that ended no longer holds the line back.
@@ -1237,6 +1280,13 @@ impl Scheduler {
         }
     }
 
+    fn rebalance_shared(&mut self, key: ([u8; 32], usize)) {
+        let Some(bytes) = self.shared_images.iter().find(|i| i.key == key).map(|i| i.bytes) else { return };
+        let Some(first) = (1..self.tasks.len()).find(|&s| self.tasks[s].as_ref().is_some_and(|t| t.state != State::Exited && t.shared_image == Some(key))) else { return };
+        let had = core::mem::replace(&mut self.tasks[first].as_mut().unwrap().ro_charged, bytes);
+        if bytes > had { if let Some(up) = self.payer_of(first) { self.walk_payers(up, |t| t.memory_tree += bytes - had); } }
+    }
+
     // New task from an ELF with the given capabilities; flags are SPAWN_SERVICE / SPAWN_SCREEN.
     fn spawn_internal(&mut self, source: Source, name: Name, args: &[u8], flags: usize, caps: [Option<Capability>; SLOT_DYNAMIC], nodes: [Node; SLOT_DYNAMIC], parent: Option<(usize, u64)>, quotas: (usize, usize, usize), worker: Option<Worker>) -> Result<u64, &'static str> {
         let (service, has_screen) = (flags & SPAWN_SERVICE != 0, flags & SPAWN_SCREEN != 0);
@@ -1245,17 +1295,59 @@ impl Scheduler {
         let pid = self.next_pid; let next_pid = pid.checked_add(1).ok_or("PID SPACE EXHAUSTED")?;
         let file = match source { Source::Boot(index) => { let image = self.boot.image(index).ok_or("UNKNOWN PROGRAM")?; if image.len == 0 { return Err("UNKNOWN PROGRAM"); } unsafe { core::slice::from_raw_parts(image.data, image.len) } } Source::Image(bytes) => bytes };
         let elf = elf::Image::parse(file)?;
+        let (ro_total, rw_total, ro_count) = elf.page_segments().fold((0usize, 0usize, 0usize), |(ro, rw, rc), (_, sz, f)| if f & 2 == 0 { (ro + sz, rw, rc + 1) } else { (ro, rw + sz, rc) });
+        let key = (crate::sha256::digest(file), file.len());
+        let cached = (ro_total != 0).then(|| self.shared_images.iter().position(|i| i.key == key)).flatten();
         let screen_bytes = if has_screen { frame_bytes(&self.boot) } else { 0 };
         let stack_bytes = worker.map_or(elf.stack, |w| if w.stack == 0 { elf.stack } else { w.stack });
         let kept = match source { Source::Image(bytes) if flags & SPAWN_WORKERS != 0 => bytes.len().div_ceil(4096) * 4096, _ => 0 };
-        if !self.leaves_reserve(!service, elf.size.div_ceil(4096) * 4096 + stack_bytes + kept + screen_bytes + core::mem::size_of::<Task>() + 3 * 4096 + context::size()) { return Err("OUT OF MEMORY: RECOVERY RESERVE"); }
+        let ro_alloc = if cached.is_some() { 0 } else { ro_total };
+        if !self.leaves_reserve(!service, ro_alloc + rw_total + stack_bytes + kept + screen_bytes + core::mem::size_of::<Task>() + 3 * 4096 + context::size()) { return Err("OUT OF MEMORY: RECOVERY RESERVE"); }
         let program = if flags & SPAWN_WORKERS == 0 { None } else { Some(match source {
             Source::Boot(index) => Program::Boot(index),
             Source::Image(bytes) => { let mut copy = Region::task(kept, 4096)?; copy.bytes_mut()[..bytes.len()].copy_from_slice(bytes); Program::File(copy, bytes.len()) }
         }) };
-        let mut image = Region::task(elf.size.div_ceil(4096) * 4096, 4096)?; let entry = elf.load(image.bytes_mut(), paging::USER_IMAGE)?;
+        let new_shared = if ro_total != 0 && cached.is_none() {
+            let mut segs = Vec::new(); segs.try_reserve_exact(ro_count).map_err(|_| "OUT OF MEMORY: SHARED IMAGE")?;
+            for (seg_off, seg_len, f) in elf.page_segments().filter(|&(_, _, f)| f & 2 == 0) {
+                let mut p = Vec::new_in(Frames); alloc_pieces(&mut p, seg_off, seg_len)?;
+                elf.copy_segment(seg_off, seg_len, |at, bytes| write_pieces(&mut p, at, bytes));
+                let mut v = Vec::new(); v.try_reserve_exact(p.len()).map_err(|_| "OUT OF MEMORY: SHARED IMAGE")?;
+                while let Some(x) = p.pop() { v.push(x); }
+                v.reverse(); segs.push((f & 1 != 0, v));
+            }
+            Some(SharedImage { key, segments: segs, bytes: ro_total })
+        } else { None };
+        let mut image = Vec::new_in(Frames);
+        for (seg_off, seg_len, _) in elf.page_segments().filter(|&(_, _, f)| f & 2 != 0) {
+            let from = image.len(); alloc_pieces(&mut image, seg_off, seg_len)?;
+            elf.copy_segment(seg_off, seg_len, |at, bytes| write_pieces(&mut image[from..], at, bytes));
+        }
+        let entry = {
+            let ro_ref = cached.map(|i| &self.shared_images[i]).or(new_shared.as_ref());
+            elf.relocate(
+                paging::USER_IMAGE,
+                |off| {
+                    let mut b = [0u8; 8];
+                    for (i, out) in b.iter_mut().enumerate() {
+                        let ptr = piece_byte(&image, off + i).or_else(|| ro_ref.and_then(|s| s.segments.iter().find_map(|(_, ps)| piece_byte(ps, off + i))))?;
+                        *out = unsafe { *ptr };
+                    }
+                    Some(u64::from_le_bytes(b))
+                },
+                |off, val| {
+                    let mut ptrs = [core::ptr::null_mut(); 8];
+                    for (i, out) in ptrs.iter_mut().enumerate() { let Some(p) = piece_byte(&image, off + i) else { return false }; *out = p; }
+                    for (p, b) in ptrs.into_iter().zip(val.to_le_bytes()) { unsafe { *p = b; } }
+                    true
+                },
+            )?
+        };
         let mut space = paging::Space::new()?;
-        for (offset, size, flags) in elf.segments() { space.map(paging::USER_IMAGE + offset, image.ptr() as usize + offset, size, flags & 2 != 0, flags & 1 != 0)?; }
+        if let Some(ro) = cached.map(|i| &self.shared_images[i]).or(new_shared.as_ref()) {
+            for (exec, ps) in &ro.segments { for (off, reg) in ps { space.map(paging::USER_IMAGE + *off, reg.ptr() as usize, reg.len(), false, *exec)?; } }
+        }
+        for (off, reg) in &image { space.map(paging::USER_IMAGE + *off, reg.ptr() as usize, reg.len(), true, false)?; }
         let stack = Region::task(stack_bytes, 4096)?; let abi = Region::task(8192, 4096)?;
         let text = if flags & SPAWN_TEXT != 0 { Some(alloc::boxed::Box::try_new_in(Text::new(), Frames).map_err(|_| "OUT OF MEMORY: TEXT")?) } else { None };
         let screen = if has_screen { Some(Region::task(screen_bytes, 4096)?) } else { None };
@@ -1286,16 +1378,20 @@ impl Scheduler {
         }).unwrap_or(0);
         // The fixed slots from the grants, then free kernel-allocated ones; the table grows later as needed (issue 171).
         if self.on_cpu[cpu].try_reserve_exact(1).is_err() { return Err("OUT OF MEMORY: TASK LIST"); }
+        if new_shared.is_some() && self.shared_images.len() == self.shared_images.capacity() && self.shared_images.try_reserve_exact(1).is_err() { return Err("OUT OF MEMORY: SHARED IMAGE"); }
         let (mut cspace, mut generations, mut table) = (Vec::new_in(Frames), Vec::new_in(Frames), Vec::new_in(Frames));
         if cspace.try_reserve_exact(CAP_SLOTS).is_err() || generations.try_reserve_exact(CAP_SLOTS).is_err() || table.try_reserve_exact(CAP_SLOTS).is_err() { return Err("OUT OF MEMORY: CAPABILITY TABLE"); }
         cspace.extend_from_slice(&caps); cspace.resize(CAP_SLOTS, None); generations.resize(CAP_SLOTS, 1); table.extend_from_slice(&nodes); table.resize(CAP_SLOTS, Node::default());
         let nodes = table;
-        let mut task = alloc::boxed::Box::try_new_in(Task { pid, name, service, state: State::Ready, sp, cpu, space, heap: crate::user_heap::Heap::with_limit(quotas.2), context, _exit: exit, runs: 0, ticks: 0, due_ms: 0, found_ms: 0, calls: 0, run_ns: 0, sends: 0, receives: 0, started_ns: crate::clock::now_ns(), _image: image, _stack: stack, screen, abi, input: Events::new(), pointer: false, log: Queue::new(), console: Queue::new(), console_read_ns: if service { 0 } else { crate::clock::now_ns() }, console_reader: (0, 0, 0), text, cspace, generations, nodes, pending_cap: None, pending_call: false, pending_badge: 0, send_seq: 0, reply_to: None, call_seq: 0, deadline: 0, watch: None, band: if service { BAND_SYSTEM as u8 } else { BAND_APPLICATION as u8 }, budget_ns: 0, period_ns: 0, period_start: 0, consumed: 0, parent, quota_tasks: quotas.0, quota_endpoints: quotas.1, memory_quota: quotas.2, memory_tree: 0, payer: parent, exit_reason: 0, handed_by: None, program, worker_of: worker.map(|w| w.creator), tls: 0, thread_of: None, thread_index: 0, thread_exited: false, clear_tid: 0, futex: ((0, 0), 0, 0), kernel: 0, ran_out: true, home: cpu }, Frames).map_err(|_| "OUT OF MEMORY: TASK")?;
-        // Image, stack, screen and the task's kernel structures are charged to the spawner and every payer above it,
-        // after the last fallible step (issue 168, 171-KRN-0032).
+        let shared_image = (ro_total != 0).then_some(key);
+        let mut task = alloc::boxed::Box::try_new_in(Task { pid, name, service, state: State::Ready, sp, cpu, space, heap: crate::user_heap::Heap::with_limit(quotas.2), context, _exit: exit, runs: 0, ticks: 0, due_ms: 0, found_ms: 0, calls: 0, run_ns: 0, sends: 0, receives: 0, started_ns: crate::clock::now_ns(), _image: image, shared_image, ro_charged: 0, _stack: stack, screen, abi, input: Events::new(), pointer: false, log: Queue::new(), console: Queue::new(), console_read_ns: if service { 0 } else { crate::clock::now_ns() }, console_reader: (0, 0, 0), text, cspace, generations, nodes, pending_cap: None, pending_call: false, pending_badge: 0, send_seq: 0, reply_to: None, call_seq: 0, deadline: 0, watch: None, band: if service { BAND_SYSTEM as u8 } else { BAND_APPLICATION as u8 }, budget_ns: 0, period_ns: 0, period_start: 0, consumed: 0, parent, quota_tasks: quotas.0, quota_endpoints: quotas.1, memory_quota: quotas.2, memory_tree: 0, payer: parent, exit_reason: 0, handed_by: None, program, worker_of: worker.map(|w| w.creator), tls: 0, thread_of: None, thread_index: 0, thread_exited: false, clear_tid: 0, futex: ((0, 0), 0, 0), kernel: 0, ran_out: true, home: cpu }, Frames).map_err(|_| "OUT OF MEMORY: TASK")?;
+        // Image (RW frames + shared RO frames on the first live holder, transferred on exit), stack, screen and kernel structures go to the spawner (MC-3.13, 262-KRN-0356).
         task.kernel = kernel_bytes(&task);
-        let fixed = task._image.len() + task._stack.len() + task.screen.as_ref().map_or(0, Region::len) + program_bytes(&task) + task.kernel;
+        let ro_charge = if ro_total == 0 || self.tasks.iter().flatten().any(|t| t.state != State::Exited && t.shared_image == Some(key)) { 0 } else { ro_total };
+        let fixed = rw_image_bytes(&task) + ro_charge + task._stack.len() + task.screen.as_ref().map_or(0, Region::len) + program_bytes(&task) + task.kernel;
         if let Some((spawner, _)) = parent { if !self.charge(spawner, fixed) { return Err("OVER MEMORY QUOTA"); } }
+        task.ro_charged = ro_charge;
+        if let Some(img) = new_shared { self.shared_images.push(img); }
         self.tasks[slot] = Some(task);
         if let Err(at) = self.on_cpu[cpu].binary_search(&slot) { self.on_cpu[cpu].insert(at, slot); }
         self.readied.mark(cpu); self.next_pid = next_pid; Ok(pid)
@@ -1902,7 +1998,7 @@ impl Scheduler {
             pid: tid, name, service, state: State::Ready, sp, cpu: target_cpu, space: paging::Space::empty(),
             heap: crate::user_heap::Heap::with_limit(0), context, _exit: Region::empty(),
             runs: 0, ticks: 0, due_ms: 0, found_ms: 0, calls: 0, run_ns: 0, sends: 0, receives: 0, started_ns: crate::clock::now_ns(),
-            _image: Region::empty(), _stack: Region::empty(), screen: None, abi,
+            _image: Vec::new_in(Frames), shared_image: None, ro_charged: 0, _stack: Region::empty(), screen: None, abi,
             input: Events::new(), pointer: false, log: Queue::new(), console: Queue::new(), console_read_ns: 0, console_reader: (0, 0, 0), text: None,
             cspace: Vec::new_in(Frames), generations: Vec::new_in(Frames), nodes: Vec::new_in(Frames),
             kernel: kbytes, ran_out: true, home: target_cpu, pending_cap: None, pending_call: false, pending_badge: 0, send_seq: 0,

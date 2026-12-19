@@ -24,10 +24,12 @@ fn range(
     Ok(start..end)
 }
 
+#[cfg(test)]
 fn word(image: &[u8], offset: usize) -> u64 {
     u64::from_le_bytes(image[offset..offset + 8].try_into().unwrap())
 }
 
+#[allow(dead_code)]
 pub fn apply(
     image: &mut [u8],
     min_vaddr: u64,
@@ -35,7 +37,33 @@ pub fn apply(
     dynamic_addr: u64,
     dynamic_size: usize,
 ) -> Result<(), &'static str> {
-    let dynamic = range(image.len(), min_vaddr, dynamic_addr, dynamic_size)?;
+    let (ptr, len) = (image.as_mut_ptr(), image.len());
+    apply_with(
+        len,
+        min_vaddr,
+        load_addr,
+        dynamic_addr,
+        dynamic_size,
+        |off| off.checked_add(8).filter(|&e| e <= len).map(|_| unsafe {
+            u64::from_le_bytes(core::slice::from_raw_parts(ptr.add(off), 8).try_into().unwrap())
+        }),
+        |off, val| off.checked_add(8).filter(|&e| e <= len).map(|_| unsafe {
+            core::ptr::copy_nonoverlapping(val.to_le_bytes().as_ptr(), ptr.add(off), 8);
+        }).is_some(),
+    )
+}
+
+#[allow(dead_code)]
+pub fn apply_with(
+    image_len: usize,
+    min_vaddr: u64,
+    load_addr: u64,
+    dynamic_addr: u64,
+    dynamic_size: usize,
+    mut read_word: impl FnMut(usize) -> Option<u64>,
+    mut write_word: impl FnMut(usize, u64) -> bool,
+) -> Result<(), &'static str> {
+    let dynamic = range(image_len, min_vaddr, dynamic_addr, dynamic_size)?;
     if dynamic_size % 16 != 0 {
         return Err("Invalid ELF dynamic table size");
     }
@@ -44,8 +72,8 @@ pub fn apply(
     let mut rela_entry_size = 0;
     let mut terminated = false;
     for offset in (dynamic.start..dynamic.end).step_by(16) {
-        let tag = word(image, offset);
-        let value = word(image, offset + 8);
+        let tag = read_word(offset).ok_or("ELF dynamic entry outside loaded segments")?;
+        let value = read_word(offset + 8).ok_or("ELF dynamic entry outside loaded segments")?;
         match tag {
             0 => {
                 terminated = true;
@@ -69,23 +97,25 @@ pub fn apply(
         return Err("Invalid ELF RELA entry size");
     }
     let rela_size = usize::try_from(rela_size).map_err(|_| "ELF relocation size overflow")?;
-    let relas = range(image.len(), min_vaddr, rela_addr, rela_size)?;
+    let relas = range(image_len, min_vaddr, rela_addr, rela_size)?;
     let load_bias = load_addr.wrapping_sub(min_vaddr);
     for offset in (relas.start..relas.end).step_by(24) {
-        let target = word(image, offset);
-        let info = word(image, offset + 8);
-        let addend = word(image, offset + 16);
+        let target = read_word(offset).ok_or("ELF relocation table outside loaded segments")?;
+        let info = read_word(offset + 8).ok_or("ELF relocation table outside loaded segments")?;
+        let addend = read_word(offset + 16).ok_or("ELF relocation table outside loaded segments")?;
         if info == 0 {
             continue;
         } // R_X86_64_NONE
         if info != RELATIVE {
             return Err("Only symbol-free RELATIVE relocations are supported");
         }
-        let dest = range(image.len(), min_vaddr, target, 8)?;
+        let dest = range(image_len, min_vaddr, target, 8)?;
         if dest.start < relas.end && dest.end > relas.start {
             return Err("ELF relocation overwrites its own table");
         }
-        image[dest].copy_from_slice(&load_bias.wrapping_add(addend).to_le_bytes());
+        if !write_word(dest.start, load_bias.wrapping_add(addend)) {
+            return Err("ELF relocation targets non-writable memory");
+        }
     }
     Ok(())
 }

@@ -110,7 +110,7 @@ impl Scheduler {
                         run_ns, runs, ticks, calls, sends, receives, started_ns: task.started_ns,
                         heap_bytes: task.heap.bytes() as u64, heap_blocks: task.heap.block_count() as u32, caps: task.cspace.iter().flatten().count() as u32,
                         shared_bytes: task.heap.shared_bytes() as u64, retained_bytes: task.heap.retained as u64,
-                        image_bytes: task._image.len() as u64, stack_bytes: task._stack.len() as u64, screen_bytes: task.screen.as_ref().map_or(0, |s| s.len() as u64),
+                        image_bytes: (rw_image_bytes(task) + task.ro_charged) as u64, stack_bytes: task._stack.len() as u64, screen_bytes: task.screen.as_ref().map_or(0, |s| s.len() as u64),
                         quota_tasks: task.quota_tasks as u16, used_tasks: if alive { tasks_used[index] as u16 } else { 0 },
                         quota_endpoints: task.quota_endpoints as u16, used_endpoints: if alive { endpoints_used[index] as u16 } else { 0 },
                         band: task.band, throttled: (task.budget_ns != 0 && task.consumed >= task.budget_ns) as u8, focus: (index == self.foreground) as u8, reserved: 0,
@@ -132,8 +132,9 @@ impl Scheduler {
                 let (used, free) = { let heap = crate::ALLOCATOR.lock(); (heap.used(), heap.free()) };
                 let mut m = StatMemory { arena: self.boot.heap_len as u64, used: used as u64, free: free as u64, dma_limit: DMA_LIMIT as u64, objects_limit: DETACHED_MAX_BYTES as u64,
                     largest_free: if argument == 1 { largest_free(free) as u64 } else { 0 }, tasks_limit: QUOTA_MAX as u32, endpoints_limit: QUOTA_MAX as u32, ..Default::default() };
+                m.images = self.shared_images.iter().map(|i| i.bytes as u64).sum();
                 for task in self.tasks.iter().flatten() {
-                    m.images += task._image.len() as u64; m.stacks += task._stack.len() as u64;
+                    m.images += rw_image_bytes(task) as u64; m.stacks += task._stack.len() as u64;
                     m.task_pages += (task.context.len() + task._exit.len() + task.abi.len()) as u64;
                     m.screens += task.screen.as_ref().map_or(0, |s| s.len() as u64); m.heaps += task.heap.bytes() as u64; if task.thread_of.is_none() { m.tasks += 1; }
                     m.page_tables += (task.space.table_count() * 4096) as u64; m.shared += task.heap.shared_bytes() as u64;

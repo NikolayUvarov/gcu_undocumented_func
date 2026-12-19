@@ -3838,6 +3838,30 @@ def smp_suite(vm):
         vm.serial()
     print(f"PASS: {vm.cpus} online CPUs, concurrent pinned tasks, {kept} preservation, supervisor reserve under load, remote kill, all CPUs {idle}", flush=True)
     revocation_steps_check(vm)
+    tls_and_threads_check(vm)
+
+
+def tls_and_threads_check(vm):
+    """650-KRN-0354 and 650-KRN-0355: ELF PT_TLS template initialization + FS.base/TPIDR_EL0 preservation across sleeps
+    and IPC, plus 4 shared-address-space threads under futex mutex, timed futex wait, clear_tid wakeup, and task-wide
+    fault termination (MC-6.1) returning kernel arena and frame-pool memory cleanly."""
+    base_heap, base_frames = heap_used(vm), frames_free(vm)
+    vm.send("memtest tls\n")
+    out = vm.expect("MIND> ", timeout=120, after="memtest tls\n")
+    require(out, "[MEMTEST] TLS OK TEMPLATE=16/48 ALIGN=16 IPC=true")
+    vm.send("memtest threads 4\n")
+    out = vm.expect("MIND> ", timeout=120, after="memtest threads 4\n")
+    require(out, "[MEMTEST] THREADS 4 MUTEX=8000 TLS_ISOLATED=true TIMEOUT_OK=true CLEAR_TID_OK=true")
+    faults_before = len(re.findall(r"FAULT PID=\d+", vm.command("faults")))
+    vm.send("memtest threads 4 fault\n")
+    out = vm.expect("MIND> ", timeout=120, after="memtest threads 4 fault\n")
+    assert "THREADS SURVIVED FAULT" not in out, out
+    task_rows_reaped(vm)
+    faults_after = len(re.findall(r"FAULT PID=\d+", vm.command("faults")))
+    assert faults_after > faults_before, vm.command("faults")
+    assert not re.search(r"^\d+ memtest ", vm.command("ps", raw=True), re.M), vm.command("ps", raw=True)
+    assert heap_used(vm) == base_heap and frames_free(vm) == base_frames, (heap_used(vm), base_heap, frames_free(vm), base_frames)
+    print(f"PASS: ELF PT_TLS + thread pointer across sleeps/IPC (650-KRN-0354) and 4 shared-space threads + futex + task-wide fault teardown (650-KRN-0355) on {vm.cpus} CPU(s)", flush=True)
 
 
 def revocation_steps_check(vm):
@@ -4431,6 +4455,7 @@ def memory_suite(vm):
     memory_beyond_the_arena(vm)
     memory_charged_to_spawner(vm)
     recovery_reserve(vm)
+    shared_and_segmented_images_check(vm)
     print("PASS: out-of-memory rollback, surviving tasks and later successful launch", flush=True)
 
 
@@ -4647,7 +4672,174 @@ def heap_suite(vm):
     assert int(task_rows(vm)[1][-1]) > int(first[1][-1])
     vm.command("kill 1")
     assert heap_used(vm) == baseline
+    mappings_check(vm)
     print(f"PASS: private heaps on {vm.cpus} CPUs; zero/reuse/limits/invalid free; page-table reclamation; concurrent allocator; NX/guards/stale TLB; OOM recovery; exit/kill/fault cleanup", flush=True)
+
+
+def mappings_check(vm):
+    """264-KRN-0357: > 64 active mappings (up to HEAP_MAX_BLOCKS = 4096), MEM_MAP_PRIVATE copy-on-write over a sealed file,
+    MEM_PROTECT W^X enforcement and RW->RX code execution, plus PROT_NONE guard page fault containment."""
+    base_heap, base_frames = heap_used(vm), frames_free(vm)
+    vm.send("memtest mappings\n")
+    out = vm.expect("MIND> ", timeout=120, after="memtest mappings\n")
+    require(out, "[MEMTEST] MAPPINGS MANY=true COW_FILE=true WX_REFUSED=true PROTECT_EXEC=true")
+    faults_before = len(re.findall(r"FAULT PID=\d+", vm.command("faults")))
+    vm.send("memtest mappings guard-fault\n")
+    out = vm.expect("MIND> ", timeout=120, after="memtest mappings guard-fault\n")
+    assert "GUARD SURVIVED" not in out, out
+    task_rows_reaped(vm)
+    assert len(re.findall(r"FAULT PID=\d+", vm.command("faults"))) > faults_before
+    assert heap_used(vm) == base_heap and frames_free(vm) == base_frames
+    print("PASS: 300+ mappings, MEM_MAP_PRIVATE file CoW, W^X MEM_PROTECT RW->RX execution and PROT_NONE guard fault (264-KRN-0357)", flush=True)
+
+
+def elf_with_extra_sections(source, dest, extra_sections, memory_mib):
+    """Builds a copy of `source` with `extra_sections` synthetic ELF64 section headers (> 64 total, > 4 KiB .shstrtab)
+    and updates its PT_NOTE MINDREQ1 memory quota to `memory_mib` MiB (262-KRN-0356)."""
+    data = bytearray(source.read_bytes())
+    note = data.index(b"MINDREQ1")
+    data[note + 12:note + 16] = int(memory_mib).to_bytes(4, "little")
+    shoff = int.from_bytes(data[0x28:0x30], "little")
+    shentsize = int.from_bytes(data[0x3A:0x3C], "little")
+    shnum = int.from_bytes(data[0x3C:0x3E], "little")
+    shstrndx = int.from_bytes(data[0x3E:0x40], "little")
+    assert shentsize == 64 and shnum > 0 and shstrndx < shnum
+    shdrs = [bytearray(data[shoff + i * 64:shoff + (i + 1) * 64]) for i in range(shnum)]
+    str_sh = shdrs[shstrndx]
+    str_off = int.from_bytes(str_sh[0x18:0x20], "little")
+    str_len = int.from_bytes(str_sh[0x20:0x28], "little")
+    strtab = bytearray(data[str_off:str_off + str_len])
+    insert_at = max(1, shstrndx)
+    added = []
+    for idx in range(extra_sections):
+        noff = len(strtab)
+        strtab.extend(f".text._ZN8Ladybird14SyntheticFiller{idx:04d}Ev\0".encode())
+        sh = bytearray(64)
+        sh[0:4] = noff.to_bytes(4, "little")
+        sh[4:8] = (1).to_bytes(4, "little")
+        added.append(sh)
+    while len(data) % 8 != 0:
+        data.append(0)
+    new_str_off = len(data)
+    data.extend(strtab)
+    while len(data) % 8 != 0:
+        data.append(0)
+    str_sh[0x18:0x20] = new_str_off.to_bytes(8, "little")
+    str_sh[0x20:0x28] = len(strtab).to_bytes(8, "little")
+    new_shdrs = shdrs[:insert_at] + added + shdrs[insert_at:]
+    new_shstrndx = shstrndx + (len(added) if shstrndx >= insert_at else 0)
+    new_shoff = len(data)
+    for sh in new_shdrs:
+        data.extend(sh)
+    data[0x28:0x30] = new_shoff.to_bytes(8, "little")
+    data[0x3C:0x3E] = len(new_shdrs).to_bytes(2, "little")
+    data[0x3E:0x40] = new_shstrndx.to_bytes(2, "little")
+    dest.write_bytes(data)
+
+
+def elf_with_malformed_note(source, dest):
+    """Corrupts the PT_NOTE `descsz` field from 16 to 12 so loader must refuse the malformed request note (262-KRN-0356)."""
+    data = bytearray(source.read_bytes())
+    phoff = int.from_bytes(data[0x20:0x28], "little")
+    phnum = int.from_bytes(data[0x38:0x3A], "little")
+    for i in range(phnum):
+        ph = data[phoff + i * 56:phoff + (i + 1) * 56]
+        if int.from_bytes(ph[0:4], "little") == 4:
+            noff = int.from_bytes(ph[8:16], "little")
+            data[noff + 4:noff + 8] = (12).to_bytes(4, "little")
+            dest.write_bytes(data)
+            return
+    raise AssertionError("no PT_NOTE header in source ELF")
+
+
+def shared_and_segmented_images_check(vm):
+    """262-KRN-0356: (1) two concurrent instances share read-only segment frames in StatMemory.images, isolate writable
+    globals, fault on RO write, and transfer RO quota charge when the first exits; (2) > 64-section ELF PT_NOTE request is
+    honoured while a malformed PT_NOTE is refused; (3) a 48 MiB segmented image launches in a fragmented frame pool where
+    a 48 MiB contiguous heap block is refused."""
+    def images_bytes():
+        previous = None
+        for _ in range(20):
+            val = int(re.search(r"IMAGES=(\d+)", vm.command("free"))[1])
+            if val == previous:
+                return val
+            previous = val
+            time.sleep(.1)
+        raise AssertionError("StatMemory.images did not settle")
+
+    def real_image_bytes(tag):
+        for line in vm.command("ps", raw=True).splitlines():
+            m = re.match(r"^(\d+) memtest ", line)
+            if m:
+                rpid = int(m[1])
+                logs = vm.command(f"dmesg -p {rpid}", raw=True)
+                if f"TAG={tag} " in logs:
+                    return int(re.search(r"IMAGE=(\d+) ", vm.command(f"stat {rpid}", raw=True))[1])
+        raise AssertionError(f"memtest instance TAG={tag} not found")
+
+    base_heap, base_frames, img0 = heap_used(vm), frames_free(vm), images_bytes()
+
+    # 1. Shared RO segments across two instances + RO write fault + quota transfer on first holder exit.
+    p1 = int(re.search(r"STARTED PID=(\d+)", vm.command("run memtest ro-hold 101 &"))[1])
+    require(vm.program_logs(p1, "RO-HOLD TAG=101"), "RO=0x26200356cafebabe PREV_RW=0x1111222233334444 NOW_RW=0x65")
+    img1 = images_bytes()
+    t1_img = real_image_bytes(101)
+    assert img1 - img0 == t1_img and t1_img >= 64 * 1024, (img0, img1, t1_img)
+
+    p2 = int(re.search(r"STARTED PID=(\d+)", vm.command("run memtest ro-hold 202 &"))[1])
+    require(vm.program_logs(p2, "RO-HOLD TAG=202"), "RO=0x26200356cafebabe PREV_RW=0x1111222233334444 NOW_RW=0xca")
+    img2 = images_bytes()
+    t2_img = real_image_bytes(202)
+    assert img2 - img1 == t2_img and t2_img < t1_img // 2, (img1, img2, t1_img, t2_img)
+
+    faults_before = len(re.findall(r"FAULT PID=\d+", vm.command("faults")))
+    vm.send("memtest ro-write-fault\n")
+    out = vm.expect("MIND> ", timeout=120, after="memtest ro-write-fault\n")
+    assert "RO-WRITE-FAULT SURVIVED" not in out, out
+    task_rows_reaped(vm)
+    assert len(re.findall(r"FAULT PID=\d+", vm.command("faults"))) > faults_before
+
+    require(vm.command(f"kill {p1}"), f"KILLED PID={p1}")
+    task_rows_reaped(vm)
+    assert real_image_bytes(202) == t1_img, "RO charge must transfer to remaining live holder"
+    assert images_bytes() == img1
+    require(vm.command(f"kill {p2}"), f"KILLED PID={p2}")
+    task_rows_reaped(vm)
+    assert images_bytes() == img0
+
+    # 2. > 64-section ELF PT_NOTE `.mind_request` honoured (192 MiB quota) + malformed PT_NOTE refused.
+    vm.send("sec80 alloc 176\n")
+    out = vm.expect("MIND> ", timeout=120, after="sec80 alloc 176\n")
+    require(out, "[MEMTEST] HELD 176 MiB INTACT=true")
+    require(out, "[MEMTEST] FREED")
+    bad = vm.command("run extra/badnote &")
+    assert "STARTED PID=" not in bad, bad
+
+    # 3. Fragmented frame pool: chop free RAM above MEMORY_RESERVE into 128 KiB holes, then launch 48 MiB segmented image.
+    frags = []
+    for _ in range(3):
+        out_f = vm.command("run memtest fragment 140 &")
+        m_f = re.search(r"STARTED PID=(\d+)", out_f)
+        if not m_f:
+            break
+        fpid = int(m_f[1])
+        require(vm.program_logs(fpid, "FRAGMENT KEPT="), "HOLES=")
+        frags.append(fpid)
+    assert frags, "no fragment holder started"
+    vm.send("seg48 segmented 48\n")
+    out = vm.expect("MIND> ", timeout=180, after="seg48 segmented 48\n")
+    require(out, "[MEMTEST] SEGMENTED MIB=48 CONTIGUOUS=false ZEROED=true RW=true")
+    for fpid in frags:
+        require(vm.command(f"kill {fpid}"), f"KILLED PID={fpid}")
+    task_rows_reaped(vm)
+    assert heap_used(vm) == base_heap and frames_free(vm) == base_frames
+    print("PASS: shared RO segments + RO write fault + >64-section PT_NOTE request + malformed note refusal + 48 MiB segmented launch in fragmented pool (262-KRN-0356)", flush=True)
+
+
+def ladybird_kernel_suite(vm):
+    tls_and_threads_check(vm)
+    mappings_check(vm)
+    shared_and_segmented_images_check(vm)
 
 
 def dzen_suite(vm):
@@ -29111,6 +29303,11 @@ def main():
                 large_bss(disk / "app2.elf")
                 large_image(disk / "clock.elf", disk / "bigclock.elf", 72 << 20, 6 << 20)  # 262-KRN-0292
                 large_image(disk / "clock.elf", disk / "hugeclock.elf", (512 << 20) + (8 << 20), 0)
+            if suite in ("memory", "ladybird_kernel"):
+                large_image(disk / "memtest.elf", disk / "seg48.elf", 50 << 20, 0)
+                elf_with_extra_sections(disk / "memtest.elf", disk / "sec80.elf", 80, 192)
+                (disk / "extra").mkdir(exist_ok=True)
+                elf_with_malformed_note(disk / "memtest.elf", disk / "extra/badnote.elf")
             sign_manifest.sign_volume(disk)
             if suite == "boot":
                 boot_suite(args, disk)
@@ -29285,7 +29482,7 @@ def main():
                     serial_load_suite(vm)
                 else:
                     {"normal": normal_suite, "busy": busy_suite, "memory": memory_suite,
-                     "smp": smp_suite, "isolation": isolation_suite, "heap": heap_suite,
+                     "smp": smp_suite, "isolation": isolation_suite, "heap": heap_suite, "ladybird_kernel": ladybird_kernel_suite,
                      "dzen": dzen_suite, "services": services_suite, "store": store_suite, "storefaults": store_faults_suite, "ahci": ahci_suite, "keys": keys_suite, "shell": shell_suite, "tools": tools_suite, "bench": bench_suite, "windows": windows_suite, "wm": wm_suite, "usb": usb_suite, "stack": stack_check, "workers": workers_check, "nnd": nnd_suite, "bigmem": big_memory_check}[suite](vm)
             finally:
                 vm.close()

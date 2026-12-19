@@ -16,6 +16,8 @@ mod dzen_view;
 mod elf;
 #[path = "../bootloader/src/elf_reloc.rs"]
 mod elf_reloc;
+#[path = "../libmind/src/elf_note.rs"]
+mod elf_note;
 #[path = "../kernel/src/memory.rs"]
 mod memory;
 // The kernel's context switch is not built on the host: what paging.rs reads of it.
@@ -488,7 +490,7 @@ fn application_slots_are_distinct_fixed_and_launchers_reach_the_new_ones() {
     assert_eq!(seen.len(), SLOT_DYNAMIC - 1, "every fixed application slot has one name");
     assert_eq!([SLOT_SHELL, SLOT_CLIPBOARD, SLOT_BATTERY, SLOT_WIFI, SLOT_SSH, SLOT_UPDATE, SLOT_MODE, SLOT_COMMANDS, SLOT_APPS, SLOT_OWN, SLOT_SECRETS, SLOT_NN, SLOT_STOREFS, SLOT_RECOVER, SLOT_PASSPHRASE, SLOT_EFFECTOR, SLOT_INSTALL, SLOT_UPDATE_READ, SLOT_BENCH],
         [30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48]);
-    assert_eq!((SLOT_DYNAMIC, ABI_VERSION), (49, 52));
+    assert_eq!((SLOT_DYNAMIC, ABI_VERSION), (49, 53));
     // 262-KRN-0178: the shell lends nnd's client, badged for each start, to a program's SLOT_NN.
     for slot in [SLOT_SHELL, SLOT_CLIPBOARD, SLOT_PARSE, SLOT_CAMERA, SLOT_WINDOW, SLOT_BATTERY, SLOT_WIFI, SLOT_NET, SLOT_SSH, SLOT_NN, SLOT_STOREFS, SLOT_RECOVER, SLOT_UPDATE_READ, SLOT_BENCH] { assert!(LAUNCH_SLOTS.contains(&slot), "a launcher may fill {}", slot); }
     assert!(!LAUNCH_SLOTS.contains(&SLOT_UPDATE), "the updater's client is the shell's alone; programs get the reading one (100003-KRN-0291)");
@@ -503,4 +505,210 @@ fn application_slots_are_distinct_fixed_and_launchers_reach_the_new_ones() {
     for slot in [SLOT_RTC, SLOT_VFS, SLOT_AUDIO, SLOT_LOADER, SLOT_TTS] { assert!(!LAUNCH_SLOTS.contains(&slot), "{} stays the loader's", slot); }
     assert!(LAUNCH_SLOTS.iter().all(|&slot| slot < SLOT_DYNAMIC));
     assert!(CAP_SLOTS - SLOT_DYNAMIC >= 64, "dynamic slots left in the initial capability space");
+}
+
+#[test]
+fn elf_pt_note_requests_and_streaming_sections_scale_past_64_sections_and_refuse_malformed() {
+    // 262-KRN-0356: PT_NOTE `.mind_request` works with > 64 section headers and > 4 KiB `.shstrtab`, while malformed or legacy notes fail.
+    fn slice_reader(buf: &[u8]) -> impl FnMut(usize, &mut [u8]) -> usize + '_ {
+        move |off, out| {
+            if off >= buf.len() { return 0; }
+            let n = out.len().min(buf.len() - off);
+            out[..n].copy_from_slice(&buf[off..off + n]);
+            n
+        }
+    }
+    let build_synthetic = |note_bytes: Option<&[u8]>, legacy_section: bool, extra_sections: usize| -> Vec<u8> {
+        let mut elf = vec![0u8; 64];
+        elf[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+        elf[16..18].copy_from_slice(&3u16.to_le_bytes());
+        elf[18..20].copy_from_slice(&62u16.to_le_bytes());
+        elf[20..24].copy_from_slice(&1u32.to_le_bytes());
+        elf[52..54].copy_from_slice(&64u16.to_le_bytes());
+        elf[54..56].copy_from_slice(&56u16.to_le_bytes());
+        elf[58..60].copy_from_slice(&64u16.to_le_bytes());
+
+        let mut phdrs: Vec<[u8; 56]> = Vec::new();
+        if let Some(nb) = note_bytes {
+            let note_off = elf.len();
+            elf.extend_from_slice(nb);
+            while elf.len() % 8 != 0 { elf.push(0); }
+            let mut ph = [0u8; 56];
+            ph[0..4].copy_from_slice(&4u32.to_le_bytes()); // PT_NOTE
+            ph[4..8].copy_from_slice(&4u32.to_le_bytes()); // PF_R
+            ph[8..16].copy_from_slice(&(note_off as u64).to_le_bytes());
+            ph[32..40].copy_from_slice(&(nb.len() as u64).to_le_bytes());
+            ph[40..48].copy_from_slice(&(nb.len() as u64).to_le_bytes());
+            ph[48..56].copy_from_slice(&4u64.to_le_bytes());
+            phdrs.push(ph);
+        }
+        let about_off = elf.len();
+        let about_payload = "ladybird — graphical browser\n".as_bytes();
+        elf.extend_from_slice(about_payload);
+        let legacy_off = elf.len();
+        if legacy_section { elf.extend_from_slice(b"MINDREQ1\x05\x00\x00\x00\x40\x00\x00\x00"); }
+
+        let mut strtab = vec![0u8];
+        let mut shdrs: Vec<[u8; 64]> = vec![[0u8; 64]]; // SHT_NULL
+        for idx in 0..extra_sections {
+            let name_off = strtab.len();
+            let sname = format!(".text._ZN8Ladybird13SectionFiller{:04}Ev\0", idx);
+            strtab.extend_from_slice(sname.as_bytes());
+            let mut sh = [0u8; 64];
+            sh[0..4].copy_from_slice(&(name_off as u32).to_le_bytes());
+            sh[4..8].copy_from_slice(&1u32.to_le_bytes());
+            shdrs.push(sh);
+        }
+        let about_name_off = strtab.len();
+        strtab.extend_from_slice(b".mind_about\0");
+        let mut about_sh = [0u8; 64];
+        about_sh[0..4].copy_from_slice(&(about_name_off as u32).to_le_bytes());
+        about_sh[4..8].copy_from_slice(&1u32.to_le_bytes());
+        about_sh[24..32].copy_from_slice(&(about_off as u64).to_le_bytes());
+        about_sh[32..40].copy_from_slice(&(about_payload.len() as u64).to_le_bytes());
+        shdrs.push(about_sh);
+
+        if legacy_section {
+            let leg_name_off = strtab.len();
+            strtab.extend_from_slice(b".mind_request\0");
+            let mut leg_sh = [0u8; 64];
+            leg_sh[0..4].copy_from_slice(&(leg_name_off as u32).to_le_bytes());
+            leg_sh[4..8].copy_from_slice(&1u32.to_le_bytes());
+            leg_sh[24..32].copy_from_slice(&(legacy_off as u64).to_le_bytes());
+            leg_sh[32..40].copy_from_slice(&16u64.to_le_bytes());
+            shdrs.push(leg_sh);
+        }
+
+        let shstr_name_off = strtab.len();
+        strtab.extend_from_slice(b".shstrtab\0");
+        let strtab_off = elf.len();
+        elf.extend_from_slice(&strtab);
+        while elf.len() % 8 != 0 { elf.push(0); }
+
+        let shstrndx = shdrs.len();
+        let mut str_sh = [0u8; 64];
+        str_sh[0..4].copy_from_slice(&(shstr_name_off as u32).to_le_bytes());
+        str_sh[4..8].copy_from_slice(&3u32.to_le_bytes());
+        str_sh[24..32].copy_from_slice(&(strtab_off as u64).to_le_bytes());
+        str_sh[32..40].copy_from_slice(&(strtab.len() as u64).to_le_bytes());
+        shdrs.push(str_sh);
+
+        let phoff = if phdrs.is_empty() { 0 } else { elf.len() };
+        for ph in &phdrs { elf.extend_from_slice(ph); }
+        let shoff = elf.len();
+        for sh in &shdrs { elf.extend_from_slice(sh); }
+
+        elf[32..40].copy_from_slice(&(phoff as u64).to_le_bytes());
+        elf[40..48].copy_from_slice(&(shoff as u64).to_le_bytes());
+        elf[56..58].copy_from_slice(&(phdrs.len() as u16).to_le_bytes());
+        elf[60..62].copy_from_slice(&(shdrs.len() as u16).to_le_bytes());
+        elf[62..64].copy_from_slice(&(shstrndx as u16).to_le_bytes());
+        elf
+    };
+
+    // 1. 180 sections (> 64) and > 6 KiB `.shstrtab`: PT_NOTE `.mind_request` and `.mind_about` section both succeed.
+    let valid_note = elf_note::request_note(1 | 32, 384);
+    let large = build_synthetic(Some(&valid_note.0), false, 180);
+    assert_eq!(elf_note::elf_requests(&mut slice_reader(&large)), Ok((1 | 32, 384)));
+    let (about_at, about_len) = elf_note::section(&mut slice_reader(&large), ".mind_about").expect("section beyond 64");
+    assert_eq!(&large[about_at..about_at + about_len], "ladybird — graphical browser\n".as_bytes());
+
+    // 2. ELF with no note and no `.mind_request` section asks for `(0, 0)`.
+    let plain = build_synthetic(None, false, 90);
+    assert_eq!(elf_note::elf_requests(&mut slice_reader(&plain)), Ok((0, 0)));
+
+    // 3. Malformed PT_NOTE (wrong descsz, bad magic, truncated note, legacy un-headered `.mind_request`) is refused.
+    let mut bad_size = valid_note.0;
+    bad_size[4..8].copy_from_slice(&12u32.to_le_bytes());
+    assert!(elf_note::elf_requests(&mut slice_reader(&build_synthetic(Some(&bad_size[..32]), false, 10))).is_err());
+
+    let mut bad_magic = valid_note.0;
+    bad_magic[20..28].copy_from_slice(b"MINDREQ9");
+    assert!(elf_note::elf_requests(&mut slice_reader(&build_synthetic(Some(&bad_magic), false, 10))).is_err());
+
+    assert!(elf_note::elf_requests(&mut slice_reader(&build_synthetic(Some(&valid_note.0[..24]), false, 10))).is_err());
+    assert!(elf_note::elf_requests(&mut slice_reader(&build_synthetic(Some(b"MINDREQ1\x01\x00\x00\x00\x10\x00\x00\x00"), false, 10))).is_err());
+    assert!(elf_note::elf_requests(&mut slice_reader(&build_synthetic(None, true, 10))).is_err());
+}
+
+#[test]
+fn segmented_elf_loader_relocates_across_4k_pieces_and_enforces_wx_and_disjoint_pages() {
+    // 262-KRN-0356: loading an ELF into individual 4 KiB pieces produces identical bytes and relocations to contiguous load,
+    // refuses relocations targeting read-only segments, and rejects W+X or page-overlapping PT_LOAD headers.
+    let data = std::fs::read("usb_root/app.elf").unwrap();
+    let image = elf::Image::parse(&data).unwrap();
+    let mut contiguous = vec![0u8; image.size.next_multiple_of(4096)];
+    let expected_entry = image.load(&mut contiguous, 0x200000).unwrap();
+
+    let mut ro_pages: std::collections::BTreeMap<usize, [u8; 4096]> = std::collections::BTreeMap::new();
+    let rw_pages: core::cell::RefCell<std::collections::BTreeMap<usize, [u8; 4096]>> = core::cell::RefCell::new(std::collections::BTreeMap::new());
+    for (seg_off, seg_len, flags) in image.page_segments() {
+        assert_eq!(seg_off % 4096, 0);
+        assert_eq!(seg_len % 4096, 0);
+        assert!(flags & 3 != 3, "no segment is W+X");
+        for page in (seg_off..seg_off + seg_len).step_by(4096) {
+            assert!(!ro_pages.contains_key(&page) && !rw_pages.borrow().contains_key(&page));
+            if flags & 2 == 0 { ro_pages.insert(page, [0u8; 4096]); } else { rw_pages.borrow_mut().insert(page, [0u8; 4096]); }
+        }
+        image.copy_segment(seg_off, seg_len, |mut at, mut bytes| {
+            while !bytes.is_empty() {
+                let p = at & !4095;
+                let off = at & 4095;
+                let n = bytes.len().min(4096 - off);
+                if flags & 2 == 0 {
+                    ro_pages.get_mut(&p).unwrap()[off..off + n].copy_from_slice(&bytes[..n]);
+                } else {
+                    rw_pages.borrow_mut().get_mut(&p).unwrap()[off..off + n].copy_from_slice(&bytes[..n]);
+                }
+                at += n;
+                bytes = &bytes[n..];
+            }
+        });
+    }
+    let seg_entry = image.relocate(
+        0x200000,
+        |off| {
+            let rw = rw_pages.borrow();
+            let mut b = [0u8; 8];
+            for (i, out) in b.iter_mut().enumerate() {
+                let p = (off + i) & !4095;
+                let r = (off + i) & 4095;
+                *out = rw.get(&p).or_else(|| ro_pages.get(&p))?[r];
+            }
+            Some(u64::from_le_bytes(b))
+        },
+        |off, val| {
+            let mut rw = rw_pages.borrow_mut();
+            for i in 0..8 {
+                if !rw.contains_key(&((off + i) & !4095)) { return false; }
+            }
+            for (i, byte) in val.to_le_bytes().into_iter().enumerate() {
+                rw.get_mut(&((off + i) & !4095)).unwrap()[(off + i) & 4095] = byte;
+            }
+            true
+        },
+    ).unwrap();
+    assert_eq!(seg_entry, expected_entry);
+    for (&page, bytes) in ro_pages.iter().chain(rw_pages.borrow().iter()) {
+        let end = (page + 4096).min(contiguous.len());
+        assert_eq!(&bytes[..end - page], &contiguous[page..end], "mismatch at page {:#x}", page);
+    }
+
+    // W+X PT_LOAD is rejected.
+    let phoff = u64::from_le_bytes(data[32..40].try_into().unwrap()) as usize;
+    let count = u16::from_le_bytes(data[56..58].try_into().unwrap()) as usize;
+    let first_load = (0..count).map(|i| phoff + i * 56).find(|&p| u32::from_le_bytes(data[p..p + 4].try_into().unwrap()) == 1).unwrap();
+    let mut wx = data.clone();
+    wx[first_load + 4..first_load + 8].copy_from_slice(&7u32.to_le_bytes()); // PF_R | PF_W | PF_X
+    assert_eq!(elf::Image::parse(&wx).err(), Some("WRITABLE AND EXECUTABLE ELF SEGMENT"));
+
+    // Overlapping 4 KiB page ranges across two PT_LOAD segments are rejected.
+    let loads: Vec<usize> = (0..count).map(|i| phoff + i * 56).filter(|&p| u32::from_le_bytes(data[p..p + 4].try_into().unwrap()) == 1).collect();
+    if loads.len() >= 2 {
+        let mut overlap = data.clone();
+        let second_vaddr = u64::from_le_bytes(overlap[loads[1] + 16..loads[1] + 24].try_into().unwrap());
+        let first_vaddr = u64::from_le_bytes(overlap[loads[0] + 16..loads[0] + 24].try_into().unwrap());
+        overlap[loads[0] + 40..loads[0] + 48].copy_from_slice(&(second_vaddr + 16 - first_vaddr).to_le_bytes());
+        assert_eq!(elf::Image::parse(&overlap).err(), Some("OVERLAPPING ELF LOAD SEGMENTS"));
+    }
 }

@@ -106,11 +106,14 @@ const fn channel(value: u32, mask: u32) -> u32 {
 // termination, and futex wait/wake on a 32-bit word (SYSCALL_FUTEX_WAIT, SYSCALL_FUTEX_WAKE, WAIT_FUTEX; 650-KRN-0355).
 // ABI 52: HEAP_MAX_BLOCKS raised to 4096 (mapping table charged to the task's quota), MEM_MAP_PRIVATE (1) for private
 // copy-on-write mappings of CAP_KIND_MEMORY, and SYSCALL_MEM_PROTECT (73, PROT_*) under W^X (264-KRN-0357).
+// ABI 53: ELF segments backed by non-contiguous frame runs/pages, read-only segments shared across live instances by
+// content SHA-256 hash (charged to the first live holder and transferred on exit, counted once in StatMemory.images), and .mind_request carried
+// in an ELF64 PT_NOTE program header (owner "MIND\0", type 1, 16-byte MINDREQ1 descriptor; 262-KRN-0356).
 // The kernel writes it into every task's BootInfo, and libmind refuses to run a program built for another one; the
 // bootloader writes the handoff version below instead (351-KRN-0166). ABI 11 preserves ABI 10's prefix and checks its
 // version before dereferencing the full record.
 // This transition does not promise detection of ABI 9 or older layouts.
-pub const ABI_VERSION: u32 = 52;
+pub const ABI_VERSION: u32 = 53;
 // The loader's handoff (351-KRN-0166): BootInfo's layout and meaning, and which boot image each index is, versioned apart
 // from the system calls. The loader writes BOOT_HANDOFF_VERSION where ABI 10 put the ABI; the kernel takes that version
 // alone, as no older one is read before the first release (AGENTS.md, section 3; 000-KRN-0175). A change to BootInfo or
