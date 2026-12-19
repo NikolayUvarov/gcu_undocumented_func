@@ -157,7 +157,8 @@ fn main(info: &'static BootInfo) {
     const BEFORE_QRTR: bool = matches!(PANEL, startup::PanelStop::Link);
     const HELLO_ONLY: bool = matches!(PANEL, startup::PanelStop::Hello);
     const ANNOUNCE_ONLY: bool = matches!(PANEL, startup::PanelStop::Announce);
-    const BEFORE_WLFW: bool = BEFORE_QRTR || HELLO_ONLY || ANNOUNCE_ONLY || matches!(PANEL, startup::PanelStop::Discovery);
+    const ONE_LOCATOR: bool = matches!(PANEL, startup::PanelStop::Locator);
+    const BEFORE_WLFW: bool = ONE_LOCATOR || BEFORE_QRTR || HELLO_ONLY || ANNOUNCE_ONLY || matches!(PANEL, startup::PanelStop::Discovery);
     let rpm_only = matches!(PANEL, startup::PanelStop::Power);
     let panel_trial = rpm_only || BEFORE_WLFW;
     if matches!(PANEL, startup::PanelStop::Invalid) || panel_trial && !startup::panel_allowed(
@@ -356,12 +357,16 @@ fn main(info: &'static BootInfo) {
     let mut control_len = 0;
     let mut hello = startup::PanelHello::default();
     let mut announced = 0u32;
+    let mut locator_sent = false;
+    let mut locator_ack = false;
     let mut ipcrtr_ch: Option<u16> = None;
     let mut mac_rx = 0u32;
     let mut mac_wlfw = 0u32;
     let mut boot = wlfw::BootTimer::new(mind::time::uptime_ms());
 
-    if ANNOUNCE_ONLY {
+    if ONE_LOCATOR {
+        mind::println!("{} W5: PANEL WAITING FOR ONE LOCATOR", TAG);
+    } else if ANNOUNCE_ONLY {
         mind::println!("{} W5: PANEL WAITING FOR FIRST MODEM REQUEST", TAG);
     } else if HELLO_ONLY {
         mind::println!("{} W5: PANEL WAITING FOR QRTR HELLO ONLY", TAG);
@@ -388,6 +393,10 @@ fn main(info: &'static BootInfo) {
                 services.router.remote_node() == Some(0), wlfw_client.stage);
             return false;
         }
+        if ONE_LOCATOR && locator_sent && !mpss_glink.tx_busy() {
+            mind::println!("{} W5: PANEL ONE LOCATOR REPLY QUEUED, RESUME {}, NO FILES", TAG, locator_ack);
+            return false;
+        }
         if HELLO_ONLY && hello.complete(mpss_glink.tx_busy()) {
             mind::println!("{} W5: PANEL QRTR HELLO BOTH WAYS, NO SERVICES OR RADIO", TAG);
             return false;
@@ -401,7 +410,7 @@ fn main(info: &'static BootInfo) {
                 match mpss_glink.send(&mut mpss_link, ch, &control[..control_len]) {
                     Ok(()) => {
                         if HELLO_ONLY { hello.sent(); }
-                        if ANNOUNCE_ONLY && qcom_ipc::qrtr::decode_packet(&control[..control_len])
+                        if (ANNOUNCE_ONLY || ONE_LOCATOR) && qcom_ipc::qrtr::decode_packet(&control[..control_len])
                             .is_ok_and(|(h, _)| h.pkt_type == qcom_ipc::qrtr::PKT_NEW_SERVER) {
                             announced = announced.saturating_add(1);
                         }
@@ -414,7 +423,10 @@ fn main(info: &'static BootInfo) {
                 // These probes only send control packets.
             } else if let Some(packet) = scratch.replies.front() {
                 match mpss_glink.send(&mut mpss_link, ch, packet) {
-                    Ok(()) => scratch.replies.sent(),
+                    Ok(()) => {
+                        scratch.replies.sent();
+                        if ONE_LOCATOR { locator_sent = true; return true; }
+                    }
                     Err(GlinkError::NoRemoteIntent | GlinkError::TxBusy) => {}
                     Err(e) => { mind::println!("{} W5: QRTR REPLY FAILED {:?}", TAG, e); return false; }
                 }
@@ -513,6 +525,21 @@ fn main(info: &'static BootInfo) {
                         return false;
                     }
                     return true;
+                }
+                if ONE_LOCATOR {
+                    let packet = &scratch.rx_copy[..len];
+                    let Ok((hdr, _)) = qcom_ipc::qrtr::decode_packet(packet) else { return false; };
+                    if hdr.pkt_type != qcom_ipc::qrtr::PKT_DATA {
+                        return matches!(services.first_request(packet), Ok(None));
+                    }
+                    if !locator_sent && announced != 0 {
+                        if let Ok(ack) = services.one_locator(packet, &mut scratch.replies, &mut scratch.qmi_buf) {
+                            locator_ack = ack;
+                            return true;
+                        }
+                    }
+                    mind::println!("{} W5: PANEL LOCATOR CHECK INCONCLUSIVE", TAG);
+                    return false;
                 }
                 if ANNOUNCE_ONLY {
                     match services.first_request(&scratch.rx_copy[..len]) {

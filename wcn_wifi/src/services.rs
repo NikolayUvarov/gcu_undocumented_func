@@ -61,6 +61,23 @@ impl<'a> Services<'a> {
         }
     }
 
+    // Only the first locator request may add a reply on the private display probe.
+    pub fn one_locator(&mut self, wire: &[u8], replies: &mut Replies, out: &mut [u8]) -> Result<bool, ()> {
+        use crate::qcom_ipc::qmi;
+        if self.first_request(wire)? != Some(FirstRequest::Locator) || replies.front().is_some() { return Err(()); }
+        let (hdr, body) = qrtr::decode_packet(wire).map_err(|_| ())?;
+        if hdr.src_port == 0 || hdr.src_port >= qrtr::PORT_CTRL || hdr.confirm_rx > 1 { return Err(()); }
+        let (request, _) = qmi::TlvReader::parse(body).map_err(|_| ())?;
+        if request.msg_type != qmi::MsgType::Request || qmi::HEADER_SIZE + request.len as usize != body.len()
+            || !matches!(request.msg_id, servloc::MSG_GET_DOMAIN_LIST | servloc::MSG_IND_REGISTER | servloc::MSG_PFR) {
+            return Err(());
+        }
+        let size = servloc::ServLoc::jr510().handle(body, out).map_err(|_| ())?;
+        self.router.on_rx(wire).map_err(|_| ())?;
+        replies.push(hdr.dst_port, hdr.src_node, hdr.src_port, &out[..size]).map_err(|_| ())?;
+        Ok(hdr.confirm_rx != 0)
+    }
+
     /// Consume storage requests here and leave the other application endpoints to their own state machines.
     pub fn receive<'b>(&mut self, wire: &'b [u8], replies: &mut Replies) -> Result<Option<RxEvent<'b>>, qrtr::Error> {
         // Validate the dedicated MPSS edge before HELLO or BYE can change the session.
