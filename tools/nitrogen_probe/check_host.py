@@ -148,7 +148,7 @@ class GatedTest(RegisterModel):
         self.run_case(42, busy=2)
 
 
-class RunningTest(RegisterModel):
+class RunningModel(RegisterModel):
     build_image = staticmethod(build.running_image)
 
     @classmethod
@@ -156,7 +156,7 @@ class RunningTest(RegisterModel):
         cls.image = cls.build_image()
         cls.start = cls.locate()(r"mov\s+x5, #0x4000\b")
 
-    def sample(self, delay, overrides=None, changed=None, stuck=None, settle=None):
+    def sample(self, delay, overrides=None, changed=None, stuck=None, settle=None, observer=None):
         regs = {4: OFF | 0x20, 8: OFF | 0x100, 16: OFF, 20: 1, 24: 3, 28: 4, 32: 5}
         before = regs.copy()
         host = {PRESENT: (4, 0x10000), SD + 0x2c: (2, 0), POWER: (1, 0), SD + 0x240: (4, 0)}
@@ -166,8 +166,13 @@ class RunningTest(RegisterModel):
         cpu.mem_write(CODE, self.image)
         seen, writes = [], []
         waiting = []
+        if observer is not None:
+            observer(cpu)
 
         def observe(vm, op, address, width, value, _):
+            if address not in host and not GCC <= address < GCC + 4096 and observer is not None:
+                self.assertFalse(writes or seen)
+                return
             if address in host:
                 self.assertNotEqual(op, UC_MEM_WRITE)
                 self.assertTrue(all(regs[i] & (OFF | 1) == 1 for i in (4, 8)))
@@ -200,7 +205,7 @@ class RunningTest(RegisterModel):
                 regs[off] = OFF if off == 16 else value
 
         cpu.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, observe)
-        cpu.emu_start(self.start, self.end if delay else self.reset, count=50000)
+        cpu.emu_start(self.start, self.end if delay else self.reset, count=80000)
         self.assertEqual(cpu.reg_read(UC_ARM64_REG_PC), self.end if delay else self.reset)
         if delay:
             self.assertEqual(cpu.reg_read(UC_ARM64_REG_W2), delay)
@@ -218,6 +223,7 @@ class RunningTest(RegisterModel):
             phases += [(24, 3), (28, 4), (32, 5), (20, 1), (16, 1)]
         self.assertEqual(writes, phases)
 
+class RunningTest(RunningModel):
     def test_running_host(self):
         self.sample(60)
         self.sample(60, {SD + 0x2c: 0x100, POWER: 14, SD + 0x240: 0x20})
@@ -351,11 +357,14 @@ class OwnerTest(SpmiModel):
 class ReaderModel(SpmiModel):
     offsets = [(0, 4), (1, 4), (0, 70), (0, 70), (1, 70), (1, 70)]
 
-    def exercise(self, responses, delay, apids=(0, 510), words=None, version=0x30000000):
-        cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
+    def exercise(self, responses, delay, apids=(0, 510), words=None, version=0x30000000, host=None):
         core = 0x0800f000
-        cpu.mem_map(CODE, 4096)
-        cpu.mem_write(CODE, self.image)
+        if host is None:
+            cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
+            cpu.mem_map(CODE, 4096)
+            cpu.mem_write(CODE, self.image)
+        else:
+            cpu = host
         cpu.mem_map(core, 4096)
         cpu.mem_write(core, version.to_bytes(4, 'little'))
         if words is None:
@@ -378,6 +387,9 @@ class ReaderModel(SpmiModel):
         events = iter(expected)
 
         def observe(vm, op, addr, width, value, _):
+            if host is not None and (GCC <= addr < GCC + 4096 or SD <= addr < SD + 4096):
+                self.assertIsNone(next(events, None))
+                return
             self.assertEqual(width, 4)
             if core <= addr < core + 4096:
                 self.assertNotEqual(op, UC_MEM_WRITE)
@@ -390,6 +402,8 @@ class ReaderModel(SpmiModel):
                 vm.mem_write(addr, data.to_bytes(4, 'little'))
 
         cpu.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, observe)
+        if host is not None:
+            return
         cpu.emu_start(self.start, self.end, count=75000)
         self.assertEqual(cpu.reg_read(UC_ARM64_REG_PC), self.end)
         self.assertIsNone(next(events, None))
@@ -415,6 +429,33 @@ class SetpointTest(ReaderModel):
             self.exercise(types + [128, 128, a, b], 30)
         self.exercise(types + [128, 128, 1800, 1800, 128, 128, (5, 1)], 30)
         self.exercise([], 18, words={0: 0x34100, 511: 0x34400})
+
+
+class LinesTest(ReaderModel, RunningModel):
+    build_image = staticmethod(build.lines_image)
+    offsets = SetpointTest.offsets
+
+    @classmethod
+    def setUpClass(cls):
+        cls.image = cls.build_image()
+        cls.start = cls.locate()(r"mov\s+x5, #0xf000\b")
+
+    def test_supply_guard_before_gcc(self):
+        for io, card in [(2952, 2960), (2960, 2952), (1800, 2960)]:
+            self.exercise([4, 0x47, 4, 0x49, 128, 128, io, io, 128, 128, card, card], 36)
+        self.exercise([4, 0x47, 4, 0x49, 128, 0], 30)
+        self.exercise([(5, 1)], 24)
+        self.exercise([], 18, words={})
+
+    def test_paired_line_samples(self):
+        def connect(cpu):
+            self.exercise([4, 0x47, 4, 0x49, 128, 128, 2960, 2960, 128, 128, 2960, 2960], None, host=cpu)
+        initial = {SD + 0x2c: 3, PRESENT: 0x01f00000}
+        for expected, changes in [(108, {}), (102, {PRESENT: 0x01100000}), (78, {PRESENT: 0x01e00000}),
+                                  (72, {PRESENT: 0x00f00000}), (66, {SD + 0x2c: 0x103}),
+                                  (66, {SD + 0x2c: 7}), (60, {POWER: 1}), (60, {SD + 0x240: 2})]:
+            self.sample(expected, initial | changes, observer=connect)
+        self.sample(54, initial, changed=PRESENT, observer=connect)
 
 
 class BandTest(ReaderModel):

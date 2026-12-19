@@ -315,3 +315,26 @@ value (90 s) and idle root (96 s). A persistent mismatch means the
 source was left for reset to restore. Never update while bit zero
 of any of those words is set. Keep an immediate reset on faults or
 failure to release a branch. A short reset is still ambiguous.
+
+### Combined supply and idle line check
+
+Use --sdc2-lines to join the v3 observer and temporary SDCC2 source
+checks on one RAM boot. A refused observer read, unknown subtype,
+unstable or disabled supply, or setting other than 2960 mV for either
+L2 or L5 prevents the first GCC write. Short failure codes overlap the
+earlier probe families. Never infer a failed component from those alone.
+The clock, host and restoration checks still apply. No card clock
+enable, SD command, acknowledgement or regulator write is issued.
+
+| Seconds | First matching condition after stable host samples |
+|---|---|
+| 60 | Power requested or power event pending |
+| 66 | Full clock control differs from 3, including any divider |
+| 72 | Command line low |
+| 78 | Command high but DAT0 low |
+| 102 | Command and DAT0 high but one of DAT1–3 low |
+| 108 | Command and DAT0–3 high at both samples |
+
+Use the [PRESENT_STATE fields](https://github.com/torvalds/linux/blob/v6.12/drivers/mmc/host/sdhci.h#L65-L81)
+from Linux v6.12 (GPL-2.0 family). A high input can be a pull-up.
+Neither high levels nor a matched setting show that a card responded.
