@@ -1,0 +1,131 @@
+# POCO C40 Wi-Fi and the display during modem startup
+
+This record covers one paired frost handset with the BOE LV display,
+a microSD trial in slot B, and the existing USB network relay.
+See [100005-MOB-0069](../../issues/100005-MOB-0069-poco-panel-station.md)
+and [JR510 WCN3990](../../hwdocs/jr510-wcn3990.md) for the boundaries.
+Release numbers refer to private SD packages. These labels are distinct from
+the boot record sequence and the signed channel timestamp version.
+
+## Hardware evidence
+
+| Date UTC | Trial | Observation |
+|---|---|---|
+| Dec 17, 2026 | B54 | Orange Pi 4 Pro at about 3 m, AIC8800 receiving on 2447 MHz. At the two settings, 5 and 2 dBm, 64 and 61 frames arrived. Medians over the first 50 distinct ordinals per setting were −59 and −63 dBm. This is a relative comparison. |
+| Dec 17 | B56 | 10 BSS, 8 WPA2 CCMP candidates. No remembered network. Country 00. The service accepted listen RX 4 TX 0. WLAN printed the channel plan, which overstates the transmitter's eligibility. The desktop was visible at 18:12:54 and dark at 18:13:01. |
+| Dec 17 | B58 | W4 only. All nine RPM replies at 9.156 s. Desktop visible at 18:29:22 and 18:30:16. |
+| Dec 17 | B60 | W5 reached WLFW discovery at 12.210 s, before a request to that service. Desktop visible at 18:45:28, dark at 18:45:39 and 18:46:22. |
+| Dec 19 | A61 | Fresh boot with the installed loader. Slot A confirmed, desktop on camera and Effector polling over USB. |
+| Dec 19 | B62 | IPCRTR open at 9.187 s, driver exit 9.228 s. Desktop visible at 09:20:22 and 09:21:31. |
+| Dec 19 | A63 | BOOT0 sequence 167. WCN stayed off. USB and the physical display recovered. |
+| Dec 19 | B64 | QRTR HELLO transmitted and received at the diagnostic boundary by 9.282 s. Driver exit 9.307 s. Desktop visible at 09:37:12 and 09:38:30. |
+| Dec 19 | A65 | BOOT0 sequence 173 confirmed at 6.997 s. WCN stayed off. Desktop at 7.567 s and still visible on camera over a minute after USB returned. |
+
+The raw logs stay local because they include unit identifiers. Uptime in
+the log and UTC from the external camera are separate clocks. Two
+camera frames bound an observed change but cannot date a register write.
+
+## Recovery and comparison procedure
+
+1. Match the USB identity and the enrolled endpoint before updating.
+   On Dec 19 the Windows USB bus address changed after the host restart.
+   A stale attachment address prevented the relay from reconnecting.
+   Verify the actual product and wait for an idle polling agent. Keep
+   the paired bootloader intact. The [relay](../../tools/jr510_uboot/sd_relay.py)
+   limits a session to five attachments. The fifth was B64. Restarting
+   it on the host after disconnect restored A65 without handset input.
+2. Check for a fresh slot record in the ring. On this run the old ring
+   had lost the boot lines. The agent denied a standalone reboot.
+   Starting the installed system from FASTBOOT restored the evidence
+   without flashing a partition. Do not infer slot state from the
+   desktop or submit a second update to recover a missing response.
+3. Validate the signed source, recovery bundle and free artifact space.
+   The archived A61 timestamp expired Dec 18 at 18:40:25 UTC. The
+   [release tool](../../scripts/release.py) issued a fresh timestamp in
+   temporary staging after the archive digest and key chain were checked.
+   Full release validation then succeeded. The original payload remained
+   unchanged. The old package was retired after verification of its
+   replacement. B62 through A65 carry timestamp versions 48 through 51.
+4. Exercise the new trial, unconfirmed fallback, modified payload
+   fallback and filesystem check on a disposable AAVMF volume. Each
+   transition from 61 through 65 passed. These checks cover the loader and
+   slots on the emulator. Confirm each physical install independently
+   with [the USB updater](../../tools/jr510_uboot/effector_update.py),
+   the matching manifest, slot record and completed operation.
+5. Check camera availability before starting. A second viewer produced
+   0xc00d3704 and empty captures. Resuming with one viewer restored
+   fresh images. Compare the physical display after one minute and
+   record service exit independently. Treat USB reachability, desktop
+   composition and visible output as three separate observations.
+
+## How to recognize a wireless result
+
+On the B56 station build (5a431ce24) the first two-second wait for
+the radio expired at 4.117 s. The retry worked at 12.416 s. Do not
+diagnose a permanent timeout from the first line. Check W8 and the
+station's auto-join result through the end of that boot.
+
+The combined [init](../../init/src/main.rs) places the USB link in
+wired slot 0 and lends the station separately as card 2. With default
+preferences the [stack](../../netstack/src/main.rs) selects the first
+usable gateway for the default route. The [station](../../wlan/src/main.rs)
+may report the catalogue's channel count even on a listen-only WCN
+configuration. Use the RX and TX counts from the radio itself.
+
+For a future station test, select UZ locally on the phone and use the
+paired channel 8 profile. Verify the country change on the radio. Join
+through the station UI with a local network selected by the operator.
+Keep credentials off the command line and out of logs. Confirm the
+peer, both keys and DHCP on card 2. For a wireless trial the cable must
+stay disconnected, the route must be card 2 when Effector accepts the
+heartbeat, and the log must show no intervening wired link or loss of
+the lease. See the [route validator](../../tools/jr510_uboot/effector_update.py)
+and [station checks](../../issues/100005-MOB-0065-poco-station-service.md).
+On Dec 19, replaying the original rings from B56, B58, B60, A61, B62,
+A63, B64 and A65 through `check_route` in c4a02eab5 with `trial=True`
+accepted USB and rejected Wi-Fi in all eight cases. The panel
+diagnostics themselves do not expose a station.
+
+## Evidence fingerprints
+
+SHA-256 of the original private records. The last six digits on timed
+photos give UTC hour, minute and second. See the table above for dates.
+
+| Record | SHA-256 |
+|---|---|
+| B38 USB ring | `34a7380e111a07bf7a7fd880ec25e3e724b9785a0736edace3743f2def3a48b4` |
+| B40 USB ring | `9f5d77e2fb94d8e05d0982df3c6498879a523e101b9df334829e8890c93fd48a` |
+| B54 USB ring | `341df2fecc0efd32fe47d6ad0759dd5f932d0357809495777d2357057318d658` |
+| B54 receiver record | `07ca3917698ce6015917ebc08c910366b85cddbe7cd1988bb690c0cced7dfed2` |
+| B56 USB ring | `71d662a33d1ef85c45051e4ddab5527a504f65578307b8fe6ca1bb35db41b17a` |
+| B58 USB ring | `a0ba29050672ee8db5c0122dabcd5a94aa1a7705de7716851e2160eec8c032ce` |
+| B60 USB ring | `396140fdc1ecece5e68e648742d11b3b4d1079043e634c870f74cc6c558503be` |
+| A61 Dec 17 USB ring | `ab3e61773f76797bf60e0b331a5691c56d733f2835ecbfadfd1d5f7bd3af9620` |
+| A61 Dec 19 USB ring | `f8513f2a34932f18745037e6308276b1e41c76b3f9d64a4f57eaf6498d30c056` |
+| B62 USB ring | `7075c9f12bd409e5f80f6ebe053e87c931aa4525a67d600f056174b0e7d2b8be` |
+| 61 to 62 AAVMF | `2befbfb5daa5f1561cf091baaffa9b17f99249c6c2051aaa4bea23f2fdc6b85d` |
+| A63 USB ring | `be13fa62d0c0497397461eabe1968d9252b1554dacd1d3cc5fb9596fc39365ae` |
+| 62 to 63 AAVMF | `0a9035ed9e793ffb45b86031d11c62d768dff98858304ed05ec241f38a19d516` |
+| B64 USB ring | `f62e90e97bf315670db498a0a599126f2580ac4fb2e3aaacee68f455896a46a1` |
+| 63 to 64 AAVMF | `4cddf81b5be4da03849e75a37dae18b56d15023b447bd0c1371c3456697107c4` |
+| A65 USB ring | `a3435bc5aa087d7cc96b241db9b7d173e7063a8f9b90f8559cef0aefe953e52f` |
+| 64 to 65 AAVMF | `a73f00f90e1cc9ef9e790b61e9155422de9916928ef05e1630f571fb539f3b31` |
+| Camera capture error | `e2dbcddc74b369f41ed0f4fb5eef513d1ca4a55bc28ab26698cf8b55320e1bef` |
+| A61 expired timestamp check | `fbc6d48ee108b802c3bfef8ec1f7fd87bcf93b6dd07ea9c2f8a062eaea61d46f` |
+| poco-56-link-181254.jpg | `c7b5d5aa6d474479e1117bc754f833d144543a555880dbd3a18a85154aa6c194` |
+| poco-56-link-181301.jpg | `a1475d99877dde963011161f66a4efb7e73caab2901a082f82f4d485e0ec3148` |
+| poco-rpm58-182922.jpg | `a45c3ddb47c8371c7a984a50d47e799d1f3991d2c11d6b07e2a9b26257202aaf` |
+| poco-rpm58-183016.jpg | `83a90fd4d60e07528a8006db5f7a6c82af5dd93bf90bfa86d8a94df7a8aa3efc` |
+| poco-wlfw60-184528.jpg | `f53279b34fc98ac0e42d0a9e11a632ba28dc55af8a6711f48241db93753930df` |
+| poco-wlfw60-184539.jpg | `118cde8c68d74a42bb036f11573bdb95716cab460f510ea32b775876a8c1093c` |
+| poco-wlfw60-184622.jpg | `c2b674cad53e00263e97109ae325459a426fe55fb238f8471b8af407b4979834` |
+| poco-1219-boot61.jpg | `24bb763e03b4e408175640a93c427bc8039a41b399c15eb927f968d5969f9924` |
+| poco-ipcrtr62-092022.jpg | `94e8237ce5fb68fe5356890de50e14efb213a5db67a94f3bca1b6118852d59d3` |
+| poco-ipcrtr62-092042.jpg | `a6518ff5c3f3e2c1f6b6ef52df2a7761dca5e1f604d0c12a29ef71e8c06d4f44` |
+| poco-ipcrtr62-092111.jpg | `6a011d4d4f3996c1d08cb9c5e12706f8b747d9990fcdf8ba91469fbca46db952` |
+| poco-ipcrtr62-092131.jpg | `75e195a092249f3229df6377eaac194d88cafffd2b16557012379566537fa654` |
+| poco-a63-restored.jpg | `16d208859a27d0c0451af9feef49e079f7e3f8c8dd3cd9b236e5e42d11b36b49` |
+| poco-hello64-093712.jpg | `496ac4b59d6dc0d2ac2dfa1bac76918ed9b561f856707f3750ae9d286f3e3a00` |
+| poco-hello64-093732.jpg | `6da1f3e24e2fef7eabcd41a86e9b807cacd6c6d1e6888294c5e5a07d98f38408` |
+| poco-hello64-093830.jpg | `42701e58075b20636bc2ecec82a9711e20ae78b238d14eb4431c5e556c1209e2` |
+| poco-a65-verified.jpg | `9f4080d4c433cf8246c8e50268883658db56b1092930d63459b8cfcf9a03fb1f` |

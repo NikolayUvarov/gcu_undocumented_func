@@ -393,3 +393,9 @@ readbacks distinguish loss of panel power from a stopped clock on
 the BOE LV panel? Please check the relevant PM6125 observer mapping
 and the samples in pmic_keys. No new client rights or rail writes
 requested. Keep the paired slot and USB recovery unchanged.
+
+Update 2026-12-19 (MOB). [B62 and B64](../docs/boards/poco-c40-wifi.md)
+both kept the display lit for over a minute. B64 reached both QRTR
+HELLO directions, before advertising services. B60 reached the later
+WLFW discovery step and went dark. The specific failing operation is unknown.
+The request remains for read-only clock and power observations.
