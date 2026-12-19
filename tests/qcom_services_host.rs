@@ -277,7 +277,7 @@ fn tftp_serves_wlanmdsp_slice_with_options_and_refuses_writes_and_traversal() {
     assert_eq!(srv.handle_listen(&mut fs, 4096, 0, 99, &missing, &mut tx_buf, || 0x4200, |_, _, _, _| {}), Outcome::Refused(ERR_NOT_FOUND));
 }
 
-mod qcom_ipc { pub(crate) use crate::{qrtr, rmtfs, servloc, tftp}; }
+mod qcom_ipc { pub(crate) use crate::{qmi, qrtr, rmtfs, servloc, tftp}; }
 #[path = "../wcn_wifi/src/replies.rs"]
 mod replies;
 
@@ -656,4 +656,61 @@ fn panel_rejects_unknown_or_malformed_requests_and_closed_peers() {
     }
     let n = qrtr::encode_ctrl(&qrtr::CtrlMsg::Bye, 0, qrtr::LOCAL_NODE_AP, &mut packet).unwrap();
     assert_eq!(svc.first_request(&packet[..n]), Err(()));
+}
+
+#[test]
+fn panel_one_locator_preserves_the_transaction_and_resume_policy() {
+    for confirm in [false, true] {
+        let mut svc = services::Services::new(None).unwrap();
+        let (mut packet, mut body, mut out) = ([0; 256], [0; 128], [0; 512]);
+        let n = qrtr::encode_ctrl(&qrtr::CtrlMsg::Hello, 0, qrtr::NODE_BCAST, &mut packet).unwrap();
+        assert_eq!(svc.first_request(&packet[..n]), Ok(None));
+        while let Some(n) = svc.router.next_ctrl(&mut packet) { n.unwrap(); }
+        let mut w = TlvWriter::new(&mut body, MsgType::Request, 5, MSG_GET_DOMAIN_LIST).unwrap();
+        w.str(0x01, "tms/servreg").unwrap();
+        let size = w.finish().unwrap();
+        let n = qrtr::Router::new(0).encode_data(23, qrtr::LOCAL_NODE_AP, 64, confirm, &body[..size], &mut packet).unwrap();
+        let mut replies = replies::Replies::EMPTY;
+        assert_eq!(svc.one_locator(&packet[..n], &mut replies, &mut out), Ok(confirm));
+        assert_eq!(svc.one_locator(&packet[..n], &mut replies, &mut out), Err(()));
+        let (h, response) = qrtr::decode_packet(replies.front().unwrap()).unwrap();
+        assert_eq!((h.src_port, h.dst_node, h.dst_port), (64, 0, 23));
+        let (h, tlvs) = TlvReader::parse(response).unwrap();
+        assert_eq!((h.msg_type, h.txn_id, h.msg_id), (MsgType::Response, 5, MSG_GET_DOMAIN_LIST));
+        assert_eq!(tlvs.find_u16(0x10), Some(2));
+        if confirm {
+            let size = svc.router.next_ctrl(&mut packet).unwrap().unwrap();
+            let (h, data) = qrtr::decode_packet(&packet[..size]).unwrap();
+            assert!(matches!(qrtr::decode_ctrl(h.pkt_type, data), Ok(qrtr::CtrlMsg::ResumeTx { node: qrtr::LOCAL_NODE_AP, port: 64 })));
+        }
+        assert!(svc.router.next_ctrl(&mut packet).is_none());
+    }
+}
+
+#[test]
+fn panel_one_locator_rejects_other_services_and_malformed_data_without_reply() {
+    struct Trap;
+    impl services::ModemStorage for Trap {
+        fn respond(&mut self, _: u32, _: u32, _: &[u8], _: &mut [u8]) -> Option<usize> {
+            panic!("unexpected storage request");
+        }
+    }
+    let mut storage = Trap;
+    let mut svc = services::Services::new(Some(&mut storage)).unwrap();
+    let (mut packet, mut body, mut out) = ([0; 128], [0; 64], [0; 512]);
+    let n = qrtr::encode_ctrl(&qrtr::CtrlMsg::Hello, 0, qrtr::NODE_BCAST, &mut packet).unwrap();
+    assert_eq!(svc.first_request(&packet[..n]), Ok(None));
+    while let Some(n) = svc.router.next_ctrl(&mut packet) { n.unwrap(); }
+    let mut replies = replies::Replies::EMPTY;
+    for (port, kind, id, trailing) in [
+        (14, MsgType::Request, MSG_IND_REGISTER, 0), (4096, MsgType::Request, MSG_IND_REGISTER, 0),
+        (64, MsgType::Response, MSG_IND_REGISTER, 0), (64, MsgType::Request, MSG_IND_REGISTER, 1),
+        (64, MsgType::Request, 0x7777, 0),
+    ] {
+        let size = TlvWriter::new(&mut body, kind, 1, id).unwrap().finish().unwrap() + trailing;
+        let n = qrtr::Router::new(0).encode_data(23, qrtr::LOCAL_NODE_AP, port, true, &body[..size], &mut packet).unwrap();
+        assert_eq!(svc.one_locator(&packet[..n], &mut replies, &mut out), Err(()));
+        assert!(replies.front().is_none());
+        assert!(svc.router.next_ctrl(&mut packet).is_none());
+    }
 }
