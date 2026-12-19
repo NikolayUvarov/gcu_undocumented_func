@@ -143,10 +143,10 @@ map_next:
     mov     x9, #0x0a400000
     sub     x14, x9, x14, lsl #15
     sub     x15, x9, x15, lsl #15
-    /* Only observer EXT_READL, one byte per transaction. */
-    .macro read_byte addr, reg
+    /* Observer reads only. The voltage pair is little endian. */
+    .macro read_byte addr, reg, last=0
     mov     w8, #0x08000000
-    add     w8, w8, #(\reg << 4)
+    add     w8, w8, #((\reg << 4) + \last)
     str     w8, [\addr]
     dsb     sy
     mov     w10, #4096
@@ -161,7 +161,11 @@ map_next:
 2:
     dsb     sy
     ldr     w6, [\addr, #0x18]
+    .if \last
+    and     w6, w6, #65535
+    .else
     and     w6, w6, #255
+    .endif
     .endm
     .macro check_type addr
     read_byte \addr, 0x04
@@ -180,6 +184,53 @@ map_next:
     cmp     w6, w11
     b.ne    delay
     .endm
+    .ifdef SDC2_SETPOINT
+    .macro check_pldo addr
+    read_byte \addr, 4
+    cmp     w6, #4
+    b.ne    delay
+    read_byte \addr, 5
+    cmp     w6, #0x46
+    b.eq    4f
+    cmp     w6, #0x47
+    b.eq    4f
+    cmp     w6, #0x49
+    b.ne    delay
+4:
+    .endm
+    .macro setting addr
+    check_enable \addr
+    tbz     w6, #7, delay
+    read_byte \addr, 0x40, 1
+    mov     w11, w6
+    read_byte \addr, 0x40, 1
+    cmp     w6, w11
+    b.ne    delay
+    cmp     w6, #1504
+    b.lo    delay
+    cmp     w6, #3544
+    b.hi    delay
+    tst     w6, #7
+    b.ne    delay
+    .endm
+    mov     w2, #24
+    check_pldo x14
+    check_pldo x15
+    mov     w2, #30
+    setting x14
+    mov     w12, w6
+    setting x15
+    mov     w2, #36
+    cmp     w6, #2952
+    b.ne    delay
+    mov     w2, #42
+    cmp     w12, #1800
+    b.eq    delay
+    mov     w2, #48
+    cmp     w12, #2952
+    b.eq    delay
+    mov     w2, #54
+    .else
     mov     w2, #24
     check_type x14
     check_type x15
@@ -193,6 +244,7 @@ map_next:
 l5_bit:
     tbz     w6, #7, delay
     add     w2, w2, #12
+    .endif
     .else
     movz    x9, #0xaf00
     movk    x9, #0x800, lsl #16

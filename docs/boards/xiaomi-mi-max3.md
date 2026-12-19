@@ -572,7 +572,7 @@ Unicorn tests passed and both ownership cases also ran against the
 unpacked image. PCU via Effector reported a guest reset in under
 1 ms on the absent SPMI controller in QEMU 8.2.2 virt.
 
-On LEG9 a [USB close stall](poco-c40-wifi.md#cable-recovery-on-the-b86-to-a87-transition)
+On LEG9 a USB close stall on WSL 6.6.87.2
 left the WSL controller busy. A disposable local x86 guest with
 Linux 6.8.0-155-generic used its own vhci-hcd and a single forwarded
 USB/IP connection to the Windows service. Its Fastboot 37.0.0
@@ -614,6 +614,32 @@ and [common fields](https://github.com/torvalds/linux/blob/v6.12/drivers/regulat
 [software enable](https://github.com/torvalds/linux/blob/v6.12/drivers/regulator/qcom_spmi-regulator.c#L257)
 at +0x46 bit 7. The RAM test does not request a voltage or send
 commands to the SD or internal storage devices.
+
+### Ninth RAM boot, LDO software enable (2026-12-19)
+
+At 0b95345eb, 15 Unicorn and six packaging and QEMU checks passed
+on LEG9. The three observer cases also passed on the unpacked
+12,288-byte boot image, SHA-256
+`fb366efdf24d47f2463b60cb6d4cdfffa0e69ee9086aeb92d65292c9dc454897`.
+The first local guest exited before matching the serial. The USB
+hub still showed the bootloader. Polling for the enrolled serial
+instead of a single sample after 1 s permitted a second attachment
+and product check without re-entering FASTBOOT.
+
+The guest sent the image between 20:10:23.071 and 20:10:23.211 UTC.
+The screen was lit at 20:11:16, dark at 20:11:18 and showed the Mi
+logo at 20:11:20. SHA-256 of the 58-frame checksum list was
+`0f51abf588b53a134604ee2c55e0ca4b21ff4d23e3ca6a12f6f808aa7e610a6c`.
+The [54 s code](../../tools/nitrogen_probe/README.md#sdcc2-observer-reads)
+fits two LDO type responses and two matching enable reads with bit 7
+set on each device. The earlier owner result did not preclude these
+observer reads. No write command to either PMIC peripheral was sent.
+The enable bit alone gives neither the voltage setting nor a measured
+output voltage.
+
+Android V12.0.1.0.QEDMIXM reported boot complete with the card
+mounted at 20:11:58 UTC. At 20:12:50 all 1,969 archived files
+matched. The full 1,970-entry inventory was unchanged.
 
 ## Android confirmation on the bench (2026-12-19)
 
@@ -668,3 +694,14 @@ Keep stock Android the default. Verify a temporary MIND boot followed
 by stock cold boots with and without media before proposing a
 persistent selector. A shared-storage backup cannot recover a broken
 boot partition.
+
+### SDCC2 setpoint inputs
+
+For the matching L660 PLDOs only, Linux v6.12
+[selects the FTSMPS426 operations](https://github.com/torvalds/linux/blob/v6.12/drivers/regulator/qcom_spmi-regulator.c#L1624-L1629)
+for [subtypes 0x46, 0x47 and 0x49](https://github.com/torvalds/linux/blob/v6.12/drivers/regulator/qcom_spmi-regulator.c#L149-L151).
+The [read path](https://github.com/torvalds/linux/blob/v6.12/drivers/regulator/qcom_spmi-regulator.c#L932-L943)
+uses a little-endian millivolt pair at +0x40, with
+[1504 to 3544 mV in steps of 8](https://github.com/torvalds/linux/blob/v6.12/drivers/regulator/qcom_spmi-regulator.c#L563-L565)
+(GPL-2.0-only). The first grid point at or above the tree's
+2950 mV request is 2952 mV. Treat this as a comparison target only.
