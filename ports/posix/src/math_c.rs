@@ -388,3 +388,399 @@ pub extern "C" fn atan2(y: f64, x: f64) -> f64 {
         copysign(0.0, y)
     }
 }
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn roundf(x: f32) -> f32 {
+    round(f64::from(x)) as f32
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn rint(x: f64) -> f64 {
+    if !x.is_finite() {
+        return x;
+    }
+    let t = trunc(x);
+    let diff = fabs(x - t);
+    if diff > 0.5 {
+        t + copysign(1.0, x)
+    } else if diff < 0.5 {
+        t
+    } else {
+        let even_check = trunc(t * 0.5) * 2.0;
+        if fabs(t - even_check) < 0.25 { t } else { t + copysign(1.0, x) }
+    }
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn rintf(x: f32) -> f32 {
+    rint(f64::from(x)) as f32
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn nearbyint(x: f64) -> f64 {
+    rint(x)
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn nearbyintf(x: f32) -> f32 {
+    rintf(x)
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn fmodf(x: f32, y: f32) -> f32 {
+    fmod(f64::from(x), f64::from(y)) as f32
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn ldexpf(x: f32, exp_val: c_int) -> f32 {
+    ldexp(f64::from(x), exp_val) as f32
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn scalbn(x: f64, n: c_int) -> f64 {
+    ldexp(x, n)
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn scalbnf(x: f32, n: c_int) -> f32 {
+    ldexpf(x, n)
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn frexpf(x: f32, exp_out: Option<&mut c_int>) -> f32 {
+    frexp(f64::from(x), exp_out) as f32
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn fma(x: f64, y: f64, z: f64) -> f64 {
+    x * y + z
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn fmaf(x: f32, y: f32, z: f32) -> f32 {
+    (f64::from(x) * f64::from(y) + f64::from(z)) as f32
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn hypotf(x: f32, y: f32) -> f32 {
+    hypot(f64::from(x), f64::from(y)) as f32
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn cbrt(x: f64) -> f64 {
+    if x == 0.0 || !x.is_finite() {
+        return x;
+    }
+    let ax = fabs(x);
+    let mut y = exp(log(ax) / 3.0);
+    for _ in 0..3 {
+        y = (2.0 * y + ax / (y * y)) / 3.0;
+    }
+    copysign(y, x)
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn cbrtf(x: f32) -> f32 {
+    cbrt(f64::from(x)) as f32
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn expf(x: f32) -> f32 {
+    exp(f64::from(x)) as f32
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn exp2(x: f64) -> f64 {
+    if x.is_nan() {
+        return x;
+    }
+    exp(x * LN_2)
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn exp2f(x: f32) -> f32 {
+    exp2(f64::from(x)) as f32
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn expm1(x: f64) -> f64 {
+    if x.is_nan() {
+        return x;
+    }
+    if fabs(x) < 1e-5 {
+        let x2 = x * x;
+        let x3 = x2 * x;
+        x + 0.5 * x2 + (x3 / 6.0) + (x2 * x2 / 24.0)
+    } else {
+        exp(x) - 1.0
+    }
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn expm1f(x: f32) -> f32 {
+    expm1(f64::from(x)) as f32
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn logf(x: f32) -> f32 {
+    log(f64::from(x)) as f32
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn log2f(x: f32) -> f32 {
+    log2(f64::from(x)) as f32
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn log10f(x: f32) -> f32 {
+    log10(f64::from(x)) as f32
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn log1p(x: f64) -> f64 {
+    if x.is_nan() {
+        return x;
+    }
+    if x < -1.0 {
+        return f64::NAN;
+    }
+    if x == -1.0 {
+        return f64::NEG_INFINITY;
+    }
+    if fabs(x) < 1e-4 {
+        let x2 = x * x;
+        let x3 = x2 * x;
+        x - 0.5 * x2 + (x3 / 3.0) - (x2 * x2 * 0.25)
+    } else {
+        log(1.0 + x)
+    }
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn log1pf(x: f32) -> f32 {
+    log1p(f64::from(x)) as f32
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn powf(x: f32, y: f32) -> f32 {
+    pow(f64::from(x), f64::from(y)) as f32
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn sinf(x: f32) -> f32 {
+    sin(f64::from(x)) as f32
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn cosf(x: f32) -> f32 {
+    cos(f64::from(x)) as f32
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn tanf(x: f32) -> f32 {
+    tan(f64::from(x)) as f32
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn atanf(x: f32) -> f32 {
+    atan(f64::from(x)) as f32
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn atan2f(y: f32, x: f32) -> f32 {
+    atan2(f64::from(y), f64::from(x)) as f32
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn asin(x: f64) -> f64 {
+    if x.is_nan() || fabs(x) > 1.0 {
+        return f64::NAN;
+    }
+    if x == 1.0 {
+        return FRAC_PI_2;
+    }
+    if x == -1.0 {
+        return -FRAC_PI_2;
+    }
+    atan2(x, sqrt(1.0 - x * x))
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn asinf(x: f32) -> f32 {
+    asin(f64::from(x)) as f32
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn acos(x: f64) -> f64 {
+    if x.is_nan() || fabs(x) > 1.0 {
+        return f64::NAN;
+    }
+    if x == 1.0 {
+        return 0.0;
+    }
+    if x == -1.0 {
+        return PI;
+    }
+    atan2(sqrt(1.0 - x * x), x)
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn acosf(x: f32) -> f32 {
+    acos(f64::from(x)) as f32
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn sinh(x: f64) -> f64 {
+    if x.is_nan() || x.is_infinite() {
+        return x;
+    }
+    if fabs(x) < 1e-4 {
+        x + (x * x * x) / 6.0
+    } else if fabs(x) < 22.0 {
+        let ex = expm1(fabs(x));
+        let mag = 0.5 * (ex + ex / (ex + 1.0));
+        copysign(mag, x)
+    } else {
+        copysign(0.5 * exp(fabs(x)), x)
+    }
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn sinhf(x: f32) -> f32 {
+    sinh(f64::from(x)) as f32
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn cosh(x: f64) -> f64 {
+    if x.is_nan() {
+        return x;
+    }
+    let ax = fabs(x);
+    if ax < 22.0 {
+        let e = exp(ax);
+        0.5 * (e + 1.0 / e)
+    } else {
+        0.5 * exp(ax)
+    }
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn coshf(x: f32) -> f32 {
+    cosh(f64::from(x)) as f32
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn tanh(x: f64) -> f64 {
+    if x.is_nan() {
+        return x;
+    }
+    let ax = fabs(x);
+    if ax > 22.0 {
+        return copysign(1.0, x);
+    }
+    let e2 = expm1(2.0 * ax);
+    copysign(e2 / (e2 + 2.0), x)
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn tanhf(x: f32) -> f32 {
+    tanh(f64::from(x)) as f32
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn asinh(x: f64) -> f64 {
+    if x.is_nan() || x.is_infinite() {
+        return x;
+    }
+    let ax = fabs(x);
+    let mag = if ax < 1e-4 {
+        ax
+    } else if ax > 1e10 {
+        log(ax) + LN_2
+    } else {
+        log1p(ax + (ax * ax) / (1.0 + sqrt(1.0 + ax * ax)))
+    };
+    copysign(mag, x)
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn asinhf(x: f32) -> f32 {
+    asinh(f64::from(x)) as f32
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn acosh(x: f64) -> f64 {
+    if x.is_nan() || x < 1.0 {
+        return f64::NAN;
+    }
+    if x == 1.0 {
+        return 0.0;
+    }
+    if x > 1e10 {
+        log(x) + LN_2
+    } else {
+        log(x + sqrt((x - 1.0) * (x + 1.0)))
+    }
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn acoshf(x: f32) -> f32 {
+    acosh(f64::from(x)) as f32
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn atanh(x: f64) -> f64 {
+    if x.is_nan() || fabs(x) > 1.0 {
+        return f64::NAN;
+    }
+    if fabs(x) == 1.0 {
+        return copysign(f64::INFINITY, x);
+    }
+    let ax = fabs(x);
+    copysign(0.5 * log1p((2.0 * ax) / (1.0 - ax)), x)
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn atanhf(x: f32) -> f32 {
+    atanh(f64::from(x)) as f32
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub unsafe extern "C" fn sincos(x: f64, sin_out: *mut f64, cos_out: *mut f64) {
+    if !sin_out.is_null() {
+        *sin_out = sin(x);
+    }
+    if !cos_out.is_null() {
+        *cos_out = cos(x);
+    }
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub unsafe extern "C" fn sincosf(x: f32, sin_out: *mut f32, cos_out: *mut f32) {
+    if !sin_out.is_null() {
+        *sin_out = sinf(x);
+    }
+    if !cos_out.is_null() {
+        *cos_out = cosf(x);
+    }
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn fmin(x: f64, y: f64) -> f64 {
+    if x.is_nan() { y } else if y.is_nan() { x } else if x < y { x } else { y }
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn fminf(x: f32, y: f32) -> f32 {
+    fmin(f64::from(x), f64::from(y)) as f32
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn fmax(x: f64, y: f64) -> f64 {
+    if x.is_nan() { y } else if y.is_nan() { x } else if x > y { x } else { y }
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn fmaxf(x: f32, y: f32) -> f32 {
+    fmax(f64::from(x), f64::from(y)) as f32
+}

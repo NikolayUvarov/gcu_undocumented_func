@@ -18099,6 +18099,12 @@ def posix_check(args, disk):
          "-o", str(disk / "rstd.elf")],
         check=True,
     )
+    subprocess.run(
+        [str(ROOT / "ports/toolchain/mind-cargo"), "std-elf", "--arch", args.arch,
+         "--manifest-path", str(ROOT / "ports/posix/tests/build_std_guest/Cargo.toml"),
+         "-o", str(disk / "bstdsmk.elf")],
+        check=True,
+    )
     with tempfile.TemporaryDirectory(prefix="mind-cmake-guest-") as cmake_tmp:
         subprocess.run(
             ["cmake", "-G", "Ninja",
@@ -18280,6 +18286,9 @@ def posix_check(args, disk):
             "RUST_STD_SMOKE PASS",
         )
 
+        bstd_out = vm.command("bstdsmk --check-args", timeout=90)
+        require(bstd_out, "BUILD_STD_SMOKE PASS")
+
         cmk_out = vm.command(
             f"cmkguest --https {https_port} {rogue_port} /data/home/test_ca.pem",
             timeout=120,
@@ -18295,6 +18304,7 @@ def posix_check(args, disk):
             "CMAKE_OPENSSL_BROTLI_WOFF2 PASS",
             "CMAKE_HTTPS_CURL_WOFF2 PASS",
             "CMAKE_CXX23_STREAMS_FS PASS",
+            "CMAKE_SKIA_POSIX_EXT PASS",
             "CMAKE_GUEST_SMOKE PASS",
         )
 

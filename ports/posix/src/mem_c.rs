@@ -186,3 +186,38 @@ pub unsafe extern "C" fn mprotect(addr: *mut c_void, len: usize, prot: c_int) ->
         None => fail_i32(ENOMEM),
     }
 }
+
+pub const MADV_NORMAL: c_int = 0;
+pub const MADV_RANDOM: c_int = 1;
+pub const MADV_SEQUENTIAL: c_int = 2;
+pub const MADV_WILLNEED: c_int = 3;
+pub const MADV_DONTNEED: c_int = 4;
+pub const MADV_FREE: c_int = 8;
+pub const MADV_POPULATE_READ: c_int = 22;
+pub const MADV_POPULATE_WRITE: c_int = 23;
+
+#[no_mangle]
+pub unsafe extern "C" fn madvise(addr: *mut c_void, length: usize, advice: c_int) -> c_int {
+    if addr.is_null() || (addr as usize) % PAGE_SIZE != 0 {
+        return fail_i32(EINVAL);
+    }
+    if length == 0 {
+        return 0;
+    }
+    match advice {
+        MADV_NORMAL | MADV_RANDOM | MADV_SEQUENTIAL | MADV_WILLNEED | MADV_POPULATE_READ | MADV_POPULATE_WRITE => 0,
+        MADV_DONTNEED | MADV_FREE => {
+            let mgr = &*MMAP.0.get();
+            if mgr.check_protection(addr as usize, length) == Some(true) {
+                core::ptr::write_bytes(addr as *mut u8, 0, length);
+            }
+            0
+        }
+        _ => fail_i32(EINVAL),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn getpagesize() -> c_int {
+    PAGE_SIZE as c_int
+}

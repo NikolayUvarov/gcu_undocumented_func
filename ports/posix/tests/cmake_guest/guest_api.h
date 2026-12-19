@@ -16,6 +16,7 @@ int run_openssl_curl_brotli_and_woff2_sysroot_checks(
     int valid_https_port,
     int rogue_https_port,
     const char* ca_pem_path);
+int run_skia_and_posix_ext_checks(void);
 
 #ifdef __cplusplus
 }

@@ -70,6 +70,13 @@ gid_t getegid(void);
 pid_t fork(void);
 
 long sysconf(int name);
+int getpagesize(void);
+int getentropy(void *buf, size_t buflen);
+ssize_t readlink(const char *pathname, char *buf, size_t bufsiz);
+int symlink(const char *target, const char *linkpath);
+int link(const char *oldpath, const char *newpath);
+int chown(const char *pathname, uid_t owner, gid_t group);
+int fchown(int fd, uid_t owner, gid_t group);
 void _exit(int status) __attribute__((__noreturn__));
 
 #ifdef __cplusplus

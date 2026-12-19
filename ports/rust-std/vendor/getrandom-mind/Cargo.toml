@@ -1,0 +1,12 @@
+[package]
+name = "getrandom"
+version = "0.4.2"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "MIND Core ports getrandom 0.4 adapter over libmind_posix getentropy (650-DEV-0017)"
+
+[features]
+default = []
+std = []
+wasm_js = []
+rustc-dep-of-std = []

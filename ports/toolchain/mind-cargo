@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-# Cross-compile ported Rust `staticlib` crates (for mixed C++23 + Rust linking) or standalone `mind_std` Rust
-# static-PIE ELFs for `x86_64-unknown-mind` and `aarch64-unknown-mind` over `libmind_posix.a` (650-DEV-0004).
+# Cross-compile ported Rust `staticlib` crates (for mixed C++23 + Rust linking) or standalone Rust
+# static-PIE ELFs (`mind_std` or genuine `-Z build-std=core,alloc,std,panic_abort` via `prepare_rust_std.py`)
+# for `x86_64-unknown-mind` and `aarch64-unknown-mind` over `libmind_posix.a` (650-DEV-0004, 650-DEV-0017).
 # Kept strictly outside `02_build.sh` per issue 264.
 #
 # Usage:
-#   mind-cargo staticlib [--arch x86_64|aarch64] --manifest-path path/to/Cargo.toml -o out/libfoo.a
-#   mind-cargo elf       [--arch x86_64|aarch64] --manifest-path path/to/Cargo.toml -o out/prog.elf
+#   mind-cargo staticlib     [--arch x86_64|aarch64] --manifest-path path/to/Cargo.toml -o out/libfoo.a
+#   mind-cargo elf           [--arch x86_64|aarch64] --manifest-path path/to/Cargo.toml -o out/prog.elf
+#   mind-cargo std-staticlib [--arch x86_64|aarch64] [--no-default-features] [--features f1,f2] [-p pkg] --manifest-path path/to/Cargo.toml -o out/libfoo.a
+#   mind-cargo std-elf       [--arch x86_64|aarch64] [--no-default-features] [--features f1,f2] [-p pkg] [--bin name] --manifest-path path/to/Cargo.toml -o out/prog.elf
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -16,7 +19,7 @@ POSIX_DIR="${PORTS_DIR}/posix"
 LINKER_SCRIPT="${SCRIPT_DIR}/linker.ld"
 
 if [[ $# -lt 1 ]]; then
-    echo "usage: $0 <staticlib|elf> [--arch x86_64|aarch64] --manifest-path <Cargo.toml> -o <output>" >&2
+    echo "usage: $0 <staticlib|elf|std-staticlib|std-elf> [--arch x86_64|aarch64] --manifest-path <Cargo.toml> -o <output>" >&2
     exit 2
 fi
 
@@ -24,9 +27,9 @@ MODE="$1"
 shift
 
 case "${MODE}" in
-    staticlib|elf) ;;
+    staticlib|elf|std-staticlib|std-elf) ;;
     *)
-        echo "mind-cargo: unknown mode '${MODE}' (expected 'staticlib' or 'elf')" >&2
+        echo "mind-cargo: unknown mode '${MODE}' (expected 'staticlib', 'elf', 'std-staticlib', or 'std-elf')" >&2
         exit 2
         ;;
 esac
@@ -35,6 +38,9 @@ ARCH="x86_64"
 MANIFEST_PATH=""
 OUT_FILE=""
 TARGET_DIR_ARG=""
+EXTRA_CARGO_ARGS=()
+PKG_NAME=""
+BIN_NAME=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -52,6 +58,24 @@ while [[ $# -gt 0 ]]; do
             ;;
         --target-dir)
             TARGET_DIR_ARG="$2"
+            shift 2
+            ;;
+        --no-default-features)
+            EXTRA_CARGO_ARGS+=("--no-default-features")
+            shift
+            ;;
+        --features)
+            EXTRA_CARGO_ARGS+=("--features" "$2")
+            shift 2
+            ;;
+        -p|--package)
+            PKG_NAME="$2"
+            EXTRA_CARGO_ARGS+=("--package" "$2")
+            shift 2
+            ;;
+        --bin)
+            BIN_NAME="$2"
+            EXTRA_CARGO_ARGS+=("--bin" "$2")
             shift 2
             ;;
         -o)
@@ -78,7 +102,6 @@ case "${ARCH}" in
         ;;
 esac
 
-SPEC="${SCRIPT_DIR}/targets/${ARCH}-unknown-mind.json"
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-${MIND_BUILD_JOBS:-6}}"
 
 CRATE_DIR="$(cd "$(dirname "${MANIFEST_PATH}")" && pwd)"
@@ -93,33 +116,6 @@ fi
 LOCK_FLAG=()
 if [[ -f "${CRATE_DIR}/Cargo.lock" ]]; then
     LOCK_FLAG=("--locked")
-fi
-
-RUSTFLAGS="-C relocation-model=pic -C force-frame-pointers=yes${RUSTFLAGS:+ ${RUSTFLAGS}}" \
-cargo build --release "${LOCK_FLAG[@]}" \
-    --manifest-path "${MANIFEST_PATH}" \
-    --target-dir "${BUILD_TARGET_DIR}" \
-    -Z build-std=core,alloc,compiler_builtins \
-    -Z build-std-features=compiler-builtins-mem \
-    -Z json-target-spec \
-    --target "${SPEC}"
-
-# Determine [lib] name (or package name with '-' -> '_').
-LIB_NAME="$(python3 -B -c '
-import pathlib, re, sys
-txt = pathlib.Path(sys.argv[1]).read_text()
-m_lib = re.search(r"\[lib\][^\[]*?name\s*=\s*\"([^\"]+)\"", txt, re.S)
-if m_lib:
-    print(m_lib.group(1).replace("-", "_"))
-else:
-    m_pkg = re.search(r"\[package\][^\[]*?name\s*=\s*\"([^\"]+)\"", txt, re.S)
-    print(m_pkg.group(1).replace("-", "_"))
-' "${MANIFEST_PATH}")"
-
-BUILT_ARCHIVE="${BUILD_TARGET_DIR}/${ARCH}-unknown-mind/release/lib${LIB_NAME}.a"
-if [[ ! -f "${BUILT_ARCHIVE}" ]]; then
-    echo "mind-cargo: expected staticlib archive not found at ${BUILT_ARCHIVE}" >&2
-    exit 1
 fi
 
 RUSTC_SYSROOT="$(rustc --print sysroot)"
@@ -174,6 +170,169 @@ for sym in "${WEAKEN_SYMS[@]}"; do
 done
 
 mkdir -p "$(dirname "${OUT_FILE}")"
+
+if [[ "${MODE}" == "std-staticlib" || "${MODE}" == "std-elf" ]]; then
+    STD_SRC_ROOT="$(python3 -B "${SCRIPT_DIR}/prepare_rust_std.py" --print-root)"
+    STD_SPEC="${SCRIPT_DIR}/targets/${ARCH}-unknown-mind-std.json"
+    STD_TARGET_NAME="${ARCH}-unknown-mind-std"
+
+    if [[ "${MODE}" == "std-staticlib" ]]; then
+        __CARGO_TESTS_ONLY_SRC_ROOT="${STD_SRC_ROOT}/library" \
+        RUSTFLAGS="-C relocation-model=pic -C force-frame-pointers=yes${RUSTFLAGS:+ ${RUSTFLAGS}}" \
+        cargo build --release "${LOCK_FLAG[@]}" "${EXTRA_CARGO_ARGS[@]}" \
+            --lib \
+            --manifest-path "${MANIFEST_PATH}" \
+            --target-dir "${BUILD_TARGET_DIR}" \
+            -Z build-std=core,alloc,std,panic_abort \
+            -Z build-std-features=compiler-builtins-mem \
+            -Z json-target-spec \
+            --target "${STD_SPEC}"
+
+        LIB_NAME="$(python3 -B -c '
+import pathlib, re, sys
+txt = pathlib.Path(sys.argv[1]).read_text()
+m_lib = re.search(r"\[lib\][^\[]*?name\s*=\s*\"([^\"]+)\"", txt, re.S)
+if m_lib:
+    print(m_lib.group(1).replace("-", "_"))
+else:
+    m_pkg = re.search(r"\[package\][^\[]*?name\s*=\s*\"([^\"]+)\"", txt, re.S)
+    print(m_pkg.group(1).replace("-", "_"))
+' "${MANIFEST_PATH}")"
+
+        BUILT_ARCHIVE="${BUILD_TARGET_DIR}/${STD_TARGET_NAME}/release/lib${LIB_NAME}.a"
+        if [[ ! -f "${BUILT_ARCHIVE}" ]]; then
+            echo "mind-cargo: expected std staticlib archive not found at ${BUILT_ARCHIVE}" >&2
+            exit 1
+        fi
+        cp "${BUILT_ARCHIVE}" "${OUT_FILE}"
+        LD_LIBRARY_PATH="${RUSTC_SYSROOT}/lib:${LD_LIBRARY_PATH:-}" "${RUST_OBJCOPY}" "${WEAKEN_ARGS[@]}" "${OUT_FILE}"
+        exit 0
+    fi
+
+    # MODE == "std-elf": cross-compile a standard Rust `fn main()` binary crate into a static-PIE MIND Core ELF.
+    POSIX_STATICLIB="${POSIX_DIR}/target/${ARCH}-unknown-mind/release/libmind_posix.a"
+    SYSROOT_DIR="${MIND_SYSROOT_ROOT:-${PORTS_DIR}/target/sysroot}/${ARCH}"
+    if mind_sysroot_needs_rebuild "${POSIX_STATICLIB}" "${SYSROOT_DIR}"; then
+        "${SCRIPT_DIR}/build_sysroot.sh" "${ARCH}"
+    fi
+
+    DEFAULT_NOTES_LIB="${SYSROOT_DIR}/lib/libmind_default_notes.a"
+    if [[ ! -f "${DEFAULT_NOTES_LIB}" ]]; then
+        TMP_NOTES_DIR="$(mktemp -d)"
+        cat > "${TMP_NOTES_DIR}/default_notes.c" <<'EOF'
+#include <mind/request.h>
+__attribute__((weak, used, section(".mind_request"), aligned(4)))
+const struct __mind_request_note __MIND_REQUEST_NOTE = {
+    { 'M', 'I', 'N', 'D', 'R', 'E', 'Q', '1' },
+    (uint32_t)(MIND_REQUEST_CONSOLE | MIND_REQUEST_FILES),
+    64U
+};
+__attribute__((weak, used, section(".mind_about"), aligned(1)))
+const char __MIND_ABOUT_NOTE[63] = "Rust std port cross-compiled via mind-cargo std-elf (build-std)";
+EOF
+        "${SCRIPT_DIR}/mind-cc" --target="${ARCH}-unknown-mind" -c "${TMP_NOTES_DIR}/default_notes.c" -o "${TMP_NOTES_DIR}/default_notes.o"
+        "${SCRIPT_DIR}/mind-ar" rcs "${DEFAULT_NOTES_LIB}" "${TMP_NOTES_DIR}/default_notes.o"
+        rm -rf "${TMP_NOTES_DIR}"
+    fi
+
+    if [[ -x "${RUST_LLD}" ]]; then
+        STD_LINKER_BIN="${RUST_LLD}"
+    else
+        STD_LINKER_BIN="${LLD_CMD[0]}"
+    fi
+
+    STD_LINK_FLAGS=(
+        "-C" "relocation-model=pic"
+        "-C" "force-frame-pointers=yes"
+        "-C" "linker=${STD_LINKER_BIN}"
+        "-C" "link-arg=-pie"
+        "-C" "link-arg=--no-dynamic-linker"
+        "-C" "link-arg=-Bsymbolic"
+        "-C" "link-arg=--pack-dyn-relocs=none"
+        "-C" "link-arg=--gc-sections"
+        "-C" "link-arg=-z"
+        "-C" "link-arg=max-page-size=4096"
+        "-C" "link-arg=-z"
+        "-C" "link-arg=notext"
+        "-C" "link-arg=-u"
+        "-C" "link-arg=_start"
+        "-C" "link-arg=-u"
+        "-C" "link-arg=main"
+        "-C" "link-arg=-u"
+        "-C" "link-arg=__MIND_REQUEST_NOTE"
+        "-C" "link-arg=-u"
+        "-C" "link-arg=__MIND_ABOUT_NOTE"
+        "-C" "link-arg=-T"
+        "-C" "link-arg=${LINKER_SCRIPT}"
+        "-C" "link-arg=--allow-multiple-definition"
+        "-C" "link-arg=${POSIX_STATICLIB}"
+        "-C" "link-arg=${DEFAULT_NOTES_LIB}"
+    )
+
+    if [[ -z "${BIN_NAME}" ]]; then
+        BIN_NAME="$(python3 -B -c '
+import pathlib, re, sys
+txt = pathlib.Path(sys.argv[1]).read_text()
+m_bin = re.search(r"\[\[bin\]\][^\[]*?name\s*=\s*\"([^\"]+)\"", txt, re.S)
+if m_bin:
+    print(m_bin.group(1))
+else:
+    m_pkg = re.search(r"\[package\][^\[]*?name\s*=\s*\"([^\"]+)\"", txt, re.S)
+    print(m_pkg.group(1))
+' "${MANIFEST_PATH}")"
+    fi
+    BUILT_BIN="${BUILD_TARGET_DIR}/${STD_TARGET_NAME}/release/${BIN_NAME}"
+    if [[ -f "${BUILT_BIN}" && ( "${POSIX_STATICLIB}" -nt "${BUILT_BIN}" || "${DEFAULT_NOTES_LIB}" -nt "${BUILT_BIN}" ) ]]; then
+        rm -rf "${BUILT_BIN}" "${BUILD_TARGET_DIR}/${STD_TARGET_NAME}/release/build/${BIN_NAME}" "${BUILD_TARGET_DIR}/${STD_TARGET_NAME}/release/.fingerprint/${BIN_NAME}-"*
+    fi
+
+    __CARGO_TESTS_ONLY_SRC_ROOT="${STD_SRC_ROOT}/library" \
+    RUSTFLAGS="${STD_LINK_FLAGS[*]}${RUSTFLAGS:+ ${RUSTFLAGS}}" \
+    cargo build --release "${LOCK_FLAG[@]}" "${EXTRA_CARGO_ARGS[@]}" \
+        --manifest-path "${MANIFEST_PATH}" \
+        --target-dir "${BUILD_TARGET_DIR}" \
+        -Z build-std=core,alloc,std,panic_abort \
+        -Z build-std-features=compiler-builtins-mem \
+        -Z json-target-spec \
+        --target "${STD_SPEC}"
+
+    if [[ ! -f "${BUILT_BIN}" ]]; then
+        echo "mind-cargo: expected std binary not found at ${BUILT_BIN}" >&2
+        exit 1
+    fi
+    cp "${BUILT_BIN}" "${OUT_FILE}"
+    python3 -B "${SCRIPT_DIR}/check_elf.py" --quiet --arch "${ARCH}" "${OUT_FILE}"
+    exit 0
+fi
+
+SPEC="${SCRIPT_DIR}/targets/${ARCH}-unknown-mind.json"
+
+RUSTFLAGS="-C relocation-model=pic -C force-frame-pointers=yes${RUSTFLAGS:+ ${RUSTFLAGS}}" \
+cargo build --release "${LOCK_FLAG[@]}" "${EXTRA_CARGO_ARGS[@]}" \
+    --manifest-path "${MANIFEST_PATH}" \
+    --target-dir "${BUILD_TARGET_DIR}" \
+    -Z build-std=core,alloc,compiler_builtins \
+    -Z build-std-features=compiler-builtins-mem \
+    -Z json-target-spec \
+    --target "${SPEC}"
+
+# Determine [lib] name (or package name with '-' -> '_').
+LIB_NAME="$(python3 -B -c '
+import pathlib, re, sys
+txt = pathlib.Path(sys.argv[1]).read_text()
+m_lib = re.search(r"\[lib\][^\[]*?name\s*=\s*\"([^\"]+)\"", txt, re.S)
+if m_lib:
+    print(m_lib.group(1).replace("-", "_"))
+else:
+    m_pkg = re.search(r"\[package\][^\[]*?name\s*=\s*\"([^\"]+)\"", txt, re.S)
+    print(m_pkg.group(1).replace("-", "_"))
+' "${MANIFEST_PATH}")"
+
+BUILT_ARCHIVE="${BUILD_TARGET_DIR}/${ARCH}-unknown-mind/release/lib${LIB_NAME}.a"
+if [[ ! -f "${BUILT_ARCHIVE}" ]]; then
+    echo "mind-cargo: expected staticlib archive not found at ${BUILT_ARCHIVE}" >&2
+    exit 1
+fi
 
 if [[ "${MODE}" == "staticlib" ]]; then
     cp "${BUILT_ARCHIVE}" "${OUT_FILE}"

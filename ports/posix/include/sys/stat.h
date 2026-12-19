@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <sys/types.h>
+#include <time.h>
 
 #define S_IFMT   0170000U
 #define S_IFSOCK 0140000U
@@ -54,10 +55,12 @@ extern "C" {
 int stat(const char *pathname, struct stat *statbuf);
 int lstat(const char *pathname, struct stat *statbuf);
 int fstat(int fd, struct stat *statbuf);
+int fstatat(int dirfd, const char *pathname, struct stat *statbuf, int flags);
 int mkdir(const char *pathname, mode_t mode);
 mode_t umask(mode_t mask);
 int chmod(const char *pathname, mode_t mode);
 int fchmod(int fd, mode_t mode);
+int utimensat(int dirfd, const char *pathname, const struct timespec times[2], int flags);
 
 #ifdef __cplusplus
 }

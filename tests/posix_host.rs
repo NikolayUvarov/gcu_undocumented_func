@@ -1728,6 +1728,7 @@ fn test_cross_toolchain_c11_and_cxx23_elfs() {
     let mix_cxx_src = root.join("ports/posix/tests/mixed_ffi_smoke.cpp");
     let guest_manifest = root.join("ports/posix/tests/rust_ffi_guest/Cargo.toml");
     let rstd_manifest = root.join("ports/posix/tests/rust_std_smoke/Cargo.toml");
+    let bstd_manifest = root.join("ports/posix/tests/build_std_guest/Cargo.toml");
     let cmake_guest_dir = root.join("ports/posix/tests/cmake_guest");
 
     for arch in ["x86_64", "aarch64"] {
@@ -1836,6 +1837,30 @@ fn test_cross_toolchain_c11_and_cxx23_elfs() {
             .expect("invoke check_elf.py on rust_std_smoke");
         assert!(rstd_check.success(), "check_elf.py failed on standalone mind_std ELF for {arch}");
 
+        // Build genuine `cargo -Z build-std=core,alloc,std,panic_abort` Rust 2024 `std` ELF (`bstdsmk`, 650-DEV-0017).
+        let bstd_out = base_out.join(format!("bstdsmk_{arch}.elf"));
+        let bstd_status = Command::new(&mind_cargo)
+            .arg("std-elf")
+            .arg("--arch")
+            .arg(arch)
+            .arg("--manifest-path")
+            .arg(&bstd_manifest)
+            .arg("-o")
+            .arg(&bstd_out)
+            .status()
+            .expect("invoke mind-cargo std-elf");
+        assert!(bstd_status.success(), "mind-cargo std-elf failed for {arch}");
+
+        let bstd_check = Command::new("python3")
+            .arg("-B")
+            .arg(&check_elf)
+            .arg("--arch")
+            .arg(arch)
+            .arg(&bstd_out)
+            .status()
+            .expect("invoke check_elf.py on bstdsmk");
+        assert!(bstd_check.success(), "check_elf.py failed on build-std ELF for {arch}");
+
         // Configure & build multi-library CMake + Ninja project (`ports/posix/tests/cmake_guest`) for {arch}.
         let cmake_build = base_out.join(format!("cmake_guest_build_{arch}"));
         let _ = fs::remove_dir_all(&cmake_build);
@@ -1901,6 +1926,7 @@ fn test_cross_toolchain_c11_and_cxx23_elfs() {
         let _ = fs::remove_file(&guest_a);
         let _ = fs::remove_file(&mix_out);
         let _ = fs::remove_file(&rstd_out);
+        let _ = fs::remove_file(&bstd_out);
         let _ = fs::remove_file(&stripped_elf);
         let _ = fs::remove_dir_all(&cmake_build);
     }

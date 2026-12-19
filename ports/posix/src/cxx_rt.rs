@@ -109,3 +109,16 @@ pub unsafe extern "C" fn __cxa_guard_release(guard: *mut u64) {
 
 #[no_mangle]
 pub unsafe extern "C" fn __cxa_guard_abort(_guard: *mut u64) {}
+
+#[no_mangle]
+pub unsafe extern "C" fn __cxa_demangle(
+    _mangled_name: *const core::ffi::c_char,
+    _output_buffer: *mut core::ffi::c_char,
+    _length: *mut usize,
+    status: *mut c_int,
+) -> *mut core::ffi::c_char {
+    if !status.is_null() {
+        *status = -2;
+    }
+    ptr::null_mut()
+}

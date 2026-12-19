@@ -89,6 +89,22 @@ pub extern "C" fn __mind_posix_get_woff2_hook() -> usize {
     WOFF2_DECODE_HOOK.load(Ordering::Acquire)
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn __mind_posix_argc() -> c_int {
+    let rt = &*RT.0.get();
+    rt.argv_strings.len() as c_int
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn __mind_posix_argv() -> *const *const c_char {
+    let rt = &*RT.0.get();
+    if rt.argv_ptrs.is_empty() {
+        ptr::null()
+    } else {
+        rt.argv_ptrs.as_ptr() as *const *const c_char
+    }
+}
+
 fn split_cmdline(raw: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();

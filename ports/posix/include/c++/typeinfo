@@ -1,0 +1,25 @@
+#ifndef _MIND_POSIX_CXX_TYPEINFO
+#define _MIND_POSIX_CXX_TYPEINFO
+
+#include <cstddef>
+
+namespace std {
+class type_info {
+public:
+    virtual ~type_info() noexcept = default;
+    const char *name() const noexcept { return _name; }
+    bool operator==(const type_info &rhs) const noexcept { return _name == rhs._name; }
+    bool operator!=(const type_info &rhs) const noexcept { return _name != rhs._name; }
+protected:
+    explicit type_info(const char *n) noexcept : _name(n) {}
+    const char *_name;
+private:
+    type_info(const type_info &) = delete;
+    type_info &operator=(const type_info &) = delete;
+};
+
+class bad_cast {};
+class bad_typeid {};
+} // namespace std
+
+#endif

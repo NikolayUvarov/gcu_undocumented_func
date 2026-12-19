@@ -96,6 +96,11 @@ pub extern "C" fn __mind_errno_location() -> *mut c_int {
     ERRNO.0.get()
 }
 
+#[cfg_attr(target_os = "none", no_mangle)]
+pub extern "C" fn __errno_location() -> *mut c_int {
+    ERRNO.0.get()
+}
+
 pub fn error_message(code: c_int) -> &'static [u8] {
     match code {
         0 => b"Success\0",

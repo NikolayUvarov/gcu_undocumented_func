@@ -1,4 +1,5 @@
 #![no_std]
+#![allow(unexpected_cfgs)]
 //! `mind_posix` (`ports/posix/`, 650-DEV-0002 Phase A): thin `#![no_std]` + `alloc` Rust C11/POSIX compatibility
 //! library over `libmind` for ports kept strictly outside MIND Core's OS tree (issue 264).
 //!
@@ -32,6 +33,7 @@ pub mod signal_c;
 pub mod stdio_c;
 pub mod stdlib_c;
 pub mod string_c;
+pub mod sys_ext_c;
 pub mod time_c;
 pub mod tls_bridge;
 pub mod utsname_c;

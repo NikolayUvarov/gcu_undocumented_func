@@ -1,12 +1,48 @@
 //! C11 / POSIX `<stdlib.h>` heap allocation (`malloc`/`calloc`/`realloc`/`free`/`posix_memalign`/`aligned_alloc`),
 //! numeric parsing, `qsort`, `bsearch` and PRNG (650-DEV-0002 Phase A).
 
-use alloc::alloc::{alloc, alloc_zeroed, dealloc, realloc as rust_realloc, Layout};
 use alloc::vec::Vec;
+use core::alloc::Layout;
 use core::cell::UnsafeCell;
 use core::ffi::{c_char, c_int, c_long, c_longlong, c_ulong, c_ulonglong, c_void};
 use core::ptr;
+use mind::abi::{SYSCALL_ALLOC, SYSCALL_FREE};
+use mind::heap::{Heap, PageSource};
 use crate::errno_c::{set_errno, EINVAL, ENOMEM, ERANGE};
+
+struct PosixKernelPages;
+impl PageSource for PosixKernelPages {
+    fn alloc(&mut self, bytes: usize) -> usize {
+        mind::sys::call(SYSCALL_ALLOC, bytes, 0)
+    }
+    fn free(&mut self, address: usize, _bytes: usize) {
+        mind::sys::call(SYSCALL_FREE, address, 0);
+    }
+}
+
+struct PosixGlobalHeap(UnsafeCell<Heap<PosixKernelPages>>);
+unsafe impl Sync for PosixGlobalHeap {}
+
+static POSIX_HEAP: PosixGlobalHeap = PosixGlobalHeap(UnsafeCell::new(Heap::new(PosixKernelPages)));
+
+#[inline]
+unsafe fn raw_heap_alloc(layout: Layout) -> *mut u8 {
+    (*POSIX_HEAP.0.get()).alloc(layout)
+}
+
+#[inline]
+unsafe fn raw_heap_alloc_zeroed(layout: Layout) -> *mut u8 {
+    let p = raw_heap_alloc(layout);
+    if !p.is_null() {
+        ptr::write_bytes(p, 0, layout.size());
+    }
+    p
+}
+
+#[inline]
+unsafe fn raw_heap_dealloc(p: *mut u8, layout: Layout) {
+    (*POSIX_HEAP.0.get()).dealloc(p, layout);
+}
 
 const HEADER_MAGIC: usize = 0x4D49_4E44_414C_4C43;
 
@@ -36,7 +72,7 @@ unsafe fn alloc_with_align(size: usize, align: usize, zeroed: bool) -> *mut c_vo
         set_errno(ENOMEM);
         return ptr::null_mut();
     };
-    let base = if zeroed { alloc_zeroed(layout) } else { alloc(layout) };
+    let base = if zeroed { raw_heap_alloc_zeroed(layout) } else { raw_heap_alloc(layout) };
     if base.is_null() {
         set_errno(ENOMEM);
         return ptr::null_mut();
@@ -79,7 +115,7 @@ pub unsafe extern "C" fn free(p: *mut c_void) {
     }
     hdr_ptr.write(AllocHeader { magic: 0, raw_base: 0, total_bytes: 0, total_align: 0, user_bytes: 0 });
     if let Ok(layout) = Layout::from_size_align(hdr.total_bytes, hdr.total_align) {
-        dealloc(hdr.raw_base as *mut u8, layout);
+        raw_heap_dealloc(hdr.raw_base as *mut u8, layout);
     }
 }
 
@@ -132,9 +168,20 @@ pub unsafe extern "C" fn aligned_alloc(alignment: usize, size: usize) -> *mut c_
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn malloc_usable_size(p: *const c_void) -> usize {
+    if p.is_null() {
+        return 0;
+    }
+    let hdr_ptr = (p as *const AllocHeader).sub(1);
+    let hdr = hdr_ptr.read();
+    if hdr.magic != HEADER_MAGIC {
+        return 0;
+    }
+    hdr.user_bytes
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn __mind_posix_rust_alloc(size: usize, align: usize) -> *mut u8 {
-    // Keep a symbol edge to `libmind`'s global heap module so static archive linking always extracts its strong
-    // `__rust_alloc*` definitions ahead of any weakened guest `staticlib` shim.
     #[cfg(target_os = "none")]
     let _ = core::hint::black_box(mind::heap_stats as fn() -> mind::heap::Stats);
     let Ok(layout) = Layout::from_size_align(size, align) else {
@@ -143,7 +190,7 @@ pub unsafe extern "C" fn __mind_posix_rust_alloc(size: usize, align: usize) -> *
     if size == 0 {
         return align as *mut u8;
     }
-    alloc(layout)
+    raw_heap_alloc(layout)
 }
 
 #[no_mangle]
@@ -154,7 +201,7 @@ pub unsafe extern "C" fn __mind_posix_rust_alloc_zeroed(size: usize, align: usiz
     if size == 0 {
         return align as *mut u8;
     }
-    alloc_zeroed(layout)
+    raw_heap_alloc_zeroed(layout)
 }
 
 #[no_mangle]
@@ -163,7 +210,7 @@ pub unsafe extern "C" fn __mind_posix_rust_dealloc(p: *mut u8, size: usize, alig
         return;
     }
     if let Ok(layout) = Layout::from_size_align(size, align) {
-        dealloc(p, layout);
+        raw_heap_dealloc(p, layout);
     }
 }
 
@@ -184,7 +231,15 @@ pub unsafe extern "C" fn __mind_posix_rust_realloc(
     let Ok(old_layout) = Layout::from_size_align(old_size, align) else {
         return ptr::null_mut();
     };
-    rust_realloc(p, old_layout, new_size)
+    let Ok(new_layout) = Layout::from_size_align(new_size, align) else {
+        return ptr::null_mut();
+    };
+    let next = raw_heap_alloc(new_layout);
+    if !next.is_null() {
+        ptr::copy_nonoverlapping(p, next, old_size.min(new_size));
+        raw_heap_dealloc(p, old_layout);
+    }
+    next
 }
 
 #[no_mangle]

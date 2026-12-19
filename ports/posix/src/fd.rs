@@ -164,6 +164,7 @@ pub enum DescKind {
     Dir(Rc<RefCell<OpenVfsDir>>),
     PipeRead { pipe: Rc<RefCell<PipeBuffer>>, flags: c_int },
     PipeWrite { pipe: Rc<RefCell<PipeBuffer>>, flags: c_int },
+    UnixPair { rx: Rc<RefCell<PipeBuffer>>, tx: Rc<RefCell<PipeBuffer>>, flags: c_int },
     Socket(Rc<RefCell<NetSocketState>>),
 }
 
@@ -229,6 +230,16 @@ fn on_drop_entry(entry: FdEntry) {
         DescKind::PipeWrite { pipe, .. } => {
             if Rc::strong_count(&pipe) >= 1 {
                 let mut p = pipe.borrow_mut();
+                p.writers = p.writers.saturating_sub(1);
+            }
+        }
+        DescKind::UnixPair { rx, tx, .. } => {
+            if Rc::strong_count(&rx) >= 1 {
+                let mut p = rx.borrow_mut();
+                p.readers = p.readers.saturating_sub(1);
+            }
+            if Rc::strong_count(&tx) >= 1 {
+                let mut p = tx.borrow_mut();
                 p.writers = p.writers.saturating_sub(1);
             }
         }
@@ -541,6 +552,11 @@ pub unsafe extern "C" fn read(fd: c_int, buf: *mut c_void, count: usize) -> isiz
             PipeOutcome::BrokenPipe => 0,
         },
         DescKind::PipeWrite { .. } => fail(EBADF),
+        DescKind::UnixPair { rx, .. } => match rx.borrow_mut().read(dst) {
+            PipeOutcome::Bytes(n) => n as isize,
+            PipeOutcome::Eof | PipeOutcome::BrokenPipe => 0,
+            PipeOutcome::WouldBlock => fail(EAGAIN),
+        },
         DescKind::Socket(_) => crate::net_c::recv(fd, buf, count, 0),
     }
 }
@@ -583,6 +599,11 @@ pub unsafe extern "C" fn write(fd: c_int, buf: *const c_void, count: usize) -> i
         }
         DescKind::PipeRead { .. } => fail(EBADF),
         DescKind::PipeWrite { pipe, .. } => match pipe.borrow_mut().write(src) {
+            PipeOutcome::Bytes(n) => n as isize,
+            PipeOutcome::WouldBlock => fail(EAGAIN),
+            PipeOutcome::BrokenPipe | PipeOutcome::Eof => fail(EPIPE),
+        },
+        DescKind::UnixPair { tx, .. } => match tx.borrow_mut().write(src) {
             PipeOutcome::Bytes(n) => n as isize,
             PipeOutcome::WouldBlock => fail(EAGAIN),
             PipeOutcome::BrokenPipe | PipeOutcome::Eof => fail(EPIPE),
@@ -724,6 +745,10 @@ fn clone_entry_bump_refs(entry: &FdEntry, cloexec: bool) -> FdEntry {
     match &entry.kind {
         DescKind::PipeRead { pipe, .. } => pipe.borrow_mut().readers += 1,
         DescKind::PipeWrite { pipe, .. } => pipe.borrow_mut().writers += 1,
+        DescKind::UnixPair { rx, tx, .. } => {
+            rx.borrow_mut().readers += 1;
+            tx.borrow_mut().writers += 1;
+        }
         _ => {}
     }
     FdEntry { kind: entry.kind.clone(), cloexec }
@@ -744,6 +769,10 @@ pub extern "C" fn dup(oldfd: c_int) -> c_int {
                 match &slot.kind {
                     DescKind::PipeRead { pipe, .. } => pipe.borrow_mut().readers -= 1,
                     DescKind::PipeWrite { pipe, .. } => pipe.borrow_mut().writers -= 1,
+                    DescKind::UnixPair { rx, tx, .. } => {
+                        rx.borrow_mut().readers -= 1;
+                        tx.borrow_mut().writers -= 1;
+                    }
                     _ => {}
                 }
             }
@@ -800,7 +829,7 @@ pub unsafe extern "C" fn fcntl(fd: c_int, cmd: c_int, mut args: ...) -> c_int {
         }
         F_GETFL => match &existing.kind {
             DescKind::File(f) => f.borrow().flags,
-            DescKind::PipeRead { flags, .. } | DescKind::PipeWrite { flags, .. } => *flags,
+            DescKind::PipeRead { flags, .. } | DescKind::PipeWrite { flags, .. } | DescKind::UnixPair { flags, .. } => *flags,
             DescKind::Socket(s) => s.borrow().flags,
             DescKind::ConsoleIn | DescKind::Dir(_) => O_RDONLY,
             DescKind::ConsoleOut => O_WRONLY,
@@ -813,7 +842,9 @@ pub unsafe extern "C" fn fcntl(fd: c_int, cmd: c_int, mut args: ...) -> c_int {
                         let mut b = f.borrow_mut();
                         b.flags = (b.flags & !O_NONBLOCK) | nb;
                     }
-                    DescKind::PipeRead { flags, .. } | DescKind::PipeWrite { flags, .. } => {
+                    DescKind::PipeRead { flags, .. }
+                    | DescKind::PipeWrite { flags, .. }
+                    | DescKind::UnixPair { flags, .. } => {
                         *flags = (*flags & !O_NONBLOCK) | nb;
                     }
                     DescKind::Socket(s) => {
@@ -1007,6 +1038,18 @@ pub unsafe extern "C" fn fstat(fd: c_int, statbuf: *mut Stat) -> c_int {
                 st_mode: S_IFIFO | 0o600,
                 st_nlink: 1,
                 st_size: pipe.borrow().readable_bytes() as i64,
+                st_blksize: 4096,
+                ..Stat::default()
+            };
+            0
+        }
+        DescKind::UnixPair { rx, .. } => {
+            *statbuf = Stat {
+                st_dev: 1,
+                st_ino: Rc::as_ptr(&rx) as u64,
+                st_mode: S_IFSOCK | 0o600,
+                st_nlink: 1,
+                st_size: rx.borrow().readable_bytes() as i64,
                 st_blksize: 4096,
                 ..Stat::default()
             };

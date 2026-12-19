@@ -50,6 +50,9 @@ int main(int argc, char** argv) {
     if (run_cxx23_chrono_streams_filesystem() != 0) {
         return 1;
     }
+    if (run_skia_and_posix_ext_checks() != 0) {
+        return 1;
+    }
     std::cout << "CMAKE_GUEST_SMOKE PASS" << std::endl;
     return 0;
 }

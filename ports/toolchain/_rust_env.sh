@@ -23,7 +23,7 @@ mind_sysroot_needs_rebuild() {
     fi
     local staticlib="$1"
     local sysroot_dir="$2"
-    if [[ ! -f "${staticlib}" || ! -d "${sysroot_dir}/include" || ! -f "${sysroot_dir}/.abi_version" ]]; then
+    if [[ ! -f "${staticlib}" || ! -d "${sysroot_dir}/include" || ! -f "${sysroot_dir}/.abi_version" || ! -f "${sysroot_dir}/lib/libskia.a" ]]; then
         return 0
     fi
     if [[ -n "${MIND_REPO_ABI_VERSION}" ]]; then

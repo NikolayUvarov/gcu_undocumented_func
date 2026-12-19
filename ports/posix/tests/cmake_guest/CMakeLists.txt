@@ -293,6 +293,20 @@ foreach(_pc_libdir IN ITEMS
     endif()
 endforeach()
 
+# 650-DEV-0017: Unmodified CMake `find_package(unofficial-skia CONFIG REQUIRED)` (`unofficial::skia::skia`)
+# and `pkg_check_modules(PC_SKIA_CHECK REQUIRED IMPORTED_TARGET skia=148)`, strictly inside `${MIND_SYSROOT_DIR}`.
+find_package(unofficial-skia CONFIG REQUIRED)
+string(FIND "${SKIA_INCLUDE_DIRS}" "${MIND_SYSROOT_DIR}" _skia_inc_pos)
+string(FIND "${SKIA_LIBRARIES}" "${MIND_SYSROOT_DIR}" _skia_lib_pos)
+if(NOT _skia_inc_pos EQUAL 0 OR NOT _skia_lib_pos EQUAL 0)
+    message(FATAL_ERROR "Skia leaked outside MIND sysroot (${MIND_SYSROOT_DIR}): inc='${SKIA_INCLUDE_DIRS}' lib='${SKIA_LIBRARIES}'")
+endif()
+pkg_check_modules(PC_SKIA_CHECK REQUIRED IMPORTED_TARGET skia=148)
+string(FIND "${PC_SKIA_CHECK_LIBDIR}" "${MIND_SYSROOT_DIR}" _pc_skia_pos)
+if(NOT _pc_skia_pos EQUAL 0)
+    message(FATAL_ERROR "pkg-config skia leaked outside MIND sysroot: '${PC_SKIA_CHECK_LIBDIR}'")
+endif()
+
 add_library(guest_c11_wide STATIC c11_wide_posix.c)
 target_compile_options(guest_c11_wide PRIVATE -O2 -Wall -Wextra)
 
@@ -323,6 +337,10 @@ target_link_libraries(guest_openssl_curl_woff2 PUBLIC CURL::libcurl OpenSSL::SSL
 add_library(guest_cxx23_fs STATIC cxx23_streams_fs.cpp)
 target_compile_options(guest_cxx23_fs PRIVATE -O2 -Wall -Wextra)
 
+add_library(guest_skia_check STATIC skia_check.cpp)
+target_compile_options(guest_skia_check PRIVATE -O2 -Wall -Wextra)
+target_link_libraries(guest_skia_check PUBLIC unofficial::skia::skia)
+
 mind_add_executable(cmkguest main.cpp)
 target_compile_options(cmkguest PRIVATE -O2 -Wall -Wextra)
-target_link_libraries(cmkguest PRIVATE guest_cxx23_fs guest_c11_wide guest_zlib_check guest_png_sqlite guest_codecs_font guest_icu_hb guest_fc_unwind_audio guest_openssl_curl_woff2)
+target_link_libraries(cmkguest PRIVATE guest_cxx23_fs guest_c11_wide guest_zlib_check guest_png_sqlite guest_codecs_font guest_icu_hb guest_fc_unwind_audio guest_openssl_curl_woff2 guest_skia_check)

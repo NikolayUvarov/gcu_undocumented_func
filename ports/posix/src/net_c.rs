@@ -16,12 +16,14 @@ use crate::errno_c::{
     EINPROGRESS, EINVAL, EISCONN, EMSGSIZE, ENETUNREACH, ENOBUFS, ENOPROTOOPT, ENOTCONN, ENOTSOCK,
     EPROTONOSUPPORT, ETIMEDOUT,
 };
-use crate::fd::{io_state, DescKind, FdEntry, NetSocketState, SockProto, MAX_FDS, O_CLOEXEC, O_NONBLOCK, O_RDWR};
+use crate::fd::{io_state, DescKind, FdEntry, Iovec, NetSocketState, SockProto, MAX_FDS, O_CLOEXEC, O_NONBLOCK, O_RDWR};
+use crate::pipe_buf::{PipeBuffer, PipeOutcome};
 use crate::stdlib_c::{free, malloc};
 use crate::string_c::{c_str_slice, strdup};
 use crate::time_c::Timeval;
 
 pub const AF_UNSPEC: c_int = 0;
+pub const AF_UNIX: c_int = 1;
 pub const AF_INET: c_int = 2;
 
 pub const SOCK_STREAM: c_int = 1;
@@ -460,6 +462,16 @@ pub unsafe extern "C" fn sendto(
     if buf.is_null() && len > 0 {
         return fail(EFAULT);
     }
+    if let Some(entry) = io_state().get(sockfd).cloned() {
+        if let DescKind::UnixPair { tx, .. } = entry.kind {
+            let src = if len == 0 { &[][..] } else { core::slice::from_raw_parts(buf as *const u8, len) };
+            return match tx.borrow_mut().write(src) {
+                PipeOutcome::Bytes(n) => n as isize,
+                PipeOutcome::WouldBlock => fail(EAGAIN),
+                PipeOutcome::BrokenPipe | PipeOutcome::Eof => fail(crate::errno_c::EPIPE),
+            };
+        }
+    }
     let sock_rc = match get_sock(sockfd) {
         Ok(s) => s,
         Err(e) => return fail(e),
@@ -548,6 +560,16 @@ pub unsafe extern "C" fn recvfrom(
 ) -> isize {
     if buf.is_null() && len > 0 {
         return fail(EFAULT);
+    }
+    if let Some(entry) = io_state().get(sockfd).cloned() {
+        if let DescKind::UnixPair { rx, .. } = entry.kind {
+            let dst = if len == 0 { &mut [][..] } else { core::slice::from_raw_parts_mut(buf as *mut u8, len) };
+            return match rx.borrow_mut().read(dst) {
+                PipeOutcome::Bytes(n) => n as isize,
+                PipeOutcome::Eof | PipeOutcome::BrokenPipe => 0,
+                PipeOutcome::WouldBlock => fail(EAGAIN),
+            };
+        }
     }
     let sock_rc = match get_sock(sockfd) {
         Ok(s) => s,
@@ -679,6 +701,142 @@ pub unsafe extern "C" fn recvfrom(
 #[no_mangle]
 pub unsafe extern "C" fn recv(sockfd: c_int, buf: *mut c_void, len: usize, flags: c_int) -> isize {
     recvfrom(sockfd, buf, len, flags, ptr::null_mut(), ptr::null_mut())
+}
+
+#[repr(C)]
+pub struct Msghdr {
+    pub msg_name: *mut c_void,
+    pub msg_namelen: SocklenT,
+    pub msg_iov: *mut Iovec,
+    pub msg_iovlen: usize,
+    pub msg_control: *mut c_void,
+    pub msg_controllen: usize,
+    pub msg_flags: c_int,
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn socketpair(domain: c_int, ty: c_int, protocol: c_int, sv: *mut c_int) -> c_int {
+    if sv.is_null() {
+        return fail_i32(EFAULT);
+    }
+    if domain != AF_UNIX {
+        return fail_i32(EAFNOSUPPORT);
+    }
+    if protocol != 0 {
+        return fail_i32(EPROTONOSUPPORT);
+    }
+    let base_ty = ty & !(SOCK_NONBLOCK | SOCK_CLOEXEC);
+    if base_ty != SOCK_STREAM && base_ty != SOCK_DGRAM {
+        return fail_i32(EINVAL);
+    }
+    let cloexec = (ty & SOCK_CLOEXEC) != 0;
+    let fl = O_RDWR | if (ty & SOCK_NONBLOCK) != 0 { O_NONBLOCK } else { 0 };
+    let ab = Rc::new(RefCell::new(PipeBuffer::new()));
+    let ba = Rc::new(RefCell::new(PipeBuffer::new()));
+    let st = io_state();
+    let fd0 = match st.alloc_fd(
+        3,
+        FdEntry {
+            kind: DescKind::UnixPair { rx: ba.clone(), tx: ab.clone(), flags: fl },
+            cloexec,
+        },
+    ) {
+        Ok(fd) => fd,
+        Err(e) => return fail_i32(e),
+    };
+    let fd1 = match st.alloc_fd(
+        3,
+        FdEntry {
+            kind: DescKind::UnixPair { rx: ab, tx: ba, flags: fl },
+            cloexec,
+        },
+    ) {
+        Ok(fd) => fd,
+        Err(e) => {
+            let _ = st.close_slot(fd0);
+            return fail_i32(e);
+        }
+    };
+    *sv.add(0) = fd0;
+    *sv.add(1) = fd1;
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn sendmsg(sockfd: c_int, msg: *const Msghdr, flags: c_int) -> isize {
+    if msg.is_null() {
+        return fail(EFAULT);
+    }
+    let m = &*msg;
+    if !m.msg_control.is_null() && m.msg_controllen > 0 {
+        return fail(crate::errno_c::ENOSYS);
+    }
+    if m.msg_iov.is_null() && m.msg_iovlen > 0 {
+        return fail(EFAULT);
+    }
+    let mut total = 0isize;
+    for i in 0..m.msg_iovlen {
+        let iov = &*m.msg_iov.add(i);
+        if iov.iov_len == 0 {
+            continue;
+        }
+        let n = sendto(
+            sockfd,
+            iov.iov_base,
+            iov.iov_len,
+            flags,
+            m.msg_name as *const Sockaddr,
+            m.msg_namelen,
+        );
+        if n < 0 {
+            return if total > 0 { total } else { n };
+        }
+        total += n;
+        if (n as usize) < iov.iov_len {
+            break;
+        }
+    }
+    total
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn recvmsg(sockfd: c_int, msg: *mut Msghdr, flags: c_int) -> isize {
+    if msg.is_null() {
+        return fail(EFAULT);
+    }
+    let m = &mut *msg;
+    m.msg_controllen = 0;
+    m.msg_flags = 0;
+    if m.msg_iov.is_null() && m.msg_iovlen > 0 {
+        return fail(EFAULT);
+    }
+    let mut total = 0isize;
+    for i in 0..m.msg_iovlen {
+        let iov = &*m.msg_iov.add(i);
+        if iov.iov_len == 0 {
+            continue;
+        }
+        let mut namelen = m.msg_namelen;
+        let n = recvfrom(
+            sockfd,
+            iov.iov_base,
+            iov.iov_len,
+            flags,
+            m.msg_name as *mut Sockaddr,
+            if m.msg_name.is_null() { ptr::null_mut() } else { &mut namelen },
+        );
+        if n < 0 {
+            return if total > 0 { total } else { n };
+        }
+        if !m.msg_name.is_null() {
+            m.msg_namelen = namelen;
+        }
+        total += n;
+        if (n as usize) < iov.iov_len {
+            break;
+        }
+    }
+    total
 }
 
 #[no_mangle]
@@ -966,6 +1124,25 @@ fn poll_one_fd(fd: c_int, events: i16) -> i16 {
             if p.readers == 0 {
                 rev |= POLLERR;
             } else if (events & POLLOUT) != 0 && p.poll_writable() {
+                rev |= POLLOUT;
+            }
+        }
+        DescKind::UnixPair { rx, tx, .. } => {
+            let r = rx.borrow();
+            if (events & POLLIN) != 0 && r.readable_bytes() > 0 {
+                rev |= POLLIN;
+            }
+            if r.poll_hup() {
+                rev |= POLLHUP;
+                if (events & POLLIN) != 0 {
+                    rev |= POLLIN;
+                }
+            }
+            drop(r);
+            let w = tx.borrow();
+            if w.readers == 0 {
+                rev |= POLLERR;
+            } else if (events & POLLOUT) != 0 && w.poll_writable() {
                 rev |= POLLOUT;
             }
         }

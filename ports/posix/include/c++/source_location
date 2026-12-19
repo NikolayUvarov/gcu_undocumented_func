@@ -1,0 +1,36 @@
+#ifndef _MIND_POSIX_CXX_SOURCE_LOCATION
+#define _MIND_POSIX_CXX_SOURCE_LOCATION
+
+#include <cstdint>
+
+namespace std {
+struct source_location {
+    static consteval source_location current(
+        const char *file = __builtin_FILE(),
+        const char *func = __builtin_FUNCTION(),
+        uint_least32_t line = __builtin_LINE(),
+        uint_least32_t col = 0
+    ) noexcept {
+        source_location loc;
+        loc._file = file;
+        loc._func = func;
+        loc._line = line;
+        loc._col = col;
+        return loc;
+    }
+
+    constexpr source_location() noexcept = default;
+    constexpr uint_least32_t line() const noexcept { return _line; }
+    constexpr uint_least32_t column() const noexcept { return _col; }
+    constexpr const char *file_name() const noexcept { return _file; }
+    constexpr const char *function_name() const noexcept { return _func; }
+
+private:
+    const char *_file = "";
+    const char *_func = "";
+    uint_least32_t _line = 0;
+    uint_least32_t _col = 0;
+};
+} // namespace std
+
+#endif

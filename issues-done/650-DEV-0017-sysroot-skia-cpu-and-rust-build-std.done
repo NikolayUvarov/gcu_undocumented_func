@@ -1,0 +1,37 @@
+# 650-DEV-0017 — First-party CPU-only Skia 148 sysroot rasterizer (`ports/skia/`, `libskia.a`), genuine `cargo -Z build-std=core,alloc,std,panic_abort` target overlay (`prepare_rust_std.py`), and POSIX/C++23 extensions — done
+
+**Type:** ported sysroot 2D raster graphics engine, Rust `std` (`-Z build-std`) target PAL, and POSIX/C++23 extensions (`ports/skia/`, `ports/toolchain/`, `ports/posix/`, `ports/rust-std/`) · **Owner:** `DEV` (`agy/264-LBD-0001-ladybird-foundation`) · **Priority:** P1 · **Status:** done (2026-12-19) · **Blocked by:** — ([650-DEV-0015](650-DEV-0015-sysroot-openssl-and-libcurl.done), [650-DEV-0016](650-DEV-0016-sysroot-brotli-and-woff2.done)) · **Main task:** [650](../issues/650-building-on-the-target.md), stage 3; prerequisite foundation for [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md) (`LBD`) · **Constitution:** MC-3.1, MC-3.11, MC-9.1, MC-11.1, MC-12.1, MC-12.3
+
+## Problem
+
+Completing the `DEV` cross-toolchain and sysroot prerequisites for [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md) (`LBD`) and [650](../issues/650-building-on-the-target.md) stage 3 requires three components kept strictly inside `ports/`:
+
+1. **CPU-only Skia 148 sysroot package (`ports/skia/`, `libskia.a`, `unofficial::skia::skia`, `skia.pc` version `148`):** CPU 2D vector, path, gradient, layer-blur, image, and surface rasterizer backing the Skia 148 `<core/Sk*.h>`, `<effects/Sk*.h>`, `<pathops/SkPathOps.h>`, and `<ports/SkFontMgr_empty.h>` C++23 headers for `--force-cpu-painting` consumers (`MC-12.3`: GPU backends such as Ganesh/Graphite/Vulkan/Metal are intentionally omitted).
+2. **Genuine `cargo -Z build-std=core,alloc,std,panic_abort` target specs and `std::sys` PAL (`ports/toolchain/targets/{x86_64,aarch64}-unknown-mind-std.json`, `ports/toolchain/prepare_rust_std.py`, `mind-cargo std-staticlib` / `std-elf`):** unmodified standard Rust (`std`, including `edition = "2024"` crates such as Ladybird's `libjs_rust` and `libgc_rust`) needs to compile for `target_os = "mind"` over `libmind_posix.a` without spoofing Linux or another Unix OS (`MC-12.3`).
+3. **Remaining POSIX / C++23 runtime & header extensions (`ports/posix/`):** `AF_UNIX` in-process `socketpair` + `sendmsg`/`recvmsg` + `ioctl(FIONREAD/TIOCGWINSZ)`, `madvise`, `malloc_usable_size`, `getrlimit`/`setrlimit`, `__cxa_demangle`, `__mind_posix_argc`/`__mind_posix_argv`, 55+ `<math.h>`/`<cmath>` float/double transcendental & inverse-hyperbolic operations, and self-contained `<c++/atomic>`, `<c++/compare>`, `<c++/numbers>`, `<c++/source_location>`, `<c++/typeinfo>`, `<fast_float/fast_float.h>`, `<simdutf.h>`, and `<zmij.h>` headers.
+
+## Plan
+
+1. **`ports/skia/`:**
+   - Implement `#![forbid(unsafe_code)]` 2D scanline & 4x4 supersampled AA vector rasterizer (`ports/skia/src/raster.rs`), Porter-Duff blend modes, linear/radial gradient shaders, 3-pass box-blur offscreen layers (`saveLayer`), cubic/quadratic/conic Bezier flattening, stroke expansion, bilinear/nearest image blitting, and fallback ASCII glyph drawing, exposed via `libskia.a` (`ports/skia/src/lib.rs`) and C++23 Skia 148 headers (`ports/skia/include/`).
+   - Stage `libskia.a`, headers, `lib/pkgconfig/skia.pc` (`Version: 148`), and `lib/cmake/unofficial-skia/unofficial-skiaConfig.cmake` (`unofficial::skia::skia`) in `ports/toolchain/build_sysroot.sh`.
+2. **`cargo -Z build-std` (`ports/toolchain/prepare_rust_std.py` & `mind-cargo`):**
+   - Stage a deterministic `target_os = "mind"` overlay of the pinned toolchain's `rust-src` into `ports/target/rust-src-mind/` (`alloc`, `io/error`, `random`, `stdio`, `time`, `args`, `env`, `paths`, `fs`, `thread_local` `no_threads`, plus `libc-patch` and `ports/rust-std/vendor/getrandom-mind`) and add `std-staticlib` and `std-elf` modes to `ports/toolchain/mind-cargo`.
+3. **`ports/posix/` & end-to-end verification:**
+   - Extend `ports/posix/src/` and `ports/posix/include/` and verify CMake `find_package(unofficial-skia CONFIG REQUIRED)` + `pkg_check_modules(... skia=148)` + `mind-cargo std-elf` (`ports/posix/tests/build_std_guest`, `edition = "2024"`) on both `x86_64` and `aarch64` in `tests/posix_host.rs` and QEMU `--suites posix`.
+
+## Acceptance criteria
+
+- [x] `ports/toolchain/build_sysroot.sh --all` stages `libskia.a`, Skia 148 headers, `skia.pc` (`148`), and `unofficial-skiaConfig.cmake` for both `x86_64` and `aarch64` with empty `git status --porcelain`.
+- [x] `ports/toolchain/mind-cargo std-elf` and `std-staticlib` cross-compile standard Rust (`edition = "2024"`, `std::fs`, `std::collections::HashMap`, `std::env::args`, `std::time::Instant`, `getrandom::fill`) via `-Z build-std=core,alloc,std,panic_abort` for both `x86_64-unknown-mind-std` and `aarch64-unknown-mind-std`, passing `check_elf.py`.
+- [x] Host tests (`tests/ports_boundary_host.rs`, `tests/posix_host.rs`) and QEMU `--suites posix` pass on `x86_64` and `aarch64` with zero faults and full kernel heap reclamation.
+
+## Resolution
+
+- Implemented `ports/skia/` (`libskia.a`, `#![forbid(unsafe_code)]` `raster.rs` + `lib.rs` C ABI + 61 C++23 Skia 148 sysroot headers + `skia.pc` + `unofficial-skiaConfig.cmake`).
+- Implemented `ports/toolchain/targets/{x86_64,aarch64}-unknown-mind-std.json`, `ports/toolchain/prepare_rust_std.py`, `ports/rust-std/vendor/getrandom-mind/`, and `mind-cargo std-staticlib` / `std-elf`.
+- Extended `ports/posix/` (`AF_UNIX` `socketpair` + `sendmsg`/`recvmsg`, `sys_ext_c.rs`, `math_c.rs`, and C11/POSIX/C++23 headers) and verified in `tests/ports_boundary_host.rs`, `tests/posix_host.rs`, `ports/posix/tests/cmake_guest/skia_check.cpp`, `ports/posix/tests/build_std_guest/`, and `tests/qemu_smoke.py --suites posix` (`MC-12.1`).
+
+## Related
+
+[650](../issues/650-building-on-the-target.md), [650-DEV-0002](../issues/650-DEV-0002-rust-posix-layer-core.md), [650-DEV-0003](../issues/650-DEV-0003-cross-toolchain-and-std-target.md), [650-DEV-0015](650-DEV-0015-sysroot-openssl-and-libcurl.done), [650-DEV-0016](650-DEV-0016-sysroot-brotli-and-woff2.done), [264](../issues/264-ladybird-on-mind-core-a-port-kept-outside-the-os.md).

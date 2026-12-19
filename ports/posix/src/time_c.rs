@@ -10,7 +10,7 @@ use mind::idl::rtc;
 use mind::ipc::Endpoint;
 use mind::sys::syscall;
 use mind::wallclock::WallClock;
-use crate::errno_c::{fail, fail_i32, EINVAL};
+use crate::errno_c::{fail, fail_i32, EINVAL, EIO};
 
 pub const CLOCK_REALTIME: c_int = 0;
 pub const CLOCK_MONOTONIC: c_int = 1;
@@ -442,6 +442,21 @@ pub unsafe extern "C" fn getrandom(buf: *mut c_void, buflen: usize, _flags: c_ui
         mind::random::fill(out);
     }
     buflen as isize
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn getentropy(buf: *mut c_void, buflen: usize) -> c_int {
+    if buflen > 256 {
+        return fail_i32(EIO);
+    }
+    if buf.is_null() && buflen > 0 {
+        return fail_i32(EINVAL);
+    }
+    if buflen > 0 {
+        let out = core::slice::from_raw_parts_mut(buf as *mut u8, buflen);
+        mind::random::fill(out);
+    }
+    0
 }
 
 #[no_mangle]

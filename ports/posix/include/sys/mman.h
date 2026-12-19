@@ -17,6 +17,15 @@
 
 #define MAP_FAILED ((void *)(-1))
 
+#define MADV_NORMAL         0
+#define MADV_RANDOM         1
+#define MADV_SEQUENTIAL     2
+#define MADV_WILLNEED       3
+#define MADV_DONTNEED       4
+#define MADV_FREE           8
+#define MADV_POPULATE_READ  22
+#define MADV_POPULATE_WRITE 23
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -24,6 +33,7 @@ extern "C" {
 void *mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset);
 int munmap(void *addr, size_t length);
 int mprotect(void *addr, size_t len, int prot);
+int madvise(void *addr, size_t length, int advice);
 
 #ifdef __cplusplus
 }

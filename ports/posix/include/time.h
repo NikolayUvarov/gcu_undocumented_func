@@ -7,6 +7,7 @@
 #define CLOCK_REALTIME         0
 #define CLOCK_MONOTONIC        1
 #define CLOCK_MONOTONIC_RAW    4
+#define CLOCK_REALTIME_COARSE  5
 #define CLOCK_MONOTONIC_COARSE 6
 
 struct timespec {
@@ -44,6 +45,7 @@ struct tm *localtime_r(const time_t *timep, struct tm *result);
 time_t mktime(struct tm *tm);
 double difftime(time_t time1, time_t time0);
 size_t strftime(char *s, size_t max, const char *format, const struct tm *tm);
+void tzset(void);
 
 #ifdef __cplusplus
 }

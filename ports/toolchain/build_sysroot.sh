@@ -29,6 +29,7 @@ OPENSSL_DIR="${PORTS_DIR}/openssl"
 BROTLI_DIR="${PORTS_DIR}/brotli"
 WOFF2_DIR="${PORTS_DIR}/woff2"
 CURL_DIR="${PORTS_DIR}/curl"
+SKIA_DIR="${PORTS_DIR}/skia"
 
 ARCHS=()
 while [[ $# -gt 0 ]]; do
@@ -945,6 +946,59 @@ if(PACKAGE_VERSION VERSION_LESS PACKAGE_FIND_VERSION)
     set(PACKAGE_VERSION_COMPATIBLE FALSE)
 else()
     if("${PACKAGE_FIND_VERSION_MAJOR}" STREQUAL "" OR "8" STREQUAL "${PACKAGE_FIND_VERSION_MAJOR}")
+        set(PACKAGE_VERSION_COMPATIBLE TRUE)
+    else()
+        set(PACKAGE_VERSION_COMPATIBLE FALSE)
+    endif()
+    if(PACKAGE_FIND_VERSION STREQUAL PACKAGE_VERSION)
+        set(PACKAGE_VERSION_EXACT TRUE)
+    endif()
+endif()
+EOF
+
+    # Build first-party safe-Rust CPU-only Skia 148 (`libskia.a`, `ports/skia/`, 650-DEV-0017).
+    build_sysroot_staticlib "${arch}" "${SKIA_DIR}/Cargo.toml" "${sysroot}/lib/libskia.a"
+
+    mkdir -p "${sysroot}/lib/cmake/unofficial-skia"
+    cp -R "${SKIA_DIR}/include/." "${sysroot}/include/"
+
+    cat > "${sysroot}/lib/pkgconfig/skia.pc" <<EOF
+prefix=${sysroot}
+exec_prefix=\${prefix}
+libdir=\${exec_prefix}/lib
+includedir=\${prefix}/include
+
+Name: skia
+Description: MIND Core first-party CPU-only 2D vector and raster graphics engine (Skia 148 ABI)
+Version: 148
+Libs: -L\${libdir} -lskia
+Cflags: -I\${includedir}
+EOF
+
+    cat > "${sysroot}/lib/cmake/unofficial-skia/unofficial-skiaConfig.cmake" <<'EOF'
+get_filename_component(_SKIA_CMAKE_DIR "${CMAKE_CURRENT_LIST_DIR}" REALPATH)
+get_filename_component(_SKIA_PREFIX "${_SKIA_CMAKE_DIR}/../../.." REALPATH)
+
+set(unofficial-skia_FOUND TRUE)
+set(SKIA_VERSION "148")
+set(SKIA_INCLUDE_DIRS "${_SKIA_PREFIX}/include")
+set(SKIA_LIBRARIES "${_SKIA_PREFIX}/lib/libskia.a")
+
+if(NOT TARGET unofficial::skia::skia)
+    add_library(unofficial::skia::skia STATIC IMPORTED)
+    set_target_properties(unofficial::skia::skia PROPERTIES
+        IMPORTED_LOCATION "${_SKIA_PREFIX}/lib/libskia.a"
+        INTERFACE_INCLUDE_DIRECTORIES "${_SKIA_PREFIX}/include"
+    )
+endif()
+EOF
+
+    cat > "${sysroot}/lib/cmake/unofficial-skia/unofficial-skiaConfigVersion.cmake" <<'EOF'
+set(PACKAGE_VERSION "148")
+if(PACKAGE_VERSION VERSION_LESS PACKAGE_FIND_VERSION)
+    set(PACKAGE_VERSION_COMPATIBLE FALSE)
+else()
+    if("${PACKAGE_FIND_VERSION_MAJOR}" STREQUAL "" OR "148" STREQUAL "${PACKAGE_FIND_VERSION_MAJOR}")
         set(PACKAGE_VERSION_COMPATIBLE TRUE)
     else()
         set(PACKAGE_VERSION_COMPATIBLE FALSE)

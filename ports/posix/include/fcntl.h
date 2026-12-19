@@ -15,8 +15,10 @@
 #define O_DIRECTORY 0x10000
 #define O_CLOEXEC   0x80000
 
-#define AT_FDCWD     (-100)
-#define AT_REMOVEDIR 0x200
+#define AT_FDCWD            (-100)
+#define AT_SYMLINK_NOFOLLOW 0x100
+#define AT_REMOVEDIR        0x200
+#define AT_EMPTY_PATH       0x1000
 
 #define F_DUPFD         0
 #define F_GETFD         1

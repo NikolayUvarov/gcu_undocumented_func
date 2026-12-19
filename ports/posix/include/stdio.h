@@ -85,6 +85,7 @@ int sscanf(const char *str, const char *format, ...);
 void perror(const char *s);
 int remove(const char *pathname);
 int rename(const char *oldpath, const char *newpath);
+int renameat(int olddirfd, const char *oldpath, int newdirfd, const char *newpath);
 
 #ifdef __cplusplus
 }
