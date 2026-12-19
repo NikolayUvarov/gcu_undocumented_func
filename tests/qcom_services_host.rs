@@ -865,3 +865,76 @@ fn panel_after_open_classifies_one_request_without_dispatch_or_resume() {
         assert!(q.front().is_none() && svc.router.next_ctrl(&mut wire).is_none());
     }
 }
+
+fn trace_reply(port: u32, payload: &[u8]) -> Vec<u8> {
+    let mut q = replies::Replies::EMPTY;
+    q.push(port, 0, 23, payload).unwrap();
+    q.front().unwrap().to_vec()
+}
+
+fn trace_result(method: u16, result: QmiResult) -> Vec<u8> {
+    let mut data = [0; 32];
+    let mut w = TlvWriter::new(&mut data, MsgType::Response, 88, method).unwrap();
+    w.result(result).unwrap();
+    let size = w.finish().unwrap();
+    data[..size].to_vec()
+}
+
+#[test]
+fn discovery_trace_records_local_submissions_without_releasing_the_queue() {
+    let mut trace = services::DiscoveryTrace::default();
+    let mut q = replies::Replies::EMPTY;
+    let mut svc = services::Services::new(None).unwrap();
+    assert!(!storage_hello(&mut svc, &mut q));
+    let mut msg = modem_packet(72, &request(MSG_GET_DOMAIN_LIST, &[(1, b"wlan/fw")]));
+    msg[28..32].copy_from_slice(&servloc::DEFAULT_PORT.to_le_bytes());
+    let mut out = [0; 512];
+    svc.one_locator(&msg, &mut q, &mut out).unwrap();
+    let first = q.front().unwrap().to_vec();
+    trace.submitted(q.front().unwrap());
+    assert_eq!(q.front(), Some(first.as_slice()));
+    for method in 1..=4 {
+        trace.submitted(&trace_reply(14, &trace_result(method, QmiResult::SUCCESS)));
+    }
+    for packet in [b"\0\x06tsize\x001\0".as_slice(), b"\0\x03\0\x01private", b"\0\x03\0\x02", b"\0\x04\0\x01"] {
+        trace.submitted(&trace_reply(0x4002, packet));
+    }
+    trace.submitted(&trace_reply(4096, b"\0\x05\0\x02private\0"));
+    trace.submitted(&trace_reply(14, &trace_result(1, QmiResult::failure(ERR_MALFORMED_MSG))));
+    assert_eq!(trace.to_string(), "runs=LOCIAFDRE L1 O1 C1 I1 A1 F1 D2 R1 E2 partial=false");
+}
+
+#[test]
+fn discovery_trace_marks_unknown_or_malformed_replies_without_counting_them() {
+    let mut trace = services::DiscoveryTrace::default();
+    let mut extra = trace_result(1, QmiResult::SUCCESS);
+    extra.push(0);
+    let mut trailing = trace_reply(14, &trace_result(1, QmiResult::SUCCESS));
+    trailing.extend_from_slice(&[0; 4]);
+    for packet in [vec![], trailing, modem_packet(55, &request(1, &[])),
+        trace_reply(14, &extra), trace_reply(14, &request(1, &[])),
+        trace_reply(14, &trace_result(42, QmiResult::SUCCESS)), trace_reply(64, &trace_result(1, QmiResult::SUCCESS)),
+        trace_reply(0x4001, &[0, 4, 0]), trace_reply(0x4001, &[0, 5, 1, 2, 3]),
+        trace_reply(4096, &[0, 3, 0, 1]), trace_reply(0x4002, &[0, 6, 0, 0])] {
+        trace.submitted(&packet);
+    }
+    assert_eq!(trace.to_string(), "runs= L0 O0 C0 I0 A0 F0 D0 R0 E0 partial=true");
+}
+
+#[test]
+fn discovery_trace_keeps_a_fixed_prefix_and_saturates_counts() {
+    let mut trace = services::DiscoveryTrace::default();
+    let read = trace_reply(0x4002, &[0, 3, 0, 1]);
+    let ack = trace_reply(0x4003, &[0, 4, 0, 2]);
+    for _ in 0..16 {
+        trace.submitted(&read);
+        trace.submitted(&ack);
+    }
+    let prefix = format!("runs={} L0 O0 C0 I0 A0 F0 ", "DR".repeat(16));
+    assert_eq!(trace.to_string(), prefix.clone() + "D16 R16 E0 partial=false");
+    trace.submitted(&read);
+    assert_eq!(trace.to_string(), prefix + "D17 R16 E0 partial=true");
+    let mut trace = services::DiscoveryTrace::default();
+    for _ in 0..=u16::MAX { trace.submitted(&read); }
+    assert_eq!(trace.to_string(), "runs=D L0 O0 C0 I0 A0 F0 D65535 R0 E0 partial=true");
+}

@@ -27,6 +27,75 @@ pub enum FirstRequest { Locator, Tftp, Storage }
 #[derive(Debug, Eq, PartialEq)]
 pub enum NextRequest { Locator, Tftp, Open, Close, Io, Allocate, OtherStorage }
 
+// Count locally submitted replies only on the private pre-WLFW profile.
+#[derive(Default)]
+pub struct DiscoveryTrace {
+    counts: [u16; 9],
+    transitions: [u8; 32],
+    used: usize,
+    clipped: bool,
+}
+
+impl DiscoveryTrace {
+    const LABELS: &[u8; 9] = b"LOCIAFDRE";
+
+    // The queue holds only local QMI responses and TFTP service output at this stop.
+    fn class(packet: &[u8]) -> Option<usize> {
+        use crate::qcom_ipc::qmi;
+        let (h, data) = qrtr::decode_packet(packet).ok()?;
+        if h.pkt_type != qrtr::PKT_DATA || h.src_node != LOCAL_NODE_AP || h.dst_node != 0
+            || h.confirm_rx != 0 || h.dst_port == 0 || h.dst_port >= qrtr::PORT_CTRL
+            || packet.len() != qrtr::HEADER_SIZE + ((data.len() + 3) & !3) { return None; }
+        if matches!(h.src_port, servloc::DEFAULT_PORT | STORAGE_PORT) {
+            let (header, fields) = qmi::TlvReader::parse(data).ok()?;
+            if header.msg_type != qmi::MsgType::Response || data.len() != qmi::HEADER_SIZE + header.len as usize {
+                return None;
+            }
+            let mut results = fields.iter().filter(|(tag, _)| *tag == qmi::TLV_RESULT);
+            let (_, result) = results.next()?;
+            if result.len() != 4 || results.next().is_some() { return None; }
+            if !fields.find_result()?.is_ok() { return Some(8); }
+            return match (h.src_port, header.msg_id) {
+                (servloc::DEFAULT_PORT, servloc::MSG_IND_REGISTER | servloc::MSG_GET_DOMAIN_LIST | servloc::MSG_PFR) => Some(0),
+                (STORAGE_PORT, id @ 1..=4) => Some(id as usize),
+                _ => None,
+            };
+        }
+        let op = u16::from_be_bytes(data.get(..2)?.try_into().ok()?);
+        let session = (0x4000..=0xfffe).contains(&h.src_port);
+        match op {
+            tftp::OP_OACK if session && data.len() >= 6 && data.last() == Some(&0) => Some(5),
+            tftp::OP_DATA if session && (4..=4 + tftp::MAX_BLKSIZE).contains(&data.len()) => Some(6),
+            tftp::OP_ACK if session && data.len() == 4 => Some(7),
+            tftp::OP_ERROR if (session || h.src_port == tftp::DEFAULT_PORT)
+                && data.len() >= 5 && data.last() == Some(&0) => Some(8),
+            _ => None,
+        }
+    }
+
+    pub fn submitted(&mut self, packet: &[u8]) {
+        let Some(index) = Self::class(packet) else { self.clipped = true; return; };
+        let count = &mut self.counts[index];
+        if *count == u16::MAX { self.clipped = true; } else { *count += 1; }
+        let label = Self::LABELS[index];
+        if self.transitions[..self.used].last() == Some(&label) { return; }
+        if self.used == self.transitions.len() { self.clipped = true; return; }
+        self.transitions[self.used] = label;
+        self.used += 1;
+    }
+}
+
+impl core::fmt::Display for DiscoveryTrace {
+    fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(out, "runs=")?;
+        for &label in &self.transitions[..self.used] { write!(out, "{}", label as char)?; }
+        for (&label, &count) in Self::LABELS.iter().zip(&self.counts) {
+            write!(out, " {}{}", label as char, count)?;
+        }
+        write!(out, " partial={}", self.clipped)
+    }
+}
+
 impl<'a> Services<'a> {
     pub fn new(storage: Option<&'a mut dyn ModemStorage>) -> Result<Self, qrtr::Error> {
         let mut router = Router::new(LOCAL_NODE_AP);

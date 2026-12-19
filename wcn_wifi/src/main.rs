@@ -363,6 +363,7 @@ fn main(info: &'static BootInfo) {
     let mut open_sent = false;
     let mut locator_sent = false;
     let mut locator_ack = false;
+    let mut trace = services::DiscoveryTrace::default();
     let mut ipcrtr_ch: Option<u16> = None;
     let mut mac_rx = 0u32;
     let mut mac_wlfw = 0u32;
@@ -432,6 +433,7 @@ fn main(info: &'static BootInfo) {
             } else if let Some(packet) = scratch.replies.front() {
                 match mpss_glink.send(&mut mpss_link, ch, packet) {
                     Ok(()) => {
+                        if matches!(PANEL, startup::PanelStop::Discovery) { trace.submitted(packet); }
                         scratch.replies.sent();
                         if ONE_LOCATOR {
                             if ONE_OPEN && locator_sent {
@@ -675,7 +677,12 @@ fn main(info: &'static BootInfo) {
     };
     loop {
         let mut launch = None;
-        if !modem(false, &mut launch) { return; }
+        if !modem(false, &mut launch) {
+            if matches!(PANEL, startup::PanelStop::Discovery) {
+                mind::println!("{} W5: PANEL SERVICE TX {}", TAG, trace);
+            }
+            return;
+        }
         if BEFORE_WLFW { continue; }
         if launch.is_some() {
             if ce_device.is_some() { return; }

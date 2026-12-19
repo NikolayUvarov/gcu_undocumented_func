@@ -446,3 +446,13 @@ paired trees passed 76 and 61 loader tests respectively. AAVMF
 verified both transitions, including rollback on an unconfirmed
 or modified slot and filesystem checks. See the [board record](../docs/boards/poco-c40-wifi.md)
 and [modem observations](../hwdocs/jr510-wcn3990.md).
+
+### Observe service replies before discovery
+
+Keep B60's existing discovery stop. Summarize successful submissions
+from the local reply queue with a fixed sequence of service classes
+and saturating totals. Preserve the timing of packet dispatch by
+printing only on exit. Test malformed frames, queue integrity, bounds
+and absence in the ordinary release. Check discovery, USB recovery
+and both physical screen samples independently. The summary does
+not establish reception or identify the cause of a dark panel.
