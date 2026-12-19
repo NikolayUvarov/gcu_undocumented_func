@@ -289,3 +289,13 @@ at 5.087 s, the server heartbeat was accepted by 5.420 s and the updater
 confirmed BOOT0 sequence 173 at 6.997 s. The camera showed a desktop
 more than a minute after attachment. The host restarted the relay after
 the fifth attachment. No loader flash or additional FASTBOOT was needed.
+
+### Isolate the first modem request (2026-12-19 UTC)
+
+Use the same private B trial and USB control. Allow QRTR control traffic
+and stop on the first recognized incoming data packet. Report only its
+service class and the number of queued announcements, then exit before
+dispatch to storage, service locator or firmware transfer. A malformed
+packet, unknown port, missing announcement, pending transmit fragment,
+timeout or lost USB makes the test inconclusive. Compare external frames
+for over a minute with B64 and B60.
