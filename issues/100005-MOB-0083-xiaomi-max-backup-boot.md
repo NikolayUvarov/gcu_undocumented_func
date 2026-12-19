@@ -96,6 +96,16 @@ All 1,969 archived files and the existing extra metadata matched.
 The next step is to check both supplies and the actual pad settings
 before attempting a read-only sector comparison. No MIND boot yet.
 
+### Interim Android launch request
+
+The owner accepts one boot initiated in Android before a boot menu
+is available. Start with a PC-assisted RAM trial. Keep the selected
+operation visible and require a new on-screen confirmation for each
+attempt. Refuse stale approvals, other models and unexpected states.
+Test the preview separately from the real pad trial. The eventual
+MIND target requires a verified image, a MIND start and a stock return.
+Keep Android the default. No permanent boot flag or slot changes.
+
 ## Related
 
 - [Mobile test stand](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md)
