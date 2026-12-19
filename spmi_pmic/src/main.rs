@@ -68,7 +68,9 @@ fn main(_info: &'static BootInfo) {
     mind::println!("{} PM6125 LONG POWER SHUTDOWN {:?}, PS_HOLD {:?}, KEY {:?}", TAG, action, arbiter.read(0, 0x85a), arbiter.read(0, 0x842));
     let mut probe = pll::Probe::new();
     let diagnostic = matches!(option_env!("MIND_POCO_PLL_OBSERVER"), Some("frost-ldo"))
-        && matches!(option_env!("MIND_POCO_RATE_PROBE"), Some("panel-four-io" | "panel-five-io"));
+        && option_env!("MIND_POCO_DSI_VOTE") == Some("frost-dsi")
+        && option_env!("MIND_POCO_WCN_STATION") == Some("1")
+        && option_env!("MIND_POCO_USB_NET") == Some("1");
     let mut refused = 0u32;
     loop {
         // Requests are checked against idl/pmic.wit before they are served (MC-2.4), then against the badge.

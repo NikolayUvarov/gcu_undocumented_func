@@ -548,12 +548,13 @@ fn jr510_active_sequence_requires_an_exact_positive_response_to_every_request() 
         (RES_CLK1, 1, KEY_KHZ, 200000), (RES_CLK1, 0, KEY_KHZ, 75000),
         (rpm::RES_IPA, 0, KEY_KHZ, 150000), (RES_LDOA, 8, KEY_UV, 640000),
         (RES_LDOA, 16, KEY_UV, 1800000), (RES_LDOA, 17, KEY_UV, 1304000), (RES_LDOA, 23, KEY_UV, 3000000),
-        (RES_LDOA, 12, KEY_SWEN, 1),
+        (RES_LDOA, 12, KEY_SWEN, 1), (RES_LDOA, 18, KEY_SWEN, 1),
     ];
     for (fault, result) in [
         (0, Ok(9)), (1, Err(Error::Refused(5))), (2, Err(Error::UnexpectedReply(5))),
         (3, Err(Error::Timeout(5))), (4, Err(Error::UnexpectedReply(5))), (5, Err(Error::OpenTimeout)),
-        (6, Ok(10)), (7, Err(Error::Refused(10))), (8, Err(Error::Timeout(10))),
+        (6, Ok(11)), (7, Err(Error::Refused(10))), (8, Err(Error::Timeout(10))),
+        (9, Err(Error::Refused(11))), (10, Err(Error::Timeout(11))),
     ] {
         let mem = build_jr510_rpm_ram();
         let f = glink_rpm::parse_toc(&mem).unwrap();
@@ -582,8 +583,8 @@ fn jr510_active_sequence_requires_an_exact_positive_response_to_every_request() 
                     assert_eq!((word(len - 12), word(len - 8), word(len - 4)), (key, 4, value));
                     let bad = match (id, fault) {
                         (5, 1..=4) => fault,
-                        (10, 7) => 1,
-                        (10, 8) => 3,
+                        (10, 7) | (11, 9) => 1,
+                        (10, 8) | (11, 10) => 3,
                         _ => 0,
                     };
                     if bad == 3 { return; }
@@ -596,7 +597,7 @@ fn jr510_active_sequence_requires_an_exact_positive_response_to_every_request() 
             }
         });
         assert_eq!(got, result);
-        assert_eq!(count, match fault { 0 => 9, 5 => 0, 6..=8 => 10, _ => 5 });
+        assert_eq!(count, match fault { 0 => 9, 5 => 0, 7 | 8 => 10, 6 | 9 | 10 => 11, _ => 5 });
     }
 }
 

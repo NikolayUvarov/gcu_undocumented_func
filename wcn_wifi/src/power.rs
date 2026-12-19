@@ -67,11 +67,14 @@ fn fifo(offset: usize) -> Fifo {
     }
 }
 
-// The BOE LV overlay uses L12 for DSI. Request only an active enable, never set its voltage.
-const DISPLAY: Vote = (RES_LDOA, 12, &[Kvp::new(KEY_SWEN, 1)]);
+// Frost DSI uses two RPM-managed rails. Request active enables only, without a voltage vote.
+const DISPLAY: &[Vote] = &[
+    (RES_LDOA, 12, &[Kvp::new(KEY_SWEN, 1)]),
+    (RES_LDOA, 18, &[Kvp::new(KEY_SWEN, 1)]),
+];
 
 pub(crate) fn votes(keep_display: bool) -> impl Iterator<Item = Vote> {
-    VOTES.iter().copied().chain(keep_display.then_some(DISPLAY))
+    VOTES.iter().chain(if keep_display { DISPLAY } else { &[] }).copied()
 }
 
 // Validate both exact AP windows before the first FIFO access. Other processors' windows can fault.
@@ -166,5 +169,5 @@ pub fn start(
             return Err(Error::Timeout(id));
         }
     }
-    Ok(VOTES.len() + usize::from(keep_display))
+    Ok(votes(keep_display).count())
 }
