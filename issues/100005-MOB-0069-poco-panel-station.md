@@ -367,3 +367,14 @@ without resubmission. USB card 0 became the default at 4.046 s, the
 server accepted the heartbeat at 5.374 s and the slot record showed
 BOOT0 sequence 191 confirmed at 7.056 s. On the same host supervisor,
 the two consecutive SD updates reconnected without manual intervention.
+
+### Time control after the first storage request
+
+Compare B70 with a private `panel-storage-pause` run. Use the same
+slot B, SD power and USB checks. Accept only the storage endpoint
+and an exact QMI request envelope, record its operation ID, then
+sleep for 4 s without a second reply or modem polling. Log the measured
+interval. This retains the process beyond B60's discovery time while
+excluding storage dispatch. It does not reproduce the rest of the B60
+traffic or test association. Check the physical display and USB route
+independently, then restore the WCN-off control.

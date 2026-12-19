@@ -157,7 +157,7 @@ fn main(info: &'static BootInfo) {
     const BEFORE_QRTR: bool = matches!(PANEL, startup::PanelStop::Link);
     const HELLO_ONLY: bool = matches!(PANEL, startup::PanelStop::Hello);
     const ANNOUNCE_ONLY: bool = matches!(PANEL, startup::PanelStop::Announce);
-    const AFTER_LOCATOR: bool = matches!(PANEL, startup::PanelStop::AfterLocator);
+    const AFTER_LOCATOR: bool = matches!(PANEL, startup::PanelStop::AfterLocator | startup::PanelStop::StoragePause);
     const ONE_LOCATOR: bool = AFTER_LOCATOR || matches!(PANEL, startup::PanelStop::Locator);
     const BEFORE_WLFW: bool = ONE_LOCATOR || BEFORE_QRTR || HELLO_ONLY || ANNOUNCE_ONLY || matches!(PANEL, startup::PanelStop::Discovery);
     let rpm_only = matches!(PANEL, startup::PanelStop::Power);
@@ -536,6 +536,20 @@ fn main(info: &'static BootInfo) {
                 if ONE_LOCATOR {
                     let packet = &scratch.rx_copy[..len];
                     if AFTER_LOCATOR && locator_sent {
+                        if let Some(ms) = startup::storage_pause_ms(PANEL) {
+                            match services.storage_envelope(packet, mpss_glink.tx_busy()) {
+                                Ok(None) => return true,
+                                Ok(Some(id)) => {
+                                    let start = mind::time::uptime_ms();
+                                    mind::println!("{} W5: PANEL STORAGE REQUEST {}, NO REPLY, PAUSE {} MS", TAG, id, ms);
+                                    mind::time::sleep(ms);
+                                    let elapsed = mind::time::uptime_ms().saturating_sub(start);
+                                    mind::println!("{} W5: PANEL STORAGE STOP AFTER {} MS, NO DISPATCH", TAG, elapsed);
+                                }
+                                Err(()) => mind::println!("{} W5: PANEL STORAGE TIMING INCONCLUSIVE", TAG),
+                            }
+                            return false;
+                        }
                         match services.after_locator(packet, mpss_glink.tx_busy()) {
                             Ok(None) => return true,
                             Ok(Some(kind)) => mind::println!("{} W5: PANEL AFTER LOCATOR {:?}, NO SECOND REPLY", TAG, kind),

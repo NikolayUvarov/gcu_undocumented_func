@@ -744,3 +744,29 @@ fn panel_after_locator_never_dispatches_or_acknowledges_the_next_data_packet() {
         assert!(svc.router.next_ctrl(&mut packet).is_none());
     }
 }
+
+#[test]
+fn panel_storage_timing_reads_an_exact_request_header_without_responding() {
+    struct Trap;
+    impl services::ModemStorage for Trap {
+        fn respond(&mut self, _: u32, _: u32, _: &[u8], _: &mut [u8]) -> Option<usize> {
+            panic!("timing probe dispatched storage");
+        }
+    }
+    let mut trap = Trap;
+    let mut svc = services::Services::new(Some(&mut trap)).unwrap();
+    let mut packet = [0; 256];
+    let n = qrtr::encode_ctrl(&qrtr::CtrlMsg::Hello, 0, qrtr::NODE_BCAST, &mut packet).unwrap();
+    assert_eq!(svc.first_request(&packet[..n]), Ok(None));
+    while let Some(n) = svc.router.next_ctrl(&mut packet) { n.unwrap(); }
+    for (port, kind, extra) in [(14, MsgType::Request, 0), (14, MsgType::Response, 0),
+        (14, MsgType::Request, 1), (64, MsgType::Request, 0), (4096, MsgType::Request, 0)] {
+        let mut body = [0; 64];
+        let size = TlvWriter::new(&mut body, kind, 3, 1).unwrap().finish().unwrap() + extra;
+        let n = qrtr::Router::new(0).encode_data(23, qrtr::LOCAL_NODE_AP, port, true, &body[..size], &mut packet).unwrap();
+        assert_eq!(svc.storage_envelope(&packet[..n], true), Err(()));
+        let expected = if port == 14 && kind == MsgType::Request && extra == 0 { Ok(Some(1)) } else { Err(()) };
+        assert_eq!(svc.storage_envelope(&packet[..n], false), expected);
+        assert!(svc.router.next_ctrl(&mut packet).is_none());
+    }
+}
