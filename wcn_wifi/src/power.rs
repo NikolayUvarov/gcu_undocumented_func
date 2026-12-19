@@ -9,7 +9,8 @@ use crate::qcom_ipc::{
     shm::{Doorbell, Fifo, Shared},
 };
 
-const VOTES: &[(u32, u32, &[Kvp])] = &[
+type Vote = (u32, u32, &'static [Kvp]);
+const VOTES: &[Vote] = &[
     (
         RES_RWCX,
         0,
@@ -66,10 +67,18 @@ fn fifo(offset: usize) -> Fifo {
     }
 }
 
+// The BOE LV overlay uses L12 for DSI. Request only an active enable, never set its voltage.
+const DISPLAY: Vote = (RES_LDOA, 12, &[Kvp::new(KEY_SWEN, 1)]);
+
+pub(crate) fn votes(keep_display: bool) -> impl Iterator<Item = Vote> {
+    VOTES.iter().copied().chain(keep_display.then_some(DISPLAY))
+}
+
 // Validate both exact AP windows before the first FIFO access. Other processors' windows can fault.
 pub fn start(
     ram: impl Shared,
     bell: impl Doorbell,
+    keep_display: bool,
     mut wait_ms: impl FnMut(),
 ) -> Result<usize, Error> {
     if ram.len() != 0x7000 {
@@ -112,7 +121,7 @@ pub fn start(
         .filter(|&c| glink.is_channel_open(c))
         .ok_or(Error::OpenTimeout)?;
     let mut wire = [0u8; 64];
-    for (idx, &(resource_type, resource_id, kvps)) in VOTES.iter().enumerate() {
+    for (idx, (resource_type, resource_id, kvps)) in votes(keep_display).enumerate() {
         let id = (idx + 1) as u32;
         let request = Request {
             msg_id: id,
@@ -157,5 +166,5 @@ pub fn start(
             return Err(Error::Timeout(id));
         }
     }
-    Ok(VOTES.len())
+    Ok(VOTES.len() + usize::from(keep_display))
 }
