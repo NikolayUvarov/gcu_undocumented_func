@@ -52,6 +52,49 @@ Validate every entry against a device-side SHA-256 and re-read restored
 files. Some Android filenames contain colons and are archive-only on
 Windows.
 
+## Bootloader transport on 2026-12-19
+
+Windows saw the bootloader as 18d1:d00d with CM_PROB_FAILED_INSTALL.
+The USB serial matched the authorized Android unit. The Windows host
+also had an unrelated POCO on a different port. Identify the intended
+phone by serial and select the external camera by its USB parent.
+Two capture devices had the same friendly name and product ID.
+
+With usbipd-win 5.3.0 and WSL 6.6.87.2, Linux enumerated this handset
+at 480 Mbit/s. Platform-tools 37.0.0 listed the matching serial when
+the client had permission to open the USB node. On the original host
+port, two attempts to read `fastboot getvar product` disconnected the
+device on the command write. The operator saw the shutdown prompt.
+In a third run, attachment alone left FASTBOOT visible on camera.
+A direct USB bulk transfer of the same read query, using the advertised
+interface 0 and OUT endpoint 1, then failed with errno 62. The USB
+device disappeared and the camera showed the small line in the corner.
+No command payload was downloaded for execution. No flash or erase
+command was issued. Enumeration alone does not demonstrate a working
+command channel. Compare a separate USB 2.0 path before drawing any
+conclusion about the handset's boot support.
+
+## Board description for a temporary first stage
+
+These are source observations from Xiaomi's Android P release, GPL-2.0-only,
+revision dc8e417a8d54d8c0893f19b97fb448d2a72b058d. Verify the actual
+Android 10 hardware handoff independently before using these values.
+
+- [Nitrogen board](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/dc8e417a8d54d8c0893f19b97fb448d2a72b058d/arch/arm/boot/dts/qcom/nitrogen-sdm636.dts)
+  selects SDM636, board ID 32 revision 0, with PM660 and PM660L.
+  The [display selection](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/dc8e417a8d54d8c0893f19b97fb448d2a72b058d/arch/arm/boot/dts/qcom/nitrogen-sdm636.dtsi)
+  prefers a single DSI Tianma ILI7807D panel. The attached panel has
+  yet to be identified.
+- The [common SoC tree](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/dc8e417a8d54d8c0893f19b97fb448d2a72b058d/arch/arm/boot/dts/qcom/sdm660.dtsi)
+  describes GICv3 at 0x17a00000 with redistributors at 0x17b00000,
+  stride 0x20000, and the ARMv8 timer. SDC1 (eMMC) is at 0x0c0c4000.
+  The removable card uses SDC2, a four-bit SDHCI-MSM-v5 at 0x0c084000.
+- The [board wiring](https://github.com/MiCode/Xiaomi_Kernel_OpenSource/blob/dc8e417a8d54d8c0893f19b97fb448d2a72b058d/arch/arm/boot/dts/qcom/xiaomi-sdm660-common.dtsi#L432-L462)
+  assigns card detection to TLMM 54, VDD to PM660L L5, and I/O to
+  PM660L L2. The first read experiment should leave SDC1 untouched.
+  Neither the wiring nor Android's card mount demonstrates boot ROM
+  or ABL support for removable media.
+
 ## Boot options and evidence
 
 - [Xiaomi's product sheet](https://www.mi.com/global/max3/specs/) lists
@@ -68,7 +111,12 @@ Windows.
   (BSD-3-Clause) builds Nokia B2N and Xiaomi lavender device trees.
   Neither tree targets nitrogen. No source or firmware was imported.
 
-First establish a working Windows Fastboot binding and read product
+[Mi Max 3 users](https://www.miuios.cz/twrp-problem-27223) reported
+a recovery running temporarily via `fastboot boot`. Treat that as an
+indication for a future test. It does not establish support on this
+ABL revision or demonstrate SD boot.
+
+First establish a working Fastboot command channel and read product
 and boot state from this unit. Identify exact stock recovery materials
 and a way back to Android. If ABL supports one-time USB download to
 RAM, test a nitrogen-specific, write-free first stage. Check reserved
