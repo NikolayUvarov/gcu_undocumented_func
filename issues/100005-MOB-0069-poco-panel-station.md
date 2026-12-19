@@ -236,3 +236,20 @@ comparison. A timeout, another channel, a missing stop marker or failed
 USB recovery does not count as a successful isolation. Check that the
 trial binary contains neither the QRTR send path nor the WLAN startup
 markers. Keep the paired loader and the previous A release.
+
+### IPCRTR open with a lit panel (2026-12-19 UTC)
+
+B62 (466de4645, integration 51eff5a7f) confirmed BOOT1 sequence 164 at
+7.247 s. The desktop started at 7.821 s. RPM acknowledged all nine votes
+at 9.176 s, IPCRTR opened at 9.187 s, WCN exited at 9.228 s. There was
+no QRTR HELLO. The camera showed the desktop at 09:20:22, 09:20:42,
+09:21:11 and 09:21:31. This run did not reproduce B60's blackout.
+The phone acknowledged the update through USB. The two source trees
+passed 145 Rust checks each and 76 and 61 loader checks respectively.
+The new trial rejects a mixed station, non-B slot or wrong trial mode.
+
+Next compare only the QRTR HELLO exchange. The normal receive path
+queues local service announcements on a HELLO. Stop before dispatching
+that packet in the diagnostic. Require the modem's control packet and
+the local HELLO to have left the GLINK transmit queue, in either order.
+A different packet, timeout or failed USB recovery is inconclusive.
