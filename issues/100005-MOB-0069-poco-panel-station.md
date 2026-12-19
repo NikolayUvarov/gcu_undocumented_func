@@ -226,3 +226,13 @@ and 76 (integration) or 61 (paired SD) Python checks. AAVMF verified
 59 to 60 and 60 to 61 with unconfirmed and modified fallback and fsck.
 One firmware stall before the loader on the first series retried. No
 full landing gate or wireless update is claimed.
+
+### Stop at IPCRTR open (2026-12-19 UTC)
+
+B62 should keep the B58 and B60 power delay. Stop at the matching GLINK
+ChannelOpened event before offering receive buffers or queuing QRTR HELLO.
+Require USB, private staging and an SD B trial without a station or
+comparison. A timeout, another channel, a missing stop marker or failed
+USB recovery does not count as a successful isolation. Check that the
+trial binary contains neither the QRTR send path nor the WLAN startup
+markers. Keep the paired loader and the previous A release.
