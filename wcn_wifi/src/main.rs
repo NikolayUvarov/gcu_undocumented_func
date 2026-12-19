@@ -176,7 +176,8 @@ fn main(info: &'static BootInfo) {
     ) { return; }
     let keep_display = match option_env!("MIND_POCO_DSI_VOTE") {
         None => false,
-        Some("frost-l12") if PANEL == startup::PanelStop::Io(5)
+        Some("frost-dsi") if station_build && option_env!("MIND_POCO_B54_UNIT").is_some()
+            && option_env!("MIND_POCO_USB_NET") == Some("1")
             && option_env!("MIND_POCO_PLL_OBSERVER") == Some("frost-ldo") => true,
         _ => return,
     };
@@ -310,7 +311,7 @@ fn main(info: &'static BootInfo) {
         }
     }
 
-    if keep_display { mind::println!("{} W4: FROST L12 ACTIVE ENABLE ACK", TAG); }
+    if keep_display { mind::println!("{} W4: FROST L12 L18 ACTIVE ENABLE ACK", TAG); }
     // An isolated trial stops at the acknowledged power votes. No access to modem GLINK or the CE.
     if rpm_only {
         mind::println!("{} W4: PANEL RPM ONLY, NO W5 OR RADIO", TAG);

@@ -146,16 +146,17 @@ mod qcom_ipc { pub use crate::{glink, glink_rpm, rpm, shm, qmi, qrtr, rmtfs, tft
 mod power;
 
 #[test]
-fn display_vote_only_adds_an_active_enable_for_l12() {
+fn display_votes_only_add_active_enables_for_l12_and_l18() {
     let ordinary: Vec<_> = power::votes(false).collect();
     let trial: Vec<_> = power::votes(true).collect();
     assert_eq!(ordinary.len(), 9);
-    assert!(!ordinary.iter().any(|v| (v.0, v.1) == (rpm::RES_LDOA, 12)));
     assert_eq!(&trial[..9], &ordinary);
-    assert_eq!(trial.len(), 10);
-    let (kind, id, fields) = trial[9];
-    assert_eq!((kind, id), (rpm::RES_LDOA, 12));
-    assert_eq!(fields, &[rpm::Kvp::new(rpm::KEY_SWEN, 1)]);
+    assert_eq!(trial.len(), 11);
+    for (expected, &(kind, id, fields)) in [12, 18].iter().zip(&trial[9..]) {
+        assert!(!ordinary.iter().any(|v| (v.0, v.1) == (rpm::RES_LDOA, *expected)));
+        assert_eq!((kind, id), (rpm::RES_LDOA, *expected));
+        assert_eq!(fields, &[rpm::Kvp::new(rpm::KEY_SWEN, 1)]);
+    }
 }
 #[path = "../libmind/src/sha256.rs"]
 mod sha256;
