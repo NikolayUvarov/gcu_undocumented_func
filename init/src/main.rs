@@ -1935,6 +1935,11 @@ impl Init {
                 // The Wi-Fi station as its third card: a client without BADGE_WIFI, which serves idl/net.wit (550-KRN-0097).
                 // A prepared station's client answers ERR_PEER until it is started (000-KRN-0131).
                 if self.present("wlan") { self.lend(&mut grants, WIFI_CARD, "wlan")?; }
+                // A helpers-only client of loader, so `policy-program` / `grant-admit` verifies `loader::program-of(pid)`
+                // for `<package>/<helper>` grants without trusting a package's entry hub (socket.wit 2.17, 264-LBD-0003).
+                if self.present("loader") {
+                    grants.add(SLOT_LOADER, self.badged(&mut minted, "loader", mind::process::BADGE_HELPERS_ONLY)?, CLIENT);
+                }
             }
             // QEMU's stand-in radio (550-NET-0018): only the tests' images carry it, and it holds nothing but its endpoint.
             "wlansim" => grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL),

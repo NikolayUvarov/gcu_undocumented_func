@@ -275,6 +275,50 @@ use mind::idl::netpolicy;
 
 const BROKER: Endpoint = Endpoint(SLOT_NETPOLICY);
 
+/// If `<pkg>/<entry>` itself has no policy, checks whether the installed package's current `MIND-APP-MANIFEST 2`
+/// declares `helper <hpath>` lines and prepares a grant for the first declared helper (`<pkg>/<helper>`) that has a
+/// policy (`264-LBD-0003`, `MC-3.1`, `MC-3.4`). `netstack` enforces `loader::program-of(pid) == "<pkg>/<helper>"`
+/// (`socket.wit` 2.17), so `<pkg>/<entry>` itself cannot use the lent capability — it can only pass it to that helper.
+fn prepare_declared_helper(program: &str) -> Option<u16> {
+    let (pkg, entry_helper) = program.split_once('/')?;
+    let base = if mind::fs::Dir::root("apps").is_ok() { "apps:" } else { "data/apps/" };
+    let mut cur_path = mind::util::FixedBuf::<64>::new();
+    let _ = write!(cur_path, "{}{}/current", base, pkg);
+    let mut cur_buf = [0u8; 24];
+    let n = mind::fs::File::open(cur_path.as_str()).ok().and_then(|f| f.read_at(0, &mut cur_buf).ok())?;
+    let ver = core::str::from_utf8(&cur_buf[..n]).ok()?.trim();
+    if ver.is_empty() || !ver.bytes().all(|b| b.is_ascii_digit()) { return None; }
+    let mut man_path = mind::util::FixedBuf::<96>::new();
+    let _ = write!(man_path, "{}{}/{}/MANIFEST", base, pkg, ver);
+    let file = mind::fs::File::open(man_path.as_str()).ok()?;
+    let size = file.size();
+    if size == 0 || size > 512 * 1024 { return None; }
+    let mut pages = mind::mem::Pages::new(size)?;
+    if file.read_at(0, &mut pages.as_mut_slice()[..size]).ok()? != size { return None; }
+    let text = core::str::from_utf8(&pages.as_slice()[..size]).ok()?;
+    let mut lines = text.lines();
+    if lines.next()? != "MIND-APP-MANIFEST 2" { return None; }
+    for line in lines {
+        let Some(hpath) = line.strip_prefix("helper ") else { continue };
+        let hpath = hpath.trim();
+        let hstem = if hpath.len() >= 4 && hpath.as_bytes()[hpath.len() - 4..].eq_ignore_ascii_case(b".elf") {
+            &hpath[..hpath.len() - 4]
+        } else {
+            hpath
+        };
+        if hstem.is_empty() || hstem.eq_ignore_ascii_case(entry_helper) || pkg.len() + 1 + hstem.len() > 63 {
+            continue;
+        }
+        let mut candidate = mind::util::FixedBuf::<64>::new();
+        let _ = write!(candidate, "{}/", pkg);
+        for b in hstem.bytes() { let _ = candidate.write_char(b.to_ascii_lowercase() as char); }
+        if let Ok(Ok(badge)) = netpolicy::prepare(BROKER, candidate.as_str()) {
+            return Some(badge);
+        }
+    }
+    None
+}
+
 /// Asks the broker for a grant for program `path` and passes it to `lend` (through the fixed slot `receive`); a
 /// program the policy names nothing for runs without the network.
 pub fn grant(out: &mut impl Write, path: &str, receive: usize, lend: impl FnOnce(usize) -> Result<(), mind::sys::Error>) -> Result<Option<u16>, mind::sys::Error> {
@@ -285,6 +329,10 @@ pub fn grant(out: &mut impl Write, path: &str, receive: usize, lend: impl FnOnce
     };
     let badge = match netpolicy::prepare(BROKER, program) {
         Ok(Ok(badge)) => badge,
+        Ok(Err(netpolicy::Error::NoPolicy)) => match prepare_declared_helper(program) {
+            Some(badge) => badge,
+            None => { let _ = writeln!(out, "NETWORK FOR {}: {:?}", program, netpolicy::Error::NoPolicy); return Ok(None); }
+        },
         Ok(Err(error)) => { let _ = writeln!(out, "NETWORK FOR {}: {:?}", program, error); return Ok(None); }
         Err(_) => { let _ = writeln!(out, "NETWORK FOR {}: NO POLICY BROKER", program); return Ok(None); }
     };

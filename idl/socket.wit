@@ -72,7 +72,11 @@
 /// `resolver` line, else the default card's DNS server on 53), while raw UDP (`udp-open`, `udp-send`) stays `denied`
 /// unless granted by its own rule. The broker ties a grant to its task (`policy-bind`, 0 while a package helper's grant
 /// waits for its PID), and a service taking a lent flow (`tls`) checks its owner (`grant-owner`).
-package mind:socket@2.16.0;
+/// 2.17 (264-LBD-0003): verified `<package>/<helper>` grant binding across a package's hub. The broker names the
+/// `<package>/<helper>` identity a helper grant was issued for (`policy-program`); on first direct use or `grant-admit`
+/// (`tls::attach`), the stack checks `loader::program-of(pid)` so the package's entry hub and other helpers are refused
+/// (`denied`) without poisoning the latch, and only the matching helper task latches its PID (`MC-3.1`, `MC-3.8`).
+package mind:socket@2.17.0;
 
 interface socket {
     /// Why a request failed.
@@ -233,4 +237,12 @@ interface socket {
     /// The PID the caller's grant is bound to (`0`: unbound; `u64::MAX`: waiting for its task; 2.16), so a service
     /// taking a lent flow (`tls`) checks who owns it. `denied`: not a live grant's badge.
     grant-owner: func() -> result<u64, error>;
+    /// Binds grant `badge` to verified `<package>/<helper>` program identity `program` (policy badge, 2.17, 264-LBD-0003):
+    /// only a live task whose `loader::program-of(pid)` matches `program` is admitted and latched to its PID.
+    /// `not-found`: no grant with that badge; `invalid`: empty or malformed `program`.
+    policy-program: func(badge: u16, program: string<64>) -> result<_, error>;
+    /// Checks and, if waiting on `policy-program` or `policy-bind(0)`, latches task `pid` as the direct owner of the
+    /// caller's grant (2.17, 264-LBD-0003), so `tls::attach` enforces `<package>/<helper>` identity even before any raw
+    /// `netstack` call. `denied`: not a live grant, or `pid` is not the grant's permitted task.
+    grant-admit: func(pid: u64) -> result<_, error>;
 }

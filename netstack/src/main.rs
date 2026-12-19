@@ -21,7 +21,7 @@ use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use mind::abi::{BootInfo, SLOT_DEV0, SLOT_DEV1};
+use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, SLOT_DEV0, SLOT_DEV1, SLOT_LOADER};
 use mind::deadline::Deadline;
 use mind::idl::codec::List;
 use mind::idl::{net, socket, wire};
@@ -1319,7 +1319,7 @@ fn main(_info: &'static BootInfo) {
             // A grant's question and its answer (socket.wit 2.8): asked by the grant, read and answered by the broker.
             socket::Request::Ask { host, port, why } => {
                 let result = match policy::access(badge) {
-                    Access::Grant(grant) => policy.check_caller(grant, owner.0, true, now)
+                    Access::Grant(grant) => policy.check_caller_with(grant, owner.0, true, now, lookup_program)
                         .and_then(|()| questions.ask(grant, host.as_str(), port, why.as_str()).map_err(refusal)),
                     _ => Err(Error::Denied),
                 };
@@ -1332,7 +1332,7 @@ fn main(_info: &'static BootInfo) {
                     questions::State::Refused => socket::Ruling { state: socket::QuestionState::Refused, address: 0 },
                 };
                 let result = match policy::access(badge) {
-                    Access::Grant(grant) => policy.check_caller(grant, owner.0, true, now).and_then(|()| questions.asked(grant, id).map(ruling).map_err(refusal)),
+                    Access::Grant(grant) => policy.check_caller_with(grant, owner.0, true, now, lookup_program).and_then(|()| questions.asked(grant, id).map(ruling).map_err(refusal)),
                     _ => Err(Error::NotFound),
                 };
                 let _ = socket::reply_asked(call, result.as_ref().map_err(|e| *e)); continue;
@@ -1350,7 +1350,7 @@ fn main(_info: &'static BootInfo) {
             // A grant's own rules (socket.wit 2.10): a service the policy gives its servers learns them (111-NET-0057).
             socket::Request::GrantRules => {
                 let result = match policy::access(badge) {
-                    Access::Grant(grant) => policy.check_caller(grant, owner.0, true, now).and_then(|()| policy.rules(grant, now)),
+                    Access::Grant(grant) => policy.check_caller_with(grant, owner.0, true, now, lookup_program).and_then(|()| policy.rules(grant, now)),
                     _ => Err(Error::Denied),
                 };
                 let _ = socket::reply_grant_rules(call, result); continue;
@@ -1366,7 +1366,7 @@ fn main(_info: &'static BootInfo) {
             }
             socket::Request::GrantNames => {
                 let result = match policy::access(badge) {
-                    Access::Grant(grant) => policy.check_caller(grant, owner.0, true, now).and_then(|()| policy.names(grant, now)),
+                    Access::Grant(grant) => policy.check_caller_with(grant, owner.0, true, now, lookup_program).and_then(|()| policy.names(grant, now)),
                     _ => Err(Error::Denied),
                 };
                 let _ = socket::reply_grant_names(call, result); continue;
@@ -1378,12 +1378,12 @@ fn main(_info: &'static BootInfo) {
             }
             socket::Request::GrantProxy => {
                 let result = match policy::access(badge) {
-                    Access::Grant(grant) => policy.check_caller(grant, owner.0, true, now).and_then(|()| policy.proxy(grant, now)),
+                    Access::Grant(grant) => policy.check_caller_with(grant, owner.0, true, now, lookup_program).and_then(|()| policy.proxy(grant, now)),
                     _ => Err(Error::Denied),
                 };
                 let _ = socket::reply_grant_proxy(call, result.as_ref().map_err(|e| *e)); continue;
             }
-            // The policy's resolver and a grant's task binding (socket.wit 2.16, 264-NET-0117).
+            // The policy's resolver and a grant's task/program binding (socket.wit 2.16–2.17, 264-NET-0117, 264-LBD-0003).
             socket::Request::PolicyResolver { address, port } => {
                 let result = if matches!(policy::access(badge), Access::Policy) { stack.set_resolver(address, port) } else { Err(Error::Denied) };
                 let _ = socket::reply_policy_resolver(call, result); continue;
@@ -1394,9 +1394,20 @@ fn main(_info: &'static BootInfo) {
                 } else { Err(Error::Denied) };
                 let _ = socket::reply_policy_bind(call, result); continue;
             }
+            socket::Request::PolicyProgram { badge: grant, program } => {
+                let result = if matches!(policy::access(badge), Access::Policy) { policy.bind_program(grant, program.as_str()) } else { Err(Error::Denied) };
+                let _ = socket::reply_policy_program(call, result); continue;
+            }
             socket::Request::GrantOwner => {
                 let result = match policy::access(badge) { Access::Grant(grant) => policy.owner(grant, now), _ => Err(Error::Denied) };
                 let _ = socket::reply_grant_owner(call, result); continue;
+            }
+            socket::Request::GrantAdmit { pid } => {
+                let result = match policy::access(badge) {
+                    Access::Grant(grant) => policy.admit(grant, pid, now, lookup_program),
+                    _ => Err(Error::Denied),
+                };
+                let _ = socket::reply_grant_admit(call, result); continue;
             }
             socket::Request::Decide { id, address, allowed, once } => {
                 let result = if !matches!(policy::access(badge), Access::Policy) { Err(Error::Denied) } else {
@@ -1424,7 +1435,7 @@ fn main(_info: &'static BootInfo) {
                                           | socket::Request::Withdraw { .. } | socket::Request::Withdrawn) { Ok(()) } else { Err(Error::Denied) },
             Access::Grant(_) if matches!(decoded, socket::Request::Prefer { .. } | socket::Request::Withdraw { .. } | socket::Request::Offload { .. }) => Err(Error::Denied),
             Access::Nothing => Err(Error::Denied),
-            Access::Grant(grant) => policy.check_caller(grant, owner.0, direct, now).and_then(|()| match &decoded {
+            Access::Grant(grant) => policy.check_caller_with(grant, owner.0, direct, now, lookup_program).and_then(|()| match &decoded {
                 socket::Request::Config | socket::Request::Interfaces | socket::Request::Cards | socket::Request::Withdrawn => Ok(()),
                 socket::Request::Ping { address, .. } | socket::Request::PingWith { address, .. } => policy.allows(grant, Protocol::Icmp, *address, 0, now),
                 socket::Request::Resolve { server, port, .. } => policy.allows_resolve(grant, *server, *port, configured, now),
@@ -1496,8 +1507,16 @@ fn refuse(request: socket::Request, call: wire::Call, error: Error) -> mind::sys
         socket::Request::GrantProxy => socket::reply_grant_proxy(call, Err(error)),
         socket::Request::PolicyResolver { .. } => socket::reply_policy_resolver(call, Err(error)),
         socket::Request::PolicyBind { .. } => socket::reply_policy_bind(call, Err(error)),
+        socket::Request::PolicyProgram { .. } => socket::reply_policy_program(call, Err(error)),
         socket::Request::GrantOwner => socket::reply_grant_owner(call, Err(error)),
+        socket::Request::GrantAdmit { .. } => socket::reply_grant_admit(call, Err(error)),
     }
+}
+
+// The verified `<package>/<helper>` or boot-disk identity `loader` started `pid` as (`loader.wit` 1.13, `socket.wit` 2.17).
+fn lookup_program(pid: u64) -> Option<mind::idl::codec::Text<64>> {
+    if mind::dev::cap_info(SLOT_LOADER).0 != CAP_KIND_ENDPOINT { return None; }
+    wire::with_timeout(800, || mind::idl::loader::program_of(Endpoint::LOADER, pid)).ok()?.ok()
 }
 
 // What a question's bookkeeping refused, as socket.wit names it (2.8).

@@ -344,7 +344,7 @@ impl Broker {
         let cap = ipc::mint_badged(SOURCE, CAP_WRITE | CAP_GRANT, badge).map_err(|_| Error::Limit)?;
         let helper = program.contains('/');
         let set = matches!(socket::policy_set(CONTROL, badge, &rules, seconds, bytes), Ok(Ok(())))
-            && (!helper || matches!(socket::policy_bind(CONTROL, badge, 0), Ok(Ok(()))))
+            && (!helper || matches!(socket::policy_program(CONTROL, badge, program), Ok(Ok(()))))
             && (listen.is_empty() || matches!(socket::policy_listen(CONTROL, badge, &listen), Ok(Ok(()))))
             && (names.is_empty() || matches!(socket::policy_names(CONTROL, badge, &names), Ok(Ok(()))))
             && proxy.is_none_or(|port| matches!(socket::policy_proxy(CONTROL, badge, &Proxy { address: mode::LOOPBACK, port }), Ok(Ok(()))));
@@ -637,7 +637,13 @@ fn main(_info: &'static BootInfo) {
                     Err(Error::Invalid)
                 } else {
                     match broker.grants.iter_mut().find(|g| g.badge == badge && g.pid == 0) {
-                        Some(g) => { g.pid = pid; let _ = socket::policy_bind(CONTROL, badge, pid); Ok(()) }
+                        Some(g) => {
+                            g.pid = pid;
+                            if !g.program.as_str().contains('/') {
+                                let _ = socket::policy_bind(CONTROL, badge, pid);
+                            }
+                            Ok(())
+                        }
                         None => Err(Error::NotFound),
                     }
                 };
