@@ -126,8 +126,18 @@ Actual VDD and VDD IO and native card reads remain unverified.
 With the card present, the observed reset best fits the quiet SDCC2
 power event state with nonzero pad fields. Android returned and all
 1,969 archived files matched. See the board record for timing limits.
-The next RAM probe reads only the SPMI core version and map to look
+The seventh RAM probe read only the SPMI core version and map to look
 for two candidate rail IDs. No PMIC commands or storage access.
+
+### Seventh temporary boot (2026-12-19)
+
+The original model faulted on the absent SPMI controller. Local
+vectors now return through PSCI on an abort. Only the revised image
+ran on the phone. The [board record](../docs/boards/xiaomi-mi-max3.md)
+shows a reset compatible with the v3 table and both candidate IDs,
+followed by Android with 1,969 archived files still matching. Check
+observer access and regulator status before native card reads.
+Independent boot from the card and the Android handoff remain open.
 
 ## Related
 
