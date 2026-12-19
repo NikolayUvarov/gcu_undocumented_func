@@ -107,6 +107,11 @@ public and suitable only for the development bench.
 Run this from the checkout. Set VERSION, BUNDLE, POCO_AGENT, ACTIVE_SLOT
 (A or B) and API_KEY_FILE (your private 0600 file outside the worktree).
 The default action checks the bundle locally. Only --apply requests an upgrade.
+Before uploading it compares the ZIP size with Effector's available_bytes.
+An unavailable counter or insufficient space stops the update before upload.
+The server may still refuse a concurrent write with HTTP 507. Inspect storage
+before retrying. This tool never deletes artifacts. Resuming a submitted
+operation needs no free space check and never uploads the bundle again.
 
 ```sh
 tool=tools/jr510_uboot/effector_update.py
@@ -202,9 +207,11 @@ Keep the private JSON record outside the repository. Use these fields.
 | country, mhz | UZ and 2447 |
 | samples | Object keyed by the strings 5 and 2 for the two dBm caps |
 
-Each entry in samples contains `pdev_half_dbm`, `vdev_half_dbm`,
+Each entry in samples contains `pdev_half_dbm`, `vdev_dbm`,
 `start_dbm`, `stats_half_dbm` and `rssi_dbm`. Use observed values.
-The comparison expects exact cap tracking for both series. The RSSI
+Use whole dBm for the VDEV setter and START, half dBm for the PDEV setter
+and statistic. The old `vdev_half_dbm` record is refused. Take new readings
+using the actual command units. Both series must track their exact caps. The RSSI
 array contains one integer dBm value per distinct test frame, 50 per
 cap. Never pad an incomplete series. Use the same receiver and fixed
 antenna geometry throughout. Record no packet payloads or addresses.

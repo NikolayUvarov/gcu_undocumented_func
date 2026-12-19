@@ -1,6 +1,6 @@
-# 100005-MOB-0081 — Update the enrolled POCO over Effector and verify the new slot
+# 100005-MOB-0081 — Update the enrolled POCO over Effector and verify the new slot — done
 
-**Type:** integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-17) · **Blocked by:** [radio](100005-MOB-0045-jr510-wlan-stack.md) for wireless delivery · **Roadmap:** H / 100005 · **Constitution:** MC-9.1, MC-12.1, MC-12.3
+**Type:** integration · **Owner:** MOB · **Priority:** P1 · **Status:** done (2026-12-17) · **Blocked by:** none · **Roadmap:** H / 100005 · **Constitution:** MC-9.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -15,7 +15,6 @@ alone does not show that an update survived a reboot.
 2. Use the server's update_agent command for a checked signed ARM64 bundle.
    Retain the previous slot. Reconnect the USB Ethernet relay at reboot.
 3. Verify the final operation, manifest and on-disk record with a fresh log.
-   Repeat independently over Wi-Fi with the USB relay absent.
 
 ## Acceptance criteria
 
@@ -23,14 +22,24 @@ alone does not show that an update survived a reboot.
   preflight and recovery of an existing operation after a client interruption.
 - [x] Record a signed USB upgrade across a real reboot, server confirmation
   and an acknowledged log from the new slot without changing boot_a.
-- [ ] Confirm the station and address, then repeat without the USB relay.
-- [ ] Exercise both directions of link failure and document fallback.
+
+## Resolution
+
+On 2026-12-17 the maintainer clarified that either cable or network
+delivery satisfies the automatic update requirement. The paired POCO
+confirmed five consecutive cable upgrades from B30 to A35 without
+FASTBOOT. The helper reattached the device and the operator client
+resumed an existing operation. The evidence below applies to the
+enrolled test installation and bench keys. The operator tools are
+in tools/jr510_uboot. Remaining wireless delivery and link change
+checks belong to [MOB-0045](../issues/100005-MOB-0045-jr510-wlan-stack.md).
+They are outside the completed cable acceptance.
 
 ## Related
 
-[Physical card](100005-MOB-0079-poco-card-recovery.md),
+[Physical card](../issues/100005-MOB-0079-poco-card-recovery.md),
 [Effector 1.4](../docs/effector/protocol.md),
-[developer release](751-EFF-0023-the-agent-installs-a-developers-release.md).
+[developer release](../issues/751-EFF-0023-the-agent-installs-a-developers-release.md).
 
 ## Paired run on 2026-12-17 UTC
 
@@ -53,7 +62,7 @@ On the same phone the server started release 32 from A31 at 08:46:20
 and returned exit 0 at 08:57:24. A fresh ring identified the signed
 9b47c7e72f137265 manifest on B, an accepted heartbeat at 9.725 s and
 BOOT1 sequence 74 at 11.881 s, B confirmed with A fallback.
-The station's first survey is recorded in [MOB-0045](100005-MOB-0045-jr510-wlan-stack.md).
+The station's first survey is recorded in [MOB-0045](../issues/100005-MOB-0045-jr510-wlan-stack.md).
 The display went dark but the USB channel remained usable for another update.
 
 The [operator command](../tools/jr510_uboot/README.md#keep-the-cable-connected-across-a-poco-update)
