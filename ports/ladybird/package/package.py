@@ -45,7 +45,7 @@ def build_bundle(
     arch: str,
     version: int = 1,
     system: int = 0,
-    compress: bool = False,
+    compress: bool = True,
 ) -> dict:
     stage_dir = stage_dir.resolve()
     for req in REQUIRED_BINARIES:
@@ -124,7 +124,8 @@ def main(argv=None) -> int:
     ap.add_argument("-o", "--output", required=True, type=Path)
     ap.add_argument("--version", type=int, default=1)
     ap.add_argument("--system", type=int, default=0)
-    ap.add_argument("--compress", action="store_true")
+    ap.add_argument("--compress", action="store_true", default=True)
+    ap.add_argument("--no-compress", dest="compress", action="store_false")
     args = ap.parse_args(argv)
 
     info = build_bundle(

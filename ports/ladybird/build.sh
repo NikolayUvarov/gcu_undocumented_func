@@ -224,7 +224,11 @@ build_arch() {
 
     local sysroot_dir="${MIND_SYSROOT_ROOT:-${PORTS_DIR}/target/sysroot}/${arch}"
     local posix_staticlib="${PORTS_DIR}/posix/target/${arch}-unknown-mind/release/libmind_posix.a"
-    if mind_sysroot_needs_rebuild "${posix_staticlib}" "${sysroot_dir}"; then
+    local skia_needs_refresh=0
+    if [[ ! -f "${sysroot_dir}/lib/libskia.a" ]] || [[ -n "$(find "${PORTS_DIR}/skia" -maxdepth 3 \( -name '*.rs' -o -name '*.toml' -o -name '*.h' \) -newer "${sysroot_dir}/lib/libskia.a" -print -quit 2>/dev/null)" ]]; then
+        skia_needs_refresh=1
+    fi
+    if mind_sysroot_needs_rebuild "${posix_staticlib}" "${sysroot_dir}" || [[ "${skia_needs_refresh}" == "1" ]]; then
         "${TOOLCHAIN_DIR}/build_sysroot.sh" "${arch}"
     elif mind_posix_needs_refresh "${posix_staticlib}"; then
         "${TOOLCHAIN_DIR}/build_sysroot.sh" --posix-only "${arch}"

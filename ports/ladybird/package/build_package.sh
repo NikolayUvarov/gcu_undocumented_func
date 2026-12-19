@@ -89,7 +89,11 @@ build_for_arch() {
         local posix_staticlib="${PORTS_DIR}/posix/target/${arch}-unknown-mind/release/libmind_posix.a"
         # shellcheck source=../../toolchain/_rust_env.sh
         source "${TOOLCHAIN_DIR}/_rust_env.sh"
-        if mind_sysroot_needs_rebuild "${posix_staticlib}" "${sysroot_dir}"; then
+        local skia_needs_refresh=0
+        if [[ ! -f "${sysroot_dir}/lib/libskia.a" ]] || [[ -n "$(find "${PORTS_DIR}/skia" -maxdepth 3 \( -name '*.rs' -o -name '*.toml' -o -name '*.h' \) -newer "${sysroot_dir}/lib/libskia.a" -print -quit 2>/dev/null)" ]]; then
+            skia_needs_refresh=1
+        fi
+        if mind_sysroot_needs_rebuild "${posix_staticlib}" "${sysroot_dir}" || [[ "${skia_needs_refresh}" == "1" ]]; then
             "${TOOLCHAIN_DIR}/build_sysroot.sh" "${arch}"
         elif mind_posix_needs_refresh "${posix_staticlib}"; then
             "${TOOLCHAIN_DIR}/build_sysroot.sh" --posix-only "${arch}"
@@ -113,13 +117,13 @@ build_for_arch() {
 
         "${TOOLCHAIN_DIR}/mind-cxx" \
             --target="${arch}-unknown-mind" \
-            -O2 -frtti -I"${PORT_DIR}" -I"${PORT_DIR}/mind_ui" \
+            -std=c++23 -O2 -frtti -I"${PORT_DIR}" -I"${PORT_DIR}/mind_ui" \
             -c "${PORT_DIR}/mind_ui/webcontent_main.cpp" \
             -o "${out_dir}/webcontent_main.o"
 
         "${TOOLCHAIN_DIR}/mind-cxx" \
             --target="${arch}-unknown-mind" \
-            -Wl,--allow-multiple-definition \
+            -Wl,--strip-all -Wl,--allow-multiple-definition \
             "${out_dir}/webcontent_main.o" \
             "${engine_ldflags[@]}" \
             -o "${stage_dir}/webcontent.elf"
@@ -127,13 +131,13 @@ build_for_arch() {
 
         "${TOOLCHAIN_DIR}/mind-cxx" \
             --target="${arch}-unknown-mind" \
-            -O2 -frtti -I"${PORT_DIR}" -I"${PORT_DIR}/mind_ui" \
+            -std=c++23 -O2 -frtti -I"${PORT_DIR}" -I"${PORT_DIR}/mind_ui" \
             -c "${PORT_DIR}/mind_ui/imagedecoder_main.cpp" \
             -o "${out_dir}/imagedecoder_main.o"
 
         "${TOOLCHAIN_DIR}/mind-cxx" \
             --target="${arch}-unknown-mind" \
-            -Wl,--allow-multiple-definition \
+            -Wl,--strip-all -Wl,--allow-multiple-definition \
             "${out_dir}/imagedecoder_main.o" \
             "${img_ldflags[@]}" \
             -o "${stage_dir}/imagedecoder.elf"

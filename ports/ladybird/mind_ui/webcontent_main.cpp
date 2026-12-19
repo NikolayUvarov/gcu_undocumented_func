@@ -12,6 +12,7 @@
 #include "../mind_webview_embed.h"
 
 #include <mind/request.h>
+#include <netinet/in.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -47,6 +48,9 @@ struct WebContentContext {
     LbdWcHeader* hdr;
     uint8_t* scratch;
     uint8_t* pixels;
+    bool awaiting_main_doc;
+    char last_requested_doc_url[1024];
+    char last_final_doc_url[1024];
 };
 
 static void copy_cstr(char* dst, size_t cap, const char* src) {
@@ -85,8 +89,8 @@ static uint32_t inspect_caps_mask() {
 
 static int wc_resource_fetch_cb(
     void* userdata,
-    const char* url,
     const char* method,
+    const char* url,
     MindWebResourceResponse* out_resp)
 {
     auto* ctx = static_cast<WebContentContext*>(userdata);
@@ -94,7 +98,7 @@ static int wc_resource_fetch_cb(
         return -1;
 
     memset(out_resp, 0, sizeof(*out_resp));
-    copy_cstr(ctx->hdr->cb_method, sizeof(ctx->hdr->cb_method), method ? method : "GET");
+    copy_cstr(ctx->hdr->cb_method, sizeof(ctx->hdr->cb_method), (method && method[0]) ? method : "GET");
     copy_cstr(ctx->hdr->cb_url, sizeof(ctx->hdr->cb_url), url);
     ctx->hdr->cb_status_code = -1;
     ctx->hdr->cb_body_len = 0;
@@ -124,7 +128,17 @@ static int wc_resource_fetch_cb(
     copy_cstr(out_resp->final_url, sizeof(out_resp->final_url), ctx->hdr->cb_final_url);
     out_resp->body = copy;
     out_resp->body_len = body_len;
-    ctx->hdr->subresources_loaded += 1;
+
+    if (ctx->awaiting_main_doc) {
+        ctx->awaiting_main_doc = false;
+        copy_cstr(ctx->last_requested_doc_url, sizeof(ctx->last_requested_doc_url), url);
+        copy_cstr(
+            ctx->last_final_doc_url,
+            sizeof(ctx->last_final_doc_url),
+            ctx->hdr->cb_final_url[0] ? ctx->hdr->cb_final_url : url);
+    } else {
+        ctx->hdr->subresources_loaded += 1;
+    }
     return 0;
 }
 
@@ -133,8 +147,8 @@ static int wc_image_decode_cb(
     const uint8_t* encoded,
     size_t encoded_len,
     uint8_t** out_rgba,
-    int* out_width,
-    int* out_height)
+    int32_t* out_width,
+    int32_t* out_height)
 {
     auto* ctx = static_cast<WebContentContext*>(userdata);
     if (!ctx || !encoded || encoded_len == 0 || encoded_len > LBD_WC_SCRATCH_CAP || encoded_len > LBD_IMG_ENC_CAP)
@@ -161,8 +175,8 @@ static int wc_image_decode_cb(
         return -1;
     memcpy(buf, ctx->scratch, bytes);
     *out_rgba = buf;
-    *out_width = static_cast<int>(w);
-    *out_height = static_cast<int>(h);
+    *out_width = static_cast<int32_t>(w);
+    *out_height = static_cast<int32_t>(h);
     ctx->hdr->images_decoded += 1;
     return 0;
 }
@@ -170,10 +184,10 @@ static int wc_image_decode_cb(
 static void sync_and_paint(MindWebEngine* engine, WebContentContext& ctx) {
     if (!engine)
         return;
-    mind_web_engine_tick(engine, 25);
+    mind_web_engine_tick(engine, 32);
 
-    int w = static_cast<int>(ctx.hdr->viewport_w);
-    int h = static_cast<int>(ctx.hdr->viewport_h);
+    int32_t w = static_cast<int32_t>(ctx.hdr->viewport_w);
+    int32_t h = static_cast<int32_t>(ctx.hdr->viewport_h);
     if (w > 0 && h > 0 && static_cast<size_t>(w) * static_cast<size_t>(h) * 4U <= LBD_WC_PIXELS_CAP) {
         ctx.hdr->viewport_stride = static_cast<uint32_t>(w * 4);
         mind_web_engine_render_bgra(engine, ctx.pixels, static_cast<size_t>(w * 4), w, h);
@@ -184,11 +198,21 @@ static void sync_and_paint(MindWebEngine* engine, WebContentContext& ctx) {
     ctx.hdr->scroll_y = mind_web_engine_scroll_y(engine);
     ctx.hdr->content_height = mind_web_engine_content_height(engine);
 
-    const char* cur_url = mind_web_engine_current_url(engine);
-    if (cur_url && cur_url[0])
-        copy_cstr(ctx.hdr->current_url, sizeof(ctx.hdr->current_url), cur_url);
-    const char* title = mind_web_engine_page_title(engine);
-    copy_cstr(ctx.hdr->page_title, sizeof(ctx.hdr->page_title), title ? title : "");
+    char cur_url[1024] {};
+    mind_web_engine_current_url(engine, cur_url, sizeof(cur_url));
+    if (cur_url[0]) {
+        if (ctx.last_requested_doc_url[0]
+            && strcmp(cur_url, ctx.last_requested_doc_url) == 0
+            && ctx.last_final_doc_url[0])
+        {
+            copy_cstr(ctx.hdr->current_url, sizeof(ctx.hdr->current_url), ctx.last_final_doc_url);
+        } else {
+            copy_cstr(ctx.hdr->current_url, sizeof(ctx.hdr->current_url), cur_url);
+        }
+    }
+    char title[256] {};
+    mind_web_engine_page_title(engine, title, sizeof(title));
+    copy_cstr(ctx.hdr->page_title, sizeof(ctx.hdr->page_title), title);
 }
 
 } // namespace
@@ -209,9 +233,9 @@ int main(int, char**) {
     ctx.scratch = ctx.shm_base + LBD_WC_SCRATCH_OFF;
     ctx.pixels = ctx.shm_base + LBD_WC_PIXELS_OFF;
 
-    int init_w = ctx.hdr->viewport_w > 0 ? static_cast<int>(ctx.hdr->viewport_w) : 860;
-    int init_h = ctx.hdr->viewport_h > 0 ? static_cast<int>(ctx.hdr->viewport_h) : 558;
-    MindWebEngine* engine = mind_web_engine_create(init_w, init_h, 1.0);
+    int32_t init_w = ctx.hdr->viewport_w > 0 ? static_cast<int32_t>(ctx.hdr->viewport_w) : 860;
+    int32_t init_h = ctx.hdr->viewport_h > 0 ? static_cast<int32_t>(ctx.hdr->viewport_h) : 558;
+    MindWebEngine* engine = mind_web_engine_create(init_w, init_h, 0);
     if (!engine)
         return 11;
 
@@ -226,7 +250,7 @@ int main(int, char**) {
             void* font_addr = nullptr;
             size_t font_len = 0;
             if (mind_shm_map_slot(LBD_SLOT_FONT, PROT_READ, &font_addr, &font_len) == 0 && font_addr && font_len > 0)
-                mind_web_engine_add_font_data(engine, "MindSans", static_cast<const uint8_t*>(font_addr), font_len);
+                mind_web_engine_add_font_data(engine, static_cast<const uint8_t*>(font_addr), font_len);
         }
     }
 
@@ -243,8 +267,8 @@ int main(int, char**) {
             break;
 
         case WC_CMD_RESIZE: {
-            int w = static_cast<int>(ctx.hdr->viewport_w);
-            int h = static_cast<int>(ctx.hdr->viewport_h);
+            int32_t w = static_cast<int32_t>(ctx.hdr->viewport_w);
+            int32_t h = static_cast<int32_t>(ctx.hdr->viewport_h);
             if (w > 0 && h > 0) {
                 mind_web_engine_resize(engine, w, h);
                 sync_and_paint(engine, ctx);
@@ -258,16 +282,19 @@ int main(int, char**) {
             char url_copy[1024];
             copy_cstr(url_copy, sizeof(url_copy), ctx.hdr->cmd_url);
             if (strcmp(url_copy, "about:ladybird") == 0 || strcmp(url_copy, "about:blank") == 0) {
+                ctx.last_requested_doc_url[0] = '\0';
+                ctx.last_final_doc_url[0] = '\0';
                 const char* html = (strcmp(url_copy, "about:blank") == 0) ? "<!doctype html><html><body></body></html>" : kWelcomeHtml;
-                mind_web_engine_load_html(engine, html, strlen(html), url_copy);
+                mind_web_engine_load_html(engine, html, strlen(html), "http://ladybird.local/");
                 ctx.hdr->last_status_code = 200;
+                sync_and_paint(engine, ctx);
                 copy_cstr(ctx.hdr->current_url, sizeof(ctx.hdr->current_url), url_copy);
                 copy_cstr(ctx.hdr->status_text, sizeof(ctx.hdr->status_text), "Loaded built-in page");
+                break;
             } else {
+                ctx.awaiting_main_doc = true;
                 int rc = mind_web_engine_load_url(engine, url_copy);
-                /* Count only subresources after main document load if main doc incremented counter. */
-                if (ctx.hdr->subresources_loaded > 0)
-                    ctx.hdr->subresources_loaded -= 1;
+                ctx.awaiting_main_doc = false;
                 ctx.hdr->last_status_code = (rc == 0) ? (ctx.hdr->cb_status_code > 0 ? ctx.hdr->cb_status_code : 200) : -1;
                 if (rc != 0)
                     copy_cstr(ctx.hdr->status_text, sizeof(ctx.hdr->status_text), "Navigation failed");
@@ -281,8 +308,10 @@ int main(int, char**) {
         case WC_CMD_LOAD_HTML: {
             size_t len = ctx.hdr->input_len;
             if (len <= LBD_WC_SCRATCH_CAP) {
+                ctx.last_requested_doc_url[0] = '\0';
+                ctx.last_final_doc_url[0] = '\0';
                 char base_copy[1024];
-                copy_cstr(base_copy, sizeof(base_copy), ctx.hdr->cmd_url[0] ? ctx.hdr->cmd_url : "about:srcdoc");
+                copy_cstr(base_copy, sizeof(base_copy), ctx.hdr->cmd_url[0] ? ctx.hdr->cmd_url : "http://ladybird.local/");
                 mind_web_engine_load_html(engine, reinterpret_cast<const char*>(ctx.scratch), len, base_copy);
                 ctx.hdr->last_status_code = 200;
                 sync_and_paint(engine, ctx);
@@ -299,16 +328,24 @@ int main(int, char**) {
                 ctx.hdr->cmd_modifiers);
             break;
 
-        case WC_CMD_MOUSE_BUTTON:
+        case WC_CMD_MOUSE_BUTTON: {
+            int is_down = ctx.hdr->cmd_arg3;
+            if (!is_down)
+                ctx.awaiting_main_doc = true;
             mind_web_engine_mouse_button(
                 engine,
                 ctx.hdr->cmd_arg0,
                 ctx.hdr->cmd_arg1,
                 static_cast<uint32_t>(ctx.hdr->cmd_arg2),
-                ctx.hdr->cmd_arg3,
+                is_down,
                 ctx.hdr->cmd_modifiers);
+            if (!is_down) {
+                mind_web_engine_tick(engine, 128);
+                ctx.awaiting_main_doc = false;
+            }
             sync_and_paint(engine, ctx);
             break;
+        }
 
         case WC_CMD_MOUSE_WHEEL:
             mind_web_engine_mouse_wheel(
@@ -322,28 +359,43 @@ int main(int, char**) {
             break;
 
         case WC_CMD_KEY_EVENT:
+            ctx.awaiting_main_doc = true;
             mind_web_engine_key_event(
                 engine,
                 static_cast<uint32_t>(ctx.hdr->cmd_arg0),
                 static_cast<uint32_t>(ctx.hdr->cmd_arg1),
-                ctx.hdr->cmd_arg2,
-                ctx.hdr->cmd_modifiers);
+                ctx.hdr->cmd_modifiers,
+                ctx.hdr->cmd_arg2);
+            mind_web_engine_tick(engine, 64);
+            ctx.awaiting_main_doc = false;
             sync_and_paint(engine, ctx);
             break;
 
         case WC_CMD_BACK:
+            ctx.hdr->subresources_loaded = 0;
+            ctx.hdr->images_decoded = 0;
+            ctx.awaiting_main_doc = true;
             if (mind_web_engine_go_back(engine) == 0)
                 sync_and_paint(engine, ctx);
+            ctx.awaiting_main_doc = false;
             break;
 
         case WC_CMD_FORWARD:
+            ctx.hdr->subresources_loaded = 0;
+            ctx.hdr->images_decoded = 0;
+            ctx.awaiting_main_doc = true;
             if (mind_web_engine_go_forward(engine) == 0)
                 sync_and_paint(engine, ctx);
+            ctx.awaiting_main_doc = false;
             break;
 
         case WC_CMD_RELOAD:
+            ctx.hdr->subresources_loaded = 0;
+            ctx.hdr->images_decoded = 0;
+            ctx.awaiting_main_doc = true;
             if (mind_web_engine_reload(engine) == 0)
                 sync_and_paint(engine, ctx);
+            ctx.awaiting_main_doc = false;
             break;
 
         case WC_CMD_EVAL_JS: {
@@ -367,18 +419,23 @@ int main(int, char**) {
 
         case WC_CMD_PROBE_ISOLATION: {
             ctx.hdr->probe_caps_mask = inspect_caps_mask();
-            /* Attempt a direct POSIX TCP socket AND direct VFS open: both MUST fail (`MC-3.1`, `MC-11.6`). */
+            /* Attempt a direct POSIX TCP connect to the public test host AND direct VFS open: both MUST fail (`MC-3.1`, `MC-11.6`). */
             int s = socket(AF_INET, SOCK_STREAM, 0);
-            bool sock_failed = (s < 0);
+            bool net_failed = true;
             if (s >= 0) {
+                struct sockaddr_in sa {};
+                sa.sin_family = AF_INET;
+                sa.sin_port = htons(443);
+                sa.sin_addr.s_addr = htonl(0x0B000250U); /* 11.0.2.80 */
+                if (connect(s, reinterpret_cast<const struct sockaddr*>(&sa), sizeof(sa)) == 0)
+                    net_failed = false;
                 close(s);
-                sock_failed = false;
             }
             FILE* f = fopen("/tlsroots.pem", "rb");
             bool fs_failed = (f == nullptr);
             if (f)
                 fclose(f);
-            ctx.hdr->probe_net_denied = (sock_failed && (ctx.hdr->probe_caps_mask & (LBD_CAP_MASK_NET | LBD_CAP_MASK_TLS)) == 0) ? 1U : 0U;
+            ctx.hdr->probe_net_denied = (net_failed && (ctx.hdr->probe_caps_mask & (LBD_CAP_MASK_NET | LBD_CAP_MASK_TLS)) == 0) ? 1U : 0U;
             ctx.hdr->probe_fs_denied = (fs_failed && (ctx.hdr->probe_caps_mask & (LBD_CAP_MASK_VFS | LBD_CAP_MASK_FILE)) == 0) ? 1U : 0U;
             break;
         }

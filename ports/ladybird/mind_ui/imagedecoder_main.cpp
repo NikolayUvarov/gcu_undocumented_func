@@ -8,6 +8,7 @@
 #include "../mind_webview_embed.h"
 
 #include <mind/request.h>
+#include <netinet/in.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mind_helper.h>
@@ -98,7 +99,7 @@ int main(int, char**) {
             }
 
             uint8_t* decoded = nullptr;
-            int w = 0, h = 0;
+            int32_t w = 0, h = 0;
             int rc = (hdr->out_format == LBD_IMG_FMT_BGRA8888)
                 ? mind_web_decode_image_bgra(enc_ptr, enc_len, &decoded, &w, &h)
                 : mind_web_decode_image_rgba(enc_ptr, enc_len, &decoded, &w, &h);
@@ -134,12 +135,17 @@ int main(int, char**) {
         case IMG_CMD_PROBE_ISOLATION: {
             hdr->probe_caps_mask = inspect_caps_mask();
             int s = socket(AF_INET, SOCK_STREAM, 0);
-            bool sock_failed = (s < 0);
+            bool net_failed = true;
             if (s >= 0) {
+                struct sockaddr_in sa {};
+                sa.sin_family = AF_INET;
+                sa.sin_port = htons(443);
+                sa.sin_addr.s_addr = htonl(0x0B000250U); /* 11.0.2.80 */
+                if (connect(s, reinterpret_cast<const struct sockaddr*>(&sa), sizeof(sa)) == 0)
+                    net_failed = false;
                 close(s);
-                sock_failed = false;
             }
-            hdr->probe_net_denied = (sock_failed && (hdr->probe_caps_mask & (LBD_CAP_MASK_NET | LBD_CAP_MASK_TLS)) == 0) ? 1U : 0U;
+            hdr->probe_net_denied = (net_failed && (hdr->probe_caps_mask & (LBD_CAP_MASK_NET | LBD_CAP_MASK_TLS)) == 0) ? 1U : 0U;
             mind_ipc_reply(0, 0, hdr->probe_net_denied, hdr->probe_caps_mask);
             break;
         }

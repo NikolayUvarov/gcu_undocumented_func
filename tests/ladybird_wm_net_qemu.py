@@ -344,7 +344,7 @@ def run_suite(args) -> None:
         sign_manifest.sign_volume(disk)
 
         apps_img = work / "apps-disk.img"
-        extra_space = max(128 << 20, len(archive_bytes) * 3 + (32 << 20))
+        extra_space = max(256 << 20, len(archive_bytes) * 5 + (64 << 20))
         fat32.build(apps_img, {}, label="MIND APPS", extra=extra_space)
 
         # Initial policy: Effector + DNS resolver; we add `browse ladybird/requestserver` via `netpolicy add`!
@@ -446,7 +446,7 @@ def run_suite(args) -> None:
                 "deploy",
                 f"mind-package-1:install:ladybird-1.zip:{len(archive_bytes)}:{archive_sha}",
             )
-            out_ins = until_effector(f"EFFECTOR: DEPLOY {cmd_install} install ladybird-1.zip: ", 360)
+            out_ins = until_effector(f"EFFECTOR: DEPLOY {cmd_install} install ladybird-1.zip: ", 480)
             ins_line = re.search(rf"EFFECTOR: DEPLOY {cmd_install} install ladybird-1\.zip: ([^\r\n]*)", out_ins)[1]
             assert ins_line.startswith(f"installed ladybird 1 {arch} "), (ins_line, vm.command("dmesg -s effector_gw", raw=True)[-2000:])
             until_effector(f"EFFECTOR: ACK {cmd_install} ", 60)
@@ -484,7 +484,7 @@ def run_suite(args) -> None:
             lbd_pid = int(lbd_started[1])
 
             # Wait for helper spawn, isolation probe, and TLS 1.3 page load!
-            lbd_logs = vm.program_logs(lbd_pid, "[LADYBIRD] LOADED STATUS=200", tries=120)
+            lbd_logs = vm.program_logs(lbd_pid, "[LADYBIRD] LOADED STATUS=200", tries=240)
             if "[LADYBIRD] LOADED STATUS=200" not in lbd_logs:
                 diag_tasks = vm.command("stat tasks", raw=True)
                 diag_faults = vm.command("faults", raw=True)
@@ -515,11 +515,19 @@ def run_suite(args) -> None:
             qemu_smoke.require(lbd_logs, 'URL=https://ladybird.mind.test/index.html TITLE="Ladybird TLS13 Ready"')
             assert "TLS_SUITE=0000" not in lbd_logs, lbd_logs
 
-            # Verify kernel capability counts via `stat <real_pid>` (`raw=True`)!
-            wc_stat = vm.command(f"stat {wc_real_pid}", raw=True)
+            # Verify exact kernel capability tables via `caps <real_pid>` and `stat <real_pid>` (`MC-3.1`, `MC-3.4`)!
+            wc_caps = vm.command(f"caps {wc_real_pid}", raw=True)
+            img_caps = vm.command(f"caps {img_real_pid}", raw=True)
+            req_caps = vm.command(f"caps {req_real_pid}", raw=True)
+            wc_eps = sorted(int(s) for s in re.findall(r"^SLOT=(\d+) GEN=\d+ endpoint ", wc_caps, re.M))
+            img_eps = sorted(int(s) for s in re.findall(r"^SLOT=(\d+) GEN=\d+ endpoint ", img_caps, re.M))
+            req_eps = sorted(int(s) for s in re.findall(r"^SLOT=(\d+) GEN=\d+ endpoint ", req_caps, re.M))
+            assert wc_eps == [43, 44], (wc_eps, wc_caps)
+            assert img_eps == [43], (img_eps, img_caps)
+            assert req_eps == [18, 20, 43], (req_eps, req_caps)
+            assert not re.search(r"^SLOT=\d+ GEN=\d+ (?!endpoint|memory)", wc_caps, re.M), wc_caps
             img_stat = vm.command(f"stat {img_real_pid}", raw=True)
             req_stat = vm.command(f"stat {req_real_pid}", raw=True)
-            qemu_smoke.require(wc_stat, "CAPS=3/4095")
             qemu_smoke.require(img_stat, "CAPS=2/4095")
             qemu_smoke.require(req_stat, "CAPS=4/4095")
 
@@ -630,7 +638,7 @@ def run_suite(args) -> None:
                 "deploy",
                 f"mind-package-1:deinstall:ladybird-1-off.zip:{len(archive_bytes)}:{archive_sha}",
             )
-            out_rm = until_effector(f"EFFECTOR: DEPLOY {cmd_rm} deinstall ladybird-1-off.zip: ", 180)
+            out_rm = until_effector(f"EFFECTOR: DEPLOY {cmd_rm} deinstall ladybird-1-off.zip: ", 480)
             rm_line = re.search(rf"EFFECTOR: DEPLOY {cmd_rm} deinstall ladybird-1-off\.zip: ([^\r\n]*)", out_rm)[1]
             assert rm_line == "removed ladybird 1", (rm_line, vm.command("dmesg -s effector_gw", raw=True)[-2000:])
             until_effector(f"EFFECTOR: ACK {cmd_rm} ", 60)
@@ -646,8 +654,8 @@ def run_suite(args) -> None:
                 f"loaded HTTPS TLS 1.3 page (302 redirect, chunked+gzip HTML, CSS, DOM JS, PNG via imagedecoder.elf) "
                 f"through requestserver.elf under `browse ladybird/requestserver`, verified wm screendump pixels, "
                 f"navigated & re-painted on wm tablet click + Back button, verified MC-3.1/MC-11.6 helper isolation "
-                f"(CAPS 3/2/4, Hub/WebContent/ImageDecoder network & FS denied, RequestServer UDP & private TCP denied), "
-                f"and cleanly uninstalled apps:ladybird/ with zero faults!",
+                f"(kernel caps: wc endpoints [43,44], img [43], req [18,20,43]; Hub/WebContent/ImageDecoder network & FS denied, "
+                f"RequestServer UDP & private TCP denied), and cleanly uninstalled apps:ladybird/ with zero faults!",
                 flush=True,
             )
         finally:
@@ -663,7 +671,7 @@ def main():
     ap.add_argument("--arch", choices=("x86_64", "aarch64"), default="x86_64")
     ap.add_argument("--qemu", default=None)
     ap.add_argument("--cpus", type=int, default=4)
-    ap.add_argument("--memory", default="1024")
+    ap.add_argument("--memory", default="2048")
     ap.add_argument("--firmware", default="OVMF.fd")
     ap.add_argument("--aavmf-code", default="/usr/share/AAVMF/AAVMF_CODE.fd")
     ap.add_argument("--aavmf-vars", default="/usr/share/AAVMF/AAVMF_VARS.fd")

@@ -51,7 +51,7 @@ const URL_BAR_Y: usize = 6;
 const URL_BAR_H: usize = 28;
 
 // Requests a pixel window in `wm`, plus the package's delegated network helper grant (`ladybird/requestserver`) and TLS.
-mind::request!(REQUEST_WINDOW | REQUEST_NETWORK | REQUEST_TLS, memory: 512);
+mind::request!(REQUEST_WINDOW | REQUEST_NETWORK | REQUEST_TLS, memory: 768);
 
 struct BrowserHub {
     ep_watch: Endpoint,
@@ -234,15 +234,15 @@ impl BrowserHub {
             held_buttons: 0,
         };
 
-        // Handshake ping with all 3 helpers.
-        let _ = hub.ep_req.call_timeout(&Message::new(REQ_CMD_PING, 0), 0, 10_000).map_err(|_| "RequestServer ping timeout")?;
-        let _ = hub.ep_img.call_timeout(&Message::new(IMG_CMD_PING, 0), 0, 10_000).map_err(|_| "ImageDecoder ping timeout")?;
-        hub.wc_exec(WC_CMD_PING, 15_000)?;
+        // Handshake ping with all 3 helpers (generous timeout for large piecewise LibWeb ELF + VM init on TCG).
+        let _ = hub.ep_req.call_timeout(&Message::new(REQ_CMD_PING, 0), 0, 30_000).map_err(|_| "RequestServer ping timeout")?;
+        let _ = hub.ep_img.call_timeout(&Message::new(IMG_CMD_PING, 0), 0, 30_000).map_err(|_| "ImageDecoder ping timeout")?;
+        hub.wc_exec(WC_CMD_PING, 60_000)?;
 
         if probe_isolation {
-            let _ = hub.ep_req.call_timeout(&Message::new(REQ_CMD_PROBE_ISOLATION, 0), 0, 10_000);
-            let _ = hub.ep_img.call_timeout(&Message::new(IMG_CMD_PROBE_ISOLATION, 0), 0, 10_000);
-            let _ = hub.wc_exec(WC_CMD_PROBE_ISOLATION, 10_000);
+            let _ = hub.ep_req.call_timeout(&Message::new(REQ_CMD_PROBE_ISOLATION, 0), 0, 15_000);
+            let _ = hub.ep_img.call_timeout(&Message::new(IMG_CMD_PROBE_ISOLATION, 0), 0, 15_000);
+            let _ = hub.wc_exec(WC_CMD_PROBE_ISOLATION, 20_000);
 
             let (req_udp_denied, req_priv_denied, req_caps) = {
                 let rh = hub.req_header();
@@ -500,7 +500,7 @@ impl BrowserHub {
             wh.viewport_h = vh as u32;
             wh.viewport_stride = (vw * 4) as u32;
         }
-        let _ = self.wc_exec(WC_CMD_RESIZE, 15_000);
+        let _ = self.wc_exec(WC_CMD_RESIZE, 45_000);
     }
 
     fn navigate(&mut self, raw_url: &str) {
@@ -526,7 +526,7 @@ impl BrowserHub {
             write_cstr(&mut wh.cmd_url, &normalized);
             wh.input_len = normalized.len() as u32;
         }
-        let _ = self.wc_exec(WC_CMD_LOAD_URL, 30_000);
+        let _ = self.wc_exec(WC_CMD_LOAD_URL, 60_000);
         self.sync_url_bar_from_engine();
         self.log_loaded();
     }
@@ -690,7 +690,7 @@ impl BrowserHub {
             if (BTN_Y..BTN_Y + BTN_SIZE).contains(&p.y) {
                 if (BTN_BACK_X..BTN_BACK_X + BTN_SIZE).contains(&p.x) {
                     self.set_url_focus(false);
-                    if self.wc_header().can_go_back != 0 && self.wc_exec(WC_CMD_BACK, 20_000).is_ok() {
+                    if self.wc_header().can_go_back != 0 && self.wc_exec(WC_CMD_BACK, 60_000).is_ok() {
                         self.sync_url_bar_from_engine();
                         self.log_loaded();
                     }
@@ -698,7 +698,7 @@ impl BrowserHub {
                 }
                 if (BTN_FWD_X..BTN_FWD_X + BTN_SIZE).contains(&p.x) {
                     self.set_url_focus(false);
-                    if self.wc_header().can_go_forward != 0 && self.wc_exec(WC_CMD_FORWARD, 20_000).is_ok() {
+                    if self.wc_header().can_go_forward != 0 && self.wc_exec(WC_CMD_FORWARD, 60_000).is_ok() {
                         self.sync_url_bar_from_engine();
                         self.log_loaded();
                     }
@@ -706,7 +706,7 @@ impl BrowserHub {
                 }
                 if (BTN_RELOAD_X..BTN_RELOAD_X + BTN_SIZE).contains(&p.x) {
                     self.set_url_focus(false);
-                    if self.wc_exec(WC_CMD_RELOAD, 25_000).is_ok() {
+                    if self.wc_exec(WC_CMD_RELOAD, 60_000).is_ok() {
                         self.sync_url_bar_from_engine();
                         self.log_loaded();
                     }
@@ -752,7 +752,7 @@ impl BrowserHub {
                     wh.cmd_arg3 = i32::from(left_down);
                     wh.cmd_modifiers = mods;
                 }
-                if self.wc_exec(WC_CMD_MOUSE_BUTTON, 25_000).is_ok() {
+                if self.wc_exec(WC_CMD_MOUSE_BUTTON, 60_000).is_ok() {
                     self.sync_url_bar_from_engine();
                     let after_url = read_cstr(&self.wc_header().current_url);
                     if !left_down && after_url != before_url.as_str() {
@@ -909,9 +909,9 @@ impl BrowserHub {
 
 fn mind_mods_to_engine(mods: u8) -> u32 {
     let mut out = 0u32;
-    if mods & MOD_SHIFT != 0 { out |= 1; }
+    if mods & MOD_ALT != 0 { out |= 1; }
     if mods & MOD_CTRL != 0 { out |= 2; }
-    if mods & MOD_ALT != 0 { out |= 4; }
+    if mods & MOD_SHIFT != 0 { out |= 4; }
     out
 }
 
