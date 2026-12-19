@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_MEM_WRITE
-from unicorn.arm64_const import UC_ARM64_REG_W1, UC_ARM64_REG_W2, UC_ARM64_REG_PC
+from unicorn.arm64_const import UC_ARM64_REG_X17, UC_ARM64_REG_X19, UC_ARM64_REG_W1, UC_ARM64_REG_W2, UC_ARM64_REG_PC
 
 import build
 
@@ -666,7 +666,7 @@ class IdentifyTest(ReaderModel, RunningModel):
     build_image = staticmethod(build.identify_image)
     offsets = SetpointTest.offsets
 
-    def identify(self, code, commands, initial=None, completion=(1, 1), clock_model=None, output=True, counter_hz=1000):
+    def identify(self, code, commands, initial=None, completion=(1, 1), clock_model=None, output=True, counter_hz=19200000):
         high = 0x1f00000
         regs = {0x3e: 0, 0x2f: 0, 0x30: 0x40, 0x34: 0x20, 0x38: 0x10, 8: 0x88,
                 0x24: high, 0x29: 0, 0x240: 0, 0x10: 0x1aa}
@@ -697,6 +697,20 @@ class IdentifyTest(ReaderModel, RunningModel):
         def connect(cpu):
             InternalTest.connect(self, cpu)
             cpu.reg_write(UC_ARM64_REG_W1, counter_hz)
+            # Model CNTVCT at one millisecond per read, independent of emulator and host speed.
+            ticks = 0
+
+            def tick(vm, address, size, reg):
+                nonlocal ticks
+                ticks += counter_hz // 1000
+                vm.reg_write(reg, ticks)
+                vm.reg_write(UC_ARM64_REG_PC, address + size)
+
+            for off in range(64, self.end - CODE, 4):
+                word = int.from_bytes(self.image[off:off + 4], 'little')
+                if word in (0xd53be051, 0xd53be053):
+                    reg = UC_ARM64_REG_X17 if word == 0xd53be051 else UC_ARM64_REG_X19
+                    cpu.hook_add(UC_HOOK_CODE, tick, reg, begin=CODE + off, end=CODE + off)
 
         seq = [0, 1] + ([5, 1] if output else []) + [0, 0x201]
         self.sample(code, {SD + 0x2c: 0x203, PRESENT: 0}, observer=connect,
