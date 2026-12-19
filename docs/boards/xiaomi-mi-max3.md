@@ -800,3 +800,21 @@ Android reported boot complete and a mounted card at 20:55:17.
 The 20:56:10 verification matched all 1,969 archived hashes. The
 full 1,970-entry inventory was byte-identical to boot 12. No eMMC
 access, SD command or change to the Android boot target was requested.
+
+### Fourteenth RAM boot, clock branches running (2026-12-19 UTC)
+
+The [host snapshot](../../tools/nitrogen_probe/README.md) at
+97426a936 passed 26 model tests on LEG9, three on the extracted
+payload and six wrapper/QEMU tests. Image SHA-256
+`abe6d6e334bc7885f98e5000bfeb9b11ebc6f74d8211db2bfc03d7d5c12ef581`.
+A stale path in the local wrapper first stopped before reboot.
+After fixing the path, FASTBOOT accepted the RAM image between
+21:17:47.333 and 21:17:47.476. The initial Android check ran before
+the volume was mounted. At 21:18:49 the mount and build matched.
+The calibrated uptime estimate was 4.176 s (4.171 to 4.184),
+consistent with immediate reset. This version cannot distinguish
+an exception, a release timeout and a late clock readback. It is
+not evidence for any particular host state. At 21:19:40 all
+1,969 archived files matched and the full inventory remained
+byte-identical to boot 13. The next trial separates mismatches
+after both gates report halted, without relaxing the restore guard.

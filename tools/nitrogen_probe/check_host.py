@@ -156,7 +156,7 @@ class RunningTest(RegisterModel):
         cls.image = cls.build_image()
         cls.start = cls.locate()(r"mov\s+x5, #0x4000\b")
 
-    def sample(self, delay, overrides=None, changed=None, stuck=None):
+    def sample(self, delay, overrides=None, changed=None, stuck=None, settle=None):
         regs = {4: OFF | 0x20, 8: OFF | 0x100, 16: OFF, 20: 1, 24: 3, 28: 4, 32: 5}
         before = regs.copy()
         host = {PRESENT: (4, 0x10000), SD + 0x2c: (2, 0), POWER: (1, 0), SD + 0x240: (4, 0)}
@@ -165,6 +165,7 @@ class RunningTest(RegisterModel):
             cpu.mem_map(page, 4096)
         cpu.mem_write(CODE, self.image)
         seen, writes = [], []
+        waiting = []
 
         def observe(vm, op, address, width, value, _):
             if address in host:
@@ -183,7 +184,11 @@ class RunningTest(RegisterModel):
             self.assertIn(off, regs)
             self.assertEqual(width, 4)
             if op != UC_MEM_WRITE:
-                vm.mem_write(address, regs[off].to_bytes(4, "little"))
+                word = regs[off]
+                if settle and len(writes) == 9 and off == settle[0] and len(waiting) < settle[1]:
+                    word ^= settle[2]
+                    waiting.append(off)
+                vm.mem_write(address, word.to_bytes(4, "little"))
                 return
             writes.append((off, value))
             if off in (4, 8):
@@ -199,14 +204,17 @@ class RunningTest(RegisterModel):
         self.assertEqual(cpu.reg_read(UC_ARM64_REG_PC), self.end if delay else self.reset)
         if delay:
             self.assertEqual(cpu.reg_read(UC_ARM64_REG_W2), delay)
-            self.assertEqual(regs, before)
+            if delay < 84:
+                self.assertEqual(regs, before)
+        if settle:
+            self.assertTrue(waiting)
         self.assertEqual(seen, [] if delay == 48 else list(host) * 2)
         phases = [(24, 1), (28, 252), (32, 251), (20, 0x2017), (16, 1), (8, before[8] | 1)]
         if stuck != (8, 1):
             phases += [(4, before[4] | 1), (4, before[4])]
         if stuck != (4, 0):
             phases += [(8, before[8])]
-        if delay:
+        if 0 < delay < 84:
             phases += [(24, 3), (28, 4), (32, 5), (20, 1), (16, 1)]
         self.assertEqual(writes, phases)
 
@@ -222,6 +230,12 @@ class RunningTest(RegisterModel):
         for reg, value in [(PRESENT, 1), (PRESENT, 2), (SD + 0x2c, 65535), (POWER, 255), (SD + 0x240, 0xffffffff)]:
             self.sample(54, {reg: value})
             self.sample(54, changed=reg)
+
+    def test_only_restore_an_idle_root(self):
+        for off, delay, delta in [(4, 84, 0x40), (8, 90, 0x40), (16, 96, OFF)]:
+            self.sample(78, settle=(off, 40, delta))
+            self.sample(delay, settle=(off, 5000, delta))
+        self.sample(0, settle=(16, 1, 1))
 
     def test_gate_timeout_and_reset(self):
         for off in (4, 8):

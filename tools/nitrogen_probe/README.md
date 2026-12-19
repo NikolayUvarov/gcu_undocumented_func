@@ -303,3 +303,11 @@ The only writes target GCC. This probe issues no card commands.
 The clock bits are defined in the [SDHCI host header](https://github.com/torvalds/linux/blob/v6.12/drivers/mmc/host/sdhci.h#L117-L127)
 (Linux v6.12, GPL-2.0 family). This checks programmed state only.
 Confirm Android and the full file inventory on return.
+
+A hardware return near the immediate reset time prompted a separate
+settling check. After both branch stops the probe waits at most 4096
+reads per word for the saved APPS value (84 s on mismatch), AHB
+value (90 s) and idle root (96 s). A persistent mismatch means the
+source was left for reset to restore. Never update while bit zero
+of any of those words is set. Keep an immediate reset on faults or
+failure to release a branch. A short reset is still ambiguous.
