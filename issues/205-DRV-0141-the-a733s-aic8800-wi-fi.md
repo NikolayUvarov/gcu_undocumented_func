@@ -1,6 +1,6 @@
 # 205-DRV-0141 — the A733's AIC8800-family Wi-Fi over SDIO
 
-**Type:** driver (a new Wi-Fi driver) · **Owner:** `DRV`, delegated to MOB for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09; Codex's session until 2026-12-14, the Claude session since 2026-12-16); DRV reviews what touches a shared interface or driver · **Priority:** P2, after USB and Ethernet · **Status:** in progress (2026-12-16: firmware running and a passive scan per band on the board, bench boots of 1216b; the wlanfm 1.1 radio host-tested on `claude/205-DRV-0141-aic8800-wlanfm`) · **Blocked by:** KRN's wiring: `init` gives `aic8800` a wlanfm endpoint and `wlan` its client on the A733 (request `KRN/2026-12-16T1404Z-MOB-request-init-gives-wlan-aic8800-as-its-fullmac-radio.md` on internal-dev-messages); NET's review of wlanfm 1.1 for both radios (`ALL/2026-12-16T1400Z-MOB-aic8800-needs-the-same-wlanfm-1-1-host-supplicant.md`), the join only · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** D, H · **Constitution:** MC-1.5, MC-5.1, MC-11.9, MC-12.1, MC-12.3
+**Type:** driver (a new Wi-Fi driver) · **Owner:** `DRV`, delegated to MOB for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09; Codex's session until 2026-12-14, the Claude session since 2026-12-16); DRV reviews what touches a shared interface or driver · **Priority:** P2, after USB and Ethernet · **Status:** in progress (2026-12-19: joined the maintainer's WPA2 network in MIND on the board, DHCP, a ping of the gateway and Effector over Wi-Fi, five bench boots under 205-KRN-0400; recovery after the access point goes away not tried) · **Blocked by:** NET's review of wlanfm 1.1 for both radios (`ALL/2026-12-16T1400Z-MOB-aic8800-needs-the-same-wlanfm-1-1-host-supplicant.md`), still open; KRN's review of init's part (205-KRN-0400) · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** D, H · **Constitution:** MC-1.5, MC-5.1, MC-11.9, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -16,7 +16,7 @@ It is one of the Orange Pi 4 Pro's milestones in [205-MOB-0023](205-MOB-0023-a73
 
 ## Acceptance criteria
 
-- [ ] On the board (MC-12.1): a scan; a join to the maintainer's network with the PMK kept as `wlan` keeps it; DHCP; and recovery after the access point goes away.
+- [ ] On the board (MC-12.1): a scan; a join to the maintainer's network with the PMK kept as `wlan` keeps it; DHCP; and recovery after the access point goes away. (2026-12-19: scan, join, DHCP shown on the board; recovery not tried.)
 
 ## Identification checks on the host, 2026-12-13
 
@@ -306,6 +306,39 @@ boot only (MC-12.1).
 - 2.4 GHz: 18 networks, 13 channel surveys, end `(0, 0, 18)` in 1497 ms.
 - 5 GHz: 7 networks, 25 surveys, end `(0, 0, 7)` in 2880 ms.
 - Passive, nothing joined.
+
+## The join on the board, 2026-12-19 (205-KRN-0400's bench boots)
+
+Five one-shot MIND boots of the Orange Pi 4 Pro, 2026-12-19 14:23–15:12 UTC, under `board-a733.lock`, staged over SSH
+and the Ubuntu agent, each returned with MIND's own Effector `exec reboot` (the cable was not on the board). p3's
+original region was written back and read back at 15:13 (`2f58b4fc…`); GPT and EFI files unchanged, `UOVNEXT.BIN` 512
+zero bytes. Branch `claude/205-KRN-0400-aic8800-wlan`, on `claude/205-DRV-0141-aic8800-wlanfm`; the bench tree's other
+programs as in bench boot 1216b. Not on trial; link word `npu-identity`; `netpolicy.txt` with `default card 2` added
+in the private seeded copy. Logs private on LEG9, with the network's name replaced before anything was read. Evidence
+for this board, these images and these boots only (MC-12.1).
+
+**How the join was made without the network in any image.** The Live boot volume is read-only, and the policy's
+`deliver` roots lie under `data/`, so Effector could not put a file in RAM. The image's `autorun.msh` instead fetches
+the join file's two lines once over the LAN from a one-shot server on LEG9 (`a733-join-serve.py` in the bench
+directory, one GET from 192.168.2.0/24 on a random path, then it exits), writes them to `ram:wifijoin.txt`, runs
+`wifi join "<name>" --passphrase-file ram:wifijoin.txt`, removes the file and logs that it is gone (`true` in every
+boot), and logs everything with the name replaced. The passphrase never reached a log, a message or the repository.
+
+| Boot | Image (seeded) | aic8800 | What happened |
+|---|---|---|---|
+| 1 | `f359e997…` | f29c4c29a's tree | `SERVING idl/wlanfm.wit 1.1.0`; wlan `FULLMAC RADIO CC:21:9D:06:01:25, 38 CHANNELS`; join on channel 44 (5220 MHz) associated, then deauthenticated, reason 2, 4.5 s later |
+| 2 | `a33a798d…` | the join trace alone | Data records came, but every one read flags 0: the AP's EAPOL message 1 (FC 0x0288, 133 bytes) was dropped each second until reason 2. First try SM_CONNECT_IND status 1, second associated |
+| 3 | `cce20a7a…` | 2146fc0d9 | **Joined:** EAPOL 1 and 3 taken, both answers confirmed (`0x9`), MM_KEY_ADD pairwise and group status 0, control port open, LinkUp at 51.87 s; DHCP 192.168.2.187/24 on card 2 in 4 s; ping of the gateway 5/5, 11.5–27 ms |
+| 4 | `9da3bb7e…` | 2146fc0d9 | Joined again at the first try; Effector's connection, made on card 0 before the join, stayed there |
+| 5 | `46dc63f1…` | 2146fc0d9 | Joined at 13.8 s, DHCP on card 2 at 14.5 s, timed set over it at 16.3 s; **Effector connected at 23.1 s and ran over Wi-Fi**: at 199 s card 0 had sent 20 frames since 19 s, card 2 519, and the session 224 774 bytes; a health check, two log collections and the return's `exec reboot` went that way |
+
+- **The fix (2146fc0d9):** hw_rxhdr's flags are at 48 and the RX vector's status at 36. Boot 2's records put the PHY
+  channel word (band 1, 0x1464 = 5220 MHz) at 40, where the driver read the status, and 0 at 52, where it read the
+  flags. With 48, EAPOL records read flags `0x00000040` (upload) and status `0x8a08…01`.
+- **Also seen:** the AP's beacons come up as data records with the 802.11 MPDU flag, and are passed over; netstack
+  logs `CARD 2: FRAME RING REFUSED (Invalid): A CALL A FRAME` and goes on with a call per frame (NET's).
+- **Not shown:** the scan's results through `wifi scan` (the console program's lines are not in the log; the join's
+  own scan found the network); recovery after the access point goes away; 2.4 GHz joins; roaming.
 
 ## Related
 

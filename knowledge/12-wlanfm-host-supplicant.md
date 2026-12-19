@@ -53,4 +53,23 @@ never the passphrase.
 7. Firmware-initiated roaming.
 8. A country code the AIC firmware never gets.
 
-KRN's part for the A733 (init giving `wlan` the client of `aic8800`): `KRN/2026-12-16T1404Z-MOB-request-init-gives-wlan-aic8800-as-its-fullmac-radio.md`.
+KRN's part for the A733 (init giving `wlan` the client of `aic8800`): `KRN/2026-12-16T1404Z-MOB-request-init-gives-wlan-aic8800-as-its-fullmac-radio.md`,
+numbered 205-KRN-0400 and made by MOB on `claude/205-KRN-0400-aic8800-wlan`.
+
+## Seen on a board (the A733, 2026-12-19)
+
+The design above ran on the Orange Pi 4 Pro's AIC8800D80 in five MIND bench boots (205-DRV-0141, 205-KRN-0400;
+hwdocs/aic8800.md has the message-level facts). For that board, image and network only (MC-12.1):
+
+- **The order held.** The host supplicant answered message 1, then message 3; each answer's transmit confirm came
+  before any key; both keys were confirmed; the port opened; only then `link-up`. `wlan` saw nothing of the
+  exchange: it passed the PMK and got `link-up`, as with a firmware supplicant (`wlan` unchanged).
+- **What failed first was the radio's own RX header,** not the contract: the driver read the flags 4 bytes off and
+  dropped every frame, so message 1 never reached the supplicant and the AP deauthenticated after 4.5 s with
+  reason 2. The radio's `link-down` said `deauthenticated`, code 2, and the station took it as `REFUSED`. A trace of
+  the join's steps without key material found it in one boot.
+- **Message 1 can arrive in the same read as the association's indication.** Taking the indication at once, before
+  the read's next record, kept the first EAPOL frame (as the design asks).
+- **Questions 1 to 8 above are still NET's.** The board run answers none of them: it shows only that this order works
+  with this AP.
+

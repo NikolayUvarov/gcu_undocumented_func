@@ -1,6 +1,6 @@
 # 205-KRN-0400 — `init` gives `wlan` the A733's `aic8800` as its FullMAC radio
 
-**Type:** init (aarch64) · **Owner:** `KRN`; MOB makes it, delegated (2026-12-16) · **Priority:** P2 · **Status:** open · **Blocked by:** 205-DRV-0141 (`aic8800` as a wlanfm 1.1 server; not in main) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.3
+**Type:** init (aarch64) · **Owner:** `KRN`; MOB makes it, delegated (2026-12-16) · **Priority:** P2 · **Status:** in progress (2026-12-19: made on `claude/205-KRN-0400-aic8800-wlan`, host-tested, joined on the board; KRN's review of the init diff and the safe-start mask open) · **Blocked by:** 205-DRV-0141 (`aic8800` as a wlanfm 1.1 server; not in main, lands with this); KRN: the safe start's mask (below) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -43,6 +43,39 @@ KRN's decisions of 2026-12-16:
 3. On the A733 (MC-12.1): `wlan` started with `fullmac` over `aic8800`, then a scan through `wifi`.
    - The join is the maintainer's, with his own script.
    - Nothing is claimed until it is seen.
+
+## Progress, 2026-12-19 (MOB)
+
+Branch `claude/205-KRN-0400-aic8800-wlan`, on `claude/205-DRV-0141-aic8800-wlanfm`; f29c4c29a is init's part.
+
+1. **The endpoint.** The `aic8800` arm adds `SLOT_SERVICE`, a server endpoint, as `bcm_fmac`'s; its other grants are as
+   on the bench branch. `HOLDS` names it.
+2. **The radio.** `RADIOS` is `bcm_wifi, bcm_fmac, rtw88_wifi, rtw89_wifi, aic8800, wlansim`; `FULLMAC_RADIOS` is
+   `bcm_fmac, aic8800`; `BEFORE` has `(wlan, aic8800)`. `wlan` is unchanged.
+3. **The order.** `services::MOVED` may now name an instance, and a moved unit may follow another:
+   `services::Order` places each image, its instances, then what MOVED puts after each, and init's `boot_order` and
+   `services_host` both use it. `("sunxi_i2c#1", "vfs_server")` and `("aic8800", "sunxi_i2c#1")`: S_TWI0 starts after
+   `vfs_server` and `usb_hid`, `aic8800` right after it, both before `wlan`. On the board (boot 1, `[INIT] STARTED
+   sunxi_i2c#1` at 3.74 s, the rails read at 3.75 s, `wlan` at 4.99 s) `wlan` came up before the firmware load ended,
+   said `THE RADIO HAS NOT ANSWERED IN 2 S: SERVING WITHOUT IT, ASKING AGAIN`, and took the radio at 8.5 s, with no
+   waiting code added.
+4. **The safe start: not done, KRN's to decide.** The recorded mask is a `u8` (`safe::bit` gives 0 from index 8), and
+   `SAFE_LEFT_OUT` already has nine entries (`display` at 8, without a bit). Putting `aic8800` among the radios would
+   move `video_gw`'s to `bt_hci`'s recorded bits and push `bt_hci` out. So `aic8800` stands at index 9, without a bit:
+   no recorded bit moves, and a safe start does not leave it out. Widening the mask is a change of the recorded mark,
+   asked of KRN (`KRN/2026-12-19T…-MOB-…` on internal-dev-messages).
+5. **The stack.** The ELF asks 512 KiB through PT_GNU_STACK, within `STACK_MAX_BYTES` (8 MiB); the kernel takes it
+   (`kernel/src/elf.rs`). No accounting change was needed; it ran in the five boots.
+6. **ABI.** After merging the thermal track's branch (sunxi_ths at handoff 53) and main, `aic8800` is handoff 54:
+   69 images, `BootInfo` 1656 bytes. The syscall ABI does not change.
+
+**Tests.** `services_host` 28 (two new: the A733's radio and its bus after `vfs_server` and before `wlan`, the other
+units in the image-only order; a moved unit after an instance or another moved one), `svc_host` 7, `boot_abi_host`,
+`fdt_host` 22, `safe_start_host` 8; the full host suite and the builds as the landing request says.
+
+**On the board (MC-12.1):** `wlan` started with `fullmac` over `aic8800`, joined the maintainer's network, DHCP, a ping
+of the gateway and Effector over Wi-Fi: 205-DRV-0141, "The join on the board, 2026-12-19". The join was the
+maintainer's network by his file, allowed that day ("пароль уже передавался агентам, можно его использовать").
 
 ## Related
 
