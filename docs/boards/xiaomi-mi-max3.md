@@ -518,7 +518,7 @@ then undefined instructions at 0x200. The virt machine has no
 nitrogen SPMI controller. This image was never sent to the phone.
 The revised map image installs a local 2 KiB vector table in the
 second half of its first page. All entries branch to PSCI reset.
-Only the map image uses these vectors. A synchronous fault has no
+The ownership image uses the same vectors. A synchronous fault has no
 coded delay. No inference about a rail follows from this case.
 
 ### Seventh RAM boot, SPMI map (2026-12-19)
@@ -561,6 +561,44 @@ provide the IRQ and write owner EE in this layout. At EE 0, observer
 offsets would be 0x8000 times the APID. This probe reads no observer
 register and issues no command. An owner match alone does not establish
 read access, a valid regulator type, an active vote or supply voltage.
+
+### Eighth RAM boot, candidate ownership (2026-12-19)
+
+At c87746883, acc-1 produced the same 12,288-byte image twice
+through Effector. SHA-256 was
+`9ff1c7ecd26864b03fb4ad99d014608ce8fa999f34022a671cf6ffa6e4627c6a`.
+Six packaging and QEMU tests passed on acc-1. On LEG9, twelve
+Unicorn tests passed and both ownership cases also ran against the
+unpacked image. PCU via Effector reported a guest reset in under
+1 ms on the absent SPMI controller in QEMU 8.2.2 virt.
+
+On LEG9 a [USB close stall](poco-c40-wifi.md#cable-recovery-on-the-b86-to-a87-transition)
+left the WSL controller busy. A disposable local x86 guest with
+Linux 6.8.0-155-generic used its own vhci-hcd and a single forwarded
+USB/IP connection to the Windows service. Its Fastboot 37.0.0
+client used the same timed binding on the same USB 2.0 hub.
+Check the exact Windows instance, hub path, binding GUID and absence
+of another client first, then match the serial, product and unlock
+status inside the guest. The Android interface stayed on Windows.
+
+The host recorded `fastboot boot` between 18:55:01.510 and
+18:55:01.648 UTC. The screen was lit at 18:55:24, dark at 18:55:25
+and showed the Mi logo at 18:55:29. SHA-256 of the 43-frame checksum
+list was
+`fc1955455b4134a5bfa82d9295d3fbff363787f18ad70a27e7285aa7a58700d8`.
+
+The closest [delay code](../../tools/nitrogen_probe/README.md#sdcc2-candidate-ownership)
+is 24 s. This is consistent with two unique, non-reserved channels
+whose ownership fields both differ from EE 0. Timing does not
+identify either owner or decide read access through the observer.
+No PMIC command, card I/O or flash write was issued by the probe.
+Check the read permissions and the regulator status path without
+changing ownership or making a supply vote.
+
+Android V12.0.1.0.QEDMIXM reported boot complete and a mounted card
+at 18:56:07 UTC. At 18:56:58 all 1,969 archived card files matched
+by SHA-256. The full 1,970-entry inventory was unchanged from the
+second timed binding test.
 
 ## Android confirmation on the bench (2026-12-19)
 

@@ -148,6 +148,16 @@ and two configuration words when the candidate IDs resolve uniquely.
 Reject duplicates, reserved channels and unstable samples before
 drawing a conclusion. No regulator or storage commands.
 
+### Eighth temporary boot (2026-12-19)
+
+The [observed reset](../docs/boards/xiaomi-mi-max3.md#eighth-ram-boot-candidate-ownership-2026-12-19)
+fits the 24 s code for two unique candidate channels with neither
+owner field equal to EE 0. This leaves observer read access open.
+A disposable guest used the existing USB/IP binding while WSL had
+a stalled serial close. Android returned and the on-device inventory
+matched every archived file. No persistent boot change. Keep the
+native microSD read, MIND start and return to Android open.
+
 ## Related
 
 - [Mobile test stand](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md)
