@@ -21707,6 +21707,7 @@ def effector_session_check(vm, server, agent, port, pin, wait, answered, log):
     sid = server.queue_session(agent, direct)
     wait(f"EFFECTOR: {sid}: LAN SESSION ON 10.0.2.15:46171 FOR 10.0.2.2 ALONE, 30 MIN, exec,put,get")
     # Accepted with its end, 30 minutes on by the server's clock (the server's task 121); the command still running.
+    import datetime
     deadline = time.monotonic() + 20
     while sid not in server.sessions_accepted and time.monotonic() < deadline:
         time.sleep(0.2)
