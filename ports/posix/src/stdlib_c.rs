@@ -3,12 +3,12 @@
 
 use alloc::vec::Vec;
 use core::alloc::Layout;
-use core::cell::UnsafeCell;
 use core::ffi::{c_char, c_int, c_long, c_longlong, c_ulong, c_ulonglong, c_void};
 use core::ptr;
 use mind::abi::{SYSCALL_ALLOC, SYSCALL_FREE};
 use mind::heap::{Heap, PageSource};
 use crate::errno_c::{set_errno, EINVAL, ENOMEM, ERANGE};
+use crate::sync_lock::PosixMutex;
 
 struct PosixKernelPages;
 impl PageSource for PosixKernelPages {
@@ -20,14 +20,11 @@ impl PageSource for PosixKernelPages {
     }
 }
 
-struct PosixGlobalHeap(UnsafeCell<Heap<PosixKernelPages>>);
-unsafe impl Sync for PosixGlobalHeap {}
-
-static POSIX_HEAP: PosixGlobalHeap = PosixGlobalHeap(UnsafeCell::new(Heap::new(PosixKernelPages)));
+static POSIX_HEAP: PosixMutex<Heap<PosixKernelPages>> = PosixMutex::new(Heap::new(PosixKernelPages));
 
 #[inline]
 unsafe fn raw_heap_alloc(layout: Layout) -> *mut u8 {
-    (*POSIX_HEAP.0.get()).alloc(layout)
+    POSIX_HEAP.lock().alloc(layout)
 }
 
 #[inline]
@@ -41,7 +38,7 @@ unsafe fn raw_heap_alloc_zeroed(layout: Layout) -> *mut u8 {
 
 #[inline]
 unsafe fn raw_heap_dealloc(p: *mut u8, layout: Layout) {
-    (*POSIX_HEAP.0.get()).dealloc(p, layout);
+    POSIX_HEAP.lock().dealloc(p, layout);
 }
 
 const HEADER_MAGIC: usize = 0x4D49_4E44_414C_4C43;
@@ -541,23 +538,27 @@ pub unsafe extern "C" fn bsearch(
     ptr::null_mut()
 }
 
-struct RandCell(UnsafeCell<u64>);
-unsafe impl Sync for RandCell {}
-static RAND_STATE: RandCell = RandCell(UnsafeCell::new(1));
+static RAND_STATE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
 
 #[no_mangle]
 pub extern "C" fn srand(seed: u32) {
-    unsafe {
-        *RAND_STATE.0.get() = u64::from(seed).max(1);
-    }
+    RAND_STATE.store(u64::from(seed).max(1), core::sync::atomic::Ordering::Relaxed);
 }
 
 #[no_mangle]
 pub extern "C" fn rand() -> c_int {
-    unsafe {
-        let s = (*RAND_STATE.0.get()).wrapping_mul(6364_1362_2384_6793_005).wrapping_add(1);
-        *RAND_STATE.0.get() = s;
-        ((s >> 33) & 0x7FFF_FFFF) as c_int
+    let mut cur = RAND_STATE.load(core::sync::atomic::Ordering::Relaxed);
+    loop {
+        let next = cur.wrapping_mul(6364_1362_2384_6793_005).wrapping_add(1);
+        match RAND_STATE.compare_exchange_weak(
+            cur,
+            next,
+            core::sync::atomic::Ordering::Relaxed,
+            core::sync::atomic::Ordering::Relaxed,
+        ) {
+            Ok(_) => return ((next >> 33) & 0x7FFF_FFFF) as c_int,
+            Err(v) => cur = v,
+        }
     }
 }
 

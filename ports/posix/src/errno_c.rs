@@ -1,7 +1,5 @@
-//! POSIX `errno` numbers and single-threaded storage (650-DEV-0002 Phase A; becomes `#[thread_local]` once `KRN` adds
-//! `PT_TLS`).
+//! POSIX `errno` numbers and per-thread `PT_TLS` storage (`#[thread_local]` on ABI 54, `650-KRN-0354` / `650-DEV-0018`).
 
-use core::cell::UnsafeCell;
 use core::ffi::c_int;
 
 pub const EPERM: c_int = 1;
@@ -62,21 +60,33 @@ pub const ETIMEDOUT: c_int = 110;
 pub const ECONNREFUSED: c_int = 111;
 pub const EINPROGRESS: c_int = 115;
 
-struct ErrnoCell(UnsafeCell<c_int>);
-unsafe impl Sync for ErrnoCell {} // Phase A tasks are single-threaded (MC-12.3)
+#[cfg(target_os = "none")]
+#[thread_local]
+static mut TLS_ERRNO: c_int = 0;
 
-static ERRNO: ErrnoCell = ErrnoCell(UnsafeCell::new(0));
+#[cfg(not(target_os = "none"))]
+std::thread_local! {
+    static HOST_ERRNO: core::cell::Cell<c_int> = const { core::cell::Cell::new(0) };
+}
 
 #[inline]
 pub fn set_errno(code: c_int) {
+    #[cfg(target_os = "none")]
     unsafe {
-        *ERRNO.0.get() = code;
+        TLS_ERRNO = code;
     }
+    #[cfg(not(target_os = "none"))]
+    HOST_ERRNO.with(|c| c.set(code));
 }
 
 #[inline]
 pub fn get_errno() -> c_int {
-    unsafe { *ERRNO.0.get() }
+    #[cfg(target_os = "none")]
+    unsafe {
+        TLS_ERRNO
+    }
+    #[cfg(not(target_os = "none"))]
+    HOST_ERRNO.with(|c| c.get())
 }
 
 #[inline]
@@ -91,14 +101,16 @@ pub fn fail_i32(code: c_int) -> c_int {
     -1
 }
 
-#[cfg_attr(target_os = "none", no_mangle)]
+#[cfg(target_os = "none")]
+#[no_mangle]
 pub extern "C" fn __mind_errno_location() -> *mut c_int {
-    ERRNO.0.get()
+    core::ptr::addr_of_mut!(TLS_ERRNO)
 }
 
-#[cfg_attr(target_os = "none", no_mangle)]
+#[cfg(target_os = "none")]
+#[no_mangle]
 pub extern "C" fn __errno_location() -> *mut c_int {
-    ERRNO.0.get()
+    core::ptr::addr_of_mut!(TLS_ERRNO)
 }
 
 pub fn error_message(code: c_int) -> &'static [u8] {

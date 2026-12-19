@@ -1,12 +1,13 @@
 //! Extended POSIX process, terminal, resource-limit, password-entry, and filesystem `*at` helpers for ported
-//! C/C++23 applications (`650-DEV-0017`). Process creation (`posix_spawn*`) and filesystem links (`symlink`, `link`)
-//! fail honestly with `ENOSYS` per `MC-12.3` until `264-KRN-0358` lands in `main`.
+//! C/C++23 applications (`650-DEV-0017`, `650-DEV-0018`). `wait`/`waitpid` collect exit notices from watched package
+//! helpers (`loader.wit` `1.13.0` `watch`, `<sys/mind_helper.h>`) without ambient `SLOT_CONTROL`; arbitrary ambient
+//! `posix_spawn*` and filesystem links (`symlink`, `link`) fail honestly with `ENOSYS` (`MC-3.11`, `MC-12.3`).
 
 use core::ffi::{c_char, c_int, c_uint, c_ulong, c_ushort, c_void};
 use core::ptr;
-use crate::errno_c::{fail, fail_i32, EBADF, ECHILD, EFAULT, EINVAL, ENOENT, ENOSYS, ENOTTY};
+use crate::errno_c::{fail, fail_i32, EBADF, EFAULT, EINVAL, ENOENT, ENOSYS, ENOTTY};
 use crate::fd::{
-    fstat, io_state, rename, stat, DescKind, Stat, AT_FDCWD, F_GETFL, F_SETFL, MAX_FDS, O_NONBLOCK,
+    clone_fd_kind, fstat, rename, stat, DescKind, Stat, AT_FDCWD, F_GETFL, F_SETFL, MAX_FDS, O_NONBLOCK,
 };
 use crate::string_c::c_str_slice;
 use crate::time_c::{Timespec, Timeval};
@@ -77,7 +78,7 @@ pub struct Winsize {
 
 #[no_mangle]
 pub unsafe extern "C" fn ioctl(fd: c_int, request: c_ulong, mut args: ...) -> c_int {
-    let Some(entry) = io_state().get(fd).cloned() else {
+    let Some(kind) = clone_fd_kind(fd) else {
         return fail_i32(EBADF);
     };
     match request {
@@ -86,7 +87,7 @@ pub unsafe extern "C" fn ioctl(fd: c_int, request: c_ulong, mut args: ...) -> c_
             if ws.is_null() {
                 return fail_i32(EFAULT);
             }
-            match entry.kind {
+            match kind {
                 DescKind::ConsoleIn | DescKind::ConsoleOut => {
                     *ws = Winsize { ws_row: 25, ws_col: 80, ws_xpixel: 640, ws_ypixel: 400 };
                     0
@@ -94,7 +95,7 @@ pub unsafe extern "C" fn ioctl(fd: c_int, request: c_ulong, mut args: ...) -> c_
                 _ => fail_i32(ENOTTY),
             }
         }
-        TIOCSWINSZ => match entry.kind {
+        TIOCSWINSZ => match kind {
             DescKind::ConsoleIn | DescKind::ConsoleOut => 0,
             _ => fail_i32(ENOTTY),
         },
@@ -103,10 +104,11 @@ pub unsafe extern "C" fn ioctl(fd: c_int, request: c_ulong, mut args: ...) -> c_
             if out.is_null() {
                 return fail_i32(EFAULT);
             }
-            let avail = match entry.kind {
-                DescKind::PipeRead { pipe, .. } => pipe.borrow().readable_bytes() as c_int,
-                DescKind::UnixPair { rx, .. } => rx.borrow().readable_bytes() as c_int,
-                DescKind::Socket(s) => s.borrow().rx_buf.len() as c_int,
+            let avail = match kind {
+                DescKind::PipeRead { pipe, .. } => pipe.inner.lock().0.readable_bytes() as c_int,
+                DescKind::UnixPair { rx, .. } => rx.inner.lock().0.readable_bytes() as c_int,
+                DescKind::CrossIpc(end) => end.readable_bytes() as c_int,
+                DescKind::Socket(s) => s.lock().rx_buf.len() as c_int,
                 _ => 0,
             };
             *out = avail;
@@ -146,10 +148,10 @@ pub unsafe extern "C" fn tcgetattr(fd: c_int, termios_p: *mut Termios) -> c_int 
     if termios_p.is_null() {
         return fail_i32(EFAULT);
     }
-    let Some(entry) = io_state().get(fd) else {
+    let Some(kind) = clone_fd_kind(fd) else {
         return fail_i32(EBADF);
     };
-    match entry.kind {
+    match kind {
         DescKind::ConsoleIn | DescKind::ConsoleOut => {
             *termios_p = Termios::default();
             0
@@ -163,10 +165,10 @@ pub unsafe extern "C" fn tcsetattr(fd: c_int, _optional_actions: c_int, termios_
     if termios_p.is_null() {
         return fail_i32(EFAULT);
     }
-    let Some(entry) = io_state().get(fd) else {
+    let Some(kind) = clone_fd_kind(fd) else {
         return fail_i32(EBADF);
     };
-    match entry.kind {
+    match kind {
         DescKind::ConsoleIn | DescKind::ConsoleOut => 0,
         _ => fail_i32(ENOTTY),
     }
@@ -329,12 +331,12 @@ pub unsafe extern "C" fn fstatat(dirfd: c_int, pathname: *const c_char, statbuf:
     if dirfd == AT_FDCWD || raw.starts_with('/') {
         return stat(pathname, statbuf);
     }
-    let Some(entry) = io_state().get(dirfd).cloned() else {
+    let Some(kind) = clone_fd_kind(dirfd) else {
         return fail_i32(EBADF);
     };
-    let base = match entry.kind {
-        DescKind::Dir(d) => d.borrow().path.clone(),
-        DescKind::File(f) => f.borrow().path.clone(),
+    let base = match kind {
+        DescKind::Dir(d) => d.lock().path.clone(),
+        DescKind::File(f) => f.lock().path.clone(),
         _ => return fail_i32(EBADF),
     };
     let Ok(resolved) = crate::path_util::resolve_path(&base, raw) else {
@@ -361,6 +363,16 @@ pub unsafe extern "C" fn renameat(
 
 #[no_mangle]
 pub unsafe extern "C" fn readlink(_pathname: *const c_char, _buf: *mut c_char, _bufsiz: usize) -> isize {
+    fail(EINVAL)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn readlinkat(
+    _dirfd: c_int,
+    _pathname: *const c_char,
+    _buf: *mut c_char,
+    _bufsiz: usize,
+) -> isize {
     fail(EINVAL)
 }
 
@@ -392,8 +404,8 @@ pub extern "C" fn fchown(fd: c_int, _owner: c_uint, _group: c_uint) -> c_int {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn waitpid(_pid: c_int, _wstatus: *mut c_int, _options: c_int) -> c_int {
-    fail_i32(ECHILD)
+pub unsafe extern "C" fn waitpid(pid: c_int, wstatus: *mut c_int, options: c_int) -> c_int {
+    crate::helper_c::waitpid_impl(pid, wstatus, options)
 }
 
 #[no_mangle]

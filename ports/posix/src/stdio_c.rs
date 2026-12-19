@@ -1,13 +1,13 @@
-//! C11 `<stdio.h>` buffered `FILE` streams (`stdin`, `stdout`, `stderr`, `fopen`, `fread`, `fwrite`, `fgets`, `fseek`,
-//! `fflush`, `fclose`), `VaList`-backed `printf`/`snprintf`/`fprintf`/`dprintf`/`asprintf` and `sscanf`
-//! (650-DEV-0002 Phase A).
+//! C11 `<stdio.h>` thread-safe buffered `FILE` streams (`stdin`, `stdout`, `stderr`, `fopen`, `fread`, `fwrite`,
+//! `fgets`, `fseek`, `fflush`, `fclose`), `VaList`-backed `printf`/`snprintf`/`fprintf`/`dprintf`/`asprintf` and
+//! `sscanf` (`650-DEV-0002` Phase A, `650-DEV-0018` Phase B).
 
 use alloc::boxed::Box;
 use alloc::ffi::CString;
 use alloc::vec::Vec;
-use core::cell::UnsafeCell;
 use core::ffi::{c_char, c_int, c_long, c_longlong, c_uint, c_ulong, c_ulonglong, c_void, VaList};
 use core::ptr;
+use core::sync::atomic::{AtomicBool, Ordering};
 use crate::errno_c::{error_message, fail_i32, get_errno, set_errno, EBADF, EINVAL, EIO, ENOMEM};
 use crate::fd::{
     close, lseek, open_mode, read, rmdir, unlink, write, O_APPEND, O_CREAT, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY,
@@ -16,6 +16,7 @@ use crate::fd::{
 use crate::format_c::{parse_spec, render_one, PrintfArg, SpecNeed};
 use crate::stdlib_c::malloc;
 use crate::string_c::{c_str_slice, c_strlen};
+use crate::sync_lock::PosixMutex;
 
 pub const EOF: c_int = -1;
 pub const _IOFBF: c_int = 0;
@@ -23,7 +24,7 @@ pub const _IOLBF: c_int = 1;
 pub const _IONBF: c_int = 2;
 pub const BUFSIZ: usize = 4096;
 
-pub struct CFile {
+pub struct CFileInner {
     pub fd: c_int,
     pub close_on_drop: bool,
     pub mode: c_int, // _IOFBF, _IOLBF, _IONBF
@@ -34,7 +35,7 @@ pub struct CFile {
     pub unlink_on_close: Option<CString>,
 }
 
-impl CFile {
+impl CFileInner {
     const fn static_stream(fd: c_int, mode: c_int) -> Self {
         Self {
             fd,
@@ -109,12 +110,19 @@ impl CFile {
     }
 }
 
-struct StaticFile(UnsafeCell<CFile>);
-unsafe impl Sync for StaticFile {}
+pub struct CFile {
+    pub inner: PosixMutex<CFileInner>,
+}
 
-static STDIN_OBJ: StaticFile = StaticFile(UnsafeCell::new(CFile::static_stream(0, _IONBF)));
-static STDOUT_OBJ: StaticFile = StaticFile(UnsafeCell::new(CFile::static_stream(1, _IOLBF)));
-static STDERR_OBJ: StaticFile = StaticFile(UnsafeCell::new(CFile::static_stream(2, _IONBF)));
+impl CFile {
+    const fn static_stream(fd: c_int, mode: c_int) -> Self {
+        Self { inner: PosixMutex::new(CFileInner::static_stream(fd, mode)) }
+    }
+}
+
+static STDIN_OBJ: CFile = CFile::static_stream(0, _IONBF);
+static STDOUT_OBJ: CFile = CFile::static_stream(1, _IOLBF);
+static STDERR_OBJ: CFile = CFile::static_stream(2, _IONBF);
 
 #[no_mangle]
 pub static mut stdin: *mut CFile = ptr::null_mut();
@@ -123,30 +131,38 @@ pub static mut stdout: *mut CFile = ptr::null_mut();
 #[no_mangle]
 pub static mut stderr: *mut CFile = ptr::null_mut();
 
-struct OpenStreams(UnsafeCell<Vec<*mut CFile>>);
-unsafe impl Sync for OpenStreams {}
-static OPEN_STREAMS: OpenStreams = OpenStreams(UnsafeCell::new(Vec::new()));
+static OPEN_STREAMS: PosixMutex<Vec<usize>> = PosixMutex::new(Vec::new());
+static STDIO_LOCK: PosixMutex<()> = PosixMutex::new(());
+static STDIO_READY: AtomicBool = AtomicBool::new(false);
 
 pub unsafe fn init_stdio() {
-    stdin = STDIN_OBJ.0.get();
-    stdout = STDOUT_OBJ.0.get();
-    stderr = STDERR_OBJ.0.get();
+    if STDIO_READY.load(Ordering::Acquire) {
+        return;
+    }
+    let _g = STDIO_LOCK.lock();
+    if !STDIO_READY.load(Ordering::Relaxed) {
+        stdin = &raw const STDIN_OBJ as *mut CFile;
+        stdout = &raw const STDOUT_OBJ as *mut CFile;
+        stderr = &raw const STDERR_OBJ as *mut CFile;
+        STDIO_READY.store(true, Ordering::Release);
+    }
 }
 
 pub unsafe fn flush_all_streams() {
     init_lazy();
-    let _ = (*stdout).flush_write();
-    let _ = (*stderr).flush_write();
-    for &fp in (*OPEN_STREAMS.0.get()).iter() {
-        if !fp.is_null() {
-            let _ = (*fp).flush_write();
+    let _ = (*stdout).inner.lock().flush_write();
+    let _ = (*stderr).inner.lock().flush_write();
+    let list = OPEN_STREAMS.lock();
+    for &addr in list.iter() {
+        if addr != 0 {
+            let _ = (*(addr as *mut CFile)).inner.lock().flush_write();
         }
     }
 }
 
 #[inline]
 unsafe fn init_lazy() {
-    if stdout.is_null() {
+    if !STDIO_READY.load(Ordering::Acquire) {
         init_stdio();
     }
 }
@@ -181,16 +197,18 @@ pub unsafe extern "C" fn fopen(pathname: *const c_char, mode: *const c_char) -> 
         return ptr::null_mut();
     }
     let fp = Box::into_raw(Box::new(CFile {
-        fd,
-        close_on_drop: true,
-        mode: _IOFBF,
-        eof: false,
-        err: false,
-        unget: None,
-        wbuf: Vec::new(),
-        unlink_on_close: None,
+        inner: PosixMutex::new(CFileInner {
+            fd,
+            close_on_drop: true,
+            mode: _IOFBF,
+            eof: false,
+            err: false,
+            unget: None,
+            wbuf: Vec::new(),
+            unlink_on_close: None,
+        }),
     }));
-    (*OPEN_STREAMS.0.get()).push(fp);
+    OPEN_STREAMS.lock().push(fp as usize);
     fp
 }
 
@@ -202,16 +220,18 @@ pub unsafe extern "C" fn fdopen(fd: c_int, mode: *const c_char) -> *mut CFile {
         return ptr::null_mut();
     }
     let fp = Box::into_raw(Box::new(CFile {
-        fd,
-        close_on_drop: true,
-        mode: _IOFBF,
-        eof: false,
-        err: false,
-        unget: None,
-        wbuf: Vec::new(),
-        unlink_on_close: None,
+        inner: PosixMutex::new(CFileInner {
+            fd,
+            close_on_drop: true,
+            mode: _IOFBF,
+            eof: false,
+            err: false,
+            unget: None,
+            wbuf: Vec::new(),
+            unlink_on_close: None,
+        }),
     }));
-    (*OPEN_STREAMS.0.get()).push(fp);
+    OPEN_STREAMS.lock().push(fp as usize);
     fp
 }
 
@@ -225,16 +245,18 @@ pub unsafe extern "C" fn tmpfile() -> *mut CFile {
     }
     let unlink_path = CString::new(&tmpl[..tmpl.len() - 1]).ok();
     let fp = Box::into_raw(Box::new(CFile {
-        fd,
-        close_on_drop: true,
-        mode: _IOFBF,
-        eof: false,
-        err: false,
-        unget: None,
-        wbuf: Vec::new(),
-        unlink_on_close: unlink_path,
+        inner: PosixMutex::new(CFileInner {
+            fd,
+            close_on_drop: true,
+            mode: _IOFBF,
+            eof: false,
+            err: false,
+            unget: None,
+            wbuf: Vec::new(),
+            unlink_on_close: unlink_path,
+        }),
     }));
-    (*OPEN_STREAMS.0.get()).push(fp);
+    OPEN_STREAMS.lock().push(fp as usize);
     fp
 }
 
@@ -245,7 +267,7 @@ pub unsafe extern "C" fn fflush(stream: *mut CFile) -> c_int {
         flush_all_streams();
         return 0;
     }
-    (*stream).flush_write()
+    (*stream).inner.lock().flush_write()
 }
 
 #[no_mangle]
@@ -255,19 +277,23 @@ pub unsafe extern "C" fn fclose(stream: *mut CFile) -> c_int {
         set_errno(EBADF);
         return EOF;
     }
-    let rc1 = (*stream).flush_write();
     if stream == stdin || stream == stdout || stream == stderr {
-        return rc1;
+        return (*stream).inner.lock().flush_write();
     }
-    let list = &mut *OPEN_STREAMS.0.get();
-    if let Some(pos) = list.iter().position(|&p| p == stream) {
-        list.swap_remove(pos);
+    {
+        let mut list = OPEN_STREAMS.lock();
+        if let Some(pos) = list.iter().position(|&p| p == (stream as usize)) {
+            list.swap_remove(pos);
+        }
     }
+    let rc1 = (*stream).inner.lock().flush_write();
     let boxed = Box::from_raw(stream);
-    let rc2 = if boxed.close_on_drop { close(boxed.fd) } else { 0 };
-    if let Some(ref cpath) = boxed.unlink_on_close {
+    let inner = boxed.inner.lock();
+    let rc2 = if inner.close_on_drop { close(inner.fd) } else { 0 };
+    if let Some(ref cpath) = inner.unlink_on_close {
         let _ = unlink(cpath.as_ptr());
     }
+    drop(inner);
     if rc1 == EOF || rc2 < 0 { EOF } else { 0 }
 }
 
@@ -280,21 +306,22 @@ pub unsafe extern "C" fn fread(ptr_out: *mut c_void, size: usize, nmemb: usize, 
     let Some(total) = size.checked_mul(nmemb).filter(|&t| t > 0) else {
         return 0;
     };
-    let _ = (*stream).flush_write();
+    let mut g = (*stream).inner.lock();
+    let _ = g.flush_write();
     let dst = core::slice::from_raw_parts_mut(ptr_out as *mut u8, total);
     let mut done = 0usize;
-    if let Some(b) = (*stream).unget.take() {
+    if let Some(b) = g.unget.take() {
         dst[0] = b;
         done = 1;
     }
     while done < total {
-        let n = read((*stream).fd, dst[done..].as_mut_ptr() as *mut c_void, total - done);
+        let n = read(g.fd, dst[done..].as_mut_ptr() as *mut c_void, total - done);
         if n == 0 {
-            (*stream).eof = true;
+            g.eof = true;
             break;
         }
         if n < 0 {
-            (*stream).err = true;
+            g.err = true;
             break;
         }
         done += n as usize;
@@ -312,13 +339,13 @@ pub unsafe extern "C" fn fwrite(ptr_in: *const c_void, size: usize, nmemb: usize
         return 0;
     };
     let src = core::slice::from_raw_parts(ptr_in as *const u8, total);
-    (*stream).write_bytes(src) / size
+    (*stream).inner.lock().write_bytes(src) / size
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn fgetc(stream: *mut CFile) -> c_int {
     init_lazy();
-    if stream.is_null() { EOF } else { (*stream).read_byte() }
+    if stream.is_null() { EOF } else { (*stream).inner.lock().read_byte() }
 }
 
 #[no_mangle]
@@ -337,8 +364,9 @@ pub unsafe extern "C" fn ungetc(c: c_int, stream: *mut CFile) -> c_int {
     if stream.is_null() || c == EOF {
         return EOF;
     }
-    (*stream).unget = Some((c & 0xFF) as u8);
-    (*stream).eof = false;
+    let mut g = (*stream).inner.lock();
+    g.unget = Some((c & 0xFF) as u8);
+    g.eof = false;
     c & 0xFF
 }
 
@@ -350,8 +378,9 @@ pub unsafe extern "C" fn fgets(s: *mut c_char, size: c_int, stream: *mut CFile) 
     }
     let max = (size as usize) - 1;
     let mut n = 0usize;
+    let mut g = (*stream).inner.lock();
     while n < max {
-        let ch = fgetc(stream);
+        let ch = g.read_byte();
         if ch == EOF {
             break;
         }
@@ -375,7 +404,7 @@ pub unsafe extern "C" fn fputc(c: c_int, stream: *mut CFile) -> c_int {
         return EOF;
     }
     let b = (c & 0xFF) as u8;
-    if (*stream).write_bytes(&[b]) == 1 { c_int::from(b) } else { EOF }
+    if (*stream).inner.lock().write_bytes(&[b]) == 1 { c_int::from(b) } else { EOF }
 }
 
 #[no_mangle]
@@ -397,13 +426,19 @@ pub unsafe extern "C" fn fputs(s: *const c_char, stream: *mut CFile) -> c_int {
     }
     let len = c_strlen(s);
     let bytes = core::slice::from_raw_parts(s as *const u8, len);
-    if (*stream).write_bytes(bytes) == len { 0 } else { EOF }
+    if (*stream).inner.lock().write_bytes(bytes) == len { 0 } else { EOF }
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn puts(s: *const c_char) -> c_int {
     init_lazy();
-    if fputs(s, stdout) == EOF || fputc(b'\n' as c_int, stdout) == EOF {
+    if s.is_null() {
+        return EOF;
+    }
+    let len = c_strlen(s);
+    let bytes = core::slice::from_raw_parts(s as *const u8, len);
+    let mut g = (*stdout).inner.lock();
+    if g.write_bytes(bytes) != len || g.write_bytes(b"\n") != 1 {
         EOF
     } else {
         0
@@ -416,15 +451,16 @@ pub unsafe extern "C" fn fseek(stream: *mut CFile, offset: c_long, whence: c_int
     if stream.is_null() {
         return fail_i32(EBADF);
     }
-    if (*stream).flush_write() == EOF {
+    let mut g = (*stream).inner.lock();
+    if g.flush_write() == EOF {
         return -1;
     }
-    let adj = if whence == SEEK_CUR && (*stream).unget.is_some() { -1 } else { 0 };
-    (*stream).unget = None;
-    if lseek((*stream).fd, (offset as i64) + adj, whence) < 0 {
+    let adj = if whence == SEEK_CUR && g.unget.is_some() { -1 } else { 0 };
+    g.unget = None;
+    if lseek(g.fd, (offset as i64) + adj, whence) < 0 {
         return -1;
     }
-    (*stream).eof = false;
+    g.eof = false;
     0
 }
 
@@ -435,44 +471,51 @@ pub unsafe extern "C" fn ftell(stream: *mut CFile) -> c_long {
         set_errno(EBADF);
         return -1;
     }
-    let _ = (*stream).flush_write();
-    let pos = lseek((*stream).fd, 0, SEEK_CUR);
+    let mut g = (*stream).inner.lock();
+    let _ = g.flush_write();
+    let pos = lseek(g.fd, 0, SEEK_CUR);
     if pos < 0 {
         return -1;
     }
-    (pos - i64::from((*stream).unget.is_some())) as c_long
+    (pos - i64::from(g.unget.is_some())) as c_long
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn rewind(stream: *mut CFile) {
     if !stream.is_null() {
-        let _ = fseek(stream, 0, SEEK_SET);
-        (*stream).err = false;
+        init_lazy();
+        let mut g = (*stream).inner.lock();
+        let _ = g.flush_write();
+        g.unget = None;
+        let _ = lseek(g.fd, 0, SEEK_SET);
+        g.eof = false;
+        g.err = false;
     }
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn feof(stream: *mut CFile) -> c_int {
-    if stream.is_null() { 0 } else { c_int::from((*stream).eof) }
+    if stream.is_null() { 0 } else { c_int::from((*stream).inner.lock().eof) }
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn ferror(stream: *mut CFile) -> c_int {
-    if stream.is_null() { 0 } else { c_int::from((*stream).err) }
+    if stream.is_null() { 0 } else { c_int::from((*stream).inner.lock().err) }
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn clearerr(stream: *mut CFile) {
     if !stream.is_null() {
-        (*stream).eof = false;
-        (*stream).err = false;
+        let mut g = (*stream).inner.lock();
+        g.eof = false;
+        g.err = false;
     }
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn fileno(stream: *mut CFile) -> c_int {
     init_lazy();
-    if stream.is_null() { fail_i32(EBADF) } else { (*stream).fd }
+    if stream.is_null() { fail_i32(EBADF) } else { (*stream).inner.lock().fd }
 }
 
 #[no_mangle]
@@ -481,7 +524,7 @@ pub unsafe extern "C" fn setvbuf(stream: *mut CFile, _buf: *mut c_char, mode: c_
     if stream.is_null() || !matches!(mode, _IOFBF | _IOLBF | _IONBF) {
         return -1;
     }
-    (*stream).mode = mode;
+    (*stream).inner.lock().mode = mode;
     0
 }
 
@@ -495,13 +538,14 @@ pub unsafe extern "C" fn perror(s: *const c_char) {
     init_lazy();
     let msg = error_message(get_errno());
     let msg_text = &msg[..msg.len().saturating_sub(1)];
+    let mut g = (*stderr).inner.lock();
     if !s.is_null() && *s != 0 {
         let prefix = core::slice::from_raw_parts(s as *const u8, c_strlen(s));
-        let _ = (*stderr).write_bytes(prefix);
-        let _ = (*stderr).write_bytes(b": ");
+        let _ = g.write_bytes(prefix);
+        let _ = g.write_bytes(b": ");
     }
-    let _ = (*stderr).write_bytes(msg_text);
-    let _ = (*stderr).write_bytes(b"\n");
+    let _ = g.write_bytes(msg_text);
+    let _ = g.write_bytes(b"\n");
 }
 
 unsafe fn format_valist(fmt_ptr: *const c_char, mut ap: VaList<'_>) -> Vec<u8> {
@@ -603,7 +647,7 @@ pub unsafe extern "C" fn vfprintf(stream: *mut CFile, format: *const c_char, ap:
         return -1;
     }
     let rendered = format_valist(format, ap);
-    if (*stream).write_bytes(&rendered) == rendered.len() {
+    if (*stream).inner.lock().write_bytes(&rendered) == rendered.len() {
         rendered.len() as c_int
     } else {
         set_errno(EIO);

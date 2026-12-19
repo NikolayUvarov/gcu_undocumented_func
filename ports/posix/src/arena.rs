@@ -1,7 +1,4 @@
-//! Page-level arena sub-allocator for `mmap(MAP_ANONYMOUS)` (650-DEV-0002 Phase A).
-//! MIND Core currently bounds a task to `HEAP_MAX_BLOCKS = 64` separate kernel `ALLOC`/`MEM_MAP` blocks. Sub-allocating
-//! anonymous mappings up to `SUBALLOC_THRESHOLD` (1 MiB) out of 4 MiB page-bitmap arenas lets ported C/C++ allocators
-//! perform hundreds of `mmap`/`munmap` calls while consuming only a handful of kernel heap blocks.
+//! Page-level arena sub-allocator for `mmap(MAP_ANONYMOUS)` and tracked external mappings (`650-DEV-0002`, `650-DEV-0018`).
 #![forbid(unsafe_code)]
 
 use alloc::vec::Vec;
@@ -10,7 +7,8 @@ pub const PAGE_SIZE: usize = 4096;
 /// Backing slab size: 4 MiB = 1024 pages = sixteen `u64` bitmap words.
 pub const ARENA_PAGES: usize = 1024;
 pub const ARENA_BYTES: usize = ARENA_PAGES * PAGE_SIZE;
-/// Requests up to 1 MiB (256 pages) are sub-allocated from 4 MiB slabs; larger requests take a dedicated block.
+/// Requests up to 1 MiB (256 pages) are sub-allocated from 4 MiB slabs; larger requests take a dedicated block
+/// (up to `HEAP_MAX_BLOCKS = 4096`, `264-KRN-0357`).
 pub const SUBALLOC_MAX_PAGES: usize = 256;
 
 /// Abstract page-block provider (backed on MIND Core by `SYSCALL_ALLOC` / `SYSCALL_FREE`, and by a `Vec` slab in host tests).
@@ -99,6 +97,8 @@ impl Slab {
 pub enum MappingKind {
     AnonymousDirect,
     ReadOnlyObject,
+    SharedWritableObject,
+    PrivateCowObject,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -161,9 +161,25 @@ impl<S: SlabSource> ArenaManager<S> {
 
     /// Records an externally mapped read-only region (`SYSCALL_MEM_MAP`) so `munmap` and `mprotect` track it.
     pub fn record_readonly(&mut self, base: usize, len: usize) -> Option<()> {
+        self.record_external(base, len, MappingKind::ReadOnlyObject)
+    }
+
+    /// Records an externally mapped `SYSCALL_MEM_MAP` region (`ReadOnlyObject`, `SharedWritableObject`, or `PrivateCowObject`).
+    pub fn record_external(&mut self, base: usize, len: usize, kind: MappingKind) -> Option<()> {
         let pages = Self::round_pages(len)?;
-        self.direct.push(DirectRegion { base, pages, kind: MappingKind::ReadOnlyObject });
+        self.direct.push(DirectRegion { base, pages, kind });
         Some(())
+    }
+
+    /// Returns `true` if `[addr, addr + len)` lies inside an `ArenaManager` sub-allocation slab.
+    pub fn is_in_slab(&self, addr: usize, len: usize) -> bool {
+        let Some(pages) = Self::round_pages(len) else {
+            return false;
+        };
+        let Some(end) = addr.checked_add(pages * PAGE_SIZE) else {
+            return false;
+        };
+        self.slabs.iter().any(|s| addr >= s.base && end <= s.base + ARENA_BYTES)
     }
 
     /// Queries whether `[addr, addr + len)` lies inside a tracked mapping and whether it is writable.
@@ -184,7 +200,7 @@ impl<S: SlabSource> ArenaManager<S> {
         for reg in &self.direct {
             let reg_end = reg.base + reg.pages * PAGE_SIZE;
             if addr >= reg.base && end <= reg_end {
-                return Some(reg.kind == MappingKind::AnonymousDirect);
+                return Some(reg.kind != MappingKind::ReadOnlyObject);
             }
         }
         None

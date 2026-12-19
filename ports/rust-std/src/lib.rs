@@ -1,11 +1,11 @@
 #![no_std]
-//! `mind_std` (`ports/rust-std/`, 650-DEV-0004): Rust `std`-surface platform abstraction layer over `libmind_posix.a`
-//! (`ports/posix/`) for ported Rust `staticlib` crates (linked alongside C++23 TUs via `ports/toolchain/mind-cargo`)
-//! and standalone ported Rust binaries targeting `x86_64-unknown-mind` and `aarch64-unknown-mind`.
+//! `mind_std` (`ports/rust-std/`, `650-DEV-0004` & `650-DEV-0018`): Rust `std`-surface platform abstraction layer
+//! over `libmind_posix.a` (`ports/posix/`, ABI 54) for ported Rust `staticlib` crates and standalone ported Rust
+//! binaries targeting `x86_64-unknown-mind` and `aarch64-unknown-mind`.
 //!
 //! Honors `MC-3.1`, `MC-3.11`, and `MC-12.3`: file I/O and sockets run strictly over the task's granted VFS and
-//! `SLOT_NETWORK` capabilities via `libmind_posix.a`, and operations awaiting `KRN` support (`thread::Builder::spawn`,
-//! `process::Command::spawn`) return `ErrorKind::Unsupported` (`ENOSYS`) explicitly.
+//! `SLOT_NETWORK` capabilities, threads and synchronization run over ABI-54 `pthread_*` / futex primitives, and
+//! ambient `process::Command::spawn` returns `ErrorKind::Unsupported` (`ENOSYS`) explicitly.
 
 pub extern crate alloc;
 
@@ -49,9 +49,15 @@ pub const REQUEST_TLS: u32 = 1 << 17;
 pub const REQUEST_PARSE: u32 = 1 << 18;
 pub const REQUEST_OWN: u32 = 1 << 25;
 
-pub const fn encode_request_note(flags: u32, memory_mib: u32) -> [u8; 16] {
+pub const fn encode_request_note(flags: u32, memory_mib: u32) -> [u8; 36] {
     let (f, m) = (flags.to_le_bytes(), memory_mib.to_le_bytes());
-    [b'M', b'I', b'N', b'D', b'R', b'E', b'Q', b'1', f[0], f[1], f[2], f[3], m[0], m[1], m[2], m[3]]
+    [
+        5, 0, 0, 0, // namesz = 5 ("MIND\0")
+        16, 0, 0, 0, // descsz = 16 ("MINDREQ1" + flags + memory_mib)
+        1, 0, 0, 0, // type = 1 (NT_MIND_REQUEST)
+        b'M', b'I', b'N', b'D', 0, 0, 0, 0, // owner padded to 4-byte boundary
+        b'M', b'I', b'N', b'D', b'R', b'E', b'Q', b'1', f[0], f[1], f[2], f[3], m[0], m[1], m[2], m[3],
+    ]
 }
 
 pub const fn encode_about_note<const N: usize>(text: &str) -> [u8; N] {
@@ -65,18 +71,20 @@ pub const fn encode_about_note<const N: usize>(text: &str) -> [u8; N] {
     out
 }
 
-/// Emits the 16-byte `.mind_request` section (with an exported anchor symbol so `mind-cargo elf` pulls it from a
-/// `staticlib` archive reliably; MC-3.11).
+/// Emits the 36-byte ELF64 `PT_NOTE` `.note.mind.request` record (`262-KRN-0356`, `MC-3.11`).
 #[macro_export]
 macro_rules! request {
     ($flags:expr) => {
         $crate::request!($flags, memory: 0);
     };
     ($flags:expr, memory: $mib:expr) => {
+        #[repr(C, align(4))]
+        pub struct __MindRequestNoteBytes(pub [u8; 36]);
         #[used]
         #[no_mangle]
-        #[link_section = ".mind_request"]
-        pub static __MIND_REQUEST_NOTE: [u8; 16] = $crate::encode_request_note($flags, $mib);
+        #[link_section = ".note.mind.request"]
+        pub static __MIND_REQUEST_NOTE: __MindRequestNoteBytes =
+            __MindRequestNoteBytes($crate::encode_request_note($flags, $mib));
     };
 }
 

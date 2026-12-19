@@ -135,12 +135,29 @@ pub struct CAddrinfo {
 #[repr(C)]
 pub struct CPthreadMutex {
     pub kind: c_int,
+    pub state: u32,
+    pub owner: u32,
     pub count: u32,
 }
 
 #[repr(C)]
+pub struct CPthreadCond {
+    pub seq: u32,
+    pub clock_id: u32,
+}
+
+#[repr(C)]
 pub struct CPthreadRwLock {
-    pub state: i32,
+    pub state: u32,
+    pub writers_waiting: u32,
+    pub writer_wake: u32,
+    pub reader_wake: u32,
+}
+
+#[repr(C)]
+pub struct CPthreadAttr {
+    pub stack_size: usize,
+    pub detach_state: c_int,
 }
 
 extern "C" {
@@ -222,12 +239,37 @@ extern "C" {
     ) -> c_int;
     pub fn freeaddrinfo(res: *mut CAddrinfo);
 
+    pub fn pthread_attr_init(attr: *mut CPthreadAttr) -> c_int;
+    pub fn pthread_attr_destroy(attr: *mut CPthreadAttr) -> c_int;
+    pub fn pthread_attr_setstacksize(attr: *mut CPthreadAttr, stacksize: usize) -> c_int;
+    pub fn pthread_create(
+        thread: *mut usize,
+        attr: *const CPthreadAttr,
+        start_routine: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
+        arg: *mut c_void,
+    ) -> c_int;
+    pub fn pthread_join(thread: usize, retval: *mut *mut c_void) -> c_int;
+    pub fn pthread_detach(thread: usize) -> c_int;
+    pub fn pthread_self() -> usize;
+    pub fn sched_yield() -> c_int;
+
     pub fn pthread_mutex_lock(mutex: *mut CPthreadMutex) -> c_int;
+    pub fn pthread_mutex_trylock(mutex: *mut CPthreadMutex) -> c_int;
     pub fn pthread_mutex_unlock(mutex: *mut CPthreadMutex) -> c_int;
+    pub fn pthread_cond_wait(cond: *mut CPthreadCond, mutex: *mut CPthreadMutex) -> c_int;
+    pub fn pthread_cond_timedwait(
+        cond: *mut CPthreadCond,
+        mutex: *mut CPthreadMutex,
+        abstime: *const CTimespec,
+    ) -> c_int;
+    pub fn pthread_cond_signal(cond: *mut CPthreadCond) -> c_int;
+    pub fn pthread_cond_broadcast(cond: *mut CPthreadCond) -> c_int;
     pub fn pthread_rwlock_rdlock(rwlock: *mut CPthreadRwLock) -> c_int;
     pub fn pthread_rwlock_wrlock(rwlock: *mut CPthreadRwLock) -> c_int;
     pub fn pthread_rwlock_unlock(rwlock: *mut CPthreadRwLock) -> c_int;
     pub fn pthread_once(once_control: *mut c_int, init_routine: unsafe extern "C" fn()) -> c_int;
+    pub fn __mind_futex_wait(addr: *const u32, expected: u32, timeout_ns: u64) -> c_int;
+    pub fn __mind_futex_wake(addr: *const u32, count: usize) -> c_int;
 
     pub fn __mind_posix_rust_alloc(size: usize, align: usize) -> *mut u8;
     pub fn __mind_posix_rust_alloc_zeroed(size: usize, align: usize) -> *mut u8;
