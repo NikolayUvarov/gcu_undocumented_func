@@ -248,6 +248,13 @@ reading only the read-only stable flag, then exact restoration.
 All 1,985 paths and hashes matched. Check both stops and the
 active internal clock independently with output disabled.
 
+### Both stops and internal enable (2026-12-19 UTC)
+
+[Boot 23](../docs/boards/xiaomi-mi-max3.md) fits a repeated 0x0002
+at both stop limits and 0x0003 when enabled. All saved fields were
+checked on that path. All 1,985 paths and hashes matched. The next
+step is to check the card clock and status before a command.
+
 ## Related
 
 - [Mobile test stand](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md)
