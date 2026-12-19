@@ -235,6 +235,29 @@ stable complementary bits. This conservative sample does not implement
 the kernel's full clock state machine. The timer experiments do not
 issue any SD card command.
 
+The third one-time boot used the USB 2.0 hub, the inserted card and
+the 12288-byte `--sdc2-clocks` image built at c30ff6f06 (SHA-256
+`878641d8dd9971fdde5e599c0c5acf1cd84230c19dc8e3fd399d6e531e1ab73e`).
+All five host tests passed. QEMU 8.2.2 virt with synthetic register
+words reset at 3.000, 9.001, 15.001 and 21.001 s for the four stable
+cases and skipped the wait on rejected input. This checks the timing
+code only.
+
+On the handset, `fastboot -s SERIAL boot IMAGE` started at 13:41:50.686
+UTC and reported boot OKAY at 13:41:50.834. The frame at 13:41:54
+was dark and the one at 13:41:56 showed the Mi logo. This is closest
+to the earlier 3 s control, consistent with both AHB and APPS clocks
+disabled at handoff. The camera samples are about two seconds apart.
+There is no register dump or zero-delay control to rule out an early
+reset. Treat this as a hypothesis when preparing SDC2 initialization.
+
+ADB returned `sys.boot_completed=1`, V12.0.1.0.QEDMIXM,
+`ro.boot.bootdevice=c0c4000.sdhci` and `public:179,65 mounted`.
+SHA-256 checks against the archive before and after this boot found
+no changed or missing files and the same extra Windows metadata.
+The host released the temporary Fastboot binding. Neither a sector
+read by the RAM stage nor a MIND boot from the card has been observed.
+
 ## Boot options and evidence
 
 - [Xiaomi's product sheet](https://www.mi.com/global/max3/specs/) lists
