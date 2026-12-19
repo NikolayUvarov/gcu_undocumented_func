@@ -705,3 +705,35 @@ uses a little-endian millivolt pair at +0x40, with
 [1504 to 3544 mV in steps of 8](https://github.com/torvalds/linux/blob/v6.12/drivers/regulator/qcom_spmi-regulator.c#L563-L565)
 (GPL-2.0-only). The first grid point at or above the tree's
 2950 mV request is 2952 mV. Treat this as a comparison target only.
+
+### Tenth and eleventh RAM boots, L2 and L5 (2026-12-19 UTC)
+
+Same nitrogen unit, hub, card and isolated guest. These images only
+request SPMI observer reads. Each has a separate timing table in the
+[probe guide](../../tools/nitrogen_probe/README.md). Times are host
+observations. The camera cannot measure rail voltage.
+
+| Boot | Image and SHA-256 | Guest start to OKAY | Last lit, dark, Mi logo |
+|---|---|---|---|
+| 10 | b33f6f74d setpoint `461161a9d521453bdf73f0729f0fba4329d2af7e160e2d64051ca574b999e1bb` | 20:18:30.500 to 20:18:30.653 | 20:19:06, 20:19:07, 20:19:09 |
+| 11 | 69cf0f71f band `54dd46de4b45e5b6632b1e24f36a160854afdbad5cf5dcc311d67508aaac6c0c` | 20:27:46.600 to 20:27:46.747 | 20:28:51, 20:28:53, 20:28:55 |
+
+The first interval fits 36 s, meaning two stable enabled grid values
+but L5 different from 2952 mV. The second interval fits 66 s, meaning
+both settings at 2960 mV. The 72 s case for 3000 mV would end around
+20:28:59, after the observed logo. Both checks require subtype 0x46,
+0x47 or 0x49. No raw register values were transferred. Neither timing
+establishes that the host can drive CLK, CMD or DAT. No SD command ran.
+
+The SHA-256 digests of the 61 and 87 frame lists are respectively
+`586f9e78883d8a087c9f12a2a0dd5f0a2840f7782e951e36322763ee503a4047`
+and `901f1e0f1e4f162d9acfd41aa25e5c671643fa2d523f6a3f0e9352b2512cca55`.
+On LEG9, check_host.py passed 17 and 19 model tests respectively.
+The two relevant tests passed again on each extracted payload.
+test_timer.py passed six wrapper and model checks on each revision.
+
+At 20:19:47 and 20:29:32 Android reported boot complete, V12.0.1.0.QEDMIXM
+and the card mounted. At 20:20:39 and 20:30:24 respectively all 1,969
+archived files matched SHA-256. Both complete inventories had identical
+1,970 entries including the same extra metadata. The one-week FASTBOOT
+binding remained registered but inactive in Android.

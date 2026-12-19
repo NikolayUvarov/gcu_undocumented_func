@@ -180,6 +180,15 @@ Check the subtype before reading a voltage pair via the EE 0 observer.
 Keep the physical test separate from the enable probe. Preserve both
 boot media and repeat the Android file inventory after reset.
 
+### Tenth and eleventh temporary boots (2026-12-19)
+
+The two [timed register checks](../docs/boards/xiaomi-mi-max3.md)
+fit L5 different from 2952 mV and both settings at 2960 mV on the
+second boot. Android returned twice with the archived files intact.
+Inspect the SDCC2 source clock and host initialization conditions
+before driving the bus. Keep the issue open for the first native
+read, the one-shot MIND path and return to Android.
+
 ## Related
 
 - [Mobile test stand](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md)
