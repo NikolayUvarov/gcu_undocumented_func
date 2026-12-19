@@ -1,5 +1,5 @@
 {
-  "budget": 9689,
+  "budget": 9697,
   "unit": "lines of Rust in kernel/src, without blank lines and comments, every architecture (scripts/kernel_budget.py)",
   "measured": {
     "date": "2026-10-21",
@@ -140,6 +140,11 @@
       "date": "2026-12-19",
       "to": 9689,
       "why": "262-KRN-0356 (121 lines, common: elf.rs's page_segments, copy_segment, relocate, W^X and disjoint-page checks, 23; main.rs's sha256 module, 3; scheduler.rs's non-contiguous piece allocation down to 4 KiB pages, SHA-256 content-hashed read-only segment cache SharedImage, quota transfer on holder exit and reap cleanup, 94; scheduler/stat.rs's StatMemory.images and StatTask.image_bytes, 1): allocating physical frame runs for spawned ELF segments, mapping read-only physical frames across tasks' page tables under W^X (MC-3.3), accounting their frame-pool memory across spawners' quotas (MC-3.13) and reclaiming them only after every CPU has switched away from exited tasks' page tables are kernel spawn, MMU and frame-pool mechanisms that cannot live in user space (MC-1.2). 9689 lines after it, no spare room added."
+    },
+    {
+      "date": "2026-12-19",
+      "to": 9697,
+      "why": "262-KRN-0356 (8 lines in kernel/src/scheduler.rs's spawn_internal relocation callback): applying static-PIE RELATIVE relocations to non-executable read-only (.rodata / .data.rel.ro) segments once when SharedImage frames are initialized in kernel mode before any task maps them read-only, while verifying matching relocated bytes without writing on cached instances and still refusing relocations into executable segments (MC-3.3). Supervisor initialization of read-only physical frames before read-only page-table mapping cannot live in user space (MC-1.2). 9697 lines after it, no spare room added."
     }
   ]
 }
