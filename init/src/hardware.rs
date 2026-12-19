@@ -192,6 +192,8 @@ pub struct Nodes {
     /// The first Allwinner SD/MMC controller, mmc0, the SD slot, with its compatible string (100004-KRN-0299). Only the
     /// first: on the H5 the second `-h5-mmc` is the Wi-Fi's SDIO.
     pub mmc: Option<(usize, &'static str)>,
+    /// The H5's eMMC controller, mmc2, for sunxi_mmc#1, always read-only (100004-KRN-0379).
+    pub emmc: Option<usize>,
     pub a733_mmc: Option<crate::a733_mmc::Binding>,
     pub a733_gmac: Option<crate::a733_gmac::Binding>,
     /// The A733's NPU and the CCU, R_CCU and PCK-600 nodes of its power, reset and clock steps (178-KRN-0341).
@@ -274,6 +276,7 @@ pub fn platform_nodes() -> Nodes {
                 found.mmc = SUNXI_MMC.iter().find(|name| name.as_bytes() == node.compatible()).map(|&name| (index, name));
             }
             SDIO_WIFI => first(&mut found.sdio),
+            b"allwinner,sun50i-h5-emmc" => first(&mut found.emmc), // sunxi_mmc#1 (100004-KRN-0379)
             b"allwinner,sun50i-h616-emac0" => first(&mut found.emac),
             crate::emac_setup::H616_CCU | mind::nodes::H5_CCU => first(&mut found.ccu),
             crate::sunxi_codec_setup::CODEC if found.codec.is_none() => found.codec = Some((index, node.regs[0][0])),

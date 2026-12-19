@@ -14,6 +14,12 @@ aes = { version = "0.8", default-features = false }
 cmac = { version = "0.7", default-features = false }
 p256 = { version = "0.13", default-features = false, features = ["ecdh", "arithmetic"] }
 
+# The UART transport against a scripted Broadcom controller over a byte pipe (100004-BLT-0016), kept among tests/*_host.rs
+# by its name; scripts/host_tests.sh runs it here, with the crate.
+[[test]]
+name = "bt_h4_host"
+path = "../tests/bt_h4_host.rs"
+
 [profile.release]
 panic = "abort"
 opt-level = 3
