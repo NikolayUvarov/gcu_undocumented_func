@@ -456,3 +456,22 @@ printing only on exit. Test malformed frames, queue integrity, bounds
 and absence in the ordinary release. Check discovery, USB recovery
 and both physical screen samples independently. The summary does
 not establish reception or identify the cause of a dark panel.
+
+### WLFW discovery reproduced the loss of display (2026-12-19 UTC)
+
+B78 (7c577b198, paired e58a9cefc) repeated the B60 discovery stop.
+The camera showed the desktop at 15:04:57, a dark screen at
+15:05:02 and darkness again at 15:06:29. No client request to WLFW.
+The [service summary](../hwdocs/jr510-wcn3990.md) retained all runs,
+including storage I/O, firmware traffic and a service error. The error
+class alone cannot identify a cause. The next comparison should end
+before servicing the first TFTP request, keeping storage and locator
+replies. If that still loses display, bisect before storage I/O.
+
+The USB agent remained available on the dark phone. A79 restored
+the WCN-off profile at BOOT0 sequence 215 using that connection.
+The camera saw the desktop 68 s apart. All 24 trial logs from B56
+through A79 accepted USB only. Both source trees passed 182 Rust
+checks, the loader suites passed 76 and 61 tests, and AAVMF passed
+both transitions, unconfirmed and modified fallback and fsck.
+See the [board record](../docs/boards/poco-c40-wifi.md).
