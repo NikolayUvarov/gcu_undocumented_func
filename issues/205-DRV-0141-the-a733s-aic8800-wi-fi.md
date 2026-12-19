@@ -364,8 +364,9 @@ The maintainer's answers of 2026-12-19, through the coordinator:
 - Request to DRV and KRN for NVMe writes, so that keystore becomes the real path:
   `ALL/2026-12-19T1837Z-MOB-request-a733-nvme-writes-for-keystore-and-wifi-remember.md`.
 
-**Boots.** 18:50–20:5x UTC, under `board-a733.lock`, each back with `exec reboot`, restored and verified after the last
-(below). The tree is 9fa0e498d's aarch64 build, except `aic8800` as the table says.
+**Boots.** 18:50–21:30 UTC, under `board-a733.lock`, each back with `exec reboot`. After the last, p3 was written back from
+the copy taken before the round (122683392 B, `1f78fdc4…`; its first 115343360 B the original region `2f58b4fc…`) and read
+back; GPT and EFI unchanged, `UOVNEXT.BIN` 512 zero bytes, Ubuntu's services running. The tree is 9fa0e498d's aarch64 build, except `aic8800` as the table says.
 
 | Boot | aic8800 | What happened |
 |---|---|---|
@@ -383,7 +384,8 @@ The maintainer's answers of 2026-12-19, through the coordinator:
 
 **(c) Reconnect after the access point goes away: not yet seen.**
 - The maintainer was asked, through the coordinator, for three windows (19:08, 19:40–20:15, 20:30–21:30 UTC).
-- No switch-off happened in them. The station held each link with no loss: 25 min, 40 min and the last window.
+- No switch-off happened in them. The station held each link with no loss: 25 min, 40 min, and 68 min on the 5 GHz network
+  (20:22–21:30 UTC, `wlan`'s minute counts 0 dropped).
 - It waits for his reply.
 
 **(d) A start that joins by itself:** each of the three boots joined from the board's files at start, without LEG9.
