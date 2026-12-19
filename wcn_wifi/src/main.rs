@@ -430,6 +430,8 @@ fn main(info: &'static BootInfo) {
                     Err(GlinkError::NoRemoteIntent | GlinkError::TxBusy) => {}
                     Err(e) => { mind::println!("{} W5: QRTR REPLY FAILED {:?}", TAG, e); return false; }
                 }
+            } else if ONE_LOCATOR {
+                // Wait only for a locator request, even if the modem advertises WLFW first.
             } else if let Some(svc) = services.router.lookup(wlfw::SERVICE_ID, Some(1), Some(0)) {
                 if wlfw_peer.is_some_and(|old| old != svc) {
                     mind::println!("{} W6: WLFW SERVER CHANGED, STOPPING", TAG);
