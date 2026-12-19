@@ -498,3 +498,12 @@ Each source tree passed 184 Rust tests, the loader suites passed
 76 and 61 tests, and AAVMF exercised both upgrades, unconfirmed
 and modified fallback images and fsck. Keep the issue open.
 Stop before the first storage I/O for the next comparison.
+
+### Isolate the first RAM storage I/O
+
+Keep the B80 service summary and USB slot guard. Stop on the first
+modem storage I/O envelope before it can reach the RAM responder.
+Leave metadata and locator requests enabled. Treat an earlier TFTP
+request, malformed header or missing marker as inconclusive. Test
+both directions, preservation of pending replies, zero I/O and TFTP
+submissions and panel visibility after a fresh boot.
