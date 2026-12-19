@@ -57,3 +57,39 @@ device and USB path. A missing, ambiguous or intermediate sample is
 inconclusive. Even both branches active would not establish card power,
 SDHCI state or an actual sector read. The QEMU cases use synthetic
 register words in guest RAM. They exercise delay selection only.
+
+## Temporary SDCC2 host observation
+
+Build with `--sdc2-host` instead of `--sdc2-clocks`. This standalone
+diagnostic is specific to the identified nitrogen handset and the
+two SDCC2 gates in its GCC. Use only as a temporary RAM boot. It
+requires two identical samples with both gates disabled and halted,
+then enables AHB and APPS in order, polling at most 4096 times at
+each step. Only the two GCC gates are written. No change to clock
+rates, reset, pads, regulator configuration or storage is requested.
+
+After both enables read back with CLK_OFF clear, sample CAPABILITIES,
+PRESENT_STATE and POWER_CONTROL twice. Release the acquired gates in
+reverse order before the timer. The delays start after sampling.
+A synchronous fault can prevent cleanup and require a manual reset.
+
+| Seconds | Interpretation |
+|---|---|
+| 0 | Early rejection or failure to verify restoration |
+| 6 | Initial gate state unsuitable, no write |
+| 12 | At least one enable did not complete |
+| 18 | Host data unstable, implausible or busy |
+| 24 | Stable idle host, power request clear |
+| 30 | Stable idle host, power request set |
+
+The power request is the host bit, not a PMIC reading. Card presence
+is a separate GPIO on this board. This program never sends a command.
+An ambiguous timing result is inconclusive. See the board note for
+controller addresses, source references and live results.
+
+Run `python3 check_host.py` with Python bindings for Unicorn 2 and
+GNU AArch64 binutils. This additional test starts at the first host
+instruction and stops before the timer. It checks the actual binary
+against simulated register transitions, including refusal, stuck
+branches, changing host state and failure to halt. It does not model
+the interconnect, regulator voltages or signals on the board.

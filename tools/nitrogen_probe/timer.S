@@ -31,6 +31,97 @@ entry:
 
     mrs     x1, cntfrq_el0
     cbz     w1, reset
+    .ifdef SDC2_HOST
+    /* Only the two GCC branch enable bits are writable. Leave active or ambiguous branches alone. */
+    mov     w2, #6
+    movz    x5, #0x4000
+    movk    x5, #0x11, lsl #16
+    ldr     w6, [x5, #8]
+    ldr     w7, [x5, #4]
+    dsb     sy
+    ldr     w8, [x5, #8]
+    ldr     w9, [x5, #4]
+    cmp     w6, w8
+    b.ne    delay
+    cmp     w7, w9
+    b.ne    delay
+    mov     w10, #0x80000001
+    mov     w11, #0x80000000
+    and     w8, w6, w10
+    and     w9, w7, w10
+    cmp     w8, w11
+    b.ne    delay
+    cmp     w9, w11
+    b.ne    delay
+
+    .macro gate off, saved, failure
+    orr     w8, \saved, #1
+    str     w8, [x5, #\off]
+    dsb     sy
+    mov     w12, #4096
+1:  ldr     w8, [x5, #\off]
+    and     w8, w8, w10
+    cmp     w8, #1
+    b.eq    2f
+    subs    w12, w12, #1
+    b.ne    1b
+    b       \failure
+2:
+    .endm
+
+    mov     w2, #12
+    gate    8, w6, release_ahb
+    gate    4, w7, release_apps
+    /* Take two snapshots, excluding command, transfer and interrupt registers. */
+    mov     w2, #18
+    movz    x13, #0x4000
+    movk    x13, #0xc08, lsl #16
+    ldr     w14, [x13, #0x40]
+    ldr     w15, [x13, #0x24]
+    ldrb    w16, [x13, #0x29]
+    dsb     sy
+    ldr     w8, [x13, #0x40]
+    ldr     w9, [x13, #0x24]
+    ldrb    w12, [x13, #0x29]
+    dsb     sy
+    cmp     w14, w8
+    b.ne    release_apps
+    cmp     w15, w9
+    b.ne    release_apps
+    cmp     w16, w12
+    b.ne    release_apps
+    cbz     w14, release_apps
+    cmn     w14, #1
+    b.eq    release_apps
+    tst     w15, #3
+    b.ne    release_apps
+    cmp     w16, #255
+    b.eq    release_apps
+    mov     w2, #24
+    tbz     w16, #0, release_apps
+    mov     w2, #30
+
+    /* Release only the gates acquired here, in reverse order. */
+    .macro release off, saved
+    str     \saved, [x5, #\off]
+    dsb     sy
+    mov     w12, #4096
+1:  ldr     w8, [x5, #\off]
+    and     w8, w8, w10
+    cmp     w8, w11
+    b.eq    2f
+    subs    w12, w12, #1
+    b.ne    1b
+    mov     w2, wzr
+2:
+    .endm
+release_apps:
+    release 4, w7
+release_ahb:
+    release 8, w6
+    cbz     w2, reset
+    b       delay
+    .else
     .ifdef SDC2_GCC
     /* Read only the SDC2 AHB and APPS branches. No accesses to either card controller. */
     movz    x5, #(SDC2_GCC & 0xffff)
@@ -62,10 +153,11 @@ apps:
     cmp     w7, #1
     b.ne    reset
     add     w2, w2, #12
-delay:
     .else
     mov     w2, #WAIT_SECONDS
     .endif
+    .endif
+delay:
     umull   x2, w1, w2
     isb
     mrs     x3, cntvct_el0

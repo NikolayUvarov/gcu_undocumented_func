@@ -258,6 +258,24 @@ no changed or missing files and the same extra Windows metadata.
 The host released the temporary Fastboot binding. Neither a sector
 read by the RAM stage nor a MIND boot from the card has been observed.
 
+### SDCC2 host probe inputs
+
+In the same Android 10 OTA, `fdtget -t x` on the selected FDT under
+`/soc/sdhci@c084000` returns `c084000 1000` for reg, `7d 36 0` for
+cd-gpios (GPIO 54), `4e` for vdd-supply and `4f` for vdd-io-supply.
+Following the two phandles gives pm660l_l5 and pm660l_l2 respectively.
+The listed supply levels are 2950000 microvolts for VDD and
+1800000 to 2950000 for VDD IO. These are configuration values.
+The probe does not program the PMIC or infer card presence from SDHCI.
+
+The [SDCC2 gate definitions](https://github.com/torvalds/linux/blob/v6.12/drivers/clk/qcom/gcc-sdm660.c#L1927-L1954),
+[branch halt logic](https://github.com/torvalds/linux/blob/v6.12/drivers/clk/qcom/clk-branch.c#L45-L113)
+and [SDHCI registers](https://github.com/torvalds/linux/blob/v6.12/drivers/mmc/host/sdhci.h#L65-L104)
+in Linux v6.12 are hardware references (GPL-2.0 family). The
+[temporary host probe](../../tools/nitrogen_probe/README.md) requires
+bit 31 clear and bit 0 set on both branches before host reads. It
+uses a bounded poll and does not implement the Linux clock framework.
+
 ## Boot options and evidence
 
 - [Xiaomi's product sheet](https://www.mi.com/global/max3/specs/) lists

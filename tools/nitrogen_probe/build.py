@@ -40,6 +40,10 @@ def clock_image():
     return assemble("SDC2_GCC=0x114000")
 
 
+def host_image():
+    return assemble("SDC2_HOST=1")
+
+
 def wrap(image):
     tree = subprocess.check_output(["dtc", "-I", "dts", "-O", "dtb", "-Wno-unit_address_vs_reg",
                                     HERE / "nitrogen.dts"])
@@ -66,9 +70,13 @@ def boot_image(seconds):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True, help="new output directory")
-    parser.add_argument("--sdc2-clocks", action="store_true", help="build only the nitrogen GCC reader")
+    probes = parser.add_mutually_exclusive_group()
+    probes.add_argument("--sdc2-host", action="store_true", help="sample SDHCI with temporary SDCC2 gates")
+    probes.add_argument("--sdc2-clocks", action="store_true", help="build only the nitrogen GCC reader")
     args = parser.parse_args()
-    if args.sdc2_clocks:
+    if args.sdc2_host:
+        images = {"nitrogen-sdc2-host.img": wrap(host_image())}
+    elif args.sdc2_clocks:
         images = {"nitrogen-sdc2-clocks.img": wrap(clock_image())}
     else:
         images = {f"nitrogen-ram-{n}s.img": boot_image(n) for n in (3, 9)}
