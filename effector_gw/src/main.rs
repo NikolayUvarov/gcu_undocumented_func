@@ -18,7 +18,7 @@ use effector_gw::package::{self, Code, Operation, Refused};
 use effector_gw::policy::{self, Ask, Policy};
 use effector_gw::png;
 use mind::abi::{BootInfo, CAP_KIND_ENDPOINT, SLOT_APPS, SLOT_DISPLAY, SLOT_FILE, SLOT_LIFECYCLE, SLOT_LOG, SLOT_SYSINFO, SLOT_UPDATE, SLOT_VFS};
-use mind::effector::{BADGE_OWNER, BADGE_SESSION, GATEWAY_DIR, LIVE_GATEWAY_DIR, POLICY_FILE, SLOT_READER};
+use mind::effector::{BADGE_BENCH, BADGE_OWNER, BADGE_SESSION, GATEWAY_DIR, LIVE_GATEWAY_DIR, POLICY_FILE, SLOT_READER};
 use mind::idl::codec::{List, Text};
 use mind::idl::effector as wit;
 use mind::idl::{display, init, log, sysinfo, update, vfs};
@@ -483,7 +483,12 @@ impl Machine for Host {
 
     fn update_state(&mut self) -> Option<UpdateState> {
         if !present(SLOT_UPDATE) { return None; }
-        let s = update::status(Endpoint(SLOT_UPDATE)).ok()?;
+        let begun = mind::time::uptime_ms();
+        let s = update::status(Endpoint(SLOT_UPDATE));
+        // A busy updater answers late, and the session waits for it (801-EFF-0039): said when over 2 s.
+        let took = mind::time::uptime_ms() - begun;
+        if took >= 2000 { mind::println!("[EFFECTOR_GW] THE UPDATER'S STATUS TOOK {} MS", took); }
+        let s = s.ok()?;
         Some(UpdateState { slot: s.slot, trial: s.trial, running: s.running, recorded: s.recorded, confirmed: s.confirmed, staged: s.staged, failure: String::from(s.failure.as_str()) })
     }
 
@@ -625,12 +630,17 @@ fn main(_info: &'static BootInfo) {
         }
         let Ok(request) = Endpoint::SERVICE.recv_timeout(RECEIVED, MARK_MS as u32) else { continue };
         if !request.is_call { continue; }
-        let badge = match request.badge { BADGE_SESSION => Badge::Session, BADGE_OWNER => Badge::Owner, _ => Badge::Other };
+        let badge = match request.badge { BADGE_SESSION => Badge::Session, BADGE_OWNER => Badge::Owner, BADGE_BENCH => Badge::Bench, _ => Badge::Other };
         let (req, reply) = match wit::decode(&request, RECEIVED, scratch) {
             Ok(r) => r,
             Err(e) => { mind::println!("[EFFECTOR_GW] A REQUEST NOT READ (BADGE {}): {:?}", request.badge, e); continue; }
         };
         let m: &mut dyn Machine = &mut host;
+        // A transfer a stopped session left open is dropped when its successor calls (801-EFF-0039).
+        if badge == Badge::Session {
+            gw.called_by(request.sender);
+            if gw.drop_abandoned(m, &|pid| mind::process::alive(pid)) { mind::println!("[EFFECTOR_GW] A TRANSFER WHOSE SESSION ENDED WAS DROPPED"); }
+        }
         let _ = match req {
             wit::Request::Status => {
                 let s = gw.status(m);
@@ -726,6 +736,21 @@ fn main(_info: &'static BootInfo) {
             }
             // Where the private state is, and whether it outlives the boot (205-EFF-0042): any client may ask.
             wit::Request::State => wit::reply_state(reply, &place),
+            // The heartbeat's `reboot_allowed` (750-EFF-0044): the policy's word, with init's client to ask.
+            wit::Request::RebootAllowed => wit::reply_reboot_allowed(reply, gw.reboot_allowed(badge) && present(SLOT_LIFECYCLE)),
+            // The heartbeat's offer of single-use LAN operations (750-EFF-0046): the policy's word.
+            wit::Request::DirectAllowed => wit::reply_direct_allowed(reply, gw.direct_allowed(badge)),
+            // Bench lines (100005-EFF-0049): the session puts one and asks for its answer; a bench program takes and answers.
+            wit::Request::BenchPut { origin: o, line } => wit::reply_bench_put(reply, gw.bench_put(m, badge, &origin(&o), line.as_str()).map_err(error)),
+            wit::Request::BenchResult { id } => {
+                let answer = gw.bench_result(m, badge, id);
+                wit::reply_bench_result(reply, answer.as_deref().map_err(|f| error(*f)))
+            }
+            wit::Request::BenchTake => {
+                let taken = gw.bench_take(m, badge).map(|(id, line)| wit::BenchLine { id, line: Text::new(&line).unwrap_or_default() });
+                wit::reply_bench_take(reply, taken.as_ref().map_err(|f| error(*f)))
+            }
+            wit::Request::BenchAnswer { id, answer } => wit::reply_bench_answer(reply, gw.bench_answer(m, badge, id, answer.as_str()).map_err(error)),
             wit::Request::ReloadPolicy => {
                 let summary = gw.reload_policy(m, badge).map(|(version, sha, rules, read_ms)| wit::PolicySummary { version, sha256: hex(&sha), rules, read_ms });
                 wit::reply_reload_policy(reply, summary.as_ref().map_err(|f| error(*f)))

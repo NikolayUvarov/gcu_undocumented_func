@@ -61,6 +61,61 @@ index 6e05b2fe..47fabff0 100644
  
  	if (desc->blksz == 512) {
  		info->size *= 4;
+diff --git a/drivers/fastboot/fb_command.c b/drivers/fastboot/fb_command.c
+index 18d86988..96acb53a 100644
+--- a/drivers/fastboot/fb_command.c
++++ b/drivers/fastboot/fb_command.c
+@@ -47,6 +47,7 @@ static void oem_console(char *, char *);
+ static void oem_board(char *, char *);
+ static void run_ucmd(char *, char *);
+ static void run_acmd(char *, char *);
++static void upload(char *, char *);
+ 
+ static const struct {
+ 	const char *command;
+@@ -128,6 +129,10 @@ static const struct {
+ 		.command = "ACmd",
+ 		.dispatch = CONFIG_IS_ENABLED(FASTBOOT_UUU_SUPPORT, (run_acmd), (NULL))
+ 	},
++	[FASTBOOT_COMMAND_UPLOAD] = {
++		.command = "upload",
++		.dispatch = upload
++	},
+ };
+ 
+ /**
+@@ -195,6 +200,31 @@ void fastboot_multiresponse(int cmd, char *response)
+ 	}
+ }
+ 
++/* MIND: the size the last "upload" named. */
++static u32 upload_bytes;
++
++u32 fastboot_upload_size(void)
++{
++	return upload_bytes;
++}
++
++/**
++ * upload() - Send ${fastboot_upload_size} (hex) bytes from the buffer's start, as `fastboot get_staged` reads them
++ *
++ * @cmd_parameter: Pointer to command parameter
++ * @response: Pointer to fastboot response buffer
++ */
++static void upload(char *cmd_parameter, char *response)
++{
++	upload_bytes = env_get_hex("fastboot_upload_size", 0);
++	if (!upload_bytes || upload_bytes > fastboot_buf_size) {
++		upload_bytes = 0;
++		fastboot_fail("nothing staged to upload", response);
++		return;
++	}
++	fastboot_response("DATA", response, "%08x", upload_bytes);
++}
++
+ /**
+  * okay() - Send bare OKAY response
+  *
 diff --git a/drivers/mmc/Kconfig b/drivers/mmc/Kconfig
 index f9f7aa5c..7328df73 100644
 --- a/drivers/mmc/Kconfig
@@ -94,3 +149,264 @@ index a23336d7..ecb2a318 100644
  obj-$(CONFIG_MMC_SDHCI_CADENCE)		+= sdhci-cadence.o
  obj-$(CONFIG_MMC_SDHCI_CADENCE)		+= sdhci-cadence6.o
  obj-$(CONFIG_MMC_SDHCI_CV1800B)		+= cv1800b_sdhci.o
+diff --git a/drivers/usb/gadget/dwc2_udc_otg.c b/drivers/usb/gadget/dwc2_udc_otg.c
+index 570fed34..85b2a2d4 100644
+--- a/drivers/usb/gadget/dwc2_udc_otg.c
++++ b/drivers/usb/gadget/dwc2_udc_otg.c
+@@ -863,7 +863,8 @@ static struct dwc2_udc memory = {
+ 
+ 	.ep[2] = {
+ 		.ep = {
+-			.name = "ep2out-bulk",
++			/* MIND: the JR510's DWC2 has its OUT endpoints from 8 (GHWCFG4: 7 IN), as its stock fastboot uses. */
++			.name = IS_ENABLED(CONFIG_TARGET_JR510) ? "ep8out-bulk" : "ep2out-bulk",
+ 			.ops = &dwc2_ep_ops,
+ 			.caps = {
+ 				.type_bulk = 1,
+@@ -872,7 +873,7 @@ static struct dwc2_udc memory = {
+ 		},
+ 		.dev = &memory,
+ 
+-		.bEndpointAddress = USB_DIR_OUT | 2,
++		.bEndpointAddress = USB_DIR_OUT | (IS_ENABLED(CONFIG_TARGET_JR510) ? 8 : 2),
+ 		.bmAttributes = USB_ENDPOINT_XFER_BULK,
+ 
+ 		.ep_type = ep_bulk_in,
+diff --git a/drivers/usb/gadget/dwc2_udc_otg_xfer_dma.c b/drivers/usb/gadget/dwc2_udc_otg_xfer_dma.c
+index 5a7f50eb..95b1c90b 100644
+--- a/drivers/usb/gadget/dwc2_udc_otg_xfer_dma.c
++++ b/drivers/usb/gadget/dwc2_udc_otg_xfer_dma.c
+@@ -175,9 +175,20 @@ static int setdma_tx(struct dwc2_ep *ep, struct dwc2_request *req)
+ 	return length;
+ }
+ 
++/* MIND: the endpoint whose number is `num`, not the array's index: the JR510's bulk OUT is 8 (100005-MOB-0031). */
++static struct dwc2_ep *ep_by_num(struct dwc2_udc *dev, u8 num)
++{
++	int i;
++
++	for (i = 0; i < DWC2_MAX_ENDPOINTS; i++)
++		if ((dev->ep[i].bEndpointAddress & 0xF) == num)
++			return &dev->ep[i];
++	return &dev->ep[0];
++}
++
+ static void complete_rx(struct dwc2_udc *dev, u8 ep_num)
+ {
+-	struct dwc2_ep *ep = &dev->ep[ep_num];
++	struct dwc2_ep *ep = ep_by_num(dev, ep_num);
+ 	struct dwc2_request *req = NULL;
+ 	u32 ep_tsr = 0, xfer_size = 0, is_short = 0;
+ 
+@@ -250,7 +261,7 @@ static void complete_rx(struct dwc2_udc *dev, u8 ep_num)
+ 
+ static void complete_tx(struct dwc2_udc *dev, u8 ep_num)
+ {
+-	struct dwc2_ep *ep = &dev->ep[ep_num];
++	struct dwc2_ep *ep = ep_by_num(dev, ep_num);
+ 	struct dwc2_request *req;
+ 	u32 ep_tsr = 0, xfer_size = 0, is_short = 0;
+ 	u32 last;
+@@ -326,7 +337,7 @@ static void complete_tx(struct dwc2_udc *dev, u8 ep_num)
+ 
+ static inline void dwc2_udc_check_tx_queue(struct dwc2_udc *dev, u8 ep_num)
+ {
+-	struct dwc2_ep *ep = &dev->ep[ep_num];
++	struct dwc2_ep *ep = ep_by_num(dev, ep_num);
+ 	struct dwc2_request *req;
+ 
+ 	debug_cond(DEBUG_IN_EP,
+@@ -868,7 +879,7 @@ static int dwc2_ep0_write(struct dwc2_udc *dev)
+ static int dwc2_udc_get_status(struct dwc2_udc *dev,
+ 		struct usb_ctrlrequest *crq)
+ {
+-	u8 ep_num = crq->wIndex & 0x3;
++	u8 ep_num = crq->wIndex & 0xF;
+ 	u16 g_status = 0;
+ 
+ 	debug_cond(DEBUG_SETUP != 0,
+@@ -896,7 +907,7 @@ static int dwc2_udc_get_status(struct dwc2_udc *dev,
+ 			return 1;
+ 		}
+ 
+-		g_status = dev->ep[ep_num].stopped;
++		g_status = ep_by_num(dev, ep_num)->stopped;
+ 		debug_cond(DEBUG_SETUP != 0,
+ 			   "\tGET_STATUS: USB_RECIP_ENDPOINT, g_stauts = %d\n",
+ 			   g_status);
+@@ -1382,17 +1393,17 @@ static void dwc2_ep0_setup(struct dwc2_udc *dev)
+ 			break;
+ 
+ 		case USB_REQ_CLEAR_FEATURE:
+-			ep_num = usb_ctrl->wIndex & 0x3;
++			ep_num = usb_ctrl->wIndex & 0xF;
+ 
+-			if (!dwc2_udc_clear_feature(&dev->ep[ep_num].ep))
++			if (!dwc2_udc_clear_feature(&ep_by_num(dev, ep_num)->ep))
+ 				return;
+ 
+ 			break;
+ 
+ 		case USB_REQ_SET_FEATURE:
+-			ep_num = usb_ctrl->wIndex & 0x3;
++			ep_num = usb_ctrl->wIndex & 0xF;
+ 
+-			if (!dwc2_udc_set_feature(&dev->ep[ep_num].ep))
++			if (!dwc2_udc_set_feature(&ep_by_num(dev, ep_num)->ep))
+ 				return;
+ 
+ 			break;
+diff --git a/drivers/usb/gadget/f_fastboot.c b/drivers/usb/gadget/f_fastboot.c
+index 8df0e3f3..47400db7 100644
+--- a/drivers/usb/gadget/f_fastboot.c
++++ b/drivers/usb/gadget/f_fastboot.c
+@@ -14,6 +14,7 @@
+ #include <env.h>
+ #include <errno.h>
+ #include <fastboot.h>
++#include <fastboot-internal.h>
+ #include <log.h>
+ #include <malloc.h>
+ #include <linux/printk.h>
+@@ -485,6 +486,27 @@ static void rx_handler_dl_image(struct usb_ep *ep, struct usb_request *req)
+ 	usb_ep_queue(ep, req, 0);
+ }
+ 
++/* MIND: the upload's next 4 KiB after each IN transfer, then OKAY. */
++static u32 upload_offset;
++static void tx_handler_ul_image(struct usb_ep *ep, struct usb_request *req)
++{
++	u32 size = fastboot_upload_size(), chunk;
++
++	if (req->status != 0) {
++		printf("Upload: bad status %d at %u of %u\n", req->status, upload_offset, size);
++		fastboot_func->in_req->complete = fastboot_complete;
++		return;
++	}
++	if (upload_offset < size) {
++		chunk = min_t(u32, size - upload_offset, EP_BUFFER_SIZE);
++		fastboot_tx_write((const char *)fastboot_buf_addr + upload_offset, chunk);
++		upload_offset += chunk;
++		return;
++	}
++	fastboot_func->in_req->complete = fastboot_complete;
++	fastboot_tx_write_str("OKAY");
++}
++
+ static void do_exit_on_complete(struct usb_ep *ep, struct usb_request *req)
+ {
+ 	g_dnl_trigger_detach();
+@@ -552,7 +574,10 @@ static void rx_handler_command(struct usb_ep *ep, struct usb_request *req)
+ 		}
+ 	}
+ 
+-	if (!strncmp("DATA", response, 4)) {
++	if (!strncmp("DATA", response, 4) && cmd == FASTBOOT_COMMAND_UPLOAD) {
++		upload_offset = 0;
++		fastboot_func->in_req->complete = tx_handler_ul_image;
++	} else if (!strncmp("DATA", response, 4)) {
+ 		req->complete = rx_handler_dl_image;
+ 		req->length = rx_bytes_expected(ep);
+ 	}
+diff --git a/drivers/usb/host/dwc2.c b/drivers/usb/host/dwc2.c
+index 16f21fa9..d79f6cc0 100644
+--- a/drivers/usb/host/dwc2.c
++++ b/drivers/usb/host/dwc2.c
+@@ -28,6 +28,17 @@
+ #include "../common/dwc2_core.h"
+ #include "dwc2.h"
+ 
++/*
++ * MIND (100005-MOB-0044): the POCO C40's board code may change the core's host settings, for a run that tries them
++ * one after another: after the core's set-up (stage 0), after the host's (1), after each root port reset (2).
++ */
++__weak void mind_dwc2_knobs(void *regs, int stage)
++{
++}
++
++/* MIND: the first failed transactions after each start are printed with the channel's registers. */
++static int mind_dwc2_said;
++
+ /* Use only HC channel 0. */
+ #define DWC2_HC_CHANNEL			0
+ 
+@@ -675,6 +686,7 @@ static int dwc_otg_submit_rh_msg_out(struct dwc2_priv *priv,
+ 			clrsetbits_le32(&regs->host_regs.hprt0, HPRT0_W1C_MASK, HPRT0_RST);
+ 			mdelay(50);
+ 			clrbits_le32(&regs->host_regs.hprt0, HPRT0_W1C_MASK | HPRT0_RST);
++			mind_dwc2_knobs(regs, 2);
+ 			break;
+ 
+ 		case USB_PORT_FEAT_POWER:
+@@ -731,8 +743,12 @@ int wait_for_chhltd(struct dwc2_hc_regs *hc_regs, u32 *sub, u8 *toggle)
+ 
+ 	ret = wait_for_bit_le32(&hc_regs->hcint, HCINTMSK_CHHLTD, true,
+ 				2000, false);
+-	if (ret)
++	if (ret) {
++		if (mind_dwc2_said++ < 8)
++			printf("dwc2: the channel did not halt: HCCHAR %08x HCSPLT %08x HCINT %08x\n",
++			       readl(&hc_regs->hcchar), readl(&hc_regs->hcsplt), readl(&hc_regs->hcint));
+ 		return ret;
++	}
+ 
+ 	hcint = readl(&hc_regs->hcint);
+ 	hctsiz = readl(&hc_regs->hctsiz);
+@@ -749,6 +765,9 @@ int wait_for_chhltd(struct dwc2_hc_regs *hc_regs, u32 *sub, u8 *toggle)
+ 		return -EAGAIN;
+ 
+ 	debug("%s: Error (HCINT=%08x)\n", __func__, hcint);
++	if (mind_dwc2_said++ < 8)
++		printf("dwc2: HCINT %08x HCCHAR %08x HCSPLT %08x HCTSIZ %08x\n", hcint, readl(&hc_regs->hcchar),
++		       readl(&hc_regs->hcsplt), hctsiz);
+ 	return -EINVAL;
+ }
+ 
+@@ -1108,17 +1127,21 @@ static int dwc2_init_common(struct udevice *dev, struct dwc2_priv *priv)
+ #endif
+ 
+ 	dwc_otg_core_init(dev);
++	mind_dwc2_knobs(regs, 0);
++	mind_dwc2_said = 0;
+ 
+ 	if (usb_get_dr_mode(dev_ofnode(dev)) == USB_DR_MODE_PERIPHERAL) {
+ 		dev_dbg(dev, "USB device %s dr_mode set to %d. Skipping host_init.\n",
+ 			dev->name, usb_get_dr_mode(dev_ofnode(dev)));
+ 	} else {
+ 		dwc_otg_core_host_init(dev, regs);
++		mind_dwc2_knobs(regs, 1);
+ 	}
+ 
+ 	clrsetbits_le32(&regs->host_regs.hprt0, HPRT0_W1C_MASK, HPRT0_RST);
+ 	mdelay(50);
+ 	clrbits_le32(&regs->host_regs.hprt0, HPRT0_W1C_MASK | HPRT0_RST);
++	mind_dwc2_knobs(regs, 2);
+ 
+ 	for (i = 0; i < MAX_DEVICE; i++) {
+ 		for (j = 0; j < MAX_ENDPOINT; j++) {
+diff --git a/include/fastboot.h b/include/fastboot.h
+index b106d617..041d6b99 100644
+--- a/include/fastboot.h
++++ b/include/fastboot.h
+@@ -53,6 +53,7 @@ enum {
+ 	FASTBOOT_COMMAND_OEM_BOARD,
+ 	FASTBOOT_COMMAND_ACMD,
+ 	FASTBOOT_COMMAND_UCMD,
++	FASTBOOT_COMMAND_UPLOAD,
+ 	FASTBOOT_COMMAND_COUNT
+ };
+ 
+@@ -163,6 +164,13 @@ int fastboot_handle_command(char *cmd_string, char *response);
+  */
+ u32 fastboot_data_remaining(void);
+ 
++/**
++ * fastboot_upload_size() - bytes the last "upload" sends from the buffer's start
++ *
++ * Return: the size its DATA response named
++ */
++u32 fastboot_upload_size(void);
++
+ /**
+  * fastboot_data_download() - Copy image data to fastboot_buf_addr.
+  *

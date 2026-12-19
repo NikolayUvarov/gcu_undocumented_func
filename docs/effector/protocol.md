@@ -1,6 +1,6 @@
 # MIND Core's Effector agent contract 1.4
 
-**Status:** implementation contract, 2026-10-15; 1.1 and 1.2 on 2026-10-22, 1.3 on 2026-10-29, 1.4 on 2026-10-30 (below). No real-machine compatibility is claimed.
+**Status:** implementation contract, 2026-10-15; 1.1 and 1.2 on 2026-10-22, 1.3 on 2026-10-29, 1.4 on 2026-10-30; the server's native contract 1.6, its reboot, and single-use LAN operations (direct_v1) on 2026-12-16 (below). No real-machine compatibility is claimed.
 **Task:** [750-EFF-0001](../../issues/750-EFF-0001-protocol-contract.md).
 Publishing this subset was approved by the maintainer on 2026-10-09
 ([owner decision](../../issues-human/README.md#7-an-effector-server-for-mind-core)).
@@ -60,6 +60,13 @@ Everything 1.1 did stays.
 - **Time by the server (801-EFF-0027).** The agent keeps the offset of each answer's `Date` from its own clock, and judges a command's term, the ACK's retries and the journal by the server's time. An RTC in local time, or one hours or years off, then runs every command. The heartbeat's `agent_time` stays the device's own.
 - **The trial's word (801-EFF-0031).** The agent tells `init` how far it got: `started`, `no-network`, `no-tls`, `refused`, then `accepted` on the first heartbeat the server accepts, which confirms a trial boot (801-KRN-0242).
 - **The last heartbeat when `init` stops it (750-EFF-0006).** A worker of the session waits for `init`'s stop notice (`init.wit` 1.12), which `init` takes from any holder of the agent's notice client while the agent runs (750-KRN-0248). On it, the session sends one heartbeat with `system_state` `shutting_down` and ends within the notice's 2 s. A worker `init` refuses tells the session, which logs it; that stop then sends no `shutting_down` heartbeat.
+- **Heartbeats during long actions (801-EFF-0039).** A worker of the session sends the session's heartbeat every period while the session is held in a download, a gateway write, an update's staging or the updater's state. Its `busy` names the command in hand, and it carries no `agent_time`.
+  - **What the worker holds:** copies of the session's flow, `tls` and `parse` clients, its own TLS session pinned as the session's is, and a page shared with the session. It has no journal, gateway, update or file client.
+  - **When it sends:** only while the session says it is in such an action, and only while the session's progress (bytes moved, a gateway call answered) is under 60 s old. A hung session is not shown alive.
+  - **When the session stops** (`init`'s notice, or `shutting_down` before a restart it knows of), the worker starts no request after that. If one of its requests is already on the way, the session ends the worker first (a worker descends from the session, so no control privilege is needed). Then it sends its own `shutting_down`, so no heartbeat of the worker's can follow it. The log says `THE HEARTBEAT WORKER'S REQUEST WAS ON THE WAY: THE WORKER ENDED FIRST`.
+  - **A worker that ends otherwise** is started again 5 s later. The pause doubles while it keeps ending, up to 10 minutes, and goes back to 5 s after a worker that ran 10 minutes. The log says `THE HEARTBEAT WORKER ENDED (REASON …)` and `STARTS AGAIN IN N S`.
+  - **The bound:** a worker that ends during an action leaves the rest of that action without heartbeats, as before this task. The session sees its end once the action is over.
+- **A transfer left open by a session that ended (801-EFF-0039).** The gateway keeps one transfer at a time and remembers the PID of the session that opened it. Suppose `init` stops or restarts the agent mid-transfer: a delivery, a file or log going out, a package or a release coming in. When the next session calls, the gateway drops that transfer if the session that opened it no longer runs. It discards the temporary file and audits `transfer of pid N` `abandoned` under the command. The log says `[EFFECTOR_GW] A TRANSFER WHOSE SESSION ENDED WAS DROPPED`. Before this, every later transfer was refused `busy` until the gateway itself restarted.
 - **The agent stays reachable (801-EFF-0028).**
   - With no answer from the server for `restart-after` (300 s unless `effector.conf` says otherwise), the agent ends itself, and `init` starts it again. That gives it new clients of `tls` and `parse` and a new connection, so a restarted service does not lose the server. It does not give a new flow grant: `init` keeps the one it took at boot (MC-3.13), so the owner's `netpolicy` line must cover the whole mode ([README](README.md)). It does not end while a measurement runs or the machine restarts on purpose.
   - Meanwhile the gateway's mark stays grey on the screen. The log says each try and why, and `THE SERVER ANSWERS AGAIN, AFTER N S` once it does.
@@ -307,6 +314,63 @@ them are not kept for ever:
   its first result; the reviewed fixture refuses the different repeat with 409.
 - **The action never runs again.** A result lost before its first ACK ended is
   still answered `failed` with `io`, as the loss it is.
+
+### The native reboot (the server's contract 1.6, 750-EFF-0044)
+
+The Effector server's task 114 (`server/agent_protocol.md`, "Перезагрузка и нативный контракт MIND 1.6", sst-test-deploy 173fc8a) adds a typed `reboot` operation. The server sends it only to an agent that says the fields below.
+
+- **Every heartbeat** carries:
+  - `native_contract: "1.6"`;
+  - `boot_id`, when this boot has one: 1 to 128 letters, digits, `.`, `-` or `_`, the same across the agent's restarts and new at each boot;
+  - `reboot_allowed`: the owner's `reboot on`, from the gateway's `reboot-allowed` (`effector.wit` 2.2). It is never true without a `boot_id`;
+  - `update_trial_pending`: an update waits for its answer, or this boot's trial is not confirmed yet.
+- **The boot ID.**
+  - On a Live boot it is `mind-live-` followed by 16 random hex digits, kept in the agent's private directory in `ram:`, so it is gone at the next boot.
+  - Elsewhere it is `mind-boot-N`, after `init`'s number of this boot's log (`log:bootN.log`).
+  - With neither, none is sent, and the server refuses the operation as unsupported.
+- **A poll's `reboot`** (`program_name` and `new_hostport` empty):
+  - **Refused:** when the program field is set, the boot has no ID, or the policy does not allow it now, the answer is `{"status":"denied","error":"reboot not allowed by the owner"}`.
+  - **Admitted:** the agent journals and sends `{"status":"accepted","boot_id":OLD}`.
+    - Only once that ACK is taken (HTTP 200) is the gateway asked. The gateway admits the restart again under the policy, audits it, and asks `init` 2 s later.
+    - A refused restart is sent as `{"status":"failed","error":"orderly restart refused: …"}`.
+    - No `completed` follows. The server completes the operation when a running heartbeat of the same agent, or of its `expect_agent_id`, names a new boot ID.
+- **The older trigger stays:** `exec_v1` with the command `reboot`, under the same `reboot on`.
+
+### Single-use LAN operations (direct_v1, the server's task 115; 750-EFF-0046)
+
+The Effector server's `docs/direct-lan.md` and `build/direct_lan.py`: one admitted operation's bytes go directly between the executor and the agent over a private network, under the server's admission, reservation and audit. It is the same client as the Linux and Windows 11 agents use.
+
+- **The owner's setup.** All three are needed; without them the heartbeat has no `direct` and the regular path stays.
+  - `direct A.B.C.D:PORT` in `effector.conf`: a private IPv4 of this machine (10/8, 172.16/12, 192.168/16), and a port of 1024 or more;
+  - `direct on` in the policy (`effector.wit` 2.3's `direct-allowed`), with the `deliver` and `collect` roots and `max-bytes` that the files need (at most 1 GiB);
+  - `listen effector tcp PORT from EXECUTOR/32` in `netpolicy.txt`.
+- **The offer.** The heartbeat carries `direct: {address, port, certificate_sha256}`.
+  - It is sent only while the address is an up card's, and is looked at every 10 s.
+  - **The certificate** is the device certificate, which `tls`'s server role presents. Its key never leaves the key service.
+  - **The pin is stable across restarts,** unlike the Linux agent's. The owner reads it with `tls cert` (the SHA-256 of its DER).
+  - **The device key is Ed25519,** so the executor's TLS 1.3 client must offer Ed25519. Python's `ssl` on OpenSSL 1.1.1+ does.
+- **A `direct_v1` command** (`operation` `exec`, `collect_file` or `deliver_file`; `new_hostport`; `direct {peer, key_sha256, certificate_sha256}`) runs in this order:
+  1. **Checks:** the peer must be on the card's subnet and the pin ours. Then the server's authority is asked: `direct_check: true` on `/api/commands/ack`, answered `direct_active`. On a dropped kept connection it is asked once more on a new one.
+  2. **One listener** through `tls` (a client badged `BADGE_TLS_LISTEN`, 750-NET-0124), for the peer alone. A connection from any other address is closed.
+  3. **One `POST /direct/{id}`** whose `X-Effector-Local-Key` hashes to `key_sha256`. A wrong one is answered 403, and the listener waits on. After the right one, the listener closes, so a replay finds no one.
+  4. **The authority again** at the request, every 3 s while bytes move, and before a delivery is committed.
+  5. **The operation:**
+     - `exec` runs what the agent runs: `health`;
+     - `deliver_file` streams the body into the gateway's delivery;
+     - `collect_file` streams the gateway's file back with `Content-Length` and `X-Content-Sha256`, hashing it as it goes.
+  6. **The outcome is the command's answer,** sent by the usual ACK. A delivery's or collection's answer is `{"path","status":"completed","exit_code":0,"direct":true,"size","sha256"}`.
+- **The refusals** are the Linux agent's codes: `invalid_direct_request`, `direct_not_authorized`, `direct_bind_failed`, `direct_unreachable_or_firewall` (no valid request within 20 s), `direct_cancelled_or_expired` and `direct_source_changed`.
+
+### panelgrid's controls (100005-EFF-0049, for 100005-MOB-0078)
+
+- **The operation:** the server's existing `exec_v1`, whose command is `panelgrid` followed by one command line of panelgrid's (100005-APP-0213): `list`, `start --screen NAME`, `show …`, `phase`, `hold`, `next`, `prev`, `play …`, `status` or `stop`, with `--session N` and `--seq N`.
+- **What the agent does with it:** it hands the line to the gateway (`effector.wit` 2.4's `bench-put`), only under the owner's `bench on`, and audited.
+- **What the program does:** it takes the line through its own client, badged `BADGE_BENCH` (`bench-take`), and answers it (`bench-answer`).
+- **The result** is that one-line answer as `stdout`: exit 0 for `OK …`, 1 for `REFUSED: …`.
+  - A line nobody answers within 30 s is `expired`.
+  - One line waits at a time; another is `busy`.
+- **A repeated delivery** gets the saved answer, and the line is not handed again. A line repeated by the server under a new command ID is panelgrid's `--seq` to tell apart.
+- **Nothing else crosses:** no shell, no photo, no setting.
 
 ## Bounds and errors
 

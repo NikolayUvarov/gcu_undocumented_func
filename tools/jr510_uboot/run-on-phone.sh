@@ -4,6 +4,7 @@
 # come back to the stock fastboot by itself.
 #
 # Usage: tools/jr510_uboot/run-on-phone.sh SOURCE [options]
+#        tools/jr510_uboot/run-on-phone.sh --fetch-log [--label TEXT]   (the last run's log only, nothing written)
 #   SOURCE              a tree with a built aarch64_root/ (./04_make_usb_image_aarch64.sh or 02_build.sh made it), a
 #                       directory of the volume's files, or a MIND aarch64 disk image (.img)
 #   --minutes N         MIND restarts after N minutes, into fastboot (default 10; 0: it stays, and coming back needs hands)
@@ -11,9 +12,23 @@
 #   --mode iso|mbr      iso (default): a live boot from memory; mbr: a disk, so MIND looks for its volume on its disks
 #   --sd                U-Boot powers and reads the microSD before MIND (the SD host then starts as U-Boot left it)
 #   --usbhost           U-Boot starts USB host mode before MIND (an OTG adapter in the phone: hands)
-#   --gadget N          U-Boot runs its own fastboot (18d1:4ee0) for N s before MIND; the script reads its console
+#   --usbtest           U-Boot tries the USB host's variants before MIND, its parts A and B (100005-MOB-0044, hands)
+#   --swap              write, but do not restart: the phone has one USB-C port, so the maintainer takes the PC's cable
+#                       out, puts the OTG adapter in and restarts the phone himself (Power held about 10 s); the script
+#                       holds the lock and waits up to --swap-minutes (default 90) for the phone to leave and come back
+#                       to the stock fastboot, the cable back in (100005-MOB-0040). Not with --gadget, --log or --stage
+#   --gadget N          U-Boot runs its own fastboot (product jr510) for N s before MIND; the script reads its console
+#   --log               after the run, fetch MIND's log (100005-MOB-0031): the phone is restarted from the stock
+#                       fastboot into U-Boot, whose own fastboot sends the MIND-LOG blocks a warm reset kept in the
+#                       ramoops range (`fastboot get_staged`); it then returns to the stock fastboot. Implies
+#                       --gadget 60 unless --gadget is given (attaching to WSL takes 10-20 s). The text lands in the run's directory as mind-log.txt,
+#                       and what the RAM held from before the run (the last run's log) as previous-log.txt
 #   --stage             write nothing: send the volume to U-Boot's own fastboot, which boots it from RAM (needs a
 #                       vendor_boot_a written earlier with --gadget N)
+#   --no-wm             no data/wm.conf in the volume (by default wm starts with the aquarium once the autorun ends,
+#                       so only with --minutes 0 or an autorun that does not restart: 100005-MOB-0043)
+#   --firmware          add the touch panel's proprietary firmware from proprietary/firmware/ (the image is then for
+#                       this phone alone, never published; ramvol.py checks the files against their pins)
 #   --uboot IMG         write IMG (build.sh's uboot-jr510.img) to boot_a first
 #   --no-wait           do not wait for fastboot to come back
 #   --timeout S         seconds to wait beyond the N minutes (default 240)
@@ -23,21 +38,26 @@
 # agents do. Each run leaves its image, run.json and log in ~/.local/share/mind-bench/poco/runs/<UTC>-<label>/.
 # Writes only boot_a (with --uboot) and vendor_boot_a; never set_active, never another partition.
 set -euo pipefail
+umask 077
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FASTBOOT="${FASTBOOT:-/home/un/Android/platform-tools/fastboot}"
 BENCH="$HOME/.local/share/mind-bench/poco"
 LOCK="${MIND_POCO_LOCK:-$BENCH/phone.lock}"
-BUSID="${MIND_POCO_BUSID:-10-2}"
+# The phone's busid: MIND_POCO_BUSID, else the line with its USB IDs (busids change when LEG9 restarts).
+BUSID="${MIND_POCO_BUSID:-}"
 STOCK_ID="31ef:4ee0"  # the phone's bootloader in fastboot; the tablet on the same port is 0bb4:0c01
-UBOOT_ID="18d1:4ee0"  # our U-Boot's own fastboot (CONFIG_USB_GADGET_VENDOR_NUM/PRODUCT_NUM)
+# Our U-Boot's own fastboot: the same IDs and serial number since 100005-MOB-0031, so Windows shares it with WSL as it
+# does the stock one (18d1:4ee0 before, which needed an administrator's `usbipd bind`); `getvar product` tells them apart.
+UBOOT_ID="31ef:4ee0"
 UBOOT_BUF=B0000000    # CONFIG_FASTBOOT_BUF_ADDR
 
 die() { echo "run-on-phone: $*" >&2; exit 1; }
 [[ $# -ge 1 ]] || die "SOURCE missing (the usage is at the top of the script)"
 SOURCE="$1"; shift
 MINUTES=10; AUTORUN=""; MODE=iso; UBOOT=""; WAIT=1; EXTRA=240; LABEL=run; BUILD_ONLY=0
-SD=0; USBHOST=0; GADGET=0; STAGE=0
+SD=0; USBHOST=0; GADGET=""; STAGE=0; LOG=0; FETCH_ONLY=0; NO_WM=0; FIRMWARE=0; SWAP=0; SWAP_MINUTES=90
+[[ $SOURCE == --fetch-log ]] && { FETCH_ONLY=1; LABEL=log; }
 while (($#)); do
     case "$1" in
         --minutes) MINUTES="${2:?}"; shift 2 ;;
@@ -45,7 +65,13 @@ while (($#)); do
         --mode) MODE="${2:?}"; shift 2 ;;
         --sd) SD=1; shift ;;
         --usbhost) USBHOST=1; shift ;;
+        --no-wm) NO_WM=1; shift ;;
+        --firmware) FIRMWARE=1; shift ;;
+        --usbtest) USBHOST=2; shift ;;
+        --swap) SWAP=1; shift ;;
+        --swap-minutes) SWAP_MINUTES="${2:?}"; shift 2 ;;
         --gadget) GADGET="${2:?}"; shift 2 ;;
+        --log) LOG=1; shift ;;
         --stage) STAGE=1; shift ;;
         --uboot) UBOOT="$(realpath "${2:?}")"; shift 2 ;;
         --no-wait) WAIT=0; shift ;;
@@ -56,46 +82,71 @@ while (($#)); do
     esac
 done
 [[ $LABEL =~ ^[A-Za-z0-9._-]+$ ]] || die "--label: letters, digits, . _ - only"
+((LOG)) && [[ -z $GADGET ]] && GADGET=60
+GADGET="${GADGET:-0}"
 [[ $GADGET =~ ^[0-9]+$ ]] || die "--gadget: seconds"
+((LOG && GADGET == 0)) && die "--log needs U-Boot's own fastboot: --gadget N with N > 0"
 [[ -z $UBOOT || -f $UBOOT ]] || die "--uboot $UBOOT: no such file"
+# With the adapter in the PC's place no fastboot is reached before MIND: U-Boot's own one would wait for nothing.
+((SWAP && (LOG || STAGE || GADGET > 0))) && die "--swap: not with --gadget, --log or --stage (the PC's cable is out)"
 
 RUN="$BENCH/runs/$(date -u +%Y%m%dT%H%M%SZ)-$LABEL"
-mkdir -p "$RUN"
-LOG="$RUN/log"
-say() { echo "[$(date -u +%H:%M:%S)] $*" | tee -a "$LOG"; }
+mkdir -p "$BENCH/runs"
+mkdir "$RUN" || die "run directory already exists"
+OUT_LOG="$RUN/log"
+say() { echo "[$(date -u +%H:%M:%S)] $*" | tee -a "$OUT_LOG"; }
 
+if ((FETCH_ONLY)); then
+    echo '{"fetch_only": 1}' > "$RUN/vendor_boot-mind.json"
+else
 say "building the volume from $SOURCE"
 args=("$SOURCE" --out "$RUN/vendor_boot-mind.img" --minutes "$MINUTES" --mode "$MODE" --gadget "$GADGET")
 [[ -n $AUTORUN ]] && args+=(--autorun "$AUTORUN")
 ((SD)) && args+=(--sd)
-((USBHOST)) && args+=(--usbhost)
-python3 "$HERE/ramvol.py" "${args[@]}" | tee -a "$LOG"
+((USBHOST == 1)) && args+=(--usbhost)
+((USBHOST == 2)) && args+=(--usbtest)
+((NO_WM)) && args+=(--no-wm)
+((FIRMWARE)) && args+=(--firmware)
+python3 "$HERE/ramvol.py" "${args[@]}" | tee -a "$OUT_LOG"
 if ((BUILD_ONLY)); then say "built: $RUN/vendor_boot-mind.img and $RUN/vendor_boot-mind.vol"; exit 0; fi
+fi
 
 fb() { sudo -n "$FASTBOOT" "$@"; }
 present() { [[ -n "$(fb devices 2>/dev/null)" ]]; }
 var() { fb getvar "$1" 2>&1 | tr -d '\r' | sed -n "s/^$1: //p" | head -1; }
 # The phone's line in usbipd's list: attached to WSL when it is the phone's stock or U-Boot fastboot, never otherwise.
+LAST_LINE=""
 attach() {
     local line
-    line="$(powershell.exe -NoProfile -Command "usbipd list" 2>/dev/null | tr -d '\r' | awk -v b="$BUSID" '$1 == b')" || return 1
+    if [[ -n $BUSID ]]; then
+        line="$(powershell.exe -NoProfile -Command "usbipd list" 2>/dev/null | tr -d '\r' | awk -v b="$BUSID" '$1 == b')" || return 1
+    else
+        line="$(powershell.exe -NoProfile -Command "usbipd list" 2>/dev/null | tr -d '\r' | awk -v s="$STOCK_ID" -v u="$UBOOT_ID" '$1 ~ /^[0-9]+-[0-9]+$/ && ($2 == s || $2 == u)' | head -1)" || return 1
+    fi
+    if [[ $line != "$LAST_LINE" ]]; then echo "[$(date -u +%H:%M:%S)] usbipd: ${line:-no line of the phone}" >> "$OUT_LOG"; LAST_LINE="$line"; fi
     [[ -n $line ]] || return 1
+    local busid="${line%% *}"
     if [[ $line != *"$STOCK_ID"* && $line != *"$UBOOT_ID"* ]]; then
-        echo "busid $BUSID is neither fastboot of the phone: $line" >> "$LOG"
+        echo "busid $busid is neither fastboot of the phone: $line" >> "$OUT_LOG"
         return 1
     fi
     [[ $line == *Attached* ]] && return 0
     if [[ $line == *"Not shared"* ]]; then
-        echo "busid $BUSID is not shared with WSL: an administrator's 'usbipd bind --busid $BUSID' is needed: $line" >> "$LOG"
+        echo "busid $busid is not shared with WSL: an administrator's 'usbipd bind --busid $busid' is needed: $line" >> "$OUT_LOG"
         return 1
     fi
-    powershell.exe -NoProfile -Command "usbipd attach --wsl --busid $BUSID" >> "$LOG" 2>&1 || return 1
+    powershell.exe -NoProfile -Command "usbipd attach --wsl --busid $busid" >> "$OUT_LOG" 2>&1 || return 1
 }
 # Waits for a fastboot whose product is $2 (frost: the stock bootloader; jr510: our U-Boot).
 wait_fastboot() {
     local until=$((SECONDS + $1))
     while ((SECONDS < until)); do
-        if present && [[ "$(var product)" == "$2" ]]; then return 0; fi
+        if present; then
+            local product; product="$(var product)"
+            [[ $product == "$2" ]] && return 0
+            [[ $product != "${SEEN_PRODUCT:-}" ]] && echo "[$(date -u +%H:%M:%S)] fastboot answers, product '$product', not $2" >> "$OUT_LOG"
+            SEEN_PRODUCT="$product"
+        fi
         attach || true
         sleep 3
     done
@@ -128,42 +179,115 @@ uboot_console() { fb oem console 2>&1 | tr -d '\r' | sed -n 's/^(bootloader) //p
 exec 9>"$LOCK"
 say "waiting for the phone's lock"
 flock -w 3600 9 || die "the phone's lock was not free within an hour"
-say "lock taken; looking for fastboot on busid $BUSID"
+say "lock taken; looking for the phone's fastboot (busid ${BUSID:-by its IDs})"
 wait_fastboot 60 frost || die "the phone is not in its fastboot. It needs hands: hold Power + Volume Down about 10 s, then run again"
 unlocked="$(var unlocked)"; slot="$(var current-slot)"
 say "fastboot: product frost, unlocked $unlocked, current slot $slot"
 [[ $unlocked == yes && $slot == a ]] || die "not the unlocked POCO C40 on slot a: nothing written"
 
+# MIND's log of the last run (100005-MOB-0031): from the stock fastboot a plain restart starts U-Boot, whose own
+# fastboot stages the MIND-LOG blocks the warm resets kept; then `mind_fastboot` returns the phone to the stock one.
+fetch_log() {
+    local text="$RUN/unverified-log.txt" status
+    say "the log: restarting into U-Boot to fetch it"
+    fb reboot 2>&1 | tr -d '\r' >> "$OUT_LOG"
+    wait_gone 90 || say "the phone did not leave fastboot within 90 s"
+    if ! wait_fastboot 120 jr510; then
+        say "U-Boot's own fastboot did not come within 120 s: no log (is vendor_boot_a's gadget word set?)"
+        return 1
+    fi
+    if ! fb oem run:mind_usb keep 120 >> "$OUT_LOG" 2>&1 ||
+       ! fb oem run:mind_log stage >> "$OUT_LOG" 2>&1 ||
+       ! fb get_staged "$text" >> "$OUT_LOG" 2>&1 || [[ ! -s $text ]]; then
+        say "no complete log from U-Boot"
+        status=missing
+    elif ((FETCH_ONLY)); then
+        status=unbound
+    else
+        status="$(python3 -B "$HERE/log_identity.py" "$RUN")" || status=malformed
+    fi
+    uboot_console
+    say "back to the stock fastboot"
+    fb oem run:mind_fastboot 2>&1 | tr -d '\r' >> "$OUT_LOG" || true
+    case "$status" in
+        volume-match)
+            mv "$text" "$RUN/mind-log.txt" || return 1
+            record "mind_log=$RUN/mind-log.txt" "log_status=$status" || return 1
+            say "retained log matches the volume in $RUN/mind-log.txt" ;;
+        unbound)
+            record "unbound_log=$text" "log_status=$status" || return 1
+            say "standalone fetch saved in $text without a volume check" ;;
+        *)
+            record "log_status=$status" || return 1
+            say "no verified log for this volume ($status)"
+            return 1 ;;
+    esac
+}
+
+if ((FETCH_ONLY)); then
+    started=$SECONDS
+    result=0
+    fetch_log || result=3
+    wait_fastboot $((MINUTES * 60 + EXTRA)) frost && say "back in the stock fastboot" && exit "$result"
+    say "the stock fastboot did not come back: hands needed (Power + Volume Down about 10 s)"
+    exit 2
+fi
+
 if [[ -n $UBOOT ]]; then
     say "writing boot_a: $UBOOT ($(sha256sum "$UBOOT" | cut -c1-16)…)"
-    fb flash boot_a "$UBOOT" 2>&1 | tr -d '\r' | tee -a "$LOG"
+    fb flash boot_a "$UBOOT" 2>&1 | tr -d '\r' | tee -a "$OUT_LOG"
 fi
 if ((STAGE)); then
     say "nothing written to vendor_boot_a: the volume goes to U-Boot's own fastboot"
 else
     say "writing vendor_boot_a: $(sha256sum "$RUN/vendor_boot-mind.img" | cut -c1-16)…"
-    fb flash vendor_boot_a "$RUN/vendor_boot-mind.img" 2>&1 | tr -d '\r' | tee -a "$LOG"
+    fb flash vendor_boot_a "$RUN/vendor_boot-mind.img" 2>&1 | tr -d '\r' | tee -a "$OUT_LOG"
+fi
+if ((SWAP)); then
+    record "minutes=$MINUTES" "uboot=${UBOOT:-}" "stage=0" "swap=1"
+    say "written; NOT restarted. Hands: take the PC's cable out, put the OTG adapter in, hold Power about 10 s to restart"
+    say "waiting up to $SWAP_MINUTES min for the phone to leave fastboot and come back to it (the cable back in)"
+    wait_gone $((SWAP_MINUTES * 60)) || die "the phone never left fastboot within $SWAP_MINUTES min"
+    started=$SECONDS
+    say "the phone left fastboot: the run is on"
+    if wait_fastboot $((SWAP_MINUTES * 60)) frost; then
+        say "back in the stock fastboot after $((SECONDS - started)) s"
+        record "back_in_fastboot_s=$((SECONDS - started))"
+        exit 0
+    fi
+    say "the stock fastboot did not come back within $SWAP_MINUTES min: hands needed (Power + Volume Down about 10 s, the cable in)"
+    exit 2
 fi
 say "restarting"
-fb reboot 2>&1 | tr -d '\r' | tee -a "$LOG"
+fb reboot 2>&1 | tr -d '\r' | tee -a "$OUT_LOG"
 started=$SECONDS
 record "minutes=$MINUTES" "uboot=${UBOOT:-}" "stage=$STAGE"
 wait_gone 90 || say "the phone did not leave fastboot within 90 s"
 
 if ((STAGE || GADGET)); then
-    say "waiting for U-Boot's own fastboot ($UBOOT_ID)"
+    say "waiting for U-Boot's own fastboot ($UBOOT_ID, product jr510)"
     if wait_fastboot 120 jr510; then
         say "U-Boot's fastboot after $((SECONDS - started)) s; its console in uboot-console.txt"
         record "uboot_fastboot_s=$((SECONDS - started))"
         uboot_console
+        if ((LOG)); then
+            # What the warm resets kept from before this run: the last run's log, if any (100005-MOB-0031).
+            fb oem run:mind_log stage 2>&1 | tr -d '\r' >> "$OUT_LOG" || true
+            if fb get_staged "$RUN/previous-log.txt" >> "$OUT_LOG" 2>&1 && [[ -s $RUN/previous-log.txt ]]; then
+                say "the log kept from before this run: $RUN/previous-log.txt ($(wc -l < "$RUN/previous-log.txt") lines)"
+            else
+                rm -f "$RUN/previous-log.txt"
+                say "no log kept from before this run"
+            fi
+        fi
         if ((STAGE)); then
             vol="$RUN/vendor_boot-mind.vol"
             size=$(printf '%X' "$(stat -c %s "$vol")")
-            fb oem run:mind_usb keep 600 2>&1 | tr -d '\r' >> "$LOG"
-            fb stage "$vol" 2>&1 | tr -d '\r' | tee -a "$LOG"
-            fb oem run:setenv mind_next "$UBOOT_BUF $size" 2>&1 | tr -d '\r' | tee -a "$LOG"
+            fb oem run:mind_usb keep 600 2>&1 | tr -d '\r' >> "$OUT_LOG"
+            fb stage "$vol" 2>&1 | tr -d '\r' | tee -a "$OUT_LOG"
+            fb oem run:setenv mind_next "$UBOOT_BUF $size" 2>&1 | tr -d '\r' | tee -a "$OUT_LOG"
         fi
-        fb continue 2>&1 | tr -d '\r' | tee -a "$LOG"
+        fb continue 2>&1 | tr -d '\r' | tee -a "$OUT_LOG"
     else
         ((STAGE)) && die "U-Boot's own fastboot did not come: the volume was not sent (is vendor_boot_a's gadget word set?)"
         say "U-Boot's own fastboot did not come within 120 s; MIND starts from vendor_boot_a"
@@ -179,6 +303,16 @@ say "waiting up to $budget s for the stock fastboot to come back"
 if wait_fastboot "$budget" frost; then
     say "back in fastboot after $((SECONDS - started)) s"
     record "back_in_fastboot_s=$((SECONDS - started))"
+    if ((LOG)); then
+        result=0
+        fetch_log || result=3
+        if ! wait_fastboot "$budget" frost; then
+            say "the stock fastboot did not come back after the log: hands needed (Power + Volume Down about 10 s)"
+            exit 2
+        fi
+        say "back in the stock fastboot after the log"
+        exit "$result"
+    fi
     exit 0
 fi
 say "fastboot did not come back: the phone needs hands (Power + Volume Down about 10 s)"

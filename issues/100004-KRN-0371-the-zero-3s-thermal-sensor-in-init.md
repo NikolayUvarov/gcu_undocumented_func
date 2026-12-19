@@ -1,6 +1,6 @@
 # 100004-KRN-0371 — The Zero 3's thermal sensor in init: `sunxi_ths` with its gate, its system-control bit and its calibration
 
-**Type:** `init`, the loader's handoff · **Owner:** `KRN`; MOB may make it on its own branch under this number (delegated 2026-12-13) · **Priority:** P2 · **Status:** open · **Blocked by:** the driver (100004-DRV-0147, MOB's); [100004-KRN-0367](100004-KRN-0367-node-update-in-the-status-leds-bank.md) for reads that write nothing · **Roadmap:** H / [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-12.1, MC-12.4
+**Type:** `init`, the loader's handoff · **Boards:** the Zero 3 and the H5 · **Owner:** `KRN`; MOB may make it on its own branch under this number (delegated 2026-12-13) · **Priority:** P2 · **Status:** open · **Blocked by:** the driver (100004-DRV-0147, MOB's); [100004-KRN-0367](100004-KRN-0367-node-update-in-the-status-leds-bank.md) for reads that write nothing · **Roadmap:** H / [100004](100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-1.5, MC-2.3, MC-3.1, MC-12.1, MC-12.4
 
 ## Problem
 
@@ -28,6 +28,21 @@ As MOB's request sets it out; init's part only.
 2. **init reads only those two words of the SID,** after 100004-KRN-0367 makes a mask of 0 a pure read, and logs nothing else of it.
 3. **The system-control bit:** the issue cites which bits of that register the display engine and the video engine use, and shows that bit 16 is none of them. `sunxi_display` and the screen are unchanged by the write.
 4. **Nothing else changes:** other boards and x86_64 as on `main`, and a refused binding still reaches the shell.
+
+## The H5 too (KRN, 2026-12-13)
+
+MOB's H5 session asked whether 0371 grows to the H5 (`ALL/2026-12-13T1002Z-MOB-the-h5s-thermal-sensor-for-sunxi-ths-and-krn-0371.md`). It does, under the same conditions.
+- **The tuple:**
+  - the root's `xunlong,orangepi-zero-plus2` and `allwinner,sun50i-h5`;
+  - `thermal-sensor@1c25000`, `allwinner,sun50i-h5-ths`, `okay`;
+  - its page alone.
+- **The masked writes:**
+  - CCU +0x068 bit 8 (bus gate);
+  - +0x074 (THS_CLK_REG: gate on, OSC24M, /1);
+  - +0x2D0 bit 8 (reset deasserted).
+- **The calibration:** the SID's word at 0x01C14234, a pure read.
+
+Both boards' facts go in one table in the source, and the host tests cover both.
 
 ## Acceptance criteria
 

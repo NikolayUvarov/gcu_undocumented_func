@@ -1,0 +1,56 @@
+# 100004-MOB-0082 — What MOB learned on the two Allwinner boards, in the knowledge base — done
+
+**Type:** documentation · **Owner:** `MOB` · **Priority:** P2 · **Status:** done (2026-12-17) · **Blocked by:** — · **Roadmap:** H / [100004](../issues/100004-two-allwinner-boards-before-the-phone.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+
+## Problem
+
+The knowledge base's rule (the maintainer's decision of 2026-12-16, [knowledge/README.md](../knowledge/README.md); AGENTS.md section 3, step 5) asks that what a task learns about hardware is recorded with its source and scope. What MOB learned on the Orange Pi Zero Plus 2 (H5) and the Orange Pi Zero 3 (H618) since 2026-11-10 is spread over about ninety issues, two profiles, messages on `internal-dev-messages` and branches that have not landed. Nobody can find a chip fact without reading them all, and several older pages say things later runs disproved.
+
+## Plan
+
+1. **Board pages** (text only, on `main`):
+   - `docs/boards/orangepi-zero-plus2-h5.md` and `docs/boards/orangepi-zero3-h618.md`: what runs, the evidence, how to work with each board, what does not run yet, as a device table.
+2. **A methods file** (text only, on `main`):
+   - `knowledge/24-allwinner-boards-bench-methods.md`: the cable, the cards and their agents, releases and logs through Effector, the Wi-Fi join that no agent reads, what needs the maintainer's hands; with its row in `knowledge/README.md`.
+3. **Corrections in place** (text only): `docs/boards/allwinner-first-boot.md` and its Russian version say no board has booted, that the H618's HDMI stays dark and that `init` starts no `rtc`; all three are disproved by later runs.
+4. **Chip files** (`hwdocs/`, through the landing queue, as `hwdocs/` is copied into images on request):
+   - `hwdocs/allwinner-h5.md`, `hwdocs/allwinner-h616-h618.md`;
+   - `hwdocs/allwinner-common-blocks.md` (SMHC, EHCI/OHCI, the A31 watchdog, TWI, SPI, the Zero 3's NOR);
+   - `hwdocs/allwinner-de2-de33-hdmi.md`, `hwdocs/allwinner-sun8i-emac.md`, `hwdocs/axp313a.md`, `hwdocs/bcm43430-ap6212a.md`.
+
+No code, no build, no board run. Each fact names its source and configuration; facts seen only on branches that have not landed say so.
+
+## Acceptance criteria
+
+- [x] The two board pages, the methods file and its row are on `main`.
+- [x] The first-boot page and its Russian version no longer state what later runs disproved.
+- [x] The seven chip files reach `main` through the landing queue.
+- [x] Contradictions found between records are listed in the resolution, with what was done about each.
+
+## Related
+
+[100004](../issues/100004-two-allwinner-boards-before-the-phone.md), [docs/profile/aarch64-orangepi-zero-plus2](../docs/profile/aarch64-orangepi-zero-plus2/README.md), [docs/profile/aarch64-orangepi-zero3](../docs/profile/aarch64-orangepi-zero3/README.md), [issues-audit/2026-12-11-board-task-status-audit.md](../issues-audit/2026-12-11-board-task-status-audit.md).
+
+## Resolution
+
+**On `main` as text** (133831208, 2026-12-17):
+- [docs/boards/orangepi-zero-plus2-h5.md](../docs/boards/orangepi-zero-plus2-h5.md) and [docs/boards/orangepi-zero3-h618.md](../docs/boards/orangepi-zero3-h618.md): each board's identity, a device table (what runs on `main`, the best evidence with its build, what is left and whose), measurements, how to work with it, and the older statements it supersedes.
+- [knowledge/24-allwinner-boards-bench-methods.md](../knowledge/24-allwinner-boards-bench-methods.md) with its row.
+- [docs/boards/allwinner-first-boot.md](../docs/boards/allwinner-first-boot.md) 0.7 and its Russian version: corrected in place.
+
+**Through the landing queue** (`claude/100004-MOB-0082-boards-hwdocs`): [hwdocs/allwinner-h5.md](../hwdocs/allwinner-h5.md), [hwdocs/allwinner-h616-h618.md](../hwdocs/allwinner-h616-h618.md), [hwdocs/allwinner-common-blocks.md](../hwdocs/allwinner-common-blocks.md), [hwdocs/allwinner-de2-de33-hdmi.md](../hwdocs/allwinner-de2-de33-hdmi.md), [hwdocs/allwinner-sun8i-emac.md](../hwdocs/allwinner-sun8i-emac.md), [hwdocs/axp313a.md](../hwdocs/axp313a.md), [hwdocs/bcm43430-ap6212a.md](../hwdocs/bcm43430-ap6212a.md).
+
+**Contradictions found, and what was done:**
+- *Corrected in place* (MOB's own pages): `allwinner-first-boot.md` said no board had booted, that nothing drives the H618's HDMI, that the H5's PA9 and expansion-USB lines were not seen, that neither console way had been tried on a board, that its section 9's risks were unseen, and that `init` starts no `rtc`.
+- *Superseded, listed on the board pages, left in place* (versioned profiles and other issues, not this task's to rewrite): both profiles' rows still saying "not seen", "host test of the tree only" or "MC-12.1 evidence: none", and their "Not yet" sections; both evidence pages titled "a skeleton: no run on the board yet"; the H5 profile's Calendar time row (the crystal is selected); the Zero 3 profile's "unplug/replug remains pending" and "the SPI NOR flash is not driven"; MOB-0005's "not tested: the H5 at all".
+- *Wrong in other records; the right fact is stated in `hwdocs/` with its source:*
+  - the H616's UART4 and UART5 are not in UART0's page (MOB-0003, the Zero 3 profile's Console row, a comment in `tests/fdt_host.rs`);
+  - U-Boot without network does add a SID-derived `local-mac-address` (DRV-0120, KRN-0305, a comment in `tests/sun8i_emac_host.rs`);
+  - the I2C rate's "50 kHz by Linux's sun6i formula" (the Zero 3 profile's evidence) is TF-A's formula; Linux and U-Boot use MIND's;
+  - the H5's HDMI runs at 240 MHz, not the 241.5 MHz several records name (DRV-0125, KRN-0313, a message to KRN);
+  - KRN-0310 calls 199 854 Hz mmc1's module clock; it is the card clock, the module clock being 400 kHz; MOB-0015's assumption that U-Boot leaves mmc1 at 24 MHz holds only at U-Boot's prompt;
+  - the `bcm_fmac` log's 33 NVRAM variables against the file's 31 is a counting artefact;
+  - the audio audit's "boost off" is `audio.wit`'s; the codec's analog boost is 33 dB;
+  - `GICR=0x80a0000` on these GICv2 boards' kernel line is a default, not read from the tree.
+- *Stale states noticed, not changed here:* records seen only on unlanded branches (the Zero 3's Ethernet ping, HDMI replug, stick, watchdog reset, LED, thermal sensors, CPU clock) while their issues on `main` stay open; KRN-0368's and KRN-0366's status lines; NET-0105's board criterion; LNK-0052's status; `init/src/main.rs`'s comment "as no board has yet read its card through this driver"; `scripts/boards.toml`'s header "none of it has been seen on a board yet"; `docs/write-disk.md` section 5 and `docs/remote-serial.md` saying no board has booted such a card or used the console way; issues-human section 14's checkboxes and host list (the boards are on LEG9).
+- *Not copied anywhere:* the maintainer's Wi-Fi network's name, which several issues on `main` carry in their board logs.

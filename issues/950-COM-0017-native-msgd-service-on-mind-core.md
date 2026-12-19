@@ -44,4 +44,4 @@ Stage 4 of [950](950-our-own-micro-messenger.md) (§4 line 98) calls for *"`msgd
 
 ## Related
 
-- [950](950-our-own-micro-messenger.md), [950-COM-0014](../issues-done/950-COM-0014-mmp2-e2ee-and-checkpoint-inbox.done), [950-COM-0016](../issues-done/950-COM-0016-mmp2-e2ee-small-files.done), [104000-KRN-0359](104000-KRN-0359-the-proxy-as-a-boot-service.md), [requests-KRN.md](requests-KRN.md).
+- [950](950-our-own-micro-messenger.md), [950-COM-0014](../issues-done/950-COM-0014-mmp2-e2ee-and-checkpoint-inbox.done), [950-COM-0016](../issues-done/950-COM-0016-mmp2-e2ee-small-files.done), [104000-KRN-0359](../issues-done/104000-KRN-0359-the-proxy-as-a-boot-service.done), [requests-KRN.md](requests-KRN.md).

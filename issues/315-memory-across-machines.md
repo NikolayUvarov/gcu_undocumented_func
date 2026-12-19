@@ -1,6 +1,6 @@
 # 315 — Memory across machines
 
-**Type:** main task · **Owner:** `STO` track · **Priority:** P3 · **Status:** open, planned (2026-12-13, for the maintainer's review) · **Blocked by:** — (step 1 is STO's alone; steps 2 and 3 wait for requests to `NET` and `KRN`, below) · **Roadmap:** track B "memory across machines" · **Constitution:** MC-4.5, MC-4.8, MC-4.12, MC-6.11, MC-6.12, MC-7.2, MC-7.4, MC-7.5, Appendix B.3
+**Type:** main task · **Owner:** `STO` track · **Priority:** P3 · **Status:** open, planned (2026-12-13, for the maintainer's review); step 1 done (2026-12-16) · **Blocked by:** — (step 1 is STO's alone; steps 2 and 3 wait for requests to `NET` and `KRN`, below) · **Roadmap:** track B "memory across machines" · **Constitution:** MC-4.5, MC-4.8, MC-4.12, MC-6.11, MC-6.12, MC-7.2, MC-7.4, MC-7.5, Appendix B.3
 
 From the kernel session's draft (`STO/2026-10-25T1557Z-KRN-draft-plan-the-store-as-a-minds-memory.md` on `internal-dev-messages`), taken by the storage session at the maintainer's word (2026-10-27). Planned on 2026-12-13, at the maintainer's choice, once [313](../issues-done/313-persistent-actors.done) was done. Everything here is plan, not a guarantee (MC-12.3).
 
@@ -96,6 +96,13 @@ Step 1 builds this, and the later steps keep it.
    - An assertion pulled from a peer carries that peer's signature as its provenance.
 
 The requests of steps 2 and 3 are written into `requests-NET.md` and `requests-KRN.md` when step 1 is done and the maintainer has read this plan.
+
+## Progress
+
+- **Step 1 done (2026-12-16):** [315-STO-0061](../issues-done/315-STO-0061-a-peers-names-pulled-from-a-copy.done). `blocks offer`, `blocks pull [--adopt]`, `blocks peer list` and `forget`; the contract in [docs/storage](../docs/storage/README.md#a-peers-names-pulled-from-a-copy--host-tested-run-in-qemu-on-x86-and-aarch64-315-sto-0061). Where it differs from the model above:
+  - a root other than a journal's is also found ahead, and followed with `--adopt`, when the record shows that only the peer moved since the two were last the same; never otherwise;
+  - a conflict is reported in the pull's output and kept in its record, not in the system log: `blocks` holds no log client.
+- **Next:** the maintainer's reading of this plan; then the requests of steps 2 and 3 to `NET` and `KRN`, as said above.
 
 ## Acceptance criteria
 

@@ -186,7 +186,7 @@ impl Scheduler {
                             Capability::Input => (CAP_KIND_INPUT, 0, 0, 0), Capability::Display => (CAP_KIND_DISPLAY, 0, 0, 0),
                             Capability::Spawn => (CAP_KIND_SPAWN, 0, 0, 0), Capability::Reply(..) => (CAP_KIND_REPLY, 0, 0, 0),
                             Capability::Platform => (CAP_KIND_PLATFORM, 0, 0, 0), Capability::Control => (CAP_KIND_CONTROL, 0, 0, 0),
-                            Capability::Restart => (CAP_KIND_RESTART, 0, 0, 0), Capability::Observe => (CAP_KIND_OBSERVE, 0, 0, 0), Capability::Escrow(kind) => (CAP_KIND_ESCROW, kind as u32, 0, 0), Capability::Firmware => (CAP_KIND_FIRMWARE, 0, 0, 0), Capability::Console => (CAP_KIND_CONSOLE, 0, 0, 0),
+                            Capability::Restart => (CAP_KIND_RESTART, 0, 0, 0), Capability::Observe => (CAP_KIND_OBSERVE, 0, 0, 0), Capability::Escrow(kind) => (CAP_KIND_ESCROW, kind as u32, 0, 0), Capability::Firmware => (CAP_KIND_FIRMWARE, 0, 0, 0), Capability::Console(index) => (CAP_KIND_CONSOLE, index as u32, 0, 0),
                             Capability::Text(_, pid) => (CAP_KIND_TEXT, 0, pid, 0),
                         };
                         let generation = if index < SLOT_DYNAMIC { 0 } else { task.generations[index] };
@@ -226,8 +226,9 @@ impl Scheduler {
                     });
                 }
             }
-            // PIC lines 1..15, then the MSI-X vectors handed out (lines 16..31).
-            STAT_IRQS => for line in (1..16u8).filter(|&l| l != 2).chain((0..MSI_VECTORS).filter(|&i| self.msi[i].is_some()).map(|i| (MSI_FIRST + i) as u8)) {
+            // PIC lines 1..15, then the MSI-X vectors handed out (lines 16..31), then the node lines lent past them (205-KRN-0398).
+            STAT_IRQS => for line in (1..16u8).filter(|&l| l != 2).chain((0..MSI_VECTORS).filter(|&i| self.msi[i].is_some()).map(|i| (MSI_FIRST + i) as u8))
+                .chain((MSI_FIRST + MSI_VECTORS..LINES).filter(|&l| self.tasks.iter().flatten().any(|t| t.cspace.contains(&Some(Capability::Interrupt(l as u8))))).map(|l| l as u8)) {
                 let (holder, holders) = holder(&|c| *c == Capability::Interrupt(line));
                 let mut endpoints = [0u32; IRQ_SHARERS];
                 for (out, b) in endpoints.iter_mut().zip(self.irq_bind[line as usize].iter().flatten()) { *out = b.ep as u32; }

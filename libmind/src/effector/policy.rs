@@ -56,6 +56,10 @@ pub enum Ask<'a> {
     Update(Update),
     Reboot,
     Screen,
+    /// Single-use LAN operations (`direct on`, 750-EFF-0046): the files and commands they carry are asked as usual.
+    Direct,
+    /// A command line handed to a bench program (`bench on`, 100005-EFF-0049): panelgrid's controls.
+    Bench,
     Test(&'a [&'a str]),
 }
 
@@ -94,6 +98,8 @@ pub struct Policy {
     update: Update,
     reboot: bool,
     screen: bool,
+    direct: bool,
+    bench: bool,
     test: Option<([Text<16>; GRANTS_MAX], usize)>,
     max_bytes: u64,
     rules: u16,
@@ -105,7 +111,7 @@ impl Default for Policy {
             agent: false, services: [(Text::EMPTY, 0); SERVICES_MAX], services_len: 0, logs: 0,
             collect: [Text::EMPTY; ROOTS_MAX], collect_len: 0, deliver: None, packages: false,
             keys: [Key { name: None, key: [0; 32] }; KEYS_MAX], keys_len: 0, update: Update::None,
-            reboot: false, screen: false, test: None, max_bytes: BYTES_DEFAULT, rules: 0,
+            reboot: false, screen: false, direct: false, bench: false, test: None, max_bytes: BYTES_DEFAULT, rules: 0,
         }
     }
 }
@@ -156,7 +162,7 @@ impl Policy {
         let text = core::str::from_utf8(bytes).map_err(|_| Error { line: 0, kind: ErrorKind::NotText })?;
         let mut p = Policy::default();
         let mut seen_version = false;
-        let mut seen = [false; 9];
+        let mut seen = [false; 11];
         for (i, raw) in text.split('\n').enumerate() {
             let line_no = (i + 1).min(u16::MAX as usize) as u16;
             let err = |kind| Error { line: line_no, kind };
@@ -232,6 +238,8 @@ impl Policy {
                 }
                 "reboot" => { only(1)?; once(4)?; p.reboot = switch(args[0])?; }
                 "screen" => { only(1)?; once(5)?; p.screen = switch(args[0])?; }
+                "direct" => { only(1)?; once(9)?; p.direct = switch(args[0])?; }
+                "bench" => { only(1)?; once(10)?; p.bench = switch(args[0])?; }
                 "test" => {
                     once(6)?;
                     if !args[1].is_empty() { return Err(err(ErrorKind::Malformed)); }
@@ -315,6 +323,8 @@ impl Policy {
             Ask::Update(step) => if step != Update::None && step <= self.update { Ok(()) } else { Err(Deny::NotNamed) },
             Ask::Reboot => if self.reboot { Ok(()) } else { Err(Deny::NotNamed) },
             Ask::Screen => if self.screen { Ok(()) } else { Err(Deny::NotNamed) },
+            Ask::Direct => if self.direct { Ok(()) } else { Err(Deny::NotNamed) },
+            Ask::Bench => if self.bench { Ok(()) } else { Err(Deny::NotNamed) },
             Ask::Test(wanted) => {
                 let Some((grants, n)) = &self.test else { return Err(Deny::NotNamed) };
                 if wanted.iter().all(|w| grants[..*n].iter().any(|g| g.as_str() == *w)) { Ok(()) } else { Err(Deny::NotNamed) }

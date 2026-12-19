@@ -169,6 +169,39 @@ impl Nvme {
                        if signature { "ENDS" } else { "DOES NOT END" }, if gpt { "A GPT HEADER" } else { "NO GPT HEADER" });
     }
 
+    // Each GPT partition's first MiB as read here, at most four, for the bench's comparison with Linux's (205-KRN-0350's
+    // first native read on the A733): reads only, which a read-only instance's guard allows.
+    fn show_partitions(&mut self) {
+        if !self.transfer(OP_READ, 1, 1) { return; }
+        let header = self.dma.bytes(DATA, 512);
+        if &header[..8] != b"EFI PART" { return; }
+        let word = |b: &[u8], at: usize, n: usize| b[at..at + n].iter().rev().fold(0u64, |v, &x| v << 8 | x as u64);
+        let (entries, count, size) = (word(header, 72, 8), word(header, 80, 4), word(header, 84, 4) as usize);
+        if !(128..=512).contains(&size) || 512 % size != 0 || entries >= self.sectors { return; }
+        let (per_sector, mut shown) = (512 / size, 0);
+        for index in 0..count.min(128) as usize {
+            if shown == 4 { break; }
+            // Read again for each entry: a partition's reads below reuse the same buffer (the board's trial of 2026-12-16).
+            if !self.transfer(OP_READ, entries + (index / per_sector) as u64, 1) { return; }
+            let entry = &self.dma.bytes(DATA, 512)[index % per_sector * size..][..size];
+            if entry[..16].iter().all(|&b| b == 0) { continue; }
+            let (first, last) = (word(entry, 32, 8), word(entry, 40, 8));
+            if first > last || last >= self.sectors { continue; }
+            shown += 1;
+            let span = (last - first + 1).min(SHOWN_SECTORS);
+            let (mut hash, mut lba) = (mind::sha256::Sha256::new(), first);
+            while lba < first + span {
+                let n = (first + span - lba).min(BLOCK_MAX_SECTORS as u64) as usize;
+                if !self.transfer(OP_READ, lba, n) { mind::println!("{} PARTITION {}: SECTORS FROM {} NOT READ", self.tag, index + 1, lba); return; }
+                hash.update(self.dma.bytes(DATA, n * 512));
+                lba += n as u64;
+            }
+            let mut text = mind::util::FixedBuf::<64>::new();
+            for byte in hash.finish() { let _ = write!(text, "{:02x}", byte); }
+            mind::println!("{} PARTITION {}: SECTORS {} TO {}, ITS FIRST {} READ: SHA-256 {}", self.tag, index + 1, first, last, span, text.as_str());
+        }
+    }
+
     // Test build only (write-probe, the nvme2 suite): a read-only instance tries, itself, each way its disk could change:
     // the Driver's write and flush, then medium- and state-changing commands straight to submit. Each must be refused.
     #[cfg(feature = "write-probe")]
@@ -278,7 +311,7 @@ fn main(_info: &'static BootInfo) {
                                   if writes { "" } else { ", READ-ONLY" }),
         None => mind::println!("{} NO USABLE NAMESPACE", tag),
     }
-    if let Some(d) = disk.as_mut().filter(|d| !d.writes) { d.show_first_sectors(); }
+    if let Some(d) = disk.as_mut().filter(|d| !d.writes) { d.show_first_sectors(); d.show_partitions(); }
     #[cfg(feature = "write-probe")]
     if let Some(d) = disk.as_mut().filter(|d| !d.writes) { d.write_probe(); }
     block::serve(BLOCK_KIND_NVME, disk.as_mut().map(|d| d as &mut dyn Driver));

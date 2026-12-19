@@ -43,7 +43,18 @@
 /// 2.1 (205-EFF-0042, for 205-KRN-0353): `state` says where the gateway keeps its private state and whether it is
 /// volatile: on a live boot `init` puts it on the RAM disk (`ram:system/effector_gw`), gone at the next boot. Any
 /// client may ask; a 2.0 client never calls it.
-package mind:effector@2.1.0;
+///
+/// 2.2 (750-EFF-0044, the Effector server's native contract 1.6): `reboot-allowed` says whether the owner's policy allows
+/// a restart and `init` lent the gateway its lifecycle client, for the heartbeat's `reboot_allowed`. The session only;
+/// a 2.1 client never calls it.
+///
+/// 2.3 (750-EFF-0046, the server's direct_v1): `direct-allowed` says whether the owner's policy says `direct on`, for
+/// the heartbeat's offer of single-use LAN operations. The session only; a 2.2 client never calls it.
+///
+/// 2.4 (100005-EFF-0049, for 100005-MOB-0078): bench lines. The session hands a bench program (panelgrid) one command
+/// line at a time under the owner's `bench on` and asks for its answer; the program, through a client badged
+/// `BADGE_BENCH` that the shell lends it, takes the line and answers. A 2.3 client never calls them.
+package mind:effector@2.4.0;
 
 interface effector {
     /// Why a request was not done. `denied`: the policy does not name it, or the client's badge may not ask it;
@@ -178,4 +189,22 @@ interface effector {
     /// Where the gateway keeps its private state (its audit), and whether it is gone at the next boot (2.1).
     record state-place { volatile: bool, directory: string<64> }
     state: func() -> state-place;
+    /// Whether a `reboot` would be admitted now: the owner's policy says `reboot on` and `init` lent the gateway its
+    /// lifecycle client (2.2). The session alone gets a true answer; it audits nothing and changes nothing.
+    reboot-allowed: func() -> bool;
+    /// Whether the owner's policy says `direct on` (2.3): single-use LAN operations may be offered. The files and
+    /// commands they carry are still asked one by one. The session alone gets a true answer; it changes nothing.
+    direct-allowed: func() -> bool;
+    /// A line handed to a bench program (2.4): its number and its text, printable ASCII.
+    record bench-line { id: u32, line: string<128> }
+    /// The session: hands the bench program one line, under `bench on`, audited. `busy` while another waits for its
+    /// answer; `malformed` for a line that is not printable ASCII. Returns its number.
+    bench-put: func(origin: origin, line: string<128>) -> result<u32, error>;
+    /// The session: the answer to line `id`, once given (the line then done); `busy` while it waits; `expired` 30 s after
+    /// it was put with no answer (the line then dropped); `not-found` for no such line.
+    bench-result: func(id: u32) -> result<string<256>, error>;
+    /// A bench program (`BADGE_BENCH`): the line waiting for it, once; `not-found` when none waits.
+    bench-take: func() -> result<bench-line, error>;
+    /// A bench program: its answer to the line it took, printable ASCII; `not-found` for a line it did not take.
+    bench-answer: func(id: u32, answer: string<256>) -> result<_, error>;
 }

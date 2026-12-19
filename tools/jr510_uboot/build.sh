@@ -16,8 +16,8 @@ UBOOT_URL="https://source.denx.de/u-boot/u-boot.git"
 UBOOT_TAG="v2026.10"
 UBOOT_COMMIT="5508406582f6f7120dce0c4b3059819a41788db2"
 DEFCONFIG="jr510_frost_defconfig"
-# u-boot.bin from the pinned release, mind.patch and files/, built with Ubuntu 24.04's gcc-aarch64-linux-gnu 13.3.0.
-UBOOT_SHA256="b1011e6ae132e7fd9cee37f02cb3548d16c1c86908c32a035aed7706f85a1f64"
+# u-boot.bin from the pinned release, mind.patch and files/ (100005-MOB-0043 + 0040/0044), built with Ubuntu 24.04's gcc-aarch64-linux-gnu 13.3.0.
+UBOOT_SHA256="2b038fa341a7c6525bd3bf1b36e979b1a03ccb59c73982c0669353c9aede8fb3"
 CROSS="${CROSS_COMPILE:-aarch64-linux-gnu-}"
 
 OUT="$REPO/dist/jr510"

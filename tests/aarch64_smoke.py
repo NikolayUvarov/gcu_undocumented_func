@@ -129,6 +129,26 @@ def main():
     entropy = "[KEYSTORE] DEVICE KEY READY" in output
     print(f"PASS: aarch64 boot to [INIT] READY on the PL011 console; logd, loader, keystore ({'device key from RNDR' if entropy else 'no RNDR'}) and sysmon run", flush=True)
 
+    # 205-KRN-0376: a kernel that reads QEMU virt's PL011 ID register and the unassigned page after it through the
+    # contained read at boot; the hole's abort resumes as an error with its syndrome, and the boot goes on.
+    disk = disk_with()
+    shutil.copyfile(BUILD / "fixture-kernel-contained-read.elf", disk / "kernel.elf")
+    sign_manifest.sign_volume(disk)
+    output = boot(args, image_of(disk), "[INIT] READY", raw=True)
+    with log.open("a") as file:
+        file.write(f"\n=== contained read\n{output}")
+    require(output, "MIND CORE KERNEL: CONTAINED READ TEST AT 0x9000FE0: 0x00000011")
+    found = re.search(r"MIND CORE KERNEL: CONTAINED READ TEST AT 0x9001000: SYNCHRONOUS ABORT \(ESR (0x[0-9A-F]+)\)", output)
+    assert found and int(found[1], 16) >> 26 == 0x25, output[-3000:]
+    assert "KERNEL PANIC" not in output and "KERNEL EXCEPTION" not in output, output[-3000:]
+    # 205-KRN-0398: SPIs above 15 lent as lines past the MSI lines, the same SPI to the same line, one past the GIC's
+    # lines refused; SPI 40 set pending at the distributor comes back as its line, masked until a driver acknowledges it.
+    require(output, "MIND CORE KERNEL: NODE LINE TEST: SPI 40 AS LINE Some(32), AGAIN Some(32), SPI 41 AS Some(33), SPI 2000 AS None; RAISED AS LINE Some(32), MASKED AFTER: true")
+    print("PASS: aarch64 node lines above SPI 15 (205-KRN-0398): SPI 40 lent as line 32 and again as 32, SPI 41 as 33, SPI 2000 "
+          "refused; SPI 40 raised at the distributor is taken as line 32 and left masked", flush=True)
+    print(f"PASS: aarch64 contained read: the PL011's ID register reads 0x11, the hole after it ends in a synchronous abort "
+          f"(ESR {found[1]}) that resumes as an error, and the boot reaches [INIT] READY", flush=True)
+
     # 211-KRN-0012: the firmware lists another disk's EFI partition first; the loader reads its own volume.
     decoy = Path(tempfile.mkdtemp()) / "decoy"
     atexit.register(shutil.rmtree, decoy.parent, True)

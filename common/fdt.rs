@@ -328,6 +328,31 @@ pub struct Board {
     pub status_led: Option<Led>,
     /// Whether any node is `dma-coherent`: none on the Allwinner boards, whose DMA bypasses the caches (100004-KRN-0304).
     pub dma_coherent: bool,
+    /// The H5's UART1, a second console channel the kernel opens (100004-KRN-0378).
+    pub second_uart: Option<SecondUart>,
+}
+
+/// A second 16550 the kernel drives as a console channel: its base, SPI, and the CCU and pin controller it opens through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SecondUart { pub base: u64, pub spi: u32, pub ccu: u64, pub pio: u64 }
+
+// The H5's CCU, pin controller and UART1 (the AP6212A's Bluetooth line, PG6 to PG9).
+pub const H5_CCU: u64 = 0x01C2_0000;
+pub const H5_PIO: u64 = 0x01C2_0800;
+pub const H5_UART1: u64 = 0x01C2_8400;
+
+/// The H5's UART1 on its exact tuple alone (100004-KRN-0378): the root `allwinner,sun50i-h5`, the H5's CCU and pin
+/// controller enabled at their addresses, and the node at 0x01C28400 enabled as a DesignWare 16550 with 32-bit registers
+/// 4 bytes apart on SPI 1.
+pub fn h5_second_uart(tree: &Tree) -> Option<SecondUart> { h5_second_uart_with(tree, gic(tree).as_ref()) }
+
+fn h5_second_uart_with(tree: &Tree, gic: Option<&Gic>) -> Option<SecondUart> {
+    let at = |kind: &str, base: u64| tree.find(|n| n.enabled() && n.compatible(&[kind]) && n.first_reg().is_some_and(|(a, s)| a == base && s >= 0x400)).is_some();
+    if !tree.at_path(b"/")?.compatible(&["allwinner,sun50i-h5"]) || !at("allwinner,sun50i-h5-ccu", H5_CCU) || !at("allwinner,sun50i-h5-pinctrl", H5_PIO) { return None; }
+    let uart = tree.find(|n| n.compatible(&["snps,dw-apb-uart"]) && n.first_reg().is_some_and(|(a, _)| a == H5_UART1))?;
+    let enabled = (0..=uart.depth).all(|d| uart.ancestor(d).is_some_and(|n| n.enabled()));
+    (enabled && uart.u32("reg-shift") == Some(2) && uart.u32("reg-io-width") == Some(4) && spi(&uart, gic) == Some(1))
+        .then_some(SecondUart { base: H5_UART1, spi: 1, ccu: H5_CCU, pio: H5_PIO })
 }
 
 /// A pin of an Allwinner pin controller: its port's registers (configuration, then data at 0x10) and the pin's number.
@@ -443,7 +468,8 @@ pub fn board(tree: &Tree) -> Board {
         (base != 0 && size >= 0x20).then_some(Watchdog { base, kind })
     });
     let dma_coherent = tree.find(|n| n.has("dma-coherent")).is_some();
-    Board { console: console_with(tree, gic.as_ref()), gic, timer, timer_erratum, psci, rtc, ecam, framebuffer, watchdog, status_led: status_led(tree), dma_coherent }
+    let second_uart = h5_second_uart_with(tree, gic.as_ref());
+    Board { console: console_with(tree, gic.as_ref()), gic, timer, timer_erratum, psci, rtc, ecam, framebuffer, watchdog, status_led: status_led(tree), dma_coherent, second_uart }
 }
 
 /// Calls `each` with the MPIDR (`reg`) of every enabled CPU of `/cpus` that PSCI starts, in the tree's order;

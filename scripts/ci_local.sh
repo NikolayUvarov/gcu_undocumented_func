@@ -71,7 +71,8 @@ python3 -c 'import tomllib' 2>/dev/null || [[ ! -x /opt/mind-python3.11/bin/pyth
 HOST_GROUPS=(
     "build (x86)|build_clean ./02_build.sh"
     "network driver without legacy|(cd virtio_net && cargo build --release --no-default-features --target-dir $TMP/virtio-net-modern-only)"
-    "host tests|scripts/host_tests.sh"
+    "host tests|scripts/host_tests.sh --part files"
+    "host tests, crates|scripts/host_tests.sh --part crates"
     "models (TLC)|scripts/model_check.sh"
     "NRL checks|bash nrl/tools/check.sh"
 )
@@ -79,8 +80,8 @@ X86_GROUPS=(
     "build (x86 test programs)|scripts/x86_fixtures.sh"
     "x86: boot, display, shell, memory, clock|$X86 --suites boot,display,normal,memory,dzen,power"
     "x86: network, TLS and Effector|$X86 --suites net,tls,effector,hub,hubupdate"
-    # The communication clients and `ask` against their stubs on the host (000-KRN-0364, for COM and AGT); `agent` joins after AGT fixes its quit race.
-    "x86: the communication clients and the agents|$X86 --suites msg,mail,tgtxt,www,mast,ask"
+    # The communication clients, `ask` and `agent` against their stubs on the host (000-KRN-0364, for COM and AGT).
+    "x86: the communication clients and the agents|$X86 --suites msg,mail,tgtxt,www,mast,ask,agent"
     "x86: a developer's release through the Effector agent|$X86 --suites effector-update"
     "x86: a release that loses the server, rolled back|$X86 --suites rollback"
     "x86: services, storage, audio|$X86 --suites services,ahci,audio,tts,listen,hda,usbaudio,usbload,link,modes"
@@ -120,7 +121,7 @@ A64_GROUPS=(
     "aarch64: tools|$A64 --suites tools,iso"
     "aarch64: files and the block store|$A64 --suites vfs,store,storefaults"
     "aarch64: network, TLS and Effector|$A64 --suites net,tls,effector"
-    "aarch64: the communication clients and the agents|$A64 --suites msg,mail,tgtxt,www,mast,ask"
+    "aarch64: the communication clients and the agents|$A64 --suites msg,mail,tgtxt,www,mast,ask,agent"
     "aarch64: a developer's release through the Effector agent|$A64 --suites effector-update"
     "aarch64: a release that loses the server, rolled back|$A64 --suites rollback"
     "aarch64: the updater and the modes|$A64 --suites updater,modes,bootkeys"
@@ -242,7 +243,7 @@ run_part() {
         echo "....  $name"
         rm -f "$TMP"/mind-core-*.log
         start=$(date +%s)
-        if [[ $name == "host tests" ]]; then (PATH=$HOST_TESTS_PATH; eval "$cmd") >"$log" 2>&1; else eval "$cmd" >"$log" 2>&1; fi; status=$?
+        if [[ $name == "host tests"* ]]; then (PATH=$HOST_TESTS_PATH; eval "$cmd") >"$log" 2>&1; else eval "$cmd" >"$log" 2>&1; fi; status=$?
         TIMES+=("$(( $(date +%s) - start ))s")
         if [[ $status == 0 ]]; then
             RESULTS+=(PASS); echo "PASS  $name"

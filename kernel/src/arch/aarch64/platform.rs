@@ -36,14 +36,59 @@ pub fn kernel_owns(start: u64, end: u64) -> bool {
               else { at(board::get(&board::GICR), 0x2_0000 * cpus) || at(board::get(&board::GITS), 0x2_0000) };
     gic || at(board::get(&board::GICD), 0x1_0000) || at(board::get(&board::WATCHDOG), 0x20) || at(board::get(&board::STATUS_LED), 0x24) || super::pcicfg::ecam().is_some_and(|(from, to)| from < end && to > start)
 }
-/// Whether a node's line `n` is one the kernel can bind: a device line, SPI 0..15 (line n is interrupt 32 + n).
-pub fn node_line(line: u32) -> bool { (line as usize) < super::context::MSI_FIRST }
+/// Whether NODE_UPDATE's write of `mask` at `at` reaches what the kernel drives: in the status LED's bank only the LED's own
+/// bits and the data register (100004-KRN-0367), the second UART's once opened, elsewhere `kernel_owns`'s registers whole.
+pub fn kernel_owns_bits(at: u64, mask: u32) -> bool {
+    if mask & super::serial::second_bits(at) != 0 { return true; } // the second UART's gate, reset, pins and clock (100004-KRN-0378)
+    let (led, pin) = (board::get(&board::STATUS_LED) as u64, board::get(&board::STATUS_PIN));
+    if led == 0 || at < led || at >= led + 0x24 { kernel_owns(at, at + 4) } else { mask & crate::nodes::sunxi_pin_bits((at - led) as usize, pin) != 0 }
+}
+// A 32-bit device read that an abort or an SError does not take down (205-KRN-0376): x0 the address, then the word, x1 0,
+// or 1 after a synchronous abort at the load, 2 after an SError taken in the window, x2 its syndrome (resume_at writes it).
+core::arch::global_asm!(r#"
+    .global contained_read_word, contained_load, contained_window, contained_window_end, contained_abort, contained_serror
+contained_read_word: mov x1, #0; mov x2, #0
+contained_load: ldr w0, [x0]; dsb sy; isb
+contained_window: msr daifclr, #4; isb; msr daifset, #4
+contained_window_end: ret
+contained_abort: mov x0, #0; mov x1, #1; b contained_window
+contained_serror: msr daifset, #4; mov x0, #0; mov x1, #2; ret
+"#);
+unsafe extern "C" { static contained_load: u8; static contained_window: u8; static contained_window_end: u8; static contained_abort: u8; static contained_serror: u8; }
+/// The word at `at` (device memory, after cpu::prepare), or the fault's kind (1 an abort, 2 an SError) and syndrome.
+#[allow(dead_code)] // its first user is 205-KRN-0375's PCIe probe
+pub fn read_contained(at: usize) -> Result<u32, (u64, u64)> {
+    let (value, kind, syndrome): (u64, u64, u64);
+    unsafe { core::arch::asm!("bl contained_read_word", inout("x0") at as u64 => value, out("x1") kind, out("x2") syndrome, out("x30") _); }
+    if kind == 0 { Ok(value as u32) } else { Err((kind, syndrome)) }
+}
+/// Where a kernel fault at `pc` resumes if it is the contained read's: its load's abort, or an SError in its window.
+pub fn contained_resume(pc: u64) -> Option<u64> {
+    let at = |label: &u8| label as *const u8 as u64;
+    unsafe { if pc == at(&contained_load) { Some(at(&contained_abort)) } else if (at(&contained_window)..=at(&contained_window_end)).contains(&pc) { Some(at(&contained_serror)) } else { None } }
+}
+// Test kernel only: a register of QEMU virt's PL011 and the hole after it, through the contained read (205-KRN-0376).
+#[cfg(feature = "contained-read-test")]
+pub fn contained_test() {
+    use core::fmt::Write;
+    for at in [0x0900_0FE0usize, 0x0900_1000] {
+        let _ = match read_contained(at) {
+            Ok(word) => writeln!(crate::PanicSerial, "MIND CORE KERNEL: CONTAINED READ TEST AT {:#X}: {:#010X}\r", at, word),
+            Err((kind, esr)) => writeln!(crate::PanicSerial, "MIND CORE KERNEL: CONTAINED READ TEST AT {:#X}: {} (ESR {:#X})\r", at, if kind == 1 { "SYNCHRONOUS ABORT" } else { "SERROR" }, esr),
+        };
+    }
+}
+/// The kernel's line for a node's SPI `spi` (interrupt 32 + spi): SPI 0..15 its own number, a higher one an entry of its
+/// own past the MSI lines (205-KRN-0398); None when it cannot be lent.
+pub fn node_line(spi: u32) -> Option<usize> { super::interrupts::node_line(spi) }
 /// Whether devices see what the caches hold; a device tree with no `dma-coherent` says no (100004-KRN-0304).
 pub fn dma_coherent() -> bool { board::DMA_COHERENT.load(core::sync::atomic::Ordering::Relaxed) }
 /// The kernel's own console (logs stop going there once it is handed out).
 pub fn console() -> usize { board::get(&board::UART) }
 // The console's line, for its channel (100000-KRN-0222).
 pub fn console_line() -> Option<usize> { (board::get(&board::UART) != 0).then(|| board::get(&board::UART_LINE)) }
+// The second console channel's line, the H5's UART1 (100004-KRN-0378).
+pub fn second_line() -> Option<usize> { (board::get(&board::SECOND_UART) != 0).then(|| board::get(&board::SECOND_LINE)) }
 /// No line by number: a node's lines are lent through its node (PLATFORM_NODE_IRQ).
 pub fn irq(_line: usize) -> bool { false }
 /// A board without ACPI: its record from the device tree at `address` (100000-PRT-0009); false when there is none to read.

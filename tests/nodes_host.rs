@@ -343,3 +343,56 @@ fn the_zero_3s_display_blocks_are_added_and_share_no_page() {
     assert_eq!(zero3.add_h616_display(), 0);
     for blob in [ZERO_PLUS2, PINEPHONE, VIRT_V2, VIRT_V3] { assert_eq!(table(blob).add_h616_display(), 0); }
 }
+
+// The status LED's bank (100004-KRN-0367): only the LED's own bits and DAT are the kernel's; SPI0's and TWI0's pins are not.
+#[test]
+fn the_status_leds_bits_in_its_bank() {
+    let owns = |offset: usize, pin: usize, mask: u32| mask & nodes::sunxi_pin_bits(offset, pin) != 0;
+    // The Zero 3's PC13, port C at PIO +0x48: CFG1 bits 20-23, DAT, DRV0 and PULL0 bits 26-27.
+    for (offset, mask) in [(0x04, 0xF << 20), (0x10, 1), (0x10, 1 << 13), (0x14, 3 << 26), (0x1C, 3 << 26)] { assert!(owns(offset, 13, mask), "{offset:#x} {mask:#x}"); }
+    assert!(!owns(0x00, 13, 0x0007_7707), "SPI0's PC_CFG0");
+    assert!(!owns(0x04, 13, !(0xF << 20)), "CFG1's other pins");
+    assert!(!owns(0x14, 13, !(3 << 26)) && !owns(0x1C, 13, !(3 << 26)), "DRV0 and PULL0's other pins");
+    for offset in [0x08, 0x0C, 0x18, 0x20] { assert!(!owns(offset, 13, u32::MAX), "{offset:#x}"); }
+    // A read: a mask of 0 touches nothing.
+    for offset in (0..0x24).step_by(4) { assert!(!owns(offset, 13, 0)); }
+    // The H5's PA17: TWI0's PA11 and PA12 in CFG1 and PULL0 are not the LED's; DRV1 and PULL1 bits 2-3 are.
+    assert!(!owns(0x04, 17, 0xFF << 12) && !owns(0x1C, 17, 0xF << 22));
+    assert!(owns(0x08, 17, 0xF << 4) && owns(0x18, 17, 3 << 2) && owns(0x20, 17, 3 << 2));
+    assert!(!owns(0x14, 17, u32::MAX) && !owns(0x1C, 17, u32::MAX), "pin 17's pairs are in DRV1 and PULL1");
+}
+
+#[test]
+fn the_second_uarts_divisor_within_two_percent() {
+    // 24 MHz: 115 200 is 13 (0.16 % fast), 1 500 000 is 1 exactly; 921 600 (750 000 or 1 500 000) and 3 000 000 are not.
+    assert_eq!(nodes::uart_divisor(24_000_000, 115_200), Some(13));
+    assert_eq!(nodes::uart_divisor(24_000_000, 1_500_000), Some(1));
+    assert_eq!(nodes::uart_divisor(24_000_000, 9_600), Some(156));
+    assert_eq!(nodes::uart_divisor(24_000_000, 921_600), None);
+    assert_eq!(nodes::uart_divisor(24_000_000, 3_000_000), None);
+    assert_eq!(nodes::uart_divisor(24_000_000, 0), None);
+    assert_eq!(nodes::uart_divisor(24_000_000, 1), None, "past 16 bits");
+    // Every divisor it gives is within 2 % of the rate asked.
+    for rate in (300..4_000_000).step_by(997) {
+        if let Some(d) = nodes::uart_divisor(24_000_000, rate) { let actual = 24_000_000 / (16 * d as u64); assert!(actual.abs_diff(rate as u64) * 50 <= rate as u64, "{rate} {d}"); }
+    }
+}
+
+#[test]
+fn the_h5s_uart1_opening_and_what_the_kernel_keeps() {
+    use fdt::{H5_CCU, H5_PIO};
+    let writes = nodes::h5_uart1_open(H5_CCU, H5_PIO);
+    // The bus gate and the reset, bit 17 of each; port G at PIO + 0xD8: PG6 and PG7 in CFG0's top byte, PG8 and PG9 in
+    // CFG1's bottom byte, function 2; PULL0's pairs of PG7 and PG9 pulled up.
+    assert_eq!(writes, [(0x01C2_006C, 1 << 17, 1 << 17), (0x01C2_02D8, 1 << 17, 1 << 17), (0x01C2_08D8, 0xFF00_0000, 0x2200_0000),
+        (0x01C2_08DC, 0xFF, 0x22), (0x01C2_08F4, 0x000C_C000, 0x0004_4000)]);
+    for (at, mask, value) in writes { assert_eq!(value & !mask, 0, "{at:#x}: no bit outside its mask"); assert!(at & 3 == 0 && at >> 12 == H5_CCU >> 12, "{at:#x}: in the CCU's and PIO's page"); }
+    // What it keeps: those bits and APB2's source and dividers, nothing else of those registers or their neighbours.
+    for (at, mask, _) in writes { assert_eq!(nodes::h5_uart1_bits(H5_CCU, H5_PIO, at), mask); }
+    assert_eq!(nodes::h5_uart1_bits(H5_CCU, H5_PIO, H5_CCU + 0x058), 0x0303_001F);
+    for at in [H5_CCU + 0x068, H5_CCU + 0x2D4, H5_PIO + 0xD8 + 0x10, H5_PIO + 0xD8 + 0x20, H5_PIO] { assert_eq!(nodes::h5_uart1_bits(H5_CCU, H5_PIO, at), 0, "{at:#x}"); }
+    // APB2 from the 24 MHz oscillator undivided only.
+    assert!(nodes::h5_apb2_undivided(0x0100_0000));
+    assert!(nodes::h5_apb2_undivided(0x0100_0000 | 1 << 31 | 0xFF << 5), "bits outside source, N and M do not count");
+    for config in [0, 0x0200_0000, 0x0101_0000, 0x0100_0001, 0x0300_0000] { assert!(!nodes::h5_apb2_undivided(config), "{config:#x}"); }
+}

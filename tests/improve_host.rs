@@ -1,7 +1,8 @@
 //! Host tests of `improve`'s words on MIND Core (improve/app/src/words.rs, 100003-APP-0151): a command line split,
 //! quoted words whole; the hub's configuration read and written back; addresses, hex and durations. The requests that
 //! wait for the user, as improve keeps them for the shell and wm (improve/app/src/waiting.rs, 100003-APP-0153). Its
-//! window: the list, a request's thread, the keys and the lines typed (improve/app/src/window.rs, 100003-APP-0163).
+//! window: the list, a request's thread, the keys and the lines typed (improve/app/src/window.rs, 100003-APP-0163). A new
+//! request typed there, checked as `improve new` checks it, and its draft (improve/app/src/newform.rs, 100003-APP-0202).
 #![allow(dead_code)]
 extern crate alloc;
 #[path = "../improve/app/src/words.rs"]
@@ -18,6 +19,15 @@ mod util;
 mod tui;
 #[path = "../improve/app/src/window.rs"]
 mod window;
+#[path = "../improve/app/src/newform.rs"]
+mod newform;
+// improve/proto's forms and bands, as the program reaches them (`crate::form`, `crate::trust`).
+#[path = "../improve/proto/src/form.rs"]
+mod form;
+#[path = "../improve/proto/src/state.rs"]
+mod state;
+#[path = "../improve/proto/src/trust.rs"]
+mod trust;
 
 use words::*;
 
@@ -123,7 +133,7 @@ mod window_tests {
         assert!(lines[1].starts_with(" #1     verified        Fan noise"), "{:?}", lines[1]);
         assert!(lines[2].ends_with("Sound crackles  [a question for you]"), "{:?}", lines[2]);
         assert!(lines[3].ends_with("[your check]"), "{:?}", lines[3]);
-        assert_eq!(lines[9], " ↑↓ choose  Enter open  g read again  Esc quit");
+        assert_eq!(lines[9], " ↑↓ choose  Enter open  n new  g read again  Esc quit");
         assert_eq!(cursor, None);
         // ↓ to the last row and no further; Enter opens the one chosen.
         for _ in 0..5 { w.key(code(KEY_DOWN)); }
@@ -233,5 +243,169 @@ mod window_tests {
         let mut cells = vec![Cell::BLANK; 3 * 3];
         let mut grid = Grid::new(&mut cells, 3, 3);
         assert_eq!(w.draw(&mut grid, &CLASSIC), None);
+    }
+}
+
+#[cfg(test)]
+mod new_request_tests {
+    use crate::abi::*;
+    use crate::form::{Kind, Visibility};
+    use crate::keys::{event, Key};
+    use crate::newform::*;
+    use crate::tui::{Cell, Grid, CLASSIC};
+    use crate::window::*;
+
+    const ID: &str = "0123456789abcdef01234567";
+    fn chr(c: char) -> Key { Key(event(0, c as u32, 0)) }
+    fn code(c: u16) -> Key { Key(event(c, 0, 0)) }
+    fn typed(w: &mut Window, text: &str) { for c in text.chars() { assert_eq!(w.key(chr(c)), Ask::Nothing); } }
+    fn row(grid: &Grid, y: usize) -> String { (0..grid.cols).map(|x| grid.get(x, y).ch).collect::<String>().trim_end().to_string() }
+    fn screen(w: &mut Window, cols: usize, rows: usize) -> (Vec<String>, Option<(usize, usize)>) {
+        let mut cells = vec![Cell::BLANK; cols * rows];
+        let mut grid = Grid::new(&mut cells, cols, rows);
+        let cursor = w.draw(&mut grid, &CLASSIC);
+        ((0..rows).map(|y| row(&grid, y)).collect(), cursor)
+    }
+    fn field(w: &Window) -> Field { w.form.as_ref().unwrap().field }
+
+    #[test]
+    fn a_new_request_typed_checked_and_submitted() {
+        let mut w = Window::new();
+        w.listed(Vec::new());
+        let (lines, _) = screen(&mut w, 72, 12);
+        assert_eq!(lines[1], " No requests yet: n files one.");
+        assert_eq!(lines[11], " ↑↓ choose  Enter open  n new  g read again  Esc quit");
+        // n asks for a fresh form, which the program gives with a client's ID of its own.
+        assert_eq!(w.key(chr('n')), Ask::Begin);
+        w.begin(Form::new(ID.into()));
+        let (lines, _) = screen(&mut w, 72, 14);
+        assert_eq!(lines[0], " MIND Hub: a new request");
+        assert_eq!(lines[1], " Kind        < fault >");
+        assert_eq!(lines[13], " ←→ change  Tab next  Esc leave, kept");
+        // The kind: Right, Space and Left go through fault, improvement and capability.
+        w.key(code(KEY_RIGHT));
+        w.key(chr(' '));
+        assert_eq!(w.form.as_ref().unwrap().kind, Kind::Capability);
+        w.key(code(KEY_LEFT));
+        assert_eq!(w.form.as_ref().unwrap().kind, Kind::Improvement);
+        // Enter goes on to the title; Up and Down, Tab and Shift+Tab go through the fields.
+        w.key(code(KEY_ENTER));
+        assert_eq!(field(&w), Field::Title);
+        typed(&mut w, "  Quieter fann");
+        w.key(code(KEY_BACKSPACE));
+        w.key(code(KEY_UP));
+        assert_eq!(field(&w), Field::Kind);
+        w.key(code(KEY_DOWN));
+        w.key(code(KEY_TAB));
+        assert_eq!(field(&w), Field::Text);
+        w.key(Key(event(KEY_TAB, 0, MOD_SHIFT)));
+        assert_eq!(field(&w), Field::Title);
+        // Submit with no text: the text is named and chosen, and nothing is sent.
+        for _ in 0..3 { w.key(code(KEY_TAB)); }
+        assert_eq!(field(&w), Field::Submit);
+        assert_eq!(w.key(code(KEY_ENTER)), Ask::Nothing);
+        assert_eq!((field(&w), w.status.as_str()), (Field::Text, "The text is empty: type it first"));
+        // The text, its line end typed by Enter; the cursor after it.
+        typed(&mut w, "At idle");
+        w.key(code(KEY_ENTER));
+        typed(&mut w, "it hums.");
+        let (lines, cursor) = screen(&mut w, 72, 14);
+        assert_eq!(lines[2], " Title         Quieter fan", "as typed; trimmed when sent");
+        assert_eq!(lines[3], " Text        At idle");
+        assert_eq!(lines[4], "             it hums.");
+        assert_eq!(cursor, Some((21, 4)));
+        assert_eq!(lines[13], " Enter new line  Tab next  Esc leave, kept");
+        // Private by Space; Submit and Drop side by side, Right and Left between them.
+        w.key(code(KEY_TAB));
+        w.key(chr(' '));
+        w.key(code(KEY_TAB));
+        w.key(code(KEY_RIGHT));
+        assert_eq!(field(&w), Field::Drop);
+        w.key(code(KEY_LEFT));
+        let (lines, cursor) = screen(&mut w, 72, 14);
+        assert_eq!(lines[9], " Visibility  < private >");
+        assert_eq!(lines[10], "             [ Submit ]  [ Drop ]");
+        assert_eq!(cursor, None);
+        // Sent only by Submit: the request as improve new would send it.
+        assert_eq!(w.key(code(KEY_ENTER)), Ask::Submit);
+        assert_eq!(w.status, "Sending the new request…");
+        let request = w.form.as_ref().unwrap().check().unwrap();
+        assert_eq!((request.client_id.as_str(), request.kind, request.title.as_str(), request.text.as_str(), request.visibility, request.security, request.named),
+                   (ID, Kind::Improvement, "Quieter fan", "At idle\nit hums.", Visibility::Private, false, false));
+    }
+
+    #[test]
+    fn each_field_checked_as_improve_new_checks_it() {
+        let form = |title: &str, text: &str| Form { title: title.into(), text: text.into(), ..Form::new(ID.into()) };
+        assert!(form("Fan", "Loud").check().is_ok());
+        assert_eq!(form("  ", "Loud").check().unwrap_err(), (Field::Title, "The title is empty: type it first".into()));
+        assert_eq!(form(&"t".repeat(121), "Loud").check().unwrap_err(), (Field::Title, "The title is longer than 120 characters".into()));
+        assert!(form(&"т".repeat(120), "Loud").check().is_ok(), "120 characters, not bytes");
+        assert_eq!(form("Fan\u{7}", "Loud").check().unwrap_err(), (Field::Title, "The title holds a control character".into()));
+        assert_eq!(form("Fan", &"x".repeat(8193)).check().unwrap_err(), (Field::Text, "The text is longer than 8192 bytes".into()));
+        assert!(form("Fan", "line\n\tindented").check().is_ok(), "a line end and a tab in a text");
+        assert_eq!(form("Fan", "a\u{1b}b").check().unwrap_err(), (Field::Text, "The text holds a control character".into()));
+        // A band's own bound (links) is the hub's to say: the window checks what every band shares.
+        assert!(form("Fan", &"https://example.org ".repeat(5)).check().is_ok());
+        assert_eq!(Form { client_id: "short".into(), ..form("Fan", "Loud") }.check().unwrap_err().0, Field::Submit);
+        // Typing stops at the bounds.
+        let mut w = Window::new();
+        w.begin(Form::new(ID.into()));
+        w.key(code(KEY_DOWN));
+        typed(&mut w, &"a".repeat(130));
+        assert_eq!(w.form.as_ref().unwrap().title.chars().count(), 120);
+    }
+
+    #[test]
+    fn a_draft_kept_read_back_left_and_dropped() {
+        let mut f = Form { kind: Kind::Capability, title: "Bluetooth".into(), text: "Pair a headset.\n\nIt asks twice.".into(), visibility: Visibility::Private, ..Form::new(ID.into()) };
+        let text = f.draft();
+        assert_eq!(text, format!("improve draft 1\nclient_id {ID}\nkind capability\nvisibility private\ntitle Bluetooth\n\nPair a headset.\n\nIt asks twice."));
+        assert_eq!(Form::from_draft(&text).unwrap(), f, "read back whole, its blank line in the text kept");
+        f.field = Field::Text;
+        assert_eq!(Form::from_draft(&f.draft()).unwrap().field, Field::Kind, "a draft opens at its first field");
+        assert_eq!(Form::from_draft(&text.replace("draft 1", "draft 2")).unwrap_err(), "\"improve draft 2\" is not a draft this improve reads (improve draft 1)");
+        assert_eq!(Form::from_draft(&text.replace("kind capability", "kind wish")).unwrap_err(), "\"wish\" is not a kind");
+        assert_eq!(Form::from_draft(&text.replace("title ", "name ")).unwrap_err(), "\"name\" is not a draft's field");
+        assert!(Form::from_draft("improve draft 1\nkind fault").is_err(), "no text after its fields");
+        // Esc leaves it, kept (the program writes the draft); n opens it again as it was; Drop drops it.
+        let mut w = Window::new();
+        w.begin(Form::from_draft(&text).unwrap());
+        assert_eq!(w.key(code(KEY_ESC)), Ask::Keep);
+        assert_eq!(w.mode, Mode::List);
+        assert_eq!(w.key(chr('n')), Ask::Nothing);
+        assert_eq!((w.mode.clone(), w.status.as_str()), (Mode::New, "Your new request, as you left it"));
+        assert_eq!(w.form.as_ref().unwrap().title, "Bluetooth");
+        w.key(Key(event(KEY_TAB, 0, MOD_SHIFT)));
+        assert_eq!(field(&w), Field::Drop);
+        assert_eq!(screen(&mut w, 72, 14).0[13], " Enter drop it  Tab next  Esc leave, kept");
+        assert_eq!(w.key(code(KEY_ENTER)), Ask::Drop);
+        assert_eq!((w.form.is_none(), w.mode.clone(), w.status.as_str()), (true, Mode::List, "The new request dropped, and its draft"));
+        assert_eq!(w.key(chr('n')), Ask::Begin, "a fresh form next");
+    }
+
+    #[test]
+    fn the_form_on_a_phones_grid_in_both_turns() {
+        // 720 x 1650 and 1650 x 720 at 200 % (8 x 16 cells doubled), and 360 x 800 at 100 %: every field and Submit drawn.
+        for (cols, rows) in [(45, 51), (103, 22), (45, 50), (30, 24)] {
+            let mut w = Window::new();
+            w.begin(Form { title: "Fan".into(), text: "word ".repeat(400), ..Form::new(ID.into()) });
+            w.key(code(KEY_DOWN));
+            w.key(code(KEY_DOWN));
+            let (lines, cursor) = screen(&mut w, cols, rows);
+            let (x, y) = cursor.unwrap();
+            assert!(x < cols && y < rows - 2, "{cols}x{rows}: {cursor:?}");
+            for label in ["Kind", "Title", "Text", "Visibility", "[ Submit ]"] {
+                assert!(lines.iter().any(|l| l.contains(label)), "{cols}x{rows}: {label} in {lines:?}");
+            }
+            assert!(lines.iter().all(|l| l.chars().count() <= cols));
+            // The text's last words shown, where the cursor is.
+            assert!(lines[y].trim_end().ends_with("word"), "{cols}x{rows}: {:?}", lines[y]);
+        }
+        // Narrower than 40: labels above their values.
+        let mut w = Window::new();
+        w.begin(Form::new(ID.into()));
+        let lines = screen(&mut w, 30, 24).0;
+        assert_eq!((lines[1].as_str(), lines[2].as_str()), (" Kind", " < fault >"));
     }
 }
