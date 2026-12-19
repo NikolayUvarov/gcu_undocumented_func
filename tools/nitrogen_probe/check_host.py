@@ -148,6 +148,87 @@ class GatedTest(RegisterModel):
         self.run_case(42, busy=2)
 
 
+class RunningTest(RegisterModel):
+    build_image = staticmethod(build.running_image)
+
+    @classmethod
+    def setUpClass(cls):
+        cls.image = cls.build_image()
+        cls.start = cls.locate()(r"mov\s+x5, #0x4000\b")
+
+    def sample(self, delay, overrides=None, changed=None, stuck=None):
+        regs = {4: OFF | 0x20, 8: OFF | 0x100, 16: OFF, 20: 1, 24: 3, 28: 4, 32: 5}
+        before = regs.copy()
+        host = {PRESENT: (4, 0x10000), SD + 0x2c: (2, 0), POWER: (1, 0), SD + 0x240: (4, 0)}
+        cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
+        for page in (CODE, GCC, SD):
+            cpu.mem_map(page, 4096)
+        cpu.mem_write(CODE, self.image)
+        seen, writes = [], []
+
+        def observe(vm, op, address, width, value, _):
+            if address in host:
+                self.assertNotEqual(op, UC_MEM_WRITE)
+                self.assertTrue(all(regs[i] & (OFF | 1) == 1 for i in (4, 8)))
+                self.assertEqual([regs[i] for i in (20, 24, 28, 32)], [0x2017, 1, 252, 251])
+                size, initial = host[address]
+                self.assertEqual(width, size)
+                word = (overrides or {}).get(address, initial)
+                if address == changed and address in seen:
+                    word ^= 1
+                vm.mem_write(address, word.to_bytes(width, "little"))
+                seen.append(address)
+                return
+            off = address - GCC
+            self.assertIn(off, regs)
+            self.assertEqual(width, 4)
+            if op != UC_MEM_WRITE:
+                vm.mem_write(address, regs[off].to_bytes(4, "little"))
+                return
+            writes.append((off, value))
+            if off in (4, 8):
+                self.assertEqual(value & ~1, before[off])
+                if (off, value & 1) != stuck:
+                    regs[off] = value & ~OFF if value & 1 else value
+            else:
+                self.assertEqual([regs[4], regs[8]], [before[4], before[8]])
+                regs[off] = OFF if off == 16 else value
+
+        cpu.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, observe)
+        cpu.emu_start(self.start, self.end if delay else self.reset, count=50000)
+        self.assertEqual(cpu.reg_read(UC_ARM64_REG_PC), self.end if delay else self.reset)
+        if delay:
+            self.assertEqual(cpu.reg_read(UC_ARM64_REG_W2), delay)
+            self.assertEqual(regs, before)
+        self.assertEqual(seen, [] if delay == 48 else list(host) * 2)
+        phases = [(24, 1), (28, 252), (32, 251), (20, 0x2017), (16, 1), (8, before[8] | 1)]
+        if stuck != (8, 1):
+            phases += [(4, before[4] | 1), (4, before[4])]
+        if stuck != (4, 0):
+            phases += [(8, before[8])]
+        if delay:
+            phases += [(24, 3), (28, 4), (32, 5), (20, 1), (16, 1)]
+        self.assertEqual(writes, phases)
+
+    def test_running_host(self):
+        self.sample(78)
+        self.sample(78, {SD + 0x2c: 0x100, POWER: 14, SD + 0x240: 0x20})
+        for bit in (1, 2, 4, 8):
+            self.sample(60, {SD + 0x2c: bit})
+            self.sample(72, {SD + 0x240: bit})
+        self.sample(66, {POWER: 15})
+
+    def test_refuse_unstable_or_occupied_host(self):
+        for reg, value in [(PRESENT, 1), (PRESENT, 2), (SD + 0x2c, 65535), (POWER, 255), (SD + 0x240, 0xffffffff)]:
+            self.sample(54, {reg: value})
+            self.sample(54, changed=reg)
+
+    def test_gate_timeout_and_reset(self):
+        for off in (4, 8):
+            self.sample(48, stuck=(off, 1))
+            self.sample(0, stuck=(off, 0))
+
+
 class SpmiModel(RegisterModel):
     @classmethod
     def setUpClass(cls):
