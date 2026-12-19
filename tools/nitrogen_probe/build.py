@@ -53,6 +53,10 @@ def owner_image():
     return assemble("SDC2_MAP=1", "SDC2_OWNERS=1")
 
 
+def observer_image():
+    return assemble("SDC2_MAP=1", "SDC2_OWNERS=1", "SDC2_OBSERVER=1")
+
+
 def power_image():
     return assemble("SDC2_POWER=1")
 
@@ -89,13 +93,16 @@ def main():
     parser.add_argument("--out", type=Path, required=True, help="new output directory")
     probes = parser.add_mutually_exclusive_group()
     probes.add_argument("--sdc2-pads", action="store_true", help="read TLMM card detect and SDCC2 pads only")
+    probes.add_argument("--sdc2-observer", action="store_true", help="sample L2 and L5 type and enable via EE 0")
     probes.add_argument("--sdc2-owners", action="store_true", help="read v3 ownership for unique SDCC2 rail IDs")
     probes.add_argument("--sdc2-map", action="store_true", help="look for SDCC2 rail IDs in the SPMI core map")
     probes.add_argument("--sdc2-power", action="store_true", help="sample SDCC2 power events and pad state")
     probes.add_argument("--sdc2-host", action="store_true", help="sample SDHCI with temporary SDCC2 gates")
     probes.add_argument("--sdc2-clocks", action="store_true", help="build only the nitrogen GCC reader")
     args = parser.parse_args()
-    if args.sdc2_owners:
+    if args.sdc2_observer:
+        images = {"nitrogen-sdc2-observer.img": wrap(observer_image())}
+    elif args.sdc2_owners:
         images = {"nitrogen-sdc2-owners.img": wrap(owner_image())}
     elif args.sdc2_map:
         images = {"nitrogen-sdc2-map.img": wrap(map_image())}

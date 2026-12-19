@@ -600,6 +600,21 @@ at 18:56:07 UTC. At 18:56:58 all 1,969 archived card files matched
 by SHA-256. The full 1,970-entry inventory was unchanged from the
 second timed binding test.
 
+### EE 0 observer test
+
+The Linux v6.12 [SPMI command format](https://github.com/torvalds/linux/blob/v6.12/drivers/spmi/spmi-pmic-arb.c#L1432-L1435)
+and [read path](https://github.com/torvalds/linux/blob/v6.12/drivers/spmi/spmi-pmic-arb.c#L421-L443)
+(GPL-2.0-only) use an observer channel for reads. For this v3 layout
+the APID selects the peripheral. The low address byte and the byte
+count minus one fit below opcode 1 in bits 31:27 for EXT_READL.
+Observe completion at +8 and read data at +0x18. Refuse status bits
+3:1. The [regulator definitions](https://github.com/torvalds/linux/blob/v6.12/drivers/regulator/qcom_spmi-regulator.c#L106-L116)
+and [common fields](https://github.com/torvalds/linux/blob/v6.12/drivers/regulator/qcom_spmi-regulator.c#L184-L194)
+(GPL-2.0-only) give type 4 or 0x21 at +4 for an LDO and
+[software enable](https://github.com/torvalds/linux/blob/v6.12/drivers/regulator/qcom_spmi-regulator.c#L257)
+at +0x46 bit 7. The RAM test does not request a voltage or send
+commands to the SD or internal storage devices.
+
 ## Android confirmation on the bench (2026-12-19)
 
 The [Android helper](../../tools/nitrogen_probe/once/README.md)

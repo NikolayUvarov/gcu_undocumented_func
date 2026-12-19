@@ -158,6 +158,14 @@ a stalled serial close. Android returned and the on-device inventory
 matched every archived file. No persistent boot change. Keep the
 native microSD read, MIND start and return to Android open.
 
+### Observer access
+
+Use a separate RAM probe for bounded EE 0 reads of type and enable
+on the two candidate LDOs. Check the observer writes and refusal
+paths in an instruction model. Require a normal Android return and
+unchanged card inventory on the physical test. A valid software
+enable sample alone cannot establish rail voltage or card access.
+
 ## Related
 
 - [Mobile test stand](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md)

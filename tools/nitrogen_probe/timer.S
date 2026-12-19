@@ -48,7 +48,7 @@ map_ready:
     .ifdef MAP_FAULT_TEST
     udf     #0
     .endif
-    /* The optional v3 check also samples the two matching ownership words. No PMIC command. */
+    /* Only the v3 observer image can submit peripheral reads. */
     movz    x5, #0xf000
     movk    x5, #0x800, lsl #16
     mov     w2, #12
@@ -138,6 +138,62 @@ map_next:
     cmp     w15, #1
     b.eq    delay
     mov     w2, #12
+    .ifdef SDC2_OBSERVER
+    /* EE 0, channel i at observer base + i * 0x8000. Counters are 512 - i. */
+    mov     x9, #0x0a400000
+    sub     x14, x9, x14, lsl #15
+    sub     x15, x9, x15, lsl #15
+    /* Only observer EXT_READL, one byte per transaction. */
+    .macro read_byte addr, reg
+    mov     w8, #0x08000000
+    add     w8, w8, #(\reg << 4)
+    str     w8, [\addr]
+    dsb     sy
+    mov     w10, #4096
+1:
+    ldr     w6, [\addr, #8]
+    tst     w6, #14
+    b.ne    delay
+    tbnz    w6, #0, 2f
+    subs    w10, w10, #1
+    b.ne    1b
+    b       delay
+2:
+    dsb     sy
+    ldr     w6, [\addr, #0x18]
+    and     w6, w6, #255
+    .endm
+    .macro check_type addr
+    read_byte \addr, 0x04
+    cmp     w6, #4
+    b.eq    3f
+    cmp     w6, #0x21
+    b.ne    delay
+3:
+    .endm
+    .macro check_enable addr
+    read_byte \addr, 0x46
+    cmp     w6, #255
+    b.eq    delay
+    mov     w11, w6
+    read_byte \addr, 0x46
+    cmp     w6, w11
+    b.ne    delay
+    .endm
+    mov     w2, #24
+    check_type x14
+    check_type x15
+    mov     w2, #30
+    check_enable x14
+    mov     w12, w6
+    check_enable x15
+    mov     w2, #36
+    tbz     w12, #7, l5_bit
+    add     w2, w2, #6
+l5_bit:
+    tbz     w6, #7, delay
+    add     w2, w2, #12
+    .else
     movz    x9, #0xaf00
     movk    x9, #0x800, lsl #16
     sub     x14, x9, x14, lsl #2
@@ -152,6 +208,7 @@ owner_l5:
     tst     w6, #7
     b.ne    delay
     add     w2, w2, #12
+    .endif
     .else
     mov     w2, #18
     cbz     w12, delay

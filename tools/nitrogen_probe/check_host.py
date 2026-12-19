@@ -136,6 +136,73 @@ class OwnerTest(SpmiModel):
         self.assertEqual(self.probe(0x30000000, [a, b], drift=0xffc, owners=[]), 12)
 
 
+class ObserverTest(SpmiModel):
+    build_image = staticmethod(build.observer_image)
+
+    def exercise(self, responses, delay, apids=(0, 510), words=None, version=0x30000000):
+        cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
+        core = 0x0800f000
+        cpu.mem_map(CODE, 4096)
+        cpu.mem_write(CODE, self.image)
+        cpu.mem_map(core, 4096)
+        cpu.mem_write(core, version.to_bytes(4, 'little'))
+        if words is None:
+            words = {apids[0]: 0x34100, apids[1]: 0x34400}
+        for i, word in words.items():
+            cpu.mem_write(core + 0x800 + 4 * i, word.to_bytes(4, 'little'))
+        l2, l5 = (0x09400000 + i * 0x8000 for i in apids)
+        for addr in (l2, l5):
+            cpu.mem_map(addr, 4096)
+        expected = []
+        sequence = [(l2, 4), (l5, 4), (l2, 70), (l2, 70), (l5, 70), (l5, 70)]
+        for (addr, offset), reply in zip(sequence, responses):
+            expected.append((True, addr, 0x08000000 | (offset << 4)))
+            if isinstance(reply, tuple):
+                status, count = reply
+                expected.extend([(False, addr + 8, status)] * count)
+            else:
+                expected.extend([(False, addr + 8, 0), (False, addr + 8, 1), (False, addr + 24, reply)])
+        events = iter(expected)
+
+        def observe(vm, op, addr, width, value, _):
+            self.assertEqual(width, 4)
+            if core <= addr < core + 4096:
+                self.assertNotEqual(op, UC_MEM_WRITE)
+                return
+            write, target, data = next(events)
+            self.assertEqual((op == UC_MEM_WRITE, addr), (write, target))
+            if write:
+                self.assertEqual(value, data)
+            else:
+                vm.mem_write(addr, data.to_bytes(4, 'little'))
+
+        cpu.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, observe)
+        cpu.emu_start(self.start, self.end, count=75000)
+        self.assertEqual(cpu.reg_read(UC_ARM64_REG_PC), self.end)
+        self.assertIsNone(next(events, None))
+        self.assertEqual(cpu.reg_read(UC_ARM64_REG_W2), delay)
+
+    def test_type_and_enable_reads(self):
+        for first, second in [(0, 510), (228, 103)]:
+            for a, b, code in [(0, 0, 36), (128, 0, 42), (0, 128, 48), (128, 128, 54)]:
+                self.exercise([4, 0x21, a, a, b, b], code, (first, second))
+
+    def test_reject_non_unique_or_reserved(self):
+        self.exercise([], 6, version=0x50000000)
+        self.exercise([], 12, words={99: 0xffffffff})
+        for words in [{}, {0: 0x34100}, {0: 0x34100, 511: 0x34400}, {0: 0x34100, 1: 0x34400, 2: 0x34400}]:
+            self.exercise([], 18, words=words)
+
+    def test_bad_status_type_or_unstable_enable(self):
+        for flag in [2, 4, 8, 3, 5, 9, 0xffffffff]:
+            self.exercise([(flag, 1)], 24)
+            self.exercise([4, 4, 0, 0, (flag, 1)], 30)
+        self.exercise([(0, 4096)], 24)
+        self.exercise([4, 3], 24)
+        self.exercise([4, 4, 0xff], 30)
+        self.exercise([4, 4, 0, 0, 0x80, 0], 30)
+
+
 class PadTest(RegisterModel):
     @classmethod
     def setUpClass(cls):
