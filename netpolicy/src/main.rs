@@ -22,14 +22,14 @@ mod mode;
 
 use alloc::string::String;
 use alloc::vec::Vec;
-use mind::abi::{BootInfo, CAP_GRANT, CAP_WRITE};
+use mind::abi::{BootInfo, BOOT_SERVICES, CAP_GRANT, CAP_WRITE};
 use mind::idl::codec::{List, Text};
 use mind::idl::netpolicy::{self, Error};
 use mind::idl::socket::{self, ListenRule, Named, Protocol, Proxy, Rule};
 use mode::{Line, Mode, Verdict};
 use mind::idl::wire;
 use mind::ipc::{self, Endpoint};
-use mind::network::{may_change_policy, BADGE_GRANT_LAST};
+use mind::network::{may_change_policy, BADGE_APP_LAST, BADGE_BOOT_FIRST, BADGE_GRANT_LAST};
 
 const SOURCE: usize = 2; // unbadged stack client: badged children are minted from it
 const CONTROL: Endpoint = Endpoint(4); // the stack's policy client (mind::network::BADGE_POLICY)
@@ -41,7 +41,7 @@ const RECEIVED: usize = 9;
 const NO_CARD: u8 = 255; // socket.wit 2.5 `prefer`: no preferred card
 const CARDS: u8 = 3; // the stack's cards: two wired, the Wi-Fi station
 const PREFER_MS: u64 = 10_000; // how often the preferred card is told to the stack again
-const GRANTS: usize = 32;
+const GRANTS: usize = 64;
 const SECONDS: u32 = 3600; // a line without a term
 const BYTES: u64 = 16 * 1024 * 1024; // a line without a volume
 const ANSWER_MS: u64 = 60_000; // a question no one answers in this time is refused (000-NET-0049)
@@ -314,25 +314,33 @@ struct Asked { id: u32, badge: u16, pid: u64, program: Text<64>, host: Text<253>
 // A program's words in the log: printable ASCII only, so its reason cannot forge a line.
 fn printable(text: &str) -> String { text.chars().map(|c| if c.is_ascii_graphic() || c == ' ' { c } else { '?' }).collect() }
 
-struct Broker { grants: Vec<Grant>, next: u16, preferred: Option<u8>, off: Option<u8>, resolver: Option<(u32, u16)>, told: u64, read: bool, asked: Vec<Asked> }
+struct Broker { grants: Vec<Grant>, next_app: u16, next_boot: u16, preferred: Option<u8>, off: Option<u8>, resolver: Option<(u32, u16)>, told: u64, read: bool, asked: Vec<Asked> }
 
 impl Broker {
-    fn badge(&mut self) -> u16 {
-        // Badges are not reused while a grant with that badge lives.
+    fn badge(&mut self, boot: bool) -> u16 {
+        // Badges are not reused while a grant with that badge lives; boot services prepared by init (PID 1) take the
+        // boot sub-range so netstack and tls keep their reserve apart from application grants (264-NET-0118, MC-5.2).
+        let (first, last, cursor) = if boot {
+            (BADGE_BOOT_FIRST, BADGE_GRANT_LAST, &mut self.next_boot)
+        } else {
+            (1, BADGE_APP_LAST, &mut self.next_app)
+        };
         loop {
-            self.next = if self.next >= BADGE_GRANT_LAST { 1 } else { self.next + 1 };
-            if !self.grants.iter().any(|g| g.badge == self.next) { return self.next; }
+            *cursor = if *cursor < first || *cursor >= last { first } else { *cursor + 1 };
+            let chosen = *cursor;
+            if !self.grants.iter().any(|g| g.badge == chosen) { return chosen; }
         }
     }
 
     // `launcher`: the asking client's badge; a launch-only client (link's) is named in the grant's line (800-NET-0038).
-    fn prepare(&mut self, program: &str, launcher: u16) -> Result<u16, Error> {
+    fn prepare(&mut self, program: &str, launcher: u16, sender: u64) -> Result<u16, Error> {
         if program.is_empty() { return Err(Error::Invalid); }
         if self.grants.len() >= GRANTS { return Err(Error::Limit); }
         let dns = match socket::config(CONTROL) { Ok(Ok(config)) => config.dns, _ => 0 };
         let Policy { rules, listen, names, pending, seconds, bytes, proxy } = policy_for(program, dns);
         if rules.is_empty() && listen.is_empty() && pending.is_empty() { mind::println!("[NETPOLICY] REFUSED {}: NO POLICY", program); return Err(Error::NoPolicy); }
-        let badge = self.badge();
+        let boot = sender == 1 && BOOT_SERVICES.iter().any(|s| s.eq_ignore_ascii_case(program));
+        let badge = self.badge(boot);
         let cap = ipc::mint_badged(SOURCE, CAP_WRITE | CAP_GRANT, badge).map_err(|_| Error::Limit)?;
         let helper = program.contains('/');
         let set = matches!(socket::policy_set(CONTROL, badge, &rules, seconds, bytes), Ok(Ok(())))
@@ -592,7 +600,7 @@ fn denied(what: &str, pid: u64) -> Error {
 
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
-    let mut broker = Broker { grants: Vec::new(), next: 0, preferred: None, off: None, resolver: None, told: 0, read: false, asked: Vec::new() };
+    let mut broker = Broker { grants: Vec::new(), next_app: 0, next_boot: 0, preferred: None, off: None, resolver: None, told: 0, read: false, asked: Vec::new() };
     mind::println!("[NETPOLICY] READY: POLICY FROM {}", POLICY_FILE);
     broker.prefer(true, mind::time::uptime_ms() as u64);
     let (mut checked, mut looked) = (0u64, 0u64);
@@ -605,7 +613,7 @@ fn main(_info: &'static BootInfo) {
         if !request.is_call { continue; }
         let _ = match netpolicy::decode(&request, RECEIVED) {
             Err(reason) => wire::reject(reason),
-            Ok((netpolicy::Request::Prepare { program }, call)) => netpolicy::reply_prepare(call, broker.prepare(program.as_str(), request.badge)),
+            Ok((netpolicy::Request::Prepare { program }, call)) => netpolicy::reply_prepare(call, broker.prepare(program.as_str(), request.badge, request.sender)),
             // A launch-only client (link's in its developer mode) may not change the policy or end grants (800-NET-0038).
             Ok((netpolicy::Request::Revoke { .. }, call)) if !may_change_policy(request.badge) => netpolicy::reply_revoke(call, Err(denied("REVOKE", request.sender))),
             Ok((netpolicy::Request::Add { .. }, call)) if !may_change_policy(request.badge) => netpolicy::reply_add(call, Err(denied("ADD", request.sender))),

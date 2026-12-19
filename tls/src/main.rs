@@ -33,7 +33,7 @@ use mind::idl::socket;
 use mind::idl::tls::{self as api, Error, Peer};
 use mind::idl::wire;
 use mind::ipc::{self, Endpoint};
-use mind::network::{tls_client_certificate, tls_listen};
+use mind::network::{boot_badge, tls_client_certificate, tls_listen, BoundRefusal, BADGE_TLS_LISTEN, TLS_BOUNDS};
 use pki_types::CertificateDer;
 use rustls::client::{UnbufferedClientConnection, WebPkiServerVerifier};
 use rustls::server::UnbufferedServerConnection;
@@ -41,12 +41,11 @@ use rustls::unbuffered::{ConnectionState, EncodeError, UnbufferedStatus};
 use rustls::crypto::CryptoProvider;
 use rustls::crypto::hash::HashAlgorithm;
 use rustls::{ClientConfig, CommonState, KeyLog, RootCertStore, ServerConfig, SupportedCipherSuite};
+use sha2::Digest;
 
 const RECEIVED: usize = 9;
 const KEYS: Endpoint = Endpoint(4);
 const ROOTS_FILE: &str = "tlsroots.pem";
-const SESSIONS: usize = 16; // in all (1.3; 8 before)
-const PER_CLIENT: usize = 8; // of one client (1.3)
 const SERVER_FILE: &str = "tlsserver.pem"; // the server's chain, when not the device certificate alone (1.3)
 const HANDSHAKE_MS: u64 = 10_000; // longest a served handshake takes from its accept (1.3)
 const CHUNK: usize = 4096; // largest send or receive (idl/tls.wit)
@@ -147,7 +146,7 @@ struct Opening { name: String, how: &'static str, unmatched: &'static str, pinne
                  outcome: Option<Result<Peer, Error>> }
 
 struct Session {
-    id: u32, owner: u64, flow: usize,
+    id: u32, owner: u64, flow: usize, boot: bool,
     conn: Option<Conn>, link: Option<Link>, device: Option<Arc<device::Device>>, secret: Option<Arc<exporter::Secret>>,
     incoming: Vec<u8>, outgoing: Vec<u8>, plain: VecDeque<u8>, peer_closed: bool,
     listener: Option<Listener>, serving: Option<Serving>, opening: Option<Opening>,
@@ -209,8 +208,8 @@ fn handle<D>(status: UnbufferedStatus<'_, '_, D>, link: &mut Link, outgoing: &mu
 }
 
 impl Session {
-    fn new(id: u32, owner: u64, flow: usize) -> Box<Session> {
-        Box::new(Session { id, owner, flow, conn: None, link: None, device: None, secret: None, incoming: Vec::new(), outgoing: Vec::new(), plain: VecDeque::new(),
+    fn new(id: u32, owner: u64, flow: usize, boot: bool) -> Box<Session> {
+        Box::new(Session { id, owner, flow, boot, conn: None, link: None, device: None, secret: None, incoming: Vec::new(), outgoing: Vec::new(), plain: VecDeque::new(),
                            peer_closed: false, listener: None, serving: None, opening: None })
     }
 
@@ -277,7 +276,9 @@ impl Session {
     }
 }
 
-struct Service { provider: Arc<CryptoProvider>, sessions: Vec<Box<Session>>, next: u32 }
+struct CachedRoots { length: usize, digest: [u8; 32], store: Arc<RootCertStore>, refused: usize }
+
+struct Service { provider: Arc<CryptoProvider>, sessions: Vec<Box<Session>>, next: u32, roots_cache: Option<CachedRoots> }
 
 // The suite and group a connection agreed on (IANA numbers).
 fn negotiated(conn: &Conn) -> (u16, u16) {
@@ -285,15 +286,24 @@ fn negotiated(conn: &Conn) -> (u16, u16) {
     (state.negotiated_cipher_suite().map_or(0, |s| u16::from(s.suite())), state.negotiated_key_exchange_group().map_or(0, |g| u16::from(g.name())))
 }
 
-// The root store from the boot disk, read for every connection so a changed file takes effect; with the count of
-// certificates in it that did not parse.
-fn roots() -> (RootCertStore, usize) {
-    let mut store = RootCertStore::empty();
-    let Ok(file) = mind::fs::File::open(ROOTS_FILE) else { return (store, 0) };
+// The root store from the boot disk, re-parsed only when the file's size or SHA-256 changes so a changed file takes
+// effect at once while concurrent sessions share one Arc<RootCertStore> inside the 16 MiB quota (264-NET-0118).
+fn load_roots(cache: &mut Option<CachedRoots>) -> (Arc<RootCertStore>, usize) {
+    let Ok(file) = mind::fs::File::open(ROOTS_FILE) else {
+        *cache = None;
+        return (Arc::new(RootCertStore::empty()), 0);
+    };
     let mut text = alloc::vec![0u8; file.size().min(512 * 1024)];
     let length = file.read_at(0, &mut text).unwrap_or(0);
+    let digest: [u8; 32] = sha2::Sha256::digest(&text[..length]).into();
+    if let Some(cached) = cache.as_ref().filter(|c| c.length == length && c.digest == digest) {
+        return (cached.store.clone(), cached.refused);
+    }
+    let mut store = RootCertStore::empty();
     let certificates = pem::certificates(core::str::from_utf8(&text[..length]).unwrap_or(""));
     let (_, refused) = store.add_parsable_certificates(certificates.into_iter().map(pki_types::CertificateDer::from));
+    let store = Arc::new(store);
+    *cache = Some(CachedRoots { length, digest, store: store.clone(), refused });
     (store, refused)
 }
 
@@ -302,13 +312,30 @@ impl Service {
         self.sessions.iter_mut().find(|s| s.id == id && s.owner == pid).map(|s| &mut **s).ok_or(Error::NotFound)
     }
 
-    // Whether client `pid` may have one more session: 16 in all, 8 of one client.
-    fn room(&self, pid: u64) -> bool { self.sessions.len() < SESSIONS && self.sessions.iter().filter(|s| s.owner == pid).count() < PER_CLIENT }
+    fn admit(&self, pid: u64, boot: bool) -> Result<(), Error> {
+        let total_used = self.sessions.len();
+        let app_used = self.sessions.iter().filter(|s| !s.boot).count();
+        let client_used = self.sessions.iter().filter(|s| s.owner == pid).count();
+        TLS_BOUNDS.admit(boot, total_used, app_used, client_used).map_err(|why| {
+            match why {
+                BoundRefusal::ClientMax(max) =>
+                    mind::println!("[TLS] SESSION REFUSED FOR PID {}: CLIENT AT ITS {}-SESSION BOUND (MC-5.2)", pid, max),
+                BoundRefusal::BootReserve { app_max, reserve } =>
+                    mind::println!("[TLS] SESSION REFUSED FOR PID {}: APPLICATION POOL AT {} SESSIONS ({} RESERVED FOR BOOT SERVICES, MC-5.2)", pid, app_max, reserve),
+                BoundRefusal::PoolMax(total) =>
+                    mind::println!("[TLS] SESSION REFUSED FOR PID {}: POOL AT {} SESSIONS (MC-5.2)", pid, total),
+            }
+            Error::Limit
+        })
+    }
 
     fn number(&mut self) -> u32 { self.next = self.next.wrapping_add(1).max(1); self.next }
 
-    fn attach(&mut self, flow: usize, pid: u64) -> Result<u32, Error> {
-        if !self.room(pid) { return Err(Error::Limit); }
+    fn attach(&mut self, flow: usize, pid: u64, tls_badge: u16) -> Result<u32, Error> {
+        let flow_badge = mind::dev::cap_info(flow).1 as u16;
+        let boot = tls_badge == 0 || tls_badge == BADGE_TLS_LISTEN
+            || (boot_badge(flow_badge) && matches!(wire::with_timeout(100, || socket::withdrawn(Endpoint(flow))), Ok(Ok(_))));
+        self.admit(pid, boot)?;
         // A flow grant bound to another task (socket.wit 2.16, 264-NET-0117) may not be attached here (MC-3.1, MC-3.8).
         if let Ok(Ok(owner)) = wire::with_timeout(100, || socket::grant_owner(Endpoint(flow))) {
             if owner != 0 && owner != pid {
@@ -319,20 +346,20 @@ impl Service {
         // A child of the lent capability: the client's revocation removes it too.
         let flow = ipc::mint(flow, u8::MAX, 0, 0).map_err(|_| Error::Limit)?;
         let id = self.number();
-        self.sessions.push(Session::new(id, pid, flow));
+        self.sessions.push(Session::new(id, pid, flow, boot));
         Ok(id)
     }
 
     // The server verified against the root store, or by its pins.
-    fn config(&self, device: Option<Arc<device::Device>>, pins: Option<pinned::Pinned>, alpn: Option<&str>, secret: Arc<exporter::Secret>) -> Result<ClientConfig, Error> {
+    fn config(&mut self, device: Option<Arc<device::Device>>, pins: Option<pinned::Pinned>, alpn: Option<&str>, secret: Arc<exporter::Secret>) -> Result<ClientConfig, Error> {
         let builder = ClientConfig::builder_with_details(self.provider.clone(), Arc::new(provider::Rtc))
             .with_protocol_versions(&[&rustls::version::TLS13]).map_err(|_| Error::Handshake)?;
         let builder = match pins {
             Some(pins) => builder.dangerous().with_custom_certificate_verifier(Arc::new(pins)),
             None => {
-                let (roots, _) = roots();
+                let (roots, _) = load_roots(&mut self.roots_cache);
                 if roots.is_empty() { return Err(Error::NoRoots); }
-                builder.with_webpki_verifier(WebPkiServerVerifier::builder_with_provider(Arc::new(roots), self.provider.clone()).build().map_err(|_| Error::NoRoots)?)
+                builder.with_webpki_verifier(WebPkiServerVerifier::builder_with_provider(roots, self.provider.clone()).build().map_err(|_| Error::NoRoots)?)
             }
         };
         let mut config = match device { Some(device) => builder.with_client_cert_resolver(device), None => builder.with_no_client_auth() };
@@ -537,8 +564,11 @@ impl Service {
     // The oldest connection listener `id` holds, as a new session whose handshake as the server has started (1.3).
     fn accept(&mut self, id: u32, pid: u64) -> Result<api::Accepted, Error> {
         let listener = self.session(id, pid)?;
-        let (flow_slot, socket_id, config) = match listener.listener.as_ref() { Some(l) => (listener.flow, l.socket, l.config.clone()), None => return Err(Error::Invalid) };
-        if !self.room(pid) { return Err(Error::Limit); }
+        let (flow_slot, socket_id, config, boot) = match listener.listener.as_ref() {
+            Some(l) => (listener.flow, l.socket, l.config.clone(), listener.boot),
+            None => return Err(Error::Invalid),
+        };
+        self.admit(pid, boot)?;
         let taken = flow(socket::tcp_accept(Endpoint(flow_slot), socket_id))?;
         // A child of the listener's flow, so that either can end without the other; the client's revocation removes both.
         let child = match ipc::mint(flow_slot, u8::MAX, 0, 0) { Ok(child) => child, Err(_) => { let _ = socket::close(Endpoint(flow_slot), taken.socket); return Err(Error::Limit); } };
@@ -555,7 +585,7 @@ impl Service {
             }
         };
         let number = self.number();
-        let mut session = Session::new(number, pid, child);
+        let mut session = Session::new(number, pid, child, boot);
         session.conn = Some(Conn::Server(conn));
         session.secret = Some(secret);
         session.link = Some(Link { flow: Endpoint(child), socket: taken.socket, eof: false });
@@ -633,9 +663,9 @@ impl Service {
 
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
-    let mut service = Service { provider: provider::provider(), sessions: Vec::new(), next: 0 };
+    let mut service = Service { provider: provider::provider(), sessions: Vec::new(), next: 0, roots_cache: None };
     let (entropy, outcome) = if mind::random::available() { ("RANDOM FROM ", "") } else { ("NO ", ": EVERY CONNECTION WILL BE REFUSED") };
-    let (store, refused) = roots();
+    let (store, refused) = load_roots(&mut service.roots_cache);
     let unparsed = if refused > 0 { alloc::format!(" ({} NOT PARSED)", refused) } else { alloc::string::String::new() };
     mind::println!("[TLS] READY: TLS 1.3 CLIENT, {} ROOTS FROM {}{}, {}{}{}", store.len(), ROOTS_FILE, unparsed, entropy, mind::random::source(), outcome);
     drop(store);
@@ -649,7 +679,7 @@ fn main(_info: &'static BootInfo) {
         let (pid, badge) = (request.sender, request.badge);
         let _ = match api::decode(&request, RECEIVED, &mut scratch) {
             Err(reason) => wire::reject(reason),
-            Ok((api::Request::Attach { flow }, call)) => api::reply_attach(call, service.attach(flow, pid)),
+            Ok((api::Request::Attach { flow }, call)) => api::reply_attach(call, service.attach(flow, pid, badge)),
             Ok((api::Request::Start { session, name, address, port, client_certificate, timeout_ms }, call)) => {
                 // A client badged BADGE_TLS_NO_DEVICE or BADGE_TLS_LISTEN may not present the device certificate (351-NET-0022, 750-NET-0124).
                 let started = if client_certificate && !tls_client_certificate(badge) {

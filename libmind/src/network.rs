@@ -4,8 +4,67 @@
 pub const BADGE_OPERATOR: u16 = 0xFFFE;
 /// The policy broker's control client: registers and drops grants, opens no flows.
 pub const BADGE_POLICY: u16 = 0xFFFF;
+/// Application flow grants of the broker use badges from 1 up to this one (264-NET-0118).
+pub const BADGE_APP_LAST: u16 = 0xFEFF;
+/// Boot-service flow grants (prepared by `init`, PID 1) use badges from this one up to `BADGE_GRANT_LAST` (264-NET-0118).
+pub const BADGE_BOOT_FIRST: u16 = 0xFF00;
 /// Flow grants of the broker use badges from 1 up to this one.
 pub const BADGE_GRANT_LAST: u16 = 0xFFFD;
+
+/// Whether a stack client with `badge` belongs to a boot service or the operator, so it may draw on the boot-service
+/// reserve (264-NET-0118, MC-5.2).
+pub const fn boot_badge(badge: u16) -> bool {
+    badge == BADGE_OPERATOR || (badge >= BADGE_BOOT_FIRST && badge <= BADGE_GRANT_LAST)
+}
+
+/// Socket and TLS session pool bounds and boot-service reserves (264-NET-0118, MC-5.2).
+pub const SOCKETS_TOTAL: usize = 64;
+pub const SOCKETS_BOOT_RESERVE: usize = 16;
+pub const SOCKETS_PER_APP: usize = 24;
+pub const SOCKETS_PER_BOOT: usize = 32;
+
+pub const TLS_SESSIONS_TOTAL: usize = 48;
+pub const TLS_SESSIONS_BOOT_RESERVE: usize = 12;
+pub const TLS_SESSIONS_PER_APP: usize = 20;
+pub const TLS_SESSIONS_PER_BOOT: usize = 24;
+
+/// Why a socket or TLS session pool refused a request at its bound (264-NET-0118, MC-5.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoundRefusal {
+    /// The client holds its own per-client maximum (`max`).
+    ClientMax(usize),
+    /// Non-boot clients hold `app_max`, keeping `reserve` for boot services (MC-5.2).
+    BootReserve { app_max: usize, reserve: usize },
+    /// The whole pool (`total`) is full.
+    PoolMax(usize),
+}
+
+/// Pool capacity, boot-service reserve, and per-client bounds (264-NET-0118).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PoolBounds { pub total: usize, pub boot_reserve: usize, pub per_app: usize, pub per_boot: usize }
+
+pub const SOCKET_BOUNDS: PoolBounds = PoolBounds {
+    total: SOCKETS_TOTAL, boot_reserve: SOCKETS_BOOT_RESERVE, per_app: SOCKETS_PER_APP, per_boot: SOCKETS_PER_BOOT,
+};
+pub const TLS_BOUNDS: PoolBounds = PoolBounds {
+    total: TLS_SESSIONS_TOTAL, boot_reserve: TLS_SESSIONS_BOOT_RESERVE, per_app: TLS_SESSIONS_PER_APP, per_boot: TLS_SESSIONS_PER_BOOT,
+};
+
+impl PoolBounds {
+    /// Maximum slots all non-boot application clients may hold together, leaving `boot_reserve` for boot services.
+    pub const fn app_pool_max(self) -> usize { self.total - self.boot_reserve }
+    /// Admits one more slot for a client (`boot`: boot service or operator), given `total_used`, `app_used` (all open
+    /// non-boot slots), and `client_used` (this client's open slots).
+    pub const fn admit(self, boot: bool, total_used: usize, app_used: usize, client_used: usize) -> Result<(), BoundRefusal> {
+        let per_client = if boot { self.per_boot } else { self.per_app };
+        if client_used >= per_client { return Err(BoundRefusal::ClientMax(per_client)); }
+        if !boot && app_used >= self.app_pool_max() {
+            return Err(BoundRefusal::BootReserve { app_max: self.app_pool_max(), reserve: self.boot_reserve });
+        }
+        if total_used >= self.total { return Err(BoundRefusal::PoolMax(self.total)); }
+        Ok(())
+    }
+}
 
 /// A client of the network policy broker that may only launch (idl/netpolicy.wit 1.2, 800-NET-0038): it prepares, takes
 /// and binds grants and reads the policy, but may not change the policy or revoke a grant. The shell's has no badge.

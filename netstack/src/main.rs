@@ -35,13 +35,13 @@ use smoltcp::socket::{dhcpv4, icmp, tcp, udp};
 use smoltcp::time::Instant;
 use smoltcp::wire::{EthernetAddress, HardwareAddress, IpAddress, IpCidr, IpEndpoint, Ipv4Address, Ipv4Cidr};
 use policy::{Access, Policy};
-use mind::network::BADGE_OPERATOR;
+use mind::network::{boot_badge, BoundRefusal, BADGE_OPERATOR, SOCKETS_TOTAL, SOCKET_BOUNDS};
 use socket::{Error, Protocol};
 
 const RECEIVED: usize = 9;
 const FRAME_MAX: usize = 1514;
-const SOCKETS: usize = 32; // all clients together
-const PER_CLIENT: usize = 8;
+const SOCKETS: usize = SOCKETS_TOTAL; // all clients together, with SOCKETS_BOOT_RESERVE kept for boot services (264-NET-0118)
+const CLOSING_MAX: usize = 16; // closing TCP sockets kept before the oldest is aborted, staying inside the 16 MiB quota
 const TCP_BUFFER: usize = 8192;
 // A connection a client opens receives into 128 KiB, a window scaled past 64 KiB: 8 KiB a round trip held the DEXP's downloads
 // to about 54 KB/s (801-NET-0088), and the Ryzen's sender waited on a 19 to 65 KB window a third of the time (801-NET-0092).
@@ -758,42 +758,83 @@ impl Stack {
             _ => Err(Error::NoSocket),
         }
     }
+    fn admit(&self, owner: (u64, u16)) -> Result<(), BoundRefusal> {
+        let boot = boot_badge(owner.1);
+        let total_used = self.slots.iter().flatten().count();
+        let app_used = self.slots.iter().flatten().filter(|s| !boot_badge(s.owner.1)).count();
+        let client_used = self.slots.iter().flatten().filter(|s| s.owner == owner).count();
+        SOCKET_BOUNDS.admit(boot, total_used, app_used, client_used)
+    }
+    fn log_bound(owner: (u64, u16), why: BoundRefusal) {
+        match why {
+            BoundRefusal::ClientMax(max) =>
+                mind::println!("[NETSTACK] SOCKET REFUSED FOR PID {} (BADGE {}): CLIENT AT ITS {}-SOCKET BOUND (MC-5.2)", owner.0, owner.1, max),
+            BoundRefusal::BootReserve { app_max, reserve } =>
+                mind::println!("[NETSTACK] SOCKET REFUSED FOR PID {} (BADGE {}): APPLICATION POOL AT {} SOCKETS ({} RESERVED FOR BOOT SERVICES, MC-5.2)", owner.0, owner.1, app_max, reserve),
+            BoundRefusal::PoolMax(total) =>
+                mind::println!("[NETSTACK] SOCKET REFUSED FOR PID {} (BADGE {}): POOL AT {} SOCKETS (MC-5.2)", owner.0, owner.1, total),
+        }
+    }
     fn take(&mut self, owner: (u64, u16), kind: Kind, link: usize, handle: SocketHandle) -> Result<usize, Error> {
-        let full = self.slots.iter().flatten().filter(|s| s.owner == owner).count() >= PER_CLIENT;
-        let free = self.slots.iter().position(Option::is_none);
-        let (false, Some(index)) = (full, free) else { self.sockets(link).remove(handle); return Err(Error::Limit) };
+        if let Err(why) = self.admit(owner) {
+            Self::log_bound(owner, why);
+            self.sockets(link).remove(handle);
+            return Err(Error::Limit);
+        }
+        let Some(index) = self.slots.iter().position(Option::is_none) else {
+            Self::log_bound(owner, BoundRefusal::PoolMax(SOCKETS));
+            self.sockets(link).remove(handle);
+            return Err(Error::Limit);
+        };
         self.generations[index] = (self.generations[index] + 1) & 0xFF_FFFF;
         self.slots[index] = Some(Slot { owner, kind, link, handle, generation: self.generations[index], sent: 0, received: 0, got: 0, waiting: 0, stalled: false,
                                        opened: now_ms(), reads: 0, full: 0, acked: 0, acked_ms: 0, quiet: false, since: [0; 3] });
         Ok(index)
     }
+    fn retire_tcp(&mut self, link: usize, handle: SocketHandle, now: u64) {
+        if self.closing.len() >= CLOSING_MAX {
+            let (old_link, old_handle, _) = self.closing.remove(0);
+            if let Some(old_sockets) = sockets_in(&mut self.links, &mut self.lo, old_link) {
+                if old_sockets.iter().any(|(h, _)| h == old_handle) {
+                    old_sockets.get_mut::<tcp::Socket>(old_handle).abort();
+                    old_sockets.remove(old_handle);
+                }
+            }
+        }
+        self.closing.push((link, handle, now));
+    }
     fn free(&mut self, index: usize) {
         let Some(slot) = self.slots[index].take() else { return };
-        let Some(sockets) = sockets_in(&mut self.links, &mut self.lo, slot.link) else { return };
+        let now = now_ms();
         match slot.kind {
-            Kind::Udp => { sockets.remove(slot.handle); }
+            Kind::Udp => { if let Some(sockets) = sockets_in(&mut self.links, &mut self.lo, slot.link) { sockets.remove(slot.handle); } }
             Kind::Tcp => {
                 // A download's summary: a queue often full means its client read slower than the network brought it.
                 if slot.received >= SUMMED {
-                    let ms = now_ms().saturating_sub(slot.opened).max(1);
+                    let ms = now.saturating_sub(slot.opened).max(1);
                     mind::println!("[NETSTACK] TCP SOCKET {} CLOSED: {} KIB IN {} MS, {} KIB/S; ITS QUEUE FULL AT {} OF {} READS", index + 1, slot.received >> 10, ms,
                                    slot.received * 1000 / ms >> 10, slot.full, slot.reads);
                 }
-                sockets.get_mut::<tcp::Socket>(slot.handle).close();
-                self.closing.push((slot.link, slot.handle, now_ms()));
+                if let Some(sockets) = sockets_in(&mut self.links, &mut self.lo, slot.link) {
+                    sockets.get_mut::<tcp::Socket>(slot.handle).close();
+                }
+                self.retire_tcp(slot.link, slot.handle, now);
             }
             Kind::Listen => {
                 let Some(listener) = self.listeners[index].take() else { return };
-                for handle in listener.listening { sockets.remove(handle); }
+                if let Some(sockets) = sockets_in(&mut self.links, &mut self.lo, slot.link) {
+                    for handle in listener.listening { sockets.remove(handle); }
+                    for (handle, ..) in &listener.ready { sockets.get_mut::<tcp::Socket>(*handle).abort(); }
+                }
                 // Connections set up and never accepted are reset.
-                for (handle, ..) in listener.ready { sockets.get_mut::<tcp::Socket>(handle).abort(); self.closing.push((slot.link, handle, now_ms())); }
+                for (handle, ..) in listener.ready { self.retire_tcp(slot.link, handle, now); }
                 mind::println!("[NETSTACK] PORT {} NO LONGER LISTENS", listener.port);
             }
         }
     }
     // Whether `owner` may hold one more socket and the table has a free slot.
-    fn room(&self, owner: (u64, u16)) -> bool {
-        self.slots.iter().flatten().filter(|s| s.owner == owner).count() < PER_CLIENT && self.slots.iter().any(Option::is_none)
+    fn check_room(&self, owner: (u64, u16)) -> Result<(), Error> {
+        self.admit(owner).map_err(|why| { Self::log_bound(owner, why); Error::Limit })
     }
     // socket.wit 2.9 `tcp-listen`, once the grant may: on loopback if `local` (2.14), else on the default card.
     fn listen(&mut self, owner: (u64, u16), port: u16, backlog: u8, local: bool) -> Result<u32, Error> {
@@ -804,7 +845,7 @@ impl Stack {
             listen::Refusal::Taken => Error::Refused,
             listen::Refusal::Limit => Error::Limit,
         })?;
-        if !self.room(owner) { return Err(Error::Limit); }
+        self.check_room(owner)?;
         let listener = Listener::new(self.sockets(link), port, backlog, TCP_BUFFER).ok_or(Error::Invalid)?;
         // take() drops the first handle if it fails; the others go with it.
         let index = match self.take(owner, Kind::Listen, link, listener.listening[0]) {
@@ -819,7 +860,7 @@ impl Stack {
         let (index, slot) = self.slot(id, owner, Kind::Listen)?;
         let listener = self.listeners[index].as_ref().ok_or(Error::NoSocket)?;
         let Some(&(handle, address, port)) = listener.ready.first() else { return Err(Error::Again) };
-        if !self.room(owner) { return Err(Error::Limit); }
+        self.check_room(owner)?;
         let listening_port = listener.port;
         self.listeners[index].as_mut().map(|l| l.ready.remove(0));
         let socket = self.take(owner, Kind::Tcp, slot.link, handle)?;
@@ -846,14 +887,16 @@ impl Stack {
             }
         }
     }
-    // The open sockets from table index `start` that a client may see (`only` its badge's, None every one), for
+    // The open sockets after skipping `start` matching entries (`only` its badge's, None every one), for
     // socket.wit 2.4 `sockets`.
     fn list(&self, start: u32, only: Option<u16>) -> List<socket::SocketInfo, 32> {
         let mut list = List::default();
-        for index in (start as usize).min(SOCKETS)..SOCKETS {
+        let mut skipped = 0usize;
+        for index in 0..SOCKETS {
             let Some(slot) = self.slots[index] else { continue };
             if only.is_some_and(|badge| badge != slot.owner.1) { continue; }
             let Some(sockets) = self.sockets_ref(slot.link) else { continue };
+            if skipped < start as usize { skipped += 1; continue; }
             let (protocol, local_port, remote, state) = match slot.kind {
                 Kind::Udp => (Protocol::Udp, sockets.get::<udp::Socket>(slot.handle).endpoint().port, None, socket::TcpState::None),
                 Kind::Tcp => {
