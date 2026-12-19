@@ -728,7 +728,7 @@ class BusModel(ReaderModel, RunningModel):
             if clock != 1:
                 self.assertIn(offset, (0x24, 0x29, 0x240))
                 self.assertEqual((clock, requests, replies, val), (5, [13], [5], None))
-            if offset == 0x24 and issued and inhibit:
+            if offset == 0x24 and issued and len(issued) == inhibit:
                 return high | 1
             if val is None:
                 if offset == fault and requests == [13]:
@@ -815,9 +815,10 @@ class PoweredTest(BusModel):
 
     def test_failure_still_removes_request(self):
         self.bus(186, commands=[0], completion=(0,))
-        self.bus(102, commands=[0], completion=(0,), inhibit=True)
+        self.bus(102, commands=[0], completion=(0,), inhibit=1)
+        self.bus(120, commands=[0], completion=(1,), inhibit=1)
         self.bus(216, commands=[0, 8], completion=(1, 0x18000))
-        self.bus(126, commands=[0, 8], completion=(1, 0), inhibit=True)
+        self.bus(126, commands=[0, 8], completion=(1, 0), inhibit=2)
 
     def test_off_and_mask_failures(self):
         self.bus(66, commands=[0, 8], off=0, acks=(5,))
