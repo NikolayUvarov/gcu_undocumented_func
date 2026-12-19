@@ -136,6 +136,18 @@ card on return. Keep serials and device GUIDs off the public record.
 A dry run configured a seven-day trigger. The first live prompt
 timed out after two minutes and the phone remained unshared.
 
+On Dec 19 the second prompt succeeded. The elevated installer
+verified the signed usbipd binary, the exact cleanup action and
+its next run before returning the timestamp. The ordinary Windows
+user could not query this SYSTEM task. The first WSL query
+returned nitrogen and the handset was rebooted at 18:23:38 UTC.
+At 18:24:16 Android had the volume mounted. A second ADB reboot
+to FASTBOOT and WSL attach used the same persisted GUID, without
+another prompt. The product matched and the second return began
+at 18:24:33 UTC. Android was ready at 18:25:15. At 18:26:07 the
+on-device inventory matched all 1,969 archived files. The Android
+interface remained unshared. Expiry is scheduled, not yet observed.
+
 ## Board description for a temporary first stage
 
 These are source observations from Xiaomi's Android P release, GPL-2.0-only,
@@ -533,6 +545,22 @@ The additional file seen on earlier returns was still present.
 Before reading regulator status, establish the observer channel mapping,
 access permissions and rail identity. Neither the rail voltages nor a
 native sector read have been verified.
+
+### V3 channel selection
+
+The Android 10 tree used here (SHA-256
+`549885ab06856cd63c4717b85f77bf08eab1544f6898924a158905ebd273a9ad`,
+`/soc/qcom,spmi@800f000`) selects EE 0 and reserves channel 511.
+It puts the configuration window at 0x0800a000 (0x3000 bytes) and
+the observer at 0x09400000 (16 MiB). The v3 operations in the
+[Linux v6.12 driver](https://github.com/torvalds/linux/blob/v6.12/drivers/spmi/spmi-pmic-arb.c#L1609-L1623)
+use the v2 [configuration offset](https://github.com/torvalds/linux/blob/v6.12/drivers/spmi/spmi-pmic-arb.c#L1561-L1565)
+and [observer offset](https://github.com/torvalds/linux/blob/v6.12/drivers/spmi/spmi-pmic-arb.c#L1249-L1264).
+Configuration word i is at 0x0800a700 + 4i. Its low three bits
+provide the IRQ and write owner EE in this layout. At EE 0, observer
+offsets would be 0x8000 times the APID. This probe reads no observer
+register and issues no command. An owner match alone does not establish
+read access, a valid regulator type, an active vote or supply voltage.
 
 ## Android confirmation on the bench (2026-12-19)
 

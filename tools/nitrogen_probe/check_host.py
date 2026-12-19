@@ -35,21 +35,24 @@ class RegisterModel(unittest.TestCase):
         return offset
 
 
-class MapTest(RegisterModel):
+class SpmiModel(RegisterModel):
     @classmethod
     def setUpClass(cls):
-        cls.image = build.map_image()
+        cls.image = cls.build_image()
         offset = cls.locate()
         cls.start = offset(r"mov\s+x5, #0xf000\b")
 
-    def probe(self, version, words=(), count=None, drift=None):
+    def probe(self, version, words=(), count=None, drift=None, owners=None):
         cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
         core = 0x0800f000
         cpu.mem_map(CODE, 4096)
         cpu.mem_write(CODE, self.image)
         cpu.mem_map(core, 4096)
         regs = {0: version}
-        if 0x20010000 <= version < 0x50000000:
+        if owners is not None:
+            cpu.mem_map(0x0800a000, 4096)
+            size, first = (512 if 0x30000000 <= version < 0x50000000 else 0), 0x800
+        elif 0x20010000 <= version < 0x50000000:
             size, first = 512, 0x800
         elif 0x50000000 <= version < 0x70000000:
             regs[4] = count if count is not None else len(words)
@@ -60,6 +63,8 @@ class MapTest(RegisterModel):
             size, first = 0, 0
         for i in range(size):
             regs[first + i * 4] = words[i] if i < len(words) else 0
+        for apid, word in owners or ():
+            regs[0x0800a700 + apid * 4 - core] = word
         reads = []
 
         def sample(vm, op, addr, width, value, _):
@@ -82,6 +87,10 @@ class MapTest(RegisterModel):
         self.assertEqual(reads, expected)
         return cpu.reg_read(UC_ARM64_REG_W2)
 
+
+class MapTest(SpmiModel):
+    build_image = staticmethod(build.map_image)
+
     def test_page_limits_and_versions(self):
         for version, slots, delay in [(0x20010000, 512, 30), (0x30000000, 512, 36), (0x50000000, 448, 42)]:
             with self.subTest(version=version):
@@ -101,6 +110,30 @@ class MapTest(RegisterModel):
         self.assertEqual(self.probe(0x50000000, [0x24100, 0x24400]), 18)
         self.assertEqual(self.probe(0x50000000, [0x34400, 0x34400]), 24)
         self.assertEqual(self.probe(0x50000000, [0x34100, 0x34400], count=0x80000002), 42)
+
+
+class OwnerTest(SpmiModel):
+    build_image = staticmethod(build.owner_image)
+
+    def test_two_owners_in_either_order(self):
+        for first, second in [(0, 510), (311, 18)]:
+            words = [0] * 512
+            words[first], words[second] = 0x8034100, 0x34401
+            for l2, l5, delay in [(1, 7, 24), (8, 1, 30), (7, 0, 36), (0, 0x100, 42)]:
+                owners = [(first, l2), (second, l5)]
+                self.assertEqual(self.probe(0x30000000, words, owners=owners), delay)
+            for apid in [first, second]:
+                drift = 0x0800a700 + apid * 4 - 0x0800f000
+                self.assertEqual(self.probe(0x4fffffff, words, drift=drift, owners=owners), 12)
+            self.assertEqual(self.probe(0x30000000, words, owners=[(first, 0xffffffff)]), 12)
+
+    def test_owners_not_read_for_wrong_version_ambiguous_or_reserved_ids(self):
+        for version in [0, 0x2fffffff, 0x50000000, 0x70000000]:
+            self.assertEqual(self.probe(version, owners=[]), 6)
+        a, b = 0x34100, 0x34400
+        for words in [[], [a], [b], [a, b, b], [a, b, a], [a] + [0] * 510 + [b], [b] + [0] * 510 + [a]]:
+            self.assertEqual(self.probe(0x30000000, words, owners=[]), 18)
+        self.assertEqual(self.probe(0x30000000, [a, b], drift=0xffc, owners=[]), 12)
 
 
 class PadTest(RegisterModel):

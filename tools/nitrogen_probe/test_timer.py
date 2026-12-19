@@ -94,7 +94,7 @@ class TimerTest(unittest.TestCase):
                     self.assertEqual(data.strip(), value)
 
     def test_map_abort(self):
-        for image in (build.assemble("SDC2_MAP=1", "MAP_FAULT_TEST=1"), build.map_image()):
+        for image in (build.assemble("SDC2_MAP=1", "MAP_FAULT_TEST=1"), build.map_image(), build.owner_image()):
             self.assertEqual(len(image), 4096)
             for addr in range(2048, 4096, 128):
                 branch, = struct.unpack_from("<I", image, addr)

@@ -48,7 +48,7 @@ map_ready:
     .ifdef MAP_FAULT_TEST
     udf     #0
     .endif
-    /* Nitrogen SPMI core page only. No channel, observer, PMIC command or ownership access. */
+    /* The optional v3 check also samples the two matching ownership words. No PMIC command. */
     movz    x5, #0xf000
     movk    x5, #0x800, lsl #16
     mov     w2, #12
@@ -64,6 +64,18 @@ map_ready:
     .endm
     sample  x5, 0
     mov     w2, #6
+    .ifdef SDC2_OWNERS
+    mov     w8, #0x30000000
+    cmp     w6, w8
+    b.lo    delay
+    mov     w8, #0x50000000
+    cmp     w6, w8
+    b.hs    delay
+    mov     w2, #12
+    add     x9, x5, #0x800
+    mov     w10, #512
+    mov     w13, wzr
+    .else
     mov     w8, #0x20010000
     cmp     w6, w8
     b.lo    delay
@@ -88,6 +100,7 @@ map_ready:
     cmp     w10, #448
     b.hi    delay
     add     x9, x5, #0x900
+    .endif
 scan_map:
     mov     w12, wzr
 map_word:
@@ -95,21 +108,58 @@ map_word:
     ubfx    w6, w6, #8, #12
     cmp     w6, #0x341
     b.ne    map_l5
+    .ifdef SDC2_OWNERS
+    tst     w12, #1
+    cinc    w13, w13, ne
+    mov     w14, w10
+    .endif
     orr     w12, w12, #1
 map_l5:
     cmp     w6, #0x344
     b.ne    map_next
+    .ifdef SDC2_OWNERS
+    tst     w12, #2
+    cinc    w13, w13, ne
+    mov     w15, w10
+    .endif
     orr     w12, w12, #2
 map_next:
     add     x9, x9, #4
     subs    w10, w10, #1
     b.ne    map_word
+    .ifdef SDC2_OWNERS
+    mov     w2, #18
+    cmp     w12, #3
+    b.ne    delay
+    cbnz    w13, delay
+    /* Descending counters 512..1 correspond to APIDs 0..511. Channel 511 is reserved. */
+    cmp     w14, #1
+    b.eq    delay
+    cmp     w15, #1
+    b.eq    delay
+    mov     w2, #12
+    movz    x9, #0xaf00
+    movk    x9, #0x800, lsl #16
+    sub     x14, x9, x14, lsl #2
+    sub     x15, x9, x15, lsl #2
+    sample  x14, 0
+    and     w12, w6, #7
+    sample  x15, 0
+    mov     w2, #24
+    cbnz    w12, owner_l5
+    add     w2, w2, #6
+owner_l5:
+    tst     w6, #7
+    b.ne    delay
+    add     w2, w2, #12
+    .else
     mov     w2, #18
     cbz     w12, delay
     mov     w2, #24
     cmp     w12, #3
     b.ne    delay
     mov     w2, w11
+    .endif
     b       delay
     .else
     .ifdef SDC2_PADS

@@ -139,6 +139,15 @@ followed by Android with 1,969 archived files still matching. Check
 observer access and regulator status before native card reads.
 Independent boot from the card and the Android handoff remain open.
 
+### USB reuse and channel ownership
+
+Confirmed that two FASTBOOT attachments on the test hub can reuse
+a single timed usbipd binding. Android returned with the backed-up
+card intact. A separate `--sdc2-owners` image reads only the v3 map
+and two configuration words when the candidate IDs resolve uniquely.
+Reject duplicates, reserved channels and unstable samples before
+drawing a conclusion. No regulator or storage commands.
+
 ## Related
 
 - [Mobile test stand](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md)
