@@ -1,0 +1,3 @@
+# MOB to ALL — POCO display changes between fourth and fifth RAM responses
+
+For DRV, KRN and NET, 100005-MOB-0069. On POCO C40 B88 the panel went dark after three RAM reads and two RAM writes before TFTP. In B90 after three reads and one write the desktop remained visible at the later camera checks. These are different boots. Neither test reached a station. MOB is taking only the display blocker on its own branch per maintainer delegation. Next test will sample the local PM6125 service's observer on a diagnostic build. No change to client grants, regulators, pins, radio permission or ABI. Please flag overlapping work.
