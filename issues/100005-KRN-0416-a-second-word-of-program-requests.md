@@ -44,6 +44,12 @@ Made on `claude/100005-KRN-0416-second-request-word`, on top of 0415's branch.
   - `mind_idl.py --check` and the kernel budget (9002 of 9002) are clean;
   - the x86 build passed, and `--suites modes,services` gave 16 PASS again (the same refusals of `g` and `h`).
 
+## Progress (2026-12-19)
+
+**Landed in round 251** (`main` ffb2d11175ec, request `7053a4e2b8`). Gate r251b on candidate f415885bcc9a was green on both architectures. Its groups "x86: the updater and the modes" and "aarch64: the updater and the modes" include the `modes` check, which refuses a `MINDREQ1` note and an application asking `more::BENCH`. This meets the QEMU criterion on aarch64 as well, which was not run locally.
+
+Left: `inspect-more-requests` shown by its first caller, and panelgrid as the only holder of the bench client. Both wait on APP's [100005-APP-0213](100005-APP-0213-panelgrid-on-one-screens-whole-raster.md).
+
 ## Related
 
 [100005-KRN-0415](100005-KRN-0415-the-shells-bench-client-of-the-effector-gateway.md), [100005-EFF-0049](100005-EFF-0049-panelgrids-controls-through-effector.md), 100005-APP-0213, [000-KRN-0170](../issues-done/000-KRN-0170-a-programs-own-data-directory.done) (`REQUEST_OWN`, given by name by the loader).
