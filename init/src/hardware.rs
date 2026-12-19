@@ -226,6 +226,8 @@ pub struct Nodes {
     /// The H616's display blocks in mind::nodes::H616_DISPLAY's order, nodes the kernel adds for the Zero 3
     /// (100004-KRN-0320, for DRV's 100004-DRV-0122).
     pub h616_display: [Option<usize>; mind::nodes::H616_DISPLAY.len()],
+    /// The Zero 3's CCU and SID, for the CPUs' clock read at boot (100004-KRN-0372).
+    pub cpu_clock: Option<crate::sunxi_cpu_clock::Binding>,
     /// The POCO C40's microSD host, DWC2 and PMIC arbiter; its eMMC host is refused (100005-MOB-0029).
     pub jr510: crate::jr510_nodes::Nodes,
     /// The board's I2C bus for sunxi_i2c, bound on its exact tuple (100004-KRN-0366).
@@ -313,6 +315,11 @@ pub fn platform_nodes() -> Nodes {
     if let Some(tree) = object(PLATFORM_DEVICE_TREE, 0) {
         if let Some(t) = crate::fdt::Tree::open(tree.1.as_slice()) {
             found.dwc3 = crate::dwc3_platform::find(&t, table.1.as_slice());
+            found.cpu_clock = match crate::sunxi_cpu_clock::find(&t, table.1.as_slice()) {
+                Ok(binding) => Some(binding),
+                Err(crate::sunxi_cpu_clock::Refusal::Board) => None,
+                Err(why) => { mind::println!("[INIT] THE CPUS' CLOCK NOT READ: THE {:?} IS NOT IN THE TABLE WITH ITS RANGE", why); None }
+            };
             found.a733_ehci = crate::a733_usb::find(&t, table.1.as_slice());
             found.a733_gmac = match crate::a733_gmac::find(&t, table.1.as_slice()) {
                 Ok(binding) => binding,
