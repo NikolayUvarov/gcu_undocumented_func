@@ -314,7 +314,49 @@ check_source:
     ubfx    w13, w24, #20, #4
     cmp     w13, #15
     b.ne    restore_pad
+    .ifdef SDC2_INTERNAL
+    /* Halfword writes to CLOCK_CONTROL only. Never set the card clock or write the read-only stable bit. */
+    .macro core_clk val, expected, fail
+    strh    \val, [x25, #0x2c]
+    dsb     sy
+    mov     w16, #4096
+1:  ldrh    w13, [x25, #0x2c]
+    tbnz    w13, #2, \fail
+    cmp     w13, \expected
+    b.eq    2f
+    subs    w16, w16, #1
+    b.ne    1b
+    b       \fail
+2:  dsb     sy
+    .endm
     mov     w21, #138
+    core_clk wzr, wzr, restore_internal
+    mov     w21, #150
+    mov     w6, #1
+    mov     w7, #3
+    core_clk w6, w7, restore_internal
+    mov     w21, #156
+    snapshot
+    cmp     w26, #3
+    b.ne    restore_internal
+    cmp     w27, w4
+    b.ne    restore_internal
+    cmp     w28, w8
+    b.ne    restore_internal
+    orr     w13, w0, #0x1f00000
+    cmp     w24, w13
+    b.ne    restore_internal
+    mov     w21, #162
+restore_internal:
+    core_clk wzr, wzr, restore_internal_failed
+    bic     w6, w3, #2
+    core_clk w6, w3, restore_internal_failed
+    b       restore_pad
+restore_internal_failed:
+    mov     w21, #168
+    .else
+    mov     w21, #138
+    .endif
 restore_pad:
     ldr     w13, [x29]
     bic     w13, w13, #0x1e00

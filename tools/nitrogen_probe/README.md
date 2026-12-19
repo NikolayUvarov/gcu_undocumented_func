@@ -390,3 +390,29 @@ before reset cannot be assumed.
 
 This comparison cannot establish card presence. Do not enable the
 output clock or issue card commands in response to these codes.
+
+### Internal clock with card clock off
+
+The --sdc2-internal experiment adds halfword writes at SDCC2
+CLOCK_CONTROL only after the stock pull comparison sees all five
+lines high. Stop the internal clock, wait for zero, enable it
+without the inherited divider and wait for stable. Recheck host
+idle state, power and the five lines. Stop and restore the saved
+writable clock fields before restoring the pad word. Do not write
+the stable bit, enable card output or access the command registers.
+Limit each transition to 4096 polls. The [MSM clock setup](https://github.com/torvalds/linux/blob/v6.12/drivers/mmc/host/sdhci-msm.c#L1766-L1782)
+and [16-bit access](https://github.com/torvalds/linux/blob/v6.12/drivers/mmc/host/sdhci-msm.c#L2117-L2126)
+in Linux v6.12 (GPL-2.0-only) supply the register facts.
+
+| Seconds | Result after reaching the internal-clock path |
+|---|---|
+| 138 | Stop not confirmed |
+| 144 | Pad restoration mismatch |
+| 150 | Start not confirmed |
+| 156 | Host recheck failed |
+| 162 | No divider, stable clock, all inputs high and saved values restored |
+| 168 | Original clock state could not be confirmed |
+
+The earlier gate and supply restrictions still apply. Any error on
+the restoration path requires a fresh boot and verification of the
+Android mount and inventory before further work.

@@ -91,6 +91,10 @@ def pull_image():
     return lines_image("SDC2_BIAS=1", "SDC2_PULL=1")
 
 
+def internal_image():
+    return lines_image("SDC2_BIAS=1", "SDC2_PULL=1", "SDC2_INTERNAL=1")
+
+
 def power_image():
     return assemble("SDC2_POWER=1")
 
@@ -141,8 +145,11 @@ def main():
     probes.add_argument("--sdc2-lines", action="store_true", help="check paired supplies, clock and SDCC2 line levels")
     probes.add_argument("--sdc2-bias", action="store_true", help="read TLMM pulls together with host line state")
     probes.add_argument("--sdc2-pull", action="store_true", help="temporarily select only the stock CMD and DATA pulls")
+    probes.add_argument("--sdc2-internal", action="store_true", help="cycle the SDCC2 internal clock with card clock disabled")
     args = parser.parse_args()
-    if args.sdc2_pull:
+    if args.sdc2_internal:
+        images = {"nitrogen-sdc2-internal.img": wrap(internal_image())}
+    elif args.sdc2_pull:
         images = {"nitrogen-sdc2-pull.img": wrap(pull_image())}
     elif args.sdc2_bias:
         images = {"nitrogen-sdc2-bias.img": wrap(bias_image())}

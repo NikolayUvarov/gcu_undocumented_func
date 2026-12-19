@@ -156,7 +156,7 @@ class RunningModel(RegisterModel):
         cls.image = cls.build_image()
         cls.start = cls.locate()(r"mov\s+x5, #0x4000\b")
 
-    def sample(self, delay, overrides=None, changed=None, stuck=None, settle=None, observer=None, pads=None, pull=None):
+    def sample(self, delay, overrides=None, changed=None, stuck=None, settle=None, observer=None, pads=None, pull=None, clock=None):
         regs = {4: OFF | 0x20, 8: OFF | 0x100, 16: OFF, 20: 1, 24: 3, 28: 4, 32: 5}
         before = regs.copy()
         host = {PRESENT: (4, 0x10000), SD + 0x2c: (2, 0), POWER: (1, 0), SD + 0x240: (4, 0)}
@@ -169,7 +169,7 @@ class RunningModel(RegisterModel):
         if observer is not None:
             observer(cpu)
         pad = 0x0399b000
-        pad_reads, pad_writes = [], []
+        pad_reads, pad_writes, clock_writes = [], [], []
         if pads is not None:
             cpu.mem_map(pad, 4096)
 
@@ -192,8 +192,24 @@ class RunningModel(RegisterModel):
                 self.assertFalse(writes or seen)
                 return
             if address in host:
-                self.assertNotEqual(op, UC_MEM_WRITE)
                 self.assertTrue(all(regs[i] & (OFF | 1) == 1 for i in (4, 8)))
+                if clock is not None and address == SD + 0x2c and (op == UC_MEM_WRITE or clock_writes):
+                    self.assertEqual((width, len(pad_writes), len(writes)), (2, 1, 7))
+                    if op == UC_MEM_WRITE:
+                        self.assertGreaterEqual(len(seen), len(host) * 5)
+                        self.assertFalse(value & 0x3e)
+                        clock_writes.append(value)
+                        return
+                    word = clock_writes[-1]
+                    if word & 1:
+                        word |= 2
+                    if len(clock_writes) == clock[1]:
+                        word ^= 2
+                    vm.mem_write(address, word.to_bytes(2, "little"))
+                    if seen[-1] == PRESENT:
+                        seen.append(address)
+                    return
+                self.assertNotEqual(op, UC_MEM_WRITE)
                 self.assertEqual([regs[i] for i in (20, 24, 28, 32)], [0x2017, 1, 252, 251])
                 size, initial = host[address]
                 self.assertEqual(width, size)
@@ -233,6 +249,8 @@ class RunningModel(RegisterModel):
                 self.assertEqual(regs, before)
         if settle:
             self.assertTrue(waiting)
+        if clock is not None:
+            self.assertEqual(clock_writes, clock[0])
         if pads is not None:
             self.assertEqual(pad_reads, pads)
         rounds = 3 if pads and len(pads) >= 2 and pads[0] == pads[1] else 2
@@ -537,6 +555,32 @@ class PullTest(ReaderModel, RunningModel):
         self.sample(60, base | {POWER: 1}, observer=self.connect, pads=[])
         self.sample(66, base | {SD + 0x2c: 7}, observer=self.connect, pads=[])
         self.exercise([4, 0x47, 4, 0x49, 128, 128, 1800, 1800, 128, 128, 2960, 2960], 36)
+
+
+class InternalTest(ReaderModel, RunningModel):
+    build_image = staticmethod(build.internal_image)
+    offsets = SetpointTest.offsets
+
+    def connect(self, cpu):
+        self.exercise([4, 0x47, 4, 0x49, 128, 128, 2960, 2960, 128, 128, 2960, 2960], None, host=cpu)
+
+    def test_internal_clock_restore(self):
+        good = 0x1f00000
+        for clk in (3, 0x103, 0xffc3):
+            base = {SD + 0x2c: clk, PRESENT: 0}
+            normal = [0, 1, 0, clk & ~2]
+            for code, stuck, sequence, last in [(162, 0, normal, [good]), (156, 0, normal, [0]),
+                    (138, 1, [0, 0, clk & ~2], []), (150, 2, normal, []),
+                    (168, 3, normal[:-1], [good]), (168, 4, normal, [good])]:
+                self.sample(code, base, observer=self.connect, pads=[1, 1, 0x1e01, 0x1e01, 0x1e01, 1],
+                            pull=[good, good] + last, clock=(sequence, stuck))
+
+    def test_internal_clock_guard(self):
+        base = {SD + 0x2c: 0x103, PRESENT: 0}
+        self.sample(132, base, observer=self.connect, pads=[1, 1, 0x1e01, 0x1e01, 0x1e01, 1],
+                    pull=[0x1000000] * 2, clock=([], 0))
+        self.sample(66, base | {SD + 0x2c: 7}, observer=self.connect, pads=[], clock=([], 0))
+        self.sample(60, base | {POWER: 1}, observer=self.connect, pads=[], clock=([], 0))
 
 
 class BandTest(ReaderModel):
