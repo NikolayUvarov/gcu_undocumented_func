@@ -160,6 +160,18 @@ impl<'a> Services<'a> {
         Ok(true)
     }
 
+    // Reuse listener validation. Only locator traffic and RAM metadata may pass this stop.
+    pub fn before_io(&self, wire: &[u8]) -> Result<bool, ()> {
+        if self.before_tftp(wire)? { return Err(()); }
+        let (h, _) = qrtr::decode_packet(wire).map_err(|_| ())?;
+        if h.pkt_type != qrtr::PKT_DATA || h.dst_port != STORAGE_PORT { return Ok(false); }
+        match Self::operation(wire)? {
+            1 | 2 | 4 => Ok(false),
+            3 => Ok(true),
+            _ => Err(()),
+        }
+    }
+
     // Observe one further destination without serving or acknowledging another data packet.
     pub fn after_locator(&mut self, wire: &[u8], tx_busy: bool) -> Result<Option<FirstRequest>, ()> {
         self.next_packet(wire, tx_busy, self.storage.is_some())

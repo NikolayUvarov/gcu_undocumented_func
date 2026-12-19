@@ -16,6 +16,8 @@ fn panel_stops_are_exact_and_a_typo_never_requests_a_radio_probe() {
     assert_eq!(panel_stop(Some("panel-after-open")), PanelStop::AfterOpen);
     assert_eq!(panel_stop(Some("panel-storage-open")), PanelStop::StorageOpen);
     assert_eq!(panel_stop(Some("panel-storage-pause")), PanelStop::StoragePause);
+    assert_eq!(panel_stop(Some("panel-before-io")), PanelStop::BeforeIo);
+    assert_eq!(panel_stop(Some("panel-before-io!")), PanelStop::Invalid);
     assert_eq!(panel_stop(Some("panel-before-tftp")), PanelStop::BeforeTftp);
     assert_eq!(panel_stop(Some("panel-before-tftp ")), PanelStop::Invalid);
     assert_eq!(panel_stop(Some("panel-before-wlfw")), PanelStop::Discovery);
