@@ -5,7 +5,8 @@
 //! opens with ME_SET_CONTROL_PORT_REQ, and only then is the link up. A leave, a refusal, a timeout or any failed step
 //! removes the firmware's keys, disassociates where associated, and wipes the PMK and the handshake before another join;
 //! a cleanup the firmware does not confirm leaves the radio refusing joins. Scans are passive: every channel asked for
-//! is listen-only. Host-tested against the chip's model (aic8800/src/radio/tests.rs); nothing here is the chip's own
+//! is listen-only until the station applies a country; then the channels it may send on are probed actively with the
+//! wildcard SSID. Host-tested against the chip's model (aic8800/src/radio/tests.rs); nothing here is the chip's own
 //! behaviour on a board (MC-12.1).
 use crate::bus::{self, Record, Sdio};
 use crate::msg::{self, Channel, Control};
@@ -206,6 +207,10 @@ pub struct Radio<S: Sdio> {
     channels_len: usize,
     supported: [u8; CHANNELS_MAX],
     supported_len: usize,
+    /// The channels the country lets the station send on, with their EIRP: scanned actively (a wildcard probe), the
+    /// others passively. None before the station applies a country (205-DRV-0141: a passive scan missed networks).
+    sendable: [(u8, u8); CHANNELS_MAX],
+    sendable_len: usize,
     handshake: Option<Supplicant>,
     pmk: Zeroizing<[u8; 32]>,
     /// The firmware's indexes of the keys installed for this association.
@@ -229,7 +234,7 @@ impl<S: Sdio> Radio<S> {
             frames: [[0; data::FRAME_MAX]; FRAMES_MAX], frame_len: [0; FRAMES_MAX], frame_head: 0, frame_count: 0, dropped: 0,
             eapol: [0; EAPOL_MAX], eapol_len: 0, connected: None, left: None, confirmed: None, scan_end: false, note, traced: 0,
         };
-        Radio { ctl, st, vif, five, channels: supported, channels_len: n, supported, supported_len: n, handshake: None,
+        Radio { ctl, st, vif, five, channels: supported, channels_len: n, supported, supported_len: n, sendable: [(0, 0); CHANNELS_MAX], sendable_len: 0, handshake: None,
                 pmk: Zeroizing::new([0; 32]), keys: [None; 5], broken: false, random, next_id: 1, tx: [0; 2048] }
     }
 
@@ -253,11 +258,18 @@ impl<S: Sdio> Radio<S> {
         let asked = if channels.is_empty() { &self.channels[..self.channels_len] } else { channels };
         if asked.is_empty() || asked.len() > scan::CHANNELS_MAX || asked.iter().any(|&c| !self.allowed(c)) { return Err(Refusal::Invalid); }
         let mut list = [Channel { freq: 0, band: 0, flags: 0, tx_power: 0 }; scan::CHANNELS_MAX];
+        let mut active = false;
         for (slot, &number) in list.iter_mut().zip(asked) {
             let freq = msg::frequency(number);
-            *slot = Channel { freq, band: if freq < 3000 { msg::BAND_2G4 } else { msg::BAND_5G }, flags: msg::CHAN_NO_IR, tx_power: 0 };
+            let band = if freq < 3000 { msg::BAND_2G4 } else { msg::BAND_5G };
+            *slot = match self.sendable[..self.sendable_len].iter().find(|(c, _)| *c == number) {
+                // A channel the country allows sending on: probed with the wildcard SSID, as Linux's wpa_supplicant asks.
+                Some(&(_, eirp)) => { active = true; Channel { freq, band, flags: 0, tx_power: eirp.min(20) as i8 } }
+                None => Channel { freq, band, flags: msg::CHAN_NO_IR, tx_power: 0 },
+            };
         }
-        let param = scan::start(self.vif, &list[..asked.len()], &[], false).map_err(|_| Refusal::Invalid)?;
+        let wildcard: [&[u8]; 1] = [&[]];
+        let param = scan::start(self.vif, &list[..asked.len()], if active { &wildcard } else { &[] }, false).map_err(|_| Refusal::Invalid)?;
         self.st.heard_len = 0;
         self.st.scan_end = false;
         self.st.scanning = Some(self.ctl.sdio.now_ns());
@@ -383,6 +395,13 @@ impl<S: Sdio> Radio<S> {
         let mut cfm = [0u8; 4];
         self.ask(msg::ME_CHAN_CONFIG_REQ, &param, &mut cfm).map_err(|_| Refusal::Failed)?;
         (self.channels, self.channels_len) = (kept, kept_len);
+        self.sendable_len = 0;
+        for &(number, eirp, listen) in limits {
+            if !listen && kept[..kept_len].contains(&number) && self.sendable_len < CHANNELS_MAX && !self.sendable[..self.sendable_len].iter().any(|(c, _)| *c == number) {
+                self.sendable[self.sendable_len] = (number, eirp);
+                self.sendable_len += 1;
+            }
+        }
         Ok(self.info())
     }
 
@@ -405,6 +424,18 @@ impl<S: Sdio> Radio<S> {
         let now = self.ctl.sdio.now_ns();
         if self.st.scan_end || self.st.scanning.is_some_and(|since| now.saturating_sub(since) >= SCAN_NS) {
             (self.st.scanning, self.st.scan_end) = (None, false);
+            // What the scan heard, by band and channel, without names or addresses (205-DRV-0141's board runs).
+            let heard = &self.st.heard[..self.st.heard_len];
+            let (low, high) = (heard.iter().filter(|b| b.channel <= 14).count(), heard.iter().filter(|b| b.channel > 14).count());
+            let mut per = [0u8; 15];
+            for b in heard.iter().filter(|b| b.channel <= 14) { per[b.channel as usize] = per[b.channel as usize].saturating_add(1); }
+            let wpa2 = heard.iter().filter(|b| b.rsn_len > 0).count();
+            (self.st.note)(format_args!("SCAN ENDED: {} NETWORKS, {} AT 2.4 GHZ (CHANNELS 1-14: {:?}), {} AT 5 GHZ, {} WITH AN RSN ELEMENT", heard.len(), low, &per[1..], high, wpa2));
+            // The 2.4 GHz ones each: channel, minus dBm, the RSN class the station would see, the name's length.
+            for b in heard.iter().filter(|b| b.channel <= 14) {
+                let class = if b.rsn_len > 0 { security(b.rsn()) } else if b.privacy { RsnSecurity::Wep } else { RsnSecurity::Open };
+                (self.st.note)(format_args!("SCAN HEARD AT 2.4 GHZ: CHANNEL {}, -{} DBM, {:?}, A NAME OF {} BYTES", b.channel, b.signal, class, b.ssid_len));
+            }
             self.st.push(Happening { happened: Happened::ScanDone, bssid: [0; 6], channel: 0, cause: Cause::None, reason: 0 });
         }
         if let Some(c) = self.st.connected.take() {

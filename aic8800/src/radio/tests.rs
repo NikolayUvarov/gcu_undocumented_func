@@ -396,3 +396,26 @@ fn an_open_network_goes_up_on_association() {
     assert_eq!((msg::u32_at(c, 48), msg::u16_at(c, 54)), (0, 0), "no control port, no elements");
     assert!(!ids(&fw.borrow()).contains(&msg::MM_KEY_ADD_REQ));
 }
+
+#[test]
+fn after_a_country_the_channels_it_may_send_on_are_probed_with_the_wildcard_ssid() {
+    // 205-DRV-0141's board runs: a passive scan missed networks a join then could not find. Channels the country lets
+    // the station send on are scanned actively, the others stay listen-only; before any country, all are passive.
+    let (mut r, fw) = radio();
+    let limits: Vec<(u8, u8, bool)> = CHANNELS.iter().map(|&c| (c, 20, c > 11)).collect();
+    r.set_country(&limits).unwrap();
+    lab(&mut r, &fw);
+    let p = fw.borrow().requests.iter().rev().find(|q| q.0 == msg::SCANU_START_REQ).unwrap().1.clone();
+    for (k, &c) in CHANNELS.iter().enumerate() {
+        let ch = msg::Channel::get(&p[6 * k..]);
+        if c > 11 { assert_eq!(ch.flags, msg::CHAN_NO_IR, "channel {c} listen-only"); } else { assert_eq!((ch.flags, ch.tx_power), (0, 20), "channel {c} probed"); }
+    }
+    assert_eq!((p[368], p[252]), (1, 0), "one SSID, the wildcard");
+    // No channel the country allows sending on: passive, no SSID.
+    let only_listen: Vec<(u8, u8, bool)> = CHANNELS.iter().map(|&c| (c, 20, true)).collect();
+    r.set_country(&only_listen).unwrap();
+    lab(&mut r, &fw);
+    let p = fw.borrow().requests.iter().rev().find(|q| q.0 == msg::SCANU_START_REQ).unwrap().1.clone();
+    assert!((0..CHANNELS.len()).all(|k| msg::Channel::get(&p[6 * k..]).flags == msg::CHAN_NO_IR));
+    assert_eq!(p[368], 0);
+}
