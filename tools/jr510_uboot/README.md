@@ -200,6 +200,7 @@ unit binding unset. The diagnostic stops before radio startup.
 | `panel-after-open` | Classify the first data request after the OPEN reply. No subsequent dispatch, data reply, allocation or I/O |
 | `panel-before-io` | Keep locator and RAM storage metadata active. Stop before the first storage I/O envelope reaches the responder |
 | `panel-one-io` | Stop after submitting one successful RAM I/O reply and draining local GLINK TX |
+| `panel-two-io`, `panel-three-io`, `panel-four-io`, `panel-five-io` | Stop at the specified number of verified RAM transfers before file dispatch |
 | `panel-before-tftp` | Keep locator and RAM storage active. Stop at the first TFTP request header before dispatch or acknowledgement |
 | `panel-before-wlfw` | WLFW server discovered before its first request |
 
@@ -215,12 +216,19 @@ window. A drained local queue cannot establish delivery. An earlier
 file request, a busy transmitter at dispatch or another data packet
 before submission is inconclusive.
 
+For two to five transfers, require `PANEL IO SENT=N`, exactly N
+successful I/O submissions in the summary, no file replies, errors
+or clipping, and WCN exit. The decimal RAM write mask uses bit 0
+for the first request and bit N−1 for the last. Set means write
+to the disposable snapshot. The same rejection rules apply to
+every transfer. Only one storage reply may be pending at a time.
+
 For `panel-before-tftp`, require `PANEL FIRST TFTP, NO DISPATCH`.
 The flags report pending replies and GLINK transmit state. Reject a
 malformed request or earlier WLFW discovery as inconclusive. The
 request header alone does not establish that a file exists.
 
-Each of these last four profiles prints a final `PANEL SERVICE TX` line on modem
+Each profile from `panel-before-io` through `panel-before-wlfw` prints a final `PANEL SERVICE TX` line on modem
 loop exit. Count only local service replies submitted to GLINK. The
 line can also appear after an error. Require the separate stop marker. `runs` retains the first 32 changes of class, including the
 initial class. Totals count individual replies, including repeated
