@@ -144,7 +144,7 @@ fn worker_index(task: &Task) -> u64 { if task.worker_of.is_none() { 0 } else { u
 // What a kept program takes of the frame pool, charged with the image (262-KRN-0163).
 fn program_bytes(task: &Task) -> usize { match &task.program { Some(Program::File(copy, _)) => copy.len(), _ => 0 } }
 fn kernel_bytes(task: &Task) -> usize {
-    core::mem::size_of::<Task>() + task.context.len() + task._exit.len() + task.abi.len() + task.space.table_count() * paging::PAGE
+    core::mem::size_of::<Task>() + task.context.len() + task._exit.len() + task.abi.len() + task.space.table_count() * paging::PAGE + task.heap.table_bytes()
         + task.cspace.capacity() * core::mem::size_of::<Option<Capability>>() + task.generations.capacity() * core::mem::size_of::<u32>()
         + task.nodes.capacity() * core::mem::size_of::<Node>() + task.text.as_ref().map_or(0, |_| core::mem::size_of::<Text>())
 }
@@ -1951,6 +1951,16 @@ impl Scheduler {
         self.select(sp, cpu)
     }
 
+    fn try_cow(&mut self, leader: usize, address: usize, cpu: usize) -> bool {
+        let app = self.tasks[leader].as_ref().unwrap().band == BAND_APPLICATION as u8;
+        if !self.leaves_reserve(app, HEAP_PAGE_SIZE) || !self.charge(leader, HEAP_PAGE_SIZE) { return false; }
+        let lt = self.tasks[leader].as_mut().unwrap();
+        match lt.heap.cow_fault(&mut lt.space, address) {
+            Ok(true) => { let other = self.active_elsewhere(leader, cpu); unsafe { self.mark_flush(other); } true }
+            _ => { self.uncharge(leader, HEAP_PAGE_SIZE); false }
+        }
+    }
+
     unsafe fn syscall(&mut self, slot: usize, sp: usize, cpu: usize) -> usize {
         let leader = self.leader(slot);
         let ptr = self.mailbox(slot); let request = core::ptr::read_volatile(ptr);
@@ -2121,9 +2131,9 @@ impl Scheduler {
                 let where_active = self.active_elsewhere(leader, cpu);
                 match task.heap.free_with(&mut task.space, request.arg1, where_active.is_empty()) {
                     None => Err(ERR_INVALID),
-                    Some(region) => {
+                    Some(regions) => {
                         // Memory others still map stays charged to the task until they let go.
-                        if let Some(region) = region { let (owner, size) = (Some((leader, task.pid)), region.len()); if !self.retire(region, owner) { self.uncharge(leader, size); } }
+                        for region in regions { let (owner, size) = (Some((leader, task.pid)), region.len()); if !self.retire(region, owner) { self.uncharge(leader, size); } }
                         if self.mark_flush(where_active) && self.flush.iter().any(|&f| f) {
                             core::ptr::write_volatile(core::ptr::addr_of_mut!((*ptr).result), 0);
                             self.tasks[slot].as_mut().unwrap().state = State::BlockedFlush;
@@ -2281,8 +2291,9 @@ impl Scheduler {
                 (None, _) => Err(ERR_INVALID),
                 _ => Err(ERR_NO_SLOT),
             },
-            SYSCALL_MEM_MAP => {
+            SYSCALL_MEM_MAP => if request.arg2 & !MEM_MAP_PRIVATE != 0 { Err(ERR_INVALID) } else {
                 // The mapping remembers the capability's node: revoking that capability unmaps it.
+                let private = request.arg2 & MEM_MAP_PRIVATE != 0;
                 let (cap, node) = (self.cap(leader, request.arg1), self.index(leader, request.arg1).map_or(0, |i| task.nodes[i].id));
                 let through = self.index(leader, request.arg1).map(|i| (task.nodes[i], At::Slot { task: leader, pid: task.pid, index: i }));
                 // The boot framebuffer, or a part of it, is mapped write-combining (000-KRN-0081).
@@ -2291,20 +2302,46 @@ impl Scheduler {
                 let (physical, size, writable, caching) = match cap {
                     Some(Capability::Memory(physical, size, rights)) if rights & CAP_READ != 0 =>
                         (physical, size, rights & CAP_WRITE != 0, if screen(physical, size) { paging::Caching::WriteCombining } else { paging::Caching::Memory }),
-                    Some(Capability::Dma(physical, size)) => (physical, size, true, if platform::dma_coherent() { paging::Caching::Memory } else { paging::Caching::Uncached }),
-                    Some(Capability::Mmio(physical, size)) => (physical, size, true, if self.in_screens_bar(physical, size) { paging::Caching::WriteCombining } else { paging::Caching::Device }),
+                    Some(Capability::Dma(physical, size)) if !private => (physical, size, true, if platform::dma_coherent() { paging::Caching::Memory } else { paging::Caching::Uncached }),
+                    Some(Capability::Mmio(physical, size)) if !private => (physical, size, true, if self.in_screens_bar(physical, size) { paging::Caching::WriteCombining } else { paging::Caching::Device }),
+                    Some(Capability::Dma(..)) | Some(Capability::Mmio(..)) => return { core::ptr::write_volatile(core::ptr::addr_of_mut!((*ptr).result), ERR_INVALID); sp },
                     _ => (0, 0, false, paging::Caching::Memory),
                 };
                 let device = caching == paging::Caching::Device;
                 // Registers that start inside a page: the page is mapped, the address of the first register returned.
                 let within = if device { physical % 4096 } else { 0 };
-                if size == 0 { Err(ERR_RIGHTS) } else {
+                if size == 0 { Err(ERR_RIGHTS) }
+                else if private && caching != paging::Caching::Memory { Err(ERR_INVALID) }
+                else {
                     core::ptr::write_volatile(core::ptr::addr_of_mut!((*ptr).arg2), size); // mapping size for the client
-                    let mapped = task.heap.map_shared(&mut task.space, physical - within, size + within, caching, writable, node).map(|address| address + within).ok_or(ERR_NO_MEMORY);
+                    let mapped = if private {
+                        task.heap.map_private(&mut task.space, physical, size, node).ok_or(ERR_NO_MEMORY)
+                    } else {
+                        task.heap.map_shared(&mut task.space, physical - within, size + within, caching, writable, node).map(|address| address + within).ok_or(ERR_NO_MEMORY)
+                    };
                     if let (Ok(_), Some((source, at))) = (mapped, through) { self.mapped(source, at, leader, task.pid); }
                     mapped
                 }
-            }
+            },
+            SYSCALL_MEM_PROTECT => match task.heap.protect(&mut task.space, request.arg1, request.arg2, request.msg[0]) {
+                Err(e) => Err(e),
+                Ok(exec) => {
+                    if exec {
+                        #[cfg(target_arch = "aarch64")]
+                        for p in (request.arg1..request.arg1 + request.arg2).step_by(4096) {
+                            if let Some(phys) = task.space.readable(p) { cpu::write_back(phys, 4096); }
+                        }
+                        cpu::code_written();
+                    }
+                    let where_active = self.active_elsewhere(leader, cpu);
+                    if self.mark_flush(where_active) && self.flush.iter().any(|&f| f) {
+                        core::ptr::write_volatile(core::ptr::addr_of_mut!((*ptr).result), 0);
+                        self.tasks[slot].as_mut().unwrap().state = State::BlockedFlush;
+                        return self.select(sp, cpu);
+                    }
+                    Ok(0)
+                }
+            },
             SYSCALL_MEM_PHYS => match self.cap(slot, request.arg1) { Some(Capability::Dma(physical, _)) => Ok(physical), _ => Err(ERR_RIGHTS) },
             SYSCALL_PORT_IN => {
                 let (port, width) = (request.arg2, request.msg[1].max(1));
@@ -2517,10 +2554,13 @@ pub extern "C" fn interrupt(sp: usize) -> usize {
                 Event::Wake => if slot == 0 || s.flush[cpu] || s.tasks[slot].as_ref().is_some_and(|t| t.state == State::Exited) { s.select(sp, cpu) } else { sp },
                 Event::Fault { code, error, pc, address } => {
                     let leader = s.leader(slot);
-                    // A write to a screen kept read-only since its copy (000-KRN-0233), or a page made writable meanwhile.
+                    // A write to a screen kept read-only since its copy (000-KRN-0233), a private CoW page (264-KRN-0357), or a page made writable meanwhile.
                     if context::write_protected(code, error) {
-                        let space = &mut s.tasks[leader].as_mut().unwrap().space;
-                        if space.written(address as usize) || space.writable(address as usize).is_some() { space.forget_cached(); return sp; }
+                        {
+                            let space = &mut s.tasks[leader].as_mut().unwrap().space;
+                            if space.written(address as usize) || space.writable(address as usize).is_some() { space.forget_cached(); return sp; }
+                        }
+                        if s.try_cow(leader, address as usize, cpu) { return sp; }
                     }
                     // A page replaced while this CPU reached it (a revoked lease, 000-KRN-0152): mapped by now, so retried.
                     if let Some(write) = context::missing_page(code, error) {

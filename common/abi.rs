@@ -104,11 +104,13 @@ const fn channel(value: u32, mask: u32) -> u32 {
 // ABI 51: threads sharing a task's address space, capability table and quotas (SYSCALL_THREAD_START, SYSCALL_THREAD_EXIT,
 // THREADS_MAX), with per-thread mailboxes above USER_MAILBOX, cross-CPU TLB shootdown across threads, whole-task fault
 // termination, and futex wait/wake on a 32-bit word (SYSCALL_FUTEX_WAIT, SYSCALL_FUTEX_WAKE, WAIT_FUTEX; 650-KRN-0355).
+// ABI 52: HEAP_MAX_BLOCKS raised to 4096 (mapping table charged to the task's quota), MEM_MAP_PRIVATE (1) for private
+// copy-on-write mappings of CAP_KIND_MEMORY, and SYSCALL_MEM_PROTECT (73, PROT_*) under W^X (264-KRN-0357).
 // The kernel writes it into every task's BootInfo, and libmind refuses to run a program built for another one; the
 // bootloader writes the handoff version below instead (351-KRN-0166). ABI 11 preserves ABI 10's prefix and checks its
 // version before dereferencing the full record.
 // This transition does not promise detection of ABI 9 or older layouts.
-pub const ABI_VERSION: u32 = 51;
+pub const ABI_VERSION: u32 = 52;
 // The loader's handoff (351-KRN-0166): BootInfo's layout and meaning, and which boot image each index is, versioned apart
 // from the system calls. The loader writes BOOT_HANDOFF_VERSION where ABI 10 put the ABI; the kernel takes that version
 // alone, as no older one is read before the first release (AGENTS.md, section 3; 000-KRN-0175). A change to BootInfo or
@@ -254,7 +256,8 @@ pub const SYSCALL_ENDPOINT_CREATE: usize = 12;
 pub const SYSCALL_SPAWN: usize = 13;
 pub const SYSCALL_CAP_DROP: usize = 14;
 pub const SYSCALL_MEM_SHARE: usize = 15;
-pub const SYSCALL_MEM_MAP: usize = 16; // an MMIO range inside the boot framebuffer's memory BAR maps write-combining on x86 (213-KRN-0271), other MMIO uncached
+pub const SYSCALL_MEM_MAP: usize = 16; // arg2: 0 shared, MEM_MAP_PRIVATE private CoW of CAP_KIND_MEMORY; MMIO in the boot framebuffer's BAR maps write-combining on x86 (213-KRN-0271)
+pub const MEM_MAP_PRIVATE: usize = 1;
 pub const SYSCALL_PORT_IN: usize = 17;
 pub const SYSCALL_PORT_OUT: usize = 18;
 pub const SYSCALL_IRQ_WAIT: usize = 19;
@@ -598,7 +601,7 @@ pub const MSG_FLAG_IRQ: usize = 2;
 pub const MSG_FLAG_EXIT: usize = 4; // exit notice of a watched task (TASK_WATCH)
 
 // HEAP_MAX_BYTES is the default memory quota of a task (SPAWN); blocks are heap blocks and mappings together.
-pub const HEAP_PAGE_SIZE: usize = 4096; pub const HEAP_MAX_BLOCKS: usize = 64; pub const HEAP_MAX_BYTES: usize = 16 * 1024 * 1024;
+pub const HEAP_PAGE_SIZE: usize = 4096; pub const HEAP_MAX_BLOCKS: usize = 4096; pub const HEAP_MAX_BYTES: usize = 16 * 1024 * 1024;
 // ALLOC's arg2 holds flags: ALLOC_SMALL_PAGES maps the block in 4 KiB pages only, not 2 MiB and 1 GiB ones, as for a
 // measurement of what large pages give (262-KRN-0161, ABI 19). Any other bit refuses the call.
 pub const ALLOC_SMALL_PAGES: usize = 1;
@@ -926,6 +929,13 @@ pub const SYSCALL_FUTEX_WAIT: usize = 71;
 // FUTEX_WAKE (ABI 51, 650-KRN-0355): arg1 = 4-byte aligned readable user u32 address, arg2 = max waiters -> woken count.
 pub const SYSCALL_FUTEX_WAKE: usize = 72;
 pub const THREADS_MAX: usize = 64;
+// MEM_PROTECT (ABI 52, 264-KRN-0357): arg1 = page-aligned address in the caller's heap/mapping window, arg2 = page-aligned
+// byte length (> 0), msg[0] = PROT_* -> 0. PROT_WRITE | PROT_EXEC is always refused with ERR_RIGHTS (MC-3.3 W^X).
+pub const SYSCALL_MEM_PROTECT: usize = 73;
+pub const PROT_NONE: usize = 0;
+pub const PROT_READ: usize = 1;
+pub const PROT_WRITE: usize = 2;
+pub const PROT_EXEC: usize = 4;
 // A worker's info page holds at WORKER_OFFSET its index (1, 2, ...; 0 in a task that is no worker), then its argument
 // word, a u64 each.
 pub const WORKER_OFFSET: usize = 3584;

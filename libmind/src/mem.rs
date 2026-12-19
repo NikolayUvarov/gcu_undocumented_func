@@ -63,6 +63,12 @@ impl Mapping {
         let raw = syscall(SYSCALL_MEM_MAP, cap_slot, 0, [0; 4]);
         check(raw.result).map(|address| Self { address, length: raw.arg2 })
     }
+    /// Private copy-on-write mapping of a readable memory capability (`MEM_MAP_PRIVATE`, 264-KRN-0357):
+    /// pages stay shared read-only until written, when the kernel copies the touched 4 KiB page.
+    pub fn new_private(cap_slot: usize) -> Result<Self> {
+        let raw = syscall(SYSCALL_MEM_MAP, cap_slot, MEM_MAP_PRIVATE, [0; 4]);
+        check(raw.result).map(|address| Self { address, length: raw.arg2 })
+    }
     pub fn address(&self) -> usize { self.address }
     pub fn len(&self) -> usize { self.length }
     pub fn is_empty(&self) -> bool { self.length == 0 }
@@ -72,6 +78,11 @@ impl Mapping {
 }
 
 impl Drop for Mapping { fn drop(&mut self) { call(SYSCALL_FREE, self.address, 0); } }
+
+/// Changes page protections on `[address, address + bytes)` (`PROT_NONE`, `PROT_READ`, `PROT_WRITE`, `PROT_EXEC`) under W^X (264-KRN-0357).
+pub fn protect(address: usize, bytes: usize, prot: usize) -> Result<()> {
+    check(syscall(SYSCALL_MEM_PROTECT, address, bytes, [prot, 0, 0, 0]).result).map(drop)
+}
 
 /// Physical address of a DMA region (only for DMA capabilities granted to a driver by the kernel).
 pub fn dma_physical(cap_slot: usize) -> Result<usize> {

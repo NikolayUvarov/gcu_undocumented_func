@@ -496,6 +496,108 @@ fn threads_check(count: usize, mode: &str) {
     );
 }
 
+fn mappings_check(mode: &str) {
+    use alloc::vec::Vec;
+    use mind::abi::{PROT_EXEC, PROT_NONE, PROT_READ, PROT_WRITE};
+
+    if mode == "guard-fault" {
+        let block = Pages::new_small(3 * 4096).expect("guard pages");
+        mind::mem::protect(block.address() + 4096, 4096, PROT_NONE).expect("guard protect");
+        let _ = unsafe { core::ptr::read_volatile((block.address() + 4096) as *const u64) };
+        return;
+    }
+
+    // 1. Map 512 distinct regions simultaneously (well above old HEAP_MAX_BLOCKS = 64).
+    const MANY: usize = 512;
+    let mut regions = Vec::with_capacity(MANY);
+    for i in 0..MANY {
+        let Some(mut p) = Pages::new_small(4096) else {
+            mind::println!("[MEMTEST] MAPPINGS: STOPPED AT {}", i);
+            return;
+        };
+        p.as_mut_slice()[0..8].copy_from_slice(&word(i).to_le_bytes());
+        regions.push(p);
+    }
+    let many_ok = regions.iter().enumerate().all(|(i, p)| {
+        u64::from_le_bytes(p.as_slice()[0..8].try_into().unwrap()) == word(i)
+    });
+    drop(regions);
+
+    // 2. Private copy-on-write file mapping: write private copy of a file's page while file & shared RO view stay unchanged.
+    mind::fs::use_endpoint(Endpoint(mind::abi::SLOT_FILE));
+    let path = "ram:cow_0357.bin";
+    let mut pattern = [0u8; 3 * 4096];
+    fill(&mut pattern, 700);
+    {
+        let Ok(mut f) = mind::fs::File::create(path) else {
+            mind::println!("[MEMTEST] MAPPINGS: CREATE FAILED");
+            return;
+        };
+        if f.write_at(0, &pattern) != Ok(pattern.len()) {
+            mind::println!("[MEMTEST] MAPPINGS: WRITE FAILED");
+            return;
+        }
+    }
+    let Ok(f) = mind::fs::File::open(path) else {
+        mind::println!("[MEMTEST] MAPPINGS: OPEN FAILED");
+        return;
+    };
+    let Ok(sealed) = f.read_sealed(0, pattern.len()) else {
+        mind::println!("[MEMTEST] MAPPINGS: READ_SEALED FAILED");
+        return;
+    };
+    let mut cow_ok = mind::mem::sealed(sealed);
+    let ro_view = Mapping::new(sealed).expect("ro view");
+    let mut priv_view = Mapping::new_private(sealed).expect("priv view");
+    let mut file_priv = f.map_private(0, pattern.len()).expect("file map_private");
+    cow_ok &= mind::mem::sealed(sealed);
+    priv_view.as_mut_slice()[4096..4104].copy_from_slice(&0xDEAD_BEEF_CAFE_0357u64.to_le_bytes());
+    file_priv.as_mut_slice()[0..8].copy_from_slice(&0x1122_3344_5566_7788u64.to_le_bytes());
+    cow_ok &= u64::from_le_bytes(priv_view.as_slice()[4096..4104].try_into().unwrap()) == 0xDEAD_BEEF_CAFE_0357;
+    cow_ok &= intact(&priv_view.as_slice()[..4096], 700);
+    cow_ok &= intact(&priv_view.as_slice()[8192..], 700 + 8192 / 8);
+    cow_ok &= intact(ro_view.as_slice(), 700);
+    cow_ok &= u64::from_le_bytes(file_priv.as_slice()[0..8].try_into().unwrap()) == 0x1122_3344_5566_7788;
+    cow_ok &= intact(&file_priv.as_slice()[4096..], 700 + 4096 / 8);
+    let mut reread = [0u8; 3 * 4096];
+    cow_ok &= f.read_at(0, &mut reread) == Ok(reread.len()) && intact(&reread, 700);
+
+    // 3. W^X and protection transitions: W+X refused, shared RO -> RW refused, RW -> RX executes code, PROT_NONE -> RW restores.
+    let mut code_pages = Pages::new_small(2 * 4096).expect("code pages");
+    let wx_refused = mind::mem::protect(code_pages.address(), 4096, PROT_READ | PROT_WRITE | PROT_EXEC) == Err(mind::Error::Rights)
+        && mind::mem::protect(code_pages.address(), 4096, PROT_WRITE | PROT_EXEC) == Err(mind::Error::Rights)
+        && mind::mem::protect(ro_view.address(), 4096, PROT_READ | PROT_WRITE) == Err(mind::Error::Rights);
+
+    #[cfg(target_arch = "x86_64")]
+    let stub: &[u8] = &[0x48, 0x8d, 0x47, 0x2a, 0xc3]; // lea 42(%rdi), %rax; ret
+    #[cfg(target_arch = "aarch64")]
+    let stub: &[u8] = &[0x00, 0xa8, 0x00, 0x91, 0xc0, 0x03, 0x5f, 0xd6]; // add x0, x0, #42; ret
+
+    code_pages.as_mut_slice()[..stub.len()].copy_from_slice(stub);
+    let mut prot_ok = mind::mem::protect(code_pages.address(), 4096, PROT_READ | PROT_EXEC).is_ok();
+    if prot_ok {
+        let func: extern "C" fn(u64) -> u64 = unsafe { core::mem::transmute(code_pages.address()) };
+        prot_ok &= func(100) == 142;
+    }
+    prot_ok &= mind::mem::protect(code_pages.address(), 4096, PROT_READ | PROT_WRITE).is_ok();
+    prot_ok &= mind::mem::protect(code_pages.address() + 4096, 4096, PROT_NONE).is_ok();
+    prot_ok &= mind::mem::protect(code_pages.address() + 4096, 4096, PROT_READ | PROT_WRITE).is_ok();
+    code_pages.as_mut_slice()[4096] = 0x7E;
+    prot_ok &= code_pages.as_slice()[4096] == 0x7E;
+
+    drop(file_priv);
+    drop(priv_view);
+    drop(ro_view);
+    let _ = ipc::drop_cap(sealed);
+    mind::println!(
+        "[MEMTEST] MAPPINGS MANY={} COW_FILE={} WX_REFUSED={} PROTECT_EXEC={}",
+        many_ok,
+        cow_ok,
+        wx_refused,
+        prot_ok
+    );
+}
+
 // Sleeps of 10 ms for `ms` (0: until killed), and the longest so far once a second: while another CPU zeroes a large
 // block, the boot CPU's tick still ends them (262-KRN-0165).
 fn naps(ms: u64) {
@@ -530,6 +632,7 @@ fn main(_info: &'static BootInfo) {
         "tls" => tls_check(),
         "tls-peer-ipc" => tls_peer_ipc(),
         "threads" => threads_check(mib, words.next().unwrap_or("")),
+        "mappings" => mappings_check(mind::process::args_str().split_whitespace().nth(1).unwrap_or("")),
         "load" => { let path = mind::process::args_str().split_whitespace().nth(1).unwrap_or(""); load(path, words.next().and_then(|s| s.parse().ok()).unwrap_or(0).min(7)) }
         _ => mind::println!("USAGE: MEMTEST ALLOC <MiB> | MEMTEST HOLD <MiB> | MEMTEST SHARE <MiB> | MEMTEST FILL | MEMTEST ENDPOINTS | MEMTEST WORKERS <n> [HOLD|FAULT] | MEMTEST BIG <MiB> | MEMTEST LOAD <PATH> [WORKERS] | MEMTEST NAPS <MS>"),
     }
