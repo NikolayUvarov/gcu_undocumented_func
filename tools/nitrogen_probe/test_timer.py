@@ -93,6 +93,23 @@ class TimerTest(unittest.TestCase):
                     data = subprocess.check_output(["fdtget", "-t", fmt, dtb, node, prop], text=True)
                     self.assertEqual(data.strip(), value)
 
+    def test_map_abort(self):
+        for image in (build.assemble("SDC2_MAP=1", "MAP_FAULT_TEST=1"), build.map_image()):
+            self.assertEqual(len(image), 4096)
+            for addr in range(2048, 4096, 128):
+                branch, = struct.unpack_from("<I", image, addr)
+                self.assertEqual(branch >> 26, 5)
+                delta = (branch & 0x03ffffff) - (1 << 26)
+                target = addr + delta * 4
+                self.assertTrue(64 <= target < 2048)
+                self.assertEqual(struct.unpack_from("<I", image, target)[0], 0x52800120)
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "Image"
+                path.write_bytes(image)
+                reason, elapsed = qemu_reset(path)
+                self.assertEqual(reason, "guest-reset")
+                self.assertLess(elapsed, 1.5)
+
     def test_clock_image(self):
         raw = build.clock_image()
         self.assertEqual(raw[56:60], b"ARM\x64")

@@ -32,6 +32,22 @@ entry:
     mrs     x1, cntfrq_el0
     cbz     w1, reset
     .ifdef SDC2_MAP
+    /* A synchronous abort in this RAM-only reader must reset instead of falling into stale vectors. */
+    adr     x3, map_vectors
+    mrs     x4, CurrentEL
+    cmp     x4, #4
+    b.eq    map_el1
+    cmp     x4, #8
+    b.ne    reset
+    msr     vbar_el2, x3
+    b       map_ready
+map_el1:
+    msr     vbar_el1, x3
+map_ready:
+    isb
+    .ifdef MAP_FAULT_TEST
+    udf     #0
+    .endif
     /* Nitrogen SPMI core page only. No channel, observer, PMIC command or ownership access. */
     movz    x5, #0xf000
     movk    x5, #0x800, lsl #16
@@ -335,5 +351,13 @@ reset:
 halt:
     wfe
     b       halt
+    .ifdef SDC2_MAP
+    .balign 2048, 0
+map_vectors:
+    .rept 16
+    b       reset
+    .space 124
+    .endr
+    .endif
     .balign 4096, 0
 image_end:

@@ -18,11 +18,12 @@ def pad(data, alignment):
     return data + bytes(-len(data) % alignment)
 
 
-def assemble(symbol):
+def assemble(symbol, *extra):
     with tempfile.TemporaryDirectory() as tmp:
         obj = Path(tmp) / "timer.o"
         out = Path(tmp) / "Image"
         subprocess.run(["aarch64-linux-gnu-as", "--defsym", symbol,
+                        *(arg for name in extra for arg in ("--defsym", name)),
                         "-o", obj, HERE / "timer.S"], check=True)
         elf = Path(tmp) / "timer.elf"
         subprocess.run(["aarch64-linux-gnu-ld", "-Ttext=0", "-o", elf, obj], check=True)
