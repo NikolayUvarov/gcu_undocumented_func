@@ -1,5 +1,5 @@
 {
-  "budget": 8797,
+  "budget": 9002,
   "unit": "lines of Rust in kernel/src, without blank lines and comments, every architecture (scripts/kernel_budget.py)",
   "measured": {
     "date": "2026-10-21",
@@ -105,6 +105,26 @@
       "date": "2026-12-13",
       "to": 8797,
       "why": "100004-KRN-0367 (7 lines: aarch64 platform.rs's kernel_owns_bits, 4; its x86_64 and wasm forms, 1 each; node_update's pure read, 1; the per-pin rule is common/nodes.rs's sunxi_pin_bits, outside kernel/src, with its host test): NODE_UPDATE in the status LED's bank refuses only the LED's own bits and its data register, so init can set SPI0's and TWI0's pins there. The LED's bank is driven by the boot CPU's tick, and which bits of it a write may reach is the kernel's to decide before it writes (MC-1.2, MC-3.1): no service can hold that bank. 8797 lines after it, no spare room added."
+    },
+    {
+      "date": "2026-12-13",
+      "to": 8828,
+      "why": "205-KRN-0376 (31 lines in kernel/src/arch/aarch64: platform.rs's contained read, its assembly, its resume and the test kernel's two reads, 28; report.rs's resume_after_fault and context.rs's resume_at, which were empty on aarch64, 2; main.rs's test call, 1): a 32-bit device read whose synchronous abort or SError resumes as an error, for 205-KRN-0375's reads of the A733's PCIe controller, which may abort while it is unclocked or its link is down. The exception vectors, ELR and the mask of SError are the processor's state at EL1, which only the kernel holds (MC-1.2), and an SError taken anywhere else stops the kernel; no task can contain its own read. 8828 lines after it, no spare room added."
+    },
+    {
+      "date": "2026-12-16",
+      "to": 8946,
+      "why": "100004-KRN-0378 (118 lines: aarch64 60, serial.rs's second UART: its opening, rate, bytes and interrupts, and board.rs's, devicetree.rs's and platform.rs's record of it; common 44, the scheduler's channel index, its interrupt path and CONSOLE_RATE, with the tuple in common/fdt.rs and the divisor, APB2 and masked-write rules in common/nodes.rs, which host tests check; x86_64 and wasm 7 each, the stubs where no board has one; 100005-KRN-0382's KEY_MENU adds none): the H5's UART1, the AP6212A's Bluetooth line, shares its page with the console the kernel drives, so no driver can be lent its registers and only the kernel can drive it (MC-1.2, MC-3.1). 8946 lines after it, no spare room added."
+    },
+    {
+      "date": "2026-12-16",
+      "to": 8970,
+      "why": "205-KRN-0396 (24 lines, common: the reaper's revoke_lent in kernel/src/scheduler.rs and Heap::revoke_range in kernel/src/user_heap.rs): a task that ends has its own memory revoked as CAP_REVOKE would. Which task holds a capability to memory and which maps it is the kernel's own state, and the payer of memory after its owner ends is the kernel's book (MC-3.5, MC-3.13): removing those capabilities and mappings, and keeping the frames until no CPU can reach them, cannot live in user space (MC-1.2). 8970 lines after it, no spare room added; 205-KRN-0398's 32 lines come on top of it in whichever lands second."
+    },
+    {
+      "date": "2026-12-16",
+      "to": 9002,
+      "why": "205-KRN-0398 (32 lines: aarch64 29, in interrupts.rs, platform.rs and context.rs; common, wasm and x86_64 one each, the scheduler's line count and the platforms' node_line): a platform node's SPI above 15 bound to a line of the kernel's own, so that PLATFORM_NODE_IRQ lends the A733's NPU its SPI 65. Which interrupt a task may hold is the kernel's grant (MC-3.1, MC-3.3), and the GIC's distributor is driven by the kernel alone: the table from an SPI to a line, its bounds against the distributor's lines and GICv2m's frame, and the mask and acknowledgement of such a line cannot live in user space (MC-1.2). 9002 lines after it, on top of 205-KRN-0396's, no spare room added."
     }
   ]
 }

@@ -1,0 +1,28 @@
+# 404-MRN-0011 — Marain M6 native `#![no_std]` cognitive-plane orchestrator and bounded supervisor pilot on MIND Core (`mrnpilot`) — done
+
+**Type:** Marain native MIND Core pilot (M6) · **Owner:** `MRN` track (`agy/403-404-MRN-m5-state-and-m6-pilot`) · **Priority:** P3 · **Status:** done (2026-12-13) · **Blocked by:** — ([403](403-marain-m5-state-checkpoint-and-aot-cache.done) done) · **Main task:** [404](404-marain-m6-cognitive-plane-pilot-and-evaluation.done) · **Roadmap:** track E "M6: cognitive plane pilot" · **Constitution:** RFC 001 Marain v0.4 §§11, 12, 15 (M6), 16; MC-3.1, MC-6.10, MC-6.11, MC-6.12, MC-11.1, MC-11.2, MC-12.1, MC-12.2, MC-12.3, MC-12.4
+
+## Problem
+
+RFC 001 Marain v0.4 §15 (row `M6. Cognitive plane pilot`) requires proving that real Marain components compiled to the M3 Wasm component profile run inside a native `#![no_std]` MIND Core program on `x86_64` and `aarch64`, enforce capability-attenuated host bindings (`Needs` never grant authority), persist and fence portable typed checkpoints in `SLOT_BLOCKSTORE` via `mind::checkpoint` format 4, reconcile mid-effect crashes without blind repetition, and contain child CPU/memory/stack/handle faults inside a bounded supervisor without exhausting the supervisor's `recoverer_reserve`.
+
+## Plan
+
+- Author [`mrnpilot/marain_src/orchestrator.mrn`](../mrnpilot/marain_src/orchestrator.mrn) and [`mrnpilot/marain_src/supervisor.mrn`](../mrnpilot/marain_src/supervisor.mrn) (zero floating point in Core per RFC 001 §16), compile to `.wasm`, and add [`marain/tests/m6_pilot_artifacts_sync.rs`](../marain/tests/m6_pilot_artifacts_sync.rs) enforcing byte-for-byte reproducibility in `scripts/host_tests.sh`.
+- Build [`mrnpilot/`](../mrnpilot/) (`REQUEST_CONSOLE | REQUEST_BLOCKSTORE | REQUEST_OWN`, `#![forbid(unsafe_code)]` across [`wasm_no_std.rs`](../mrnpilot/src/wasm_no_std.rs) and [`pilot.rs`](../mrnpilot/src/pilot.rs)), wired into [`02_build.sh`](../02_build.sh) and [`tests/qemu_smoke.py`](../tests/qemu_smoke.py) (`--suites mrnpilot`).
+
+## Acceptance criteria
+
+- `mrnpilot` with no arguments prints its concise console banner, embedded `CodeID`s, and non-attestation note and exits `0` cleanly (satisfying `wm`'s `Other>mrnpilot` console window menu launch).
+- `mrnpilot check` passes on both QEMU `x86_64` and QEMU `aarch64`, verifying SHA-256 tamper refusal, WASI import prohibition, ABI v2.0 refusal (`MC-12.4`), missing-binding refusal (`MC-3.1`), 3 cognitive routing turns, `SLOT_BLOCKSTORE` `MIND-CKP` format-4 save/restore/CAS fencing, `Need` rebind (`Degrade` vs `Refuse`, `MC-6.11`), keyed `Pending` publication reconciliation (`MC-6.10`), `OutOfFuel`, `StackOverflow`, `OutOfMemory`, `ForgedHandle`, `StaleGeneration`, `RevokedCapability`, and `3`-restart quarantine with `recoverer_reserve` intact.
+
+## Related
+
+[404](404-marain-m6-cognitive-plane-pilot-and-evaluation.done), [404-MRN-0012](404-MRN-0012-m6-rust-baseline-measurements-and-decision-report.done), [401](401-marain-m3-wasm-component-and-runtime.done), [402](402-marain-m4-actors-mailboxes-and-supervision.done), [403](403-marain-m5-state-checkpoint-and-aot-cache.done).
+
+## Resolution
+
+Done on 2026-12-13 on `agy/403-404-MRN-m5-state-and-m6-pilot`:
+
+- Created [`mrnpilot/marain_src/{orchestrator,supervisor}.{mrn,wasm}`](../mrnpilot/marain_src/) and [`marain/tests/m6_pilot_artifacts_sync.rs`](../marain/tests/m6_pilot_artifacts_sync.rs).
+- Implemented [`mrnpilot/`](../mrnpilot/) (`Cargo.toml`, `Cargo.lock`, `.cargo/config.toml`, `linker.ld`, `src/{main,wasm_no_std,pilot}.rs`), wired into [`02_build.sh`](../02_build.sh) (`usb_root/mrnpilot.elf` `437,584` B, `aarch64_root/mrnpilot.elf` `440,648` B) and verified via QEMU `--suites mrnpilot` on both `x86_64` and `aarch64`.

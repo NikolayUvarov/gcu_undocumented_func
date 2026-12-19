@@ -53,18 +53,30 @@ seconds, grow exponentially and include bounded jitter supplied by the caller,
 capped at sixty seconds. Permanent failures stop automatic attempts while
 retaining evidence. An explicit redelivery can return the same saved result.
 
-Command expiry is converted from a validated Unix timestamp to a monotonic
-deadline once per delivery/recovery. Missing or unrepresentable time fails;
-subsequent wall-clock changes do not extend the current retry deadline.
-An expired first delivery may report `expired` once; retries past its term
-stop without erasing the record. On restart, expired saved records remain
-available for reconciliation. TLS still needs independently valid RTC time.
+The queue expiry bounds admission. The agent checks the command against
+one time sample before executing it. Missing time for a dated command
+or an unrepresentable deadline fails the check. An expired first delivery
+does no work. Long operations keep the admission sample for their result.
+An update saves that wall time in `received` before applying the release.
+Its separate uptime at apply is used to detect a restart. Gateway runtime
+limits still apply. Reporting an admitted command can outlast the queue
+term. The agent retries the saved result until accepted or refused for
+good. A stored result is never authorization to repeat the action.
 
 `stop` prevents new polling/commands and schedules a final `shutting_down`
 heartbeat after any current heartbeat. Its accepted completion prevents
 further heartbeats. The executor must set the outgoing heartbeat state from
 `stopping()` when starting that attempt; transport failure does not become a
 successful shutdown report.
+
+For an admitted remote reboot (750-EFF-0010), the gateway waits ten
+seconds before asking init to restart the system. During that delay its
+synchronous connection and load calls can block. While the reboot answer
+is pending, the agent gives its ACK and existing retry schedule priority
+over routine work. A stop notice still wins. Once the answer is settled
+the agent sends the shutdown heartbeat. If the delay expires first,
+normal scheduling resumes and the saved answer stays available.
+The server's command result and the next boot need separate checks.
 
 These are scheduling properties, not a measured heartbeat latency guarantee.
 `mind::http::Connection::request/read` are synchronous, so two connections in

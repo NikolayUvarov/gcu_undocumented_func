@@ -1,0 +1,108 @@
+# VeriSilicon VIP9000NANODI (the A733's NPU): the NN cores as MIND drives them
+
+What MIND has found about the Allwinner A733's NPU: its identity, its power and reset, its front end, and how its NN
+cores read Mesa's etnaviv v8 NN descriptor. The shader cores are in [vip9000nanodi-shader.md](vip9000nanodi-shader.md)
+(another agent's). Method and provenance: [knowledge/09-npu-vivante-nn-jobs.md](../knowledge/09-npu-vivante-nn-jobs.md).
+Records: issues 178-KRN-0341, 178-DRV-0154, 178-DRV-0155, 178-MOB-0024.
+
+**Scope of every fact below** unless it says otherwise:
+
+- Orange Pi 4 Pro (Allwinner A733), MIND booted by a warm reboot from Ubuntu with the firmware's clocks;
+- the NPU polled (SPI 65 is not lent by the kernel in these builds), its MMU off, physical addresses below 4 GiB;
+- bench images of `claude/205-MOB-0023-a733-npu-bench-1216`, logs taken over the effector485 cable, 2026-12-16 (boots 12–14: MIND's ring through Effector's `collect_logs`; the cable received nothing, and since 2026-12-17 it is off the board).
+
+These are observations on one board, not proofs (MC-12.1, 12.2).
+
+## Identity
+
+| Register | Value | Source |
+|---|---|---|
+| +0x20 model | 0x00009000 | identity read, window image d21bbb077, cable log SHA-256 `fa93a47c…` (178-KRN-0341); the same values under Linux |
+| +0x24 revision | 0x00009202 | same |
+| +0x28 date, +0x2c time | 0x20230518, 0x18222200 | same |
+| +0x30 customer | 0x1000003b | same |
+| +0xa8 product | 0x05090009 | same |
+| +0xe8 ECO | 0x08000000 | same |
+
+- +0x10 is the read-to-clear interrupt acknowledge: never read it for identity.
+- After init's power-up: clock control +0x0 = 0x00070100; idle +0x4 = 0x7fffffff.
+
+## Power, clocks and resets (as init's checked list does them, `common/a733_npu.rs`)
+
+- **PCK-600 domain 4 at 0x07064000:**
+  - policy +0x4000;
+  - status +0x4008 (0x8 when on);
+  - delays +0x4170/4174/4c00/4c04/4c10 = 0x1f1f1f/0x1f1f/0x08080808/0x808/0x8.
+- **R_CCU +0x1ac:** the R_PPU gate.
+- **CCU +0xb04:** resets in bits 18, 17 and 16 (AHB, AXI, core), then bus gate bit 0.
+- **CCU +0xb00:** mux [26:24] = 3 (pll-peri0 480 MHz), M = 3 (120 MHz), gate bit 31.
+- **PLL_PERI0** is CCU +0xa0 (0xff126310 seen).
+- Every step read back as written, in the window run (log `fa93a47c…`) and the bench runs.
+
+## Front end, reset, deadline
+
+- **Command buffer:**
+  - written at +0x654;
+  - started by +0x3a4 = 0x10000 | (bytes >> 3);
+  - ended with vipcore's tail: semaphore, stall, flush 0xc23, event 4, END.
+- **Completion:** the event bit appears in the acknowledge register. Jobs ended 1.0–2.7 ms after the submit (polled).
+- **A stream that never ends** (a WAIT loop) is reset by the deadline: 20 ms forced, 100 ms for jobs. Soft reset +0x3a8 is retried until two clean passes. The next job after `init` gives the same bytes every time (boots 2–7).
+- **The hangs seen**, all recovered by the deadline reset, none needing a power cycle:
+  - y stride 64 on the input;
+  - tile height 2 (boot 4);
+  - data type fields 1 and 7;
+  - pooling field 2 (boot 7).
+
+## The NN descriptor as this core reads it (Mesa's `etna_nn_params`, 34 words)
+
+| Field | What this core does | Evidence |
+|---|---|---|
+| `in_image_y_stride`, `out_image_y_stride` | The **distance between channels in bytes**, not rows per plane as Mesa writes: 32 gave planes 32 bytes apart, 64 gave 64, 1024 gave whole 32×32 planes | boots 4 and 5, logs `88558a18…`, `02a3d62c…` |
+| `in_image_x_stride`, `out_image_x_stride` | The row pitch in bytes (64 gave rows 64 bytes apart) | boot 4 |
+| Mesa's values (y = 32 for a 32×32 image) | Each channel starts one row after the one before. Channels overlap inside a tile with their bytes OR'd, and the next tile overwrites them | boots 2–4 |
+| Rounding (word 4, bits 14–15) | 1 (Mesa's) rounds a half step **to even**: every output of nine shapes; 0 rounds away from zero (3136/3136); 2 and 3 moved about half the outputs by one step | boot 7, log `fe922672…` |
+| Data types (word 1, bits 0–5; word 15, bits 19–21; 3 bits each) | Mesa writes 0 (int8) and names 2 (uint8). In = out = 1 or 7: hung. 5: ended, wrote nothing. 3: each value plus 32768 (boot 7). 4: int16 in and out, strides in bytes (an input y stride of 256 read channel 1 256 bytes in). The core subtracts 128 from each input, and each channel's bias carries the correction, moving its output by half its value at weight scale 0.5 (boot 9, log `a2afa332…`). **The bias words (corrected 2026-12-16 after boot 12, log `90b316ab…`):** channel 0's bias stays at the word where the builder's 8-bit stream puts it (+0), and channel 1's starts 6 bytes on, at byte 6, not at +4. 256 at byte 6 made channel 1 exact (256/256), and 512 there gave input + 128, as predicted. The earlier readings fit this. "+4 moved nothing" (boot 9): 256 at +4 lies in bytes 4–5, below channel 1's field. "+8 saturates even at 1" (boots 10 and 11): byte 8 is bit 16 of channel 1's field. +12 moved nothing (boot 10). Kernel type 4: with 256 in bytes 4–5, channel 0 saturated for every weight (boot 11). With 0 there and the biases at bytes 0 and 6, both channels came back exact (boot 12). Channel 1 reads the 8-bit weight as it is ((input − 128) × w / 2 without a bias, boot 11). Guess, not tested: a 48-bit bias per channel, all of it read with kernel type 4 and the low 32 bits with type 0. Still open: how the coefficient stream encodes 16-bit weight values. Boot 13 (2026-12-17, log `695d9c2b…`): with the stream header's `bit16` flag (Mesa's `etna_nn_header_v8`, byte 0 bit 1) set, every job hung until the deadline reset: weights as two bytes through the 8-bit coder low byte first, high first or as planes, with kernel type 4 or 0. So the flag changes the stream's format, not only the byte order. With the flag clear, the same bytes were read as 8-bit weights (channel 0); channel 1 came back as no reading. Boot 14 (2026-12-17, log `409d530c…`): the flag over the ordinary 8-bit stream hung as well (kernel type 4 and 0), and so did streams of one value a weight (lengths up to 15 from the map's 4-bit entries), with the kernel count as one value or as two bytes. So with the flag set the core reads neither two bytes nor one byte-coder value a weight; the format is unknown. int16 activations with 8-bit weights work (below). 6: 64 of channel 1's values exact | boots 7–14, logs `fe922672…`, `2cd7538f…`, `a2afa332…`, `56626dff…`, `464e9960…`, `90b316ab…`, `695d9c2b…`, `409d530c…` |
+| Pooling (word 0, bits 27–28) and size bit 29 | Field 1 wrote 98–442 bytes matching neither 2×2 maximum nor average, with the output sizes before or after pooling. Field 2 hung. Mesa's first pixel (3) with this job hung as well. Not settled | boots 7 and 8 |
+| Depthwise bit (word 22 bit 17), relu (word 2 bit 24), "same" offsets | As Mesa encodes them: exact outputs (3×3 depthwise, relu, 3×3 same) | boots 6 and 7 |
+
+- **No TP unit:** the hwdb row has `tp_core_count` 0. Mesa's stride-2 lowering needs its input reshuffled, which the CPU does here.
+- **The core rounds to even, so the job builder keeps Mesa's field 1** and the CPU's simulation rounds to even.
+
+## The hwdb row (Mesa's `gc_feature_database.h`, VeriSilicon's hwdb, MIT; customer 0x1000003b)
+
+| Field | Value |
+|---|---|
+| NN cores | 8 |
+| MADs per core | 64 |
+| Input buffer depth | 9 |
+| Accumulator buffer depth | 32 |
+| On-chip SRAM | 0x80000 |
+| ZRL bits | 8 |
+| TP cores | 0 |
+| `NNCoreCount_INT8` | 8 |
+| `NNCoreCount_INT16` | 8 |
+| `NNCoreCount_FLOAT16` | 0 |
+| `NNCoreCount_BFLOAT` | 0 |
+| `NN_INT16_ALU` | 1 |
+| `NN_FP16_ALU` | 1 |
+| `NNFP16_XYDP_X/Y`, `NNFP16_ZDP` | 1 |
+| `NN_FLOAT_POST_MULT` | yes |
+
+- Compared with the T527's row, the A733 adds `NN_CMD_SUPPORT_SLICE`, `NN_TRANSPOSE_PHASE2`, `NN_SUPPORT_CONV1x1_AND_NATIVE_CONV_STRIDE2`, `IMGRD_ROW_NUMBER_FIX`, `NN_2ND_IMAGE_DATA_TYPE` and `MMU_PAGE_DESCRIPTOR`.
+- Reading, not a test: 16-bit integer convolutions are in the NN cores, half-float convolutions are not.
+
+## What has run byte-exact on this board (all under rounding to even)
+
+- **Affine job:** the 3×3 affine on 1024 points (1×1, 3→3), against the integer simulation, and within 0.01601 of float64. 1.0–1.15 ms from submit to event (boots 5–7).
+- **3×3 shapes:**
+  - valid 3→16;
+  - same 16→16, with and without relu;
+  - stride 2 same 3→16 (lowered to 2×2 on 12 channels);
+  - depthwise 3×3 same (16 channels) and valid (12 channels).
+- **1×1 shapes:** 3→16 and 16→16.
+- **Per-channel** 3×3 same 3→8, requantized as Mesa does.
+- **Two layers in one submit:** 8192/8192 (boot 8).
+- **Element-wise addition** (Mesa's plain form, 16×16×4 + 16×16×4): 1024/1024 against its simulation, and within one step of a + b requantized (boot 8, log `2cd7538f…`; again in boot 9).
+- **Fully connected,** 256 → 16 (Mesa's view: 8 × 8 × 4): 16/16 (boot 9, log `a2afa332…`).
+- **int16 activations with 8-bit weights** (data types 4, kernel type 0, six-byte biases): 178-MOB-0024's affine on its 1024 points as four 16×16 jobs, int16 symmetric over the 12-10 ranges. 3072/3072 against the integer simulation, and within **0.00250 of float64** (bound 0.01). About 1.0 ms a job (boot 13, log `695d9c2b…`; again in boot 14).
+- **Tiling in bands:** a 3×3 "same" 16→16 convolution of a 48×48 image, past the pool's regions, as six jobs of 8 rows over CPU-padded input with a one-row halo: 36864/36864 (boot 9).

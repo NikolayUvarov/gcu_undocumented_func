@@ -85,9 +85,20 @@ The tracks — codes, ranges, directories, owners, branches, statuses and starti
 
      A disk that holds them is for the maintainer's own use.
 4. **Test.** Run the suites the change touches. A kernel change runs all QEMU suites on 4 CPUs, and the SMP, isolation, heap and services suites on 1 CPU. A change to aarch64 also runs the aarch64 groups, on the maintainer's remote machines through Effector, in parallel with the x86 part: on the free machine that suits the work best when it starts ([docs/effector.md](docs/effector.md), sections 3 and 4). `scripts/ci_local.sh` runs every CI group on your machine.
-5. **Update the evidence.** If the change alters a statement in `docs/profile` (a guarantee, the TCB or evidence), update that statement in the same commit. Update the README and `docs/api` when behaviour or interfaces change.
+5. **Update the evidence and the knowledge base.** If the change alters a statement in `docs/profile` (a guarantee, the TCB or evidence), update that statement in the same commit. Update the README and `docs/api` when behaviour or interfaces change.
+
+   Everything a task learns about hardware or a technology goes into the project's knowledge base on the same branch (the maintainer's decision, 2026-12-16). Research that ends without code is recorded too. Where it goes:
+   - a chip, SoC or device (its registers, protocols, timings, firmware behaviour, quirks): `hwdocs/<part>.md`;
+   - a board (what runs on it, with what evidence, how to work with it and get it back): `docs/boards/<board>.md`;
+   - a technology, method, tool or outside project studied (a driver stack, a protocol, a file format, a vendor SDK, a toolchain): `knowledge/<topic>.md`, listed in [knowledge/README.md](knowledge/README.md).
+
+   How it is written ([knowledge/README.md](knowledge/README.md) has the full rules):
+   - verified facts only, each with its source and the configuration it holds for: a command and its output, a board log with its hash, a document or source file with its licence (MC-12.1, MC-12.3). A guess is marked as one;
+   - negative results as well: what was tried, what happened, and why it is believed to have failed;
+   - facts from a source whose terms restrict its use: facts only, with their provenance, never the source's text or data;
+   - a fact that turns out wrong or outdated is corrected in place, not contradicted further down.
 6. **Commit.** One task per commit where possible. The message says what changed and why, and cites the issue. An agent's commits carry a trailer naming the tool and, if there is one, a link to the session (for example `Co-Authored-By:` and a session URL). The person directing the agent is the author of record and accepts the [licence of contributions](CONTRIBUTING.md#licence-of-contributions).
-7. **Close the issue** when its acceptance criteria are met:
+7. **Close the issue** when its acceptance criteria are met and its findings are in the knowledge base (step 5):
    - `git mv issues/NNN-TRK-MMMM-x.md issues-done/NNN-TRK-MMMM-x.done` (a main task: `NNN-x`), when the main task's own criteria are met and its tasks are done or split off;
    - append ` — done` to the title and set `Status: done (YYYY-MM-DD)`;
    - add a `## Resolution` section saying what was done and where;
@@ -95,6 +106,12 @@ The tracks — codes, ranges, directories, owners, branches, statuses and starti
 
    If only part is done, the issue stays open with a progress section. If the remainder is large, split it into a new issue.
 8. **Push your branch, then post a landing request** (section 4).
+9. **Clean up local builds and worktrees** (maintainer's decision, 2026-12-16).
+   - Keep at most the three most recent build versions per target, counting the deployed build and its rollback within that limit. Remove superseded images and release bundles. Keep only what an open task, deployment or recovery still needs.
+   - Delete intermediate build outputs and staging directories immediately after packaging. Keep the verified package and the evidence needed to reproduce it.
+   - On LEG9 check free space on Windows `C:` (from WSL, `df -h /mnt/c`) before starting any build. Do not start a build with less than 12 GB free. Coordinate across sessions so that at most one AArch64 build runs on LEG9 at a time.
+   - At the end of a task remove your unused worktrees with `git worktree remove` and delete their obsolete output directories, including those under `~/mind-wt`. Verify the space reclaimed.
+   - Check for active processes, uncommitted, untracked and ignored files, and commits without a surviving ref before deletion. Preserve unique work, keys, firmware, recovery data and test evidence. Never force removal or delete another agent's work.
 
 ## 4. Getting to `main`
 
@@ -151,7 +168,7 @@ The tracks — codes, ranges, directories, owners, branches, statuses and starti
 **A text-only commit needs no gate** (the maintainer's decision, 2026-10-09).
 
 - **Which commits.** Those that change only Markdown documents that no build, image or test reads:
-  - `issues/`, `issues-done/`, `issues-human/`, `issues-audit/` (its `repro/` code excepted), `issues-critica/`, `issues-critica-done/` and `docs/`;
+  - `issues/`, `issues-done/`, `issues-human/`, `issues-audit/` (its `repro/` code excepted), `issues-critica/`, `issues-critica-done/`, `docs/` and `knowledge/`;
   - the root's AGENTS.md, CONTRIBUTING.md, TRACKS.md, README.md, ROADMAP.md, ROADMAP_RU.md, SECURITY.md and CODE_OF_CONDUCT.md;
   - the Constitution's and RFCs' texts.
 - **Why.** A test run says nothing about such files.
@@ -227,6 +244,7 @@ The maintainer or the owning track reviews it, and the integrator lands it throu
 - Skip, disable or weaken a test to get a green result, or push an empty commit to re-trigger CI.
 - Change the system-call ABI outside a kernel issue, or change a service interface without a new IDL version.
 - Claim a guarantee, profile entry or acceptance criterion that it has not tested on the stated configuration.
+- Close an issue, or end a piece of research, without recording what it learned about hardware or a technology in the knowledge base (section 3, step 5).
 - Edit the Constitution, the RFCs or the roadmap in one language only, or without a new version.
 - Add third-party code or data without its source and licence, or commit secrets, keys or credentials.
 - Put a proprietary file into the repository or into a disk image. It is copied onto the written disk instead (section 3).
@@ -248,6 +266,7 @@ Build, test and gate only your own branch: once a commit builds, merge it into f
 Every change serves a cited Constitution clause (MC-x.y) or roadmap item; do not present plans as guarantees.
 Comments in English, one line. One task per commit, citing the issue; close finished issues as issues/README.md says.
 Before pushing: run the tests the change touches (scripts/ci_local.sh for the full set) and update docs/profile if a stated guarantee changed.
+Record what you learn about hardware and technologies, failures included, in the knowledge base: hwdocs/<part>.md, docs/boards/<board>.md or knowledge/<topic>.md, with sources and scope (AGENTS.md section 3, step 5).
 Work that belongs to another track goes to that track as an issue or report, not into your commit.
 ```
 

@@ -65,5 +65,6 @@ From the kernel session's draft (`STO/2026-10-25T1557Z-KRN-draft-plan-the-store-
   - the store keeps clients apart, not names;
   - nothing checks between two stores;
   - the agent records an interrupted effect as failed. STO's remarks to AGT (`AGT/2026-12-12T1345Z-STO-…` on `internal-dev-messages`) are not answered yet.
+    - **Since 2026-12-13** ([260-AGT-0008](260-AGT-0008-checkpoint-reconcile-and-tui-quit-race.done), round 241): it settles a pending file change by its target and leaves any other effect pending until its user settles it; it refuses to start a session over a checkpoint it finds; its session ids are random, not counted per store.
 
   [315](../issues/315-memory-across-machines.md) is the next step.

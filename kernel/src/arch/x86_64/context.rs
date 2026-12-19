@@ -195,6 +195,7 @@ pub enum Event {
     Syscall,
 }
 pub const MSI_FIRST: usize = 16;
+pub const NODE_LINES: usize = 0; // no node lines past the MSI vectors (205-KRN-0398)
 
 // Decodes the entry at `sp` and acknowledges it at the interrupt controllers (a device line stays masked until its
 // driver acknowledges it).

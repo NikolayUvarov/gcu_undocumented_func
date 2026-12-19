@@ -46,6 +46,7 @@ pub struct Config {
     hostname: Text<NAME_MAX>,
     no_token: bool,
     restart_after_s: u32,
+    direct: Option<(u32, u16)>,
 }
 
 fn hex32(s: &str) -> Option<[u8; 32]> {
@@ -97,6 +98,7 @@ impl Config {
         let text = core::str::from_utf8(bytes).map_err(|_| Error { line: 0, kind: ErrorKind::NotText })?;
         let (mut version, mut url, mut pins, mut name, mut address, mut hostname, mut no_token) = (false, None, [None; 2], None, None, None, None);
         let mut restart_after = None;
+        let mut direct = None;
         let mut parts = None;
         for (i, raw) in text.split('\n').enumerate() {
             let line_no = (i + 1).min(u16::MAX as usize) as u16;
@@ -154,6 +156,16 @@ impl Config {
                     let s = value.parse::<u32>().ok().filter(|s| (RESTART_AFTER.0..=RESTART_AFTER.1).contains(s)).ok_or(err(ErrorKind::Malformed))?;
                     restart_after = Some(s);
                 }
+                // Single-use LAN operations (direct_v1, 750-EFF-0046): a private address of this machine's and a port of
+                // 1024 or more; the owner's policy and the network policy's listening line are needed too.
+                "direct" => {
+                    if direct.is_some() { return Err(err(ErrorKind::Duplicate)); }
+                    let (a, p) = value.rsplit_once(':').ok_or(err(ErrorKind::Malformed))?;
+                    let address = ipv4(a).filter(|a| crate::direct::private(*a)).ok_or(err(ErrorKind::Malformed))?;
+                    if p.starts_with('0') || !p.bytes().all(|c| c.is_ascii_digit()) { return Err(err(ErrorKind::Malformed)); }
+                    let port = p.parse::<u16>().ok().filter(|port| *port >= 1024).ok_or(err(ErrorKind::Malformed))?;
+                    direct = Some((address, port));
+                }
                 _ => return Err(err(ErrorKind::UnknownKey)),
             }
         }
@@ -161,7 +173,7 @@ impl Config {
         let (url, (host, port, path)) = match (url, parts) { (Some(u), Some(p)) => (u, p), _ => return Err(Error { line: 0, kind: ErrorKind::Missing }) };
         if pins[0].is_none() { return Err(Error { line: 0, kind: ErrorKind::Missing }); }
         let config = Config { url, host, port, path, pins, name, address, hostname: hostname.unwrap_or(Text::new("mindcore").unwrap()), no_token: no_token.unwrap_or(false),
-            restart_after_s: restart_after.unwrap_or(RESTART_AFTER.2) };
+            restart_after_s: restart_after.unwrap_or(RESTART_AFTER.2), direct };
         // A host name needs an address to reach it: `address`, or the host is itself one.
         if config.address().is_none() { return Err(Error { line: 0, kind: ErrorKind::Missing }); }
         Ok(config)
@@ -181,6 +193,8 @@ impl Config {
     pub fn address(&self) -> Option<u32> { self.address.or_else(|| ipv4(self.host())) }
     pub fn hostname(&self) -> &str { self.hostname.as_str() }
     pub fn restart_after_s(&self) -> u32 { self.restart_after_s }
+    /// `direct A.B.C.D:PORT` (750-EFF-0046): the private address and port of single-use LAN operations.
+    pub fn direct(&self) -> Option<(u32, u16)> { self.direct }
 }
 
 /// The token file: one line of visible ASCII, at most 256 bytes; returned without its line end.

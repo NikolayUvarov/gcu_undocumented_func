@@ -1,6 +1,6 @@
 # 205-PRT-0021 — Orange Pi 4 Pro (A733): the boot contract
 
-**Type:** porting, firmware · **Owner:** `PRT`; the firmware and board work by MOB / Codex on its own branch under this number (agreed 2026-12-09) · **Priority:** P1 · **Status:** in progress (2026-12-12: NVMe Live trial via SD firmware, 3440x1440 EDID, native USB and wired DHCP observed) · **Blocked by:** [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.3, MC-12.9
+**Type:** porting, firmware · **Owner:** `PRT`; the firmware and board work by MOB / Codex on its own branch under this number (agreed 2026-12-09) · **Priority:** P1 · **Status:** in progress (2026-12-13, trials 13 and 14, repeat network control and Ubuntu fallback observed) · **Blocked by:** [physical boot trace](../issues-human/README.md#21-orange-pi-4-pro-early-boot-observation) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-12.1, MC-12.3, MC-12.9
 
 ## Problem
 
@@ -213,6 +213,13 @@ adds the supplied desktop and optional memory policy explicitly at the shared
 root, reads them back from the completed ISO and records their hashes beside
 the binaries. It does not write devices or claim persistent native storage.
 
+### Superseding network results, 2026-12-13
+
+[Trials 13 and 14](../docs/boards/orangepi4pro-a733-bringup.md#trial-14-with-the-same-agent-on-the-same-board)
+exercised volatile agent state on the board. The active profile at
+`ee6eb891b` is submitted for landing. Keep the enrolled ID on the
+specific test target. Live state does not replace persistent storage.
+
 ### Network trial packaging — 2026-12-12
 
 The 205-DRV-0140 installed Live image had no flow grant or server
@@ -240,3 +247,17 @@ The second is a one-shot trial using the same unchanged firmware and DTB.
 [Exact image identities](205-DRV-0140-the-a733s-gmac-for-native-effector.md#loaded-transfers-and-receive-pressure).
 The bootloader reads the Live volume into RAM. The UART trace, native
 NVMe driver, durable update and slot rollback are still separate work.
+
+### Ubuntu by default, 2026-12-13
+
+[Trial 12](../docs/boards/orangepi4pro-a733-bringup.md#trial-12-on-the-board-and-return-to-ubuntu)
+returned to SD Ubuntu with the one-shot flag consumed. The installed
+wrapper checked firmware and DT inputs first. If an input failed, a
+request could survive the fallback and select MIND on a later boot.
+
+The generator now checks cancellation of the request before loading
+those inputs. Host cases cover the default, a second boot, missing or
+short state reads, write failure, stale readback, bad inputs and firmware
+return. They simulate the commands and cannot establish ext4 durability.
+A failed state write still needs inspection in Ubuntu. The installed
+wrapper and both Ubuntu installations remain in place.
