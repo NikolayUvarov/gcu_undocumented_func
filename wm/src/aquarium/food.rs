@@ -2,8 +2,8 @@
 //! from the seed, its segment, its number there and how many times it was eaten, so a segment made again has the same
 //! food. A hungry fish that sees one swims to it and eats it at its mouth; it comes back somewhere else 30 s later. The
 //! crumbs after a bite are ASCII Lab's (THIRD_PARTY.md). Stylised animals, not a claim about feeding.
-use super::draw::{line, Grid, View, FOG_FAR, FOOD, P2};
-use super::math::{atan2, clamp01, cos, div, mul, q, rgb, shade, sin, smooth, spin, sqrt, F, ONE, V3};
+use super::draw::{line, Grid, View, FOG_FAR, FOOD};
+use super::math::{atan2, clamp01, cos, mul, q, rgb, shade, sin, smooth, spin, sqrt, F, ONE, V3};
 
 /// At most this many in a segment.
 pub const PER_SEGMENT: usize = 2;
@@ -16,28 +16,9 @@ pub const LEN: F = q!(0.16);
 /// How far a fish sees food, from its mouth, and how near its mouth must come: this and a tenth of its length.
 pub const SEE: F = q!(4.0);
 pub const BITE: F = q!(0.12);
-/// In the eye view the fish can get closer than the reef's near plane before it bites.
-const SHRIMP_NEAR: F = q!(0.015);
 
 const PINK: u32 = rgb(255, 146, 128);
 const PALE: u32 = rgb(255, 206, 192);
-
-fn project(view: &View, p: V3) -> Option<P2> { view.screen_from(view.local(p), SHRIMP_NEAR) }
-
-// Clip a feeler in camera space before projecting either end.
-fn feeler(view: &View, head: V3, tip: V3) -> Option<(P2, P2)> {
-    let (mut a, mut b) = (view.local(head), view.local(tip));
-    if a.z < SHRIMP_NEAR && b.z < SHRIMP_NEAR { return None; }
-    let cut = |p: V3, q: V3| {
-        let d = q.sub(p);
-        let mut c = p.add(d.scale(div(SHRIMP_NEAR - p.z, d.z)));
-        c.z = SHRIMP_NEAR;
-        c
-    };
-    if a.z < SHRIMP_NEAR { a = cut(a, b); }
-    if b.z < SHRIMP_NEAR { b = cut(b, a); }
-    Some((view.screen_from(a, SHRIMP_NEAR)?, view.screen_from(b, SHRIMP_NEAR)?))
-}
 
 /// One morsel: where it drifts about, its own phase, how many times it was eaten, the steps until it is back (0: here)
 /// and where the last bite was.
@@ -78,20 +59,13 @@ impl Shrimp {
     pub fn draw(&self, grid: &mut Grid, view: &View, t: F) {
         if !self.here() { return self.crumbs(grid, view); }
         let p = self.at(t);
-        let centre = view.local(p);
-        // Even the tips of the feelers are within two body lengths of the centre.
-        if centre.z > FOG_FAR || centre.z < -2 * LEN { return; }
-        let cols = if let Some(c) = view.screen_from(centre, SHRIMP_NEAR) {
-            let cols = mul(c.s, LEN);
-            if cols < q!(1.5) {
-                grid.put(c.col(), c.row(), c.z, b'~', view.fade(PINK, c.z, c.row()), FOOD);
-                return;
-            }
-            cols
-        } else {
-            // The centre passed the eye. Draw the parts still ahead at full detail.
-            q!(16.0)
-        };
+        let Some(c) = view.project(p) else { return };
+        if c.z > FOG_FAR { return; }
+        let cols = mul(c.s, LEN);
+        if cols < q!(1.5) {
+            grid.put(c.col(), c.row(), c.z, b'~', view.fade(PINK, c.z, c.row()), FOOD);
+            return;
+        }
         // It faces the way it drifts.
         let d = self.at(t + q!(0.5)).sub(p);
         let yaw = atan2(d.z, d.x);
@@ -104,13 +78,13 @@ impl Shrimp {
             p.add(fwd.scale(along)).add(up.scale(rise))
         };
         // Its head to the right of its tail on the screen or to the left: the glyphs of its segments and tail fan.
-        let right = match (project(view, point(0)), project(view, point(ONE))) { (Some(h), Some(e)) => h.x >= e.x, _ => true };
+        let right = match (view.project(point(0)), view.project(point(ONE))) { (Some(h), Some(e)) => h.x >= e.x, _ => true };
         let (segment, fan) = if right { (b')', b'<') } else { (b'(', b'>') };
         // two points a column, so the body has no gaps; the head last, over its first segment
         let n = ((cols >> 15) as i32).clamp(3, 32);
         for i in (0..=n).rev() {
             let u = (i as F * ONE) / n as F;
-            let Some(a) = project(view, point(u)) else { continue };
+            let Some(a) = view.project(point(u)) else { continue };
             let ch = if u < q!(0.12) { b'@' } else if u > q!(0.88) { fan } else { segment };
             let tone = shade(PINK, q!(1.05) - mul(q!(0.35), u));
             grid.put(a.col(), a.row(), a.z - q!(0.005) - (n - i) as F, ch, view.fade(tone, a.z, a.row()), FOOD);
@@ -119,7 +93,7 @@ impl Shrimp {
         if cols >= q!(6.0) {
             for i in 0..=n / 3 {
                 let u = q!(0.2) + (i as F * q!(0.35)) / (n / 3).max(1) as F;
-                let Some(a) = project(view, point(u).sub(up.scale(mul(q!(0.25), LEN)))) else { continue };
+                let Some(a) = view.project(point(u).sub(up.scale(mul(q!(0.25), LEN)))) else { continue };
                 grid.put(a.col(), a.row(), a.z, b',', view.fade(shade(PINK, q!(0.75)), a.z, a.row()), FOOD);
             }
         }
@@ -129,7 +103,7 @@ impl Shrimp {
             let sway = mul(q!(0.12), sin(spin(q!(0.8), t).wrapping_add(self.phase).wrapping_add(k / 4)));
             let side = V3::new(-fwd.z, 0, fwd.x).scale(mul(mul(k, q!(0.25)) + sway, LEN));
             let tip = head.add(fwd.scale(mul(q!(1.3), LEN))).add(up.scale(mul(q!(0.5), LEN))).add(side);
-            let Some((a, b)) = feeler(view, head, tip) else { continue };
+            let (Some(a), Some(b)) = (view.project(head), view.project(tip)) else { continue };
             let (dx, dy) = (b.x - a.x, b.y - a.y);
             let cells = ((dx.abs().max(dy.abs()) >> 16) + 1).min(24);
             // feelers are fine and wavy: a tilde where they run level
@@ -152,7 +126,7 @@ impl Shrimp {
         for k in 0..6 {
             let a = (k as F).wrapping_mul(q!(0.382));
             let way = V3::new(cos(a), sin(a) - q!(0.3), mul(q!(0.4), sin(a.wrapping_mul(2))));
-            let Some(p) = project(view, self.crumbs.add(way.scale(reach))) else { continue };
+            let Some(p) = view.project(self.crumbs.add(way.scale(reach))) else { continue };
             grid.put(p.col(), p.row(), p.z, b'.', view.fade(shade(PINK, q!(0.9) - mul(q!(0.8), since)), p.z, p.row()), FOOD);
         }
     }

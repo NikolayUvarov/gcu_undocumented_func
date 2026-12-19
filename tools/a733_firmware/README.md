@@ -75,12 +75,20 @@ vendor boot package or SPI region is written by this preparation tool.
 
 The wrapper reads a 512-byte `state` file in `/boot/mind-a733/`. Initial byte
 `W` requests a watchdog-only experiment; `E` requests the firmware; anything
-else starts the saved `ubuntu.scr`. Before either experiment, the wrapper
-writes zero to that byte through `ext4write` and reads it back. Failure to
-consume the flag refuses the experiment. A watchdog-only trial waits 24 s
-for a 16 s V103 system reset. If it returns, `F` is written to the state file
-and Ubuntu starts. The watchdog and ext4 write behavior require an actual
-board run before this recovery mechanism can be called tested.
+else starts the saved `ubuntu.scr`. The wrapper clears a recognized request
+and verifies a full 512-byte readback with a zero first byte **before**
+loading the firmware or DTB. A missing or invalid input then falls back to
+Ubuntu without retrying MIND when the input becomes valid. If the state
+cannot be written or verified, Ubuntu starts without an experiment. A
+failed write can leave the request on disk. Check the state in Ubuntu
+before rebooting in that case.
+
+A watchdog-only trial waits 24 s for a 16 s V103 system reset. If it
+returns, the script writes `F` and starts Ubuntu. Run
+`python3 -B tools/a733_firmware/test_trial.py` for the host checks. They
+exercise the generated script with simulated U-Boot commands. Trial 12
+on hardware used the earlier wrapper, which checked the firmware and DTB
+before clearing the request.
 
 `probe/` is a separate, experimental AArch64 EFI application. It expects
 `BOARD.DTB`, a preallocated 64 KiB `TRIAL.LOG`, and `TRIAL.MODE` on its own
@@ -205,7 +213,9 @@ remains one hour and 64 MiB, shared by its rules.
 
 The packager reads the settings back from the final ISO and records their
 hashes with the actual slot A binaries. Use the trusted cable to check UTC
-before TLS on a board without a clock. Keep the trial ISO private.
+before TLS on a board without a clock. The Live agent still needs private
+writable state and audit storage from KRN/EFF. Packaging does not establish
+a heartbeat or a durable update. Keep the trial ISO private.
 
 On a repeat test of the same board, preserve its verified owner ID in
 `data/effector/agent_id` on the assigned target only. Before restaging,
@@ -215,3 +225,32 @@ The session journal and audit are volatile even with an owner ID.
 Without that file the next Live boot needs a new enrollment. Verify
 readiness and an actual operation on every boot. See the
 [repeat boot result](../../docs/boards/orangepi4pro-a733-bringup.md#trial-14-with-the-same-agent-on-the-same-board).
+
+
+### Compare a read-only A733 NVMe trial (205-MOB-0023, 205-PRT-0023)
+
+The primary driver hashes **sectors 0 through 2047**, including the GPT
+header, entries and padding. The old LBA 1 digest cannot verify this read.
+For this particular Linux reference, first check that namespace 1 has
+250069680 logical sectors of 512 bytes and that partition 1 starts at 2048.
+Stop if the layout or device differs. In an approved capture window, run
+the reference step on the Linux board with an already available reader.
+Keep only the printed reference line in a private file on the test host.
+
+```sh
+sudo -n head -c 1048576 /dev/nvme0n1 | python3 -B tools/a733_firmware/nvme_readback.py reference
+```
+
+On the host, use the raw init and primary NVMe lines of one boot, without
+timestamps or prefixes. Keep the firmware, image and board IDs with that
+capture. The checker accepts one complete ordered read, with no partition
+client, the read-only mode, expected namespace size and matching digest.
+
+```sh
+python3 -B tools/a733_firmware/nvme_readback.py compare linux-reference.txt mind-boot.log
+python3 -B tools/a733_firmware/test_nvme_readback.py
+```
+
+The checker has no disk path or boot control. It checks GPT geometry for
+this comparison only. A match does not establish GPT integrity, absence of
+writes, persistent boot or recovery. Keep all raw disk data and logs private.

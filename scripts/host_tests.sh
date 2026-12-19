@@ -4,19 +4,36 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 OUT=${MIND_TEST_OUT:-${TMPDIR:-/tmp}}
+# --part files: tests/'s files and the scripts' tests; --part crates: what Cargo builds, with the GPU kernels, the RP2
+# link's firmware and SSH against OpenSSH; no part: both, as CI runs them. The gate runs the two as groups of their own,
+# each well inside its 3300 s (000-KRN-0405).
+PART=all
+[[ ${1:-} == --part ]] && PART=${2:-}
+case $PART in all|files|crates) ;; *) echo "usage: scripts/host_tests.sh [--part files|crates]" >&2; exit 2 ;; esac
+files() { [[ $PART != crates ]]; }
+crates() { [[ $PART != files ]]; }
+if files; then
 rustc --edition=2021 --test tests/runtime.rs -o "$OUT/runtime-tests"
 "$OUT/runtime-tests"
 rustc --edition=2021 --test tests/tts_host.rs -o "$OUT/tts-tests"
 "$OUT/tts-tests"
 # Every tests/*_host.rs, but those built on a line of their own (flags, a crate, an order): a new test needs no line
-# here, so tracks that add tests do not meet in this file (000-KRN-0238).
+# here, so tracks that add tests do not meet in this file (000-KRN-0238). They compile side by side, MIND_HOST_JOBS at
+# once (8 by default), the first failure stopping the rest, and run one after another in name order (000-KRN-0405).
 OWN_LINES=" aquarium blockstore gfx9_kernels hostname index journal listen network_budget nts regdb rtw89_service rtw89_station_filter tls_exporter tts vector voice "
+tests=()
 for file in tests/*_host.rs; do
     test=$(basename "$file" _host.rs)
-    [[ $OWN_LINES == *" $test "* ]] && continue
-    rustc --edition=2021 --test "tests/${test}_host.rs" -o "$OUT/$test-tests"
+    [[ $OWN_LINES == *" $test "* ]] || tests+=("$test")
+done
+printf '%s\n' "${tests[@]}" | xargs -P "${MIND_HOST_JOBS:-8}" -I{} sh -c \
+    'rustc --edition=2021 --test "tests/$1_host.rs" -o "$0/$1-tests" > "$0/$1-build.log" 2>&1 || { cat "$0/$1-build.log"; exit 255; }' "$OUT" {}
+for test in "${tests[@]}"; do
+    cat "$OUT/$test-build.log" # its warnings, beside its run
     "$OUT/$test-tests"
 done
+fi
+if crates; then
 # The WPA2-PSK library uses RustCrypto crates, so Cargo builds its tests and the station's (550-NET-0016, 0017).
 cargo test --quiet --manifest-path wpa/Cargo.toml --target-dir "$OUT/wpa-target"
 cargo test --quiet --manifest-path dot11/Cargo.toml --target-dir "$OUT/wpa-target" # the station (550-NET-0017)
@@ -48,6 +65,7 @@ cargo test --quiet --features test-hooks --manifest-path tools/httpd/Cargo.toml 
 cargo test --quiet --manifest-path tools/mindhub/Cargo.toml --target-dir "$OUT/httpd-target" # MIND Hub's separate server: its state, journal, API, pages and the conformance suite, on loopback and TLS (100003-APP-0146)
 cargo test --quiet --manifest-path improve/host/Cargo.toml --target-dir "$OUT/httpd-target" # improve on a host: every command against a hub on loopback (100003-APP-0150)
 cargo test --quiet --manifest-path tools/msgd/Cargo.toml --target-dir "$OUT/httpd-target" # the micro-messenger server: store crash-cuts, limits, Ed25519 sessions, SSE and TLS (950-COM-0002)
+cargo test --quiet --manifest-path tools/mbuildd/Cargo.toml --target-dir "$OUT/httpd-target" # the target build & 351 release server: version transition, HMAC auth, confinement and TLS (650-DEV-0014)
 # The multi-device firmware's logic: frames between the boards, credits, control commands, the LED (800-LNK-0005).
 cc -std=c11 -Wall -Wextra -Werror -O1 -o "$OUT/rp2-link-tests" devices/rp2-link/tests/host_test.c devices/rp2-link/src/bridge.c devices/rp2-link/src/control.c devices/rp2-link/src/led.c
 "$OUT/rp2-link-tests"
@@ -55,6 +73,8 @@ cc -std=c11 -Wall -Wextra -Werror -O1 -o "$OUT/rp2-link-tests" devices/rp2-link/
 cargo test --quiet --manifest-path ssh/Cargo.toml --target-dir "$OUT/ssh-target"
 # The server's role against OpenSSH's client (ssh, scp, sftp), and its fuzz target (112-NET-0071).
 cargo test --quiet --features server --manifest-path ssh/Cargo.toml --target-dir "$OUT/ssh-target" --test server_openssh --test server_fuzz --test keys
+fi
+if files; then
 # wm's aquarium crosses 10 000 segments and eight hours of its clock: optimized, its checks of overflow and assertions
 # kept (000-APP-0171).
 rustc --edition=2021 -O -C debug-assertions=on --test tests/aquarium_host.rs -o "$OUT/aquarium-tests"
@@ -87,6 +107,7 @@ python3 tests/manifest_test.py
 python3 tests/release_test.py
 python3 tests/boot_slots_test.py # the suites' images with slots hold their files and room to stage a release (000-UPD-0057)
 python3 tests/qemu_trial_test.py # a trial boot's confirmation read from the console's log (000-KRN-0210)
+python3 tests/mcopy_test.py # every mcopy out of an image passes -n, so none asks on a terminal (000-KRN-0384)
 python3 tests/qemu_stuck_test.py # a wait that ran out keeps the CPUs' registers (000-KRN-0214)
 python3 tests/app_package_test.py
 python3 tests/test_usb_writer.py
@@ -125,3 +146,4 @@ rustc --edition=2021 --cfg rtw89_service --test tests/rtw89_service_host.rs -o "
 "$OUT/rtw89-service-tests"
 rustc --edition=2021 --cfg 'feature="alloc"' --test tests/hostname_host.rs -o "$OUT/hostname-tests" # the machine's name (000-KRN-0180)
 "$OUT/hostname-tests"
+fi

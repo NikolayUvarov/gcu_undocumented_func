@@ -1,6 +1,6 @@
 # 205-PRT-0023 — A733's PCIe host after the firmware: MIND's own configuration access to the NVMe
 
-**Type:** board, PCIe host · **Owner:** `PRT`; MOB / Codex may make it on its own branch under this number · **Priority:** P2 · **Status:** in progress (2026-12-13, trials 13 and 15 confirmed CC.EN and RDY, ownership pending, no native disk read) · **Blocked by:** KRN and PRT handoff review, [init mode](205-KRN-0350-the-a733s-nvme-started-read-only.md) and [205-KRN-0375](205-KRN-0375-the-a733s-pcie-configuration-reads.md), waiting on [205-KRN-0376](205-KRN-0376-a-device-read-that-survives-an-abort.md) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-12.1, MC-12.3
+**Type:** board, PCIe host · **Owner:** `PRT`; MOB / Codex may make it on its own branch under this number · **Priority:** P2 · **Status:** in progress (2026-12-16: the loader stops the SSD before the handover; the board's first native read-only read matched Linux; PRT's review and the write criterion are pending) · **Blocked by:** KRN and PRT handoff review, [init mode](205-KRN-0350-the-a733s-nvme-started-read-only.md) and [205-KRN-0375](205-KRN-0375-the-a733s-pcie-configuration-reads.md), waiting on [205-KRN-0376](205-KRN-0376-a-device-read-that-survives-an-abort.md) · **Roadmap:** H / [205](205-aarch64-boards.md) · **Constitution:** MC-1.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -22,6 +22,33 @@ confirmed the enabled controller was also ready, without changing its
 queues. [Trial 15](../docs/boards/orangepi4pro-a733-bringup.md#trial-15-with-the-long-running-effector-allowance)
 again measured CC 0x460001 and CSTS 1. KRN and PRT review of the
 handoff remains open. The controller grant was withheld in both runs.
+
+## The loader stops the SSD before the handover, 2026-12-16
+
+KRN answered the CC.EN question on 2026-12-16 (`MOB/2026-12-16T0404Z-KRN-review-of-205-krn-0375-and-the-cc-en-question.md` on `internal-dev-messages`). The kernel does not clear CC.EN; the preferred stop is the firmware's, before it hands over. On `claude/205-PRT-0023-a733-nvme-stop` that step is MIND's own aarch64 loader, the last EFI program before ExitBootServices. It lives on MIND's volume, so the A733's EFI partition is not changed.
+- After its last read of the disk, the loader finds each PCI function of class 01:08:02 through EFI_PCI_IO.
+- An enabled controller gets CC.SHN normal until CSTS.SHST is complete, then CC.EN and CC.SHN cleared until CSTS.RDY is 0, each within CAP.TO. A controller that is idle, unreadable or fatal is not written.
+- One line each goes into the kernel's log.
+
+**Tests:**
+- `tests/nvme_stop_host.rs`, 5 cases: the sequence's two writes; idle, unreadable and fatal controllers left alone; each wait bounded by CAP.TO (TO = 0 counts as one unit); a failed read stopping the sequence.
+- The aarch64 NVMe boot suite of `tests/qemu_smoke.py` now asserts the loader's line. It passed: `BOOT: NVME 00:04.0: SHUT DOWN (COMPLETE IN 0 MS) AND DISABLED IN 0 MS BEFORE THE HANDOVER`.
+- A separate QEMU 8.2.2 run had an emulated NVMe holding the unseeded bench ISO, no network card and no owner identity. QEMU's own trace recorded `pci_nvme_mmio_shutdown_set`, then `shutdown_cleared` and `stopped` at the handover, then MIND's driver enabling the controller again and identifying it.
+
+**On the board** (the bench `claude/205-PRT-0023-a733-nvme-bench` at e4b9c8fa0, 2026-12-16 11:16 UTC, under the maintainer's word to MOB):
+
+```text
+0.251 MIND CORE BOOT: NVME 00:03.0: SHUT DOWN (COMPLETE IN 26 MS) AND DISABLED IN 8 MS BEFORE THE HANDOVER: CC 0x0, CSTS 0x0
+0.252 MIND CORE KERNEL: A733 PCIE VS 0x10400 CAP.LO 0xFF0103FF CC 0x0 CSTS 0x0
+0.579 [NVME] CONTROLLER: VENDOR 10EC, MODEL HYV128X3(XT), FIRMWARE VC400618
+0.659 [NVME] NAMESPACE 1: 250069680 SECTORS, WRITE CACHE, READ-ONLY
+0.748 [NVME] SECTORS 0 TO 2047 READ: SHA-256 ac4598289bc367b13882e4f1b69c502c8c5a3368fb47ef1f4e7940ee7a76b597
+```
+
+- **The first acceptance criterion is met on this board and build:** the NVMe was enumerated by MIND, and its identity and capacity were logged. They match Linux's (HYV128X3(XT), VC400618, 250069680 sectors).
+- **Sectors 0–2047 equal Linux's** fresh reference (`ac459828…`). Partition 1's first MiB is equal too, apart from the FAT32 state byte that Linux sets while the volume is mounted (205-KRN-0350).
+- **No write:** the read-only word's guard admits only Identify, the queues' bring-up and Read. The partition table and the EFI partition were unchanged after the run.
+- **The write, flush and restart criterion stays open.** It needs a bounded MIND-only region and the maintainer's word; none is asked here.
 
 ## Plan
 

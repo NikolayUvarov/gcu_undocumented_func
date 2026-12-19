@@ -1,6 +1,6 @@
 # Requests for the drivers track (DRV), not numbered yet
 
-**Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** (2026-12-14) review pending for 213-DRV-0104. Waiting for numbering: Ryzen PHY restart, firmware-screen presence and digital audio, A733 CH340 bulk transfers over EHCI, thermal sensing, cameras, audio, graphics and header buses. Round 228 landed the EHCI checks (205-DRV-0138, board checks partial) and the primary NVMe read-only argument (205-DRV-0137). numbered and delegated to MOB / Codex, kept until they land: 178-DRV-0139, 205-DRV-0140 to 0143; done and removed: `virtio_input`'s name (000-DRV-0135, round 209), the A733's DWC3 (205-DRV-0136, round 220)
+**Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** (2026-12-14) review pending for 213-DRV-0104. POCO OTG input follow-up under DRV-0151 (2026-12-16). Waiting for numbering: POCO power review, Ryzen PHY restart, firmware-screen presence and digital audio, A733 CH340 bulk transfers over EHCI, thermal sensing, cameras, audio, graphics and header buses. Round 228 landed the EHCI checks (205-DRV-0138, board checks partial) and the primary NVMe read-only argument (205-DRV-0137). numbered and delegated to MOB / Codex, kept until they land: 178-DRV-0139, 205-DRV-0140 to 0143; done and removed: `virtio_input`'s name (000-DRV-0135, round 209), the A733's DWC3 (205-DRV-0136, round 220)
 
 The drivers track numbers its own tasks (`NNN-DRV-MMMM`), so requests from other tracks wait here. It turns each into a task and removes it from this file. The file is kept while empty because other issues link to it; a new request goes below the list.
 
@@ -317,3 +317,68 @@ First demonstrate a bounded image conversion or resize, one known inference, JPE
 For [213-DRV-0133](213-DRV-0133-wifi-rejoins-a-network-back-on-another-channel.md), MC-12.1 and MC-12.3. [Boot 154](../issues-audit/2026-12-14-ryzen-hardware-audit.md#boot-154-on-5-ghz) recovered automatically after the AP moved from 40 to 44 on the USB trial. Two restarts occurred. The first replacement failed before serving the station at `InitialPhy / Baseband`. Register `R_AX_SYS_FUNC_EN` read `0xDE` where `phy::guard` requires both low bits set. The next start succeeded. A later control on 44 took a single restart.
 
 Please reproduce on main, trace the enable and the guard read across the restart, and test a transient versus persistent mismatch. Retain the precondition before PHY writes and the clean stop on failure. Check full inboxes under sustained receive load separately from setup.
+
+## A second reader of one camera (APP's, 2026-12-16, for 205-APP-0195)
+
+For [205-APP-0195](205-APP-0195-the-native-recorders-integration-checks.md) step 3, roadmap H / 205, MC-12.1 and MC-12.3. This adds to item 3 ("Video contract") of [the A733 recorder request](#a733-recorder-camera-and-microphone-paths-2026-12-14) above.
+
+A recorder's writer and its preview may be two programs. Today the second one cannot read a camera the first has open:
+
+- `admit` in `video_gw/src/choices.rs` returns `Busy`;
+- `mind:video@1.2.0`'s `open` says "busy while another task owns it";
+- the `cameras` suite checks it on x86 QEMU: a second `videostub 0 1` beside a running `videostub 0 15` gets "Busy".
+
+Please choose a form, as a new version of `video.wit`. Two that APP can see:
+
+1. **A follower.** A second task gets the frames of a stream another task owns, without opening the device again. Either:
+   - a copy into its own lent buffer;
+   - or the same frame pages, lent read-only.
+
+   Its bound is a number of followers per camera. The owner's close ends the followers with `not-open`.
+2. **Explicit stream handles**, as item 3 already proposes. The owner hands a handle to a second program, and that program reads through it.
+
+Whichever DRV chooses, APP writes its side of the check (205-APP-0195): two programs reading camera 0 of the synthetic source in QEMU, both getting frames that advance, and the follower told when the owner closes. MOB's board check follows. Until a form exists, an owner can only relay frames itself through lent pages. That path is step 2 of 0195; it is not offered here as the answer.
+
+## A longer capture buffer for a recorder (APP's, 2026-12-16, for 205-APP-0196)
+
+For [205-APP-0196](205-APP-0196-the-recorders-media-path.md) step 2, roadmap H / 205, MC-12.1 and MC-12.3.
+
+`camera -t seconds -a file.avi` records the microphone beside the frames. It reads the capture three times a frame: after the frame comes, after it is shown, after it is encoded. `audio_gw`'s capture holds only what its DMA ring holds: on HD Audio, `CAPTURE_BUFFERS` 16 × 4096 bytes, about 340 ms of 48 kHz stereo. A step that takes longer loses samples.
+
+The `cameras` suite on x86 QEMU (TCG, 2026-12-16) shows it. A 3 s recording at 320 × 240 had 7 overflows, and 1401.6 ms of sound was lost; `camera` put silence in its place, by the monotonic clock, so the sound keeps its time. A board's encoder is faster than TCG's, but a larger frame takes longer, and so does a busy CPU.
+
+Please consider a capture that waits longer for its reader, as a new `audio.wit` version if the interface changes. Two forms APP can see:
+
+1. **A longer ring:** the gateway copies each finished DMA buffer into a ring of its own, of 2 s or a size the reader asks for, and `record-read` reads from that ring.
+2. **A deferred read:** `record-read` waits, like `wait` for playback, until a set amount is ready, so a reader can sleep on it beside its other work.
+
+Whichever DRV chooses, APP will run the same `cameras` check. Losing nothing in it then needs no overflow at 320 × 240 under TCG.
+
+## POCO power off (MOB, 2026-12-16)
+
+For [100005-MOB-0072](100005-MOB-0072-poco-power-off.md), please review the frost-specific PM6125 action and trigger readbacks, restoration on errors and the independent Power plus Volume Down recovery path on `codex/100005-MOB-0072-poco-poweroff` at eda820d3d. Check the pmic 1.2 client restrictions, the other PMIC provider's refusal and interaction with pmic_keys. MOB keeps the phone driver and bench tests. Please report concerns before integration.
+
+## POCO C40 OTG input
+
+**For:** [100005-MOB-0074](100005-MOB-0074-poco-otg.md) · **Priority:** P1 · **Roadmap:** H / 100005 · **Constitution:** MC-3.1, MC-12.1
+
+Please extend DRV-0151 evidence to direct keyboard and mouse separately and together on a hub. Coordinate host quiescence and recovery on disconnect with KRN. Report hub and child speeds, PRE or split errors, stuck channels and HID input after replug. MOB is preparing the enrolled SD handoff. A28's direct failure occurred with no host path in the enrolled loader.
+
+**Live handover follow-up, 2026-12-17.** Under KRN's delegation of
+[100005-KRN-0406](100005-KRN-0406-init-changes-the-pocos-usb-role-live.md)
+to MOB, please confirm how usb_host and usb_serial report a bounded
+stop of transfers and DMA, including a lost peer and a stuck channel.
+Please identify the owner of GPIO61 and I2C4 readback on frost and
+agree the narrow status and boost controls with MOB. The host test
+must distinguish its own sourced VBUS from an incoming supply. The
+first USB host experiment uses a fixed role at boot.
+
+## POCO C40 boot volume after staging
+
+For [100005-MOB-0079](100005-MOB-0079-poco-card-recovery.md), please review
+the JR510 PIO write completion and error paths across sync and reset.
+The enrolled handset on release 30 now logged the host in MIND, the
+writable card, log volume and store activity. Please reconcile the
+hardware status in [100005-DRV-0146](100005-DRV-0146-the-poco-c40s-microsd-host.md).
+The failure window spans several writers. A write surviving a cold boot
+after this repair has yet to be checked. MOB owns the card comparison.

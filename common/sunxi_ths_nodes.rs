@@ -1,7 +1,8 @@
-// The Allwinner boards' thermal sensors init binds to sunxi_ths (100004-KRN-0371, made by MOB under KRN's number):
-// the Zero 3's H616 THS and the H5's THS; the Orange Pi 4 Pro's A733 THS (205-DRV-0153, asked of KRN). Each bound only on its exact tuple and only when no other enabled node shares
-// its page (refusing an enabled GPADC or LRADC on the Zero 3's page). Masked writes open its clocks, reset and (on the
-// H616) syscon +0x0 bit 16; calibration is read from the SID's calibration words alone with mask 0 (100004-KRN-0367).
+// The Allwinner boards' thermal sensors init binds to sunxi_ths (100004-KRN-0371, made by MOB under KRN's number;
+// 205-DRV-0153, approved by KRN in ALL/0b33a9706): the Zero 3's H616 THS and the Orange Pi 4 Pro's A733 THS (the H5
+// stays unbound while sunxi_ths does not drive the H5). Each bound only on its exact tuple and only when no other enabled
+// node shares its page (refusing an enabled GPADC or LRADC on the Zero 3's page). Masked writes open its clocks, reset and
+// (on the H616) syscon +0x0 bit 16; calibration is read from the SID's calibration words alone with mask 0 (100004-KRN-0367).
 #![allow(dead_code)]
 use crate::{abi::NODE_MORE, fdt, nodes};
 
@@ -33,6 +34,8 @@ pub struct Profile {
     /// The SID register offsets (past +0x200) read with mask 0 for calibration, and no other.
     pub sid_words: &'static [usize],
     pub opens: &'static [Write],
+    /// Whether init mints a `BADGE_REBOOT` lifecycle client (`SLOT_LIFECYCLE`) for critical trips: the A733 alone (ALL/0b33a9706).
+    pub reboot_on_critical: bool,
 }
 
 pub const ZERO3: Profile = Profile {
@@ -53,26 +56,7 @@ pub const ZERO3: Profile = Profile {
         Write { block: Block::Ccu, offset: 0x9FC, mask: 0x0001_0001, value: 0x0001_0001 },
         Write { block: Block::Syscon, offset: 0x000, mask: 0x0001_0000, value: 0 },
     ],
-};
-
-pub const H5: Profile = Profile {
-    root: ["xunlong,orangepi-zero-plus2", "allwinner,sun50i-h5"],
-    compatible: "allwinner,sun50i-h5-ths",
-    base: 0x01C2_5000,
-    size: 0x400,
-    ccu: ("allwinner,sun50i-h5-ccu", 0x01C2_0000, 0x400),
-    clocks: &[55, 69],
-    reset: 42,
-    syscon: None,
-    sid: ("allwinner,sun50i-h5-sid", 0x01C1_4000, 0x400),
-    calib_cell: Some((0x34, 4)),
-    sid_words: &[0x234],
-    // CCU +0x068 bit 8 (bus gate), +0x074 THS_CLK_REG (gate on, OSC24M, /1), +0x2D0 bit 8 (reset deasserted).
-    opens: &[
-        Write { block: Block::Ccu, offset: 0x068, mask: 1 << 8, value: 1 << 8 },
-        Write { block: Block::Ccu, offset: 0x074, mask: 0x8300_0003, value: 0x8000_0000 },
-        Write { block: Block::Ccu, offset: 0x2D0, mask: 1 << 8, value: 1 << 8 },
-    ],
+    reboot_on_critical: false,
 };
 
 // The Orange Pi 4 Pro's A733 (205-DRV-0153): THS0's bus clock CLK_THS0 (188) and module clock CLK_GPADC0_24M (186),
@@ -94,9 +78,10 @@ pub const A733: Profile = Profile {
         Write { block: Block::Ccu, offset: 0xFE4, mask: 0x0001_0001, value: 0x0001_0001 },
         Write { block: Block::Ccu, offset: 0xFC0, mask: 0x8700_001F, value: 0x8000_0000 },
     ],
+    reboot_on_critical: true,
 };
 
-pub const PROFILES: [&Profile; 3] = [&ZERO3, &H5, &A733];
+pub const PROFILES: [&Profile; 2] = [&ZERO3, &A733];
 
 /// A thermal sensor bound: its profile and the table's records of THS, CCU, optional syscon and SID.
 #[derive(Clone, Copy)]
@@ -108,7 +93,7 @@ pub struct Binding {
     pub sid: usize,
 }
 
-/// Calibration bytes read from the SID (8 on the Zero 3, 4 on the H5, 12 on the A733), in memory order.
+/// Calibration bytes read from the SID (8 on the Zero 3, 12 on the A733), in memory order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Sid { pub bytes: [u8; 12], pub len: usize }
 
@@ -245,4 +230,31 @@ pub fn read_sid<E>(b: &Binding, mut update: impl FnMut(usize, usize, u32, u32) -
         sid.len += 4;
     }
     Ok(sid)
+}
+
+/// The SID node init reads by mask-0 `NODE_UPDATE` and never mints for any service (ALL/0b33a9706).
+pub fn kept_by_init(b: &Binding) -> [usize; 1] { [b.sid] }
+
+/// A capability `init` mints for `sunxi_ths` (ALL/0b33a9706).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Grant {
+    /// `PLATFORM_MMIO` of `node` (`b.ths` alone, never `b.sid`, `b.ccu` or `b.syscon`).
+    Mmio(usize),
+    /// A client of `init` badged `BADGE_REBOOT` (the A733 profile alone).
+    RebootClient,
+}
+
+/// Mints `sunxi_ths`'s capabilities (ALL/0b33a9706): its THS page (`SLOT_DEV0`) alone, never the SID, CCU or syscon,
+/// and on the A733 profile alone a restart-only lifecycle client (`SLOT_LIFECYCLE`, `BADGE_REBOOT`).
+pub fn grant_to<S, E>(
+    b: &Binding,
+    mut mint: impl FnMut(Grant) -> Result<S, E>,
+    mut put: impl FnMut(usize, S, bool),
+) -> Result<(), E> {
+    assert!(b.ths != b.sid && !kept_by_init(b).contains(&b.ths), "the SID node is never minted for sunxi_ths");
+    put(crate::abi::SLOT_DEV0, mint(Grant::Mmio(b.ths))?, false);
+    if b.profile.reboot_on_critical {
+        put(crate::abi::SLOT_LIFECYCLE, mint(Grant::RebootClient)?, true);
+    }
+    Ok(())
 }

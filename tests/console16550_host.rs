@@ -11,9 +11,20 @@ mod board {
     pub const UART_16550: usize = 1;
     pub static UART_SHIFT: AtomicUsize = AtomicUsize::new(0);
     pub static UART_WIDTH: AtomicUsize = AtomicUsize::new(1);
+    // The H5's UART1, the second console channel (100004-KRN-0378): none here.
+    pub static SECOND_UART: AtomicUsize = AtomicUsize::new(0);
+    pub static SECOND_LINE: AtomicUsize = AtomicUsize::new(0);
+    pub static SECOND_CCU: AtomicUsize = AtomicUsize::new(0);
+    pub static SECOND_PIO: AtomicUsize = AtomicUsize::new(0);
     pub fn get(value: &AtomicUsize) -> usize { value.load(Ordering::Relaxed) }
     pub fn set(value: &AtomicUsize, to: usize) { value.store(to, Ordering::Relaxed) }
 }
+#[allow(dead_code)]
+#[path = "../common/abi.rs"]
+mod abi;
+#[allow(dead_code)]
+#[path = "../common/nodes.rs"]
+mod nodes;
 #[path = "../kernel/src/arch/aarch64/serial.rs"]
 #[allow(dead_code)]
 mod serial;

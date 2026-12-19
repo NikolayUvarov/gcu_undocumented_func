@@ -1,0 +1,34 @@
+# 105000-MVM-0001 — Stage `V0` binary container, `mind.wasm.component` v1.1, `mind:app@1.0` contracts, and negative test catalog (`MV-N01`..`MV-N12`) — done
+
+**Type:** docs & specification (`docs/mvm/README.md`, `docs/mvm/README_RU.md`) · **Owner:** `MVM` · **Priority:** P2 · **Status:** done (2026-12-13) · **Blocked by:** — · **Main task:** [105000](../issues/105000-portable-application-bytecode-and-language.md) · **Roadmap:** tracks E (component runtime) and G (user services); [RFC 002](../constitution/EN/RFC_002_MindVM_and_MindApp_v0.1.md) ([RU](../constitution/RU/RFC_002_MindVM_and_MindApp_v0.1.md)) · **Constitution:** MC-3.1, MC-3.7, MC-5.1, MC-6.10–6.12, MC-11.1, MC-11.5, MC-12.1–12.5
+
+## Problem
+
+Before writing the portable `MindVM` runtime and `.mapp` toolchain ([RFC 002 §6](../constitution/EN/RFC_002_MindVM_and_MindApp_v0.1.md), Stage `V0`), the exact wire layout of `.mapp` v1, the `mind.wasm.component` v1.1 bytecode profile (`core-det` `1.0` vs `app-fp` `1.1` canonical quiet-NaN rules), the `mind:app@1.0` host capability descriptors, the twelve negative refusal/trap vectors `MV-N01`..`MV-N12`, and the constitutional non-attestation boundaries (`MC-12.1`–`12.4`) must be pinned in synchronized English and Russian specifications under `docs/mvm/`.
+
+## Plan
+
+1. Author [docs/mvm/README.md](../docs/mvm/README.md) (English) and [docs/mvm/README_RU.md](../docs/mvm/README_RU.md) (Russian, kept strictly in sync) specifying:
+   - `.mapp` v1 binary container (`"MIND-APP\0"` 9-byte magic, `u16 major = 1, u16 minor = 0`, explicit version refusal naming the rejected `major.minor` per `MC-12.4`, Section `0x01` canonical descriptive Manifest carrying zero ambient authority per `MC-3.1`, Section `0x02` `1..N` `\0asm` components, Section `0x03` sorted read-only `AssetScope` with per-asset SHA-256, Section `0x04` domain-separated `ArtifactCID` SHA-256 + optional Ed25519 signature, and `"MIND-BUNDLE\0"` 60-byte standalone host trailer);
+   - `mind.wasm.component` v1.1 (`core-det` `1.0` full compatibility with `marain compile-wasm`, plus `app-fp` `1.1` IEEE-754 `f32`/`f64` enforcing canonical quiet-NaN bit normalization `0x7fc0_0000` / `0x7ff8_0000_0000_0000`, and static prohibition of `wasi_snapshot_preview1` and `wasi:*` imports);
+   - `mind:app@1.0` host capability interfaces (`mind:console@1.0`, `mind:fs@1.0`, `mind:store@1.0`, `mind:net@1.0`, `mind:ui@1.0`, `mind:clock@1.0`) using unforgeable `(generation: u32) << 32 | (slot: u32)` host-table handles stored outside guest linear memory;
+   - Negative test catalog `MV-N01`..`MV-N12` and honest `MC-12.1`–`12.4` non-attestation boundaries (including unimplemented Stages `V2`–`V4`).
+
+## Acceptance criteria
+
+- [x] `docs/mvm/README.md` and `docs/mvm/README_RU.md` exist, match section-for-section, and specify `.mapp` v1 (`0x01`..`0x04`), `mind.wasm.component` v1.0/v1.1, `mind:app@1.0`, `MRN-ST01` + `MIND-CKP` format-4 state integration, and `MV-N01`..`MV-N12`.
+- [x] Unsupported `.mapp` and `mind.wasm.component` versions specify explicit refusal naming the rejected version (`MC-12.4`), manifests carry zero ambient rights (`MC-3.1`), and test results are explicitly bounded (`MC-12.1`–`12.3`).
+
+## Resolution
+
+Authored synchronized bilingual Stage `V0` specifications on `agy/MVM-bytecode` (2026-12-13):
+- [docs/mvm/README.md](../docs/mvm/README.md) (English) and [docs/mvm/README_RU.md](../docs/mvm/README_RU.md) (Russian):
+  - Pinned the `.mapp` v1.0 wire layout (`"MIND-APP\0"`, `major = 1, minor = 0`, explicit `MC-12.4` version refusal, sections `0x01`..`0x04`, `MIND-APP-CID-v1\0` / `MIND-APP-SIG-v1\0` domain-separated SHA-256 and Ed25519 provenance, and `"MIND-BUNDLE\0"` 60-byte host bundle trailer).
+  - Pinned `mind.wasm.component` v1.0 (`core-det`, float prohibition, `mind:host@1.0` Marain compatibility) and v1.1 (`app-fp`, canonical quiet-NaN `0x7fc0_0000` and `0x7ff8_0000_0000_0000`, static `WASI` and unknown-import rejection).
+  - Pinned `mind:app@1.0` host capability interfaces over `(generation << 32) | slot` handles outside guest memory, `MRN-ST01` `SchemaID` + `MIND-CKP` format-4 CAR checkpoint portability, negative vectors `MV-N01`..`MV-N12`, and honest `MC-12.1`–`12.4` boundaries.
+
+## Related
+
+- [105000](../issues/105000-portable-application-bytecode-and-language.md) — Main task: `MindVM`, `.mapp`, and `MindApp`
+- [105000-MVM-0002](105000-MVM-0002-mindvm-core-and-mapp-v1-codec.done) — `mindvm_core` `#![no_std]` engine and `.mapp` v1 codec
+- [RFC 002](../constitution/EN/RFC_002_MindVM_and_MindApp_v0.1.md) ([RU](../constitution/RU/RFC_002_MindVM_and_MindApp_v0.1.md))

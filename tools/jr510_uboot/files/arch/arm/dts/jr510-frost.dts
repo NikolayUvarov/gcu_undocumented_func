@@ -4,7 +4,7 @@
  * The stock bootloader starts U-Boot from boot_a at EL2; memory and the reserved
  * ranges come from its tree in x0 at run time (board/jlq/jr510/jr510.c). This tree
  * names only what U-Boot drives: the D32's scanout, the console UART, the PMIC over
- * SPMI and the microSD host. The eMMC host is left out on purpose: U-Boot never
+ * SPMI and the microSD host, and the touch panel's bus, which it only sets up for MIND. The eMMC host is left out on purpose: U-Boot never
  * touches it. Addresses are from the stock tree of MIUI V13.0.17.0.RGFRUXM.
  */
 
@@ -157,6 +157,49 @@
 		g-rx-fifo-size = <801>;
 		g-np-tx-fifo-size = <48>;
 		g-tx-fifo-size = <386 386 386 386 386 386 386>;
+		status = "disabled";
+	};
+
+	/*
+	 * The touch panel's bus (100005-MOB-0043, for MIND's nvt_ts, 100005-DRV-0145): ssi1, a Synopsys SSI in the CM4
+	 * sensor hub's block, and the AP's GPIO block, which holds its select (GPIO 65) and the panel's interrupt (GPIO 9).
+	 * U-Boot has no driver for either. Disabled here: `mind_touch` opens ssi1's clocks and sets its pins, and only then
+	 * does ft_board_setup mark both "okay" in the OS's tree, with ssi1's input clock as clock-frequency.
+	 */
+	spi@34102000 {
+		compatible = "jlq,jlq-spi";
+		reg = <0x0 0x34102000 0x0 0x1000>;
+		interrupts = <0 56 4>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+		status = "disabled";
+
+		/* The BOE panel's NT36525B (Xiaomi's frost tree, dsi_panel_boe_nt36525b_lv.dts): select GPIO 65, interrupt GPIO 9. */
+		touchscreen@0 {
+			compatible = "novatek,NVT-ts-spi";
+			reg = <0>;
+			spi-max-frequency = <10000000>;
+			novatek,swrst-n8-addr = <0x03f0fe>;
+			novatek,spi-rd-fast-addr = <0x03f310>;
+			mind,cs-pin = <65>;
+			mind,irq-pin = <9>;
+		};
+	};
+
+	/*
+	 * The DSI host, a Synopsys DesignWare MIPI DSI, as the bootloader left it in video mode (the stock jr510_display.dtsi).
+	 * U-Boot has no driver for it. For MIND's pmic_keys, which writes only its generic packet FIFO: the panel's backlight
+	 * as DCS 0x51 on a short Power press (100005-DRV-0144, 100005-MOB-0043).
+	 */
+	dsi@30620000 {
+		compatible = "jlq,dw-mipi-dsi";
+		reg = <0x0 0x30620000 0x0 0x1000>;
+		status = "okay";
+	};
+
+	gpio@3450d000 {
+		compatible = "jlq,jr510-gpio";
+		reg = <0x0 0x3450d000 0x0 0x1000>;
 		status = "disabled";
 	};
 

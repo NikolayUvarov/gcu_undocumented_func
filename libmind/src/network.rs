@@ -31,6 +31,13 @@ pub const BAND_2GHZ_OFDM: u8 = 4;
 /// A client of the TLS service that may not offer the device certificate (idl/tls.wit 1.2, 351-NET-0022): the one a
 /// launcher lends to a program, so that it cannot sign in as the device.
 pub const BADGE_TLS_NO_DEVICE: u16 = 1;
+/// A client of the TLS service that may listen, the server role presenting the device certificate, but may not offer it as a
+/// client (750-NET-0124): the Effector agent's, for one admitted operation's connection on a private interface.
+pub const BADGE_TLS_LISTEN: u16 = 2;
+/// Whether a TLS client badged `badge` may offer the device certificate as a client: an unbadged one alone (351-NET-0022, 750-NET-0124).
+pub fn tls_client_certificate(badge: u16) -> bool { badge & (BADGE_TLS_NO_DEVICE | BADGE_TLS_LISTEN) == 0 }
+/// Whether it may listen, the server role presenting the device certificate: not with BADGE_TLS_NO_DEVICE (tls.wit 1.3).
+pub fn tls_listen(badge: u16) -> bool { badge & BADGE_TLS_NO_DEVICE == 0 }
 
 /// The key service's signer (idl/keystore.wit, issue 103): the TLS service's client may ask for signatures.
 pub const BADGE_KEY_SIGNER: u16 = 1;

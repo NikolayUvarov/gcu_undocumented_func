@@ -206,3 +206,24 @@ fn the_audit_line_is_bounded_and_printable() {
     let empty = audit::Entry { command: "", initiator: "", reason: "", ..e };
     assert!(audit::format(&empty).as_str().starts_with("EFFECTOR 123456 - "));
 }
+
+#[test]
+fn direct_on_is_the_owners_word_for_single_use_lan_operations() {
+    // 750-EFF-0046: off unless said; said once; on or off only.
+    assert_eq!(full().decide(Ask::Direct), Err(Deny::NotNamed), "not said: off");
+    let on = Policy::parse(b"effector-policy 1\nagent on\ndirect on\n").unwrap();
+    assert_eq!(on.decide(Ask::Direct), Ok(()));
+    assert_eq!(Policy::parse(b"effector-policy 1\nagent on\ndirect off\n").unwrap().decide(Ask::Direct), Err(Deny::NotNamed));
+    assert_eq!(kind("effector-policy 1\ndirect on\ndirect off\n").1, ErrorKind::Duplicate);
+    assert_eq!(kind("effector-policy 1\ndirect yes\n").1, ErrorKind::Malformed);
+    assert_eq!(kind("effector-policy 1\ndirect on 192.168.2.17\n").1, ErrorKind::Malformed);
+}
+
+#[test]
+fn bench_on_is_the_owners_word_for_panelgrids_lines() {
+    // 100005-EFF-0049: off unless said; said once; on or off only.
+    assert_eq!(full().decide(Ask::Bench), Err(Deny::NotNamed));
+    assert_eq!(Policy::parse(b"effector-policy 1\nagent on\nbench on\n").unwrap().decide(Ask::Bench), Ok(()));
+    assert_eq!(kind("effector-policy 1\nbench on\nbench on\n").1, ErrorKind::Duplicate);
+    assert_eq!(kind("effector-policy 1\nbench panelgrid\n").1, ErrorKind::Malformed);
+}

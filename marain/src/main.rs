@@ -3,11 +3,13 @@
 use std::collections::HashMap;
 use std::env;
 use std::fs;
+use std::path::Path;
 use std::process;
 
 use marain::actor::{
     ActorQuota, ActorSystem, ReservePool, RestartPolicy, SessionProtocol,
 };
+use marain::aot_cache::{AotCache, BuildRecipe};
 use marain::compile_source;
 use marain::eval::{BenchRuntime, CapPolicy, EffectBinding, EvalBudget, LaunchPlan, Value};
 use marain::manifest::parse_manifest;
@@ -23,6 +25,8 @@ fn usage() -> ! {
          marain fmt <file.mrn>\n  \
          marain code-id <file.mrn>\n  \
          marain compile-wasm <file.mrn> [-o <out.wasm>]\n  \
+         marain build-aot <file.mrn> [--target <triple>] [-o <bundle.aot>]\n  \
+         marain verify-aot <bundle.aot> [--target <triple>]\n  \
          marain sim-actors <file.mrn>\n  \
          marain run <file.mrn> [--entry <fn>] [--manifest <file>] [--grant-log] [--log-prefix <p>] [--grant-net] [--deny-net <handler>] [--fuel <n>]\n\n\
          {}",
@@ -414,6 +418,83 @@ fn main() {
             }
             println!("conservation_invariant: verified (0 dual-owner states, 0 unaccounted loss)");
             println!("{}", HOST_BENCH_DISCLAIMER);
+        }
+        "build-aot" => {
+            let mut target_triple = String::from("x86_64-unknown-mind");
+            let mut out_path: Option<String> = None;
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--target" => {
+                        i += 1;
+                        if i >= args.len() {
+                            usage();
+                        }
+                        target_triple = args[i].clone();
+                    }
+                    "-o" => {
+                        i += 1;
+                        if i >= args.len() {
+                            usage();
+                        }
+                        out_path = Some(args[i].clone());
+                    }
+                    _ => usage(),
+                }
+                i += 1;
+            }
+            let src = read_source(file_path);
+            let core = compile_or_exit(file_path, &src);
+            let recipe = BuildRecipe::for_module(&core, target_triple, "release-O2");
+            let mut cache = AotCache::new();
+            let art = cache.build_and_store(&core, recipe).unwrap_or_else(|e| {
+                eprintln!("error: {}", e);
+                process::exit(1);
+            });
+            if let Some(ref dest) = out_path {
+                if let Err(e) = AotCache::write_bundle_file(&art, Path::new(dest)) {
+                    eprintln!("error: {}", e);
+                    process::exit(1);
+                }
+            }
+            println!("OK: built reproducible AOT bundle for {}", file_path);
+            println!("build_key: {}", art.build_key);
+            println!("artifact_cid: {}", art.artifact_cid);
+            println!("target_triple: {}", art.recipe.target_triple);
+            println!("{}", HOST_BENCH_DISCLAIMER);
+        }
+        "verify-aot" => {
+            let mut target_triple = String::from("x86_64-unknown-mind");
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--target" => {
+                        i += 1;
+                        if i >= args.len() {
+                            usage();
+                        }
+                        target_triple = args[i].clone();
+                    }
+                    _ => usage(),
+                }
+                i += 1;
+            }
+            match AotCache::read_and_verify_bundle_file(Path::new(file_path), &target_triple) {
+                Ok((art, comp)) => {
+                    println!(
+                        "OK: verified MRN-AOT1 bundle {} ({} exports)",
+                        file_path,
+                        comp.meta.exports.len()
+                    );
+                    println!("build_key: {}", art.build_key);
+                    println!("artifact_cid: {}", art.artifact_cid);
+                    println!("{}", HOST_BENCH_DISCLAIMER);
+                }
+                Err(e) => {
+                    eprintln!("error: {}", e);
+                    process::exit(1);
+                }
+            }
         }
         _ => usage(),
     }
