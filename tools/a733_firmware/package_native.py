@@ -25,8 +25,7 @@ def bench_peer(value):
     return str(ip), int(port)
 
 
-# link.conf words a bench image may carry: bring-up steps that init reads, each opt-in, never a write policy
-# (205-MOB-0023; `npu-job` lends the NPU to a733_npu, 178-KRN-0341 part B).
+# link.conf words a bench image may carry: read-only bring-up steps only, never a write policy.
 LINK_WORDS = ('npu-identity', 'npu-job')
 
 
@@ -34,6 +33,13 @@ def link_conf(words):
     if len(set(words)) != len(words) or any(word not in LINK_WORDS for word in words):
         raise ValueError(f'link.conf words: only {", ".join(LINK_WORDS)}, each once')
     return ' '.join(('baud=460800 dev',) + tuple(words)).encode('ascii') + b'\n'
+
+
+def time_server(value):
+    ip = ipaddress.IPv4Address(value)
+    if not ip.is_global or ip.is_multicast:
+        raise ValueError('expected a public unicast NTP server')
+    return str(ip)
 
 
 def agent_files(path):
@@ -45,14 +51,20 @@ def agent_files(path):
                        cwd=ROOT, check=True)
         result = subprocess.run([check], input=data, capture_output=True)
     if result.returncode:
-        raise ValueError('Effector needs a valid pinned, unicast, token-none configuration for this Live image')
-    grant, config = result.stdout.split(b'\n', 1)
+        raise ValueError('Effector requires the active diagnostic policy and a pinned, unicast, token-none endpoint')
+    endpoint, policy = result.stdout.split(b'\0')
+    grant, config = endpoint.split(b'\n', 1)
     return {'data/effector/effector.conf': config,
-            'data/effector/policy': b'effector-policy 1\nagent off\n'}, grant + b'\n'
+            'data/effector/policy': policy}, grant + b'\n'
 
 
-def network_files(effector=None, bench=None):
+def network_files(effector=None, bench=None, time_servers=()):
     files, grants = agent_files(effector) if effector else ({}, b'')
+    if len(time_servers) > 4 or len(set(time_servers)) != len(time_servers):
+        raise ValueError('at most four distinct time servers')
+    # timed sets the calendar clock that TLS needs when the board's RTC holds no valid time (trial 16).
+    for server in time_servers:
+        grants += f'timed {server} udp 123 4294967295\n'.encode('ascii')
     if bench:
         host, port = bench
         for protocol in ('tcp', 'udp'):
@@ -67,7 +79,9 @@ def trial_modes(link_only, effector):
         raise ValueError('--link-only cannot start a network Effector service')
     if link_only:
         return b'link-console\n'
-    return b'maintenance\nlink-console\nremote-update\n'
+    if not effector:
+        raise ValueError('A733 tests require --effector-config PATH. Use --link-only for an explicit offline recovery.')
+    return b'maintenance\nlink-console\n'
 
 
 def main():
@@ -76,11 +90,15 @@ def main():
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--wm-config', required=True, type=Path)
     parser.add_argument('--memory-config', type=Path)
-    parser.add_argument('--effector-config', type=Path, help='pinned token-none endpoint for a Live heartbeat trial')
+    parser.add_argument('--effector-config', type=Path, help='pinned endpoint for Live diagnostics and reboot')
     parser.add_argument('--bench-peer', type=bench_peer, metavar='IPv4:PORT', help='one TCP/UDP netbench peer')
+    parser.add_argument('--time-server', type=time_server, action='append', default=[], metavar='IPv4',
+                        help='an NTP server for timed, up to four; two that agree set the clock')
     parser.add_argument('--link-word', action='append', default=[], metavar='WORD',
-                        help='a bring-up word for link.conf that init reads: ' + ', '.join(LINK_WORDS))
+                        help='a read-only bring-up word for link.conf: ' + ', '.join(LINK_WORDS))
     parser.add_argument('--link-only', action='store_true', help='cable console without maintenance or remote updates')
+    parser.add_argument('--trial', action='store_true',
+                        help='slot A on trial with one try: unless the Effector server accepts the agent, the kernel or init restarts the board')
     args = parser.parse_args()
     branch = subprocess.check_output(['git', 'branch', '--show-current'], cwd=ROOT, text=True).strip()
     if branch == 'fast-test':
@@ -89,11 +107,17 @@ def main():
         parser.error('Output must be a new directory; existing artifacts are not overwritten.')
     try:
         modes = trial_modes(args.link_only, args.effector_config)
-        network = network_files(args.effector_config, args.bench_peer)
+        network = network_files(args.effector_config, args.bench_peer, args.time_server)
         link = link_conf(args.link_word)
     except ValueError as error:
         parser.error(str(error))
     payloads = make_usb_image.slots(make_usb_image.read_payloads(args.source, 'aarch64'), 'aarch64')
+    if args.trial:
+        if args.effector_config is None:
+            parser.error('--trial waits for the Effector server: it needs --effector-config')
+        import boot_slots
+        # One try and no fallback: the restart after a refused or unconfirmed trial leaves the one-shot spent (Ubuntu).
+        payloads['MIND/BOOT0'] = boot_slots.record(1, 'A', tries=1, confirmed=False)
     configs = {'data/wm.conf': args.wm_config.read_bytes()}
     if args.memory_config:
         configs['data/memory.conf'] = args.memory_config.read_bytes()
@@ -127,7 +151,7 @@ def main():
                                   ('kernel.elf', 'init.elf', 'usb_host.elf', 'link.elf', 'wm.elf', 'a733_gmac.elf',
                                    'netstack.elf', 'netpolicy.elf', 'effector.elf', 'effector_gw.elf')},
                 'config_sha256': {name: sha(value) for name, value in configs.items()},
-                'slots': 'Confirmed A', 'storage': 'read-only Live boot volume in RAM',
+                'slots': 'A on trial, one try' if args.trial else 'Confirmed A', 'storage': 'read-only Live boot volume in RAM',
                 'native_result': 'not tested by packaging'}
     loader = 'EFI/BOOT/BOOTAA64.EFI'
     manifest['binary_sha256'][loader] = sha(payloads[loader])

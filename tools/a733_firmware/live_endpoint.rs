@@ -4,17 +4,22 @@ extern crate alloc;
 #[path = "../../libmind/src/sha256.rs"]
 mod sha256;
 #[allow(dead_code)]
+#[path = "../../effector/src/config.rs"]
+mod config;
+#[allow(dead_code)]
 #[path = "../../effector/src/direct.rs"]
 mod direct;
 #[allow(dead_code)]
-#[path = "../../effector/src/config.rs"]
-mod config;
+#[path = "../../libmind/src/effector/policy.rs"]
+mod policy;
+mod live_policy;
 
-use std::fmt::Write;
-use std::io::{self, Read};
+use std::fmt::Write as _;
+use std::io::{self, Read, Write as _};
 use std::net::Ipv4Addr;
 
 fn main() -> Result<(), &'static str> {
+    live_policy::check(live_policy::PROFILE)?;
     let mut bytes = Vec::new();
     io::stdin().take(config::FILE_MAX as u64 + 1).read_to_end(&mut bytes).map_err(|_| "cannot read configuration")?;
     let server = config::Config::parse(&bytes).map_err(|_| "invalid Effector configuration")?;
@@ -35,7 +40,9 @@ fn main() -> Result<(), &'static str> {
     writeln!(out, "address {ip}\nname {}\nrestart-after {}", server.tls_name(), server.restart_after_s()).unwrap();
     out.push_str("hostname mind-a733-live\ntoken none\n");
     config::Config::parse(out.as_bytes()).map_err(|_| "invalid normalized configuration")?;
-    println!("effector {ip} tcp {} 3600 67108864", server.port());
-    print!("{out}");
+    // Return the exact checked bytes instead of reopening the policy at packaging time.
+    let mut output = io::stdout().lock();
+    write!(output, "effector {ip} tcp {} 31536000 10000000000\n{out}\0", server.port())
+        .and_then(|_| output.write_all(live_policy::PROFILE)).map_err(|_| "cannot write Live configuration")?;
     Ok(())
 }
