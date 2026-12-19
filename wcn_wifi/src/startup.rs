@@ -33,7 +33,7 @@ pub enum Mode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PanelStop { None, Power, Link, Discovery, Invalid }
+pub enum PanelStop { None, Power, Link, Hello, Discovery, Invalid }
 
 // Reject misspelled panel trials before they can fall through to an ordinary radio probe.
 pub const fn panel_stop(probe: Option<&str>) -> PanelStop {
@@ -41,6 +41,7 @@ pub const fn panel_stop(probe: Option<&str>) -> PanelStop {
     match name.as_bytes() {
         b"panel-rpm-only" => PanelStop::Power,
         b"panel-before-qrtr" => PanelStop::Link,
+        b"panel-qrtr-hello" => PanelStop::Hello,
         b"panel-before-wlfw" => PanelStop::Discovery,
         [b'p', b'a', b'n', b'e', b'l', ..] => PanelStop::Invalid,
         _ => PanelStop::None,
@@ -49,6 +50,32 @@ pub const fn panel_stop(probe: Option<&str>) -> PanelStop {
 
 pub fn panel_allowed(mode: Mode, slot_b: bool, trial: u32, bench: Option<&str>, usb: Option<&str>, mixed: bool) -> bool {
     mode == Mode::PowerCheck && slot_b && trial == 1 && bench == Some("sd-power8") && usb == Some("1") && !mixed
+}
+
+// A diagnostic peer may speak first. Keep both directions separate until the FIFO drains.
+#[derive(Default)]
+pub struct PanelHello {
+    sent: bool,
+    received: bool,
+}
+
+impl PanelHello {
+    pub fn sent(&mut self) { self.sent = true; }
+
+    pub fn receive(&mut self, wire: &[u8]) -> bool {
+        use crate::qcom_ipc::qrtr::*;
+        let Ok((h, body)) = decode_packet(wire) else { return false; };
+        if h.src_node != 0 || !matches!(h.dst_node, LOCAL_NODE_AP | NODE_BCAST)
+            || h.src_port != PORT_CTRL || h.dst_port != PORT_CTRL || h.pkt_type != PKT_HELLO
+            || wire.len() != HEADER_SIZE + CTRL_SIZE || body.len() != CTRL_SIZE
+            || !matches!(decode_ctrl(h.pkt_type, body), Ok(CtrlMsg::Hello)) {
+            return false;
+        }
+        self.received = true;
+        true
+    }
+
+    pub fn complete(&self, busy: bool) -> bool { self.sent && self.received && !busy }
 }
 
 // Leave time to observe the first shell frame before the enrolled diagnostic.
