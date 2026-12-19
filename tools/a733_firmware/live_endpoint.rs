@@ -1,4 +1,11 @@
 //! Check the owner's A733 trial endpoint using the agent's own grammar (205-DRV-0140).
+extern crate alloc;
+#[allow(dead_code)]
+#[path = "../../libmind/src/sha256.rs"]
+mod sha256;
+#[allow(dead_code)]
+#[path = "../../effector/src/direct.rs"]
+mod direct;
 #[allow(dead_code)]
 #[path = "../../effector/src/config.rs"]
 mod config;
