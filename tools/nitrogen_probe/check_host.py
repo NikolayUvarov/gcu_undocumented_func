@@ -451,10 +451,12 @@ class LinesTest(ReaderModel, RunningModel):
         def connect(cpu):
             self.exercise([4, 0x47, 4, 0x49, 128, 128, 2960, 2960, 128, 128, 2960, 2960], None, host=cpu)
         initial = {SD + 0x2c: 3, PRESENT: 0x01f00000}
-        for expected, changes in [(108, {}), (102, {PRESENT: 0x01100000}), (78, {PRESENT: 0x01e00000}),
-                                  (72, {PRESENT: 0x00f00000}), (66, {SD + 0x2c: 0x103}),
-                                  (66, {SD + 0x2c: 7}), (60, {POWER: 1}), (60, {SD + 0x240: 2})]:
+        for expected, changes in [(66, {SD + 0x2c: 7}), (60, {POWER: 1}), (60, {SD + 0x240: 2}),
+                                  (72, {SD + 0x2c: 0x13}), (78, {SD + 0x2c: 0x23})]:
             self.sample(expected, initial | changes, observer=connect)
+        for clk, base in [(3, 102), (0x103, 126), (0x203, 150), (0x43, 150), (0xffc3, 150)]:
+            for offset, lines in enumerate([0xf, 0x1e, 0x11, 0x1f]):
+                self.sample(base + offset * 6, {SD + 0x2c: clk, PRESENT: lines << 20}, observer=connect)
         self.sample(54, initial, changed=PRESENT, observer=connect)
 
 

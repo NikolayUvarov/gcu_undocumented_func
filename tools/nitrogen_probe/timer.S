@@ -227,23 +227,35 @@ check_source:
     cmn     w28, #1
     b.eq    drop_core
     .ifdef SDC2_LINES
-    /* Require the complete inherited clock word and both clear power indications before interpreting the pins. */
+    /* Classify the inherited divider and idle levels independently, with card output still off. */
     mov     w21, #60
     tbnz    w27, #0, drop_core
     tst     w28, #15
     b.ne    drop_core
     mov     w21, #66
-    cmp     w26, #3
+    and     w13, w26, #15
+    cmp     w13, #3
     b.ne    drop_core
     mov     w21, #72
-    tbz     w24, #24, drop_core
+    tbnz    w26, #4, drop_core
     mov     w21, #78
-    tbz     w24, #20, drop_core
+    tbnz    w26, #5, drop_core
     mov     w21, #102
+    lsr     w13, w26, #6
+    cbz     w13, clock_class
+    mov     w21, #126
+    cmp     w13, #4
+    b.eq    clock_class
+    mov     w21, #150
+clock_class:
+    tbz     w24, #24, drop_core
+    add     w21, w21, #6
+    tbz     w24, #20, drop_core
+    add     w21, w21, #6
     ubfx    w13, w24, #20, #4
     cmp     w13, #15
     b.ne    drop_core
-    mov     w21, #108
+    add     w21, w21, #6
     .else
     /* Encode the full clock nibble separately from pending power transitions or an active power request. */
     mov     w21, #102

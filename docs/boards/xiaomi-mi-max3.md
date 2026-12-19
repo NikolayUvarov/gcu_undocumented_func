@@ -857,3 +857,22 @@ enable clear. It does not establish the pin rate, pad state, rail
 voltage or a response from a card. No host, pad or card write was
 issued. Check the card and command line levels, inherited divider
 and supply state together before attempting the first clock pulses.
+
+### Seventeenth RAM boot, paired supplies and host (2026-12-19 UTC)
+
+The first emulator attempt on 734329a23 stopped on an unmapped
+second page, before deployment. The model at f241d6632 maps the
+entire 8192-byte image and checks all exception vectors starting at
+4096. LEG9 passed 30 model cases, two repeated on the unpacked image
+and seven wrapper/QEMU tests. Package SHA-256
+`8e8a646e53d963feae563afe4b7932f74f979b6d69f75d1323d37fc00fc4076f`.
+
+FASTBOOT reported success at 21:36:13.274, following the request at
+21:36:13.135. The median of seven uptime samples after the Android
+mount was 69.899 s (69.880 to 69.913). This fits 66 in that version,
+which requires both PLDO settings equal to 2960 mV, successful gate
+and restoration checks, clear power bits and a full host clock word
+different from 3. Boot 16 classified only the low nibble on a
+different startup. No line result follows from either test.
+Android boot and mount checked at 21:38:01. At 21:38:51 all
+archived hashes and the complete inventory matched boot 16.
