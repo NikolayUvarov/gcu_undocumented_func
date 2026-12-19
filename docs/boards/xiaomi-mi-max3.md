@@ -396,6 +396,30 @@ archived files with none missing. All 1,970 file hashes, including
 the extra Windows metadata, also matched the snapshot taken before
 the fourth trial. Android still boots from c0c4000.sdhci.
 
+## Android confirmation on the bench (2026-12-19)
+
+The [Android helper](../../tools/nitrogen_probe/once/README.md)
+at 55fd465da uses the ADB shell for the host side. It has no
+persistent boot flag. With JDK 21 and SDK 34 on LEG9, `build.sh`
+produced a signed APK with SHA-256
+`4d0ef6e52423c0268d473894edfe7a15e288c257476f53275f58f4c405f717e1`.
+All four host tests in `test_confirm.py` passed. On a disposable
+Android 14 x86_64 emulator, the activity and `confirm.py --mode preview`
+completed a round trip. Additional ADB shell checks rejected reuse,
+a mismatched ID, a concurrent request and confirmation from an old
+dialog after replacement. Dismissal left the request unapproved.
+Process termination and a 61 s wait each cleared a pending request.
+
+On nitrogen with V12.0.1.0.QEDMIXM (API 29) `adb install` succeeded.
+The installed base APK matched the host hash. Activity Manager accepted
+the launch while the lock screen was showing. The shell provider
+returned armed, absent for a different ID, waiting, cancelled, then
+absent for the original ID. No reboot was requested. Physical touch
+approval and handoff to FASTBOOT from this app remain unverified.
+Only the previous direct PC tests have booted a payload here. The
+helper currently covers preview and the read-only pad test only.
+An autonomous request with no PC still needs an early boot consumer.
+
 ## Boot options and evidence
 
 - [Xiaomi's product sheet](https://www.mi.com/global/max3/specs/) lists

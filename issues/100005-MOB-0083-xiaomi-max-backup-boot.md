@@ -106,6 +106,13 @@ Test the preview separately from the real pad trial. The eventual
 MIND target requires a verified image, a MIND start and a stock return.
 Keep Android the default. No permanent boot flag or slot changes.
 
+The lab APK at 55fd465da is installed on nitrogen. The installed
+hash and the phone's ADB preview cancellation were verified. Four
+host checks and the Android 14 emulator confirmation passed. See
+the [board observations](../docs/boards/xiaomi-mi-max3.md) for
+the device-specific limits. A physical tap and an app-initiated RAM
+trial remain open. This is not an independent MIND boot.
+
 ## Related
 
 - [Mobile test stand](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md)
