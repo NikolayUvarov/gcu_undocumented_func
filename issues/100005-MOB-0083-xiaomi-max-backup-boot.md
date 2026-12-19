@@ -74,6 +74,14 @@ hashes still matched. This is timing evidence only. Verify actual
 supply and pad state, then compare a sector against the reference.
 The RAM stage still issues no SD command.
 
+### Observe pad state before any card command
+
+Compare stable TLMM reads to the requested SDCC2 drive and bias
+settings. Distinguish GPIO54 input from a multiplexed pin or output.
+Check the exact RAM image in the register model, including rejection
+of unstable samples. Leave PMIC, pads, clocks and both hosts untouched.
+Do not infer rail voltage or SD readiness from the delay.
+
 ## Related
 
 - [Mobile test stand](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md)

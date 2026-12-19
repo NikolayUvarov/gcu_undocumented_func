@@ -16,10 +16,9 @@ OFF = 0x80000000
 CAP, PRESENT, POWER = SD + 0x40, SD + 0x24, SD + 0x29
 
 
-class RegisterTest(unittest.TestCase):
+class RegisterModel(unittest.TestCase):
     @classmethod
-    def setUpClass(cls):
-        cls.image = build.host_image()
+    def locate(cls):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "Image"
             path.write_bytes(cls.image)
@@ -30,9 +29,66 @@ class RegisterTest(unittest.TestCase):
             match, = re.findall(r"^\s*([0-9a-f]+):\s+[0-9a-f]+\s+" + insn, text, re.M)
             return CODE + int(match, 16)
 
-        cls.start = offset(r"mov\s+w2, #0x6\b")
         cls.end = offset(r"umull\s+x2, w1, w2")
         cls.reset = offset(r"mov\s+w0, #0x9\b")
+
+        return offset
+
+
+class PadTest(RegisterModel):
+    @classmethod
+    def setUpClass(cls):
+        cls.image = build.pad_image()
+        offset = cls.locate()
+        cls.start = offset(r"mov\s+x5, #0x6000\b")
+
+    def probe(self, cfg=3, level=0, pads=0x1fe4, changing=None):
+        vm = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
+        gpio, sdc2 = 0x03936000, 0x0399b000
+        for base in (CODE, gpio, sdc2):
+            vm.mem_map(base, 4096)
+        vm.mem_write(CODE, self.image)
+        reads = []
+        regs = {gpio: cfg, gpio + 4: level, sdc2: pads}
+
+        def access(cpu, op, addr, size, value, _):
+            self.assertNotEqual(op, UC_MEM_WRITE)
+            self.assertIn(addr, regs)
+            self.assertEqual(size, 4)
+            if addr == changing and addr in reads:
+                regs[addr] ^= 1
+            reads.append(addr)
+            cpu.mem_write(addr, regs[addr].to_bytes(4, "little"))
+
+        vm.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, access)
+        vm.hook_add(UC_HOOK_CODE, lambda cpu, *_: cpu.emu_stop(), begin=self.reset, end=self.reset)
+        vm.emu_start(self.start, self.end, count=100)
+        self.assertEqual(reads, [gpio, gpio + 4, sdc2] * 2)
+        pc = vm.reg_read(UC_ARM64_REG_PC)
+        self.assertIn(pc, (self.reset, self.end))
+        return 0 if pc == self.reset else vm.reg_read(UC_ARM64_REG_W2)
+
+    def test_modes(self):
+        for level in (0, 1):
+            for state, seconds in [(0x1e00, 12), (0x1fe4, 24), (0x3fe4, 24), (0, 36), (0x1fe5, 36)]:
+                with self.subTest(level=level, state=state):
+                    self.assertEqual(self.probe(pads=state, level=level), seconds + 6 * level)
+        for cfg in (4, 32, 0x200, 0x203):
+            self.assertEqual(self.probe(cfg=cfg), 6)
+
+    def test_reject(self):
+        for reg in (0x03936000, 0x03936004, 0x0399b000):
+            self.assertEqual(self.probe(changing=reg), 0)
+        for name in ("cfg", "level", "pads"):
+            self.assertEqual(self.probe(**{name: 0xffffffff}), 0)
+
+
+class RegisterTest(RegisterModel):
+    @classmethod
+    def setUpClass(cls):
+        cls.image = build.host_image()
+        offset = cls.locate()
+        cls.start = offset(r"mov\s+w2, #0x6\b")
 
     def probe(self, initial=(OFF, OFF), power=0, caps=0x07600000, present=0, stuck=0, drift=0, release_fault=False):
         vm = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
