@@ -957,3 +957,28 @@ gzip headers from 3 to 255 in memory and recomputing the v0 header
 identifier using the section lengths reproduced the acc-1 package
 hash. Keep distinct pinned hashes for the two builds. No image
 modified for this comparison went to the phone.
+
+### Twenty-first RAM boot, internal clock only (2026-12-19 UTC)
+
+On LEG9 a1f0c733e passed 36 Unicorn cases, two repeated on the
+unpacked 8192-byte executable, and seven wrapper/QEMU tests. The
+temporary image SHA-256 was
+`80f52c5dad19407a95ecd3c410107ee5ec317d6e0377476863b4ff3a61769007`.
+The guest started at 22:14:08.173 and returned OKAY at 22:14:08.314.
+Android completed boot with the expected public mount at 22:17:39.
+Seven uptime samples gave a median of 172.314 s (172.310 to 172.320).
+This fits the **168 s failure**. Either the second stop did not
+read back zero or the subsequent restoration did not read back
+the exact initial clock word. The error path overwrites any prior
+failure code. This result cannot distinguish the two, or establish
+whether the first stop and internal start succeeded. No card output,
+card command or voltage change was requested.
+
+At 22:18:30 all 1,969 archived file hashes matched. The full inventory
+comparison stopped because 15 files had appeared under Android app
+storage. All previous 1,970 entries still matched. Saved the 15
+additions (3,600,942 bytes) separately on the backup disk and checked
+every hash against the source at 22:19:49. Binary reads through this
+Windows ADB shell translated line endings. Base64 before transport,
+strict decoding on the host and a digest comparison avoided that
+conversion. Preserve the initial archive and check additions separately.
