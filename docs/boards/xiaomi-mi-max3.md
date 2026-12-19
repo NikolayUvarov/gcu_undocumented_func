@@ -1020,3 +1020,21 @@ bad criterion on this board. It remains indirect. No clock edge,
 card response, SD sector or MIND handoff has been demonstrated.
 At 22:40:05 the complete 1,985-entry path and digest map matched
 boot 22, as did sorted additions, missing and changed sets.
+
+### Twenty-fourth RAM boot, interface condition (2026-12-19 UTC)
+
+The dcd53f8a7 model run had four failures. Earlier test delay codes
+overlapped new ones and a persistent inhibit at cleanup correctly
+took precedence over the pre-command check. Revision 4d86ccd0b
+required the full restoration sequence for this image including the
+overlapping delays. All 48 register tests, five repeated on the
+unpacked image and seven wrapper/QEMU checks then passed on LEG9.
+The executable was unchanged. Image SHA-256
+`43c8e9a95a62c35673d821fd571b5eff84a140730da68934ac2b65784abbeab7`.
+The guest sent the request at 22:56:17.901 and got OKAY at
+22:56:18.043. Android had the expected mounted card at 22:58:35.
+Seven samples gave 100.004 s (99.991 to 100.015). This fits 96 s,
+a single read after output disable that differed from 0x0003.
+It hides the command result. It does not establish that either
+command reached a card. At 22:59:27 all 1,985 paths and hashes
+matched. Require a bounded stop poll and a distinct command result.

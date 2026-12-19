@@ -129,10 +129,25 @@ ident_stop:
     mov     w6, #1
     strh    w6, [x25, #0x2c]
     dsb     sy
+    /* A posted disable may need time. Require two exact reads before recording a clean stop. */
+    mov     w16, #0x100000
+    isb
+    mrs     x17, cntvct_el0
+3:  ldrh    w13, [x25, #0x2c]
+    cmp     w13, #3
+    b.ne    4f
+    dsb     sy
     ldrh    w13, [x25, #0x2c]
     cmp     w13, #3
     b.eq    1f
-    mov     w21, #300
+4:  isb
+    mrs     x19, cntvct_el0
+    sub     x19, x19, x17
+    cmp     x19, x20
+    b.hs    5f
+    subs    w16, w16, #1
+    b.ne    3b
+5:  add     w21, w21, #84
 1:  ldr     w13, [x25, #0x30]
     and     w13, w13, w7
     cbz     w13, 2f
