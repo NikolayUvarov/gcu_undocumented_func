@@ -200,6 +200,17 @@ unit binding unset. The diagnostic stops before radio startup.
 | `panel-after-open` | Classify the first data request after the OPEN reply. No subsequent dispatch, data reply, allocation or I/O |
 | `panel-before-wlfw` | WLFW server discovered before its first request |
 
+Only `panel-before-wlfw` prints a final `PANEL SERVICE TX` line on modem
+loop exit. Count only local service replies submitted to GLINK. The
+line can also appear after an error. Require the separate discovery
+marker. `runs` retains the first 32 changes of class, including the
+initial class. Totals count individual replies, including repeated
+blocks. L is locator. O, C, I and A are storage open, close, I/O and
+allocation. F, D and R are TFTP option, data and acknowledgement
+replies. E covers service errors. `partial=true` signals an unclassified
+packet, truncated sequence or saturated count. No packet contents or
+peer identifiers are logged. The local queue cannot show delivery.
+
 Check the exact stop marker, physical screen and USB recovery separately.
 Do not count a timeout, a missing marker or a rejected profile as
 evidence for a boundary. Use a fresh boot for each run. The modem must
