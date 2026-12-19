@@ -387,6 +387,18 @@ back; GPT and EFI unchanged, `UOVNEXT.BIN` 512 zero bytes, Ubuntu's services run
 - No switch-off happened in them. The station held each link with no loss: 25 min, 40 min, and 68 min on the 5 GHz network
   (20:22–21:30 UTC, `wlan`'s minute counts 0 dropped).
 - It waits for his reply.
+- **The fourth attempt (22:05–23:00 UTC), at his «готов».**
+  - A boot with e4ccc6ad1's image joined the 5 GHz network at 12.5 s from the board's file (DHCP at 23.6 s, ping
+    5/5).
+  - "Switch it off now" was signalled at 22:06:36 UTC and relayed at once.
+  - Watched every 5 s until 23:00: no LINK DOWN, and frames every minute with 0 dropped (581 received in the last
+    minute).
+  - Linux's scan on the board right after (23:0x, the stored files compared on the board, no names printed) heard the
+    5 GHz network from one access point only, `74:4d:28:52:2d:9e` at 5180 MHz, the one MIND was joined to. So no
+    second AP with that name could have kept the link.
+  - Its switch-off was not seen on the air. Whether he switched it, and which device, is asked.
+  - p3 was restored from the copy (`1f78fdc4…`, the original region `2f58b4fc…`); GPT and EFI unchanged, `UOVNEXT.BIN`
+    zero, Ubuntu's services active.
 
 **(d) A start that joins by itself:** each of the three boots joined from the board's files at start, without LEG9.
 A MIND-to-MIND restart was not made: a one-shot bench boot returns to Ubuntu.
