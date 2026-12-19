@@ -1,5 +1,5 @@
 {
-  "budget": 9002,
+  "budget": 9284,
   "unit": "lines of Rust in kernel/src, without blank lines and comments, every architecture (scripts/kernel_budget.py)",
   "measured": {
     "date": "2026-10-21",
@@ -125,6 +125,11 @@
       "date": "2026-12-16",
       "to": 9002,
       "why": "205-KRN-0398 (32 lines: aarch64 29, in interrupts.rs, platform.rs and context.rs; common, wasm and x86_64 one each, the scheduler's line count and the platforms' node_line): a platform node's SPI above 15 bound to a line of the kernel's own, so that PLATFORM_NODE_IRQ lends the A733's NPU its SPI 65. Which interrupt a task may hold is the kernel's grant (MC-3.1, MC-3.3), and the GIC's distributor is driven by the kernel alone: the table from an SPI to a line, its bounds against the distributor's lines and GICv2m's frame, and the mask and acknowledgement of such a line cannot live in user space (MC-1.2). 9002 lines after it, on top of 205-KRN-0396's, no spare room added."
+    },
+    {
+      "date": "2026-12-19",
+      "to": 9284,
+      "why": "650-KRN-0355 (303 lines on top of 650-KRN-0354's 8981: common 277 in scheduler.rs, scheduler/stat.rs, scheduler/tree.rs, user_heap.rs, memory.rs, paging.rs and task_state.rs; aarch64 11, wasm 11 and x86_64 4 in arch/*/context.rs's initial_thread): preemptive threads sharing one task's address space, capability table and memory quota (THREAD_START, THREAD_EXIT, up to THREADS_MAX = 64), per-thread mailbox pages, cross-CPU TLB shootdowns across sibling CPUs on unmap and revocation, task-wide termination on any unhandled fault (MC-6.1), and 32-bit word waits and wakes with nanosecond deadlines (FUTEX_WAIT, FUTEX_WAKE). Preemptive CPU scheduling across cores, page-table activation and TLB invalidation IPIs, atomic check-and-sleep against concurrent wakeups under the scheduler lock, and whole-task fault containment are kernel execution and protection mechanisms that cannot live in user space (MC-1.2). 9284 lines after it, no spare room added."
     }
   ]
 }
