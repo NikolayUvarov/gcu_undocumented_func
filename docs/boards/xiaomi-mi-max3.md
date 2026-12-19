@@ -52,6 +52,21 @@ Validate every entry against a device-side SHA-256 and re-read restored
 files. Some Android filenames contain colons and are archive-only on
 Windows.
 
+### Independent card check on 2026-12-19
+
+With the portable card in a PC reader, match its exFAT volume ID, size,
+sector size and partition offset before reading. Traverse the root and
+descendants in a read-only capture. Include contiguous exFAT streams and
+honour valid data length. On this unit every shared Android card file
+matched by path, length and SHA-256. The only extra file was in Windows
+volume metadata. Some clusters set in the allocation bitmap were outside
+the active directory tree and filesystem metadata. Their origin is
+unknown. A clean result from exfatprogs 1.2.2 `fsck.exfat -n` on a sparse
+view with all live extents did not resolve that difference. Neither
+that check nor the file digests test the whole medium. The partial device
+capture was discarded at the owner's request. All file archives passed
+a fresh SHA-256 read. No raw backup or recovery of deleted data is claimed.
+
 ## Bootloader transport on 2026-12-19
 
 Windows saw the bootloader as 18d1:d00d with CM_PROB_FAILED_INSTALL.
@@ -180,6 +195,23 @@ and return to stock. A boot OKAY alone would be insufficient. Boot
 reason strings differed (shutdown,userrequested and bootloader).
 The host released the temporary Fastboot binding. No flash, erase,
 partition selection or unlock command was issued.
+
+### Storage identity after returning to Android
+
+On the same unit after the second timer, Android 10 with
+`sys.boot_completed=1` reported the following via ADB.
+
+| Command | Result |
+|---|---|
+| `readlink -f /sys/class/mmc_host/mmc0/device` | /sys/devices/soc/c0c4000.sdhci |
+| `readlink -f /sys/class/mmc_host/mmc1/device` | /sys/devices/soc/c084000.sdhci |
+| `getprop ro.boot.bootdevice` | c0c4000.sdhci |
+
+The boot device matches SDC1. Limit a removable-media experiment to
+SDC2 at 0x0c084000. These paths do not establish that ABL leaves its
+clocks, pads or regulators enabled. No preparation of the card is needed
+for the RAM timer or for comparing a future sector read with a known
+partition table. Keep fingerprints for that comparison private.
 
 ## Boot options and evidence
 
