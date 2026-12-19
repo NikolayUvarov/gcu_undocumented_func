@@ -110,7 +110,7 @@ fn main(_info: &'static BootInfo) {
             let ms = mind::time::uptime_ms();
             if let Some(result) = probe.sample(ms, |addr| arbiter.read(1, addr).ok()) {
                 match result {
-                    Ok([a, b, c]) => mind::println!("{} PLL SAMPLE {} L12/L2/L3 {:08x} {:08x} {:08x}", TAG, ms, a, b, c),
+                    Ok([a, b, c, d]) => mind::println!("{} PLL SAMPLE {} L12/L2/L3/L18 {:08x} {:08x} {:08x} {:08x}", TAG, ms, a, b, c, d),
                     Err(addr) => mind::println!("{} PLL SAMPLE STOP AT {:#06x}", TAG, addr),
                 }
             }
