@@ -312,8 +312,8 @@ It says nothing about real rail voltage or card access on nitrogen.
 At 17:22:14 UTC before a possible sixth trial, the Android mount
 still matched the archived volume. On-device SHA-256 matched all
 1,969 backed-up files. The 1,970-entry set including the Windows
-metadata matched the inventory after the fifth trial. No sixth
-hardware result is attributed to the emulator.
+metadata matched the inventory after the fifth trial. The sixth
+hardware trial is recorded separately below.
 
 ### SDCC2 pads and card detect
 
@@ -434,6 +434,48 @@ At 15:42:17 UTC the device-side SHA-256 inventory matched all 1,969
 archived files with none missing. All 1,970 file hashes, including
 the extra Windows metadata, also matched the snapshot taken before
 the fourth trial. Android still boots from c0c4000.sdhci.
+
+### Sixth RAM boot, SDCC2 power and pad fields (2026-12-19)
+
+With the same card and USB 2.0 hub, FASTBOOT accepted the power
+image at ceb9d3c07. The host timed the RAM command from 17:36:16.001
+to 17:36:16.142 UTC. The external camera showed a lit panel at
+17:36:59, a dark screen at 17:37:01 and the Mi logo at 17:37:03.
+The SHA-256 of the 28 local frame checksums in capture order was
+`db07136418f3db3553818454c0f8ea7dd2cad2eac58ab59bd00a6ba63c7d2c4a`.
+
+Of the programmed delays, 42 seconds is the closest match, allowing
+for the capture gaps and boot overhead. This would require stable
+samples, both host inhibit bits clear, the SDHCI power request clear,
+no pending low four power event bits, vendor bit 15 clear and at
+least one nonzero TLMM pad field under 0xdfff. This is a separate
+boot from the fifth. It does not recover that boot's raw pad value,
+establish voltage or prove a card transaction. No SD commands ran.
+
+The temporary FASTBOOT binding was released. At 17:37:39 UTC ADB
+reported boot complete and a mounted public volume. Android still
+reported c0c4000.sdhci and V12.0.1.0.QEDMIXM. At 17:38:30 UTC
+all 1,969 archived files matched the on-device SHA-256 inventory.
+The entire 1,970-entry inventory matched the fifth return.
+
+### SDCC2 supply map inputs
+
+The selected Android 10 FDT names a 0x1000-byte SPMI core at
+0x0800f000 and PM660L nodes at SIDs 2 and 3. The Linux v6.12
+[PM660L description](https://github.com/torvalds/linux/blob/v6.12/arch/arm64/boot/dts/qcom/pm660l.dtsi#L61-L86)
+(BSD-3-Clause) places direct regulators under SID 3. The
+[regulator reference](https://github.com/torvalds/linux/blob/v6.12/drivers/regulator/qcom_spmi-regulator.c#L2088-L2106)
+(GPL-2.0-only) assigns bases 0x4100 and 0x4400 to L2 and L5.
+This gives candidate peripheral IDs 0x341 and 0x344 for this test.
+
+The Linux v6.12 [SPMI driver](https://github.com/torvalds/linux/blob/v6.12/drivers/spmi/spmi-pmic-arb.c)
+(GPL-2.0-only, version checks, APID offsets and v5 count) provides
+the layout reference. For v2 and v3, inspect the 512 words at
++0x800. For v5, use bits 10:0 of +4 for the count starting at
++0x900. Reject zero or more than 448 rather than crossing the page
+or trusting a partial table. Compare bits 19:8 and count distinct
+matches. No ownership, observer or channel registers are accessed.
+The map cannot establish whether an RPM vote enables a rail.
 
 ## Android confirmation on the bench (2026-12-19)
 
