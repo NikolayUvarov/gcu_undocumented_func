@@ -424,3 +424,25 @@ Preserve the same private trial. Once OPEN has left the GLINK TX
 queue, classify the next application packet. Validate QMI storage
 envelopes, report only an operation class and stop without dispatch
 or acknowledgement of this packet. Keep the pre-existing USB recovery.
+
+### Locator traffic after OPEN and return to A77 (2026-12-19 UTC)
+
+B76 (cc2e7c9a1, paired ab14aed91) confirmed BOOT1 sequence 206.
+The next data packet after submitting OPEN was for the locator port.
+The diagnostic stopped before replying. Camera samples 71 s apart
+showed the desktop. The full W5 path still needs isolation. Compare
+the same modem start with a bounded trace of service classes up to
+WLFW discovery. Preserve USB recovery, count only validated messages
+and keep identifiers, paths and payloads out of logs.
+
+A77 (3bdc2670a) confirmed BOOT0 sequence 209 with WCN off. After
+the local watcher ended early, `--resume` verified the existing
+operation without another install. The camera showed the desktop in
+two samples 63 s apart. Replaying the 22 boot logs from B56 to A77
+qualified USB only. No wireless heartbeat was established.
+
+Each source tree passed 179 Rust checks on LEG9. The development and
+paired trees passed 76 and 61 loader tests respectively. AAVMF
+verified both transitions, including rollback on an unconfirmed
+or modified slot and filesystem checks. See the [board record](../docs/boards/poco-c40-wifi.md)
+and [modem observations](../hwdocs/jr510-wcn3990.md).
