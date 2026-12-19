@@ -67,8 +67,12 @@ place the RAM clock probe returned to stock Android. All archived
 card files matched before and after the trial. The return time is
 consistent with both SDC2 clocks disabled at handoff, but cannot
 exclude early reset. See the board note for the timing and limits.
-Confirm clock and power state and compare a read-only sector sample
-with the reference before attempting a removable MIND boot.
+The next RAM trial (25f1c99b2) returned at the delay for both gates
+temporarily enabled and restored, stable idle SDHCI samples, and a
+clear host power request. Android remounted the volume and archive
+hashes still matched. This is timing evidence only. Verify actual
+supply and pad state, then compare a sector against the reference.
+The RAM stage still issues no SD command.
 
 ## Related
 
