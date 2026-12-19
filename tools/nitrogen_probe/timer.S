@@ -236,9 +236,24 @@ drop_core:
 drop_bus:
     transition 8, w23, 0, reset
     halted
-    compare 4, w22, reset
-    compare 8, w23, reset
-    compare 16, w14, reset
+    /* CLK_OFF may precede the settled branch word or ROOT_OFF. Refuse a pending update. */
+    .macro settle off, saved, code
+    mov     w2, #\code
+    mov     w16, #4096
+1:  ldr     w13, [x5, #\off]
+    dsb     sy
+    tbnz    w13, #0, reset
+    cmp     w13, \saved
+    b.eq    2f
+    subs    w16, w16, #1
+    b.ne    1b
+    b       delay
+2:
+    .endm
+    settle  4, w22, 84
+    settle  8, w23, 90
+    settle  16, w14, 96
+    halted
     .endif
 restore_source:
     mov     w2, #42
