@@ -38,6 +38,17 @@ microSD boot. No partition, boot slot or lock state was changed.
 Android remains the normal boot path. Temporary execution and an
 independent return to Android after MIND are outstanding.
 
+### USB and card investigation
+
+The bootloader enumerated on the host, but the first product read
+disconnected it on the original port. A direct read attempt reproduced
+the disconnect. The [board record](../docs/boards/xiaomi-mi-max3.md)
+identifies the separate SDC2 path from Xiaomi's source tree. On a second
+path through a USB 2.0 hub the same host read all 60 repeated values
+successfully. Product and unlocked state match Android. The queried
+interface did not provide removable media access or an anti-rollback
+level. Verify a RAM boot before considering a selector.
+
 ## Related
 
 - [Mobile test stand](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md)
