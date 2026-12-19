@@ -276,6 +276,34 @@ in Linux v6.12 are hardware references (GPL-2.0 family). The
 bit 31 clear and bit 0 set on both branches before host reads. It
 uses a bounded poll and does not implement the Linux clock framework.
 
+### Fourth RAM boot with the card present (2026-12-19)
+
+The `--sdc2-host` image at 1c30de674 (unchanged at 25f1c99b2) had
+SHA-256 `f7d94ef42e96afc0ed2d1548c794286aae939cdbb249f3b274c05c57bb74b6d5`.
+The hardware checks used the same phone, camera and USB 2.0 hub.
+The host recorded `fastboot -s SERIAL boot IMAGE` at 14:14:31.042 UTC,
+boot OKAY at 14:14:31.236. Camera frames show the backlight on at
+14:14:53, dark at 14:14:55, Mi logo at 14:14:57 and 14:14:59.
+The timing fits the 24 s branch. That path requires initially halted
+AHB and APPS, both temporarily enabled, nonzero and non-all-ones
+capabilities, stable samples and both inhibit bits clear. The host
+power request was clear. The delay follows a check for both clocks
+returning to their initial disabled state. This is indirect evidence
+from one run. There is no capture of the register words, physical
+rail measurement or transaction on the card.
+
+Android reported boot complete, V12.0.1.0.QEDMIXM, c0c4000.sdhci,
+lock state 0 and the original public volume mounted after checking.
+Every archived file still matched by SHA-256. The only extra entry
+was the same Windows metadata. Check the two rails and pad ownership
+before attempting the first SD command. No eMMC controller access
+or PMIC change is implemented by the probe.
+
+On LEG9, five wrapper and QEMU tests and three Unicorn register tests
+passed. The first fault-injection run hit an unmodelled PSCI call on
+release failure. The corrected test stops at the reset entry, checks the
+zero delay and both release attempts. No change to the payload was needed.
+
 ## Boot options and evidence
 
 - [Xiaomi's product sheet](https://www.mi.com/global/max3/specs/) lists
