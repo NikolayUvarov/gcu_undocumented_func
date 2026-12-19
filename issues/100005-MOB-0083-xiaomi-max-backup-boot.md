@@ -213,6 +213,16 @@ bits before any controller write. Exercise gate timeouts, interrupted
 restoration and unexpected reads in the model. Require return to
 Android and a fresh file verification after the RAM trial.
 
+### Three running clock trials (2026-12-19 UTC)
+
+[Boots 14 to 16](../docs/boards/xiaomi-mi-max3.md) first returned
+too early to resolve the host status. After checking settled branch
+words separately, the elapsed times fit a nonzero clock nibble and
+then 3, with the output off and no host power request. Android and
+the entire file inventory returned after all three boots. No SD
+commands yet. Before controller writes check the line levels and
+supply settings on the same boot. MIND handoff is still open.
+
 ## Related
 
 - [Mobile test stand](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md)

@@ -835,3 +835,25 @@ identify a clock bit or explain the previous immediate reset.
 Android reported boot complete and the volume mounted at 21:24:06.
 All archived hashes and the full inventory matched at 21:24:58.
 The next image checks power first and separates the 16 clock codes.
+
+### Sixteenth RAM boot, host versus card clock (2026-12-19 UTC)
+
+The [running probe](../../tools/nitrogen_probe/README.md) at
+98d2a6b16 passed 28 model checks on LEG9, five repeated on the
+unpacked image and six wrapper/QEMU tests. Image SHA-256
+`eabd13603c420b46ff6b13001e8acc21eea8f90a57614851857d90934d1ef58f`.
+FASTBOOT started at 21:27:51.852 and reported success at 21:27:51.995.
+The first seven uptime estimates gave 82.411 s median. At 21:29:52
+Android had booted from c0c4000.sdhci, built V12.0.1.0.QEDMIXM,
+and mounted the volume. The second set gave median 82.294 s,
+range 82.272 to 82.303. At 21:30:44 the 1,969 backed-up file hashes
+and the 1,970-entry inventory matched boot 15.
+
+After subtracting the estimated overhead this fits the 78 s code
+in this version. That path requires no inhibit, no power request,
+no pending low power event bits and clock nibble 3 in both samples.
+This would mean internal clock enabled and stable, output and PLL
+enable clear. It does not establish the pin rate, pad state, rail
+voltage or a response from a card. No host, pad or card write was
+issued. Check the card and command line levels, inherited divider
+and supply state together before attempting the first clock pulses.
