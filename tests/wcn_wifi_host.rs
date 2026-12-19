@@ -4,6 +4,37 @@
 #![allow(dead_code)]
 
 #[test]
+fn panel_stops_are_exact_and_a_typo_never_requests_a_radio_probe() {
+    use startup::{panel_stop, PanelStop};
+    assert_eq!(panel_stop(Some("panel-rpm-only")), PanelStop::Power);
+    assert_eq!(panel_stop(Some("panel-before-qrtr")), PanelStop::Link);
+    assert_eq!(panel_stop(Some("panel-before-wlfw")), PanelStop::Discovery);
+    for bad in ["panel", "panel-before-qrtr ", "panel-rpm", "panel-before-wl"] {
+        assert_eq!(panel_stop(Some(bad)), PanelStop::Invalid);
+    }
+    for other in [None, Some("vdev2"), Some("vdev-step")] {
+        assert_eq!(panel_stop(other), PanelStop::None);
+    }
+}
+
+#[test]
+fn panel_stops_require_the_unmixed_usb_power_trial_on_b() {
+    use startup::{panel_allowed, Mode::*};
+    let bench = Some("sd-power8");
+    let usb = Some("1");
+    assert!(panel_allowed(PowerCheck, true, 1, bench, usb, false));
+    for other in [Station, Compare, Ready, Survey, Repeat, Peer, Channel(8), Receive] {
+        assert!(!panel_allowed(other, true, 1, bench, usb, false));
+    }
+    assert!(!panel_allowed(PowerCheck, false, 1, bench, usb, false));
+    assert!(!panel_allowed(PowerCheck, true, 0, bench, usb, false));
+    assert!(!panel_allowed(PowerCheck, true, 2, bench, usb, false));
+    assert!(!panel_allowed(PowerCheck, true, 1, Some("sd-compare8"), usb, false));
+    assert!(!panel_allowed(PowerCheck, true, 1, bench, None, false));
+    assert!(!panel_allowed(PowerCheck, true, 1, bench, usb, true));
+}
+
+#[test]
 fn only_private_power_check_defers_rpm_for_the_panel_observation() {
     use startup::{panel_observation_ms, Mode::*};
     assert_eq!(panel_observation_ms(PowerCheck, true), Some(6_000));

@@ -153,15 +153,17 @@ fn main(info: &'static BootInfo) {
         mind::println!("{} STATION BUILD REFUSES BENCH MODES", TAG);
         return;
     }
-    let rpm_only = option_env!("MIND_POCO_RATE_PROBE") == Some("panel-rpm-only");
-    const BEFORE_WLFW: bool = matches!(option_env!("MIND_POCO_RATE_PROBE"),
-        Some(name) if matches!(name.as_bytes(), b"panel-before-wlfw"));
+    const PANEL: startup::PanelStop = startup::panel_stop(option_env!("MIND_POCO_RATE_PROBE"));
+    const BEFORE_QRTR: bool = matches!(PANEL, startup::PanelStop::Link);
+    const BEFORE_WLFW: bool = BEFORE_QRTR || matches!(PANEL, startup::PanelStop::Discovery);
+    let rpm_only = matches!(PANEL, startup::PanelStop::Power);
     let panel_trial = rpm_only || BEFORE_WLFW;
-    if panel_trial && (mode != startup::Mode::PowerCheck || option_env!("MIND_POCO_WCN_STATION").is_some()
-        || option_env!("MIND_POCO_SCAN_BENCH") != Some("sd-power8")
-        || option_env!("MIND_POCO_USB_NET") != Some("1") || info.boot_slot.slot != abi::BOOT_SLOT_B
-        || info.boot_slot.trial != 1 || option_env!("MIND_POCO_UZ_TRIAL").is_some()
-        || option_env!("MIND_POCO_B54_UNIT").is_some()) { return; }
+    if matches!(PANEL, startup::PanelStop::Invalid) || panel_trial && !startup::panel_allowed(
+        mode, info.boot_slot.slot == abi::BOOT_SLOT_B, info.boot_slot.trial,
+        option_env!("MIND_POCO_SCAN_BENCH"), option_env!("MIND_POCO_USB_NET"),
+        option_env!("MIND_POCO_WCN_STATION").is_some() || option_env!("MIND_POCO_UZ_TRIAL").is_some()
+            || option_env!("MIND_POCO_B54_UNIT").is_some(),
+    ) { return; }
     let compare = mode == startup::Mode::Compare;
     let selected = option_env!("MIND_POCO_SCAN_BENCH") == Some("sd-compare8")
         && option_env!("MIND_POCO_UZ_TRIAL") == Some("B54") && option_env!("MIND_POCO_USB_NET") == Some("1")
@@ -355,7 +357,11 @@ fn main(info: &'static BootInfo) {
     let mut mac_wlfw = 0u32;
     let mut boot = wlfw::BootTimer::new(mind::time::uptime_ms());
 
-    mind::println!("{} W5/W6: POLLING MPSS GLINK, QRTR, SERVLOC, TFTP AND WLFW", TAG);
+    if BEFORE_QRTR {
+        mind::println!("{} W5: PANEL WAITING FOR GLINK ONLY", TAG);
+    } else {
+        mind::println!("{} W5/W6: POLLING MPSS GLINK, QRTR, SERVLOC, TFTP AND WLFW", TAG);
+    }
     let paired = core::cell::Cell::new(false);
     let mut modem = |running: bool, launch: &mut Option<[u8; 6]>| -> bool {
         smp.poll(&mut mpss_link.shm, &mut []);
@@ -374,7 +380,7 @@ fn main(info: &'static BootInfo) {
                 services.router.remote_node() == Some(0), wlfw_client.stage);
             return false;
         }
-        if let Some(ch) = ipcrtr_ch.filter(|&c| mpss_glink.is_channel_open(c) && !mpss_glink.tx_busy()) {
+        if let Some(ch) = ipcrtr_ch.filter(|&c| !BEFORE_QRTR && mpss_glink.is_channel_open(c) && !mpss_glink.tx_busy()) {
             // A missing GLINK intent leaves the exact packet queued until the modem grants space.
             if control_len == 0 {
                 if let Some(Ok(n)) = services.router.next_ctrl(&mut control) { control_len = n; }
@@ -458,6 +464,11 @@ fn main(info: &'static BootInfo) {
                 }
             }
             Ok(Some(GlinkEvent::ChannelOpened { lcid })) if Some(lcid) == ipcrtr_ch => {
+                // Both ends have opened IPCRTR. Do not grant a receive buffer or queue HELLO.
+                if BEFORE_QRTR {
+                    mind::println!("{} W5: PANEL IPCRTR OPEN, NO QRTR OR RADIO", TAG);
+                    return false;
+                }
                 if let Err(e) = mpss_glink.offer_intents(&mut mpss_link, lcid, JR510_IPCRTR_INTENTS) {
                     mind::println!("{} W5: IPCRTR RX BUFFERS FAILED {:?}", TAG, e);
                     return false;
@@ -470,7 +481,7 @@ fn main(info: &'static BootInfo) {
                 mind::println!("{} W5: MODEM CHANNEL CLOSED, RESET REQUIRED", TAG);
                 return false;
             }
-            Ok(Some(GlinkEvent::Data { lcid, len })) if Some(lcid) == ipcrtr_ch => {
+            Ok(Some(GlinkEvent::Data { lcid, len })) if !BEFORE_QRTR && Some(lcid) == ipcrtr_ch => {
                 if wlfw_client.stage == WlfwStage::WaitMac { mac_rx = mac_rx.saturating_add(1); }
                 if len > scratch.rx_copy.len() { mind::println!("{} W5: IPCRTR PACKET TOO LARGE", TAG); return false; }
                 scratch.rx_copy[..len].copy_from_slice(&mpss_glink.last_rx()[..len]);
