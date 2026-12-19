@@ -278,8 +278,11 @@ const BROKER: Endpoint = Endpoint(SLOT_NETPOLICY);
 /// Asks the broker for a grant for program `path` and passes it to `lend` (through the fixed slot `receive`); a
 /// program the policy names nothing for runs without the network.
 pub fn grant(out: &mut impl Write, path: &str, receive: usize, lend: impl FnOnce(usize) -> Result<(), mind::sys::Error>) -> Result<Option<u16>, mind::sys::Error> {
-    let file = path.rsplit('/').next().unwrap_or(path);
-    let program = file.strip_suffix(".elf").or_else(|| file.strip_suffix(".ELF")).unwrap_or(file);
+    let mut id_buf = [0u8; 64];
+    let Some(program) = mind::network::program_identity(path, &mut id_buf) else {
+        let _ = writeln!(out, "NETWORK FOR {}: {:?}", path, netpolicy::Error::Invalid);
+        return Ok(None);
+    };
     let badge = match netpolicy::prepare(BROKER, program) {
         Ok(Ok(badge)) => badge,
         Ok(Err(error)) => { let _ = writeln!(out, "NETWORK FOR {}: {:?}", program, error); return Ok(None); }
