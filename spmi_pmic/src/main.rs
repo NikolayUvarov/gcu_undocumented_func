@@ -23,6 +23,7 @@ fn wait_ms(ms: usize) {
     }
 }
 mod spmi;
+mod pll;
 
 use spmi::{Arbiter, Fault, Region};
 
@@ -65,6 +66,9 @@ fn main(_info: &'static BootInfo) {
     let action = off::long_power(&mut off::Pmic(&mut arbiter, wait_ms));
     mind::println!("{} PM6125 WAKE AFTER SETUP {:?}", TAG, arbiter.read(0, 0x880));
     mind::println!("{} PM6125 LONG POWER SHUTDOWN {:?}, PS_HOLD {:?}, KEY {:?}", TAG, action, arbiter.read(0, 0x85a), arbiter.read(0, 0x842));
+    let mut probe = pll::Probe::new();
+    let diagnostic = matches!(option_env!("MIND_POCO_PLL_OBSERVER"), Some("frost-ldo"))
+        && matches!(option_env!("MIND_POCO_RATE_PROBE"), Some("panel-four-io" | "panel-five-io"));
     let mut refused = 0u32;
     loop {
         // Requests are checked against idl/pmic.wit before they are served (MC-2.4), then against the badge.
@@ -102,5 +106,14 @@ fn main(_info: &'static BootInfo) {
             Err(reason) if request.is_call => wire::reject(reason),
             Err(_) => Ok(()),
         };
+        if diagnostic && probe.active() {
+            let ms = mind::time::uptime_ms();
+            if let Some(result) = probe.sample(ms, |addr| arbiter.read(1, addr).ok()) {
+                match result {
+                    Ok([a, b, c]) => mind::println!("{} PLL SAMPLE {} L12/L2/L3 {:08x} {:08x} {:08x}", TAG, ms, a, b, c),
+                    Err(addr) => mind::println!("{} PLL SAMPLE STOP AT {:#06x}", TAG, addr),
+                }
+            }
+        }
     }
 }
