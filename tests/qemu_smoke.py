@@ -9017,21 +9017,30 @@ def installed_apps_check(args):
     the owner's policy trusting that key for some names. The version `current` names runs, by its short path and its
     versioned one; the loader refuses, logging why, a program with one byte changed, a MANIFEST changed after it was
     signed, a name the policy has no key line for, one whose line names another application, a program that asks for
-    more than its file line says, and a version `current` does not name. The names are one letter and the program `m`;
+    more than its file line says, one that asks in the second word, which a file line cannot carry, one with the older
+    `MINDREQ1` note (100005-KRN-0416), and a version `current` does not name. The names are one letter and the program `m`;
     `memtest`'s runs by paths longer than a program's name, which the shell's `run` takes up to 63 bytes (750-APP-0109),
     and a longer one the shell refuses. Not shown: an install by the gateway."""
     import app_package
     arch = "aarch64" if args.arch == "aarch64" else "x86_64"
     program = (ROOT / IMAGE / "memtest.elf").read_bytes()
     public = sign_manifest.public_key(app_package.TEST_SEED)
-    # a: trusted, two versions; b: one byte changed; c: MANIFEST changed; d: no key line; e: the line names z; f: more requests.
-    lines = "".join(f"package-key {n} {public.hex()}\n" for n in ("a", "b", "c", "f", "z", "memtest"))
+    # a: trusted, two versions; b: one byte changed; c: MANIFEST changed; d: no key line; e: the line names z; f: more requests;
+    # g: a flag of the second word (more::BENCH); h: the older note, MINDREQ1 (100005-KRN-0416).
+    lines = "".join(f"package-key {n} {public.hex()}\n" for n in ("a", "b", "c", "f", "g", "h", "z", "memtest"))
     extra = {"data/effector/policy": f"effector-policy 1\nagent off\n{lines}".encode()}
     with tempfile.TemporaryDirectory(prefix="smoke-apps-", dir=ROOT / IMAGE) as temp:
         def package(name, version, change=None):
             where = Path(temp) / "packages" / name / str(version)
             where.mkdir(parents=True)
-            (where / "m").write_bytes(program)
+            data = bytearray(program)
+            if change in ("more", "old"):
+                at = data.index(b"MINDREQ2")
+                if change == "more":
+                    data[at + 16:at + 20] = (1).to_bytes(4, "little")  # more::BENCH
+                else:
+                    data[at:at + 8] = b"MINDREQ1"
+            (where / "m").write_bytes(bytes(data))
             text = app_package.manifest(where, name, version, arch, 0, public)
             if change == "requests":  # one request fewer on its line than the program makes, signed so
                 flags, memory = sign_manifest.requests(program)
@@ -9049,7 +9058,7 @@ def installed_apps_check(args):
                 extra[f"data/apps/{name}/{version}/{path.name}"] = path.read_bytes()
             extra[f"data/apps/{name}/current"] = f"{version}\n".encode()
         package("a", 1); package("a", 2); package("memtest", 1)
-        for name, change in (("b", "byte"), ("c", "manifest"), ("d", None), ("e", None), ("f", "requests")):
+        for name, change in (("b", "byte"), ("c", "manifest"), ("d", None), ("e", None), ("f", "requests"), ("g", "more"), ("h", "old")):
             package(name, 1, change)
         image, _, _ = raw_fat_image(Path(temp), extra=extra)
         vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
@@ -9060,7 +9069,9 @@ def installed_apps_check(args):
                 require(vm.program_logs(int(started[1]), "NAPS", tries=60), "[MEMTEST] NAPS")
             refusals = {"data/apps/a/1/m": "NOT THE CURRENT VERSION", "data/apps/b/m": "NOT AS ITS MANIFEST LISTS IT",
                         "data/apps/c/m": "MANIFEST REFUSED (Signature)", "data/apps/d/m": "MANIFEST REFUSED (Untrusted)",
-                        "data/apps/e/m": "MANIFEST REFUSED (Untrusted)", "data/apps/f/m": "ASKS FOR MORE THAN ITS MANIFEST LINE"}
+                        "data/apps/e/m": "MANIFEST REFUSED (Untrusted)", "data/apps/f/m": "ASKS FOR MORE THAN ITS MANIFEST LINE",
+                        "data/apps/g/m": "ASKS IN THE SECOND WORD, WHICH ITS MANIFEST CANNOT CARRY",
+                        "data/apps/h/m": "A MINDREQ1 NOTE: BUILT BEFORE MINDREQ2, BUILD IT AGAIN"}
             for path in refusals:
                 output = vm.command(f"run {path} naps 300 &")
                 assert "STARTED PID=" not in output, (path, output)
@@ -9076,8 +9087,8 @@ def installed_apps_check(args):
             (Path(tempfile.gettempdir()) / f"mind-core-apps-{args.cpus}cpu.log").write_text(vm.log)
     print("PASS: installed applications (750-KRN-0169): the version data/apps/<name>/current names runs under a key the "
           "owner's policy trusts for its name; one byte of the program changed, its MANIFEST changed after signing, no key "
-          "line for the name, a line naming another application, more requests than its file line, another version: not "
-          "run, the loader's log saying why; the shell's `run` takes an installed application's path up to 63 bytes (750-APP-0109)", flush=True)
+          "line for the name, a line naming another application, more requests than its file line, a flag of the second "
+          "word or the older MINDREQ1 note (100005-KRN-0416), another version: not run, the loader's log saying why; the shell's `run` takes an installed application's path up to 63 bytes (750-APP-0109)", flush=True)
 
 
 def services_config_check(args):
@@ -19268,7 +19279,7 @@ def net_suite(args, disk):
         shutil.copyfile(disk / "netcheck.elf", disk / f"{copy}.elf")
     # 000-NET-0015: a copy of netcheck that also asks for a card's read-only client (REQUEST_NET_COUNTERS, in SLOT_NET).
     elf = bytearray((disk / "netcheck.elf").read_bytes())
-    note = elf.index(b"MINDREQ1") + 8
+    note = elf.index(b"MINDREQ2") + 8
     elf[note:note + 4] = (int.from_bytes(elf[note:note + 4], "little") | 0x800000).to_bytes(4, "little")
     (disk / "cardcheck.elf").write_bytes(elf)
     # 550-NET-0058: another that also asks for the station's client (REQUEST_WIFI, in SLOT_WIFI), to take its reading one.
@@ -19279,7 +19290,7 @@ def net_suite(args, disk):
     # REQUEST_WIFI 1 << 22), and for both, which the shell answers with the changing one.
     for copy, clear, add in (("wifiro", 0x400000, 0x10000000), ("wifiboth", 0, 0x10000000)):
         elf = bytearray((disk / "wifi.elf").read_bytes())
-        at = elf.index(b"MINDREQ1") + 8
+        at = elf.index(b"MINDREQ2") + 8
         elf[at:at + 4] = ((int.from_bytes(elf[at:at + 4], "little") & ~clear) | add).to_bytes(4, "little")
         (disk / f"{copy}.elf").write_bytes(elf)
     if args.wlansim_elf:
@@ -22111,7 +22122,7 @@ def tls_suite(args, disk):
     # Copies of clock that also ask for the network, the TLS client (351-APP-0017) and the SSH service's (351-APP-0084):
     # tlsclock has a rule in the policy, tlsnone none; scripts that declare only `network`, or one client, start tlsclock too.
     elf = bytearray((disk / "clock.elf").read_bytes())
-    note = elf.index(b"MINDREQ1") + 8
+    note = elf.index(b"MINDREQ2") + 8
     elf[note:note + 4] = (int.from_bytes(elf[note:note + 4], "little") | 64 | 131072 | 16777216).to_bytes(4, "little")
     for name in ("tlsclock", "tlsnone"):
         (disk / f"{name}.elf").write_bytes(elf)
@@ -29047,12 +29058,12 @@ def main():
             if suite == "store":
                 # blocksro: blocks asking only to read (REQUEST_BLOCKSTORE_READ 32768 for REQUEST_BLOCKSTORE 16384).
                 elf = bytearray((disk / "blocks.elf").read_bytes())
-                note = elf.index(b"MINDREQ1") + 8
+                note = elf.index(b"MINDREQ2") + 8
                 elf[note:note + 4] = (int.from_bytes(elf[note:note + 4], "little") & ~16384 | 32768).to_bytes(4, "little")
                 (disk / "blocksro.elf").write_bytes(elf)
                 # tallynf: tally asking for no files (REQUEST_FILES 32), for its needs rebound (313-STO-0053).
                 elf = bytearray((disk / "tally.elf").read_bytes())
-                note = elf.index(b"MINDREQ1") + 8
+                note = elf.index(b"MINDREQ2") + 8
                 elf[note:note + 4] = (int.from_bytes(elf[note:note + 4], "little") & ~32).to_bytes(4, "little")
                 (disk / "tallynf.elf").write_bytes(elf)
             if suite == "tools" and args.clip_elf:
@@ -29060,7 +29071,7 @@ def main():
                 # (REQUEST_CLIPBOARD 524288), as blocksro is made below.
                 elf = bytearray(Path(args.clip_elf).read_bytes())
                 shutil.copyfile(args.clip_elf, disk / "clipstub.elf")
-                note = elf.index(b"MINDREQ1") + 8
+                note = elf.index(b"MINDREQ2") + 8
                 elf[note:note + 4] = (int.from_bytes(elf[note:note + 4], "little") & ~524288).to_bytes(4, "little")
                 (disk / "clipnone.elf").write_bytes(elf)
             if suite == "tools":
@@ -29082,7 +29093,7 @@ def main():
                 (disk / "speak-damaged.dic").write_bytes(damaged)
                 # caps without REQUEST_AUTHORITY (mind::process, 128): the request note patched in a copy.
                 elf = bytearray((disk / "caps.elf").read_bytes())
-                note = elf.index(b"MINDREQ1") + 8
+                note = elf.index(b"MINDREQ2") + 8
                 elf[note:note + 4] = (int.from_bytes(elf[note:note + 4], "little") & ~128).to_bytes(4, "little")
                 (disk / "capsobs.elf").write_bytes(elf)
                 (disk / "docs").mkdir()
