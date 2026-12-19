@@ -24,6 +24,8 @@ the boot record sequence and the signed channel timestamp version.
 | Dec 19 | A67 | USB route at 4.101 s. Server accepted the heartbeat by 5.215 s. BOOT0 sequence 179 at 6.865 s. Desktop at 7.440 s and still visible on camera over a minute after attachment. |
 | Dec 19 | B68 | BOOT1 sequence 182. One locator reply queued by 9.254 s, no RESUME_TX requested. Driver exit 9.278 s. Desktop visible at 10:45:14 and 10:46:26. |
 | Dec 19 | A69 | USB route at 4.057 s. Server accepted heartbeat by 5.140 s. BOOT0 sequence 185 confirmed at 6.720 s. Desktop at 7.286 s and still on camera over a minute after attachment. |
+| Dec 19 | B70 | BOOT1 sequence 188 confirmed at 7.163 s. Locator reply at 9.193 s, next packet for storage at 9.204 s. WCN exit at 9.229 s without a storage reply. Desktop visible at 11:25:29 and 11:26:34. |
+| Dec 19 | A71 | BOOT0 sequence 191 confirmed via the cable with WCN off. Desktop visible at 11:31:29 and 11:32:38. |
 
 The raw logs stay local because they include unit identifiers. Uptime in
 the log and UTC from the external camera are separate clocks. Two
@@ -35,9 +37,11 @@ camera frames bound an observed change but cannot date a register write.
    On Dec 19 the Windows USB bus address changed after the host restart.
    A stale attachment address prevented the relay from reconnecting.
    Verify the actual product and wait for an idle polling agent. Keep
-   the paired bootloader intact. The [relay](../../tools/jr510_uboot/sd_relay.py)
-   limits a session to five attachments. The fifth was B64. Restarting
-   it on the host after disconnect restored A65 without handset input.
+   the paired bootloader intact. The relay at 23d017148 exhausted its
+   five starts on B64. Restarting it on the host restored A65 without
+   handset input. The host supervisor in MOB-0084 (c623ad24c) counts
+   consecutive failures and short runs. It resumed after a WSL detach
+   on A69 and across the physical update to B70.
 2. Check for a fresh slot record in the ring. On this run the old ring
    had lost the boot lines. The agent denied a standalone reboot.
    Starting the installed system from FASTBOOT restored the evidence
@@ -52,7 +56,7 @@ camera frames bound an observed change but cannot date a register write.
    replacement. B62 through A65 carry timestamp versions 48 through 51.
 4. Exercise the new trial, unconfirmed fallback, modified payload
    fallback and filesystem check on a disposable AAVMF volume. Each
-   transition from 61 through 69 passed. These checks cover the loader and
+   transition from 61 through 71 passed. These checks cover the loader and
    slots on the emulator. Confirm each physical install independently
    with [the USB updater](../../tools/jr510_uboot/effector_update.py),
    the matching manifest, slot record and completed operation.
@@ -85,9 +89,9 @@ stay disconnected, the route must be card 2 when Effector accepts the
 heartbeat, and the log must show no intervening wired link or loss of
 the lease. See the [route validator](../../tools/jr510_uboot/effector_update.py)
 and [station checks](../../issues/100005-MOB-0065-poco-station-service.md).
-On Dec 19, replaying the original rings from B56, B58, B60, A61, B62,
-A63, B64, A65, B66, A67, B68 and A69 through `check_route` in c4a02eab5 with `trial=True`
-accepted USB and rejected Wi-Fi in all twelve cases. The panel
+On Dec 19, replaying the sixteen original rings from B56 to A71
+through `check_route` in c4a02eab5 with `trial=True` accepted USB
+and rejected Wi-Fi for every boot. The panel
 diagnostics themselves do not expose a station.
 
 ## Evidence fingerprints
@@ -143,3 +147,9 @@ photos give UTC hour, minute and second. See the table above for dates.
 | poco-b68-verified.jpg | `e78ee5f435c336e7824a256ccf44ab163784cb34e637bb2cb79296eed420086b` |
 | A69 USB ring | `49b5d15b07145f167cde8c045f7f1151724e8ae64cd294d7bc2ee334a2a94429` |
 | poco-a69-verified.jpg | `18a435b7a96b555e2d67d9b7da4ea9f17058c074e468e79e02d7a3a3a93bc2cb` |
+| B70 USB ring | `6d4d7bbbda27f67e93b8931ef7d816096be3af60f6a5ecba896e32c620105e5a` |
+| poco-b70-live.jpg | `8c8040e37c3a3232e0b517485de078d86a0a2d231ab669de005ec8a4eac2e734` |
+| poco-b70-verified.jpg | `cb0460b6ec865e332890a36d37284d9126625840505d0081799cc85351bd842c` |
+| A71 USB ring | `9252e3adbf1bb778660101bd7d823563dcffb4a22987dbe8b0dfeb22ea4bb48f` |
+| poco-a71-live.jpg | `217bd1425e8621b519429f03d49e0fd16bb2394eaa1a96359c503d072d8ce3a8` |
+| poco-a71-verified.jpg | `3bfe5735dce71d986d120bade164ad5c0817e8da841e8981bc671576a3f6b1ac` |

@@ -346,3 +346,27 @@ request is inconclusive. No file service, WLFW request or station start.
 
 The panel-after-locator trial carries the isolated driver from d56025e22
 to the enrolled SD56 profile. The boot ABI and the loader remain fixed.
+
+### B70 identified the next destination (2026-12-19 UTC)
+
+The post-locator probe in d56025e22 and its paired build 77fa0ec2f
+stopped on a packet addressed to port 14. B70 confirmed sequence 188
+on USB. The packet reached the classifier 11 ms after the locator send.
+No storage handler ran. The desktop was visible in both samples 65 s
+apart. See [board evidence](../docs/boards/poco-c40-wifi.md) and
+[the order of operations](../hwdocs/jr510-wcn3990.md). Do not infer
+an RMTFS opcode or a display failure from the port number. Compare
+elapsed time with storage dispatch disabled before testing a bounded
+metadata reply on the private RAM copy.
+
+The development and paired builds each passed 174 Rust checks. Their
+loader suites passed 76 and 61 tests respectively. The AAVMF trials
+69 to 70 and 70 to 71 covered unconfirmed and modified fallback plus
+filesystem checks. No wireless heartbeat or address lease is claimed.
+
+A71 restored the control desktop with WCN off. The host waiter ended
+during reboot. Resuming the same operation retrieved the confirmation
+without resubmission. USB card 0 became the default at 4.046 s, the
+server accepted the heartbeat at 5.374 s and the slot record showed
+BOOT0 sequence 191 confirmed at 7.056 s. On the same host supervisor,
+the two consecutive SD updates reconnected without manual intervention.
