@@ -138,6 +138,28 @@ impl<'a> Services<'a> {
         }
     }
 
+    // Stop before on_rx can queue RESUME_TX or a file responder can see the request.
+    pub fn before_tftp(&self, wire: &[u8]) -> Result<bool, ()> {
+        let (h, body) = qrtr::decode_packet(wire).map_err(|_| ())?;
+        if h.pkt_type != qrtr::PKT_DATA { return Ok(false); }
+        let end = qrtr::HEADER_SIZE + body.len();
+        if self.router.remote_node() != Some(0) || h.src_node != 0 || h.dst_node != LOCAL_NODE_AP
+            || h.src_port == 0 || h.src_port >= qrtr::PORT_CTRL || h.confirm_rx > 1 || body.is_empty()
+            || (wire.len() != end && wire.len() != ((end + 3) & !3)) { return Err(()); }
+        if h.dst_port == servloc::DEFAULT_PORT || (h.dst_port == STORAGE_PORT && self.storage.is_some()) {
+            return Ok(false);
+        }
+        if h.dst_port != tftp::DEFAULT_PORT || body.len() < 3 || body.last() != Some(&0) { return Err(()); }
+        let op = u16::from_be_bytes([body[0], body[1]]);
+        let mut fields = body[2..body.len()-1].split(|&b| b == 0);
+        if !matches!(op, tftp::OP_RRQ | tftp::OP_WRQ) || fields.next().ok_or(())?.is_empty()
+            || !fields.next().ok_or(())?.eq_ignore_ascii_case(b"octet") { return Err(()); }
+        while let Some(name) = fields.next() {
+            if name.is_empty() || fields.next().ok_or(())?.is_empty() { return Err(()); }
+        }
+        Ok(true)
+    }
+
     // Observe one further destination without serving or acknowledging another data packet.
     pub fn after_locator(&mut self, wire: &[u8], tx_busy: bool) -> Result<Option<FirstRequest>, ()> {
         self.next_packet(wire, tx_busy, self.storage.is_some())
