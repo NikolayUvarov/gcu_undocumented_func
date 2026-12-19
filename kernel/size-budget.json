@@ -1,5 +1,5 @@
 {
-  "budget": 9284,
+  "budget": 9568,
   "unit": "lines of Rust in kernel/src, without blank lines and comments, every architecture (scripts/kernel_budget.py)",
   "measured": {
     "date": "2026-10-21",
@@ -130,6 +130,11 @@
       "date": "2026-12-19",
       "to": 9284,
       "why": "650-KRN-0355 (303 lines on top of 650-KRN-0354's 8981: common 277 in scheduler.rs, scheduler/stat.rs, scheduler/tree.rs, user_heap.rs, memory.rs, paging.rs and task_state.rs; aarch64 11, wasm 11 and x86_64 4 in arch/*/context.rs's initial_thread): preemptive threads sharing one task's address space, capability table and memory quota (THREAD_START, THREAD_EXIT, up to THREADS_MAX = 64), per-thread mailbox pages, cross-CPU TLB shootdowns across sibling CPUs on unmap and revocation, task-wide termination on any unhandled fault (MC-6.1), and 32-bit word waits and wakes with nanosecond deadlines (FUTEX_WAIT, FUTEX_WAKE). Preemptive CPU scheduling across cores, page-table activation and TLB invalidation IPIs, atomic check-and-sleep against concurrent wakeups under the scheduler lock, and whole-task fault containment are kernel execution and protection mechanisms that cannot live in user space (MC-1.2). 9284 lines after it, no spare room added."
+    },
+    {
+      "date": "2026-12-19",
+      "to": 9568,
+      "why": "264-KRN-0357 (284 lines, common: paging.rs's set_page and protect_none with 2 MiB/1 GiB block splitting and unit test, 85; user_heap.rs's frame-pool Vec<Block, Frames> up to HEAP_MAX_BLOCKS = 4096, MEM_MAP_PRIVATE copy-on-write page copying and revocation, MEM_PROTECT under W^X and unit test, 159; scheduler.rs's MEM_MAP_PRIVATE, MEM_PROTECT with I-cache coherency and cross-CPU TLB shootdown, CoW write-fault handler and quota accounting of heap.table_bytes(), 40): per-task mapping tables charged to the task's quota (MC-3.13), copy-on-write page fault handling on MEM_MAP_PRIVATE mappings, and hardware page-table permission transitions (PROT_NONE, PROT_READ, PROT_WRITE, PROT_EXEC) enforcing W^X (MC-3.3) with large-page splitting and TLB/I-cache invalidation operate directly on supervisor page tables and page-fault traps, so they cannot live in user space (MC-1.2). 9568 lines after it, no spare room added."
     }
   ]
 }
