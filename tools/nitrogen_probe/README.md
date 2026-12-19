@@ -240,3 +240,23 @@ distinguish the following register values in mV, in order.
 
 These are diagnostic bins. No value here permits driving pins or
 switching a regulator. Only observer reads are issued.
+
+## SDCC2 APPS source
+
+Build `--sdc2-source` for a separate read-only RAM boot. The two
+branch controls bracket checks of CMD / CFG / M / N / D. Compare
+both snapshots and the documented low eight bits of M, N and D.
+Use the same exception vectors as the mapping observer.
+
+| Seconds | Meaning |
+|---|---|
+| 0 / 6 | Entry refused or exception / unstable or all-ones sample |
+| 12 | Both branch controls did not report disabled and halted |
+| 18 | Command word differs from root off with all other bits clear |
+| 24 | XO, integer bypass or divide by one |
+| 30 | Other source, divider, mode or hardware clock control |
+| 36 | Recognized XO divider and dual-edge mode, M/N/D mismatch |
+| 42 / 48 | Configuration matches the 144 / 400 kHz table entry |
+
+No gate or clock write is issued. A match says nothing about the
+frequency on a pin. No access to the SD host, PMIC, TLMM or card.
