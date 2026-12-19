@@ -31,6 +31,54 @@ entry:
 
     mrs     x1, cntfrq_el0
     cbz     w1, reset
+    .ifdef SDC2_PADS
+    /* Nitrogen TLMM NORTH only. No pad, gate or controller writes. */
+    movz    x5, #0x6000
+    movk    x5, #0x393, lsl #16
+    movz    x6, #0xb000
+    movk    x6, #0x399, lsl #16
+    ldr     w7, [x5]
+    ldr     w8, [x5, #4]
+    ldr     w9, [x6]
+    dsb     sy
+    ldr     w10, [x5]
+    ldr     w11, [x5, #4]
+    ldr     w12, [x6]
+    dsb     sy
+    cmp     w7, w10
+    b.ne    reset
+    cmp     w8, w11
+    b.ne    reset
+    cmp     w9, w12
+    b.ne    reset
+    cmn     w7, #1
+    b.eq    reset
+    cmn     w8, #1
+    b.eq    reset
+    cmn     w9, #1
+    b.eq    reset
+    /* GPIO54 must be an input in GPIO mode, without guessing card polarity. */
+    mov     w2, #6
+    mov     w10, #0x23c
+    tst     w7, w10
+    b.ne    delay
+    /* Compare just CLK, CMD and DATA bias and drive fields with the two DT profiles. */
+    mov     w2, #12
+    mov     w10, #0xdfff
+    and     w9, w9, w10
+    mov     w10, #0x1e00
+    cmp     w9, w10
+    b.eq    pad_level
+    add     w2, w2, #12
+    mov     w10, #0x1fe4
+    cmp     w9, w10
+    b.eq    pad_level
+    add     w2, w2, #12
+pad_level:
+    tbz     w8, #0, delay
+    add     w2, w2, #6
+    b       delay
+    .else
     .ifdef SDC2_HOST
     /* Only the two GCC branch enable bits are writable. Leave active or ambiguous branches alone. */
     mov     w2, #6
@@ -155,6 +203,7 @@ apps:
     add     w2, w2, #12
     .else
     mov     w2, #WAIT_SECONDS
+    .endif
     .endif
     .endif
 delay:

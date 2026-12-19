@@ -308,6 +308,23 @@ the regulator class and mmc1 directory but did not yield readable
 supply measurements or /sys/kernel/debug/mmc1/ios. No Android root
 or changes to permissions were used.
 
+### Read-only pad comparison
+
+The [SDM660 groups](https://github.com/torvalds/linux/blob/v6.12/drivers/pinctrl/qcom/pinctrl-sdm660.c#L1385-L1387)
+put CLK, CMD and DATA bias at shifts 14, 11 and 9 and drive at 6, 3
+and 0. The [pin configuration](https://github.com/torvalds/linux/blob/v6.12/drivers/pinctrl/qcom/pinctrl-msm.c#L283-L316)
+uses 3 for pull-up with keeper support and 0 for no pull. The
+[drive code](https://github.com/torvalds/linux/blob/v6.12/drivers/pinctrl/qcom/pinctrl-msm.c#L424-L460)
+is half the mA setting minus one. These Linux v6.12 GPL-2.0 references
+give mask 0xdfff, active 0x1fe4 and sleep 0x1e00 from the stock
+requests above. Ignore bit 13. The [GPIO group](https://github.com/torvalds/linux/blob/v6.12/drivers/pinctrl/qcom/pinctrl-sdm660.c#L35-L54)
+puts GPIO54 control at 0x03936000. Check mux bits 5:2 and output
+enable bit 9 before interpreting input bit 0 in the next word.
+
+The [pad reader](../../tools/nitrogen_probe/README.md) samples these
+three words only. A match cannot establish which component configured
+the pads or the voltage at the card.
+
 ### Fourth RAM boot with the card present (2026-12-19)
 
 The `--sdc2-host` image at 1c30de674 (unchanged at 25f1c99b2) had

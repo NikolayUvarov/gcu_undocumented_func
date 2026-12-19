@@ -93,3 +93,26 @@ instruction and stops before the timer. It checks the actual binary
 against simulated register transitions, including refusal, stuck
 branches, changing host state and failure to halt. It does not model
 the interconnect, regulator voltages or signals on the board.
+
+## SDCC2 pad and GPIO observation
+
+Build with `--sdc2-pads`. Use only as a temporary RAM trial on nitrogen.
+The six reads cover GPIO54 configuration, GPIO54 I/O and the SDC2 pad
+word twice. No clocks, pads, controllers or storage are written. A
+faulting interconnect can still require a manual restart. See the
+[board record](../../docs/boards/xiaomi-mi-max3.md) for the map and masks.
+
+| Seconds | Observation |
+|---|---|
+| 0 | Early rejection, changing samples or an all-ones register |
+| 6 | GPIO54 mux or output enable prevents interpreting the input |
+| 12 or 18 | Sleep pad fields with GPIO54 low or high |
+| 24 or 30 | Active pad fields with GPIO54 low or high |
+| 36 or 42 | Other pad fields with GPIO54 low or high |
+
+These are matches to device tree requests. A low level without a
+comparison on an empty socket cannot establish card presence.
+None of the results measure the external supplies. A zero read can
+also indicate inaccessible hardware. Test with `python3 check_host.py`
+before hardware use. In the register model all writes and accesses
+outside those three words fail the pad test.
