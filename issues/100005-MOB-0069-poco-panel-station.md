@@ -381,3 +381,23 @@ interval. This retains the process beyond B60's discovery time while
 excluding storage dispatch. It does not reproduce the rest of the B60
 traffic or test association. Check the physical display and USB route
 independently, then restore the WCN-off control.
+
+B72 (development 9885089eb, paired b4e3350c5) passed the signed
+USB update, confirmed BOOT1 sequence 194 and observed request ID 1,
+an RMTFS OPEN envelope. It did not parse a filename, open a volume,
+respond or dispatch I/O. The 4001 ms delay brought the service to
+13.221 s. The display was still visible 71 seconds after the first
+desktop sample. See the [hardware record](../hwdocs/jr510-wcn3990.md)
+and [camera evidence](../docs/boards/poco-c40-wifi.md). The next
+isolation point is a single bounded OPEN on the private RAM snapshot
+with no subsequent allocation, I/O or radio request.
+
+Both source profiles passed 176 Rust checks. The development loader
+suite passed 76 tests, the paired one 61. Disposable AAVMF tests
+covered 71 to 72 and 72 to 73 including unconfirmed and modified
+fallback and filesystem checks.
+
+A73 confirmed BOOT0 sequence 197 with WCN off. Effector resumed
+over USB after each trial. The B56 through A73 route checks all
+accepted USB and rejected Wi-Fi. Wireless association, a cable-free
+heartbeat and the cause of the earlier blackout remain open.

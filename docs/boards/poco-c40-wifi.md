@@ -26,6 +26,8 @@ the boot record sequence and the signed channel timestamp version.
 | Dec 19 | A69 | USB route at 4.057 s. Server accepted heartbeat by 5.140 s. BOOT0 sequence 185 confirmed at 6.720 s. Desktop at 7.286 s and still on camera over a minute after attachment. |
 | Dec 19 | B70 | BOOT1 sequence 188 confirmed at 7.163 s. Locator reply at 9.193 s, next packet for storage at 9.204 s. WCN exit at 9.229 s without a storage reply. Desktop visible at 11:25:29 and 11:26:34. |
 | Dec 19 | A71 | BOOT0 sequence 191 confirmed via the cable with WCN off. Desktop visible at 11:31:29 and 11:32:38. |
+| Dec 19 | B72 | BOOT1 sequence 194 confirmed at 7.316 s. Locator sent at 9.214 s. Storage ID 1 at 9.219 s, wait ended at 13.221 s after 4001 ms with no dispatch, WCN exited at 13.247 s. Desktop visible at 13:06:19 and 13:07:30. |
+| Dec 19 | A73 | USB default at 4.132 s. BOOT0 sequence 197 confirmed at 6.874 s, WCN off. Desktop visible at 13:12:19 and 13:13:21. |
 
 The raw logs stay local because they include unit identifiers. Uptime in
 the log and UTC from the external camera are separate clocks. Two
@@ -56,7 +58,7 @@ camera frames bound an observed change but cannot date a register write.
    replacement. B62 through A65 carry timestamp versions 48 through 51.
 4. Exercise the new trial, unconfirmed fallback, modified payload
    fallback and filesystem check on a disposable AAVMF volume. Each
-   transition from 61 through 71 passed. These checks cover the loader and
+   transition from 61 through 73 passed. These checks cover the loader and
    slots on the emulator. Confirm each physical install independently
    with [the USB updater](../../tools/jr510_uboot/effector_update.py),
    the matching manifest, slot record and completed operation.
@@ -89,7 +91,7 @@ stay disconnected, the route must be card 2 when Effector accepts the
 heartbeat, and the log must show no intervening wired link or loss of
 the lease. See the [route validator](../../tools/jr510_uboot/effector_update.py)
 and [station checks](../../issues/100005-MOB-0065-poco-station-service.md).
-On Dec 19, replaying the sixteen original rings from B56 to A71
+On Dec 19, replaying the eighteen original rings from B56 to A73
 through `check_route` in c4a02eab5 with `trial=True` accepted USB
 and rejected Wi-Fi for every boot. The panel
 diagnostics themselves do not expose a station.
@@ -153,3 +155,11 @@ photos give UTC hour, minute and second. See the table above for dates.
 | A71 USB ring | `9252e3adbf1bb778660101bd7d823563dcffb4a22987dbe8b0dfeb22ea4bb48f` |
 | poco-a71-live.jpg | `217bd1425e8621b519429f03d49e0fd16bb2394eaa1a96359c503d072d8ce3a8` |
 | poco-a71-verified.jpg | `3bfe5735dce71d986d120bade164ad5c0817e8da841e8981bc671576a3f6b1ac` |
+| B72 USB ring | `c531e6e6d04fd8ff7d0920be06064b3e14809025356e1671225b9c2c6c6d2e12` |
+| 71 to 72 AAVMF | `00ecd68761e4ce0a703758a66dc84755baf4388b23c8da56f0d10eeae74c1738` |
+| 72 to 73 AAVMF | `424618348e8b52b14dc587c5a2d2bbb785bd764e2f6fa3592c78b0024550f247` |
+| poco-72run-130539-130619.jpg | `f0202c6d99c968b3858c30b50390602250a558aff5114b8c1868df3c57bed73f` |
+| poco-b72plus-130730.jpg | `070309b38dadacffa32b1c4e58609d61bd72a19759621e6fd3b1c91a4747a047` |
+| A73 USB ring | `f23d5c0869877cec58fae3e3fcfb0c0af70868f9fa45fc084ad987daf9b31f1c` |
+| poco-a73-131109-131219.jpg | `ae23ae09e2e5751c7508adeaef878d077ae3ab28198278687800b5404c4d7bb7` |
+| poco-a73-minute-131321.jpg | `55db0c197200d71343971087c6d89d53a0e24945063d4f4c4ae441d49fac758f` |
