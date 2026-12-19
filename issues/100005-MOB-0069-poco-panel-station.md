@@ -522,3 +522,13 @@ loader suites passed 76 and 61 tests respectively. AAVMF passed
 both updates, missing confirmation, modified payload fallback and
 fsck. Keep the issue open. Next allow one I/O reply, then stop
 before servicing another request.
+
+### Single RAM I/O comparison
+
+Use the B82 guard until the first I/O. Require idle GLINK TX and
+no queued service replies. Allow the RAM responder exactly once.
+Verify the success, method and transaction, submit the reply and
+drain local TX without dispatching any more requests. Record only
+the transfer direction and the existing counters. Reject early file
+traffic or unverified responses. Compare the panel with B82 and B80
+and return to the WCN-off slot over USB.

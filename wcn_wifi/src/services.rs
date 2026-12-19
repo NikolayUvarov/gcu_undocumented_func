@@ -172,6 +172,31 @@ impl<'a> Services<'a> {
         }
     }
 
+    // Consume the RAM responder at the first transfer. Report direction only after a matching success.
+    pub fn one_storage_io(&mut self, wire: &[u8], tx_busy: bool, replies: &mut Replies) -> Result<bool, ()> {
+        use crate::qcom_ipc::qmi;
+        if tx_busy || replies.front().is_some() || !self.before_io(wire)? { return Err(()); }
+        let (hdr, body) = qrtr::decode_packet(wire).map_err(|_| ())?;
+        let (req, fields) = qmi::TlvReader::parse(body).map_err(|_| ())?;
+        let write = match fields.find(2) {
+            Some([0]) => false,
+            Some([1]) => true,
+            _ => return Err(()),
+        };
+        let mut out = [0; RESPONSE];
+        let n = self.storage.take().ok_or(())?.respond(hdr.src_node, hdr.src_port, body, &mut out).ok_or(())?;
+        let data = out.get(..n).ok_or(())?;
+        let (ack, result) = qmi::TlvReader::parse(data).map_err(|_| ())?;
+        if ack.msg_type != qmi::MsgType::Response || ack.msg_id != req.msg_id || ack.txn_id != req.txn_id
+            || n != qmi::HEADER_SIZE + ack.len as usize || n != 14
+            || result.find_result() != Some(qmi::QmiResult::SUCCESS) {
+            return Err(());
+        }
+        self.router.on_rx(wire).map_err(|_| ())?;
+        replies.push(STORAGE_PORT, hdr.src_node, hdr.src_port, data).map_err(|_| ())?;
+        Ok(write)
+    }
+
     // Observe one further destination without serving or acknowledging another data packet.
     pub fn after_locator(&mut self, wire: &[u8], tx_busy: bool) -> Result<Option<FirstRequest>, ()> {
         self.next_packet(wire, tx_busy, self.storage.is_some())
