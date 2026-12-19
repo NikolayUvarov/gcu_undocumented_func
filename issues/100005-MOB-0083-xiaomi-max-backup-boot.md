@@ -189,6 +189,14 @@ Inspect the SDCC2 source clock and host initialization conditions
 before driving the bus. Keep the issue open for the first native
 read, the one-shot MIND path and return to Android.
 
+### SDCC2 source check (2026-12-19)
+
+The [twelfth boot](../docs/boards/xiaomi-mi-max3.md) fits XO bypass or
+divide by one. A gate alone is insufficient. Next exercise a bounded
+400 kHz source selection and restoration without the output gate,
+including an update timeout, before attempting any card command.
+Android and the complete card inventory returned unchanged.
+
 ## Related
 
 - [Mobile test stand](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md)
