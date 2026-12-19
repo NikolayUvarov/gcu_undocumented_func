@@ -770,3 +770,63 @@ fn panel_storage_timing_reads_an_exact_request_header_without_responding() {
         assert!(svc.router.next_ctrl(&mut packet).is_none());
     }
 }
+
+#[test]
+fn panel_storage_open_returns_exactly_one_ram_handle_and_never_moves_data() {
+    use rmtfs::BYTES;
+    for (path, handle) in [(b"/boot/modem_fs1", 1), (b"/boot/modem_fs2", 2)] {
+        let snapshot = vec![0x32; 2 * BYTES];
+        let mut scratch = vec![0; 2 * BYTES];
+        let window = std::rc::Rc::new(std::cell::RefCell::new(vec![0; BYTES]));
+        let mut fs = rmtfs::Storage::jr510_mpss(&snapshot, &mut scratch, SharedWindow(window.clone())).unwrap();
+        let mut svc = services::Services::new(Some(&mut fs)).unwrap();
+        let mut q = replies::Replies::EMPTY;
+        assert!(storage_hello(&mut svc, &mut q));
+        let mut packet = [0; 128];
+        let data = request(1, &[(1, path)]);
+        let n = qrtr::Router::new(0).encode_data(23, qrtr::LOCAL_NODE_AP, 14, true, &data, &mut packet).unwrap();
+        let wire = &packet[..n];
+        assert_eq!(svc.one_storage_open(wire, false, &mut q), Ok(true));
+        let (hdr, data) = qrtr::decode_packet(q.front().unwrap()).unwrap();
+        assert_eq!((hdr.src_port, hdr.dst_node, hdr.dst_port), (14, 0, 23));
+        let (r, result) = TlvReader::parse(data).unwrap();
+        assert_eq!((r.msg_type, r.txn_id, r.msg_id), (MsgType::Response, 42, 1));
+        assert_eq!(result.find_result(), Some(QmiResult::SUCCESS));
+        assert_eq!(result.find_u32(16), Some(handle));
+        q.sent();
+        assert!(q.front().is_none());
+        let n = svc.router.next_ctrl(&mut packet).unwrap().unwrap();
+        assert_eq!(qrtr::decode_packet(&packet[..n]).unwrap().0.pkt_type, qrtr::PKT_RESUME_TX);
+        for msg in [request(1, &[(1, b"/boot/modem_fs2")]), request(4, &[]), io(1, 0, &[[0, 0, 1]])] {
+            assert_eq!(svc.one_storage_open(&modem_packet(24, &msg), false, &mut q), Err(()));
+        }
+        assert!(window.borrow().iter().all(|&x| x == 0));
+        assert!(q.front().is_none() && svc.router.next_ctrl(&mut packet).is_none());
+    }
+}
+
+#[test]
+fn panel_storage_open_refuses_unexpected_fields_busy_or_non_open_before_dispatch() {
+    struct Trap;
+    impl services::ModemStorage for Trap {
+        fn respond(&mut self, _: u32, _: u32, _: &[u8], _: &mut [u8]) -> Option<usize> {
+            panic!("invalid OPEN reached RAM storage");
+        }
+    }
+    let mut trap = Trap;
+    let mut svc = services::Services::new(Some(&mut trap)).unwrap();
+    let mut q = replies::Replies::EMPTY;
+    assert!(storage_hello(&mut svc, &mut q));
+    let path = b"/boot/modem_fs1";
+    let open = request(1, &[(1, path)]);
+    for bad in [request(1, &[]), request(1, &[(1, b"/boot/modem_fs3")]), request(1, &[(2, path)]),
+        request(1, &[(1, path), (1, path)]), request(2, &[(1, path)]), request(4, &[(1, path)]),
+        io(1, 0, &[[0, 0, 1]]), [open.clone(), vec![0]].concat()] {
+        assert_eq!(svc.one_storage_open(&modem_packet(23, &bad), false, &mut q), Err(()));
+    }
+    assert_eq!(svc.one_storage_open(&modem_packet(0, &open), false, &mut q), Err(()));
+    assert_eq!(svc.one_storage_open(&modem_packet(23, &open), true, &mut q), Err(()));
+    assert!(q.front().is_none());
+    q.push(64, 0, 23, &[7]).unwrap();
+    assert_eq!(svc.one_storage_open(&modem_packet(23, &open), false, &mut q), Err(()));
+}
