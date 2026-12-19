@@ -666,7 +666,7 @@ class IdentifyTest(ReaderModel, RunningModel):
     build_image = staticmethod(build.identify_image)
     offsets = SetpointTest.offsets
 
-    def identify(self, code, commands, initial=None, completion=(1, 1), clock_model=None, output=True):
+    def identify(self, code, commands, initial=None, completion=(1, 1), clock_model=None, output=True, counter_hz=1000):
         high = 0x1f00000
         regs = {0x3e: 0, 0x2f: 0, 0x30: 0x40, 0x34: 0x20, 0x38: 0x10, 8: 0x88,
                 0x24: high, 0x29: 0, 0x240: 0, 0x10: 0x1aa}
@@ -696,7 +696,7 @@ class IdentifyTest(ReaderModel, RunningModel):
 
         def connect(cpu):
             InternalTest.connect(self, cpu)
-            cpu.reg_write(UC_ARM64_REG_W1, 1000)
+            cpu.reg_write(UC_ARM64_REG_W1, counter_hz)
 
         seq = [0, 1] + ([5, 1] if output else []) + [0, 0x201]
         self.sample(code, {SD + 0x2c: 0x203, PRESENT: 0}, observer=connect,
@@ -730,7 +730,7 @@ class IdentifyTest(ReaderModel, RunningModel):
             samples.append(i)
             return 7 if i in (1, 3) else value
 
-        self.identify(90, [0, 8], clock_model=delayed)
+        self.identify(90, [0, 8], clock_model=delayed, counter_hz=19200000)
         self.assertEqual(samples, [1, 2, 3, 4, 5])
 
     def test_command_failures(self):
