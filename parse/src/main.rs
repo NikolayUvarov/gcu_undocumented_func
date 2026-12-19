@@ -24,13 +24,21 @@ const IDLE_MS: u32 = 30_000; // a session's parser left alone this long ends
 static mut SCRATCH: [u8; parse::REQUEST_MAX] = [0; parse::REQUEST_MAX];
 // A JSON string's decoded bytes, as long as a text holds (100003-NET-0100): kept out of the stack too.
 static mut STRING: [u8; json::STRING_MAX] = [0; json::STRING_MAX];
+// HTML5 tokenizer + tree builder arena and reply buffers (5.2, 261-NET-0119, 255-COM-0008): all-zero `.bss` (`NOLOAD`),
+// kept out of both the disk image and the 64 KiB stack.
+static mut HTML_STATE: core::mem::MaybeUninit<mind::parse::html_whatwg::HtmlSessionState> = core::mem::MaybeUninit::zeroed();
+static mut HTML_PAGE_OUT: core::mem::MaybeUninit<parse::HtmlPage> = core::mem::MaybeUninit::zeroed();
+static mut HTML_ATTR_OUT: core::mem::MaybeUninit<parse::HtmlAttrPage> = core::mem::MaybeUninit::zeroed();
 
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
     let session = mind::process::args_str().split_whitespace().any(|a| a == "--session");
-    if !session { mind::println!("[PARSE] READY: HTTP RESPONSE AND REQUEST HEADS, RELEASE CHANNELS, BOOT MANIFESTS, MODEL MANIFESTS, JSON"); }
+    if !session { mind::println!("[PARSE] READY: HTTP RESPONSE AND REQUEST HEADS, RELEASE CHANNELS, BOOT MANIFESTS, MODEL MANIFESTS, JSON, HTML"); }
     let scratch = unsafe { &mut *core::ptr::addr_of_mut!(SCRATCH) };
     let string = unsafe { &mut *core::ptr::addr_of_mut!(STRING) };
+    let html_state = unsafe { (*core::ptr::addr_of_mut!(HTML_STATE)).assume_init_mut() };
+    let html_page_out = unsafe { (*core::ptr::addr_of_mut!(HTML_PAGE_OUT)).write(parse::HtmlPage::default()) };
+    let html_attr_out = unsafe { (*core::ptr::addr_of_mut!(HTML_ATTR_OUT)).write(parse::HtmlAttrPage::default()) };
     loop {
         // SLOT_INIT is SLOT_SERVICE: a session's endpoint is served the same way.
         let request = if session { Endpoint::SERVICE.recv_timeout(RECEIVED, IDLE_MS) } else { Endpoint::SERVICE.recv(RECEIVED) };
@@ -138,6 +146,73 @@ fn main(_info: &'static BootInfo) {
                     Error::Malformed
                 });
                 parse::reply_model(call, typed.as_ref().map_err(|e| *e))
+            }
+            Ok((parse::Request::HttpResponseExtra { head, index }, call)) => {
+                let typed = mind::parse::http_response_extra_record(head, index).map_err(|_| {
+                    if !session { mind::println!("[PARSE] REFUSED HTTP HEAD EXTRA FOR PID {}: MALFORMED ({} BYTES)", request.sender, head.len()); }
+                    Error::Malformed
+                });
+                parse::reply_http_response_extra(call, typed.as_ref().map_err(|e| *e))
+            }
+            Ok((parse::Request::Html { page, start }, call)) => {
+                html_state.parse_oneshot(page, false);
+                mind::parse::fill_html_page(&html_state.arena, start, html_page_out);
+                let reply = parse::reply_html(call, Ok(html_page_out));
+                if !session { html_state.arena.reset(); html_state.ready = false; }
+                reply
+            }
+            Ok((parse::Request::HtmlAttrs { page, start }, call)) => {
+                html_state.parse_oneshot(page, false);
+                mind::parse::fill_html_attr_page(&html_state.arena, start, html_attr_out);
+                let reply = parse::reply_html_attrs(call, Ok(html_attr_out));
+                if !session { html_state.arena.reset(); html_state.ready = false; }
+                reply
+            }
+            Ok((parse::Request::HtmlPiece { page, is_attr, index, offset }, call)) => {
+                html_state.parse_oneshot(page, false);
+                let typed = mind::parse::html_piece_record(&html_state.arena, is_attr, index, offset).ok_or_else(|| {
+                    if !session { mind::println!("[PARSE] REFUSED HTML PIECE FOR PID {}: OUT OF BOUNDS", request.sender); }
+                    Error::Malformed
+                });
+                let reply = parse::reply_html_piece(call, typed.as_ref().map_err(|e| *e));
+                if !session { html_state.arena.reset(); html_state.ready = false; }
+                reply
+            }
+            Ok((parse::Request::HtmlLoad { clear, more, chunk }, call)) => {
+                let typed = if !session {
+                    mind::println!("[PARSE] REFUSED HTML SESSION LOAD FOR PID {}: SHARED SERVICE KEEPS NO STATE", request.sender);
+                    Err(Error::Malformed)
+                } else {
+                    html_state.feed_chunk(clear, more, chunk).map_err(|_| Error::Malformed)
+                };
+                parse::reply_html_load(call, typed)
+            }
+            Ok((parse::Request::HtmlSession { start }, call)) => {
+                if !session || !html_state.ready {
+                    if !session { mind::println!("[PARSE] REFUSED HTML SESSION READ FOR PID {}: SHARED SERVICE KEEPS NO STATE", request.sender); }
+                    parse::reply_html_session(call, Err(Error::Malformed))
+                } else {
+                    mind::parse::fill_html_page(&html_state.arena, start, html_page_out);
+                    parse::reply_html_session(call, Ok(html_page_out))
+                }
+            }
+            Ok((parse::Request::HtmlSessionAttrs { start }, call)) => {
+                if !session || !html_state.ready {
+                    if !session { mind::println!("[PARSE] REFUSED HTML SESSION ATTRS FOR PID {}: SHARED SERVICE KEEPS NO STATE", request.sender); }
+                    parse::reply_html_session_attrs(call, Err(Error::Malformed))
+                } else {
+                    mind::parse::fill_html_attr_page(&html_state.arena, start, html_attr_out);
+                    parse::reply_html_session_attrs(call, Ok(html_attr_out))
+                }
+            }
+            Ok((parse::Request::HtmlSessionPiece { is_attr, index, offset }, call)) => {
+                let typed = if !session || !html_state.ready {
+                    if !session { mind::println!("[PARSE] REFUSED HTML SESSION PIECE FOR PID {}: SHARED SERVICE KEEPS NO STATE", request.sender); }
+                    Err(Error::Malformed)
+                } else {
+                    mind::parse::html_piece_record(&html_state.arena, is_attr, index, offset).ok_or(Error::Malformed)
+                };
+                parse::reply_html_session_piece(call, typed.as_ref().map_err(|e| *e))
             }
         };
     }
