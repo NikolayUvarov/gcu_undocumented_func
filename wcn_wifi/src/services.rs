@@ -71,6 +71,22 @@ impl<'a> Services<'a> {
         self.first_request(wire)
     }
 
+    // Inspect only the storage request envelope. The probe must never call respond or queue RESUME_TX.
+    pub fn storage_envelope(&mut self, wire: &[u8], tx_busy: bool) -> Result<Option<u16>, ()> {
+        use crate::qcom_ipc::qmi;
+        match self.after_locator(wire, tx_busy)? {
+            None => return Ok(None),
+            Some(FirstRequest::Storage) => {}
+            _ => return Err(()),
+        }
+        let (_, body) = qrtr::decode_packet(wire).map_err(|_| ())?;
+        let (header, _) = qmi::TlvReader::parse(body).map_err(|_| ())?;
+        if header.msg_type != qmi::MsgType::Request || qmi::HEADER_SIZE + header.len as usize != body.len() {
+            return Err(());
+        }
+        Ok(Some(header.msg_id))
+    }
+
     // Only the first locator request may add a reply on the private display probe.
     pub fn one_locator(&mut self, wire: &[u8], replies: &mut Replies, out: &mut [u8]) -> Result<bool, ()> {
         use crate::qcom_ipc::qmi;

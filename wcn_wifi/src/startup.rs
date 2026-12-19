@@ -33,7 +33,7 @@ pub enum Mode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PanelStop { None, Power, Link, Hello, Announce, Locator, AfterLocator, Discovery, Invalid }
+pub enum PanelStop { None, Power, Link, Hello, Announce, Locator, AfterLocator, StoragePause, Discovery, Invalid }
 
 // Reject misspelled panel trials before they can fall through to an ordinary radio probe.
 pub const fn panel_stop(probe: Option<&str>) -> PanelStop {
@@ -45,10 +45,16 @@ pub const fn panel_stop(probe: Option<&str>) -> PanelStop {
         b"panel-first-request" => PanelStop::Announce,
         b"panel-one-locator" => PanelStop::Locator,
         b"panel-after-locator" => PanelStop::AfterLocator,
+        b"panel-storage-pause" => PanelStop::StoragePause,
         b"panel-before-wlfw" => PanelStop::Discovery,
         [b'p', b'a', b'n', b'e', b'l', ..] => PanelStop::Invalid,
         _ => PanelStop::None,
     }
+}
+
+// Extend the no-dispatch observation past the former WLFW discovery time.
+pub fn storage_pause_ms(stop: PanelStop) -> Option<usize> {
+    matches!(stop, PanelStop::StoragePause).then_some(4_000)
 }
 
 pub fn panel_allowed(mode: Mode, slot_b: bool, trial: u32, bench: Option<&str>, usb: Option<&str>, mixed: bool) -> bool {
