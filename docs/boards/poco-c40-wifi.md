@@ -42,6 +42,10 @@ the boot record sequence and the signed channel timestamp version.
 | Dec 19 | A85 | USB default at 4.135 s, heartbeat accepted at 5.114 s. BOOT0 sequence 233 confirmed at 6.619 s with WCN off. Desktop visible at 18:01:39 and 18:03:10. |
 | Dec 19 | B86 | USB heartbeat at 189.389 s, BOOT1 sequence 236 confirmed at 189.643 s. Third RAM read reply at 9.244 s, no further dispatch, WCN exit at 9.275 s. Desktop visible at 18:40:09, 18:41:05 and 18:42:57. |
 | Dec 19 | A87 | USB default at 4.084 s, heartbeat accepted at 5.130 s. BOOT0 sequence 239 confirmed at 6.663 s with WCN off. Desktop visible at 18:48:41 and 18:50:17. |
+| Dec 19 | B88 | USB default at 3.096 s, heartbeat at 5.742 s. BOOT1 sequence 242 confirmed at 7.156 s. RAM reply 5 at 9.868 s, write mask 24, WCN exit at 9.895 s. Desktop visible at 20:12:12, dark at 20:12:21 and 20:13:33. |
+| Dec 19 | A89 | USB default at 4.076 s, heartbeat at 5.053 s. BOOT0 sequence 245 confirmed at 6.725 s. WCN off. Desktop visible at 20:17:45 and 20:19:07. |
+| Dec 19 | B90 | USB default at 3.092 s, heartbeat at 5.689 s. BOOT1 sequence 248 confirmed at 7.198 s. RAM reply 4 at 9.557 s, write mask 8, WCN exit at 9.588 s. Desktop visible at 20:26:18 and 20:27:40. |
+| Dec 19 | A91 | USB default at 3.054 s, heartbeat at 5.135 s. BOOT0 sequence 251 confirmed at 6.673 s. WCN off. Desktop visible at 20:31:42 and 20:33:03. |
 
 The raw logs stay local because they include unit identifiers. Uptime in
 the log and UTC from the external camera are separate clocks. Two
@@ -72,7 +76,7 @@ camera frames bound an observed change but cannot date a register write.
    replacement. B62 through A65 carry timestamp versions 48 through 51.
 4. Exercise the new trial, unconfirmed fallback, modified payload
    fallback and filesystem check on a disposable AAVMF volume. Each
-   transition from 61 through 87 passed. These checks cover the loader and
+   transition from 61 through 91 passed. These checks cover the loader and
    slots on the emulator. Confirm each physical install independently
    with [the USB updater](../../tools/jr510_uboot/effector_update.py),
    the matching manifest, slot record and completed operation.
@@ -105,7 +109,7 @@ stay disconnected, the route must be card 2 when Effector accepts the
 heartbeat, and the log must show no intervening wired link or loss of
 the lease. See the [route validator](../../tools/jr510_uboot/effector_update.py)
 and [station checks](../../issues/100005-MOB-0065-poco-station-service.md).
-On Dec 19, replaying the thirty-two original rings from B56 to A87
+On Dec 19, replaying the thirty-six original rings from B56 to A91
 through `check_route` in c4a02eab5 with `trial=True` accepted USB
 and rejected Wi-Fi for every boot. The panel
 diagnostics themselves do not expose a station.
@@ -256,3 +260,20 @@ photos give UTC hour, minute and second. See the table above for dates.
 | A87 USB ring | `12b87b707aed8e78f7628ed713610fe4cc6f94745de6db8a67d2fc99ec810477` |
 | poco-87frame-184815-184841.jpg | `9028c84ed0817761ccc5c13443d09c8d067200491048517aa18c4ecaf09cf279` |
 | poco-87frame-185011-185017.jpg | `a279eee77594a4c3dc299dc787a567cef377927df3011af84c345cafdf14e8d1` |
+| B88 USB ring | `c40c1e7128a34820bd66a1ca36866a57ab53614c2268529ceab94bec19708582` |
+| 87 to 88 AAVMF | `c45040f3c91004b57c04b4b7a8077e822a109fdb9ebfaa5ac93e2d56c9c6c9aa` |
+| poco-88frame-201133-201212.jpg | `70e1899e6a05ef3c7aa2465706bd5993fe76acb586c253d661c3cf7ec1690074` |
+| poco-88frame-201133-201221.jpg | `bd91d5e590fd95ede201249f88c0f5fbe66d0efd6de0595b8eb4d85f44bb6b4f` |
+| poco-88frame-201328-201333.jpg | `1ae99653c44060681e5b70eb6d1a19e8e374f67df7f26646e1ced0299a5cf793` |
+| A89 USB ring | `b494904c117f95a9fed537d50d9b853b34d079e91872aa699254bd61f3d8af64` |
+| 88 to 89 AAVMF | `05d1184da424aef5eb28b02c57b5b1e9435523c092c20ef17df25efca54da010` |
+| poco-89frame-201705-201745.jpg | `81684f041fd8f77a159a24d818b0a438bc18593e6c38677b124e8ee43a7e2253` |
+| poco-89frame-201901-201907.jpg | `40167ff7117c51d47f279372fb8237904dd23aba2667763d0ea140f6f5a15c24` |
+| B90 USB ring | `78430a46d92222318af62c38a2e05a68b7b8ba591091a32f6f0cf03f24fa3b9d` |
+| 89 to 90 AAVMF | `7e1fa8814e096dd6c822f2b123ce5566ef86b2090646ec1b63bcc57152b3cf68` |
+| poco-90frame-202540-202618.jpg | `41339cb02b9f6a80ac941a4351d96c59c1128bda9f4383ae0990359414b6b08f` |
+| poco-90frame-202735-202740.jpg | `b50e9a759c6dba419d30e4bdfaf55440fa9a1bc391f0d053618466e1560ee194` |
+| A91 USB ring | `9381b8f686adeabc53ace6392774ee7a849262fbeca3fc7afc918d657ff881c6` |
+| 90 to 91 AAVMF | `0c6a7a56f0752afc9442bddcc00b41db6e1e6e826502867de8b6c2c5292372cd` |
+| poco-91frame-203102-203142.jpg | `33c31b7e523e4a55499bae89528711f33d146809affa897045a8361246527d07` |
+| poco-91frame-203258-203303.jpg | `dc7c2fba8770dbd7e71c5ae35c62c8b9e861b7a811f1b96c661a71683d285863` |

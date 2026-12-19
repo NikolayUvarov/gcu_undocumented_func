@@ -574,3 +574,17 @@ confirmation or modified payload, followed by fsck. All 32 saved
 trial rings passed the USB route check and failed the wireless one.
 Keep open for the remaining replies, station association and a
 verified wireless Effector heartbeat.
+
+### Fourth and fifth replies (2026-12-19)
+
+The panel went dark on B88 after five RAM replies. B90 still showed
+the desktop after four. See the [board log](../docs/boards/poco-c40-wifi.md)
+for USB confirmations through A91. The first A89 emulator pass was
+interrupted. Its rerun passed. Duplicate staging during A91 packaging
+was checked against a fresh unpack before retry. The completed four
+transitions all passed AAVMF trial, unconfirmed and modified fallback,
+and fsck. All 36 saved rings matched USB only. No cable-free trial yet.
+
+Compare the local PLL supply readings before and after the fifth reply
+and repeat the four-reply control if needed. Treat the fifth reply as
+a comparison point only. Retain independent recovery via USB.
