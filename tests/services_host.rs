@@ -189,7 +189,10 @@ fn the_proxy_starts_last_before_the_shell_after_its_broker_and_can_be_turned_off
     // whose client it holds when tls runs. Turning the broker off turns the proxy off.
     let units = units();
     assert_eq!(at(&units, "unred"), at(&units, "nvt_ts") + 1);
-    assert_eq!(at(&units, "shell"), at(&units, "unred") + 1);
+    // 178-KRN-0341 part B: a733_npu after unred, the shell right after it; configurable.
+    assert_eq!(at(&units, "a733_npu"), at(&units, "unred") + 1);
+    assert_eq!(at(&units, "shell"), at(&units, "a733_npu") + 1);
+    assert!(configurable("a733_npu"));
     assert!(at(&units, "unred") > at(&units, "netpolicy") && at(&units, "unred") > at(&units, "tls"));
     assert!(configurable("unred"));
     assert!(NEEDS.contains(&("unred", "netpolicy")));

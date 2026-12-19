@@ -100,8 +100,13 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "a client of spmi_pmic badged for the PON block and GPIO 5, read only; input; the DSI host's page for the backlight; polled",
     "the POCO C40's ssi1 page and GPIO block page (U-Boot opened ssi1's clocks and pins); data/firmware/novatek/ read-only; input; polled",
     "the flow of program unred (its lines and a proxy-only line's loopback listening grant); a TLS client with the right to the device certificate when tls runs; a read-only scope of data/unred/",
+    "with npu-job only: the A733 NPU's page after init powered, reset and clocked it; its line, SPI 65; a 64 KiB pool below 4 GiB; its own endpoint for npu.wit",
     "screen; process control; input; the serial line"];
 const CLIENT: u8 = CAP_WRITE | CAP_GRANT;
+// Whether the A733's R_PPU gate was off before init powered the NPU, to put it back so at the stop (178-KRN-0341).
+static NPU_R_PPU_OFF: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+// a733_npu's pool: commands, descriptor, coefficients, input and output regions, a guard (178-DRV-0154).
+const A733_NPU_POOL_BYTES: usize = 0x10000;
 // DMA buffer sizes of the drivers; the regions are minted once and survive driver restarts.
 const SERVICE_QUOTA: u16 = 256; // tasks and endpoints init keeps for the services and their restarts (issue 171)
 const AHCI_DMA_BYTES: usize = 128 * 1024; // commands, FIS and a 64 KiB data buffer
@@ -766,6 +771,12 @@ impl Init {
                 }
             }
         }
+        // The NPU stopped by its clocks, resets and domain before its pool is cleared or lent again (178-KRN-0341 part B).
+        if unit_name(index) == "a733_npu" && self.npu_power(false).is_err() {
+            self.quarantined[index] = true;
+            mind::println!("[INIT] A733 NPU NOT STOPPED: POOL RETAINED, NO RESTART");
+            return Err(Error::Other(ERR_BUSY));
+        }
         if unit_name(index) == "a733_gmac" {
             let bar = self.plans[index].as_ref().and_then(|p| p.grants.list[..p.grants.count].iter().find(|g| g.child as usize == SLOT_DEV0)).map(|g| g.own as usize);
             if !bar.is_some_and(hardware::halt_a733_gmac) {
@@ -924,11 +935,27 @@ impl Init {
         })
     }
 
+    // The A733's NPU powered, its resets released and clocked (on), or stopped with R_PPU put back as found (off), by
+    // a733_npu's checked list (178-KRN-0341 part B).
+    fn npu_power(&self, on: bool) -> Result<()> {
+        let b = self.nodes.a733_npu.ok_or(Error::NotFound)?;
+        let at = |block| match block { a733_npu::Block::RCcu => b.r_ccu, a733_npu::Block::Pck => b.pck, a733_npu::Block::Ccu => b.ccu };
+        let io = |w: a733_npu::Write| node_update(at(w.block), w.offset, w.mask, w.value);
+        let done = if on {
+            a733_npu::power_on(io, || { mind::time::sleep(1); }).map(|r| NPU_R_PPU_OFF.store(r.r_ppu_off, core::sync::atomic::Ordering::Relaxed))
+        } else {
+            let restore = a733_npu::Restore { r_ppu_off: NPU_R_PPU_OFF.load(core::sync::atomic::Ordering::Relaxed) };
+            a733_npu::power_off(io, || { mind::time::sleep(1); }, restore)
+        };
+        done.map_err(|why| { mind::println!("[INIT] A733 NPU {}: {:?}", if on { "NOT POWERED" } else { "NOT STOPPED" }, why); Error::Other(ERR_BUSY) })
+    }
+
     // The A733's NPU with link.conf's `npu-identity` (178-KRN-0341): powered, its resets released and clocked by the kernel's
     // masked writes from a733_npu's list, its identity read through its page held for that moment, then stopped again, as
     // no service has it yet. Each step's readback is checked; any failure stops what started.
     fn npu_identity(&self) {
-        let Some(b) = self.nodes.a733_npu.filter(|_| self.link_word("npu-identity")) else { return };
+        // With `npu-job` the NPU is a733_npu's: its read is the service's, not init's.
+        let Some(b) = self.nodes.a733_npu.filter(|_| self.link_word("npu-identity") && !self.link_word("npu-job")) else { return };
         let at = |block| match block { a733_npu::Block::RCcu => b.r_ccu, a733_npu::Block::Pck => b.pck, a733_npu::Block::Ccu => b.ccu };
         let io = |w: a733_npu::Write| node_update(at(w.block), w.offset, w.mask, w.value);
         let before: [u32; 4] = [(a733_npu::Block::Pck, a733_npu::PWSR), (a733_npu::Block::Ccu, 0xb00), (a733_npu::Block::Ccu, 0xb04), (a733_npu::Block::RCcu, 0x1ac)]
@@ -2103,6 +2130,26 @@ impl Init {
                 let Some(flow) = self.flow(&mut minted, "unred") else { return Err(Error::NotFound) };
                 grants.add(SLOT_NETWORK, flow, CLIENT);
                 if self.present("tls") { self.lend(&mut grants, SLOT_TLS, "tls")?; }
+            }
+            // The A733's NPU (178-KRN-0341 part B, for 178-DRV-0154's service), only with link.conf's `npu-job`: init powers,
+            // resets and clocks it by a733_npu's checked list, then lends its page, its line (SPI 65, 205-KRN-0398) and a 64 KiB
+            // pool below 4 GiB (uncached: the tree has no dma-coherent), and keeps its endpoint for idl/npu.wit. A grant that
+            // fails stops the NPU again. Its MMU stays off, so a733_npu is in the TCB for memory (the A733 profile).
+            "a733_npu" => {
+                let b = self.nodes.a733_npu.filter(|_| self.link_word("npu-job")).ok_or(Error::NotFound)?;
+                if self.npu_power(true).is_err() { return Err(Error::NotFound); }
+                let page = match minted.mint(PLATFORM_MMIO, b.npu, 0) { Ok(p) => p, Err(e) => { let _ = self.npu_power(false); return Err(e); } };
+                grants.add(SLOT_DEV0, page, 0);
+                // A line the kernel refuses leaves the service polling, said once.
+                match minted.mint(PLATFORM_NODE_IRQ, b.npu, 0) {
+                    Ok(line) => grants.add(SLOT_IRQ, line, 0),
+                    Err(e) => mind::println!("[INIT] a733_npu: SPI 65 NOT LENT ({:?}): THE SERVICE POLLS", e),
+                }
+                let pool = match self.dma(index, A733_NPU_POOL_BYTES) { Ok(p) => p, Err(e) => { let _ = self.npu_power(false); return Err(e); } };
+                grants.copy(SLOT_MEM, pool, 0);
+                let server = match self.server(&mut minted, name) { Ok(s) => s, Err(e) => { let _ = self.npu_power(false); return Err(e); } };
+                grants.add(SLOT_SERVICE, server, ALL);
+                let _ = core::fmt::Write::write_str(&mut args, "vip9000nanodi pid=0x1000003b");
             }
             // The SSH server (112-NET-0072): the flow the policy gives program `sshd`, whose listening grant names its port;
             // keystore's client for `ssh-host` alone (the device key signs each key exchange and stays in keystore); a writable
