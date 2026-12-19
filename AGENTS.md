@@ -133,6 +133,12 @@ The tracks — codes, ranges, directories, owners, branches, statuses and starti
    A later request for the same branch replaces an earlier one that was not answered yet.
 4. **Waits for the answer** in `LANDING/`: `**Landed:**` or `**Returned:**` with the reason. It never pushes code to `main` itself, and never gates for `main` having moved.
 
+**When rounds run** (the maintainer's decision, 2026-12-19):
+- one round a day, when requests wait, and none on a day without them;
+- a round for an urgent or blocking request may run besides, but no more than three rounds a day in all.
+
+Requests that come meanwhile wait for the next round.
+
 **A landing round** (`scripts/land.sh`):
 
 1. **`queue`:** the requests not answered yet, oldest first.
@@ -143,7 +149,11 @@ The tracks — codes, ranges, directories, owners, branches, statuses and starti
    - The candidate is published on the integrator's branch (`claude/KRN-landing`) for the machines.
 3. **`gate`:** every group of `scripts/ci_local.sh --list`, once, on the candidate's exact tree.
    - The groups run in parallel over the Effector machines (presets `full`, and `no-i9` while another gate loads i9).
+   - The quick checks run first, then the longest groups.
    - A group that failed runs once more, alone, before the gate is called red ([docs/effector.md](docs/effector.md), section 1).
+     - No other group starts while it waits.
+     - If it fails again, the gate stops red at once, and the rest is not run.
+     - This is the maintainer's decision of 2026-12-19; `scripts/land.py` does it from 000-KRN-0419 on.
    - The checks run on the gate's machines (the maintainer's decision, 2026-12-09): GitHub's CI is not waited for, since its runners have
      taken no job since that morning. So the gate's groups hold every check of `.github/workflows/ci.yml`: the aarch64 USB image
      (000-KRN-0336), the network benchmark and the clean tree after the build (000-KRN-0338, in the landing queue).
@@ -197,6 +207,8 @@ The maintainer or the owning track reviews it, and the integrator lands it throu
 **A maintainer's machine can run the gate continuously.** `scripts/ci_watch.sh` fetches `origin` every 10 minutes. It tests each new commit of `main`, and of every other branch merged with `main`, and keeps a history in `~/.cache/mind-ci-watch/history.log`. Run it with `--once` for a single pass.
 
 **The maintainer's remote machines (Effector).** Builds and tests on the maintainer's machines go through Effector, which several agents share: long work runs one operation at a time for each track in the machine's queues, each track has a directory and a `TMPDIR` of its own there, nothing runs detached, and no machine is rebooted. Machines are added and their queues fill: before each batch of work, look at which are free (`GET /api/v1/endpoints`, their active operations) and choose the one that suits the work best. How to use them is in [docs/effector.md](docs/effector.md) (Russian: [docs/effector_RU.md](docs/effector_RU.md)).
+- **Long work runs under a queue reservation**, renewed while it runs.
+- **The reservation is a guard against a forgotten one, not a limit on the work.** By default it leaves unrenewed work two hours at most, and nothing may fail because a run took longer than an hour ([docs/effector.md](docs/effector.md), rule 3).
 
 ## 5. Working next to other tracks
 
