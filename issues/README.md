@@ -288,7 +288,6 @@ Tracks work in parallel; open tracks can be taken now. Their codes, ranges, owne
 | [100005-MOB-0078](100005-MOB-0078-panelgrid-tool.md) | Standalone panelgrid, live commands and camera measurements on phones and monitors | `MOB` | P1 | APP-0213, KRN-0413 and EFF-0049, integration pending | H / 100005, G |
 | [100005-MOB-0079](100005-MOB-0079-poco-card-recovery.md) | POCO C40 FAT16 divergence after staging | `MOB` | P1 | Recovered, cause and cold restart pending | H / 100005 |
 | [100005-MOB-0080](100005-MOB-0080-poco-wallpaper-area.md) | Keep POCO wallpaper information above the status line | `MOB` | P1 | 31 confirmed then superseded, APP review and layout check pending | H / 100005 |
-| [100005-MOB-0084](100005-MOB-0084-poco-relay-reboots.md) | Keep the POCO USB relay available across healthy reboots | `MOB` | P1 | In progress | H / 100005 |
 | [100005-MOB-0083](100005-MOB-0083-mi-max2-oxygen.md) | Xiaomi Mi Max 2 backup and removable boot assessment | `MOB` | P1 | Waiting for handset access |
 | [100005-MOB-0031](100005-MOB-0031-poco-c40-log-over-usb.md) | The POCO C40's log back to LEG9 over USB with no hands: MIND-LOG 1 in the ramoops range a warm reset keeps, U-Boot's `mind_log` and fastboot `upload`, its gadget with the stock IDs and bulk OUT on endpoint 8, `run-on-phone.sh --log`; the kernel's writer asked of KRN | `MOB` | P1 | KRN: the kernel's lasting log | H / 100005 |
 | [100005-MOB-0040](100005-MOB-0040-u-boot-marks-the-dwc2-set-up-for-the-host.md) | U-Boot marks the POCO C40's DWC2 `mind,usb-host` in MIND's tree when it set it up for the host role, so that init lends it only then (for DRV's 100005-DRV-0151) | `MOB` | P1 | 100005-MOB-0031 | H / 100005 |
@@ -694,6 +693,7 @@ Requests that wait for a track to number them: [requests-BLT.md](requests-BLT.md
 
 | № | Task | Result |
 |---|---|---|
+| [100005-MOB-0084](../issues-done/100005-MOB-0084-poco-relay-reboots.done) | Keep the POCO USB relay available across healthy reboots | Reset the consecutive failure counter after a sustained clean run. Eight model starts, one physical reconnect on A69. |
 | [100004-MOB-0082](../issues-done/100004-MOB-0082-the-boards-knowledge.done) | What MOB learned on the H5 and the Zero 3, in the knowledge base | two board pages and `knowledge/24` on `main`; seven chip files in `hwdocs/`; the first-boot page corrected; contradictions listed in the resolution |
 | [100005-MOB-0081](../issues-done/100005-MOB-0081-poco-effector-update.done) | Signed Effector upgrades on the paired POCO | B30 to A35 over USB with automatic reboot and confirmation. Wi-Fi remains in MOB-0045. |
 | [104000-PRX-0006](../issues-done/104000-PRX-0006-proxy-check-guest-clock-in-utc.done) | `proxy_check`'s guest clock in UTC, so the test CA's certificates are valid on a host west of UTC | `rtc="utc"` and `tls`'s log in the assertion; `TZ=America/Denver` failed before and passed after on LEG9 (x86_64, aarch64); the aarch64 network group on pcu in round 247; landed `6fea3f119` (2026-12-17); `knowledge/23` |

@@ -1,6 +1,6 @@
-# 100005-MOB-0084 — Keep the paired relay through successful POCO slot upgrades
+# 100005-MOB-0084 — Keep the paired relay through successful POCO slot upgrades — done
 
-**Type:** host tooling · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-19) · **Blocked by:** none · **Roadmap:** H / 100005 · **Constitution:** MC-9.1, MC-12.1, MC-12.3
+**Type:** host tooling · **Owner:** MOB · **Priority:** P1 · **Status:** done (2026-12-19) · **Blocked by:** none · **Roadmap:** H / 100005 · **Constitution:** MC-9.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -27,4 +27,13 @@ device deadline, the fixed session deadline and routing stay unchanged.
 ## Related
 
 - [Paired update tooling](../tools/jr510_uboot/README.md)
-- [Phone record](../docs/boards/poco-c40-external-power.md)
+- [USB relay record](../docs/boards/poco-c40-usb-relay.md)
+
+## Resolution
+
+343788627 keeps independent lifetime and consecutive failure counters.
+All 24 loader tool tests passed on the host, including the eight-run
+model, rapid clean exits, failures and fixed lifetime. One physical
+WSL detach on A69 recovered the route in 4.010 seconds. A fresh Effector
+log request succeeded. The [record](../docs/boards/poco-c40-usb-relay.md)
+separates the physical observation from the model.
