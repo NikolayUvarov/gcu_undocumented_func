@@ -67,6 +67,11 @@
 //! the grant reads it (`grant-proxy`), so a client sends its requests through the proxy and no other file names it. A
 //! grant outside the mode, the proxy's own and the Effector agent's have none. The grant still reaches only what its
 //! rules name: in the mode, the proxy on loopback.
+//! 2.16 (264-NET-0117): name resolution under a browsing grant, and a grant bound to its task. A grant with a browsing
+//! rule (address 0, TCP) may call `resolve` through the stack's configured resolver (`policy-resolver` from the policy's
+//! `resolver` line, else the default card's DNS server on 53), while raw UDP (`udp-open`, `udp-send`) stays `denied`
+//! unless granted by its own rule. The broker ties a grant to its task (`policy-bind`, 0 while a package helper's grant
+//! waits for its PID), and a service taking a lent flow (`tls`) checks its owner (`grant-owner`).
 #![allow(clippy::all, unused_imports, unused_mut, unused_variables)]
 use crate::abi::*;
 use crate::ipc::{Endpoint, Received};
@@ -76,7 +81,7 @@ use super::codec::{self, List, Reader, Text, Wire, Writer};
 use super::wire::{self, Call, Reject};
 
 pub const PACKAGE: &str = "mind:socket";
-pub const VERSION: (u8, u8, u8) = (2, 15, 0);
+pub const VERSION: (u8, u8, u8) = (2, 16, 0);
 const MAJOR: usize = 2;
 
 /// Why a request failed.
@@ -775,6 +780,37 @@ pub fn grant_proxy(endpoint: Endpoint) -> Result<core::result::Result<Proxy, Err
     Ok(Ok({ let mut r = Reader::new(&buffer.as_slice()[..length]); <Proxy as Wire>::decode(&mut r).filter(|_| r.done()).ok_or(SysError::Invalid)? }))
 }
 
+/// Registers the policy's DNS resolver for `resolve` with `server` 0 (`address` 0 and `port` 0: none, the default
+/// card's DNS server on 53; policy badge, 2.16). `invalid`: `address` 0 with a non-zero `port`, `port` 0 with a
+/// non-zero `address`, or an address in 127.0.0.0/8.
+pub fn policy_resolver(endpoint: Endpoint, address: u32, port: u16) -> Result<core::result::Result<(), Error>> {
+    let words = [37 | MAJOR << 8 | ((address) as usize) << 16 | ((port) as usize) << 48, 0];
+    let reply = wire::call(endpoint, words, None)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    wire::check_reply(&reply, [0, 0], false)?;
+    Ok(Ok(()))
+}
+
+/// Ties grant `badge` to task `pid` (`0`: a package helper's grant waiting for its task, refused until bound;
+/// policy badge, 2.16). `not-found`: no grant with that badge.
+pub fn policy_bind(endpoint: Endpoint, badge: u16, pid: u64) -> Result<core::result::Result<(), Error>> {
+    let words = [38 | MAJOR << 8 | ((badge) as usize) << 16, ((pid) as usize) << 0];
+    let reply = wire::call(endpoint, words, None)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    wire::check_reply(&reply, [0, 0], false)?;
+    Ok(Ok(()))
+}
+
+/// The PID the caller's grant is bound to (`0`: unbound; `u64::MAX`: waiting for its task; 2.16), so a service
+/// taking a lent flow (`tls`) checks who owns it. `denied`: not a live grant's badge.
+pub fn grant_owner(endpoint: Endpoint) -> Result<core::result::Result<u64, Error>> {
+    let words = [39 | MAJOR << 8, 0];
+    let reply = wire::call(endpoint, words, None)?;
+    if let Some(code) = wire::enum_error(&reply)? { return Ok(Err(Error::from_code(code).ok_or(SysError::Invalid)?)); }
+    let _ = wire::check_reply(&reply, [0x0, 0xffffffffffffffff], false)?;
+    Ok(Ok(wire::field(&reply, 1, 0, 64) as u64))
+}
+
 /// Size of the scratch buffer `decode` copies a request into (the largest request).
 pub const REQUEST_MAX: usize = 4102;
 
@@ -817,6 +853,9 @@ pub enum Request<'a> {
     TcpOpened { socket: u32 },
     PolicyProxy { badge: u16, proxy: Proxy },
     GrantProxy,
+    PolicyResolver { address: u32, port: u16 },
+    PolicyBind { badge: u16, pid: u64 },
+    GrantOwner,
 }
 
 /// Checks a received message against the schema (MC-2.4): method, major version, unused bits, capability kind, and
@@ -1076,6 +1115,18 @@ pub fn decode<'a>(request: &Received, cap: usize, scratch: &'a mut [u8; REQUEST_
             if !r.done() { return Err(Reject::Invalid); }
             Ok((Request::GrantProxy, call))
         }
+        37 => {
+            wire::body(request, cap, [0xffffffffffff0000, 0x0], CAP_KIND_NONE, false)?;
+            Ok((Request::PolicyResolver { address: wire::field(&words, 0, 16, 32) as u32, port: wire::field(&words, 0, 48, 16) as u16 }, Call::words(request, cap)))
+        }
+        38 => {
+            wire::body(request, cap, [0xffff0000, 0xffffffffffffffff], CAP_KIND_NONE, false)?;
+            Ok((Request::PolicyBind { badge: wire::field(&words, 0, 16, 16) as u16, pid: wire::field(&words, 1, 0, 64) as u64 }, Call::words(request, cap)))
+        }
+        39 => {
+            wire::body(request, cap, [0x0, 0x0], CAP_KIND_NONE, false)?;
+            Ok((Request::GrantOwner, Call::words(request, cap)))
+        }
         _ => { wire::discard(request, cap); Err(Reject::Invalid) }
     }
 }
@@ -1223,4 +1274,16 @@ pub fn reply_policy_proxy(call: Call, value: core::result::Result<(), Error>) ->
 pub fn reply_grant_proxy(call: Call, value: core::result::Result<&Proxy, Error>) -> Result<()> {
     let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
     wire::reply_buffer(call, |w| value.encode(w))
+}
+pub fn reply_policy_resolver(call: Call, value: core::result::Result<(), Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::finish(call, [0, 0])
+}
+pub fn reply_policy_bind(call: Call, value: core::result::Result<(), Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::finish(call, [0, 0])
+}
+pub fn reply_grant_owner(call: Call, value: core::result::Result<u64, Error>) -> Result<()> {
+    let value = match value { Ok(value) => value, Err(error) => return wire::reply_code(call, error as usize) };
+    wire::finish(call, [0, ((value) as usize) << 0])
 }

@@ -222,8 +222,14 @@ fn check(text: &str) -> mind::sys::Result<Result<(), socket::Error>> {
             Ok(handle) => { let sent = socket::udp_send(STACK, handle, address, port, b"mind")?; let _ = socket::close(STACK, handle); sent }
             Err(error) => Err(error),
         },
+        "udp-open" => socket::udp_open(STACK, a.parse().unwrap_or(0))?.map(|handle| { let _ = socket::close(STACK, handle); }),
         "ping" => socket::ping(STACK, address, 1000)?.map(drop),
         "dns" => socket::resolve(STACK, a, 0, 0, 3000)?.map(drop),
+        "dns-at" => socket::resolve(STACK, a, ipv4(b).unwrap_or(0), c.parse().unwrap_or(0), 3000)?.map(drop),
+        "resolve-tcp" => match socket::resolve(STACK, a, 0, 0, 3000)? {
+            Ok(resolved) => socket::tcp_connect(STACK, resolved, port, 3000)?.map(|handle| { let _ = socket::close(STACK, handle); }),
+            Err(error) => Err(error),
+        },
         "hold" => return hold(address, port, c.parse().unwrap_or(10)),
         // A request's first line only, so the connection has moved bytes and a web server waits for the rest; left
         // open for a later `sockets`.

@@ -19617,6 +19617,7 @@ def net_suite(args, disk):
     world_country_check(args)
     fresh_radio_check(args)
     browse_check(args)
+    browse_package_helper_check(args)
     print("PASS: VirtIO network card and network stack in ring 3: DHCP, ping, DNS, TCP/HTTP, refused connection, "
           "flow grants of the policy broker (allowed, denied, no policy, dropped at exit, revoked, a host name resolved at the grant), two cards on two networks "
           "(a driver instance and an interface each, routes by network, one driver restarted with its own card), "
@@ -20285,6 +20286,103 @@ def browse_check(args):
           "by the stack, and was refused another port and two private addresses; a question at run time, put to the user "
           "by the shell (000-APP-0120), was taken down when its program ended, refused by N, allowed for one connection by O, "
           "for the rest of the run by S and as a line of the policy by A, and refused when no one answered it in 60 s", flush=True)
+
+
+def browse_package_helper_check(args):
+    """264-NET-0117: a `browse <package>/<helper> public tcp 80` grant resolves names through the configured resolver and
+    connects to public hosts without a `dns` line; raw `UdpOpen`, raw UDP to the resolver, `resolve` at another server,
+    and TCP to a resolved private address are refused (`Denied`); a second program in the same signed package (`bpkg/other`)
+    and a bare boot-disk program (`helper`) without the line get no grant and are refused both resolution and connection."""
+    if not raw_tools():
+        print("SKIP: the package helper browsing grant check needs mtools", flush=True)
+        return
+    import app_package
+    arch = "aarch64" if args.arch == "aarch64" else "x86_64"
+    program = (ROOT / IMAGE / "netcheck.elf").read_bytes()
+    public = sign_manifest.public_key(app_package.TEST_SEED)
+
+    # Host DNS responder reachable at 11.0.2.2 on the 11.0.2.0/24 user network: `pub.mind.test` -> 11.0.2.80 (public),
+    # `priv.mind.test` -> 10.0.2.2 (private, refused by browse TCP under MC-11.6).
+    dns = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    dns.bind(("127.0.0.1", 0))
+    dns_port = dns.getsockname()[1]
+
+    def serve_dns():
+        while True:
+            try:
+                data, peer = dns.recvfrom(512)
+            except OSError:
+                return
+            end = 12
+            while end < len(data) and data[end] != 0:
+                end += data[end] + 1
+            end += 5
+            qname = data[12:end - 5]
+            ip_bytes = (bytes([11, 0, 2, 80]) if qname == b"\x03pub\x04mind\x04test"
+                        else bytes([10, 0, 2, 2]) if qname == b"\x04priv\x04mind\x04test" else None)
+            ans = data[:2] + bytes([0x81, 0x80 if ip_bytes else 0x83]) + data[4:6] + (b"\x00\x01" if ip_bytes else b"\x00\x00") + b"\x00" * 4 + data[12:end]
+            if ip_bytes:
+                ans += b"\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04" + ip_bytes
+            dns.sendto(ans, peer)
+    threading.Thread(target=serve_dns, daemon=True).start()
+
+    policy = f"resolver 11.0.2.2:{dns_port}\nbrowse bpkg/helper public tcp 80 600 1000000\n".encode()
+    network = "user,id=n0,net=11.0.2.0/24,guestfwd=tcp:11.0.2.80:80-cmd:cat"
+    try:
+        with tempfile.TemporaryDirectory(prefix="smoke-browse-pkg-", dir=ROOT / IMAGE) as temp:
+            where = Path(temp) / "packages" / "bpkg" / "1"
+            where.mkdir(parents=True)
+            (where / "helper.elf").write_bytes(program)
+            (where / "other.elf").write_bytes(program)
+            manifest = app_package.manifest(where, "bpkg", 1, arch, 0, public)
+            (where / "MANIFEST").write_bytes(manifest)
+            (where / "MANIFEST.SIG").write_bytes(sign_manifest.sign(app_package.TEST_SEED, app_package.PREFIX + manifest))
+            extra = {
+                "netpolicy.txt": policy,
+                "helper.elf": program,
+                "data/effector/policy": f"effector-policy 1\nagent off\npackage-key bpkg {public.hex()}\n".encode(),
+                "data/apps/bpkg/current": b"1\n",
+            }
+            for path in where.iterdir():
+                extra[f"data/apps/bpkg/1/{path.name}"] = path.read_bytes()
+            image, _, _ = raw_fat_image(Path(temp), extra=extra)
+            vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, extra=["-nic", "none", "-netdev", network, "-device", "virtio-net-pci,netdev=n0"])
+            try:
+                require(vm.service_logs("netstack", "[NETSTACK] DHCP"), "[NETSTACK] DHCP 11.0.2.15/24")
+                # 1. bpkg/helper resolves pub.mind.test and connects over TCP 80; private resolved address, UdpOpen, raw UDP, and unconfigured DNS server are Denied.
+                out = vm.command(
+                    f"run data/apps/bpkg/helper.elf resolve-tcp:pub.mind.test:80 resolve-tcp:priv.mind.test:80 "
+                    f"udp-open:0 udp:11.0.2.2:{dns_port} dns-at:pub.mind.test:11.0.2.80:53",
+                    timeout=60,
+                )
+                require_all(
+                    out,
+                    "NETCHECK resolve-tcp:pub.mind.test:80 OK",
+                    "NETCHECK resolve-tcp:priv.mind.test:80 Denied",
+                    "NETCHECK udp-open:0 Denied",
+                    f"NETCHECK udp:11.0.2.2:{dns_port} Denied",
+                    "NETCHECK dns-at:pub.mind.test:11.0.2.80:53 Denied",
+                )
+                require(vm.service_logs("netstack", "11.0.2.80:80"), "BROWSES A NEW PUBLIC HOST 11.0.2.80:80 (1 SO FAR)")
+                require(vm.service_logs("netpolicy", "TO bpkg/helper"), "TO bpkg/helper: 1 RULES, BROWSING ANY PUBLIC ADDRESS, 600 S, 1000000 BYTES")
+                # 2. Second program of the same package without the browse line is refused both resolution and connection.
+                out_other = vm.command("run data/apps/bpkg/other.elf dns:pub.mind.test tcp:11.0.2.80:80 udp-open:0", timeout=30)
+                require_all(
+                    out_other,
+                    "NETWORK FOR bpkg/other: NoPolicy",
+                    "NETCHECK dns:pub.mind.test NO GRANT",
+                    "NETCHECK tcp:11.0.2.80:80 NO GRANT",
+                    "NETCHECK udp-open:0 NO GRANT",
+                )
+                # 3. A boot-disk program of the same stem (`helper.elf`) cannot claim `bpkg/helper`'s grant either.
+                out_bare = vm.command("helper dns:pub.mind.test tcp:11.0.2.80:80", timeout=30)
+                require_all(out_bare, "NETWORK FOR helper: NoPolicy", "NETCHECK dns:pub.mind.test NO GRANT", "NETCHECK tcp:11.0.2.80:80 NO GRANT")
+            finally:
+                vm.close()
+    finally:
+        dns.close()
+    print("PASS: package helper browsing grant (264-NET-0117): bpkg/helper resolved pub.mind.test and connected without a dns line, "
+          "refused UdpOpen, raw UDP, another resolver and a private resolved host, while sibling bpkg/other and bare helper were refused both", flush=True)
 
 
 def late_attach_check(args):

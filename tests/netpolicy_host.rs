@@ -36,10 +36,40 @@ fn browsing_lines() {
     assert_eq!((program, &ports[..count], seconds, bytes), ("www", &[80u16, 443][..], Some(3600), Some(1000000)));
     let (_, ports, count, seconds, bytes) = browse_line("BROWSE www PUBLIC TCP 443").unwrap();
     assert_eq!((&ports[..count], seconds, bytes), (&[443u16][..], None, None));
+    // 264-NET-0117: a package's named helper (<package>/<helper>), up to 63 bytes, without .elf.
+    let (helper, ports, count, seconds, bytes) = browse_line("browse ladybird/RequestServer public tcp 80,443 7200 5000000").unwrap();
+    assert_eq!((helper, &ports[..count], seconds, bytes), ("ladybird/RequestServer", &[80u16, 443][..], Some(7200), Some(5000000)));
+    let (sub, ports, count, _, _) = browse_line("browse bpkg/bin/net-helper_1 public tcp 80").unwrap();
+    assert_eq!((sub, &ports[..count]), ("bpkg/bin/net-helper_1", &[80u16][..]));
     for refused in ["browse www public udp 53", "browse www private tcp 80", "browse www public tcp 0", "browse www public tcp 80,80",
                     "browse www public tcp 1,2,3,4,5", "browse www public tcp 80 soon", "browse www public tcp 80 1 2 3", "browse",
-                    "browse thisnameistoolongforone public tcp 80", "www public tcp 80", "browse www public tcp"] {
+                    "browse thisnameistoolongforone public tcp 80", "www public tcp 80", "browse www public tcp",
+                    "browse pkg/ public tcp 80", "browse /helper public tcp 80", "browse -pkg/helper public tcp 80",
+                    "browse pkg/.. public tcp 80", "browse pkg/a/../b public tcp 80", "browse pkg//helper public tcp 80",
+                    "browse pkg/helper.elf public tcp 80", "browse pkg/HELPER.ELF public tcp 80",
+                    "browse a23456789012345678901234567890123/helper public tcp 80",
+                    "browse a2345678901234567890123456789012/h234567890123456789012345678901 public tcp 80"] {
         assert!(browse_line(refused).is_none(), "{}", refused);
+    }
+}
+
+#[test]
+fn package_helper_program_identity() {
+    // 264-NET-0117: only paths under data/apps/<package>/ get <package>/<helper>; boot-disk or other paths never carry `/`.
+    use network::program_identity;
+    let id = |p: &str| { let mut buf = [0u8; 64]; program_identity(p, &mut buf).map(String::from) };
+    assert_eq!(id("netcheck").as_deref(), Some("netcheck"));
+    assert_eq!(id("NETCHECK.ELF").as_deref(), Some("netcheck"));
+    assert_eq!(id("data/link/netcheck.elf").as_deref(), Some("netcheck"));
+    assert_eq!(id("data/bpkg/helper.elf").as_deref(), Some("helper"));
+    assert_eq!(id("data/apps/ladybird/RequestServer.elf").as_deref(), Some("ladybird/requestserver"));
+    assert_eq!(id("data/apps/ladybird/12/RequestServer.elf").as_deref(), Some("ladybird/requestserver"));
+    assert_eq!(id("data/apps/bpkg/helper").as_deref(), Some("bpkg/helper"));
+    assert_eq!(id("data/apps/bpkg/1/other").as_deref(), Some("bpkg/other"));
+    for invalid in ["", "abcdefghijklmnopq", "data/apps/", "data/apps/bpkg", "data/apps/bpkg/", "data/apps/-bad/helper",
+                    "data/apps/UPPER/helper", "data/apps/bpkg/..", "data/apps/bpkg/1/..", "data/apps/bpkg//helper",
+                    "data/apps/bpkg/.elf", &format!("data/apps/{}/m", "x".repeat(52))] {
+        assert_eq!(id(invalid), None, "{invalid}");
     }
 }
 

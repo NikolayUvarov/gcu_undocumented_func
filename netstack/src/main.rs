@@ -384,6 +384,8 @@ struct Stack {
     listeners: [Option<Listener>; SOCKETS],
     // The machine's name, sent in DHCP (000-NET-0050).
     name: name::Name,
+    // The policy's DNS resolver (`resolver A.B.C.D[:PORT]`, socket.wit 2.16); None uses the default card's DNS on 53.
+    resolver: Option<(u32, u16)>,
     lo: Lo,
 }
 
@@ -472,7 +474,7 @@ impl Link {
 impl Stack {
     fn new() -> Self {
         Self { links: [const { None }; CARDS], tried: [0; CARDS], turn: turn::Turn::new(), minute: 0, counted: [[0; 5]; CARDS], slots: [None; SOCKETS], generations: [0; SOCKETS], waiting: Vec::new(), closing: Vec::new(),
-               sequence: 0, next_port: EPHEMERAL, default: None, off: 0, preferred: None, listeners: [const { None }; SOCKETS], name: name::Name::new(), lo: Lo::new() }
+               sequence: 0, next_port: EPHEMERAL, default: None, off: 0, preferred: None, listeners: [const { None }; SOCKETS], name: name::Name::new(), resolver: None, lo: Lo::new() }
     }
 
     fn link(&mut self, index: usize) -> &mut Link { self.links[index].as_mut().expect("sockets live only on present links") }
@@ -979,9 +981,24 @@ impl Stack {
         Ok((link, handle, ident, sequence, now_ms() + timeout.clamp(100, 30_000) as u64))
     }
 
+    fn set_resolver(&mut self, address: u32, port: u16) -> Result<(), Error> {
+        if address == 0 && port == 0 { self.resolver = None; return Ok(()); }
+        if address == 0 || port == 0 || loopback(address) { return Err(Error::Invalid); }
+        self.resolver = Some((address, port));
+        Ok(())
+    }
+
+    fn configured_resolver(&self) -> (u32, u16) { self.resolver.unwrap_or((self.dns(), 53)) }
+
     fn resolve(&mut self, name: &str, server: u32, port: u16, timeout: u32) -> Result<(usize, SocketHandle, u16, u64), Error> {
         let primary = self.route(0).ok_or(Error::NoNetwork)?;
-        let server = if server != 0 { server } else { u32::from(self.link(primary).dns.ok_or(Error::NoNetwork)?) };
+        let (server, port) = if server != 0 {
+            (server, if port == 0 { 53 } else { port })
+        } else if let Some((addr, cfg_port)) = self.resolver {
+            (addr, if port == 0 { cfg_port } else { port })
+        } else {
+            (u32::from(self.link(primary).dns.ok_or(Error::NoNetwork)?), if port == 0 { 53 } else { port })
+        };
         if loopback(server) { return Err(Error::Unreachable); }
         let link = self.route(server).ok_or(Error::NoNetwork)?;
         let id = mind::time::rdtsc() as u16;
@@ -990,7 +1007,7 @@ impl Stack {
         let mut socket = Self::udp_socket();
         let local = self.port();
         socket.bind(local).map_err(|_| Error::Limit)?;
-        socket.send_slice(&query[..len], IpEndpoint::new(ip(server), if port == 0 { 53 } else { port })).map_err(|_| Error::Again)?;
+        socket.send_slice(&query[..len], IpEndpoint::new(ip(server), port)).map_err(|_| Error::Again)?;
         Ok((link, self.sockets(link).add(socket), id, now_ms() + timeout.clamp(100, 30_000) as u64))
     }
 
@@ -1162,6 +1179,9 @@ impl Stack {
         for index in 0..SOCKETS { if self.slots[index].is_some_and(|s| s.owner.1 == badge) { self.free(index); closed += 1; } }
         closed
     }
+    fn close_owner(&mut self, owner: (u64, u16)) {
+        for index in 0..SOCKETS { if self.slots[index].is_some_and(|s| s.owner == owner) { self.free(index); } }
+    }
     fn sockets_of(&self, badge: u16) -> u32 { self.slots.iter().flatten().filter(|s| s.owner.1 == badge).count() as u32 }
 
     // Parks a call that waits for the network; it is answered from `poll`.
@@ -1256,7 +1276,8 @@ fn main(_info: &'static BootInfo) {
             // A grant's question and its answer (socket.wit 2.8): asked by the grant, read and answered by the broker.
             socket::Request::Ask { host, port, why } => {
                 let result = match policy::access(badge) {
-                    Access::Grant(grant) => policy.alive(grant, now).and_then(|()| questions.ask(grant, host.as_str(), port, why.as_str()).map_err(refusal)),
+                    Access::Grant(grant) => policy.check_caller(grant, owner.0, true, now)
+                        .and_then(|()| questions.ask(grant, host.as_str(), port, why.as_str()).map_err(refusal)),
                     _ => Err(Error::Denied),
                 };
                 let _ = socket::reply_ask(call, result); continue;
@@ -1267,7 +1288,10 @@ fn main(_info: &'static BootInfo) {
                     questions::State::Allowed(address) => socket::Ruling { state: socket::QuestionState::Allowed, address },
                     questions::State::Refused => socket::Ruling { state: socket::QuestionState::Refused, address: 0 },
                 };
-                let result = match policy::access(badge) { Access::Grant(grant) => questions.asked(grant, id).map(ruling).map_err(refusal), _ => Err(Error::NotFound) };
+                let result = match policy::access(badge) {
+                    Access::Grant(grant) => policy.check_caller(grant, owner.0, true, now).and_then(|()| questions.asked(grant, id).map(ruling).map_err(refusal)),
+                    _ => Err(Error::NotFound),
+                };
                 let _ = socket::reply_asked(call, result.as_ref().map_err(|e| *e)); continue;
             }
             socket::Request::Questions => {
@@ -1282,7 +1306,10 @@ fn main(_info: &'static BootInfo) {
             }
             // A grant's own rules (socket.wit 2.10): a service the policy gives its servers learns them (111-NET-0057).
             socket::Request::GrantRules => {
-                let result = match policy::access(badge) { Access::Grant(grant) => policy.rules(grant, now), _ => Err(Error::Denied) };
+                let result = match policy::access(badge) {
+                    Access::Grant(grant) => policy.check_caller(grant, owner.0, true, now).and_then(|()| policy.rules(grant, now)),
+                    _ => Err(Error::Denied),
+                };
                 let _ = socket::reply_grant_rules(call, result); continue;
             }
             // A grant's host names (socket.wit 2.12): set by the broker, read by the grant (111-NET-0074).
@@ -1295,7 +1322,10 @@ fn main(_info: &'static BootInfo) {
                 let _ = socket::reply_policy_add(call, result); continue;
             }
             socket::Request::GrantNames => {
-                let result = match policy::access(badge) { Access::Grant(grant) => policy.names(grant, now), _ => Err(Error::Denied) };
+                let result = match policy::access(badge) {
+                    Access::Grant(grant) => policy.check_caller(grant, owner.0, true, now).and_then(|()| policy.names(grant, now)),
+                    _ => Err(Error::Denied),
+                };
                 let _ = socket::reply_grant_names(call, result); continue;
             }
             // Where a grant's proxy listens (socket.wit 2.15): set by the broker in the proxy-only mode, read by the grant (104000-NET-0121).
@@ -1304,8 +1334,26 @@ fn main(_info: &'static BootInfo) {
                 let _ = socket::reply_policy_proxy(call, result); continue;
             }
             socket::Request::GrantProxy => {
-                let result = match policy::access(badge) { Access::Grant(grant) => policy.proxy(grant, now), _ => Err(Error::Denied) };
+                let result = match policy::access(badge) {
+                    Access::Grant(grant) => policy.check_caller(grant, owner.0, true, now).and_then(|()| policy.proxy(grant, now)),
+                    _ => Err(Error::Denied),
+                };
                 let _ = socket::reply_grant_proxy(call, result.as_ref().map_err(|e| *e)); continue;
+            }
+            // The policy's resolver and a grant's task binding (socket.wit 2.16, 264-NET-0117).
+            socket::Request::PolicyResolver { address, port } => {
+                let result = if matches!(policy::access(badge), Access::Policy) { stack.set_resolver(address, port) } else { Err(Error::Denied) };
+                let _ = socket::reply_policy_resolver(call, result); continue;
+            }
+            socket::Request::PolicyBind { badge: grant, pid } => {
+                let result = if matches!(policy::access(badge), Access::Policy) {
+                    policy.bind(grant, pid).map(|displaced| if let Some(old) = displaced { stack.close_owner((old, grant)); })
+                } else { Err(Error::Denied) };
+                let _ = socket::reply_policy_bind(call, result); continue;
+            }
+            socket::Request::GrantOwner => {
+                let result = match policy::access(badge) { Access::Grant(grant) => policy.owner(grant, now), _ => Err(Error::Denied) };
+                let _ = socket::reply_grant_owner(call, result); continue;
             }
             socket::Request::Decide { id, address, allowed, once } => {
                 let result = if !matches!(policy::access(badge), Access::Policy) { Err(Error::Denied) } else {
@@ -1321,7 +1369,9 @@ fn main(_info: &'static BootInfo) {
             _ => {}
         }
         // Flow requests: the operator may do anything, a grant what its rules name, nobody else anything.
-        let dns = stack.dns();
+        let configured = stack.configured_resolver();
+        let direct = !matches!(decoded, socket::Request::TcpOpen { .. } | socket::Request::TcpOpened { .. } | socket::Request::TcpSend { .. }
+                               | socket::Request::TcpReceive { .. } | socket::Request::TcpListen { .. } | socket::Request::TcpAccept { .. } | socket::Request::Close { .. });
         let allowed = match policy::access(badge) {
             Access::Operator => Ok(()),
             // The broker reads the DNS server and looks up the host names of the policy (socket.wit 2.3).
@@ -1329,21 +1379,19 @@ fn main(_info: &'static BootInfo) {
             // And it takes the cards its `card N off` lines name out of use (socket.wit 2.11).
             Access::Policy => if matches!(decoded, socket::Request::Config | socket::Request::Resolve { .. } | socket::Request::Prefer { .. } | socket::Request::Cards
                                           | socket::Request::Withdraw { .. } | socket::Request::Withdrawn) { Ok(()) } else { Err(Error::Denied) },
-            Access::Grant(_) if matches!(decoded, socket::Request::Interfaces | socket::Request::Cards | socket::Request::Withdrawn) => Ok(()),
-            Access::Grant(_) if matches!(decoded, socket::Request::Prefer { .. } | socket::Request::Withdraw { .. }) => Err(Error::Denied),
-            Access::Grant(_) if matches!(decoded, socket::Request::Offload { .. }) => Err(Error::Denied),
+            Access::Grant(_) if matches!(decoded, socket::Request::Prefer { .. } | socket::Request::Withdraw { .. } | socket::Request::Offload { .. }) => Err(Error::Denied),
             Access::Nothing => Err(Error::Denied),
-            Access::Grant(grant) => match &decoded {
-                socket::Request::Config => Ok(()),
+            Access::Grant(grant) => policy.check_caller(grant, owner.0, direct, now).and_then(|()| match &decoded {
+                socket::Request::Config | socket::Request::Interfaces | socket::Request::Cards | socket::Request::Withdrawn => Ok(()),
                 socket::Request::Ping { address, .. } | socket::Request::PingWith { address, .. } => policy.allows(grant, Protocol::Icmp, *address, 0, now),
-                socket::Request::Resolve { server, port, .. } => policy.allows(grant, Protocol::Udp, if *server != 0 { *server } else { dns }, if *port != 0 { *port } else { 53 }, now),
+                socket::Request::Resolve { server, port, .. } => policy.allows_resolve(grant, *server, *port, configured, now),
                 socket::Request::UdpOpen { .. } => policy.allows(grant, Protocol::Udp, 0, 0, now),
                 socket::Request::UdpSend { address, port, .. } => policy.allows(grant, Protocol::Udp, *address, *port, now),
                 socket::Request::TcpConnect { address, port, .. } | socket::Request::TcpOpen { address, port } => policy.allows(grant, Protocol::Tcp, *address, *port, now),
                 socket::Request::TcpListen { port, .. } => policy.may_listen(grant, *port, now),
                 socket::Request::Close { .. } => Ok(()),
                 _ => policy.alive(grant, now),
-            },
+            }),
         };
         match allowed {
             Err(error) => {
@@ -1403,6 +1451,9 @@ fn refuse(request: socket::Request, call: wire::Call, error: Error) -> mind::sys
         socket::Request::TcpOpened { .. } => socket::reply_tcp_opened(call, Err(error)),
         socket::Request::PolicyProxy { .. } => socket::reply_policy_proxy(call, Err(error)),
         socket::Request::GrantProxy => socket::reply_grant_proxy(call, Err(error)),
+        socket::Request::PolicyResolver { .. } => socket::reply_policy_resolver(call, Err(error)),
+        socket::Request::PolicyBind { .. } => socket::reply_policy_bind(call, Err(error)),
+        socket::Request::GrantOwner => socket::reply_grant_owner(call, Err(error)),
     }
 }
 

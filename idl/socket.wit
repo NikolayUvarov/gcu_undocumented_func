@@ -66,7 +66,12 @@
 /// the grant reads it (`grant-proxy`), so a client sends its requests through the proxy and no other file names it. A
 /// grant outside the mode, the proxy's own and the Effector agent's have none. The grant still reaches only what its
 /// rules name: in the mode, the proxy on loopback.
-package mind:socket@2.15.0;
+/// 2.16 (264-NET-0117): name resolution under a browsing grant, and a grant bound to its task. A grant with a browsing
+/// rule (address 0, TCP) may call `resolve` through the stack's configured resolver (`policy-resolver` from the policy's
+/// `resolver` line, else the default card's DNS server on 53), while raw UDP (`udp-open`, `udp-send`) stays `denied`
+/// unless granted by its own rule. The broker ties a grant to its task (`policy-bind`, 0 while a package helper's grant
+/// waits for its PID), and a service taking a lent flow (`tls`) checks its owner (`grant-owner`).
+package mind:socket@2.16.0;
 
 interface socket {
     /// Why a request failed.
@@ -217,4 +222,14 @@ interface socket {
     policy-proxy: func(badge: u16, proxy: proxy) -> result<_, error>;
     /// Where the caller's own grant's proxy listens (2.15); both 0 when it has none. `denied`: not a live grant's badge.
     grant-proxy: func() -> result<proxy, error>;
+    /// Registers the policy's DNS resolver for `resolve` with `server` 0 (`address` 0 and `port` 0: none, the default
+    /// card's DNS server on 53; policy badge, 2.16). `invalid`: `address` 0 with a non-zero `port`, `port` 0 with a
+    /// non-zero `address`, or an address in 127.0.0.0/8.
+    policy-resolver: func(address: u32, port: u16) -> result<_, error>;
+    /// Ties grant `badge` to task `pid` (`0`: a package helper's grant waiting for its task, refused until bound;
+    /// policy badge, 2.16). `not-found`: no grant with that badge.
+    policy-bind: func(badge: u16, pid: u64) -> result<_, error>;
+    /// The PID the caller's grant is bound to (`0`: unbound; `u64::MAX`: waiting for its task; 2.16), so a service
+    /// taking a lent flow (`tls`) checks who owns it. `denied`: not a live grant's badge.
+    grant-owner: func() -> result<u64, error>;
 }

@@ -309,6 +309,13 @@ impl Service {
 
     fn attach(&mut self, flow: usize, pid: u64) -> Result<u32, Error> {
         if !self.room(pid) { return Err(Error::Limit); }
+        // A flow grant bound to another task (socket.wit 2.16, 264-NET-0117) may not be attached here (MC-3.1, MC-3.8).
+        if let Ok(Ok(owner)) = wire::with_timeout(100, || socket::grant_owner(Endpoint(flow))) {
+            if owner != 0 && owner != pid {
+                mind::println!("[TLS] PID {}: ATTACH REFUSED: THE FLOW GRANT BELONGS TO PID {} (MC-3.1)", pid, owner);
+                return Err(Error::Denied);
+            }
+        }
         // A child of the lent capability: the client's revocation removes it too.
         let flow = ipc::mint(flow, u8::MAX, 0, 0).map_err(|_| Error::Limit)?;
         let id = self.number();
