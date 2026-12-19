@@ -2,7 +2,7 @@
 
 A narrow test of the AArch64 entry path on Xiaomi **nitrogen**. See the
 [board evidence](../../docs/boards/xiaomi-mi-max3.md) for the exact MIUI
-release, addresses and limits. There is no phone transport here.
+release, addresses and limits. The [Android companion](once/README.md) can confirm one operation for a connected PC.
 
 Build with Python 3, GNU binutils for aarch64-linux-gnu and dtc. The tests
 also need fdtget and qemu-system-aarch64.

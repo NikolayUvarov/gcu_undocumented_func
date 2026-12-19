@@ -1,0 +1,43 @@
+# Confirm one Mi Max 3 RAM trial from Android
+
+The APK presents the pending operation on a connected phone. The
+trusted PC prepares the payload and controls USB. This is a lab tool
+for [100005-MOB-0083](../../../issues/100005-MOB-0083-xiaomi-max-backup-boot.md).
+The only live operation currently defined is the read-only SDCC2 pad
+probe. There is no MIND kernel target yet.
+
+Build with a JDK, zip, Android platform 34 and Build Tools 34.0.0. Set
+`ONCE_KEYSTORE` to the absolute path of a private lab keystore and
+`ONCE_KEY_PASSWORD` to the matching key and store password. Keep both
+outside the repository. Use a new output path for each build.
+
+```sh
+bash build.sh /tmp/nitrogen-once.apk
+adb -s "$serial" install /tmp/nitrogen-once.apk
+adb -s "$serial" shell am start -n os.mindcore.nitrogen.once/.Launcher
+python3 -B confirm.py --serial "$serial" --mode preview
+```
+
+The preview only checks the round trip. Open the app first, review the
+operation, tap the button and confirm in the dialog. The host must
+receive the matching approval within 55 seconds. The phone discards an
+unused request after 60 seconds or process exit. Dismissing the dialog
+leaves the request unapproved. A disconnected PC cannot collect it.
+A second PC process cannot reuse an old approval. ADB is trusted.
+This is an interaction guard, not protection against a compromised PC.
+
+On the bench, run `confirm.py --mode pads --serial "$serial"` immediately
+before the existing host pad trial, with the same ADB tool and serial.
+Only a zero exit from this specific invocation may start that trial.
+Never chain preview to a device operation. Recheck product, USB identity,
+unlocked state and the known [pad image hash](../../../docs/boards/xiaomi-mi-max3.md)
+in the host runner. It uses a single FASTBOOT RAM download. No permanent
+boot selection is stored. Windows may need elevation for the temporary
+FASTBOOT share. The helper alone cannot reboot the phone.
+
+The app has no network, file or reboot permissions. Android reserves
+[REBOOT](https://developer.android.com/reference/android/Manifest.permission#REBOOT)
+for system use. The provider requires DUMP and checks the shell UID via
+[Binder](https://developer.android.com/reference/android/os/Binder#getCallingUid()).
+Check the host logic with `python3 -B test_confirm.py`. A preview on
+an emulator does not establish compatibility with MIUI.
