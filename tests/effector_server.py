@@ -621,9 +621,9 @@ class EffectorFixture:
             return copy.deepcopy(self.results.get(command_id))
 
     def publish(self, data, *, command_id=None, package_id=None, bundle=False):
-        limit = BUNDLE_LIMIT if bundle and command_id is not None else FILE_LIMIT
+        limit = BUNDLE_LIMIT if bundle else FILE_LIMIT
         if (command_id is None) == (package_id is None) or not isinstance(data, bytes) or len(data) > limit:
-            raise ValueError("one fixture file id and at most 1 MiB (a command's bundle: 64 MiB) required")
+            raise ValueError("one fixture file id and at most 1 MiB (a bundle or large package: 64 MiB) required")
         name = command_id if command_id is not None else package_id
         if not (identifier(name) if command_id is not None else package_identifier(name)):
             raise ValueError("invalid fixture file id")

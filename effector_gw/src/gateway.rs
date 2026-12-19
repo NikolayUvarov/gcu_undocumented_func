@@ -509,7 +509,7 @@ impl Gateway {
         if self.out.is_some() || self.inc.is_some() { self.audited(m, Some(o), &request, "busy", "refused"); return Err(Fail::Busy); }
         let Some(sha) = unhex(sha256) else { self.audited(m, Some(o), &request, "malformed", "refused"); return Err(Fail::Malformed) };
         self.admit(m, badge, o, &request, Some(Ask::Packages(size)))?;
-        // Read whole in memory at the commit: a larger archive is refused before a byte comes.
+        // Streamed from `.incoming.zip` at the commit (264-UPD-0058): an archive past ARCHIVE_MAX is refused before a byte comes.
         if size > package::ARCHIVE_MAX { let _ = self.audited(m, Some(o), &request, "unsupported", "larger than the gateway takes"); return Err(Fail::Unsupported); }
         let handle = self.handle();
         self.inc = Some(Incoming { handle, command: String::from(o.command), size, sha256: sha, written: 0, sink: Sink::Package { operation, hash: Sha256::new() } });

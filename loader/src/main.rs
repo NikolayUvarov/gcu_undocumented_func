@@ -105,9 +105,14 @@ struct Installed { name: FixedBuf<32>, file: FixedBuf<64>, dir: FixedBuf<64>, ve
 
 fn refused(path: &str, why: &str) -> Error { mind::println!("[LOADER] {}: NOT RUN: {}", path, why); Error::Rights }
 
-// What a path under data/apps/ stands for: `<name>/<file>` is the current version's, `<name>/<version>/<file>` must be it.
+// What a path under apps: (264-UPD-0058) or data/apps/ stands for: `<name>/<file>` is the current version's,
+// `<name>/<version>/<file>` must be it. When `apps:` (MIND APPS) is mounted, installed packages live on `apps:` alone.
 fn installed(path: &str) -> Result<Option<Installed>, Error> {
-    let Some(rest) = path.strip_prefix(APPS) else { return Ok(None) };
+    let from_apps_vol = path.starts_with("apps:");
+    let Some(rest) = path.strip_prefix("apps:").or_else(|| path.strip_prefix(APPS)) else { return Ok(None) };
+    let on_apps = fs::Dir::root("apps").is_ok();
+    if from_apps_vol && !on_apps { return Err(refused(path, "NO apps: VOLUME")); }
+    let base = if on_apps { "apps:" } else { APPS };
     let (name, rest) = rest.split_once('/').ok_or_else(|| refused(path, "NOT data/apps/<name>/<file>"))?;
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     let (version, file) = match rest.split_once('/') { Some((v, f)) if digits(v) => (Some(v), f), _ => (None, rest) };
@@ -116,15 +121,15 @@ fn installed(path: &str) -> Result<Option<Installed>, Error> {
         return Err(refused(path, "NOT data/apps/<name>/<file>"));
     }
     let mut current_path = FixedBuf::<64>::new();
-    let _ = write!(current_path, "{}{}/current", APPS, name);
+    let _ = write!(current_path, "{}{}/current", base, name);
     let mut text = [0u8; 24];
     let read = File::open(current_path.as_str()).ok().and_then(|f| f.read_at(0, &mut text).ok()).unwrap_or(0);
     let current = core::str::from_utf8(&text[..read]).unwrap_or("").trim();
     let number = current.parse::<u64>().ok().filter(|_| digits(current)).ok_or_else(|| refused(path, "NO current VERSION"))?;
     if version.is_some_and(|v| v != current) { return Err(refused(path, "NOT THE CURRENT VERSION")); }
-    if APPS.len() + name.len() + current.len() + file.len() + 2 > 63 { return Err(refused(path, "PATH TOO LONG")); }
+    if base.len() + name.len() + current.len() + file.len() + 2 > 63 { return Err(refused(path, "PATH TOO LONG")); }
     let mut app = Installed { name: FixedBuf::new(), file: FixedBuf::new(), dir: FixedBuf::new(), version: number };
-    let _ = (write!(app.name, "{}", name), write!(app.file, "{}", file), write!(app.dir, "{}{}/{}/", APPS, name, current));
+    let _ = (write!(app.name, "{}", name), write!(app.file, "{}", file), write!(app.dir, "{}{}/{}/", base, name, current));
     Ok(Some(app))
 }
 
@@ -154,8 +159,11 @@ fn check_installed(path: &str, app: &Installed, image: &[u8], flags: u32, memory
     let mut count = 0;
     for key in policy.keys_for(app.name.as_str()).take(APP_KEYS) { trusted[count].key = *key; count += 1; }
     let manifest = apppkg::verify_prefixed(&signed.as_slice()[..length], &signature, &trusted[..count], APP_ARCH, u64::MAX, None, false).map_err(|e| {
-        let mut why = FixedBuf::<48>::new();
-        let _ = write!(why, "MANIFEST REFUSED ({:?})", e);
+        let mut why = FixedBuf::<96>::new();
+        match e {
+            apppkg::Error::Version1 => { let _ = write!(why, "MANIFEST REFUSED ({})", e); }
+            other => { let _ = write!(why, "MANIFEST REFUSED ({:?})", other); }
+        }
         refused(path, why.as_str())
     })?;
     if manifest.name != app.name.as_str() || manifest.version != app.version { return Err(refused(path, "MANIFEST OF ANOTHER NAME OR VERSION")); }
@@ -170,7 +178,7 @@ fn check_installed(path: &str, app: &Installed, image: &[u8], flags: u32, memory
 // application's (data/apps/) the current version's.
 fn open(name: &[u8]) -> Result<(File, FixedBuf<NAME_MAX>, Option<Installed>), Error> {
     let mut path = FixedBuf::<64>::new();
-    if !name.contains(&b'/') { let _ = write!(path, "{}", apps_dir()); }
+    if !name.contains(&b'/') && !name.contains(&b':') { let _ = write!(path, "{}", apps_dir()); }
     path_for(name, &mut path)?;
     let app = installed(path.as_str())?;
     if let Some(app) = &app { path = FixedBuf::new(); let _ = write!(path, "{}{}", app.dir.as_str(), app.file.as_str()); }
