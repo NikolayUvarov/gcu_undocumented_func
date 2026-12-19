@@ -161,7 +161,9 @@ fn main(info: &'static BootInfo) {
     const ONE_OPEN: bool = AFTER_OPEN || matches!(PANEL, startup::PanelStop::StorageOpen);
     const AFTER_LOCATOR: bool = ONE_OPEN || matches!(PANEL, startup::PanelStop::AfterLocator | startup::PanelStop::StoragePause);
     const ONE_LOCATOR: bool = AFTER_LOCATOR || matches!(PANEL, startup::PanelStop::Locator);
-    const BEFORE_WLFW: bool = ONE_LOCATOR || BEFORE_QRTR || HELLO_ONLY || ANNOUNCE_ONLY || matches!(PANEL, startup::PanelStop::Discovery);
+    const BEFORE_TFTP: bool = matches!(PANEL, startup::PanelStop::BeforeTftp);
+    const TRACE_SERVICES: bool = BEFORE_TFTP || matches!(PANEL, startup::PanelStop::Discovery);
+    const BEFORE_WLFW: bool = ONE_LOCATOR || BEFORE_QRTR || HELLO_ONLY || ANNOUNCE_ONLY || TRACE_SERVICES;
     let rpm_only = matches!(PANEL, startup::PanelStop::Power);
     let panel_trial = rpm_only || BEFORE_WLFW;
     if matches!(PANEL, startup::PanelStop::Invalid) || panel_trial && !startup::panel_allowed(
@@ -433,7 +435,7 @@ fn main(info: &'static BootInfo) {
             } else if let Some(packet) = scratch.replies.front() {
                 match mpss_glink.send(&mut mpss_link, ch, packet) {
                     Ok(()) => {
-                        if matches!(PANEL, startup::PanelStop::Discovery) { trace.submitted(packet); }
+                        if TRACE_SERVICES { trace.submitted(packet); }
                         scratch.replies.sent();
                         if ONE_LOCATOR {
                             if ONE_OPEN && locator_sent {
@@ -458,6 +460,10 @@ fn main(info: &'static BootInfo) {
                 }
                 if svc.node != 0 || svc.port == 0 || svc.port >= qcom_ipc::qrtr::PORT_CTRL { return false; }
                 // End the paired panel observation before the first WLAN firmware request.
+                if BEFORE_TFTP {
+                    mind::println!("{} W5: PANEL WLFW BEFORE TFTP, INCONCLUSIVE", TAG);
+                    return false;
+                }
                 if BEFORE_WLFW {
                     mind::println!("{} W5: PANEL WLFW DISCOVERED, NO WLFW REQUEST OR RADIO", TAG);
                     return false;
@@ -613,6 +619,20 @@ fn main(info: &'static BootInfo) {
                     }
                     return false;
                 }
+                if BEFORE_TFTP {
+                    match services.before_tftp(&scratch.rx_copy[..len]) {
+                        Ok(false) => {}
+                        result => {
+                            if result == Ok(true) {
+                                mind::println!("{} W5: PANEL FIRST TFTP, NO DISPATCH, QUEUED={} BUSY={}", TAG,
+                                    scratch.replies.front().is_some(), mpss_glink.tx_busy());
+                            } else {
+                                mind::println!("{} W5: PANEL TFTP CHECK INCONCLUSIVE", TAG);
+                            }
+                            return false;
+                        }
+                    }
+                }
                 let incoming = services.receive(&scratch.rx_copy[..len], &mut scratch.replies);
                 if let Err(e) = incoming {
                     mind::println!("{} W5: QRTR STORAGE STOPPED {:?}", TAG, e);
@@ -630,10 +650,10 @@ fn main(info: &'static BootInfo) {
                         if let Ok(rlen) = servloc.handle(payload, &mut scratch.qmi_buf) {
                             reply(dst_port, src_node, src_port, &scratch.qmi_buf[..rlen]);
                         }
-                    } else if dst_port == tftp::DEFAULT_PORT && has_firmware {
+                    } else if !BEFORE_TFTP && dst_port == tftp::DEFAULT_PORT && has_firmware {
                         tftp_srv.handle_listen(&mut store, dst_port, src_node, src_port, payload,
                             &mut scratch.tftp_buf, || services.router.alloc_port(), reply);
-                    } else if tftp_srv.has_session(dst_port) && has_firmware {
+                    } else if !BEFORE_TFTP && tftp_srv.has_session(dst_port) && has_firmware {
                         tftp_srv.handle_session(&mut store, dst_port, src_node, src_port, payload,
                             &mut scratch.tftp_buf, reply);
                     } else if !BEFORE_WLFW && dst_port == dms_port && wlfw_len == 0
@@ -678,7 +698,7 @@ fn main(info: &'static BootInfo) {
     loop {
         let mut launch = None;
         if !modem(false, &mut launch) {
-            if matches!(PANEL, startup::PanelStop::Discovery) {
+            if TRACE_SERVICES {
                 mind::println!("{} W5: PANEL SERVICE TX {}", TAG, trace);
             }
             return;
