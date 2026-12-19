@@ -121,6 +121,14 @@ host request, pad switching enabled and otherwise zero or nonzero
 masked pad fields. See the [board record](../docs/boards/xiaomi-mi-max3.md).
 Actual VDD and VDD IO and native card reads remain unverified.
 
+### Sixth temporary boot and next check
+
+With the card present, the observed reset best fits the quiet SDCC2
+power event state with nonzero pad fields. Android returned and all
+1,969 archived files matched. See the board record for timing limits.
+The next RAM probe reads only the SPMI core version and map to look
+for two candidate rail IDs. No PMIC commands or storage access.
+
 ## Related
 
 - [Mobile test stand](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md)

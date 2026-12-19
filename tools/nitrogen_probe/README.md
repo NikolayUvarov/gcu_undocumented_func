@@ -136,3 +136,23 @@ The first matching condition below wins after two stable, idle samples.
 Neither zero nor nonzero establishes the state of the regulator.
 The camera measures the interval until reset, with the same timing
 limitations as the host probe. See the [board note](../../docs/boards/xiaomi-mi-max3.md).
+
+## SPMI peripheral map for SDCC2
+
+Build separately with `--sdc2-map`. This nitrogen-only RAM image
+samples version and mapping words twice inside the SPMI core page.
+It never sends a PMIC command, enables a clock or accesses storage.
+See the [board record](../../docs/boards/xiaomi-mi-max3.md) for
+the candidate PM660L IDs, reference offsets and risks. A bus fault
+could require a manual restart. Use the same camera controls.
+
+| Seconds | Observation |
+|---|---|
+| 0 | FDT or timer check failed |
+| 6 | Version outside supported ranges |
+| 12 | Unstable or all-ones word, or invalid or oversized v5 table |
+| 18 | Neither candidate ID |
+| 24 | One distinct candidate ID |
+| 30 / 36 / 42 | Both candidate IDs, v2 / v3 / v5 layout |
+
+Presence in this map grants no access and conveys no regulator state.

@@ -35,6 +35,74 @@ class RegisterModel(unittest.TestCase):
         return offset
 
 
+class MapTest(RegisterModel):
+    @classmethod
+    def setUpClass(cls):
+        cls.image = build.map_image()
+        offset = cls.locate()
+        cls.start = offset(r"mov\s+x5, #0xf000\b")
+
+    def probe(self, version, words=(), count=None, drift=None):
+        cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
+        core = 0x0800f000
+        cpu.mem_map(CODE, 4096)
+        cpu.mem_write(CODE, self.image)
+        cpu.mem_map(core, 4096)
+        regs = {0: version}
+        if 0x20010000 <= version < 0x50000000:
+            size, first = 512, 0x800
+        elif 0x50000000 <= version < 0x70000000:
+            regs[4] = count if count is not None else len(words)
+            size, first = regs[4] & 2047, 0x900
+            if size > 448:
+                size = 0
+        else:
+            size, first = 0, 0
+        for i in range(size):
+            regs[first + i * 4] = words[i] if i < len(words) else 0
+        reads = []
+
+        def sample(vm, op, addr, width, value, _):
+            self.assertNotEqual(op, UC_MEM_WRITE)
+            self.assertEqual(width, 4)
+            key = addr - core
+            self.assertIn(key, regs)
+            word = regs[key] ^ int(key == drift and key in reads)
+            reads.append(key)
+            vm.mem_write(addr, word.to_bytes(4, 'little'))
+
+        cpu.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, sample)
+        cpu.emu_start(self.start, self.end, count=40000)
+        self.assertEqual(cpu.reg_read(UC_ARM64_REG_PC), self.end)
+        expected = []
+        for k, v in regs.items():
+            expected.extend([k, k])
+            if k == drift or v == 0xffffffff:
+                break
+        self.assertEqual(reads, expected)
+        return cpu.reg_read(UC_ARM64_REG_W2)
+
+    def test_page_limits_and_versions(self):
+        for version, slots, delay in [(0x20010000, 512, 30), (0x30000000, 512, 36), (0x50000000, 448, 42)]:
+            with self.subTest(version=version):
+                words = [0x8034100] + [0] * (slots - 2) + [0x34401]
+                self.assertEqual(self.probe(version, words), delay)
+                self.assertEqual(self.probe(version, words, drift=0xffc), 12)
+        for version in [0, 0x2000ffff, 0x70000000]:
+            self.assertEqual(self.probe(version), 6)
+        for count in [0, 449, 512, 2047]:
+            self.assertEqual(self.probe(0x50000000, count=count), 12)
+
+    def test_stability_and_presence(self):
+        for bad in [0, 4, 0x900]:
+            self.assertEqual(self.probe(0x50000000, [0], drift=bad), 12)
+        self.assertEqual(self.probe(0xffffffff), 12)
+        self.assertEqual(self.probe(0x50000000, [0x34100, 0x34400, 0xffffffff]), 12)
+        self.assertEqual(self.probe(0x50000000, [0x24100, 0x24400]), 18)
+        self.assertEqual(self.probe(0x50000000, [0x34400, 0x34400]), 24)
+        self.assertEqual(self.probe(0x50000000, [0x34100, 0x34400], count=0x80000002), 42)
+
+
 class PadTest(RegisterModel):
     @classmethod
     def setUpClass(cls):

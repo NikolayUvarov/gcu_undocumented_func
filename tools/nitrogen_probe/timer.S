@@ -31,6 +31,71 @@ entry:
 
     mrs     x1, cntfrq_el0
     cbz     w1, reset
+    .ifdef SDC2_MAP
+    /* Nitrogen SPMI core page only. No channel, observer, PMIC command or ownership access. */
+    movz    x5, #0xf000
+    movk    x5, #0x800, lsl #16
+    mov     w2, #12
+    .macro sample addr, off
+    ldr     w6, [\addr, #\off]
+    dsb     sy
+    ldr     w7, [\addr, #\off]
+    dsb     sy
+    cmp     w6, w7
+    b.ne    delay
+    cmn     w6, #1
+    b.eq    delay
+    .endm
+    sample  x5, 0
+    mov     w2, #6
+    mov     w8, #0x20010000
+    cmp     w6, w8
+    b.lo    delay
+    mov     w8, #0x70000000
+    cmp     w6, w8
+    b.hs    delay
+    mov     w2, #12
+    add     x9, x5, #0x800
+    mov     w10, #512
+    mov     w11, #30
+    mov     w8, #0x30000000
+    cmp     w6, w8
+    b.lo    scan_map
+    mov     w11, #36
+    mov     w8, #0x50000000
+    cmp     w6, w8
+    b.lo    scan_map
+    mov     w11, #42
+    sample  x5, 4
+    and     w10, w6, #0x7ff
+    cbz     w10, delay
+    cmp     w10, #448
+    b.hi    delay
+    add     x9, x5, #0x900
+scan_map:
+    mov     w12, wzr
+map_word:
+    sample  x9, 0
+    ubfx    w6, w6, #8, #12
+    cmp     w6, #0x341
+    b.ne    map_l5
+    orr     w12, w12, #1
+map_l5:
+    cmp     w6, #0x344
+    b.ne    map_next
+    orr     w12, w12, #2
+map_next:
+    add     x9, x9, #4
+    subs    w10, w10, #1
+    b.ne    map_word
+    mov     w2, #18
+    cbz     w12, delay
+    mov     w2, #24
+    cmp     w12, #3
+    b.ne    delay
+    mov     w2, w11
+    b       delay
+    .else
     .ifdef SDC2_PADS
     /* Nitrogen TLMM NORTH only. No pad, gate or controller writes. */
     movz    x5, #0x6000
@@ -244,6 +309,7 @@ apps:
     add     w2, w2, #12
     .else
     mov     w2, #WAIT_SECONDS
+    .endif
     .endif
     .endif
     .endif
