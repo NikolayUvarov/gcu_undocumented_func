@@ -18,7 +18,13 @@ fn panel_stops_are_exact_and_a_typo_never_requests_a_radio_probe() {
     assert_eq!(panel_stop(Some("panel-storage-pause")), PanelStop::StoragePause);
     assert_eq!(panel_stop(Some("panel-before-io")), PanelStop::BeforeIo);
     assert_eq!(panel_stop(Some("panel-before-io!")), PanelStop::Invalid);
-    assert_eq!(panel_stop(Some("panel-one-io")), PanelStop::OneIo);
+    assert_eq!(panel_stop(Some("panel-one-io")), PanelStop::Io(1));
+    for (n, word) in [(2, "two"), (3, "three"), (4, "four"), (5, "five")] {
+        assert_eq!(panel_stop(Some(&format!("panel-{word}-io"))), PanelStop::Io(n));
+    }
+    for bad in ["panel-0-io", "panel-six-io", "panel-five-io!", "panel-Three-io"] {
+        assert_eq!(panel_stop(Some(bad)), PanelStop::Invalid);
+    }
     assert_eq!(panel_stop(Some("panel-one-io!")), PanelStop::Invalid);
     assert_eq!(panel_stop(Some("panel-before-tftp")), PanelStop::BeforeTftp);
     assert_eq!(panel_stop(Some("panel-before-tftp ")), PanelStop::Invalid);
