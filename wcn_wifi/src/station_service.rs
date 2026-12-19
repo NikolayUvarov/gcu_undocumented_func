@@ -216,9 +216,31 @@ pub fn run(startup: &mut Startup, ce: &mut CeDevice, store: &mut Storage, paired
             Request::Join { ssid, bssid, channel, security, pmk } if service.pending.is_none() => {
                 if security != fm::Security::Wpa2Psk { let _ = fm::reply_join(call, Err(Error::Unsupported)); continue; }
                 let Ok(key) = <&[u8; 32]>::try_from(pmk) else { let _ = fm::reply_join(call, Err(Error::Invalid)); continue; };
+                let permitted = if dev.allowed().contains(&channel) { &[channel][..] } else { &[] };
+                let selected = service.store.cache.for_join(ssid.as_slice(), bssid, channel, permitted,
+                    station::supported, || uptime_ms() as u64, |cache| {
+                        let began = uptime_ms();
+                        let result = dev.rescan(radio, &[channel]).map_err(fault).and_then(|_| {
+                            if radio.pop_event() != Some(RadioEvent::ScanDone) || !radio.can_rescan() {
+                                radio.transport_failed();
+                                return Err(Error::Failed);
+                            }
+                            cache.record(radio.heard(), &[channel], uptime_ms() as u64)
+                        });
+                        mind::println!("[WCN_WIFI] W8: JOIN RESCAN OK {} MS {}", result.is_ok(), uptime_ms().wrapping_sub(began));
+                        result
+                    });
+                let target = match selected {
+                    Ok(b) if dev.allowed().contains(&channel) => b,
+                    other => {
+                        let e = other.err().unwrap_or(Error::Invalid);
+                        mind::println!("[WCN_WIFI] W8: JOIN SELECTION FAILED {:?}", e);
+                        let _ = fm::reply_join(call, Err(e));
+                        if !radio.ready { return; }
+                        continue;
+                    }
+                };
                 let now = uptime_ms() as u64;
-                let selected = service.store.cache.select(ssid.as_slice(), bssid, channel, dev.allowed(), now, station::supported);
-                let target = match selected { Ok(b) => b, Err(e) => { let _ = fm::reply_join(call, Err(e)); continue; } };
                 let mut failure = None;
                 let returning = {
                     let session = Station::join(radio, &mut dev, &[channel], ssid.as_slice(), target, channel, key, now);
