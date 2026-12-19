@@ -1,5 +1,5 @@
 {
-  "budget": 9697,
+  "budget": 9720,
   "unit": "lines of Rust in kernel/src, without blank lines and comments, every architecture (scripts/kernel_budget.py)",
   "measured": {
     "date": "2026-10-21",
@@ -145,6 +145,11 @@
       "date": "2026-12-19",
       "to": 9697,
       "why": "262-KRN-0356 (8 lines in kernel/src/scheduler.rs's spawn_internal relocation callback): applying static-PIE RELATIVE relocations to non-executable read-only (.rodata / .data.rel.ro) segments once when SharedImage frames are initialized in kernel mode before any task maps them read-only, while verifying matching relocated bytes without writing on cached instances and still refusing relocations into executable segments (MC-3.3). Supervisor initialization of read-only physical frames before read-only page-table mapping cannot live in user space (MC-1.2). 9697 lines after it, no spare room added."
+    },
+    {
+      "date": "2026-12-19",
+      "to": 9720,
+      "why": "264-KRN-0358 (23 lines, common: scheduler.rs's SPAWN_CHARGED payer validation and quota bound, payer-chain CPU budget charging and period refill in select, ready and wake_idle, and termination of charged children when their payer ends, 23; scheduler/stat.rs's payer-chain throttled flag, 0 net): charging a package helper's image, stack, kernel structures, private memory allocations and CPU budget consumption directly to the live descendant task on whose behalf loader spawned it (MC-3.13), and terminating charged helpers when that task ends (MC-6.1), require the kernel's task payer tree, page-fault/allocation quota accounts and scheduler lock, so they cannot live in user space (MC-1.2). 9720 lines after it, no spare room added."
     }
   ]
 }
