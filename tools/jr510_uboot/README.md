@@ -700,7 +700,10 @@ another terminal. The relay forwards DHCP, gateway ARP and HTTPS to the
 bench server's fixed address. TLS terminates on the phone. No API key
 is needed by the relay. A zero duration keeps the current session alive.
 After disconnect the supervisor waits up to 120 seconds for a matching
-phone (145 with WSL reattachment), with at most five relay starts.
+phone (145 with WSL reattachment). Five consecutive failed or short
+runs stop retries. A relay exiting successfully after at least 60 seconds
+resets this counter. That threshold measures local process lifetime only.
+The requested session deadline and device identity checks still apply.
 After a long absence restart it, then resume the existing server
 operation if still pending. Only one relay should own the port.
 
