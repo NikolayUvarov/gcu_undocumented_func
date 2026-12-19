@@ -1,13 +1,13 @@
-//! Host verification for `264-LBD-0001` (`ports/ladybird/`):
+//! Host verification for `264-LBD-0001` & `264-LBD-0002` (`ports/ladybird/`):
 //! 1. `ports/ladybird/fetch.py` enforces exact SHA-256 verification and refuses tampered or missing archives.
 //! 2. `ports/ladybird/patches/*.patch` are well-formed unified diffs targeting only upstream Ladybird paths.
 //! 3. `ports/ladybird/mind_cxxabi_rtti.cpp` cross-compiles and links a C++23 `-frtti` (`typeid` + `dynamic_cast`
 //!    across single, multiple, and virtual inheritance) static-PIE ELF passing `check_elf.py` on `x86_64` and `aarch64`.
-//! 4. `ports/ladybird/mind_unicode_bridge.cpp` exports all 94 `unicode_*` C symbols expected by `libjs_rust` and
-//!    `libunicode_rust`.
+//! 4. `ports/ladybird/mind_unicode_bridge.cpp` and `ports/ladybird/mind_webview_embed.h` expose the expected C exports.
 //! 5. When the pinned upstream Ladybird archive is present in the local cache (`MIND_LADYBIRD_CACHE`,
-//!    `~/.cache/mind-ladybird`, or `~/mind-wt/lbd-cache`), verifies `ports/ladybird/build.sh` outputs (`js.elf` and
-//!    `test262-runner.elf`) pass `ports/toolchain/check_elf.py` on `x86_64` and `aarch64`.
+//!    `~/.cache/mind-ladybird`, or `~/mind-wt/lbd-cache`), verifies clean extraction+patching and that
+//!    `ports/ladybird/build.sh` outputs (`js.elf`, `test262-runner.elf`, `headless-browser.elf`) pass
+//!    `ports/toolchain/check_elf.py` on `x86_64` and `aarch64`.
 
 use std::env;
 use std::fs;
@@ -144,6 +144,56 @@ fn patches_and_unicode_bridge_inventory_are_well_formed() {
     assert!(third_party.contains(PINNED_SHA256), "THIRD_PARTY.md must record Ladybird SHA-256");
     assert!(root.join("LICENSES/BSD-2-Clause-ladybird.txt").is_file());
     assert!(root.join("docs/ports/ladybird/README.md").is_file());
+
+    let patch3_path = root.join("ports/ladybird/patches/0003-mind-libweb-and-compositor.patch");
+    let patch3 = fs::read_to_string(&patch3_path).expect("read 0003 Ladybird patch");
+    assert!(patch3.contains("+++ b/Libraries/LibIPC/Rust/src/lib.rs"));
+    assert!(patch3.contains("+++ b/Libraries/LibWasm/Engine/build.rs"));
+    assert!(patch3.contains("+++ b/Services/Compositor/PaintingSurface.cpp"));
+    assert!(patch3.contains("+++ b/Libraries/LibWeb/Loader/ResourceLoader.cpp"));
+
+    let embed_hdr = fs::read_to_string(root.join("ports/ladybird/mind_webview_embed.h"))
+        .expect("read mind_webview_embed.h");
+    for sym in [
+        "mind_web_engine_create",
+        "mind_web_engine_destroy",
+        "mind_web_engine_resize",
+        "mind_web_engine_set_resource_loader",
+        "mind_web_engine_set_image_decoder",
+        "mind_web_engine_load_url",
+        "mind_web_engine_load_html",
+        "mind_web_engine_eval_js",
+        "mind_web_engine_mouse_move",
+        "mind_web_engine_mouse_button",
+        "mind_web_engine_mouse_wheel",
+        "mind_web_engine_key_event",
+        "mind_web_engine_render_bgra",
+        "mind_web_engine_render_rgba",
+        "mind_web_engine_render_png_file",
+        "mind_web_decode_image_rgba",
+    ] {
+        assert!(embed_hdr.contains(sym), "mind_webview_embed.h missing {sym}");
+    }
+
+    for arch in ["x86_64", "aarch64"] {
+        let eng_ld = Command::new(root.join("ports/ladybird/build.sh"))
+            .arg("--print-engine-ldflags")
+            .arg(arch)
+            .output()
+            .expect("build.sh --print-engine-ldflags");
+        assert!(eng_ld.status.success());
+        let eng_str = String::from_utf8_lossy(&eng_ld.stdout);
+        assert!(eng_str.contains("libladybird_mind_engine.a") && eng_str.contains("-lskia"));
+
+        let img_ld = Command::new(root.join("ports/ladybird/build.sh"))
+            .arg("--print-imagedecoder-ldflags")
+            .arg(arch)
+            .output()
+            .expect("build.sh --print-imagedecoder-ldflags");
+        assert!(img_ld.status.success());
+        let img_str = String::from_utf8_lossy(&img_ld.stdout);
+        assert!(img_str.contains("libladybird_mind_imagedecoder.a"));
+    }
 }
 
 #[test]
@@ -229,17 +279,40 @@ fn cached_ladybird_archive_builds_valid_mind_elfs() {
         .expect("verify cached archive sha256");
     assert!(check_arch.success(), "cached Ladybird archive failed SHA-256 verification");
 
+    let tmp_extract = make_temp_dir("patchcheck");
+    let extract_ok = Command::new("python3")
+        .arg("-B")
+        .arg(root.join("ports/ladybird/fetch.py"))
+        .arg("--archive")
+        .arg(&archive)
+        .arg("--out-dir")
+        .arg(&tmp_extract)
+        .status()
+        .expect("extract and apply all patches cleanly");
+    let _ = fs::remove_dir_all(&tmp_extract);
+    assert!(extract_ok.success(), "fetch.py clean extraction + 0001/0002/0003 patch application failed");
+
     for arch in ["x86_64", "aarch64"] {
         let js_elf = root.join(format!("ports/target/ladybird/{arch}/js.elf"));
         let t262_elf = root.join(format!("ports/target/ladybird/{arch}/test262-runner.elf"));
-        if !js_elf.is_file() || !t262_elf.is_file() {
+        let headless_elf = root.join(format!("ports/target/ladybird/{arch}/headless-browser.elf"));
+        if !js_elf.is_file() || !t262_elf.is_file() || !headless_elf.is_file() {
             let status = Command::new(root.join("ports/ladybird/build.sh"))
                 .arg(arch)
                 .status()
                 .expect("run ports/ladybird/build.sh");
             assert!(status.success(), "ports/ladybird/build.sh {arch} failed");
         }
-        for bin in [&js_elf, &t262_elf] {
+        for archive_file in [
+            "libladybird_mind_engine.a",
+            "libladybird_mind_engine_rust.a",
+            "libladybird_mind_imagedecoder.a",
+            "libladybird_mind_imagedecoder_rust.a",
+        ] {
+            let p = root.join(format!("ports/target/ladybird/{arch}/{archive_file}"));
+            assert!(p.is_file(), "missing expected archive {}", p.display());
+        }
+        for bin in [&js_elf, &t262_elf, &headless_elf] {
             let ok = Command::new("python3")
                 .arg("-B")
                 .arg(root.join("ports/toolchain/check_elf.py"))

@@ -1,0 +1,2262 @@
+--- a/Libraries/LibIPC/Rust/src/lib.rs
++++ b/Libraries/LibIPC/Rust/src/lib.rs
+@@ -25,24 +25,241 @@
+ #[path = "../../../RustPanic.rs"]
+ mod rust_panic;
+ 
++
++#[cfg(unix)]
++pub mod os_fd {
++    pub use std::os::fd::*;
++}
++
++#[cfg(target_os = "mind")]
++#[allow(unsafe_code)]
++pub mod os_fd {
++    pub type RawFd = i32;
++
++    pub trait AsRawFd {
++        fn as_raw_fd(&self) -> RawFd;
++    }
++    pub trait FromRawFd {
++        unsafe fn from_raw_fd(fd: RawFd) -> Self;
++    }
++    pub trait IntoRawFd {
++        fn into_raw_fd(self) -> RawFd;
++    }
++    pub trait AsFd {
++        fn as_fd(&self) -> BorrowedFd<'_>;
++    }
++
++    #[repr(transparent)]
++    #[derive(Debug)]
++    pub struct OwnedFd(RawFd);
++
++    impl OwnedFd {
++        pub fn try_clone(&self) -> std::io::Result<Self> {
++            let duped = unsafe { libc::dup(self.0) };
++            if duped < 0 {
++                Err(std::io::Error::last_os_error())
++            } else {
++                Ok(Self(duped))
++            }
++        }
++    }
++
++    impl Drop for OwnedFd {
++        fn drop(&mut self) {
++            if self.0 >= 0 {
++                unsafe {
++                    libc::close(self.0);
++                }
++            }
++        }
++    }
++
++    impl AsRawFd for OwnedFd {
++        fn as_raw_fd(&self) -> RawFd {
++            self.0
++        }
++    }
++    impl FromRawFd for OwnedFd {
++        unsafe fn from_raw_fd(fd: RawFd) -> Self {
++            Self(fd)
++        }
++    }
++    impl IntoRawFd for OwnedFd {
++        fn into_raw_fd(self) -> RawFd {
++            let fd = self.0;
++            core::mem::forget(self);
++            fd
++        }
++    }
++    impl AsFd for OwnedFd {
++        fn as_fd(&self) -> BorrowedFd<'_> {
++            BorrowedFd(self.0, core::marker::PhantomData)
++        }
++    }
++
++    const _: () = assert!(core::mem::size_of::<std::fs::File>() == core::mem::size_of::<RawFd>());
++
++    impl From<OwnedFd> for std::fs::File {
++        fn from(fd: OwnedFd) -> Self {
++            let raw = fd.into_raw_fd();
++            unsafe { core::mem::transmute::<RawFd, std::fs::File>(raw) }
++        }
++    }
++    impl From<std::fs::File> for OwnedFd {
++        fn from(file: std::fs::File) -> Self {
++            let raw = unsafe { core::mem::transmute::<std::fs::File, RawFd>(file) };
++            Self(raw)
++        }
++    }
++    impl AsRawFd for std::fs::File {
++        fn as_raw_fd(&self) -> RawFd {
++            unsafe { *(self as *const std::fs::File as *const RawFd) }
++        }
++    }
++    impl AsFd for std::fs::File {
++        fn as_fd(&self) -> BorrowedFd<'_> {
++            BorrowedFd(self.as_raw_fd(), core::marker::PhantomData)
++        }
++    }
++
++    #[derive(Clone, Copy, Debug)]
++    pub struct BorrowedFd<'a>(RawFd, core::marker::PhantomData<&'a ()>);
++
++    impl<'a> BorrowedFd<'a> {
++        pub unsafe fn borrow_raw(fd: RawFd) -> Self {
++            Self(fd, core::marker::PhantomData)
++        }
++        pub fn try_clone_to_owned(&self) -> std::io::Result<OwnedFd> {
++            let duped = unsafe { libc::dup(self.0) };
++            if duped < 0 {
++                Err(std::io::Error::last_os_error())
++            } else {
++                Ok(OwnedFd(duped))
++            }
++        }
++    }
++    impl AsRawFd for BorrowedFd<'_> {
++        fn as_raw_fd(&self) -> RawFd {
++            self.0
++        }
++    }
++    impl AsFd for BorrowedFd<'_> {
++        fn as_fd(&self) -> BorrowedFd<'_> {
++            *self
++        }
++    }
++}
++
++#[cfg(target_os = "mind")]
++#[allow(unsafe_code)]
++pub mod mind_fd_pass {
++    use crate::os_fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
++    use std::collections::{HashMap, VecDeque};
++    use std::io;
++    use std::sync::{Mutex, OnceLock};
++
++    #[derive(Default)]
++    struct Table {
++        peers: HashMap<RawFd, RawFd>,
++        queues: HashMap<RawFd, VecDeque<RawFd>>,
++    }
++
++    fn table() -> &'static Mutex<Table> {
++        static TABLE: OnceLock<Mutex<Table>> = OnceLock::new();
++        TABLE.get_or_init(|| Mutex::new(Table::default()))
++    }
++
++    #[unsafe(no_mangle)]
++    pub extern "C" fn mind_ipc_register_socketpair(fd_a: i32, fd_b: i32) {
++        let mut t = table().lock().unwrap_or_else(|e| e.into_inner());
++        t.peers.insert(fd_a, fd_b);
++        t.peers.insert(fd_b, fd_a);
++        t.queues.remove(&fd_a);
++        t.queues.remove(&fd_b);
++    }
++
++    pub fn push_fds(sender_fd: RawFd, fds: &[BorrowedFd<'_>]) -> io::Result<usize> {
++        if fds.is_empty() {
++            return Ok(0);
++        }
++        let mut duped = Vec::with_capacity(fds.len());
++        for fd in fds {
++            let d = unsafe { libc::dup(fd.as_raw_fd()) };
++            if d < 0 {
++                let err = io::Error::last_os_error();
++                for prev in duped {
++                    unsafe { libc::close(prev) };
++                }
++                return Err(err);
++            }
++            unsafe {
++                libc::fcntl(d, libc::F_SETFD, libc::FD_CLOEXEC);
++            }
++            duped.push(d);
++        }
++        let mut t = table().lock().unwrap_or_else(|e| e.into_inner());
++        let Some(&peer_fd) = t.peers.get(&sender_fd) else {
++            for d in duped {
++                unsafe { libc::close(d) };
++            }
++            return Err(io::Error::new(io::ErrorKind::NotConnected, "unpaired MIND IPC socket"));
++        };
++        let count = duped.len();
++        t.queues.entry(peer_fd).or_default().extend(duped);
++        Ok(count)
++    }
++
++    pub fn rollback_fds(sender_fd: RawFd, count: usize) {
++        if count == 0 {
++            return;
++        }
++        let mut t = table().lock().unwrap_or_else(|e| e.into_inner());
++        if let Some(&peer_fd) = t.peers.get(&sender_fd) {
++            if let Some(q) = t.queues.get_mut(&peer_fd) {
++                for _ in 0..count {
++                    if let Some(fd) = q.pop_back() {
++                        unsafe { libc::close(fd) };
++                    }
++                }
++            }
++        }
++    }
++
++    pub fn pop_fds(receiver_fd: RawFd, out: &mut Vec<OwnedFd>, capacity: usize) -> bool {
++        let mut t = table().lock().unwrap_or_else(|e| e.into_inner());
++        let Some(q) = t.queues.get_mut(&receiver_fd) else {
++            return false;
++        };
++        let mut count = 0;
++        while count < capacity {
++            let Some(raw) = q.pop_front() else {
++                break;
++            };
++            out.push(unsafe { OwnedFd::from_raw_fd(raw) });
++            count += 1;
++        }
++        false
++    }
++}
++
+ pub mod attachment;
+ pub mod cpp_connection;
+ #[cfg(all(target_os = "macos", feature = "cpp_transport"))]
+ pub mod cpp_mach_bootstrap;
+-#[cfg(all(unix, feature = "cpp_transport"))]
++#[cfg(all(any(unix, target_os = "mind"), feature = "cpp_transport"))]
+ pub mod cpp_transport;
+-#[cfg(all(unix, not(target_vendor = "apple")))]
++#[cfg(all(any(unix, target_os = "mind"), not(target_vendor = "apple")))]
+ mod poller;
+ mod receive_queue;
+-#[cfg(all(unix, not(target_vendor = "apple")))]
++#[cfg(all(any(unix, target_os = "mind"), not(target_vendor = "apple")))]
+ mod shared_memory;
+-#[cfg(all(unix, not(target_vendor = "apple")))]
++#[cfg(all(any(unix, target_os = "mind"), not(target_vendor = "apple")))]
+ mod socket;
+-#[cfg(unix)]
++#[cfg(any(unix, target_os = "mind"))]
+ pub mod transport;
+ #[cfg(target_vendor = "apple")]
+ mod transport_mach_port;
+-#[cfg(all(unix, not(target_vendor = "apple")))]
++#[cfg(all(any(unix, target_os = "mind"), not(target_vendor = "apple")))]
+ mod transport_socket;
+ #[cfg(windows)]
+ pub mod transport_windows;
+@@ -95,7 +312,7 @@
+     #[test]
+     fn refusing_too_many_attachments_keeps_the_connection_open() {
+         // NB: On sockets, every attachment holds a descriptor until the message is sent.
+-        #[cfg(all(unix, not(target_vendor = "apple")))]
++        #[cfg(all(any(unix, target_os = "mind"), not(target_vendor = "apple")))]
+         socket::raise_descriptor_limit();
+         let (a, handle) = Transport::create_paired().unwrap();
+         let b = Transport::from_handle(handle).unwrap();
+--- a/Libraries/LibIPC/Rust/src/attachment.rs
++++ b/Libraries/LibIPC/Rust/src/attachment.rs
+@@ -6,8 +6,8 @@
+ 
+ //! What a message carries besides its bytes: Mach port rights, Unix file descriptors or Windows handles.
+ 
+-#[cfg(unix)]
+-use std::os::fd::OwnedFd;
++#[cfg(any(unix, target_os = "mind"))]
++use crate::os_fd::OwnedFd;
+ 
+ #[cfg(target_vendor = "apple")]
+ use crate::mach::{self, MachPort};
+@@ -42,13 +42,13 @@
+     }
+ }
+ 
+-#[cfg(all(unix, not(target_vendor = "apple")))]
++#[cfg(all(any(unix, target_os = "mind"), not(target_vendor = "apple")))]
+ #[derive(Debug)]
+ pub struct Attachment {
+     fd: OwnedFd,
+ }
+ 
+-#[cfg(all(unix, not(target_vendor = "apple")))]
++#[cfg(all(any(unix, target_os = "mind"), not(target_vendor = "apple")))]
+ impl Attachment {
+     pub fn from_fd(fd: OwnedFd) -> std::io::Result<Self> {
+         Ok(Self { fd })
+@@ -58,12 +58,12 @@
+         Ok(self.fd)
+     }
+ 
+-    pub fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+-        std::os::fd::AsFd::as_fd(&self.fd)
++    pub fn as_fd(&self) -> crate::os_fd::BorrowedFd<'_> {
++        crate::os_fd::AsFd::as_fd(&self.fd)
+     }
+ }
+ 
+-#[cfg(all(unix, not(target_vendor = "apple")))]
++#[cfg(all(any(unix, target_os = "mind"), not(target_vendor = "apple")))]
+ impl From<OwnedFd> for Attachment {
+     fn from(fd: OwnedFd) -> Self {
+         Self { fd }
+--- a/Libraries/LibIPC/Rust/src/cpp_connection.rs
++++ b/Libraries/LibIPC/Rust/src/cpp_connection.rs
+@@ -45,11 +45,11 @@
+             };
+             Attachment::from_mach_port(MachPort::adopt(self.value as u32, right), self.disposition)
+         }
+-        #[cfg(all(unix, not(target_vendor = "apple")))]
+-        {
+-            use std::os::fd::FromRawFd;
++        #[cfg(all(any(unix, target_os = "mind"), not(target_vendor = "apple")))]
++        {
++            use crate::os_fd::FromRawFd;
+             // SAFETY: The caller hands over the descriptor.
+-            Attachment::from(unsafe { std::os::fd::OwnedFd::from_raw_fd(self.value) })
++            Attachment::from(unsafe { crate::os_fd::OwnedFd::from_raw_fd(self.value) })
+         }
+         #[cfg(windows)]
+         {
+@@ -83,9 +83,9 @@
+                 disposition,
+             }
+         }
+-        #[cfg(all(unix, not(target_vendor = "apple")))]
+-        {
+-            use std::os::fd::IntoRawFd;
++        #[cfg(all(any(unix, target_os = "mind"), not(target_vendor = "apple")))]
++        {
++            use crate::os_fd::IntoRawFd;
+             Self {
+                 value: attachment
+                     .into_fd()
+--- a/Libraries/LibIPC/Rust/src/receive_queue.rs
++++ b/Libraries/LibIPC/Rust/src/receive_queue.rs
+@@ -9,7 +9,7 @@
+ pub(crate) type PayloadBytes = Vec<u8>;
+ 
+ /// The bytes of a received message: copied out of what carried them, or mapped where they arrived.
+-#[cfg(unix)]
++#[cfg(any(unix, target_os = "mind"))]
+ pub enum PayloadBytes {
+     Inline(Vec<u8>),
+     #[cfg(target_vendor = "apple")]
+@@ -18,14 +18,14 @@
+     Mapped(crate::shared_memory::MappedPayload),
+ }
+ 
+-#[cfg(unix)]
++#[cfg(any(unix, target_os = "mind"))]
+ impl AsRef<[u8]> for PayloadBytes {
+     fn as_ref(&self) -> &[u8] {
+         self.bytes()
+     }
+ }
+ 
+-#[cfg(unix)]
++#[cfg(any(unix, target_os = "mind"))]
+ impl PayloadBytes {
+     pub fn bytes(&self) -> &[u8] {
+         match self {
+--- a/Libraries/LibIPC/Rust/src/transport.rs
++++ b/Libraries/LibIPC/Rust/src/transport.rs
+@@ -11,7 +11,7 @@
+ use std::collections::VecDeque;
+ use std::fs::File;
+ use std::io::Write;
+-use std::os::fd::OwnedFd;
++use crate::os_fd::OwnedFd;
+ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+ use std::time::Duration;
+@@ -19,13 +19,13 @@
+ pub use crate::receive_queue::ReceivedMessage;
+ #[cfg(target_vendor = "apple")]
+ pub use crate::transport_mach_port::{MachPortPair, TransportMachPort};
+-#[cfg(all(unix, not(target_vendor = "apple")))]
++#[cfg(all(any(unix, target_os = "mind"), not(target_vendor = "apple")))]
+ pub use crate::transport_socket::{SocketHandle, TransportSocket};
+ 
+ /// The transport of this platform.
+ #[cfg(target_vendor = "apple")]
+ pub type Transport = TransportMachPort;
+-#[cfg(all(unix, not(target_vendor = "apple")))]
++#[cfg(all(any(unix, target_os = "mind"), not(target_vendor = "apple")))]
+ pub type Transport = TransportSocket;
+ 
+ /// What the IO thread shows every message that arrives, before the transport's owner gets to see it, and empty bytes
+--- a/Libraries/LibIPC/Rust/src/wire.rs
++++ b/Libraries/LibIPC/Rust/src/wire.rs
+@@ -13,8 +13,8 @@
+ #[cfg(windows)]
+ use crate::transport_windows::OwnedDescriptor;
+ use std::collections::VecDeque;
+-#[cfg(unix)]
+-use std::os::fd::OwnedFd as OwnedDescriptor;
++#[cfg(any(unix, target_os = "mind"))]
++use crate::os_fd::OwnedFd as OwnedDescriptor;
+ 
+ use crate::attachment::Attachment;
+ 
+@@ -643,7 +643,7 @@
+ impl Encode for File {
+     fn encode(&self, encoder: &mut Encoder) -> Result<(), EncodeError> {
+         let fd = self.0.try_clone().map_err(EncodeError::Attachment)?;
+-        #[cfg(unix)]
++        #[cfg(any(unix, target_os = "mind"))]
+         encoder.append_attachment(Attachment::from_fd(fd).map_err(EncodeError::Attachment)?);
+         #[cfg(windows)]
+         encoder.append_attachment(Attachment::from_descriptor(fd));
+@@ -651,7 +651,7 @@
+     }
+ 
+     fn encode_owned(self, encoder: &mut Encoder) -> Result<(), EncodeError> {
+-        #[cfg(unix)]
++        #[cfg(any(unix, target_os = "mind"))]
+         encoder.append_attachment(Attachment::from_fd(self.0).map_err(EncodeError::Attachment)?);
+         #[cfg(windows)]
+         encoder.append_attachment(Attachment::from_descriptor(self.0));
+@@ -664,7 +664,7 @@
+         let attachment = decoder.take_attachment()?;
+         #[cfg(windows)]
+         return Ok(Self(attachment.into_descriptor()));
+-        #[cfg(unix)]
++        #[cfg(any(unix, target_os = "mind"))]
+         Ok(Self(
+             attachment
+                 .into_fd()
+@@ -736,7 +736,7 @@
+ #[cfg(all(test, unix))]
+ mod tests {
+     use super::*;
+-    use std::os::fd::OwnedFd;
++    use crate::os_fd::OwnedFd;
+ 
+     fn round_trip<T: Encode + Decode>(value: &T) -> (T, Vec<u8>) {
+         let mut encoder = Encoder::new();
+@@ -1175,7 +1175,7 @@
+ 
+     #[test]
+     fn derived_types_move_their_files_when_owned() {
+-        use std::os::fd::AsRawFd;
++        use crate::os_fd::AsRawFd;
+         let (mut reader, writer) = std::io::pipe().unwrap();
+         let descriptor = writer.as_raw_fd();
+         let files = vec![
+@@ -1232,7 +1232,7 @@
+ 
+     #[test]
+     fn owned_containers_move_their_files() {
+-        use std::os::fd::AsRawFd;
++        use crate::os_fd::AsRawFd;
+         let mut readers = Vec::new();
+         let mut descriptors = Vec::new();
+         let files: Vec<Option<[File; 1]>> = (0..32)
+--- a/Libraries/LibWeb/Bindings/Rust/src/compositor_connection.rs
++++ b/Libraries/LibWeb/Bindings/Rust/src/compositor_connection.rs
+@@ -192,9 +192,9 @@
+ }
+ 
+ fn descriptor_into_file(descriptor: i32) -> File {
+-    #[cfg(unix)]
++    #[cfg(any(unix, target_os = "mind"))]
+     // SAFETY: C++ hands over a descriptor of its own.
+-    let descriptor = unsafe { <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(descriptor) };
++    let descriptor = unsafe { <libipc_rust::os_fd::OwnedFd as libipc_rust::os_fd::FromRawFd>::from_raw_fd(descriptor) };
+     #[cfg(windows)]
+     // SAFETY: C++ hands over a descriptor of its own.
+     let descriptor = unsafe { libipc_rust::transport_windows::OwnedDescriptor::from_raw(descriptor) };
+--- a/Libraries/LibWeb/Bindings/Rust/src/html/structured_serialize/transfer_record.rs
++++ b/Libraries/LibWeb/Bindings/Rust/src/html/structured_serialize/transfer_record.rs
+@@ -55,9 +55,9 @@
+ 
+ /// The descriptor as what the record encodes, which takes it over.
+ fn file_from_raw_descriptor(raw: c_int) -> File {
+-    #[cfg(unix)]
++    #[cfg(any(unix, target_os = "mind"))]
+     // SAFETY: The caller hands the descriptor over.
+-    let descriptor = unsafe { std::os::fd::FromRawFd::from_raw_fd(raw) };
++    let descriptor = unsafe { libipc_rust::os_fd::FromRawFd::from_raw_fd(raw) };
+     #[cfg(windows)]
+     // SAFETY: The caller hands the descriptor over.
+     let descriptor = unsafe { libipc_rust::transport_windows::OwnedDescriptor::from_raw(raw) };
+@@ -123,8 +123,8 @@
+             let size = usize::try_from(decoder.decode::<u64>()?)
+                 .map_err(|_| DecodeError::InvalidValue("shared memory size does not fit"))?;
+             let File(descriptor) = decoder.decode::<File>()?;
+-            #[cfg(unix)]
+-            let raw = std::os::fd::IntoRawFd::into_raw_fd(descriptor);
++            #[cfg(any(unix, target_os = "mind"))]
++            let raw = libipc_rust::os_fd::IntoRawFd::into_raw_fd(descriptor);
+             #[cfg(windows)]
+             let raw = descriptor.into_raw();
+             // SAFETY: File hands its descriptor over to the shared-memory owner.
+@@ -151,8 +151,8 @@
+             .then(|| decoder.decode::<File>())
+             .transpose()?
+             .map(|File(descriptor)| {
+-                #[cfg(unix)]
+-                let raw = std::os::fd::IntoRawFd::into_raw_fd(descriptor);
++                #[cfg(any(unix, target_os = "mind"))]
++                let raw = libipc_rust::os_fd::IntoRawFd::into_raw_fd(descriptor);
+                 #[cfg(windows)]
+                 let raw = descriptor.into_raw();
+                 // SAFETY: File hands its descriptor over to the lifeline.
+--- a/Libraries/LibWeb/Rust/src/paint_stage.rs
++++ b/Libraries/LibWeb/Rust/src/paint_stage.rs
+@@ -155,9 +155,9 @@
+         write(unsafe { ak::slice_from_raw_parts_mut(buffer.data, size) });
+         // SAFETY: The owner is released once, after the last write.
+         unsafe { web_compositor_shared_buffer_release(buffer.owner) };
+-        #[cfg(unix)]
++        #[cfg(any(unix, target_os = "mind"))]
+         // SAFETY: C++ hands over a descriptor of its own.
+-        let descriptor = unsafe { <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(buffer.descriptor) };
++        let descriptor = unsafe { <libipc_rust::os_fd::OwnedFd as libipc_rust::os_fd::FromRawFd>::from_raw_fd(buffer.descriptor) };
+         #[cfg(windows)]
+         // SAFETY: C++ hands over a descriptor of its own.
+         let descriptor = unsafe { libipc_rust::transport_windows::OwnedDescriptor::from_raw(buffer.descriptor) };
+--- a/Libraries/LibWeb/Rust/src/render_state/clock/hover.rs
++++ b/Libraries/LibWeb/Rust/src/render_state/clock/hover.rs
+@@ -679,7 +679,7 @@
+ }
+ 
+ /// The monotonic clock's time, in milliseconds.
+-#[cfg(unix)]
++#[cfg(any(unix, target_os = "mind"))]
+ fn monotonic_milliseconds() -> f64 {
+     #[repr(C)]
+     struct Timespec {
+@@ -702,7 +702,7 @@
+ }
+ 
+ /// The wall clock's time, in milliseconds, where no clock_gettime reads the monotonic clock.
+-#[cfg(not(unix))]
++#[cfg(not(any(unix, target_os = "mind")))]
+ fn monotonic_milliseconds() -> f64 {
+     std::time::SystemTime::now()
+         .duration_since(std::time::UNIX_EPOCH)
+--- a/Libraries/LibWebRTC/Rust/src/ipc.rs
++++ b/Libraries/LibWebRTC/Rust/src/ipc.rs
+@@ -10,7 +10,7 @@
+ use libipc_rust::EndpointMessage;
+ use libipc_rust::wire::{Encoder, Utf8String};
+ 
+-#[cfg(unix)]
++#[cfg(any(unix, target_os = "mind"))]
+ pub use libipc_rust::transport::{ReceivedMessage, Transport};
+ #[cfg(windows)]
+ pub use libipc_rust::transport_windows::{ReceivedMessage, TransportWindows as Transport};
+@@ -18,7 +18,7 @@
+ /// Both ends of a new connection within this process.
+ pub fn create_paired_transports() -> std::io::Result<(Transport, Transport)> {
+     let (local, handle) = Transport::create_paired()?;
+-    #[cfg(unix)]
++    #[cfg(any(unix, target_os = "mind"))]
+     let remote = Transport::from_handle(handle)?;
+     #[cfg(windows)]
+     let remote = Transport::new(handle)?;
+--- a/Services/Compositor/Rust/src/raster_host.rs
++++ b/Services/Compositor/Rust/src/raster_host.rs
+@@ -818,8 +818,8 @@
+         let Some((size, file)) = buffer.shared_memory else {
+             return Some(None);
+         };
+-        #[cfg(unix)]
+-        let descriptor = std::os::fd::IntoRawFd::into_raw_fd(file.0);
++        #[cfg(any(unix, target_os = "mind"))]
++        let descriptor = libipc_rust::os_fd::IntoRawFd::into_raw_fd(file.0);
+         #[cfg(windows)]
+         let descriptor = file.0.into_raw();
+         let mut data = std::ptr::null_mut();
+--- a/Libraries/LibWasm/Engine/build.rs
++++ b/Libraries/LibWasm/Engine/build.rs
+@@ -45,6 +45,9 @@
+     println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
+     let architecture = env::var("CARGO_CFG_TARGET_ARCH").expect("CARGO_CFG_TARGET_ARCH");
+     let os = env::var("CARGO_CFG_TARGET_OS").expect("CARGO_CFG_TARGET_OS");
++    if os == "mind" {
++        return;
++    }
+     let object_format = match os.as_str() {
+         "macos" | "ios" => flapc::ObjectFormat::MachO,
+         "windows" => flapc::ObjectFormat::Coff,
+--- a/Libraries/LibWasm/Engine/src/runtime/interpreter.rs
++++ b/Libraries/LibWasm/Engine/src/runtime/interpreter.rs
+@@ -86,16 +86,19 @@
+ /// Whether the CPU has the JIT's baseline features. On x86-64, optional AVX, BMI and LZCNT instructions are selected
+ /// at runtime; SSE4.2 and POPCNT suffice for both tiers. AArch64 uses the interpreter's features.
+ pub fn cpu_supports_jit() -> bool {
++    if cfg!(target_os = "mind") {
++        return false;
++    }
+     missing_jit_cpu_features().is_empty()
+ }
+ 
+-#[cfg(target_arch = "x86_64")]
++#[cfg(all(not(target_os = "mind"), target_arch = "x86_64"))]
+ use std::arch::is_x86_feature_detected as is_cpu_feature_detected;
+ 
+-#[cfg(target_arch = "aarch64")]
++#[cfg(all(not(target_os = "mind"), target_arch = "aarch64"))]
+ use std::arch::is_aarch64_feature_detected as is_cpu_feature_detected;
+ 
+-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
++#[cfg(all(not(target_os = "mind"), any(target_arch = "x86_64", target_arch = "aarch64")))]
+ macro_rules! missing_cpu_features {
+     ($($feature:tt),+) => {{
+         let mut missing = Vec::new();
+@@ -106,7 +109,7 @@
+     }};
+ }
+ 
+-#[cfg(target_arch = "x86_64")]
++#[cfg(all(not(target_os = "mind"), target_arch = "x86_64"))]
+ fn missing_interpreter_cpu_features() -> Vec<&'static str> {
+     let mut missing = missing_cpu_features!("ssse3", "sse4.1", "sse4.2", "popcnt");
+     if cfg!(target_feature = "lzcnt") {
+@@ -118,27 +121,27 @@
+     missing
+ }
+ 
+-#[cfg(target_arch = "x86_64")]
++#[cfg(all(not(target_os = "mind"), target_arch = "x86_64"))]
+ fn missing_jit_cpu_features() -> Vec<&'static str> {
+     missing_cpu_features!("ssse3", "sse4.1", "sse4.2", "popcnt")
+ }
+ 
+-#[cfg(target_arch = "aarch64")]
++#[cfg(all(not(target_os = "mind"), target_arch = "aarch64"))]
+ fn missing_interpreter_cpu_features() -> Vec<&'static str> {
+     missing_cpu_features!("neon", "lse", "rdm")
+ }
+ 
+-#[cfg(target_arch = "aarch64")]
++#[cfg(all(not(target_os = "mind"), target_arch = "aarch64"))]
+ fn missing_jit_cpu_features() -> Vec<&'static str> {
+     missing_interpreter_cpu_features()
+ }
+ 
+-#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
++#[cfg(any(target_os = "mind", not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
+ fn missing_interpreter_cpu_features() -> Vec<&'static str> {
+     Vec::new()
+ }
+ 
+-#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
++#[cfg(any(target_os = "mind", not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
+ fn missing_jit_cpu_features() -> Vec<&'static str> {
+     Vec::new()
+ }
+--- a/Libraries/LibWasm/Engine/src/runtime/memory.rs
++++ b/Libraries/LibWasm/Engine/src/runtime/memory.rs
+@@ -330,6 +330,42 @@
+ // The reservation is only accessed through the memory that owns it, or is that of a shared memory.
+ unsafe impl Send for MemoryInstance {}
+ 
++#[cfg(target_os = "mind")]
++mod platform {
++    const MAX_MIND_RESERVATION: usize = 32 * 1024 * 1024;
++
++    pub unsafe fn reserve(size: usize) -> *mut u8 {
++        if size == 0 || size > MAX_MIND_RESERVATION {
++            return std::ptr::null_mut();
++        }
++        let pointer = unsafe {
++            libc::mmap(
++                std::ptr::null_mut(),
++                size,
++                libc::PROT_READ | libc::PROT_WRITE,
++                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
++                -1,
++                0,
++            )
++        };
++        if pointer == libc::MAP_FAILED {
++            std::ptr::null_mut()
++        } else {
++            pointer.cast()
++        }
++    }
++
++    pub unsafe fn commit(_address: *mut u8, _size: usize) -> bool {
++        true
++    }
++
++    pub unsafe fn release(address: *mut u8, size: usize) {
++        unsafe {
++            libc::munmap(address.cast(), size);
++        }
++    }
++}
++
+ #[cfg(unix)]
+ mod platform {
+     pub unsafe fn reserve(size: usize) -> *mut u8 {
+--- a/Libraries/LibWeb/Internals/Internals.cpp
++++ b/Libraries/LibWeb/Internals/Internals.cpp
+@@ -2038,7 +2038,7 @@
+     HashMap<i64, size_t> label_by_id;
+     Vector<size_t> order;
+     Vector<size_t> depths;
+-    auto label = [&](this auto const& self, size_t index, size_t depth) -> void {
++    auto label = [&](auto const& self, size_t index, size_t depth) -> void {
+         if (label_by_id.contains(nodes[index].id))
+             return;
+         label_by_id.set(nodes[index].id, label_by_id.size());
+@@ -2046,10 +2046,10 @@
+         depths.append(depth);
+         for (auto child_id : nodes[index].child_ids) {
+             if (auto child_index = index_by_id.get(child_id); child_index.has_value())
+-                self(*child_index, depth + 1);
++                self(self, *child_index, depth + 1);
+         }
+     };
+-    label(*root_index, 0);
++    label(label, *root_index, 0);
+ 
+     auto reference = [&](i64 id) -> String {
+         if (id == -1)
+--- a/Libraries/LibMedia/PlaybackManager.h
++++ b/Libraries/LibMedia/PlaybackManager.h
+@@ -218,41 +218,65 @@
+     static void reject_media_source(WeakPlaybackManager, NonnullRefPtr<AddMediaSourcePromise>&&, Core::EventLoop& main_thread_event_loop, DecoderError);
+     void dispatch_buffered_ranges_change();
+ 
+-    template<typename Self>
+-    decltype(auto) get_video_data_for_track(this Self&& self, Track const& track)
+-    {
+-        for (auto& track_data : self.m_video_track_datas) {
++    auto& get_video_data_for_track(Track const& track)
++    {
++        for (auto& track_data : m_video_track_datas) {
+             if (track_data.track == track)
+                 return track_data;
+         }
+-
+         VERIFY_NOT_REACHED();
+     }
++    auto const& get_video_data_for_track(Track const& track) const
++    {
++        for (auto const& track_data : m_video_track_datas) {
++            if (track_data.track == track)
++                return track_data;
++        }
++        VERIFY_NOT_REACHED();
++    }
+     // Handles are never reused, so a superseded or released handle simply finds no track data.
+-    template<typename Self>
+-    auto* find_video_data_for_handle(this Self&& self, VideoSinkHandle handle)
+-    {
+-        for (auto& track_data : self.m_video_track_datas) {
++    auto* find_video_data_for_handle(VideoSinkHandle handle)
++    {
++        for (auto& track_data : m_video_track_datas) {
+             if (track_data.handle == handle)
+                 return &track_data;
+         }
+-        return static_cast<decltype(&self.m_video_track_datas[0])>(nullptr);
+-    }
+-    template<typename Self>
+-    decltype(auto) get_video_data_for_handle(this Self&& self, VideoSinkHandle handle)
+-    {
+-        auto* track_data = self.find_video_data_for_handle(handle);
++        return static_cast<decltype(&m_video_track_datas[0])>(nullptr);
++    }
++    auto const* find_video_data_for_handle(VideoSinkHandle handle) const
++    {
++        for (auto const& track_data : m_video_track_datas) {
++            if (track_data.handle == handle)
++                return &track_data;
++        }
++        return static_cast<decltype(&m_video_track_datas[0])>(nullptr);
++    }
++    auto& get_video_data_for_handle(VideoSinkHandle handle)
++    {
++        auto* track_data = find_video_data_for_handle(handle);
+         VERIFY(track_data != nullptr);
+         return *track_data;
+     }
+-    template<typename Self>
+-    decltype(auto) get_audio_data_for_track(this Self&& self, Track const& track)
+-    {
+-        for (auto& track_data : self.m_audio_track_datas) {
++    auto const& get_video_data_for_handle(VideoSinkHandle handle) const
++    {
++        auto const* track_data = find_video_data_for_handle(handle);
++        VERIFY(track_data != nullptr);
++        return *track_data;
++    }
++    auto& get_audio_data_for_track(Track const& track)
++    {
++        for (auto& track_data : m_audio_track_datas) {
+             if (track_data.track == track)
+                 return track_data;
+         }
+-
++        VERIFY_NOT_REACHED();
++    }
++    auto const& get_audio_data_for_track(Track const& track) const
++    {
++        for (auto const& track_data : m_audio_track_datas) {
++            if (track_data.track == track)
++                return track_data;
++        }
+         VERIFY_NOT_REACHED();
+     }
+ 
+--- a/Libraries/LibCore/System.cpp
++++ b/Libraries/LibCore/System.cpp
+@@ -297,7 +297,7 @@
+     fd = memfd_create("", linux_options);
+ #elif defined(SHM_ANON)
+     fd = shm_open(SHM_ANON, O_RDWR | O_CREAT | options, 0600);
+-#elif defined(AK_OS_BSD_GENERIC) || defined(AK_OS_HAIKU)
++#elif defined(AK_OS_BSD_GENERIC) || defined(AK_OS_HAIKU) || defined(AK_OS_MIND)
+     // Create the shared memory object under an unpredictable, single-use name, and unlink it immediately — so only the
+     // returned fd keeps it alive. Use O_EXCL to ensure that if the name already exists, the open fails.
+     static Atomic<u32> shared_memory_id = 0;
+--- a/Libraries/LibCore/AnonymousBuffer.cpp
++++ b/Libraries/LibCore/AnonymousBuffer.cpp
+@@ -45,7 +45,7 @@
+ 
+     bool is_size_sealed = false;
+ 
+-#if defined(F_ADD_SEALS) && defined(F_GET_SEALS) && defined(F_SEAL_GROW) && defined(F_SEAL_SHRINK) && defined(F_SEAL_SEAL)
++#if !defined(AK_OS_MIND) && defined(F_ADD_SEALS) && defined(F_GET_SEALS) && defined(F_SEAL_GROW) && defined(F_SEAL_SHRINK) && defined(F_SEAL_SEAL)
+     static constexpr auto REQUIRED_SEALS = F_SEAL_GROW | F_SEAL_SHRINK;
+ 
+     auto seals = TRY(Core::System::fcntl(fd(), F_GET_SEALS, static_cast<uintptr_t>(0)));
+--- a/Libraries/LibCore/LocalServer.cpp
++++ b/Libraries/LibCore/LocalServer.cpp
+@@ -110,7 +110,7 @@
+     VERIFY(m_listening);
+     sockaddr_un un;
+     socklen_t un_size = sizeof(un);
+-#if !defined(AK_OS_MACOS) && !defined(AK_OS_IOS) && !defined(AK_OS_HAIKU)
++#if !defined(AK_OS_MACOS) && !defined(AK_OS_IOS) && !defined(AK_OS_HAIKU) && !defined(AK_OS_MIND)
+     int accepted_fd = ::accept4(m_fd, (sockaddr*)&un, &un_size, SOCK_NONBLOCK | SOCK_CLOEXEC);
+ #else
+     int accepted_fd = ::accept(m_fd, (sockaddr*)&un, &un_size);
+@@ -119,7 +119,7 @@
+         return Error::from_syscall("accept"sv, errno);
+     }
+ 
+-#if defined(AK_OS_MACOS) || defined(AK_OS_IOS) || defined(AK_OS_HAIKU)
++#if defined(AK_OS_MACOS) || defined(AK_OS_IOS) || defined(AK_OS_HAIKU) || defined(AK_OS_MIND)
+     int option = 1;
+     ioctl(m_fd, FIONBIO, &option);
+     (void)fcntl(accepted_fd, F_SETFD, FD_CLOEXEC);
+--- a/Libraries/LibCore/TCPServer.cpp
++++ b/Libraries/LibCore/TCPServer.cpp
+@@ -79,7 +79,7 @@
+     VERIFY(m_listening);
+     sockaddr_in in;
+     socklen_t in_size = sizeof(in);
+-#if !defined(AK_OS_MACOS) && !defined(AK_OS_IOS) && !defined(AK_OS_HAIKU)
++#if !defined(AK_OS_MACOS) && !defined(AK_OS_IOS) && !defined(AK_OS_HAIKU) && !defined(AK_OS_MIND)
+     int accepted_fd = TRY(Core::System::accept4(m_fd, (sockaddr*)&in, &in_size, SOCK_NONBLOCK | SOCK_CLOEXEC));
+ #else
+     int accepted_fd = TRY(Core::System::accept(m_fd, (sockaddr*)&in, &in_size));
+@@ -87,7 +87,7 @@
+ 
+     auto socket = TRY(TCPSocket::adopt_fd(accepted_fd));
+ 
+-#if defined(AK_OS_MACOS) || defined(AK_OS_IOS) || defined(AK_OS_HAIKU)
++#if defined(AK_OS_MACOS) || defined(AK_OS_IOS) || defined(AK_OS_HAIKU) || defined(AK_OS_MIND)
+     // FIXME: Ideally, we should let the caller decide whether it wants the
+     //        socket to be nonblocking or not, but there are currently places
+     //        which depend on this.
+--- a/Libraries/LibWebCommon/Loader/UserAgent.h
++++ b/Libraries/LibWebCommon/Loader/UserAgent.h
+@@ -58,6 +58,8 @@
+ #    define OS_STRING "Haiku"
+ #elif defined(AK_OS_GNU_HURD)
+ #    define OS_STRING "GNU/Hurd"
++#elif defined(AK_OS_MIND)
++#    define OS_STRING "MIND Core"
+ #else
+ #    error Unknown OS
+ #endif
+--- a/Libraries/LibURL/PublicSuffixData.cpp
++++ b/Libraries/LibURL/PublicSuffixData.cpp
+@@ -10,10 +10,13 @@
+ #include <LibURL/Parser.h>
+ #include <LibURL/PublicSuffixData.h>
+ 
+-#include <libpsl.h>
++#ifndef AK_OS_MIND
++#    include <libpsl.h>
++#endif
+ 
+ namespace URL {
+ 
++#ifndef AK_OS_MIND
+ static psl_ctx_t const* public_suffix_context()
+ {
+     static auto const* context = psl_builtin();
+@@ -27,6 +30,7 @@
+         return PSL_TYPE_ANY;
+     return PSL_TYPE_ANY | PSL_TYPE_NO_STAR_RULE;
+ }
++#endif
+ 
+ struct NormalizedDomain {
+     StringView host;
+@@ -53,10 +57,45 @@
+     return NormalizedDomain { domain, trailing_dot };
+ }
+ 
+-static bool is_matching_public_suffix_impl(StringView host, PublicSuffixData::IncludeStarRule include_star_rule)
+-{
++static bool is_matching_public_suffix_impl(StringView host, [[maybe_unused]] PublicSuffixData::IncludeStarRule include_star_rule)
++{
++#ifdef AK_OS_MIND
++    if (host.is_empty())
++        return false;
++    if (!host.contains('.'))
++        return include_star_rule == PublicSuffixData::IncludeStarRule::Yes
++            || host.equals_ignoring_ascii_case("com"sv)
++            || host.equals_ignoring_ascii_case("org"sv)
++            || host.equals_ignoring_ascii_case("net"sv)
++            || host.equals_ignoring_ascii_case("edu"sv)
++            || host.equals_ignoring_ascii_case("gov"sv)
++            || host.equals_ignoring_ascii_case("io"sv)
++            || host.equals_ignoring_ascii_case("dev"sv)
++            || host.equals_ignoring_ascii_case("app"sv)
++            || host.equals_ignoring_ascii_case("test"sv)
++            || host.equals_ignoring_ascii_case("local"sv)
++            || host.equals_ignoring_ascii_case("localhost"sv)
++            || host.equals_ignoring_ascii_case("uk"sv)
++            || host.equals_ignoring_ascii_case("de"sv)
++            || host.equals_ignoring_ascii_case("fr"sv)
++            || host.equals_ignoring_ascii_case("jp"sv)
++            || host.equals_ignoring_ascii_case("au"sv)
++            || host.equals_ignoring_ascii_case("ru"sv);
++    static constexpr StringView two_label_suffixes[] = {
++        "co.uk"sv, "org.uk"sv, "gov.uk"sv, "ac.uk"sv,
++        "com.au"sv, "net.au"sv, "org.au"sv,
++        "co.jp"sv, "ne.jp"sv, "or.jp"sv,
++        "co.nz"sv, "com.br"sv, "github.io"sv,
++    };
++    for (auto suffix : two_label_suffixes) {
++        if (host.equals_ignoring_ascii_case(suffix))
++            return true;
++    }
++    return false;
++#else
+     ByteString lookup_host { host };
+     return psl_is_public_suffix2(public_suffix_context(), lookup_host.characters(), public_suffix_match_types(include_star_rule));
++#endif
+ }
+ 
+ bool PublicSuffixData::is_matching_public_suffix(StringView host, IncludeStarRule include_star_rule)
+--- a/Libraries/LibGfx/ImageFormats/AVIFLoader.cpp
++++ b/Libraries/LibGfx/ImageFormats/AVIFLoader.cpp
+@@ -1,3 +1,42 @@
++#include <AK/Platform.h>
++#ifdef AK_OS_MIND
++#include <LibGfx/ImageFormats/AVIFLoader.h>
++
++namespace Gfx {
++
++class AVIFLoadingContext { };
++
++AVIFImageDecoderPlugin::AVIFImageDecoderPlugin(ReadonlyBytes, OwnPtr<AVIFLoadingContext> context)
++    : m_context(move(context))
++{
++}
++
++AVIFImageDecoderPlugin::~AVIFImageDecoderPlugin() = default;
++
++bool AVIFImageDecoderPlugin::sniff(ReadonlyBytes)
++{
++    return false;
++}
++
++ErrorOr<NonnullOwnPtr<ImageDecoderPlugin>> AVIFImageDecoderPlugin::create(ReadonlyBytes)
++{
++    return Error::from_string_literal("AVIF decoding is not enabled on MIND Core");
++}
++
++IntSize AVIFImageDecoderPlugin::size() { return {}; }
++bool AVIFImageDecoderPlugin::is_animated() { return false; }
++size_t AVIFImageDecoderPlugin::loop_count() { return 0; }
++size_t AVIFImageDecoderPlugin::frame_count() { return 0; }
++size_t AVIFImageDecoderPlugin::first_animated_frame_index() { return 0; }
++ErrorOr<ImageFrameDescriptor> AVIFImageDecoderPlugin::frame(size_t, Optional<IntSize>)
++{
++    return Error::from_string_literal("AVIF decoding is not enabled on MIND Core");
++}
++int AVIFImageDecoderPlugin::frame_duration(size_t) { return 0; }
++ErrorOr<Optional<ReadonlyBytes>> AVIFImageDecoderPlugin::icc_data() { return Optional<ReadonlyBytes> {}; }
++
++}
++#else
+ /*
+  * Copyright (c) 2023, Nico Weber <thakis@chromium.org>
+  * Copyright (c) 2024, doctortheemh <doctortheemh@gmail.com>
+@@ -200,3 +239,5 @@
+ }
+ 
+ }
++
++#endif
+--- a/Libraries/LibGfx/ImageFormats/GIFLoader.cpp
++++ b/Libraries/LibGfx/ImageFormats/GIFLoader.cpp
+@@ -1,3 +1,272 @@
++#include <AK/Platform.h>
++#ifdef AK_OS_MIND
++#include <AK/Array.h>
++#include <AK/ByteBuffer.h>
++#include <AK/Error.h>
++#include <AK/NonnullOwnPtr.h>
++#include <AK/Vector.h>
++#include <LibGfx/Bitmap.h>
++#include <LibGfx/ImageFormats/GIFLoader.h>
++
++namespace Gfx {
++
++struct GIFLoadingContext {
++    AK_ALLOC_WITH_KMALLOC;
++    explicit GIFLoadingContext(ReadonlyBytes bytes)
++        : data(bytes)
++    {
++    }
++    ReadonlyBytes data;
++    IntSize size {};
++    RefPtr<Bitmap> frame_bitmap;
++    int duration_ms { 0 };
++    bool decoded { false };
++};
++
++static ErrorOr<void> decode_gif_first_frame(GIFLoadingContext& ctx)
++{
++    if (ctx.decoded)
++        return {};
++    auto const& d = ctx.data;
++    if (d.size() < 13 || (!d.slice(0, 6).starts_with("GIF87a"sv.bytes()) && !d.slice(0, 6).starts_with("GIF89a"sv.bytes())))
++        return Error::from_string_literal("Invalid GIF header");
++
++    u16 const screen_w = static_cast<u16>(d[6]) | (static_cast<u16>(d[7]) << 8);
++    u16 const screen_h = static_cast<u16>(d[8]) | (static_cast<u16>(d[9]) << 8);
++    if (screen_w == 0 || screen_h == 0 || screen_w > 16384 || screen_h > 16384)
++        return Error::from_string_literal("Invalid GIF dimensions");
++    ctx.size = { screen_w, screen_h };
++
++    u8 const packed = d[10];
++    size_t pos = 13;
++    Array<Color, 256> global_palette {};
++    bool const has_gct = (packed & 0x80) != 0;
++    size_t const gct_entries = has_gct ? (1uz << ((packed & 0x07) + 1)) : 0;
++    if (has_gct) {
++        if (pos + gct_entries * 3 > d.size())
++            return Error::from_string_literal("Truncated GIF global color table");
++        for (size_t i = 0; i < gct_entries; ++i) {
++            global_palette[i] = Color(d[pos + i * 3], d[pos + i * 3 + 1], d[pos + i * 3 + 2], 255);
++        }
++        pos += gct_entries * 3;
++    }
++
++    Optional<u8> transparent_index;
++    auto bitmap = TRY(Bitmap::create(BitmapFormat::BGRA8888, ctx.size));
++    __builtin_memset(bitmap->scanline_u8(0), 0, bitmap->data_size());
++
++    auto skip_sub_blocks = [&](size_t& cursor) -> ErrorOr<void> {
++        while (cursor < d.size()) {
++            u8 const block_len = d[cursor++];
++            if (block_len == 0)
++                return {};
++            if (cursor + block_len > d.size())
++                return Error::from_string_literal("Truncated GIF sub-block");
++            cursor += block_len;
++        }
++        return Error::from_string_literal("Unterminated GIF sub-block");
++    };
++
++    while (pos < d.size()) {
++        u8 const introducer = d[pos++];
++        if (introducer == 0x3B)
++            break;
++        if (introducer == 0x21) {
++            if (pos >= d.size())
++                return Error::from_string_literal("Truncated GIF extension");
++            u8 const label = d[pos++];
++            if (label == 0xF9 && pos + 6 <= d.size() && d[pos] == 4) {
++                u8 const gce_packed = d[pos + 1];
++                u16 const delay_cs = static_cast<u16>(d[pos + 2]) | (static_cast<u16>(d[pos + 3]) << 8);
++                ctx.duration_ms = static_cast<int>(delay_cs) * 10;
++                if (gce_packed & 0x01)
++                    transparent_index = d[pos + 4];
++                pos += 6;
++            } else {
++                TRY(skip_sub_blocks(pos));
++            }
++            continue;
++        }
++        if (introducer != 0x2C)
++            return Error::from_string_literal("Unexpected GIF block");
++        if (pos + 9 > d.size())
++            return Error::from_string_literal("Truncated GIF image descriptor");
++        u16 const left = static_cast<u16>(d[pos]) | (static_cast<u16>(d[pos + 1]) << 8);
++        u16 const top = static_cast<u16>(d[pos + 2]) | (static_cast<u16>(d[pos + 3]) << 8);
++        u16 const img_w = static_cast<u16>(d[pos + 4]) | (static_cast<u16>(d[pos + 5]) << 8);
++        u16 const img_h = static_cast<u16>(d[pos + 6]) | (static_cast<u16>(d[pos + 7]) << 8);
++        u8 const img_packed = d[pos + 8];
++        pos += 9;
++
++        Array<Color, 256> palette = global_palette;
++        bool const has_lct = (img_packed & 0x80) != 0;
++        bool const interlaced = (img_packed & 0x40) != 0;
++        if (has_lct) {
++            size_t const lct_entries = 1uz << ((img_packed & 0x07) + 1);
++            if (pos + lct_entries * 3 > d.size())
++                return Error::from_string_literal("Truncated GIF local color table");
++            for (size_t i = 0; i < lct_entries; ++i)
++                palette[i] = Color(d[pos + i * 3], d[pos + i * 3 + 1], d[pos + i * 3 + 2], 255);
++            pos += lct_entries * 3;
++        }
++
++        if (pos >= d.size())
++            return Error::from_string_literal("Missing GIF LZW minimum code size");
++        u8 const lzw_min = d[pos++];
++        if (lzw_min < 2 || lzw_min > 8)
++            return Error::from_string_literal("Invalid GIF LZW minimum code size");
++
++        Vector<u8> lzw_bytes;
++        while (pos < d.size()) {
++            u8 const block_len = d[pos++];
++            if (block_len == 0)
++                break;
++            if (pos + block_len > d.size())
++                return Error::from_string_literal("Truncated GIF LZW stream");
++            TRY(lzw_bytes.try_append(d.data() + pos, block_len));
++            pos += block_len;
++        }
++
++        u16 const clear_code = static_cast<u16>(1u << lzw_min);
++        u16 const end_code = clear_code + 1;
++        u16 next_code = end_code + 1;
++        u8 code_size = lzw_min + 1;
++        Array<u16, 4096> prefix {};
++        Array<u8, 4096> suffix {};
++        Array<u8, 4096> stack_buf {};
++        for (u16 i = 0; i < clear_code; ++i)
++            suffix[i] = static_cast<u8>(i);
++
++        size_t const total_pixels = static_cast<size_t>(img_w) * static_cast<size_t>(img_h);
++        Vector<u8> indices;
++        TRY(indices.try_ensure_capacity(total_pixels));
++
++        size_t bit_pos = 0;
++        Optional<u16> prev_code;
++        u8 first_byte = 0;
++        while (indices.size() < total_pixels) {
++            if (bit_pos + code_size > lzw_bytes.size() * 8)
++                break;
++            u32 raw = 0;
++            for (u8 b = 0; b < code_size; ++b) {
++                size_t const bp = bit_pos + b;
++                if (lzw_bytes[bp >> 3] & (1u << (bp & 7)))
++                    raw |= (1u << b);
++            }
++            bit_pos += code_size;
++            u16 const code = static_cast<u16>(raw);
++            if (code == clear_code) {
++                code_size = lzw_min + 1;
++                next_code = end_code + 1;
++                prev_code.clear();
++                continue;
++            }
++            if (code == end_code)
++                break;
++
++            size_t sp = 0;
++            u16 cur = code;
++            if (code >= next_code) {
++                if (!prev_code.has_value() || code > next_code)
++                    break;
++                stack_buf[sp++] = first_byte;
++                cur = *prev_code;
++            }
++            while (cur >= clear_code && sp < 4095) {
++                stack_buf[sp++] = suffix[cur];
++                cur = prefix[cur];
++            }
++            first_byte = suffix[cur];
++            stack_buf[sp++] = first_byte;
++
++            while (sp > 0 && indices.size() < total_pixels)
++                indices.unchecked_append(stack_buf[--sp]);
++
++            if (prev_code.has_value() && next_code < 4096) {
++                prefix[next_code] = *prev_code;
++                suffix[next_code] = first_byte;
++                ++next_code;
++                if (next_code == (1u << code_size) && code_size < 12)
++                    ++code_size;
++            }
++            prev_code = code;
++        }
++
++        Vector<u16> row_map;
++        TRY(row_map.try_ensure_capacity(img_h));
++        if (!interlaced) {
++            for (u16 y = 0; y < img_h; ++y)
++                row_map.unchecked_append(y);
++        } else {
++            static constexpr u16 starts[4] = { 0, 4, 2, 1 };
++            static constexpr u16 steps[4] = { 8, 8, 4, 2 };
++            for (size_t pass = 0; pass < 4; ++pass) {
++                for (u16 y = starts[pass]; y < img_h; y += steps[pass])
++                    row_map.unchecked_append(y);
++            }
++        }
++
++        for (u16 ry = 0; ry < img_h; ++ry) {
++            u16 const dst_y = top + row_map[ry];
++            if (dst_y >= screen_h)
++                continue;
++            for (u16 rx = 0; rx < img_w; ++rx) {
++                size_t const idx_pos = static_cast<size_t>(ry) * img_w + rx;
++                if (idx_pos >= indices.size())
++                    break;
++                u16 const dst_x = left + rx;
++                if (dst_x >= screen_w)
++                    continue;
++                u8 const color_idx = indices[idx_pos];
++                if (transparent_index.has_value() && color_idx == *transparent_index)
++                    continue;
++                bitmap->set_pixel(dst_x, dst_y, palette[color_idx]);
++            }
++        }
++        break;
++    }
++
++    ctx.frame_bitmap = move(bitmap);
++    ctx.decoded = true;
++    return {};
++}
++
++bool GIFImageDecoderPlugin::sniff(ReadonlyBytes data)
++{
++    return data.size() >= 6 && (data.slice(0, 6).starts_with("GIF87a"sv.bytes()) || data.slice(0, 6).starts_with("GIF89a"sv.bytes()));
++}
++
++ErrorOr<NonnullOwnPtr<ImageDecoderPlugin>> GIFImageDecoderPlugin::create(ReadonlyBytes data)
++{
++    auto plugin = TRY(adopt_nonnull_own_or_enomem(new (nothrow) GIFImageDecoderPlugin(data)));
++    TRY(decode_gif_first_frame(*plugin->m_context));
++    return plugin;
++}
++
++GIFImageDecoderPlugin::GIFImageDecoderPlugin(ReadonlyBytes data)
++    : m_context(make<GIFLoadingContext>(data))
++{
++}
++
++GIFImageDecoderPlugin::~GIFImageDecoderPlugin() = default;
++IntSize GIFImageDecoderPlugin::size() { return m_context->size; }
++bool GIFImageDecoderPlugin::is_animated() { return false; }
++size_t GIFImageDecoderPlugin::loop_count() { return 0; }
++size_t GIFImageDecoderPlugin::frame_count() { return m_context->decoded ? 1 : 0; }
++size_t GIFImageDecoderPlugin::first_animated_frame_index() { return 0; }
++
++ErrorOr<ImageFrameDescriptor> GIFImageDecoderPlugin::frame(size_t index, Optional<IntSize>)
++{
++    if (index != 0)
++        return Error::from_string_literal("GIF frame index out of range");
++    TRY(decode_gif_first_frame(*m_context));
++    return ImageFrameDescriptor { *m_context->frame_bitmap, m_context->duration_ms };
++}
++
++int GIFImageDecoderPlugin::frame_duration(size_t) { return m_context->duration_ms; }
++
++}
++#else
+ /*
+  * Copyright (c) 2018-2021, Andreas Kling <andreas@ladybird.org>
+  * Copyright (c) 2022, the SerenityOS developers.
+@@ -297,3 +566,5 @@
+ }
+ 
+ }
++
++#endif
+--- a/Libraries/LibMedia/DecodeAudioStream.cpp
++++ b/Libraries/LibMedia/DecodeAudioStream.cpp
+@@ -1,3 +1,16 @@
++#include <AK/Platform.h>
++#ifdef AK_OS_MIND
++#include <LibMedia/DecodeAudioStream.h>
++
++namespace Media {
++
++DecoderErrorOr<DecodedAudioData> decode_entire_audio_stream(NonnullRefPtr<MediaStream> const&, Optional<u32>, size_t)
++{
++    return DecoderError::with_description(DecoderErrorCategory::NotImplemented, "Audio stream decoding is not enabled on MIND Core"sv);
++}
++
++}
++#else
+ /*
+  * Copyright (c) 2026, Jelle Raaijmakers <jelle@ladybird.org>
+  *
+@@ -160,3 +173,5 @@
+ }
+ 
+ }
++
++#endif
+--- a/Libraries/LibMedia/DecoderRegistrations.cpp
++++ b/Libraries/LibMedia/DecoderRegistrations.cpp
+@@ -1,3 +1,36 @@
++#include <AK/Platform.h>
++#ifdef AK_OS_MIND
++#include <AK/Array.h>
++#include <LibMedia/DecoderRegistrations.h>
++#include <LibMedia/RemoteVideoDecoder.h>
++
++namespace Media {
++
++static DecoderErrorOr<NonnullOwnPtr<VideoDecoder>> create_remote_video_decoder(CodecID codec_id, ReadonlyBytes codec_initialization_data)
++{
++    return NonnullOwnPtr<VideoDecoder> { TRY(RemoteVideoDecoder::try_create(codec_id, codec_initialization_data)) };
++}
++
++ReadonlySpan<VideoDecoderRegistration> remote_video_decoders()
++{
++    static Array const decoders {
++        VideoDecoderRegistration { RemoteVideoDecoder::capabilities, create_remote_video_decoder },
++    };
++    return decoders;
++}
++
++ReadonlySpan<VideoDecoderRegistration> ffmpeg_video_decoders()
++{
++    return {};
++}
++
++ReadonlySpan<AudioDecoderRegistration> audio_decoders()
++{
++    return {};
++}
++
++}
++#else
+ /*
+  * Copyright (c) 2026-present, the Ladybird developers.
+  *
+@@ -87,3 +120,5 @@
+ }
+ 
+ }
++
++#endif
+--- a/Services/Compositor/PaintingSurface.cpp
++++ b/Services/Compositor/PaintingSurface.cpp
+@@ -384,6 +384,8 @@
+ 
+ void PaintingSurface::flush()
+ {
++    if (impl().surface)
++        impl().surface->flushAndSubmit();
+     if (impl().on_flush)
+         impl().on_flush(*this);
+ }
+--- a/Libraries/LibWeb/Loader/ResourceLoader.h
++++ b/Libraries/LibWeb/Loader/ResourceLoader.h
+@@ -64,6 +64,8 @@
+         Optional<Requests::NetworkError> network_error;
+     };
+     using OnComplete = Function<void(bool success, Requests::RequestTimingInfo const& timing_info, Optional<StringView> error_message, Optional<NetworkRequestEnd> const& network_request_end)>;
++    using ExternalLoadHook = Function<bool(LoadRequest&, OnHeadersReceived&, OnDataReceived&, OnComplete&)>;
++    static void set_external_load_hook(ExternalLoadHook);
+ 
+     // A request keeps roots into the heap of the agent that made it.
+     void stop_all_requests();
+--- a/Libraries/LibWeb/Loader/ResourceLoader.cpp
++++ b/Libraries/LibWeb/Loader/ResourceLoader.cpp
+@@ -114,6 +114,13 @@
+ }
+ 
+ Atomic<NavigatorCompatibilityMode, AK::MemoryOrder::memory_order_relaxed> ResourceLoader::s_navigator_compatibility_mode { default_navigator_compatibility_mode };
++
++static ResourceLoader::ExternalLoadHook s_external_load_hook;
++
++void ResourceLoader::set_external_load_hook(ExternalLoadHook hook)
++{
++    s_external_load_hook = move(hook);
++}
+ 
+ void ResourceLoader::set_navigator_compatibility_mode(NavigatorCompatibilityMode mode)
+ {
+@@ -423,15 +430,25 @@
+     auto serialized_path = URL::percent_decode(url.serialize_path());
+     auto target_file = ByteString::formatted("{}.html", serialized_path);
+ 
+-    auto about_directory = MUST(Core::Resource::load_from_uri("resource://ladybird/about-pages"_string));
+-    if (about_directory->children().contains_slow(target_file.view())) {
+-        auto resource = Core::Resource::load_from_uri(ByteString::formatted("resource://ladybird/about-pages/{}", target_file));
+-        if (!resource.is_error()) {
+-            auto const& buffer = resource.value()->data();
+-            ReadonlyBytes data(buffer.data(), buffer.size());
+-            on_resource(data, timing_info, response_headers);
+-            return;
+-        }
++    auto about_directory_or_error = Core::Resource::load_from_uri("resource://ladybird/about-pages"_string);
++    if (!about_directory_or_error.is_error()) {
++        auto about_directory = about_directory_or_error.release_value();
++        if (about_directory->children().contains_slow(target_file.view())) {
++            auto resource = Core::Resource::load_from_uri(ByteString::formatted("resource://ladybird/about-pages/{}", target_file));
++            if (!resource.is_error()) {
++                auto const& buffer = resource.value()->data();
++                ReadonlyBytes data(buffer.data(), buffer.size());
++                on_resource(data, timing_info, response_headers);
++                return;
++            }
++        }
++    } else if (serialized_path.is_one_of("blank"sv, "srcdoc"sv)) {
++        on_resource(""sv.bytes(), timing_info, response_headers);
++        return;
++    } else if (serialized_path.is_one_of("version"sv, "ladybird"sv)) {
++        static constexpr auto fallback_html = "<!doctype html><meta charset=utf-8><title>Ladybird on MIND Core</title><h1>Ladybird on MIND Core</h1>"sv;
++        on_resource(fallback_html.bytes(), timing_info, response_headers);
++        return;
+     }
+ 
+     on_error(ByteString::formatted("No such about page: {}", serialized_path));
+@@ -491,6 +508,9 @@
+         on_complete(false, {}, "Request was blocked"sv, {});
+         return nullptr;
+     }
++
++    if (s_external_load_hook && s_external_load_hook(request, on_headers_received, on_data_received, on_complete))
++        return nullptr;
+ 
+     if (url.scheme() == "about"sv) {
+         auto callbacks = make_ref_counted<LocalLoadCallbacks>(move(on_headers_received), move(on_data_received), move(on_complete));
+--- a/Libraries/LibWeb/ContentBlocker/Rust/Cargo.toml
++++ b/Libraries/LibWeb/ContentBlocker/Rust/Cargo.toml
+@@ -4,7 +4,7 @@
+ edition = "2024"
+ 
+ [lib]
+-crate-type = ["staticlib"]
++crate-type = ["staticlib", "rlib"]
+ 
+ # After changing dependencies, regenerate the Flatpak sources:
+ #   python3 Meta/CMake/flatpak/generate-cargo-sources.py
+--- a/Services/Compositor/Rust/Cargo.toml
++++ b/Services/Compositor/Rust/Cargo.toml
+@@ -5,7 +5,7 @@
+ publish = false
+ 
+ [lib]
+-crate-type = ["staticlib"]
++crate-type = ["staticlib", "rlib"]
+ 
+ [features]
+ default = []
+--- a/Services/WebRTCClient/Cargo.toml
++++ b/Services/WebRTCClient/Cargo.toml
+@@ -5,7 +5,7 @@
+ publish = false
+ 
+ [lib]
+-crate-type = ["staticlib"]
++crate-type = ["staticlib", "rlib"]
+ 
+ [dependencies]
+ ak = { path = "../../AK/Rust" }
+--- a/Libraries/LibFileSystem/FileSystem.cpp
++++ b/Libraries/LibFileSystem/FileSystem.cpp
+@@ -17,7 +17,9 @@
+ 
+ #    include <AK/Windows.h>
+ #else
+-#    include <sys/statvfs.h>
++#    if !defined(AK_OS_MIND)
++#        include <sys/statvfs.h>
++#    endif
+ 
+ #    if !defined(AK_OS_IOS) && defined(AK_OS_BSD_GENERIC)
+ #        include <sys/disk.h>
+@@ -239,6 +241,9 @@
+ #    if defined(AK_OS_MACOS) || defined(AK_OS_IOS)
+             source_stat.st_atimespec,
+             source_stat.st_mtimespec,
++#    elif defined(AK_OS_MIND)
++            timespec { .tv_sec = source_stat.st_atime, .tv_nsec = 0 },
++            timespec { .tv_sec = source_stat.st_mtime, .tv_nsec = 0 },
+ #    else
+             source_stat.st_atim,
+             source_stat.st_mtim,
+@@ -396,6 +401,9 @@
+         .free_bytes = free_bytes.QuadPart,
+         .total_bytes = total_bytes.QuadPart,
+     };
++#elif defined(AK_OS_MIND)
++    (void)path;
++    return Error::from_errno(ENOSYS);
+ #else
+     struct statvfs stats {};
+ 
+--- a/Libraries/LibGfx/ImageFormats/JPEGWriter.cpp
++++ b/Libraries/LibGfx/ImageFormats/JPEGWriter.cpp
+@@ -113,8 +113,10 @@
+         jpeg_start_compress(&cinfo, TRUE);
+ 
+         // NB: libjpeg only accepts markers after jpeg_start_compress() and before the first scanline.
++#if !defined(AK_OS_MIND)
+         if (options.icc_data.has_value())
+             jpeg_write_icc_profile(&cinfo, options.icc_data->data(), options.icc_data->size());
++#endif
+ 
+         while (cinfo.next_scanline < cinfo.image_height) {
+             auto const* row_ptr = reinterpret_cast<u8 const*>(bitmap.scanline(cinfo.next_scanline));
+--- a/Libraries/LibGfx/ImageFormats/JPEGLoader.cpp
++++ b/Libraries/LibGfx/ImageFormats/JPEGLoader.cpp
+@@ -94,6 +94,11 @@
+     // NB: A JPEG with several scans gives no rows until all of them have been read, unless it's decoded as a buffered
+     //     image, which can output its rows from whatever input has been read. So decode it that way, and a file that
+     //     was cut off short still shows the scans that did arrive.
++#if defined(AK_OS_MIND)
++    bool const decode_as_buffered_image = false;
++    cinfo.buffered_image = false;
++    jpeg_start_decompress(&cinfo);
++#else
+     bool const decode_as_buffered_image = jpeg_has_multiple_scans(&cinfo);
+     cinfo.buffered_image = decode_as_buffered_image;
+ 
+@@ -114,6 +119,7 @@
+         }
+         jpeg_start_output(&cinfo, scan);
+     }
++#endif
+     bool could_read_all_scanlines = true;
+ 
+     if (cinfo.out_color_space == JCS_EXT_BGRX) {
+@@ -192,6 +198,7 @@
+         }
+     }
+ 
++#if !defined(AK_OS_MIND)
+     JOCTET* icc_data_ptr = nullptr;
+     unsigned int icc_data_length = 0;
+     if (jpeg_read_icc_profile(&cinfo, &icc_data_ptr, &icc_data_length)) {
+@@ -204,6 +211,10 @@
+         jpeg_finish_output(&cinfo);
+ 
+     if (could_read_all_scanlines && (!decode_as_buffered_image || jpeg_input_complete(&cinfo)))
++#else
++    (void)decode_as_buffered_image;
++    if (could_read_all_scanlines)
++#endif
+         jpeg_finish_decompress(&cinfo);
+     else
+         jpeg_abort_decompress(&cinfo);
+--- a/Libraries/LibGfx/ImageFormats/WebPLoader.cpp
++++ b/Libraries/LibGfx/ImageFormats/WebPLoader.cpp
+@@ -9,8 +9,10 @@
+ #include <LibGfx/ImageFormats/WebPLoader.h>
+ 
+ #include <webp/decode.h>
+-#include <webp/demux.h>
+-#include <webp/mux.h>
++#if !defined(AK_OS_MIND)
++#    include <webp/demux.h>
++#    include <webp/mux.h>
++#endif
+ 
+ namespace Gfx {
+ 
+@@ -38,6 +40,7 @@
+ 
+     Vector<ImageFrameDescriptor> frame_descriptors;
+ 
++#if !defined(AK_OS_MIND)
+     // Incremental animation decoder state.
+     WebPAnimDecoder* anim_decoder { nullptr };
+     int anim_old_timestamp { 0 };
+@@ -48,6 +51,7 @@
+         if (anim_decoder)
+             WebPAnimDecoderDelete(anim_decoder);
+     }
++#endif
+ };
+ 
+ WebPImageDecoderPlugin::WebPImageDecoderPlugin(ReadonlyBytes data, OwnPtr<WebPLoadingContext> context)
+@@ -81,10 +85,15 @@
+ 
+     // Image header now decoded, save some results for fast access in other parts of the plugin.
+     context.size = IntSize { width, height };
+-    context.has_animation = webp_bitstream_features.has_animation;
+     context.has_alpha = webp_bitstream_features.has_alpha;
+     context.frame_count = 1;
+     context.loop_count = 0;
++#if defined(AK_OS_MIND)
++    if (webp_bitstream_features.has_animation == 1)
++        return Error::from_string_literal("Animated WebP demux is not enabled on MIND Core");
++    context.has_animation = false;
++#else
++    context.has_animation = webp_bitstream_features.has_animation;
+ 
+     if (webp_bitstream_features.has_animation == 1) {
+         WebPAnimDecoderOptions anim_decoder_options {};
+@@ -131,11 +140,13 @@
+                 context.icc_data = TRY(context.icc_data.copy(icc_profile.bytes, icc_profile.size));
+         }
+     }
++#endif
+ 
+     context.state = WebPLoadingContext::State::HeaderDecoded;
+     return {};
+ }
+ 
++#if !defined(AK_OS_MIND)
+ static ErrorOr<void> ensure_anim_decoder(WebPLoadingContext& context)
+ {
+     if (context.anim_decoder)
+@@ -182,6 +193,8 @@
+     return ImageFrameDescriptor { bitmap, duration };
+ }
+ 
++#endif
++
+ static ErrorOr<void> decode_webp_image(WebPLoadingContext& context)
+ {
+     VERIFY(context.state >= WebPLoadingContext::State::HeaderDecoded);
+@@ -248,6 +261,7 @@
+     if (m_context->state == WebPLoadingContext::State::Error)
+         return Error::from_string_literal("WebPImageDecoderPlugin: Decoding failed");
+ 
++#if !defined(AK_OS_MIND)
+     if (m_context->has_animation) {
+         // Reset the decoder if requesting a frame we've already passed.
+         if (index < m_context->anim_frames_decoded) {
+@@ -265,6 +279,7 @@
+         // Decode and return the requested frame without caching it.
+         return TRY(decode_next_webp_animation_frame(*m_context));
+     }
++#endif
+ 
+     if (m_context->state < WebPLoadingContext::State::BitmapDecoded) {
+         TRY(decode_webp_image(*m_context));
+--- a/Services/Compositor/OpenGLContext.cpp
++++ b/Services/Compositor/OpenGLContext.cpp
+@@ -1,3 +1,41 @@
++#include <AK/Platform.h>
++#ifdef AK_OS_MIND
++#include <Compositor/OpenGLContext.h>
++#include <Compositor/SkiaBackendContext.h>
++
++namespace Compositor {
++
++struct OpenGLContext::ColorBuffer { AK_ALLOC_WITH_KMALLOC; };
++struct OpenGLContext::Impl { AK_ALLOC_WITH_KMALLOC; };
++
++OpenGLContext::OpenGLContext(RefPtr<Gfx::SkiaBackendContext> ctx, Impl, WebGLVersion ver, DrawingBufferOptions opts)
++    : m_skia_backend_context(move(ctx))
++    , m_impl(make<Impl>())
++    , m_webgl_version(ver)
++    , m_drawing_buffer_options(opts)
++{
++}
++
++OpenGLContext::~OpenGLContext() = default;
++OwnPtr<OpenGLContext> OpenGLContext::create(RefPtr<Gfx::SkiaBackendContext>, WebGLVersion, DrawingBufferOptions) { return nullptr; }
++void const* OpenGLContext::address_of_function(char const*) { return nullptr; }
++void OpenGLContext::allocate_painting_surface_if_needed() { }
++void OpenGLContext::make_current() { }
++void OpenGLContext::flush_drawing_buffer() { }
++void OpenGLContext::present_drawing_buffer(bool) { }
++void OpenGLContext::set_size(Gfx::IntSize const& size) { m_size = size; }
++RefPtr<Gfx::PaintingSurface> OpenGLContext::drawing_buffer_surface() { return nullptr; }
++RefPtr<Gfx::PaintingSurface> OpenGLContext::presented_surface() { return nullptr; }
++RefPtr<PresentableSurface> OpenGLContext::presented_presentable_surface() { return nullptr; }
++u32 OpenGLContext::default_framebuffer() const { return 0; }
++u32 OpenGLContext::default_renderbuffer() const { return 0; }
++bool OpenGLContext::supports_pixel_buffer_objects() const { return false; }
++bool OpenGLContext::supports_pack_subimage_parameters() const { return false; }
++bool OpenGLContext::can_copy_images_into_textures() { return false; }
++bool OpenGLContext::copy_image_into_bound_texture(SkImage const&, Gfx::IntSize, Gfx::IntSize, u32, i32, i32, i32, bool, bool) { return false; }
++
++}
++#else
+ /*
+  * Copyright (c) 2024, Aliaksandr Kalenik <kalenik.aliaksandr@gmail.com>
+  *
+@@ -1000,3 +1038,5 @@
+ }
+ 
+ }
++
++#endif
+--- a/AK/StdLibExtras.h
++++ b/AK/StdLibExtras.h
+@@ -104,6 +104,9 @@
+     b = move(tmp);
+ }
+ 
++#if defined(AK_OS_MIND)
++using std::exchange;
++#else
+ template<typename T, typename U = T>
+ constexpr T exchange(T& slot, U&& value)
+ {
+@@ -111,6 +114,7 @@
+     slot = forward<U>(value);
+     return old_value;
+ }
++#endif
+ 
+ template<typename T>
+ using RawPtr = typename Detail::_RawPtr<T>::Type;
+--- a/AK/Optional.h
++++ b/AK/Optional.h
+@@ -181,6 +181,7 @@
+ 
+     [[nodiscard]] ALWAYS_INLINE constexpr auto* operator->() & { return &self_ref().value(); }
+     [[nodiscard]] ALWAYS_INLINE constexpr auto const* operator->() const& { return &self_ref().value(); }
++    [[nodiscard]] ALWAYS_INLINE constexpr auto* operator->() && { return &static_cast<Derived&>(*this).value(); }
+ 
+     template<typename F,
+         typename MappedType = decltype(declval<F>()(declval<T&>())),
+--- a/AK/Utf16View.h
++++ b/AK/Utf16View.h
+@@ -167,7 +167,11 @@
+ 
+     // A view of ASCII text known at compile time, such as a string literal. Use from_ascii() for text known only at run
+     // time.
++#if defined(AK_OS_MIND)
++    constexpr Utf16View(StringView string)
++#else
+     consteval Utf16View(StringView string)
++#endif
+         : m_string { .latin1 = string.characters_without_null_termination() }
+         , m_length_in_code_units(string.length())
+     {
+--- a/Libraries/LibIPC/Rust/src/cpp_transport.rs
++++ b/Libraries/LibIPC/Rust/src/cpp_transport.rs
+@@ -11,7 +11,7 @@
+ #![allow(unsafe_code)]
+ 
+ use core::ffi::{c_int, c_void};
+-use std::os::fd::{FromRawFd, OwnedFd};
++use crate::os_fd::{FromRawFd, OwnedFd};
+ 
+ use crate::cpp_connection::RawAttachment;
+ #[cfg(target_vendor = "apple")]
+@@ -297,7 +297,7 @@
+     context: *mut c_void,
+     on_released: unsafe extern "C" fn(*mut c_void, c_int, ak::Span<'_, u8>, ak::Span<'_, RawAttachment>),
+ ) -> bool {
+-    use std::os::fd::IntoRawFd;
++    use crate::os_fd::IntoRawFd;
+ 
+     let Ok(handle) = transport.0.release_for_transfer() else {
+         return false;
+--- a/Libraries/LibIPC/Rust/src/shared_memory.rs
++++ b/Libraries/LibIPC/Rust/src/shared_memory.rs
+@@ -12,7 +12,7 @@
+ #![allow(unsafe_code)]
+ 
+ use std::io;
+-use std::os::fd::{FromRawFd, OwnedFd};
++use crate::os_fd::{FromRawFd, OwnedFd};
+ 
+ #[cfg(target_os = "linux")]
+ pub(crate) fn create_anonymous_file() -> io::Result<OwnedFd> {
+@@ -31,7 +31,7 @@
+ /// Keeps anything from changing the file from now on, so that a receiver may map it.
+ #[cfg(target_os = "linux")]
+ pub(crate) fn seal(file: &std::fs::File) -> io::Result<()> {
+-    use std::os::fd::AsRawFd;
++    use crate::os_fd::AsRawFd;
+     // NB: F_ADD_SEALS only changes the seals of the owned file.
+     if unsafe {
+         libc::fcntl(
+@@ -64,7 +64,7 @@
+ impl MappedPayload {
+     /// Maps the first `size` bytes of a file that its sender sealed, and refuses one that is unsealed or too small.
+     pub(crate) fn map(file: OwnedFd, size: usize) -> io::Result<Self> {
+-        use std::os::fd::AsRawFd;
++        use crate::os_fd::AsRawFd;
+         if size == 0 {
+             return Err(io::Error::new(io::ErrorKind::InvalidData, "empty payload file"));
+         }
+@@ -146,7 +146,7 @@
+ #[cfg(not(target_os = "linux"))]
+ pub(crate) fn create_anonymous_file() -> io::Result<OwnedFd> {
+     use std::hash::{BuildHasher, RandomState};
+-    use std::os::fd::AsRawFd;
++    use crate::os_fd::AsRawFd;
+ 
+     // NB: Create the shared memory object under an unpredictable, single-use name, and unlink it immediately, so only the
+     //     returned descriptor keeps it alive. O_EXCL makes the open fail if the name already exists, so try another one.
+@@ -154,8 +154,15 @@
+         let random = RandomState::new().hash_one((std::process::id(), std::time::Instant::now(), attempt));
+         let name = std::ffi::CString::new(format!("/shm-{random:016x}"))
+             .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
++        #[cfg(target_os = "mind")]
++        unsafe extern "C" {
++            fn shm_open(name: *const libc::c_char, oflag: libc::c_int, mode: libc::mode_t) -> libc::c_int;
++            fn shm_unlink(name: *const libc::c_char) -> libc::c_int;
++        }
++        #[cfg(not(target_os = "mind"))]
++        use libc::{shm_open, shm_unlink};
+         // NB: shm_open() reads a NUL-terminated name and returns a new descriptor.
+-        let fd = unsafe { libc::shm_open(name.as_ptr(), libc::O_RDWR | libc::O_CREAT | libc::O_EXCL, 0o600) };
++        let fd = unsafe { shm_open(name.as_ptr(), libc::O_RDWR | libc::O_CREAT | libc::O_EXCL, 0o600) };
+         if fd < 0 {
+             let error = io::Error::last_os_error();
+             if error.raw_os_error() == Some(libc::EEXIST) {
+@@ -166,7 +173,7 @@
+         // NB: The descriptor is new, and nothing else owns it.
+         let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+         // NB: shm_unlink() reads a NUL-terminated name. fcntl() only changes the descriptor's flags.
+-        if unsafe { libc::shm_unlink(name.as_ptr()) } != 0
++        if unsafe { shm_unlink(name.as_ptr()) } != 0
+             || unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } != 0
+         {
+             return Err(io::Error::last_os_error());
+--- a/Libraries/LibIPC/Rust/src/poller.rs
++++ b/Libraries/LibIPC/Rust/src/poller.rs
+@@ -13,7 +13,7 @@
+ #![allow(unsafe_code)]
+ 
+ use std::io;
+-use std::os::fd::RawFd;
++use crate::os_fd::RawFd;
+ use std::time::Duration;
+ 
+ #[derive(Clone, Copy)]
+@@ -42,7 +42,7 @@
+     use super::*;
+     use std::fs::File;
+     use std::io::{Read, Write};
+-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
++    use crate::os_fd::{AsRawFd, FromRawFd, OwnedFd};
+ 
+     const WAKEUP_TOKEN: u64 = u64::MAX;
+     const MAX_EVENTS_PER_WAIT: usize = 64;
+@@ -161,8 +161,11 @@
+ #[cfg(not(any(target_os = "linux", target_os = "android")))]
+ mod poll {
+     use super::*;
++    #[cfg(not(target_os = "mind"))]
+     use std::io::{PipeReader, PipeWriter, Read, Write};
+-    use std::os::fd::AsRawFd;
++    use crate::os_fd::AsRawFd;
++    #[cfg(target_os = "mind")]
++    use crate::os_fd::{FromRawFd, OwnedFd};
+     use std::sync::Mutex;
+ 
+     use crate::transport::{is_shared_io_thread, lock};
+@@ -181,8 +184,14 @@
+ 
+     pub(crate) struct Poller {
+         registrations: Mutex<Vec<Registration>>,
++        #[cfg(not(target_os = "mind"))]
+         wakeup_read: PipeReader,
++        #[cfg(not(target_os = "mind"))]
+         wakeup_write: PipeWriter,
++        #[cfg(target_os = "mind")]
++        wakeup_read: OwnedFd,
++        #[cfg(target_os = "mind")]
++        wakeup_write: OwnedFd,
+         // NB: Only the IO thread waits, so this lock is never contended.
+         wait_buffers: Mutex<WaitBuffers>,
+     }
+@@ -200,7 +209,20 @@
+ 
+     impl Poller {
+         pub(crate) fn new() -> io::Result<Self> {
++            #[cfg(not(target_os = "mind"))]
+             let (wakeup_read, wakeup_write) = io::pipe()?;
++            #[cfg(target_os = "mind")]
++            let (wakeup_read, wakeup_write) = {
++                let mut fds = [-1i32; 2];
++                if unsafe { libc::pipe(fds.as_mut_ptr()) } < 0 {
++                    return Err(io::Error::last_os_error());
++                }
++                unsafe {
++                    libc::fcntl(fds[0], libc::F_SETFD, libc::FD_CLOEXEC);
++                    libc::fcntl(fds[1], libc::F_SETFD, libc::FD_CLOEXEC);
++                    (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1]))
++                }
++            };
+             set_nonblocking(wakeup_read.as_raw_fd())?;
+             set_nonblocking(wakeup_write.as_raw_fd())?;
+             Ok(Self {
+@@ -247,7 +269,13 @@
+ 
+         pub(crate) fn wake(&self) {
+             // NB: A full pipe already has the IO thread on its way.
++            #[cfg(not(target_os = "mind"))]
+             let _ = (&self.wakeup_write).write_all(&[0]);
++            #[cfg(target_os = "mind")]
++            unsafe {
++                let b = [0u8; 1];
++                let _ = libc::write(self.wakeup_write.as_raw_fd(), b.as_ptr().cast(), 1);
++            }
+         }
+ 
+         /// Waits no longer than the timeout, if there is one, for the registered sockets, and answers whether anything
+@@ -291,7 +319,13 @@
+                 return Err(error);
+             }
+             if pollfds[0].revents != 0 {
++                #[cfg(not(target_os = "mind"))]
+                 let _ = (&self.wakeup_read).read(&mut [0; 64]);
++                #[cfg(target_os = "mind")]
++                unsafe {
++                    let mut drain = [0u8; 64];
++                    let _ = libc::read(self.wakeup_read.as_raw_fd(), drain.as_mut_ptr().cast(), drain.len());
++                }
+             }
+             for (pollfd, &token) in pollfds[1..].iter().zip(tokens.iter()) {
+                 if pollfd.revents == 0 {
+--- a/Libraries/LibIPC/Rust/src/socket.rs
++++ b/Libraries/LibIPC/Rust/src/socket.rs
+@@ -16,14 +16,21 @@
+ use crate::shared_memory::create_anonymous_file;
+ 
+ use std::io;
+-use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
++use crate::os_fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
+ 
+ /// The most descriptors one `sendmsg()` carries, as `Core::LocalSocket::MAX_TRANSFER_FDS`.
+ pub const MAX_TRANSFER_FDS: usize = 128;
+ 
+ fn control_buffer_size(fd_count: usize) -> usize {
+-    // NB: CMSG_SPACE() only computes a size.
+-    unsafe { libc::CMSG_SPACE((fd_count * size_of::<RawFd>()) as u32) as usize }
++    #[cfg(target_os = "mind")]
++    {
++        16 + fd_count * size_of::<RawFd>()
++    }
++    #[cfg(not(target_os = "mind"))]
++    {
++        // NB: CMSG_SPACE() only computes a size.
++        unsafe { libc::CMSG_SPACE((fd_count * size_of::<RawFd>()) as u32) as usize }
++    }
+ }
+ 
+ // NB: Room for the control message of MAX_TRANSFER_FDS descriptors, which a test checks.
+@@ -31,6 +38,23 @@
+ 
+ /// Sends some of the bytes, with all of the descriptors, which go with the first byte, without waiting for room. Returns
+ /// how many bytes went.
++#[cfg(target_os = "mind")]
++pub fn send_with_fds(socket: RawFd, bytes: &[io::IoSlice<'_>], fds: &[BorrowedFd<'_>]) -> io::Result<usize> {
++    assert!(fds.len() <= MAX_TRANSFER_FDS);
++    let pushed = crate::mind_fd_pass::push_fds(socket, fds)?;
++    let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
++    message.msg_iov = bytes.as_ptr().cast_mut().cast();
++    message.msg_iovlen = bytes.len() as _;
++    let sent = unsafe { libc::sendmsg(socket, &raw const message, libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT) };
++    if sent < 0 {
++        let err = io::Error::last_os_error();
++        crate::mind_fd_pass::rollback_fds(socket, pushed);
++        return Err(err);
++    }
++    Ok(sent as usize)
++}
++
++#[cfg(not(target_os = "mind"))]
+ pub fn send_with_fds(socket: RawFd, bytes: &[io::IoSlice<'_>], fds: &[BorrowedFd<'_>]) -> io::Result<usize> {
+     assert!(fds.len() <= MAX_TRANSFER_FDS);
+     // NB: IoSlice has the same layout as iovec on Unix.
+@@ -85,6 +109,34 @@
+         self.receive_with_fd_capacity(socket, buffer, fds, MAX_TRANSFER_FDS)
+     }
+ 
++    #[cfg(target_os = "mind")]
++    pub(crate) fn receive_with_fd_capacity(
++        &mut self,
++        socket: RawFd,
++        buffer: &mut [u8],
++        fds: &mut Vec<OwnedFd>,
++        fd_capacity: usize,
++    ) -> io::Result<usize> {
++        let _ = &self.control;
++        let mut iov = libc::iovec {
++            iov_base: buffer.as_mut_ptr().cast(),
++            iov_len: buffer.len(),
++        };
++        assert!(fd_capacity <= MAX_TRANSFER_FDS);
++        let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
++        message.msg_iov = &raw mut iov;
++        message.msg_iovlen = 1;
++        let received = unsafe { libc::recvmsg(socket, &raw mut message, libc::MSG_DONTWAIT) };
++        if received < 0 {
++            return Err(io::Error::last_os_error());
++        }
++        if received > 0 {
++            let _ = crate::mind_fd_pass::pop_fds(socket, fds, fd_capacity);
++        }
++        Ok(received as usize)
++    }
++
++    #[cfg(not(target_os = "mind"))]
+     pub(crate) fn receive_with_fd_capacity(
+         &mut self,
+         socket: RawFd,
+@@ -246,7 +298,7 @@
+ 
+ /// Copies bytes before decoding, using pread so a size change reports a short read. The sender can still write to an
+ /// unsealed file, so the copy is what gets decoded.
+-#[cfg(not(target_os = "linux"))]
++#[cfg(all(not(target_os = "linux"), not(target_os = "mind")))]
+ fn copy_payload_from_file(fd: OwnedFd, size: usize) -> io::Result<Vec<u8>> {
+     use std::os::unix::fs::FileExt;
+     let file = std::fs::File::from(fd);
+@@ -259,6 +311,41 @@
+         .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
+     bytes.resize(size, 0);
+     file.read_exact_at(&mut bytes, 0)?;
++    Ok(bytes)
++}
++
++#[cfg(target_os = "mind")]
++fn copy_payload_from_file(fd: OwnedFd, size: usize) -> io::Result<Vec<u8>> {
++    unsafe extern "C" {
++        fn pread(fd: libc::c_int, buf: *mut core::ffi::c_void, count: libc::size_t, offset: libc::off_t) -> libc::ssize_t;
++    }
++    let mut status: libc::stat = unsafe { std::mem::zeroed() };
++    if unsafe { libc::fstat(fd.as_raw_fd(), &raw mut status) } < 0 {
++        return Err(io::Error::last_os_error());
++    }
++    if (status.st_size as u64) < (size as u64) {
++        return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
++    }
++    let mut bytes = Vec::new();
++    bytes
++        .try_reserve_exact(size)
++        .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
++    bytes.resize(size, 0);
++    let mut done = 0usize;
++    while done < size {
++        let n = unsafe { pread(fd.as_raw_fd(), bytes[done..].as_mut_ptr().cast(), size - done, done as libc::off_t) };
++        if n < 0 {
++            let err = io::Error::last_os_error();
++            if err.kind() == io::ErrorKind::Interrupted {
++                continue;
++            }
++            return Err(err);
++        }
++        if n == 0 {
++            return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
++        }
++        done += n as usize;
++    }
+     Ok(bytes)
+ }
+ 
+@@ -278,7 +365,7 @@
+     }
+ }
+ 
+-#[cfg(test)]
++#[cfg(all(test, unix))]
+ mod tests {
+     use super::*;
+     use std::io::Read;
+@@ -353,7 +440,7 @@
+ 
+     #[test]
+     fn received_descriptors_are_close_on_exec() {
+-        use std::os::fd::AsFd;
++        use crate::os_fd::AsFd;
+ 
+         let (sender, receiver) = UnixStream::pair().unwrap();
+         let file = std::fs::File::open("/dev/null").unwrap();
+@@ -371,7 +458,7 @@
+ 
+     #[test]
+     fn vectored_sends_keep_the_payload_and_descriptors_together() {
+-        use std::os::fd::AsFd;
++        use crate::os_fd::AsFd;
+         let (sender, receiver) = UnixStream::pair().unwrap();
+         let (mut reader, writer) = std::io::pipe().unwrap();
+         assert_eq!(
+@@ -412,7 +499,7 @@
+ 
+     #[test]
+     fn received_descriptors_do_not_carry_over_between_reads() {
+-        use std::os::fd::AsFd;
++        use crate::os_fd::AsFd;
+ 
+         let (sender, socket) = UnixStream::pair().unwrap();
+         let (mut reader, writer) = std::io::pipe().unwrap();
+@@ -440,7 +527,7 @@
+ 
+     #[test]
+     fn truncated_control_messages_adopt_the_delivered_descriptors() {
+-        use std::os::fd::AsFd;
++        use crate::os_fd::AsFd;
+ 
+         let (sender, receiver) = UnixStream::pair().unwrap();
+         let (mut reader, writer) = std::io::pipe().unwrap();
+--- a/Libraries/LibIPC/Rust/src/transport_socket.rs
++++ b/Libraries/LibIPC/Rust/src/transport_socket.rs
+@@ -18,7 +18,8 @@
+ use std::collections::{HashMap, VecDeque};
+ use std::io::{self, IoSlice};
+ use std::net::Shutdown;
+-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
++use crate::os_fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
++#[cfg(unix)]
+ use std::os::unix::net::UnixStream;
+ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+ use std::sync::{Arc, Condvar, Mutex, OnceLock};
+@@ -82,6 +83,7 @@
+     }
+ }
+ 
++#[cfg(unix)]
+ impl From<UnixStream> for SocketHandle {
+     fn from(socket: UnixStream) -> Self {
+         Self::new(socket.into())
+@@ -887,8 +889,28 @@
+ impl TransportSocket {
+     /// A transport for this end, and the handle that makes the other end's transport.
+     pub fn create_paired() -> io::Result<(Self, SocketHandle)> {
+-        let (ours, theirs) = UnixStream::pair()?;
+-        Ok((Self::new(ours.into())?, theirs.into()))
++        #[cfg(unix)]
++        {
++            let (ours, theirs) = UnixStream::pair()?;
++            Ok((Self::new(ours.into())?, theirs.into()))
++        }
++        #[cfg(target_os = "mind")]
++        {
++            use crate::os_fd::FromRawFd;
++            #[allow(unsafe_code)]
++            unsafe extern "C" {
++                fn socketpair(domain: libc::c_int, ty: libc::c_int, protocol: libc::c_int, sv: *mut libc::c_int) -> libc::c_int;
++            }
++            let mut fds = [-1i32; 2];
++            #[allow(unsafe_code)]
++            if unsafe { socketpair(1, 1 | 0o2000000, 0, fds.as_mut_ptr()) } < 0 {
++                return Err(io::Error::last_os_error());
++            }
++            crate::mind_fd_pass::mind_ipc_register_socketpair(fds[0], fds[1]);
++            #[allow(unsafe_code)]
++            let (ours, theirs) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
++            Ok((Self::new(ours)?, SocketHandle::new(theirs)))
++        }
+     }
+ 
+     pub fn new(socket: OwnedFd) -> io::Result<Self> {
+@@ -1230,7 +1252,7 @@
+     }
+ }
+ 
+-#[cfg(test)]
++#[cfg(all(test, unix))]
+ mod tests {
+     use super::*;
+     use std::io::{Read, Write};
+--- a/Libraries/LibIPC/Transport.cpp
++++ b/Libraries/LibIPC/Transport.cpp
+@@ -13,6 +13,10 @@
+ #include <LibIPC/RustFFI.h>
+ #include <LibIPC/Transport.h>
+ 
++#ifdef AK_OS_MIND
++extern "C" void mind_ipc_register_socketpair(int fd_a, int fd_b);
++#endif
++
+ namespace IPC {
+ 
+ struct ReadNotificationPipe {
+@@ -80,6 +84,9 @@
+     int fds[2] {};
+     // NB: Close-on-exec from the start. Another thread could spawn a process between creating the pair and marking it.
+     TRY(Core::System::socketpair(AF_LOCAL, SOCK_STREAM | SOCK_CLOEXEC, 0, fds));
++#ifdef AK_OS_MIND
++    mind_ipc_register_socketpair(fds[0], fds[1]);
++#endif
+     auto remote_handle = TransportHandle { File::adopt_fd(fds[1]) };
+     return Paired {
+         TRY(adopt_fd(fds[0])),
+--- a/Libraries/LibJS/Rust/src/gc/shared_memory.rs
++++ b/Libraries/LibJS/Rust/src/gc/shared_memory.rs
+@@ -44,6 +44,18 @@
+ #[cfg(target_os = "mind")]
+ #[derive(Clone, Copy, Debug)]
+ pub struct BorrowedSharedMemory<'descriptor>(c_int, core::marker::PhantomData<&'descriptor ()>);
++
++#[cfg(target_os = "mind")]
++impl BorrowedSharedMemory<'_> {
++    pub fn try_clone_to_owned(&self) -> std::io::Result<OwnedSharedMemory> {
++        let duplicated = unsafe { libc::dup(self.0) };
++        if duplicated < 0 {
++            Err(std::io::Error::last_os_error())
++        } else {
++            Ok(OwnedSharedMemory(duplicated))
++        }
++    }
++}
+ 
+ #[cfg(windows)]
+ pub type OwnedSharedMemory = std::os::windows::io::OwnedHandle;
+--- a/Libraries/LibIPC/Rust/build.rs
++++ b/Libraries/LibIPC/Rust/build.rs
+@@ -20,7 +20,7 @@
+     }
+ 
+     // NB: Only LibIPC's copy of the crate, which C++ calls, has the C++ interface.
+-    if env::var_os("CARGO_FEATURE_CPP_TRANSPORT").is_none() || env::var_os("CARGO_CFG_UNIX").is_none() {
++    if env::var_os("CARGO_FEATURE_CPP_TRANSPORT").is_none() || (env::var_os("CARGO_CFG_UNIX").is_none() && env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("mind")) {
+         return Ok(());
+     }
+ 
+--- a/Libraries/LibWeb/Rust/src/stage_thread.rs
++++ b/Libraries/LibWeb/Rust/src/stage_thread.rs
+@@ -127,7 +127,10 @@
+ // Building and laying out boxes recurse once per tree level. The 8 MiB Linux and macOS give a process's main thread
+ // overflowed at about 5700 nested elements in release builds and fewer in debug builds. A thread stack is reserved,
+ // not committed, so the larger size costs address space only.
++#[cfg(not(target_os = "mind"))]
+ pub(crate) const STAGE_THREAD_STACK_SIZE: usize = 64 * 1024 * 1024;
++#[cfg(target_os = "mind")]
++pub(crate) const STAGE_THREAD_STACK_SIZE: usize = 6 * 1024 * 1024;
+ 
+ /// How long a stage thread waits for a job before it gives back the memory it freed.
+ const IDLE_MEMORY_RELEASE_DELAY: Duration = Duration::from_secs(1);
+--- a/Libraries/LibThreading/ThreadPool.cpp
++++ b/Libraries/LibThreading/ThreadPool.cpp
+@@ -8,9 +8,15 @@
+ #include <AK/kmalloc.h>
+ #include <LibThreading/ThreadPool.h>
+ 
++#ifdef AK_OS_MIND
++static constexpr size_t THREAD_COUNT = 2;
++static constexpr size_t NAME_RESOLUTION_THREAD_COUNT = 1;
++static constexpr size_t THREAD_STACK_SIZE = 2 * MiB;
++#else
+ static constexpr size_t THREAD_COUNT = 4;
+ static constexpr size_t NAME_RESOLUTION_THREAD_COUNT = 4;
+ static constexpr size_t THREAD_STACK_SIZE = 8 * MiB;
++#endif
+ static constexpr auto THREAD_IDLE_MEMORY_COLLECTION_DELAY = AK::Duration::from_seconds(1);
+ 
+ namespace Threading {
+--- a/AK/ThreadID.cpp
++++ b/AK/ThreadID.cpp
+@@ -30,6 +30,8 @@
+     return thread_id;
+ #elif defined(AK_OS_FREEBSD)
+     return static_cast<u64>(pthread_getthreadid_np());
++#elif defined(AK_OS_MIND)
++    return static_cast<u64>(pthread_self());
+ #else
+     return 0;
+ #endif
