@@ -97,7 +97,7 @@ the host port and does not isolate a cause in either component.
 | `max-fetch-size`, sizes of sdcard and external_sd | Unknown variables. No raw SD access established through this interface. |
 
 Never treat the transport's reported byte limits as a partition table.
-No image was sent and no fastboot boot attempt was made.
+These initial transport checks ended before the separate RAM trials below.
 
 ## Board description for a temporary first stage
 
@@ -152,8 +152,34 @@ The [RAM timer](../../tools/nitrogen_probe/README.md) uses the
 [arm64 entry protocol](https://docs.kernel.org/arch/arm64/booting.html),
 [Android boot header](https://source.android.com/docs/core/architecture/bootloader/boot-image-header)
 and [Arm PSCI](https://developer.arm.com/documentation/den0022/latest/).
-The minimal tree is independently written. Loader edits to this tree and
-execution of the temporary image on this phone remain unverified.
+The minimal tree is independently written. Loader changes to it have
+not been inspected.
+
+### One-time RAM entry, 2026-12-19
+
+The tests at 3af04bce6 passed the wrapper and device tree checks. QEMU
+8.2.2 virt, Cortex-A53, virtualization on, TCG and 256 MiB reported
+guest-reset after 3.001 s and 9.001 s. On the actual unlocked handset,
+the removable card was absent and Android was the default. The exact
+serial, product and unlocked state were checked before each
+`fastboot -s SERIAL boot IMAGE` over the USB 2.0 hub. The host sent each
+12288-byte image to RAM. Times below are UTC. The camera filenames
+record start of capture to the second, with gaps between frames.
+
+| Timer | Image SHA-256 | Host start / boot OKAY | Last dark / first Mi frame |
+|---|---|---|---|
+| 3 s | `f0c3082d24bd9cc510c3c6560ff35e8e33335057f4b145498e4499d50effaf9e` | 12:49:37.983 / 12:49:38.125 | 12:49:43 / 12:49:44 |
+| 9 s | `9dc159a64b60e671d43c8b4f13982f600e8c7a59692b108caaacc3819124ee5a` | 12:51:01.268 / 12:51:01.411 | 12:51:12 / 12:51:14 |
+
+After **each** trial ADB on the same handset reported
+`sys.boot_completed=1`, `ro.boot.flash.locked=0` and V12.0.1.0.QEDMIXM.
+The second trial used `adb -s SERIAL reboot bootloader` from the first
+successful return. The camera delay changed by roughly the programmed
+six seconds. Together the two runs support temporary arm64 execution
+and return to stock. A boot OKAY alone would be insufficient. Boot
+reason strings differed (shutdown,userrequested and bootloader).
+The host released the temporary Fastboot binding. No flash, erase,
+partition selection or unlock command was issued.
 
 ## Boot options and evidence
 
@@ -171,19 +197,11 @@ execution of the temporary image on this phone remain unverified.
   (BSD-3-Clause) builds Nokia B2N and Xiaomi lavender device trees.
   Neither tree targets nitrogen. No source or firmware was imported.
 
-[Mi Max 3 users](https://www.miuios.cz/twrp-problem-27223) reported
-a recovery running temporarily via `fastboot boot`. Treat that as an
-indication for a future test. It does not establish support on this
-ABL revision or demonstrate SD boot.
-
-Keep the tested USB hub path. Identify exact stock recovery materials
-and a way back to Android. If ABL supports one-time USB download to
-RAM, test a nitrogen-specific, write-free first stage. Check reserved
-RAM, interrupt controller, timer and display before handing off to
-MIND. Validate SD host power, pin configuration and read-only block
-access with a separate expendable card. Check the loader handoff
-including the expected EFI environment or implement a board adapter.
-The paired POCO image is board-specific.
+Keep the tested USB hub path. Check the actual DT handoff, reserved
+RAM, interrupt controller and display before handing off to MIND.
+Validate SDC2 power, pin configuration and read-only block access with
+backed-up media. Check the expected EFI environment or implement a
+board adapter. The paired POCO image is board-specific.
 
 An OTG flash drive additionally requires host role selection, VBUS,
 mass storage and a boot reader. Android mounting a card and USB
