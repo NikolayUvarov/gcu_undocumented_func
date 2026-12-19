@@ -116,3 +116,23 @@ None of the results measure the external supplies. A zero read can
 also indicate inaccessible hardware. Test with `python3 check_host.py`
 before hardware use. In the register model all writes and accesses
 outside those three words fail the pad test.
+
+## SDCC2 power event and pad observation
+
+Build with `--sdc2-power` for the same temporary nitrogen RAM path.
+The initial gate checks, release order and error delays match
+`--sdc2-host`. Each snapshot adds three reads, MSM v5 PWRCTL_STATUS,
+VENDOR_SPEC and the TLMM SDC2 pad word. No event is acknowledged.
+The first matching condition below wins after two stable, idle samples.
+
+| Seconds | Observation |
+|---|---|
+| 0, 6, 12, 18 | As for the host probe, including 18 for any changed or all-ones extra read |
+| 24 | SDHCI power requested or a bus or I/O event pending |
+| 30 | Neither above, vendor pad power switching enabled |
+| 36 | Neither above, all masked pad fields zero |
+| 42 | Neither above, at least one masked pad field nonzero |
+
+Neither zero nor nonzero establishes the state of the regulator.
+The camera measures the interval until reset, with the same timing
+limitations as the host probe. See the [board note](../../docs/boards/xiaomi-mi-max3.md).

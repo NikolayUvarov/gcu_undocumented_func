@@ -276,6 +276,27 @@ in Linux v6.12 are hardware references (GPL-2.0 family). The
 bit 31 clear and bit 0 set on both branches before host reads. It
 uses a bounded poll and does not implement the Linux clock framework.
 
+### SDCC2 power observations (2026-12-19)
+
+On the Android 10 tree with SHA-256 starting 549885ab, following
+the above phandles to their parents with dtc gives RPM resource
+ldob 5 for VDD and ldob 2 for VDD IO. Both child nodes have
+`qcom,set = 3`. These are RPM requests. Do not treat the resource
+IDs as SPMI register addresses. With V12.0.1.0.QEDMIXM and a mounted
+card, unprivileged `adb shell` could list 83 regulator class entries.
+Reading regulator.0/name, debugfs regulator/regulator_summary,
+mmc1/ios and the host runtime_status returned "Permission denied".
+No privileges were changed.
+
+The temporary power probe uses the Linux v6.12 SDHCI-MSM
+[bit definitions](https://github.com/torvalds/linux/blob/v6.12/drivers/mmc/host/sdhci-msm.c#L40-L82)
+and [v5 offsets](https://github.com/torvalds/linux/blob/v6.12/drivers/mmc/host/sdhci-msm.c#L182-L201)
+as hardware references (GPL-2.0-only). Bits 3:0 at host +0x240
+indicate pending power events. Bit 15 at host +0x20c enables pad
+power switching. Neither reports voltage. The probe never changes
+these words, TLMM, PMIC, or SDHCI power. Its only writes are the
+same bounded temporary gate changes as for the host probe.
+
 ### SDCC2 pads and card detect
 
 For the same stock tree (index 56), `fdtget -t x` returned e5 e6 e7 e8

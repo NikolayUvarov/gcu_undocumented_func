@@ -113,6 +113,14 @@ the [board observations](../docs/boards/xiaomi-mi-max3.md) for
 the device-specific limits. A physical tap and an app-initiated RAM
 trial remain open. This is not an independent MIND boot.
 
+### Power diagnosis
+
+The Android shell could not read live regulator status. A separate
+`--sdc2-power` RAM image distinguishes pending power events or a
+host request, pad switching enabled and otherwise zero or nonzero
+masked pad fields. See the [board record](../docs/boards/xiaomi-mi-max3.md).
+Actual VDD and VDD IO and native card reads remain unverified.
+
 ## Related
 
 - [Mobile test stand](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md)

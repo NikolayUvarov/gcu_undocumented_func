@@ -44,6 +44,10 @@ def pad_image():
     return assemble("SDC2_PADS=1")
 
 
+def power_image():
+    return assemble("SDC2_POWER=1")
+
+
 def host_image():
     return assemble("SDC2_HOST=1")
 
@@ -76,10 +80,13 @@ def main():
     parser.add_argument("--out", type=Path, required=True, help="new output directory")
     probes = parser.add_mutually_exclusive_group()
     probes.add_argument("--sdc2-pads", action="store_true", help="read TLMM card detect and SDCC2 pads only")
+    probes.add_argument("--sdc2-power", action="store_true", help="sample SDCC2 power events and pad state")
     probes.add_argument("--sdc2-host", action="store_true", help="sample SDHCI with temporary SDCC2 gates")
     probes.add_argument("--sdc2-clocks", action="store_true", help="build only the nitrogen GCC reader")
     args = parser.parse_args()
-    if args.sdc2_pads:
+    if args.sdc2_power:
+        images = {"nitrogen-sdc2-power.img": wrap(power_image())}
+    elif args.sdc2_pads:
         images = {"nitrogen-sdc2-pads.img": wrap(pad_image())}
     elif args.sdc2_host:
         images = {"nitrogen-sdc2-host.img": wrap(host_image())}
