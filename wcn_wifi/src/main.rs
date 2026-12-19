@@ -403,7 +403,7 @@ fn main(info: &'static BootInfo) {
                 services.router.remote_node() == Some(0), wlfw_client.stage);
             return false;
         }
-        if let Some(writes) = io_trial.result() {
+        if let Some(writes) = if IO_LIMIT != 0 { io_trial.result() } else { None } {
             // Drain the accepted reply without polling another receive packet.
             match mpss_glink.flush_tx(&mut mpss_link) {
                 Ok(false) => { mind::time::sleep(1); return true; }
