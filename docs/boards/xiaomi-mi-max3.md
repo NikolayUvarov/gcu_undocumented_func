@@ -906,3 +906,54 @@ fits code 108, CMD low and neither pull field set to 3. The field
 interpretation follows the [pad comparison](#read-only-pad-comparison).
 This does not identify either raw field or causality. At 21:56:51
 the full inventory matched boot 18, including all archived hashes.
+
+### Twentieth RAM boot, temporary pull-up comparison (2026-12-19 UTC)
+
+At 758c2831c the [pull probe](../../tools/nitrogen_probe/README.md#temporary-pull-up-comparison)
+changes only NORTH SDC2 bits 12:9, after checking both 2960 mV
+settings, a low CMD sample and neither pull field at 3. It requires
+a successful readback and repeats the host reads after the change.
+The normal return restores only those fields, then checks the
+entire pad word and the clock restoration. The exception path
+goes directly to reset. It issues no card command.
+
+On LEG9 34 model cases passed, including the delayed pull and
+restoration error paths, and two were repeated on the unpacked
+payload. Seven wrapper/QEMU tests passed on LEG9 and on acc-1 via
+Effector. The acc-1 package index lacked both Unicorn packages.
+Only LEG9 ran the register model. The private USB runner selected
+the local image with SHA-256
+`7758594c1279e64d17cf9f3f9da0e3c6e45340308a9460a385ade876e9030063`.
+The guest requested the RAM boot at 22:05:53.301 and returned OKAY
+at 22:05:53.442. The first uptime median was 142.071 s. Android
+reported boot complete and the mount at 22:08:53. The second seven
+samples gave a median of 142.457 s (142.448 to 142.467). This fits
+the 138 s path. On that path CMD starts low, then CMD and DAT0–3
+all read high in both samples with pull-ups selected, and the
+restored pad and clock values match. This remains indirect timing
+evidence on one board. The low reading on boot 19 does not show a
+bad card. High inputs with pulls do not establish a card response.
+
+At 22:09:45 the Android SHA-256 verification matched all 1,969
+archived files and the entire 1,970-entry inventory matched boot
+19 byte for byte. No persistent boot choice was changed. Before
+sending commands, handle the inherited divider with the output off,
+verify power event sequencing and test recovery from each timeout.
+
+### Reproducing the boot 20 package comparison
+
+On acc-1 (Python 3.10.12, zlib 1.2.11) the same revision gave SHA-256
+`615d679b8b29253b881daf4337ec7a23dece5e8bf17279eb65e52fe8335719c5`.
+Compare each gzip member separately, retaining the first member's
+unconsumed device tree. On both builds the 8192-byte executable,
+559-byte DTB and 512-byte empty ramdisk respectively had SHA-256:
+
+- `133343cf2ea627dda769ab28fc431c8880054eea033f897039b5de0421948057`
+- `b0a620f7c6b487e7a6ba77514d11b0a65695cc2de7fe60c8b3f1e54974dcebbb`
+- `d994915f6fa1020492aaf3e154e89c3fac9c32eed94c28aaf20f9e1c9a5d5650`
+
+On LEG9 (Python 3.12.3, zlib 1.3), changing only byte 9 of both
+gzip headers from 3 to 255 in memory and recomputing the v0 header
+identifier using the section lengths reproduced the acc-1 package
+hash. Keep distinct pinned hashes for the two builds. No image
+modified for this comparison went to the phone.

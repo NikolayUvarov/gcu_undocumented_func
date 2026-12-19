@@ -223,6 +223,17 @@ the entire file inventory returned after all three boots. No SD
 commands yet. Before controller writes check the line levels and
 supply settings on the same boot. MIND handoff is still open.
 
+### Combined supply and line trials (2026-12-19 UTC)
+
+[Boots 17–20](../docs/boards/xiaomi-mi-max3.md) combined supply
+settings and host observations. The clock word includes an inherited
+divider. Timing fits CMD low with neither pull-up selected, then
+CMD and all four data inputs high under temporary stock pull-ups
+with subsequent pad and clock restoration. The Android file
+inventory matched after every trial. No command or sector read yet.
+Keep open for a bounded host clock and power sequence, native sector
+comparison, MIND handoff and an Android return.
+
 ## Related
 
 - [Mobile test stand](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md)
