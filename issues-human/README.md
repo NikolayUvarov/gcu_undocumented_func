@@ -1,5 +1,7 @@
 # issues-human/ — tasks only a person can do
 
+**Last changed:** 2026-12-19 15:37 UTC (sections 22 to 25 added and every section checked on 2026-12-19).
+
 Things the agents working on this repository cannot do: repository settings on GitHub (agents have no admin access), legal decisions, and coordination between agent sessions. Mark an item done by ticking it and noting the date; delete the file section when it no longer matters.
 
 ## The state on 2026-12-19, and the order to take them in
