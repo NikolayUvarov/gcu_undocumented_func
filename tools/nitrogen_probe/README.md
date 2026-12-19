@@ -180,3 +180,25 @@ access. Use the same reset and camera precautions as for the map.
 
 These fields describe ownership only. See the [board record](../../docs/boards/xiaomi-mi-max3.md)
 for their precise scope and sources.
+
+## SDCC2 observer reads
+
+Build a separate RAM image with `--sdc2-observer`. Use only on the
+identified nitrogen handoff after checking the map and the EE 0
+observer resource. The APID and version checks are shared with
+`--sdc2-owners`. This variant skips the ownership sample. It writes
+only the read-command register of the two EE 0 observer channels.
+Each EXT_READL requests one byte, with at most 4096 status samples.
+Check both LDO types before sampling either enable byte twice.
+Never use a write channel or change a supply setting on refusal.
+
+| Seconds | Observation |
+|---|---|
+| 0 | Invalid entry or synchronous abort |
+| 6 / 12 / 18 | Same version, stability and unique channel checks as the ownership image |
+| 24 | Type read refused, timed out or neither LDO type |
+| 30 | Enable read refused, timed out, changed or returned 0xff |
+| 36 / 42 / 48 / 54 | Software enable for neither candidate, L2 alone, L5 alone or both |
+
+These bits cannot establish output voltage, pin control, SD signalling
+or card presence. A timeout is not permission to modify the arbiter.
