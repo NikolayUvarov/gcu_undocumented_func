@@ -295,10 +295,14 @@ The only writes target GCC. This probe issues no card commands.
 |---|---|
 | 48 | Gate enable timed out, no host read |
 | 54 | Unstable, invalid or inhibited sample |
-| 60 | At least one of the four low host clock bits is set |
-| 66 | Host power request bit set with clocks clear |
-| 72 | Pending power event, no host power request |
-| 78 | Both reads agree, inhibit, clock, power and event bits clear |
+| 60, 66, 72, 78 | Low clock nibble 0, 1, 2 or 3 respectively, power request and events clear |
+| 102 | Host power requested, clock code withheld |
+| 108 | Pending power events with no host power request, clock code withheld |
+| 114 to 180 | Low clock nibble 4 through 15 at six seconds per step, power request and events clear |
+
+The nibble encodes internal enable (1), internal stable (2), card
+output enable (4) and PLL enable (8). Decode by exact build. The
+older 26f612b46 image grouped all nonzero clock nibbles at 60 s.
 
 The clock bits are defined in the [SDHCI host header](https://github.com/torvalds/linux/blob/v6.12/drivers/mmc/host/sdhci.h#L117-L127)
 (Linux v6.12, GPL-2.0 family). This checks programmed state only.
