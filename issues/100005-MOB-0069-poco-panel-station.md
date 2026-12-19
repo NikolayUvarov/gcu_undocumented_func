@@ -324,3 +324,14 @@ packaging stopped before any handset update. The diagnostic now waits
 only for the locator even if WLFW advertises itself first. The ordinary
 and isolated driver builds were checked separately. The two revisions
 passed 173 Rust tests each and 61 paired / 76 integration loader tests.
+
+### B68 and recovery to A69 (2026-12-19 UTC)
+
+The BOE screen remained visible after one locator reply. The ring
+reported the queue boundary at 9.254 s and a normal driver exit at
+9.278 s. The external camera showed a desktop more than a minute later.
+B60 and B68 still differ by later service traffic and modem state.
+B68 did not attempt an association. A69 restored the USB control at
+BOOT0 sequence 185. Effector accepted both slot updates and the
+route validator identified USB on both boots. The [record](../docs/boards/poco-c40-wifi.md)
+contains log and photograph hashes. Keep the station issue open.
