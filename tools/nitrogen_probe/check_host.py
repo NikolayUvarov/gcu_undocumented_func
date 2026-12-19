@@ -684,20 +684,52 @@ def scripted_counter(self, cpu, counter_hz):
             reg = UC_ARM64_REG_X17 if word == 0xd53be051 else UC_ARM64_REG_X19
             cpu.hook_add(UC_HOOK_CODE, tick, reg, begin=CODE + off, end=CODE + off)
 
-class BusTest(ReaderModel, RunningModel):
-    build_image = staticmethod(build.bus_image)
+
+class BusModel(ReaderModel, RunningModel):
     offsets = SetpointTest.offsets
 
-    def bus(self, code, on=2, off=1, acks=(5, 10), initial=None, lost=0, request=True, fault=None):
+    def bus(self, code, on=2, off=1, acks=(5, 10), initial=None, lost=0, request=True, fault=None,
+            commands=None, completion=(1, 1), output=True, inhibit=False):
         high = 0x1f00000
         regs = {0x20c: 0, 0x3e: 0, 0x2f: 0, 0x24: high, 0x29: 0, 0x240: 0, 0x244: 6}
         regs.update(initial or {})
         before = regs.copy()
-        requests, replies, pulses = [], [], []
+        requests, replies, pulses, issued = [], [], [], []
+        sequence = [0, 1, 0, 0x201]
+        if commands is not None:
+            if output:
+                sequence[2:2] = [5, 1]
+            regs.update({0x30: 0x40, 0x34: 0x20, 0x38: 0x10, 8: 0x88, 0x10: 0x1aa})
+            regs.update(initial or {})
+            before = regs.copy()
 
         def access(offset, width, val, clock):
-            self.assertEqual(clock, 1)
-            self.assertEqual(width, {0x3e: 2, 0x2f: 1, 0x29: 1}.get(offset, 4))
+            self.assertEqual(width, {0x3e: 2, 0x2f: 1, 0x29: 1, 14: 2}.get(offset, 4))
+            if commands is not None and offset in (8, 14, 0x10, 0x30, 0x34, 0x38):
+                self.assertEqual((requests, replies, regs[0x29], regs[0x240]), ([13], [5], 13, 0))
+                if val is None:
+                    if offset == 0x10:
+                        self.assertEqual(issued, [0, 8])
+                    return regs[offset]
+                if offset == 14:
+                    self.assertEqual((clock, regs[0x34], regs[0x38], regs[0x30]), (5, 0xf0021, 0, 0x40))
+                    self.assertEqual((val, regs[8]), [(0, 0), (0x81a, 0x1aa)][len(issued)])
+                    regs[0x30] |= completion[len(issued)]
+                    issued.append(val >> 8)
+                elif offset == 0x30:
+                    self.assertEqual(val, regs[offset] & 0xf0001)
+                    regs[offset] &= ~val
+                    if not regs[offset] & 0xffff0000:
+                        regs[offset] &= ~0x8000
+                else:
+                    self.assertIn(offset, (8, 0x34, 0x38))
+                    regs[offset] = val
+                return
+            if clock != 1:
+                self.assertIn(offset, (0x24, 0x29, 0x240))
+                self.assertEqual((clock, requests, replies, val), (5, [13], [5], None))
+            if offset == 0x24 and issued and inhibit:
+                return high | 1
             if val is None:
                 if offset == fault and requests == [13]:
                     return regs[offset] ^ 1
@@ -727,11 +759,16 @@ class BusTest(ReaderModel, RunningModel):
         self.sample(code, {SD + 0x2c: 0x203, PRESENT: 0},
                     observer=lambda cpu: scripted_counter(self, cpu, 19200000),
                     pads=[1, 1, 0x1e01, 0x1e01, 0x1e01, 1], pull=[high] * 3,
-                    clock=([0, 1, 0, 0x201], None), ident=access)
+                    clock=(sequence, None), ident=access)
+        self.assertEqual(issued, commands or [])
         self.assertEqual(requests, [13, 0] if request else [])
         self.assertEqual(replies, list(acks))
         self.assertEqual(regs, before)
         return pulses
+
+
+class BusTest(BusModel):
+    build_image = staticmethod(build.bus_image)
 
     def test_bus_only_and_combined(self):
         self.bus(60)
@@ -760,6 +797,32 @@ class BusTest(ReaderModel, RunningModel):
     def test_bounded_clear(self):
         self.assertEqual(self.bus(60, lost=10), [2] * 11 + [1])
         self.assertEqual(self.bus(72, lost=11, off=0, acks=(10,)), [2] * 12)
+
+
+class PoweredTest(BusModel):
+    build_image = staticmethod(build.powered_image)
+
+    def test_echo(self):
+        self.bus(84, commands=[0, 8], initial={0x20c: 0x1234, 0x244: 7})
+        self.bus(84, commands=[0, 8], on=10, off=5, lost=2)
+        self.bus(228, commands=[0, 8], initial={0x10: 0xaa})
+
+    def test_bus_failure_blocks_output(self):
+        self.bus(36, commands=[], output=False, on=0, off=0, acks=())
+        self.bus(42, commands=[], output=False, on=4, acks=(8, 10))
+        self.bus(54, commands=[], output=False, fault=0x29)
+        self.bus(168, commands=[], output=False, initial={0x30: 1})
+
+    def test_failure_still_removes_request(self):
+        self.bus(186, commands=[0], completion=(0,))
+        self.bus(102, commands=[0], completion=(0,), inhibit=True)
+        self.bus(216, commands=[0, 8], completion=(1, 0x18000))
+        self.bus(126, commands=[0, 8], completion=(1, 0), inhibit=True)
+
+    def test_off_and_mask_failures(self):
+        self.bus(66, commands=[0, 8], off=0, acks=(5,))
+        self.bus(72, commands=[0, 8], off=2)
+        self.bus(78, commands=[0, 8], fault='mask')
 
 
 class IdentifyTest(ReaderModel, RunningModel):

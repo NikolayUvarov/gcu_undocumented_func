@@ -556,3 +556,19 @@ This does not test power cycling or prove voltage at the card.
 | 60 | Bus on acknowledged, off request seen and declined, host fields restored |
 | 66 | Same on checks, no off event seen |
 | 72, 78 | Event/host cleanup or mask restoration failed |
+
+### Interface condition during the bus request
+
+`--sdc2-powered` combines those two probes. Require the acknowledged
+on event, 0x0d readback, no pending power event and matching high
+lines before enabling output. Require the power byte and idle event
+status in each command preflight. Exit through host request removal
+even on command errors. No data phase, eMMC or card write.
+
+Keep the bus codes through 54, and 72/78 for cleanup failures.
+66 means a good echo without the off event. 84 requires the exact
+0x1aa response, final preflight, off event and restoration checks.
+90 groups command readiness and mask errors, 96 means output stop
+timed out. For 102–156 subtract 66 for the command phase with a
+persistent inhibit. For 162–234 subtract 150 for the corresponding
+plain command result. All timing observations are indirect.

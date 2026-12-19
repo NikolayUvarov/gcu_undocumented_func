@@ -1089,3 +1089,19 @@ show whether CMD0 reached the card. CMD8 was not attempted on that
 path. No data phase, eMMC access or power changes in this probe.
 Check the host bus power request separately from the inherited PMIC
 settings before another command attempt.
+
+### Twenty-eighth RAM boot, SDCC2 bus request (2026-12-19 UTC)
+
+On LEG9 39e412d9f passed 57 register cases, six repeated on the
+unpacked image, plus seven wrapper/QEMU tests. Temporary --sdc2-bus
+image SHA-256
+`07e407d65a35c0b2ef23fa49914b30c314f47ca80694bcd72fecb1ae3159dabd`.
+The request at 23:33:25.685 got OKAY at 23:33:25.826. Android mounted
+the card by 23:35:08. At 23:35:59 all 1,985 paths and hashes matched.
+Seven estimates gave 64.402 s (64.390 to 64.424). This fits 60 s,
+a bus-on event acknowledged with the inherited high IO settings,
+a matching 0x0d host request and high lines, then an off event
+declined because the rails remained enabled. The host request,
+mask, pulls and clocks passed restoration checks on this path.
+No card output or command. It remains to test the command path
+during that request.
