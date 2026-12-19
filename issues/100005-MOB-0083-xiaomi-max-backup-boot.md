@@ -234,6 +234,13 @@ inventory matched after every trial. No command or sector read yet.
 Keep open for a bounded host clock and power sequence, native sector
 comparison, MIND handoff and an Android return.
 
+### Internal clock trial (2026-12-19 UTC)
+
+[Boot 21](../docs/boards/xiaomi-mi-max3.md) returned to Android.
+Timing fits an unconfirmed stop or restoration of CLOCK_CONTROL.
+Separate the stop and restore cases before allowing card output.
+All prior files matched and 15 additions were archived separately.
+
 ## Related
 
 - [Mobile test stand](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md)
