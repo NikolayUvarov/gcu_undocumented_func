@@ -21745,6 +21745,14 @@ def effector_session_check(vm, server, agent, port, pin, wait, answered, log):
     direct = {"peer": "10.0.2.2", "key_sha256": hashlib.sha256(key).hexdigest(), "certificate_sha256": pin, "minutes": 1000, "ops": ["exec", "put", "get"]}
     sid = server.queue_session(agent, direct)
     wait(f"EFFECTOR: {sid}: LAN SESSION ON 10.0.2.15:46171 FOR 10.0.2.2 ALONE, 30 MIN, exec,put,get")
+    # Accepted with its end, 30 minutes on by the server's clock (the server's task 121); the command still running.
+    import datetime
+    deadline = time.monotonic() + 20
+    while sid not in server.sessions_accepted and time.monotonic() < deadline:
+        time.sleep(0.2)
+    ends = datetime.datetime.strptime(server.sessions_accepted[sid], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+    left = (ends - datetime.datetime.now(datetime.timezone.utc)).total_seconds()
+    assert 1700 < left <= 1800 and server.operation(sid) is None, (server.sessions_accepted[sid], left)
     status, _, body = session_request(port, pin, sid, 1, "exec", key, [("X-Effector-Command", "health")])
     assert status == 200 and json.loads(body)["stdout"].startswith("healthy: up "), (status, body[:300])
     blob = os.urandom(1 << 20)
@@ -21771,13 +21779,17 @@ def effector_session_check(vm, server, agent, port, pin, wait, answered, log):
     assert [e["seq"] for e in events] == [1, 2, 3, 4, 5], events
     assert all(set(e) <= {"seq", "op", "command", "path", "size", "sha256", "status", "exit_code", "error", "at"} for e in events), events
     assert events[1]["sha256"] == digest and events[2]["size"] == len(blob) and events[4]["status"] == "failed", events
+    # The server out of reach for 45 s, under the 90 s the session outlives: it goes on.
+    server.outage(45)
+    time.sleep(47)
+    assert session_request(port, pin, sid, 6, "exec", key, [("X-Effector-Command", "health")])[0] == 200, log()[-1500:]
     # Revoked: the next check, within 30 s, ends it, and its answer counts what it did.
     revoked_at = time.monotonic()
     server.revoke_direct(sid)
     result = answered(sid, 60)["result"]
     took = time.monotonic() - revoked_at
     session = result.get("session", {})
-    assert session.get("ended") == "revoked" and session.get("operations") == 4 and session.get("failed") == 1 and session.get("minutes") == 30, result
+    assert session.get("ended") == "revoked" and session.get("operations") == 5 and session.get("failed") == 1 and session.get("minutes") == 30, result
     assert took < 40, took
     # Without the owner's word: none opens.
     require(vm.command("effector policy deny direct-session", raw=True, timeout=WRITE_WAIT), "EFFECTOR POLICY: - direct-session 30")
@@ -21787,8 +21799,8 @@ def effector_session_check(vm, server, agent, port, pin, wait, answered, log):
     return (f"PASS: a LAN session admitted once (750-EFF-0050): the server's 1000 minutes cut to the owner's 30; exec health, a "
             f"1 MiB put and its get with equal SHA-256, a wrong key refused 403 and the session on, a used number refused 409, "
             f"a path outside the roots refused and audited, all without another server operation; 5 events reported without "
-            f"bytes; the heartbeat named it busy; revoked, it ended in {took:.0f} s with 4 done and 1 failed; without the "
-            f"owner's word none opened")
+            f"bytes; accepted with its end 30 minutes on; 45 s without the server it went on; the heartbeat named it busy; "
+            f"revoked, it ended in {took:.0f} s with 5 done and 1 failed; without the owner's word none opened")
 
 
 def effector_direct_suite(args, disk):

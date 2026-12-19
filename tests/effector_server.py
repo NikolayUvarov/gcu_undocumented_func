@@ -392,6 +392,16 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     active = command is not None and command["action"] in ("direct_v1", "direct_session_v1") and command["status"] == "sent" and offered and command_id not in fixture.revoked
                     self._reply(200, {"status": "ok", "direct_active": command_id if active else ""})
                     return
+                # A LAN session's acceptance (750-EFF-0050, the server's task 121): its end kept, the command still sent.
+                if data.get("status") == "accepted" and "direct_session" in data:
+                    command = fixture.commands.get(command_id) if identifier(command_id) else None
+                    expires = (data["direct_session"] or {}).get("expires_at") if isinstance(data["direct_session"], dict) else None
+                    if command is None or command["action"] != "direct_session_v1" or not isinstance(expires, str):
+                        raise ValueError("an acceptance needs a session command and its expires_at")
+                    fixture.sessions_accepted[command_id] = expires
+                    fixture.changed.notify_all()
+                    self._reply(200, {"status": "ok"})
+                    return
                 # A LAN session's events (750-EFF-0050): kept under its command, never a final ACK.
                 if "direct_events" in data:
                     command = fixture.commands.get(command_id) if identifier(command_id) else None
@@ -537,7 +547,7 @@ class EffectorFixture:
         self.beats = collections.deque(maxlen=MAX_REQUESTS)
         self.beats_total = 0  # heartbeats in all, so a test finds the new ones however many the deque dropped
         self.stall_next, self.stalled = 0.0, 0  # the next connection's wait before its handshake; such waits begun
-        self.direct_checks, self.revoked, self.direct_events = [], set(), {}
+        self.direct_checks, self.revoked, self.direct_events, self.sessions_accepted = [], set(), {}, {}
         self.activated = True
         self.down_until = 0.0
         self.delayed = 0  # requests a `delay` fault has held, counted as each one starts its wait

@@ -371,7 +371,7 @@ The Effector server's `docs/direct-lan.md` and `build/direct_lan.py`: one admitt
 
 ### LAN sessions (direct_session_v1, 750-EFF-0050)
 
-One admission through the server, then any number of local operations for N minutes. The contract is MIND's proposal to the Effector server, filed through its API inbox on 2026-12-19 (`20261219T134430.491749597Z-fd1cd920cecf7110`). The server may still settle it otherwise.
+One admission through the server, then any number of local operations for N minutes. MIND proposed the contract through the server's API inbox on 2026-12-19. The server took it as its task 121, live on hesere since 1.2.0.282 (`1cee6127e7d2`), with its client `build/direct_lan.py session open | exec/put/get --session | session close`. Its `docs/direct-lan.md` is the reference.
 
 - **The owner's setup:** direct_v1's three (the `direct` address, `direct on`, the listening line), and `direct-session N` in the policy, the longest session in minutes (1 to 720). The heartbeat's `direct` then says `session: true`.
 - **The opening.** A `direct_session_v1` command whose `direct` object holds:
@@ -396,7 +396,11 @@ One admission through the server, then any number of local operations for N minu
   - a wrong key is answered 403, and the session goes on;
   - an operation outside the session's `ops` is answered 403;
   - each operation goes through the gateway under the owner's policy as an ordinary one does (roots, `max-bytes`), audited under the session's command. Bodies and answers are direct_v1's.
-- **The server's authority** is asked every 30 s and before a delivery is committed. A refusal ends the session. So do the end of its minutes and `init`'s stop.
+- **The acceptance.** Once it listens, the agent sends `{"command_id": ID, "status": "accepted", "direct_session": {"expires_at": T}}` on `/api/commands/ack`, with T by the server's clock. The operation stays running.
+- **The server's authority** is asked every 30 s and before a delivery is committed.
+  - A refusal ends the session at once.
+  - Without an answer for 90 s it ends too (`no_server_contact`). A shorter silence does not end it.
+  - It also ends when its minutes are over, and on `init`'s stop.
 - **Events.** At most every 5 s, `{"command_id": ID, "direct_events": [...]}` goes on `/api/commands/ack`, at most 16 events at a time. Each event names:
   - `seq` and `op`;
   - `command` or `path`;
@@ -404,7 +408,7 @@ One admission through the server, then any number of local operations for N minu
   - `status`, `exit_code`, `error` and `at`.
 
   No bytes are sent. Events the server does not take wait for the next report, at most 256 of them.
-- **The final answer:** `{"status":"completed","direct":true,"session":{"ended":"expired|revoked|stopped","minutes":M,"operations":N,"failed":F,"refused":R}}`.
+- **The final answer:** `{"status":"completed","direct":true,"session":{"ended":"expired|revoked|no_server_contact|stopped","minutes":M,"operations":N,"failed":F,"refused":R}}`.
 - The log says `LAN SESSION ON …`, each `SESSION <seq> <op> <subject>: <status>`, and `LAN SESSION ENDED (…)`.
 
 ### panelgrid's controls (100005-EFF-0049, for 100005-MOB-0078)
