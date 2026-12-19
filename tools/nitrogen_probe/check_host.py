@@ -156,7 +156,7 @@ class RunningModel(RegisterModel):
         cls.image = cls.build_image()
         cls.start = cls.locate()(r"mov\s+x5, #0x4000\b")
 
-    def sample(self, delay, overrides=None, changed=None, stuck=None, settle=None, observer=None):
+    def sample(self, delay, overrides=None, changed=None, stuck=None, settle=None, observer=None, pads=None):
         regs = {4: OFF | 0x20, 8: OFF | 0x100, 16: OFF, 20: 1, 24: 3, 28: 4, 32: 5}
         before = regs.copy()
         host = {PRESENT: (4, 0x10000), SD + 0x2c: (2, 0), POWER: (1, 0), SD + 0x240: (4, 0)}
@@ -168,8 +168,19 @@ class RunningModel(RegisterModel):
         waiting = []
         if observer is not None:
             observer(cpu)
+        pad = 0x0399b000
+        pad_reads = []
+        if pads is not None:
+            cpu.mem_map(pad, 4096)
 
         def observe(vm, op, address, width, value, _):
+            if pads is not None and address == pad:
+                self.assertNotEqual(op, UC_MEM_WRITE)
+                self.assertEqual((width, seen), (4, list(host) * 2))
+                word = pads[len(pad_reads)]
+                pad_reads.append(word)
+                vm.mem_write(address, word.to_bytes(4, "little"))
+                return
             if address not in host and not GCC <= address < GCC + 4096 and observer is not None:
                 self.assertFalse(writes or seen)
                 return
@@ -213,7 +224,10 @@ class RunningModel(RegisterModel):
                 self.assertEqual(regs, before)
         if settle:
             self.assertTrue(waiting)
-        self.assertEqual(seen, [] if delay == 48 else list(host) * 2)
+        if pads is not None:
+            self.assertEqual(pad_reads, pads)
+        rounds = 3 if pads and len(pads) == 2 and pads[0] == pads[1] else 2
+        self.assertEqual(seen, [] if delay == 48 else list(host) * rounds)
         phases = [(24, 1), (28, 252), (32, 251), (20, 0x2017), (16, 1), (8, before[8] | 1)]
         if stuck != (8, 1):
             phases += [(4, before[4] | 1), (4, before[4])]
@@ -387,7 +401,7 @@ class ReaderModel(SpmiModel):
         events = iter(expected)
 
         def observe(vm, op, addr, width, value, _):
-            if host is not None and (GCC <= addr < GCC + 4096 or SD <= addr < SD + 4096):
+            if host is not None and (addr == 0x0399b000 or GCC <= addr < GCC + 4096 or SD <= addr < SD + 4096):
                 self.assertIsNone(next(events, None))
                 return
             self.assertEqual(width, 4)
@@ -458,6 +472,27 @@ class LinesTest(ReaderModel, RunningModel):
             for offset, lines in enumerate([0xf, 0x1e, 0x11, 0x1f]):
                 self.sample(base + offset * 6, {SD + 0x2c: clk, PRESENT: lines << 20}, observer=connect)
         self.sample(54, initial, changed=PRESENT, observer=connect)
+
+
+class BiasTest(ReaderModel, RunningModel):
+    build_image = staticmethod(build.bias_image)
+    offsets = SetpointTest.offsets
+
+    def test_pad_and_clock_combinations(self):
+        def connect(cpu):
+            self.exercise([4, 0x47, 4, 0x49, 128, 128, 2960, 2960, 128, 128, 2960, 2960], None, host=cpu)
+        base = {SD + 0x2c: 0x203, PRESENT: 0x00f00000}
+        for pads, seconds in [(0, 108), (0x1800, 120), (0x600, 132), (0x1fe4, 144), (0x1e00, 144)]:
+            for high in (0, 1):
+                self.sample(seconds + 6 * high, base | {PRESENT: base[PRESENT] | high << 24},
+                            observer=connect, pads=[pads, pads])
+        self.sample(102, base, observer=connect, pads=[0xffffffff])
+        self.sample(102, base, observer=connect, pads=[0, 1])
+        self.sample(66, base | {SD + 0x2c: 7}, observer=connect, pads=[])
+        self.sample(60, base | {POWER: 1}, observer=connect, pads=[])
+
+    def test_no_tlmm_on_supply_failure(self):
+        self.exercise([4, 0x47, 4, 0x49, 128, 128, 2960, 2960, 128, 128, 2952, 2952], 36)
 
 
 class BandTest(ReaderModel):

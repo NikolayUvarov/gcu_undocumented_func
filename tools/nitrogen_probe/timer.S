@@ -240,6 +240,45 @@ check_source:
     tbnz    w26, #4, drop_core
     mov     w21, #78
     tbnz    w26, #5, drop_core
+    .ifdef SDC2_BIAS
+    /* Require stable NORTH tile reads and recheck the host after a bounded settling interval. */
+    mov     w21, #102
+    movz    x29, #0xb000
+    movk    x29, #0x399, lsl #16
+    ldr     w30, [x29]
+    dsb     sy
+    cmn     w30, #1
+    b.eq    drop_core
+    mov     w16, #4096
+1:  subs    w16, w16, #1
+    b.ne    1b
+    ldr     w13, [x29]
+    dsb     sy
+    cmp     w30, w13
+    b.ne    drop_core
+    snapshot
+    cmp     w0, w24
+    b.ne    drop_core
+    cmp     w3, w26
+    b.ne    drop_core
+    cmp     w4, w27
+    b.ne    drop_core
+    cmp     w8, w28
+    b.ne    drop_core
+    mov     w21, #108
+    ubfx    w13, w30, #11, #2
+    cmp     w13, #3
+    b.ne    pad_data
+    add     w21, w21, #12
+pad_data:
+    ubfx    w13, w30, #9, #2
+    cmp     w13, #3
+    b.ne    pad_cmd
+    add     w21, w21, #24
+pad_cmd:
+    tbz     w24, #24, drop_core
+    add     w21, w21, #6
+    .else
     mov     w21, #102
     lsr     w13, w26, #6
     cbz     w13, clock_class
@@ -256,6 +295,7 @@ clock_class:
     cmp     w13, #15
     b.ne    drop_core
     add     w21, w21, #6
+    .endif
     .else
     /* Encode the full clock nibble separately from pending power transitions or an active power request. */
     mov     w21, #102

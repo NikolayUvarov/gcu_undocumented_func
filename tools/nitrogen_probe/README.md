@@ -348,3 +348,21 @@ output. The earlier f241d6632 probe returned 66 for any word except 3.
 Use the [PRESENT_STATE fields](https://github.com/torvalds/linux/blob/v6.12/drivers/mmc/host/sdhci.h#L65-L81)
 from Linux v6.12 (GPL-2.0 family). A high input can be a pull-up.
 Neither high levels nor a matched setting show that a card responded.
+
+### Bias and CMD on one boot
+
+Use --sdc2-bias only on the same nitrogen board. Apply the lines
+probe checks through 78 s, read NORTH SDC2 twice around a 4096-step
+delay and repeat all four SDHCI reads. This loop is for separation,
+not a calibrated time. Code 102 indicates unstable or invalid inputs.
+After successful clock restoration, use the table below. All codes
+refer to pull field 3 as pull-up, with the encoding and limits in
+[the board note](../../docs/boards/xiaomi-mi-max3.md#read-only-pad-comparison).
+No pad setting, host control or power setting is changed.
+
+| CMD pull-up | DATA pull-up | CMD reported low | CMD reported high |
+|---|---|---|---|
+| No | No | 108 | 114 |
+| Yes | No | 120 | 126 |
+| No | Yes | 132 | 138 |
+| Yes | Yes | 144 | 150 |
