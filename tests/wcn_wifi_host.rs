@@ -135,7 +135,28 @@ pub mod qmi;
 pub mod rmtfs;
 #[path = "../qcom_ipc/src/tftp.rs"]
 pub mod tftp;
-mod qcom_ipc { pub use crate::{shm, qmi, qrtr, rmtfs, tftp}; }
+#[path = "../qcom_ipc/src/glink.rs"]
+pub mod glink;
+#[path = "../qcom_ipc/src/glink_rpm.rs"]
+pub mod glink_rpm;
+#[path = "../qcom_ipc/src/rpm.rs"]
+pub mod rpm;
+mod qcom_ipc { pub use crate::{glink, glink_rpm, rpm, shm, qmi, qrtr, rmtfs, tftp}; }
+#[path = "../wcn_wifi/src/power.rs"]
+mod power;
+
+#[test]
+fn display_vote_only_adds_an_active_enable_for_l12() {
+    let ordinary: Vec<_> = power::votes(false).collect();
+    let trial: Vec<_> = power::votes(true).collect();
+    assert_eq!(ordinary.len(), 9);
+    assert!(!ordinary.iter().any(|v| (v.0, v.1) == (rpm::RES_LDOA, 12)));
+    assert_eq!(&trial[..9], &ordinary);
+    assert_eq!(trial.len(), 10);
+    let (kind, id, fields) = trial[9];
+    assert_eq!((kind, id), (rpm::RES_LDOA, 12));
+    assert_eq!(fields, &[rpm::Kvp::new(rpm::KEY_SWEN, 1)]);
+}
 #[path = "../libmind/src/sha256.rs"]
 mod sha256;
 #[path = "../wcn_wifi/src/firmware.rs"]

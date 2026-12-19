@@ -174,6 +174,12 @@ fn main(info: &'static BootInfo) {
         option_env!("MIND_POCO_WCN_STATION").is_some() || option_env!("MIND_POCO_UZ_TRIAL").is_some()
             || option_env!("MIND_POCO_B54_UNIT").is_some(),
     ) { return; }
+    let keep_display = match option_env!("MIND_POCO_DSI_VOTE") {
+        None => false,
+        Some("frost-l12") if PANEL == startup::PanelStop::Io(5)
+            && option_env!("MIND_POCO_PLL_OBSERVER") == Some("frost-ldo") => true,
+        _ => return,
+    };
     let compare = mode == startup::Mode::Compare;
     let selected = option_env!("MIND_POCO_SCAN_BENCH") == Some("sd-compare8")
         && option_env!("MIND_POCO_UZ_TRIAL") == Some("B54") && option_env!("MIND_POCO_USB_NET") == Some("1")
@@ -296,7 +302,7 @@ fn main(info: &'static BootInfo) {
     mind::println!("{} JR510 GRANTS VERIFIED (vfs={}, ce={}, storage={}); STARTING W4 RPM VOTES", TAG, has_vfs, has_ce, ram.is_some());
 
     let bell = MmioBell { apcs: &apcs_mmio, bit: APCS_BIT_RPM_GLINK };
-    match power::start(MmioShared(rpm_ram), bell, || { mind::time::sleep(1); }) {
+    match power::start(MmioShared(rpm_ram), bell, keep_display, || { mind::time::sleep(1); }) {
         Ok(n) => mind::println!("{} W4: ALL {} JR510 RPM VOTES ACKNOWLEDGED", TAG, n),
         Err(e) => {
             mind::println!("{} W4: RPM STOPPED {:?}, RESET REQUIRED", TAG, e);
@@ -304,6 +310,7 @@ fn main(info: &'static BootInfo) {
         }
     }
 
+    if keep_display { mind::println!("{} W4: FROST L12 ACTIVE ENABLE ACK", TAG); }
     // An isolated trial stops at the acknowledged power votes. No access to modem GLINK or the CE.
     if rpm_only {
         mind::println!("{} W4: PANEL RPM ONLY, NO W5 OR RADIO", TAG);

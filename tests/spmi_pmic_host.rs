@@ -458,10 +458,10 @@ fn pll_observations_are_bounded_and_skip_missed_deadlines() {
         seen.push(a);
         Some(match a as u8 { 4 => 4, 5 => 0x47, 0x46 => 128, 8 => 129, _ => panic!() })
     });
-    assert_eq!(sample, Some(Ok([0x04478081; 3])));
-    assert_eq!(seen, [0x4b04,0x4b05,0x4b46,0x4b08,0x4104,0x4105,0x4146,0x4108,0x4204,0x4205,0x4246,0x4208]);
+    assert_eq!(sample, Some(Ok([0x04478081; 4])));
+    assert_eq!(seen, [0x4b04,0x4b05,0x4b46,0x4b08,0x4104,0x4105,0x4146,0x4108,0x4204,0x4205,0x4246,0x4208,0x5104,0x5105,0x5146,0x5108]);
     assert_eq!(p.sample(15999, |_| panic!()), None);
-    assert_eq!(p.sample(45000, |_| Some(0x21)), Some(Ok([0x21212121; 3])));
+    assert_eq!(p.sample(45000, |_| Some(0x21)), Some(Ok([0x21212121; 4])));
     assert!(!p.active());
     assert_eq!(p.sample(60000, |_| panic!()), None);
 }
