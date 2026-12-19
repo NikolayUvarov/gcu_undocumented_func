@@ -148,10 +148,10 @@ In the console's capture on COM16 of the same morning's restarts (U-Boot SPL and
 
 ## Related
 
-- [100004-DRV-0067](100004-DRV-0067-usb-host-on-allwinner-ehci-and-ohci.md): `usb_host` on the Allwinner EHCI and OHCI.
+- [100004-DRV-0067](../issues-done/100004-DRV-0067-usb-host-on-allwinner-ehci-and-ohci.done): `usb_host` on the Allwinner EHCI and OHCI.
 - [100004-KRN-0302](100004-KRN-0302-init-starts-usb-host-for-an-ehci-alone.md) (the EHCI nodes `init` grants),
   [100004-KRN-0303](100004-KRN-0303-a-usb-blocks-shared-page-lent-whole.md) (the page lent whole),
-  [100004-KRN-0307](100004-KRN-0307-the-firmwares-usb-stopped-before-its-memory-joins-the-pool.md) (the firmware's USB
+  [100004-KRN-0307](../issues-done/100004-KRN-0307-the-firmwares-usb-stopped-before-its-memory-joins-the-pool.done) (the firmware's USB
   stopped).
 - [100004-MOB-0017](../issues-done/100004-MOB-0017-h5-wl-reg-on-at-preboot.done): the entry's `preboot-high`, which this key follows.
 - [100004-MOB-0018](../issues-done/100004-MOB-0018-a-picture-on-the-h5s-hdmi.done): the H5's HDMI shows MIND Core, so a
