@@ -188,25 +188,54 @@ ident_stop:
 ident_masks:
     str     w26, [x25, #0x34]
     dsb     sy
+    /* Keep the phase even on posted writes or a command inhibit after an error. */
+    mov     w15, w21
+    mov     w16, #0x100000
+    isb
+    mrs     x17, cntvct_el0
+ident_retry:
+    mov     w21, #306
     ldr     w13, [x25, #0x34]
     cmp     w13, w26
-    b.ne    ident_dirty
+    b.ne    ident_retry_wait
+    mov     w21, #366
     ldr     w13, [x25, #8]
     cmp     w13, w28
-    b.ne    ident_dirty
+    b.ne    ident_retry_wait
+    mov     w21, #372
     ldr     w13, [x25, #0x30]
     cmp     w13, w24
-    b.ne    ident_dirty
+    b.ne    ident_retry_wait
+    mov     w21, #378
     ldr     w13, [x25, #0x24]
     tst     w13, #3
-    b.eq    ident_signal
-ident_dirty:
-    mov     w21, #306
+    b.ne    ident_retry_wait
+    mov     w21, w15
+    b       ident_signal
+ident_retry_wait:
+    isb
+    mrs     x19, cntvct_el0
+    sub     x19, x19, x17
+    cmp     x19, x20
+    b.hs    ident_diagnose
+    subs    w16, w16, #1
+    b.ne    ident_retry
+ident_diagnose:
+    /* A stop timeout and a second failure are distinct from an isolated inhibit. */
+    cmp     w15, #396
+    b.hs    ident_signal
+    cmp     w21, #378
+    b.ne    ident_signal
+    cmp     w15, #240
+    b.lo    ident_signal
+    cmp     w15, #294
+    b.hi    ident_signal
+    add     w21, w15, #288
 ident_signal:
     str     w27, [x25, #0x38]
     dsb     sy
     ldr     w13, [x25, #0x38]
     cmp     w13, w27
     b.eq    restore_internal
-    mov     w21, #306
+    mov     w21, #384
     b       restore_internal

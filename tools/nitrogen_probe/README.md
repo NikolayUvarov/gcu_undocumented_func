@@ -491,11 +491,12 @@ restoration errors. For this image alone the delays are shorter.
 | 60 / 66 / 72 | CMD8 argument or poll failure, controller timeout, other error |
 | 78 / 84 | Wrong R7 echo or final host check failed |
 | 90 | R7 word 0x1aa and all final checks passed |
-| 102 | Host restoration unconfirmed |
+| 102 | Status enable restoration unconfirmed |
 | 108 / 114 | Output enable absent or clock word differs from 0x0007 |
 | 120 / 126 | SDHCI power or MSM power status changed |
 | 132 / 138 / 144 | Transfer active, CMD low or any DATA input low |
 | 150 / 156 | Other PRESENT_STATE bit changed or interrupt status changed |
+| 162 / 168 / 174 / 180 | Argument, status, inhibit or signal enable restoration failed |
 | 192–318 | Corresponding 30–156 result plus 162, output stop unconfirmed |
 
 After boot 24, the single-read 96 s result is retired. Wait for two
@@ -512,3 +513,11 @@ Register and protocol facts from Linux v6.12 (GPL-2.0 family):
 [status](https://github.com/torvalds/linux/blob/v6.12/drivers/mmc/host/sdhci.h#L136-L168),
 [initialization order](https://github.com/torvalds/linux/blob/v6.12/drivers/mmc/core/core.c#L2055-L2085)
 and [SD interface condition](https://github.com/torvalds/linux/blob/v6.12/drivers/mmc/core/sd_ops.c#L191-L221).
+
+From boot 27, poll the saved status enable, argument, interrupt
+status and inhibit flags for at most 150 ms or 1,048,576 iterations.
+Codes 324–378 mean an inhibit persisted at the limit after a command.
+Subtract 288 for the original stage (36–90). Code 174 also covers a
+persistent inhibit when output stop failed or no command was attempted.
+An unconfirmed signal mask takes priority over the other statuses.
+The virtual counter in IdentifyTest advances by 1 ms on each read.
