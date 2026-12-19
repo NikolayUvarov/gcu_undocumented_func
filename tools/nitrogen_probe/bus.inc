@@ -114,7 +114,36 @@
     orr     w6, w0, #0x1f00000
     cmp     w13, w6
     b.ne    bus_disable
+    .ifdef SDC2_POWERED
+    mov     w18, w26
+    mov     w8, w28
+    mov     w4, #13
+    mov     w24, w13
+    .include "identify.inc"
+bus_after_cmd:
+    mov     w26, w18
+    mov     w28, w8
+    /* Keep command results separate from bus errors and shorten long inhibit indications. */
+    cmp     w21, #294
+    b.ne    1f
+    mov     w21, #288
+    b       bus_disable
+1:  cmp     w21, #528
+    b.lo    2f
+    sub     w21, w21, #222
+    b       bus_disable
+2:  cmp     w21, #396
+    b.lo    3f
+    mov     w21, #300
+    b       bus_disable
+3:  cmp     w21, #306
+    b.lo    4f
+    mov     w21, #294
+    b       bus_disable
+4:  add     w21, w21, #150
+    .else
     mov     w21, #264
+    .endif
     b       bus_disable
 bus_refuse:
     decline
@@ -129,7 +158,11 @@ bus_disable:
     b.ne    bus_dirty
     b       bus_check
 bus_no_off:
+    .ifdef SDC2_POWERED
+    cmp     w21, #288
+    .else
     cmp     w21, #264
+    .endif
     b.ne    bus_check
     mov     w21, #270
 bus_check:

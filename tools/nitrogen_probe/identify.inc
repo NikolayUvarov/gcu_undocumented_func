@@ -1,26 +1,37 @@
+    .macro end_ident condition
+    .ifdef SDC2_POWERED
+    \condition bus_after_cmd
+    .else
+    \condition restore_internal
+    .endif
+    .endm
 /* SDCC2 only. CMD0 and CMD8 have no data phase. No power, DMA or transfer-mode writes. */
     mov     w21, #216
     mov     w13, #0x307
     tst     w24, w13
-    b.ne    restore_internal
+    end_ident b.ne
     ldrh    w13, [x25, #0x3e]
-    tbnz    w13, #3, restore_internal
+    tst     w13, #8
+    end_ident b.ne
     ldrb    w13, [x25, #0x2f]
-    cbnz    w13, restore_internal
+    cmp     w13, #0
+    end_ident b.ne
     mov     w21, #222
     mov     w7, #1
     movk    w7, #15, lsl #16
     ldr     w24, [x25, #0x30]
     lsr     w13, w24, #15
-    cbnz    w13, restore_internal
-    tbnz    w24, #0, restore_internal
+    cmp     w13, #0
+    end_ident b.ne
+    tst     w24, #1
+    end_ident b.ne
     ldr     w26, [x25, #0x34]
     ldr     w27, [x25, #0x38]
     ldr     w28, [x25, #8]
     cmn     w26, #1
-    b.eq    restore_internal
+    end_ident b.eq
     cmn     w27, #1
-    b.eq    restore_internal
+    end_ident b.eq
     mov     w21, #228
     str     wzr, [x25, #0x38]
     dsb     sy
@@ -75,8 +86,12 @@
     b.ne    7f
     classify \stage, 330
     ldr     w13, [x25, #0x240]
+    .ifdef SDC2_POWERED
+    cbnz    w13, 7f
+    .else
     cmp     w13, w8
     b.ne    7f
+    .endif
     classify \stage, 336
     ldr     w13, [x25, #0x24]
     mov     w6, #0x307
@@ -236,6 +251,6 @@ ident_signal:
     dsb     sy
     ldr     w13, [x25, #0x38]
     cmp     w13, w27
-    b.eq    restore_internal
+    end_ident b.eq
     mov     w21, #384
-    b       restore_internal
+    end_ident b
