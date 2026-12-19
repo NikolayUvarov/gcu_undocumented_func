@@ -1,6 +1,6 @@
 # 205-DRV-0141 — the A733's AIC8800-family Wi-Fi over SDIO
 
-**Type:** driver (a new Wi-Fi driver) · **Owner:** `DRV`, delegated to MOB for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09; Codex's session until 2026-12-14, the Claude session since 2026-12-16); DRV reviews what touches a shared interface or driver · **Priority:** P2, after USB and Ethernet · **Status:** in progress (2026-12-19: joined the maintainer's WPA2 network in MIND on the board, DHCP, a ping of the gateway and Effector over Wi-Fi, five bench boots under 205-KRN-0400; recovery after the access point goes away not tried) · **Blocked by:** NET's review of wlanfm 1.1 for both radios (`ALL/2026-12-16T1400Z-MOB-aic8800-needs-the-same-wlanfm-1-1-host-supplicant.md`), still open; KRN's review of init's part (205-KRN-0400) · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** D, H · **Constitution:** MC-1.5, MC-5.1, MC-11.9, MC-12.1, MC-12.3
+**Type:** driver (a new Wi-Fi driver) · **Owner:** `DRV`, delegated to MOB for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09; Codex's session until 2026-12-14, the Claude session since 2026-12-16); DRV reviews what touches a shared interface or driver · **Priority:** P2, after USB and Ethernet · **Status:** in progress (2026-12-19: joined the maintainer's WPA2 network in MIND on the board, DHCP, a ping of the gateway and Effector over Wi-Fi, five bench boots under 205-KRN-0400; both bands from files kept on the board, evening of 2026-12-19; recovery after the access point goes away not yet seen) · **Blocked by:** NET's review of wlanfm 1.1 for both radios (`ALL/2026-12-16T1400Z-MOB-aic8800-needs-the-same-wlanfm-1-1-host-supplicant.md`), still open; KRN's review of init's part (205-KRN-0400) · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** D, H · **Constitution:** MC-1.5, MC-5.1, MC-11.9, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -339,6 +339,55 @@ boot), and logs everything with the name replaced. The passphrase never reached 
   logs `CARD 2: FRAME RING REFUSED (Invalid): A CALL A FRAME` and goes on with a call per frame (NET's).
 - **Not shown:** the scan's results through `wifi scan` (the console program's lines are not in the log; the join's
   own scan found the network); recovery after the access point goes away; 2.4 GHz joins; roaming.
+
+## The board's own join files, both bands, 2026-12-19 evening (second round)
+
+The maintainer's answers of 2026-12-19, through the coordinator:
+- Two more networks may be used: a 2.4 GHz one (channel 1) and a 5 GHz one, besides the dual-band one used above.
+  Here they are "the 2.4 GHz network" and "the 5 GHz network"; their names are in no record.
+- The passphrases stay on the board, on his word: «На плате они должны остаться, чтобы она могла подключиться сама
+  после перезагрузок».
+
+**How.**
+- The three join files are on the board's Ubuntu disk, root-only: `/root/mind-wifi/`, dir 700, files 600, copied over
+  SSH and checked by hash.
+- At staging, `inject-join-on-board.sh` (bench directory) copies the image built on LEG9 into that store, loop-mounts
+  its boot volume, and puts the files in `data/wifi/`. That copy is staged on p3 and never leaves the board.
+- The image's `autorun.msh` joins from `data/wifi/` at start, with nothing from LEG9. The one-shot LAN server and its
+  token are retired.
+- Logs keep every name replaced.
+
+**Limits.**
+- MIND on the A733 cannot keep a network with `wifi join --remember`: the NVMe is read-only by init's word
+  (205-DRV-0137, 205-KRN-0350), and a Live boot's volume is a read-only RAM copy.
+- p3 is restored after each bench boot, so the stored files reach MIND only through a staged bench image.
+- Request to DRV and KRN for NVMe writes, so that keystore becomes the real path:
+  `ALL/2026-12-19T1837Z-MOB-request-a733-nvme-writes-for-keystore-and-wifi-remember.md`.
+
+**Boots.** 18:50–20:5x UTC, under `board-a733.lock`, each back with `exec reboot`, restored and verified after the last
+(below). The tree is 9fa0e498d's aarch64 build, except `aic8800` as the table says.
+
+| Boot | aic8800 | What happened |
+|---|---|---|
+| A, 18:50 | 9fa0e498d | 2.4 GHz network: five joins failed after the scan. 5 GHz network: joined at 726 s, channel 36 (5180 MHz), DHCP in 11.6 s, gateway ping 5/5 at 11.6–24 ms; then 25 min with no loss |
+| B, 19:30 | + the scan log | The first scan heard 8 networks at 2.4 GHz, the second 19, among them the network; joined at the second try, **2412 MHz, channel 1**, DHCP at once, ping 5/5; Effector stayed on the wired card (its connection came first). 5 GHz in 0.6 s at 226 s; then 40 min with no loss |
+| C, 20:17 | e4ccc6ad1 (active probe) | The first scan heard 19 networks at 2.4 GHz; joined at the **first try**, 12.6 s from boot; DHCP 18.6 s; **Effector over 2.4 GHz Wi-Fi**: at 143 s the wired card had sent 24 frames (all before the join), card 2 314; then the 5 GHz network |
+
+**The scan defect (fixed in e4ccc6ad1, ours).**
+- The radio scanned passively on every channel. A boot's first scan missed networks at 2.4 GHz, and `wifi` rescans
+  only once, so two misses ended the join as REFUSED.
+- aic8800 now probes, with the wildcard SSID, the channels the applied country lets it send on, as wpa_supplicant
+  does on Linux. The others stay passive. A new host test covers it.
+- The station-level rescan and a directed probe through wlanfm are asked of NET and APP:
+  `ALL/2026-12-19T1938Z-MOB-request-a-join-must-not-fail-on-one-missed-scan.md`.
+
+**(c) Reconnect after the access point goes away: not yet seen.**
+- The maintainer was asked, through the coordinator, for three windows (19:08, 19:40–20:15, 20:30–21:30 UTC).
+- No switch-off happened in them. The station held each link with no loss: 25 min, 40 min and the last window.
+- It waits for his reply.
+
+**(d) A start that joins by itself:** each of the three boots joined from the board's files at start, without LEG9.
+A MIND-to-MIND restart was not made: a one-shot bench boot returns to Ubuntu.
 
 ## Related
 

@@ -73,3 +73,14 @@ hwdocs/aic8800.md has the message-level facts). For that board, image and networ
 - **Questions 1 to 8 above are still NET's.** The board run answers none of them: it shows only that this order works
   with this AP.
 
+**The second round (2026-12-19 evening)** ran on both bands:
+- the 2.4 GHz network (channel 1);
+- a second 5 GHz access point (channel 36);
+- Effector over 2.4 GHz Wi-Fi.
+
+The join files were kept root-only on the board's Ubuntu and copied into each staged image there, at the
+maintainer's word. What it showed:
+- **A join can fail before any wlanfm `join`.** The station's scan missed the network, and `wifi` rescans only once.
+  The radio's scan was fully passive. Probing the channels the country allows, as wpa_supplicant does, fixed it on
+  the board. The station-level rescan and a directed probe in wlanfm are asked of NET and APP.
+- **`--remember` has no durable store on this board yet** (read-only NVMe, Live boot): asked of DRV and KRN.

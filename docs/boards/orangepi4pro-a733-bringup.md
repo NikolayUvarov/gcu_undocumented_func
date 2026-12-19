@@ -27,6 +27,11 @@ on NVMe p2 is the default and runs the maintainer's recorder demo.
 | USB cameras (UVC) ([205-DRV-0157](../../issues/205-DRV-0157-the-a733s-usb-cameras-and-microphone.md), [stick](../../hwdocs/ms2109-hdmi-capture.md)) | 0BDA:3035 on DWC3 good; the 534D:2109 capture stick on EHCI works with the 64-frame ring, but loses frames when reads come slowly | 80/80 good (RDSC); the stick 98/100 in one boot, 78–97 good with drops in others | per-read timing in `video_gw`; unplug and recovery; the recorder's concurrency items |
 | USB hosts ([205-DRV-0138](../../issues/205-DRV-0138-the-a733s-ehci-registers-and-split-transactions.md), [hwdocs](../../hwdocs/a733-usb.md)) | DWC3, EHCI 0 with its OHCI and EHCI 1 with a hub enumerate on every boot; isochronous streams on DWC3 and EHCI; the link's CH340 on OHCI 0 at full speed | every boot of 2026-12-16 | a key report from the Logitech receiver (the maintainer's hands); unplug and recovery |
 
+**The Wi-Fi join from files kept on the board, 2026-12-19 evening.** At the maintainer's word, the join files live
+root-only on the board's Ubuntu (`/root/mind-wifi/`), and each staging copies them into the image written to p3
+(`inject-join-on-board.sh`). MIND joins the 2.4 GHz or 5 GHz network at start by itself; the one-shot LAN server below is
+retired. `--remember` waits for NVMe writes (205-DRV-0137). Details in 205-DRV-0141, "second round".
+
 **The Wi-Fi join, 2026-12-19.** The board joins the maintainer's network in a one-shot Live MIND boot with no network
 name or passphrase in the image: its `autorun.msh` fetches the two lines once over the LAN from LEG9's one-shot server
 (`~/.local/share/mind-bench/a733-wifi-trial/a733-join-serve.py`), writes them to `ram:`, runs `wifi join … --passphrase-file
