@@ -33,7 +33,7 @@ pub enum Mode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PanelStop { None, Power, Link, Hello, Discovery, Invalid }
+pub enum PanelStop { None, Power, Link, Hello, Announce, Discovery, Invalid }
 
 // Reject misspelled panel trials before they can fall through to an ordinary radio probe.
 pub const fn panel_stop(probe: Option<&str>) -> PanelStop {
@@ -42,6 +42,7 @@ pub const fn panel_stop(probe: Option<&str>) -> PanelStop {
         b"panel-rpm-only" => PanelStop::Power,
         b"panel-before-qrtr" => PanelStop::Link,
         b"panel-qrtr-hello" => PanelStop::Hello,
+        b"panel-first-request" => PanelStop::Announce,
         b"panel-before-wlfw" => PanelStop::Discovery,
         [b'p', b'a', b'n', b'e', b'l', ..] => PanelStop::Invalid,
         _ => PanelStop::None,

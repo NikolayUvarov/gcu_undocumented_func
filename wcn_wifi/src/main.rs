@@ -156,7 +156,8 @@ fn main(info: &'static BootInfo) {
     const PANEL: startup::PanelStop = startup::panel_stop(option_env!("MIND_POCO_RATE_PROBE"));
     const BEFORE_QRTR: bool = matches!(PANEL, startup::PanelStop::Link);
     const HELLO_ONLY: bool = matches!(PANEL, startup::PanelStop::Hello);
-    const BEFORE_WLFW: bool = BEFORE_QRTR || HELLO_ONLY || matches!(PANEL, startup::PanelStop::Discovery);
+    const ANNOUNCE_ONLY: bool = matches!(PANEL, startup::PanelStop::Announce);
+    const BEFORE_WLFW: bool = BEFORE_QRTR || HELLO_ONLY || ANNOUNCE_ONLY || matches!(PANEL, startup::PanelStop::Discovery);
     let rpm_only = matches!(PANEL, startup::PanelStop::Power);
     let panel_trial = rpm_only || BEFORE_WLFW;
     if matches!(PANEL, startup::PanelStop::Invalid) || panel_trial && !startup::panel_allowed(
@@ -354,12 +355,15 @@ fn main(info: &'static BootInfo) {
     let mut control = [0u8; 64];
     let mut control_len = 0;
     let mut hello = startup::PanelHello::default();
+    let mut announced = 0u32;
     let mut ipcrtr_ch: Option<u16> = None;
     let mut mac_rx = 0u32;
     let mut mac_wlfw = 0u32;
     let mut boot = wlfw::BootTimer::new(mind::time::uptime_ms());
 
-    if HELLO_ONLY {
+    if ANNOUNCE_ONLY {
+        mind::println!("{} W5: PANEL WAITING FOR FIRST MODEM REQUEST", TAG);
+    } else if HELLO_ONLY {
         mind::println!("{} W5: PANEL WAITING FOR QRTR HELLO ONLY", TAG);
     } else if BEFORE_QRTR {
         mind::println!("{} W5: PANEL WAITING FOR GLINK ONLY", TAG);
@@ -397,13 +401,17 @@ fn main(info: &'static BootInfo) {
                 match mpss_glink.send(&mut mpss_link, ch, &control[..control_len]) {
                     Ok(()) => {
                         if HELLO_ONLY { hello.sent(); }
+                        if ANNOUNCE_ONLY && qcom_ipc::qrtr::decode_packet(&control[..control_len])
+                            .is_ok_and(|(h, _)| h.pkt_type == qcom_ipc::qrtr::PKT_NEW_SERVER) {
+                            announced = announced.saturating_add(1);
+                        }
                         control_len = 0;
                     }
                     Err(GlinkError::NoRemoteIntent | GlinkError::TxBusy) => {}
                     Err(e) => { mind::println!("{} W5: QRTR CONTROL FAILED {:?}", TAG, e); return false; }
                 }
-            } else if HELLO_ONLY {
-                // Only the initial HELLO can enter this queue before service dispatch.
+            } else if HELLO_ONLY || ANNOUNCE_ONLY {
+                // These probes only send control packets.
             } else if let Some(packet) = scratch.replies.front() {
                 match mpss_glink.send(&mut mpss_link, ch, packet) {
                     Ok(()) => scratch.replies.sent(),
@@ -505,6 +513,16 @@ fn main(info: &'static BootInfo) {
                         return false;
                     }
                     return true;
+                }
+                if ANNOUNCE_ONLY {
+                    match services.first_request(&scratch.rx_copy[..len]) {
+                        Ok(None) => return true,
+                        Ok(Some(kind)) if announced != 0 && !mpss_glink.tx_busy() => {
+                            mind::println!("{} W5: PANEL FIRST REQUEST {:?}, {} ANNOUNCEMENTS, NO REPLY", TAG, kind, announced);
+                        }
+                        _ => mind::println!("{} W5: PANEL REQUEST CHECK INCONCLUSIVE", TAG),
+                    }
+                    return false;
                 }
                 let incoming = services.receive(&scratch.rx_copy[..len], &mut scratch.replies);
                 if let Err(e) = incoming {
