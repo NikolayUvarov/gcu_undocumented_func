@@ -1,0 +1,71 @@
+#ifndef _MIND_POSIX_CXX_CONDITION_VARIABLE
+#define _MIND_POSIX_CXX_CONDITION_VARIABLE
+
+#include <chrono>
+#include <cstdlib>
+#include <mutex>
+#include <pthread.h>
+#include <time.h>
+
+namespace std {
+
+enum class cv_status { no_timeout, timeout };
+
+class condition_variable {
+public:
+    using native_handle_type = pthread_cond_t*;
+
+    condition_variable() noexcept : _cv{ 0U, CLOCK_MONOTONIC } {}
+    ~condition_variable() { pthread_cond_destroy(&_cv); }
+
+    condition_variable(const condition_variable&) = delete;
+    condition_variable& operator=(const condition_variable&) = delete;
+
+    void notify_one() noexcept { pthread_cond_signal(&_cv); }
+    void notify_all() noexcept { pthread_cond_broadcast(&_cv); }
+
+    void wait(unique_lock<mutex>& lock) {
+        if (!lock.owns_lock() || !lock.mutex()) std::abort();
+        if (pthread_cond_wait(&_cv, lock.mutex()->native_handle()) != 0) std::abort();
+    }
+
+    template <class Predicate>
+    void wait(unique_lock<mutex>& lock, Predicate pred) {
+        while (!pred()) {
+            wait(lock);
+        }
+    }
+
+    template <class Rep, class Period>
+    cv_status wait_for(unique_lock<mutex>& lock, const chrono::duration<Rep, Period>& rel_time) {
+        if (!lock.owns_lock() || !lock.mutex()) std::abort();
+        auto ns = chrono::duration_cast<chrono::nanoseconds>(rel_time).count();
+        if (ns <= 0) return cv_status::timeout;
+        struct timespec ts{};
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        long long total_ns = static_cast<long long>(ts.tv_sec) * 1000000000LL + static_cast<long long>(ts.tv_nsec) + ns;
+        ts.tv_sec = static_cast<time_t>(total_ns / 1000000000LL);
+        ts.tv_nsec = static_cast<long>(total_ns % 1000000000LL);
+        int rc = pthread_cond_timedwait(&_cv, lock.mutex()->native_handle(), &ts);
+        return rc == 0 ? cv_status::no_timeout : cv_status::timeout;
+    }
+
+    template <class Rep, class Period, class Predicate>
+    bool wait_for(unique_lock<mutex>& lock, const chrono::duration<Rep, Period>& rel_time, Predicate pred) {
+        while (!pred()) {
+            if (wait_for(lock, rel_time) == cv_status::timeout) {
+                return pred();
+            }
+        }
+        return true;
+    }
+
+    native_handle_type native_handle() noexcept { return &_cv; }
+
+private:
+    pthread_cond_t _cv;
+};
+
+} // namespace std
+
+#endif /* _MIND_POSIX_CXX_CONDITION_VARIABLE */

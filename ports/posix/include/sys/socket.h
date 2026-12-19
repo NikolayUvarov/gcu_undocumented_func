@@ -23,12 +23,18 @@
 #define SOL_SOCKET   1
 #define SO_REUSEADDR 2
 #define SO_ERROR     4
+#define SO_SNDBUF    7
+#define SO_RCVBUF    8
 #define SO_RCVTIMEO  20
 #define SO_SNDTIMEO  21
 
-#define MSG_PEEK     0x02
-#define MSG_DONTWAIT 0x40
-#define MSG_NOSIGNAL 0x4000
+#define SCM_RIGHTS 0x01
+
+#define MSG_PEEK         0x02
+#define MSG_CTRUNC       0x08
+#define MSG_DONTWAIT     0x40
+#define MSG_NOSIGNAL     0x4000
+#define MSG_CMSG_CLOEXEC 0x40000000
 
 #define SHUT_RD   0
 #define SHUT_WR   1
@@ -55,6 +61,41 @@ struct msghdr {
     size_t msg_controllen;
     int msg_flags;
 };
+
+struct cmsghdr {
+    size_t cmsg_len;
+    int cmsg_level;
+    int cmsg_type;
+};
+
+#define CMSG_ALIGN(len) (((size_t)(len) + sizeof(size_t) - 1U) & ~(sizeof(size_t) - 1U))
+#define CMSG_SPACE(len) (CMSG_ALIGN(sizeof(struct cmsghdr)) + CMSG_ALIGN(len))
+#define CMSG_LEN(len)   (CMSG_ALIGN(sizeof(struct cmsghdr)) + (size_t)(len))
+#define CMSG_DATA(cmsg) ((unsigned char *)((struct cmsghdr *)(cmsg) + 1))
+
+#define CMSG_FIRSTHDR(mhdr) \
+    ((size_t)(mhdr)->msg_controllen >= sizeof(struct cmsghdr) \
+        ? (struct cmsghdr *)(mhdr)->msg_control \
+        : (struct cmsghdr *)0)
+
+static inline struct cmsghdr *__mind_cmsg_nxthdr(struct msghdr *mhdr, struct cmsghdr *cmsg) {
+    if (!mhdr || !cmsg || cmsg->cmsg_len < sizeof(struct cmsghdr)) {
+        return (struct cmsghdr *)0;
+    }
+    unsigned char *base = (unsigned char *)mhdr->msg_control;
+    unsigned char *end = base + mhdr->msg_controllen;
+    unsigned char *next = (unsigned char *)cmsg + CMSG_ALIGN(cmsg->cmsg_len);
+    if (next + sizeof(struct cmsghdr) > end) {
+        return (struct cmsghdr *)0;
+    }
+    struct cmsghdr *nh = (struct cmsghdr *)next;
+    if (next + nh->cmsg_len > end) {
+        return (struct cmsghdr *)0;
+    }
+    return nh;
+}
+
+#define CMSG_NXTHDR(mhdr, cmsg) __mind_cmsg_nxthdr((mhdr), (cmsg))
 
 #ifdef __cplusplus
 extern "C" {

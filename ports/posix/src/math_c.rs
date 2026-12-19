@@ -2,7 +2,7 @@
 //! Zero C code, zero external dependencies; host-tested in `tests/posix_host.rs`.
 
 use core::f64::consts::{FRAC_PI_2, LN_10, LN_2, PI};
-use core::ffi::c_int;
+use core::ffi::{c_int, c_long, c_longlong};
 
 #[cfg_attr(target_os = "none", no_mangle)]
 pub extern "C" fn fabs(x: f64) -> f64 {
@@ -783,4 +783,154 @@ pub extern "C" fn fmax(x: f64, y: f64) -> f64 {
 #[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
 pub extern "C" fn fmaxf(x: f32, y: f32) -> f32 {
     fmax(f64::from(x), f64::from(y)) as f32
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn lround(x: f64) -> c_long {
+    round(x) as c_long
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn lroundf(x: f32) -> c_long {
+    round(f64::from(x)) as c_long
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn llround(x: f64) -> c_longlong {
+    round(x) as c_longlong
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn llroundf(x: f32) -> c_longlong {
+    round(f64::from(x)) as c_longlong
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn lrint(x: f64) -> c_long {
+    rint(x) as c_long
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn lrintf(x: f32) -> c_long {
+    rint(f64::from(x)) as c_long
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn llrint(x: f64) -> c_longlong {
+    rint(x) as c_longlong
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn llrintf(x: f32) -> c_longlong {
+    rint(f64::from(x)) as c_longlong
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub unsafe extern "C" fn modf(x: f64, iptr: *mut f64) -> f64 {
+    if x.is_nan() {
+        if !iptr.is_null() {
+            *iptr = x;
+        }
+        return x;
+    }
+    if x.is_infinite() {
+        if !iptr.is_null() {
+            *iptr = x;
+        }
+        return copysign(0.0, x);
+    }
+    let i = trunc(x);
+    if !iptr.is_null() {
+        *iptr = i;
+    }
+    copysign(x - i, x)
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub unsafe extern "C" fn modff(x: f32, iptr: *mut f32) -> f32 {
+    if x.is_nan() {
+        if !iptr.is_null() {
+            *iptr = x;
+        }
+        return x;
+    }
+    if x.is_infinite() {
+        if !iptr.is_null() {
+            *iptr = x;
+        }
+        return copysignf(0.0, x);
+    }
+    let i = truncf(x);
+    if !iptr.is_null() {
+        *iptr = i;
+    }
+    copysignf(x - i, x)
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn fdim(x: f64, y: f64) -> f64 {
+    if x.is_nan() || y.is_nan() {
+        f64::NAN
+    } else if x > y {
+        x - y
+    } else {
+        0.0
+    }
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn fdimf(x: f32, y: f32) -> f32 {
+    fdim(f64::from(x), f64::from(y)) as f32
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn remainder(x: f64, y: f64) -> f64 {
+    if x.is_nan() || y.is_nan() || x.is_infinite() || y == 0.0 {
+        return f64::NAN;
+    }
+    if y.is_infinite() {
+        return x;
+    }
+    let ay = fabs(y);
+    let two_ay = 2.0 * ay;
+    let r = if two_ay.is_finite() { fmod(x, two_ay) } else { x };
+    let res = r - rint(r / y) * y;
+    if res == 0.0 { copysign(0.0, x) } else { res }
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn remainderf(x: f32, y: f32) -> f32 {
+    remainder(f64::from(x), f64::from(y)) as f32
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn nextafter(x: f64, y: f64) -> f64 {
+    if x.is_nan() || y.is_nan() {
+        return x + y;
+    }
+    if x == y {
+        return y;
+    }
+    if x == 0.0 {
+        return copysign(f64::from_bits(1), y);
+    }
+    let ux = x.to_bits();
+    let next_bits = if (x > 0.0) == (y > x) { ux + 1 } else { ux - 1 };
+    f64::from_bits(next_bits)
+}
+
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
+pub extern "C" fn nextafterf(x: f32, y: f32) -> f32 {
+    if x.is_nan() || y.is_nan() {
+        return x + y;
+    }
+    if x == y {
+        return y;
+    }
+    if x == 0.0 {
+        return copysignf(f32::from_bits(1), y);
+    }
+    let ux = x.to_bits();
+    let next_bits = if (x > 0.0) == (y > x) { ux + 1 } else { ux - 1 };
+    f32::from_bits(next_bits)
 }

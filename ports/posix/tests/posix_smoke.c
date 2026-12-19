@@ -24,6 +24,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mind_helper.h>
 #include <sys/mman.h>
 #include <sys/random.h>
 #include <sys/select.h>
@@ -60,8 +61,238 @@ static int cmp_ints(const void *a, const void *b) {
     return (va > vb) - (va < vb);
 }
 
-static void *dummy_thread(void *arg) {
-    return arg;
+static _Thread_local int g_c11_tdata = 0x5150;
+static _Thread_local uint64_t g_c11_tbss;
+
+struct PosixWorkerCtx {
+    pthread_mutex_t *mtx;
+    pthread_cond_t *cv;
+    pthread_rwlock_t *rw;
+    int *ready_count;
+    int *go_flag;
+    uint64_t *sum_out;
+    int worker_id;
+};
+
+static void *posix_worker_entry(void * raw) {
+    struct PosixWorkerCtx *ctx = (struct PosixWorkerCtx *)raw;
+    if (g_c11_tdata != 0x5150 || g_c11_tbss != 0) {
+        return (void *)(uintptr_t)1;
+    }
+    g_c11_tdata += ctx->worker_id * 17;
+    g_c11_tbss = (uint64_t)(0xABCD0000U + (unsigned)ctx->worker_id);
+    errno = 100 + ctx->worker_id;
+
+    pthread_once(&g_once, once_init);
+    pthread_setspecific(g_tls_key, (void *)(uintptr_t)(700U + (unsigned)ctx->worker_id));
+
+    pthread_mutex_lock(ctx->mtx);
+    *ctx->ready_count += 1;
+    pthread_cond_broadcast(ctx->cv);
+    while (*ctx->go_flag == 0) {
+        pthread_cond_wait(ctx->cv, ctx->mtx);
+    }
+    pthread_mutex_unlock(ctx->mtx);
+
+    uint64_t local_read = 0;
+    pthread_rwlock_rdlock(ctx->rw);
+    local_read = g_c11_tbss;
+    pthread_rwlock_unlock(ctx->rw);
+
+    pthread_rwlock_wrlock(ctx->rw);
+    *ctx->sum_out += (uint64_t)g_c11_tdata + (local_read & 0xFFU);
+    pthread_rwlock_unlock(ctx->rw);
+
+    if (errno != 100 + ctx->worker_id) {
+        return (void *)(uintptr_t)2;
+    }
+    return (void *)(uintptr_t)0;
+}
+
+static void *detached_noop_worker(void *arg) {
+    volatile int *flag = (volatile int *)arg;
+    __atomic_store_n(flag, 1, __ATOMIC_RELEASE);
+    return NULL;
+}
+
+static int check_abi54_cow_shm_scm_and_mprotect(void) {
+    /* 1. Hardware CoW writable MAP_PRIVATE file mmap leaves VFS file and read-only view untouched. */
+    int cfd = open("/ram/cow_check.bin", O_CREAT | O_RDWR | O_TRUNC, 0644);
+    if (cfd < 0) {
+        fprintf(stderr, "open cow_check.bin failed\n");
+        return 1;
+    }
+    char seed[4096];
+    memset(seed, 'A', sizeof(seed));
+    memcpy(seed, "ORIGINAL-HEADER!", 16);
+    if (write(cfd, seed, sizeof(seed)) != (ssize_t)sizeof(seed)) {
+        close(cfd);
+        return 1;
+    }
+    char *priv = (char *)mmap(NULL, sizeof(seed), PROT_READ | PROT_WRITE, MAP_PRIVATE, cfd, 0);
+    const char *ro_view = (const char *)mmap(NULL, sizeof(seed), PROT_READ, MAP_PRIVATE, cfd, 0);
+    if (priv == MAP_FAILED || ro_view == MAP_FAILED) {
+        fprintf(stderr, "CoW MAP_PRIVATE file mmap failed: %s\n", strerror(errno));
+        close(cfd);
+        return 1;
+    }
+    memcpy(priv, "PRIVATE-MUTATED!", 16);
+    char disk_hdr[16];
+    memset(disk_hdr, 0, sizeof(disk_hdr));
+    if (pread(cfd, disk_hdr, 16, 0) != 16 ||
+        memcmp(priv, "PRIVATE-MUTATED!", 16) != 0 ||
+        memcmp(ro_view, "ORIGINAL-HEADER!", 16) != 0 ||
+        memcmp(disk_hdr, "ORIGINAL-HEADER!", 16) != 0) {
+        fprintf(stderr, "CoW MAP_PRIVATE isolation failed\n");
+        return 1;
+    }
+    munmap(priv, sizeof(seed));
+    munmap((void *)ro_view, sizeof(seed));
+    close(cfd);
+    unlink("/ram/cow_check.bin");
+
+    /* 2. shm_open + ftruncate + MAP_SHARED + socketpair SCM_RIGHTS FD passing. */
+    (void)shm_unlink("/mind_psmoke_shm");
+    int sfd = shm_open("/mind_psmoke_shm", O_CREAT | O_EXCL | O_RDWR, 0600);
+    if (sfd < 0 || ftruncate(sfd, 4096) != 0) {
+        fprintf(stderr, "shm_open/ftruncate failed: %s\n", strerror(errno));
+        return 1;
+    }
+    char *sh_a = (char *)mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, sfd, 0);
+    if (sh_a == MAP_FAILED) {
+        fprintf(stderr, "MAP_SHARED shm mmap failed: %s\n", strerror(errno));
+        close(sfd);
+        return 1;
+    }
+    strcpy(sh_a, "SHARED-VIA-SCM-RIGHTS");
+
+    int sv[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) {
+        fprintf(stderr, "socketpair failed: %s\n", strerror(errno));
+        return 1;
+    }
+    int sndbuf = 32768;
+    if (setsockopt(sv[0], SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf)) != 0) {
+        fprintf(stderr, "setsockopt(SO_SNDBUF) on AF_UNIX failed\n");
+        return 1;
+    }
+    char tag_byte = 'S';
+    struct iovec siov = { &tag_byte, 1 };
+    union {
+        struct cmsghdr hdr;
+        unsigned char buf[CMSG_SPACE(sizeof(int))];
+    } cmsg_out;
+    memset(&cmsg_out, 0, sizeof(cmsg_out));
+    struct msghdr smsg;
+    memset(&smsg, 0, sizeof(smsg));
+    smsg.msg_iov = &siov;
+    smsg.msg_iovlen = 1;
+    smsg.msg_control = cmsg_out.buf;
+    smsg.msg_controllen = sizeof(cmsg_out.buf);
+    struct cmsghdr *ch = CMSG_FIRSTHDR(&smsg);
+    ch->cmsg_level = SOL_SOCKET;
+    ch->cmsg_type = SCM_RIGHTS;
+    ch->cmsg_len = CMSG_LEN(sizeof(int));
+    memcpy(CMSG_DATA(ch), &sfd, sizeof(int));
+
+    if (sendmsg(sv[0], &smsg, MSG_NOSIGNAL) != 1) {
+        fprintf(stderr, "sendmsg(SCM_RIGHTS) failed: %s\n", strerror(errno));
+        return 1;
+    }
+    close(sfd);
+    shm_unlink("/mind_psmoke_shm");
+
+    char got_tag = 0;
+    struct iovec riov = { &got_tag, 1 };
+    union {
+        struct cmsghdr hdr;
+        unsigned char buf[CMSG_SPACE(sizeof(int))];
+    } cmsg_in;
+    memset(&cmsg_in, 0, sizeof(cmsg_in));
+    struct msghdr rmsg;
+    memset(&rmsg, 0, sizeof(rmsg));
+    rmsg.msg_iov = &riov;
+    rmsg.msg_iovlen = 1;
+    rmsg.msg_control = cmsg_in.buf;
+    rmsg.msg_controllen = sizeof(cmsg_in.buf);
+
+    if (recvmsg(sv[1], &rmsg, MSG_CMSG_CLOEXEC) != 1 || got_tag != 'S') {
+        fprintf(stderr, "recvmsg(SCM_RIGHTS) failed: %s\n", strerror(errno));
+        return 1;
+    }
+    struct cmsghdr *rch = CMSG_FIRSTHDR(&rmsg);
+    int recv_sfd = -1;
+    if (!rch || rch->cmsg_level != SOL_SOCKET || rch->cmsg_type != SCM_RIGHTS) {
+        fprintf(stderr, "recvmsg missing SCM_RIGHTS cmsghdr\n");
+        return 1;
+    }
+    memcpy(&recv_sfd, CMSG_DATA(rch), sizeof(int));
+    close(sv[0]);
+    close(sv[1]);
+
+    char *sh_b = (char *)mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, recv_sfd, 0);
+    close(recv_sfd);
+    if (sh_b == MAP_FAILED || strcmp(sh_b, "SHARED-VIA-SCM-RIGHTS") != 0) {
+        fprintf(stderr, "received SCM_RIGHTS shm content mismatch\n");
+        return 1;
+    }
+    sh_b[0] = 'M';
+    if (sh_a[0] != 'M') {
+        fprintf(stderr, "MAP_SHARED live coherence check failed\n");
+        return 1;
+    }
+    munmap(sh_a, 4096);
+    munmap(sh_b, 4096);
+
+    /* 3. W^X mprotect: W+X refused with EACCES; RW -> RX executes machine code -> NONE -> RW -> munmap. */
+    uint8_t *jit = (uint8_t *)mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (jit == MAP_FAILED) {
+        fprintf(stderr, "jit mmap failed\n");
+        return 1;
+    }
+    errno = 0;
+    if (mprotect(jit, 4096, PROT_READ | PROT_WRITE | PROT_EXEC) != -1 || errno != EACCES) {
+        fprintf(stderr, "expected EACCES on W+X mprotect, got errno=%d\n", errno);
+        return 1;
+    }
+#if defined(__x86_64__)
+    /* mov eax, 42; ret */
+    const uint8_t code[] = { 0xB8, 0x2A, 0x00, 0x00, 0x00, 0xC3 };
+    memcpy(jit, code, sizeof(code));
+#elif defined(__aarch64__)
+    /* mov w0, #42 (0x52800540); ret (0xD65F03C0) */
+    const uint32_t code[] = { 0x52800540U, 0xD65F03C0U };
+    memcpy(jit, code, sizeof(code));
+#endif
+    if (mprotect(jit, 4096, PROT_READ | PROT_EXEC) != 0) {
+        fprintf(stderr, "mprotect(PROT_READ|PROT_EXEC) failed: %s\n", strerror(errno));
+        return 1;
+    }
+    int (*jit_fn)(void) = (int (*)(void))(uintptr_t)jit;
+    if (jit_fn() != 42) {
+        fprintf(stderr, "RX jit stub returned wrong value\n");
+        return 1;
+    }
+    if (mprotect(jit, 4096, PROT_NONE) != 0 ||
+        mprotect(jit, 4096, PROT_READ | PROT_WRITE) != 0 ||
+        munmap(jit, 4096) != 0) {
+        fprintf(stderr, "mprotect PROT_NONE -> RW -> munmap failed\n");
+        return 1;
+    }
+
+    /* 4. Non-package program calling mind_spawn_helper must be refused with EACCES (`264-KRN-0358`). */
+    mind_helper_spawn_t bad_spec;
+    memset(&bad_spec, 0, sizeof(bad_spec));
+    bad_spec.helper_path = "psmoke.elf";
+    uint64_t bad_pid = 0;
+    errno = 0;
+    if (mind_spawn_helper(&bad_spec, &bad_pid) != -1 || errno != EACCES) {
+        fprintf(stderr, "expected EACCES on non-package mind_spawn_helper, got errno=%d\n", errno);
+        return 1;
+    }
+
+    printf("POSIX_ABI54_MMAP_SHM_WX PASS\n");
+    return 0;
 }
 
 static int check_allocator_and_arena_mmap(void) {
@@ -331,20 +562,74 @@ static int check_pipe_poll_math_clock_pthread(void) {
     }
     pthread_mutex_destroy(&mtx);
 
-    pthread_t th;
-    if (pthread_create(&th, NULL, dummy_thread, NULL) != ENOSYS) {
-        fprintf(stderr, "expected ENOSYS from Phase A pthread_create\n");
-        return 1;
-    }
-    if (fork() != -1 || errno != ENOSYS) {
-        fprintf(stderr, "expected ENOSYS from Phase A fork\n");
-        return 1;
-    }
-
-    if ( pthread_key_create(&g_tls_key, key_dtor) != 0 ||
+    if (pthread_key_create(&g_tls_key, key_dtor) != 0 ||
         pthread_setspecific(g_tls_key, (void *)(uintptr_t)777U) != 0 ||
         (uintptr_t)pthread_getspecific(g_tls_key) != 777U) {
         fprintf(stderr, "pthread_key failed\n");
+        return 1;
+    }
+
+    /* Preemptive ABI-54 pthreads + C11 _Thread_local (.tdata/.tbss) + futex condvar/rwlock + per-thread errno. */
+    pthread_mutex_t w_mtx = PTHREAD_MUTEX_INITIALIZER;
+    pthread_cond_t w_cv = PTHREAD_COND_INITIALIZER;
+    pthread_rwlock_t w_rw = PTHREAD_RWLOCK_INITIALIZER;
+    int ready_count = 0;
+    int go_flag = 0;
+    uint64_t worker_sum = 0;
+    pthread_t workers[4];
+    struct PosixWorkerCtx ctxs[4];
+    errno = 77;
+    for (int i = 0; i < 4; ++i) {
+        ctxs[i].mtx = &w_mtx;
+        ctxs[i].cv = &w_cv;
+        ctxs[i].rw = &w_rw;
+        ctxs[i].ready_count = &ready_count;
+        ctxs[i].go_flag = &go_flag;
+        ctxs[i].sum_out = &worker_sum;
+        ctxs[i].worker_id = i + 1;
+        if (pthread_create(&workers[i], NULL, posix_worker_entry, &ctxs[i]) != 0) {
+            fprintf(stderr, "pthread_create #%d failed\n", i);
+            return 1;
+        }
+    }
+    pthread_mutex_lock(&w_mtx);
+    while (ready_count < 4) {
+        pthread_cond_wait(&w_cv, &w_mtx);
+    }
+    go_flag = 1;
+    pthread_cond_broadcast(&w_cv);
+    pthread_mutex_unlock(&w_mtx);
+
+    for (int i = 0; i < 4; ++i) {
+        void *wret = (void *)(uintptr_t)99;
+        if (pthread_join(workers[i], &wret) != 0 || wret != NULL) {
+            fprintf(stderr, "pthread_join #%d failed (ret=%p)\n", i, wret);
+            return 1;
+        }
+    }
+    /* Expected sum: sum_{id=1..4} ((0x5150 + 17*id) + id) = 4*0x5150 + 18*10 = 83264 + 180 = 83444 */
+    if (worker_sum != 83444ULL || g_c11_tdata != 0x5150 || g_c11_tbss != 0 || errno != 77 || g_once_counter != 1) {
+        fprintf(stderr, "C11 _Thread_local / pthread sum mismatch: sum=%" PRIu64 " tdata=%x errno=%d once=%d\n",
+                worker_sum, g_c11_tdata, errno, g_once_counter);
+        return 1;
+    }
+
+    volatile int det_done = 0;
+    pthread_attr_t dattr;
+    pthread_attr_init(&dattr);
+    pthread_attr_setdetachstate(&dattr, PTHREAD_CREATE_DETACHED);
+    pthread_t det_th;
+    if (pthread_create(&det_th, &dattr, detached_noop_worker, (void *)&det_done) != 0) {
+        fprintf(stderr, "detached pthread_create failed\n");
+        return 1;
+    }
+    pthread_attr_destroy(&dattr);
+    while (__atomic_load_n(&det_done, __ATOMIC_ACQUIRE) == 0) {
+        sched_yield();
+    }
+
+    if (fork() != -1 || errno != ENOSYS) {
+        fprintf(stderr, "expected ENOSYS from fork\n");
         return 1;
     }
     return 0;
@@ -791,6 +1076,7 @@ int main(int argc, char **argv, char **envp) {
     if (check_allocator_and_arena_mmap() != 0) return 1;
     if (check_vfs_and_file_mmap() != 0) return 1;
     if (check_pipe_poll_math_clock_pthread() != 0) return 1;
+    if (check_abi54_cow_shm_scm_and_mprotect() != 0) return 1;
     if (check_setjmp_signal_getopt_fnmatch_fs_time() != 0) return 1;
 
     for (int i = 1; i + 2 < argc; ++i) {

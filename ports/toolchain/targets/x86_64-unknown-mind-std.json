@@ -6,13 +6,13 @@
   "data-layout": "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128",
   "disable-redzone": false,
   "features": "+sse,+sse2",
-  "has-thread-local": false,
+  "has-thread-local": true,
   "linker": "rust-lld",
   "linker-flavor": "gnu-lld",
   "llvm-target": "x86_64-unknown-none-elf",
   "max-atomic-width": 64,
   "metadata": {
-    "description": "MIND Core user-space Rust std target (-Z build-std=core,alloc,std,panic_abort over libmind_posix.a, 650-DEV-0017): System V AMD64 hard-float ABI with SSE2, static PIE",
+    "description": "MIND Core user-space Rust std target (-Z build-std=core,alloc,std,panic_abort over libmind_posix.a, 650-DEV-0017, 650-DEV-0018): System V AMD64 hard-float ABI with SSE2, PT_TLS local-exec, multithreaded static PIE",
     "host_tools": false,
     "std": true,
     "tier": 3
@@ -22,9 +22,10 @@
   "plt-by-default": false,
   "position-independent-executables": true,
   "relro-level": "full",
-  "singlethread": true,
+  "singlethread": false,
   "stack-probes": { "kind": "inline" },
   "static-position-independent-executables": true,
   "target-pointer-width": 64,
+  "tls-model": "local-exec",
   "vendor": "unknown"
 }

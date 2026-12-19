@@ -1,20 +1,20 @@
-//! C runtime startup (`_start` -> `__init_array` -> `main(argc, argv, envp)` -> `exit`), LIFO `atexit` /
-//! `__cxa_atexit` handlers, environment table (`environ`, `getenv`, `setenv`, `unsetenv`), and `abort`
-//! (650-DEV-0002 Phase A).
+//! C runtime startup (`_start` -> `PT_TLS` `init_main` -> `__init_array` -> `main(argc, argv, envp)` -> `exit`),
+//! LIFO `atexit` / `__cxa_atexit` handlers, thread-safe environment table (`environ`, `getenv`, `setenv`, `unsetenv`),
+//! zero-ambient-slot helper safety (`264-KRN-0358`), and `abort` (`650-DEV-0002`, `650-DEV-0018`).
 
 use alloc::ffi::CString;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::UnsafeCell;
 use core::ffi::{c_char, c_int, c_void};
 use core::ptr;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use mind::abi::{BootInfo, SyscallMailbox, CAP_KIND_ENDPOINT, SLOT_FILE};
 use mind::ipc::Endpoint;
 use crate::errno_c::{fail_i32, EINVAL, ENOMEM};
-use crate::pthread_c::run_all_key_destructors;
+use crate::pthread_c::{current_stack_top, init_main_thread_tls, run_current_thread_destructors};
 use crate::stdio_c::{flush_all_streams, init_stdio};
 use crate::string_c::{c_str_slice, c_strlen};
+use crate::sync_lock::PosixMutex;
 
 extern "C" {
     fn main(argc: c_int, argv: *mut *mut c_char, envp: *mut *mut c_char) -> c_int;
@@ -28,20 +28,20 @@ enum ExitHook {
     Cxa { func: unsafe extern "C" fn(*mut c_void), arg: *mut c_void, _dso: *mut c_void },
 }
 
+unsafe impl Send for ExitHook {}
+
 struct RuntimeState {
     hooks: Vec<ExitHook>,
-    exiting: bool,
     argv_strings: Vec<CString>,
-    argv_ptrs: Vec<*mut c_char>,
+    argv_ptrs: Vec<usize>,
     env_strings: Vec<CString>,
-    env_ptrs: Vec<*mut c_char>,
+    env_ptrs: Vec<usize>,
 }
 
 impl RuntimeState {
     const fn new() -> Self {
         Self {
             hooks: Vec::new(),
-            exiting: false,
             argv_strings: Vec::new(),
             argv_ptrs: Vec::new(),
             env_strings: Vec::new(),
@@ -52,16 +52,15 @@ impl RuntimeState {
     unsafe fn rebuild_env_ptrs(&mut self) {
         self.env_ptrs.clear();
         for s in self.env_strings.iter() {
-            self.env_ptrs.push(s.as_ptr() as *mut c_char);
+            self.env_ptrs.push(s.as_ptr() as usize);
         }
-        self.env_ptrs.push(ptr::null_mut());
-        environ = self.env_ptrs.as_mut_ptr();
+        self.env_ptrs.push(0);
+        environ = self.env_ptrs.as_mut_ptr() as *mut *mut c_char;
     }
 }
 
-struct GlobalRt(UnsafeCell<RuntimeState>);
-unsafe impl Sync for GlobalRt {}
-static RT: GlobalRt = GlobalRt(UnsafeCell::new(RuntimeState::new()));
+static RT: PosixMutex<RuntimeState> = PosixMutex::new(RuntimeState::new());
+static EXITING: AtomicBool = AtomicBool::new(false);
 
 static mut NULL_ENV: [*mut c_char; 1] = [ptr::null_mut()];
 
@@ -71,12 +70,17 @@ pub static mut environ: *mut *mut c_char = ptr::null_mut();
 #[no_mangle]
 pub static mut __dso_handle: *mut c_void = ptr::null_mut();
 
-static STACK_TOP_PAGE: AtomicUsize = AtomicUsize::new(0);
+static FALLBACK_STACK_TOP: AtomicUsize = AtomicUsize::new(0);
 static WOFF2_DECODE_HOOK: AtomicUsize = AtomicUsize::new(0);
 
 #[no_mangle]
 pub extern "C" fn __mind_posix_stack_top() -> usize {
-    STACK_TOP_PAGE.load(Ordering::Relaxed)
+    let tls_top = current_stack_top();
+    if tls_top != 0 {
+        tls_top
+    } else {
+        FALLBACK_STACK_TOP.load(Ordering::Relaxed)
+    }
 }
 
 #[no_mangle]
@@ -91,13 +95,13 @@ pub extern "C" fn __mind_posix_get_woff2_hook() -> usize {
 
 #[no_mangle]
 pub unsafe extern "C" fn __mind_posix_argc() -> c_int {
-    let rt = &*RT.0.get();
+    let rt = RT.lock();
     rt.argv_strings.len() as c_int
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn __mind_posix_argv() -> *const *const c_char {
-    let rt = &*RT.0.get();
+    let rt = RT.lock();
     if rt.argv_ptrs.is_empty() {
         ptr::null()
     } else {
@@ -143,7 +147,7 @@ fn split_cmdline(raw: &str) -> Vec<String> {
 }
 
 unsafe fn prepare_args_and_env() -> (c_int, *mut *mut c_char, *mut *mut c_char) {
-    let rt = &mut *RT.0.get();
+    let mut rt = RT.lock();
     rt.argv_strings.clear();
     if let Ok(prog) = CString::new("mind-posix") {
         rt.argv_strings.push(prog);
@@ -154,12 +158,9 @@ unsafe fn prepare_args_and_env() -> (c_int, *mut *mut c_char, *mut *mut c_char) 
             rt.argv_strings.push(cs);
         }
     }
-    rt.argv_ptrs.clear();
-    for s in rt.argv_strings.iter() {
-        rt.argv_ptrs.push(s.as_ptr() as *mut c_char);
-    }
+    rt.argv_ptrs = rt.argv_strings.iter().map(|s| s.as_ptr() as usize).collect();
     let argc = rt.argv_ptrs.len() as c_int;
-    rt.argv_ptrs.push(ptr::null_mut());
+    rt.argv_ptrs.push(0);
 
     if rt.env_strings.is_empty() {
         for kv in ["HOME=/ram", "TMPDIR=/ram", "PATH=/", "TERM=mind", "LANG=C.UTF-8"] {
@@ -169,7 +170,7 @@ unsafe fn prepare_args_and_env() -> (c_int, *mut *mut c_char, *mut *mut c_char) 
         }
     }
     rt.rebuild_env_ptrs();
-    (argc, rt.argv_ptrs.as_mut_ptr(), environ)
+    (argc, rt.argv_ptrs.as_mut_ptr() as *mut *mut c_char, environ)
 }
 
 unsafe fn run_init_array() {
@@ -189,14 +190,11 @@ unsafe fn run_init_array() {
     }
 }
 
-#[no_mangle]
-#[link_section = ".text._start"]
-pub unsafe extern "C" fn _start(info: &'static BootInfo, mailbox: *mut SyscallMailbox) -> ! {
-    let stack_anchor: usize = 0;
-    let top_page = ((&raw const stack_anchor as usize).saturating_add(0xFFF)) & !0xFFF;
-    STACK_TOP_PAGE.store(top_page, Ordering::Relaxed);
-    mind::sys::init(mailbox);
-    mind::process::check_abi(info);
+/// Runs strictly AFTER `mind::thread_local::init_main()` has installed `FS.base` / `TPIDR_EL0` (`#[inline(never)]`
+/// prevents LLVM from hoisting any `%fs` / `tpidr_el0` access into `_start` before `SYSCALL_THREAD_POINTER`).
+#[inline(never)]
+unsafe fn post_tls_start(mailbox: *mut SyscallMailbox, top_page: usize) -> ! {
+    init_main_thread_tls(mailbox, top_page);
     mind::log::prepare();
     mind::output::prepare();
     if mind::dev::cap_info(SLOT_FILE).0 == CAP_KIND_ENDPOINT {
@@ -211,11 +209,25 @@ pub unsafe extern "C" fn _start(info: &'static BootInfo, mailbox: *mut SyscallMa
 }
 
 #[no_mangle]
+#[link_section = ".text._start"]
+pub unsafe extern "C" fn _start(info: &'static BootInfo, mailbox: *mut SyscallMailbox) -> ! {
+    let stack_anchor: usize = 0;
+    let top_page = ((&raw const stack_anchor as usize).saturating_add(0xFFF)) & !0xFFF;
+    FALLBACK_STACK_TOP.store(top_page, Ordering::Relaxed);
+    mind::sys::init(mailbox);
+    mind::process::check_abi(info);
+    if let Some(area) = mind::thread_local::init_main() {
+        core::mem::forget(area);
+    }
+    post_tls_start(mailbox, top_page)
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn atexit(func: Option<unsafe extern "C" fn()>) -> c_int {
     let Some(f) = func else {
         return -1;
     };
-    (*RT.0.get()).hooks.push(ExitHook::AtExit(f));
+    RT.lock().hooks.push(ExitHook::AtExit(f));
     0
 }
 
@@ -228,20 +240,20 @@ pub unsafe extern "C" fn __cxa_atexit(
     let Some(f) = func else {
         return -1;
     };
-    (*RT.0.get()).hooks.push(ExitHook::Cxa { func: f, arg, _dso: dso });
+    RT.lock().hooks.push(ExitHook::Cxa { func: f, arg, _dso: dso });
     0
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn exit(status: c_int) -> ! {
-    let rt = &mut *RT.0.get();
-    if !rt.exiting {
-        rt.exiting = true;
-        run_all_key_destructors();
-        while let Some(hook) = rt.hooks.pop() {
-            match hook {
-                ExitHook::AtExit(f) => f(),
-                ExitHook::Cxa { func, arg, .. } => func(arg),
+    if EXITING.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+        run_current_thread_destructors();
+        loop {
+            let next = RT.lock().hooks.pop();
+            match next {
+                Some(ExitHook::AtExit(f)) => f(),
+                Some(ExitHook::Cxa { func, arg, .. }) => func(arg),
+                None => break,
             }
         }
         flush_all_streams();
@@ -288,7 +300,7 @@ pub unsafe extern "C" fn getenv(name: *const c_char) -> *mut c_char {
     if key.contains(&b'=') {
         return ptr::null_mut();
     }
-    let rt = &*RT.0.get();
+    let rt = RT.lock();
     for entry in rt.env_strings.iter() {
         let bytes = entry.as_bytes();
         if let Some(val_off) = env_key_matches(bytes, key) {
@@ -313,12 +325,12 @@ pub unsafe extern "C" fn setenv(name: *const c_char, value: *const c_char, overw
     let Ok(cs) = CString::new(combined) else {
         return fail_i32(ENOMEM);
     };
-    let rt = &mut *RT.0.get();
+    let mut rt = RT.lock();
     let key_bytes = k.as_bytes();
-    for existing in rt.env_strings.iter_mut() {
-        if env_key_matches(existing.as_bytes(), key_bytes).is_some() {
+    for i in 0..rt.env_strings.len() {
+        if env_key_matches(rt.env_strings[i].as_bytes(), key_bytes).is_some() {
             if overwrite != 0 {
-                *existing = cs;
+                rt.env_strings[i] = cs;
                 rt.rebuild_env_ptrs();
             }
             return 0;
@@ -337,7 +349,7 @@ pub unsafe extern "C" fn unsetenv(name: *const c_char) -> c_int {
     if k.is_empty() || k.contains('=') {
         return fail_i32(EINVAL);
     }
-    let rt = &mut *RT.0.get();
+    let mut rt = RT.lock();
     let key_bytes = k.as_bytes();
     rt.env_strings.retain(|e| env_key_matches(e.as_bytes(), key_bytes).is_none());
     rt.rebuild_env_ptrs();
@@ -370,7 +382,7 @@ pub unsafe extern "C" fn putenv(string: *mut c_char) -> c_int {
 
 #[no_mangle]
 pub unsafe extern "C" fn clearenv() -> c_int {
-    let rt = &mut *RT.0.get();
+    let mut rt = RT.lock();
     rt.env_strings.clear();
     rt.rebuild_env_ptrs();
     0

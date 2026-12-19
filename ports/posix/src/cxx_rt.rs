@@ -1,10 +1,13 @@
-//! Minimal Itanium C++ ABI runtime symbols for freestanding `-fno-exceptions -fno-rtti` C++23 code linked against
+//! Itanium C++ ABI runtime symbols for freestanding `-fno-exceptions -fno-rtti` C++23 code linked against
 //! `libmind_posix.a`: global `operator new` / `operator delete` (unsized, sized, and over-aligned C++17/C++23),
-//! `__cxa_pure_virtual`, and single-threaded function-local static initialization guards (`__cxa_guard_*`)
-//! (650-DEV-0002 Phase A).
+//! `__cxa_pure_virtual`, futex-backed thread-safe function-local static initialization guards (`__cxa_guard_*`),
+//! and `PT_TLS` thread-local destructor registration (`__cxa_thread_atexit` / `__cxa_thread_atexit_impl`)
+//! (`650-DEV-0002`, `650-DEV-0018`).
 
 use core::ffi::{c_int, c_void};
 use core::ptr;
+use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
+use mind::thread::{futex_wait, futex_wake};
 use crate::crt::abort;
 use crate::stdlib_c::{free, malloc, posix_memalign};
 
@@ -89,26 +92,86 @@ pub unsafe extern "C" fn __cxa_deleted_virtual() -> ! {
     abort()
 }
 
-/// Itanium C++ ABI guard variable: byte 0 is 1 once initialized (on both x86_64 and aarch64 ABI variants, testing and
-/// setting the low byte / word works identically in single-threaded Phase A).
+/// Thread-safe Itanium C++ ABI & AArch64 ABI 64-bit static initialization guard (`650-DEV-0018`):
+/// - Byte 0 (`done`: `AtomicU8`) is 0 before completion and 1 once initialized (matching compiler inline checks on
+///   both `x86_64` `*(uint8_t*)g == 0` and `aarch64` `(*(uint8_t*)g & 1) == 0`).
+/// - Bytes 4..8 (`lock`: `AtomicU32` at `(guard as *const u32).add(1)`) coordinate concurrent initializers via futex
+///   (`0` = free, `1` = initializing, `2` = initializing with waiters, `3` = complete).
 #[no_mangle]
 pub unsafe extern "C" fn __cxa_guard_acquire(guard: *mut u64) -> c_int {
-    let first_byte = guard as *mut u8;
-    if *first_byte != 0 {
-        0
-    } else {
-        1
+    let done = &*(guard as *const AtomicU8);
+    if done.load(Ordering::Acquire) != 0 {
+        return 0;
+    }
+    let lock = &*((guard as *const AtomicU32).add(1));
+    loop {
+        if done.load(Ordering::Acquire) != 0 {
+            return 0;
+        }
+        match lock.compare_exchange(0, 1, Ordering::Acquire, Ordering::Acquire) {
+            Ok(_) => {
+                if done.load(Ordering::Acquire) != 0 {
+                    lock.store(3, Ordering::Release);
+                    let _ = futex_wake(lock, usize::MAX);
+                    return 0;
+                }
+                return 1;
+            }
+            Err(1) => {
+                let _ = lock.compare_exchange(1, 2, Ordering::Relaxed, Ordering::Relaxed);
+                let _ = futex_wait(lock, 2, 0);
+            }
+            Err(2) => {
+                let _ = futex_wait(lock, 2, 0);
+            }
+            Err(_) => {
+                if done.load(Ordering::Acquire) != 0 {
+                    return 0;
+                }
+                core::hint::spin_loop();
+            }
+        }
     }
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn __cxa_guard_release(guard: *mut u64) {
-    let first_byte = guard as *mut u8;
-    *first_byte = 1;
+    let done = &*(guard as *const AtomicU8);
+    let lock = &*((guard as *const AtomicU32).add(1));
+    done.store(1, Ordering::Release);
+    if lock.swap(3, Ordering::Release) == 2 {
+        let _ = futex_wake(lock, usize::MAX);
+    }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn __cxa_guard_abort(_guard: *mut u64) {}
+pub unsafe extern "C" fn __cxa_guard_abort(guard: *mut u64) {
+    let lock = &*((guard as *const AtomicU32).add(1));
+    if lock.swap(0, Ordering::Release) == 2 {
+        let _ = futex_wake(lock, 1);
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn __cxa_thread_atexit_impl(
+    func: Option<unsafe extern "C" fn(*mut c_void)>,
+    obj: *mut c_void,
+    _dso_symbol: *mut c_void,
+) -> c_int {
+    let Some(f) = func else {
+        return 0;
+    };
+    crate::pthread_c::register_cxa_thread_dtor(f, obj)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn __cxa_thread_atexit(
+    func: Option<unsafe extern "C" fn(*mut c_void)>,
+    obj: *mut c_void,
+    dso_symbol: *mut c_void,
+) -> c_int {
+    __cxa_thread_atexit_impl(func, obj, dso_symbol)
+}
 
 #[no_mangle]
 pub unsafe extern "C" fn __cxa_demangle(

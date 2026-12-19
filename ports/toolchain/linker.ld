@@ -1,10 +1,12 @@
-/* Linker script for ported C11/C++23 static PIE binaries on MIND Core (650-DEV-0002, 650-DEV-0003). */
+/* Linker script for ported C11/C++23/Rust static PIE binaries on MIND Core ABI 54 (650-DEV-0002, 650-DEV-0003, 650-DEV-0018). */
 ENTRY(_start)
 PHDRS {
     text PT_LOAD FLAGS(5);
     rodata PT_LOAD FLAGS(4);
     data PT_LOAD FLAGS(6);
     dynamic PT_DYNAMIC FLAGS(6);
+    request PT_NOTE FLAGS(4);
+    tls PT_TLS FLAGS(4);
 }
 SECTIONS {
     . = 0;
@@ -16,9 +18,9 @@ SECTIONS {
     .rodata : {
         *(.rodata .rodata.*)
     } :rodata
-    .mind_request : {
-        KEEP(*(.mind_request))
-    } :rodata
+    .mind_request : ALIGN(4) {
+        KEEP(*(.note.mind.request .mind_request))
+    } :rodata :request
     .mind_about : {
         KEEP(*(.mind_about))
     } :rodata
@@ -27,6 +29,13 @@ SECTIONS {
     .hash : { *(.hash) } :rodata
     .dynstr : { *(.dynstr) } :rodata
     .rela.dyn : { *(.rela.dyn .rela.*) } :rodata
+    .tdata : {
+        *(.tdata .tdata.* .gnu.linkonce.td.*)
+    } :rodata :tls
+    .tbss (NOLOAD) : {
+        *(.tbss .tbss.* .gnu.linkonce.tb.*)
+        *(.tcommon)
+    } :tls
     . = ALIGN(4096);
     .init_array : ALIGN(8) {
         PROVIDE_HIDDEN(__init_array_start = .);
@@ -48,6 +57,8 @@ SECTIONS {
         *(.eh_frame*)
         *(.gcc_except_table*)
         *(.comment*)
-        *(.note*)
+        *(.note.GNU-stack)
+        *(.note.gnu.*)
+        *(.note.ABI-tag)
     }
 }

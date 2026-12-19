@@ -225,16 +225,13 @@ else:
     fi
 
     DEFAULT_NOTES_LIB="${SYSROOT_DIR}/lib/libmind_default_notes.a"
-    if [[ ! -f "${DEFAULT_NOTES_LIB}" ]]; then
+    if [[ ! -f "${DEFAULT_NOTES_LIB}" || "${POSIX_DIR}/include/mind/request.h" -nt "${DEFAULT_NOTES_LIB}" || "${SCRIPT_DIR}/mind-cargo" -nt "${DEFAULT_NOTES_LIB}" ]]; then
         TMP_NOTES_DIR="$(mktemp -d)"
         cat > "${TMP_NOTES_DIR}/default_notes.c" <<'EOF'
 #include <mind/request.h>
-__attribute__((weak, used, section(".mind_request"), aligned(4)))
-const struct __mind_request_note __MIND_REQUEST_NOTE = {
-    { 'M', 'I', 'N', 'D', 'R', 'E', 'Q', '1' },
-    (uint32_t)(MIND_REQUEST_CONSOLE | MIND_REQUEST_FILES),
-    64U
-};
+__attribute__((weak, used, section(".note.mind.request"), aligned(4)))
+const struct __mind_request_note __MIND_REQUEST_NOTE =
+    MIND_REQUEST_NOTE_INIT(MIND_REQUEST_CONSOLE | MIND_REQUEST_FILES, 64U);
 __attribute__((weak, used, section(".mind_about"), aligned(1)))
 const char __MIND_ABOUT_NOTE[63] = "Rust std port cross-compiled via mind-cargo std-elf (build-std)";
 EOF

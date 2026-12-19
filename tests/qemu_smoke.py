@@ -18362,6 +18362,78 @@ def posix_check(args, disk):
         subprocess.run(["cmake", "--build", cmake_tmp, "--parallel", "6"], check=True)
         shutil.copy2(Path(cmake_tmp) / "cmkguest.elf", disk / "cmkguest.elf")
 
+    # 650-DEV-0018: >12.5 MiB piecewise C++23 ELF (`bigcxx.elf`, >70 sections, PT_TLS, PT_NOTE .mind_request) +
+    # signed `MIND-APP-MANIFEST 2` package (`p650pkg`: `pkghub.elf` + listed `phelper.elf` + unlisted `unlisted.elf`).
+    with tempfile.TemporaryDirectory(prefix="mind-bigcxx-") as big_tmp:
+        big_dir = Path(big_tmp)
+        blob_path = big_dir / "big_rodata.bin"
+        blob = bytearray(b"\x5a" * (12 * 1024 * 1024 + 512 * 1024))
+        blob[:8] = b"BIG12M5!"
+        blob[-8:] = b"!END12M5"
+        blob_path.write_bytes(blob)
+        sec_decls = "\n".join(
+            f'__asm__(".section .mind_meta_{i:02d},\\"\\",@progbits\\n.quad {i}\\n.previous\\n");\n'
+            f'__attribute__((section(".rodata.mind_sec_{i:02d}"), used)) static const std::uint64_t kSec{i} = {i + 1}ULL;'
+            for i in range(72)
+        )
+        sec_sums = " + ".join(f"kSec{i}" for i in range(72))
+        (big_dir / "bigcxx.cpp").write_text(
+            "#include <cstdint>\n#include <cstdio>\n#include <cstring>\n#include <thread>\n#include <mind/request.h>\n"
+            "MIND_REQUEST(MIND_REQUEST_CONSOLE, 48);\n"
+            "MIND_ABOUT(\"bigcxx — >12.5 MiB >70-section C++23 piecewise ELF & PT_TLS test (650-DEV-0018)\");\n"
+            "thread_local std::uint64_t t_big_magic = 0x12500000ULL;\n"
+            f"{sec_decls}\n"
+            "extern \"C\" __attribute__((visibility(\"hidden\"))) const unsigned char kBigBlobStart[];\n"
+            "extern \"C\" __attribute__((visibility(\"hidden\"))) const unsigned char kBigBlobEnd[];\n"
+            f'__asm__(".section .rodata.bigblob,\\"a\\",@progbits\\n.global kBigBlobStart\\n.hidden kBigBlobStart\\nkBigBlobStart:\\n.incbin \\"{blob_path.as_posix()}\\"\\n.global kBigBlobEnd\\n.hidden kBigBlobEnd\\nkBigBlobEnd:\\n.previous\\n");\n'
+            "int main() {\n"
+            "    std::size_t len = static_cast<std::size_t>(kBigBlobEnd - kBigBlobStart);\n"
+            "    if (len != 13107200U || std::memcmp(kBigBlobStart, \"BIG12M5!\", 8) != 0 || std::memcmp(kBigBlobEnd - 8, \"!END12M5\", 8) != 0) return 1;\n"
+            "    std::uint64_t worker_val = 0;\n"
+            "    std::thread th([&] { t_big_magic += 42; worker_val = t_big_magic; });\n"
+            "    th.join();\n"
+            f"    std::uint64_t sec_total = {sec_sums};\n"
+            "    if (worker_val != 0x1250002aULL || t_big_magic != 0x12500000ULL || sec_total != 2628ULL) return 2;\n"
+            "    std::printf(\"BIG_CXX23_12MIB PASS\\n\");\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        subprocess.run(
+            [str(ROOT / "ports/toolchain/mind-cxx"), "--arch", args.arch, "-O1",
+             "-ffunction-sections", "-fdata-sections", "-Wl,--no-gc-sections",
+             str(big_dir / "bigcxx.cpp"), "-o", str(disk / "bigcxx.elf")],
+            check=True,
+        )
+        assert (disk / "bigcxx.elf").stat().st_size > 12 * 1024 * 1024
+
+        import app_package
+        pkg_arch = "aarch64" if args.arch == "aarch64" else "x86_64"
+        pkg_pub = sign_manifest.public_key(app_package.TEST_SEED)
+        pkg_dir = disk / "data/apps/p650pkg/1"
+        if (disk / "data/apps/p650pkg").exists():
+            shutil.rmtree(disk / "data/apps/p650pkg")
+        pkg_dir.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            [str(ROOT / "ports/toolchain/mind-cc"), "--arch", args.arch, "-O2",
+             str(ROOT / "ports/posix/tests/pkg_hub_smoke.c"), "-o", str(pkg_dir / "pkghub.elf")],
+            check=True,
+        )
+        subprocess.run(
+            [str(ROOT / "ports/toolchain/mind-cc"), "--arch", args.arch, "-O2",
+             str(ROOT / "ports/posix/tests/pkg_helper_smoke.c"), "-o", str(pkg_dir / "phelper.elf")],
+            check=True,
+        )
+        shutil.copy2(pkg_dir / "phelper.elf", pkg_dir / "unlisted.elf")
+        pkg_manifest = app_package.manifest(pkg_dir, "p650pkg", 1, pkg_arch, 0, pkg_pub, helpers=("phelper.elf",))
+        (pkg_dir / "MANIFEST").write_bytes(pkg_manifest)
+        (pkg_dir / "MANIFEST.SIG").write_bytes(sign_manifest.sign(app_package.TEST_SEED, app_package.PREFIX + pkg_manifest))
+        (disk / "data/apps/p650pkg/current").write_bytes(b"1\n")
+
+    eff_policy_path = disk / "data/effector/policy"
+    prev_eff_policy = eff_policy_path.read_bytes() if eff_policy_path.is_file() else None
+    eff_policy_path.parent.mkdir(parents=True, exist_ok=True)
+    eff_policy_path.write_bytes(f"effector-policy 1\nagent off\npackage-key p650pkg {pkg_pub.hex()}\n".encode())
+
     certificates = Path(tempfile.mkdtemp(prefix="mind-posix-tls-"))
     _certificates(certificates)
     _roots_with_test_ca(certificates, disk)
@@ -18501,6 +18573,7 @@ def posix_check(args, disk):
         c_out = vm.command(f"psmoke --tcp 10.0.2.2 {port}", timeout=90)
         require_all(
             c_out,
+            "POSIX_ABI54_MMAP_SHM_WX PASS",
             "POSIX_SETJMP_HELPERS PASS",
             "POSIX_TCP PASS",
             "POSIX_SMOKE PASS",
@@ -18512,10 +18585,15 @@ def posix_check(args, disk):
         require_all(
             cxx_out,
             "CXX23_STL_EXT PASS",
+            "CXX23_THREADS_TLS PASS",
             "CXX23_TCP PASS",
             "CXX23_SMOKE PASS",
             "CXX23_GLOBAL_DTOR magic=c0de2023 PASS",
         )
+
+        require(vm.command("bigcxx", timeout=60), "BIG_CXX23_12MIB PASS")
+        require(vm.command("bigcxx", timeout=60), "BIG_CXX23_12MIB PASS")
+        require(vm.command("run data/apps/p650pkg/pkghub.elf", timeout=60), "PKG_HELPER_SPAWN_IPC PASS")
 
         mix_out = vm.command(f"mixffi --tcp 10.0.2.2 {port}", timeout=90)
         require_all(
@@ -18568,16 +18646,17 @@ def posix_check(args, disk):
               "`libexpat.a`, `libjpeg.a`, `libwebp.a`, `libfreetype.a`, `libicuuc.a`/`libicui18n.a`/`libicudata.a`, "
               "`libharfbuzz.a`, `libfontconfig.a`, `libunwind.a`, `libogg.a`, `libvorbis.a`/`libvorbisfile.a`, "
               "`libcrypto.a`/`libssl.a`, `libcurl.a`, `libbrotlicommon.a`/`libbrotlidec.a`/`libbrotlienc.a` and `libwoff2common.a`/`libwoff2dec.a`, "
-              "arena & hardware `PROT_READ` "
-              "file `mmap`, VFS (`ftruncate`/`fdatasync`/`fcntl` locks/`uname`/`gzopen`), `stdio`/`math`/`locale`, "
+              "arena, `MAP_PRIVATE` CoW & hardware `PROT_READ` "
+              "file `mmap`, `shm_open`/`SCM_RIGHTS` & W^X `mprotect`, VFS (`ftruncate`/`fdatasync`/`fcntl` locks/`uname`/`gzopen`), `stdio`/`math`/`locale`, "
               "`<wchar.h>`/`<wctype.h>`/`<uchar.h>` UTF-8/16/32, `setjmp`/`longjmp`/`sigsetjmp` GP+FP preservation, "
               "`<signal.h>` + `abort()` `SIGABRT`, `getopt_long`, `fnmatch`, `mktime`/`strftime`, `mkstemp`/`realpath`/"
               "`tmpfile`, `<dlfcn.h>` refusal, `pipe2` + `poll`/`select`, clocks + `getrandom`, C++23 STL (`tuple`, "
               "`unordered_map`/`set`, AVL `map`/`set`, `deque`/`queue`/`stack`, `bit`, `charconv`, `chrono`, "
               "`iostream`/`sstream`/`fstream`, `filesystem`), shared-heap FFI, OpenSSL 3.3 EVP + TLS 1.3 (`SLOT_TLS` & `CURLOPT_CAINFO`), "
               "HTTPS `libcurl` (`easy` + `multi`, `br`/`gzip` decompression, rogue-CA & wrong-host `CURLE_PEER_FAILED_VERIFICATION`, "
-              "and `.woff2` WebFont fetch -> `ConvertWOFF2ToTTF` -> HarfBuzz -> FreeType rendering), honest `ENOSYS` on "
-              "`pthread_create`/`fork`/`kill`/`thread::spawn`, and `SLOT_NETWORK` TCP sockets", flush=True)
+              "and `.woff2` WebFont fetch -> `ConvertWOFF2ToTTF` -> HarfBuzz -> FreeType rendering), ABI-54 `PT_TLS` + preemptive `pthread`/"
+              "`std::thread`/`-Z build-std` + `> 12 MiB` `PT_NOTE` ELF + `<sys/mind_helper.h>` package helpers, honest `ENOSYS` on "
+              "`fork`/`execve`/cross-PID `kill`, and `SLOT_NETWORK` TCP sockets", flush=True)
     finally:
         vm.close()
         server.shutdown()
@@ -18587,6 +18666,13 @@ def posix_check(args, disk):
         https_rogue.shutdown()
         https_rogue.server_close()
         shutil.rmtree(certificates, ignore_errors=True)
+        shutil.rmtree(disk / "data/apps/p650pkg", ignore_errors=True)
+        (disk / "bigcxx.elf").unlink(missing_ok=True)
+        if prev_eff_policy is None:
+            eff_policy_path.unlink(missing_ok=True)
+        else:
+            eff_policy_path.write_bytes(prev_eff_policy)
+        sign_manifest.sign_volume(disk)
         (Path(tempfile.gettempdir()) / f"mind-core-posix-{args.cpus}cpu.log").write_text(vm.log)
 
 

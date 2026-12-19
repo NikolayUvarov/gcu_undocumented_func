@@ -12,7 +12,7 @@ use mind::abi::{CAP_KIND_ENDPOINT, SLOT_NETWORK, SLOT_TLS};
 use mind::idl::{socket, tls};
 use mind::ipc::Endpoint;
 
-use crate::fd::{io_state, DescKind, FdEntry, SockProto};
+use crate::fd::{clone_fd_kind, DescKind, SockProto};
 use crate::string_c::c_str_slice;
 
 const STACK: Endpoint = Endpoint(SLOT_NETWORK);
@@ -51,16 +51,13 @@ pub unsafe extern "C" fn __mind_posix_tls_connect_fd(
     if out_session.is_null() || __mind_posix_tls_available() == 0 {
         return MIND_TLS_ERR_IO;
     }
-    let sock_rc = match io_state().get(fd) {
-        Some(FdEntry {
-            kind: DescKind::Socket(s),
-            ..
-        }) => s.clone(),
+    let sock_arc = match clone_fd_kind(fd) {
+        Some(DescKind::Socket(s)) => s,
         _ => return MIND_TLS_ERR_NOT_SOCKET,
     };
 
     let (ip_host, port_host, old_tcp) = {
-        let mut s = sock_rc.borrow_mut();
+        let mut s = sock_arc.lock();
         if s.proto != SockProto::Tcp {
             return MIND_TLS_ERR_NOT_SOCKET;
         }

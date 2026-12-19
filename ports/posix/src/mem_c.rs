@@ -1,20 +1,21 @@
-//! POSIX `mmap`, `munmap` and `mprotect` over `ArenaManager` and `libmind::mem` (650-DEV-0002 Phase A).
-//! - Anonymous private RW mappings (`MAP_PRIVATE | MAP_ANONYMOUS`) are sub-allocated from 4 MiB slabs so C/C++
-//!   programs do not exhaust `HEAP_MAX_BLOCKS = 64`.
-//! - Read-only file mappings (`PROT_READ`, `MAP_PRIVATE | MAP_SHARED`) fill pages from the VFS descriptor (`File::fill`
-//!   with `read_at` fallback), detach into a single-owner memory object, mint a read-only `CAP_READ` capability and map
-//!   it hardware read-only via `SYSCALL_MEM_MAP`.
-//! - Unsupported combinations (`PROT_EXEC`, writable `MAP_SHARED` files, changing page permissions via `mprotect`)
-//!   return `MAP_FAILED` / `-1` with `ENOTSUP` or `EACCES` (MC-12.3).
+//! POSIX `mmap`, `munmap`, `mprotect`, `madvise`, and `shm_open`/`shm_unlink` over ABI 54 (`264-KRN-0357`, `650-DEV-0018`):
+//! - Anonymous mappings (`MAP_ANONYMOUS`) use 4 KiB-page slabs (`ALLOC_SMALL_PAGES`) up to 1 MiB and dedicated kernel
+//!   blocks above 1 MiB (`HEAP_MAX_BLOCKS = 4096`).
+//! - Private file mappings (`MAP_PRIVATE` on VFS files) use hardware copy-on-write (`MEM_MAP_PRIVATE = 1` over a sealed
+//!   `CAP_READ` snapshot via `File::read_sealed`), copying only touched 4 KiB pages on write and never mutating the file.
+//! - Shared-memory descriptors (`shm_open` / `mind_shm_create` / `mind_shm_adopt`, backed by `CAP_KIND_MEMORY` via
+//!   `SYSCALL_MEM_SHARE`) support both `MAP_SHARED` (`PROT_READ | PROT_WRITE` or `PROT_READ`) and `MAP_PRIVATE` CoW.
+//! - `mprotect` delegates directly to `SYSCALL_MEM_PROTECT = 73`, enforcing hardware W^X (`PROT_WRITE | PROT_EXEC`
+//!   refused with `EACCES`, `MC-3.3`).
 
-use core::cell::UnsafeCell;
-use core::ffi::{c_int, c_void};
-use mind::abi::{CAP_READ, SYSCALL_ALLOC, SYSCALL_FREE};
-use mind::mem::{Mapping, Pages};
+use core::ffi::{c_char, c_int, c_void};
+use mind::abi::{ALLOC_SMALL_PAGES, CAP_READ, SYSCALL_ALLOC, SYSCALL_FREE};
+use mind::mem::Mapping;
 use mind::sys::call;
-use crate::arena::{ArenaManager, SlabSource, PAGE_SIZE};
+use crate::arena::{ArenaManager, MappingKind, SlabSource, PAGE_SIZE};
 use crate::errno_c::{fail_i32, set_errno, EACCES, EBADF, EINVAL, ENOMEM, ENOTSUP};
-use crate::fd;
+use crate::fd::{self, DescKind};
+use crate::sync_lock::PosixMutex;
 
 pub const PROT_NONE: c_int = 0;
 pub const PROT_READ: c_int = 1;
@@ -25,6 +26,7 @@ pub const MAP_SHARED: c_int = 0x01;
 pub const MAP_PRIVATE: c_int = 0x02;
 pub const MAP_FIXED: c_int = 0x10;
 pub const MAP_ANONYMOUS: c_int = 0x20;
+pub const MAP_NORESERVE: c_int = 0x4000;
 
 pub const MAP_FAILED: *mut c_void = usize::MAX as *mut c_void;
 
@@ -32,7 +34,7 @@ pub struct KernelSlabSource;
 
 impl SlabSource for KernelSlabSource {
     fn alloc_slab(&mut self, bytes: usize) -> Option<usize> {
-        match call(SYSCALL_ALLOC, bytes, 0) {
+        match call(SYSCALL_ALLOC, bytes, ALLOC_SMALL_PAGES) {
             0 => None,
             addr => Some(addr),
         }
@@ -49,9 +51,24 @@ impl SlabSource for KernelSlabSource {
     }
 }
 
-struct GlobalMmap(UnsafeCell<ArenaManager<KernelSlabSource>>);
-unsafe impl Sync for GlobalMmap {}
-static MMAP: GlobalMmap = GlobalMmap(UnsafeCell::new(ArenaManager::new(KernelSlabSource)));
+static MMAP: PosixMutex<ArenaManager<KernelSlabSource>> =
+    PosixMutex::new(ArenaManager::new(KernelSlabSource));
+
+pub fn record_external_mapping(base: usize, len: usize, kind: MappingKind) {
+    let _ = MMAP.lock().record_external(base, len, kind);
+}
+
+fn apply_initial_prot(base: usize, byte_len: usize, prot: c_int) -> Result<(), c_int> {
+    if prot == (PROT_READ | PROT_WRITE) {
+        return Ok(());
+    }
+    match mind::mem::protect(base, byte_len, prot as usize) {
+        Ok(()) => Ok(()),
+        Err(mind::sys::Error::Rights) => Err(EACCES),
+        Err(mind::sys::Error::NoMemory) => Err(ENOMEM),
+        Err(_) => Err(EINVAL),
+    }
+}
 
 #[no_mangle]
 pub unsafe extern "C" fn mmap(
@@ -66,7 +83,17 @@ pub unsafe extern "C" fn mmap(
         set_errno(EINVAL);
         return MAP_FAILED;
     }
-    if (flags & (MAP_PRIVATE | MAP_SHARED)) == 0 || (flags & (MAP_PRIVATE | MAP_SHARED)) == (MAP_PRIVATE | MAP_SHARED) {
+    if (prot & !(PROT_READ | PROT_WRITE | PROT_EXEC)) != 0 {
+        set_errno(EINVAL);
+        return MAP_FAILED;
+    }
+    // Strict W^X (MC-3.3, 264-KRN-0357): simultaneously writable and executable pages are always refused.
+    if (prot & PROT_WRITE) != 0 && (prot & PROT_EXEC) != 0 {
+        set_errno(EACCES);
+        return MAP_FAILED;
+    }
+    let share_bits = flags & (MAP_PRIVATE | MAP_SHARED);
+    if share_bits == 0 || share_bits == (MAP_PRIVATE | MAP_SHARED) {
         set_errno(EINVAL);
         return MAP_FAILED;
     }
@@ -74,95 +101,237 @@ pub unsafe extern "C" fn mmap(
         set_errno(ENOTSUP);
         return MAP_FAILED;
     }
-    if (prot & PROT_EXEC) != 0 {
-        set_errno(ENOTSUP);
-        return MAP_FAILED;
-    }
 
-    let mgr = &mut *MMAP.0.get();
+    let Some(pages_count) = ArenaManager::<KernelSlabSource>::round_pages(length) else {
+        set_errno(EINVAL);
+        return MAP_FAILED;
+    };
+    let Some(byte_len) = pages_count.checked_mul(PAGE_SIZE) else {
+        set_errno(ENOMEM);
+        return MAP_FAILED;
+    };
+
     if (flags & MAP_ANONYMOUS) != 0 {
-        if (flags & MAP_SHARED) != 0 && (prot & PROT_WRITE) != 0 {
-            // Single-process anonymous shared without fork behaves as private, or fail if invalid fd.
-        }
-        match mgr.mmap_anonymous(length) {
-            Some(ptr_addr) => ptr_addr as *mut c_void,
-            None => {
-                set_errno(ENOMEM);
-                MAP_FAILED
-            }
-        }
-    } else {
-        // File-backed mapping: Phase A supports read-only (`PROT_READ`) hardware-enforced mappings and private eager
-        // copies (`MAP_PRIVATE`, `PROT_READ | PROT_WRITE`, no write-back to file). Writable `MAP_SHARED` is refused.
-        if (flags & MAP_SHARED) != 0 && (prot & PROT_WRITE) != 0 {
-            set_errno(ENOTSUP);
-            return MAP_FAILED;
-        }
-        if !fd::fd_is_readable_file(fildes) {
-            set_errno(EBADF);
-            return MAP_FAILED;
-        }
-        let Some(pages_count) = ArenaManager::<KernelSlabSource>::round_pages(length) else {
-            set_errno(EINVAL);
+        let base = {
+            let mut mgr = MMAP.lock();
+            mgr.mmap_anonymous(byte_len)
+        };
+        let Some(base) = base else {
+            set_errno(ENOMEM);
             return MAP_FAILED;
         };
-        let byte_len = pages_count * PAGE_SIZE;
+        if let Err(e) = apply_initial_prot(base, byte_len, prot) {
+            let _ = mind::mem::protect(base, byte_len, (PROT_READ | PROT_WRITE) as usize);
+            MMAP.lock().munmap(base, byte_len);
+            set_errno(e);
+            return MAP_FAILED;
+        }
+        return base as *mut c_void;
+    }
 
-        if (prot & PROT_WRITE) == 0 {
-            // Hardware-enforced read-only mapping via detached + CAP_READ-minted memory object.
-            let Some(mut temp_pages) = Pages::new(byte_len) else {
-                set_errno(ENOMEM);
-                return MAP_FAILED;
-            };
-            if fd::fd_fill_or_read(fildes, offset as usize, &mut temp_pages, length).is_err() {
+    let Some(desc) = fd::clone_fd_kind(fildes) else {
+        set_errno(EBADF);
+        return MAP_FAILED;
+    };
+
+    match desc {
+        DescKind::Shm(shm_arc) => {
+            if offset != 0 {
+                // Sub-offset mapping on CAP_KIND_MEMORY uses CAP_MINT range offset if needed.
+                let (cap_opt, writable, cap_bytes) = {
+                    let s = shm_arc.lock();
+                    (s.cap(), s.writable, s.cap_bytes())
+                };
+                let Some(cap) = cap_opt else {
+                    set_errno(EINVAL);
+                    return MAP_FAILED;
+                };
+                let off = offset as usize;
+                if off.saturating_add(byte_len) > cap_bytes {
+                    set_errno(EINVAL);
+                    return MAP_FAILED;
+                }
+                if (flags & MAP_SHARED) != 0 && (prot & PROT_WRITE) != 0 && !writable {
+                    set_errno(EACCES);
+                    return MAP_FAILED;
+                }
+                let rights = if (flags & MAP_SHARED) != 0 && (prot & PROT_WRITE) != 0 {
+                    mind::abi::CAP_READ | mind::abi::CAP_WRITE
+                } else {
+                    CAP_READ
+                };
+                let Ok(sub) = mind::ipc::mint(cap, rights, off, byte_len) else {
+                    set_errno(ENOMEM);
+                    return MAP_FAILED;
+                };
+                let mapped = if (flags & MAP_PRIVATE) != 0 {
+                    Mapping::new_private(sub)
+                } else {
+                    Mapping::new(sub)
+                };
+                let _ = mind::ipc::drop_cap(sub);
+                let Ok(mapped) = mapped else {
+                    set_errno(ENOMEM);
+                    return MAP_FAILED;
+                };
+                let base = mapped.address();
+                let mlen = mapped.len();
+                if (flags & MAP_PRIVATE) != 0 || (prot != PROT_READ && prot != (PROT_READ | PROT_WRITE)) {
+                    if let Err(e) = apply_initial_prot(base, mlen, prot) {
+                        drop(mapped);
+                        set_errno(e);
+                        return MAP_FAILED;
+                    }
+                }
+                core::mem::forget(mapped);
+                let kind = if (flags & MAP_PRIVATE) != 0 {
+                    MappingKind::PrivateCowObject
+                } else if (prot & PROT_WRITE) != 0 {
+                    MappingKind::SharedWritableObject
+                } else {
+                    MappingKind::ReadOnlyObject
+                };
+                record_external_mapping(base, mlen, kind);
+                base as *mut c_void
+            } else {
+                let (cap_opt, writable, cap_bytes) = {
+                    let mut s = shm_arc.lock();
+                    if s.cap().is_none() && s.writable {
+                        let _ = s.resize(byte_len);
+                    }
+                    (s.cap(), s.writable, s.cap_bytes())
+                };
+                let Some(cap) = cap_opt else {
+                    set_errno(EINVAL);
+                    return MAP_FAILED;
+                };
+                if byte_len > cap_bytes {
+                    set_errno(EINVAL);
+                    return MAP_FAILED;
+                }
+                if (flags & MAP_SHARED) != 0 && (prot & PROT_WRITE) != 0 && !writable {
+                    set_errno(EACCES);
+                    return MAP_FAILED;
+                }
+                let rights = if (flags & MAP_SHARED) != 0 && (prot & PROT_WRITE) != 0 {
+                    mind::abi::CAP_READ | mind::abi::CAP_WRITE
+                } else {
+                    CAP_READ
+                };
+                let sub = if byte_len < cap_bytes || rights == CAP_READ {
+                    match mind::ipc::mint(cap, rights, 0, byte_len) {
+                        Ok(c) => Some(c),
+                        Err(_) => {
+                            set_errno(ENOMEM);
+                            return MAP_FAILED;
+                        }
+                    }
+                } else {
+                    None
+                };
+                let use_cap = sub.unwrap_or(cap);
+                let mapped = if (flags & MAP_PRIVATE) != 0 {
+                    Mapping::new_private(use_cap)
+                } else {
+                    Mapping::new(use_cap)
+                };
+                if let Some(c) = sub {
+                    let _ = mind::ipc::drop_cap(c);
+                }
+                let Ok(mapped) = mapped else {
+                    set_errno(ENOMEM);
+                    return MAP_FAILED;
+                };
+                let base = mapped.address();
+                let mlen = mapped.len();
+                if (flags & MAP_PRIVATE) != 0 || (prot != PROT_READ && prot != (PROT_READ | PROT_WRITE)) {
+                    if let Err(e) = apply_initial_prot(base, mlen, prot) {
+                        drop(mapped);
+                        set_errno(e);
+                        return MAP_FAILED;
+                    }
+                }
+                core::mem::forget(mapped);
+                let kind = if (flags & MAP_PRIVATE) != 0 {
+                    MappingKind::PrivateCowObject
+                } else if (prot & PROT_WRITE) != 0 {
+                    MappingKind::SharedWritableObject
+                } else {
+                    MappingKind::ReadOnlyObject
+                };
+                record_external_mapping(base, mlen, kind);
+                base as *mut c_void
+            }
+        }
+        DescKind::File(_) => {
+            if !fd::fd_is_readable_file(fildes) {
                 set_errno(EACCES);
                 return MAP_FAILED;
             }
-            let Ok(obj) = temp_pages.detach() else {
+            if (flags & MAP_SHARED) != 0 && (prot & PROT_WRITE) != 0 {
+                // VFS has no write-back shared file page cache (`MC-12.3`).
+                set_errno(ENOTSUP);
+                return MAP_FAILED;
+            }
+            let Ok(sealed) = fd::fd_read_sealed_file(fildes, offset as usize, byte_len, length) else {
                 set_errno(ENOMEM);
                 return MAP_FAILED;
             };
-            let ro_cap = mind::ipc::mint(obj, CAP_READ, 0, 0);
-            let _ = mind::ipc::drop_cap(obj);
-            let Ok(ro_cap) = ro_cap else {
-                set_errno(ENOMEM);
-                return MAP_FAILED;
+            let mapped = if (flags & MAP_PRIVATE) != 0 {
+                Mapping::new_private(sealed)
+            } else {
+                Mapping::new(sealed)
             };
-            let mapped = Mapping::new(ro_cap);
-            let _ = mind::ipc::drop_cap(ro_cap);
+            let _ = mind::ipc::drop_cap(sealed);
             let Ok(mapped) = mapped else {
                 set_errno(ENOMEM);
                 return MAP_FAILED;
             };
             let base = mapped.address();
-            let mapped_len = mapped.len();
-            core::mem::forget(mapped); // tracked by `MMAP` until `munmap` calls `SYSCALL_FREE`
-            let _ = mgr.record_readonly(base, mapped_len);
-            base as *mut c_void
-        } else {
-            // `MAP_PRIVATE` with `PROT_READ | PROT_WRITE`: eager private snapshot in anonymous pages (modifications stay
-            // private to this task and never reach the VFS file).
-            let Some(base) = mgr.mmap_anonymous(byte_len) else {
-                set_errno(ENOMEM);
-                return MAP_FAILED;
-            };
-            let dst = core::slice::from_raw_parts_mut(base as *mut u8, length);
-            if fd::fd_pread_exact(fildes, offset as usize, dst).is_err() {
-                mgr.munmap(base, byte_len);
-                set_errno(EACCES);
-                return MAP_FAILED;
+            let mlen = mapped.len();
+            if (flags & MAP_PRIVATE) != 0 {
+                if let Err(e) = apply_initial_prot(base, mlen, prot) {
+                    drop(mapped);
+                    set_errno(e);
+                    return MAP_FAILED;
+                }
+            } else if prot == PROT_NONE || (prot & PROT_EXEC) != 0 {
+                if let Err(e) = apply_initial_prot(base, mlen, prot) {
+                    drop(mapped);
+                    set_errno(e);
+                    return MAP_FAILED;
+                }
             }
+            core::mem::forget(mapped);
+            let kind = if (flags & MAP_PRIVATE) != 0 {
+                MappingKind::PrivateCowObject
+            } else {
+                MappingKind::ReadOnlyObject
+            };
+            record_external_mapping(base, mlen, kind);
             base as *mut c_void
+        }
+        _ => {
+            set_errno(EBADF);
+            MAP_FAILED
         }
     }
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn munmap(addr: *mut c_void, length: usize) -> c_int {
-    if addr.is_null() || length == 0 {
+    if addr.is_null() || length == 0 || (addr as usize) % PAGE_SIZE != 0 {
         return fail_i32(EINVAL);
     }
-    let mgr = &mut *MMAP.0.get();
+    let Some(pages) = ArenaManager::<KernelSlabSource>::round_pages(length) else {
+        return fail_i32(EINVAL);
+    };
+    let aligned_len = pages * PAGE_SIZE;
+    let mut mgr = MMAP.lock();
+    if mgr.is_in_slab(addr as usize, aligned_len) {
+        // Restore RW permissions before returning pages to the 4 MiB sub-allocation slab so later reuse can zero them.
+        let _ = mind::mem::protect(addr as usize, aligned_len, (PROT_READ | PROT_WRITE) as usize);
+    }
     if mgr.munmap(addr as usize, length) {
         0
     } else {
@@ -175,15 +344,20 @@ pub unsafe extern "C" fn mprotect(addr: *mut c_void, len: usize, prot: c_int) ->
     if addr.is_null() || len == 0 || (addr as usize) % PAGE_SIZE != 0 {
         return fail_i32(EINVAL);
     }
-    if (prot & PROT_EXEC) != 0 {
-        return fail_i32(ENOTSUP);
+    if (prot & !(PROT_READ | PROT_WRITE | PROT_EXEC)) != 0 {
+        return fail_i32(EINVAL);
     }
-    let mgr = &*MMAP.0.get();
-    match mgr.check_protection(addr as usize, len) {
-        Some(true) if prot == (PROT_READ | PROT_WRITE) => 0,
-        Some(false) if prot == PROT_READ => 0,
-        Some(_) => fail_i32(ENOTSUP),
-        None => fail_i32(ENOMEM),
+    if (prot & PROT_WRITE) != 0 && (prot & PROT_EXEC) != 0 {
+        return fail_i32(EACCES);
+    }
+    let Some(pages) = ArenaManager::<KernelSlabSource>::round_pages(len) else {
+        return fail_i32(EINVAL);
+    };
+    match mind::mem::protect(addr as usize, pages * PAGE_SIZE, prot as usize) {
+        Ok(()) => 0,
+        Err(mind::sys::Error::Rights) => fail_i32(EACCES),
+        Err(mind::sys::Error::NoMemory) => fail_i32(ENOMEM),
+        Err(_) => fail_i32(ENOMEM),
     }
 }
 
@@ -207,14 +381,24 @@ pub unsafe extern "C" fn madvise(addr: *mut c_void, length: usize, advice: c_int
     match advice {
         MADV_NORMAL | MADV_RANDOM | MADV_SEQUENTIAL | MADV_WILLNEED | MADV_POPULATE_READ | MADV_POPULATE_WRITE => 0,
         MADV_DONTNEED | MADV_FREE => {
-            let mgr = &*MMAP.0.get();
-            if mgr.check_protection(addr as usize, length) == Some(true) {
+            let can_zero = MMAP.lock().check_protection(addr as usize, length) == Some(true);
+            if can_zero {
                 core::ptr::write_bytes(addr as *mut u8, 0, length);
             }
             0
         }
         _ => fail_i32(EINVAL),
     }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn shm_open(name: *const c_char, oflag: c_int, mode: u32) -> c_int {
+    fd::shm_open_impl(name, oflag, mode)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn shm_unlink(name: *const c_char) -> c_int {
+    fd::shm_unlink_impl(name)
 }
 
 #[no_mangle]

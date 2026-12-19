@@ -6,12 +6,13 @@
   "data-layout": "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128",
   "disable-redzone": false,
   "features": "+sse,+sse2",
+  "has-thread-local": true,
   "linker": "rust-lld",
   "linker-flavor": "gnu-lld",
   "llvm-target": "x86_64-unknown-none-elf",
   "max-atomic-width": 64,
   "metadata": {
-    "description": "MIND Core user-space target for ported C/C++ and Rust std programs (650-DEV-0002, 650-DEV-0003): System V AMD64 hard-float ABI with SSE2, static PIE",
+    "description": "MIND Core user-space target for ported C/C++ and Rust std programs (650-DEV-0002, 650-DEV-0003, 650-DEV-0018): System V AMD64 hard-float ABI with SSE2, PT_TLS local-exec, static PIE",
     "host_tools": false,
     "std": false,
     "tier": 3
@@ -22,5 +23,6 @@
   "relro-level": "full",
   "stack-probes": { "kind": "inline" },
   "static-position-independent-executables": true,
-  "target-pointer-width": 64
+  "target-pointer-width": 64,
+  "tls-model": "local-exec"
 }
