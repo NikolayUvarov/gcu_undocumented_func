@@ -22,7 +22,7 @@ def assemble(symbol, *extra):
     with tempfile.TemporaryDirectory() as tmp:
         obj = Path(tmp) / "timer.o"
         out = Path(tmp) / "Image"
-        subprocess.run(["aarch64-linux-gnu-as", "--defsym", symbol,
+        subprocess.run(["aarch64-linux-gnu-as", "-I", HERE, "--defsym", symbol,
                         *(arg for name in extra for arg in ("--defsym", name)),
                         "-o", obj, HERE / "timer.S"], check=True)
         elf = Path(tmp) / "timer.elf"
@@ -103,6 +103,11 @@ def cycle_image():
     return lines_image("SDC2_BIAS=1", "SDC2_PULL=1", "SDC2_INTERNAL=1", "SDC2_SETTLE=1", "SDC2_CYCLE=1")
 
 
+def identify_image():
+    return lines_image("SDC2_BIAS=1", "SDC2_PULL=1", "SDC2_INTERNAL=1", "SDC2_SETTLE=1",
+                       "SDC2_CYCLE=1", "SDC2_IDENT=1")
+
+
 def power_image():
     return assemble("SDC2_POWER=1")
 
@@ -156,8 +161,11 @@ def main():
     probes.add_argument("--sdc2-internal", action="store_true", help="cycle the SDCC2 internal clock with card clock disabled")
     probes.add_argument("--sdc2-settle", action="store_true", help="time internal clock waits and classify restoration")
     probes.add_argument("--sdc2-cycle", action="store_true", help="distinguish stop status from the internal clock enable")
+    probes.add_argument("--sdc2-identify", action="store_true", help="try CMD0 and SD CMD8 without data transfer")
     args = parser.parse_args()
-    if args.sdc2_cycle:
+    if args.sdc2_identify:
+        images = {"nitrogen-sdc2-identify.img": wrap(identify_image())}
+    elif args.sdc2_cycle:
         images = {"nitrogen-sdc2-cycle.img": wrap(cycle_image())}
     elif args.sdc2_settle:
         images = {"nitrogen-sdc2-settle.img": wrap(settle_image())}

@@ -156,7 +156,7 @@ class RunningModel(RegisterModel):
         cls.image = cls.build_image()
         cls.start = cls.locate()(r"mov\s+x5, #0x4000\b")
 
-    def sample(self, delay, overrides=None, changed=None, stuck=None, settle=None, observer=None, pads=None, pull=None, clock=None):
+    def sample(self, delay, overrides=None, changed=None, stuck=None, settle=None, observer=None, pads=None, pull=None, clock=None, ident=None):
         regs = {4: OFF | 0x20, 8: OFF | 0x100, 16: OFF, 20: 1, 24: 3, 28: 4, 32: 5}
         before = regs.copy()
         host = {PRESENT: (4, 0x10000), SD + 0x2c: (2, 0), POWER: (1, 0), SD + 0x240: (4, 0)}
@@ -189,6 +189,13 @@ class RunningModel(RegisterModel):
                 pad_reads.append(word)
                 vm.mem_write(address, word.to_bytes(4, "little"))
                 return
+            if ident is not None and SD <= address < SD + 4096 and (address not in host or
+                    (address in (PRESENT, POWER, SD + 0x240) and len(clock_writes) >= 3)):
+                self.assertEqual((len(writes), len(pad_writes)), (7, 1))
+                data = ident(address - SD, width, value if op == UC_MEM_WRITE else None, clock_writes[-1])
+                if op != UC_MEM_WRITE:
+                    vm.mem_write(address, data.to_bytes(width, 'little'))
+                return
             if address not in host and not GCC <= address < GCC + 4096 and observer is not None:
                 self.assertFalse(writes or seen)
                 return
@@ -198,7 +205,10 @@ class RunningModel(RegisterModel):
                     self.assertEqual((width, len(pad_writes), len(writes)), (2, 1, 7))
                     if op == UC_MEM_WRITE:
                         self.assertGreaterEqual(len(seen), len(host) * 5)
-                        self.assertFalse(value & 0x3e)
+                        if ident is not None and len(clock_writes) == 2 and value == 5:
+                            self.assertEqual(clock_writes, [0, 1])
+                        else:
+                            self.assertFalse(value & 0x3e)
                         clock_reads.append(0)
                         clock_writes.append(value)
                         return
@@ -650,6 +660,74 @@ class CycleTest(ReaderModel, RunningModel):
     def test_stable_at_stop_cannot_mask_a_bad_start_or_restore(self):
         self.run_clock(150, [0, 1, 0, 0x201], lambda n, i, v: 2 if n in (1, 3) else v & ~2 if n == 2 else v, False)
         self.run_clock(192, [0, 1, 0, 0x201], lambda n, i, v: 2 if n in (1, 3) else v & ~2 if n == 4 else v)
+
+
+class IdentifyTest(ReaderModel, RunningModel):
+    build_image = staticmethod(build.identify_image)
+    offsets = SetpointTest.offsets
+
+    def identify(self, code, commands, initial=None, completion=(1, 1), clock_model=None, output=True):
+        high = 0x1f00000
+        regs = {0x3e: 0, 0x2f: 0, 0x30: 0x40, 0x34: 0x20, 0x38: 0x10, 8: 0x88,
+                0x24: high, 0x29: 0, 0x240: 0, 0x10: 0x1aa}
+        regs.update(initial or {})
+        before = regs.copy()
+        issued = []
+
+        def access(off, size, val, clock):
+            self.assertEqual(size, {0x3e: 2, 0x2f: 1, 0x29: 1, 14: 2}.get(off, 4))
+            if val is None:
+                if off == 0x10:
+                    self.assertEqual(issued, [0, 8])
+                return regs[off]
+            self.assertIn(off, (8, 14, 0x30, 0x34, 0x38))
+            if off == 14:
+                self.assertEqual((clock, regs[0x34], regs[0x38], regs[0x30]), (5, 0xf0021, 0, 0x40))
+                self.assertEqual((val, regs[8]), [(0, 0), (0x81a, 0x1aa)][len(issued)])
+                regs[0x30] |= completion[len(issued)]
+                issued.append(val >> 8)
+            elif off == 0x30:
+                self.assertEqual(val, regs[off] & 0xf0001)
+                regs[off] &= ~val
+                if not regs[off] & 0xffff0000:
+                    regs[off] &= ~0x8000
+            else:
+                regs[off] = val
+
+        def connect(cpu):
+            InternalTest.connect(self, cpu)
+            cpu.reg_write(UC_ARM64_REG_W1, 1000)
+
+        seq = [0, 1] + ([5, 1] if output else []) + [0, 0x201]
+        self.sample(code, {SD + 0x2c: 0x203, PRESENT: 0}, observer=connect,
+                    pads=[1, 1, 0x1e01, 0x1e01, 0x1e01, 1], pull=[high] * 3,
+                    clock=(seq, clock_model), ident=access)
+        self.assertEqual(issued, commands)
+        self.assertEqual(regs, before)
+
+    def test_echo_and_restore(self):
+        self.identify(90, [0, 8])
+        self.identify(90, [0, 8], clock_model=lambda n, i, v: 2 if n in (1, 5) else v)
+        self.identify(78, [0, 8], initial={0x10: 0xaa})
+
+    def test_refuse_incompatible_or_unclean_host(self):
+        for off, word, code in [(0x3e, 8, 12), (0x2f, 1, 12), (0x30, 1, 18), (0x30, 0x18000, 18),
+                                (0x34, 0xffffffff, 18), (0x38, 0xffffffff, 18)]:
+            self.identify(code, [], initial={off: word}, output=False)
+
+    def test_no_command_without_matching_status(self):
+        self.identify(30, [], clock_model=lambda n, i, v: 3 if n == 3 else v)
+        for off, word in [(0x24, 0x1f00001), (0x24, 0xf00000), (0x29, 1), (0x240, 1)]:
+            self.identify(30, [], initial={off: word})
+
+    def test_command_failures(self):
+        for i, result in enumerate([0, 0x18000, 0x28000]):
+            self.identify(36 + 6 * i, [0], completion=(result,))
+            self.identify(60 + 6 * i, [0, 8], completion=(1, result))
+
+    def test_restore_error_wins(self):
+        self.identify(96, [0, 8], clock_model=lambda n, i, v: 7 if n == 4 else v)
+        self.identify(6, [0, 8], clock_model=lambda n, i, v: 3 if n == 6 else v)
 
 
 class BandTest(ReaderModel):
