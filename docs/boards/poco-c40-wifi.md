@@ -723,3 +723,43 @@ use only that identity and make an identical remap idempotent.
 Retain exact size, VDEV, peer address, range, initial creation,
 removal and final unmap checks. B113 did not log the ID or the
 reserved bytes and cannot say whether it was a repeated ID.
+
+### A114 first wireless Effector log and loss under traffic (2026-12-20 UTC)
+
+Paired ec078d59d from e51411308 passed 315 Rust and 61 Python
+cases plus the AAVMF return from an unconfirmed or modified A114
+to B113. USB confirmed BOOT0 sequence 317 at 11.787 s. Both keys
+were installed at 13.565 s and DHCP completed at 14.417 s on
+the saved UZ channel 8 AP. This run has no later GROUP INSTALL
+before the fault and cannot establish successful renewal.
+
+The physical cable stayed in place. The USB network link dropped
+at 83.009 s when the relay stopped. The default route switched to
+card 2 at 83.617 s. A fresh Effector heartbeat followed by a new
+collect-logs request returned the A114 ring through uptime 113.925 s.
+The host checked the active slot, USB down, keys, lease, route and
+absence of subsequent loss with `effector_update.check_route`.
+Single data no-ACKs at 98.031 and 102.085 s left the link usable.
+The counter reached at least 16 at 127.662 s. The second collection
+did not start because no further fresh, ready heartbeat was seen
+in that wait. At 164.089 s a transmit reported INVALID, copy done
+but no status after 100 ms. The last HTT input was kind 18, 28 bytes
+with HTC. The driver delivered LinkDown at 164.092 s. Card 2 went
+down at 164.281 s. The relay returned, USB came up at 287.425 s
+and card 0 was default at 287.478 s. Another log request succeeded
+over USB. No wireless package activation was attempted.
+
+The HTT path for kind 18 queues the message while waiting for a TX
+completion. Eight outstanding events, each occupying a 2048-byte
+buffer regardless of length, could fill this queue. A114 did not
+log the depth. To distinguish that failure and absorb bursts, use
+the same bounded memory for variable length records, signal busy
+on subsequent data submissions from eight deferred events, and
+record the queue depth and a separate capacity error. Keep the
+existing TX deadline and reject invalid IDs or incomplete DMA.
+SHA-256 in order, package, first ring, wireless ring and USB recovery
+
+- `230fa0b2fa9d8ddb416de055c05598701b2c9303dc8f8e16d096c07a4a1a0ea6`
+- `776dbddc241c8a39dc9f322cb7d22e1a5513409edbfbe9dba18c0d177b640b9a`
+- `db2289c685f5e89c3908eb9ae5dde4f9ae844de0c8c8aea7a9901ef491886d86`
+- `9304193ffb1c3901f5f29d5b4cfd2f2a318339c4e5202d4f12d7b2a65b64c3c6`

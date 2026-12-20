@@ -53,6 +53,7 @@ impl Station<'_> {
         }
         match self.io.data(eth) {
             Ok(()) => Ok(()),
+            Err(Error::Busy) => Err(Error::Busy),
             Err(Error::NoAck) => {
                 self.lost_data = self.lost_data.saturating_add(1);
                 Err(Error::NoAck)
