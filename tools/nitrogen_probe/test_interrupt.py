@@ -1,0 +1,81 @@
+"""Run the GIC identification instructions with read-only MMIO and modeled register values."""
+import hashlib
+from pathlib import Path
+import struct
+import sys
+import zlib
+
+from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_MEM_READ, UC_HOOK_CODE, UC_PROT_READ
+from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_X4, UC_ARM64_REG_PC
+
+import build
+
+
+def exercise(code, tree, expected, offsets, *, d=15, frames=None, waker=0, sre=1, features=1, boot=0):
+    base, dt = 0x80080000, 0x84000000
+    dist, redist = 0x17a00000, 0x17b00000
+    cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
+    cpu.mem_map(base, len(code))
+    cpu.mem_write(base, code)
+    cpu.mem_map(dt, (len(tree) + 4095) & ~4095, UC_PROT_READ)
+    cpu.mem_write(dt, tree)
+    cpu.mem_map(dist, 65536, UC_PROT_READ)
+    cpu.mem_map(redist, 1048576, UC_PROT_READ)
+    cpu.mem_write(dist + 4, struct.pack('<I', d))
+    for off, value in (frames or {0: 16}).items():
+        cpu.mem_write(redist + off + 8, struct.pack('<Q', value))
+        cpu.mem_write(redist + off + 20, struct.pack('<I', waker))
+    reads = []
+    def record(vm, op, address, width, value, data):
+        reads.append((address, width))
+    cpu.hook_add(UC_HOOK_MEM_READ, record, begin=dist, end=redist + 1048575)
+    registers = {0xd5380400: features << 24, 0xd53800a0: 0x80000000 | boot,
+                 0xd53be000: 19200000, 0xd538cca0: sre, 0xd5381000: 0}
+    def sample(vm, addr, width, data):
+        insn, = struct.unpack("<I", vm.mem_read(addr, 4))
+        vm.reg_write(UC_ARM64_REG_X0 + (insn & 31), registers[insn & ~31])
+        vm.reg_write(UC_ARM64_REG_PC, addr + 4)
+    for i in range(4096, len(code) - 3, 4):
+        if struct.unpack_from("<I", code, i)[0] & ~31 in registers:
+            cpu.hook_add(UC_HOOK_CODE, sample, begin=base+i, end=base+i)
+    stop = base + code.index(bytes.fromhex("01e03bd5"), 64, 512)
+    cpu.reg_write(UC_ARM64_REG_X0, dt)
+    cpu.emu_start(base, stop - 4, count=100)
+    cpu.reg_write(UC_ARM64_REG_X4, 4)
+    cpu.emu_start(stop - 4, stop, count=2000000)
+    wanted = [] if offsets is None else [(dist + 4, 4)] + [(redist + i, 8 if i % 65536 == 8 else 4) for i in offsets]
+    if (cpu.reg_read(UC_ARM64_REG_PC), cpu.reg_read(UC_ARM64_REG_X0), reads) != (stop, expected, wanted):
+        raise RuntimeError((cpu.reg_read(UC_ARM64_REG_PC), cpu.reg_read(UC_ARM64_REG_X0), reads, expected, wanted))
+    print(f"EL1 result {expected}, {len(reads)} reads, no controller writes")
+
+
+def main(image, digest):
+    payload = Path(image).read_bytes()
+    if hashlib.sha256(payload).hexdigest() != digest:
+        raise ValueError("unexpected boot image")
+    reader = zlib.decompressobj(31)
+    code = reader.decompress(payload[4096:4096 + struct.unpack_from("<I", payload, 8)[0]])
+    if not reader.eof or code != build.handoff_image(True, True, True, interrupt=True) or build.wrap(code, True) != payload:
+        raise ValueError("unexpected payload")
+    tree = bytearray(reader.unused_data)
+    reg = tree.index(struct.pack(">II", 3, 16), tree.index(b"memory\0") + 7) + 12
+    exercise(code, bytes(tree), 24, None)
+    struct.pack_into(">QQ", tree, reg, 0x80000000, 0x40000000)
+    def check(expected, offsets, **kw):
+        exercise(code, bytes(tree), expected, offsets, **kw)
+    check(12, [8, 20])
+    check(12, [8, 0x40008, 0x40014], frames={0: (1 << 32) | 2, 0x40000: 16})
+    check(36, None, features=0)
+    check(36, None, boot=1)
+    check(48, [], d=0)
+    check(48, [], d=0xffffffff)
+    check(60, [8], frames={0: (1 << 32) | 16})
+    check(60, [8], frames={0: (1 << 64) - 1})
+    check(60, [i + 8 for i in range(0, 0x100000, 0x20000)],
+          frames={i: 1 << 32 for i in range(0, 0x100000, 0x20000)})
+    check(72, [8, 20], waker=4)
+    check(84, [8, 20], sre=0)
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])

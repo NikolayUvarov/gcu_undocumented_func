@@ -23,6 +23,9 @@ mod placement;
 #[cfg(nitrogen_translation)]
 mod translation;
 
+#[cfg(nitrogen_interrupt)]
+mod interrupt;
+
 #[panic_handler]
 fn failed(_: &PanicInfo) -> ! {
     unsafe extern "C" { fn reset() -> !; }
@@ -38,7 +41,9 @@ pub unsafe extern "C" fn inspect(ptr: *const u8, start: u64, end: u64, len: usiz
     return if state == 180 { unsafe { placement::probe(start, _stack_top) } } else { 24 };
     #[cfg(nitrogen_translation)]
     return if state == 180 { unsafe { translation::probe(start, end, _workspace, _stack_top) } } else { 24 };
-    #[cfg(not(any(nitrogen_place, nitrogen_translation)))]
+    #[cfg(nitrogen_interrupt)]
+    return if state == 180 { unsafe { interrupt::probe() } } else { 24 };
+    #[cfg(not(any(nitrogen_place, nitrogen_translation, nitrogen_interrupt)))]
     state
 }
 
