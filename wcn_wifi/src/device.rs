@@ -67,9 +67,37 @@ pub struct MapCheck {
     pub kind: u8,
     pub event: u32,
     pub detail: &'static str,
-    pub maps: u8,
+    pub maps: u16,
     pub passive_flow: bool,
     pub flow: bool,
+}
+
+// HTT RX uses 11-bit identifiers. The same AP can gain new IDs during key installation.
+const PEER_IDS: usize = 1 << 11;
+
+#[derive(Default)]
+struct PeerIds([u64; PEER_IDS / 64]);
+
+impl PeerIds {
+    fn contains(&self, id: u16) -> bool {
+        (id as usize) < PEER_IDS && self.0[id as usize / 64] & (1u64 << (id % 64)) != 0
+    }
+
+    fn empty(&self) -> bool { self.0.iter().all(|&word| word == 0) }
+
+    fn insert(&mut self, id: u16) -> Result<(), Error> {
+        let word = self.0.get_mut(id as usize / 64).ok_or(Error::Transport)?;
+        let bit = 1u64 << (id % 64);
+        if *word & bit != 0 { return Err(Error::Transport); }
+        *word |= bit;
+        Ok(())
+    }
+
+    fn remove(&mut self, id: u16) -> Result<(), Error> {
+        if !self.contains(id) { return Err(Error::Transport); }
+        self.0[id as usize / 64] &= !(1u64 << (id % 64));
+        Ok(())
+    }
 }
 
 pub struct Device<'a, I, D> {
@@ -87,7 +115,7 @@ pub struct Device<'a, I, D> {
     started: bool,
     up: bool,
     ap: Option<[u8; 6]>,
-    peers: [Option<u16>; 2],
+    peers: PeerIds,
     removing: bool,
     failed: bool,
     prefer_htt: bool,
@@ -108,7 +136,7 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
             || dma.len() != SURVEY_POOL_SIZE || dma.base() == 0 || dma.base() & 4095 != 0
             || dma.base() > (1u64 << 32) - SURVEY_POOL_SIZE as u64 { return Err(Error::Transport); }
         let device = Self { base: dma.base(), io, dma, htc, queue, now, rx, sent, htt: 1,
-            tx: Transmitter::new(), bank: false, started: false, up: false, ap: None, peers: [None; 2],
+            tx: Transmitter::new(), bank: false, started: false, up: false, ap: None, peers: PeerIds::default(),
             removing: false, failed: false, prefer_htt: false, stage: "IDLE", mapping: MapCheck::default(), flow_pool: None, policy: Policy::world(), channel: 0, check: Check::default(), measured: None };
         device.ready(1, 1024, 32, 1)?;
         device.ready(2, 0, 64, rx % 64)?;
@@ -168,7 +196,7 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
         let (pipe, ring, size, slot, buf) = if htt { (1, 1024, 32, self.htt % 32, 49152) }
             else { (2, 0, 64, self.rx % 64, 8192 + (self.rx % 12) * BUF) };
         let ce = ce_base(pipe);
-        let mapping = matches!(self.stage, "MAP" | "PROBE FLOW" | "MGMT" | "ASSOC" | "UP" | "KEY" | "SURVEY");
+        let mapping = matches!(self.stage, "MAP" | "PROBE FLOW" | "MGMT" | "ASSOC" | "UP" | "KEY" | "SURVEY" | "HTT TX");
         if mapping {
             self.mapping = MapCheck { phase: if self.stage == "MAP" || self.stage == "PROBE FLOW" { self.mapping.phase } else { self.stage },
                 maps: self.mapping.maps,
@@ -235,22 +263,21 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
             3 => {
                 let reject = if p.len() != 12 { "LENGTH" }
                     else if h[1] != 0 { "VDEV" }
-                    else if id >= 2048 { "RANGE" }
+                    else if id as usize >= PEER_IDS { "RANGE" }
                     else if self.removing { "REMOVING" }
                     else if !self.ap.as_ref().is_some_and(|ap| ap == &p[4..10]) { "PEER" }
                     else if p[10..] != [0; 2] { "PADDING" }
                     else if self.peer_id(id) { "DUPLICATE" }
-                    else if self.peers.iter().all(Option::is_some) { "FULL" }
                     else { "" };
                 if !reject.is_empty() {
                     self.mapping.detail = reject;
                     return Err(Error::Transport);
                 }
-                *self.peers.iter_mut().find(|entry| entry.is_none()).ok_or(Error::Transport)? = Some(id);
-                if self.stage == "MAP" { self.mapping.maps += 1; }
+                self.peers.insert(id)?;
+                self.mapping.maps += 1;
             }
             4 if h[1] == 0 && p.len() == 4 && self.removing => {
-                *self.peers.iter_mut().find(|entry| **entry == Some(id)).ok_or(Error::Transport)? = None;
+                self.peers.remove(id)?;
             }
             5 if p.len() == 4 && (1..=64).contains(&h[1]) && self.peer_id(id >> 4) => {}
             6 if p.len() == 4 && h[1] == 0 && self.peer_id(id >> 4) => {}
@@ -419,7 +446,7 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
         self.command(&buf[..n])?;
         let start = (self.now)();
         self.mapping.phase = "FIRST";
-        while self.peers[0].is_none() { self.defer(true)?; self.wait(start)?; }
+        while self.peers.empty() { self.defer(true)?; self.wait(start)?; }
         self.mapping.phase = "SECOND";
         // A second map can arrive for the same AP. The same check in read handles a later one.
         self.defer(true)?;
@@ -443,7 +470,7 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
         self.removing = true;
         self.command(&buf[..n])?;
         let start = (self.now)();
-        while self.peers.iter().any(Option::is_some) { self.defer(true)?; self.wait(start)?; }
+        while !self.peers.empty() { self.defer(true)?; self.wait(start)?; }
         self.ap = None;
         self.removing = false;
         let n = wmi::station_stop(&mut buf).map_err(|_| Error::Transport)?;
@@ -465,7 +492,7 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
     }
 
     fn transmit(&mut self, eth: &[u8], no_encrypt: bool) -> Result<bool, Error> {
-        if self.failed || !self.up || self.peers[0].is_none() || self.policy.cap(self.channel).is_none() {
+        if self.failed || !self.up || self.peers.empty() || self.policy.cap(self.channel).is_none() {
             return Err(Error::Transport);
         }
         self.stage = "HTT TX";
@@ -499,7 +526,7 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
 impl<I: CeBus, D: Pool> PeerIo for Device<'_, I, D> {
     fn pool(&mut self) -> &mut dyn Pool { self.dma }
 
-    fn peer_id(&self, id: u16) -> bool { self.peers.contains(&Some(id)) }
+    fn peer_id(&self, id: u16) -> bool { self.peers.contains(id) }
 
     fn prepare(&mut self, ap: [u8; 6], channel: u8) -> bool {
         if self.setup(ap, channel).is_ok() { return true; }
@@ -509,7 +536,7 @@ impl<I: CeBus, D: Pool> PeerIo for Device<'_, I, D> {
 
     fn submit_wmi(&mut self, command: &[u8]) -> bool {
         let Ok((id, _)) = WmiIter::parse(command) else { return false; };
-        if self.failed || self.peers[0].is_none() || command.len() % 4 != 0
+        if self.failed || self.peers.empty() || command.len() % 4 != 0
             || self.policy.cap(self.channel).is_none() { return false; }
         self.stage = match id {
             wmi::WMI_MGMT_TX_SEND_CMDID => "MGMT",

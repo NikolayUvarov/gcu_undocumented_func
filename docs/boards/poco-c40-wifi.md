@@ -489,3 +489,36 @@ in the header identified under A104 has a 16-byte body including a
 Linux Foundation, ISC) give tag 434 by compiling the enum through
 that entry. Verify the actual response on JR510 before attributing
 the failure to this difference. Reject missing or nonzero status.
+
+## A106 key confirmations and the USB relay, 2026-12-20 UTC
+
+Paired af1e14c7e, BOOT0 sequence 293, A106 confirmed through USB with
+B105 fallback. UZ channel 8, scan 654 ms. The handset progressed from
+peer confirmation to WPA2 at 13.331 s with the status-bearing response.
+It reached pairwise installation at 14.361 s and group installation at
+14.362 s. The matching 24-byte key completion returned status 0.
+During the final HTT send the device reported FULL after two maps.
+Only a third distinct, in-range map for the current AP on vdev 0 can
+give this error. The phase of the last WMI read can precede the failure.
+Neither link-up nor a wireless address was observed. SHA-256 of package
+and ring, respectively
+
+- `2f2afa8b4136aac4a806f3b38b22a1c982c94f98db8c9c90fb0f2c4a15e4a4c7`
+- `2e47af1a6f52f1f2a2eef4305da1ad5db785472b291df03251561072710bc6cf`
+
+Compare Linux ath10k [core.h](https://github.com/torvalds/linux/blob/master/drivers/net/wireless/ath/ath10k/core.h#L419-L429)
+and [txrx.c](https://github.com/torvalds/linux/blob/master/drivers/net/wireless/ath/ath10k/txrx.c#L223-L280),
+ISC, local reference hashes
+`ac81cfca4f82da8b3c1dde91b2e740345cb56f5784223950ef032edddf69bc66`
+and `2b99f73dbb676451eb5006fce88a99b664bebe556f51d834bc779cc2c3c2414b`.
+Multiple 11-bit IDs can map to one peer. Keep one bounded set for
+the selected AP. Release every ID before reusing the association.
+
+On LEG9 the local Windows serial relay had exhausted its nine starts.
+The desktop was visible but the USB agent was offline. After verifying
+the port, USB ID and serial again, restarting the local relay restored
+DHCP and HTTPS without another update. The first new confirmed record
+appeared at 253.345 s uptime. The relay now checks the device again at
+each reconnect without the nine-start limit. It still stops on a mismatch,
+a prolonged absence or rapid failure. This is a change to the workstation
+session, independent of the handset image.
