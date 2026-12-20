@@ -1,6 +1,6 @@
 # 100005-MOB-0057 — POCO C40 host-managed station behind wlanfm
 
-**Type:** driver · **Owner:** MOB, delegated NET station boundary only · **Priority:** P1 · **Status:** in progress · **Blocked by:** HTT receive stability, rejoin and wireless Effector · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3, MC-12.4
+**Type:** driver · **Owner:** MOB, delegated NET station boundary only · **Priority:** P1 · **Status:** in progress · **Blocked by:** HTT stability under traffic, rejoin and sustained wireless Effector · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -530,3 +530,11 @@ after VDEV up. Test foreign addresses and complete peer removal again.
 returned a fresh Effector ring over card 2 after USB link loss. Data
 no-ACKs no longer ended the session. Check deferred receive capacity
 during a transmit. The second wireless check failed and USB recovered.
+
+## B115 on the paired device, 2026-12-20 UTC
+
+[The variable length FIFO](../docs/boards/poco-c40-wifi.md#b115-repeatable-wireless-log-collection-2026-12-20-utc)
+passed the 19-event burst test. Four wireless Effector logs returned
+across two failovers. At least 64 transmissions lacked an ACK. No
+session stop through uptime 810.819 s. Check a longer transfer,
+renewal and reconnection after a real radio loss separately.

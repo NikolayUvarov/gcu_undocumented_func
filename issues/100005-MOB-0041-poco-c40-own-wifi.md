@@ -1,6 +1,6 @@
 # 100005-MOB-0041 — The POCO C40's own Wi-Fi: the integrated WCN behind the modem, what MIND needs, and the first probe
 
-**Type:** research, porting · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-20, W7 association observed) · **Blocked by:** [100005-MOB-0057](100005-MOB-0057-poco-station.md) for sustained data and a working wireless route · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
+**Type:** research, porting · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-20, W8 wireless Effector log received) · **Blocked by:** [100005-MOB-0057](100005-MOB-0057-poco-station.md) for sustained Wi-Fi traffic and rejoin · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -327,3 +327,10 @@ failures and later trials. Wireless acceptance is separate from USB
 activation in [MOB-0048](100005-MOB-0048-poco-effector.md).
 
 A110 obtained a DHCP lease on card 2. The station stopped before the route test. See [A110](../docs/boards/poco-c40-wifi.md#a110-association-dhcp-and-a-stale-route-2026-12-20-utc).
+
+### Wireless Effector response, 2026-12-20 UTC
+
+[A114](../docs/boards/poco-c40-wifi.md#a114-first-wireless-effector-log-and-loss-under-traffic-2026-12-20-utc)
+returned a fresh Effector journal over card 2 after the USB data link
+went down. The cable stayed connected. The radio later stopped and
+USB recovered. This checks the enrolled device on UZ channel 8 only.
