@@ -1447,3 +1447,15 @@ SPIs, a matching frame without the sleep flags and SRE enabled.
 No GIC registers were written. No interrupt delivery was tested.
 Android boot was complete by 07:05:56. After mount all 1,999 paths
 and hashes matched at 07:06:50.
+
+### Forty-second RAM boot, masked timer (2026-12-20 UTC)
+
+On LEG9 9bc127273, QEMU EL1 at two load addresses passed the
+[masked comparator check](../../tools/nitrogen_probe/README.md#virtual-timer-comparator)
+and refused dirty scratch. The 24 KiB image SHA-256 was
+`2fc3782c041d19d41ed710dc30359574b7250bc9bd1c3d40983f693e6d4d6988`.
+START 07:08:52.935, OKAY 07:08:53.073, SENT 07:08:53.075.
+Median 16.775 s (16.757 to 16.787), consistent with the 12 s
+path after two masked intervals and restoration. This does not
+test interrupt routing. Android boot complete at 07:09:41, card
+checking then. All 1,999 paths and hashes matched at 07:10:39.

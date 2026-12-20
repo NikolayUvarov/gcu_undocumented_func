@@ -148,7 +148,9 @@ def kernel_env(tmp, kernel):
     return env
 
 
-def handoff_image(board=False, scratch=False, draft=False, kernel=None, translation=False, interrupt=False, compare=False):
+def handoff_image(board=False, scratch=False, draft=False, kernel=None, translation=False, interrupt=False, compare=False, pending=False):
+    if pending and not interrupt:
+        raise ValueError('pending requires GIC preflight')
     if compare and (interrupt or translation or kernel is not None or not draft):
         raise ValueError("timer comparison requires the standalone draft")
     if interrupt and (translation or kernel is not None or not draft):
@@ -170,6 +172,7 @@ def handoff_image(board=False, scratch=False, draft=False, kernel=None, translat
                         *(["--cfg", "nitrogen_scratch"] if scratch else []),
                         *(["--cfg", "nitrogen_draft"] if draft else []),
                         *(["--cfg", "nitrogen_compare"] if compare else []),
+                        *(["--cfg", "nitrogen_pending"] if pending else []),
                         *(["--cfg", "nitrogen_interrupt"] if interrupt else []),
                         *(["--cfg", "nitrogen_translation"] if translation else []),
                         *(["--cfg", "nitrogen_place"] if kernel is not None else []),
@@ -232,6 +235,7 @@ def main():
     probes.add_argument("--sdc2-powered", action="store_true", help="try CMD0 and CMD8 only after the bus handshake")
     probes.add_argument("--sdc2-bus", action="store_true", help="request SDCC2 bus power without card clock or commands")
     probes.add_argument("--sdc2-identify", action="store_true", help="try CMD0 and SD CMD8 without data transfer")
+    probes.add_argument("--pending", action="store_true", help="compare two pending timer PPIs without CPU delivery")
     probes.add_argument("--compare", action="store_true", help="arm the masked virtual timer twice, verify expiration and restore")
     probes.add_argument("--interrupt", action="store_true", help="read GICv3 identity and boot CPU readiness without writes")
     probes.add_argument("--translation", action="store_true", help="exercise a temporary in-Image EL1 identity map")
@@ -241,7 +245,9 @@ def main():
     probes.add_argument("--board-tree", action="store_true", help="check nitrogen platform fields after ABL")
     probes.add_argument("--handoff", action="store_true", help="classify the ABL memory description in RAM")
     args = parser.parse_args()
-    if args.compare:
+    if args.pending:
+        images = {"nitrogen-pending.img": wrap(handoff_image(True, True, True, interrupt=True, pending=True), True)}
+    elif args.compare:
         images = {"nitrogen-compare.img": wrap(handoff_image(True, True, True, compare=True), True)}
     elif args.interrupt:
         images = {"nitrogen-interrupt.img": wrap(handoff_image(True, True, True, interrupt=True), True)}

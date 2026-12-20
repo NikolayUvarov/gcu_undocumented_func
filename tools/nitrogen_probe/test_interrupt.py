@@ -11,7 +11,7 @@ from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_X4, UC_ARM64_REG_P
 import build
 
 
-def exercise(code, tree, expected, offsets, *, d=15, frames=None, waker=0, sre=1, features=1, boot=0):
+def exercise(code, tree, expected, offsets, *, d=15, frames=None, waker=0, sre=1, features=1, boot=0, pulses=None, initial=0, enabled=False):
     base, dt = 0x80080000, 0x84000000
     dist, redist = 0x17a00000, 0x17b00000
     cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
@@ -31,12 +31,39 @@ def exercise(code, tree, expected, offsets, *, d=15, frames=None, waker=0, sre=1
     cpu.hook_add(UC_HOOK_MEM_READ, record, begin=dist, end=redist + 1048575)
     registers = {0xd5380400: features << 24, 0xd53800a0: 0x80000000 | boot,
                  0xd53be000: 19200000, 0xd538cca0: sre, 0xd5381000: 0}
+    pulse = 0
+    ctl = int(enabled)
+    cval = 651203
+    pending = redist + 0x10200
+    cpu.mem_write(pending, struct.pack("<I", initial))
+
     def sample(vm, addr, width, data):
+        nonlocal pulse, ctl, cval
         insn, = struct.unpack("<I", vm.mem_read(addr, 4))
-        vm.reg_write(UC_ARM64_REG_X0 + (insn & 31), registers[insn & ~31])
+        op, index = insn & ~31, insn & 31
+        value = 0 if index == 31 else vm.reg_read(UC_ARM64_REG_X0 + index)
+        if op == 0xd51be300:
+            if value != 192000:
+                raise ValueError("wrong interval")
+            cval = value
+        elif op == 0xd51be320:
+            ctl = value
+            if value == 1:
+                vm.mem_write(pending, struct.pack("<I", pulses[pulse]))
+                pulse += 1
+            else:
+                vm.mem_write(pending, bytes(4))
+        elif op == 0xd51be340:
+            cval = value
+        else:
+            value = {**registers, 0xd53be320: 5 if ctl else 0, 0xd53be340: cval}[op]
+            vm.reg_write(UC_ARM64_REG_X0 + index, value)
         vm.reg_write(UC_ARM64_REG_PC, addr + 4)
+    ops = set(registers)
+    if pulses is not None:
+        ops.update((0xd51be300, 0xd51be320, 0xd51be340, 0xd53be320, 0xd53be340))
     for i in range(4096, len(code) - 3, 4):
-        if struct.unpack_from("<I", code, i)[0] & ~31 in registers:
+        if struct.unpack_from("<I", code, i)[0] & ~31 in ops:
             cpu.hook_add(UC_HOOK_CODE, sample, begin=base+i, end=base+i)
     stop = base + code.index(bytes.fromhex("01e03bd5"), 64, 512)
     cpu.reg_write(UC_ARM64_REG_X0, dt)
@@ -44,18 +71,25 @@ def exercise(code, tree, expected, offsets, *, d=15, frames=None, waker=0, sre=1
     cpu.reg_write(UC_ARM64_REG_X4, 4)
     cpu.emu_start(stop - 4, stop, count=2000000)
     wanted = [] if offsets is None else [(dist + 4, 4)] + [(redist + i, 8 if i % 65536 == 8 else 4) for i in offsets]
+    if pulses is not None:
+        if (pulse, ctl, cval) != (len(pulses), int(enabled), 651203):
+            raise RuntimeError("unexpected timer state")
+        wanted += [(pending, 4)] * (0 if enabled else 1 + 2 * pulse)
     if (cpu.reg_read(UC_ARM64_REG_PC), cpu.reg_read(UC_ARM64_REG_X0), reads) != (stop, expected, wanted):
         raise RuntimeError((cpu.reg_read(UC_ARM64_REG_PC), cpu.reg_read(UC_ARM64_REG_X0), reads, expected, wanted))
     print(f"EL1 result {expected}, {len(reads)} reads, no controller writes")
 
 
-def main(image, digest):
+def main(image, digest, mode="--interrupt"):
+    if mode not in ("--interrupt", "--pending"):
+        raise ValueError("unexpected mode")
+    pending = mode == "--pending"
     payload = Path(image).read_bytes()
     if hashlib.sha256(payload).hexdigest() != digest:
         raise ValueError("unexpected boot image")
     reader = zlib.decompressobj(31)
     code = reader.decompress(payload[4096:4096 + struct.unpack_from("<I", payload, 8)[0]])
-    if not reader.eof or code != build.handoff_image(True, True, True, interrupt=True) or build.wrap(code, True) != payload:
+    if not reader.eof or code != build.handoff_image(True, True, True, interrupt=True, pending=pending) or build.wrap(code, True) != payload:
         raise ValueError("unexpected payload")
     tree = bytearray(reader.unused_data)
     reg = tree.index(struct.pack(">II", 3, 16), tree.index(b"memory\0") + 7) + 12
@@ -63,6 +97,14 @@ def main(image, digest):
     struct.pack_into(">QQ", tree, reg, 0x80000000, 0x40000000)
     def check(expected, offsets, **kw):
         exercise(code, bytes(tree), expected, offsets, **kw)
+    if pending:
+        for line, expected in ((19, 12), (27, 18), (20, 30)):
+            check(expected, [8, 20], pulses=[1 << line] * 2)
+        check(144, [8, 20], pulses=[1 << 19, 1 << 27])
+        check(144, [8, 20], pulses=[(1 << 19) | (1 << 27)])
+        check(108, [8, 20], pulses=[], initial=1 << 19)
+        check(96, [8, 20], pulses=[], enabled=True)
+        return
     check(12, [8, 20])
     check(12, [8, 0x40008, 0x40014], frames={0: (1 << 32) | 2, 0x40000: 16})
     check(36, None, features=0)

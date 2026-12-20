@@ -23,6 +23,9 @@ pub unsafe fn probe() -> u32 {
             let sre: u64;
             asm!("mrs {}, icc_sre_el1", out(reg) sre);
             if sre & 1 == 0 { return 84; }
+            #[cfg(nitrogen_pending)]
+            return super::pending::observe(page + 0x10000);
+            #[cfg(not(nitrogen_pending))]
             return 12;
         }
         if ty & 16 != 0 { break; }

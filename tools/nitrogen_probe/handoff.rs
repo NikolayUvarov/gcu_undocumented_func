@@ -26,6 +26,9 @@ mod translation;
 #[cfg(nitrogen_interrupt)]
 mod interrupt;
 
+#[cfg(nitrogen_pending)]
+mod pending;
+
 #[cfg(nitrogen_compare)]
 mod compare;
 
