@@ -17,6 +17,9 @@ mod abi;
 #[cfg(nitrogen_draft)]
 mod draft;
 
+#[cfg(nitrogen_place)]
+mod placement;
+
 #[panic_handler]
 fn failed(_: &PanicInfo) -> ! {
     unsafe extern "C" { fn reset() -> !; }
@@ -27,6 +30,15 @@ fn failed(_: &PanicInfo) -> ! {
 #[no_mangle]
 pub unsafe extern "C" fn inspect(ptr: *const u8, start: u64, end: u64, len: usize, el: u64,
                                  _workspace: *mut u64, _stack_top: u64) -> u32 {
+    let state = unsafe { classify(ptr, start, end, len, el, _workspace, _stack_top) };
+    #[cfg(nitrogen_place)]
+    return if state == 180 { unsafe { placement::probe(start, _stack_top) } } else { 24 };
+    #[cfg(not(nitrogen_place))]
+    state
+}
+
+unsafe fn classify(ptr: *const u8, start: u64, end: u64, len: usize, el: u64,
+                   _workspace: *mut u64, _stack_top: u64) -> u32 {
     let blob = unsafe { slice::from_raw_parts(ptr, len) };
     let Some(tree) = fdt::Tree::open(blob) else { return 6 };
     let mut bank = false;
