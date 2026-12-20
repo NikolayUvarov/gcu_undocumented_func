@@ -24,7 +24,7 @@ Read from the server's operation history (`GET /api/v1/operations?week=…`) on 
 | `orangepi4pro`, `acc-2` (Linux) | `interactive_session_unavailable` | no X11 session and no readable framebuffer: no one is logged in at a display |
 | `PCU` (Linux, Wayland) | `interactive_session_unavailable` | the desktop's portal permission was never given (`scripts/configure-wayland-screenshots.sh --user NAME allow` in sst-test-deploy) |
 
-So the MIND agent captures the screen. The POCO needs the owner's `screen on`: `effector policy allow "screen on"` at its shell, or `--effector-allow "screen on"` when its card is written. The agent cannot grant itself that word, by design.
+So the MIND agent captures the screen, with one known gap: on a machine with two screens or more, `wm` lends a desk, and the capture then shows `wm`'s old screen. On the Ryzen it was black in every pixel. [177-KRN-0424](177-KRN-0424-the-screenshot-while-a-desk-is-lent.md) (KRN) makes it the first screen's part of the desk. The POCO needs the owner's `screen on`: `effector policy allow "screen on"` at its shell, or `--effector-allow "screen on"` when its card is written. The agent cannot grant itself that word, by design.
 
 ## What the other agents do, and MIND
 
@@ -32,7 +32,7 @@ Sources: sst-test-deploy e61d6c7 (hesere 1.2.0.283): `server/agent_protocol.md`,
 
 | Function | Linux / Windows | MIND | Here |
 | --- | --- | --- | --- |
-| `screenshot` | X11, Wayland portal, framebuffer / the console desktop | the compositor's capture under `screen on` | done (750-EFF-0007) |
+| `screenshot` | X11, Wayland portal, framebuffer / the console desktop | the compositor's capture under `screen on` | done (750-EFF-0007); two screens wait for 177-KRN-0424 |
 | `collect_logs`, `collect_file`, `deliver_file` | yes | through the gateway, policy roots | done |
 | `start_service`, `stop_service`, `restart_service` | yes | policy-named services through `init` | done |
 | `performance_measure` | yes | yes | done (750-EFF-0016) |
