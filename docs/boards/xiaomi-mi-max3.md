@@ -1502,3 +1502,17 @@ counts on all eight CPUs and `GICv3 19 Edge arch_timer`. Private
 capture SHA-256 including line endings was
 `8c12afad19ac3b14d307d652d3b083757a5e862771e547573075bfa8ec76f6f8`.
 This is independent evidence for the line number under MIUI.
+
+### Forty-fifth RAM boot, isolated enable attempt (2026-12-20 UTC)
+
+On LEG9 a533121dd passed 14 modeled PPI tests plus 11 pending
+and 12 identification cases. The 24 KiB image SHA-256 was
+`a9d100c39905c098af9832df20173f94b6c0f4e025324d97358dc870ff1534a7`.
+START 07:24:56.879, OKAY 07:24:57.021, SENT 07:24:57.023.
+Median 82.458 s (82.450 to 82.485), consistent with the original
+78 s path. Enabling only INTID 19 failed the RWP or readback
+check. This path attempts the disable, checks initial enables,
+inactive and not pending, and skips the timer. Android returned
+by 07:26:55. All 1,999 card files matched at 07:27:48.
+Do not infer that the GIC rejects the kernel sequence. That
+sequence first configures the distributor and the groups.
