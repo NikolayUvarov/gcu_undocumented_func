@@ -1,6 +1,6 @@
 # 260-AGT-0005 — Pre/post tool-call effect journal and `mind::checkpoint` format-4 session persistence, fencing and move — done
 
-**Type:** tools (`agent/`, `tests/`, `docs/agents/README.md`) · **Owner:** `AGT` · **Priority:** P1 · **Status:** done (2026-12-12) · **Blocked by:** — ([260-AGT-0003](../issues/260-AGT-0003-terminal-coding-agent.md) and [260-AGT-0004](../issues/260-AGT-0004-models-token-count-nnd-and-webfetch.md) in the landing queue; [313-STO-0053](313-STO-0053-rebinding-by-the-description-of-needs.done) done) · **Main task:** [260](../issues/260-ai-agents-on-the-platform.md), [313](313-persistent-actors.done) · **Roadmap:** track G (user services), track B ("checkpoint/rebind"); Article 8 · **Constitution:** MC-6.10, MC-6.11, MC-6.12, Appendix B.4, RFC 001 §9, MC-10.3, MC-12.4
+**Type:** tools (`agent/`, `tests/`, `docs/agents/README.md`) · **Owner:** `AGT` · **Priority:** P1 · **Status:** done (2026-12-12) · **Blocked by:** — ([260-AGT-0003](../issues/260-AGT-0003-terminal-coding-agent.md) and [260-AGT-0004](260-AGT-0004-models-token-count-nnd-and-webfetch.done) in the landing queue; [313-STO-0053](313-STO-0053-rebinding-by-the-description-of-needs.done) done) · **Main task:** [260](../issues/260-ai-agents-on-the-platform.md), [313](313-persistent-actors.done) · **Roadmap:** track G (user services), track B ("checkpoint/rebind"); Article 8 · **Constitution:** MC-6.10, MC-6.11, MC-6.12, Appendix B.4, RFC 001 §9, MC-10.3, MC-12.4
 
 ## Problem
 
