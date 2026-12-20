@@ -513,3 +513,8 @@ Independent provider-death handling is requested from [NET](requests-NET.md#loss
 reached DHCP again and delivered loss to netstack. The trigger was
 RX RESERVED. Test reclaim without delivery after valid completion of
 a linked batch with unknown header bits. Keep join and rekey strict.
+
+[A112](../docs/boards/poco-c40-wifi.md#a112-data-completion-after-usb-loss-2026-12-20-utc)
+reclaimed both unknown header shapes. A data no-ACK ended the link
+after switching the route. Keep the peer after that single completed
+loss and check the next frame. Repeat wireless log collection.

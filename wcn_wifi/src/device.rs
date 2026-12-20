@@ -604,6 +604,16 @@ impl<I: CeBus, D: Pool> PeerIo for Device<'_, I, D> {
         true
     }
 
+    fn data(&mut self, frame: &[u8]) -> Result<(), Error> {
+        if self.ethernet(frame, false) { return Ok(()); }
+        // A matched completion with both DMA copies retired can lose one data frame without losing the peer.
+        let tx = self.tx_check;
+        if !self.failed && tx.step == "DONE" && tx.copied && tx.status == Some(2) {
+            return Err(Error::NoAck);
+        }
+        Err(Error::Transport)
+    }
+
     fn ethernet(&mut self, frame: &[u8], no_encrypt: bool) -> bool {
         match self.transmit(frame, no_encrypt) {
             Ok(status) => status,

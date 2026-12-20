@@ -125,6 +125,11 @@ impl PeerIo for Io {
     }
     fn peer_id(&self, id: u16) -> bool { id == 7 }
     fn next(&mut self, _: &mut [u8]) -> Result<Incoming, Error> { Ok(Incoming::Idle) }
+    fn data(&mut self, eth: &[u8]) -> Result<(), Error> {
+        if self.fail == "data-noack" { self.fail = ""; return Err(Error::NoAck); }
+        if self.fail == "data-fatal" { return Err(Error::Transport); }
+        if self.ethernet(eth, false) { Ok(()) } else { Err(Error::Transport) }
+    }
     fn ethernet(&mut self, eth: &[u8], no_encrypt: bool) -> bool {
         if eth[12..14] == [8, 6] {
             assert!(!no_encrypt);
@@ -1026,5 +1031,32 @@ fn unknown_linked_header_cannot_bypass_completion_or_layout_checks() {
         assert_eq!(s.dropped_header(), 0);
         assert_eq!(s.io.pool().load(wmi::POOL_SIZE), index);
         assert!(!s.radio.ready && !s.linked());
+    }
+}
+
+#[test]
+fn unacknowledged_data_keeps_the_link_but_a_transport_fault_ends_it() {
+    for fatal in [false, true] {
+        let mut r = radio(&scan::own_rsne());
+        let mut io = Io::default();
+        io.fail = if fatal { "data-fatal" } else { "data-noack" };
+        let mut s = join(&mut r, &mut io);
+        associate(&mut s);
+        s.phase = Phase::Up;
+        let mut eth = ethernet(&[0; 46]);
+        eth[6..12].copy_from_slice(&OWN);
+        eth[12..14].copy_from_slice(&[8, 6]);
+        if fatal {
+            assert_eq!(s.send(&eth), Err(Error::Transport));
+            assert!(!s.linked() && s.lost_data == 0);
+            assert!(matches!(s.event(), Some(RadioEvent::LinkDown { .. })));
+        } else {
+            assert_eq!(s.send(&eth), Err(Error::NoAck));
+            assert!(s.linked() && s.event().is_none());
+            assert_eq!(s.lost_data, 1);
+            eth[12..14].copy_from_slice(&[0x88, 0x8e]);
+            assert_eq!(s.send(&eth), Err(Error::Refused));
+            assert!(s.linked());
+        }
     }
 }

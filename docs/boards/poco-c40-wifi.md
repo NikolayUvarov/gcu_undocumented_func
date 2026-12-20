@@ -662,3 +662,31 @@ numbers, decoding payloads or publishing frames. Log a cumulative
 shape mask once per change on the paired build (1 for info bit 7,
 2 for byte 5). Keep offload, fragmentation, VDEV, item padding,
 count, ownership, length and completion checks in force.
+
+### A112 data completion after USB loss (2026-12-20 UTC)
+
+Paired 256370c3f from 7fe12954f passed 312 Rust and 61 Python
+cases and AAVMF rollback to B111. BOOT0 sequence 311 confirmed on
+USB at 11.560 s. The saved UZ channel 8 AP reached both keys at
+13.981 s and DHCP at 14.284 s. RX discard mask 2 at 42.727 s and
+cumulative mask 3 at 43.557 s identify both header conditions. The
+session stayed up across these completions.
+
+The cable remained in place. Stopping the relay dropped the USB link
+at 87.283 s. Default route switched to card 2 at 87.542 s. At
+99.883 s the last HTT transmit on the send path had status 2
+(no ACK), one attempt, copy complete, DONE, 298 ms. The station
+ended and card 2 went down at 99.906 s. No fresh wireless heartbeat
+was verified. Restarting the relay brought back the default USB
+route at 206.885 s. A fresh collect-logs request worked on USB.
+SHA-256 in order, package, first ring and ring after USB recovery
+
+- `41814e724f51d68ea3fb9909fc007e862fb24e8f87a2c13fcd56f1c59c24ef92`
+- `9105ef1a97d74bbc142870c4774415184b4a74c2a2889359c8bb854c66fc696a`
+- `e65e0b6ab30678de9f3d6aa407946827b84175e93de1bb0e25a1bbbc593defec`
+
+In A112 a false result from PeerIo::ethernet ended the station
+even when the descriptor was retired and the only failure was
+an unacknowledged packet. Return wlanfm failed for this one send
+and keep the session. Do not retry data in the driver. Preserve
+the stricter EAPOL path, deadline, ID and DMA completion checks.
