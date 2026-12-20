@@ -2,7 +2,9 @@
 
 [100005-MOB-0083](../../issues/100005-MOB-0083-xiaomi-max-backup-boot.md)
 covers preservation of Android and evaluation as an AArch64 target.
-There is no verified MIND boot on this handset.
+The RAM diagnostic has timing evidence of two fixed SDCC2 sector
+reads (boots 33 and 34). Android remains the default. There is no
+verified MIND boot on this handset.
 
 ## Read-only observations, 2026-12-19
 
@@ -289,8 +291,8 @@ ADB returned `sys.boot_completed=1`, V12.0.1.0.QEDMIXM,
 `ro.boot.bootdevice=c0c4000.sdhci` and `public:179,65 mounted`.
 SHA-256 checks against the archive before and after this boot found
 no changed or missing files and the same extra Windows metadata.
-The host released the temporary Fastboot binding. Neither a sector
-read by the RAM stage nor a MIND boot from the card has been observed.
+The host released the temporary Fastboot binding. This clock-only
+trial did not read a sector or boot MIND.
 
 ### SDCC2 host probe inputs
 
@@ -1016,8 +1018,8 @@ of seven samples was 214.561 s (214.548 to 214.573). This fits
 3 on internal enable without a divider, unchanged power and five
 high inputs. The saved full clock, pad and GCC words match after
 restoration. The result suggests that waiting for 0 at stop was a
-bad criterion on this board. It remains indirect. No clock edge,
-card response, SD sector or MIND handoff has been demonstrated.
+bad criterion on this board. It remains indirect. This trial did not measure a clock edge,
+read a card response or sector, or hand off to MIND.
 At 22:40:05 the complete 1,985-entry path and digest map matched
 boot 22, as did sorted additions, missing and changed sets.
 
@@ -1103,8 +1105,8 @@ a bus-on event acknowledged with the inherited high IO settings,
 a matching 0x0d host request and high lines, then an off event
 declined because the rails remained enabled. The host request,
 mask, pulls and clocks passed restoration checks on this path.
-No card output or command. It remains to test the command path
-during that request.
+No card output or command in this trial. Boot 29 tests the command
+path during that request.
 
 ### Twenty-ninth RAM boot, interface condition (2026-12-19 UTC)
 
@@ -1183,3 +1185,42 @@ with the PC reader's 1 MiB offset. The new pause before CMD2 is one
 possible explanation. The command-only reset path exits without a
 read and cannot account for the match. Timing is indirect, not a dump
 or a comparison of every byte. No MIND entry has been tested.
+
+### Thirty-fourth RAM boot, MBR and exFAT (2026-12-20 UTC)
+
+On LEG9 955e8a6a5 passed 68 register cases, seven on the unpacked
+executable including bad volume fields, and seven wrapper/QEMU
+tests. Temporary --sdc2-sector image SHA-256
+`da1f3b16346491ca89c2d2572c063b2ccc943fa6b6ad8afb53b0920dfdca7853`.
+The request at 00:20:04.732 got OKAY at 00:20:04.869. Android
+V12.0.1.0.QEDMIXM mounted the card by 00:21:47. At 00:22:39
+all 1,985 paths and SHA-256 hashes matched boot 33. All 1,969
+originally archived files matched, with the same 16 additional
+paths as before the trial. No missing or changed files. The
+observation is limited to the enumerated tree.
+
+Seven guest-to-kernel estimates from one boot gave a median of
+64.880 s (64.864 to 64.890). This fits the 60 s path. On this
+revision it requires the first partition at LBA 2048 in the MBR,
+then a second single-block PIO read at exactly that LBA, the
+exFAT name, offset 2048, shifts 9 and 7 (512-byte sectors and
+64 KiB clusters), both signatures, transfer completion and host
+cleanup. Both fixed reads match the PC reader's layout by timing.
+No sector contents were exported. This does not demonstrate parsing
+files, writing to the card, independent boot, or a working MIND kernel.
+
+### Next boot boundary
+
+The RAM applet receives an Android arm64 Image entry and x0 FDT.
+Its [minimal tree](../../tools/nitrogen_probe/nitrogen.dts) has no
+reserved-memory, GIC or framebuffer description. Before allocating
+memory, check what the running ABL actually put in the tree and
+establish all reservations. Do not guess a free range from the
+advertised RAM size. The [MIND loader](../../bootloader/src/main.rs)
+at 955e8a6a5 uses UEFI boot services, a memory map, the program
+images and BootInfo. No EFI provider has been tested on this
+handset. A first usable path needs a verified RAM-only adapter
+or firmware stage with a safe map and return path. Test Android
+again after the first MIND start. Do not replace boot or recovery
+to select the first trial. The PC-assisted Android helper has no
+MIND payload to start yet.
