@@ -126,6 +126,9 @@ impl Service<'_> {
                     _ => Cause::Lost,
                 };
                 mind::println!("[WCN_WIFI] W8: SESSION STOPPED DURING {} {:?}", stage, e);
+                if option_env!("MIND_POCO_B54_UNIT").is_some() {
+                    mind::println!("[WCN_WIFI] W8: {:?}", session.join_check());
+                }
                 return true;
             }
             if stage != session.stage() {
@@ -275,6 +278,9 @@ pub fn run(startup: &mut Startup, ce: &mut CeDevice, store: &mut Storage, paired
                 if !returning { return; }
                 if !radio.ready {
                     if let Some((_, call)) = service.country.take() { let _ = fm::reply_set_country(call, Err(Error::Failed)); }
+                    if failure.is_none() && option_env!("MIND_POCO_B54_UNIT").is_some() {
+                        mind::println!("[WCN_WIFI] W8: {:?}", dev.map_check());
+                    }
                     mind::println!("[WCN_WIFI] W8: {} FAILED, RESET REQUIRED", dev.stage());
                     return;
                 }

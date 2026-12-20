@@ -44,6 +44,16 @@ pub fn supported(b: &HeardBss) -> bool {
         && scan::security(&b.rsn[..b.rsn_len]) == Security::Wpa2
 }
 
+/// Diagnostic shape only. Do not retain peer addresses, frames, descriptor IDs or credentials.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct JoinCheck {
+    step: &'static str,
+    bytes: u16,
+    status: Option<u16>,
+    tx_pending: bool,
+    early_reply: bool,
+}
+
 /// The exclusive borrow prevents replacing the survey or starting a second peer during a join.
 pub struct Station<'a> {
     radio: &'a mut WcnRadio,
@@ -59,6 +69,7 @@ pub struct Station<'a> {
     install: Option<peer::Install>,
     replay: receive::Replay,
     started: u64,
+    last: JoinCheck,
 }
 
 impl<'a> Station<'a> {
@@ -84,7 +95,7 @@ impl<'a> Station<'a> {
             return Err(Error::Transport);
         }
         let mut station = Self { radio, io, index, own, ap, pmk: Zeroizing::new(*pmk), handshake: Some(hs),
-            phase: Phase::Authentication, pending: None, early: None, install: None, replay: receive::Replay::default(), started: now };
+            phase: Phase::Authentication, pending: None, early: None, install: None, replay: receive::Replay::default(), started: now, last: JoinCheck::default() };
         station.submit()?;
         Ok(station)
     }
@@ -100,6 +111,13 @@ impl<'a> Station<'a> {
             Phase::Up => "LINK UP",
             Phase::Down => "LINK DOWN",
         }
+    }
+
+    pub fn join_check(&self) -> JoinCheck { self.last }
+
+    fn note(&mut self, step: &'static str, bytes: usize, status: Option<u16>) {
+        self.last = JoinCheck { step, bytes: bytes.min(u16::MAX as usize) as u16, status,
+            tx_pending: self.pending.is_some(), early_reply: self.early.is_some() };
     }
 
     pub fn linked(&self) -> bool { self.phase == Phase::Up }
@@ -122,6 +140,7 @@ impl<'a> Station<'a> {
         let body = &bytes[h.len..];
         if matches!(h.subtype, frame::DEAUTHENTICATION | frame::DISASSOCIATION) && body.len() >= 2
             && (h.a1 == self.own || h.a1 == frame::BROADCAST) {
+            self.note("DISCONNECT", bytes.len(), Some(u16::from_le_bytes([body[0], body[1]])));
             return self.end(Error::Left, u16::from_le_bytes([body[0], body[1]]));
         }
         if h.a1 != self.own || body.len() < 6 { return Ok(()); }
@@ -131,6 +150,7 @@ impl<'a> Station<'a> {
                 return self.reply(Reply::Authenticated);
             }
             (Phase::Association, frame::ASSOCIATION_RESPONSE) => {
+                self.note("ASSOC RESPONSE", bytes.len(), Some(u16::from_le_bytes([body[2], body[3]])));
                 let Some(peer) = peer::Association::parse(body, channel) else { return self.end(Error::Refused, 0); };
                 return self.reply(Reply::Associated(peer));
             }
