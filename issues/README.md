@@ -272,7 +272,7 @@ Tracks work in parallel; open tracks can be taken now. Their codes, ranges, owne
 | [100005-MOB-0072](100005-MOB-0072-poco-power-off.md) | POCO C40 stays off after shutdown | `MOB` | P1 | in progress, B 27 menu and long hold observed on battery and USB, production integration and DRV review open | H / 100005 |
 | [100005-MOB-0073](100005-MOB-0073-poco-gravity.md) | POCO C40 gravity for APP aquarium steering | `MOB` | P1 | 28 sensor detected, touch access and active rate pending | H / 100005 |
 | [100005-MOB-0074](100005-MOB-0074-poco-otg.md) | POCO C40 OTG host on SD, direct and hub HID, return to PC | `MOB` | P1 | KRN-0406, DRV and hardware | H / 100005 |
-| [100005-MOB-0075](100005-MOB-0075-poco-bluetooth.md) | POCO C40 onboard Bluetooth keyboard and mouse | `MOB` | P1 | BLT and KRN-0407 | H / 100005, 700 |
+| [100005-MOB-0075](100005-MOB-0075-poco-bluetooth.md) | POCO C40 onboard Bluetooth keyboard and mouse | `MOB` | P1 | JR510 UART, shared WCN power, BLT and KRN-0407 | H / 100005, 700 |
 | [100005-MOB-0076](100005-MOB-0076-poco-status.md) | POCO C40 status on both sides of the front camera | `MOB` | P1 | B30 time, USB and CPU visible, charge and turns pending | H / 100005 |
 | [100005-MOB-0077](100005-MOB-0077-panel-grid.md) | Full-screen pixel grids for the physical camera cutout and corners | `MOB` | P1 | B30 confirmed, ten pages measured, placement pending | H / 100005 |
 | [100005-MOB-0078](100005-MOB-0078-panelgrid-tool.md) | Standalone panelgrid, live commands and camera measurements on phones and monitors | `MOB` | P1 | APP-0213, KRN-0413 and EFF-0049, integration pending | H / 100005, G |
