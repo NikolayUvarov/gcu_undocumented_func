@@ -13,7 +13,7 @@ pub const NEEDS: [(&str, &str); 17] = [("storefs", "blockstore"), ("netpolicy", 
                                          ("httpd", "netpolicy"), ("httpd", "tls"), ("httpd", "parse"), ("sshd", "netpolicy"), ("sshd", "keystore"), ("pmic_keys", "spmi_pmic"),
                                          ("unred", "netpolicy"), ("axp_pmic", "sunxi_i2c"), ("spi_nor", "sunxi_spi")];
 // What init grants the first only when the second already runs: the first starts after it.
-pub const BEFORE: [(&str, &str); 24] = [("wlan", "bcm_wifi"), ("wlan", "bcm_fmac"), ("wlan", "rtw88_wifi"), ("wlan", "wlansim"), ("wlan", "keystore"), ("netstack", "virtio_net"), ("netstack", "rtl8168"), ("netstack", "sun8i_emac"), ("netstack", "a733_gmac"),
+pub const BEFORE: [(&str, &str); 25] = [("wlan", "bcm_wifi"), ("wlan", "bcm_fmac"), ("wlan", "wcn_wifi"), ("wlan", "rtw88_wifi"), ("wlan", "wlansim"), ("wlan", "keystore"), ("netstack", "virtio_net"), ("netstack", "rtl8168"), ("netstack", "sun8i_emac"), ("netstack", "a733_gmac"),
                                         ("netstack", "wlan"), ("updater", "tls"), ("updater", "parse"), ("updater", "netpolicy"), ("shell", "battery"),
                                         ("shell", "wlan"), ("shell", "ssh"), ("shell", "updater"), ("shell", "blockstore"), ("shell", "gpio"), ("shell", "video_gw"),
                                         ("shell", "nnd"), ("shell", "storefs"), ("blockstore", "keystore"), ("timed", "tls")];
@@ -24,10 +24,14 @@ pub const BEFORE: [(&str, &str); 24] = [("wlan", "bcm_wifi"), ("wlan", "bcm_fmac
 // nothing before vfs_server takes keys; sun8i_emac, placed last as sunxi_mmc is, is a wired card netstack takes, so it
 // starts after rtl8168 and before netstack (100004-KRN-0305); bcm_fmac, placed last as they are, is a radio wlan takes,
 // so it starts after bcm_wifi, past vfs_server for its firmware and before wlan (100004-KRN-0318).
-pub const MOVED: [(&str, &str); 7] = [("blockstore", "keystore"), ("timed", "tls"), ("sunxi_mmc", "nvme"), ("usb_hid", "vfs_server"), ("sun8i_emac", "rtl8168"), ("a733_gmac", "rtl8168"), ("bcm_fmac", "bcm_wifi")];
+pub const MOVED: [(&str, &str); 8] = [("blockstore", "keystore"), ("timed", "tls"), ("sunxi_mmc", "nvme"), ("usb_hid", "vfs_server"), ("sun8i_emac", "rtl8168"), ("a733_gmac", "rtl8168"), ("bcm_fmac", "bcm_wifi"), ("wcn_wifi", "bcm_wifi")];
 
 // Keep the passive bench at its old position and move only the opt-in station ahead of wlan.
 pub const WCN_STATION: bool = cfg!(target_arch = "aarch64") && matches!(option_env!("MIND_POCO_WCN_STATION"), Some(s) if matches!(s.as_bytes(), b"1")) && option_env!("MIND_POCO_SCAN_BENCH").is_none();
+
+pub fn moves(station: bool) -> impl Iterator<Item = (&'static str, &'static str)> {
+    MOVED.iter().copied().filter(move |&(name, _)| station || name != "wcn_wifi")
+}
 
 // The only passive SD query has its own opt-in and never exposes the station endpoint.
 pub const WCN_SD_POWER: bool = cfg!(target_arch = "aarch64") && option_env!("MIND_POCO_WCN_STATION").is_none()
@@ -60,10 +64,9 @@ pub fn start_images(images: &'static [&'static str]) -> impl Iterator<Item = usi
 }
 
 pub fn ordered_images(images: &'static [&'static str], station: bool) -> impl Iterator<Item = usize> {
-    let rules = move || MOVED.iter().copied().chain(station.then_some(("wcn_wifi", "bcm_wifi")));
-    let moved = move |i: usize| rules().any(|(name, _)| name == images[i]);
+    let moved = move |i: usize| moves(station).any(|(name, _)| name == images[i]);
     (1..images.len()).filter(move |&i| !moved(i)).flat_map(move |i| {
-        let moved = rules().filter(move |(_, after)| *after == images[i]).filter_map(move |(name, _)| images.iter().position(|n| *n == name));
+        let moved = moves(station).filter(move |(_, after)| *after == images[i]).filter_map(move |(name, _)| images.iter().position(|n| *n == name));
         core::iter::once(i).chain(moved)
     })
 }
@@ -79,8 +82,9 @@ fn matching<'a, const N: usize>(units: &'a [&'a str; N], name: &'a str) -> impl 
 
 // The positions unit `u` starts after by init's own rules.
 fn deps<'a, const N: usize>(units: &'a [&'a str; N], u: usize) -> impl Iterator<Item = usize> + 'a {
-    let wcn = matching(units, "wcn_wifi").filter(move |&i| i < u && base(units[u]) == "wlan");
-    NEEDS.iter().chain(BEFORE.iter()).filter(move |(who, _)| *who == base(units[u])).flat_map(move |&(_, need)| matching(units, need)).chain(wcn)
+    // Only earlier providers can lend a client, both when checking cycles and when choosing what to start.
+    NEEDS.iter().chain(BEFORE.iter()).filter(move |(who, _)| *who == base(units[u]))
+        .flat_map(move |&(_, need)| matching(units, need)).filter(move |&d| d < u)
 }
 
 // The plan over the units in boot order (`units[p]` the name at position p): off by the file, off as it needs one that
@@ -92,7 +96,7 @@ impl<const N: usize> Plan<N> {
     // What position `p` still waits for, once the positions in `tried` were: the one the file names, or one init's rules
     // start first that waits itself.
     pub fn waits_for(&self, units: &[&str; N], p: usize, tried: &[bool; N]) -> Option<usize> {
-        self.after[p].filter(|&a| !tried[a]).or_else(|| deps(units, p).find(|&d| d < p && !tried[d]))
+        self.after[p].filter(|&a| !tried[a]).or_else(|| deps(units, p).find(|&d| !tried[d]))
     }
     pub fn ready(&self, units: &[&str; N], p: usize, tried: &[bool; N]) -> bool { self.waits_for(units, p, tried).is_none() }
     // How many units the file turns off, how many are off as they need one of those, and how many wait for another.

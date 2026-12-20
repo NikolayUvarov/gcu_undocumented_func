@@ -51,8 +51,15 @@ fn order(plan: &Plan<N>) -> Vec<&'static str> {
 fn the_rules_name_real_services_in_their_boot_order() {
     let units = units();
     for name in CONFIGURABLE { at(&units, name); }
-    for (who, need) in NEEDS.iter().chain(BEFORE.iter()) {
-        assert!(at(&units, need) < at(&units, who), "{who} after {need} in BOOT_SERVICES");
+    for station in [false, true] {
+        let u = ordered(station);
+        for &(who, need) in NEEDS.iter().chain(BEFORE.iter()) {
+            let earlier = station || (who, need) != ("wlan", "wcn_wifi");
+            assert_eq!(at(&u, need) < at(&u, who), earlier, "{who} after {need}, station={station}");
+        }
+        for (image, anchor) in moves(station) {
+            assert!(at(&u, anchor) < at(&u, image), "{image} after {anchor}, station={station}");
+        }
     }
     // Everything before vfs_server is essential: init cannot read the file before it.
     for name in &units[..=at(&units, "vfs_server")] { assert!(!configurable(name), "{name}"); }
@@ -64,7 +71,7 @@ fn the_block_store_starts_right_after_keystore() {
     // 308-KRN-0183: its secrets client is keystore's; every image once, the others in BOOT_SERVICES' order.
     let units = units();
     assert_eq!(at(&units, "blockstore"), at(&units, "keystore") + 1);
-    let moved = |u: &&str| MOVED.iter().any(|(name, _)| name == u);
+    let moved = |u: &&str| moves(false).any(|(name, _)| name == *u);
     let rest: Vec<_> = units.iter().copied().filter(|u| !u.contains('#') && !moved(u)).collect();
     assert_eq!(rest, BOOT_SERVICES.iter().copied().filter(|u| !moved(u)).collect::<Vec<_>>());
     // A file cannot put keystore after it, and turning keystore off leaves the store on, without the client.
@@ -140,18 +147,40 @@ fn bcm_fmac_starts_after_vfs_server_and_can_be_turned_off() {
 }
 
 #[test]
+fn poco_passive_radio_after_wlan_gives_it_no_client_or_wait() {
+    let u = ordered(false);
+    let (radio, wlan) = (at(&u, "wcn_wifi"), at(&u, "wlan"));
+    assert!(wlan < radio);
+    assert!(!moves(false).any(|(name, _)| name == "wcn_wifi"));
+    let plan = parse(b"after wcn_wifi wlan\n", &u, |_, _, _| panic!());
+    assert_eq!(plan.after[radio], Some(wlan));
+    let mut tried = [true; N];
+    tried[radio] = false;
+    assert!(plan.ready(&u, wlan, &tried));
+    tried[wlan] = false;
+    assert_eq!(plan.waits_for(&u, radio, &tried), Some(wlan));
+    let (cycle, refused) = parsed("after wcn_wifi wlan\nafter wlan wcn_wifi\n");
+    assert_eq!(refused, [(2, "A CYCLE OF after", "after wlan wcn_wifi".to_string())]);
+    assert_eq!(order(&cycle), u[1..].to_vec());
+}
+
+#[test]
 fn poco_station_is_opt_in_and_wlan_waits_for_its_grant() {
+    assert!(BEFORE.contains(&("wlan", "wcn_wifi")));
+    assert!(moves(true).any(|rule| rule == ("wcn_wifi", "bcm_wifi")));
     assert_eq!(start_images(&BOOT_SERVICES).collect::<Vec<_>>(), ordered_images(&BOOT_SERVICES, WCN_STATION).collect::<Vec<_>>());
     let u = ordered(true);
     assert_eq!(at(&u, "wcn_wifi"), at(&u, "bcm_fmac") + 1);
     assert!(at(&u, "wcn_wifi") < at(&u, "wlan"));
     assert_eq!(u.iter().filter(|&&s| s == "wcn_wifi").count(), 1);
-    let mut rejected = 0;
-    let plan = parse(b"after wcn_wifi wlan\n", &u, |_, _, _| rejected += 1);
-    assert_eq!(rejected, 1);
+    let mut rejected = Vec::new();
+    let plan = parse(b"after wcn_wifi wlan\n", &u, |line, why, _| rejected.push((line, why)));
+    assert_eq!(rejected, [(1, "CONTRADICTS INIT: THE OTHER NEEDS IT FIRST")]);
     let mut tried = [true; N];
     tried[at(&u, "wcn_wifi")] = false;
-    assert!(!plan.ready(&u, at(&u, "wlan"), &tried));
+    assert_eq!(plan.waits_for(&u, at(&u, "wlan"), &tried), Some(at(&u, "wcn_wifi")));
+    tried[at(&u, "wcn_wifi")] = true;
+    assert!(plan.ready(&u, at(&u, "wlan"), &tried));
     let p = parse(b"disable wcn_wifi\n", &u, |_, _, _| panic!());
     assert!(p.off[at(&u, "wcn_wifi")]);
     assert_eq!(p.needs[at(&u, "wlan")], None);
