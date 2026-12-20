@@ -124,4 +124,4 @@ In `main` since landing round 50 (8e2b16e0, 2026-10-30), with ABI 25 and handoff
 
 ## Related
 
-[262-APP-0112](262-APP-0112-nnd-and-nn-wit-stage-0.done), [262-KRN-0179](../issues/262-KRN-0179-a-wait-on-a-shared-word.md), [262-KRN-0160](262-KRN-0160-large-private-memory-for-a-named-program.done), [262-KRN-0161](../issues/262-KRN-0161-large-pages.md), [262-KRN-0163](262-KRN-0163-workers-on-several-cpus.done), [000-KRN-0073](000-KRN-0073-endpoint-badges.done), [900-NRL-0017](../issues/900-NRL-0017-native-runtime-and-nnd-integration.md).
+[262-APP-0112](262-APP-0112-nnd-and-nn-wit-stage-0.done), [262-KRN-0179](../issues/262-KRN-0179-a-wait-on-a-shared-word.md), [262-KRN-0160](262-KRN-0160-large-private-memory-for-a-named-program.done), [262-KRN-0161](../issues/262-KRN-0161-large-pages.md), [262-KRN-0163](262-KRN-0163-workers-on-several-cpus.done), [000-KRN-0073](000-KRN-0073-a-badge-set-only-with-the-right-to-set-it.done), [900-NRL-0017](../issues/900-NRL-0017-native-runtime-and-nnd-integration.md).
