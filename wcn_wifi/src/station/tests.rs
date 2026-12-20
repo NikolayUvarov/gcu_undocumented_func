@@ -403,6 +403,17 @@ fn handshake(fail: &'static str, bad_mic: bool) {
     inject(&mut s, &eth, 0, 8).unwrap();
     inject(&mut s, &eth, 1, 8).unwrap();
     assert_eq!(s.receive(&mut out), 0);
+    for (field, value, mask) in [(1, 128, 1), (5, 1, 3)] {
+        let before = s.radio.posted_rx;
+        let mut pkt = indication(&mut s, &eth, 2);
+        pkt[field] = value;
+        assert!(wmi::rx_ring::checked_items(&pkt).is_err());
+        s.htt_event(&pkt, &[5; 32], 8).unwrap();
+        assert_eq!(s.dropped_header(), mask);
+        assert_eq!(s.radio.posted_rx, (before + 1) % 128);
+        assert!(s.linked() && s.event().is_none());
+        assert_eq!(s.receive(&mut out), 0);
+    }
     inject(&mut s, &eth, 2, 8).unwrap();
     inject(&mut s, &eth, 2, 8).unwrap();
     assert_eq!(s.receive(&mut out[..2]), 0);
@@ -987,4 +998,33 @@ fn terminal_event_never_publishes_old_success_or_drains_a_healthy_radio() {
     r.transport_failed();
     assert_eq!(r.terminal_event(), Some(down));
     assert_eq!(r.pop_event(), None);
+}
+
+#[test]
+fn unknown_linked_header_cannot_bypass_completion_or_layout_checks() {
+    for why in ["RX OFFLOAD", "RX FRAGMENT", "RX VDEV", "RX COUNT", "RX RANGE", "RX DUPLICATE", "RX INCOMPLETE"] {
+        let mut r = radio(&scan::own_rsne());
+        let mut io = Io::default();
+        let mut s = join(&mut r, &mut io);
+        associate(&mut s);
+        s.phase = Phase::Up;
+        let mut pkt = indication(&mut s, &ethernet(&[0; 64]), 2);
+        pkt[5] = 1;
+        let index = s.io.pool().load(wmi::POOL_SIZE);
+        match why {
+            "RX OFFLOAD" => pkt[1] = 32,
+            "RX FRAGMENT" => pkt[1] = 64,
+            "RX VDEV" => pkt[4] = 1,
+            "RX COUNT" => pkt[6] = 2,
+            "RX RANGE" => pkt[8..16].fill(0),
+            "RX DUPLICATE" => { pkt[6] = 2; pkt.extend_from_within(8..); }
+            "RX INCOMPLETE" => s.io.pool().store(wmi::rx_ring::RX_BASE + 3 * wmi::BUF + 4, 0),
+            _ => unreachable!(),
+        }
+        assert_eq!(s.htt_event(&pkt, &[5; 32], 4), Err(Error::Transport));
+        assert_eq!(s.join_check().step, why);
+        assert_eq!(s.dropped_header(), 0);
+        assert_eq!(s.io.pool().load(wmi::POOL_SIZE), index);
+        assert!(!s.radio.ready && !s.linked());
+    }
 }

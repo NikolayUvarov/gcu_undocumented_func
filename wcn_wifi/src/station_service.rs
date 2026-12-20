@@ -134,6 +134,7 @@ impl Service<'_> {
     fn connected(&mut self, session: &mut Station, modem: &mut impl FnMut() -> bool) -> bool {
         self.cause = Cause::Lost;
         let mut stage = session.stage();
+        let mut dropped = 0;
         mind::println!("[WCN_WIFI] W8: {}", stage);
         loop {
             if !modem() {
@@ -157,6 +158,10 @@ impl Service<'_> {
                     mind::println!("[WCN_WIFI] W8: {:?}", session.join_check());
                 }
                 return true;
+            }
+            if option_env!("MIND_POCO_B54_UNIT").is_some() && dropped != session.dropped_header() {
+                dropped = session.dropped_header();
+                mind::println!("[WCN_WIFI] W8: RX RESERVED DROPPED MASK {}", dropped);
             }
             if stage != session.stage() {
                 stage = session.stage();
