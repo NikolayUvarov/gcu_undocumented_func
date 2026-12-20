@@ -76,8 +76,8 @@ The PMIC is absent there, so `mind_arm` said "not armed", as it must. QEMU has n
   - the AHB clock's gate, top_crg 0x1C8 bit 2.
 - **Host mode** is software's choice:
   - GUSBCFG.ForceHstMode, with the PHY's VBUS-valid override at 0;
-  - the ID pin, GPIO61, is not wired to anything in this source drop's C3QP tree;
-  - there is no Type-C chip.
+  - the C3QP tree declares GPIO61 as an ID input. Its PHY and charger manager list charger events for the device role. Their USB ID links are commented out;
+  - the [board overlay comparison](../docs/boards/poco-c40-usb-id.md) distinguishes ID routing by board. The wiring and presence of a separate Type-C detector on the tested handset remain unverified.
 - **VBUS** for an OTG device comes from the charger's 5 V boost:
   - the charger is SD7601 at I2C4 0x6b, or SGM4154x at 0x3b on some boards;
   - R01 bit 5 turns it on, R02 bit 7 sets 1.2 A, R06[5:4] = 2 sets 5.15 V;
