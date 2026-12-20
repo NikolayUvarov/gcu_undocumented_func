@@ -65,6 +65,7 @@ pub struct MapCheck {
     pub endpoint: u8,
     pub flags: u8,
     pub kind: u8,
+    pub event: u32,
     pub detail: &'static str,
     pub maps: u8,
     pub passive_flow: bool,
@@ -167,7 +168,7 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
         let (pipe, ring, size, slot, buf) = if htt { (1, 1024, 32, self.htt % 32, 49152) }
             else { (2, 0, 64, self.rx % 64, 8192 + (self.rx % 12) * BUF) };
         let ce = ce_base(pipe);
-        let mapping = matches!(self.stage, "MAP" | "PROBE FLOW" | "MGMT" | "ASSOC" | "UP" | "KEY");
+        let mapping = matches!(self.stage, "MAP" | "PROBE FLOW" | "MGMT" | "ASSOC" | "UP" | "KEY" | "SURVEY");
         if mapping {
             self.mapping = MapCheck { phase: if self.stage == "MAP" || self.stage == "PROBE FLOW" { self.mapping.phase } else { self.stage },
                 maps: self.mapping.maps,
@@ -200,6 +201,7 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
             Event::Data { endpoint_id: 1, payload } if !htt => {
                 if mapping { self.mapping.step = "WMI"; }
                 let (id, mut tags) = WmiIter::parse(payload).map_err(|_| Error::Transport)?;
+                if mapping { self.mapping.event = id; }
                 if matches!(id, 0x3a001 | 0x3a002) && (self.channel != 0 || self.stage != "COUNTRY") {
                     self.policy = Policy::default();
                     return Err(Error::Transport);
@@ -448,6 +450,11 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
         self.command(&buf[..n])?;
         self.vdev_ack(false)?;
         self.started = false;
+        // The next measured probe must not inherit the live pool or its delayed release.
+        if self.measured.is_some() && self.flow_pool.is_some() {
+            let start = (self.now)();
+            while self.flow_pool.is_some() { self.defer(true)?; self.wait(start)?; }
+        }
         self.channel = 0;
         // A deferred receive still owns ring slots. Refuse another join rather than reusing its DMA.
         let mut out = Zeroizing::new([0; BUF]);

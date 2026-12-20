@@ -751,3 +751,57 @@ fn association_trace_distinguishes_tx_failure_from_ap_refusal_and_malformed_rx()
         assert_eq!(*s.pmk, [0; 32]);
     }
 }
+
+#[test]
+fn no_ack_retries_only_the_current_association_with_fresh_descriptors() {
+    for recover in [false, true] {
+        let mut r = radio(&scan::own_rsne());
+        let mut io = Io::default();
+        let frames = io.tx.clone();
+        let mut s = join(&mut r, &mut io);
+        s.wmi_event(&completion(0, 0, false), 1).unwrap();
+        s.wmi_event(&auth(), 2).unwrap();
+        for n in 1..=2u32 {
+            s.wmi_event(&completion(n, 3, n == 2), 3).unwrap();
+            assert_eq!(s.pending, Some(n + 1));
+            s.wmi_event(&completion(n, 0, false), 4).unwrap();
+            assert_eq!(s.pending, Some(n + 1));
+            assert_eq!(s.phase, Phase::Association);
+            let sent = frames.borrow();
+            let mut expected = sent[1].clone();
+            assert_eq!(expected[1] & frame::RETRY, 0);
+            expected[1] |= frame::RETRY;
+            assert_eq!(sent[1 + n as usize], expected);
+        }
+        if recover {
+            s.wmi_event(&completion(3, 0, false), 5).unwrap();
+            s.wmi_event(&associated(8), 6).unwrap();
+            assert_eq!(s.phase, Phase::Peer(8));
+        } else {
+            assert_eq!(s.wmi_event(&completion(3, 3, false), 5), Err(Error::Transport));
+            assert_eq!((s.join_check().retries, s.join_check().status), (2, Some(3)));
+            assert!(matches!(s.event(), Some(RadioEvent::LinkDown { .. })));
+            assert!(s.event().is_none() && *s.pmk == [0; 32]);
+        }
+        assert!(!s.linked());
+        assert_eq!(frames.borrow().len(), 4);
+    }
+}
+
+#[test]
+fn no_retry_for_a_different_phase_or_an_exhausted_descriptor_set() {
+    for exhaust in [false, true] {
+        let mut r = radio(&scan::own_rsne());
+        if exhaust { r.next_management = management::DESCRIPTORS - 2; }
+        let mut io = Io::default();
+        let mut s = join(&mut r, &mut io);
+        if exhaust {
+            s.wmi_event(&completion(management::DESCRIPTORS - 2, 0, false), 1).unwrap();
+            s.wmi_event(&auth(), 2).unwrap();
+        }
+        let id = s.pending.unwrap();
+        assert_eq!(s.wmi_event(&completion(id, 3, false), 5), Err(Error::Transport));
+        assert_eq!(s.join_check().retries, 0);
+        assert!(!s.linked() && s.pending.is_none());
+    }
+}

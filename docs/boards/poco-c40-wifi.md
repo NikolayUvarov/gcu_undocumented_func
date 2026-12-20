@@ -449,3 +449,20 @@ The measured 4 dB difference concerns relative power. 5 dBm was the
 highest tested setting, with PDEV statistics of 10 half-dBm. Do not
 treat this as absolute power calibration or extend it to a different
 firmware, handset, channel or ordinary release.
+
+## A104 association completion, 2026-12-20 UTC
+
+Paired 02ceb7cec confirmed BOOT0 sequence 287 via USB, with B103
+available for recovery. Authentication at 13.331 s, association at
+13.347 s and a matched 48-byte completion at 13.376 s with status 3.
+There was no early AP reply. The [WMI status enumeration](https://github.com/LineageOS/android_kernel_xiaomi_sdm845/blob/lineage-20/drivers/staging/fw-api/fw/wmi_unified.h#L7491-L7527)
+(Linux Foundation, ISC, header SHA-256
+`059d4934b5b6db38555006fe58155d6727ddc97f5987d14078fc0c3fb95583e9`)
+names 3 NO_ACK. This is a protocol interpretation, not an over-the-air
+capture or a reason for the missing ACK. Neither WPA2 nor DHCP ran.
+The next scan failed in 0 ms at 23.406 s. Check the scan independently
+of the association and wait for a measured flow pool release on stop.
+SHA-256 of package and first returned ring, respectively
+
+- `a9e071e66259241423f184cb1b556cd4d16953f262180dd260e17944bbf55a11`
+- `dbadeb1649c7dadfbf5c04e26a553da946419e972be65efa5674d6e0cea967a1`

@@ -470,3 +470,8 @@ The [handset](../docs/boards/poco-c40-wifi.md) passed peer mapping
 and open-system 802.11 authentication. Trace failure during association
 by operation, lengths and status only. Preserve the distinction between
 TX failure, an AP response, a transport read error and a cleanup failure.
+
+A104 isolated the failure to a matched management NO_ACK before WPA2.
+Bound retries to association with no early reply, a completed transfer
+and a fresh descriptor. Trace failed scans separately. Keep the issue
+open until the handset joins and exchanges traffic over the air.
