@@ -946,3 +946,10 @@ place of the SGI page. Require GICD_CTLR unchanged after the experiment
 writes. The offsets are from the GICD definitions in gic.h above.
 This is a comparison for boot 46. Do not assume that a banked
 view is implemented or use this path in place of GICv3 initialization.
+
+In banked mode only, allow an unrelated pending baseline and look
+for changes relative to it. A pre-existing INTID 19 alone (108 s)
+or alongside other bits (114 s) stops the probe. A falling bit
+cannot count as a pulse. Require the original baseline between
+pulses. A new INTID 19 still latched after timeout (132 s) is
+distinct from two completed cycles. Do not clear any pending bit.

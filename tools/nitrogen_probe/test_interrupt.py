@@ -98,7 +98,7 @@ def exercise(code, tree, expected, offsets, *, d=15, frames=None, waker=0, sre=1
                 signal(vm, pulses[pulse])
                 pulse += 1
             elif not latch:
-                signal(vm, 0)
+                signal(vm, initial)
         elif op == 0xd51be340:
             cval = value
         else:
@@ -153,13 +153,17 @@ def exercise(code, tree, expected, offsets, *, d=15, frames=None, waker=0, sre=1
         elif not enabled:
             wanted.append((pending, 4))
         for line in pulses:
-            samples = (1 if line else 64) if fires else 0
+            samples = (1 if line != initial else 64) if fires else 0
             wanted += [(pending, 4)] * (samples + 1)
+            if banked and latch:
+                wanted += [(pending, 4)] * 65535
+                if line ^ initial == 1 << 19:
+                    wanted.append((pending, 4))
             if ppi:
                 if latch and line == mask:
                     wanted.append((pending + 0x100, 4))
                 wanted.append((pending, 4))
-            if fires and not line:
+            if fires and line == initial:
                 wanted.append((pending - 0x100, 4))
         if banked and dist_ctl & 0x80000013 == 0:
             wanted.append((dist, 4))
@@ -199,6 +203,12 @@ def main(image, digest, mode="--interrupt"):
             bank(90, dist_ctl=busy)
         bank(96, enabled=True)
         bank(108, initial=1 << 19)
+        bank(114, initial=3 << 19)
+        bank(12, [3 << 19] * 2, initial=1 << 20)
+        bank(144, [0], initial=1 << 20)
+        bank(54, [1 << 20], initial=1 << 20)
+        bank(132, [3 << 19], initial=1 << 20, latch=True)
+        bank(120, [1 << 20], latch=True)
         bank(12, [1 << 19] * 2)
         bank(18, [1 << 27] * 2)
         bank(30, [1 << 21] * 2)
