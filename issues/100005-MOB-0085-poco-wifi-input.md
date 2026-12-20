@@ -73,3 +73,10 @@ in [NET-0128](100005-NET-0128-a-key-kept-only-after-its-handshake.md).
 [Station protocol](../idl/wifi.wit), [client](../wifi/src/main.rs)
 and [host tests](../tests/wifi_host.rs). See also the [station](100005-MOB-0065-poco-station-service.md)
 and [hardware record](../docs/boards/poco-c40-wifi.md).
+
+## Paired comparison after A112
+
+Bring the event-driven wait from 1ed57ea58 into the next station
+trial to match the client tested with QEMU. Check actual touch
+latency independently on the handset. The key persistence change
+in NET-0128 is separate.

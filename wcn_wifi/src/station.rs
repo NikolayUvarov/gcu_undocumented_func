@@ -12,7 +12,7 @@ use management::Reply;
 const JOIN_MS: u64 = 10_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Error { Busy, Unsupported, Refused, Timeout, Transport, Handshake, Left }
+pub enum Error { Busy, Unsupported, Refused, Timeout, Transport, Handshake, Left, NoAck }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase { Authentication, Association, Peer(u16), Keys, Up, Down }
@@ -26,6 +26,7 @@ pub trait PeerIo {
     fn pool(&mut self) -> &mut dyn Pool;
     fn submit_wmi(&mut self, command: &[u8]) -> bool;
     fn ethernet(&mut self, frame: &[u8], no_encrypt: bool) -> bool;
+    fn data(&mut self, frame: &[u8]) -> Result<(), Error>;
     fn peer_id(&self, id: u16) -> bool;
     fn next(&mut self, out: &mut [u8]) -> Result<Incoming, Error>;
     fn clear(&mut self) -> bool;
@@ -76,6 +77,7 @@ pub struct Station<'a> {
     sequence: u16,
     retry_frame: bool,
     dropped_header: u8,
+    pub lost_data: u32,
 }
 
 impl<'a> Station<'a> {
@@ -103,7 +105,7 @@ impl<'a> Station<'a> {
         let sequence = radio.next_management as u16 + 1;
         let mut station = Self { radio, io, index, own, ap, pmk: Zeroizing::new(*pmk), handshake: Some(hs),
             phase: Phase::Authentication, pending: None, early: None, install: None, replay: receive::Replay::default(), started: now, last: JoinCheck::default(),
-            mgmt_retries: 0, response_since: None, sequence, retry_frame: false, dropped_header: 0 };
+            mgmt_retries: 0, response_since: None, sequence, retry_frame: false, dropped_header: 0, lost_data: 0 };
         station.submit()?;
         Ok(station)
     }
