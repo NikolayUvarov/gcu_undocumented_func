@@ -462,7 +462,7 @@ e4ccc6ad1's image, joined to the 5 GHz network from the board's files. The board
 - Asked of NET:
   - the automatic join's backoff to once a minute after two minutes (`wlan/src/auto.rs`, FIRST_SPAN_MS, LATER_MS);
   - whether existing connections should return to the preferred card;
-  - see `ALL/2026-12-20T…-MOB-…` on internal-dev-messages.
+  - see `ALL/2026-12-20T1622Z-MOB-wlan-recovery-on-the-a733-backoff-set-aside-and-connections.md` on internal-dev-messages.
 - The same day, a 53 s outage of the gateway alone (10:53 UTC) left the link up; Effector reconnected over Wi-Fi by
   itself.
 
