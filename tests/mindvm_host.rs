@@ -9,7 +9,9 @@
 //!   execution, stale-epoch fencing, and portable `.car` v1 checkpoint migration;
 //! - `tools/mindvm` standalone host CLI default-deny sandbox (`:ro`, `..`, symlink escape & symlink mount-root refusal),
 //!   100% offline `rustc --target wasm32v1-none` `#![no_std]` guest SDK `.mapp` build & multi-turn execution,
-//!   real `marain compile-wasm` v1.0 `.mapp` interoperability, and `mindvm bundle` single-file self-executing binary.
+//!   real `marain compile-wasm` v1.0 `.mapp` interoperability, `mindvm bundle` single-file self-executing binary,
+//!   Stage `V2` imperative `MindApp` (`.ma`) `mindc` compiler (`105000-MVM-0005`), and Stage `V3` `tools/mindvm-web`
+//!   standalone WebAssembly engine + cross-runtime `P6` PPM framebuffer & `MIND-CKP` format-4 `.car` parity (`105000-MVM-0006`).
 //!
 //! Honest boundary (`MC-12.1`–`12.3`): host test results verify portable bytecode, container, capability-table, and
 //! host-sandbox rules only; they are not formal proofs and do not attest MIND Core hardware or kernel isolation.
@@ -53,6 +55,8 @@ mod wasm_ir;
 mod vm;
 #[path = "../mindvm/src/wasm_builder.rs"]
 mod wasm_builder;
+#[path = "../mindvm/src/mindc/mod.rs"]
+mod mindc;
 #[path = "../mindvm/src/selftest.rs"]
 mod selftest;
 
@@ -807,5 +811,303 @@ fn mind_main() -> {} U64 {
     assert_eq!(bad_run.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&bad_run.stderr).contains("bundle integrity failure"));
 
+    // =========================================================================
+    // Stage V2 (`105000-MVM-0005` `mindc` `.ma` compiler) &
+    // Stage V3 (`105000-MVM-0006` `tools/mindvm-web` cross-runtime parity)
+    // =========================================================================
+    let dash_ma = root.join("mindc/examples/dashboard.ma");
+    let dash_banner = root.join("mindc/examples/assets/banner.txt");
+    let web_cli = root.join("tools/mindvm-web/cli.mjs");
+
+    // 1. `mindvm check-ma` accepts valid multi-file `.ma` and refuses undeclared capability use (`MC-3.1`)
+    let chk_ok = Command::new(&mindvm_bin)
+        .args(["check-ma", dash_ma.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        chk_ok.status.success(),
+        "check-ma dashboard.ma failed: {}",
+        String::from_utf8_lossy(&chk_ok.stderr)
+    );
+    assert!(String::from_utf8_lossy(&chk_ok.stdout).contains("MINDC CHECKED"));
+
+    let bad_ma = work.join("undeclared_net.ma");
+    fs::write(
+        &bad_ma,
+        "app \"bad.net\" version 1\nfn main(caps: AppCaps) -> i32 {\n    let s = std::net::connect(caps, \"127.0.0.1\", 80);\n    return std::net::status(s);\n}\n",
+    )
+    .unwrap();
+    let chk_bad = Command::new(&mindvm_bin)
+        .args(["check-ma", bad_ma.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(chk_bad.status.code(), Some(1));
+    let chk_bad_err = String::from_utf8_lossy(&chk_bad.stderr);
+    assert!(
+        chk_bad_err.contains(":3:") && chk_bad_err.contains("MC-3.1"),
+        "expected file:line:col MC-3.1 diagnostic, got: {}",
+        chk_bad_err
+    );
+
+    // 2. Deterministic multi-file `.ma` -> `.mapp` v1 compilation (bit-for-bit reproducible)
+    let dash_mapp_a = work.join("dash_a.mapp");
+    let dash_mapp_b = work.join("dash_b.mapp");
+    let asset_arg = format!("assets/banner.txt={}", dash_banner.display());
+    for out_path in [&dash_mapp_a, &dash_mapp_b] {
+        let c_out = Command::new(&mindvm_bin)
+            .args([
+                "compile",
+                dash_ma.to_str().unwrap(),
+                "-o",
+                out_path.to_str().unwrap(),
+                "--asset",
+                &asset_arg,
+                "--sign-seed",
+                sign_seed_hex,
+                "--build-key",
+                "mindc/1.0",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            c_out.status.success(),
+            "mindvm compile failed: {}",
+            String::from_utf8_lossy(&c_out.stderr)
+        );
+    }
+    let dash_bytes_a = fs::read(&dash_mapp_a).unwrap();
+    let dash_bytes_b = fs::read(&dash_mapp_b).unwrap();
+    assert_eq!(
+        dash_bytes_a, dash_bytes_b,
+        "mindc .mapp emission must be bit-for-bit deterministic"
+    );
+
+    // 3. `tools/mindvm-web/cli.mjs` MV-N01..N12 + canonical qNaN check & Ed25519 signature verification
+    let web_check = Command::new("node")
+        .args([web_cli.to_str().unwrap(), "check"])
+        .output()
+        .expect("node tools/mindvm-web/cli.mjs check");
+    assert!(
+        web_check.status.success(),
+        "mindvm-web check failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&web_check.stdout),
+        String::from_utf8_lossy(&web_check.stderr)
+    );
+    assert!(String::from_utf8_lossy(&web_check.stdout)
+        .contains("MINDVM-WEB CHECK: ALL 12 NEGATIVE VECTORS + CANONICAL QNAN PASSED"));
+
+    let web_ver = Command::new("node")
+        .args([
+            web_cli.to_str().unwrap(),
+            "verify",
+            dash_mapp_a.to_str().unwrap(),
+            "--pubkey",
+            &pubkey_hex,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        web_ver.status.success(),
+        "mindvm-web verify failed: {}",
+        String::from_utf8_lossy(&web_ver.stderr)
+    );
+
+    let tampered_dash = work.join("dash_tampered.mapp");
+    let mut tampered_bytes = dash_bytes_a.clone();
+    let mid = tampered_bytes.len() / 2;
+    tampered_bytes[mid] ^= 0x01;
+    fs::write(&tampered_dash, &tampered_bytes).unwrap();
+    let web_ver_bad = Command::new("node")
+        .args([
+            web_cli.to_str().unwrap(),
+            "verify",
+            tampered_dash.to_str().unwrap(),
+            "--pubkey",
+            &pubkey_hex,
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(web_ver_bad.status.code(), Some(1));
+
+    // 4. Execute identical `dash_a.mapp` Turn 1 on `tools/mindvm` AND `tools/mindvm-web`:
+    //    assert bit-identical `P6` PPM framebuffer AND bit-identical `MIND-CKP` v4 `.car` v1 archive!
+    let dash_docs = work.join("dash_docs");
+    let dash_out_host = work.join("dash_out_host");
+    let dash_out_web = work.join("dash_out_web");
+    fs::create_dir_all(&dash_docs).unwrap();
+    fs::create_dir_all(&dash_out_host).unwrap();
+    fs::create_dir_all(&dash_out_web).unwrap();
+    fs::write(dash_docs.join("guide.txt"), b"PORTABLE-BYTECODE-V1\n").unwrap();
+
+    let host_dash_store = work.join("host_dash_t1.ckp");
+    let host_dash_ppm1 = work.join("host_dash_t1.ppm");
+    let host_dash_car1 = work.join("host_dash_t1.car");
+    let web_dash_ppm1 = work.join("web_dash_t1.ppm");
+    let web_dash_car1 = work.join("web_dash_t1.car");
+
+    let h_t1 = Command::new(&mindvm_bin)
+        .args([
+            "run",
+            dash_mapp_a.to_str().unwrap(),
+            "--dir",
+            &format!("docs={}:ro", dash_docs.display()),
+            "--dir",
+            &format!("out={}:rw", dash_out_host.display()),
+            "--store",
+            host_dash_store.to_str().unwrap(),
+            "--store-name",
+            "dash_state",
+            "--ui",
+            &format!("ppm={}", host_dash_ppm1.display()),
+            "--pubkey",
+            &pubkey_hex,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        h_t1.status.success(),
+        "host dash Turn 1 failed: {}",
+        String::from_utf8_lossy(&h_t1.stderr)
+    );
+    let h_exp = Command::new(&mindvm_bin)
+        .args([
+            "export-car",
+            host_dash_store.to_str().unwrap(),
+            host_dash_car1.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(h_exp.status.success());
+
+    let w_t1 = Command::new("node")
+        .args([
+            web_cli.to_str().unwrap(),
+            "run",
+            dash_mapp_a.to_str().unwrap(),
+            "--dir",
+            &format!("docs={}:ro", dash_docs.display()),
+            "--dir",
+            &format!("out={}:rw", dash_out_web.display()),
+            "--store-name",
+            "dash_state",
+            "--out-car",
+            web_dash_car1.to_str().unwrap(),
+            "--ppm",
+            web_dash_ppm1.to_str().unwrap(),
+            "--pubkey",
+            &pubkey_hex,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        w_t1.status.success(),
+        "mindvm-web dash Turn 1 failed: {}",
+        String::from_utf8_lossy(&w_t1.stderr)
+    );
+
+    assert_eq!(
+        fs::read(&host_dash_ppm1).unwrap(),
+        fs::read(&web_dash_ppm1).unwrap(),
+        "host mindvm and mindvm-web Turn 1 P6 PPM UI framebuffers must be byte-for-byte identical"
+    );
+    assert_eq!(
+        fs::read(&host_dash_car1).unwrap(),
+        fs::read(&web_dash_car1).unwrap(),
+        "host mindvm and mindvm-web Turn 1 MIND-CKP format-4 CAR v1 archives must be byte-for-byte identical"
+    );
+    assert_eq!(
+        fs::read(dash_out_host.join("dash_turn.txt")).unwrap(),
+        b"MA_DASH_TURN=1 BAR=36\n"
+    );
+    assert_eq!(
+        fs::read(dash_out_web.join("dash_turn.txt")).unwrap(),
+        b"MA_DASH_TURN=1 BAR=36\n"
+    );
+
+    // 5. Cross-runtime `MIND-CKP` v4 CAR checkpoint migration:
+    //    `tools/mindvm` Turn 1 `.car` -> `tools/mindvm-web` Turn 2 -> `.car` -> `tools/mindvm` Turn 3!
+    let web_dash_car2 = work.join("web_dash_t2.car");
+    let web_dash_ppm2 = work.join("web_dash_t2.ppm");
+    let w_t2 = Command::new("node")
+        .args([
+            web_cli.to_str().unwrap(),
+            "run",
+            dash_mapp_a.to_str().unwrap(),
+            "--dir",
+            &format!("docs={}:ro", dash_docs.display()),
+            "--dir",
+            &format!("out={}:rw", dash_out_web.display()),
+            "--store-name",
+            "dash_state",
+            "--in-car",
+            host_dash_car1.to_str().unwrap(),
+            "--out-car",
+            web_dash_car2.to_str().unwrap(),
+            "--ppm",
+            web_dash_ppm2.to_str().unwrap(),
+            "--pubkey",
+            &pubkey_hex,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        w_t2.status.success(),
+        "mindvm-web dash Turn 2 from host CAR failed: {}",
+        String::from_utf8_lossy(&w_t2.stderr)
+    );
+    assert_eq!(
+        fs::read(dash_out_web.join("dash_turn.txt")).unwrap(),
+        b"MA_DASH_TURN=2 BAR=72\n"
+    );
+
+    let host_dash_store3 = work.join("host_dash_t3.ckp");
+    let h_imp = Command::new(&mindvm_bin)
+        .args([
+            "import-car",
+            web_dash_car2.to_str().unwrap(),
+            host_dash_store3.to_str().unwrap(),
+            "--name",
+            "dash_state",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        h_imp.status.success(),
+        "host import-car from mindvm-web CAR failed: {}",
+        String::from_utf8_lossy(&h_imp.stderr)
+    );
+    let h_t3 = Command::new(&mindvm_bin)
+        .args([
+            "run",
+            dash_mapp_a.to_str().unwrap(),
+            "--dir",
+            &format!("docs={}:ro", dash_docs.display()),
+            "--dir",
+            &format!("out={}:rw", dash_out_host.display()),
+            "--store",
+            host_dash_store3.to_str().unwrap(),
+            "--store-name",
+            "dash_state",
+            "--pubkey",
+            &pubkey_hex,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        h_t3.status.success(),
+        "host dash Turn 3 from mindvm-web CAR failed: {}",
+        String::from_utf8_lossy(&h_t3.stderr)
+    );
+    assert_eq!(
+        fs::read(dash_out_host.join("dash_turn.txt")).unwrap(),
+        b"MA_DASH_TURN=3 BAR=108\n"
+    );
+
     let _ = fs::remove_dir_all(&work);
+}
+
+#[test]
+fn mindc_compiler_negative_and_multi_turn_selftests() {
+    let results = mindc::verify_mindc_selftests().expect("mindc selftests");
+    assert_eq!(results.len(), 6);
 }

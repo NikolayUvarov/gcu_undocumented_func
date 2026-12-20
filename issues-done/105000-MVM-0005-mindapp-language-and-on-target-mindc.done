@@ -1,0 +1,41 @@
+# 105000-MVM-0005 — Imperative `MindApp` (`.ma`) language and native on-target `mindc.elf` compiler — done
+
+**Type:** compiler, language & on-target tool (`mindvm/src/mindc/`, `mindc/`, `tools/mindvm/`, `02_build.sh`) · **Owner:** `MVM` · **Priority:** P2 · **Status:** done (2026-12-20) · **Blocked by:** — · **Main task:** [105000](../issues/105000-portable-application-bytecode-and-language.md) · **Roadmap:** tracks E (component runtime) and G (user services); [RFC 002](../constitution/EN/RFC_002_MindVM_and_MindApp_v0.1.md) · **Constitution:** MC-3.1, MC-3.7, MC-5.1, MC-6.10–6.12, MC-11.1, MC-12.1–12.5
+
+## Problem
+
+Stage `V2` (Path B) of [RFC 002](../constitution/EN/RFC_002_MindVM_and_MindApp_v0.1.md) requires an ergonomic, statically typed imperative application language (`MindApp`, `.ma`) and a deterministic `#![no_std]` compiler (`mindc`) capable of compiling multi-file `.ma` applications directly into verified `.mapp` v1 packages inside MIND Core (`mindc.elf` on `x86_64` and `aarch64`) in milliseconds without `mbuildd`, LLVM, or network access, while enforcing zero ambient authority (`MC-3.1`), bounded call stacks (`MC-5.1`), and content-addressed `@state` `SchemaID` persistence (`MC-6.10`–`6.12`).
+
+## Plan
+
+1. Implement a `#![no_std]` + `alloc`, `#![forbid(unsafe_code)]`, zero-third-party-crate compiler core (`mindvm/src/mindc/{mod,ast,lexer,parser,checker,codegen}.rs`) shared identically between `mindc.elf` and `tools/mindvm`:
+   - Multi-file `import "<module>.ma"` resolution (refusing `..`, `/`, `\`, and import cycles);
+   - Explicit capability declarations (`require console`, `require files "<alias>" ro|rw`, `require ui`, `require store`, `require net`, `require clock`) mapped directly to `.mapp` Section `0x01` `MappNeed` descriptors, refusing undeclared capability calls (`MC-N01`) and mutable globals (`MC-N02`) at compile time (`MC-3.1`);
+   - Strong static type checker (`i32`, `i64`, `f32`, `f64`, `bool`, `str`, `bytes`, `[u8; N]`, value `struct`s, `@state(version = V) struct` deriving `mapp1:<sha256>` `SchemaID` and prohibiting capability/slice leaks `MC-N03`, `let` immutability `MC-N05`, call-graph recursion rejection `MC-N04`, and `file:line:col` diagnostics);
+   - Built-in standard prelude (`std::{console,fs,ckp,ui,net,clock,cap,fmt,math}`) and direct `.mapp` v1 emitter (`mind.wasm.component` v1.1 `app-fp`, zero WASI imports).
+2. Create native `#![no_std]` `mindc/` (`mindc.elf`) with two-word `MINDREQ2` `.mind_request` note (`REQUEST_CONSOLE | REQUEST_FILES | REQUEST_OWN`, 32 MiB — zero network, socket, TLS, blockstore, window, or shell capabilities), register `"mindc:mindc:mindc.elf"` in `02_build.sh`, and expose `tools/mindvm compile` and `tools/mindvm check-ma` on the host.
+3. Ship multi-file example application `mindc/examples/{dashboard.ma,theme.ma,assets/banner.txt}` and verify deterministic host + on-target compilation (`x86_64` and `aarch64` QEMU) with live `stat caps` confirming zero network capabilities.
+
+## Acceptance criteria
+
+- [x] `mindc` (`mindvm/src/mindc/`) compiles `#![no_std]` under `#![forbid(unsafe_code)]` with zero third-party crates, refuses undeclared capability use (`MC-3.1`), mutable globals, capability leaks in `@state` (`MC-6.11`), recursion (`MC-5.1`), and immutable mutation with `file:line:col` diagnostics, and emits bit-for-bit reproducible `.mapp` v1 packages passing `mindvm verify`.
+- [x] `mindc.elf` runs natively inside MIND Core in QEMU (`x86_64` and `aarch64`), holds zero network/TLS/blockstore/window/shell capabilities (`stat caps`), compiles multi-file `dashboard.ma` (+ `theme.ma` + `assets/banner.txt`) into a `.mapp` v1 binary whose `ArtifactCID` and SHA-256 match host `tools/mindvm compile`, and `mindvm.elf` verifies and runs the resulting `.mapp` within declared fuel and memory budgets.
+
+## Resolution
+
+Implemented Stage `V2` `MindApp` (`.ma`) language and native `mindc.elf` on `agy/105000-MVM-stage-v2-v3-mindc-and-web` (2026-12-20):
+- **Shared `#![no_std]` compiler (`mindvm/src/mindc/`, `mindvm/src/wasm_builder.rs`):** lexer, recursive-descent + precedence-climbing parser, multi-file deterministic module loader, static type/capability/immutability/call-graph checker (`MC-N01`..`MC-N05`), `@state` `SchemaID` derivation, standard prelude (`std::{console,fs,ckp,ui,net,clock,cap,fmt,math}`), and direct Wasm 1.0 + `.mapp` v1 emitter.
+- **Native `mindc/` (`mindc.elf`) & host CLI (`tools/mindvm compile` / `check-ma`):** `#![no_std]` static-PIE binary requesting only `REQUEST_CONSOLE | REQUEST_FILES | REQUEST_OWN` (`MINDREQ2`), registered in `02_build.sh` (`x86_64` and `aarch64`), plus multi-file portable fixture `mindc/examples/{dashboard.ma,theme.ma,assets/banner.txt}`.
+- **Verification:**
+  - Host: `scripts/host_tests.sh` (`tests/mindvm_host.rs` unit selftests `MC-N01..MC-N05` + `MC-E2E` and CLI `compile` / `check-ma` reproducibility checks).
+  - QEMU (`x86_64` & `aarch64` `--suites mindvm`): verified live `stat caps` (`0` network/TLS/blockstore/window/shell slots), `mindc selftest`, bit-for-bit identical on-target compilation of `dashboard.ma`, and execution inside `mindvm.elf`.
+  - Honest scope (`MC-12.1`–`12.3`): host and QEMU tests cover the stated Linux host and `x86-64/QEMU-0` / `aarch64/QEMU-virt-0` virtual machines only; they are not formal proofs or physical board runs.
+
+## Related
+
+- [105000](../issues/105000-portable-application-bytecode-and-language.md) — Main task: `MindVM`, `.mapp`, and `MindApp`
+- [105000-MVM-0001](105000-MVM-0001-stage-v0-spec-and-negative-catalog.done) — Stage `V0` specification and negative catalog
+- [105000-MVM-0002](105000-MVM-0002-mindvm-core-and-mapp-v1-codec.done) — `mindvm_core` engine and `.mapp` v1 codec
+- [105000-MVM-0003](105000-MVM-0003-native-mindvm-elf-on-mind-core.done) — Native `mindvm.elf` on MIND Core
+- [105000-MVM-0004](105000-MVM-0004-host-runner-sdk-and-cross-os-verification.done) — Host `tools/mindvm` runner and `#![no_std]` Rust guest SDK
+- [105000-MVM-0006](105000-MVM-0006-mindvm-web-and-cross-runtime-checkpoints.done) — `tools/mindvm-web` browser runner and 4-target verification

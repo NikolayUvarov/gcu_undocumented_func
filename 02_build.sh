@@ -199,6 +199,7 @@ USER_CRATES=(
     "tgtxt:tgtxt:tgtxt.elf"
     "www:www:www.elf"
     "mindvm:mindvm:mindvm.elf"
+    "mindc:mindc:mindc.elf"
     "mast:mast:mast.elf"
     "msgd:msgd:msgd.elf"
     "efivar:efivar:efivar.elf"

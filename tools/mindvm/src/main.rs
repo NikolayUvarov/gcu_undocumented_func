@@ -24,6 +24,9 @@ use mindvm::mapp::{
     build_standalone_bundle, extract_standalone_bundle, hex32, parse_hex32, MappAsset,
     MappComponent, MappManifest, MappNeed, MappPackage, MappStateSchema,
 };
+use mindvm::mindc::{
+    check_entry, compile_entry_to_mapp, verify_mindc_selftests, CompileOptions, SourceLoader,
+};
 use mindvm::selftest::{
     build_bench_mapp, build_demo_stateful_mapp, verify_demo_and_marain_on_store,
     verify_negative_vectors_mv_n01_to_n12,
@@ -69,6 +72,8 @@ fn main() {
     }
 
     let code = match args[0].as_str() {
+        "compile" => cmd_compile(&args[1..]),
+        "check-ma" => cmd_check_ma(&args[1..]),
         "pack" => cmd_pack(&args[1..]),
         "unpack" => cmd_unpack(&args[1..]),
         "info" => cmd_info(&args[1..]),
@@ -93,6 +98,8 @@ fn main() {
 fn print_usage() {
     println!("mindvm 1.0 — cross-platform capability-sandboxed .mapp v1 runtime & bundler (RFC 002)");
     println!("Subcommands:");
+    println!("  mindvm compile <entry.ma> -o <out.mapp> [--asset vpath=file] [--sign-seed <64-hex>] [--build-key <key>]");
+    println!("  mindvm check-ma <entry.ma>");
     println!("  mindvm pack <entry.wasm> -o <out.mapp> [--app-id <id>] [--title <t>] [--entry-export <fn>] [--asset vpath=file] [--need bind:iface@maj:res:refuse|degrade] [--state-schema <ver>:<id>] [--sign-seed <64-hex>]");
     println!("  mindvm unpack <pkg.mapp> -o <out_dir>");
     println!("  mindvm info <pkg.mapp>");
@@ -1473,11 +1480,22 @@ fn cmd_check() -> i32 {
             return 1;
         }
     }
+    match verify_mindc_selftests() {
+        Ok(list) => {
+            for (id, desc) in &list {
+                println!("[PASS] {}: {}", id, desc);
+            }
+        }
+        Err(e) => {
+            eprintln!("[FAIL] mindc selftest: {}", e);
+            return 1;
+        }
+    }
     let mut store = MemBlockStore::new();
     match verify_demo_and_marain_on_store(&mut store, "host_live", "host_imp") {
         Ok(msg) => {
             println!("[PASS] E2E: {}", msg);
-            println!("MINDVM CHECK: ALL 12 NEGATIVE VECTORS + APP-FP V1.1 + MARAIN V1.0 PASSED");
+            println!("MINDVM CHECK: ALL 12 NEGATIVE VECTORS + MINDC + APP-FP V1.1 + MARAIN V1.0 PASSED");
             0
         }
         Err(e) => {
@@ -1485,6 +1503,144 @@ fn cmd_check() -> i32 {
             1
         }
     }
+}
+
+struct HostSourceLoader;
+
+impl SourceLoader for HostSourceLoader {
+    fn load_source(&mut self, path: &str) -> Result<String, String> {
+        fs::read_to_string(path).map_err(|e| format!("{}", e))
+    }
+}
+
+fn cmd_check_ma(args: &[String]) -> i32 {
+    if args.len() != 1 {
+        eprintln!("Usage: mindvm check-ma <entry.ma>");
+        return 2;
+    }
+    let mut loader = HostSourceLoader;
+    let normalized = args[0].replace('\\', "/");
+    match check_entry(&normalized, &mut loader) {
+        Ok(checked) => {
+            let state_txt = checked
+                .state_schema
+                .as_ref()
+                .map_or_else(|| "NONE".to_string(), |s| format!("v{}:{}", s.version, s.schema_id));
+            println!(
+                "MINDC CHECKED {} APP={} MODULES={} FUNCS={} NEEDS={} STATE={}",
+                args[0],
+                checked.app_id,
+                checked.module_count,
+                checked.funcs.len(),
+                checked.required_needs.len(),
+                state_txt
+            );
+            0
+        }
+        Err(e) => {
+            eprintln!("mindc refused: {}", e);
+            1
+        }
+    }
+}
+
+fn cmd_compile(args: &[String]) -> i32 {
+    if args.is_empty() {
+        eprintln!("Usage: mindvm compile <entry.ma> -o <out.mapp> [--asset vpath=file] [--sign-seed <64-hex>] [--build-key <key>]");
+        return 2;
+    }
+    let entry_path = args[0].replace('\\', "/");
+    let mut out_path: Option<PathBuf> = None;
+    let mut opts = CompileOptions {
+        build_key: "tools/mindvm-mindc@1.0".to_string(),
+        ..CompileOptions::default()
+    };
+
+    let mut i = 1usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-o" | "--output" => {
+                let Some(p) = args.get(i + 1) else {
+                    eprintln!("mindvm compile: -o requires output .mapp path");
+                    return 2;
+                };
+                out_path = Some(PathBuf::from(p));
+                i += 2;
+            }
+            "--asset" => {
+                let Some(spec) = args.get(i + 1) else {
+                    eprintln!("mindvm compile: --asset expects vpath=/host/path");
+                    return 2;
+                };
+                let Some((vpath, hpath)) = spec.split_once('=') else {
+                    eprintln!("mindvm compile: invalid --asset `{}`", spec);
+                    return 2;
+                };
+                let data = match fs::read(hpath) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        eprintln!("mindvm compile: cannot read asset `{}`: {}", hpath, e);
+                        return 1;
+                    }
+                };
+                opts.assets.push((vpath.to_string(), data));
+                i += 2;
+            }
+            "--sign-seed" => {
+                let Some(seed) = args.get(i + 1).and_then(|s| parse_hex32(s)) else {
+                    eprintln!("mindvm compile: --sign-seed expects 64-hex seed");
+                    return 2;
+                };
+                opts.sign_seed = Some(seed);
+                i += 2;
+            }
+            "--build-key" => {
+                let Some(k) = args.get(i + 1) else {
+                    eprintln!("mindvm compile: --build-key expects string");
+                    return 2;
+                };
+                opts.build_key = k.clone();
+                i += 2;
+            }
+            other => {
+                eprintln!("mindvm compile: unknown option `{}`", other);
+                return 2;
+            }
+        }
+    }
+
+    let Some(out_file) = out_path else {
+        eprintln!("mindvm compile: -o <out.mapp> is required");
+        return 2;
+    };
+
+    let t0 = Instant::now();
+    let mut loader = HostSourceLoader;
+    let rep = match compile_entry_to_mapp(&entry_path, &mut loader, &opts) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("mindc refused: {}", e);
+            return 1;
+        }
+    };
+    let compile_us = t0.elapsed().as_micros();
+
+    if let Err(e) = fs::write(&out_file, &rep.mapp_bytes) {
+        eprintln!("mindvm compile: cannot write `{}`: {}", out_file.display(), e);
+        return 1;
+    }
+    println!(
+        "MINDC COMPILED {} -> {} APP={} MODULES={} FUNCS={} BYTES={} US={} CID={}",
+        args[0],
+        out_file.display(),
+        rep.app_id,
+        rep.module_count,
+        rep.func_count,
+        rep.mapp_bytes.len(),
+        compile_us,
+        rep.artifact_cid_hex
+    );
+    0
 }
 
 fn cmd_bench() -> i32 {

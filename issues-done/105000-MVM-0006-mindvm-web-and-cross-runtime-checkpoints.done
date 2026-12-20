@@ -1,0 +1,39 @@
+# 105000-MVM-0006 — Standalone browser/WebAssembly runner `tools/mindvm-web` and four-target cross-runtime checkpoint verification — done
+
+**Type:** browser/WebAssembly runner, cross-runtime parity & docs (`tools/mindvm-web/`, `tests/mindvm_host.rs`, `tests/qemu_smoke.py`, `docs/mvm/`) · **Owner:** `MVM` · **Priority:** P2 · **Status:** done (2026-12-20) · **Blocked by:** — · **Main task:** [105000](../issues/105000-portable-application-bytecode-and-language.md) · **Roadmap:** tracks E (component runtime) and G (user services); [RFC 002](../constitution/EN/RFC_002_MindVM_and_MindApp_v0.1.md) · **Constitution:** MC-3.1, MC-3.7, MC-5.1, MC-6.10–6.12, MC-11.1, MC-12.1–12.5
+
+## Problem
+
+Stage `V3` of [RFC 002](../constitution/EN/RFC_002_MindVM_and_MindApp_v0.1.md) and the cross-platform acceptance criteria of [105000](../issues/105000-portable-application-bytecode-and-language.md) require:
+1. A zero-third-party-dependency browser and headless Node.js WebAssembly runner (`tools/mindvm-web/`) capable of verifying and executing unmodified `.mapp` v1 packages over standard `WebAssembly.instantiate`, enforcing all `MV-N01`..`MV-N12` negative rules (including instruction fuel, call-depth ceiling, memory-page ceiling, and canonical quiet-NaNs `0x7fc0_0000` / `0x7ff8_0000_0000_0000`), rendering `mind:ui@1.0` 2D `UiCanvas` commands onto HTML5 `<canvas>` and `P6` PPM, and exporting/importing byte-exact `MIND-CKP` format-4 + `MRN-ST01` CAR v1 checkpoints;
+2. End-to-end verification that one identical `.mapp` binary executes without recompilation across all four targets (`tools/mindvm`, `tools/mindvm-web`, MIND Core `x86_64`, and MIND Core `aarch64`) producing identical UI framebuffer SHA-256 hashes and migrating `MIND-CKP` format-4 CAR v1 checkpoints seamlessly across runtimes;
+3. Synchronized bilingual specification updates (`docs/mvm/README.md` and `docs/mvm/README_RU.md`, `MC-12.5`) recording implemented guarantees and honest `MC-12.1`–`12.3` non-attestation boundaries.
+
+## Plan
+
+1. Implement `tools/mindvm-web/{mindvm.js,index.html,style.css,cli.mjs}` with zero third-party dependencies:
+   - Pure-JS SHA-256, SHA-512, RFC 8032 Ed25519 verifier, `.mapp` v1 section parser, and `MC-12.4` explicit version refusal;
+   - Single-pass Wasm 1.0 validator and Wasm-to-Wasm deterministic instrumenter enforcing WASI/import rejection (`MV-N01`..`N02`), instruction fuel (`MV-N09`), memory ceiling (`MV-N10`), call-depth ceiling (`MV-N11`), and canonical quiet-NaN normalization (`0x7fc0_0000` / `0x7ff8_0000_0000_0000`);
+   - Generational `(generation << 32) | slot` `HostCapTable` (`MV-N05`..`N08`), VFS path/symlink/`:ro` confinement (`MV-N12`), 5x7 `UiCanvas` (`<canvas>` + `P6` PPM + TUI), and `MIND-CKP` format-4 + `MRN-ST01` CAR v1 codec.
+2. Extend `tests/mindvm_host.rs` and `tests/qemu_smoke.py` (`--suites mindvm`) to verify `mindvm-web` `MV-N01`..`MV-N12`, byte-identical `P6` PPM framebuffer SHA-256 across all four targets, and multi-hop `MIND-CKP` format-4 CAR v1 checkpoint migration (`tools/mindvm` <-> `tools/mindvm-web` -> MIND Core `SLOT_BLOCKSTORE` `mindvm.elf`).
+3. Update bilingual `docs/mvm/README.md` and `docs/mvm/README_RU.md` (`MC-12.5`) and `issues/105000-portable-application-bytecode-and-language.md`.
+
+## Acceptance criteria
+
+- [x] `node tools/mindvm-web/cli.mjs check` deterministically passes all `MV-N01`..`MV-N12` negative vectors plus canonical quiet-NaN (`0x7fc0_0000` / `0x7ff8_0000_0000_0000`) verification with zero third-party packages.
+- [x] One identical `.mapp` binary (`mindc/examples/dashboard.ma` -> `3,933`-byte unsigned / `4,029`-byte Ed25519-signed `dash.mapp`) executes without recompilation on `tools/mindvm`, `tools/mindvm-web`, MIND Core `x86_64` (QEMU), and MIND Core `aarch64` (QEMU) with byte-identical `160x96` `P6` PPM framebuffer SHA-256, and `MIND-CKP` format-4 CAR v1 checkpoints migrate cleanly across `tools/mindvm`, `tools/mindvm-web`, and MIND Core `mindvm.elf` (`blocks import --check`).
+- [x] Bilingual `docs/mvm/README.md` and `docs/mvm/README_RU.md` document Stages `V2` and `V3` and record what remains unimplemented (`MC-12.1`–`12.5`).
+
+## Resolution
+
+Implemented `tools/mindvm-web/` and four-target cross-runtime verification on `agy/105000-MVM-stage-v2-v3-mindc-and-web` (2026-12-20):
+- **`tools/mindvm-web/{mindvm.js,index.html,style.css,cli.mjs}`:** zero-third-party-dependency browser `<canvas>` + Node.js runner with pure-JS RFC 8032 Ed25519 verification, single-pass Wasm deterministic fuel/depth/memory/qNaN instrumenter, generational `HostCapTable`, `UiCanvas` (`<canvas>` / `P6` PPM / TUI), and byte-exact `MIND-CKP` v4 + `MRN-ST01` CAR v1 checkpoint export/import.
+- **Cross-runtime verification (`tests/mindvm_host.rs`, `tests/qemu_smoke.py` `--suites mindvm`) & bilingual docs (`docs/mvm/README{,_RU}.md`):** verified identical `.mapp` SHA-256, identical `P6` PPM framebuffer SHA-256 (`5568d62b7552f7b1...`), and lossless `MIND-CKP` v4 CAR v1 state migration across `tools/mindvm`, `tools/mindvm-web`, MIND Core `x86_64` QEMU, and MIND Core `aarch64` QEMU.
+- **Honest scope (`MC-12.1`–`12.3`):** tests cover Linux host (Rust + Node.js WebAssembly engine) and `x86-64/QEMU-0` / `aarch64/QEMU-virt-0` virtual machines only; physical hardware board runs, interactive desktop browser GUI automation, optional Stage `V4` baseline AOT (`264-KRN-0357`), and optional `APP`/`UPD`/`AGT` convenience hooks are not claimed.
+
+## Related
+
+- [105000](../issues/105000-portable-application-bytecode-and-language.md) — Main task: `MindVM`, `.mapp`, and `MindApp`
+- [105000-MVM-0001](105000-MVM-0001-stage-v0-spec-and-negative-catalog.done) — Stage `V0` specification and negative catalog
+- [105000-MVM-0004](105000-MVM-0004-host-runner-sdk-and-cross-os-verification.done) — Host `tools/mindvm` runner and `#![no_std]` Rust guest SDK
+- [105000-MVM-0005](105000-MVM-0005-mindapp-language-and-on-target-mindc.done) — `MindApp` (`.ma`) language and native on-target `mindc.elf`
