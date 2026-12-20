@@ -325,6 +325,17 @@ impl Station {
         self.state = State::Off;
     }
 
+    /// The radio's driver ended, or it answered nothing for long (100005-NET-0131): nothing the station sends or hears
+    /// comes through, so it withdraws the link, a join or a scan without a word to the network and forgets the keys. The
+    /// state it withdrew, if any.
+    pub fn gone(&mut self) -> Option<State> {
+        let was = self.state;
+        let reason = match was { State::Joined | State::Joining => Reason::Lost, State::Scanning => Reason::NoAnswer, State::Off | State::Failed => return None };
+        self.join = None;
+        self.fail(reason);
+        Some(was)
+    }
+
     /// Timers: the next channel of a scan, an unanswered step, a silent network, a rejoin.
     pub fn tick(&mut self, now: u64, out: &mut Out, tx: &mut [u8]) -> Result<(), Error> {
         if let Some((index, until)) = self.scanning {

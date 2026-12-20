@@ -641,3 +641,46 @@ fn paired_join_skips_stronger_passive_peers_and_does_not_query_keys_when_blocked
     assert_eq!((radio.joins[0].1, radio.joins[0].2), (ap(3), 8));
     assert_eq!(keys.asked.len(), 1);
 }
+
+#[test]
+fn a_gone_radio_withdraws_the_link_a_join_and_a_scan_without_calling_it() {
+    // 100005-NET-0131 (MOB's A110): the driver ended after the lease and no link-down came; the station withdraws it.
+    let mut radio = Fake::default();
+    let mut k = keys(&[b"HOME"]);
+    let mut s = joined(&mut radio, &mut k);
+    radio.busy = 3;
+    s.send(&ethernet(OWN, 60, 1), 300, &mut radio).unwrap();
+    assert_eq!(s.holding(), 1);
+    let (leaves, sent) = (radio.leaves, radio.sent.len());
+    assert_eq!(s.gone(), Some(State::Joined));
+    assert_eq!((s.state(), s.reason(), s.network().is_none()), (State::Failed, Reason::Lost, true));
+    assert_eq!((s.holding(), s.dropped()), (0, 1), "the frame held for the gone radio is dropped");
+    assert_eq!((radio.leaves, radio.sent.len()), (leaves, sent), "the gone radio is not called");
+    assert_eq!(s.send(&ethernet(OWN, 60, 2), 301, &mut radio), Err(Error::NoDevice));
+    assert!(!s.deliver(&ethernet([7; 6], 60, 1)));
+    assert_eq!(s.gone(), None, "withdrawn once");
+    // No rejoin of its own over the gone radio, and a late link-up is not the station's.
+    assert_eq!(s.tick(300 + REJOIN_MS + 1, &mut radio, &mut k), Note::None);
+    assert_eq!(s.event(&event(Happened::LinkUp, ap(1), 6, Cause::None, 0), 400, &mut radio), Note::Unasked(ap(1)));
+    // A join under way.
+    let mut s = scanned(&mut radio, vec![heard(1, b"HOME", 6, 50, wpa2())]);
+    s.join_avoiding(b"HOME", Some(Secret::Kept), &[], 100, &mut radio, &mut k).unwrap();
+    assert_eq!(s.gone(), Some(State::Joining));
+    assert_eq!((s.state(), s.reason()), (State::Failed, Reason::Lost));
+    assert_eq!(s.tick(100 + JOIN_MS + 1, &mut radio, &mut k), Note::None, "no join without an answer left to give up");
+    // A lost network waiting for its rejoin.
+    let mut s = joined(&mut radio, &mut k);
+    s.event(&event(Happened::LinkDown, ap(1), 6, Cause::Lost, 0), 300, &mut radio);
+    assert_eq!(s.gone(), Some(State::Joining));
+    let joins = radio.joins.len();
+    assert_eq!(s.tick(300 + REJOIN_MS + 1, &mut radio, &mut k), Note::None);
+    assert_eq!(radio.joins.len(), joins, "no rejoin over the gone radio");
+    // A scan: ended with no answer.
+    let mut s = station(&mut radio);
+    s.scan(0, &mut radio).unwrap();
+    assert_eq!(s.gone(), Some(State::Scanning));
+    assert_eq!((s.state(), s.reason()), (State::Failed, Reason::NoAnswer));
+    assert_eq!(s.tick(SCAN_MS + 1, &mut radio, &mut k), Note::None);
+    // Nothing under way: nothing to withdraw.
+    assert_eq!(station(&mut radio).gone(), None);
+}

@@ -500,14 +500,21 @@ impl Wlan {
     fn watch(&mut self, now: u64) -> bool {
         let ended = DRIVER_ENDED.swap(false, Ordering::Relaxed);
         if !self.radio { return false; }
-        if ended && self.again.is_none() { self.again = Some(Again::Ended); }
+        if ended {
+            self.withdraw(format_args!("THE RADIO'S DRIVER ENDED"));
+            if self.again.is_none() { self.again = Some(Again::Ended); }
+        }
         let fresh = FRESH.load(Ordering::Relaxed);
-        if fresh != 0 && self.again.is_none() { self.again = Some(Again::Fresh(fresh, RADIO_PID.load(Ordering::Relaxed))); }
+        if fresh != 0 {
+            self.withdraw(format_args!("ANOTHER PID ANSWERED, A FRESH DRIVER"));
+            if self.again.is_none() { self.again = Some(Again::Fresh(fresh, RADIO_PID.load(Ordering::Relaxed))); }
+        }
         let answered = ANSWERED.load(Ordering::Relaxed);
         if ended || fresh != 0 || now.saturating_sub(answered) >= RADIO_SILENT_MS {
             self.radio_lost();
         }
         if now.saturating_sub(answered) >= RADIO_SILENT_MS {
+            self.withdraw(format_args!("THE RADIO HAS NOT ANSWERED FOR {} S", now.saturating_sub(answered) / 1000));
             mind::println!("[WLAN] THE RADIO HAS NOT ANSWERED FOR {} S: ASKED AGAIN AS A NEW RADIO, THE STATION STARTS ANEW", now.saturating_sub(answered) / 1000);
             self.radio = false;
             self.restarted = None;
@@ -524,6 +531,15 @@ impl Wlan {
             self.again = Some(Again::Stalled);
         }
         false
+    }
+
+    // 100005-NET-0131: a radio whose driver ended, that another PID answers, or that answered nothing for RADIO_SILENT_MS
+    // sends no event that the link went down, so the station withdraws it itself and the stack finds no link at its next
+    // ask. A busy answer is an answer, and one late call is not silence. Said once, when something was withdrawn.
+    fn withdraw(&mut self, why: core::fmt::Arguments) {
+        let was = match self.full.as_mut() { Some(full) => full.gone(), None => self.station.gone() };
+        let what = match was { Some(State::Joined) => "THE LINK", Some(State::Joining) => "THE JOIN", Some(State::Scanning) => "THE SCAN", _ => return };
+        mind::println!("[WLAN] {} WITHDRAWN: {}, NO EVENT OF ITS WILL SAY SO", what, why);
     }
 
     // Before a tune of a radio the station tuned: whether it restarted, as a tune would set a channel and hide it.
