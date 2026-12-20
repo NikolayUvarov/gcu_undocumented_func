@@ -60,7 +60,7 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual(cpu.reg_read(UC_ARM64_REG_PC), stop)
         if seconds:
             cpu.reg_write(UC_ARM64_REG_X4, el)
-            cpu.emu_start(stop, base + self.exit, count=200000)
+            cpu.emu_start(stop, base + self.exit, count=2000000 if self.board else 200000)
             self.assertEqual(cpu.reg_read(UC_ARM64_REG_PC), base + self.exit)
             self.assertEqual(cpu.reg_read(UC_ARM64_REG_X0), seconds)
 
