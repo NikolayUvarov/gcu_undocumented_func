@@ -1,6 +1,6 @@
 # 100005-MOB-0048 — Effector on the POCO C40, from a Live heartbeat to an acknowledged signed trial
 
-**Type:** tooling, device integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-20, signed USB trials confirmed) · **Blocked by:** [100005-MOB-0057](100005-MOB-0057-poco-station.md) for wireless acceptance · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-6.5, MC-12.1, MC-12.3
+**Type:** tooling, device integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-20, signed USB trials confirmed) · **Blocked by:** [100005-MOB-0057](100005-MOB-0057-poco-station.md) for wireless acceptance and [NET provider loss](requests-NET.md#loss-of-a-joined-fullmac-provider-on-poco-a110-mob-2026-12-20) · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-6.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -76,3 +76,5 @@ card 2 lease, route and accepted heartbeat without USB during that trial.
 received a real Wi-Fi lease but the driver stopped before USB was
 withdrawn. Reject the stale route in the updater. Require fresh
 keys and a lease after a station stop, restart or loss.
+
+The updater tests at ee8884479 passed 12 cases. Replaying the A110 journal up to USB restoration rejected the stale card 2 route. The full journal passed the card 0 check.
