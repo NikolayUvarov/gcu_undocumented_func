@@ -5,7 +5,7 @@ import struct
 import sys
 import zlib
 
-from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_MEM_WRITE, UC_PROT_WRITE, UC_HOOK_MEM_READ, UC_HOOK_CODE, UC_PROT_READ
+from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_MEM_READ, UC_HOOK_CODE, UC_PROT_READ
 from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_X4, UC_ARM64_REG_PC
 
 import build
@@ -22,41 +22,50 @@ def exercise(code, tree, expected, offsets, *, d=15, frames=None, waker=0, sre=1
     cpu.mem_map(dt, (len(tree) + 4095) & ~4095, UC_PROT_READ)
     cpu.mem_write(dt, tree)
     cpu.mem_map(dist, 65536, UC_PROT_READ)
-    cpu.mem_map(redist, 1048576, UC_PROT_READ)
     cpu.mem_write(dist + 4, struct.pack('<I', d))
-    for off, value in (frames or {0: 16}).items():
-        cpu.mem_write(redist + off + 8, struct.pack('<Q', value))
-        cpu.mem_write(redist + off + 20, struct.pack('<I', waker))
-    reads, writes = [], []
+    reads, writes, errors = [], [], []
     mask = 1 << 19
     gate = enables
+    pending = redist + 0x10200
     if ppi:
-        cpu.mem_protect(redist + 0x10000, 4096, UC_PROT_READ | UC_PROT_WRITE)
         cpu.mem_write(dist, struct.pack("<I", dist_ctl))
-        cpu.mem_write(redist + 4, struct.pack("<I", iid))
-        cpu.mem_write(redist + 0x10300, struct.pack("<I", active))
-        cpu.mem_write(redist, struct.pack("<I", 8 if rwp else 0))
-        def store(vm, op, address, width, value, data):
+        mmio = {0: 8 if rwp else 0, 4: iid, 8: 16, 12: 0, 20: 0, 0x10300: active, 0x10200: initial}
+
+        def read(vm, address, width, data):
+            if address == 0x10100:
+                return gate | (1 if altered and gate & mask else 0)
+            if address not in mmio:
+                errors.append(("read", address))
+            return mmio.get(address, 0)
+
+        def store(vm, address, width, value, data):
             nonlocal gate
-            offset = address - redist - 0x10000
+            offset = address - 0x10000
             if width != 4 or value != mask or offset not in (0x100, 0x180, 0x280):
-                raise ValueError("unexpected controller write")
+                errors.append(("write", address, width, value))
+                return
             writes.append(offset)
             if offset == 0x100 and not reject:
                 gate |= mask
                 if busy_after:
-                    vm.mem_write(redist, struct.pack("<I", 8))
+                    mmio[0] = 8
             if offset == 0x180 and busy_after:
-                vm.mem_write(redist, bytes(4))
+                mmio[0] = 0
             if offset == 0x180 and not stuck:
                 gate &= ~mask
             if offset == 0x280:
-                vm.mem_write(pending, bytes(4))
-        cpu.hook_add(UC_HOOK_MEM_WRITE, store, begin=redist, end=redist+1048575)
+                mmio[0x10200] = 0
+        cpu.mmio_map(redist, 1048576, read, None, store, None)
+    else:
+        cpu.mem_map(redist, 1048576, UC_PROT_READ)
+        for off, value in (frames or {0: 16}).items():
+            cpu.mem_write(redist + off + 8, struct.pack('<Q', value))
+            cpu.mem_write(redist + off + 20, struct.pack('<I', waker))
+        cpu.mem_write(pending, struct.pack("<I", initial))
+        cpu.mem_write(pending - 0x100, struct.pack("<I", enables))
+
     def record(vm, op, address, width, value, data):
         reads.append((address, width))
-        if ppi and address == redist + 0x10100:
-            vm.mem_write(address, struct.pack("<I", gate | (1 if altered and gate & mask else 0)))
     cpu.hook_add(UC_HOOK_MEM_READ, record, begin=dist, end=redist + 1048575)
     registers = {0xd5380400: features << 24, 0xd53800a0: 0x80000000 | boot,
                  0xd53be000: 19200000, 0xd538cca0: sre, 0xd5381000: 0}
@@ -65,9 +74,12 @@ def exercise(code, tree, expected, offsets, *, d=15, frames=None, waker=0, sre=1
     pulse = 0
     ctl = int(enabled)
     cval = 651203
-    pending = redist + 0x10200
-    cpu.mem_write(pending, struct.pack("<I", initial))
-    cpu.mem_write(pending - 0x100, struct.pack("<I", enables))
+
+    def signal(vm, line):
+        if ppi:
+            mmio[0x10200] = line
+        else:
+            vm.mem_write(pending, struct.pack("<I", line))
 
     def sample(vm, addr, width, data):
         nonlocal pulse, ctl, cval
@@ -79,10 +91,10 @@ def exercise(code, tree, expected, offsets, *, d=15, frames=None, waker=0, sre=1
             if value == 1:
                 if cval != 892000 or (ppi and gate != enables | mask):
                     raise ValueError("wrong deadline")
-                vm.mem_write(pending, struct.pack("<I", pulses[pulse]))
+                signal(vm, pulses[pulse])
                 pulse += 1
             elif not latch:
-                vm.mem_write(pending, bytes(4))
+                signal(vm, 0)
         elif op == 0xd51be340:
             cval = value
         else:
@@ -101,6 +113,8 @@ def exercise(code, tree, expected, offsets, *, d=15, frames=None, waker=0, sre=1
     cpu.emu_start(base, stop - 4, count=100)
     cpu.reg_write(UC_ARM64_REG_X4, 4)
     cpu.emu_start(stop - 4, stop, count=2000000)
+    if errors:
+        raise RuntimeError(errors[:4])
     wanted = [] if offsets is None else [(dist + 4, 4)] + [(redist + i, 8 if i % 65536 == 8 else 4) for i in offsets]
     if pulses is not None:
         if (pulse, ctl, cval) != (len(pulses), int(enabled), 651203):
