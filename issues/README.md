@@ -268,8 +268,8 @@ Tracks work in parallel; open tracks can be taken now. Their codes, ranges, owne
 | [100005-MOB-0070](100005-MOB-0070-poco-panel-backlight.md) | POCO C40 paired boot and BOE backlight | `MOB` | P1 | Hardware and KRN/DRV review | H / 100005 |
 | [100005-MOB-0068](100005-MOB-0068-poco-touch-wcn.md) | POCO C40 enrolled SD with touch and optional WCN | `MOB` | P1 | KRN review and physical checks | H / 100005 |
 | [100005-MOB-0066](100005-MOB-0066-poco-enrolled-touch.md) | POCO C40 touch on an enrolled card | `MOB` | P1 | Physical panel and restart checks | H / 100005 |
-| [100005-MOB-0069](100005-MOB-0069-poco-panel-station.md) | POCO C40 touch and station in one signed slot | `MOB` | P1 | Local UZ selection, association and KRN review | H / 100005 |
-| [100005-MOB-0065](100005-MOB-0065-poco-station-service.md) | POCO C40 WCN station endpoint and boot order | `MOB` | P1 | MOB-0057 and MOB-0064 | H / 100005 |
+| [100005-MOB-0069](100005-MOB-0069-poco-panel-station.md) | POCO C40 touch and station in one signed slot | `MOB` | P1 | MOB-0057 peer mapping, association and KRN review | H / 100005 |
+| [100005-MOB-0065](100005-MOB-0065-poco-station-service.md) | POCO C40 WCN station endpoint and boot order | `MOB` | P1 | MOB-0057 peer mapping and hardware acceptance | H / 100005 |
 | [100005-MOB-0064](100005-MOB-0064-poco-enrolled-wcn.md) | POCO C40 optional WCN handoff on an enrolled card | `MOB` | P1 | Reviewed init grants and physical tests | H / 100005 |
 | [100005-MOB-0057](100005-MOB-0057-poco-station.md) | POCO C40 host-managed station behind wlanfm | `MOB` | P1 | 100005-MOB-0052, WMI and HTT transport | H / 100005 |
 | [100005-MOB-0055](100005-MOB-0055-poco-discovery.md) | POCO C40 check-only discovery through Effector | `MOB` | P1 | Remaining refusal and restart cases | H / 100005 |

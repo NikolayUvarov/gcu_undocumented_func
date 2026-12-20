@@ -364,3 +364,24 @@ empty keystore reply. A saved country, including 00, wins. The profile
 keeps channels 1, 6 and 11 passive and can select a peer on channel 8
 only. Read the driver's W8 TX count and join stage. The profile does
 not replace the B54 unit match, firmware rules or fresh power checks.
+
+## A100 reached peer creation on 2026-12-20 UTC
+
+The enrolled paired unit booted 9933fbea2 via USB, with the station
+change from 960ec7975. Effector accepted A100 at 16:28:39 UTC. BOOT0
+sequence 275 confirmed A with fallback B99. The bench camera showed
+the desktop. The retained package and first returned ring have SHA-256
+
+- `3e3e963352d29ab3a8c9fad086c3a55ad52657d9fd1c5628716340563d19d82f`
+- `dae421d33e7efc4022428729cf55db0478f98c6ddb1c1aeeedaee0bc14d748d2`
+
+The keystore returned no selected country. At 12.301 s W8 reported
+UZ RX 4 TX 1 ACCEPTED true. The station counted one transmit and three
+listen-only channels. The passive scan took 657 ms. During a remembered
+join, START and VDEV each reported 5 dBm and the statistic 10 half-dBm
+in 240 bytes. These are device reports. At 13.248 s the attempt ended
+after 257 ms with DEVICE MAP, then RESET REQUIRED. This precedes WPA2.
+The A100 trace does not distinguish PEER_CREATE submission, the first
+HTT notification, or the second. No evidence of an incorrect key, IP
+lease or wireless Effector session follows. For a new firmware session
+use a signed slot reboot. Never continue with a rejected mapping.

@@ -1,6 +1,6 @@
 # 100005-MOB-0065 — Connect the POCO C40 WCN station to wlan
 
-**Type:** integration · **Owner:** MOB (delegated KRN and NET blockers for review) · **Priority:** P1 · **Status:** in progress · **Blocked by:** 100005-MOB-0057 for device transport and 100005-MOB-0064 for independent radio input · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.3
+**Type:** integration · **Owner:** MOB (delegated KRN and NET blockers for review) · **Priority:** P1 · **Status:** in progress · **Blocked by:** 100005-MOB-0057 for peer mapping and physical association · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -76,3 +76,10 @@ option selects this default. An explicit keystore choice wins, including
 default. Keep passive survey results separate from eligible candidates.
 The driver must still match the unit, firmware, measured channel and
 power. No provisioning endpoint, new privilege or radio grant.
+
+### A100, 2026-12-20 UTC
+
+The [USB run](../docs/boards/poco-c40-wifi.md) confirmed slot A and
+showed the desktop with UZ RX 4 TX 1. A saved network reached MAP
+before the transport stopped. Confirm input, association and a wireless
+route separately. No profile was sent over the cable.

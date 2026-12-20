@@ -55,6 +55,20 @@ impl Queue {
     }
 }
 
+// Only transport metadata and validation results, never addresses, peer IDs or frame bytes.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct MapCheck {
+    pub phase: &'static str,
+    pub step: &'static str,
+    pub pipe: u8,
+    pub bytes: u16,
+    pub endpoint: u8,
+    pub flags: u8,
+    pub kind: u8,
+    pub detail: &'static str,
+    pub maps: u8,
+}
+
 pub struct Device<'a, I, D> {
     io: &'a mut I,
     dma: &'a mut D,
@@ -75,6 +89,7 @@ pub struct Device<'a, I, D> {
     failed: bool,
     prefer_htt: bool,
     stage: &'static str,
+    mapping: MapCheck,
     policy: Policy,
     channel: u8,
     check: Check,
@@ -90,13 +105,15 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
             || dma.base() > (1u64 << 32) - SURVEY_POOL_SIZE as u64 { return Err(Error::Transport); }
         let device = Self { base: dma.base(), io, dma, htc, queue, now, rx, sent, htt: 1,
             tx: Transmitter::new(), bank: false, started: false, up: false, ap: None, peers: [None; 2],
-            removing: false, failed: false, prefer_htt: false, stage: "IDLE", policy: Policy::world(), channel: 0, check: Check::default(), measured: None };
+            removing: false, failed: false, prefer_htt: false, stage: "IDLE", mapping: MapCheck::default(), policy: Policy::world(), channel: 0, check: Check::default(), measured: None };
         device.ready(1, 1024, 32, 1)?;
         device.ready(2, 0, 64, rx % 64)?;
         device.ready(3, 5120, 32, sent)?;
         device.queue.claimed = true;
         Ok(device)
     }
+
+    pub fn map_check(&self) -> MapCheck { self.mapping }
 
     fn ready(&self, pipe: usize, ring: usize, size: usize, slot: usize) -> Result<(), Error> {
         let ce = ce_base(pipe);
@@ -147,26 +164,36 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
         let (pipe, ring, size, slot, buf) = if htt { (1, 1024, 32, self.htt % 32, 49152) }
             else { (2, 0, 64, self.rx % 64, 8192 + (self.rx % 12) * BUF) };
         let ce = ce_base(pipe);
+        let mapping = self.stage == "MAP";
+        if mapping {
+            self.mapping = MapCheck { phase: self.mapping.phase, maps: self.mapping.maps, pipe: pipe as u8,
+                step: "RING", ..MapCheck::default() };
+        }
         self.ready(pipe, ring, size, slot)?;
         let producer = self.io.read32(ce + REG_SR_WR_INDEX) as usize;
         if producer >= size || self.io.read32(ce + REG_CURRENT_SRRI) as usize != slot { return Err(Error::Transport); }
         if producer == slot { return Ok(Incoming::Idle); }
+        if mapping { self.mapping.step = "DMA"; }
         let n = self.post(pipe, ring, size, slot, buf, 0)?;
+        if mapping { self.mapping.step = "HEADER"; self.mapping.bytes = n as u16; }
         if htt { self.htt = self.htt.wrapping_add(1); } else { self.rx = self.rx.wrapping_add(1); }
         for (i, block) in out[..n].chunks_mut(4).enumerate() {
             block.copy_from_slice(&self.dma.load(buf + 4 * i).to_le_bytes()[..block.len()]);
             self.dma.store(buf + 4 * i, 0);
         }
         let header = htc::FrameHeader::decode(&out[..n]).map_err(|_| Error::Transport)?;
+        if mapping { self.mapping.endpoint = header.endpoint_id; self.mapping.flags = header.flags; }
         if htc::HEADER_SIZE + header.payload_len as usize != n || if htt {
             header.endpoint_id != 2 || header.flags != 0
         } else { header.endpoint_id > 1 || header.flags & !htc::FLAG_HAS_TRAILER != 0 } { return Err(Error::Transport); }
+        if mapping { self.mapping.step = "HTC"; }
         let before = self.htc.credits(1);
         let event = self.htc.on_rx(&out[..n]).map_err(|_| Error::Transport)?;
         if self.htc.credits(1) > 1 { return Err(Error::Transport); }
         let incoming = match event {
             Event::TrailerOnly if before == 0 && self.htc.credits(1) == 1 => return Ok(Incoming::Idle),
             Event::Data { endpoint_id: 1, payload } if !htt => {
+                if mapping { self.mapping.step = "WMI"; }
                 let (id, mut tags) = WmiIter::parse(payload).map_err(|_| Error::Transport)?;
                 if matches!(id, 0x3a001 | 0x3a002) && (self.channel != 0 || self.stage != "COUNTRY") {
                     self.policy = Policy::default();
@@ -181,6 +208,10 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
                 Incoming::Wmi(payload.len())
             }
             Event::Data { endpoint_id: 2, payload } if htt => {
+                if mapping {
+                    self.mapping.step = "HTT";
+                    self.mapping.kind = payload.first().copied().unwrap_or_default();
+                }
                 if !self.htt_control(payload)? { return Ok(Incoming::Idle); }
                 Incoming::Htt(payload.len())
             }
@@ -194,19 +225,39 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
         let h = p.get(..4).ok_or(Error::Transport)?;
         let id = u16::from_le_bytes([h[2], h[3]]);
         match h[0] {
-            3 if h[1] == 0 && p.len() == 12 && id < 2048 && !self.removing
-                && self.ap.as_ref().is_some_and(|ap| ap == &p[4..10]) && p[10..] == [0; 2]
-                && !self.peer_id(id) => {
+            3 => {
+                let reject = if p.len() != 12 { "LENGTH" }
+                    else if h[1] != 0 { "VDEV" }
+                    else if id >= 2048 { "RANGE" }
+                    else if self.removing { "REMOVING" }
+                    else if !self.ap.as_ref().is_some_and(|ap| ap == &p[4..10]) { "PEER" }
+                    else if p[10..] != [0; 2] { "PADDING" }
+                    else if self.peer_id(id) { "DUPLICATE" }
+                    else if self.peers.iter().all(Option::is_some) { "FULL" }
+                    else { "" };
+                if !reject.is_empty() {
+                    if self.stage == "MAP" { self.mapping.detail = reject; }
+                    return Err(Error::Transport);
+                }
                 *self.peers.iter_mut().find(|entry| entry.is_none()).ok_or(Error::Transport)? = Some(id);
+                if self.stage == "MAP" { self.mapping.maps += 1; }
             }
             4 if h[1] == 0 && p.len() == 4 && self.removing => {
                 *self.peers.iter_mut().find(|entry| **entry == Some(id)).ok_or(Error::Transport)? = None;
             }
             5 if p.len() == 4 && (1..=64).contains(&h[1]) && self.peer_id(id >> 4) => {}
             6 if p.len() == 4 && h[1] == 0 && self.peer_id(id >> 4) => {}
-            0x15 if p.len() == 20 && h[1..4] == [0; 3] && p[4..8] == p[8..12] && p[12..16] == [0; 4] => {
-                let freq = u32::from_le_bytes(p[4..8].try_into().unwrap());
-                if self.channel != 0 && freq != 2407 + 5 * u32::from(self.channel) { return Err(Error::Transport); }
+            0x15 => {
+                let reject = if p.len() != 20 { "LENGTH" }
+                    else if h[1..4] != [0; 3] { "HEADER" }
+                    else if p[4..8] != p[8..12] { "CENTRE" }
+                    else if p[12..16] != [0; 4] { "SECOND" }
+                    else if self.channel != 0 && u32::from_le_bytes(p[4..8].try_into().unwrap()) != 2407 + 5 * u32::from(self.channel) { "CHANNEL" }
+                    else { "" };
+                if !reject.is_empty() {
+                    if self.stage == "MAP" { self.mapping.detail = reject; }
+                    return Err(Error::Transport);
+                }
             }
             7 => self.tx.complete(p).map_err(|_| Error::Transport)?,
             0x0b if p.len() == 28 && h[1] & 0x7f == 6 && self.peer_id(id) => {}
@@ -296,12 +347,15 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
         let mut buf = [0; 128];
         self.tune(channel, cap)?;
         self.stage = "MAP";
+        self.mapping = MapCheck { phase: "CREATE", step: "WMI", ..MapCheck::default() };
         self.started = true;
         self.ap = Some(ap);
         let n = wmi::station_peer(ap, true, &mut buf).map_err(|_| Error::Transport)?;
         self.command(&buf[..n])?;
         let start = (self.now)();
+        self.mapping.phase = "FIRST";
         while self.peers[0].is_none() { self.defer(true)?; self.wait(start)?; }
+        self.mapping.phase = "SECOND";
         // A second map can arrive for the same AP. The same check in read handles a later one.
         self.defer(true)
     }
