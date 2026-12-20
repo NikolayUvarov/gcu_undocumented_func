@@ -131,17 +131,48 @@ bus_after_cmd:
     mov     w21, #306
     cmp     w6, #600
     b.lo    bus_disable
-    cmp     w6, #852
+    mov     w21, #300
+    cmp     w6, #1200
+    b.hs    bus_disable
+    cmp     w6, #900
     b.lo    1f
-    sub     w21, w6, #294
+    sub     w6, w6, #300
+    mov     w21, #312
+    cmp     w6, #612
+    b.lo    bus_disable
+    mov     w21, #318
+    cmp     w6, #630
+    b.lo    bus_disable
+    mov     w21, #324
+    cmp     w6, #846
+    b.eq    bus_disable
+    mov     w21, #330
+    cmp     w6, #654
+    b.lo    bus_disable
+    mov     w21, #336
+    cmp     w6, #852
+    b.eq    bus_disable
+    mov     w21, #342
+    cmp     w6, #690
+    b.lo    bus_disable
+    mov     w21, #348
+    cmp     w6, #690
+    b.eq    bus_disable
+    mov     w21, #354
+    cmp     w6, #714
+    b.lo    bus_disable
+    mov     w21, #360
+    cmp     w6, #858
+    b.eq    bus_disable
+    mov     w21, #366
     b       bus_disable
 1:  mov     w21, #288
     cmp     w6, #810
     b.eq    bus_disable
-    mov     w21, #300
+    mov     w21, #372
     cmp     w6, #816
     b.eq    bus_disable
-    sub     w21, w6, #288
+    sub     w21, w6, #216
     .else
     /* Keep command results separate from bus errors and shorten long inhibit indications. */
     cmp     w21, #294

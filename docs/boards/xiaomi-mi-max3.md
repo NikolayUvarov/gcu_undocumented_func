@@ -1137,3 +1137,17 @@ Seven estimates gave 95.025 s (95.015 to 95.038). Closest is the
 90 s group. It combines early commands and restoration failures.
 This gives no evidence of a successful sector comparison. Preserve
 the command phase when a cleanup check fails.
+
+### Thirty-first RAM boot, select and status guards (2026-12-19 UTC start)
+
+On LEG9 29b36cbd3 passed 66 register tests, five repeated on
+the unpacked executable and seven wrapper/QEMU tests. Temporary
+--sdc2-sector image SHA-256
+`0fcf243fe502528729399bc11669f2b37607b7631bfcdd66bbd830fd086ad8cc`.
+The 23:55:46.065 request got OKAY at 23:55:46.202. Android mounted
+the card by 00:02:24 UTC the following day. All 1,985 paths and
+hashes matched at 00:03:15. Seven estimates gave 359.554 s (359.534
+to 359.559). This fits 354 s, inhibit at cleanup before CMD7. The
+code does not distinguish a slow completion from a protocol error.
+CMD13 and CMD17 are unreachable on this path. Add a bounded idle
+wait before each command and retain the precise stage on failure.

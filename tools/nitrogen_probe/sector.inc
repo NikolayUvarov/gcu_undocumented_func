@@ -16,7 +16,23 @@
 
     /* Keep a single response and a bounded CMD55/ACMD41 retry count. */
     .macro card_idle fail
-    ldrh    w13, [x25, #0x2c]
+    /* Command complete may precede the last clock edge. Keep output running while the lines settle. */
+    mov     w16, #0x100000
+    isb
+    mrs     x17, cntvct_el0
+1:  ldr     w13, [x25, #0x24]
+    orr     w6, w0, #0x1f00000
+    cmp     w13, w6
+    b.eq    2f
+    isb
+    mrs     x19, cntvct_el0
+    sub     x19, x19, x17
+    cmp     x19, x20
+    b.hs    \fail
+    subs    w16, w16, #1
+    b.ne    1b
+    b       \fail
+2:  ldrh    w13, [x25, #0x2c]
     cmp     w13, #7
     b.ne    \fail
     ldrb    w13, [x25, #0x29]
@@ -52,6 +68,7 @@ sector_pause:  pause_ms
     mov     w21, #630
     check_r1 ident_stop
     tbz     w13, #5, ident_stop
+    mov     w21, #846
     card_idle ident_stop
     issue   0x40020000, 0x2902, 636
     mov     w21, #654
@@ -67,6 +84,7 @@ sector_pause:  pause_ms
 sector_capacity:
     mov     w21, #666
     tbz     w13, #30, ident_stop
+    mov     w21, #852
     card_idle ident_stop
     issue   0, 0x209, 672
     mov     w21, #690
@@ -78,6 +96,7 @@ sector_capacity:
     b.ne    ident_stop
     and     w15, w13, #0xffff0000
     cbz     w15, ident_stop
+    mov     w21, #858
     card_idle ident_stop
     issue   w15, 0x71a, 720
     mov     w21, #738
