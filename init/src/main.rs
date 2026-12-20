@@ -117,7 +117,8 @@ const HOLDS: [&str; BOOT_IMAGES] = [
     "the POCO C40's ssi1 page and GPIO block page (U-Boot opened ssi1's clocks and pins); data/firmware/novatek/ read-only; input; optional orientation reader; polled",
     "POCO SC7A20: the I2C5 page prepared by U-Boot and the sensor-only display endpoint",
     "the flow of program unred (its lines and a proxy-only line's loopback listening grant); a TLS client with the right to the device certificate when tls runs; a read-only scope of data/unred/",
-    "POCO WCN: private radio input, passive Live survey or opt-in station endpoint on verified Live and enrolled slots",
+    // init.wit exposes the first 32 bytes. Slot 38 excludes the first and last 4 KiB of the 3 MiB + 8 KiB allocation.
+    "DMA 324K+3M RO 36:nodes 37/39:in; POCO WCN MMIO, 324 KiB pool, 3 MiB window of 3 MiB + 8 KiB in 38, read-only PLATFORM_NODES in 36 and inputs in 37 (6 MiB) and 39 (4 MiB), station endpoint or comparison reader only on their benches",
     "screen; process control; input; the serial line"];
 const CLIENT: u8 = CAP_WRITE | CAP_GRANT;
 // DMA buffer sizes of the drivers; the regions are minted once and survive driver restarts.
