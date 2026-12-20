@@ -20624,12 +20624,13 @@ def slow_radio_check(args):
             # 550-NET-0035 stage B: once the radio answers, the station's first scan listens for the country, and a join
             # meanwhile is refused as busy; so the check waits for the country the access point announces.
             require(vm.service_logs("wlan", "[WLAN] COUNTRY "), "[WLAN] COUNTRY UZ (NONE CHOSEN; ANNOUNCED BY 1 OF THE 1 ACCESS POINTS")
-            # Where the station's last scan missed the network, the join scans once by itself, then joins (550-APP-0098).
+            # Where the station's last scan missed the network, the join scans by itself, up to three times 3 s apart,
+            # then joins (550-APP-0098, 550-APP-0251): the last scan it made heard the network.
             join = "wifi join MIND-TEST --passphrase-file data/wifijoin.txt"
             joined = front_command(vm, join, 90)  # with a join's wait (60 s at most in wifi)
             require(joined, "[WIFI] JOINED MIND-TEST 02:00:00:57:4C:A0 CHANNEL 6")
-            scan = re.search(r"\[WIFI\] THE LAST SCAN DID NOT HEAR MIND-TEST: SCANNED, \d+ ACCESS POINTS, (IT AMONG THEM|NOT IT)", joined)
-            assert scan is None or scan.group(1) == "IT AMONG THEM", joined
+            scans = re.findall(r"\[WIFI\] (?:THE LAST SCAN DID NOT HEAR MIND-TEST: SCANNED|NOT HEARD YET MIND-TEST: SCAN [23] OF 3), \d+ ACCESS POINTS, (IT AMONG THEM|NOT IT)", joined)
+            assert not scans or scans[-1] == "IT AMONG THEM", joined
             require(vm.service_logs("netstack", "[NETSTACK] DHCP 10.0.4.15"), "[NETSTACK] DHCP 10.0.4.15/24 GATEWAY 10.0.4.1")
             # The station's radio goes silent: the station's card stops answering, and the wired card keeps working.
             vm.command("ping 10.0.4.99")
