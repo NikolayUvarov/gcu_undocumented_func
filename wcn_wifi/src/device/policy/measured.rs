@@ -31,6 +31,7 @@ impl<I: CeBus, D: Pool> Device<'_, I, D> {
         let passive = self.report_limit(cap, sleep).and_then(|()| self.b54_table());
         self.stop_power_probe()?;
         passive?;
+        self.finish_probe_flow(ch)?;
 
         // START may change limits. Do not reuse any passive START or statistics fields.
         self.check = Check { cap_dbm: cap, status: self.check.status, country_matches: self.check.country_matches,

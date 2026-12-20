@@ -67,6 +67,7 @@ pub struct MapCheck {
     pub kind: u8,
     pub detail: &'static str,
     pub maps: u8,
+    pub passive_flow: bool,
     pub flow: bool,
 }
 
@@ -166,9 +167,10 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
         let (pipe, ring, size, slot, buf) = if htt { (1, 1024, 32, self.htt % 32, 49152) }
             else { (2, 0, 64, self.rx % 64, 8192 + (self.rx % 12) * BUF) };
         let ce = ce_base(pipe);
-        let mapping = self.stage == "MAP";
+        let mapping = self.stage == "MAP" || self.stage == "PROBE FLOW";
         if mapping {
-            self.mapping = MapCheck { phase: self.mapping.phase, maps: self.mapping.maps, pipe: pipe as u8,
+            self.mapping = MapCheck { phase: self.mapping.phase, maps: self.mapping.maps,
+                passive_flow: self.mapping.passive_flow, pipe: pipe as u8,
                 step: "RING", ..MapCheck::default() };
         }
         self.ready(pipe, ring, size, slot)?;
@@ -238,7 +240,7 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
                     else if self.peers.iter().all(Option::is_some) { "FULL" }
                     else { "" };
                 if !reject.is_empty() {
-                    if self.stage == "MAP" { self.mapping.detail = reject; }
+                    if matches!(self.stage, "MAP" | "PROBE FLOW") { self.mapping.detail = reject; }
                     return Err(Error::Transport);
                 }
                 *self.peers.iter_mut().find(|entry| entry.is_none()).ok_or(Error::Transport)? = Some(id);
@@ -257,7 +259,7 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
                     else if self.channel != 0 && u32::from_le_bytes(p[4..8].try_into().unwrap()) != 2407 + 5 * u32::from(self.channel) { "CHANNEL" }
                     else { "" };
                 if !reject.is_empty() {
-                    if self.stage == "MAP" { self.mapping.detail = reject; }
+                    if matches!(self.stage, "MAP" | "PROBE FLOW") { self.mapping.detail = reject; }
                     return Err(Error::Transport);
                 }
             }
@@ -282,21 +284,49 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
             else if map && p[16..18] == [0; 2] { "FLOW EMPTY" }
             else { "" };
         if !reject.is_empty() {
-            if self.stage == "MAP" { self.mapping.detail = reject; }
+            if matches!(self.stage, "MAP" | "PROBE FLOW") { self.mapping.detail = reject; }
             return Err(Error::Transport);
         }
         let pool = u16::from_le_bytes([p[12], p[13]]);
         if map {
             if !self.bank || self.flow_pool.is_some() || self.removing {
-                if self.stage == "MAP" { self.mapping.detail = "FLOW STATE"; }
+                self.mapping.detail = "FLOW STATE";
                 return Err(Error::Transport);
             }
             self.flow_pool = Some(pool);
         } else {
-            if self.flow_pool != Some(pool) || self.started && !self.removing { return Err(Error::Transport); }
+            if self.flow_pool != Some(pool) || self.started && !self.removing {
+                self.mapping.detail = if self.flow_pool != Some(pool) { "FLOW ID" } else { "ACTIVE RELEASE" };
+                return Err(Error::Transport);
+            }
             self.flow_pool = None;
         }
         Ok(())
+    }
+
+    // STOP is on CE2. The passive START and STOP can leave a pair of flow records on CE1.
+    fn finish_probe_flow(&mut self, ch: u8) -> Result<(), Error> {
+        if self.started || self.ap.is_some() || self.flow_pool.is_some() || !self.check.stopped {
+            return Err(Error::Transport);
+        }
+        self.stage = "PROBE FLOW";
+        self.mapping = MapCheck { phase: "STOP", ..MapCheck::default() };
+        let start = (self.now)();
+        let mut scratch = Zeroizing::new([0; BUF]);
+        self.channel = ch;
+        let result = loop {
+            let slot = self.htt;
+            match self.read(true, &mut scratch) {
+                Ok(Incoming::Idle) => (),
+                Ok(_) => break Err(Error::Transport),
+                Err(e) => break Err(e),
+            }
+            if slot == self.htt && self.flow_pool.is_none() { break Ok(()); }
+            if self.flow_pool.is_some() { self.mapping.passive_flow = true; }
+            if let Err(e) = self.wait(start) { break Err(e); }
+        };
+        self.channel = 0;
+        result
     }
 
     fn defer(&mut self, htt: bool) -> Result<(), Error> {
@@ -379,7 +409,7 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
         let mut buf = [0; 128];
         self.tune(channel, cap)?;
         self.stage = "MAP";
-        self.mapping = MapCheck { phase: "CREATE", step: "WMI", ..MapCheck::default() };
+        self.mapping = MapCheck { phase: "CREATE", step: "WMI", passive_flow: self.mapping.passive_flow, ..MapCheck::default() };
         self.started = true;
         self.ap = Some(ap);
         let n = wmi::station_peer(ap, true, &mut buf).map_err(|_| Error::Transport)?;
@@ -389,7 +419,12 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
         while self.peers[0].is_none() { self.defer(true)?; self.wait(start)?; }
         self.mapping.phase = "SECOND";
         // A second map can arrive for the same AP. The same check in read handles a later one.
-        self.defer(true)
+        self.defer(true)?;
+        if self.mapping.passive_flow && self.flow_pool.is_none() {
+            self.mapping.detail = "NO ACTIVE FLOW";
+            return Err(Error::Transport);
+        }
+        Ok(())
     }
 
     fn teardown(&mut self) -> Result<(), Error> {
