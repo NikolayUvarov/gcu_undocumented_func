@@ -54,9 +54,13 @@ fn task_name(path: &[u8]) -> FixedBuf<NAME_MAX> {
     name
 }
 
-// What the program asks for: its ELF64 PT_NOTE (`mind::request!`, 262-KRN-0356); malformed or legacy notes are refused.
-fn request_flags(read: &mut dyn FnMut(usize, &mut [u8]) -> usize) -> core::result::Result<(u32, u32), &'static str> {
-    mind::process::elf_requests(read)
+// Whole-file threshold below which `.mind_request` section fallback is permitted for crates without PT_NOTE (262-KRN-0356).
+const IMAGE_SECTION_FALLBACK_MAX: usize = 8 * 1024 * 1024;
+
+// What the program asks for: its ELF64 PT_NOTE `MINDREQ2` (`mind::request!`, 262-KRN-0356, 100005-KRN-0416); `MINDREQ1`
+// and malformed notes are refused by name. Whole-file `< 8 MiB` images without PT_NOTE fall back to `.mind_request`.
+fn request_flags(read: &mut dyn FnMut(usize, &mut [u8]) -> usize, allow_small_section_fallback: bool) -> Result<(u32, u32, u32), &'static str> {
+    mind::process::elf_requests_with_fallback(read, allow_small_section_fallback)
 }
 
 // Whether debug mode is on, asked at every launch; the log says when it changes.
@@ -179,11 +183,13 @@ fn with_manifest<R>(path: &str, app: &Installed, f: impl FnOnce(&apppkg::Manifes
 // The check before an installed program runs: its MANIFEST signed by a key the owner's policy trusts for its name, of
 // this architecture and the current version, the program as its file line lists it, and no more asked than the line says.
 // Returns whether the package's manifest names any helper programs (264-KRN-0358).
-fn check_installed(path: &str, app: &Installed, image: &[u8], flags: u32, memory: u32) -> Result<bool, Error> {
+fn check_installed(path: &str, app: &Installed, image: &[u8], flags: u32, memory: u32, more: u32) -> Result<bool, Error> {
     with_manifest(path, app, |manifest| {
         let line = manifest.files().find(|f| f.path == app.file.as_str()).ok_or_else(|| refused(path, "NOT IN ITS MANIFEST"))?;
         if !line.matches(image) { return Err(refused(path, "NOT AS ITS MANIFEST LISTS IT")); }
         if flags & !line.requests != 0 || memory as u64 > line.memory { return Err(refused(path, "ASKS FOR MORE THAN ITS MANIFEST LINE")); }
+        // A manifest line carries the first word alone, so an application asks nothing of the second (100005-KRN-0416).
+        if more != 0 { return Err(refused(path, "ASKS IN THE SECOND WORD, WHICH ITS MANIFEST CANNOT CARRY")); }
         Ok(manifest.helper_count() > 0)
     })
 }
@@ -241,19 +247,21 @@ fn open(name: &[u8]) -> Result<(File, FixedBuf<NAME_MAX>, Option<Installed>), Er
 fn load(name: &[u8], args: &[u8], extra: &[(u8, usize)], front: Option<u64>, fed: bool) -> Result<(u64, usize, Option<Installed>, FixedBuf<64>), Error> {
     let (file, task, app) = open(name)?;
     let (image, size) = read_image(&file)?;
-    let (flags, memory) = {
+    let shown = core::str::from_utf8(name).unwrap_or("?");
+    let note = {
         let bytes = &image.as_slice()[..size];
-        request_flags(&mut |at, out: &mut [u8]| {
-            let n = out.len().min(bytes.len().saturating_sub(at));
-            out[..n].copy_from_slice(&bytes[at..at + n]);
-            n
-        }).map_err(|why| {
-            mind::println!("[LOADER] {}: NOT RUN: {}", core::str::from_utf8(name).unwrap_or("?"), why);
-            Error::Invalid
-        })?
+        request_flags(
+            &mut |at, out: &mut [u8]| {
+                let n = out.len().min(bytes.len().saturating_sub(at));
+                out[..n].copy_from_slice(&bytes[at..at + n]);
+                n
+            },
+            size <= IMAGE_SECTION_FALLBACK_MAX,
+        )
     };
+    let (flags, memory, more) = note.map_err(|why| refused(shown, why))?;
     let has_helpers = match &app {
-        Some(app) => check_installed(core::str::from_utf8(name).unwrap_or("?"), app, &image.as_slice()[..size], flags, memory)?,
+        Some(app) => check_installed(shown, app, &image.as_slice()[..size], flags, memory, more)?,
         None => false,
     };
     // A program that asks for it (REQUEST_OWN), run by its name (the booted slot's or the root's) or installed in
@@ -339,22 +347,24 @@ fn load_package_helper(owner: u64, cfg: &HelperLaunch, args: &[u8], extra: &[(u8
     if task.as_bytes() == b"kernel" || BOOT_SERVICES.iter().any(|s| s.as_bytes() == task.as_bytes()) { return Err(Error::Rights); }
     let file = File::open(full.as_str()).map_err(file_error)?;
     let (image, size) = read_image(&file)?;
-    let (flags, elf_memory) = {
+    let (flags, elf_memory, more) = {
         let bytes = &image.as_slice()[..size];
-        request_flags(&mut |at, out: &mut [u8]| {
-            let n = out.len().min(bytes.len().saturating_sub(at));
-            out[..n].copy_from_slice(&bytes[at..at + n]);
-            n
-        }).map_err(|why| {
-            mind::println!("[LOADER] {}: NOT RUN: {}", full.as_str(), why);
-            Error::Invalid
-        })?
+        request_flags(
+            &mut |at, out: &mut [u8]| {
+                let n = out.len().min(bytes.len().saturating_sub(at));
+                out[..n].copy_from_slice(&bytes[at..at + n]);
+                n
+            },
+            size <= IMAGE_SECTION_FALLBACK_MAX,
+        )
+        .map_err(|why| refused(full.as_str(), why))?
     };
     with_manifest(full.as_str(), &cfg.app, |manifest| {
         if !manifest.has_helper(cfg.app.file.as_str()) { return Err(refused(full.as_str(), "NOT NAMED AS A HELPER IN ITS MANIFEST")); }
         let line = manifest.files().find(|f| f.path == cfg.app.file.as_str()).ok_or_else(|| refused(full.as_str(), "NOT IN ITS MANIFEST"))?;
         if !line.matches(&image.as_slice()[..size]) { return Err(refused(full.as_str(), "NOT AS ITS MANIFEST LISTS IT")); }
         if flags & !line.requests != 0 || elf_memory as u64 > line.memory { return Err(refused(full.as_str(), "ASKS FOR MORE THAN ITS MANIFEST LINE")); }
+        if more != 0 { return Err(refused(full.as_str(), "ASKS IN THE SECOND WORD, WHICH ITS MANIFEST CANNOT CARRY")); }
         Ok(())
     })?;
     let cap = image.share()?;
@@ -692,11 +702,16 @@ impl Launcher {
     }
 }
 
-// The raw request flags of program `name` (REQUEST_*).
-fn requests(name: &str) -> Result<u32, loader::Error> {
+// The raw request words of program `name`: REQUEST_* and the second word (mind::process::more, 1.13).
+fn request_words(name: &str) -> Result<(u32, u32), loader::Error> {
     let (file, _, _) = open(name.as_bytes()).map_err(|error| match error { Error::NotFound => loader::Error::NotFound, Error::Other(ERR_IO) => loader::Error::Unreadable, _ => loader::Error::Invalid })?;
-    request_flags(&mut |at, out: &mut [u8]| file.read_at(at, out).unwrap_or(0)).map(|(f, _)| f).map_err(|_| loader::Error::Invalid)
+    let allow_small = file.size() <= IMAGE_SECTION_FALLBACK_MAX;
+    let note = request_flags(&mut |at, out: &mut [u8]| file.read_at(at, out).unwrap_or(0), allow_small);
+    let (flags, _, more) = note.map_err(|why| { refused(name, why); loader::Error::Invalid })?;
+    Ok((flags, more))
 }
+
+fn requests(name: &str) -> Result<u32, loader::Error> { request_words(name).map(|words| words.0) }
 
 fn inspect(name: &str) -> Result<loader::Needs, loader::Error> {
     let flags = requests(name)?;
@@ -821,6 +836,7 @@ fn main(info: &'static BootInfo) {
             Ok((loader::Request::Stop { pid }, call)) => loader::reply_stop(call, launcher.stop(owner, pid)),
             Ok((loader::Request::Inspect { name }, call)) => loader::reply_inspect(call, inspect(name.as_str()).as_ref().map_err(|e| *e)),
             Ok((loader::Request::InspectRequests { name }, call)) => loader::reply_inspect_requests(call, requests(name.as_str())),
+            Ok((loader::Request::InspectMoreRequests { name }, call)) => loader::reply_inspect_more_requests(call, request_words(name.as_str()).map(|words| words.1)),
             Ok((loader::Request::Helper { which, .. }, call)) => {
                 let started = launcher.helper(owner, which);
                 if started.is_err() { let _ = ipc::drop_cap(RECEIVED_CAP); } // not moved into a helper

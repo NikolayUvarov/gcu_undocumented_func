@@ -1,6 +1,6 @@
 # 260-AGT-0003 — `agent`: terminal coding and operating agent on `mind::tui` and headless `-p`, over `libmind::llm`
 
-**Type:** tools (`agent/`, `tests/agent_host.rs`, `tests/llm_stub.py`, `tests/qemu_smoke.py`, `docs/agents/README.md`) · **Owner:** `AGT` · **Priority:** P1 · **Status:** open (QEMU `agent` suite passed on `x86_64`; a real provider's exchange on the maintainer's machine left, MC-12.1) · **Blocked by:** — ([260-AGT-0001](../issues-done/260-AGT-0001-llm-provider-interface.done) done; [260-AGT-0002](260-AGT-0002-ask-console-client.md) in the landing queue) · **Main task:** [260](260-ai-agents-on-the-platform.md) · **Roadmap:** track G (user services); Article 8 (the cognitive plane) · **Constitution:** MC-3.1, MC-3.4, MC-3.8, MC-3.9, MC-6.6, MC-8.1, MC-10.2, MC-10.3, MC-11.4, MC-11.5, MC-11.6, MC-11.9, MC-11.11, MC-12.1, MC-12.3, MC-12.4
+**Type:** tools (`agent/`, `tests/agent_host.rs`, `tests/llm_stub.py`, `tests/qemu_smoke.py`, `docs/agents/README.md`) · **Owner:** `AGT` · **Priority:** P1 · **Status:** open (landed in `main` and running in the `x86` and `aarch64` CI gate groups under [000-KRN-0364](../issues-done/000-KRN-0364-the-communication-clients-in-the-gate.done); only the live external-provider run with the maintainer's API key remains, MC-12.1) · **Blocked by:** — ([260-AGT-0001](../issues-done/260-AGT-0001-llm-provider-interface.done) and [260-AGT-0004](../issues-done/260-AGT-0004-models-token-count-nnd-and-webfetch.done) done; [260-AGT-0002](260-AGT-0002-ask-console-client.md) in `main`) · **Main task:** [260](260-ai-agents-on-the-platform.md) · **Roadmap:** track G (user services); Article 8 (the cognitive plane) · **Constitution:** MC-3.1, MC-3.4, MC-3.8, MC-3.9, MC-6.6, MC-8.1, MC-10.2, MC-10.3, MC-11.4, MC-11.5, MC-11.6, MC-11.9, MC-11.11, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -51,8 +51,8 @@ Made on `agy/260-AGT-0003-coding-agent`:
   - `tests/agent_host.rs` (9 tests, auto-discovered by `scripts/host_tests.sh`): PASS with zero warnings.
   - `./02_build.sh` (`x86_64`) and `ARCH=aarch64 ./02_build.sh` (`aarch64`): PASS with zero warnings and a clean tree.
   - `python3 tests/qemu_smoke.py --qemu qemu-system-x86_64 --firmware /usr/share/ovmf/OVMF.fd --suites agent` (`x86_64`, 4 CPUs): PASS — `agent data/proj` and `agent data/proj/` narrowed VFS scopes, no-echo `secret-line` keystore key setup, TUI diff decline (`N`, `hello.txt` verified unchanged on disk) and retry approval (`N` -> `Y`, `hello.txt` updated and `Tasks (2/2)` rendered), `wm` window launch executing `run_command` (`hostname`) through `shell.wit` `run` and blocking untrusted prompt-injection escapes (`../escaped.txt`, `system:keystore/secrets`, unauthorized `injected.txt`), headless `-p` / `--mode plan` / `--allow` / `--json`, `dmesg` audit trail (`MC-10.3`), and session save/resume (`s0001`) with zero secret leakage.
+- **Landed and gated (2026-12-13..2026-12-20):** landed in `main` (`24314674d`, `a6d20e6ae`, `b6de6ee32`) and runs continuously in both the `x86: the communication clients and the agents` and `aarch64: the communication clients and the agents` CI gate groups ([000-KRN-0364](../issues-done/000-KRN-0364-the-communication-clients-in-the-gate.done)).
 - **Left (so the issue stays open, MC-12.1):**
-  - the landing gate;
   - a real HTTPS task run against an external provider on the maintainer's machine with the provider, user-chosen model and token counts recorded.
 
 ## Related

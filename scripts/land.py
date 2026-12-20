@@ -39,7 +39,14 @@ REQUEST = re.compile(r"^\*\*Ready:\*\*\s+`?([^`\s]+)`?\s+([0-9a-f]{7,40})\b", re
 ANSWER = re.compile(r"^\*\*(Landed|Returned|Superseded):\*\*\s+`?([^`\s]+\.md)`?", re.M)
 WITHDRAWN = re.compile(r"\*\*Withdraws:\*\*\s+`?(?:LANDING/)?([^`\s]+\.md)`?")
 SUMMARY = re.compile(r"^(PASS|FAIL)\s+(\d+)s\s+(.+?)\s*$", re.M)
-GROUP_LIMIT = 3300  # a group's own limit, inside Effector's 3500 s, so that one that hangs still leaves its logs (000-KRN-0210)
+GROUP_LIMIT = 10800  # a guard against a group that hangs, not a limit: it still leaves its logs (000-KRN-0210, 000-KRN-0419)
+# Each lane sends its work under a reservation of one queue (Effector's help, "Reservation lease, queue waiting and
+# command runtime"): a lease of LEASE_MINUTES, renewed every RENEW_SECONDS while the gate runs, and GRACE seconds after
+# the last lease. A group may so run as long as it needs; a gate that stops leaves its work two hours at most, the
+# default reserve (the maintainer, 2026-12-19): the last lease's hour and the grace's hour (000-KRN-0419).
+LEASE_MINUTES = 60
+RENEW_SECONDS = 20 * 60
+GRACE = 3600
 BUILDS_WAIT = 3600  # s a lane waits for the other lanes of its machine to build before its suites (000-KRN-0397)
 
 
@@ -336,8 +343,9 @@ BUILDS = {"x86": ["build (x86)", "build (x86 test programs)"], "aarch64": ["buil
 # A pool holds no list per lane: each lane, as it frees, takes the group worth the most to it from one queue, and builds
 # a part's image the first time it takes one of its groups (the maintainer's ask, 2026-10-29). The parts each machine
 # runs (docs/effector.md, section 1): the host part on un-rizen and x32-128 (sshd and Python 3.11 for the host tests and
-# the models), aarch64 nowhere on i9 (WSL2), x86 nowhere on PCU (it gates aarch64 alone).
-POOL_PARTS = {"i9": {"x86"}, "rz": {"host", "x86", "aarch64"}, "acc1": {"x86", "aarch64"}, "acc2": {"x86", "aarch64"}, "pcu": {"aarch64"},
+# the models), aarch64 nowhere on i9 (WSL2) and nowhere on PCU, whose clean aarch64 build took up to an hour (r246b,
+# r250); PCU builds x86 and runs its short groups (the maintainer, 2026-12-19, 000-KRN-0419).
+POOL_PARTS = {"i9": {"x86"}, "rz": {"host", "x86", "aarch64"}, "acc1": {"x86", "aarch64"}, "acc2": {"x86", "aarch64"}, "pcu": {"x86"},
               "x32": {"host", "x86", "aarch64"}}
 # Two lanes on un-rizen: with a third, round 44's kbench measured a call and reply at 7 ms against its 1 ms limit, and
 # the groups there ran a third longer than alone. Two on x32-128 too (32 threads, PL1 = PL2 = 200 W), each its own clone.
@@ -348,7 +356,7 @@ POOLS = {
 BUILT_BY = {"host": "x86", "x86": "x86", "aarch64": "aarch64"}  # the image a part's groups read
 # A clean build of each image (and the x86 test programs), round 43; a machine not named here takes un-rizen's.
 BUILD_SECONDS = {"rz": {"x86": 515, "aarch64": 498}, "i9": {"x86": 280}, "acc1": {"x86": 320, "aarch64": 500},
-                 "acc2": {"x86": 380, "aarch64": 500}, "pcu": {"aarch64": 1268}}
+                 "acc2": {"x86": 380, "aarch64": 500}, "pcu": {"x86": 1200}}
 build_seconds = lambda lane, arch: BUILD_SECONDS.get(lane.split("-")[0], {}).get(arch, BUILD_SECONDS["rz"][arch])
 DEFAULT_SECONDS = 600
 # Seconds each group took in round 235's gate (bbe1f205fb9e, 2026-12-12: acc-1, acc-2 and x32-128's two lanes), and the
@@ -396,22 +404,34 @@ def estimates(work, expected):
     return seconds
 
 
+# The quick checks a pool runs before any other group a lane can take: each takes minutes and fails a round that would
+# otherwise run two hours first (round 229's NRL checks); then the longest first (000-KRN-0419).
+FIRST = ("network driver without legacy", "NRL checks", "models (TLC)")
+# A machine much slower than the others takes only groups it ends within SLOW_CAP seconds by its factor, so that it never
+# holds the gate's last group (000-KRN-0419): PCU's 4 CPUs.
+SLOW = {"pcu": 1.5}
+SLOW_CAP = 1200
+
 # Groups a machine does not take in the pool (000-KRN-0227): "x86: network, TLS and Effector" failed on x32-128 beside
 # its other lane in rounds 105, 106 and 107, each time at a different timed wait, and passed there alone each time.
 # i9 (000-KRN-0296): under TCG the guest's TSC is WSL2's raw TSC, which is not its clock, so the groups that hold the
 # guest's clock to the host's (timed_check, clock_suite) fail there at times.
-# PCU (000-KRN-0331): the aarch64 groups that put a release through the link outran their 3300 s there with nine tenths put:
-# the update in rounds 204 and 205 (2048 s in round 202), the cable in round 206 (1803 s in round 200); each about 1800 s on x32-128.
-KEPT_OFF = {"x86: network, TLS and Effector": {"x32", "i9"}, "x86: TSC measured again": {"i9"},
-            "aarch64: an update through the link": {"pcu"}, "aarch64: the cable with no words": {"pcu"}}
+# PCU: no aarch64 group since 000-KRN-0419 (000-KRN-0331 kept the link's two off it before); its 4 CPUs take no 16-CPU guest.
+KEPT_OFF = {"x86: network, TLS and Effector": {"x32", "i9"}, "x86: TSC measured again": {"i9"}, "x86: 16 CPUs": {"pcu"}}
 
 
 def pick(queue, lane, ready, seconds, broken=()):
-    """The (part, group) `lane` takes next from `queue`: the longest it can run, so the long groups start first and the
-    short ones fill the ends (in simulation this beat preferring a part already built, by 2 to 3 minutes). An image whose build failed on the lane (`broken`) leaves its groups to the other lanes; a group KEPT_OFF its machine goes to another."""
+    """The (part, group) `lane` takes next from `queue`: a quick check of FIRST, else the longest it can run, so the long
+    groups start first and the short ones fill the ends (in simulation this beat preferring a part already built, by 2 to
+    3 minutes); a SLOW machine only what it ends within SLOW_CAP. An image whose build failed on the lane (`broken`) leaves its groups to the other lanes; a group KEPT_OFF its machine goes to another."""
     machine = lane.split("-")[0]
     able = [entry for entry in queue if entry[0] in POOL_PARTS[machine] and BUILT_BY[entry[0]] not in broken
             and machine not in KEPT_OFF.get(entry[1], ())]
+    if machine in SLOW:
+        able = [e for e in able if seconds.get(e[1], DEFAULT_SECONDS) * SLOW[machine] <= SLOW_CAP]
+    first = [e for e in able if e[1] in FIRST]
+    if first:
+        return min(first, key=lambda e: FIRST.index(e[1]))
     return max(able, key=lambda e: (seconds.get(e[1], DEFAULT_SECONDS), e[1]), default=None)
 
 
@@ -466,7 +486,7 @@ def simulate(lanes, queue, seconds):
         queue.remove((part, group))
         if BUILT_BY[part] not in ready[lane]:
             ready[lane].add(BUILT_BY[part]); free[lane] += build_seconds(lane, BUILT_BY[part])
-        free[lane] += seconds.get(group, DEFAULT_SECONDS)
+        free[lane] += seconds.get(group, DEFAULT_SECONDS) * SLOW.get(lane.split("-")[0], 1)
         taken[lane].append(group)
     return taken, round(max(free.values(), default=0) / 60), queue
 
@@ -553,20 +573,22 @@ class Effector:
             raise SystemExit("EFFECTOR_KEY_FILE must name the file that holds your Effector API key (docs/effector.md, section 2)")
         self.key_file = pathlib.Path(key_file)
 
-    def call(self, method, path, body=None):
+    def call(self, method, path, body=None, headers=None, attempts=8):
         data = None if body is None else json.dumps(body).encode()
         request = urllib.request.Request(EFFECTOR + path, data=data, method=method)
         request.add_header("X-API-Key", self.key_file.read_text().strip())
         request.add_header("Content-Type", "application/json")
-        for attempt in range(8):
+        for name, value in (headers or {}).items():  # a reservation's session and PIN: never printed
+            request.add_header(name, value)
+        for attempt in range(attempts):
             try:
                 with urllib.request.urlopen(request, timeout=60) as reply:
                     return json.load(reply)
             except urllib.error.HTTPError as error:
-                if error.code < 500 or attempt == 7:
+                if error.code < 500 or attempt == attempts - 1:
                     raise SystemExit(f"Effector {method} {path.split('?')[0]}: HTTP {error.code}")
             except (urllib.error.URLError, ConnectionError, TimeoutError, OSError):
-                if attempt == 7:
+                if attempt == attempts - 1:
                     raise
             time.sleep(min(2 ** attempt, 60))  # a POST carries its idempotency key, so a repeat is safe
 
@@ -578,10 +600,40 @@ class Effector:
         reply = self.call("GET", f"/api/v1/operations?agent_id={machine['agent']}&status=active")
         return reply.get("operations", []) if isinstance(reply, dict) else reply
 
-    def run(self, machine, command, timeout, reason, key, queue_ttl=6 * 3600):
+    @staticmethod
+    def lease_headers(lease):
+        return {"X-Effector-Reservation-Session": lease[0], "X-Effector-Reservation-Pin": lease[1]}
+
+    def reserve(self, machine):
+        """A lease of one of `machine`'s queues, (session, PIN), or None where none is free (HTTP 423) or the call fails.
+        Asked once: a repeat could take a second queue."""
+        try:
+            reply = self.call("POST", "/api/v1/terminal-reservations", {"agent_id": machine["agent"], "duration_minutes": LEASE_MINUTES},
+                              {"X-SST-Actor": f"{TRACK} landing gate"}, attempts=1)
+        except (Exception, SystemExit):
+            return None
+        session = (reply.get("reservation") or {}).get("session_id") if isinstance(reply, dict) else None
+        return (session, reply["pin"]) if session and reply.get("pin") else None
+
+    def renew(self, machine, lease):
+        """True when the lease runs another LEASE_MINUTES; its commands' deadlines move with it."""
+        try:
+            self.call("PATCH", "/api/v1/terminal-reservations", {"agent_id": machine["agent"], "duration_minutes": LEASE_MINUTES},
+                      self.lease_headers(lease), attempts=3)
+            return True
+        except (Exception, SystemExit):
+            return False
+
+    def release(self, machine, lease):
+        try:
+            self.call("DELETE", "/api/v1/terminal-reservations", {"agent_id": machine["agent"]}, self.lease_headers(lease), attempts=3)
+        except (Exception, SystemExit):
+            pass  # it expires by itself
+
+    def run(self, machine, command, timeout, reason, key, queue_ttl=6 * 3600, lease=None):
         body = {"agent_id": machine["agent"], "kind": "exec", "command": command, "timeout_seconds": timeout, "reason": reason,
                 "idempotency_key": key, "queue_ttl_seconds": queue_ttl, **({"run_as": machine["run_as"]} if machine["run_as"] else {})}
-        op = self.call("POST", "/api/v1/operations", body)
+        op = self.call("POST", "/api/v1/operations", body, **({"headers": self.lease_headers(lease)} if lease else {}))
         oid = op.get("id") or op.get("operation_id")
         while op.get("status") not in self.FINAL:
             time.sleep(5)
@@ -600,6 +652,15 @@ class Gate:
         self.exact = exact  # the tree's ci_local.sh takes `--group =NAME` for that group alone
         # {machine: its pool lanes still building first} and the condition they wait on (000-KRN-0397).
         self.building, self.built = {}, threading.Condition(self.lock)
+        # {lane: (session, PIN)}: the queue each lane holds, kept in `leases_path` (mode 0600) so that a gate started again
+        # renews it; renewed every RENEW_SECONDS until `stopped` (000-KRN-0419).
+        self.leases, self.leases_path, self.stopped, self.fresh = {}, None, threading.Event(), set()
+        # The stop on a confirmed failure (000-KRN-0419): a group that fails holds the pool; once no group runs it runs
+        # again alone, and a second failure ends the gate red. `busy` counts the operations running, `failed` the groups
+        # waiting for their run alone, `ready` each lane's images built.
+        self.held = threading.Condition(self.lock)
+        self.hold, self.red, self.busy, self.failed, self.done, self.ready, self.reruns = False, None, 0, [], False, {}, 0
+        self.rerun_lane = None
 
     def lane(self, name):
         machine, _, n = name.partition("-")
@@ -612,11 +673,69 @@ class Gate:
         return (f"{machine['env']}\nexport TMPDIR={tmp} GIT_TERMINAL_PROMPT=0; mkdir -p \"$TMPDIR\"\n"
                 f". \"$HOME/.cargo/env\" 2>/dev/null\n")
 
-    def submit(self, machine, command, timeout, reason, key, queue_ttl=6 * 3600):
+    def submit(self, machine, command, timeout, reason, key, queue_ttl=6 * 3600, lane=None):
+        lease = self.lease_of(lane) if lane else None
         try:
+            if lease:
+                return self.effector.run(machine, command, timeout, reason, key, queue_ttl, lease=lease)
             return self.effector.run(machine, command, timeout, reason, key, queue_ttl)
         except (Exception, SystemExit) as error:  # counted as a group not run, not as a pass
             return "error", None, str(error)
+
+    def save_leases(self):
+        if self.leases_path is None:
+            return
+        fd = os.open(self.leases_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as out:
+            json.dump(self.leases, out)
+
+    def lease_of(self, name):
+        """The reservation lane `name` sends its work under: the one it holds, one an earlier run of this gate kept if it
+        renews, else a new one; None without a queue to reserve (its work then ends at its own timeout)."""
+        if not hasattr(self.effector, "reserve"):
+            return None
+        with self.lock:
+            lease = self.leases.get(name)
+            if lease and name in self.fresh:
+                return tuple(lease)
+        machine = self.lane(name)[0]
+        if not (lease and self.effector.renew(machine, tuple(lease))):  # a lease an earlier run of this gate kept
+            lease = self.effector.reserve(machine)
+            if lease is None:
+                self.log(f"{name}: no queue of {machine['agent']} reserved; its work ends at its own timeout")
+        with self.lock:
+            if lease:
+                self.leases[name] = list(lease); self.fresh.add(name)
+            else:
+                self.leases.pop(name, None)
+            self.save_leases()
+        return tuple(lease) if lease else None
+
+    def drop_lease(self, name):
+        """Lane `name` has no more work: its queue goes back to the machine."""
+        with self.lock:
+            lease = self.leases.pop(name, None); self.fresh.discard(name)
+            self.save_leases()
+        if lease and hasattr(self.effector, "release"):
+            self.effector.release(self.lane(name)[0], tuple(lease))
+
+    def renew_leases(self):
+        """Every RENEW_SECONDS, each lease held runs another LEASE_MINUTES, until the gate ends."""
+        while not self.stopped.wait(RENEW_SECONDS):
+            with self.lock:
+                held = dict(self.leases)
+            for name, lease in held.items():
+                if not self.effector.renew(self.lane(name)[0], tuple(lease)):
+                    self.log(f"{name}: its reservation was not renewed; its running work keeps its deadline, its next takes a new one")
+                    with self.lock:
+                        if self.leases.get(name) == lease:
+                            self.leases.pop(name, None); self.fresh.discard(name)
+                            self.save_leases()
+
+    def release_leases(self):
+        self.stopped.set()
+        for name in list(self.leases):
+            self.drop_lease(name)
 
     def log(self, text):
         with self.lock:
@@ -649,14 +768,16 @@ class Gate:
             f"rm -rf usb_root aarch64_root\necho \"TREE $(git rev-parse HEAD)\"\n")
         # A tree that waits half an hour leaves the lane out: its machine is off or another track holds it.
         status, code, output = self.submit(machine, command, 900, f"{TRACK} landing gate {self.tag}: the tree on {name}",
-                                           f"land-{self.tag}-{name}-tree", queue_ttl=1800)
+                                           f"land-{self.tag}-{name}-tree", queue_ttl=1800, lane=name)
         ok = status == "completed" and code == 0 and f"TREE {self.commit}" in output
         self.log(f"{name}: tree {'ready' if ok else f'FAILED ({status}, exit {code})'}")
         if ok:
             self.trees.add(name)
         return ok
 
-    def group(self, name, part, group, n):
+    def group(self, name, part, group, n, alone=False):
+        """Runs `group` on lane `name`: its rows, or None when the gate turned red before it could start. A pool's group
+        waits while a failed one is held for its run alone; that run itself is `alone`."""
         machine, clone, _ = self.lane(name)
         logs = f"{machine.get('home', '/home/un')}/mind-core/{TRACK}/logs/{self.tag}/{name}-{n:02d}"
         command = self.prelude(name) + (
@@ -673,7 +794,18 @@ class Gate:
             f"if grep -q '^FAIL ' \"$TMPDIR/land-group.out\" || [ -e \"$TMPDIR/land-group.limit\" ]; then f=$(ls \"$TMPDIR\"/mind-ci-local/01-*.log 2>/dev/null | head -1);"
             f" echo \"--- {logs}\"; tail -n 20 \"$f\" 2>/dev/null | cut -c1-300; fi\ntrue\n")
         key = f"land-{self.tag}-{name}-{n:02d}-" + hashlib.sha256(command.encode()).hexdigest()[:12]  # a changed command is a new operation
-        status, code, output = self.submit(machine, command, 3500, f"{TRACK} landing gate {self.tag}: {group} on {name}", key)
+        with self.held:
+            if not alone:
+                self.held.wait_for(lambda: not self.hold or self.red)
+                if self.red:
+                    return None
+            self.busy += 1
+        try:
+            status, code, output = self.submit(machine, command, GRACE, f"{TRACK} landing gate {self.tag}: {group} on {name}", key, lane=name)
+        finally:
+            with self.held:
+                self.busy -= 1
+                self.held.notify_all()
         rows = parse_summary(output)
         if not rows:
             rows = [("ERROR", 0, group)]
@@ -685,7 +817,7 @@ class Gate:
             self.log(f"{name}: {state} {secs}s {ran}" + ("" if state == "PASS" else f"\n{output[-1500:]}"))
         return rows
 
-    def lane_run(self, name, entries, start=1):
+    def lane_run(self, name, entries, start=1, alone=False):
         if name not in self.trees and not self.tree(name):
             with self.lock:
                 self.results.extend({"group": g, "state": "ERROR", "seconds": 0, "lane": name} for _, g in entries)
@@ -698,7 +830,7 @@ class Gate:
                     self.results.append({"group": group, "state": "ERROR", "seconds": 0, "lane": name})
                 self.log(f"{name}: not run, its build failed here: {group}")
                 continue
-            rows = self.group(name, part, group, n)
+            rows = self.group(name, part, group, n, alone) or []
             if group in builds and any(state != "PASS" for state, _, _ in rows):
                 broken.add(builds[group])
 
@@ -714,12 +846,71 @@ class Gate:
             shared = [lane for lane in lanes if lane.split("-")[0] == machine]
             if len(shared) > 1:
                 self.building[machine] = set(shared)
+        confirm = threading.Thread(target=self.confirm, args=(lanes, part_of))
+        confirm.start()
         threads = [threading.Thread(target=self.pool_lane, args=(lane, queue, part_of, seconds, taken, taken_path)) for lane in lanes]
         for thread in threads: thread.start()
         for thread in threads: thread.join()
+        with self.held:
+            self.done = True
+            self.held.notify_all()
+        confirm.join()
+        if self.red:  # the verdict names them "not run"
+            self.log(f"not run, the gate stopped red at {self.red}: {len(queue)} groups")
+            return
         for part, group in queue:  # no lane could run it, or every lane that could lost its tree
             self.results.append({"group": group, "state": "ERROR", "seconds": 0, "lane": "-"})
             self.log(f"not run, no lane took it: {group}")
+
+    def report(self, part, group, lane):
+        """A group of the pool failed on `lane`: no group starts until it has run again alone (`confirm`)."""
+        with self.held:
+            self.failed.append((part, group, lane)); self.hold = True
+            self.held.notify_all()
+        self.log(f"{lane}: {group} failed; no group starts until it runs again alone (000-KRN-0419)")
+
+    def again_lane(self, part, group, ran, lanes):
+        """Where a failed group runs again: a build on another lane that builds its image (the one it failed on may be
+        the cause), any other group on the rerun lane where it can run there, else where it ran."""
+        arch = next((a for a, names in BUILDS.items() if group in names), None)
+        able = lambda lane: (arch in {BUILT_BY[p] for p in POOL_PARTS[lane.split("-")[0]]}) if arch else part in POOL_PARTS[lane.split("-")[0]]
+        if arch:
+            others = [lane for lane in [self.rerun_lane, *lanes] if lane and lane != ran and lane in self.trees and able(lane)]
+            return others[0] if others else ran
+        return self.rerun_lane if self.rerun_lane in self.trees and able(self.rerun_lane) else ran
+
+    def confirm(self, lanes, part_of):
+        """While the pool runs: once no operation runs, each failed group runs again, alone; a second failure ends the
+        gate red, so that a round's red costs minutes, not the rest of the gate (the maintainer, 2026-12-19)."""
+        while True:
+            with self.held:
+                self.held.wait_for(lambda: self.done or (self.failed and self.busy == 0))
+                if not self.failed:
+                    return
+                failed, self.failed = self.failed, []
+            red = None
+            for part, group, ran in failed:
+                lane = self.again_lane(part, group, ran, lanes)
+                built = {r["group"] for r in self.results if r["lane"] == lane and r["state"] == "PASS"}
+                arch = next((a for a, names in BUILDS.items() if group in names), None)
+                entries = builds_for({part}, part_of, built) if arch else builds_for({part}, part_of, built) + [(part, group)]
+                self.log(f"{lane}: {group} runs again, alone")
+                self.lane_run(lane, entries, start=90 + 5 * self.reruns, alone=True); self.reruns += 1
+                last = [r["state"] for r in self.results if r["group"] == group and r["lane"] == lane]
+                if not last or last[-1] != "PASS":
+                    red = group
+                    break
+                if arch:
+                    self.ready.setdefault(lane, set()).add(arch)
+            with self.held:
+                if red:
+                    self.red = red
+                else:
+                    self.hold = False
+                self.held.notify_all()
+            self.log(f"{red} failed again: the gate stops red (000-KRN-0419)" if red else "the failed groups passed alone; the pool goes on")
+            if red:
+                return
 
     def build(self, name, arch, part_of, ready, broken, n):
         """Builds `arch`'s image on lane `name` unless it is built or failed there; the lane's next group number."""
@@ -727,8 +918,11 @@ class Gate:
             return n
         for _, build in builds_for({arch}, part_of):
             rows = self.group(name, part_of[build], build, n); n += 1
+            if rows is None:  # the gate turned red
+                return n
             if any(state != "PASS" for state, _, _ in rows):
                 broken.add(arch)
+                self.report(part_of[build], build, name)
                 return n
         ready.add(arch)
         return n
@@ -744,11 +938,17 @@ class Gate:
                 self.log(f"{name}: starts its groups while {', '.join(sorted(self.building[machine]))} still build")
 
     def pool_lane(self, name, queue, part_of, seconds, taken, taken_path):
+        try:
+            self.pool_lane_work(name, queue, part_of, seconds, taken, taken_path)
+        finally:
+            self.drop_lease(name)
+
+    def pool_lane_work(self, name, queue, part_of, seconds, taken, taken_path):
         machine = name.split("-")[0]
         if name not in self.trees and not self.tree(name):
             self.built_first(name, wait=False)
             return  # its groups stay in the queue for the others
-        mine, ready, broken, n = list(taken.get(name, [])), set(), set(), 1
+        mine, ready, broken, n = list(taken.get(name, [])), self.ready.setdefault(name, set()), set(), 1
         if machine in self.building:
             # A machine with two lanes: each builds every image it may read first, and none runs a suite there until the
             # other has built too, so that no build runs beside the other lane's QEMU (000-KRN-0397, rounds 243d and 243e).
@@ -759,6 +959,10 @@ class Gate:
                     n = self.build(name, arch, part_of, ready, broken, n)
             self.built_first(name, wait=True)
         while True:
+            with self.held:
+                self.held.wait_for(lambda: not self.hold or self.red)
+                if self.red:
+                    return
             if mine:
                 group = mine.pop(0)
                 part = part_of[group]
@@ -780,7 +984,13 @@ class Gate:
                     taken_path.write_text(json.dumps(taken, indent=1))
                 self.log(f"{name}: its {arch} build failed here; {group} goes back to the queue")
                 continue
-            self.group(name, part, group, n); n += 1
+            rows = self.group(name, part, group, n); n += 1
+            if rows is None:  # the gate turned red before it started: it goes back unrun
+                with self.lock:
+                    queue.append((part, group))
+                return
+            if any(state != "PASS" for state, _, _ in rows):
+                self.report(part, group, name)
 
     def save(self, expected, problems):
         self.out.write_text(json.dumps({"commit": self.commit, "tag": self.tag, "green": not problems, "problems": problems,
@@ -823,6 +1033,30 @@ def cmd_gate(args):
     out = WORK / f"gate-{commit[:12]}.json"
     effector = Effector()
     gate = Gate(commit, tag, effector, out, exact)
+    gate.rerun_lane = args.rerun_lane
+    # The lanes' reservations: those an earlier run of this gate kept are renewed, not taken again (000-KRN-0419).
+    gate.leases_path = WORK / f"gate-{commit[:12]}-leases.json"
+    try:
+        gate.leases = json.loads(gate.leases_path.read_text()) if gate.leases_path.exists() else {}
+    except ValueError:
+        gate.leases = {}
+    threading.Thread(target=gate.renew_leases, daemon=True).start()
+    try:
+        green, problems = run_gate(args, gate, layout, effector, pool_lanes if layout is None else None, queue if layout is None else None,
+                                   part_of, seconds if layout is None else None, expected, commit)
+    finally:
+        gate.release_leases()
+    gate.save(expected, problems)
+    print(f"gate {tag} on {commit[:12]}: {'GREEN' if green else 'RED'}; record {out}")
+    if gate.red:
+        print(f"  stopped at {gate.red}, which failed again alone")
+    for problem in problems:
+        print(f"  {problem}")
+    sys.exit(0 if green else 1)
+
+
+def run_gate(args, gate, layout, effector, pool_lanes, queue, part_of, seconds, expected, commit):
+    """The gate's groups, then each failed or unrun group once more, alone: (green, problems)."""
     if layout is None:
         endpoints = effector.endpoints()
         pool_lanes, off = online_lanes(pool_lanes, endpoints)
@@ -837,21 +1071,18 @@ def cmd_gate(args):
         for thread in threads: thread.start()
         for thread in threads: thread.join()
     _, problems = verdict(expected, gate.results)
+    if gate.red:  # confirmed in the pool: nothing more runs
+        return verdict(expected, gate.results)
     # A group that failed runs once more, alone, before the gate is called red (docs/effector.md, section 1).
     again = [g for g in expected if any(p.startswith(g + ":") for p in problems)]
-    for i, group in enumerate(again):
+    for i, group in enumerate(again, gate.reruns):
         part = part_of[group]
         lanes_here = pool_lanes if layout is None else list(layout)
         ran = next((r["lane"] for r in gate.results if r["group"] == group and r["lane"] in lanes_here), None)
         lane = args.rerun_lane or ran or next(l for l in lanes_here if layout is not None or part in POOL_PARTS[l.split("-")[0]])
         built = {r["group"] for r in gate.results if r["lane"] == lane and r["state"] == "PASS"}
-        gate.lane_run(lane, builds_for({part}, part_of, built) + [(part, group)], start=90 + 5 * i)
-    green, problems = verdict(expected, gate.results)
-    gate.save(expected, problems)
-    print(f"gate {tag} on {commit[:12]}: {'GREEN' if green else 'RED'}; record {out}")
-    for problem in problems:
-        print(f"  {problem}")
-    sys.exit(0 if green else 1)
+        gate.lane_run(lane, builds_for({part}, part_of, built) + [(part, group)], start=90 + 5 * i, alone=True)
+    return verdict(expected, gate.results)
 
 
 # --- Main and the answers ----------------------------------------------------------------------------------------

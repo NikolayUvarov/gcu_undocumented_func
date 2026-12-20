@@ -16,6 +16,8 @@ mod dzen_view;
 mod elf;
 #[path = "../bootloader/src/elf_reloc.rs"]
 mod elf_reloc;
+#[path = "../libmind/src/request_note.rs"]
+mod request_note;
 #[path = "../libmind/src/elf_note.rs"]
 mod elf_note;
 #[path = "../kernel/src/memory.rs"]
@@ -609,29 +611,73 @@ fn elf_pt_note_requests_and_streaming_sections_scale_past_64_sections_and_refuse
         elf
     };
 
-    // 1. 180 sections (> 64) and > 6 KiB `.shstrtab`: PT_NOTE `.mind_request` and `.mind_about` section both succeed.
-    let valid_note = elf_note::request_note(1 | 32, 384);
+    // 1. 180 sections (> 64) and > 6 KiB `.shstrtab`: 40-byte PT_NOTE `MINDREQ2` `.mind_request` and `.mind_about` section both succeed.
+    let valid_note = elf_note::elf_request_note(1 | 32, 384, request_note::more::BENCH);
     let large = build_synthetic(Some(&valid_note.0), false, 180);
-    assert_eq!(elf_note::elf_requests(&mut slice_reader(&large)), Ok((1 | 32, 384)));
+    assert_eq!(elf_note::elf_requests(&mut slice_reader(&large)), Ok((1 | 32, 384, 1)));
     let (about_at, about_len) = elf_note::section(&mut slice_reader(&large), ".mind_about").expect("section beyond 64");
     assert_eq!(&large[about_at..about_at + about_len], "ladybird — graphical browser\n".as_bytes());
 
-    // 2. ELF with no note and no `.mind_request` section asks for `(0, 0)`.
+    // 2. ELF with no note and no `.mind_request` section asks for `(0, 0, 0)`.
     let plain = build_synthetic(None, false, 90);
-    assert_eq!(elf_note::elf_requests(&mut slice_reader(&plain)), Ok((0, 0)));
+    assert_eq!(elf_note::elf_requests(&mut slice_reader(&plain)), Ok((0, 0, 0)));
 
-    // 3. Malformed PT_NOTE (wrong descsz, bad magic, truncated note, legacy un-headered `.mind_request`) is refused.
+    // 3. Malformed PT_NOTE (wrong descsz, bad magic, truncated note, obsolete MINDREQ1) is refused, naming MINDREQ1 when old.
     let mut bad_size = valid_note.0;
     bad_size[4..8].copy_from_slice(&12u32.to_le_bytes());
     assert!(elf_note::elf_requests(&mut slice_reader(&build_synthetic(Some(&bad_size[..32]), false, 10))).is_err());
+
+    let mut old_pt = valid_note.0;
+    old_pt[20..28].copy_from_slice(b"MINDREQ1");
+    assert!(elf_note::elf_requests(&mut slice_reader(&build_synthetic(Some(&old_pt), false, 10))).unwrap_err().contains("MINDREQ1"));
 
     let mut bad_magic = valid_note.0;
     bad_magic[20..28].copy_from_slice(b"MINDREQ9");
     assert!(elf_note::elf_requests(&mut slice_reader(&build_synthetic(Some(&bad_magic), false, 10))).is_err());
 
     assert!(elf_note::elf_requests(&mut slice_reader(&build_synthetic(Some(&valid_note.0[..24]), false, 10))).is_err());
-    assert!(elf_note::elf_requests(&mut slice_reader(&build_synthetic(Some(b"MINDREQ1\x01\x00\x00\x00\x10\x00\x00\x00"), false, 10))).is_err());
-    assert!(elf_note::elf_requests(&mut slice_reader(&build_synthetic(None, true, 10))).is_err());
+    assert!(elf_note::elf_requests(&mut slice_reader(&build_synthetic(Some(b"MINDREQ1\x01\x00\x00\x00\x10\x00\x00\x00"), false, 10))).unwrap_err().contains("MINDREQ1"));
+    assert!(elf_note::elf_requests(&mut slice_reader(&build_synthetic(None, true, 10))).unwrap_err().contains("MINDREQ1"));
+    assert!(elf_note::elf_requests_with_fallback(&mut slice_reader(&build_synthetic(None, true, 10)), true).unwrap_err().contains("MINDREQ1"));
+
+    // 4. `< 8 MiB` fallback accepts a valid MINDREQ2 `.mind_request` section without PT_NOTE, while strict/large refuses it.
+    let build_sec_v2 = |payload: &[u8]| -> Vec<u8> {
+        let mut elf = vec![0u8; 64];
+        elf[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+        elf[52..54].copy_from_slice(&64u16.to_le_bytes());
+        elf[58..60].copy_from_slice(&64u16.to_le_bytes());
+        let p_off = elf.len();
+        elf.extend_from_slice(payload);
+        let strtab = b"\0.mind_request\0.shstrtab\0";
+        let s_off = elf.len();
+        elf.extend_from_slice(strtab);
+        while elf.len() % 8 != 0 { elf.push(0); }
+        let shoff = elf.len();
+        let sh0 = [0u8; 64];
+        let mut sh1 = [0u8; 64];
+        sh1[0..4].copy_from_slice(&1u32.to_le_bytes());
+        sh1[4..8].copy_from_slice(&1u32.to_le_bytes());
+        sh1[24..32].copy_from_slice(&(p_off as u64).to_le_bytes());
+        sh1[32..40].copy_from_slice(&(payload.len() as u64).to_le_bytes());
+        let mut sh2 = [0u8; 64];
+        sh2[0..4].copy_from_slice(&15u32.to_le_bytes());
+        sh2[4..8].copy_from_slice(&3u32.to_le_bytes());
+        sh2[24..32].copy_from_slice(&(s_off as u64).to_le_bytes());
+        sh2[32..40].copy_from_slice(&(strtab.len() as u64).to_le_bytes());
+        elf.extend_from_slice(&sh0);
+        elf.extend_from_slice(&sh1);
+        elf.extend_from_slice(&sh2);
+        elf[40..48].copy_from_slice(&(shoff as u64).to_le_bytes());
+        elf[60..62].copy_from_slice(&3u16.to_le_bytes());
+        elf[62..64].copy_from_slice(&2u16.to_le_bytes());
+        elf
+    };
+    let raw20 = build_sec_v2(&request_note::request_note(5, 64, request_note::more::BENCH));
+    let nhdr40 = build_sec_v2(&valid_note.0);
+    assert!(elf_note::elf_requests(&mut slice_reader(&raw20)).is_err());
+    assert!(elf_note::elf_requests(&mut slice_reader(&nhdr40)).is_err());
+    assert_eq!(elf_note::elf_requests_with_fallback(&mut slice_reader(&raw20), true), Ok((5, 64, 1)));
+    assert_eq!(elf_note::elf_requests_with_fallback(&mut slice_reader(&nhdr40), true), Ok((1 | 32, 384, 1)));
 }
 
 #[test]

@@ -1,6 +1,6 @@
 # The network policy
 
-**Version:** 0.8 (2026-11-09: a card out of use, and the preferred card within its network, 550-NET-0062; 0.7: 2026-11-04, the time servers of `timed`, 111-NET-0057; 0.6: 2026-10-31, a question at run time, the stack's and the broker's part, 000-NET-0049; 0.5: 2026-10-28, the browsing grant; 0.4: 2026-10-21, a launcher's client, 800-NET-0038; 0.3: 2026-10-12; 0.1: 2026-10-09) · **Track:** `NET`, main task [108](../../issues-done/108-editable-network-policy.done), the bounds of a flow [750-NET-0014](../../issues-done/750-NET-0014-the-bounds-of-a-flow.done), the default card [550-NET-0025](../../issues-done/550-NET-0025-the-default-card.done) · **Roadmap:** track D ("names and editable policy") · **Constitution:** MC-11.6, MC-3.11, Appendix B.6
+**Version:** 0.10 (2026-12-19: socket and TLS session bounds with a boot-service reserve, 264-NET-0118; name resolution under a `browse` grant and `<package>/<helper>` binding, 264-NET-0117; 0.8: 2026-11-09, a card out of use, and the preferred card within its network, 550-NET-0062; 0.7: 2026-11-04, the time servers of `timed`, 111-NET-0057; 0.6: 2026-10-31, a question at run time, the stack's and the broker's part, 000-NET-0049; 0.5: 2026-10-28, the browsing grant; 0.4: 2026-10-21, a launcher's client, 800-NET-0038; 0.3: 2026-10-12; 0.1: 2026-10-09) · **Track:** `NET`, main task [108](../../issues-done/108-editable-network-policy.done), the bounds of a flow [750-NET-0014](../../issues-done/750-NET-0014-the-bounds-of-a-flow.done), the default card [550-NET-0025](../../issues-done/550-NET-0025-the-default-card.done) · **Roadmap:** track D ("names and editable policy") · **Constitution:** MC-5.2, MC-11.6, MC-3.11, Appendix B.6
 
 A program reaches the network only through a flow grant. It asks for one with `REQUEST_NETWORK`, its launcher asks the policy broker `netpolicy`, and the broker makes it from the policy. This page describes the policy, its lines, and how it changes while the system runs.
 
@@ -21,7 +21,7 @@ One line per rule, `#` starts a comment:
 | `resolver A.B.C.D[:PORT]` | host names in this file are looked up at this server (default: the stack's DNS server) |
 | `default card N` | card `N` (0 or 1: the wired cards, 2: the Wi-Fi station) is the default while its link is up and it has an address and a gateway, and is taken first for its own network's flows too; the last such line counts (550-NET-0025, 550-NET-0062) |
 | `card N off` | card `N` is out of use: no flow goes through it and it keeps no address, while its driver keeps the link; removing the line puts it back (550-NET-0062, below) |
-| `browse program public tcp PORT[,PORT…] [seconds [bytes]]` | `program` may reach **any public address** over TCP on these ports (at most 4, none 0): a browsing grant (000-NET-0049, below) |
+| `browse program public tcp PORT[,PORT…] [seconds [bytes]]` | `program` (a boot-disk program, 1–16 bytes, or an installed package's helper `<package>/<helper>`, up to 63 bytes) may resolve names through the configured resolver and reach **any public address** over TCP on these ports (at most 4, none 0): a browsing grant (000-NET-0049, 264-NET-0117, below) |
 | `listen program tcp PORT from A.B.C.D/BITS[,A.B.C.D/BITS…] [seconds [bytes]]` | `program` may **listen** on TCP `PORT` and take connections from peers in these networks (at most 4 a port, host bits 0; `0.0.0.0/0`: anywhere): a listening grant (110-NET-0052, below) |
 | `proxy-only PROGRAM tcp PORT` | the **proxy-only mode**: no program but `PROGRAM`, which listens on 127.0.0.1:`PORT`, and `effector` reaches past loopback; the others' lines beyond it give way to one rule to the proxy (104000-NET-0121, below) |
 
@@ -36,7 +36,8 @@ One line per rule, `#` starts a comment:
 - **A private host** is reached only through a line of its own that names it.
 - **The audit.** The stack logs each new host a grant reaches through its browsing rule, once per host: `[NETSTACK] GRANT n BROWSES A NEW PUBLIC HOST A.B.C.D:PORT (k SO FAR)`. It remembers the last 256 hosts of a grant, so past them a host can be logged again.
 - **The broker's line** for such a grant says so: `[NETPOLICY] GRANT n TO program: k RULES, BROWSING ANY PUBLIC ADDRESS, …`.
-- **Names.** A program that looks names up needs `program dns` too. The answer is plain DNS, as for any grant.
+- **Names (`socket.wit` 2.16, 264-NET-0117).** A grant with a `browse` rule may call `socket::resolve` through the stack's configured resolver (the policy's `resolver A.B.C.D[:PORT]` told to the stack by `policy-resolver`, else the default card's DNS server on port 53) without a `dns` line. Raw UDP (`udp-open`, `udp-send`) and `resolve` to any other server or port stay `denied` unless granted by their own rule. The answer is plain DNS; connecting over TCP to a resolved private, loopback, link-local, multicast or reserved address is still `denied` (MC-11.6).
+- **A package's helper (`netpolicy.wit` 1.4, `socket.wit` 2.16, 264-NET-0117).** A `browse` line may name `<package>/<helper>` (without `.elf`, up to 63 bytes), such as `browse ladybird/requestserver public tcp 80,443`. Only a signed program installed under `data/apps/<package>/` whose verified file identity is `<package>/<helper>` receives that grant (`mind::network::program_identity`); a boot-disk program of the same stem and any other program in the same package receive `no-policy`, and the grant is bound in `netstack` (`policy-bind`, `grant-owner`) to that helper's task PID alone (MC-3.1, MC-3.8).
 
 ### The listening grant
 
@@ -52,7 +53,19 @@ A server on MIND Core (a web server, an SSH server) listens through such a grant
   - a backlog of at most 16;
   - at most 32 listening sockets in the stack, against a flood of SYNs;
   - a connection set up no further than 10 s is dropped;
-  - a program holds at most 8 sockets, the accepted ones among them.
+  - an application program holds at most 24 sockets (a boot service or the operator at most 32), the accepted ones among them (264-NET-0118, below).
+
+### Socket and TLS session bounds and the boot-service reserve (264-NET-0118)
+
+Both `netstack` and `tls` run within their 16 MiB service memory quotas and reserve a share of each pool that non-boot programs cannot take (MC-5.2):
+
+| Pool | Total | Boot-service reserve | Application pool max | Per application client | Per boot service / operator |
+|---|---|---|---|---|---|
+| `netstack` sockets (`mind::network::SOCKET_BOUNDS`) | 64 | 16 | 48 | 24 | 32 |
+| `tls` sessions (`mind::network::TLS_BOUNDS`) | 48 | 12 | 36 | 20 | 24 |
+
+- **How boot services are distinguished.** Flow grants prepared by `init` (PID 1) for a program in `BOOT_SERVICES` (`timed`, `effector`, `updater`, `httpd`, `sshd`, `unred`) receive badges in `BADGE_BOOT_FIRST..=BADGE_GRANT_LAST` (`0xFF00..=0xFFFD`), while application grants receive `1..=BADGE_APP_LAST` (`0x0001..=0xFEFF`); the shell's operator client holds `BADGE_OPERATOR` (`0xFFFE`). In `tls`, unbadged and `BADGE_TLS_LISTEN` clients and verified `netstack` boot-badge flows (`timed`'s NTS-KE) draw from the boot pool, and `tls` shares one cached `Arc<RootCertStore>` across concurrent sessions while `tlsroots.pem`'s size and SHA-256 stay unchanged.
+- **Plain refusals.** Hitting any bound answers `Error::Limit` at once (never waiting) and logs which bound refused it (`CLIENT AT ITS … BOUND`, `APPLICATION POOL AT … (… RESERVED FOR BOOT SERVICES, MC-5.2)`, or `POOL AT … (MC-5.2)`). `netstack` also caps closing TCP sockets at 16 (aborting the oldest when exceeded) so rapid connect/close cycles stay within its 12 MiB arena budget.
 - **The audit:**
   - the broker logs each port a grant may listen on: `[NETPOLICY] GRANT n TO program: LISTENS ON TCP p FROM A.B.C.D/BITS`;
   - the stack logs each listening socket (`PORT p LISTENS FOR PID …`) and each connection it accepts (`PORT p ACCEPTED A.B.C.D:PORT FOR PID …`).

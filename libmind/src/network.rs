@@ -4,8 +4,67 @@
 pub const BADGE_OPERATOR: u16 = 0xFFFE;
 /// The policy broker's control client: registers and drops grants, opens no flows.
 pub const BADGE_POLICY: u16 = 0xFFFF;
+/// Application flow grants of the broker use badges from 1 up to this one (264-NET-0118).
+pub const BADGE_APP_LAST: u16 = 0xFEFF;
+/// Boot-service flow grants (prepared by `init`, PID 1) use badges from this one up to `BADGE_GRANT_LAST` (264-NET-0118).
+pub const BADGE_BOOT_FIRST: u16 = 0xFF00;
 /// Flow grants of the broker use badges from 1 up to this one.
 pub const BADGE_GRANT_LAST: u16 = 0xFFFD;
+
+/// Whether a stack client with `badge` belongs to a boot service or the operator, so it may draw on the boot-service
+/// reserve (264-NET-0118, MC-5.2).
+pub const fn boot_badge(badge: u16) -> bool {
+    badge == BADGE_OPERATOR || (badge >= BADGE_BOOT_FIRST && badge <= BADGE_GRANT_LAST)
+}
+
+/// Socket and TLS session pool bounds and boot-service reserves (264-NET-0118, MC-5.2).
+pub const SOCKETS_TOTAL: usize = 64;
+pub const SOCKETS_BOOT_RESERVE: usize = 16;
+pub const SOCKETS_PER_APP: usize = 24;
+pub const SOCKETS_PER_BOOT: usize = 32;
+
+pub const TLS_SESSIONS_TOTAL: usize = 48;
+pub const TLS_SESSIONS_BOOT_RESERVE: usize = 12;
+pub const TLS_SESSIONS_PER_APP: usize = 20;
+pub const TLS_SESSIONS_PER_BOOT: usize = 24;
+
+/// Why a socket or TLS session pool refused a request at its bound (264-NET-0118, MC-5.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoundRefusal {
+    /// The client holds its own per-client maximum (`max`).
+    ClientMax(usize),
+    /// Non-boot clients hold `app_max`, keeping `reserve` for boot services (MC-5.2).
+    BootReserve { app_max: usize, reserve: usize },
+    /// The whole pool (`total`) is full.
+    PoolMax(usize),
+}
+
+/// Pool capacity, boot-service reserve, and per-client bounds (264-NET-0118).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PoolBounds { pub total: usize, pub boot_reserve: usize, pub per_app: usize, pub per_boot: usize }
+
+pub const SOCKET_BOUNDS: PoolBounds = PoolBounds {
+    total: SOCKETS_TOTAL, boot_reserve: SOCKETS_BOOT_RESERVE, per_app: SOCKETS_PER_APP, per_boot: SOCKETS_PER_BOOT,
+};
+pub const TLS_BOUNDS: PoolBounds = PoolBounds {
+    total: TLS_SESSIONS_TOTAL, boot_reserve: TLS_SESSIONS_BOOT_RESERVE, per_app: TLS_SESSIONS_PER_APP, per_boot: TLS_SESSIONS_PER_BOOT,
+};
+
+impl PoolBounds {
+    /// Maximum slots all non-boot application clients may hold together, leaving `boot_reserve` for boot services.
+    pub const fn app_pool_max(self) -> usize { self.total - self.boot_reserve }
+    /// Admits one more slot for a client (`boot`: boot service or operator), given `total_used`, `app_used` (all open
+    /// non-boot slots), and `client_used` (this client's open slots).
+    pub const fn admit(self, boot: bool, total_used: usize, app_used: usize, client_used: usize) -> Result<(), BoundRefusal> {
+        let per_client = if boot { self.per_boot } else { self.per_app };
+        if client_used >= per_client { return Err(BoundRefusal::ClientMax(per_client)); }
+        if !boot && app_used >= self.app_pool_max() {
+            return Err(BoundRefusal::BootReserve { app_max: self.app_pool_max(), reserve: self.boot_reserve });
+        }
+        if total_used >= self.total { return Err(BoundRefusal::PoolMax(self.total)); }
+        Ok(())
+    }
+}
 
 /// A client of the network policy broker that may only launch (idl/netpolicy.wit 1.2, 800-NET-0038): it prepares, takes
 /// and binds grants and reads the policy, but may not change the policy or revoke a grant. The shell's has no badge.
@@ -127,12 +186,62 @@ pub fn line_limits(words: &[&str]) -> (Option<u32>, Option<u64>) {
     (words.get(4).and_then(|s| s.parse().ok()), words.get(5).and_then(|b| b.parse().ok()))
 }
 
-/// A browsing grant's line of the network policy (000-NET-0049): `browse <program> public tcp <port>[,<port>...]
-/// [<seconds> [<bytes>]]`, at most BROWSE_PORTS ports, none 0. Its program, ports, term and volume, or None.
+/// A browsing grant's target name (000-NET-0049, 264-NET-0117): a boot-disk program (1 to 16 bytes, no `/`), or a
+/// helper inside an installed package (`<package>/<helper>`, up to 63 bytes, without `.elf`).
+pub fn browse_target_ok(program: &str) -> bool {
+    if !program.contains('/') {
+        return (1..=16).contains(&program.len()) && program.bytes().all(|b| b.is_ascii_graphic());
+    }
+    if program.len() > 63 { return false; }
+    let Some((pkg, helper)) = program.split_once('/') else { return false };
+    let pkg_ok = (1..=32).contains(&pkg.len()) && !pkg.starts_with('-')
+        && pkg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    let no_elf = !(helper.len() >= 4 && helper.as_bytes()[helper.len() - 4..].eq_ignore_ascii_case(b".elf"));
+    let helper_ok = !helper.is_empty() && no_elf
+        && helper.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/'))
+        && helper.split('/').all(|part| !part.is_empty() && part != "." && part != "..");
+    pkg_ok && helper_ok
+}
+
+/// The program or `<package>/<helper>` identity (lowercased, without `.elf`) that `loader` runs `path` as (264-NET-0117):
+/// `<package>/<helper>` for `data/apps/<package>/[<version>/]<file>` (matching `loader`'s `installed`), else the bare
+/// file stem (1 to 16 bytes, never containing `/`); `None` for a malformed path.
+pub fn program_identity<'a>(path: &str, out: &'a mut [u8; 64]) -> Option<&'a str> {
+    if path.is_empty() || !path.bytes().all(|b| b.is_ascii_graphic()) { return None; }
+    fn strip_elf(s: &str) -> &str {
+        if s.len() >= 4 && s.as_bytes()[s.len() - 4..].eq_ignore_ascii_case(b".elf") { &s[..s.len() - 4] } else { s }
+    }
+    if let Some(rest) = path.strip_prefix("data/apps/") {
+        if path.len() > 63 { return None; }
+        let (pkg, rest) = rest.split_once('/')?;
+        let pkg_ok = (1..=32).contains(&pkg.len()) && !pkg.starts_with('-')
+            && pkg.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        let file = match rest.split_once('/') { Some((v, f)) if digits(v) => f, _ => rest };
+        let file_ok = !file.is_empty()
+            && file.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/'))
+            && file.split('/').all(|part| !part.is_empty() && part != "." && part != "..");
+        let helper = strip_elf(file);
+        if !pkg_ok || !file_ok || helper.is_empty() || pkg.len() + 1 + helper.len() > 63 { return None; }
+        for (i, b) in pkg.bytes().enumerate() { out[i] = b; }
+        out[pkg.len()] = b'/';
+        for (i, b) in helper.bytes().enumerate() { out[pkg.len() + 1 + i] = b.to_ascii_lowercase(); }
+        return core::str::from_utf8(&out[..pkg.len() + 1 + helper.len()]).ok();
+    }
+    let file = path.rsplit('/').next().unwrap_or(path);
+    let stem = strip_elf(file);
+    if !(1..=16).contains(&stem.len()) || stem.contains('/') { return None; }
+    for (i, b) in stem.bytes().enumerate() { out[i] = b.to_ascii_lowercase(); }
+    core::str::from_utf8(&out[..stem.len()]).ok()
+}
+
+/// A browsing grant's line of the network policy (000-NET-0049, 264-NET-0117): `browse <program> public tcp
+/// <port>[,<port>...] [<seconds> [<bytes>]]`, `<program>` a bare name (1 to 16 bytes) or `<package>/<helper>` (up to 63
+/// bytes), at most BROWSE_PORTS ports, none 0. Its program, ports, term and volume, or None.
 pub fn browse_line(line: &str) -> Option<(&str, [u16; BROWSE_PORTS], usize, Option<u32>, Option<u64>)> {
     let mut words = line.split_whitespace();
     if !words.next()?.eq_ignore_ascii_case("browse") { return None; }
-    let program = words.next().filter(|p| (1..=16).contains(&p.len()))?;
+    let program = words.next().filter(|p| browse_target_ok(p))?;
     if !words.next()?.eq_ignore_ascii_case("public") || !words.next()?.eq_ignore_ascii_case("tcp") { return None; }
     let (mut ports, mut count) = ([0u16; BROWSE_PORTS], 0);
     for port in words.next()?.split(',') {

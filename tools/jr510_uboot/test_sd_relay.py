@@ -62,6 +62,41 @@ class Relay(unittest.TestCase):
         self.assertEqual(len(calls), 5)
         self.assertEqual(check(lambda *_: None), 1)
 
+    def test_reboot_series_and_unstable_relay_limit(self):
+        for duration, code, expected in [(60, 0, 8), (59, 0, 5), (120, 1, 5), (0, 0, 5)]:
+            with self.subTest(duration=duration, code=code):
+                now, opened = [0], []
+
+                def run(cmd, timeout):
+                    opened.append(cmd[-1])
+                    self.assertIsNone(timeout)
+                    now[0] += duration
+                    return SimpleNamespace(returncode=code)
+
+                def probe(root, serial):
+                    self.assertEqual(serial, "bench")
+                    return f"ttyACM{len(opened)}" if len(opened) < 8 else None
+
+                result = sd_relay.supervise("bench", "relay", None, probe=probe, run=run,
+                    sleep=lambda t: now.__setitem__(0, now[0] + t), clock=lambda: now[0])
+                self.assertEqual(opened, [f"/dev/ttyACM{i}" for i in range(expected)])
+                self.assertEqual(result, 0 if expected == 8 else 1)
+
+    def test_a_stable_session_resets_only_the_retry_budget(self):
+        now, calls = [0], []
+        durations = iter([1, 1, 1, 1, 60, 1, 1, 1, 1, 1])
+
+        def run(cmd, timeout):
+            self.assertEqual(timeout, 300 - now[0])
+            calls.append(timeout)
+            now[0] += next(durations)
+            return SimpleNamespace(returncode=0)
+
+        result = sd_relay.supervise("bench", "relay", 300, probe=lambda *_: "ttyACM2", run=run,
+            sleep=lambda t: now.__setitem__(0, now[0] + t), clock=lambda: now[0])
+        self.assertEqual(result, 1)
+        self.assertEqual(len(calls), 10)
+
     def test_reattach_only_original_shared_device(self):
         from unittest.mock import Mock
         import json
