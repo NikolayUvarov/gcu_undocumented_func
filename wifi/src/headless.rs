@@ -9,6 +9,9 @@ use alloc::vec::Vec;
 /// How long a join may take before `NO ANSWER`, and how often the link is read meanwhile, in ms.
 pub const JOIN_MS: u64 = 60_000;
 pub const POLL_MS: u64 = 250;
+/// How many scans a join makes for a network the station has not heard, and the pause between two, in ms (550-APP-0251).
+pub const SCANS: usize = 3;
+pub const SCAN_GAP_MS: u64 = 3_000;
 
 pub const USAGE: &str = "usage: wifi [--demo] [--countries] | wifi join <name> [--passphrase-file <file>] [--remember] | wifi status | wifi leave | wifi scan\n\
                          | wifi country [<code>] | wifi countries [<text>] | wifi channels [<code>]";
@@ -93,30 +96,31 @@ pub fn passphrase(text: &[u8], ssid: &[u8]) -> Result<String, &'static str> {
     core::str::from_utf8(secret).map(String::from).map_err(|_| "the file's passphrase is not text")
 }
 
-/// Joins `ssid` and waits for the station's answer, `JOIN_MS` at most: the exit status and the lines to log. `now`
-/// reads a clock in ms; `pause` waits that many ms. A station that does not remember networks is asked again without.
-/// One whose last scan did not hear `ssid` (a join at start, before any scan) scans once and is asked again
-/// (550-APP-0098).
+/// Joins `ssid` and waits for the station's answer, `JOIN_MS` at most from the first ask: the exit status and the lines to
+/// log. `now` reads a clock in ms; `pause` waits that many ms. A station that does not remember networks is asked again
+/// without. One that has not heard `ssid` (a join at start, or a scan that missed it) scans and is asked again, up to
+/// `SCANS` scans `SCAN_GAP_MS` apart (550-APP-0098, 550-APP-0251), before REFUSED.
 pub fn join(station: &mut dyn Station, ssid: &[u8], passphrase: &str, remember: bool, now: &mut dyn FnMut() -> u64, pause: &mut dyn FnMut(u64)) -> (u32, String) {
     let name = shown(ssid);
+    let begun = now();
     let (mut answer, unkept) = start(station, ssid, passphrase, remember);
-    let mut scanned = None;
-    if answer == Err(Refusal::NotFound) {
-        scanned = Some(scan(station, ssid));
+    let mut scanned = Vec::new();
+    while answer == Err(Refusal::NotFound) && scanned.len() < SCANS {
+        again(station, ssid, &mut scanned, pause);
         answer = start(station, ssid, passphrase, remember).0;
     }
     if let Err(refusal) = answer { return with(&scanned, refused(&name, refusal)); }
-    let mut begun = now();
     loop {
         match station.status() {
             Ok(Link::Joined { ssid: joined, bssid, channel, rate: units, .. }) if joined == ssid => {
                 let kept = if unkept { ", NOT REMEMBERED: THE STATION KEEPS NO NETWORKS" } else { "" };
                 return with(&scanned, (JOINED, format!("[WIFI] JOINED {} {} CHANNEL {} {} MB/S{}", name, mac(bssid), channel, rate(units), kept)));
             }
-            Ok(Link::Failed { ssid: failed, reason: Reason::NotFound }) if failed == ssid && scanned.is_none() => {
-                scanned = Some(scan(station, ssid));
-                if let Err(refusal) = start(station, ssid, passphrase, remember).0 { return with(&scanned, refused(&name, refusal)); }
-                begun = now();
+            Ok(Link::Failed { ssid: failed, reason: Reason::NotFound }) if failed == ssid && scanned.len() < SCANS => {
+                again(station, ssid, &mut scanned, pause);
+                if let Err(refusal) = start(station, ssid, passphrase, remember).0 {
+                    if refusal != Refusal::NotFound || scanned.len() >= SCANS { return with(&scanned, refused(&name, refusal)); }
+                }
                 continue;
             }
             Ok(Link::Failed { ssid: failed, reason }) if failed == ssid => return with(&scanned, (REFUSED, format!("[WIFI] REFUSED {}: {}", name, reason.text()))),
@@ -128,18 +132,28 @@ pub fn join(station: &mut dyn Station, ssid: &[u8], passphrase: &str, remember: 
     }
 }
 
+// One more scan for a network not heard, after a pause when one scan ran already: its line is kept.
+fn again(station: &mut dyn Station, ssid: &[u8], scanned: &mut Vec<String>, pause: &mut dyn FnMut(u64)) {
+    if !scanned.is_empty() { pause(SCAN_GAP_MS); }
+    scanned.push(scan(station, ssid, scanned.len() + 1));
+}
+
 // Asks the station to join, and again without `remember` when it keeps no networks (true then).
 fn start(station: &mut dyn Station, ssid: &[u8], passphrase: &str, remember: bool) -> (Result<(), Refusal>, bool) {
     let answer = station.join(ssid, passphrase, remember);
     if remember && answer == Err(Refusal::Unsupported) { (station.join(ssid, passphrase, false), true) } else { (answer, false) }
 }
 
-// The one scan of a join the last scan did not hear: the line it logs.
-fn scan(station: &mut dyn Station, ssid: &[u8]) -> String {
-    match station.scan() {
-        Ok(heard) => format!("[WIFI] THE LAST SCAN DID NOT HEAR {}: SCANNED, {} ACCESS POINTS, {}", shown(ssid), heard.len(),
-                             if heard.iter().any(|n| n.ssid == ssid) { "IT AMONG THEM" } else { "NOT IT" }),
-        Err(refusal) => format!("[WIFI] THE LAST SCAN DID NOT HEAR {}: THE SCAN FAILED: {}", shown(ssid), refusal.text()),
+// A scan of a join the station has not heard, the `n`th: the line it logs. The first keeps 550-APP-0098's words.
+fn scan(station: &mut dyn Station, ssid: &[u8], n: usize) -> String {
+    let name = shown(ssid);
+    let heard = station.scan();
+    let among = |h: &[crate::station::Network]| if h.iter().any(|x| x.ssid == ssid) { "IT AMONG THEM" } else { "NOT IT" };
+    match (n, heard) {
+        (1, Ok(h)) => format!("[WIFI] THE LAST SCAN DID NOT HEAR {}: SCANNED, {} ACCESS POINTS, {}", name, h.len(), among(&h)),
+        (1, Err(r)) => format!("[WIFI] THE LAST SCAN DID NOT HEAR {}: THE SCAN FAILED: {}", name, r.text()),
+        (_, Ok(h)) => format!("[WIFI] NOT HEARD YET {}: SCAN {} OF {}, {} ACCESS POINTS, {}", name, n, SCANS, h.len(), among(&h)),
+        (_, Err(r)) => format!("[WIFI] NOT HEARD YET {}: SCAN {} OF {} FAILED: {}", name, n, SCANS, r.text()),
     }
 }
 
@@ -153,8 +167,11 @@ fn refused(name: &str, refusal: Refusal) -> (u32, String) {
 }
 
 // The scan's line, if one ran, before the end's.
-fn with(scanned: &Option<String>, (code, line): (u32, String)) -> (u32, String) {
-    (code, match scanned { Some(scan) => format!("{}\n{}", scan, line), None => line })
+fn with(scanned: &[String], (code, line): (u32, String)) -> (u32, String) {
+    let mut lines = scanned.join("\n");
+    if !lines.is_empty() { lines.push('\n'); }
+    lines.push_str(&line);
+    (code, lines)
 }
 
 /// The link's state as one line, and the exit status.
