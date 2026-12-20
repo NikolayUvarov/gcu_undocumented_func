@@ -23,7 +23,11 @@
    - the radio answered nothing for `RADIO_SILENT_MS` (10 s).
 
    A `busy` answer is an answer, and one call past its 2-s deadline is not silence. The log says it once: `[WLAN] THE LINK WITHDRAWN: <why>, NO EVENT OF ITS WILL SAY SO`.
-3. The automatic join takes a withdrawn link as `Lost`, not as the access point's refusal, so it does not set the access point aside.
+3. While a radio that answered before is asked again, each ask waits `ASK_MS` (500 ms), not `RADIO_MS` (2 s); the asks stay `RADIO_MS` apart.
+   - Before, the station blocked 2 s in each `info` and served one client call between asks.
+   - `netstack` gives a card's call 2 s at most and takes a timeout as no news, so it never saw the withdrawn link. This was the first QEMU run of this task, 2026-12-20: `wlan` withdrew the link and the stack logged no `LINK DOWN` in 10 s.
+   - A radio that never answered (at boot) is still asked for 2 s, as before.
+4. The automatic join takes a withdrawn link as `Lost`, not as the access point's refusal, so it does not set the access point aside.
 
 ## Acceptance criteria
 

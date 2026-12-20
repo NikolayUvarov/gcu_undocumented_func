@@ -72,6 +72,9 @@ const RADIO_HEADER: usize = 8;
 // The radio is asked with a deadline, and again every RADIO_MS until it answers; meanwhile the station serves its
 // clients as a card without a radio (550-NET-0030), so the stack does not wait on it.
 const RADIO_MS: u32 = 2000;
+// A radio that answered before and is asked again waits this long for each ask, so the stack's calls are answered
+// between the asks and it sees a withdrawn link at once (100005-NET-0131); RADIO_MS still spaces the asks.
+const ASK_MS: u32 = 500;
 // How often, while not joined, the station asks a radio it tuned whether it still has a channel; also before each tune (550-NET-0061).
 const RESTART_CHECK_MS: u64 = 10_000;
 // A radio that answered none of the station's calls for this long is asked again as a new one, and the station starts
@@ -1358,12 +1361,17 @@ fn main(_info: &'static BootInfo) {
         if !wlan.radio && (asked == 0 || now - asked >= RADIO_MS as u64) {
             asked = now.max(1);
             // The radio's `info` over the interface it serves: whether it answered one.
-            let answer = if wlan.full.is_some() { radio_call(wlan.deadline, || wlanfm::info(RADIO)).map(|info| info.map(|info| wlan.full_up(&info)).is_ok()) }
-                         else { radio_call(wlan.deadline, || wlanhw::info(RADIO)).map(|info| info.map(|info| wlan.radio_up(&info)).is_ok()) };
+            let ask = Deadline::after(mind::time::monotonic_ns() / 1_000_000, if wlan.had_radio { ASK_MS } else { RADIO_MS });
+            let answer = if wlan.full.is_some() { radio_call(ask, || wlanfm::info(RADIO)).map(|info| info.map(|info| wlan.full_up(&info)).is_ok()) }
+                         else { radio_call(ask, || wlanhw::info(RADIO)).map(|info| info.map(|info| wlan.radio_up(&info)).is_ok()) };
             match answer {
                 Ok(true) => {}
                 Err(mind::sys::Error::Other(mind::abi::ERR_TIMEOUT)) => if !core::mem::replace(&mut waited, true) {
-                    mind::println!("[WLAN] THE RADIO HAS NOT ANSWERED IN {} S: SERVING WITHOUT IT, ASKING AGAIN", RADIO_MS / 1000);
+                    if wlan.had_radio {
+                        mind::println!("[WLAN] THE RADIO HAS NOT ANSWERED AGAIN IN {} MS: SERVING WITHOUT IT, ASKING EVERY {} S", ASK_MS, RADIO_MS / 1000);
+                    } else {
+                        mind::println!("[WLAN] THE RADIO HAS NOT ANSWERED IN {} S: SERVING WITHOUT IT, ASKING AGAIN", RADIO_MS / 1000);
+                    }
                 },
                 // A radio that answered before, whose driver init starts again: asked again, as one that does not answer (801-NET-0083).
                 Err(mind::sys::Error::Peer) if wlan.had_radio => if !core::mem::replace(&mut waited, true) {
