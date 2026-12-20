@@ -1,0 +1,45 @@
+# 100005-PRT-0024 — An Android boot image front end for the loader: Image entry with x0 FDT at EL1, BootInfo from the tree, memory only inside the payload
+
+**Type:** `bootloader`, aarch64 · **Owner:** `PRT` (made by `MOB` on its nitrogen branch, PRT reviews) · **Priority:** P1 · **Status:** open (2026-12-20) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3, MC-12.4
+
+**Asked by:** MOB, `PRT/2026-12-20T0043Z-MOB-nitrogen-el1-handoff.md` and its two follow-ups, and `requests-PRT.md` ("Mi Max 3 RAM handoff review"), for 100005-MOB-0083 · **Recorded:** 2026-12-20, by the kernel session, which keeps the porting track
+
+## Problem
+
+- The Xiaomi Mi Max 3 (nitrogen) boots an Android boot image. Its ABL enters an arm64 Image at EL1, with the MMU and caches off and x0 holding the FDT: the Linux arm64 boot protocol. Forty-nine RAM boots on 2026-12-19 and 12-20 fit that, as timing evidence only (`docs/boards/xiaomi-mi-max3.md`).
+- MIND's loader (`bootloader/src/main.rs`) is a UEFI application. It takes a memory map, the program images and the screen from boot services, then exits them. No EFI provider is verified on this phone.
+- What memory is free is not known. The tree's memory node is a placeholder. Nine fixed reservations are known, and five reservations have a size and no address.
+
+## Decision (PRT, 2026-12-20)
+
+**The first trial's path is a second front end of our own loader, not a third-party EFI provider.**
+- U-Boot as an EFI provider would bring a board port, a binary and a memory map built from the same unknown placements into the boot path.
+- A front end of ours stays inside what the probes have measured. It shares the `BootInfo` builder with the EFI path, so `BootInfo` keeps one layout and one version.
+
+**What it does:**
+1. It is entered as an arm64 Image: header, `text_offset`, `image_size`, with x0 the FDT. It runs at EL1 with the MMU and caches off, and touches nothing outside its own Image and the FDT.
+2. **It carries its payload in its own Image:** the kernel ELF, the boot service images and an arena, all covered by `image_size`. ABL loads the whole of it, so every byte the trial uses is one ABL placed.
+3. **Memory.** `BootInfo`'s map lists the payload's own ranges as loader data and the arena as conventional memory, and nothing else.
+   - No range outside the Image is named at all, reserved or free.
+   - The kernel's frame pool therefore takes only the arena.
+   - The FDT's reservations are checked against the Image, and an overlap refuses the boot. They are never used to infer free memory.
+4. **CPUs.** `cpu_count` 1, with only the boot CPU's affinity. Secondary CPUs are not started (100005-KRN-0420).
+5. **No firmware services.** No runtime services, so no firmware variables (the safe start's mark is off), no EFI RTC and no GOP.
+   - The boot display reservation is not used as a screen in the first trial.
+   - This is stated in the board note and in `docs/profile`, as limits of this path.
+6. **The kernel is entered** as the EFI path enters it, with the MMU off (100005-KRN-0420).
+7. **Return.** Android stays the default boot. The trial is a `fastboot boot` of RAM only: nothing is flashed, and a PSCI `SYSTEM_RESET` returns to Android.
+
+## Acceptance criteria
+
+- [ ] **QEMU `virt`** (aarch64, one CPU, GICv3, SMC or HVC): the front end, given an Image load and an FDT, reaches init with the frame pool equal to the arena. A tree reservation that overlaps the Image is refused with a line naming it.
+- [ ] **Host tests** of the `BootInfo` builder from an FDT:
+  - the map holds only the payload;
+  - one CPU;
+  - a malformed or truncated tree is refused.
+- [ ] **On nitrogen,** with MOB's harness: the kernel's milestone and its timed PSCI return (100005-KRN-0420) are seen. Only for that phone and build, as timing evidence (MC-12.1).
+- [ ] `docs/profile` and the board note say what this path does not give: no firmware variables, no EFI RTC, no screen, one CPU, and memory only inside the payload.
+
+## Related
+
+[100005-MOB-0083](100005-MOB-0083-xiaomi-max-backup-boot.md), [100005-KRN-0420](100005-KRN-0420-a-kernel-entered-with-its-mmu-off-and-one-cpu.md), [100005-KRN-0421](100005-KRN-0421-gicv3-enabled-as-the-architecture-asks.md), [205-PRT-0022](205-PRT-0022-the-loaders-copied-kernel-made-visible-to-instruction-fetch.md).

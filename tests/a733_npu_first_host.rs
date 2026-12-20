@@ -43,21 +43,18 @@ fn the_board_check_passes_on_a_core_whose_y_strides_are_bytes() {
     assert!(lines.iter().any(|l| l.starts_with("PER-CHANNEL 3X3 SAME 3>8") && l.ends_with(": PASS")), "{lines:?}");
     assert!(lines.iter().any(|l| l.starts_with("3X3 VALID 3>16 ROUNDING: ") && l.contains("HALF-EVEN 3136,")), "{lines:?}");
     assert!(has(&lines, "3X3 VALID 3>16 ROUNDING FIELD 0: DONE IN"), "{lines:?}");
-    assert_eq!(lines.iter().filter(|l| l.starts_with("INT16 ")).count(), 8);
-    // The fourteenth run's probes on a core that reads the bit16 flag's streams as one value a weight, the kernel count
-    // as two bytes.
+    assert_eq!(lines.iter().filter(|l| l.starts_with("INT16 ")).count(), 5);
+    // The fifteenth run's probes on a core that reads ACUITY's form of 16-bit weights.
     assert!(lines.iter().any(|l| l.starts_with("INT16 8-BIT STREAM, KERNEL 4: Done") && l.contains("AS WRITTEN 256 256 OF 256")), "{lines:?}");
-    assert!(lines.iter().any(|l| l.starts_with("INT16 8-BIT STREAM WITH BIT16, KERNEL 4: Done") && l.contains("AS WRITTEN 256 256 OF 256")), "{lines:?}");
-    assert!(lines.iter().any(|l| l.starts_with("INT16 ONE VALUE A WEIGHT, 2 ON THE DIAGONAL, COUNT ONE VALUE: Reset")), "{lines:?}");
-    assert!(lines.iter().any(|l| l.starts_with("INT16 ONE VALUE A WEIGHT, 258 AND -3, COUNT TWO BYTES: Done") && l.ends_with("AS WRITTEN 256 256 OF 256; WORDS 302 315 -59 -59")), "{lines:?}");
-    assert_eq!(r.wide16, Some(false));
+    assert!(lines.iter().any(|l| l.starts_with("INT16 16-BIT WEIGHTS 258 AND -3: Done") && l.ends_with("AS WRITTEN 256 256 OF 256; WORDS 302 315 -59 -59")), "{lines:?}");
+    assert_eq!(r.w16, Some(0));
     assert!(r.int16_affine8.unwrap() <= first::INT16_BOUND && r.int16_affine16.unwrap() <= 0.001, "{r:?}");
     assert!(lines.iter().any(|l| l.starts_with("INT16 AFFINE, 8-BIT WEIGHTS: ") && l.contains("EXACT 3072/3072, MAX 0 STEPS, STRAY 0") && l.ends_with("PASS (BOUND 0.01)")), "{lines:?}");
-    assert!(lines.iter().any(|l| l.starts_with("INT16 AFFINE, 16-BIT WEIGHTS, COUNT TWO BYTES: ") && l.ends_with("PASS (BOUND 0.01)")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.starts_with("INT16 AFFINE, 16-BIT WEIGHTS: ") && l.contains("EXACT 3072/3072, MAX 0 STEPS, STRAY 0") && l.ends_with("PASS (BOUND 0.01)")), "{lines:?}");
     assert!(lines.iter().any(|l| l.starts_with("FULLY CONNECTED 256>16: DONE") && l.contains("EXACT 16/16") && l.ends_with(": PASS")), "{lines:?}");
     assert!(lines.iter().any(|l| l.starts_with("BANDS 48X48X16") && l.contains("EXACT 36864/36864") && l.ends_with(": PASS")), "{lines:?}");
     assert!(has(&lines, "PROBE BIAS CH 1: GOT [59, 59"), "{lines:?}");
-    assert_eq!(e.starts, 1 + 3 + 10 + 3 + 1 + 1 + 6 + 6 + 4 + 4 + 1 + 1);
+    assert_eq!(e.starts, 1 + 3 + 10 + 3 + 1 + 1 + 6 + 3 + 4 + 4 + 1 + 1);
     assert!(lines[0].starts_with("IDENTITY MODEL 0x9000"));
     assert!(lines[1].starts_with("AT START: CLOCK 0x00070100, IDLE 0x7fffffff"));
     assert!(lines.iter().any(|l| l.contains("FORCED TIMEOUT: Reset")));
@@ -122,20 +119,12 @@ fn a_small_pool_gets_no_job() {
 }
 
 #[test]
-fn a_core_that_reads_the_kernel_count_as_one_value_is_found_and_used() {
-    let (r, lines, _) = run(|e| e.known = known(Some(true)));
-    assert_eq!(r.wide16, Some(true), "{lines:?}");
-    assert!(lines.iter().any(|l| l.starts_with("INT16 8-BIT STREAM WITH BIT16, KERNEL 4: Reset")), "{lines:?}");
-    assert!(lines.iter().any(|l| l.starts_with("INT16 ONE VALUE A WEIGHT, 2 ON THE DIAGONAL, COUNT ONE VALUE: Done") && l.contains("AS WRITTEN 256 256")), "{lines:?}");
-    assert!(lines.iter().any(|l| l.starts_with("INT16 AFFINE, 16-BIT WEIGHTS, COUNT ONE VALUE: ") && l.ends_with("PASS (BOUND 0.01)")), "{lines:?}");
-}
-
-#[test]
-fn a_core_that_hangs_on_every_bit16_stream_runs_only_the_8_bit_affine() {
-    let (r, lines, _) = run(|e| e.known = known(None));
-    assert_eq!(r.wide16, None);
+fn a_core_that_hangs_on_every_16_bit_stream_runs_only_the_8_bit_affine() {
+    let (r, lines, _) = run(|e| e.known = known(false));
+    assert_eq!(r.w16, None);
+    assert!(lines.iter().filter(|l| l.starts_with("INT16 16-BIT WEIGHTS 258 AND -3") && l.contains(": Reset")).count() == 2, "{lines:?}");
     assert!(r.int16_affine8.is_some() && r.int16_affine16.is_none(), "{r:?}");
-    assert!(has(&lines, "INT16 AFFINE, 16-BIT WEIGHTS: NOT RUN, NO ONE-VALUE STREAM CAME BACK AS WRITTEN"), "{lines:?}");
+    assert!(has(&lines, "INT16 AFFINE, 16-BIT WEIGHTS: NOT RUN, NO 16-BIT STREAM CAME BACK AS WRITTEN"), "{lines:?}");
     // Every job after a hang still runs: the shapes and the forced timeout's rerun.
     assert!(r.hang_reset && r.rerun_identical && r.shapes_exact == 13, "{r:?}");
 }

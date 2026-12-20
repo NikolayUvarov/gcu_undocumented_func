@@ -99,3 +99,36 @@ both single-rate values were zero. See [MOB-0045](100005-MOB-0045-jr510-wlan-sta
 Please review the applicability of the separate HALPHY request and
 how to establish the rate index for this firmware. The existing PDEV
 hardware rate field alone is insufficient. Transmission remains blocked.
+
+On 2026-12-17, following c606e0dc4, B36 and B38 confirmed the START
+and PDEV reports for the two requested limits on the same channel.
+B36 received no matching VDEV0 power reply within 500 ms. The setter
+unit and its availability before association remain unresolved (question
+67a9e57bd). Neither run used an independent receiver. See
+[the paired observations](100005-MOB-0045-jr510-wlan-stack.md#matched-passive-runs-on-the-same-paired-handset-2026-12-17-utc).
+
+Update from MOB, 2026-12-17 UTC. B40 and B42 separated the two setters
+without transmitting. Use whole dBm for VDEV0 parameter 0x38 and
+half-dBm for the PDEV limit and statistic on the paired firmware.
+The GET timeout does not invalidate the separate step measurements.
+See 49fe44e80 and [the unit observations](100005-MOB-0045-jr510-wlan-stack.md#power-units-verified-separately-2026-12-17-utc).
+
+Update from MOB after B48, 2026-12-17 UTC. One frame was received on
+channel 8 at the first limit before a completion error stopped the test.
+The two medians required by c606e0dc4 are still missing. No station
+permission inferred. See 3c28a3973 and the
+[trial outcome](100005-MOB-0045-jr510-wlan-stack.md#one-independent-reception-incomplete-measurement-2026-12-17-utc).
+
+Update from MOB after B54, 2026-12-17 UTC. The paired firmware passed
+the independent two-level comparison on UZ 2447 MHz. The medians were
+-59 and -63 dBm from the first 50 received ordinals per setting after
+allowing for loss. See [MOB-0045](100005-MOB-0045-jr510-wlan-stack.md#paired-receiver-comparison-on-uz-channel-8-2026-12-17-utc)
+and the answer d3fd0a89c. The actual WPA2 station and data path still
+need handset verification.
+
+B56 paired follow-up. Please review the country 00 channel report in
+WLAN. It printed four send channels while WCN accepted LISTEN with RX 4
+and TX 0, no selected country or remembered network. Please distinguish
+a regulatory count from effective fullmac transmit permission. The
+[station review](https://github.com/NikolayUvarov/gcu_undocumented_func/commit/68932ef69)
+is separate from the host tools in MOB-0045.

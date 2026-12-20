@@ -1,6 +1,6 @@
 # 650-DEV-0001 — `mgit`: a read-only Smart HTTPS git client on MIND Core
 
-**Type:** user tool (`mgit/`) · **Owner:** `DEV` (`agy/DEV-target`) · **Priority:** P1 · **Status:** in progress (2026-12-12; Smart HTTPS + pinned Smart SSH `mind:ssh@1.1.0` + `sha1dc` done and verified in QEMU on `x86_64` and `aarch64` via [650-DEV-0008](../issues-done/650-DEV-0008-mgit-ssh-and-sha1dc.done)) · **Blocked by:** real-hardware GitHub run on the MacBook Pro / Ryzen · **Main task:** [650](650-building-on-the-target.md), stage 1 · **Constitution:** MC-3.1, MC-3.4, MC-9.1, MC-9.2, MC-11.5, MC-11.6, MC-11.9, MC-12.1, MC-12.3
+**Type:** user tool (`mgit/`) · **Owner:** `DEV` (`agy/DEV-target`) · **Priority:** P1 · **Status:** in progress (2026-12-12; Smart HTTPS + pinned Smart SSH `mind:ssh@1.1.0` + `sha1dc` done and verified in QEMU on `x86_64` and `aarch64` via [650-DEV-0008](../issues-done/650-DEV-0008-mgit-ssh-and-sha1dc.done)) · **Blocked by:** real-hardware GitHub run on an available MIND Core machine (MacBook Pro; Ryzen retired 2026-12-20) · **Main task:** [650](650-building-on-the-target.md), stage 1 · **Constitution:** MC-3.1, MC-3.4, MC-9.1, MC-9.2, MC-11.5, MC-11.6, MC-11.9, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -30,14 +30,17 @@ Stage 1 of [650](650-building-on-the-target.md) requires a small, read-only `no_
 - [x] `tests/mini_git_host.rs` passes under `scripts/host_tests.sh`: `pkt-line` bounds, SHA-1 / Git object IDs, Packfile v2 `OFS_DELTA` + `REF_DELTA`, corrupt Adler-32 / trailer / delta refusals, and checkout verification + `120000` / `..` / `.git` refusals (6 of 6 tests pass, 2026-12-11).
 - [x] `./02_build.sh` (`x86_64`) and `ARCH=aarch64 ./02_build.sh` (`aarch64`) build cleanly with `mgit.elf` staged and a clean git working tree.
 - [x] In QEMU (`x86_64`, 4 CPUs, OVMF, AHCI + VirtIO-net + TLS 1.3 test CA) against `tests/git_smart_stub.py` (`python3 tests/qemu_smoke.py --suites mgit`), `mgit clone --depth 1` (v1 and `--v2`) and incremental `mgit fetch` check out trees into a directory-scoped `ram:` handle whose every file hashes to its expected Git blob SHA-1 and SHA-256, clean up removed files, report FAT-unrepresentable `100755` modes, and refuse tampered packfile SHA-1 trailers, corrupt zlib Adler-32 streams and `120000` symbolic links leaving no files written (2026-12-11).
-- [ ] On real hardware (MacBook Pro or Ryzen, named configuration per MC-12.1) against the public repository over HTTPS, `mgit clone --depth 1` checks out a tree whose every file hashes to its blob ID.
+- [ ] On real hardware (an available MIND Core machine, named configuration per MC-12.1; Ryzen retired 2026-12-20) against the public repository over HTTPS, `mgit clone --depth 1` checks out a tree whose every file hashes to its blob ID.
 
 ## Progress (2026-12-11)
 
 - Implemented `mgit/` (`args.rs`, `sha1.rs`, `pkt.rs`, `protocol.rs`, `pack.rs`, `object.rs`, `checkout.rs`, `main.rs`) and registered `"mgit:mgit:mgit.elf"` in `02_build.sh` (shared with `scripts/build_aarch64.sh`).
 - Before sending any HTTP request or parsing any untrusted bytes, `mgit` confines its VFS authority via `Dir::scope` to the target directory and drops `SLOT_FILE`, `SLOT_VFS` and `SLOT_STOREFS` (MC-3.1, MC-3.4), and prints the explicit SHA-1 provenance notice (MC-12.3).
 - Verified on the host (`tests/mini_git_host.rs`: 8/8 pass, including `sha1dc` SHAttered collision detection, deterministic 64 KiB `cp_size == 0` `OFS_DELTA`/`REF_DELTA` chains and live interoperability with host `git pack-objects` and `git upload-pack --stateless-rpc` v1 and v2) and in QEMU `x86_64` and `aarch64` (`tests/qemu_smoke.py --suites mgit` against `tests/git_smart_stub.py` over both Smart HTTPS and pinned Smart SSH `mind:ssh@1.1.0`, [650-DEV-0008](../issues-done/650-DEV-0008-mgit-ssh-and-sha1dc.done)).
-- Kept open for the real-hardware HTTPS clone criterion against the public repository (MC-12.1).
+- Verified live HTTPS Smart-Git interoperability against `github.com` over QEMU `x86_64` SLIRP user networking (2026-12-20, 4 CPUs, OVMF, VirtIO-net `-netdev user`, `third_party/roots/cacert.pem` as `tlsroots.pem`, `browse mgit public tcp 443 600 67108864`):
+  - `mgit clone --depth 1 https://github.com/octocat/Hello-World.git ram:hello` (protocol v1 and `--v2`): checked out commit `7fd1a60b01f91b314f59955a4e4d4e80d8edf11d` (tree `b4eecafa9be2f2006ce1b709d6857b07069b4608`, 3 objects, 1 file `README` blob `980a0d5f19a64b4b30a87d4206aade58726b60e3`, SHA-256 `03ba204e50d126e4674c005e04d82e84c21366780af1f43bd54a37816b6ab340`), verified by `mgit verify ram:hello`.
+  - `mgit clone --depth 1 -b internal-dev-messages https://github.com/NikolayUvarov/gcu_undocumented_func.git data/msgs`: checked out commit `92e717d2df267c242bdfd36029c679faa9975c5c` (tree `08f54c48158b951b01e617325a89d71441aefc51`, 3,101 objects, 3,079 files written and verified), with `mgit verify data/msgs` confirming `MGIT: VERIFIED 92e717d2df267c242bdfd36029c679faa9975c5c (3079 FILES MATCH THEIR GIT BLOB SHA-1)` (`main` at ~132.3 MiB unpacked exceeds `mgit`'s default `48 MiB` `Limits::max_total_bytes` pack bound).
+- Kept open for the physical real-hardware HTTPS clone criterion on an available MIND Core machine (MacBook Pro; Ryzen retired 2026-12-20; QEMU SLIRP evidence is not carried over to physical hardware per MC-12.1).
 
 ## Related
 

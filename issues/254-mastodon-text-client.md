@@ -86,4 +86,4 @@
 
 ## Related
 
-[253](253-telegram-and-whatsapp-text-client.md) (the screen, the media and the secrets it shares); [255](255-text-web-browser.md) (the HTML reduction it may share with the text browser).
+[253](253-telegram-and-whatsapp-text-client.md) (the screen, the media and the secrets it shares); [255](../issues-done/255-text-web-browser.done) (the HTML reduction it may share with the text browser).

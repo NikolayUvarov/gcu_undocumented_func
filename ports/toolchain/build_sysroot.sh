@@ -89,6 +89,7 @@ for arch in "${ARCHS[@]}"; do
 
     posix_target_root="${CARGO_TARGET_DIR:-${POSIX_DIR}/target}"
     cp "${posix_target_root}/${arch}-unknown-mind/release/libmind_posix.a" "${sysroot}/lib/libmind_posix.a"
+    rm -f "${sysroot}/lib/libmind_default_notes.a"
     if [[ ${POSIX_ONLY} -eq 1 ]]; then
         continue
     fi

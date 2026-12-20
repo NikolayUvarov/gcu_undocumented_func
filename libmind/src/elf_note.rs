@@ -1,32 +1,38 @@
-//! ELF64 `PT_NOTE` `.mind_request` parser and streaming section lookup (`262-KRN-0356`, ABI 53).
+//! ELF64 `PT_NOTE` `.mind_request` parser and streaming section lookup (`262-KRN-0356`, `100005-KRN-0416`, ABI 53+).
+
+use crate::request_note::{read_request_note, request_note, More, REQUEST_MAGIC_OLD, REQUEST_NOTE};
 
 pub const REQUEST_NOTE_NAME: &[u8; 5] = b"MIND\0";
 pub const REQUEST_NOTE_TYPE: u32 = 1;
-pub const REQUEST_MAGIC: &[u8; 8] = b"MINDREQ1";
-pub const REQUEST_NOTE_BYTES: usize = 36;
+pub const ELF_REQUEST_NOTE_BYTES: usize = 12 + 8 + REQUEST_NOTE;
 
-/// ELF64 `PT_NOTE` record carrying a program's `.mind_request` (`Elf64_Nhdr` + `"MIND\0"` + 16-byte `MINDREQ1` descriptor; ABI 53, 262-KRN-0356).
+/// ELF64 `PT_NOTE` record carrying a program's `.mind_request` (`Elf64_Nhdr` + `"MIND\0"` + 20-byte `MINDREQ2` descriptor; 40 bytes).
 #[repr(C, align(4))]
 #[derive(Clone, Copy)]
-pub struct RequestNote(pub [u8; REQUEST_NOTE_BYTES]);
+pub struct ElfRequestNote(pub [u8; ELF_REQUEST_NOTE_BYTES]);
 
-/// Builds the 36-byte ELF64 `PT_NOTE` for `mind::request!`.
-pub const fn request_note(flags: u32, memory_mib: u32) -> RequestNote {
-    let (f, m) = (flags.to_le_bytes(), memory_mib.to_le_bytes());
-    RequestNote([
+/// Builds the 40-byte ELF64 `PT_NOTE` for `mind::request!` (`262-KRN-0356`, `100005-KRN-0416`).
+pub const fn elf_request_note(flags: u32, memory_mib: u32, more: More) -> ElfRequestNote {
+    let d = request_note(flags, memory_mib, more);
+    ElfRequestNote([
         5, 0, 0, 0,
-        16, 0, 0, 0,
+        REQUEST_NOTE as u8, 0, 0, 0,
         1, 0, 0, 0,
         b'M', b'I', b'N', b'D', 0, 0, 0, 0,
-        b'M', b'I', b'N', b'D', b'R', b'E', b'Q', b'1',
-        f[0], f[1], f[2], f[3],
-        m[0], m[1], m[2], m[3],
+        d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7],
+        d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15],
+        d[16], d[17], d[18], d[19],
     ])
 }
 
-/// Reads `(flags, memory_mib)` from an ELF64 image's `PT_NOTE` program headers (`262-KRN-0356`, ABI 53), independent of
-/// section count. Refuses malformed `PT_NOTE` records and legacy un-headered `.mind_request` sections (`MC-12.4`).
-pub fn elf_requests(read: &mut dyn FnMut(usize, &mut [u8]) -> usize) -> core::result::Result<(u32, u32), &'static str> {
+/// Reads `(flags, memory_mib, more)` from an ELF64 image's `PT_NOTE` program headers (`262-KRN-0356`, `100005-KRN-0416`),
+/// independent of section count. Refuses `MINDREQ1` by name and malformed notes (`MC-12.4`). When `allow_small_section_fallback`
+/// is true (whole-file `< 8 MiB` images), falls back to reading a valid `MINDREQ2` `.mind_request` section if no `PT_NOTE`
+/// is present (still refusing `MINDREQ1` by name).
+pub fn elf_requests_with_fallback(
+    read: &mut dyn FnMut(usize, &mut [u8]) -> usize,
+    allow_small_section_fallback: bool,
+) -> core::result::Result<(u32, u32, u32), &'static str> {
     let mut header = [0u8; 64];
     if read(0, &mut header) < 64 || &header[..7] != b"\x7fELF\x02\x01\x01" { return Err("NOT AN ELF64 IMAGE"); }
     let u16_at = |b: &[u8], at: usize| u16::from_le_bytes([b[at], b[at + 1]]) as usize;
@@ -34,7 +40,7 @@ pub fn elf_requests(read: &mut dyn FnMut(usize, &mut [u8]) -> usize) -> core::re
     let u64_at = |b: &[u8], at: usize| u64::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3], b[at + 4], b[at + 5], b[at + 6], b[at + 7]]) as usize;
     let (phoff, phentsize, phnum) = (u64_at(&header, 0x20), u16_at(&header, 0x36), u16_at(&header, 0x38));
     if phnum > 0 && (phentsize != 56 || phnum > 1024) { return Err("INVALID ELF PROGRAM HEADERS"); }
-    let mut found: Option<(u32, u32)> = None;
+    let mut found: Option<(u32, u32, u32)> = None;
     for i in 0..phnum {
         let mut ph = [0u8; 56];
         let Some(at) = phoff.checked_add(i * 56) else { return Err("ELF PHDR OVERFLOW") };
@@ -49,7 +55,8 @@ pub fn elf_requests(read: &mut dyn FnMut(usize, &mut [u8]) -> usize) -> core::re
             let mut nhdr = [0u8; 12];
             let Some(pos) = note_off.checked_add(cursor) else { return Err("ELF PT_NOTE OVERFLOW") };
             if read(pos, &mut nhdr) < 12 { return Err("TRUNCATED ELF PT_NOTE"); }
-            if &nhdr[..7] == b"MINDREQ" { return Err("LEGACY UNHEADERED .mind_request (REBUILD FOR ABI 53)"); }
+            if &nhdr[..8] == REQUEST_MAGIC_OLD { return Err("A MINDREQ1 NOTE: BUILT BEFORE MINDREQ2, BUILD IT AGAIN"); }
+            if &nhdr[..7] == b"MINDREQ" { return Err("LEGACY UNHEADERED .mind_request (REBUILD WITH PT_NOTE)"); }
             let (namesz, descsz, ntype) = (u32_at(&nhdr, 0) as usize, u32_at(&nhdr, 4) as usize, u32_at(&nhdr, 8));
             let (Some(npad), Some(dpad)) = (namesz.checked_next_multiple_of(4), descsz.checked_next_multiple_of(4)) else {
                 return Err("MALFORMED ELF PT_NOTE LENGTH");
@@ -62,11 +69,14 @@ pub fn elf_requests(read: &mut dyn FnMut(usize, &mut [u8]) -> usize) -> core::re
             let is_mind = namesz == 5 && &owner[..5] == REQUEST_NOTE_NAME;
             if is_mind && ntype == REQUEST_NOTE_TYPE {
                 if found.is_some() { return Err("DUPLICATE MIND REQUEST NOTE"); }
-                if descsz != 16 { return Err("MALFORMED MIND REQUEST NOTE SIZE"); }
-                let mut desc = [0u8; 16];
-                if read(pos + 12 + npad, &mut desc) < 16 { return Err("TRUNCATED MIND REQUEST NOTE"); }
-                if &desc[..8] != REQUEST_MAGIC { return Err("UNSUPPORTED MIND REQUEST MAGIC"); }
-                found = Some((u32_at(&desc, 8), u32_at(&desc, 12)));
+                let mut desc = [0u8; 24];
+                let dread = descsz.min(desc.len());
+                if dread > 0 && read(pos + 12 + npad, &mut desc[..dread]) < dread { return Err("TRUNCATED MIND REQUEST NOTE"); }
+                if dread >= 8 && &desc[..8] == REQUEST_MAGIC_OLD {
+                    return Err("A MINDREQ1 NOTE: BUILT BEFORE MINDREQ2, BUILD IT AGAIN");
+                }
+                if descsz != REQUEST_NOTE { return Err("MALFORMED MIND REQUEST NOTE SIZE"); }
+                found = Some(read_request_note(&desc[..REQUEST_NOTE])?);
             } else if is_mind {
                 return Err("UNKNOWN MIND PT_NOTE TYPE");
             }
@@ -74,11 +84,39 @@ pub fn elf_requests(read: &mut dyn FnMut(usize, &mut [u8]) -> usize) -> core::re
         }
     }
     if found.is_none() {
-        if let Some((_, sz)) = section(read, ".mind_request") {
-            if sz > 0 { return Err("LEGACY .mind_request SECTION WITHOUT PT_NOTE (REBUILD FOR ABI 53)"); }
+        if let Some((sec_off, sec_sz)) = section(read, ".mind_request") {
+            if sec_sz > 0 {
+                let mut buf = [0u8; ELF_REQUEST_NOTE_BYTES];
+                let take = sec_sz.min(buf.len());
+                let got = read(sec_off, &mut buf[..take]);
+                if got >= 8 && &buf[..8] == REQUEST_MAGIC_OLD {
+                    return Err("A MINDREQ1 NOTE: BUILT BEFORE MINDREQ2, BUILD IT AGAIN");
+                }
+                if got >= 28 && &buf[12..17] == REQUEST_NOTE_NAME && &buf[20..28] == REQUEST_MAGIC_OLD {
+                    return Err("A MINDREQ1 NOTE: BUILT BEFORE MINDREQ2, BUILD IT AGAIN");
+                }
+                if !allow_small_section_fallback {
+                    return Err("LEGACY .mind_request SECTION WITHOUT PT_NOTE (REBUILD FOR ABI 53+)");
+                }
+                if sec_sz == ELF_REQUEST_NOTE_BYTES && got == ELF_REQUEST_NOTE_BYTES
+                    && u32_at(&buf, 0) == 5 && u32_at(&buf, 4) == REQUEST_NOTE as u32 && u32_at(&buf, 8) == REQUEST_NOTE_TYPE
+                    && &buf[12..17] == REQUEST_NOTE_NAME
+                {
+                    return read_request_note(&buf[20..40]);
+                }
+                if sec_sz == REQUEST_NOTE && got == REQUEST_NOTE {
+                    return read_request_note(&buf[..REQUEST_NOTE]);
+                }
+                return Err("A REQUEST NOTE THAT IS NOT MINDREQ2");
+            }
         }
     }
-    Ok(found.unwrap_or((0, 0)))
+    Ok(found.unwrap_or((0, 0, 0)))
+}
+
+/// Strict `PT_NOTE` reader requiring `PT_NOTE` when `.mind_request` is present (`262-KRN-0356`, `100005-KRN-0416`).
+pub fn elf_requests(read: &mut dyn FnMut(usize, &mut [u8]) -> usize) -> core::result::Result<(u32, u32, u32), &'static str> {
+    elf_requests_with_fallback(read, false)
 }
 
 /// Where the section `name` (e.g. `.mind_about`) is in an ELF64 file read through `read(offset, buffer) -> bytes

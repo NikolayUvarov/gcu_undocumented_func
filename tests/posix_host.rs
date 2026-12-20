@@ -264,6 +264,21 @@ fn test_math_accuracy() {
     assert_eq!(math_c::llroundf(3.5f32), 4);
     assert_eq!(math_c::lrint(2.5), 2);
     assert_eq!(math_c::llrint(3.5), 4);
+    assert_eq!(math_c::truncf(-3.75f32), -3.0f32);
+    assert_eq!(math_c::truncf(-0.25f32).to_bits(), (-0.0f32).to_bits());
+    assert_eq!(math_c::floorf(-3.25f32), -4.0f32);
+    assert_eq!(math_c::floorf(-0.25f32), -1.0f32);
+    assert_eq!(math_c::ceilf(3.25f32), 4.0f32);
+    assert_eq!(math_c::ceilf(-0.25f32).to_bits(), (-0.0f32).to_bits());
+    assert_eq!(math_c::roundf(2.5f32), 3.0f32);
+    assert_eq!(math_c::roundf(-2.5f32), -3.0f32);
+    assert_eq!(math_c::roundf(-0.5f32), -1.0f32);
+    assert_eq!(math_c::rintf(0.5f32), 0.0f32);
+    assert_eq!(math_c::rintf(-0.5f32).to_bits(), (-0.0f32).to_bits());
+    assert_eq!(math_c::rintf(1.5f32), 2.0f32);
+    assert_eq!(math_c::rintf(2.5f32), 2.0f32);
+    assert_eq!(math_c::rintf(3.5f32), 4.0f32);
+    assert_eq!(math_c::nearbyintf(-3.5f32), -4.0f32);
     let mut ip = 0.0f64;
     let fp = unsafe { math_c::modf(-3.25, &mut ip) };
     assert_eq!(ip, -3.0);
@@ -1967,9 +1982,9 @@ fn test_cross_toolchain_c11_and_cxx23_elfs() {
             assert!(chk.success(), "check_elf.py failed on {} for {arch}", dst.display());
         }
 
-        // Verify ABI-54 ELF64 `PT_TLS` (`p_type == 7`) and 36-byte `PT_NOTE` (`p_type == 4`, `"MIND\0"`, `MINDREQ1`)
-        // on C11 (`psmoke`), C++23 (`cxx23`), and `-Z build-std` Rust (`bstdsmk`), plus explicit refusal of legacy
-        // un-headered 16-byte `.mind_request` (`262-KRN-0356`, `650-KRN-0354`, `MC-12.4`).
+        // Verify ABI-54 ELF64 `PT_TLS` (`p_type == 7`) and 40-byte `PT_NOTE` (`p_type == 4`, `"MIND\0"`, `MINDREQ2`)
+        // on C11 (`psmoke`), C++23 (`cxx23`), and `-Z build-std` Rust (`bstdsmk`), plus explicit refusal of obsolete
+        // `MINDREQ1` and legacy un-headered 16-byte `.mind_request` (`262-KRN-0356`, `100005-KRN-0416`, `650-KRN-0354`, `MC-12.4`).
         for (label, elf_path) in [("c11", &c_out), ("cxx23", &cxx_out), ("build-std", &bstd_out)] {
             let bytes = fs::read(elf_path).expect("read cross ELF");
             let e_phoff = u64::from_le_bytes(bytes[32..40].try_into().unwrap()) as usize;
@@ -1985,21 +2000,40 @@ fn test_cross_toolchain_c11_and_cxx23_elfs() {
                 let p_memsz = u64::from_le_bytes(ph[40..48].try_into().unwrap()) as usize;
                 if p_type == 7 && p_memsz > 0 {
                     saw_tls = true;
-                } else if p_type == 4 && p_filesz >= 36 {
-                    let note = &bytes[p_offset..p_offset + 36];
-                    if &note[0..12] == &[5, 0, 0, 0, 16, 0, 0, 0, 1, 0, 0, 0]
+                } else if p_type == 4 && p_filesz >= 40 {
+                    let note = &bytes[p_offset..p_offset + 40];
+                    if &note[0..12] == &[5, 0, 0, 0, 20, 0, 0, 0, 1, 0, 0, 0]
                         && &note[12..17] == b"MIND\0"
-                        && &note[20..28] == b"MINDREQ1"
+                        && &note[20..28] == b"MINDREQ2"
                     {
                         note_range = Some((e_phoff + idx * e_phentsize, p_offset));
                     }
                 }
             }
             assert!(saw_tls, "expected PT_TLS segment in {label} ELF for {arch}");
-            assert!(note_range.is_some(), "expected 36-byte PT_NOTE MINDREQ1 in {label} ELF for {arch}");
+            assert!(note_range.is_some(), "expected 40-byte PT_NOTE MINDREQ2 in {label} ELF for {arch}");
 
             if label == "c11" {
                 let (ph_pos, note_off) = note_range.unwrap();
+                let mut old_pt = bytes.clone();
+                old_pt[note_off + 20..note_off + 28].copy_from_slice(b"MINDREQ1");
+                let old_pt_path = base_out.join(format!("old_mindreq1_{arch}.elf"));
+                fs::write(&old_pt_path, &old_pt).expect("write old_mindreq1 ELF");
+                let old_chk = Command::new("python3")
+                    .arg("-B")
+                    .arg(&check_elf)
+                    .arg("--arch")
+                    .arg(arch)
+                    .arg(&old_pt_path)
+                    .output()
+                    .expect("run check_elf.py on MINDREQ1 PT_NOTE ELF");
+                let _ = fs::remove_file(&old_pt_path);
+                let old_err = String::from_utf8_lossy(&old_chk.stderr);
+                assert!(
+                    !old_chk.status.success() && old_err.contains("MINDREQ1"),
+                    "check_elf.py must refuse MINDREQ1 by name ({arch}): {old_err}"
+                );
+
                 let mut legacy_bytes = bytes.clone();
                 legacy_bytes[note_off..note_off + 16].copy_from_slice(b"MINDREQ1\x01\x00\x00\x00\x10\x00\x00\x00");
                 legacy_bytes[ph_pos + 32..ph_pos + 40].copy_from_slice(&16u64.to_le_bytes());

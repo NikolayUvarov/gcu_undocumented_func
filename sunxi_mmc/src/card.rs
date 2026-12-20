@@ -232,13 +232,13 @@ fn app<S: Slot>(host: &mut S, address: u32) -> Result<u32, Fault> {
 }
 
 // A response whose R1 has none of the error bits `errors`.
-fn status_in(result: Result<[u32; 4], Fault>, errors: u32) -> Result<u32, Fault> {
+pub fn status_in(result: Result<[u32; 4], Fault>, errors: u32) -> Result<u32, Fault> {
     let [status, ..] = result?;
     if status & errors != 0 { return Err(Fault { what: What::Status, index: 0, arg: 0, rint: 0, status: 0, response: status, raw: 0 }); }
     Ok(status)
 }
 
-fn status_ok(result: Result<[u32; 4], Fault>) -> Result<u32, Fault> { status_in(result, R1_ERRORS) }
+pub fn status_ok(result: Result<[u32; 4], Fault>) -> Result<u32, Fault> { status_in(result, R1_ERRORS) }
 
 // CMD6's query, asked again while the function says busy (bit 273), then its switch, each with its 64-byte status:
 // group 1's function 1 supported (bit 401), then selected (bits 379:376).

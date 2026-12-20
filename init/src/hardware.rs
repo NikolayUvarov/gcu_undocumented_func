@@ -192,6 +192,8 @@ pub struct Nodes {
     /// The first Allwinner SD/MMC controller, mmc0, the SD slot, with its compatible string (100004-KRN-0299). Only the
     /// first: on the H5 the second `-h5-mmc` is the Wi-Fi's SDIO.
     pub mmc: Option<(usize, &'static str)>,
+    /// The H5's eMMC controller, mmc2, for sunxi_mmc#1, always read-only (100004-KRN-0379).
+    pub emmc: Option<usize>,
     pub a733_mmc: Option<crate::a733_mmc::Binding>,
     pub a733_gmac: Option<crate::a733_gmac::Binding>,
     /// The A733's NPU and the CCU, R_CCU and PCK-600 nodes of its power, reset and clock steps (178-KRN-0341).
@@ -224,12 +226,18 @@ pub struct Nodes {
     /// The H616's display blocks in mind::nodes::H616_DISPLAY's order, nodes the kernel adds for the Zero 3
     /// (100004-KRN-0320, for DRV's 100004-DRV-0122).
     pub h616_display: [Option<usize>; mind::nodes::H616_DISPLAY.len()],
+    /// The Zero 3's CCU and SID, for the CPUs' clock read at boot (100004-KRN-0372).
+    pub cpu_clock: Option<crate::sunxi_cpu_clock::Binding>,
     /// The POCO C40's microSD host, DWC2 and PMIC arbiter; its eMMC host is refused (100005-MOB-0029).
     pub jr510: crate::jr510_nodes::Nodes,
     /// The board's I2C bus for sunxi_i2c, bound on its exact tuple (100004-KRN-0366).
     pub twi: Option<crate::sunxi_twi_nodes::Binding>,
     /// The board's SPI bus for sunxi_spi, bound on its exact tuple (100004-KRN-0368).
     pub spi: Option<crate::sunxi_spi_nodes::Binding>,
+    /// The board's thermal sensor for sunxi_ths, bound on its exact tuple (100004-KRN-0371).
+    pub ths: Option<crate::sunxi_ths_nodes::Binding>,
+    /// The A733's CPU PLL block, read once at boot with mask 0 (205-DRV-0153, asked of KRN).
+    pub a733_cpu_clock: Option<usize>,
 }
 
 // The EHCI nodes found, each after a space, or ` -1` when none was (100004-KRN-0314).
@@ -270,6 +278,7 @@ pub fn platform_nodes() -> Nodes {
                 found.mmc = SUNXI_MMC.iter().find(|name| name.as_bytes() == node.compatible()).map(|&name| (index, name));
             }
             SDIO_WIFI => first(&mut found.sdio),
+            b"allwinner,sun50i-h5-emmc" => first(&mut found.emmc), // sunxi_mmc#1 (100004-KRN-0379)
             b"allwinner,sun50i-h616-emac0" => first(&mut found.emac),
             crate::emac_setup::H616_CCU | mind::nodes::H5_CCU => first(&mut found.ccu),
             crate::sunxi_codec_setup::CODEC if found.codec.is_none() => found.codec = Some((index, node.regs[0][0])),
@@ -306,6 +315,11 @@ pub fn platform_nodes() -> Nodes {
     if let Some(tree) = object(PLATFORM_DEVICE_TREE, 0) {
         if let Some(t) = crate::fdt::Tree::open(tree.1.as_slice()) {
             found.dwc3 = crate::dwc3_platform::find(&t, table.1.as_slice());
+            found.cpu_clock = match crate::sunxi_cpu_clock::find(&t, table.1.as_slice()) {
+                Ok(binding) => Some(binding),
+                Err(crate::sunxi_cpu_clock::Refusal::Board) => None,
+                Err(why) => { mind::println!("[INIT] THE CPUS' CLOCK NOT READ: THE {:?} IS NOT IN THE TABLE WITH ITS RANGE", why); None }
+            };
             found.a733_ehci = crate::a733_usb::find(&t, table.1.as_slice());
             found.a733_gmac = match crate::a733_gmac::find(&t, table.1.as_slice()) {
                 Ok(binding) => binding,
@@ -326,6 +340,16 @@ pub fn platform_nodes() -> Nodes {
             found.spi = match crate::sunxi_spi_nodes::find(&t, table.1.as_slice()) {
                 Ok(binding) => binding,
                 Err(reason) => { mind::println!("[INIT] SPI BUS BINDING REFUSED: {}", reason); None }
+            };
+            found.ths = match crate::sunxi_ths_nodes::find(&t, table.1.as_slice()) {
+                Ok(binding) => binding,
+                Err(reason) => { mind::println!("[INIT] THERMAL SENSOR BINDING REFUSED: {}", reason); None }
+            };
+            if let Some(b) = found.ths { for node in crate::sunxi_ths_nodes::kept_by_init(&b) { keep_for_init(node); } }
+            found.a733_cpu_clock = match crate::a733_cpu_clock::find(&t, table.1.as_slice()) {
+                Ok(node) => Some(node),
+                Err(crate::a733_cpu_clock::Refusal::Board) => None,
+                Err(why) => { mind::println!("[INIT] THE A733'S CPU CLOCKS NOT READ: THE {:?} IS NOT IN THE TABLE WITH ITS RANGE", why); None }
             };
             jr510_refusals(&found.jr510, table.1.as_slice());
             for node in found.a733_ehci.into_iter().flatten() {

@@ -49,15 +49,25 @@ pub const REQUEST_TLS: u32 = 1 << 17;
 pub const REQUEST_PARSE: u32 = 1 << 18;
 pub const REQUEST_OWN: u32 = 1 << 25;
 
-pub const fn encode_request_note(flags: u32, memory_mib: u32) -> [u8; 36] {
-    let (f, m) = (flags.to_le_bytes(), memory_mib.to_le_bytes());
+pub const REQUEST_MORE_NONE: u32 = 0;
+pub const REQUEST_MORE_BENCH: u32 = 1 << 0;
+
+pub const fn encode_request_note_more(flags: u32, memory_mib: u32, more: u32) -> [u8; 40] {
+    let (f, m, w) = (flags.to_le_bytes(), memory_mib.to_le_bytes(), more.to_le_bytes());
     [
         5, 0, 0, 0, // namesz = 5 ("MIND\0")
-        16, 0, 0, 0, // descsz = 16 ("MINDREQ1" + flags + memory_mib)
+        20, 0, 0, 0, // descsz = 20 ("MINDREQ2" + flags + memory_mib + more)
         1, 0, 0, 0, // type = 1 (NT_MIND_REQUEST)
         b'M', b'I', b'N', b'D', 0, 0, 0, 0, // owner padded to 4-byte boundary
-        b'M', b'I', b'N', b'D', b'R', b'E', b'Q', b'1', f[0], f[1], f[2], f[3], m[0], m[1], m[2], m[3],
+        b'M', b'I', b'N', b'D', b'R', b'E', b'Q', b'2',
+        f[0], f[1], f[2], f[3],
+        m[0], m[1], m[2], m[3],
+        w[0], w[1], w[2], w[3],
     ]
+}
+
+pub const fn encode_request_note(flags: u32, memory_mib: u32) -> [u8; 40] {
+    encode_request_note_more(flags, memory_mib, 0)
 }
 
 pub const fn encode_about_note<const N: usize>(text: &str) -> [u8; N] {
@@ -71,20 +81,26 @@ pub const fn encode_about_note<const N: usize>(text: &str) -> [u8; N] {
     out
 }
 
-/// Emits the 36-byte ELF64 `PT_NOTE` `.note.mind.request` record (`262-KRN-0356`, `MC-3.11`).
+/// Emits the 40-byte ELF64 `PT_NOTE` `MINDREQ2` `.note.mind.request` record (`262-KRN-0356`, `100005-KRN-0416`, `MC-3.11`).
 #[macro_export]
 macro_rules! request {
     ($flags:expr) => {
-        $crate::request!($flags, memory: 0);
+        $crate::request!($flags, memory: 0, more: 0);
     };
     ($flags:expr, memory: $mib:expr) => {
+        $crate::request!($flags, memory: $mib, more: 0);
+    };
+    ($flags:expr, more: $more:expr) => {
+        $crate::request!($flags, memory: 0, more: $more);
+    };
+    ($flags:expr, memory: $mib:expr, more: $more:expr) => {
         #[repr(C, align(4))]
-        pub struct __MindRequestNoteBytes(pub [u8; 36]);
+        pub struct __MindRequestNoteBytes(pub [u8; 40]);
         #[used]
         #[no_mangle]
         #[link_section = ".note.mind.request"]
         pub static __MIND_REQUEST_NOTE: __MindRequestNoteBytes =
-            __MindRequestNoteBytes($crate::encode_request_note($flags, $mib));
+            __MindRequestNoteBytes($crate::encode_request_note_more($flags, $mib, $more));
     };
 }
 

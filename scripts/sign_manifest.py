@@ -26,7 +26,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 FORMAT = 1
 TEST_SEED = hashlib.sha256(b"MIND Core test boot key: public, never for a release").digest()
-REQUEST_MAGIC = b"MINDREQ1"
+REQUEST_MAGIC = b"MINDREQ2"  # the manifest line carries the first word and the memory, not the second (100005-KRN-0416)
 
 # Ed25519 (RFC 8032, section 5.1): edwards25519 in extended coordinates.
 P = 2 ** 255 - 19
@@ -155,47 +155,61 @@ def shipped(volume):
 
 
 def requests(data):
-    """What a program's ELF64 PT_NOTE `.mind_request` asks for (flags, MiB); 0, 0 for non-ELF or no note (262-KRN-0356)."""
+    """What a program's ELF64 PT_NOTE `.mind_request` asks for (flags, MiB); 0, 0 for anything else (262-KRN-0356, 100005-KRN-0416)."""
     if data[:7] != b"\x7fELF\x02\x01\x01" or len(data) < 64:
         return 0, 0
     phoff = int.from_bytes(data[0x20:0x28], "little")
     phentsize = int.from_bytes(data[0x36:0x38], "little")
     phnum = int.from_bytes(data[0x38:0x3A], "little")
-    if phnum == 0 or phentsize != 56 or phoff + phnum * 56 > len(data):
-        return 0, 0
-    for i in range(phnum):
-        ph = data[phoff + i * 56:phoff + (i + 1) * 56]
-        if int.from_bytes(ph[0:4], "little") != 4:  # PT_NOTE
-            continue
-        noff, nlen = int.from_bytes(ph[8:16], "little"), int.from_bytes(ph[32:40], "little")
-        if nlen == 0:
-            continue
-        if noff + nlen > len(data):
-            raise ValueError("truncated ELF PT_NOTE")
-        cur = 0
-        while cur < nlen:
-            if nlen - cur < 12:
-                raise ValueError("truncated ELF PT_NOTE header")
-            nhdr = data[noff + cur:noff + cur + 12]
-            if nhdr[:7] == b"MINDREQ":
-                raise ValueError("legacy un-headered .mind_request note (rebuild for ABI 53)")
-            namesz = int.from_bytes(nhdr[0:4], "little")
-            descsz = int.from_bytes(nhdr[4:8], "little")
-            ntype = int.from_bytes(nhdr[8:12], "little")
-            npad = (namesz + 3) & ~3
-            dpad = (descsz + 3) & ~3
-            step = 12 + npad + dpad
-            if step > nlen - cur:
-                raise ValueError("malformed ELF PT_NOTE bounds")
-            owner = data[noff + cur + 12:noff + cur + 12 + namesz]
-            if owner == b"MIND\0":
-                if ntype != 1 or descsz != 16:
-                    raise ValueError("malformed MIND PT_NOTE")
-                desc = data[noff + cur + 12 + npad:noff + cur + 12 + npad + 16]
-                if desc[:8] != REQUEST_MAGIC:
-                    raise ValueError("unknown MIND request magic")
-                return int.from_bytes(desc[8:12], "little"), int.from_bytes(desc[12:16], "little")
-            cur += step
+    if phnum > 0 and phentsize == 56 and phoff + phnum * 56 <= len(data):
+        for i in range(phnum):
+            ph = data[phoff + i * 56:phoff + (i + 1) * 56]
+            if int.from_bytes(ph[0:4], "little") != 4:  # PT_NOTE
+                continue
+            noff, nlen = int.from_bytes(ph[8:16], "little"), int.from_bytes(ph[32:40], "little")
+            if nlen == 0 or noff + nlen > len(data):
+                continue
+            cur = 0
+            while cur + 12 <= nlen:
+                nhdr = data[noff + cur:noff + cur + 12]
+                namesz = int.from_bytes(nhdr[0:4], "little")
+                descsz = int.from_bytes(nhdr[4:8], "little")
+                ntype = int.from_bytes(nhdr[8:12], "little")
+                npad = (namesz + 3) & ~3
+                dpad = (descsz + 3) & ~3
+                step = 12 + npad + dpad
+                if step == 0 or step > nlen - cur:
+                    break
+                owner = data[noff + cur + 12:noff + cur + 12 + namesz]
+                if owner == b"MIND\0":
+                    if ntype != 1 or descsz != 20:
+                        return 0, 0
+                    desc = data[noff + cur + 12 + npad:noff + cur + 12 + npad + 20]
+                    if desc[:8] != REQUEST_MAGIC:
+                        return 0, 0
+                    return int.from_bytes(desc[8:12], "little"), int.from_bytes(desc[12:16], "little")
+                cur += step
+    if len(data) <= 8 * 1024 * 1024:
+        shoff = int.from_bytes(data[0x28:0x30], "little")
+        shentsize = int.from_bytes(data[0x3A:0x3C], "little")
+        shnum = int.from_bytes(data[0x3C:0x3E], "little")
+        shstrndx = int.from_bytes(data[0x3E:0x40], "little")
+        if shentsize == 64 and 0 < shnum <= 64 and shstrndx < shnum and shoff + shnum * 64 <= len(data):
+            section = lambda idx: data[shoff + idx * 64:shoff + idx * 64 + 64]
+            strtab = section(shstrndx)
+            names = data[int.from_bytes(strtab[0x18:0x20], "little"):][:int.from_bytes(strtab[0x20:0x28], "little")]
+            for idx in range(shnum):
+                s = section(idx)
+                name = int.from_bytes(s[:4], "little")
+                if names[name:name + 14] != b".mind_request\0":
+                    continue
+                soff, ssz = int.from_bytes(s[0x18:0x20], "little"), int.from_bytes(s[0x20:0x28], "little")
+                sec = data[soff:soff + ssz]
+                if len(sec) == 40 and sec[:17] == b"\x05\x00\x00\x00\x14\x00\x00\x00\x01\x00\x00\x00MIND\0" and sec[20:28] == REQUEST_MAGIC:
+                    return int.from_bytes(sec[28:32], "little"), int.from_bytes(sec[32:36], "little")
+                if len(sec) == 20 and sec[:8] == REQUEST_MAGIC:
+                    return int.from_bytes(sec[8:12], "little"), int.from_bytes(sec[12:16], "little")
+                return 0, 0
     return 0, 0
 
 

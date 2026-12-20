@@ -1,12 +1,13 @@
 #!/bin/bash
 # Runs the CI's groups (.github/workflows/ci.yml) on this machine and prints a PASS/FAIL table.
-# Usage: scripts/ci_local.sh [WHAT] [--only host,x86,aarch64] [--tap] [--no-merge] [--keep] [--list]
+# Usage: scripts/ci_local.sh [WHAT] [--only host,x86,aarch64] [--tap] [--ladybird] [--no-merge] [--keep] [--list]
 #   WHAT (default: the working tree as it is):
 #     --main         origin/main;
 #     --ref BRANCH   origin/BRANCH merged with origin/main (repeatable);
 #     --all          origin/main, then every other origin branch merged with origin/main.
 #   Branches are fetched and tested in temporary worktrees ($CI_LOCAL_WORK, default $TMPDIR/mind-ci-work); this tree is not touched.
 #   --only  the parts to run (default: all three); --tap  also the netbench group over a tap interface (sudo);
+#   --ladybird  also the Ladybird browser groups on x86 and aarch64 (ports/ladybird/, needs GCC 13+ or Clang 19+);
 #   --no-merge  test branches as they are; --keep  keep the worktrees; --list  print the groups and exit.
 #   --group TEXT  only the groups whose name contains TEXT (repeatable); --group =NAME the group named so alone; a part's
 #     build runs only when named, so the groups after it use the tree's earlier build: a long part in steps of its own
@@ -28,6 +29,7 @@ LOGS="${CI_LOCAL_LOGS:-$TMP/mind-ci-local}"
 WORK="${CI_LOCAL_WORK:-$TMP/mind-ci-work}"
 ONLY="host,x86,aarch64"
 TAP=0
+LADYBIRD=0
 LIST=0
 MERGE=1
 KEEP=0
@@ -40,6 +42,7 @@ while [[ $# -gt 0 ]]; do
         --only) ONLY="$2"; shift 2 ;;
         --group) PICK+=("$2"); shift 2 ;;
         --tap) TAP=1; shift ;;
+        --ladybird) LADYBIRD=1; shift ;;
         --list) LIST=1; shift ;;
         --main) REFS+=(main); shift ;;
         --ref) REFS+=("${2#origin/}"); shift 2 ;;
@@ -75,6 +78,7 @@ HOST_GROUPS=(
     "host tests, crates|scripts/host_tests.sh --part crates"
     "models (TLC)|scripts/model_check.sh"
     "NRL checks|bash nrl/tools/check.sh"
+    "POSIX and cross-toolchain on x86|python3 tests/qemu_smoke.py --qemu qemu-system-x86_64 --firmware $OVMF --suites posix"
 )
 X86_GROUPS=(
     "build (x86 test programs)|scripts/x86_fixtures.sh"
@@ -82,10 +86,10 @@ X86_GROUPS=(
     "x86: network, TLS and Effector|$X86 --suites net,tls,effector,hub,hubupdate"
     # The communication clients, `ask` and `agent` against their stubs on the host (000-KRN-0364, for COM and AGT).
     "x86: the communication clients and the agents|$X86 --suites msg,mail,tgtxt,www,mast,ask,agent"
-    "x86: a developer's release through the Effector agent|$X86 --suites effector-update"
+    "x86: a developer's release through the Effector agent|$X86 --suites effector-update,effector-packages"
     "x86: a release that loses the server, rolled back|$X86 --suites rollback"
     "x86: services, storage, audio|$X86 --suites services,ahci,audio,tts,listen,hda,usbaudio,usbload,link,modes"
-    "x86: scheduling, isolation, heap|$X86 --suites busy,smp,isolation,heap"
+    "x86: scheduling, isolation, heap|$X86 --suites busy,smp,isolation,heap,ladybird_kernel"
     "x86: keys, shell, tools|$X86 --suites keys,shell,tools,bench,windows,tablet,usb,ehci,ohci,nnd,iso,cameras"
     "x86: the window manager|$X86 --suites wm"
     "x86: files and block writes|$X86 --suites vfs,edit,disk,block,store,storefaults"
@@ -111,6 +115,7 @@ X86_GROUPS=(
     "x86: network benchmark|$X86 --suites netbench"
 )
 [[ $TAP == 1 ]] && X86_GROUPS+=("x86: network benchmark (tap)|tap_bench")
+[[ $LADYBIRD == 1 ]] && X86_GROUPS+=("x86: the Ladybird browser|$X86 --suites ladybird && python3 tests/ladybird_wm_net_qemu.py --qemu qemu-system-x86_64 --firmware $OVMF")
 A64_GROUPS=(
     "build (aarch64)|ARCH=aarch64 build_clean ./02_build.sh --fixtures"
     "aarch64: boot and fault containment|python3 tests/aarch64_smoke.py"
@@ -118,11 +123,11 @@ A64_GROUPS=(
     "aarch64: USB image|python3 scripts/make_usb_image.py --arch aarch64 --no-build --force && python3 tests/usb_image_smoke.py --arch aarch64"
     "aarch64: programs, shell and four CPUs|$A64 --suites normal,shell,bench,smp,busy,usb,ehci,ohci,devicetree,efivar,nnd"
     # The tools as aarch64's virt shows them: a 37-row screen, a VirtIO tablet, BOOTAA64.EFI (000-APP-0137, 000-KRN-0240).
-    "aarch64: tools|$A64 --suites tools,iso"
+    "aarch64: tools|$A64 --suites tools,iso,ladybird_kernel"
     "aarch64: files and the block store|$A64 --suites vfs,store,storefaults"
     "aarch64: network, TLS and Effector|$A64 --suites net,tls,effector"
     "aarch64: the communication clients and the agents|$A64 --suites msg,mail,tgtxt,www,mast,ask,agent"
-    "aarch64: a developer's release through the Effector agent|$A64 --suites effector-update"
+    "aarch64: a developer's release through the Effector agent|$A64 --suites effector-update,effector-packages"
     "aarch64: a release that loses the server, rolled back|$A64 --suites rollback"
     "aarch64: the updater and the modes|$A64 --suites updater,modes,bootkeys"
     "aarch64: an update through the link|$A64 --suites linkupdate"
@@ -140,6 +145,7 @@ A64_GROUPS=(
     "aarch64: NVMe boot disk|$A64 --suites vfs --disk nvme"
     "aarch64: 16 CPUs|$A64 --cpus 16 --suites normal"
 )
+[[ $LADYBIRD == 1 ]] && A64_GROUPS+=("aarch64: the Ladybird browser|$A64 --suites ladybird && python3 tests/ladybird_wm_net_qemu.py --arch aarch64")
 
 tap_bench() {
     ip link show mindtap0 >/dev/null 2>&1 || {
@@ -178,6 +184,10 @@ want host && { [[ $SSHD_PATH == /* && -f $SSHD_PATH && -x $SSHD_PATH ]] || missi
 { want x86 || want host; } && { command -v qemu-system-x86_64 >/dev/null || missing+=(qemu-system-x86_64); [[ -f $OVMF ]] || missing+=("$OVMF"); }
 want aarch64 && { command -v qemu-system-aarch64 >/dev/null || missing+=(qemu-system-aarch64); [[ -f /usr/share/AAVMF/AAVMF_CODE.fd ]] || missing+=(AAVMF); }
 want host && selected "host tests" && { PATH=$HOST_TESTS_PATH python3 -c 'import tomllib' 2>/dev/null || missing+=("Python 3.11 or later (tomllib): sudo scripts/setup_build_env.sh --only python $(id -un)"); } # scripts/models.py and tests/models_host.rs; "build (x86)" of the host part does not need it
+if [[ $LADYBIRD == 1 ]]; then
+    want x86 && { command -v clang++ >/dev/null || command -v g++ >/dev/null || missing+=("g++ >= 13 or clang++ >= 19"); }
+    want aarch64 && { command -v clang++ >/dev/null || command -v aarch64-linux-gnu-g++ >/dev/null || missing+=("aarch64-linux-gnu-g++ >= 13 or clang++ >= 19"); }
+fi
 if [[ ${#missing[@]} -gt 0 ]]; then
     echo "Missing: ${missing[*]}" >&2
     echo "sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-system-arm qemu-utils ovmf qemu-efi-aarch64 ipxe-qemu dosfstools mtools swtpm swtpm-tools default-jre-headless" >&2
@@ -199,7 +209,7 @@ if [[ ${#REFS[@]} -gt 0 || $ALL == 1 ]]; then
     fi
     rm -rf "$LOGS"; mkdir -p "$LOGS" "$WORK"
     SUMMARY=(); FAILED=0
-    opts=(--only "$ONLY"); [[ $TAP == 1 ]] && opts+=(--tap)
+    opts=(--only "$ONLY"); [[ $TAP == 1 ]] && opts+=(--tap); [[ $LADYBIRD == 1 ]] && opts+=(--ladybird)
     for g in "${PICK[@]}"; do opts+=(--group "$g"); done
     for ref in "${REFS[@]}"; do
         name=$(safe "$ref"); wt="$WORK/$name"
