@@ -1,6 +1,6 @@
 # 100005-MOB-0069 — Keep POCO C40 touch input during the station trial
 
-**Type:** integration · **Owner:** MOB (delegated KRN blocker for review) · **Priority:** P1 · **Status:** in progress · **Blocked by:** local UZ network selection, association and KRN review · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.4
+**Type:** integration · **Owner:** MOB (delegated KRN blocker for review) · **Priority:** P1 · **Status:** in progress · **Blocked by:** MOB-0057 peer mapping, association and KRN review · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.4
 
 ## Problem
 
@@ -621,3 +621,10 @@ sunxi_ths and the JR510 units with handoff 58. Default init built
 for x86-64 and AArch64 and station init for AArch64. Seven host
 suites passed 159 cases. That tree has separate evidence from B96.
 Next check local input, association, DHCP and a cable-free heartbeat.
+
+### A100, 2026-12-20 UTC
+
+The [USB run](../docs/boards/poco-c40-wifi.md) confirmed slot A and
+showed the desktop with UZ RX 4 TX 1. A saved network reached MAP
+before the transport stopped. Confirm input, association and a wireless
+route separately. No profile was sent over the cable.

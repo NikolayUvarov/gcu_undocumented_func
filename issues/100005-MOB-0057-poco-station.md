@@ -437,3 +437,12 @@ table or the exact observed empty response as a diagnostic. No peer
 is created on a failed check. The active START can enable hardware
 acknowledgements after the passive checks and before its own reply.
 Station acceptance still requires real AP, keys, data and DHCP evidence.
+
+### A100 paired station, 2026-12-20 UTC
+
+The [physical run](../docs/boards/poco-c40-wifi.md) confirmed UZ and
+passed the channel-8 checks, then failed in MAP before authentication.
+Distinguish WMI submission and the first and second receive operations.
+Report only protocol shape, validation stage and counts. Do not record
+payloads, identifiers or key material. Preserve all rejection and reset
+paths. This remains open for a physical join.
