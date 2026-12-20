@@ -39,6 +39,11 @@ pub const WCN_COMPARE: bool = cfg!(target_arch = "aarch64") && option_env!("MIND
     && matches!(option_env!("MIND_POCO_SCAN_BENCH"), Some(s) if matches!(s.as_bytes(), b"sd-compare8"))
     && matches!(option_env!("MIND_POCO_UZ_TRIAL"), Some(s) if matches!(s.as_bytes(), b"B54"));
 
+// Only an opted-in enrolled handset may supply a country when keystore has no selection.
+pub fn paired_country(radio: &str, station: bool, enrolled: bool, usb: bool, pinned: bool, country: Option<&str>) -> bool {
+    radio == "wcn_wifi" && station && enrolled && usb && pinned && country == Some("UZ")
+}
+
 pub fn comparison_trial(live: bool, enrolled: bool, trial: bool, slot_b: bool) -> bool {
     !live && enrolled && trial && slot_b
 }

@@ -542,3 +542,44 @@ fn a_new_station_sends_on_1_to_11_alone_until_a_country() {
     barred.relax(&[(1, Allowed::Nothing)]);
     assert_eq!(barred.scan(0, &mut radio), Err(Error::Unsupported));
 }
+
+#[test]
+fn paired_country_does_not_replace_a_saved_or_unreadable_setting() {
+    for paired in [false, true] {
+        for code in ["00", "UZ", "DE"] {
+            assert_eq!(fullmac::initial_country(paired, Some(code)), (Some(code.as_bytes().try_into().unwrap()), true));
+        }
+        assert_eq!(fullmac::initial_country(paired, None), (None, false));
+        assert_eq!(fullmac::initial_country(paired, Some("U")), (None, false));
+    }
+    assert_eq!(fullmac::initial_country(false, Some("")), (None, false));
+    assert_eq!(fullmac::initial_country(true, Some("")), (Some(*b"UZ"), false));
+}
+
+#[test]
+fn paired_policy_only_narrows_the_catalogue() {
+    for (code, cap, passive, send) in [(*b"UZ", 20, false, true), (*b"UZ", 2, false, true),
+        (*b"UZ", 0, false, false), (*b"00", 20, false, false), (*b"DE", 20, false, false), (*b"UZ", 5, true, false)] {
+        let mut modes = [(1, Allowed::Send), (6, Allowed::Nothing), (8, Allowed::Send), (11, Allowed::Listen)];
+        let mut limits = [(1, 2, false), (8, cap, passive), (11, 20, true)];
+        fullmac::narrow_uz8(code, &mut modes, &mut limits);
+        assert_eq!(limits, [(1, 2, true), (8, cap.min(5), !send), (11, 5, true)]);
+        assert_eq!(modes, [(1, Allowed::Listen), (6, Allowed::Nothing),
+            (8, if send { Allowed::Send } else { Allowed::Listen }), (11, Allowed::Listen)]);
+    }
+}
+
+#[test]
+fn paired_join_skips_stronger_passive_peers_and_does_not_query_keys_when_blocked() {
+    let mut radio = Fake::default();
+    let mut keys = keys(&[b"HOME"]);
+    let mut s = scanned(&mut radio, vec![heard(1, b"HOME", 6, 25, wpa2()), heard(2, b"HOME", 8, 49, wpa2()),
+                                         heard(3, b"HOME", 8, 70, wpa2())]);
+    s.paired_channel(false);
+    assert_eq!(s.join_avoiding(b"HOME", Some(Secret::Kept), &[], 101, &mut radio, &mut keys), Err(Error::Unsupported));
+    assert!(keys.asked.is_empty() && radio.joins.is_empty());
+    s.paired_channel(true);
+    s.join_avoiding(b"HOME", Some(Secret::Kept), &[ap(2)], 102, &mut radio, &mut keys).unwrap();
+    assert_eq!((radio.joins[0].1, radio.joins[0].2), (ap(3), 8));
+    assert_eq!(keys.asked.len(), 1);
+}
