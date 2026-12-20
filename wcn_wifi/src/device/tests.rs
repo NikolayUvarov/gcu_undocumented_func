@@ -1415,3 +1415,36 @@ fn retry_only_confirmed_eapol_no_ack_with_new_ids_under_one_deadline() {
         }
     }
 }
+
+#[test]
+fn late_peer_deletion_can_be_consumed_once_during_the_next_survey() {
+    for fault in ["expected", "duplicate", "wrong-ap", "no-delete"] {
+        let (mut io, mut dma) = Fabric::new();
+        let mut htc = endpoint();
+        let mut queue = Queue::new();
+        let mut dev = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
+        let mut radio = enabled(dev.dma);
+        dev.set_country(&mut radio, *b"UZ", &[(8, 10, false)]).unwrap();
+        if fault != "no-delete" {
+            assert!(dev.prepare(AP, 8));
+            assert!(dev.clear());
+            assert_eq!(dev.delete_reply, Some(AP));
+        }
+        let mut body = [0; 12];
+        body[4..10].copy_from_slice(&AP);
+        if fault == "wrong-ap" { body[4] ^= 2; }
+        dev.io.report(0x6007, 451, &body, None);
+        if fault == "duplicate" { dev.io.report(0x6007, 451, &body, None); }
+        let result = dev.rescan(&mut radio, &[8]);
+        if fault == "expected" {
+            assert_eq!(result, Ok(()));
+            assert_eq!(dev.delete_reply, None);
+            assert_eq!(radio.pop_event(), Some(wmi::RadioEvent::ScanDone));
+            assert!(dev.prepare(AP, 8));
+            assert!(dev.clear());
+        } else {
+            assert_eq!(result, Err(Error::Transport), "{fault}");
+            assert!(dev.failed && !radio.ready);
+        }
+    }
+}
