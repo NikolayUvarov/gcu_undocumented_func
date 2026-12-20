@@ -131,7 +131,9 @@ def host_image():
     return assemble("SDC2_HOST=1")
 
 
-def handoff_image(board=False, scratch=False):
+def handoff_image(board=False, scratch=False, draft=False):
+    if draft and not scratch:
+        raise ValueError("boot draft needs the scratch check")
     if scratch and not board:
         raise ValueError("scratch needs the nitrogen board checks")
     with tempfile.TemporaryDirectory() as tmp:
@@ -140,6 +142,7 @@ def handoff_image(board=False, scratch=False):
         subprocess.run(["rustc", "--edition=2021", "--target=aarch64-unknown-none-softfloat",
                         *(["--cfg", "nitrogen_board"] if board else []),
                         *(["--cfg", "nitrogen_scratch"] if scratch else []),
+                        *(["--cfg", "nitrogen_draft"] if draft else []),
                         "-Copt-level=s", "-Cpanic=abort", "-Ccodegen-units=1", "-Clto=yes",
                         "-Crelocation-model=pic", "-Clink-arg=-no-pie", "-Clink-arg=-T" + str(HERE / "handoff.ld"),
                         "-o", elf, HERE / "handoff.rs"], check=True)
@@ -199,11 +202,14 @@ def main():
     probes.add_argument("--sdc2-powered", action="store_true", help="try CMD0 and CMD8 only after the bus handshake")
     probes.add_argument("--sdc2-bus", action="store_true", help="request SDCC2 bus power without card clock or commands")
     probes.add_argument("--sdc2-identify", action="store_true", help="try CMD0 and SD CMD8 without data transfer")
+    probes.add_argument("--boot-draft", action="store_true", help="sample EL1 controls and check an in-Image BootInfo draft")
     probes.add_argument("--scratch", action="store_true", help="verify a 64 KiB in-Image workspace at EL1")
     probes.add_argument("--board-tree", action="store_true", help="check nitrogen platform fields after ABL")
     probes.add_argument("--handoff", action="store_true", help="classify the ABL memory description in RAM")
     args = parser.parse_args()
-    if args.scratch:
+    if args.boot_draft:
+        images = {"nitrogen-boot-draft.img": wrap(handoff_image(True, True, True), True)}
+    elif args.scratch:
         images = {"nitrogen-scratch.img": wrap(handoff_image(True, True), True)}
     elif args.board_tree:
         images = {"nitrogen-board-tree.img": wrap(handoff_image(True), True)}

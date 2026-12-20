@@ -10,6 +10,13 @@ global_asm!(include_str!("handoff.S"));
 #[cfg(nitrogen_scratch)]
 mod scratch;
 
+#[cfg(nitrogen_draft)]
+#[path = "../../common/abi.rs"]
+mod abi;
+
+#[cfg(nitrogen_draft)]
+mod draft;
+
 #[panic_handler]
 fn failed(_: &PanicInfo) -> ! {
     unsafe extern "C" { fn reset() -> !; }
@@ -65,7 +72,12 @@ pub unsafe extern "C" fn inspect(ptr: *const u8, start: u64, end: u64, len: usiz
         let delay = board_delay(&tree, el);
         #[cfg(nitrogen_scratch)]
         if delay == 120 {
-            return unsafe { scratch::probe(&tree, blob, start, end, _workspace, _stack_top) };
+            let checked = unsafe { scratch::probe(&tree, blob, start, end, _workspace, _stack_top) };
+            #[cfg(nitrogen_draft)]
+            if checked == 156 {
+                return unsafe { draft::probe(&tree, dt_start, start, end, _workspace) };
+            }
+            return checked;
         }
         return delay;
     }

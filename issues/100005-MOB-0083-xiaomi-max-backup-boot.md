@@ -295,6 +295,14 @@ matched and 14 additions were saved separately and verified. The
 workspace test gives no authority to use other RAM. PRT review,
 dynamic placements and a full MIND entry remain open.
 
+### EL1 handoff draft, 2026-12-20 UTC
+
+Prepare [a read-only control sample and temporary BootInfo](../tools/nitrogen_probe/README.md#el1-control-bits-and-a-bootinfo-draft)
+using the common ABI. Keep all draft storage in the tested workspace
+and do not jump to the kernel. The EL1 path in
+`kernel/src/arch/aarch64/cpu.rs` skips EL2 setup. Inspect translation
+and cache bits before choosing an entry path with PRT.
+
 ## Related
 
 - [Mobile test stand](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md)

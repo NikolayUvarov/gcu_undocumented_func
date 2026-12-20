@@ -690,3 +690,32 @@ The destination comes from the linker. Neither a device tree property
 nor an inferred free bank supplies it. This test is limited to the
 loaded payload. The five size-only requests in the vendor tree still
 have no known placement. Do not use additional RAM on this evidence.
+
+### EL1 control bits and a BootInfo draft
+
+`--boot-draft` adds a read of
+[MPIDR_EL1](https://arm.jonpalmisc.com/latest_sysreg/AArch64-mpidr_el1)
+and [SCTLR_EL1](https://arm.jonpalmisc.com/latest_sysreg/AArch64-sctlr_el1)
+after a successful scratch check. Register field references are for
+AArch64 at EL1. The applet does not change translation registers,
+page tables or cache controls. It checks all four affinity fields
+against the supplied CPU IDs. A mismatch takes 162 s. No raw register
+contents, pointer or CPU ID are exported.
+
+Two cleared pages in the workspace hold a draft using
+`common/abi.rs` directly, with one CPU, the incoming FDT and a
+single `StatPhys` describing the loaded Image as loader data.
+The reader checks `BootInfo::read_abi_version`, CPU and map fields,
+and absent resources without following a pointer from the draft.
+A mismatch takes 168 s. Clearing both pages is checked even on
+mismatch. Failed cleanup takes 174 s. Success takes
+`180 + 6 * (M + 2*C + 4*I)` seconds using control bits 0, 2 and
+12 respectively. These bits alone do not describe mappings.
+Earlier rejection delays are the same as for `--scratch`.
+
+Pass `--boot-draft` after the image and SHA-256 in `test_handoff.py`.
+The emulator models all eight bit combinations at the register
+reader's return and injects map, version and cleanup failures.
+The QEMU virt tree exercises only the generic path. Do not jump to
+the kernel with this draft. It has no allocatable pages, heap,
+kernel or signed services and the board tree still lists eight CPUs.
