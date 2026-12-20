@@ -131,6 +131,21 @@ def host_image():
     return assemble("SDC2_HOST=1")
 
 
+def handoff_image():
+    with tempfile.TemporaryDirectory() as tmp:
+        elf = Path(tmp) / "handoff"
+        out = Path(tmp) / "Image"
+        subprocess.run(["rustc", "--edition=2021", "--target=aarch64-unknown-none-softfloat",
+                        "-Copt-level=s", "-Cpanic=abort", "-Ccodegen-units=1", "-Clto=yes",
+                        "-Crelocation-model=pic", "-Clink-arg=-no-pie", "-Clink-arg=-T" + str(HERE / "handoff.ld"),
+                        "-o", elf, HERE / "handoff.rs"], check=True)
+        subprocess.run(["aarch64-linux-gnu-objcopy", "-O", "binary", elf, out], check=True)
+        image = out.read_bytes()
+        if len(image) != struct.unpack_from("<Q", image, 16)[0]:
+            raise ValueError("handoff stack missing from Image")
+        return image
+
+
 def wrap(image):
     tree = subprocess.check_output(["dtc", "-I", "dts", "-O", "dtb", "-Wno-unit_address_vs_reg",
                                     HERE / "nitrogen.dts"])
@@ -180,8 +195,11 @@ def main():
     probes.add_argument("--sdc2-powered", action="store_true", help="try CMD0 and CMD8 only after the bus handshake")
     probes.add_argument("--sdc2-bus", action="store_true", help="request SDCC2 bus power without card clock or commands")
     probes.add_argument("--sdc2-identify", action="store_true", help="try CMD0 and SD CMD8 without data transfer")
+    probes.add_argument("--handoff", action="store_true", help="classify the ABL memory description in RAM")
     args = parser.parse_args()
-    if args.sdc2_sector:
+    if args.handoff:
+        images = {"nitrogen-handoff.img": wrap(handoff_image())}
+    elif args.sdc2_sector:
         images = {"nitrogen-sdc2-sector.img": wrap(sector_image())}
     elif args.sdc2_powered:
         images = {"nitrogen-sdc2-powered.img": wrap(powered_image())}

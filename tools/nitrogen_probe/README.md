@@ -622,3 +622,28 @@ the data path or power. No further commands on this boot. 108
 means recovery after argument/command timeout, 114 after timeout
 status, 120 after other command error. 198, 204 and 210 are the
 same cases with persistent inhibit. All timings are indirect.
+
+### Classify the Android firmware handoff
+
+Use --handoff for a separate RAM image. It builds with rustc for
+aarch64-unknown-none-softfloat and uses the same common/fdt.rs as
+MIND. The reader uses only the provided FDT and its own embedded
+16 KiB stack. No SDCC, block or peripheral access. A table entry
+is never dereferenced. Delay classes are observations, not a memory
+allocator or validation of the full system memory map.
+
+Zero delay covers early failure or exceptions. Six seconds indicates
+a rejected structure or unsupported root layout. Twelve means no
+nonempty enabled memory bank was found. Eighteen means no bank
+covered the Image, 24 means none covered the FDT. Thirty means
+a reported reservation overlapped the Image. Otherwise start with
+36, add six for EL2, twelve for at least one nonempty reservation
+reported by the shared parser and 24 for an enabled GICv3 controller
+node. Absence in this minimal tree does not make memory safe to use.
+The reservation walk is bounded and does not describe dynamic
+allocations or all firmware-owned regions.
+
+Run test_handoff.py with the generated image path and expected SHA-256.
+It checks the exact executable, two relocation addresses, simulated
+EL values, truncated/overflow cases and stack write bounds, then a
+QEMU virt boot. Do not infer the phone's memory layout from QEMU.

@@ -1,0 +1,12 @@
+ENTRY(_start)
+SECTIONS {
+    . = 0;
+    .text : { KEEP(*(.entry)) *(.text .text.*) }
+    .rodata : { *(.rodata .rodata.*) }
+    .forbidden : { *(.data .data.* .bss .bss.* .got .got.*) }
+    .relocs : { *(.rela.*) }
+    ASSERT(SIZEOF(.relocs) == 0, "unresolved runtime relocations")
+    ASSERT(SIZEOF(.forbidden) == 0, "handoff must be position independent without static storage")
+    .stack : { . = ALIGN(4096); . += 16384; stack_top = .; BYTE(0); . = ALIGN(4096); image_end = .; }
+    /DISCARD/ : { *(.comment .note* .eh_frame*) }
+}

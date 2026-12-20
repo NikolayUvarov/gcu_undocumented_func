@@ -14,7 +14,7 @@ import zlib
 import build
 
 
-def qemu_reset(path, clocks=None):
+def qemu_reset(path, clocks=None, timeout=28):
     with tempfile.TemporaryDirectory() as tmp:
         monitor = str(Path(tmp) / "monitor")
         command = ["qemu-system-aarch64", "-machine", "virt,virtualization=on", "-cpu", "cortex-a53",
@@ -35,7 +35,7 @@ def qemu_reset(path, clocks=None):
                         if vm.poll() is not None or time.monotonic() > deadline:
                             raise
                         time.sleep(.02)
-                channel.settimeout(28)
+                channel.settimeout(timeout)
                 with channel.makefile("rb") as stream:
                     if "QMP" not in json.loads(stream.readline()):
                         raise RuntimeError("missing monitor greeting")
