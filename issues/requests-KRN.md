@@ -164,3 +164,9 @@ Please cover a FAT fixture with recent reports first and expired ones on later p
 For the already numbered [178-KRN-0341](178-KRN-0341-a733s-npu-memory-interrupt-and-dma.md),
 please review [the proposed accelerator boundary](178-DRV-0139-the-a733s-viplite-npu-behind-178s-interface.md#proposed-split-for-review-2026-12-13),
 especially isolation assumptions and quarantine after an unconfirmed DMA stop.
+
+## Remove `rz` (`un-rizen_2a8b108d5593`) from `scripts/land.py` gate pools and presets (`LBD`/`MOB`, 2026-12-20)
+
+**For:** CI / `scripts/land.py`, `tests/land_test.py` · **Roadmap:** A, II · **Constitution:** MC-12.1
+
+At the maintainer's instruction of 2026-12-20 («ryzen исключить надо из прогонов, той платформы у нас больше нет»), the AMD Ryzen 9 5900HX machine (`un-rizen_2a8b108d5593` / `un-rizen-service`) is retired and marked decommissioned in `docs/effector.md` 1.6 (`docs/effector_RU.md` 1.6) and `issues/213-amd-ryzen-pc.md`. Please remove `"rz"`, `"rz-2"`, and `"rz-3"` from `POOLS`, `POOL_PARTS`, `PRESETS`, and `MACHINES` in `scripts/land.py` (updating `tests/land_test.py` accordingly), and register the `ladybird` QEMU suite (`264-LBD-0001..0003`) in the CI gate once `agy/264-LBD-0003-ladybird-wm-and-network` lands.
