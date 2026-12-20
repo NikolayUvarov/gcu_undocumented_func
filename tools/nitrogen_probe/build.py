@@ -148,7 +148,9 @@ def kernel_env(tmp, kernel):
     return env
 
 
-def handoff_image(board=False, scratch=False, draft=False, kernel=None, translation=False, interrupt=False, compare=False, pending=False, ppi=False, banked=False):
+def handoff_image(board=False, scratch=False, draft=False, kernel=None, translation=False, interrupt=False, compare=False, pending=False, ppi=False, banked=False, single=False):
+    if single and (not draft or kernel is not None or interrupt or translation or compare):
+        raise ValueError("single CPU tree needs an isolated handoff draft")
     if banked and (not pending or ppi):
         raise ValueError("banked observation requires only the read-only pending probe")
     if ppi and not pending:
@@ -169,11 +171,16 @@ def handoff_image(board=False, scratch=False, draft=False, kernel=None, translat
         raise ValueError("scratch needs the nitrogen board checks")
     with tempfile.TemporaryDirectory() as tmp:
         env = kernel_env(tmp, kernel)
+        if single:
+            env["NITROGEN_SINGLE"] = str(Path(tmp) / "single.dtb")
+            subprocess.run(["dtc", "-I", "dts", "-O", "dtb", "-Wno-unit_address_vs_reg",
+                            "-o", env["NITROGEN_SINGLE"], HERE / "nitrogen-single.dts"], check=True)
         elf = Path(tmp) / "handoff"
         out = Path(tmp) / "Image"
         subprocess.run(["rustc", "--edition=2021", "--target=aarch64-unknown-none-softfloat",
                         *(["--cfg", "nitrogen_board"] if board else []),
                         *(["--cfg", "nitrogen_scratch"] if scratch else []),
+                        *(["--cfg", "nitrogen_single"] if single else []),
                         *(["--cfg", "nitrogen_draft"] if draft else []),
                         *(["--cfg", "nitrogen_compare"] if compare else []),
                         *(["--cfg", "nitrogen_banked"] if banked else []),
@@ -248,12 +255,15 @@ def main():
     probes.add_argument("--interrupt", action="store_true", help="read GICv3 identity and boot CPU readiness without writes")
     probes.add_argument("--translation", action="store_true", help="exercise a temporary in-Image EL1 identity map")
     probes.add_argument("--place-kernel", type=Path, metavar="ELF", help="relocate an in-Image MIND kernel, then erase it without entry")
+    probes.add_argument("--single", action="store_true", help="check a private one-CPU kernel tree in the BootInfo draft")
     probes.add_argument("--boot-draft", action="store_true", help="sample EL1 controls and check an in-Image BootInfo draft")
     probes.add_argument("--scratch", action="store_true", help="verify a 64 KiB in-Image workspace at EL1")
     probes.add_argument("--board-tree", action="store_true", help="check nitrogen platform fields after ABL")
     probes.add_argument("--handoff", action="store_true", help="classify the ABL memory description in RAM")
     args = parser.parse_args()
-    if args.banked:
+    if args.single:
+        images = {"nitrogen-single.img": wrap(handoff_image(True, True, True, single=True), True)}
+    elif args.banked:
         images = {"nitrogen-banked.img": wrap(handoff_image(True, True, True, interrupt=True, pending=True, banked=True), True)}
     elif args.ppi:
         images = {"nitrogen-ppi.img": wrap(handoff_image(True, True, True, interrupt=True, pending=True, ppi=True), True)}

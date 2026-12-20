@@ -22,11 +22,12 @@ class HandoffTest(unittest.TestCase):
         if len(sys.argv) not in (3, 4):
             raise ValueError("provide the verified image and SHA-256")
         mode = sys.argv[3] if len(sys.argv) == 4 else ""
-        if mode not in ("", "--board-tree", "--scratch", "--boot-draft"):
+        if mode not in ("", "--board-tree", "--scratch", "--boot-draft", "--single"):
             raise ValueError("unknown handoff mode")
-        cls.draft = mode == "--boot-draft"
+        cls.single = mode == "--single"
+        cls.draft = cls.single or mode == "--boot-draft"
         cls.scratch = cls.draft or mode == "--scratch"
-        cls.ok = 180 if cls.draft else 156 if cls.scratch else 120
+        cls.ok = 32 if cls.single else 180 if cls.draft else 156 if cls.scratch else 120
         cls.board = bool(mode)
         image = Path(sys.argv[1]).read_bytes()
         if hashlib.sha256(image).hexdigest() != sys.argv[2]:
@@ -35,7 +36,7 @@ class HandoffTest(unittest.TestCase):
         reader = zlib.decompressobj(31)
         cls.code = reader.decompress(image[4096:4096 + size])
         cls.dtb = reader.unused_data
-        if not reader.eof or cls.code != build.handoff_image(cls.board, cls.scratch, cls.draft) or image != build.wrap(cls.code, cls.board):
+        if not reader.eof or cls.code != build.handoff_image(cls.board, cls.scratch, cls.draft, single=cls.single) or image != build.wrap(cls.code, cls.board):
             raise ValueError("payload mismatch")
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "Image"
@@ -45,6 +46,12 @@ class HandoffTest(unittest.TestCase):
         def offset(insn):
             value, = re.findall(r'^\s*([0-9a-f]+):\s+[0-9a-f]+\s+' + insn, text, re.M)
             return int(value, 16)
+        if cls.single:
+            private = subprocess.check_output(["dtc", "-Wno-unit_address_vs_reg", "-I", "dts", "-O", "dtb",
+                                               build.HERE / "nitrogen-single.dts"])
+            cls.tree_offset = cls.code.index(private)
+            if cls.tree_offset % 8 or private == cls.dtb:
+                raise ValueError("invalid private tree")
         if cls.draft:
             instructions = bytes.fromhex("a00038d5 011038d5 c0035fd6")
             if cls.code.count(instructions) != 1:
@@ -63,8 +70,13 @@ class HandoffTest(unittest.TestCase):
             cpu.mem_map(dt, (len(blob) + 4095) & ~4095)
         cpu.mem_write(base, self.code)
         cpu.mem_write(dt, bytes(blob))
+        if fault == "secondary":
+            pos = self.code.index(b"disabled", self.tree_offset)
+            cpu.mem_write(base + pos, b"okay" + bytes(4))
         cpu.reg_write(UC_ARM64_REG_X0, dt)
 
+        stage = 180 if self.single and seconds == 32 else seconds
+        written_values = []
         writes = []
         draft = []
         control_reads = []
@@ -90,13 +102,14 @@ class HandoffTest(unittest.TestCase):
         def bounds(vm, op, address, width, value, data):
             if work <= address < limit:
                 if len(writes) == 16384 and self.draft:
-                    self.assertGreaterEqual(seconds, 168)
+                    self.assertGreaterEqual(stage, 168)
                     self.assertLessEqual(address + width, work + 8192)
                     draft.append((address, width))
+                    written_values.append(value)
                     if fault == "draft-clear" and address == work + 8192 - 8:
                         vm.mem_write(work, b"!")
                     return
-                self.assertIn(seconds, (144, 150, 156) if not self.draft else (144, 150, *range(162, 223, 6)))
+                self.assertIn(stage, (144, 150, 156) if not self.draft else (144, 150, *range(162, 223, 6)))
                 self.assertEqual(width, 8)
                 i = len(writes) % 8192
                 self.assertEqual(address, work + i * 8)
@@ -121,12 +134,15 @@ class HandoffTest(unittest.TestCase):
             cpu.emu_start(stop, base + self.exit, count=2000000 if self.board else 200000)
             self.assertEqual(cpu.reg_read(UC_ARM64_REG_PC), base + self.exit)
             self.assertEqual(cpu.reg_read(UC_ARM64_REG_X0), seconds)
-        self.assertEqual(len(writes), 16384 if seconds >= 144 else 0)
+        self.assertEqual(len(writes), 16384 if stage >= 144 else 0)
         if self.draft:
-            self.assertEqual(len(control_reads), int(seconds >= 162))
-            self.assertEqual(len(draft_read), int(seconds >= 168))
-            if seconds >= 168:
+            self.assertEqual(len(control_reads), int(stage >= 162))
+            self.assertEqual(len(draft_read), int(stage >= 168))
+            if stage >= 168:
                 self.assertGreater(len(draft), 1024)
+                if self.single:
+                    self.assertIn(base + self.tree_offset, written_values)
+                    self.assertNotIn(dt, written_values)
                 self.assertEqual(draft[-1024:], [(work + i * 8, 8) for i in range(1024)])
         if writes and fault not in ("clear", "draft-clear"):
             self.assertEqual(cpu.mem_read(work, 65536), bytes(65536))
@@ -173,7 +189,14 @@ class HandoffTest(unittest.TestCase):
         if self.draft:
             for bits, affinity in enumerate([0, 1, 2, 3, 0x100, 0x101, 0x102, 0x103]):
                 control = 0x30d00808 | (bits & 1) | ((bits & 2) << 1) | ((bits & 4) << 10)
-                self.verify(blob, 180 + 6 * bits, mpidr=0x81000000 | affinity, sctlr=control)
+                if self.single:
+                    self.verify(blob, 162 if affinity else self.ok, mpidr=0x81000000 | affinity, sctlr=control)
+                    if bits:
+                        self.verify(blob, 180 + 6 * bits, sctlr=control)
+                else:
+                    self.verify(blob, 180 + 6 * bits, mpidr=0x81000000 | affinity, sctlr=control)
+            if self.single:
+                self.verify(blob, 162, fault="secondary")
             self.verify(blob, 162, mpidr=0x80000004)
             self.verify(blob, 162, mpidr=0x180000000)
             self.verify(blob, 168, fault="abi")
