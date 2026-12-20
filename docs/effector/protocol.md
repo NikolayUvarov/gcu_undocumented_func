@@ -274,8 +274,8 @@ unsupported required field before dispatch to the local gateway.
 | `deploy` | JSON `operation`, `package_id`; only a verified MIND application package | `denied` |
 | `update_agent` | JSON `size`, `sha256`, `version`, `tries`: a developer's release bundle handed to the signed system updater while the owner's `remote-update` is on (1.4); never a Windows/Linux ConfigAgent binary | `failed` with `denied` |
 | `refresh_config`, `update_agent_config` | Re-read owner-authorized settings; never widen policy or replace origin/token | `denied` until implemented |
-| `cancel_command` | The ID of a queued/interruptible request | Explicit result; receipt alone does not establish execution stopped |
-| `exec`, `powershell_v1`, `console_v1`, `console_users_v1`, `collect_registration`, `set_hostport`, `uninstall_agent`, `performance_measure`, unknown actions | No permitted mapping in contract 1.0 | `denied` |
+| `cancel_command` | The ID of the command to cancel (750-EFF-0052). A `performance_measure` under way ends at its next step: its workers are hurried and collected first (10 s at most), and it answers `cancelled`; the cancel answers `completed`. An update applied and waiting for its restart is not undone: `failed: busy`. Any other command ran within one poll and was answered, or never reached the agent: the plain text `error:command_not_found`, the one plain-text result, because the server reads only that text, and then closes the named command as `cancelled` itself | — |
+| `exec`, `powershell_v1`, `console_v1`, `console_users_v1`, `process_stop_v1`, `collect_registration`, `set_hostport`, `uninstall_agent`, unknown actions (what the other agents do and MIND does not: [750-EFF-0051](../../issues/750-EFF-0051-the-agents-functions-beside-the-other-agents.md)) | No permitted mapping in contract 1.0 | `denied` |
 
 An unsupported action must receive a result; silently discarding it leaves the
 server waiting. Denial is a typed result, for example this ACK (note the
@@ -289,7 +289,7 @@ Supported final statuses are `completed`, `failed`, `timeout`, `expired`,
 `cancelled`, `rollback`, `run_as_unavailable`,
 `interactive_session_unavailable` and `denied`. The reviewed server changes
 `completed` with nonzero exit code to `failed`. Do not use ambiguous plain-text
-results for this subset. A timeout after dispatch means outcome unknown until
+results for this subset, but `cancel_command`'s `error:command_not_found` above. A timeout after dispatch means outcome unknown until
 reconciled; it is not evidence that no action occurred.
 
 Journal the command ID, relevant request identity and completed result before

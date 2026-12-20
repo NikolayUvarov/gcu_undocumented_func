@@ -398,6 +398,15 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 if not command:
                     self._error(404, "unknown command")
                     return
+                # A cancel's plain answer that nothing of that ID runs on the agent: the server closes that command
+                # as cancelled itself, and the cancel as completed (Effector's commands.go, operation_cancel).
+                if command["action"] == "cancel_command" and raw.strip() in ("error:command_not_running", "error:command_not_found"):
+                    target = fixture.commands.get(command["new_hostport"])
+                    if target and target["agent_id"] == command["agent_id"] and target["status"] not in FINAL_STATES:
+                        fixture.results[target["id"]] = {"status": "cancelled", "result": {"status": "cancelled", "message": "agent confirmed command is not running"}, "raw": ""}
+                        target["status"] = "cancelled"
+                    fixture.cancel_answers[command_id] = raw.strip()
+                    raw = encoded({"status": "completed", "message": "agent confirmed command is not running"}).decode()
                 result = decoded(raw.encode())
                 # A native reboot's `accepted` (contract 1.6) must name the boot it leaves; a later `failed` may follow it.
                 if command["action"] == "reboot" and result.get("status") == "accepted":
@@ -528,6 +537,7 @@ class EffectorFixture:
         self.beats_total = 0  # heartbeats in all, so a test finds the new ones however many the deque dropped
         self.stall_next, self.stalled = 0.0, 0  # the next connection's wait before its handshake; such waits begun
         self.direct_checks, self.revoked = [], set()
+        self.cancel_answers = {}  # a cancel's plain answer, by its command (750-EFF-0052)
         self.activated = True
         self.down_until = 0.0
         self.delayed = 0  # requests a `delay` fault has held, counted as each one starts its wait
@@ -610,6 +620,12 @@ class EffectorFixture:
             self.commands[command_id] = command
             self.changed.notify_all()
             return command_id
+
+    def lost(self, command_id):
+        # A command the server sent that never reached the agent, as a delivery lost on the way would leave it.
+        with self.changed:
+            self.commands[command_id]["status"] = "sent"
+            self.changed.notify_all()
 
     def redeliver(self, command_id):
         with self.changed:

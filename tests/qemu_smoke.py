@@ -22195,6 +22195,29 @@ def effector_actions_check(vm, server, agent, until, beats):
           f"{m['nanoseconds_per_access']} ns an access over 16 MiB, "
           f"disk {r['disk_write_mib_per_second']}/{r['disk_read_mib_per_second']} MiB/s written/read; heartbeats under 5 s apart while it "
           "ran, the agent busy with it", flush=True)
+    # cancel_command (750-EFF-0052): a measurement under way ends at its next step, answered cancelled, its workers
+    # ended first; a command the agent never got is answered not running, and the server closes it as cancelled.
+    perf2 = server.queue(agent, "performance_measure", {"duration_seconds": 60, "timeout_seconds": 90})
+    until(f"EFFECTOR: STARTED {perf2} performance_measure (60 S)")
+    time.sleep(4)
+    cancel = server.queue(agent, "cancel_command", perf2)
+    asked = time.monotonic()
+    out = until(f"EFFECTOR: ACK {perf2} completed WITH ITS RESULT ACCEPTED", 60)
+    took = time.monotonic() - asked
+    require_all(out, f"EFFECTOR: {cancel}: {perf2} performance_measure ENDS AT ITS NEXT STEP", f"EFFECTOR: {perf2} performance_measure CANCELLED")
+    assert server.operation(cancel)["status"] == "completed", server.operation(cancel)
+    p2 = server.operation(perf2)
+    assert p2["status"] == "cancelled" and p2["result"]["error"] == "cancelled", p2
+    assert took < 20, took
+    with server.changed:
+        lost = server.queue(agent, "restart_service", {"timeout_seconds": 180}, program="sysmon")
+        server.lost(lost)
+    cancel2 = server.queue(agent, "cancel_command", lost)
+    until(f"EFFECTOR: ACK {cancel2} completed WITH ITS RESULT ACCEPTED")
+    assert server.cancel_answers.get(cancel2) == "error:command_not_found", server.cancel_answers
+    assert server.operation(lost)["status"] == "cancelled", server.operation(lost)
+    print(f"PASS: cancel_command (750-EFF-0052): a 60 s measurement cancelled 4 s in ended {took:.1f} s later, answered "
+          "cancelled; a command lost on its way answered not running, and the server closed it as cancelled", flush=True)
     # Telemetry: schema 1 every 30 s, as the server checks it; rates from the second sample on.
     deadline = time.monotonic() + 75
     while time.monotonic() < deadline and sum(1 for t in list(server.telemetry) if "cpu_percent" in t["sample"]["system"]) < 1:

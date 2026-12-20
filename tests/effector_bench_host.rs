@@ -137,3 +137,46 @@ fn every_cpu_at_once_gives_cpu_parallel() {
     let body = String::from_utf8(b.result(&mut buf, 4, "", "x64", "0.1.0", None).unwrap().to_vec()).unwrap();
     assert!(!body.contains("cpu_parallel"), "{body}");
 }
+
+/// Workers that end once hurried, and say when they were.
+struct Hurried { started: bool, hurried: bool }
+impl Parallel for Hurried {
+    fn start(&mut self, _: u64) -> u16 { self.started = true; 2 }
+    fn collect(&mut self) -> Option<u64> { self.hurried.then_some(0) }
+    fn hurry(&mut self) { self.hurried = true; }
+}
+
+#[test]
+fn a_cancelled_measurement_ends_at_its_next_step_and_its_workers_first() {
+    // 750-EFF-0052: cancelled in the CPU phase, it ends at the next step without starting the workers.
+    let mut t = 0u64;
+    let mut now = || { t += 1; t };
+    let mut workers = Hurried { started: false, hurried: false };
+    let mut b = Bench::new(60);
+    assert!(!b.step(&mut now, 50, &mut File::default(), &mut workers));
+    b.cancel();
+    assert!(b.cancelled());
+    assert!(b.step(&mut now, 50, &mut File::default(), &mut workers), "done at the next step");
+    assert!(!workers.started && !workers.hurried);
+    // Cancelled while every CPU works: the workers are hurried and collected before it is done.
+    let mut t = 0u64;
+    let mut now = || { t += 1; t };
+    let mut workers = Hurried { started: false, hurried: false };
+    let mut b = Bench::new(3);
+    let mut slices = 0;
+    while !workers.started { assert!(!b.step(&mut now, 50, &mut File::default(), &mut workers)); slices += 1; assert!(slices < 10_000); }
+    b.cancel();
+    assert!(b.step(&mut now, 50, &mut File::default(), &mut workers));
+    assert!(workers.hurried, "the workers' deadline brought forward");
+    // Workers that never end are left after 10 s, and the run still ends.
+    struct Stuck;
+    impl Parallel for Stuck { fn start(&mut self, _: u64) -> u16 { 1 } fn collect(&mut self) -> Option<u64> { None } }
+    let mut t = 0u64;
+    let mut now = || { t += 1; t };
+    let mut b = Bench::new(3);
+    let mut disk = File::default();
+    for _ in 0..40 { assert!(!b.step(&mut now, 50, &mut disk, &mut Stuck)); }
+    b.cancel();
+    let mut slices = 0;
+    while !b.step(&mut now, 50, &mut disk, &mut Stuck) { slices += 1; assert!(slices < 100_000); }
+}

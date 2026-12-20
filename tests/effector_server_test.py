@@ -120,6 +120,22 @@ class EffectorServerTests(unittest.TestCase):
         self.heartbeat(busy=False)
         self.assertEqual(self.poll()["commands"][0]["id"], command)
 
+    def test_a_cancel_answered_not_running_closes_its_command(self):
+        # 750-EFF-0052: as Effector's server, a plain `error:command_not_found` closes the named command as cancelled.
+        self.heartbeat()
+        lost = self.fixture.queue("mind-test", "restart_service")
+        self.fixture.lost(lost)
+        cancel = self.fixture.queue("mind-test", "cancel_command", lost)
+        self.assertEqual(self.poll()["commands"][0]["id"], cancel)
+        self.assertEqual(self.request("POST", "/api/commands/ack", {"command_id": cancel, "result": "error:command_not_found"})[0], 200)
+        self.assertEqual(self.fixture.operation(lost)["status"], "cancelled")
+        self.assertEqual(self.fixture.operation(cancel)["status"], "completed")
+        self.assertEqual(self.fixture.cancel_answers[cancel], "error:command_not_found")
+        # Any other plain text is no JSON result, and is refused.
+        other = self.fixture.queue("mind-test", "cancel_command", "cmd-none")
+        self.assertEqual(self.poll()["commands"][0]["id"], other)
+        self.assertEqual(self.request("POST", "/api/commands/ack", {"command_id": other, "result": "ok?"})[0], 400)
+
     def test_stream_wakeup_and_clean_eof(self):
         self.heartbeat()
         connection = self.connection()
