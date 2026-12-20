@@ -38,3 +38,11 @@ independent route check remain open.
 ## Related
 
 [Station](100005-MOB-0065-poco-station-service.md) and [APP review](requests-APP.md).
+
+## Paired client installed, 2026-12-20 UTC
+
+Slot B99 was confirmed over USB with A98 retained. The first returned
+ring showed five pre-authentication refusals under the receive-only
+world profile. The station tried a remembered network. See the
+[board record](../docs/boards/poco-c40-wifi.md). Touch acceptance and
+credential correction on a working radio remain open.

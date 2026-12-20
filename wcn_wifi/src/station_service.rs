@@ -216,7 +216,12 @@ pub fn run(startup: &mut Startup, ce: &mut CeDevice, store: &mut Storage, paired
             Request::Join { ssid, bssid, channel, security, pmk } if service.pending.is_none() => {
                 if security != fm::Security::Wpa2Psk { let _ = fm::reply_join(call, Err(Error::Unsupported)); continue; }
                 let Ok(key) = <&[u8; 32]>::try_from(pmk) else { let _ = fm::reply_join(call, Err(Error::Invalid)); continue; };
-                let permitted = if dev.allowed().contains(&channel) { &[channel][..] } else { &[] };
+                if !dev.allowed().contains(&channel) {
+                    mind::println!("[WCN_WIFI] W8: JOIN CHANNEL {} NOT IN TX POLICY, TX {}", channel, dev.allowed().len());
+                    let _ = fm::reply_join(call, Err(Error::Unsupported));
+                    continue;
+                }
+                let permitted = &[channel][..];
                 let selected = service.store.cache.for_join(ssid.as_slice(), bssid, channel, permitted,
                     station::supported, || uptime_ms() as u64, |cache| {
                         let began = uptime_ms();

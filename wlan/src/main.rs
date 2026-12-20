@@ -281,6 +281,7 @@ enum Try { Scanning(u32), Joining([u8; 32], usize, u32) }
 
 struct Wlan {
     station: Station,
+    paired_uz8: bool,
     backlog: Backlog,
     // When a frame last went to the radio or came from it (801-NET-0094).
     busy_ms: u64,
@@ -551,13 +552,21 @@ impl Wlan {
 
     fn radio_channels(&self) -> &[u8] { &self.channels.0[..self.channels.1] }
 
+    // The handset's measured ceiling can only narrow the catalogue.
+    fn country_plan(&self, country: &regdb::Country) -> catalogue::Plan {
+        let mut plan = catalogue::plan(country, self.radio_channels());
+        if self.paired_uz8 {
+            fullmac::narrow_uz8(country.alpha2(), &mut plan.allowed[..plan.count], &mut plan.limits[..plan.limit_count]);
+        }
+        plan
+    }
+
     // At the radio's first answer: the country `keystore` keeps, or the first scan, which only listens.
     fn country_start(&mut self) {
-        self.chosen = match self.deadline.call(|| keystore::wifi_country(KEYSTORE)) {
-            Ok(Ok(code)) => code.as_str().as_bytes().try_into().ok(),
-            _ => None,
-        };
-        self.kept = self.chosen.is_some();
+        let saved = self.deadline.call(|| keystore::wifi_country(KEYSTORE));
+        let value = saved.as_ref().ok().and_then(|r| r.as_ref().ok()).map(|s| s.as_str());
+        (self.chosen, self.kept) = fullmac::initial_country(self.paired_uz8, value);
+        if self.chosen.is_some() && !self.kept { mind::println!("[WLAN] PAIRED UZ CHANNEL 8 PROFILE, NO COUNTRY KEPT"); }
         if let Some(code) = self.chosen.filter(|&c| catalogue::entry(c).is_some()) { self.run_under(code, Source::Chosen); return; }
         // A FullMAC radio's scan names no access point's country (wlanfm.wit's `heard`), so none is announced: `00` at once.
         if self.full.is_some() {
@@ -598,7 +607,7 @@ impl Wlan {
 
     fn run_country(&mut self, code: [u8; 2], source: Source, first: bool) {
         let Some(country) = catalogue::entry(code) else { return };
-        let plan = catalogue::plan(country, self.radio_channels());
+        let plan = self.country_plan(country);
         let text = core::str::from_utf8(&code).unwrap_or("00");
         // The same limits to either kind of radio; a FullMAC one takes no DFS region (wlanfm.wit's `set-country`).
         (self.confirmed, self.refused) = if self.full.is_some() {
@@ -612,10 +621,15 @@ impl Wlan {
             match radio_call(self.deadline, || wlanhw::set_country(RADIO, text, dfs, limits.as_slice())) { Ok(Ok(_)) => (true, false), Ok(Err(wlanhw::Error::Failed)) => (false, true), _ => (false, false) }
         };
         // A radio that refuses the limits sends nothing: the station only listens, and does not fall back.
+        if self.paired_uz8 && !self.confirmed { self.refused = true; }
         let allowed = if self.refused { catalogue::listening(self.radio_channels()) } else { plan };
+        if self.paired_uz8 {
+            let send = allowed.allowed().contains(&(8, Allowed::Send));
+            if let Some(full) = self.full.as_mut() { full.paired_channel(send); }
+        }
         if first { self.relax_station(allowed.allowed()); } else { self.restrict_station(allowed.allowed()); }
         self.running = Some((code, source));
-        let (send, listen) = plan.counts();
+        let (send, listen) = allowed.counts();
         let why = match source {
             Source::Chosen if code == *b"00" => alloc::format!("THE RULES EVERY COUNTRY ALLOWS, CHOSEN BY THE USER{}", if self.kept { ", KEPT BY KEYSTORE" } else { "" }),
             Source::Chosen => alloc::format!("CHOSEN BY THE USER{}", if self.kept { ", KEPT BY KEYSTORE" } else { "" }),
@@ -648,7 +662,7 @@ impl Wlan {
         let total = all.clone().count().min(u16::MAX as usize) as u16;
         let mut page = List::default();
         for country in all.skip(from as usize).take(32) {
-            let (send, listen) = catalogue::plan(country, self.radio_channels()).counts();
+            let (send, listen) = self.country_plan(country).counts();
             let code = country.alpha2();
             page.push(wifi::Country { code: core::str::from_utf8(&code).ok().and_then(wire_text).unwrap_or_default(), send, listen });
         }
@@ -660,7 +674,7 @@ impl Wlan {
         let code = code_of(code, true)?;
         let country = catalogue::entry(code).ok_or(wifi::Error::NotFound)?;
         if !self.radio { return Err(wifi::Error::NoDevice); }
-        let plan = catalogue::plan(country, self.radio_channels());
+        let plan = self.country_plan(country);
         let mut list = List::default();
         for &(number, allowed) in plan.allowed() {
             let eirp = plan.limits().iter().find(|l| l.0 == number).map_or(0, |l| l.1);
@@ -1270,7 +1284,8 @@ fn main(_info: &'static BootInfo) {
     if mind::dev::cap_info(RADIO.0).0 != mind::abi::CAP_KIND_ENDPOINT { mind::println!("[WLAN] NO RADIO: NOTHING TO DRIVE"); mind::process::exit_with(1) }
     // `init` names a FullMAC radio (`bcm_fmac`) with the word `fullmac` (100004-NET-0103); without it the radio is SoftMAC.
     let fullmac = mind::process::args_str().split_whitespace().any(|word| word == "fullmac");
-    let mut wlan = Wlan { station: Station::new([0; 6], &[], false), busy_ms: 0, asking: service_turn::Asking::default(),
+    let paired_uz8 = cfg!(target_arch = "aarch64") && mind::process::args_str() == "fullmac paired-uz8";
+    let mut wlan = Wlan { paired_uz8, station: Station::new([0; 6], &[], false), busy_ms: 0, asking: service_turn::Asking::default(),
                           backlog: Backlog { frames: alloc::vec![0; HELD_FRAMES * FRAME_MAX], slots: [(0, 0, false, 0); HELD_FRAMES], head: 0, count: 0, dropped: 0, said: 0, said_ms: 0 }, deadline: Deadline::after(0, 0), radio: false, own: [0; 6], tx: [0; FRAME_MAX], rx: [0; ETHERNET_MAX],
                           radio_frame: [0; FRAME_MAX + RADIO_HEADER],
                           queue: Queue { frames: alloc::vec![0; QUEUE * ETHERNET_MAX], lens: [0; QUEUE], head: 0, count: 0 }, counters: net::Counters::default(),

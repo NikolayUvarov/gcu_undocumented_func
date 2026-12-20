@@ -2159,7 +2159,12 @@ impl Init {
                 // With the badge right: it mints the reading client, BADGE_WIFI, of its own endpoint (550-KRN-0213).
                 grants.add(SLOT_SERVICE, self.server(&mut minted, name)?, ALL | CAP_BADGE);
                 self.lend(&mut grants, WIFI_RADIO, radio)?;
-                if FULLMAC_RADIOS.contains(&radio) { let _ = core::fmt::Write::write_str(&mut args, "fullmac"); }
+                if FULLMAC_RADIOS.contains(&radio) {
+                    let paired = services::paired_country(radio, services::WCN_STATION,
+                        !self.live() && self.nodes.jr510.autonomous_slot(self.boot.slot), self.jr510_usb_net(),
+                        option_env!("MIND_POCO_B54_UNIT").is_some(), option_env!("MIND_POCO_JOIN_COUNTRY"));
+                    let _ = core::fmt::Write::write_str(&mut args, if paired { "fullmac paired-uz8" } else { "fullmac" });
+                }
                 if self.present("keystore") { grants.add(WIFI_KEYS, self.badged(&mut minted, "keystore", mind::network::BADGE_KEY_STATION)?, CLIENT); }
             }
             // The broker mints flow grants from an unbadged stack client that may badge (which itself may open nothing),
