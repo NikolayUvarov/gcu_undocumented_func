@@ -3,9 +3,10 @@
 [100005-MOB-0083](../../issues/100005-MOB-0083-xiaomi-max-backup-boot.md)
 covers preservation of Android and evaluation as an AArch64 target.
 RAM diagnostics have timing evidence of SDCC2 MBR and exFAT reads
-(boots 33–34) and the independent board tree reaching the MIND
-parser at EL1 (boot 36). Android remains the default. There is
-no verified MIND boot on this handset.
+(boots 33–34), the independent board tree reaching the MIND
+parser at EL1 (boot 36) and a 64 KiB workspace check within the
+loaded Image (boot 37). Android remains the default. There is no
+verified MIND boot on this handset.
 
 ## Read-only observations, 2026-12-19
 
@@ -1293,3 +1294,38 @@ survived the ABL handoff, not that the bootloader discovered them
 or that the devices work. The probe did not access those ranges.
 The tree does not resolve the five dynamic allocations. No other
 core was started. No MIND kernel, EFI or independent boot yet.
+
+### Thirty-seventh RAM boot, in-Image workspace (2026-12-20 UTC)
+
+On LEG9, commit `ab4ee3fa4` passed 68 SDCC model tests and seven
+wrapper/QEMU checks. Each of `--handoff`, `--board-tree` and
+`--scratch` passed six host checks. The three QEMU virt resets
+each took 42.002 s on its own virtual tree. The scratch tests
+used the unpacked executable in Unicorn at two addresses, checked
+write bounds, and injected malformed reservations, a colliding
+initrd, partial memory coverage, FDT overlap and data faults.
+
+Temporary [scratch trial](../../tools/nitrogen_probe/README.md#validate-an-in-image-workspace-on-the-boot-cpu)
+image SHA-256
+`1415d714f3335871757e52f6c77b2c740b4e707afe4491d8f0146a5e6fb805d7`.
+The host requested the RAM boot at 06:15:39.869. ABL returned
+`OKAY` at 06:15:40.003 and the USB guest reported `SENT` at
+06:15:40.004. The median of seven estimates from Android
+`/proc/uptime` was 160.346 s (160.321 to 160.357). This fits the
+156 s delay after the EL1 board checks, volatile write and reverse
+readback of 8,192 distinct 64-bit words in the 64 KiB region,
+then clearing and checking for zero. The result is indirect.
+The region was part of the Image, separated from its 16 KiB
+stack by 4 KiB of padding. This gives no evidence that pages
+outside the Image are available. The five dynamic placements
+remain unknown.
+
+At 06:18:53, Android reported `sys.boot_completed=1` while the
+card was still checking. Wait for `sm list-volumes public` to
+report `public:179,65 mounted` before verifying data. At 06:19:46
+all 1,969 original archived files matched SHA-256, as did all
+1,985 files from the previous inventory including those originals.
+Fourteen additions under `Android/` were separately archived and
+verified, bringing the total to 1,999. The applet had no storage
+driver. Android remained the default. No EFI services, kernel
+entry or autonomous switch were tested.

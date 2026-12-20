@@ -1,6 +1,6 @@
 # 100005-MOB-0083 — Preserve the Xiaomi Mi Max 3 installation and assess removable boot
 
-**Type:** hardware research · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-19) · **Blocked by:** [PRT RAM handoff review](requests-PRT.md#mi-max-3-ram-handoff-review-mob-2026-12-20-utc), MIND entry and removable boot · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
+**Type:** hardware research · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-20) · **Blocked by:** [PRT RAM handoff review](requests-PRT.md#mi-max-3-ram-handoff-review-mob-2026-12-20-utc), MIND entry and removable boot · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
 
 ## Problem
 
@@ -288,10 +288,20 @@ allocations unresolved and avoid using pages outside the payload.
 
 ### Bounded RAM workspace, 2026-12-20 UTC
 
-Prepared a separate [scratch trial](../tools/nitrogen_probe/README.md#validate-an-in-image-workspace-on-the-boot-cpu)
-for the boot CPU at EL1. It can only check a 64 KiB region explicitly
-carried in the loaded payload. Keep PRT review, dynamic placements and
-a full MIND entry open pending independent evidence.
+[Boot 37](../docs/boards/xiaomi-mi-max3.md#thirty-seventh-ram-boot-in-image-workspace-2026-12-20-utc)
+fits the 156 s EL1 path after writing, comparing and clearing 64 KiB
+inside the Image. Android returned. All 1,985 previous card files
+matched and 14 additions were saved separately and verified. The
+workspace test gives no authority to use other RAM. PRT review,
+dynamic placements and a full MIND entry remain open.
+
+### EL1 handoff draft, 2026-12-20 UTC
+
+Prepare [a read-only control sample and temporary BootInfo](../tools/nitrogen_probe/README.md#el1-control-bits-and-a-bootinfo-draft)
+using the common ABI. Keep all draft storage in the tested workspace
+and do not jump to the kernel. The EL1 path in
+`kernel/src/arch/aarch64/cpu.rs` skips EL2 setup. Inspect translation
+and cache bits before choosing an entry path with PRT.
 
 ## Related
 
