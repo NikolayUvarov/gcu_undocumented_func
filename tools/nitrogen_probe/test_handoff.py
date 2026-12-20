@@ -10,7 +10,7 @@ import unittest
 import zlib
 
 from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_MEM_WRITE
-from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_X4, UC_ARM64_REG_PC
+from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_X4, UC_ARM64_REG_X5, UC_ARM64_REG_PC
 
 import build
 from test_timer import qemu_reset
@@ -21,7 +21,11 @@ class HandoffTest(unittest.TestCase):
     def setUpClass(cls):
         if len(sys.argv) not in (3, 4):
             raise ValueError("provide the verified image and SHA-256")
-        cls.board = len(sys.argv) == 4 and sys.argv[3] == "--board-tree"
+        mode = sys.argv[3] if len(sys.argv) == 4 else ""
+        if mode not in ("", "--board-tree", "--scratch"):
+            raise ValueError("unknown handoff mode")
+        cls.scratch = mode == "--scratch"
+        cls.board = bool(mode)
         image = Path(sys.argv[1]).read_bytes()
         if hashlib.sha256(image).hexdigest() != sys.argv[2]:
             raise ValueError("image mismatch")
@@ -29,7 +33,7 @@ class HandoffTest(unittest.TestCase):
         reader = zlib.decompressobj(31)
         cls.code = reader.decompress(image[4096:4096 + size])
         cls.dtb = reader.unused_data
-        if not reader.eof or cls.code != build.handoff_image(cls.board) or image != build.wrap(cls.code, cls.board):
+        if not reader.eof or cls.code != build.handoff_image(cls.board, cls.scratch) or image != build.wrap(cls.code, cls.board):
             raise ValueError("payload mismatch")
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "Image"
@@ -43,26 +47,50 @@ class HandoffTest(unittest.TestCase):
         cls.exit = offset(r'mrs\s+x1, cntfrq_el0')
         cls.reset = offset(r'mov\s+w0, #0x9\b')
 
-    def verify(self, blob, seconds, el=4, base=0x80080000, dt=0x82000000):
+    def verify(self, blob, seconds, el=4, base=0x80080000, dt=0x82000000, fault=""):
         cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
         cpu.mem_map(base, len(self.code))
-        cpu.mem_map(dt, (len(blob) + 4095) & ~4095)
+        limit = base + len(self.code)
+        work = limit - (65536 if self.scratch else 0)
+        if dt < base or dt >= limit:
+            cpu.mem_map(dt, (len(blob) + 4095) & ~4095)
         cpu.mem_write(base, self.code)
         cpu.mem_write(dt, bytes(blob))
         cpu.reg_write(UC_ARM64_REG_X0, dt)
 
-        def stack(vm, op, address, width, value, data):
-            self.assertTrue(base + len(self.code) - 20480 <= address)
-            self.assertLessEqual(address + width, base + len(self.code) - 4096)
-        cpu.hook_add(UC_HOOK_MEM_WRITE, stack)
+        writes = []
+        if fault == "dirty":
+            cpu.mem_write(work, b"!")
+        def bounds(vm, op, address, width, value, data):
+            if work <= address < limit:
+                self.assertIn(seconds, (144, 150, 156))
+                self.assertEqual(width, 8)
+                i = len(writes) % 8192
+                self.assertEqual(address, work + i * 8)
+                if len(writes) < 8192:
+                    self.assertEqual(value & ((1 << 64) - 1), 0xa55a0ff05aa5f00f ^ i)
+                else:
+                    self.assertEqual(value, 0)
+                writes.append(value)
+                if (fault == "readback" and len(writes) == 8192) or (fault == "clear" and len(writes) == 16384):
+                    vm.mem_write(work, b"!")
+                return
+            self.assertTrue(work - 20480 <= address)
+            self.assertLessEqual(address + width, work - 4096)
+        cpu.hook_add(UC_HOOK_MEM_WRITE, bounds)
         stop = base + self.entry if seconds else base + self.reset
         cpu.emu_start(base, stop, count=200)
         self.assertEqual(cpu.reg_read(UC_ARM64_REG_PC), stop)
         if seconds:
             cpu.reg_write(UC_ARM64_REG_X4, el)
+            if fault == "pointer":
+                cpu.reg_write(UC_ARM64_REG_X5, work - 4096)
             cpu.emu_start(stop, base + self.exit, count=2000000 if self.board else 200000)
             self.assertEqual(cpu.reg_read(UC_ARM64_REG_PC), base + self.exit)
             self.assertEqual(cpu.reg_read(UC_ARM64_REG_X0), seconds)
+        self.assertEqual(len(writes), 16384 if seconds in (144, 150, 156) else 0)
+        if writes and fault != "clear":
+            self.assertEqual(cpu.mem_read(work, 65536), bytes(65536))
 
     def tree(self, bank="0 0x80000000 0 0x40000000", extra="", reserve=""):
         text = '/dts-v1/;\n' + reserve + '/ { #address-cells=<2>; #size-cells=<2>;\n'
@@ -102,7 +130,9 @@ class HandoffTest(unittest.TestCase):
         reg = blob.index(struct.pack(">III", 3, 16, 0)[:8], locate(blob, b"memory")) + 12
         self.assertEqual(blob[reg:reg + 16], bytes(16))
         blob[reg:reg + 16] = struct.pack(">QQ", 0x80000000, 0x40000000)
-        self.verify(blob, 120)
+        self.verify(blob, 156 if self.scratch else 120)
+        if self.scratch:
+            self.scratch_guards(blob, reg)
         self.verify(blob, 114, el=8, base=0xa0080000)
         for before, after, expected in [
             (b"arm,gic-v3", b"arm,gic-v0", 84),
@@ -118,6 +148,47 @@ class HandoffTest(unittest.TestCase):
             changed = bytes(blob[:pos] + after + blob[pos + len(before):])
             self.assertNotEqual(changed, bytes(blob))
             self.verify(changed, expected)
+
+    def scratch_guards(self, blob, reg):
+        end = 0x80080000 + len(self.code)
+        self.verify(blob, 156, base=0xa0080000)
+        self.verify(blob, 0, dt=end - 65536)
+        self.verify(blob, 138, fault="dirty")
+        self.verify(blob, 138, fault="pointer")
+        self.verify(blob, 144, fault="readback")
+        self.verify(blob, 150, fault="clear")
+        short = bytearray(blob)
+        struct.pack_into(">Q", short, reg + 8, end - 0x80000000 - 1)
+        self.verify(short, 18)
+
+        def reserve(records):
+            # Insert immediately before the old terminator, preserving the exact board description.
+            pos, = struct.unpack_from(">I", blob, 16)
+            self.assertEqual(blob[pos:pos + 16], bytes(16))
+            extra = b"".join(struct.pack(">QQ", a, n) for a, n in records)
+            changed = blob[:pos] + extra + blob[pos:]
+            for i in (4, 8, 12):
+                struct.pack_into(">I", changed, i, struct.unpack_from(">I", blob, i)[0] + len(extra))
+            return changed
+        self.verify(reserve([(end, 4096)]), 156)
+        self.verify(reserve([(end - 1, 4096)]), 30)
+        self.verify(reserve([((1 << 64) - 1, 4096)]), 126)
+        self.verify(reserve([(end, 4096)] * 64 + [(end - 1, 1)]), 126)
+
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "test.dtb"
+            path.write_bytes(blob)
+            def put(*args):
+                subprocess.run(["fdtput", "-t", "x", "-p", path, *args], check=True)
+                return path.read_bytes()
+            self.verify(put("/chosen", "linux,initrd-start", hex(end - 1)), 132)
+            self.verify(put("/chosen", "linux,initrd-end", hex(end + 4096)), 132)
+            self.verify(put("/chosen", "linux,initrd-start", hex(end)), 156)
+            self.verify(put("/reserved-memory/extra", "reg", "0", hex(end), "0", "1000"), 156)
+            self.verify(put("/reserved-memory/extra", "reg", "0", hex(end - 1), "0", "1000"), 30)
+            self.verify(put("/reserved-memory/extra", "reg", "0", hex(end), "0"), 126)
+            path.write_bytes(blob)
+            self.verify(put("/reserved-memory/dynamic", "size", "0", "1000"), 126)
 
     def test_virt(self):
         with tempfile.TemporaryDirectory() as d:

@@ -286,6 +286,13 @@ the hardware. All 1,985 paths and hashes matched after each return.
 PRT review requested for the loader contract. Keep the dynamic
 allocations unresolved and avoid using pages outside the payload.
 
+### Bounded RAM workspace, 2026-12-20 UTC
+
+Prepared a separate [scratch trial](../tools/nitrogen_probe/README.md#validate-an-in-image-workspace-on-the-boot-cpu)
+for the boot CPU at EL1. It can only check a 64 KiB region explicitly
+carried in the loaded payload. Keep PRT review, dynamic placements and
+a full MIND entry open pending independent evidence.
+
 ## Related
 
 - [Mobile test stand](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md)

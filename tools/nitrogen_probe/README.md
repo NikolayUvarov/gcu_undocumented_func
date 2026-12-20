@@ -666,3 +666,27 @@ the CPU set, 108 missing fixed ranges. 114 (EL2) and 120 (EL1)
 mean all these descriptions survived. Dynamic reservations and
 firmware ownership remain unresolved. Do not allocate memory
 from this result. Pass --board-tree after the hash to test_handoff.py.
+
+### Validate an in-Image workspace on the boot CPU
+
+Build with `python3 tools/nitrogen_probe/build.py --scratch --out NEW_DIR`.
+Use `test_handoff.py NEW_DIR/nitrogen-scratch.img SHA256 --scratch` with
+Unicorn, fdtput and QEMU before a temporary RAM download. The board
+description must pass the EL1 checks first. This mode adds 64 KiB of
+file-backed zeroes inside the decompressed Image, separated from the
+16 KiB embedded stack by a 4 KiB gap. The gap is padding, with no MMU
+guard. The header covers every byte. No heap or other CPU is used.
+
+126 seconds means an unexpected reservation layout, a truncated,
+overlong or overflowing reservation map, or a child whose fixed
+range cannot be checked. 132 rejects malformed or overlapping
+initrd bounds. 138 rejects the workspace bounds or initial contents.
+144 indicates mismatched readback after writes, 150 after clearing.
+156 requires the preflight checks, volatile writes of 8,192 distinct
+words, a reverse-order comparison and a verified zero fill. A reset
+without a delay remains ambiguous.
+
+The destination comes from the linker. Neither a device tree property
+nor an inferred free bank supplies it. This test is limited to the
+loaded payload. The five size-only requests in the vendor tree still
+have no known placement. Do not use additional RAM on this evidence.
