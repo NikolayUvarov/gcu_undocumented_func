@@ -13,13 +13,30 @@ global_asm!(".text", ".global read_controls", "read_controls:",
 
 unsafe extern "C" { fn read_controls() -> Controls; }
 
+#[cfg(nitrogen_single)]
+fn private_tree(start: u64, end: u64, affinity: u64) -> Option<u64> {
+    #[repr(align(8))]
+    struct Aligned<const N: usize>([u8; N]);
+    static BLOB: Aligned<{include_bytes!(env!("NITROGEN_SINGLE")).len()}> =
+        Aligned(*include_bytes!(env!("NITROGEN_SINGLE")));
+    let dt = BLOB.0.as_ptr() as u64;
+    if affinity != 0 || dt < start || dt.checked_add(BLOB.0.len() as u64)? > end { return None; }
+    let tree = fdt::Tree::open(&BLOB.0)?;
+    if super::board_delay(&tree, 4, true) != 120 { return None; }
+    Some(dt)
+}
+
 // Both pages were checked and cleared by scratch::probe. All absent services and pointers stay zero.
-pub unsafe fn probe(tree: &fdt::Tree, dt: u64, start: u64, end: u64, workspace: *mut u64) -> u32 {
+pub unsafe fn probe(tree: &fdt::Tree, _firmware_dt: u64, start: u64, end: u64, workspace: *mut u64) -> u32 {
+    #[cfg(not(nitrogen_single))]
+    let dt = _firmware_dt;
     let Controls { mpidr, sctlr } = unsafe { read_controls() };
     let affinity = mpidr & 0xff_00ff_ffff;
     let mut found = false;
     fdt::cpus(tree, |id| found |= id == affinity);
     if !found || affinity > 0xff_ffff { return 162; }
+    #[cfg(nitrogen_single)]
+    let Some(dt) = private_tree(start, end, affinity) else { return 162 };
     let id = affinity as u32;
     let info = workspace.cast::<BootInfo>();
     let map = unsafe { workspace.byte_add(PAGE).cast::<StatPhys>() };
@@ -49,5 +66,6 @@ pub unsafe fn probe(tree: &fdt::Tree, dt: u64, start: u64, end: u64, workspace: 
     if (0..2 * PAGE / 8).any(|i| unsafe { workspace.add(i).read_volatile() } != 0) { return 174; }
     if !good { return 168; }
     let bits = (sctlr & 1) | ((sctlr >> 1) & 2) | ((sctlr >> 10) & 4);
+    if cfg!(nitrogen_single) && bits == 0 { return 32; }
     180 + 6 * bits as u32
 }

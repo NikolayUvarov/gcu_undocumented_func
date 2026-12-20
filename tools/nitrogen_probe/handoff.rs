@@ -102,7 +102,7 @@ unsafe fn classify(ptr: *const u8, start: u64, end: u64, len: usize, el: u64,
     if clash { return 30; }
     #[cfg(nitrogen_board)]
     if tree.find(|n| n.depth() == 0 && n.string("compatible") == Some(b"qcom,sdm636-mtp")).is_some() {
-        let delay = board_delay(&tree, el);
+        let delay = board_delay(&tree, el, false);
         #[cfg(nitrogen_scratch)]
         if delay == 120 {
             let checked = unsafe { scratch::probe(&tree, blob, start, end, _workspace, _stack_top) };
@@ -118,7 +118,7 @@ unsafe fn classify(ptr: *const u8, start: u64, end: u64, len: usize, el: u64,
 }
 
 #[cfg(nitrogen_board)]
-fn board_delay(tree: &fdt::Tree, el: u64) -> u32 {
+fn board_delay(tree: &fdt::Tree, el: u64, single: bool) -> u32 {
     let Some(gic) = tree.find(|n| n.enabled() && n.has("interrupt-controller")
         && n.prop("compatible") == Some(b"arm,gic-v3\0")) else { return 84 };
     let Some(mut regs) = gic.reg() else { return 90 };
@@ -141,7 +141,8 @@ fn board_delay(tree: &fdt::Tree, el: u64) -> u32 {
             _ => 0,
         };
     });
-    if count != (8, 0) || seen != 255 { return 102; }
+    let expected = if single { ((1, 0), 1) } else { ((8, 0), 255) };
+    if (count, seen) != expected { return 102; }
     let mut guards = 0u32;
     fdt::reserved(tree, |base, size| {
         guards |= match (base, size) {

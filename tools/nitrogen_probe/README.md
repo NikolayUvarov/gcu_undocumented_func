@@ -953,3 +953,20 @@ or alongside other bits (114 s) stops the probe. A falling bit
 cannot count as a pulse. Require the original baseline between
 pulses. A new INTID 19 still latched after timeout (132 s) is
 distinct from two completed cycles. Do not clear any pending bit.
+
+### Single CPU kernel tree
+
+`python3 test_single.py` compiles both trees and checks the GICv3,
+timer, PSCI conduit, CPUs and fixed exclusions through common/fdt.rs.
+Use `build.py --single --out DIR` and
+`test_handoff.py DIR/nitrogen-single.img SHA256 --single` for the
+separate RAM check. The firmware still receives the complete hardware
+description. The draft points at an eight-byte aligned, private tree
+inside the Image, with the seven secondary CPUs disabled. Check that
+the firmware tree still lists all eight CPUs, the live affinity is zero
+and the private tree lists only that CPU. Reject a mismatched private
+tree or affinity at 162 s. A verified draft with M, C and I off returns
+32 s. All other results follow the draft table. The dry run does not
+start CPUs, turn on translation or execute a kernel. Before real use,
+the loader must separately account for firmware-added reservations and
+protect the private tree under the kernel mapping.
