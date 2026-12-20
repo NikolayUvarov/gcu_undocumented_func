@@ -24,6 +24,8 @@ Sources: `common/jr510_nodes.rs` (`autonomous_slot`, `WCN`, `passive_wcn`), `ini
 | `MIND_POCO_PANEL_GRID=1` | Phone, trial boot, empty wm arguments, no supplied run. | Starts screen calibration in wm. The explicit `panelgrid` command remains independent. No radio or input grant. See `wm/src/main.rs`. |
 | `MIND_POCO_LOCK`, `MIND_POCO_BUSID` | Host shell only, in `tools/jr510_uboot/{run-on-phone,uboot-session}.sh`. | Select the host lock file and USB bus ID. No target capability. Keep them local to cable commands. |
 
+On [B54, UZ channel 8](../../issues/100005-MOB-0045-jr510-wlan-stack.md#paired-receiver-comparison-on-uz-channel-8-2026-12-17-utc), median received levels were −59 and −63 dBm at the 5 and 2 dBm settings. The linked section gives both log hashes. This comparison is relative and specific to that handset and firmware.
+
 ## Keeping the test phone separate
 
 Normal builds, manifest signing, USB and ISO packaging, staging, publication, bundles and release artifacts refuse the presence of any `MIND_POCO_*` variable, including an empty or unknown one. Verification remains available. Use the ordinary build in a clean environment and rebuild old trees of unknown origin.

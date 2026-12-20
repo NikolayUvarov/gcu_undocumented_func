@@ -540,3 +540,38 @@ and tag 451 (same headers as B105, event list at lines 1564–1567,
 compiled tag enumeration through line 627) fit this packet. Accept it
 only during deletion of the matching peer on vdev 0. It cannot stand
 in for STOP. Exercise a subsequent scan after a failed join separately.
+
+## A108 stopped during an HTT send, 2026-12-20 UTC
+
+Paired 242616f61 from 50e7dfd91, BOOT0 sequence 299, A108 confirmed
+over USB at 11.901 s with B107 fallback. UZ channel 8, scan 663 ms.
+The phone passed authentication, association and peer confirmation.
+WPA2 began at 13.339 s and stopped at 14.021 s. The last indication
+was HTT DATA, 20 bytes. The transport stopped at HTT TX with two maps
+and a live flow. The last ring read was empty. This does not distinguish
+a lost completion from a negative status followed by a failed teardown.
+Only card 0 got a lease. Package and ring SHA-256
+
+- `90105ff691a6701e5ef70a21590d60320b3b728a4f2ab465d9bd4535b8054ffc`
+- `4ba89dca1e322ff9f3a6cd2a2a2d4bc035d818abfb9cfcb99b98c05ede3077f5`
+
+The HTT status field differs from that of WMI management completions.
+See [Linux ath10k htt.h, ISC](https://github.com/torvalds/linux/blob/master/drivers/net/wireless/ath/ath10k/htt.h#L823-L828).
+For a missing HTT acknowledgement (status 2), retry only an EAPOL
+reply after both CE4 copy and a validated completion. Do not recycle
+a descriptor if the status never arrived. Preserve the last result
+across cleanup without recording the frame or peer.
+
+### Nonempty in-order RX evidence for 100005-MOB-0052
+
+On A108 the 20-byte HTT DATA indication immediately preceding the
+first handshake reply can only be one item (8 + 12). In 242616f61,
+`device::htt_control` only hands type 0x12 to the station.
+`rx_ring::{items,completed}` and `Station::batch` check the full
+list and the slot again before delivery. Reaching the reply send
+requires a slot in this DMA grant, aligned to the receive buffer,
+with DONE, matching length, Ethernet decapsulation and the selected
+peer. The earlier A106 run required both incoming handshake steps
+to reach key installation. See the two ring hashes above. This is
+evidence for the one-item ownership check. It does not establish
+multi-item traffic, repeated wrapping or a lease on card 2.

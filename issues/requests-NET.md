@@ -134,26 +134,3 @@ and TX 0, no selected country or remembered network. Please distinguish
 a regulatory count from effective fullmac transmit permission. The
 [station review](https://github.com/NikolayUvarov/gcu_undocumented_func/commit/68932ef69)
 is separate from the host tools in MOB-0045.
-
-## POCO station follow-up to NET review af91e5ce4, 2026-12-20
-
-For [100005-MOB-0065](100005-MOB-0065-poco-station-service.md) and
-[100005-MOB-0085](100005-MOB-0085-poco-wifi-input.md), MC-2.3,
-MC-12.1, MC-12.4 and roadmap H / 100005.
-
-- Please number delayed persistence for a remembered WPA2 join. Persist the
-  candidate only after successful key confirmation by the selected peer.
-  Preserve a known working key on failure, cancel, timeout, a changed peer
-  or a lost radio. Clear the temporary candidate on every terminal path.
-  No logging, disclosure or query of key material. The UI can already
-  submit a correction with Password.
-- Please number the origin of a bench-only country under a versioned
-  wifi interface. The 1.4 enum has none, chosen, detected and world.
-  None describes an applied but unsaved build default. Preserve explicit
-  00 and distinguish a human choice from a paired build in all clients.
-  The longer-term alternative from your review is a wlanfm response
-  carrying the effective subset and limits of the radio. Please also
-  number that work so the paired ceiling can move out of wlan.
-
-No second cable provisioning method requested. Use the existing local
-link path where present. The signed phone slot updater is separate.

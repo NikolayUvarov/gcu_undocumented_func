@@ -157,7 +157,10 @@ impl Station<'_> {
         let sent = self.io.ethernet(&install.reply[..install.len], install.initial);
         let initial = install.initial;
         self.install = None;
-        if !sent { return self.end(Error::Transport, 0); }
+        if !sent {
+            self.note("KEY REPLY TX", 0, None);
+            return self.end(Error::Transport, 0);
+        }
         if initial {
             let b = &self.radio.heard()[self.index];
             let (bssid, channel) = (b.bssid, b.channel);
@@ -192,7 +195,10 @@ impl Station<'_> {
         } else if let Some(group) = group.take() {
             (Key::Group(group.id), group.key, group.rsc)
         } else {
-            if !self.io.ethernet(&out[..len], self.phase == Phase::Keys) { return self.end(Error::Transport, 0); }
+            if !self.io.ethernet(&out[..len], self.phase == Phase::Keys) {
+                self.note("HANDSHAKE REPLY TX", 0, None);
+                return self.end(Error::Transport, 0);
+            }
             return Ok(());
         };
         self.install = Some(Install { started: now, waiting, rsc, next: group, reply: out, len, initial });
