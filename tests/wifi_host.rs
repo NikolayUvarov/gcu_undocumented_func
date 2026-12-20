@@ -25,7 +25,7 @@ use view::*;
 
 fn key(code: u16) -> Key { Key(keys::event(code, 0, 0)) }
 fn char_key(c: char) -> Key { Key(keys::event(0, c as u32, 0)) }
-fn typed(w: &mut Wifi, s: &mut dyn Station, text: &str) { for c in text.chars() { w.key(char_key(c), s); } }
+fn typed(w: &mut Wifi, s: &mut dyn Station, text: &str) { for c in text.chars() { w.key(char_key(c), s, |_| {}); } }
 
 fn screen(w: &Wifi) -> Vec<String> {
     let mut cells = vec![tui::Cell::BLANK; 100 * 30];
@@ -101,18 +101,20 @@ fn a_protected_network_is_joined_with_its_passphrase_unseen() {
     w.refresh(&mut demo);
     assert!(screen(&w)[0].contains("DEMO"));
     assert!(w.status().starts_with("MODE=LIST ROWS=9 AT=MIND-Lab LINK=OFF"), "{}", w.status());
-    // Enter on MIND-Lab asks for its passphrase; what is typed shows as dots, never as text, nor in the status line.
-    w.key(key(abi::KEY_ENTER), &mut demo);
+    // Enter opens the masked field. The status line never includes its contents.
+    w.key(key(abi::KEY_ENTER), &mut demo, |_| {});
     assert!(w.status().starts_with("MODE=PASSPHRASE MIND-Lab REMEMBER=true"), "{}", w.status());
     typed(&mut w, &mut demo, "short");
-    w.key(key(abi::KEY_ENTER), &mut demo);
+    w.key(key(abi::KEY_F1 + 1), &mut demo, |_| {});
+    w.key(key(abi::KEY_ENTER), &mut demo, |_| {});
+    assert!(matches!(w.mode, Mode::Passphrase { reveal: false, .. }));
     assert!(screen(&w).iter().any(|row| row.contains("8 to 63 characters")), "too short: said, still asking");
-    for _ in 0..5 { w.key(key(abi::KEY_BACKSPACE), &mut demo); }
+    for _ in 0..5 { w.key(key(abi::KEY_BACKSPACE), &mut demo, |_| {}); }
     typed(&mut w, &mut demo, DEMO_PASSPHRASE);
     let shown_now = screen(&w);
     assert!(shown_now.iter().any(|row| row.contains(&"•".repeat(DEMO_PASSPHRASE.len()))), "dots");
     assert!(!shown_now.iter().any(|row| row.contains(DEMO_PASSPHRASE)) && !w.status().contains("horse"));
-    w.key(key(abi::KEY_ENTER), &mut demo);
+    w.key(key(abi::KEY_ENTER), &mut demo, |_| {});
     assert!(w.status().contains("LINK=JOINING MIND-Lab"), "{}", w.status());
     w.poll(&mut demo);
     // Joined: the access point, the signal, the channel and the rate; the address is the network stack's.
@@ -123,7 +125,7 @@ fn a_protected_network_is_joined_with_its_passphrase_unseen() {
     assert!(shown_now[2].contains("ip shows it"), "{}", shown_now[2]);
     // Remembered now: the row says so; forgetting it leaves the network.
     assert!(w.rows[0].remembered);
-    w.key(char_key('f'), &mut demo);
+    w.key(char_key('f'), &mut demo, |_| {});
     assert!(w.notice.contains("MIND-Lab forgotten") && !w.rows[0].remembered && w.status().contains("LINK=OFF"), "{} / {}", w.notice, w.status());
 }
 
@@ -135,9 +137,9 @@ fn a_station_that_does_not_remember_joins_without_keeping_the_key() {
     demo.remembers = false;
     let mut w = Wifi::new(true);
     w.refresh(&mut demo);
-    w.key(key(abi::KEY_ENTER), &mut demo);
+    w.key(key(abi::KEY_ENTER), &mut demo, |_| {});
     typed(&mut w, &mut demo, DEMO_PASSPHRASE);
-    w.key(key(abi::KEY_ENTER), &mut demo);
+    w.key(key(abi::KEY_ENTER), &mut demo, |_| {});
     assert!(w.status().contains("LINK=JOINING MIND-Lab"), "{} / {}", w.status(), w.notice);
     w.poll(&mut demo);
     assert!(w.status().contains("LINK=JOINED MIND-Lab"), "{}", w.status());
@@ -150,40 +152,40 @@ fn a_wrong_passphrase_an_open_network_and_the_refusals() {
     let mut demo = Demo::new();
     let mut w = Wifi::new(true);
     w.refresh(&mut demo);
-    w.key(key(abi::KEY_ENTER), &mut demo);
-    w.key(key(abi::KEY_TAB), &mut demo); // not remembered
+    w.key(key(abi::KEY_ENTER), &mut demo, |_| {});
+    w.key(key(abi::KEY_TAB), &mut demo, |_| {}); // not remembered
     typed(&mut w, &mut demo, "wrong horse");
-    w.key(key(abi::KEY_ENTER), &mut demo);
+    w.key(key(abi::KEY_ENTER), &mut demo, |_| {});
     w.poll(&mut demo);
     assert!(w.status().contains("LINK=FAILED MIND-Lab WrongPassphrase"), "{}", w.status());
     assert!(screen(&w).iter().any(|row| row.contains("the passphrase is wrong")));
     // A remembered network joins without a question; an open one too.
-    w.key(key(abi::KEY_DOWN), &mut demo);
-    w.key(key(abi::KEY_ENTER), &mut demo);
+    w.key(key(abi::KEY_DOWN), &mut demo, |_| {});
+    w.key(key(abi::KEY_ENTER), &mut demo, |_| {});
     w.poll(&mut demo);
     assert!(w.status().contains("LINK=JOINED Home 02:48:4F:4D:45:03"), "{}", w.status());
-    w.key(key(abi::KEY_DOWN), &mut demo);
-    w.key(key(abi::KEY_ENTER), &mut demo);
+    w.key(key(abi::KEY_DOWN), &mut demo, |_| {});
+    w.key(key(abi::KEY_ENTER), &mut demo, |_| {});
     w.poll(&mut demo);
     assert!(w.status().contains("LINK=JOINED Cafe guests 02:43:41:46:45:04"), "{}", w.status());
     assert!(screen(&w)[1].contains("5.5 Mb/s"));
     // Enterprise, TKIP, WEP, WPA3 and a hidden network say why they are not joined.
     for (downs, said) in [(1, "802.1X"), (1, "TKIP"), (1, "WEP is broken"), (1, "WPA3"), (2, "hidden network")] {
-        for _ in 0..downs { w.key(key(abi::KEY_DOWN), &mut demo); }
-        w.key(key(abi::KEY_ENTER), &mut demo);
+        for _ in 0..downs { w.key(key(abi::KEY_DOWN), &mut demo, |_| {}); }
+        w.key(key(abi::KEY_ENTER), &mut demo, |_| {});
         assert!(w.notice.contains(said), "{}", w.notice);
         assert!(w.status().starts_with("MODE=LIST"));
     }
     // A name that is not UTF-8 is listed by its bytes.
     assert!(screen(&w).iter().any(|row| row.contains("Caf\\xE9 TKIP")));
     // d leaves; Esc in the passphrase goes back to the list; q ends.
-    w.key(char_key('d'), &mut demo);
+    w.key(char_key('d'), &mut demo, |_| {});
     assert!(w.status().contains("LINK=OFF"));
-    for _ in 0..9 { w.key(key(abi::KEY_UP), &mut demo); }
-    w.key(key(abi::KEY_ENTER), &mut demo);
+    for _ in 0..9 { w.key(key(abi::KEY_UP), &mut demo, |_| {}); }
+    w.key(key(abi::KEY_ENTER), &mut demo, |_| {});
     typed(&mut w, &mut demo, "abc");
-    assert!(matches!(w.key(key(abi::KEY_ESC), &mut demo), Flow::Continue) && w.status().starts_with("MODE=LIST"));
-    assert!(matches!(w.key(char_key('q'), &mut demo), Flow::Quit));
+    assert!(matches!(w.key(key(abi::KEY_ESC), &mut demo, |_| {}), Flow::Continue) && w.status().starts_with("MODE=LIST"));
+    assert!(matches!(w.key(char_key('q'), &mut demo, |_| {}), Flow::Quit));
 }
 
 #[test]
@@ -204,7 +206,7 @@ fn without_a_station_the_screen_says_why() {
     assert_eq!(w.problem.as_deref(), Some("no station here"));
     let shown_now = screen(&w);
     assert!(shown_now.iter().any(|row| row.contains("No Wi-Fi station")) && shown_now.iter().any(|row| row.contains("wifi --demo")));
-    assert!(matches!(w.key(key(abi::KEY_ENTER), &mut absent), Flow::Quit));
+    assert!(matches!(w.key(key(abi::KEY_ENTER), &mut absent, |_| {}), Flow::Quit));
 }
 
 // A clock that moves only when the join pauses.
@@ -465,31 +467,31 @@ fn the_screens_country_list_finds_and_asks_for_a_country() {
     w.refresh(&mut demo);
     assert!(w.status().ends_with(" COUNTRY=UZ ORIGIN=DETECTED"), "{}", w.status());
     assert!(screen(&w).iter().any(|r| r.contains("Country: UZ (Uzbekistan), announced by 3 of 4 access points (c: choose one)")), "{:?}", screen(&w));
-    w.key(char_key('c'), &mut demo);
+    w.key(char_key('c'), &mut demo, |_| {});
     assert!(w.status().starts_with("MODE=COUNTRIES 5 OF 5 AT UZ"), "the cursor on the one applied: {}", w.status());
     let shown = screen(&w);
     assert!(shown.iter().any(|r| r.contains("The country: 5 of 5")) && shown.iter().any(|r| r.contains("XX ") && r.contains("none usable")), "{:?}", shown);
     typed(&mut w, &mut demo, "uzb");
     assert!(w.status().starts_with("MODE=COUNTRIES 1 OF 5 AT UZ"), "{}", w.status());
-    w.key(key(abi::KEY_ENTER), &mut demo);
+    w.key(key(abi::KEY_ENTER), &mut demo, |_| {});
     assert!(w.status().starts_with("MODE=LIST") && w.status().ends_with(" COUNTRY=UZ ORIGIN=CHOSEN"), "{}", w.status());
     assert_eq!(w.notice, "Country UZ (Uzbekistan): applied, kept");
     assert!(screen(&w).iter().any(|r| r.contains("Country: UZ (Uzbekistan), chosen, kept")));
     // Opened again, the cursor is on the one applied; a radio that refuses: failed, shown so.
-    w.key(char_key('c'), &mut demo);
+    w.key(char_key('c'), &mut demo, |_| {});
     assert!(w.status().starts_with("MODE=COUNTRIES 5 OF 5 AT UZ"), "{}", w.status());
-    w.key(key(abi::KEY_DOWN), &mut demo);
-    w.key(key(abi::KEY_ENTER), &mut demo);
+    w.key(key(abi::KEY_DOWN), &mut demo, |_| {});
+    w.key(key(abi::KEY_ENTER), &mut demo, |_| {});
     assert!(w.status().ends_with(" COUNTRY=FAILED-XX ORIGIN=NONE") && w.notice.contains("refused its limits"), "{} {}", w.status(), w.notice);
     // Esc leaves it as it was; a station without a catalogue says so and stays in the list.
-    w.key(char_key('c'), &mut demo);
-    w.key(key(abi::KEY_ESC), &mut demo);
+    w.key(char_key('c'), &mut demo, |_| {});
+    w.key(key(abi::KEY_ESC), &mut demo, |_| {});
     assert!(w.status().starts_with("MODE=LIST") && w.notice == "The country stays as it was");
     let mut old = Demo::new();
     old.catalogue = false;
     let mut w = Wifi::new(true);
     w.refresh(&mut old);
-    w.key(char_key('c'), &mut old);
+    w.key(char_key('c'), &mut old, |_| {});
     assert!(w.status().starts_with("MODE=LIST") && w.status().contains(" COUNTRY=- "), "{}", w.status());
     assert!(w.notice.starts_with("No catalogue in this station"));
     assert!(screen(&w).iter().any(|r| r.contains("Country: no catalogue in this station")));
@@ -498,4 +500,143 @@ fn the_screens_country_list_finds_and_asks_for_a_country() {
     w.refresh(&mut demo);
     w.open_countries(&mut demo);
     assert!(w.status().starts_with("MODE=COUNTRIES 5 OF 5"), "{}", w.status());
+}
+
+fn tap(w: &mut Wifi, s: &mut dyn Station, x: usize, y: usize) {
+    for down in [true, false] { w.pointer(x, y, down, 0, (100, 30), s, |_| {}); }
+}
+
+#[test]
+fn touch_and_keys_correct_one_secret_after_a_failed_saved_join_and_leave() {
+    let mut demo = Demo::new();
+    let mut w = Wifi::new(true);
+    w.refresh(&mut demo);
+    tap(&mut w, &mut demo, 4, 5);
+    assert_eq!(w.selected, 1);
+    assert!(w.rows[1].remembered);
+    tap(&mut w, &mut demo, 10, 28);
+    assert!(matches!(w.mode, Mode::Passphrase { ref line, reveal: false, .. } if line.is_empty()));
+    typed(&mut w, &mut demo, "wrong horse");
+    tap(&mut w, &mut demo, 23, 17);
+    w.poll(&mut demo);
+    assert!(matches!(w.link, Link::Failed { reason: Reason::WrongPassphrase, .. }));
+    w.key(key(abi::KEY_ENTER), &mut demo, |_| {});
+    assert!(matches!(w.mode, Mode::Passphrase { ref line, .. } if line.is_empty()));
+    w.key(key(abi::KEY_ESC), &mut demo, |_| {});
+    w.key(char_key('d'), &mut demo, |_| {});
+    w.refresh(&mut demo);
+    assert!(w.rows[1].remembered);
+    tap(&mut w, &mut demo, 4, 5);
+    assert!(matches!(w.mode, Mode::Passphrase { ref line, reveal: false, .. } if line.is_empty()));
+    typed(&mut w, &mut demo, DEMO_PASSPHRASE);
+    tap(&mut w, &mut demo, 23, 17);
+    w.poll(&mut demo);
+    assert!(w.status().contains("LINK=JOINED Home"));
+}
+
+#[test]
+fn visibility_is_local_to_current_input_and_never_in_the_log() {
+    let mut demo = Demo::new();
+    let mut w = Wifi::new(true);
+    w.refresh(&mut demo);
+    let scans = demo.scans;
+    tap(&mut w, &mut demo, 4, 4);
+    typed(&mut w, &mut demo, "secret value");
+    assert!(screen(&w)[13].contains("[ ] Show password"));
+    for x in 22..35 { w.pointer(x, 13, true, 0, (100, 30), &mut demo, |_| {}); }
+    assert!(screen(&w)[12].contains("secret value"));
+    assert!(!w.status().contains("secret") && !w.notice.contains("secret"));
+    w.pointer(22, 13, false, 0, (100, 30), &mut demo, |_| {});
+    w.key(key(abi::KEY_F1 + 1), &mut demo, |_| {});
+    assert!(!screen(&w)[12].contains("secret"));
+    tap(&mut w, &mut demo, 25, 14);
+    assert!(w.status().contains("REMEMBER=false"));
+    tap(&mut w, &mut demo, 23, 13);
+    tap(&mut w, &mut demo, 31, 17);
+    assert!(screen(&w)[13].contains("[ ] Show password"));
+    assert!(matches!(w.mode, Mode::Passphrase { ref line, .. } if line.is_empty()));
+    typed(&mut w, &mut demo, "private");
+    tap(&mut w, &mut demo, 23, 13);
+    tap(&mut w, &mut demo, 41, 17);
+    assert!(matches!(w.mode, Mode::List));
+    w.key(char_key('p'), &mut demo, |_| {});
+    assert!(screen(&w)[13].contains("[ ] Show password"));
+    assert!(!screen(&w).iter().any(|s| s.contains("private")));
+    assert_eq!(demo.scans, scans);
+}
+
+#[test]
+fn narrow_password_shows_the_tail_and_cursor_and_clears_on_escape() {
+    let mut d = Demo::new();
+    let mut w = Wifi::new(true);
+    w.refresh(&mut d);
+    w.key(char_key('p'), &mut d, |_| {});
+    typed(&mut w, &mut d, &("a".repeat(57) + "tail"));
+    w.key(key(abi::KEY_F1 + 1), &mut d, |_| {});
+    let mut cells = vec![tui::Cell::BLANK; 32 * 12];
+    let mut grid = tui::Grid::new(&mut cells, 32, 12);
+    assert_eq!(w.draw(&mut grid, &tui::DARK), Some((29, 3)));
+    assert_eq!((25..29).map(|x| grid.get(x, 3).ch).collect::<String>(), "tail");
+    w.pointer(25, 3, true, 0, (32, 12), &mut d, |_| {});
+    w.key(key(abi::KEY_DELETE), &mut d, |_| {});
+    assert!(matches!(w.mode, Mode::Passphrase { ref line, .. } if line.as_str().ends_with("aail")));
+    w.key(key(abi::KEY_ESC), &mut d, |_| {});
+    assert_eq!(w.draw(&mut grid, &tui::DARK), None);
+    assert!(!(0..12).any(|y| (0..32).map(|x| grid.get(x, y).ch).collect::<String>().contains("aail")));
+}
+
+#[test]
+fn pointer_country_scroll_and_apply_share_the_painted_rows() {
+    let mut demo = Demo::new();
+    let mut w = Wifi::new(true);
+    w.refresh(&mut demo);
+    tap(&mut w, &mut demo, 5, 26);
+    w.pointer(30, 10, false, -10, (100, 30), &mut demo, |_| {});
+    assert!(w.status().contains("AT DE"));
+    tap(&mut w, &mut demo, 21, 9);
+    assert!(w.status().contains("AT UZ"));
+    tap(&mut w, &mut demo, 21, 24);
+    assert!(w.status().ends_with("COUNTRY=UZ ORIGIN=CHOSEN"));
+    assert_eq!(demo.scans, 2);
+    assert!(!w.rows.is_empty());
+}
+
+#[test]
+fn submit_removes_revealed_text_before_waiting_for_the_station() {
+    for touch in [false, true] {
+        let mut demo = Demo::new();
+        let mut w = Wifi::new(true);
+        w.refresh(&mut demo);
+        w.key(char_key('p'), &mut demo, |_| {});
+        typed(&mut w, &mut demo, DEMO_PASSPHRASE);
+        w.key(key(abi::KEY_F1 + 1), &mut demo, |_| {});
+        assert!(screen(&w)[12].contains(DEMO_PASSPHRASE));
+        let mut called = false;
+        let observe = |current: &Wifi| {
+            called = true;
+            assert!(matches!(current.mode, Mode::List));
+            assert!(current.notice.starts_with("Joining"));
+            assert!(screen(current).iter().all(|row| !row.contains(DEMO_PASSPHRASE)));
+        };
+        if touch { w.pointer(23, 17, true, 0, (100, 30), &mut demo, observe); }
+        else { w.key(key(abi::KEY_ENTER), &mut demo, observe); }
+        assert!(called);
+        assert!(matches!(w.link, Link::Joining { .. }));
+    }
+}
+
+#[test]
+fn motion_and_changed_signal_do_not_start_a_new_survey() {
+    let mut demo = Demo::new();
+    let mut w = Wifi::new(true);
+    w.refresh(&mut demo);
+    w.key(key(abi::KEY_DOWN), &mut demo, |_| {});
+    w.key(key(abi::KEY_ENTER), &mut demo, |_| {});
+    w.poll(&mut demo);
+    let scans = demo.scans;
+    if let Link::Joined { ref mut weakness, .. } = w.link { *weakness = 99; } else { panic!() }
+    w.poll(&mut demo);
+    assert!(matches!(w.link, Link::Joined { weakness, .. } if weakness != 99));
+    assert!(matches!(w.pointer(4, 4, false, 0, (100, 30), &mut demo, |_| {}), Flow::Motion));
+    assert_eq!(demo.scans, scans);
 }

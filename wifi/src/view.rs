@@ -1,8 +1,9 @@
 //! `wifi`'s screen (550-APP-0033): the networks a scan found, one row a name with its strongest access point, the
-//! strongest first; Enter joins one (a passphrase typed without echo for a protected one, kept by the station if
+//! strongest first; Enter joins one (a passphrase masked by default for a protected one, kept by the station if
 //! asked); the link's state at the top; c the country, from the station's catalogue (550-APP-0082). Only the drawing
-//! and the keys: the program gives it a `Station`, the host test the stand-in (tests/wifi_host.rs).
-use crate::keys::{Code, Key};
+//! and input: the program gives it a `Station`, the host test the stand-in (tests/wifi_host.rs).
+use crate::abi::{KEY_ENTER, KEY_ESC, KEY_LEFT, KEY_RIGHT};
+use crate::keys::{event, Code, Key};
 use crate::station::{check, mac, rate, shown, Country, CountryState, CountryStatus, Link, Network, Origin, Refusal, Security, Station};
 use crate::tui::widgets::{Edit, InputLine, LINE_MAX};
 use crate::tui::{Grid, Line, Theme};
@@ -47,7 +48,7 @@ fn dbm(weakness: u8) -> String { if weakness == 0 { String::from("?") } else { f
 /// those whose code or name holds `find`.
 pub enum Mode {
     List,
-    Passphrase { ssid: Vec<u8>, security: Security, line: InputLine, remember: bool, problem: Option<&'static str> },
+    Passphrase { ssid: Vec<u8>, security: Security, line: InputLine, remember: bool, reveal: bool, problem: Option<&'static str> },
     Countries { all: Vec<Country>, find: InputLine, selected: usize },
 }
 
@@ -81,7 +82,7 @@ pub fn country_name(code: &str) -> String {
     match crate::countries::name(code) { Some(name) => format!("{} ({})", code, name), None => String::from(code) }
 }
 
-pub enum Flow { Quit, Continue }
+pub enum Flow { Quit, Continue, Motion }
 
 pub struct Wifi {
     pub rows: Vec<Row>,
@@ -98,6 +99,8 @@ pub struct Wifi {
     pub windowed: bool,
     // Remembering was asked and the station answered that it does not remember networks: said when joined.
     unkept: bool,
+    retry: Option<Vec<u8>>,
+    pressed: bool,
     /// The station's country (wifi.wit 1.1), read with each scan; None until read or with no station.
     pub country: Option<CountryStatus>,
 }
@@ -108,9 +111,38 @@ fn wipe(line: &mut InputLine) {
     line.clear();
 }
 
+// Use exactly the painted geometry for hit testing, including a scrolled list.
+fn dialog(cols: usize, rows: usize, countries: bool) -> (usize, usize, usize, usize) {
+    let w = cols.min(if countries { 64 } else { 60 });
+    let h = if countries { rows.saturating_sub(4).clamp(8, 22) } else { 10 };
+    ((cols - w) / 2, rows.saturating_sub(h) / 2, w, h)
+}
+
+fn visible(selected: usize, room: usize) -> usize {
+    selected.saturating_sub(room.saturating_sub(1))
+}
+
+fn offset(line: &InputLine, width: usize) -> usize {
+    line.cursor_chars().saturating_sub(width.saturating_sub(1))
+}
+
+fn special(code: u16) -> Key { Key(event(code, 0, 0)) }
+fn letter(c: char) -> Key { Key(event(0, c as u32, 0)) }
+
+const ACTIONS: [(usize, &str, char); 6] = [
+    (0, "[Join]", '\n'), (7, "[Password]", 'p'), (18, "[Leave]", 'd'),
+    (26, "[Forget]", 'f'), (35, "[Scan]", 'r'), (42, "[Country]", 'c'),
+];
+
+impl Drop for Wifi {
+    fn drop(&mut self) {
+        if let Mode::Passphrase { line, .. } = &mut self.mode { wipe(line); }
+    }
+}
+
 impl Wifi {
     pub fn new(demo: bool) -> Self {
-        Self { rows: Vec::new(), selected: 0, mode: Mode::List, link: Link::Off, notice: String::new(), problem: None, demo, windowed: false, unkept: false, country: None }
+        Self { rows: Vec::new(), selected: 0, mode: Mode::List, link: Link::Off, notice: String::new(), problem: None, demo, windowed: false, unkept: false, retry: None, pressed: false, country: None }
     }
 
     fn refused(&mut self, refusal: Refusal) {
@@ -132,6 +164,14 @@ impl Wifi {
             Err(refusal) => self.refused(refusal),
         }
         self.country = station.country().ok();
+    }
+
+    fn rescan(&mut self, station: &mut dyn Station, present: impl FnOnce(&Self)) {
+        self.notice = String::from("Scanning…");
+        present(self);
+        self.notice.clear();
+        self.refresh(station);
+        if self.notice.is_empty() { self.notice = format!("{} networks", self.rows.len()); }
     }
 
     // The catalogue, every page, for the country list; why not as the line under the list.
@@ -163,7 +203,12 @@ impl Wifi {
                     CountryState::Failed => format!("Country {}: the radio refused its limits, nothing applied", country_name(&status.asked)),
                     CountryState::None => format!("Country {}: not applied", country_name(code)),
                 };
+                let applied = status.state == CountryState::Applied;
                 self.country = Some(status);
+                // set_country discards the station's previous survey, even when the radio refused the limits.
+                self.rows.clear();
+                self.selected = 0;
+                if applied { self.refresh(station); }
                 self.poll(station);
             }
             Err(Refusal::Denied) => self.notice = String::from("wifi's client of the station only reads: the country needs the change badge"),
@@ -175,15 +220,25 @@ impl Wifi {
 
     /// The link's state; a line when joining ends or the link goes.
     pub fn poll(&mut self, station: &mut dyn Station) {
+        if !matches!(self.mode, Mode::List) { return; }
         match station.status() {
             Ok(link) => {
+                // A new signal sample or rate on the current network needs no blocking scan.
+                if matches!((&self.link, &link), (Link::Joined { ssid: a, .. }, Link::Joined { ssid: b, .. }) if a == b) {
+                    self.link = link;
+                    return;
+                }
                 if link != self.link {
                     match &link {
                         Link::Joined { ssid, .. } => {
                             self.notice = format!("Joined {}{}", shown(ssid), if self.unkept { ": the station does not remember networks yet, so it did not keep the passphrase" } else { "" });
                             self.unkept = false;
+                            if self.retry.as_ref() == Some(ssid) { self.retry = None; }
                         }
-                        Link::Failed { ssid, reason } => self.notice = format!("{} not joined: {}", shown(ssid), reason.text()),
+                        Link::Failed { ssid, reason } => {
+                            self.retry = Some(ssid.clone());
+                            self.notice = format!("{} not joined: {}. P: new password", shown(ssid), reason.text());
+                        }
                         Link::Lost { ssid } => self.notice = format!("The link to {} was lost: the station is joining it again", shown(ssid)),
                         _ => {}
                     }
@@ -197,19 +252,102 @@ impl Wifi {
     }
 
     // Joining `ssid`, with the station's answer as the line; a station that does not remember is asked again without.
-    fn join(&mut self, station: &mut dyn Station, ssid: &[u8], passphrase: &str, remember: bool) {
+    fn join(&mut self, station: &mut dyn Station, ssid: &[u8], passphrase: &str, remember: bool, present: impl FnOnce(&Self)) {
+        // Replace the password dialog on screen before the synchronous IPC call.
+        self.notice = format!("Joining {}…", shown(ssid));
+        present(self);
         let mut answer = station.join(ssid, passphrase, remember);
         self.unkept = remember && answer == Err(Refusal::Unsupported);
         if self.unkept { answer = station.join(ssid, passphrase, false); }
         match answer {
-            Ok(()) => { self.notice = format!("Joining {}…", shown(ssid)); self.poll(station); }
-            Err(refusal) => { self.unkept = false; self.refused(refusal) }
+            Ok(()) => self.poll(station),
+            Err(refusal) => {
+                self.retry = Some(ssid.to_vec());
+                self.unkept = false;
+                self.refused(refusal);
+            }
         }
     }
 
+    fn password(&mut self) {
+        let Some(row) = self.rows.get(self.selected) else { return };
+        if row.ssid.is_empty() || row.security != Security::Wpa2 {
+            self.notice = String::from("Select a WPA2 network to enter a password");
+            return;
+        }
+        self.mode = Mode::Passphrase { ssid: row.ssid.clone(), security: row.security, line: InputLine::new(),
+            remember: true, reveal: false, problem: None };
+    }
+
+    /// Tap a row to select it, tap the selection to join. Only a new press activates a control.
+    pub fn pointer(&mut self, x: usize, y: usize, down: bool, wheel: i32, size: (usize, usize), station: &mut dyn Station, present: impl FnOnce(&Self)) -> Flow {
+        let was_down = core::mem::replace(&mut self.pressed, down);
+        let press = down && !was_down;
+        let (cols, rows) = size;
+        if x >= cols || y >= rows || cols < 6 || rows < 6 || self.problem.is_some() { return Flow::Continue; }
+        if wheel != 0 {
+            let steps = wheel.clamp(-10, 10) as isize;
+            let shift = |at: &mut usize, len: usize| *at = at.saturating_add_signed(steps).min(len.saturating_sub(1));
+            match &mut self.mode {
+                Mode::List => shift(&mut self.selected, self.rows.len()),
+                Mode::Countries { all, find, selected } => shift(selected, found(all, find.as_str()).len()),
+                Mode::Passphrase { .. } => {}
+            }
+            return Flow::Continue;
+        }
+        if !press { return Flow::Motion; }
+        let (bx, by, bw, bh) = dialog(cols, rows, matches!(self.mode, Mode::Countries { .. }));
+        let inside = x >= bx + 2 && x < bx + bw - 2 && y >= by && y < by + bh;
+        let key = match &mut self.mode {
+            Mode::List if (2..cols - 2).contains(&x) => {
+                let room = rows.saturating_sub(9);
+                if (4..4 + room).contains(&y) {
+                    let index = visible(self.selected, room) + y - 4;
+                    if index >= self.rows.len() { return Flow::Continue; }
+                    if index != self.selected { self.selected = index; return Flow::Continue; }
+                    special(KEY_ENTER)
+                } else if y == rows - 4 { letter('c') }
+                else if y == rows - 2 {
+                    let Some(&(_, _, action)) = ACTIONS.iter().find(|&&(left, label, _)|
+                        left + label.len() <= cols - 4 && (left..left + label.len()).contains(&(x - 2))) else { return Flow::Continue };
+                    if action == '\n' { special(KEY_ENTER) } else { letter(action) }
+                } else { return Flow::Continue }
+            }
+            Mode::Passphrase { line, remember, reveal, problem, .. } if inside => match y - by {
+                2 => {
+                    let want = (offset(line, bw - 4) + x - bx - 2).min(line.as_str().chars().count());
+                    let pos = line.cursor_chars();
+                    for _ in 0..pos.abs_diff(want) { line.key(special(if pos < want { KEY_RIGHT } else { KEY_LEFT })); }
+                    return Flow::Continue;
+                }
+                3 => { *reveal = !*reveal; return Flow::Continue; }
+                4 => { *remember = !*remember; return Flow::Continue; }
+                7 if x < bx + 8 => special(KEY_ENTER),
+                7 if (bx + 10..bx + 17).contains(&x) => {
+                    wipe(line); *reveal = false; *problem = None; return Flow::Continue;
+                }
+                7 if (bx + 19..bx + 25).contains(&x) => special(KEY_ESC),
+                _ => return Flow::Continue,
+            },
+            Mode::Countries { all, find, selected } if inside => {
+                let room = bh - 5;
+                if (by + 2..by + 2 + room).contains(&y) {
+                    let index = visible(*selected, room) + y - by - 2;
+                    if index >= found(all, find.as_str()).len() { return Flow::Continue; }
+                    if index != *selected { *selected = index; return Flow::Continue; }
+                    special(KEY_ENTER)
+                } else if y == by + bh - 2 && x < bx + 9 { special(KEY_ENTER) }
+                else if y == by + bh - 2 && (bx + 11..bx + 17).contains(&x) { special(KEY_ESC) }
+                else { return Flow::Continue }
+            }
+            _ => return Flow::Continue,
+        };
+        self.key(key, station, present)
+    }
+
     /// A key: ↑↓ choose, Enter joins, r scans again, f forgets, d leaves, q or Esc ends; while a passphrase is typed,
-    /// Tab ticks "remember", Enter joins, Esc goes back.
-    pub fn key(&mut self, key: Key, station: &mut dyn Station) -> Flow {
+    /// F2 toggles the current input, Tab ticks "remember", Enter joins, Esc goes back.
+    pub fn key(&mut self, key: Key, station: &mut dyn Station, present: impl FnOnce(&Self)) -> Flow {
         // The country list: ↑↓ PgUp PgDn choose, typing finds, Enter asks for the one chosen, Esc goes back.
         if let Mode::Countries { all, find, selected } = &mut self.mode {
             let shown = found(all, find.as_str()).len();
@@ -221,6 +359,8 @@ impl Wifi {
                 Code::Enter => {
                     let Some(code) = found(all, find.as_str()).get(*selected).map(|c| c.code.clone()) else { return Flow::Continue };
                     self.mode = Mode::List;
+                    self.notice = format!("Applying {}…", country_name(&code));
+                    present(self);
                     self.choose_country(station, &code);
                 }
                 _ => match find.key(key) {
@@ -231,15 +371,16 @@ impl Wifi {
             }
             return Flow::Continue;
         }
-        if let Mode::Passphrase { security, line, remember, problem, .. } = &mut self.mode {
+        if let Mode::Passphrase { security, line, remember, reveal, problem, .. } = &mut self.mode {
             match key.code() {
                 Code::Tab => *remember = !*remember,
+                Code::F(2) => *reveal = !*reveal,
                 _ => match line.key(key) {
                     Edit::Cancel => { wipe(line); self.mode = Mode::List; self.notice = String::from("Not joined"); }
                     Edit::Submit => match check(*security, line.as_str()) {
-                        Err(why) => *problem = Some(why),
+                        Err(why) => { *reveal = false; *problem = Some(why); }
                         Ok(()) => if let Mode::Passphrase { ssid, mut line, remember, .. } = core::mem::replace(&mut self.mode, Mode::List) {
-                            self.join(station, &ssid, line.as_str(), remember);
+                            self.join(station, &ssid, line.as_str(), remember, present);
                             wipe(&mut line);
                         },
                     },
@@ -256,7 +397,7 @@ impl Wifi {
             Code::Up => self.selected = self.selected.saturating_sub(1),
             Code::Down => self.selected = (self.selected + 1).min(self.rows.len().saturating_sub(1)),
             Code::Esc => return Flow::Quit,
-            Code::F(5) => { self.refresh(station); self.notice = format!("{} networks", self.rows.len()); }
+            Code::F(5) => self.rescan(station, present),
             Code::Enter => {
                 let Some(row) = self.rows.get(self.selected).cloned() else { return Flow::Continue };
                 let name = shown(&row.ssid);
@@ -264,17 +405,26 @@ impl Wifi {
                 if matches!(&self.link, Link::Joined { ssid, .. } if *ssid == row.ssid) { self.notice = format!("{} is joined already (d leaves it)", name); return Flow::Continue; }
                 if !matches!(row.security, Security::Open | Security::Wpa2) {
                     self.notice = format!("{}: {}", name, check(row.security, "").err().unwrap_or("not joined"));
-                } else if row.security == Security::Open || row.remembered {
-                    self.join(station, &row.ssid, "", false);
+                } else if row.security == Security::Open || (row.remembered && self.retry.as_ref() != Some(&row.ssid)) {
+                    self.join(station, &row.ssid, "", false, present);
                 } else {
-                    self.mode = Mode::Passphrase { ssid: row.ssid, security: row.security, line: InputLine::new(), remember: true, problem: None };
+                    self.password();
                 }
             }
-            _ => match key.char() {
+            _ => match key.latin().map(|ch| ch.to_ascii_lowercase()) {
                 Some('q') => return Flow::Quit,
-                Some('r') => { self.refresh(station); self.notice = format!("{} networks", self.rows.len()); }
+                Some('r') => self.rescan(station, present),
                 Some('c') => self.open_countries(station),
-                Some('d') => match station.leave() { Ok(()) => { self.notice = String::from("Left the network"); self.poll(station); } Err(r) => self.refused(r) },
+                Some('p') => self.password(),
+                Some('d') => match station.leave() { Ok(()) => {
+                    if let Link::Failed { ssid, .. } | Link::Joining { ssid } | Link::Joined { ssid, .. } | Link::Lost { ssid } = &self.link {
+                        self.retry = Some(ssid.clone());
+                    } else if self.retry.is_none() {
+                        self.retry = self.rows.get(self.selected).filter(|r| r.security == Security::Wpa2).map(|r| r.ssid.clone());
+                    }
+                    self.notice = String::from("Disconnected. P: new password. F: forget");
+                    self.poll(station);
+                } Err(r) => self.refused(r) },
                 Some('f') => {
                     let Some(ssid) = self.rows.get(self.selected).map(|r| r.ssid.clone()) else { return Flow::Continue };
                     match station.forget(&ssid) {
@@ -354,7 +504,7 @@ impl Wifi {
         grid.text_max(2, 3, &format!("{:<32} {:<6} {:>5} {:>3} {:<10} {}", "NETWORK", "SIGNAL", "DBM", "CH", "SECURITY", ""), w, theme.dim);
         let top = 4;
         let room = rows.saturating_sub(top + 5);
-        let first = self.selected.saturating_sub(room.saturating_sub(1));
+        let first = visible(self.selected, room);
         for (i, row) in self.rows.iter().enumerate().skip(first).take(room) {
             let joined = matches!(&self.link, Link::Joined { ssid, .. } if !row.ssid.is_empty() && *ssid == row.ssid);
             let name: String = if row.ssid.is_empty() { String::from("(hidden network)") } else { shown(&row.ssid).chars().take(32).collect() };
@@ -366,47 +516,56 @@ impl Wifi {
             grid.text_padded(2, top + i - first, &line, w, style);
         }
         if self.rows.is_empty() { grid.text_max(2, top, "No networks heard yet: r scans again", w, theme.dim); }
+        let country = self.country.as_ref().map_or(String::new(), country_shown);
+        grid.text_max(2, rows.saturating_sub(4), &country, w, theme.dim);
+        grid.text_max(2, rows.saturating_sub(3), &self.notice, w, theme.accent);
+        for (left, label, _) in ACTIONS {
+            if left + label.len() <= w { grid.text_max(2 + left, rows.saturating_sub(2), label, label.len(), theme.header); }
+        }
+        if w > 52 { grid.text_max(54, rows.saturating_sub(2), "Enter · p · d · f · r · c · Esc: quit", w - 52, theme.dim); }
         let mut cursor = None;
-        if let Mode::Passphrase { ssid, security, line, remember, problem } = &self.mode {
-            let (bw, bh) = (60.min(cols), 8);
-            let (bx, by) = ((cols - bw) / 2, (rows.saturating_sub(bh)) / 2);
+        if let Mode::Passphrase { ssid, security, line, remember, reveal, problem } = &self.mode {
+            let (bx, by, bw, bh) = dialog(cols, rows, false);
+            let width = bw.saturating_sub(4);
             let r = crate::tui::Rect::new(bx, by, bw, bh);
             grid.fill(r, ' ', theme.dialog);
             grid.frame_titled(r, Line::Double, &format!(" {} ({}) ", shown(ssid), security.name()), theme.dialog_frame, theme.dialog_frame);
-            grid.text_max(bx + 2, by + 1, "Passphrase (not shown as it is typed):", bw - 4, theme.dialog);
-            let typed: String = core::iter::repeat('•').take(line.as_str().chars().count()).collect();
-            grid.text_padded(bx + 2, by + 2, &typed, bw - 4, theme.input);
-            cursor = Some((bx + 2 + line.cursor_chars().min(bw - 5), by + 2));
-            grid.text_max(bx + 2, by + 3, &format!("[{}] remember it (the station keeps it in keystore)", if *remember { 'x' } else { ' ' }), bw - 4, theme.dialog);
-            if let Some(why) = problem { grid.text_max(bx + 2, by + 4, why, bw - 4, theme.error); }
-            grid.text_max(bx + 2, by + bh - 2, "Enter: join · Tab: remember · Esc: back", bw - 4, theme.dialog);
+            grid.text_max(bx + 2, by + 1, "Password", width, theme.dialog);
+            let start = offset(line, width);
+            grid.text_padded(bx + 2, by + 2, "", width, theme.input);
+            let field = line.as_str().chars().skip(start).take(width);
+            if *reveal {
+                for (i, ch) in field.enumerate() { grid.put(bx + 2 + i, by + 2, ch, theme.input); }
+            } else {
+                for (i, _) in field.enumerate() { grid.put(bx + 2 + i, by + 2, '•', theme.input); }
+            }
+            cursor = Some((bx + 2 + line.cursor_chars() - start, by + 2));
+            grid.text_max(bx + 2, by + 3, if *reveal { "[x] Show password (F2)" } else { "[ ] Show password (F2)" }, width, theme.dialog);
+            grid.text_max(bx + 2, by + 4, if *remember { "[x] Remember (Tab)" } else { "[ ] Remember (Tab)" }, width, theme.dialog);
+            if let Some(why) = problem { grid.text_max(bx + 2, by + 5, why, width, theme.error); }
+            grid.text_max(bx + 2, by + 7, "[Join]  [Clear]  [Back]", width, theme.header);
+            grid.text_max(bx + 2, by + 8, "Enter: join · Esc: back", width, theme.dim);
         }
         if let Mode::Countries { all, find, selected } = &self.mode {
             let list = found(all, find.as_str());
-            let (bw, bh) = (64.min(cols), rows.saturating_sub(4).clamp(8, 22));
-            let (bx, by) = ((cols - bw) / 2, (rows.saturating_sub(bh)) / 2);
+            let (bx, by, bw, bh) = dialog(cols, rows, true);
             let r = crate::tui::Rect::new(bx, by, bw, bh);
             grid.fill(r, ' ', theme.dialog);
             grid.frame_titled(r, Line::Double, &format!(" The country: {} of {} ", list.len(), all.len()), theme.dialog_frame, theme.dialog_frame);
-            grid.text_max(bx + 2, by + 1, "Find (code or name):", bw - 4, theme.dialog);
+            grid.text_max(bx + 2, by + 1, "Find (code or name):", bw.saturating_sub(4), theme.dialog);
             grid.text_padded(bx + 23, by + 1, find.as_str(), bw.saturating_sub(25), theme.input);
             cursor = Some((bx + 23 + find.cursor_chars().min(bw.saturating_sub(26)), by + 1));
             let room = bh.saturating_sub(5);
-            let first = selected.saturating_sub(room.saturating_sub(1));
+            let first = visible(*selected, room);
             for (i, c) in list.iter().enumerate().skip(first).take(room) {
                 let none = if c.send == 0 && c.listen == 0 { "  none usable" } else { "" };
                 let name: String = crate::countries::name(&c.code).unwrap_or("").chars().take(26).collect();
                 let line = format!("{} {:<26} send {:>2} listen {:>2}{}", c.code, name, c.send, c.listen, none);
-                grid.text_padded(bx + 2, by + 2 + i - first, &line, bw - 4, if i == *selected { theme.selected } else { theme.dialog });
+                grid.text_padded(bx + 2, by + 2 + i - first, &line, bw.saturating_sub(4), if i == *selected { theme.selected } else { theme.dialog });
             }
-            if list.is_empty() { grid.text_max(bx + 2, by + 2, "No country holds that", bw - 4, theme.dim); }
-            grid.text_max(bx + 2, by + bh - 2, "Enter: ask for it (the network is left first) · Esc: back", bw - 4, theme.dialog);
+            if list.is_empty() { grid.text_max(bx + 2, by + 2, "No country holds that", bw.saturating_sub(4), theme.dim); }
+            grid.text_max(bx + 2, by + bh - 2, "[Apply]  [Back]  Enter: apply and disconnect · Esc: back", bw.saturating_sub(4), theme.dialog);
         }
-        let country = self.country.as_ref().map_or(String::new(), country_shown);
-        grid.text_max(2, rows.saturating_sub(4), &country, w, theme.dim);
-        grid.text_max(2, rows.saturating_sub(3), &self.notice, w, theme.accent);
-        let help = "↑↓: choose · Enter: join · r or F5: scan · d: leave · f: forget · c: country · q or Esc: quit";
-        grid.text_max(2, rows.saturating_sub(2), help, w, theme.dim);
         cursor
     }
 }
