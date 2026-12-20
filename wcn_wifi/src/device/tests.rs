@@ -349,6 +349,11 @@ impl Fabric {
                 }
             }
             0x5003 => {
+                if self.fault.starts_with("w8b-join-flow") && (!active || self.fault != "w8b-join-flow-no-active") {
+                    let mut flow = flow_map();
+                    if active { flow[12] = 21; }
+                    self.queue(1, htc_packet(2, &flow));
+                }
                 let checking = self.sent.ends_with(&[0x4003, 0x5003])
                     || self.sent.ends_with(&[0x4003, 0x3003, 0x5003]);
                 assert_eq!(self.ram.load(addr + 8 + 76), u32::from(checking));
@@ -400,6 +405,13 @@ impl Fabric {
                 for id in [7, 9] { self.queue(1, htc_packet(2, &[4, 0, id, 0])); }
             }
             0x5006 => {
+                if self.fault.starts_with("w8b-join-flow") && self.fault != "w8b-join-flow-no-stop" {
+                    let mut packet = [0; 16];
+                    packet[0] = 0x19;
+                    packet[12] = if self.fault == "w8b-join-flow-id" { 22 } else { 17 };
+                    if self.fault == "w8b-join-flow-data" { packet[0] = 0x12; }
+                    self.queue(1, htc_packet(2, &packet));
+                }
                 if self.fault == "w8b-vdev-late" { self.report(0x500a, 641, &[0; 8], None); }
                 if self.fault == "w8b-first-late" { self.report(0x4001, 37, &[0; 100], Some((17, &[10; 12]))); }
                 if self.fault == "w8b-late" { self.report(0x400e, 476, &[0; 4], Some((16, &[0; 8]))); }
@@ -1226,4 +1238,41 @@ fn a_bad_flow_cannot_supply_a_peer_a_bank_or_more_credits() {
     assert_eq!(dev.htt_control(&flow), Err(Error::Transport));
     assert_eq!(dev.peers, [None, None]);
     assert!(!dev.up && dev.io.sent.is_empty());
+}
+
+#[test]
+fn measured_probe_returns_its_pool_before_the_active_start() {
+    for fault in ["w8b-join-flow", "w8b-join-flow-id", "w8b-join-flow-no-stop",
+                  "w8b-join-flow-data", "w8b-join-flow-no-active"] {
+        let (mut io, mut dma) = Fabric::new();
+        io.fault = fault;
+        let mut htc = endpoint();
+        let mut queue = Queue::new();
+        let mut dev = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
+        let mut radio = enabled(dev.dma);
+        radio.station_services.management_wmi = true;
+        radio.station_services.peer_confirmation = true;
+        radio.htt_version = (3, 109);
+        radio.tpc_services = Some(0);
+        dev.bind_b54(&radio, settle).unwrap();
+        dev.set_country(&mut radio, *b"UZ", &[(8, 10, false)]).unwrap();
+        let ok = dev.prepare(AP, 8);
+        assert_eq!(ok, fault == "w8b-join-flow", "{fault}");
+        assert!(dev.map_check().passive_flow);
+        assert!(!dev.io.sent.contains(&wmi::WMI_MGMT_TX_SEND_CMDID));
+        if ok {
+            assert_eq!(dev.flow_pool, Some(21));
+            assert_eq!(dev.map_check().maps, 2);
+            assert!(dev.peer_id(7) && dev.peer_id(9));
+        } else if fault == "w8b-join-flow-no-active" {
+            assert_eq!(dev.map_check().detail, "NO ACTIVE FLOW");
+            assert!(dev.failed && dev.allowed().is_empty());
+        } else {
+            assert!(dev.failed && dev.allowed().is_empty());
+            assert_eq!(dev.stage(), "PROBE FLOW");
+            assert_eq!(dev.io.sent.last(), Some(&0x5006));
+            assert_eq!(dev.channel, 0);
+            assert!(dev.peers.iter().all(Option::is_none));
+        }
+    }
 }
