@@ -54,9 +54,9 @@ fn bench_worker(place: usize) {
         if mind::time::monotonic_ns() - begun > 30_000_000_000 { return; }
         mind::time::sleep(1);
     }
-    let deadline = read(DEADLINE);
     let (mut state, mut count) = (bench::SEED, 0u64);
-    while mind::time::monotonic_ns() < deadline {
+    // The deadline read each round: a cancelled measurement brings it forward (750-EFF-0052).
+    while mind::time::monotonic_ns() < read(DEADLINE) {
         for _ in 0..16 { state = bench::batch(state); count += bench::BATCH; }
         unsafe { words.add(2 + 2 * index).write_volatile(count); }
     }
@@ -256,6 +256,10 @@ impl bench::Parallel for Pool {
         }
         self.page = Some(page);
         self.bench.len() as u16
+    }
+
+    fn hurry(&mut self) {
+        if let Some(page) = self.page.as_ref() { unsafe { (page.address() as *mut u64).add(DEADLINE).write_volatile(0); } }
     }
 
     // The workers' ends are counted by the session's `poll` each pass of its loop.

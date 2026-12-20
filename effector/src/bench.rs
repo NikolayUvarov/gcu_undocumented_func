@@ -76,6 +76,8 @@ pub trait Parallel {
     fn start(&mut self, ms: u64) -> u16;
     /// Once every started worker has ended: the iterations they counted; None while one still runs.
     fn collect(&mut self) -> Option<u64>;
+    /// Ends the started workers early (a cancelled measurement, 750-EFF-0052).
+    fn hurry(&mut self) {}
 }
 
 /// No workers: the parallel phase is left out (a host, or a session that may not start them).
@@ -147,6 +149,9 @@ pub struct Bench {
     pub read: u64,
     pub read_ms: u64,
     disk_failed: bool,
+    /// The server's `cancel_command` (750-EFF-0052), and when a step first saw it.
+    cancelled: bool,
+    cancel_seen: Option<u64>,
 }
 
 impl Bench {
@@ -157,11 +162,15 @@ impl Bench {
             phase: Phase::Cpu, lengths: [d / 3, d / 3, d / 12, d / 15, d / 12, d / 12], par: None, ran_ms: 0, started_ms: None, finished_ms: 0,
             state: SEED, iterations: 0, cpu_ms: 0, copy: None, copied: 0, copy_ms: 0,
             chase: Vec::new(), built: 1, random: CHASE_SEED, index: 0, accesses: 0, chase_ms: 0,
-            piece: Vec::new(), written: 0, write_ms: 0, read: 0, read_ms: 0, disk_failed: false,
+            piece: Vec::new(), written: 0, write_ms: 0, read: 0, read_ms: 0, disk_failed: false, cancelled: false, cancel_seen: None,
         }
     }
 
     pub fn done(&self) -> bool { self.phase == Phase::Done }
+
+    /// Ends the measurement at its next step, with no result (the server's `cancel_command`, 750-EFF-0052).
+    pub fn cancel(&mut self) { self.cancelled = true; }
+    pub fn cancelled(&self) -> bool { self.cancelled }
 
     fn next(&mut self) {
         self.ran_ms = 0;
@@ -175,6 +184,17 @@ impl Bench {
         self.started_ms.get_or_insert(start);
         let until = start + slice_ms;
         while self.phase != Phase::Done {
+            // Cancelled: workers under way end first, 10 s at most; then the phase's buffers go and it is done.
+            if self.cancelled {
+                let seen = *self.cancel_seen.get_or_insert(start);
+                if self.phase == Phase::Parallel && self.par.as_ref().is_some_and(|p| p.workers.is_none()) {
+                    workers.hurry();
+                    if workers.collect().is_none() && now() <= seen + 10_000 { break; }
+                }
+                self.leave(disk);
+                self.phase = Phase::Done;
+                break;
+            }
             let length = self.lengths[self.phase as usize];
             // Every CPU at once: the workers start once, and the phase ends by the wall clock, as the Linux agent's
             // goroutines share one deadline; it is over once they have all ended (total work over wall time).

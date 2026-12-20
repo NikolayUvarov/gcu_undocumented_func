@@ -37,6 +37,10 @@ const GATEWAY: Endpoint = Endpoint(SLOT_GATEWAY);
 const ACTION_S: u64 = 120; // a gateway request's budget when the command names none, from when it is handed over
 const LOAD_MS: usize = 10_000; // the load is read this often for the heartbeat and the poll
 const BENCH_SLICE_MS: u64 = 200; // performance_measure runs this long between heartbeats
+// A measurement the server's `cancel_command` ended (750-EFF-0052): its answer, as the other agents' cancelled ones.
+const CANCELLED: &str = r#"{"status":"cancelled","exit_code":-1,"stdout":"","stderr":"","truncated":false,"run_as":"effector","error":"cancelled"}"#;
+// The answer the server reads as "nothing of that ID runs here": it then closes the command as cancelled itself.
+const NOT_RUNNING: &str = "error:command_not_found";
 const REBOOT_DELAY_MS: u32 = 10_000; // the gateway asks init to restart this long after it answers: time to keep and send the result
 const NATIVE_REBOOT_DELAY_MS: u32 = 2000; // a native reboot's, whose answer was taken before the gateway is asked (750-EFF-0044)
 const QUIET_MS: usize = 40_000; // after the last heartbeat, how long the agent waits for the restart before it goes on
@@ -961,8 +965,10 @@ impl Agent {
     /// The benchmark's next slice; when it ends, its result is kept and journaled like any answer.
     #[inline(never)]
     fn bench_step(&mut self, session: &mut Session) {
+        // An answer waiting for its ACK keeps the one slot: the measurement waits, so its own answer is never refused.
+        if session.busy() { return; }
         let Some(r) = self.running.as_mut() else { return };
-        if now() < r.baseline_until { return; }
+        if now() < r.baseline_until && !r.bench.cancelled() { return; }
         if r.sample_at == 0 || now() >= r.sample_at {
             if let Some(c) = cpu_now() { if r.sample_at == 0 { r.conditions.baseline(c) } else { r.conditions.sample(c) } }
             r.sample_at = now() + 1000;
@@ -973,6 +979,14 @@ impl Agent {
         let mut r = self.running.take().unwrap();
         if let Some(c) = cpu_now() { r.conditions.sample(c); }
         let _ = fs::remove(&self.path("bench"));
+        if r.bench.cancelled() {
+            mind::println!("EFFECTOR: {} performance_measure CANCELLED", r.id);
+            let answer = if self.keep_result(&r.id, CANCELLED.as_bytes()) { session::Final::Reported } else { session::Final::Failed(session::Failure::Io) };
+            let command = session::Command { id: &r.id, agent_id: &r.agent_id, action: &r.action, program: &r.program, payload: &r.payload, expires_unix: r.expires_unix };
+            let received = session.receive_with(command, r.received, answer);
+            self.keep_answer(session, received, &r.id, &r.action);
+            return;
+        }
         let cpus = self.last.as_ref().map_or(1, |c| c.cpus);
         let mut buf = alloc::vec![0u8; 4096];
         let kept = r.bench.result(&mut buf, cpus, &self.cpu_model, wire::arch(), env!("CARGO_PKG_VERSION"), Some(&r.conditions)).ok()
@@ -1059,6 +1073,7 @@ impl Agent {
             // A LAN session (750-EFF-0050): many local operations for N minutes under one admission.
             "direct_session_v1" => self.direct_session(id, initiator, reason),
             "collect_logs" => self.collect_logs(id, payload, &o),
+            "cancel_command" => self.cancel_command(id, payload),
             "screenshot" => {
                 let opened = gateway::open_screen(GATEWAY, &o);
                 self.capture(id, opened, Artifact::Screen, "screenshot.png", &o)
@@ -1103,6 +1118,28 @@ impl Agent {
             Ok(Err(e)) => self.update_answer(id, 1, "update check refused", reason(e)),
             _ => self.update_answer(id, 1, "no valid update report", "unsupported"),
         }
+    }
+
+    /// The server's `cancel_command` (750-EFF-0052): the command it names, if it runs here. A measurement ends at its
+    /// next step and answers `cancelled`; an update applied and waiting for its restart cannot be undone (`busy`). Any
+    /// other ran within one poll and is answered already, or never came: `error:command_not_found`, as the Linux agent
+    /// says it, so the server closes it as cancelled itself.
+    #[inline(never)]
+    fn cancel_command(&mut self, id: &str, payload: &str) -> session::Final {
+        use session::{Failure, Final};
+        let target = payload.trim();
+        if target.is_empty() || target == id { return Final::Failed(Failure::Malformed); }
+        if let Some(r) = self.running.as_mut().filter(|r| r.id == target) {
+            r.bench.cancel();
+            mind::println!("EFFECTOR: {}: {} performance_measure ENDS AT ITS NEXT STEP", id, target);
+            return Final::Completed;
+        }
+        if self.update.as_ref().is_some_and(|u| u.pending.id == target) {
+            mind::println!("EFFECTOR: {}: {} IS APPLIED AND WAITS FOR ITS RESTART: NOT CANCELLED", id, target);
+            return Final::Failed(Failure::Busy);
+        }
+        mind::println!("EFFECTOR: {}: {} DOES NOT RUN HERE", id, target);
+        if self.keep_result(id, NOT_RUNNING.as_bytes()) { Final::Reported } else { Final::Failed(Failure::Io) }
     }
 
     /// The server's native `reboot` (contract 1.6, 750-EFF-0044). Refused unless the program field is empty, this boot

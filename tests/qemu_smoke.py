@@ -21026,13 +21026,14 @@ def effector_suite(args, disk):
         # Restarted: the journal read back, every answer already acknowledged; a redelivered command gets its saved
         # answer again, not a new one.
         require(vm.command("svc restart effector"), "effector")
-        # 27 answers: the native reboot's denial (750-EFF-0044), the slow delivery (801-EFF-0039), the two direct_v1
-        # operations (750-EFF-0046) and a refused bench line (100005-EFF-0049) count too.
-        until("(27 SAVED RESULTS, 0 TO ACKNOWLEDGE)", 60)
+        # 30 answers: the native reboot's denial (750-EFF-0044), the slow delivery (801-EFF-0039), the two direct_v1
+        # operations (750-EFF-0046), a refused bench line (100005-EFF-0049), the cancelled measurement and its two
+        # cancels (750-EFF-0052) count too.
+        until("(30 SAVED RESULTS, 0 TO ACKNOWLEDGE)", 60)
         server.redeliver(restart_id)
         out = until(f"EFFECTOR: REPEATED {restart_id}: THE SAVED ANSWER AGAIN", 60)
         # Not run again after the restart; the first run's line may have left the log's ring by now.
-        assert f"EFFECTOR: FAILED {restart_id}" not in out.rpartition("(27 SAVED RESULTS, 0 TO ACKNOWLEDGE)")[2], out[-3000:]
+        assert f"EFFECTOR: FAILED {restart_id}" not in out.rpartition("(30 SAVED RESULTS, 0 TO ACKNOWLEDGE)")[2], out[-3000:]
         until(f"EFFECTOR: ACK {restart_id} failed ACCEPTED", 30)
         print("PASS: restarted by svc, the agent reads its journal back (27 saved results, none to acknowledge again) and "
               "answers a redelivered command with the saved answer, journaled once", flush=True)
@@ -22319,6 +22320,29 @@ def effector_actions_check(vm, server, agent, until, beats):
           f"{m['nanoseconds_per_access']} ns an access over 16 MiB, "
           f"disk {r['disk_write_mib_per_second']}/{r['disk_read_mib_per_second']} MiB/s written/read; heartbeats under 5 s apart while it "
           "ran, the agent busy with it", flush=True)
+    # cancel_command (750-EFF-0052): a measurement under way ends at its next step, answered cancelled, its workers
+    # ended first; a command the agent never got is answered not running, and the server closes it as cancelled.
+    perf2 = server.queue(agent, "performance_measure", {"duration_seconds": 60, "timeout_seconds": 90})
+    until(f"EFFECTOR: STARTED {perf2} performance_measure (60 S)")
+    time.sleep(4)
+    cancel = server.queue(agent, "cancel_command", perf2)
+    asked = time.monotonic()
+    out = until(f"EFFECTOR: ACK {perf2} completed WITH ITS RESULT ACCEPTED", 60)
+    took = time.monotonic() - asked
+    require_all(out, f"EFFECTOR: {cancel}: {perf2} performance_measure ENDS AT ITS NEXT STEP", f"EFFECTOR: {perf2} performance_measure CANCELLED")
+    assert server.operation(cancel)["status"] == "completed", server.operation(cancel)
+    p2 = server.operation(perf2)
+    assert p2["status"] == "cancelled" and p2["result"]["error"] == "cancelled", p2
+    assert took < 20, took
+    with server.changed:
+        lost = server.queue(agent, "restart_service", {"timeout_seconds": 180}, program="sysmon")
+        server.lost(lost)
+    cancel2 = server.queue(agent, "cancel_command", lost)
+    until(f"EFFECTOR: ACK {cancel2} completed WITH ITS RESULT ACCEPTED")
+    assert server.cancel_answers.get(cancel2) == "error:command_not_found", server.cancel_answers
+    assert server.operation(lost)["status"] == "cancelled", server.operation(lost)
+    print(f"PASS: cancel_command (750-EFF-0052): a 60 s measurement cancelled 4 s in ended {took:.1f} s later, answered "
+          "cancelled; a command lost on its way answered not running, and the server closed it as cancelled", flush=True)
     # Telemetry: schema 1 every 30 s, as the server checks it; rates from the second sample on.
     deadline = time.monotonic() + 75
     while time.monotonic() < deadline and sum(1 for t in list(server.telemetry) if "cpu_percent" in t["sample"]["system"]) < 1:
