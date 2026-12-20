@@ -51,8 +51,14 @@ impl Station<'_> {
         {
             return Err(Error::Refused);
         }
-        if !self.io.ethernet(eth, false) { return self.end(Error::Transport, 0); }
-        Ok(())
+        match self.io.data(eth) {
+            Ok(()) => Ok(()),
+            Err(Error::NoAck) => {
+                self.lost_data = self.lost_data.saturating_add(1);
+                Err(Error::NoAck)
+            }
+            Err(_) => self.end(Error::Transport, 0),
+        }
     }
 
     /// Validate the entire completion list before allowing any of its frames to advance the session.

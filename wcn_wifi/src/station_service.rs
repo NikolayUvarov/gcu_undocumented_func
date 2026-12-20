@@ -77,6 +77,10 @@ impl Service<'_> {
                 let result = active.as_mut().ok_or(Error::Invalid).and_then(|session| {
                     let result = session.send(frame);
                     if result == Err(station::Error::Transport) { keep = false; }
+                    if result == Err(station::Error::NoAck) && option_env!("MIND_POCO_B54_UNIT").is_some()
+                        && session.lost_data.is_power_of_two() {
+                        mind::println!("[WCN_WIFI] W8: DATA NO ACK {}", session.lost_data);
+                    }
                     result.map_err(fault)
                 });
                 fm::reply_send(call, result)

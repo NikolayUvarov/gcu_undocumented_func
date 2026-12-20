@@ -19,7 +19,6 @@ mind::request!(REQUEST_WIFI);
 
 // Keep the link status current without periodic radio scans.
 const POLL_MS: usize = 500;
-const INPUT_MS: usize = 32;
 
 fn present(term: &mut Terminal, view: &Wifi) {
     let cursor = view.draw(&mut term.grid(), &DARK);
@@ -80,11 +79,11 @@ fn main(info: &'static mind::BootInfo) {
             Some(Flow::Motion) if !view.windowed => { term.present(); }
             _ => {}
         }
-        let now = mind::time::uptime_ms();
-        if !dirty && now.saturating_sub(polled) >= POLL_MS && view.problem.is_none() && matches!(view.mode, Mode::List) {
-            polled = now;
+        let polling = view.problem.is_none() && matches!(view.mode, Mode::List);
+        if !dirty && polling && mind::time::uptime_ms().saturating_sub(polled) >= POLL_MS {
             let before = view.link.clone();
             view.poll(station);
+            polled = mind::time::uptime_ms();
             dirty = view.link != before || view.notice != said || view.problem.is_some();
         }
         if dirty {
@@ -98,7 +97,11 @@ fn main(info: &'static mind::BootInfo) {
                 reported = status;
             }
         }
-        if input.is_none() && !dirty { mind::time::sleep(INPUT_MS); }
+        if input.is_none() && !dirty {
+            // Both keys and pointer presses wake the wait early, on the console and through wm.
+            let elapsed = if polling { mind::time::uptime_ms().saturating_sub(polled) } else { 0 };
+            if elapsed < POLL_MS { mind::time::sleep(POLL_MS - elapsed); }
+        }
     }
     mind::input::pointer(false);
     mind::println!("[WIFI] DONE");

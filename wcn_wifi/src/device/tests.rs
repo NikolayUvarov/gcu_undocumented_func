@@ -1448,3 +1448,30 @@ fn late_peer_deletion_can_be_consumed_once_during_the_next_survey() {
         }
     }
 }
+
+#[test]
+fn data_noack_has_a_completed_id_and_the_next_data_frame_can_succeed() {
+    for fault in ["tx-recover", "tx-stale", "tx-drop", "tx-timeout", "tx-postpone"] {
+        let (mut io, mut dma) = Fabric::new();
+        io.fault = fault;
+        let mut htc = endpoint();
+        let mut queue = Queue::new();
+        let mut dev = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
+        let mut radio = enabled(dev.dma);
+        dev.set_country(&mut radio, *b"UZ", &[(8, 10, false)]).unwrap();
+        assert!(dev.prepare(AP, 8));
+        assert!(dev.submit_wmi(&[5, 0x50, 0, 0, 16, 0, 92, 0, 0, 0, 0, 0, 8, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0]));
+        let frame = [2, 0, 0, 0, 0, 2, 2, 0, 0, 0, 0, 1, 8, 0];
+        if fault == "tx-recover" {
+            for expected in [Err(Error::NoAck), Err(Error::NoAck), Ok(())] {
+                assert_eq!(dev.data(&frame), expected);
+                assert_eq!(dev.tx_check().attempts, 1);
+                assert!(dev.tx_check().copied && !dev.failed);
+                assert_eq!(dev.next(&mut [0; BUF]), Ok(Incoming::Htt(8)));
+            }
+            assert!(dev.clear());
+        } else {
+            assert_eq!(dev.data(&frame), Err(Error::Transport), "{fault}");
+        }
+    }
+}
