@@ -1,0 +1,36 @@
+# 100005-KRN-0420 — A kernel entered at EL1 with its MMU off, no more CPUs than BootInfo names, and a test kernel's timed PSCI return at a milestone
+
+**Type:** kernel, aarch64 · **Owner:** `KRN` (made by `MOB` on its nitrogen branch, KRN reviews) · **Priority:** P1 · **Status:** open (2026-12-20) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-1.2, MC-12.1, MC-12.3
+
+**Asked by:** MOB, for 100005-MOB-0083 (see [100005-PRT-0024](100005-PRT-0024-an-android-boot-image-front-end-for-the-loader.md)) · **Recorded:** 2026-12-20, by the kernel session
+
+## Problem
+
+- **The MMU.** `mmu::init` sets MAIR, TCR and TTBR0, but the boot CPU never sets `SCTLR_EL1.M`, `C` or `I`: the kernel relies on UEFI having left the MMU on. Entered as the arm64 boot protocol asks, with the MMU and caches off, it would run with translation off. Boot 38's draft shows that state on the phone.
+- **The CPUs.** `cpu::prepare` takes every enabled affinity the tree names (`acpi::CPU_COUNT` from `devicetree.rs`) and ignores `BootInfo.cpu_count`. MOB had to hand the kernel a private one-CPU tree (boot 49).
+- **No milestone.** The phone has no readable console. A first kernel run needs a milestone that ends in a return to Android which MOB can time, even when interrupts do not work.
+
+## Plan
+
+1. **MMU-off entry.** At the boot CPU's `mmu::init`:
+   - if `SCTLR_EL1.M` is clear, invalidate the TLB and the I-cache;
+   - then set M, C and I after the tables, with the barriers the architecture asks;
+   - an entry with the MMU on is unchanged.
+   - Secondary CPUs already turn their MMU on from the boot CPU's record.
+2. **CPUs.** `cpu::prepare` takes at most `BootInfo.cpu_count` CPUs, the boot CPU first. A tree with more says so in one line.
+3. **A test kernel's milestone** (a `milestone-reset` feature, never in a release):
+   - after the frame pool, the vectors and the first map, the kernel waits a fixed time by polling `CNTVCT`, not by the tick;
+   - then it calls PSCI `SYSTEM_RESET` through the tree's conduit;
+   - the wait names the milestone, as MOB's probes time their paths.
+4. **The budget.** Count the lines and record them in `kernel/size-budget.json`, in a commit of its own, with the reason why each part must be in the kernel (MC-1.2). The milestone feature's lines are outside a release.
+
+## Acceptance criteria
+
+- [ ] **QEMU `virt`,** entered with the MMU off (a raw loader, as `tools/nitrogen_probe/test_virt_entry.py`), reaches init. The usual suites, entered by UEFI, are unchanged.
+- [ ] **CPUs:** with `cpu_count` 1 and a four-CPU tree, one CPU runs and the line says so. With `cpu_count` 4, all four run.
+- [ ] **The milestone test kernel** resets by PSCI at its time on QEMU, with interrupts never enabled.
+- [ ] The kernel budget is recounted, and its entry is reviewed by KRN.
+
+## Related
+
+[100005-PRT-0024](100005-PRT-0024-an-android-boot-image-front-end-for-the-loader.md), [100005-KRN-0421](100005-KRN-0421-gicv3-enabled-as-the-architecture-asks.md), [205-KRN-0345](205-KRN-0345-the-mmus-attributes-switched-under-the-firmwares-tables.md).
