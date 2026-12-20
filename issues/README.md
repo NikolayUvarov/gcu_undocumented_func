@@ -280,7 +280,6 @@ Tracks work in parallel; open tracks can be taken now. Their codes, ranges, owne
 | [100005-MOB-0065](100005-MOB-0065-poco-station-service.md) | POCO C40 WCN station endpoint and boot order | `MOB` | P1 | MOB-0057 association and hardware acceptance | H / 100005 |
 | [100005-MOB-0057](100005-MOB-0057-poco-station.md) | POCO C40 host-managed station behind wlanfm | `MOB` | P1 | 100005-MOB-0052, WMI and HTT transport | H / 100005 |
 | [100005-MOB-0055](100005-MOB-0055-poco-discovery.md) | POCO C40 check-only discovery through Effector | `MOB` | P1 | Remaining refusal and restart cases | H / 100005 |
-| [100005-MOB-0052](100005-MOB-0052-poco-htt-receive.md) | POCO C40 HTT receive indication and DMA ownership | `MOB` | P1 | 100005-MOB-0041, NET station | H / 100005 |
 | [100005-MOB-0048](100005-MOB-0048-poco-effector.md) | POCO C40 Effector startup on a Live volume and confirmation of a signed trial on persistent storage | `MOB` | P1 | MOB-0057 for Wi-Fi | H / 100005 |
 | [100005-MOB-0071](100005-MOB-0071-poco-screen-sleep-and-touch.md) | POCO C40 screen-off aquarium pause, display insets and touch checks | `MOB` | P1 | 28 confirmed, touch navigation and sleep checks pending | H / 100005 |
 | [100005-MOB-0072](100005-MOB-0072-poco-power-off.md) | POCO C40 stays off after shutdown | `MOB` | P1 | in progress, B 27 menu and long hold observed on battery and USB, production integration and DRV review open | H / 100005 |
@@ -694,6 +693,7 @@ Requests that wait for a track to number them: [requests-BLT.md](requests-BLT.md
 | № | Task | Result |
 |---|---|---|
 | [100005-MOB-0050](../issues-done/100005-MOB-0050-poco-repeated-survey.done) | POCO C40 bounded passive rescans on one WCN3990 session | Two three-round runs with one WMI start each, USB logs and timed return (2026-12-15) |
+| [100005-MOB-0052](../issues-done/100005-MOB-0052-poco-htt-receive.done) | POCO C40 HTT receive indication and DMA ownership | A108 validated one nonempty indication before an EAPOL reply, further traffic in MOB-0057 (2026-12-20) |
 | [100005-MOB-0051](../issues-done/100005-MOB-0051-poco-station-channel.done) | POCO C40 passive station channel start and stop after a survey | Channel 8 accepted and stopped on the handset, no network association (2026-12-15) |
 | [100005-MOB-0060](../issues-done/100005-MOB-0060-poco-usb-net.done) | POCO C40 wired Effector bench over USB | Pinned HTTPS, accepted heartbeat, verified log and no-source response on physical POCO (2026-12-15) |
 | [100005-MOB-0056](../issues-done/100005-MOB-0056-poco-trial.done) | POCO C40 count trial boots on removable media | Protected and writable media in QEMU, confirmed 7 B and unaided fallback from 8 A on the phone (2026-12-15) |

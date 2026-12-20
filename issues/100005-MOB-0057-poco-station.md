@@ -87,7 +87,7 @@ The earlier VDEV_CREATE ended after the station address. It omitted the stream c
 
 ## Related
 
-[NET request](requests-NET.md), [receive diagnostics](100005-MOB-0052-poco-htt-receive.md), [radio](../idl/wlanfm.wit).
+[NET request](requests-NET.md), [receive diagnostics](../issues-done/100005-MOB-0052-poco-htt-receive.done), [radio](../idl/wlanfm.wit).
 
 ## Isolated OFDM6 observation, 2026-12-17
 
