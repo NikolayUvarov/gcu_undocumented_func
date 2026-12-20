@@ -424,3 +424,28 @@ the first CE1 read. A pending release from the passive interval is a
 hypothesis. Check CE1 immediately after the passive STOP, before the
 active START. Refuse a stale or missing release and keep rejection
 of any unsolicited release while the active station owns the flow.
+
+## B103 peer and authentication, 2026-12-20 UTC
+
+Paired 64753298f confirmed BOOT1 sequence 284 via the USB agent with
+A102 retained. UZ RX 4 TX 1, scan 654 ms. After separating the passive
+STOP queue, the handset reached AUTHENTICATION at 13.425 s and
+ASSOCIATION at 13.436 s. The transition requires a matched AP reply
+and a successful management TX completion. At 13.462 s, Transport
+during ASSOCIATION and MGMT reset required. These events cannot
+identify a rejected password. Neither WPA2 nor DHCP was reached.
+SHA-256 of package and first returned ring, respectively
+
+- `a6f053f30d101bf57fcd0335d23e9c43f62f83ad578dffa4e086b64377448573`
+- `8f57d4e09e258886e18ff82679327c32e8990226a5dad913e3669b1eebb1681d`
+
+## Scope of the paired ceiling
+
+The source is [the B54 independent receiver run](../../issues/100005-MOB-0057-poco-station.md#independent-receiver-result-on-the-paired-poco-2026-12-17-utc)
+on this unit with firmware 0x342f0064 at 2447 MHz, 20 MHz. The Orange
+Pi 4 Pro at about three metres reported median -59 dBm and -63 dBm
+for the first 50 received probes at requested 5 and 2 dBm respectively.
+The measured 4 dB difference concerns relative power. 5 dBm was the
+highest tested setting, with PDEV statistics of 10 half-dBm. Do not
+treat this as absolute power calibration or extend it to a different
+firmware, handset, channel or ordinary release.

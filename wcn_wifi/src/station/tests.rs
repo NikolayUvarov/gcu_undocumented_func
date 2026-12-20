@@ -723,3 +723,31 @@ fn extended_completion_keeps_status_and_descriptor_and_refuses_ambiguous_tails()
     missing_status.extend_from_slice(&[0, 0, 16, 0]);
     assert_eq!(parse(&missing_status), Err(Error::Transport));
 }
+
+#[test]
+fn association_trace_distinguishes_tx_failure_from_ap_refusal_and_malformed_rx() {
+    for fault in ["completion", "refused", "rx", "report"] {
+        let mut r = radio(&scan::own_rsne());
+        let mut io = Io::default();
+        let mut s = join(&mut r, &mut io);
+        s.wmi_event(&auth(), 1).unwrap();
+        s.wmi_event(&completion(0, 0, false), 2).unwrap();
+        assert_eq!(s.join_check().step, "MGMT SUBMIT");
+        let (packet, step, status, error) = match fault {
+            "completion" => {
+                s.wmi_event(&associated(8), 3).unwrap();
+                (completion(1, 3, false), "TX COMPLETE", Some(3), Error::Transport)
+            }
+            "refused" => (rx(8, &management(frame::ASSOCIATION_RESPONSE, &[17,0,17,0,0,0])),
+                "ASSOC RESPONSE", Some(17), Error::Refused),
+            "rx" => (vec![1, 0x70, 0, 0], "MGMT RX", None, Error::Transport),
+            _ => (vec![6, 0x70, 0, 0], "TX REPORT", None, Error::Transport),
+        };
+        assert_eq!(s.wmi_event(&packet, 4), Err(error));
+        let trace = s.join_check();
+        assert_eq!((trace.step, trace.status), (step, status));
+        assert!(trace.tx_pending && !s.linked());
+        assert_eq!(trace.early_reply, fault == "completion");
+        assert_eq!(*s.pmk, [0; 32]);
+    }
+}
