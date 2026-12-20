@@ -83,3 +83,12 @@ The updater tests at ee8884479 passed 12 cases. Replaying the A110 journal up to
 returned a fresh Effector ring over Wi-Fi with USB networking down.
 A second check failed. USB took priority again. Sustained management,
 a wireless signed trial and physical cable removal remain outstanding.
+
+## Two handovers on B115, 2026-12-20 UTC
+
+[Four new Effector rings](../docs/boards/poco-c40-wifi.md#b115-repeatable-wireless-log-collection-2026-12-20-utc)
+passed the Wi-Fi route check over two intervals. USB regained priority
+both times. The gateway also admitted a wireless update check. The
+[old catalog](100005-MOB-0055-poco-discovery.md) was correctly refused.
+The signed B115 trial was delivered over USB. Wireless activation
+and testing with the physical cable removed remain open.

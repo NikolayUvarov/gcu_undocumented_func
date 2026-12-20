@@ -1,6 +1,6 @@
 # 100005-MOB-0069 — Keep POCO C40 touch input during the station trial
 
-**Type:** integration · **Owner:** MOB (delegated KRN blocker for review) · **Priority:** P1 · **Status:** in progress · **Blocked by:** MOB-0057 association, WPA2 and KRN review conditions · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.4
+**Type:** integration · **Owner:** MOB (delegated KRN blocker for review) · **Priority:** P1 · **Status:** in progress · **Blocked by:** same-boot touch check and MOB-0057 stability · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.4
 
 ## Problem
 
@@ -628,3 +628,12 @@ The [USB run](../docs/boards/poco-c40-wifi.md) confirmed slot A and
 showed the desktop with UZ RX 4 TX 1. A saved network reached MAP
 before the transport stopped. Confirm input, association and a wireless
 route separately. No profile was sent over the cable.
+
+### Wireless Effector response, 2026-12-20 UTC
+
+[A114](../docs/boards/poco-c40-wifi.md#a114-first-wireless-effector-log-and-loss-under-traffic-2026-12-20-utc)
+returned a fresh Effector journal over card 2 after the USB data link
+went down. The cable stayed connected. The radio later stopped and
+USB recovered. This checks the enrolled device on UZ channel 8 only.
+KRN reviewed the startup order in b51bbe5bd on internal-dev-messages.
+Confirm touch on the same boot as a live wireless request before closing.

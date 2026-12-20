@@ -763,3 +763,86 @@ SHA-256 in order, package, first ring, wireless ring and USB recovery
 - `776dbddc241c8a39dc9f322cb7d22e1a5513409edbfbe9dba18c0d177b640b9a`
 - `db2289c685f5e89c3908eb9ae5dde4f9ae844de0c8c8aea7a9901ef491886d86`
 - `9304193ffb1c3901f5f29d5b4cfd2f2a318339c4e5202d4f12d7b2a65b64c3c6`
+
+### B115 repeatable wireless log collection (2026-12-20 UTC)
+
+Source 6c94f2618, paired 381edb6ae, enrolled SD, unchanged loader
+and station service. After integration in fast-test 74ad21129 the
+paired branch passed 317 Rust and 61 Python cases. AAVMF checked
+A114 to B115 and return to A114 on a missing confirmation or modified
+payload, followed by fsck. The FIFO test exercises 19 deferred events
+during TX. A114 did not report its queue depth, so this comparison
+does not identify the cause of the earlier failure.
+
+The USB update completed. On this handset the trial heartbeat was
+accepted at uptime 8.772 s, BOOT1 sequence 320 confirmed B with A
+as fallback at 11.409 s. W8 accepted UZ RX 4 TX 1 and rejoined the
+saved channel 8 AP. Both keys were confirmed at 13.902 s and DHCP
+on card 2 at 14.472 s. The driver discarded receive headers with
+reserved bits at 42.375 and 43.319 s.
+
+Stop only the workstation USB data relay and leave the cable in
+place. USB dropped at 84.497 s. The default route changed from card 0
+to card 2 at 85.484 s. For each fresh ready heartbeat submit a new
+Effector ring request. Validate the slot with `current(log, 116)`
+and the route with `check_route(log, "wifi")` in
+[effector_update.py](../../tools/jr510_uboot/effector_update.py).
+All three rings passed, ending at 114.819, 170.592 and 268.739 s.
+The stack dropped the old USB lease at 115.495 s. After starting
+the relay, USB came up at 277.249 s and card 0 became default at
+277.911 s. Two more rings passed the USB check through 306.019 and
+418.461 s. The data no-ACK counter reached 32 at 205.824 s and
+64 at 307.507 s. These are counts of missing acknowledgements,
+not a measured packet loss rate.
+
+SHA-256 in order, package, confirmation, three wireless rings and
+first USB recovery ring
+
+- `b6c791b4a4158d4b190b58dc7d5d00e1980909daba2624ba52298d4321bb40e0`
+- `f5738f00435630c89da0d1e2650fb683e9bdb0034e46d634ad14d1fd7f3a56c0`
+- `80c3a81917417d55b42b88097572819364129674b5ef546354c910dbfc5937d3`
+- `0695cca61c523d45bda113cdc8ebd82465d3292316c69e7b991f9d2326a6e691`
+- `d27a2901a02da95cbc0b1edb60cf2b68ec4a2036ac7a0ee6c618003cdd8e7c84`
+- `83c0e5c71b9a5ccb056cc5cd5de3748526ce543dcabd83d406e8b9886b3bf300`
+
+### B115 second handover and discovery refusal (2026-12-20 UTC)
+
+An initial workstation API call timed out before stopping the
+relay. The next USB log reached uptime 660.210 s. With the relay
+stopped again, card 2 became default at 676.276 s, the old USB
+address expired at 706.275 s, and a fourth independent wireless
+log reached 709.060 s. Effector delivered the exact `update check`
+command. The gateway admitted it at 736.528 s. At 736.924 s the
+updater reported `TIMESTAMP VERSION 2 REFUSED: BELOW VERSION 100,
+TAKEN BEFORE`. The operation returned exit 1, error `older`. USB
+came up at 743.095 s and regained priority at 743.902 s. An
+immediate log request found the endpoint busy or offline. A fresh
+request over USB succeeded through 810.819 s. The same B115 boot
+was still active. No second GROUP INSTALL, DATA BACKPRESSURE or
+radio stop appears in that interval. Neither physical removal,
+a full Wi-Fi update, a key renewal nor a rejoin after loss was
+exercised. The two changes of route are not two associations.
+
+SHA-256, fourth wireless ring and second USB recovery ring
+
+- `9c0b440ecbf0135db3e995abf78ad7cb7f5788eee5d8a3e1e1ca5644bd13f8cb`
+- `b993268c657e4fb4b16e5510b2662db451a8b6f18cbe93e09e2699a693232c1d`
+
+[sd_releases.py](../../tools/jr510_uboot/sd_releases.py) installs
+the release 2 discovery fixture in `data/catalog`, selected in
+`update.txt` by [ramvol.py](../../tools/jr510_uboot/ramvol.py).
+See the [fixed catalog note](../../tools/jr510_uboot/README.md).
+The separate cable source `data/link/rel` also had an old timestamp
+(29, rejected at 40.088 s). Neither source tracks developer bundle
+uploads. The B115 package passed `effector_update.verify` and
+`release.check_timestamp`. Its three catalog files total 1821 bytes.
+The signed release is 115 and its timestamp is 100, expiring at
+2026-12-21 21:51:54 UTC. Those files were checked only on the host.
+Use a fresh verified catalog for a positive discovery test. Never
+lower the accepted timestamp or grant arbitrary writes to the phone.
+
+At 1062.437 s a further independent request via USB still showed
+the same confirmed slot, one association, no card 2 loss and no
+additional key installation. Most of this interval used USB as
+default. SHA-256 of the final ring
+`cee5a6de7a4cc22c6268286cb5c5cb9a9f32950cdcc55d07a0ef249a8beb1789`.

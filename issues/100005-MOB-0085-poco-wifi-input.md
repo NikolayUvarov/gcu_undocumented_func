@@ -74,9 +74,19 @@ in [NET-0128](100005-NET-0128-a-key-kept-only-after-its-handshake.md).
 and [host tests](../tests/wifi_host.rs). See also the [station](100005-MOB-0065-poco-station-service.md)
 and [hardware record](../docs/boards/poco-c40-wifi.md).
 
-## Paired comparison after A112
+## Paired touch client since B113, 2026-12-20 UTC
 
-Bring the event-driven wait from 1ed57ea58 into the next station
-trial to match the client tested with QEMU. Check actual touch
-latency independently on the handset. The key persistence change
-in NET-0128 is separate.
+The confirmed B113 (599cbea69) and A114 (ec078d59d) carry the
+event-driven client from 1ed57ea58. Compare each revision with
+`git diff --exit-code 1ed57ea58 <revision> -- wifi/ tests/wifi_host.rs`.
+The first press selects the row. After Leave (`d`), select the
+protected row and use Password (`p`) to open a blank field. Show
+password (F2) applies only to the new entry. A saved automatic join
+on this device does not measure tap latency or exercise manual entry.
+
+NET-0128 at 412d268f8 is a separate station change. On x86-64 and
+AArch64, QEMU passed all 15 Wi-Fi checks on each, including retaining
+the previous key after a failed replacement and a service restart.
+See the [NET record](100005-NET-0128-a-key-kept-only-after-its-handshake.md).
+This station change still needs review and integration with the
+paired build. Use a disposable profile for the physical negative test.

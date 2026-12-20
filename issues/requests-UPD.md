@@ -1,6 +1,6 @@
 # Requests for the update track (UPD), not numbered yet
 
-**Owner:** update track (the kernel session) · **Status:** POCO C40 trial accounting requested on 2026-12-15 and A733 recorder work on 2026-12-14. Previous status — none waiting. Earlier requests (MOB's release retention after a quota refusal, 2026-12-13, became [351-UPD-0061](351-UPD-0061-the-running-release-kept-after-a-quota-refusal.md) (2026-12-13); the updater's fetches through the proxy, 2026-12-12, for 104000, became [104000-UPD-0059](104000-UPD-0059-the-updaters-fetches-through-the-proxy.md) (2026-12-12); DEV's application package bounds and streamed install, 2026-12-11, for 264, became [264-UPD-0058](264-UPD-0058-large-application-packages.md) (2026-12-12); APP's client that may only read the updater's state, 2026-11-21, became [100003-UPD-0052](100003-UPD-0052-the-updaters-reading-badge.md) and [100003-KRN-0291](100003-KRN-0291-a-reading-client-of-the-updater-for-programs.md) on 2026-11-28; STO's releases kept in the block store, 2026-11-08, became [351-UPD-0033](../issues-done/351-UPD-0033-the-updater-keeps-its-releases-in-the-store.done), made by STO) · **Recorded by:** the tools track (APP), 2026-10-28
+**Owner:** update track (the kernel session) · **Status:** POCO C40 discovery catalog requested on 2026-12-20, POCO C40 trial accounting requested on 2026-12-15 and A733 recorder work on 2026-12-14. Previous status — none waiting. Earlier requests (MOB's release retention after a quota refusal, 2026-12-13, became [351-UPD-0061](351-UPD-0061-the-running-release-kept-after-a-quota-refusal.md) (2026-12-13); the updater's fetches through the proxy, 2026-12-12, for 104000, became [104000-UPD-0059](104000-UPD-0059-the-updaters-fetches-through-the-proxy.md) (2026-12-12); DEV's application package bounds and streamed install, 2026-12-11, for 264, became [264-UPD-0058](264-UPD-0058-large-application-packages.md) (2026-12-12); APP's client that may only read the updater's state, 2026-11-21, became [100003-UPD-0052](100003-UPD-0052-the-updaters-reading-badge.md) and [100003-KRN-0291](100003-KRN-0291-a-reading-client-of-the-updater-for-programs.md) on 2026-11-28; STO's releases kept in the block store, 2026-11-08, became [351-UPD-0033](../issues-done/351-UPD-0033-the-updater-keeps-its-releases-in-the-store.done), made by STO) · **Recorded by:** the tools track (APP), 2026-10-28
 
 The update track numbers its own tasks (`NNN-UPD-MMMM`), so requests from other tracks wait here. The update track turns each into a task and removes it from this file. The file is kept while empty because other issues link to it; a new request goes below this line.
 
@@ -27,3 +27,21 @@ Please number the UPD part or point to the existing owner. Confirm the supported
 For 100005-MOB-0048 and 100005-MOB-0043, roadmap H / 100005, MC-9.1 and MC-12.1. Please distinguish a short read, read error, size mismatch and digest mismatch in the slot verifier. Keep the existing refusal and the active slot intact. Reproduce in a host test with an older 806064-byte file and an unrelated 806376-byte replacement, including the fresh retry after truncation. Include a simulated read fault and a persisted wrong byte.
 
 Physical test, JR510 microSD FAT16 via Effector over USB. Slot A 9 was current, B 7 was being replaced by 10. The first attempt reached file 125 of 133 after resuming voice.elf at byte 806064. The log ended with “voice.elf IS NOT AS THE MANIFEST LISTS IT” and “not staged: digest”. The local release blob matches its manifest and the server accepted its archive digest. The next attempt with the exact same archive reached B 10 and confirmed it on disk (BOOT1 sequence 26). Current logging cannot identify the cause. No evidence yet of permanent media damage.
+
+## Paired POCO discovery after a signed bundle (2026-12-20)
+
+For [100005-MOB-0055](100005-MOB-0055-poco-discovery.md), roadmap H /
+100005, MC-7.5, MC-10.6 and MC-12.3. Please confirm or supply a
+supported way to refresh just the owner-configured discovery catalog
+on an enrolled development card after signed bundle updates. B115
+is current, timestamp 100 is retained, the initial local fixture
+still offers timestamp 2 and the cable source has 29. See the
+[device log](../docs/boards/poco-c40-wifi.md#b115-second-handover-and-discovery-refusal-2026-12-20-utc).
+
+Keep the source, channel, trust root, policy, rollback slot and
+timestamp floor intact. Reject expired, older or mismatched inputs.
+An interrupted refresh must not turn a stale or mixed catalog into
+a positive result. A fresh check must distinguish current from newer
+without staging, applying, restarting or accepting a caller-supplied
+URL. No general file-write grant. If an existing supported workflow
+meets these conditions, please point MOB to it for the hardware test.

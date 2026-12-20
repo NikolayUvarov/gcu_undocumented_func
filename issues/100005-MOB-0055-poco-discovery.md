@@ -1,6 +1,6 @@
 # 100005-MOB-0055 — POCO C40 discovery of an owner-signed update through Effector
 
-**Type:** integration · **Owner:** MOB, delegated EFF and UPD blockers only · **Priority:** P1 · **Status:** in progress · **Blocked by:** remaining refusal and restart cases · **Roadmap:** H / 100005 · **Constitution:** MC-7.5, MC-9.4, MC-10.6, MC-12.1, MC-12.3, MC-12.4
+**Type:** integration · **Owner:** MOB, delegated EFF and UPD blockers only · **Priority:** P1 · **Status:** in progress · **Blocked by:** [UPD catalog request](requests-UPD.md#paired-poco-discovery-after-a-signed-bundle-2026-12-20) and remaining restart cases · **Roadmap:** H / 100005 · **Constitution:** MC-7.5, MC-9.4, MC-10.6, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -33,3 +33,14 @@ On the [writable handset](../issues-done/100005-MOB-0061-poco-sd-trial.done) the
 ## Wired handset evidence (2026-12-15)
 
 The [USB run](../issues-done/100005-MOB-0060-poco-usb-net.done) reached the live Effector server. The physical POCO received the exact update check and replied no-source as required on the Live profile. The agent also returned the ring log with a matching digest. The signed offer, persistent update and wireless tests remain separate.
+
+## Wireless refusal on B115, 2026-12-20 UTC
+
+[The second handover](../docs/boards/poco-c40-wifi.md#b115-second-handover-and-discovery-refusal-2026-12-20-utc)
+carried a check to the gateway. It admitted the request. Timestamp
+2 in the local fixture is below the retained 100. The updater returned
+`older`, with no stage or restart. The separate stale cable timestamp
+is 29. The host verified the current B115 catalog. The enrolled policy
+does not permit replacing those files by a generic transfer. See the
+[request for UPD](requests-UPD.md#paired-poco-discovery-after-a-signed-bundle-2026-12-20).
+Keep the stored high-water mark and the existing owner policy.
