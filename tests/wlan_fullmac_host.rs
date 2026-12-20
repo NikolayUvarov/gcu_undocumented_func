@@ -542,3 +542,49 @@ fn a_new_station_sends_on_1_to_11_alone_until_a_country() {
     barred.relax(&[(1, Allowed::Nothing)]);
     assert_eq!(barred.scan(0, &mut radio), Err(Error::Unsupported));
 }
+
+#[path = "../wlan/src/remember.rs"]
+mod remember;
+
+#[test]
+fn room_for_a_replacement_even_at_the_limit() {
+    let names = (0..16).map(|n| [n]).collect::<Vec<_>>();
+    assert!(remember::room(&[16], names[..15].iter().map(|s| s.as_slice())));
+    assert!(remember::room(&[15], names.iter().map(|s| s.as_slice())));
+    assert!(!remember::room(&[16], names.iter().map(|s| s.as_slice())));
+}
+
+#[test]
+fn a_replacement_key_needs_the_first_link_up_for_the_selected_bss() {
+    for (bssid, accepts) in [(ap(1), true), (ap(2), true), ([0; 6], true), (ap(1), false)] {
+        let mut radio = Fake::default();
+        let mut k = keys(&[b"HOME"]);
+        let mut s = scanned(&mut radio, vec![heard(1, b"HOME", 6, 50, wpa2()), heard(2, b"HOME", 11, 60, wpa2())]);
+        let secret = Some(Secret::Pmk(HELD_PMK));
+        s.join_avoiding(b"HOME", secret, &[], 100, &mut radio, &mut k).unwrap();
+        let offered = remember::Held::new(b"HOME", secret, s.network().map(|b| b.bssid)).unwrap();
+        assert_eq!(s.state(), State::Joining);
+        assert!(k.asked.is_empty());
+        assert!(!offered.confirm(b"OTHER", ap(1), |_, _| panic!("another name")));
+        let mut saved = KEPT_PMK;
+        let mut calls = 0;
+        let up = event(Happened::LinkUp, bssid, 6, Cause::None, 0);
+        assert!(matches!(s.event(&up, 200, &mut radio), Note::Up(..)));
+        let kept = offered.confirm(s.network().unwrap().ssid(), bssid, |ssid, pmk| {
+            assert_eq!(ssid, b"HOME");
+            calls += 1;
+            if accepts { saved = *pmk; }
+            accepts
+        });
+        s.remembered(kept);
+        drop(offered);
+        assert_eq!(calls, usize::from(bssid == ap(1)));
+        assert_eq!(kept, accepts && bssid == ap(1));
+        assert_eq!(saved, if kept { HELD_PMK } else { KEPT_PMK });
+        assert_eq!(s.state(), State::Joined);
+        s.event(&event(Happened::LinkDown, bssid, 6, Cause::Lost, 0), 300, &mut radio);
+        s.tick(300 + REJOIN_MS, &mut radio, &mut k);
+        assert_eq!(radio.joins.len(), if kept { 2 } else { 1 });
+        assert_eq!(k.asked.len(), usize::from(kept));
+    }
+}
