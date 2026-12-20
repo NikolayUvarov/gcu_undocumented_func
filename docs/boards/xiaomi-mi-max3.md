@@ -4,9 +4,10 @@
 covers preservation of Android and evaluation as an AArch64 target.
 RAM diagnostics have timing evidence of SDCC2 MBR and exFAT reads
 (boots 33–34), the independent board tree reaching the MIND
-parser at EL1 (boot 36) and a 64 KiB workspace check within the
-loaded Image (boot 37). Android remains the default. There is no
-verified MIND boot on this handset.
+parser at EL1 (boot 36), a 64 KiB workspace check within the
+loaded Image (boot 37) and a temporary BootInfo readback with
+the EL1 MMU and cache control bits clear (boot 38). Android
+remains the default. There is no verified MIND boot on this handset.
 
 ## Read-only observations, 2026-12-19
 
@@ -1329,3 +1330,38 @@ Fourteen additions under `Android/` were separately archived and
 verified, bringing the total to 1,999. The applet had no storage
 driver. Android remained the default. No EFI services, kernel
 entry or autonomous switch were tested.
+
+### Thirty-eighth RAM boot, EL1 controls and BootInfo (2026-12-20 UTC)
+
+On LEG9 commit `baaeb6d09` passed 68 SDCC model tests, seven
+wrapper/QEMU checks and six tests each for `--handoff`, `--board-tree`,
+`--scratch` and [`--boot-draft`](../../tools/nitrogen_probe/README.md#el1-control-bits-and-a-bootinfo-draft).
+All four QEMU virt resets took 42.002 s on the generic path. Unicorn
+exercised eight distinct combinations of M, C and I with the eight
+CPU affinities, rejected unknown affinities and detected injected
+version, map and cleanup failures.
+
+The temporary draft image had SHA-256
+`6c5427133a8edc5742be56ee56e6d6bdd32f7ade39fd776415df4d7bc5aaa28d`.
+The USB guest recorded `START` at 06:29:24.930, `OKAY` at
+06:29:25.073 and `SENT` at 06:29:25.075. Seven estimates from
+Android uptime gave a median of 184.487 s (184.471 to 184.505,
+maximum round trip 0.124 s). This fits the 180 s path with
+SCTLR_EL1.M, C and I all clear, a boot CPU affinity in the
+supplied tree and successful readback and clearing of the draft.
+This is timing evidence. No register values or addresses were
+exported. The applet changed no translation or cache controls.
+
+The draft used the shared `BootInfo` layout with one CPU and only
+the Image as loader data. There were no allocatable pages, heap,
+kernel or services. On this revision the direct EL1 path in
+`kernel/src/arch/aarch64/cpu.rs` skips EL2 setup and
+`kernel/src/arch/aarch64/mmu.rs` sets translation parameters
+and a root without setting SCTLR_EL1.M. Review the initial map
+and transition with PRT before kernel entry. No pages outside
+the loaded Image have been established as available.
+
+At 06:33:06 ADB reported `sys.boot_completed=1` on nitrogen
+V12.0.1.0.QEDMIXM and `public:179,65 mounted`. At 06:33:57 all
+1,999 files from boot 37 matched by SHA-256, including the
+original 1,969. Android remained the default.
