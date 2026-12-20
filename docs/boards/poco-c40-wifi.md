@@ -406,3 +406,21 @@ This is consistent with one flow in the observed 24-byte payload.
 The older ath10k TLV enum alone does not document this extension.
 Confirm the actual fields before accepting the notification. This is
 descriptor budgeting, separate from the AP map and key confirmations.
+
+## A102 returned flow, 2026-12-20 UTC
+
+On the paired C40, 89e4fbdd1 confirmed BOOT0 sequence 281 with B101
+as fallback. UZ applied, scan 659 ms. Both 5 dBm limits and the 10
+half-dBm statistic were present. The driver accepted a single flow
+map. At 13.720 s the next rejected HTT message was 0x19, 24 bytes
+including HTC, CE1 endpoint 2, flags zero, flow still present, no
+peer IDs. This precedes authentication. SHA-256 of package and ring
+
+- `3d2613b75a139010bc0eda988b91c38886b16d38295b45c3915d8a4fc7ffb2f3`
+- `0c46cb359633ab5248275486c04501f9184a60dfe869c19902287bc4124541e0`
+
+The passive START and STOP and active START completed on CE2 before
+the first CE1 read. A pending release from the passive interval is a
+hypothesis. Check CE1 immediately after the passive STOP, before the
+active START. Refuse a stale or missing release and keep rejection
+of any unsolicited release while the active station owns the flow.

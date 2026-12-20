@@ -455,3 +455,11 @@ for a configured bank. Bound use to the existing single outstanding
 frame. Validate the full map, release only the matching pool and reject
 unknown, duplicate or conflicting records. Do not treat the flow as a
 peer. Check the next event on the paired hardware.
+
+### A102 independent control queues, 2026-12-20 UTC
+
+[A102](../docs/boards/poco-c40-wifi.md) accepted FLOW_POOL_MAP and
+failed at FLOW_POOL_UNMAP before receiving a peer ID. Drain pending
+control records at the acknowledged passive STOP. Check the old pool
+has been returned, verify an independent active mapping if the probe
+used flow control and still require the AP mapping before management.
