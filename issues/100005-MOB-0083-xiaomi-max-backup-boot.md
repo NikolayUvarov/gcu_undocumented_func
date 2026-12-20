@@ -297,11 +297,12 @@ dynamic placements and a full MIND entry remain open.
 
 ### EL1 handoff draft, 2026-12-20 UTC
 
-Prepare [a read-only control sample and temporary BootInfo](../tools/nitrogen_probe/README.md#el1-control-bits-and-a-bootinfo-draft)
-using the common ABI. Keep all draft storage in the tested workspace
-and do not jump to the kernel. The EL1 path in
-`kernel/src/arch/aarch64/cpu.rs` skips EL2 setup. Inspect translation
-and cache bits before choosing an entry path with PRT.
+[Boot 38](../docs/boards/xiaomi-mi-max3.md#thirty-eighth-ram-boot-el1-controls-and-bootinfo-2026-12-20-utc)
+fits the 180 s path for an accepted CPU, verified and cleared draft
+and SCTLR_EL1.M, C and I clear. Android returned and all 1,999 card
+files matched. Review the initial identity map and EL1 transition
+with PRT before kernel entry. The draft has no free pages or heap.
+Keep the MIND start and autonomous switch open.
 
 ## Related
 
