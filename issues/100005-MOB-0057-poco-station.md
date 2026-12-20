@@ -523,3 +523,8 @@ loss and check the next frame. Repeat wireless log collection.
 failed a later PEER_MAP while replying to a group key installation.
 Handle the two reserved bytes and an identical active mapping only
 after VDEV up. Test foreign addresses and complete peer removal again.
+
+[A114](../docs/boards/poco-c40-wifi.md#a114-first-wireless-effector-log-and-loss-under-traffic-2026-12-20-utc)
+returned a fresh Effector ring over card 2 after USB link loss. Data
+no-ACKs no longer ended the session. Check deferred receive capacity
+during a transmit. The second wireless check failed and USB recovered.

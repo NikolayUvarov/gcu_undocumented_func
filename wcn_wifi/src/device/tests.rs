@@ -474,6 +474,15 @@ impl CeBus for Fabric {
                         self.queue(1, htc_packet(2, &map));
                     }
                     self.queue(1, htc_packet(2, &[0x12, 0, 7, 0, 0, 0, 1, 0]));
+                    if self.fault == "tx-burst" {
+                        for i in 0..18 {
+                            let mut pkt = [0; 20];
+                            pkt[0] = 0x12;
+                            pkt[2] = i;
+                            pkt[6] = 1;
+                            self.queue(1, htc_packet(2, &pkt));
+                        }
+                    }
                     let status = match self.fault {
                         "tx-drop" => 1,
                         "tx-noack" => 2,
@@ -1509,4 +1518,63 @@ fn rekey_map_repeats_are_idempotent_only_for_the_selected_active_peer() {
     dev.removing = false;
     assert_eq!(dev.map_check().maps, 3);
     assert!(dev.clear() && dev.peers.empty());
+}
+
+#[test]
+fn deferred_fifo_wraps_headers_and_payloads_and_wipes_retired_bytes() {
+    for edge in [0, 1, 2, 3, 37, BUF - 1] {
+        let mut q = Queue::new();
+        q.first = DEFER_CAP - 1 - edge;
+        for i in 0..8 {
+            let kind = if i % 2 == 0 { Incoming::Htt(BUF) } else { Incoming::Wmi(BUF) };
+            q.put(kind, &[i as u8 + 1; BUF]).unwrap();
+        }
+        assert_eq!(q.used, DEFER_CAP);
+        assert_eq!(q.put(Incoming::Htt(1), &[9]), Err(Error::Transport));
+        assert_eq!(q.pop(&mut [0; BUF - 1]), Err(Error::Transport));
+        for i in 0..8 {
+            let mut buf = [0; BUF];
+            let kind = if i % 2 == 0 { Incoming::Htt(BUF) } else { Incoming::Wmi(BUF) };
+            assert_eq!(q.pop(&mut buf), Ok(kind));
+            assert!(buf.iter().all(|&b| b == i as u8 + 1));
+            if i == 0 { q.put(Incoming::Wmi(20), &[9; 20]).unwrap(); }
+        }
+        let mut buf = [0; 20];
+        assert_eq!(q.pop(&mut buf), Ok(Incoming::Wmi(20)));
+        assert_eq!(buf, [9; 20]);
+        assert_eq!(q.pop(&mut buf), Ok(Incoming::Idle));
+        assert!(q.bytes.iter().all(|&b| b == 0));
+        assert_eq!((q.count, q.used), (0, 0));
+        for kind in [Incoming::Idle, Incoming::Wmi(2), Incoming::Htt(0)] {
+            assert_eq!(q.put(kind, &[1]), Err(Error::Transport));
+        }
+        assert_eq!(q.put(Incoming::Htt(BUF + 1), &[0; BUF + 1]), Err(Error::Transport));
+    }
+}
+
+#[test]
+fn receive_burst_during_data_send_reaches_tx_completion_and_drains_in_order() {
+    let (mut io, mut dma) = Fabric::new();
+    io.fault = "tx-burst";
+    let mut htc = endpoint();
+    let mut queue = Queue::new();
+    let mut dev = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
+    let mut radio = enabled(dev.dma);
+    dev.set_country(&mut radio, *b"UZ", &[(8, 10, false)]).unwrap();
+    assert!(dev.prepare(AP, 8));
+    assert!(dev.submit_wmi(&[5, 0x50, 0, 0, 16, 0, 92, 0, 0, 0, 0, 0, 8, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0]));
+    let frame = [2, 0, 0, 0, 0, 2, 2, 0, 0, 0, 0, 1, 8, 0];
+    dev.data(&frame).unwrap();
+    assert_eq!((dev.tx_check().deferred, dev.tx_check().status), (19, Some(0)));
+    assert_eq!(dev.data(&frame), Err(Error::Busy));
+    let mut buf = [0; BUF];
+    assert_eq!(dev.next(&mut buf), Ok(Incoming::Htt(8)));
+    for i in 0..18 {
+        assert_eq!(dev.next(&mut buf), Ok(Incoming::Htt(20)));
+        assert_eq!(buf[2], i);
+    }
+    dev.io.fault = "";
+    dev.data(&frame).unwrap();
+    assert_eq!(dev.next(&mut buf), Ok(Incoming::Htt(8)));
+    assert!(!dev.failed && dev.queue.used == 0 && dev.clear());
 }

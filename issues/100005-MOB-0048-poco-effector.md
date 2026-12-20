@@ -78,3 +78,8 @@ withdrawn. Reject the stale route in the updater. Require fresh
 keys and a lease after a station stop, restart or loss.
 
 The updater tests at ee8884479 passed 12 cases. Replaying the A110 journal up to USB restoration rejected the stale card 2 route. The full journal passed the card 0 check.
+
+[A114](../docs/boards/poco-c40-wifi.md#a114-first-wireless-effector-log-and-loss-under-traffic-2026-12-20-utc)
+returned a fresh Effector ring over Wi-Fi with USB networking down.
+A second check failed. USB took priority again. Sustained management,
+a wireless signed trial and physical cable removal remain outstanding.
