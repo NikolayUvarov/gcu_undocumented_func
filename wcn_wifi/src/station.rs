@@ -72,6 +72,9 @@ pub struct Station<'a> {
     started: u64,
     last: JoinCheck,
     mgmt_retries: u8,
+    response_since: Option<u64>,
+    sequence: u16,
+    retry_frame: bool,
 }
 
 impl<'a> Station<'a> {
@@ -96,8 +99,10 @@ impl<'a> Station<'a> {
             if !io.clear() { radio.transport_failed(); }
             return Err(Error::Transport);
         }
+        let sequence = radio.next_management as u16 + 1;
         let mut station = Self { radio, io, index, own, ap, pmk: Zeroizing::new(*pmk), handshake: Some(hs),
-            phase: Phase::Authentication, pending: None, early: None, install: None, replay: receive::Replay::default(), started: now, last: JoinCheck::default(), mgmt_retries: 0 };
+            phase: Phase::Authentication, pending: None, early: None, install: None, replay: receive::Replay::default(), started: now, last: JoinCheck::default(),
+            mgmt_retries: 0, response_since: None, sequence, retry_frame: false };
         station.submit()?;
         Ok(station)
     }

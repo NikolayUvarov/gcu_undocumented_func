@@ -23,7 +23,7 @@ impl Station<'_> {
         self.tick(now)?;
         let mut payload = Zeroizing::new([0; BUF]);
         match self.io.next(&mut *payload) {
-            Ok(Incoming::Idle) => return Ok(false),
+            Ok(Incoming::Idle) => { self.idle(now)?; return Ok(false); }
             Ok(Incoming::Wmi(n)) if n <= BUF => self.wmi_event(&payload[..n], now)?,
             Ok(Incoming::Htt(n)) if n <= BUF => {
                 self.note("HTT DATA", n, None);

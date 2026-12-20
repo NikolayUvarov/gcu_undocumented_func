@@ -497,3 +497,8 @@ Preserve completion status and CE copy evidence through cleanup.
 Only an explicit HTT no-ACK for an EAPOL reply permits two additional
 attempts with new descriptors, all within the original deadline.
 [Physical run and limits](../docs/boards/poco-c40-wifi.md#a108-stopped-during-an-htt-send-2026-12-20-utc).
+
+B109 confirmed through USB. Its authentication request completed
+but there was no matching response. The next scan received a late
+deletion notification. Bound the response wait and correlate one
+delete before or after STOP. [Trace](../docs/boards/poco-c40-wifi.md#b109-missing-authentication-response-and-late-delete-2026-12-20-utc).

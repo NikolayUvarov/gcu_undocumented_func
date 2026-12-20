@@ -8,6 +8,7 @@ pub(crate) const TX_COMPLETE: u32 = 0x7006;
 const TX_REPORT: u16 = 423;
 const NO_ACK: u32 = 3;
 const MGMT_RETRIES: u8 = 2;
+const RESPONSE_MS: u64 = 600;
 pub(crate) const TX_BUNDLE_COMPLETE: u32 = 0x7007;
 const TX_BUNDLE: u16 = 552;
 pub(crate) const PREFIX: usize = 64;
@@ -91,20 +92,43 @@ fn encode_one(dma: &mut dyn wmi::Pool, id: u32, frame: &[u8; 160], n: usize, com
 }
 
 impl Station<'_> {
+    fn retry_available(&self) -> bool {
+        let limit = match self.phase {
+            Phase::Authentication => DESCRIPTORS - 1,
+            Phase::Association => DESCRIPTORS,
+            _ => return false,
+        };
+        self.radio.next_management < limit && self.mgmt_retries < MGMT_RETRIES
+    }
+
+    // Poll both receive queues first. An acknowledged request missing its response is a new transaction.
+    pub(super) fn idle(&mut self, now: u64) -> Result<(), Error> {
+        let Some(start) = self.response_since else { return Ok(()); };
+        if now.wrapping_sub(start) < RESPONSE_MS || self.pending.is_some() || self.early.is_some()
+            || !self.retry_available() || now.wrapping_sub(self.started) >= super::JOIN_MS - RESPONSE_MS {
+            return Ok(());
+        }
+        self.response_since = None;
+        self.mgmt_retries += 1;
+        self.sequence = self.radio.next_management as u16 + 1;
+        self.retry_frame = false;
+        self.submit()
+    }
+
     pub(super) fn submit(&mut self) -> Result<(), Error> {
         let id = self.radio.next_management;
         if self.pending.is_some() || id >= DESCRIPTORS { return self.end(Error::Transport, 0); }
         let b = &self.radio.heard()[self.index];
         let mut frame = [0; 160];
         let length = match self.phase {
-            Phase::Authentication => frame::authentication(&mut frame, &self.own, &self.ap, 1, 0),
+            Phase::Authentication => frame::authentication(&mut frame, &self.own, &self.ap, self.sequence, 0),
             Phase::Association => frame::association_request(&mut frame, &self.own, &self.ap,
                 frame::CAPABILITY_ESS | frame::CAPABILITY_PRIVACY, &b.ssid[..b.ssid_len], b.channel,
-                true, Some(&scan::own_rsne()), 2, 0),
+                true, Some(&scan::own_rsne()), self.sequence, 0),
             _ => return self.end(Error::Transport, 0),
         };
         let Ok(n) = length else { return self.end(Error::Unsupported, 0); };
-        if self.mgmt_retries != 0 { frame[1] |= frame::RETRY; }
+        if self.retry_frame { frame[1] |= frame::RETRY; }
         self.note("MGMT DMA", n, None);
         let dma = self.io.pool();
         if !self.radio.station_pool(dma) { return self.end(Error::Transport, 0); }
@@ -138,20 +162,15 @@ impl Station<'_> {
                 self.note(if id == TX_COMPLETE { "TX COMPLETE" } else { "TX BUNDLE" },
                     payload.len(), u16::try_from(status).ok());
                 self.pending = None;
-                // An authentication retry must leave a descriptor for association.
-                let available = match self.phase {
-                    Phase::Authentication => self.radio.next_management < DESCRIPTORS - 1,
-                    Phase::Association => self.radio.next_management < DESCRIPTORS,
-                    _ => false,
-                };
-                if status == NO_ACK && available && self.early.is_none() && self.mgmt_retries < MGMT_RETRIES {
+                if status == NO_ACK && self.retry_available() && self.early.is_none() {
                     self.mgmt_retries += 1;
+                    self.retry_frame = true;
                     return self.submit();
                 }
                 if status != 0 { return self.end(Error::Transport, 0); }
                 match self.early.take() {
                     Some(reply) => self.reply(reply),
-                    None => Ok(()),
+                    None => { self.response_since = Some(now); Ok(()) }
                 }
             }
             _ => Ok(()),
@@ -164,8 +183,11 @@ impl Station<'_> {
             self.early = Some(reply);
             return Ok(());
         }
+        self.response_since = None;
         match reply {
             Reply::Authenticated => {
+                self.sequence = self.radio.next_management as u16 + 1;
+                self.retry_frame = false;
                 self.phase = Phase::Association;
                 self.mgmt_retries = 0;
                 self.submit()
