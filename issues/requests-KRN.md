@@ -193,3 +193,11 @@ Asked, in a new minor version of `window.wit` (or of the surface's layout in `mi
 **For:** CI / `scripts/land.py`, `tests/land_test.py` · **Roadmap:** A, II · **Constitution:** MC-12.1
 
 At the maintainer's instruction of 2026-12-20 («ryzen исключить надо из прогонов, той платформы у нас больше нет»), the AMD Ryzen 9 5900HX machine (`un-rizen_2a8b108d5593` / `un-rizen-service`) is retired and marked decommissioned in `docs/effector.md` 1.6 (`docs/effector_RU.md` 1.6) and `issues/213-amd-ryzen-pc.md`. Please remove `"rz"`, `"rz-2"`, and `"rz-3"` from `POOLS`, `POOL_PARTS`, `PRESETS`, and `MACHINES` in `scripts/land.py` (updating `tests/land_test.py` accordingly), and register the `ladybird` QEMU suite (`264-LBD-0001..0003`) in the CI gate once `agy/264-LBD-0003-ladybird-wm-and-network` lands.
+
+## Paired POCO join test, MOB, 2026-12-20
+
+Please review the temporary bench-only station provisioning in
+[100005-MOB-0065](100005-MOB-0065-poco-station-service.md) and the
+[Wi-Fi input report](100005-MOB-0085-poco-wifi-input.md). The maintainer
+delegated these phone blockers to MOB. The ordinary build must never
+accept a profile from the cable or grant USB control of the station.

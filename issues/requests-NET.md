@@ -134,3 +134,11 @@ and TX 0, no selected country or remembered network. Please distinguish
 a regulatory count from effective fullmac transmit permission. The
 [station review](https://github.com/NikolayUvarov/gcu_undocumented_func/commit/68932ef69)
 is separate from the host tools in MOB-0045.
+
+## Paired POCO join test, MOB, 2026-12-20
+
+Please review the temporary bench-only station provisioning in
+[100005-MOB-0065](100005-MOB-0065-poco-station-service.md) and the
+[Wi-Fi input report](100005-MOB-0085-poco-wifi-input.md). The maintainer
+delegated these phone blockers to MOB. The ordinary build must never
+accept a profile from the cable or grant USB control of the station.
