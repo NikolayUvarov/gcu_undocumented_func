@@ -12,7 +12,8 @@ import build
 
 
 def exercise(code, tree, expected, offsets, *, d=15, frames=None, waker=0, sre=1, features=1, boot=0, pulses=None, initial=0, enabled=False, enables=0, fires=True,
-             ppi=False, daif=0x3c0, active=0, reject=False, latch=False, stuck=False, rwp=False):
+             ppi=False, daif=0x3c0, active=0, reject=False, latch=False, stuck=False, rwp=False, dist_ctl=18, iid=0x43b,
+             busy_after=False, altered=False):
     base, dt = 0x80080000, 0x84000000
     dist, redist = 0x17a00000, 0x17b00000
     cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
@@ -31,6 +32,8 @@ def exercise(code, tree, expected, offsets, *, d=15, frames=None, waker=0, sre=1
     gate = enables
     if ppi:
         cpu.mem_protect(redist + 0x10000, 4096, UC_PROT_READ | UC_PROT_WRITE)
+        cpu.mem_write(dist, struct.pack("<I", dist_ctl))
+        cpu.mem_write(redist + 4, struct.pack("<I", iid))
         cpu.mem_write(redist + 0x10300, struct.pack("<I", active))
         cpu.mem_write(redist, struct.pack("<I", 8 if rwp else 0))
         def store(vm, op, address, width, value, data):
@@ -41,6 +44,10 @@ def exercise(code, tree, expected, offsets, *, d=15, frames=None, waker=0, sre=1
             writes.append(offset)
             if offset == 0x100 and not reject:
                 gate |= mask
+                if busy_after:
+                    vm.mem_write(redist, struct.pack("<I", 8))
+            if offset == 0x180 and busy_after:
+                vm.mem_write(redist, bytes(4))
             if offset == 0x180 and not stuck:
                 gate &= ~mask
             if offset == 0x280:
@@ -49,7 +56,7 @@ def exercise(code, tree, expected, offsets, *, d=15, frames=None, waker=0, sre=1
     def record(vm, op, address, width, value, data):
         reads.append((address, width))
         if ppi and address == redist + 0x10100:
-            vm.mem_write(address, struct.pack("<I", gate))
+            vm.mem_write(address, struct.pack("<I", gate | (1 if altered and gate & mask else 0)))
     cpu.hook_add(UC_HOOK_MEM_READ, record, begin=dist, end=redist + 1048575)
     registers = {0xd5380400: features << 24, 0xd53800a0: 0x80000000 | boot,
                  0xd53be000: 19200000, 0xd538cca0: sre, 0xd5381000: 0}
@@ -101,7 +108,12 @@ def exercise(code, tree, expected, offsets, *, d=15, frames=None, waker=0, sre=1
         if ppi:
             if not enabled and daif == 0x3c0:
                 wanted += [(redist, 4)] * (4096 if rwp else 1)
+                affinity = not dist_ctl & (1 << 31) and bool(dist_ctl & 16)
                 if not rwp:
+                    wanted.append((dist, 4))
+                    if affinity:
+                        wanted.append((redist + 4, 4))
+                if not rwp and affinity and iid not in (0, 0xffffffff):
                     wanted += [(pending - 0x100, 4)]
                     if enables & mask == 0:
                         wanted.append((pending + 0x100, 4))
@@ -111,8 +123,10 @@ def exercise(code, tree, expected, offsets, *, d=15, frames=None, waker=0, sre=1
                 want_writes = [0x100] + [0x280 for line in pulses if latch and line == mask] + [0x180]
                 if writes != want_writes or gate != (enables | mask if stuck else enables):
                     raise RuntimeError((writes, want_writes, gate))
-                wanted += [(redist, 4), (pending - 0x100, 4)]
-                if not reject:
+                wanted += [(redist, 4)] * (4096 if busy_after else 1)
+                if not busy_after:
+                    wanted.append((pending - 0x100, 4))
+                if not (reject or busy_after or altered):
                     wanted.append((pending, 4))
         elif not enabled:
             wanted.append((pending, 4))
@@ -165,7 +179,17 @@ def main(image, digest, mode="--interrupt"):
         trial(102, enables=timer)
         trial(102, active=timer)
         trial(102, initial=timer)
-        trial(78, reject=True)
+        trial(18, dist_ctl=0)
+        trial(30, dist_ctl=2)
+        trial(132, dist_ctl=1 << 31)
+        trial(150, iid=0)
+        trial(150, iid=0xffffffff)
+        trial(78, busy_after=True)
+        trial(180, reject=True, dist_ctl=16)
+        trial(174, reject=True)
+        trial(138, altered=True)
+        trial(162, [1 << 27, 1 << 27])
+        trial(168, [1 << 20, 1 << 20])
         trial(114, [timer, timer], stuck=True)
         trial(42, [0], fires=False)
         trial(66, [0])

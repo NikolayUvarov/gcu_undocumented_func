@@ -916,8 +916,21 @@ RWP, original enables, inactivity and pending state. The distributor
 and other lines are untouched. No interrupt is acknowledged or
 delivered to an IRQ handler. An EL1 exception takes the reset path.
 
-The pending delays above apply. Additional delays in seconds are
-78 for enable failure, 90 for unmasked CPU, busy timer or controller,
-102 for a busy PPI, 114 for a disable or active-state mismatch and
-126 if INTID 19 is still pending. The host checks the write sequence
-and simulates failure paths, including a latched edge.
+Before any write, check GICD_CTLR at the tree-validated distributor
+and GICR_IIDR on the matched frame. Require the same non-secure
+affinity routing bit used in kernel/src/arch/aarch64/interrupts.rs,
+no outstanding distributor write and a plausible implementer value.
+Do not switch the routing mode. In this probe, the following delays
+replace or extend the pending table. The host checks all controller
+accesses, including a latched edge and refusal before writes.
+
+| Seconds | PPI probe result |
+|---|---|
+| 18 or 30 | Affinity bit clear with low two control bits zero or nonzero |
+| 78 | RWP still set after the enable write |
+| 90 or 102 | Busy controller, timer or unmasked CPU, or busy line |
+| 114 or 126 | Enable restore or inactive check failed, or pending bit left |
+| 132 or 150 | Distributor busy, or redistributor IIDR zero or all ones |
+| 138 | Unexpected enable mask after the write |
+| 162 or 168 | Both pulses on INTID 27 or another unexpected line |
+| 174 or 180 | Enable unchanged with low two control bits nonzero or zero |

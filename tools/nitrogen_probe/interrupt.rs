@@ -1,7 +1,7 @@
 // Read only the identification, affinity and sleep fields at the checked board addresses.
 use core::{arch::asm, ptr::read_volatile};
 
-const DIST: usize = 0x17a0_0000;
+pub(super) const DIST: usize = 0x17a0_0000;
 const REDIST: usize = 0x17b0_0000;
 const REGION: usize = 0x10_0000;
 
