@@ -383,6 +383,15 @@ impl Fabric {
                     map.extend_from_slice(&AP);
                     map.extend_from_slice(&[0; 2]);
                     if self.fault == "map" { map[8] ^= 1; }
+                    if self.fault == "map-vdev" { map[1] = 1; }
+                    if self.fault == "map-id" { map[3] = 8; }
+                    if self.fault == "map-tail" { map[11] = 1; }
+                    if self.fault == "map-twice" { map[2] = 9; }
+                    if self.fault == "map-short" { map.truncate(4); }
+                    if self.fault == "map-freq" {
+                        map = vec![0x15, 0, 0, 0];
+                        for v in [2412u32, 2412, 0, 0] { map.extend_from_slice(&v.to_le_bytes()); }
+                    }
                     self.queue(1, htc_packet(2, &map));
                 }
             }
@@ -1137,5 +1146,27 @@ fn b54_station_rechecks_both_starts_before_creating_a_peer() {
             assert_eq!(dev.check().stopped, fault != "w8b-join-stop");
             assert!(dev.allowed().is_empty());
         }
+    }
+}
+
+#[test]
+fn peer_map_diagnostics_identify_rejection_without_accepting_bad_frames() {
+    for (fault, detail) in [("map", "PEER"), ("map-vdev", "VDEV"), ("map-id", "RANGE"),
+        ("map-tail", "PADDING"), ("map-twice", "DUPLICATE"), ("map-short", "LENGTH"), ("map-freq", "CHANNEL")] {
+        let (mut io, mut dma) = Fabric::new();
+        let mut htc = endpoint();
+        let mut queue = Queue::new();
+        let mut dev = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
+        dev.set_country(&mut enabled(dev.dma), *b"UZ", &[(8, 10, false)]).unwrap();
+        dev.io.fault = fault;
+        assert!(!dev.prepare(AP, 8));
+        let check = dev.map_check();
+        assert_eq!(check.phase, if fault == "map-twice" { "SECOND" } else { "FIRST" });
+        assert_eq!(check.maps, u8::from(fault == "map-twice"));
+        assert_eq!((check.step, check.pipe, check.endpoint, check.flags), ("HTT", 1, 2, 0));
+        assert_eq!(check.kind, if fault == "map-freq" { 0x15 } else { 3 });
+        assert_eq!(check.detail, detail);
+        assert!(dev.failed && dev.allowed().is_empty());
+        assert!(!dev.io.sent.contains(&wmi::WMI_MGMT_TX_SEND_CMDID));
     }
 }
