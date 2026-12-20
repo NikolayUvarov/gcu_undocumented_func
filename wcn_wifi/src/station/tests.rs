@@ -825,7 +825,7 @@ fn no_ack_retries_only_the_current_association_with_fresh_descriptors() {
 }
 
 #[test]
-fn no_retry_for_a_different_phase_or_an_exhausted_descriptor_set() {
+fn no_retry_after_an_early_reply_or_with_an_exhausted_descriptor_set() {
     for exhaust in [false, true] {
         let mut r = radio(&scan::own_rsne());
         if exhaust { r.next_management = management::DESCRIPTORS - 2; }
@@ -834,10 +834,59 @@ fn no_retry_for_a_different_phase_or_an_exhausted_descriptor_set() {
         if exhaust {
             s.wmi_event(&completion(management::DESCRIPTORS - 2, 0, false), 1).unwrap();
             s.wmi_event(&auth(), 2).unwrap();
+        } else {
+            s.wmi_event(&auth(), 2).unwrap();
         }
         let id = s.pending.unwrap();
         assert_eq!(s.wmi_event(&completion(id, 3, false), 5), Err(Error::Transport));
         assert_eq!(s.join_check().retries, 0);
         assert!(!s.linked() && s.pending.is_none());
+    }
+}
+
+#[test]
+fn retry_authentication_keeps_its_sequence_and_resets_the_budget_for_association() {
+    let mut r = radio(&scan::own_rsne());
+    let mut io = Io::default();
+    let tx = io.tx.clone();
+    let mut s = join(&mut r, &mut io);
+    s.wmi_event(&completion(0, 3, false), 1).unwrap();
+    assert_eq!(s.pending, Some(1));
+    s.wmi_event(&completion(0, 0, false), 2).unwrap();
+    assert_eq!(s.pending, Some(1));
+    s.wmi_event(&completion(1, 3, true), 3).unwrap();
+    s.wmi_event(&completion(2, 0, false), 4).unwrap();
+    s.wmi_event(&auth(), 5).unwrap();
+    assert_eq!(s.phase, Phase::Association);
+    assert_eq!(s.join_check().retries, 0);
+    s.wmi_event(&completion(3, 3, false), 6).unwrap();
+    s.wmi_event(&completion(4, 0, false), 7).unwrap();
+    s.wmi_event(&associated(8), 8).unwrap();
+    assert_eq!(s.phase, Phase::Peer(8));
+    let sent = tx.borrow();
+    let mut first = sent[0].clone();
+    first[1] |= frame::RETRY;
+    assert_eq!(sent[1], first);
+    assert_eq!(sent[2], first);
+    assert_eq!(sent[3][1] & frame::RETRY, 0);
+    assert_ne!(sent[4][1] & frame::RETRY, 0);
+}
+
+#[test]
+fn authentication_no_ack_never_consumes_the_last_descriptor_or_retries_forever() {
+    for remaining in [2, 3, 4, 8] {
+        let mut r = radio(&scan::own_rsne());
+        r.next_management = management::DESCRIPTORS - remaining;
+        let mut io = Io::default();
+        let mut s = join(&mut r, &mut io);
+        let retries = (remaining - 2).min(2);
+        for _ in 0..retries {
+            s.wmi_event(&completion(s.pending.unwrap(), 3, false), 1).unwrap();
+        }
+        assert_eq!(s.wmi_event(&completion(s.pending.unwrap(), 3, false), 2), Err(Error::Transport));
+        assert_eq!(u32::from(s.join_check().retries), retries);
+        assert!(!s.linked() && s.pending.is_none());
+        drop(s);
+        assert!(r.next_management < management::DESCRIPTORS);
     }
 }
