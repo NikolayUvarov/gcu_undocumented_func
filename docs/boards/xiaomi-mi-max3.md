@@ -1392,3 +1392,18 @@ Android V12.0.1.0.QEDMIXM reported boot complete at 06:47:28. The
 card was checking then, later mounted. All 1,999 paths and SHA-256
 values matched the previous run at 06:48:22. The probe has no storage
 driver. Android remains the normal boot path.
+
+### Control experiment on QEMU virt, 2026-12-20 UTC
+
+On LEG9 at 627b4f3d0, [test_virt_entry.py](../../tools/nitrogen_probe/test_virt_entry.py)
+ran the same kernel ELF as boot 39 via a separate fixed-address
+virtual loader. QEMU virt, one Cortex-A53, GICv3, virtualization off,
+256 MiB, HVC. The serial log SHA-256 after Python text-mode reading was
+`bfed880ae094968a11912a5d8443072cbabfb2a958aeb9fb2598f934bbc493d6`
+including the final newline printed by the harness. It reports
+ENTERED AT EL1, INIT STARTED, the busy fixture message, an unconfirmed
+trial at five seconds and REBOOT VIA PSCI SYSTEM_RESET. QEMU exited.
+There was no seed or storage. This validates the control experiment,
+not booting the handset. The handset uses SMC and its own memory
+layout. In particular, the virtual loader's addresses are not usable
+as phone addresses.
