@@ -85,8 +85,45 @@ sector_capacity:
     mov     w21, #666
     tbz     w13, #30, ident_stop
     mov     w21, #852
+    /* Let the final OCR response leave the lines idle before requesting R2. */
+    pause_ms
     card_idle ident_stop
-    issue   0, 0x209, 672
+    issue   0, 0x209, 672, sector_r2_failure
+    b       sector_after_r2
+sector_r2_failure:
+    /* A failed R2 has no data phase. Reset only the command path if it alone remains inhibited. */
+    ldr     w13, [x25, #0x24]
+    mov     w6, #0x307
+    and     w6, w6, w13
+    cmp     w6, #1
+    b.ne    ident_stop
+    ldrb    w13, [x25, #0x2f]
+    cbnz    w13, ident_stop
+    mov     w6, #2
+    strb    w6, [x25, #0x2f]
+    dsb     sy
+    mov     w16, #0x100000
+    isb
+    mrs     x17, cntvct_el0
+sector_wait_reset:
+    ldrb    w13, [x25, #0x2f]
+    cbnz    w13, sector_wait_reset_tick
+    ldr     w13, [x25, #0x24]
+    tst     w13, #3
+    b.eq    sector_cmd_recovered
+sector_wait_reset_tick:
+    isb
+    mrs     x19, cntvct_el0
+    sub     x19, x19, x17
+    cmp     x19, x20
+    b.hs    ident_stop
+    subs    w16, w16, #1
+    b.ne    sector_wait_reset
+    b       ident_stop
+sector_cmd_recovered:
+    add     w21, w21, #192
+    b       ident_stop
+sector_after_r2:
     mov     w21, #690
     card_idle ident_stop
     issue   0, 0x31a, 696

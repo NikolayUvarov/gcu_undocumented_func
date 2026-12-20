@@ -601,16 +601,22 @@ and [host voltages](https://github.com/torvalds/linux/blob/v6.12/include/linux/m
 Bus failure codes remain as for --sdc2-powered. 84 requires both
 MBR checks, transfer completion and restoration. 66 lacks the off
 event. 90 covers early commands, 96 a sector status restore error,
-102 other early or cleanup failures. 168 means unconfirmed block
-configuration restore. For 180–438 add 420 to find the stage in
+102 other early or cleanup failures. 186 means unconfirmed block
+configuration restore. For 216–474 add 384 to find the stage in
 sector.inc. At each issue macro add six for timeout status or
-twelve for other command error status to the base code. 378 and
-384 mean the block arrived but the signature or offset differed.
+twelve for other command error status to the base code. 414 and
+420 mean the block arrived but the signature or offset differed.
 
 Allow up to 25 one-millisecond waits for selection. CMD13 must
 report ready for data in the transfer state before CMD17. Leave
 the output running during bounded idle checks. A cleanup inhibit
-gives 108 before CMD55, 114 during CMD55, 120 after CMD55, 126
-around ACMD41, 132 after capacity check, 138 during CMD2, 144
-after CMD2, 150 during CMD3, 156 after RCA and 162 for later or
-unclassified phases. These are indirect timings only.
+gives 126 before CMD55, 132 during CMD55, 138 after CMD55, 144
+around ACMD41, 150 after capacity check, 162 after CMD2, 168
+during CMD3, 174 after RCA, 180 for later or unclassified phases,
+and 192 while evaluating OCR. Only for an R2 error with CMD
+inhibited alone, request CMD reset (0x02 at 0x2f, Linux v6.12
+sdhci_reset_for_reason and sdhci.h) and poll without resetting
+the data path or power. No further commands on this boot. 108
+means recovery after argument/command timeout, 114 after timeout
+status, 120 after other command error. 198, 204 and 210 are the
+same cases with persistent inhibit. All timings are indirect.
