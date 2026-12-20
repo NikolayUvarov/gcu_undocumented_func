@@ -481,3 +481,10 @@ open until the handset joins and exchanges traffic over the air.
 B105 associated with the access point, then stopped before key exchange.
 Require the firmware confirmation status in addition to its matching
 peer and interface. Check failures without logging frame or key data.
+
+### A106, 2026-12-20 UTC
+
+[The handset](../docs/boards/poco-c40-wifi.md) confirmed both keys
+and stopped on a third ID for the same peer before the final reply.
+Cover all 11-bit IDs, strict matching, late IDs during TX and full
+removal. No claim of a working link until traffic is observed.

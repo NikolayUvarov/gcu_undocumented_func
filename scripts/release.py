@@ -361,9 +361,21 @@ def manifest_commit(text):
     return None
 
 
+def require_release(*directories):
+    try:
+        sm.require_release(*directories)
+    except ValueError as error:
+        raise ReleaseError(str(error)) from error
+
+
 def stage(version, out, volumes, boot_public=None):
     """Copies each volume's manifest and listed files into `out` as release `version`; checks each volume first. The
     release's COMMIT is the one commit its manifests name (100003-UPD-0053); architectures built from two are refused."""
+    require_release(out, *volumes.values())
+    return _stage(version, out, volumes, boot_public)
+
+
+def _stage(version, out, volumes, boot_public=None):
     if version < 1:
         raise ReleaseError("a version is a positive integer")
     out = Path(out)
@@ -515,6 +527,11 @@ def publish(staged, dest, channel="stable", minimum=None, days=30, seed=None, no
     """Uploads the staged release, then the signed channel file: blobs first, manifests next, the channel last, so a
     reader never finds a channel naming what is not there. Refuses a version not above the channel's, and release keys
     the server's key file does not name or that are fewer than its threshold."""
+    require_release(staged, dest)
+    return _publish(staged, dest, channel, minimum, days, seed, now, upload, root)
+
+
+def _publish(staged, dest, channel="stable", minimum=None, days=30, seed=None, now=None, upload=None, root=None):
     staged, target = Path(staged), upload or destination(dest)
     seeds = [seed] if seed else release_seeds()
     k = server_keys(target, root, now, seeds)
@@ -600,6 +617,11 @@ def bundle(dest, out, channel="stable", arches=None, now=None):
     """Writes OUT, one ZIP of stored entries holding the layout's paths of the key file, the channel, the manifests and signatures it
     names (of `arches`, else all) and the blobs they list, after `check` (751-UPD-0032). The device checks it as any
     source; the archive's own CRCs and dates mean nothing to it. Returns the paths, in the archive's order."""
+    require_release(dest)
+    return _bundle(dest, out, channel, arches, now)
+
+
+def _bundle(dest, out, channel="stable", arches=None, now=None):
     reason = check(dest, channel, now=now)
     if reason:
         raise ReleaseError(reason)
@@ -859,6 +881,7 @@ def write_sums(directory, keys=None, seeds=None):
     """SHA256SUMS of every file in `directory` but the list's own three, names sorted, in sha256sum's form; then
     SHA256SUMS.sig, a signature line of each release seed over it; then KEYS, the key file (`keys`, else the test one).
     Returns the list's bytes."""
+    require_release(directory)
     directory, seeds = Path(directory), seeds or release_seeds()
     if keys is None and seeds != [TEST_RELEASE_SEED]:
         raise ReleaseError("real release keys: name the key file that holds them (--keys FILE, the server's keys/current)")
@@ -926,10 +949,12 @@ def artifacts(version, out, arches, channel="stable", when=None, volumes=None, p
     A, and the update bundle; RELEASE.json, what they were made of; then SHA256SUMS, its signature and KEYS. The channel is published to a
     server of its own in a temporary directory, never to a real one. `volumes` and `payloads` (an arch's files by name)
     stand in for the built tree in tests. Returns the names written."""
+    require_release()
     import make_iso, make_usb_image
     out, when = Path(out), when if when is not None else build_date()
     now = datetime.datetime.fromtimestamp(when, datetime.timezone.utc)
     volumes = volumes or {arch: sm.ROOT / ARCHES[arch] for arch in arches}
+    require_release(*volumes.values())
     payloads = payloads or (lambda arch: make_usb_image.read_payloads(volumes[arch], arch))
     out.mkdir(parents=True, exist_ok=False)
     with tempfile.TemporaryDirectory(prefix=".mind-artifacts-", dir=out.parent) as work:

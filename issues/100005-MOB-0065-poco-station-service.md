@@ -91,3 +91,8 @@ restriction over the catalogue's plan for the four JR510 survey channels
 and for 1 through 14. It checks each channel, passive flag and cap, including
 the world plan. This cannot measure transmit power or verify association.
 The separate country source display is tracked in [NET requests](requests-NET.md).
+
+[Release guard](../scripts/sign_manifest.py#L228) and
+[build selector](../scripts/build_aarch64.sh#L11), 100005-KRN-0427.
+See the [options and private output limits](../docs/boards/poco-c40-bench.md)
+and [host checks](../tests/poco_release_test.py).

@@ -283,11 +283,12 @@ A second USB transfer stages 10 MiB without touching the Live image. The first 6
 
 ### Bounded rescan bench (100005-MOB-0050)
 
-On the integration bench branch only, build with `MIND_POCO_SCAN_BENCH=1 ARCH=aarch64 bash 02_build.sh` for three passive surveys per verified Live start. The ordinary build requests one. The extra requests reuse the same virtual station and DMA grant. Capture the live service log over MIND Link after 20 seconds. Do not use this bench as a landing candidate.
+On the integration bench branch only, build with `MIND_POCO_SCAN_BENCH=1 ARCH=aarch64 bash 02_build.sh --poco-bench` for three passive surveys per verified Live start. The ordinary build requests one. The extra requests reuse the same virtual station and DMA grant. Capture the live service log over MIND Link after 20 seconds. Do not use this bench as a landing candidate.
 
 ## POCO USB Ethernet bench (100005-MOB-0060)
 
-Build the agent branch with `MIND_POCO_USB_NET=1 ARCH=aarch64 ./02_build.sh`.
+Build the agent branch with `MIND_POCO_USB_NET=1 ARCH=aarch64 ./02_build.sh --poco-bench`.
+Use the private volume directory `code_handoff/poco-bench/` as SOURCE.
 On the JR510 device handoff this dedicates the ACM to net.wit instead of the Link
 service for the entire boot. Omit the variable to restore Link. Use a staged Live
 boot with a pinned token-none endpoint. No phone flash or host forwarding rules
@@ -323,7 +324,9 @@ a dedicated removable MIND test card on a trusted bench. Keep the stock Android 
 slot and data partitions out of the test.
 
 Use `sd_releases.py OUT ENDPOINT BASE CANDIDATE` with two clean ARM64 USB network
-build directories. It creates an image, loader, signed test releases 1 and 2 and
+build directories from [the private POCO bench](../../docs/boards/poco-c40-bench.md).
+Keep their markers, clear the build options and use only the built-in test keys.
+It creates an image, loader, signed test releases 1 and 2 and
 a catalog containing only the key file, channel and timestamp. No media is written.
 The test keys are public development fixtures. The owner selects installation with
 `--allow-install` when creating a disposable card for the specific trial.
