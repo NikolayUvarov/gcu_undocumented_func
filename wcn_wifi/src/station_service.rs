@@ -104,6 +104,33 @@ impl Service<'_> {
         keep
     }
 
+    // Give wlan a bounded opportunity to withdraw its route. Never poll a failed DMA transport.
+    fn finish_lost(&mut self, down: RadioEvent, modem: &mut impl FnMut() -> bool) {
+        self.pending = Some(event(down, Cause::Lost));
+        self.store.cache.clear();
+        self.wake(0);
+        let start = uptime_ms();
+        while uptime_ms().wrapping_sub(start) < 2500 && modem() {
+            let Ok(msg) = Endpoint::SERVICE.recv_timeout(RECEIVED, 10) else { continue };
+            let mut buf = Zeroizing::new([0u8; fm::REQUEST_MAX]);
+            let (req, call) = match fm::decode(&msg, RECEIVED, &mut *buf) {
+                Ok(decoded) => decoded,
+                Err(reason) => {
+                    if msg.is_call { let _ = wire::reject(reason); }
+                    continue;
+                }
+            };
+            if matches!(req, Request::Event) {
+                if fm::reply_event(call, self.pending.as_ref().ok_or(Error::Empty)).is_ok() {
+                    mind::println!("[WCN_WIFI] W8: LINK DOWN DELIVERED");
+                    return;
+                }
+            } else {
+                self.dispatch(call, req, 0, None);
+            }
+        }
+    }
+
     fn connected(&mut self, session: &mut Station, modem: &mut impl FnMut() -> bool) -> bool {
         self.cause = Cause::Lost;
         let mut stage = session.stage();
@@ -286,6 +313,7 @@ pub fn run(startup: &mut Startup, ce: &mut CeDevice, store: &mut Storage, paired
                         mind::println!("[WCN_WIFI] W8: {:?}", dev.map_check());
                     }
                     mind::println!("[WCN_WIFI] W8: {} FAILED, RESET REQUIRED", dev.stage());
+                    if let Some(down) = radio.terminal_event() { service.finish_lost(down, &mut modem); }
                     return;
                 }
             }

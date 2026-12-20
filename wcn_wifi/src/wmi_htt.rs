@@ -650,6 +650,15 @@ impl WcnRadio {
 
     pub fn heard(&self) -> &[HeardBss] { &self.heard[..self.heard_count] }
 
+    // Skip any undelivered successes after a fatal transport error.
+    pub fn terminal_event(&mut self) -> Option<RadioEvent> {
+        if self.ready { return None; }
+        while let Some(e) = self.pop_event() {
+            if matches!(e, RadioEvent::LinkDown { .. }) { return Some(e); }
+        }
+        None
+    }
+
     pub fn pop_event(&mut self) -> Option<RadioEvent> {
         if self.ev_head == self.ev_tail { return None; }
         let ev = self.events[self.ev_head].take();

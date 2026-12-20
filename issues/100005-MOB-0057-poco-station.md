@@ -502,3 +502,9 @@ B109 confirmed through USB. Its authentication request completed
 but there was no matching response. The next scan received a late
 deletion notification. Bound the response wait and correlate one
 delete before or after STOP. [Trace](../docs/boards/poco-c40-wifi.md#b109-missing-authentication-response-and-late-delete-2026-12-20-utc).
+
+[A110 on this handset](../docs/boards/poco-c40-wifi.md#a110-association-dhcp-and-a-stale-route-2026-12-20-utc)
+passed key confirmation and Wi-Fi DHCP. The radio stopped at 54.279 s
+and no loss reached netstack. Track the precise receive validation
+step and drain one final loss event without using the failed DMA path.
+Independent provider-death handling is requested from [NET](requests-NET.md#loss-of-a-joined-fullmac-provider-on-poco-a110-mob-2026-12-20).
