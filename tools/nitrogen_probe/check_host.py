@@ -711,6 +711,12 @@ class BusModel(ReaderModel, RunningModel):
             before = regs.copy()
 
         def access(offset, width, val, clock):
+            if sector is not None and offset == 0x2f and val is not None:
+                self.assertEqual((clock, width, val, issued[-1], regs[0x24]), (5, 1, 2, 2, high | 1))
+                self.reset_count += 1
+                if not self.stuck:
+                    regs[0x24] = high
+                return
             if sector is not None and sector.handles(offset):
                 self.assertEqual((clock, requests, replies), (5, [13], [5]))
                 return sector.access(offset, width, val, regs, issued)
@@ -781,6 +787,9 @@ class BusModel(ReaderModel, RunningModel):
         self.assertEqual(issued, commands or [])
         self.assertEqual(requests, [13, 0] if request else [])
         self.assertEqual(replies, list(acks))
+        if sector is not None and (sector.stuck or sector.r2_busy == 2):
+            self.assertEqual(regs[0x24], high | sector.r2_busy)
+            before[0x24] |= sector.r2_busy
         self.assertEqual(regs, before)
         return pulses
 
@@ -879,6 +888,9 @@ class SectorTest(BusModel):
             2: (0x209, 0), 3: (0x31a, 0), 7: (0x71a, 0xabcd0000), 13: (0xd1a, 0xabcd0000),
             17: (0x113a, 0)
         }[cmd])
+        if cmd == 2 and self.r2 is not None:
+            regs[0x24] |= self.r2_busy
+            return self.r2
         if cmd == 17:
             self.assertEqual([regs[i] for i in (4, 6, 12, 0x2e)], [512, 1, 16, 14])
             if self.data == 0x21:
@@ -893,7 +905,8 @@ class SectorTest(BusModel):
         return self.answers[cmd]
 
     def sector(self, code, count=9, words=0, busy=0, data=0x21, finish=2, initial=None, inhibit=False,
-               answers=None, signature=0xaa55, lba=2048):
+               answers=None, signature=0xaa55, lba=2048, r2=None, r2_busy=1, stuck=False):
+        self.r2, self.r2_busy, self.stuck, self.reset_count = r2, r2_busy, stuck, 0
         self.mbr = bytearray(512)
         self.mbr[454:458] = lba.to_bytes(4, 'little')
         self.mbr[510:] = signature.to_bytes(2, 'little')
@@ -903,37 +916,44 @@ class SectorTest(BusModel):
         commands = self.sequence[:2] + [55, 41] * busy + self.sequence[2:count]
         self.bus(code, commands=commands, sector=self, initial=initial, inhibit=inhibit)
         self.assertEqual(self.words, words)
+        self.assertEqual(self.reset_count, int(r2 is not None and r2_busy == 1))
+
+    def test_cmd2_recovery(self):
+        for delta, event in [(0, 0), (6, 0x18000), (12, 0x28000)]:
+            self.sector(108 + delta, count=5, r2=event)
+            self.sector(198 + delta, count=5, r2=event, stuck=True)
+        self.sector(198, count=5, r2=0, r2_busy=2)
 
     def test_read_one_sector(self):
         self.sector(84, words=128)
         self.sector(84, busy=3, words=128)
 
     def test_signature_and_partition(self):
-        self.sector(378, words=128, signature=0x55aa)
-        self.sector(384, words=128, lba=0x10800)
-        self.sector(384, words=128, lba=0)
+        self.sector(414, words=128, signature=0x55aa)
+        self.sector(420, words=128, lba=0x10800)
+        self.sector(420, words=128, lba=0)
 
     def test_command_and_voltage_refusals(self):
         for off, value in [(0x28, 2), (0x28, 32), (12, 1), (0x3e, 0x1000)]:
-            self.sector(180, count=2, initial={off: value})
-        for code, count, cmd, value in [(90, 2, 8, 0), (210, 3, 55, 0), (234, 4, 41, 0xc1000000),
-                                        (234, 4, 41, 0xc1020000), (246, 4, 41, 0x80020000),
-                                        (294, 6, 3, 1), (318, 7, 7, 0x400000)]:
+            self.sector(216, count=2, initial={off: value})
+        for code, count, cmd, value in [(90, 2, 8, 0), (246, 3, 55, 0), (270, 4, 41, 0xc1000000),
+                                        (270, 4, 41, 0xc1020000), (282, 4, 41, 0x80020000),
+                                        (330, 6, 3, 1), (354, 7, 7, 0x400000)]:
             self.sector(code, count=count, answers={cmd: value})
 
     def test_status_and_cleanup(self):
-        self.sector(120, count=3, inhibit=3)
-        self.sector(132, count=4, inhibit=4)
-        self.sector(144, count=5, inhibit=5)
-        self.sector(156, count=6, inhibit=6)
-        self.sector(162, count=7, inhibit=7)
-        self.sector(420, count=8, answers={13: 0x700})
+        self.sector(138, count=3, inhibit=3)
+        self.sector(150, count=4, inhibit=4)
+        self.sector(162, count=5, inhibit=5)
+        self.sector(174, count=6, inhibit=6)
+        self.sector(180, count=7, inhibit=7)
+        self.sector(456, count=8, answers={13: 0x700})
 
     def test_data_error_timeout_and_crc(self):
-        self.sector(336, data=0x18000)
-        self.sector(354, data=1)
-        self.sector(366, words=128, finish=0)
-        self.sector(366, words=128, finish=0x208000)
+        self.sector(372, data=0x18000)
+        self.sector(390, data=1)
+        self.sector(402, words=128, finish=0)
+        self.sector(402, words=128, finish=0x208000)
 
 
 class IdentifyTest(ReaderModel, RunningModel):

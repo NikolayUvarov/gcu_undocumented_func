@@ -1151,3 +1151,17 @@ to 359.559). This fits 354 s, inhibit at cleanup before CMD7. The
 code does not distinguish a slow completion from a protocol error.
 CMD13 and CMD17 are unreachable on this path. Add a bounded idle
 wait before each command and retain the precise stage on failure.
+
+### Thirty-second RAM boot, idle polling (2026-12-20 UTC)
+
+On LEG9 0a35d3b90 passed 66 model cases, five on the unpacked
+executable and seven wrapper/QEMU tests. Temporary --sdc2-sector
+image SHA-256
+`1715783e3a1a219025dfeddaf1a8de294bebbb6f57faf481bceda1d6877439b1`.
+The request at 00:06:04.082 got OKAY at 00:06:04.218. Android
+mounted the card by 00:09:04. The 1,985 paths and hashes matched
+at 00:09:55. Seven estimates gave 143.147 s (143.136 to 143.164).
+This fits the 138 s inhibit group, after a compatible high-capacity
+OCR and before the post-CMD2 idle check. The group also includes
+a rejected OCR or missing CCS with an inhibit. Do not infer the
+CID was read. Separate these outcomes before interpreting CMD2.
