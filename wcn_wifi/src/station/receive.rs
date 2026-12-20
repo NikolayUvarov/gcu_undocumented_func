@@ -68,19 +68,29 @@ impl Station<'_> {
     }
 
     fn batch(&mut self, payload: &[u8], random: &[u8; 32], now: u64) -> Result<(), Error> {
-        let items = rx_ring::items(payload).ok_or(Error::Transport)?;
+        let items = rx_ring::checked_items(payload).map_err(|why| {
+            self.note(why, payload.len(), None);
+            Error::Transport
+        })?;
         let id = u16::from_le_bytes([payload[2], payload[3]]);
         let peer = self.io.peer_id(id);
         let pool = self.io.pool();
         let mut posted = self.radio.posted_rx;
         if !self.radio.station_pool(pool) || pool.load(POOL_SIZE) as usize != posted {
+            self.note("RX INDEX", payload.len(), None);
             return Err(Error::Transport);
         }
         let mut taken = 0;
         let mut deliver = 0u128;
         let mut flags = [0; rx_ring::SLOTS];
         for (i, item) in items.clone().enumerate() {
-            let record = rx_ring::completed(pool, item, &mut taken).ok_or(Error::Transport)?;
+            let record = match rx_ring::checked_slot(pool, item, &mut taken) {
+                Ok(record) => record,
+                Err(why) => {
+                    self.note(why, payload.len(), None);
+                    return Err(Error::Transport);
+                }
+            };
             if peer && record.ethernet && item[10] & 1 == 0 {
                 deliver |= 1u128 << i;
                 flags[i] = record.attention;
@@ -88,9 +98,15 @@ impl Station<'_> {
         }
         let mut processed = 0;
         for (i, item) in items.enumerate() {
-            let record = rx_ring::completed(self.io.pool(), item, &mut processed).ok_or(Error::Transport)?;
+            let record = rx_ring::checked_slot(self.io.pool(), item, &mut processed).map_err(|why| {
+                self.note(why, payload.len(), None);
+                Error::Transport
+            })?;
             if deliver & (1u128 << i) != 0 {
-                if !record.ethernet || record.attention != flags[i] { return Err(Error::Transport); }
+                if !record.ethernet || record.attention != flags[i] {
+                    self.note("RX CHANGED", payload.len(), None);
+                    return Err(Error::Transport);
+                }
                 self.msdu(record, random, now)?;
             }
         }

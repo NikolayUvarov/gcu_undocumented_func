@@ -939,3 +939,52 @@ fn no_response_never_spends_reserved_association_id_or_restarts_the_join_deadlin
         assert!(s.radio.ready);
     }
 }
+
+#[test]
+fn fatal_rx_keeps_one_loss_event_and_records_only_the_failed_check() {
+    use wmi::rx_ring::RX_BASE;
+    for why in ["RX OFFLOAD", "RX FRAGMENT", "RX RESERVED", "RX VDEV", "RX PADDING",
+                "RX EMPTY", "RX SIZE", "RX INCOMPLETE", "RX INDEX", "RX DUPLICATE", "RX RANGE", "RX ALIGN"] {
+        let mut r = radio(&scan::own_rsne());
+        let mut io = Io::default();
+        let mut s = join(&mut r, &mut io);
+        associate(&mut s);
+        let mut pkt = indication(&mut s, &ethernet(&[0; 64]), 0);
+        let at = RX_BASE + 3 * wmi::BUF;
+        match why {
+            "RX OFFLOAD" => pkt[1] = 32,
+            "RX FRAGMENT" => pkt[1] = 64,
+            "RX RESERVED" => pkt[5] = 1,
+            "RX VDEV" => pkt[4] = 1,
+            "RX PADDING" => pkt[19] = 1,
+            "RX EMPTY" => pkt[16..18].fill(0),
+            "RX SIZE" => pkt[16..18].fill(255),
+            "RX INCOMPLETE" => s.io.pool().store(at + 4, 0),
+            "RX INDEX" => s.io.pool().store(wmi::POOL_SIZE, 2),
+            "RX DUPLICATE" => { pkt[6] = 2; pkt.extend_from_within(8..); }
+            "RX RANGE" => pkt[8..16].fill(0),
+            "RX ALIGN" => pkt[8] = 1,
+            _ => unreachable!(),
+        }
+        assert_eq!(s.htt_event(&pkt, &[5; 32], 4), Err(Error::Transport));
+        assert_eq!(s.join_check().step, why);
+        assert!(!s.radio.ready && !s.linked());
+        assert_eq!(s.radio.terminal_event(), Some(RadioEvent::LinkDown { bssid: BSSID, channel: 8, reason: 0 }));
+        assert_eq!(s.radio.terminal_event(), None);
+    }
+}
+
+#[test]
+fn terminal_event_never_publishes_old_success_or_drains_a_healthy_radio() {
+    let mut r = radio(&scan::own_rsne());
+    let up = RadioEvent::LinkUp { bssid: BSSID, channel: 8 };
+    r.push_event(up);
+    assert_eq!(r.terminal_event(), None);
+    assert_eq!(r.pop_event(), Some(up));
+    r.push_event(up);
+    let down = RadioEvent::LinkDown { bssid: BSSID, channel: 8, reason: 0 };
+    r.push_event(down);
+    r.transport_failed();
+    assert_eq!(r.terminal_event(), Some(down));
+    assert_eq!(r.pop_event(), None);
+}
