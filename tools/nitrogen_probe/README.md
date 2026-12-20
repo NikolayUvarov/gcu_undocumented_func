@@ -844,3 +844,25 @@ A trap can reset immediately. A read may still stall the interconnect.
 This does not establish delivery of interrupts. The host models the
 system register reads, supplies read-only controller pages and checks
 every address and width, including the termination cases.
+
+### Virtual timer comparator
+
+Build with `--compare` and run `test_translation.py IMAGE SHA256 --compare`
+on the same host. Keep DAIF masked and arm only a disabled comparator
+with IMASK set. Test two 10 ms intervals, checking that the status is
+clear immediately after each arm and asserted within four intervals.
+Stop after at most two million polls per attempt. Disable and restore
+the original compare value and control bits before the delay.
+
+| Seconds | Observation |
+|---|---|
+| 12 | Both masked intervals and restoration matched |
+| 24 | Earlier checks rejected the environment |
+| 36 | Timer already enabled, left untouched |
+| 48 | Frequency out of range, left untouched |
+| 60 | Wrong immediate status |
+| 72 | No timely expiration |
+| 84 | Restore mismatch |
+
+The GIC is untouched and the CPU does not take the interrupt. See
+the [kernel's timer setup](../../kernel/src/arch/aarch64/interrupts.rs).

@@ -1430,3 +1430,20 @@ data used non-cacheable memory. No timer interrupt or kernel entry
 was attempted. At 07:00:49 Android reported boot complete with
 the card still checking. After mount, all 1,999 hashes and paths
 matched the previous run at 07:01:43.
+
+### Forty-first RAM boot, GIC readiness (2026-12-20 UTC)
+
+On LEG9 at 927e89ac2, [test_interrupt.py](../../tools/nitrogen_probe/test_interrupt.py)
+passed 12 modeled cases. All controller pages were read-only and
+the checks covered access sizes, addresses and stopping at the
+region boundary without a Last indication. The 20 KiB image had SHA-256
+`98cc0db560b6dccd90f3e91c05fc4c22720407c89df023c180ca8af4c86f6522`.
+
+START 07:05:05.724, OKAY 07:05:05.862, SENT 07:05:05.864. The
+median was 15.775 s (15.766 to 15.796). This is consistent with
+the 12 s path for a boot CPU with affinity zero, CPU interface
+feature and nonzero counter frequency, a distributor reporting
+SPIs, a matching frame without the sleep flags and SRE enabled.
+No GIC registers were written. No interrupt delivery was tested.
+Android boot was complete by 07:05:56. After mount all 1,999 paths
+and hashes matched at 07:06:50.
