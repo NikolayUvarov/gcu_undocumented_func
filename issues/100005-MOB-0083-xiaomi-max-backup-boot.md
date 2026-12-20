@@ -1,6 +1,6 @@
 # 100005-MOB-0083 — Preserve the Xiaomi Mi Max 3 installation and assess removable boot
 
-**Type:** hardware research · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-19) · **Blocked by:** runtime memory map, MIND handoff and removable boot · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
+**Type:** hardware research · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-19) · **Blocked by:** [PRT RAM handoff review](requests-PRT.md#mi-max-3-ram-handoff-review-mob-2026-12-20-utc), MIND entry and removable boot · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
 
 ## Problem
 
@@ -274,6 +274,17 @@ from the probe, boot partition changes, or MIND entry. Next establish
 the actual memory reservations and loader contract for a RAM trial.
 Leave Android the default. Do not offer MIND in the helper until a
 verified payload exists.
+
+### Board description, 2026-12-20 UTC
+
+[Boots 35–36](../docs/boards/xiaomi-mi-max3.md) used the MIND FDT
+parser in a standalone applet. The timings fit EL1 with memory
+covering the test payload. The minimal tree lacks fixed reservations
+and GIC. The supplied board tree retains the expected GIC, timer,
+eight CPU IDs and nine fixed exclusions by timing. Neither exercises
+the hardware. All 1,985 paths and hashes matched after each return.
+PRT review requested for the loader contract. Keep the dynamic
+allocations unresolved and avoid using pages outside the payload.
 
 ## Related
 
