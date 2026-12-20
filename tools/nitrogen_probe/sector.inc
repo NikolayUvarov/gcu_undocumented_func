@@ -1,4 +1,4 @@
-/* Read sector zero only, at the inherited high IO level, one-bit PIO. */
+/* Check the MBR and the first exFAT boot sector, at the inherited high IO level, one-bit PIO. */
     mov     w21, #600
     ldrb    w13, [x25, #0x28]
     tst     w13, #2
@@ -165,6 +165,7 @@ sector_selected:
     bfi     x4, x13, #32, #16
     ldrb    w13, [x25, #0x2e]
     bfi     x4, x13, #48, #8
+sector_configure:
     mov     w21, #744
     mov     w6, #14
     strb    w6, [x25, #0x2e]
@@ -188,7 +189,12 @@ sector_selected:
     cmp     w13, #14
     b.ne    sector_restore
     card_idle sector_restore
+    tbnz    x4, #56, sector_volume
     issue   0, 0x113a, 750, sector_restore
+    b       sector_data
+sector_volume:
+    issue   2048, 0x113a, 750, sector_restore
+sector_data:
     mov     w21, #768
     check_r1 sector_restore
 
@@ -217,6 +223,7 @@ sector_selected:
     mov     w21, #780
     ldr     w13, [x25, #0x24]
     tbz     w13, #11, sector_restore
+    tbnz    x4, #56, volume_start
     /* Word 113 ends with LBA bits 15:0. Word 114 starts with bits 31:16. */
     mov     w2, wzr
     mov     w15, wzr
@@ -231,6 +238,35 @@ sector_fifo:
 2:  add     w2, w2, #1
     cmp     w2, #128
     b.lo    sector_fifo
+    b       sector_complete
+volume_start:
+    /* Accumulate mismatches without stopping a PIO block part way. */
+    mov     w2, wzr
+    mov     w15, wzr
+    .macro match_word index, low, high, mask=0
+    cmp     w2, #\index
+    b.ne    1f
+    mov     w6, #\low
+    movk    w6, #\high, lsl #16
+    eor     w6, w13, w6
+    .if \mask
+    and     w6, w6, #\mask
+    .endif
+    orr     w15, w15, w6
+1:
+    .endm
+volume_fifo:
+    ldr     w13, [x25, #0x20]
+    match_word 0, 0, 0x4500, 0xff000000
+    match_word 1, 0x4658, 0x5441
+    match_word 2, 0x2020, 0x20, 0xffffff
+    match_word 16, 2048, 0
+    match_word 17, 0, 0
+    match_word 27, 0x709, 0, 0xffff
+    add     w2, w2, #1
+    cmp     w2, #128
+    b.lo    volume_fifo
+sector_complete:
     mov     w21, #786
     lsr     w2, w13, #16
     data_event 1
@@ -250,9 +286,15 @@ sector_end:
     mov     w6, #0xaa55
     cmp     w2, w6
     b.ne    sector_restore
+    tbnz    x4, #56, volume_checked
     mov     w21, #804
     cmp     w15, #2048
     b.ne    sector_restore
+    orr     x4, x4, #(1 << 56)
+    b       sector_configure
+volume_checked:
+    mov     w21, #888
+    cbnz    w15, sector_restore
     mov     w21, #810
 sector_restore:
     ubfx    x6, x4, #32, #16

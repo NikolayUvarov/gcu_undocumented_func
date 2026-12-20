@@ -573,7 +573,7 @@ timed out. For 102–156 subtract 66 for the command phase with a
 persistent inhibit. For 162–234 subtract 150 for the corresponding
 plain command result. All timing observations are indirect.
 
-### Single removable sector, no writes
+### Two fixed removable sectors, no writes
 
 `--sdc2-sector` is limited to the backed-up high-capacity SD card
 on nitrogen. Keep the same verified bus handshake, echo, idle lines
@@ -582,11 +582,14 @@ a nonempty receive buffer. Poll CMD55 and ACMD41 at most 160 times
 after a 10 ms pause per pair. Request only the matching 2.9–3.0 V
 window with high capacity support. Reject low voltage signalling
 and byte addressing. CMD2, CMD3 and CMD7 address and select the
-card. No CID or RCA is reported. The only data command is CMD17
-at argument zero with single-block 512-byte PIO read mode. Consume
-128 words and require the transfer complete event without errors.
-Compare only the 0xaa55 signature and the unaligned first partition
-LBA against the PC reader's one MiB offset. No internal disk access,
+card. No CID or RCA is reported. The only data commands are CMD17
+at LBA 0 and, after validating the signature and first partition
+start, CMD17 at the fixed LBA 2048. Consume 128 words per block and
+require each transfer complete event without errors. Compare the
+exFAT name, partition offset, byte and cluster shifts, and 0xaa55
+signature against the PC reader's geometry. See the
+[exFAT specification §3.1](https://learn.microsoft.com/en-us/windows/win32/fileio/exfat-specification)
+for field offsets. No internal disk access,
 card writes or data capture. Restore block fields, mode and timeout
 before command and bus cleanup. This is a disposable RAM diagnostic,
 not a filesystem, a loader or a check of every MBR byte.
@@ -598,14 +601,13 @@ Hardware facts also from Linux v6.12
 and [host voltages](https://github.com/torvalds/linux/blob/v6.12/include/linux/mmc/host.h)
 (GPL-2.0 family). No reference implementation is embedded.
 
-Bus failure codes remain as for --sdc2-powered. 84 requires both
-MBR checks, transfer completion and restoration. 66 lacks the off
-event. 90 covers early commands, 96 a sector status restore error,
+Bus failure codes remain as for --sdc2-powered. 60 requires both
+MBR and exFAT checks, transfer completion and restoration. 66 lacks
+the off event. 84 means an exFAT name or geometry mismatch. 90 covers early commands, 96 a sector status restore error,
 102 other early or cleanup failures. 186 means unconfirmed block
 configuration restore. For 216–474 add 384 to find the stage in
 sector.inc. At each issue macro add six for timeout status or
-twelve for other command error status to the base code. 414 and
-420 mean the block arrived but the signature or offset differed.
+twelve for other command error status to the base code. 414 means a bad signature on either block. 420 is an MBR offset mismatch.
 
 Allow up to 25 one-millisecond waits for selection. CMD13 must
 report ready for data in the transfer state before CMD17. Leave

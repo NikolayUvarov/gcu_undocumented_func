@@ -1165,3 +1165,21 @@ This fits the 138 s inhibit group, after a compatible high-capacity
 OCR and before the post-CMD2 idle check. The group also includes
 a rejected OCR or missing CCS with an inhibit. Do not infer the
 CID was read. Separate these outcomes before interpreting CMD2.
+
+### Thirty-third RAM boot, first MBR match (2026-12-20 UTC)
+
+The first model run missed a reset readback in its allowlist. After
+including the read, 13ebf1b6f passed 67 register cases, six repeated
+on the unpacked executable, and seven wrapper/QEMU tests on LEG9.
+Temporary --sdc2-sector image SHA-256
+`10b3fc3be5c176b02370d262df86c35ccfe8e82593dc5e7d4880bb4d4e139d31`.
+The request at 00:13:53.360 got OKAY at 00:13:53.496. Android mounted
+the card by 00:15:59. All 1,985 paths and hashes matched at 00:16:50.
+Seven guest-to-kernel estimates gave 88.835 s (88.826 to 88.836).
+This fits 84 s. The path requires matching high-capacity OCR, selection,
+ready status, 128 FIFO reads for CMD17 at LBA 0, a clean completion,
+the 0xaa55 word and LBA 2048 at offset 454, then cleanup. This agrees
+with the PC reader's 1 MiB offset. The new pause before CMD2 is one
+possible explanation. The command-only reset path exits without a
+read and cannot account for the match. Timing is indirect, not a dump
+or a comparison of every byte. No MIND entry has been tested.

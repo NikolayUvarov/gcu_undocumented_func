@@ -171,14 +171,17 @@ bus_after_cmd:
     b.eq    bus_disable
     mov     w21, #384
     b       bus_disable
-1:  cmp     w6, #864
+1:  mov     w21, #264
+    cmp     w6, #810
+    b.eq    bus_disable
+    mov     w21, #288
+    cmp     w6, #888
+    b.eq    bus_disable
+    cmp     w6, #864
     b.lo    2f
     sub     w21, w6, #552
     b       bus_disable
-2:  mov     w21, #288
-    cmp     w6, #810
-    b.eq    bus_disable
-    mov     w21, #390
+2:  mov     w21, #390
     cmp     w6, #816
     b.eq    bus_disable
     sub     w21, w6, #180
@@ -219,10 +222,14 @@ bus_disable:
     b.ne    bus_dirty
     b       bus_check
 bus_no_off:
+    .ifdef SDC2_SECTOR
+    cmp     w21, #264
+    .else
     .ifdef SDC2_POWERED
     cmp     w21, #288
     .else
     cmp     w21, #264
+    .endif
     .endif
     b.ne    bus_check
     mov     w21, #270

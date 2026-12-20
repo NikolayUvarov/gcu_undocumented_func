@@ -864,9 +864,9 @@ class SectorTest(BusModel):
         if off == 0x20:
             self.assertEqual((width, val, issued[-1]), (4, None, 17))
             self.assertTrue(regs[0x24] & 0x800)
-            self.assertLess(self.words, 128)
+            self.assertLess(self.words, 256)
             self.words += 1
-            if self.words == 128:
+            if self.words in (128, 256):
                 regs[0x24] &= ~0x800
                 regs[0x30] |= self.finish
             return int.from_bytes(self.mbr[4 * self.words - 4:4 * self.words], 'little')
@@ -886,7 +886,7 @@ class SectorTest(BusModel):
         self.assertEqual((val, regs[8]), {
             0: (0, 0), 8: (0x81a, 0x1aa), 55: (0x371a, 0), 41: (0x2902, 0x40020000),
             2: (0x209, 0), 3: (0x31a, 0), 7: (0x71a, 0xabcd0000), 13: (0xd1a, 0xabcd0000),
-            17: (0x113a, 0)
+            17: (0x113a, 2048 if self.words == 128 else 0)
         }[cmd])
         if cmd == 2 and self.r2 is not None:
             regs[0x24] |= self.r2_busy
@@ -905,15 +905,25 @@ class SectorTest(BusModel):
         return self.answers[cmd]
 
     def sector(self, code, count=9, words=0, busy=0, data=0x21, finish=2, initial=None, inhibit=False,
-               answers=None, signature=0xaa55, lba=2048, r2=None, r2_busy=1, stuck=False):
+               answers=None, signature=0xaa55, lba=2048, corrupt=None, r2=None, r2_busy=1, stuck=False):
         self.r2, self.r2_busy, self.stuck, self.reset_count = r2, r2_busy, stuck, 0
         self.mbr = bytearray(512)
         self.mbr[454:458] = lba.to_bytes(4, 'little')
         self.mbr[510:] = signature.to_bytes(2, 'little')
+        vol = bytearray(512)
+        vol[3:11] = b'EXFAT   '
+        vol[64:72] = (2048).to_bytes(8, 'little')
+        vol[108:110] = bytes([9, 7])
+        vol[510:] = b'\x55\xaa'
+        if corrupt is not None:
+            vol[corrupt] ^= 1
+        self.mbr.extend(vol)
         self.answers = {8: 0x1aa, 55: 32, 41: 0xc0ff8000, 3: 0xabcd0000, 7: 0x700, 13: 0x900, 17: 0x900}
         self.answers.update(answers or {})
         self.words, self.busy, self.data, self.finish = 0, busy, data, finish
         commands = self.sequence[:2] + [55, 41] * busy + self.sequence[2:count]
+        if words == 256:
+            commands.append(17)
         self.bus(code, commands=commands, sector=self, initial=initial, inhibit=inhibit)
         self.assertEqual(self.words, words)
         self.assertEqual(self.reset_count, int(r2 is not None and r2_busy == 1))
@@ -925,8 +935,13 @@ class SectorTest(BusModel):
         self.sector(198, count=5, r2=0, r2_busy=2)
 
     def test_read_one_sector(self):
-        self.sector(84, words=128)
-        self.sector(84, busy=3, words=128)
+        self.sector(60, words=256)
+        self.sector(60, busy=3, words=256)
+
+    def test_volume(self):
+        for off in (3, 4, 7, 8, 10, 64, 67, 68, 71, 108, 109):
+            self.sector(84, words=256, corrupt=off)
+        self.sector(414, words=256, corrupt=511)
 
     def test_signature_and_partition(self):
         self.sector(414, words=128, signature=0x55aa)
