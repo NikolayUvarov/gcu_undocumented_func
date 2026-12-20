@@ -399,6 +399,21 @@ back; GPT and EFI unchanged, `UOVNEXT.BIN` 512 zero bytes, Ubuntu's services run
   - Its switch-off was not seen on the air. Whether he switched it, and which device, is asked.
   - p3 was restored from the copy (`1f78fdc4…`, the original region `2f58b4fc…`); GPT and EFI unchanged, `UOVNEXT.BIN`
     zero, Ubuntu's services active.
+- **The router attempt (2026-12-20 06:02–12:00 UTC).** The maintainer chose to power off the whole router serving both
+  networks.
+  - A boot joined the 5 GHz network at 12.6 s and logged the gateway every 5 s for 6.5 h. Effector ran over Wi-Fi.
+  - One outage was seen, 10:53:17–10:54:10 UTC (53 s): the gateway 192.168.2.1 stopped answering.
+    - Effector's TCP session closed after 5 s with nothing acknowledged, and three TLS reconnects timed out.
+    - Effector reconnected over Wi-Fi by itself 0.14 s after the gateway answered again.
+  - **The Wi-Fi link never dropped.**
+    - No LINK DOWN; the station stayed on the same access point.
+    - Card 2 kept receiving frames (143 during the outage), and so did the wired card.
+    - No rescan, no new DHCP, no fallback to the 2.4 GHz network.
+    - So the access point and the LAN stayed up, and only the gateway went away. Whether that was his power-off is
+      asked.
+  - Four single-ping misses of under 5 s in the 6.5 h.
+  - p3 restored and verified as before.
+  - **Recovery after the access point itself goes away is still not seen.**
 
 **(d) A start that joins by itself:** each of the three boots joined from the board's files at start, without LEG9.
 A MIND-to-MIND restart was not made: a one-shot bench boot returns to Ubuntu.
