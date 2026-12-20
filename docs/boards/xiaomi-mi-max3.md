@@ -2,9 +2,10 @@
 
 [100005-MOB-0083](../../issues/100005-MOB-0083-xiaomi-max-backup-boot.md)
 covers preservation of Android and evaluation as an AArch64 target.
-The RAM diagnostic has timing evidence of two fixed SDCC2 sector
-reads (boots 33 and 34). Android remains the default. There is no
-verified MIND boot on this handset.
+RAM diagnostics have timing evidence of SDCC2 MBR and exFAT reads
+(boots 33–34) and the independent board tree reaching the MIND
+parser at EL1 (boot 36). Android remains the default. There is
+no verified MIND boot on this handset.
 
 ## Read-only observations, 2026-12-19
 
@@ -203,8 +204,8 @@ The [RAM timer](../../tools/nitrogen_probe/README.md) uses the
 [arm64 entry protocol](https://docs.kernel.org/arch/arm64/booting.html),
 [Android boot header](https://source.android.com/docs/core/architecture/bootloader/boot-image-header)
 and [Arm PSCI](https://developer.arm.com/documentation/den0022/latest/).
-The minimal tree is independently written. Loader changes to it have
-not been inspected.
+The minimal tree is independently written. Boots 35–36 below classify the loader handoff
+without exporting its contents.
 
 ### One-time RAM entry, 2026-12-19
 
@@ -1268,3 +1269,27 @@ describes distributor 0x17a00000 length 0x10000 and redistributors
 0x17b00000 length 0x100000. The third interrupt in /soc/timer is PPI 3.
 The independent probe only describes these facts, checks parser results
 and stays inside its own Image. It has no allocator or hardware driver.
+
+### Thirty-sixth RAM boot, board description (2026-12-20 UTC)
+
+The first attempt to link the full board reader produced static
+pointer tables. The linker rejected that image. Use the shared
+tree, CPU and reservation walkers with direct field checks for
+this diagnostic. The emulator instruction budget for this larger
+tree was initially too small. The first CPU fault fixture also
+renamed the PSCI node, making the method test unreachable. After
+isolating the fixture, LEG9 4b7f5cde9 passed 68 SDCC model cases,
+six handoff tests including relocation and QEMU (42.002 s) and
+seven wrapper/QEMU tests. Temporary --board-tree image SHA-256
+`330c9ece58617d8c63749d40018bb82f6d738bf3ab6cebc73fcdfa71888e491f`.
+
+The 00:38:52.354 request got OKAY at 00:38:52.487. Android mounted
+the card by 00:41:34. At 00:42:26 all 1,985 paths and SHA-256
+hashes matched. Seven estimates gave 124.064 s (124.047 to 124.072).
+This fits 120 s, the EL1 path with the expected GIC ranges, timer
+PPI, SMC method, eight CPU IDs and nine fixed exclusions in the
+tree. The probe supplied those entries. The result suggests they
+survived the ABL handoff, not that the bootloader discovered them
+or that the devices work. The probe did not access those ranges.
+The tree does not resolve the five dynamic allocations. No other
+core was started. No MIND kernel, EFI or independent boot yet.

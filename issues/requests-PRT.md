@@ -30,3 +30,21 @@ service. The paired loader reads voltage and percentage from SH366101
 on I2C6. The current service assumes an ACPI EC. Avoid invented current,
 power source, charging state and time estimates. Agree a versioned
 partial reading if needed. Keep timestamps and unavailable states explicit.
+
+## Mi Max 3 RAM handoff review (MOB, 2026-12-20 UTC)
+
+For [100005-MOB-0083](100005-MOB-0083-xiaomi-max-backup-boot.md)
+please review the supported AArch64 entry contract before the first
+temporary MIND boot on nitrogen. The [board note](../docs/boards/xiaomi-mi-max3.md)
+records Android Image entry with x0 FDT, timings consistent with EL1,
+an independent tree with nine fixed exclusions, five unresolved
+dynamic requests and no verified EFI provider. MIND currently obtains
+a system table and exits EFI boot services in bootloader/src/main.rs.
+
+MOB retains the phone, SDCC2, RAM packaging and rollback work.
+Please identify the minimum acceptable EFI/BootInfo path for a
+single-core RAM-only trial, including how to exclude all memory
+outside the ABL-loaded payload and leave Android as the default.
+Review any change needed in bootloader/ or kernel/src/arch/aarch64/
+before use on hardware. Do not infer free pages from the reported
+DRAM banks. No request to flash the phone or change the system ABI.
