@@ -131,11 +131,12 @@ def host_image():
     return assemble("SDC2_HOST=1")
 
 
-def handoff_image():
+def handoff_image(board=False):
     with tempfile.TemporaryDirectory() as tmp:
         elf = Path(tmp) / "handoff"
         out = Path(tmp) / "Image"
         subprocess.run(["rustc", "--edition=2021", "--target=aarch64-unknown-none-softfloat",
+                        *(["--cfg", "nitrogen_board"] if board else []),
                         "-Copt-level=s", "-Cpanic=abort", "-Ccodegen-units=1", "-Clto=yes",
                         "-Crelocation-model=pic", "-Clink-arg=-no-pie", "-Clink-arg=-T" + str(HERE / "handoff.ld"),
                         "-o", elf, HERE / "handoff.rs"], check=True)
@@ -146,9 +147,9 @@ def handoff_image():
         return image
 
 
-def wrap(image):
+def wrap(image, board=False):
     tree = subprocess.check_output(["dtc", "-I", "dts", "-O", "dtb", "-Wno-unit_address_vs_reg",
-                                    HERE / "nitrogen.dts"])
+                                    HERE / ("nitrogen-board.dts" if board else "nitrogen.dts")])
     kernel = gzip.compress(image, mtime=0) + tree
     # An empty newc archive, with no executable or filesystem payload.
     fields = (0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 11, 0)
@@ -195,9 +196,12 @@ def main():
     probes.add_argument("--sdc2-powered", action="store_true", help="try CMD0 and CMD8 only after the bus handshake")
     probes.add_argument("--sdc2-bus", action="store_true", help="request SDCC2 bus power without card clock or commands")
     probes.add_argument("--sdc2-identify", action="store_true", help="try CMD0 and SD CMD8 without data transfer")
+    probes.add_argument("--board-tree", action="store_true", help="check nitrogen platform fields after ABL")
     probes.add_argument("--handoff", action="store_true", help="classify the ABL memory description in RAM")
     args = parser.parse_args()
-    if args.handoff:
+    if args.board_tree:
+        images = {"nitrogen-board-tree.img": wrap(handoff_image(True), True)}
+    elif args.handoff:
         images = {"nitrogen-handoff.img": wrap(handoff_image())}
     elif args.sdc2_sector:
         images = {"nitrogen-sdc2-sector.img": wrap(sector_image())}

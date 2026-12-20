@@ -1224,3 +1224,47 @@ or firmware stage with a safe map and return path. Test Android
 again after the first MIND start. Do not replace boot or recovery
 to select the first trial. The PC-assisted Android helper has no
 MIND payload to start yet.
+
+### Thirty-fifth RAM boot, live firmware tree (2026-12-20 UTC)
+
+On LEG9 56f5832b6 passed 68 SDCC model tests, five handoff tests
+including the exact payload at two relocated addresses and QEMU
+virt (42.002 s), and seven wrapper/QEMU tests. Temporary --handoff
+image SHA-256
+`2b266cc9519a419c29f8a0ae943894eeff66f8d7d16a582571f91f589ad5b520`.
+The request at 00:28:58.356 got OKAY at 00:28:58.499. Android
+mounted the card by 00:30:17. All 1,985 paths and hashes matched
+at 00:31:08. Seven estimates gave 40.319 s (40.302 to 40.328).
+This fits 36 s. On this minimal input tree it means EL1, a memory
+range covering the applet, one covering the FDT, no nonempty ranges
+reported by common/fdt.rs reserved(), and no enabled GICv3 node
+seen. It does not mean there are no firmware reservations.
+
+### Board data for an independent handoff tree
+
+From the same board 32 FDT in the Android 10 package identified
+above (SHA-256 beginning 549885ab), use fdtget -l on /cpus and
+/reserved-memory, fdtget -t x for reg, size and interrupts, and
+-t s for compatible and enable-method. The fixed ranges follow.
+Both memory cells are two words. Each interval is half open.
+
+| Start | End | Use in source tree |
+|---|---|---|
+| 0x85600000 | 0x85700000 | WLAN guard |
+| 0x85700000 | 0x85800000 | WLAN |
+| 0x85800000 | 0x88f00000 | Excluded |
+| 0x8ac00000 | 0x92a00000 | Modem firmware |
+| 0x92a00000 | 0x94c00000 | DSP firmware |
+| 0x94c00000 | 0x94e00000 | Modem bootstrap |
+| 0x94e00000 | 0x94f00000 | Buffer |
+| 0x9d400000 | 0x9f7ff000 | Boot display |
+| 0x9f7ff000 | 0x9f800000 | Display timing |
+
+Five size-only requests (8, 8, 20, 92 and 44 MiB for video, DSP,
+QSEECom, secure and CMA) specify 4 MiB alignment, not fixed addresses.
+Do not invent placements for these. The CPU IDs are 0–3 and 0x100–103
+with PSCI. The interrupt controller at /soc/interrupt-controller@17a00000
+describes distributor 0x17a00000 length 0x10000 and redistributors
+0x17b00000 length 0x100000. The third interrupt in /soc/timer is PPI 3.
+The independent probe only describes these facts, checks parser results
+and stays inside its own Image. It has no allocator or hardware driver.

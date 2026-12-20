@@ -19,8 +19,9 @@ from test_timer import qemu_reset
 class HandoffTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        if len(sys.argv) != 3:
+        if len(sys.argv) not in (3, 4):
             raise ValueError("provide the verified image and SHA-256")
+        cls.board = len(sys.argv) == 4 and sys.argv[3] == "--board-tree"
         image = Path(sys.argv[1]).read_bytes()
         if hashlib.sha256(image).hexdigest() != sys.argv[2]:
             raise ValueError("image mismatch")
@@ -28,7 +29,7 @@ class HandoffTest(unittest.TestCase):
         reader = zlib.decompressobj(31)
         cls.code = reader.decompress(image[4096:4096 + size])
         cls.dtb = reader.unused_data
-        if not reader.eof or cls.code != build.handoff_image() or image != build.wrap(cls.code):
+        if not reader.eof or cls.code != build.handoff_image(cls.board) or image != build.wrap(cls.code, cls.board):
             raise ValueError("payload mismatch")
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / "Image"
@@ -45,9 +46,9 @@ class HandoffTest(unittest.TestCase):
     def verify(self, blob, seconds, el=4, base=0x80080000, dt=0x82000000):
         cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
         cpu.mem_map(base, len(self.code))
-        cpu.mem_map(dt, 4096)
+        cpu.mem_map(dt, (len(blob) + 4095) & ~4095)
         cpu.mem_write(base, self.code)
-        cpu.mem_write(dt, blob)
+        cpu.mem_write(dt, bytes(blob))
         cpu.reg_write(UC_ARM64_REG_X0, dt)
 
         def stack(vm, op, address, width, value, data):
@@ -89,6 +90,31 @@ class HandoffTest(unittest.TestCase):
         extra = 'reserved-memory { #address-cells=<2>; #size-cells=<2>; ranges; a { reg=<0 0x89000000 0 0x1000>; }; };'
         self.verify(self.tree(extra=extra), 48)
         self.verify(self.tree(extra=extra + 'gic { compatible="arm,gic-v3"; interrupt-controller; };'), 78, el=8)
+
+    def test_board_tree(self):
+        if not self.board:
+            self.verify(self.dtb, 12)
+            return
+        def locate(blob, name):
+            marker = name + bytes(1)
+            return blob.index(marker) + len(marker)
+        blob = bytearray(self.dtb)
+        reg = blob.index(struct.pack(">III", 3, 16, 0)[:8], locate(blob, b"memory")) + 12
+        self.assertEqual(blob[reg:reg + 16], bytes(16))
+        blob[reg:reg + 16] = struct.pack(">QQ", 0x80000000, 0x40000000)
+        self.verify(blob, 120)
+        self.verify(blob, 114, el=8, base=0xa0080000)
+        for before, after, expected in [
+            (b"arm,gic-v3", b"arm,gic-v0", 84),
+            (struct.pack(">Q", 0x17a00000), struct.pack(">Q", 0x17a10000), 90),
+            (b"arm,armv8-timer", b"arm,armv9-timer", 96),
+            (b"arm,psci-1.0", b"arm,psci-9.0", 96),
+            (b"psci\0", b"none\0", 102),
+            (struct.pack(">Q", 0x85600000), struct.pack(">Q", 0x85500000), 108),
+        ]:
+            changed = bytes(blob).replace(before, after, -1 if expected == 102 else 1)
+            self.assertNotEqual(changed, bytes(blob))
+            self.verify(changed, expected)
 
     def test_virt(self):
         with tempfile.TemporaryDirectory() as d:
