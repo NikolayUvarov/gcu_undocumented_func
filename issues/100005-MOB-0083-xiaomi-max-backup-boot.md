@@ -1,6 +1,6 @@
 # 100005-MOB-0083 — Preserve the Xiaomi Mi Max 3 installation and assess removable boot
 
-**Type:** hardware research · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-19) · **Blocked by:** SDC2 read test, MIND handoff and removable boot · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
+**Type:** hardware research · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-19) · **Blocked by:** runtime memory map, MIND handoff and removable boot · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
 
 ## Problem
 
@@ -262,6 +262,18 @@ The last timing fits the CMD0 phase without confirmed completion and
 a persistent inhibit at cleanup. No CMD8 response or native read yet.
 All 1,985 card paths and hashes matched. Investigate the SDCC2 power
 request with output disabled.
+
+### SDCC2 PIO, 2026-12-19 and 20 UTC
+
+[Boots 28–34](../docs/boards/xiaomi-mi-max3.md) separated the power
+handshake from the CMD8 echo, then isolated the inhibit near CMD2.
+The last two RAM boots fit the MBR comparison and then MBR plus
+exFAT geometry, respectively. This is timing evidence on the backed-up
+card. All 1,985 paths and hashes matched each time. No card writes
+from the probe, boot partition changes, or MIND entry. Next establish
+the actual memory reservations and loader contract for a RAM trial.
+Leave Android the default. Do not offer MIND in the helper until a
+verified payload exists.
 
 ## Related
 
