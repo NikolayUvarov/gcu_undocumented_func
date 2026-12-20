@@ -284,6 +284,7 @@ pub fn console_run(requests: u32, args: &str) -> bool {
 #[path = "elf_note.rs"]
 mod elf_note;
 pub use elf_note::*;
+pub use crate::request_note::{more, read_request_note, request_note, More, REQUEST_MAGIC, REQUEST_MAGIC_OLD, REQUEST_NOTE};
 
 /// Contents of the `.mind_about` section (`about!`): the text, UTF-8.
 pub const fn about_note<const N: usize>(text: &str) -> [u8; N] {
@@ -318,14 +319,17 @@ macro_rules! about {
 }
 
 /// Declares what the program asks its launcher for, e.g. `mind::request!(REQUEST_CONSOLE | REQUEST_SYSINFO);`, and
-/// optionally a memory quota beyond the default 16 MiB: `mind::request!(REQUEST_CONSOLE, memory: 160);` (MiB).
-/// Emits an ELF64 `PT_NOTE` record in `.note.mind.request` (`262-KRN-0356`, ABI 53).
+/// optionally a memory quota beyond the default 16 MiB: `mind::request!(REQUEST_CONSOLE, memory: 160);` (MiB), and
+/// flags of the second word: `mind::request!(REQUEST_WINDOW, more: more::BENCH);` (100005-KRN-0416). Emits a 40-byte
+/// ELF64 `PT_NOTE` `MINDREQ2` record in `.mind_request` (`262-KRN-0356`, ABI 53+).
 #[macro_export]
 macro_rules! request {
-    ($flags:expr) => { $crate::request!($flags, memory: 0); };
-    ($flags:expr, memory: $mib:expr) => {
+    ($flags:expr) => { $crate::request!($flags, memory: 0, more: $crate::process::More::NONE); };
+    ($flags:expr, memory: $mib:expr) => { $crate::request!($flags, memory: $mib, more: $crate::process::More::NONE); };
+    ($flags:expr, more: $more:expr) => { $crate::request!($flags, memory: 0, more: $more); };
+    ($flags:expr, memory: $mib:expr, more: $more:expr) => {
         #[used]
-        #[link_section = ".note.mind.request"]
-        static MIND_REQUEST: $crate::process::RequestNote = { use $crate::process::*; $crate::process::request_note($flags, $mib) };
+        #[link_section = ".mind_request"]
+        static MIND_REQUEST: $crate::process::ElfRequestNote = { use $crate::process::*; $crate::process::elf_request_note($flags, $mib, $more) };
     };
 }

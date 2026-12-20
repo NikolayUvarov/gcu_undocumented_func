@@ -132,13 +132,13 @@ unsafe fn print_number(mb: *mut SyscallMailbox, mut value: usize) {
 // The request note `mind::request!` writes: a block store client that may only get (REQUEST_BLOCKSTORE_READ, 300-KRN-0024)
 // and the shell's lifecycle client (REQUEST_LIFECYCLE), which may not restart the machine (351-KRN-0022).
 #[repr(C, align(4))]
-struct Note([u8; 36]);
+struct Note([u8; 40]);
 #[used]
-#[link_section = ".note.mind.request"]
+#[link_section = ".mind_request"]
 static MIND_REQUEST: Note = Note([
-    5, 0, 0, 0, 16, 0, 0, 0, 1, 0, 0, 0,
+    5, 0, 0, 0, 20, 0, 0, 0, 1, 0, 0, 0,
     b'M', b'I', b'N', b'D', 0, 0, 0, 0,
-    b'M', b'I', b'N', b'D', b'R', b'E', b'Q', b'1', 8, 0x80, 0, 0, 0, 0, 0, 0,
+    b'M', b'I', b'N', b'D', b'R', b'E', b'Q', b'2', 8, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 ]);
 
 #[no_mangle]

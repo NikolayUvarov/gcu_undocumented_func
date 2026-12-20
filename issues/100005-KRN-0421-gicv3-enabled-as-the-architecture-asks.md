@@ -1,0 +1,38 @@
+# 100005-KRN-0421 — GICv3 enabled as the architecture asks: affinity routing set with the distributor off, each RWP and the redistributor's wake bounded and read back
+
+**Type:** kernel, aarch64 · **Owner:** `KRN` (made by `MOB` on its nitrogen branch, KRN reviews) · **Priority:** P1 · **Status:** open (2026-12-20) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-1.2, MC-12.1, MC-12.3
+
+**Asked by:** MOB, `PRT/2026-12-20T0749Z-MOB-nitrogen-gic-timer-and-kernel-tree.md`, for 100005-MOB-0083 · **Recorded:** 2026-12-20, by the kernel session
+
+## Problem
+
+`interrupts::init` and `load` (`kernel/src/arch/aarch64/interrupts.rs`) do several things on a GICv3 that hold on QEMU and the A733, but which the architecture does not promise. On nitrogen, ABL leaves `GICD_CTLR` with bits 31, 4 and 1:0 clear in the non-secure view (boot 46), and a lone enable of INTID 19 failed its readback (boot 45).
+1. **One write enables everything.** `GICD_CTLR` gets `ARE_NS | EnableGrp1A` in one write. The GIC specification asks for the group enables to be clear when affinity routing changes, and for `RWP` to clear after each write. Nothing waits on `RWP`, and nothing reads back that `ARE_NS` took.
+2. **An unbounded wake.** The redistributor's wake spins on `ChildrenAsleep` without a bound.
+3. **No readback of the enable.** `ISENABLER0` is written for the timer's PPI and the SGIs, and the result is never read back.
+
+If any of these does not take on a phone, the tick never comes and the kernel hangs with nothing said.
+
+## Plan
+
+1. **The distributor:**
+   - write `GICD_CTLR` = 0 and wait for `RWP`;
+   - write `ARE_NS` and wait for `RWP`, then read `ARE_NS` back;
+   - then the SPIs' configuration, then the group enable, and wait for `RWP` again.
+   - Each wait is bounded by `CNTVCT`, at about 10 ms.
+   - If `ARE_NS` does not read back set, the kernel says so in a line and stops. It does not run without a tick.
+2. **The redistributor:**
+   - `ProcessorSleep` off, then `ChildrenAsleep` bounded the same way;
+   - the timer's and the SGIs' enables read back from `ISENABLER0`.
+   - Each failure says which register and value, in a line.
+3. **The budget** is recounted in a commit of its own, with the reason (MC-1.2).
+
+## Acceptance criteria
+
+- [ ] QEMU `virt` with GICv3 and the A733's QEMU stand-ins are unchanged: the usual suites, GICv2 with GICv2m untouched.
+- [ ] A test kernel whose `RWP` never clears says which wait ran out and stops.
+- [ ] **On nitrogen,** with 100005-KRN-0420's milestone kernel: the tick is seen, or the line that names the failure is shown by its timed return. Only for that phone and build (MC-12.1).
+
+## Related
+
+[100005-KRN-0420](100005-KRN-0420-a-kernel-entered-with-its-mmu-off-and-one-cpu.md), [100005-PRT-0024](100005-PRT-0024-an-android-boot-image-front-end-for-the-loader.md).

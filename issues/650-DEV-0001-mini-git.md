@@ -1,6 +1,6 @@
 # 650-DEV-0001 — `mgit`: a read-only Smart HTTPS git client on MIND Core
 
-**Type:** user tool (`mgit/`) · **Owner:** `DEV` (`agy/DEV-target`) · **Priority:** P1 · **Status:** in progress (2026-12-12; Smart HTTPS + pinned Smart SSH `mind:ssh@1.1.0` + `sha1dc` done and verified in QEMU on `x86_64` and `aarch64` via [650-DEV-0008](../issues-done/650-DEV-0008-mgit-ssh-and-sha1dc.done)) · **Blocked by:** real-hardware GitHub run on the MacBook Pro / Ryzen · **Main task:** [650](650-building-on-the-target.md), stage 1 · **Constitution:** MC-3.1, MC-3.4, MC-9.1, MC-9.2, MC-11.5, MC-11.6, MC-11.9, MC-12.1, MC-12.3
+**Type:** user tool (`mgit/`) · **Owner:** `DEV` (`agy/DEV-target`) · **Priority:** P1 · **Status:** in progress (2026-12-12; Smart HTTPS + pinned Smart SSH `mind:ssh@1.1.0` + `sha1dc` done and verified in QEMU on `x86_64` and `aarch64` via [650-DEV-0008](../issues-done/650-DEV-0008-mgit-ssh-and-sha1dc.done)) · **Blocked by:** real-hardware GitHub run on an available MIND Core machine (MacBook Pro; Ryzen retired 2026-12-20) · **Main task:** [650](650-building-on-the-target.md), stage 1 · **Constitution:** MC-3.1, MC-3.4, MC-9.1, MC-9.2, MC-11.5, MC-11.6, MC-11.9, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -30,7 +30,7 @@ Stage 1 of [650](650-building-on-the-target.md) requires a small, read-only `no_
 - [x] `tests/mini_git_host.rs` passes under `scripts/host_tests.sh`: `pkt-line` bounds, SHA-1 / Git object IDs, Packfile v2 `OFS_DELTA` + `REF_DELTA`, corrupt Adler-32 / trailer / delta refusals, and checkout verification + `120000` / `..` / `.git` refusals (6 of 6 tests pass, 2026-12-11).
 - [x] `./02_build.sh` (`x86_64`) and `ARCH=aarch64 ./02_build.sh` (`aarch64`) build cleanly with `mgit.elf` staged and a clean git working tree.
 - [x] In QEMU (`x86_64`, 4 CPUs, OVMF, AHCI + VirtIO-net + TLS 1.3 test CA) against `tests/git_smart_stub.py` (`python3 tests/qemu_smoke.py --suites mgit`), `mgit clone --depth 1` (v1 and `--v2`) and incremental `mgit fetch` check out trees into a directory-scoped `ram:` handle whose every file hashes to its expected Git blob SHA-1 and SHA-256, clean up removed files, report FAT-unrepresentable `100755` modes, and refuse tampered packfile SHA-1 trailers, corrupt zlib Adler-32 streams and `120000` symbolic links leaving no files written (2026-12-11).
-- [ ] On real hardware (MacBook Pro or Ryzen, named configuration per MC-12.1) against the public repository over HTTPS, `mgit clone --depth 1` checks out a tree whose every file hashes to its blob ID.
+- [ ] On real hardware (an available MIND Core machine, named configuration per MC-12.1; Ryzen retired 2026-12-20) against the public repository over HTTPS, `mgit clone --depth 1` checks out a tree whose every file hashes to its blob ID.
 
 ## Progress (2026-12-11)
 

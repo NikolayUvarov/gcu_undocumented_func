@@ -1,21 +1,21 @@
 # `www` — Lynx-Manner Text Web Browser (`255-COM-0008`)
 
-`www` is MIND Core's text web browser (`issues/255-text-web-browser.md`, Stages 1–2): it fetches documents over HTTPS (TLS 1.3) or from granted local `file:` paths, lays out HTML as wrapped plain text with numbered `[1]`..`[N]` links and interactive forms, and runs either as a console filter (`--dump`) or as a full-screen `mind::tui` window inside `wm`.
+`www` is MIND Core's text web browser (`issues-done/255-text-web-browser.done`): it fetches documents over HTTPS (TLS 1.3) or from granted local `file:` paths, lays out HTML as wrapped plain text with numbered `[1]`..`[N]` links and interactive forms, and runs either as a console filter (`--dump`) or as a full-screen `mind::tui` window inside `wm`.
 
-## Honest Stage 1–2 Scope (`MC-12.3`)
+## Scope & Security Boundaries (`MC-12.3`)
 
-- **Static HTML only (`MC-11.5`):** `www` never executes JavaScript (`<script>` blocks are stripped and `<noscript>` content is shown), and never fetches external CSS stylesheets, images, frames, fonts, or beacons. `<iframe src>` and `<meta http-equiv="refresh">` are disclosed as numbered links that are followed only when the user explicitly selects them.
-- **Parser boundary (`MC-11.11`):** Every untrusted HTTP response head is parsed in an isolated `parse` service session (`SLOT_PARSE`). Bounded HTML tokenization and form extraction currently run in `no_std` `libmind::html` (capped at 1 MiB decoded body, 128 KiB rendered text, 512 links/items, and 32 forms); moving HTML tokenization into `parse` is tracked in `issues/requests-NET.md`.
+- **Static HTML only (`MC-11.5`):** `www` never executes JavaScript (`<script>` blocks are stripped and `<noscript>` content is shown), and never fetches external CSS stylesheets, images, frames, fonts, or beacons. `<img>` renders as `[alt]` (or `[image]` when `alt` is omitted), while `<iframe src>` and `<meta http-equiv="refresh">` are disclosed as numbered links that are followed only when the user explicitly selects them. `mailto:` links are displayed in full and never followed automatically.
+- **Isolated parser boundary (`MC-11.11`, `parse.wit` 5.2):** Every untrusted HTTP response head (status, framing, `Content-Type` charset, and `Set-Cookie` lines) **and** every untrusted HTML body (streaming zero-`alloc` WHATWG HTML5 tokenizer and tree builder) are parsed inside `www`'s isolated `parse --session` helper process (`SLOT_PARSE` / `Endpoint::LOADER`, holding only its session endpoint, `STAT CAPS=1`). The `www` process — which holds cookies, HTTP Basic credentials, and bookmarks — receives only the typed `ParsedDom` tree and lays it out locally (capped at 2 MiB decoded body and 256 KiB rendered text).
 - **HTTPS by default:** Plain `http://` is refused (exit status `1` in `--dump` mode, or an explicit unencrypted confirmation prompt in interactive TUI mode) unless `--insecure-http` is passed, and is marked `[PLAIN HTTP - UNENCRYPTED]` on screen.
-- **Cookies off by default:** `Set-Cookie` headers are ignored unless the user explicitly enables cookies for that host (`--allow-cookies` on the command line or `c` in the TUI). Third-party cookies are never stored or sent.
+- **Cookies off by default (RFC 6265):** `Set-Cookie` headers (`Expires`, `Max-Age`, `Domain`, `Path`, `Secure`, `HttpOnly`, `SameSite`, `__Secure-`/`__Host-`) are ignored unless the user explicitly enables cookies for that host (`--allow-cookies` on the command line or `c` in the TUI). Third-party cookies are never stored or sent.
 - **No WebAuthn or JavaScript SPAs:** Sites requiring client-side JavaScript rendering or WebAuthn cannot be used interactively in `www`.
 
 ## Authority (`MC-3.1`, `MC-11.6`, `MC-11.11`)
 
-- **Network (`SLOT_NETWORK`):** Governed strictly by `netpolicy.txt` (`www` or `browse` flow grants, `000-NET-0049`). When an interactive session visits a host outside static grants, `www` requests one-shot runtime user consent through `socket::ask` (`--no-ask` disables prompting and exits with `4`).
-- **TLS (`SLOT_TLS`):** Badged `BADGE_TLS_NO_DEVICE` and verified against Mozilla root certificates in `tlsroots.pem` (`000-NET-0046`).
-- **Own directory (`SLOT_OWN`, `000-KRN-0170`):** Stores `bookmarks.html` and per-allowed-host `cookies.txt` (when cookies are enabled for a host).
-- **Files (`SLOT_FILE`):** Read for `file:` URLs and `<input type="file">`; written only on explicit `-o <path>` or TUI `d` save into `ram:` or `data/`.
+- **Network (`SLOT_NETWORK`):** Governed strictly by `netpolicy.txt` (`www dns` and `browse www public tcp 80,443 <seconds> <bytes>`, `000-NET-0049`). When an interactive session visits a host outside static grants, `www` requests one-shot runtime user consent through `socket::ask` (`--no-ask` disables prompting and exits with `4`).
+- **TLS (`SLOT_TLS`):** Badged `BADGE_TLS_NO_DEVICE` and verified against Mozilla root certificates in `tlsroots.pem` (`000-NET-0046`). Pressing `=` (or passing `--info` with `--dump`) displays the negotiated TLS 1.3 cipher suite and ECDHE key-exchange group reported by `tls` (`idl/tls.wit` 2.0 verifies X.509 chain issuer and validity internally against `tlsroots.pem`).
+- **Own directory (`SLOT_OWN`, `000-KRN-0170`, `data/apps/www/`):** Stores `bookmarks.html` and per-allowed-host `cookies` (`# mind-www-cookies v2`).
+- **Files (`SLOT_FILE`):** Read for `file:` URLs (`ram:` and `data/` without `..`) and `<input type="file">` (`multipart/form-data`); written only on explicit `-o <path>` or TUI `d` save into `ram:` or `data/`.
 - **Window (`SLOT_WINDOW`):** Kept only for interactive TUI runs; dropped immediately on `--dump`, `-o`, and `--help` invocations.
 
 ## Usage
@@ -23,9 +23,10 @@
 ### Console / Scripted Mode (`--dump`)
 
 ```text
-www --dump [--links] [--width 78] https://example.org/
+www --dump [--links] [--info] [--width 78] https://example.org/
 www --dump --source https://example.org/
 www --dump --form 1 --field q=mind https://example.org/
+www --dump file:data/notes.html
 www -o ram:archive.bin https://example.org/archive.bin
 ```
 

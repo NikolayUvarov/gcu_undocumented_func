@@ -29,7 +29,7 @@ SECTIONS {
     .hash : { *(.hash) } :rodata
     .dynstr : { *(.dynstr) } :rodata
     .rela.dyn : { *(.rela.dyn .rela.*) } :rodata
-    .tdata : {
+    .tdata : ALIGN(64) {
         *(.tdata .tdata.* .gnu.linkonce.td.*)
     } :rodata :tls
     .tbss (NOLOAD) : {

@@ -8,8 +8,8 @@
 - bootloader/src/elf_reloc.rs: terminated PT_DYNAMIC, no DT_NEEDED (1) / DT_REL (17) / DT_RELSZ (18) /
   DT_JMPREL (23) / DT_RELRSZ (35) / DT_RELR (36), and every .rela.dyn entry is NONE (0) or symbol-free
   RELATIVE (R_X86_64_RELATIVE = 8, R_AARCH64_RELATIVE = 1027);
-- libmind/src/elf_note.rs: 36-byte ELF64 PT_NOTE `.mind_request` (`"MIND\\0"`, type 1, `MINDREQ1`),
-  streaming arbitrary section header counts (> 64 allowed; legacy un-headered `.mind_request` refused).
+- libmind/src/elf_note.rs: 40-byte ELF64 PT_NOTE `.mind_request` (`"MIND\\0"`, type 1, `MINDREQ2`),
+  streaming arbitrary section header counts (> 64 allowed; `MINDREQ1` and legacy un-headered `.mind_request` refused by name).
 """
 
 from __future__ import annotations
@@ -235,7 +235,7 @@ def verify_elf(data: bytes, expected_arch: str | None = None, require_request: b
                     fail("relocation overwrites .rela.dyn")
                 reloc_count += 1
 
-    found_request: tuple[int, int] | None = None
+    found_request: tuple[int, int, int] | None = None
     for note_off, note_len in note_phdrs:
         if note_len == 0:
             continue
@@ -246,6 +246,8 @@ def verify_elf(data: bytes, expected_arch: str | None = None, require_request: b
             if note_len - cursor < 12:
                 fail("truncated ELF PT_NOTE header")
             pos = note_off + cursor
+            if data[pos : pos + 8] == b"MINDREQ1":
+                fail("obsolete MINDREQ1 request note (rebuild for MINDREQ2)")
             if data[pos : pos + 7] == b"MINDREQ":
                 fail("legacy un-headered .mind_request in PT_NOTE (rebuild for ABI 53+)")
             namesz, descsz, ntype = struct.unpack_from("<III", data, pos)
@@ -259,12 +261,14 @@ def verify_elf(data: bytes, expected_arch: str | None = None, require_request: b
             if is_mind and ntype == 1:
                 if found_request is not None:
                     fail("duplicate MIND request PT_NOTE")
-                if descsz != 16:
-                    fail(f"malformed MIND request PT_NOTE size {descsz}")
-                desc = data[pos + 12 + npad : pos + 12 + npad + 16]
-                if desc[:8] != b"MINDREQ1":
-                    fail(f"unsupported MIND request magic {desc[:8]!r}")
-                found_request = struct.unpack_from("<II", desc, 8)
+                raw_desc = data[pos + 12 + npad : pos + 12 + npad + descsz]
+                if raw_desc[:8] == b"MINDREQ1":
+                    fail("obsolete MINDREQ1 request note (rebuild for MINDREQ2)")
+                if descsz != 20:
+                    fail(f"malformed MIND request PT_NOTE size {descsz} (expected 20 for MINDREQ2)")
+                if raw_desc[:8] != b"MINDREQ2":
+                    fail(f"unsupported MIND request magic {raw_desc[:8]!r}")
+                found_request = struct.unpack_from("<III", raw_desc, 8)
             elif is_mind:
                 fail(f"unknown MIND PT_NOTE type {ntype}")
             cursor += step
@@ -276,11 +280,14 @@ def verify_elf(data: bytes, expected_arch: str | None = None, require_request: b
     if found_request is None:
         legacy = find_section(data, e_shoff, e_shentsize, e_shnum, e_shstrndx, b".mind_request")
         if legacy is not None and legacy[1] > 0:
+            sec_bytes = data[legacy[0] : legacy[0] + legacy[1]]
+            if sec_bytes[:8] == b"MINDREQ1":
+                fail("obsolete MINDREQ1 .mind_request section without PT_NOTE (rebuild for MINDREQ2)")
             fail("legacy .mind_request section without PT_NOTE (rebuild for ABI 53+)")
         if require_request:
             fail("missing PT_NOTE .mind_request")
 
-    req_flags, req_mem = found_request if found_request is not None else (0, 0)
+    req_flags, req_mem, req_more = found_request if found_request is not None else (0, 0, 0)
     return {
         "machine": e_machine,
         "span": span,
@@ -289,6 +296,7 @@ def verify_elf(data: bytes, expected_arch: str | None = None, require_request: b
         "tls_memsz": tls_memsz,
         "request_flags": req_flags,
         "request_memory_mib": req_mem,
+        "request_more": req_more,
     }
 
 

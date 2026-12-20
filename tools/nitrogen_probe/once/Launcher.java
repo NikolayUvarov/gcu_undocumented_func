@@ -1,0 +1,103 @@
+package os.mindcore.nitrogen.once;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Bundle;
+import android.view.Gravity;
+import android.view.ViewGroup.LayoutParams;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+public final class Launcher extends Activity {
+    private static final int INK = 0xff09131c, MINT = 0xff84e6c9;
+    private TextView status;
+    private Button go;
+    private Ticket.Request shown;
+    private boolean sent;
+    private int dp(int n) { return Math.round(n * getResources().getDisplayMetrics().density); }
+
+    private TextView line(LinearLayout stack, String text, int size, int color, int top) {
+        TextView v = new TextView(this);
+        v.setText(text);
+        v.setTextSize(size);
+        v.setTextColor(color);
+        v.setLineSpacing(dp(4), 1);
+        v.setPadding(0, dp(top), 0, 0);
+        stack.addView(v, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        return v;
+    }
+
+    private final Runnable refresh = new Runnable() {
+        @Override public void run() {
+            shown = Ticket.active();
+            boolean ready = shown != null && !shown.approved;
+            if (ready) sent = false;
+            boolean preview = ready && Ticket.PREVIEW.equals(shown.mode);
+            status.setText(ready ? (preview ? "Проверка связи с ПК. Телефон останется в Android."
+                    : "ПК готов запустить проверку контактов microSD из памяти. Это диагностический образ.")
+                    : sent ? "Подтверждение отправлено. Результат проверки доступен на ПК."
+                    : "Подключите телефон по USB и запустите программу на доверенном ПК.");
+            go.setEnabled(ready);
+            go.setAlpha(ready ? 1f : .48f);
+            go.setText(!ready ? "Ожидание ПК" : preview ? "Проверить связь" : "Запустить проверку");
+            go.postDelayed(this, 400);
+        }
+    };
+
+    @Override protected void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        getWindow().setStatusBarColor(INK);
+        getWindow().setNavigationBarColor(INK);
+        ScrollView screen = new ScrollView(this);
+        screen.setFillViewport(true);
+        screen.setBackgroundColor(INK);
+        LinearLayout stack = new LinearLayout(this);
+        stack.setOrientation(LinearLayout.VERTICAL);
+        stack.setGravity(Gravity.CENTER_VERTICAL);
+        stack.setPadding(dp(28), dp(28), dp(28), dp(32));
+        screen.addView(stack);
+        TextView brand = line(stack, "MIND CORE    /    MI MAX 3", 13, MINT, 0);
+        brand.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        line(stack, "Разовый запуск", 32, Color.WHITE, 24).setTypeface(Typeface.DEFAULT_BOLD);
+        line(stack, "После перезагрузки откроется Android. Загрузочный раздел останется без изменений.", 17, 0xffb8cedc, 12);
+        status = line(stack, "", 17, Color.WHITE, 38);
+        go = new Button(this);
+        go.setAllCaps(false);
+        go.setTextColor(INK);
+        go.setTextSize(17);
+        go.setMinHeight(dp(56));
+        go.setFilterTouchesWhenObscured(true);
+        GradientDrawable fill = new GradientDrawable();
+        fill.setCornerRadius(dp(16));
+        fill.setColor(MINT);
+        go.setBackground(fill);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.topMargin = dp(22);
+        stack.addView(go, params);
+        go.setOnClickListener(v -> confirm(shown));
+        setContentView(screen);
+    }
+
+    private void confirm(Ticket.Request seen) {
+        if (seen == null || seen != Ticket.active()) return;
+        boolean preview = Ticket.PREVIEW.equals(seen.mode);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle(preview ? "Проверить связь с ПК?" : "Перезагрузить телефон?")
+            .setMessage(preview ? "Проверка завершится в Android." :
+                "Сохраните работу. Телефон перейдёт в FASTBOOT для одной проверки microSD. Оставьте кабель подключённым.")
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton(preview ? "Проверить" : "Перезагрузить", (d, w) -> {
+                sent = Ticket.approve(seen);
+                go.setEnabled(false);
+            }).show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
+    }
+
+    @Override protected void onResume() { super.onResume(); refresh.run(); }
+    @Override protected void onPause() { go.removeCallbacks(refresh); super.onPause(); }
+}

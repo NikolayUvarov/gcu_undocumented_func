@@ -83,7 +83,7 @@ Nothing is asked of `APP`: `wm` already shows a window of a program's pixels at 
    - `IPC::Transport` over endpoints, passing capabilities;
    - spawning through step 1's grant;
    - a small native UI over LibWebView in a `wm` window, not Qt.
-5. **Milestones,** each a QEMU suite on x86, then aarch64, then the Ryzen:
+5. **Milestones,** each a QEMU suite on x86, then aarch64 (the Ryzen platform was retired on 2026-12-20 at the maintainer's word and is excluded from runs):
    1. `js` and `test262-runner`;
    2. `HeadlessWebView` paints a page into a PNG;
    3. the browser in `wm`;

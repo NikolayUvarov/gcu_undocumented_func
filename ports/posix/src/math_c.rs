@@ -38,9 +38,23 @@ pub extern "C" fn trunc(x: f64) -> f64 {
     f64::from_bits(bits & mask)
 }
 
-#[cfg_attr(target_os = "none", no_mangle)]
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
 pub extern "C" fn truncf(x: f32) -> f32 {
-    trunc(f64::from(x)) as f32
+    let bits = x.to_bits();
+    let sign = bits & 0x8000_0000;
+    let raw_exp = ((bits >> 23) & 0xFF) as i32;
+    if raw_exp == 0xFF {
+        return x;
+    }
+    let exp = raw_exp - 127;
+    if exp < 0 {
+        return f32::from_bits(sign);
+    }
+    if exp >= 23 {
+        return x;
+    }
+    let frac_mask = (1u32 << (23 - exp)) - 1;
+    f32::from_bits(bits & !frac_mask)
 }
 
 #[cfg_attr(target_os = "none", no_mangle)]
@@ -52,9 +66,28 @@ pub extern "C" fn floor(x: f64) -> f64 {
     if x < t { t - 1.0 } else { t }
 }
 
-#[cfg_attr(target_os = "none", no_mangle)]
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
 pub extern "C" fn floorf(x: f32) -> f32 {
-    floor(f64::from(x)) as f32
+    let bits = x.to_bits();
+    let sign = bits & 0x8000_0000;
+    let raw_exp = ((bits >> 23) & 0xFF) as i32;
+    if raw_exp == 0xFF || (bits & 0x7FFF_FFFF) == 0 {
+        return x;
+    }
+    let exp = raw_exp - 127;
+    if exp < 0 {
+        return if sign != 0 { f32::from_bits(0xBF80_0000) } else { f32::from_bits(0) };
+    }
+    if exp >= 23 {
+        return x;
+    }
+    let lsb = 1u32 << (23 - exp);
+    let frac_mask = lsb - 1;
+    let mut u = bits & !frac_mask;
+    if sign != 0 && (bits & frac_mask) != 0 {
+        u = u.wrapping_add(lsb);
+    }
+    f32::from_bits(u)
 }
 
 #[cfg_attr(target_os = "none", no_mangle)]
@@ -66,9 +99,28 @@ pub extern "C" fn ceil(x: f64) -> f64 {
     if x > t { t + 1.0 } else { t }
 }
 
-#[cfg_attr(target_os = "none", no_mangle)]
+#[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
 pub extern "C" fn ceilf(x: f32) -> f32 {
-    ceil(f64::from(x)) as f32
+    let bits = x.to_bits();
+    let sign = bits & 0x8000_0000;
+    let raw_exp = ((bits >> 23) & 0xFF) as i32;
+    if raw_exp == 0xFF || (bits & 0x7FFF_FFFF) == 0 {
+        return x;
+    }
+    let exp = raw_exp - 127;
+    if exp < 0 {
+        return if sign == 0 { f32::from_bits(0x3F80_0000) } else { f32::from_bits(0x8000_0000) };
+    }
+    if exp >= 23 {
+        return x;
+    }
+    let lsb = 1u32 << (23 - exp);
+    let frac_mask = lsb - 1;
+    let mut u = bits & !frac_mask;
+    if sign == 0 && (bits & frac_mask) != 0 {
+        u = u.wrapping_add(lsb);
+    }
+    f32::from_bits(u)
 }
 
 #[cfg_attr(target_os = "none", no_mangle)]
@@ -391,7 +443,25 @@ pub extern "C" fn atan2(y: f64, x: f64) -> f64 {
 
 #[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
 pub extern "C" fn roundf(x: f32) -> f32 {
-    round(f64::from(x)) as f32
+    let bits = x.to_bits();
+    let sign = bits & 0x8000_0000;
+    let raw_exp = ((bits >> 23) & 0xFF) as i32;
+    if raw_exp == 0xFF || (bits & 0x7FFF_FFFF) == 0 {
+        return x;
+    }
+    let exp = raw_exp - 127;
+    if exp < -1 {
+        return f32::from_bits(sign);
+    }
+    if exp == -1 {
+        return f32::from_bits(sign | 0x3F80_0000);
+    }
+    if exp >= 23 {
+        return x;
+    }
+    let half = 1u32 << (22 - exp);
+    let frac_mask = (1u32 << (23 - exp)) - 1;
+    f32::from_bits(bits.wrapping_add(half) & !frac_mask)
 }
 
 #[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
@@ -413,7 +483,36 @@ pub extern "C" fn rint(x: f64) -> f64 {
 
 #[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]
 pub extern "C" fn rintf(x: f32) -> f32 {
-    rint(f64::from(x)) as f32
+    let bits = x.to_bits();
+    let sign = bits & 0x8000_0000;
+    let raw_exp = ((bits >> 23) & 0xFF) as i32;
+    if raw_exp == 0xFF || (bits & 0x7FFF_FFFF) == 0 {
+        return x;
+    }
+    let exp = raw_exp - 127;
+    if exp < -1 {
+        return f32::from_bits(sign);
+    }
+    if exp == -1 {
+        return if (bits & 0x007F_FFFF) == 0 {
+            f32::from_bits(sign)
+        } else {
+            f32::from_bits(sign | 0x3F80_0000)
+        };
+    }
+    if exp >= 23 {
+        return x;
+    }
+    let lsb = 1u32 << (23 - exp);
+    let half = lsb >> 1;
+    let frac_mask = lsb - 1;
+    let frac = bits & frac_mask;
+    let mut u = bits & !frac_mask;
+    let is_odd = if exp == 0 { true } else { (u & lsb) != 0 };
+    if frac > half || (frac == half && is_odd) {
+        u = u.wrapping_add(lsb);
+    }
+    f32::from_bits(u)
 }
 
 #[cfg_attr(any(target_os = "none", target_os = "mind"), no_mangle)]

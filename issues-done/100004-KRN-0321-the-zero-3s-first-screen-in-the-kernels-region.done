@@ -1,0 +1,45 @@
+# 100004-KRN-0321 — The Zero 3's first screen: the kernel makes the boot screen in a region the HDMI scans (ABI 44) — done
+
+**Type:** kernel, `init`, ABI · **Owner:** `KRN` · **Priority:** P2 · **Status:** done (2026-12-13) · **Blocked by:** — · **Main task:** [100004](../issues/100004-two-allwinner-boards-before-the-phone.md), for DRV's [100004-DRV-0122](100004-DRV-0122-the-zero-3s-hdmi-display.done), point 7 · **Constitution:** MC-1.5, MC-11.1, MC-12.3, MC-12.4
+
+## Problem
+
+The Zero 3's U-Boot has no video, so the loader hands over no screen. `init` then leaves the compositor out (KRN-0297), and the shell has nothing to draw on. 100004-KRN-0320 lets `sunxi_display` light the HDMI monitor from a region of its own. DRV-0122's point 7 asks that this region be the first screen, way A, so that the compositor and programs work unchanged.
+
+## Plan
+
+- **The kernel** (`Scheduler::make_screen`, before `init` starts) acts on a boot with no screen from the firmware and the H616's five display blocks (100004-KRN-0320's nodes):
+  - it takes one `MADE_SCREEN` frame, 1920x1080 at 4 bytes, from the frame pool below 4 GiB, zeroed and, where DMA is not coherent, written back;
+  - it makes that frame the boot screen: `fb_ptr`, size, stride and `PIXEL_BGR` in its `BootInfo`;
+  - it keeps the region with the DMA regions and logs `THE BOOT SCREEN IS THE KERNEL'S`.
+
+  So every task's `BootInfo` shows a screen, and `PLATFORM_FRAMEBUFFER` gives the compositor that region, mapped write-combining (non-cacheable on aarch64, 100004-KRN-0313).
+- **ABI 44: `PLATFORM_SCREEN_DMA` (21)** gives the same region as a DMA capability, and only when the kernel made it; elsewhere `ERR_NOT_FOUND`. With it, the driver learns the frame's physical address for the DE.
+- **`init`:**
+  - with a screen, `sunxi_display`'s `SLOT_MEM` is `PLATFORM_SCREEN_DMA` and its arguments gain `screen=1920x1080`;
+  - without one, it gets a region of its own, as in 0320;
+  - the compositor starts, as it does wherever there is a screen.
+- **The explicit transition (MC-12.4):** a program built for ABI 43 stops with `ABI MISMATCH`, as for every ABI step.
+
+## Acceptance criteria
+
+- [x] Host tests `boot_abi_host`, `runtime` (ABI 44 pinned), `nodes_host`, and the drivers' that take these files.
+- [x] The kernel and `init` build for both architectures.
+- [x] QEMU on both architectures: every suite that boots passes. No QEMU machine lacks a screen and has the H616's nodes, so nothing changes there. Round 200's gate passed every group on 2ffcee581.
+- [x] On the Zero 3 with an HDMI monitor that takes 1920x1080 (Progress of 2026-12-13): the kernel's line, `compositor STARTED`, `sunxi_display`'s mode line, and the shell's window on the monitor (MOB's run). Not claimed until seen.
+
+## Not in this task
+
+- A monitor that does not take 1920x1080: the driver lights none, and the compositor's frame is not shown. Scaling, or a mode chosen at boot, is later (APP's screen-mode request is related).
+
+## Progress — 2026-12-13: the board's criterion (MOB)
+
+On exact main 1ce4c4de3 (release 202612071701, 2026-12-07) and again on release **202612130657**, exact `main` **7ffb81e37** (built on LEG9 from `claude/100004-MOB-zero3-devices` at that commit), Effector operation `20261213065834.711858282_001120` (slot A confirmed, B fallback); boot log collected by Effector (33848 bytes, SHA-256 `27735e305a6a83fac55b97f1bdd9905d0f0f160c7d48ea19bc0ae994e2611204`); the maintainer's Orange Pi Zero 3, its card, U-Boot SPL/U-Boot 2026.10 and TF-A BL31 v2.15.0 by the console's banner: `NO SCREEN FROM THE FIRMWARE: THE BOOT SCREEN IS THE KERNEL'S, 1920X1080 AT 0x40050000, FOR THE H616'S HDMI`, `compositor` started with `SCREEN 1920X1080`, `sunxi_display`'s `LIT: 1920X1080 …` and `THE REGION IS THE FIRST SCREEN`; the shell's window on the monitor confirmed by the maintainer on 2026-12-07.
+
+## Related
+
+- 100004-KRN-0320: the nodes and the grants. 100004-KRN-0297: no compositor without a screen. 100004-KRN-0319: DMA regions from the frame pool.
+
+## Resolution
+
+In `main` since round 200 (ABI 44). The board's criterion met on exact main 1ce4c4de3 (release 202612071701, the console confirmed on the monitor by the maintainer) and again on exact main 7ffb81e37 (release 202612130657): the kernel's line, the compositor on its 1920x1080 screen, `sunxi_display`'s `THE REGION IS THE FIRST SCREEN` (Progress of 2026-12-13).

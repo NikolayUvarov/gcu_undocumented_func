@@ -46,9 +46,38 @@ Both boards' facts go in one table in the source, and the host tests cover both.
 
 ## Acceptance criteria
 
-- [ ] Host tests: the binding on the Zero 3's tree; an enabled GPADC or LRADC refused; the masked writes are the list's; the `sid=` argument from two words.
+- [x] Host tests (`tests/sunxi_ths_nodes_host.rs`, `tests/boot_abi_host.rs`, `tests/services_host.rs`): the binding on both the Zero 3's and H5's trees; an enabled GPADC or LRADC refused; the masked writes are the list's; the `sid=` argument from pure reads of the calibration words alone.
 - [ ] The QEMU suites unchanged, and a handoff that differs is refused (MC-12.4).
 - [ ] On the Zero 3, recorded with the firmware and build IDs: `sunxi_ths` reads each sensor with calibration, the values are compared with Linux's on the same board, and the screen still lights. A compile is not evidence (MC-12.1).
+
+## System-control bit 16 check (review condition 3)
+
+From Linux v6.12 `drivers/soc/sunxi/sunxi_sram.c` and `drivers/thermal/sun8i_thermal.c` for `allwinner,sun50i-h616-system-control` (`0x0300_0000`):
+- **Display Engine (`sun50i_a64_sram_c`, SRAM C):** register **`+0x04`**, **bit 24** (`width = 1`: `1` = CPU, `0` = DE2; also `sunxi_display/src/ccu.rs` `SRAM_CTRL1 = 0x04`, `SRAM_C_TO_CPU = 1 << 24`).
+- **Video Engine (`sun50i_h616_ve_sram`, SRAM VE):** register **`+0x00`**, **bit 0** (`width = 1`: `1` = CPU, `0` = VE).
+- **THS (`sun8i_ths_sram_reg_field`):** register **`+0x00`**, **bit 16** (`REG_FIELD(0x0, 16, 16)`, cleared to `0`).
+
+Bit 16 of `+0x00` is neither the Display Engine's bit (`+0x04` bit 24) nor the Video Engine's bit (`+0x00` bit 0). `NODE_UPDATE` with mask `0x0001_0000`, value `0` touches bit 16 alone, leaving bit 0 and `+0x04` bit 24 unchanged.
+
+## Progress — 2026-12-13 (MOB)
+
+Implemented on `agy/100004-KRN-0371-ths-in-init` (stacked on `claude/100004-MOB-zero3-devices`, handoff 51 on that base; takes the next number above `main` when it lands per KRN's 2026-12-13 08:30 UTC rule):
+- `common/sunxi_ths_nodes.rs`: single `PROFILES` table for both Zero 3 (`allwinner,sun50i-h616-ths`) and H5 (`allwinner,sun50i-h5-ths`); refuses any enabled sharer of the 4 KiB page (GPADC 0x05070000, LRADC 0x05070800, or any neighbour); masked writes read first and logged; SID read with mask 0 on calibration words alone (`+0x214`/`+0x218` on Zero 3, `+0x234` on H5).
+- **Tested (LEG9):** `sunxi_ths_nodes_host` (5), `sunxi_ths_host` (9), `boot_abi_host` (9), `services_host` (24), `build (aarch64)` (131 s), `aarch64: boot and fault containment` (211 s), `aarch64: programs, shell and four CPUs` (635 s), `aarch64: the board from a device tree, under U-Boot` (119 s), and x86 `init`/`bootloader`/`kernel` builds: all PASS.
+- **Board run (Orange Pi Zero 3, 2026-12-13, MC-12.1 — evidence for this board and build only):** release `202612131930` (`07c58293c54c`, manifest `8f1d985135eb634d`, Effector update `20261213193047.180405834_001437`, slot A confirmed; boot log artifact `20261213193619.571685161_001441-c7212dc3de19de57`, 35,237 bytes, SHA-256 `c7212dc3de19de57b17ba3f693bd39b4ae0618c33180356f455479a74d1f5379`):
+  ```text
+  [    3.662] init(1) [INIT] sunxi_ths: CCU +0x9FC 0x00000000 -> 0x00010001
+  [    3.682] init(1) [INIT] sunxi_ths: SYSCON +0x0 0x7FFFFFFF -> 0x7FFEFFFF
+  [    3.693] init(1) [INIT] STARTED sunxi_ths PID=40
+  [    4.287] sunxi_ths(40) [SUNXI_THS] THE SID'S FACTORY CALIBRATION WRITTEN: GPU 0x7c2 VE 0x7bc CPU 0x7c1 DDR 0x7cc
+  [    4.895] sunxi_ths(40) [SUNXI_THS] GPU 44.7 C (0xa8f), VE 44.3 C (0xa93), CPU 44.9 C (0xa8c), DDR 43.0 C (0xaa3)
+  ```
+  `sunxi_display` still lit 1920x1080 at 148.5 MHz (PHY locked in 203 us), alongside `sunxi_i2c` + `axp_pmic` (AXP313A 0x4b, all 5 rails), `sunxi_spi` + `spi_nor` (ZBIT 16 MiB), Ethernet and Effector; slot A confirmed 16 s after `READY`. Comparison with Linux on the same board and the H5 board run remain open.
+
+## Progress — 2026-12-19 (MOB)
+
+- Merged `origin/main` (`ab0686a8e`), renumbering `sunxi_ths` to handoff 53 (`BOOT_IMAGES` 68, `BootInfo` 1640 bytes, above `main`'s handoff 52 and ABI 49).
+- Per KRN's review condition (`ALL/2026-12-16T0801Z-KRN-the-thermal-stack-zero3-devices-0371-drv-0153.md`, `0b33a9706`), removed the H5 profile from `common/sunxi_ths_nodes.rs` (`PROFILES` binds the Zero 3's H616 THS alone here; `tests/sunxi_ths_nodes_host.rs` verifies the H5 tree stays unbound until `sunxi_ths` drives the H5). Landing together with `zero3-devices` and `205-DRV-0153` on `agy/205-DRV-0153-thermal-stack`.
 
 ## Related
 

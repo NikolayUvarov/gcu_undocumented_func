@@ -55,7 +55,7 @@ STUCK_AGAIN = 1  # s between the record's two readings of the tasks and the driv
 # System services (PID 1..N, started by init); ahci/usb_storage/virtio_blk/virtio_net/virtio_input exist only when their device is present.
 # Where a task's windows above its image start: IMAGE_MAX past the image's (kernel/src/paging.rs, 262-KRN-0292).
 ABOVE_IMAGE = 512 << 20
-SERVICES = ("init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "virtio_blk#1", "nvme#1", "virtio_blk#2", "nvme", "sunxi_mmc", "ramdisk", "ramdisk#1", "ramdisk#2", "vfs_server", "usb_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "virtio_net#1", "bt_hci", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "spmi_pmic", "pmic_keys", "nvt_ts", "unred", "shell")
+SERVICES = ("init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "virtio_blk#1", "nvme#1", "virtio_blk#2", "nvme", "sunxi_mmc", "ramdisk", "ramdisk#1", "ramdisk#2", "vfs_server", "usb_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "virtio_net#1", "bt_hci", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts", "unred", "shell")
 # How long an idle x86 CPU is sampled for HLT=1: the compositor's copy of the last 1280x800 frame outlasted 200 ms on
 # acc-2 in round 65 and 2 s in round 70 (000-KRN-0201); an idle loop that spins never halts, however long.
 IDLE_HALT_SECONDS = 10
@@ -1418,9 +1418,9 @@ def normal_suite(vm):
     require(log, "[INIT] sunxi_mmc NOT STARTED: NO DEVICE")
     # 100004-KRN-0306: nor the H5's mmc1, so bcm_fmac is not started either; 100004-KRN-0305: nor the H616's EMAC;
     # 100004-KRN-0315: nor a board's display engine or the H5's CIR; 100005-KRN-0361: nor the POCO C40's PMIC arbiter;
-    # 100004-KRN-0366: nor a board's I2C bus and its PMIC; 100004-KRN-0368: nor its SPI bus and NOR flash; 100005-KRN-0361:
-    # nor the POCO C40's touch panel's ssi1.
-    for name in ("bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "spmi_pmic", "pmic_keys", "nvt_ts"):
+    # 100004-KRN-0366: nor a board's I2C bus and its PMIC; 100004-KRN-0368: nor its SPI bus and NOR flash; 100004-KRN-0371:
+    # nor its thermal sensor; 100005-KRN-0361: nor the POCO C40's touch panel's ssi1.
+    for name in ("bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts"):
         assert name not in services, services
         require(log, f"[INIT] {name} NOT STARTED: NO DEVICE")
     # 104000-KRN-0359: the proxy waits for its file, which the image does not have.
@@ -2514,8 +2514,10 @@ def tool_log(vm, output, tool):
     """The path of the full log the tool named on its last line, and the log's text."""
     path = re.search(rf"full log: ((?:log:{tool}\d{{4}}(?:-\d)?|ram:{tool}-\d{{3}})\.txt)", output)
     assert path, output[-2000:]
-    vm.send(f"cat {path[1]}\n")
-    return path[1], vm.expect("MIND> ", timeout=60, after=f"cat {path[1]}\n")
+    # Pipe through `grep ^` so shell's `cat` uses its 1 MiB pipe capture rather than its 16 KiB screen cap (check's log > 24 KiB).
+    cmd = f"cat {path[1]} | grep ^"
+    vm.send(f"{cmd}\n")
+    return path[1], vm.expect("MIND> ", timeout=60, after=f"{cmd}\n")
 
 
 def kbench_check(vm):
@@ -4694,9 +4696,9 @@ def mappings_check(vm):
 
 def elf_with_extra_sections(source, dest, extra_sections, memory_mib):
     """Builds a copy of `source` with `extra_sections` synthetic ELF64 section headers (> 64 total, > 4 KiB .shstrtab)
-    and updates its PT_NOTE MINDREQ1 memory quota to `memory_mib` MiB (262-KRN-0356)."""
+    and updates its PT_NOTE MINDREQ2 memory quota to `memory_mib` MiB (262-KRN-0356, 100005-KRN-0416)."""
     data = bytearray(source.read_bytes())
-    note = data.index(b"MINDREQ1")
+    note = data.index(b"MINDREQ2")
     data[note + 12:note + 16] = int(memory_mib).to_bytes(4, "little")
     shoff = int.from_bytes(data[0x28:0x30], "little")
     shentsize = int.from_bytes(data[0x3A:0x3C], "little")
@@ -4737,7 +4739,7 @@ def elf_with_extra_sections(source, dest, extra_sections, memory_mib):
 
 
 def elf_with_malformed_note(source, dest):
-    """Corrupts the PT_NOTE `descsz` field from 16 to 12 so loader must refuse the malformed request note (262-KRN-0356)."""
+    """Corrupts the PT_NOTE `descsz` field from 20 to 12 so loader must refuse the malformed request note (262-KRN-0356)."""
     data = bytearray(source.read_bytes())
     phoff = int.from_bytes(data[0x20:0x28], "little")
     phnum = int.from_bytes(data[0x38:0x3A], "little")
@@ -9252,7 +9254,8 @@ def installed_apps_check(args):
     the owner's policy trusting that key for some names. The version `current` names runs, by its short path and its
     versioned one; the loader refuses, logging why, a program with one byte changed, a MANIFEST changed after it was
     signed, a name the policy has no key line for, one whose line names another application, a program that asks for
-    more than its file line says, and a version `current` does not name. The names are one letter and the program `m`;
+    more than its file line says, one that asks in the second word, which a file line cannot carry, one with the older
+    `MINDREQ1` note (100005-KRN-0416), and a version `current` does not name. The names are one letter and the program `m`;
     `memtest`'s runs by paths longer than a program's name, which the shell's `run` takes up to 63 bytes (750-APP-0109),
     and a longer one the shell refuses. Not shown: an install by the gateway."""
     import app_package
@@ -9260,14 +9263,22 @@ def installed_apps_check(args):
     program = (ROOT / IMAGE / "memtest.elf").read_bytes()
     public = sign_manifest.public_key(app_package.TEST_SEED)
     # a: trusted, two versions (with helper w); b: one byte changed; c: MANIFEST changed; d: no key line; e: the line names z;
-    # f: more requests; g: obsolete MIND-APP-MANIFEST 1 refused by name (264-UPD-0058).
-    lines = "".join(f"package-key {n} {public.hex()}\n" for n in ("a", "b", "c", "f", "g", "z", "memtest"))
+    # f: more requests; g: a flag of the second word (more::BENCH); h: the older note, MINDREQ1 (100005-KRN-0416);
+    # i: obsolete MIND-APP-MANIFEST 1 refused by name (264-UPD-0058).
+    lines = "".join(f"package-key {n} {public.hex()}\n" for n in ("a", "b", "c", "f", "g", "h", "i", "z", "memtest"))
     extra = {"data/effector/policy": f"effector-policy 1\nagent off\n{lines}".encode()}
     with tempfile.TemporaryDirectory(prefix="smoke-apps-", dir=ROOT / IMAGE) as temp:
         def package(name, version, change=None):
             where = Path(temp) / "packages" / name / str(version)
             where.mkdir(parents=True)
-            (where / "m").write_bytes(program)
+            data = bytearray(program)
+            if change in ("more", "old"):
+                at = data.index(b"MINDREQ2")
+                if change == "more":
+                    data[at + 16:at + 20] = (1).to_bytes(4, "little")  # more::BENCH
+                else:
+                    data[at:at + 8] = b"MINDREQ1"
+            (where / "m").write_bytes(bytes(data))
             helpers = ()
             if name == "a":
                 (where / "w").write_bytes(program)
@@ -9293,7 +9304,7 @@ def installed_apps_check(args):
                 extra[f"data/apps/{name}/{version}/{path.name}"] = path.read_bytes()
             extra[f"data/apps/{name}/current"] = f"{version}\n".encode()
         package("a", 1); package("a", 2); package("memtest", 1)
-        for name, change in (("b", "byte"), ("c", "manifest"), ("d", None), ("e", None), ("f", "requests"), ("g", "v1")):
+        for name, change in (("b", "byte"), ("c", "manifest"), ("d", None), ("e", None), ("f", "requests"), ("g", "more"), ("h", "old"), ("i", "v1")):
             package(name, 1, change)
         image, _, _ = raw_fat_image(Path(temp), extra=extra)
         vm = VM(args, image.relative_to(ROOT).as_posix(), raw=True, snapshot=False)
@@ -9305,7 +9316,9 @@ def installed_apps_check(args):
             refusals = {"data/apps/a/1/m": "NOT THE CURRENT VERSION", "data/apps/b/m": "NOT AS ITS MANIFEST LISTS IT",
                         "data/apps/c/m": "MANIFEST REFUSED (Signature)", "data/apps/d/m": "MANIFEST REFUSED (Untrusted)",
                         "data/apps/e/m": "MANIFEST REFUSED (Untrusted)", "data/apps/f/m": "ASKS FOR MORE THAN ITS MANIFEST LINE",
-                        "data/apps/g/m": "MANIFEST REFUSED (MIND-APP-MANIFEST 1"}
+                        "data/apps/g/m": "ASKS IN THE SECOND WORD, WHICH ITS MANIFEST CANNOT CARRY",
+                        "data/apps/h/m": "A MINDREQ1 NOTE: BUILT BEFORE MINDREQ2, BUILD IT AGAIN",
+                        "data/apps/i/m": "MANIFEST REFUSED (MIND-APP-MANIFEST 1"}
             for path in refusals:
                 output = vm.command(f"run {path} naps 300 &")
                 assert "STARTED PID=" not in output, (path, output)
@@ -9321,8 +9334,8 @@ def installed_apps_check(args):
             (Path(tempfile.gettempdir()) / f"mind-core-apps-{args.cpus}cpu.log").write_text(vm.log)
     print("PASS: installed applications (750-KRN-0169): the version data/apps/<name>/current names runs under a key the "
           "owner's policy trusts for its name; one byte of the program changed, its MANIFEST changed after signing, no key "
-          "line for the name, a line naming another application, more requests than its file line, another version: not "
-          "run, the loader's log saying why; the shell's `run` takes an installed application's path up to 63 bytes (750-APP-0109)", flush=True)
+          "line for the name, a line naming another application, more requests than its file line, a flag of the second "
+          "word or the older MINDREQ1 note (100005-KRN-0416), another version: not run, the loader's log saying why; the shell's `run` takes an installed application's path up to 63 bytes (750-APP-0109)", flush=True)
 
 
 def services_config_check(args):
@@ -14516,12 +14529,32 @@ def www_check(args, disk):
         second_reqs = json.loads(second_state_path.read_text())["requests"]
         assert second_reqs and not any(r["has_auth"] for r in second_reqs), second_reqs
 
-        # 10. Binary download (`-o ram:dl.bin`) verified bit-for-bit by SHA-256.
+        # 10. Binary download (`-o ram:dl.bin`) verified bit-for-bit by SHA-256, plus `--info` TLS 1.3 & isolated
+        #     `parse --session` helper check (MC-11.11), `multipart/form-data` file upload, `file:` VFS scope, and `mailto:`.
         require(
             vm.command(f"www -o ram:dl.bin https://10.0.2.2:{https_port}/download.bin", timeout=60),
             "www: saved 512 bytes to ram:dl.bin",
         )
         require(vm.command("sha256 ram:dl.bin", timeout=30), dl_sha)
+
+        info_out = vm.command(f"www --dump --info https://10.0.2.2:{https_port}/", timeout=60)
+        require_all(info_out, "Security:     TLS 1.3 (TLS_", "Parser:       isolated parse --session helper (PID ")
+
+        mp_out = vm.command(
+            f"www --dump --form 1 --field note=bundle42 --field doc=ram:dl.bin https://10.0.2.2:{https_port}/upload-form",
+            timeout=60,
+        )
+        require_all(mp_out, "MultipartNote: True", "MultipartFileExact: True")
+
+        mailto_out = vm.command("www --dump mailto:ops@example.org", timeout=30)
+        require(mailto_out, "mailto address (shown, not followed): mailto:ops@example.org")
+
+        code, out = run_status("--dump file:/etc/passwd")
+        assert code == 4 and "restricted to 'ram:' and 'data/'" in out, (code, out)
+
+        # 10c. >8 KiB HTTP response head (10 KiB Content-Security-Policy, parse.wit 5.2 32 KiB head bound).
+        large_head_out = vm.command(f"www --dump https://10.0.2.2:{https_port}/large-head", timeout=60)
+        require_all(large_head_out, "Title: Large CSP Head", "LargeHeadOK")
 
         # 11. Interactive TUI without wm detects STATE_HIDDEN and exits cleanly without leaving an unseen window.
         code, out = run_status(f"https://10.0.2.2:{https_port}/")
@@ -14613,6 +14646,7 @@ def www_check(args, disk):
         vm.output = ""
 
         require(vm.command("cat ram:page.html", timeout=30), "Query matched: tuiweb")
+        require(vm.command("www --dump file:ram:page.html", timeout=30), "Query matched: tuiweb")
         assert "PANIC" not in vm.log, vm.log[-2000:]
 
         # 13. Zero automatic subresource fetches (images, external CSS, scripts) even though canary_port was granted.
@@ -20118,7 +20152,7 @@ def net_suite(args, disk):
         shutil.copyfile(disk / "netcheck.elf", disk / f"{copy}.elf")
     # 000-NET-0015: a copy of netcheck that also asks for a card's read-only client (REQUEST_NET_COUNTERS, in SLOT_NET).
     elf = bytearray((disk / "netcheck.elf").read_bytes())
-    note = elf.index(b"MINDREQ1") + 8
+    note = elf.index(b"MINDREQ2") + 8
     elf[note:note + 4] = (int.from_bytes(elf[note:note + 4], "little") | 0x800000).to_bytes(4, "little")
     (disk / "cardcheck.elf").write_bytes(elf)
     # 550-NET-0058: another that also asks for the station's client (REQUEST_WIFI, in SLOT_WIFI), to take its reading one.
@@ -20129,7 +20163,7 @@ def net_suite(args, disk):
     # REQUEST_WIFI 1 << 22), and for both, which the shell answers with the changing one.
     for copy, clear, add in (("wifiro", 0x400000, 0x10000000), ("wifiboth", 0, 0x10000000)):
         elf = bytearray((disk / "wifi.elf").read_bytes())
-        at = elf.index(b"MINDREQ1") + 8
+        at = elf.index(b"MINDREQ2") + 8
         elf[at:at + 4] = ((int.from_bytes(elf[at:at + 4], "little") & ~clear) | add).to_bytes(4, "little")
         (disk / f"{copy}.elf").write_bytes(elf)
     if args.wlansim_elf:
@@ -23205,7 +23239,7 @@ def tls_suite(args, disk):
     # Copies of clock that also ask for the network, the TLS client (351-APP-0017) and the SSH service's (351-APP-0084):
     # tlsclock has a rule in the policy, tlsnone none; scripts that declare only `network`, or one client, start tlsclock too.
     elf = bytearray((disk / "clock.elf").read_bytes())
-    note = elf.index(b"MINDREQ1") + 8
+    note = elf.index(b"MINDREQ2") + 8
     elf[note:note + 4] = (int.from_bytes(elf[note:note + 4], "little") | 64 | 131072 | 16777216).to_bytes(4, "little")
     for name in ("tlsclock", "tlsnone"):
         (disk / f"{name}.elf").write_bytes(elf)
@@ -30290,12 +30324,12 @@ def main():
             if suite == "store":
                 # blocksro: blocks asking only to read (REQUEST_BLOCKSTORE_READ 32768 for REQUEST_BLOCKSTORE 16384).
                 elf = bytearray((disk / "blocks.elf").read_bytes())
-                note = elf.index(b"MINDREQ1") + 8
+                note = elf.index(b"MINDREQ2") + 8
                 elf[note:note + 4] = (int.from_bytes(elf[note:note + 4], "little") & ~16384 | 32768).to_bytes(4, "little")
                 (disk / "blocksro.elf").write_bytes(elf)
                 # tallynf: tally asking for no files (REQUEST_FILES 32), for its needs rebound (313-STO-0053).
                 elf = bytearray((disk / "tally.elf").read_bytes())
-                note = elf.index(b"MINDREQ1") + 8
+                note = elf.index(b"MINDREQ2") + 8
                 elf[note:note + 4] = (int.from_bytes(elf[note:note + 4], "little") & ~32).to_bytes(4, "little")
                 (disk / "tallynf.elf").write_bytes(elf)
             if suite == "tools" and args.clip_elf:
@@ -30303,7 +30337,7 @@ def main():
                 # (REQUEST_CLIPBOARD 524288), as blocksro is made below.
                 elf = bytearray(Path(args.clip_elf).read_bytes())
                 shutil.copyfile(args.clip_elf, disk / "clipstub.elf")
-                note = elf.index(b"MINDREQ1") + 8
+                note = elf.index(b"MINDREQ2") + 8
                 elf[note:note + 4] = (int.from_bytes(elf[note:note + 4], "little") & ~524288).to_bytes(4, "little")
                 (disk / "clipnone.elf").write_bytes(elf)
             if suite == "tools":
@@ -30325,7 +30359,7 @@ def main():
                 (disk / "speak-damaged.dic").write_bytes(damaged)
                 # caps without REQUEST_AUTHORITY (mind::process, 128): the request note patched in a copy.
                 elf = bytearray((disk / "caps.elf").read_bytes())
-                note = elf.index(b"MINDREQ1") + 8
+                note = elf.index(b"MINDREQ2") + 8
                 elf[note:note + 4] = (int.from_bytes(elf[note:note + 4], "little") & ~128).to_bytes(4, "little")
                 (disk / "capsobs.elf").write_bytes(elf)
                 (disk / "docs").mkdir()

@@ -434,9 +434,13 @@ fn a_call_with_no_input_maps_the_clients_buffer_only_for_a_reply_that_writes_int
     assert_eq!((offer.channel.as_str(), offer.version), ("stable", 7), "answered into the deferred call's own buffer");
 }
 
-fn loader_1_13_server(request: &ipc::Received) {
+fn loader_1_14_server(request: &ipc::Received) {
     use idl::loader;
     let _ = match loader::decode(request, ipc::SERVER_SLOT) {
+        Ok((loader::Request::InspectMoreRequests { name }, call)) => {
+            let reply = if name.as_str() == "panelgrid" { Ok(1) } else { Err(loader::Error::NotFound) };
+            loader::reply_inspect_more_requests(call, reply)
+        }
         Ok((loader::Request::BeginHelper { helper, args, memory_mib }, call)) => {
             let reply = if helper.as_str() == "worker.elf" && args.as_str() == "--ping" && memory_mib == 24 {
                 Ok(77)
@@ -458,10 +462,12 @@ fn loader_1_13_server(request: &ipc::Received) {
 }
 
 #[test]
-fn loader_1_13_encodes_and_decodes_package_helper_sessions_cpu_limits_and_program_identities() {
+fn loader_1_14_encodes_and_decodes_more_requests_package_helper_sessions_cpu_limits_and_program_identities() {
     use idl::loader;
-    assert_eq!(loader::VERSION, (1, 13, 0));
-    let endpoint = serve(loader_1_13_server);
+    assert_eq!(loader::VERSION, (1, 14, 0));
+    let endpoint = serve(loader_1_14_server);
+    assert_eq!(loader::inspect_more_requests(endpoint, "panelgrid"), Ok(Ok(1)));
+    assert_eq!(loader::inspect_more_requests(endpoint, "missing"), Ok(Err(loader::Error::NotFound)));
     assert_eq!(loader::begin_helper(endpoint, "worker.elf", "--ping", 24), Ok(Ok(77)));
     assert_eq!(loader::begin_helper(endpoint, "unlisted.elf", "", 0), Ok(Err(loader::Error::Rights)));
     assert_eq!(loader::limit_cpu(endpoint, 77, 25_000, 100_000), Ok(Ok(())));
