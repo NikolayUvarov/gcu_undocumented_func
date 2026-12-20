@@ -871,12 +871,14 @@ the [kernel's timer setup](../../kernel/src/arch/aarch64/interrupts.rs).
 
 Use `--pending` with build.py and `test_interrupt.py IMAGE SHA256 --pending`.
 After GIC checks use only the matched boot frame's SGI page and
-GICR_ISPENDR0 at +0x200. The offset comes from U-Boot v2026.10
+GICR_ISPENDR0 at +0x200, plus GICR_ISENABLER0 at +0x100 only
+for a missing edge after comparator assertion. The offsets come from U-Boot v2026.10
 [arch/arm/include/asm/gic.h](https://github.com/u-boot/u-boot/blob/5508406582f6f7120dce0c4b3059819a41788db2/arch/arm/include/asm/gic.h)
 (GPL-2.0-or-later project, register facts only). DAIF stays masked.
 No writes to the distributor or redistributor and no acknowledge.
 Start only from an idle timer and clear PPI set. Arm twice for
-10 ms each, sample pending status after assertion, disable the
+10 ms each by absolute deadline, sample pending status up to
+64 times after assertion, disable the
 timer after each sample and check for deassertion. Restore the
 original timer value and controls. The host supplies the timer
 and controller states and checks all controller accesses.
@@ -887,7 +889,9 @@ and controller states and checks all controller accesses.
 | 18 | Both agree on PPI 11, INTID 27 |
 | 30 | Both agree on another PPI |
 | 96 or 108 | Busy timer, unusable frequency or already pending PPI |
-| 120 or 132 | Did not deassert, or no asserted PPI observed |
+| 42 | Timer did not report expiry within the polling budget |
+| 54 or 66 | Expired, no pending PPI, INTID 19 enable bit clear or set |
+| 120 | Did not deassert |
 | 144 or 156 | Ambiguous line or failed restore |
 
 Other preflight delays match the GIC identification mode.
