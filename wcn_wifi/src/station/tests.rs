@@ -225,8 +225,8 @@ fn associated(aid: u8) -> Vec<u8> {
 }
 
 fn peer_confirmation() -> Vec<u8> {
-    let mut bytes = [0; 20];
-    let mut head = [0; 12];
+    let mut bytes = [0; 24];
+    let mut head = [0; 16];
     head[4..10].copy_from_slice(&AP);
     wmi::WmiWriter::new(&mut bytes, 0x6006).unwrap().tlv(434, &head).unwrap();
     bytes.to_vec()
@@ -608,6 +608,42 @@ fn refusal_and_conflicting_early_association_responses_do_not_open_the_data_path
         drop(s);
         assert_eq!(io.cleared, 1);
         assert_eq!(r.ready, phase != 2);
+    }
+}
+
+#[test]
+fn peer_confirmation_requires_a_complete_zero_status_for_this_vdev_and_peer() {
+    for fault in ["no status", "missing peer", "high bit", "extra", "bad tag", "bad length"] {
+        let mut r = radio(&scan::own_rsne());
+        let mut io = Io::default();
+        let mut s = join(&mut r, &mut io);
+        s.wmi_event(&completion(0, 0, false), 1).unwrap();
+        s.wmi_event(&auth(), 1).unwrap();
+        s.wmi_event(&completion(1, 0, true), 2).unwrap();
+        s.wmi_event(&associated(8), 3).unwrap();
+        assert_eq!(s.phase, Phase::Peer(8));
+        let mut report = peer_confirmation();
+        report[12] ^= 1;
+        report[20] = 1;
+        s.wmi_event(&report, 4).unwrap();
+        assert_eq!(s.phase, Phase::Peer(8));
+        let mut report = peer_confirmation();
+        match fault {
+            "no status" => { report[4] = 12; report.truncate(20); }
+            "missing peer" => report[20] = 1,
+            "high bit" => report[23] = 128,
+            "extra" => report.extend_from_slice(&[0; 4]),
+            "bad tag" => report[6] ^= 1,
+            _ => report.truncate(23),
+        }
+        assert_eq!(s.wmi_event(&report, 5), Err(Error::Transport), "{fault}");
+        assert!(!s.linked() && s.handshake.is_none());
+        if fault == "missing peer" {
+            assert_eq!((s.join_check().step, s.join_check().status), ("PEER STATUS", Some(1)));
+        }
+        drop(s);
+        assert_eq!(io.cleared, 1);
+        assert_eq!((io.pair, io.group), (0, 0));
     }
 }
 
