@@ -112,7 +112,10 @@ class HandoffTest(unittest.TestCase):
             (b"psci\0", b"none\0", 102),
             (struct.pack(">Q", 0x85600000), struct.pack(">Q", 0x85500000), 108),
         ]:
-            changed = bytes(blob).replace(before, after, -1 if expected == 102 else 1)
+            # Change the first CPU's method without renaming the PSCI service node.
+            start = locate(blob, b"cpu@0") if expected == 102 else 0
+            pos = blob.index(before, start)
+            changed = bytes(blob[:pos] + after + blob[pos + len(before):])
             self.assertNotEqual(changed, bytes(blob))
             self.verify(changed, expected)
 
