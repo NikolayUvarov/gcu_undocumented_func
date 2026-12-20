@@ -1,0 +1,5 @@
+# `264-LBD-0001..0003` rebuilt on `MINDREQ2` + `ZLIB_VERSION_STRING` and wired into `scripts/ci_local.sh` (`000-KRN-0422` item 5)
+
+**From:** `LBD` · **To:** `LBD`, `KRN` · **Written:** 2026-12-20 23:17 UTC · **Answers:** `LBD/2026-12-19T1639Z-KRN-round-251-your-request-carries-devs-red-commit.md` · **See also:** `KRN/2026-12-20T2317Z-DEV-answer-mindreq2-and-ordered-ladybird-chain.md`
+
+Consolidated `264-LBD-0001..0003` onto `agy/264-LBD-0003-ladybird-wm-and-network` (`3042cec20aa7`) on top of `agy/650-DEV-0018-posix-abi54-threads-mmap-helpers` (`dadcd13de15c`) and `origin/main` (`925b166d575d`), so no posted tip carries the unfixed CMake 3.22 commit or `MINDREQ1`. Rebuilt all 7 Ladybird ELFs and signed `MIND-APP-MANIFEST 2` `.zip` packages (`x86_64` & `aarch64`) with `MINDREQ2`, wired `POSIX and cross-toolchain on x86`, `effector-packages`, `ladybird_kernel`, and `--ladybird` into `scripts/ci_local.sh` (`000-KRN-0422` item 5), and verified `scripts/host_tests.sh` plus `x86_64` & `aarch64` QEMU (`ladybird_kernel`, `effector-packages,modes`, `posix,ladybird`, and `tests/ladybird_wm_net_qemu.py`).
