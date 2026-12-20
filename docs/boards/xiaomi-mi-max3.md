@@ -1407,3 +1407,26 @@ There was no seed or storage. This validates the control experiment,
 not booting the handset. The handset uses SMC and its own memory
 layout. In particular, the virtual loader's addresses are not usable
 as phone addresses.
+
+### Fortieth RAM boot, temporary EL1 translation (2026-12-20 UTC)
+
+On LEG9 cdb0ed29d, [test_translation.py](../../tools/nitrogen_probe/test_translation.py)
+stopped the real payload at the timer via GDB on QEMU virt at EL1.
+The first proposed test address collided with QEMU's own tree when
+using the raw loader. With that corrected, 0x40480000 and 0x44280000
+returned 12. A dirty workspace, two-block span and a removed test
+mapping returned 24, 36 and 48. The workspace contents matched
+in all five cases. The seven placement and six BootInfo tests and
+the one-CPU control experiment passed again.
+
+Image SHA-256
+`bdb3b8ae673ae8b876d2e04838458cd1f69d77bd196eb4d48ec99ddf27dd9712`.
+START 07:00:00.500, OKAY 07:00:00.638, SENT 07:00:00.640 UTC.
+The median was 16.663 s (16.648 to 16.668). This fits the 12 s
+path after checking three translations, a memory write and read,
+restoring EL1 controls and clearing the test pages. Only the Image
+was mapped, excluding its padding page. The table walk and mapped
+data used non-cacheable memory. No timer interrupt or kernel entry
+was attempted. At 07:00:49 Android reported boot complete with
+the card still checking. After mount, all 1,999 hashes and paths
+matched the previous run at 07:01:43.

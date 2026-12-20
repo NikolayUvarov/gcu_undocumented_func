@@ -817,3 +817,30 @@ timed reset through the established PSCI conduit.
 A synchronous fault may cause an immediate reset instead. This
 probe never jumps to the kernel. The ability to switch one temporary
 map gives no evidence for a complete kernel map or cache maintenance.
+
+### Read GICv3 identification at EL1
+
+Build with `--interrupt`. Pass the image and expected SHA-256 to
+`test_interrupt.py`. This mode does not enable interrupts, start CPUs,
+write the controller, or read an interrupt acknowledge register.
+It requires the board and BootInfo checks, translation and caches off,
+the CPU interface feature, a nonzero counter frequency and boot CPU
+affinity zero. It reads GICD_TYPER, GICR_TYPER and GICR_WAKER under
+the same assumptions as the [kernel driver](../../kernel/src/arch/aarch64/interrupts.rs).
+The scan is bounded by the 1 MiB region even if Last is missing.
+Read ICC_SRE_EL1 only for the matching awake frame.
+
+| Seconds | Outcome |
+|---|---|
+| 12 | Expected fields present and SRE already set |
+| 24 | Workspace, draft or other prerequisite failed |
+| 36 | Boot affinity, timer frequency or CPU interface feature not as required |
+| 48 | Missing distributor indication |
+| 60 | No matching readable frame within the bound |
+| 72 | ProcessorSleep or ChildrenAsleep set |
+| 84 | System register interface not enabled |
+
+A trap can reset immediately. A read may still stall the interconnect.
+This does not establish delivery of interrupts. The host models the
+system register reads, supplies read-only controller pages and checks
+every address and width, including the termination cases.
