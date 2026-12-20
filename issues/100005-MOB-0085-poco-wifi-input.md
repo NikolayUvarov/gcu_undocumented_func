@@ -16,6 +16,25 @@ Handle pointer presses in the list and dialogs. Keep scans out of editing. Provi
 - Changing visibility only reveals the current text. Opening another dialog masks it. Logs contain no password.
 - Test narrow layouts, long input, motion, dismissal and a successful corrected join. Confirm touch and link separately on the phone.
 
+## Progress on 2026-12-20 UTC
+
+5cf802291 adds direct selection on pointer down, explicit refresh
+during interaction, P for a new password and an initially clear
+Show password checkbox (F2). It clears the dialog before a blocking
+join and keeps leaving distinct from forgetting a remembered profile.
+LEG9 built the client for x86_64 and AArch64. The Wi-Fi, join, keys
+and TUI host suites passed 26, 5, 19 and 12 cases respectively.
+
+On the installed A98 build the USB agent ring around uptime 32840 s
+contained 449 successful rescan messages and 28 Invalid failures
+during join selection. No peer-and-both-keys confirmation was visible
+in that window. That result precedes WPA2 authentication and does
+not identify a wrong passphrase. Recheck country, permitted channel
+and BSS freshness. This is not a test of the new client. The live
+ring had already lost the boot and slot records required by the
+updater. Deployment, touch acceptance, a corrected join and an
+independent route check remain open.
+
 ## Related
 
 [Station](100005-MOB-0065-poco-station-service.md) and [APP review](requests-APP.md).
