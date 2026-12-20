@@ -436,3 +436,14 @@ fn comparison_requires_an_enrolled_nonlive_trial_on_b() {
         assert_eq!(comparison_trial(mask & 1 != 0, mask & 2 != 0, mask & 4 != 0, mask & 8 != 0), mask == 14);
     }
 }
+
+#[test]
+fn country_argument_is_exclusive_to_the_opted_in_paired_station() {
+    for bits in 0u8..32 {
+        for code in [None, Some("uz"), Some("00"), Some("UZ")] {
+            let radio = if bits & 1 == 1 { "wcn_wifi" } else { "bcm_fmac" };
+            assert_eq!(paired_country(radio, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0, bits & 16 != 0, code),
+                       bits == 31 && code == Some("UZ"));
+        }
+    }
+}

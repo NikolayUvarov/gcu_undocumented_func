@@ -8,6 +8,25 @@ use dot11::scan::{Bss, List, Security, RSNE_MAX};
 use dot11::station::{Allowed, Reason, Secret, State, REJOIN_MS};
 use dot11::Error;
 
+// A saved choice, including 00, wins. A missing keystore reply is not an empty reply.
+pub fn initial_country(paired: bool, saved: Option<&str>) -> (Option<[u8; 2]>, bool) {
+    if paired && saved == Some("") { return (Some(*b"UZ"), false); }
+    let chosen = saved.and_then(|code| code.as_bytes().try_into().ok());
+    (chosen, chosen.is_some())
+}
+
+pub fn narrow_uz8(code: [u8; 2], allowed: &mut [(u8, Allowed)], limits: &mut [(u8, u8, bool)]) {
+    for (channel, cap, listen) in limits.iter_mut() {
+        *cap = (*cap).min(5);
+        *listen |= code != *b"UZ" || *channel != 8 || *cap == 0;
+    }
+    for (channel, mode) in allowed {
+        if *mode == Allowed::Send && !limits.iter().any(|&(c, _, listen)| c == *channel && !listen) {
+            *mode = Allowed::Listen;
+        }
+    }
+}
+
 /// An Ethernet frame's bounds, as wlanfm takes them.
 pub const ETHERNET_MIN: usize = 14;
 pub const ETHERNET_MAX: usize = 1514;
@@ -185,6 +204,7 @@ impl Held {
 pub struct Station {
     own: [u8; 6],
     channels: [(u8, Allowed); 64],
+    paired_send: Option<bool>,
     count: usize,
     state: State,
     reason: Reason,
@@ -204,7 +224,7 @@ impl Station {
         let count = channels.len().min(64);
         for (to, &channel) in list.iter_mut().zip(&channels[..count]) { *to = (channel, if (1..=11).contains(&channel) { Allowed::Send } else { Allowed::Listen }); }
         let held = Held { frames: alloc::vec![0; HELD_FRAMES * ETHERNET_MAX], slots: [(0, 0); HELD_FRAMES], head: 0, count: 0, dropped: 0 };
-        Station { own, channels: list, count, state: State::Off, reason: Reason::None, list: List::default(), scanning: None, join: None, rejoin: None, held }
+        Station { own, paired_send: None, channels: list, count, state: State::Off, reason: Reason::None, list: List::default(), scanning: None, join: None, rejoin: None, held }
     }
 
     pub fn state(&self) -> State { self.state }
@@ -229,6 +249,9 @@ impl Station {
         self.count = channels.len().min(64);
         self.channels[..self.count].copy_from_slice(&channels[..self.count]);
     }
+
+    // Keep passive results visible while selecting a peer only on the measured channel.
+    pub fn paired_channel(&mut self, send: bool) { self.paired_send = Some(send); }
 
     // Whether the station may join an access point on `channel`.
     fn may_join(&self, channel: u8) -> bool { self.channels[..self.count].iter().any(|&(c, a)| c == channel && a != Allowed::Nothing) }
@@ -274,7 +297,13 @@ impl Station {
         if self.state == State::Scanning { return Err(Error::Busy); }
         let named = self.list.iter().any(|b| b.ssid() == ssid);
         let security = if secret.is_some() { Security::Wpa2 } else { Security::Open };
-        let Some(bss) = self.list.best_avoiding(ssid, security, avoid).copied() else {
+        let selected = match self.paired_send {
+            None => self.list.best_avoiding(ssid, security, avoid),
+            Some(true) => self.list.iter().filter(|b| b.ssid() == ssid && b.security == security && b.channel == 8)
+                .min_by_key(|b| (avoid.contains(&b.bssid), if b.weakness == 0 { u8::MAX } else { b.weakness })),
+            Some(false) => None,
+        };
+        let Some(bss) = selected.copied() else {
             if secret.is_none() && self.list.best_of(ssid, Security::Wpa2).is_some() { return Err(Error::Invalid); }
             let (reason, error) = if named { (Reason::Unsupported, Error::Unsupported) } else { (Reason::NotFound, Error::NotFound) };
             self.fail(reason);

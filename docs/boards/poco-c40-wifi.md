@@ -340,3 +340,27 @@ SHA-256 of the signed package and the first returned ring, respectively:
 
 - `e7c1f38b1c008a3ac66584204de2dbe81ece285a220488484d6d515073f09ea0`
 - `959a4fff8eaf54f13ffc4cd0561ea2606589f91a4f8b03e5f2c974368f0baaec`
+
+## B99 touch client and the first country, 2026-12-20 UTC
+
+Effector confirmed B99 on the paired C40 via USB at 15:41:00 UTC,
+BOOT1 sequence 272, previous slot A98. The build at 624a061bd changes
+wifi.elf and init.elf. The signed package and first returned ring have
+these SHA-256 digests, respectively.
+
+- `323f48023eebabc99f11329f99bcb67c00eed0f12e9a171c4bc8010bd608ed97`
+- `8decac6ff74654b8b92ee08b81b20e92041c42e92442e3ceb085c5a45e684989`
+
+Five attempts failed at JOIN SELECTION with Invalid. The station chose
+00. W8 reported LISTEN RX 4 TX 0 ACCEPTED true. In that configuration
+[survey::candidate](../../wcn_wifi/src/survey.rs) rejects any channel
+before connecting. The station's catalogue count alone does not show
+what WCN allows. A saved key exists but its correctness is unknown.
+No password or new profile was sent with the release.
+
+For a paired UZ deployment the optional init build parameter
+`MIND_POCO_JOIN_COUNTRY=UZ` selects the owner's default only after an
+empty keystore reply. A saved country, including 00, wins. The profile
+keeps channels 1, 6 and 11 passive and can select a peer on channel 8
+only. Read the driver's W8 TX count and join stage. The profile does
+not replace the B54 unit match, firmware rules or fresh power checks.

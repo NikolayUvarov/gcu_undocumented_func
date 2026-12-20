@@ -64,3 +64,15 @@ profile sent only on the local cable. Restrict this to the signed test
 image, with an unpredictable one-use commitment and expiry. Keep both
 the profile and its opening nonce outside the image, release and logs.
 Request KRN, DRV and NET review. No production grant or ABI change.
+
+## Paired country on the installed profile, 2026-12-20 UTC
+
+The B99 USB trial showed a remembered network but no country and no
+transmit channel. Before requesting another password, try the saved
+key under the owner's UZ setting. Only the pinned, enrolled station
+with the USB transport and explicit MIND_POCO_JOIN_COUNTRY=UZ build
+option selects this default. An explicit keystore choice wins, including
+00. Do not infer an empty setting from an IPC failure or persist a
+default. Keep passive survey results separate from eligible candidates.
+The driver must still match the unit, firmware, measured channel and
+power. No provisioning endpoint, new privilege or radio grant.
