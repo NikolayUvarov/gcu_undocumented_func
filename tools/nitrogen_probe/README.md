@@ -784,3 +784,36 @@ the HVC conduit are specific to QEMU. Never use them on the phone.
 The handset uses SMC and still has no established free RAM outside
 its Image. A successful emulator trial says nothing about its display,
 physical GIC, user programs or persistent boot selection.
+
+### Temporary translation at EL1
+
+`build.py --translation --out "$OUT"` and
+`test_translation.py "$OUT/nitrogen-translation.img" "$EXPECTED_SHA256"`
+use the same AArch64 toolchain, QEMU virt and gdb-multiarch. The
+test starts the exact decompressed image at EL1 with a synthetic
+memory bank in the board tree, stops at the timer and checks the
+return value and the 64 KiB workspace. It also unmaps the data
+probe page in a separate run before enabling translation.
+
+After the BootInfo checks, one 4 KiB leaf table covers only pages
+of this Image. Code is read-only and the stack and scratch area are
+privileged execute-never. The gap above the stack stays unmapped.
+No GIC, other devices, FDT or additional RAM are mapped. All data
+and instruction accesses during the switch are non-cacheable. Test
+one identity write translation, two expected permission or mapping
+faults via AT and PAR, then one store and load. Restore the original
+controls, invalidate temporary translations, clear the four tables
+and test page and check for zero. The only subsequent action is a
+timed reset through the established PSCI conduit.
+
+| Seconds | Observation |
+|---|---|
+| 12 | Translation checks, readback and cleanup succeeded |
+| 24 | An earlier eligibility check failed |
+| 36 | Image spans two blocks, unsupported controls or restore failed |
+| 48 | Translation or data check failed |
+| 60 | Cleanup failed |
+
+A synchronous fault may cause an immediate reset instead. This
+probe never jumps to the kernel. The ability to switch one temporary
+map gives no evidence for a complete kernel map or cache maintenance.

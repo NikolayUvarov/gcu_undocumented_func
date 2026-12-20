@@ -148,7 +148,9 @@ def kernel_env(tmp, kernel):
     return env
 
 
-def handoff_image(board=False, scratch=False, draft=False, kernel=None):
+def handoff_image(board=False, scratch=False, draft=False, kernel=None, translation=False):
+    if translation and (not draft or kernel is not None):
+        raise ValueError('translation requires the standalone draft')
     if kernel is not None and not draft:
         raise ValueError("kernel placement needs the EL1 controls check")
     if draft and not scratch:
@@ -163,6 +165,7 @@ def handoff_image(board=False, scratch=False, draft=False, kernel=None):
                         *(["--cfg", "nitrogen_board"] if board else []),
                         *(["--cfg", "nitrogen_scratch"] if scratch else []),
                         *(["--cfg", "nitrogen_draft"] if draft else []),
+                        *(["--cfg", "nitrogen_translation"] if translation else []),
                         *(["--cfg", "nitrogen_place"] if kernel is not None else []),
                         "-Copt-level=s", "-Cpanic=abort", "-Ccodegen-units=1", "-Clto=yes",
                         "-Crelocation-model=pic", "-Clink-arg=-no-pie", "-Clink-arg=-T" + str(HERE / "handoff.ld"),
@@ -223,13 +226,16 @@ def main():
     probes.add_argument("--sdc2-powered", action="store_true", help="try CMD0 and CMD8 only after the bus handshake")
     probes.add_argument("--sdc2-bus", action="store_true", help="request SDCC2 bus power without card clock or commands")
     probes.add_argument("--sdc2-identify", action="store_true", help="try CMD0 and SD CMD8 without data transfer")
+    probes.add_argument("--translation", action="store_true", help="exercise a temporary in-Image EL1 identity map")
     probes.add_argument("--place-kernel", type=Path, metavar="ELF", help="relocate an in-Image MIND kernel, then erase it without entry")
     probes.add_argument("--boot-draft", action="store_true", help="sample EL1 controls and check an in-Image BootInfo draft")
     probes.add_argument("--scratch", action="store_true", help="verify a 64 KiB in-Image workspace at EL1")
     probes.add_argument("--board-tree", action="store_true", help="check nitrogen platform fields after ABL")
     probes.add_argument("--handoff", action="store_true", help="classify the ABL memory description in RAM")
     args = parser.parse_args()
-    if args.place_kernel is not None:
+    if args.translation:
+        images = {"nitrogen-translation.img": wrap(handoff_image(True, True, True, translation=True), True)}
+    elif args.place_kernel is not None:
         image = handoff_image(True, True, True, args.place_kernel.read_bytes())
         images = {"nitrogen-placement.img": wrap(image, True)}
     elif args.boot_draft:
