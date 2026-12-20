@@ -12,46 +12,63 @@ use policy::Policy;
 pub use policy::{b54_unit, Check, Completion, PowerStats, RateReport, Tpc, VdevPower};
 
 const WAIT: usize = 500;
-const BUFFERED: usize = 8;
+// Keep the payload budget of eight maximum messages, with two bytes per record for kind and length.
+const DEFER_CAP: usize = 8 * (BUF + 2);
+const HTT: u16 = 1 << 15;
 
-struct Packet { kind: Incoming, bytes: [u8; BUF] }
-impl Packet {
-    const EMPTY: Self = Self { kind: Incoming::Idle, bytes: [0; BUF] };
-}
-
-/// Incoming packets received while waiting for an HTC credit or an HTT completion stay in private RAM.
 pub struct Queue {
-    frames: [Packet; BUFFERED],
+    bytes: [u8; DEFER_CAP],
     first: usize,
+    used: usize,
     count: usize,
     claimed: bool,
 }
 
 impl Queue {
     pub const fn new() -> Self {
-        Self { frames: [const { Packet::EMPTY }; BUFFERED], first: 0, count: 0, claimed: false }
+        Self { bytes: [0; DEFER_CAP], first: 0, used: 0, count: 0, claimed: false }
     }
 
     fn put(&mut self, kind: Incoming, bytes: &[u8]) -> Result<(), Error> {
-        if self.count == BUFFERED || bytes.len() > BUF { return Err(Error::Transport); }
-        let msg = &mut self.frames[(self.first + self.count) % BUFFERED];
-        msg.bytes[..bytes.len()].copy_from_slice(bytes);
-        msg.kind = kind;
+        let len = bytes.len();
+        if len == 0 || len > BUF || len + 2 > DEFER_CAP - self.used { return Err(Error::Transport); }
+        let header = match kind {
+            Incoming::Wmi(n) if n == len => n as u16,
+            Incoming::Htt(n) if n == len => HTT | n as u16,
+            _ => return Err(Error::Transport),
+        };
+        let at = (self.first + self.used) % DEFER_CAP;
+        let [lo, hi] = header.to_le_bytes();
+        self.bytes[at] = lo;
+        self.bytes[(at + 1) % DEFER_CAP] = hi;
+        let start = (at + 2) % DEFER_CAP;
+        let split = len.min(DEFER_CAP - start);
+        self.bytes[start..start + split].copy_from_slice(&bytes[..split]);
+        self.bytes[..len - split].copy_from_slice(&bytes[split..]);
+        self.used += len + 2;
         self.count += 1;
         Ok(())
     }
 
     fn pop(&mut self, out: &mut [u8]) -> Result<Incoming, Error> {
         if self.count == 0 { return Ok(Incoming::Idle); }
-        let msg = &mut self.frames[self.first];
-        let kind = msg.kind;
-        let (Incoming::Htt(n) | Incoming::Wmi(n)) = kind else { return Err(Error::Transport); };
-        out.get_mut(..n).ok_or(Error::Transport)?.copy_from_slice(&msg.bytes[..n]);
-        msg.bytes[..n].zeroize();
-        msg.kind = Incoming::Idle;
-        self.first = (self.first + 1) % BUFFERED;
+        let at = self.first;
+        let hi = (at + 1) % DEFER_CAP;
+        let header = u16::from_le_bytes([self.bytes[at], self.bytes[hi]]);
+        let len = usize::from(header & !HTT);
+        if len == 0 || len > BUF || len + 2 > self.used || len > out.len() { return Err(Error::Transport); }
+        let start = (at + 2) % DEFER_CAP;
+        let split = len.min(DEFER_CAP - start);
+        out[..split].copy_from_slice(&self.bytes[start..start + split]);
+        out[split..len].copy_from_slice(&self.bytes[..len - split]);
+        self.bytes[start..start + split].zeroize();
+        self.bytes[..len - split].zeroize();
+        self.bytes[at] = 0;
+        self.bytes[hi] = 0;
+        self.first = (start + len) % DEFER_CAP;
+        self.used -= len + 2;
         self.count -= 1;
-        Ok(kind)
+        Ok(if header & HTT != 0 { Incoming::Htt(len) } else { Incoming::Wmi(len) })
     }
 }
 
@@ -109,6 +126,7 @@ pub struct TxCheck {
     pub copied: bool,
     pub last_htt: Option<u8>,
     pub elapsed: usize,
+    pub deferred: usize,
 }
 
 pub struct Device<'a, I, D> {
@@ -394,7 +412,13 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
         let kind = self.read(htt, &mut scratch)?;
         match kind {
             Incoming::Idle => Ok(()),
-            Incoming::Wmi(n) | Incoming::Htt(n) => self.queue.put(kind, &scratch[..n]),
+            Incoming::Wmi(n) | Incoming::Htt(n) => {
+                if self.queue.put(kind, &scratch[..n]).is_err() {
+                    self.mapping.detail = "DEFER FULL";
+                    return Err(Error::Transport);
+                }
+                Ok(())
+            }
         }
     }
 
@@ -532,6 +556,7 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
         let start = (self.now)();
         let result = self.send_attempts(eth, no_encrypt, start);
         if result.is_err() && self.tx_check.step == "STATUS" { self.tx_check.step = "INVALID"; }
+        self.tx_check.deferred = self.queue.count;
         self.tx_check.elapsed = (self.now)().wrapping_sub(start);
         result
     }
@@ -607,6 +632,8 @@ impl<I: CeBus, D: Pool> PeerIo for Device<'_, I, D> {
     }
 
     fn data(&mut self, frame: &[u8]) -> Result<(), Error> {
+        // Drain a receive burst before accepting more data. Control messages still follow the original deadline.
+        if !self.failed && self.queue.count >= 8 { return Err(Error::Busy); }
         if self.ethernet(frame, false) { return Ok(()); }
         // A matched completion with both DMA copies retired can lose one data frame without losing the peer.
         let tx = self.tx_check;

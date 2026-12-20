@@ -42,6 +42,7 @@ struct Service<'a> {
     pending: Option<fm::Event>,
     country: Option<(Request<'static>, Call)>,
     cause: Cause,
+    burst: bool,
 }
 
 impl Service<'_> {
@@ -77,6 +78,10 @@ impl Service<'_> {
                 let result = active.as_mut().ok_or(Error::Invalid).and_then(|session| {
                     let result = session.send(frame);
                     if result == Err(station::Error::Transport) { keep = false; }
+                    if result == Err(station::Error::Busy) && !self.burst && option_env!("MIND_POCO_B54_UNIT").is_some() {
+                        self.burst = true;
+                        mind::println!("[WCN_WIFI] W8: DATA BACKPRESSURE");
+                    }
                     if result == Err(station::Error::NoAck) && option_env!("MIND_POCO_B54_UNIT").is_some()
                         && session.lost_data.is_power_of_two() {
                         mind::println!("[WCN_WIFI] W8: DATA NO ACK {}", session.lost_data);
@@ -137,6 +142,7 @@ impl Service<'_> {
 
     fn connected(&mut self, session: &mut Station, modem: &mut impl FnMut() -> bool) -> bool {
         self.cause = Cause::Lost;
+        self.burst = false;
         let mut stage = session.stage();
         let mut dropped = 0;
         mind::println!("[WCN_WIFI] W8: {}", stage);
@@ -210,7 +216,7 @@ pub fn run(startup: &mut Startup, ce: &mut CeDevice, store: &mut Storage, paired
     }
     let info = fm::Info { mac: radio.mac, bands: 1, supported: List::from_slice(JR510_SURVEY).unwrap(),
         channels: List::from_slice(dev.listening()).unwrap_or_default(), channel: 0 };
-    let mut service = Service { info, store, waiters: [const { None }; WAITERS], pending: None, country: None, cause: Cause::Lost };
+    let mut service = Service { info, store, waiters: [const { None }; WAITERS], pending: None, country: None, cause: Cause::Lost, burst: false };
     mind::println!("[WCN_WIFI] W8: WLANFM 1.1 READY, WAITING FOR STATION POLICY");
     loop {
         let mut buf = Zeroizing::new([0u8; fm::REQUEST_MAX]);
