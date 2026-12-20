@@ -740,6 +740,7 @@ fn main(_info: &'static BootInfo) {
             wit::Request::RebootAllowed => wit::reply_reboot_allowed(reply, gw.reboot_allowed(badge) && present(SLOT_LIFECYCLE)),
             // The heartbeat's offer of single-use LAN operations (750-EFF-0046): the policy's word.
             wit::Request::DirectAllowed => wit::reply_direct_allowed(reply, gw.direct_allowed(badge)),
+            wit::Request::DirectSessionMinutes => wit::reply_direct_session_minutes(reply, gw.direct_session_minutes(badge)),
             // Bench lines (100005-EFF-0049): the session puts one and asks for its answer; a bench program takes and answers.
             wit::Request::BenchPut { origin: o, line } => wit::reply_bench_put(reply, gw.bench_put(m, badge, &origin(&o), line.as_str()).map_err(error)),
             wit::Request::BenchResult { id } => {

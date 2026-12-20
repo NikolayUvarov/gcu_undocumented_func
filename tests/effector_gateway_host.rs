@@ -608,6 +608,22 @@ fn direct_allowed_says_the_policys_word_to_the_session_alone() {
 }
 
 #[test]
+fn direct_session_minutes_says_the_policys_word_to_the_session_alone() {
+    // 750-EFF-0050: the longest LAN session, from the loaded policy, only beside `direct on`; nothing audited.
+    let (mut g, mut m) = ready();
+    assert_eq!(g.direct_session_minutes(Badge::Session), 0, "no word");
+    m.policy = Some(format!("{}direct-session 180\n", POLICY).into_bytes());
+    g.reload_policy(&mut m, Badge::Owner).unwrap();
+    assert_eq!(g.direct_session_minutes(Badge::Session), 0, "the word without `direct on`");
+    m.policy = Some(format!("{}direct on\ndirect-session 180\n", POLICY).into_bytes());
+    g.reload_policy(&mut m, Badge::Owner).unwrap();
+    let lines = m.audit.len();
+    assert_eq!(g.direct_session_minutes(Badge::Session), 180);
+    assert_eq!((g.direct_session_minutes(Badge::Other), g.direct_session_minutes(Badge::Owner), g.direct_session_minutes(Badge::Bench)), (0, 0, 0));
+    assert_eq!(m.audit.len(), lines, "nothing audited");
+}
+
+#[test]
 fn a_bench_line_goes_to_the_bench_program_and_its_answer_back() {
     // 100005-EFF-0049: under `bench on`, the session puts one line; a BADGE_BENCH client takes it once and answers; the
     // session gets the answer once. Audited; another line waits; unanswered lines expire.
