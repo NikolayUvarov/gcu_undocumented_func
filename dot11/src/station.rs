@@ -331,8 +331,9 @@ impl Station {
     pub fn gone(&mut self) -> Option<State> {
         let was = self.state;
         let reason = match was { State::Joined | State::Joining => Reason::Lost, State::Scanning => Reason::NoAnswer, State::Off | State::Failed => return None };
-        self.join = None;
+        // The failure first, then the join: the shared failure path may retire what the join holds.
         self.fail(reason);
+        self.join = None;
         Some(was)
     }
 
