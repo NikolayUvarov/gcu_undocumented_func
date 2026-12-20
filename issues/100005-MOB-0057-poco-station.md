@@ -518,3 +518,8 @@ a linked batch with unknown header bits. Keep join and rekey strict.
 reclaimed both unknown header shapes. A data no-ACK ended the link
 after switching the route. Keep the peer after that single completed
 loss and check the next frame. Repeat wireless log collection.
+
+[B113](../docs/boards/poco-c40-wifi.md#b113-stopped-during-group-key-renewal-2026-12-20-utc)
+failed a later PEER_MAP while replying to a group key installation.
+Handle the two reserved bytes and an identical active mapping only
+after VDEV up. Test foreign addresses and complete peer removal again.
