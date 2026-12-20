@@ -72,15 +72,27 @@ class Placement(unittest.TestCase):
             cpu.reg_write(UC_ARM64_REG_X0, 0x80000000)
             cpu.reg_write(UC_ARM64_REG_X1, sctlr)
 
-        observed = []
+        # The soft-float target can lower an unaligned slice copy into eight byte stores in any order.
+        expected_bytes = {dest + i: b for dest, _, addend in self.relocs
+                          for i, b in enumerate(struct.pack("<Q", kernel + addend))}
+        observed = {}
+        cleared = 0
         def write(cpu, op, address, width, value, data):
+            nonlocal cleared
             if kernel <= address and address + width <= kernel + len(self.flat):
-                if width == 8:
-                    observed.append((address - kernel, value))
-                    if damage == "readback" and len(observed) == len(self.relocs):
+                if expected in (12, 60, 72) and len(observed) < len(expected_bytes):
+                    for i in range(width):
+                        pos = address - kernel + i
+                        self.assertNotIn(pos, observed)
+                        observed[pos] = (value >> (8 * i)) & 255
+                        self.assertEqual(observed[pos], expected_bytes[pos])
+                    if damage == "readback" and len(observed) == len(expected_bytes):
                         cpu.mem_write(kernel + self.relocs[0][0], bytes(8))
-                elif width == 1 and address == kernel + len(self.flat) - 1 and damage == "erase":
-                    cpu.mem_write(kernel, b"!")
+                else:
+                    self.assertEqual((address, width, value), (kernel + cleared, 1, 0))
+                    cleared += 1
+                    if cleared == len(self.flat) and damage == "erase":
+                        cpu.mem_write(kernel, b"!")
                 return
             if limit - 65536 - 20480 <= address and address + width <= limit:
                 self.assertTrue(address + width <= limit - 65536 - 4096 or address >= limit - 65536)
@@ -102,9 +114,10 @@ class Placement(unittest.TestCase):
         self.assertEqual(vm.reg_read(UC_ARM64_REG_PC), base + self.stop)
         self.assertEqual(vm.reg_read(UC_ARM64_REG_X0), expected)
         if expected in (12, 60, 72):
-            self.assertEqual(observed, [(dest, kernel + addend) for dest, _, addend in self.relocs])
+            self.assertEqual(observed, expected_bytes)
         else:
             self.assertFalse(observed)
+        self.assertEqual(cleared, 0 if expected == 24 else len(self.flat))
         if expected != 72:
             self.assertEqual(vm.mem_read(kernel, len(self.flat)), self.flat if expected == 24 else bytes(len(self.flat)))
 
