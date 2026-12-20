@@ -934,3 +934,15 @@ accesses, including a latched edge and refusal before writes.
 | 138 | Unexpected enable mask after the write |
 | 162 or 168 | Both pulses on INTID 27 or another unexpected line |
 | 174 or 180 | Enable unchanged with low two control bits nonzero or zero |
+
+### Observe pending PPIs through the distributor
+
+Build with `--banked` and test with `test_interrupt.py IMAGE SHA256 --banked`.
+Check GICD_CTLR before touching the timer. Only try this view when
+bit 31, bit 4 and bits 1:0 are all clear (90 s otherwise). Repeat
+the read-only pending experiment using GICD +0x200 and +0x100 in
+place of the SGI page. Require GICD_CTLR unchanged after the experiment
+(102 s otherwise). Other delays are those of `--pending`. No controller
+writes. The offsets are from the GICD definitions in gic.h above.
+This is a comparison for boot 46. Do not assume that a banked
+view is implemented or use this path in place of GICv3 initialization.
