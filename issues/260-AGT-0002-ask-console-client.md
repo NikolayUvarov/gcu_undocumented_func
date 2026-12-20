@@ -1,6 +1,6 @@
 # 260-AGT-0002 — `ask`: console language-model client, `tests/llm_stub.py` stand-in server and `docs/agents/README.md`
 
-**Type:** tools (`ask/`, `tests/llm_stub.py`, `tests/qemu_smoke.py`, `docs/agents/README.md`) · **Owner:** `AGT` · **Priority:** P1 · **Status:** open (QEMU stand-in suite passed on `x86_64`; a real provider's exchange on the maintainer's machine left, MC-12.1) · **Blocked by:** — ([260-AGT-0001](../issues-done/260-AGT-0001-llm-provider-interface.done) done) · **Main task:** [260](260-ai-agents-on-the-platform.md) · **Roadmap:** track G (user services); Article 8 (the cognitive plane) · **Constitution:** MC-3.1, MC-3.8, MC-10.3, MC-11.4, MC-11.5, MC-11.6, MC-11.9, MC-11.11, MC-12.1, MC-12.3, MC-12.4
+**Type:** tools (`ask/`, `tests/llm_stub.py`, `tests/qemu_smoke.py`, `docs/agents/README.md`) · **Owner:** `AGT` · **Priority:** P1 · **Status:** open (landed in `main` and running in the `x86` and `aarch64` CI gate groups under [000-KRN-0364](../issues-done/000-KRN-0364-the-communication-clients-in-the-gate.done); only the live external-provider exchange with the maintainer's API key remains, MC-12.1) · **Blocked by:** — ([260-AGT-0001](../issues-done/260-AGT-0001-llm-provider-interface.done) done) · **Main task:** [260](260-ai-agents-on-the-platform.md) · **Roadmap:** track G (user services); Article 8 (the cognitive plane) · **Constitution:** MC-3.1, MC-3.8, MC-10.3, MC-11.4, MC-11.5, MC-11.6, MC-11.9, MC-11.11, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -42,8 +42,8 @@ Made on `agy/AGT-agents`:
   - `tests/ask_host.rs` (4 tests, auto-discovered by `scripts/host_tests.sh`): PASS.
   - `./02_build.sh` (`x86_64`) and `ARCH=aarch64 ./02_build.sh` (`aarch64`): PASS with zero warnings.
   - `python3 tests/qemu_smoke.py --qemu qemu-system-x86_64 --firmware /usr/share/ovmf/OVMF.fd --suites ask` (`x86_64`, 4 CPUs): PASS — command-line key refused, no-echo `secret-line` and stdin keys kept in `keystore` with zero leakage in `vm.log` or `dmesg`, all four wire formats streamed over TLS 1.3 through `SLOT_PARSE`, UTF-8 piped prompt combined, `429` `Retry-After: 1` retried and completed, model refusal exit code `4`, rogue certificate refused (`60`), and runtime flow grant refused with `N` and allowed once with `O`.
+- **Landed and gated (2026-12-13..2026-12-20):** landed in `main` (`24121a923`, `a6d20e6ae`) and runs continuously in both the `x86: the communication clients and the agents` and `aarch64: the communication clients and the agents` CI gate groups ([000-KRN-0364](../issues-done/000-KRN-0364-the-communication-clients-in-the-gate.done)).
 - **Left (so the issue stays open, MC-12.1):**
-  - the landing gate;
   - a real HTTPS exchange against an external provider on the maintainer's machine with the provider, user-chosen model and token counts recorded.
 
 ## Related
