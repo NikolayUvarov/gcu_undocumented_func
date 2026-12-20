@@ -463,3 +463,10 @@ failed at FLOW_POOL_UNMAP before receiving a peer ID. Drain pending
 control records at the acknowledged passive STOP. Check the old pool
 has been returned, verify an independent active mapping if the probe
 used flow control and still require the AP mapping before management.
+
+### B103, 2026-12-20 UTC
+
+The [handset](../docs/boards/poco-c40-wifi.md) passed peer mapping
+and open-system 802.11 authentication. Trace failure during association
+by operation, lengths and status only. Preserve the distinction between
+TX failure, an AP response, a transport read error and a cleanup failure.

@@ -102,12 +102,14 @@ impl Station<'_> {
             _ => return self.end(Error::Transport, 0),
         };
         let Ok(n) = length else { return self.end(Error::Unsupported, 0); };
+        self.note("MGMT DMA", n, None);
         let dma = self.io.pool();
         if !self.radio.station_pool(dma) { return self.end(Error::Transport, 0); }
         let mut command = [0; 40 + PREFIX];
         let Ok(size) = encode(dma, id, &frame, n, &mut command) else { return self.end(Error::Transport, 0); };
         self.radio.next_management += 1;
         self.pending = Some(id);
+        self.note("MGMT SUBMIT", n, None);
         if !self.io.submit_wmi(&command[..size]) { return self.end(Error::Transport, 0); }
         Ok(())
     }
@@ -115,17 +117,23 @@ impl Station<'_> {
     /// Consume one WMI event after HTC has validated the endpoint, payload length and credits.
     pub fn wmi_event(&mut self, payload: &[u8], now: u64) -> Result<(), Error> {
         self.tick(now)?;
+        if payload.len() < 4 { self.note("WMI HEADER", payload.len(), None); }
         let Ok((id, iter)) = WmiIter::parse(payload) else { return self.end(Error::Transport, 0); };
         match id {
             peer::ASSOCIATED | peer::INSTALLED => self.confirm(id, iter),
             wmi::WMI_MGMT_RX_EVENTID => match wmi::management_rx(iter) {
                 Ok(Some((ch, _, bytes))) => self.management(ch, bytes),
                 Ok(None) => Ok(()),
-                Err(_) => self.end(Error::Transport, 0),
+                Err(_) => { self.note("MGMT RX", payload.len(), None); self.end(Error::Transport, 0) }
             },
             TX_COMPLETE | TX_BUNDLE_COMPLETE => {
-                let Ok((descriptor, status)) = report(id, iter) else { return self.end(Error::Transport, 0); };
+                let Ok((descriptor, status)) = report(id, iter) else {
+                    self.note("TX REPORT", payload.len(), None);
+                    return self.end(Error::Transport, 0);
+                };
                 if self.pending != Some(descriptor) { return Ok(()); }
+                self.note(if id == TX_COMPLETE { "TX COMPLETE" } else { "TX BUNDLE" },
+                    payload.len(), u16::try_from(status).ok());
                 self.pending = None;
                 if status != 0 { return self.end(Error::Transport, 0); }
                 match self.early.take() {

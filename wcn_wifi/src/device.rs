@@ -167,9 +167,10 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
         let (pipe, ring, size, slot, buf) = if htt { (1, 1024, 32, self.htt % 32, 49152) }
             else { (2, 0, 64, self.rx % 64, 8192 + (self.rx % 12) * BUF) };
         let ce = ce_base(pipe);
-        let mapping = self.stage == "MAP" || self.stage == "PROBE FLOW";
+        let mapping = matches!(self.stage, "MAP" | "PROBE FLOW" | "MGMT" | "ASSOC" | "UP" | "KEY");
         if mapping {
-            self.mapping = MapCheck { phase: self.mapping.phase, maps: self.mapping.maps,
+            self.mapping = MapCheck { phase: if self.stage == "MAP" || self.stage == "PROBE FLOW" { self.mapping.phase } else { self.stage },
+                maps: self.mapping.maps,
                 passive_flow: self.mapping.passive_flow, pipe: pipe as u8,
                 step: "RING", ..MapCheck::default() };
         }
@@ -240,7 +241,7 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
                     else if self.peers.iter().all(Option::is_some) { "FULL" }
                     else { "" };
                 if !reject.is_empty() {
-                    if matches!(self.stage, "MAP" | "PROBE FLOW") { self.mapping.detail = reject; }
+                    self.mapping.detail = reject;
                     return Err(Error::Transport);
                 }
                 *self.peers.iter_mut().find(|entry| entry.is_none()).ok_or(Error::Transport)? = Some(id);
@@ -259,7 +260,7 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
                     else if self.channel != 0 && u32::from_le_bytes(p[4..8].try_into().unwrap()) != 2407 + 5 * u32::from(self.channel) { "CHANNEL" }
                     else { "" };
                 if !reject.is_empty() {
-                    if matches!(self.stage, "MAP" | "PROBE FLOW") { self.mapping.detail = reject; }
+                    self.mapping.detail = reject;
                     return Err(Error::Transport);
                 }
             }
@@ -284,7 +285,7 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
             else if map && p[16..18] == [0; 2] { "FLOW EMPTY" }
             else { "" };
         if !reject.is_empty() {
-            if matches!(self.stage, "MAP" | "PROBE FLOW") { self.mapping.detail = reject; }
+            self.mapping.detail = reject;
             return Err(Error::Transport);
         }
         let pool = u16::from_le_bytes([p[12], p[13]]);

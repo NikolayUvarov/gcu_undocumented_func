@@ -25,8 +25,12 @@ impl Station<'_> {
         match self.io.next(&mut *payload) {
             Ok(Incoming::Idle) => return Ok(false),
             Ok(Incoming::Wmi(n)) if n <= BUF => self.wmi_event(&payload[..n], now)?,
-            Ok(Incoming::Htt(n)) if n <= BUF => self.htt_event(&payload[..n], random, now)?,
+            Ok(Incoming::Htt(n)) if n <= BUF => {
+                self.note("HTT DATA", n, None);
+                self.htt_event(&payload[..n], random, now)?;
+            }
             _ => {
+                self.note("READ", 0, None);
                 let _ = self.disconnect(0);
                 self.radio.transport_failed();
                 return Err(Error::Transport);
