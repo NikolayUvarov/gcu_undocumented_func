@@ -304,13 +304,25 @@ files matched. Review the initial identity map and EL1 transition
 with PRT before kernel entry. The draft has no free pages or heap.
 Keep the MIND start and autonomous switch open.
 
-### Kernel placement, 2026-12-20 UTC
+### Kernel placement, translation and timer, 2026-12-20 UTC
 
-Use the [placement probe](../tools/nitrogen_probe/README.md#place-a-mind-kernel-without-executing-it)
-for a real local AArch64 kernel and the production relative relocator.
-Limit all placements to bytes in the ABL-loaded Image and check removal
-before reset. Kernel entry remains a separate milestone pending the
-initial EL1 map and PRT review.
+[Boots 39–49](../docs/boards/xiaomi-mi-max3.md#thirty-ninth-ram-boot-kernel-placement-2026-12-20-utc)
+fit placement and cleanup of the real kernel using the production
+relocator, an independent EL1 map exercise and two virtual timer
+pulses at INTID 19 in the initial banked view. The redistributor
+did not confirm the isolated enable attempt. Keep the controller
+transition and actual IRQ delivery open. The draft for affinity zero
+now points inside the Image to a separate tree with only that CPU
+enabled. The full hardware description remains available to ABL.
+All 1,999 card paths and hashes matched on each Android return.
+
+On QEMU virt, a separate loader started the same ELF, ran a busy
+fixture as init and reached the five-second unconfirmed trial reset.
+This does not cover a physical jump. Still needed are PRT review,
+a bounded EL1 loader with protected in-Image heap and free frames,
+a verified reset path beyond the MMU switch, observation of MIND
+entry on the handset, and removable boot with Android fallback.
+The Android confirmation app still requires the PC.
 
 ## Related
 

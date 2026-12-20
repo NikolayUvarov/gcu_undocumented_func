@@ -48,3 +48,12 @@ outside the ABL-loaded payload and leave Android as the default.
 Review any change needed in bootloader/ or kernel/src/arch/aarch64/
 before use on hardware. Do not infer free pages from the reported
 DRAM banks. No request to flash the phone or change the system ABI.
+
+Update after RAM boots 39–49. See the same board note and
+tools/nitrogen_probe/test_kernel_tree.py. In the unmodified kernel
+the hardware tree produces CPU_COUNT 8 and the private one produces 1.
+Both name GICv3 and INTID 19. The phone initially exposes the banked
+timer pulses, with the distributor affinity bit clear. Please review
+the transition to the normal redistributor path, including checking
+the routing bit and bounded enable readback before relying on the trial
+timer. The initial map and frame allocator must stay inside the Image.
