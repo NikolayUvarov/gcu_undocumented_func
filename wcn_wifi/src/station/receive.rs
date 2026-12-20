@@ -68,12 +68,12 @@ impl Station<'_> {
     }
 
     fn batch(&mut self, payload: &[u8], random: &[u8; 32], now: u64) -> Result<(), Error> {
-        let items = rx_ring::checked_items(payload).map_err(|why| {
+        let (items, unknown) = rx_ring::station_items(payload, self.linked() && self.install.is_none()).map_err(|why| {
             self.note(why, payload.len(), None);
             Error::Transport
         })?;
         let id = u16::from_le_bytes([payload[2], payload[3]]);
-        let peer = self.io.peer_id(id);
+        let peer = unknown == 0 && self.io.peer_id(id);
         let pool = self.io.pool();
         let mut posted = self.radio.posted_rx;
         if !self.radio.station_pool(pool) || pool.load(POOL_SIZE) as usize != posted {
@@ -126,6 +126,7 @@ impl Station<'_> {
         pool.store(POOL_SIZE, posted as u32);
         pool.barrier();
         self.radio.posted_rx = posted;
+        self.dropped_header |= unknown;
         Ok(())
     }
 
