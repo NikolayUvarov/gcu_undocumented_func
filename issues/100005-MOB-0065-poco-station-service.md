@@ -90,7 +90,14 @@ route separately. No profile was sent over the cable.
 restriction over the catalogue's plan for the four JR510 survey channels
 and for 1 through 14. It checks each channel, passive flag and cap, including
 the world plan. This cannot measure transmit power or verify association.
-The separate country source display is tracked in [NET requests](requests-NET.md).
+[100005-NET-0129](100005-NET-0129-a-country-set-by-the-build.md)
+tracks the unsaved country source. Keep paired-uz8 out of a landing
+without that origin or remove the country option first.
+[100005-NET-0130](100005-NET-0130-the-radios-own-limits-in-wlanfm.md)
+tracks the radio limits in wlanfm. KRN, UPD and NET accepted the
+init ordering, release guards and narrowing test in b51bbe5bd on
+internal-dev-messages. Their source review did not cover HTT or
+constitute a hardware test.
 
 [Release guard](../scripts/sign_manifest.py#L228) and
 [build selector](../scripts/build_aarch64.sh#L11), 100005-KRN-0427.

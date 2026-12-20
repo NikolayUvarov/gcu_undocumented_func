@@ -418,6 +418,10 @@ half-dBm. Both STOPs succeeded. The stationary Orange Pi 4 Pro AIC8800
 about 3 m away received 64 and 61 frames, with zero duplicates, invalid
 samples or socket drops. The first 50 received ordinals at each setting
 gave medians of -59 and -63 dBm. Using all readings gave the same result.
+The B54 USB ring SHA-256 is
+`341df2fecc0efd32fe47d6ad0759dd5f932d0357809495777d2357057318d658`.
+The receiver record SHA-256 is
+`07ca3917698ce6015917ebc08c910366b85cddbe7cd1988bb690c0cced7dfed2`.
 
 The 4 dB difference meets NET's 1.5 to 4.5 dB criterion for this board
 and firmware only. It does not establish absolute radiated power.
