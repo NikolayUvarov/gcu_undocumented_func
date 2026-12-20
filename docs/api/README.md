@@ -204,6 +204,15 @@ On the POCO C40 (100005-MOB-0062), holding Power for two seconds sends attention
 | `hostname` | the machine's name (000-KRN-0180, with 000-APP-0123's rule): `DIR` `data/machine`, `FILE`, `DEFAULT` `mindcore`; with `alloc`, `label` (an RFC 1123 label, capitals taken as small letters) and `read` (the file's bytes to the name and its `Source`). `sysmon` answers it to any client as `sysinfo.wit` 4.2 `hostname()`, read at each call through a read-only scope of `data/machine/` alone |
 | `idl` | generated MIND IDL bindings (`idl::vfs`, `idl::audio`, ...) and their codec |
 
+### Remembering a Wi-Fi key
+
+[`wifi.wit` 1.5](../../idl/wifi.wit) replaces 1.4. Rebuild the station and its clients together.
+A successful `join` starts an attempt. With `remember`, `unsupported` can mean the key service
+did not return its network names or already holds 16 other names. Only the first matching
+SSID and BSSID with both keys installed (or FullMAC link-up) triggers storage. A failed or
+cancelled attempt leaves the previous key intact. A late refusal is logged, and the current
+link can continue until it ends. Use `status` to follow the link and station logs to check storage.
+
 ## A733 calendar access on i2c.wit 1.0 (205-DRV-0143)
 
 The v101 backend accepts only R_TWI2 at `0x07085000`, without a scan.

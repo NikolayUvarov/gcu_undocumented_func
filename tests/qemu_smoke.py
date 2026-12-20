@@ -18978,6 +18978,8 @@ def wifi_join_check(vm):
             time.sleep(1)
         raise AssertionError((line, text[-3000:]))
 
+    # 100005-NET-0128: a mistyped replacement must not overwrite the good key the restarted station needs.
+    run("wifi join MIND-TEST --passphrase-file data/wifibad.txt --remember", 90, "[WIFI] REFUSED MIND-TEST: the passphrase is wrong")
     # 550-NET-0024: the remembered network outlives a restart of keystore and of wlan; the link carries traffic.
     for name in ("keystore", "wlan"):
         pid = vm.services()[name]
@@ -18992,6 +18994,7 @@ def wifi_join_check(vm):
     require(wlan_until("[WLAN] AUTO-JOIN MIND-TEST: JOINED", 120), "[WLAN] AUTO-JOIN MIND-TEST: JOINED (TRY ")
     run("wifi status", 30, "[WIFI] STATUS JOINED MIND-TEST 02:00:00:57:4C:A0 CHANNEL 6")
     require(vm.service_logs("keystore", "WI-FI KEYS FOR MIND-TEST FOR PID"), "[KEYSTORE] WI-FI KEYS FOR MIND-TEST FOR PID")
+    print("PASS: a failed --remember left the earlier key usable on automatic join after restart", flush=True)
     # The restarted station is a new card: its lease comes before the echo (000-NET-0053: gate 68 pinged at once, NoNetwork).
     leased_and_pinged()
     # The network lost: the access point sends a deauthentication and is away for 25 s. The station's own rejoin finds no

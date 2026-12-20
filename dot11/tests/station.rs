@@ -891,3 +891,67 @@ fn an_access_point_set_aside_goes_after_the_networks_others() {
     one.insert(forty);
     assert_eq!(one.best_avoiding(SSID, Security::Wpa2, &[forty.bssid]).map(|b| b.channel), Some(40));
 }
+
+#[test]
+fn an_unconfirmed_replacement_never_changes_the_service_and_its_pmk_is_wiped() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static WIPES: AtomicUsize = AtomicUsize::new(0);
+    for reason in ["wrong", "leave", "replace", "timeout", "restart"] {
+        let mut air = Air::new(wpa2());
+        air.scan();
+        let original = air.service.pmk;
+        air.station.wipe_with(|bytes| {
+            assert_eq!(bytes, &[0x87; 32]);
+            bytes.fill(0);
+            WIPES.fetch_add(1, Ordering::Relaxed);
+        });
+        WIPES.store(0, Ordering::Relaxed);
+        let wrong = Some(Secret::Pmk([0x87; 32]));
+        if reason == "wrong" {
+            air.run(|s, now, out, tx| s.join(SSID, wrong, now, out, tx)).unwrap();
+        } else {
+            air.station.join(SSID, wrong, air.now, &mut Out::default(), &mut air.tx).unwrap();
+        }
+        assert_eq!(air.station.state(), State::Joining);
+        assert!(!air.station.both_keys());
+        assert_eq!(WIPES.load(Ordering::Relaxed), 0);
+        match reason {
+            "wrong" => {
+                air.wait(HANDSHAKE_MS + 20);
+                assert_eq!(air.station.reason(), Reason::WrongPassphrase);
+            }
+            "leave" => air.station.leave(&mut Out::default()),
+            "replace" => air.station.join(SSID, Some(Secret::Kept), air.now, &mut Out::default(), &mut air.tx).unwrap(),
+            "timeout" => {
+                for _ in 0..10 {
+                    air.now += 1000;
+                    air.station.tick(air.now, &mut Out::default(), &mut air.tx).unwrap();
+                }
+                assert_eq!(air.station.reason(), Reason::NoAnswer);
+            }
+            _ => air.station = Station::new(OWN, &CHANNELS, true),
+        }
+        assert_eq!(WIPES.load(Ordering::Relaxed), 1, "{reason}");
+        assert_eq!(air.service.asked, 0);
+        assert_eq!(air.service.pmk, original);
+    }
+}
+
+#[test]
+fn a_confirmed_pmk_is_replaced_by_the_service_or_lives_only_until_link_loss() {
+    for accepted in [true, false] {
+        let mut air = joined();
+        assert!(air.station.both_keys());
+        assert_eq!(air.service.asked, 0);
+        air.station.remembered(accepted);
+        assert_eq!(air.station.state(), State::Joined);
+        let mut deauth = air.ap.header(frame::DEAUTHENTICATION, &OWN);
+        deauth.extend_from_slice(&[7, 0]);
+        air.ap.tk = None;
+        air.ap.confirmed = false;
+        air.hear(&deauth).unwrap();
+        air.wait(REJOIN_MS + 20);
+        assert_eq!(air.service.asked, usize::from(accepted));
+        assert_eq!(air.station.state(), if accepted { State::Joined } else { State::Failed });
+    }
+}
