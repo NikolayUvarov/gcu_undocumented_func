@@ -750,7 +750,7 @@ class BusModel(ReaderModel, RunningModel):
                     regs[offset] = val
                 return
             if clock != 1:
-                self.assertIn(offset, (0x24, 0x29, 0x240, 0x3e) if sector is not None else (0x24, 0x29, 0x240))
+                self.assertIn(offset, (0x24, 0x29, 0x240, 0x3e, 0x2f) if sector is not None else (0x24, 0x29, 0x240))
                 self.assertEqual((clock, requests, replies, val), (5, [13], [5], None))
             if offset == 0x24 and issued and len(issued) == inhibit:
                 return high | 1
