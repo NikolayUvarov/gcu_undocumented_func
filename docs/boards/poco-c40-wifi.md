@@ -690,3 +690,36 @@ even when the descriptor was retired and the only failure was
 an unacknowledged packet. Return wlanfm failed for this one send
 and keep the session. Do not retry data in the driver. Preserve
 the stricter EAPOL path, deadline, ID and DMA completion checks.
+
+### B113 stopped during group key renewal (2026-12-20 UTC)
+
+Paired 599cbea69 from 5f0f9974d passed 314 Rust and 61 Python
+cases and AAVMF rollback to A112. The input loop matches 1ed57ea58.
+This package keeps the A112 wlan service. It does not include NET-0128
+or NET-0131. USB confirmed BOOT1 sequence 314 at 11.901 s. The saved
+UZ channel 8 AP reached both keys at 14.143 s and DHCP at 14.463 s.
+Both unknown receive header forms were reclaimed again.
+
+The first preflight returned a live lease, then Effector was briefly
+busy. Before the next preflight, at 105.354 s, group key installation
+stopped on KEY REPLY TX. The last control indication was HTT type 3
+with 20 bytes including HTC and a PADDING rejection after three maps.
+The copy finished without a matching transmit status. The driver
+delivered LinkDown at 105.357 s. Card 2 went down at 105.751 s.
+USB remained selected. No ordinary data no-ACK was observed. SHA-256
+in order, package, first ring and repeated preflight
+
+- `6c391bd70ee91221c7b59daa6873c8f7c6336c91b253e4d78b7bd72ffd5f230a`
+- `8d3e04c2620797d8abb8dee475f76fcbc14123604cbf7c8e932eef42aeee99af`
+- `4e449ea3ab8f3ea0217dba52f9a00170379ae42b9c52daec5de9e7df8cd62b00`
+
+Comparison with ISC Linux ath10k
+[layout](https://codebrowser.dev/linux/linux/drivers/net/wireless/ath/ath10k/htt.h.html#800),
+[dispatch](https://codebrowser.dev/linux/linux/drivers/net/wireless/ath/ath10k/htt_rx.c.html#4111)
+and [peer table](https://codebrowser.dev/linux/linux/drivers/net/wireless/ath/ath10k/txrx.c.html#246)
+shows that the two trailing bytes are reserved. Mapping uses the
+interface, peer ID and six-byte address. On a VDEV already up,
+use only that identity and make an identical remap idempotent.
+Retain exact size, VDEV, peer address, range, initial creation,
+removal and final unmap checks. B113 did not log the ID or the
+reserved bytes and cannot say whether it was a repeated ID.

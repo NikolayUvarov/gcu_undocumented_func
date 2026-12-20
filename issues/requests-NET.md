@@ -134,15 +134,3 @@ and TX 0, no selected country or remembered network. Please distinguish
 a regulatory count from effective fullmac transmit permission. The
 [station review](https://github.com/NikolayUvarov/gcu_undocumented_func/commit/68932ef69)
 is separate from the host tools in MOB-0045.
-
-## Loss of a joined FullMAC provider on POCO A110 (MOB, 2026-12-20)
-
-[100005-MOB-0057](100005-MOB-0057-poco-station.md), [100005-MOB-0048](100005-MOB-0048-poco-effector.md), MC-12.1, MC-12.3.
-[Paired handset log and times](../docs/boards/poco-c40-wifi.md#a110-association-dhcp-and-a-stale-route-2026-12-20-utc).
-The driver stopped after card 2 received a lease. No card 2 down
-event reached netstack, which selected card 2 on USB loss 31 seconds
-later. MOB is handling the orderly final notification. Please review
-the provider-death case independently. Withdraw the link on a definite
-provider exit even if the provider cannot send its last event. Keep
-a busy call or a short deadline distinct from death. Test two cards
-including USB return, a dead provider and a later clean association.

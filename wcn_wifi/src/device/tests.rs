@@ -415,7 +415,7 @@ impl Fabric {
                     self.report(0x6007, if self.fault == "deleted-tag" { 450 } else { 451 }, &data, None);
                 }
                 for id in [7, 9] { self.queue(1, htc_packet(2, &[4, 0, id, 0])); }
-                if self.fault == "late-map" { self.queue(1, htc_packet(2, &[4, 0, 255, 7])); }
+                if matches!(self.fault, "late-map" | "late-map-rekey") { self.queue(1, htc_packet(2, &[4, 0, 255, 7])); }
             }
             0x5006 => {
                 if self.fault.starts_with("w8b-join-flow") && self.fault != "w8b-join-flow-no-stop" {
@@ -467,6 +467,10 @@ impl CeBus for Fabric {
                         map.extend_from_slice(&AP);
                         map.extend_from_slice(&[0; 2]);
                         if self.fault == "late-map-other" { map[4] ^= 2; }
+                        if self.fault == "late-map-rekey" {
+                            map[10..].copy_from_slice(&[1, 255]);
+                            self.queue(1, htc_packet(2, &map));
+                        }
                         self.queue(1, htc_packet(2, &map));
                     }
                     self.queue(1, htc_packet(2, &[0x12, 0, 7, 0, 0, 0, 1, 0]));
@@ -1474,4 +1478,35 @@ fn data_noack_has_a_completed_id_and_the_next_data_frame_can_succeed() {
             assert_eq!(dev.data(&frame), Err(Error::Transport), "{fault}");
         }
     }
+}
+
+#[test]
+fn rekey_map_repeats_are_idempotent_only_for_the_selected_active_peer() {
+    let (mut io, mut dma) = Fabric::new();
+    io.fault = "late-map-rekey";
+    let mut htc = endpoint();
+    let mut queue = Queue::new();
+    let mut dev = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
+    let mut radio = enabled(dev.dma);
+    dev.set_country(&mut radio, *b"UZ", &[(8, 10, false)]).unwrap();
+    assert!(dev.prepare(AP, 8));
+    assert!(dev.submit_wmi(&[5, 0x50, 0, 0, 16, 0, 92, 0, 0, 0, 0, 0, 8, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0]));
+    assert!(dev.ethernet(&[2, 0, 0, 0, 0, 2, 2, 0, 0, 0, 0, 1, 0x88, 0x8e], false));
+    assert_eq!(dev.next(&mut [0; BUF]), Ok(Incoming::Htt(8)));
+    let mut map = [3, 0, 255, 7, 0, 0, 0, 0, 0, 0, 255, 1];
+    map[4..10].copy_from_slice(&AP);
+    for _ in 0..4 { assert_eq!(dev.htt_control(&map), Ok(false)); }
+    assert!(dev.peer_id(2047) && dev.peer_id(7) && dev.peer_id(9));
+    for (field, value, why) in [(1, 1, "VDEV"), (3, 8, "RANGE"), (4, AP[0] ^ 2, "PEER")] {
+        let mut bad = map;
+        bad[field] = value;
+        assert_eq!(dev.htt_control(&bad), Err(Error::Transport));
+        assert_eq!(dev.map_check().detail, why);
+    }
+    assert_eq!(dev.htt_control(&map[..11]), Err(Error::Transport));
+    dev.removing = true;
+    assert_eq!(dev.htt_control(&map), Err(Error::Transport));
+    dev.removing = false;
+    assert_eq!(dev.map_check().maps, 3);
+    assert!(dev.clear() && dev.peers.empty());
 }

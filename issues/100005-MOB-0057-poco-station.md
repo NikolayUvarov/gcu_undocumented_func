@@ -509,7 +509,7 @@ delete before or after STOP. [Trace](../docs/boards/poco-c40-wifi.md#b109-missin
 passed key confirmation and Wi-Fi DHCP. The radio stopped at 54.279 s
 and no loss reached netstack. Track the precise receive validation
 step and drain one final loss event without using the failed DMA path.
-Independent provider-death handling is requested from [NET](requests-NET.md#loss-of-a-joined-fullmac-provider-on-poco-a110-mob-2026-12-20).
+Independent provider-death handling is tracked in [100005-NET-0131](100005-NET-0131-a-dead-radio-withdraws-the-link.md).
 
 [B111](../docs/boards/poco-c40-wifi.md#b111-loss-reached-netstack-2026-12-20-utc)
 reached DHCP again and delivered loss to netstack. The trigger was
@@ -520,3 +520,8 @@ a linked batch with unknown header bits. Keep join and rekey strict.
 reclaimed both unknown header shapes. A data no-ACK ended the link
 after switching the route. Keep the peer after that single completed
 loss and check the next frame. Repeat wireless log collection.
+
+[B113](../docs/boards/poco-c40-wifi.md#b113-stopped-during-group-key-renewal-2026-12-20-utc)
+failed a later PEER_MAP while replying to a group key installation.
+Handle the two reserved bytes and an identical active mapping only
+after VDEV up. Test foreign addresses and complete peer removal again.
