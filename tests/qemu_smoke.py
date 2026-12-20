@@ -23079,6 +23079,100 @@ def direct_request(port, pin, op_id, key, body=b"", timeout=120):
     return status, headers, rest
 
 
+def session_request(port, pin, session, seq, op, key, headers=(), body=b"", timeout=120):
+    """One request of a LAN session (750-EFF-0050): `POST /direct/{session}/{seq}` with the session key, the operation
+    and its headers, over TLS 1.3 with the leaf pinned. Returns (status, headers, body)."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname, context.verify_mode, context.minimum_version = False, ssl.CERT_NONE, ssl.TLSVersion.TLSv1_3
+    with socket.create_connection(("127.0.0.1", port), timeout=timeout) as raw, context.wrap_socket(raw) as s:
+        assert hashlib.sha256(s.getpeercert(binary_form=True)).hexdigest() == pin, "the leaf is not the pinned one"
+        extra = "".join(f"{k}: {v}\r\n" for k, v in headers)
+        s.sendall(f"POST /direct/{session}/{seq} HTTP/1.1\r\nHost: 10.0.2.15:46171\r\nX-Effector-Local-Key: {key.hex()}\r\n"
+                  f"X-Effector-Direct-Op: {op}\r\n{extra}Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode())
+        for at in range(0, len(body), 1 << 20):
+            s.sendall(body[at:at + (1 << 20)])
+        got = bytearray()
+        while True:
+            try:
+                chunk = s.recv(1 << 20)
+            except (ssl.SSLError, ConnectionError):
+                break
+            if not chunk:
+                break
+            got += chunk
+    head, _, rest = bytes(got).partition(b"\r\n\r\n")
+    lines = head.decode("latin-1").split("\r\n")
+    status = int(lines[0].split(" ")[1]) if lines and lines[0].startswith("HTTP/") else 0
+    return status, {k.strip().lower(): v.strip() for k, _, v in (l.partition(":") for l in lines[1:])}, rest
+
+
+def effector_session_check(vm, server, agent, port, pin, wait, answered, log):
+    """750-EFF-0050: one LAN session admitted once serves many requests: exec health, a 1 MiB put and its get with equal
+    SHA-256, a wrong key refused 403 with the session going on, a replayed number refused 409, a path outside the roots
+    refused and audited; the events reach the server without bytes, the heartbeat names the session busy, the server's
+    minutes are cut to the owner's 30, a revocation ends it with its final ACK, and without the owner's word none opens."""
+    key = os.urandom(32)
+    direct = {"peer": "10.0.2.2", "key_sha256": hashlib.sha256(key).hexdigest(), "certificate_sha256": pin, "minutes": 1000, "ops": ["exec", "put", "get"]}
+    sid = server.queue_session(agent, direct)
+    wait(f"EFFECTOR: {sid}: LAN SESSION ON 10.0.2.15:46171 FOR 10.0.2.2 ALONE, 30 MIN, exec,put,get")
+    # Accepted with its end, 30 minutes on by the server's clock (the server's task 121); the command still running.
+    import datetime
+    deadline = time.monotonic() + 20
+    while sid not in server.sessions_accepted and time.monotonic() < deadline:
+        time.sleep(0.2)
+    ends = datetime.datetime.strptime(server.sessions_accepted[sid], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+    left = (ends - datetime.datetime.now(datetime.timezone.utc)).total_seconds()
+    assert 1700 < left <= 1800 and server.operation(sid) is None, (server.sessions_accepted[sid], left)
+    status, _, body = session_request(port, pin, sid, 1, "exec", key, [("X-Effector-Command", "health")])
+    assert status == 200 and json.loads(body)["stdout"].startswith("healthy: up "), (status, body[:300])
+    blob = os.urandom(1 << 20)
+    digest = hashlib.sha256(blob).hexdigest()
+    status, _, body = session_request(port, pin, sid, 2, "put", key, [("X-Effector-Path", "data/inbox/s.bin"), ("X-Effector-Sha256", digest)], blob)
+    assert status == 200 and json.loads(body)["sha256"] == digest, (status, body[:300])
+    status, headers, body = session_request(port, pin, sid, 3, "get", key, [("X-Effector-Path", "data/inbox/s.bin")])
+    assert status == 200 and headers.get("x-content-sha256") == digest and hashlib.sha256(body).hexdigest() == digest, (status, headers, len(body))
+    # A wrong key: 403, and the session goes on; a number already used: 409.
+    assert session_request(port, pin, sid, 4, "exec", os.urandom(32), [("X-Effector-Command", "health")])[0] == 403
+    assert session_request(port, pin, sid, 4, "exec", key, [("X-Effector-Command", "health")])[0] == 200
+    assert session_request(port, pin, sid, 3, "get", key, [("X-Effector-Path", "data/inbox/s.bin")])[0] == 409
+    # Outside the owner's roots: refused by the gateway, audited under the session.
+    status, _, _ = session_request(port, pin, sid, 5, "put", key, [("X-Effector-Path", "data/secret.bin"), ("X-Effector-Sha256", hashlib.sha256(b"x").hexdigest())], b"x")
+    assert status == 409, status
+    require(vm.command("dmesg -s effector_gw", raw=True), f"{sid} deliver?data/secret.bin?1?bytes denied")
+    # The heartbeat worker names the session busy; the events reach the server, no bytes in them.
+    busy = server.agents.get(agent, {})
+    assert busy.get("busy") and (busy.get("executing_commands") or [{}])[0].get("command_id") == sid, busy
+    deadline = time.monotonic() + 30
+    while len(server.direct_events.get(sid, [])) < 5 and time.monotonic() < deadline:
+        time.sleep(0.5)
+    events = server.direct_events.get(sid, [])
+    assert [e["seq"] for e in events] == [1, 2, 3, 4, 5], events
+    assert all(set(e) <= {"seq", "op", "command", "path", "size", "sha256", "status", "exit_code", "error", "at"} for e in events), events
+    assert events[1]["sha256"] == digest and events[2]["size"] == len(blob) and events[4]["status"] == "failed", events
+    # The server out of reach for 45 s, under the 90 s the session outlives: it goes on.
+    server.outage(45)
+    time.sleep(47)
+    assert session_request(port, pin, sid, 6, "exec", key, [("X-Effector-Command", "health")])[0] == 200, log()[-1500:]
+    # Revoked: the next check, within 30 s, ends it, and its answer counts what it did.
+    revoked_at = time.monotonic()
+    server.revoke_direct(sid)
+    result = answered(sid, 60)["result"]
+    took = time.monotonic() - revoked_at
+    session = result.get("session", {})
+    assert session.get("ended") == "revoked" and session.get("operations") == 5 and session.get("failed") == 1 and session.get("minutes") == 30, result
+    assert took < 40, took
+    # Without the owner's word: none opens.
+    require(vm.command("effector policy deny direct-session", raw=True, timeout=WRITE_WAIT), "EFFECTOR POLICY: - direct-session 30")
+    none_id = server.queue_session(agent, {**direct, "key_sha256": hashlib.sha256(os.urandom(32)).hexdigest()})
+    assert answered(none_id, 60)["result"]["error"] == "direct_not_authorized", server.operation(none_id)
+    require(log(), f"EFFECTOR: {none_id}: NO LAN SESSION: THE OWNER'S POLICY ALLOWS NONE")
+    return (f"PASS: a LAN session admitted once (750-EFF-0050): the server's 1000 minutes cut to the owner's 30; exec health, a "
+            f"1 MiB put and its get with equal SHA-256, a wrong key refused 403 and the session on, a used number refused 409, "
+            f"a path outside the roots refused and audited, all without another server operation; 5 events reported without "
+            f"bytes; accepted with its end 30 minutes on; 45 s without the server it went on; the heartbeat named it busy; "
+            f"revoked, it ended in {took:.0f} s with 5 done and 1 failed; without the owner's word none opened")
+
+
 def effector_direct_suite(args, disk):
     """750-EFF-0046: single-use LAN operations (direct_v1, the Effector server's task 115) end to end in QEMU, with the
     client of build/direct_lan.py's shape on QEMU's host (10.0.2.2 to the guest). The owner's `direct 10.0.2.15:46171`,
@@ -23099,7 +23193,7 @@ def effector_direct_suite(args, disk):
         f"effector-config 1\nserver https://10.0.2.2:{server.port}/effector\npin leaf:{server.leaf_pin}\nhostname mind-qemu\ndirect 10.0.2.15:46171\n")
     (disk / "data" / "effector" / "token").write_text(token + "\n")
     (disk / "data" / "effector" / "agent_id").write_text(agent + "\n")
-    (disk / "data" / "effector" / "policy").write_text("effector-policy 1\nagent on\ncollect data/inbox/\ndeliver data/inbox/\nmax-bytes 134217728\ndirect on\n")
+    (disk / "data" / "effector" / "policy").write_text("effector-policy 1\nagent on\ncollect data/inbox/\ndeliver data/inbox/\nmax-bytes 134217728\ndirect on\ndirect-session 30\n")
     port = free_port()
     network = ["-nic", "none", "-netdev", f"user,id=n0,hostfwd=tcp:127.0.0.1:{port}-:46171", "-device", "virtio-net-pci,netdev=n0"]
     vm = VM(args, disk.relative_to(ROOT).as_posix(), extra=[*network, "-cpu", "max" if args.arch == "aarch64" else "qemu64,+rdrand"])
@@ -23131,7 +23225,7 @@ def effector_direct_suite(args, disk):
         offer = server.agents.get(agent, {}).get("direct")
         pem = re.search(r"-----BEGIN CERTIFICATE-----\r?\n.*?-----END CERTIFICATE-----", vm.command("tls cert"), re.S)[0].replace("\r", "")
         pin = hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
-        assert offer == {"address": "10.0.2.15", "port": 46171, "certificate_sha256": pin}, (offer, log()[-1500:])
+        assert offer == {"address": "10.0.2.15", "port": 46171, "certificate_sha256": pin, "session": True}, (offer, log()[-1500:])
 
         def operation(op, payload):
             key = os.urandom(32)
@@ -23178,6 +23272,7 @@ def effector_direct_suite(args, disk):
         gone_id, _ = operation("exec", {"command": "health", "run_as": "service", "session": "service", "timeout_seconds": 60})
         server.revoke_direct(gone_id)
         assert answered(gone_id, 30)["result"]["error"] == "direct_cancelled_or_expired", server.operation(gone_id)
+        session_note = effector_session_check(vm, server, agent, port, pin, wait, answered, log)
     finally:
         (Path(tempfile.gettempdir()) / f"mind-core-effector-direct-{args.arch}.log").write_text(vm.log)
         vm.close()
@@ -23187,6 +23282,7 @@ def effector_direct_suite(args, disk):
           f"pin {pin[:16]}…; exec health served once and not again; {mib:.0f} MiB put in {put_s:.0f} s and got back in {get_s:.0f} s "
           "with equal SHA-256, none of it through the server; a wrong key refused 403 and the operation expired unreached; a "
           "revoked one cancelled; every outcome in the usual ACK", flush=True)
+    print(session_note, flush=True)
 
 
 def effector_direct_check(vm, server, agent, until):

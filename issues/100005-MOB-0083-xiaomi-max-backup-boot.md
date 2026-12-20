@@ -1,6 +1,6 @@
 # 100005-MOB-0083 — Preserve the Xiaomi Mi Max 3 installation and assess removable boot
 
-**Type:** hardware research · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-19) · **Blocked by:** SDC2 read test, MIND handoff and removable boot · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
+**Type:** hardware research · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-20) · **Blocked by:** [PRT RAM handoff review](requests-PRT.md#mi-max-3-ram-handoff-review-mob-2026-12-20-utc), MIND entry and removable boot · **Roadmap:** H / 100005 · **Constitution:** MC-12.1, MC-12.3
 
 ## Problem
 
@@ -112,6 +112,217 @@ host checks and the Android 14 emulator confirmation passed. See
 the [board observations](../docs/boards/xiaomi-mi-max3.md) for
 the device-specific limits. A physical tap and an app-initiated RAM
 trial remain open. This is not an independent MIND boot.
+
+### Power diagnosis
+
+The Android shell could not read live regulator status. A separate
+`--sdc2-power` RAM image distinguishes pending power events or a
+host request, pad switching enabled and otherwise zero or nonzero
+masked pad fields. See the [board record](../docs/boards/xiaomi-mi-max3.md).
+Actual VDD and VDD IO and native card reads remain unverified.
+
+### Sixth temporary boot and next check
+
+With the card present, the observed reset best fits the quiet SDCC2
+power event state with nonzero pad fields. Android returned and all
+1,969 archived files matched. See the board record for timing limits.
+The seventh RAM probe read only the SPMI core version and map to look
+for two candidate rail IDs. No PMIC commands or storage access.
+
+### Seventh temporary boot (2026-12-19)
+
+The original model faulted on the absent SPMI controller. Local
+vectors now return through PSCI on an abort. Only the revised image
+ran on the phone. The [board record](../docs/boards/xiaomi-mi-max3.md)
+shows a reset compatible with the v3 table and both candidate IDs,
+followed by Android with 1,969 archived files still matching. Check
+observer access and regulator status before native card reads.
+Independent boot from the card and the Android handoff remain open.
+
+### USB reuse and channel ownership
+
+Confirmed that two FASTBOOT attachments on the test hub can reuse
+a single timed usbipd binding. Android returned with the backed-up
+card intact. A separate `--sdc2-owners` image reads only the v3 map
+and two configuration words when the candidate IDs resolve uniquely.
+Reject duplicates, reserved channels and unstable samples before
+drawing a conclusion. No regulator or storage commands.
+
+### Eighth temporary boot (2026-12-19)
+
+The [observed reset](../docs/boards/xiaomi-mi-max3.md#eighth-ram-boot-candidate-ownership-2026-12-19)
+fits the 24 s code for two unique candidate channels with neither
+owner field equal to EE 0. This leaves observer read access open.
+A disposable guest used the existing USB/IP binding while WSL had
+a stalled serial close. Android returned and the on-device inventory
+matched every archived file. No persistent boot change. Keep the
+native microSD read, MIND start and return to Android open.
+
+### Observer access
+
+Use a separate RAM probe for bounded EE 0 reads of type and enable
+on the two candidate LDOs. Check the observer writes and refusal
+paths in an instruction model. Require a normal Android return and
+unchanged card inventory on the physical test. A valid software
+enable sample alone cannot establish rail voltage or card access.
+
+### Ninth temporary boot (2026-12-19)
+
+The [reset interval](../docs/boards/xiaomi-mi-max3.md#ninth-ram-boot-ldo-software-enable-2026-12-19)
+fits successful observer reads and both software enables set. The
+phone returned to Android and the 1,969 archived files matched.
+Check the programmed voltage on known LDO subtypes before attempting
+SD signalling. No native sector read or MIND boot yet.
+
+### Voltage request check
+
+Check the subtype before reading a voltage pair via the EE 0 observer.
+Keep the physical test separate from the enable probe. Preserve both
+boot media and repeat the Android file inventory after reset.
+
+### Tenth and eleventh temporary boots (2026-12-19)
+
+The two [timed register checks](../docs/boards/xiaomi-mi-max3.md)
+fit L5 different from 2952 mV and both settings at 2960 mV on the
+second boot. Android returned twice with the archived files intact.
+Inspect the SDCC2 source clock and host initialization conditions
+before driving the bus. Keep the issue open for the first native
+read, the one-shot MIND path and return to Android.
+
+### SDCC2 source check (2026-12-19)
+
+The [twelfth boot](../docs/boards/xiaomi-mi-max3.md) fits XO bypass or
+divide by one. A gate alone is insufficient. Next exercise a bounded
+400 kHz source selection and restoration without the output gate,
+including an update timeout, before attempting any card command.
+Android and the complete card inventory returned unchanged.
+
+### Temporary 400 kHz source selection (2026-12-19)
+
+The [thirteenth RAM boot](../docs/boards/xiaomi-mi-max3.md) fits
+target and restored clock readbacks with both branches halted.
+Android returned with all archived files matching. Indirect timing
+only. Still open for host power sequencing, initial clocks, card
+initialization, read-only sector comparison and MIND boot.
+
+### Running SDCC2 branches
+
+After the gated update check, bring up both branches with the same
+temporary source. Record stable host clock, inhibit, power and event
+bits before any controller write. Exercise gate timeouts, interrupted
+restoration and unexpected reads in the model. Require return to
+Android and a fresh file verification after the RAM trial.
+
+### Three running clock trials (2026-12-19 UTC)
+
+[Boots 14 to 16](../docs/boards/xiaomi-mi-max3.md) first returned
+too early to resolve the host status. After checking settled branch
+words separately, the elapsed times fit a nonzero clock nibble and
+then 3, with the output off and no host power request. Android and
+the entire file inventory returned after all three boots. No SD
+commands yet. Before controller writes check the line levels and
+supply settings on the same boot. MIND handoff is still open.
+
+### Combined supply and line trials (2026-12-19 UTC)
+
+[Boots 17–20](../docs/boards/xiaomi-mi-max3.md) combined supply
+settings and host observations. The clock word includes an inherited
+divider. Timing fits CMD low with neither pull-up selected, then
+CMD and all four data inputs high under temporary stock pull-ups
+with subsequent pad and clock restoration. The Android file
+inventory matched after every trial. No command or sector read yet.
+Keep open for a bounded host clock and power sequence, native sector
+comparison, MIND handoff and an Android return.
+
+### Internal clock trial (2026-12-19 UTC)
+
+[Boot 21](../docs/boards/xiaomi-mi-max3.md) returned to Android.
+Timing fits an unconfirmed stop or restoration of CLOCK_CONTROL.
+Separate the stop and restore cases before allowing card output.
+All prior files matched and 15 additions were archived separately.
+
+### Stop readback (2026-12-19 UTC)
+
+[Boot 22](../docs/boards/xiaomi-mi-max3.md) fits a second stop
+reading only the read-only stable flag, then exact restoration.
+All 1,985 paths and hashes matched. Check both stops and the
+active internal clock independently with output disabled.
+
+### Both stops and internal enable (2026-12-19 UTC)
+
+[Boot 23](../docs/boards/xiaomi-mi-max3.md) fits a repeated 0x0002
+at both stop limits and 0x0003 when enabled. All saved fields were
+checked on that path. All 1,985 paths and hashes matched. The next
+step is to check the card clock and status before a command.
+
+### First command and recovery (2026-12-19 UTC)
+
+[Boots 24–27](../docs/boards/xiaomi-mi-max3.md) returned to Android.
+The last timing fits the CMD0 phase without confirmed completion and
+a persistent inhibit at cleanup. No CMD8 response or native read yet.
+All 1,985 card paths and hashes matched. Investigate the SDCC2 power
+request with output disabled.
+
+### SDCC2 PIO, 2026-12-19 and 20 UTC
+
+[Boots 28–34](../docs/boards/xiaomi-mi-max3.md) separated the power
+handshake from the CMD8 echo, then isolated the inhibit near CMD2.
+The last two RAM boots fit the MBR comparison and then MBR plus
+exFAT geometry, respectively. This is timing evidence on the backed-up
+card. All 1,985 paths and hashes matched each time. No card writes
+from the probe, boot partition changes, or MIND entry. Next establish
+the actual memory reservations and loader contract for a RAM trial.
+Leave Android the default. Do not offer MIND in the helper until a
+verified payload exists.
+
+### Board description, 2026-12-20 UTC
+
+[Boots 35–36](../docs/boards/xiaomi-mi-max3.md) used the MIND FDT
+parser in a standalone applet. The timings fit EL1 with memory
+covering the test payload. The minimal tree lacks fixed reservations
+and GIC. The supplied board tree retains the expected GIC, timer,
+eight CPU IDs and nine fixed exclusions by timing. Neither exercises
+the hardware. All 1,985 paths and hashes matched after each return.
+PRT review requested for the loader contract. Keep the dynamic
+allocations unresolved and avoid using pages outside the payload.
+
+### Bounded RAM workspace, 2026-12-20 UTC
+
+[Boot 37](../docs/boards/xiaomi-mi-max3.md#thirty-seventh-ram-boot-in-image-workspace-2026-12-20-utc)
+fits the 156 s EL1 path after writing, comparing and clearing 64 KiB
+inside the Image. Android returned. All 1,985 previous card files
+matched and 14 additions were saved separately and verified. The
+workspace test gives no authority to use other RAM. PRT review,
+dynamic placements and a full MIND entry remain open.
+
+### EL1 handoff draft, 2026-12-20 UTC
+
+[Boot 38](../docs/boards/xiaomi-mi-max3.md#thirty-eighth-ram-boot-el1-controls-and-bootinfo-2026-12-20-utc)
+fits the 180 s path for an accepted CPU, verified and cleared draft
+and SCTLR_EL1.M, C and I clear. Android returned and all 1,999 card
+files matched. Review the initial identity map and EL1 transition
+with PRT before kernel entry. The draft has no free pages or heap.
+Keep the MIND start and autonomous switch open.
+
+### Kernel placement, translation and timer, 2026-12-20 UTC
+
+[Boots 39–49](../docs/boards/xiaomi-mi-max3.md#thirty-ninth-ram-boot-kernel-placement-2026-12-20-utc)
+fit placement and cleanup of the real kernel using the production
+relocator, an independent EL1 map exercise and two virtual timer
+pulses at INTID 19 in the initial banked view. The redistributor
+did not confirm the isolated enable attempt. Keep the controller
+transition and actual IRQ delivery open. The draft for affinity zero
+now points inside the Image to a separate tree with only that CPU
+enabled. The full hardware description remains available to ABL.
+All 1,999 card paths and hashes matched on each Android return.
+
+On QEMU virt, a separate loader started the same ELF, ran a busy
+fixture as init and reached the five-second unconfirmed trial reset.
+This does not cover a physical jump. Still needed are PRT review,
+a bounded EL1 loader with protected in-Image heap and free frames,
+a verified reset path beyond the MMU switch, observation of MIND
+entry on the handset, and removable boot with Android fallback.
+The Android confirmation app still requires the PC.
 
 ## Related
 

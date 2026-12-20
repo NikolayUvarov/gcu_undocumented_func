@@ -5,7 +5,7 @@ use crate::{fe, job};
 
 pub trait Device: fe::Registers {
     fn now_ns(&mut self) -> u64;
-    /// Waits up to `ms` for the NPU's interrupt (or just that long when polled).
+    /// Waits until the NPU's line fires or `ms` pass; a 1 ms sleep where the core is polled.
     fn wait_event(&mut self, ms: u32);
     /// After the acknowledge register was read: the line may fire again.
     fn acknowledge(&mut self);
@@ -61,7 +61,7 @@ fn submit_and_wait(dev: &mut impl Device, e: &mut fe::Engine, address: u64, byte
         let outcome = e.check(dev, elapsed);
         dev.acknowledge();
         if outcome != fe::Outcome::Pending { return (outcome, dev.now_ns() - start); }
-        dev.wait_event(1);
+        dev.wait_event((timeout_ms.saturating_sub(elapsed)).max(1) as u32);
     }
 }
 
@@ -649,6 +649,26 @@ fn place_inputs(pool: *mut u8, conv: &job::Conv, places: &[Place; 3]) {
         let (y, x) = (i / SIDE, i % SIDE);
         for k in 0..3 { wr(pool, LAYOUT.input + places[k].input + y * places[k].in_step + x, job::quantize(p[k], conv.input)); }
     }
+}
+
+/// The builder's first job `n` times (n at most 64), its inputs as left: submit to event, the least, the median and the
+/// most in ns; None if one did not end. The core is reset before and after.
+pub fn time_jobs(dev: &mut impl Device, pool: *mut u8, base: u64, n: usize) -> Option<[u64; 3]> {
+    let mut e = fe::Engine::new();
+    e.reset(dev).ok()?;
+    fe::init(dev);
+    let affine = job::affine();
+    let conv = affine.conv();
+    let mut t = [0u64; 64];
+    let n = n.clamp(1, 64);
+    for slot in t.iter_mut().take(n) {
+        let (outcome, ns) = job_run(dev, &mut e, pool, base, &conv);
+        if !matches!(outcome, fe::Outcome::Done(_)) { let _ = e.reset(dev); return None; }
+        *slot = ns;
+    }
+    let _ = e.reset(dev);
+    t[..n].sort_unstable();
+    Some([t[0], t[n / 2], t[n - 1]])
 }
 
 /// The whole board check, logged through `say`; the pool (device address `base`, at least POOL_NEEDED) is the job's.
