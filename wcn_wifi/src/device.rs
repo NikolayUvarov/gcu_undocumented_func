@@ -100,6 +100,17 @@ impl PeerIds {
     }
 }
 
+// Separate from the last ring read, which can change while releasing a failed session.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct TxCheck {
+    pub step: &'static str,
+    pub attempts: u8,
+    pub status: Option<u8>,
+    pub copied: bool,
+    pub last_htt: Option<u8>,
+    pub elapsed: usize,
+}
+
 pub struct Device<'a, I, D> {
     io: &'a mut I,
     dma: &'a mut D,
@@ -111,6 +122,7 @@ pub struct Device<'a, I, D> {
     htt: usize,
     sent: usize,
     tx: Transmitter,
+    tx_check: TxCheck,
     bank: bool,
     started: bool,
     up: bool,
@@ -136,7 +148,7 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
             || dma.len() != SURVEY_POOL_SIZE || dma.base() == 0 || dma.base() & 4095 != 0
             || dma.base() > (1u64 << 32) - SURVEY_POOL_SIZE as u64 { return Err(Error::Transport); }
         let device = Self { base: dma.base(), io, dma, htc, queue, now, rx, sent, htt: 1,
-            tx: Transmitter::new(), bank: false, started: false, up: false, ap: None, peers: PeerIds::default(),
+            tx: Transmitter::new(), tx_check: TxCheck::default(), bank: false, started: false, up: false, ap: None, peers: PeerIds::default(),
             removing: false, failed: false, prefer_htt: false, stage: "IDLE", mapping: MapCheck::default(), flow_pool: None, policy: Policy::world(), channel: 0, check: Check::default(), measured: None };
         device.ready(1, 1024, 32, 1)?;
         device.ready(2, 0, 64, rx % 64)?;
@@ -144,6 +156,8 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
         device.queue.claimed = true;
         Ok(device)
     }
+
+    pub fn tx_check(&self) -> TxCheck { self.tx_check }
 
     pub fn map_check(&self) -> MapCheck { MapCheck { flow: self.flow_pool.is_some(), ..self.mapping } }
 
@@ -259,6 +273,7 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
     fn htt_control(&mut self, p: &[u8]) -> Result<bool, Error> {
         let h = p.get(..4).ok_or(Error::Transport)?;
         let id = u16::from_le_bytes([h[2], h[3]]);
+        if self.tx_check.step == "STATUS" { self.tx_check.last_htt = Some(h[0]); }
         match h[0] {
             3 => {
                 let reject = if p.len() != 12 { "LENGTH" }
@@ -293,7 +308,10 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
                     return Err(Error::Transport);
                 }
             }
-            7 => self.tx.complete(p).map_err(|_| Error::Transport)?,
+            7 => {
+                self.tx.complete(p).map_err(|_| Error::Transport)?;
+                self.tx_check.status = Some(h[1] & 7);
+            }
             0x0b if p.len() == 28 && h[1] & 0x7f == 6 && self.peer_id(id) => {}
             0x12 => return Ok(true),
             // The target can announce its descriptor budget before the first PEER_MAP.
@@ -436,6 +454,7 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
         if self.failed || self.started || self.ap.is_some() || self.queue.count != 0
             || !wmi::JR510_SURVEY.contains(&channel) || ap == [0; 6] || ap[0] & 1 != 0 { return Err(Error::Transport); }
         let cap = self.policy.cap(channel).ok_or(Error::Refused)?;
+        self.tx_check = TxCheck::default();
         self.stage = "BANK";
         if !self.bank {
             self.tx.configure(self.io, self.dma).map_err(|_| Error::Transport)?;
@@ -503,14 +522,37 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
             return Err(Error::Transport);
         }
         self.stage = "HTT TX";
-        self.tx.submit(self.io, self.dma, eth, no_encrypt).map_err(|_| Error::Transport)?;
         let start = (self.now)();
-        loop {
-            self.tx.reap(self.io, self.dma).map_err(|_| Error::Transport)?;
-            self.defer(true)?;
-            if let Some(status) = self.tx.finish(self.dma).map_err(|_| Error::Transport)? { return Ok(status); }
-            self.wait(start)?;
+        let result = self.send_attempts(eth, no_encrypt, start);
+        if result.is_err() && self.tx_check.step == "STATUS" { self.tx_check.step = "INVALID"; }
+        self.tx_check.elapsed = (self.now)().wrapping_sub(start);
+        result
+    }
+
+    fn send_attempts(&mut self, eth: &[u8], no_encrypt: bool, start: usize) -> Result<bool, Error> {
+        let eapol = eth.get(12..14) == Some(&[0x88, 0x8e]);
+        for attempts in 1..=3 {
+            self.tx_check = TxCheck { step: "SUBMIT", attempts, ..TxCheck::default() };
+            self.tx.submit(self.io, self.dma, eth, no_encrypt).map_err(|_| Error::Transport)?;
+            loop {
+                self.tx_check.step = "COPY";
+                self.tx_check.copied = self.tx.reap(self.io, self.dma).map_err(|_| Error::Transport)?;
+                self.tx_check.step = "STATUS";
+                self.defer(true)?;
+                if let Some(ok) = self.tx.finish(self.dma).map_err(|_| Error::Transport)? {
+                    self.tx_check.step = "DONE";
+                    // Only an explicitly unacknowledged EAPOL reply may reuse its bytes with a fresh descriptor.
+                    if ok || !eapol || self.tx_check.status != Some(2) || attempts == 3 { return Ok(ok); }
+                    if self.wait(start).is_err() { return Ok(false); }
+                    break;
+                }
+                if let Err(e) = self.wait(start) {
+                    self.tx_check.step = "TIMEOUT";
+                    return Err(e);
+                }
+            }
         }
+        Ok(false)
     }
 
     fn get(&mut self, out: &mut [u8]) -> Result<Incoming, Error> {

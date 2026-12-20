@@ -1,6 +1,6 @@
 # 100005-MOB-0057 — POCO C40 host-managed station behind wlanfm
 
-**Type:** driver · **Owner:** MOB, delegated NET station boundary only · **Priority:** P1 · **Status:** in progress · **Blocked by:** 100005-MOB-0052 and device transport for handset evidence · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3, MC-12.4
+**Type:** driver · **Owner:** MOB, delegated NET station boundary only · **Priority:** P1 · **Status:** in progress · **Blocked by:** HTT transmit completion on the paired handset, then DHCP and wireless Effector · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-11.9, MC-12.1, MC-12.3, MC-12.4
 
 ## Problem
 
@@ -491,3 +491,9 @@ B107 failed before association. Bound the first management exchange
 as well, keeping one descriptor for the next phase and rejecting stale
 and conflicting replies. Distinguish a matching peer deletion response
 from the mandatory STOP response.
+
+A108 passed peer confirmation but stopped sending during WPA2.
+Preserve completion status and CE copy evidence through cleanup.
+Only an explicit HTT no-ACK for an EAPOL reply permits two additional
+attempts with new descriptors, all within the original deadline.
+[Physical run and limits](../docs/boards/poco-c40-wifi.md#a108-stopped-during-an-htt-send-2026-12-20-utc).
