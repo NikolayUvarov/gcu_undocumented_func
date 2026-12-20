@@ -446,3 +446,12 @@ Distinguish WMI submission and the first and second receive operations.
 Report only protocol shape, validation stage and counts. Do not record
 payloads, identifiers or key material. Preserve all rejection and reset
 paths. This remains open for a physical join.
+
+### HTT flow mapping, 2026-12-20 UTC
+
+[B101](../docs/boards/poco-c40-wifi.md) stopped on type 0x18 before
+receiving a peer ID. Handle only a single vdev-zero descriptor pool
+for a configured bank. Bound use to the existing single outstanding
+frame. Validate the full map, release only the matching pool and reject
+unknown, duplicate or conflicting records. Do not treat the flow as a
+peer. Check the next event on the paired hardware.

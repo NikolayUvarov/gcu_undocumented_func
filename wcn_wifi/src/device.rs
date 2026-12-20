@@ -67,6 +67,7 @@ pub struct MapCheck {
     pub kind: u8,
     pub detail: &'static str,
     pub maps: u8,
+    pub flow: bool,
 }
 
 pub struct Device<'a, I, D> {
@@ -90,6 +91,7 @@ pub struct Device<'a, I, D> {
     prefer_htt: bool,
     stage: &'static str,
     mapping: MapCheck,
+    flow_pool: Option<u16>,
     policy: Policy,
     channel: u8,
     check: Check,
@@ -105,7 +107,7 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
             || dma.base() > (1u64 << 32) - SURVEY_POOL_SIZE as u64 { return Err(Error::Transport); }
         let device = Self { base: dma.base(), io, dma, htc, queue, now, rx, sent, htt: 1,
             tx: Transmitter::new(), bank: false, started: false, up: false, ap: None, peers: [None; 2],
-            removing: false, failed: false, prefer_htt: false, stage: "IDLE", mapping: MapCheck::default(), policy: Policy::world(), channel: 0, check: Check::default(), measured: None };
+            removing: false, failed: false, prefer_htt: false, stage: "IDLE", mapping: MapCheck::default(), flow_pool: None, policy: Policy::world(), channel: 0, check: Check::default(), measured: None };
         device.ready(1, 1024, 32, 1)?;
         device.ready(2, 0, 64, rx % 64)?;
         device.ready(3, 5120, 32, sent)?;
@@ -113,7 +115,7 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
         Ok(device)
     }
 
-    pub fn map_check(&self) -> MapCheck { self.mapping }
+    pub fn map_check(&self) -> MapCheck { MapCheck { flow: self.flow_pool.is_some(), ..self.mapping } }
 
     fn ready(&self, pipe: usize, ring: usize, size: usize, slot: usize) -> Result<(), Error> {
         let ce = ce_base(pipe);
@@ -262,9 +264,39 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
             7 => self.tx.complete(p).map_err(|_| Error::Transport)?,
             0x0b if p.len() == 28 && h[1] & 0x7f == 6 && self.peer_id(id) => {}
             0x12 => return Ok(true),
+            // The target can announce its descriptor budget before the first PEER_MAP.
+            0x18 | 0x19 => self.flow_control(p)?,
             _ => return Err(Error::Transport),
         }
         Ok(false)
+    }
+
+    // One vdev, one flow, at most one outstanding frame in the fixed host bank.
+    fn flow_control(&mut self, p: &[u8]) -> Result<(), Error> {
+        let map = p.first() == Some(&0x18);
+        let reject = if p.len() != if map { 24 } else { 16 } { "FLOW LENGTH" }
+            else if p[1] != u8::from(map) || p[2..4] != [0; 2] { "FLOW COUNT" }
+            else if p[4..8] != [0; 4] { "FLOW TYPE" }
+            else if p[8..12] != [0; 4] { "FLOW VDEV" }
+            else if p[14..16] != [0; 2] || map && p[18..] != [0; 6] { "FLOW RESERVED" }
+            else if map && p[16..18] == [0; 2] { "FLOW EMPTY" }
+            else { "" };
+        if !reject.is_empty() {
+            if self.stage == "MAP" { self.mapping.detail = reject; }
+            return Err(Error::Transport);
+        }
+        let pool = u16::from_le_bytes([p[12], p[13]]);
+        if map {
+            if !self.bank || self.flow_pool.is_some() || self.removing {
+                if self.stage == "MAP" { self.mapping.detail = "FLOW STATE"; }
+                return Err(Error::Transport);
+            }
+            self.flow_pool = Some(pool);
+        } else {
+            if self.flow_pool != Some(pool) || self.started && !self.removing { return Err(Error::Transport); }
+            self.flow_pool = None;
+        }
+        Ok(())
     }
 
     fn defer(&mut self, htt: bool) -> Result<(), Error> {
