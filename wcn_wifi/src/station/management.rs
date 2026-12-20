@@ -6,6 +6,8 @@ use dot11::{frame, scan};
 pub(crate) const TX_COMMAND: u16 = 422;
 pub(crate) const TX_COMPLETE: u32 = 0x7006;
 const TX_REPORT: u16 = 423;
+const NO_ACK: u32 = 3;
+const ASSOC_RETRIES: u8 = 2;
 pub(crate) const TX_BUNDLE_COMPLETE: u32 = 0x7007;
 const TX_BUNDLE: u16 = 552;
 pub(crate) const PREFIX: usize = 64;
@@ -102,6 +104,7 @@ impl Station<'_> {
             _ => return self.end(Error::Transport, 0),
         };
         let Ok(n) = length else { return self.end(Error::Unsupported, 0); };
+        if self.phase == Phase::Association && self.assoc_retries != 0 { frame[1] |= frame::RETRY; }
         self.note("MGMT DMA", n, None);
         let dma = self.io.pool();
         if !self.radio.station_pool(dma) { return self.end(Error::Transport, 0); }
@@ -135,6 +138,12 @@ impl Station<'_> {
                 self.note(if id == TX_COMPLETE { "TX COMPLETE" } else { "TX BUNDLE" },
                     payload.len(), u16::try_from(status).ok());
                 self.pending = None;
+                // Reuse the association sequence only after its matching NO_ACK has released the DMA frame.
+                if status == NO_ACK && self.phase == Phase::Association && self.early.is_none()
+                    && self.assoc_retries < ASSOC_RETRIES && self.radio.next_management < DESCRIPTORS {
+                    self.assoc_retries += 1;
+                    return self.submit();
+                }
                 if status != 0 { return self.end(Error::Transport, 0); }
                 match self.early.take() {
                     Some(reply) => self.reply(reply),

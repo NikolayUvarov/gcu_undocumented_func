@@ -408,7 +408,7 @@ impl Fabric {
                 if self.fault.starts_with("w8b-join-flow") && self.fault != "w8b-join-flow-no-stop" {
                     let mut packet = [0; 16];
                     packet[0] = 0x19;
-                    packet[12] = if self.fault == "w8b-join-flow-id" { 22 } else { 17 };
+                    packet[12] = if self.fault == "w8b-join-flow-id" { 22 } else if active { 21 } else { 17 };
                     if self.fault == "w8b-join-flow-data" { packet[0] = 0x12; }
                     self.queue(1, htc_packet(2, &packet));
                 }
@@ -1264,6 +1264,9 @@ fn measured_probe_returns_its_pool_before_the_active_start() {
             assert_eq!(dev.flow_pool, Some(21));
             assert_eq!(dev.map_check().maps, 2);
             assert!(dev.peer_id(7) && dev.peer_id(9));
+            assert!(dev.clear());
+            assert_eq!(dev.flow_pool, None);
+            assert!(dev.io.incoming[0].is_empty());
         } else if fault == "w8b-join-flow-no-active" {
             assert_eq!(dev.map_check().detail, "NO ACTIVE FLOW");
             assert!(dev.failed && dev.allowed().is_empty());
