@@ -116,7 +116,9 @@ def check_route(log, via, trial=False):
         elif source == b"WCN_WIFI":
             if event == b"W8: PEER AND BOTH KEYS CONFIRMED":
                 radio, leased = True, False
-            elif event.startswith((b"W8: JOIN FAILED", b"W8: WLANFM ")):
+            elif event.startswith((b"W8: JOIN FAILED", b"W8: WLANFM ", b"W8: SESSION STOPPED",
+                                   b"W8: LINK DOWN", b"W8: MODEM ENDED", b"W8: NO RANDOM INPUT",
+                                   b"W8: AUTHENTICATION")) or event.endswith(b"RESET REQUIRED"):
                 radio = leased = False
         elif trial and event.startswith(b"TRIAL BOOT CONFIRMED: THE EFFECTOR SERVER ACCEPTED"):
             require(selected(), "requested route missing at trial heartbeat")

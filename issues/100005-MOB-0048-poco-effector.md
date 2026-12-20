@@ -71,3 +71,8 @@ HTTPS request on B109 using the existing operation ID. No new update
 was submitted during recovery. The [paired device record](../docs/boards/poco-c40-wifi.md)
 separates delivery and wireless acceptance. A wireless trial requires a
 card 2 lease, route and accepted heartbeat without USB during that trial.
+
+[A110](../docs/boards/poco-c40-wifi.md#a110-association-dhcp-and-a-stale-route-2026-12-20-utc)
+received a real Wi-Fi lease but the driver stopped before USB was
+withdrawn. Reject the stale route in the updater. Require fresh
+keys and a lease after a station stop, restart or loss.
