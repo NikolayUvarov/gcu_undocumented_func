@@ -647,3 +647,22 @@ Run test_handoff.py with the generated image path and expected SHA-256.
 It checks the exact executable, two relocation addresses, simulated
 EL values, truncated/overflow cases and stack write bounds, then a
 QEMU virt boot. Do not infer the phone's memory layout from QEMU.
+
+### Nitrogen board tree
+
+--board-tree adds the CPU IDs, interrupt controller, timer and
+nine fixed exclusions from the board facts in
+[the board note](../../docs/boards/xiaomi-mi-max3.md). It tests
+the structures with the same in-image stack. The program never
+dereferences a described address, starts CPUs or enables interrupts.
+It refuses a build that needs static address fixups. The unchanged
+common/fdt.rs supplies the tree, register ranges, PSCI CPU and
+reservation readers. Controller and timer checks here are specific
+to this tree. This is not the complete kernel board initialization.
+
+For the matching root and nonempty memory, 84 is a missing GIC,
+90 a mismatched register range, 96 the timer/PSCI binding, 102
+the CPU set, 108 missing fixed ranges. 114 (EL2) and 120 (EL1)
+mean all these descriptions survived. Dynamic reservations and
+firmware ownership remain unresolved. Do not allocate memory
+from this result. Pass --board-tree after the hash to test_handoff.py.

@@ -56,5 +56,53 @@ pub unsafe extern "C" fn inspect(ptr: *const u8, start: u64, end: u64, len: usiz
         clash |= base < end && base.saturating_add(size) > start;
     });
     if clash { return 30; }
+    #[cfg(nitrogen_board)]
+    if tree.find(|n| n.depth() == 0 && n.string("compatible") == Some(b"qcom,sdm636-mtp")).is_some() {
+        return board_delay(&tree, el);
+    }
     36 + 6 * u32::from(el == 8) + 12 * u32::from(reserved) + 24 * u32::from(gic)
+}
+
+#[cfg(nitrogen_board)]
+fn board_delay(tree: &fdt::Tree, el: u64) -> u32 {
+    let Some(gic) = tree.find(|n| n.enabled() && n.has("interrupt-controller")
+        && n.prop("compatible") == Some(b"arm,gic-v3\0")) else { return 84 };
+    let Some(mut regs) = gic.reg() else { return 90 };
+    if regs.next() != Some((0x17a00000, 0x10000)) || regs.next() != Some((0x17b00000, 0x100000)) {
+        return 90;
+    }
+    let Some(timer) = tree.at_path(b"/timer") else { return 96 };
+    let Some(psci) = tree.at_path(b"/psci") else { return 96 };
+    let ppi = timer.prop("interrupts").and_then(|v| v.get(24..32));
+    if !psci.enabled() || !timer.enabled() || psci.string("method") != Some(b"smc")
+        || psci.string("compatible") != Some(b"arm,psci-1.0")
+        || timer.string("compatible") != Some(b"arm,armv8-timer")
+        || gic.u32("phandle").is_none() || timer.u32("interrupt-parent") != gic.u32("phandle")
+        || ppi != Some(&[0, 0, 0, 1, 0, 0, 0, 3]) { return 96; }
+    let mut seen = 0u32;
+    let count = fdt::cpus(tree, |id| {
+        seen |= match id {
+            0..=3 => 1 << id,
+            0x100..=0x103 => 16 << (id - 0x100),
+            _ => 0,
+        };
+    });
+    if count != (8, 0) || seen != 255 { return 102; }
+    let mut guards = 0u32;
+    fdt::reserved(tree, |base, size| {
+        guards |= match (base, size) {
+            (0x85600000, 0x100000) => 1,
+            (0x85700000, 0x100000) => 2,
+            (0x85800000, 0x3700000) => 4,
+            (0x8ac00000, 0x7e00000) => 8,
+            (0x92a00000, 0x2200000) => 16,
+            (0x94c00000, 0x200000) => 32,
+            (0x94e00000, 0x100000) => 64,
+            (0x9d400000, 0x23ff000) => 128,
+            (0x9f7ff000, 0x1000) => 256,
+            _ => 0,
+        };
+    });
+    if guards != 511 { return 108; }
+    if el == 4 { 120 } else { 114 }
 }
