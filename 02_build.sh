@@ -12,7 +12,10 @@ MIND_SOURCE_TIME="$(git -C "$BUILD_SCRIPT_DIR" log -1 --format=%ct 2>/dev/null |
 export MIND_BUILD_BRANCH MIND_BUILD_COMMIT MIND_SOURCE_TIME
 # ARCH=aarch64 builds the aarch64 image instead (aarch64_root/, issue 204); arguments go to scripts/build_aarch64.sh.
 case "${ARCH:-x86_64}" in
-    x86_64) ;;
+    x86_64)
+        if [[ -n ${!MIND_POCO_@} || ${1:-} == --poco-bench ]]; then
+            echo "MIND_POCO_* is private to the AArch64 POCO bench" >&2; exit 2
+        fi ;;
     aarch64) source "$HOME/.cargo/env" 2>/dev/null || true; exec "$BUILD_SCRIPT_DIR/scripts/build_aarch64.sh" "$@" ;;
     *) echo "ARCH must be x86_64 or aarch64, not $ARCH" >&2; exit 2 ;;
 esac

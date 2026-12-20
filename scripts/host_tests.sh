@@ -105,6 +105,7 @@ python3 scripts/kernel_budget.py # the kernel's size against kernel/size-budget.
 python3 tests/font_test.py
 python3 tests/manifest_test.py
 python3 tests/release_test.py
+python3 tests/poco_release_test.py
 python3 tests/boot_slots_test.py # the suites' images with slots hold their files and room to stage a release (000-UPD-0057)
 python3 tests/qemu_trial_test.py # a trial boot's confirmation read from the console's log (000-KRN-0210)
 python3 tests/mcopy_test.py # every mcopy out of an image passes -n, so none asks on a terminal (000-KRN-0384)

@@ -77,6 +77,7 @@ def main():
         tree = Path(temporary)
         (tree / "scripts").mkdir()
         shutil.copyfile(args.packager, tree / "scripts/make_usb_image.py")
+        shutil.copyfile(ROOT / "scripts/sign_manifest.py", tree / "scripts/sign_manifest.py")
         (tree / "common").mkdir()
         shutil.copyfile(ROOT / "common/abi.rs", tree / "common/abi.rs")
         (tree / "blockstore/src").mkdir(parents=True)  # the store's layout, for its partition's superblock (307-STO-0020)

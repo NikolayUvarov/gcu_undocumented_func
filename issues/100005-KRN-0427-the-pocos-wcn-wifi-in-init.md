@@ -32,3 +32,14 @@
 ## Related
 
 [100005-MOB-0045](100005-MOB-0045-jr510-wlan-stack.md), [100005-KRN-0361](100005-KRN-0361-the-jr510s-devices-in-init.md), 205-KRN-0400 (`wlanfm` 1.1).
+
+## Review follow-up, 2026-12-20 UTC
+
+See the [bench options and grants](../docs/boards/poco-c40-bench.md).
+The normal build, signing, image and release tools call the checks
+in 02_build.sh, scripts/build_aarch64.sh and
+[require_release](../scripts/sign_manifest.py#L228).
+[Host tests](../tests/poco_release_test.py) cover clean and private paths.
+The marked output directories and test-key-only local SD path are separate.
+Arbitrary imported binaries lack this provenance. Review by UPD and KRN
+and the final handoff numbers are still pending.
