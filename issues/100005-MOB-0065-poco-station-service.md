@@ -83,3 +83,11 @@ The [USB run](../docs/boards/poco-c40-wifi.md) confirmed slot A and
 showed the desktop with UZ RX 4 TX 1. A saved network reached MAP
 before the transport stopped. Confirm input, association and a wireless
 route separately. No profile was sent over the cable.
+
+### Country restrictions, 2026-12-20 UTC
+
+[The host check](../dot11/tests/poco_country.rs) runs the actual paired
+restriction over the catalogue's plan for the four JR510 survey channels
+and for 1 through 14. It checks each channel, passive flag and cap, including
+the world plan. This cannot measure transmit power or verify association.
+The separate country source display is tracked in [NET requests](requests-NET.md).
