@@ -466,3 +466,26 @@ SHA-256 of package and first returned ring, respectively
 
 - `a9e071e66259241423f184cb1b556cd4d16953f262180dd260e17944bbf55a11`
 - `dbadeb1649c7dadfbf5c04e26a553da946419e972be65efa5674d6e0cea967a1`
+
+## B105 AP acceptance, 2026-12-20 UTC
+
+Paired 2193cd486, BOOT1 sequence 290, B105 confirmed over USB,
+A104 retained. The passive scan took 655 ms. On UZ channel 8, open
+authentication started at 13.801 s and association at 13.815 s. A
+101-byte AP response reported status 0, with zero retries. The handset
+reached peer confirmation at 13.821 s and stopped at 13.832 s. No
+wireless link, key exchange or DHCP was observed. The last map record
+is a pool release during cleanup. It cannot identify the failed event.
+SHA-256 of package and ring, respectively
+
+- `59451cc03e7fa976740dd504990e9b0486f1fdf081e740792484aff2b29871e3`
+- `0ea377e98fca73978abdc18e6097a8cf8d3303ebd64b916dd03a13059e8e7324`
+
+The [Qualcomm peer confirmation](https://github.com/LineageOS/android_kernel_xiaomi_sdm845/blob/lineage-20/drivers/staging/fw-api/fw/wmi_unified.h#L21008-L21020)
+in the header identified under A104 has a 16-byte body including a
+32-bit status at offset 12. The driver and the fixture both assumed a
+12-byte body. The [TLV definitions](https://github.com/LineageOS/android_kernel_xiaomi_sdm845/blob/lineage-20/drivers/staging/fw-api/fw/wmi_tlv_defs.h#L610)
+(header SHA-256 `7b03f54b09a3e5a8f8190214507d7e7586f17d4761b212a0547d277b5ad6ab86`,
+Linux Foundation, ISC) give tag 434 by compiling the enum through
+that entry. Verify the actual response on JR510 before attributing
+the failure to this difference. Reject missing or nonzero status.

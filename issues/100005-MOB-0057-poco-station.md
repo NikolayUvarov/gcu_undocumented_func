@@ -475,3 +475,7 @@ A104 isolated the failure to a matched management NO_ACK before WPA2.
 Bound retries to association with no early reply, a completed transfer
 and a fresh descriptor. Trace failed scans separately. Keep the issue
 open until the handset joins and exchanges traffic over the air.
+
+B105 associated with the access point, then stopped before key exchange.
+Require the firmware confirmation status in addition to its matching
+peer and interface. Check failures without logging frame or key data.

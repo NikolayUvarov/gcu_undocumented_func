@@ -105,32 +105,43 @@ impl Station<'_> {
             .tlv(wmi::TAG_ARRAY_BYTE, &[]).unwrap().tlv(102, &[0; 16]).unwrap();
         let len = w.finish();
         self.phase = Phase::Peer(peer.aid);
+        self.note("PEER SUBMIT", len, None);
         if !self.io.submit_wmi(&command[..len]) { return self.end(Error::Transport, 0); }
         Ok(())
     }
 
     pub(super) fn confirm(&mut self, event: u32, mut iter: WmiIter<'_>) -> Result<(), Error> {
+        self.note("CONFIRM TLV", 0, None);
         let Ok(Some((tag, body))) = iter.next_tlv() else { return self.end(Error::Transport, 0); };
+        self.note("CONFIRM TAG", body.len(), Some(tag));
         if !matches!(iter.next_tlv(), Ok(None)) || !matches!((event, tag, body.len()),
-            (ASSOCIATED, 434, 12) | (INSTALLED, 42, 24)) {
+            (ASSOCIATED, 434, 16) | (INSTALLED, 42, 24)) {
             return self.end(Error::Transport, 0);
         }
         if body[..4] != [0; 4] || body[4..10] != self.ap { return Ok(()); }
         if event == ASSOCIATED {
             let Phase::Peer(aid) = self.phase else { return Ok(()); };
+            // The status word follows the padded MAC. A missing peer cannot authorize VDEV_UP.
+            let status = u32::from_le_bytes(body[12..16].try_into().unwrap());
+            self.note("PEER STATUS", body.len(), u16::try_from(status).ok());
+            if status != 0 { return self.end(Error::Transport, 0); }
             let mut data = [0; 16];
             data[4..6].copy_from_slice(&aid.to_le_bytes());
             data[8..14].copy_from_slice(&self.ap);
             let mut cmd = [0; 24];
             WmiWriter::new(&mut cmd, wmi::WMI_VDEV_UP_CMDID).unwrap().tlv(92, &data).unwrap();
+            self.note("VDEV UP", cmd.len(), None);
             if !self.io.submit_wmi(&cmd) { return self.end(Error::Transport, 0); }
             self.phase = Phase::Keys;
             return Ok(());
         }
-        let Some(install) = self.install.as_mut() else { return Ok(()); };
+        let Some(install) = self.install.as_ref() else { return Ok(()); };
         let (index, flags) = install.waiting.fields();
         if body[12..16] != index.to_le_bytes() || body[16..20] != flags.to_le_bytes() { return Ok(()); }
-        if body[20..] != [0; 4] { return self.end(Error::Transport, 0); }
+        let status = u32::from_le_bytes(body[20..24].try_into().unwrap());
+        self.note("KEY STATUS", body.len(), u16::try_from(status).ok());
+        if status != 0 { return self.end(Error::Transport, 0); }
+        let install = self.install.as_mut().unwrap();
         match install.waiting {
             Key::Pairwise => self.replay.pair.fill(0),
             Key::Group(id) => {
