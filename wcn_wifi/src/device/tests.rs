@@ -470,7 +470,17 @@ impl CeBus for Fabric {
                         self.queue(1, htc_packet(2, &map));
                     }
                     self.queue(1, htc_packet(2, &[0x12, 0, 7, 0, 0, 0, 1, 0]));
-                    self.queue(1, htc_packet(2, &[7, 0, 1, 0, id, 0, 0, 0]));
+                    let status = match self.fault {
+                        "tx-drop" => 1,
+                        "tx-noack" => 2,
+                        "tx-recover" if id < 2 => 2,
+                        "tx-postpone" => 3,
+                        _ => 0,
+                    };
+                    if self.fault != "tx-timeout" {
+                        let returned = if self.fault == "tx-stale" { id.wrapping_sub(1) } else { id };
+                        self.queue(1, htc_packet(2, &[7, status, 1, 0, returned, 0, 0, 0]));
+                    }
                 }
                 _ => panic!("unexpected CE4 command"),
             }
@@ -1365,6 +1375,43 @@ fn peer_delete_response_before_stop_must_match_and_cannot_replace_stop() {
             assert!(dev.ap.is_none() && !dev.started && !dev.removing);
             assert!(dev.prepare(AP, 8));
             assert!(dev.clear());
+        }
+    }
+}
+
+#[test]
+fn retry_only_confirmed_eapol_no_ack_with_new_ids_under_one_deadline() {
+    for (fault, eapol, attempts, status, step, success) in [
+        ("tx-recover", true, 3, Some(0), "DONE", true),
+        ("tx-noack", true, 3, Some(2), "DONE", false),
+        ("tx-noack", false, 1, Some(2), "DONE", false),
+        ("tx-drop", true, 1, Some(1), "DONE", false),
+        ("tx-postpone", true, 1, Some(3), "DONE", false),
+        ("tx-timeout", true, 1, None, "TIMEOUT", false),
+        ("tx-stale", true, 1, None, "INVALID", false),
+    ] {
+        let (mut io, mut dma) = Fabric::new();
+        io.fault = fault;
+        let mut htc = endpoint();
+        let mut queue = Queue::new();
+        let mut dev = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
+        let mut radio = enabled(dev.dma);
+        dev.set_country(&mut radio, *b"UZ", &[(8, 10, false)]).unwrap();
+        assert!(dev.prepare(AP, 8));
+        assert!(dev.submit_wmi(&[5, 0x50, 0, 0, 16, 0, 92, 0, 0, 0, 0, 0, 8, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0]));
+        let mut frame = [2, 0, 0, 0, 0, 2, 2, 0, 0, 0, 0, 1, 0x88, 0x8e];
+        if !eapol { frame[12..].copy_from_slice(&[8, 0]); }
+        assert_eq!(dev.ethernet(&frame, eapol), success, "{fault}");
+        let check = dev.tx_check();
+        assert_eq!((check.attempts, check.status, check.step), (attempts, status, step), "{fault}");
+        assert!(check.copied && check.elapsed <= WAIT + 1);
+        assert_eq!(dev.failed, status.is_none());
+        if dev.failed {
+            assert!(!dev.ethernet(&frame, eapol));
+        } else {
+            for _ in 0..attempts { assert_eq!(dev.next(&mut [0; BUF]), Ok(Incoming::Htt(8))); }
+            assert!(dev.clear());
+            assert_eq!(dev.tx_check().status, status);
         }
     }
 }

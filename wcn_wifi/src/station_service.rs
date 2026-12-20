@@ -266,6 +266,7 @@ pub fn run(startup: &mut Startup, ce: &mut CeDevice, store: &mut Storage, paired
                 };
                 if option_env!("MIND_POCO_B54_UNIT").is_some() {
                     let check = dev.check();
+                    if dev.tx_check().attempts != 0 { mind::println!("[WCN_WIFI] W8: {:?}", dev.tx_check()); }
                     mind::println!("[WCN_WIFI] W8: B54 JOIN TPC {:?} START {:?} VDEV {:?} STATS {:?}/{} STOP {}",
                         check.tpc, check.start_max_dbm, check.vdev_limit_raw, check.stats, check.stats_len, check.stopped);
                 }
