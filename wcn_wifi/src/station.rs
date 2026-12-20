@@ -52,6 +52,7 @@ pub struct JoinCheck {
     status: Option<u16>,
     tx_pending: bool,
     early_reply: bool,
+    retries: u8,
 }
 
 /// The exclusive borrow prevents replacing the survey or starting a second peer during a join.
@@ -70,6 +71,7 @@ pub struct Station<'a> {
     replay: receive::Replay,
     started: u64,
     last: JoinCheck,
+    assoc_retries: u8,
 }
 
 impl<'a> Station<'a> {
@@ -95,7 +97,7 @@ impl<'a> Station<'a> {
             return Err(Error::Transport);
         }
         let mut station = Self { radio, io, index, own, ap, pmk: Zeroizing::new(*pmk), handshake: Some(hs),
-            phase: Phase::Authentication, pending: None, early: None, install: None, replay: receive::Replay::default(), started: now, last: JoinCheck::default() };
+            phase: Phase::Authentication, pending: None, early: None, install: None, replay: receive::Replay::default(), started: now, last: JoinCheck::default(), assoc_retries: 0 };
         station.submit()?;
         Ok(station)
     }
@@ -117,7 +119,7 @@ impl<'a> Station<'a> {
 
     fn note(&mut self, step: &'static str, bytes: usize, status: Option<u16>) {
         self.last = JoinCheck { step, bytes: bytes.min(u16::MAX as usize) as u16, status,
-            tx_pending: self.pending.is_some(), early_reply: self.early.is_some() };
+            tx_pending: self.pending.is_some(), early_reply: self.early.is_some(), retries: self.assoc_retries };
     }
 
     pub fn linked(&self) -> bool { self.phase == Phase::Up }
