@@ -291,13 +291,15 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
                     else if id as usize >= PEER_IDS { "RANGE" }
                     else if self.removing { "REMOVING" }
                     else if !self.ap.as_ref().is_some_and(|ap| ap == &p[4..10]) { "PEER" }
-                    else if p[10..] != [0; 2] { "PADDING" }
-                    else if self.peer_id(id) { "DUPLICATE" }
+                    else if !self.up && p[10..] != [0; 2] { "PADDING" }
+                    else if !self.up && self.peer_id(id) { "DUPLICATE" }
                     else { "" };
                 if !reject.is_empty() {
                     self.mapping.detail = reject;
                     return Err(Error::Transport);
                 }
+                // Once up, repeated maps for the same VDEV, AP and ID do not acquire another reference.
+                if self.up && self.peer_id(id) { return Ok(false); }
                 self.peers.insert(id)?;
                 self.mapping.maps += 1;
             }
