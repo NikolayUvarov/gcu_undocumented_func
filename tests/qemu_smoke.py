@@ -21010,13 +21010,14 @@ def effector_suite(args, disk):
         # Restarted: the journal read back, every answer already acknowledged; a redelivered command gets its saved
         # answer again, not a new one.
         require(vm.command("svc restart effector"), "effector")
-        # 27 answers: the native reboot's denial (750-EFF-0044), the slow delivery (801-EFF-0039), the two direct_v1
-        # operations (750-EFF-0046) and a refused bench line (100005-EFF-0049) count too.
-        until("(27 SAVED RESULTS, 0 TO ACKNOWLEDGE)", 60)
+        # 30 answers: the native reboot's denial (750-EFF-0044), the slow delivery (801-EFF-0039), the two direct_v1
+        # operations (750-EFF-0046), a refused bench line (100005-EFF-0049), the cancelled measurement and its two
+        # cancels (750-EFF-0052) count too.
+        until("(30 SAVED RESULTS, 0 TO ACKNOWLEDGE)", 60)
         server.redeliver(restart_id)
         out = until(f"EFFECTOR: REPEATED {restart_id}: THE SAVED ANSWER AGAIN", 60)
         # Not run again after the restart; the first run's line may have left the log's ring by now.
-        assert f"EFFECTOR: FAILED {restart_id}" not in out.rpartition("(27 SAVED RESULTS, 0 TO ACKNOWLEDGE)")[2], out[-3000:]
+        assert f"EFFECTOR: FAILED {restart_id}" not in out.rpartition("(30 SAVED RESULTS, 0 TO ACKNOWLEDGE)")[2], out[-3000:]
         until(f"EFFECTOR: ACK {restart_id} failed ACCEPTED", 30)
         print("PASS: restarted by svc, the agent reads its journal back (27 saved results, none to acknowledge again) and "
               "answers a redelivered command with the saved answer, journaled once", flush=True)
