@@ -24069,6 +24069,25 @@ AQUARIUM_KEYS = ("aquarium-motion = aquarium; aquarium-speed = 5; aquarium-fish 
 LAST_KEYS = f"{AQUARIUM_KEYS}; desk = auto; desktop = off; touch = auto; shortcuts = none; safe-area = on; safe-insets = auto; whole-screen = none"
 
 
+def request_words(data):
+    """A program's `.mind_request` note read from its ELF's section (100005-KRN-0416): (flags, MiB, the second word),
+    or None for a file without one."""
+    if data[:4] != b"\x7fELF" or len(data) < 64:
+        return None
+    shoff, shnum, shstrndx = int.from_bytes(data[0x28:0x30], "little"), int.from_bytes(data[0x3C:0x3E], "little"), int.from_bytes(data[0x3E:0x40], "little")
+    section = lambda i: data[shoff + i * 64:shoff + i * 64 + 64]
+    strtab = section(shstrndx)
+    names = data[int.from_bytes(strtab[0x18:0x20], "little"):][:int.from_bytes(strtab[0x20:0x28], "little")]
+    for i in range(shnum):
+        s = section(i)
+        at = int.from_bytes(s[:4], "little")
+        if names[at:at + 14] == b".mind_request\0":
+            note = data[int.from_bytes(s[0x18:0x20], "little"):][:20]
+            if note[:8] == b"MINDREQ2":
+                return tuple(int.from_bytes(note[i:i + 4], "little") for i in (8, 12, 16))
+    return None
+
+
 def wm_suite(vm):
     """The window manager (issue 088): fm, clock and top in three windows on one screen (text frames and content, the
     clock's pixels); keys reach only the window in front; halves, quarters, maximize and snapping by keys and by
@@ -24149,7 +24168,7 @@ def wm_suite(vm):
         vm.hmp("sendkey ctrl-alt-f5")
         vm.serial(enter=False)
         while not shells("".join(seen)) - before:
-            wait('"shell"', lines=0)
+            wait('"shell', lines=0)  # "shell", or "shell 2" while another is open
         window = int((shells("".join(seen)) - before).pop())
         while window not in state()[2] or state()[1] != window:
             wait()
@@ -25892,9 +25911,16 @@ def wm_suite(vm):
             keys("ret", text=f"[WM] WHOLE {view} GRANTED, SCREEN 0")
             return view
 
+        # It asks for Effector's bench lines (more::BENCH), which only the shell lends: wm starts it in the shell's window,
+        # and the shell says the second word and lends the copy (100005-KRN-0416).
+        bench_lent = r"\[SHELL\] PANELGRID PID (\d+) ASKS IN ITS SECOND WORD 0x1: BENCH CLIENT LENT"
+        shells_before = shells("".join(seen))  # the shell's window the route opens is closed at the end
         mark = len(seen)
-        run_line("panelgrid", "STARTED panelgrid")
-        pid = re.findall(r"\[WM\] STARTED panelgrid PID (\d+)", "".join(seen[mark:]))[-1]
+        run_line("panelgrid", "ASKS IN ITS SECOND WORD")
+        through = "[WM] THROUGH THE SHELL: panelgrid: started in the shell's window, which lends it Effector's bench lines"
+        if through not in "".join(seen[mark:]):
+            wait(through, lines=0)
+        pid = re.findall(bench_lent, "".join(seen[mark:]))[-1]
         while not windows_of(pid):
             wait("[WM] WINDOW", lines=0)
         console = windows_of(pid)[0]
@@ -25902,6 +25928,11 @@ def wm_suite(vm):
             wait()
         listed = re.search(r"\[PANELGRID\] SCREENS: (\S+) (\d+)x(\d+)", logged(pid, "[PANELGRID] SCREENS: "))
         name, width, height = listed[1], int(listed[2]), int(listed[3])
+        # The copy held, and the gateway asked for lines: no mode runs it here, so it does not answer.
+        log = logged(pid, "[PANELGRID] BENCH: THE EFFECTOR GATEWAY ")
+        require(log, "[PANELGRID] BENCH: THE SHELL'S BENCH CLIENT HELD IN SLOT 48: EFFECTOR'S LINES RUN AS THIS CONSOLE'S")
+        gateway = re.search(r"\[PANELGRID\] BENCH: THE EFFECTOR GATEWAY (ANSWERS|DOES NOT ANSWER \(\w+\))", log)
+        assert gateway, log[-2000:]
         view = granted(name, 1)
         corners = ((0, 0), (width - 1, 0), (0, height - 1), (width - 1, height - 1))
         white = b"\xff\xff\xff"
@@ -25990,8 +26021,8 @@ def wm_suite(vm):
             keys("down")
         assert at() == "Tests and performance>panelgrid", at()
         mark = len(seen)
-        keys("ret", text="STARTED panelgrid")
-        pid = re.findall(r"\[WM\] STARTED panelgrid PID (\d+)", "".join(seen[mark:]))[-1]
+        keys("ret", text="ASKS IN ITS SECOND WORD")
+        pid = re.findall(bench_lent, "".join(seen[mark:]))[-1]
         while not windows_of(pid):
             wait("[WM] WINDOW", lines=0)
         console = windows_of(pid)[0]
@@ -26019,17 +26050,30 @@ def wm_suite(vm):
         keys("left")
         keys("ret", text=f"[WM] WHOLE {view} GRANTED, SCREEN 0")
         acknowledged(pid, view, "esc")
+        assert re.findall(bench_lent, "".join(seen[mark:]))[-1] == pid, "".join(seen[mark:])[-2000:]
         ended(console)
         if state()[1] != shell:
             front(shell)
         close_shell(shell)
+        for opened in sorted(int(w) for w in shells("".join(seen)) - shells_before if int(w) in state()[2]):
+            if state()[1] != opened:
+                front(opened)
+            close_shell(opened)
+        # panelgrid alone holds the bench client: the only program on the boot disk that asks for it in its second word,
+        # and the only one the shell lent it to here.
+        asking = sorted(p.stem for p in (ROOT / vm.disk).glob("*.elf") if (request_words(p.read_bytes()) or (0, 0, 0))[2] & 1)
+        assert asking == ["panelgrid"], asking
+        lent_to = set(re.findall(r"\[SHELL\] (\S+) PID \d+ ASKS IN ITS SECOND WORD", "".join(seen)))
+        assert lent_to == {"PANELGRID"}, lent_to
         print(f"PASS: wm: panelgrid (100005-APP-0213) from the run line: its console named {name} {width} × {height}; `start` asked "
               f"for it whole and wm granted it after the user's yes; the frames and then the 16-pixel grid covered the raster at "
               f"1:1 (the white edge on its four corner pixels, lines at their insets), each frame SUBMITTED once wm counted it "
               f"handed on (generation {first[1]}); Esc stopped the session and gave the desk back, whose next click was a click; "
               "Alt+F ended a second grant and the session with it; Esc at the console ended panelgrid. Started from the launcher "
               "(Tests and performance) and from the shell's window (`panelgrid start --screen`), each frame 0 was SUBMITTED once; "
-              "q and Esc stopped them, and the next click was a click", flush=True)
+              "q and Esc stopped them, and the next click was a click. Each start went through the shell, which said panelgrid's "
+              "second word (0x1, BENCH) and lent it Effector's bench client in slot 48; panelgrid held it and asked the gateway "
+              f"(it {gateway[1].lower()}); panelgrid is the only program on the boot disk asking for it, and the only one lent it", flush=True)
         return name, width, height
 
     panel_screen = panelgrid_window()
@@ -26120,7 +26164,7 @@ def wm_suite(vm):
     text = "".join(seen)
     view = int(re.search(r"\[WM\] WHOLE (\d+) GRANTED, SCREEN 0, ON THE OWNER'S LIST", text)[1])
     assert "ASKED, SCREEN" not in text and "MODE=GRANT" not in text, text[-2000:]
-    pid = re.findall(r"\[WM\] STARTED panelgrid PID (\d+)", text)[-1]
+    pid = re.findall(r"\[SHELL\] PANELGRID PID (\d+) ASKS IN ITS SECOND WORD 0x1: BENCH CLIENT LENT", text)[-1]
     said = []
     for _ in range(40):
         time.sleep(.5)
@@ -26136,12 +26180,14 @@ def wm_suite(vm):
     require(log, f"[PANELGRID] GRANTED {name} WHOLE: {width}x{height} IN GENERATION ")
     keys("esc")
     until(f"[WM] WHOLE {view} ENDED")
+    # Started through the shell (more::BENCH): its console and the shell's window that started it.
     vm.hmp("sendkey alt-x"); vm.serial(enter=False)
-    require(wait("CLOSE ALL:", lines=0).replace("\n", ""), "CLOSE ALL: 1 WINDOWS")
+    require(wait("CLOSE ALL:", lines=0).replace("\n", ""), "CLOSE ALL: 2 WINDOWS")
     time.sleep(1); vm.collect(); vm.output = ""
     require(vm.command("write data/wm.conf background = none"), "WROTE")
     print(f"PASS: wm: the owner's list (100005-APP-0213): with whole-screen = panelgrid in data/wm.conf, `wm panelgrid start "
-          f"--screen {name}` was given the screen whole without the question, by its task's name; frame 0 SUBMITTED; Esc gave it back", flush=True)
+          f"--screen {name}` started in the shell's window, which lent it the bench client, and was given the screen whole "
+          "without the question, by its task's name; frame 0 SUBMITTED; Esc gave it back", flush=True)
     # The shell killed while wm runs (ASR's request; the maintainer, 2026-10-22: "wm must not fall in such cases"): init
     # starts it again, and the new shell gives the wm still running the screen; wm's keys then work as before.
     seen.clear()

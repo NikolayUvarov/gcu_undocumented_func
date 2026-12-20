@@ -178,16 +178,25 @@ fn launch(command: &str, front: Option<u32>) -> Result<Started, String> { start(
 // The network, which only the shell lends a program and wm cannot (shell.wit 1.14, 260-APP-0185, 950-APP-0186).
 const SHELL_LENDS: u32 = mind::process::REQUEST_NETWORK | mind::process::REQUEST_TLS | mind::process::REQUEST_SSH;
 
-// A program that asks for the network starts in the shell's window, as typed there: what wm says of it; None to start
-// it here, as before (no shell, a program that does not ask, a shell that refuses this wm, or one wm starts itself).
+// A program that asks for the network, or for Effector's bench lines (more::BENCH, 100005-APP-0213), starts in the
+// shell's window, as typed there: what wm says of it; None to start it here, as before (no shell, a program that asks
+// for neither, a shell that refuses this wm, or one wm starts itself). One that asks only for the bench lines starts
+// here when the shell does not start it, without them.
 fn through_shell(command: &str) -> Option<String> {
     if !holds(SLOT_SHELL) { return None; }
     // The menu's `console <program>` too: the shell's window is a console of its own.
     let command = command.strip_prefix("console ").map_or(command, str::trim);
     let name = command.split_whitespace().next().filter(|&name| !menu::starts_itself(name))?;
     let requests = loader::inspect_requests(Endpoint::LOADER, name).ok()?.ok()?;
-    if requests & SHELL_LENDS == 0 { return None; }
-    let text = match mind::idl::wire::with_timeout(SETTING_MS, || mind::idl::shell::start_program(Endpoint(SLOT_SHELL), command)) {
+    let bench = loader::inspect_more_requests(Endpoint::LOADER, name).ok().and_then(Result::ok).is_some_and(|more| mind::process::more::BENCH.in_word(more));
+    if requests & SHELL_LENDS == 0 && !bench { return None; }
+    let answer = mind::idl::wire::with_timeout(SETTING_MS, || mind::idl::shell::start_program(Endpoint(SLOT_SHELL), command));
+    if requests & SHELL_LENDS == 0 && !matches!(answer, Ok(Ok(()))) {
+        mind::println!("[WM] THROUGH THE SHELL: {name} not started there ({answer:?}): wm starts it, without Effector's bench lines");
+        return None;
+    }
+    let text = match answer {
+        Ok(Ok(())) if requests & SHELL_LENDS == 0 => format!("{name}: started in the shell's window, which lends it Effector's bench lines"),
         Ok(Ok(())) => format!("{name}: started in the shell's window, which lends it the network and what else it asks"),
         Ok(Err(mind::idl::shell::Error::Busy)) => format!("{name} not started: the shell's window runs a program (type {command} in another shell window)"),
         Ok(Err(mind::idl::shell::Error::Invalid)) => format!("{name} not started: the shell starts no program of that name"),
@@ -1228,6 +1237,8 @@ fn main(info: &'static BootInfo) {
     let args = if run.is_some() { "" } else { mind::process::args_str().trim() };
     let commands: Vec<&str> = if args.contains(',') { args.split(',').map(str::trim).filter(|c| !c.is_empty()).collect() } else { args.split_whitespace().collect() };
     for command in commands {
+        // A program that asks for what only the shell lends starts in its window, as from the menu.
+        if let Some(text) = through_shell(command) { manager.wm.notice = Some(text); continue; }
         let result = launch(command, None);
         if let Err(error) = &result { mind::println!("[WM] {}", error); }
         manager.wm.notice = Some(result.map_or_else(|e| e, |s| s.message));
