@@ -176,7 +176,7 @@ def main():
     probes.add_argument("--sdc2-internal", action="store_true", help="cycle the SDCC2 internal clock with card clock disabled")
     probes.add_argument("--sdc2-settle", action="store_true", help="time internal clock waits and classify restoration")
     probes.add_argument("--sdc2-cycle", action="store_true", help="distinguish stop status from the internal clock enable")
-    probes.add_argument("--sdc2-sector", action="store_true", help="check MBR signature and first partition start by PIO")
+    probes.add_argument("--sdc2-sector", action="store_true", help="check MBR and exFAT geometry by two fixed PIO reads")
     probes.add_argument("--sdc2-powered", action="store_true", help="try CMD0 and CMD8 only after the bus handshake")
     probes.add_argument("--sdc2-bus", action="store_true", help="request SDCC2 bus power without card clock or commands")
     probes.add_argument("--sdc2-identify", action="store_true", help="try CMD0 and SD CMD8 without data transfer")
