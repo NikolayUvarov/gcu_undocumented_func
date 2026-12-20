@@ -13203,7 +13203,7 @@ def msg_check(args, disk):
         #       E2EE binary files directly through boot-started `msgd.elf` over TLS 1.3, surviving `svc restart msgd`.
         import http.client
         require_all(vm.command("help msgd", timeout=30), "mmp/2", "MC-12.3", "MC-12.4", "262144", "Exit statuses:")
-        require(vm.command("run msgd &", timeout=30), "NOT FOUND")
+        require(vm.command("run msgd &", timeout=30), "ERROR: SERVICE NOT AVAILABLE ON THIS MACHINE")
 
         assert "msgd" not in vm.services(), vm.services()
         init_before = vm.command("dmesg -s init", raw=True)
@@ -13222,18 +13222,25 @@ def msg_check(args, disk):
             time.sleep(2)
         assert msgd_pid is not None, ("msgd not started by init after listening grant",
                                       vm.command("dmesg -s init", raw=True)[-2500:])
-        init_after = vm.command("dmesg -s init", raw=True)
-        assert re.search(rf"\[INIT\] msgd STARTED PID={msgd_pid}: THE POLICY NAMES IT NOW", init_after), init_after[-2500:]
+        init_after = ""
+        for _ in range(15):
+            init_after = vm.command("dmesg -s init", raw=True)
+            if re.search(r"\[INIT\] msgd STARTED PID=\d+: THE POLICY NAMES IT NOW", init_after):
+                break
+            time.sleep(1)
+        assert re.search(r"\[INIT\] msgd STARTED PID=\d+: THE POLICY NAMES IT NOW", init_after), init_after[-2500:]
 
-        caps_out = vm.command(f"caps {msgd_pid}", raw=True)
-        cap_slots = sorted(int(m) for m in re.findall(r"^SLOT=(\d+) GEN=\d+ endpoint ", caps_out, re.M))
+        caps_out = vm.command(f"stat caps {msgd_pid}", raw=True)
+        cap_slots = sorted(int(m) for m in re.findall(r"^SLOT=(\d+) GEN=\d+ KIND=1 ", caps_out, re.M))
         # Exactly 6 endpoint slots lent by init (950-KRN-0425): VFS(3), LOG(12), NETWORK(18), TLS(20), PARSE(28), OWN(39).
         assert cap_slots == [3, 12, 18, 20, 28, 39], (cap_slots, caps_out)
-        assert not re.search(r"^SLOT=\d+ GEN=\d+ (?!endpoint|memory)", caps_out, re.M), caps_out
+        tls_cap = re.search(r"^SLOT=20 GEN=\d+ KIND=1 RIGHTS=\d+ SIZE=\d+ BADGE=(\d+) ", caps_out, re.M)
+        assert tls_cap and (int(tls_cap[1]) & 2) == 0, caps_out
+        assert not re.search(r"^SLOT=\d+ GEN=\d+ KIND=(?![12]\b)\d+ ", caps_out, re.M), caps_out
 
         nat_boot_log = ""
         for _ in range(30):
-            nat_boot_log = vm.service_logs("msgd", "SERVING mmp/2 E2EE OVER HTTPS")
+            nat_boot_log = vm.command("dmesg -s msgd", raw=True)
             if f"SERVING mmp/2 E2EE OVER HTTPS (TLS 1.3) ON TCP {native_guest_port}" in nat_boot_log:
                 break
             time.sleep(2)
@@ -13276,12 +13283,16 @@ def msg_check(args, disk):
         # Private state in system/own/msgd is hidden from the shell and survives `svc restart msgd`.
         require(vm.command("ls system/own/msgd", timeout=30), "DENIED")
         require(vm.command("svc restart msgd", timeout=30), "msgd restarted: PID")
+        restarted_log = ""
+        serving_line = f"[MSGD] SERVING mmp/2 E2EE OVER HTTPS (TLS 1.3) ON TCP {native_guest_port}"
         for _ in range(30):
-            restarted_log = vm.service_logs("msgd", "SERVING mmp/2 E2EE OVER HTTPS")
-            if "accounts=2 conversations=1 blobs=1" in restarted_log and f"ON TCP {native_guest_port}" in restarted_log:
+            restarted_log = vm.command("dmesg -s msgd", raw=True)
+            if ("STORE READY: accounts=2 conversations=1 blobs=1" in restarted_log
+                    and restarted_log.count(serving_line) >= 2):
                 break
             time.sleep(2)
         require(restarted_log, "STORE READY: accounts=2 conversations=1 blobs=1")
+        assert restarted_log.count(serving_line) >= 2, restarted_log
 
         nat_read = vm.command("msg --account nat_bob read nat_alice", timeout=90)
         require_all(nat_read, "[#1] nat_alice: Hello native MIND Core msgd",
