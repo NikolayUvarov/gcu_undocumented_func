@@ -1,6 +1,6 @@
 # 100005-MOB-0041 — The POCO C40's own Wi-Fi: the integrated WCN behind the modem, what MIND needs, and the first probe
 
-**Type:** research, porting · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-15: W7 passive reception in Live MIND, no association) · **Blocked by:** [KRN handoff and RAM ownership](requests-KRN.md#poco-c40-modem-ram-and-wi-fi-handoff-mob-2026-12-14) and [NET station boundary](requests-NET.md#poco-c40-wcn3990-station-boundary-mob-2026-12-14) for MIND, [UPD trial accounting](requests-UPD.md#poco-c40-trial-accounting-on-microsd-mob-2026-12-15) for remote activation · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
+**Type:** research, porting · **Owner:** `MOB` · **Priority:** P1 · **Status:** in progress (2026-12-20, W7 association observed) · **Blocked by:** [100005-MOB-0057](100005-MOB-0057-poco-station.md) for reliable data and DHCP · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-12.1, MC-12.2, MC-12.3
 
 ## Problem
 
@@ -315,3 +315,13 @@ The production driver plus the separate 100005-KRN-0383 branch reached WMI READY
 ## Station checks on 2026-12-15
 
 On the separate a46b1313a Live bench, [three passive surveys](../issues-done/100005-MOB-0050-poco-repeated-survey.done) completed without a new modem start and [the channel 8 station started and stopped](../issues-done/100005-MOB-0051-poco-station-channel.done) on a second boot. [HTT receive](../issues-done/100005-MOB-0052-poco-htt-receive.done) reported an empty queue on a third boot. The timer returned the phone to fastboot each time. Both MIND Link and the retained log of each matching volume showed `NoNetwork`. No association, DHCP lease, HTTPS registration, heartbeat or update on the handset.
+
+## Paired station check, 2026-12-20 UTC
+
+B105 reached a successful association on UZ channel 8. A106 confirmed
+both key installations. A108 received a nonempty in-order indication,
+closing [MOB-0052](../issues-done/100005-MOB-0052-poco-htt-receive.done).
+These observations on the enrolled handset do not apply to ordinary
+Live builds. See the [paired device record](../docs/boards/poco-c40-wifi.md) for the exact revisions,
+failures and later trials. Wireless acceptance is separate from USB
+activation in [MOB-0048](100005-MOB-0048-poco-effector.md).

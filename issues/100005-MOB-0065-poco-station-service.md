@@ -1,6 +1,6 @@
 # 100005-MOB-0065 — Connect the POCO C40 WCN station to wlan
 
-**Type:** integration · **Owner:** MOB (delegated KRN and NET blockers for review) · **Priority:** P1 · **Status:** in progress · **Blocked by:** 100005-MOB-0057 for association, WPA2 and IP · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.3
+**Type:** integration · **Owner:** MOB (delegated KRN and NET blockers for review) · **Priority:** P1 · **Status:** in progress (2026-12-20, paired station running) · **Blocked by:** [100005-MOB-0057](100005-MOB-0057-poco-station.md) for reliable data and DHCP · **Roadmap:** H / 100005 · **Constitution:** MC-2.3, MC-3.1, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -103,3 +103,11 @@ constitute a hardware test.
 [build selector](../scripts/build_aarch64.sh#L11), 100005-KRN-0427.
 See the [options and private output limits](../docs/boards/poco-c40-bench.md)
 and [host checks](../tests/poco_release_test.py).
+
+## Paired station check, 2026-12-20 UTC
+
+The enrolled POCO applied UZ with one active channel, scanned,
+authenticated and associated. A106 reached both key installations.
+See the [paired device record](../docs/boards/poco-c40-wifi.md) for the separate runs. The UI
+correction test with wlansim is not evidence of handset connectivity.
+See [MOB-0085](100005-MOB-0085-poco-wifi-input.md).
