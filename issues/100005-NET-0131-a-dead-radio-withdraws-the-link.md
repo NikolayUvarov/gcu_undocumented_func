@@ -43,6 +43,21 @@
 3. The existing restart checks (`wifi_join_check`: `wlansim` killed while joined and while not) pass unchanged.
 4. On the POCO (MOB): with a dead WCN provider, the wireless card goes down within `RADIO_SILENT_MS` + 1 s, the USB card is the default when USB returns, and a later clean association works. This is MOB's board run, beside 18eca35711.
 
+## Progress (2026-12-20)
+
+Made on `claude/100005-NET-0131-a-dead-radio-withdraws-the-link`; NET's own runs, QEMU (TCG) on the session's container, 4 CPUs (MC-12.1).
+- **Criterion 1:** `dot11`'s station tests (27) and `wlan_fullmac_host` (14) pass at 738d068035.
+- **Criteria 2 and 3:** at af43beb419, `scripts/ci_local.sh`'s "x86: network, TLS and Effector" passed whole (2906 s) and "aarch64: network, TLS and Effector" passed whole (2210 s).
+  - **On x86,** `slow_radio_check` said:
+    - the link was withdrawn with no event of the radio's;
+    - the stack took card 2 down;
+    - the wired card answered within 12 ms;
+    - the station joined MIND-TEST by itself once the radio answered;
+    - card 2 came back with its address kept.
+  - **The restart checks** of `wifi_join_check` passed on both.
+- **738d068035** changes only the order in `gone()` (`fail` before the join is dropped). That changes nothing on `main`, where `fail` does not read the join, and matters with MOB's 100005-NET-0128.
+- **Criterion 4 is MOB's POCO run.** It is still open.
+
 ## Related
 
 - [801-NET-0083](../issues-done/801-NET-0083-the-station-never-waits-silently-after-a-radio-restart.done): restart detection (`Peer`, silence, a stalled join).
