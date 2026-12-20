@@ -6,8 +6,12 @@ RAM diagnostics have timing evidence of SDCC2 MBR and exFAT reads
 (boots 33–34), the independent board tree reaching the MIND
 parser at EL1 (boot 36), a 64 KiB workspace check within the
 loaded Image (boot 37) and a temporary BootInfo readback with
-the EL1 MMU and cache control bits clear (boot 38). Android
-remains the default. There is no verified MIND boot on this handset.
+the EL1 MMU and cache control bits clear (boot 38). Later probes
+cover kernel placement without entry (39), a temporary identity
+map (40), timer INTID 19 via the initial distributor view (48)
+and an in-Image single-CPU device tree (49). A separate QEMU
+control reaches init. Android remains the default. There is no
+verified MIND boot on this handset.
 
 ## Read-only observations, 2026-12-19
 
@@ -1583,3 +1587,19 @@ path through the eight-CPU firmware tree, private single-CPU
 check, draft readback and erase, with the MMU and cache controls
 off. There was no kernel jump. Android returned by 07:44:11.
 All 1,999 files matched at 07:45:05.
+
+### Kernel tree check on QEMU, 2026-12-20 UTC
+
+On LEG9, a7a18a4cd, [test_kernel_tree.py](../../tools/nitrogen_probe/test_kernel_tree.py)
+with the release ELF from boot 39 stopped twice at devicetree::init
+under QEMU virt. GDB verified x0 = 0x48000000 and substituted the
+full or private DTB at that address. The routine returned true both
+times. In kernel RAM the readings were EL1, GIC version 3,
+GICD 0x17a00000, GICR 0x17b00000, timer 19, UART and RTC zero,
+SMC and PSCI enabled, CPU_COUNT 8 then 1. This substantiates
+the need for the private tree. Stop at the return to the caller,
+before accessing those controllers. The combined host log SHA-256
+was `f47e71b5b92fe692f1284f8ef9dc9045c5fab7bd1fd3dc9788389c6459d7242e`.
+The separate full QEMU virt trial using the virtual DTB still
+reached init and reset with the same serial digest as above.
+No phone execution of the kernel is inferred from either check.
