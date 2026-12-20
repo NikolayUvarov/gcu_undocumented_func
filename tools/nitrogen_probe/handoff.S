@@ -44,6 +44,8 @@ enter:
     mov     sp, x4
     mov     x4, x3
     mov     x3, x5
+    adr     x5, scratch_start
+    adr     x6, stack_top
     bl      inspect
     mrs     x1, cntfrq_el0
     cbz     w1, reset

@@ -7,6 +7,9 @@ use core::{arch::global_asm, panic::PanicInfo, slice};
 
 global_asm!(include_str!("handoff.S"));
 
+#[cfg(nitrogen_scratch)]
+mod scratch;
+
 #[panic_handler]
 fn failed(_: &PanicInfo) -> ! {
     unsafe extern "C" { fn reset() -> !; }
@@ -15,7 +18,8 @@ fn failed(_: &PanicInfo) -> ! {
 
 // Summarize the firmware tree without following any physical range it describes.
 #[no_mangle]
-pub unsafe extern "C" fn inspect(ptr: *const u8, start: u64, end: u64, len: usize, el: u64) -> u32 {
+pub unsafe extern "C" fn inspect(ptr: *const u8, start: u64, end: u64, len: usize, el: u64,
+                                 _workspace: *mut u64, _stack_top: u64) -> u32 {
     let blob = unsafe { slice::from_raw_parts(ptr, len) };
     let Some(tree) = fdt::Tree::open(blob) else { return 6 };
     let mut bank = false;
@@ -58,7 +62,12 @@ pub unsafe extern "C" fn inspect(ptr: *const u8, start: u64, end: u64, len: usiz
     if clash { return 30; }
     #[cfg(nitrogen_board)]
     if tree.find(|n| n.depth() == 0 && n.string("compatible") == Some(b"qcom,sdm636-mtp")).is_some() {
-        return board_delay(&tree, el);
+        let delay = board_delay(&tree, el);
+        #[cfg(nitrogen_scratch)]
+        if delay == 120 {
+            return unsafe { scratch::probe(&tree, blob, start, end, _workspace, _stack_top) };
+        }
+        return delay;
     }
     36 + 6 * u32::from(el == 8) + 12 * u32::from(reserved) + 24 * u32::from(gic)
 }
