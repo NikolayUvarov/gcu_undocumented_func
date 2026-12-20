@@ -507,7 +507,7 @@ delete before or after STOP. [Trace](../docs/boards/poco-c40-wifi.md#b109-missin
 passed key confirmation and Wi-Fi DHCP. The radio stopped at 54.279 s
 and no loss reached netstack. Track the precise receive validation
 step and drain one final loss event without using the failed DMA path.
-Independent provider-death handling is requested from [NET](requests-NET.md#loss-of-a-joined-fullmac-provider-on-poco-a110-mob-2026-12-20).
+Independent provider-death handling is tracked in [100005-NET-0131](100005-NET-0131-a-dead-radio-withdraws-the-link.md).
 
 [B111](../docs/boards/poco-c40-wifi.md#b111-loss-reached-netstack-2026-12-20-utc)
 reached DHCP again and delivered loss to netstack. The trigger was
