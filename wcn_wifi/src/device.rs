@@ -394,6 +394,7 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
     fn vdev_ack(&mut self, starting: bool) -> Result<(), Error> {
         let start = (self.now)();
         let mut packet = [0; BUF];
+        let mut deleted = false;
         loop {
             self.wait(start)?;
             let Incoming::Wmi(n) = self.read(false, &mut packet)? else { continue; };
@@ -411,6 +412,12 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
             if !starting && self.stage == "TPC STOP" && self.check.vdev_power == VdevPower::Timeout
                 && id == policy::VDEV_POWER_EVENT { continue; }
             if iter.next_tlv() != Ok(None) { return Err(Error::Transport); }
+            // A peer deletion response may precede STOP on CE2. Only STOP can finish teardown.
+            if !starting && self.removing && !deleted && id == 0x6007 && tag == 451 && rest.len() == 12
+                && rest[..4] == [0; 4] && self.ap.is_some_and(|ap| ap == rest[4..10]) && rest[10..] == [0; 2] {
+                deleted = true;
+                continue;
+            }
             return match (starting, id, tag) {
                 (true, wmi::WMI_VDEV_START_RESP_EVENTID, 40)
                     if matches!(rest.len(), 16 | 44) && rest[..16] == [0; 16] => {
@@ -471,11 +478,11 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
         self.command(&buf[..n])?;
         let start = (self.now)();
         while !self.peers.empty() { self.defer(true)?; self.wait(start)?; }
-        self.ap = None;
-        self.removing = false;
         let n = wmi::station_stop(&mut buf).map_err(|_| Error::Transport)?;
         self.command(&buf[..n])?;
         self.vdev_ack(false)?;
+        self.ap = None;
+        self.removing = false;
         self.started = false;
         // The next measured probe must not inherit the live pool or its delayed release.
         if self.measured.is_some() && self.flow_pool.is_some() {
