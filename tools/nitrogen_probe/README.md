@@ -719,3 +719,47 @@ reader's return and injects map, version and cleanup failures.
 The QEMU virt tree exercises only the generic path. Do not jump to
 the kernel with this draft. It has no allocatable pages, heap,
 kernel or signed services and the board tree still lists eight CPUs.
+
+### Place a MIND kernel without executing it
+
+For 100005-MOB-0083 build a local kernel with the pinned toolchain.
+This test takes a trusted local build, not a downloaded executable.
+Use new temporary output directories.
+
+```sh
+(cd kernel && cargo build --release --locked --target aarch64-unknown-none-softfloat)
+kernel=kernel/target/aarch64-unknown-none-softfloat/release/kernel
+python3 -B tools/nitrogen_probe/build.py --out "$OUT" --place-kernel "$kernel"
+python3 -B tools/nitrogen_probe/test_placement.py "$kernel" "$OUT/nitrogen-placement.img" "$EXPECTED_SHA256"
+```
+
+The host accepts the current zero-entry static AArch64 PIE layout.
+It flattens nonoverlapping PT_LOADs, zeroes the BSS and gaps and
+requires a bounded RELA table of ordered symbol-free relative fixups.
+The target has one data area inside the decompressed Image, entirely
+below its stack. It checks the initial bytes by SHA-256, calls the
+production bootloader relocation routine and checks each result at the
+actual load address. It never branches to these bytes. On a placement
+attempt it clears and checks that area before PSCI reset. The digest
+checks consistency. It provides no independent trust in the package.
+
+This mode uses its own short delay table. As in previous probes, a
+fault before the timer can give an immediate reset. Run the verified
+image only via the existing temporary USB path on the identified unit.
+
+| Seconds | Outcome |
+|---|---|
+| 12 | Every fixup and cleanup matched |
+| 24 | Board, workspace, draft or EL1 controls rejected, no placement |
+| 36 | Placement bounds or input digest rejected |
+| 48 | The bootloader refused the relocations |
+| 60 | A relocated value did not match |
+| 72 | At least one byte remained after clearing |
+
+The host emulates two load addresses with writes observed and rejects
+execution in the kernel region. QEMU virt exercises the rejection path.
+The 38th handset trial indicates EL1 with M, C and I clear. At EL1
+`to_el1` returns immediately, and `mmu::init` programs MAIR, TCR and
+TTBR0 without setting SCTLR.M. Resolve the initial translation contract
+before entering a normal kernel. No production loader or kernel change
+is part of this experiment.

@@ -304,6 +304,14 @@ files matched. Review the initial identity map and EL1 transition
 with PRT before kernel entry. The draft has no free pages or heap.
 Keep the MIND start and autonomous switch open.
 
+### Kernel placement, 2026-12-20 UTC
+
+Use the [placement probe](../tools/nitrogen_probe/README.md#place-a-mind-kernel-without-executing-it)
+for a real local AArch64 kernel and the production relative relocator.
+Limit all placements to bytes in the ABL-loaded Image and check removal
+before reset. Kernel entry remains a separate milestone pending the
+initial EL1 map and PRT review.
+
 ## Related
 
 - [Mobile test stand](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md)
