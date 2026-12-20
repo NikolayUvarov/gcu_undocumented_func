@@ -385,3 +385,24 @@ The A100 trace does not distinguish PEER_CREATE submission, the first
 HTT notification, or the second. No evidence of an incorrect key, IP
 lease or wireless Effector session follows. For a new firmware session
 use a signed slot reboot. Never continue with a rejected mapping.
+
+## B101 first HTT notification, 2026-12-20 UTC
+
+The signed paired build a76e53c9f reached BOOT1 sequence 278 on the
+handset, with A100 retained. It applied UZ RX 4 TX 1 and completed a
+653 ms scan. At uptime 13.415 s the driver rejected a 32-byte CE1
+transfer on endpoint 2 with flags zero and first payload byte 0x18.
+The MAP check said FIRST, zero peers. No credential exchange began.
+SHA-256 of package and first returned ring, respectively
+
+- `91efb411bc15e13ff0b52a292dad34a0fb4dadc7c812eecdc1b5dcd96f2c7829`
+- `4bd490650f5f97020a6d02f99979885a7cc58a02fe18ad1aac72f812e6bc4a25`
+
+The [Qualcomm firmware API](https://android.googlesource.com/kernel/msm.git/+/dc5ba3aec0c47c04bf0e53508421eedb745fda8f/drivers/staging/fw-api/fw/htt.h)
+defines FLOW_POOL_MAP and FLOW_POOL_UNMAP. The [sdm845 header](https://github.com/LineageOS/android_kernel_xiaomi_sdm845/blob/lineage-20/drivers/staging/fw-api/fw/htt.h#L11910-L12131)
+(ISC, SHA-256 `40795c393aea17b578a0ccc176557dd905e0b9c66d12acf75ecfca76cc4aece3`)
+assigns 0x18 to a four-byte header followed by 20 bytes per flow.
+This is consistent with one flow in the observed 24-byte payload.
+The older ath10k TLV enum alone does not document this extension.
+Confirm the actual fields before accepting the notification. This is
+descriptor budgeting, separate from the AP map and key confirmations.

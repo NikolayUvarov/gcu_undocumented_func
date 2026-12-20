@@ -378,6 +378,7 @@ impl Fabric {
                 self.queue(2, htc_packet(1, &reply));
             }
             0x6001 => {
+                if self.fault == "flow-first" { self.queue(1, htc_packet(2, &flow_map())); }
                 for id in [9, 7] {
                     let mut map = vec![3, 0, id, 0];
                     map.extend_from_slice(&AP);
@@ -1169,4 +1170,60 @@ fn peer_map_diagnostics_identify_rejection_without_accepting_bad_frames() {
         assert!(dev.failed && dev.allowed().is_empty());
         assert!(!dev.io.sent.contains(&wmi::WMI_MGMT_TX_SEND_CMDID));
     }
+}
+
+fn flow_map() -> [u8; 24] {
+    let mut packet = [0; 24];
+    packet[..2].copy_from_slice(&[0x18, 1]);
+    packet[12] = 17;
+    packet[16] = 1;
+    packet
+}
+
+#[test]
+fn vdev_flow_budget_does_not_acknowledge_peer_creation() {
+    let (mut io, mut dma) = Fabric::new();
+    let mut htc = endpoint();
+    let mut queue = Queue::new();
+    let mut dev = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
+    dev.set_country(&mut enabled(dev.dma), *b"UZ", &[(8, 10, false)]).unwrap();
+    dev.io.fault = "flow-first";
+    assert!(dev.prepare(AP, 8));
+    assert_eq!(dev.flow_pool, Some(17));
+    assert!(dev.peer_id(9) && dev.peer_id(7));
+    assert_eq!(dev.map_check().maps, 2);
+    let mut unmap = [0; 16];
+    unmap[0] = 0x19;
+    unmap[12] = 17;
+    assert_eq!(dev.htt_control(&unmap), Err(Error::Transport));
+    assert_eq!(dev.flow_pool, Some(17));
+    assert!(dev.clear());
+    unmap[12] = 18;
+    assert_eq!(dev.htt_control(&unmap), Err(Error::Transport));
+    unmap[12] = 17;
+    assert_eq!(dev.htt_control(&unmap), Ok(false));
+    assert_eq!(dev.flow_pool, None);
+    assert_eq!(dev.htt_control(&unmap), Err(Error::Transport));
+}
+
+#[test]
+fn a_bad_flow_cannot_supply_a_peer_a_bank_or_more_credits() {
+    let (mut io, mut dma) = Fabric::new();
+    let mut htc = endpoint();
+    let mut queue = Queue::new();
+    let mut dev = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
+    let flow = flow_map();
+    assert_eq!(dev.htt_control(&flow), Err(Error::Transport));
+    dev.bank = true;
+    for n in 0..flow.len() { assert_eq!(dev.htt_control(&flow[..n]), Err(Error::Transport)); }
+    for at in [1,2,3,4,7,8,11,14,15,16,18,19,20,23] {
+        let mut bad = flow;
+        bad[at] ^= 1;
+        assert_eq!(dev.htt_control(&bad), Err(Error::Transport));
+        assert_eq!(dev.flow_pool, None);
+    }
+    assert_eq!(dev.htt_control(&flow), Ok(false));
+    assert_eq!(dev.htt_control(&flow), Err(Error::Transport));
+    assert_eq!(dev.peers, [None, None]);
+    assert!(!dev.up && dev.io.sent.is_empty());
 }
