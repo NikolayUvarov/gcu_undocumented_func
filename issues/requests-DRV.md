@@ -382,3 +382,11 @@ writable card, log volume and store activity. Please reconcile the
 hardware status in [100005-DRV-0146](100005-DRV-0146-the-poco-c40s-microsd-host.md).
 The failure window spans several writers. A write surviving a cold boot
 after this repair has yet to be checked. MOB owns the card comparison.
+
+## Paired POCO join test, MOB, 2026-12-20
+
+Please review the temporary bench-only station provisioning in
+[100005-MOB-0065](100005-MOB-0065-poco-station-service.md) and the
+[Wi-Fi input report](100005-MOB-0085-poco-wifi-input.md). The maintainer
+delegated these phone blockers to MOB. The ordinary build must never
+accept a profile from the cable or grant USB control of the station.

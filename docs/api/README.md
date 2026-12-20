@@ -172,7 +172,7 @@ On the POCO C40 (100005-MOB-0062), holding Power for two seconds sends attention
 | `firmware` | `get`, `set`: the firmware's UEFI variables (`GLOBAL`, `BOOT_VARIABLE`: `BootNext`, `BootOrder`, `Boot####`) through `FIRMWARE_VARIABLE` with the privilege in `SLOT_FIRMWARE`, which a program gets for `REQUEST_FIRMWARE` when the user allows it (351-KRN-0027; `efivar`) |
 | `process` | `exit`, `spawn` (a launch session with one grant), `spawn_with_args`, `spawn_fed` (with `SPAWN_TEXT`: the PID and the writer of its text input, 000-KRN-0094), `start_worker` and `worker` (262-KRN-0163), `args`, `watch`, `alive`; `request!` and `REQUEST_*`: what a program asks its launcher for, and `more::*` (a `More`, `request!(…, more: …)`) its second word, in a `MINDREQ2` note that `read_request_note` reads (100005-KRN-0416); `about!`: what the program does — the first statement of `main` in every application, printed for `--help` and kept in the `.mind_about` section, which the shell's `help <name>` reads with `section`; [native-port.md](native-port.md) walks through `skeleton`, a program for a port: its entry, clocks, log, grants and how it is stopped (205-APP-0195) |
 | `time` | `sleep`, `uptime_ms`, `monotonic_ns` |
-| `input` | `KeyEvent`, `read_event`, `wait_event` |
+| `input` | `KeyEvent`, `read_event`, `wait_event`, `pointer`, `read_input`, `Input::Key`, `Input::Pointer` |
 | `io` | a program's text input (000-KRN-0094): `has_input`, `read` (0 at the end), `read_ready`, `read_to_end`, `Lines` (`next`; `next_from` takes any source: tests/io_host.rs); the launcher's `Writer` (`write_some`, `write_all`, `close`, `reader`), from `loader.wit` 1.9 `commit-with-input` or `process::spawn_fed` |
 | `keys` | `Key`, `Code`, `Event`: key words for programs; PS/2 scan-code decoder with US/Russian layouts (`Ps2`), VT100/xterm and UTF-8 decoder for the serial line (`Vt`) |
 | `tui` | text UI on the 8×16 font: cell grid with diffs, frames, lists, tables, menus, dialogs, input lines, graphs |
@@ -203,6 +203,12 @@ On the POCO C40 (100005-MOB-0062), holding Power for two seconds sends attention
 | `heap` (feature `alloc`) | the program heap behind `alloc` (`Vec`, `String`, `Box`): size classes in arenas taken with `ALLOC`, large blocks directly |
 | `hostname` | the machine's name (000-KRN-0180, with 000-APP-0123's rule): `DIR` `data/machine`, `FILE`, `DEFAULT` `mindcore`; with `alloc`, `label` (an RFC 1123 label, capitals taken as small letters) and `read` (the file's bytes to the name and its `Source`). `sysmon` answers it to any client as `sysinfo.wit` 4.2 `hostname()`, read at each call through a read-only scope of `data/machine/` alone |
 | `idl` | generated MIND IDL bindings (`idl::vfs`, `idl::audio`, ...) and their codec |
+
+### Wi-Fi input
+
+The interactive [`wifi` client](../../wifi/src/main.rs) enables `input::pointer(true)` and reads both keys and pointer events with `input::read_input()`. It uses cell coordinates and acts on the first left press of each click or tap. The list polls link status every 500 ms when idle. **Scan** (`r` or F5) refreshes the survey on request. A successful country change starts a fresh survey. Editing suspends polling and scans.
+
+**Password** (`p`) opens an empty masked WPA2 field, including for saved networks. **Show password** (F2) affects only the current input. The client redraws the list before waiting for the station to answer a join request. **Remember** (Tab) requests storage by the station. **Leave** (`d`) disconnects and **Forget** (`f`) removes the selected key. These controls use the existing [station interface](../../idl/wifi.wit) (100005-MOB-0085).
 
 ## A733 calendar access on i2c.wit 1.0 (205-DRV-0143)
 

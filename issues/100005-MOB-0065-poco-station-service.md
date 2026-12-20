@@ -56,3 +56,11 @@ replaced peers, unsupported security, changed channels and failed
 refresh. The handset completed a passive survey. Local network
 selection, the refresh under manual input, association and the
 wireless route remain to be checked on hardware.
+
+## Owner-selected profile, 2026-12-20 UTC
+
+On the paired trial, use the owner's explicit UZ selection and a single
+profile sent only on the local cable. Restrict this to the signed test
+image, with an unpredictable one-use commitment and expiry. Keep both
+the profile and its opening nonce outside the image, release and logs.
+Request KRN, DRV and NET review. No production grant or ABI change.
