@@ -67,13 +67,16 @@ quit
                 guest.kill()
 
 
-def main(image, digest):
+def main(image, digest, mode="--translation"):
+    if mode not in ("--translation", "--compare"):
+        raise ValueError("unexpected mode")
+    compare = mode == "--compare"
     payload = Path(image).read_bytes()
     if hashlib.sha256(payload).hexdigest() != digest:
         raise ValueError("unexpected image")
     reader = zlib.decompressobj(31)
     code = reader.decompress(payload[4096:4096 + struct.unpack_from("<I", payload, 8)[0]])
-    if not reader.eof or code != build.handoff_image(True, True, True, translation=True) or build.wrap(code, True) != payload:
+    if not reader.eof or code != build.handoff_image(True, True, True, translation=not compare, compare=compare) or build.wrap(code, True) != payload:
         raise ValueError("unexpected payload")
     with tempfile.TemporaryDirectory() as tmp:
         def check(base, result, **kw):
@@ -81,6 +84,8 @@ def main(image, digest):
         check(0x40480000, 12)
         check(0x44280000, 12)
         check(0x40480000, 24, dirty=True)
+        if compare:
+            return
         check(0x401ff000, 36)
         check(0x40480000, 48, translation_fault=True)
 
