@@ -1,6 +1,6 @@
 # 100005-NET-0128 — A remembered network's key is kept only after its handshake succeeds
 
-**Type:** `wlan`, `idl` · **Owner:** `NET` (MOB may make it; NET reviews) · **Priority:** P2 · **Status:** in progress (2026-12-20, x86 wlansim passed, aarch64 run pending) · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-11.9, MC-12.4
+**Type:** `wlan`, `idl` · **Owner:** `NET` (MOB may make it; NET reviews) · **Priority:** P2 · **Status:** acceptance checks passed (2026-12-20 UTC), awaiting NET review · **Blocked by:** — · **Roadmap:** H / 100005 · **Constitution:** MC-11.9, MC-12.4
 
 **Asked by:** MOB, `NET/2026-12-20T1817Z-MOB-poco-remember-after-join-and-country-origin.md` and the section "POCO station follow-up to NET review af91e5ce4" of `requests-NET.md` on `codex/100005-MOB-0069-poco-glink` (d1b2e61f7), after NET's review `af91e5ce41` (point 4) · **Recorded:** 2026-12-20, by the kernel session, which keeps the network track
 
@@ -32,7 +32,7 @@
   - a remembered network joined with a wrong passphrase: `link-down` (`wrong-passphrase`), and `keystore` still keeps the earlier PMK;
   - the same with a right one: kept after `link-up`, and not before;
   - `leave`, another `join`, a timeout and a lost radio during the join: nothing kept, the held PMK wiped.
-- [ ] QEMU (`wlansim`, x86-64 and aarch64): a remembered network, a join with a wrong passphrase and `--remember`, then a restart of `wlan`: the automatic join uses the earlier key and joins.
+- [x] QEMU (`wlansim`, x86-64 and aarch64): a remembered network, a join with a wrong passphrase and `--remember`, then a restart of `wlan`: the automatic join uses the earlier key and joins.
 - [x] `python3 scripts/mind_idl.py --check` passes. The generated files are committed.
 
 ## Progress, 2026-12-20 UTC
@@ -40,7 +40,9 @@
 - `782810c9f`, `3604a8835` on `codex/100005-NET-0128-remember-after-link` implement `wifi.wit` 1.5. See [the station](../docs/network/station.md). The client help request follows the version landing.
 - Host checks on LEG9 passed at `3604a8835`. `cargo test --locked --offline` in `dot11` ran 40 tests. Standalone `rustc --edition=2021 --test` runs of `tests/{wlan_fullmac,wlan_auto,wifijoin,wifi}_host.rs` ran 16, 4, 5 and 20 tests. Cases include the wrong key, a cancelled attempt, a silent or restarted radio, a different or missing BSSID, capacity and refusal after link-up. `python3 scripts/mind_idl.py --check` reported all 40 interfaces current.
 - At the same commit, x86-64 QEMU (4 CPUs, `qemu64,+rdrand`, OVMF, `wlansim`) passed the complete `wifi_boot_check` and `wifi_join_check` from `tests/qemu_smoke.py`, 15 PASS lines. A failed replacement with `--remember` left the original key usable on automatic join after restarting both `keystore` and `wlan`. DHCP, gateway echo, country change, radio restart and a join without persistence also passed. The serial log SHA-256 is `8c069c080c82c1dae7e86380122ecd2c7414fb7fe4ff8abd457eac032752ffff`. This run covered the wireless checks, not the rest of the net suite.
-- `wlan` built for `aarch64-unknown-none-softfloat`. The aarch64 QEMU run and physical radio checks are separate.
+- `wlan` built for `aarch64-unknown-none-softfloat`. The handset runs a separate pinned service and has not exercised this change.
+- On x32-128 through Effector, revision `65b9a6dda` built with `ARCH=aarch64 ./02_build.sh --fixtures`. The first test harness inherited QEMU virt's network card and stopped at the initial no-card assertion. Explicit `-nic none` removed that extra adapter. The clean second build ran AAVMF with QEMU 8.2.2, virt GICv3, CPU max, four cores, 512 MiB and the built wlansim fixture. All 15 Wi-Fi checks passed. The failed replacement preserved the old key across restart, the automatic join succeeded and the gateway replied. Serial log SHA-256 `83273cb6ad142f48bb4956122dac054407be9a58fae9a8a714ca61e165aafcf4`.
+- Both targeted QEMU runs used the fixture setup and complete `wifi_boot_check` and `wifi_join_check` from `tests/qemu_smoke.py`. Neither ran the entire network suite. The radio-loss integration with NET-0131 needs NET review. See internal-dev-messages `1accbd9a8`.
 
 ## Related
 
