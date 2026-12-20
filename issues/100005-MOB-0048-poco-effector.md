@@ -1,6 +1,6 @@
 # 100005-MOB-0048 — Effector on the POCO C40, from a Live heartbeat to an acknowledged signed trial
 
-**Type:** tooling, device integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-15) · **Blocked by:** [station](100005-MOB-0057-poco-station.md) · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-6.5, MC-12.1, MC-12.3
+**Type:** tooling, device integration · **Owner:** MOB · **Priority:** P1 · **Status:** in progress (2026-12-20, signed USB trials confirmed) · **Blocked by:** [100005-MOB-0057](100005-MOB-0057-poco-station.md) for wireless acceptance · **Roadmap:** H / [100005](100005-the-x-prime-a15-max-tablet-a-mobile-ui-test-stand.md) · **Constitution:** MC-3.1, MC-6.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -62,3 +62,12 @@ module and SHA-256 implementation as the agent. Check that an invalid
 listener is rejected by the real parser and a donor's valid listener is
 absent from both the normalized Live endpoint and the network policy.
 The Live profile still has no donor identity or listener.
+
+## Paired station check, 2026-12-20 UTC
+
+A108 and B109 each confirmed the alternate on-disk slot and returned
+the final acknowledgement over USB. The observer recovered a dropped
+HTTPS request on B109 using the existing operation ID. No new update
+was submitted during recovery. The [paired device record](../docs/boards/poco-c40-wifi.md)
+separates delivery and wireless acceptance. A wireless trial requires a
+card 2 lease, route and accepted heartbeat without USB during that trial.
