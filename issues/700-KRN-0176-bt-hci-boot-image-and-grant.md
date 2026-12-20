@@ -52,7 +52,7 @@ The DEXP's RTL8821CE has a Bluetooth half, `0BDA:C821`, on its xHCI.
   - `SAFE_LEFT_OUT` and `CONFIGURABLE`;
   - the build line;
   - the README and profile rows.
-- **One ABI step with `nnd`.** It shares **ABI 25 and handoff 25** with [262-KRN-0178](262-KRN-0178-nnd-as-a-boot-service.md)'s image: two images and one transition, so a loader of handoff 24 or older is refused by name. `BOOT_IMAGES` is 46.
+- **One ABI step with `nnd`.** It shares **ABI 25 and handoff 25** with [262-KRN-0178](../issues-done/262-KRN-0178-nnd-as-a-boot-service.done)'s image: two images and one transition, so a loader of handoff 24 or older is refused by name. `BOOT_IMAGES` is 46.
 
 ## Landed (2026-10-30)
 

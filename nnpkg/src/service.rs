@@ -333,9 +333,17 @@ impl Service {
         Ok(())
     }
 
+    /// Whether any retired session's running job is still exiting (for `badge`, or for any badge when `None`).
+    pub fn retiring(&self, badge: Option<u16>) -> bool {
+        self.jobs.iter().any(|j| j.gone && badge.is_none_or(|b| j.owner == b))
+    }
+
     /// Badges that hold a model, a session or a job.
     pub fn badges(&self) -> usize {
-        let mut seen: Vec<u16> = self.models.iter().flat_map(|m| m.holders.iter().copied()).chain(self.sessions.iter().map(|s| s.owner)).chain(self.jobs.iter().map(|j| j.owner)).collect();
+        let mut seen: Vec<u16> = self.models.iter().flat_map(|m| m.holders.iter().copied())
+            .chain(self.sessions.iter().filter(|s| !s.closed).map(|s| s.owner))
+            .chain(self.jobs.iter().filter(|j| !j.gone).map(|j| j.owner))
+            .collect();
         seen.sort_unstable();
         seen.dedup();
         seen.len()

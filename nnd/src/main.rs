@@ -163,8 +163,10 @@ struct Sealed { id: [u8; 32], cap: usize, len: usize }
 struct Worker { job: u32, pid: u64, memory: Pages }
 // A `wait` answered when its job ends or its time is up.
 struct Waiter { job: u32, badge: u16, until_ns: u64, call: Call }
+// A `retire` or `retire-all` deferred until the badge's cancelled workers exit.
+struct Retiring { badge: Option<u16>, call: Call }
 
-struct Nnd { service: Service, sealed: Vec<Sealed>, workers: Vec<Worker>, waiters: Vec<Waiter> }
+struct Nnd { service: Service, sealed: Vec<Sealed>, workers: Vec<Worker>, waiters: Vec<Waiter>, retiring: Vec<Retiring> }
 
 fn arg(name: &str) -> Option<u64> {
     let mut words = mind::process::args_str().split_whitespace();
@@ -185,11 +187,40 @@ fn refused(r: Refusal) -> Error {
     match r { Refusal::NotFound(_) => Error::NotFound, Refusal::Digest(_) => Error::Digest, Refusal::Malformed(_) => Error::Malformed, Refusal::Unsupported(_) => Error::Unsupported, Refusal::TooLarge(_) => Error::TooLarge }
 }
 
+// Waits on `notices` until worker `pid` posts its exit notice, within `timeout_ms`.
+fn wait_worker_exit(notices: Endpoint, pid: u64, timeout_ms: u32) -> bool {
+    let deadline = mind::time::monotonic_ns().saturating_add(timeout_ms as u64 * 1_000_000);
+    loop {
+        let now = mind::time::monotonic_ns();
+        if now >= deadline { return false; }
+        let rem = (((deadline - now) / 1_000_000) + 1).min(timeout_ms as u64) as u32;
+        match notices.recv_timeout(RECEIVED, rem) {
+            Ok(msg) => {
+                if msg.cap_received { let _ = ipc::drop_cap(RECEIVED); }
+                if msg.exit.is_some_and(|e| e.pid == pid) { return true; }
+            }
+            Err(_) => return false,
+        }
+    }
+}
+
+// Creates the temporary worker-notice endpoint (`quota_endpoints = 1`), yielding briefly if the kernel reaper has not
+// swept the previous dropped endpoint yet.
+fn new_notices() -> Option<Endpoint> {
+    for _ in 0..50 {
+        if let Ok(ep) = Endpoint::create() { return Some(ep); }
+        let _ = mind::time::sleep(10);
+    }
+    None
+}
+
 // Whether a worker may be started: a probe that ends at once.
 fn may_start_workers() -> bool {
-    let Ok(notices) = Endpoint::create() else { return false };
-    let started = mind::process::start_worker(PROBE, 0, &[]).map(|pid| { let _ = mind::process::watch(pid, notices); });
-    if started.is_ok() { let _ = notices.recv_timeout(0, 5_000); }
+    let Some(notices) = new_notices() else { return false };
+    let started = mind::process::start_worker(PROBE, 0, &[]);
+    if let Ok(pid) = started {
+        if mind::process::watch(pid, notices).is_ok() { let _ = wait_worker_exit(notices, pid, 5_000); }
+    }
     let _ = ipc::drop_cap(notices.0);
     started.is_ok()
 }
@@ -198,7 +229,7 @@ fn serve(cpus: u32) {
     let quota = arg("--memory").unwrap_or(DEFAULT_MIB) * MIB;
     let workers_max = if may_start_workers() { cpus } else { 0 };
     let reserved = workers_max as u64 * WORKER_MIB * MIB + 2 * MIB;
-    let mut nnd = Nnd { service: Service::new(quota.saturating_sub(reserved), workers_max), sealed: Vec::new(), workers: Vec::new(), waiters: Vec::new() };
+    let mut nnd = Nnd { service: Service::new(quota.saturating_sub(reserved), workers_max), sealed: Vec::new(), workers: Vec::new(), waiters: Vec::new(), retiring: Vec::new() };
     mind::println!("[NND] READY: QUOTA {} MIB, {} WORKERS AT MOST{}", quota / MIB, workers_max, if workers_max == 0 { " (NO SPAWN_WORKERS: NOTHING PARSED OR RUN)" } else { "" });
     let scratch = unsafe { &mut *core::ptr::addr_of_mut!(SCRATCH) };
     loop {
@@ -215,6 +246,7 @@ fn serve(cpus: u32) {
         }
         nnd.start_jobs();
         nnd.answer_waiters();
+        nnd.answer_retiring();
     }
 }
 
@@ -258,18 +290,44 @@ impl Nnd {
             }
             Request::Close { session } => { let r = s.close(badge, session); self.flag_gone(); self.forget_unused(); nn::reply_close(call, r.map_err(error)) }
             Request::Status => {
-                let status = nn::Status { quota: s.quota, used: s.used, workers: s.workers, workers_max: s.workers_max, models: s.models.len() as u32, sessions: s.sessions.len() as u32, badges: s.badges() as u32 };
+                let sessions = s.sessions.iter().filter(|x| !x.closed).count() as u32;
+                let status = nn::Status { quota: s.quota, used: s.used, workers: s.workers, workers_max: s.workers_max, models: s.models.len() as u32, sessions, badges: s.badges() as u32 };
                 nn::reply_status(call, &status)
             }
             Request::Retire { badge: retired } => {
                 let r = s.retire(badge, retired);
-                if r.is_ok() { self.flag_gone(); self.forget_unused(); mind::println!("[NND] BADGE {} RETIRED", retired); }
-                nn::reply_retire(call, r.map_err(error))
+                match r {
+                    Ok(()) => {
+                        self.flag_gone();
+                        self.drop_waiters(Some(retired));
+                        self.forget_unused();
+                        if self.service.retiring(Some(retired)) {
+                            let mut call = call;
+                            if call.defer().is_ok() { self.retiring.push(Retiring { badge: Some(retired), call }); Ok(()) } else { nn::reply_retire(call, Ok(())) }
+                        } else {
+                            mind::println!("[NND] BADGE {} RETIRED", retired);
+                            nn::reply_retire(call, Ok(()))
+                        }
+                    }
+                    Err(e) => nn::reply_retire(call, Err(error(e))),
+                }
             }
             Request::RetireAll => {
                 let r = s.retire_all(badge);
-                if r.is_ok() { self.flag_gone(); self.forget_unused(); }
-                nn::reply_retire_all(call, r.map_err(error))
+                match r {
+                    Ok(()) => {
+                        self.flag_gone();
+                        self.drop_waiters(None);
+                        self.forget_unused();
+                        if self.service.retiring(None) {
+                            let mut call = call;
+                            if call.defer().is_ok() { self.retiring.push(Retiring { badge: None, call }); Ok(()) } else { nn::reply_retire_all(call, Ok(())) }
+                        } else {
+                            nn::reply_retire_all(call, Ok(()))
+                        }
+                    }
+                    Err(e) => nn::reply_retire_all(call, Err(error(e))),
+                }
             }
         };
     }
@@ -293,11 +351,9 @@ impl Nnd {
     /// Reads, parses (in workers) and checks the package at `path`, for `badge`.
     fn load(&mut self, badge: u16, path: &str, id: [u8; 32]) -> Result<(), Error> {
         if self.service.may_load(badge, &id)?.is_some() { return Ok(()); }
-        let allowed = path.starts_with("models:") || path.starts_with("data/models/");
-        if !allowed || path.split('/').any(|part| part == ".." || part == ".") { return Err(Error::NotFound); }
+        let path = files_for(path)?;
         let fail = |r: Refusal| { mind::println!("[NND] LOAD {} REFUSED FOR BADGE {}: {}", path, badge, r.reason()); refused(r) };
-        files_for(path)?;
-        let mut name = alloc::string::String::from(path);
+        let mut name = path.clone();
         name.push_str("/manifest.json");
         let (manifest_pages, manifest_len) = read_file(&name, nnpkg::check::MAX_MANIFEST_BYTES)?;
         let answer = run_parser(MANIFEST, &manifest_pages, manifest_len).map_err(fail)?;
@@ -313,7 +369,7 @@ impl Nnd {
         all.as_mut_slice()[..4].copy_from_slice(&(m.objects.len() as u32).to_le_bytes());
         for (i, (_, entry)) in m.objects.iter().enumerate() {
             all.as_mut_slice()[4 + 4 * i..8 + 4 * i].copy_from_slice(&(entry.bytes as u32).to_le_bytes());
-            let mut name = alloc::string::String::from(path);
+            let mut name = path.clone();
             name.push('/');
             name.push_str(&entry.file);
             let file = &mut all.as_mut_slice()[at..at + entry.bytes];
@@ -413,6 +469,36 @@ impl Nnd {
             }
         }
     }
+
+    // Deferred waits of a retired badge are dropped.
+    fn drop_waiters(&mut self, badge: Option<u16>) {
+        let mut i = 0;
+        while i < self.waiters.len() {
+            if badge.is_none_or(|b| self.waiters[i].badge == b) {
+                let w = self.waiters.remove(i);
+                let _ = nn::reply_wait(w.call, Err(nn::Error::Cancelled));
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    // Deferred retirements whose cancelled workers have now all exited.
+    fn answer_retiring(&mut self) {
+        let mut i = 0;
+        while i < self.retiring.len() {
+            if !self.service.retiring(self.retiring[i].badge) {
+                let r = self.retiring.remove(i);
+                self.forget_unused();
+                match r.badge {
+                    Some(b) => { mind::println!("[NND] BADGE {} RETIRED", b); let _ = nn::reply_retire(r.call, Ok(())); }
+                    None => { let _ = nn::reply_retire_all(r.call, Ok(())); }
+                }
+            } else {
+                i += 1;
+            }
+        }
+    }
 }
 
 fn reply_output(call: Call, taken: Result<Vec<f64>, Error>) -> mind::sys::Result<()> {
@@ -444,12 +530,22 @@ fn model_record(p: &Package, service: &Service) -> nn::Model {
 
 // The scope the package at `path` is read through: init's of `data/models/` in SLOT_VFS, or of the model disk in
 // MODEL_DISK, each read-only and standing for its directory (262-KRN-0178); paths stay full. One init did not give, as
-// `data/models/` before the owner makes it, is NotFound.
-fn files_for(path: &str) -> Result<(), Error> {
-    let (slot, base) = if path.starts_with("models:") { (MODEL_DISK, "models:") } else { (mind::abi::SLOT_VFS, "data/models") };
+// `data/models/` before the owner makes it or `models:` without a model disk, is NotFound.
+fn files_for(path: &str) -> Result<alloc::string::String, Error> {
+    let (slot, base, prefix, rest) = if let Some(rest) = path.strip_prefix("models:") {
+        (MODEL_DISK, "models:", "models:", rest)
+    } else if let Some(rest) = path.strip_prefix("data/models/") {
+        (mind::abi::SLOT_VFS, "data/models", "data/models/", rest)
+    } else {
+        return Err(Error::NotFound);
+    };
+    let sub = rest.trim_end_matches('/');
+    if sub.is_empty() || sub.starts_with('/') || sub.split('/').any(|p| p.is_empty() || p == "." || p == "..") {
+        return Err(Error::NotFound);
+    }
     if mind::dev::cap_info(slot).0 != mind::abi::CAP_KIND_ENDPOINT { return Err(Error::NotFound); }
     mind::fs::use_scope(Endpoint(slot), base);
-    Ok(())
+    Ok(alloc::format!("{}{}", prefix, sub))
 }
 
 // A file of at most `limit` bytes in pages of its own.
@@ -489,12 +585,12 @@ fn run_parser(kind: u64, bytes: &Pages, length: usize) -> Result<Vec<u8>, Refusa
     let shared_in = bytes.share().map_err(|_| lost)?;
     let read_only = ipc::mint(shared_in, mind::abi::CAP_READ, 0, 0).map_err(|_| lost)?;
     let _ = ipc::drop_cap(shared_in);
-    let notices = Endpoint::create().map_err(|_| lost)?;
+    let notices = new_notices().ok_or(lost)?;
     let grants = [mind::process::grant(INPUT, read_only, u8::MAX), mind::process::grant(OUTPUT, shared_out, u8::MAX)];
     let started = mind::process::start_worker(kind | (length as u64) << 8, 0, &grants);
     let _ = ipc::drop_cap(read_only);
     let _ = ipc::drop_cap(shared_out);
-    let answered = started.ok().filter(|pid| mind::process::watch(*pid, notices).is_ok()).is_some_and(|_| notices.recv_timeout(0, PARSE_MS).is_ok());
+    let answered = started.ok().is_some_and(|pid| mind::process::watch(pid, notices).is_ok() && wait_worker_exit(notices, pid, PARSE_MS));
     let _ = ipc::drop_cap(notices.0);
     if !answered { return Err(lost); }
     let out = output.as_slice();

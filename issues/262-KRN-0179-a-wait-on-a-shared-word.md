@@ -2,7 +2,7 @@
 
 **Type:** kernel (ABI: two calls) · **Owner:** `KRN` · **Priority:** P3 · **Status:** open (planned; nothing made) · **Blocked by:** — · **Main task:** [262](262-model-runtime-on-the-machines-full-hardware.md) · **Constitution:** MC-3.1, MC-6.1, MC-12.4
 
-**Asked by:** the tools track's design of `nnd` ([docs/nn/runtime.md](../docs/nn/runtime.md), question 4), with [262-KRN-0178](262-KRN-0178-nnd-as-a-boot-service.md).
+**Asked by:** the tools track's design of `nnd` ([docs/nn/runtime.md](../docs/nn/runtime.md), question 4), with [262-KRN-0178](../issues-done/262-KRN-0178-nnd-as-a-boot-service.done).
 
 ## Problem
 
@@ -35,4 +35,4 @@
 
 ## Related
 
-[262-KRN-0178](262-KRN-0178-nnd-as-a-boot-service.md), [262-APP-0112](../issues-done/262-APP-0112-nnd-and-nn-wit-stage-0.done), 000-KRN-0065.
+[262-KRN-0178](../issues-done/262-KRN-0178-nnd-as-a-boot-service.done), [262-APP-0112](../issues-done/262-APP-0112-nnd-and-nn-wit-stage-0.done), 000-KRN-0065.

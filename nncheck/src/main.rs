@@ -9,12 +9,16 @@
 // - `run PATH ID`: outputs within NRL's tolerance and their charges, the budget's refusals, a cancellation and a
 //   deadline partway through a job, a numeric failure and a new session, and nnd's memory back after the unload;
 // - `share PATH ID SECONDS`: a session and a finished job held that long, for another client;
-// - `other SESSION JOB ID`: that client's calls on them, each answer printed.
+// - `other SESSION JOB ID`: that client's calls on them, each answer printed;
+// - `pass PATH ID` / `child SESSION`: a session opened and a copy of SLOT_NN lent to a child process before exiting,
+//   verifying that CAP_REVOKE removes the child's copy when the parent ends (262-KRN-0178).
 // One line each, `NNCHECK <what> <result>`; exit 0 when every check holds.
-use mind::abi::{BootInfo, CAP_BADGE, CAP_KIND_ENDPOINT, SLOT_NN};
+use core::fmt::Write;
+use mind::abi::{BootInfo, CAP_BADGE, CAP_GRANT, CAP_KIND_ENDPOINT, CAP_WRITE, SLOT_INIT, SLOT_NN};
+use mind::idl::loader;
 use mind::idl::nn::{self, Budget, Error};
 use mind::idl::wire;
-use mind::ipc::Endpoint;
+use mind::ipc::{self, Endpoint, Message};
 
 mind::request!(REQUEST_CONSOLE | REQUEST_NN);
 
@@ -32,7 +36,7 @@ const MEMORY: u64 = 64 * 1024; // a session's memory, room for 256 rows' output
 
 mind::entry!(main);
 fn main(_info: &'static BootInfo) {
-    mind::about!("nncheck — checks the model service's client the shell lent this start, and runs NRL's pinned model through nnd.\nUsage: nncheck [hold SECONDS] | nncheck load PATH ID | nncheck run PATH ID | nncheck share PATH ID SECONDS | nncheck other SESSION JOB ID");
+    mind::about!("nncheck — checks the model service's client the shell lent this start, and runs NRL's pinned model through nnd.\nUsage: nncheck [hold SECONDS] | nncheck load PATH ID | nncheck run PATH ID | nncheck share PATH ID SECONDS | nncheck pass PATH ID | nncheck other SESSION JOB ID");
     let (kind, badge, rights) = mind::dev::cap_info(SLOT_NN);
     if kind != CAP_KIND_ENDPOINT { mind::println!("NNCHECK CLIENT NONE"); mind::process::exit_with(1); }
     let mut ok = badge != 0 && rights & CAP_BADGE as usize == 0;
@@ -41,14 +45,19 @@ fn main(_info: &'static BootInfo) {
     let mode = words.next();
     let mut id = [0u8; 32];
     match mode {
-        Some("load" | "run" | "share") => {
+        Some("load" | "run" | "share" | "pass") => {
             let path = words.next().unwrap_or("");
             if !hex(words.next().unwrap_or(""), &mut id) { usage(); }
             ok &= match mode {
                 Some("load") => load_once(path, &id),
                 Some("run") => run(path, &id),
+                Some("pass") => pass_to_child(path, &id),
                 _ => share(path, &id, words.next().and_then(|w| w.parse().ok()).unwrap_or(60)),
             };
+        }
+        Some("child") => {
+            let Some(session) = words.next().and_then(|w| w.parse().ok()) else { usage() };
+            ok &= child(session);
         }
         Some("other") => {
             let (Some(session), Some(job)) = (words.next().and_then(|w| w.parse().ok()), words.next().and_then(|w| w.parse().ok())) else { usage() };
@@ -62,7 +71,7 @@ fn main(_info: &'static BootInfo) {
     mind::process::exit_with(if ok { 0 } else { 1 });
 }
 
-fn usage() -> ! { mind::println!("USAGE: NNCHECK [HOLD SECONDS] | LOAD PATH ID | RUN PATH ID | SHARE PATH ID SECONDS | OTHER SESSION JOB ID"); mind::process::exit_with(2) }
+fn usage() -> ! { mind::println!("USAGE: NNCHECK [HOLD SECONDS] | LOAD PATH ID | RUN PATH ID | SHARE PATH ID SECONDS | PASS PATH ID | OTHER SESSION JOB ID"); mind::process::exit_with(2) }
 
 // 64 hex digits into `id`.
 fn hex(text: &str, id: &mut [u8; 32]) -> bool {
@@ -304,4 +313,82 @@ fn other(session: u32, job: u32, id: &[u8; 32]) {
         mind::println!("NNCHECK OTHER OWN JOB {:?} {}", ran, if ran == Ok(48) && within(&out) { "WITHIN THE TOLERANCE" } else { "WRONG" });
         let _ = close(s);
     }
+}
+
+// Opens a session, spawns a child process with a copy of this start's SLOT_NN client, waits until the child confirms
+// it used that copy, and exits so the shell revokes every descendant copy and retires the badge (262-KRN-0178).
+fn pass_to_child(path: &str, id: &[u8; 32]) -> bool {
+    let Ok(_) = load(path, id) else { mind::println!("NNCHECK PASS LOAD WRONG"); return false };
+    let Ok(s) = open(id, ample()) else { mind::println!("NNCHECK PASS OPEN WRONG"); return false };
+    let Ok(job) = submit(s, INPUT) else { mind::println!("NNCHECK PASS SUBMIT WRONG"); return false };
+    let mut done = false;
+    for _ in 0..250 {
+        if charged(s).2 == 1 { done = true; break; }
+        let _ = mind::time::sleep(20);
+    }
+    if !done { mind::println!("NNCHECK PASS JOB WRONG"); return false; }
+    let Ok(sync) = Endpoint::create() else { mind::println!("NNCHECK PASS ENDPOINT WRONG"); return false };
+    let mut args = mind::util::FixedBuf::<32>::new();
+    let _ = write!(&mut args, "child {}", s);
+    let Ok(Ok(launch)) = loader::begin(Endpoint::LOADER, "nncheck", args.as_str()) else {
+        let _ = ipc::drop_cap(sync.0);
+        mind::println!("NNCHECK PASS BEGIN WRONG");
+        return false;
+    };
+    let grant_copy = |src: usize, dst: usize| -> bool {
+        let Ok(copy) = ipc::mint(src, CAP_WRITE | CAP_GRANT, 0, 0) else { return false };
+        let res = loader::grant(Endpoint::LOADER, launch, dst as u8, copy);
+        let _ = ipc::drop_cap(copy);
+        matches!(res, Ok(Ok(())))
+    };
+    if !grant_copy(SLOT_NN, SLOT_NN) || !grant_copy(sync.0, SLOT_INIT) {
+        let _ = loader::abort(Endpoint::LOADER, launch);
+        let _ = ipc::drop_cap(sync.0);
+        mind::println!("NNCHECK PASS GRANT WRONG");
+        return false;
+    }
+    let Ok(Ok(child_pid)) = loader::commit(Endpoint::LOADER, launch) else {
+        let _ = ipc::drop_cap(sync.0);
+        mind::println!("NNCHECK PASS COMMIT WRONG");
+        return false;
+    };
+    let ready = match sync.recv_timeout(0, 10_000) {
+        Ok(msg) if msg.is_call && msg.data[0] == 1 && msg.data[1] == 1 => {
+            let _ = ipc::reply(&Message::new(2, 0));
+            true
+        }
+        _ => false,
+    };
+    let _ = ipc::drop_cap(sync.0);
+    mind::println!("NNCHECK PASS CHILD PID {} SESSION={} JOB={} {}", child_pid, s, job, if ready { "OK" } else { "WRONG" });
+    ready
+}
+
+// Holds the passed copy of the parent's SLOT_NN client until the parent exits, then checks that CAP_REVOKE removed it.
+fn child(session: u32) -> bool {
+    let before = used(session).map(|u| u.jobs);
+    let parent = Endpoint(SLOT_INIT);
+    let ack = parent.call_timeout(&Message::new(1, usize::from(before == Ok(1))), 0, 5000);
+    if !matches!(ack, Ok(r) if r.data[0] == 2) {
+        mind::println!("NNCHECK CHILD SYNC WRONG");
+        return false;
+    }
+    let mut empty = false;
+    for _ in 0..500 {
+        if mind::dev::cap_info(SLOT_NN).0 == 0 { empty = true; break; }
+        let _ = mind::time::sleep(20);
+    }
+    let call_after = wire::with_timeout(CALL_MS, || nn::usage(NND, session)).map(|r| r.map(|u| u.jobs));
+    let no_cap = matches!(call_after, Err(mind::sys::Error::Invalid));
+    let ok = before == Ok(1) && empty && no_cap;
+    mind::println!(
+        "NNCHECK CHILD BEFORE={:?} SLOT={} CALL={:?} {}",
+        before,
+        if empty { "EMPTY" } else { "HELD" },
+        call_after,
+        if ok { "OK" } else { "WRONG" }
+    );
+    mind::println!("NNCHECK CHILD LINGERING");
+    let _ = mind::time::sleep(15_000);
+    ok
 }

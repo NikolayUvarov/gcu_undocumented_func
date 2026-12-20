@@ -1,6 +1,6 @@
-# 262-KRN-0178 — `nnd` as a boot service: its grants, its memory line and workers, and the shell's badged client
+# 262-KRN-0178 — `nnd` as a boot service: its grants, its memory line and workers, and the shell's badged client — done
 
-**Type:** kernel (ABI: a boot image and a slot), `init`, the shell's launch · **Owner:** `KRN` · **Priority:** P3 · **Status:** in progress (in `main` since round 50; APP's shell part, `nnd`'s two scopes and the native run left) · **Blocked by:** — (the design, [docs/nn/runtime.md](../docs/nn/runtime.md), is at 1.0, agreed 2026-10-29) · **Main task:** [262](262-model-runtime-on-the-machines-full-hardware.md) · **Constitution:** MC-3.1, MC-3.2, MC-8.1, MC-12.4
+**Type:** kernel (ABI: a boot image and a slot), `init`, the shell's launch · **Owner:** `KRN` · **Priority:** P3 · **Status:** done (2026-12-20) · **Blocked by:** — (the design, [docs/nn/runtime.md](../docs/nn/runtime.md), is at 1.3) · **Main task:** [262](../issues/262-model-runtime-on-the-machines-full-hardware.md) · **Constitution:** MC-3.1, MC-3.2, MC-8.1, MC-12.1, MC-12.2, MC-12.4
 
 **Asked by:** the tools track (`APP`) in `issues/requests-KRN.md`, 2026-10-28, "The model service `nnd` (for 262-APP-0112)".
 
@@ -45,7 +45,7 @@
      - gives the shell a copy of a capability it keeps for that purpose;
      - when the shell is restarted, revokes that capability's descendants first, so that no copy the old shell minted survives;
      - the new shell's retirement of every badge then clears `nnd`.
-6. **A wait and wake on a shared word** (the design's question 4) is not planned in this task. It is its own kernel task, [262-KRN-0179](262-KRN-0179-a-wait-on-a-shared-word.md). Until it lands, `nnd` starts a worker per job, as the design says.
+6. **A wait and wake on a shared word** (the design's question 4) is not planned in this task. It is its own kernel task, [262-KRN-0179](../issues/262-KRN-0179-a-wait-on-a-shared-word.md). Until it lands, `nnd` starts a worker per job, as the design says.
 
 ## Progress (2026-10-30)
 
@@ -113,6 +113,15 @@ In `main` since landing round 50 (8e2b16e0, 2026-10-30), with ABI 25 and handoff
     - a restart of the shell leaves no client of the old one's.
 - **The native run** that closes NRL's T11 (900-NRL-0017) is APP's and NRL's.
 
+## Resolution
+
+- **Kernel & `init` (`KRN`, landing round 50, `8e2b16e0`):** ABI 25 / handoff 25 (`nnd` boot image, `SLOT_NN = 41` in `LAUNCH_SLOTS`, `REQUEST_NN`), `init` read-only scopes (`SLOT_VFS` = `data/models/` and slot `2` = `models:`, neither auto-created on boot), `data/memory.conf` `nnd <MiB>` quota + `SPAWN_WORKERS` (`NND_TASKS = 32`, `BootInfo.cpu_count`), and `shell_nn` revocation on shell restart (`tests/boot_abi_host.rs`, `tests/runtime.rs`, `tests/services_host.rs`).
+- **Service & shell (`APP`, [262-APP-0112](262-APP-0112-nnd-and-nn-wit-stage-0.done)):** `idl/nn.wit` `1.0.0`, `nnpkg`, `nnd`, `shell/src/{nnclients,nnctl}.rs` (`Badges` 1..32, lowest free badge first, `retire-all` at shell start, kept minted copy, `CAP_REVOKE` + `retire(badge)` on exit), `nn` commands, and `nncheck`.
+- **Pre-answer worker retirement, two-scope (`models:` + `data/models/`) verification & child-copy revocation (`AGT`, 2026-12-20, under the 2026-12-19 cross-track blocker authorization):**
+  - `nnpkg` & `nnd`: `retire(badge)` and `retire-all()` (accepted from `badge == 0` alone) defer their IPC reply when cancelled `gone` workers are still exiting (`Service::retiring`), filter `closed`/`gone` entries from `badges()` and `status`, normalize `models:<pkg>` and `data/models/<pkg>` paths before `mind::fs::use_scope`, and yield in `new_notices()` across asynchronous endpoint reclamation (`quota_endpoints = 1`).
+  - `nncheck pass` / `nncheck child` & `tests/qemu_smoke.py` (`--suites nnd,ask,agent`): attaches a read-only FAT32 `models:` disk in `nnd_suite` so `nnd` starts with both read-only scopes (`SLOT_VFS` = `data/models/` and slot `2` = `models:`) and loads NRL's pinned `nrl.model/0` fixture from both scopes (while `ask_check` verifies graceful operation without `models:` and `ask models -f nnd` discovery of a loaded `data/models/` fixture with zero network grant); verifies that when a `REQUEST_NN` parent opens a session, passes a copy of `SLOT_NN` to a child process, and exits, `CAP_REVOKE` empties the child's `SLOT_NN` (`CALL=Err(Invalid)`) and `retire(1)` drops the session before the next start receives `BADGE=1` and `Err(NotFound)` (not `Err(Owner)`).
+  - Verified on `QEMU x86_64` (`4` CPUs, TCG) and `QEMU aarch64` (`virt`, `4` CPUs, TCG), plus `scripts/host_tests.sh` (`MC-12.1`, `MC-12.2`; physical hardware and KVM runs remain under [262](../issues/262-model-runtime-on-the-machines-full-hardware.md) and NRL's T11 bookkeeping under [900-NRL-0017](../issues/900-NRL-0017-native-runtime-and-nnd-integration.md)).
+
 ## Related
 
-[262-APP-0112](../issues-done/262-APP-0112-nnd-and-nn-wit-stage-0.done), [262-KRN-0179](262-KRN-0179-a-wait-on-a-shared-word.md), 262-KRN-0160, 262-KRN-0161, 262-KRN-0163, 000-KRN-0073, 900-NRL-0017.
+[262-APP-0112](262-APP-0112-nnd-and-nn-wit-stage-0.done), [262-KRN-0179](../issues/262-KRN-0179-a-wait-on-a-shared-word.md), [262-KRN-0160](262-KRN-0160-large-private-memory-for-a-named-program.done), [262-KRN-0161](../issues/262-KRN-0161-large-pages.md), [262-KRN-0163](262-KRN-0163-workers-on-several-cpus.done), [000-KRN-0073](000-KRN-0073-endpoint-badges.done), [900-NRL-0017](../issues/900-NRL-0017-native-runtime-and-nnd-integration.md).

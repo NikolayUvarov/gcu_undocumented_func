@@ -166,11 +166,13 @@ fn a_retired_badge_leaves_nothing_for_its_next_holder() {
     let job = s.submit(7, session, 3, &read("input.f64le")).unwrap();
     let r = s.start().unwrap();
     s.retire(SHELL, 7).unwrap();
+    assert!(s.retiring(Some(7)) && s.retiring(None) && !s.retiring(Some(1)));
     assert_eq!(s.take(7, job), Err(Error::NotFound));
     assert!(s.jobs.iter().any(|j| j.id == job && j.gone && j.cancel));
     let input = s.jobs.iter().find(|j| j.id == r.job).unwrap().input.clone();
     let outcome = execute(&s.model(&id()).unwrap().package, &r, &input, &mut clock());
     s.finish(r.job, outcome);
+    assert!(!s.retiring(Some(7)) && !s.retiring(None));
     assert!(s.jobs.is_empty() && s.sessions.is_empty());
     s.retire_all(SHELL).unwrap();
     assert!(s.models.is_empty() && s.used == 0, "every hold dropped, the memory back");

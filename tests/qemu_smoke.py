@@ -4074,6 +4074,30 @@ def nn_packages():
     return packages
 
 
+def nn_model_disk(temp):
+    """A read-only FAT32 model disk (models:) from scripts/fat32.py holding MANIFEST.json and NRL's pinned nrl.model/0
+    conformance package under models:conformance (262-KRN-0178)."""
+    tree, image = temp / "models", temp / "models.img"
+    files, ident = nn_packages()["conformance"]
+    for name, data in files.items():
+        (tree / "conformance" / name).parent.mkdir(parents=True, exist_ok=True)
+        (tree / "conformance" / name).write_bytes(data)
+    manifest = {
+        "format": 1,
+        "models": [{
+            "id": "conformance",
+            "role": "nrl.model/0",
+            "licence": "MIT",
+            "terms": "NRL native-conformance-v0 synthetic fixture",
+            "model_id": ident,
+            "files": [{"path": n, "size": len(d), "sha256": hashlib.sha256(d).hexdigest()} for n, d in files.items()],
+        }],
+    }
+    (tree / "MANIFEST.json").write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8")
+    subprocess.run([sys.executable, str(ROOT / "scripts/fat32.py"), str(image), str(tree)], check=True, capture_output=True)
+    return image
+
+
 def nn_rows():
     """NRL's pinned input as `nn run` reads it, one row of 3 numbers a line, each the shortest decimal that reads back as
     it; and the reference outputs, 2 a row."""
@@ -4136,6 +4160,13 @@ def nn_model_check(vm):
         raise AssertionError(vm.command("dmesg -s nnd", raw=True)[-1500:])
     out = vm.command(f"nncheck load data/models/conformance {ident}", raw=True, timeout=90)
     require_all(out, "NNCHECK LOAD data/models/conformance Ok IN=3 OUT=2 ROWS=256 BYTES=", "NNCHECK UNLOAD Ok(())", "NNCHECK DONE")
+    # Also load from init's second read-only scope (slot 2, models:) and verify climbing/missing paths on models: are refused.
+    caps = vm.command(f"stat caps {vm.services()['nnd']}", raw=True)
+    assert re.search(r"^SLOT=2 GEN=\d+ KIND=1 ", caps, re.M) and re.search(r"^SLOT=3 GEN=\d+ KIND=1 ", caps, re.M), caps
+    out = vm.command(f"nncheck load models:conformance {ident}", raw=True, timeout=90)
+    require_all(out, "NNCHECK LOAD models:conformance Ok IN=3 OUT=2 ROWS=256 BYTES=", "NNCHECK UNLOAD Ok(())", "NNCHECK DONE")
+    for bad_models_path in ("models:missing", "models:../conformance"):
+        require(vm.command(f"nncheck load {bad_models_path} {ident}", raw=True, timeout=90), f"NNCHECK LOAD {bad_models_path} Err(NotFound)")
     wrong = ident[:-1] + ("0" if ident[-1] != "0" else "1")
     for path, ident_, error in (("conformance", wrong, "Digest"), ("changed", ident, "Digest"), ("compact", packages["compact"][1], "Malformed"),
                                 ("overlay", packages["overlay"][1], "Unsupported"), ("missing", ident, "NotFound"), ("../models/conformance", ident, "NotFound")):
@@ -4174,14 +4205,36 @@ def nn_model_check(vm):
     require_all(out, "NNCHECK CLIENT BADGE=1 ", "NNCHECK OTHER USAGE Err(NotFound)", "NNCHECK OTHER SUBMIT Err(NotFound)", "NNCHECK OTHER WAIT Err(NotFound)",
                 "NNCHECK OTHER CANCEL Err(NotFound)", "NNCHECK OTHER CLOSE Err(NotFound)", "NNCHECK OTHER UNLOAD Err(NotFound)", "NNCHECK OTHER OPEN Err(NotFound)")
     require(vm.command("nn models", raw=True), "NO MODEL LOADED")
+    # 262-KRN-0178 child-copy revocation: a program with REQUEST_NN opens a session, passes a copy of SLOT_NN to a child
+    # process, and ends; CAP_REVOKE removes the child's copy (empty slot, call fails with Invalid) and retire(1) drops
+    # the session before the next start gets badge 1 again and is refused the old session (NotFound, not Owner).
+    before = len(retired())
+    passed = vm.command(f"nncheck pass models:conformance {ident}", timeout=90)
+    require_all(passed, "NNCHECK CLIENT BADGE=1 ", "NNCHECK DONE")
+    child_match = re.search(r"NNCHECK PASS CHILD PID (\d+) SESSION=(\d+) JOB=(\d+) OK", passed)
+    assert child_match, passed
+    child_pid, child_session, child_job = int(child_match[1]), child_match[2], child_match[3]
+    for _ in range(100):
+        if 1 in retired()[before:]:
+            break
+        time.sleep(.1)
+    else:
+        raise AssertionError(vm.command("dmesg -s nnd", raw=True)[-1500:])
+    child_log = vm.program_logs(child_pid, "NNCHECK CHILD LINGERING")
+    require(child_log, "NNCHECK CHILD BEFORE=Ok(1) SLOT=EMPTY CALL=Err(Invalid) OK")
+    require(vm.command(f"kill {child_pid}"), f"KILLED PID={child_pid}")
+    out = vm.command(f"nncheck other {child_session} {child_job} {ident}", raw=True, timeout=60)
+    require_all(out, "NNCHECK CLIENT BADGE=1 ", "NNCHECK OTHER USAGE Err(NotFound)", "NNCHECK OTHER SUBMIT Err(NotFound)", "NNCHECK OTHER WAIT Err(NotFound)",
+                "NNCHECK OTHER CANCEL Err(NotFound)", "NNCHECK OTHER CLOSE Err(NotFound)", "NNCHECK OTHER UNLOAD Err(NotFound)", "NNCHECK OTHER OPEN Err(NotFound)")
+    require(vm.command("nn models", raw=True), "NO MODEL LOADED")
     require(vm.command("rm data/memory.conf"), "OK")
     accel = "KVM" if "kvm" in (getattr(vm.args, "machine", None) or "") else "TCG"
-    print(f"PASS: nnd runs NRL's pinned model on QEMU {vm.arch}, {vm.cpus} CPUs, {accel} (262-APP-0112): loaded from data/models/ through the shell's badged client; a wrong ID, "
-          "a changed byte, an object not in its writer's bytes, an overlay, a missing package and a climbing path refused; "
+    print(f"PASS: nnd runs NRL's pinned model on QEMU {vm.arch}, {vm.cpus} CPUs, {accel} (262-APP-0112, 262-KRN-0178): loaded from both data/models/ and models: through the shell's badged client; a wrong ID, "
+          "a changed byte, an object not in its writer's bytes, an overlay, a missing package and climbing paths refused; "
           "the reference outputs of 3 and 256 rows within NRL's tolerance, charged 3/1893/1; the work, row, job and memory "
           "budgets' refusals; a cancellation and a deadline partway, a numeric failure and a new session; nnd's memory back "
-          "after the unload; another client refused a session and a job it does not own, its own session's job run; a retired "
-          "badge taken again reaching none of them", flush=True)
+          "after the unload; another client refused a session and a job it does not own, its own session's job run; a passed "
+          "child copy revoked on exit (slot empty, call without capability) and the retired badge taken again reaching none of them", flush=True)
 
 
 def held_check(vm, cpus):
@@ -16091,6 +16144,10 @@ def ask_check(args, disk):
     rogue_port = rogue_stub.server_address[1]
 
     (disk / "data").mkdir(exist_ok=True)
+    nrl_files, nrl_ident = nn_packages()["conformance"]
+    (disk / "data/models/conformance").mkdir(parents=True, exist_ok=True)
+    for fname, fdata in nrl_files.items():
+        (disk / "data/models/conformance" / fname).write_bytes(fdata)
     (disk / "data" / "gemkey.txt").write_text(gem_key + "\n")
     (disk / "data" / "prompt.txt").write_text("Capability microkernel — Привет МИР.", encoding="utf-8")
     (disk / "netpolicy.txt").write_text(
@@ -16237,11 +16294,24 @@ def ask_check(args, disk):
         require_all(cnt_gpt, "ASK: model=gpt-chosen-1 input_tokens=", "source=estimated", "MC-12.3")
 
         # Local `nnd` status/models over SLOT_NN works even in an `.msh` script granted zero network/tls/parse capabilities,
-        # and generative LLM calls return an explicit honest refusal citing (MC-12.3).
+        # discovers a real `nrl.model/0` fixture loaded from `data/models/`, and refuses generative LLM calls citing (MC-12.3).
         nnd_nonet = vm.command("msh ask_nnd_nonet.msh")
         require_all(nnd_nonet, "ASK: NND version=1.0 quota_mib=14 used_bytes=0 workers=0/0 loaded_models=0 sessions=0")
-        code, nnd_gen = ask_status('-f nnd -m local-pkg "Hello local"')
-        assert code == 3 and "nrl.model/0" in nnd_gen and "(MC-12.3)" in nnd_gen, (code, nnd_gen)
+        require(vm.command("write data/memory.conf nnd 64"), "WROTE 7 BYTES")
+        require(vm.command("svc restart nnd"), "nnd restarted: PID")
+        for _ in range(60):
+            if re.search(rf"\[NND\] READY: QUOTA 64 MIB, {args.cpus} WORKERS AT MOST", vm.command("dmesg -s nnd", raw=True)):
+                break
+            time.sleep(1)
+        else:
+            raise AssertionError(vm.command("dmesg -s nnd", raw=True)[-1500:])
+        require(vm.command(f"nn load data/models/conformance {nrl_ident}", raw=True, timeout=90), "LOADED ")
+        nnd_loaded = vm.command("msh ask_nnd_nonet.msh")
+        require_all(nnd_loaded, "loaded_models=1", "model=synthetic://nrl-composed-graph-v0", "nrl.model/0 numeric graph (3 f64 in -> 2 f64 out, rows<=256,")
+        code, nnd_gen = ask_status('-f nnd -m synthetic://nrl-composed-graph-v0 "Hello local"')
+        assert code == 3 and "nrl.model/0" in nnd_gen and "synthetic://nrl-composed-graph-v0" in nnd_gen and "(MC-12.3)" in nnd_gen, (code, nnd_gen)
+        require(vm.command(f"nn unload {nrl_ident}", raw=True), "UNLOADED ")
+        require(vm.command("rm data/memory.conf"), "OK")
 
         # 10. Secret non-leakage audit across the entire VM serial log and dmesg (MC-10.3, MC-11.9).
         dmesg = vm.command("dmesg", raw=True)
@@ -29538,8 +29608,9 @@ def main():
                 archive_disk_check(args, disk)  # a recorder's archive: three writers, a reboot, digests (307-STO-0062)
                 sha_instructions_check(args)  # x86's SHA extensions hashing the store's blocks (310-STO-0058)
             wav = Path(tempfile.gettempdir()) / f"mind-core-{suite}.wav" if suite in ("audio", "tts", "tablet") else "none" if suite == "listen" else None
-            # The tts suite's model disk (252-KRN-0230): its manifest alone, read-only, as models: holds it.
-            models = model_disk(Path(tempfile.mkdtemp(prefix="mind-tts-models-"))) if suite == "tts" else None
+            # The tts and nnd suites' read-only model disk (252-KRN-0230, 262-KRN-0178): FAT32 mounted as models:.
+            models_temp = Path(tempfile.mkdtemp(prefix=f"mind-{suite}-models-")) if suite in ("tts", "nnd") else None
+            models = model_disk(models_temp) if suite == "tts" else nn_model_disk(models_temp) if suite == "nnd" else None
             # The listen suite also has the launchers' network card: on QEMU's i440FX it shares the sound card's interrupt
             # line, and audio_gw must keep playing without interrupts (issue 096). The store suite's machine reboots once at
             # its end (309-STO-0031): its RAM disk store starts blank, and the snapshot overlay keeps the boot volume's files.
@@ -29559,6 +29630,8 @@ def main():
                     reboot=suite == "store")
             if image:
                 vm.temporary.append(image)
+            if models_temp:
+                vm.temporary.append(models_temp)
             try:
                 if suite == "audio":
                     audio_suite(vm, wav)

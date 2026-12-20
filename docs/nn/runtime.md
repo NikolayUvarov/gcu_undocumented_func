@@ -1,6 +1,6 @@
 # The model service `nnd` and `idl/nn.wit` — stage 0 of 262
 
-**Version:** 1.2 (2026-11-09): section 7's shell commands as made, with `nn unload` beside them. 1.1 (2026-11-04): sections 5 and 8 as `nnd` and the suite make them. The interface stays `mind:nn@1.0.0`.
+**Version:** 1.3 (2026-12-20): `retire`/`retire-all` wait for cancelled workers before answering, `nnd_suite` mounts a read-only `models:` disk so both scopes (`data/models/` and `models:`) load NRL's pinned package, and `nncheck pass`/`child` exercises child capability revocation ([262-KRN-0178](../../issues-done/262-KRN-0178-nnd-as-a-boot-service.done)). 1.2 (2026-11-09): section 7's shell commands as made, with `nn unload` beside them. 1.1 (2026-11-04): sections 5 and 8 as `nnd` and the suite make them. The interface stays `mind:nn@1.0.0`.
 - **What changed.** A worker writes its charges when its job ends, not as it runs, so `usage` shows a running job's charges only after its end (section 5). The suite's cancellation therefore waits a part of the time a whole job took, not for a row in `usage` (section 8, step 4).
 - **Why.** `nrl-runtime`'s checkpoint gives the worker the clock and the cancel flag, not the rows done. A later version may add progress, with `NRL`.
 
@@ -38,7 +38,7 @@ Before the first release a new version replaces the old one and no older one is 
 
 ## 1. What `nnd` holds, and nothing more
 
-`nnd` is a boot service that `init` starts and keeps. That is `KRN`'s part, [262-KRN-0178](../../issues/262-KRN-0178-nnd-as-a-boot-service.md). It holds:
+`nnd` is a boot service that `init` starts and keeps. That is `KRN`'s part, [262-KRN-0178](../../issues-done/262-KRN-0178-nnd-as-a-boot-service.done). It holds:
 
 - **Model files, read only:** a VFS scope of the model disk (`models:`, 251) and one of `data/models/`. It writes no file.
 - **Its memory:** a quota the owner sets with a line `nnd <MiB>` of `data/memory.conf`, which `init` reads at each start and restart, as the loader reads it for programs (262-KRN-0160; `KRN`'s answer to question 3). The ceiling is a program's, and large pages for weights come from the quota (262-KRN-0161).
@@ -316,14 +316,14 @@ The shared `parse` service is not used: its JSON (`parse.wit` 1.4) is bounded to
    - a row that is not finite is refused before it runs (`malformed`, nothing charged, the session usable);
    - `numeric-input.f64le` overflows inside the model: `numeric` (1 / 39 / 1), the session poisoned;
    - a new session of the same model runs (3 / 1893 / 1).
-8. **A badge reused:** a `nncheck` with a session ends; the next program gets the same badge and is refused the old session and job (`not-found`), and the model it alone held is unloaded. A copy of its client passed to a child goes with it, as the shell's revocation takes every copy made from it (000-KRN-0104); the suite starts no child.
+8. **A badge reused and a child's passed copy revoked:** a `nncheck` with a session spawns a child process via `loader` holding a copy of its `SLOT_NN` client, confirms the child used it, and ends; the shell's `CAP_REVOKE` empties the child's `SLOT_NN` (`Err(Invalid)`, no capability, 000-KRN-0104) and `retire(1)` drops the session and model hold before the next program gets badge 1 again and is refused the old session and job (`not-found`, not `owner`).
 9. **Memory:** after `close` and `unload`, `nnd`'s used memory is what it was before the load.
 
 **The PASS line names the configuration:** QEMU, the CPUs, TCG or KVM, and the architecture. A pass is evidence for that configuration only, and not a proof (MC-12.1, MC-12.2). The profile in `docs/profile` records the commit, the configuration and the log.
 
 ## 9. What other tracks give
 
-- **`KRN`** ([262-KRN-0178](../../issues/262-KRN-0178-nnd-as-a-boot-service.md); the wait of question 4 is [262-KRN-0179](../../issues/262-KRN-0179-a-wait-on-a-shared-word.md), later):
+- **`KRN`** ([262-KRN-0178](../../issues-done/262-KRN-0178-nnd-as-a-boot-service.done); the wait of question 4 is [262-KRN-0179](../../issues/262-KRN-0179-a-wait-on-a-shared-word.md), later):
   - `nnd` as a boot service, with the grants of section 1;
   - `init` reading its line `nnd <MiB>` of `data/memory.conf`, for the quota and `SPAWN_WORKERS`;
   - the shell's slot with `CAP_BADGE`, and `REQUEST_NN`;
