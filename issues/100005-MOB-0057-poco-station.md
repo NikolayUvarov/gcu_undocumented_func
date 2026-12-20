@@ -89,7 +89,7 @@ At 1cffbb203 both release targets built on LEG9. The branch passed 208 host case
 
 ## Related
 
-[NET request](requests-NET.md), [receive diagnostics](100005-MOB-0052-poco-htt-receive.md), [radio](../idl/wlanfm.wit).
+[NET request](requests-NET.md), [receive diagnostics](../issues-done/100005-MOB-0052-poco-htt-receive.done), [radio](../idl/wlanfm.wit).
 
 ## Isolated OFDM6 observation, 2026-12-17
 

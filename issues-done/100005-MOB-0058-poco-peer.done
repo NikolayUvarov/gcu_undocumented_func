@@ -18,7 +18,7 @@ After one survey, explicitly opt into `passive24-peer`. Ask firmware to add and 
 
 ## Related
 
-[Station](../issues/100005-MOB-0057-poco-station.md), [receive diagnostics](../issues/100005-MOB-0052-poco-htt-receive.md), [ath10k WMI-TLV and HTT wire layouts](../THIRD_PARTY.md).
+[Station](../issues/100005-MOB-0057-poco-station.md), [receive diagnostics](100005-MOB-0052-poco-htt-receive.done), [ath10k WMI-TLV and HTT wire layouts](../THIRD_PARTY.md).
 
 ## Resolution
 

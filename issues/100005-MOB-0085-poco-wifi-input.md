@@ -53,7 +53,23 @@ link poll for its idle wait. The kernel wakes the foreground program
 on requested pointer input. The window manager wakes a window on
 queued input. Both paths also wake on keys.
 
+## Integration checks on 2026-12-20 UTC
+
+Candidate 1ed57ea58, submitted for landing in 976e3f171. On the
+x86 QEMU tablet the client reacted to a press before release, at
+about 21 ms with a 20 ms observation interval. With wlansim a wrong
+password failed, Leave and rescan returned to a remembered entry, a
+replacement connected, DHCP succeeded and the gateway answered 3/3
+pings. A later join used the corrected key. Toggle visibility only
+on the current entry. No passphrase was present on the UART. This
+is a client test with a simulated station. B99 through A108 on the
+handset include the touch controls, with the earlier 32 ms idle wait.
+The event-driven wait and the complete correction sequence still need
+a physical touch test. The durable write policy is tracked separately
+in [NET-0128](100005-NET-0128-a-key-kept-only-after-its-handshake.md).
+
 ## Related
 
 [Station protocol](../idl/wifi.wit), [client](../wifi/src/main.rs)
-and [host tests](../tests/wifi_host.rs).
+and [host tests](../tests/wifi_host.rs). See also the [station](100005-MOB-0065-poco-station-service.md)
+and [hardware record](../docs/boards/poco-c40-wifi.md).
