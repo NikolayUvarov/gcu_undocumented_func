@@ -84,3 +84,16 @@ maintainer's word. What it showed:
   The radio's scan was fully passive. Probing the channels the country allows, as wpa_supplicant does, fixed it on
   the board. The station-level rescan and a directed probe in wlanfm are asked of NET and APP.
 - **`--remember` has no durable store on this board yet** (read-only NVMe, Live boot): asked of DRV and KRN.
+
+**Recovery (2026-12-20).** With the router powered off and on, the wlanfm 1.1 radio's LinkDown carried the firmware's
+deauthentication. `wlan`'s automatic join then rejoined "the network a client joined this boot", with the PMK it holds
+for this boot, twice and by itself:
+- loss to address: 50 s the first time;
+- 2 min 33 s the second, while the router was still settling.
+
+DHCP was retried on the same association, so no new join was needed. Three things for NET:
+- a `wifi leave` turns the automatic join off;
+- the setting aside of a refusing AP only orders the choice;
+- the automatic join slows to once a minute after two minutes.
+
+The host supplicant's order held in each rejoin.

@@ -1,6 +1,6 @@
 # 205-DRV-0141 — the A733's AIC8800-family Wi-Fi over SDIO
 
-**Type:** driver (a new Wi-Fi driver) · **Owner:** `DRV`, delegated to MOB for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09; Codex's session until 2026-12-14, the Claude session since 2026-12-16); DRV reviews what touches a shared interface or driver · **Priority:** P2, after USB and Ethernet · **Status:** in progress (2026-12-19: joined the maintainer's WPA2 network in MIND on the board, DHCP, a ping of the gateway and Effector over Wi-Fi, five bench boots under 205-KRN-0400; both bands from files kept on the board, evening of 2026-12-19; recovery after the access point goes away not yet seen) · **Blocked by:** NET's review of wlanfm 1.1 for both radios (`ALL/2026-12-16T1400Z-MOB-aic8800-needs-the-same-wlanfm-1-1-host-supplicant.md`), still open; KRN's review of init's part (205-KRN-0400) · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** D, H · **Constitution:** MC-1.5, MC-5.1, MC-11.9, MC-12.1, MC-12.3
+**Type:** driver (a new Wi-Fi driver) · **Owner:** `DRV`, delegated to MOB for the board work and its code (the maintainer's Orange Pi assignment, 2026-12-09; Codex's session until 2026-12-14, the Claude session since 2026-12-16); DRV reviews what touches a shared interface or driver · **Priority:** P2, after USB and Ethernet · **Status:** in progress (2026-12-19: joined the maintainer's WPA2 network in MIND on the board, DHCP, a ping of the gateway and Effector over Wi-Fi, five bench boots under 205-KRN-0400; both bands from files kept on the board, evening of 2026-12-19; recovery after the access point goes away seen on 2026-12-20) · **Blocked by:** NET's review of wlanfm 1.1 for both radios (`ALL/2026-12-16T1400Z-MOB-aic8800-needs-the-same-wlanfm-1-1-host-supplicant.md`), still open; KRN's review of init's part (205-KRN-0400) · **Main task:** [205](205-aarch64-boards.md) · **Roadmap:** D, H · **Constitution:** MC-1.5, MC-5.1, MC-11.9, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -16,7 +16,7 @@ It is one of the Orange Pi 4 Pro's milestones in [205-MOB-0023](205-MOB-0023-a73
 
 ## Acceptance criteria
 
-- [ ] On the board (MC-12.1): a scan; a join to the maintainer's network with the PMK kept as `wlan` keeps it; DHCP; and recovery after the access point goes away. (2026-12-19: scan, join, DHCP shown on the board; recovery not tried.)
+- [x] On the board (MC-12.1): a scan; a join to the maintainer's network with the PMK kept as `wlan` keeps it; DHCP; and recovery after the access point goes away. (2026-12-19: scan, join, DHCP; 2026-12-20: recovery, twice, by `wlan`'s own automatic join.)
 
 ## Identification checks on the host, 2026-12-13
 
@@ -413,10 +413,58 @@ back; GPT and EFI unchanged, `UOVNEXT.BIN` 512 zero bytes, Ubuntu's services run
       asked.
   - Four single-ping misses of under 5 s in the 6.5 h.
   - p3 restored and verified as before.
-  - **Recovery after the access point itself goes away is still not seen.**
+  - Recovery after the access point itself goes away: seen on 2026-12-20, below.
 
 **(d) A start that joins by itself:** each of the three boots joined from the board's files at start, without LEG9.
 A MIND-to-MIND restart was not made: a one-shot bench boot returns to Ubuntu.
+
+## Recovery after the access point goes away, 2026-12-20
+
+The maintainer powered off the router that serves both the 2.4 GHz and the 5 GHz network. Two one-shot boots of
+e4ccc6ad1's image, joined to the 5 GHz network from the board's files. The board logged the gateway every 5 s and
+`wlan`'s and netstack's own lines. Times in UTC, from the ring; this board, image and router only (MC-12.1).
+
+**Run 1 (boot 15:27:05).** Off about 15:29:40; on about 15:39 (the maintainer's messages, through the coordinator).
+- 15:29:43: the gateway silent over Wi-Fi.
+- 15:29:50: the firmware ended the association (deauthenticated, reason 1). `wlan` logged LINK DOWN, LOST, retried the
+  same AP after 3 s (refused), then scanned every 10 s.
+- 15:29:52: netstack moved the default route to the wired card; it held card 2's address 30 s, then dropped it.
+- 15:30:02: Effector reconnected by itself over the wired card.
+- `wlan`'s automatic join tried 16 times in 8 minutes: every 10 s for 2 minutes, then once a minute. The network was
+  absent from every scan.
+- 15:38:24: the test script's own safety step ran `wifi leave` and joined again. The leave turned `wlan`'s automatic
+  join off ("no automatic join until the next one"), so the rest of run 1 is the script's, not the station's.
+  - The router was booting; its first join, at 15:48:24, associated but got no DHCP answer in 15 s.
+  - The script joined again at 15:48:43; DHCP followed in 1 s.
+- **The access point came back on channel 52 (5260 MHz), not 36**, with the same BSSID: the router chose a new
+  channel at boot.
+
+**Run 2 (boot 15:53:25), with a script that never leaves or joins after the first join.**
+- 16:01:05: the gateway silent.
+- 16:01:10: deauthenticated by the AP (reason 6); LINK DOWN, LOST. The route moved to the wired card at once.
+- 16:01:45: `wlan`'s automatic join, third try, heard the network; associated in 0.45 s, handshake done.
+- 16:01:55: DHCP on the same association, 10 s after link-up. Route back to card 2.
+- Loss to address: 50 s.
+- 16:02:21: a second loss, again reason 6 (the router was still settling).
+  - 16:03:38: one association was refused. `wlan` set that AP aside for 10 minutes.
+  - The setting aside only orders the choice, putting the network's other APs first (`dot11::scan::best_avoiding`). It
+    did not hold back the only AP: the tenth try joined it at 16:04:33.
+  - 16:04:54: DHCP on the same association, 20 s after link-up, then steady.
+- Effector was on the wired card in this boot (its connection came before the Wi-Fi address) and never dropped.
+- No fallback to the 2.4 GHz network: it was off too.
+
+**What this shows and what it asks.**
+- Detection within about 5 s.
+- netstack's failover of the route and of new connections to the wired card at once.
+- `wlan` rejoining by itself, and DHCP retried on the same association (smoltcp's DISCOVER every 10 s), without a new
+  join.
+- An existing connection that moved to the wired card stays there when Wi-Fi returns.
+- Asked of NET:
+  - the automatic join's backoff to once a minute after two minutes (`wlan/src/auto.rs`, FIRST_SPAN_MS, LATER_MS);
+  - whether existing connections should return to the preferred card;
+  - see `ALL/2026-12-20T…-MOB-…` on internal-dev-messages.
+- The same day, a 53 s outage of the gateway alone (10:53 UTC) left the link up; Effector reconnected over Wi-Fi by
+  itself.
 
 ## Related
 
