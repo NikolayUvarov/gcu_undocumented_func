@@ -15,9 +15,11 @@ use mind::idl::npu as idl;
 
 const RECEIVED_CAP: usize = 9;
 const LOG_PACE_MS: usize = 25;
+const TIMED_JOBS: usize = 20; // each way, for the line against polling
 
-// While it serves clients the service polls: a wait on its endpoint could take a client's request in place of the line.
-struct Npu { regs: Mmio, irq: Option<Irq>, fired: bool, serving: bool }
+// The line (SPI 65, 205-KRN-0398) is bound to an endpoint of the service's own, so a wait for it never takes a client's
+// request; without a line, or with `polled` (the board check's comparison), a wait is a 1 ms sleep.
+struct Npu { regs: Mmio, irq: Option<(Irq, Endpoint)>, fired: bool, polled: bool }
 impl fe::Registers for Npu {
     fn read(&mut self, offset: usize) -> u32 { self.regs.read32(offset) }
     fn write(&mut self, offset: usize, value: u32) { self.regs.write32(offset, value) }
@@ -29,12 +31,12 @@ impl fe::Registers for Npu {
 impl first::Device for Npu {
     fn now_ns(&mut self) -> u64 { mind::time::monotonic_ns() }
     fn wait_event(&mut self, ms: u32) {
-        match self.irq {
-            Some(_) if !self.serving => { if let Ok(r) = Endpoint::SERVICE.recv_timeout(RECEIVED_CAP, ms) { self.fired |= r.irq.is_some(); } }
-            _ => { let _ = mind::time::sleep(ms as usize); }
+        match &self.irq {
+            Some((_, line)) if !self.polled => { if let Ok(r) = line.recv_timeout(0, ms.max(1)) { self.fired |= r.irq.is_some(); } }
+            _ => { let _ = mind::time::sleep(1); }
         }
     }
-    fn acknowledge(&mut self) { if core::mem::take(&mut self.fired) { if let Some(irq) = &self.irq { let _ = irq.ack(); } } }
+    fn acknowledge(&mut self) { if core::mem::take(&mut self.fired) { if let Some((irq, _)) = &self.irq { let _ = irq.ack(); } } }
 }
 
 mind::entry!(main);
@@ -43,14 +45,26 @@ fn main(_info: &'static BootInfo) {
     if cap_info(SLOT_DEV0).0 != CAP_KIND_MMIO || cap_info(SLOT_MEM).0 != CAP_KIND_DMA { mind::println!("[A733_NPU] NO REGISTERS OR POOL GRANTED"); idle(None); }
     let Ok(regs) = Mmio::map(SLOT_DEV0) else { mind::println!("[A733_NPU] REGISTERS NOT MAPPED"); idle(None) };
     let Ok(mut pool) = Dma::map(SLOT_MEM) else { mind::println!("[A733_NPU] POOL NOT MAPPED"); idle(None) };
-    let irq = (cap_info(SLOT_IRQ).0 == CAP_KIND_IRQ).then_some(Irq(SLOT_IRQ)).filter(|i| i.bind(Endpoint::SERVICE).is_ok());
+    let irq = (cap_info(SLOT_IRQ).0 == CAP_KIND_IRQ).then_some(Irq(SLOT_IRQ))
+        .and_then(|i| Endpoint::create().ok().filter(|e| i.bind(Endpoint(e.0)).is_ok()).map(|e| (i, e)));
     let base = pool.physical(0);
     mind::println!("[A733_NPU] {} PAGE {:#x} BYTES, POOL {:#x} ({} BYTES), {}", args, regs.len(), base, pool.len(), if irq.is_some() { "LINE BOUND" } else { "POLLED: NO LINE" });
-    let mut npu = Npu { regs, irq, fired: false, serving: false };
+    let mut npu = Npu { regs, irq, fired: false, polled: false };
     if args.split_ascii_whitespace().any(|w| w == "test") {
         let len = pool.len();
         // logd keeps 64 records a second from a sender and says how many it refused only at the next: one each 25 ms.
         let report = first::run(&mut npu, pool.bytes(0, len).as_mut_ptr(), len, base, |a| { mind::println!("[A733_NPU] {}", a); let _ = mind::time::sleep(LOG_PACE_MS); });
+        // Submit to event with the line, then polled, the same job each way (205-KRN-0398's criterion 3).
+        if npu.irq.is_some() {
+            let mut times = [[0u64; 3]; 2];
+            for (k, polled) in [false, true].into_iter().enumerate() {
+                npu.polled = polled;
+                times[k] = first::time_jobs(&mut npu, pool.bytes(0, len).as_mut_ptr(), base, TIMED_JOBS).unwrap_or_default();
+            }
+            npu.polled = false;
+            mind::println!("[A733_NPU] SUBMIT TO EVENT, {} JOBS: LINE MIN {} MEDIAN {} MAX {} US; POLLED MIN {} MEDIAN {} MAX {} US", TIMED_JOBS,
+                times[0][0] / 1000, times[0][1] / 1000, times[0][2] / 1000, times[1][0] / 1000, times[1][1] / 1000, times[1][2] / 1000);
+        }
         let complete = report.passed && report.hang_reset && report.rerun_identical && report.shapes_passed == report.shapes && report.shapes > 0;
         mind::println!("[A733_NPU] TEST {}: FIRST JOB {}, SHAPES {}/{}, TIMEOUT RESET {}, AFTER THE RESET {}", if complete { "COMPLETE" } else { "INCOMPLETE" },
             if report.passed { "PASS" } else if report.done { "FAIL" } else { "NOT DONE" }, report.shapes_passed, report.shapes, report.hang_reset, report.rerun_identical);
@@ -77,8 +91,7 @@ fn layer(l: &idl::Layer) -> serve::Layer {
 // Serves idl/npu.wit 1.0, a draft under review (178-DRV-0154): requests are checked against it before they are served
 // (MC-2.4); the line is acknowledged when it fires. Without a pool of the board check's size it serves nothing.
 fn serve(npu: &mut Npu, pool: *mut u8, len: usize, base: u64, client: Option<u64>) -> ! {
-    if len < first::POOL_NEEDED { idle(npu.irq.take()); }
-    npu.serving = true;
+    if len < first::POOL_NEEDED { idle(npu.irq.take().map(|(i, _)| i)); }
     let mut service = serve::Service::new(npu, client);
     mind::println!("[A733_NPU] SERVING mind:npu 1.0 TO BADGE {:?}: {}", client, if service.status().0 == first::IDENTITY.map(|(_, v)| v) { "READY" } else { "NOT THIS NPU" });
     let mut out = [0u8; serve::MAX_TENSOR];
@@ -99,7 +112,7 @@ fn serve(npu: &mut Npu, pool: *mut u8, len: usize, base: u64, client: Option<u64
         // eight requests are logged with their decoding and reply, after the reply (a log line is itself a call).
         served += 1;
         let (sender, badge, is_call, carried) = (request.sender, request.badge, request.is_call, request.cap_received);
-        if request.irq.is_some() { if let Some(i) = &npu.irq { let _ = i.ack(); } continue; }
+        if request.irq.is_some() { continue; }
         // The seventh board run's client got an error from its first call when the service began to serve: each refused
         // request and each reply that fails is logged, to find which.
         let mut decoded = "REFUSED";

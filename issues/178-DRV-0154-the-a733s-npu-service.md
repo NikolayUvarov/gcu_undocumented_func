@@ -836,3 +836,33 @@ The bounds were 0.0235 and 0.039, declared in 178-MOB-0024 before any run. The o
   - That is about 25 times closer than with 8-bit weights (0.00250), and 160 times closer than the all-8-bit job (0.01601).
 - **Unchanged:** the 8-bit-weight int16 affine (0.00250), 13 of 13 shapes exact, the forced reset, the client PASS.
 - **One oddity:** the first job took 7428 µs from submit to event this time (1.0–1.5 ms before); its outputs were exact.
+
+## Seventeenth boot, 2026-12-19 17:40 UTC: the line, SPI 65, instead of the poll
+
+**Configuration:**
+- bench `claude/205-MOB-0023-a733-npu-bench-1219` 110382b03, which merges:
+  - 178-KRN-0341 part B at 997d6b738 (init lends SPI 65, and the service's quota holds one endpoint);
+  - this branch at 8f69102f0;
+  - bench-only lines.
+- seeded ISO `dfe226f2…`;
+- ring through Effector, SHA-256 `3048c6d785963017f4608bdfffc33b53d7b3b619436e041b6a5b97b92e1b9c3e`;
+- returned with the MIND agent's `exec reboot`; p3 restored and verified; lock held 17:38:16–17:42:16 UTC.
+
+**Results** (for this board and configuration only):
+- `LINE BOUND`: the service binds SPI 65 to an endpoint of its own and waits on it, in the board check and while serving.
+- **Submit to event, the builder's first job 20 times each way:**
+
+  | Wait | Least | Median | Most |
+  |---|---|---|---|
+  | On the line | 41 µs | 186 µs | 2535 µs |
+  | Polled (1 ms sleep) | 1013 µs | 1014 µs | 2439 µs |
+
+- The same jobs' times through the check fell from about 1 ms to tens or hundreds of µs (the 16-bit probe 38 µs; the client's run through `npu.wit` 511 µs).
+- The 100 ms deadline reset is kept: the forced hang was reset at 21 ms of its 20 ms deadline, and the job after it was identical.
+- **Unchanged:**
+  - first job PASS (0.01601);
+  - 13 of 13 shapes exact;
+  - 16-bit weights 258/−3 exact;
+  - int16 affine 0.00250 (8-bit weights) and 0.00010 (16-bit) from float64;
+  - client PASS.
+- **Boot 16** (17:32 UTC, ring `d833fb30…`) had the same results, polled: the service could not create the endpoint for its line (no endpoint in its quota), and fell back to the poll as designed.
