@@ -403,6 +403,7 @@ impl Fabric {
             }
             0x6002 => {
                 for id in [7, 9] { self.queue(1, htc_packet(2, &[4, 0, id, 0])); }
+                if self.fault == "late-map" { self.queue(1, htc_packet(2, &[4, 0, 255, 7])); }
             }
             0x5006 => {
                 if self.fault.starts_with("w8b-join-flow") && self.fault != "w8b-join-flow-no-stop" {
@@ -449,6 +450,13 @@ impl CeBus for Fabric {
                 6 => {}
                 1 => {
                     let id = (self.ram.load(addr + 12) >> 16) as u8;
+                    if self.fault.starts_with("late-map") {
+                        let mut map = vec![3, 0, 255, 7];
+                        map.extend_from_slice(&AP);
+                        map.extend_from_slice(&[0; 2]);
+                        if self.fault == "late-map-other" { map[4] ^= 2; }
+                        self.queue(1, htc_packet(2, &map));
+                    }
                     self.queue(1, htc_packet(2, &[0x12, 0, 7, 0, 0, 0, 1, 0]));
                     self.queue(1, htc_packet(2, &[7, 0, 1, 0, id, 0, 0, 0]));
                 }
@@ -487,7 +495,7 @@ fn bank_peer_tune_completion_and_removal_preserve_queued_rx_across_ce_wrap() {
         assert_eq!(device.next(&mut out), Ok(Incoming::Htt(8)));
         assert_eq!(out[..8], [0x12, 0, 7, 0, 0, 0, 1, 0]);
         assert!(device.clear());
-        assert_eq!(device.peers, [None; 2]);
+        assert!(device.peers.empty());
         assert_eq!(device.io.sent, [0x4003, 0x5003, 0x400c, 0x5006, 0x5003, 0x6001, 0x5005, 0x5007, 0x6002, 0x5006]);
         device.io.sent.clear();
     }
@@ -1175,7 +1183,7 @@ fn peer_map_diagnostics_identify_rejection_without_accepting_bad_frames() {
         assert!(!dev.prepare(AP, 8));
         let check = dev.map_check();
         assert_eq!(check.phase, if fault == "map-twice" { "SECOND" } else { "FIRST" });
-        assert_eq!(check.maps, u8::from(fault == "map-twice"));
+        assert_eq!(check.maps, u16::from(fault == "map-twice"));
         assert_eq!((check.step, check.pipe, check.endpoint, check.flags), ("HTT", 1, 2, 0));
         assert_eq!(check.kind, if fault == "map-freq" { 0x15 } else { 3 });
         assert_eq!(check.detail, detail);
@@ -1236,7 +1244,7 @@ fn a_bad_flow_cannot_supply_a_peer_a_bank_or_more_credits() {
     }
     assert_eq!(dev.htt_control(&flow), Ok(false));
     assert_eq!(dev.htt_control(&flow), Err(Error::Transport));
-    assert_eq!(dev.peers, [None, None]);
+    assert!(dev.peers.empty());
     assert!(!dev.up && dev.io.sent.is_empty());
 }
 
@@ -1275,7 +1283,54 @@ fn measured_probe_returns_its_pool_before_the_active_start() {
             assert_eq!(dev.stage(), "PROBE FLOW");
             assert_eq!(dev.io.sent.last(), Some(&0x5006));
             assert_eq!(dev.channel, 0);
-            assert!(dev.peers.iter().all(Option::is_none));
+            assert!(dev.peers.empty());
         }
     }
+}
+
+#[test]
+fn one_peer_can_acquire_a_late_id_during_tx_but_all_ids_must_be_released() {
+    for fault in ["late-map", "late-map-other", "late-map-missing"] {
+        let (mut io, mut dma) = Fabric::new();
+        io.fault = fault;
+        let mut htc = endpoint();
+        let mut queue = Queue::new();
+        let mut dev = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
+        let mut radio = enabled(dev.dma);
+        dev.set_country(&mut radio, *b"UZ", &[(8, 10, false)]).unwrap();
+        assert!(dev.prepare(AP, 8));
+        assert!(dev.submit_wmi(&[5, 0x50, 0, 0, 16, 0, 92, 0, 0, 0, 0, 0, 8, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0]));
+        let sent = dev.ethernet(&[2, 0, 0, 0, 0, 2, 2, 0, 0, 0, 0, 1, 0x88, 0x8e], true);
+        if fault == "late-map-other" {
+            assert!(!sent && dev.failed && !dev.peer_id(2047));
+            assert_eq!(dev.map_check().detail, "PEER");
+            continue;
+        }
+        assert!(sent && dev.peer_id(7) && dev.peer_id(9) && dev.peer_id(2047));
+        assert_eq!(dev.map_check().maps, 3);
+        assert_eq!(dev.next(&mut [0; BUF]), Ok(Incoming::Htt(8)));
+        assert_eq!(dev.clear(), fault == "late-map");
+        assert_eq!(dev.peers.empty(), fault == "late-map");
+        assert_eq!(dev.failed, fault == "late-map-missing");
+    }
+}
+
+#[test]
+fn peer_id_space_is_bounded_and_no_bit_can_alias_another() {
+    let mut ids = PeerIds::default();
+    for id in 0..2048 {
+        assert!(!ids.contains(id));
+        ids.insert(id).unwrap();
+        assert!(ids.insert(id).is_err());
+    }
+    for id in [2048, u16::MAX] {
+        assert!(!ids.contains(id));
+        assert!(ids.insert(id).is_err() && ids.remove(id).is_err());
+    }
+    for id in (0..2048).rev() {
+        assert!(ids.contains(id));
+        ids.remove(id).unwrap();
+        assert!(ids.remove(id).is_err());
+    }
+    assert!(ids.empty());
 }
