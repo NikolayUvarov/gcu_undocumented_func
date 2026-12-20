@@ -402,6 +402,18 @@ impl Fabric {
                 }
             }
             0x6002 => {
+                if self.fault.starts_with("deleted") {
+                    let mut data = [0; 12];
+                    data[4..10].copy_from_slice(&AP);
+                    match self.fault {
+                        "deleted-peer" => data[4] ^= 2,
+                        "deleted-vdev" => data[0] = 1,
+                        "deleted-padding" => data[11] = 1,
+                        "deleted-twice" => self.report(0x6007, 451, &data, None),
+                        _ => {}
+                    }
+                    self.report(0x6007, if self.fault == "deleted-tag" { 450 } else { 451 }, &data, None);
+                }
                 for id in [7, 9] { self.queue(1, htc_packet(2, &[4, 0, id, 0])); }
                 if self.fault == "late-map" { self.queue(1, htc_packet(2, &[4, 0, 255, 7])); }
             }
@@ -417,7 +429,7 @@ impl Fabric {
                 if self.fault == "w8b-first-late" { self.report(0x4001, 37, &[0; 100], Some((17, &[10; 12]))); }
                 if self.fault == "w8b-late" { self.report(0x400e, 476, &[0; 4], Some((16, &[0; 8]))); }
                 if matches!(self.fault, "w8b-step-late" | "w8b-vstep-last" | "w8b-vstep-late") { self.report(0x1d004, 70, &[0; 56], None); }
-                if !matches!(self.fault, "w8b-no-stop" | "w8b-step-stop" | "w8b-air-stop" | "w8b-join-stop") { self.queue(2, htc_packet(1, &[2, 0x50, 0, 0, 4, 0, 41, 0, 0, 0, 0, 0])); }
+                if !matches!(self.fault, "deleted-no-stop" | "w8b-no-stop" | "w8b-step-stop" | "w8b-air-stop" | "w8b-join-stop") { self.queue(2, htc_packet(1, &[2, 0x50, 0, 0, 4, 0, 41, 0, 0, 0, 0, 0])); }
             }
             0x5005 | 0x5007 => {}
             _ => panic!("unexpected command"),
@@ -1333,4 +1345,26 @@ fn peer_id_space_is_bounded_and_no_bit_can_alias_another() {
         assert!(ids.remove(id).is_err());
     }
     assert!(ids.empty());
+}
+
+#[test]
+fn peer_delete_response_before_stop_must_match_and_cannot_replace_stop() {
+    for fault in ["deleted", "deleted-peer", "deleted-vdev", "deleted-padding", "deleted-tag", "deleted-twice", "deleted-no-stop"] {
+        let (mut io, mut dma) = Fabric::new();
+        let mut htc = endpoint();
+        let mut queue = Queue::new();
+        let mut dev = Device::take(&mut io, &mut dma, &mut htc, &mut queue, now, 63, 4).unwrap();
+        let mut radio = enabled(dev.dma);
+        dev.set_country(&mut radio, *b"UZ", &[(8, 10, false)]).unwrap();
+        assert!(dev.prepare(AP, 8));
+        dev.io.fault = fault;
+        assert_eq!(dev.clear(), fault == "deleted", "{fault}");
+        assert_eq!(dev.failed, fault != "deleted", "{fault}");
+        if !dev.failed {
+            assert!(dev.io.incoming[1].is_empty());
+            assert!(dev.ap.is_none() && !dev.started && !dev.removing);
+            assert!(dev.prepare(AP, 8));
+            assert!(dev.clear());
+        }
+    }
 }

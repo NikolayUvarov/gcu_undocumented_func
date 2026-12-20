@@ -522,3 +522,21 @@ appeared at 253.345 s uptime. The relay now checks the device again at
 each reconnect without the nine-start limit. It still stops on a mismatch,
 a prolonged absence or rapid failure. This is a change to the workstation
 session, independent of the handset image.
+
+## B107 early NO_ACK, 2026-12-20 UTC
+
+Paired f70aec62e, BOOT1 sequence 296, USB reconnected automatically
+and confirmed B107 with A106 fallback. Scan 655 ms, UZ channel 8.
+At 13.367 s the first authentication completed with status 3. No
+association and no key installation, so this run does not test late
+ID handling on the phone. The cleanup trace showed a 28-byte HTC
+packet carrying WMI 0x6007, then MGMT FAILED. Package and ring SHA-256
+
+- `46f2f6f509c1348f61d400987d399cb33b41f997ba9ffceb7071b1a37f844f0c`
+- `635c123f320ab0a58c8282e2c5d1e3467d11cb638ef78eee9000b9780f5ad1ea`
+
+The [peer deletion response](https://github.com/LineageOS/android_kernel_xiaomi_sdm845/blob/lineage-20/drivers/staging/fw-api/fw/wmi_unified.h#L20977-L20983)
+and tag 451 (same headers as B105, event list at lines 1564–1567,
+compiled tag enumeration through line 627) fit this packet. Accept it
+only during deletion of the matching peer on vdev 0. It cannot stand
+in for STOP. Exercise a subsequent scan after a failed join separately.

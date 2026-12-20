@@ -71,7 +71,7 @@ pub struct Station<'a> {
     replay: receive::Replay,
     started: u64,
     last: JoinCheck,
-    assoc_retries: u8,
+    mgmt_retries: u8,
 }
 
 impl<'a> Station<'a> {
@@ -97,7 +97,7 @@ impl<'a> Station<'a> {
             return Err(Error::Transport);
         }
         let mut station = Self { radio, io, index, own, ap, pmk: Zeroizing::new(*pmk), handshake: Some(hs),
-            phase: Phase::Authentication, pending: None, early: None, install: None, replay: receive::Replay::default(), started: now, last: JoinCheck::default(), assoc_retries: 0 };
+            phase: Phase::Authentication, pending: None, early: None, install: None, replay: receive::Replay::default(), started: now, last: JoinCheck::default(), mgmt_retries: 0 };
         station.submit()?;
         Ok(station)
     }
@@ -119,7 +119,7 @@ impl<'a> Station<'a> {
 
     fn note(&mut self, step: &'static str, bytes: usize, status: Option<u16>) {
         self.last = JoinCheck { step, bytes: bytes.min(u16::MAX as usize) as u16, status,
-            tx_pending: self.pending.is_some(), early_reply: self.early.is_some(), retries: self.assoc_retries };
+            tx_pending: self.pending.is_some(), early_reply: self.early.is_some(), retries: self.mgmt_retries };
     }
 
     pub fn linked(&self) -> bool { self.phase == Phase::Up }

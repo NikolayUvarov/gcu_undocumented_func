@@ -488,3 +488,8 @@ peer and interface. Check failures without logging frame or key data.
 and stopped on a third ID for the same peer before the final reply.
 Cover all 11-bit IDs, strict matching, late IDs during TX and full
 removal. No claim of a working link until traffic is observed.
+
+B107 failed before association. Bound the first management exchange
+as well, keeping one descriptor for the next phase and rejecting stale
+and conflicting replies. Distinguish a matching peer deletion response
+from the mandatory STOP response.
