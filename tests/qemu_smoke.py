@@ -55,7 +55,7 @@ STUCK_AGAIN = 1  # s between the record's two readings of the tasks and the driv
 # System services (PID 1..N, started by init); ahci/usb_storage/virtio_blk/virtio_net/virtio_input exist only when their device is present.
 # Where a task's windows above its image start: IMAGE_MAX past the image's (kernel/src/paging.rs, 262-KRN-0292).
 ABOVE_IMAGE = 512 << 20
-SERVICES = ("init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "virtio_blk#1", "nvme#1", "virtio_blk#2", "nvme", "sunxi_mmc", "ramdisk", "ramdisk#1", "ramdisk#2", "vfs_server", "usb_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "virtio_net#1", "bt_hci", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts", "unred", "shell")
+SERVICES = ("init", "logd", "rtc", "ps2_kbd", "virtio_input", "compositor", "ata", "ahci", "usb_host", "usb_storage", "usb_hid", "virtio_blk", "virtio_blk#1", "nvme#1", "virtio_blk#2", "nvme", "sunxi_mmc", "ramdisk", "ramdisk#1", "ramdisk#2", "vfs_server", "usb_serial", "link", "blockstore", "gpio", "battery", "loader", "audio_gw", "tts", "video_gw", "virtio_net", "virtio_net#1", "bt_hci", "tpm", "keystore", "storefs", "wlansim", "wlan", "netstack", "netpolicy", "timed", "parse", "tls", "ssh", "windows", "sysmon", "nnd", "updater", "effector_gw", "effector", "httpd", "sshd", "clipboard", "display", "bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts", "unred", "msgd", "shell")
 # How long an idle x86 CPU is sampled for HLT=1: the compositor's copy of the last 1280x800 frame outlasted 200 ms on
 # acc-2 in round 65 and 2 s in round 70 (000-KRN-0201); an idle loop that spins never halts, however long.
 IDLE_HALT_SECONDS = 10
@@ -1423,9 +1423,10 @@ def normal_suite(vm):
     for name in ("bcm_fmac", "sun8i_emac", "sunxi_display", "sunxi_ir", "sunxi_i2c", "axp_pmic", "sunxi_spi", "spi_nor", "sunxi_ths", "spmi_pmic", "pmic_keys", "nvt_ts"):
         assert name not in services, services
         require(log, f"[INIT] {name} NOT STARTED: NO DEVICE")
-    # 104000-KRN-0359: the proxy waits for its file, which the image does not have.
-    assert "unred" not in services, services
+    # 104000-KRN-0359, 950-KRN-0425: the proxy and msgd wait for their files, which the image does not have.
+    assert "unred" not in services and "msgd" not in services, services
     require(log, "[INIT] unred NOT STARTED: NO data/unred/config.json")
+    require(log, "[INIT] msgd NOT STARTED: NO data/msgd/config.json")
     # 750-KRN-0192: the kernel names whose screen is in front, as the compositor logs it: first the shell's, app2's (held
     # in front above), the shell's again.
     fronts = re.findall(r"\[COMPOSITOR\] SCREEN OF PID (\d+) IN FRONT", vm.command("dmesg -s compositor", raw=True))
@@ -12879,14 +12880,14 @@ def msg_check(args, disk):
 
     ports = []
     socks = []
-    for _ in range(5):
+    for _ in range(4):
         s = socket.socket()
         s.bind(("127.0.0.1", 0))
         ports.append(s.getsockname()[1])
         socks.append(s)
     for s in socks:
         s.close()
-    port, rogue_port, ungranted_port, native_tls_port, host_fwd_port = ports
+    port, rogue_port, ungranted_port, host_fwd_port = ports
     native_guest_port = 8445
 
     native_cfg_dir = disk / "data" / "msgd"
@@ -12896,67 +12897,14 @@ def msg_check(args, disk):
             "port": native_guest_port,
             "messages_per_minute": 60,
             "bytes_per_day": 2 * 1024 * 1024,
-            "invites": [{"token": "inv-native-cfg-seed-01", "max_uses": 1}],
+            "invites": [
+                {"token": "inv-native-cfg-seed-01", "max_uses": 1},
+                {"token": "inv-native-cfg-seed-02", "max_uses": 1},
+            ],
         }) + "\n"
     )
     (disk / "nat-inv1.txt").write_text("inv-native-cfg-seed-01\n")
-
-    # TLS 1.3 pass-through bridge to QEMU SLIRP hostfwd so `msg.elf` inside MIND Core speaks HTTPS (TLS 1.3) to native
-    # `msgd.elf` running inside the same VM (`104000-NET-0122` loopback is not yet in `netstack`).
-    bridge_ssl = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    bridge_ssl.minimum_version = ssl.TLSVersion.TLSv1_3
-    bridge_ssl.load_cert_chain(str(work / "server.pem"), str(work / "server.key"))
-    bridge_listener = socket.socket()
-    bridge_listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    bridge_listener.bind(("127.0.0.1", native_tls_port))
-    bridge_listener.listen(16)
-
-    def _pump(src, dst):
-        try:
-            while True:
-                chunk = src.recv(16384)
-                if not chunk:
-                    break
-                dst.sendall(chunk)
-        except OSError:
-            pass
-        finally:
-            try:
-                dst.shutdown(socket.SHUT_WR)
-            except OSError:
-                pass
-
-    def _bridge_client(raw_client):
-        upstream = None
-        tls_client = None
-        try:
-            tls_client = bridge_ssl.wrap_socket(raw_client, server_side=True)
-            upstream = socket.create_connection(("127.0.0.1", host_fwd_port), timeout=30)
-            t_up = threading.Thread(target=_pump, args=(tls_client, upstream), daemon=True)
-            t_dn = threading.Thread(target=_pump, args=(upstream, tls_client), daemon=True)
-            t_up.start()
-            t_dn.start()
-            t_up.join()
-            t_dn.join()
-        except OSError:
-            pass
-        finally:
-            for s_obj in (tls_client, raw_client, upstream):
-                if s_obj is not None:
-                    try:
-                        s_obj.close()
-                    except OSError:
-                        pass
-
-    def _bridge_accept_loop():
-        while True:
-            try:
-                cli_sock, _ = bridge_listener.accept()
-            except OSError:
-                break
-            threading.Thread(target=_bridge_client, args=(cli_sock,), daemon=True).start()
-
-    threading.Thread(target=_bridge_accept_loop, daemon=True).start()
+    (disk / "nat-inv2.txt").write_text("inv-native-cfg-seed-02\n")
 
     srv = subprocess.Popen([msgd_bin, "serve", str(data), "--listen", f"127.0.0.1:{port}",
                             "--cert", str(work / "server.pem"), "--key", str(work / "server.key")],
@@ -12984,14 +12932,18 @@ def msg_check(args, disk):
         err_body = exc.read().decode("utf-8", errors="replace")
         assert exc.code == 400 and "mmp/1" in err_body and "MC-12.4" in err_body, (exc.code, err_body)
 
-    # Grant msg access ONLY to `port`, `rogue_port`, and `native_tls_port`, leaving `ungranted_port` outside its flow
-    # grant (MC-11.6), and grant native `msgd` its TCP listening port inside MIND Core.
-    (disk / "netpolicy.txt").write_text(
-        f"# msg reaches only the granted msgd ports; native msgd listens on TCP {native_guest_port}\n"
+    # Grant msg access ONLY to `port`, `rogue_port`, and `host_fwd_port`, leaving `ungranted_port` outside its flow
+    # grant (MC-11.6). Leave `listen msgd tcp ...` OUT at boot (giving msgd only a non-listening outbound line) so
+    # `950-KRN-0425` verifies `[INIT] msgd NOT STARTED: THE POLICY GIVES IT NO LISTENING GRANT` before the listening
+    # grant is added and `init` starts `msgd` automatically over TLS 1.3 (`SLOT_TLS` + `keystore` device certificate).
+    policy_file = disk / "netpolicy.txt"
+    policy_before = policy_file.read_text() if policy_file.exists() else None
+    policy_file.write_text(
+        f"# msg reaches only the granted msgd ports; native msgd waits for its listening grant at boot (950-KRN-0425)\n"
         f"msg 10.0.2.2 tcp {port} 600 {8 << 20}\n"
         f"msg 10.0.2.2 tcp {rogue_port} 600 {1 << 20}\n"
-        f"msg 10.0.2.2 tcp {native_tls_port} 600 {8 << 20}\n"
-        f"listen msgd tcp {native_guest_port} from 10.0.2.0/24\n"
+        f"msg 10.0.2.2 tcp {host_fwd_port} 600 {8 << 20}\n"
+        f"msgd 10.0.2.2 tcp {port} 600 {1 << 20}\n"
     )
     cpu = ["-cpu", "qemu64,+rdrand"] if args.arch == "x86_64" else []
     vm = VM(args, disk.relative_to(ROOT).as_posix(), ahci=args.arch == "x86_64", rtc="utc",
@@ -13240,44 +13192,97 @@ def msg_check(args, disk):
                 "saved #6 (e2ee-doc.bin, 12345 bytes, E2EE verified) to ram:room-doc.bin")
         require(vm.command("sha256 ram:room-doc.bin", timeout=30), e2ee_doc_sha)
 
-        # 15. Native `msgd.elf` running inside MIND Core (`950-COM-0017`):
-        #     Verify help/disclosures, plain-TCP refusals (`MC-11.6`), `msgd invite --out` (`MC-10.3`), `/mmp/1/*` refusal
-        #     (`MC-12.4`), and `msg.elf` registering and exchanging E2EE messages + E2EE files against native `msgd.elf`!
+        # 15. Native `msgd.elf` as an `init` `FLOW_ONLY` boot service (`950-COM-0017`, `950-KRN-0425`):
+        #     - not started without its listening grant (`[INIT] msgd NOT STARTED: THE POLICY GIVES IT NO LISTENING GRANT`);
+        #     - not runnable from `msh` as a shell program (`BOOT_SERVICES` rule); `help msgd` still reads `.mind_about`;
+        #     - started automatically by `init` once `listen msgd tcp <port>` is added, with minimal capabilities (6 caps:
+        #       `SLOT_VFS` read-only `data/msgd/`, `SLOT_OWN` private `system/own/msgd`, `SLOT_NETWORK`, `SLOT_PARSE`,
+        #       server-role `SLOT_TLS` without `BADGE_TLS_NO_DEVICE`, and `SLOT_LOG`), serving TLS 1.3 signed by `keystore`;
+        #     - `/mmp/1/*` refused by name (`MC-12.4`);
+        #     - `msg.elf` registers `nat_alice` & `nat_bob` pinned to the MIND Core device SPKI and exchanges E2EE text +
+        #       E2EE binary files directly through boot-started `msgd.elf` over TLS 1.3, surviving `svc restart msgd`.
+        import http.client
         require_all(vm.command("help msgd", timeout=30), "mmp/2", "MC-12.3", "MC-12.4", "262144", "Exit statuses:")
-        require_all(vm.command("msgd --help", timeout=30), "mmp/2", "MC-12.3", "MC-12.4", "MC-11.6", "Exit statuses:")
+        require(vm.command("run msgd &", timeout=30), "NOT FOUND")
 
-        out_plain = vm.command('msh -c "msgd --plain-tcp or { print(error) }"', timeout=30)
-        require_all(out_plain, "msgd exited with 2", "MC-11.6")
-        out_notls = vm.command('msh -c "msgd or { print(error) }"', timeout=30)
-        require_all(out_notls, "msgd exited with 4", "MC-11.6")
+        assert "msgd" not in vm.services(), vm.services()
+        init_before = vm.command("dmesg -s init", raw=True)
+        no_listen_line = "[INIT] msgd NOT STARTED: THE POLICY GIVES IT NO LISTENING GRANT"
+        require(init_before, no_listen_line)
+        assert init_before.count(no_listen_line) == 1, init_before[-2500:]
 
-        inv_out = vm.command("msgd invite --out ram:nat-inv2.txt --uses 1 --ttl-hours 24", timeout=30)
-        require(inv_out, "[MSGD] INVITE CREATED: max_uses=1")
+        require(policy_answer(vm, f"netpolicy add listen msgd tcp {native_guest_port} from 10.0.2.0/24", "y"),
+                "NETPOLICY: ADDED 1 LINE(S)")
+        deadline = time.monotonic() + 90
+        msgd_pid = None
+        while time.monotonic() < deadline:
+            msgd_pid = vm.services().get("msgd")
+            if msgd_pid is not None:
+                break
+            time.sleep(2)
+        assert msgd_pid is not None, ("msgd not started by init after listening grant",
+                                      vm.command("dmesg -s init", raw=True)[-2500:])
+        init_after = vm.command("dmesg -s init", raw=True)
+        assert re.search(rf"\[INIT\] msgd STARTED PID={msgd_pid}: THE POLICY NAMES IT NOW", init_after), init_after[-2500:]
 
-        nat_srv = re.search(r"PID=(\d+) NAME=msgd BACKGROUND",
-                            vm.command(f"run msgd --test-plain-tcp {native_guest_port} &", timeout=30))
-        assert nat_srv, "background native msgd did not start"
-        require(vm.program_logs(nat_srv[1], "SERVING mmp/2 E2EE"),
-                f"SERVING mmp/2 E2EE IN TEST-PLAIN-TCP MODE ON TCP {native_guest_port}")
+        caps_out = vm.command(f"caps {msgd_pid}", raw=True)
+        cap_slots = sorted(int(m) for m in re.findall(r"^SLOT=(\d+) GEN=\d+ endpoint ", caps_out, re.M))
+        # Exactly 6 endpoint slots lent by init (950-KRN-0425): VFS(3), LOG(12), NETWORK(18), TLS(20), PARSE(28), OWN(39).
+        assert cap_slots == [3, 12, 18, 20, 28, 39], (cap_slots, caps_out)
+        assert not re.search(r"^SLOT=\d+ GEN=\d+ (?!endpoint|memory)", caps_out, re.M), caps_out
 
-        try:
-            urllib.request.urlopen(f"https://127.0.0.1:{native_tls_port}/mmp/1/session", context=probe_ssl, timeout=15)
-            raise AssertionError("native msgd.elf accepted superseded /mmp/1/session")
-        except urllib.error.HTTPError as exc:
-            nat_v1_body = exc.read().decode("utf-8", errors="replace")
-            assert exc.code == 400 and "mmp/1" in nat_v1_body and "MC-12.4" in nat_v1_body, (exc.code, nat_v1_body)
+        nat_boot_log = ""
+        for _ in range(30):
+            nat_boot_log = vm.service_logs("msgd", "SERVING mmp/2 E2EE OVER HTTPS")
+            if f"SERVING mmp/2 E2EE OVER HTTPS (TLS 1.3) ON TCP {native_guest_port}" in nat_boot_log:
+                break
+            time.sleep(2)
+        require_all(nat_boot_log,
+                    "[MSGD] data/msgd/config.json READ THROUGH THE SCOPE OF data/msgd/",
+                    f"[MSGD] SERVING mmp/2 E2EE OVER HTTPS (TLS 1.3) ON TCP {native_guest_port}")
+        require(vm.command("dmesg -s tls", raw=True),
+                f"LISTENS ON TCP {native_guest_port}, SERVING THE DEVICE CERTIFICATE")
+
+        device_pem = re.search(r"-----BEGIN CERTIFICATE-----\r?\n.*?-----END CERTIFICATE-----",
+                               vm.command("tls cert", timeout=30), re.S)[0].replace("\r", "")
+        (work / "device.pem").write_text(device_pem + "\n")
+        device_der = ssl.PEM_cert_to_DER_cert(device_pem)
+        device_pin = _spki_pin(work / "device.pem")
+
+        dev_ssl = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        dev_ssl.check_hostname, dev_ssl.verify_mode, dev_ssl.minimum_version = False, ssl.CERT_NONE, ssl.TLSVersion.TLSv1_3
+        dev_conn = http.client.HTTPSConnection("127.0.0.1", host_fwd_port, context=dev_ssl, timeout=30)
+        dev_conn.request("GET", "/mmp/1/session")
+        assert dev_conn.sock.getpeercert(binary_form=True) == device_der, "msgd did not present MIND Core device certificate"
+        assert dev_conn.sock.version() == "TLSv1.3", dev_conn.sock.version()
+        dev_resp = dev_conn.getresponse()
+        nat_v1_body = dev_resp.read().decode("utf-8", errors="replace")
+        dev_conn.close()
+        assert dev_resp.status == 400 and "mmp/1" in nat_v1_body and "MC-12.4" in nat_v1_body, (dev_resp.status, nat_v1_body)
+        require(vm.command("dmesg -s keystore", raw=True), "[KEYSTORE] SIGNED TlsServer FOR PID")
 
         require(vm.command(
-            f"msg --account nat_alice register https://10.0.2.2:{native_tls_port} nat_alice --invite-file nat-inv1.txt",
-            timeout=90), f"registered nat_alice on 10.0.2.2:{native_tls_port}")
+            f"msg --account nat_alice register https://10.0.2.2:{host_fwd_port} nat_alice --invite-file nat-inv1.txt --pin {device_pin}",
+            timeout=90), f"registered nat_alice on 10.0.2.2:{host_fwd_port}")
         require(vm.command(
-            f"msg --account nat_bob register https://10.0.2.2:{native_tls_port} nat_bob --invite-file ram:nat-inv2.txt --pin {pin}",
-            timeout=90), f"registered nat_bob on 10.0.2.2:{native_tls_port}")
+            f"msg --account nat_bob register https://10.0.2.2:{host_fwd_port} nat_bob --invite-file nat-inv2.txt --pin {device_pin}",
+            timeout=90), f"registered nat_bob on 10.0.2.2:{host_fwd_port}")
 
         require(vm.command("msg --account nat_alice send nat_bob 'Hello native MIND Core msgd'", timeout=90),
                 "sent #1 to nat_bob")
         require(vm.command("msg --account nat_alice send-file nat_bob e2ee-doc.bin --caption 'Native msgd E2EE file'", timeout=90),
                 "sent file #2 to nat_bob (e2ee-doc.bin, 12.1 KB, E2EE sha256=")
+
+        # Private state in system/own/msgd is hidden from the shell and survives `svc restart msgd`.
+        require(vm.command("ls system/own/msgd", timeout=30), "DENIED")
+        require(vm.command("svc restart msgd", timeout=30), "msgd restarted: PID")
+        for _ in range(30):
+            restarted_log = vm.service_logs("msgd", "SERVING mmp/2 E2EE OVER HTTPS")
+            if "accounts=2 conversations=1 blobs=1" in restarted_log and f"ON TCP {native_guest_port}" in restarted_log:
+                break
+            time.sleep(2)
+        require(restarted_log, "STORE READY: accounts=2 conversations=1 blobs=1")
+
         nat_read = vm.command("msg --account nat_bob read nat_alice", timeout=90)
         require_all(nat_read, "[#1] nat_alice: Hello native MIND Core msgd",
                     "[#2] nat_alice: [file e2ee-doc.bin, 12.1 KB, E2EE]", "Native msgd E2EE file")
@@ -13285,13 +13290,14 @@ def msg_check(args, disk):
                 "saved #2 (e2ee-doc.bin, 12345 bytes, E2EE verified) to ram:nat-doc.bin")
         require(vm.command("sha256 ram:nat-doc.bin", timeout=30), e2ee_doc_sha)
 
-        nat_logs = vm.program_logs(nat_srv[1], "BLOB_GET")
+        nat_logs = vm.command("dmesg -s msgd", raw=True)
         require_all(nat_logs, "[MSGD] REGISTER:", "[MSGD] SESSION_OPEN:", "[MSGD] BLOB_PUT:", "[MSGD] MESSAGE:")
         for forbidden_log in ("Hello native MIND Core msgd", "Native msgd E2EE file", "e2ee-doc.bin",
-                              "SECRET_FILE_PAYLOAD_950_COM_0016", "inv-native-cfg-seed-01", "inv-"):
+                              "SECRET_FILE_PAYLOAD_950_COM_0016", "inv-native-cfg-seed-01", "inv-native-cfg-seed-02", "inv-"):
             assert forbidden_log not in nat_logs, (forbidden_log, nat_logs)
         assert "SECRET_FILE_PAYLOAD_950_COM_0016" not in vm.log
         assert "inv-native-cfg-seed-01" not in vm.log
+        assert "inv-native-cfg-seed-02" not in vm.log
 
         assert "PANIC" not in vm.log, vm.log[-2000:]
 
@@ -13327,22 +13333,25 @@ def msg_check(args, disk):
                     assert secret_msg not in raw, f"plaintext/metadata {secret_msg!r} leaked into msgd file {fpath}"
         assert inspected_files >= 6, inspected_files
     finally:
-        try:
-            bridge_listener.close()
-        except OSError:
-            pass
         vm.close()
         (Path(tempfile.gettempdir()) / "mind-core-msg.log").write_text(vm.log)
         for proc in (srv, rogue):
             proc.terminate()
             proc.wait(timeout=10)
+        shutil.rmtree(native_cfg_dir, ignore_errors=True)
+        (disk / "nat-inv1.txt").unlink(missing_ok=True)
+        (disk / "nat-inv2.txt").unlink(missing_ok=True)
+        if policy_before is None:
+            policy_file.unlink(missing_ok=True)
+        else:
+            policy_file.write_text(policy_before)
         shutil.rmtree(work, ignore_errors=True)
-    print("PASS: msg: msg on MIND Core against tools/msgd and native msgd.elf over mmp/2 E2EE (X25519 + ChaCha20-Poly1305) "
+    print("PASS: msg: msg on MIND Core against tools/msgd and init-started native msgd.elf over mmp/2 E2EE (X25519 + ChaCha20-Poly1305) "
           "and TLS 1.3: mmp/1 refused by name (MC-12.4), signed key bundles and symmetric 60-digit safety numbers verified, "
           "offline/idempotent E2EE DMs and <= 256 KiB E2EE small files in DMs and rooms (> 256 KiB refused), room sender-key "
           "rotation, mind::checkpoint format 4 inbox persistence with epoch fencing (MC-6.12), full-screen TUI in wm (/send + "
-          "d download), native msgd.elf inside MIND Core, and zero plaintext/filename bytes on msgd disk (950-COM-0001..0003, "
-          "950-COM-0009, 950-COM-0014, 950-COM-0016, 950-COM-0017)", flush=True)
+          "d download), init FLOW_ONLY boot-service msgd.elf serving the device certificate over TLS 1.3 (950-KRN-0425), and "
+          "zero plaintext/filename bytes on msgd disk (950-COM-0001..0003, 950-COM-0009, 950-COM-0014, 950-COM-0016, 950-COM-0017)", flush=True)
 
 
 def mail_check(args, disk):
