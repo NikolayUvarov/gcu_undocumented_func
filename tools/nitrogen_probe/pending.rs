@@ -25,6 +25,9 @@ pub unsafe fn observe(sgi: usize) -> u32 {
     asm!("mrs {s}, cntv_cval_el0", "mrs {f}, cntfrq_el0", s = out(reg) saved, f = out(reg) frequency);
     if !(100_000..=1_000_000_000).contains(&frequency) { return 96; }
     let before = reg(sgi);
+    #[cfg(nitrogen_banked)]
+    if before & (1 << 19) != 0 { return if before == (1 << 19) { 108 } else { 114 }; }
+    #[cfg(not(nitrogen_banked))]
     if before != 0 { return 108; }
     let mut line = 0;
     let mut result = 12;
@@ -43,14 +46,18 @@ pub unsafe fn observe(sgi: usize) -> u32 {
         let mut seen = 0;
         if fired {
             for _ in 0..64 {
-                seen = reg(sgi);
+                seen = reg(sgi) ^ before;
                 if seen != 0 { break; }
             }
         }
         asm!("msr cntv_ctl_el0, xzr", "isb");
         #[cfg(nitrogen_ppi)]
         if !super::ppi::release(sgi, seen) { result = 120; break; }
-        if !(0..65536).any(|_| reg(sgi) == before) { result = 120; break; }
+        if !(0..65536).any(|_| reg(sgi) == before) {
+            result = if cfg!(nitrogen_banked) && seen == (1 << 19) && reg(sgi) == before | seen { 132 } else { 120 };
+            break;
+        }
+        if seen & before != 0 { result = 144; break; }
         if !fired { result = 42; break; }
         if seen == 0 {
             let enabled = read_volatile((sgi + 0x100) as *const u32);

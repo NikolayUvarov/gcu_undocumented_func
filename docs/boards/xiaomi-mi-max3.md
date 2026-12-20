@@ -1535,3 +1535,15 @@ the affinity routing bit used in kernel/src/arch/aarch64/interrupts.rs
 was clear. That could explain boot 45 but is not established as
 the only cause. Android returned by 07:32:52. All 1,999 files
 matched at 07:33:45.
+
+### Forty-seventh RAM boot, banked baseline (2026-12-20 UTC)
+
+On LEG9 b39795f79 passed 15 modeled banked cases and 47 other
+GIC scenarios. The 24 KiB image SHA-256 was
+`0ef239b5b0f2ebe1909a90671a9ba784522264e17422a20e37e4ff7bc9764520`.
+START 07:35:06.430, OKAY 07:35:06.569, SENT 07:35:06.570.
+Median 111.858 s (111.841 to 111.863), consistent with the
+108 s early return for at least one PPI already pending through
+GICD_ISPENDR0. This version did not distinguish which PPI.
+No timer was armed on this path. Android returned by 07:37:29.
+All 1,999 card files matched at 07:38:26.
