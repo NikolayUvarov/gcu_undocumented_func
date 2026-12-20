@@ -575,3 +575,29 @@ peer. The earlier A106 run required both incoming handshake steps
 to reach key installation. See the two ring hashes above. This is
 evidence for the one-item ownership check. It does not establish
 multi-item traffic, repeated wrapping or a lease on card 2.
+
+## B109 missing authentication response and late delete, 2026-12-20 UTC
+
+Paired 5a6b97b26, BOOT1 sequence 302, B109 confirmed at 11.502 s
+via USB, A108 retained. The observer lost an HTTPS request, then
+resumed the same completed operation and verified its receipt and
+boot journal. No duplicate submission. UZ 2447 MHz, scan 654 ms.
+The management transmission completed with status zero, but MIND
+observed no matching authentication response before the 10 s join
+deadline. No EAPOL transmission on this run. At 33.501 s the next
+passive scan stopped on a 28-byte packet, WMI 24583 (0x6007),
+after teardown returned. Only card 0 had a lease.
+Package and ring SHA-256
+
+- `eded66f01dc5ffa52f2cf0bb2d60040e5c51f40ffcb0803ea6664292d1dbc5ab`
+- `0e6ff737ba37b04472ac2069edd36bc7addcbefdd8a326ea9288656ea8ea7ecf`
+
+Keep track of at most one expected peer deletion across STOP. The
+firmware can send this reply before or after STOP. Discard the
+expectation when the next peer is created. Check the vdev, peer,
+tag, padding, exact length and absence of trailing TLVs. STOP and
+all unmaps remain mandatory. A missing management response after a
+successful completion can trigger a fresh request after 600 ms of
+waiting. This is a host policy choice. It shares the two retries
+and the original join deadline. A reported no-ACK instead reuses
+the previous sequence number with the retry bit.

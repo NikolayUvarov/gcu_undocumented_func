@@ -890,3 +890,52 @@ fn authentication_no_ack_never_consumes_the_last_descriptor_or_retries_forever()
         assert!(r.next_management < management::DESCRIPTORS);
     }
 }
+
+#[test]
+fn acknowledged_management_without_a_response_restarts_the_request_after_idle() {
+    let mut r = radio(&scan::own_rsne());
+    let mut io = Io::default();
+    let tx = io.tx.clone();
+    let mut s = join(&mut r, &mut io);
+    s.pump(&[0; 32], 900).unwrap();
+    assert_eq!(tx.borrow().len(), 1);
+    s.wmi_event(&completion(0, 0, false), 901).unwrap();
+    s.pump(&[0; 32], 1500).unwrap();
+    assert_eq!(tx.borrow().len(), 1);
+    s.pump(&[0; 32], 1501).unwrap();
+    assert_eq!(s.pending, Some(1));
+    s.wmi_event(&completion(0, 0, false), 1502).unwrap();
+    assert_eq!(s.pending, Some(1));
+    s.wmi_event(&auth(), 1503).unwrap();
+    s.wmi_event(&completion(1, 0, false), 1504).unwrap();
+    assert_eq!(s.phase, Phase::Association);
+    s.wmi_event(&completion(2, 0, false), 1510).unwrap();
+    s.pump(&[0; 32], 2110).unwrap();
+    s.wmi_event(&completion(3, 3, false), 2111).unwrap();
+    s.wmi_event(&completion(4, 0, false), 2112).unwrap();
+    s.pump(&[0; 32], 3000).unwrap();
+    assert_eq!(s.pending, None);
+    s.wmi_event(&associated(8), 3001).unwrap();
+    assert_eq!(s.phase, Phase::Peer(8));
+    let frames = tx.borrow();
+    assert_eq!(frames.len(), 5);
+    for (i, frame) in frames.iter().enumerate() {
+        assert_eq!(frame[1] & frame::RETRY != 0, i == 4);
+        assert_eq!(u16::from_le_bytes([frame[22], frame[23]]) >> 4, [1, 2, 3, 4, 4][i]);
+    }
+}
+
+#[test]
+fn no_response_never_spends_reserved_association_id_or_restarts_the_join_deadline() {
+    for (remaining, when) in [(2, 601), (8, JOIN_MS - 1)] {
+        let mut r = radio(&scan::own_rsne());
+        r.next_management = management::DESCRIPTORS - remaining;
+        let mut io = Io::default();
+        let mut s = join(&mut r, &mut io);
+        s.wmi_event(&completion(management::DESCRIPTORS - remaining, 0, false), 1).unwrap();
+        s.pump(&[0; 32], when).unwrap();
+        assert!(s.pending.is_none());
+        assert_eq!(s.pump(&[0; 32], JOIN_MS), Err(Error::Timeout));
+        assert!(s.radio.ready);
+    }
+}

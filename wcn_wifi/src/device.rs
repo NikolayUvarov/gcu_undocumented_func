@@ -129,6 +129,7 @@ pub struct Device<'a, I, D> {
     ap: Option<[u8; 6]>,
     peers: PeerIds,
     removing: bool,
+    delete_reply: Option<[u8; 6]>,
     failed: bool,
     prefer_htt: bool,
     stage: &'static str,
@@ -149,7 +150,7 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
             || dma.base() > (1u64 << 32) - SURVEY_POOL_SIZE as u64 { return Err(Error::Transport); }
         let device = Self { base: dma.base(), io, dma, htc, queue, now, rx, sent, htt: 1,
             tx: Transmitter::new(), tx_check: TxCheck::default(), bank: false, started: false, up: false, ap: None, peers: PeerIds::default(),
-            removing: false, failed: false, prefer_htt: false, stage: "IDLE", mapping: MapCheck::default(), flow_pool: None, policy: Policy::world(), channel: 0, check: Check::default(), measured: None };
+            removing: false, delete_reply: None, failed: false, prefer_htt: false, stage: "IDLE", mapping: MapCheck::default(), flow_pool: None, policy: Policy::world(), channel: 0, check: Check::default(), measured: None };
         device.ready(1, 1024, 32, 1)?;
         device.ready(2, 0, 64, rx % 64)?;
         device.ready(3, 5120, 32, sent)?;
@@ -247,6 +248,15 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
                 if matches!(id, 0x3a001 | 0x3a002) && (self.channel != 0 || self.stage != "COUNTRY") {
                     self.policy = Policy::default();
                     return Err(Error::Transport);
+                }
+                // The matching delete reply can follow STOP and arrive in the next passive survey.
+                if id == 0x6007 {
+                    let Some(ap) = self.delete_reply else { return Err(Error::Transport); };
+                    let Ok(Some((451, body))) = tags.next_tlv() else { return Err(Error::Transport); };
+                    if body.len() != 12 || body[..4] != [0; 4] || body[4..10] != ap || body[10..] != [0; 2]
+                        || tags.next_tlv() != Ok(None) { return Err(Error::Transport); }
+                    self.delete_reply = None;
+                    return Ok(Incoming::Idle);
                 }
                 if id == wmi::WMI_WLAN_FREQ_AVOID_EVENTID {
                     if tags.next_tlv() != Ok(Some((wmi::TAG_STRUCT_AVOID_FREQ_RANGES, &[0; 4][..])))
@@ -412,7 +422,6 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
     fn vdev_ack(&mut self, starting: bool) -> Result<(), Error> {
         let start = (self.now)();
         let mut packet = [0; BUF];
-        let mut deleted = false;
         loop {
             self.wait(start)?;
             let Incoming::Wmi(n) = self.read(false, &mut packet)? else { continue; };
@@ -430,12 +439,6 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
             if !starting && self.stage == "TPC STOP" && self.check.vdev_power == VdevPower::Timeout
                 && id == policy::VDEV_POWER_EVENT { continue; }
             if iter.next_tlv() != Ok(None) { return Err(Error::Transport); }
-            // A peer deletion response may precede STOP on CE2. Only STOP can finish teardown.
-            if !starting && self.removing && !deleted && id == 0x6007 && tag == 451 && rest.len() == 12
-                && rest[..4] == [0; 4] && self.ap.is_some_and(|ap| ap == rest[4..10]) && rest[10..] == [0; 2] {
-                deleted = true;
-                continue;
-            }
             return match (starting, id, tag) {
                 (true, wmi::WMI_VDEV_START_RESP_EVENTID, 40)
                     if matches!(rest.len(), 16 | 44) && rest[..16] == [0; 16] => {
@@ -467,6 +470,7 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
         self.stage = "MAP";
         self.mapping = MapCheck { phase: "CREATE", step: "WMI", passive_flow: self.mapping.passive_flow, ..MapCheck::default() };
         self.started = true;
+        self.delete_reply = None;
         self.ap = Some(ap);
         let n = wmi::station_peer(ap, true, &mut buf).map_err(|_| Error::Transport)?;
         self.command(&buf[..n])?;
@@ -494,6 +498,7 @@ impl<'a, I: CeBus, D: Pool> Device<'a, I, D> {
         }
         let n = wmi::station_peer(ap, false, &mut buf).map_err(|_| Error::Transport)?;
         self.removing = true;
+        self.delete_reply = Some(ap);
         self.command(&buf[..n])?;
         let start = (self.now)();
         while !self.peers.empty() { self.defer(true)?; self.wait(start)?; }
