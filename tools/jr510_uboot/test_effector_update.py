@@ -3,6 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import hashlib
 import unittest
+import urllib.error
 from unittest.mock import Mock
 
 import effector_update as ota
@@ -39,11 +40,48 @@ class Update(unittest.TestCase):
     def test_wrong_upload_never_requests_update(self):
         client = Mock(agent="poco")
         client.ring.return_value = OLD
-        client.call.return_value = dict(sha256="bad", size=4)
+        client.call.side_effect = [{"available_bytes": 4}, dict(sha256="bad", size=4)]
         with self.assertRaises(ValueError):
             ota.submit(client, b"test", 31, "B", "a"*64)
-        self.assertEqual(client.call.call_count, 1)
+        self.assertEqual(client.call.call_count, 2)
         self.assertTrue(client.call.call_args.args[0].startswith("files?"))
+
+    def test_short_or_unreported_space_never_uploads(self):
+        for space in (None, [], {}, {"available_bytes": 3}, {"available_bytes": -1},
+                      {"available_bytes": "4"}, {"available_bytes": True}, {"available_bytes": 4.0}):
+            with self.subTest(space=space):
+                client = Mock(agent="poco")
+                client.ring.return_value = OLD
+                client.call.return_value = space
+                reason = "need 4 bytes, 3 available" if space == {"available_bytes": 3} else "invalid"
+                with self.assertRaisesRegex(ValueError, reason):
+                    ota.submit(client, b"test", 31, "B", "a"*64)
+                client.call.assert_called_once_with("artifacts?limit=1")
+
+    def test_exact_space_allows_one_verified_upload_and_one_update(self):
+        client = Mock(agent="poco")
+        client.ring.return_value = OLD
+        art = dict(id="file", sha256="a"*64, size=4, metadata={"truncated": False})
+        client.call.side_effect = [{"available_bytes": 4}, art, "accepted"]
+        self.assertEqual(ota.submit(client, b"test", 31, "B", "a"*64), "accepted")
+        check, upload, operation = client.call.call_args_list
+        self.assertEqual(check.args, ("artifacts?limit=1",))
+        self.assertTrue(upload.args[0].startswith("files?"))
+        self.assertEqual(upload.args[1], b"test")
+        self.assertEqual(operation.args[0], "operations")
+        self.assertEqual(operation.args[1]["artifact_id"], "file")
+
+    def test_server_can_still_refuse_upload_after_space_check(self):
+        for code, error, reason in ((507, ValueError, "HTTP 507"), (403, urllib.error.HTTPError, "403")):
+            with self.subTest(code=code):
+                client = Mock(agent="poco")
+                client.ring.return_value = OLD
+                client.call.side_effect = [{"available_bytes": 8},
+                                           urllib.error.HTTPError("files", code, "refused", {}, None)]
+                with self.assertRaisesRegex(error, reason):
+                    ota.submit(client, b"test", 31, "B", "a"*64)
+                self.assertEqual(client.call.call_count, 2)
+                self.assertTrue(client.call.call_args.args[0].startswith("files?"))
 
     def test_bind_and_resume(self):
         client = Mock(agent="poco")

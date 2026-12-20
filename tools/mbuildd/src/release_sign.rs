@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const FORMAT: u32 = 1;
-const REQUEST_MAGIC: &[u8; 8] = b"MINDREQ1";
+const REQUEST_MAGIC: &[u8; 8] = b"MINDREQ2"; // the manifest line carries the first word and the memory, not the second (100005-KRN-0416)
 /// `2026-11-01T00:00:00Z` in Unix seconds, matching `TEST_KEYS_SINCE` in `scripts/release.py`.
 const TEST_KEYS_SINCE_UNIX: u64 = 1_793_491_200;
 

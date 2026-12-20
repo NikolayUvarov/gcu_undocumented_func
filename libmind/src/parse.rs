@@ -133,6 +133,18 @@ impl Session {
 
     /// The PID of the session's own parser; None when it uses the shared service.
     pub fn pid(&self) -> Option<u64> { self.pid }
+
+    /// Restarts the session's own `--session` helper after an idle exit (30 s without a request).
+    pub fn restart_own(&mut self) -> bool {
+        let Some(loader) = self.loader else { return false };
+        if self.pid.is_none() { return false; }
+        if let Some(pid) = self.pid.take() { end_own(self.endpoint, pid); }
+        let restarts = self.restarts + 1;
+        match Self::own(loader) {
+            Ok(next) => { *self = next; self.restarts = restarts; true }
+            Err(_) => false,
+        }
+    }
 }
 
 /// Ends a session's own parser: a message that is not a call, then this program's capability goes.
@@ -388,3 +400,400 @@ pub fn model_record(text: &[u8], index: u32, start: u32) -> Result<parse::Model,
     Ok(parse::Model { models: count as u32, id: Text::new(model.id.as_str()).unwrap_or_default(), entry_start: model.start as u32,
                       entry_length: (model.end - model.start) as u32, files: model.files as u32, page })
 }
+
+/// Zero-`alloc` WHATWG HTML5 tokenizer and tree builder (`parse.wit` 5.2, 261-NET-0119, 255-COM-0008).
+pub mod html_whatwg {
+    include!("html_whatwg.rs");
+}
+
+/// Extracts `Content-Type` `charset` (lower case) and `Set-Cookie` header line `index` (`0..cookies`, capped at 16)
+/// from a validated HTTP response head (`parse.wit` 5.2 `http-response-extra`).
+pub fn http_response_extra_record(head: &[u8], index: u16) -> Result<parse::HttpHeadExtra, http::Error> {
+    let parsed = http::parse_head(head)?;
+    let mut charset_buf = [0u8; 40];
+    let mut charset_len = 0usize;
+    let mut cookies = 0u16;
+    let mut chosen: Option<&str> = None;
+
+    for raw_line in head.split(|&b| b == b'\n').skip(1) {
+        let line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
+        let Some(colon) = line.iter().position(|&b| b == b':') else { continue };
+        let name = &line[..colon];
+        let val = core::str::from_utf8(&line[colon + 1..]).unwrap_or("").trim();
+        if name.eq_ignore_ascii_case(b"set-cookie") {
+            if !val.is_empty() && val.len() <= 2048 && cookies < 16 {
+                if cookies == index {
+                    chosen = Some(val);
+                }
+                cookies += 1;
+            }
+        } else if name.eq_ignore_ascii_case(b"content-type") {
+            for param in val.split(';').skip(1) {
+                if let Some((k, v)) = param.split_once('=') {
+                    if k.trim().eq_ignore_ascii_case("charset") {
+                        let cs = v.trim().trim_matches('"').trim();
+                        if !cs.is_empty() && cs.len() <= charset_buf.len() {
+                            for (dst, src) in charset_buf.iter_mut().zip(cs.bytes()) {
+                                *dst = src.to_ascii_lowercase();
+                            }
+                            charset_len = cs.len();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let charset_str = core::str::from_utf8(&charset_buf[..charset_len]).unwrap_or("");
+    Ok(parse::HttpHeadExtra {
+        response: to_response(&parsed),
+        cookies,
+        charset: Text::new(charset_str).unwrap_or_default(),
+        cookie: Text::new(chosen.unwrap_or("")).unwrap_or_default(),
+    })
+}
+
+/// Fills `out` with up to 32 pre-order DOM nodes from `start` (`parse.wit` 5.2 `html` / `html-session`).
+pub fn fill_html_page(arena: &html_whatwg::HtmlArena, start: u32, out: &mut parse::HtmlPage) {
+    *out = parse::HtmlPage::default();
+    out.nodes = arena.ordered_count as u32;
+    out.attrs = arena.ordered_attr_count as u32;
+    out.truncated = arena.truncated;
+    let from = (start as usize).min(arena.ordered_count);
+    let end = (from + 32).min(arena.ordered_count);
+    for rank in from..end {
+        let raw_id = arena.order[rank];
+        let n = &arena.nodes[raw_id as usize];
+        let kind = match n.kind {
+            html_whatwg::DomKind::Document => parse::HtmlKind::Document,
+            html_whatwg::DomKind::Doctype => parse::HtmlKind::Doctype,
+            html_whatwg::DomKind::Element => parse::HtmlKind::Element,
+            html_whatwg::DomKind::Text => parse::HtmlKind::Text,
+            html_whatwg::DomKind::Comment => parse::HtmlKind::Comment,
+            html_whatwg::DomKind::Fragment => parse::HtmlKind::Fragment,
+        };
+        let ns = match n.ns {
+            html_whatwg::DomNs::Html => parse::HtmlNs::Html,
+            html_whatwg::DomNs::Svg => parse::HtmlNs::Svg,
+            html_whatwg::DomNs::MathMl => parse::HtmlNs::Mathml,
+        };
+        let parent_rank = if n.parent == html_whatwg::NONE_ID {
+            u16::MAX
+        } else {
+            arena.rank_of[n.parent as usize]
+        };
+        let tag_full = arena.node_name(raw_id);
+        let tag_piece = html_whatwg::utf8_piece(tag_full, 0, 64).unwrap_or("");
+        let txt_full = arena.node_text(raw_id);
+        let txt_piece = html_whatwg::utf8_piece(txt_full, 0, 192).unwrap_or("");
+        out.page.push(parse::HtmlNode {
+            kind,
+            ns,
+            flags: n.flags,
+            parent: parent_rank,
+            tag: Text::new(tag_piece).unwrap_or_default(),
+            attr_count: n.attr_count,
+            first_attr: arena.first_ordered_attr[rank],
+            text_len: txt_full.len() as u32,
+            text: Text::new(txt_piece).unwrap_or_default(),
+        });
+    }
+}
+
+/// Fills `out` with up to 32 attributes in pre-order node order from `start` (`parse.wit` 5.2 `html-attrs` / `html-session-attrs`).
+pub fn fill_html_attr_page(arena: &html_whatwg::HtmlArena, start: u32, out: &mut parse::HtmlAttrPage) {
+    *out = parse::HtmlAttrPage::default();
+    out.attrs = arena.ordered_attr_count as u32;
+    let from = (start as usize).min(arena.ordered_attr_count);
+    let end = (from + 32).min(arena.ordered_attr_count);
+    for idx in from..end {
+        let raw_attr_idx = arena.ordered_attrs[idx] as usize;
+        let a = &arena.attrs[raw_attr_idx];
+        let owner_rank = if (a.owner as usize) < arena.node_count {
+            arena.rank_of[a.owner as usize]
+        } else {
+            u16::MAX
+        };
+        let name_full = arena.slice(a.name_off, a.name_len as u32);
+        let name_piece = html_whatwg::utf8_piece(name_full, 0, 64).unwrap_or("");
+        let val_full = arena.slice(a.val_off, a.val_len);
+        let val_piece = html_whatwg::utf8_piece(val_full, 0, 192).unwrap_or("");
+        out.page.push(parse::HtmlAttr {
+            node: owner_rank,
+            name: Text::new(name_piece).unwrap_or_default(),
+            value_len: val_full.len() as u32,
+            value: Text::new(val_piece).unwrap_or_default(),
+        });
+    }
+}
+
+/// Reads a UTF-8 piece (at most 1024 bytes, cut at a character boundary) from `offset` of pre-order node `index`'s
+/// text/comment (`is_attr == false`) or pre-order attribute `index`'s value (`is_attr == true`).
+pub fn html_piece_record(
+    arena: &html_whatwg::HtmlArena,
+    is_attr: bool,
+    index: u32,
+    offset: u32,
+) -> Option<parse::HtmlPiece> {
+    let full = if is_attr {
+        let ord_idx = index as usize;
+        if ord_idx >= arena.ordered_attr_count {
+            return None;
+        }
+        let raw_attr = &arena.attrs[arena.ordered_attrs[ord_idx] as usize];
+        arena.slice(raw_attr.val_off, raw_attr.val_len)
+    } else {
+        let rank = index as usize;
+        if rank >= arena.ordered_count {
+            return None;
+        }
+        let raw_id = arena.order[rank];
+        arena.node_text(raw_id)
+    };
+    let piece = html_whatwg::utf8_piece(full, offset as usize, 1024)?;
+    Some(parse::HtmlPiece {
+        length: full.len() as u32,
+        piece: Text::new(piece)?,
+    })
+}
+
+#[cfg(feature = "alloc")]
+mod html_client {
+    use super::*;
+    use crate::html::{whatwg, DomAttr, DomNode, ParsedDom};
+    use alloc::string::String;
+    use alloc::vec::Vec;
+
+    const HTML_CHUNK_MAX: usize = 60_000;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum HtmlIpcError {
+        Service,
+        Malformed,
+    }
+
+    #[inline(never)]
+    fn ipc_head_extra(ep: Endpoint, raw_head: &[u8], idx: u16) -> Result<parse::HttpHeadExtra, http::Error> {
+        match parse::http_response_extra(ep, raw_head, idx) {
+            Ok(Ok(extra)) => Ok(extra),
+            Ok(Err(parse::Error::Malformed)) => Err(http::Error::Head),
+            Err(_) => Err(http::Error::Parser),
+        }
+    }
+
+    #[inline(never)]
+    fn fetch_node_page(
+        ep: Endpoint,
+        stateless_slice: Option<&[u8]>,
+        start: u32,
+        nodes: &mut Vec<DomNode>,
+    ) -> Result<(u32, u32, bool, u32), HtmlIpcError> {
+        let reply = match stateless_slice {
+            None => parse::html_session(ep, start),
+            Some(page_bytes) => parse::html(ep, page_bytes, start),
+        };
+        let page = match reply {
+            Ok(Ok(p)) => p,
+            Ok(Err(_)) => return Err(HtmlIpcError::Malformed),
+            Err(_) => return Err(HtmlIpcError::Service),
+        };
+        let got = page.page.as_slice().len() as u32;
+        for (rel, n) in page.page.as_slice().iter().enumerate() {
+            let rank = start + rel as u32;
+            let kind = match n.kind {
+                parse::HtmlKind::Document => whatwg::DomKind::Document,
+                parse::HtmlKind::Doctype => whatwg::DomKind::Doctype,
+                parse::HtmlKind::Element => whatwg::DomKind::Element,
+                parse::HtmlKind::Text => whatwg::DomKind::Text,
+                parse::HtmlKind::Comment => whatwg::DomKind::Comment,
+                parse::HtmlKind::Fragment => whatwg::DomKind::Fragment,
+            };
+            let ns = match n.ns {
+                parse::HtmlNs::Html => whatwg::DomNs::Html,
+                parse::HtmlNs::Svg => whatwg::DomNs::Svg,
+                parse::HtmlNs::Mathml => whatwg::DomNs::MathMl,
+            };
+            let mut text = String::from(n.text.as_str());
+            if (n.text_len as usize) > text.len() {
+                fetch_full_string(ep, stateless_slice, false, rank, n.text_len, &mut text)?;
+            }
+            nodes.push(DomNode {
+                kind,
+                ns,
+                flags: n.flags,
+                parent: (n.parent != u16::MAX).then_some(n.parent as usize),
+                children: Vec::new(),
+                tag: String::from(n.tag.as_str()),
+                attrs: Vec::with_capacity(n.attr_count as usize),
+                text,
+            });
+        }
+        Ok((page.nodes, page.attrs, page.truncated, got))
+    }
+
+    #[inline(never)]
+    fn fetch_attr_page(
+        ep: Endpoint,
+        stateless_slice: Option<&[u8]>,
+        start: u32,
+        nodes: &mut [DomNode],
+    ) -> Result<(u32, u32), HtmlIpcError> {
+        let reply = match stateless_slice {
+            None => parse::html_session_attrs(ep, start),
+            Some(page_bytes) => parse::html_attrs(ep, page_bytes, start),
+        };
+        let page = match reply {
+            Ok(Ok(p)) => p,
+            Ok(Err(_)) => return Err(HtmlIpcError::Malformed),
+            Err(_) => return Err(HtmlIpcError::Service),
+        };
+        let got = page.page.as_slice().len() as u32;
+        for (rel, a) in page.page.as_slice().iter().enumerate() {
+            let attr_idx = start + rel as u32;
+            let mut val = String::from(a.value.as_str());
+            if (a.value_len as usize) > val.len() {
+                fetch_full_string(ep, stateless_slice, true, attr_idx, a.value_len, &mut val)?;
+            }
+            if let Some(owner) = nodes.get_mut(a.node as usize) {
+                owner.attrs.push(DomAttr {
+                    name: String::from(a.name.as_str()),
+                    value: val,
+                });
+            }
+        }
+        Ok((page.attrs, got))
+    }
+
+    #[inline(never)]
+    fn fetch_full_string(
+        ep: Endpoint,
+        stateless_slice: Option<&[u8]>,
+        is_attr: bool,
+        index: u32,
+        expected_len: u32,
+        out: &mut String,
+    ) -> Result<(), HtmlIpcError> {
+        while (out.len() as u32) < expected_len {
+            let off = out.len() as u32;
+            let reply = match stateless_slice {
+                None => parse::html_session_piece(ep, is_attr, index, off),
+                Some(page_bytes) => parse::html_piece(ep, page_bytes, is_attr, index, off),
+            };
+            let piece = match reply {
+                Ok(Ok(p)) => p,
+                Ok(Err(_)) => return Err(HtmlIpcError::Malformed),
+                Err(_) => return Err(HtmlIpcError::Service),
+            };
+            if piece.piece.as_str().is_empty() {
+                break;
+            }
+            out.push_str(piece.piece.as_str());
+        }
+        Ok(())
+    }
+
+    impl Session {
+        /// Parses an HTTP response head AND extracts `Content-Type` `charset` + `Set-Cookie` lines strictly inside
+        /// the isolated `parse` process (`MC-11.11`), restarting an idle `--session` helper automatically if needed.
+        pub fn head_with_extras(
+            &mut self,
+            raw_head: &[u8],
+        ) -> Result<(Head, Option<String>, Vec<String>), http::Error> {
+            let first = match ipc_head_extra(self.endpoint, raw_head, 0) {
+                Err(http::Error::Parser) if self.restart_own() => ipc_head_extra(self.endpoint, raw_head, 0)?,
+                other => other?,
+            };
+            let parsed_head = from_response(&first.response).ok_or(http::Error::Head)?;
+            let charset = (!first.charset.as_str().is_empty()).then(|| String::from(first.charset.as_str()));
+            let mut cookies = Vec::with_capacity(first.cookies as usize);
+            if first.cookies > 0 && !first.cookie.as_str().is_empty() {
+                cookies.push(String::from(first.cookie.as_str()));
+            }
+            for idx in 1..first.cookies {
+                let next = ipc_head_extra(self.endpoint, raw_head, idx)?;
+                if !next.cookie.as_str().is_empty() {
+                    cookies.push(String::from(next.cookie.as_str()));
+                }
+            }
+            Ok((parsed_head, charset, cookies))
+        }
+
+        /// Runs the WHATWG HTML5 tokenizer and tree builder strictly inside the isolated `parse` process (`MC-11.11`),
+        /// returning the constructed `ParsedDom` tree without parsing raw HTML bytes in the caller.
+        pub fn parse_html(&mut self, body: &[u8]) -> Result<ParsedDom, HtmlIpcError> {
+            if self.pid.is_some() {
+                for attempt in 0..2 {
+                    match self.parse_html_streaming(body) {
+                        Ok(dom) => return Ok(dom),
+                        Err(HtmlIpcError::Service) if attempt == 0 && self.restart_own() => continue,
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+            self.parse_html_stateless(body)
+        }
+
+        fn parse_html_streaming(&self, body: &[u8]) -> Result<ParsedDom, HtmlIpcError> {
+            let ep = self.endpoint;
+            if body.is_empty() {
+                match parse::html_load(ep, true, false, &[]) {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(_)) => return Err(HtmlIpcError::Malformed),
+                    Err(_) => return Err(HtmlIpcError::Service),
+                }
+            } else {
+                let mut off = 0usize;
+                while off < body.len() {
+                    let end = (off + HTML_CHUNK_MAX).min(body.len());
+                    let clear = off == 0;
+                    let more = end < body.len();
+                    match parse::html_load(ep, clear, more, &body[off..end]) {
+                        Ok(Ok(_)) => {}
+                        Ok(Err(_)) => return Err(HtmlIpcError::Malformed),
+                        Err(_) => return Err(HtmlIpcError::Service),
+                    }
+                    off = end;
+                }
+            }
+            Self::collect_dom(ep, None, false)
+        }
+
+        fn parse_html_stateless(&self, body: &[u8]) -> Result<ParsedDom, HtmlIpcError> {
+            let truncated = body.len() > HTML_CHUNK_MAX;
+            let slice = &body[..body.len().min(HTML_CHUNK_MAX)];
+            Self::collect_dom(self.endpoint, Some(slice), truncated)
+        }
+
+        fn collect_dom(
+            ep: Endpoint,
+            stateless_slice: Option<&[u8]>,
+            extra_truncated: bool,
+        ) -> Result<ParsedDom, HtmlIpcError> {
+            let mut nodes = Vec::new();
+            let mut start = 0u32;
+            let mut total_attrs;
+            let mut truncated = extra_truncated;
+            loop {
+                let (total_nodes, attrs_cnt, trunc, got) = fetch_node_page(ep, stateless_slice, start, &mut nodes)?;
+                total_attrs = attrs_cnt;
+                truncated |= trunc;
+                start += got;
+                if start >= total_nodes || got == 0 {
+                    break;
+                }
+            }
+            let mut attr_start = 0u32;
+            while attr_start < total_attrs {
+                let (reported_attrs, got) = fetch_attr_page(ep, stateless_slice, attr_start, &mut nodes)?;
+                if got == 0 || attr_start + got >= reported_attrs {
+                    break;
+                }
+                attr_start += got;
+            }
+            Ok(ParsedDom::from_flat(nodes, truncated))
+        }
+    }
+}
+
+#[cfg(feature = "alloc")]
+pub use html_client::HtmlIpcError;

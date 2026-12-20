@@ -17,7 +17,7 @@ MOB's request (`KRN/2026-12-16T1230Z-MOB-a733-audio-twi7-and-i2s4-in-init.md`, f
    - pins PJ22 and PJ23, function 6, pull-up.
    - One badge, 0x10, read and write, held by `audio_gw` alone.
 2. **I2S4's page** (0x02536000) lent to `audio_gw` as an A733 back end, selected by the board's node, as the H5's codec is.
-   - Polled at first: no line (205-KRN-0398) and no DMA.
+   - Polled at first: no DMA. A line above SPI 15 can be lent since round 246 ([205-KRN-0398](../issues-done/205-KRN-0398-a-nodes-line-above-spi-15-lent-on-aarch64.done)), through `PLATFORM_NODE_IRQ`. It is not yet shown on the A733.
 3. **Clocks and pins** by init's masked writes, each read back, before the page is lent:
    - the I2S4 module clock at CCU +0x1240;
    - its bus gate and reset at +0x124C;
@@ -36,4 +36,4 @@ MOB's request (`KRN/2026-12-16T1230Z-MOB-a733-audio-twi7-and-i2s4-in-init.md`, f
 
 - 205-DRV-0156: the back end and the codec.
 - [205-KRN-0389](205-KRN-0389-the-a733s-pmic-read-only-on-s-twi0.md): the second `sunxi_i2c` instance.
-- [205-KRN-0398](205-KRN-0398-a-nodes-line-above-spi-15-lent-on-aarch64.md): the lines above SPI 15.
+- [205-KRN-0398](../issues-done/205-KRN-0398-a-nodes-line-above-spi-15-lent-on-aarch64.done): the lines above SPI 15, in `main` since round 246.

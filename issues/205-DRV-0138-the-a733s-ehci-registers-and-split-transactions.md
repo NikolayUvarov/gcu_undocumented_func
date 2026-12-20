@@ -147,4 +147,4 @@ through this hub is a [separate request](requests-DRV.md#ch340-on-ehci-pipes-and
 
 ## Related
 
-[205-KRN-0343](205-KRN-0343-a733s-usb-controllers-in-init.md), [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md), [205-DRV-0136](../issues-done/205-DRV-0136-usb-host-starts-the-a733s-dwc3-as-an-xhci-host.done), [211-DRV-0004](211-DRV-0004-ehci.md), [211-DRV-0017](211-DRV-0017-usb-input-delayed-by-hub-polling.md), [100004-DRV-0067](100004-DRV-0067-usb-host-on-allwinner-ehci-and-ohci.md).
+[205-KRN-0343](205-KRN-0343-a733s-usb-controllers-in-init.md), [205-PRT-0021](205-PRT-0021-orange-pi-4-pro-the-boot-contract.md), [205-MOB-0023](205-MOB-0023-a733-boot-and-device-baseline.md), [205-DRV-0136](../issues-done/205-DRV-0136-usb-host-starts-the-a733s-dwc3-as-an-xhci-host.done), [211-DRV-0004](211-DRV-0004-ehci.md), [211-DRV-0017](211-DRV-0017-usb-input-delayed-by-hub-polling.md), [100004-DRV-0067](../issues-done/100004-DRV-0067-usb-host-on-allwinner-ehci-and-ohci.done).

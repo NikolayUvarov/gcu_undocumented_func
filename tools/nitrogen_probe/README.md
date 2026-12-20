@@ -1,0 +1,118 @@
+# Mi Max 3 RAM timer (100005-MOB-0083)
+
+A narrow test of the AArch64 entry path on Xiaomi **nitrogen**. See the
+[board evidence](../../docs/boards/xiaomi-mi-max3.md) for the exact MIUI
+release, addresses and limits. The [Android companion](once/README.md) can confirm one operation for a connected PC.
+
+Build with Python 3, GNU binutils for aarch64-linux-gnu and dtc. The tests
+also need fdtget and qemu-system-aarch64.
+
+```sh
+python3 tools/nitrogen_probe/build.py --out /tmp/nitrogen-new
+python3 tools/nitrogen_probe/test_timer.py
+```
+
+The two v0 boot images contain an arm64 Image, an original minimal device
+tree with the nitrogen selection IDs, and an empty compressed initramfs.
+There is no Xiaomi binary, signature, Android code, display driver, SD or
+eMMC command. Never install either timer to a partition. It resets on each
+invocation. The stock boot path must remain intact.
+
+Each Image checks the alignment, magic and size range of the tree passed
+in x0. With a plausible header and a nonzero counter frequency it waits
+3 or 9 seconds on CNTVCT, then requests PSCI SYSTEM_RESET over SMC.
+An invalid header or zero frequency skips the wait. The entry contract
+must provide readable memory and a running counter. A stalled counter,
+invalid address or unavailable firmware call can require a manual restart.
+
+The emulator supplies a virt tree and starts the raw Image. The host
+checks the Android wrapper, board identifiers and trailer separately.
+Neither check runs Xiaomi ABL. On hardware, record the exact product,
+hub path, USB disconnect, camera timestamps, subsequent Android boot
+and any refusal for each one-time RAM trial. A reproducible six-second
+difference is evidence for the timer path. A reset on its own is ambiguous.
+Test removable storage separately after establishing a return path.
+
+## Optional SDC2 clock observation
+
+`python3 tools/nitrogen_probe/build.py --sdc2-clocks --out /tmp/nitrogen-clock`
+builds a separate Mi Max 3 image. Use only on the identified handset by
+temporary RAM download, with the owner's backup checked. There is no
+flash step. This image reads the two SDCC2 clock branch registers on
+the GCC twice. It makes no clock writes and touches neither SD host.
+A synchronous fault or a stopped timer could still require manual reset.
+
+| Stable AHB enable, off | Stable APPS enable, off | Programmed wait |
+|---|---|---|
+| 0, 1 | 0, 1 | 3 s |
+| 1, 0 | 0, 1 | 9 s |
+| 0, 1 | 1, 0 | 15 s |
+| 1, 0 | 1, 0 | 21 s |
+
+Any change between the two snapshots, or any other enable/off pair,
+requests reset without the programmed wait. The same is true for the
+timer's early rejection paths. A delay includes bootloader overhead.
+Compare camera timestamps to the two constant probes on the same
+device and USB path. A missing, ambiguous or intermediate sample is
+inconclusive. Even both branches active would not establish card power,
+SDHCI state or an actual sector read. The QEMU cases use synthetic
+register words in guest RAM. They exercise delay selection only.
+
+## Temporary SDCC2 host observation
+
+Build with `--sdc2-host` instead of `--sdc2-clocks`. This standalone
+diagnostic is specific to the identified nitrogen handset and the
+two SDCC2 gates in its GCC. Use only as a temporary RAM boot. It
+requires two identical samples with both gates disabled and halted,
+then enables AHB and APPS in order, polling at most 4096 times at
+each step. Only the two GCC gates are written. No change to clock
+rates, reset, pads, regulator configuration or storage is requested.
+
+After both enables read back with CLK_OFF clear, sample CAPABILITIES,
+PRESENT_STATE and POWER_CONTROL twice. Release the acquired gates in
+reverse order before the timer. The delays start after sampling.
+A synchronous fault can prevent cleanup and require a manual reset.
+
+| Seconds | Interpretation |
+|---|---|
+| 0 | Early rejection or failure to verify restoration |
+| 6 | Initial gate state unsuitable, no write |
+| 12 | At least one enable did not complete |
+| 18 | Host data unstable, implausible or busy |
+| 24 | Stable idle host, power request clear |
+| 30 | Stable idle host, power request set |
+
+The power request is the host bit, not a PMIC reading. Card presence
+is a separate GPIO on this board. This program never sends a command.
+An ambiguous timing result is inconclusive. See the board note for
+controller addresses, source references and live results.
+
+Run `python3 check_host.py` with Python bindings for Unicorn 2 and
+GNU AArch64 binutils. This additional test starts at the first host
+instruction and stops before the timer. It checks the actual binary
+against simulated register transitions, including refusal, stuck
+branches, changing host state and failure to halt. It does not model
+the interconnect, regulator voltages or signals on the board.
+
+## SDCC2 pad and GPIO observation
+
+Build with `--sdc2-pads`. Use only as a temporary RAM trial on nitrogen.
+The six reads cover GPIO54 configuration, GPIO54 I/O and the SDC2 pad
+word twice. No clocks, pads, controllers or storage are written. A
+faulting interconnect can still require a manual restart. See the
+[board record](../../docs/boards/xiaomi-mi-max3.md) for the map and masks.
+
+| Seconds | Observation |
+|---|---|
+| 0 | Early rejection, changing samples or an all-ones register |
+| 6 | GPIO54 mux or output enable prevents interpreting the input |
+| 12 or 18 | Sleep pad fields with GPIO54 low or high |
+| 24 or 30 | Active pad fields with GPIO54 low or high |
+| 36 or 42 | Other pad fields with GPIO54 low or high |
+
+These are matches to device tree requests. A low level without a
+comparison on an empty socket cannot establish card presence.
+None of the results measure the external supplies. A zero read can
+also indicate inaccessible hardware. Test with `python3 check_host.py`
+before hardware use. In the register model all writes and accesses
+outside those three words fail the pad test.

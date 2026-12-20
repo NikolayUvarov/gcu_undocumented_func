@@ -91,6 +91,9 @@ mod hw {
     // with Linux's fixed ones (PLLPHBYCTRL 0, MSM_CTRL's feedback clock, the clock termination override).
     pub const PHY_148: [(u8, u16); 9] = [(0x06, 0x0051), (0x15, 0x0003), (0x10, 0x0019), (0x13, 0x0000), (0x17, 0x0006),
                                          (0x19, 0x0004), (0x09, 0x8019), (0x0E, 0x0290), (0x05, 0x8000)];
+    // And to 297 MHz, Linux v6.12's sun50i_h6 rows (100004-DRV-0148).
+    pub const PHY_297: [(u8, u16); 9] = [(0x06, 0x0040), (0x15, 0x0003), (0x10, 0x0019), (0x13, 0x0000), (0x17, 0x0006),
+                                         (0x19, 0x0005), (0x09, 0x8039), (0x0E, 0x01AB), (0x05, 0x8000)];
     // DE33 (offsets from 0x01000000).
     pub const DE_CLK_RESET: usize = 0x8000;
     pub const DE_CLK_MOD: usize = 0x8004;
@@ -148,10 +151,10 @@ impl Model {
     }
     fn word(&self, block: Block, offset: usize) -> u32 { *self.words.get(&(block, offset)).unwrap_or(&0) }
     fn byte(&self, offset: usize) -> u8 { self.bytes[offset] }
-    // The PHY locks when powered out of its low-power state, set to the H616's 148.5 MHz values since its last reset,
-    // after lock_after_us.
+    // The PHY locks when powered out of its low-power state, set to the H616's 148.5 MHz (or 297 MHz) values since its
+    // last reset, after lock_after_us.
     fn locked(&self) -> bool {
-        let set = hw::PHY_148.iter().all(|(r, v)| self.phy.get(r) == Some(v));
+        let set = [&hw::PHY_148, &hw::PHY_297].iter().any(|row| row.iter().all(|(r, v)| self.phy.get(r) == Some(v)));
         match (self.powered_at, self.lock_after_us) { (Some(at), Some(after)) => set && self.now >= at + after, _ => false }
     }
     // The index of the first logged event that matches.
@@ -223,6 +226,9 @@ const UHD_60: Timing = Timing { pixel_khz: 594_000, h_active: 3840, h_front: 176
 // VESA DMT 1280x1024 at 60 Hz: 108 MHz.
 const SXGA_60: Timing = Timing { pixel_khz: 108_000, h_active: 1280, h_front: 48, h_sync: 112, h_back: 248,
     v_active: 1024, v_front: 1, v_sync: 3, v_back: 38, h_sync_positive: true, v_sync_positive: true, interlaced: false };
+// CVT-RB's 2560x1440 at 59.951 Hz, 241.5 MHz: the Lenovo P24h-10's preferred timing (100004-DRV-0148).
+const QHD_60: Timing = Timing { pixel_khz: 241_500, h_active: 2560, h_front: 48, h_sync: 32, h_back: 80,
+    v_active: 1440, v_front: 3, v_sync: 5, v_back: 33, h_sync_positive: true, v_sync_positive: false, interlaced: false };
 // CVT's 1920x1080 at 59.94 Hz, 148.352 MHz (the NTSC rate).
 const FHD_5994: Timing = Timing { pixel_khz: 148_350, ..CEA_1080P60 };
 
@@ -395,6 +401,13 @@ fn modes_at_the_clock_init_made() {
     assert_eq!(choose(None, &mode::Limits { screen: Some((1280, 720)), ..FHD_LIMITS }), None);
     assert_eq!(choose(None, &mode::Limits { region_bytes: 8_294_399, ..FHD_LIMITS }), None, "a first screen larger than its region");
     assert_eq!(choose(None, &mode::Limits { clock_khz: 74_250, ..FHD_LIMITS }), None);
+    // A 2560x1440 monitor (100004-DRV-0148): at 148.5 MHz in a 1080p screen its listed 1080p60; at the 241.5 MHz init
+    // would make, in a 2560x1440 screen of 16 MiB, its own mode; in the 8 MiB region, nothing.
+    let qhd = edid(b"P24h-10\n", &[QHD_60], &[16]);
+    assert_eq!(choose(Some(&qhd), &FHD_LIMITS), Some((CEA_1080P60, Cea1080p60)));
+    let qhd_limits = mode::Limits { clock_khz: 241_500, screen: Some((2560, 1440)), region_bytes: 16 << 20 };
+    assert_eq!(choose(Some(&qhd), &qhd_limits), Some((QHD_60, Preferred)));
+    assert_eq!(choose(Some(&qhd), &mode::Limits { region_bytes: 8 << 20, ..qhd_limits }), None);
     // Above the PHY's settings: nothing, whatever the monitor lists.
     assert_eq!(choose(Some(&edid(b"4K\n", &[UHD_60], &[])), &mode::Limits { clock_khz: 594_000, screen: None, region_bytes: 64 << 20 }), None);
 }
@@ -544,7 +557,7 @@ fn light_waits_for_the_phy_lock_and_stops_without_it() {
     let mut m = Model::new(Some(fhd_monitor()));
     pipeline::start(&mut m).unwrap();
     let before = m.log.len();
-    assert_eq!(pipeline::light(&mut m, &CEA_1080P60, 297_000, SCANOUT), Err(Fault::PhyClock(297_000)));
+    assert_eq!(pipeline::light(&mut m, &CEA_1080P60, 594_000, SCANOUT), Err(Fault::PhyClock(594_000)));
     assert_eq!(m.log.len(), before);
 }
 
@@ -560,6 +573,19 @@ fn dark_powers_the_phy_down_and_stops_the_tcon_and_the_plane() {
     m.monitor = Some(fhd_monitor());
     assert!(pipeline::light(&mut m, &CEA_1080P60, 148_500, SCANOUT).is_ok());
     assert_eq!(m.word(Block::TconTv, hw::TV1_CTL) >> 31, 1);
+}
+
+#[test]
+fn the_phy_s_settings_go_to_297_mhz_for_a_2560x1440_monitor() {
+    // Linux v6.12's sun50i_h6 rows for 148.5 to 297 MHz (100004-DRV-0148); 148.5 MHz keeps phase 1's row.
+    let qhd = hdmi::phy_setting(241_500).expect("a setting for 241.5 MHz");
+    assert_eq!((qhd.max_khz, qhd.cpce, qhd.gmp, qhd.curr, qhd.symbol, qhd.term, qhd.vlev), (297_000, 0x0040, 0x0003, 0x0019, 0x8039, 0x0005, 0x01AB));
+    assert_eq!(hdmi::phy_setting(148_500).unwrap().max_khz, 148_500);
+    assert_eq!(hdmi::phy_setting(297_001), None);
+    let mut m = Model::new(Some(fhd_monitor()));
+    pipeline::start(&mut m).unwrap();
+    let lit = pipeline::light(&mut m, &QHD_60, 241_500, SCANOUT);
+    assert!(lit.is_ok(), "2560x1440 lights at 241.5 MHz: {:?}", lit);
 }
 
 #[test]

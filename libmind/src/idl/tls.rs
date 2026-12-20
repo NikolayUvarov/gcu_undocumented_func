@@ -19,7 +19,8 @@
 //! `BADGE_TLS_LISTEN` (750-NET-0124, the Effector agent's) may listen and is still refused `client-certificate`. No server
 //! call waits for a peer, so a slow one holds up no other session: a handshake goes on as `served`, `send` and
 //! `receive` are called, and one not done within 10 s of its accept fails. TLS 1.3 alone, no resumption, no client
-//! certificate asked for. The service holds 16 sessions, 8 of one client.
+//! certificate asked for. The service holds 48 sessions, 12 reserved for boot services and the operator (20 of one
+//! application client, 24 of a boot service; 264-NET-0118, MC-5.2; 16 and 8 before).
 //!
 //! 1.4 (111-NET-0073) adds what NTS-KE (RFC 8915) needs: `connect-alpn`, a client session that offers one application
 //! protocol (RFC 7301) and is refused when the server does not agree on it, and `export`, the keying material RFC 8446
@@ -269,8 +270,8 @@ pub fn listen(endpoint: Endpoint, session: u32, port: u16, backlog: u8) -> Resul
 }
 
 /// The oldest connection the listening session holds, as a new session of the same client whose handshake as the
-/// server has started (1.3). It waits for no peer: `again` when no connection waits; `limit` when the client holds
-/// 8 sessions or the service 16, the connection left waiting.
+/// server has started (1.3). It waits for no peer: `again` when no connection waits; `limit` when the client or pool
+/// is at its session bound, the connection left waiting.
 pub fn accept(endpoint: Endpoint, listener: u32) -> Result<core::result::Result<Accepted, Error>> {
     let mut buffer = wire::Wiped(Pages::new(4096).ok_or(SysError::NoMemory)?);
     let length = {

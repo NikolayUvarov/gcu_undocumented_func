@@ -26,6 +26,7 @@ MOB's request of 2026-12-09, for [178-MOB-0024](178-MOB-0024-a733-npu-native-pat
 - [ ] The DMA contract is decided and written in `docs/profile`, with the TCB it adds; no isolation is claimed without a test on the board.
 - [ ] The NPU's driver receives only its registers, its interrupt and its pool; a test shows a grant outside them refused.
 - [ ] The pool is reclaimed when the driver ends (a test on the board).
+- [ ] On the A733, SPI 65 is lent to `a733_npu`, which waits on it instead of polling, and a job's end is seen as an interrupt: MOB's board run on a branch with `main` of round 246 or later, recorded with its build. (Moved from [205-KRN-0398](../issues-done/205-KRN-0398-a-nodes-line-above-spi-15-lent-on-aarch64.done), criterion 3, on 2026-12-19.)
 
 ## Progress
 
@@ -39,7 +40,7 @@ MOB's request of 2026-12-09, for [178-MOB-0024](178-MOB-0024-a733-npu-native-pat
 - **Part B**, init's grants to `a733_npu` with `npu-job`, on the bench branch at 1b82ded1d, de68d0af5 and 823e40e05.
   - **Reviewed by KRN and accepted in shape. Delegated to MOB**, as 205-KRN-0352 was; MOB makes it and lands it with the service.
   - **Its DMA contract is (b) of the plan:** a bounded pool of 20 KiB below 4 GiB that the kernel owns. The NPU runs with its MMU off, so the addresses in its command stream are physical, and `a733_npu` can make the NPU reach any memory. With `npu-job`, `a733_npu` is therefore in the TCB for memory, and `docs/profile` says so in the same commit; no isolation is claimed.
-  - **SPI 65 cannot be lent yet:** a node's line above SPI 15 is [205-KRN-0398](205-KRN-0398-a-nodes-line-above-spi-15-lent-on-aarch64.md). Until then the service polls, and init lends no line.
+  - **SPI 65 could not be lent then:** a node's line above SPI 15 is [205-KRN-0398](../issues-done/205-KRN-0398-a-nodes-line-above-spi-15-lent-on-aarch64.done). **Since round 246 (2026-12-17) the kernel in `main` lends it.** The bench branch was cut before that, so its build still polls. Once `main` is merged there, init's `PLATFORM_NODE_IRQ` for the NPU's node gives the line, and the service waits on it (the last criterion above).
 - **The first job** ran on the board, polled, at 11:41 UTC on 823e40e05:
   - it reached its event within 2.4 ms;
   - a command stream that does not end was reset at its 20 ms deadline;

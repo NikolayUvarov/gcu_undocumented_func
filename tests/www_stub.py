@@ -221,14 +221,46 @@ def make_handler(state: WebState, is_https: bool):
                 self._send(200, DOWNLOAD_BYTES, content_type="application/octet-stream")
                 return
 
+            if path == "/large-head":
+                csp = "default-src 'none'; " + " ".join(f"https://cdn{i}.wikimedia.example" for i in range(280))
+                html = b"<!DOCTYPE html><html><head><title>Large CSP Head</title></head><body><p>LargeHeadOK</p></body></html>"
+                self._send(200, html, extra_headers=[("Content-Security-Policy", csp)])
+                return
+
+            if path == "/upload-form":
+                html = (
+                    "<!DOCTYPE html><html><head><title>Multipart Upload</title></head>"
+                    "<body><h1>Upload File</h1>"
+                    "<form action=\"/upload-post\" method=\"POST\" enctype=\"multipart/form-data\">"
+                    "<input type=\"text\" name=\"note\" value=\"draft\">"
+                    "<input type=\"file\" name=\"doc\">"
+                    "<button type=\"submit\" name=\"up\" value=\"Upload\">Upload</button>"
+                    "</form></body></html>"
+                )
+                self._send(200, html.encode("utf-8"))
+                return
+
             self._send(404, b"<!DOCTYPE html><html><body><h1>404 Missing Document</h1></body></html>")
 
         def do_POST(self):
             cookie_hdr = self.headers.get("Cookie", "")
             auth_hdr = self.headers.get("Authorization", "")
+            ctype = self.headers.get("Content-Type", "")
             state.record_request(scheme, "POST", self.path, cookie_hdr, auth_hdr)
             length = int(self.headers.get("Content-Length", "0"))
-            raw_body = self.rfile.read(length).decode("utf-8", errors="replace")
+            raw_bytes = self.rfile.read(length)
+            raw_body = raw_bytes.decode("utf-8", errors="replace")
+
+            if self.path == "/upload-post" and "multipart/form-data" in ctype:
+                has_note = "name=\"note\"" in raw_body and "bundle42" in raw_body
+                has_file = "filename=\"dl.bin\"" in raw_body and DOWNLOAD_BYTES in raw_bytes
+                html = (
+                    "<!DOCTYPE html><html><head><title>Upload Result</title></head>"
+                    f"<body><h1>Upload Verified</h1><p>MultipartNote: {has_note} | MultipartFileExact: {has_file}</p></body></html>"
+                )
+                self._send(200, html.encode("utf-8"))
+                return
+
             fields = dict(urllib.parse.parse_qsl(raw_body))
 
             if self.path == "/submit":

@@ -233,7 +233,7 @@ impl Ehci {
         self.mmio.write32(at, self.mmio.read32(at) & !(0x2A | 4 | 1 << 8));
         let mmio = &self.mmio;
         if !wait(|| mmio.read32(at) & 1 << 8 == 0) { return Root::Nothing; }
-        mind::time::sleep(5);
+        mind::time::sleep(10); // reset recovery, TRSTRCY (USB 2.0 7.1.7.5), before the first request (100004-DRV-0149)
         let value = self.mmio.read32(at);
         if value & 1 == 0 { Root::Nothing } else if value & 4 == 0 { Root::Full } else { Root::High }
     }

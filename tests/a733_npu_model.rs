@@ -13,17 +13,17 @@ fn conv_stream(c: &job::Conv) -> Vec<u8> {
     buf.truncate(n);
     buf
 }
-// A stream of one value a 16-bit weight (the fourteenth run's), its weights and where its biases start.
-fn wide(c: &job::Conv, w: &[i16], b: &[i64], count_one: bool) -> (Vec<u8>, Vec<i64>, Option<usize>) {
+// A stream of 16-bit weights in ACUITY's form (`job::coefficients16`), its weights and where its biases start.
+fn stream16(c: &job::Conv, w: &[i16], b: &[i64]) -> (Vec<u8>, Vec<i64>, Option<usize>) {
     let mut buf = vec![0u8; job::coefficient_room16(&job::A733, c)];
-    let n = job::coefficients_wide(&job::A733, c, w, b, count_one, &mut buf).unwrap();
+    let n = job::coefficients16(&job::A733, c, w, b, &mut buf).unwrap();
     buf.truncate(n);
     (buf, w.iter().map(|&v| v as i64).collect(), Some(n - 6 * c.out_ch as usize))
 }
 // Each stream the model core knows, its weights (less no zero point) and where its biases start (None: 4 x out_ch from
-// its end). `wide`: the model reads streams with the header's bit16 flag as one value a weight, with the kernel count
-// as one value (Some(true)) or two bytes (Some(false)); None: it knows no such stream, and its job hangs.
-fn known(wide_count: Option<bool>) -> Vec<(Vec<u8>, Vec<i64>, Option<usize>)> {
+// its end). `w16`: it reads 16-bit streams; without, their jobs hang, as every bit16 stream of the thirteenth and
+// fourteenth board runs did.
+fn known(w16: bool) -> Vec<(Vec<u8>, Vec<i64>, Option<usize>)> {
     let mut list: Vec<(Vec<u8>, Vec<i64>, Option<usize>)> = known8().into_iter().map(|(s, w)| (s, w.into_iter().map(|v| v as i64).collect(), None)).collect();
     // The int16 affine's 8-bit job.
     let a = job::affine();
@@ -31,20 +31,13 @@ fn known(wide_count: Option<bool>) -> Vec<(Vec<u8>, Vec<i64>, Option<usize>)> {
     let (qi, qo) = (job::Quant { scale: si, zero: 0 }, job::Quant { scale: so, zero: 0 });
     let c8 = job::Conv::pointwise(16, 16, 3, 3, [qi, a.weight, qo], &a.weights, &[0, 0, 0]);
     list.push((conv_stream(&c8), a.weights.iter().map(|&v| v as i64).collect(), None));
-    let Some(count_one) = wide_count else { return list };
-    // The probes' streams with the flag that such a core reads, and the affine's 16-bit job.
-    let q = |ws: f32| [job::Quant { scale: 1.0, zero: 0 }, job::Quant { scale: ws, zero: 0 }, job::Quant { scale: 1.0, zero: 0 }];
+    if !w16 { return list; }
+    let q = [job::Quant { scale: 1.0, zero: 0 }, job::Quant { scale: 1.0 / 256.0, zero: 0 }, job::Quant { scale: 1.0, zero: 0 }];
     let zeros = [0u8; 4];
-    if !count_one {
-        let w8 = [2u8, 0, 0, 2];
-        let mut s = conv_stream(&job::Conv::pointwise(16, 16, 2, 2, q(0.5), &w8, &[0, 0]));
-        s[0] |= 2;
-        list.push((s, vec![2, 0, 0, 2], None));
-    }
-    for (_, w, ws, one) in first::WIDE_PROBES { if one == count_one { list.push(wide(&job::Conv::pointwise(16, 16, 2, 2, q(ws), &zeros, &[0, 0]), &w, &[0, 0], one)); } }
-    let (w16, b16, sw16) = first::affine16();
+    list.push(stream16(&job::Conv::pointwise(16, 16, 2, 2, q, &zeros, &[0, 0]), &first::W16, &[0, 0]));
+    let (w16s, b16, sw16) = first::affine16();
     let z9 = [0u8; 9];
-    list.push(wide(&job::Conv::pointwise(16, 16, 3, 3, [qi, job::Quant { scale: sw16, zero: 0 }, qo], &z9, &[0, 0, 0]), &w16, &b16, count_one));
+    list.push(stream16(&job::Conv::pointwise(16, 16, 3, 3, [qi, job::Quant { scale: sw16, zero: 0 }, qo], &z9, &[0, 0, 0]), &w16s, &b16));
     list
 }
 fn known8() -> Vec<(Vec<u8>, Vec<u8>)> {
@@ -107,7 +100,7 @@ struct Exec { regs: HashMap<usize, u32>, pool: *mut u8, base: u64, clock: u64, p
     transpose_kernel: bool, identity: [u32; 3], skew: i32, never: bool, stuck_reset: bool, starts: u32, resets: u32 }
 impl Exec {
     fn new(pool: *mut u8, base: u64) -> Self {
-        Exec { regs: HashMap::new(), pool, base, clock: 0, pending: 0, left: None, kind: Kind::Bytes, known: known(Some(false)), transpose_kernel: false,
+        Exec { regs: HashMap::new(), pool, base, clock: 0, pending: 0, left: None, kind: Kind::Bytes, known: known(true), transpose_kernel: false,
             identity: [0x9000, 0x9202, 0x1000_003b], skew: 0, never: false, stuck_reset: false, starts: 0, resets: 0 }
     }
     fn inside(&self, address: u64) -> bool { address >= self.base && address < self.base + first::POOL_NEEDED as u64 }
