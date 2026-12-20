@@ -78,11 +78,11 @@ def main(image, digest):
     with tempfile.TemporaryDirectory() as tmp:
         def check(base, result, **kw):
             exercise(Path(tmp), code, reader.unused_data, base, result, **kw)
-        check(0x40080000, 12)
+        check(0x40480000, 12)
         check(0x44280000, 12)
-        check(0x40080000, 24, dirty=True)
+        check(0x40480000, 24, dirty=True)
         check(0x401ff000, 36)
-        check(0x40080000, 48, translation_fault=True)
+        check(0x40480000, 48, translation_fault=True)
 
 
 if __name__ == "__main__":
