@@ -601,3 +601,37 @@ successful completion can trigger a fresh request after 600 ms of
 waiting. This is a host policy choice. It shares the two retries
 and the original join deadline. A reported no-ACK instead reuses
 the previous sequence number with the retry bit.
+
+## A110 association, DHCP and a stale route, 2026-12-20 UTC
+
+Paired 1e2bc467a from 33d54c03a. Both driver targets built. The
+source branch passed 137 host cases. The paired branch passed 309
+Rust and 61 Python cases. AAVMF returned an unconfirmed or modified
+A110 to B109. On the handset BOOT0 sequence 305 confirmed A110 at
+12.028 s via USB, with B109 fallback. Only this paired WCN and the
+existing saved network on UZ channel 8 were exercised.
+
+| Uptime (s) | Observed on the handset |
+| --- | --- |
+| 24.402 to 24.501 | Authentication, association, peer confirmation, WPA2 start |
+| 25.561 to 25.601 | Pairwise and group installation, link and both keys confirmed |
+| 26.479 and 30.218 | Card 2 ready, then a DHCP lease with a gateway |
+| 54.279 | Transport error processing a 20-byte HTT indication during LINK UP. Last TX had completed with status 0, copy done in 32 ms. |
+| 85.616 to 85.626 | Workstation serial relay stopped, USB link down, default card 2 |
+| 184.030 to 184.793 | Relay restored, USB link up and default card 0 |
+
+No fresh server heartbeat was seen through the wireless interval.
+The cable remained physically inserted. A fresh log collection after
+restarting the relay verified USB. No new card 2 down event was visible
+to netstack before failover. The driver had stopped 31 s earlier, so
+the test does not establish a working wireless Effector connection.
+Do not treat a retained DHCP line and default route as sufficient
+once the radio has reported failure. The last HTT TX stage string
+does not identify the failing operation. The next driver needs to
+distinguish receive validation failures and deliver the pending loss
+event to wlan before leaving. SHA-256 in order, package, post-update
+ring and ring after restoring USB
+
+- `9dca50d1325da0411aa948cf99a2d0ac697c391d3eba5c357997f8d11f1d989c`
+- `def09ae808f6c9e2d2f9a8294ecec61403966960ca4e02f90a743496fd8fc1d7`
+- `709304607d6f97501eb5e06b95424d015457e3bc8edd358f96c51256f86f7824`

@@ -757,7 +757,9 @@ on the handset first. Check that the same endpoint answers without the
 cable, then leave the relay detached through confirmation. The Wi-Fi
 check rejects a panel-only or passive package. It requires the station's
 peer and key confirmations, a DHCP lease with a gateway, default card 2
-and an inactive USB link. A USB connection or other default card during
+and an inactive USB link. If the station reports a stop, loss, required
+reset or new authentication, require fresh key and DHCP evidence even
+when netstack still selects card 2. A USB connection or other default card during
 the trial invalidates the wireless result. Both modes check the route
 before upload, at the trial heartbeat and at the end of the fresh ring.
 Resume cannot reconstruct the original pre-upload check. The log does
