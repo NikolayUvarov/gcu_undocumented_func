@@ -5,6 +5,8 @@ pub const LINE_MAX: usize = 200;
 pub const RULES_MAX: usize = 64;
 pub const SERVICES_MAX: usize = 16;
 pub const ROOTS_MAX: usize = 8;
+/// The longest LAN session a policy may allow, in minutes (750-EFF-0050).
+pub const DIRECT_SESSION_MAX: u16 = 720;
 pub const KEYS_MAX: usize = 8;
 pub const GRANTS_MAX: usize = 8;
 pub const NAME_MAX: usize = 32;
@@ -99,6 +101,7 @@ pub struct Policy {
     reboot: bool,
     screen: bool,
     direct: bool,
+    direct_session: u16, // the longest LAN session in minutes, 0 for none (750-EFF-0050)
     bench: bool,
     test: Option<([Text<16>; GRANTS_MAX], usize)>,
     max_bytes: u64,
@@ -111,7 +114,7 @@ impl Default for Policy {
             agent: false, services: [(Text::EMPTY, 0); SERVICES_MAX], services_len: 0, logs: 0,
             collect: [Text::EMPTY; ROOTS_MAX], collect_len: 0, deliver: None, packages: false,
             keys: [Key { name: None, key: [0; 32] }; KEYS_MAX], keys_len: 0, update: Update::None,
-            reboot: false, screen: false, direct: false, bench: false, test: None, max_bytes: BYTES_DEFAULT, rules: 0,
+            reboot: false, screen: false, direct: false, direct_session: 0, bench: false, test: None, max_bytes: BYTES_DEFAULT, rules: 0,
         }
     }
 }
@@ -162,7 +165,7 @@ impl Policy {
         let text = core::str::from_utf8(bytes).map_err(|_| Error { line: 0, kind: ErrorKind::NotText })?;
         let mut p = Policy::default();
         let mut seen_version = false;
-        let mut seen = [false; 11];
+        let mut seen = [false; 12];
         for (i, raw) in text.split('\n').enumerate() {
             let line_no = (i + 1).min(u16::MAX as usize) as u16;
             let err = |kind| Error { line: line_no, kind };
@@ -239,6 +242,13 @@ impl Policy {
                 "reboot" => { only(1)?; once(4)?; p.reboot = switch(args[0])?; }
                 "screen" => { only(1)?; once(5)?; p.screen = switch(args[0])?; }
                 "direct" => { only(1)?; once(9)?; p.direct = switch(args[0])?; }
+                // LAN sessions of at most N minutes (750-EFF-0050): `off`, or 1 to 720.
+                "direct-session" => {
+                    only(1)?; once(11)?;
+                    p.direct_session = if args[0] == "off" { 0 } else {
+                        match args[0].parse::<u16>() { Ok(m) if (1..=DIRECT_SESSION_MAX).contains(&m) && !args[0].starts_with('+') => m, _ => return Err(err(ErrorKind::Malformed)) }
+                    };
+                }
                 "bench" => { only(1)?; once(10)?; p.bench = switch(args[0])?; }
                 "test" => {
                     once(6)?;
@@ -275,6 +285,8 @@ impl Policy {
     pub fn deliver(&self) -> Option<&str> { self.deliver.as_ref().map(|r| r.as_str()) }
     pub fn agent(&self) -> bool { self.agent }
     pub fn max_bytes(&self) -> u64 { self.max_bytes }
+    /// The longest LAN session the owner allows, in minutes (750-EFF-0050): `direct-session N` with `direct on`, else 0.
+    pub fn direct_session_minutes(&self) -> u16 { if self.direct { self.direct_session } else { 0 } }
     /// Whether the agent may change the machine, not only read it (its red mark, 750-EFF-0015): a service action, a
     /// delivery, packages, an update beyond its check, a reboot or test scripts.
     pub fn may_change(&self) -> bool {
