@@ -48,6 +48,8 @@ pub unsafe fn observe(sgi: usize) -> u32 {
             }
         }
         asm!("msr cntv_ctl_el0, xzr", "isb");
+        #[cfg(nitrogen_ppi)]
+        if !super::ppi::release(sgi, seen) { result = 120; break; }
         if !(0..65536).any(|_| reg(sgi) == before) { result = 120; break; }
         if !fired { result = 42; break; }
         if seen == 0 {

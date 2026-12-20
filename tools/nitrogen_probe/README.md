@@ -897,3 +897,27 @@ and controller states and checks all controller accesses.
 Other preflight delays match the GIC identification mode.
 An absent pending bit may reflect access or grouping policy.
 No outcome proves interrupt delivery to a running handler.
+
+### Temporarily enable the virtual timer PPI
+
+Build with `--ppi` and check with `test_interrupt.py IMAGE SHA256 --ppi`.
+This is a separate, opt-in RAM probe for the matched nitrogen board.
+Unlike `--pending`, it writes the boot CPU's GICR SGI page.
+The MMIO offsets come from U-Boot v2026.10 gic.h above and
+[GICR_CTLR_RWP](https://github.com/u-boot/u-boot/blob/5508406582f6f7120dce0c4b3059819a41788db2/arch/arm/include/asm/gic-v3.h#L14).
+The assembler masks DAIF on entry. Verify all four bits, the timer
+idle, RWP clear, INTID 19 inactive and disabled, and all PPIs clear.
+Enable only bit 19 at +0x100. Read the whole enable register back
+before testing the comparator. After disarming the timer, clear a
+latched pending bit at +0x280 only for that sole observed line if
+inactive. Always issue the matching disable at +0x180 on normal
+return after the enable attempt, including readback failure. Check
+RWP, original enables, inactivity and pending state. The distributor
+and other lines are untouched. No interrupt is acknowledged or
+delivered to an IRQ handler. An EL1 exception takes the reset path.
+
+The pending delays above apply. Additional delays in seconds are
+78 for enable failure, 90 for unmasked CPU, busy timer or controller,
+102 for a busy PPI, 114 for a disable or active-state mismatch and
+126 if INTID 19 is still pending. The host checks the write sequence
+and simulates failure paths, including a latched edge.

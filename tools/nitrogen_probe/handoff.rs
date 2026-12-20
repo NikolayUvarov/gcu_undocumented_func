@@ -29,6 +29,9 @@ mod interrupt;
 #[cfg(nitrogen_pending)]
 mod pending;
 
+#[cfg(nitrogen_ppi)]
+mod ppi;
+
 #[cfg(nitrogen_compare)]
 mod compare;
 
