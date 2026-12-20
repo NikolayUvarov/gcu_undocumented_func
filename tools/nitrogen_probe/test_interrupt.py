@@ -1,17 +1,18 @@
-"""Run the GIC identification instructions with read-only MMIO and modeled register values."""
+"""Run real GIC probe instructions and check MMIO against modeled register values."""
 import hashlib
 from pathlib import Path
 import struct
 import sys
 import zlib
 
-from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_MEM_READ, UC_HOOK_CODE, UC_PROT_READ
+from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_MEM_WRITE, UC_PROT_WRITE, UC_HOOK_MEM_READ, UC_HOOK_CODE, UC_PROT_READ
 from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_X4, UC_ARM64_REG_PC
 
 import build
 
 
-def exercise(code, tree, expected, offsets, *, d=15, frames=None, waker=0, sre=1, features=1, boot=0, pulses=None, initial=0, enabled=False, enables=0, fires=True):
+def exercise(code, tree, expected, offsets, *, d=15, frames=None, waker=0, sre=1, features=1, boot=0, pulses=None, initial=0, enabled=False, enables=0, fires=True,
+             ppi=False, daif=0x3c0, active=0, reject=False, latch=False, stuck=False, rwp=False):
     base, dt = 0x80080000, 0x84000000
     dist, redist = 0x17a00000, 0x17b00000
     cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
@@ -25,12 +26,35 @@ def exercise(code, tree, expected, offsets, *, d=15, frames=None, waker=0, sre=1
     for off, value in (frames or {0: 16}).items():
         cpu.mem_write(redist + off + 8, struct.pack('<Q', value))
         cpu.mem_write(redist + off + 20, struct.pack('<I', waker))
-    reads = []
+    reads, writes = [], []
+    mask = 1 << 19
+    gate = enables
+    if ppi:
+        cpu.mem_protect(redist + 0x10000, 4096, UC_PROT_READ | UC_PROT_WRITE)
+        cpu.mem_write(redist + 0x10300, struct.pack("<I", active))
+        cpu.mem_write(redist, struct.pack("<I", 8 if rwp else 0))
+        def store(vm, op, address, width, value, data):
+            nonlocal gate
+            offset = address - redist - 0x10000
+            if width != 4 or value != mask or offset not in (0x100, 0x180, 0x280):
+                raise ValueError("unexpected controller write")
+            writes.append(offset)
+            if offset == 0x100 and not reject:
+                gate |= mask
+            if offset == 0x180 and not stuck:
+                gate &= ~mask
+            if offset == 0x280:
+                vm.mem_write(pending, bytes(4))
+        cpu.hook_add(UC_HOOK_MEM_WRITE, store, begin=redist, end=redist+1048575)
     def record(vm, op, address, width, value, data):
         reads.append((address, width))
+        if ppi and address == redist + 0x10100:
+            vm.mem_write(address, struct.pack("<I", gate))
     cpu.hook_add(UC_HOOK_MEM_READ, record, begin=dist, end=redist + 1048575)
     registers = {0xd5380400: features << 24, 0xd53800a0: 0x80000000 | boot,
                  0xd53be000: 19200000, 0xd538cca0: sre, 0xd5381000: 0}
+    if ppi:
+        registers[0xd53b4220] = daif
     pulse = 0
     ctl = int(enabled)
     cval = 651203
@@ -46,11 +70,11 @@ def exercise(code, tree, expected, offsets, *, d=15, frames=None, waker=0, sre=1
         if op == 0xd51be320:
             ctl = value
             if value == 1:
-                if cval != 892000:
+                if cval != 892000 or (ppi and gate != enables | mask):
                     raise ValueError("wrong deadline")
                 vm.mem_write(pending, struct.pack("<I", pulses[pulse]))
                 pulse += 1
-            else:
+            elif not latch:
                 vm.mem_write(pending, bytes(4))
         elif op == 0xd51be340:
             cval = value
@@ -74,28 +98,54 @@ def exercise(code, tree, expected, offsets, *, d=15, frames=None, waker=0, sre=1
     if pulses is not None:
         if (pulse, ctl, cval) != (len(pulses), int(enabled), 651203):
             raise RuntimeError("unexpected timer state")
-        if not enabled:
+        if ppi:
+            if not enabled and daif == 0x3c0:
+                wanted += [(redist, 4)] * (4096 if rwp else 1)
+                if not rwp:
+                    wanted += [(pending - 0x100, 4)]
+                    if enables & mask == 0:
+                        wanted.append((pending + 0x100, 4))
+                        if not active & mask:
+                            wanted.append((pending, 4))
+            if writes:
+                want_writes = [0x100] + [0x280 for line in pulses if latch and line == mask] + [0x180]
+                if writes != want_writes or gate != (enables | mask if stuck else enables):
+                    raise RuntimeError((writes, want_writes, gate))
+                wanted += [(redist, 4), (pending - 0x100, 4)]
+                if not reject:
+                    wanted.append((pending, 4))
+        elif not enabled:
             wanted.append((pending, 4))
         for line in pulses:
             samples = (1 if line else 64) if fires else 0
             wanted += [(pending, 4)] * (samples + 1)
+            if ppi:
+                if latch and line == mask:
+                    wanted.append((pending + 0x100, 4))
+                wanted.append((pending, 4))
             if fires and not line:
                 wanted.append((pending - 0x100, 4))
+        if ppi and writes:
+            wanted += [(redist, 4), (pending - 0x100, 4)]
+            if not stuck:
+                wanted += [(pending + 0x100, 4), (pending, 4)]
     if (cpu.reg_read(UC_ARM64_REG_PC), cpu.reg_read(UC_ARM64_REG_X0), reads) != (stop, expected, wanted):
-        raise RuntimeError((cpu.reg_read(UC_ARM64_REG_PC), cpu.reg_read(UC_ARM64_REG_X0), reads, expected, wanted))
-    print(f"EL1 result {expected}, {len(reads)} reads, no controller writes")
+        raise RuntimeError((cpu.reg_read(UC_ARM64_REG_PC), cpu.reg_read(UC_ARM64_REG_X0), reads[:24], expected, wanted[:24]))
+    detail = f"{len(writes)} checked PPI writes" if ppi else "no controller writes"
+    print(f"EL1 result {expected}, {len(reads)} reads, {detail}")
 
 
 def main(image, digest, mode="--interrupt"):
-    if mode not in ("--interrupt", "--pending"):
+    if mode not in ("--interrupt", "--pending", "--ppi"):
         raise ValueError("unexpected mode")
-    pending = mode == "--pending"
+    ppi = mode == "--ppi"
+    pending = mode == "--pending" or ppi
     payload = Path(image).read_bytes()
     if hashlib.sha256(payload).hexdigest() != digest:
         raise ValueError("unexpected boot image")
     reader = zlib.decompressobj(31)
     code = reader.decompress(payload[4096:4096 + struct.unpack_from("<I", payload, 8)[0]])
-    if not reader.eof or code != build.handoff_image(True, True, True, interrupt=True, pending=pending) or build.wrap(code, True) != payload:
+    if not reader.eof or code != build.handoff_image(True, True, True, interrupt=True, pending=pending, ppi=ppi) or build.wrap(code, True) != payload:
         raise ValueError("unexpected payload")
     tree = bytearray(reader.unused_data)
     reg = tree.index(struct.pack(">II", 3, 16), tree.index(b"memory\0") + 7) + 12
@@ -103,6 +153,24 @@ def main(image, digest, mode="--interrupt"):
     struct.pack_into(">QQ", tree, reg, 0x80000000, 0x40000000)
     def check(expected, offsets, **kw):
         exercise(code, bytes(tree), expected, offsets, **kw)
+    if ppi:
+        timer = 1 << 19
+        def trial(expected, pulses=(), **kw):
+            check(expected, [8, 20], ppi=True, pulses=pulses, **kw)
+        trial(12, [timer, timer], enables=3)
+        trial(12, [timer, timer], latch=True, enables=1 << 27)
+        trial(90, daif=0)
+        trial(90, enabled=True)
+        trial(90, rwp=True)
+        trial(102, enables=timer)
+        trial(102, active=timer)
+        trial(102, initial=timer)
+        trial(78, reject=True)
+        trial(114, [timer, timer], stuck=True)
+        trial(42, [0], fires=False)
+        trial(66, [0])
+        trial(144, [timer, 1 << 27])
+        return
     if pending:
         for line, expected in ((19, 12), (27, 18), (20, 30)):
             check(expected, [8, 20], pulses=[1 << line] * 2)

@@ -1485,3 +1485,20 @@ distinguish missing timer expiry from a missing GIC indication.
 Android boot complete at 07:15:41, all 1,999 files matched at
 07:16:34. The next probe uses the same absolute deadline method
 as boot 42 and distinguishes the timer status and PPI enable bit.
+
+### Forty-fourth RAM boot, expiry and enable state (2026-12-20 UTC)
+
+On LEG9 ca8d91b5e passed 11 modeled cases with no GIC writes.
+The 24 KiB temporary image SHA-256 was
+`9102e0f1e02f31014f1446ef8d0882453882b2ed85916a2e71869a6769b84a35`.
+START 07:19:48.988, OKAY 07:19:49.119, SENT 07:19:49.121.
+Median 58.425 s (58.401 to 58.430), consistent with the 54 s
+path. CNTV_CTL reported expiry but no pending PPI was visible in
+64 reads. The INTID 19 enable bit read as zero. This does not
+establish the cause. Android returned at 07:21:20, all 1,999
+files matched at 07:22:14. On that Android boot at 07:21:50,
+`adb shell "grep arch_timer /proc/interrupts"` reported nonzero
+counts on all eight CPUs and `GICv3 19 Edge arch_timer`. Private
+capture SHA-256 including line endings was
+`8c12afad19ac3b14d307d652d3b083757a5e862771e547573075bfa8ec76f6f8`.
+This is independent evidence for the line number under MIUI.
