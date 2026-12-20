@@ -763,3 +763,24 @@ The 38th handset trial indicates EL1 with M, C and I clear. At EL1
 TTBR0 without setting SCTLR.M. Resolve the initial translation contract
 before entering a normal kernel. No production loader or kernel change
 is part of this experiment.
+
+### QEMU EL1 kernel control
+
+`python3 -B tools/nitrogen_probe/test_virt_entry.py "$kernel"` builds an
+independent RAM image for one Cortex-A53 on QEMU virt, virtualization
+off, GICv3, 256 MiB RAM. The raw image has a fixed 0x40080000 base,
+checks the virtual board and HVC and has no Android wrapper. Use only
+the trusted, locally built regular kernel from the previous section.
+The script builds the project's busy fixture as the only program. There
+are no disks, network backends or firmware variables. A scratch slot in
+RAM requests the kernel's five-second unconfirmed trial reset.
+
+The fixture follows the EL1 translation settings of the existing
+AArch64 port. Its initial map uses the first GiB for virtual MMIO
+and the second for QEMU memory. It supplies two separate 16 MiB
+regions for the kernel heap and ordinary pages, plus the Image
+and firmware tree as loader data. These addresses, mappings and
+the HVC conduit are specific to QEMU. Never use them on the phone.
+The handset uses SMC and still has no established free RAM outside
+its Image. A successful emulator trial says nothing about its display,
+physical GIC, user programs or persistent boot selection.

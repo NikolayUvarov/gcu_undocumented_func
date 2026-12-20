@@ -132,6 +132,22 @@ def host_image():
     return assemble("SDC2_HOST=1")
 
 
+def kernel_env(tmp, kernel):
+    env = os.environ.copy()
+    if kernel is not None:
+        import placement
+        flat, (dyn, size, rela, length) = placement.flatten(kernel)
+        path = Path(tmp) / "flat"
+        path.write_bytes(flat)
+        env["NITROGEN_IMAGE"] = str(path)
+        layout = Path(tmp) / "layout.rs"
+        layout.write_text(f"pub const SIZE: usize = {len(flat)};\npub const DYNAMIC: u64 = {dyn};\n"
+                          f"pub const DYNAMIC_LEN: usize = {size};\npub const RELA: usize = {rela};\n"
+                          f"pub const BYTES: usize = {length};\npub const HASH: [u8; 32] = {list(hashlib.sha256(flat).digest())};\n")
+        env["NITROGEN_LAYOUT"] = str(layout)
+    return env
+
+
 def handoff_image(board=False, scratch=False, draft=False, kernel=None):
     if kernel is not None and not draft:
         raise ValueError("kernel placement needs the EL1 controls check")
@@ -140,18 +156,7 @@ def handoff_image(board=False, scratch=False, draft=False, kernel=None):
     if scratch and not board:
         raise ValueError("scratch needs the nitrogen board checks")
     with tempfile.TemporaryDirectory() as tmp:
-        env = os.environ.copy()
-        if kernel is not None:
-            import placement
-            flat, (dyn, size, rela, length) = placement.flatten(kernel)
-            path = Path(tmp) / "flat"
-            path.write_bytes(flat)
-            env["NITROGEN_IMAGE"] = str(path)
-            layout = Path(tmp) / "layout.rs"
-            layout.write_text(f"const SIZE: usize = {len(flat)};\nconst DYNAMIC: u64 = {dyn};\n"
-                              f"const DYNAMIC_LEN: usize = {size};\nconst RELA: usize = {rela};\n"
-                              f"const BYTES: usize = {length};\nconst HASH: [u8; 32] = {list(hashlib.sha256(flat).digest())};\n")
-            env["NITROGEN_LAYOUT"] = str(layout)
+        env = kernel_env(tmp, kernel)
         elf = Path(tmp) / "handoff"
         out = Path(tmp) / "Image"
         subprocess.run(["rustc", "--edition=2021", "--target=aarch64-unknown-none-softfloat",

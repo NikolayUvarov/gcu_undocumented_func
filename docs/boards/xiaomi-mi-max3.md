@@ -1365,3 +1365,30 @@ At 06:33:06 ADB reported `sys.boot_completed=1` on nitrogen
 V12.0.1.0.QEDMIXM and `public:179,65 mounted`. At 06:33:57 all
 1,999 files from boot 37 matched by SHA-256, including the
 original 1,969. Android remained the default.
+
+### Thirty-ninth RAM boot, kernel placement (2026-12-20 UTC)
+
+LEG9 compiled the unmodified AArch64 kernel with the pinned toolchain,
+release, no features (kernel tree at f12bbf619). Its ELF SHA-256 was
+`9f5ee1292ebc44e2b49acf28170db6d3a15f64b4012b9ae551e708ede5fb3f15`.
+Four PT_LOAD segments occupy 623,440 bytes after zero filling. The
+[placement probe](../../tools/nitrogen_probe/README.md#place-a-mind-kernel-without-executing-it)
+at 60ec4682f ran seven host tests on LEG9. The first harness expected
+an aligned store, but the compiler emitted eight byte stores per fixup
+on this target. The corrected observer matched all 4,552 bytes of 569
+fixups at each of two bases and every clearing store. The QEMU virt
+rejection delay was 24.002 s.
+
+The 232 KiB temporary image SHA-256 was
+`dfa509693df1db3eb1b3711fcf050df327dacb2edd907e60889222c25fb2b0f3`.
+Host START 06:46:37.264, ABL OKAY 06:46:37.408, guest SENT 06:46:37.410.
+The seven estimates gave 18.451 s (18.434 to 18.469). This is closest
+to the 12 s placement, readback and erase path plus Android restart.
+It is about 2.1 s longer than that path plus the 38th restart overhead.
+The digest and placement work precede the timer and were not separately
+timed. This is indirect evidence. No kernel instructions were executed.
+
+Android V12.0.1.0.QEDMIXM reported boot complete at 06:47:28. The
+card was checking then, later mounted. All 1,999 paths and SHA-256
+values matched the previous run at 06:48:22. The probe has no storage
+driver. Android remains the normal boot path.
