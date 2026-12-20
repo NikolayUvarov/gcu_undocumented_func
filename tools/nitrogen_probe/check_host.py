@@ -909,28 +909,31 @@ class SectorTest(BusModel):
         self.sector(84, busy=3, words=128)
 
     def test_signature_and_partition(self):
-        self.sector(306, words=128, signature=0x55aa)
-        self.sector(312, words=128, lba=0x10800)
-        self.sector(312, words=128, lba=0)
+        self.sector(378, words=128, signature=0x55aa)
+        self.sector(384, words=128, lba=0x10800)
+        self.sector(384, words=128, lba=0)
 
     def test_command_and_voltage_refusals(self):
         for off, value in [(0x28, 2), (0x28, 32), (12, 1), (0x3e, 0x1000)]:
-            self.sector(108, count=2, initial={off: value})
-        for code, count, cmd, value in [(90, 2, 8, 0), (138, 3, 55, 0), (162, 4, 41, 0xc1000000),
-                                        (162, 4, 41, 0xc1020000), (174, 4, 41, 0x80020000),
-                                        (222, 6, 3, 1), (246, 7, 7, 0x400000)]:
+            self.sector(180, count=2, initial={off: value})
+        for code, count, cmd, value in [(90, 2, 8, 0), (210, 3, 55, 0), (234, 4, 41, 0xc1000000),
+                                        (234, 4, 41, 0xc1020000), (246, 4, 41, 0x80020000),
+                                        (294, 6, 3, 1), (318, 7, 7, 0x400000)]:
             self.sector(code, count=count, answers={cmd: value})
 
     def test_status_and_cleanup(self):
-        self.sector(354, count=3, inhibit=3)
-        self.sector(360, count=7, inhibit=7)
-        self.sector(348, count=8, answers={13: 0x700})
+        self.sector(120, count=3, inhibit=3)
+        self.sector(132, count=4, inhibit=4)
+        self.sector(144, count=5, inhibit=5)
+        self.sector(156, count=6, inhibit=6)
+        self.sector(162, count=7, inhibit=7)
+        self.sector(420, count=8, answers={13: 0x700})
 
     def test_data_error_timeout_and_crc(self):
-        self.sector(264, data=0x18000)
-        self.sector(282, data=1)
-        self.sector(294, words=128, finish=0)
-        self.sector(294, words=128, finish=0x208000)
+        self.sector(336, data=0x18000)
+        self.sector(354, data=1)
+        self.sector(366, words=128, finish=0)
+        self.sector(366, words=128, finish=0x208000)
 
 
 class IdentifyTest(ReaderModel, RunningModel):
