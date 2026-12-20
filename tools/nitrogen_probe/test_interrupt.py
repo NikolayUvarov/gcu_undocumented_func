@@ -13,7 +13,7 @@ import build
 
 def exercise(code, tree, expected, offsets, *, d=15, frames=None, waker=0, sre=1, features=1, boot=0, pulses=None, initial=0, enabled=False, enables=0, fires=True,
              ppi=False, daif=0x3c0, active=0, reject=False, latch=False, stuck=False, rwp=False, dist_ctl=18, iid=0x43b,
-             busy_after=False, altered=False):
+             busy_after=False, altered=False, banked=False, changed=False):
     base, dt = 0x80080000, 0x84000000
     dist, redist = 0x17a00000, 0x17b00000
     cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
@@ -26,7 +26,9 @@ def exercise(code, tree, expected, offsets, *, d=15, frames=None, waker=0, sre=1
     reads, writes, errors = [], [], []
     mask = 1 << 19
     gate = enables
-    pending = redist + 0x10200
+    pending = dist + 0x200 if banked else redist + 0x10200
+    if banked:
+        cpu.mem_write(dist, struct.pack("<I", dist_ctl))
     if ppi:
         cpu.mem_write(dist, struct.pack("<I", dist_ctl))
         mmio = {0: 8 if rwp else 0, 4: iid, 8: 16, 12: 0, 20: 0, 0x10300: active, 0x10200: initial}
@@ -80,6 +82,8 @@ def exercise(code, tree, expected, offsets, *, d=15, frames=None, waker=0, sre=1
             mmio[0x10200] = line
         else:
             vm.mem_write(pending, struct.pack("<I", line))
+            if changed:
+                vm.mem_write(dist, struct.pack("<I", dist_ctl | 16))
 
     def sample(vm, addr, width, data):
         nonlocal pulse, ctl, cval
@@ -142,6 +146,10 @@ def exercise(code, tree, expected, offsets, *, d=15, frames=None, waker=0, sre=1
                     wanted.append((pending - 0x100, 4))
                 if not (reject or busy_after or altered):
                     wanted.append((pending, 4))
+        elif banked:
+            wanted.append((dist, 4))
+            if dist_ctl & 0x80000013 == 0 and not enabled:
+                wanted.append((pending, 4))
         elif not enabled:
             wanted.append((pending, 4))
         for line in pulses:
@@ -153,6 +161,8 @@ def exercise(code, tree, expected, offsets, *, d=15, frames=None, waker=0, sre=1
                 wanted.append((pending, 4))
             if fires and not line:
                 wanted.append((pending - 0x100, 4))
+        if banked and dist_ctl & 0x80000013 == 0:
+            wanted.append((dist, 4))
         if ppi and writes:
             wanted += [(redist, 4), (pending - 0x100, 4)]
             if not stuck:
@@ -164,16 +174,17 @@ def exercise(code, tree, expected, offsets, *, d=15, frames=None, waker=0, sre=1
 
 
 def main(image, digest, mode="--interrupt"):
-    if mode not in ("--interrupt", "--pending", "--ppi"):
+    if mode not in ("--interrupt", "--pending", "--ppi", "--banked"):
         raise ValueError("unexpected mode")
     ppi = mode == "--ppi"
-    pending = mode == "--pending" or ppi
+    banked = mode == "--banked"
+    pending = mode == "--pending" or ppi or banked
     payload = Path(image).read_bytes()
     if hashlib.sha256(payload).hexdigest() != digest:
         raise ValueError("unexpected boot image")
     reader = zlib.decompressobj(31)
     code = reader.decompress(payload[4096:4096 + struct.unpack_from("<I", payload, 8)[0]])
-    if not reader.eof or code != build.handoff_image(True, True, True, interrupt=True, pending=pending, ppi=ppi) or build.wrap(code, True) != payload:
+    if not reader.eof or code != build.handoff_image(True, True, True, interrupt=True, pending=pending, ppi=ppi, banked=banked) or build.wrap(code, True) != payload:
         raise ValueError("unexpected payload")
     tree = bytearray(reader.unused_data)
     reg = tree.index(struct.pack(">II", 3, 16), tree.index(b"memory\0") + 7) + 12
@@ -181,6 +192,22 @@ def main(image, digest, mode="--interrupt"):
     struct.pack_into(">QQ", tree, reg, 0x80000000, 0x40000000)
     def check(expected, offsets, **kw):
         exercise(code, bytes(tree), expected, offsets, **kw)
+    if banked:
+        def bank(expected, pulses=(), dist_ctl=0, **kw):
+            check(expected, [8, 20], banked=True, pulses=pulses, dist_ctl=dist_ctl, **kw)
+        for busy in (1, 2, 16, 1 << 31):
+            bank(90, dist_ctl=busy)
+        bank(96, enabled=True)
+        bank(108, initial=1 << 19)
+        bank(12, [1 << 19] * 2)
+        bank(18, [1 << 27] * 2)
+        bank(30, [1 << 21] * 2)
+        bank(42, [0], fires=False)
+        bank(54, [0])
+        bank(66, [0], enables=1 << 19)
+        bank(102, [1 << 19] * 2, changed=True)
+        bank(144, [1 << 19, 1 << 27])
+        return
     if ppi:
         timer = 1 << 19
         def trial(expected, pulses=(), **kw):

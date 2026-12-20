@@ -1516,3 +1516,22 @@ inactive and not pending, and skips the timer. Android returned
 by 07:26:55. All 1,999 card files matched at 07:27:48.
 Do not infer that the GIC rejects the kernel sequence. That
 sequence first configures the distributor and the groups.
+
+### Forty-sixth RAM boot, distributor state (2026-12-20 UTC)
+
+On LEG9 a test of the RWP timeout after a write crashed the host
+Unicorn binding twice with the old model using nested memory writes.
+No phone operation was attempted on the failing harness. Switching
+the redistributor model to MMIO callbacks at 6acb86021 passed all
+24 PPI cases twice and the 12 identification and 11 pending cases.
+
+The 24 KiB image SHA-256 was
+`6fefee7720661119fe1ec0e89795e64eb05bdfa7c033a3ae5d4d69625b23e2a8`.
+START 07:31:56.937, OKAY 07:31:57.066, SENT 07:31:57.067.
+Median 22.527 s (22.522 to 22.535), consistent with the 18 s
+path. GICD_CTLR bits 31, 4 and 1:0 read clear in the probe's
+EL1 view. No controller writes occurred on this path. In particular,
+the affinity routing bit used in kernel/src/arch/aarch64/interrupts.rs
+was clear. That could explain boot 45 but is not established as
+the only cause. Android returned by 07:32:52. All 1,999 files
+matched at 07:33:45.

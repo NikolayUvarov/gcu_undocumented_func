@@ -25,7 +25,14 @@ pub unsafe fn probe() -> u32 {
             if sre & 1 == 0 { return 84; }
             #[cfg(nitrogen_ppi)]
             return super::ppi::probe(page + 0x10000);
-            #[cfg(all(nitrogen_pending, not(nitrogen_ppi)))]
+            #[cfg(nitrogen_banked)]
+            {
+                let control = read_volatile(DIST as *const u32);
+                if control & 0x80000013 != 0 { return 90; }
+                let result = super::pending::observe(DIST);
+                return if read_volatile(DIST as *const u32) == control { result } else { 102 };
+            }
+            #[cfg(all(nitrogen_pending, not(any(nitrogen_ppi, nitrogen_banked))))]
             return super::pending::observe(page + 0x10000);
             #[cfg(not(nitrogen_pending))]
             return 12;

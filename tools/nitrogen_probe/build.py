@@ -148,7 +148,9 @@ def kernel_env(tmp, kernel):
     return env
 
 
-def handoff_image(board=False, scratch=False, draft=False, kernel=None, translation=False, interrupt=False, compare=False, pending=False, ppi=False):
+def handoff_image(board=False, scratch=False, draft=False, kernel=None, translation=False, interrupt=False, compare=False, pending=False, ppi=False, banked=False):
+    if banked and (not pending or ppi):
+        raise ValueError("banked observation requires only the read-only pending probe")
     if ppi and not pending:
         raise ValueError("PPI needs the pending-line check")
     if pending and not interrupt:
@@ -174,6 +176,7 @@ def handoff_image(board=False, scratch=False, draft=False, kernel=None, translat
                         *(["--cfg", "nitrogen_scratch"] if scratch else []),
                         *(["--cfg", "nitrogen_draft"] if draft else []),
                         *(["--cfg", "nitrogen_compare"] if compare else []),
+                        *(["--cfg", "nitrogen_banked"] if banked else []),
                         *(["--cfg", "nitrogen_ppi"] if ppi else []),
                         *(["--cfg", "nitrogen_pending"] if pending else []),
                         *(["--cfg", "nitrogen_interrupt"] if interrupt else []),
@@ -238,6 +241,7 @@ def main():
     probes.add_argument("--sdc2-powered", action="store_true", help="try CMD0 and CMD8 only after the bus handshake")
     probes.add_argument("--sdc2-bus", action="store_true", help="request SDCC2 bus power without card clock or commands")
     probes.add_argument("--sdc2-identify", action="store_true", help="try CMD0 and SD CMD8 without data transfer")
+    probes.add_argument("--banked", action="store_true", help="sample GICD pending PPIs with affinity routing off, no GIC writes")
     probes.add_argument("--ppi", action="store_true", help="temporarily enable boot PPI 19 with DAIF masked")
     probes.add_argument("--pending", action="store_true", help="compare two pending timer PPIs without CPU delivery")
     probes.add_argument("--compare", action="store_true", help="arm the masked virtual timer twice, verify expiration and restore")
@@ -249,7 +253,9 @@ def main():
     probes.add_argument("--board-tree", action="store_true", help="check nitrogen platform fields after ABL")
     probes.add_argument("--handoff", action="store_true", help="classify the ABL memory description in RAM")
     args = parser.parse_args()
-    if args.ppi:
+    if args.banked:
+        images = {"nitrogen-banked.img": wrap(handoff_image(True, True, True, interrupt=True, pending=True, banked=True), True)}
+    elif args.ppi:
         images = {"nitrogen-ppi.img": wrap(handoff_image(True, True, True, interrupt=True, pending=True, ppi=True), True)}
     elif args.pending:
         images = {"nitrogen-pending.img": wrap(handoff_image(True, True, True, interrupt=True, pending=True), True)}
