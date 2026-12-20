@@ -1547,3 +1547,39 @@ Median 111.858 s (111.841 to 111.863), consistent with the
 GICD_ISPENDR0. This version did not distinguish which PPI.
 No timer was armed on this path. Android returned by 07:37:29.
 All 1,999 card files matched at 07:38:26.
+
+### Forty-eighth RAM boot, timer pulses (2026-12-20 UTC)
+
+On LEG9 c2eb4b9a8 passed 21 banked scenarios including a latched
+pending bit and a changing baseline. The 24 KiB image SHA-256 was
+`58e84f27be050f885261fe0bfa0711480a8c307ad19a94440f19f3ce172a3663`.
+START 07:40:31.142, OKAY 07:40:31.282, SENT 07:40:31.283.
+Median 15.611 s (15.599 to 15.614), consistent with the 12 s
+path. In the initial distributor configuration, two successive
+virtual timer expirations each changed only bit 19 of the banked
+PPI mask and the baseline returned each time. The previous run
+did not capture its original mask, so its other pending bits are
+unknown. No GIC writes or CPU interrupt delivery in this probe.
+Android returned by 07:41:19 and all 1,999 files matched at
+07:42:13.
+
+### Forty-ninth RAM boot, private single CPU tree (2026-12-20 UTC)
+
+At 790646d78 the normal common/fdt.rs host parser saw eight CPU
+affinities in the hardware description, only affinity zero in the
+private tree and the same nine exclusions, GICv3, timer INTID 19
+and SMC conduit in both. Six handoff tests passed, including
+refusal of a re-enabled secondary, relocation to a second base,
+corrupt draft, readback and erase checks and QEMU reset at
+42.002 s with a foreign tree. This is needed because the kernel
+sets acpi::CPU_COUNT in arch/aarch64/devicetree.rs and cpu::prepare
+takes the other enabled affinities even when BootInfo.cpu_count is one.
+
+The 24 KiB image SHA-256 was
+`345437d9bc6db2237e4fa44f543a80e7ec3b0776f505ea1ed1997c95f1d3a711`.
+START 07:43:01.429, OKAY 07:43:01.568, SENT 07:43:01.570.
+Median 36.082 s (36.071 to 36.093), consistent with the 32 s
+path through the eight-CPU firmware tree, private single-CPU
+check, draft readback and erase, with the MMU and cache controls
+off. There was no kernel jump. Android returned by 07:44:11.
+All 1,999 files matched at 07:45:05.

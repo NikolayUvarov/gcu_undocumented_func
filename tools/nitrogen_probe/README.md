@@ -970,3 +970,13 @@ tree or affinity at 162 s. A verified draft with M, C and I off returns
 start CPUs, turn on translation or execute a kernel. Before real use,
 the loader must separately account for firmware-added reservations and
 protect the private tree under the kernel mapping.
+
+With a release AArch64 kernel ELF including local symbols,
+`python3 test_kernel_tree.py KERNEL_ELF` boots the QEMU control
+through its virtual loader twice. At the first instruction of the
+kernel device tree parser, require its pointer to be the virtual
+firmware address and substitute each nitrogen tree there in turn.
+Stop at the return instruction's target. Check the parser result
+and kernel variables before controller initialization. This uses
+GDB on the emulator only. It neither emulates Qualcomm peripherals
+nor tests a full boot using the handset tree.
