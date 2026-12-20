@@ -7,6 +7,12 @@ unsafe fn ctl() -> u64 {
     value
 }
 
+unsafe fn count() -> u64 {
+    let value: u64;
+    asm!("isb", "mrs {}, cntvct_el0", out(reg) value);
+    value
+}
+
 unsafe fn reg(sgi: usize) -> u32 {
     asm!("dsb sy");
     read_volatile((sgi + 0x200) as *const u32) & 0xffff0000
@@ -24,14 +30,31 @@ pub unsafe fn observe(sgi: usize) -> u32 {
     let mut result = 12;
     for _ in 0..2 {
         let step = frequency / 100;
-        asm!("msr cntv_tval_el0, {t}", "msr cntv_ctl_el0, {c}", "isb", t = in(reg) step, c = in(reg) 1u64);
+        let start = count();
+        let deadline = start.wrapping_add(step);
+        asm!("msr cntv_cval_el0, {t}", "msr cntv_ctl_el0, {c}", "isb", t = in(reg) deadline, c = in(reg) 1u64);
+        let mut fired = false;
+        for _ in 0..2_000_000 {
+            let state = ctl() & 7;
+            let elapsed = count().wrapping_sub(start);
+            if state == 5 && elapsed >= step { fired = true; break; }
+            if state != 1 || elapsed > step * 4 { break; }
+        }
         let mut seen = 0;
-        for _ in 0..1_000_000 {
-            if ctl() & 7 == 5 { seen = reg(sgi); if seen != 0 { break; } }
+        if fired {
+            for _ in 0..64 {
+                seen = reg(sgi);
+                if seen != 0 { break; }
+            }
         }
         asm!("msr cntv_ctl_el0, xzr", "isb");
         if !(0..65536).any(|_| reg(sgi) == before) { result = 120; break; }
-        if seen == 0 { result = 132; break; }
+        if !fired { result = 42; break; }
+        if seen == 0 {
+            let enabled = read_volatile((sgi + 0x100) as *const u32);
+            result = if enabled & (1 << 19) == 0 { 54 } else { 66 };
+            break;
+        }
         if seen.count_ones() != 1 || (line != 0 && line != seen) { result = 144; break; }
         line = seen;
     }

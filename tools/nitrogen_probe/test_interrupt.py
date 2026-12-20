@@ -11,7 +11,7 @@ from unicorn.arm64_const import UC_ARM64_REG_X0, UC_ARM64_REG_X4, UC_ARM64_REG_P
 import build
 
 
-def exercise(code, tree, expected, offsets, *, d=15, frames=None, waker=0, sre=1, features=1, boot=0, pulses=None, initial=0, enabled=False):
+def exercise(code, tree, expected, offsets, *, d=15, frames=None, waker=0, sre=1, features=1, boot=0, pulses=None, initial=0, enabled=False, enables=0, fires=True):
     base, dt = 0x80080000, 0x84000000
     dist, redist = 0x17a00000, 0x17b00000
     cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
@@ -36,19 +36,18 @@ def exercise(code, tree, expected, offsets, *, d=15, frames=None, waker=0, sre=1
     cval = 651203
     pending = redist + 0x10200
     cpu.mem_write(pending, struct.pack("<I", initial))
+    cpu.mem_write(pending - 0x100, struct.pack("<I", enables))
 
     def sample(vm, addr, width, data):
         nonlocal pulse, ctl, cval
         insn, = struct.unpack("<I", vm.mem_read(addr, 4))
         op, index = insn & ~31, insn & 31
         value = 0 if index == 31 else vm.reg_read(UC_ARM64_REG_X0 + index)
-        if op == 0xd51be300:
-            if value != 192000:
-                raise ValueError("wrong interval")
-            cval = value
-        elif op == 0xd51be320:
+        if op == 0xd51be320:
             ctl = value
             if value == 1:
+                if cval != 892000:
+                    raise ValueError("wrong deadline")
                 vm.mem_write(pending, struct.pack("<I", pulses[pulse]))
                 pulse += 1
             else:
@@ -56,12 +55,13 @@ def exercise(code, tree, expected, offsets, *, d=15, frames=None, waker=0, sre=1
         elif op == 0xd51be340:
             cval = value
         else:
-            value = {**registers, 0xd53be320: 5 if ctl else 0, 0xd53be340: cval}[op]
+            value = {**registers, 0xd53be320: 5 if ctl and fires else ctl, 0xd53be340: cval,
+                     0xd53be040: (892000 if fires else 1600000) if ctl else 700000}[op]
             vm.reg_write(UC_ARM64_REG_X0 + index, value)
         vm.reg_write(UC_ARM64_REG_PC, addr + 4)
     ops = set(registers)
     if pulses is not None:
-        ops.update((0xd51be300, 0xd51be320, 0xd51be340, 0xd53be320, 0xd53be340))
+        ops.update((0xd53be040, 0xd51be320, 0xd51be340, 0xd53be320, 0xd53be340))
     for i in range(4096, len(code) - 3, 4):
         if struct.unpack_from("<I", code, i)[0] & ~31 in ops:
             cpu.hook_add(UC_HOOK_CODE, sample, begin=base+i, end=base+i)
@@ -74,7 +74,13 @@ def exercise(code, tree, expected, offsets, *, d=15, frames=None, waker=0, sre=1
     if pulses is not None:
         if (pulse, ctl, cval) != (len(pulses), int(enabled), 651203):
             raise RuntimeError("unexpected timer state")
-        wanted += [(pending, 4)] * (0 if enabled else 1 + 2 * pulse)
+        if not enabled:
+            wanted.append((pending, 4))
+        for line in pulses:
+            samples = (1 if line else 64) if fires else 0
+            wanted += [(pending, 4)] * (samples + 1)
+            if fires and not line:
+                wanted.append((pending - 0x100, 4))
     if (cpu.reg_read(UC_ARM64_REG_PC), cpu.reg_read(UC_ARM64_REG_X0), reads) != (stop, expected, wanted):
         raise RuntimeError((cpu.reg_read(UC_ARM64_REG_PC), cpu.reg_read(UC_ARM64_REG_X0), reads, expected, wanted))
     print(f"EL1 result {expected}, {len(reads)} reads, no controller writes")
@@ -100,6 +106,9 @@ def main(image, digest, mode="--interrupt"):
     if pending:
         for line, expected in ((19, 12), (27, 18), (20, 30)):
             check(expected, [8, 20], pulses=[1 << line] * 2)
+        check(42, [8, 20], pulses=[0], fires=False)
+        check(54, [8, 20], pulses=[0], enables=1 << 27)
+        check(66, [8, 20], pulses=[1 << 19, 0], enables=1 << 19)
         check(144, [8, 20], pulses=[1 << 19, 1 << 27])
         check(144, [8, 20], pulses=[(1 << 19) | (1 << 27)])
         check(108, [8, 20], pulses=[], initial=1 << 19)

@@ -1459,3 +1459,29 @@ Median 16.775 s (16.757 to 16.787), consistent with the 12 s
 path after two masked intervals and restoration. This does not
 test interrupt routing. Android boot complete at 07:09:41, card
 checking then. All 1,999 paths and hashes matched at 07:10:39.
+
+### Timer interrupt numbering
+
+For another independent source check, U-Boot v2026.10, commit
+5508406582f6f7120dce0c4b3059819a41788db2, carries BSD-3-Clause
+[sdm636.dtsi](https://github.com/u-boot/u-boot/blob/5508406582f6f7120dce0c4b3059819a41788db2/dts/upstream/src/arm64/qcom/sdm636.dtsi)
+including sdm660.dtsi and in turn
+[sdm630.dtsi](https://github.com/u-boot/u-boot/blob/5508406582f6f7120dce0c4b3059819a41788db2/dts/upstream/src/arm64/qcom/sdm630.dtsi#L2791-L2795).
+The third PPI number there is 3, consistent with the vendor tree.
+The common reader adds 16, giving INTID 19. Do not carry over
+QEMU virt's INTID 27 to this phone. The controller node at lines
+2562–2573 agrees on a 1 MiB redistributor window with 128 KiB
+stride. These descriptions do not establish actual delivery.
+
+### Forty-third RAM boot, pending bit (2026-12-20 UTC)
+
+On LEG9 8937619b6 passed eight modeled pending-line cases with
+no controller writes. The 24 KiB image SHA-256 was
+`61b3a710694b250e7e4d989a4ecd620ef7d92815d5141525b7e60a6aaeb61859`.
+START 07:12:50.463, OKAY 07:12:50.601, SENT 07:12:50.603.
+Median 137.816 s (137.803 to 137.828), consistent with the old
+132 s path. No pending PPI was detected. This version did not
+distinguish missing timer expiry from a missing GIC indication.
+Android boot complete at 07:15:41, all 1,999 files matched at
+07:16:34. The next probe uses the same absolute deadline method
+as boot 42 and distinguishes the timer status and PPI enable bit.
