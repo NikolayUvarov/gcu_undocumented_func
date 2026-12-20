@@ -284,6 +284,11 @@ impl Station {
         if kept { self.clear_pmk(); } else { self.this_link_only = true; }
     }
 
+    // A dead radio cannot receive a leave. Drop an in-flight or link-only PMK locally.
+    pub fn radio_lost(&mut self) {
+        if self.state == State::Joining || self.this_link_only { self.fail(Reason::NoAnswer); }
+    }
+
     fn clear_pmk(&mut self) {
         self.this_link_only = false;
         if let Some(join) = self.join.as_mut() {

@@ -896,7 +896,7 @@ fn an_access_point_set_aside_goes_after_the_networks_others() {
 fn an_unconfirmed_replacement_never_changes_the_service_and_its_pmk_is_wiped() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static WIPES: AtomicUsize = AtomicUsize::new(0);
-    for reason in ["wrong", "leave", "replace", "timeout", "restart"] {
+    for reason in ["wrong", "leave", "replace", "timeout", "radio silence", "restart"] {
         let mut air = Air::new(wpa2());
         air.scan();
         let original = air.service.pmk;
@@ -929,6 +929,7 @@ fn an_unconfirmed_replacement_never_changes_the_service_and_its_pmk_is_wiped() {
                 }
                 assert_eq!(air.station.reason(), Reason::NoAnswer);
             }
+            "radio silence" => air.station.radio_lost(),
             _ => air.station = Station::new(OWN, &CHANNELS, true),
         }
         assert_eq!(WIPES.load(Ordering::Relaxed), 1, "{reason}");

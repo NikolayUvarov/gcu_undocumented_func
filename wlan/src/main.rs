@@ -503,6 +503,9 @@ impl Wlan {
         let fresh = FRESH.load(Ordering::Relaxed);
         if fresh != 0 && self.again.is_none() { self.again = Some(Again::Fresh(fresh, RADIO_PID.load(Ordering::Relaxed))); }
         let answered = ANSWERED.load(Ordering::Relaxed);
+        if ended || fresh != 0 || now.saturating_sub(answered) >= RADIO_SILENT_MS {
+            self.radio_lost();
+        }
         if now.saturating_sub(answered) >= RADIO_SILENT_MS {
             mind::println!("[WLAN] THE RADIO HAS NOT ANSWERED FOR {} S: ASKED AGAIN AS A NEW RADIO, THE STATION STARTS ANEW", now.saturating_sub(answered) / 1000);
             self.radio = false;
@@ -1000,7 +1003,11 @@ impl Wlan {
                 if dropped { self.held = None; }
                 let pending = self.offered.as_ref().and_then(Option::as_ref).is_some_and(|h| h.ssid() == ssid.as_slice());
                 if pending { self.leave_station(); }
-                let forgotten = forgotten.map(|found| found || dropped || pending);
+                let waiting = self.held_join.as_ref().is_some_and(|(_, name, ..)| name.as_slice() == ssid.as_slice());
+                if waiting {
+                    if let Some((call, ..)) = self.held_join.take() { let _ = wifi::reply_join(call, Err(wifi::Error::Busy)); }
+                }
+                let forgotten = forgotten.map(|found| found || dropped || pending || waiting);
                 if forgotten == Ok(true) { mind::println!("[WLAN] FORGOT {}", Name(ssid.as_slice())); }
                 wifi::reply_forget(call, forgotten)
             }
@@ -1020,10 +1027,21 @@ impl Wlan {
         wpa::keys::psk_hex(bytes).or_else(|| wpa::keys::pmk(bytes, ssid)).map(Secret::Pmk).ok_or(wifi::Error::Invalid)
     }
 
+    fn radio_lost(&mut self) {
+        self.offered = None;
+        if let Some((waiting, ..)) = self.held_join.take() { let _ = wifi::reply_join(waiting, Err(wifi::Error::NoDevice)); }
+        if let Some(full) = self.full.as_mut() { full.radio_lost(); } else { self.station.radio_lost(); }
+    }
+
     // Consume a pending request exactly once, before another radio event can change the BSS.
     fn remember_link(&mut self, bssid: [u8; 6]) {
         let Some(Some(held)) = self.offered.as_ref() else { return };
         if !held.pending() { return; }
+        if DRIVER_ENDED.load(Ordering::Relaxed) || FRESH.load(Ordering::Relaxed) != 0 || self.restarted.is_some() || self.again.is_some() {
+            if let Some(full) = self.full.as_mut() { full.remembered(false); } else { self.station.remembered(false); }
+            self.radio_lost();
+            return;
+        }
         let mut why = "DIFFERENT OR MISSING BSSID";
         let kept = self.network().is_some_and(|bss| held.confirm(bss.ssid(), bssid, |ssid, pmk| {
             match self.deadline.call(|| keystore::wifi_remember(KEYSTORE, ssid, pmk)) {
