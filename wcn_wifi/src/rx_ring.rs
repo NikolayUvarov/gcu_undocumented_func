@@ -17,15 +17,21 @@ pub fn items(packet: &[u8]) -> Option<core::slice::ChunksExact<'_, u8>> {
 }
 
 pub fn checked_items(packet: &[u8]) -> Result<core::slice::ChunksExact<'_, u8>, &'static str> {
+    station_items(packet, false).map(|(items, _)| items)
+}
+
+/// A linked station may reclaim completed buffers carrying unknown header bits without decoding them.
+pub fn station_items(packet: &[u8], linked: bool) -> Result<(core::slice::ChunksExact<'_, u8>, u8), &'static str> {
     let h = packet.get(..8).ok_or("RX SHORT")?;
     let count = u16::from_le_bytes([h[6], h[7]]) as usize;
     if h[0] != 0x12 { return Err("RX KIND"); }
     if h[1] & 0x20 != 0 { return Err("RX OFFLOAD"); }
     if h[1] & 0x40 != 0 { return Err("RX FRAGMENT"); }
-    if h[1] & 0x80 != 0 || h[5] != 0 { return Err("RX RESERVED"); }
+    let unknown = u8::from(h[1] & 0x80 != 0) | (u8::from(h[5] != 0) << 1);
+    if unknown != 0 && !linked { return Err("RX RESERVED"); }
     if h[4] != 0 { return Err("RX VDEV"); }
     if !(1..=SLOTS).contains(&count) || packet.len() != 8 + 12 * count { return Err("RX COUNT"); }
-    Ok(packet[8..].chunks_exact(12))
+    Ok((packet[8..].chunks_exact(12), unknown))
 }
 
 /// The caller commits the batch only after every item passes ownership and completion checks.

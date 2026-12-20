@@ -75,6 +75,7 @@ pub struct Station<'a> {
     response_since: Option<u64>,
     sequence: u16,
     retry_frame: bool,
+    dropped_header: u8,
 }
 
 impl<'a> Station<'a> {
@@ -102,7 +103,7 @@ impl<'a> Station<'a> {
         let sequence = radio.next_management as u16 + 1;
         let mut station = Self { radio, io, index, own, ap, pmk: Zeroizing::new(*pmk), handshake: Some(hs),
             phase: Phase::Authentication, pending: None, early: None, install: None, replay: receive::Replay::default(), started: now, last: JoinCheck::default(),
-            mgmt_retries: 0, response_since: None, sequence, retry_frame: false };
+            mgmt_retries: 0, response_since: None, sequence, retry_frame: false, dropped_header: 0 };
         station.submit()?;
         Ok(station)
     }
@@ -126,6 +127,8 @@ impl<'a> Station<'a> {
         self.last = JoinCheck { step, bytes: bytes.min(u16::MAX as usize) as u16, status,
             tx_pending: self.pending.is_some(), early_reply: self.early.is_some(), retries: self.mgmt_retries };
     }
+
+    pub fn dropped_header(&self) -> u8 { self.dropped_header }
 
     pub fn linked(&self) -> bool { self.phase == Phase::Up }
 

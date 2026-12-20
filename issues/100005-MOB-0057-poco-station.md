@@ -508,3 +508,8 @@ passed key confirmation and Wi-Fi DHCP. The radio stopped at 54.279 s
 and no loss reached netstack. Track the precise receive validation
 step and drain one final loss event without using the failed DMA path.
 Independent provider-death handling is requested from [NET](requests-NET.md#loss-of-a-joined-fullmac-provider-on-poco-a110-mob-2026-12-20).
+
+[B111](../docs/boards/poco-c40-wifi.md#b111-loss-reached-netstack-2026-12-20-utc)
+reached DHCP again and delivered loss to netstack. The trigger was
+RX RESERVED. Test reclaim without delivery after valid completion of
+a linked batch with unknown header bits. Keep join and rekey strict.

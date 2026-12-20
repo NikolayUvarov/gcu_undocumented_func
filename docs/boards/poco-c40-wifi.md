@@ -635,3 +635,30 @@ ring and ring after restoring USB
 - `9dca50d1325da0411aa948cf99a2d0ac697c391d3eba5c357997f8d11f1d989c`
 - `def09ae808f6c9e2d2f9a8294ecec61403966960ca4e02f90a743496fd8fc1d7`
 - `709304607d6f97501eb5e06b95424d015457e3bc8edd358f96c51256f86f7824`
+
+### B111 loss reached netstack (2026-12-20 UTC)
+
+On this POCO with the saved UZ channel 8 network, paired 641923d1b
+from 18eca3571 passed 311 Rust and 61 Python cases and the AAVMF
+B111 to A110 rollback check. USB confirmed BOOT1 sequence 308 at
+11.811 s. Both keys were confirmed at 13.246 s and card 2 acquired
+a lease at 14.294 s. At 46.336 s a 20-byte HTT completion failed
+the RX RESERVED check. The driver delivered LinkDown at 46.338 s.
+Netstack registered card 2 down at 46.613 s. The wireless trial
+stopped at preflight and USB stayed active. SHA-256, package and ring
+
+- `dce1e4f5ec8a12f8a412a98e6721c4457e89f4d5e1437e0a768cfc70dedc937e`
+- `6e51b9bafc65e51393446b37d1c0ddec519c976d3863a922957f5289cee115d0`
+
+B111 did not distinguish bit 7 in info from a nonzero byte after
+vdev. The comparison layout is Linux ath10k
+[htt.h](https://codebrowser.dev/linux/linux/drivers/net/wireless/ath/ath10k/htt.h.html#1104)
+and [htt_rx.c](https://codebrowser.dev/linux/linux/drivers/net/wireless/ath/ath10k/htt_rx.c.html)
+(ISC, layout facts only). Their meaning on this firmware
+is unknown. For a linked station outside key installation only,
+discard the whole affected batch after validating the layout and
+every slot twice. Reclaim completed slots without advancing packet
+numbers, decoding payloads or publishing frames. Log a cumulative
+shape mask once per change on the paired build (1 for info bit 7,
+2 for byte 5). Keep offload, fragmentation, VDEV, item padding,
+count, ownership, length and completion checks in force.
