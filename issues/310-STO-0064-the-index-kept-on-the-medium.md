@@ -1,6 +1,6 @@
 # 310-STO-0064 — The index kept on the medium, so a mount reads it and the records after it
 
-**Type:** storage · **Owner:** `STO` · **Priority:** P3 · **Status:** in progress (2026-12-21: option A chosen by the maintainer) · **Blocked by:** for landing, UPD's guard against an unattended update that changes the store's layout, in a release first (`requests-UPD.md`, 2026-12-21) · **Main task:** [310](310-the-index-on-the-medium.md) · **Roadmap:** track B "scale" · **Constitution:** MC-4.4, MC-4.6, MC-4.8, MC-9.3, MC-12.3, MC-12.4
+**Type:** storage · **Owner:** `STO` · **Priority:** P3 · **Status:** in progress (2026-12-21: option A chosen by the maintainer; built and host-tested, QEMU to run) · **Blocked by:** for landing, UPD's guard against an unattended update that changes the store's layout, in a release first (`requests-UPD.md`, 2026-12-21) · **Main task:** [310](310-the-index-on-the-medium.md) · **Roadmap:** track B "scale" · **Constitution:** MC-4.4, MC-4.6, MC-4.8, MC-9.3, MC-12.3, MC-12.4
 
 Everything below is a plan, not a guarantee (MC-12.3).
 
@@ -68,6 +68,20 @@ So sizes do not ask for this yet. Main task 310 asks for it before they do.
 **Option A**, answered in the storage session ("А"):
 - **Layout 5:** the roots in sectors 1 and 2, records from sector 3. A store of layout 4 is refused by name and written again by hand (AGENTS.md section 3).
 - **UPD's guard comes first.** The updater refuses to apply on its own a release whose store reads another layout than the running one's. That guard must be in a release that machines run before layout 5 reaches `main`: the running updater is the one that would apply it. It is requested in `requests-UPD.md`, and this task lands only after it.
+
+## Progress (2026-12-21)
+
+Built on `claude/relaxed-meitner-5bmhpz`, not merged into `fast-test` and not in the landing queue: a release of layout 5 does not mount a store of layout 4, and the guard that keeps the updater from applying one on its own is not in a release yet.
+
+- **`store.rs`:** layout 5, `FIRST = 3`; the roots, the parts and the mount from them as the plan says, with these differences from it:
+  - every record's place is not kept: the state names the key, tombstone and term records, and the blocks, names and pins are kept whole, a domain's under its keys, so a mount reads no name or pin record before the index;
+  - a root that names an index is used only if the other slot holds the root of the generation before it, and the first root ever written names none, so a root zeroed or damaged never lets an older index stand;
+  - a drive that refuses flushes keeps none, and a root that names one there is not used.
+- **`main.rs`:** the index kept at a pause in requests, at most once a minute, as `docs/storage` says; never on a RAM disk; the copy on a second medium keeps its own; the first scrub 10 minutes after a mount from an index; the log lines.
+- **Found on the way:** [312-STO-0065](../issues-done/312-STO-0065-a-domains-records-before-its-key-record-and-after-its-term-record.done), a domain's records between its term record and its key record counted corrupt at a mount and freed by the next collection, on layout 4 as well. The random model's full pass disagreed with its mount from the index. Fixed on its own, for landing before this task.
+- **Host tests** (`tests/blockstore_host.rs`): the acceptance criteria's first group, listed in `docs/storage` (The kept index). 117 pass, and every other host test that builds `store.rs`.
+- **QEMU:** `tests/qemu_smoke.py` reads `FIRST` and the layout from `store.rs`. In the `store` suite the copy's check waits for both disks to keep their index after its repairs, then damages a record before it on each and reboots: both mount from their index, and the damage is found by a read and by the scrub. The rebuild's check finds the copy's damaged chunk among the records after its index, and the refused-flush check finds no index kept there. Not run yet.
+- **Left:** the `store` and `storefaults` suites on x86 and aarch64; the mount's time at 1 GiB and 4 GiB; the "previous release" suite, whose release 6 meets the store release 5 wrote, of layout 4, and which UPD's guard will change; then the landing request.
 
 ## Acceptance criteria (when it is built)
 

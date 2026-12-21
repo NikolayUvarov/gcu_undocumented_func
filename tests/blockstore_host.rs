@@ -34,7 +34,7 @@ use cid::{Cid, Codec};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use store::{hmac_sha256, kept_id, recover, record_sectors, sealed_sectors, superblock, Collected, Crypto, Device, Entry, Error, Extent, Head, Keeper, Pin, Scrubbed, Stats, Store, Update, Usage, BLOCK_MAX, BUFFER, COMMIT_MAX, FRAME, HEADER, HISTORY, KEY_CLEAR, KEY_KEPT, KEY_NONE, LAYOUT, LEASE_NS, NAME_MAX, RECOVERIES, SECTOR, VOLUME};
+use store::{hmac_sha256, kept_id, recover, record_sectors, sealed_sectors, superblock, Collected, Crypto, Device, Entry, Error, Extent, Head, Keeper, Mounted, Pin, Scrubbed, Stats, Store, Update, Usage, BLOCK_MAX, BUFFER, COMMIT_MAX, FIRST, FRAME, HEADER, HISTORY, KEY_CLEAR, KEY_KEPT, KEY_NONE, LAYOUT, LEASE_NS, NAME_MAX, RECOVERIES, SECTOR, VOLUME};
 
 /// A stand-in for ChaCha20-Poly1305, since the host tests build without crates: a keystream of splitmix64 seeded by
 /// SHA-256(key, nonce), and a tag of two sums in the manner of FNV-1a, seeded by the key, over the nonce, the associated
@@ -110,7 +110,7 @@ fn unseal(volume: &[u8; 32], lba: u64, bytes: &[u8]) -> Option<Vec<u8>> {
 /// Every record on the medium that opens, by its first sector, and every frame that does not (none).
 fn records(medium: &Memory) -> Vec<(u64, Option<Vec<u8>>)> {
     let mut found = Vec::new();
-    let mut lba = 1;
+    let mut lba = FIRST as usize;
     while lba < medium.writes.len() {
         let at = lba * SECTOR;
         let n = u32::from_le_bytes(medium.data[at + 12..at + 16].try_into().unwrap()) as usize;
@@ -156,9 +156,9 @@ fn plant_under(medium: &mut Memory, lba: u64, record: &[u8], domain: u16, volume
 /// keeper keeps it, so that it knows a free marker; `stop_after` stops it, as a cut does, after that many writes and
 /// flushes (`ops`): every later one fails and changes nothing. `fail_flush` refuses every flush (309-STO-0040).
 #[derive(Clone)]
-struct Memory { data: Vec<u8>, writes: Vec<u32>, writable: bool, fail_write: bool, flushes: usize, reads: usize, fail_read_at: Option<usize>, written: usize, fail_write_at: Option<usize>, kept: Option<[u8; 32]>, ops: usize, stop_after: Option<usize>, fail_flush: bool, refuse_flush: bool }
+struct Memory { data: Vec<u8>, writes: Vec<u32>, writable: bool, fail_write: bool, flushes: usize, reads: usize, fail_read_at: Option<usize>, written: usize, fail_write_at: Option<usize>, kept: Option<[u8; 32]>, ops: usize, stop_after: Option<usize>, fail_flush: bool, refuse_flush: bool, order: Vec<(u64, char)> }
 impl Memory {
-    fn new(sectors: usize) -> Self { Self { data: vec![0; sectors * SECTOR], writes: vec![0; sectors], writable: true, fail_write: false, flushes: 0, reads: 0, fail_read_at: None, written: 0, fail_write_at: None, kept: None, ops: 0, stop_after: None, fail_flush: false, refuse_flush: false } }
+    fn new(sectors: usize) -> Self { Self { data: vec![0; sectors * SECTOR], writes: vec![0; sectors], writable: true, fail_write: false, flushes: 0, reads: 0, fail_read_at: None, written: 0, fail_write_at: None, kept: None, ops: 0, stop_after: None, fail_flush: false, refuse_flush: false, order: Vec::new() } }
     fn flip(&mut self, sector: u64, byte: usize) { self.data[sector as usize * SECTOR + byte] ^= 0x10; }
     // The volume key: in the superblock, or the one the test gave for a key kept off the medium.
     fn volume(&self) -> [u8; 32] { self.kept.unwrap_or_else(|| self.data[48..80].try_into().unwrap()) }
@@ -183,12 +183,14 @@ impl Device for &mut Memory {
         if self.fail_write_at == Some(self.written) { return false; }
         let at = lba as usize * SECTOR;
         // A record goes only into blank sectors, so nothing stored is overwritten; only a free marker goes over the
-        // record it frees.
-        if lba > 0 && data.starts_with(b"MIND-SLD") {
-            let marker = unseal(&self.volume(), lba, data).is_some_and(|r| r.starts_with(b"MIND-DEL"));
+        // record it frees, and a kept index's root over the one before it (sectors before FIRST).
+        let marker = data.starts_with(b"MIND-SLD") && unseal(&self.volume(), lba, data).is_some_and(|r| r.starts_with(b"MIND-DEL"));
+        if lba >= FIRST && data.starts_with(b"MIND-SLD") {
             assert!(marker || self.data[at..at + data.len()].iter().all(|&b| b == 0), "a record written over sectors that are not blank at {lba}");
         }
         self.data[at..at + data.len()].copy_from_slice(data);
+        // Each write's first sector and what it is: a root (r), an erase (e: a free marker or zeros), or a record (w).
+        self.order.push((lba, if lba > 0 && lba < FIRST { 'r' } else if marker || data.iter().all(|&b| b == 0) { 'e' } else { 'w' }));
         for s in 0..data.len() / SECTOR { self.writes[lba as usize + s] += 1; }
         true
     }
@@ -244,7 +246,7 @@ fn put_and_get_by_content() {
     assert_eq!(store.put(Codec::Raw, &block(2, BLOCK_MAX + 1)), Err(Error::TooLarge));
     let mut small = [0u8; 4];
     assert_eq!(store.get(&a, &mut small), Err(Error::TooLarge));
-    let used = 1 + record_sectors(11) + record_sectors(0) + record_sectors(BLOCK_MAX);
+    let used = FIRST as usize + record_sectors(11) + record_sectors(0) + record_sectors(BLOCK_MAX);
     assert_eq!(store.stats(), Stats { blocks: 3, bytes: 11 + BLOCK_MAX as u64, used: used as u64, sectors: 256, corrupt: 0, damaged: 0, capacity: 64, names: 0, free: 256 - used as u64, pins: 0 });
 }
 
@@ -299,7 +301,7 @@ fn a_flipped_byte_is_reported_and_never_returned() {
         b = store.put(Codec::Raw, &block(2, 2000)).unwrap();
     }
     // A byte in the middle of a's data.
-    medium.flip(1 + 2, 100);
+    medium.flip(FIRST + 2, 100);
     let mut room = Room::new(16);
     {
         let mut store = mount(&mut medium, &mut room).unwrap();
@@ -323,7 +325,7 @@ fn a_block_damaged_after_mounting_is_refused_when_read() {
     let a = store.put(Codec::Raw, &block(5, 600)).unwrap();
     // The last byte of the block, in its second sector.
     let last = FRAME + HEADER + 600 - 1;
-    store.device().flip(1 + (last / SECTOR) as u64, last % SECTOR);
+    store.device().flip(FIRST + (last / SECTOR) as u64, last % SECTOR);
     assert_eq!(get(&mut store, &a), Err(Error::Corrupt));
     assert!(!store.has(&a));
     assert_eq!(store.stats().corrupt, 1);
@@ -341,8 +343,8 @@ fn a_damaged_frame_loses_its_record_only() {
     }
     // The second record's magic: no frame starts there, so its sectors are damaged; the third's nonce: its seal does
     // not open, so it is corrupt.
-    medium.flip(1 + record_sectors(1500) as u64, 2);
-    medium.flip(1 + 2 * record_sectors(1500) as u64, 20);
+    medium.flip(FIRST + record_sectors(1500) as u64, 2);
+    medium.flip(FIRST + 2 * record_sectors(1500) as u64, 20);
     let mut room = Room::new(16);
     let mut store = mount(&mut medium, &mut room).unwrap();
     assert_eq!(get(&mut store, &cids[1]), Err(Error::NotFound));
@@ -351,7 +353,7 @@ fn a_damaged_frame_loses_its_record_only() {
     let stats = store.stats();
     assert_eq!((stats.blocks, stats.damaged, stats.corrupt), (2, record_sectors(1500) as u64, 1));
     // New blocks go after the whole log.
-    assert_eq!(stats.used, 1 + 4 * record_sectors(1500) as u64);
+    assert_eq!(stats.used, FIRST + 4 * record_sectors(1500) as u64);
     store.put(Codec::Raw, b"after").unwrap();
     assert!(store.device().writes.iter().all(|&w| w <= 1));
 }
@@ -367,20 +369,20 @@ fn a_torn_write_is_a_corrupt_record_and_the_log_goes_on() {
         a = store.put(Codec::Raw, &block(2, 3000)).unwrap();
     }
     // Power lost after the header and the first sector of a's record: its other sectors are blank.
-    let start = 1 + record_sectors(3000);
+    let start = FIRST as usize + record_sectors(3000);
     for s in start + 1..start + record_sectors(3000) { medium.data[s * SECTOR..(s + 1) * SECTOR].fill(0); }
     let mut room = Room::new(16);
     let mut store = mount(&mut medium, &mut room).unwrap();
     assert_eq!(get(&mut store, &a), Err(Error::NotFound));
     assert_eq!((store.stats().blocks, store.stats().corrupt), (1, 1));
-    assert_eq!(store.stats().used, (1 + 2 * record_sectors(3000)) as u64);
+    assert_eq!(store.stats().used, FIRST + 2 * record_sectors(3000) as u64);
     assert_eq!(store.put(Codec::Raw, &block(2, 3000)), Ok(a));
     assert_eq!(get(&mut store, &a).unwrap(), block(2, 3000));
 }
 
 #[test]
 fn a_full_medium_or_index_refuses_a_put() {
-    let mut medium = Memory::new(1 + 2 * record_sectors(4000) + 3);
+    let mut medium = Memory::new(FIRST as usize + 2 * record_sectors(4000) + 3);
     let mut room = Room::new(8);
     let mut store = mount(&mut medium, &mut room).unwrap();
     store.put(Codec::Raw, &block(1, 4000)).unwrap();
@@ -470,7 +472,7 @@ fn a_failed_write_is_not_offered_and_its_sectors_are_not_reused() {
     assert!(!store.has(&Cid::raw(&block(1, 700))));
     store.device().fail_write = false;
     let used = store.stats().used;
-    assert_eq!(used, 1 + record_sectors(700) as u64);
+    assert_eq!(used, FIRST + record_sectors(700) as u64);
     let a = store.put(Codec::Raw, &block(1, 700)).unwrap();
     assert_eq!(store.stats().used, used + record_sectors(700) as u64);
     assert_eq!(get(&mut store, &a).unwrap(), block(1, 700));
@@ -665,7 +667,7 @@ fn a_domains_records_between_its_term_record_and_its_key_record_are_opened_at_a_
         let (p, q) = (store.put(Codec::Raw, b"p").unwrap(), store.put(Codec::Raw, b"q").unwrap());
         let r = store.put(Codec::Raw, b"r").unwrap();
         store.publish(b"r", 0, &r, OWNER).unwrap();
-        assert_eq!(find(store.device(), b"MIND-BLK"), [1, 2, 3]);
+        assert_eq!(find(store.device(), b"MIND-BLK"), [FIRST, FIRST + 1, FIRST + 2]);
         id = store.domain_create(OWNER).unwrap();
         store.set_time(LEASE_NS + 1);
         store.collect().unwrap();
@@ -676,7 +678,7 @@ fn a_domains_records_between_its_term_record_and_its_key_record_are_opened_at_a_
         cid = store.put(Codec::Raw, b"between").unwrap();
     }
     assert_eq!(terms_on(&medium).iter().map(|t| t.0).collect::<Vec<_>>(), [id]);
-    assert!(find(&medium, b"MIND-KEY")[0] > 2, "the key record lies after the block");
+    assert!(find(&medium, b"MIND-KEY")[0] > FIRST + 1, "the key record lies after the block");
     let mut room = Room::new(16);
     let mut store = mount(&mut medium, &mut room).unwrap();
     store.set_domain(id).unwrap();
@@ -906,7 +908,7 @@ fn a_record_typed_as_a_node_that_does_not_decode_is_corrupt() {
     record[17] = 0x71;
     let check = sha256::digest(&record[..52]);
     record[52..84].copy_from_slice(&check);
-    plant(&mut medium, 1, &record);
+    plant(&mut medium, FIRST, &record);
     let mut room = Room::new(4);
     let store = mount(&mut medium, &mut room).unwrap();
     assert_eq!((store.stats().blocks, store.stats().corrupt), (0, 1));
@@ -1072,8 +1074,8 @@ fn a_damaged_name_record_is_reported_and_the_version_before_stands() {
         store.publish(b"head", 1, &b, OWNER).unwrap();
     }
     // The last record is version 2's: two block records of one sector each, then versions 1 and 2.
-    assert_eq!(find(&medium, b"MIND-REF"), vec![3, 4]);
-    medium.flip(4, 300);
+    assert_eq!(find(&medium, b"MIND-REF"), vec![FIRST + 2, FIRST + 3]);
+    medium.flip(FIRST + 3, 300);
     let mut room = Room::new(8);
     let mut store = mount(&mut medium, &mut room).unwrap();
     assert_eq!(store.resolve(b"head"), Ok((1, a)));
@@ -1128,8 +1130,8 @@ fn a_block_cannot_plant_a_record_for_a_scan_after_damage() {
     }
     // The bytes are sealed: on the medium nothing of them starts a sector.
     let n = record_sectors(at + 2 * SECTOR);
-    assert!((2..1 + n).all(|s| medium.data[s * SECTOR..s * SECTOR + 8] != *b"MIND-SLD"));
-    medium.flip(1, 0);
+    assert!((FIRST as usize + 1..FIRST as usize + n).all(|s| medium.data[s * SECTOR..s * SECTOR + 8] != *b"MIND-SLD"));
+    medium.flip(FIRST, 0);
     let mut room = Room::new(16);
     let store = mount(&mut medium, &mut room).unwrap();
     let stats = store.stats();
@@ -1218,7 +1220,7 @@ fn a_put_starts_the_lease_again() {
 
 #[test]
 fn freed_room_is_written_again_when_the_medium_is_full() {
-    let mut medium = Memory::new(1 + 6 * record_sectors(4000));
+    let mut medium = Memory::new(FIRST as usize + 6 * record_sectors(4000));
     let mut room = Room::new(64);
     let mut store = mount(&mut medium, &mut room).unwrap();
     let kept = store.put(Codec::Raw, &block(0, 4000)).unwrap();
@@ -1403,14 +1405,14 @@ fn a_collection_stopped_in_the_middle_is_finished_by_the_next_mount() {
     }
     // Stopped after the marker over x's record: its data is still there.
     let n = record_sectors(2000) as u32;
-    let at = 2 * SECTOR;
+    let at = (FIRST as usize + 1) * SECTOR;
     let mut marker = [0u8; 48];
     marker[..8].copy_from_slice(b"MIND-DEL");
     marker[8..10].copy_from_slice(&LAYOUT.to_le_bytes());
     marker[12..16].copy_from_slice(&n.to_le_bytes());
     let check = sha256::digest(&marker[..16]);
     marker[16..48].copy_from_slice(&check);
-    plant(&mut medium, 2, &marker);
+    plant(&mut medium, FIRST + 1, &marker);
     let mut room = Room::new(8);
     let store = mount(&mut medium, &mut room).unwrap();
     assert!(!store.has(&x));
@@ -2192,7 +2194,7 @@ fn a_partition_holding_only_the_superblock_mounts_and_gets_a_key() {
     let mut room = Room::new(64);
     let store = mount(&mut medium, &mut room).unwrap();
     let stats = store.stats();
-    assert_eq!((stats.blocks, stats.names, stats.used, stats.corrupt, stats.damaged), (0, 0, 1, 0, 0));
+    assert_eq!((stats.blocks, stats.names, stats.used, stats.corrupt, stats.damaged), (0, 0, FIRST, 0, 0));
     assert_eq!(store.made(), Some(true));
     drop(store);
     // The superblock alone was written: it now holds the key, and the next mount makes none.
@@ -2240,12 +2242,13 @@ fn a_changed_or_moved_record_does_not_open() {
         a = store.put(Codec::Raw, b"first").unwrap();
         b = store.put(Codec::Raw, b"second").unwrap();
     }
-    assert_eq!(find(&medium, b"MIND-BLK"), vec![1, 2]);
+    assert_eq!(find(&medium, b"MIND-BLK"), vec![FIRST, FIRST + 1]);
     // One byte of each part of a frame or of the sealed bytes: the record no longer opens.
     for byte in [8, 10, 13, 16, 30, FRAME, FRAME + 100, SECTOR - 1] {
         let mut changed = medium.clone();
-        changed.flip(1, byte);
-        assert_eq!(unseal(&changed.volume(), 1, &changed.data[SECTOR..]), None, "byte {byte}");
+        changed.flip(FIRST, byte);
+        let at = FIRST as usize * SECTOR;
+        assert_eq!(unseal(&changed.volume(), FIRST, &changed.data[at..]), None, "byte {byte}");
         let mut room = Room::new(16);
         let mut store = mount(&mut changed, &mut room).unwrap();
         assert_eq!((get(&mut store, &a), get(&mut store, &b).is_ok()), (Err(Error::NotFound), true), "byte {byte}");
@@ -2253,7 +2256,8 @@ fn a_changed_or_moved_record_does_not_open() {
     }
     // A's record copied over b's place, whole and unchanged: it does not open there, and neither block is offered twice.
     let mut moved = medium.clone();
-    moved.data.copy_within(SECTOR..2 * SECTOR, 2 * SECTOR);
+    let at = FIRST as usize * SECTOR;
+    moved.data.copy_within(at..at + SECTOR, at + SECTOR);
     let mut room = Room::new(16);
     let mut store = mount(&mut moved, &mut room).unwrap();
     assert_eq!((get(&mut store, &a).unwrap(), get(&mut store, &b)), (b"first".to_vec(), Err(Error::NotFound)));
@@ -2617,7 +2621,7 @@ fn a_scrub_finds_damage_after_mounting_and_writes_nothing() {
     // After mounting: a byte of the second block's data, of the name record and of the key record changes, and a
     // sector after the log is no longer blank.
     let (name, key) = (find(store.device(), b"MIND-REF")[0], key_records(store.device())[0].0);
-    let (second, used) = (1 + record_sectors(1500) as u64, store.stats().used);
+    let (second, used) = (FIRST + record_sectors(1500) as u64, store.stats().used);
     let m = store.device();
     m.flip(second + 1, 100);
     m.flip(name, 100);
@@ -4480,23 +4484,23 @@ fn a_read_is_answered_from_what_is_held_or_reads_on_from_where_it_ends() {
 fn a_pass_calls_the_driver_once_per_128_sectors() {
     // 310-STO-0056: a mount used to read again the sectors a window ran past, one call per 99 sectors.
     let sectors = 16384usize;
-    let per_pass = (sectors - 1).div_ceil(128);
+    let per_pass = (sectors - FIRST as usize).div_ceil(128);
     let mut medium = Memory::new(sectors);
     {
         let mut room = Room::new(4096);
         let mut store = Store::mount(Ahead::new(&mut medium), &SEALER, None, &mut room.index, &mut room.heads, &mut room.pins, &mut room.holes, &mut room.buffer, &mut room.scratch, 0).unwrap();
-        // The blank check reads from sector 0, the format writes the superblock, and the pass reads from sector 1.
+        // The blank check reads from sector 0, the format writes the superblock, and the pass reads from FIRST.
         assert_eq!(store.device().calls, sectors.div_ceil(128) + per_pass, "a blank medium formatted");
     }
     let mut room = Room::new(4096);
     let mut store = mount(&mut medium, &mut room).unwrap();
     let cids: Vec<Cid> = (0..300usize).map(|k| store.put(Codec::Raw, &block(k, 1 + k * 97 % BLOCK_MAX)).unwrap()).collect();
     drop(store);
-    // Mounted again with records across the medium: the superblock's read, then each sector once.
+    // Mounted again with records across the medium: the superblock's and the roots' read, then each sector once.
     let mut room = Room::new(4096);
     let mut store = Store::mount(Ahead::new(&mut medium), &SEALER, None, &mut room.index, &mut room.heads, &mut room.pins, &mut room.holes, &mut room.buffer, &mut room.scratch, 0).unwrap();
     assert_eq!(store.device().calls, 1 + per_pass, "a store holding 300 blocks mounted");
-    assert_eq!(store.device().fetched, 128 + sectors - 1);
+    assert_eq!(store.device().fetched, 128 + sectors - FIRST as usize);
     assert_eq!(store.stats().blocks, 300);
     for cid in &cids { assert!(store.has(cid)); }
     drop(store);
@@ -4535,4 +4539,424 @@ fn a_sector_with_one_byte_set_anywhere_is_not_blank() {
             }
         }
     }
+}
+
+// The kept index (310-STO-0064): a mount reads it and the records written after it, not the whole medium.
+
+/// What a mount found, as the store's clients see it: its counts and domains, and in each live domain the blocks of
+/// `cids` it gives back, its names with their histories, its pins and the owner's usage.
+fn snapshot(store: &mut Store<&mut Memory>, cids: &[(u16, Cid)]) -> String {
+    let s = store.stats();
+    let mut out = format!("{:?}\n", (s.blocks, s.bytes, s.names, s.pins, s.corrupt, s.damaged, s.free, s.capacity));
+    let mut domains: Vec<(u16, u16, bool, u64, u16, u64)> = store.domains().map(|d| (d.id, d.owner, d.forgotten, d.until, d.mode as u16, d.limit)).collect();
+    domains.sort();
+    out += &format!("{domains:?} {:?}\n", store.usage(OWNER));
+    let current = store.domain();
+    for id in [VOLUME].into_iter().chain(domains.iter().filter(|d| !d.2).map(|d| d.0)) {
+        store.set_domain(id).unwrap();
+        for (_, cid) in cids.iter().filter(|(d, _)| *d == id) { out += &format!("{id} {cid} {:?}\n", get(store, cid).map(|b| sha256::digest(&b))); }
+        let names: Vec<Vec<u8>> = store.names(b"", b"").unwrap().map(|(n, _, _)| n.to_vec()).collect();
+        for n in names { out += &format!("{id} {n:?} {:?}\n", store.history(&n).unwrap()); }
+        let mut pins: Vec<(u32, Cid, u64)> = store.pins(OWNER).map(|p| (p.id, p.root(), p.size)).collect();
+        pins.sort_by_key(|p| p.0);
+        out += &format!("{id} {pins:?} {:?}\n", (id != VOLUME).then(|| store.domain_usage(id, OWNER)));
+    }
+    store.set_domain(current).unwrap();
+    out
+}
+
+/// The same medium mounted by a full pass: a copy with its roots blank, so no kept index is read.
+fn full_snapshot(medium: &Memory, cids: &[(u16, Cid)], room: &dyn Fn() -> Room) -> String {
+    let mut full = medium.clone();
+    full.data[SECTOR..FIRST as usize * SECTOR].fill(0);
+    let mut room = room();
+    let mut store = mount(&mut full, &mut room).unwrap();
+    assert_eq!(store.mounted(), Mounted::Pass);
+    snapshot(&mut store, cids)
+}
+
+fn kept_room() -> Room { Room { holes: vec![Extent::EMPTY; 512], ..Room::with_names(96, 32) } }
+
+#[test]
+fn a_mount_from_the_kept_index_equals_a_full_mount() {
+    let mut medium = Memory::new(2048);
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut next = |bound: u64| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed % bound };
+    let mut cids: Vec<(u16, Cid)> = Vec::new();
+    let (mut now, mut from_index, mut tails, mut keeps) = (0u64, 0, 0, 0);
+    for round in 0..24 {
+        let at = now;
+        let expected = full_snapshot(&medium, &cids, &|| kept_room().at(at));
+        let mut room = kept_room().at(now);
+        let mut store = mount(&mut medium, &mut room).unwrap();
+        match store.mounted() {
+            Mounted::Index { tail, .. } => { from_index += 1; tails += tail; }
+            Mounted::Pass => {}
+            m => panic!("round {round}: {m:?}"),
+        }
+        assert_eq!(snapshot(&mut store, &cids), expected, "round {round}");
+        for step in 0..50 {
+            now += next(LEASE_NS / 6);
+            store.set_time(now);
+            let domain = store.domain();
+            let mine: Vec<Cid> = cids.iter().filter(|(d, _)| *d == domain).map(|c| c.1).collect();
+            let live: Vec<u16> = store.domains().filter(|d| !d.forgotten).map(|d| d.id).collect();
+            match next(16) {
+                0..=4 => {
+                    let data = block(next(60) as usize, [1, 500, 2500, 7000][next(4) as usize]);
+                    match store.put(Codec::Raw, &data) {
+                        Ok(cid) => if !cids.contains(&(domain, cid)) { cids.push((domain, cid)) },
+                        Err(e) => assert_eq!(e, Error::Full, "round {round} step {step}"),
+                    }
+                }
+                5 | 6 if !mine.is_empty() => {
+                    let (cid, name) = (mine[next(mine.len() as u64) as usize], [b'n', b'0' + next(4) as u8]);
+                    let (version, _) = store.snapshot(&name).unwrap();
+                    match store.publish(&name, version, &cid, OWNER) {
+                        Ok(_) | Err(Error::Incomplete | Error::Full | Error::Quota) => {}
+                        Err(e) => panic!("round {round} step {step}: {e:?}"),
+                    }
+                }
+                7 if !mine.is_empty() => match store.pin(&mine[next(mine.len() as u64) as usize], OWNER) {
+                    Ok(_) | Err(Error::Incomplete | Error::Full | Error::Quota) => {}
+                    Err(e) => panic!("round {round} step {step}: {e:?}"),
+                },
+                8 => { let pin = store.pins(OWNER).map(|p| p.id).next(); if let Some(id) = pin { store.unpin(id, OWNER).unwrap(); } }
+                9 if store.domains().count() < 5 => if let Ok(id) = store.domain_create(OWNER) { store.set_domain(id).unwrap(); },
+                10 => { let ids = [&[VOLUME][..], &live].concat(); store.set_domain(ids[next(ids.len() as u64) as usize]).unwrap(); }
+                11 if !live.is_empty() && next(3) == 0 => {
+                    let id = live[next(live.len() as u64) as usize];
+                    store.domain_forget(id, OWNER).unwrap();
+                    cids.retain(|(d, _)| *d != id);
+                }
+                12 if !live.is_empty() => store.domain_set_term(live[next(live.len() as u64) as usize], OWNER, 2_000_000_000 + next(1000), store::TermMode::Report).unwrap(),
+                13 => match store.collect() { Ok(_) | Err(Error::Incomplete) => {}, Err(e) => panic!("round {round} step {step}: {e:?}") },
+                14 | 15 => match store.keep_index() {
+                    Ok(kept) => { keeps += 1; assert!(store.index_kept() && kept.parts >= 2, "{kept:?}"); }
+                    Err(e) => assert_eq!(e, Error::Full, "round {round} step {step}"),
+                },
+                _ => {}
+            }
+        }
+        // Most rounds end with a kept index and a few records after it, which the next mount reads after it.
+        if next(5) != 0 && store.keep_index().is_ok() {
+            for k in 0..next(4) as usize {
+                let domain = store.domain();
+                if let Ok(cid) = store.put(Codec::Raw, &block(1000 + round * 10 + k, 300 + 900 * k)) { if !cids.contains(&(domain, cid)) { cids.push((domain, cid)); } }
+            }
+        }
+    }
+    assert!(from_index >= 12 && tails > 0 && keeps > 20, "{from_index} mounts from the index, {tails} records after it, {keeps} kept");
+}
+
+#[test]
+fn a_mount_from_the_kept_index_reads_the_index_and_the_records_after_it() {
+    let room = || Room { holes: vec![Extent::EMPTY; 512], ..Room::with_names(4096, 64) };
+    let mut medium = Memory::new(16384);
+    let mut cids = Vec::new();
+    let kept;
+    {
+        let mut room = room();
+        let mut store = mount(&mut medium, &mut room).unwrap();
+        for k in 0..600 { cids.push((VOLUME, store.put(Codec::Raw, &block(k, 1 + k * 97 % 3000)).unwrap())); }
+        for k in 0..20 { store.publish(format!("n{k:02}").as_bytes(), 0, &cids[k].1, OWNER).unwrap(); }
+        store.pin(&cids[30].1, OWNER).unwrap();
+        kept = store.keep_index().unwrap();
+        assert_eq!((kept.blocks, kept.names, kept.pins, kept.generation), (600, 20, 1, 2));
+        assert_eq!(store.index_sectors(), (kept.sectors, 0));
+        for k in 600..610 { cids.push((VOLUME, store.put(Codec::Raw, &block(k, 2000)).unwrap())); }
+        assert_eq!(store.index_sectors(), (kept.sectors, 10 * record_sectors(2000) as u64));
+    }
+    let mut full = medium.clone();
+    full.data[SECTOR..FIRST as usize * SECTOR].fill(0);
+    full.reads = 0;
+    drop(mount(&mut full, &mut room()).unwrap());
+    let expected = full_snapshot(&medium, &cids, &room);
+    medium.reads = 0;
+    let mut room = room();
+    let mut store = mount(&mut medium, &mut room).unwrap();
+    assert_eq!(store.mounted(), Mounted::Index { generation: 2, parts: kept.parts, tail: 10 });
+    // The superblock, both roots at once, each part, and each record after it (a window, then the record): the last
+    // window shows the rest of the only run blank. No block is read, and no object walked for its size.
+    let reads = store.device().reads;
+    assert_eq!(reads, 2 + kept.parts as usize + 2 * 10 + 1);
+    assert!(reads * 4 < full.reads, "{reads} reads, a full pass {}", full.reads);
+    assert_eq!(store.index_sectors().1, 10 * record_sectors(2000) as u64);
+    assert_eq!(snapshot(&mut store, &cids), expected);
+}
+
+// Where the record whose write came last begins.
+fn last_record(medium: &Memory) -> u64 { medium.order.iter().rev().find(|(_, k)| *k == 'w').unwrap().0 }
+
+#[test]
+fn a_record_after_the_index_torn_or_freed_makes_it_a_full_pass() {
+    let mut base = Memory::new(512);
+    let mut cids = Vec::new();
+    {
+        let mut room = kept_room();
+        let mut store = mount(&mut base, &mut room).unwrap();
+        for k in 0..4 { cids.push((VOLUME, store.put(Codec::Raw, &block(k, 1500)).unwrap())); }
+        store.keep_index().unwrap();
+        cids.push((VOLUME, store.put(Codec::Raw, &block(9, 3000)).unwrap()));
+    }
+    let after = last_record(&base);
+    // A power cut tore it: its first sector blank, the others written. A free marker there instead: freed after it.
+    let mut torn = base.clone();
+    torn.data[after as usize * SECTOR..(after as usize + 1) * SECTOR].fill(0);
+    let mut freed = base.clone();
+    let n = record_sectors(3000) as u32;
+    let mut marker = [0u8; 48];
+    marker[..8].copy_from_slice(b"MIND-DEL");
+    marker[8..10].copy_from_slice(&LAYOUT.to_le_bytes());
+    marker[12..16].copy_from_slice(&n.to_le_bytes());
+    let check = sha256::digest(&marker[..16]);
+    marker[16..48].copy_from_slice(&check);
+    plant(&mut freed, after, &marker);
+    for (mut medium, what) in [(torn, "torn"), (freed, "freed")] {
+        let expected = full_snapshot(&medium, &cids, &kept_room);
+        let mut room = kept_room();
+        let mut store = mount(&mut medium, &mut room).unwrap();
+        assert_eq!(store.mounted(), Mounted::Refused("A RECORD AFTER IT SAYS IT IS STALE"), "{what}");
+        // The full pass after it has finished freeing what the marker covers.
+        if what == "torn" { assert_eq!(snapshot(&mut store, &cids), expected, "{what}"); }
+        assert!(!store.index_kept());
+        drop(store);
+        assert_eq!(mount(&mut medium, &mut kept_room()).unwrap().mounted(), Mounted::Pass, "{what}: the root says none");
+    }
+}
+
+#[test]
+fn the_root_says_none_before_anything_is_freed_and_after_a_write_failed() {
+    use store::TermMode::Report;
+    let cases: [(&str, fn(&mut Store<&mut Memory>)); 6] = [
+        ("unpin", |s| { let id = s.pins(OWNER).next().unwrap().id; s.unpin(id, OWNER).unwrap(); }),
+        ("collect", |s| { s.collect().unwrap(); }),
+        ("forget", |s| { let id = s.domains().next().unwrap().id; s.domain_forget(id, OWNER).unwrap(); }),
+        ("term", |s| { let id = s.domains().next().unwrap().id; s.domain_set_term(id, OWNER, 2_000_000_100, Report).unwrap(); }),
+        ("failed write", |s| {
+            let at = s.device().written + 1;
+            s.device().fail_write_at = Some(at);
+            assert_eq!(s.put(Codec::Raw, b"lost"), Err(Error::Device));
+        }),
+        ("failed flush", |s| {
+            s.device().fail_flush = true;
+            assert_eq!(s.put(Codec::Raw, b"lost"), Err(Error::Device));
+            s.device().fail_flush = false;
+            s.put(Codec::Raw, b"after").unwrap();
+        }),
+    ];
+    for (what, op) in cases {
+        let mut medium = Memory::new(512);
+        {
+            let mut room = kept_room();
+            let mut store = mount(&mut medium, &mut room).unwrap();
+            let a = store.put(Codec::Raw, &block(1, 900)).unwrap();
+            store.pin(&a, OWNER).unwrap();
+            store.publish(b"a", 0, &a, OWNER).unwrap();
+            let id = store.domain_create(OWNER).unwrap();
+            store.domain_set_term(id, OWNER, 2_000_000_000, Report).unwrap();
+            store.keep_index().unwrap();
+            store.put(Codec::Raw, b"after the index").unwrap();
+            let before = store.device().order.len();
+            op(&mut store);
+            assert!(!store.index_kept(), "{what}");
+            let order = store.device().order[before..].to_vec();
+            let root = order.iter().position(|w| w.1 == 'r').unwrap_or_else(|| panic!("{what}: {order:?}"));
+            assert!(order[..root].iter().all(|w| w.1 == 'w'), "{what}: nothing freed before the root says none: {order:?}");
+            // Right after the write that failed, or after the record whose flush failed.
+            if what.starts_with("failed") { assert_eq!(root, (what == "failed flush") as usize, "{what}: {order:?}"); }
+        }
+        let mut room = kept_room();
+        assert_eq!(mount(&mut medium, &mut room).unwrap().mounted(), Mounted::Pass, "{what}");
+    }
+}
+
+#[test]
+fn a_damaged_root_or_part_makes_it_a_full_pass() {
+    let mut base = Memory::new(512);
+    let mut cids = Vec::new();
+    {
+        let mut room = kept_room();
+        let mut store = mount(&mut base, &mut room).unwrap();
+        for k in 0..5 { cids.push((VOLUME, store.put(Codec::Raw, &block(k, 700)).unwrap())); }
+        store.publish(b"n", 0, &cids[0].1, OWNER).unwrap();
+        let id = store.domain_create(OWNER).unwrap();
+        store.set_domain(id).unwrap();
+        cids.push((id, store.put(Codec::Raw, &block(7, 700)).unwrap()));
+        assert_eq!(store.keep_index().map(|k| k.generation), Ok(2));
+        store.put(Codec::Raw, b"between").unwrap();
+        assert_eq!(store.keep_index().map(|k| k.generation), Ok(4));
+    }
+    // The roots: generation 4 names the index in sector 1, generation 3 says none in sector 2.
+    let state = |m: &Memory| full_snapshot(m, &cids, &kept_room);
+    let parts = find(&base, b"MIND-IDX");
+    let damage: [(&str, fn(&mut Memory, &[u64]), Mounted); 4] = [
+        ("the newer root", |m, _| m.flip(1, 100), Mounted::Pass),
+        ("the root before it", |m, _| m.flip(2, 100), Mounted::Refused("THE ROOT BEFORE IT IS LOST OR DAMAGED")),
+        ("the root before it, lost", |m, _| m.data[2 * SECTOR..3 * SECTOR].fill(0), Mounted::Refused("THE ROOT BEFORE IT IS LOST OR DAMAGED")),
+        ("every part", |m, parts| for &p in parts { m.flip(p, FRAME + 3) }, Mounted::Refused("A PART DOES NOT OPEN")),
+    ];
+    for (what, damage, mounted) in damage {
+        let mut medium = base.clone();
+        damage(&mut medium, &parts);
+        let expected = state(&medium);
+        let mut room = kept_room();
+        let mut store = mount(&mut medium, &mut room).unwrap();
+        assert_eq!(store.mounted(), mounted, "{what}");
+        assert_eq!(snapshot(&mut store, &cids), expected, "{what}");
+        drop(store);
+        // The next mount reads every record too, and a kept index then goes over the damaged root.
+        let mut room = kept_room();
+        let mut store = mount(&mut medium, &mut room).unwrap();
+        assert_eq!(store.mounted(), Mounted::Pass, "{what}");
+        store.keep_index().unwrap();
+        drop(store);
+        let mut room = kept_room();
+        assert!(matches!(mount(&mut medium, &mut room).unwrap().mounted(), Mounted::Index { .. }), "{what}");
+    }
+}
+
+#[test]
+fn a_drive_that_refuses_flushes_keeps_no_index() {
+    let mut medium = Memory::new(256);
+    {
+        let mut room = kept_room();
+        let mut store = mount(&mut medium, &mut room).unwrap();
+        store.put(Codec::Raw, b"kept").unwrap();
+        store.keep_index().unwrap();
+    }
+    (medium.fail_flush, medium.refuse_flush) = (true, true);
+    let mut room = kept_room();
+    let mut store = mount(&mut medium, &mut room).unwrap();
+    assert_eq!(store.mounted(), Mounted::Refused("ITS DRIVE REFUSES FLUSHES"));
+    assert_eq!(store.keep_index(), Err(Error::Invalid));
+    store.put(Codec::Raw, b"written").unwrap();
+    drop(store);
+    (medium.fail_flush, medium.refuse_flush) = (false, false);
+    assert_eq!(mount(&mut medium, &mut kept_room()).unwrap().mounted(), Mounted::Pass);
+}
+
+#[test]
+fn a_block_put_again_after_its_kept_copy_was_found_damaged_is_read_from_its_new_place() {
+    let mut medium = Memory::new(256);
+    let a = block(3, 2000);
+    let cid;
+    {
+        let mut room = kept_room();
+        let mut store = mount(&mut medium, &mut room).unwrap();
+        cid = store.put(Codec::Raw, &a).unwrap();
+        store.keep_index().unwrap();
+        let at = FIRST + 1;
+        store.device().flip(at, 100);
+        assert_eq!(get(&mut store, &cid), Err(Error::Corrupt));
+        assert_eq!(store.put(Codec::Raw, &a), Ok(cid));
+    }
+    let mut room = kept_room();
+    let mut store = mount(&mut medium, &mut room).unwrap();
+    assert!(matches!(store.mounted(), Mounted::Index { tail: 1, .. }));
+    assert_eq!(get(&mut store, &cid), Ok(a));
+}
+
+// The work after the medium of the cut test is set up: each record it writes acknowledged in `acked`.
+fn cut_script(store: &mut Store<&mut Memory>, acked: &mut Vec<(u16, Cid)>) {
+    fn put(store: &mut Store<&mut Memory>, acked: &mut Vec<(u16, Cid)>, k: usize) {
+        if let Ok(cid) = store.put(Codec::Raw, &block(k, 600 + 700 * (k % 3))) { acked.push((store.domain(), cid)); }
+    }
+    put(store, acked, 20);
+    put(store, acked, 21);
+    let _ = store.publish(b"n1", 0, &acked[0].1, OWNER);
+    let _ = store.keep_index();
+    put(store, acked, 22);
+    let pin = store.pins(OWNER).map(|p| p.id).next();
+    if let Some(id) = pin { let _ = store.unpin(id, OWNER); }
+    put(store, acked, 23);
+    let _ = store.keep_index();
+    let _ = store.collect();
+    put(store, acked, 24);
+    let _ = store.keep_index();
+    let live = store.domains().find(|d| !d.forgotten).map(|d| d.id);
+    if let Some(id) = live {
+        if store.domain_forget(id, OWNER).is_ok() { acked.retain(|(d, _)| *d != id); }
+    }
+    put(store, acked, 25);
+    let _ = store.keep_index();
+}
+
+#[test]
+fn a_cut_at_any_write_while_an_index_is_kept_or_read_loses_nothing_acknowledged() {
+    let mut base = Memory::new(768);
+    let mut setup = Vec::new();
+    {
+        let mut room = kept_room();
+        let mut store = mount(&mut base, &mut room).unwrap();
+        for k in 0..6 { setup.push((VOLUME, store.put(Codec::Raw, &block(k, 1200)).unwrap())); }
+        store.publish(b"n0", 0, &setup[0].1, OWNER).unwrap();
+        store.pin(&setup[1].1, OWNER).unwrap();
+        let id = store.domain_create(OWNER).unwrap();
+        store.set_domain(id).unwrap();
+        setup.push((id, store.put(Codec::Raw, &block(10, 900)).unwrap()));
+        store.set_domain(VOLUME).unwrap();
+        store.keep_index().unwrap();
+    }
+    let mut all = setup.clone();
+    let total = {
+        let mut medium = base.clone();
+        let before = medium.ops;
+        let mut acked = Vec::new();
+        {
+            let mut room = kept_room();
+            let mut store = mount(&mut medium, &mut room).unwrap();
+            cut_script(&mut store, &mut acked);
+        }
+        all.extend(acked.iter().filter(|c| !all.contains(c)).copied().collect::<Vec<_>>());
+        medium.ops - before
+    };
+    assert!(total > 40, "{total} writes and flushes");
+    let mut from_index = 0;
+    for n in 0..=total {
+        let mut medium = base.clone();
+        medium.stop_after = Some(medium.ops + n);
+        let mut acked = setup.clone();
+        {
+            let mut room = kept_room();
+            let mut store = mount(&mut medium, &mut room).unwrap();
+            cut_script(&mut store, &mut acked);
+        }
+        medium.stop_after = None;
+        let expected = full_snapshot(&medium, &all, &kept_room);
+        let mut room = kept_room();
+        let mut store = mount(&mut medium, &mut room).unwrap();
+        if matches!(store.mounted(), Mounted::Index { .. }) { from_index += 1; }
+        assert!(!matches!(store.mounted(), Mounted::Refused(_)), "cut after {n}: {:?}", store.mounted());
+        assert_eq!(snapshot(&mut store, &all), expected, "cut after {n}");
+        for (domain, cid) in &acked {
+            // A forget the cut answered with an error may have written its tombstone: forgotten from there on.
+            if store.set_domain(*domain).is_err() { assert_ne!(*domain, VOLUME); continue; }
+            assert!(get(&mut store, cid).is_ok(), "cut after {n}: {cid} acknowledged and lost");
+        }
+    }
+    assert!(from_index >= 10, "{from_index} of {total} mounts from the index");
+}
+
+#[test]
+fn a_list_of_runs_that_left_one_out_says_so_until_a_pass_finds_every_run() {
+    let mut medium = Memory::new(256);
+    let mut room = Room { holes: vec![Extent::EMPTY; 2], ..kept_room() };
+    let mut store = mount(&mut medium, &mut room).unwrap();
+    assert!(store.runs_whole());
+    // Kept and loose blocks in turn: once the loose ones go, three runs lie between and after the kept ones.
+    for k in 0..3u8 {
+        let kept = store.put(Codec::Raw, &[b'k', k]).unwrap();
+        store.publish(&[b'n', b'0' + k], 0, &kept, OWNER).unwrap();
+        store.put(Codec::Raw, &[b'l', k]).unwrap();
+    }
+    store.set_time(LEASE_NS + 1);
+    store.collect().unwrap();
+    assert!(!store.runs_whole());
+    drop(store);
+    // A list long enough again: the mount's full pass finds every run.
+    let mut room = kept_room().at(LEASE_NS + 1);
+    let store = mount(&mut medium, &mut room).unwrap();
+    assert_eq!(store.mounted(), Mounted::Pass);
+    assert!(store.runs_whole());
 }

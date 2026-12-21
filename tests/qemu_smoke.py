@@ -5171,7 +5171,7 @@ def reader_badges_check(vm):
 def blockstore_check(vm):
     """300-KRN-0001 (requested by the storage track): init starts the block store over a RAM disk of its own (ramdisk#1)
     and gives the shell a client with the get, put and publish badges in SLOT_BLOCKSTORE (25)."""
-    ready = "[BLOCKSTORE] READY BLOCKS=0 NAMES=0 SECTORS=1/16384 CORRUPT=0 DAMAGED=0"
+    ready = f"[BLOCKSTORE] READY BLOCKS=0 NAMES=0 SECTORS={store_first()}/16384 CORRUPT=0 DAMAGED=0"
     # `logs` drains: the index's line, printed before READY, is read in the same output.
     logs = vm.service_logs("blockstore", ready)
     require(logs, ready)
@@ -5411,7 +5411,7 @@ def store_suite(vm):
         started = time.monotonic()
         require(blocks(args, timeout=900), expected)
         print(f"TIME: blocks {args.split()[0]} of the 4 MiB object took {time.monotonic() - started:.0f} s by the host's clock", flush=True)
-    ready = "[BLOCKSTORE] READY BLOCKS=0 NAMES=0 SECTORS=1/16384 CORRUPT=0 DAMAGED=0"
+    ready = f"[BLOCKSTORE] READY BLOCKS=0 NAMES=0 SECTORS={store_first()}/16384 CORRUPT=0 DAMAGED=0"
     logs = vm.service_logs("blockstore", ready)
     require(logs, ready)
     # x86's qemu64 has no SHA extensions (310-STO-0058); QEMU's aarch64 processors all have SHA2, which the kernel's
@@ -5419,12 +5419,15 @@ def store_suite(vm):
     require(logs, "[BLOCKSTORE] SHA-256 BY THE PORTABLE ROUNDS" if vm.args.arch == "x86_64" else "[BLOCKSTORE] SHA-256 BY THE PROCESSOR'S SHA INSTRUCTIONS")
     # 310-STO-0056: the mount's cost logged; the blank check and the pass ask the driver once per 128 sectors each.
     mounted = mount_cost(logs, ready)
-    assert mounted[:2] == (16384 + 16383, 256), mounted
+    assert mounted[:2] == (16384 + 16384 - store_first(), 256), mounted
+    # 310-STO-0064: a RAM disk keeps no index, so every mount reads it whole.
+    require(logs, "[BLOCKSTORE] THE STORE MOUNTED BY A FULL PASS: EVERY RECORD READ AND CHECKED")
+    assert "KEPT ITS INDEX" not in logs, logs
     # 351-STO-0043: on the RAM disk nothing is kept for later, so nothing is set aside for the updater.
     assert "KEPT FOR THE UPDATER" not in logs, logs
     # 251-STO-0013: the index sized from the medium, its capacity what stat gives.
     require(logs, "[BLOCKSTORE] INDEX: 4681 SLOTS (255 KiB) FOR 16384 SECTORS")
-    require(blocks("stat"), "BLOCKS=0 NAMES=0 BYTES=0 SECTORS=1/16384 CORRUPT=0 DAMAGED=0 CAPACITY=4096")
+    require(blocks("stat"), f"BLOCKS=0 NAMES=0 BYTES=0 SECTORS={store_first()}/16384 CORRUPT=0 DAMAGED=0 CAPACITY=4096")
     # 307-STO-0019: on the RAM disk nothing outlives a reset, and the store says so in its log, stat and each write.
     require(logs, "DURABILITY=VOLATILE")
     # 308-STO-0021: the blank medium got a volume key, and the store says its records are sealed under a key in the clear.
@@ -5476,10 +5479,11 @@ def store_suite(vm):
     again = f"[BLOCKSTORE] READY BLOCKS={stat[1]} NAMES=1 SECTORS={stat[2]}/16384 CORRUPT=0 DAMAGED=0"
     remounted = vm.service_logs("blockstore", again)
     require(remounted, again)
-    # 310-STO-0056: the superblock's read and the full medium's pass, once per 128 sectors (129 calls; reading again
-    # what a window ran past, once per 99, would make about 166), then the few nodes that size the versions `obj` keeps.
+    # 310-STO-0056: the superblock's read, which holds the kept index's two roots (310-STO-0064), and the full medium's
+    # pass, once per 128 sectors (129 calls; reading again what a window ran past, once per 99, would make about 166),
+    # then the few nodes that size the versions `obj` keeps.
     cost = mount_cost(remounted, again)
-    assert 129 < cost[1] <= 129 + 4 and cost[0] < 128 + 16383 + 2 * 128, cost
+    assert 129 < cost[1] <= 129 + 4 and cost[0] < 128 + 16384 - store_first() + 2 * 128, cost
     print(f"TIME: the mount of the full medium of 16384 sectors: {cost[2]} ms, {cost[1]} calls to the driver", flush=True)
     # The key is found in the superblock: none is made again, and every record opens under it.
     assert "VOLUME KEY MADE" not in remounted, remounted
@@ -7215,6 +7219,17 @@ def chacha20(key, nonce, counter, data):
 def store_layout():
     """The block store's layout version, read from blockstore/src/store.rs as make_usb_image.py reads it."""
     return int(re.search(r"pub const LAYOUT: u16 = (\d+);", (ROOT / "blockstore/src/store.rs").read_text())[1])
+
+
+def store_first():
+    """The block store's first sector of records, after the superblock and the kept index's two roots (310-STO-0064)."""
+    return int(re.search(r"pub const FIRST: u64 = (\d+);", (ROOT / "blockstore/src/store.rs").read_text())[1])
+
+
+def index_kept(log, side):
+    """Whether the block store's log `log` says that `side` ("THE STORE" or "THE COPY") names a kept index now: kept
+    since it last said it names none (310-STO-0064)."""
+    return log.rfind(f"[BLOCKSTORE] {side} KEPT ITS INDEX") > log.rfind(f"[BLOCKSTORE] {side} NAMES NO KEPT INDEX NOW")
 
 
 def sealed_record(vm, match):
@@ -27542,11 +27557,11 @@ def store_frames(image):
     """The sealed records on a store's image (308-STO-0021): each frame's first sector and the sectors it covers, read
     from the frame, which is in the clear."""
     data = image.read_bytes()
-    found, lba = [], 1
+    found, lba = [], store_first()
     while (lba + 1) * 512 <= len(data):
         at = lba * 512
         n = int.from_bytes(data[at + 12:at + 16], "little")
-        if data[at:at + 8] == b"MIND-SLD" and data[at + 8:at + 10] == (4).to_bytes(2, "little") and 1 <= n <= 33:
+        if data[at:at + 8] == b"MIND-SLD" and data[at + 8:at + 10] == store_layout().to_bytes(2, "little") and 1 <= n <= 33:
             found.append((lba, n))
             lba += n
         else:
@@ -27612,29 +27627,35 @@ def store_refused_flush_check(args, disk):
             require(vm.command("blocks stat", raw=True), "DURABILITY=WRITTEN")
             require(vm.command("dmesg -s blockstore", raw=True), "[BLOCKSTORE] THE STORE'S DRIVE REFUSES EVERY FLUSH: A WRITE REACHES THE DRIVE, NOT KNOWN TO REACH ITS MEDIUM")
             require(vm.command("dmesg -s virtio_blk", raw=True), "FLUSH: VIRTIO_BLK_T_FLUSH REFUSED BY THE DEVICE (STATUS 2)")
+            # 310-STO-0064: no index is kept where writes may reach the medium in any order, so every mount reads it whole.
+            store_log("[BLOCKSTORE] THE STORE KEEPS NO INDEX: ITS DRIVE REFUSES FLUSHES, SO EVERY MOUNT READS IT WHOLE")
             vm.send("reboot\n")
             vm.expect("MIND CORE KERNEL: INIT STARTED", timeout=90)
             vm.expect("MIND>", timeout=60)
             time.sleep(1); vm.collect(); vm.output = ""
             require(vm.command("dmesg -s init", raw=True), "[INIT] THE BLOCK STORE'S DISK: virtio_blk (THE STORE'S)")
-            store_log("[BLOCKSTORE] READY")
+            require(store_log("[BLOCKSTORE] READY"), "[BLOCKSTORE] THE STORE MOUNTED BY A FULL PASS: EVERY RECORD READ AND CHECKED")
             require(vm.command("blocks resolve refused", raw=True, timeout=120), f"refused VERSION 1 ROOT {put[1]}")
             require(vm.command(f"blocks check {put[1]} pattern", raw=True), "CHECKED 5000 BYTES = PATTERN")
             require(vm.command(f"blocks publish refused {put[1]} 1", raw=True), "PUBLISHED refused VERSION 2 (WRITTEN)")
         finally:
             vm.close()
     print("PASS: a drive that refuses every flush: the store formats it, says so once, publishes at WRITTEN and finds the name "
-          "and its object again after a reboot (307-STO-0055)", flush=True)
+          "and its object again after a reboot (307-STO-0055); it keeps no index there, so the reboot's mount is a full pass "
+          "(310-STO-0064)", flush=True)
 
 
 def store_copy_disk_check(args, disk):
     """309-KRN-0209: beside the boot disk, two blank VirtIO disks: the first is the block store's own, the next its copy's.
     blockstore holds a write client of each (slots 2 and 4), vfs_server neither, and after a reboot both are found again.
     309-STO-0040: the copy holds the names chosen for it: a name's copy turned on replies COPIED, and so does its next
-    publication; a record damaged on either disk while the machine runs is repaired by a scrub from the other disk; one
-    damaged on each before a reboot is put back on the copy by its catch-up and read back whole from the copy into the
-    store; the next scrubs find nothing; turned off, a publication replies FLUSHED. The images are written in place
-    (snapshot=off), so damage made on the host reaches the guest's next read."""
+    publication; a record damaged on either disk while the machine runs is repaired by a scrub from the other disk; the
+    next scrubs find nothing; turned off, a publication replies FLUSHED. The images are written in place (snapshot=off),
+    so damage made on the host reaches the guest's next read.
+    310-STO-0064: once each disk keeps its index again after the repairs, a record written before it is damaged on each
+    disk and the machine rebooted: both mount from their kept indexes, which read no record written before them, so the
+    store's damaged chunk is found when read and read back whole from the copy into the store, and the copy's by the
+    scrub, which puts it back there from the store."""
     with tempfile.TemporaryDirectory(prefix="mind-store-copy-") as temp:
         images = [Path(temp) / name for name in ("store.img", "copy.img")]
         extra = []
@@ -27699,7 +27720,17 @@ def store_copy_disk_check(args, disk):
             assert passes and passes[-1] == ("0", "0"), passes
             blocks(f"check {first} pattern", "CHECKED 40000 BYTES = PATTERN")
             blocks(f"check {second} pattern", "CHECKED 30000 BYTES = PATTERN")
-            # Damaged between two boots: the first object's last chunk on the store's disk, the second's on the copy's.
+            # 310-STO-0064: the repairs' collections made each disk's root name no index; each keeps one again at a pause
+            # in requests, within a minute of the one before.
+            for _ in range(60):
+                log = vm.command("dmesg -s blockstore", raw=True)
+                if index_kept(log, "THE STORE") and index_kept(log, "THE COPY"):
+                    break
+                time.sleep(2)
+            else:
+                raise AssertionError(f"no index kept again after the repairs:\n{log[-3000:]}")
+            # Damaged between two boots, before the indexes: the first object's last chunk on the store's disk, the
+            # second's on the copy's.
             damage_record(images[0], 15)
             damage_record(images[1], 27)
             vm.send("reboot\n")
@@ -27709,12 +27740,16 @@ def store_copy_disk_check(args, disk):
             again, copied = found()
             assert (again[1], again[2]) == (own[1], "THE STORE'S") and (copied[1], copied[2]) == (copy[1], "THE STORE'S"), (again[0], copied[0])
             blocks("resolve disk", f"disk VERSION 1 ROOT {put[1]}")
-            # The copy's mount found its damage: the name is caught up between requests, its missing block put back.
-            store_log("COPIED obj VERSION 2 ON THE COPY, 1 BLOCKS PUT THERE")
-            # The store's mount found its own: the chunk is read back from the copy and put back in the store.
+            # Each disk mounted from its kept index, reading the records written after it alone: neither found its damage.
+            log = store_log("[BLOCKSTORE] COPY MOUNTED")
+            require_all(log, "[BLOCKSTORE] THE STORE MOUNTED FROM ITS KEPT INDEX OF GENERATION", "[BLOCKSTORE] THE COPY MOUNTED FROM ITS KEPT INDEX OF GENERATION")
+            assert "COPIED obj VERSION 2 ON THE COPY" not in log, log[-3000:]
+            # The store's damaged chunk, found when read: read back from the copy and put back in the store.
             blocks(f"check {first} pattern", "CHECKED 40000 BYTES = PATTERN")
             store_log("FROM THE COPY")
+            # The copy's, found by the scrub: put back there from the store.
             blocks("scrub", timeout=180)
+            store_log("ON THE COPY FROM THE STORE")
             blocks("scrub", "0 CORRUPT, 0 DAMAGED", timeout=180)
             passes = re.findall(r"COPY SCRUBBED \d+ RECORDS: (\d+) CORRUPT, (\d+) DAMAGED SECTORS", store_log("COPY SCRUBBED"))
             assert passes and passes[-1] == ("0", "0"), passes
@@ -27730,9 +27765,10 @@ def store_copy_disk_check(args, disk):
     print(f"PASS: store copy: two blank VirtIO disks beside the boot disk, the block store's ({own[1]}) and its copy's ({copy[1]}); "
           f"blockstore holds a write client of each in slots 2 and 4, vfs_server neither; after a reboot both are found as "
           f"THE STORE'S (309-KRN-0209). A name's copy turned on and its next publication reply COPIED; a record damaged on "
-          f"either disk while running repaired by a scrub from the other, collected on both; one damaged on each before the "
-          f"reboot put back on the copy by its catch-up and read back from the copy into the store; the next scrubs clean; "
-          f"turned off, a publication replies FLUSHED (309-STO-0040)", flush=True)
+          f"either disk while running repaired by a scrub from the other, collected on both; the next scrubs clean; turned "
+          f"off, a publication replies FLUSHED (309-STO-0040). Both disks mounted after the reboot from the indexes kept "
+          f"after the repairs; a record damaged on each before them found by a read (store, repaired from the copy) and by "
+          f"the scrub (copy, repaired from the store) (310-STO-0064)", flush=True)
 
 
 def store_rebuild_check(args, disk):
@@ -27743,7 +27779,10 @@ def store_rebuild_check(args, disk):
     one lost at the damaged chunk's CID, putting nothing; `blocks rebuild` brings the whole one back, `COPIED`, read
     again by its pattern; after another reboot both disks are the store's and the name resolves at the same root. The
     machine reboots rather than starting again: keystore keeps the copy's volume key on the boot volume, whose snapshot
-    overlay outlives a reboot and not QEMU."""
+    overlay outlives a reboot and not QEMU.
+    310-STO-0064: the copy keeps its index at the first pause, before the names are written; after the reboot it mounts
+    from that index and reads the records written after it, the damaged chunk among them, which it finds as a full pass
+    would."""
     with tempfile.TemporaryDirectory(prefix="mind-store-rebuild-") as temp:
         images = [Path(temp) / name for name in ("store.img", "copy.img")]
         extra = []
@@ -27786,6 +27825,8 @@ def store_rebuild_check(args, disk):
             time.sleep(1); vm.collect(); vm.output = ""
         try:
             own, copy = disks("BLANK", "BLANK")
+            # 310-STO-0064: each disk keeps its index at the first pause, before anything below is written.
+            store_log("[BLOCKSTORE] THE COPY KEPT ITS INDEX")
             # Two names with copies; chunks 0 and 1 of the pattern are the same blocks in both, chunk 2 only `gone`'s.
             keep = re.search(r"PUT (\S+) SIZE 40000", blocks("pattern 40000"))[1]
             gone = re.search(r"PUT (\S+) SIZE 50000", blocks("pattern 50000"))[1]
@@ -27803,6 +27844,12 @@ def store_rebuild_check(args, disk):
             reboot()
             assert disks("BLANK", "THE STORE'S") == (own, copy)
             log = store_log("ONLY ON THE COPY")
+            # The copy mounted from its kept index and the records written after it: the names, their blocks, and the
+            # damaged chunk, which it found as a full pass would and left out of its index.
+            after = re.search(r"\[BLOCKSTORE\] THE COPY MOUNTED FROM ITS KEPT INDEX OF GENERATION \d+: ITS \d+ PARTS AND THE (\d+) RECORDS WRITTEN AFTER IT", log)
+            assert after and int(after[1]) > 0, log[-3000:]
+            require(log, "COPY READY BLOCKS=")
+            assert re.search(r"COPY READY BLOCKS=\d+ NAMES=\d+ SECTORS=\d+/\d+ CORRUPT=1 ", log), log[-3000:]
             for name, root in (("gone", gone), ("keep", keep)):
                 require(log, f"[BLOCKSTORE] {name} ONLY ON THE COPY, VERSION 1 ROOT {root}: LEFT AS IT IS")
             blocks("resolve keep", "blocks: resolve keep: NotFound")

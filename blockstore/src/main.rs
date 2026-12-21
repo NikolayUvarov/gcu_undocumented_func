@@ -18,6 +18,8 @@
 // The copy's names are listed with how each stands, and a name only the copy holds is brought back into the store from
 // it; beside a store that does not mount, the copy is mounted read-only, so that it says what it would bring back
 // (309-STO-0041).
+// At a pause in requests it keeps an index of each medium on it, so that the next mount reads that and the records
+// written after it, not the whole medium; after such a mount the first scrub starts within minutes (310-STO-0064).
 mod copies;
 mod store;
 // What a read of the medium takes from the driver: a module of its own, so the host tests drive it (310-STO-0056).
@@ -39,7 +41,7 @@ use mind::idl::codec::{List, Text};
 use mind::idl::wire;
 use mind::ipc::{self, Endpoint};
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use store::{slots_for, Crypto, Device, Entry, Extent, Head, Keeper, Pin, Store, Update, BLOCK_MAX, BUFFER, COMMIT_MAX, DOMAINS, KEY_KEPT, LAYOUT, SECTOR, VOLUME};
+use store::{slots_for, Crypto, Device, Entry, Extent, Head, Keeper, Mounted, Pin, Store, Update, BLOCK_MAX, BUFFER, COMMIT_MAX, DOMAINS, KEY_KEPT, LAYOUT, SECTOR, VOLUME};
 
 const RECEIVED: usize = 9;
 /// The block client init grants.
@@ -69,6 +71,12 @@ const REMOUNT_EVERY_NS: u64 = 30 * 1_000_000_000;
 // init's rtc client for the store, without the setting badge (312-KRN-0239); empty when rtc does not run.
 const SLOT_STORE_RTC: usize = 5;
 const SCRUB_EVERY_NS: u64 = 24 * 3600 * 1_000_000_000;
+// After a mount from a kept index, which checked only the records written after it, the first pass starts this soon (310-STO-0064).
+const SCRUB_AFTER_INDEX_NS: u64 = 600 * 1_000_000_000;
+// The kept index is written at most this often, once none is kept or the records after it outgrow it four times and
+// this many sectors (1 MiB) (310-STO-0064).
+const KEEP_EVERY_NS: u64 = 60 * 1_000_000_000;
+const KEEP_AFTER_SECTORS: u64 = 2048;
 
 static mut HEADS: [Head; NAMES] = [Head::EMPTY; NAMES];
 static mut RUNS: [Extent; HOLES] = [Extent::EMPTY; HOLES];
@@ -293,6 +301,63 @@ impl Scrubs {
     }
 }
 
+// When a medium's index is next kept (310-STO-0064): never on a RAM disk, a medium not open to writes or a drive that
+// refuses flushes; at the first pause after a mount that kept none; then at most once a minute, once none is kept (a
+// collection, an erase or a failed write made the root say none) or the records written after it outgrow it. Not while
+// the list of blank runs leaves one out: the next mount's full pass finds it again. `kept`: whether the medium named
+// one when last looked at.
+struct Keeping { on: bool, next: u64, side: Side, kept: bool }
+impl Keeping {
+    fn new(on: bool, side: Side) -> Self { Keeping { on, next: 0, side, kept: false } }
+    // Says once that the medium names no kept index any more, so its next mount would read it whole.
+    fn seen<D: Device>(&mut self, s: &Store<D>) {
+        let kept = s.index_kept();
+        if self.kept && !kept { mind::println!("[BLOCKSTORE] {} NAMES NO KEPT INDEX NOW: ITS NEXT MOUNT IS A FULL PASS UNTIL ONE IS KEPT AGAIN", which(self.side)); }
+        self.kept = kept;
+    }
+    // When the next one is due, if one is.
+    fn due<D: Device>(&self, s: &mut Store<D>) -> Option<u64> {
+        let (kept, since) = s.index_sectors();
+        let stale = !s.index_kept() || since > (4 * kept).max(KEEP_AFTER_SECTORS);
+        (self.on && stale && s.runs_whole() && s.device().writable()).then_some(self.next)
+    }
+    fn keep<D: Device>(&mut self, s: &mut Store<D>, now: u64) {
+        if !self.due(s).is_some_and(|at| now >= at) { return; }
+        self.next = now + KEEP_EVERY_NS;
+        let which = which(self.side);
+        match s.keep_index() {
+            Ok(k) => mind::println!("[BLOCKSTORE] {} KEPT ITS INDEX: GENERATION {}, {} PARTS IN {} SECTORS: {} BLOCKS, {} NAMES, {} PINS, IN {} MS",
+                which, k.generation, k.parts, k.sectors, k.blocks, k.names, k.pins, mind::time::monotonic_ns().saturating_sub(now) / 1_000_000),
+            Err(store::Error::Invalid) => {
+                self.on = false;
+                mind::println!("[BLOCKSTORE] {} KEEPS NO INDEX: ITS DRIVE REFUSES FLUSHES, SO EVERY MOUNT READS IT WHOLE", which);
+            }
+            Err(store::Error::ReadOnly) => self.on = false,
+            Err(e) => mind::println!("[BLOCKSTORE] {} DID NOT KEEP ITS INDEX: {:?}: TRIED AGAIN IN A MINUTE", which, e),
+        }
+    }
+}
+
+// Which store a line is about.
+fn which(side: Side) -> &'static str { match side { Side::Store => "THE STORE", Side::Copy => "THE COPY" } }
+
+// How a mount found a medium's state (310-STO-0064).
+fn how_mounted(how: Mounted, side: Side) {
+    match how {
+        Mounted::Pass => mind::println!("[BLOCKSTORE] {} MOUNTED BY A FULL PASS: EVERY RECORD READ AND CHECKED", which(side)),
+        Mounted::Index { generation, parts, tail } => mind::println!("[BLOCKSTORE] {} MOUNTED FROM ITS KEPT INDEX OF GENERATION {}: ITS {} PARTS AND THE {} RECORDS WRITTEN AFTER IT READ AND CHECKED; THE OTHERS ARE CHECKED BY A READ AND BY THE SCRUB",
+            which(side), generation, parts, tail),
+        Mounted::Refused(why) => mind::println!("[BLOCKSTORE] {} MOUNTED BY A FULL PASS: ITS KEPT INDEX NOT USED: {}", which(side), why),
+    }
+}
+
+// When the first scrub starts: soon after a mount from a kept index, else a day after the mount, which checked every record.
+fn first_scrub<D: Device, C: Device>(store: Option<&mut Store<D>>, copies: Option<&mut Copies<'static, C>>, now: u64) -> u64 {
+    let indexed = |m: Mounted| matches!(m, Mounted::Index { .. });
+    let from_index = store.is_some_and(|s| indexed(s.mounted())) || copies.is_some_and(|c| indexed(c.copy_store().mounted()));
+    now + if from_index { SCRUB_AFTER_INDEX_NS } else { SCRUB_EVERY_NS }
+}
+
 // A record a scrub found that does not open or is not whole.
 fn found_corrupt(lba: u64, block: Option<Cid>) {
     match block {
@@ -469,6 +534,7 @@ fn mount_copy(main: Option<&mut Store<'static, Medium>>, ram: bool, secrets: &mu
     match Store::mount(Gate::new(Medium::new(client, ahead, &COPY_WRITTEN), beside), &Sealing, keeper, index, heads, pinned, runs, record, walk, mind::time::monotonic_ns()) {
         Ok(mut copy) => {
             copy.renew(mind::time::monotonic_ns());
+            how_mounted(copy.mounted(), Side::Copy);
             let kept = copy.key_source() == KEY_KEPT;
             match copy.made() {
                 Some(random) => mind::println!("[BLOCKSTORE] THE COPY'S VOLUME KEY MADE {}{}, {}", if random { "FROM " } else { "WITHOUT " }, mind::random::source(),
@@ -510,6 +576,7 @@ fn mount(index: &mut Option<*mut [Entry]>, secrets: &mut Secrets, lent: bool) ->
         let ms = mind::time::monotonic_ns().saturating_sub(started) / 1_000_000;
         let medium = store.device();
         mind::println!("[BLOCKSTORE] THE MOUNT READ {} SECTORS IN {} CALLS TO THE DRIVER: {} MS", medium.fetched, medium.calls, ms);
+        how_mounted(store.mounted(), Side::Store);
     }
     (mounted, ram)
 }
@@ -616,13 +683,18 @@ fn main(_info: &'static BootInfo) {
     // When the next catch-up of a name behind on the copy may run.
     let mut retry = 0u64;
     let mut clients = DomainClients([None; DOMAIN_CLIENTS]);
-    let mut scrubs = Scrubs { passes: 0, last: store::Scrubbed::default(), ended: 0, next: mind::time::monotonic_ns() + SCRUB_EVERY_NS };
+    let first = first_scrub(store.as_mut().ok(), copies.as_mut(), mind::time::monotonic_ns());
+    let mut scrubs = Scrubs { passes: 0, last: store::Scrubbed::default(), ended: 0, next: first };
+    // When each medium's index is next kept (310-STO-0064).
+    let (mut keeping, mut copy_keeping) = (Keeping::new(!ram, Side::Store), Keeping::new(true, Side::Copy));
     // When the terms are next acted on, the domains past theirs told already, and whether a clock was heard (312-STO-0050).
     let (mut terms_next, mut told_terms, mut clock) = (0u64, [0u16; DOMAINS], None::<bool>);
     loop {
         // A pass under way, or a name behind on the copy, goes on after a pause without requests; the next pass starts
         // when it is due.
         let now = mind::time::monotonic_ns();
+        if let Ok(s) = store.as_ref() { keeping.seen(s); }
+        if let Some(c) = copies.as_mut() { copy_keeping.seen(c.copy_store()); }
         if now >= terms_next {
             if let Ok(s) = store.as_mut() { act_on_terms(s, &mut clients, &mut told_terms, &mut clock); }
             terms_next = now + TERMS_EVERY_NS;
@@ -636,6 +708,12 @@ fn main(_info: &'static BootInfo) {
             Err(_) => remount.map_or(0, |at| (at.saturating_sub(now) / 1_000_000).clamp(1, u32::MAX as u64) as u32),
         };
         let wait = if store.is_ok() { wait.min((terms_next.saturating_sub(now) / 1_000_000).clamp(1, u32::MAX as u64) as u32) } else { wait };
+        // An index due is kept at the next pause in requests.
+        let keep = [store.as_mut().ok().and_then(|s| keeping.due(s)), copies.as_mut().and_then(|c| copy_keeping.due(c.copy_store()))];
+        let wait = match keep.into_iter().flatten().min() {
+            Some(at) => wait.min(((at.saturating_sub(now) / 1_000_000) as u32).max(SCRUB_PAUSE_MS)),
+            None => wait,
+        };
         let Ok(request) = Endpoint::SERVICE.recv_timeout(RECEIVED, wait) else {
             let now = mind::time::monotonic_ns();
             if store.is_err() && remount.is_some_and(|at| now >= at) {
@@ -649,10 +727,15 @@ fn main(_info: &'static BootInfo) {
                         // The copy read beside a store that did not mount goes first: a new one takes the same buffers.
                         drop(copies.take());
                         copies = mount_copy(store.as_mut().ok(), ram, &mut secrets, lent, &mut copy_index);
+                        scrubs.next = first_scrub(store.as_mut().ok(), copies.as_mut(), now);
+                        copy_keeping = Keeping::new(true, Side::Copy);
                     }
                 }
                 continue;
             }
+            // Each medium's index, when due (310-STO-0064).
+            if let Ok(s) = store.as_mut() { keeping.keep(s, now); }
+            if let Some(c) = copies.as_mut() { copy_keeping.keep(c.copy_store(), now); }
             match (store.as_mut(), copies.as_mut()) {
                 // One name behind brought in step, then a step of the scrub of either medium (MC-5.1).
                 (Ok(s), Some(c)) => {
@@ -1050,6 +1133,10 @@ fn main(_info: &'static BootInfo) {
                                 }
                                 (Ok(s), None) => copies = mount_copy(Some(s), false, &mut secrets, lent, &mut copy_index),
                                 (Err(_), _) => {}
+                            }
+                            if store.is_ok() {
+                                scrubs.next = first_scrub(store.as_mut().ok(), copies.as_mut(), mind::time::monotonic_ns());
+                                (keeping, copy_keeping) = (Keeping::new(true, Side::Store), Keeping::new(true, Side::Copy));
                             }
                             answer
                         }

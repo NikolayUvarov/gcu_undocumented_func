@@ -40,8 +40,10 @@ pub const FRAME: usize = 44;
 /// Sectors of the largest record; the store's buffer holds one.
 pub const RECORD_SECTORS: usize = sealed_sectors(HEADER + BLOCK_MAX);
 pub const BUFFER: usize = RECORD_SECTORS * SECTOR;
-/// The layout's version; another is refused, never read as this one (MC-4.13).
-pub const LAYOUT: u16 = 4;
+/// The layout's version; another is refused, never read as this one (MC-4.13). Layout 5 added the kept index (310-STO-0064).
+pub const LAYOUT: u16 = 5;
+/// The first sector a record may start at: sector 0 holds the superblock, 1 and 2 the kept index's roots (310-STO-0064).
+pub const FIRST: u64 = 3;
 const SUPER_MAGIC: &[u8; 8] = b"MIND-STO";
 // The superblock: magic, layout, sector size (u16), the key's source, zero, the SHA-256 of these 16 bytes; the volume
 // key; a check (32 zero bytes sealed under it, as nonce, ciphertext and tag); and the SHA-256 of the 140 bytes before.
@@ -102,6 +104,41 @@ const RECOVERY_MAGIC: &[u8; 8] = b"MIND-RCV";
 const RECOVERY_RECORD: usize = 48 + 32;
 /// Recovery records whose places a mount remembers; past them, a new recovery key or a forget finds the rest by a scan.
 pub const RECOVERIES: usize = 4;
+// The kept index (310-STO-0064). A root, sealed in the volume's domain in one sector, is written over ROOTS[generation %
+// 2], so a cut leaves the one before: magic, layout, zero, its state (u32: 0 none, 1 an index), its generation (u64),
+// the first part's sector (u32), sectors (u16) and domain (u16), the parts, blocks, names and pins it holds (u32 each),
+// where the records end (u64), zero (16), and the SHA-256 of these 72 bytes.
+const ROOTS: [u64; 2] = [1, 2];
+const ROOT_MAGIC: &[u8; 8] = b"MIND-IXR";
+const ROOT_RECORD: usize = 72 + 32;
+// A part, sealed in the domain whose items it holds and written into blank runs like any record: magic, layout, its kind
+// (u16), its items (u32), its root's generation (u64), its place in the chain (u32), the next part's sector (u32, 0
+// none), sectors (u16) and domain (u16), zero to PART_HEAD, then its items. A forgotten domain's parts never open again.
+const PART_MAGIC: &[u8; 8] = b"MIND-IDX";
+const PART_HEAD: usize = 64;
+const PART_MAX: usize = HEADER + BLOCK_MAX;
+// The kinds of part, in the chain's order: the state (counts and the domains' key records), then by domain, the volume's
+// first, its blocks, names and pins, and the blank runs last.
+const PART_STATE: u16 = 1;
+const PART_BLOCKS: u16 = 2;
+const PART_NAMES: u16 = 3;
+const PART_PINS: u16 = 4;
+const PART_RUNS: u16 = 5;
+// The state part's counts after its header: corrupt (u32), damaged (u64), the next pin (u32), the term floor (u16), the
+// recovery records remembered (u16) and met (u32), and where the remembered lie (u32 each); then a domain each: its
+// number (u16), zero, its records (u32), its key record's, tombstone's and term record's sectors (u32 each, 0 none).
+const STATE_FIXED: usize = 64;
+// Bytes of an item: a block (CID, sector u32, length u16), a name (length, versions kept, the name padded, and its
+// versions: version u64, owner u16, root, whether it points u8, size u64), a pin (id u32, owner u16, root, sector u32,
+// size u64), a run (start u32, sectors u32), a domain.
+const fn item_size(kind: u16) -> usize {
+    match kind { PART_BLOCKS => cid::BYTES + 6, PART_NAMES => 2 + NAME_MAX + HISTORY * VERSION_ITEM, PART_PINS => 18 + cid::BYTES, PART_RUNS => 8, _ => 20 }
+}
+const VERSION_ITEM: usize = 19 + cid::BYTES;
+// Items a part holds at most.
+const fn per_part(kind: u16) -> usize { (PART_MAX - PART_HEAD - if kind == PART_STATE { STATE_FIXED } else { 0 }) / item_size(kind) }
+// Bytes of a part of `items` items.
+const fn part_len(kind: u16, items: usize) -> usize { PART_HEAD + if kind == PART_STATE { STATE_FIXED } else { 0 } + items * item_size(kind) }
 
 // A flush: done, or refused by a drive that refuses every flush, which is no error (the medium says the write is then
 // only written, 307-STO-0055); false for one that failed.
@@ -641,10 +678,126 @@ pub struct Store<'a, D: Device> {
     scrubbing: Scrubbed,
     // The block the last walk could not read, lacking or damaged (309-STO-0041).
     unread: Option<Cid>,
+    // The kept index (310-STO-0064): the newest root's generation; whether it names an index; whether it must say none
+    // before anything more is written (a write failed while it named one); the sectors its parts took and those taken
+    // since; how the mount found the state.
+    generation: u64,
+    indexed: bool,
+    unkeep_first: bool,
+    kept_sectors: u64,
+    since: u64,
+    mounted: Mounted,
+    // While a mount reads the records written after a kept index: how many it read, and whether one says it is stale.
+    tailing: bool,
+    tail: u32,
+    stale_tail: bool,
+    // Whether a blank run was left out of the list since the last pass (310-STO-0048): its sectors are found again only by one.
+    dropped: bool,
 }
 
 // Records of domains not yet met a mount keeps for later.
 const DEFERRED: usize = 64;
+
+/// How a mount found the store's state (310-STO-0064).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mounted {
+    /// Every record read and checked: the medium names no kept index.
+    Pass,
+    /// From the kept index of this generation and its parts, and the records written after it, read and checked.
+    Index { generation: u64, parts: u32, tail: u32 },
+    /// A kept index named but not used, for this reason: every record read and checked.
+    Refused(&'static str),
+}
+
+/// A kept index written: its generation, its parts and their sectors, and the blocks, names and pins it holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Kept { pub generation: u64, pub parts: u32, pub sectors: u64, pub blocks: u32, pub names: u32, pub pins: u32 }
+
+// What a root names: the first part (sector, sectors, domain), the parts and items, and where the records end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct IndexRoot { first: (u64, u64, u16), parts: u32, blocks: u32, names: u32, pins: u32, end: u64 }
+
+fn root_record(generation: u64, index: Option<&IndexRoot>) -> [u8; ROOT_RECORD] {
+    let mut r = [0u8; ROOT_RECORD];
+    r[..8].copy_from_slice(ROOT_MAGIC);
+    r[8..10].copy_from_slice(&LAYOUT.to_le_bytes());
+    r[16..24].copy_from_slice(&generation.to_le_bytes());
+    if let Some(i) = index {
+        r[12..16].copy_from_slice(&1u32.to_le_bytes());
+        r[24..28].copy_from_slice(&(i.first.0 as u32).to_le_bytes());
+        r[28..30].copy_from_slice(&(i.first.1 as u16).to_le_bytes());
+        r[30..32].copy_from_slice(&i.first.2.to_le_bytes());
+        for (k, n) in [i.parts, i.blocks, i.names, i.pins].iter().enumerate() { r[32 + 4 * k..36 + 4 * k].copy_from_slice(&n.to_le_bytes()); }
+        r[48..56].copy_from_slice(&i.end.to_le_bytes());
+    }
+    let check = sha256::digest(&r[..72]);
+    r[72..].copy_from_slice(&check);
+    r
+}
+
+// The generation an opened root sector holds, and the index it names (none: it says none).
+fn parse_root(sector: &[u8]) -> Option<(u64, Option<IndexRoot>)> {
+    if &sector[..8] != ROOT_MAGIC || u16::from_le_bytes([sector[8], sector[9]]) != LAYOUT || sector[10..12] != [0, 0] { return None; }
+    if sector[56..72].iter().any(|&b| b != 0) || sector[72..ROOT_RECORD] != sha256::digest(&sector[..72]) || sector[ROOT_RECORD..].iter().any(|&b| b != 0) { return None; }
+    let word = |at: usize| u32::from_le_bytes(sector[at..at + 4].try_into().unwrap());
+    let generation = u64::from_le_bytes(sector[16..24].try_into().unwrap());
+    match word(12) {
+        0 if sector[24..56].iter().all(|&b| b == 0) => Some((generation, None)),
+        1 => Some((generation, Some(IndexRoot {
+            first: (word(24) as u64, u16::from_le_bytes([sector[28], sector[29]]) as u64, u16::from_le_bytes([sector[30], sector[31]])),
+            parts: word(32), blocks: word(36), names: word(40), pins: word(44), end: u64::from_le_bytes(sector[48..56].try_into().unwrap()),
+        }))),
+        _ => None,
+    }
+}
+
+// The parts of a kept index in the chain's order: the state, each domain's blocks, names and pins, the runs; the items of
+// the state and of the runs are the caller's to count.
+struct Chain<'c> { ids: &'c [u16], counts: &'c [[usize; 3]], group: usize, done: usize }
+impl Chain<'_> {
+    // The next part's kind, domain and items.
+    fn next(&mut self) -> Option<(u16, u16, usize)> {
+        let last = 1 + 3 * self.ids.len();
+        loop {
+            let (kind, domain, total) = match self.group {
+                0 => (PART_STATE, VOLUME, None),
+                g if g == last => (PART_RUNS, VOLUME, None),
+                g if g > last => return None,
+                g => { let (k, c) = ((g - 1) / 3, (g - 1) % 3); (PART_BLOCKS + c as u16, self.ids[k], Some(self.counts[k][c])) }
+            };
+            let Some(total) = total else { self.group += 1; return Some((kind, domain, 0)) };
+            if self.done < total {
+                let items = (total - self.done).min(per_part(kind));
+                self.done += items;
+                return Some((kind, domain, items));
+            }
+            (self.group, self.done) = (self.group + 1, 0);
+        }
+    }
+}
+
+// Whether an opened record is a part of a kept index, of any generation.
+fn is_part(sector: &[u8]) -> bool { &sector[..8] == PART_MAGIC && u16::from_le_bytes([sector[8], sector[9]]) == LAYOUT }
+
+fn put_u32(b: &mut [u8], at: usize, v: u32) { b[at..at + 4].copy_from_slice(&v.to_le_bytes()); }
+fn get_u32(b: &[u8], at: usize) -> u32 { u32::from_le_bytes(b[at..at + 4].try_into().unwrap()) }
+fn get_u64(b: &[u8], at: usize) -> u64 { u64::from_le_bytes(b[at..at + 8].try_into().unwrap()) }
+fn get_u16(b: &[u8], at: usize) -> u16 { u16::from_le_bytes([b[at], b[at + 1]]) }
+
+// A version as a name's item holds it, and back.
+fn version_item(v: &Version, out: &mut [u8]) {
+    out[..8].copy_from_slice(&v.version.to_le_bytes());
+    out[8..10].copy_from_slice(&v.owner.to_le_bytes());
+    out[10..10 + cid::BYTES].copy_from_slice(&v.root);
+    out[10 + cid::BYTES] = v.points as u8;
+    out[11 + cid::BYTES..VERSION_ITEM].copy_from_slice(&v.size.to_le_bytes());
+}
+fn parse_version_item(b: &[u8]) -> Option<Version> {
+    let points = match b[10 + cid::BYTES] { 0 => false, 1 => true, _ => return None };
+    let root: [u8; cid::BYTES] = b[10..10 + cid::BYTES].try_into().unwrap();
+    if points && Cid::from_bytes(&root).is_err() { return None; }
+    Some(Version { version: get_u64(b, 0), owner: get_u16(b, 8), root, points, size: get_u64(b, 11 + cid::BYTES) })
+}
 
 fn free_marker(sectors: u64) -> [u8; FREE_RECORD] {
     let mut r = [0u8; FREE_RECORD];
@@ -776,7 +929,7 @@ pub fn kept_id(s: &[u8]) -> Option<[u8; 8]> { (s[..8] == *SUPER_MAGIC && s[12] =
 /// in the clear or none is `Invalid`; a recovery key that opens none, or a record whose key does not open the
 /// superblock's check, `Key`; a keeper that does not keep it, `Kept`, and nothing is kept.
 pub fn recover<D: Device>(dev: &mut D, crypto: &dyn Crypto, keeper: &mut dyn Keeper, recovery: &[u8; 16], buffer: &mut [u8; BUFFER]) -> Result<(), Error> {
-    if dev.sectors() < 2 { return Err(Error::Foreign); }
+    if dev.sectors() <= FIRST { return Err(Error::Foreign); }
     if !dev.read(0, &mut buffer[..SECTOR]) { return Err(Error::Device); }
     let s: [u8; SECTOR] = buffer[..SECTOR].try_into().unwrap();
     check_superblock(&s)?;
@@ -786,7 +939,7 @@ pub fn recover<D: Device>(dev: &mut D, crypto: &dyn Crypto, keeper: &mut dyn Kee
         _ => return Err(Error::Key),
     };
     let keys = Keys::recovery(recovery, &id);
-    let mut lba = 1;
+    let mut lba = FIRST;
     while let Some(at) = find_recovery(dev, buffer, lba)? {
         lba = at + 1;
         if !dev.read(at, &mut buffer[..SECTOR]) { return Err(Error::Device); }
@@ -809,7 +962,7 @@ impl<'a, D: Device> Store<'a, D> {
     #[allow(clippy::too_many_arguments)]
     pub fn mount(mut dev: D, crypto: &'a dyn Crypto, mut keeper: Option<&mut dyn Keeper>, index: &'a mut [Entry], heads: &'a mut [Head],
                  pins: &'a mut [Pin], holes: &'a mut [Extent], buffer: &'a mut [u8; BUFFER], scratch: &'a mut [u8; dag::CHUNK], now: u64) -> Result<Self, Error> {
-        if dev.sectors() < 2 { return Err(Error::Full); }
+        if dev.sectors() <= FIRST { return Err(Error::Full); }
         // An index entry names a record by a sector below 2^32 (2 TiB of 512-byte sectors).
         if dev.sectors() > 1 << 32 { return Err(Error::TooLarge); }
         if !dev.read(0, &mut buffer[..SECTOR]) { return Err(Error::Device); }
@@ -843,12 +996,14 @@ impl<'a, D: Device> Store<'a, D> {
         index.fill(Entry::EMPTY);
         let mut store = Store {
             dev, index, count: 0, heads, names: 0, pins, pinned: 0, next_pin: 1, quota, reserve: None, holes, runs: 0, buffer,
-            scratch: Some(scratch), now, end: 1, bytes: 0, corrupt: 0, damaged: 0, crypto, keys: Keys::new(&key), made, kept,
+            scratch: Some(scratch), now, end: FIRST, bytes: 0, corrupt: 0, damaged: 0, crypto, keys: Keys::new(&key), made, kept,
             recoveries: [0; RECOVERIES], remembered: 0, recovered: 0, domain: VOLUME, domains: [None; DOMAINS],
             deferred: [(0, 0, 0); DEFERRED], waiting: 0, calendar: None, stale_terms: [0; STALE_TERMS], stale: 0, term_floor: VOLUME,
-            scrub_at: 0, scrubbing: Scrubbed::default(), unread: None,
+            scrub_at: 0, scrubbing: Scrubbed::default(), unread: None, generation: 0, indexed: false, unkeep_first: false,
+            kept_sectors: 0, since: 0, mounted: Mounted::Pass, tailing: false, tail: 0, stale_tail: false, dropped: false,
         };
-        store.mount_pass()?;
+        // A medium that had no key had no root sealed under it.
+        if store.made.is_some() || !store.mount_kept()? { store.mount_pass()?; }
         store.size_retained();
         Ok(store)
     }
@@ -877,8 +1032,8 @@ impl<'a, D: Device> Store<'a, D> {
         self.dev.forget();
         let sectors = self.dev.sectors();
         let mut freed = Collected::default();
-        let (mut lba, mut run) = (1u64, None::<u64>);
-        (self.runs, self.end, self.damaged) = (0, 1, 0);
+        let (mut lba, mut run) = (FIRST, None::<u64>);
+        (self.runs, self.end, self.damaged, self.dropped) = (0, FIRST, 0, false);
         if sweep { self.corrupt = 0; }
         for d in self.domains.iter_mut().flatten() { d.records = 0; }
         while lba < sectors {
@@ -938,14 +1093,26 @@ impl<'a, D: Device> Store<'a, D> {
             self.waiting = usize::MAX;
             self.pass(false)?;
         } else {
-            // Opened now that every key is known: one whose domain still has none is corrupt.
-            let waiting = core::mem::replace(&mut self.waiting, usize::MAX);
-            for k in 0..waiting {
-                let (lba, n, domain) = self.deferred[k];
-                self.record(lba, n, domain, false, &mut None, &mut Collected::default())?;
-            }
+            self.open_deferred()?;
         }
         self.waiting = 0;
+        self.settle_domains()
+    }
+
+    // Opens the records a mount met before their domain's key record, now that every key is known: one whose domain
+    // still has none is corrupt.
+    fn open_deferred(&mut self) -> Result<(), Error> {
+        let waiting = core::mem::replace(&mut self.waiting, usize::MAX);
+        for k in 0..waiting.min(DEFERRED) {
+            let (lba, n, domain) = self.deferred[k];
+            self.record(lba, n, domain, false, &mut None, &mut Collected::default())?;
+        }
+        Ok(())
+    }
+
+    // After a mount's reading: a forgotten domain's key and term records left by a forget that stopped are erased, a
+    // domain without a key record is not kept, and a term record a change superseded is erased.
+    fn settle_domains(&mut self) -> Result<(), Error> {
         for k in 0..DOMAINS {
             let Some(d) = self.domains[k].as_mut().filter(|d| d.forgotten && d.key_at != 0) else { continue };
             let key_at = core::mem::take(&mut d.key_at);
@@ -1091,9 +1258,14 @@ impl<'a, D: Device> Store<'a, D> {
             } else {
                 let whole = self.intact(&cid, size);
                 if !whole { self.corrupt += 1; }
-                if whole && self.position(&cid.to_bytes(), domain).is_err() {
-                    if self.count == self.limit() { return Err(Error::Full); }
-                    self.insert(cid.to_bytes(), domain, here, size);
+                match self.position(&cid.to_bytes(), domain) {
+                    Err(_) if whole => {
+                        if self.count == self.limit() { return Err(Error::Full); }
+                        self.insert(cid.to_bytes(), domain, here, size);
+                    }
+                    // A copy written after the kept index is the one to read: the indexed one may have been found corrupt.
+                    Ok(i) if whole && self.tailing => self.index[i].lba = here as u32,
+                    _ => {}
                 }
                 true
             };
@@ -1137,9 +1309,16 @@ impl<'a, D: Device> Store<'a, D> {
             return self.settle(keep, here, n, run, freed);
         }
         if let Some(m) = parse_free(sector).filter(|&m| one && domain == VOLUME && here + m <= self.dev.sectors()) {
+            // After a kept index nothing is freed until its root says none: one here means the index is stale.
+            if self.tailing { self.stale_tail = true; return Ok(m); }
             // A collection stopped in the middle of freeing this: finish it.
             if self.dev.writable() { self.erase(here, m)?; run.get_or_insert(here); } else { self.occupied(run, here, m); }
             return Ok(m);
+        }
+        if opened && is_part(sector) {
+            // A kept index's part: a mount keeps it; a sweep frees it, its root made to say none first (`erase`).
+            if sweep { return self.settle(false, here, n, run, freed); }
+            return self.settle(true, here, n, run, freed);
         }
         // A frame whose seal does not open, or whose record is none of this layout: corrupt. A sweep frees it unless the
         // index names its place, so a get still reports that block corrupt.
@@ -1197,6 +1376,7 @@ impl<'a, D: Device> Store<'a, D> {
     // way to a longer one, so the list keeps the longest met (310-STO-0048); false if each kept is as long.
     fn make_way(&mut self, len: u64) -> bool {
         if self.runs < self.holes.len() { return true; }
+        self.dropped = true;
         let Some(i) = (0..self.runs).min_by_key(|&i| self.holes[i].len) else { return false };
         if self.holes[i].len >= len { return false; }
         self.holes.copy_within(i + 1..self.runs, i);
@@ -1213,8 +1393,10 @@ impl<'a, D: Device> Store<'a, D> {
         self.runs += 1;
     }
 
-    // Frees `n` sectors at `lba`: a marker first, so a scan after a stop in the middle finishes it, then zeros.
+    // Frees `n` sectors at `lba`: a marker first, so a scan after a stop in the middle finishes it, then zeros. A kept
+    // index's root says none before (310-STO-0064): sectors freed may be written again where its mount would not look.
     fn erase(&mut self, lba: u64, n: u64) -> Result<(), Error> {
+        self.unkeep()?;
         self.write_record(lba, &free_marker(n), VOLUME)?;
         self.buffer.fill(0);
         let mut at = lba + 1;
@@ -1238,6 +1420,7 @@ impl<'a, D: Device> Store<'a, D> {
             if self.holes[i].len == 0 { self.holes.copy_within(i + 1..self.runs, i); self.runs -= 1; }
         }
         self.end = self.end.max(lba + n);
+        self.since += n;
     }
 
     // Room for `n` sectors, after a collection if there is none.
@@ -1254,14 +1437,472 @@ impl<'a, D: Device> Store<'a, D> {
         self.write_under(lba, len, domain, &keys)
     }
 
-    // The same under `keys`.
+    // The same under `keys`. Nothing is written while a kept index's root must first say none.
     fn write_under(&mut self, lba: u64, len: usize, domain: u16, keys: &Keys) -> Result<(), Error> {
+        if self.unkeep_first { self.unkeep()?; }
+        if !self.seal_write(lba, len, domain, keys) || !self.flush_after() { self.write_failed(); return Err(Error::Device); }
+        Ok(())
+    }
+
+    // Seals the record of `len` bytes at buffer[FRAME..] and writes it at `lba`, unflushed.
+    fn seal_write(&mut self, lba: u64, len: usize, domain: u16, keys: &Keys) -> bool {
         let n = seal_frame(self.crypto, keys, &mut self.buffer[..], lba, len, domain);
         // A scrub inside the blank run written now would read the record's middle as damaged: it goes on after it.
         if (lba + 1..lba + n as u64).contains(&self.scrub_at) { self.scrub_at = lba + n as u64; }
-        if !self.dev.write(lba, &self.buffer[..n * SECTOR]) || !flushed(&mut self.dev) { return Err(Error::Device); }
+        self.dev.write(lba, &self.buffer[..n * SECTOR])
+    }
+
+    // A flush after writes (`flushed`); a drive found to refuse every flush keeps writes in no order a mount from a kept
+    // index could trust, so its root must say none.
+    fn flush_after(&mut self) -> bool {
+        if self.dev.flush() { return true; }
+        let refused = self.dev.refuses_flush();
+        if refused && self.indexed { self.unkeep_first = true; }
+        refused
+    }
+
+    // A write failed: it may have left its sectors blank or torn where a mount from the kept index reads, which would
+    // stop there and miss what follows, so the root must say none before anything more is written.
+    fn write_failed(&mut self) {
+        if !self.indexed { return; }
+        self.unkeep_first = true;
+        let _ = self.unkeep();
+    }
+
+    // Makes the root say none (310-STO-0064), before anything is freed or after a write failed: a mount then reads the
+    // whole medium. Until it is written, nothing else is.
+    fn unkeep(&mut self) -> Result<(), Error> {
+        if !self.indexed { self.unkeep_first = false; return Ok(()); }
+        self.unkeep_first = true;
+        self.write_root(None)?;
+        (self.indexed, self.unkeep_first) = (false, false);
         Ok(())
     }
+
+    // Writes and flushes the root of the next generation, naming `index` or none, over the older of the two.
+    fn write_root(&mut self, index: Option<&IndexRoot>) -> Result<(), Error> {
+        let generation = self.generation + 1;
+        let lba = ROOTS[(generation % 2) as usize];
+        self.buffer[FRAME..FRAME + ROOT_RECORD].copy_from_slice(&root_record(generation, index));
+        let n = seal_frame(self.crypto, &self.keys, &mut self.buffer[..], lba, ROOT_RECORD, VOLUME);
+        // One that says none goes on a drive that refuses flushes too (a medium moved there): it is only written then.
+        let flushed = if index.is_some() { self.dev.flush() } else { flushed(&mut self.dev) };
+        if !self.dev.write(lba, &self.buffer[..n * SECTOR]) || !flushed { return Err(Error::Device); }
+        self.generation = generation;
+        Ok(())
+    }
+
+    // Mounts from the kept index the newest root names, if it names one (310-STO-0064): its parts read, then the records
+    // written after it. The roots alternate and the first one written says none, so a root that names an index has the
+    // one before it beside it; if that one is lost or damaged, the newer may have been too, and the index is not used.
+    // False if there is none, or (`mounted` says why) it is not used: the state is then empty for a full pass, and on a
+    // writable medium the root says none.
+    fn mount_kept(&mut self) -> Result<bool, Error> {
+        if !self.dev.read(ROOTS[0], &mut self.buffer[..2 * SECTOR]) { return Err(Error::Device); }
+        let mut sectors: [[u8; SECTOR]; 2] = [self.buffer[..SECTOR].try_into().unwrap(), self.buffer[SECTOR..2 * SECTOR].try_into().unwrap()];
+        // Each slot's root, none while it is blank; an error if it does not open or is not of its slot.
+        let mut roots: [Result<Option<(u64, Option<IndexRoot>)>, ()>; 2] = [Ok(None), Ok(None)];
+        for (slot, s) in sectors.iter_mut().enumerate() {
+            if zeros(s) { continue; }
+            let opened = open_frame(self.crypto, Some(self.keys), s, ROOTS[slot], 1, VOLUME);
+            roots[slot] = opened.then(|| parse_root(s)).flatten().filter(|&(g, _)| g % 2 == slot as u64).map(Some).ok_or(());
+        }
+        let newest = roots.iter().filter_map(|r| r.ok().flatten()).max_by_key(|&(g, _)| g);
+        // The next root goes over the other slot: a damaged one, when the newest is whole or none is.
+        self.generation = newest.map_or(roots[0].is_err() as u64, |(g, _)| g);
+        let Some((generation, index)) = newest else {
+            return if roots.iter().any(Result::is_err) { self.refuse_index("A ROOT IS DAMAGED") } else { Ok(false) };
+        };
+        let Some(root) = index else { return Ok(false) };
+        let before = roots[(generation as usize + 1) % 2].ok().flatten().map(|(g, _)| g);
+        if before.is_none() || before != generation.checked_sub(1) { return self.refuse_index("THE ROOT BEFORE IT IS LOST OR DAMAGED"); }
+        self.indexed = true;
+        if self.dev.refuses_flush() { return self.refuse_index("ITS DRIVE REFUSES FLUSHES"); }
+        let why = self.read_index(&root);
+        self.tailing = false;
+        match why? {
+            Some(why) => self.refuse_index(why),
+            None => { self.mounted = Mounted::Index { generation, parts: root.parts, tail: self.tail }; Ok(true) }
+        }
+    }
+
+    // The kept index is not used: whatever was read of it is dropped, and the root made to say none.
+    fn refuse_index(&mut self, why: &'static str) -> Result<bool, Error> {
+        self.forget_state();
+        self.mounted = Mounted::Refused(why);
+        self.indexed = true;
+        if self.dev.writable() { let _ = self.unkeep(); } else { self.indexed = false; }
+        Ok(false)
+    }
+
+    // Empties what a mount builds, for a full pass after a kept index was refused.
+    fn forget_state(&mut self) {
+        self.index.fill(Entry::EMPTY);
+        (self.count, self.bytes, self.names, self.pinned, self.next_pin, self.corrupt, self.damaged) = (0, 0, 0, 0, 1, 0, 0);
+        (self.remembered, self.recovered, self.waiting, self.stale, self.term_floor) = (0, 0, 0, 0, VOLUME);
+        (self.runs, self.end, self.kept_sectors, self.since) = (0, FIRST, 0, 0);
+        self.domains = [None; DOMAINS];
+        (self.tailing, self.tail, self.stale_tail) = (false, 0, false);
+    }
+
+    // Reads the kept index `root` names and the records written after it; none if it holds, else why not.
+    fn read_index(&mut self, root: &IndexRoot) -> Result<Option<&'static str>, Error> {
+        let (sectors, generation) = (self.dev.sectors(), self.generation);
+        let (mut at, mut seq, mut order, mut kept) = (Some(root.first), 0u32, (0u16, 0u16), 0u64);
+        while let Some((lba, n, domain)) = at {
+            if seq == root.parts { return Ok(Some("ITS CHAIN IS LONGER THAN ITS ROOT SAYS")); }
+            if lba < FIRST || n == 0 || n > RECORD_SECTORS as u64 || lba + n > sectors { return Ok(Some("A PART LIES OUTSIDE THE MEDIUM")); }
+            if !self.open(lba, n as usize, domain)? { return Ok(Some("A PART DOES NOT OPEN")); }
+            let b = &self.buffer[..];
+            let (kind, items) = (get_u16(b, 10), get_u32(b, 12) as usize);
+            if !is_part(b) || get_u64(b, 16) != generation || get_u32(b, 24) != seq || !zeros(&b[36..PART_HEAD]) {
+                return Ok(Some("A PART IS NOT OF ITS ROOT'S INDEX"));
+            }
+            // The state first, each domain's parts in order of domain and kind, the runs last.
+            let follows = match kind {
+                PART_STATE => seq == 0,
+                PART_BLOCKS | PART_NAMES | PART_PINS => seq > 0 && order <= (domain, kind),
+                PART_RUNS => seq > 0 && domain == VOLUME,
+                _ => false,
+            };
+            if !follows || (kind == PART_STATE) != (domain == VOLUME && seq == 0) || items > per_part(kind) || sealed_sectors(part_len(kind, items)) as u64 > n {
+                return Ok(Some("A PART IS OUT OF ITS PLACE"));
+            }
+            order = (domain, kind);
+            let next = get_u32(b, 28) as u64;
+            at = (next != 0).then(|| (next, get_u16(b, 32) as u64, get_u16(b, 34)));
+            if kind == PART_RUNS && at.is_some() { return Ok(Some("A PART IS OUT OF ITS PLACE")); }
+            let why = match kind {
+                PART_STATE => self.read_state(items)?,
+                PART_BLOCKS => self.read_blocks(domain, items)?,
+                PART_NAMES => self.read_names(domain, items),
+                PART_PINS => self.read_pins(domain, items),
+                _ => self.read_runs(items),
+            };
+            if why.is_some() { return Ok(why); }
+            (seq, kept) = (seq + 1, kept + n);
+        }
+        if seq != root.parts || order != (VOLUME, PART_RUNS) || (self.count, self.names, self.pinned) != (root.blocks as usize, root.names as usize, root.pins as usize) {
+            return Ok(Some("ITS PARTS DO NOT MATCH ITS ROOT"));
+        }
+        if root.end < FIRST || root.end > sectors { return Ok(Some("A PART IS OUT OF ITS PLACE")); }
+        (self.end, self.kept_sectors) = (root.end, kept);
+        if !self.read_tail()? { return Ok(Some("A RECORD AFTER IT SAYS IT IS STALE")); }
+        if self.waiting > DEFERRED { return Ok(Some("TOO MANY RECORDS AFTER IT LIE BEFORE THEIR DOMAIN'S KEY")); }
+        self.open_deferred()?;
+        self.waiting = 0;
+        self.settle_domains()?;
+        Ok(None)
+    }
+
+    // The state part in the buffer: the counts, and each domain's key, tombstone and term records, read again from the
+    // medium as a pass reads them, so no key is copied into the index.
+    fn read_state(&mut self, items: usize) -> Result<Option<&'static str>, Error> {
+        let b = &self.buffer[PART_HEAD..];
+        let (corrupt, damaged, next_pin, floor) = (get_u32(b, 0), get_u64(b, 4), get_u32(b, 12), get_u16(b, 16));
+        let (remembered, recovered) = (get_u16(b, 18) as usize, get_u32(b, 20) as usize);
+        if remembered > RECOVERIES || remembered > recovered || !zeros(&b[24 + 4 * RECOVERIES..STATE_FIXED]) || items > DOMAINS {
+            return Ok(Some("ITS STATE DOES NOT HOLD"));
+        }
+        for k in 0..remembered { self.recoveries[k] = get_u32(b, 24 + 4 * k) as u64; }
+        let mut domains = [(0u16, 0u32, [0u64; 3]); DOMAINS];
+        for (k, d) in domains.iter_mut().take(items).enumerate() {
+            let e = &b[STATE_FIXED + k * item_size(PART_STATE)..];
+            *d = (get_u16(e, 0), get_u32(e, 4), [get_u32(e, 8) as u64, get_u32(e, 12) as u64, get_u32(e, 16) as u64]);
+        }
+        let before = self.corrupt;
+        for &(_, _, places) in &domains[..items] {
+            for lba in places.into_iter().filter(|&lba| lba != 0) {
+                if lba < FIRST || lba >= self.dev.sectors() { return Ok(Some("ITS STATE DOES NOT HOLD")); }
+                self.record(lba, 1, KEYS, false, &mut None, &mut Collected::default())?;
+            }
+        }
+        // Each domain as its records say, and no other.
+        let held = self.domains().count() == items && domains[..items].iter().all(|&(id, _, [key_at, tomb_at, term_at])| {
+            self.slot_of(id).and_then(|k| self.domains[k]).is_some_and(|d| d.key_at == key_at && d.tomb_at == tomb_at && d.term_at == term_at
+                && d.forgotten == (tomb_at != 0) && (d.forgotten || key_at != 0))
+        });
+        if self.corrupt != before || self.stale != 0 || !held { return Ok(Some("A DOMAIN'S RECORDS DO NOT MATCH IT")); }
+        for &(id, records, _) in &domains[..items] { let k = self.slot_of(id).unwrap(); self.domains[k].as_mut().unwrap().records = records; }
+        (self.corrupt, self.damaged, self.next_pin, self.remembered, self.recovered) = (corrupt, damaged, next_pin.max(1), remembered, recovered);
+        self.term_floor = self.term_floor.max(floor);
+        Ok(None)
+    }
+
+    // A blocks part in the buffer: each entry into the index, unread.
+    fn read_blocks(&mut self, domain: u16, items: usize) -> Result<Option<&'static str>, Error> {
+        if self.slot_of(domain).is_none() && domain != VOLUME { return Ok(Some("A PART IS OUT OF ITS PLACE")); }
+        let size = item_size(PART_BLOCKS);
+        for k in 0..items {
+            let e = &self.buffer[PART_HEAD + k * size..PART_HEAD + (k + 1) * size];
+            let key: [u8; cid::BYTES] = e[..cid::BYTES].try_into().unwrap();
+            let (lba, len) = (get_u32(e, cid::BYTES) as u64, get_u16(e, cid::BYTES + 4) as usize);
+            let fits = len <= BLOCK_MAX && lba >= FIRST && lba + record_sectors(len) as u64 <= self.dev.sectors();
+            if Cid::from_bytes(&key).is_err() || !fits || self.position(&key, domain).is_ok() { return Ok(Some("A BLOCK'S ENTRY DOES NOT HOLD")); }
+            if self.count == self.limit() { return Err(Error::Full); }
+            self.insert(key, domain, lba, len);
+        }
+        Ok(None)
+    }
+
+    // A names part in the buffer: each name with its versions, after every name before it.
+    fn read_names(&mut self, domain: u16, items: usize) -> Option<&'static str> {
+        let size = item_size(PART_NAMES);
+        for k in 0..items {
+            let e = &self.buffer[PART_HEAD + k * size..PART_HEAD + (k + 1) * size];
+            let (len, count) = (e[0] as usize, e[1] as usize);
+            if !(1..=NAME_MAX).contains(&len) || !(1..=HISTORY).contains(&count) || !zeros(&e[2 + len..2 + NAME_MAX]) { return Some("A NAME'S ENTRY DOES NOT HOLD"); }
+            let mut head = Head { len: len as u8, count: count as u8, domain, ..Head::EMPTY };
+            head.name[..len].copy_from_slice(&e[2..2 + len]);
+            for v in 0..HISTORY {
+                let item = &e[2 + NAME_MAX + v * VERSION_ITEM..2 + NAME_MAX + (v + 1) * VERSION_ITEM];
+                match parse_version_item(item) {
+                    Some(version) if v < count => head.kept[v] = version,
+                    _ if v >= count && zeros(item) => {}
+                    _ => return Some("A NAME'S ENTRY DOES NOT HOLD"),
+                }
+            }
+            let sorted = self.names == 0 || (self.heads[self.names - 1].domain, self.heads[self.names - 1].name()) < (domain, head.name());
+            if !valid_name(head.name()) || !sorted { return Some("A NAME'S ENTRY DOES NOT HOLD"); }
+            if self.names == self.heads.len() { return Some("ITS NAMES DO NOT FIT"); }
+            self.heads[self.names] = head;
+            self.names += 1;
+        }
+        None
+    }
+
+    // A pins part in the buffer: each pin.
+    fn read_pins(&mut self, domain: u16, items: usize) -> Option<&'static str> {
+        let size = item_size(PART_PINS);
+        for k in 0..items {
+            let e = &self.buffer[PART_HEAD + k * size..PART_HEAD + (k + 1) * size];
+            let root: [u8; cid::BYTES] = e[6..6 + cid::BYTES].try_into().unwrap();
+            let pin = Pin { id: get_u32(e, 0), owner: get_u16(e, 4), root, lba: get_u32(e, 6 + cid::BYTES) as u64, size: get_u64(e, 10 + cid::BYTES), domain };
+            let held = self.pins[..self.pinned].iter().any(|p| p.id == pin.id);
+            if pin.id == 0 || held || Cid::from_bytes(&root).is_err() || pin.lba < FIRST || pin.lba >= self.dev.sectors() { return Some("A PIN'S ENTRY DOES NOT HOLD"); }
+            if self.pinned == self.pins.len() { return Some("ITS PINS DO NOT FIT"); }
+            self.pins[self.pinned] = pin;
+            self.pinned += 1;
+        }
+        None
+    }
+
+    // The runs part in the buffer: the blank runs, in order, apart, on the medium.
+    fn read_runs(&mut self, items: usize) -> Option<&'static str> {
+        if items > self.holes.len() { return Some("ITS RUNS DO NOT FIT"); }
+        let mut after = FIRST;
+        for k in 0..items {
+            let (start, len) = (get_u32(&self.buffer[..], PART_HEAD + 8 * k) as u64, get_u32(&self.buffer[..], PART_HEAD + 8 * k + 4) as u64);
+            if start < after || len == 0 || start + len > self.dev.sectors() { return Some("ITS RUNS DO NOT HOLD"); }
+            self.holes[k] = Extent { start, len };
+            after = start + len;
+        }
+        self.runs = items;
+        None
+    }
+
+    // Reads the records written after the kept index, as a pass reads them: from the start of each kept run (writes
+    // take room only there, `claim`) up to its first blank sector, then RECORD_SECTORS more, which must be blank (a write
+    // a power cut tore may have left its first sector blank). The runs then start after them. False if a record or a
+    // sector there says the index is stale.
+    fn read_tail(&mut self) -> Result<bool, Error> {
+        (self.tailing, self.tail, self.stale_tail, self.waiting) = (true, 0, false, 0);
+        self.dev.forget();
+        let mut i = 0;
+        while i < self.runs {
+            let Extent { start, len } = self.holes[i];
+            let (end, mut lba) = (start + len, start);
+            while lba < end {
+                let window = (end - lba).min(RECORD_SECTORS as u64) as usize;
+                if !self.dev.read(lba, &mut self.buffer[..window * SECTOR]) { return Err(Error::Device); }
+                let Some(n) = parse_frame(&self.buffer[..SECTOR]) else {
+                    if !zeros(&self.buffer[..window * SECTOR]) { return Ok(false); }
+                    break;
+                };
+                if lba + n as u64 > end { return Ok(false); }
+                let domain = get_u16(&self.buffer[..], 10);
+                lba += self.record(lba, n as u64, domain, false, &mut None, &mut Collected::default())?;
+                if self.stale_tail { return Ok(false); }
+                self.tail += 1;
+            }
+            self.since += lba - start;
+            if lba == end { self.holes.copy_within(i + 1..self.runs, i); self.runs -= 1; } else { self.holes[i] = Extent { start: lba, len: end - lba }; i += 1; }
+        }
+        Ok(true)
+    }
+
+    /// Writes the kept index (310-STO-0064): the state, each domain's blocks, names and pins sealed under its key, and the
+    /// blank runs, as a chain of parts into blank runs, flushed, then a root that names it. The next mount reads it and
+    /// the records written after it, not the whole medium. The root says none from the start, so a cut in the middle
+    /// leaves a full pass; the parts of an index the root no longer names are freed by the next collection. `ReadOnly`
+    /// for a medium that cannot be written; `Invalid` for one whose drive refuses flushes, which keeps writes in no order
+    /// such a mount could trust; `Full` without room, nothing named.
+    pub fn keep_index(&mut self) -> Result<Kept, Error> {
+        if !self.dev.writable() { return Err(Error::ReadOnly); }
+        if self.dev.refuses_flush() { return Err(Error::Invalid); }
+        self.unkeep()?;
+        // The first root says none, so one that names an index always has another beside it (`mount_kept`).
+        if self.generation == 0 { self.write_root(None)?; }
+        // One runs part: past it, the shortest runs are dropped from the list, so no write goes where the mount would not look.
+        while self.runs > per_part(PART_RUNS) {
+            let i = (0..self.runs).min_by_key(|&i| self.holes[i].len).unwrap();
+            self.holes.copy_within(i + 1..self.runs, i);
+            self.runs -= 1;
+        }
+        let mut ids = [VOLUME; DOMAINS + 1];
+        let mut n_ids = 1;
+        for d in self.domains.iter().flatten().filter(|d| !d.forgotten) { ids[n_ids] = d.id; n_ids += 1; }
+        ids[1..n_ids].sort_unstable();
+        let ids = &ids[..n_ids];
+        let mut counts = [[0usize; 3]; DOMAINS + 1];
+        let of = |domain: u16| ids.iter().position(|&id| id == domain).ok_or(Error::Invalid);
+        for e in self.index.iter().filter(|e| e.used()) { counts[of(e.domain)?][0] += 1; }
+        for h in &self.heads[..self.names] { counts[of(h.domain)?][1] += 1; }
+        for p in &self.pins[..self.pinned] { counts[of(p.domain)?][2] += 1; }
+        let mut chain = Chain { ids, counts: &counts, group: 0, done: 0 };
+        let (mut parts, mut sectors, mut cursor, mut group) = (0u32, 0u64, 0usize, (0u16, 0u16));
+        let mut part = chain.next();
+        let mut place = self.claim_part(part.unwrap())?;
+        let first = place;
+        while let Some(current) = part {
+            part = chain.next();
+            let next = match part.map(|p| self.claim_part(p)).transpose() {
+                Ok(next) => next,
+                Err(e) => { self.unclaim(place.0, place.1); return Err(e); }
+            };
+            let (kind, domain, _) = current;
+            if (domain, kind) != group { (group, cursor) = ((domain, kind), if kind == PART_NAMES { self.heads[..self.names].partition_point(|h| h.domain < domain) } else { 0 }); }
+            let len = self.fill_part(current, &mut cursor, parts, next, place.1);
+            let keys = if domain == VOLUME { self.keys } else { self.keys_for(domain).ok_or(Error::Invalid)? };
+            if !self.seal_write(place.0, len, domain, &keys) {
+                if let Some((lba, n, _)) = next { self.unclaim(lba, n); }
+                return Err(Error::Device);
+            }
+            (parts, sectors) = (parts + 1, sectors + place.1);
+            if let Some(at) = next { place = at; }
+        }
+        let root = IndexRoot { first, parts, blocks: self.count as u32, names: self.names as u32, pins: self.pinned as u32, end: self.end };
+        if !self.dev.flush() { return Err(Error::Device); }
+        if let Err(e) = self.write_root(Some(&root)) {
+            // It may have been written: the root must say none before anything more is.
+            (self.indexed, self.unkeep_first) = (true, true);
+            let _ = self.unkeep();
+            return Err(e);
+        }
+        (self.indexed, self.kept_sectors, self.since) = (true, sectors, 0);
+        Ok(Kept { generation: self.generation, parts, sectors, blocks: root.blocks, names: root.names, pins: root.pins })
+    }
+
+    // Takes room for a part of the kept index (the runs counted now, no fewer than they will be after); `Full` without.
+    fn claim_part(&mut self, (kind, domain, items): (u16, u16, usize)) -> Result<(u64, u64, u16), Error> {
+        let items = match kind { PART_STATE => self.domains().count(), PART_RUNS => self.runs, _ => items };
+        let n = sealed_sectors(part_len(kind, items)) as u64;
+        let lba = self.find_room(n).ok_or(Error::Full)?;
+        self.claim(lba, n);
+        Ok((lba, n, domain))
+    }
+
+    // Gives back sectors taken and not written: the run they were taken from starts at them again.
+    fn unclaim(&mut self, lba: u64, n: u64) {
+        match self.holes[..self.runs].iter().position(|h| h.start == lba + n) {
+            Some(i) => self.holes[i] = Extent { start: lba, len: self.holes[i].len + n },
+            None => self.release(lba, n),
+        }
+    }
+
+    // Fills the buffer with a part of the kept index: its head, then its items from `cursor` on; returns its length,
+    // that of its `sectors` for the runs (counted before their own room was taken).
+    fn fill_part(&mut self, (kind, domain, items): (u16, u16, usize), cursor: &mut usize, seq: u32, next: Option<(u64, u64, u16)>, sectors: u64) -> usize {
+        let items = match kind { PART_STATE => self.domains().count(), PART_RUNS => self.runs, _ => items };
+        let len = if kind == PART_RUNS { sectors as usize * SECTOR - FRAME } else { part_len(kind, items) };
+        let b = &mut self.buffer[FRAME..FRAME + len];
+        b.fill(0);
+        b[..8].copy_from_slice(PART_MAGIC);
+        b[8..10].copy_from_slice(&LAYOUT.to_le_bytes());
+        b[10..12].copy_from_slice(&kind.to_le_bytes());
+        put_u32(b, 12, items as u32);
+        b[16..24].copy_from_slice(&(self.generation + 1).to_le_bytes());
+        put_u32(b, 24, seq);
+        if let Some((lba, n, d)) = next {
+            put_u32(b, 28, lba as u32);
+            b[32..34].copy_from_slice(&(n as u16).to_le_bytes());
+            b[34..36].copy_from_slice(&d.to_le_bytes());
+        }
+        let b = &mut b[PART_HEAD..];
+        match kind {
+            PART_STATE => {
+                put_u32(b, 0, self.corrupt);
+                b[4..12].copy_from_slice(&self.damaged.to_le_bytes());
+                put_u32(b, 12, self.next_pin);
+                b[16..18].copy_from_slice(&self.term_floor.to_le_bytes());
+                b[18..20].copy_from_slice(&(self.remembered as u16).to_le_bytes());
+                put_u32(b, 20, self.recovered as u32);
+                for k in 0..self.remembered { put_u32(b, 24 + 4 * k, self.recoveries[k] as u32); }
+                for (k, d) in self.domains.iter().flatten().enumerate() {
+                    let e = &mut b[STATE_FIXED + k * item_size(PART_STATE)..];
+                    e[..2].copy_from_slice(&d.id.to_le_bytes());
+                    put_u32(e, 4, d.records);
+                    for (at, lba) in [d.key_at, d.tomb_at, d.term_at].into_iter().enumerate() { put_u32(e, 8 + 4 * at, lba as u32); }
+                }
+            }
+            PART_BLOCKS => {
+                let size = item_size(kind);
+                for k in 0..items {
+                    while !(self.index[*cursor].used() && self.index[*cursor].domain == domain) { *cursor += 1; }
+                    let e = &self.index[*cursor];
+                    let item = &mut b[k * size..(k + 1) * size];
+                    item[..cid::BYTES].copy_from_slice(&e.key);
+                    put_u32(item, cid::BYTES, e.lba);
+                    item[cid::BYTES + 4..].copy_from_slice(&e.len.to_le_bytes());
+                    *cursor += 1;
+                }
+            }
+            PART_NAMES => {
+                let size = item_size(kind);
+                for k in 0..items {
+                    let h = &self.heads[*cursor];
+                    let item = &mut b[k * size..(k + 1) * size];
+                    (item[0], item[1]) = (h.len, h.count);
+                    item[2..2 + h.len as usize].copy_from_slice(h.name());
+                    for (v, version) in h.versions().iter().enumerate() { version_item(version, &mut item[2 + NAME_MAX + v * VERSION_ITEM..]); }
+                    *cursor += 1;
+                }
+            }
+            PART_PINS => {
+                let size = item_size(kind);
+                for k in 0..items {
+                    while self.pins[*cursor].domain != domain { *cursor += 1; }
+                    let p = &self.pins[*cursor];
+                    let item = &mut b[k * size..(k + 1) * size];
+                    put_u32(item, 0, p.id);
+                    item[4..6].copy_from_slice(&p.owner.to_le_bytes());
+                    item[6..6 + cid::BYTES].copy_from_slice(&p.root);
+                    put_u32(item, 6 + cid::BYTES, p.lba as u32);
+                    item[10 + cid::BYTES..18 + cid::BYTES].copy_from_slice(&p.size.to_le_bytes());
+                    *cursor += 1;
+                }
+            }
+            _ => for k in 0..items {
+                put_u32(b, 8 * k, self.holes[k].start as u32);
+                put_u32(b, 8 * k + 4, self.holes[k].len as u32);
+            },
+        }
+        len
+    }
+
+    /// How this mount found the store's state (310-STO-0064).
+    pub fn mounted(&self) -> Mounted { self.mounted }
+
+    /// Whether the medium names a kept index now: none after a mount by a full pass, an erase or a failed write, until
+    /// `keep_index` writes one.
+    pub fn index_kept(&self) -> bool { self.indexed }
+
+    /// Sectors the last kept index took, and sectors written since it (or since the mount).
+    pub fn index_sectors(&self) -> (u64, u64) { (self.kept_sectors, self.since) }
+
+    /// Whether the list of blank runs holds every run: none was left out since the last pass (310-STO-0048). An index
+    /// kept without one would hide its sectors from every mount after; a mount by a full pass finds them again.
+    pub fn runs_whole(&self) -> bool { !self.dropped }
 
     fn write_record(&mut self, lba: u64, record: &[u8], domain: u16) -> Result<(), Error> {
         self.buffer[FRAME..FRAME + record.len()].copy_from_slice(record);
@@ -1410,13 +2051,16 @@ impl<'a, D: Device> Store<'a, D> {
     fn size_retained(&mut self) {
         let Some(scratch) = self.scratch.take() else { return };
         let (current, steps) = (self.domain, self.steps());
+        // A kept index holds the sizes it knew (310-STO-0064): an object's size never changes.
         for i in 0..self.names {
             self.domain = self.heads[i].domain;
             for k in 0..self.heads[i].count as usize {
+                if self.heads[i].kept[k].size != 0 { continue; }
                 if let Some(root) = self.heads[i].kept[k].root() { self.heads[i].kept[k].size = journal::size(self, &root, scratch, steps).unwrap_or(0); }
             }
         }
         for i in 0..self.pinned {
+            if self.pins[i].size != 0 { continue; }
             self.domain = self.pins[i].domain;
             let root = self.pins[i].root();
             self.pins[i].size = journal::size(self, &root, scratch, steps).unwrap_or(0);
@@ -1667,6 +2311,8 @@ impl<'a, D: Device> Store<'a, D> {
     /// node read and checked; if one lacks a block or holds a corrupt node, nothing is freed.
     pub fn collect(&mut self) -> Result<Collected, Error> {
         if !self.dev.writable() { return Err(Error::ReadOnly); }
+        // Its sweep finds the runs again, some not in the kept index's list, where writes may then go.
+        self.unkeep()?;
         for e in self.index.iter_mut() { e.flags &= !LIVE; }
         // A released domain's names and pins retain nothing (312-STO-0050): out of the tables, their records freed below.
         for k in 0..DOMAINS {
@@ -1907,7 +2553,7 @@ impl<'a, D: Device> Store<'a, D> {
         if !self.dev.writable() { return Err(Error::ReadOnly); }
         let (id, volume) = self.kept.ok_or(Error::Invalid)?;
         let keep = (Keys::recovery(recovery, &id), volume);
-        let mut from = 1;
+        let mut from = FIRST;
         loop {
             let Some(lba) = self.next_recovery(from)? else { return Err(Error::Key) };
             if self.recovery_opens(lba, &keep)? { break; }
@@ -1929,7 +2575,7 @@ impl<'a, D: Device> Store<'a, D> {
     // Erases every recovery record but those that `keep`'s keys open to its volume key (none: every one); returns how
     // many.
     fn erase_recoveries(&mut self, keep: Option<&(Keys, [u8; 32])>) -> Result<usize, Error> {
-        let (mut erased, mut from) = (0, 1);
+        let (mut erased, mut from) = (0, FIRST);
         while let Some(lba) = self.next_recovery(from)? {
             from = lba + 1;
             if let Some(keep) = keep { if self.recovery_opens(lba, keep)? { continue; } }
@@ -1969,7 +2615,7 @@ impl<'a, D: Device> Store<'a, D> {
     pub fn scrub(&mut self, budget: u64, found: &mut dyn FnMut(u64, Option<Cid>)) -> Result<Option<Scrubbed>, Error> {
         self.dev.forget();
         let sectors = self.dev.sectors();
-        if self.scrub_at == 0 { (self.scrub_at, self.scrubbing) = (1, Scrubbed::default()); }
+        if self.scrub_at == 0 { (self.scrub_at, self.scrubbing) = (FIRST, Scrubbed::default()); }
         let mut read = 0;
         while read < budget && self.scrub_at < sectors {
             let lba = self.scrub_at;
@@ -2028,6 +2674,8 @@ impl<'a, D: Device> Store<'a, D> {
         if let Some(count) = parse_txn(sector) { return Ok((sealed_sectors((1 + count) * SECTOR) as u64 == n && self.commit_entries(count).is_some(), n)); }
         // A collection stopped in the middle of freeing this; the next mount finishes it.
         if let Some(m) = parse_free(sector).filter(|&m| one && domain == VOLUME && here + m <= self.dev.sectors()) { return Ok((true, m)); }
+        // A kept index's part: its seal covers it.
+        if is_part(sector) { return Ok((true, n)); }
         Ok((one && (parse_name(sector).is_some() || parse_pin(sector).is_some()), n))
     }
 

@@ -210,8 +210,7 @@ impl<'a, C: Device> Copies<'a, C> {
         Stats { sectors: s.sectors, used: s.used, blocks: s.blocks, names, behind: self.behind() as u32, from_copy: self.repaired[0], from_store: self.repaired[1] }
     }
 
-    /// The copy's own store: what it holds, and its medium.
-    #[cfg(test)]
+    /// The copy's own store: what it holds, and its medium; the service keeps its index (310-STO-0064).
     pub fn copy_store(&mut self) -> &mut Store<'a, Gate<C>> { &mut self.copy }
 
     /// A page of the copy's names: PAGE at most after `after` (empty: from the first), in byte order, each with its
