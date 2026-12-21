@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # PROTOTYPE (000-LNK-0063): builds the Linux personality suite's Rattle programs into $MIND_TEST_OUT/rattle/: Rattle's own
-# proved `cat`, `cobscrc` (linkproto's cobs.rs and crc.rs unchanged, in Rattle's Rust dialect) and `heaponly`. Nothing built
+# proved `cat`, `cobscrc` (linkproto's cobs.rs and crc.rs unchanged, in Rattle's Rust dialect), `heaponly` and `callcost`. Nothing built
 # here is committed. Without Rattle (tools/rattle/setup.sh, 800-LNK-0062) it says so and builds nothing.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -25,4 +25,5 @@ cp tests/rattle/cobscrc/main.rs linkproto/src/cobs.rs linkproto/src/crc.rs "$wor
 build cobscrc "$work"
 rm -rf "$work"
 build heaponly "$PWD/tests/rattle/heaponly"
+build callcost "$PWD/tests/rattle/callcost"
 echo "Rattle programs in $OUT: $(cd "$OUT" && ls | tr '\n' ' ')"

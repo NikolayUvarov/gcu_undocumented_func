@@ -934,7 +934,7 @@ def ram_above_4g(vm):
 def rattle_programs():
     """PROTOTYPE (000-LNK-0063): where scripts/rattle_programs.sh put the Rattle programs, if it did."""
     out = Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "rattle"
-    return out if all((out / name).exists() for name in ("cat", "cobscrc", "heaponly")) else None
+    return out if all((out / name).exists() for name in ("cat", "cobscrc", "heaponly", "callcost")) else None
 
 
 LINUX_TEXT = "".join(f"line {n:03} of a text that Rattle's cat copies {'.' * (n % 40)}\n" for n in range(120))
@@ -945,7 +945,7 @@ def linux_programs(disk):
     """PROTOTYPE (000-LNK-0063): the Rattle programs and their inputs under data/linux/."""
     out = rattle_programs()
     (disk / "data/linux").mkdir(parents=True)
-    for name in ("cat", "cobscrc", "heaponly"):
+    for name in ("cat", "cobscrc", "heaponly", "callcost"):
         shutil.copyfile(out / name, disk / "data/linux" / name)
     (disk / "data/linux/text.txt").write_text(LINUX_TEXT)
     (disk / "data/linux/frame.bin").write_bytes(LINUX_FRAME)
@@ -955,7 +955,8 @@ def linux_programs(disk):
 def linux_suite(vm):
     """PROTOTYPE (000-LNK-0063, not for landing; KRN decides): static-pie Linux x86_64 programs built with Rattle run as MIND
     applications in the Linux personality (SPAWN_LINUX, `linux` in the shell), their output the same as on Linux: Rattle's
-    proved `cat` (stdin to stdout), `cobscrc` (linkproto's COBS and CRC-32C) and `heaponly` (mmap, mremap, madvise). The
+    proved `cat` (stdin to stdout), `cobscrc` (linkproto's COBS and CRC-32C) and `heaponly` (mmap, mremap, madvise);
+    `callcost` times 100 000 translated calls beside kbench's native ones. The
     same file started by `run` faults before any call is translated: the personality is only what its launcher asks for.
     Run with --cpu-model max: Rattle's code uses AVX2."""
     out = rattle_programs()
@@ -986,6 +987,14 @@ def linux_suite(vm):
     output, made = linux("linux data/linux/heaponly", timeout=120)
     assert lines(output) == lines(host("heaponly", b"")), output[-1500:]
     assert {"mmap", "mremap", "madvise"} <= made.keys(), made
+    # What a translated call costs (#UD, the lock, the table): 100 000 clock_gettime, beside kbench's native calls.
+    output, made = linux("linux data/linux/callcost", timeout=600)
+    cost = re.search(r"calls (\d+) ns (\d+) per call (\d+)", output)
+    assert cost and cost[1] == "100000" and int(made.get("clock_gettime", 0)) >= 100000, (output[-1500:], made)
+    vm.send("kbench syscall --quick\n")
+    native = [l.strip() for l in vm.expect("MIND> ", timeout=600, after="kbench syscall --quick\n").replace("\r", "").split("\n")
+              if re.search(r"uptime|monotonic|alive", l)]
+    print(f"LINUX CALL COST (QEMU {vm.cpus} CPUs, TCG): {cost[0]} ns; kbench syscall --quick: {native}", flush=True)
     # Without the personality the same file runs as a MIND program and faults before its first `syscall`: its start reads
     # argv above the top of MIND's stack (#PF there); nothing on the way is translated.
     since = len(vm.log)
