@@ -21,7 +21,7 @@
 ## Acceptance criteria
 
 - [x] Host tests (`tests/wifi_host.rs`): a network heard only by the first, second or third scan is joined, with one line per scan, whether the station refuses at once or fails the join in `status`; one heard by none is refused after exactly three scans and never a fourth; a join's wait stays within 60 s.
-- [ ] QEMU: the network suite's `wifi join` checks still pass (550-APP-0098's line at start).
+- [x] QEMU: the network suite's `wifi join` checks still pass (550-APP-0098's line at start).
 - [ ] On the A733 with aic8800, MOB's board run: a join that a first scan missed is joined. MOB's, by 205-DRV-0141.
 
 ## Related
@@ -38,3 +38,10 @@
   - The new `a_join_scans_again_up_to_three_times_before_it_is_refused` uses a stand-in whose scans leave the network out until scan 1, 2, 3 or never, refusing the join at once or failing it in `status`.
   - The one with no such network checks three scans 3 s apart and the refusal.
 - `wifi`'s screen and `main.rs` are not touched: MOB's 100005-MOB-0085 changes them on its branch.
+
+2026-12-20, QEMU:
+- **The slow-radio check reads every scan line.** It read only 550-APP-0098's first line. It now reads every scan line the join wrote and asks that the last one heard MIND-TEST (`tests/qemu_smoke.py`, `slow_radio_check`).
+- **The `net` suite** (x86-64, TCG, 4 CPUs, this cloud container; the image of b710440c5, the suite of 813dacc5d, wlansim and its variants from `scripts/x86_fixtures.sh`): 49 checks, rc 0.
+  - It includes `wifi join` without a screen (a file naming another network refused, a wrong passphrase refused, MIND-TEST joined), the remembered join, and the radio that answers late.
+- **Not known from this run:** whether the late radio's join scanned at all. The suite keeps no log of that VM, and the check passes with no scan line as well as with scans.
+- **The `shell` suite** on the same image: 24 checks, rc 0. Its `wifi` checks run with no station.

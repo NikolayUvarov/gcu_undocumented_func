@@ -198,6 +198,8 @@ Not done:
   - The check required `wm`'s notice at once, though it may come after the shell's line. It now waits for it.
   - `open_shell` waited for a window titled exactly `"shell"`, while the route's own window held that title (Ctrl+Alt+F5 then opens `"shell 2"`). It now waits for any shell window.
   - The route's shell window covered the desktop cells the settings check reads. The panelgrid check now closes the shell windows it opened.
+- **The `shell` suite** (x86-64, 4 CPUs, this container, the image of b710440c5): 24 checks, rc 0. The shell's start path now asks the second word for every program it starts.
+- **The `net` suite** on the same image: 49 checks, rc 0.
 
 Not done:
 - **The round trip through Effector** (`exec` of `panelgrid <line>` under `bench on`): EFF's QEMU check, 100005-EFF-0049's second criterion, on this branch.
