@@ -1,0 +1,32 @@
+# 800-LNK-0062 — Rattle tried on linkproto's COBS and CRC-32C: a setup script, a build, proofs, and fit with MIND Core — done
+
+**Type:** research · **Owner:** `LNK` · **Priority:** P2 · **Status:** done (2026-12-21) · **Blocked by:** — · **Main task:** [800](../issues/800-mind-link.md) · **Constitution:** MC-12.1, MC-12.2, MC-12.3
+
+## Problem
+
+Anthropic published Rattle (2026-12-17), a Rust-like language whose programs are proved down to the executable. The maintainer, 2026-12-21: «подготовь скрипт подготовки сборки на Rattle, при помощи него установи сборочную среду и проверь, собирается ли модуль, что ты предложил, и совместим ли он с нами». The module proposed was a small, self-contained part of MIND Link: `linkproto`'s COBS framing and CRC-32C.
+
+## Plan
+
+1. A script that installs Rattle's toolchain outside the repository, with pinned versions and checksums.
+2. Build `linkproto/src/cobs.rs` and `crc.rs` unchanged in Rattle's Rust dialect, with tests.
+3. The same algorithms in plain Rattle with contracts, proved; the same tests against them.
+4. Check the fit with MIND Core: targets, binary format, calls between Rust and Rattle.
+
+## Acceptance criteria
+
+- [x] `tools/rattle/setup.sh` installs the toolchain on LEG9 and its smoke test passes.
+- [x] `tools/rattle/check.sh` builds the unchanged sources and runs their tests.
+- [x] A proved variant builds, and deliberately broken variants are refused.
+- [x] The fit with MIND Core is stated with evidence, and the findings are in the knowledge base.
+
+## Resolution
+
+- **Toolchain:** `tools/rattle/setup.sh` (Bazelisk v1.31.0 by SHA-256, Rattle at `3237c149`, its bootstrap, then its `cat` program proved and run). On LEG9 the bootstrap took 122 min; the smoke test passed.
+- **Module:** `tools/rattle/linkproto/` with three crates, all passing under `tools/rattle/check.sh all`:
+  - `dialect`: `cobs.rs` and `crc.rs` unchanged, proved free of undefined behaviour with no edits; known-answer tests 4/4.
+  - `proved`: total `encode`, `decode`, `update`, `crc32c`; in-range for any input; COBS output with no zero byte. Two broken variants were refused.
+  - `proved_kat`: the same tests against `proved`, 4/4. The answers were first checked against Rust's `linkproto` (4/4).
+- **Fit:** not usable inside MIND Core today. Rattle targets only x86-64 Linux user space, emits static-pie Linux ELFs, and loses its verdict when foreign code calls it. Usable as a host-side proved reference beside the Rust code.
+- **Knowledge:** [knowledge/27](../knowledge/27-rattle-verified-rust-like-language.md).
+- **Left open:** round-trip `decode(encode(x)) == x` and CRC-32C against a bitwise specification; a harness calling the Rust crate through `extern "Rust"`.

@@ -1,0 +1,13 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+# linkproto's cobs.rs and crc.rs as they are, in Rattle's Rust dialect: proved free of undefined behaviour, may panic.
+rattle_library(
+    name = "linkproto_rs",
+    deps = ["@rattle//library/std"],
+)
+
+rattle_test(
+    name = "linkproto_rs_test",
+    size = "small",
+    crate = ":linkproto_rs",
+)
