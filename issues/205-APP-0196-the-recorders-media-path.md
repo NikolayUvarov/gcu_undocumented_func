@@ -72,6 +72,6 @@ A native recorder cannot assume a Linux FFmpeg process. It needs to know, format
 
 ## Related
 
-- [205-APP-0194](205-APP-0194-a-pixel-window-for-the-recorder.md) and [205-APP-0195](205-APP-0195-the-native-recorders-integration-checks.md).
+- [205-APP-0194](../issues-done/205-APP-0194-a-pixel-window-for-the-recorder.done) and [205-APP-0195](205-APP-0195-the-native-recorders-integration-checks.md).
 - [267](267-camera-and-gallery.md): the camera and gallery, which share the formats.
 - [268](268-an-audio-player.md) and [269](269-a-voice-recorder.md): the sound formats.

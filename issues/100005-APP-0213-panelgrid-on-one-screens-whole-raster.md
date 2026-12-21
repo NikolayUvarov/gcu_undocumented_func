@@ -69,7 +69,7 @@ What stands in the way today (read in the tree on 2026-12-16):
 - [100005-MOB-0077](100005-MOB-0077-panel-grid.md): the bench prototype inside wm.
 - [100005-KRN-0409](100005-KRN-0409-the-compositors-marks-clear-of-a-rounded-corner.md): the compositor's marks.
 - [100005-APP-0209](100005-APP-0209-the-run-dialog-closed-by-a-finger.md): `Wm::let_go`, for the prototype's lost release.
-- [205-APP-0194](205-APP-0194-a-pixel-window-for-the-recorder.md): pixwin, the pixel window example.
+- [205-APP-0194](../issues-done/205-APP-0194-a-pixel-window-for-the-recorder.done): pixwin, the pixel window example.
 - [100005-APP-0198](100005-APP-0198-the-screens-safe-areas.md): the safe rectangle, which a whole-screen grant leaves out.
 
 ## Progress

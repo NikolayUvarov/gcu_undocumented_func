@@ -339,7 +339,7 @@ Numbered on 2026-12-16 as [177-APP-0192](177-APP-0192-the-desk-follows-a-screen-
 
 ## A733 pointer responsiveness and recorder windows (2026-12-14)
 
-Numbered on 2026-12-16 in two parts: the input-to-present trace and the pointer drawn while the background is drawn as [205-APP-0193](205-APP-0193-the-pointer-ahead-of-the-background.md), and the recorder's example pixel window as [205-APP-0194](205-APP-0194-a-pixel-window-for-the-recorder.md). Kept as a heading because [requests-MOB.md](requests-MOB.md#a733-native-recorder-acceptance-on-the-cardless-board-2026-12-14) and the maintainer's notice link to it.
+Numbered on 2026-12-16 in two parts: the input-to-present trace and the pointer drawn while the background is drawn as [205-APP-0193](205-APP-0193-the-pointer-ahead-of-the-background.md), and the recorder's example pixel window as [205-APP-0194](../issues-done/205-APP-0194-a-pixel-window-for-the-recorder.done). Kept as a heading because [requests-MOB.md](requests-MOB.md#a733-native-recorder-acceptance-on-the-cardless-board-2026-12-14) and the maintainer's notice link to it.
 
 ## A733 native recorder integration checks (2026-12-14)
 
