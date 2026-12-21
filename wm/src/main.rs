@@ -373,7 +373,7 @@ impl Manager {
             let mut win = Win::new(info.id, info.owner, content, size, info.title.as_str());
             let p = info.place;
             if p.columns > 0 && p.rows > 0 { win.rect = Rect::new(p.x as usize, p.y as usize, p.columns as usize, p.rows as usize); }
-            self.wm.desk.add(win);
+            self.wm.adopt(win);
             let r = self.wm.desk.get(info.id).map_or(Rect::default(), |w| w.rect);
             mind::println!("[WM] WINDOW {} PID {} {} {}X{} \"{}\" AT {},{} {}X{}", info.id, info.owner, if content == Content::Pixels { "PIXELS" } else { "TEXT" },
                            size.0, size.1, info.title.as_str(), r.x, r.y, r.w, r.h);
@@ -535,6 +535,25 @@ fn blit_whole(screen: &Screen, r: Px, surface: &Surface) {
 // Screen `s`'s raster in the pixels wm draws: its place on a lent desk, else wm's own screen, the first alone.
 fn raster_at(lent: Option<&Lent>, own: (usize, usize), s: usize) -> Option<Px> {
     match lent { Some(l) => l.screens.get(s).copied(), None => (s == 0).then_some((0, 0, own.0, own.1)) }
+}
+
+// A pointer event for window `id`'s program at cell (x, y) of its content: a pixel window gets the pixel of its content
+// under the pointer (`pixel`, the desk's), a text window the cell (205-KRN-0394); a program with a whole screen the
+// pixel of its raster at 1:1 (100005-APP-0213). Logged where `log`.
+#[allow(clippy::too_many_arguments)]
+fn to_program(manager: &Manager, lent: Option<&Lent>, own: (usize, usize), (px, py): (usize, usize), (x0, y0): (usize, usize), cell: (usize, usize),
+              (id, x, y, buttons, wheel, across): (u32, usize, usize, u8, i32, i32), log: bool) {
+    let pixels = manager.wm.desk.get(id).is_some_and(|w| w.content == Content::Pixels);
+    let at = (px.saturating_sub(x0), py.saturating_sub(y0));
+    let whole = manager.wm.whole().filter(|w| w.0 == id).and_then(|(_, s)| raster_at(lent, own, s));
+    let (x, y) = match whole {
+        Some((rx, ry, rw, rh)) => (px.clamp(rx, rx + rw.max(1) - 1) - rx, py.clamp(ry, ry + rh.max(1) - 1) - ry),
+        None if pixels => wm::desk::content_pixel(at, cell, manager.wm.desk.content(id)),
+        None => (x, y),
+    };
+    manager.pointer(id, mind::window::pointer_at(buttons, x, y, wheel, across));
+    let pixel = if pixels { format!(" PIXEL, THE POINTER AT {},{} OF THE GRID", at.0, at.1) } else { String::new() };
+    if log { mind::println!("[WM] POINTER {} AT {},{}{} BUTTONS={} WHEEL={} ACROSS={}", id, x, y, pixel, buttons, wheel, across); }
 }
 
 // The screens a program may name (window.wit 2.1), the first first: a lent desk's, else wm's own screen under the
@@ -1257,6 +1276,8 @@ fn main(info: &'static BootInfo) {
     // The pointer's pixel on the screen: mind::input follows a mouse's movement or a tablet's position (issue 161).
     let middle = |lent: Option<&Lent>, screen: &Screen| lent.map_or((screen.width / 2, screen.height / 2), |l| { let f = l.first(); (f.0 + f.2 / 2, f.1 + f.3 / 2) });
     let (mut px, mut py) = middle(lent.as_ref(), &screen);
+    // The pixel a finger wm holds back came down on (100005-APP-0197 item 4): its owed events go there.
+    let mut finger_px = (px, py);
     // What each frame changed on the lent desk, the grid as it was last drawn there and its cursor; when the screens are
     // read again; whether to lay the desk out anew, and the generation the compositor refused a desk of (177-APP-0094).
     let mut damage = Damage::new(lent.as_ref().map_or(&[][..], |l| &l.screens[..]));
@@ -1392,7 +1413,10 @@ fn main(info: &'static BootInfo) {
                     // the newer ones (205-KRN-0394).
                     if let Some((gx, gy)) = put.or(pixel) { (px, py) = (x0 + gx, y0 + gy); }
                     manager.wm.now = mind::time::uptime_ms(); // for a double click on a title (211-APP-0046)
-                    manager.wm.pointer_scroll(p.x, p.y, p.buttons, p.wheel, p.across)
+                    let had = manager.wm.finger_down();
+                    let action = manager.wm.pointer_scroll(p.x, p.y, p.buttons, p.wheel, p.across);
+                    if !had && manager.wm.finger_down() { finger_px = (px, py); }
+                    action
                 }
             };
             // Keys, clicks and the wheel are logged; moves of the mouse are not (a drag is logged when it ends).
@@ -1415,6 +1439,10 @@ fn main(info: &'static BootInfo) {
                 Action::Typed(word) => { manager.wm.notice = None; (Key::from_event(word).map_or(Action::Redraw, |key| manager.wm.key(key)), Some(word)) }
                 action => (action, None),
             };
+            // A finger given late in touch mode (100005-APP-0197 item 4): its window's events first, where it came down.
+            for owed in core::mem::take(&mut manager.wm.owed) {
+                if let Action::Pointer { id, x, y, buttons, wheel, across } = owed { to_program(&manager, lent.as_ref(), (own.width, own.height), finger_px, (x0, y0), cell, (id, x, y, buttons, wheel, across), true); }
+            }
             match action {
                 Action::Forward => match (input, typed) {
                     (_, Some(word)) => manager.forward(word),
@@ -1643,21 +1671,7 @@ fn main(info: &'static BootInfo) {
                         manager.wm.notice = Some(String::from("Settings: used for this run alone; wm reef writes nothing to data/wm.conf"));
                     }
                 }
-                Action::Pointer { id, x, y, buttons, wheel, across } => {
-                    // A pixel window gets the pixel of its content under the pointer, a text window the cell (205-KRN-0394).
-                    let pixels = manager.wm.desk.get(id).is_some_and(|w| w.content == Content::Pixels);
-                    let at = (px.saturating_sub(x0), py.saturating_sub(y0));
-                    // On a whole screen, the pixel of its raster at 1:1 (100005-APP-0213).
-                    let whole = manager.wm.whole().filter(|w| w.0 == id).and_then(|(_, s)| raster_at(lent.as_ref(), (own.width, own.height), s));
-                    let (x, y) = match whole {
-                        Some((rx, ry, rw, rh)) => (px.clamp(rx, rx + rw.max(1) - 1) - rx, py.clamp(ry, ry + rh.max(1) - 1) - ry),
-                        None if pixels => wm::desk::content_pixel(at, cell, manager.wm.desk.content(id)),
-                        None => (x, y),
-                    };
-                    manager.pointer(id, mind::window::pointer_at(buttons, x, y, wheel, across));
-                    let pixel = if pixels { format!(" PIXEL, THE POINTER AT {},{} OF THE GRID", at.0, at.1) } else { String::new() };
-                    if log { mind::println!("[WM] POINTER {} AT {},{}{} BUTTONS={} WHEEL={} ACROSS={}", id, x, y, pixel, buttons, wheel, across); }
-                }
+                Action::Pointer { id, x, y, buttons, wheel, across } => to_program(&manager, lent.as_ref(), (own.width, own.height), (px, py), (x0, y0), cell, (id, x, y, buttons, wheel, across), log),
             }
             if log { mind::println!("[WM] {}", manager.wm.status()); }
         }

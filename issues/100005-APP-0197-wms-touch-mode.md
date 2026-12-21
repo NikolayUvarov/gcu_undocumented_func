@@ -69,7 +69,7 @@ On 2026-12-13 the POCO C40 (720 × 1650) ran `wm` by touch: taps worked and a wi
   - Not done:
     - a program's own field showing the keys: `window.wit` has no mark that a window wants text, asked of KRN in `requests-KRN.md` ("A window that says it wants text", 2026-12-16);
     - auto-show for Settings' text rows;
-    - the icon while a window is full screen, which waits for item 3;
+    - the icon while a window is full screen: since item 3 (2026-12-21) a window that comes fills the area between the bars and keeps the icon, but one given the whole screen by `Alt+F` still hides it;
     - the cutout and the corners, which wait for the safe rectangle ([100005-APP-0198](100005-APP-0198-the-screens-safe-areas.md)); the keys keep one row, the status line's, off the bottom edge;
     - the phone itself (MOB's bench exercise).
   - Evidence, host: `tests/wm_host.rs`, 83 tests, pass, on this session's container.
@@ -77,6 +77,49 @@ On 2026-12-13 the POCO C40 (720 × 1650) ran `wm` by touch: taps worked and a wi
     - `the_on_screen_keyboard_opened_and_hidden_by_touch`: the icon, the frames kept above and given back, the focus kept, no click through, the drawn keys, Run's line above them, a dismissal kept while Run's line is edited, reopened without closing Run, Enter running the line.
     - `the_on_screen_keyboard_turned_and_left`: a turn with a finger down; 200 % turned; touch mode off; a full-screen window.
   - The QEMU check of the `tablet` suite's touch mode gains the keys: the icon shows them, ▼ hides them, Run shows them, and `clock` with ↵ typed on them starts clock. It passed on 2026-12-16 at 6d2b2ca56: the `tablet` suite, 2 checks, suite exit 0, built with `./02_build.sh` and run in QEMU (TCG, x86-64, 4 CPUs, `virtio-tablet`) in this session's container. It is no phone (MC-12.1).
+- **2026-12-21: items 3 and 4, windows that fill the screen and gestures.**
+  - Item 3, in `wm/src/desk.rs` (`Wm::adopt`, `Wm::list_row`):
+    - In touch mode a window that comes is maximized: it fills the area between the bars on its screen, as `Alt+Enter` does. `Alt+Enter` or `[⇕]` gives it its own frame back, and a drag of the title moves it.
+    - **A change from the plan, and why.** The plan says "full screen". `Alt+F`'s full screen hides the bars and the two icons, and on a phone with no keyboard those are the other way, beside the gestures, to the launcher, the keys, the windows and the notices. So a window keeps them. `Alt+F` still gives a window the whole screen. Making that the default in touch mode is the maintainer's call, and a setting can add it.
+    - The list of windows (`Alt+L`, the top bar's item, the swipe from the bottom) has entries a target high in touch mode (72 pixels: 5 rows at 100 %), each line in the middle of its strip, where all of them fit; else one row each, as before. A tap on an entry brings that window to the front.
+  - Item 4, in `wm/src/launcher.rs` (`edges`, `gesture`: `EDGE_PX` = 24, `SWIPE_PX` = 64) and `wm/src/desk.rs` (`Finger`, `finger_moved`, `hold`, `swiped`, `second_button`):
+    - **Holding a press back.** In touch mode a press of the first button in the normal mode waits until it is known. That covers a press on a window, a frame, a bar or the desktop. It does not cover the icons, the shortcuts, the keys, a drag already going or a whole-screen grant.
+    - **Swipes.** A finger pressed within 24 pixels of the first screen's left, bottom or top edge, then moved 64 pixels inward and at least twice as far in as across, is a swipe:
+      - from the left: the launcher;
+      - from the bottom: the list of windows;
+      - from the top: what waits for the user, MIND Hub's window, as the notice's item opens it (`Action::HubWindow`). `wm` has no notice list of its own; the notices that wait are MIND Hub's.
+      - The finger is then `wm`'s until it lifts.
+      - The edge is 24 pixels, not 32, so a maximized window's title on row 1 at 100 % (pixels 16 to 31) is not the top edge.
+    - **A tap** (a lift within 16 pixels) is given at the lift: the press where the finger came down, then the release.
+    - **Any other move** past 16 pixels gives the press where the finger came down, then the move. A drag of a title, a frame's corner or within a window works as before.
+    - **A hold** of 500 ms still:
+      - on a window's content: the second button, its press and release given at the lift where the finger came down; a held finger slid past 16 pixels lets the hold go and gives nothing, as a key slid off types nothing;
+      - on the desktop: the desktop menu at once, where the finger is;
+      - on a title, a frame or a bar: no special meaning, a press as any other.
+    - What is given late to a window goes through `Wm::owed`, which `wm`'s main loop sends before the event's own action (`to_program`), at the pixel the finger came down on (`finger_px`, kept when `Wm::finger_down` turns true), so a pixel window gets it where the finger came down too.
+    - The state line says `FINGER=DOWN`, `FINGER=HELD` or `FINGER=WM` while a finger waits, is held or is `wm`'s.
+    - `wm`'s help gains the line for the gestures.
+    - `docs/tools/README.md` describes both items.
+  - Not done:
+    - the scale chosen from the panel (item 2, [100005-APP-0204](100005-APP-0204-wms-scale-on-a-phone.md));
+    - a program's own field showing the keys ([100005-KRN-0412](100005-KRN-0412-a-window-that-says-it-wants-text.md));
+    - the safe rectangle ([100005-APP-0198](100005-APP-0198-the-screens-safe-areas.md));
+    - the gestures on the phone itself: the POCO's panel, its edges under the rounded corners, and whether 24 pixels is reachable there (MOB's bench run);
+    - a swipe from the right edge, which the plan does not ask for.
+  - Evidence, host: `tests/wm_host.rs`, 95 tests, pass, in this session's container.
+    - `a_finger_swipes_in_from_an_edge_or_holds_for_the_second_button`:
+      - the edges at 100 % and 200 % on the POCO's 720 x 1650;
+      - the gesture's decision (undecided, a swipe, a press);
+      - two windows maximized between the bars, and `Alt+Enter`'s frame;
+      - the swipes from the left, the bottom and the top, with the finger `wm`'s until the lift;
+      - the list's strips, its drawn lines, and a tap on an entry;
+      - a tap on the top bar;
+      - a tap, a drag and a hold on a window, with the owed press and the second button where the finger came down, and a hold slid away giving nothing;
+      - a hold on a title moving the window;
+      - a hold on the desktop opening the menu;
+      - nothing held back with touch mode off.
+    - `the_on_screen_keyboard_opened_and_hidden_by_touch` and the whole-screen grant's test are changed for the press that now waits.
+
 
 ## Related
 

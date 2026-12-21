@@ -26513,8 +26513,10 @@ def touch_mode(vm):
     """wm's touch mode (100005-APP-0197, 100005-APP-0203), QEMU's VirtIO tablet standing in for a touch panel: it is no
     phone (MC-12.1). At 100 % on 1280 x 800 a target is 9 x 5 cells (72 x 80 pixels). The icon opens the launcher, a tap
     enters Files, holding fm pins it without starting it, the desk's shortcut starts fm; the on-screen keyboard's icon shows
-    its keys and ▼ hides them, Run shows them and a word typed on them starts a program; the next wm keeps the shortcut;
-    holding it offers to remove it, and Remove does."""
+    its keys and ▼ hides them, Run shows them and a word typed on them starts a program; a window fills the area between
+    the bars, a finger from the left edge opens the launcher and one from the bottom the list of windows (100005-APP-0197
+    items 3 and 4); the next wm keeps the shortcut; a finger held on the desktop opens its menu; holding the shortcut offers
+    to remove it, and Remove does."""
     def touch_at(cx, cy, text, hold=0.0):
         # A finger on the middle of cell (cx, cy) for `hold` seconds; the log once `text` came.
         start = len(vm.log)
@@ -26540,7 +26542,10 @@ def touch_mode(vm):
     out = touch_at(25, 8, "SHORTCUTS=fm", hold=.9)  # fm, Files' first: held, so pinned and not started
     require(out, "[WM] SHORTCUTS fm: fm; SAVED")
     assert "[WM] STARTED fm" not in out, "a hold started fm"
+    start = len(vm.log)
     touch_at(10, 4, "[WM] STARTED fm")  # the shortcut's tile, at the desk's top-left
+    # In touch mode a window fills the area between the bars, which stay (100005-APP-0197 item 3).
+    require(logged(vm, start, " AT 0,1 160X48", timeout=15), "\" AT 0,1 160X48")
 
     # The on-screen keyboard (100005-APP-0197 item 5): at 1280 x 800 and 100 % its four rows of 5 cells lie on rows 29
     # to 48, above the status line, 22 half keys across the 160 cells.
@@ -26552,6 +26557,33 @@ def touch_mode(vm):
         # The state wm logged last since `start`, once the finger's lift came too.
         time.sleep(.5); vm.collect()
         return [l for l in to_ordinal(ANSI.sub("", vm.log[start:]).replace("\r", "")).splitlines() if "[WM] MODE=" in l][-1]
+
+    # Gestures (100005-APP-0197 item 4): a finger that comes in 64 pixels from the left edge opens the launcher, one from
+    # the bottom the list of windows; the finger is wm's until it lifts, and Esc closes either.
+    def swipe(points, text):
+        start = len(vm.log)
+        vm.tablet_at(*points[0])
+        time.sleep(.1)
+        vm.qmp("input-send-event", events=[{"type": "btn", "data": {"down": True, "button": "left"}}])
+        for x, y in points[1:]:
+            time.sleep(.05)
+            vm.tablet_at(x, y)
+        time.sleep(.1)
+        vm.qmp("input-send-event", events=[{"type": "btn", "data": {"down": False, "button": "left"}}])
+        logged(vm, start, text, timeout=15)
+        return state(start)
+
+    def esc():
+        start = len(vm.log)
+        vm.hmp("sendkey esc"); vm.serial(enter=False)
+        logged(vm, start, "MODE=NORMAL", timeout=12)
+
+    out = swipe([(2, 408), (20, 408), (40, 410), (60, 410), (84, 410)], "MODE=LAUNCHER")  # over fm's left frame
+    assert "[WM] MODE=LAUNCHER" in out and "FINGER" not in out, out
+    esc()
+    out = swipe([(640, 796), (640, 780), (642, 760), (642, 740), (642, 716)], "MODE=LIST")  # up from the status line
+    assert "[WM] MODE=LIST" in out and "FINGER" not in out, out
+    esc()
 
     start = len(vm.log)
     touch_at(14, 46, "KEYBOARD=EN")  # its icon, right of the launcher's
@@ -26575,6 +26607,12 @@ def touch_mode(vm):
     time.sleep(1); vm.collect(); vm.output = ""
     require(vm.command("cat data/wm.conf"), "shortcuts = fm: fm")
     require(wm("[WM] READY"), "; touch = on; shortcuts = fm: fm")
+    # Held on the desktop: its menu, where the finger is (a tap there opens nothing; wm logs its state at the lift).
+    start = len(vm.log)
+    touch_at(70, 26, "MODE=MENU", hold=.9)
+    out = state(start)
+    assert "[WM] MODE=MENU" in out and "FINGER" not in out, out
+    esc()
     require(touch_at(10, 4, "UNPIN=fm", hold=.9), "MODE=UNPIN")
     touch_at(70, 26, "[WM] SHORTCUTS none; SAVED")  # Remove, in the offer at the desk's middle
     start = len(vm.log)
@@ -26584,8 +26622,10 @@ def touch_mode(vm):
     vm.command("rm data/wm.conf")
     print("PASS: wm touch mode (100005-APP-0197, 100005-APP-0203) with QEMU's VirtIO tablet for a finger: data/wm.conf's touch = on, "
           "the icon opened the launcher, a tap entered Files, holding fm pinned it without starting it, the desk's shortcut "
-          "started fm, the keyboard's icon showed its keys and ▼ hid them, Run showed them and clock typed on them with ↵ "
-          "started clock, the next wm kept the shortcut, holding it offered to remove it and Remove did", flush=True)
+          "started fm, which filled the area between the bars, a finger from the left edge opened the launcher and one from "
+          "the bottom the list of windows, the keyboard's icon showed its keys and ▼ hid them, Run showed them and clock "
+          "typed on them with ↵ started clock, the next wm kept the shortcut, a finger held on the desktop opened its menu, "
+          "holding the shortcut offered to remove it and Remove did", flush=True)
 
 
 def tablet_suite(vm, wav):
