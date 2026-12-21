@@ -1,6 +1,6 @@
 # Requests for the drivers track (DRV), not numbered yet
 
-**Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** (2026-12-14) review pending for 213-DRV-0104. POCO OTG input follow-up under DRV-0151 (2026-12-16). Waiting for numbering: POCO power review, Ryzen PHY restart, firmware-screen presence and digital audio, A733 CH340 bulk transfers over EHCI, thermal sensing, cameras, audio, graphics and header buses. Round 228 landed the EHCI checks (205-DRV-0138, board checks partial) and the primary NVMe read-only argument (205-DRV-0137). numbered and delegated to MOB / Codex, kept until they land: 178-DRV-0139, 205-DRV-0140 to 0143; done and removed: `virtio_input`'s name (000-DRV-0135, round 209), the A733's DWC3 (205-DRV-0136, round 220)
+**Owner:** drivers track (the assessing session, `claude/ASR-DRV`, TRACKS 1.5) · **Status:** (2026-12-14) review pending for 213-DRV-0104. POCO OTG input follow-up under DRV-0151 (2026-12-16). Waiting for numbering: capture only with a badge (APP's, 2026-12-21), POCO power review, Ryzen PHY restart, firmware-screen presence and digital audio, A733 CH340 bulk transfers over EHCI, thermal sensing, cameras, audio, graphics and header buses. Round 228 landed the EHCI checks (205-DRV-0138, board checks partial) and the primary NVMe read-only argument (205-DRV-0137). numbered and delegated to MOB / Codex, kept until they land: 178-DRV-0139, 205-DRV-0140 to 0143; done and removed: `virtio_input`'s name (000-DRV-0135, round 209), the A733's DWC3 (205-DRV-0136, round 220)
 
 The drivers track numbers its own tasks (`NNN-DRV-MMMM`), so requests from other tracks wait here. It turns each into a task and removes it from this file. The file is kept while empty because other issues link to it; a new request goes below the list.
 
@@ -390,3 +390,16 @@ Please review the temporary bench-only station provisioning in
 [Wi-Fi input report](100005-MOB-0085-poco-wifi-input.md). The maintainer
 delegated these phone blockers to MOB. The ordinary build must never
 accept a profile from the cable or grant USB control of the station.
+
+## Capture only with a badge (APP's, 2026-12-21, for 205-APP-0196)
+
+For [205-APP-0196](205-APP-0196-the-recorders-media-path.md), roadmap H / 205, MC-11.4 and MC-12.3. The KRN half (the request flag, the grant and the mark) is in [requests-KRN.md](requests-KRN.md#the-microphone-lent-like-the-camera-and-its-mark-apps-2026-12-21-for-205-app-0196).
+
+**Today.** Every program holds `audio_gw`'s client: the loader's standard grant in `SLOT_AUDIO`. In `audio.wit` 1.3 any client may call `record-start` and `record-read`, so a program can capture the microphone without asking and without a mark.
+
+Asked of DRV:
+1. **A capture badge.** A new `audio.wit` version adds the badge, as 1.2 added the levels badge and 1.3 the sink badge. `record-start` answers `rights` for a client without it, and playback stays open to all. The old version is refused by name: no code keeps it working (AGENTS.md section 3, before the first release).
+2. **The mark's heartbeat.** While a capture is open, `audio_gw` calls KRN's new `display.wit` `microphone` about every 500 ms, as `video_gw` calls `camera` (`MARK_MS`). It stops when the capture stops or its owner dies.
+3. **Every back end.** HD Audio, AC97, USB Audio and the H5's and A733's codecs, each checked to refuse an unbadged `record-start`. `tests/audio_stub` follows.
+
+APP then lends the badged client through the shell and adds the request to `camera`, `listen` and `wm`'s level meter (205-APP-0196).

@@ -4722,8 +4722,12 @@ fn the_on_screen_keyboard_opened_and_hidden_by_touch() {
     wm.pointer(x, y, 1, 0);
     assert_eq!(wm.pointer(x, 10, 1, 0), Action::Redraw);
     assert_eq!(wm.pointer(x, 10, 0, 0), Action::Redraw);
-    assert!(matches!(wm.pointer(30, 10, 1, 0), Action::Pointer { id: 1, .. }));
-    assert!(matches!(wm.pointer(x, y, 0, 0), Action::Pointer { id: 1, .. }));
+    // In touch mode a press on a window waits until it is known (100005-APP-0197 item 4); moved onto the keys, it is
+    // the window's, its press given late.
+    assert_eq!(wm.pointer(30, 10, 1, 0), Action::Redraw);
+    assert!(matches!(wm.pointer(x, y, 1, 0), Action::Pointer { id: 1, buttons: 1, .. }));
+    assert!(matches!(wm.owed.drain(..).collect::<Vec<_>>()[..], [Action::Pointer { id: 1, buttons: 1, .. }]));
+    assert!(matches!(wm.pointer(x, y, 0, 0), Action::Pointer { id: 1, buttons: 0, .. }));
     // Drawn: the keys over the foot of the screen, the status line under them.
     let mut cells = vec![Cell::BLANK; 90 * 103];
     let mut grid = Grid::new(&mut cells, 90, 103);
@@ -5219,10 +5223,11 @@ fn a_pixel_window_gets_a_whole_screen_only_after_the_users_yes_and_gives_it_back
                     assert!(wm.keyboard_panel().is_some(), "the keys come back: {}", case);
                     assert!(wm.desk.get(1).is_some_and(|w| !w.full), "{}", case);
                     // The first tap after: the top bar's "wm" opens the programs.
+                    // A finger's press waits for its lift in touch mode (100005-APP-0197 item 4).
                     let first = wm.first();
                     wm.pointer(first.x + 1, first.y, 1, 0);
-                    assert!(wm.status().starts_with("MODE=MENU"), "the first tap after the end ({}): {}: {}", why, case, wm.status());
                     wm.pointer(first.x + 1, first.y, 0, 0);
+                    assert!(wm.status().starts_with("MODE=MENU"), "the first tap after the end ({}): {}: {}", why, case, wm.status());
                     wm.key(key(KEY_ESC));
                     assert!(wm.status().starts_with("MODE=NORMAL"), "{}", case);
                 }
@@ -5429,4 +5434,158 @@ fn a_whole_screen_comes_from_wms_own_state_and_ends_by_the_programs_end_and_the_
     assert_eq!(wm.whole_news.drain(..).collect::<Vec<_>>(), vec![Refused { id: 1 }]);
     assert!(wm.status().starts_with("MODE=NORMAL"), "{}", wm.status());
     assert_eq!(wm.key(key(KEY_MENU)), Action::Forward);
+}
+
+#[test]
+fn a_finger_swipes_in_from_an_edge_or_holds_for_the_second_button() {
+    use launcher::{edges, gesture, Edge, Gesture, EDGE_PX, HOLD_MS, SLOP_PX, SWIPE_PX};
+    // The edges near a cell's middle, at 100 % (8 x 16) and 200 % (16 x 32) on the POCO's 720 x 1650.
+    assert_eq!(edges(0, 50, (90, 103), (8, 16)), vec![Edge::Left]);
+    assert_eq!(edges(2, 50, (90, 103), (8, 16)), vec![Edge::Left]);
+    assert!(edges(3, 50, (90, 103), (8, 16)).is_empty(), "{} px", EDGE_PX);
+    assert_eq!(edges(0, 102, (90, 103), (8, 16)), vec![Edge::Left, Edge::Bottom]);
+    assert_eq!(edges(45, 0, (90, 103), (8, 16)), vec![Edge::Top]);
+    assert!(edges(45, 1, (90, 103), (8, 16)).is_empty(), "a maximized window's title is no edge");
+    assert_eq!(edges(0, 0, (45, 51), (16, 32)), vec![Edge::Left, Edge::Top]);
+    assert!(edges(1, 1, (45, 51), (16, 32)).is_empty());
+    // Undecided until `SWIPE_PX` in, mostly straight; a press once `SLOP_PX` any other way.
+    let cell = (8, 16);
+    assert_eq!(gesture(&[Edge::Left], (0, 50), (1, 50), cell), Gesture::Undecided);
+    assert_eq!(gesture(&[Edge::Left], (0, 50), (7, 51), cell), Gesture::Undecided);
+    assert_eq!(gesture(&[Edge::Left], (0, 50), (7, 52), cell), Gesture::Press, "less than twice as far in as across");
+    assert_eq!(gesture(&[Edge::Left], (0, 50), (SWIPE_PX / 8, 51), cell), Gesture::Swipe(Edge::Left));
+    assert_eq!(gesture(&[Edge::Left], (0, 50), (2, 56), cell), Gesture::Press, "down along the edge: a press");
+    assert_eq!(gesture(&[Edge::Bottom], (45, 102), (46, 98), cell), Gesture::Swipe(Edge::Bottom));
+    assert_eq!(gesture(&[Edge::Top], (45, 0), (45, 4), cell), Gesture::Swipe(Edge::Top));
+    assert_eq!(gesture(&[Edge::Top], (45, 0), (40, 0), cell), Gesture::Press);
+    assert_eq!(gesture(&[], (30, 30), (32, 31), cell), Gesture::Undecided, "within {} px", SLOP_PX);
+    assert_eq!(gesture(&[], (30, 30), (33, 30), cell), Gesture::Press);
+
+    // The POCO at 100 %, touch mode on: a window that comes fills the area between the bars; two of them.
+    let mut wm = Wm::new(90, 103);
+    (wm.scale, wm.touch) = (100, true);
+    wm.programs = catalogue(&programs(false));
+    let area = wm.desk.area();
+    wm.adopt(text(1, "fm"));
+    wm.adopt(text(2, "clock"));
+    assert_eq!((rect(&wm.desk, 1), rect(&wm.desk, 2)), ((area.x, area.y, area.w, area.h), (area.x, area.y, area.w, area.h)));
+    assert_eq!(wm.desk.focus(), Some(2));
+    // Alt+Enter gives it its own frame back.
+    assert_eq!(wm.key(alt(KEY_ENTER, '\0')), Action::Redraw);
+    assert_ne!(rect(&wm.desk, 2), (area.x, area.y, area.w, area.h));
+    assert_eq!(wm.key(alt(KEY_ENTER, '\0')), Action::Redraw);
+
+    // From the left edge in: the launcher, the finger wm's until it lifts.
+    assert_eq!(wm.pointer(0, 50, 1, 0), Action::Redraw);
+    assert!(wm.status().ends_with(" FINGER=DOWN"), "{}", wm.status());
+    assert_eq!(wm.pointer(5, 50, 1, 0), Action::Redraw);
+    assert!(wm.status().starts_with("MODE=NORMAL"), "{}", wm.status());
+    assert_eq!(wm.pointer(9, 51, 1, 0), Action::Redraw);
+    assert!(wm.status().starts_with("MODE=LAUNCHER") && wm.status().ends_with(" FINGER=WM"), "{}", wm.status());
+    assert_eq!(wm.pointer(30, 51, 1, 0), Action::Redraw);
+    assert_eq!(wm.pointer(30, 51, 0, 0), Action::Redraw);
+    assert!(wm.status().starts_with("MODE=LAUNCHER") && !wm.status().contains("FINGER"), "{}", wm.status());
+    wm.key(key(KEY_ESC));
+    assert!(wm.owed.is_empty());
+
+    // From the bottom up: the list of windows, a strip of entries a target high; a tap on fm's brings it to the front.
+    wm.pointer(45, 102, 1, 0);
+    wm.pointer(45, 99, 1, 0);
+    assert!(wm.status().starts_with("MODE=NORMAL"), "{}", wm.status());
+    wm.pointer(46, 97, 1, 0);
+    wm.pointer(46, 97, 0, 0);
+    assert!(wm.status().starts_with("MODE=LIST"), "{}", wm.status());
+    let (list, row) = (wm.list_area(), wm.list_row());
+    assert_eq!((row, list.h), (5, 10));
+    let fm = wm.desk.listing().iter().position(|(id, _)| *id == 1).unwrap();
+    wm.pointer(list.x + 2, list.y + fm * row + 4, 1, 0);
+    wm.pointer(list.x + 2, list.y + fm * row + 4, 0, 0);
+    assert!(wm.status().starts_with("MODE=NORMAL") && wm.desk.focus() == Some(1), "{}", wm.status());
+    let mut cells = vec![Cell::BLANK; 90 * 103];
+    let mut grid = Grid::new(&mut cells, 90, 103);
+    wm.key(alt_char('l'));
+    wm.draw(&mut grid, &DARK, &mut |_, _, _| None, None);
+    let line = |grid: &Grid, y: usize| (0..90).map(|x| grid.get(x, y).ch).collect::<String>();
+    let list = wm.list_area();
+    assert!(line(&grid, list.y + 2).contains("fm") && !line(&grid, list.y).contains("fm"), "the line in the entry's middle");
+    wm.key(key(KEY_ESC));
+
+    // From the top down: what waits for the user, MIND Hub's window.
+    wm.pointer(45, 0, 1, 0);
+    assert_eq!(wm.pointer(45, 4, 1, 0), Action::HubWindow);
+    assert_eq!(wm.pointer(45, 4, 0, 0), Action::Redraw);
+    assert!(wm.status().starts_with("MODE=NORMAL") && !wm.status().contains("FINGER"), "{}", wm.status());
+
+    // A tap on the top bar's first item is given at its lift: the programs.
+    assert_eq!(wm.pointer(1, 0, 1, 0), Action::Redraw);
+    assert!(wm.status().starts_with("MODE=NORMAL"), "{}", wm.status());
+    wm.pointer(1, 0, 0, 0);
+    assert!(wm.status().starts_with("MODE=MENU"), "{}", wm.status());
+    wm.key(key(KEY_ESC));
+
+    // A tap on a window: its press owed, its release now, both at the cell it came down on.
+    let inner = wm.desk.content(1);
+    let (cx, cy) = (inner.x + 10, inner.y + 20);
+    wm.now = 1_000;
+    assert_eq!(wm.pointer(cx, cy, 1, 0), Action::Redraw);
+    assert_eq!(wm.pointer(cx + 1, cy, 1, 0), Action::Redraw, "within the slop");
+    assert_eq!(wm.pointer(cx + 1, cy, 0, 0), Action::Pointer { id: 1, x: 11, y: 20, buttons: 0, wheel: 0, across: 0 });
+    assert_eq!(wm.owed.drain(..).collect::<Vec<_>>(), vec![Action::Pointer { id: 1, x: 10, y: 20, buttons: 1, wheel: 0, across: 0 }]);
+    // A drag on it: the press owed, then the moves the window's.
+    assert_eq!(wm.pointer(cx, cy, 1, 0), Action::Redraw);
+    assert_eq!(wm.pointer(cx, cy + 4, 1, 0), Action::Pointer { id: 1, x: 10, y: 24, buttons: 1, wheel: 0, across: 0 });
+    assert_eq!(wm.owed.drain(..).collect::<Vec<_>>(), vec![Action::Pointer { id: 1, x: 10, y: 20, buttons: 1, wheel: 0, across: 0 }]);
+    assert_eq!(wm.pointer(cx, cy + 8, 0, 0), Action::Pointer { id: 1, x: 10, y: 28, buttons: 0, wheel: 0, across: 0 });
+    // Held still for `HOLD_MS`: the second button at the lift, both its press and release owed at the cell it came down
+    // on; a move within the slop after the hold kept, one past it letting the hold go.
+    wm.now = 5_000;
+    wm.pointer(cx, cy, 1, 0);
+    wm.now += HOLD_MS - 1;
+    assert!(!wm.tick());
+    wm.now += 1;
+    assert!(wm.tick());
+    assert!(wm.status().ends_with(" FINGER=HELD"), "{}", wm.status());
+    assert_eq!(wm.pointer(cx + 2, cy, 1, 0), Action::Redraw);
+    assert_eq!(wm.pointer(cx + 2, cy, 0, 0), Action::Redraw);
+    assert_eq!(wm.owed.drain(..).collect::<Vec<_>>(), vec![Action::Pointer { id: 1, x: 10, y: 20, buttons: 2, wheel: 0, across: 0 },
+                                                         Action::Pointer { id: 1, x: 10, y: 20, buttons: 0, wheel: 0, across: 0 }]);
+    wm.now = 7_000;
+    wm.pointer(cx, cy, 1, 0);
+    wm.now += HOLD_MS;
+    assert!(wm.tick());
+    assert_eq!(wm.pointer(cx + 3, cy, 1, 0), Action::Redraw);
+    assert!(wm.status().ends_with(" FINGER=WM"), "{}", wm.status());
+    assert_eq!(wm.pointer(cx + 3, cy, 0, 0), Action::Redraw);
+    assert!(wm.owed.is_empty() && !wm.status().contains("FINGER"), "{}", wm.status());
+    // A hold on a title is a press like any other: the drag moves the window.
+    let title = wm.desk.get(1).unwrap().rect;
+    wm.now = 9_000;
+    wm.pointer(title.x + 20, title.y, 1, 0);
+    wm.now += HOLD_MS;
+    assert!(!wm.tick());
+    wm.pointer(title.x + 20, title.y + 10, 1, 0);
+    wm.pointer(title.x + 20, title.y + 10, 0, 0);
+    assert!(wm.owed.is_empty());
+    assert_ne!(rect(&wm.desk, 1), (area.x, area.y, area.w, area.h), "dragged off the maximized place");
+
+    // On the desktop a hold opens the menu at once, where the finger is; its lift leaves it open.
+    let mut wm = Wm::new(90, 103);
+    (wm.scale, wm.touch) = (100, true);
+    wm.programs = catalogue(&programs(false));
+    wm.now = 1_000;
+    wm.pointer(30, 40, 1, 0);
+    wm.now += HOLD_MS;
+    assert!(wm.tick());
+    assert!(wm.status().starts_with("MODE=MENU") && wm.status().ends_with(" FINGER=WM"), "{}", wm.status());
+    assert_eq!(wm.pointer(30, 40, 0, 0), Action::Redraw);
+    assert!(wm.status().starts_with("MODE=MENU") && !wm.status().contains("FINGER"), "{}", wm.status());
+
+    // Without touch mode nothing waits: a press reaches the window at once, and a window keeps its own place.
+    let mut wm = Wm::new(90, 103);
+    wm.adopt(text(1, "fm"));
+    assert_ne!(rect(&wm.desk, 1), (area.x, area.y, area.w, area.h));
+    let inner = wm.desk.content(1);
+    assert!(matches!(wm.pointer(inner.x + 1, inner.y + 1, 1, 0), Action::Pointer { id: 1, buttons: 1, .. }));
+    wm.pointer(0, 50, 1, 0);
+    assert!(!wm.status().contains("FINGER"), "{}", wm.status());
 }

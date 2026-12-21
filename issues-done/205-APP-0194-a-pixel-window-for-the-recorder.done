@@ -1,6 +1,6 @@
-# 205-APP-0194 — A pixel window for the recorder: an example program with a resizable picture, keys and the mouse, a bounded refresh and a clean return
+# 205-APP-0194 — A pixel window for the recorder: an example program with a resizable picture, keys and the mouse, a bounded refresh and a clean return — done
 
-**Type:** tools (`libmind/`, an example program) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** open (2026-12-16) · **Blocked by:** — · **Asked by:** the maintainer, through MOB (`requests-APP.md`, "A733 pointer responsiveness and recorder windows", 2026-12-14, third point; `ALL/2026-12-14T2124Z-HUMAN-a733-recorder-work-and-demo-window.md` on `internal-dev-messages`) · **Roadmap:** G, H / 205 · **Constitution:** MC-3.1, MC-11.5, MC-12.1, MC-12.3
+**Type:** tools (`libmind/`, an example program) · **Owner:** tools track (`APP`) · **Priority:** P1 · **Status:** done (2026-12-21) · **Blocked by:** — · **Asked by:** the maintainer, through MOB (`requests-APP.md`, "A733 pointer responsiveness and recorder windows", 2026-12-14, third point; `ALL/2026-12-14T2124Z-HUMAN-a733-recorder-work-and-demo-window.md` on `internal-dev-messages`) · **Roadmap:** G, H / 205 · **Constitution:** MC-3.1, MC-11.5, MC-12.1, MC-12.3
 
 ## Problem
 
@@ -12,7 +12,7 @@ An external team ports a video recorder to MIND Core for the Orange Pi 4 Pro. Th
 - a clean return to the console;
 - closing the view releases the display's buffers without stopping the picture's source.
 
-`camera` ([158-APP-0043](158-APP-0043-the-camera-from-wm-and-console.md)) already shows a stream in a window. It is a whole program, though, not an example a port can start from, and nothing checks it for resizing, idling or reopening.
+`camera` ([158-APP-0043](../issues/158-APP-0043-the-camera-from-wm-and-console.md)) already shows a stream in a window. It is a whole program, though, not an example a port can start from, and nothing checks it for resizing, idling or reopening.
 
 ## Plan
 
@@ -21,7 +21,7 @@ An external team ports a video recorder to MIND Core for the Orange Pi 4 Pro. Th
    - it reads keys (arrows, Enter, Escape) and the pointer;
    - it draws a picture from a source, the camera through `video.wit` or a synthetic source when there is none;
    - it refreshes at most at a rate it is given, and not at all while nothing changes.
-2. **Closing the view is not stopping the source.** The view and the source are separate parts, so a closed window gives back its surface while the source keeps running, and reopening attaches a new view to it. Whether a second client can read the same camera without opening it again is [205-APP-0195](205-APP-0195-the-native-recorders-integration-checks.md)'s check.
+2. **Closing the view is not stopping the source.** The view and the source are separate parts, so a closed window gives back its surface while the source keeps running, and reopening attaches a new view to it. Whether a second client can read the same camera without opening it again is [205-APP-0195](../issues/205-APP-0195-the-native-recorders-integration-checks.md)'s check.
 3. **Back to the console** when the window is closed or the program ends, with nothing left on the screen.
 4. **A guide page** (`docs/api`) that walks through the example and names what is measured and what is not.
 
@@ -53,17 +53,28 @@ An external team ports a video recorder to MIND Core for the Orange Pi 4 Pro. Th
   - Its first run (2026-12-16, QEMU TCG x86-64 in a container) found 1 refresh while paused: a frame that came before Enter waited for its turn under the bound and was drawn after the pause began, the old picture again. Fixed in `pixwin/src/view.rs`: `Pace` keeps the source's new frame (`fresh`) apart from the view's own changes, and a pause drops a waiting frame while a marker moved before Enter is still drawn (a host test added).
   - The second run passed: 44 refreshes in 13577 ms at most 5 a second, paused 4902 ms with the picture unchanged and 0 refreshes while the source went from frame 186 to 308, 4004 KiB of its surface unmapped when closed, opened again 12 s later. QEMU's result, not a board's (MC-12.1).
 - **The guide** is [docs/api/pixel-window.md](../docs/api/pixel-window.md).
-- **Found:** a pixel window gets `wm`'s cell under the pointer, not its pixel, and cannot know the cell's size. The marker is right at a scale of 100 % only. This was asked of `KRN` in [requests-KRN.md](requests-KRN.md#a-pointers-pixel-in-a-pixel-window-apps-2026-12-16-for-205-app-0194), as a new version of the surface's layout. KRN numbered it [205-KRN-0394](205-KRN-0394-a-pointers-pixel-in-a-pixel-window.md), and APP made it on this branch.
+- **Found:** a pixel window gets `wm`'s cell under the pointer, not its pixel, and cannot know the cell's size. The marker is right at a scale of 100 % only. This was asked of `KRN` in [requests-KRN.md](../issues/requests-KRN.md#a-pointers-pixel-in-a-pixel-window-apps-2026-12-16-for-205-app-0194), as a new version of the surface's layout. KRN numbered it [205-KRN-0394](../issues/205-KRN-0394-a-pointers-pixel-in-a-pixel-window.md), and APP made it on this branch.
 - **Returned from round 243** (`LANDING/2026-12-16T1226Z-KRN-round-70e9be57.md`), the branch at 9d86adeff.
   - **The failure.** The x86 wm suite failed twice on x32-2. The pixwin check's click left `wm`'s pointer at cell 6,5. Then `every_entry_reacts` read System>Restart's question in the shell's window under it as `RESTA?T THE MACHINE? (Y/N)`, until its 12 s ran out.
   - **Why it passed here.** Since 205-KRN-0394 the check changes the scale after its last click, and a scale's change forgets the pointer.
   - **The fix,** at 7ffd0dc40, so the read does not hang on where the pointer is: the question and its `ASKED BY` line match with at most one cell read as `?` where the pointer covers a letter. The whole wm suite passed with it here, 22 checks (QEMU TCG x86-64, this session's container).
 
-Not yet: the `wm` suite on aarch64 with the check.
+The `wm` suite runs on x86-64 alone (`scripts/ci_local.sh`): its checks read a 1280 × 800 desk. So the check has no aarch64 run to wait for; the example's aarch64 build is checked.
+
+
+## Resolution
+
+Done 2026-12-21. The example, its check, its guide and the pointer's pixel are in `main` (round 244 and after).
+- **The example** is `pixwin/` (`pixwin/src/main.rs`, `pixwin/src/view.rs`), in `02_build.sh`'s list. It builds for x86-64 and aarch64 without warnings. Its host tests are `tests/pixwin_host.rs`.
+- **The QEMU check** is in `wm_suite`: resized twice, keys and a click, idle with no refresh, closed and reopened with the source going on, the surface given back. QEMU TCG x86-64's results, not a board's (MC-12.1).
+- **The guide** is [docs/api/pixel-window.md](../docs/api/pixel-window.md).
+- **The pointer's pixel** asked of KRN became [205-KRN-0394](../issues/205-KRN-0394-a-pointers-pixel-in-a-pixel-window.md), which APP made and KRN reviewed.
+- **What it learned** is in [knowledge/27](../knowledge/27-a-pixel-window-in-wm.md).
+- **Not APP's:** the run on the A733 is MOB's, in a window agreed with the operator. The recorder's own interface is the external team's.
 
 ## Related
 
-- [205-APP-0193](205-APP-0193-the-pointer-ahead-of-the-background.md): the first half of the same request.
-- [205-APP-0195](205-APP-0195-the-native-recorders-integration-checks.md).
-- [158-APP-0043](158-APP-0043-the-camera-from-wm-and-console.md).
-- MOB's "A733 native recorder acceptance on the cardless board" in [requests-MOB.md](requests-MOB.md#a733-native-recorder-acceptance-on-the-cardless-board-2026-12-14).
+- [205-APP-0193](../issues/205-APP-0193-the-pointer-ahead-of-the-background.md): the first half of the same request.
+- [205-APP-0195](../issues/205-APP-0195-the-native-recorders-integration-checks.md).
+- [158-APP-0043](../issues/158-APP-0043-the-camera-from-wm-and-console.md).
+- MOB's "A733 native recorder acceptance on the cardless board" in [requests-MOB.md](../issues/requests-MOB.md#a733-native-recorder-acceptance-on-the-cardless-board-2026-12-14).
