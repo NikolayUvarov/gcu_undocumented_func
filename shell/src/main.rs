@@ -196,6 +196,7 @@ struct Shell {
     unasked: bool, // while a line from the link's client or an SSH session runs (800-APP-0102, 112-APP-0136): no question in the shell's window
     console_link: bool, // while a line of the link's console runs (800-APP-0108): a script's questions answered yes
     domain: Option<u16>, // the memory domain `run -d` starts the next program in (312-APP-0134)
+    linux: bool, // PROTOTYPE (000-LNK-0063): `linux` starts the next program in the Linux personality
     owners: [(u64, u8); OWNERS], next_owner: usize, // which console started which program (for ps), the latest 32
     fronts: [Option<(u64, u8)>; 4], // programs a program in front started in its place, and their console (issue 160)
     serial: Option<Uart>, // the serial line, for notes that are not a console's
@@ -1052,6 +1053,8 @@ impl Shell {
             }).map_err(Error::from)?)
         } else { None };
         let session = loader::begin(Endpoint::LOADER, name, marked.as_deref().unwrap_or(args))?.map_err(failed)?;
+        // PROTOTYPE (000-LNK-0063): `linux <path>`: the session's program in the Linux personality.
+        if core::mem::take(&mut self.linux) { if let Err(error) = loader::linux(Endpoint::LOADER, session)?.map_err(failed) { let _ = loader::abort(Endpoint::LOADER, session); return Err(error); } }
         if let Some(Err(error)) = lent_dir.map(|dir| dir.scope(true, SCOPE_RECEIVE)) {
             let _ = loader::abort(Endpoint::LOADER, session);
             return Err(Error::from(error));
@@ -1432,6 +1435,19 @@ impl Shell {
         if mind::process::asks_help(core::str::from_utf8(args).unwrap_or("")) && programs::is_command(cmd, HELP) { return programs::help(&mut self.term, cmd, HELP); }
         if is(b"msh") { return msh::command(self, args); }
         if msh::is_script(cmd) { return msh::command(self, line); }
+        // PROTOTYPE (000-LNK-0063): `linux <path> [arguments] [&]`, a static-pie Linux x86_64 program (Rattle's) in the
+        // Linux personality; not in COMMANDS, so `<` and `|` feed it as they feed a program of the disk's.
+        if is(b"linux") {
+            let (words, background) = if let Some(rest) = args.strip_suffix(b"&") { (rest.trim_ascii(), true) } else { (args, false) };
+            let split = words.iter().position(|b| b.is_ascii_whitespace()).unwrap_or(words.len());
+            let (name, program_args) = (&words[..split], words[split..].trim_ascii());
+            if name.is_empty() { return self.report("USAGE: LINUX <PATH> [ARGUMENTS] [&]"); }
+            if name.len() > PROGRAM_PATH_MAX || program_args.len() > ARGS_MAX { return self.report("PROGRAM PATH OR ARGUMENTS TOO LONG"); }
+            self.linux = true;
+            self.run_program(name, program_args, background);
+            self.linux = false;
+            return;
+        }
         if is(b"run") || is(b"boot") {
             let (words, background) = if is(b"boot") {
                 if !args.is_empty() { return self.report("BOOT TAKES NO ARGUMENTS"); }
@@ -1910,7 +1926,7 @@ fn new_shell(term: Console, own: u64, room: (usize, usize)) -> alloc::boxed::Box
     alloc::boxed::Box::new(Shell { term, line: InputLine::new(), history: History::new(), prompt_at: Position { line: 0, col: 0 }, own, focused: None, line_start: true,
                             console: None,
                             names: alloc::vec::Vec::new(), voice: voicectl::Voice::default(),
-                            parked: [const { None }; SESSIONS], active: 0, shown: 0, windows: [const { None }; WINDOWS], room, windowed: None, commands: given_commands(), gave_up: 0, managers: alloc::vec::Vec::new(), unasked: false, console_link: false, domain: None, owners: [(0, 0); OWNERS], next_owner: 0, fronts: [None; 4], serial: Uart::open(SLOT_SERIAL),
+                            parked: [const { None }; SESSIONS], active: 0, shown: 0, windows: [const { None }; WINDOWS], room, windowed: None, commands: given_commands(), gave_up: 0, managers: alloc::vec::Vec::new(), unasked: false, console_link: false, domain: None, linux: false, owners: [(0, 0); OWNERS], next_owner: 0, fronts: [None; 4], serial: Uart::open(SLOT_SERIAL),
                             msh: Interpreter::default(), cwd: String::new(), script: None, log_next: None, beat: (0, u64::MAX), redirecting: false, piped: None, feed: None, safe: safe::Safe::default(), shot: None, nn: nnclients::Badges::new(), nn_due: 0, improve: improvenote::Seen::new(), asking: None, flow_due: 0, secret: None, pass: passctl::State::new(mind::time::uptime_ms() as u64), gone_front: None, screened: None, clip: clipctl::Clip::new() })
 }
 

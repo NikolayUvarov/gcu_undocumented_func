@@ -188,7 +188,8 @@ fn open(name: &[u8]) -> Result<(File, FixedBuf<NAME_MAX>, Option<Installed>), Er
 // (a broker client in SLOT_WINDOW, issue 088): it draws into the window's surface; a window manager keeps its screen.
 // With `front`, a program with a screen starts in front for that task, which must have the focus (issue 160). With `fed`,
 // it gets a text input whose writer's handle comes back beside its PID (1.9, 000-KRN-0094), else 0.
-fn load(name: &[u8], args: &[u8], extra: &[(u8, usize)], front: Option<u64>, fed: bool) -> Result<(u64, usize), Error> {
+// `linux` (PROTOTYPE, 000-LNK-0063): in the Linux personality (SPAWN_LINUX), as a console program with no workers.
+fn load(name: &[u8], args: &[u8], extra: &[(u8, usize)], front: Option<u64>, fed: bool, linux: bool) -> Result<(u64, usize), Error> {
     let (file, task, app) = open(name)?;
     let (image, size) = read_image(&file)?;
     let shown = core::str::from_utf8(name).unwrap_or("?");
@@ -223,13 +224,13 @@ fn load(name: &[u8], args: &[u8], extra: &[(u8, usize)], front: Option<u64>, fed
     if !args.is_empty() { text[len + 1..len + 1 + args.len()].copy_from_slice(args); len += 1 + args.len(); }
     let windowed = extra.iter().any(|&(slot, _)| slot as usize == SLOT_WINDOW) && flags & mind::process::REQUEST_WINDOW_MANAGER == 0;
     let console = mind::process::console_run(flags, core::str::from_utf8(args).unwrap_or("")); // `clock --line` too (issue u016)
-    let screen = if console || windowed { 0 } else { SPAWN_SCREEN };
+    let screen = if console || windowed || linux { 0 } else { SPAWN_SCREEN };
     // Each application may create a few endpoints (taken from loader's quota) and cannot spawn by itself.
     // The memory a program asks for, up to APP_MEMORY_MAX MiB; its use is charged to loader's quota too (issue 150).
     // A program the owner names in data/memory.conf gets its line's MiB instead, and may start workers (262-KRN-0163).
     let named = owners_memory(task.as_bytes());
     let memory_mib = named.unwrap_or(memory.min(APP_MEMORY_MAX) as u16);
-    let (tasks, workers) = if named.is_some() { (WORKERS_QUOTA, SPAWN_WORKERS) } else { (0, 0) };
+    let (tasks, workers) = if linux { (0, SPAWN_LINUX) } else if named.is_some() { (WORKERS_QUOTA, SPAWN_WORKERS) } else { (0, 0) };
     let image = Image::Memory { cap, len: size };
     let spawn = |memory_mib: u16| {
         let quota = Quota { tasks, endpoints: APP_ENDPOINTS, memory_mib };
@@ -350,7 +351,7 @@ fn spawn_helper(name: &str) -> Result<u64, Error> {
 
 // A launch in progress (idl/loader.wit): who started it, what to run, the capabilities lent for the program's slots,
 // and where its exit notice goes (`watch`, 1.11).
-struct Session { id: u32, owner: u64, name: [u8; 64], name_len: usize, args: [u8; ARGS_MAX], args_len: usize, grants: [(u8, usize); SESSION_GRANTS], count: usize, notices: Option<usize> }
+struct Session { id: u32, owner: u64, name: [u8; 64], name_len: usize, args: [u8; ARGS_MAX], args_len: usize, grants: [(u8, usize); SESSION_GRANTS], count: usize, notices: Option<usize>, linux: bool }
 
 // Every launch slot and SLOT_FIRMWARE at once (000-KRN-0101): with the standard five and the debug log, 24 of SPAWN's 32.
 const SESSION_GRANTS: usize = LAUNCH_SLOTS.len() + 1;
@@ -379,7 +380,7 @@ impl Launcher {
         }
         let index = self.sessions.iter().position(Option::is_none).ok_or(loader::Error::Sessions)?;
         self.next = self.next.wrapping_add(1).max(1);
-        let mut session = Session { id: self.next, owner, name: [0; 64], name_len: name.len(), args: [0; ARGS_MAX], args_len: args.len(), grants: [(0, 0); SESSION_GRANTS], count: 0, notices: None };
+        let mut session = Session { id: self.next, owner, name: [0; 64], name_len: name.len(), args: [0; ARGS_MAX], args_len: args.len(), grants: [(0, 0); SESSION_GRANTS], count: 0, notices: None, linux: false };
         session.name[..name.len()].copy_from_slice(name.as_bytes()); session.args[..args.len()].copy_from_slice(args.as_bytes());
         self.sessions[index] = Some(session);
         Ok(self.next)
@@ -435,7 +436,7 @@ impl Launcher {
 
     // `run` (no session): the program gets only the standard grants.
     fn run(&mut self, owner: u64, name: &str, args: &str) -> Result<u64, Error> {
-        let (pid, _) = load(name.as_bytes(), args.as_bytes(), &[], None, false)?;
+        let (pid, _) = load(name.as_bytes(), args.as_bytes(), &[], None, false, false)?;
         self.record(owner, pid);
         Ok(pid)
     }
@@ -452,7 +453,7 @@ impl Launcher {
     fn commit(&mut self, owner: u64, id: u32, front: bool, fed: bool) -> Result<(u64, usize), loader::Error> {
         let index = self.find(id, owner).ok_or(loader::Error::NotFound)?;
         let mut session = self.sessions[index].take().unwrap();
-        let result = load(&session.name[..session.name_len], &session.args[..session.args_len], &session.grants[..session.count], front.then_some(owner), fed);
+        let result = load(&session.name[..session.name_len], &session.args[..session.args_len], &session.grants[..session.count], front.then_some(owner), fed, session.linux);
         if let Err(Error::Other(ERR_FOCUS)) = result { self.sessions[index] = Some(session); return Err(loader::Error::Rights); }
         match result {
             Ok((pid, _)) => {
@@ -482,6 +483,14 @@ impl Launcher {
         })?;
         self.helpers[free] = Some((owner, pid));
         Ok(pid)
+    }
+
+    // PROTOTYPE (000-LNK-0063): the session's program starts in the Linux personality; x86_64 only.
+    fn linux(&mut self, owner: u64, id: u32) -> Result<(), loader::Error> {
+        let index = self.find(id, owner).ok_or(loader::Error::NotFound)?;
+        if !cfg!(target_arch = "x86_64") { return Err(loader::Error::Invalid); }
+        self.sessions[index].as_mut().unwrap().linux = true;
+        Ok(())
     }
 
     fn abort(&mut self, owner: u64, id: u32) -> Result<(), loader::Error> {
@@ -590,6 +599,7 @@ fn main(info: &'static BootInfo) {
             Ok((loader::Request::CommitInFront { .. }, call)) if refuse => loader::reply_commit_in_front(call, Err(denied)),
             Ok((loader::Request::CommitWithInput { .. }, call)) if refuse => loader::reply_commit_with_input(call, Err(denied)),
             Ok((loader::Request::Abort { .. }, call)) if refuse => loader::reply_abort(call, Err(denied)),
+            Ok((loader::Request::Linux { .. }, call)) if refuse => loader::reply_linux(call, Err(denied)),
             Ok((loader::Request::Watch { .. }, call)) if refuse => { let _ = ipc::drop_cap(RECEIVED_CAP); loader::reply_watch(call, Err(denied)) }
             Ok((loader::Request::Stop { .. }, call)) if refuse => loader::reply_stop(call, Err(denied)),
             Ok((loader::Request::List, call)) => loader::reply_list(call, programs().as_slice()),
@@ -609,6 +619,7 @@ fn main(info: &'static BootInfo) {
                 sent
             }
             Ok((loader::Request::Abort { session }, call)) => loader::reply_abort(call, launcher.abort(owner, session)),
+            Ok((loader::Request::Linux { session }, call)) => loader::reply_linux(call, launcher.linux(owner, session)),
             Ok((loader::Request::Watch { session, .. }, call)) => loader::reply_watch(call, launcher.watch(owner, session)),
             Ok((loader::Request::Stop { pid }, call)) => loader::reply_stop(call, launcher.stop(owner, pid)),
             Ok((loader::Request::Inspect { name }, call)) => loader::reply_inspect(call, inspect(name.as_str()).as_ref().map_err(|e| *e)),
