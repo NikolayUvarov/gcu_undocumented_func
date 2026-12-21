@@ -17192,14 +17192,22 @@ def tts_neural_suite(args, disk):
 
 
 def large_bss(path):
+    """heap_app with 7 MiB more in its last segment, all of it file data of zeroes: the spawn must take those frames at
+    once, so spawns run out of memory, where a .bss of 2 MiB or more would be lazy (000-KRN-0431). The segment's bytes
+    move to the file's end, padded to its new size, at an offset congruent with its address."""
     data = bytearray(path.read_bytes())
     offset = int.from_bytes(data[32:40], "little")
     count = int.from_bytes(data[56:58], "little")
     loads = [offset + i * 56 for i in range(count)
              if int.from_bytes(data[offset + i * 56:offset + i * 56 + 4], "little") == 1]
     last = loads[-1]
-    size = int.from_bytes(data[last + 40:last + 48], "little") + 7 * 1024 * 1024
-    data[last + 40:last + 48] = size.to_bytes(8, "little")
+    field = lambda at: int.from_bytes(data[last + at:last + at + 8], "little")
+    file_offset, address, file_size, size = field(8), field(16), field(32), field(40) + 7 * 1024 * 1024
+    start = len(data) + (address - len(data)) % 4096
+    segment = bytes(data[file_offset:file_offset + file_size])
+    data += bytes(start - len(data)) + segment + bytes(size - file_size)
+    data[last + 8:last + 16] = start.to_bytes(8, "little")
+    data[last + 32:last + 48] = size.to_bytes(8, "little") + size.to_bytes(8, "little")
     path.write_bytes(data)
 
 
