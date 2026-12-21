@@ -4411,12 +4411,13 @@ def protection_check(vm):
 def large_image_check(vm):
     """262-KRN-0292: a program whose image spans 72 MiB, from a 6 MiB file, starts and runs: the kernel takes images up to
     IMAGE_MAX (512 MiB, 8 MiB before) and the loader files of that size (4 MiB before). Its image is charged as its pages
-    are. One that spans past IMAGE_MAX is refused, and nothing of it stays."""
+    are: the 72 MiB are nearly all .bss, which is lazy (000-KRN-0431), so only its file's pages and those it touched
+    are charged, less than 2 MiB. One that spans past IMAGE_MAX is refused, and nothing of it stays."""
     output = vm.command("run bigclock &", timeout=90)
     pid = int(re.search(r"STARTED PID=(\d+) NAME=bigclock BACKGROUND", output)[1])
     task = int(re.search(r"^(\d+) bigclock ", vm.command("ps", raw=True), re.M)[1])  # its real PID: ps's rows are not translated
     image = int(re.search(r"IMAGE=(\d+) ", vm.command(f"stat {task}", raw=True))[1])
-    assert image == 72 << 20, image
+    assert 0 < image < 2 << 20 and image % 4096 == 0, image  # the lazy .bss is charged as touched (000-KRN-0431)
     time.sleep(1)
     assert re.search(r"^\d+ bigclock ", vm.command("ps", raw=True), re.M), "the large image ran on"
     require(vm.command(f"kill {pid}"), f"KILLED PID={pid}")
@@ -4425,8 +4426,8 @@ def large_image_check(vm):
     require(vm.command("run hugeclock &", timeout=60), "NOT A PROGRAM FILE")
     assert not re.search(r"^\d+ hugeclock ", vm.command("ps", raw=True), re.M)
     assert heap_used(vm) == before and frames_free(vm) == frames_before, "a refused image leaves nothing allocated"
-    print("PASS: a program spanning 72 MiB from a 6 MiB file ran; one past IMAGE_MAX (512 MiB) was refused, nothing kept "
-          "(262-KRN-0292)", flush=True)
+    print(f"PASS: a program spanning 72 MiB from a 6 MiB file ran, {image // 1024} KiB of it charged (its .bss lazy, 000-KRN-0431); "
+          "one past IMAGE_MAX (512 MiB) was refused, nothing kept (262-KRN-0292)", flush=True)
 
 
 def memory_suite(vm):
