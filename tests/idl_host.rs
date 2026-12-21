@@ -434,7 +434,7 @@ fn a_call_with_no_input_maps_the_clients_buffer_only_for_a_reply_that_writes_int
     assert_eq!((offer.channel.as_str(), offer.version), ("stable", 7), "answered into the deferred call's own buffer");
 }
 
-fn loader_1_14_server(request: &ipc::Received) {
+fn loader_1_15_server(request: &ipc::Received) {
     use idl::loader;
     let _ = match loader::decode(request, ipc::SERVER_SLOT) {
         Ok((loader::Request::InspectMoreRequests { name }, call)) => {
@@ -456,16 +456,20 @@ fn loader_1_14_server(request: &ipc::Received) {
         Ok((loader::Request::ProgramOf { pid }, call)) => {
             loader::reply_program_of(call, if pid == 42 { Ok("pkghelp/worker") } else { Err(loader::Error::NotFound) })
         }
+        // 1.15 (000-LNK-0064): the session's program under linuxrt, refused for a session it does not know.
+        Ok((loader::Request::Linux { session, list_capabilities }, call)) => {
+            loader::reply_linux(call, match (session, list_capabilities) { (77, _) => Ok(()), _ => Err(loader::Error::NotFound) })
+        }
         Ok((_, _)) => wire::reject(Reject::Invalid),
         Err(reason) => wire::reject(reason),
     };
 }
 
 #[test]
-fn loader_1_14_encodes_and_decodes_more_requests_package_helper_sessions_cpu_limits_and_program_identities() {
+fn loader_1_15_encodes_and_decodes_more_requests_package_helper_sessions_cpu_limits_program_identities_and_linux() {
     use idl::loader;
-    assert_eq!(loader::VERSION, (1, 14, 0));
-    let endpoint = serve(loader_1_14_server);
+    assert_eq!(loader::VERSION, (1, 15, 0));
+    let endpoint = serve(loader_1_15_server);
     assert_eq!(loader::inspect_more_requests(endpoint, "panelgrid"), Ok(Ok(1)));
     assert_eq!(loader::inspect_more_requests(endpoint, "missing"), Ok(Err(loader::Error::NotFound)));
     assert_eq!(loader::begin_helper(endpoint, "worker.elf", "--ping", 24), Ok(Ok(77)));
@@ -474,4 +478,6 @@ fn loader_1_14_encodes_and_decodes_more_requests_package_helper_sessions_cpu_lim
     assert_eq!(loader::limit_cpu(endpoint, 77, 50_000, 5_000), Ok(Err(loader::Error::Invalid)));
     assert_eq!(loader::program_of(endpoint, 42).unwrap().unwrap().as_str(), "pkghelp/worker");
     assert_eq!(loader::program_of(endpoint, 99), Ok(Err(loader::Error::NotFound)));
+    assert_eq!(loader::linux(endpoint, 77, true), Ok(Ok(())));
+    assert_eq!(loader::linux(endpoint, 78, false), Ok(Err(loader::Error::NotFound)));
 }
