@@ -28,5 +28,5 @@ Anthropic published Rattle (2026-12-17), a Rust-like language whose programs are
   - `proved`: total `encode`, `decode`, `update`, `crc32c`; in-range for any input; COBS output with no zero byte. Two broken variants were refused.
   - `proved_kat`: the same tests against `proved`, 4/4. The answers were first checked against Rust's `linkproto` (4/4).
 - **Fit:** not usable inside MIND Core today. Rattle targets only x86-64 Linux user space, emits static-pie Linux ELFs, and loses its verdict when foreign code calls it. Usable as a host-side proved reference beside the Rust code.
-- **Knowledge:** [knowledge/27](../knowledge/27-rattle-verified-rust-like-language.md).
+- **Knowledge:** [knowledge/29](../knowledge/29-rattle-verified-rust-like-language.md).
 - **Left open:** round-trip `decode(encode(x)) == x` and CRC-32C against a bitwise specification; a harness calling the Rust crate through `extern "Rust"`.

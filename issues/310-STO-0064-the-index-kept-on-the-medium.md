@@ -1,0 +1,82 @@
+# 310-STO-0064 — The index kept on the medium, so a mount reads it and the records after it
+
+**Type:** storage · **Owner:** `STO` · **Priority:** P3 · **Status:** open, designed, not built (2026-12-21) · **Blocked by:** the maintainer's choice of how a change of the store's records meets unattended updates and their rollback (below; `HUMAN/2026-12-21T1410Z-STO-the-kept-index-waits-for-a-choice-on-layout-changes-and-updates.md` on `internal-dev-messages`) · **Main task:** [310](310-the-index-on-the-medium.md) · **Roadmap:** track B "scale" · **Constitution:** MC-4.4, MC-4.6, MC-4.8, MC-9.3, MC-12.3, MC-12.4
+
+Everything below is a plan, not a guarantee (MC-12.3).
+
+## Problem
+
+A mount reads the whole medium (`store.rs`, `pass`):
+- it opens and checks every record, and reads every blank sector to find the runs a put takes room from;
+- so its time grows with the medium, not with what was written since the last mount.
+
+What it costs, from [docs/storage](../docs/storage/README.md) (QEMU under TCG in one container, x86, not a machine; MC-12.1):
+
+| | 128 MiB holding release 5 (310-STO-0056) | 1 GiB blank | 4 GiB blank |
+|---|---|---|---|
+| a mount after a reboot | 8 to 11 s | 35 s | 292 s |
+
+- On a blank medium the time is the reads of blank sectors, one call to the driver per 128 sectors.
+- On the kept release it is the work on each record.
+- The store's partition on a stick is 128 MiB (`make_usb_image.py`, `STORE_SECTORS`). No mount on a real machine has been timed.
+
+So sizes do not ask for this yet. Main task 310 asks for it before they do.
+
+## Plan (designed 2026-12-21, not built)
+
+1. **The kept index** is a chain of sealed records, `MIND-IDX`, written into blank runs like any record. It holds:
+   - each block's entry: CID, domain, sector, length (44 bytes). A domain's entries are sealed under that domain's key, so forgetting the domain destroys them with its other records;
+   - where every other record lies (sector, sectors, domain): names, commits, pins, key and term records, recovery records. These are few, and the mount reads them again through `record`, key records first, so no key and no name is copied into the index;
+   - the list of blank runs, and the mount's counts (`corrupt`, `damaged`, `end`).
+2. **A root** in one of two fixed slots: the generation (u64), whether it names an index or none, the first part's place, and the number of parts and entries. Each part holds its generation, its sequence number and the next part's place; a part of another generation, or a chain that ends early, is refused.
+3. **A mount with a root:**
+   - the valid slot of the highest generation;
+   - the chain read and opened; its entries go into the index without each block being read;
+   - from the start of each kept run, the records written since are read and checked as a pass does, up to the first blank sector;
+   - then `RECORD_SECTORS` more are read there. A sector that is not blank (a write torn by a power cut) makes it a full pass.
+   - Anything that does not open or does not match also makes it a full pass, and the root says none.
+4. **Writes after the index** take room only from the starts of the kept runs (`claim`), so the records after it lie where step 3 looks. Before anything is erased or released (a collection, an unpin, a forget, a term changed, recovery records erased, a mount's own erases), and after a write that failed, the store first writes a root that says none. If that write fails, nothing more is written in this mount.
+5. **When `blockstore` writes one:**
+   - only on a medium that outlives a reset, and one whose drive flushes;
+   - in idle time after a full mount, after a collection, and when what was written since the last one is more than four times its size (and at least 1 MiB);
+   - only when the list of runs is whole, that is no run was dropped from it (310-STO-0048).
+6. **What a mount no longer does:** check every block. A damaged block is still found by a get (always checked) and by the scrub. The first scrub would start soon after such a mount, not a day later. `docs/storage` would say so, with MC-4.6 and MC-4.8's path for finding and repairing damage.
+
+## Why it waits: unattended updates and their rollback
+
+- **A release that does not know the index** (every release so far) would mount such a medium after a rollback by a full pass. It would count the index's records as corrupt and keep them. Then:
+  - its erases outside a collection (an unpin, a forget, a term changed, recovery records erased) free sectors that are not in the kept runs, and its next put takes the first run that fits: often one of those;
+  - a release that knows the index, booted again, would mount from the stale index and not see those records;
+  - its next collection's sweep frees every block record the index does not retain, and every name record its names do not keep. **That loses data.**
+- **So the index needs either a new layout,** which such a release refuses and so never writes, **or releases that first learn to make the root say none** before they write.
+- **A new layout (5) has its own cost.** The updater keeps its releases in the store (351-UPD-0033, MC-9.3).
+  - A release of layout 5 finds layout 4 and does not mount it ("THIS BUILD READS LAYOUT 5 AND CONVERTS NONE"). So every machine updated unattended would lose its kept releases until its store is written again by hand.
+  - A rollback after that store is written would meet layout 5, which the older release refuses.
+  - The plan's 64-bit sector numbers (main task 310) have the same problem.
+
+**The options put to the maintainer:**
+
+- **A. Layout 5,** with the roots in sectors 1 and 2 and records from sector 3. Every store is written again by hand, as now (AGENTS.md section 3). The updater should then refuse to apply on its own a release whose store reads another layout than the running store's (UPD's, a request to file).
+- **B. Two releases, layout 4 kept:**
+  - R1 reads the index's records as kept, keeps the last two sectors of the medium for the roots, and makes the root say none before its first write or erase.
+  - R2 writes and reads the index, but only once the updater says that the slot it falls back to runs R1 or later. That is a call from `OWNER_UPDATER` in a new `blockstore.wit`.
+  - Nothing is written by hand. A release before R1 put back by hand would still lose data as above.
+- **C. Nothing now** (STO's recommendation): sizes do not ask yet. Choose A or B when they do, or when the 64-bit sectors are needed.
+
+## Acceptance criteria (when it is built)
+
+1. Host (`tests/blockstore_host.rs`):
+   - a mount from the index equals a full mount, over a random sequence of puts, publishes, pins, domains, collections and remounts;
+   - a stop at every write while the index is written, and after it, leads to a correct mount;
+   - an erase, a collection and a failed write each make the root say none first;
+   - a damaged root or part leads to a full pass;
+   - the reads of a mount from the index are counted, and bounded by the index and the records after it.
+2. QEMU, x86 and aarch64: the `store` and `storefaults` suites pass. The mount's time before and after is measured at 1 GiB and 4 GiB, with the configuration stated.
+3. `docs/storage` and the profile say what a mount checks now, and how damage is found.
+
+## Related
+
+- [310-STO-0048](../issues-done/310-STO-0048-the-longest-free-runs-kept.done): the list of runs.
+- [310-STO-0056](../issues-done/310-STO-0056-a-mount-that-reads-and-checks-less.done): what a mount reads today, and its cost.
+- [351-UPD-0033](../issues-done/351-UPD-0033-the-updater-keeps-its-releases-in-the-store.done): the updater's releases in the store.
+- [801](801-the-bench-stays-manageable.md): unattended updates that never cut a machine off.

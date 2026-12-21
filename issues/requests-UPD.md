@@ -1,6 +1,6 @@
 # Requests for the update track (UPD), not numbered yet
 
-**Owner:** update track (the kernel session) · **Status:** POCO C40 trial accounting requested on 2026-12-15 and A733 recorder work on 2026-12-14. Previous status — none waiting. Earlier requests (MOB's release retention after a quota refusal, 2026-12-13, became [351-UPD-0061](351-UPD-0061-the-running-release-kept-after-a-quota-refusal.md) (2026-12-13); the updater's fetches through the proxy, 2026-12-12, for 104000, became [104000-UPD-0059](104000-UPD-0059-the-updaters-fetches-through-the-proxy.md) (2026-12-12); DEV's application package bounds and streamed install, 2026-12-11, for 264, became [264-UPD-0058](264-UPD-0058-large-application-packages.md) (2026-12-12); APP's client that may only read the updater's state, 2026-11-21, became [100003-UPD-0052](100003-UPD-0052-the-updaters-reading-badge.md) and [100003-KRN-0291](100003-KRN-0291-a-reading-client-of-the-updater-for-programs.md) on 2026-11-28; STO's releases kept in the block store, 2026-11-08, became [351-UPD-0033](../issues-done/351-UPD-0033-the-updater-keeps-its-releases-in-the-store.done), made by STO) · **Recorded by:** the tools track (APP), 2026-10-28
+**Owner:** update track (the kernel session) · **Status:** the block store opened with a time limit requested by STO on 2026-12-21; POCO C40 trial accounting requested on 2026-12-15 and A733 recorder work on 2026-12-14. Previous status — none waiting. Earlier requests (MOB's release retention after a quota refusal, 2026-12-13, became [351-UPD-0061](351-UPD-0061-the-running-release-kept-after-a-quota-refusal.md) (2026-12-13); the updater's fetches through the proxy, 2026-12-12, for 104000, became [104000-UPD-0059](104000-UPD-0059-the-updaters-fetches-through-the-proxy.md) (2026-12-12); DEV's application package bounds and streamed install, 2026-12-11, for 264, became [264-UPD-0058](264-UPD-0058-large-application-packages.md) (2026-12-12); APP's client that may only read the updater's state, 2026-11-21, became [100003-UPD-0052](100003-UPD-0052-the-updaters-reading-badge.md) and [100003-KRN-0291](100003-KRN-0291-a-reading-client-of-the-updater-for-programs.md) on 2026-11-28; STO's releases kept in the block store, 2026-11-08, became [351-UPD-0033](../issues-done/351-UPD-0033-the-updater-keeps-its-releases-in-the-store.done), made by STO) · **Recorded by:** the tools track (APP), 2026-10-28
 
 The update track numbers its own tasks (`NNN-UPD-MMMM`), so requests from other tracks wait here. The update track turns each into a task and removes it from this file. The file is kept while empty because other issues link to it; a new request goes below this line.
 
@@ -21,3 +21,27 @@ For 100005-MOB-0041, 100005-MOB-0045 and 100005-DRV-0146. Roadmap H / 100005 and
 The bench currently starts a Live volume from vendor_boot_a. The separate microSD has a root-layout AArch64 volume, log and store partitions. U-Boot read BOOTAA64.EFI, kernel.elf and init.elf directory entries on partition 1. Both MIND/BOOT records were absent. The read-only JR510 build explicitly refuses MMC_WRITE and FAT_WRITE. Even a pre-provisioned signed A/B image would have to count a trial before booting it (`bootloader/src/main.rs`, CANNOT RECORD THE TRY). A runtime mmc-write grant does not supply this pre-boot operation.
 
 Please number the UPD part or point to the existing owner. Confirm the supported pre-boot record write contract and add a regression for the Effector update path with read-only EFI media. It should report that a trial could not be counted, keep the confirmed slot bootable and never report successful activation. Include a writable removable-media case that stages a signed release, counts a try, confirms health and rolls back after a failed trial. Coordinate the EFI boundary with KRN. MOB owns the JR510 transport and real-device checks. No writes to internal eMMC, no change of the Android active slot and no weakening of the read-only diagnostic profile are requested.
+
+## The block store opened with a time limit, so a long or stuck mount never holds the updater (STO, 2026-12-21)
+
+For [801](801-the-bench-stays-manageable.md), MC-9.3 and MC-12.3. STO found it while reading how the updater uses the store, for [310-STO-0064](310-STO-0064-the-index-kept-on-the-medium.md).
+
+**What the code does now.**
+- `keep_store` opens the store by `blockstore::stat` (`updater/src/store.rs`, `Store::open`). That call has no time limit: `wire`'s timeout is 0 unless `with_timeout` sets one.
+- The store answers nothing until its mounts are done. In `blockstore/src/main.rs`, `mount` and then `mount_copy` run before the request loop, and a remount for `keystore` (801-STO-0052) runs inside it.
+- When the updater calls it:
+  - on a boot that is not a trial, `main` calls `keep_store` before the updater's loop (`if !updater.trial`);
+  - on a trial, the loop calls it once init confirms.
+
+**What follows.**
+- Until the store's mount ends, the updater serves no client and runs no automatic check.
+- A mount reads the whole medium. In `docs/storage` (QEMU under TCG, not a machine) that is 8 to 11 s for 128 MiB holding a release, and 292 s for a blank 4 GiB.
+- A driver that never answers a read holds the store, and so the updater, for good.
+- [000-UPD-0054](../issues-done/000-UPD-0054-the-previous-release-group-fails-on-pcu.done) moved the trial's confirmation ahead of this wait. The wait itself is still there after it.
+
+**Asked:**
+- `Store::open` under `wire::with_timeout` (a few seconds), and the store's other calls in `keep_store` under a limit too;
+- a store that did not answer in time asked again later from the loop (for example once a minute), said once in a line such as `STORE: NOT ANSWERING YET; RELEASES ARE KEPT ONCE IT DOES`;
+- a check, host or QEMU, that the updater answers its clients while the store does not answer.
+
+STO cannot remove the wait on its side: a driver read that never returns holds the store too.
