@@ -22,6 +22,8 @@ BUILD = ROOT / "aarch64_root"
 sys.path.insert(0, str(ROOT / "scripts"))
 import sign_manifest  # noqa: E402
 import boot_slots_check  # noqa: E402
+# The block store's first sector of records, after its superblock and the kept index's roots (310-STO-0064).
+STORE_FIRST = int(re.search(r"pub const FIRST: u64 = (\d+);", (ROOT / "blockstore/src/store.rs").read_text())[1])
 # What each fault-test variant does and the exception class (ESR_EL1.EC) the kernel reports for it.
 CASES = {"kernel_read": 0x24, "text_write": 0x24, "stack_exec": 0x20, "undefined": 0x00}
 
@@ -115,7 +117,7 @@ def main():
                  "MIND CORE KERNEL: INIT STARTED", "[INIT] STARTED logd", "[LOGD] READY", "[INIT] STARTED loader", "[LOADER] READY",
                  "[INIT] STARTED keystore", "[INIT] STARTED sysmon", "[INIT] READY", "[SYSMON] READY",
                  # 300-KRN-0001: the block store over its own RAM disk.
-                 "[INIT] STARTED ramdisk#1", "[BLOCKSTORE] READY BLOCKS=0 NAMES=0 SECTORS=1/16384 CORRUPT=0 DAMAGED=0"):
+                 "[INIT] STARTED ramdisk#1", f"[BLOCKSTORE] READY BLOCKS=0 NAMES=0 SECTORS={STORE_FIRST}/16384 CORRUPT=0 DAMAGED=0"):
         require(output, line)
     assert "KERNEL PANIC" not in output and "KERNEL EXCEPTION" not in output, output
     # A line goes out in one write (issue 209): no service's line lands inside init's.

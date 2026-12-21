@@ -109,7 +109,7 @@ def store_partition_check(args, work):
     stick, ready, init = boot("blank-nvme", blank)
     require(init, "[INIT] nvme: NO PARTITION TABLE, 0 PARTITIONS")
     require(init, taken.format("ITS TYPE AND SUPERBLOCK"))
-    require(ready, f"SECTORS=1/{count} ")
+    require(ready, f"SECTORS={qemu_smoke.store_first()}/{count} ")
     assert not any(blank.read_bytes()), "the blank NVMe disk was written"
     # Two candidates: the one on the boot volume's disk, the stick's, is taken; the NVMe disk's is named and not written
     # (307-KRN-0377: an installer stick or a second card no longer costs a board its store).
@@ -134,7 +134,7 @@ def store_partition_check(args, work):
     require(init, "[INIT] 2 CANDIDATES FOR THE STORE'S PARTITION: THE ONE ON THE BOOT VOLUME'S DISK TAKEN")
     require(init, "[INIT] LEFT: nvme PARTITION 1 (ITS TYPE AND SUPERBLOCK)")
     require(init, taken.format("ITS TYPE AND SUPERBLOCK"))
-    require(ready, f"SECTORS=1/{count} ")
+    require(ready, f"SECTORS={qemu_smoke.store_first()}/{count} ")
     assert hashlib.sha256(other.read_bytes()).hexdigest() == before, "the NVMe disk's candidate was written"
     # Two candidates on the NVMe disk alone, the stick's made blank: none on the boot volume's disk, so both are refused
     # and named; the store on ramdisk#1 (8 MiB), and neither written.
@@ -144,13 +144,13 @@ def store_partition_check(args, work):
     require(init, "[INIT] THE STORE'S PARTITION REFUSED: 2 CANDIDATES, 0 ON THE BOOT VOLUME'S DISK, 1 DISKS HOLD THAT VOLUME: NONE TAKEN")
     require(init, "[INIT] A CANDIDATE: nvme PARTITION 1 (ITS TYPE AND SUPERBLOCK)")
     require(init, "[INIT] A CANDIDATE: nvme PARTITION 2 (ITS TYPE AND SUPERBLOCK)")
-    require(ready, "SECTORS=1/16384 ")
+    require(ready, f"SECTORS={qemu_smoke.store_first()}/16384 ")
     assert hashlib.sha256(others.read_bytes()).hexdigest() == before, "the NVMe disk's candidates were written"
     # The stick's partition made blank: the store's type alone is not enough...
     stick, ready, init = boot("blank", change=lambda image: _blank(image, first))
     require(init, "[INIT] usb_storage PARTITION 3: THE STORE'S TYPE WITHOUT ITS SUPERBLOCK: NOT TAKEN, UNLESS store.txt NAMES IT")
     require(init, "[INIT] NO PARTITION OF THE STORE'S")
-    require(ready, "SECTORS=1/16384 ")
+    require(ready, f"SECTORS={qemu_smoke.store_first()}/16384 ")
     assert not any(sector(stick, first)), "the blank partition was written"
     # ...until store.txt at the boot volume's root names it by its PARTUUID: the store takes it blank and formats it.
     def named(image):
@@ -160,7 +160,7 @@ def store_partition_check(args, work):
         subprocess.run(["mcopy", "-i", f"{image}@@{entries[0][2] * 512}", str(word), "::store.txt"], check=True, env=MTOOLS_ENV)
     stick, ready, init = boot("named", change=named)
     require(init, taken.format("NAMED IN STORE.TXT"))
-    require(ready, f"SECTORS=1/{count} ")
+    require(ready, f"SECTORS={qemu_smoke.store_first()}/{count} ")
     assert sector(stick, first).startswith(b"MIND-STO"), "the store did not format the partition store.txt names"
     # 307-KRN-0229: log:'s boot sector claims 256 sectors past its partition, and every free cluster inside it is marked
     # bad, so the first free one lies in the store's partition. vfs_server mounts it at the size it claims; what it writes
@@ -647,7 +647,7 @@ def run(args, booted):
         assert len(stick) == 1, held("blockstore")
         vfs_held = sorted((int(slot), int(badge)) for slot, badge, ep in held("vfs_server") if ep in stick)
         assert vfs_held == [(16, 5), (17, 7)], vfs_held
-        require(ready, f"SECTORS=1/{store_count} ")
+        require(ready, f"SECTORS={qemu_smoke.store_first()}/{store_count} ")
         require(vm.command("run files &"), "PID=5 NAME=files BACKGROUND")
         files_check(vm, 5)
         vm.command("kill 5")
