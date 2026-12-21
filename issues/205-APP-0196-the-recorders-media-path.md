@@ -70,6 +70,20 @@ A native recorder cannot assume a Linux FFmpeg process. It needs to know, format
 - **Host tests:** `tests/camera_host.rs`, 12 of 12 pass.
 - **QEMU** (TCG, x86-64, 4 CPUs, this container, two busy loops beside it): the `cameras` suite passed. The host measured the tone at 1.437 of real time. `camera` said +1179.5 ms over 3044.4 ms, where 1330.4 ms was expected. These are QEMU's figures (MC-12.1).
 
+**2026-12-21, step 4, H.264, H.265, AAC and MP4 written down** in [knowledge/28](../knowledge/28-video-and-sound-codecs-for-the-recorder.md). Nothing was built; these are sources read on that day, not checks.
+
+- **The A733's engine** (its datasheet V0.93, section 3.5):
+  - it encodes H.265 and H.264 up to 4K at 30 frames/s, and MJPEG and JPEG up to 4K at 15;
+  - it decodes H.265, VP9 and AVS2 up to 8K at 24, and H.264 up to 4K at 30;
+  - it has no sound codec and encodes no royalty-free video format;
+  - mainline Linux's `cedrus` names no A733 and encodes nothing, and the datasheet has no registers for it.
+- **Its bring-up is DRV's.** It is already requested in [requests-DRV.md](requests-DRV.md#a733-recorder-media-acceleration-and-counters-2026-12-14), whose first step includes one H.264 segment. Nothing new is asked.
+- **Patents.** H.264 (Via LA), H.265 (Access Advance) and AAC (Via LA) are pooled, and the patents read on any implementation, ours included. The question is the maintainer's: [issues-human §26](../issues-human/README.md#26-patent-pools-for-h264-h265-and-aac-may-mind-core-ship-them-and-in-what-form-a-legal-question).
+- **Software.** x264 and x265 are GPL, which this tree cannot take. OpenH264's source builds are not covered by Cisco's royalties, and `less-avc` (MIT OR Apache-2.0) is lossless only. No software encoder is started in APP.
+- **MP4.** ISO/IEC 14496-12 is a paid text, and Matroska (RFC 9559) is the free one. Either waits for a compressed stream.
+- **Sound.** It stays PCM. Opus is royalty-free, and AAC-LC waits on §26.
+- **The table** in [docs/api/native-port.md](../docs/api/native-port.md) now names these instead of "until step 4".
+
 ## Related
 
 - [205-APP-0194](../issues-done/205-APP-0194-a-pixel-window-for-the-recorder.done) and [205-APP-0195](205-APP-0195-the-native-recorders-integration-checks.md).
