@@ -119,6 +119,10 @@ On 2026-12-13 the POCO C40 (720 × 1650) ran `wm` by touch: taps worked and a wi
       - a hold on the desktop opening the menu;
       - nothing held back with touch mode off.
     - `the_on_screen_keyboard_opened_and_hidden_by_touch` and the whole-screen grant's test are changed for the press that now waits.
+  - Evidence, QEMU (TCG, x86-64, 4 CPUs, `virtio-tablet` standing in for a panel; it is no phone, MC-12.1), 2026-12-21, at c7bf32807, built with `./02_build.sh` in this session's container:
+    - the `tablet` suite, 2 checks, exit 0. Its touch check now also saw fm come at `AT 0,1 160X48` (the area between the bars of 1280 x 800 at 100 %), a finger from the left edge over fm's frame open the launcher and one up from the status line open the list of windows, each closed by Esc, and a finger held 0.9 s on the desktop open its menu;
+    - the `wm` suite, 24 checks, exit 0 (touch mode off there: nothing held back).
+    - The first run of the touch check failed on the check itself: it looked for `FINGER=WM` in the log, but `wm` logs its state on input, not on the tick that opens the menu, so the state came only at the lift. The check now reads the state after the lift.
 
 
 ## Related
