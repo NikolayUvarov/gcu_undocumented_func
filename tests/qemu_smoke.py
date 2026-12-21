@@ -931,6 +931,72 @@ def ram_above_4g(vm):
     print(f"PASS: {frames >> 20} MiB in the frame pool, {high >> 20} MiB of it above 4 GiB; a 144 MiB heap from the highest range written and read back", flush=True)
 
 
+def rattle_programs():
+    """PROTOTYPE (000-LNK-0063): where scripts/rattle_programs.sh put the Rattle programs, if it did."""
+    out = Path(os.environ.get("MIND_TEST_OUT", tempfile.gettempdir())) / "rattle"
+    return out if all((out / name).exists() for name in ("cat", "cobscrc", "heaponly")) else None
+
+
+LINUX_TEXT = "".join(f"line {n:03} of a text that Rattle's cat copies {'.' * (n % 40)}\n" for n in range(120))
+LINUX_FRAME = bytes([0x11, 0x22, 0x00, 0x33]) + bytes(range(1, 255)) + bytes(300) + b"123456789"
+
+
+def linux_programs(disk):
+    """PROTOTYPE (000-LNK-0063): the Rattle programs and their inputs under data/linux/."""
+    out = rattle_programs()
+    (disk / "data/linux").mkdir(parents=True)
+    for name in ("cat", "cobscrc", "heaponly"):
+        shutil.copyfile(out / name, disk / "data/linux" / name)
+    (disk / "data/linux/text.txt").write_text(LINUX_TEXT)
+    (disk / "data/linux/frame.bin").write_bytes(LINUX_FRAME)
+    (disk / "data/linux/nine.txt").write_bytes(b"123456789")
+
+
+def linux_suite(vm):
+    """PROTOTYPE (000-LNK-0063, not for landing; KRN decides): static-pie Linux x86_64 programs built with Rattle run as MIND
+    applications in the Linux personality (SPAWN_LINUX, `linux` in the shell), their output the same as on Linux: Rattle's
+    proved `cat` (stdin to stdout), `cobscrc` (linkproto's COBS and CRC-32C) and `heaponly` (mmap, mremap, madvise). The
+    same file started by `run` faults before any call is translated: the personality is only what its launcher asks for.
+    Run with --cpu-model max: Rattle's code uses AVX2."""
+    out = rattle_programs()
+    calls = re.compile(r"MIND CORE KERNEL: LINUX PID=(\d+) ENDED [^\n]*? CALLS:([^\n]*)\n")
+    def host(name, data):
+        return subprocess.run([str(out / name)], input=data, capture_output=True, timeout=60, check=True).stdout.decode()
+    def lines(text):
+        text = calls.sub("", text.replace("\r", ""))
+        return [l for l in text.split("\n") if l.strip() and not l.startswith(("MIND>", "STARTED PID=", "linux ")) and "EXITED. SHELL RESUMED" not in l]
+    def linux(command, timeout=60):
+        since = len(vm.log)
+        output = vm.command(command, timeout=timeout)
+        deadline = time.monotonic() + 10
+        while not (found := calls.search(vm.log[since:].replace("\r", ""))) and time.monotonic() < deadline:
+            time.sleep(.05)
+            vm.collect()
+        assert found, (command, output[-1500:])
+        print(f"LINUX CALLS of `{command}`:{found[2]}", flush=True)
+        return output, dict(word.split("=") for word in found[2].split(";")[0].split())
+    output, made = linux("linux data/linux/cat < data/linux/text.txt")
+    assert lines(output) == lines(host("cat", LINUX_TEXT.encode())), output[-1500:]
+    assert {"sysinfo", "getrlimit", "rt_sigprocmask", "rt_sigaction", "read", "write", "exit_group"} <= made.keys(), made
+    output, made = linux("linux data/linux/cobscrc < data/linux/frame.bin")
+    expected = lines(host("cobscrc", LINUX_FRAME))
+    assert lines(output) == expected and any(l.startswith("CRC32C ") for l in expected), (output[-1500:], expected)
+    output, _ = linux("linux data/linux/cobscrc < data/linux/nine.txt")
+    require_all(output, "COBS 0a313233343536373839", "CRC32C e3069283", "BYTES 9")
+    output, made = linux("linux data/linux/heaponly", timeout=120)
+    assert lines(output) == lines(host("heaponly", b"")), output[-1500:]
+    assert {"mmap", "mremap", "madvise"} <= made.keys(), made
+    # Without the personality the same file runs as a MIND program and faults before its first `syscall`: its start reads
+    # argv above the top of MIND's stack (#PF there); nothing on the way is translated.
+    since = len(vm.log)
+    started = int(re.search(r"STARTED PID=(\d+)", vm.command("run data/linux/cat"))[1])
+    time.sleep(1)
+    task = re.findall(r"^FAULT PID=(\d+) CPU=\d+ VECTOR=(\d+) .*$", vm.command("faults"), re.M)
+    assert task and int(task[-1][1]) in (6, 14) and not calls.search(vm.log[since:].replace("\r", "")), (started, task)
+    print(f"PASS: Rattle's cat, cobscrc and heaponly ran in the Linux personality with Linux's output; `run` alone faulted "
+          f"(vector {task[-1][1]}) (000-LNK-0063, PROTOTYPE)", flush=True)
+
+
 def stack_check(vm):
     """262-KRN-0164: a program's ELF asks for its stack in PT_GNU_STACK. memstack asks for 4 MiB and recurses through
     3 MiB of it; through 6 MiB it faults in the guard page below its stack."""
@@ -29359,6 +29425,12 @@ def main():
         if suite == "disk":
             disk_suite(args)
             continue
+        if suite == "linux" and rattle_programs() is None:  # PROTOTYPE (000-LNK-0063)
+            print("SKIP: the linux suite needs Rattle's programs: tools/rattle/setup.sh, then scripts/rattle_programs.sh", flush=True)
+            continue
+        if suite == "linux" and args.cpu_model is None:  # Rattle's runtime uses AVX2 (rattle_fill), which qemu64 lacks
+            print("SKIP: the linux suite needs a CPU with AVX2: --cpu-model max", flush=True)
+            continue
         with tempfile.TemporaryDirectory(prefix="smoke-", dir=ROOT / IMAGE) as temp:
             disk = Path(temp)
             (disk / "EFI/BOOT").mkdir(parents=True)
@@ -29481,6 +29553,8 @@ def main():
                 shutil.copyfile(args.isolation_elf, disk / "app2.elf")
             elif suite == "heap":
                 shutil.copyfile(args.heap_elf, disk / "app2.elf")
+            elif suite == "linux":
+                linux_programs(disk)
             elif suite == "memory":
                 large_bss(disk / "app2.elf")
                 large_image(disk / "clock.elf", disk / "bigclock.elf", 72 << 20, 6 << 20)  # 262-KRN-0292
@@ -29671,7 +29745,7 @@ def main():
                 else:
                     {"normal": normal_suite, "busy": busy_suite, "memory": memory_suite,
                      "smp": smp_suite, "isolation": isolation_suite, "heap": heap_suite,
-                     "dzen": dzen_suite, "services": services_suite, "store": store_suite, "storefaults": store_faults_suite, "ahci": ahci_suite, "keys": keys_suite, "shell": shell_suite, "tools": tools_suite, "bench": bench_suite, "windows": windows_suite, "wm": wm_suite, "usb": usb_suite, "stack": stack_check, "workers": workers_check, "nnd": nnd_suite, "bigmem": big_memory_check}[suite](vm)
+                     "dzen": dzen_suite, "services": services_suite, "store": store_suite, "storefaults": store_faults_suite, "ahci": ahci_suite, "keys": keys_suite, "shell": shell_suite, "tools": tools_suite, "bench": bench_suite, "windows": windows_suite, "wm": wm_suite, "usb": usb_suite, "stack": stack_check, "linux": linux_suite, "workers": workers_check, "nnd": nnd_suite, "bigmem": big_memory_check}[suite](vm)
             finally:
                 vm.close()
                 log = Path(tempfile.gettempdir()) / f"mind-core-{suite}-{args.cpus}cpu.log"
