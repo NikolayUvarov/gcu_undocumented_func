@@ -1,6 +1,6 @@
 # 205-APP-0196 — The recorder's media path: what MIND Core has for JPEG, H.264, H.265, AAC and MP4, and the first path that works
 
-**Type:** tools (`libmind/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (2026-12-16) · **Blocked by:** the microphone's grant and mark: requests to DRV and KRN of 2026-12-21 · **Asked by:** the maintainer, through MOB (`requests-APP.md`, "A733 native recorder integration checks", 2026-12-14, third point) · **Roadmap:** G, H / 205 · **Constitution:** MC-11.3, MC-11.5, MC-12.1, MC-12.3
+**Type:** tools (`libmind/`) · **Owner:** tools track (`APP`) · **Priority:** P2 · **Status:** open (2026-12-16) · **Blocked by:** the microphone's grant and mark: [205-KRN-0429](205-KRN-0429-the-microphone-lent-like-the-camera-and-its-mark.md), whose step 2 waits for DRV's capture badge (`requests-DRV.md`, 2026-12-21) · **Asked by:** the maintainer, through MOB (`requests-APP.md`, "A733 native recorder integration checks", 2026-12-14, third point) · **Roadmap:** G, H / 205 · **Constitution:** MC-11.3, MC-11.5, MC-12.1, MC-12.3
 
 ## Problem
 
