@@ -1,6 +1,6 @@
 # 310-STO-0064 — The index kept on the medium, so a mount reads it and the records after it
 
-**Type:** storage · **Owner:** `STO` · **Priority:** P3 · **Status:** open, designed, not built (2026-12-21) · **Blocked by:** the maintainer's choice of how a change of the store's records meets unattended updates and their rollback (below; `HUMAN/2026-12-21T1410Z-STO-the-kept-index-waits-for-a-choice-on-layout-changes-and-updates.md` on `internal-dev-messages`) · **Main task:** [310](310-the-index-on-the-medium.md) · **Roadmap:** track B "scale" · **Constitution:** MC-4.4, MC-4.6, MC-4.8, MC-9.3, MC-12.3, MC-12.4
+**Type:** storage · **Owner:** `STO` · **Priority:** P3 · **Status:** in progress (2026-12-21: option A chosen by the maintainer) · **Blocked by:** for landing, UPD's guard against an unattended update that changes the store's layout, in a release first (`requests-UPD.md`, 2026-12-21) · **Main task:** [310](310-the-index-on-the-medium.md) · **Roadmap:** track B "scale" · **Constitution:** MC-4.4, MC-4.6, MC-4.8, MC-9.3, MC-12.3, MC-12.4
 
 Everything below is a plan, not a guarantee (MC-12.3).
 
@@ -62,6 +62,12 @@ So sizes do not ask for this yet. Main task 310 asks for it before they do.
   - R2 writes and reads the index, but only once the updater says that the slot it falls back to runs R1 or later. That is a call from `OWNER_UPDATER` in a new `blockstore.wit`.
   - Nothing is written by hand. A release before R1 put back by hand would still lose data as above.
 - **C. Nothing now** (STO's recommendation): sizes do not ask yet. Choose A or B when they do, or when the 64-bit sectors are needed.
+
+## The maintainer's decision (2026-12-21)
+
+**Option A**, answered in the storage session ("А"):
+- **Layout 5:** the roots in sectors 1 and 2, records from sector 3. A store of layout 4 is refused by name and written again by hand (AGENTS.md section 3).
+- **UPD's guard comes first.** The updater refuses to apply on its own a release whose store reads another layout than the running one's. That guard must be in a release that machines run before layout 5 reaches `main`: the running updater is the one that would apply it. It is requested in `requests-UPD.md`, and this task lands only after it.
 
 ## Acceptance criteria (when it is built)
 

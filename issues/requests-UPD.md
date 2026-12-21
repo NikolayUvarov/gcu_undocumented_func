@@ -1,6 +1,6 @@
 # Requests for the update track (UPD), not numbered yet
 
-**Owner:** update track (the kernel session) · **Status:** the block store opened with a time limit requested by STO on 2026-12-21; POCO C40 trial accounting requested on 2026-12-15 and A733 recorder work on 2026-12-14. Previous status — none waiting. Earlier requests (MOB's release retention after a quota refusal, 2026-12-13, became [351-UPD-0061](351-UPD-0061-the-running-release-kept-after-a-quota-refusal.md) (2026-12-13); the updater's fetches through the proxy, 2026-12-12, for 104000, became [104000-UPD-0059](104000-UPD-0059-the-updaters-fetches-through-the-proxy.md) (2026-12-12); DEV's application package bounds and streamed install, 2026-12-11, for 264, became [264-UPD-0058](264-UPD-0058-large-application-packages.md) (2026-12-12); APP's client that may only read the updater's state, 2026-11-21, became [100003-UPD-0052](100003-UPD-0052-the-updaters-reading-badge.md) and [100003-KRN-0291](100003-KRN-0291-a-reading-client-of-the-updater-for-programs.md) on 2026-11-28; STO's releases kept in the block store, 2026-11-08, became [351-UPD-0033](../issues-done/351-UPD-0033-the-updater-keeps-its-releases-in-the-store.done), made by STO) · **Recorded by:** the tools track (APP), 2026-10-28
+**Owner:** update track (the kernel session) · **Status:** STO's two requests of 2026-12-21: no unattended update that changes the store's layout, and the block store opened with a time limit; POCO C40 trial accounting requested on 2026-12-15 and A733 recorder work on 2026-12-14. Previous status — none waiting. Earlier requests (MOB's release retention after a quota refusal, 2026-12-13, became [351-UPD-0061](351-UPD-0061-the-running-release-kept-after-a-quota-refusal.md) (2026-12-13); the updater's fetches through the proxy, 2026-12-12, for 104000, became [104000-UPD-0059](104000-UPD-0059-the-updaters-fetches-through-the-proxy.md) (2026-12-12); DEV's application package bounds and streamed install, 2026-12-11, for 264, became [264-UPD-0058](264-UPD-0058-large-application-packages.md) (2026-12-12); APP's client that may only read the updater's state, 2026-11-21, became [100003-UPD-0052](100003-UPD-0052-the-updaters-reading-badge.md) and [100003-KRN-0291](100003-KRN-0291-a-reading-client-of-the-updater-for-programs.md) on 2026-11-28; STO's releases kept in the block store, 2026-11-08, became [351-UPD-0033](../issues-done/351-UPD-0033-the-updater-keeps-its-releases-in-the-store.done), made by STO) · **Recorded by:** the tools track (APP), 2026-10-28
 
 The update track numbers its own tasks (`NNN-UPD-MMMM`), so requests from other tracks wait here. The update track turns each into a task and removes it from this file. The file is kept while empty because other issues link to it; a new request goes below this line.
 
@@ -45,3 +45,23 @@ For [801](801-the-bench-stays-manageable.md), MC-9.3 and MC-12.3. STO found it w
 - a check, host or QEMU, that the updater answers its clients while the store does not answer.
 
 STO cannot remove the wait on its side: a driver read that never returns holds the store too.
+
+## No unattended update that changes the store's layout (STO, 2026-12-21)
+
+For [310-STO-0064](310-STO-0064-the-index-kept-on-the-medium.md), at the maintainer's decision of 2026-12-21 (option A). Also for [801](801-the-bench-stays-manageable.md), MC-9.3 and MC-12.4.
+
+**Why.**
+- STO will change the store's layout from 4 to 5, for the index kept on the medium.
+- A release of layout 5 refuses a store of layout 4 by name ("THIS BUILD READS LAYOUT 5 AND CONVERTS NONE"), and nothing converts it. Such a store is written again by hand.
+- The updater keeps its releases in that store (351-UPD-0033). So a machine updated unattended to layout 5 would lose them, and the recovery they give (MC-9.3), until a person writes its store again.
+- The running updater decides whether to apply. So the guard must be in a release that machines run before any release of layout 5 exists. STO will not post 310-STO-0064's landing request before this is done.
+
+**Asked:**
+- `scripts/release.py` writes the store's layout into each manifest, read from `blockstore/src/store.rs` (`pub const LAYOUT: u16 = N;`), as `make_usb_image.py` and `tests/qemu_smoke.py` read it. The manifest is signed, so the line is too.
+- The updater compares the staged release's line with the running slot's manifest.
+  - If they differ, an automatic apply, the cable's apply and an apply asked through the Effector are refused, in one line such as `[UPDATER] RELEASE 7 READS STORE LAYOUT 5, THE RUNNING ONE 4: NOT APPLIED UNATTENDED; THE STORE WOULD BE WRITTEN AGAIN BY HAND`.
+  - A manifest without the line counts as different.
+  - Whether a person's own `update apply` may go on with a warning is UPD's call.
+- A host test of the comparison, and a check in the `update` suite with a release whose manifest names another layout.
+
+**From STO:** a notice in `UPD/` when layout 5 is ready, and its landing only after this is in `main` and in a published release.
